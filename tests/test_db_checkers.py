@@ -1,0 +1,1160 @@
+"""db_checkers 模块离线测试：通过注入假驱动/假连接，不访问真实数据库。
+
+按设计文档 §12：monkeypatch `pymysql.connect` / `redis.Redis`，覆盖每种 kind 的
+正常路径、容量预警路径、连接异常路径、驱动缺失路径。
+"""
+
+import sys
+import types
+from datetime import datetime
+
+from iims.core.config import (
+    DB_DORIS_SLOW_SQL_LOOKBACK_DAYS,
+    DB_DORIS_SLOW_SQL_TOP_N,
+    DB_SLOW_SQL_DEFAULT_SECONDS,
+    DB_SLOW_SQL_TOP_N,
+)
+from iims.core.db_checkers import check_db_instance
+from iims.core.db_models import DbInstance
+
+
+def _inst(**overrides) -> DbInstance:
+    data = dict(
+        name="门户系统-主库",
+        kind="mysql",
+        host="10.0.0.1",
+        port=3306,
+        timeout_seconds=5.0,
+    )
+    data.update(overrides)
+    return DbInstance(**data)
+
+
+# ---------- 假 MySQL / Doris 连接 ----------
+
+
+class _FakeMysqlCursor:
+    def __init__(self, handler):
+        self._handler = handler
+        self._rows: list = []
+        self.description = None
+
+    def execute(self, sql, params=None):
+        self._rows = list(self._handler(sql, params))
+        return len(self._rows)
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return self._rows
+
+    def close(self):
+        pass
+
+
+class _FakeMysqlConn:
+    def __init__(self, handler):
+        self._handler = handler
+        self.closed = False
+        self.cursors: list[_FakeMysqlCursor] = []
+
+    def cursor(self):
+        cur = _FakeMysqlCursor(self._handler)
+        self.cursors.append(cur)
+        return cur
+
+    def close(self):
+        self.closed = True
+
+
+def _mysql_handler(sql, params):
+    s = " ".join(str(sql).lower().split())
+    if s.startswith("select 1"):
+        return [(1,)]
+    if "version()" in s:
+        return [("8.0.36",)]
+    if "threads_connected" in s:
+        return [("Threads_connected", "42")]
+    if "max_connections" in s:
+        return [("max_connections", "100")]
+    if "innodb_buffer_pool_pages_data" in s:
+        return [("Innodb_buffer_pool_pages_data", "900")]
+    if "innodb_buffer_pool_pages_total" in s:
+        return [("Innodb_buffer_pool_pages_total", "1000")]
+    if s.startswith("show global status like 'uptime'") or "uptime" in s:
+        return [("Uptime", "100000")]
+    if "information_schema.tables" in s:
+        return [(3435973837,)]
+    if "long_query_time" in s:
+        return [("long_query_time", "1.000000")]
+    if "events_statements_summary_by_digest" in s:
+        return [(0,)]
+    raise AssertionError(f"未预期的 SQL: {sql}")
+
+
+def _install_fake_pymysql(monkeypatch, connect):
+    fake = types.ModuleType("pymysql")
+    fake.connect = connect
+    monkeypatch.setitem(sys.modules, "pymysql", fake)
+    return fake
+
+
+def _install_fake_redis(monkeypatch, factory):
+    fake = types.ModuleType("redis")
+    fake.Redis = factory
+    monkeypatch.setitem(sys.modules, "redis", fake)
+    return fake
+
+
+# ---------- MySQL ----------
+
+
+def test_mysql_ok_path(monkeypatch):
+    conn = _FakeMysqlConn(_mysql_handler)
+    _install_fake_pymysql(monkeypatch, lambda **kw: conn)
+
+    check = check_db_instance(_inst(kind="mysql"))
+
+    assert check.is_ok()
+    assert check.version == "8.0.36"
+    assert check.metrics["版本"] == "8.0.36"
+    assert check.metrics["连接数使用率"] == "42/100（42%）"
+    assert check.metrics["缓冲池占用"] == "90%"
+    assert check.metrics["运行时长"] == "1天3小时"
+    assert check.metrics["数据容量"] == "3.2 GB"
+    assert check.warnings == []
+    assert check.messages == []
+    assert check.elapsed_ms is not None and check.elapsed_ms >= 0
+    assert conn.closed is True
+
+
+def test_mysql_connection_ratio_warning_keeps_ok(monkeypatch):
+    def handler(sql, params):
+        s = " ".join(str(sql).lower().split())
+        if "threads_connected" in s:
+            return [("Threads_connected", "85")]
+        return _mysql_handler(sql, params)
+
+    conn = _FakeMysqlConn(handler)
+    check = check_db_instance(
+        _inst(kind="mysql"), _connect=lambda instance: conn
+    )
+
+    assert check.is_ok()
+    assert check.metrics["连接数使用率"] == "85/100（85%）"
+    assert len(check.warnings) == 1
+    assert "连接数使用率" in check.warnings[0]
+    assert "接近上限" in check.warnings[0]
+
+
+def test_mysql_capacity_scoped_to_database(monkeypatch):
+    seen: list = []
+
+    def handler(sql, params):
+        seen.append((str(sql), params))
+        return _mysql_handler(sql, params)
+
+    conn = _FakeMysqlConn(handler)
+    check = check_db_instance(
+        _inst(kind="mysql", database="portal"),
+        _connect=lambda instance: conn,
+    )
+
+    assert check.is_ok()
+    capacity_calls = [p for (s, p) in seen if "information_schema.tables" in s.lower()]
+    assert capacity_calls and capacity_calls[0] == "portal"
+
+
+def test_mysql_partial_metric_failure_keeps_ok(monkeypatch):
+    def handler(sql, params):
+        s = " ".join(str(sql).lower().split())
+        if "threads_connected" in s:
+            raise RuntimeError("no privilege")
+        return _mysql_handler(sql, params)
+
+    conn = _FakeMysqlConn(handler)
+    check = check_db_instance(
+        _inst(kind="mysql"), _connect=lambda instance: conn
+    )
+
+    assert check.is_ok()
+    assert "连接数使用率" not in check.metrics
+    assert any("查询失败" in m for m in check.messages)
+
+
+def test_mysql_availability_error_fails(monkeypatch):
+    def handler(sql, params):
+        raise RuntimeError("boom")
+
+    conn = _FakeMysqlConn(handler)
+    check = check_db_instance(
+        _inst(kind="mysql"), _connect=lambda instance: conn
+    )
+
+    assert not check.is_ok()
+    assert check.messages
+
+
+def test_mysql_connection_refused(monkeypatch):
+    def connect(**kw):
+        raise ConnectionRefusedError(61, "Connection refused")
+
+    _install_fake_pymysql(monkeypatch, connect)
+    check = check_db_instance(_inst(kind="mysql"))
+
+    assert not check.is_ok()
+    assert any("连接被拒绝" in m for m in check.messages)
+
+
+def test_mysql_auth_failed(monkeypatch):
+    def connect(**kw):
+        raise Exception("Access denied for user 'root'@'10.0.0.1'")
+
+    _install_fake_pymysql(monkeypatch, connect)
+    check = check_db_instance(_inst(kind="mysql"))
+
+    assert not check.is_ok()
+    assert any("认证失败" in m for m in check.messages)
+
+
+def test_mysql_timeout(monkeypatch):
+    def connect(**kw):
+        raise TimeoutError("timed out")
+
+    _install_fake_pymysql(monkeypatch, connect)
+    check = check_db_instance(_inst(kind="mysql"))
+
+    assert not check.is_ok()
+    assert any("连接超时" in m for m in check.messages)
+
+
+def test_mysql_driver_missing(monkeypatch):
+    monkeypatch.setitem(sys.modules, "pymysql", None)
+    check = check_db_instance(_inst(kind="mysql"))
+
+    assert not check.is_ok()
+    assert any("PyMySQL" in m for m in check.messages)
+
+
+# ---------- MySQL 慢 SQL（performance_schema） ----------
+
+
+def _slow_sql_row(
+    template,
+    *,
+    schema="appdb",
+    count=12,
+    avg_ps=4.2e12,
+    max_ps=9.9e12,
+    examined=120000,
+    sent=3,
+    first_seen="2026-09-01 08:30:00",
+):
+    """构造一行 performance_schema digest 明细（列顺序与生产查询一致）。"""
+    return (template, schema, count, avg_ps, max_ps, examined, sent, first_seen)
+
+
+def _slow_sql_handler(*, threshold="1.000000", count=0, rows=None, error=None):
+    """构造带慢 SQL 应答的 MySQL 假处理器。
+
+    threshold 为 long_query_time 的字符串值（None 表示查不到该变量）；
+    count 为命中阈值的 digest 条数；rows 为明细行列表（见 _slow_sql_row，顺序即
+    生产 SQL 的 `ORDER BY AVG_TIMER_WAIT DESC LIMIT n` 结果）；
+    error 非空时让 performance_schema 查询抛错，用于验证降级路径。
+    """
+
+    def handler(sql, params):
+        s = " ".join(str(sql).lower().split())
+        if "long_query_time" in s:
+            if threshold is None:
+                return []
+            return [("long_query_time", threshold)]
+        if "events_statements_summary_by_digest" in s:
+            if error is not None:
+                raise error
+            if "count(*)" in s:
+                return [(count,)]
+            return list(rows or [])
+        return _mysql_handler(sql, params)
+
+    return handler
+
+
+def _digest_error_handler(exc):
+    """仅在 digest 查询上抛错的处理器（long_query_time 仍可正常读取）。"""
+
+    def handler(sql, params):
+        if "events_statements_summary_by_digest" in " ".join(str(sql).lower().split()):
+            raise exc
+        return _slow_sql_handler()(sql, params)
+
+    return handler
+
+
+def _run_slow_sql(handler, **overrides):
+    conn = _FakeMysqlConn(handler)
+    return check_db_instance(
+        _inst(kind="mysql", **overrides), _connect=lambda instance: conn
+    )
+
+
+def test_mysql_slow_sql_none_keeps_ok_without_warning():
+    check = _run_slow_sql(_slow_sql_handler(count=0))
+
+    assert check.is_ok()
+    assert check.metrics["慢SQL"] == "无"
+    assert check.warnings == []
+    assert check.slow_queries == []
+    assert check.has_slow_queries() is False
+
+
+def test_mysql_slow_sql_hits_warn_but_keep_ok():
+    handler = _slow_sql_handler(
+        count=3,
+        rows=[_slow_sql_row(
+            "SELECT * FROM orders WHERE status = ?",
+            avg_ps=2.0e12, max_ps=4.2e12,
+        )],
+    )
+    check = _run_slow_sql(handler)
+
+    assert check.is_ok()
+    assert check.metrics["慢SQL"] == "3 条（最慢 4.2s）"
+    assert len(check.warnings) == 1
+    assert "3 条慢 SQL" in check.warnings[0]
+    assert "4.2s" in check.warnings[0]
+    assert "SELECT * FROM orders" in check.warnings[0]
+    # 详情模型：一行完整明细
+    assert check.has_slow_queries() is True
+    assert len(check.slow_queries) == 1
+
+
+def test_mysql_slow_sql_uses_instance_long_query_time():
+    seen: list = []
+
+    def handler(sql, params):
+        seen.append((str(sql), params))
+        return _slow_sql_handler(threshold="0.500000", count=0)(sql, params)
+
+    _run_slow_sql(handler)
+
+    limits = [p for (s, p) in seen if "events_statements_summary_by_digest" in s.lower()]
+    assert limits and limits[0] == 0.5e12
+
+
+def test_mysql_slow_sql_subsecond_uses_milliseconds():
+    handler = _slow_sql_handler(
+        count=1,
+        rows=[_slow_sql_row("SELECT 1", avg_ps=1.0e11, max_ps=3.5e11)],
+    )
+    check = _run_slow_sql(handler)
+
+    assert check.metrics["慢SQL"] == "1 条（最慢 350ms）"
+    assert "350ms" in check.warnings[0]
+    # 平均耗时走毫秒显示：100ms
+    assert check.slow_queries[0].avg_ms == 100.0
+    assert check.slow_queries[0].max_ms == 350.0
+
+
+def test_mysql_slow_sql_unreadable_threshold_falls_back():
+    seen: list = []
+
+    def handler(sql, params):
+        seen.append((str(sql), params))
+        return _slow_sql_handler(threshold=None, count=0)(sql, params)
+
+    _run_slow_sql(handler)
+
+    limits = [p for (s, p) in seen if "events_statements_summary_by_digest" in s.lower()]
+    assert limits and limits[0] == DB_SLOW_SQL_DEFAULT_SECONDS * 1e12
+
+
+# ---------- MySQL 慢 SQL TopN 明细 ----------
+
+
+def test_mysql_slow_sql_topn_detail_fields():
+    handler = _slow_sql_handler(
+        count=5,
+        rows=[_slow_sql_row(
+            "SELECT * FROM orders WHERE status = ?",
+            schema="appdb", count=12, avg_ps=2.0e12, max_ps=4.2e12,
+            examined=120000, sent=3, first_seen="2026-09-01 08:30:00",
+        )],
+    )
+    check = _run_slow_sql(handler)
+
+    assert len(check.slow_queries) == 1
+    entry = check.slow_queries[0]
+    assert entry.sql_template == "SELECT * FROM orders WHERE status = ?"
+    assert entry.schema == "appdb"
+    assert entry.count == 12
+    assert entry.avg_ms == 2000.0
+    assert entry.max_ms == 4200.0
+    assert entry.rows_examined == 120000
+    assert entry.rows_sent == 3
+    assert entry.first_seen == datetime(2026, 9, 1, 8, 30, 0)
+
+
+def test_mysql_slow_sql_topn_limit_and_order_passed_to_db():
+    seen: list = []
+
+    def handler(sql, params):
+        seen.append((str(sql), params))
+        return _slow_sql_handler(
+            count=2,
+            rows=[
+                _slow_sql_row("SELECT slow_a", avg_ps=3.0e12, max_ps=5.0e12),
+                _slow_sql_row("SELECT slow_b", avg_ps=2.0e12, max_ps=6.0e12),
+            ],
+        )(sql, params)
+
+    check = _run_slow_sql(handler)
+
+    detail_calls = [
+        (s, p) for (s, p) in seen
+        if "events_statements_summary_by_digest" in s.lower() and "count(*)" not in s.lower()
+    ]
+    assert detail_calls, "应发起明细查询"
+    sql, params = detail_calls[0]
+    assert "order by avg_timer_wait desc" in sql.lower(), "应按平均耗时降序"
+    # 参数依次为阈值与条数上限
+    assert params == (1.0e12, DB_SLOW_SQL_TOP_N)
+    # 顺序保持数据库返回顺序（平均耗时降序）
+    assert [e.sql_template for e in check.slow_queries] == ["SELECT slow_a", "SELECT slow_b"]
+
+
+def test_mysql_slow_sql_topn_zero_limit_skips_detail_query():
+    seen: list = []
+
+    def handler(sql, params):
+        seen.append(str(sql))
+        return _slow_sql_handler(count=8)(sql, params)
+
+    monkeypatch_target = None
+    import iims.core.db_checkers as db_checkers_mod
+
+    monkeypatch_target = db_checkers_mod.DB_SLOW_SQL_TOP_N
+    try:
+        db_checkers_mod.DB_SLOW_SQL_TOP_N = 0
+        check = _run_slow_sql(handler)
+    finally:
+        db_checkers_mod.DB_SLOW_SQL_TOP_N = monkeypatch_target
+
+    assert check.is_ok()
+    # 汇总仍在，明细为空
+    assert check.metrics["慢SQL"] == "8 条（最慢 未知）"
+    assert check.slow_queries == []
+    detail_calls = [
+        s for s in seen
+        if "events_statements_summary_by_digest" in s.lower() and "count(*)" not in s.lower()
+    ]
+    assert detail_calls == [], "TOP_N=0 时不应发起明细查询"
+
+
+def test_mysql_slow_sql_entry_skips_malformed_rows():
+    handler = _slow_sql_handler(
+        count=2,
+        rows=[
+            ("SELECT only_two_columns", 1.0),  # 列数不足 → 跳过
+            _slow_sql_row("SELECT good", avg_ps=1.0e12, max_ps=2.0e12),
+        ],
+    )
+    check = _run_slow_sql(handler)
+
+    assert [e.sql_template for e in check.slow_queries] == ["SELECT good"]
+    # 有汇总无最慢明细可读时，说明里不应出现模板
+    assert "存在 2 条慢 SQL" in check.warnings[0]
+
+
+def test_mysql_slow_sql_entry_tolerates_null_cells():
+    handler = _slow_sql_handler(
+        count=1,
+        rows=[(None, None, None, None, None, None, None, None)],
+    )
+    check = _run_slow_sql(handler)
+
+    # 全 NULL 行不应崩溃；模板与库名为空、数值回落 0
+    assert len(check.slow_queries) == 1
+    entry = check.slow_queries[0]
+    assert entry.sql_template == ""
+    assert entry.schema == ""
+    assert entry.count == 0
+    assert entry.avg_ms == 0.0
+    assert entry.first_seen is None
+
+
+def test_mysql_slow_sql_long_template_is_truncated():
+    handler = _slow_sql_handler(
+        count=1,
+        rows=[_slow_sql_row("SELECT " + "col, " * 200 + "x FROM t")],
+    )
+    check = _run_slow_sql(handler)
+
+    template = check.slow_queries[0].sql_template
+    assert len(template) <= 200
+    assert template.endswith("…")
+
+
+def test_mysql_slow_sql_permission_denied_keeps_ok():
+    handler = _digest_error_handler(RuntimeError("Access denied; PROCESS required"))
+    check = _run_slow_sql(handler)
+
+    assert check.is_ok()
+    assert "慢SQL" not in check.metrics
+    assert check.slow_queries == []
+    assert any("慢 SQL" in m and "查询失败" in m for m in check.messages)
+
+
+# ---------- Redis ----------
+
+
+class _FakeRedis:
+    def __init__(self, info, ping=True):
+        self._info = info
+        self._ping = ping
+        self.closed = False
+
+    def ping(self):
+        return self._ping
+
+    def info(self):
+        return dict(self._info)
+
+    def close(self):
+        self.closed = True
+
+
+_REDIS_INFO = {
+    "redis_version": "7.2.4",
+    "used_memory": 134217728,
+    "maxmemory": 536870912,
+    "connected_clients": 12,
+    "keyspace_hits": 9850,
+    "keyspace_misses": 150,
+    "db0": "keys=1000,expires=10",
+    "db1": "keys=24,expires=0",
+}
+
+
+def test_redis_ok_path(monkeypatch):
+    client = _FakeRedis(_REDIS_INFO)
+    _install_fake_redis(monkeypatch, lambda **kw: client)
+
+    check = check_db_instance(_inst(kind="redis", port=6379))
+
+    assert check.is_ok()
+    assert check.version == "7.2.4"
+    assert check.metrics["内存使用"] == "128.0 MB/512.0 MB（25%）"
+    assert check.metrics["客户端连接数"] == "12"
+    assert check.metrics["键数量"] == "1024"
+    assert check.metrics["命中率"] == "98.5%"
+    assert check.warnings == []
+    assert client.closed is True
+
+
+def test_redis_memory_warning_keeps_ok(monkeypatch):
+    info = dict(_REDIS_INFO, used_memory=966367641, maxmemory=1073741824)
+    client = _FakeRedis(info)
+    check = check_db_instance(
+        _inst(kind="redis"), _connect=lambda instance: client
+    )
+
+    assert check.is_ok()
+    assert check.metrics["内存使用"] == "921.6 MB/1.0 GB（90%）"
+    assert len(check.warnings) == 1
+    assert "内存使用率" in check.warnings[0]
+
+
+def test_redis_no_maxmemory_no_warning(monkeypatch):
+    info = dict(_REDIS_INFO, maxmemory=0)
+    client = _FakeRedis(info)
+    check = check_db_instance(
+        _inst(kind="redis"), _connect=lambda instance: client
+    )
+
+    assert check.is_ok()
+    assert check.metrics["内存使用"] == "128.0 MB"
+    assert check.warnings == []
+
+
+def test_redis_keyspace_supports_nested_dict(monkeypatch):
+    info = dict(_REDIS_INFO)
+    info.pop("db0")
+    info.pop("db1")
+    info["db0"] = {"keys": 1000, "expires": 10}
+    info["db1"] = {"keys": 24, "expires": 0}
+    client = _FakeRedis(info)
+    check = check_db_instance(
+        _inst(kind="redis"), _connect=lambda instance: client
+    )
+
+    assert check.metrics["键数量"] == "1024"
+
+
+def test_redis_no_requests_omits_hit_rate(monkeypatch):
+    info = dict(_REDIS_INFO, keyspace_hits=0, keyspace_misses=0)
+    client = _FakeRedis(info)
+    check = check_db_instance(
+        _inst(kind="redis"), _connect=lambda instance: client
+    )
+
+    assert check.is_ok()
+    assert "命中率" not in check.metrics
+
+
+def test_redis_ping_not_pong_fails(monkeypatch):
+    client = _FakeRedis(_REDIS_INFO, ping=False)
+    check = check_db_instance(
+        _inst(kind="redis"), _connect=lambda instance: client
+    )
+
+    assert not check.is_ok()
+    assert any("PING" in m for m in check.messages)
+
+
+def test_redis_connection_error_fails(monkeypatch):
+    def factory(**kw):
+        raise ConnectionRefusedError(61, "Connection refused")
+
+    _install_fake_redis(monkeypatch, factory)
+    check = check_db_instance(_inst(kind="redis"))
+
+    assert not check.is_ok()
+    assert any("连接被拒绝" in m for m in check.messages)
+
+
+def test_redis_driver_missing(monkeypatch):
+    monkeypatch.setitem(sys.modules, "redis", None)
+    check = check_db_instance(_inst(kind="redis"))
+
+    assert not check.is_ok()
+    assert any("redis" in m.lower() for m in check.messages)
+
+
+# ---------- Redis 资源指标（累计 CPU / 持久化文件） ----------
+
+
+def test_redis_reports_cumulative_cpu_and_aof_size():
+    info = dict(_REDIS_INFO, used_cpu_sys=11.0, used_cpu_user=3.2,
+                aof_current_size=52428800)
+    client = _FakeRedis(info)
+    check = check_db_instance(_inst(kind="redis"), _connect=lambda instance: client)
+
+    assert check.is_ok()
+    # user + sys 的累计秒数（非占用率）
+    assert check.metrics["累计 CPU"] == "14秒"
+    assert check.metrics["AOF 文件"] == "50.0 MB"
+
+
+def test_redis_without_aof_falls_back_to_rdb_bgsave():
+    info = dict(_REDIS_INFO, rdb_last_bgsave_time_sec=3)
+    client = _FakeRedis(info)
+    check = check_db_instance(_inst(kind="redis"), _connect=lambda instance: client)
+
+    assert "AOF 文件" not in check.metrics
+    assert check.metrics["RDB 保存耗时"] == "3秒"
+
+
+def test_redis_partial_cpu_info_still_reported():
+    """只有一个 CPU 字段时也要展示（老版本可能缺 used_cpu_user）。"""
+    info = dict(_REDIS_INFO, used_cpu_sys=5.0)
+    client = _FakeRedis(info)
+    check = check_db_instance(_inst(kind="redis"), _connect=lambda instance: client)
+
+    assert check.metrics["累计 CPU"] == "5秒"
+
+
+def test_redis_without_resource_fields_omits_metrics():
+    """INFO 无相关字段时不产生指标，也不报错（旧版本兼容）。"""
+    client = _FakeRedis(_REDIS_INFO)
+    check = check_db_instance(_inst(kind="redis"), _connect=lambda instance: client)
+
+    assert check.is_ok()
+    for key in ("累计 CPU", "AOF 文件", "RDB 保存耗时", "剩余磁盘"):
+        assert key not in check.metrics
+
+
+def test_redis_does_not_claim_host_disk_space():
+    """Redis 拿不到主机剩余磁盘——不得输出「剩余磁盘」这类会误导的字段。"""
+    info = dict(_REDIS_INFO, aof_current_size=1024)
+    client = _FakeRedis(info)
+    check = check_db_instance(_inst(kind="redis"), _connect=lambda instance: client)
+
+    assert "剩余磁盘" not in check.metrics
+    assert "磁盘使用率" not in check.metrics
+
+
+# ---------- Doris ----------
+
+
+def _doris_be(*, alive=True, avail=120 * 1024**3, total=200 * 1024**3,
+              used_pct=40, cpu_cores=16, mem_used=8 * 1024**3):
+    """构造一行 SHOW BACKENDS 结果（真实结构为字典：列名 → 值）。"""
+    return {
+        "BackendId": 10001,
+        "Host": "10.0.0.11",
+        "Alive": alive,
+        "AvailCapacity": avail,
+        "TotalCapacity": total,
+        "UsedPct": used_pct,
+        "CpuCores": cpu_cores,
+        "MemUsed": mem_used,
+    }
+
+
+def _doris_fe(*, alive=True):
+    """构造一行 SHOW FRONTENDS 结果（字典行）。"""
+    return {"Name": "fe1", "Host": "10.0.0.10", "Alive": alive}
+
+
+def _doris_handler(frontends, backends, capacity=1073741824, capacity_error=None,
+                   audit="true", audit_rows=None, audit_error=None, seen=None):
+    """构造 Doris（MySQL 协议）假处理器。
+
+    audit 为 enable_audit_plugin 的字符串值（None 表示变量不存在/读不到）；
+    audit_rows 为审计日志聚合结果行；audit_error 非空时让审计查询抛错；
+    seen 传入 list 时记录每条 (sql, params)，便于断言下推的参数。
+    """
+
+    def handler(sql, params):
+        if seen is not None:
+            seen.append((str(sql), params))
+        s = " ".join(str(sql).lower().split())
+        if s.startswith("select 1"):
+            return [(1,)]
+        if "version()" in s:
+            return [("5.1.0",)]
+        if "show frontends" in s:
+            return frontends
+        if "show backends" in s:
+            return backends
+        if "information_schema.tables" in s:
+            if capacity_error is not None:
+                raise capacity_error
+            return [(capacity,)]
+        if "enable_audit_plugin" in s:
+            return [] if audit is None else [("enable_audit_plugin", audit)]
+        if "__internal_schema.audit_log" in s:
+            if audit_error is not None:
+                raise audit_error
+            return list(audit_rows or [])
+        raise AssertionError(f"未预期的 SQL: {sql}")
+
+    return handler
+
+
+def test_doris_ok_path(monkeypatch):
+    handler = _doris_handler(
+        frontends=[_doris_fe(), _doris_fe()],
+        backends=[_doris_be(), _doris_be(), _doris_be()],
+    )
+    conn = _FakeMysqlConn(handler)
+    _install_fake_pymysql(monkeypatch, lambda **kw: conn)
+
+    check = check_db_instance(_inst(kind="doris", port=9030))
+
+    assert check.is_ok()
+    assert check.version == "5.1.0"
+    assert check.metrics["FE 节点"] == "2/2"
+    assert check.metrics["BE 节点"] == "3/3"
+    assert check.metrics["数据容量"] == "1.0 GB"
+    assert check.warnings == []
+
+
+def test_doris_backend_ratio_warning_keeps_ok(monkeypatch):
+    handler = _doris_handler(
+        frontends=[_doris_fe()],
+        backends=[_doris_be(), _doris_be(), _doris_be(), _doris_be(alive=False)],
+    )
+    conn = _FakeMysqlConn(handler)
+    check = check_db_instance(
+        _inst(kind="doris"), _connect=lambda instance: conn
+    )
+
+    assert check.is_ok()
+    assert check.metrics["BE 节点"] == "3/4"
+    assert len(check.warnings) == 1
+    assert "BE" in check.warnings[0]
+
+
+def test_doris_frontend_not_alive_fails(monkeypatch):
+    handler = _doris_handler(
+        frontends=[_doris_fe(), _doris_fe(alive=False)],
+        backends=[_doris_be()],
+    )
+    conn = _FakeMysqlConn(handler)
+    check = check_db_instance(
+        _inst(kind="doris"), _connect=lambda instance: conn
+    )
+
+    assert not check.is_ok()
+    assert check.metrics["FE 节点"] == "1/2"
+    assert any("FE" in m for m in check.messages)
+
+
+def test_doris_capacity_permission_denied_keeps_ok(monkeypatch):
+    handler = _doris_handler(
+        frontends=[_doris_fe()],
+        backends=[_doris_be()],
+        capacity_error=RuntimeError("denied"),
+    )
+    conn = _FakeMysqlConn(handler)
+    check = check_db_instance(
+        _inst(kind="doris"), _connect=lambda instance: conn
+    )
+
+    assert check.is_ok()
+    assert "数据容量" not in check.metrics
+    assert any("容量" in m for m in check.messages)
+
+
+def test_doris_driver_missing(monkeypatch):
+    monkeypatch.setitem(sys.modules, "pymysql", None)
+    check = check_db_instance(_inst(kind="doris"))
+
+    assert not check.is_ok()
+    assert any("PyMySQL" in m for m in check.messages)
+
+
+# ---------- Doris 资源指标（磁盘 / 内存 / CPU） ----------
+
+
+def test_doris_reports_disk_memory_cpu_from_backends():
+    handler = _doris_handler(
+        frontends=[_doris_fe()],
+        backends=[
+            _doris_be(avail=120 * 1024**3, used_pct=40, cpu_cores=16,
+                      mem_used=8 * 1024**3),
+        ],
+    )
+    check = _run_doris(handler)
+
+    assert check.is_ok()
+    assert check.metrics["剩余磁盘"] == "120.0 GB"
+    assert check.metrics["磁盘使用率"] == "40%（单盘最高）"
+    assert check.metrics["BE 内存"] == "8.0 GB"
+    assert check.metrics["CPU 核心"] == "16"
+
+
+def test_doris_disk_takes_tightest_backend():
+    """多台 BE 时取最紧张的一台（剩余磁盘最小值、使用率最大值）。"""
+    handler = _doris_handler(
+        frontends=[_doris_fe()],
+        backends=[
+            _doris_be(avail=120 * 1024**3, used_pct=40),
+            _doris_be(avail=9 * 1024**3, used_pct=91),
+            _doris_be(avail=50 * 1024**3, used_pct=60),
+        ],
+    )
+    check = _run_doris(handler)
+
+    assert check.metrics["剩余磁盘"] == "9.0 GB（最紧张 / 3 台 BE）"
+    assert check.metrics["磁盘使用率"] == "91%（单盘最高）"
+
+
+def test_doris_be_memory_takes_tightest():
+    handler = _doris_handler(
+        frontends=[_doris_fe()],
+        backends=[_doris_be(mem_used=8 * 1024**3), _doris_be(mem_used=2 * 1024**3)],
+    )
+    check = _run_doris(handler)
+
+    assert check.metrics["BE 内存"] == "2.0 GB"
+
+
+def test_doris_missing_resource_columns_are_tolerated():
+    """老版本 SHOW BACKENDS 缺列时不得报错，也不产生对应指标。"""
+    handler = _doris_handler(
+        frontends=[_doris_fe()],
+        backends=[{"BackendId": 1, "Host": "10.0.0.11", "Alive": True}],
+    )
+    check = _run_doris(handler)
+
+    assert check.is_ok()
+    assert check.metrics["BE 节点"] == "1/1"
+    for key in ("剩余磁盘", "磁盘使用率", "BE 内存", "CPU 核心"):
+        assert key not in check.metrics
+
+
+def test_doris_no_backends_omits_resource_metrics():
+    handler = _doris_handler(frontends=[_doris_fe()], backends=[])
+    check = _run_doris(handler)
+
+    assert "剩余磁盘" not in check.metrics
+    assert "BE 内存" not in check.metrics
+
+
+def test_doris_dict_rows_used_for_alive_counting():
+    """SHOW BACKENDS 返回字典行（真实结构）时 Alive 统计仍正确。"""
+    handler = _doris_handler(
+        frontends=[_doris_fe(), _doris_fe(alive=False)],
+        backends=[_doris_be(), _doris_be(alive=False), _doris_be()],
+    )
+    check = _run_doris(handler)
+
+    assert check.metrics["FE 节点"] == "1/2"
+    assert check.metrics["BE 节点"] == "2/3"
+    # FE 非 Alive → fail
+    assert not check.is_ok()
+
+
+def test_doris_resource_metrics_do_not_add_warnings():
+    """资源指标是展示型信息，不引入新的容量预警阈值（保持 ui doc 的阈值集合）。"""
+    handler = _doris_handler(
+        frontends=[_doris_fe()],
+        backends=[_doris_be(avail=1024**3, used_pct=99)],
+    )
+    check = _run_doris(handler)
+
+    assert check.is_ok()
+    assert check.warnings == []
+
+
+# ---------- Doris 慢 SQL（__internal_schema.audit_log） ----------
+
+
+def _doris_audit_row(
+    digest="abc123",
+    *,
+    db="appdb",
+    template="SELECT * FROM orders WHERE status = ?",
+    count=5,
+    max_ms=4200,
+    scan_rows=120000,
+    first="2026-09-12 08:30:00",
+    last="2026-09-13 09:00:00",
+):
+    """构造一行 Doris 审计日志聚合结果（列顺序与生产查询一致）。"""
+    return (digest, db, template, count, max_ms, scan_rows, first, last)
+
+
+def _run_doris(handler, **overrides):
+    conn = _FakeMysqlConn(handler)
+    return check_db_instance(
+        _inst(kind="doris", port=9030, **overrides), _connect=lambda instance: conn
+    )
+
+
+def test_doris_slow_sql_none_keeps_ok_without_warning():
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()], audit_rows=[]
+    )
+    check = _run_doris(handler)
+
+    assert check.is_ok()
+    assert check.metrics["慢SQL"] == "无"
+    assert check.slow_queries == []
+    assert check.warnings == []
+
+
+def test_doris_slow_sql_hits_warn_but_keep_ok():
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        audit_rows=[_doris_audit_row()],
+    )
+    check = _run_doris(handler)
+
+    assert check.is_ok()
+    assert check.metrics["慢SQL"] == "1 条（最慢 4.2s · 近 7 天）"
+    assert len(check.warnings) == 1
+    assert "1 条慢 SQL" in check.warnings[0]
+    assert "4.2s" in check.warnings[0]
+    assert "120000 行" in check.warnings[0]
+    assert "SELECT * FROM orders" in check.warnings[0]
+
+
+def test_doris_slow_sql_detail_fields():
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        audit_rows=[_doris_audit_row()],
+    )
+    check = _run_doris(handler)
+
+    assert len(check.slow_queries) == 1
+    entry = check.slow_queries[0]
+    assert entry.sql_template == "SELECT * FROM orders WHERE status = ?"
+    assert entry.schema == "appdb"
+    assert entry.count == 5
+    assert entry.max_ms == 4200.0
+    assert entry.rows_examined == 120000
+    # 审计日志不记录返回行数，保持 0（报告以「-」展示）
+    assert entry.rows_sent == 0
+    # 平均耗时不可得，保持 0；有窗口内首次/最近一次时间
+    assert entry.avg_ms == 0.0
+    assert entry.first_seen == datetime(2026, 9, 12, 8, 30, 0)
+    assert entry.last_seen == datetime(2026, 9, 13, 9, 0, 0)
+    assert entry.sources["类型"] == "Doris"
+    assert entry.source_label() == "Doris"
+
+
+def test_doris_slow_sql_query_uses_threshold_window_and_limit():
+    seen: list = []
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        audit_rows=[_doris_audit_row()], seen=seen,
+    )
+    _run_doris(handler)
+
+    calls = [
+        (s, p) for (s, p) in seen if "__internal_schema.audit_log" in s.lower()
+    ]
+    assert calls, "应查询审计日志"
+    sql, params = calls[0]
+    assert params[0] == DB_SLOW_SQL_DEFAULT_SECONDS * 1000.0, "阈值以毫秒下推"
+    assert params[2] == DB_DORIS_SLOW_SQL_TOP_N, "条数上限下推"
+    # 窗口起点 ≈ now - 回看天数
+    cutoff = datetime.strptime(params[1], "%Y-%m-%d %H:%M:%S")
+    delta = datetime.now() - cutoff
+    assert abs(delta.days - DB_DORIS_SLOW_SQL_LOOKBACK_DAYS) <= 1
+    # 只统计成功状态的查询，并按最慢耗时降序
+    assert "state in ('eof', 'ok')" in sql.lower()
+    assert "is_query = 1" in sql.lower()
+    assert "order by max_query_time_ms desc" in sql.lower()
+
+
+def test_doris_slow_sql_uses_injected_now_for_window():
+    seen: list = []
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        audit_rows=[], seen=seen,
+    )
+    check_db_instance(
+        _inst(kind="doris", port=9030),
+        now=datetime(2026, 9, 13, 12, 0, 0),
+        _connect=lambda instance: _FakeMysqlConn(handler),
+    )
+
+    calls = [(s, p) for (s, p) in seen if "__internal_schema.audit_log" in s.lower()]
+    assert calls and calls[0][1][1] == "2026-09-06 12:00:00"
+
+
+def test_doris_slow_sql_multiple_entries_sorted_by_max():
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        audit_rows=[
+            _doris_audit_row("d1", template="SELECT slow_a", max_ms=5000),
+            _doris_audit_row("d2", template="SELECT slow_b", max_ms=2000),
+        ],
+    )
+    check = _run_doris(handler)
+
+    assert check.metrics["慢SQL"] == "2 条（最慢 5s · 近 7 天）"
+    # 顺序保持数据库返回顺序
+    assert [e.sql_template for e in check.slow_queries] == [
+        "SELECT slow_a", "SELECT slow_b",
+    ]
+    assert "5s" in check.warnings[0]
+
+
+def test_doris_slow_sql_audit_disabled_keeps_ok():
+    """审计日志未开启（Doris 默认）：跳过指标、给出可操作的提示，不影响结论。"""
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()], audit="false",
+    )
+    check = _run_doris(handler)
+
+    assert check.is_ok()
+    assert "慢SQL" not in check.metrics
+    assert check.slow_queries == []
+    assert any("审计日志未开启" in m for m in check.messages)
+    assert any("enable_audit_plugin" in m for m in check.messages)
+
+
+def test_doris_slow_sql_audit_variable_missing_still_queries():
+    """读不到 enable_audit_plugin（老版本/无权限）时仍应尝试查询。"""
+    seen: list = []
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        audit=None, audit_rows=[_doris_audit_row()], seen=seen,
+    )
+    check = _run_doris(handler)
+
+    assert check.is_ok()
+    assert check.metrics["慢SQL"] == "1 条（最慢 4.2s · 近 7 天）"
+    assert any("__internal_schema.audit_log" in s.lower() for (s, _p) in seen)
+
+
+def test_doris_slow_sql_permission_denied_keeps_ok():
+    """审计表不存在/无权限：只记 messages 并跳过该指标。"""
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        audit_error=RuntimeError("Table not found: audit_log"),
+    )
+    check = _run_doris(handler)
+
+    assert check.is_ok()
+    assert "慢SQL" not in check.metrics
+    assert check.slow_queries == []
+    assert any("慢 SQL" in m and "查询失败" in m for m in check.messages)
+
+
+def test_doris_slow_sql_entry_skips_malformed_rows():
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        audit_rows=[
+            ("only-three", "db", "SELECT x"),          # 列数不足 → 跳过
+            _doris_audit_row("d9", template="SELECT good", max_ms=1500),
+        ],
+    )
+    check = _run_doris(handler)
+
+    assert [e.sql_template for e in check.slow_queries] == ["SELECT good"]
+    assert check.metrics["慢SQL"] == "1 条（最慢 1.5s · 近 7 天）"
+
+
+def test_doris_slow_sql_entry_tolerates_null_cells():
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        audit_rows=[(None, None, None, None, None, None, None, None)],
+    )
+    check = _run_doris(handler)
+
+    entry = check.slow_queries[0]
+    assert entry.sql_template == ""
+    assert entry.count == 0
+    assert entry.max_ms == 0.0
+    assert entry.first_seen is None and entry.last_seen is None
+
+
+def test_doris_slow_sql_falls_back_to_digest_when_template_empty():
+    """stmt 可能被审计长度限制截断/为空，此时用 digest 兜底展示。"""
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        audit_rows=[_doris_audit_row("digest_xyz", template=None)],
+    )
+    check = _run_doris(handler)
+
+    assert check.slow_queries[0].sql_template == "digest_xyz"
+
+
+def test_doris_slow_sql_zero_top_n_skips_query():
+    seen: list = []
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        audit_rows=[_doris_audit_row()], seen=seen,
+    )
+    import iims.core.db_checkers as db_checkers_mod
+
+    original = db_checkers_mod.DB_DORIS_SLOW_SQL_TOP_N
+    try:
+        db_checkers_mod.DB_DORIS_SLOW_SQL_TOP_N = 0
+        check = _run_doris(handler)
+    finally:
+        db_checkers_mod.DB_DORIS_SLOW_SQL_TOP_N = original
+
+    assert check.is_ok()
+    assert "慢SQL" not in check.metrics
+    assert not [
+        s for (s, _p) in seen if "__internal_schema.audit_log" in s.lower()
+    ], "TOP_N=0 时不应查询审计日志"
+
+
+# ---------- 其他 ----------
+
+
+def test_unsupported_kind_fails():
+    check = check_db_instance(_inst(kind="oracle"))
+
+    assert not check.is_ok()
+    assert any("不支持" in m for m in check.messages)

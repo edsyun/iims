@@ -1,0 +1,162 @@
+"""数据模型层：巡检目标、单项结果与整体报告的数据结构（dataclass）。
+
+不依赖任何 Qt 符号，仅使用标准库。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from urllib.parse import urlparse
+
+__all__ = [
+    "Target",
+    "TargetCheck",
+    "InspectionReport",
+    "validate_target",
+    "system_of",
+    "app_of",
+]
+
+# 目标名称约定「系统名-应用名」时的分隔符与兜底分组名
+_SEPARATOR = "-"
+_UNGROUPED = "未分组"
+
+
+def system_of(name: str) -> str:
+    """从「系统名-应用名」中提取系统名；无法识别时归入“未分组”。
+
+    名称以第一个 '-' 之前的部分作为系统名；无分隔符或系统名为空时归入“未分组”。
+    首页列表分组与巡检报告分组共用此规则，保证两处展示一致。
+    """
+    head, sep, _tail = (name or "").partition(_SEPARATOR)
+    head = head.strip()
+    return head if sep and head else _UNGROUPED
+
+
+def app_of(name: str) -> str:
+    """从「系统名-应用名」中提取应用名；无分隔符时返回原名称。
+
+    报告已按系统分组，系统名由分组标题体现，故应用列只显示应用名以避免重复；
+    仅当名称中不含分隔符或分隔符后为空时，才回退为完整名称。
+    """
+    _head, sep, tail = (name or "").partition(_SEPARATOR)
+    tail = tail.strip()
+    return tail if sep and tail else (name or "")
+
+
+@dataclass
+class Target:
+    """一个待巡检的 HTTPS 目标。"""
+
+    name: str
+    url: str
+    expected_status: int | None = None
+    timeout_seconds: float = 5.0
+    enabled: bool = True
+    note: str = ""
+    skip_verify: bool = True  # True：跳过证书链校验（内网/自签名证书场景）
+
+    def to_dict(self) -> dict:
+        """序列化为可写入 JSON 的字典。"""
+        return {
+            "name": self.name,
+            "url": self.url,
+            "expected_status": self.expected_status,
+            "timeout_seconds": self.timeout_seconds,
+            "enabled": self.enabled,
+            "note": self.note,
+            "skip_verify": self.skip_verify,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Target":
+        """从字典还原；缺失字段使用默认值容错。"""
+        return cls(
+            name=str(data.get("name") or ""),
+            url=str(data.get("url") or ""),
+            expected_status=data.get("expected_status"),
+            timeout_seconds=float(data.get("timeout_seconds") or 5.0),
+            enabled=bool(data.get("enabled", True)),
+            note=str(data.get("note") or ""),
+            skip_verify=bool(data.get("skip_verify", True)),
+        )
+
+
+def validate_target(name: str, url: str, expected_status: int | None, timeout_seconds) -> list[str]:
+    """校验目标字段，返回错误信息列表（空列表表示通过）。
+
+    规则：name 非空；url 必须可解析且 scheme 为 https、带主机名；
+    expected_status 若给出必须是 100~599 的整数；timeout_seconds 必须 > 0。
+    """
+    errors: list[str] = []
+    if not name or not str(name).strip():
+        errors.append("名称不能为空")
+    raw_url = str(url or "")
+    parsed = None
+    try:
+        parsed = urlparse(raw_url)
+    except ValueError:  # pragma: no cover - 极少触发，防御即可
+        parsed = None
+    if not raw_url or parsed is None or parsed.scheme.lower() not in ("https", "http"):
+        errors.append("URL 必须以 http:// 或 https:// 开头")
+    elif not parsed.netloc:
+        errors.append("URL 缺少主机名")
+    if expected_status is not None:
+        if (
+            isinstance(expected_status, bool)
+            or not isinstance(expected_status, int)
+            or not (100 <= expected_status <= 599)
+        ):
+            errors.append("期望状态码必须是 100~599 的整数")
+    if (
+        isinstance(timeout_seconds, bool)
+        or not isinstance(timeout_seconds, (int, float))
+        or timeout_seconds <= 0
+    ):
+        errors.append("超时时间必须大于 0 秒")
+    return errors
+
+
+@dataclass
+class TargetCheck:
+    """单项目标的一次巡检结果。"""
+
+    target: Target
+    verdict: str  # 取值 'ok' | 'fail'
+    warning: bool = False  # 证书剩余有效期 <= 预警阈值（不改变 ok 判定）
+    http_status: int | None = None
+    elapsed_ms: float | None = None
+    dns_ok: bool = False
+    dns_ips: list[str] = field(default_factory=list)
+    cert_not_after: str | None = None  # 本地时间，格式 YYYY-MM-DD HH:MM（由 UTC 转换）
+    cert_days_left: float | None = None
+    cert_expired: bool = False
+    messages: list[str] = field(default_factory=list)  # 可读中文提示/原因
+
+    def is_ok(self) -> bool:
+        """verdict == 'ok' 即视为正常。"""
+        return self.verdict == "ok"
+
+
+@dataclass
+class InspectionReport:
+    """一次巡检的整体结果。"""
+
+    started_at: datetime
+    finished_at: datetime | None = None
+    checks: list[TargetCheck] = field(default_factory=list)
+    stopped: bool = False
+
+    def ok_count(self) -> int:
+        return sum(1 for c in self.checks if c.is_ok())
+
+    def fail_count(self) -> int:
+        return sum(1 for c in self.checks if not c.is_ok())
+
+    def warn_count(self) -> int:
+        """证书预警数：verdict 为 ok 且 warning 为 True 的项。"""
+        return sum(1 for c in self.checks if c.warning and c.is_ok())
+
+    def total(self) -> int:
+        return len(self.checks)

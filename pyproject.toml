@@ -1,0 +1,35 @@
+[project]
+name = "iims"
+version = "0.1.0"
+description = "Intelligent Inspection Management System（IIMS）—— 跨平台桌面 HTTPS 巡检工具（core：巡检核心引擎；ui：PySide6 界面层）"
+requires-python = ">=3.11"
+dependencies = [
+    "PySide6>=6.6",
+    "requests>=2.31",
+    "certifi>=2023.7.22",
+    # 数据库巡检：MySQL 与 Doris（MySQL 协议）共用 PyMySQL，Redis 用 redis-py。
+    # 两者均为纯 Python，打包友好；驱动在 db_checkers 内延迟导入。
+    "PyMySQL>=1.1",
+    "redis>=5.0",
+]
+
+[project.scripts]
+iims = "iims.cli:main"
+
+[project.optional-dependencies]
+test = [
+    "pytest>=8",
+]
+build = [
+    "nuitka>=2.7",
+]
+
+[tool.setuptools]
+# 必须显式声明包列表：扁平布局下 setuptools 自动发现会把根目录的 assets/ 也当成
+# 顶层包（缺 __init__.py 也不例外），导致 `pip install -e .` 报
+# "Multiple top-level packages discovered"。docs/ 在 setuptools 的默认排除列表里，
+# 不受影响。新增 Python 包时记得同步这里。
+packages = ["iims", "iims.core", "iims.ui"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

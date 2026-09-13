@@ -1,0 +1,915 @@
+"""数据库检查器：按类型直连数据库，采集可用性与基础容量指标。
+
+全部为普通函数，不依赖任何 Qt 符号。驱动（PyMySQL / redis）采用**延迟导入**：
+- 未安装时抛出 `DbDriverMissingError`，由 `check_db_instance` 兜底转为中文 `fail`；
+- 测试通过 `_connect` 注入或 monkeypatch `pymysql.connect` / `redis.Redis`，
+  不依赖真实数据库。
+
+约定（对齐 core/checkers.py）：
+- 容量预警写入 `warnings`（人类可读中文句子），**不改变 verdict**（仍算 ok）；
+- 部分指标查询失败只写入 `messages` 并跳过该指标，不影响可用性结论；
+- 顶层 `try/except` 兜底：任何异常都转为中文 `messages` 且 `verdict='fail'`。
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from datetime import datetime, timedelta
+
+from .config import (
+    DB_BE_ALIVE_WARN_RATIO,
+    DB_CONN_WARN_RATIO,
+    DB_DORIS_SLOW_SQL_LOOKBACK_DAYS,
+    DB_DORIS_SLOW_SQL_TOP_N,
+    DB_MEM_WARN_RATIO,
+    DB_SLOW_SQL_DEFAULT_SECONDS,
+    DB_SLOW_SQL_TOP_N,
+)
+from .db_models import DbCheck, DbInstance, SlowSqlEntry
+
+__all__ = ["check_db_instance", "DbDriverMissingError"]
+
+#: INFO keyspace 形如 'db0:keys=1000,expires=10' 的条目名
+_KEYSPACE_KEY_RE = re.compile(r"db\d+")
+
+
+class DbDriverMissingError(RuntimeError):
+    """数据库驱动未安装（延迟导入失败）。"""
+
+
+def check_db_instance(
+    instance: DbInstance,
+    now: datetime | None = None,
+    _connect=None,
+) -> DbCheck:
+    """对单个数据库实例执行巡检并给出判定。
+
+    内部按 `instance.kind` 分派到 `_check_mysql` / `_check_redis` / `_check_doris`。
+    连接成功即视为可用（verdict='ok'）；容量接近阈值写入 `warnings`，不改变 verdict。
+
+    注入参数 `_connect` 为 `Callable[[DbInstance], connection]`，便于离线测试替换
+    真实驱动；`now` 为本次巡检的基准时间（Doris 审计日志的回看窗口起点按它计算，
+    不传则取当前时间），同时用于对齐 `checkers.check_target` 的签名。
+    """
+    start = time.perf_counter()
+    try:
+        if instance.kind == "mysql":
+            return _check_mysql(instance, start, _connect)
+        if instance.kind == "redis":
+            return _check_redis(instance, start, _connect)
+        if instance.kind == "doris":
+            return _check_doris(instance, start, _connect, now)
+        return DbCheck(
+            instance=instance,
+            verdict="fail",
+            elapsed_ms=_elapsed_ms(start),
+            messages=[f"不支持的数据库类型：{instance.kind}"],
+        )
+    except DbDriverMissingError as exc:
+        return DbCheck(
+            instance=instance,
+            verdict="fail",
+            elapsed_ms=_elapsed_ms(start),
+            messages=[str(exc)],
+        )
+    except Exception as exc:  # noqa: BLE001 - 兜底：任何异常都转为可读中文
+        return DbCheck(
+            instance=instance,
+            verdict="fail",
+            elapsed_ms=_elapsed_ms(start),
+            messages=[_describe_error(exc)],
+        )
+
+
+# ---------- 连接（延迟导入驱动） ----------
+
+
+def _open_mysql(instance: DbInstance, _connect):
+    """打开 MySQL/Doris 连接（Doris 复用 MySQL 协议与 PyMySQL 驱动）。"""
+    if _connect is not None:
+        return _connect(instance)
+    try:
+        import pymysql
+    except ImportError as exc:
+        raise DbDriverMissingError(
+            "未安装 PyMySQL 驱动，请先安装：pip install PyMySQL"
+        ) from exc
+    return pymysql.connect(
+        host=instance.host,
+        port=int(instance.port),
+        user=instance.username or None,
+        password=instance.password or None,
+        database=instance.database or None,
+        connect_timeout=instance.timeout_seconds,
+        read_timeout=instance.timeout_seconds,
+        write_timeout=instance.timeout_seconds,
+    )
+
+
+def _open_redis(instance: DbInstance, _connect):
+    """打开 Redis 客户端。"""
+    if _connect is not None:
+        return _connect(instance)
+    try:
+        import redis
+    except ImportError as exc:
+        raise DbDriverMissingError(
+            "未安装 redis 驱动，请先安装：pip install redis"
+        ) from exc
+    db_raw = str(instance.database).strip()
+    db = int(db_raw) if db_raw.isdigit() else 0
+    return redis.Redis(
+        host=instance.host,
+        port=int(instance.port),
+        username=instance.username or None,
+        password=instance.password or None,
+        db=db,
+        socket_connect_timeout=instance.timeout_seconds,
+        socket_timeout=instance.timeout_seconds,
+        decode_responses=True,
+    )
+
+
+# ---------- MySQL ----------
+
+
+def _check_mysql(instance: DbInstance, start: float, _connect) -> DbCheck:
+    conn = _open_mysql(instance, _connect)
+    try:
+        cur = conn.cursor()
+        try:
+            _fetch_rows(cur, "SELECT 1")
+            metrics: dict[str, str] = {}
+            warnings: list[str] = []
+            messages: list[str] = []
+            slow_entries: list[SlowSqlEntry] = []
+            version = _fetch_scalar(cur, "SELECT VERSION()")
+            if version is not None:
+                metrics["版本"] = str(version)
+            _collect_mysql_connections(cur, metrics, warnings, messages)
+            _collect_mysql_buffer_pool(cur, metrics, messages)
+            _collect_mysql_uptime(cur, metrics, messages)
+            _collect_capacity(cur, instance, metrics, messages)
+            _collect_mysql_slow_queries(cur, metrics, warnings, messages, slow_entries)
+        finally:
+            cur.close()
+        return DbCheck(
+            instance=instance,
+            verdict="ok",
+            elapsed_ms=_elapsed_ms(start),
+            version=str(version) if version is not None else None,
+            metrics=metrics,
+            warnings=warnings,
+            messages=messages,
+            slow_queries=slow_entries,
+        )
+    finally:
+        conn.close()
+
+
+def _collect_mysql_connections(cur, metrics, warnings, messages) -> None:
+    def gather():
+        threads = _show_number(cur, "SHOW GLOBAL STATUS LIKE 'Threads_connected'")
+        maximum = _show_number(cur, "SHOW GLOBAL VARIABLES LIKE 'max_connections'")
+        return threads, maximum
+
+    result = _guard(messages, "连接数使用率", gather)
+    if not result:
+        return
+    threads, maximum = result
+    if threads is None or not maximum:
+        return
+    ratio = threads / maximum
+    metrics["连接数使用率"] = f"{threads}/{maximum}（{ratio * 100:.0f}%）"
+    if ratio >= DB_CONN_WARN_RATIO:
+        warnings.append(f"连接数使用率已达 {ratio * 100:.0f}%，接近上限")
+
+
+def _collect_mysql_buffer_pool(cur, metrics, messages) -> None:
+    """采集 InnoDB 缓冲池占用率（MySQL 侧唯一与「内存」相关的可读指标）。
+
+    MySQL 通过 SQL 协议拿不到主机 CPU / RAM / 磁盘空间，能反映内存压力的只有
+    缓冲池：`Innodb_buffer_pool_pages_data / Innodb_buffer_pool_pages_total`。
+    它是**实例内部**的内存占用率，不是主机内存使用率——主机级指标需 OS 侧采集
+    （不在本设计内），因此报告里对 MySQL 不输出「剩余磁盘」等字段。
+    """
+    def gather():
+        used = _show_number(cur, "SHOW GLOBAL STATUS LIKE 'Innodb_buffer_pool_pages_data'")
+        total = _show_number(cur, "SHOW GLOBAL STATUS LIKE 'Innodb_buffer_pool_pages_total'")
+        return used, total
+
+    result = _guard(messages, "缓冲池占用", gather)
+    if not result:
+        return
+    used, total = result
+    if used is None or not total:
+        return
+    metrics["缓冲池占用"] = f"{used / total * 100:.0f}%"
+
+
+def _collect_mysql_uptime(cur, metrics, messages) -> None:
+    uptime = _guard(
+        messages, "运行时长", lambda: _show_number(cur, "SHOW GLOBAL STATUS LIKE 'Uptime'")
+    )
+    if uptime is None:
+        return
+    metrics["运行时长"] = _format_duration(uptime)
+
+
+def _collect_capacity(cur, instance: DbInstance, metrics, messages) -> None:
+    def gather():
+        base = (
+            "SELECT COALESCE(SUM(DATA_LENGTH + INDEX_LENGTH), 0) AS total "
+            "FROM information_schema.TABLES"
+        )
+        if instance.database:
+            rows = _fetch_rows(cur, base + " WHERE TABLE_SCHEMA=%s", instance.database)
+        else:
+            rows = _fetch_rows(cur, base)
+        if not rows or not rows[0] or rows[0][0] is None:
+            return None
+        return _to_int(rows[0][0])
+
+    total = _guard(messages, "数据容量", gather)
+    if total is None:
+        return
+    metrics["数据容量"] = _format_bytes(total)
+
+
+#: performance_schema 计时器单位为皮秒
+_P_S_TIMER_PS = 1e12
+
+#: TopN 明细列顺序（与 _slow_sql_entry 的解包顺序严格一致）
+_SLOW_SQL_COLUMNS = (
+    "DIGEST_TEXT",
+    "SCHEMA_NAME",
+    "COUNT_STAR",
+    "AVG_TIMER_WAIT",
+    "MAX_TIMER_WAIT",
+    "SUM_ROWS_EXAMINED",
+    "SUM_ROWS_SENT",
+    "FIRST_SEEN",
+)
+
+
+#: 慢 SQL 计数（按最慢一次 MAX_TIMER_WAIT 与阈值比较）
+_SLOW_SQL_COUNT_SQL = (
+    "SELECT COUNT(*) FROM performance_schema.events_statements_summary_by_digest "
+    "WHERE DIGEST_TEXT IS NOT NULL AND MAX_TIMER_WAIT >= %s"
+)
+
+#: 慢 SQL TopN 明细（按平均耗时降序；占位符依次为阈值、条数上限）
+_SLOW_SQL_TOP_SQL = (
+    "SELECT " + ", ".join(_SLOW_SQL_COLUMNS) + " "
+    "FROM performance_schema.events_statements_summary_by_digest "
+    "WHERE DIGEST_TEXT IS NOT NULL AND MAX_TIMER_WAIT >= %s "
+    "ORDER BY AVG_TIMER_WAIT DESC"
+)
+
+
+def _collect_mysql_slow_queries(
+    cur, metrics, warnings, messages, slow_entries: list
+) -> None:
+    """用 performance_schema 的 digest 累计统计采集慢 SQL（只读，不依赖慢日志文件）。
+
+    阈值取实例自身的 `long_query_time`，读不到时回退 `DB_SLOW_SQL_DEFAULT_SECONDS`。
+    口径为**单次累计快照**（自实例启动以来），不做跨次差分。命中即为性能预警：
+    汇总写入 metrics、明细追加到 `slow_entries` 并在 warnings 追加中文说明，
+    **不改变 verdict**；无 `PROCESS` 权限或 performance_schema 关闭时只记 messages
+    并跳过该指标。
+
+    明细按 `AVG_TIMER_WAIT`（平均耗时）降序取前 `DB_SLOW_SQL_TOP_N` 条，与「慢 SQL
+    监控」页要求的排序口径一致；计数仍按 `MAX_TIMER_WAIT`（最慢一次）与阈值比较，
+    避免「单次偶发很慢但平均不慢」的语句被漏掉。
+    """
+
+    def gather():
+        threshold = _show_float(cur, "SHOW GLOBAL VARIABLES LIKE 'long_query_time'")
+        if threshold is None or threshold <= 0:
+            threshold = DB_SLOW_SQL_DEFAULT_SECONDS
+        limit_ps = threshold * _P_S_TIMER_PS
+        count = _to_int(
+            _fetch_scalar(cur, _SLOW_SQL_COUNT_SQL, limit_ps)
+        ) or 0
+        if count == 0 or DB_SLOW_SQL_TOP_N <= 0:
+            return count, []
+        rows = _fetch_rows(
+            cur, _SLOW_SQL_TOP_SQL + " LIMIT %s", (limit_ps, int(DB_SLOW_SQL_TOP_N))
+        )
+        entries = [
+            entry for entry in (_slow_sql_entry(row) for row in rows) if entry is not None
+        ]
+        return count, entries
+
+    result = _guard(messages, "慢 SQL", gather)
+    if result is None:
+        return
+    count, entries = result
+    if count == 0:
+        metrics["慢SQL"] = "无"
+        return
+    worst = entries[0] if entries else None
+    worst_ms = worst.max_ms if worst is not None else None
+    worst_text = _format_seconds(worst_ms / 1000.0) if worst_ms is not None else "未知"
+    metrics["慢SQL"] = f"{count} 条（最慢 {worst_text}）"
+    detail = f"：{_shorten(worst.sql_template)}" if worst is not None else ""
+    extra = ""
+    if worst is not None and worst.rows_examined:
+        extra = f"，单次最多扫描 {worst.rows_examined} 行"
+    warnings.append(f"存在 {count} 条慢 SQL，最慢 {worst_text}{extra}{detail}")
+    slow_entries.extend(entries)
+
+
+def _slow_sql_entry(row) -> SlowSqlEntry | None:
+    """把一行 performance_schema 结果转为 SlowSqlEntry；列数不足时返回 None。
+
+    计时列单位为皮秒，统一换算为毫秒（保留 1 位小数，避免报告里出现长浮点串）。
+    """
+    if not row or len(row) < len(_SLOW_SQL_COLUMNS):
+        return None
+    (
+        digest_text,
+        schema_name,
+        count_star,
+        avg_timer_wait,
+        max_timer_wait,
+        rows_examined,
+        rows_sent,
+        first_seen,
+    ) = row[: len(_SLOW_SQL_COLUMNS)]
+    return SlowSqlEntry(
+        # 查询已过滤 NULL，但此处仍按空串兜底，避免出现字面量 "None"
+        sql_template=_shorten(digest_text or "", limit=200),
+        schema=str(schema_name or ""),
+        count=_to_int(count_star) or 0,
+        avg_ms=_ps_to_ms(avg_timer_wait),
+        max_ms=_ps_to_ms(max_timer_wait),
+        rows_examined=_to_int(rows_examined) or 0,
+        rows_sent=_to_int(rows_sent) or 0,
+        first_seen=_to_datetime(first_seen),
+    )
+
+
+def _ps_to_ms(value) -> float:
+    """皮秒 → 毫秒（保留 1 位小数）。"""
+    number = _to_float(value)
+    if number is None:
+        return 0.0
+    return round(number / _P_S_TIMER_PS * 1000.0, 1)
+
+
+def _to_datetime(value) -> datetime | None:
+    """容错解析时间列：已是 datetime 直接返回，字符串按常见格式尝试解析。"""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value
+    text = str(value).strip()
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+# ---------- Doris 慢 SQL（__internal_schema.audit_log） ----------
+
+#: 审计日志聚合列顺序（与 _doris_slow_sql_entry 的解包顺序严格一致）
+_DORIS_AUDIT_COLUMNS = (
+    "sql_digest",
+    "db",
+    "sql_template",
+    "exec_count",
+    "max_query_time_ms",
+    "total_scan_rows",
+    "first_time",
+    "last_time",
+)
+
+#: Doris 审计日志仅记录「执行成功」的查询：EOF/OK 为成功，ERR 为失败
+_DORIS_OK_STATES = ("EOF", "OK")
+
+
+def _collect_doris_slow_queries(
+    cur, metrics, warnings, messages, slow_entries: list, now: datetime | None = None
+) -> None:
+    """用 `__internal_schema.audit_log` 采集 Doris 慢 SQL（只读，不做写操作）。
+
+    Doris 没有 MySQL 的 `performance_schema` 与 `long_query_time`，审计日志表
+    （2.1 起提供，按天分区、默认保留 30 天）才是官方的慢查询排查数据源。本函数：
+
+    - 阈值取 `DB_SLOW_SQL_DEFAULT_SECONDS`，回看窗口取 `DB_DORIS_SLOW_SQL_LOOKBACK_DAYS`；
+    - 按 `sql_digest` 聚合，使口径与 MySQL 侧一致（一条模板一行，含执行次数/最慢耗时）；
+    - 只统计成功状态的查询（`state` 为 EOF/OK），失败语句不应算作慢查询；
+    - 按最慢耗时降序取前 `DB_DORIS_SLOW_SQL_TOP_N` 条。
+
+    审计日志未开启（`enable_audit_plugin=false`，Doris 默认关闭）时：只记 messages
+    并跳过该指标，**不影响可用性结论**；表不存在或无权限同样走这条降级路径。
+    """
+
+    def gather():
+        # 审计日志默认关闭；显式读到 false 时直接跳过，避免无谓的失败查询
+        if _doris_audit_disabled(cur):
+            messages.append(
+                "慢 SQL 跳过：Doris 审计日志未开启"
+                "（需 set global enable_audit_plugin = true）"
+            )
+            return None
+        if DB_DORIS_SLOW_SQL_TOP_N <= 0:
+            return None
+        threshold_ms = DB_SLOW_SQL_DEFAULT_SECONDS * 1000.0
+        cutoff = (now or datetime.now()) - timedelta(
+            days=DB_DORIS_SLOW_SQL_LOOKBACK_DAYS
+        )
+        return _fetch_rows(
+            cur,
+            _DORIS_SLOW_SQL_SQL + " LIMIT %s",
+            (
+                threshold_ms,
+                cutoff.strftime("%Y-%m-%d %H:%M:%S"),
+                int(max(0, DB_DORIS_SLOW_SQL_TOP_N)),
+            ),
+        )
+
+    rows = _guard(messages, "慢 SQL", gather)
+    if rows is None:
+        return
+    entries = [
+        entry for entry in (_doris_slow_sql_entry(row) for row in rows) if entry is not None
+    ]
+    if not entries:
+        metrics["慢SQL"] = "无"
+        return
+    worst = max(entries, key=lambda entry: entry.max_ms)
+    worst_text = _format_seconds(worst.max_ms / 1000.0)
+    metrics["慢SQL"] = (
+        f"{len(entries)} 条（最慢 {worst_text} · 近 {DB_DORIS_SLOW_SQL_LOOKBACK_DAYS} 天）"
+    )
+    extra = f"，单次最多扫描 {worst.rows_examined} 行" if worst.rows_examined else ""
+    detail = f"：{_shorten(worst.sql_template)}" if worst.sql_template else ""
+    warnings.append(f"存在 {len(entries)} 条慢 SQL，最慢 {worst_text}{extra}{detail}")
+    slow_entries.extend(entries)
+
+
+def _doris_audit_disabled(cur) -> bool:
+    """审计日志是否被显式关闭；读不到该变量（老版本/无权限）时按未关闭处理。"""
+    try:
+        rows = _fetch_rows(cur, "SHOW GLOBAL VARIABLES LIKE 'enable_audit_plugin'")
+    except Exception:  # noqa: BLE001 - 读不到变量不应影响后续尝试
+        return False
+    if not rows or len(rows[0]) < 2:
+        return False
+    return str(rows[0][1]).strip().lower() in ("false", "0", "off")
+
+
+#: Doris 慢 SQL 聚合（占位符依次为：阈值毫秒、窗口起点、条数上限）
+_DORIS_SLOW_SQL_SQL = (
+    "SELECT sql_digest, db, MAX(stmt) AS sql_template, COUNT(*) AS exec_count, "
+    "MAX(query_time) AS max_query_time_ms, SUM(scan_rows) AS total_scan_rows, "
+    "MIN(time) AS first_time, MAX(time) AS last_time "
+    "FROM __internal_schema.audit_log "
+    "WHERE is_query = 1 AND state IN ('EOF', 'OK') "
+    "AND query_time >= %s AND time >= %s "
+    "GROUP BY sql_digest, db "
+    "ORDER BY max_query_time_ms DESC"
+)
+
+
+def _doris_slow_sql_entry(row) -> SlowSqlEntry | None:
+    """把一行 Doris 审计日志聚合结果转为 SlowSqlEntry；列数不足时返回 None。
+
+    Doris 审计日志不记录返回行数，`rows_sent` 保持 0（报告以「-」展示）；
+    平均耗时也不可得（只有最慢耗时），故 `avg_ms` 保持 0、`count` 为窗口内执行次数。
+    """
+    if not row or len(row) < len(_DORIS_AUDIT_COLUMNS):
+        return None
+    (
+        sql_digest,
+        schema_name,
+        sql_template,
+        exec_count,
+        max_query_time_ms,
+        total_scan_rows,
+        first_time,
+        last_time,
+    ) = row[: len(_DORIS_AUDIT_COLUMNS)]
+    return SlowSqlEntry(
+        sql_template=_shorten(sql_template or sql_digest or "", limit=200),
+        schema=str(schema_name or ""),
+        count=_to_int(exec_count) or 0,
+        max_ms=round(_to_float(max_query_time_ms) or 0.0, 1),
+        rows_examined=_to_int(total_scan_rows) or 0,
+        first_seen=_to_datetime(first_time),
+        last_seen=_to_datetime(last_time),
+        sources={"类型": "Doris", "来源": "__internal_schema.audit_log"},
+    )
+
+
+# ---------- Redis ----------
+
+
+def _check_redis(instance: DbInstance, start: float, _connect) -> DbCheck:
+    client = _open_redis(instance, _connect)
+    try:
+        metrics: dict[str, str] = {}
+        warnings: list[str] = []
+        messages: list[str] = []
+        if not _is_pong(client.ping()):
+            return DbCheck(
+                instance=instance,
+                verdict="fail",
+                elapsed_ms=_elapsed_ms(start),
+                metrics=metrics,
+                messages=["PING 未返回 PONG，实例不可用"],
+            )
+        info = _guard(messages, "INFO", client.info) or {}
+        version = info.get("redis_version")
+        if version:
+            metrics["版本"] = str(version)
+        _collect_redis_memory(info, metrics, warnings)
+        clients = _to_int(info.get("connected_clients"))
+        if clients is not None:
+            metrics["客户端连接数"] = str(clients)
+        keys = _parse_keyspace(info)
+        if keys is not None:
+            metrics["键数量"] = str(keys)
+        hits = _to_int(info.get("keyspace_hits"))
+        misses = _to_int(info.get("keyspace_misses"))
+        if hits is not None and misses is not None and (hits + misses) > 0:
+            metrics["命中率"] = f"{hits / (hits + misses) * 100:.1f}%"
+        _collect_redis_resources(info, metrics)
+        return DbCheck(
+            instance=instance,
+            verdict="ok",
+            elapsed_ms=_elapsed_ms(start),
+            version=str(version) if version else None,
+            metrics=metrics,
+            warnings=warnings,
+            messages=messages,
+        )
+    finally:
+        client.close()
+
+
+def _collect_redis_memory(info: dict, metrics, warnings) -> None:
+    used = _to_int(info.get("used_memory"))
+    maximum = _to_int(info.get("maxmemory")) or 0
+    if used is None:
+        return
+    if maximum > 0:
+        ratio = used / maximum
+        metrics["内存使用"] = (
+            f"{_format_bytes(used)}/{_format_bytes(maximum)}（{ratio * 100:.0f}%）"
+        )
+        if ratio >= DB_MEM_WARN_RATIO:
+            warnings.append(f"内存使用率已达 {ratio * 100:.0f}%，接近上限")
+    else:
+        metrics["内存使用"] = _format_bytes(used)
+
+
+def _collect_redis_resources(info: dict, metrics) -> None:
+    """采集 Redis 的 CPU 与持久化文件大小（`INFO` 既有字段，无需额外命令）。
+
+    边界（与 MySQL/Doris 的口径不同，报告说明栏会标注）：
+    - `used_cpu_sys`/`used_cpu_user` 是**自启动以来的累计 CPU 秒数**（含后台线程），
+      不是占用率——单次巡检无法得出百分比（需两次采样求差），故按累计时长展示；
+    - Redis 不提供「剩余磁盘空间」；`aof_current_size` 是 AOF 文件当前大小、
+      `rdb_last_bgsave_time_sec` 是最近一次 RDB 保存耗时，
+      它们只能反映持久化文件的体积/状态，不能替代主机磁盘余量。
+    """
+    cpu_total = _redis_cpu_seconds(info)
+    if cpu_total is not None:
+        metrics["累计 CPU"] = _format_duration(cpu_total)
+
+    aof_size = _to_int(info.get("aof_current_size"))
+    if aof_size is not None:
+        metrics["AOF 文件"] = _format_bytes(aof_size)
+    else:
+        # 未开启 AOF 时退回 RDB 最近一次保存的耗时（体积不在 INFO 中）
+        bgsave = _to_int(info.get("rdb_last_bgsave_time_sec"))
+        if bgsave is not None and bgsave >= 0:
+            metrics["RDB 保存耗时"] = _format_duration(bgsave)
+
+
+def _redis_cpu_seconds(info: dict) -> float | None:
+    """累计 CPU 秒数 = user + sys（两者都缺失时返回 None）。"""
+    total = 0.0
+    found = False
+    for key in ("used_cpu_sys", "used_cpu_user"):
+        seconds = _to_float(info.get(key))
+        if seconds is not None:
+            total += seconds
+            found = True
+    return total if found else None
+
+
+def _parse_keyspace(info: dict) -> int | None:
+    total = 0
+    found = False
+    for key, value in info.items():
+        if not _KEYSPACE_KEY_RE.fullmatch(str(key)):
+            continue
+        found = True
+        if isinstance(value, dict):
+            count = _to_int(value.get("keys"))
+        else:
+            match = re.search(r"keys=(\d+)", str(value))
+            count = int(match.group(1)) if match else None
+        if count:
+            total += count
+    return total if found else None
+
+
+def _is_pong(value) -> bool:
+    if value is True:
+        return True
+    return str(value).strip().upper() == "PONG"
+
+
+# ---------- Doris ----------
+#
+# 说明：Doris 是三者中唯一能在协议内拿到真实主机侧容量的数据库——
+# `SHOW BACKENDS` 直接给出每个 BE 的磁盘与内存/CPU 信息。
+
+
+def _check_doris(
+    instance: DbInstance, start: float, _connect, now: datetime | None = None
+) -> DbCheck:
+    conn = _open_mysql(instance, _connect)
+    try:
+        cur = conn.cursor()
+        try:
+            _fetch_rows(cur, "SELECT 1")
+            metrics: dict[str, str] = {}
+            warnings: list[str] = []
+            messages: list[str] = []
+            slow_entries: list[SlowSqlEntry] = []
+            version = _fetch_scalar(cur, "SELECT VERSION()")
+            if version is not None:
+                metrics["版本"] = str(version)
+            frontends = _guard(messages, "FE 节点", lambda: _doris_nodes(cur, "SHOW FRONTENDS"))
+            backends = _guard(messages, "BE 节点", lambda: _doris_nodes(cur, "SHOW BACKENDS"))
+            verdict = "ok"
+            if frontends is not None:
+                alive, total = frontends
+                metrics["FE 节点"] = f"{alive}/{total}"
+                if alive < total:
+                    verdict = "fail"
+                    messages.append(f"Doris FE 存在非 Alive 节点（Alive {alive}/{total}）")
+            if backends is not None:
+                alive, total = backends
+                metrics["BE 节点"] = f"{alive}/{total}"
+                if total and alive / total < DB_BE_ALIVE_WARN_RATIO:
+                    warnings.append(
+                        f"Doris BE 可用率 {alive}/{total}"
+                        f"（{alive / total * 100:.0f}%），低于阈值"
+                    )
+            _collect_capacity(cur, instance, metrics, messages)
+            _collect_doris_resources(cur, metrics, messages)
+            _collect_doris_slow_queries(
+                cur, metrics, warnings, messages, slow_entries, now
+            )
+        finally:
+            cur.close()
+        return DbCheck(
+            instance=instance,
+            verdict=verdict,
+            elapsed_ms=_elapsed_ms(start),
+            version=str(version) if version is not None else None,
+            metrics=metrics,
+            warnings=warnings,
+            messages=messages,
+            slow_queries=slow_entries,
+        )
+    finally:
+        conn.close()
+
+
+def _doris_nodes(cur, sql: str) -> tuple[int, int]:
+    rows = _fetch_rows(cur, sql)
+    return _alive_counts(cur, rows)
+
+
+def _collect_doris_resources(cur, metrics, messages) -> None:
+    """采集 Doris BE 的磁盘与内存/CPU 指标（`SHOW BACKENDS`）。
+
+    这是三者中唯一能拿到**真实主机侧容量**的来源：
+    - 剩余磁盘：取所有 BE 中最紧张的一台（`AvailCapacity` 最小值），并显示 BE 台数；
+    - 磁盘使用率：取 `UsedPct` 最大值（注意口径是「所有磁盘中最高的那个盘」）；
+    - 内存占用：取 `MemUsed` 最小值（最吃紧的 BE，按 bytes 展示）；
+    - CPU 核心数：取 `CpuCores` 最大值（静态配置，仅作上下文，不代表负载）。
+
+    这些是**数据库自带指标**：磁盘是 BE 数据盘的剩余空间，内存/CPU 是 BE 进程的
+    视角，不等于整台主机的 CPU 使用率——主机级资源需要 OS 侧采集（不在本设计内）。
+    """
+    rows = _guard(messages, "BE 资源", lambda: _fetch_rows(cur, "SHOW BACKENDS"))
+    if not rows:
+        return
+    avail_values: list[float] = []
+    used_pct_values: list[float] = []
+    mem_values: list[float] = []
+    core_values: list[float] = []
+    for row in rows:
+        avail = _row_number(row, "AvailCapacity")
+        if avail is not None:
+            avail_values.append(avail)
+        used_pct = _row_number(row, "UsedPct")
+        if used_pct is not None:
+            used_pct_values.append(used_pct)
+        mem = _row_number(row, "MemUsed")
+        if mem is not None:
+            mem_values.append(mem)
+        cores = _row_number(row, "CpuCores")
+        if cores is not None:
+            core_values.append(cores)
+
+    if avail_values:
+        tightest = min(avail_values)
+        suffix = ""
+        if len(avail_values) > 1:
+            suffix = f"（最紧张 / {len(avail_values)} 台 BE）"
+        metrics["剩余磁盘"] = f"{_format_bytes(tightest)}{suffix}"
+    if used_pct_values:
+        metrics["磁盘使用率"] = f"{max(used_pct_values):.0f}%（单盘最高）"
+    if mem_values:
+        metrics["BE 内存"] = _format_bytes(min(mem_values))
+    if core_values:
+        metrics["CPU 核心"] = f"{max(core_values):.0f}"
+
+
+def _alive_counts(cur, rows) -> tuple[int, int]:
+    """统计节点 Alive 数：按列名定位，缺列时回退扫描布尔值。
+
+    行可能是元组（默认 cursor）或字典（DictCursor）——PyMySQL 两种都可能返回，
+    故统一按列名解析，避免把字典的 len() 当成列数。
+    """
+    alive = 0
+    for row in rows:
+        value = _row_field(row, "Alive")
+        if value is None:
+            value = next(
+                (
+                    cell
+                    for cell in _row_cells(row)
+                    if str(cell).strip().lower() in ("true", "false")
+                ),
+                None,
+            )
+        if str(value).strip().lower() in ("true", "1", "yes"):
+            alive += 1
+    return alive, len(rows)
+
+
+# ---------- 通用工具 ----------
+
+
+def _row_cells(row) -> list:
+    """把一行结果统一为值列表：字典取 values，其余（元组/列表）原样转 list。"""
+    if isinstance(row, dict):
+        return list(row.values())
+    try:
+        return list(row)
+    except TypeError:
+        return []
+
+
+def _row_field(row, name: str):
+    """按列名取值（大小写不敏感）。
+
+    字典行（DictCursor）直接按键取；元组行无法按名取，返回 None，
+    由调用方决定是否回退到位置索引。
+    """
+    if isinstance(row, dict):
+        target = name.strip().lower()
+        for key, value in row.items():
+            if str(key).strip().lower() == target:
+                return value
+    return None
+
+
+def _row_number(row, name: str) -> float | None:
+    """按列名取数值；列不存在或不可解析时返回 None（用于「字段可选」的兼容）。"""
+    return _to_float(_row_field(row, name))
+
+
+def _fetch_rows(cur, sql: str, params=None) -> list:
+    cur.execute(sql, params)
+    return list(cur.fetchall() or [])
+
+
+def _fetch_scalar(cur, sql: str, params=None):
+    rows = _fetch_rows(cur, sql, params)
+    return rows[0][0] if rows and rows[0] else None
+
+
+def _show_number(cur, sql: str):
+    rows = _fetch_rows(cur, sql)
+    if not rows or len(rows[0]) < 2:
+        return None
+    return _to_int(rows[0][1])
+
+
+def _show_float(cur, sql: str):
+    rows = _fetch_rows(cur, sql)
+    if not rows or len(rows[0]) < 2:
+        return None
+    return _to_float(rows[0][1])
+
+
+def _guard(messages: list[str], label: str, func):
+    """执行单项指标查询：失败时记入中文 messages 并返回 None（不影响 verdict）。"""
+    try:
+        return func()
+    except Exception as exc:  # noqa: BLE001 - 单项失败不应影响整体可用性
+        messages.append(f"{label}查询失败：{exc}")
+        return None
+
+
+def _describe_error(exc: BaseException) -> str:
+    """把驱动异常转成面向用户的中文说明。"""
+    name = type(exc).__name__.lower()
+    text = str(exc).lower()
+    if "timeout" in name or "timed out" in text or "timeout" in text:
+        return f"连接超时：{exc}"
+    if "access denied" in text or "authentication" in text or "auth" in name:
+        return f"认证失败：{exc}"
+    if "refused" in name or "refused" in text:
+        return f"连接被拒绝：{exc}"
+    return f"连接失败：{exc}"
+
+
+def _to_int(value) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        try:
+            return int(float(value))
+        except (TypeError, ValueError):
+            return None
+
+
+def _to_float(value) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _format_duration(seconds) -> str:
+    total = int(seconds)
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, secs = divmod(rem, 60)
+    if days:
+        return f"{days}天{hours}小时" if hours else f"{days}天"
+    if hours:
+        return f"{hours}小时{minutes}分"
+    if minutes:
+        return f"{minutes}分{secs}秒"
+    return f"{secs}秒"
+
+
+def _format_bytes(num) -> str:
+    size = float(num)
+    units = ["B", "KB", "MB", "GB", "TB", "PB"]
+    order = 0
+    while size >= 1024 and order < len(units) - 1:
+        size /= 1024
+        order += 1
+    if order == 0:
+        return f"{int(size)} B"
+    return f"{size:.1f} {units[order]}"
+
+
+def _format_seconds(seconds) -> str:
+    """把秒数格式化为「4.2s」「350ms」这类紧凑可读文本（亚秒降级为毫秒）。"""
+    value = float(seconds)
+    if value >= 1.0:
+        text = f"{value:.1f}"
+        if text.endswith(".0"):
+            text = text[:-2]
+        return f"{text}s"
+    milliseconds = value * 1000.0
+    if milliseconds >= 1.0:
+        return f"{milliseconds:.0f}ms"
+    return f"{value * 1e6:.0f}us"
+
+
+def _shorten(text: str, limit: int = 60) -> str:
+    """压缩空白并截断过长文本，便于把 digest 放进单行预警说明。"""
+    compact = " ".join(str(text).split())
+    if len(compact) <= limit:
+        return compact
+    return compact[: limit - 1] + "…"
+
+
+def _elapsed_ms(start: float) -> float:
+    return round((time.perf_counter() - start) * 1000.0, 3)

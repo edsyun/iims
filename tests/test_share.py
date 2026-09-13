@@ -1,0 +1,228 @@
+"""share 模块离线测试：Webhook 校验、分享文案生成、飞书发送（mock requests）。"""
+
+from datetime import datetime, timezone
+
+import pytest
+
+import iims.core.config as config
+from iims.core import share
+from iims.core.models import InspectionReport, Target, TargetCheck
+from iims.core.report import write_html_report
+
+
+def _check(name, verdict, url=None, *, warning=False, http_status=None,
+           elapsed_ms=None, dns_ok=True, cert_not_after=None,
+           cert_days_left=None, messages=None):
+    return TargetCheck(
+        target=Target(name=name, url=url or f"https://{name}.example.com"),
+        verdict=verdict,
+        warning=warning,
+        http_status=http_status,
+        elapsed_ms=elapsed_ms,
+        dns_ok=dns_ok,
+        cert_not_after=cert_not_after,
+        cert_days_left=cert_days_left,
+        messages=list(messages or []),
+    )
+
+
+def _report(checks, stopped=False):
+    return InspectionReport(
+        started_at=datetime(2026, 9, 10, 2, 0, 0, tzinfo=timezone.utc),
+        finished_at=datetime(2026, 9, 10, 2, 1, 0, tzinfo=timezone.utc),
+        checks=checks,
+        stopped=stopped,
+    )
+
+
+def _mixed_checks():
+    return [
+        _check("首页", "ok", url="https://home.example.com",
+               http_status=200, elapsed_ms=120.0),
+        _check("预警站", "ok", url="https://warn.example.com", warning=True,
+               http_status=200, elapsed_ms=200.0,
+               cert_not_after="2026-09-16 10:00", cert_days_left=6.0,
+               messages=["证书将于 2026-09-16 10:00 到期（剩余 6 天）"]),
+        _check("备份", "ok", url="https://backup.example.com",
+               http_status=200, elapsed_ms=80.0),
+        _check("失败站", "fail", url="https://fail.example.com", http_status=500,
+               elapsed_ms=300.0,
+               messages=["状态码不符合预期：实际 500，预期 200"]),
+    ]
+
+
+# ============ validate_feishu_webhook ============
+
+def test_validate_feishu_webhook_rules():
+    assert share.validate_feishu_webhook("") != []
+    assert share.validate_feishu_webhook("   ") != []
+    assert share.validate_feishu_webhook("ftp://open.feishu.cn/hook") != []
+    assert share.validate_feishu_webhook("open.feishu.cn/hook") != []
+    assert share.validate_feishu_webhook("https://a b/hook") != []
+    assert share.validate_feishu_webhook("https://open.feishu.cn/hook/abc") == []
+    assert share.validate_feishu_webhook("http://internal.example.com/hook") == []
+
+
+# ============ build_share_text：从 HTML 报告生成文案 ============
+
+def test_build_share_text_from_html(tmp_path):
+    path = write_html_report(_report(_mixed_checks()), reports_dir=tmp_path)
+    text = share.build_share_text(path)
+
+    assert f"【IIMS 智能巡检管理系统报告】{path.stem}" in text
+    assert "结果汇总：目标 4 个，正常 3，异常 1，证书预警 1" in text
+    assert "异常明细（1）：" in text
+    assert "1. 失败站（https://fail.example.com）" in text
+    assert "- 状态码不符合预期：实际 500，预期 200" in text
+    assert "证书预警（1）：" in text
+    assert "1. 预警站（https://warn.example.com）" in text
+    assert "- 证书到期日期：2026-09-16 10:00" in text
+    assert "- 剩余天数：6 天" in text
+    assert f"完整报告：{path.name}" in text
+
+
+def test_build_share_text_no_fail_no_warn(tmp_path):
+    checks = [
+        _check("a", "ok", http_status=200, elapsed_ms=100.0),
+        _check("b", "ok", http_status=204, elapsed_ms=90.0),
+    ]
+    path = write_html_report(_report(checks), reports_dir=tmp_path)
+    text = share.build_share_text(path)
+
+    assert "结果汇总：目标 2 个，正常 2，异常 0，证书预警 0" in text
+    assert "异常明细：本次巡检无异常项。" in text
+    assert "证书预警（" not in text
+
+
+def test_build_share_text_stopped(tmp_path):
+    path = write_html_report(
+        _report([_check("a", "ok", http_status=200)], stopped=True),
+        reports_dir=tmp_path,
+    )
+    assert "巡检状态：已手动停止（仅完成部分目标）" in share.build_share_text(path)
+
+
+def test_build_share_text_missing_file(tmp_path):
+    with pytest.raises(share.ShareError):
+        share.build_share_text(tmp_path / "不存在.html")
+
+
+# ============ send_feishu_webhook ============
+
+class _FakeResponse:
+    def __init__(self, status_code=200, payload=None, *, json_error=False):
+        self.status_code = status_code
+        self._payload = payload
+        self._json_error = json_error
+
+    def json(self):
+        if self._json_error:
+            raise ValueError("not json")
+        return self._payload
+
+
+def test_send_feishu_webhook_success(monkeypatch):
+    captured = {}
+
+    def fake_post(url, json=None, timeout=None):
+        captured.update(url=url, json=json, timeout=timeout)
+        return _FakeResponse(200, {"code": 0})
+
+    monkeypatch.setattr(share.requests, "post", fake_post)
+    share.send_feishu_webhook("https://open.feishu.cn/hook/abc", "hello")
+
+    assert captured["url"] == "https://open.feishu.cn/hook/abc"
+    assert captured["json"] == {"msg_type": "text", "content": {"text": "hello"}}
+    assert captured["timeout"] == share.FEISHU_TIMEOUT_SECONDS
+
+
+def test_send_feishu_webhook_legacy_status_code(monkeypatch):
+    monkeypatch.setattr(
+        share.requests, "post",
+        lambda *a, **k: _FakeResponse(200, {"StatusCode": 0}),
+    )
+    share.send_feishu_webhook("https://open.feishu.cn/hook/abc", "hi")  # 不抛异常
+
+
+def test_send_feishu_webhook_non_json_200(monkeypatch):
+    monkeypatch.setattr(
+        share.requests, "post",
+        lambda *a, **k: _FakeResponse(200, None, json_error=True),
+    )
+    share.send_feishu_webhook("https://open.feishu.cn/hook/abc", "hi")  # 视为已送达
+
+
+def test_send_feishu_webhook_api_error(monkeypatch):
+    monkeypatch.setattr(
+        share.requests, "post",
+        lambda *a, **k: _FakeResponse(200, {"code": 19021, "msg": "sign match fail"}),
+    )
+    with pytest.raises(share.ShareError) as exc:
+        share.send_feishu_webhook("https://open.feishu.cn/hook/abc", "hi")
+    assert "sign match fail" in str(exc.value)
+
+
+def test_send_feishu_webhook_http_error(monkeypatch):
+    monkeypatch.setattr(
+        share.requests, "post", lambda *a, **k: _FakeResponse(500, {})
+    )
+    with pytest.raises(share.ShareError):
+        share.send_feishu_webhook("https://open.feishu.cn/hook/abc", "hi")
+
+
+def test_send_feishu_webhook_network_error(monkeypatch):
+    def boom(*a, **k):
+        raise share.requests.RequestException("timed out")
+
+    monkeypatch.setattr(share.requests, "post", boom)
+    with pytest.raises(share.ShareError):
+        share.send_feishu_webhook("https://open.feishu.cn/hook/abc", "hi")
+
+
+def test_send_feishu_webhook_invalid_url_does_not_post(monkeypatch):
+    called = []
+    monkeypatch.setattr(share.requests, "post", lambda *a, **k: called.append(1))
+    with pytest.raises(share.ShareError):
+        share.send_feishu_webhook("ftp://bad", "hi")
+    assert called == []
+
+
+# ============ config 分享配置 ============
+
+def test_share_config_default_when_missing(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    assert config.load_share_config() == {"feishu_webhook": ""}
+    assert not (tmp_path / "share.json").exists()  # 读取不写盘
+
+
+def test_share_config_roundtrip_strips_whitespace(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    config.save_share_config({"feishu_webhook": "  https://open.feishu.cn/hook/abc  "})
+    assert config.load_share_config() == {
+        "feishu_webhook": "https://open.feishu.cn/hook/abc"
+    }
+    text = (tmp_path / "share.json").read_text(encoding="utf-8")
+    assert '  "feishu_webhook"' in text  # 缩进写入
+
+
+def test_share_config_save_empty(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    config.save_share_config({})
+    assert config.load_share_config() == {"feishu_webhook": ""}
+
+
+def test_share_config_tolerates_corrupt_and_invalid(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    share_file = tmp_path / "share.json"
+
+    share_file.write_text("{{{ not json", encoding="utf-8")
+    assert config.load_share_config() == {"feishu_webhook": ""}
+
+    share_file.write_text('{"feishu_webhook": 123}', encoding="utf-8")
+    assert config.load_share_config() == {"feishu_webhook": ""}
+
+    share_file.write_text("[]", encoding="utf-8")
+    assert config.load_share_config() == {"feishu_webhook": ""}
+
+    share_file.write_text("", encoding="utf-8")
+    assert config.load_share_config() == {"feishu_webhook": ""}

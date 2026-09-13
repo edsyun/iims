@@ -1,0 +1,238 @@
+"""命令行入口：在无图形界面环境下执行巡检并生成报告。
+
+设计要点：
+- 只依赖标准库与 iims.core，绝不 import PySide6：可在未安装 Qt、
+  没有图形界面的 Linux 服务器（或 cron / CI）中直接运行；
+- 复用 core.engine 巡检、core.report 落盘、core.share 分享，产出与桌面端一致；
+- 退出码约定：0 全部正常；1 存在异常项；2 参数 / 配置 / 写入 / 分享失败，
+  便于脚本与调度系统判断结果。
+
+用法示例：
+    iims                             # 按已配置清单巡检，输出 HTML 报告
+    iims -o /tmp/r                   # 输出到指定目录
+    iims --targets ./targets.json --quiet
+    iims --list-targets              # 仅查看本次将巡检的目标
+    iims --share-feishu              # 生成后分享摘要到已配置的飞书群
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from iims import __version__
+from iims.core import config, engine, report, share
+from iims.core.models import InspectionReport, Target
+
+__all__ = ["main", "build_parser"]
+
+#: 退出码：全部正常
+EXIT_OK = 0
+#: 退出码：存在异常项
+EXIT_UNHEALTHY = 1
+#: 退出码：参数 / 配置 / 写入 / 分享失败
+EXIT_ERROR = 2
+
+def build_parser() -> argparse.ArgumentParser:
+    """构造命令行参数解析器。"""
+    parser = argparse.ArgumentParser(
+        prog="iims",
+        description="智能巡检管理系统：命令行生成 HTML 报告（无需图形界面）。",
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"iims {__version__}"
+    )
+    parser.add_argument(
+        "--list-targets",
+        action="store_true",
+        help="仅打印本次将巡检的目标后退出",
+    )
+    parser.add_argument(
+        "-t",
+        "--targets",
+        metavar="FILE",
+        help="目标清单 JSON 文件（默认读取已配置清单或内置默认项）",
+    )
+    parser.add_argument(
+        "-o",
+        "--output-dir",
+        metavar="DIR",
+        help="报告输出目录（默认 ~/Documents/巡检报告）",
+    )
+    parser.add_argument(
+        "-c",
+        "--concurrency",
+        type=int,
+        default=config.DEFAULT_CONCURRENCY,
+        metavar="N",
+        help=f"并发数（默认 {config.DEFAULT_CONCURRENCY}）",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        metavar="SECONDS",
+        help="覆盖每个目标的超时秒数",
+    )
+    parser.add_argument(
+        "--share-feishu",
+        action="store_true",
+        help="生成后将报告摘要分享到飞书群",
+    )
+    parser.add_argument(
+        "--webhook",
+        metavar="URL",
+        help="本次分享使用的飞书 Webhook（覆盖配置文件）",
+    )
+    parser.add_argument(
+        "-q",
+        "--quiet",
+        action="store_true",
+        help="精简输出：仅打印报告文件路径",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """命令行入口，返回进程退出码。"""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.list_targets:
+        return _list_targets(args)
+    return _run_inspect(args)
+
+
+def _resolve_targets(targets_file: str | None) -> list[Target]:
+    """按 --targets 指定文件或已配置清单读取目标列表。"""
+    if targets_file:
+        return config.load_targets_from(targets_file)
+    return config.load_targets()
+
+
+def _run_inspect(args, out=None, err=None) -> int:
+    """执行一轮巡检并落盘报告。"""
+    out = sys.stdout if out is None else out
+    err = sys.stderr if err is None else err
+
+    if args.concurrency < 1:
+        print("错误：--concurrency 必须大于等于 1", file=err)
+        return EXIT_ERROR
+    if args.timeout is not None and args.timeout <= 0:
+        print("错误：--timeout 必须大于 0 秒", file=err)
+        return EXIT_ERROR
+
+    try:
+        targets = _resolve_targets(args.targets)
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        print(f"错误：读取目标清单失败：{exc}", file=err)
+        return EXIT_ERROR
+
+    if args.timeout is not None:
+        for target in targets:
+            target.timeout_seconds = args.timeout
+
+    enabled = [t for t in targets if t.enabled]
+    if not enabled:
+        print("错误：没有已启用的巡检目标", file=err)
+        return EXIT_ERROR
+
+    if not args.quiet:
+        print(f"开始巡检：{len(enabled)} 个目标，并发 {args.concurrency}", file=err)
+
+    def on_progress(done: int, total: int, check) -> None:
+        # 进度写 stderr，保持 stdout 只承载结果，便于脚本解析
+        if not args.quiet:
+            print(f"  [{done}/{total}] {check.target.name}", file=err)
+
+    result = engine.run_inspection(
+        targets, concurrency=args.concurrency, on_progress=on_progress
+    )
+
+    output_dir = Path(args.output_dir) if args.output_dir else None
+    written: list[Path] = []
+    try:
+        written.append(report.write_html_report(result, reports_dir=output_dir))
+    except OSError as exc:
+        print(f"错误：报告写入失败：{exc}", file=err)
+        return EXIT_ERROR
+
+    _print_result(result, written, quiet=args.quiet, out=out)
+
+    if args.share_feishu:
+        code = _share_to_feishu(written, args, out=out, err=err)
+        if code != EXIT_OK:
+            return code
+
+    return EXIT_UNHEALTHY if result.fail_count() else EXIT_OK
+
+
+def _print_result(
+    result: InspectionReport, written: list[Path], *, quiet: bool, out
+) -> None:
+    """打印巡检结果与报告路径。"""
+    if quiet:
+        for path in written:
+            print(path, file=out)
+        return
+
+    print("巡检完成", file=out)
+    print(f"  目标数：{result.total()}", file=out)
+    print(f"  正常：{result.ok_count()}", file=out)
+    print(f"  异常：{result.fail_count()}", file=out)
+    print(f"  证书预警：{result.warn_count()}", file=out)
+    for path in written:
+        print(f"  报告：{path}", file=out)
+    if result.fail_count():
+        print("异常明细：", file=out)
+        for check in result.checks:
+            if check.is_ok():
+                continue
+            detail = "；".join(check.messages) or "无详细信息"
+            print(f"  - {check.target.name}（{check.target.url}）：{detail}", file=out)
+
+
+def _share_to_feishu(written: list[Path], args, *, out, err) -> int:
+    """把报告摘要分享到飞书群，返回退出码。"""
+    source = next((p for p in written if p.suffix.lower() == ".html"), None)
+    if source is None:
+        print("错误：没有可用于分享的报告文件", file=err)
+        return EXIT_ERROR
+
+    webhook = (args.webhook or config.load_share_config().get("feishu_webhook", "")).strip()
+    if not webhook:
+        print(
+            "错误：未配置飞书机器人 Webhook（可用 --webhook 指定，"
+            "或在桌面端「分享设置」中配置）",
+            file=err,
+        )
+        return EXIT_ERROR
+
+    try:
+        text = share.build_share_text(source)
+        share.send_feishu_webhook(webhook, text)
+    except share.ShareError as exc:
+        print(f"错误：飞书分享失败：{exc}", file=err)
+        return EXIT_ERROR
+
+    if not args.quiet:
+        print("已分享到飞书群", file=out)
+    return EXIT_OK
+
+
+def _list_targets(args, out=None, err=None) -> int:
+    """打印本次生效的目标清单（每行：状态 <TAB> 名称 <TAB> URL）。"""
+    out = sys.stdout if out is None else out
+    err = sys.stderr if err is None else err
+    try:
+        targets = _resolve_targets(args.targets)
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        print(f"错误：读取目标清单失败：{exc}", file=err)
+        return EXIT_ERROR
+    for target in targets:
+        state = "启用" if target.enabled else "停用"
+        print(f"{state}\t{target.name}\t{target.url}", file=out)
+    return EXIT_OK
+
+
+if __name__ == "__main__":  # pragma: no cover - 模块直接执行入口
+    raise SystemExit(main())

@@ -1,0 +1,509 @@
+"""report 模块离线测试：HTML 渲染（golden 断言）与落盘。
+
+报告只有 HTML 一种格式；原先针对 Markdown 渲染的用例已删除，
+其中「计数 / 明细字段 / 汇总数字 / 口径说明」等断言已并入对应的 HTML 用例，
+避免删除 Markdown 渲染器时丢失覆盖。
+"""
+
+import re
+from datetime import datetime, timezone
+
+from iims.core.db_models import (
+    DbCheck,
+    DbInspectionReport,
+    DbInstance,
+    SlowSqlEntry,
+)
+from iims.core.models import (
+    InspectionReport,
+    Target,
+    TargetCheck,
+    app_of,
+    system_of,
+)
+from iims.core.report import (
+    render_html,
+    write_html_report,
+)
+
+
+def _check(name, verdict, url=None, *, warning=False, http_status=None,
+           elapsed_ms=None, dns_ok=True, cert_not_after=None,
+           cert_days_left=None, messages=None):
+    return TargetCheck(
+        target=Target(name=name, url=url or f"https://{name}.example.com"),
+        verdict=verdict,
+        warning=warning,
+        http_status=http_status,
+        elapsed_ms=elapsed_ms,
+        dns_ok=dns_ok,
+        cert_not_after=cert_not_after,
+        cert_days_left=cert_days_left,
+        messages=list(messages or []),
+    )
+
+
+def _report(checks, stopped=False):
+    return InspectionReport(
+        started_at=datetime(2026, 9, 10, 2, 0, 0, tzinfo=timezone.utc),
+        finished_at=datetime(2026, 9, 10, 2, 1, 0, tzinfo=timezone.utc),
+        checks=checks,
+        stopped=stopped,
+    )
+
+
+def _flat(html: str) -> str:
+    """压掉标签之间的空白，便于按「单元格序列」断言。
+
+    渲染器为了排版只在「每行首个 <td>」前换行、后续 <td> 相邻，直接照原始空白
+    断言既难读又易碎。这里仅移除 > 与 < 之间的空白（不动单元格内的文本），
+    使每条记录折叠成单行、单元格两两相邻。
+    """
+    return re.sub(r">\s+<", "><", html)
+
+
+def test_system_of_rule():
+    # 「系统名-应用名」取第一个 '-' 前的部分
+    assert system_of("门户系统-首页") == "门户系统"
+    # 多个 '-' 仍以第一个为准
+    assert system_of("数据系统-报表-明细") == "数据系统"
+    # 无分隔符 / 空名称 / 分隔符在开头 → 未分组
+    assert system_of("首页") == "未分组"
+    assert system_of("") == "未分组"
+    assert system_of("-首页") == "未分组"
+    # 系统名两侧空白被去除
+    assert system_of(" 门户系统 -首页") == "门户系统"
+
+
+def test_app_of_rule():
+    # 只保留第一个 '-' 之后的应用名（不含系统名前缀）
+    assert app_of("门户系统-首页") == "首页"
+    # 应用名本身可含 '-'，一并保留
+    assert app_of("数据系统-报表-明细") == "报表-明细"
+    # 无分隔符时回退为完整名称
+    assert app_of("首页") == "首页"
+    assert app_of("") == ""
+    # 分隔符后为空时回退为完整名称
+    assert app_of("门户系统-") == "门户系统-"
+
+
+# ============ HTML 渲染 ============
+
+def test_render_html_mixed_report():
+    checks = [
+        _check("首页", "ok", url="https://home.example.com", http_status=200, elapsed_ms=120.0),
+        _check("预警站", "ok", url="https://warn.example.com", warning=True,
+               http_status=200, elapsed_ms=200.0,
+               cert_not_after="2026-09-16 10:00", cert_days_left=6.0,
+               messages=["证书将于 2026-09-16 10:00 到期（剩余 6 天）"]),
+        _check("备份", "ok", url="https://backup.example.com", http_status=200, elapsed_ms=80.0),
+        _check("失败站", "fail", url="https://fail.example.com", http_status=500,
+               elapsed_ms=300.0, messages=["状态码不符合预期：实际 500，预期 200"]),
+    ]
+    html = _flat(render_html(_report(checks)))
+
+    # 文档骨架与自包含（内联样式，无外部资源）
+    assert html.startswith("<!DOCTYPE html>")
+    assert '<html lang="zh-CN">' in html
+    assert "<title>IIMS 智能巡检管理系统报告" in html
+    assert "<style>" in html and "<link" not in html
+    # 报头计数：目标数 4
+    assert '<td class="k">目标数</td><td class="v">4</td>' in html
+    # 汇总卡片状态色与数值：正常 3 / 异常 1 / 证书预警 1
+    assert '<div class="card"><div class="num">4</div>' in html          # 目标总数
+    assert '<div class="card ok"><div class="num">3</div>' in html
+    assert '<div class="card fail"><div class="num">1</div>' in html
+    assert '<div class="card warn"><div class="num">1</div>' in html
+    # 明细行状态类（fail / warn / ok 各一）
+    assert 'class="row-fail"' in html
+    assert 'class="row-warn"' in html
+    assert 'class="row-ok"' in html
+    # 分区与计数
+    assert "巡检明细" in html and "异常详情" in html and "证书预警" in html
+    assert "目标数" in html
+    # 明细表包含状态码与耗时
+    assert "<td>200</td><td>120</td>" in html
+    assert "<td>500</td><td>300</td>" in html
+    # 异常详情逐个 fail 项输出标题与消息
+    assert "<h3>失败站（https://fail.example.com）</h3>" in html
+    assert "状态码不符合预期：实际 500，预期 200" in html
+    # 证书预警输出名称、到期日期、剩余天数
+    assert "<h3>预警站（https://warn.example.com）</h3>" in html
+    assert "证书到期日期：2026-09-16 10:00" in html
+    assert "剩余天数：6 天" in html
+    # “各系统汇总”分区；无「系统名-应用名」的目标统一归入“未分组”
+    assert "<h2>各系统汇总</h2>" in html
+    assert "<td>未分组</td><td>4</td><td>3</td><td>1</td><td>1</td>" in html
+
+
+def test_render_html_groups_by_system():
+    checks = [
+        _check("门户系统-首页", "ok", url="https://a.example.com",
+               http_status=200, elapsed_ms=120.0),
+        _check("门户系统-故障站", "fail", url="https://b.example.com",
+               http_status=500, elapsed_ms=300.0, messages=["boom"]),
+        _check("数据系统-预警站", "ok", url="https://c.example.com", warning=True,
+               http_status=200, cert_not_after="2026-09-16 10:00", cert_days_left=6.0,
+               messages=["证书临期"]),
+        _check("数据系统-备份", "ok", url="https://d.example.com", http_status=200),
+    ]
+    html = _flat(render_html(_report(checks)))
+
+    # 各系统汇总分区：每系统一行 + 合计行（多系统时），计数与明细一致
+    assert "<h2>各系统汇总</h2>" in html
+    assert "<td>门户系统</td><td>2</td><td>1</td><td>1</td><td>0</td>" in html
+    assert "<td>数据系统</td><td>2</td><td>2</td><td>0</td><td>1</td>" in html
+    assert "<td>合计</td><td>4</td><td>3</td><td>1</td><td>1</td>" in html
+    assert 'class="row-total"' in html
+    # 明细按系统分组：每个系统一个小标题 + 独立表格
+    assert html.count('<h3 class="sys-title">') == 2
+    assert html.count('<table class="grid">') == 2
+    # 分组标题附带各系统汇总值（门户 2 项、数据 2 项）
+    assert "共 2 项 · 正常 1 · 异常 1 · 预警 0" in html
+    assert "共 2 项 · 正常 2 · 异常 0 · 预警 1" in html
+    # 保持各系统在报告中首次出现的顺序
+    assert html.index("门户系统") < html.index("数据系统")
+    # 分组不影响明细字段渲染；应用列只显示应用名，不再拼接系统名前缀
+    assert ">故障站<" in html
+    assert "门户系统-故障站" not in html
+    assert "https://b.example.com" in html
+    assert "boom" in html
+    # 异常详情/证书预警标题同样使用应用名
+    assert "<h3>故障站（https://b.example.com）</h3>" in html
+    assert "<h3>预警站（https://c.example.com）</h3>" in html
+
+
+def test_render_html_escapes_dynamic_fields():
+    checks = [
+        _check("A<script>", "fail", url="https://x.example.com/?a=1&b=<b>",
+               http_status=500, messages=["<img src=x onerror=alert(1)>"]),
+    ]
+    html = render_html(_report(checks))
+    # 动态字段中的 HTML 特殊字符被转义，避免注入
+    assert "<script>" not in html
+    assert "A&lt;script&gt;" in html
+    assert "&amp;" in html
+    assert "&lt;img" in html
+
+
+def test_render_html_no_fail_no_warn():
+    checks = [
+        _check("a", "ok", http_status=200, elapsed_ms=100.0),
+        _check("b", "ok", http_status=204, elapsed_ms=90.0),
+    ]
+    html = _flat(render_html(_report(checks)))
+    assert "本次巡检无异常项。" in html
+    assert "无证书临期预警。" in html
+    # 异常 / 预警计数为 0，且没有 fail 行
+    assert '<div class="card ok"><div class="num">2</div>' in html
+    assert '<div class="card fail"><div class="num">0</div>' in html
+    assert 'class="row-ok"' in html
+    assert 'class="row-fail"' not in html
+
+
+def test_render_html_stopped_note():
+    checks = [_check("a", "ok", http_status=200)]
+    html = render_html(_report(checks, stopped=True))
+    assert "已手动停止" in html
+    assert 'class="stopped"' in html
+
+
+def test_write_html_report(tmp_path):
+    checks = [_check("a", "ok", http_status=200, elapsed_ms=100.0)]
+    report = _report(checks)
+    first = write_html_report(report, reports_dir=tmp_path)
+    expected_name = report.started_at.astimezone().strftime("%Y-%m-%d") + ".html"
+    assert first.name == expected_name
+    assert first.exists()
+    content1 = first.read_text(encoding="utf-8")
+    assert content1.strip().startswith("<!DOCTYPE html>")
+    assert 'class="row-ok"' in content1
+
+    # 重复写（同一天同一文件名）覆盖旧内容
+    report.checks.append(_check("b", "fail", http_status=500, messages=["boom"]))
+    second = write_html_report(report, reports_dir=tmp_path)
+    assert second == first
+    content2 = second.read_text(encoding="utf-8")
+    assert 'class="row-fail"' in content2
+    assert content2 != content1
+
+
+# ============ 数据库巡检分区（db_report 可选参数） ============
+
+def _db_check(name, kind, verdict, *, version=None, elapsed_ms=None,
+              metrics=None, warnings=None, messages=None, port=3306,
+              slow_queries=None):
+    return DbCheck(
+        instance=DbInstance(name=name, kind=kind, host="10.0.0.1", port=port),
+        verdict=verdict,
+        version=version,
+        elapsed_ms=elapsed_ms,
+        metrics=dict(metrics or {}),
+        warnings=list(warnings or []),
+        messages=list(messages or []),
+        slow_queries=list(slow_queries or []),
+    )
+
+
+def _db_report(checks):
+    return DbInspectionReport(
+        started_at=datetime(2026, 9, 10, 2, 0, 0, tzinfo=timezone.utc),
+        finished_at=datetime(2026, 9, 10, 2, 1, 0, tzinfo=timezone.utc),
+        checks=checks,
+    )
+
+
+def _db_checks():
+    return [
+        _db_check("海南日销品26版系统-订单库", "mysql", "ok", version="8.0.36",
+                  elapsed_ms=12.4,
+                  metrics={"连接数使用率": "42/100（42%）", "数据容量": "3.2 GB"}),
+        _db_check("海南日销品26版系统-缓存", "redis", "ok", version="7.2.4",
+                  elapsed_ms=5.0, port=6379,
+                  metrics={"内存使用": "7.0 GB/8.0 GB（88%）"},
+                  warnings=["内存使用率已达 88%，接近上限"]),
+        _db_check("新零售平台26版系统-分析库", "doris", "fail", elapsed_ms=30.0,
+                  port=9030, messages=["连接被拒绝（10.0.0.1:9030）"]),
+    ]
+
+
+def _http_ok_report():
+    return _report([_check("a", "ok", http_status=200, elapsed_ms=100.0)])
+
+
+def test_render_without_db_report_is_unchanged():
+    """未传 db_report（或传空报告）时输出与旧版逐字节一致，不含数据库分区。"""
+    report = _http_ok_report()
+    assert render_html(report) == render_html(report, db_report=None)
+    assert render_html(report, db_report=_db_report([])) == render_html(report)
+    assert "数据库巡检" not in render_html(report)
+
+
+def test_render_html_db_section():
+    html = _flat(render_html(_http_ok_report(), db_report=_db_report(_db_checks())))
+
+    assert "<h2>数据库巡检</h2>" in html
+    # 分区位于「证书预警」之后
+    assert html.index("<h2>证书预警</h2>") < html.index("<h2>数据库巡检</h2>")
+
+    # 数据库汇总表（按系统分组 + 多系统合计行），计数与明细一致
+    for header in ("<th>系统</th>", "<th>实例数</th>", "<th>正常</th>",
+                   "<th>异常</th>", "<th>容量预警</th>"):
+        assert header in html
+    assert "<td>海南日销品26版系统</td><td>2</td><td>2</td><td>0</td><td>1</td>" in html
+    assert "<td>新零售平台26版系统</td><td>1</td><td>0</td><td>1</td><td>0</td>" in html
+    assert "<td>合计</td><td>3</td><td>2</td><td>1</td><td>1</td>" in html
+    assert 'class="row-total"' in html  # 多系统合计行
+
+    # 明细表头
+    for header in ("<th>实例</th>", "<th>类型</th>", "<th>版本</th>", "<th>结论</th>",
+                   "<th>耗时(ms)</th>", "<th>关键指标</th>", "<th>说明</th>"):
+        assert header in html
+
+    # 汇总 + 明细表（复用既有样式类）
+    assert 'class="grid summary"' in html
+    assert 'class="row-warn"' in html   # 容量预警行（黄色）
+    assert 'badge badge-warn' in html
+    # fail 行来自 DB（HTTP 部分全为 ok）
+    assert 'class="row-fail"' in html
+
+    # 明细行：应用名（去系统前缀）、类型中文名、版本、结论、耗时、指标拼接、说明
+    assert ("<td>订单库</td><td>MySQL</td><td>8.0.36</td>"
+            "<td><span class=\"badge badge-ok\">正常</span></td>"
+            "<td>12</td><td>连接数使用率 42/100（42%） · 数据容量 3.2 GB</td>"
+            "<td>-</td>") in html
+    assert ("<td>缓存</td><td>Redis</td><td>7.2.4</td>"
+            "<td><span class=\"badge badge-warn\">正常</span></td>"
+            "<td>5</td><td>内存使用 7.0 GB/8.0 GB（88%）</td>"
+            "<td>内存使用率已达 88%，接近上限</td>") in html
+    assert ("<td>分析库</td><td>Doris</td><td>-</td>"
+            "<td><span class=\"badge badge-fail\">异常</span></td>"
+            "<td>30</td><td>-</td><td>连接被拒绝（10.0.0.1:9030）</td>") in html
+
+    # 明细按系统分组小标题（含各系统汇总值）
+    assert ("海南日销品26版系统<span class=\"sys-stats\">"
+            "共 2 实例 · 正常 2 · 异常 0 · 容量预警 1</span>") in html
+    assert ("新零售平台26版系统<span class=\"sys-stats\">"
+            "共 1 实例 · 正常 0 · 异常 1 · 容量预警 0</span>") in html
+    assert "MySQL" in html and "Redis" in html and "Doris" in html
+
+
+def test_render_html_db_single_system_no_total_row():
+    """单系统时不追加合计行。"""
+    checks = [
+        _db_check("门户系统-主库", "mysql", "ok", elapsed_ms=5.0),
+        _db_check("门户系统-从库", "mysql", "ok", elapsed_ms=6.0),
+    ]
+    html = _flat(render_html(_http_ok_report(), db_report=_db_report(checks)))
+    assert "<td>门户系统</td><td>2</td><td>2</td><td>0</td><td>0</td>" in html
+    assert "row-total" not in html.split("<h2>数据库巡检</h2>")[1]
+
+
+def test_render_html_db_empty_metrics_and_missing_version():
+    """metrics 为空、version 缺失时以 '-' 占位。"""
+    checks = [_db_check("未分组库", "mysql", "ok")]
+    html = _flat(render_html(_http_ok_report(), db_report=_db_report(checks)))
+    assert ("<td>未分组库</td><td>MySQL</td><td>-</td>"
+            "<td><span class=\"badge badge-ok\">正常</span></td>"
+            "<td>-</td><td>-</td><td>-</td>") in html
+
+
+def test_render_html_db_escapes_dynamic_fields():
+    checks = [
+        _db_check("系统-<script>库", "mysql", "fail",
+                  messages=["<img src=x onerror=alert(1)>"]),
+    ]
+    html = render_html(_http_ok_report(), db_report=_db_report(checks))
+    assert "<script>" not in html
+    assert "&lt;script&gt;" in html
+    assert "&lt;img" in html
+
+
+def test_write_html_report_with_db_section(tmp_path):
+    report = _http_ok_report()
+    path = write_html_report(report, db_report=_db_report(_db_checks()),
+                             reports_dir=tmp_path)
+    content = _flat(path.read_text(encoding="utf-8"))
+    assert "<h2>数据库巡检</h2>" in content
+    assert "<td>订单库</td><td>MySQL</td><td>8.0.36</td>" in content
+
+
+# ============ 慢 SQL TopN 分区 ============
+
+
+def _slow_entries():
+    return [
+        SlowSqlEntry(
+            sql_template="SELECT * FROM orders WHERE status = ?",
+            schema="appdb", count=12, avg_ms=2000.0, max_ms=4200.0,
+            rows_examined=120000, rows_sent=3,
+            first_seen=datetime(2026, 9, 1, 8, 30, 0),
+        ),
+        SlowSqlEntry(
+            sql_template="SELECT id FROM users WHERE name LIKE ?",
+            schema="appdb", count=40, avg_ms=1200.5, max_ms=2500.0,
+            rows_examined=8000, rows_sent=40, first_seen=None,
+        ),
+    ]
+
+
+def _db_checks_with_slow_sql():
+    return [
+        _db_check("海南日销品26版系统-订单库", "mysql", "ok", version="8.0.36",
+                  elapsed_ms=12.4,
+                  metrics={"慢SQL": "3 条（最慢 4.2s）"},
+                  warnings=["存在 3 条慢 SQL，最慢 4.2s：SELECT * FROM orders"],
+                  slow_queries=_slow_entries()),
+        _db_check("海南日销品26版系统-缓存", "redis", "ok", version="7.2.4",
+                  elapsed_ms=5.0, port=6379),
+    ]
+
+
+def test_render_html_slow_sql_section():
+    html = _flat(render_html(_http_ok_report(),
+                             db_report=_db_report(_db_checks_with_slow_sql())))
+
+    assert "<h3>慢 SQL TopN</h3>" in html
+    # 分区位于数据库明细之后
+    assert html.index("<h2>数据库巡检</h2>") < html.index("<h3>慢 SQL TopN</h3>")
+    # 表头（与「慢 SQL 监控」页要求的列一致）
+    for header in ("<th>SQL 模板</th>", "<th>库</th>", "<th>执行次数</th>",
+                   "<th>平均耗时</th>", "<th>最大耗时</th>", "<th>扫描行数</th>",
+                   "<th>返回行数</th>", "<th>首次出现</th>", "<th>最近出现</th>"):
+        assert header in html
+    # 明细行：秒级/亚秒级耗时格式化、首次出现到分钟
+    assert ("<td>SELECT * FROM orders WHERE status = ?</td><td>appdb</td>"
+            "<td>12</td><td>2s</td><td>4.2s</td><td>120000</td><td>3</td>"
+            "<td>2026-09-01 08:30</td><td>-</td>") in html
+    # 缺失 first_seen / 亚秒平均耗时
+    assert ("<td>SELECT id FROM users WHERE name LIKE ?</td><td>appdb</td>"
+            "<td>40</td><td>1.2s</td><td>2.5s</td><td>8000</td><td>40</td>"
+            "<td>-</td><td>-</td>") in html
+    # 按实例分块的小标题（仅含真正有明细的实例）
+    assert '<h4 class="sys-title">订单库</h4>' in html
+    assert "缓存" not in html.split("<h3>慢 SQL TopN</h3>")[1]
+    # 明细行复用既有黄色语义类
+    assert html.count('class="row-warn"') >= 2
+
+
+def test_render_html_slow_sql_absent_when_no_entries():
+    """未采集到慢 SQL 明细时不渲染 TopN 分区（与旧报告兼容）。"""
+    html = render_html(_http_ok_report(), db_report=_db_report(_db_checks()))
+    assert "慢 SQL TopN" not in html
+    assert "<th>SQL 模板</th>" not in html
+
+
+def _doris_entries():
+    """Doris 审计日志能提供的字段更少：无平均耗时、无返回行数。"""
+    return [
+        SlowSqlEntry(
+            sql_template="SELECT * FROM dws_orders WHERE dt = ?",
+            schema="dws", count=7, max_ms=5200.0, rows_examined=980000,
+            first_seen=datetime(2026, 9, 12, 8, 0, 0),
+            last_seen=datetime(2026, 9, 13, 9, 30, 0),
+            sources={"类型": "Doris", "来源": "__internal_schema.audit_log"},
+        ),
+    ]
+
+
+def _db_checks_with_doris_slow_sql():
+    return [
+        _db_check("新零售平台26版系统-分析库", "doris", "ok", version="5.1.0",
+                  elapsed_ms=30.0, port=9030,
+                  metrics={"慢SQL": "1 条（最慢 5.2s · 近 7 天）"},
+                  warnings=["存在 1 条慢 SQL，最慢 5.2s，单次最多扫描 980000 行"],
+                  slow_queries=_doris_entries()),
+    ]
+
+
+def test_render_html_reports_resource_metric_scope():
+    """资源指标口径必须写进报告，避免把数据库自带口径误读为主机级指标。"""
+    checks = [
+        _db_check("新零售平台26版系统-分析库", "doris", "ok", port=9030,
+                  metrics={"FE 节点": "3/3", "BE 节点": "3/3",
+                           "剩余磁盘": "9.0 GB（最紧张 / 3 台 BE）",
+                           "磁盘使用率": "91%（单盘最高）",
+                           "BE 内存": "8.0 GB", "CPU 核心": "16"}),
+        _db_check("海南日销品26版系统-缓存", "redis", "ok", port=6379,
+                  metrics={"内存使用": "128.0 MB/512.0 MB（25%）",
+                           "累计 CPU": "14秒", "AOF 文件": "50.0 MB"}),
+    ]
+    html = _flat(render_html(_http_ok_report(), db_report=_db_report(checks)))
+
+    # 指标值本身出现在「关键指标」列
+    assert "剩余磁盘 9.0 GB（最紧张 / 3 台 BE）" in html
+    assert "CPU 核心 16" in html
+    assert "累计 CPU 14秒" in html
+    # 报告带口径说明：数据库自带口径、非整机、主机级需 OS 侧采集
+    assert "SHOW BACKENDS" in html
+    assert "非整机" in html
+    assert "主机级 CPU/内存/磁盘需 OS 侧采集" in html
+
+
+def test_render_html_doris_slow_sql_marks_unavailable_metrics():
+    """Doris 不提供的指标（平均耗时/返回行数）必须显示「-」，不能显示 0。"""
+    html = _flat(render_html(_http_ok_report(),
+                             db_report=_db_report(_db_checks_with_doris_slow_sql())))
+
+    assert "SELECT * FROM dws_orders WHERE dt = ?" in html
+    assert ("<td>SELECT * FROM dws_orders WHERE dt = ?</td><td>dws</td><td>7</td>"
+            "<td>-</td><td>5.2s</td><td>980000</td><td>-</td>"
+            "<td>2026-09-12 08:00</td><td>2026-09-13 09:30</td>") in html
+    assert '<h4 class="sys-title">分析库</h4>' in html
+    # 平均耗时与返回行数为「-」
+    assert html.count("<td>-</td>") >= 2
+    # 说明栏提示了两类数据源与 Doris 的回看窗口
+    assert "audit_log" in html
+    assert "7 天" in html
+
+
+def test_render_html_slow_sql_escapes_dynamic_fields():
+    checks = [
+        _db_check("系统-<script>库", "mysql", "ok",
+                  slow_queries=[SlowSqlEntry(
+                      sql_template="SELECT '<img src=x onerror=alert(1)>'",
+                      count=1, avg_ms=1500.0, max_ms=1600.0)]),
+    ]
+    html = render_html(_http_ok_report(), db_report=_db_report(checks))
+    assert "<img src=x" not in html
+    assert "&lt;img" in html

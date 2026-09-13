@@ -1,0 +1,337 @@
+"""配置与持久化：路径常量、通用 JSON 存取助手、目标与分享配置读写。
+
+所有路径基于当前用户目录展开，并按操作系统选择约定的配置位置
+（Windows 用 %APPDATA%，macOS 用 Application Support，其余类 Unix 用 XDG）。
+本模块的通用助手（原子写 + 损坏备份 + 静默回退）也被 db_config 复用。
+core 层不依赖 Qt。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+from .models import Target, validate_target
+
+__all__ = [
+    "DATA_DIR",
+    "TARGETS_PATH",
+    "SHARE_PATH",
+    "REPORTS_DIR",
+    "DEFAULT_TIMEOUT_SECONDS",
+    "DEFAULT_CONCURRENCY",
+    "CERT_WARN_DAYS",
+    "DB_DEFAULT_TIMEOUT_SECONDS",
+    "DB_DEFAULT_CONCURRENCY",
+    "DB_CONN_WARN_RATIO",
+    "DB_MEM_WARN_RATIO",
+    "DB_BE_ALIVE_WARN_RATIO",
+    "DB_SLOW_SQL_DEFAULT_SECONDS",
+    "DB_SLOW_SQL_TOP_N",
+    "DB_DORIS_SLOW_SQL_LOOKBACK_DAYS",
+    "DB_DORIS_SLOW_SQL_TOP_N",
+    "DB_DEFAULT_PORTS",
+    "DEFAULT_SHARE_CONFIG",
+    "default_targets",
+    "ensure_dirs",
+    "load_targets",
+    "load_targets_from",
+    "load_targets_with_status",
+    "save_targets",
+    "load_share_config",
+    "save_share_config",
+]
+
+def _default_data_dir() -> Path:
+    """按平台返回配置目录。
+
+    - Windows：%APPDATA%\\IIMS（未设置时回退 ~\\AppData\\Roaming）
+    - macOS：~/Library/Application Support/IIMS
+    - 其他类 Unix：$XDG_DATA_HOME/IIMS（未设置时回退 ~/.local/share）
+    """
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        root = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        return root / "IIMS"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "IIMS"
+    xdg_data_home = os.environ.get("XDG_DATA_HOME")
+    root = Path(xdg_data_home) if xdg_data_home else Path.home() / ".local" / "share"
+    return root / "IIMS"
+
+
+DATA_DIR = _default_data_dir()
+TARGETS_PATH = DATA_DIR / "targets.json"
+SHARE_PATH = DATA_DIR / "share.json"
+REPORTS_DIR = Path.home() / "Documents" / "巡检报告"
+
+DEFAULT_TIMEOUT_SECONDS = 5.0
+DEFAULT_CONCURRENCY = 8
+CERT_WARN_DAYS = 7
+
+# —— 数据库巡检阈值与默认值（统一为常量，不做逐实例覆盖） ——
+DB_DEFAULT_TIMEOUT_SECONDS = 5.0
+DB_DEFAULT_CONCURRENCY = 4          # 数据库连接相对昂贵，并发低于 HTTP 的 8
+DB_CONN_WARN_RATIO = 0.8            # MySQL 连接数使用率预警阈值
+DB_MEM_WARN_RATIO = 0.8             # Redis 内存使用率预警阈值
+DB_BE_ALIVE_WARN_RATIO = 0.8        # Doris BE 可用率预警阈值
+DB_SLOW_SQL_DEFAULT_SECONDS = 1.0   # 读不到实例 long_query_time 时的慢 SQL 兜底阈值
+DB_SLOW_SQL_TOP_N = 10              # 单实例最多采集的慢 SQL 明细条数（按平均耗时降序）
+# Doris 无 long_query_time，慢 SQL 复用上面的兜底阈值；审计日志按天分区，默认只回看近期数据
+DB_DORIS_SLOW_SQL_LOOKBACK_DAYS = 7   # 查询 __internal_schema.audit_log 的回看天数
+DB_DORIS_SLOW_SQL_TOP_N = 10          # Doris 单实例最多采集的慢 SQL 明细条数
+DB_DEFAULT_PORTS: dict[str, int] = {"mysql": 3306, "redis": 6379, "doris": 9030}
+
+#: 分享配置默认值：feishu_webhook 为空表示尚未配置飞书机器人
+DEFAULT_SHARE_CONFIG: dict[str, str] = {"feishu_webhook": ""}
+
+# 内置默认巡检清单：(系统-应用名称, url, 客户)
+_DEFAULT_TARGETS_SPEC: tuple[tuple[str, str, str], ...] = (
+    ("海南日销品26版系统-管理端应用", "https://posapi.cdf-hn.com/adm/#/login", "中免海南"),
+    ("海南日销品26版系统-会员服务", "https://posapi.cdf-hn.com/member/status", "中免海南"),
+    ("海南日销品26版系统-网关服务", "https://posapi.cdf-hn.com/status", "中免海南"),
+    ("海南日销品26版系统-文件存储", "https://posapi.cdf-hn.com/oss/status", "中免海南"),
+    ("海南日销品26版系统-安全服务", "https://posapi.cdf-hn.com/security/status", "中免海南"),
+    ("海南日销品26版系统-平台服务", "https://posapi.cdf-hn.com/pms/status", "中免海南"),
+    ("海南日销品26版系统-收银服务", "https://posapi.cdf-hn.com/pos/status", "中免海南"),
+    ("海南日销品26版系统-营销服务", "https://posapi.cdf-hn.com/marketing/status", "中免海南"),
+    ("新零售平台26版系统-管理端应用", "https://possvc.cdf-hn.com/adm/#/login", "中免海南"),
+    ("新零售平台26版系统-会员服务", "https://possvc.cdf-hn.com/member/status", "中免海南"),
+    ("新零售平台26版系统-网关服务", "https://possvc.cdf-hn.com/status", "中免海南"),
+    ("新零售平台26版系统-文件存储", "https://possvc.cdf-hn.com/oss/status", "中免海南"),
+    ("新零售平台26版系统-安全服务", "https://possvc.cdf-hn.com/security/status", "中免海南"),
+    ("新零售平台26版系统-平台服务", "https://possvc.cdf-hn.com/pms/status", "中免海南"),
+    ("新零售平台26版系统-收银服务", "https://possvc.cdf-hn.com/pos/status", "中免海南"),
+    ("新零售平台26版系统-营销服务", "https://possvc.cdf-hn.com/marketing/status", "中免海南"),
+    ("新零售平台26版系统-价签同步服务", "https://possvc.cdf-hn.com/starfish/status", "中免海南"),
+    ("新零售平台26版系统-数据同步", "https://possvc.cdf-hn.com/keeper/status", "中免海南"),
+    ("新零售平台26版系统-冷库查询", "https://possvc.cdf-hn.com/cole/status", "中免海南"),
+    ("新零售平台26版系统-日志服务", "https://possvc.cdf-hn.com/log/status", "中免海南"),
+    ("新零售平台26版系统-产品服务", "https://possvc.cdf-hn.com/product/status", "中免海南"),
+    ("新零售平台26版系统-外部系统接口", "https://possvc.cdf-hn.com/bus/status", "中免海南"),
+    ("新零售平台26版系统-统计服务", "https://possvc.cdf-hn.com/stats/status", "中免海南"),
+    ("新零售平台26版系统-基础服务", "https://possvc.cdf-hn.com/base/status", "中免海南"),
+    ("新零售平台26版系统-长链接服务", "https://possvc.cdf-hn.com/wss/status", "中免海南"),
+    ("新零售平台26版系统-报表服务", "https://possvc.cdf-hn.com/lowcode/status", "中免海南"),
+    ("新零售平台26版系统-任务服务", "https://possvc.cdf-hn.com/job/status", "中免海南"),
+    ("新零售平台26版系统市内店-管理端应用", "https://posstore.cdf-hn.com/adm/#/login", "中免海南"),
+    ("新零售平台26版系统市内店-会员服务", "https://posstore.cdf-hn.com/member/status", "中免海南"),
+    ("新零售平台26版系统市内店-网关服务", "https://posstore.cdf-hn.com/status", "中免海南"),
+    ("新零售平台26版系统市内店-文件存储", "https://posstore.cdf-hn.com/oss/status", "中免海南"),
+    ("新零售平台26版系统市内店-安全服务", "https://posstore.cdf-hn.com/security/status", "中免海南"),
+    ("新零售平台26版系统市内店-平台服务", "https://posstore.cdf-hn.com/pms/status", "中免海南"),
+    ("新零售平台26版系统市内店-收银服务", "https://posstore.cdf-hn.com/pos/status", "中免海南"),
+    ("新零售平台26版系统市内店-营销服务", "https://posstore.cdf-hn.com/marketing/status", "中免海南"),
+    ("新零售平台26版系统市内店-价签同步服务", "https://posstore.cdf-hn.com/starfish/status", "中免海南"),
+    ("新零售平台26版系统市内店-数据同步", "https://posstore.cdf-hn.com/keeper/status", "中免海南"),
+    ("新零售平台26版系统市内店-冷库查询", "https://posstore.cdf-hn.com/cole/status", "中免海南"),
+    ("新零售平台26版系统市内店-日志服务", "https://posstore.cdf-hn.com/log/status", "中免海南"),
+    ("新零售平台26版系统市内店-产品服务", "https://posstore.cdf-hn.com/product/status", "中免海南"),
+    ("新零售平台26版系统市内店-外部系统接口", "https://posstore.cdf-hn.com/bus/status", "中免海南"),
+    ("新零售平台26版系统市内店-统计服务", "https://posstore.cdf-hn.com/stats/status", "中免海南"),
+    ("新零售平台26版系统市内店-基础服务", "https://posstore.cdf-hn.com/base/status", "中免海南"),
+    ("新零售平台26版系统市内店-长链接服务", "https://posstore.cdf-hn.com/wss/status", "中免海南"),
+    ("新零售平台26版系统市内店-报表服务", "https://posstore.cdf-hn.com/lowcode/status", "中免海南"),
+    ("新零售平台26版系统市内店-任务服务", "https://posstore.cdf-hn.com/job/status", "中免海南"),
+)
+
+
+def default_targets() -> list[Target]:
+    """返回一份全新的内置默认巡检清单。
+
+    每次调用都构造新的 Target 对象，避免调用方改动污染默认值。
+    """
+    return [Target(name=name, url=url, note=note) for name, url, note in _DEFAULT_TARGETS_SPEC]
+
+
+def ensure_dirs() -> None:
+    """确保数据目录存在。"""
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+
+# ============ 通用 JSON 持久化助手（targets / share / db_instances 共用） ============
+# 下列函数均显式接收 path，因此各调用方可以各自按 DATA_DIR 的“现值”计算路径，
+# 让测试可独立 monkeypatch 重定向，而不会互相影响。
+
+
+def backup_corrupt_file(path: Path) -> None:
+    """把损坏的 JSON 文件改名为 <原文件名>.corrupt-<时间戳>.json（仅改名）。
+
+    改名失败（如权限不足）时保留原文件，不抛异常——调用方随后仍会回退为默认值。
+    """
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup = path.with_name(f"{path.name}.corrupt-{timestamp}.json")
+    try:
+        path.rename(backup)
+    except OSError:
+        # 改名失败时保留原文件，不做额外处理
+        pass
+
+
+def _read_json_array(path: Path) -> list:
+    """读取文件并解析为 JSON 数组（严格模式）。
+
+    文件不存在 / 不可读抛 OSError；内容不是合法 JSON 或顶层不是数组抛 ValueError。
+    本函数不做任何“静默回退”，把问题原样暴露给调用方。
+    """
+    text = path.read_text(encoding="utf-8")
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"文件不是合法 JSON：{exc}") from exc
+    if not isinstance(data, list):
+        raise ValueError("文件顶层必须是 JSON 数组")
+    return data
+
+
+def _parse_items(data: list, parse_item) -> list:
+    """用 parse_item 逐个解析元素，丢弃解析失败（返回 None）的项。"""
+    items = []
+    for item in data:
+        parsed = parse_item(item)
+        if parsed is not None:
+            items.append(parsed)
+    return items
+
+
+def read_json_list_with_status(path: Path, parse_item, *, default_factory) -> tuple[list, bool]:
+    """读取 JSON 数组文件，返回 (items, recovered_from_corruption)。
+
+    - 文件不存在：返回 (default_factory(), False)，且不写盘（读取无副作用）。
+    - 整文件损坏（不可读 / 非法 JSON / 顶层不是数组）：改名备份后返回 ([], True)。
+    - 否则：返回解析结果与 False。
+
+    parse_item 负责单个元素的校验，元素非法时返回 None（是否跳过由调用方决定）。
+    """
+    if not path.exists():
+        return default_factory(), False
+    try:
+        data = _read_json_array(path)
+    except (OSError, ValueError):
+        # UnicodeDecodeError 与 JSONDecodeError 都是 ValueError 子类，一并视为整体损坏
+        backup_corrupt_file(path)
+        return [], True
+    return _parse_items(data, parse_item), False
+
+
+def write_json_atomic(path: Path, payload) -> None:
+    """把 payload 以 UTF-8、缩进 2 原子写入 path。
+
+    先写同目录下的临时文件并 fsync，再用 os.replace 原子替换，避免中途失败损坏原配置；
+    任一步失败都会清理临时文件并重新抛出，保证原文件不变。
+    """
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    handle = tempfile.NamedTemporaryFile(
+        "w",
+        encoding="utf-8",
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        delete=False,
+    )
+    try:
+        with handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(handle.name, path)
+    except BaseException:
+        # 任一步失败都清理临时文件，保持原配置不变
+        try:
+            os.unlink(handle.name)
+        except OSError:
+            pass
+        raise
+
+
+def _targets_path() -> Path:
+    # 按 DATA_DIR 的“现值”计算目标文件路径（而非模块导入期的常量），
+    # 使测试可通过 monkeypatch 修改 DATA_DIR 重定向读写位置。
+    return DATA_DIR / "targets.json"
+
+
+def _parse_target(item) -> Target | None:
+    """把单个 JSON 元素解析为合法 Target；非字典或字段非法时返回 None。"""
+    if not isinstance(item, dict):
+        return None
+    try:
+        target = Target.from_dict(item)
+    except (TypeError, ValueError):
+        return None
+    errors = validate_target(
+        target.name, target.url, target.expected_status, target.timeout_seconds
+    )
+    if errors:
+        # 字段完全非法（如 URL 协议不支持、超时非法等），跳过该项
+        return None
+    return target
+
+
+def load_targets_with_status() -> tuple[list[Target], bool]:
+    """读取目标列表，返回 (targets, recovered_from_corruption)。
+
+    recovered_from_corruption 为 True 表示本次发生过“整文件损坏恢复”
+    （JSON 无法解析 / 顶层不是 list / 读取失败，原文件被改名备份并返回空列表）。
+    文件不存在（回退内置默认清单）或仅个别项非法不算恢复。
+    """
+    return read_json_list_with_status(
+        _targets_path(), _parse_target, default_factory=default_targets
+    )
+
+
+def load_targets_from(path: Path | str) -> list[Target]:
+    """从显式指定的文件读取目标列表（供命令行等按路径指定的场景使用）。
+
+    与 load_targets_with_status 的差别：不做“损坏即备份并静默回退”，
+    而是把问题暴露给调用方——文件不存在/不可读抛 OSError，
+    内容不是合法 JSON 或顶层不是数组抛 ValueError。
+    """
+    return _parse_items(_read_json_array(Path(path)), _parse_target)
+
+
+def load_targets() -> list[Target]:
+    """读取目标列表（保持既有语义，详见 load_targets_with_status）。"""
+    return load_targets_with_status()[0]
+
+
+def save_targets(targets: list[Target]) -> None:
+    """把目标列表写入 targets.json（原子写、UTF-8、缩进 2）。"""
+    ensure_dirs()
+    write_json_atomic(_targets_path(), [t.to_dict() for t in targets])
+
+
+def _share_path() -> Path:
+    # 与 _targets_path 同理：按 DATA_DIR 的现值计算，便于测试重定向。
+    return DATA_DIR / "share.json"
+
+
+def load_share_config() -> dict[str, str]:
+    """读取分享配置，返回含 feishu_webhook 的字典。
+
+    文件缺失、损坏或字段非法时回退为 DEFAULT_SHARE_CONFIG，不抛异常。
+    """
+    result = dict(DEFAULT_SHARE_CONFIG)
+    path = _share_path()
+    if not path.exists():
+        return result
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return result
+    if not isinstance(data, dict):
+        return result
+    webhook = data.get("feishu_webhook")
+    if isinstance(webhook, str):
+        result["feishu_webhook"] = webhook.strip()
+    return result
+
+
+def save_share_config(share: dict[str, str]) -> None:
+    """把分享配置写入 share.json（原子写、UTF-8、缩进 2）。"""
+    ensure_dirs()
+    payload = {"feishu_webhook": str(share.get("feishu_webhook", "")).strip()}
+    write_json_atomic(_share_path(), payload)
