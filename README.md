@@ -6,8 +6,8 @@ Intelligent Inspection Management System（简称 IIMS）：连上 VPN 后**一�
 - 桌面端：PySide6 图形界面（HTTPS 巡检 / 数据库巡检 两个页签）
 - 命令行：同一套核心引擎，**无需图形界面**，可在服务器 / cron / CI 里跑
 
-> 面向改代码的代理与开发者的约定（分层边界、指标口径、测试写法等）在 [`AGENTS.md`](AGENTS.md)；
-> 本文档只讲**怎么用**。
+> 面向改代码的代理与开发者的约定（分层边界、指标口径、测试写法等）在 [`AGENTS.md`](AGENTS.md)
+> 及其子文档 [`docs/dev/`](docs/dev/)；本文档只讲**怎么用**。
 
 ---
 
@@ -151,7 +151,8 @@ python3 -m venv .venv
 QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py
 ```
 
-改动代码前请先读 [`AGENTS.md`](AGENTS.md)（分层边界、指标不变量、测试约定、易踩的坑）。
+改动代码前请先读 [`AGENTS.md`](AGENTS.md)（分层边界、指标不变量、界面约定、分支与提交约定）；
+测试写法见 [`docs/dev/testing.md`](docs/dev/testing.md)，易踩的坑见 [`docs/dev/pitfalls.md`](docs/dev/pitfalls.md)。
 
 ---
 
