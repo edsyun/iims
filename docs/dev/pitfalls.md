@@ -1,0 +1,48 @@
+# 易踩的坑（都真实发生过）
+
+> 本文是 [`AGENTS.md`](../../AGENTS.md) 的子文档。新增坑时**顺手补到这里**，别只留在脑子里。
+
+## 1. 代码与数据
+
+| 坑 | 后果 | 正确做法 |
+| --- | --- | --- |
+| 按位置索引读 `SHOW xxx` 结果（`row[index]`） | 遇到字典行静默算错（历史缺陷：`_alive_counts`） | 用 `db_checkers._row_field` / `_row_number` 按列名取值 |
+| 顶层 import `pymysql` / `redis` | 未装驱动时连 `import iims.core` 都失败 | 在 `_open_mysql` / `_open_redis` 函数内延迟导入 |
+| 直接跑 `pytest` / 改 `smoke_ui.py` 却不重定向数据目录 | 污染真实 `~/Documents/巡检报告` 与用户配置 | 重定向 `config.DATA_DIR` + `REPORTS_DIR` + `db_config.DATA_DIR`（+ `report.REPORTS_DIR`） |
+| 新增展示型指标时顺手加预警阈值 | 偏离设计文档 §7.2 的阈值集合 | 先确认；展示型指标不加阈值 |
+| 把 Doris 与 MySQL 的慢 SQL 数字横比 | 口径不同（窗口 vs 累计、最慢 vs 平均） | 报告与界面都标注了来源，看的时候别忽略 |
+| 拿不到指标时用 `0` 或假值冒充 | 读者把「不可得」当成真实值 | 不输出该 key；展示层用 `slow_sql_format`，**0 → 「-」** |
+| 参照写 probe 输出的空白去断言 HTML 单元格 | 断言时对时错、难读易碎 | 用 `tests/test_report.py` 的 `_flat()` 折叠标签间空白（见 [testing.md](testing.md) §4） |
+
+## 2. 设计稿（`docs/ui/`）
+
+| 坑 | 后果 | 正确做法 |
+| --- | --- | --- |
+| 改了页面却不复制已有 `<head>` | 丢失 Tailwind/令牌基础设施，页面样式崩 | 整段复制同项目页面的 head，只改 `<title>` |
+| 硬编码色值 / 用 Tailwind 命名色 | 脱离设计令牌，主题不一致 | 用 `rgb(var(--token))` 与既有组件类 |
+
+## 3. 图标与打包
+
+| 坑 | 后果 | 正确做法 |
+| --- | --- | --- |
+| 生成 `.icns` 时 iconset 目录名不以 `.iconset` 结尾 | `iconutil` 报 `Invalid Iconset`（与 PNG 格式无关） | 目录必须叫 `AppIcon.iconset` |
+| 用 Pillow 写多尺寸 `.ico` 时拿最小帧当基础图 | `save(sizes=...)` 只产出 16×16 | 用最大尺寸（256）作基础图，让 Pillow 重采样 |
+| 想让 Nuitka 构建到 `~/Library/Caches/Nuitka` 之外的沙箱 | 编译因缓存不可写而崩溃 | 设 `NUITKA_CACHE_DIR` 指向可写目录后重试 |
+
+## 4. 项目搬迁 / 重命名（2026-09-13 真实发生）
+
+项目从旧目录搬到 `pspprj/psp-iims` 并改名为 IIMS 时踩到的坑，换目录/改名时先看一眼：
+
+| 坑 | 后果 | 正确做法 |
+| --- | --- | --- |
+| venv 被整体搬走（venv 不可重定位） | `.venv/bin/pip` 等 40+ 个脚本 shebang 仍指向旧路径，直接 `bad interpreter`；editable 安装的 finder 仍映射旧包目录，**跑冒烟时静默加载的是旧代码** | 重新 `pip install -e .`，并改写 `.venv/bin/*` 中含旧路径的 shebang（或用 `python -m pip` 绕过） |
+| `mv` 会保留 mtime，旧 `__pycache__/*.pyc` 因此仍「有效」 | 报错堆栈指向旧目录的**幽灵路径**，误导排查方向 | 搬迁后删掉全部 `__pycache__` 与 `.pytest_cache` |
+| 只改文档不改断言字符串 | 测试与界面仍显示旧名称，文档与实现自相矛盾 | 改名时连用户可见文案与断言一起改（见 AGENTS.md §2 第 4 条） |
+
+## 5. 仅在设计工作台启用后才会遇到
+
+> 工作台当前**已停用**（见 [design-workbench.md](design-workbench.md)）；按该文重建后才会再次遇到：
+
+- 手改 `runtime-orchestration-summary.json` → 校验报所有权错误，必须用脚本；
+- `--tool-ledger-json` 里 `todoWriteCalls` 不为 0 → 派发校验失败（页面代理本就禁用 todoWrite，填 0）；
+- 校验通过后又改文件 → 完成态失效，需重跑校验。
