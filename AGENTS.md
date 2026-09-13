@@ -276,3 +276,32 @@ scripts/build_app_windows.bat
 > 手改 `runtime-orchestration-summary.json`（校验报所有权错误 → 用脚本）、
 > `--tool-ledger-json` 里 `todoWriteCalls` 不为 0（派发校验失败 → 页面代理本就禁用 todoWrite，填 0）、
 > 校验通过后又改文件（完成态失效 → 通过后冻结改动）。
+
+---
+
+## 11. 版本控制（分支与提交约定）
+
+**远程**：`origin` = `https://git.tcc-cloud.com/tccpsp/psp-iims.git`
+
+**日常开发与提交一律在 `develop` 上**（2026-09-13 起；该分支同时是远程默认分支）：
+
+| 分支 | 用途 |
+| --- | --- |
+| `develop` | **默认工作分支**，本地已跟踪 `origin/develop`；所有提交都落在这里 |
+| `master` | 历史遗留，与 `develop` 同源；**不要**在其上开发或提交 |
+| ~~`main`~~ | 已删除（远程与本地均不再使用），本地若还有残留分支应清理掉 |
+
+```bash
+git switch develop                 # 开工前先确认在 develop 上
+git pull --rebase origin develop   # 先同步再改，避免无谓的合并提交
+# …改动…
+.venv/bin/python -m pytest -q      # 提交前至少跑一遍离线校验（见 §7）
+git add -A && git commit -m "…"
+git push                           # 已设 upstream，直接推到 origin/develop
+```
+
+- **不要**在 `master` 或游离 HEAD 上提交；`git status` 显示的当前分支不是 `develop` 就先切回去；
+- `.gitignore` 已忽略 `dist/`、`build/`、`.venv/`、`__pycache__/`、`*.py[cod]`、`.pytest_cache/`、
+  `.DS_Store`、`.idea/`——新增构建或缓存产物时同步补充规则，别把垃圾文件提交进仓库；
+- `tests/fixtures/selfsigned.key` 是**一次性的自签测试私钥**（`CN=localhost`，供离线证书解析用例使用），
+  允许入库；但**真实凭据、`db_instances.json` / `share.json` / `targets.json`（含明文密码）绝不能提交**。
