@@ -459,3 +459,39 @@ def test_archive_legacy_reports_does_not_overwrite_existing(data_dirs):
     assert moved == []
     assert (project_reports / "2026-09-13.html").read_text(encoding="utf-8") == "项目内"
     assert (reports_dir / "2026-09-13.html").exists()
+
+
+# ============ slug 判重必须覆盖"磁盘上还留有数据"（回归）============
+
+def test_create_project_avoids_slug_with_leftover_reports(data_dirs):
+    """删项目时保留报告 → 新建项目不得复用该 slug（否则凭空继承旧项目的报告）。"""
+    projects.create_project("甲项目", slug="p-0001")
+    reports = projects.project_reports_dir("p-0001")
+    reports.mkdir(parents=True, exist_ok=True)
+    (reports / "甲项目_2026-09-14.html").write_text("旧报告", encoding="utf-8")
+    projects.delete_project("p-0001")            # 默认保留报告
+
+    new = projects.create_project("乙项目")
+
+    assert new.slug != "p-0001"
+    assert list(projects.project_reports_dir(new.slug).glob("*")) == []
+
+
+def test_create_project_rejects_explicit_slug_occupied_on_disk(data_dirs):
+    """显式指定 slug 时也要挡住"目录里还有数据"的情况。"""
+    projects.create_project("甲项目", slug="p-0001")
+    projects.delete_project("p-0001")
+    projects.project_reports_dir("p-0001").mkdir(parents=True, exist_ok=True)
+
+    with pytest.raises(projects.ProjectError):
+        projects.create_project("乙项目", slug="p-0001")
+
+
+def test_make_slug_avoids_user_dir_in_reports_root(data_dirs):
+    """报告根目录下用户自建的同名目录同样要避开，免得把报告写进别人的目录。"""
+    _, reports_dir = data_dirs
+    (reports_dir / "p-0001").mkdir(parents=True, exist_ok=True)
+
+    project = projects.create_project("甲项目")
+
+    assert project.slug != "p-0001"

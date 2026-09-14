@@ -1626,3 +1626,45 @@ def test_ensure_storage_dir_default_choice_keeps_legacy_paths(
     assert main_mod._ensure_storage_dir() is True
     assert storage.load() == storage.default_layout()
     assert config.DATA_DIR == config._default_data_dir()
+
+
+# ============ 同一天多份报告的取舍（回归：项目改名会留下新旧两份）============
+
+
+def test_main_window_history_prefers_current_project_name_on_same_day(qapp, project_dirs):
+    """项目改名后同一天有两份报告：列表展示与当前项目名一致的那份。"""
+    from iims.ui.main_window import MainWindow
+
+    project = project_dirs.create_project("乙项目", slug="p-0001")
+    own = project_dirs.project_reports_dir("p-0001")
+    own.mkdir(parents=True, exist_ok=True)
+    (own / "甲项目_2026-09-14.html").write_text("改名前的报告", encoding="utf-8")
+    (own / "乙项目_2026-09-14.html").write_text("改名后的报告", encoding="utf-8")
+
+    win = MainWindow(project=project)
+
+    items = [win._history_list.item(i).text() for i in range(win._history_list.count())]
+    assert items == ["乙项目_2026-09-14"]
+    win.close()
+
+
+def test_main_window_history_falls_back_to_newest_report(qapp, project_dirs):
+    """两份都不匹配当前项目名时：取最近修改的那份（结果与 glob 顺序无关）。"""
+    import os
+    from iims.ui.main_window import MainWindow
+
+    project = project_dirs.create_project("丙项目", slug="p-0001")
+    own = project_dirs.project_reports_dir("p-0001")
+    own.mkdir(parents=True, exist_ok=True)
+    older = own / "甲_2026-09-14.html"
+    newer = own / "乙_2026-09-14.html"
+    older.write_text("old", encoding="utf-8")
+    newer.write_text("new", encoding="utf-8")
+    os.utime(older, (1_700_000_000, 1_700_000_000))
+    os.utime(newer, (1_800_000_000, 1_800_000_000))
+
+    win = MainWindow(project=project)
+
+    items = [win._history_list.item(i).text() for i in range(win._history_list.count())]
+    assert items == ["乙_2026-09-14"]
+    win.close()

@@ -1012,23 +1012,23 @@ class MainWindow(QMainWindow):
 
         报告只有 HTML 一种格式；文件名是「项目名_YYYY-MM-DD.html」
         （无项目名/旧数据退化为 YYYY-MM-DD.html），列表直接显示文件名（不含扩展名）。
-        无法解析日期的文件忽略；同一天同时存在两种命名时，优先展示带项目名的那份。
+        无法解析日期的文件忽略；一个日期只列一条，取舍规则见 `_pick_report_for_day`。
         项目化后只扫当前项目的子目录。
         """
         self._history_list.clear()
         reports_dir = Path(config.reports_dir())
-        legacy: dict[datetime, Path] = {}
-        named: dict[datetime, Path] = {}
+        by_day: dict[datetime, list[Path]] = {}
         if reports_dir.is_dir():
             for p in reports_dir.glob("*.html"):
                 day = report.report_date_of(p.name)
                 if day is None:
                     continue  # 无法解析日期的文件忽略
-                # 文件名里带项目名（stem != 日期）的算新命名，其余是旧命名
-                bucket = legacy if p.stem == f"{day:%Y-%m-%d}" else named
-                bucket[day] = p
-        by_day = {**legacy, **named}   # 同一天：新命名覆盖旧命名
-        entries = sorted(by_day.items(), key=lambda e: e[0], reverse=True)
+                by_day.setdefault(day, []).append(p)
+        entries = sorted(
+            ((day, self._pick_report_for_day(day, paths)) for day, paths in by_day.items()),
+            key=lambda e: e[0],
+            reverse=True,
+        )
 
         for _day, path in entries:
             item = QListWidgetItem(path.stem)   # 例如「海南日销品26版系统_2026-09-14」
@@ -1040,6 +1040,34 @@ class MainWindow(QMainWindow):
             placeholder.setFlags(Qt.ItemFlag.NoItemFlags)
             self._history_list.addItem(placeholder)
         self._update_preview_action_state()
+
+    def _pick_report_for_day(self, day: datetime, paths: list[Path]) -> Path:
+        """同一天有多份报告时挑一份展示（正常情况下只有一份；paths 非空）。
+
+        出现多份的现实原因：**项目改过名**——改名后同日重跑会生成新名字的文件，
+        旧名字那份不会被覆盖。取舍规则（确定性，与 glob 顺序无关）：
+
+        1. 文件名与「当前项目名_日期」完全一致的那份（本项目当前命名，最可信）；
+        2. 带项目名的命名优先于纯日期的旧命名（旧命名是升级前/无项目时留下的）；
+        3. 仍并列时按修改时间取最新（同日重跑写的必然最新），再并列则按文件名排序取第一份。
+        """
+        date_text = f"{day:%Y-%m-%d}"
+        if self._project is not None:
+            expected = f"{report.safe_name_component(self._project.name)}_{date_text}.html"
+            for path in paths:
+                if path.name == expected:
+                    return path
+
+        named = [path for path in paths if path.stem != date_text]
+        candidates = named or paths
+
+        def _mtime(path: Path) -> float:
+            try:
+                return path.stat().st_mtime
+            except OSError:
+                return 0.0
+
+        return max(sorted(candidates), key=_mtime)
 
     def _history_path_of(self, item: QListWidgetItem | None) -> Path | None:
         """从列表项取报告路径；无数据（占位项）返回 None。"""

@@ -153,6 +153,8 @@ def make_slug(name: str, existing: Iterable[str]) -> str:
     """生成唯一且稳定的 slug：``p-0001``；名称含 ASCII 词时附安全尾缀（如 ``p-0001-hainan``）。
 
     唯一性按 ``p-%04d`` 前缀判定（含已带尾缀的 slug），因此不会与既有项目冲突。
+    ``existing`` 应传 ``_taken_slugs()``——**只传注册表是不够的**：删项目时若保留了报告，
+    复用同一个 slug 会让新项目凭空继承旧项目的报告目录。
     """
     taken = list(existing)
     index = 1
@@ -163,6 +165,22 @@ def make_slug(name: str, existing: Iterable[str]) -> str:
         index += 1
     suffix = _slug_suffix(name)
     return f"{base}-{suffix}" if suffix else base
+
+
+def _taken_slugs() -> set[str]:
+    """已被占用的 slug：注册表 ∪ 仍在磁盘上的项目配置目录 ∪ 报告目录。
+
+    后两者覆盖「删了项目但保留数据」的情况：如果只按注册表判重，新建项目会复用
+    同一个 slug，从而把上一个项目遗留的报告目录当成自己的（历史列表凭空多出旧报告）。
+    顺带也避开报告根目录下用户自建的同名目录。
+    """
+    taken = {project.slug for project in load_projects()}
+    for root in (projects_root(), Path(config.REPORTS_DIR)):
+        try:
+            taken.update(entry.name for entry in root.iterdir() if entry.is_dir())
+        except OSError:
+            continue
+    return taken
 
 
 def _slug_suffix(name: str) -> str:
@@ -272,11 +290,14 @@ def create_project(
 
     projects = load_projects()
     if slug is None:
-        slug = make_slug(name, [p.slug for p in projects])
+        slug = make_slug(name, _taken_slugs())
     if not is_safe_slug(slug):
         raise ProjectError(f"项目标识非法：{slug}")
     if any(p.slug == slug for p in projects):
         raise ProjectError(f"项目标识已存在：{slug}")
+    if project_dir(slug).exists() or project_reports_dir(slug).exists():
+        # 显式指定 slug 时也要挡住"复用留有数据的目录"，否则会继承上一个项目的配置/报告
+        raise ProjectError(f"项目标识已被磁盘上的目录占用：{slug}")
 
     project = Project(
         slug=slug,
