@@ -8,9 +8,12 @@
 2. 数据库实例：**只做 TCP 连通性**，不登录、不带凭据——S0 要回答的是
    "这台机器能不能到"，不是"口令对不对"。
 
-只读：不主动写配置、不落盘报告；唯一的状态改动是临时切换项目，用完即还原。
+只读（大原则）：不写报告、不改配置。唯一可能落盘的是 ``projects.load_projects()`` 对缺
+``project_id`` 的老注册表做一次幂等补齐；唯一的状态改动是临时切换项目，用完即还原。
 默认遍历**所有**已登记项目：S0 出口标准是"46 个 HTTPS 全通"，而
 ``config.load_targets()`` 只读活动项目，只测一个项目会漏掉其余目标。
+一个项目都没登记时（旧版布局：数据目录根下直接放 ``targets.json``）改为探测根作用域，
+而不是拒绝探测——配置就在眼前，拒测会给出错误结论。
 ``--project`` 可只测一个项目，``--hosts`` 可临时补测任意 host:port。
 """
 
@@ -126,6 +129,9 @@ def _parse_hosts(text: str) -> list[tuple[str, int]]:
         if not chunk:
             continue
         host, _, port = chunk.rpartition(":")
+        if host.startswith("[") and host.endswith("]"):
+            # IPv6 字面量写成 [::1]:3306；方括号只是分隔符，strip 掉才能交给 create_connection
+            host = host[1:-1]
         if not host or not port.isdigit():
             raise SystemExit(f"--hosts 格式应为 host:port，收到：{chunk}")
         out.append((host, int(port)))
@@ -133,25 +139,55 @@ def _parse_hosts(text: str) -> list[tuple[str, int]]:
 
 
 def _select_projects(slug: str) -> list[str]:
-    """确定要探测的项目：``--project`` 指定则只测它，否则测全部已登记项目。"""
+    """确定要探测的作用域：返回 slug 列表，**空串表示不切项目、探测当前/根作用域**。
+
+    ``--project`` 指定则只测它（未登记直接报错，显式点名的目标不允许静默回退）；
+    未指定且已有登记项目则测全部；一个都没登记时回退为 ``[""]``——旧版布局把
+    ``targets.json`` 直接放在数据目录根下，此时配置可用，不能拒绝探测。
+    """
     registered = [project.slug for project in projects.load_projects()]
-    if not slug:
-        return registered
-    if slug not in registered:
-        raise SystemExit(
-            f"--project 指定的项目不存在：{slug}（已登记：{'、'.join(registered) or '无'}）"
-        )
-    return [slug]
+    if slug:
+        if slug not in registered:
+            raise SystemExit(
+                f"--project 指定的项目不存在：{slug}（已登记：{'、'.join(registered) or '无'}）"
+            )
+        return [slug]
+    return registered or [""]
+
+
+def _scope_header(label: str, *, http_total: int | None, db_total: int | None) -> str:
+    """作用域表头：标签 + 本轮实际会探测的启用目标数。
+
+    ``None`` 表示该腿被 ``--skip-*`` 跳过。项目缺 ``targets.json`` 时 core 会静默回退到
+    46 个内置目标，把启用数写在表头上，操作者一眼能看出"这个项目在探内置清单"。
+    """
+    if http_total == 0 and db_total == 0:
+        detail = "没有启用中的目标"
+    else:
+        parts = []
+        if http_total is not None:
+            parts.append(f"HTTP {http_total}")
+        if db_total is not None:
+            parts.append(f"DB {db_total}")
+        detail = "将探测 " + " / ".join(parts)
+    return f"—— {label}（{detail}）——"
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="S0 连通性探针（只读，不落盘）")
-    parser.add_argument("--timeout", type=float, default=5.0, help="TCP 连接超时秒数（默认 5）")
+    parser = argparse.ArgumentParser(
+        description="S0 连通性探针（不写报告、不改配置；唯一可能落盘的是 projects.json 的幂等 project_id 补齐）"
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=5.0,
+        help="TCP/DB 连接超时秒数（默认 5；仅影响 TCP/DB 端口；HTTP 目标用各自配置的超时）",
+    )
     parser.add_argument(
         "--hosts", default="", help="额外探测 host:port 列表，逗号分隔（如 10.0.0.5:3306）"
     )
     parser.add_argument(
-        "--project", default="", help="只探测指定项目（默认探测全部已登记项目）"
+        "--project", default="", help="只探测指定项目（默认探测全部已登记项目；无登记项目则探根作用域）"
     )
     parser.add_argument("--skip-http", action="store_true", help="跳过 HTTP 目标")
     parser.add_argument("--skip-db", action="store_true", help="跳过数据库端口")
@@ -165,29 +201,33 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.skip_http or not args.skip_db:
         slugs = _select_projects(args.project)
-        if not slugs:
-            print(
-                "警告：没有已登记的项目（确认已导入项目配置，见 docs/dev/server-s0-probe.md）",
-                file=sys.stderr,
-            )
+        print(
+            f"S0 探针：读取数据目录 {config.DATA_DIR}；将探测 {len(slugs)} 个作用域"
+            f"（{'、'.join(slug or '根作用域' for slug in slugs)}）。"
+            "每个不可达 HTTP 目标约 10 秒（重试 3 次、间隔 5 秒），整轮可能数分钟。",
+            flush=True,
+        )
         previous = config.ACTIVE_PROJECT
         try:
             for slug in slugs:
-                config.set_active_project(slug)
-                print(f"—— 项目 {slug} ——", flush=True)
+                if slug:
+                    config.set_active_project(slug)
+                # 空 slug = 旧版布局：不切项目，保持 ACTIVE_PROJECT 原值探根作用域
+                targets = [] if args.skip_http else config.load_targets()
+                instances = [] if args.skip_db else db_config.load_instances()
+                print(
+                    _scope_header(
+                        f"项目 {slug}" if slug else "旧版布局（根作用域）",
+                        http_total=None if args.skip_http else sum(t.enabled for t in targets),
+                        db_total=None if args.skip_db else sum(i.enabled for i in instances),
+                    ),
+                    flush=True,
+                )
                 if not args.skip_http:
-                    targets = config.load_targets()
-                    if not targets:
-                        print(f"警告：项目 {slug} 没有 HTTP 目标", file=sys.stderr)
                     rows.extend(probe_http(targets, project=slug, on_row=_progress))
                 if not args.skip_db:
                     rows.extend(
-                        probe_db(
-                            db_config.load_instances(),
-                            project=slug,
-                            on_row=_progress,
-                            timeout=args.timeout,
-                        )
+                        probe_db(instances, project=slug, on_row=_progress, timeout=args.timeout)
                     )
         finally:
             # ACTIVE_PROJECT 是进程级全局：探完必须还原，别让本脚本污染调用方
@@ -207,7 +247,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {format_row(row)}")
         return 1
     if not rows:
-        print("S0 结论：没有探测到任何目标——这不是通过，请先导入项目配置。", file=sys.stderr)
+        # 这是本轮运行的结论（不是警告），必须走 stdout，否则 `> log` 会把它丢掉
+        print(
+            "S0 结论：没有探测到任何目标——已检查已登记项目与根作用域"
+            f"（{config.DATA_DIR}/targets.json）。这不是通过。"
+        )
         return 2
     print("S0 结论：全部可达 —— 这台机器可以作为巡检执行器。")
     return 0

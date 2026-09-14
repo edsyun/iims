@@ -55,6 +55,19 @@ def projects_data(monkeypatch, tmp_path):
     return tmp_path
 
 
+@pytest.fixture
+def legacy_data(monkeypatch, tmp_path):
+    """旧版布局：数据目录根下有 targets.json、没有 projects.json（v0.3 之前）。
+
+    此时 ``projects.load_projects()`` 必然返回 []，配置却完全可用，探针必须回退探根作用域。
+    """
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(config, "ACTIVE_PROJECT", None)
+    config.save_targets([Target(name="旧版-门户", url="https://legacy.invalid/")])
+    assert not (config.DATA_DIR / "projects.json").exists()
+    return tmp_path
+
+
 def test_tcp_probe_ok_on_listening_port(open_port):
     ok, detail = probe.tcp_probe("127.0.0.1", open_port, timeout=2.0)
     assert ok is True
@@ -180,6 +193,13 @@ def test_parse_hosts_accepts_list_and_rejects_garbage():
         probe._parse_hosts("10.0.0.5")
 
 
+def test_parse_hosts_strips_ipv6_brackets():
+    """[::1]:3306 的方括号不能带进 create_connection，否则会被当成 DNS 名报假故障。"""
+    assert probe._parse_hosts("[::1]:3306") == [("::1", 3306)]
+    with pytest.raises(SystemExit):
+        probe._parse_hosts("[::1]")
+
+
 def test_select_projects_rejects_unknown_slug(projects_data):
     """--project 写错时必须直接失败，不能静默什么都不探（那会被误读成"S0 通过"）。"""
     with pytest.raises(SystemExit):
@@ -195,9 +215,14 @@ def test_main_exit_code_is_1_when_something_unreachable(monkeypatch, capsys):
 
 
 def test_main_exit_code_is_2_when_nothing_probed(capsys):
-    """一个目标都没探到不算通过：两个 --skip 且没有 --hosts 时必须退 2。"""
+    """一个目标都没探到不算通过：两个 --skip 且没有 --hosts 时必须退 2。
+
+    结论走 stdout（这是运行结论，不是警告——`> log` 不能把它丢掉），并说明两个作用域都查过。
+    """
     assert probe.main(["--skip-http", "--skip-db"]) == 2
-    assert "S0 结论" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert "S0 结论" in captured.out and "根作用域" in captured.out
+    assert "S0 结论" not in captured.err
 
 
 def test_main_exit_code_is_0_when_all_reachable(open_port, capsys):
@@ -245,3 +270,69 @@ def test_main_project_flag_limits_to_one_project(projects_data, monkeypatch, cap
     assert seen == ["proj-b"]
     out = capsys.readouterr().out
     assert "[proj-b]" in out and "[proj-a]" not in out
+
+
+def test_select_projects_falls_back_to_root_scope_without_registry(legacy_data):
+    """旧版布局：一个项目都没登记时返回 [""]（空串 = 不切项目、探当前/根作用域）。"""
+    assert probe._select_projects("") == [""]
+    with pytest.raises(SystemExit):
+        probe._select_projects("proj-a")  # 显式点名未登记项目仍要硬失败，不回退
+
+
+def test_scope_header_shows_enabled_counts_and_empty_scope():
+    assert probe._scope_header("项目 p-0001", http_total=12, db_total=3) == (
+        "—— 项目 p-0001（将探测 HTTP 12 / DB 3）——"
+    )
+    assert probe._scope_header("项目 p-0001", http_total=0, db_total=0) == (
+        "—— 项目 p-0001（没有启用中的目标）——"
+    )
+    assert probe._scope_header("项目 p-0001", http_total=5, db_total=None) == (
+        "—— 项目 p-0001（将探测 HTTP 5）——"
+    )
+
+
+def test_main_probes_legacy_root_scope_exactly_once(legacy_data, monkeypatch, capsys):
+    """旧版布局（根 targets.json、无 projects.json）必须被探测，而不是拒绝并退 2。
+
+    且根作用域恰好探一次、不切任何项目、跑完 ACTIVE_PROJECT 原样保留。
+    """
+    seen = []
+    switches = []
+    real_set = config.set_active_project
+
+    def _spy_set(slug):
+        switches.append(slug)
+        real_set(slug)
+
+    def _fake_probe_http(targets, *, project="", on_row=None, **kwargs):
+        seen.append((project, config.ACTIVE_PROJECT, [t.name for t in targets]))
+        rows = [probe.ProbeRow("http", t.name, t.url, True, "正常", project) for t in targets]
+        for row in rows:
+            if on_row is not None:
+                on_row(row)
+        return rows
+
+    monkeypatch.setattr(config, "set_active_project", _spy_set)
+    monkeypatch.setattr(probe, "probe_http", _fake_probe_http)
+
+    assert probe.main(["--skip-db"]) == 0
+    assert seen == [("", None, ["旧版-门户"])]  # 只探一次根作用域，且探测时未切项目
+    assert [slug for slug in switches if slug] == []
+    assert config.ACTIVE_PROJECT is None
+    out = capsys.readouterr().out
+    assert "旧版布局（根作用域）" in out and "将探测 HTTP 1" in out
+    assert f"数据目录 {config.DATA_DIR}" in out
+
+
+def test_main_legacy_root_scope_failure_returns_1(legacy_data, monkeypatch, capsys):
+    def _fake_probe_http(targets, *, project="", on_row=None, **kwargs):
+        row = probe.ProbeRow(
+            "http", "旧版-门户", "https://legacy.invalid/", False, "接口异常", project
+        )
+        if on_row is not None:
+            on_row(row)
+        return [row]
+
+    monkeypatch.setattr(probe, "probe_http", _fake_probe_http)
+    assert probe.main(["--skip-db"]) == 1
+    assert "不可达清单" in capsys.readouterr().out
