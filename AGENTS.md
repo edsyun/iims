@@ -39,12 +39,13 @@ v0.3 起支持**多项目**（一个项目 = 一套 `targets/db_instances/share`
 
 ## 2. 硬性边界（违反即视为 bug）
 
-1. **`iims/core` 绝不 import Qt**——只允许标准库 + `requests`/`certifi` + **函数内延迟导入**的数据库驱动，
-   因为 `core` 必须能在无图形环境的 Linux / cron / CI 里跑。
+1. **`iims/core` 与 `iims_server` 绝不 import Qt**——只允许标准库 + `requests`/`certifi` + **函数内延迟导入**的
+   数据库驱动，因为 `core` 必须能在无图形环境的 Linux / cron / CI 里跑；服务端同理（离线包靠它瘦身）。
 
    ```bash
-   # 提交前自检：应为空输出
-   grep -rnE "^\s*(import|from)\s+(PySide6|PyQt)" iims/core/ --include=*.py
+   # 提交前自检：应为空输出（**权威规则**见 tests/test_server_package.py 的 _QT_IMPORT_RE）
+   grep -rnE "^\s*(import|from)\s+.*\b(PySide6|PyQt[0-9]?|iims\.(ui|main))\b|^\s*from\s+iims\s+import\s+(\(|(ui|main)\b)" \
+     iims/core/ iims_server/ --include=*.py
    ```
 
    `pymysql` / `redis` 只在 `_open_mysql` / `_open_redis` 内部 import，失败时抛
