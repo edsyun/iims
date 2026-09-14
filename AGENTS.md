@@ -43,10 +43,15 @@ v0.3 起支持**多项目**（一个项目 = 一套 `targets/db_instances/share`
    数据库驱动，因为 `core` 必须能在无图形环境的 Linux / cron / CI 里跑；服务端同理（离线包靠它瘦身）。
 
    ```bash
-   # 提交前自检：应为空输出（**权威规则**见 tests/test_server_package.py 的 _QT_IMPORT_RE）
-   grep -rnE "^\s*(import|from)\s+.*\b(PySide6|PyQt[0-9]?|iims\.(ui|main))\b|^\s*from\s+iims\s+import\s+(\(|(ui|main)\b)" \
+   # 提交前自检：应为空输出。规则与 tests/test_server_package.py 的 _QT_IMPORT_RE 一一对应
+   # （同一条正则的 grep 版；改了一处就要改另一处，否则文档会教人用更弱的规则）
+   grep -rnE "^\s*(import\s+([A-Za-z0-9_.]+,\s*)*(PySide6|PyQt[0-9]?|iims\.(ui|main))\b|from\s+(PySide6|PyQt[0-9]?|iims\.(ui|main))\b|from\s+iims\s+import\s+(\(|(ui|main)\b))" \
      iims/core/ iims_server/ --include=*.py
    ```
+
+   > 为什么不能写成简单的 `^\s*(import|from)\s+.*\b(PySide6|PyQt)\b`：那样既**漏掉**
+   > `from iims import ui`（最可能的间接破口），又会把 `from iims.core import auth  # 供 iims.ui 调用`
+   > 这种只在行尾注释里提到 Qt 的合法代码**误判**为违规。
 
    `pymysql` / `redis` 只在 `_open_mysql` / `_open_redis` 内部 import，失败时抛
    `DbDriverMissingError` 并转成中文 `fail`；顶层 import 会让**未装驱动的环境连 `import iims.core` 都挂**。
