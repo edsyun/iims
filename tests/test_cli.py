@@ -82,6 +82,18 @@ def test_build_parser_version_exits_zero():
     assert exc.value.code == 0
 
 
+def test_build_parser_version_prints_full_version(capsys):
+    """--version 打印规则里的完整版本号 x.x.x[.buildid]。"""
+    import iims
+
+    with pytest.raises(SystemExit):
+        _args(["--version"])
+
+    output = capsys.readouterr().out.strip()
+    assert output == f"iims {iims.version_string()}"
+    assert output.startswith("iims " + iims.__version__)
+
+
 # ============ _list_targets ============
 
 def test_list_targets_from_file(tmp_path):

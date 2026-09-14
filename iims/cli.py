@@ -28,7 +28,7 @@ import os
 import sys
 from pathlib import Path
 
-from iims import __version__
+from iims import version_string
 from iims.core import config, engine, project_bundle, projects, report, share, storage
 from iims.core.models import InspectionReport, Target
 
@@ -48,7 +48,9 @@ def build_parser() -> argparse.ArgumentParser:
         description="智能巡检管理系统：命令行生成 HTML 报告（无需图形界面）。",
     )
     parser.add_argument(
-        "--version", action="version", version=f"iims {__version__}"
+        "--version",
+        action="version",
+        version=f"iims {version_string()}",
     )
     parser.add_argument(
         "--list-targets",

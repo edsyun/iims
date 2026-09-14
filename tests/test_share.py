@@ -81,6 +81,34 @@ def test_build_share_text_from_html(tmp_path):
     assert f"完整报告：{path.name}" in text
 
 
+def test_build_share_text_parses_footer_with_version(tmp_path):
+    """页脚末尾的版本号不得干扰"计数"与"时间"的解析（v0.5 追加）。"""
+    from iims import version_string
+
+    report = _report(_mixed_checks())
+    path = write_html_report(report, reports_dir=tmp_path, project_name="中免海南")
+    html = path.read_text(encoding="utf-8")
+    assert f"· IIMS v{version_string()}</footer>" in html
+
+    # 时间断言由 report 对象推导，避免依赖运行机器的时区
+    started = report.started_at.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    finished = report.finished_at.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    text = share.build_share_text(path)
+    assert "结果汇总：目标 4 个，正常 3，异常 1，证书预警 1" in text
+    assert f"巡检时间：{started} ~ {finished}" in text
+
+
+def test_build_share_text_falls_back_to_footer_time(tmp_path):
+    """元信息表缺失（手写/裁剪过的报告）时，仍从页脚取时间作为开始时间。"""
+    path = tmp_path / "手写.html"
+    path.write_text(
+        '<html><body><footer class="footer">巡检报告 · 甲项目 · 2026-09-14 10:00 · '
+        "共 1 个目标 · 正常 1 · 异常 0 · 预警 0 · IIMS v0.4.0.6</footer></body></html>",
+        encoding="utf-8",
+    )
+    assert "巡检时间：2026-09-14 10:00" in share.build_share_text(path)
+
+
 def test_build_share_text_no_fail_no_warn(tmp_path):
     checks = [
         _check("a", "ok", http_status=200, elapsed_ms=100.0),

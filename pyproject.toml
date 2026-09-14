@@ -1,6 +1,8 @@
 [project]
 name = "iims"
-version = "0.1.0"
+# 版本号唯一来源是 iims/__init__.py 的 __version__（规则 x.x.x.buildid）：
+# 这里用 dynamic 读过来，避免"pyproject 与代码各写一个版本号"的老问题。
+dynamic = ["version"]
 description = "Intelligent Inspection Management System（IIMS）—— 跨平台桌面 HTTPS 巡检工具（core：巡检核心引擎；ui：PySide6 界面层）"
 requires-python = ">=3.11"
 dependencies = [
@@ -26,6 +28,9 @@ test = [
 build = [
     "nuitka>=2.7",
 ]
+
+[tool.setuptools.dynamic]
+version = {attr = "iims.__version__"}
 
 [tool.setuptools]
 # 必须显式声明包列表：扁平布局下 setuptools 自动发现会把根目录的 assets/ 也当成

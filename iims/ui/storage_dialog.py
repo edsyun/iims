@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 
 from iims.core import storage
 from iims.ui import icons, theme
+from iims.ui.about_dialog import version_label
 
 __all__ = ["StorageDialog"]
 
@@ -129,6 +130,7 @@ class StorageDialog(QDialog):
         layout.setSpacing(14)
         layout.addWidget(card)
         layout.addWidget(self._buttons)
+        layout.addWidget(version_label())      # 首次启动就能读到版本，便于报障
 
         # 默认选中：已是自定义布局则选自定义；否则沿用默认位置（升级用户不会被悄悄搬动数据）
         if current is not None and current != default:

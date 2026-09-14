@@ -235,9 +235,13 @@ class BundleImportDialog(QDialog):
         self.setWindowTitle("导入项目配置包")
         self.setMinimumSize(720, 460)
 
+        source = (
+            f"IIMS v{bundle.app_version}" if bundle.app_version
+            else (bundle.generated_by or "未知来源")
+        )
         summary = (
             f"包内有 {len(bundle.projects)} 个项目、共 {bundle.item_count()} 条检查项"
-            f"（{bundle.generated_by or '未知来源'}，{bundle.generated_at or '时间未知'}）"
+            f"（来自 {source}，{bundle.generated_at or '时间未知'}）"
         )
         self._summary = QLabel(summary)
         self._summary.setWordWrap(True)

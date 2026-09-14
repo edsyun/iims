@@ -34,7 +34,7 @@ from typing import Iterable, Mapping, Sequence
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from iims import __version__
+from iims import version_string
 
 from . import config, db_config, projects
 from .db_models import DbInstance, validate_instance
@@ -140,6 +140,8 @@ class Bundle:
     contains_secrets: bool = False
     generated_at: str = ""
     generated_by: str = ""
+    #: 生成端的应用版本（`x.x.x.buildid`），来自加密 payload；老包为空串
+    app_version: str = ""
     #: 条目级非法被跳过的数量（项目本身或某个检查项）
     skipped: int = 0
 
@@ -233,7 +235,8 @@ def _read_share(slug: str) -> dict[str, str]:
 
 
 def _generator() -> str:
-    return f"IIMS {__version__}"
+    """生成者标识（信封头，明文）：带上完整版本号，便于判断"包来自哪个版本"。"""
+    return f"IIMS {version_string()}"
 
 
 # ============ 加密（scrypt + AES-256-GCM，信封头作为 AAD）============
@@ -425,7 +428,9 @@ def build_payload(
             ],
             "share": _read_share(project.slug) if include_secrets else {},
         })
-    return {"projects": entries}
+    # app_version 放加密 payload 里，**不要放信封头**：头整体参与 AAD 认证，
+    # 往头里加字段会让 v0.4 的旧读者解密失败（还报成"口令错误"）。
+    return {"app_version": version_string(), "projects": entries}
 
 
 def _payload_has_secrets(payload: Mapping) -> bool:
@@ -570,6 +575,7 @@ def read_bundle(path: Path | str, *, passphrase: str | None = None) -> Bundle:
         contains_secrets=bool(raw.get("contains_secrets")),
         generated_at=str(raw.get("generated_at") or ""),
         generated_by=str(raw.get("generated_by") or ""),
+        app_version=str(payload.get("app_version") or ""),
         skipped=skipped,
     )
 

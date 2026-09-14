@@ -9,6 +9,10 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+*.egg-info/
+
+# 打包前注入的构建信息（由 scripts/stamp_build.py 生成）
+/iims/_buildinfo.py
 
 # 编辑器 / 操作系统
 .DS_Store

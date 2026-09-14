@@ -40,7 +40,9 @@ from PySide6.QtWidgets import (
 )
 
 from iims.core import config, db_config, projects, report, share
+from iims import version_string
 from iims.ui import icons, theme
+from iims.ui.about_dialog import AboutDialog, version_label
 from iims.ui.db_instance_dialog import DbInstanceDialog
 from iims.ui.db_models import DbInstanceTableModel, SlowSqlTableModel
 from iims.ui.project_picker import ProjectPickerDialog
@@ -102,6 +104,10 @@ class MainWindow(QMainWindow):
 
         # 启动：按项目加载目标与数据库实例（与「切换项目」共用同一条路径）
         self._load_project(project)
+
+    def _show_about(self) -> None:
+        """「帮助 → 关于」：版本、构建信息与运行环境。"""
+        AboutDialog(self).exec()
 
     # ================= 项目加载与切换 =================
     def _load_project(self, project) -> None:
@@ -169,12 +175,12 @@ class MainWindow(QMainWindow):
 
         title = QLabel("智能巡检管理系统")
         title.setProperty("role", "title")
-        subtitle = QLabel("一键巡检自动生成智能巡检报告")
-        subtitle.setProperty("role", "subtitle")
+        self._subtitle = QLabel(f"一键巡检自动生成智能巡检报告 · v{version_string()}")
+        self._subtitle.setProperty("role", "subtitle")
         header_text = QVBoxLayout()
         header_text.setSpacing(2)
         header_text.addWidget(title)
-        header_text.addWidget(subtitle)
+        header_text.addWidget(self._subtitle)
 
         # 进度条仅在巡检进行中显示且为确定进度；空闲/完成后隐藏，避免常驻动画
         self._progress = QProgressBar()
@@ -206,6 +212,11 @@ class MainWindow(QMainWindow):
         header_row.addStretch(1)
         header_row.addLayout(header_actions)
 
+        # —— 菜单栏：目前只有「帮助 → 关于」（版本与运行环境）——
+        help_menu = self.menuBar().addMenu("帮助")
+        about_action = help_menu.addAction("关于 IIMS")
+        about_action.triggered.connect(self._show_about)
+
         # —— 中央：两个页签（HTTPS / 数据库），顶部控制全局共用 ——
         self._tabs = QTabWidget()
         self._tabs.addTab(self._build_https_tab(), icons.icon("globe"), "HTTPS 巡检")
@@ -223,6 +234,9 @@ class MainWindow(QMainWindow):
         self._last_run_label = QLabel("上次巡检：从未巡检")
         self._last_run_label.setProperty("role", "muted")
         self.statusBar().addPermanentWidget(self._last_run_label)
+        # 右侧常驻版本号：随时可读，且不随状态栏消息被冲掉
+        self._version_label = version_label()
+        self.statusBar().addPermanentWidget(self._version_label)
 
         # 初始动作状态
         self._table.selectionModel().selectionChanged.connect(

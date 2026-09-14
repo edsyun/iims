@@ -7,6 +7,8 @@ from datetime import datetime
 from html import escape
 from pathlib import Path
 
+from iims import version_string
+
 from .config import DB_DORIS_SLOW_SQL_LOOKBACK_DAYS, REPORTS_DIR
 from .db_models import KIND_LABELS, DbInspectionReport
 from .models import InspectionReport, app_of, system_of
@@ -631,17 +633,21 @@ def render_html(
                     parts.append("</tbody></table>")
 
     # —— 页脚 ——
+    # 版本号**追加在末尾**：share.py 用两条子串正则从页脚抠"共 N 个目标…"与日期，
+    # 插在中间会破坏它们的假设（见 docs/2026-09-14-v0.5-version-display-planning.md §6）。
+    tail = (
+        f"共 {total} 个目标 · 正常 {ok_count} · 异常 {fail_count} · 预警 {warn_count}"
+        f" · IIMS v{esc(version_string())}"
+    )
     if project_label:
         parts.append(
             f'<footer class="footer">巡检报告 · {esc(project_label)} · '
-            f"{started_local:%Y-%m-%d %H:%M} · "
-            f"共 {total} 个目标 · 正常 {ok_count} · 异常 {fail_count} · 预警 {warn_count}"
+            f"{started_local:%Y-%m-%d %H:%M} · {tail}"
             "</footer>"
         )
     else:
         parts.append(
-            f'<footer class="footer">巡检报告 · {started_local:%Y-%m-%d %H:%M} · '
-            f"共 {total} 个目标 · 正常 {ok_count} · 异常 {fail_count} · 预警 {warn_count}"
+            f'<footer class="footer">巡检报告 · {started_local:%Y-%m-%d %H:%M} · {tail}'
             "</footer>"
         )
 

@@ -31,7 +31,10 @@ cd "$ROOT"
 PYTHON="${PYTHON:-.venv/bin/python}"
 CLI_NAME="iims"
 GUI_NAME="iims-gui"
-VERSION="0.1.0"
+
+# 版本号唯一来源：iims/__init__.py（规则 x.x.x.buildid）；stamp 必须早于 Nuitka
+eval "$("$PYTHON" scripts/stamp_build.py --shell-vars)"
+echo "版本：${FULL_VERSION}"
 BUILD_TARGET="${BUILD_TARGET:-cli}"
 BUILD_MODE="${BUILD_MODE:-onefile}"
 
@@ -93,7 +96,7 @@ case "$BUILD_TARGET" in
 esac
 
 echo
-echo "构建完成（版本 ${VERSION}），产物位于 dist/："
+echo "构建完成（版本 ${FULL_VERSION}），产物位于 dist/："
 if [[ "${BUILD_MODE}" == "onefile" ]]; then
   if [[ "${BUILD_TARGET}" != "gui" ]]; then
     echo "  命令行：./dist/${CLI_NAME} --help"

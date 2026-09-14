@@ -42,8 +42,21 @@ pushd "%~dp0.."
 if "%PYTHON%"=="" set "PYTHON=python"
 set "APP_NAME=智能巡检管理系统"
 set "CLI_NAME=iims"
-set "APP_VERSION=0.1.0"
 set "COMPANY_NAME=IIMS"
+
+rem ---- 版本号：唯一来源是 iims\__init__.py（规则 x.x.x.buildid）----
+rem stamp_build.py 同时做两件事：① 把构建号写进 iims\_buildinfo.py（烤进产物）；
+rem ② 导出变量文件供这里 call（不在批处理里做字符串/取模运算）。
+rem Windows 的 FILEVERSION 是 4x16bit，每段必须 <=65535，超限时脚本按取模处理。
+set "BUILD_VARS=%TEMP%\iims_build_vars.bat"
+"%PYTHON%" scripts\stamp_build.py --bat-vars "%BUILD_VARS%"
+if errorlevel 1 (
+  echo 错误：生成构建信息失败（scripts\stamp_build.py）
+  popd
+  exit /b 1
+)
+call "%BUILD_VARS%"
+echo 版本：%FULL_VERSION%（Windows 文件版本 %FILE_VERSION%）
 set "GUI_ENTRY=iims\main.py"
 set "CLI_ENTRY=iims\cli.py"
 set "GUI_DESC=智能巡检管理系统 - 快速检测 VPN 下的 HTTPS 应用可用性"
@@ -108,8 +121,8 @@ echo [构建] %~1.exe
   --windows-company-name="%COMPANY_NAME%" ^
   --windows-product-name="%APP_NAME%" ^
   --windows-file-description="%~4" ^
-  --windows-file-version=%APP_VERSION% ^
-  --windows-product-version=%APP_VERSION% ^
+  --windows-file-version=%FILE_VERSION% ^
+  --windows-product-version=%FILE_VERSION% ^
   %EXTRA_ARGS% ^
   --output-dir=dist ^
   --output-filename="%~1.exe" ^

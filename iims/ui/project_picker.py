@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 
 from iims.core import project_bundle, projects, storage
 from iims.ui import icons, theme
+from iims.ui.about_dialog import version_label
 from iims.ui.bundle_dialogs import (
     BundleExportDialog,
     BundleImportDialog,
@@ -249,6 +250,7 @@ class ProjectPickerDialog(QDialog):
         layout.addWidget(QLabel("请选择要巡检的项目"))
         layout.addWidget(card, 1)
         layout.addWidget(self._buttons)
+        layout.addWidget(version_label())      # 首次启动就能读到版本，便于报障
 
         self.reload(preselect=preselect)
 

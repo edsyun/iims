@@ -236,10 +236,11 @@ def test_write_html_report(tmp_path):
 
 # ============ 项目化：project_name（v0.3） ============
 
-def test_render_html_without_project_is_unchanged():
-    """不传 project_name 时输出与"无项目"时代逐字一致（向后兼容）。
+def test_render_html_without_project_keeps_legacy_footer():
+    """不传 project_name 时，页脚除版本号外与"无项目"时代逐字一致（向后兼容）。
 
     时间断言一律由 report.started_at.astimezone() 推导，避免依赖运行机器的时区。
+    v0.5 起页脚**末尾**固定追加 `· IIMS v<x.x.x.buildid>`，故这里只断言前缀。
     """
     checks = [_check("a", "ok", http_status=200)]
     report = _report(checks)
@@ -278,6 +279,16 @@ def test_render_html_blank_project_name_falls_back_to_plain_output():
     checks = [_check("a", "ok", http_status=200)]
     report = _report(checks)
     assert render_html(report, project_name="   ") == render_html(report)
+
+
+def test_render_html_footer_carries_version():
+    """报告页脚末尾带工具版本号（报告是被分享/归档的产物，便于追溯）。"""
+    from iims import version_string
+
+    checks = [_check("a", "ok", http_status=200)]
+    html = render_html(_report(checks), project_name="中免海南")
+
+    assert f"· IIMS v{version_string()}</footer>" in html
 
 
 def test_write_html_report_passes_project_name(tmp_path):

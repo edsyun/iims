@@ -77,4 +77,9 @@
 | "导入即替代初始化"时把**被覆盖的那个默认项目**也删了 | 它就是本次导入的写入目标 → 导入结果当场被删掉 | 让位名单要减去 `report.overwritten + report.merged` 的 slug（`ProjectPickerDialog._retire_defaults`）|
 | 让位时连报告目录一起删 | 用户已归档进该目录的历史报告直接丢失 | `retire_default_projects()` 只删配置目录与注册表；**非空报告目录保留**（空目录顺手删）|
 | 旧报告归档在"让位"之前就问、并归档进默认项目 | 该默认项目随后被移除 → 报告变成孤儿（历史列表里永远看不到） | 归档提示**只在选完项目后问一次**，归档到最终要用的项目（`main.py` 单一调用点）|
+| 版本号在多个地方各写一份 | 改了代码忘了改脚本 → 装出来的包自称旧版本（真实发生过：`__version__` 与三个构建脚本都停在 0.1.0） | 唯一来源是 `iims/__init__.py`；pyproject 用 dynamic、构建脚本走 `stamp_build.py` |
+| 用字符串比较版本号 | `"0.4.0.10" < "0.4.0.9"` 判成"更旧" | 一律用 `iims.version_tuple()` 按数字逐段比 |
+| 往配置包**信封头**加字段 | 头参与 AAD，旧版本读者会解密失败，还报成"口令错误或文件已损坏"（误导） | 新增的元信息放**加密 payload**（如 `app_version`）；确需改头就同时升 `format_version` |
+| 把 4 段版本号喂给 `--macos-app-version` | `CFBundleShortVersionString` 不符合 Apple 规范（只允许 1–3 段） | macOS 元数据写三段；应用内用 `version_string()` 显示完整版本 |
+| share.py 用页脚时间覆盖「巡检结束时间」 | 页脚写的是**开始时间**，分享文案显示成「10:00:00 ~ 10:00」（v0.5 修掉） | 页脚时间只作**开始**时间的兜底，且绝不覆盖元信息表里的精确值 |
 | 打包漏掉 `cryptography` | 打包版一导出/导入就报 `ModuleNotFoundError`（或 AES 不可用） | 三个构建脚本都带 `--include-package=cryptography`（它含 `_rust.abi3.so` 扩展） |

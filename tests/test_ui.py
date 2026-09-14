@@ -2143,3 +2143,124 @@ def test_choose_project_forwards_retire_list(qapp, project_dirs, monkeypatch):
 
     assert main_mod._choose_project(["p-0001", "p-0002"]) is None
     assert captured.get("retire_on_import") == ["p-0001", "p-0002"]
+
+
+# ============ 版本号展示（v0.5）============
+
+
+def test_version_label_shows_full_version(qapp):
+    from iims import version_string
+    from iims.ui.about_dialog import version_label
+
+    label = version_label()
+
+    assert label.text() == f"IIMS v{version_string()}"
+    assert "IIMS v" in label.toolTip()
+
+
+def test_about_dialog_info_text(qapp):
+    from iims import __version__, version_string
+    from iims.ui.about_dialog import AboutDialog
+
+    dialog = AboutDialog()
+    text = dialog.info_text()
+
+    assert f"v{version_string()}" in text
+    assert f"发布版本 {__version__}" in text
+    assert "Python：" in text
+    assert "Qt：" in text
+    assert "数据目录：" in text and "报告目录：" in text
+    # 对话框里也确实渲染出来了
+    assert version_string() in dialog._detail.text()
+    dialog.close()
+
+
+def test_about_dialog_copy_info_puts_text_on_clipboard(qapp):
+    from iims.ui.about_dialog import AboutDialog
+
+    dialog = AboutDialog()
+    dialog.copy_info()
+
+    clipboard_text = QApplication.clipboard().text()
+    assert "IIMS v" in clipboard_text and "Python：" in clipboard_text
+    dialog.close()
+
+
+def test_main_window_shows_version_in_header_and_status_bar(qapp, project_dirs):
+    from iims import version_string
+    from iims.ui.main_window import MainWindow
+
+    win = MainWindow()
+
+    assert f"v{version_string()}" in win._subtitle.text()
+    assert win._version_label.text() == f"IIMS v{version_string()}"
+    win.close()
+
+
+def test_main_window_has_about_menu(qapp, project_dirs, monkeypatch):
+    from iims.ui.main_window import MainWindow
+
+    opened = []
+    import iims.ui.main_window as mw_mod
+
+    class _StubAbout:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def exec(self):
+            opened.append(True)
+            return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(mw_mod, "AboutDialog", _StubAbout)
+    win = MainWindow()
+
+    menus = [action.text() for action in win.menuBar().actions()]
+    assert "帮助" in menus
+    about = [a for a in win.menuBar().actions() if a.text() == "帮助"][0].menu().actions()
+    assert [a.text() for a in about] == ["关于 IIMS"]
+
+    about[0].trigger()
+    assert opened == [True]
+    win.close()
+
+
+@pytest.mark.parametrize(
+    "module_name,class_name",
+    [
+        ("iims.ui.storage_dialog", "StorageDialog"),
+        ("iims.ui.login_dialog", "LoginDialog"),
+        ("iims.ui.login_dialog", "SetPasswordDialog"),
+        ("iims.ui.project_picker", "ProjectPickerDialog"),
+    ],
+)
+def test_first_run_dialogs_show_version(qapp, project_dirs, module_name, class_name):
+    """首次启动链路上的每个窗口都要能读到版本号（报障时用户还没进主界面）。"""
+    import importlib
+
+    from PySide6.QtWidgets import QLabel
+    from iims import version_string
+
+    dialog_class = getattr(importlib.import_module(module_name), class_name)
+    dialog = dialog_class()
+
+    labels = [w.text() for w in dialog.findChildren(QLabel)]
+    assert f"IIMS v{version_string()}" in labels
+    dialog.close()
+
+
+def test_import_preview_shows_bundle_app_version(qapp, project_dirs, tmp_path):
+    """导入预览要显示"这个包来自哪个版本"（app_version 在加密 payload 里）。"""
+    from iims import version_string
+    from iims.core import project_bundle as pb
+    from iims.ui.bundle_dialogs import BundleImportDialog
+
+    package = tmp_path / "包.iims.json"
+    project = _bundle_project(project_dirs, "甲项目")
+    pb.export_bundle([project], package, passphrase="pw")
+    bundle = pb.read_bundle(package, passphrase="pw")
+    assert bundle.app_version == version_string()
+
+    dialog = BundleImportDialog(bundle, pb.classify(bundle))
+
+    assert f"来自 IIMS v{version_string()}" in dialog._summary.text()
+    dialog.close()

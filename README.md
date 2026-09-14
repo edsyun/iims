@@ -74,6 +74,30 @@ Intelligent Inspection Management System（简称 IIMS）：连上 VPN 后**一�
 
 ---
 
+## 版本号
+
+版本规则 **`x.x.x.buildid`**：
+
+| 段 | 含义 | 谁来定 |
+| --- | --- | --- |
+| `x.x.x` | 不兼容变更 / 新功能 / 修 bug | **人**（发版时改，只改一处） |
+| `buildid` | 构建序号（git 提交数） | **机器**（构建时自动生成） |
+
+- **唯一来源是 `iims/__init__.py` 的 `__version__`**：`pyproject.toml` 用 dynamic 从这里读，
+  三个构建脚本由 `scripts/stamp_build.py` 派生，**不要再往别处写死**。
+- 打包前 `scripts/stamp_build.py` 会把构建信息写进 `iims/_buildinfo.py`（已 gitignore）——
+  打包产物里没有 `.git`，构建号必须"烤"进产物；开发直跑则优先用 git 现算
+  （所以残留的 stamp 不会让版本号卡住不动）。
+- **哪里能看到**：报告页脚末尾（`… · IIMS v0.4.0.6`）、主窗口页头副标题、状态栏右侧、
+  首次启动的每个窗口（存储目录／登录／选择项目）页脚、「帮助 → 关于」（含构建时间、提交号、
+  Python/Qt 版本，可一键复制）、命令行 `iims --version`。
+- **文件属性**：Windows 写满 4 段（`FILEVERSION` 原生格式，构建号超 65535 自动取模）；
+  macOS 只写 3 段——`CFBundleShortVersionString` 不允许 4 段，应用内仍显示完整版本。
+- 比较版本请用 `iims.version_tuple()`（按数字逐段比）；按字符串比会得出
+  `"0.4.0.10" < "0.4.0.9"` 这种错误结论。
+
+---
+
 ## 界面预览
 
 `docs/ui/` 下是三个自包含的静态视觉稿，**用浏览器直接打开**即可查看（不依赖任何构建）：

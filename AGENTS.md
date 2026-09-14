@@ -72,7 +72,15 @@ v0.3 起支持**多项目**（一个项目 = 一套 `targets/db_instances/share`
    `IIMS_BUNDLE_PASSPHRASE` 或 `getpass` 取，**绝不接受命令行参数**（argv 在 `ps` 里可见）。
    导入必须走 `projects.create_project()` 重新分配 slug（不许复用包里的 slug），
    覆盖/合并前必须先备份，`projects.json` 最后一步才写。
-7. **换存储目录只有一个入口：`storage.apply(layout)`**——它同步 config / db_config / report 三处路径。
+7. **版本号只有一个来源：`iims/__init__.py` 的 `__version__`**（规则 `x.x.x.buildid`）——
+   前三段人定、第四段 buildid 由 `scripts/stamp_build.py` 从 git 提交数派生。
+   `pyproject.toml` 用 `dynamic = ["version"]` 读它，三个构建脚本由 stamp 脚本导出变量；
+   **不许在构建脚本/文档/其它模块里再写死版本号**。打包产物没有 `.git`，构建号靠
+   `iims/_buildinfo.py`（gitignore）注入；开发直跑优先用 git 现算，所以残留的 stamp 不会让版本卡住。
+   比较版本一律走 `iims.version_tuple()`（按数字逐段比，字符串比较是错的）。
+   平台元数据：Windows 用 4 段（buildid 超 65535 取模）；**macOS 只能 3 段**
+   （`CFBundleShortVersionString` 不允许 4 段），应用内仍显示完整版本。
+8. **换存储目录只有一个入口：`storage.apply(layout)`**——它同步 config / db_config / report 三处路径。
    新增任何"路径持有者"（新的模块级目录常量）都必须在这里一起同步，否则会出现
    "配置写新目录、报告还写旧目录"的半生效状态。`storage.SETTINGS_DIR`（设置文件的固定位置）
    由 `tests/conftest.py` 的 autouse 夹具统一重定向到临时目录——**新用例不必自己处理**，
@@ -96,9 +104,12 @@ iims/
   `storage`（**数据存储目录设置**：布局、校验、apply 到所有路径持有者）/
   `project_bundle`（**项目配置包**：加密导出/导入、三种冲突模式、备份）/
   `auth`（登录密码 PBKDF2 哈希）/ `slow_sql_format`（展示格式化，0 → 「-」）。
+  版本号规则在包根 `iims/__init__.py`（`version_string()` / `version_tuple()`），
+  构建信息由 `scripts/stamp_build.py` 注入。
 - `ui`：`main_window`（页签 + 链式巡检 + 历史报告 + 分享 + 项目切换）/ `ui_models` / `db_models` /
   `grouped_table_model`（分组表格公共基类）/ 各对话框 / `project_picker` / `login_dialog` /
-  `storage_dialog` / `bundle_dialogs`（导出/口令/导入预览）/ `report_preview` / `worker`（QThread）/
+  `storage_dialog` / `bundle_dialogs`（导出/口令/导入预览）/ `about_dialog`（版本标签 + 关于）/
+  `report_preview` / `worker`（QThread）/
   `theme`（QSS 令牌）/ `icons`（内联 SVG）。
 
 **新增一种数据库（如 PostgreSQL）**：只需在 `db_checkers.check_db_instance` 加一个分支 +
@@ -159,6 +170,9 @@ iims/
   否则报告会落进随后被移除的项目目录变成孤儿。
 - 加/改这块 UI 时注意：离屏测试里**任何真弹的模态框都会阻塞整个测试进程**，必须桩住
   （见 `docs/dev/testing.md` §1.1）。
+- **版本号显示位置**（v0.5 已定）：报告页脚末尾、主窗口页头副标题、状态栏右侧常驻、
+  首次启动链路的每个窗口（存储目录／登录／选项目）页脚、「帮助 → 关于」。
+  新增窗口若要放版本号，直接用 `iims.ui.about_dialog.version_label()`，别再手拼字符串。
 - **存储目录对话框只保存设置，不即时生效**：首次启动引导时保存后立即 `apply()`；
   之后从项目选择器改目录只写 `settings.json` 并提示"重启后生效"（避免会话中途换目录导致
   一半数据在旧目录、一半在新目录）。换目录**不做数据搬迁**，界面必须如实提示。

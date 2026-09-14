@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from iims.core import auth
 from iims.ui import theme
+from iims.ui.about_dialog import version_label
 
 __all__ = ["LoginDialog", "SetPasswordDialog"]
 
@@ -72,6 +73,7 @@ class LoginDialog(QDialog):
         layout.setSpacing(14)
         layout.addWidget(card)
         layout.addWidget(self._buttons)
+        layout.addWidget(version_label())      # 首次启动就能读到版本，便于报障
 
     def attempts_left(self) -> int:
         """剩余可尝试次数（供测试与界面提示）。"""
@@ -144,6 +146,7 @@ class SetPasswordDialog(QDialog):
         layout.setSpacing(14)
         layout.addWidget(card)
         layout.addWidget(self._buttons)
+        layout.addWidget(version_label())      # 首次启动就能读到版本，便于报障
 
     def password(self) -> str:
         return self._new_edit.text()

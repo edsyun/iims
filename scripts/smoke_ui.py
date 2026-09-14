@@ -8,7 +8,8 @@ mock engine 的整轮巡检落盘 MD+HTML（真实 QThread 跨线程信号）、
 项目化（选项目 → 报告落 <reports>/<slug>/ → 报告带项目名 → 历史按项目）、
 登录门槛（设密 / 校验 / 删除 auth.json 即重置）、
 数据存储目录（配置 → <root>/config、报告 → <root>/reports，并按系统初始化 3 个项目）、
-项目配置包（加密导出、干净目录导入、重复导入走合并、界面入口存在）。
+项目配置包（加密导出、干净目录导入、重复导入走合并、界面入口存在）、
+版本号展示（页头 / 状态栏 / 帮助菜单 / 报告页脚 / 首次启动对话框 / 关于对话框）。
 
 前 11 步走旧布局（不传项目、报告落报告根目录），第 12 步起走项目目录、第 14 步起换存储根目录、
 第 15 步再换一次目录验证配置包搬运——四条路径都要保持可用。
@@ -86,6 +87,11 @@ def main():
     # 不传 project：走旧布局（未设活动项目），标题为「未选择项目」后缀
     win = MainWindow()
     assert win.windowTitle() == "智能巡检管理系统 - 未选择项目"
+    # —— 版本号展示（v0.5）：页头副标题 + 状态栏常驻 + 帮助菜单 ——
+    from iims import version_string
+    assert f"v{version_string()}" in win._subtitle.text(), win._subtitle.text()
+    assert win._version_label.text() == f"IIMS v{version_string()}"
+    assert "帮助" in [a.text() for a in win.menuBar().actions()], "应有帮助菜单（关于）"
     # 按系统分组：2 个分组行 + 2 个目标行
     assert win._table_model.rowCount() == 4, "表格行数应为 4（2 分组 + 2 目标）"
     assert win._table_model.is_group_row(0) and win._table_model.is_group_row(2), \
@@ -183,6 +189,7 @@ def main():
     html_text = html_written.read_text(encoding="utf-8")
     assert html_text.startswith("<!DOCTYPE html>")
     assert "IIMS 智能巡检管理系统报告" in html_text
+    assert f"· IIMS v{version_string()}</footer>" in html_text, "报告页脚应带版本号"
 
     # 表格出现结果行：门户=正常 / API=异常（分组行占 0、2，目标行在 1、3）
     get = lambda r, c: win._table_model.data(win._table_model.index(r, c))  # noqa: E731
