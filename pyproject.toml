@@ -6,7 +6,6 @@ dynamic = ["version"]
 description = "Intelligent Inspection Management System（IIMS）—— 跨平台桌面 HTTPS 巡检工具（core：巡检核心引擎；ui：PySide6 界面层）"
 requires-python = ">=3.11"
 dependencies = [
-    "PySide6>=6.6",
     "requests>=2.31",
     "certifi>=2023.7.22",
     # 数据库巡检：MySQL 与 Doris（MySQL 协议）共用 PyMySQL，Redis 用 redis-py。
@@ -20,10 +19,24 @@ dependencies = [
 
 [project.scripts]
 iims = "iims.cli:main"
+iims-server = "iims_server.cli:main"
 
 [project.optional-dependencies]
+# 桌面端界面（已冻结）：只有装这个 extra 才有 PySide6。
+# 服务端刻意不装，离线包才能瘦到约 10MB。
+desktop = ["PySide6>=6.6"]
+# 服务端：全部纯 Python，实测离线闭包 28 个 wheel / 9.3 MB（cp311）。
+server = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "jinja2>=3.1",
+    "apscheduler>=3.10,<4",
+    "itsdangerous>=2.1",
+    "python-multipart>=0.0.9",
+]
 test = [
     "pytest>=8",
+    "httpx>=0.27",  # fastapi TestClient 依赖它
 ]
 build = [
     "nuitka>=2.7",
@@ -37,7 +50,18 @@ version = {attr = "iims.__version__"}
 # 顶层包（缺 __init__.py 也不例外），导致 `pip install -e .` 报
 # "Multiple top-level packages discovered"。docs/ 在 setuptools 的默认排除列表里，
 # 不受影响。新增 Python 包时记得同步这里。
-packages = ["iims", "iims.core", "iims.ui"]
+packages = [
+    "iims",
+    "iims.core",
+    "iims.ui",
+    "iims_server",
+    "iims_server.dao",
+    "iims_server.web",
+]
+
+[tool.setuptools.package-data]
+# 模板与静态资源随包分发（离线 tar 包是整树拷贝，但真实 pip 安装依赖这条）。
+"iims_server.web" = ["templates/**/*", "static/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

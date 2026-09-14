@@ -116,13 +116,18 @@ Intelligent Inspection Management System（简称 IIMS）：连上 VPN 后**一�
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -e .          # 运行依赖
-.venv/bin/pip install -e '.[test]'  # 需要跑测试时（含 pytest）
+# 桌面端（含界面）
+.venv/bin/pip install -e '.[desktop,test]'
+# 服务端（无 Qt，需 3.11）
+python3.11 -m venv .venv311 && .venv311/bin/pip install -e '.[server,test]'
 ```
 
-依赖：`PySide6`、`requests`、`certifi`、`PyMySQL`（MySQL/Doris）、`redis`、`cryptography`（配置包口令加密）。
+依赖：`requests`、`certifi`、`PyMySQL`（MySQL/Doris）、`redis`、`cryptography`（配置包口令加密）
+是公共依赖；桌面界面所需的 `PySide6` 只随 `desktop` extra 安装，FastAPI / uvicorn 等服务端依赖
+只随 `server` extra 安装。
 
-安装后会同时得到一个 `iims` 命令（等价于下面的 `python -m iims`）。
+安装后会同时得到两个命令：`iims`（桌面 / 命令行巡检，等价于下面的 `python -m iims`）与
+`iims-server`（服务端入口）。
 
 > 若你新增了 Python 子包，记得同步 `pyproject.toml` 的 `[tool.setuptools] packages`
 > ——根目录的 `assets/` 会被 setuptools 自动发现误认为顶层包，导致 `pip install -e .` 失败。

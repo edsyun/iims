@@ -184,9 +184,13 @@ iims/
 ```bash
 # 安装（可编辑）；新增 Python 子包时须同步 pyproject.toml 的 [tool.setuptools] packages，
 # 否则根目录的 assets/ 会被 setuptools 自动发现当顶层包，install 直接失败
-.venv/bin/pip install -e '.[test]'
+# 桌面端（含界面）
+.venv/bin/pip install -e '.[desktop,test]'
+# 服务端（无 Qt，需 3.11）
+python3.11 -m venv .venv311 && .venv311/bin/pip install -e '.[server,test]'
 
 .venv/bin/python -m pytest -q                                        # 单元测试（全部离线）
+.venv311/bin/python -m pytest -q --ignore=tests/test_ui.py           # 服务端（3.11，无 Qt）
 QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py       # 界面离屏冒烟（不入 pytest）
 .venv/bin/python -m iims.cli --help                                  # 命令行巡检（无图形环境）
 .venv/bin/python assets/make_icon.py                                 # 重新生成应用图标
