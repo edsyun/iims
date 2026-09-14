@@ -8,6 +8,8 @@
 import re
 from datetime import datetime, timezone
 
+import pytest
+
 from iims.core.db_models import (
     DbCheck,
     DbInspectionReport,
@@ -22,7 +24,11 @@ from iims.core.models import (
     system_of,
 )
 from iims.core.report import (
+    MAX_NAME_COMPONENT,
     render_html,
+    report_date_of,
+    report_filename,
+    safe_name_component,
     write_html_report,
 )
 
@@ -226,6 +232,156 @@ def test_write_html_report(tmp_path):
     content2 = second.read_text(encoding="utf-8")
     assert 'class="row-fail"' in content2
     assert content2 != content1
+
+
+# ============ 项目化：project_name（v0.3） ============
+
+def test_render_html_without_project_is_unchanged():
+    """不传 project_name 时输出与"无项目"时代逐字一致（向后兼容）。
+
+    时间断言一律由 report.started_at.astimezone() 推导，避免依赖运行机器的时区。
+    """
+    checks = [_check("a", "ok", http_status=200)]
+    report = _report(checks)
+    local = report.started_at.astimezone()
+    html = render_html(report)
+    assert f"<title>IIMS 智能巡检管理系统报告 - {local:%Y-%m-%d}</title>" in html
+    assert "所属项目" not in html
+    assert f'<footer class="footer">巡检报告 · {local:%Y-%m-%d %H:%M} · ' in html
+
+
+def test_render_html_with_project_marks_title_meta_and_footer():
+    """传 project_name 时标题、所属项目行与页脚都标注项目名。"""
+    checks = [_check("a", "ok", http_status=200)]
+    report = _report(checks)
+    local = report.started_at.astimezone()
+    html = _flat(render_html(report, project_name="中免海南"))
+    assert (
+        f"<title>IIMS 智能巡检管理系统报告 · 中免海南 - {local:%Y-%m-%d}</title>" in html
+    )
+    assert '<td class="k">所属项目</td><td class="v">中免海南</td>' in html
+    assert (
+        f'<footer class="footer">巡检报告 · 中免海南 · {local:%Y-%m-%d %H:%M} · ' in html
+    )
+
+
+def test_render_html_escapes_project_name():
+    """项目名是用户输入：必须转义（防注入）。"""
+    checks = [_check("a", "ok", http_status=200)]
+    html = render_html(_report(checks), project_name='<b>"x"</b>')
+    assert "<b>" not in html
+    assert "&lt;b&gt;" in html
+
+
+def test_render_html_blank_project_name_falls_back_to_plain_output():
+    """空白项目名等价于未传（不产生空的所属项目行）。"""
+    checks = [_check("a", "ok", http_status=200)]
+    report = _report(checks)
+    assert render_html(report, project_name="   ") == render_html(report)
+
+
+def test_write_html_report_passes_project_name(tmp_path):
+    """落盘时项目名进入报告内容，且按传入目录落盘。"""
+    checks = [_check("a", "ok", http_status=200)]
+    path = write_html_report(
+        _report(checks), reports_dir=tmp_path / "p-0001", project_name="中免海南"
+    )
+    assert path.parent == tmp_path / "p-0001"
+    assert "中免海南" in path.read_text(encoding="utf-8")
+
+
+# ============ 报告文件名：<项目名>_<日期>（v0.3） ============
+
+def test_report_filename_with_and_without_project():
+    started = datetime(2026, 9, 14, 2, 0, 0, tzinfo=timezone.utc)
+    date = f"{started.astimezone():%Y-%m-%d}"
+
+    assert report_filename(started, "中免海南") == f"中免海南_{date}.html"
+    # 无项目名（旧布局 / CLI 指定输出目录）保持旧命名，向后兼容
+    assert report_filename(started) == f"{date}.html"
+    assert report_filename(started, "   ") == f"{date}.html"
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("海南日销品26版系统", "海南日销品26版系统"),          # 中文原样保留
+        ("a/b\\c:d*e?f\"g<h>i|j", "a_b_c_d_e_f_g_h_i_j"),   # 非法字符逐个替换
+        ("  多  余  空白  ", "多 余 空白"),                  # 压缩首尾与中间空白
+        ("a\nb\tc", "a_b_c"),                              # 控制字符按非法字符处理
+        ("名字.", "名字"),                                  # 去掉结尾的点（Windows 非法）
+        (".隐藏", "隐藏"),                                  # 去掉开头的点
+        ("", ""),
+        ("   ", ""),
+        ("...", ""),
+    ],
+)
+def test_safe_name_component(raw, expected):
+    assert safe_name_component(raw) == expected
+
+
+def test_safe_name_component_limits_length():
+    assert len(safe_name_component("长" * 200)) == MAX_NAME_COMPONENT
+
+
+@pytest.mark.parametrize(
+    "filename,expected",
+    [
+        ("2026-09-14.html", datetime(2026, 9, 14)),
+        ("中免海南_2026-09-14.html", datetime(2026, 9, 14)),
+        ("含_多个_下划线_2026-09-14.html", datetime(2026, 9, 14)),   # 取最后一个下划线之后
+        ("2026-09-14_2026-09-15.html", datetime(2026, 9, 15)),
+    ],
+)
+def test_report_date_of_supports_both_namings(filename, expected):
+    assert report_date_of(filename) == expected
+
+
+@pytest.mark.parametrize(
+    "filename",
+    ["not-a-date.html", "项目_没有日期.html", "2026-9-14.html", "20260914.html", "notes.md"],
+)
+def test_report_date_of_rejects_unparsable(filename):
+    assert report_date_of(filename) is None
+
+
+def test_write_html_report_names_file_after_project(tmp_path):
+    """报告文件名 = 项目名_日期；同日重跑覆盖同一份。"""
+    report_obj = _report([_check("a", "ok", http_status=200)])
+    date = f"{report_obj.started_at.astimezone():%Y-%m-%d}"
+
+    first = write_html_report(
+        report_obj, reports_dir=tmp_path, project_name="海南日销品26版系统"
+    )
+
+    assert first.name == f"海南日销品26版系统_{date}.html"
+    assert (
+        write_html_report(
+            report_obj, reports_dir=tmp_path, project_name="海南日销品26版系统"
+        )
+        == first
+    )
+    assert len(list(tmp_path.glob("*.html"))) == 1
+
+
+def test_write_html_report_sanitizes_project_name_in_filename(tmp_path):
+    """文件名里的项目名必须清洗：不能出现路径分隔符等非法字符。"""
+    path = write_html_report(
+        _report([_check("a", "ok", http_status=200)]),
+        reports_dir=tmp_path,
+        project_name="甲/乙:丙",
+    )
+
+    assert "/" not in path.name and ":" not in path.name
+    assert path.name.startswith("甲_乙_丙_")
+    assert path.parent == tmp_path
+
+
+def test_write_html_report_without_project_keeps_legacy_name(tmp_path):
+    report_obj = _report([_check("a", "ok", http_status=200)])
+    date = f"{report_obj.started_at.astimezone():%Y-%m-%d}"
+    path = write_html_report(report_obj, reports_dir=tmp_path)
+    assert path.name == f"{date}.html"
 
 
 # ============ 数据库巡检分区（db_report 可选参数） ============

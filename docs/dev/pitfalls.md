@@ -6,9 +6,9 @@
 
 | 坑 | 后果 | 正确做法 |
 | --- | --- | --- |
+| 直接跑 `pytest` / 改 `smoke_ui.py` 却不重定向数据目录 | 污染真实 `~/Documents/巡检报告` 与用户配置 | 重定向 `config.DATA_DIR` + `REPORTS_DIR` + `db_config.DATA_DIR`（+ `report.REPORTS_DIR`）；项目化后还要复位 `config.ACTIVE_PROJECT`（见 §6） |
 | 按位置索引读 `SHOW xxx` 结果（`row[index]`） | 遇到字典行静默算错（历史缺陷：`_alive_counts`） | 用 `db_checkers._row_field` / `_row_number` 按列名取值 |
 | 顶层 import `pymysql` / `redis` | 未装驱动时连 `import iims.core` 都失败 | 在 `_open_mysql` / `_open_redis` 函数内延迟导入 |
-| 直接跑 `pytest` / 改 `smoke_ui.py` 却不重定向数据目录 | 污染真实 `~/Documents/巡检报告` 与用户配置 | 重定向 `config.DATA_DIR` + `REPORTS_DIR` + `db_config.DATA_DIR`（+ `report.REPORTS_DIR`） |
 | 新增展示型指标时顺手加预警阈值 | 偏离设计文档 §7.2 的阈值集合 | 先确认；展示型指标不加阈值 |
 | 把 Doris 与 MySQL 的慢 SQL 数字横比 | 口径不同（窗口 vs 累计、最慢 vs 平均） | 报告与界面都标注了来源，看的时候别忽略 |
 | 拿不到指标时用 `0` 或假值冒充 | 读者把「不可得」当成真实值 | 不输出该 key；展示层用 `slow_sql_format`，**0 → 「-」** |
@@ -46,3 +46,22 @@
 - 手改 `runtime-orchestration-summary.json` → 校验报所有权错误，必须用脚本；
 - `--tool-ledger-json` 里 `todoWriteCalls` 不为 0 → 派发校验失败（页面代理本就禁用 todoWrite，填 0）；
 - 校验通过后又改文件 → 完成态失效，需重跑校验。
+
+## 6. 项目化与登录（v0.3，都真实发生过）
+
+| 坑 | 后果 | 正确做法 |
+| --- | --- | --- |
+| 新增路径函数时写模块级常量（如 `Path(DATA_DIR) / "x.json"`） | 切换项目后仍读写旧目录（表现为"切了但数据没变"），测试也无法重定向 | 调用时读现值：`config.active_root()` / `config.scoped_root(base)` / `config.reports_dir()`（AGENTS.md §2 第 5 条） |
+| 把 `config.ACTIVE_PROJECT` 当普通局部量，用完不复位 | 项目作用域是进程级全局，用例/调用之间互相污染 | 测试用 `monkeypatch.setattr(config, "ACTIVE_PROJECT", ...)`；CLI `main()` 用 `try/finally` 复位 |
+| 以为分享文案标题取自 HTML `<title>` | 改了报告标题，飞书/微信文案却不变（实际取自文件名 `path.stem`） | 项目名要经报告的「所属项目」行 + `share._parse_html` 提炼才进文案（`tests/test_share.py` 有回归断言） |
+| 把登录校验塞进 `MainWindow` | `scripts/smoke_ui.py` 与 `tests/test_ui.py` 里直接构造窗口的用例全部失效 | 登录与选项目都在 `main.py` 装配；未认证时 `MainWindow` 根本不构造 |
+| 用项目中文名直接做目录名 | 空格 / `/` / `..` 导致路径穿越、编码与改名断链 | 目录用稳定 slug（`p-0001[-suffix]`），显示名可改、slug 不变；`projects.is_safe_slug` 做校验 |
+| 删项目时直接 `shutil.rmtree` 拼路径 | slug 异常会误删数据目录之外的东西 | 走 `projects.delete_project()`（内部 `_remove_tree_within` 校验路径必须位于 `projects/` 与报告根目录之内） |
+| 迁移时用复制又不删源 | 同一份配置存在两处，后续改哪份都可能丢 | `initialize_projects()` 读旧文件→按系统写入各项目；旧文件原样保留不删（分发语义下不能再"移动"） |
+| 把"按系统拆分"写死在 UI 或 models 里 | 粒度一变就要动多处，且模型层被迫知道"项目" | 只在 `initialize_projects()`/`group_by_system()` 决定分组；其余层不感知"项目" |
+| 把「存储目录设置」放进可配置的数据目录里 | 鸡生蛋：要先读设置才知道设置在哪 | 设置固定放 `storage.SETTINGS_DIR`（平台默认应用目录）；`tests/conftest.py` 统一重定向到临时目录 |
+| `storage.apply()` 只改了 config、没改 db_config / report | **半生效**：配置写新目录、报告还写旧目录，且极难发现 | 换目录只走 `storage.apply()`（它同步全部路径持有者）；将来新增路径常量必须一起加进去（AGENTS.md §2 第 6 条） |
+| 把「默认位置」也实现成 `<root>/config` | 升级用户的数据被悄悄搬走、历史报告列表突然变空 | 「默认位置」= 历史布局（平台默认目录 + `~/Documents/巡检报告`），只有主动选自定才用 `<root>/config` |
+| 改存储目录时顺手搬迁/清理旧数据 | 中途失败会留下半份数据，用户也没预期 | 只保存设置 + 提示"重启后生效"；文档明确"不自动搬移"（用户自行复制） |
+| 报告"命名"与"解析"各写一处正则 | 改了名字就再也列不出历史报告（列表空、旧报告"消失"） | 只用 `report.report_filename()` 写、`report.report_date_of()` 读；解析同时兼容旧命名 `YYYY-MM-DD` |
+| 把项目名直接拼进报告文件名 | 项目名含 `/` `:` 等字符时写盘失败或写到别的目录 | 先过 `report.safe_name_component()`（替换非法/控制字符、去结尾点、限长 60） |

@@ -52,6 +52,7 @@ class _Summary:
 
     title: str
     file_name: str
+    project: str = ""
     started: str = ""
     finished: str = ""
     total: int | None = None
@@ -146,7 +147,11 @@ def _split_name_url(text: str) -> tuple[str, str]:
 def _parse_html(raw: str, title: str, file_name: str) -> _Summary:
     summary = _Summary(title=title, file_name=file_name)
 
-    for key, attribute in (("巡检开始时间", "started"), ("巡检结束时间", "finished")):
+    for key, attribute in (
+        ("所属项目", "project"),
+        ("巡检开始时间", "started"),
+        ("巡检结束时间", "finished"),
+    ):
         match = re.search(
             rf'<td class="k">{key}</td><td class="v">(.*?)</td>', raw, re.S
         )
@@ -204,7 +209,10 @@ def _entry_label(entry: _Entry) -> str:
 
 
 def _format_summary(summary: _Summary) -> str:
-    lines: list[str] = [f"【IIMS 智能巡检管理系统报告】{summary.title}", ""]
+    lines: list[str] = [f"【IIMS 智能巡检管理系统报告】{summary.title}"]
+    if summary.project:
+        lines.append(f"所属项目：{summary.project}")
+    lines.append("")
 
     span = " ~ ".join(part for part in (summary.started, summary.finished) if part)
     if span:

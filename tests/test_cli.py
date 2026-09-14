@@ -8,6 +8,7 @@
 import io
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -58,6 +59,7 @@ def test_build_parser_defaults():
     args = _args([])
     assert args.concurrency == config.DEFAULT_CONCURRENCY
     assert args.targets is None
+    assert args.project is None
     assert args.output_dir is None
     assert args.timeout is None
     assert args.webhook is None
@@ -340,3 +342,176 @@ def test_dunder_main_dispatches_to_cli(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["iims", "--list-targets"])
     assert entry.main() == 0
     assert captured["argv"] == ["--list-targets"]
+
+
+# ============ 项目化（v0.3）：--project 与项目报告目录 ============
+
+def _setup_project(monkeypatch, tmp_path, *, name="中免海南", slug="p-0001"):
+    """把数据/报告目录重定向到临时目录，并建一个含 2 个目标的启用项目。"""
+    import iims.core.projects as projects
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "cfg")
+    monkeypatch.setattr(config, "REPORTS_DIR", tmp_path / "reports")
+    monkeypatch.setattr(config, "ACTIVE_PROJECT", None)
+    project = projects.create_project(name, slug=slug)
+    config.write_json_atomic(
+        projects.project_dir(slug) / "targets.json",
+        [
+            {"name": "甲站", "url": "https://a.example.com", "enabled": True},
+            {"name": "乙站", "url": "https://b.example.com", "enabled": True},
+        ],
+    )
+    return projects, project
+
+
+def test_main_unknown_project_returns_error(monkeypatch, tmp_path, capsys):
+    """--project 指向不存在的项目：非 0 退出，并列出可用 slug 便于改正。"""
+    import iims.core.projects as projects
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "cfg")
+    monkeypatch.setattr(config, "REPORTS_DIR", tmp_path / "reports")
+    projects.create_project("已有", slug="p-0001")
+
+    assert cli.main(["--project", "p-9999", "--list-targets"]) == cli.EXIT_ERROR
+    captured = capsys.readouterr()
+    assert "项目不存在：p-9999" in captured.err
+    assert "p-0001" in captured.err
+
+
+def test_main_writes_report_into_project_dir(monkeypatch, tmp_path, capsys):
+    """指定项目巡检：报告落在 <REPORTS_DIR>/<slug>/<项目名>_<日期>.html，内容带项目名。"""
+    monkeypatch.setattr(checkers, "check_target", _ok_check)
+    projects, project = _setup_project(monkeypatch, tmp_path)
+
+    code = cli.main(["--project", project.slug, "--quiet"])
+
+    assert code == cli.EXIT_OK
+    written = sorted((tmp_path / "reports" / project.slug).glob("*.html"))
+    assert len(written) == 1
+    today = f"{datetime.now().astimezone():%Y-%m-%d}"
+    assert written[0].name == f"{project.name}_{today}.html"
+    assert "中免海南" in written[0].read_text(encoding="utf-8")
+
+
+def test_main_defaults_to_last_opened_project(monkeypatch, tmp_path):
+    """不带 --project 时使用上次打开的项目（其报告目录）。"""
+    monkeypatch.setattr(checkers, "check_target", _ok_check)
+    projects, project = _setup_project(monkeypatch, tmp_path)
+    projects.set_last_slug(project.slug)
+
+    assert cli.main(["--quiet"]) == cli.EXIT_OK
+    assert list((tmp_path / "reports" / project.slug).glob("*.html"))
+
+
+def test_main_falls_back_to_legacy_layout_without_projects(monkeypatch, tmp_path):
+    """没有任何项目时退回旧布局：报告直接落在 REPORTS_DIR 根目录。"""
+    monkeypatch.setattr(checkers, "check_target", _ok_check)
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "cfg")
+    monkeypatch.setattr(config, "REPORTS_DIR", tmp_path / "reports")
+    monkeypatch.setattr(config, "ACTIVE_PROJECT", None)
+
+    assert cli.main(["--quiet"]) == cli.EXIT_OK
+    assert list((tmp_path / "reports").glob("*.html"))
+
+
+def test_main_resets_active_project_after_run(monkeypatch, tmp_path):
+    """项目作用域是进程级全局：一次调用结束后必须复位，避免污染后续调用。"""
+    monkeypatch.setattr(checkers, "check_target", _ok_check)
+    projects, project = _setup_project(monkeypatch, tmp_path)
+
+    cli.main(["--project", project.slug, "--quiet"])
+
+    assert config.ACTIVE_PROJECT is None
+
+
+# ============ 数据存储目录（v0.3） ============
+
+
+@pytest.fixture
+def storage_env(monkeypatch, tmp_path):
+    """固定 storage.apply() 会改写的路径全局，避免副作用泄漏给其它用例。"""
+    import iims.core.db_config as db_config
+    import iims.core.report as report_module
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "cfg")
+    monkeypatch.setattr(config, "REPORTS_DIR", tmp_path / "reports")
+    monkeypatch.setattr(config, "TARGETS_PATH", tmp_path / "cfg" / "targets.json")
+    monkeypatch.setattr(config, "SHARE_PATH", tmp_path / "cfg" / "share.json")
+    monkeypatch.setattr(config, "ACTIVE_PROJECT", None)
+    monkeypatch.setattr(db_config, "DATA_DIR", tmp_path / "cfg")
+    monkeypatch.setattr(report_module, "REPORTS_DIR", tmp_path / "reports")
+    return tmp_path
+
+
+def test_main_storage_dir_flag_redirects_config_and_reports(
+    monkeypatch, tmp_path, storage_env
+):
+    """--storage-dir：配置落 DIR/config、报告落 DIR/reports。"""
+    monkeypatch.setattr(checkers, "check_target", _ok_check)
+    root = tmp_path / "存放处"
+
+    code = cli.main(
+        ["--storage-dir", str(root), "--targets", str(_targets_file(tmp_path)), "--quiet"]
+    )
+
+    assert code == cli.EXIT_OK
+    assert (root / "config").is_dir()
+    assert len(list((root / "reports").glob("*.html"))) == 1
+    # 旧位置不应再被写入
+    assert not (tmp_path / "reports").exists()
+
+
+def test_main_uses_saved_storage_settings(monkeypatch, tmp_path, storage_env):
+    """未传 --storage-dir 时，用桌面端保存的设置。"""
+    import iims.core.storage as storage
+
+    monkeypatch.setattr(checkers, "check_target", _ok_check)
+    root = tmp_path / "settings-root"
+    storage.save(storage.custom_layout(root))
+
+    assert cli.main(["--targets", str(_targets_file(tmp_path)), "--quiet"]) == cli.EXIT_OK
+
+    assert len(list((root / "reports").glob("*.html"))) == 1
+
+
+def test_main_without_settings_keeps_legacy_layout(
+    monkeypatch, tmp_path, storage_env
+):
+    """没有任何设置时不改动路径（老脚本 / cron 行为不变）。"""
+    monkeypatch.setattr(checkers, "check_target", _ok_check)
+
+    assert cli.main(["--targets", str(_targets_file(tmp_path)), "--quiet"]) == cli.EXIT_OK
+
+    assert len(list((tmp_path / "reports").glob("*.html"))) == 1
+
+
+def test_main_storage_dir_works_with_project(monkeypatch, tmp_path, storage_env):
+    """存储目录 + 项目：报告落 <storage>/reports/<slug>/。"""
+    import iims.core.projects as projects
+    import iims.core.storage as storage
+
+    monkeypatch.setattr(checkers, "check_target", _ok_check)
+    root = tmp_path / "存放处"
+    storage.apply(storage.custom_layout(root))
+    project = projects.create_project("中免海南", slug="p-0001")
+    config.write_json_atomic(
+        projects.project_dir("p-0001") / "targets.json",
+        [{"name": "甲站", "url": "https://a.example.com", "enabled": True}],
+    )
+
+    code = cli.main(["--project", project.slug, "--quiet"])
+
+    assert code == cli.EXIT_OK
+    assert len(list((root / "reports" / "p-0001").glob("*.html"))) == 1
+
+
+def test_main_invalid_storage_dir_returns_error(tmp_path, storage_env):
+    """--storage-dir 指向不可用路径：非 0 退出且不改动任何路径。"""
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+
+    code = cli.main(
+        ["--storage-dir", str(blocker), "--targets", str(_targets_file(tmp_path))]
+    )
+
+    assert code == cli.EXIT_ERROR

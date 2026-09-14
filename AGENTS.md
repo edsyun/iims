@@ -21,9 +21,17 @@ HTTPS 应用与 MySQL / Redis / Doris 数据库，产出自包含 HTML 日报，
 
 | 形态 | 位置 | 说明 |
 | --- | --- | --- |
-| 桌面应用（主体） | `iims/` | PySide6 界面，两个页签 + 链式「一键巡检」 |
-| 命令行 | `iims/cli.py` | 同一套 `core` 引擎，无图形环境可跑（服务器 / cron / CI） |
+| 桌面应用（主体） | `iims/` | PySide6 界面：登录 + 选项目 + 两个页签 + 链式「一键巡检」 |
+| 命令行 | `iims/cli.py` | 同一套 `core` 引擎，无图形环境可跑（服务器 / cron / CI）；**不校验登录密码**，用 `--project` 指定项目 |
 | 设计稿（静态 HTML） | `docs/ui/` | 3 个自包含视觉稿，浏览器直接打开即可看 |
+
+v0.3 起支持**多项目**（一个项目 = 一套 `targets/db_instances/share` 配置 + 一个报告目录）
+与**登录门槛**（本地密码哈希；不是加密边界，忘记可在数据目录删除 `auth.json` 重置）。
+首次运行会先让用户选**数据存储目录**（`core/storage.py`：配置与每日报告放哪；
+选「默认位置」则保持历史布局、不搬动老数据），再由 `projects.initialize_projects()`
+**按系统把初始数据拆成多个项目**（内置清单 → 3 个项目，各带自己的巡检项目；
+旧配置同样按系统分发，旧文件不删除）。
+设计依据：[`docs/2026-09-14-v0.3-implementation-design.md`](docs/2026-09-14-v0.3-implementation-design.md)。
 
 远程 `origin` = `https://git.tcc-cloud.com/tccpsp/psp-iims.git`，**日常提交在 `develop`**（见 §7）。
 
@@ -54,6 +62,16 @@ HTTPS 应用与 MySQL / Redis / Doris 数据库，产出自包含 HTML 日报，
    ```
 
 4. **实现规则**：以精简并删除历史冗余代码为荣，以堆砌重复实现为耻。注释用中文。
+5. **路径必须按"现值"计算，绝不模块级固化**——所有路径函数在**调用时**读取
+   `config.DATA_DIR` / `config.ACTIVE_PROJECT` / `config.REPORTS_DIR`（如 `config.active_root()`、
+   `config.scoped_root(base)`、`config.reports_dir()`）。这是**项目作用域**与**测试重定向**共同依赖的约定：
+   一旦在模块顶层写死路径，切换项目就会读写旧目录（表现为"切了但数据没变"），测试也无法隔离。
+   注意 `db_config.DATA_DIR` / `report.REPORTS_DIR` 是刻意保留的 monkeypatch 点，改动时别删。
+6. **换存储目录只有一个入口：`storage.apply(layout)`**——它同步 config / db_config / report 三处路径。
+   新增任何"路径持有者"（新的模块级目录常量）都必须在这里一起同步，否则会出现
+   "配置写新目录、报告还写旧目录"的半生效状态。`storage.SETTINGS_DIR`（设置文件的固定位置）
+   由 `tests/conftest.py` 的 autouse 夹具统一重定向到临时目录——**新用例不必自己处理**，
+   但也不要把它写死回真实用户目录。
 
 ---
 
@@ -69,10 +87,12 @@ iims/
   `inspection_runner`（HTTP 与 DB **共用**的并发编排：分批、协作式停止、进度、顺序汇总）/
   `report`（自包含 HTML，**唯一报告格式**）/ `share`（分享文案 + 飞书 webhook）/
   `db_models`、`db_checkers`（按 `kind` 分派）、`db_engine`（并发 4，不分批不休眠）、`db_config` /
-  `config`（路径与阈值常量）/ `slow_sql_format`（展示格式化，0 → 「-」）。
-- `ui`：`main_window`（页签 + 链式巡检 + 历史报告 + 分享）/ `ui_models` / `db_models` /
-  `grouped_table_model`（分组表格公共基类）/ 各对话框 / `report_preview` / `worker`（QThread）/
-  `theme`（QSS 令牌）/ `icons`（内联 SVG）。
+  `config`（路径与阈值常量、**项目作用域**）/ `projects`（项目注册表、按系统初始化与旧数据分发）/
+  `storage`（**数据存储目录设置**：布局、校验、apply 到所有路径持有者）/
+  `auth`（登录密码 PBKDF2 哈希）/ `slow_sql_format`（展示格式化，0 → 「-」）。
+- `ui`：`main_window`（页签 + 链式巡检 + 历史报告 + 分享 + 项目切换）/ `ui_models` / `db_models` /
+  `grouped_table_model`（分组表格公共基类）/ 各对话框 / `project_picker` / `login_dialog` /
+  `storage_dialog` / `report_preview` / `worker`（QThread）/ `theme`（QSS 令牌）/ `icons`（内联 SVG）。
 
 **新增一种数据库（如 PostgreSQL）**：只需在 `db_checkers.check_db_instance` 加一个分支 +
 `db_models.SUPPORTED_KINDS` / `KIND_LABELS` / `config.DB_DEFAULT_PORTS`，模型层、报告层、
@@ -112,8 +132,20 @@ iims/
   QThread 子类，停止一律**协作式**（`request_stop()` 置标志位，引擎在提交前/完成后检查）。
 - 「一键巡检」是**链式**的：先 HTTP 后 DB，共用进度条与状态栏，整轮结束落**一份合并报告**；
   停止时同时向两个 worker 发请求，任一阶段 `stopped` 就**不落盘报告**。
+- **报告文件名 = `<项目名>_<YYYY-MM-DD>.html`**（无项目名时退化为 `<YYYY-MM-DD>.html`）。
+  命名与解析**只用** `core/report.py` 的 `report_filename()` / `report_date_of()`，
+  不要在别处另写正则（改了名字就会列不出历史报告）；项目名拼进文件名前必须过
+  `safe_name_component()`。历史列表只认零填充 `YYYY-MM-DD`，且同一天优先展示带项目名的那份。
 - 整轮结束**不自动弹出预览窗口**：只写状态栏提示 + 刷新历史报告列表，预览必须由用户显式触发
   （`_preview_btn` / 双击 / 右键菜单）。**别再顺手加回自动预览。**
+- **项目**：启动先选项目（`main.py` 装配），页头可**切换项目**；切换走 `MainWindow._load_project()`
+  这**同一条**加载路径（启动与切换共用，别写两套）。巡检进行中**禁止**切换（`_running` 时按钮禁用）；
+  切换不会丢改动——增删改本来就是即时落盘、没有内存缓冲区，**不要再引入脏标记/保存按钮**。
+- **登录与选项目都在 `main.py`，不在 `MainWindow` 内部**：未通过登录时 `MainWindow` 根本不构造。
+  把校验塞进 `MainWindow` 会让 `scripts/smoke_ui.py` 与 `tests/test_ui.py` 里直接构造窗口的用例全部失效。
+- **存储目录对话框只保存设置，不即时生效**：首次启动引导时保存后立即 `apply()`；
+  之后从项目选择器改目录只写 `settings.json` 并提示"重启后生效"（避免会话中途换目录导致
+  一半数据在旧目录、一半在新目录）。换目录**不做数据搬迁**，界面必须如实提示。
 
 ---
 
@@ -161,7 +193,8 @@ git push                           # 已设 upstream，直接推到 origin/devel
 - `.gitignore` 已忽略 `dist/`、`build/`、`.venv/`、`__pycache__/`、`*.py[cod]`、`.pytest_cache/`、
   `.DS_Store`、`.idea/`；新增构建或缓存产物时同步补规则，别把垃圾文件提交进仓库。
 - `tests/fixtures/selfsigned.key` 是**一次性自签测试私钥**（`CN=localhost`，供离线证书解析用例），
-  允许入库；但**真实凭据与 `db_instances.json` / `share.json` / `targets.json`（含明文密码）绝不能提交**。
+  允许入库；但**真实凭据与 `targets.json` / `db_instances.json` / `share.json`（含明文密码）、
+  `auth.json`（密码哈希）绝不能提交**——它们都在用户数据目录（`projects/<slug>/`）下，正常不在仓库里。
 
 ---
 

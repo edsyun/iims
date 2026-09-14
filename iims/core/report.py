@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from datetime import datetime
 from html import escape
 from pathlib import Path
 
@@ -15,7 +17,79 @@ from .slow_sql_format import (
     format_rows,
 )
 
-__all__ = ["render_html", "write_html_report"]
+__all__ = [
+    "render_html",
+    "write_html_report",
+    "report_filename",
+    "report_date_of",
+    "safe_name_component",
+]
+
+#: 文件名里不能出现的字符（Windows 禁用集合 + 路径分隔符）
+_UNSAFE_FILENAME_CHARS = '<>:"/\\|?*'
+#: 项目名在文件名里的最大长度（给「_日期.html」留余量，也避开各平台路径长度上限）
+MAX_NAME_COMPONENT = 60
+#: 报告文件名里的日期段：必须是零填充的 YYYY-MM-DD（我们自己只写这种）
+_DATE_TEXT_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def safe_name_component(text: str) -> str:
+    """把项目名转成可安全用作文件名片段的字符串。
+
+    把 Windows 禁用字符（`<>:"/\\|?*`）与控制字符替换为下划线，压缩空白，
+    去掉首尾空白与结尾的点，并限制长度。结果为空时返回空串（调用方回退成不带项目名的文件名）。
+
+    注意：中文等普通字符原样保留（各平台文件系统都支持 UTF-8 名称），只清洗真正危险的字符。
+    """
+    cleaned = "".join(
+        "_" if (char in _UNSAFE_FILENAME_CHARS or ord(char) < 32) else char
+        for char in (text or "")
+    )
+    cleaned = " ".join(cleaned.split())      # 压缩空白（含换行/制表符）
+    cleaned = cleaned.strip().strip(".").strip()
+    return cleaned[:MAX_NAME_COMPONENT].strip()
+
+
+def report_filename(started_at: datetime, project_name: str = "") -> str:
+    """报告文件名：有项目名时为 ``<项目名>_<YYYY-MM-DD>.html``，否则 ``<YYYY-MM-DD>.html``。
+
+    日期取本地时区的自然日（与「同日重跑覆盖同一份报告」的语义一致）。
+    不带项目名的分支用于旧布局 / 未选项目 / CLI 显式指定输出目录的场景，保持向后兼容。
+    """
+    date = f"{started_at.astimezone():%Y-%m-%d}"
+    label = safe_name_component(project_name)
+    return f"{label}_{date}.html" if label else f"{date}.html"
+
+
+def report_date_of(filename: str | Path) -> datetime | None:
+    """从报告文件名解析日期；解析不出来返回 None（调用方忽略该文件）。
+
+    同时支持两种命名：
+    - 新：``<项目名>_<YYYY-MM-DD>.html``（取最后一个 ``_`` 之后的部分）
+    - 旧：``<YYYY-MM-DD>.html``
+    """
+    stem = Path(filename).stem
+    if _is_report_date(stem):
+        return datetime.strptime(stem, "%Y-%m-%d")
+    _prefix, sep, tail = stem.rpartition("_")
+    if sep and _is_report_date(tail):
+        return datetime.strptime(tail, "%Y-%m-%d")
+    return None
+
+
+def _is_report_date(text: str) -> bool:
+    """是否是本工具写出的日期段（零填充 YYYY-MM-DD 且真实存在）。
+
+    刻意比 `strptime` 更严：`2026-9-14` 这类非零填充写法会被忽略，
+    避免把 `backup_2026-1-1.html` 之类的无关文件当成本工具的报告列出来。
+    """
+    if not _DATE_TEXT_RE.fullmatch(text):
+        return False
+    try:
+        datetime.strptime(text, "%Y-%m-%d")
+    except ValueError:
+        return False
+    return True
 
 # 自包含内联样式：单文件离线可看（无外部字体/资源）。
 # 说明：浏览器渲染为精致排版；Qt 内置富文本仅支持 CSS 子集（忽略 CSS 变量、
@@ -209,15 +283,22 @@ def _db_has_slow_sql(checks) -> bool:
 
 
 def render_html(
-    report: InspectionReport, db_report: DbInspectionReport | None = None
+    report: InspectionReport,
+    db_report: DbInspectionReport | None = None,
+    project_name: str = "",
 ) -> str:
-    """把巡检结果渲染为自包含的中文 HTML（内联 CSS，可直接离线查看/发送）。"""
+    """把巡检结果渲染为自包含的中文 HTML（内联 CSS，可直接离线查看/发送）。
+
+    project_name 非空时在标题、所属项目行与页脚标注项目名；
+    为空时输出与"单项目/无项目"时代逐字一致（向后兼容）。
+    """
     esc = escape
     total = report.total()
     ok_count = report.ok_count()
     fail_count = report.fail_count()
     warn_count = report.warn_count()
     started_local = report.started_at.astimezone()
+    project_label = (project_name or "").strip()
 
     parts: list[str] = []
     parts.append("<!DOCTYPE html>")
@@ -225,7 +306,13 @@ def render_html(
     parts.append("<head>")
     parts.append('<meta charset="utf-8">')
     parts.append('<meta name="viewport" content="width=device-width, initial-scale=1">')
-    parts.append(f"<title>IIMS 智能巡检管理系统报告 - {started_local:%Y-%m-%d}</title>")
+    if project_label:
+        parts.append(
+            f"<title>IIMS 智能巡检管理系统报告 · {esc(project_label)} - "
+            f"{started_local:%Y-%m-%d}</title>"
+        )
+    else:
+        parts.append(f"<title>IIMS 智能巡检管理系统报告 - {started_local:%Y-%m-%d}</title>")
     parts.append(f"<style>{_HTML_STYLE}</style>")
     parts.append("</head>")
     parts.append("<body>")
@@ -262,6 +349,11 @@ def render_html(
 
     # —— 元信息 ——
     parts.append('<table class="meta"><tbody>')
+    if project_label:
+        parts.append(
+            f'<tr><td class="k">所属项目</td>'
+            f'<td class="v">{esc(project_label)}</td></tr>'
+        )
     parts.append(
         f'<tr><td class="k">巡检开始时间</td>'
         f'<td class="v">{started_local:%Y-%m-%d %H:%M:%S}</td></tr>'
@@ -539,11 +631,19 @@ def render_html(
                     parts.append("</tbody></table>")
 
     # —— 页脚 ——
-    parts.append(
-        f'<footer class="footer">巡检报告 · {started_local:%Y-%m-%d %H:%M} · '
-        f"共 {total} 个目标 · 正常 {ok_count} · 异常 {fail_count} · 预警 {warn_count}"
-        "</footer>"
-    )
+    if project_label:
+        parts.append(
+            f'<footer class="footer">巡检报告 · {esc(project_label)} · '
+            f"{started_local:%Y-%m-%d %H:%M} · "
+            f"共 {total} 个目标 · 正常 {ok_count} · 异常 {fail_count} · 预警 {warn_count}"
+            "</footer>"
+        )
+    else:
+        parts.append(
+            f'<footer class="footer">巡检报告 · {started_local:%Y-%m-%d %H:%M} · '
+            f"共 {total} 个目标 · 正常 {ok_count} · 异常 {fail_count} · 预警 {warn_count}"
+            "</footer>"
+        )
 
     parts.append("</div>")
     parts.append("</main>")
@@ -556,19 +656,26 @@ def write_html_report(
     report: InspectionReport,
     db_report: DbInspectionReport | None = None,
     reports_dir: Path | str | None = None,
+    project_name: str = "",
 ) -> Path:
-    """把 HTML 报告写入 reports_dir（缺省 REPORTS_DIR），文件名 YYYY-MM-DD.html。
+    """把 HTML 报告写入 reports_dir（缺省 REPORTS_DIR）。
 
-    目录自动 makedirs(parents=True, exist_ok=True)；文件名为
-    report.started_at.astimezone() 的本地日期，故当天重跑即覆盖；UTF-8 写入并
-    返回 Path。目录创建失败抛 OSError（交由 UI 层提示）。
+    文件名由 `report_filename()` 决定：有 project_name 时为
+    ``<项目名>_<YYYY-MM-DD>.html``，否则 ``<YYYY-MM-DD>.html``。
+    日期取 report.started_at.astimezone() 的本地自然日，故**当天重跑即覆盖**；
+    目录自动 makedirs(parents=True, exist_ok=True)，UTF-8 写入并返回 Path。
+    目录创建失败抛 OSError（交由 UI 层提示）。
+
+    项目化：由调用方传入该项目的报告目录（如 config.reports_dir()）与 project_name；
+    report 模块本身不认识"项目"数据模型，只把它当作展示标签与文件名来源。
     """
     if reports_dir is None:
         reports_dir = Path(REPORTS_DIR)
     else:
         reports_dir = Path(reports_dir)
     reports_dir.mkdir(parents=True, exist_ok=True)
-    local_date = report.started_at.astimezone()
-    path = reports_dir / f"{local_date:%Y-%m-%d}.html"
-    path.write_text(render_html(report, db_report), encoding="utf-8")
+    path = reports_dir / report_filename(report.started_at, project_name)
+    path.write_text(
+        render_html(report, db_report, project_name=project_name), encoding="utf-8"
+    )
     return path

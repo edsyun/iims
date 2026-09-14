@@ -107,6 +107,29 @@ def test_build_share_text_missing_file(tmp_path):
         share.build_share_text(tmp_path / "不存在.html")
 
 
+def test_build_share_text_includes_project_when_present(tmp_path):
+    """报告带项目名时，分享文案自动带出「所属项目」一行；不带时保持旧版文案。"""
+    path = write_html_report(
+        _report(_mixed_checks()), reports_dir=tmp_path, project_name="中免海南"
+    )
+    assert "所属项目：中免海南" in share.build_share_text(path)
+
+    plain = write_html_report(_report(_mixed_checks()), reports_dir=tmp_path / "plain")
+    assert "所属项目：" not in share.build_share_text(plain)
+
+
+def test_build_share_text_title_and_file_carry_project_date(tmp_path):
+    """分享文案的标题与「完整报告」取自文件名，因此带出「项目名_日期」。"""
+    path = write_html_report(
+        _report(_mixed_checks()), reports_dir=tmp_path, project_name="中免海南"
+    )
+    text = share.build_share_text(path)
+
+    assert path.stem.startswith("中免海南_"), path.name
+    assert f"【IIMS 智能巡检管理系统报告】{path.stem}" in text
+    assert f"完整报告：{path.name}" in text
+
+
 # ============ send_feishu_webhook ============
 
 class _FakeResponse:

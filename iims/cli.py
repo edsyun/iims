@@ -9,10 +9,16 @@
 
 用法示例：
     iims                             # 按已配置清单巡检，输出 HTML 报告
+    iims --project p-0001            # 巡检指定项目（默认用上次打开的项目）
+    iims --storage-dir /data/iims    # 指定数据存储目录（配置与报告）
     iims -o /tmp/r                   # 输出到指定目录
     iims --targets ./targets.json --quiet
     iims --list-targets              # 仅查看本次将巡检的目标
     iims --share-feishu              # 生成后分享摘要到已配置的飞书群
+
+注意：命令行**不校验登录密码**——密码只是桌面端的使用门槛，不能保护本机文件，
+也不应阻塞 cron / CI。命令行也**不会写入**存储目录设置（只读地用桌面端保存的设置）。
+详见 README。
 """
 
 from __future__ import annotations
@@ -22,7 +28,7 @@ import sys
 from pathlib import Path
 
 from iims import __version__
-from iims.core import config, engine, report, share
+from iims.core import config, engine, projects, report, share, storage
 from iims.core.models import InspectionReport, Target
 
 __all__ = ["main", "build_parser"]
@@ -55,10 +61,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="目标清单 JSON 文件（默认读取已配置清单或内置默认项）",
     )
     parser.add_argument(
+        "--project",
+        metavar="SLUG",
+        help="项目标识（默认使用上次打开的项目；无项目时按旧布局读取）",
+    )
+    parser.add_argument(
+        "--storage-dir",
+        metavar="DIR",
+        help="数据存储目录（配置放 DIR/config、报告放 DIR/reports；默认用桌面端保存的设置）",
+    )
+    parser.add_argument(
         "-o",
         "--output-dir",
         metavar="DIR",
-        help="报告输出目录（默认 ~/Documents/巡检报告）",
+        help="报告输出目录（默认当前项目的报告目录，无项目时为 ~/Documents/巡检报告）",
     )
     parser.add_argument(
         "-c",
@@ -97,9 +113,35 @@ def main(argv: list[str] | None = None) -> int:
     """命令行入口，返回进程退出码。"""
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.list_targets:
-        return _list_targets(args)
-    return _run_inspect(args)
+
+    # 数据存储目录：--storage-dir 显式给出时优先，否则用桌面端保存的设置；
+    # 都没有则保持旧布局（配置在平台默认目录、报告在 ~/Documents/巡检报告）。
+    if args.storage_dir:
+        layout = storage.custom_layout(args.storage_dir)
+        errors = storage.validate(layout)
+        if errors:
+            print("错误：数据存储目录不可用：" + "；".join(errors), file=sys.stderr)
+            return EXIT_ERROR
+        storage.apply(layout)
+    else:
+        saved = storage.load()
+        if saved is not None:
+            storage.apply(saved)
+
+    try:
+        # 项目作用域是进程级全局：解析后设置，结束时复位（便于同进程内多次调用/测试）
+        config.set_active_project(projects.resolve_active_slug(args.project))
+    except projects.UnknownProjectError as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        known = ", ".join(p.slug for p in projects.load_projects())
+        print(f"可用项目：{known or '（无）'}", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        if args.list_targets:
+            return _list_targets(args)
+        return _run_inspect(args)
+    finally:
+        config.set_active_project(None)
 
 
 def _resolve_targets(targets_file: str | None) -> list[Target]:
@@ -148,10 +190,17 @@ def _run_inspect(args, out=None, err=None) -> int:
         targets, concurrency=args.concurrency, on_progress=on_progress
     )
 
-    output_dir = Path(args.output_dir) if args.output_dir else None
+    output_dir = Path(args.output_dir) if args.output_dir else config.reports_dir()
+    project = projects.get_project(config.ACTIVE_PROJECT)
     written: list[Path] = []
     try:
-        written.append(report.write_html_report(result, reports_dir=output_dir))
+        written.append(
+            report.write_html_report(
+                result,
+                reports_dir=output_dir,
+                project_name=project.name if project else "",
+            )
+        )
     except OSError as exc:
         print(f"错误：报告写入失败：{exc}", file=err)
         return EXIT_ERROR

@@ -4,7 +4,13 @@
 mock engine 的整轮巡检落盘 MD+HTML（真实 QThread 跨线程信号）、
 巡检后不自动弹出预览、预览入口（按钮/双击/占位项/缺失文件）、
 分享（微信复制剪贴板 / 飞书后台发送 / 失败提示 / 未配置兜底）、
-数据库巡检（页签/表格建模/对话框校验/链式巡检与合并报告/停止联动）。
+数据库巡检（页签/表格建模/对话框校验/链式巡检与合并报告/停止联动）、
+项目化（选项目 → 报告落 <reports>/<slug>/ → 报告带项目名 → 历史按项目）、
+登录门槛（设密 / 校验 / 删除 auth.json 即重置）、
+数据存储目录（配置 → <root>/config、报告 → <root>/reports，并按系统初始化 3 个项目）。
+
+前 11 步走旧布局（不传项目、报告落报告根目录），第 12 步起走项目目录、第 14 步起换存储根目录——
+三条路径都要保持可用。
 """
 
 import os
@@ -76,8 +82,9 @@ def main():
     config.save_targets([t1, t2])
 
     # —— 1) 窗口构造（报告目录为空 → 占位“暂无报告”）——
+    # 不传 project：走旧布局（未设活动项目），标题为「未选择项目」后缀
     win = MainWindow()
-    assert win.windowTitle() == "智能巡检管理系统"
+    assert win.windowTitle() == "智能巡检管理系统 - 未选择项目"
     # 按系统分组：2 个分组行 + 2 个目标行
     assert win._table_model.rowCount() == 4, "表格行数应为 4（2 分组 + 2 目标）"
     assert win._table_model.is_group_row(0) and win._table_model.is_group_row(2), \
@@ -552,10 +559,107 @@ def main():
     assert win._start_btn.isEnabled() and win._db_add_btn.isEnabled(), "停止后按钮态应恢复"
     print("[11] 停止联动（同时向两个线程发停止请求 → 不落盘报告）OK")
 
+    # —— 12) 项目化：选项目 → 巡检 → 报告落在 <REPORTS_DIR>/<slug>/ ——
+    import iims.core.projects as projects_mod
+    from iims.ui.project_picker import ProjectPickerDialog
+
+    project = projects_mod.create_project("冒烟项目", slug="p-smoke")
+    config.write_json_atomic(
+        projects_mod.project_dir(project.slug) / "targets.json",
+        [t1.to_dict(), t2.to_dict()],
+    )
+    pwin = MainWindow(project=project)
+    assert config.ACTIVE_PROJECT == "p-smoke"
+    assert pwin.windowTitle() == "智能巡检管理系统 - 冒烟项目"
+    assert pwin._project_label.text() == "当前项目：冒烟项目"
+    assert "冒烟项目" in pwin._history_title.text()
+    assert pwin._table_model.rowCount() == 4, "项目目标应按系统分组展示"
+    # 项目报告目录初始为空 → 占位
+    assert [pwin._history_list.item(i).text()
+            for i in range(pwin._history_list.count())] == ["暂无报告"]
+    # 项目选择器能列出并预选
+    picker = ProjectPickerDialog(preselect=project.slug)
+    assert picker.selected_slug() == project.slug
+    picker.close()
+
+    pwin._start_inspection()
+    for _ in range(600):
+        app.processEvents()
+        if not pwin._running:
+            break
+        time.sleep(0.01)
+    assert not pwin._running, "项目巡检应结束"
+    project_reports = projects_mod.project_reports_dir(project.slug)
+    written = sorted(project_reports.glob("*.html"))
+    assert len(written) == 1, f"报告应落在项目目录，实际 {written}"
+    assert written[0].name.startswith("冒烟项目_"), \
+        f"报告文件名应为「项目名_日期」，实际 {written[0].name}"
+    assert "冒烟项目" in written[0].read_text(encoding="utf-8"), \
+        "报告内容应标注项目名"
+    history = [pwin._history_list.item(i).text()
+               for i in range(pwin._history_list.count())]
+    assert history == [written[0].stem], f"历史列表应显示项目名_日期，实际 {history}"
+    print("[12] 项目化（选项目/报告名「项目名_日期」/报告带项目名/历史按项目）OK")
+
+    # —— 13) 登录门槛：core 行为 + 对话框（不触发 main.py 的模态装配）——
+    import iims.core.auth as auth_mod
+    from iims.ui.login_dialog import LoginDialog
+
+    auth_mod.set_password("smoke-pass")
+    assert auth_mod.is_enabled() is True
+    assert auth_mod.verify_password("smoke-pass") is True
+    assert auth_mod.verify_password("wrong") is False
+    login = LoginDialog()
+    login._password_edit.setText("smoke-pass")
+    login.try_login()
+    assert login.result() == QDialog.DialogCode.Accepted, "正确密码应通过登录"
+    login.close()
+    # 删除 auth.json 即重置（与文档承诺一致）
+    auth_mod.clear_password()
+    assert auth_mod.is_enabled() is False
+    print("[13] 登录门槛（设密/校验/删除即重置）OK")
+
+    # —— 14) 数据存储目录：切到自定义根目录 → 配置与报告都在那里 ——
+    import iims.core.projects as projects_mod2
+    import iims.core.storage as storage_mod
+
+    custom_root = tmp_root / "自定义存储"
+    config.set_active_project(None)
+    storage_mod.apply(storage_mod.custom_layout(custom_root))
+    assert config.DATA_DIR == custom_root / "config"
+    assert config.REPORTS_DIR == custom_root / "reports"
+    # 新位置是空的 → 初始化会按系统建 3 个项目（8 / 19 / 19）
+    init = projects_mod2.initialize_projects()
+    assert [p.name for p in init.created] == [
+        "海南日销品26版系统", "新零售平台26版系统", "新零售平台26版系统市内店",
+    ], [p.name for p in init.created]
+    assert [projects_mod2.count_project_items(p.slug)[0] for p in init.created] == [8, 19, 19]
+
+    swin = MainWindow(project=init.created[0])
+    assert "海南日销品26版系统" in swin.windowTitle()
+    assert swin._table_model.rowCount() == 9, "1 个分组行 + 8 个目标行"
+    swin._start_inspection()
+    for _ in range(600):
+        app.processEvents()
+        if not swin._running:
+            break
+        time.sleep(0.01)
+    assert not swin._running, "自定义存储目录下的巡检应结束"
+    custom_reports = sorted((custom_root / "reports" / init.created[0].slug).glob("*.html"))
+    assert len(custom_reports) == 1, f"报告应落在自定义存储目录，实际 {custom_reports}"
+    assert custom_reports[0].name.startswith(f"{init.created[0].name}_"), \
+        f"报告名应为「项目名_日期」，实际 {custom_reports[0].name}"
+    assert "海南日销品26版系统" in custom_reports[0].read_text(encoding="utf-8"), \
+        "报告内容应标注项目名"
+    print("[14] 数据存储目录（配置→<root>/config、报告→<root>/reports、名「项目名_日期」）OK")
+
     engine.run_inspection = real_run_inspection
     db_checkers_mod.check_db_instance = real_check_db
 
     # —— 收尾 ——
+    config.set_active_project(None)
+    swin.close()
+    pwin.close()
     win.close()
     app.processEvents()
     del win

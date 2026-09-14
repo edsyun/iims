@@ -39,10 +39,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from iims.core import config, db_config, report, share
+from iims.core import config, db_config, projects, report, share
 from iims.ui import icons, theme
 from iims.ui.db_instance_dialog import DbInstanceDialog
 from iims.ui.db_models import DbInstanceTableModel, SlowSqlTableModel
+from iims.ui.project_picker import ProjectPickerDialog
 from iims.ui.report_preview import ReportPreviewDialog
 from iims.ui.share_dialog import ShareDialog
 from iims.ui.target_dialog import TargetDialog
@@ -68,10 +69,14 @@ def _open_with_system(path: Path) -> None:
 
 
 class MainWindow(QMainWindow):
-    """智能巡检管理系统主界面（HTTPS 页签 + 数据库页签）。"""
+    """智能巡检管理系统主界面（HTTPS 页签 + 数据库页签）。
 
-    def __init__(self, parent=None) -> None:
+    project 为当前项目（v0.3）；为 None 时退回旧布局（单项目）行为。
+    """
+
+    def __init__(self, parent=None, *, project=None) -> None:
         super().__init__(parent)
+        self._project = project
         self.setWindowTitle("智能巡检管理系统")
         # 默认高度略放大：数据库页签需要在实例列表下方再容纳慢 SQL Top10 列表
         # （约 10 行 × 30px + 卡片留白），避免开箱即用时还要滚动才能看全
@@ -95,16 +100,59 @@ class MainWindow(QMainWindow):
 
         self._init_ui()
 
-        # 启动：读取目标与数据库实例；任一配置发生损坏恢复则弹窗提示
+        # 启动：按项目加载目标与数据库实例（与「切换项目」共用同一条路径）
+        self._load_project(project)
+
+    # ================= 项目加载与切换 =================
+    def _load_project(self, project) -> None:
+        """按项目重新加载配置与历史报告；启动与切换项目共用此入口。
+
+        现有增删改都是即时落盘、没有内存缓冲区，因此切换项目不会丢失改动。
+        """
+        self._project = project
+        config.set_active_project(project.slug if project is not None else None)
         targets, recovered = config.load_targets_with_status()
         self._table_model.set_targets(targets)
         instances, db_recovered = db_config.load_instances_with_status()
         self._db_model.set_instances(instances)
+        # 清空上一轮结果与慢 SQL 缓存（换项目后旧结果已无意义）
+        self._table_model.clear_results()
+        self._db_model.clear_results()
+        self._db_results = {}
         if recovered or db_recovered:
             QMessageBox.warning(
                 self, "配置提示", "配置文件损坏，已备份并重置为空列表"
             )
+        self._update_project_header()
+        # 状态栏的"上次巡检"属于旧项目的结果，切换后重置以免误读
+        self._last_run_label.setText("上次巡检：从未巡检")
         self.reload_history()
+        self._refresh_slow_sql_panel()
+        self._update_action_state()
+        self._update_db_action_state()
+
+    def _update_project_header(self) -> None:
+        """刷新页头的当前项目名、窗口标题与历史报告标题。"""
+        name = self._project.name if self._project is not None else "未选择项目"
+        self.setWindowTitle(f"智能巡检管理系统 - {name}")
+        self._project_label.setText(f"当前项目：{name}")
+        self._history_title.setText(f"历史报告 · {name}")
+
+    def _switch_project(self) -> None:
+        """打开项目选择器并切换项目；巡检进行中禁止切换。"""
+        if self._running:
+            QMessageBox.information(self, "巡检进行中", "请先停止当前巡检，再切换项目")
+            return
+        current = self._project.slug if self._project is not None else None
+        dialog = ProjectPickerDialog(self, preselect=current, locked_slug=current)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        project = dialog.selected_project()
+        if project is None or project.slug == current:
+            return
+        self._load_project(project)
+        projects.set_last_slug(project.slug)
+        self.statusBar().showMessage(f"已切换到项目「{project.name}」")
 
     # ================= UI 搭建 =================
     def _init_ui(self) -> None:
@@ -138,8 +186,18 @@ class MainWindow(QMainWindow):
         self._status_label = QLabel("")
         self._status_label.setProperty("role", "muted")
 
+        # 当前项目 + 切换入口（v0.3）：启动时先选项目，巡检后也可随时切换
+        self._project_label = QLabel("当前项目：—")
+        self._project_label.setProperty("role", "muted")
+        self._switch_btn = QPushButton("切换项目")
+        self._switch_btn.setIcon(icons.button_icon(self._switch_btn, "folder"))
+        self._switch_btn.clicked.connect(self._switch_project)
+
         header_actions = QHBoxLayout()
         header_actions.setSpacing(8)
+        header_actions.addWidget(self._project_label)
+        header_actions.addSpacing(6)
+        header_actions.addWidget(self._switch_btn)
         header_actions.addWidget(self._stop_btn)
         header_actions.addWidget(self._start_btn)
 
@@ -263,8 +321,8 @@ class MainWindow(QMainWindow):
         self._history_list.customContextMenuRequested.connect(self._on_history_context_menu)
         self._history_list.itemSelectionChanged.connect(self._update_preview_action_state)
 
-        history_title = QLabel("历史报告")
-        history_title.setProperty("role", "section")
+        self._history_title = QLabel("历史报告")
+        self._history_title.setProperty("role", "section")
         self._preview_btn = QPushButton("预览")
         self._preview_btn.setIcon(icons.button_icon(self._preview_btn, "eye"))
         self._preview_btn.clicked.connect(self._preview_selected_report)
@@ -272,7 +330,7 @@ class MainWindow(QMainWindow):
         self._open_dir_btn.setIcon(icons.button_icon(self._open_dir_btn, "folder"))
         self._open_dir_btn.clicked.connect(self._open_reports_dir)
         history_head = QHBoxLayout()
-        history_head.addWidget(history_title)
+        history_head.addWidget(self._history_title)
         history_head.addStretch(1)
         history_head.addWidget(self._preview_btn)
         history_head.addWidget(self._open_dir_btn)
@@ -573,12 +631,14 @@ class MainWindow(QMainWindow):
 
     # ================= 运行状态 =================
     def _set_running(self, running: bool) -> None:
-        """切换运行态：开始/停止按钮互斥，运行中禁行列表改动。"""
+        """切换运行态：开始/停止按钮互斥，运行中禁行列表改动与项目切换。"""
         self._running = running
         self._start_btn.setEnabled(not running)
         self._stop_btn.setEnabled(running)
         self._add_btn.setEnabled(not running)
         self._db_add_btn.setEnabled(not running)
+        # 巡检中禁止切换项目：避免报告写到一半换了项目目录
+        self._switch_btn.setEnabled(not running)
         # 进度条只在巡检进行中显示；结束后隐藏，不再保留动画
         self._progress.setVisible(running)
         if not running:
@@ -724,7 +784,12 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("已停止，未生成报告")
         else:
             try:
-                html_path = report.write_html_report(self._http_report, self._db_report)
+                html_path = report.write_html_report(
+                    self._http_report,
+                    self._db_report,
+                    reports_dir=config.reports_dir(),
+                    project_name=self._project.name if self._project is not None else "",
+                )
             except OSError as exc:
                 QMessageBox.warning(self, "写入失败", f"报告写入失败：{exc}")
             else:
@@ -943,25 +1008,30 @@ class MainWindow(QMainWindow):
 
     # ================= 历史报告 =================
     def reload_history(self) -> None:
-        """扫描报告目录下的 *.html，按日期倒序刷新历史列表。
+        """扫描当前项目报告目录下的 *.html，按日期倒序刷新历史列表。
 
-        报告只有 HTML 一种格式；文件名即日期（YYYY-MM-DD.html），
-        无法解析日期的文件忽略。
+        报告只有 HTML 一种格式；文件名是「项目名_YYYY-MM-DD.html」
+        （无项目名/旧数据退化为 YYYY-MM-DD.html），列表直接显示文件名（不含扩展名）。
+        无法解析日期的文件忽略；同一天同时存在两种命名时，优先展示带项目名的那份。
+        项目化后只扫当前项目的子目录。
         """
         self._history_list.clear()
-        reports_dir = Path(config.REPORTS_DIR)
-        by_day: dict[datetime, Path] = {}
+        reports_dir = Path(config.reports_dir())
+        legacy: dict[datetime, Path] = {}
+        named: dict[datetime, Path] = {}
         if reports_dir.is_dir():
             for p in reports_dir.glob("*.html"):
-                try:
-                    day = datetime.strptime(p.stem, "%Y-%m-%d")
-                except ValueError:
+                day = report.report_date_of(p.name)
+                if day is None:
                     continue  # 无法解析日期的文件忽略
-                by_day[day] = p
+                # 文件名里带项目名（stem != 日期）的算新命名，其余是旧命名
+                bucket = legacy if p.stem == f"{day:%Y-%m-%d}" else named
+                bucket[day] = p
+        by_day = {**legacy, **named}   # 同一天：新命名覆盖旧命名
         entries = sorted(by_day.items(), key=lambda e: e[0], reverse=True)
 
-        for day, path in entries:
-            item = QListWidgetItem(day.strftime("%Y-%m-%d"))
+        for _day, path in entries:
+            item = QListWidgetItem(path.stem)   # 例如「海南日销品26版系统_2026-09-14」
             item.setData(Qt.ItemDataRole.UserRole, str(path))
             item.setToolTip(str(path))
             self._history_list.addItem(item)
@@ -1119,7 +1189,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("分享文案已复制到剪贴板，可粘贴到微信发送")
 
     def _open_reports_dir(self) -> None:
-        self._open_path(Path(config.REPORTS_DIR), "报告目录不存在")
+        self._open_path(Path(config.reports_dir()), "报告目录不存在")
 
     def _open_path(self, path: Path, missing_msg: str) -> None:
         """用系统默认程序打开文件/目录；失败时在状态栏提示。"""

@@ -10,6 +10,16 @@
 - 会落盘的用例必须先重定向数据目录（`config.DATA_DIR` / `config.REPORTS_DIR` /
   `report_module.REPORTS_DIR` / `db_config.DATA_DIR`），否则会污染真实的 `~/Documents/巡检报告`。
   现成范例：`scripts/smoke_ui.py`、`tests/test_config.py`。
+- 项目化（v0.3）后还要处理 `config.ACTIVE_PROJECT` 这个**进程级全局**：用
+  `monkeypatch.setattr(config, "ACTIVE_PROJECT", "p-0001")`（自动复位），或在 `finally` 里
+  `config.set_active_project(None)`，否则用例之间会串项目。范本：`tests/test_projects.py` 的
+  `data_dirs` fixture、`tests/test_ui.py` 的 `project_dirs` fixture。
+- `tests/conftest.py` 有一个 **autouse 夹具**，把 `storage.SETTINGS_DIR`（「数据存储目录设置」的固定
+  位置，默认指向真实用户目录）重定向到临时目录。这样所有用例默认处于"未配置存储目录"状态，
+  `cli.main()` / `main._ensure_storage_dir()` 不会读到或写到真实配置——**新用例不必自己处理**。
+  用例若改了 `config.DATA_DIR` 等路径，同时要固定 `config.TARGETS_PATH` / `config.SHARE_PATH` /
+  `db_config.DATA_DIR` / `report.REPORTS_DIR`，否则调过 `storage.apply()` 的用例会把新路径泄漏给
+  后续用例（`project_dirs` fixture 已把这 6 个一起固定，可直接复用）。
 
 ## 2. 数据库用例的统一模式
 
@@ -66,9 +76,17 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py
 
 覆盖点：窗口构造 / 表格建模 / 历史列表（仅 HTML，忽略 `.md`）/ 对话框校验 /
 mock 整轮巡检落盘与状态栏 / **不自动弹预览** / 预览入口 / 分享（微信剪贴板 + 飞书 mock）/
-页签结构 / 链式巡检与合并报告 / 慢 SQL TopN 与面板 / 停止联动。
+页签结构 / 链式巡检与合并报告 / 慢 SQL TopN 与面板 / 停止联动 /
+**项目化（选项目 → 报告落 `<reports>/<slug>/` → 报告带项目名 → 历史按项目）** /
+**登录门槛（设密 / 校验 / 删除 `auth.json` 即重置）** /
+**数据存储目录（配置 → `<root>/config`、报告 → `<root>/reports`，并按系统初始化 3 个项目）**。
+
+前 11 步刻意走**旧布局**（`MainWindow()` 不传项目、报告落在报告根目录），第 12 步起走项目目录、
+第 14 步起换存储根目录——三条路径都要保持可用，改任一条都别把其它两条改坏。
 
 调消息框请 monkeypatch `QMessageBox.*`（离屏下模态会阻塞），参考该脚本的 `fake_info` / `fake_warn`。
+登录/选项目的模态装配在 `iims/main.py`，冒烟**不经过**它，所以无需 mock 登录态
+（这也是把认证放在 `main.py` 而不是 `MainWindow` 的收益）。
 
 ## 6. 命令
 

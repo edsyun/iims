@@ -170,3 +170,27 @@ def test_save_then_load_preserves_password(monkeypatch, tmp_path):
     )
     assert db_config.load_instances()[0].password == "s3cr3t"
     assert "s3cr3t" in (tmp_path / "db_instances.json").read_text(encoding="utf-8")
+
+
+def test_instances_scoped_to_active_project(monkeypatch, tmp_path):
+    """设置活动项目后实例配置落在项目目录；db_config.DATA_DIR 仍是 monkeypatch 点。"""
+    import iims.core.config as config
+
+    monkeypatch.setattr(db_config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "ACTIVE_PROJECT", "p-0001")
+    db_config.save_instances(_sample_instances())
+
+    project_file = tmp_path / "projects" / "p-0001" / "db_instances.json"
+    assert project_file.exists()
+    assert not (tmp_path / "db_instances.json").exists()
+    assert len(db_config.load_instances()) == 3
+
+
+def test_instances_fall_back_without_project(monkeypatch, tmp_path):
+    """未设活动项目时退回旧布局（DB_INSTANCES 落在 DATA_DIR 下）。"""
+    import iims.core.config as config
+
+    monkeypatch.setattr(db_config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "ACTIVE_PROJECT", None)
+    db_config.save_instances(_sample_instances())
+    assert (tmp_path / "db_instances.json").exists()

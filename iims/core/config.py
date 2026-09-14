@@ -4,6 +4,10 @@
 （Windows 用 %APPDATA%，macOS 用 Application Support，其余类 Unix 用 XDG）。
 本模块的通用助手（原子写 + 损坏备份 + 静默回退）也被 db_config 复用。
 core 层不依赖 Qt。
+
+项目化（v0.3）：通过 set_active_project(slug) 把"路径的根"从 DATA_DIR 收窄为
+DATA_DIR/projects/<slug>，于是切换项目只需改这一个全局变量；
+未设置项目时全部路径退回旧布局，保证 CLI 与旧数据继续可用。
 """
 
 from __future__ import annotations
@@ -22,6 +26,12 @@ __all__ = [
     "TARGETS_PATH",
     "SHARE_PATH",
     "REPORTS_DIR",
+    "PROJECTS_DIRNAME",
+    "ACTIVE_PROJECT",
+    "set_active_project",
+    "scoped_root",
+    "active_root",
+    "reports_dir",
     "DEFAULT_TIMEOUT_SECONDS",
     "DEFAULT_CONCURRENCY",
     "CERT_WARN_DAYS",
@@ -68,6 +78,49 @@ DATA_DIR = _default_data_dir()
 TARGETS_PATH = DATA_DIR / "targets.json"
 SHARE_PATH = DATA_DIR / "share.json"
 REPORTS_DIR = Path.home() / "Documents" / "巡检报告"
+
+#: 项目子目录名：每个项目在 DATA_DIR/projects/<slug>/ 下拥有独立的
+#: targets.json / db_instances.json / share.json，实现"一个项目一套配置"。
+PROJECTS_DIRNAME = "projects"
+
+#: 当前活动项目的 slug；None 表示未选择项目，退回旧布局（单项目/CLI 兼容）。
+#: 这是**进程级作用域**：下方路径函数都在调用时读取它的现值，故切换项目立即生效。
+#: 注意：测试/冒烟结束必须 set_active_project(None) 复位，否则用例互相污染。
+ACTIVE_PROJECT: str | None = None
+
+
+def set_active_project(slug: str | None) -> None:
+    """设置当前项目作用域；传 None / 空串退回旧布局（无项目）。"""
+    global ACTIVE_PROJECT
+    ACTIVE_PROJECT = slug or None
+
+
+def scoped_root(base: Path) -> Path:
+    """把基目录按当前项目收窄为 base/projects/<slug>；未设项目时原样返回。
+
+    供本模块与 db_config 共用：两边各自持有基目录常量（便于测试 monkeypatch），
+    项目维度则统一从本模块 ACTIVE_PROJECT 的现值取。
+    """
+    if not ACTIVE_PROJECT:
+        return base
+    return base / PROJECTS_DIRNAME / ACTIVE_PROJECT
+
+
+def active_root() -> Path:
+    """当前项目的配置根目录；未设项目时退回 DATA_DIR。"""
+    return scoped_root(DATA_DIR)
+
+
+def reports_dir() -> Path:
+    """当前项目的报告目录；未设项目时退回 REPORTS_DIR。
+
+    REPORTS_DIR 始终是"用户可见的报告根目录"，本函数只是按项目派生一层子目录。
+    """
+    root = Path(REPORTS_DIR)
+    if not ACTIVE_PROJECT:
+        return root
+    return root / ACTIVE_PROJECT
+
 
 DEFAULT_TIMEOUT_SECONDS = 5.0
 DEFAULT_CONCURRENCY = 8
@@ -149,8 +202,8 @@ def default_targets() -> list[Target]:
 
 
 def ensure_dirs() -> None:
-    """确保数据目录存在。"""
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    """确保当前作用域的配置目录存在（未设项目时为 DATA_DIR）。"""
+    active_root().mkdir(parents=True, exist_ok=True)
 
 
 # ============ 通用 JSON 持久化助手（targets / share / db_instances 共用） ============
@@ -249,9 +302,9 @@ def write_json_atomic(path: Path, payload) -> None:
 
 
 def _targets_path() -> Path:
-    # 按 DATA_DIR 的“现值”计算目标文件路径（而非模块导入期的常量），
-    # 使测试可通过 monkeypatch 修改 DATA_DIR 重定向读写位置。
-    return DATA_DIR / "targets.json"
+    # 按 DATA_DIR 与 ACTIVE_PROJECT 的“现值”计算目标文件路径（而非模块导入期的常量），
+    # 使测试可通过 monkeypatch 修改 DATA_DIR 重定向读写位置，切换项目也能立即生效。
+    return active_root() / "targets.json"
 
 
 def _parse_target(item) -> Target | None:
@@ -305,8 +358,8 @@ def save_targets(targets: list[Target]) -> None:
 
 
 def _share_path() -> Path:
-    # 与 _targets_path 同理：按 DATA_DIR 的现值计算，便于测试重定向。
-    return DATA_DIR / "share.json"
+    # 与 _targets_path 同理：按 DATA_DIR 与 ACTIVE_PROJECT 的现值计算，便于测试重定向与项目切换。
+    return active_root() / "share.json"
 
 
 def load_share_config() -> dict[str, str]:

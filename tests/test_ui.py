@@ -847,3 +847,782 @@ def test_slow_sql_model_is_read_only(qapp):
     assert (flags & Qt.ItemFlag.ItemIsSelectable) == Qt.ItemFlag.ItemIsSelectable
     # 只读展示：不提供可编辑标志
     assert (flags & Qt.ItemFlag.ItemIsEditable) == Qt.ItemFlag.NoItemFlags
+
+
+# ============ 项目化（v0.3）：选择器 / 切换 / 登录 ============
+
+
+@pytest.fixture
+def project_dirs(monkeypatch, tmp_path):
+    """把数据/报告目录重定向到临时目录，并复位活动项目（避免用例互相污染）。
+
+    同时固定 `storage.apply()` 会改写的全部路径全局（含 db_config / report 的
+    monkeypatch 点），否则存储目录用例的副作用会泄漏给其它用例。
+    """
+    import iims.core.db_config as db_config
+    import iims.core.projects as projects
+    import iims.core.report as report_module
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "cfg")
+    monkeypatch.setattr(config, "REPORTS_DIR", tmp_path / "reports")
+    monkeypatch.setattr(config, "TARGETS_PATH", tmp_path / "cfg" / "targets.json")
+    monkeypatch.setattr(config, "SHARE_PATH", tmp_path / "cfg" / "share.json")
+    monkeypatch.setattr(config, "ACTIVE_PROJECT", None)
+    monkeypatch.setattr(db_config, "DATA_DIR", tmp_path / "cfg")
+    monkeypatch.setattr(report_module, "REPORTS_DIR", tmp_path / "reports")
+    return projects
+
+
+def test_project_picker_lists_and_preselects(qapp, project_dirs):
+    from iims.ui.project_picker import ProjectPickerDialog
+
+    project_dirs.create_project("甲项目", slug="p-0001")
+    project_dirs.create_project("乙项目", slug="p-0002")
+
+    dlg = ProjectPickerDialog(preselect="p-0002")
+
+    assert dlg._list.count() == 2
+    assert dlg.selected_slug() == "p-0002"
+    assert dlg._open_btn.isEnabled() is True
+
+
+def test_project_picker_empty_state_disables_open(qapp, project_dirs):
+    from iims.ui.project_picker import ProjectPickerDialog
+
+    dlg = ProjectPickerDialog()
+
+    assert dlg.selected_project() is None
+    assert dlg._open_btn.isEnabled() is False
+    assert dlg._list.count() == 1  # 占位项
+
+
+def test_project_picker_locked_slug_cannot_be_deleted(qapp, project_dirs):
+    """当前打开的项目不能在对话框里删除（防止把脚下的目录删掉）。"""
+    from iims.ui.project_picker import ProjectPickerDialog
+
+    project_dirs.create_project("当前项目", slug="p-0001")
+    project_dirs.create_project("其他项目", slug="p-0002")
+    dlg = ProjectPickerDialog(preselect="p-0001", locked_slug="p-0001")
+
+    assert dlg._delete_btn.isEnabled() is False
+    assert "不能在这里删除" in dlg._delete_btn.toolTip()
+
+    dlg._list.setCurrentRow(1)
+    assert dlg._delete_btn.isEnabled() is True
+
+
+def test_project_picker_detail_shows_counts(qapp, project_dirs):
+    from iims.ui.project_picker import ProjectPickerDialog
+
+    project_dirs.create_project("计数项目", slug="p-0001", seed_defaults=True)
+    dlg = ProjectPickerDialog(preselect="p-0001")
+
+    assert "46 个 HTTPS 目标" in dlg._detail.text()
+
+
+def test_project_edit_dialog_rejects_empty_name(qapp, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from iims.ui.project_picker import ProjectEditDialog
+
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a))
+
+    dlg = ProjectEditDialog()
+    dlg.accept()
+
+    assert dlg.result() != QDialog.DialogCode.Accepted
+    assert warned
+
+
+def test_project_edit_dialog_collect_initial_options(qapp):
+    from iims.ui.project_picker import ProjectEditDialog
+
+    dlg = ProjectEditDialog()
+    dlg._name_edit.setText("新项目")
+    dlg._customer_edit.setText("客户甲")
+    assert dlg.collect()["seed_defaults"] is False
+
+    dlg._seed_radio.setChecked(True)
+    fields = dlg.collect()
+    assert fields["name"] == "新项目"
+    assert fields["customer"] == "客户甲"
+    assert fields["seed_defaults"] is True
+    assert fields["copy_from"] is None
+
+    # 互斥：勾选"复制"会取消"内置清单"
+    dlg._copy_radio.setChecked(True)
+    assert dlg._seed_radio.isChecked() is False
+
+
+def test_project_edit_dialog_copy_from_returns_slug(qapp, project_dirs):
+    from PySide6.QtWidgets import QMessageBox
+    from iims.ui.project_picker import ProjectEditDialog
+
+    source = project_dirs.create_project("来源项目", slug="p-0001")
+    dlg = ProjectEditDialog(sources=[source])
+    dlg._name_edit.setText("副本")
+    dlg._copy_radio.setChecked(True)
+
+    assert dlg.collect()["copy_from"] == "p-0001"
+
+
+def test_login_dialog_accepts_correct_password(qapp, project_dirs):
+    from iims.core import auth
+    from iims.ui.login_dialog import LoginDialog
+
+    auth.set_password("s3cret")
+    dlg = LoginDialog()
+    dlg._password_edit.setText("s3cret")
+    dlg.try_login()
+
+    assert dlg.result() == QDialog.DialogCode.Accepted
+
+
+def test_login_dialog_counts_down_and_rejects_after_max(qapp, project_dirs, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from iims.core import auth
+    from iims.ui.login_dialog import LoginDialog
+
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
+    auth.set_password("right")
+
+    dlg = LoginDialog(max_attempts=2)
+    dlg._password_edit.setText("wrong")
+    dlg.try_login()
+    assert dlg.attempts_left() == 1
+    assert dlg.result() != QDialog.DialogCode.Accepted
+
+    dlg._password_edit.setText("wrong")
+    dlg.try_login()
+    assert dlg.result() == QDialog.DialogCode.Rejected
+
+
+def test_set_password_dialog_rejects_mismatch(qapp, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from iims.ui.login_dialog import SetPasswordDialog
+
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
+    dlg = SetPasswordDialog()
+    dlg._new_edit.setText("abc123")
+    dlg._confirm_edit.setText("abc124")
+    dlg.accept()
+
+    assert dlg.result() != QDialog.DialogCode.Accepted
+
+
+def test_set_password_dialog_skip_flag(qapp):
+    from iims.ui.login_dialog import SetPasswordDialog
+
+    dlg = SetPasswordDialog(allow_skip=True)
+    dlg._skip()
+
+    assert dlg.skipped() is True
+    assert dlg.result() == QDialog.DialogCode.Rejected
+
+
+# ============ MainWindow 项目加载与切换 ============
+
+
+def _write_project_targets(project_dirs, slug, name):
+    config.write_json_atomic(
+        project_dirs.project_dir(slug) / "targets.json",
+        [Target(name=name, url="https://a.example.com").to_dict()],
+    )
+
+
+def test_main_window_loads_selected_project(qapp, project_dirs):
+    from iims.ui.main_window import MainWindow
+
+    project = project_dirs.create_project("甲项目", slug="p-0001")
+    _write_project_targets(project_dirs, "p-0001", "甲站")
+
+    win = MainWindow(project=project)
+
+    assert "甲项目" in win.windowTitle()
+    assert win._project_label.text() == "当前项目：甲项目"
+    assert "甲项目" in win._history_title.text()
+    assert config.ACTIVE_PROJECT == "p-0001"
+    assert [t.name for t in win._table_model.targets()] == ["甲站"]
+    win.close()
+
+
+def test_main_window_without_project_uses_legacy_layout(qapp, project_dirs):
+    """project=None 时退回旧布局（未设活动项目），保持单项目行为。"""
+    from iims.ui.main_window import MainWindow
+
+    config.ensure_dirs()
+    config.write_json_atomic(
+        config.DATA_DIR / "targets.json",
+        [Target(name="旧站", url="https://old.example.com").to_dict()],
+    )
+
+    win = MainWindow()
+
+    assert config.ACTIVE_PROJECT is None
+    assert [t.name for t in win._table_model.targets()] == ["旧站"]
+    assert "未选择项目" in win._project_label.text()
+    win.close()
+
+
+def test_main_window_switch_project_reloads(qapp, project_dirs, monkeypatch):
+    from iims.ui.main_window import MainWindow
+    from iims.ui.project_picker import ProjectPickerDialog
+
+    first = project_dirs.create_project("甲项目", slug="p-0001")
+    second = project_dirs.create_project("乙项目", slug="p-0002")
+    _write_project_targets(project_dirs, "p-0002", "乙站")
+    win = MainWindow(project=first)
+
+    monkeypatch.setattr(ProjectPickerDialog, "exec", lambda self: QDialog.DialogCode.Accepted)
+    monkeypatch.setattr(ProjectPickerDialog, "selected_project", lambda self: second)
+    win._switch_project()
+
+    assert win._project == second
+    assert config.ACTIVE_PROJECT == "p-0002"
+    assert [t.name for t in win._table_model.targets()] == ["乙站"]
+    assert project_dirs.load_last_slug() == "p-0002"
+    win.close()
+
+
+def test_main_window_switch_refused_while_running(qapp, project_dirs, monkeypatch):
+    """巡检进行中禁止切换项目，避免报告写到一半换了目录。"""
+    from PySide6.QtWidgets import QMessageBox
+    from iims.ui.main_window import MainWindow
+
+    project = project_dirs.create_project("甲项目", slug="p-0001")
+    win = MainWindow(project=project)
+    warned = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: warned.append(a))
+
+    win._running = True
+    win._switch_project()
+
+    assert warned
+    assert win._project == project
+    win.close()
+
+
+def test_main_window_running_disables_switch_button(qapp, project_dirs):
+    from iims.ui.main_window import MainWindow
+
+    project = project_dirs.create_project("甲项目", slug="p-0001")
+    win = MainWindow(project=project)
+
+    win._set_running(True)
+    assert win._switch_btn.isEnabled() is False
+    win._set_running(False)
+    assert win._switch_btn.isEnabled() is True
+    win.close()
+
+
+def test_main_window_history_scoped_to_project(qapp, project_dirs):
+    """历史报告只列当前项目目录下的报告。"""
+    from iims.ui.main_window import MainWindow
+
+    project = project_dirs.create_project("甲项目", slug="p-0001")
+    own = project_dirs.project_reports_dir("p-0001")
+    own.mkdir(parents=True, exist_ok=True)
+    (own / "2026-09-14.html").write_text("x", encoding="utf-8")
+    # 报告根目录下其他项目的报告不应出现
+    other = project_dirs.project_reports_dir("p-0002")
+    other.mkdir(parents=True, exist_ok=True)
+    (other / "2026-09-13.html").write_text("x", encoding="utf-8")
+
+    win = MainWindow(project=project)
+
+    items = [win._history_list.item(i).text() for i in range(win._history_list.count())]
+    assert items == ["2026-09-14"]
+    win.close()
+
+
+def test_main_window_history_shows_project_name_and_date(qapp, project_dirs):
+    """历史列表显示「项目名_日期」；旧命名（纯日期）仍然兼容。"""
+    from iims.ui.main_window import MainWindow
+
+    project = project_dirs.create_project("海南日销品26版系统", slug="p-0001")
+    own = project_dirs.project_reports_dir("p-0001")
+    own.mkdir(parents=True, exist_ok=True)
+    (own / "海南日销品26版系统_2026-09-14.html").write_text("x", encoding="utf-8")
+    (own / "2026-09-13.html").write_text("x", encoding="utf-8")     # 旧命名
+    (own / "说明.html").write_text("x", encoding="utf-8")            # 解析不出日期 → 忽略
+
+    win = MainWindow(project=project)
+
+    items = [win._history_list.item(i).text() for i in range(win._history_list.count())]
+    assert items == ["海南日销品26版系统_2026-09-14", "2026-09-13"]
+    win.close()
+
+
+def test_main_window_history_prefers_named_report_for_same_day(qapp, project_dirs):
+    """同一天同时存在两种命名时，只展示带项目名的那份。"""
+    from pathlib import Path
+    from iims.ui.main_window import MainWindow
+
+    project = project_dirs.create_project("甲项目", slug="p-0001")
+    own = project_dirs.project_reports_dir("p-0001")
+    own.mkdir(parents=True, exist_ok=True)
+    (own / "2026-09-14.html").write_text("旧命名", encoding="utf-8")
+    (own / "甲项目_2026-09-14.html").write_text("新命名", encoding="utf-8")
+
+    win = MainWindow(project=project)
+
+    items = [win._history_list.item(i).text() for i in range(win._history_list.count())]
+    assert items == ["甲项目_2026-09-14"]
+    # 列表项指向的就是新命名那份
+    item = win._history_list.item(0)
+    assert Path(item.data(Qt.ItemDataRole.UserRole)).name == "甲项目_2026-09-14.html"
+    win.close()
+
+
+def test_main_window_report_file_named_after_project(qapp, project_dirs):
+    """整轮巡检落盘的文件名 = 项目名_日期。"""
+    from iims.core.models import InspectionReport
+    from iims.ui.main_window import MainWindow
+
+    project = project_dirs.create_project("海南日销品26版系统", slug="p-0001")
+    own = project_dirs.project_dir("p-0001")
+    config.write_json_atomic(
+        own / "targets.json",
+        [Target(name="海南日销品26版系统-站点", url="https://a.example.com").to_dict()],
+    )
+    win = MainWindow(project=project)
+
+    started = datetime.now().astimezone()
+    check = TargetCheck(target=Target(name="海南日销品26版系统-站点",
+                                      url="https://a.example.com"),
+                        verdict="ok", http_status=200, dns_ok=True)
+    win._http_report = InspectionReport(started_at=started, finished_at=started,
+                                        checks=[check])
+    win._db_report = None
+    win._finish_chain()
+
+    written = list(project_dirs.project_reports_dir("p-0001").glob("*.html"))
+    assert [p.name for p in written] == [
+        f"海南日销品26版系统_{started:%Y-%m-%d}.html"
+    ]
+    win.close()
+
+
+# ============ 启动装配（iims/main.py）============
+# 登录与选项目都在 main.py：这里用桩替换对话框，验证装配分支（不进入事件循环）。
+
+
+def _stub_main_dialog(result, *, password="", skipped=False, project=None):
+    """构造一个替换 main.py 中对话框的桩类。"""
+
+    class _Stub:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def exec(self):
+            return result
+
+        def password(self):
+            return password
+
+        def skipped(self):
+            return skipped
+
+        def selected_project(self):
+            return project
+
+    return _Stub
+
+
+def test_ensure_login_first_run_sets_password(qapp, project_dirs, monkeypatch):
+    import iims.main as main_mod
+    from iims.core import auth
+
+    monkeypatch.setattr(
+        main_mod, "SetPasswordDialog",
+        _stub_main_dialog(QDialog.DialogCode.Accepted, password="pw123456"),
+    )
+
+    assert main_mod._ensure_login() is True
+    assert auth.is_enabled() is True
+    assert auth.verify_password("pw123456") is True
+
+
+def test_ensure_login_first_run_skip_disables_and_continues(qapp, project_dirs, monkeypatch):
+    """「暂不启用」= 继续使用但不设密码，且记录标记避免下次再打扰。"""
+    import iims.main as main_mod
+    from iims.core import auth
+
+    monkeypatch.setattr(
+        main_mod, "SetPasswordDialog",
+        _stub_main_dialog(QDialog.DialogCode.Rejected, skipped=True),
+    )
+
+    assert main_mod._ensure_login() is True
+    assert auth.is_configured() is True
+    assert auth.is_enabled() is False
+
+
+def test_ensure_login_first_run_cancel_quits(qapp, project_dirs, monkeypatch):
+    """直接取消（非"暂不启用"）应退出程序。"""
+    import iims.main as main_mod
+
+    monkeypatch.setattr(
+        main_mod, "SetPasswordDialog",
+        _stub_main_dialog(QDialog.DialogCode.Rejected, skipped=False),
+    )
+
+    assert main_mod._ensure_login() is False
+
+
+def test_ensure_login_login_dialog_required_when_enabled(qapp, project_dirs, monkeypatch):
+    import iims.main as main_mod
+    from iims.core import auth
+
+    auth.set_password("pw123456")
+    monkeypatch.setattr(
+        main_mod, "LoginDialog", _stub_main_dialog(QDialog.DialogCode.Accepted)
+    )
+    assert main_mod._ensure_login() is True
+
+    monkeypatch.setattr(
+        main_mod, "LoginDialog", _stub_main_dialog(QDialog.DialogCode.Rejected)
+    )
+    assert main_mod._ensure_login() is False
+
+
+def test_ensure_login_skips_dialog_when_disabled(qapp, project_dirs, monkeypatch):
+    """已明确不启用密码时不应再弹任何对话框。"""
+    import iims.main as main_mod
+    from iims.core import auth
+
+    auth.disable()
+    monkeypatch.setattr(
+        main_mod, "LoginDialog",
+        _stub_main_dialog(QDialog.DialogCode.Rejected),
+    )
+    monkeypatch.setattr(
+        main_mod, "SetPasswordDialog",
+        _stub_main_dialog(QDialog.DialogCode.Rejected),
+    )
+
+    assert main_mod._ensure_login() is True
+
+
+def test_choose_project_returns_selection(qapp, project_dirs, monkeypatch):
+    import iims.main as main_mod
+
+    project = project_dirs.create_project("甲项目", slug="p-0001")
+    monkeypatch.setattr(
+        main_mod, "ProjectPickerDialog",
+        _stub_main_dialog(QDialog.DialogCode.Accepted, project=project),
+    )
+
+    assert main_mod._choose_project() == project
+
+
+def test_choose_project_returns_none_on_cancel(qapp, project_dirs, monkeypatch):
+    import iims.main as main_mod
+
+    monkeypatch.setattr(
+        main_mod, "ProjectPickerDialog", _stub_main_dialog(QDialog.DialogCode.Rejected)
+    )
+
+    assert main_mod._choose_project() is None
+
+
+def test_offer_legacy_archive_moves_reports_on_yes(qapp, project_dirs, monkeypatch):
+    import iims.main as main_mod
+    from PySide6.QtWidgets import QMessageBox
+
+    project = project_dirs.create_project("中免海南", slug="p-0001")
+    config.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    legacy = config.REPORTS_DIR / "2026-09-13.html"
+    legacy.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes
+    )
+
+    main_mod._offer_legacy_report_archive(project)
+
+    assert (project_dirs.project_reports_dir("p-0001") / "2026-09-13.html").exists()
+    assert not legacy.exists()
+
+
+def test_offer_legacy_archive_keeps_reports_on_no(qapp, project_dirs, monkeypatch):
+    import iims.main as main_mod
+    from PySide6.QtWidgets import QMessageBox
+
+    project = project_dirs.create_project("中免海南", slug="p-0001")
+    config.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    legacy = config.REPORTS_DIR / "2026-09-13.html"
+    legacy.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No
+    )
+
+    main_mod._offer_legacy_report_archive(project)
+
+    assert legacy.exists()
+
+
+def test_offer_legacy_archive_skips_when_project_has_reports(qapp, project_dirs, monkeypatch):
+    """项目已有自己的报告时不再询问（避免每次启动都打扰）。"""
+    import iims.main as main_mod
+    from PySide6.QtWidgets import QMessageBox
+
+    project = project_dirs.create_project("中免海南", slug="p-0001")
+    own = project_dirs.project_reports_dir(project.slug)
+    own.mkdir(parents=True, exist_ok=True)
+    (own / "2026-09-14.html").write_text("x", encoding="utf-8")
+    config.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    (config.REPORTS_DIR / "2026-09-13.html").write_text("x", encoding="utf-8")
+
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a) or 0)
+
+    main_mod._offer_legacy_report_archive(project)
+
+    assert asked == []
+
+
+def test_offer_legacy_archive_noop_without_reports_or_project(qapp, project_dirs, monkeypatch):
+    """没有旧报告（或没有项目）时不弹询问框。"""
+    import iims.main as main_mod
+    from PySide6.QtWidgets import QMessageBox
+
+    project = project_dirs.create_project("甲项目", slug="p-0001")
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a) or 0)
+
+    main_mod._offer_legacy_report_archive(project)   # 无旧报告
+    main_mod._offer_legacy_report_archive(None)      # 未选项目
+    config.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    (config.REPORTS_DIR / "2026-09-13.html").write_text("x", encoding="utf-8")
+    main_mod._offer_legacy_report_archive(None)      # 有旧报告但无项目
+
+    assert asked == []
+
+
+# ============ 数据存储目录（v0.3）============
+
+
+def _stub_storage_dialog(result, layout):
+    """替换 StorageDialog 的桩：只返回固定的 exec 结果与布局。"""
+
+    class _Stub:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def exec(self):
+            return result
+
+        def selected_layout(self):
+            return layout
+
+    return _Stub
+
+
+def test_storage_dialog_defaults_to_default_layout(qapp):
+    from iims.core import storage
+    from iims.ui.storage_dialog import StorageDialog
+
+    dlg = StorageDialog(first_run=True)
+
+    assert dlg._default_radio.isChecked() is True
+    assert dlg.selected_layout() == storage.default_layout()
+    assert dlg._root_edit.isEnabled() is False
+    assert "配置：" in dlg._preview.text()
+    dlg.close()
+
+
+def test_storage_dialog_custom_selection(qapp, tmp_path):
+    from iims.core import storage
+    from iims.ui.storage_dialog import StorageDialog
+
+    dlg = StorageDialog(first_run=True)
+    dlg._custom_radio.setChecked(True)
+    dlg._root_edit.setText(str(tmp_path / "root"))
+
+    layout = dlg.selected_layout()
+
+    assert layout == storage.custom_layout(tmp_path / "root")
+    assert dlg._root_edit.isEnabled() is True
+    assert str(layout.data_dir) in dlg._preview.text()
+    assert str(layout.reports_dir) in dlg._preview.text()
+    dlg.close()
+
+
+def test_storage_dialog_rejects_empty_custom(qapp, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from iims.ui.storage_dialog import StorageDialog
+
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a))
+
+    dlg = StorageDialog(first_run=True)
+    dlg._custom_radio.setChecked(True)
+    dlg._root_edit.setText("   ")
+    dlg.accept()
+
+    assert warned
+    assert dlg.result() != QDialog.DialogCode.Accepted
+    dlg.close()
+
+
+def test_storage_dialog_accepts_writable_custom(qapp, tmp_path):
+    from iims.ui.storage_dialog import StorageDialog
+
+    dlg = StorageDialog(first_run=True)
+    dlg._custom_radio.setChecked(True)
+    dlg._root_edit.setText(str(tmp_path / "root"))
+    dlg.accept()
+
+    assert dlg.result() == QDialog.DialogCode.Accepted
+    dlg.close()
+
+
+def test_storage_dialog_preselects_custom_for_custom_current(qapp, tmp_path):
+    """已是自定义布局时：预选自定义、预填根目录，并提示"重启生效"。"""
+    from iims.core import storage
+    from iims.ui.storage_dialog import StorageDialog
+
+    current = storage.custom_layout(tmp_path / "root")
+    dlg = StorageDialog(current=current, first_run=False)
+
+    assert dlg._custom_radio.isChecked() is True
+    assert dlg._root_edit.text() == str(tmp_path / "root")
+    assert dlg.selected_layout() == current
+    assert "重启" in dlg._hint.text()
+    dlg.close()
+
+
+def test_storage_dialog_warns_when_target_has_data(qapp, tmp_path):
+    import json
+    from iims.ui.storage_dialog import StorageDialog
+
+    data_dir = tmp_path / "root" / "config"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "projects.json").write_text(
+        json.dumps([{"slug": "p-0001", "name": "甲"}]), encoding="utf-8"
+    )
+
+    dlg = StorageDialog(first_run=True)
+    dlg._custom_radio.setChecked(True)
+    dlg._root_edit.setText(str(tmp_path / "root"))
+
+    assert "1 个项目" in dlg._hint.text()
+    dlg.close()
+
+
+def test_project_picker_shows_storage_dir(qapp, project_dirs):
+    from iims.core import storage
+    from iims.ui.project_picker import ProjectPickerDialog
+
+    dlg = ProjectPickerDialog()
+
+    expected = str(storage.display_root(storage.default_layout()))
+    assert expected in dlg._storage_label.text()
+    dlg.close()
+
+
+def test_project_picker_change_storage_saves(qapp, project_dirs, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+    from iims.core import storage
+    from iims.ui.project_picker import ProjectPickerDialog
+    import iims.ui.project_picker as picker_mod
+
+    target = storage.custom_layout(tmp_path / "newroot")
+    monkeypatch.setattr(
+        picker_mod, "StorageDialog", _stub_storage_dialog(QDialog.DialogCode.Accepted, target)
+    )
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+
+    dlg = ProjectPickerDialog()
+    dlg._change_storage_dir()
+
+    assert storage.load() == target
+    assert str(tmp_path / "newroot") in dlg._storage_label.text()
+    dlg.close()
+
+
+def test_project_picker_change_storage_cancel_keeps_settings(
+    qapp, project_dirs, monkeypatch, tmp_path
+):
+    from iims.core import storage
+    from iims.ui.project_picker import ProjectPickerDialog
+    import iims.ui.project_picker as picker_mod
+
+    target = storage.custom_layout(tmp_path / "newroot")
+    monkeypatch.setattr(
+        picker_mod, "StorageDialog", _stub_storage_dialog(QDialog.DialogCode.Rejected, target)
+    )
+
+    dlg = ProjectPickerDialog()
+    dlg._change_storage_dir()
+
+    assert storage.is_configured() is False
+    dlg.close()
+
+
+# ============ 启动装配：存储目录（iims/main.py）============
+
+
+def test_ensure_storage_dir_first_run_applies_and_saves(qapp, project_dirs, monkeypatch, tmp_path):
+    import iims.main as main_mod
+    from iims.core import storage
+
+    target = storage.custom_layout(tmp_path / "root")
+    monkeypatch.setattr(
+        main_mod, "StorageDialog", _stub_storage_dialog(QDialog.DialogCode.Accepted, target)
+    )
+
+    assert main_mod._ensure_storage_dir() is True
+    assert storage.load() == target
+    assert config.DATA_DIR == target.data_dir
+    assert config.REPORTS_DIR == target.reports_dir
+    assert config.DATA_DIR.is_dir()
+
+
+def test_ensure_storage_dir_cancel_returns_false(qapp, project_dirs, monkeypatch, tmp_path):
+    import iims.main as main_mod
+    from iims.core import storage
+
+    target = storage.custom_layout(tmp_path / "root")
+    monkeypatch.setattr(
+        main_mod, "StorageDialog", _stub_storage_dialog(QDialog.DialogCode.Rejected, target)
+    )
+
+    assert main_mod._ensure_storage_dir() is False
+    assert storage.is_configured() is False
+
+
+def test_ensure_storage_dir_reuses_saved_without_dialog(qapp, project_dirs, monkeypatch, tmp_path):
+    """已保存过设置时不再弹窗，但仍要让路径生效。"""
+    import iims.main as main_mod
+    from iims.core import storage
+
+    target = storage.custom_layout(tmp_path / "root")
+    storage.save(target)
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("已配置时不应再弹存储目录对话框")
+
+    monkeypatch.setattr(main_mod, "StorageDialog", _boom)
+
+    assert main_mod._ensure_storage_dir() is True
+    assert config.DATA_DIR == target.data_dir
+    assert config.REPORTS_DIR == target.reports_dir
+
+
+def test_ensure_storage_dir_default_choice_keeps_legacy_paths(
+    qapp, project_dirs, monkeypatch, tmp_path
+):
+    """选「默认位置」= 保持历史布局，不把老用户的数据搬走。"""
+    import iims.main as main_mod
+    from iims.core import storage
+
+    monkeypatch.setattr(
+        main_mod,
+        "StorageDialog",
+        _stub_storage_dialog(QDialog.DialogCode.Accepted, storage.default_layout()),
+    )
+
+    assert main_mod._ensure_storage_dir() is True
+    assert storage.load() == storage.default_layout()
+    assert config.DATA_DIR == config._default_data_dir()
