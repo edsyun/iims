@@ -11,13 +11,32 @@
 ## 步骤
 
 1. 把代码放上去（任选一种）：
-   - 拷仓库 + `python3.11 -m venv .venv311 && .venv311/bin/pip install -e '.[server,test]'`；
-   - 或只拷 `iims/` 与 `scripts/`，用系统 `python3.11` 装 `requests certifi`（探针只需要这两个）。
+   - **完整方式**：拷整个仓库，然后
+     ```bash
+     python3.11 -m venv .venv311 && .venv311/bin/pip install -e '.[server,test]'
+     ```
+     （把 `iims` 装进环境，`import iims` 自然可用；后续命令直接用 `.venv311/bin/python`。）
+   - **最小方式**：只拷 `iims/` 与 `scripts/`。探针**只依赖 `requests` + `certifi`**——不需要 Qt、
+     不需要数据库驱动、也不需要 `cryptography`（已实测：在一个只有这两个依赖的 3.11 环境里能跑）。
+     但内网机通常**没有 PyPI**，所以先在能上网的机器上取纯 Python wheel（与目标机 OS/架构无关）：
+     ```bash
+     pip download requests certifi -d wheels --only-binary=:all: \
+       --python-version 3.11 --implementation py --abi none --platform any
+     ```
+     本仓库工作区已备好一份：`dist/s0-wheels/`（5 个 `py3-none-any` wheel，共 476 KB；`dist/` 不入库，
+     丢了就按上面命令重新生成）。拷到目标机后：
+     ```bash
+     python3.11 -m venv .venv311
+     .venv311/bin/pip install --no-index --find-links wheels requests certifi
+     ```
+     ⚠️ **最小方式必须带 `PYTHONPATH=.` 运行探针**：脚本的 `sys.path[0]` 是 `scripts/` 而不是仓库根，
+     不设就会 `ModuleNotFoundError: No module named 'iims'`（已实测复现）。
 2. 把目标清单放上去：在装有桌面端/配置包的机器上导出配置包，然后
    ```bash
    IIMS_BUNDLE_PASSPHRASE='口令' python3.11 -m iims.cli --import-projects iims-projects.json
    ```
    （口令**只走环境变量**，不接受命令行参数——argv 在 `ps` 里可见。）
+   最小方式下这条也要带 `PYTHONPATH=.`。
 3. 跑探针：
    ```bash
    .venv311/bin/python scripts/probe_server_reachability.py
@@ -38,6 +57,7 @@
 ```bash
 .venv311/bin/python scripts/probe_server_reachability.py                 # 全部项目
 .venv311/bin/python scripts/probe_server_reachability.py --project <slug>  # 只测一个
+# 最小方式（未 pip install -e .）请在命令前加 PYTHONPATH=. —— 否则 import iims 会失败
 ```
 
 - 每行结果都带项目名，如 `FAIL [http] [proj-a] 门户-前端  https://…  接口异常…`；
