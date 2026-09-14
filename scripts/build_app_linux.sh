@@ -7,7 +7,8 @@
 #
 # 前置条件：
 #   1) Linux 环境已安装 Python 3.11+
-#   2) 已安装依赖：pip install -e .[build]（含 Nuitka）
+#   2) 已安装依赖：pip install -e '.[desktop,build]'
+#      （PySide6 在 desktop extra 里；只装 .[build] 会让 GUI 目标缺少 Qt）
 #   3) 有可用的 C 编译器（gcc / clang）与 patchelf（onefile 模式需要）
 #
 # 用法：

@@ -8,7 +8,8 @@ rem     set BUILD_TARGET=both & scripts\build_app_windows.bat
 rem
 rem 前置条件：
 rem   1) 已安装 Python 3.11+ 并配好虚拟环境
-rem   2) 已安装依赖：pip install -e .[build]
+rem   2) 已安装依赖：pip install -e .[desktop,build]
+rem      （PySide6 在 desktop extra 里；只装 .[build] 会让 GUI 目标缺少 Qt）
 rem   3) 有可用的 C 编译器；未安装时 Nuitka 会自动下载 MinGW64
 rem      （脚本已带 --assume-yes-for-downloads）
 rem
