@@ -161,7 +161,8 @@ def _scope_header(label: str, *, http_total: int | None, db_total: int | None) -
     ``None`` 表示该腿被 ``--skip-*`` 跳过。项目缺 ``targets.json`` 时 core 会静默回退到
     46 个内置目标，把启用数写在表头上，操作者一眼能看出"这个项目在探内置清单"。
     """
-    if http_total == 0 and db_total == 0:
+    counted = [value for value in (http_total, db_total) if value is not None]
+    if counted and sum(counted) == 0:
         detail = "没有启用中的目标"
     else:
         parts = []
@@ -248,10 +249,17 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if not rows:
         # 这是本轮运行的结论（不是警告），必须走 stdout，否则 `> log` 会把它丢掉
-        print(
-            "S0 结论：没有探测到任何目标——已检查已登记项目与根作用域"
-            f"（{config.DATA_DIR}/targets.json）。这不是通过。"
-        )
+        if args.skip_http and args.skip_db:
+            # 两条腿都被跳过时根本没读配置，别说"已检查…作用域"（那是假话）
+            print(
+                "S0 结论：没有可探测的目标（HTTP 与 DB 都被 --skip-* 跳过，也没给 --hosts）。"
+                "这不是通过。"
+            )
+        else:
+            print(
+                "S0 结论：没有探测到任何目标——已检查已登记项目与根作用域"
+                f"（{config.DATA_DIR}/targets.json）。这不是通过。"
+            )
         return 2
     print("S0 结论：全部可达 —— 这台机器可以作为巡检执行器。")
     return 0

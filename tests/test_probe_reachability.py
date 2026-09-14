@@ -215,11 +215,22 @@ def test_main_exit_code_is_1_when_something_unreachable(monkeypatch, capsys):
 
 
 def test_main_exit_code_is_2_when_nothing_probed(capsys):
-    """一个目标都没探到不算通过：两个 --skip 且没有 --hosts 时必须退 2。
+    """两个 --skip 且没有 --hosts 时必须退 2。
 
-    结论走 stdout（这是运行结论，不是警告——`> log` 不能把它丢掉），并说明两个作用域都查过。
+    结论走 stdout（这是运行结论，不是警告——`> log` 不能把它丢掉）。
+    这种退化调用**根本没读配置**，所以不能说"已检查…根作用域"（那是假话）。
     """
     assert probe.main(["--skip-http", "--skip-db"]) == 2
+    captured = capsys.readouterr()
+    assert "S0 结论" in captured.out and "--skip-" in captured.out
+    assert "根作用域" not in captured.out
+    assert "S0 结论" not in captured.err
+
+
+def test_main_exit_code_is_2_when_config_read_but_empty(legacy_data, capsys):
+    """非退化情形：配置确实读到了，只是里面没有启用的目标——结论要说明查过哪些作用域。"""
+    config.save_targets([])  # 旧版根作用域里的清单是空的
+    assert probe.main(["--skip-db"]) == 2
     captured = capsys.readouterr()
     assert "S0 结论" in captured.out and "根作用域" in captured.out
     assert "S0 结论" not in captured.err
