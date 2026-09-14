@@ -116,7 +116,9 @@ Intelligent Inspection Management System（简称 IIMS）：连上 VPN 后**一�
 
 ```bash
 python3 -m venv .venv
-# 桌面端（含界面）
+# 只运行桌面端
+.venv/bin/pip install -e '.[desktop]'
+# 参与开发（含测试依赖）
 .venv/bin/pip install -e '.[desktop,test]'
 # 服务端（无 Qt，需 3.11）
 python3.11 -m venv .venv311 && .venv311/bin/pip install -e '.[server,test]'

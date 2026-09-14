@@ -20,6 +20,8 @@ _USAGE = """用法：iims-server <命令>
   migrate       执行数据库迁移
   doctor        环境自检（Python 版本、数据库、密钥、目录权限）
 
+本版本仅提供入口骨架：以上命令尚未实现（见实施计划 Task 13）。
+
 选项：
   -V, --version  打印版本并退出
   -h, --help     打印本帮助

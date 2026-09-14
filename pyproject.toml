@@ -61,7 +61,14 @@ packages = [
 
 [tool.setuptools.package-data]
 # 模板与静态资源随包分发（离线 tar 包是整树拷贝，但真实 pip 安装依赖这条）。
-"iims_server.web" = ["templates/**/*", "static/**/*"]
+# 同时列 * 与 **/*：递归 ** 需要 setuptools>=67.6，旧版本会退化成单层匹配，
+# 从而**静默丢掉顶层模板**（base.html 就没了）——两种写法都写才与后端版本无关。
+"iims_server.web" = [
+    "templates/*",
+    "templates/**/*",
+    "static/*",
+    "static/**/*",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

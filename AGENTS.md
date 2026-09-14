@@ -184,7 +184,9 @@ iims/
 ```bash
 # 安装（可编辑）；新增 Python 子包时须同步 pyproject.toml 的 [tool.setuptools] packages，
 # 否则根目录的 assets/ 会被 setuptools 自动发现当顶层包，install 直接失败
-# 桌面端（含界面）
+# 只运行桌面端
+.venv/bin/pip install -e '.[desktop]'
+# 参与开发（含测试依赖）
 .venv/bin/pip install -e '.[desktop,test]'
 # 服务端（无 Qt，需 3.11）
 python3.11 -m venv .venv311 && .venv311/bin/pip install -e '.[server,test]'
