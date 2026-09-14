@@ -48,6 +48,21 @@ Intelligent Inspection Management System（简称 IIMS）：连上 VPN 后**一�
 - **登录密码**（可选）：首次启动引导设置；连续输错 5 次退出程序；
   **忘记密码时删除 `auth.json` 即可重置**（`~/Library/Application Support/IIMS/auth.json`）
 
+### 项目配置包（一键导出 / 一键导入）
+- **一键导出**：把「项目信息 + 检查项（HTTPS + 数据库）」封装成**一个加密文件**
+  （`<项目名>_IIMS配置_<日期>.iims.json`），可跨机器搬运；也支持「导出全部项目」成一个包
+- **一键导入**：选包 → 输口令 → **预览** → 逐个项目选「新建 / 覆盖 / 合并」
+  - `project_id` 命中（同一个项目）→ 预选**合并**；仅同名或全新 → 预选**新建**（最安全）
+  - **覆盖**＝整组替换（本地独有条目会被删除，会先自动备份）；**合并**＝按名称增量
+    （新增 / 以包为准更新同名 / **保留本地独有**，且不改本地项目名）
+- **始终加密**：导出必填口令，数据库密码与飞书 webhook 可选择性剥离；
+  **口令丢失 = 包永久打不开**（AES-256-GCM，没有后门）
+- 覆盖/合并前会把注册表与被改动项目的配置复制到 `<数据目录>/backups/<时间戳>/`
+- **导入即替代默认初始化**：首次启动会先按系统建好 3 个默认项目；若你在随后的项目选择器里
+  导入了配置包，这些**默认项目会自动让位**（只保留导入的项目，成功提示会写明数量）。
+  用「覆盖/合并」写进某个默认项目时，那个项目不会被让位（它就是导入目标）；含内容的报告目录也不会被删。
+- 入口：**项目选择器**工具栏「导出…／导入…」（首次启动也能直接导入，不必先建项目）
+
 ### 报告与分享
 - 报告文件名 = **`<项目名>_<日期>.html`**（例：`海南日销品26版系统_2026-09-14.html`），
   存放在该项目自己的目录下；同一项目当天重跑**覆盖**同一份报告
@@ -81,7 +96,7 @@ python3 -m venv .venv
 .venv/bin/pip install -e '.[test]'  # 需要跑测试时（含 pytest）
 ```
 
-依赖：`PySide6`、`requests`、`certifi`、`PyMySQL`（MySQL/Doris）、`redis`。
+依赖：`PySide6`、`requests`、`certifi`、`PyMySQL`（MySQL/Doris）、`redis`、`cryptography`（配置包口令加密）。
 
 安装后会同时得到一个 `iims` 命令（等价于下面的 `python -m iims`）。
 
@@ -121,6 +136,10 @@ python3 -m venv .venv
 | `--list-targets` | 仅打印本次将巡检的目标后退出 |
 | `-t, --targets FILE` | 指定目标清单 JSON（默认读已配置清单或内置默认项） |
 | `--project SLUG` | 指定项目（默认用上次打开的项目；无项目时按旧布局读取） |
+| `--export-projects FILE` | 导出配置包（需配合 `--project SLUG` 或 `--all`） |
+| `--import-projects FILE` | 导入配置包（默认新建；`--mode` 可选 overwrite / merge） |
+| `--all` / `--no-secrets` | 导出全部项目 / 导出时不包含密码与 webhook |
+| `--mode {new,overwrite,merge}` | 导入冲突处理，默认 `new` |
 | `--storage-dir DIR` | 数据存储目录（配置放 `DIR/config`、报告放 `DIR/reports`）；不传则用桌面端保存的设置 |
 | `-o, --output-dir DIR` | 报告输出目录（默认当前项目的报告目录，无项目时为 `~/Documents/巡检报告`） |
 | `-c, --concurrency N` | 并发数，默认 8 |
@@ -141,6 +160,9 @@ python3 -m venv .venv
 >
 > ⚠️ **命令行不校验登录密码**：密码只是桌面端的使用门槛，不应阻塞 cron / CI。
 > 命令行也**不会写入**存储目录设置，只读地用桌面端保存的设置（可用 `--storage-dir` 临时覆盖）。
+>
+> 导出/导入的口令只从环境变量 `IIMS_BUNDLE_PASSPHRASE` 或终端交互读取，**不接受命令行参数**
+> （argv 在 `ps` 里对所有本机用户可见）：`IIMS_BUNDLE_PASSPHRASE=… iims --import-projects 包.iims.json`
 > 需要指定项目时用 `--project <slug>`；不带参数则用上次打开的项目。
 
 ---
@@ -156,6 +178,7 @@ python3 -m venv .venv
 | 每个项目的配置 | `<数据目录>/projects/<slug>/{targets.json, db_instances.json, share.json}` |
 | 登录密码 | `<数据目录>/auth.json`（只存 PBKDF2 哈希，**明文密码不落盘**；删除即重置） |
 | 上次打开的项目 | `<数据目录>/last_project` |
+| 配置包备份 | `<数据目录>/backups/<时间戳>/{projects.json, projects/<slug>/…}`（覆盖/合并前自动生成） |
 | 巡检报告（默认位置） | `~/Documents/巡检报告/<项目目录>/<项目名>_<日期>.html` |
 | 巡检报告（自定义目录） | `<存储根目录>/reports/<项目目录>/<项目名>_<日期>.html` |
 

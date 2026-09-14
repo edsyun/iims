@@ -7,10 +7,11 @@ mock engine 的整轮巡检落盘 MD+HTML（真实 QThread 跨线程信号）、
 数据库巡检（页签/表格建模/对话框校验/链式巡检与合并报告/停止联动）、
 项目化（选项目 → 报告落 <reports>/<slug>/ → 报告带项目名 → 历史按项目）、
 登录门槛（设密 / 校验 / 删除 auth.json 即重置）、
-数据存储目录（配置 → <root>/config、报告 → <root>/reports，并按系统初始化 3 个项目）。
+数据存储目录（配置 → <root>/config、报告 → <root>/reports，并按系统初始化 3 个项目）、
+项目配置包（加密导出、干净目录导入、重复导入走合并、界面入口存在）。
 
-前 11 步走旧布局（不传项目、报告落报告根目录），第 12 步起走项目目录、第 14 步起换存储根目录——
-三条路径都要保持可用。
+前 11 步走旧布局（不传项目、报告落报告根目录），第 12 步起走项目目录、第 14 步起换存储根目录、
+第 15 步再换一次目录验证配置包搬运——四条路径都要保持可用。
 """
 
 import os
@@ -652,6 +653,52 @@ def main():
     assert "海南日销品26版系统" in custom_reports[0].read_text(encoding="utf-8"), \
         "报告内容应标注项目名"
     print("[14] 数据存储目录（配置→<root>/config、报告→<root>/reports、名「项目名_日期」）OK")
+
+    # —— 15) 项目配置包：导出（加密）→ 干净目录导入 → 校验 ——
+    import iims.core.project_bundle as bundle_mod
+
+    bundle_dir = tmp_root / "配置包"
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    package = bundle_dir / "全部.iims.json"
+    exported = bundle_mod.export_bundle(
+        projects_mod2.load_projects(), package, passphrase="冒烟口令"
+    )
+    raw = package.read_text(encoding="utf-8")
+    assert "encrypted" in raw and '"encrypted": true' in raw, "导出的包必须是加密形态"
+    for secret in ("海南日销品26版系统", "posapi.cdf-hn.com"):
+        assert secret not in raw, f"明文里不应出现 {secret}"
+
+    # 换到干净数据目录：先按系统初始化（模拟首次启动），再导入 → 默认项目应让位
+    fresh = tmp_root / "导入后"
+    config.DATA_DIR = fresh
+    config.REPORTS_DIR = tmp_root / "导入后报告"
+    db_config.DATA_DIR = fresh
+    config.ensure_dirs()
+    defaults = projects_mod2.initialize_projects()
+    default_slugs = [p.slug for p in defaults.created]
+    assert len(default_slugs) == 3, "首次启动应先建 3 个默认项目"
+
+    bundle = bundle_mod.read_bundle(exported, passphrase="冒烟口令")
+    assert len(bundle.projects) == 3
+    init_report = bundle_mod.import_bundle(bundle)
+    assert len(init_report.created) == 3, init_report.summary()
+    touched = {p.slug for p in init_report.overwritten} | {p.slug for p in init_report.merged}
+    retired = projects_mod2.retire_default_projects(
+        [slug for slug in default_slugs if slug not in touched]
+    )
+    assert len(retired) == 3, f"导入即替代默认初始化，应让位 3 个，实际 {retired}"
+    assert len(projects_mod2.load_projects()) == 3, "让位后应只剩导入的项目"
+    counts = sorted(projects_mod2.count_project_items(p.slug)[0] for p in init_report.created)
+    assert counts == [8, 19, 19], counts
+    # 再次导入同一个包：id 命中 → 默认合并，不产生重复项目
+    again = bundle_mod.import_bundle(bundle_mod.read_bundle(exported, passphrase="冒烟口令"))
+    assert not again.created and len(again.merged) == 3, again.summary()
+    assert len(projects_mod2.load_projects()) == 3
+    # 界面入口也在
+    from iims.ui.bundle_dialogs import BundleExportDialog, BundleImportDialog
+
+    assert BundleExportDialog and BundleImportDialog
+    print("[15] 项目配置包（加密导出/一键导入/替代默认初始化/重复导入合并）OK")
 
     engine.run_inspection = real_run_inspection
     db_checkers_mod.check_db_instance = real_check_db

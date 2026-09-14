@@ -44,8 +44,10 @@ GUI_ENTRY="iims/main.py"
 # requests 通过 certifi 定位 CA 根证书，需随包携带 certifi/cacert.pem
 CERTIFI_ARGS=(--include-package=certifi --include-package-data=certifi)
 
-# 数据库驱动在 db_checkers 内延迟导入，Nuitka 静态分析可能看不到，需显式携带
-DB_ARGS=(--include-package=pymysql --include-package=redis)
+# 这些包在静态分析里可能看不到（驱动是延迟导入、cryptography 带 Rust 扩展），需显式携带：
+#   pymysql / redis   —— 数据库驱动在 db_checkers 内延迟导入
+#   cryptography      —— 配置包口令加密（含 _rust.abi3.so 扩展模块）
+DB_ARGS=(--include-package=pymysql --include-package=redis --include-package=cryptography)
 
 # Linux 图标仅在 onefile 模式下嵌入；缺失时自动跳过
 ICON_ARGS=()

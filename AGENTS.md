@@ -67,7 +67,12 @@ v0.3 起支持**多项目**（一个项目 = 一套 `targets/db_instances/share`
    `config.scoped_root(base)`、`config.reports_dir()`）。这是**项目作用域**与**测试重定向**共同依赖的约定：
    一旦在模块顶层写死路径，切换项目就会读写旧目录（表现为"切了但数据没变"），测试也无法隔离。
    注意 `db_config.DATA_DIR` / `report.REPORTS_DIR` 是刻意保留的 monkeypatch 点，改动时别删。
-6. **换存储目录只有一个入口：`storage.apply(layout)`**——它同步 config / db_config / report 三处路径。
+6. **配置包写只写加密、口令不进 argv**——`core/project_bundle.py` 的导出**只有加密一种形态**
+   （scrypt + AES-256-GCM，信封头作为 AAD），读取端才兼容明文包；CLI 的口令只从
+   `IIMS_BUNDLE_PASSPHRASE` 或 `getpass` 取，**绝不接受命令行参数**（argv 在 `ps` 里可见）。
+   导入必须走 `projects.create_project()` 重新分配 slug（不许复用包里的 slug），
+   覆盖/合并前必须先备份，`projects.json` 最后一步才写。
+7. **换存储目录只有一个入口：`storage.apply(layout)`**——它同步 config / db_config / report 三处路径。
    新增任何"路径持有者"（新的模块级目录常量）都必须在这里一起同步，否则会出现
    "配置写新目录、报告还写旧目录"的半生效状态。`storage.SETTINGS_DIR`（设置文件的固定位置）
    由 `tests/conftest.py` 的 autouse 夹具统一重定向到临时目录——**新用例不必自己处理**，
@@ -89,10 +94,12 @@ iims/
   `db_models`、`db_checkers`（按 `kind` 分派）、`db_engine`（并发 4，不分批不休眠）、`db_config` /
   `config`（路径与阈值常量、**项目作用域**）/ `projects`（项目注册表、按系统初始化与旧数据分发）/
   `storage`（**数据存储目录设置**：布局、校验、apply 到所有路径持有者）/
+  `project_bundle`（**项目配置包**：加密导出/导入、三种冲突模式、备份）/
   `auth`（登录密码 PBKDF2 哈希）/ `slow_sql_format`（展示格式化，0 → 「-」）。
 - `ui`：`main_window`（页签 + 链式巡检 + 历史报告 + 分享 + 项目切换）/ `ui_models` / `db_models` /
   `grouped_table_model`（分组表格公共基类）/ 各对话框 / `project_picker` / `login_dialog` /
-  `storage_dialog` / `report_preview` / `worker`（QThread）/ `theme`（QSS 令牌）/ `icons`（内联 SVG）。
+  `storage_dialog` / `bundle_dialogs`（导出/口令/导入预览）/ `report_preview` / `worker`（QThread）/
+  `theme`（QSS 令牌）/ `icons`（内联 SVG）。
 
 **新增一种数据库（如 PostgreSQL）**：只需在 `db_checkers.check_db_instance` 加一个分支 +
 `db_models.SUPPORTED_KINDS` / `KIND_LABELS` / `config.DB_DEFAULT_PORTS`，模型层、报告层、
@@ -143,6 +150,15 @@ iims/
   切换不会丢改动——增删改本来就是即时落盘、没有内存缓冲区，**不要再引入脏标记/保存按钮**。
 - **登录与选项目都在 `main.py`，不在 `MainWindow` 内部**：未通过登录时 `MainWindow` 根本不构造。
   把校验塞进 `MainWindow` 会让 `scripts/smoke_ui.py` 与 `tests/test_ui.py` 里直接构造窗口的用例全部失效。
+- **项目配置包**：入口只在**项目选择器**工具栏（导出…／导入…），首次启动也能导入；
+  导入预览里逐项目选「新建 / 覆盖 / 合并」，覆盖要二次确认。
+- **导入即替代默认初始化**：`main.py` 把本轮 `initialize_projects()` 创建的 slug 传给选择器
+  （`retire_on_import`）；导入**确实新建了项目**时，`retire_default_projects()` 让这些默认项目让位。
+  两条安全边界不能破：**被本次覆盖/合并过的默认项目跳过**（它就是导入目标）；**含内容的报告目录保留**
+  （用户可能已归档历史报告）。旧报告的归档提示因此**只在选完项目后问一次**（`main.py` 里单一调用点），
+  否则报告会落进随后被移除的项目目录变成孤儿。
+- 加/改这块 UI 时注意：离屏测试里**任何真弹的模态框都会阻塞整个测试进程**，必须桩住
+  （见 `docs/dev/testing.md` §1.1）。
 - **存储目录对话框只保存设置，不即时生效**：首次启动引导时保存后立即 `apply()`；
   之后从项目选择器改目录只写 `settings.json` 并提示"重启后生效"（避免会话中途换目录导致
   一半数据在旧目录、一半在新目录）。换目录**不做数据搬迁**，界面必须如实提示。

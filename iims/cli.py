@@ -24,11 +24,12 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
 from iims import __version__
-from iims.core import config, engine, projects, report, share, storage
+from iims.core import config, engine, project_bundle, projects, report, share, storage
 from iims.core.models import InspectionReport, Target
 
 __all__ = ["main", "build_parser"]
@@ -106,7 +107,147 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="精简输出：仅打印报告文件路径",
     )
+
+    bundle_group = parser.add_argument_group("项目配置包（导出/导入）")
+    bundle_group.add_argument(
+        "--export-projects",
+        metavar="FILE",
+        help="把项目导出为加密配置包（需配合 --project SLUG 或 --all）",
+    )
+    bundle_group.add_argument(
+        "--import-projects",
+        metavar="FILE",
+        help="从配置包导入项目（默认新建；可用 --mode 指定覆盖/合并）",
+    )
+    bundle_group.add_argument(
+        "--all",
+        action="store_true",
+        help="导出全部项目（与 --export-projects 搭配）",
+    )
+    bundle_group.add_argument(
+        "--no-secrets",
+        action="store_true",
+        help="导出时不包含数据库密码与飞书 webhook",
+    )
+    bundle_group.add_argument(
+        "--mode",
+        choices=list(project_bundle.IMPORT_MODES),
+        default="new",
+        help="导入冲突处理：new（默认，总是新建）/ overwrite（整组替换）/ merge（按名称增量）",
+    )
     return parser
+
+
+class _PassphraseUnavailable(Exception):
+    """拿不到配置包口令（非交互环境或两次输入不一致）。"""
+
+
+def _read_passphrase(*, confirm: bool) -> str:
+    """获取配置包口令：环境变量优先，其次 TTY 下交互输入。
+
+    **刻意不接受命令行参数**：argv 在 `ps` 里对所有本机用户可见。
+    """
+    from_env = os.environ.get("IIMS_BUNDLE_PASSPHRASE")
+    if from_env:
+        return from_env
+    if not sys.stdin.isatty():
+        raise _PassphraseUnavailable(
+            "未提供配置包口令：请设置环境变量 IIMS_BUNDLE_PASSPHRASE，"
+            "或在终端里交互输入"
+        )
+    import getpass
+
+    first = getpass.getpass("配置包口令：")
+    if not first:
+        raise _PassphraseUnavailable("口令不能为空")
+    if confirm:
+        again = getpass.getpass("再次输入口令：")
+        if first != again:
+            raise _PassphraseUnavailable("两次输入的口令不一致")
+    return first
+
+
+def _run_export(args, out, err) -> int:
+    """导出配置包（`--export-projects`）。"""
+    if args.all:
+        selected = projects.load_projects()
+    elif args.project:
+        project = projects.get_project(args.project)
+        if project is None:
+            print(f"错误：项目不存在：{args.project}", file=err)
+            return EXIT_ERROR
+        selected = [project]
+    else:
+        print("错误：请用 --project SLUG 指定项目，或用 --all 导出全部项目", file=err)
+        return EXIT_ERROR
+    if not selected:
+        print("错误：没有可导出的项目", file=err)
+        return EXIT_ERROR
+
+    try:
+        passphrase = _read_passphrase(confirm=True)
+    except _PassphraseUnavailable as exc:
+        print(f"错误：{exc}", file=err)
+        return EXIT_ERROR
+
+    try:
+        path = project_bundle.export_bundle(
+            selected, args.export_projects,
+            passphrase=passphrase, include_secrets=not args.no_secrets,
+        )
+    except (project_bundle.BundleError, OSError) as exc:
+        print(f"错误：导出失败：{exc}", file=err)
+        return EXIT_ERROR
+
+    scope = "全部项目" if args.all else f"项目 {selected[0].name}"
+    secrets = "不含凭据" if args.no_secrets else "含凭据（已加密）"
+    print(f"已导出{scope}（{sum(1 for _ in selected)} 个，{secrets}）→ {path}", file=out)
+    return EXIT_OK
+
+
+def _run_import(args, out, err) -> int:
+    """导入配置包（`--import-projects`）。"""
+    path = args.import_projects
+    try:
+        header = project_bundle.peek_header(path)
+    except (project_bundle.BundleError, OSError) as exc:
+        print(f"错误：{exc}", file=err)
+        return EXIT_ERROR
+
+    passphrase = None
+    if header.get("encrypted"):
+        try:
+            passphrase = _read_passphrase(confirm=False)
+        except _PassphraseUnavailable as exc:
+            print(f"错误：{exc}", file=err)
+            return EXIT_ERROR
+
+    try:
+        bundle = project_bundle.read_bundle(path, passphrase=passphrase)
+    except (project_bundle.BundleError, OSError) as exc:
+        print(f"错误：{exc}", file=err)
+        return EXIT_ERROR
+
+    if not bundle.projects:
+        print("错误：配置包里没有可导入的项目", file=err)
+        return EXIT_ERROR
+
+    plans = project_bundle.classify(bundle)
+    modes = {plan.key: args.mode for plan in plans}     # 无冲突的项目会自动退回新建
+    try:
+        report = project_bundle.import_bundle(bundle, modes=modes)
+    except (project_bundle.BundleError, OSError) as exc:
+        print(f"错误：导入失败：{exc}", file=err)
+        return EXIT_ERROR
+
+    for project in report.created:
+        print(f"  新建：{project.name}（{project.slug}）", file=out)
+    for project in report.overwritten:
+        print(f"  覆盖：{project.name}（{project.slug}）", file=out)
+    for project in report.merged:
+        print(f"  合并：{project.name}（{project.slug}）", file=out)
+    print(report.summary(), file=out)
+    return EXIT_OK
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -127,6 +268,12 @@ def main(argv: list[str] | None = None) -> int:
         saved = storage.load()
         if saved is not None:
             storage.apply(saved)
+
+    # 配置包导出/导入是"管理动作"，不需要（也不应改动）当前项目作用域
+    if args.export_projects:
+        return _run_export(args, sys.stdout, sys.stderr)
+    if args.import_projects:
+        return _run_import(args, sys.stdout, sys.stderr)
 
     try:
         # 项目作用域是进程级全局：解析后设置，结束时复位（便于同进程内多次调用/测试）

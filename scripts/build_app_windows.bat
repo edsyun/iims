@@ -26,8 +26,10 @@ rem
 rem 参数差异（与 scripts/build_app_linux.sh 保持一致）：
 rem   - 只有 gui 目标启用 Nuitka 的 pyside6 插件；cli 不 import Qt，
 rem     不带该插件可避免白扛一个 Qt（体积差十几倍）。
-rem   - --include-package=pymysql/redis 两个目标都带：数据库驱动在 db_checkers
-rem     内延迟导入，Nuitka 静态分析可能看不到，需显式携带。
+rem   - --include-package=pymysql/redis/cryptography 两个目标都带：
+rem     pymysql/redis 是数据库驱动（在 db_checkers 内延迟导入），
+rem     cryptography 用于配置包口令加密（含 _rust.abi3.so 扩展模块），
+rem     Nuitka 静态分析都可能看不到，需显式携带。
 rem   - 图标两个目标都带（Windows 的 exe 图标在资源管理器/任务栏可见）。
 rem
 rem 注意：本文件必须保持 UTF-8 编码（脚本内切换 UTF-8 代码页以正确显示中文）。
@@ -113,6 +115,7 @@ echo [构建] %~1.exe
   --output-filename="%~1.exe" ^
   --include-package=pymysql ^
   --include-package=redis ^
+  --include-package=cryptography ^
   --assume-yes-for-downloads ^
   --remove-output ^
   %~2

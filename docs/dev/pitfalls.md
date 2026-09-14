@@ -67,3 +67,14 @@
 | 把项目名直接拼进报告文件名 | 项目名含 `/` `:` 等字符时写盘失败或写到别的目录 | 先过 `report.safe_name_component()`（替换非法/控制字符、去结尾点、限长 60） |
 | slug 判重只看注册表 | **删项目保留报告**后再新建 → 复用同一 slug，新项目凭空继承旧项目的报告 | `create_project()` 用 `_taken_slugs()`（注册表 ∪ 磁盘上的项目/报告目录）；显式传 slug 时也校验目录是否被占 |
 | 项目**改名**后同日重跑 | 同一天留下新旧两份报告，「同日覆盖」不再成立；历史列表该显示哪份不确定 | 不删用户文件，改用确定性取舍：`MainWindow._pick_report_for_day()`（当前项目名 → 带项目名优先 → 最新 mtime）|
+| 给配置包开一条"明文导出" | 一旦用户忘了勾加密，密码就随文件裸奔 | 导出**只有加密一种形态**（`export_bundle` 不接受"不加密"）；明文只在**读取**端兼容 |
+| 信封头不参与 AAD 认证 | 改 `format_version` / `contains_secrets` 就能骗过导入端（AAD 不绑头时实测可改） | `_aad()` 把除 `payload` 外的头整体纳入 GCM 的 AAD |
+| KDF 参数直接信任文件里的值 | 恶意包写 `n=2**20, r=16` → 申请几 GB 内存（或跑几分钟） | `_kdf_params()` 校验范围 + 2 的幂 + `128*n*r ≤ 256MB` |
+| 导入时复用包里的 slug | 会继承那一台机器上遗留的报告目录（v0.3 同款缺陷） | 一律走 `projects.create_project()`；包里的 slug 只写进 `source_slug` 供参考 |
+| 导入直接覆盖、无备份 | 用户配置被替换后无法找回 | 覆盖/合并前 `_backup_projects()` 复制注册表与受影响项目到 `<DATA_DIR>/backups/<时间戳>/` |
+| 导入过程中先写 `projects.json` | 中途失败会留下"注册表指向不存在的目录" | 先生成项目文件、**最后一步**才 `save_projects`；失败清理本次新建目录并还原注册表 |
+| 在离屏测试里漏桩一个模态对话框 | 整个 pytest 进程**挂死**（不是失败），排查成本高 | 桩住 `BundlePassphraseDialog` / `BundleImportDialog` / `QMessageBox.*`（见 testing.md） |
+| "导入即替代初始化"时把**被覆盖的那个默认项目**也删了 | 它就是本次导入的写入目标 → 导入结果当场被删掉 | 让位名单要减去 `report.overwritten + report.merged` 的 slug（`ProjectPickerDialog._retire_defaults`）|
+| 让位时连报告目录一起删 | 用户已归档进该目录的历史报告直接丢失 | `retire_default_projects()` 只删配置目录与注册表；**非空报告目录保留**（空目录顺手删）|
+| 旧报告归档在"让位"之前就问、并归档进默认项目 | 该默认项目随后被移除 → 报告变成孤儿（历史列表里永远看不到） | 归档提示**只在选完项目后问一次**，归档到最终要用的项目（`main.py` 单一调用点）|
+| 打包漏掉 `cryptography` | 打包版一导出/导入就报 `ModuleNotFoundError`（或 AES 不可用） | 三个构建脚本都带 `--include-package=cryptography`（它含 `_rust.abi3.so` 扩展） |

@@ -1668,3 +1668,478 @@ def test_main_window_history_falls_back_to_newest_report(qapp, project_dirs):
     items = [win._history_list.item(i).text() for i in range(win._history_list.count())]
     assert items == ["乙_2026-09-14"]
     win.close()
+
+
+# ============ 项目配置包：导出/导入界面（v0.4）============
+
+
+def _bundle_project(project_dirs, name, *, targets=("甲-1",), instance_password=""):
+    """在当前数据目录里造一个项目 + 检查项。"""
+    import iims.core.db_config as db_config
+
+    project = project_dirs.create_project(name)
+    directory = project_dirs.project_dir(project.slug)
+    config.write_json_atomic(directory / "targets.json", [
+        {"name": t, "url": f"https://{t}.example.com", "timeout_seconds": 5.0, "enabled": True}
+        for t in targets
+    ])
+    if instance_password:
+        config.write_json_atomic(directory / db_config.INSTANCES_FILENAME, [
+            {"name": f"{name}-库", "kind": "mysql", "host": "10.0.0.1",
+             "port": 3306, "username": "root", "password": instance_password},
+        ])
+    return project
+
+
+def _stub_passphrase_dialog(passphrases):
+    """按顺序返回口令的桩。"""
+    remaining = list(passphrases)
+
+    class _Stub:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        def passphrase(self):
+            return remaining.pop(0) if remaining else ""
+
+    return _Stub
+
+
+def _stub_import_dialog(modes):
+    class _Stub:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        def selected_modes(self):
+            return dict(modes)
+
+    return _Stub
+
+
+def _stub_file_dialog(open_path=None, save_path=None):
+    class _Stub:
+        @staticmethod
+        def getOpenFileName(*args, **kwargs):
+            return (str(open_path or ""), "")
+
+        @staticmethod
+        def getSaveFileName(*args, **kwargs):
+            return (str(save_path or ""), "")
+
+    return _Stub
+
+
+def test_export_dialog_defaults(qapp, project_dirs):
+    from iims.ui.bundle_dialogs import BundleExportDialog
+
+    current = _bundle_project(project_dirs, "甲项目")
+    other = _bundle_project(project_dirs, "乙项目", targets=("乙-1",))
+
+    dlg = BundleExportDialog(current=current, all_projects=[current, other])
+
+    assert dlg._current_radio.isChecked() is True
+    assert dlg._secrets_check.isChecked() is True          # 默认包含凭据（加密保存）
+    assert dlg._path_edit.text().endswith(".iims.json")
+    assert "甲项目" in dlg._path_edit.text()
+    assert [p.slug for p in dlg.selected_projects()] == [current.slug]
+
+    dlg._all_radio.setChecked(True)
+    assert len(dlg.selected_projects()) == 2
+    dlg.close()
+
+
+def test_export_dialog_requires_matching_passphrase(qapp, project_dirs, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from iims.ui.bundle_dialogs import BundleExportDialog
+
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a[2]))
+
+    current = _bundle_project(project_dirs, "甲项目")
+    dlg = BundleExportDialog(current=current, all_projects=[current])
+
+    dlg.accept()                                            # 没填口令
+    assert dlg.result() != QDialog.DialogCode.Accepted
+    assert any("口令" in text for text in warned)
+
+    dlg._passphrase_edit.setText("pw1")
+    dlg._confirm_edit.setText("pw2")
+    dlg.accept()                                            # 两次不一致
+    assert dlg.result() != QDialog.DialogCode.Accepted
+    assert any("不一致" in text for text in warned)
+
+    dlg._confirm_edit.setText("pw1")
+    dlg.accept()
+    assert dlg.result() == QDialog.DialogCode.Accepted
+    assert dlg.collect()["passphrase"] == "pw1"
+    dlg.close()
+
+
+def test_export_dialog_without_current_disables_current_scope(qapp, project_dirs):
+    from iims.ui.bundle_dialogs import BundleExportDialog
+
+    other = _bundle_project(project_dirs, "乙项目")
+    dlg = BundleExportDialog(current=None, all_projects=[other])
+
+    assert dlg._current_radio.isEnabled() is False
+    assert dlg._all_radio.isChecked() is True
+    assert [p.slug for p in dlg.selected_projects()] == [other.slug]
+    dlg.close()
+
+
+def test_passphrase_dialog_rejects_empty(qapp, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from iims.ui.bundle_dialogs import BundlePassphraseDialog
+
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
+    dlg = BundlePassphraseDialog(hint="提示")
+    dlg.accept()
+
+    assert dlg.result() != QDialog.DialogCode.Accepted
+    dlg._passphrase_edit.setText("pw")
+    dlg.accept()
+    assert dlg.result() == QDialog.DialogCode.Accepted
+    assert dlg.passphrase() == "pw"
+    dlg.close()
+
+
+def test_import_dialog_mode_defaults_and_options(qapp, project_dirs, tmp_path):
+    """id 命中 → 预选合并；仅同名 → 预选新建；全新 → 只能新建（下拉禁用）。"""
+    from iims.core import project_bundle as pb
+    from iims.ui.bundle_dialogs import BundleImportDialog
+
+    local = _bundle_project(project_dirs, "甲项目", targets=("甲-1",))
+    same_name = _bundle_project(project_dirs, "乙项目", targets=("乙-1",))
+    bundle = pb.Bundle(
+        projects=(
+            pb.BundleProject(name="甲项目", project_id=local.project_id,
+                             targets=(pb.Target(name="甲-1", url="https://a.example.com"),)),
+            pb.BundleProject(name="乙项目", project_id="",
+                             targets=(pb.Target(name="乙-1", url="https://b.example.com"),)),
+            pb.BundleProject(name="全项目", project_id="brand-new",
+                             targets=(pb.Target(name="新-1", url="https://c.example.com"),)),
+        ),
+        encrypted=True, contains_secrets=True, skipped=1,
+    )
+    plans = pb.classify(bundle)
+    dlg = BundleImportDialog(bundle, plans)
+
+    modes = dlg.selected_modes()
+    assert modes[plans[0].key] == "merge"          # id 命中
+    assert modes[plans[1].key] == "new"            # 仅同名
+    assert modes[plans[2].key] == "new"            # 全新
+    # 冲突行有 3 个选项，非冲突行被禁用
+    assert dlg._combos[plans[0].key].count() == 3
+    assert dlg._combos[plans[2].key].count() == 1
+    assert dlg._combos[plans[2].key].isEnabled() is False
+    # 摘要与警告
+    assert "3 个项目" in dlg._summary.text()
+    assert "数据库密码" in dlg._warning.text()
+    assert "1 条非法项" in dlg._warning.text()
+    dlg.close()
+
+
+def test_import_dialog_overwrite_asks_for_confirmation(qapp, project_dirs, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from iims.core import project_bundle as pb
+    from iims.ui.bundle_dialogs import BundleImportDialog
+
+    local = _bundle_project(project_dirs, "甲项目", targets=("甲-1", "本地独有"))
+    bundle = pb.Bundle(projects=(
+        pb.BundleProject(name="甲项目", project_id=local.project_id,
+                         targets=(pb.Target(name="甲-1", url="https://a.example.com"),)),
+    ))
+    plans = pb.classify(bundle)
+    dlg = BundleImportDialog(bundle, plans)
+    dlg._combos[plans[0].key].setCurrentIndex(
+        dlg._combos[plans[0].key].findData("overwrite")
+    )
+
+    asked = []
+    monkeypatch.setattr(
+        QMessageBox, "question",
+        lambda *a, **k: asked.append(a[2]) or QMessageBox.StandardButton.No,
+    )
+    dlg.accept()
+
+    assert asked and "整组替换" in asked[0]
+    assert dlg.result() != QDialog.DialogCode.Accepted      # 选"否"则不关
+    dlg.close()
+
+
+def test_picker_export_disabled_without_projects(qapp, project_dirs):
+    from iims.ui.project_picker import ProjectPickerDialog
+
+    dlg = ProjectPickerDialog()
+    assert dlg._export_btn.isEnabled() is False
+    assert dlg._import_btn.isEnabled() is True              # 首次启动就要能导入
+    dlg.close()
+
+
+def test_picker_export_writes_encrypted_bundle(qapp, project_dirs, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+    from iims.core import project_bundle as pb
+    from iims.ui.project_picker import ProjectPickerDialog
+    import iims.ui.project_picker as picker_mod
+
+    project = _bundle_project(project_dirs, "甲项目", targets=("甲-1", "甲-2"))
+    package = tmp_path / "包.iims.json"
+
+    class _ExportStub:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        def collect(self):
+            return {"path": str(package), "passphrase": "pw", "include_secrets": True}
+
+        def selected_projects(self):
+            return [project]
+
+    monkeypatch.setattr(picker_mod, "BundleExportDialog", _ExportStub)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+
+    dlg = ProjectPickerDialog()
+    dlg._export_bundle()
+
+    assert package.exists()
+    bundle = pb.read_bundle(package, passphrase="pw")
+    assert [p.name for p in bundle.projects] == ["甲项目"]
+    assert bundle.item_count() == 2
+    dlg.close()
+
+
+def test_picker_import_creates_project(qapp, project_dirs, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+    from iims.core import project_bundle as pb
+    from iims.ui.project_picker import ProjectPickerDialog
+    import iims.ui.project_picker as picker_mod
+
+    source = _bundle_project(project_dirs, "甲项目", targets=("甲-1",))
+    package = tmp_path / "包.iims.json"
+    pb.export_bundle([source], package, passphrase="pw")
+    project_dirs.delete_project(source.slug)                # 模拟"包来自别的机器"
+
+    monkeypatch.setattr(picker_mod, "QFileDialog", _stub_file_dialog(open_path=package))
+    # 加密包必须桩住口令对话框：离屏环境下真弹模态框会一直阻塞
+    monkeypatch.setattr(picker_mod, "BundlePassphraseDialog", _stub_passphrase_dialog(["pw"]))
+    monkeypatch.setattr(picker_mod, "BundleImportDialog", _stub_import_dialog({}))
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+
+    dlg = ProjectPickerDialog()
+    dlg._import_bundle()
+
+    names = [p.name for p in project_dirs.load_projects()]
+    assert names == ["甲项目"]
+    assert dlg.selected_slug() == project_dirs.load_projects()[0].slug
+    dlg.close()
+
+
+def test_picker_import_retries_passphrase(qapp, project_dirs, monkeypatch, tmp_path):
+    """口令错一次后再输对：仍能导入。"""
+    from PySide6.QtWidgets import QMessageBox
+    from iims.core import project_bundle as pb
+    from iims.ui.project_picker import ProjectPickerDialog
+    import iims.ui.project_picker as picker_mod
+
+    source = _bundle_project(project_dirs, "甲项目", targets=("甲-1",))
+    package = tmp_path / "包.iims.json"
+    pb.export_bundle([source], package, passphrase="对的")
+    project_dirs.delete_project(source.slug)
+
+    monkeypatch.setattr(picker_mod, "QFileDialog", _stub_file_dialog(open_path=package))
+    monkeypatch.setattr(picker_mod, "BundlePassphraseDialog",
+                        _stub_passphrase_dialog(["错的", "对的"]))
+    monkeypatch.setattr(picker_mod, "BundleImportDialog", _stub_import_dialog({}))
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+
+    dlg = ProjectPickerDialog()
+    dlg._import_bundle()
+
+    assert [p.name for p in project_dirs.load_projects()] == ["甲项目"]
+    dlg.close()
+
+
+def test_picker_import_gives_up_after_attempts(qapp, project_dirs, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+    from iims.core import project_bundle as pb
+    from iims.ui.project_picker import ProjectPickerDialog
+    import iims.ui.project_picker as picker_mod
+
+    source = _bundle_project(project_dirs, "甲项目", targets=("甲-1",))
+    package = tmp_path / "包.iims.json"
+    pb.export_bundle([source], package, passphrase="对的")
+    project_dirs.delete_project(source.slug)
+
+    monkeypatch.setattr(picker_mod, "QFileDialog", _stub_file_dialog(open_path=package))
+    monkeypatch.setattr(picker_mod, "BundlePassphraseDialog",
+                        _stub_passphrase_dialog(["错1", "错2", "错3"]))
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a[2]))
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+
+    dlg = ProjectPickerDialog()
+    dlg._import_bundle()
+
+    assert project_dirs.load_projects() == []
+    assert any("次数过多" in text for text in warned)
+    dlg.close()
+
+
+def test_picker_import_broken_file_warns(qapp, project_dirs, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+    from iims.ui.project_picker import ProjectPickerDialog
+    import iims.ui.project_picker as picker_mod
+
+    bad = tmp_path / "坏.iims.json"
+    bad.write_text("{ 不是 json", encoding="utf-8")
+    monkeypatch.setattr(picker_mod, "QFileDialog", _stub_file_dialog(open_path=bad))
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a[2]))
+
+    dlg = ProjectPickerDialog()
+    dlg._import_bundle()
+
+    assert warned and "JSON" in warned[0]
+    dlg.close()
+
+
+# ============ 导入即替代默认初始化（v0.4）============
+
+
+def test_picker_import_replaces_auto_initialized_defaults(qapp, project_dirs, monkeypatch, tmp_path):
+    """首次启动会先建默认项目；用户导入配置包后，这些默认项目应让位。"""
+    from PySide6.QtWidgets import QMessageBox
+    from iims.core import project_bundle as pb
+    from iims.ui.project_picker import ProjectPickerDialog
+    import iims.ui.project_picker as picker_mod
+
+    defaults = project_dirs.initialize_projects()
+    default_slugs = [p.slug for p in defaults.created]
+    assert len(default_slugs) == 3
+
+    source = _bundle_project(project_dirs, "外部项目", targets=("外-1",))
+    package = tmp_path / "包.iims.json"
+    pb.export_bundle([source], package, passphrase="pw")
+    project_dirs.delete_project(source.slug)                # 模拟"包来自别的机器"
+
+    monkeypatch.setattr(picker_mod, "QFileDialog", _stub_file_dialog(open_path=package))
+    monkeypatch.setattr(picker_mod, "BundlePassphraseDialog", _stub_passphrase_dialog(["pw"]))
+    monkeypatch.setattr(picker_mod, "BundleImportDialog", _stub_import_dialog({}))
+    messages = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: messages.append(a[2]))
+
+    dlg = ProjectPickerDialog(retire_on_import=default_slugs)
+    dlg._import_bundle()
+
+    assert [p.name for p in project_dirs.load_projects()] == ["外部项目"]
+    for slug in default_slugs:
+        assert not project_dirs.project_dir(slug).exists()
+    assert any("默认项目" in text for text in messages), messages
+    dlg.close()
+
+
+def test_picker_import_keeps_default_that_was_overwritten(qapp, project_dirs, monkeypatch, tmp_path):
+    """被本次导入覆盖过的默认项目**不能**让位——它就是导入目标，删了等于删结果。"""
+    from PySide6.QtWidgets import QMessageBox
+    import json as _json
+    from iims.core import project_bundle as pb
+    from iims.ui.project_picker import ProjectPickerDialog
+    import iims.ui.project_picker as picker_mod
+
+    defaults = project_dirs.initialize_projects()
+    default_slugs = [p.slug for p in defaults.created]
+    overwritten_slug = defaults.created[0].slug
+    overwritten_name = defaults.created[0].name
+
+    # 明文包：一个与默认项目同名（将被覆盖）+ 一个全新
+    package = tmp_path / "混合.iims.json"
+    package.write_text(_json.dumps({
+        "format": pb.FORMAT, "format_version": pb.FORMAT_VERSION, "encrypted": False,
+        "contains_secrets": False,
+        "projects": [
+            {"name": overwritten_name, "db_instances": [],
+             "targets": [{"name": "覆盖项-1", "url": "https://o.example.com"}]},
+            {"name": "全新项目", "db_instances": [],
+             "targets": [{"name": "新-1", "url": "https://n.example.com"}]},
+        ],
+    }, ensure_ascii=False), encoding="utf-8")
+
+    monkeypatch.setattr(picker_mod, "QFileDialog", _stub_file_dialog(open_path=package))
+    monkeypatch.setattr(picker_mod, "BundleImportDialog",
+                        _stub_import_dialog({overwritten_name: "overwrite"}))
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+
+    dlg = ProjectPickerDialog(retire_on_import=default_slugs)
+    dlg._import_bundle()
+
+    names = sorted(p.name for p in project_dirs.load_projects())
+    # 被覆盖的那个默认项目保留（现在装的是包里的内容），其余两个默认项目让位
+    assert names == sorted([overwritten_name, "全新项目"]), names
+    assert project_dirs.project_dir(overwritten_slug).exists()
+    contents = config.load_targets_from(
+        project_dirs.project_dir(overwritten_slug) / "targets.json")
+    assert [t.name for t in contents] == ["覆盖项-1"]
+    dlg.close()
+
+
+def test_picker_import_without_created_projects_keeps_defaults(qapp, project_dirs, monkeypatch, tmp_path):
+    """导入只做了覆盖/合并（没新建）时不让位：那本身就已经"替代"过了。"""
+    from PySide6.QtWidgets import QMessageBox
+    import json as _json
+    from iims.core import project_bundle as pb
+    from iims.ui.project_picker import ProjectPickerDialog
+    import iims.ui.project_picker as picker_mod
+
+    defaults = project_dirs.initialize_projects()
+    default_slugs = [p.slug for p in defaults.created]
+    name = defaults.created[0].name
+
+    package = tmp_path / "同名.iims.json"
+    package.write_text(_json.dumps({
+        "format": pb.FORMAT, "format_version": pb.FORMAT_VERSION, "encrypted": False,
+        "contains_secrets": False,
+        "projects": [{"name": name, "db_instances": [],
+                      "targets": [{"name": "合并项", "url": "https://m.example.com"}]}],
+    }, ensure_ascii=False), encoding="utf-8")
+
+    monkeypatch.setattr(picker_mod, "QFileDialog", _stub_file_dialog(open_path=package))
+    monkeypatch.setattr(picker_mod, "BundleImportDialog",
+                        _stub_import_dialog({name: "merge"}))
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+
+    dlg = ProjectPickerDialog(retire_on_import=default_slugs)
+    dlg._import_bundle()
+
+    assert sorted(p.slug for p in project_dirs.load_projects()) == sorted(default_slugs)
+    dlg.close()
+
+
+def test_choose_project_forwards_retire_list(qapp, project_dirs, monkeypatch):
+    """main.py 必须把本轮初始化的默认项目 slug 传给选择器。"""
+    import iims.main as main_mod
+
+    captured = {}
+
+    class _Stub:
+        def __init__(self, *args, **kwargs):
+            captured.update(kwargs)
+
+        def exec(self):
+            return QDialog.DialogCode.Rejected
+
+        def selected_project(self):
+            return None
+
+    monkeypatch.setattr(main_mod, "ProjectPickerDialog", _Stub)
+
+    assert main_mod._choose_project(["p-0001", "p-0002"]) is None
+    assert captured.get("retire_on_import") == ["p-0001", "p-0002"]

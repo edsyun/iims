@@ -12,11 +12,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from typing import Sequence
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QFileDialog,
     QDialogButtonBox,
     QFormLayout,
     QFrame,
@@ -31,8 +35,13 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from iims.core import projects, storage
+from iims.core import project_bundle, projects, storage
 from iims.ui import icons, theme
+from iims.ui.bundle_dialogs import (
+    BundleExportDialog,
+    BundleImportDialog,
+    BundlePassphraseDialog,
+)
 from iims.ui.storage_dialog import StorageDialog
 
 __all__ = ["ProjectPickerDialog", "ProjectEditDialog"]
@@ -149,12 +158,16 @@ class ProjectEditDialog(QDialog):
 
 
 class ProjectPickerDialog(QDialog):
-    """项目列表：选择进入、新建、重命名、删除。"""
+    """项目列表：选择进入、新建、重命名、删除 + 配置包导出/导入。"""
 
     def __init__(self, parent=None, *, preselect: str | None = None,
-                 locked_slug: str | None = None) -> None:
+                 locked_slug: str | None = None,
+                 retire_on_import: Sequence[str] = ()) -> None:
         super().__init__(parent)
         self._locked_slug = locked_slug
+        # 本轮自动初始化出来的默认项目：一旦用户导入配置包成功，它们就让位
+        # （「导入即替代默认初始化」）。调用方只传本轮 initialize_projects() 创建的 slug。
+        self._retire_on_import = list(retire_on_import)
         self._projects: list[projects.Project] = []
         self.setWindowTitle("选择项目")
         self.setMinimumSize(520, 460)
@@ -179,11 +192,24 @@ class ProjectPickerDialog(QDialog):
         self._delete_btn.setIcon(icons.button_icon(self._delete_btn, "trash"))
         self._delete_btn.clicked.connect(self._delete)
 
+        # 配置包：一键导出 / 一键导入（首次启动也能用「导入」直接把项目搬进来）
+        self._export_btn = QPushButton("导出…")
+        self._export_btn.setIcon(icons.button_icon(self._export_btn, "send"))
+        self._export_btn.setToolTip("把项目导出为加密配置包（可跨机器搬运）")
+        self._export_btn.clicked.connect(self._export_bundle)
+        self._import_btn = QPushButton("导入…")
+        self._import_btn.setIcon(icons.button_icon(self._import_btn, "folder"))
+        self._import_btn.setToolTip("从配置包导入项目")
+        self._import_btn.clicked.connect(self._import_bundle)
+
         toolbar = QHBoxLayout()
         toolbar.setSpacing(8)
         toolbar.addWidget(self._new_btn)
         toolbar.addWidget(self._rename_btn)
         toolbar.addWidget(self._delete_btn)
+        toolbar.addSpacing(10)
+        toolbar.addWidget(self._export_btn)
+        toolbar.addWidget(self._import_btn)
         toolbar.addStretch(1)
 
         card = QFrame()
@@ -249,6 +275,121 @@ class ProjectPickerDialog(QDialog):
             self, "已保存", "数据存储目录已保存，重启程序后生效。"
         )
 
+    # —— 配置包导出 / 导入 ——
+    def _export_bundle(self) -> None:
+        """导出当前项目或全部项目为加密配置包。"""
+        dialog = BundleExportDialog(
+            current=self.selected_project(), all_projects=self._projects, parent=self
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        fields = dialog.collect()
+        selected = dialog.selected_projects()
+        try:
+            path = project_bundle.export_bundle(
+                selected, fields["path"],
+                passphrase=fields["passphrase"],
+                include_secrets=fields["include_secrets"],
+            )
+        except (project_bundle.BundleError, OSError) as exc:
+            QMessageBox.warning(self, "导出失败", str(exc))
+            return
+        detail = "含数据库密码与 webhook（已加密）" if fields["include_secrets"] else "不含凭据"
+        QMessageBox.information(
+            self, "导出完成",
+            f"已导出 {len(selected)} 个项目（{detail}）到：\n{path}\n\n"
+            "请牢记口令——口令丢失后配置包无法打开。",
+        )
+
+    def _import_bundle(self) -> None:
+        """选文件 → （必要时）输入口令 → 预览 → 按选择的模式导入。"""
+        chosen, _ = QFileDialog.getOpenFileName(
+            self, "选择项目配置包", str(Path.home()),
+            "IIMS 配置包 (*.iims.json);;所有文件 (*)",
+        )
+        if not chosen:
+            return
+
+        bundle = self._read_bundle_with_passphrase(Path(chosen))
+        if bundle is None:
+            return
+        if not bundle.projects:
+            QMessageBox.warning(self, "无法导入", "配置包里没有可导入的项目")
+            return
+
+        plans = project_bundle.classify(bundle, self._projects)
+        preview = BundleImportDialog(bundle, plans, parent=self)
+        if preview.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        try:
+            report = project_bundle.import_bundle(bundle, modes=preview.selected_modes())
+        except (project_bundle.BundleError, OSError) as exc:
+            QMessageBox.warning(self, "导入失败", str(exc))
+            return
+
+        retired = self._retire_defaults(report)
+        created = report.created[0].slug if report.created else None
+        self.reload(preselect=created)
+        extra = (
+            f"\n\n已移除本机自动初始化的 {len(retired)} 个默认项目，仅保留导入的项目。"
+            if retired else ""
+        )
+        QMessageBox.information(
+            self, "导入完成",
+            f"{report.summary()}{extra}\n\n"
+            "如不再需要其它项目，可在下方列表中选中后「删除」。",
+        )
+
+    def _retire_defaults(self, report) -> list[str]:
+        """导入成功后，让本机自动初始化的默认项目让位（导入即替代初始化）。
+
+        只在**确实新建了项目**时动手（若导入只是覆盖/合并了现有项目，那就已经"替代"过了）；
+        并且**跳过被本次导入写入过的项目**——那些正是导入的目标，删掉等于把结果删了。
+        """
+        if not report.created or not self._retire_on_import:
+            return []
+        touched = {p.slug for p in report.overwritten} | {p.slug for p in report.merged}
+        pending = [slug for slug in self._retire_on_import if slug not in touched]
+        retired = projects.retire_default_projects(pending) if pending else []
+        self._retire_on_import = []          # 只让位一次
+        return retired
+
+    def _read_bundle_with_passphrase(self, path: Path):
+        """读取配置包；加密时最多让用户试 `MAX_PASSPHRASE_ATTEMPTS` 次口令。
+
+        返回 Bundle；失败或用户取消返回 None（错误已弹窗）。
+        """
+        try:
+            header = project_bundle.peek_header(path)
+        except (project_bundle.BundleError, OSError) as exc:
+            QMessageBox.warning(self, "无法读取", str(exc))
+            return None
+        if not header.get("encrypted"):
+            try:
+                return project_bundle.read_bundle(path)
+            except (project_bundle.BundleError, OSError) as exc:
+                QMessageBox.warning(self, "无法读取", str(exc))
+                return None
+
+        attempts = project_bundle.MAX_PASSPHRASE_ATTEMPTS
+        hint = ""
+        if header.get("contains_secrets"):
+            hint = "⚠️ 该包含数据库密码与飞书 webhook，请妥善保管口令。"
+        for remaining in range(attempts, 0, -1):
+            dialog = BundlePassphraseDialog(self, hint=hint)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return None
+            try:
+                return project_bundle.read_bundle(path, passphrase=dialog.passphrase())
+            except project_bundle.BundleDecryptError as exc:
+                hint = f"{exc}（还可尝试 {remaining - 1} 次）"
+            except (project_bundle.BundleError, OSError) as exc:
+                QMessageBox.warning(self, "无法读取", str(exc))
+                return None
+        QMessageBox.warning(self, "打开失败", "口令错误次数过多，已取消导入")
+        return None
+
     # —— 列表与状态 ——
     def reload(self, preselect: str | None = None) -> None:
         """重新读取注册表并刷新列表（保留/应用预选项）。"""
@@ -285,6 +426,7 @@ class ProjectPickerDialog(QDialog):
         self._rename_btn.setEnabled(has_selection)
         locked = project is not None and project.slug == self._locked_slug
         self._delete_btn.setEnabled(has_selection and not locked)
+        self._export_btn.setEnabled(bool(self._projects))
         self._delete_btn.setToolTip(
             "当前打开的项目不能在这里删除，请先切换到其他项目" if locked else ""
         )

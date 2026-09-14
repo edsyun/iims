@@ -69,9 +69,52 @@ def test_registry_roundtrip(data_dirs):
         [projects.Project(slug="p-0001", name="中免海南", customer="中免", note="备注")]
     )
     loaded = projects.load_projects()
-    assert loaded == [
-        projects.Project(slug="p-0001", name="中免海南", customer="中免", note="备注")
-    ]
+
+    assert len(loaded) == 1
+    assert (loaded[0].slug, loaded[0].name, loaded[0].customer, loaded[0].note) == (
+        "p-0001", "中免海南", "中免", "备注"
+    )
+
+
+def test_load_backfills_missing_project_id_and_persists(data_dirs):
+    """老注册表（没有 project_id）读一次就被补齐并落盘，且此后保持不变。"""
+    data_dir, _ = data_dirs
+    data_dir.mkdir(parents=True, exist_ok=True)
+    config.write_json_atomic(
+        data_dir / projects.PROJECTS_FILENAME,
+        [{"slug": "p-0001", "name": "老项目", "customer": "", "note": "",
+          "created_at": "2026-09-01T10:00:00+08:00"}],
+    )
+
+    first = projects.load_projects()
+    assert first[0].project_id, "缺 project_id 的老项目应被补上"
+
+    # 已落盘：直接读文件也能看到 id，且再次 load 得到同一个 id（稳定）
+    raw = json.loads((data_dir / projects.PROJECTS_FILENAME).read_text(encoding="utf-8"))
+    assert raw[0]["project_id"] == first[0].project_id
+    assert projects.load_projects()[0].project_id == first[0].project_id
+
+
+def test_create_project_assigns_unique_project_id(data_dirs):
+    first = projects.create_project("甲项目")
+    second = projects.create_project("乙项目")
+
+    assert first.project_id and second.project_id
+    assert first.project_id != second.project_id
+
+
+def test_create_project_keeps_imported_project_id(data_dirs):
+    """导入场景：沿用包里的 id 便于识别；但已被占用时改为新生成（不让两项目共享）。"""
+    existing = projects.create_project("甲项目")
+
+    same = projects.create_project("甲项目副本", project_id=existing.project_id)
+
+    assert same.project_id != existing.project_id
+
+
+def test_create_project_honours_free_project_id(data_dirs):
+    project = projects.create_project("甲项目", project_id="fixed-id-123")
+    assert project.project_id == "fixed-id-123"
 
 
 def test_registry_corrupt_backs_up_and_falls_back(data_dirs):
@@ -495,3 +538,53 @@ def test_make_slug_avoids_user_dir_in_reports_root(data_dirs):
     project = projects.create_project("甲项目")
 
     assert project.slug != "p-0001"
+
+
+# ============ 让位：导入配置包后移除本轮自动初始化的默认项目（v0.4）============
+
+def test_retire_default_projects_removes_config_and_registry(data_dirs):
+    initialized = projects.initialize_projects()
+    slugs = [p.slug for p in initialized.created]
+
+    retired = projects.retire_default_projects(slugs)
+
+    assert retired == slugs
+    assert projects.load_projects() == []
+    for slug in slugs:
+        assert not projects.project_dir(slug).exists()
+
+
+def test_retire_default_projects_keeps_report_dir_with_content(data_dirs):
+    """用户可能已把历史报告归档进默认项目的报告目录：删项目时不能连带删掉报告。"""
+    initialized = projects.initialize_projects()
+    slug = initialized.created[0].slug
+    reports = projects.project_reports_dir(slug)
+    reports.mkdir(parents=True, exist_ok=True)
+    (reports / "2026-09-13.html").write_text("旧报告", encoding="utf-8")
+
+    projects.retire_default_projects([slug])
+
+    assert (reports / "2026-09-13.html").exists()
+
+
+def test_retire_default_projects_cleans_empty_report_dir(data_dirs):
+    """空的报告目录顺手删掉，免得它继续占用 slug。"""
+    initialized = projects.initialize_projects()
+    slug = initialized.created[0].slug
+    reports = projects.project_reports_dir(slug)
+    reports.mkdir(parents=True, exist_ok=True)
+
+    projects.retire_default_projects([slug])
+
+    assert not reports.exists()
+
+
+def test_retire_default_projects_is_idempotent_and_scoped(data_dirs):
+    initialized = projects.initialize_projects()
+    keep = projects.create_project("用户自己的项目")
+
+    assert projects.retire_default_projects(["p-9999"]) == []          # 不存在 → 跳过
+    projects.retire_default_projects([p.slug for p in initialized.created])
+    assert projects.retire_default_projects(["p-0001"]) == []          # 再删一次无操作
+    # 只动传进去的那批，用户自己的项目不受影响
+    assert [p.slug for p in projects.load_projects()] == [keep.slug]

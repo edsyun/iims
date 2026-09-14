@@ -21,6 +21,23 @@
   `db_config.DATA_DIR` / `report.REPORTS_DIR`，否则调过 `storage.apply()` 的用例会把新路径泄漏给
   后续用例（`project_dirs` fixture 已把这 6 个一起固定，可直接复用）。
 
+## 1.1 离屏测试必须桩住"会真弹出的模态框"
+
+`QT_QPA_PLATFORM=offscreen` 下，`QDialog.exec()` / `QMessageBox.information()` 这类模态调用
+**会一直阻塞**——表现为整个 pytest 进程挂死（不是失败），排查成本很高（真实发生过：
+`project_picker._import_bundle()` 里漏桩 `BundlePassphraseDialog`，一次跑挂 60 秒超时）。
+
+改界面流程时，**把这条流程上所有模态入口都列一遍再写断言**：
+
+| 入口 | 桩法 |
+| --- | --- |
+| `QMessageBox.information / warning / question / critical` | `monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)` |
+| 模块内导入的对话框类（如 `picker_mod.BundleImportDialog`） | 替换成带 `exec()` / 取值方法的桩类（**桩在模块命名空间上**） |
+| `QFileDialog.getOpenFileName / getSaveFileName` | 整个替换 `picker_mod.QFileDialog`，或用 `staticmethod` 覆盖 |
+| 只填字段、不 `exec()` 的对话框 | 直接构造并调 `accept()` / `collect()`，不需要桩 |
+
+范本：`tests/test_ui.py` 里的 `_stub_passphrase_dialog` / `_stub_import_dialog` / `_stub_file_dialog`。
+
 ## 2. 数据库用例的统一模式
 
 ```python
@@ -79,10 +96,11 @@ mock 整轮巡检落盘与状态栏 / **不自动弹预览** / 预览入口 / �
 页签结构 / 链式巡检与合并报告 / 慢 SQL TopN 与面板 / 停止联动 /
 **项目化（选项目 → 报告落 `<reports>/<slug>/` → 报告带项目名 → 历史按项目）** /
 **登录门槛（设密 / 校验 / 删除 `auth.json` 即重置）** /
-**数据存储目录（配置 → `<root>/config`、报告 → `<root>/reports`，并按系统初始化 3 个项目）**。
+**数据存储目录（配置 → `<root>/config`、报告 → `<root>/reports`，并按系统初始化 3 个项目）** /
+**项目配置包（加密导出 → 干净目录导入 → 重复导入走合并）**。
 
 前 11 步刻意走**旧布局**（`MainWindow()` 不传项目、报告落在报告根目录），第 12 步起走项目目录、
-第 14 步起换存储根目录——三条路径都要保持可用，改任一条都别把其它两条改坏。
+第 14 步起换存储根目录、第 15 步再换一次目录验证配置包搬运——四条路径都要保持可用。
 
 调消息框请 monkeypatch `QMessageBox.*`（离屏下模态会阻塞），参考该脚本的 `fake_info` / `fake_warn`。
 登录/选项目的模态装配在 `iims/main.py`，冒烟**不经过**它，所以无需 mock 登录态

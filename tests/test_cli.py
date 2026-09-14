@@ -515,3 +515,191 @@ def test_main_invalid_storage_dir_returns_error(tmp_path, storage_env):
     )
 
     assert code == cli.EXIT_ERROR
+
+
+# ============ 项目配置包：导出 / 导入（v0.4） ============
+
+def _bundle_project(name, targets=(), password=""):
+    """在当前数据目录里建一个项目（含检查项）。"""
+    import iims.core.config as config
+    import iims.core.db_config as db_config
+    import iims.core.projects as projects
+
+    project = projects.create_project(name)
+    directory = projects.project_dir(project.slug)
+    config.write_json_atomic(directory / "targets.json", list(targets))
+    if password:
+        config.write_json_atomic(directory / db_config.INSTANCES_FILENAME, [
+            {"name": f"{name}-库", "kind": "mysql", "host": "10.0.0.1",
+             "port": 3306, "username": "root", "password": password},
+        ])
+    return project
+
+
+def _target(name):
+    return {"name": name, "url": f"https://{name}.example.com",
+            "timeout_seconds": 5.0, "enabled": True}
+
+
+def test_export_requires_project_or_all(monkeypatch, tmp_path, storage_env, capsys):
+    monkeypatch.setenv("IIMS_BUNDLE_PASSPHRASE", "pw")
+    _bundle_project("甲项目")
+
+    code = cli.main(["--export-projects", str(tmp_path / "包.iims.json")])
+
+    assert code == cli.EXIT_ERROR
+    assert "--all" in capsys.readouterr().err
+
+
+def test_export_all_and_import_roundtrip(monkeypatch, tmp_path, storage_env, capsys):
+    """导出全部 → 换干净目录导入 → 项目与检查项数一致。"""
+    import iims.core.config as config
+    import iims.core.project_bundle as pb
+    import iims.core.projects as projects
+
+    monkeypatch.setenv("IIMS_BUNDLE_PASSPHRASE", "部署口令")
+    _bundle_project("甲项目", targets=[_target("甲-1"), _target("甲-2")])
+    _bundle_project("乙项目", targets=[_target("乙-1")])
+    package = tmp_path / "全部.iims.json"
+
+    assert cli.main(["--export-projects", str(package), "--all"]) == cli.EXIT_OK
+    assert "已导出全部项目" in capsys.readouterr().out
+    # 包是加密的，明文里搜不到项目名
+    assert "甲项目" not in package.read_text(encoding="utf-8")
+
+    # 换到"另一台机器"
+    fresh = tmp_path / "fresh"
+    config.DATA_DIR = fresh
+    config.REPORTS_DIR = tmp_path / "fresh-reports"
+    import iims.core.db_config as db_config
+    db_config.DATA_DIR = fresh
+    config.ensure_dirs()
+
+    assert cli.main(["--import-projects", str(package)]) == cli.EXIT_OK
+    out = capsys.readouterr().out
+    assert "新建：甲项目" in out and "新建：乙项目" in out
+    assert [p.name for p in projects.load_projects()] == ["甲项目", "乙项目"]
+    counts = [projects.count_project_items(p.slug)[0] for p in projects.load_projects()]
+    assert counts == [2, 1]
+
+
+def test_export_no_secrets_omits_passwords(monkeypatch, tmp_path, storage_env):
+    import iims.core.project_bundle as pb
+
+    monkeypatch.setenv("IIMS_BUNDLE_PASSPHRASE", "pw")
+    _bundle_project("甲项目", targets=[_target("甲-1")], password="s3cret")
+    package = tmp_path / "无凭据.iims.json"
+
+    assert cli.main(["--export-projects", str(package), "--all", "--no-secrets"]) == cli.EXIT_OK
+
+    bundle = pb.read_bundle(package, passphrase="pw")
+    assert bundle.contains_secrets is False
+    assert bundle.projects[0].db_instances[0].password == ""
+
+
+def test_export_single_project_by_slug(monkeypatch, tmp_path, storage_env, capsys):
+    monkeypatch.setenv("IIMS_BUNDLE_PASSPHRASE", "pw")
+    first = _bundle_project("甲项目", targets=[_target("甲-1")])
+    _bundle_project("乙项目", targets=[_target("乙-1")])
+    package = tmp_path / "甲.iims.json"
+
+    code = cli.main(["--export-projects", str(package), "--project", first.slug])
+
+    assert code == cli.EXIT_OK
+    assert "甲项目" in capsys.readouterr().out
+
+
+def test_export_unknown_project(monkeypatch, tmp_path, storage_env, capsys):
+    monkeypatch.setenv("IIMS_BUNDLE_PASSPHRASE", "pw")
+    code = cli.main(["--export-projects", str(tmp_path / "x.json"), "--project", "p-9999"])
+    assert code == cli.EXIT_ERROR
+
+
+def test_import_wrong_passphrase(monkeypatch, tmp_path, storage_env, capsys):
+    monkeypatch.setenv("IIMS_BUNDLE_PASSPHRASE", "对的")
+    _bundle_project("甲项目", targets=[_target("甲-1")])
+    package = tmp_path / "包.iims.json"
+    cli.main(["--export-projects", str(package), "--all"])
+
+    monkeypatch.setenv("IIMS_BUNDLE_PASSPHRASE", "错的")
+    code = cli.main(["--import-projects", str(package)])
+
+    assert code == cli.EXIT_ERROR
+    assert "口令错误" in capsys.readouterr().err
+
+
+def test_import_without_passphrase_and_without_tty(monkeypatch, tmp_path, storage_env, capsys):
+    """非交互环境（cron）没给环境变量时应报错，而不是挂住等输入。"""
+    monkeypatch.setenv("IIMS_BUNDLE_PASSPHRASE", "pw")
+    _bundle_project("甲项目", targets=[_target("甲-1")])
+    package = tmp_path / "包.iims.json"
+    cli.main(["--export-projects", str(package), "--all"])
+
+    monkeypatch.delenv("IIMS_BUNDLE_PASSPHRASE", raising=False)
+    code = cli.main(["--import-projects", str(package)])
+
+    assert code == cli.EXIT_ERROR
+    assert "IIMS_BUNDLE_PASSPHRASE" in capsys.readouterr().err
+
+
+def test_import_broken_file_returns_error(tmp_path, storage_env, capsys):
+    bad = tmp_path / "坏.json"
+    bad.write_text("{ 不是 json", encoding="utf-8")
+
+    assert cli.main(["--import-projects", str(bad)]) == cli.EXIT_ERROR
+    assert "JSON" in capsys.readouterr().err
+
+
+def test_import_mode_merge(monkeypatch, tmp_path, storage_env, capsys):
+    import iims.core.config as config
+    import iims.core.projects as projects
+
+    monkeypatch.setenv("IIMS_BUNDLE_PASSPHRASE", "pw")
+    source = _bundle_project("甲项目", targets=[_target("甲-1"), _target("甲-2")])
+    package = tmp_path / "包.iims.json"
+    cli.main(["--export-projects", str(package), "--all"])
+
+    # 本地改一条、留一条独有，再合并
+    config.write_json_atomic(projects.project_dir(source.slug) / "targets.json",
+                            [_target("本地独有")])
+    assert cli.main(["--import-projects", str(package), "--mode", "merge"]) == cli.EXIT_OK
+
+    names = sorted(t.name for t in config.load_targets_from(
+        projects.project_dir(source.slug) / "targets.json"))
+    assert names == sorted(["本地独有", "甲-1", "甲-2"])
+    assert "合并：" in capsys.readouterr().out
+
+
+def test_import_mode_overwrite_removes_local_only(monkeypatch, tmp_path, storage_env):
+    import iims.core.config as config
+    import iims.core.projects as projects
+
+    monkeypatch.setenv("IIMS_BUNDLE_PASSPHRASE", "pw")
+    source = _bundle_project("甲项目", targets=[_target("甲-1")])
+    package = tmp_path / "包.iims.json"
+    cli.main(["--export-projects", str(package), "--all"])
+    config.write_json_atomic(projects.project_dir(source.slug) / "targets.json",
+                            [_target("本地独有")])
+
+    assert cli.main(["--import-projects", str(package), "--mode", "overwrite"]) == cli.EXIT_OK
+
+    names = [t.name for t in config.load_targets_from(
+        projects.project_dir(source.slug) / "targets.json")]
+    assert names == ["甲-1"]
+    backups = list((config.DATA_DIR / "backups").glob("*/projects/*/targets.json"))
+    assert backups, "覆盖前应有备份"
+
+
+def test_import_plaintext_bundle_needs_no_passphrase(monkeypatch, tmp_path, storage_env, capsys):
+    """明文包（手写/测试）不需要口令。"""
+    import json as _json
+    monkeypatch.delenv("IIMS_BUNDLE_PASSPHRASE", raising=False)
+    package = tmp_path / "明文.iims.json"
+    package.write_text(_json.dumps({
+        "format": "iims-project-bundle", "format_version": 1, "encrypted": False,
+        "contains_secrets": False,
+        "projects": [{"name": "手写项目", "targets": [_target("手写-1")], "db_instances": []}],
+    }, ensure_ascii=False), encoding="utf-8")
+
+    assert cli.main(["--import-projects", str(package)]) == cli.EXIT_OK
+    assert "新建：手写项目" in capsys.readouterr().out

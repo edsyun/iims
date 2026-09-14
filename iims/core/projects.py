@@ -26,7 +26,8 @@ import os
 import re
 import shutil
 import tempfile
-from dataclasses import dataclass, field
+import uuid
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Iterable, Sequence
@@ -55,6 +56,7 @@ __all__ = [
     "create_project",
     "rename_project",
     "delete_project",
+    "retire_default_projects",
     "ensure_project_dir",
     "count_project_items",
     "load_last_slug",
@@ -97,6 +99,9 @@ class Project:
     customer: str = ""
     note: str = ""
     created_at: str = ""
+    #: 稳定标识（uuid4 hex）：导出/导入时用于识别「同一个项目」。
+    #: 老注册表没有这个字段，`load_projects_with_status()` 会懒补齐并落盘一次。
+    project_id: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -105,6 +110,7 @@ class Project:
             "customer": self.customer,
             "note": self.note,
             "created_at": self.created_at,
+            "project_id": self.project_id,
         }
 
     @classmethod
@@ -124,6 +130,7 @@ class Project:
             customer=str(data.get("customer") or "").strip(),
             note=str(data.get("note") or "").strip(),
             created_at=str(data.get("created_at") or "").strip(),
+            project_id=str(data.get("project_id") or "").strip(),
         )
 
 
@@ -239,11 +246,39 @@ def load_projects_with_status() -> tuple[list[Project], bool]:
     """读取项目注册表，返回 (projects, recovered_from_corruption)。
 
     文件不存在（首次运行，默认为空列表）或仅个别项非法不算恢复；
-    整文件损坏时改名备份并返回空列表。
+    整文件损坏时改名备份并返回空列表。读出的项目保证都有 `project_id`（缺的会懒补齐）。
     """
-    return config.read_json_list_with_status(
+    items, recovered = config.read_json_list_with_status(
         _projects_path(), _parse_project, default_factory=list
     )
+    return _backfill_project_ids(items), recovered
+
+
+def _backfill_project_ids(items: list[Project]) -> list[Project]:
+    """给缺 `project_id` 的老项目补一个 uuid4 并落盘一次（幂等）。
+
+    只在确实有缺失时才写盘；只读场景（写失败）不抛异常——内存里仍返回补齐后的对象，
+    下次成功写入时再持久化。老项目因此不需要手写迁移脚本。
+    """
+    if not any(not project.project_id for project in items):
+        return items
+
+    taken = {project.project_id for project in items if project.project_id}
+    patched: list[Project] = []
+    for project in items:
+        if project.project_id:
+            patched.append(project)
+            continue
+        new_id = uuid.uuid4().hex
+        while new_id in taken:      # 极端情况下的重复保护
+            new_id = uuid.uuid4().hex
+        taken.add(new_id)
+        patched.append(replace(project, project_id=new_id))
+    try:
+        save_projects(patched)
+    except OSError:
+        pass
+    return patched
 
 
 def load_projects() -> list[Project]:
@@ -277,11 +312,14 @@ def create_project(
     note: str = "",
     seed_defaults: bool = False,
     copy_from: str | None = None,
+    project_id: str | None = None,
 ) -> Project:
     """新建项目目录并登记到注册表，返回新项目。
 
     - ``seed_defaults=True``：写入内置默认巡检清单（46 个 HTTPS 目标）。
     - ``copy_from=<slug>``：复制来源项目的三个配置文件（不存在则跳过）。
+    - ``project_id``：导入配置包时沿用包里的稳定标识；若已被现有项目占用则改为新生成
+      （避免两个项目共享同一 id），传 None 时总是新生成。
     - 先落项目目录、后写注册表，避免注册表指向不存在的目录。
     """
     name = (name or "").strip()
@@ -299,12 +337,17 @@ def create_project(
         # 显式指定 slug 时也要挡住"复用留有数据的目录"，否则会继承上一个项目的配置/报告
         raise ProjectError(f"项目标识已被磁盘上的目录占用：{slug}")
 
+    taken_ids = {p.project_id for p in projects if p.project_id}
+    if not project_id or project_id in taken_ids:
+        project_id = uuid.uuid4().hex
+
     project = Project(
         slug=slug,
         name=name,
         customer=(customer or "").strip(),
         note=(note or "").strip(),
         created_at=datetime.now().astimezone().isoformat(timespec="seconds"),
+        project_id=project_id,
     )
     target_dir = ensure_project_dir(slug)
 
@@ -370,6 +413,37 @@ def _remove_tree_within(path: Path, root: Path) -> None:
         # 路径不在允许范围内：拒绝删除（宁可留下垃圾目录，也不误删用户数据）
         return
     shutil.rmtree(path_resolved, ignore_errors=True)
+
+
+def retire_default_projects(slugs: Sequence[str]) -> list[str]:
+    """删除一批「本轮自动初始化出来的默认项目」，返回实际删除的 slug 列表。
+
+    用于**「导入配置包即替代默认初始化」**：首次启动会先按系统建好 N 个默认项目，
+    用户若在随后的项目选择器里导入了配置包，这些默认项目就应当让位。
+
+    安全边界（调用方必须遵守）：
+    - 只传**本轮** `initialize_projects()` 刚创建的那些 slug，绝不传用户既有项目；
+    - 只删配置目录与注册表条目，**保留报告目录**（用户可能已把历史报告归档进去）；
+      报告目录为空时会顺手删掉空目录，避免它继续占用 slug；
+    - slug 已不在注册表时跳过（幂等），单个失败不影响其余。
+    """
+    retired: list[str] = []
+    for slug in list(slugs):
+        if get_project(slug) is None:
+            continue
+        try:
+            delete_project(slug)
+        except ProjectError:
+            continue
+        reports = project_reports_dir(slug)
+        if reports.is_dir():
+            try:
+                if not any(reports.iterdir()):
+                    reports.rmdir()
+            except OSError:
+                pass
+        retired.append(slug)
+    return retired
 
 
 def count_project_items(slug: str) -> tuple[int, int]:

@@ -11,6 +11,9 @@ dependencies = [
     # 两者均为纯 Python，打包友好；驱动在 db_checkers 内延迟导入。
     "PyMySQL>=1.1",
     "redis>=5.0",
+    # 项目配置包导出/导入的口令加密（scrypt + AES-256-GCM）。
+    # 有 cp311+ 各平台 wheel，不需要 Rust 工具链；打包脚本需 --include-package=cryptography。
+    "cryptography>=45",
 ]
 
 [project.scripts]
