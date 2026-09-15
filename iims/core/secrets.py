@@ -129,6 +129,23 @@ def _remove_quietly(path: Path) -> None:
         os.unlink(path)
 
 
+def _fsync_directory(path: Path) -> None:
+    """把目录项本身刷盘，让 ``os.replace`` 的结果在掉电后仍然成立。
+
+    只 fsync 文件是不够的：内容落了盘、但"文件名叫 secret.key"这个目录项可能还在页缓存里。
+    对密钥文件这不是学术问题——**rekey 协议**是"先暂存新密钥 → 一个事务内重加密 → replace"，
+    若 replace 没持久化，掉电后就是"密文已用新密钥、文件还是旧密钥"，全部密文永久解不开。
+    Windows 不允许以目录为对象 fsync（打不开目录），那里跳过——代价是同样的窗口，
+    但目标平台是 Linux。
+    """
+    with contextlib.suppress(OSError):
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+
+
 def _write_private(path: Path, text: str) -> None:
     """原子地以 0600 写入：同目录临时文件 → write/flush/fsync → ``os.replace`` → chmod。
 
@@ -152,6 +169,7 @@ def _write_private(path: Path, text: str) -> None:
             os.fsync(handle.fileno())
         os.replace(tmp, path)
         os.chmod(path, 0o600)  # 临时文件已是 0600；显式 chmod 同时修掉过宽的旧权限
+        _fsync_directory(path)
     except BaseException:
         _remove_quietly(tmp)
         raise
