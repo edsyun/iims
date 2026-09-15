@@ -14,9 +14,11 @@ pytest.importorskip("httpx")
 
 from iims.core import auth as core_auth  # noqa: E402
 from iims_server import db, paths, rbac  # noqa: E402
+from iims_server.dao import audit as audit_dao  # noqa: E402
 from iims_server.dao import memberships as grants  # noqa: E402
 from iims_server.dao import users as users_dao  # noqa: E402
 from iims_server.dao.scope import for_projects  # noqa: E402
+from tests.conftest import extract_csrf  # noqa: E402
 
 
 @pytest.fixture
@@ -77,7 +79,13 @@ def test_membership_listing_is_scope_gated(server_app, two_projects):
 
 
 def test_scope_from_empty_grants_sees_nothing(server_app, two_projects, no_grant_user):
-    """没有授权 ≠ 看到全部：新用户必须看到空结果（即使这两个项目确实存在）。"""
+    """没有授权 ≠ 看到全部：无授权用户的 scope 必须"受限且什么都看不到"。
+
+    ``two_projects`` 在这里是**装饰性**的：``scope.allows()`` 只读 Scope 对象、不查库，
+    真正让这条非空跑的是 ``is_unrestricted is False``（把 ``scope_for_user`` 的非超管分支
+    写成 ``all_scope()``，这条立刻红）。真正需要"库里确实存在项目"的是它的接口层孪生用例
+    ``test_home_page_shows_nothing_without_grants``。
+    """
     carol, _ = no_grant_user
     conn = db.connect(paths.db_file())
     scope = rbac.scope_for_user(carol, grants.roles_of(conn, carol.id))
@@ -169,16 +177,134 @@ def test_admin_pages_are_404_for_project_admin(server_app, two_projects, login, 
     conn.close()
     login("alice", two_projects["password"])
     for path in ("/admin/users", "/admin/grants", "/admin/audit"):
-        assert server_client.get(path).status_code == 404
+        response = server_client.get(path)
+        assert response.status_code == 404
+        # 被能力拦下 ⇒ 应用统一渲染的 404 页（路由**确实存在**）；未知路径才是框架默认的
+        # JSON 404。这条同时是非空跑护栏：admin 路由没挂载时会变成 application/json。
+        assert response.headers["content-type"].startswith("text/html")
+
+
+def test_admin_pages_are_200_for_superadmin(
+    server_app, two_projects, server_admin, login, server_client
+):
+    """正向对照：同一批路径超管必须 200。
+
+    没有这条，上面的 404 断言在"admin 路由根本没挂载"时**条件恒真**也照样过。
+    """
+    admin, password = server_admin
+    login(admin.username, password)
+    for path in ("/admin/users", "/admin/grants", "/admin/audit"):
+        assert server_client.get(path).status_code == 200, path
+
+
+def _admin_write_requests(user_id: str) -> list[tuple[str, dict]]:
+    """管理面**全部**写路由（用户管理 5 条 + 授权 2 条）+ 能让它"看起来能成功"的字段。
+
+    越权时这些字段一个都不该生效——写路由的 404 半边必须在**本套件**里独立成立，
+    不能靠"去 Task 15/16 的模块翻"。
+    """
+    return [
+        (
+            "/admin/users",
+            {
+                "username": "mallory",
+                "password": "Secret123456",
+                "confirm_password": "Secret123456",
+            },
+        ),
+        (f"/admin/users/{user_id}/enable", {}),
+        (f"/admin/users/{user_id}/disable", {}),
+        (f"/admin/users/{user_id}/reset-password", {"password": "Secret123456"}),
+        (f"/admin/users/{user_id}/delete", {}),
+        ("/admin/grants", {"user_id": user_id, "project_id": "p-0002", "role_code": "viewer"}),
+        (f"/admin/grants/{user_id}/revoke", {"project_id": "p-0001"}),
+    ]
+
+
+def _admin_state(user_id: str) -> tuple:
+    """管理面写路由能碰到的全部状态：用户数、目标用户整行、授权行、审计条数。"""
+    conn = db.connect(paths.db_file())
+    state = (
+        users_dao.count(conn),
+        users_dao.get(conn, user_id),
+        sorted((m.user_id, m.project_id, m.role_code) for m in grants.list_all(conn)),
+        audit_dao.count(conn),
+    )
+    conn.close()
+    return state
+
+
+def test_admin_write_routes_are_404_for_non_superadmin(
+    server_app, two_projects, login, server_client
+):
+    """非超管拿**有效**会话 CSRF 打管理面全部写路由：全部 404，且一个副作用都不许有。
+
+    token 刻意从 ``/me`` 取一个**有效**的会话 CSRF：否则请求会被 CSRF 的 400 提前挡下，
+    用例就"靠别的机制侥幸通过"了（Task 15/16 同一先例）。
+    """
+    alice = two_projects["alice"]
+    login("alice", two_projects["password"])
+    token = extract_csrf(server_client.get("/me").text)
+    assert token, "/me 没有可提交的 csrf_token"
+
+    # 快照取在登录**之后**：登录自己会写一条审计，不能算成越权的副作用。
+    before = _admin_state(alice.id)
+
+    for url, data in _admin_write_requests(alice.id):
+        response = server_client.post(url, data={"csrf_token": token, **data}, follow_redirects=False)
+        assert response.status_code == 404, f"{url} 没校验能力，返回 {response.status_code}"
+        assert response.headers["content-type"].startswith("text/html"), url
+
+    assert _admin_state(alice.id) == before, "越权写入产生了副作用"
+
+
+def test_admin_write_404_has_no_existence_oracle(server_app, two_projects, login, server_client):
+    """同一条真实写路由下，"存在的用户 id"与"不存在的 id"响应必须完全一致。
+
+    这是"不泄露存在性"的**精确**版本：能力依赖发生在 ``_target_or_404`` **之前**，所以非超管
+    视角下"这个用户存在吗"无从判断。哪天把能力检查挪到目标查询之后，两者就会分叉
+    （一个 404、一个 200 中文错误页），这条立刻红。
+    """
+    login("alice", two_projects["password"])
+    token = extract_csrf(server_client.get("/me").text)
+    existing = server_client.post(
+        f"/admin/users/{two_projects['alice'].id}/disable",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    missing = server_client.post(
+        "/admin/users/no-such-user-id-at-all/disable",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert existing.status_code == missing.status_code == 404
+    # 字节相等是"无存在性 oracle"的充要断言：404 页的文案刻意把"页面不存在"与"你没有权限"
+    # 合在一句里（"页面不存在，或你没有访问它的权限。"），两种 id 的响应因此无从区分。
+    assert existing.text == missing.text
+    # 同上面的非空跑护栏：路由确实存在（被权限拦下 ⇒ 应用渲染的 404 页）。
+    assert existing.headers["content-type"].startswith("text/html")
 
 
 def test_admin_responses_do_not_leak_existence(server_app, two_projects, login, server_client):
-    """越权与"不存在"必须给同样的响应：都 404，页面上不出现"无权限"这类区别信息。"""
+    """越权与"路径不存在"必须都是 404，且页面不带"无权限"/403 这类差别标记。
+
+    精确口径（**别**过度声明成"响应字节相同"）：
+    1. 保证：两者状态码同为 404，页面不出现 403 或「无权限」之类标记；
+    2. 保证：不泄露"目标资源是否存在"——见 ``test_admin_write_404_has_no_existence_oracle``；
+    3. 已知差异（有意不修）：未知路由是**框架默认 JSON 404**，而权限 404 是应用统一渲染的
+       404 页（``app.py`` 的 ``PermissionError`` 处理器）。这个 content-type 差异只暴露
+       "这条路径是不是一条真实路由"，不暴露资源存在性；要做到字节级一致就得连"是否登录"
+       都藏掉（未知路径没有路由匹配 ⇒ ``get_current_user`` 不跑 ⇒ 导航栏不渲染），收益不抵
+       ——未知路径返回 JSON 在服务器渲染应用里本就是体验瑕疵，一并归 S6 打磨。
+    """
     login("alice", two_projects["password"])
     forbidden = server_client.get("/admin/users")
     missing = server_client.get("/no-such-page-at-all")
     assert forbidden.status_code == missing.status_code == 404
-    assert "无权限" not in forbidden.text
+    assert "无权限" not in forbidden.text and "403" not in forbidden.text
+    # 被权限拦下 ⇒ 应用渲染的 404 页（路由确实存在）。这也是本用例的非空跑护栏：
+    # admin 路由没挂载时会退化成框架 JSON 404（见上面第 3 条）。
+    assert forbidden.headers["content-type"].startswith("text/html")
 
 
 # ---------- 接口层：首页端到端（两用户两项目互相看不到） ----------
