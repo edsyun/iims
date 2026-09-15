@@ -216,3 +216,23 @@ def test_bool_iterations_falls_open_on_desktop(auth_dir):
         encoding="utf-8",
     )
     assert auth.verify_password("anything") is True
+
+
+def test_make_password_record_reads_iterations_at_call_time(monkeypatch):
+    """``iterations`` 默认取调用时的现值，而不是定义时绑定的常量。
+
+    这不是洁癖：Task 9/10 的服务端用例需要把迭代次数调低来跑得快（否则每次登录 26 万次派生），
+    若默认值在定义时就被绑死，monkeypatch ``auth.ITERATIONS`` 会静默失效——测试变慢且没人知道为什么。
+    """
+    monkeypatch.setattr(auth, "ITERATIONS", 1000)
+    assert auth.make_password_record("Secret123")["iterations"] == 1000
+    assert auth.verify_password_record("Secret123", auth.make_password_record("Secret123")) is True
+    # 显式传入的值仍然优先
+    assert auth.make_password_record("Secret123", iterations=2000)["iterations"] == 2000
+
+
+def test_make_password_record_rejects_invalid_iterations():
+    """不能生成一个自己都验不过的记录（与 verify_password_record 的判据对齐）。"""
+    for bad in (True, 0, -5):
+        with pytest.raises(ValueError):
+            auth.make_password_record("Secret123", iterations=bad)

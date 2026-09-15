@@ -119,15 +119,23 @@ def _derive(password: str, salt: bytes, iterations: int, key_bytes: int) -> byte
 
 
 def make_password_record(
-    password: str, *, iterations: int = ITERATIONS, salt: bytes | None = None
+    password: str, *, iterations: int | None = None, salt: bytes | None = None
 ) -> dict:
     """生成可入库的密码记录（**不含** enabled）；不读写文件、不依赖全局路径。
 
     ``salt`` 可显式传入以得到确定性结果（测试用）；默认每次随机。
     服务端把它整份存进 ``user.password_json`` 列。
+
+    ``iterations`` 默认取**调用时**的 ``ITERATIONS`` 现值（不是定义时绑定的常量）：
+    与 AGENTS.md §2 第 5 条"按现值计算"同一条约定——用例可以把 ``ITERATIONS`` 调低来跑得快，
+    Task 9/10 的服务端用例正需要这一点。显式传入的值优先。
     """
     if not (password or "").strip():
         raise ValueError("密码不能为空")
+    iterations = ITERATIONS if iterations is None else iterations
+    # 与 verify_password_record 的判据保持一致：不能生成一个自己都验不过的记录
+    if not isinstance(iterations, int) or isinstance(iterations, bool) or iterations <= 0:
+        raise ValueError("PBKDF2 迭代次数非法")
     salt = os.urandom(_SALT_BYTES) if salt is None else salt
     return {
         "version": 1,
