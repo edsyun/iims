@@ -14,6 +14,24 @@
 收益依然真实：明文密码从"散布在数据库文件与每份备份里"收敛到
 "**一个 600 权限的密钥文件 + 进程内存**"。
 
+**记录绑定（AAD）是必填项**：``encrypt`` / ``decrypt`` 的 ``aad`` 没有默认值，
+想"不做跨行绑定"必须显式传 ``aad=""``——默认值会让漏传从编译期问题变成静默的安全缺口。
+规范格式只有一个构造点：``record_aad()``。
+
+异常口径（调用方按这个分类 ``except``，不要再各自拼接）：
+
+- ``KeyMissingError``：那里什么都没有（文件不存在）；
+- ``KeyExistsError``：路径被占用且拒绝覆盖（含"占用者已损坏、需要 overwrite=True 重建"）；
+- ``KeyInvalidError``：读到的或传入的**内容**不合法（长度/类型/编码/是个目录）；
+- ``DecryptError``：密文、密钥或 AAD 对不上（含密文不是字符串/为空）。
+
+密钥轮换（``rekey``）协议——原子写让"先换文件再重加密"这种顺序不再必要：
+
+1. 在新路径 ``secret.key.new`` 上写好新密钥（同密钥幂等重写也走同一条原子路径）；
+2. 在一个 SQLite 事务里把所有密文用新密钥重加密（失败就整体回滚）；
+3. 事务提交后 ``os.replace("secret.key.new", "secret.key")`` 落定。
+   因此轮换**根本不需要** ``overwrite=True``；那个开关只是文件已损坏/丢失时的恢复逃生口。
+
 **本模块刻意不读任何全局路径**：密钥路径由调用方传入（服务端读 ``/etc/iims/secret.key``，
 测试传 tmp_path）——core 的路径约定是"按现值计算"，这里更进一步：它根本不知道路径。
 
@@ -23,6 +41,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import os
 from pathlib import Path
@@ -34,11 +53,13 @@ __all__ = [
     "KEY_BYTES",
     "NONCE_BYTES",
     "VERSION",
+    "FINGERPRINT_CHARS",
     "SecretError",
     "KeyMissingError",
     "KeyInvalidError",
     "KeyExistsError",
     "DecryptError",
+    "record_aad",
     "generate_key",
     "write_key",
     "load_key",
@@ -53,6 +74,8 @@ KEY_BYTES = 32
 NONCE_BYTES = 12
 #: 密文格式版本（写进 token 前缀，便于将来换算法时并存）
 VERSION = 1
+#: ``key_fingerprint`` 展示的十六进制位数（``doctor`` 的显示宽度）
+FINGERPRINT_CHARS = 16
 
 
 class SecretError(Exception):
@@ -60,19 +83,32 @@ class SecretError(Exception):
 
 
 class KeyMissingError(SecretError):
-    """密钥文件不存在或读不到。"""
+    """密钥文件不存在或读不到（那里什么都没有）。"""
 
 
 class KeyInvalidError(SecretError):
-    """密钥内容非法（类型 / 长度不对，或不是十六进制）。"""
+    """读到的或传入的内容非法：类型 / 长度不对、不是十六进制，或路径是个目录。"""
 
 
 class KeyExistsError(SecretError):
-    """密钥文件已存在且内容不同：拒绝静默覆盖（会让既有密文永久解不开）。"""
+    """密钥路径已被占用且拒绝覆盖：内容不同，或既有内容已损坏需 overwrite=True 重建。"""
 
 
 class DecryptError(SecretError):
-    """解密失败：版本不支持、密文格式坏、密钥不匹配或被篡改。"""
+    """解密失败：密文为空/非字符串/版本不支持/格式坏/密钥不匹配/AAD 对不上/被篡改。"""
+
+
+def record_aad(record_id: int | str, project_id: int | str) -> str:
+    """记录绑定的 AAD，**唯一**构造点：``<记录id>:<项目id>``。
+
+    跨行挪用防护全靠它：A 行的密文挪到 B 行时因为 AAD 不同而解密失败。
+    多个调用点各自手拼格式，迟早会出现分隔符/顺序不一致，症状是"密钥没错却解密失败"——
+    那正是最难查的一类故障。
+
+    SQLite 的行 id / 项目 id 都是整数，不含 ``:``，所以这个分隔符在实践中不会产生歧义
+    （因此也不需要转义）。
+    """
+    return f"{record_id}:{project_id}"
 
 
 def generate_key() -> bytes:
@@ -81,55 +117,93 @@ def generate_key() -> bytes:
 
 
 def _require_key(key: bytes) -> None:
-    if not isinstance(key, (bytes, bytearray)):
+    if not isinstance(key, bytes):
         raise KeyInvalidError(f"密钥必须是 bytes，实际类型：{type(key).__name__}")
     if len(key) != KEY_BYTES:
         raise KeyInvalidError(f"密钥必须是 {KEY_BYTES} 字节，实际 {len(key)} 字节")
 
 
+def _remove_quietly(path: Path) -> None:
+    """清理临时文件；清理失败不能盖掉真正的异常（那会让调用方看到误导性的错误）。"""
+    with contextlib.suppress(OSError):
+        os.unlink(path)
+
+
 def _write_private(path: Path, text: str) -> None:
-    """以 0600 写入：先按 0600 创建，再显式 chmod（避免 umask 放宽权限或修掉过宽的旧权限）。"""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    """原子地以 0600 写入：同目录临时文件 → write/flush/fsync → ``os.replace`` → chmod。
+
+    就地截断写在掉电/被杀时会留下半个文件，**旧密钥已丢**，因此所有密文永久解不开；
+    连"同密钥幂等重写"这条配置管理每次都会走的路也一样。原子替换保证任何失败下
+    ``path`` 要么是旧内容、要么是新内容，绝不会是中间态。
+    """
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}-{os.urandom(4).hex()}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         handle = os.fdopen(fd, "w", encoding="utf-8")
     except BaseException:
         # fd 的所有权只在 fdopen 成功那一刻才转移；失败时仍归调用方，必须自己关，否则泄漏
         os.close(fd)
+        _remove_quietly(tmp)
         raise
     try:
         with handle:
             handle.write(text)
-    finally:
-        os.chmod(path, 0o600)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        os.chmod(path, 0o600)  # 临时文件已是 0600；显式 chmod 同时修掉过宽的旧权限
+    except BaseException:
+        _remove_quietly(tmp)
+        raise
 
 
 def write_key(path: Path, key: bytes, *, overwrite: bool = False) -> None:
-    """把密钥写成十六进制文本（便于备份与肉眼核对），权限 0600。
+    """把密钥写成十六进制文本（便于备份与肉眼核对），**POSIX 权限 0600**。
 
     **默认拒绝覆盖内容不同的既有密钥**：换掉密钥，库里所有密文立刻永久解不开，
-    静默截断等于无声的数据丢失。同一把密钥重复写入是幂等的（配置管理重跑无副作用）；
-    确实要轮换时显式传 ``overwrite=True``。
+    静默截断等于无声的数据丢失。同一把密钥重复写入是幂等的（配置管理重跑无副作用）。
+
+    轮换请走"暂存新密钥 → 一个事务内重加密 → ``os.replace`` 落定"的协议（见模块文档），
+    那条路不需要这个开关；``overwrite=True`` 只是既有文件损坏/丢失时的**恢复逃生口**。
+
+    已知并接受的局限：exists → compare → replace 三步之间对被占用路径的检查是 TOCTOU 的，
+    两个配置管理进程在同一台机器上并发跑才会撞上；单机 provisioning 由运维串行执行，
+    这里**刻意不加锁**（加锁的复杂度与故障模式都不值得）。
     """
     _require_key(key)
     path = Path(path)
     if path.exists() and not overwrite:
-        existing = load_key(path)
-        if existing != bytes(key):
+        try:
+            existing = load_key(path)
+        except SecretError as exc:
+            # 占用者已损坏（含"路径是个目录"）：调用方只 except KeyExistsError 也应该被拦住
+            raise KeyExistsError(
+                f"密钥路径已被占用且内容已损坏：{path}（{exc}）；"
+                "确认要重建请显式传 overwrite=True"
+            ) from exc
+        if existing != key:
             raise KeyExistsError(
                 f"密钥文件已存在且内容不同：{path}；覆盖它会使既有密文永久无法解密，"
-                "确认要换密钥请显式传 overwrite=True"
+                "确认要换密钥请走 rekey 协议，或显式传 overwrite=True"
             )
     path.parent.mkdir(parents=True, exist_ok=True)
     _write_private(path, key.hex() + "\n")
 
 
 def load_key(path: Path) -> bytes:
-    """读取密钥；缺失抛 ``KeyMissingError``，内容非法抛 ``KeyInvalidError``。"""
+    """读取密钥；缺失抛 ``KeyMissingError``，内容非法抛 ``KeyInvalidError``。
+
+    读文件用 ``utf-8-sig``：这份文件会被备份/恢复到另一台机器，途经 Windows 编辑器时
+    可能带上 UTF-8 BOM——BOM 不该让一把完好的密钥变成"内容非法"。
+    """
     path = Path(path)
     try:
-        text = path.read_text(encoding="utf-8").strip()
+        text = path.read_text(encoding="utf-8-sig").strip()
     except FileNotFoundError as exc:
         raise KeyMissingError(f"密钥文件不存在：{path}") from exc
+    except IsADirectoryError as exc:
+        # 路径其实存在，报 KeyMissingError 会误导调用方去"创建"它
+        raise KeyInvalidError(f"这是一个目录，不是密钥文件：{path}") from exc
     except (OSError, UnicodeDecodeError) as exc:
         raise KeyMissingError(f"密钥文件无法读取：{path}（{exc}）") from exc
     try:
@@ -142,34 +216,63 @@ def load_key(path: Path) -> bytes:
 
 
 def key_fingerprint(key: bytes) -> str:
-    """密钥指纹（16 位十六进制）：``doctor`` 用来确认"备份里的密钥是不是这一把"。"""
+    """密钥指纹（``FINGERPRINT_CHARS`` 位十六进制）：``doctor`` 用来确认"备份里的密钥是不是这一把"。"""
     _require_key(key)
-    return hashlib.sha256(key).hexdigest()[:16]
+    return hashlib.sha256(key).hexdigest()[:FINGERPRINT_CHARS]
 
 
 def _aad(text: str) -> bytes:
-    return (text or "").encode("utf-8")
+    if not isinstance(text, str):
+        # aad 是必填参数，绝不能在这里把 None 悄悄变成""——那等于绕过了记录绑定
+        raise TypeError(f"AAD 必须是字符串，实际类型：{type(text).__name__}")
+    return text.encode("utf-8")
 
 
-def encrypt(plaintext: str, key: bytes, *, aad: str = "") -> str:
+def encrypt(plaintext: str, key: bytes, *, aad: str) -> str:
     """加密为 ``v1.<base64url(nonce || 密文+tag)>``。
 
     ``aad``（附加认证数据）**不加密但参与认证**：把 A 行的密文挪到 B 行时，
-    只要两行的 ``aad`` 不同，解密就会失败。服务端约定传 ``"<记录id>:<项目id>"``。
+    只要两行的 ``aad`` 不同，解密就会失败。服务端约定传 ``record_aad(记录id, 项目id)``。
+
+    ``aad`` **必填、没有默认值**：不绑定记录就显式传 ``aad=""``，让这个选择在调用处可见。
+    ``""`` 的语义是"不做跨记录绑定"。
+
+    ``plaintext`` 必须是 ``str``：``None`` 会被拒绝（``TypeError``），
+    因为"NULL 还是空串"是 DAO 的决策，加密层替它猜会把 None 的 bug 伪装成
+    "有人故意设了个空密码"。空串 ``""`` 是合法值，照常往返。
     """
+    if not isinstance(plaintext, str):
+        raise TypeError(
+            f"明文必须是字符串，实际类型：{type(plaintext).__name__}；"
+            "NULL 与空串的取舍由调用方（DAO）决定"
+        )
     _require_key(key)
     nonce = os.urandom(NONCE_BYTES)
-    blob = AESGCM(key).encrypt(nonce, (plaintext or "").encode("utf-8"), _aad(aad))
+    blob = AESGCM(key).encrypt(nonce, plaintext.encode("utf-8"), _aad(aad))
     return f"v{VERSION}." + base64.urlsafe_b64encode(nonce + blob).decode("ascii")
 
 
-def decrypt(token: str, key: bytes, *, aad: str = "") -> str:
-    """解密 ``encrypt()`` 产出的 token；任何异常一律变成 ``DecryptError``（不泄露细节）。"""
+def decrypt(token: str, key: bytes, *, aad: str) -> str:
+    """解密 ``encrypt()`` 产出的 token；**token 层面的**任何失败一律变成 ``DecryptError``
+    （密文为空/非字符串/版本不支持/格式坏/密钥不匹配/AAD 对不上/被篡改），且不泄露细节。
+
+    密钥长度或类型不对仍抛 ``KeyInvalidError``（那是配置错误，不是密文问题）；
+    ``aad`` 非字符串抛 ``TypeError``。``aad`` 必填，必须与加密时逐字节相同；
+    不绑定记录就显式传 ``aad=""``。
+    """
     _require_key(key)
-    prefix, _, body = (token or "").partition(".")
+    if token is None:
+        raise DecryptError("密文为空（该字段未设置）")
+    if not isinstance(token, str):
+        raise DecryptError(f"密文必须是字符串，实际类型：{type(token).__name__}")
+    prefix, _, body = token.partition(".")
     if prefix != f"v{VERSION}":
         raise DecryptError(f"不支持的密文版本：{prefix or '（空）'}")
     try:
+        # 这里刻意保持宽容（接受 +/、杂散字符、多余 padding）：密文来自我们自己的库，
+        # 宽松解码没有安全收益，却能让"被邮件/聊天工具折行过"的 token 仍然可用。
+        # 代价是 token 字符串**不是规范形式**——同一段密文可能有多种写法，
+        # 因此任何地方都不得用字符串相等来判断"是不是同一份密文"。
         raw = base64.urlsafe_b64decode(body.encode("ascii"))
     except (ValueError, UnicodeEncodeError) as exc:
         raise DecryptError("密文不是合法 base64") from exc
