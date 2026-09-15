@@ -19,6 +19,7 @@ from iims.core import secrets as core_secrets
 
 from .. import auth as server_auth
 from .. import db, paths
+from ..coreenv import bind_core_paths
 from ..dao import users as users_dao
 from . import deps
 from .rendering import render
@@ -47,6 +48,12 @@ def create_app(*, master_key: bytes, cookie_secure: bool = True) -> FastAPI:
     app.state.cookie_secure = cookie_secure
     # 用户读取留一个可替换点：测试要注入假用户时不必碰 SQL
     app.state.get_user = users_dao.get
+    # 进程装配期一次把 core 的路径全局钉到服务端数据目录：core 的默认值是桌面端的
+    # （config.REPORTS_DIR 默认 ~/Documents/巡检报告，config.DATA_DIR 默认平台应用目录），
+    # 不绑就会往运维的家目录写。**只在这里调一次**——请求里改全局在单 worker 多用户下会串项目。
+    # 放在 app.state 赋值之后、`_dummy_record()` 预热之前：装配期所有"改进程全局"的动作集中
+    # 一处，且早于任何会真正干活的 core 调用（预热是 CPU 开销，与路径无关）。
+    bind_core_paths()
     # 预热"陪跑用的假密码记录"：它自己要先跑一次 PBKDF2 才能构造出来，不预热的话进程内
     # **第一次**未知用户登录约 2 倍慢（37.5ms vs 18.4ms），是用户名枚举的时序缺口。
     server_auth._dummy_record()

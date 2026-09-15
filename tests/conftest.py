@@ -1,6 +1,6 @@
 """pytest 全局夹具：隔离会碰到真实用户目录的进程级全局。
 
-目前有两处需要全局隔离：
+目前有三处需要全局隔离：
 
 1. `storage.SETTINGS_DIR`（「数据存储目录设置」的固定位置）。它默认指向平台默认应用
    目录（真实用户目录）；开发机上若恰好存在该文件，CLI / 启动流程的用例就会读到真实
@@ -9,16 +9,46 @@
    它们默认指向 /var/lib/iims 与 /etc/iims；若不清掉，任何用例都可能意外写到这两个
    真实系统目录。服务端的路径函数按「调用时的现值」读环境变量，所以这里 setenv 就够，
    不需要去 patch 模块内部符号。
+3. `core` 的六个路径全局（Task 2 起由 `iims_server.coreenv.bind_core_paths()` 在
+   `create_app` 装配期写入）。它们是**直接赋值**，`monkeypatch` 记不到；不还原就会让
+   后面的用例读写上一个用例已被删除的临时目录。这里统一在用例前后取一次现值来还原。
 """
 
 import pytest
 
 import iims.core.storage as storage
 
+#: (模块, 属性名)：`bind_core_paths()` 会写、且必须按用例还原的全部路径全局。
+#: 与 `iims_server/coreenv.py` 一一对应；新增持有者时两边一起改（AGENTS.md §2 第 8 条）。
+_CORE_PATH_GLOBALS = (
+    ("iims.core.config", "DATA_DIR"),
+    ("iims.core.config", "REPORTS_DIR"),
+    ("iims.core.config", "TARGETS_PATH"),
+    ("iims.core.config", "SHARE_PATH"),
+    ("iims.core.config", "ACTIVE_PROJECT"),
+    ("iims.core.db_config", "DATA_DIR"),
+    ("iims.core.report", "REPORTS_DIR"),
+)
+
 
 @pytest.fixture(autouse=True)
 def _isolate_settings_dir(monkeypatch, tmp_path):
     monkeypatch.setattr(storage, "SETTINGS_DIR", tmp_path / "settings")
+
+
+@pytest.fixture(autouse=True)
+def _restore_core_path_globals(monkeypatch):
+    """把 core 的路径全局还原到用例开始前的值。
+
+    autouse 夹具在其它夹具（含 `server_app`）之前建立，所以它在 `create_app` 绑定
+    **之前**取到原始值，用例结束时再写回——`server_app` 留下的绑定因此不会泄漏给
+    下一个用例。`ACTIVE_PROJECT` 同样还原，顺带落实「用例结束必须复位」的既有约定。
+    """
+    import importlib
+
+    for module_name, attribute in _CORE_PATH_GLOBALS:
+        module = importlib.import_module(module_name)
+        monkeypatch.setattr(module, attribute, getattr(module, attribute))
 
 
 @pytest.fixture(autouse=True)
