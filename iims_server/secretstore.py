@@ -22,13 +22,21 @@
 ``iims_server.paths.secret_key_file()``（``IIMS_SECRET_KEY_PATH``），缺失或损坏都返回
 ``None``，交给页面降级。
 
-只依赖 ``core.secrets``（**复用**，不在服务端重写 AES-GCM）与 ``iims_server.paths``（纯标准库）。
+只依赖 ``core.secrets``（**复用**，不在服务端重写 AES-GCM）、``iims_server.paths`` 与标准库
+``logging``。日志是本包**首次**引入（`iims_server/` 其余模块还没有 logging）：`decrypt_or_reason`
+的兜底分支必须可观测，否则将来 ``core`` API 漂移只会表现成"页面突然变成不可读"而无人知道。
+日志**只打 token 的类型名**，绝不打 token 值（那可能含密文）。
 """
 
 from __future__ import annotations
 
+import logging
+
 from iims.core import secrets as core_secrets
 from iims_server import paths
+
+#: 只打类型名与固定文案，**绝不打 token 值**（密文进日志等于把密文搬到另一处）。
+_logger = logging.getLogger(__name__)
 
 __all__ = [
     "NOT_SET",
@@ -87,13 +95,19 @@ def decrypt_or_reason(
     - 密钥没问题但解不开（AAD 对不上、被篡改、格式坏）→ ``(False, "密文无法解密…")``；
     - 能解开 → ``(True, 明文)``。
 
-    页面拿这个函数的返回值就能渲染"已设置 / 未设置 / 密钥不可读"三态，不会 500。
+    页面拿这个函数的返回值就能渲染"已设置 / 未设置 / 密钥不可读"三态，不会 500。末尾的
+    ``except Exception`` 是 core API 漂移的兜底（现实契约输入下 core 自己已把 token 类型/格式/
+    空串归一成 `DecryptError`、key 问题归一成 `KeyInvalidError`，所以对 ``str|bytes|None``
+    走不到）：命中时**先记一条 ERROR 日志再降级**（只打 token 类型名，绝不打值），
+    免得"页面突然变成不可读"成为无人知道的静默故障。
     """
-    if token == "":
-        return False, NOT_SET
-    if key is None:
-        return False, KEY_UNREADABLE
     try:
+        # 空串判断也放进 try：`token == ""` 遇到 `__eq__` 抛异常的 token 会逃出去，
+        # 而"绝不抛到页面"是硬契约，必须在**字面上**也成立。
+        if token == "":
+            return False, NOT_SET
+        if key is None:
+            return False, KEY_UNREADABLE
         return True, decrypt_secret(
             token, key, record_id=record_id, project_id=project_id
         )
@@ -104,8 +118,11 @@ def decrypt_or_reason(
         # KeyInvalidError（传进来的密钥长度/类型不对）：密钥层面的问题
         return False, KEY_UNREADABLE
     except Exception:
-        # 硬契约是"绝不抛到页面"：token/aad 类型异常等意外也只降级，
-        # 不把 500 带给用户（日志侧由调用方自行记录）。
+        # 硬契约是"绝不抛到页面"：意外异常也只降级，不把 500 带给用户。
+        # 但**不删兜底也不静默**——留痕，将来 core API 漂移才有人知道。
+        _logger.exception(
+            "decrypt_or_reason 意外失败：token 类型 %s", type(token).__name__
+        )
         return False, DECRYPT_FAILED
 
 

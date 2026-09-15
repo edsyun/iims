@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from iims.core import secrets as core_secrets
@@ -157,6 +159,56 @@ def test_decrypt_or_reason_never_raises_on_broken_ciphertext(key, token):
     ) == (False, secretstore.DECRYPT_FAILED)
 
 
+class _ExplodingEq(str):
+    """`__eq__` 抛异常的 token：任何"先比较、后进 try"的写法都会让它逃到页面上。
+
+    `str` 子类因此仍然是合法 token 类型（不是蓄意构造的恶意对象），用来把
+    "绝不抛到页面"这条硬契约钉在**字面**层面，而不只是"现实输入下成立"。
+    """
+
+    def __eq__(self, other: object) -> bool:  # type: ignore[override]
+        raise RuntimeError("token.__eq__ 抛异常")
+
+
+def test_token_with_exploding_equality_is_still_contained(key, caplog):
+    """空串判断在 `try` 内 → `token == ""` 自己抛异常时也被兜住（（False, 原因)，不逃）。"""
+    token = _ExplodingEq("v1.AAAA")
+
+    with caplog.at_level(logging.ERROR, logger="iims_server.secretstore"):
+        assert secretstore.decrypt_or_reason(
+            token, key, record_id=ITEM_A, project_id=PROJECT_X
+        ) == (False, secretstore.DECRYPT_FAILED)
+    assert "RuntimeError" in caplog.text  # 走的是兜底分支，不是别的 except
+
+
+def test_unexpected_failure_is_logged_but_still_degrades(monkeypatch, key, caplog):
+    """兜底分支**可观测**：core API 漂移（意外异常）→ 记 ERROR 日志 + 仍降级。
+
+    对现实契约输入（`str|bytes|None`）这段兜底是**死代码**——core 自己已把 token 类型/格式/空串
+    归一成 `DecryptError`、key 问题归一成 `KeyInvalidError`。只有 `core_secrets.decrypt` 行为漂移
+    （这里 monkeypatch 成抛 `RuntimeError`）才命中；正因为它是死代码，才必须留痕，否则 core 一改
+    就只会表现为"页面突然变成不可读"。
+    """
+    token = "v1.AAAA"
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("core API 漂移")
+
+    monkeypatch.setattr(core_secrets, "decrypt", _boom)
+
+    with caplog.at_level(logging.ERROR, logger="iims_server.secretstore"):
+        assert secretstore.decrypt_or_reason(
+            token, key, record_id=ITEM_A, project_id=PROJECT_X
+        ) == (False, secretstore.DECRYPT_FAILED)
+
+    records = [r for r in caplog.records if r.name == "iims_server.secretstore"]
+    assert len(records) == 1
+    assert records[0].levelno == logging.ERROR
+    assert records[0].getMessage() == "decrypt_or_reason 意外失败：token 类型 str"
+    # 硬要求：只打类型名与固定文案，**绝不**打 token 值（可能含密文）
+    assert token not in caplog.text
+
+
 def test_load_master_key_reads_env_path_at_call_time(monkeypatch, tmp_path):
     """`load_master_key` 按**调用时**的 `IIMS_SECRET_KEY_PATH` 读（路径绝不 import 期固化）。"""
     path = tmp_path / "etc" / "secret.key"
@@ -181,12 +233,13 @@ def test_load_master_key_swallows_invalid_content(monkeypatch, tmp_path):
     assert secretstore.load_master_key() is None
 
 
-def test_record_aad_rejects_colon():
+def test_aad_identifiers_are_colon_free():
     """守 §0.2 第 13 条的**前提**：喂给 `record_aad` 的标识都不含冒号。
 
     `core.secrets.record_aad` 只负责拼 `"<记录id>:<项目id>"`，本身**不校验**冒号——
     所以这条钉住的是标识本身：slug 由 `is_safe_slug` 的正则保证，检查项 id 是 `uuid4().hex`，
-    webhook 记录 id 是字符串常量。末尾的反证说明为什么这个前提不能破。
+    webhook 记录 id 是字符串常量。末尾的反证说明为什么这个前提不能破，以及为什么将来要改
+    `record_aad` 的编码必须**全链路**一起改（否则既有密文全解不开）。
     """
     from uuid import uuid4
 
