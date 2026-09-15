@@ -13,7 +13,17 @@ import sqlite3
 
 from .. import db
 
-__all__ = ["DEFAULTS", "get", "get_int", "get_bool", "set", "all"]
+__all__ = [
+    "DEFAULTS",
+    "get",
+    "get_int",
+    "get_bool",
+    "default",
+    "default_int",
+    "default_bool",
+    "set",
+    "all",
+]
 
 #: 全局设置默认值（规格 §15 U2~U5）
 DEFAULTS: dict[str, str] = {
@@ -40,12 +50,34 @@ def get(conn: sqlite3.Connection, key: str) -> str:
     return row["value"] if row else DEFAULTS[key]
 
 
+def _truthy(value: str) -> bool:
+    """字符串设置值的真假判定——**只此一处**（``get_bool`` / ``default_bool`` 共用）。"""
+    return value not in ("", "0", "false", "False")
+
+
 def get_int(conn: sqlite3.Connection, key: str) -> int:
     return int(get(conn, key))
 
 
 def get_bool(conn: sqlite3.Connection, key: str) -> bool:
-    return get(conn, key) not in ("", "0", "false", "False")
+    return _truthy(get(conn, key))
+
+
+def default(key: str) -> str:
+    """取**默认值**（不查库）。
+
+    给"拿到连接之前就要用默认值"的纯函数用：``iims_server/auth.py`` 的密码策略默认值
+    与这里保持同一来源，避免两处各写一个 10（漂移后运维调大下限也静默不生效）。
+    """
+    return DEFAULTS[_known(key)]
+
+
+def default_int(key: str) -> int:
+    return int(default(key))
+
+
+def default_bool(key: str) -> bool:
+    return _truthy(default(key))
 
 
 def set(conn: sqlite3.Connection, key: str, value: str) -> None:
