@@ -35,17 +35,30 @@ def _client_ip(request: Request) -> str:
 
 
 def _safe_next(target: str) -> str:
-    """只接受站内路径：挡掉 ``https://evil``、协议相对的 ``//evil``，以及 ``/\\evil``。
+    """只接受站内路径。**白名单式拒绝**，不依赖框架是否给 Location 转义。
 
-    最后一条容易漏：WHATWG URL 在 http(s) 下把反斜杠当斜杠解析，于是
-    ``Location: /\\evil.example`` 会被浏览器解析成 ``http://evil.example/``——
-    与 ``//evil`` 完全等价，同样能把用户送出站。实测
-    ``new URL("/\\\\evil.example/", "http://iims.internal/login")`` → ``http://evil.example/``。
+    拒绝四类：
+
+    1. 不以 ``/`` 开头（``https://evil``、``javascript:...``）；
+    2. 协议相对（``//evil``）；
+    3. 含反斜杠（``/\\evil``）——WHATWG URL 在 http(s) 下把 ``\\`` 当 ``/`` 解析；
+    4. **含 ASCII 控制字符或空白**（``/\\t/evil``、``/\\n//evil``）：WHATWG 解析器会在
+       解析前**剥掉** tab/LF/CR，于是 ``/\\t//evil`` 会变成 ``//evil`` 再变成 ``http://evil/``。
+
+    第 4 条为什么不靠"Starlette 会把 Location 转义成 %09"：评审实测当前确实如此
+    （``Location: /%09/evil.example/``，且浏览器不会先百分号解码再解析 authority），
+    所以**今天**没有可复现的越权跳转；但那等于把安全寄托在框架实现细节上，
+    哪天有人直接写 ``Location`` 头或者换了框架，它就变成真的开放重定向。
+    这里自己判死，代价一行。
     """
     target = (target or "").strip()
-    if target.startswith("/") and not target.startswith("//") and "\\" not in target:
-        return target
-    return "/"
+    if not target.startswith("/") or target.startswith("//"):
+        return "/"
+    if "\\" in target:
+        return "/"
+    if any(char < " " or char == "\x7f" for char in target):
+        return "/"
+    return target
 
 
 def _set_session_cookie(response, request: Request, token: str, ttl_hours: int) -> None:

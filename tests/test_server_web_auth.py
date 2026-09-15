@@ -363,3 +363,57 @@ def test_cookies_are_secure_when_cookie_secure_true(server_app, server_user):
         assert "httponly" in lowered
         assert "samesite=lax" in lowered
         assert client.get("/").status_code == 200
+
+
+def test_safe_next_rejects_control_chars_and_keeps_legit_paths():
+    """`_safe_next` 要自己判死，而不是靠框架给 Location 转义。
+
+    含 tab/LF/CR 的值看起来"以 / 开头"，但 WHATWG 解析器会在解析前剥掉它们，
+    于是 ``/\\t//evil`` 等价于 ``//evil``。评审实测当前 Starlette 会把 Location 转义成
+    ``%09`` 从而侥幸安全，但那把安全寄托在框架实现细节上——这里直接拒绝。
+    """
+    from iims_server.web.routes_auth import _safe_next
+
+    for bad in (
+        "\t//evil",
+        "\n//evil",
+        "/\t/evil",
+        "/\t//evil",
+        "/\n/evil",
+        "/\r/evil",
+        "/\x7f/evil",
+        "//evil",
+        "///evil",
+        "/\\evil",
+        "\\evil",
+        "https://evil",
+        "javascript:alert(1)",
+        "",
+    ):
+        assert _safe_next(bad) == "/", f"应当被拒绝：{bad!r}"
+    for good in ("/", "/me", "/projects/p-0001", "/ok?x=1&y=2", "/a#frag"):
+        assert _safe_next(good) == good, f"应当保留：{good!r}"
+
+
+def test_wrong_password_rerender_carries_a_matching_token(server_client, server_user):
+    """登录失败重渲染也必须带**非空且与 cookie 一致**的 token。
+
+    这条钉住"报错后重试还能成功"——初稿那个 bug（表单里 token 为空）在错误路径上更隐蔽：
+    成功路径有 cookie 兜着，重试路径会一直 400 到用户手动刷新页面为止。
+    """
+    user, _ = server_user
+    page = server_client.get("/login")
+    response = server_client.post(
+        "/login",
+        data={
+            "username": user.username,
+            "password": "definitely-wrong",
+            "csrf_token": _extract_csrf(page.text),
+            "next": "/",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 200
+    token = _extract_csrf(response.text)
+    assert token, "失败重渲染时 csrf_token 不能为空"
+    assert token == server_client.cookies.get(deps.CSRF_COOKIE)
