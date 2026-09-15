@@ -9,26 +9,15 @@
    它们默认指向 /var/lib/iims 与 /etc/iims；若不清掉，任何用例都可能意外写到这两个
    真实系统目录。服务端的路径函数按「调用时的现值」读环境变量，所以这里 setenv 就够，
    不需要去 patch 模块内部符号。
-3. `core` 的六个路径全局（Task 2 起由 `iims_server.coreenv.bind_core_paths()` 在
-   `create_app` 装配期写入）。它们是**直接赋值**，`monkeypatch` 记不到；不还原就会让
-   后面的用例读写上一个用例已被删除的临时目录。这里统一在用例前后取一次现值来还原。
+3. `core` 的六处路径全局 + `ACTIVE_PROJECT`（Task 2 起由
+   `iims_server.coreenv.bind_core_paths()` 在 `create_app` 装配期写入）。它们是**直接赋值**，
+   `monkeypatch` 记不到；不复位就会让后面的用例读写上一个用例已被删除的临时目录。
+   这里在用例**前后各重绑一次**（按当时的 `IIMS_DATA_DIR` 现值现算，不写回陈旧的快照）。
 """
 
 import pytest
 
 import iims.core.storage as storage
-
-#: (模块, 属性名)：`bind_core_paths()` 会写、且必须按用例还原的全部路径全局。
-#: 与 `iims_server/coreenv.py` 一一对应；新增持有者时两边一起改（AGENTS.md §2 第 8 条）。
-_CORE_PATH_GLOBALS = (
-    ("iims.core.config", "DATA_DIR"),
-    ("iims.core.config", "REPORTS_DIR"),
-    ("iims.core.config", "TARGETS_PATH"),
-    ("iims.core.config", "SHARE_PATH"),
-    ("iims.core.config", "ACTIVE_PROJECT"),
-    ("iims.core.db_config", "DATA_DIR"),
-    ("iims.core.report", "REPORTS_DIR"),
-)
 
 
 @pytest.fixture(autouse=True)
@@ -37,18 +26,35 @@ def _isolate_settings_dir(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
-def _restore_core_path_globals(monkeypatch):
-    """把 core 的路径全局还原到用例开始前的值。
+def _restore_core_path_globals(_isolate_server_paths):
+    """把 core 的路径全局按**当前环境变量的现值**复位（用例前后各一次）。
 
-    autouse 夹具在其它夹具（含 `server_app`）之前建立，所以它在 `create_app` 绑定
-    **之前**取到原始值，用例结束时再写回——`server_app` 留下的绑定因此不会泄漏给
-    下一个用例。`ACTIVE_PROJECT` 同样还原，顺带落实「用例结束必须复位」的既有约定。
+    为什么需要它：`create_app` 会调 `bind_core_paths()` **直接赋值**进程级全局，
+    `monkeypatch` 记不到这种赋值；不复位的话，用完 `server_app` 的用例结束后六处全局
+    仍指向那个用例**已被删除**的临时目录，泄漏给后续用例。
+
+    为什么是"重新绑定"而不是"setup 快照 / teardown 写回"：快照若本身就已经是上一条
+    用例泄漏进来的值，写回等于没修。这里前后两次都调 `bind_core_paths()`（幂等），值
+    永远由**当前** `IIMS_DATA_DIR` / `IIMS_SECRET_KEY_PATH` 现算：
+
+    - setup：显式依赖 `_isolate_server_paths`，等环境变量指向本用例的临时目录后再绑定。
+      少了这一步、只做 teardown 重绑是**不够**的——实测 teardown 时环境变量还是本用例
+      自己的值，重绑只会把全局指回本用例即将被删除的临时目录，下一条用例读到它仍是泄漏。
+    - teardown：把用例体里直接改脏的值拉回环境现值，并顺带把 `config.ACTIVE_PROJECT`
+      清成 `None`（服务端没有"当前项目"，见 `iims_server/coreenv.py` 模块说明）。
+
+    复位的就是 `bind_core_paths()` 写的那七处（六处路径 + `ACTIVE_PROJECT`）；新增路径
+    持有者时改 `coreenv.py` 即可（AGENTS.md §2 第 8 条），本夹具不必跟着列清单。
+
+    本条**没有**专门的回归用例：证据是 Task 2 的临时探针（禁用即红 / 启用即绿），
+    已记入 Task 2 偏差记录（`docs/2026-09-16-v1.0-s2-implementation-plan.md`）。
+    刻意不为它发明顺序依赖的用例——那只会把夹具的实现细节锁死。
     """
-    import importlib
+    from iims_server.coreenv import bind_core_paths
 
-    for module_name, attribute in _CORE_PATH_GLOBALS:
-        module = importlib.import_module(module_name)
-        monkeypatch.setattr(module, attribute, getattr(module, attribute))
+    bind_core_paths()
+    yield
+    bind_core_paths()
 
 
 @pytest.fixture(autouse=True)
