@@ -198,6 +198,38 @@ python3.11 -m venv .venv311 && .venv311/bin/pip install -e '.[server,test]'
 
 ---
 
+## 服务器版（v1.0，进行中）
+
+**为什么要做**：很多现场得**先连 VPN** 才能巡检。把巡检放到**内网那台机器**上跑——服务端在网内，
+人就不必为了看一眼结果先进 VPN；多用户共用一套配置与报告，也不必每台电脑各配一份。
+
+- **当前进度**：S1 已完成**身份与权限**骨架——登录 / 会话 / CSRF、用户管理、项目授权（4 角色）、
+  审计日志、项目级隔离。服务端复用 `iims/core` 的纯 Python 能力（密码哈希、字段加密、版本号），
+  巡检引擎在 S3 接入时同样复用、不另写一套。
+- **巡检执行尚未接入（S3）**：现在 Web 上**还不能跑巡检**，只能登录、管人与授权。
+  这是分阶段计划的一部分，不是遗漏。
+- **与桌面端的关系**：桌面版**冻结**（只修 bug、不加功能），服务端是唯一主线。
+
+服务端跑在 Python **3.11** 上（`.[server]` extra，无 Qt；安装见上一节），入口是 `iims-server`
+（等价于 `.venv311/bin/python -m iims_server`；`iims_server/web/` 是 FastAPI 应用本体）：
+
+```bash
+iims-server init            # 初始化数据目录、数据库与密钥，并创建首个超级管理员
+iims-server init-admin      # 只创建首个超管（仅当库里还没有用户时可用）
+iims-server migrate         # 升级 schema（降级会被拒绝）
+iims-server doctor          # 自检：Python / 依赖 / 目录 / 库 / 密钥 / 时区
+
+# 真 uvicorn + 真 HTTP 的端到端冒烟（临时目录，不碰真实数据）
+.venv311/bin/python scripts/smoke_server.py
+```
+
+- 管理员初始密码只从环境变量 `IIMS_ADMIN_PASSWORD` 或终端交互读取，**不接受命令行参数**
+  （argv 在 `ps` 里所有本机用户都看得到）：`IIMS_ADMIN_PASSWORD=… iims-server init`。
+- 目录布局、密钥与备份、nginx 反代契约见 [`docs/dev/server-ops.md`](docs/dev/server-ops.md)；
+  服务端测试与冒烟的分工见 [`docs/dev/testing.md`](docs/dev/testing.md)。
+
+---
+
 ## 数据文件位置
 
 | 内容 | 路径 |
@@ -359,4 +391,6 @@ tab.addTab(page, icons.icon("database"), "数据库巡检")
 - **项目隔离不是权限隔离**：同一台机器、同一个系统账户下可在项目间自由切换；
   登录密码只挡"随手打开"，挡不住能读文件的人（见上文安全提示）；
 - **登录密码改密/重置 = 删除 `auth.json` 后重启**（会重新引导设密），没有独立的改密界面；
-- **报告同日覆盖**：同一项目当天重跑会覆盖当天的报告，不保留历史版本。
+- **报告同日覆盖**：同一项目当天重跑会覆盖当天的报告，不保留历史版本；
+- **服务端（v1.0）尚不能跑巡检**：S1 只到身份与权限，巡检执行在 S3；桌面端**已冻结**，
+  在 S3 落地前仍是唯一能真正跑巡检的形态。

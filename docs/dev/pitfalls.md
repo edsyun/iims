@@ -83,3 +83,11 @@
 | 把 4 段版本号喂给 `--macos-app-version` | `CFBundleShortVersionString` 不符合 Apple 规范（只允许 1–3 段） | macOS 元数据写三段；应用内用 `version_string()` 显示完整版本 |
 | share.py 用页脚时间覆盖「巡检结束时间」 | 页脚写的是**开始时间**，分享文案显示成「10:00:00 ~ 10:00」（v0.5 修掉） | 页脚时间只作**开始**时间的兜底，且绝不覆盖元信息表里的精确值 |
 | 打包漏掉 `cryptography` | 打包版一导出/导入就报 `ModuleNotFoundError`（或 AES 不可用） | 三个构建脚本都带 `--include-package=cryptography`（它含 `_rust.abi3.so` 扩展） |
+
+## 7. 服务端与网络请求（v1.0 S1，都真实发生过）
+
+| 坑 | 后果 | 正确做法 |
+| --- | --- | --- |
+| 用 `requests` 访问本机服务却不关代理 | `requests` 会读 `HTTP_PROXY`，**连 `127.0.0.1` 都可能不走回环**（实测 `should_bypass_proxies('http://127.0.0.1:8000/…') is False`）：S0 探针真的打到了生产地址，服务端冒烟会让管理员口令经代理出行 | 显式关代理：Session 设 `trust_env = False`，裸调用带 `proxies={"http": None, "https": None}`（**两者都要**，缺一就会在 CI / 公司网络里假失败 + 凭据出行） |
+| 用 `Headers.get` 读 `X-Forwarded-For` | starlette 的 `Headers.get` **只返回第一个**同名字段（实测两条里返回前者），攻击者多发一条同名头就能改写审计里的来源 IP | 用 `request.headers.getlist(...)` 取全部，再按应用规则（取**最右**）聚合 |
+| 用 `PIPE` 接 uvicorn 子进程输出却不读 | 管道缓冲区写满后子进程**卡死**（表现成冒烟超时，实际是日志写不出去） | 输出落临时文件（`scripts/smoke_server.py` 的 `stdout=log_file`） |

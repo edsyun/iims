@@ -111,7 +111,37 @@ mock 整轮巡检落盘与状态栏 / **不自动弹预览** / 预览入口 / �
 ```bash
 .venv/bin/python -m pytest -q                                          # 单元测试
 QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py         # 界面离屏冒烟
+.venv311/bin/python -m pytest -q --ignore=tests/test_ui.py             # 服务端（3.11，无 Qt；见 §7）
+.venv311/bin/python scripts/smoke_server.py                            # 服务端冒烟（真 uvicorn + 真 HTTP，不入 pytest）
 ```
 
 本仓库**没有**配置 linter / formatter（`pyproject.toml` 里无 ruff / black 配置），
 不要凭空发明 lint 命令。
+
+## 7. 服务端测试（v1.0 S1 起）
+
+服务端（`iims_server/`：FastAPI + SQLite，分层见 AGENTS.md §3）的用例与桌面端放在**同一套**
+`tests/` 里，靠 `pytest.importorskip` 分环境跳过，而不是拆成两个测试目录。
+
+- **两个 venv**：`.venv`（3.14，桌面端，含 PySide6）与 `.venv311`（3.11，服务端目标解释器）。
+  服务端用例一律在 `.venv311` 里跑（命令见 §6）。
+- **依赖 server extra 的用例必须 `pytest.importorskip`**：`test_server_web_*.py` 与
+  `test_server_isolation.py` 顶部 `pytest.importorskip("fastapi")` + `("httpx")`；
+  `test_server_auth.py` / `test_server_cli.py` 顶部 `pytest.importorskip("itsdangerous")`
+  （`test_server_users.py` 里个别依赖 `itsdangerous` 的用例在用例内单独 skip）。
+  否则桌面端 `.venv` 跑 `pytest -q` 时这些用例会整片**失败**（`ModuleNotFoundError`），
+  而不是**跳过**——桌面端基线就再也回不到全绿。
+- **夹具**（都在 `tests/conftest.py`）：`server_conn`（已迁移到最新 schema 的**文件**库连接，
+  不是 `:memory:`）、`server_app`（临时目录 + 库 + 密钥 + 应用，返回 `(app, master_key)`）、
+  `server_client`（连上 `server_app` 的 `TestClient`）、`server_user` / `server_admin`
+  （建好的普通用户 / 超管，返回 `(user, password)`）、`login`（登录助手，从 `/login` 表单
+  隐藏域取 CSRF 做双提交）。`extract_csrf(html)` 是同文件里的**辅助函数**（不是夹具），
+  也是抠 token 的唯一实现——从 cookie 取会把"登录页隐藏域渲染成空值"这类 bug 藏起来。
+- **路径隔离是自动的**：autouse 夹具把 `IIMS_DATA_DIR` / `IIMS_SECRET_KEY_PATH` 指到 tmp_path，
+  用例不可能误写 `/var/lib/iims` 或 `/etc/iims`（对应 AGENTS.md §2 第 3 条）。
+- **真实起服的验证在冒烟里**：`scripts/smoke_server.py`（真 uvicorn + 真 HTTP）不入 pytest 集合。
+- **冒烟与 pytest 的分工边界（评审实证，别搞反）**：冒烟证明的是"真 uvicorn + 真 HTTP 起得来、
+  走得通"，**不覆盖权限**——把 `rbac.require` 静默改成不校验时，冒烟仍 **29/29 全绿**，
+  而 pytest 在同一改坏下 **7 failed**。权限一律由 `tests/test_server_isolation.py`、
+  `test_server_web_admin_users.py` / `test_server_web_admin_grants.py` 等用例顶；
+  **不要**声称冒烟覆盖了权限。

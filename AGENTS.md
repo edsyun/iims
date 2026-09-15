@@ -9,6 +9,7 @@
 | --- | --- |
 | [`docs/dev/testing.md`](docs/dev/testing.md) | 测试怎么写、假驱动模式、报告断言、离屏冒烟 |
 | [`docs/dev/pitfalls.md`](docs/dev/pitfalls.md) | 易踩的坑全表（都真实发生过） |
+| [`docs/dev/server-ops.md`](docs/dev/server-ops.md) | 服务端运维要点（目录布局、密钥、备份、nginx 反代契约；S1 骨架，S6 补全） |
 | [`docs/dev/design-workbench.md`](docs/dev/design-workbench.md) | `docs/ui/` 设计稿约定与工作台重建 |
 | [`docs/2026-09-11-database-metrics-monitoring-design.md`](docs/2026-09-11-database-metrics-monitoring-design.md) | 数据库巡检设计文档（指标口径、阈值、边界） |
 
@@ -23,6 +24,7 @@ HTTPS 应用与 MySQL / Redis / Doris 数据库，产出自包含 HTML 日报，
 | --- | --- | --- |
 | 桌面应用（主体） | `iims/` | PySide6 界面：登录 + 选项目 + 两个页签 + 链式「一键巡检」 |
 | 命令行 | `iims/cli.py` | 同一套 `core` 引擎，无图形环境可跑（服务器 / cron / CI）；**不校验登录密码**，用 `--project` 指定项目 |
+| 服务端（v1.0 起，进行中） | `iims_server/` | FastAPI + SQLite + 服务端渲染：多用户 / 4 角色 / 项目级隔离；**S1 只到身份与权限**，巡检执行在 S3 |
 | 设计稿（静态 HTML） | `docs/ui/` | 3 个自包含视觉稿，浏览器直接打开即可看 |
 
 v0.3 起支持**多项目**（一个项目 = 一套 `targets/db_instances/share` 配置 + 一个报告目录）
@@ -91,6 +93,13 @@ v0.3 起支持**多项目**（一个项目 = 一套 `targets/db_instances/share`
    "配置写新目录、报告还写旧目录"的半生效状态。`storage.SETTINGS_DIR`（设置文件的固定位置）
    由 `tests/conftest.py` 的 autouse 夹具统一重定向到临时目录——**新用例不必自己处理**，
    但也不要把它写死回真实用户目录。
+9. **行级过滤只在 DAO 层，且 `scope` 必须是项目作用域查询的第一个位置参数、没有默认值**——
+   漏传即 `TypeError`，而不是静默返回全部数据
+   （`tests/test_server_memberships.py::test_every_scoped_dao_function_puts_scope_first_without_default`
+   遍历 DAO 函数钉住这个签名）；`INTERNAL` 哨兵只许执行器 / 调度器（S3/S4）引用，路由层不许碰
+   （`tests/test_server_scope.py::test_internal_scope_only_referenced_by_allowed_files`
+   扫描 `iims_server/` 源码，扫不到文件会响亮失败）。服务端**单 worker + 进程内调度**：
+   多 worker 会让定时任务重复触发（S4 落地后尤其致命），**禁止多 worker**。
 
 ---
 
@@ -117,6 +126,13 @@ iims/
   `storage_dialog` / `bundle_dialogs`（导出/口令/导入预览）/ `about_dialog`（版本标签 + 关于）/
   `report_preview` / `worker`（QThread）/
   `theme`（QSS 令牌）/ `icons`（内联 SVG）。
+- `iims_server/`：服务端（v1.0 S1 起）。`web/`（FastAPI 路由 + Jinja2 模板 + 本地 CSS）、
+  `dao/`（**行级 scope 强制**，见 §2 第 9 条）、`db.py`（SQLite 连接 + schema 版本 + 迁移驱动）、
+  `migrations.py`（迁移清单，只在末尾追加）、`models.py`（与表一一对应的 dataclass）、
+  `paths.py`（按调用时读 `IIMS_DATA_DIR` / `IIMS_SECRET_KEY_PATH`）、
+  `auth.py`（密码策略 / 登录锁定 / 会话令牌）、`rbac.py`（4 角色能力矩阵）、`cli.py`（`iims-server` 入口）。
+  `executor.py` / `scheduler.py` / `notify.py` 属 S3/S4，尚未创建。
+  运维要点（目录布局、密钥、备份、nginx 反代契约）见 [`docs/dev/server-ops.md`](docs/dev/server-ops.md)。
 
 **新增一种数据库（如 PostgreSQL）**：只需在 `db_checkers.check_db_instance` 加一个分支 +
 `db_models.SUPPORTED_KINDS` / `KIND_LABELS` / `config.DB_DEFAULT_PORTS`，模型层、报告层、
