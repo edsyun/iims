@@ -31,21 +31,32 @@
      ```
      ⚠️ **最小方式必须带 `PYTHONPATH=.` 运行探针**：脚本的 `sys.path[0]` 是 `scripts/` 而不是仓库根，
      不设就会 `ModuleNotFoundError: No module named 'iims'`（已实测复现）。
-2. 把目标清单放上去：在装有桌面端/配置包的机器上导出配置包，然后
+2. 把目标清单放上去。**推荐直接拷数据目录**（拷 `projects.json` 与 `projects/<slug>/` 整个目录到候选机上，
+   例如 `/opt/iims-s0-config/`）——因为探针只读 JSON，不需要 `cryptography`：
+   > ⚠️ 别用 `python -m iims.cli --import-projects` 走最小方式：`iims/cli.py` 会 import
+   > `core/project_bundle`，而它依赖 `cryptography`（**实测**在只有 requests+certifi 的环境里会
+   > `ModuleNotFoundError`）。配置包导入留给"完整方式"或能访问 PyPI 的机器。
+
+   若确实要在候选机上导入配置包（完整方式）：
    ```bash
-   IIMS_BUNDLE_PASSPHRASE='口令' python3.11 -m iims.cli --import-projects iims-projects.json
+   IIMS_BUNDLE_PASSPHRASE='口令' .venv311/bin/python -m iims.cli --import-projects iims-projects.json
    ```
    （口令**只走环境变量**，不接受命令行参数——argv 在 `ps` 里可见。）
-   最小方式下这条也要带 `PYTHONPATH=.`。
-3. 跑探针：
+3. 跑探针，**显式指定数据目录**：
    ```bash
-   .venv311/bin/python scripts/probe_server_reachability.py
+   PYTHONPATH=. .venv311/bin/python scripts/probe_server_reachability.py --data-dir /opt/iims-s0-config
    ```
+   > **`--data-dir` 不是可选项，强烈建议每次都带。** 不带的话探针读平台默认目录
+   > （Linux：`$XDG_DATA_HOME/IIMS` 或 `~/.local/share/IIMS`），而那里可能正好有一份**陈旧配置**——
+   > 实测踩过：配置拷到别处后没指定目录，探针读到本机另一份配置，直接向不相干的生产端点发了请求。
+   > `--data-dir` 目录不存在时会硬失败（避免 core 回退到 46 个内置目标而静默探错东西）。
+
+   最小方式下**必须**带 `PYTHONPATH=.`（见第 1 步）。
    可选：`--hosts 10.0.0.5:3306,10.0.0.6:9030` 补测任意端口；`--timeout 10`
    只放宽 **TCP/DB 端口**的连接超时（HTTP 目标用各自配置的超时，改这里没用——而耗时的大头正是 HTTP）。
 4. 判读：
    - 退出码 0 = 全部可达 → S0 通过；
-   - 退出码 1 = 有不可达项 → 见下方清单；
+   - 退出码 1 = 有不可达项 → 见下方清单（每项一行；进度行里才是完整重试详情）；
    - 退出码 2 = 一个目标都没探到（已登记项目与根作用域 `targets.json` 都查过了，不算通过）。
    脚本开头会先打印**读取的数据目录**与即将探测的作用域数，判读前先核对这个目录是不是你要的那份配置。
 

@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import probe_server_reachability as probe  # noqa: E402
 
-from iims.core import config, projects  # noqa: E402
+from iims.core import config, db_config, projects  # noqa: E402
 from iims.core.models import Target, TargetCheck  # noqa: E402
 
 
@@ -227,6 +227,45 @@ def test_main_exit_code_is_2_when_nothing_probed(capsys):
     assert "S0 结论" not in captured.err
 
 
+def test_main_data_dir_reads_the_given_directory(tmp_path, monkeypatch, capsys):
+    """--data-dir 必须真的改变读取位置，而不是只打印。
+
+    背景（真实踩过）：候选机上把配置拷到别处后，若不显式指定目录，探针会去读平台默认目录——
+    而那里可能正好有一份陈旧（甚至生产）配置，于是悄悄探了一批不相干的目标。
+    """
+    copied = tmp_path / "copied"
+    copied.mkdir()
+    monkeypatch.setattr(config, "DATA_DIR", copied)
+    monkeypatch.setattr(config, "ACTIVE_PROJECT", None)
+    config.save_targets([Target(name="拷来的-门户", url="https://copied.invalid/")])
+
+    # 把进程的默认目录指到"另一个"地方，证明命中的确实是 --data-dir 指定的那份
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.setattr(config, "DATA_DIR", elsewhere)
+    monkeypatch.setattr(db_config, "DATA_DIR", elsewhere)
+
+    seen: list[str] = []
+
+    def _fake_probe_http(targets, **kwargs):
+        names = [target.name for target in targets]
+        seen.extend(names)
+        return [probe.ProbeRow("http", name, "https://x.invalid/", True, "正常") for name in names]
+
+    monkeypatch.setattr(probe, "probe_http", _fake_probe_http)
+    monkeypatch.setattr(probe, "probe_db", lambda *a, **k: [])
+
+    assert probe.main(["--data-dir", str(copied), "--skip-db"]) == 0
+    assert seen == ["拷来的-门户"]
+    assert str(copied) in capsys.readouterr().out  # 启动行要打印真实读取的目录
+
+
+def test_main_data_dir_must_exist(tmp_path):
+    """目录不存在时硬失败：否则 core 会回退到 46 个内置目标，等于静默探错东西。"""
+    with pytest.raises(SystemExit):
+        probe.main(["--data-dir", str(tmp_path / "nope"), "--skip-db"])
+
+
 def test_main_exit_code_is_2_when_config_read_but_empty(legacy_data, capsys):
     """非退化情形：配置确实读到了，只是里面没有启用的目标——结论要说明查过哪些作用域。"""
     config.save_targets([])  # 旧版根作用域里的清单是空的
@@ -347,3 +386,25 @@ def test_main_legacy_root_scope_failure_returns_1(legacy_data, monkeypatch, caps
     monkeypatch.setattr(probe, "probe_http", _fake_probe_http)
     assert probe.main(["--skip-db"]) == 1
     assert "不可达清单" in capsys.readouterr().out
+
+
+def test_compact_detail_drops_retry_noise_and_truncates():
+    """汇总清单只留最后一段失败原因：46 个失败目标照抄全部重试文本就没人看了。"""
+    noisy = (
+        "第 1 次尝试失败：连接失败/无法访问：boom，5 秒后重试...；"
+        "第 2 次尝试失败：连接失败/无法访问：boom，5 秒后重试...；"
+        "接口异常（3 次尝试均失败）：连接失败/无法访问：boom"
+    )
+    assert probe._compact_detail(noisy) == "接口异常（3 次尝试均失败）：连接失败/无法访问：boom"
+    assert probe._compact_detail("DNS 解析失败") == "DNS 解析失败"
+    assert probe._compact_detail("") == ""
+    long_text = "x" * 400
+    compacted = probe._compact_detail(long_text, limit=50)
+    assert len(compacted) == 50 and compacted.endswith("…")
+
+
+def test_format_row_accepts_detail_override():
+    """进度行与汇总清单共用同一个行格式，只是详情可以换（清单用压过的）。"""
+    row = probe.ProbeRow("http", "门户-前端", "https://a.invalid/", False, "很长很长的原始详情")
+    assert "很长很长的原始详情" in probe.format_row(row)
+    assert probe.format_row(row, detail="压过的") .endswith("压过的")

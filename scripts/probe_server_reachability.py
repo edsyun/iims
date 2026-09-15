@@ -23,6 +23,7 @@ import argparse
 import socket
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 from iims.core import config, db_config, projects
 from iims.core.checkers import check_target
@@ -107,18 +108,33 @@ def summarize(rows: list[ProbeRow]) -> dict:
     return {"total": len(rows), "ok": len(rows) - len(failed), "failed": failed}
 
 
-def format_row(row: ProbeRow) -> str:
+def format_row(row: ProbeRow, *, detail: str | None = None) -> str:
     """单行结果：``OK  [http] [项目] 名称  端点  详情``。
 
     单行而不是整表：整表要等所有行都探完才能算列宽，而探针必须**边跑边打印**
     （HTTP 失败目标共享的 check_target 会重试 3 次、每次间隔 5 秒，全程静默像卡死）。
     FAIL 前缀便于 grep，项目名前缀便于定位是哪个项目漏测。
+
+    ``detail`` 可覆盖行里的详情：汇总清单用 ``_compact_detail()`` 压过的版本。
     """
     project = f"[{row.project}] " if row.project else ""
     return (
         f"{'OK  ' if row.reachable else 'FAIL'} [{row.kind:4}] "
-        f"{project}{row.name}  {row.endpoint}  {row.detail}"
+        f"{project}{row.name}  {row.endpoint}  {row.detail if detail is None else detail}"
     )
+
+
+def _compact_detail(detail: str, limit: int = 160) -> str:
+    """把重试噪声压成一行——汇总清单要能一眼看完。
+
+    进度行仍打印完整详情（那是诊断的原始记录）；``check_target`` 会把每次重试都拼进
+    messages（"第 1 次尝试失败：…，5 秒后重试...；…；接口异常（3 次尝试均失败）：…"），
+    46 个失败目标照抄一遍就是几万字符，清单反而没人看。最后一段才是结论。
+    """
+    text = (detail or "").strip()
+    if "；" in text:
+        text = text.rsplit("；", 1)[-1].strip()
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def _parse_hosts(text: str) -> list[tuple[str, int]]:
@@ -190,9 +206,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--project", default="", help="只探测指定项目（默认探测全部已登记项目；无登记项目则探根作用域）"
     )
+    parser.add_argument(
+        "--data-dir",
+        default="",
+        help="指定数据目录（默认用本机平台默认目录）。**候选机上强烈建议显式指定**："
+        "探针启动行会打印实际读取的目录，但平台默认目录可能正好有一份陈旧配置，"
+        "那会让你探到一批不相干的目标。",
+    )
     parser.add_argument("--skip-http", action="store_true", help="跳过 HTTP 目标")
     parser.add_argument("--skip-db", action="store_true", help="跳过数据库端口")
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+
+    if args.data_dir:
+        data_dir = Path(args.data_dir).expanduser()
+        if not data_dir.is_dir():
+            # 硬失败：目录不存在时 core 会回退到 46 个内置目标，那等于静默探错东西
+            raise SystemExit(f"--data-dir 指向的目录不存在或不是目录：{data_dir}")
+        # 探针读两处路径持有者（就是 AGENTS.md §2 第 3 条列出的那一对），必须一起改，
+        # 否则会出现"按旧目录取数据库实例、按新目录取 HTTP 目标"的半生效状态。
+        config.DATA_DIR = data_dir
+        db_config.DATA_DIR = data_dir
 
     rows: list[ProbeRow] = []
 
@@ -245,7 +278,8 @@ def main(argv: list[str] | None = None) -> int:
     if stats["failed"]:
         print("不可达清单：")
         for row in stats["failed"]:
-            print(f"  {format_row(row)}")
+            # 清单里压掉重试噪声：几万字符的清单等于没有清单（进度行仍有完整详情）
+            print(f"  {format_row(row, detail=_compact_detail(row.detail))}")
         return 1
     if not rows:
         # 这是本轮运行的结论（不是警告），必须走 stdout，否则 `> log` 会把它丢掉
