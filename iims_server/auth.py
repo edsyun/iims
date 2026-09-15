@@ -160,11 +160,13 @@ def make_password_record(
 def _lookup_user(conn: sqlite3.Connection, username: str) -> User | None:
     """按规范化用户名取用户；**行本身坏了也返回 None**（当作"无此用户"）。
 
-    ``password_json`` 不是合法 JSON（手改库、迁移残留）时，``User.from_row`` 的
-    ``json.loads`` 抛 ``JSONDecodeError``（``ValueError`` 的子类）。放任它冒泡会让登录
-    接口 500——既不符合"密码记录损坏一律 fail-closed"，也等于用返回码告诉调用方
-    "这行坏了"。收成 ``None`` 后走的就是"用户不存在"那条路：同样的措辞、同样陪跑
-    一次 PBKDF2，时序与文案都不泄露任何东西。
+    第一道防线在 ``User.from_row``：``password_json`` 不是合法 JSON 时它退化为空记录
+    （这样 ``/admin/users`` 之类的读取路径不会 500）。这里再兜一层：万一将来 ``from_row``
+    新增了别的会抛 ``ValueError`` 的解析，登录也不该因此 500——收成 ``None`` 后走的就是
+    "用户不存在"那条路：同样的措辞、同样陪跑一次 PBKDF2，时序与文案都不泄露任何东西。
+
+    注意只吞 ``ValueError``：``sqlite3.Error``（表缺失、连接关闭）必须照常冒泡，
+    那是运维故障，不该伪装成"用户不存在"。
     """
     try:
         return users_dao.get_by_username(conn, normalize_username(username))

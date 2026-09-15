@@ -290,3 +290,101 @@ def test_legacy_offsetless_row_is_read_as_local(server_conn):
     session = SessionRow.from_row(row)
     assert session.is_expired() is False
     assert session.is_expired(datetime(2031, 1, 1)) is True
+
+
+# ---------- 坏 password_json 的行不该让读取路径 500 ----------
+
+
+def _insert_corrupt_password_row(conn, user_id="u-bad", name="baduser"):
+    conn.execute(
+        "INSERT INTO user(id, username, password_json, created_at) VALUES (?,?,?,?)",
+        (user_id, name, "{not json", "2026-09-14T00:00:00"),
+    )
+    return user_id
+
+
+def test_corrupt_password_json_does_not_break_user_reads(server_conn):
+    """一行手改坏/迁移残留的 password_json 只该影响"能不能登录"，不该让列表与读取 500。
+
+    登录侧由 Task 9 的 fail-closed 保证（空记录结构非法 → ValueError → 拒绝登录）；
+    这里保证 users.get / list_all 仍能正常返回该行。
+    """
+    bad_id = _insert_corrupt_password_row(server_conn)
+    fetched = users_dao.get(server_conn, bad_id)
+    assert fetched is not None and fetched.username == "baduser"
+    assert fetched.password == {}              # 退化为空记录，而不是抛异常
+    assert [u.username for u in users_dao.list_all(server_conn)] == ["baduser"]
+    assert users_dao.count(server_conn) == 1
+
+
+def test_corrupt_json_password_record_still_fails_login_closed(server_conn):
+    """连 JSON 都不是的记录必须让登录 fail-closed，而不是"空密码可登录"。
+
+    注意这与 Task 9 那条不同：那条是"合法 JSON 但结构非法"（{"algorithm": "broken"}），
+    这条走的是 json.loads 直接抛错的分支。
+    """
+    pytest.importorskip("itsdangerous")
+    from iims_server import auth as server_auth
+
+    _insert_corrupt_password_row(server_conn)
+    with pytest.raises(server_auth.InvalidCredentials):
+        server_auth.authenticate(server_conn, "baduser", "whatever123")
+
+
+def test_sqlite_errors_still_propagate_from_user_reads(server_conn):
+    """from_row 只吞 JSON 解析失败（ValueError/TypeError），不能把真正的库错误也吞掉。"""
+    import sqlite3
+
+    server_conn.close()
+    with pytest.raises(sqlite3.ProgrammingError):
+        users_dao.list_all(server_conn)
+
+
+def test_lock_policy_is_read_from_db_not_only_defaults(server_conn):
+    """锁定阈值/时长必须来自 app_setting（可配），而不是只认 DEFAULTS。
+
+    这条用例存在的理由：把 authenticate 里的 get_int(conn, ...) 换成 default_int(...)
+    会让现有全部用例照过——那样管理员改了设置却不生效，且没人会发现。
+    """
+    pytest.importorskip("itsdangerous")
+    import dataclasses
+
+    from iims_server import auth as server_auth
+
+    user = users_dao.create(
+        server_conn, username="alice", password_record=auth.make_password_record("Secret123456")
+    )
+    settings_dao.set(server_conn, "login_max_failures", "2")
+    settings_dao.set(server_conn, "login_lock_minutes", "7")
+
+    base = datetime(2026, 9, 14, 10, 0, 0)
+    for _ in range(2):  # 阈值 2（库里配的），两次都锚在同一时刻，方便算解锁时间
+        with pytest.raises(server_auth.InvalidCredentials):
+            server_auth.authenticate(server_conn, "alice", "wrong", now=base)
+    locked = users_dao.get(server_conn, user.id)
+    assert locked.is_locked(base) is True
+    # 时长取的是库里的 7 分钟（不是默认 15），且写入的时间戳是带偏移的 ISO 文本
+    assert parse_text(locked.locked_until) == parse_text(now_text(base + timedelta(minutes=7)))
+    assert dataclasses.is_dataclass(locked)
+
+
+def test_settings_default_helpers_agree_with_get_and_reject_unknown(server_conn):
+    """default/default_int/default_bool 是"无 conn 也能拿默认值"的入口（Task 13 的 CLI 用它）。
+
+    必须与 get/get_int/get_bool 在空库上完全一致，并且同样拒绝拼错的键名。
+    """
+    # default* 刻意**不接 conn**：Task 13 的 CLI 在建库之前就要用默认策略校验密码
+    numeric_keys = (
+        "retention_days",
+        "session_hours",
+        "password_min_length",
+        "login_max_failures",
+        "login_lock_minutes",
+    )
+    for key in settings_dao.DEFAULTS:
+        assert settings_dao.default(key) == settings_dao.get(server_conn, key)
+        assert settings_dao.default_bool(key) == settings_dao.get_bool(server_conn, key)
+    for key in numeric_keys:
+        assert settings_dao.default_int(key) == settings_dao.get_int(server_conn, key)
+    with pytest.raises(KeyError):
+        settings_dao.default("sessoin_hours")

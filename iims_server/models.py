@@ -97,11 +97,24 @@ class User:
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "User":
+        """从库行构造；``password_json`` 坏掉时**不抛异常**，退化为空记录。
+
+        为什么在这里兜住：一行手改坏/迁移残留的 ``password_json`` 会让 ``json.loads`` 抛
+        ``JSONDecodeError``（``ValueError`` 子类），而这只取决于库里的数据、不该决定接口返回 500——
+        登录、``/admin/users`` 列表、任何 ``users.get`` 调用都会踩到。退化成 ``{}`` 后，
+        ``core.auth.verify_password_record`` 会因为结构非法抛 ``ValueError``，
+        于是**登录自动 fail-closed**（服务端要的语义），其余读取路径照常展示该用户。
+        桌面端不受影响：它读的是自己的 ``auth.json``，不走这里。
+        """
+        try:
+            password = json.loads(row["password_json"])
+        except (TypeError, ValueError):
+            password = {}
         return cls(
             id=row["id"],
             username=row["username"],
             display_name=row["display_name"] or "",
-            password=json.loads(row["password_json"]),
+            password=password,
             must_change_password=bool(row["must_change_password"]),
             is_superadmin=bool(row["is_superadmin"]),
             enabled=bool(row["enabled"]),
