@@ -17,15 +17,25 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Mapping
 
+from iims.core import db_models as core_db_models
+from iims.core import models as core_models
+
 __all__ = [
     "BUILTIN_ROLES",
     "PROJECT_ROLES",
     "now_text",
     "parse_text",
+    "as_core_instance",
+    "as_core_target",
     "User",
     "Membership",
     "SessionRow",
     "AuditEntry",
+    "Project",
+    "HttpTarget",
+    "DbInstance",
+    "NewTarget",
+    "NewInstance",
 ]
 
 #: role 表的四行（对应规格 §5.1 能力矩阵的四列）
@@ -233,3 +243,222 @@ class AuditEntry:
             detail=detail,
             ip=row["ip"] or "",
         )
+
+
+# ---------- S2：项目与检查项（读模型 + 写入 DTO + 到 core 模型的映射） ----------
+#
+# ⚠️ `project_id` 有两种含义，是最容易静默出错的地方（Task 1 评审的 Important 发现）：
+# `Project.project_id` 是 core 的项目身份（uuid4 hex，配置包导入靠它识别"同一个项目"），
+# 而 `HttpTarget.project_id` / `DbInstance.project_id` 存的是 **slug**（FK → `project(slug)`）。
+# 写成 `JOIN ... ON t.project_id = p.project_id` 会**静默拿到空集**，把 uuid 写进检查项表
+# 则被外键直接拒掉。
+
+
+@dataclass(frozen=True)
+class Project:
+    """一个项目（`project` 表一行）。
+
+    ``slug`` 是对外的稳定标识（报告目录 / ``membership.project_id`` / 审计都用它，改名不换
+    slug）；``project_id`` 是 core 的项目身份（uuid4 hex）。
+    """
+
+    slug: str
+    project_id: str
+    name: str
+    customer: str = ""
+    note: str = ""
+    enabled: bool = True
+    #: ``repr=False``：飞书 webhook 的**密文**与密码同一条硬边界（密码/密文绝不进日志、
+    #: 不进页面、不进审计 detail）——密文进 repr 就是"密文进日志"，所以在源头掐掉，
+    #: 不指望每个调用点都记得别打印整个对象。``""`` 表示"没有 webhook"。
+    feishu_webhook_enc: str = field(default="", repr=False)
+    created_at: str = ""
+    updated_at: str = ""
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "Project":
+        return cls(
+            slug=row["slug"],
+            project_id=row["project_id"],
+            name=row["name"],
+            customer=row["customer"] or "",
+            note=row["note"] or "",
+            enabled=bool(row["enabled"]),
+            feishu_webhook_enc=row["feishu_webhook_enc"] or "",
+            created_at=row["created_at"] or "",
+            updated_at=row["updated_at"] or "",
+        )
+
+
+@dataclass(frozen=True)
+class HttpTarget:
+    """一条 HTTP 检查项（`http_target` 表一行）。
+
+    ⚠️ ``project_id`` 存的是 **slug**（FK → ``project(slug)``），**不是**
+    ``Project.project_id``（uuid4）——见文件内 S2 段落开头的说明。
+    """
+
+    id: str
+    project_id: str  # slug，不是 Project.project_id（见类 docstring）
+    name: str
+    system: str = ""
+    url: str = ""
+    #: ``None`` = 期望任意 2xx（``core/checkers.py:288-290``）。**不要**把 NULL 收敛成 0，
+    #: 那会把"任意 2xx 即正常"反转成"必须返回 0"（``or 0`` 就是这个 bug）。
+    expected_status: int | None = None
+    timeout_seconds: float = 5.0
+    skip_verify: bool = True  # 与 core.models.Target 的默认一致（内网/自签名场景）
+    enabled: bool = True
+    note: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "HttpTarget":
+        return cls(
+            id=row["id"],
+            project_id=row["project_id"],
+            name=row["name"],
+            system=row["system"] or "",
+            url=row["url"] or "",
+            # 显式判 NULL（不是 `int(row[...] or 0)`）：见 expected_status 字段说明
+            expected_status=(
+                None if row["expected_status"] is None else int(row["expected_status"])
+            ),
+            timeout_seconds=float(row["timeout_seconds"]),
+            skip_verify=bool(row["skip_verify"]),
+            enabled=bool(row["enabled"]),
+            note=row["note"] or "",
+            created_at=row["created_at"] or "",
+            updated_at=row["updated_at"] or "",
+        )
+
+
+@dataclass(frozen=True)
+class DbInstance:
+    """一个数据库实例（`db_instance` 表一行）；密码在库里**只存密文**。
+
+    ⚠️ ``project_id`` 与 ``HttpTarget.project_id`` 同义：存的是 **slug**（FK →
+    ``project(slug)``），**不是** ``Project.project_id``（uuid4）——见文件内 S2 段落开头的说明。
+    """
+
+    id: str
+    project_id: str  # slug，不是 Project.project_id（见类 docstring）
+    name: str
+    system: str = ""
+    kind: str = "mysql"
+    host: str = ""
+    port: int = 3306
+    username: str = ""
+    #: ``repr=False``：密文与密码同一条硬边界（见 ``Project.feishu_webhook_enc``）；
+    #: ``""`` 表示"没有密码"。明文永不落到这个字段上。
+    password_enc: str = field(default="", repr=False)
+    #: Redis 把它当 db index **字符串**解析（``core/db_checkers.py:120-121``），别当整数。
+    database: str = ""
+    timeout_seconds: float = 5.0
+    enabled: bool = True
+    note: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "DbInstance":
+        return cls(
+            id=row["id"],
+            project_id=row["project_id"],
+            name=row["name"],
+            system=row["system"] or "",
+            kind=row["kind"],
+            host=row["host"] or "",
+            port=int(row["port"]),
+            username=row["username"] or "",
+            password_enc=row["password_enc"] or "",
+            database=row["database"] or "",
+            timeout_seconds=float(row["timeout_seconds"]),
+            enabled=bool(row["enabled"]),
+            note=row["note"] or "",
+            created_at=row["created_at"] or "",
+            updated_at=row["updated_at"] or "",
+        )
+
+
+# ---------- 到 core 模型的映射（纯函数、无 DB） ----------
+#
+# S3 执行器与 Task 8 的"导入等价性"测试共用这一份口径：服务端读的是表、桌面端读的是
+# 磁盘文件，只有折算成**同一个 core dataclass** 才能证明两边行为一致。签名别改。
+
+
+def as_core_target(row: HttpTarget) -> core_models.Target:
+    """把服务端读模型折算成 `core` 的 ``Target``。
+
+    ``id`` / ``project_id`` / ``system`` / 时间戳是服务端专有的簿记字段，core 的磁盘模型没有：
+    ``system`` 是服务端按 ``core.models.system_of(name)`` 回填的**展示分组**，不参与巡检判定。
+    """
+    return core_models.Target(
+        name=row.name,
+        url=row.url,
+        expected_status=row.expected_status,
+        timeout_seconds=row.timeout_seconds,
+        enabled=row.enabled,
+        note=row.note,
+        skip_verify=row.skip_verify,
+    )
+
+
+def as_core_instance(row: DbInstance, plaintext_password: str) -> core_db_models.DbInstance:
+    """把服务端读模型 + **已解密的明文口令**折算成 `core` 的数据库实例。
+
+    口令由调用方（Task 4 的 ``secretstore``）解密后传进来，本函数**不做**任何加解密——
+    它是纯映射，保证 S3 执行器与桌面端拿到的是同一个 core 模型（``database`` 原样传：
+    Redis 的 db index 是字符串）。
+    """
+    return core_db_models.DbInstance(
+        name=row.name,
+        kind=row.kind,
+        host=row.host,
+        port=row.port,
+        username=row.username,
+        password=plaintext_password,
+        database=row.database,
+        timeout_seconds=row.timeout_seconds,
+        enabled=row.enabled,
+        note=row.note,
+    )
+
+
+# ---------- 写入用的输入 DTO ----------
+#
+# Task 6/7 的 replace_all / merge_by_name 与 Task 8 的导入适配器都用这一份定义，
+# 避免各写一份 dict 约定。字段与 core 磁盘模型对齐：没有 system（由 DAO 按
+# `system_of(name)` 派生）、没有 id / 时间戳（由 DAO 生成）。
+
+
+@dataclass(frozen=True)
+class NewTarget:
+    """一条待写入的 HTTP 检查项——不含 id / 时间戳 / system：那三样由 DAO 生成或派生。"""
+
+    name: str
+    url: str
+    expected_status: int | None = None
+    timeout_seconds: float = 5.0
+    skip_verify: bool = True  # 与 core.models.Target 的默认一致
+    enabled: bool = True
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class NewInstance:
+    """一条待写入的数据库实例；``password`` 是**明文**，只在内存里、落库前立即加密。"""
+
+    name: str
+    kind: str
+    host: str
+    port: int
+    username: str = ""
+    #: ``repr=False``：这是**明文**口令，泄露后果比密文更直接；与 ``User.password`` /
+    #: ``SessionRow.csrf_token`` 同一条硬边界。字段照读，只是不进 repr。
+    password: str = field(default="", repr=False)
+    database: str = ""
+    timeout_seconds: float = 5.0
+    enabled: bool = True
+    note: str = ""
