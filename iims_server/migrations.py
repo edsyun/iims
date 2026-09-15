@@ -7,7 +7,10 @@
   （``executescript`` 会先提交挂起事务，所以事务必须写在脚本里，不能靠外层包）；
   **但 executescript 出错时不会替你回滚**——失败时由 ``db.migrate`` 显式
   ``ROLLBACK``，两者缺一不可（见 db.py 里的说明）；
-- ``applied_at`` 交给 SQLite 的 ``strftime`` 生成，避免 Python 与 SQL 两套时间口径。
+- ``applied_at`` 交给 SQLite 的 ``strftime('now')`` 生成，**它是 UTC 且不带时区**
+  （SQLite 的定义），而全仓库其它时间戳走 ``models.now_text()`` 的**本地时间 + 时区偏移**。
+  即"两套口径"是客观存在的：``applied_at`` 目前**只写不读**（没有任何展示或比较），
+  将来要显示它必须显式转成本地时间，别直接和其它时间戳混着比。
 """
 
 from __future__ import annotations

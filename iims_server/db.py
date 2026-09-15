@@ -51,7 +51,16 @@ def connect(path: Path | str) -> sqlite3.Connection:
 
 @contextmanager
 def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-    """显式事务：``BEGIN IMMEDIATE`` 先拿写锁，避免读→写升级时的死锁。"""
+    """显式事务：``BEGIN IMMEDIATE`` 先拿写锁，避免读→写升级时的死锁。
+
+    **不可嵌套**：里面再开一层会直接 ``OperationalError: cannot start a transaction
+    within a transaction``，而且异常穿出外层时会把外层事务一起回滚。约定是
+    "一个 DAO 函数一层事务，不在事务里调用别的 DAO 函数"（S1 的调用点都遵守）；
+    真需要嵌套时得改用 ``SAVEPOINT``，那是 S2 的事。
+
+    另外：**不要在事务里调用 ``migrate()``**——``executescript`` 会先把挂起事务提交掉，
+    于是外层事务被悄悄提前提交（这与上面那个"迁移失败要显式回滚"的坑同源）。
+    """
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield conn

@@ -184,3 +184,59 @@ def test_username_is_unique(tmp_path):
             "INSERT INTO user(id, username, password_json, created_at) VALUES (?,?,?,?)",
             ("u2", "user-u1", "{}", "2026-09-14T00:00:00"),
         )
+
+
+def test_s1_creates_exactly_the_seven_tables_and_two_indexes(tmp_path):
+    """S1 只建这七张表：多出一张就说明 S2+ 的 schema 提前漏进来了。
+
+    必须过滤 ``sqlite_%``：``audit_log`` 的 AUTOINCREMENT 会建内部表 ``sqlite_sequence``，
+    不筛掉的话"恰好七张"这条永远不成立。
+    """
+    conn = _migrated(tmp_path)
+    tables = {
+        row["name"]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+    assert tables == {
+        "user", "role", "membership", "session", "audit_log", "app_setting", "schema_version"
+    }
+    indexes = {
+        row["name"]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+    assert indexes == {"idx_session_user", "idx_audit_at"}
+
+
+def test_deleting_a_user_cascades_memberships_and_sessions(tmp_path):
+    """Task 9 的 users.delete 声称"membership 与 session 由外键 CASCADE 一起清掉"——
+    那条声明必须在这里就被证明，而不是等 Task 9 的用例去发现它不成立。"""
+    conn = _migrated(tmp_path)
+    _insert_user(conn)
+    conn.execute(
+        "INSERT INTO membership(user_id, project_id, role_code, created_at) "
+        "VALUES ('u1','p-0001','viewer','2026-09-14T00:00:00')"
+    )
+    conn.execute(
+        "INSERT INTO session(id, user_id, csrf_token, expires_at, created_at) "
+        "VALUES ('s1','u1','c','2030-01-01T00:00:00','2026-09-14T00:00:00')"
+    )
+    conn.execute("DELETE FROM user WHERE id = 'u1'")
+    assert conn.execute("SELECT COUNT(*) AS c FROM membership").fetchone()["c"] == 0
+    assert conn.execute("SELECT COUNT(*) AS c FROM session").fetchone()["c"] == 0
+
+
+def test_membership_project_id_has_no_foreign_key(tmp_path):
+    """故意不加外键：project 表 S2 才建，而 SQLite 事后无法给已有表补外键（要重建表）。
+
+    这条断言把"故意"钉住——哪天有人顺手加上外键，这里会失败并提醒他去读迁移里的说明。
+    """
+    conn = _migrated(tmp_path)
+    referenced = {
+        row["table"] for row in conn.execute("PRAGMA foreign_key_list(membership)")
+    }
+    assert referenced == {"user", "role"}
+    assert "project" not in referenced
