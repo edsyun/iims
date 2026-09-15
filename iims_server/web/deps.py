@@ -144,10 +144,22 @@ def require_capability(
     user: User = Depends(get_current_user),
     roles: dict[str, str] = Depends(get_roles),
 ):
-    """返回一个"校验器"：``require_capability(Capability.MANAGE_USERS)`` 用在路由里。
+    """返回一个"校验器"：``check = Depends(deps.require_capability)``，再在**路由体内**调用。
 
-    依赖注入用不上它的返回值时，写成 ``check=Depends(deps.require_capability)`` 再
-    在路由体里 ``check(rbac.Capability.X, project_id=pid)``。
+    用法（只此一种）：
+
+        def route(check=Depends(deps.require_capability)):
+            check(rbac.Capability.MANAGE_USERS)                    # 全局能力
+            check(rbac.Capability.EDIT_PROJECT, project_id=pid)    # 项目能力（pid 来自路径）
+
+    ⚠️ **写成 ``dependencies=[Depends(deps.require_capability)]`` 不会生效**：那只是把
+    "校验器函数"放进了依赖列表而没人调用它，等于完全没校验。要用 ``dependencies=`` 形式，
+    就必须传一个"自己会校验"的依赖。
+
+    TODO（Task 15/16 落地管理页时定）：再加一个绑定能力的工厂 ``require(capability)``，
+    让校验发生在**依赖解析时**，从而支持
+    ``dependencies=[Depends(deps.require(capability))]``，从根上消掉上面这个坑。
+    在那之前，本函数是唯一入口，且只允许在路由体内调用。
     """
 
     def _check(capability: rbac.Capability, *, project_id: str | None = None) -> None:

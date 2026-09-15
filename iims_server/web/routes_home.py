@@ -47,9 +47,7 @@ def index(
     return render(
         request,
         "index.html",
-        user=user,
         my_grants=my_grants,
         summary=summary,
-        capabilities=capabilities,
         active="home",
     )

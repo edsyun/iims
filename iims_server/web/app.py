@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
@@ -100,9 +101,16 @@ def create_app(*, master_key: bytes, cookie_secure: bool = True) -> FastAPI:
         try:
             reports = paths.reports_dir()
             reports.mkdir(parents=True, exist_ok=True)
-            probe = reports / ".writable"
-            probe.write_text("ok", encoding="utf-8")
-            probe.unlink()
+            # 用**唯一**临时名：固定文件名在并发探测时会互相删对方刚建的文件，
+            # 于是"目录其实可写"却报 503（单 worker 也不排除运维脚本与探针同时打进来）。
+            import tempfile
+
+            fd, name = tempfile.mkstemp(dir=str(reports), prefix=".writable-")
+            os.close(fd)
+            try:
+                Path(name).write_text("ok", encoding="utf-8")
+            finally:
+                Path(name).unlink(missing_ok=True)
         except OSError as exc:
             problems.append(f"报告目录不可写：{exc}")
         if problems:
