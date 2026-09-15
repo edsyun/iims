@@ -24,6 +24,7 @@ import re
 import sqlite3
 from datetime import datetime
 from functools import lru_cache
+from secrets import token_urlsafe
 
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
@@ -50,6 +51,8 @@ __all__ = [
     "signing_key",
     "sign_session_id",
     "unsign_session_id",
+    "sign_csrf_token",
+    "verify_csrf_token",
     "csrf_matches",
 ]
 
@@ -243,6 +246,31 @@ def unsign_session_id(
         return _serializer(master_key).loads(token, max_age=max_age_seconds)
     except (BadSignature, SignatureExpired):
         return None
+
+
+_CSRF_SALT = "iims-csrf-v1"
+
+
+def _csrf_serializer(master_key: bytes) -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(signing_key(master_key) + b"-csrf", salt=_CSRF_SALT)
+
+
+def sign_csrf_token(master_key: bytes) -> str:
+    """签发登录前的 CSRF token（登录页用；此时还没有会话可绑定）。"""
+    return _csrf_serializer(master_key).dumps(token_urlsafe(16))
+
+
+def verify_csrf_token(
+    token: str, master_key: bytes, *, max_age_seconds: int = 3600
+) -> bool:
+    """校验登录前的 CSRF token；过期/被改/为空一律 False。"""
+    if not token:
+        return False
+    try:
+        _csrf_serializer(master_key).loads(token, max_age=max_age_seconds)
+    except (BadSignature, SignatureExpired):
+        return False
+    return True
 
 
 def csrf_matches(submitted: str, expected: str) -> bool:
