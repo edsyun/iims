@@ -153,13 +153,15 @@ def change_password(
     except server_auth.PasswordPolicyError as exc:
         return fail(str(exc))
 
-    # ⚠️ 已知窗口（S1 有意保留）：下面两个 DAO 各自开一层事务，而 ``db.transaction`` **不可嵌套**。
-    # 进程若恰好死在两次提交之间，就会出现"密码已改、别人的会话没被吊销"——正是改密码想防的事。
-    # 概率极小（两次本机 SQLite 提交之间是微秒级窗口），且比"只吊销不重签"轻得多，所以 S1 先接受；
-    # 要根除得加一个"一个事务里同时改密码 + 吊销会话"的组合 DAO（跨 user / session 两张表，
+    # 已知窗口：下面两个 DAO 各自开一层事务，而 ``db.transaction`` **不可嵌套**，
+    # 进程若死在两次提交之间就会有一步没做。**顺序刻意是"先吊销、后改密码"**：
+    #   - 先吊销后改密：中途挂了 → 会话全死、密码没变 → 用户重新登录即可（**失败安全**）；
+    #   - 先改密后吊销：中途挂了 → 密码已变、别人的会话还活着 → 正是改密码想防的事（失败危险）。
+    # 概率极小（两次本机 SQLite 提交之间是微秒级），但既然零成本，就选安全的那一侧。
+    # 要根除这个窗口得加一个"一个事务里同时改密 + 吊销会话"的组合 DAO（跨 user / session 两张表，
     # 与"一个 DAO 函数一层事务"的约定冲突），留待 S2 统一处理。
-    users_dao.set_password(conn, user.id, record, must_change_password=False)
     sessions_dao.revoke_all_for_user(conn, user.id)
+    users_dao.set_password(conn, user.id, record, must_change_password=False)
     ttl_hours = settings_dao.get_int(conn, "session_hours")
     fresh = sessions_dao.create(
         conn,

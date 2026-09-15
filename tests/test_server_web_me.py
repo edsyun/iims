@@ -25,7 +25,8 @@ from iims.core import auth as core_auth  # noqa: E402
 from iims.core import secrets as core_secrets  # noqa: E402
 from iims_server import db, paths  # noqa: E402
 from iims_server.dao import audit as audit_dao  # noqa: E402
-from iims_server.dao import sessions as sessions_dao  # noqa: E402
+from iims_server.dao import sessions as sessions_dao
+from iims_server.dao import settings as settings_dao  # noqa: E402
 from iims_server.dao import users as users_dao  # noqa: E402
 from iims_server.web import deps  # noqa: E402
 from tests.conftest import extract_csrf  # noqa: E402
@@ -274,3 +275,25 @@ def test_about_shows_unreadable_key_marker_to_superadmin(server_client, server_a
 def test_about_requires_login(server_client):
     response = server_client.get("/about", follow_redirects=False)
     assert response.status_code == 303 and response.headers["location"] == "/login"
+
+
+def test_change_password_policy_comes_from_db_not_defaults(server_client, server_user, login):
+    """新密码策略必须来自 app_setting，而不是只认代码里的默认值。
+
+    这条用例存在的理由与 Task 9 那条同款：把路由里的 ``settings_dao.get_int(conn, ...)``
+    换成默认值，现有 17 条用例会全过（默认就是 10 位），管理员把 min_length 调大后却不生效。
+    """
+    user, password = server_user
+    conn = db.connect(paths.db_file())
+    settings_dao.set(conn, "password_min_length", "20")
+    conn.close()
+
+    login(user.username, password)
+    response = _change_password(server_client, password, "ShortButHas1Digit")  # 17 位，< 20
+    assert response.status_code == 200
+    assert "至少 20 位" in response.text
+
+    conn = db.connect(paths.db_file())
+    record = users_dao.get(conn, user.id).password
+    conn.close()
+    assert core_auth.verify_password_record(password, record) is True  # 策略没过 → 密码未被改
