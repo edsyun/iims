@@ -200,6 +200,7 @@ python3.11 -m venv .venv311 && .venv311/bin/pip install -e '.[server,test]'
 .venv/bin/python -m pytest -q                                        # 单元测试（全部离线）
 .venv311/bin/python -m pytest -q --ignore=tests/test_ui.py           # 服务端（3.11，无 Qt）
 QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py       # 界面离屏冒烟（不入 pytest）
+.venv311/bin/python scripts/smoke_server.py                          # 服务端冒烟（真 uvicorn + 真 HTTP）
 .venv/bin/python -m iims.cli --help                                  # 命令行巡检（无图形环境）
 .venv/bin/python assets/make_icon.py                                 # 重新生成应用图标
 
