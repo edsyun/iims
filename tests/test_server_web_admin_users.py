@@ -348,6 +348,32 @@ def test_cannot_remove_self_by_disable_or_delete(server_client, server_admin, lo
     assert still_there is not None and still_there.enabled is True
 
 
+def test_reset_password_refuses_self_and_points_to_me(server_client, server_admin, login):
+    """自锁守卫：重置**自己**的密码走 /me（那里会轮换会话且不把你踢下线）。
+
+    在管理页重置自己有三重坏处：用管理员入口做个人操作；因为 ``must_change_password=True``
+    逼自己再改一次；以及（F2 之后）把当前会话一起吊销，下一个请求就被弹回 /login。
+    守卫必须在**任何写操作之前**，所以这里连审计都不该有。
+    """
+    admin, password = server_admin
+    login(admin.username, password)
+    response = _admin_post(
+        server_client, f"/admin/users/{admin.id}/reset-password", password="NewSecret12345"
+    )
+    assert response.status_code == 200
+    # 不能用 "个人设置" 做断言：base.html 的 whoami 里就有这个链接，那样是恒真的假断言
+    assert "请在个人设置里修改自己的密码" in response.text
+
+    conn = db.connect(paths.db_file())
+    refreshed = users_dao.get(conn, admin.id)
+    entries = audit_dao.list_recent(conn)
+    conn.close()
+    assert core_auth.verify_password_record(password, refreshed.password) is True  # 密码没变
+    assert refreshed.must_change_password is False  # 没被强制改密
+    assert server_client.get("/admin/users").status_code == 200  # 自己的会话还活着
+    assert "reset_password" not in {entry.action for entry in entries}  # 没写审计
+
+
 def test_no_promote_or_demote_entry_so_lockout_is_structurally_impossible(
     server_client, server_admin, server_user, login
 ):

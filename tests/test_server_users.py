@@ -47,6 +47,21 @@ def test_user_repr_does_not_leak_password():
     assert "password={" not in text
 
 
+def test_session_row_repr_does_not_leak_csrf_token():
+    """``repr(session)`` 绝不带 CSRF token——它和密码一样是**凭据材料**（同一条硬边界）。
+
+    会话 ``id`` 刻意**保留**在 repr 里：它只是数据库主键，真正的凭据是"签名后的 cookie"，
+    没有主密钥伪造不出来；藏起来反而让排障时对不上号。
+    """
+    session = SessionRow(
+        id="s1", user_id="u1", csrf_token="CSRF-SENSITIVE", expires_at=now_text()
+    )
+    text = repr(session)
+    assert "CSRF-SENSITIVE" not in text
+    assert "csrf_token=" not in text
+    assert "s1" in text  # id 不是凭据，保留可读（见 docstring）
+
+
 def test_create_duplicate_username_raises(server_conn):
     users_dao.create(server_conn, username="alice", password_record=_record())
     with pytest.raises(users_dao.UserExistsError):

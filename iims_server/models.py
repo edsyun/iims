@@ -163,7 +163,10 @@ class SessionRow:
 
     id: str
     user_id: str
-    csrf_token: str
+    #: ``repr=False``：CSRF token 是**凭据材料**，与 ``User.password`` 同一条硬边界
+    #: （AGENTS §2 第 7 条）。``id`` 刻意保留可读：它只是数据库主键，真正的凭据是
+    #: "签名后的 cookie"，没有主密钥伪造不出来。
+    csrf_token: str = field(repr=False)
     expires_at: str
     ip: str = ""
     user_agent: str = ""
