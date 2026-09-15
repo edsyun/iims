@@ -105,8 +105,10 @@ def record_aad(record_id: int | str, project_id: int | str) -> str:
     多个调用点各自手拼格式，迟早会出现分隔符/顺序不一致，症状是"密钥没错却解密失败"——
     那正是最难查的一类故障。
 
-    SQLite 的行 id / 项目 id 都是整数，不含 ``:``，所以这个分隔符在实践中不会产生歧义
-    （因此也不需要转义）。
+    **参数必须是不含 ``:`` 的标识**：生产调用点传 SQLite 整数主键（`db_instance.id` /
+    `project_id`），此时分隔符无歧义。签名允许 ``str`` 只为测试与日志可读性——
+    如果将来真要用字符串 id，就得换成带长度前缀的编码（``f"{len(a)}:{a}:{b}"``），
+    否则 ``("a:b", "c")`` 与 ``("a", "b:c")`` 会撞成同一个 AAD。
     """
     return f"{record_id}:{project_id}"
 
@@ -135,8 +137,11 @@ def _fsync_directory(path: Path) -> None:
     只 fsync 文件是不够的：内容落了盘、但"文件名叫 secret.key"这个目录项可能还在页缓存里。
     对密钥文件这不是学术问题——**rekey 协议**是"先暂存新密钥 → 一个事务内重加密 → replace"，
     若 replace 没持久化，掉电后就是"密文已用新密钥、文件还是旧密钥"，全部密文永久解不开。
-    Windows 不允许以目录为对象 fsync（打不开目录），那里跳过——代价是同样的窗口，
-    但目标平台是 Linux。
+
+    **刻意吞掉所有 OSError**：走到这里时新密钥已经装上了，此时报错只会让调用方以为"写失败、
+    该用旧密钥"，而磁盘上其实是新密钥——那比不报更危险。代价是目录级 fsync 的真失败
+    （EIO/ENOSPC）不会浮出水面，我们接受这一点，改由运行期的 ``doctor`` 密钥指纹校验兜底。
+    Windows 打不开目录（``EACCES``），也走同一条吞掉路径。
     """
     with contextlib.suppress(OSError):
         dir_fd = os.open(path.parent, os.O_RDONLY)
@@ -147,7 +152,7 @@ def _fsync_directory(path: Path) -> None:
 
 
 def _write_private(path: Path, text: str) -> None:
-    """原子地以 0600 写入：同目录临时文件 → write/flush/fsync → ``os.replace`` → chmod。
+    """原子地以 0600 写入：同目录临时文件 → write/flush/fsync → ``os.replace`` → 目录 fsync。
 
     就地截断写在掉电/被杀时会留下半个文件，**旧密钥已丢**，因此所有密文永久解不开；
     连"同密钥幂等重写"这条配置管理每次都会走的路也一样。原子替换保证任何失败下
@@ -168,7 +173,10 @@ def _write_private(path: Path, text: str) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp, path)
-        os.chmod(path, 0o600)  # 临时文件已是 0600；显式 chmod 同时修掉过宽的旧权限
+        # os.replace 让目标文件成为临时文件那个 inode，模式即临时文件的 0600 —— 这里**不需要**
+        # 再 chmod。原先那句 chmod 既多余，又制造了一个"替换已生效、chmod 却失败"的窗口
+        # （那会让调用方以为写失败，实际磁盘上已是新密钥）。文件权限由 os.open(..., 0o600) 保证，
+        # umask 只能清位、不能加位。
         _fsync_directory(path)
     except BaseException:
         _remove_quietly(tmp)
