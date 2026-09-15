@@ -30,10 +30,6 @@ router = APIRouter()
 _CSRF_MAX_AGE = 3600
 
 
-def _client_ip(request: Request) -> str:
-    return request.client.host if request.client else ""
-
-
 def _safe_next(target: str) -> str:
     """只接受站内路径。**白名单式拒绝**，不依赖框架是否给 Location 转义。
 
@@ -151,7 +147,7 @@ def login_submit(
             status=400,
         )
 
-    ip = _client_ip(request)
+    ip = deps.client_ip(request)
     user_agent = request.headers.get("user-agent", "")
     try:
         user = server_auth.authenticate(conn, username, password)
@@ -198,7 +194,7 @@ def logout(
     if not server_auth.csrf_matches(csrf_token, session.csrf_token):
         raise HTTPException(status_code=400, detail="表单已过期，请重新登录")
     sessions_dao.revoke(conn, session.id)
-    audit_dao.record(conn, action="logout", user_id=user.id, ip=_client_ip(request))
+    audit_dao.record(conn, action="logout", user_id=user.id, ip=deps.client_ip(request))
     response = RedirectResponse("/login", status_code=303)
     response.delete_cookie(deps.SESSION_COOKIE, path="/")
     return response

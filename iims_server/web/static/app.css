@@ -77,3 +77,17 @@ h2 { font-size: 16px; margin: 0 0 12px; }
 .alert { padding: 10px 12px; border-radius: 6px; margin-bottom: 12px; }
 .alert.error { background: #fef2f2; border: 1px solid #fecaca; color: var(--fail); }
 .alert.ok { background: #f0fdf4; border: 1px solid #bbf7d0; color: var(--ok); }
+
+/* 管理页表格与表单细节（Task 15）。 */
+.grid-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: end; }
+.check { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.actions .inline-form { display: inline-flex; gap: 4px; align-items: center; }
+.inline-input {
+  padding: 4px 6px; font: inherit; border: 1px solid var(--line);
+  border-radius: 4px; width: 120px;
+}
+.linklike.danger { color: var(--fail); }
+.tag { background: #eef2ff; color: var(--brand); border-radius: 4px; padding: 0 4px; font-size: 12px; }
+.ok-text { color: var(--ok); }
+.fail-text { color: var(--fail); }

@@ -30,7 +30,8 @@ __all__ = [
     "get_roles",
     "get_scope",
     "get_capabilities",
-    "require_capability",
+    "require",
+    "client_ip",
 ]
 
 #: 会话 cookie 名（值是签名过的会话 id，**不含**用户信息）
@@ -140,29 +141,62 @@ def get_capabilities(
     return cached
 
 
-def require_capability(
-    user: User = Depends(get_current_user),
-    roles: dict[str, str] = Depends(get_roles),
-):
-    """返回一个"校验器"：``check = Depends(deps.require_capability)``，再在**路由体内**调用。
+def require(capability: rbac.Capability):
+    """把能力绑进依赖，校验发生在**依赖解析期**。
 
-    用法（只此一种）：
+    用法（唯一的正确形式）::
 
-        def route(check=Depends(deps.require_capability)):
-            check(rbac.Capability.MANAGE_USERS)                    # 全局能力
-            check(rbac.Capability.EDIT_PROJECT, project_id=pid)    # 项目能力（pid 来自路径）
+        @router.post("/x", dependencies=[Depends(deps.require(rbac.Capability.MANAGE_USERS))])
 
-    ⚠️ **写成 ``dependencies=[Depends(deps.require_capability)]`` 不会生效**：那只是把
-    "校验器函数"放进了依赖列表而没人调用它，等于完全没校验。要用 ``dependencies=`` 形式，
-    就必须传一个"自己会校验"的依赖。
+    为什么是这个形状：``require_capability`` 那种"返回校验器、必须在路由体内调用"的写法，
+    写成 ``dependencies=[Depends(...)]`` 时会**静默不校验**（校验器进了依赖列表却没人调用）。
+    能力进了闭包之后，"忘调用"在结构上不可能发生，所以旧函数已删除。
 
-    TODO（Task 15/16 落地管理页时定）：再加一个绑定能力的工厂 ``require(capability)``，
-    让校验发生在**依赖解析时**，从而支持
-    ``dependencies=[Depends(deps.require(capability))]``，从根上消掉上面这个坑。
-    在那之前，本函数是唯一入口，且只允许在路由体内调用。
+    目前只支持**全局能力**。项目级能力要等拿到 path 参数里的 ``project_id`` 才能判，
+    那是 Task 16 的事（届时在这里加参数），现在不提前设计。
     """
 
-    def _check(capability: rbac.Capability, *, project_id: str | None = None) -> None:
-        rbac.require(user, capability, project_id=project_id, roles=roles)
+    def _check(
+        user: User = Depends(get_current_user),
+        roles: dict[str, str] = Depends(get_roles),
+    ) -> None:
+        rbac.require(user, capability, roles=roles)
 
     return _check
+
+
+#: 回环对端：只有这些地址才可能是我方 nginx（规格 §9.3 只信任来自 127.0.0.1 的 XFF）
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1"})
+
+
+def _is_loopback(host: str) -> bool:
+    """对端地址是否回环。
+
+    双栈监听时 IPv4 连接会以 IPv4 映射地址（``::ffff:127.0.0.1``）出现，先剥掉这个前缀——
+    否则"nginx 明明在本机"也会被判成非回环，最终记录的还是代理地址。
+    """
+    host = (host or "").strip().lower()
+    if host.startswith("::ffff:"):
+        host = host[len("::ffff:") :]
+    return host in _LOOPBACK_HOSTS
+
+
+def client_ip(request: Request) -> str:
+    """真实客户端 IP：**只信任来自回环对端的** ``X-Forwarded-For``。
+
+    **为什么取最右边那一条**：nginx 用 ``$proxy_add_x_forwarded_for`` 是**追加**，
+    客户端自己伪造的 XFF 会留在最左边；取最左等于让攻击者随便改审计与会话里的来源 IP。
+    最右那一条才是我们自己的 nginx 加上的，所以这里取最右的**非空**条目。
+
+    对端不是回环（直连，或中间还有别的代理）→ 不采信 XFF，退回 ``request.client.host``；
+    ``request.client is None``（ASGI 层没给对端）→ ``""``。
+
+    这里不截断长度：``audit`` / ``sessions`` DAO 已各自截到 200。
+    """
+    peer = request.client.host if request.client else ""
+    if not _is_loopback(peer):
+        return peer
+    forwarded = request.headers.get("x-forwarded-for", "")
+    entries = [entry.strip() for entry in forwarded.split(",")]
+    real = next((entry for entry in reversed(entries) if entry), "")
+    return real or peer

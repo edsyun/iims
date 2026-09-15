@@ -22,6 +22,7 @@ from .. import db, paths
 from ..dao import users as users_dao
 from . import deps
 from .rendering import render
+from .routes_admin import router as admin_router
 from .routes_auth import router as auth_router
 from .routes_home import router as home_router
 
@@ -53,6 +54,7 @@ def create_app(*, master_key: bytes, cookie_secure: bool = True) -> FastAPI:
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     app.include_router(home_router)
     app.include_router(auth_router)
+    app.include_router(admin_router)
 
     # ---------- 异常 → 响应（集中一处，避免每个路由都写一遍） ----------
 

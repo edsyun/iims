@@ -167,11 +167,16 @@ def change_password(
         conn,
         user_id=user.id,
         ttl_hours=ttl_hours,
-        ip=request.client.host if request.client else "",
+        ip=deps.client_ip(request),
         user_agent=request.headers.get("user-agent", ""),
     )
     audit_dao.record(
-        conn, action="change_password", user_id=user.id, object_type="user", object_id=user.id
+        conn,
+        action="change_password",
+        user_id=user.id,
+        object_type="user",
+        object_id=user.id,
+        ip=deps.client_ip(request),
     )
 
     response = RedirectResponse("/me?changed=1", status_code=303)
