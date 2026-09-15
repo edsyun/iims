@@ -23,6 +23,35 @@ def _insert_user(conn, user_id: str = "u1") -> None:
     )
 
 
+_STAMP = "2026-09-16T00:00:00"
+
+
+def _insert_project(conn, slug: str, project_id: str | None = None) -> None:
+    conn.execute(
+        "INSERT INTO project(slug, project_id, name, created_at, updated_at) VALUES (?,?,?,?,?)",
+        (slug, project_id if project_id is not None else f"pid-{slug}", slug, _STAMP, _STAMP),
+    )
+
+
+def _insert_target(conn, item_id: str, project_id: str, name: str) -> None:
+    conn.execute(
+        "INSERT INTO http_target(id, project_id, name, url, created_at, updated_at) "
+        "VALUES (?,?,?,?,?,?)",
+        (item_id, project_id, name, "https://example.test/", _STAMP, _STAMP),
+    )
+
+
+def _insert_instance(
+    conn, item_id: str, project_id: str, name: str, *, database: str = ""
+) -> None:
+    conn.execute(
+        "INSERT INTO db_instance"
+        "(id, project_id, name, kind, host, port, database, created_at, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (item_id, project_id, name, "redis", "127.0.0.1", 6379, database, _STAMP, _STAMP),
+    )
+
+
 # ---------- paths：按调用时读环境变量 ----------
 
 def test_paths_respect_env(monkeypatch, tmp_path):
@@ -97,6 +126,49 @@ def test_migrate_rejects_newer_schema(tmp_path):
     )
     with pytest.raises(db.SchemaTooNewError):
         db.migrate(conn)
+
+
+def test_migrate_v1_to_v2_adds_projects_and_items(tmp_path):
+    """v1 库升到 v2：三张新表 + S1 遗留的两条索引都在，0001 的数据原样保留，重复迁移幂等。
+
+    用 ``migrate(conn, target=1)`` 造"线上已跑过 0001 的旧库"——走的是真实的已发布脚本，
+    而不是把 0001 另抄一遍（抄的那份迟早与 ``_M0001_IDENTITY`` 漂移）。
+    """
+    conn = db.connect(tmp_path / "iims.db")
+    assert db.migrate(conn, target=1) == 1
+    _insert_user(conn)
+    conn.execute(
+        "INSERT INTO membership(user_id, project_id, role_code, created_at) "
+        "VALUES ('u1','p-0001','viewer','2026-09-14T00:00:00')"
+    )
+    conn.execute("INSERT INTO audit_log(at, action) VALUES ('2026-09-14T00:00:00','login')")
+
+    assert db.migrate(conn) == 2
+    tables = {
+        row["name"]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+    assert {"project", "http_target", "db_instance"} <= tables
+    # 1 与 2 两行都在：升级不是"跳到最新"，历史版本记录保留
+    versions = [row["version"] for row in conn.execute("SELECT version FROM schema_version")]
+    assert sorted(versions) == [1, 2]
+    # S1 遗留的两条索引只能靠新迁移补（0001 已发布，绝不回改）
+    indexes = {
+        row["name"]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+    assert {"idx_session_expires", "idx_membership_project"} <= indexes
+    # 0001 的数据原样还在
+    assert conn.execute("SELECT COUNT(*) AS c FROM user").fetchone()["c"] == 1
+    assert conn.execute("SELECT COUNT(*) AS c FROM membership").fetchone()["c"] == 1
+    assert conn.execute("SELECT COUNT(*) AS c FROM audit_log").fetchone()["c"] == 1
+    # 幂等：再跑一次不新增 schema_version 行、也不报错
+    assert db.migrate(conn) == 2
+    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == 2
 
 
 def test_transaction_commits_and_rolls_back(tmp_path):
@@ -186,11 +258,12 @@ def test_username_is_unique(tmp_path):
         )
 
 
-def test_s1_creates_exactly_the_seven_tables_and_two_indexes(tmp_path):
-    """S1 只建这七张表：多出一张就说明 S2+ 的 schema 提前漏进来了。
+def test_schema_shape_is_exactly_expected_at_v2(tmp_path):
+    """把 schema 形状钉死（精确集合，不是子集）：**加表/加索引必须显式更新本条**。
 
-    必须过滤 ``sqlite_%``：``audit_log`` 的 AUTOINCREMENT 会建内部表 ``sqlite_sequence``，
-    不筛掉的话"恰好七张"这条永远不成立。
+    S1 特意把它从"子集"收紧成"相等"，就是为了让 S2+ 加表时绕不过这一步；
+    ``audit_log`` 的 AUTOINCREMENT 会建内部表 ``sqlite_sequence``，所以必须过滤
+    ``sqlite_%``（UNIQUE 约束生成的 ``sqlite_autoindex_*`` 也一并被筛掉）。
     """
     conn = _migrated(tmp_path)
     tables = {
@@ -200,7 +273,8 @@ def test_s1_creates_exactly_the_seven_tables_and_two_indexes(tmp_path):
         )
     }
     assert tables == {
-        "user", "role", "membership", "session", "audit_log", "app_setting", "schema_version"
+        "user", "role", "membership", "session", "audit_log", "app_setting", "schema_version",
+        "project", "http_target", "db_instance",
     }
     indexes = {
         row["name"]
@@ -208,7 +282,95 @@ def test_s1_creates_exactly_the_seven_tables_and_two_indexes(tmp_path):
             "SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%'"
         )
     }
-    assert indexes == {"idx_session_user", "idx_audit_at"}
+    assert indexes == {
+        "idx_session_user", "idx_audit_at",
+        "idx_http_target_project", "idx_db_instance_project",
+        "idx_session_expires", "idx_membership_project",
+    }
+
+
+def test_duplicate_item_name_in_same_project_is_rejected(tmp_path):
+    """UNIQUE (project_id, name) 真的生效：同项目同名 → IntegrityError，跨项目同名 → 可以。"""
+    conn = _migrated(tmp_path)
+    _insert_project(conn, "p-0001")
+    _insert_project(conn, "p-0002")
+    _insert_target(conn, "t1", "p-0001", "订单系统-门户")
+    _insert_instance(conn, "d1", "p-0001", "订单系统-门户")
+    # 跨项目同名允许：两张表各自独立
+    _insert_target(conn, "t2", "p-0002", "订单系统-门户")
+    _insert_instance(conn, "d2", "p-0002", "订单系统-门户")
+    with pytest.raises(sqlite3.IntegrityError):
+        _insert_target(conn, "t3", "p-0001", "订单系统-门户")
+    with pytest.raises(sqlite3.IntegrityError):
+        _insert_instance(conn, "d3", "p-0001", "订单系统-门户")
+
+
+def test_deleting_project_cascades_items(tmp_path):
+    """删 project 行会级联清掉它的 http_target / db_instance（PRAGMA foreign_keys=ON 生效），
+    且不碰别的项目的检查项。"""
+    conn = _migrated(tmp_path)
+    _insert_project(conn, "p-0001")
+    _insert_project(conn, "p-0002")
+    _insert_target(conn, "t1", "p-0001", "订单系统-门户")
+    _insert_instance(conn, "d1", "p-0001", "订单系统-缓存")
+    _insert_target(conn, "t2", "p-0002", "库存系统-门户")
+
+    conn.execute("DELETE FROM project WHERE slug = 'p-0001'")
+    remaining = [row["id"] for row in conn.execute("SELECT id FROM http_target")]
+    assert remaining == ["t2"]
+    assert conn.execute("SELECT COUNT(*) AS c FROM db_instance").fetchone()["c"] == 0
+
+
+def test_item_defaults_match_the_core_disk_models(tmp_path):
+    """库层默认值必须与 ``core`` 的磁盘模型一致，否则同一目标在桌面端与服务端行为不同：
+
+    - ``Target.skip_verify`` 默认 **True**（内网/自签名场景本就跳过证书链校验）；
+    - ``Target.expected_status`` 默认 **None** = 期望任意 2xx（``checkers.py:288-290``），
+      写成 DEFAULT 200 会把"2xx 即正常"的目标判成 fail；
+    - 两边 ``timeout_seconds`` 都是 **5.0**；
+    - ``DbInstance.port`` 构造期必填 → 库层 NOT NULL；
+    - ``database`` 是 **TEXT**：Redis 把它当 db index 字符串解析（``db_checkers.py:120-121``），
+      存成 INTEGER 会改变 ``str(...).isdigit()`` 的判定文本。
+    """
+    conn = _migrated(tmp_path)
+    _insert_project(conn, "p-0001")
+    conn.execute(
+        "INSERT INTO http_target(id, project_id, name, url, created_at, updated_at) "
+        "VALUES ('t1','p-0001','门户-首页','https://example.test/',?,?)",
+        (_STAMP, _STAMP),
+    )
+    row = conn.execute("SELECT * FROM http_target WHERE id='t1'").fetchone()
+    assert row["skip_verify"] == 1
+    assert row["expected_status"] is None
+    assert row["timeout_seconds"] == 5.0
+
+    with pytest.raises(sqlite3.IntegrityError):  # port NOT NULL：不给端口插不进去
+        conn.execute(
+            "INSERT INTO db_instance(id, project_id, name, kind, host, created_at, updated_at) "
+            "VALUES ('d1','p-0001','缓存-主','redis','127.0.0.1',?,?)",
+            (_STAMP, _STAMP),
+        )
+    _insert_instance(conn, "d2", "p-0001", "缓存-主", database="3")
+    stored = conn.execute(
+        "SELECT database, typeof(database) AS t FROM db_instance WHERE id='d2'"
+    ).fetchone()
+    assert stored["database"] == "3"
+    assert stored["t"] == "text"
+
+
+def test_project_id_is_not_null_and_unique(tmp_path):
+    """``project_id`` 是 ``core.Project`` 的项目身份（配置包导入靠它识别"同一个项目"）——
+    设计文档 §4.1 漏了这一列，但 ``bundle_key = project_id or name``，
+    不存它会让同一个包导两次变成两个项目。库层必须 NOT NULL + UNIQUE。"""
+    conn = _migrated(tmp_path)
+    _insert_project(conn, "p-0001")
+    with pytest.raises(sqlite3.IntegrityError):
+        _insert_project(conn, "p-0002", project_id="pid-p-0001")
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO project(slug, name, created_at, updated_at) VALUES ('p-0003','n',?,?)",
+            (_STAMP, _STAMP),
+        )
 
 
 def test_deleting_a_user_cascades_memberships_and_sessions(tmp_path):

@@ -131,8 +131,90 @@ INSERT OR IGNORE INTO role(code, name, description, is_builtin, rank) VALUES
 """
 
 
+# 0002：项目与检查项（S2）
+#
+# 说明：
+# - project.slug 是项目对外的稳定标识（报告目录 / membership.project_id / 审计都用它），
+#   所以直接当主键；name 可改、slug 不可改（改名不换目录，规格 §10.1 的历史报告对齐依赖这点）；
+# - project.project_id 是 core 的项目身份（uuid4 hex，projects.py:93-104）：配置包导入靠它
+#   识别「同一个项目」（bundle_key = project_id or name，classify() 先按 id 再按 name 匹配），
+#   不存它会让同一个包导两次变成两个项目。设计文档 §4.1 漏了这一列；
+# - 两张检查项表都加 REFERENCES project(slug) ON DELETE CASCADE：新表能加外键就加，
+#   删项目时自动清掉检查项。membership 是 S1 的历史表，SQLite 事后补外键要重建表，
+#   S2 不重建（有效性由 DAO + 启动对账保证，见 S1 计划 §0.2），
+#   tests/test_server_db.py::test_membership_project_id_has_no_foreign_key 会继续钉住这一点；
+# - UNIQUE (project_id, name)：桌面端按名字识别检查项（报告分组用「系统名-实例名」），
+#   重名会让报告与对账对不上，所以在库层挡住；
+# - 默认值一律对齐 core 的磁盘模型：Target.skip_verify 默认 True（core/models.py:58）、
+#   Target.expected_status 默认 None（NULL = 期望任意 2xx，checkers.py:288-290）、
+#   两边 timeout_seconds 都是 float 5.0。写成 DEFAULT 0 / DEFAULT 200 / DEFAULT 10 会让
+#   同一目标在桌面端与服务端行为不同；
+# - db_instance.port NOT NULL：DbInstance 构造期必填（db_models.py:38），插入时按
+#   config.DB_DEFAULT_PORTS[kind] 取默认；database 必须是 TEXT——Redis 把它当 db index
+#   字符串解析（db_checkers.py:120-121），列类型写成 INTEGER 会改变存进去的文本；
+# - system 只由 core.models.system_of(name) 推导写入，没有用户输入入口（规格 §4.2）；
+#   「未分组」是合法值；
+# - password_enc / feishu_webhook_enc 只存密文（AES-256-GCM，AAD 绑定记录与项目，见 Task 4），
+#   明文永不落库、永不进日志；空串表示「没有密码 / 没有 webhook」；
+# - 末尾两条索引是 S1 遗留（0001 已发布，只能靠新迁移补上）。
+_M0002_PROJECTS = """
+CREATE TABLE IF NOT EXISTS project (
+  slug               TEXT PRIMARY KEY,
+  project_id         TEXT NOT NULL UNIQUE,
+  name               TEXT NOT NULL,
+  customer           TEXT NOT NULL DEFAULT '',
+  note               TEXT NOT NULL DEFAULT '',
+  enabled            INTEGER NOT NULL DEFAULT 1,
+  feishu_webhook_enc TEXT NOT NULL DEFAULT '',
+  created_at         TEXT NOT NULL,
+  updated_at         TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS http_target (
+  id              TEXT PRIMARY KEY,
+  project_id      TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+  name            TEXT NOT NULL,
+  system          TEXT NOT NULL DEFAULT '',
+  url             TEXT NOT NULL,
+  expected_status INTEGER,
+  timeout_seconds REAL NOT NULL DEFAULT 5.0,
+  skip_verify     INTEGER NOT NULL DEFAULT 1,
+  enabled         INTEGER NOT NULL DEFAULT 1,
+  note            TEXT NOT NULL DEFAULT '',
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL,
+  UNIQUE (project_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_http_target_project ON http_target(project_id);
+
+CREATE TABLE IF NOT EXISTS db_instance (
+  id              TEXT PRIMARY KEY,
+  project_id      TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+  name            TEXT NOT NULL,
+  system          TEXT NOT NULL DEFAULT '',
+  kind            TEXT NOT NULL,
+  host            TEXT NOT NULL,
+  port            INTEGER NOT NULL,
+  username        TEXT NOT NULL DEFAULT '',
+  password_enc    TEXT NOT NULL DEFAULT '',
+  database        TEXT NOT NULL DEFAULT '',
+  timeout_seconds REAL NOT NULL DEFAULT 5.0,
+  enabled         INTEGER NOT NULL DEFAULT 1,
+  note            TEXT NOT NULL DEFAULT '',
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL,
+  UNIQUE (project_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_db_instance_project ON db_instance(project_id);
+
+CREATE INDEX IF NOT EXISTS idx_session_expires ON session(expires_at);
+CREATE INDEX IF NOT EXISTS idx_membership_project ON membership(project_id);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
+    Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
 )
 
 #: 本程序支持的最高 schema 版本（降级保护用它比对）
