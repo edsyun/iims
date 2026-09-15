@@ -1,0 +1,208 @@
+"""用户 DAO 与全局设置：往返、唯一性、失败计数与锁定、级联删除、设置默认值。"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+import pytest
+
+from iims.core import auth
+from iims_server.dao import settings as settings_dao
+from iims_server.dao import users as users_dao
+from iims_server.models import SessionRow, now_text, parse_text
+
+
+def _record(password: str = "Secret123456") -> dict:
+    return auth.make_password_record(password)
+
+
+def test_create_and_get_roundtrip(server_conn):
+    created = users_dao.create(
+        server_conn, username="alice", password_record=_record(), display_name="爱丽丝"
+    )
+    assert created.id and created.is_superadmin is False
+    fetched = users_dao.get(server_conn, created.id)
+    assert fetched is not None
+    assert fetched.username == "alice" and fetched.display_name == "爱丽丝"
+    assert auth.verify_password_record("Secret123456", fetched.password) is True
+
+
+def test_create_first_superadmin(server_conn):
+    user = users_dao.create(
+        server_conn, username="root", password_record=_record(), is_superadmin=True
+    )
+    assert users_dao.get(server_conn, user.id).is_superadmin is True
+
+
+def test_create_duplicate_username_raises(server_conn):
+    users_dao.create(server_conn, username="alice", password_record=_record())
+    with pytest.raises(users_dao.UserExistsError):
+        users_dao.create(server_conn, username="alice", password_record=_record())
+
+
+def test_get_by_username_and_missing(server_conn):
+    users_dao.create(server_conn, username="bob", password_record=_record())
+    assert users_dao.get_by_username(server_conn, "bob").username == "bob"
+    assert users_dao.get_by_username(server_conn, "nobody") is None
+    assert users_dao.get(server_conn, "no-such-id") is None
+
+
+def test_list_all_is_sorted_by_username(server_conn):
+    for name in ("carol", "alice", "bob"):
+        users_dao.create(server_conn, username=name, password_record=_record())
+    assert [u.username for u in users_dao.list_all(server_conn)] == ["alice", "bob", "carol"]
+    assert users_dao.count(server_conn) == 3
+
+
+def test_set_enabled_toggles_and_reports_hit(server_conn):
+    user = users_dao.create(server_conn, username="alice", password_record=_record())
+    assert users_dao.set_enabled(server_conn, user.id, False) is True
+    assert users_dao.get(server_conn, user.id).enabled is False
+    assert users_dao.set_enabled(server_conn, "no-such-id", False) is False
+
+
+def test_set_password_replaces_record(server_conn):
+    user = users_dao.create(server_conn, username="alice", password_record=_record("old-pass-1"))
+    users_dao.set_password(server_conn, user.id, _record("new-pass-1"), must_change_password=True)
+    fetched = users_dao.get(server_conn, user.id)
+    assert auth.verify_password_record("new-pass-1", fetched.password) is True
+    assert auth.verify_password_record("old-pass-1", fetched.password) is False
+    assert fetched.must_change_password is True
+
+
+def test_register_failure_locks_after_threshold(server_conn):
+    user = users_dao.create(server_conn, username="alice", password_record=_record())
+    base = datetime(2026, 9, 14, 10, 0, 0)
+    for index in range(4):
+        updated = users_dao.register_failure(
+            server_conn, user.id, threshold=5, lock_minutes=15, now=base + timedelta(minutes=index)
+        )
+        assert updated.is_locked(base + timedelta(minutes=index)) is False
+    locked = users_dao.register_failure(
+        server_conn, user.id, threshold=5, lock_minutes=15, now=base + timedelta(minutes=5)
+    )
+    assert locked.is_locked(base + timedelta(minutes=5)) is True
+    assert locked.locked_until == now_text(base + timedelta(minutes=20))
+
+
+def test_lock_counter_resets_when_locking(server_conn):
+    user = users_dao.create(server_conn, username="alice", password_record=_record())
+    base = datetime(2026, 9, 14, 10, 0, 0)
+    for _ in range(5):
+        users_dao.register_failure(server_conn, user.id, threshold=5, lock_minutes=15, now=base)
+    assert users_dao.get(server_conn, user.id).failed_attempts == 0
+
+
+def test_lock_expires(server_conn):
+    user = users_dao.create(server_conn, username="alice", password_record=_record())
+    base = datetime(2026, 9, 14, 10, 0, 0)
+    for _ in range(5):
+        users_dao.register_failure(server_conn, user.id, threshold=5, lock_minutes=15, now=base)
+    fetched = users_dao.get(server_conn, user.id)
+    assert fetched.is_locked(base + timedelta(minutes=14)) is True
+    assert fetched.is_locked(base + timedelta(minutes=16)) is False  # 锁定自动过期
+
+
+def test_register_success_clears_failures_and_unlocks(server_conn):
+    user = users_dao.create(server_conn, username="alice", password_record=_record())
+    base = datetime(2026, 9, 14, 10, 0, 0)
+    for _ in range(5):
+        users_dao.register_failure(server_conn, user.id, threshold=5, lock_minutes=15, now=base)
+    users_dao.register_success(server_conn, user.id, now=base + timedelta(minutes=1))
+    fetched = users_dao.get(server_conn, user.id)
+    assert fetched.failed_attempts == 0 and fetched.locked_until is None
+    assert fetched.last_login_at == now_text(base + timedelta(minutes=1))
+
+
+def test_delete_cascades_memberships_and_sessions(server_conn):
+    user = users_dao.create(server_conn, username="alice", password_record=_record())
+    server_conn.execute(
+        "INSERT INTO membership(user_id, project_id, role_code, created_at) VALUES (?,?,?,?)",
+        (user.id, "p-0001", "viewer", "2026-09-14T00:00:00"),
+    )
+    server_conn.execute(
+        "INSERT INTO session(id, user_id, csrf_token, expires_at, created_at) VALUES (?,?,?,?,?)",
+        ("s1", user.id, "csrf", "2030-01-01T00:00:00", "2026-09-14T00:00:00"),
+    )
+    assert users_dao.delete(server_conn, user.id) is True
+    assert server_conn.execute("SELECT COUNT(*) AS c FROM membership").fetchone()["c"] == 0
+    assert server_conn.execute("SELECT COUNT(*) AS c FROM session").fetchone()["c"] == 0
+    assert users_dao.delete(server_conn, "no-such-id") is False
+
+
+# ---------- 时间口径：naive 入参不得让比较炸掉 ----------
+
+def test_naive_now_stores_offset_and_survives_default_compare(server_conn):
+    """用 naive ``now`` 写库后，``is_locked()`` 与默认（aware）的"现在"比较必须返回 bool。
+
+    调用方传 naive 是常态（本文件的锁定用例自己就传 naive）。若 ``now_text`` 原样保留
+    "没有偏移"的字符串，读取端再与 ``datetime.now().astimezone()`` 比就抛
+    ``TypeError: can't compare offset-naive and offset-aware datetimes``——登录流程直接 500。
+    """
+    base = (datetime.now().astimezone() + timedelta(minutes=1)).replace(tzinfo=None)  # naive 未来
+    user = users_dao.create(server_conn, username="alice", password_record=_record(), now=base)
+    for _ in range(5):
+        users_dao.register_failure(server_conn, user.id, threshold=5, lock_minutes=15, now=base)
+    fetched = users_dao.get(server_conn, user.id)
+    assert fetched.is_locked() is True  # 不传 now：与 aware 的"现在"比较
+    assert fetched.can_login() is False
+    assert fetched.is_locked(base + timedelta(minutes=16)) is False  # naive 入参同样可比
+    assert parse_text(fetched.locked_until).tzinfo is not None  # 存储口径一律带偏移
+
+
+def test_session_is_expired_survives_naive_and_legacy_rows(server_conn):
+    """会话行：naive ``now`` 写入的、以及历史遗留的"无偏移"字符串，都不能让比较崩。"""
+    user = users_dao.create(server_conn, username="alice", password_record=_record())
+    later = (datetime.now().astimezone() + timedelta(days=1)).replace(tzinfo=None)
+    server_conn.execute(
+        "INSERT INTO session(id, user_id, csrf_token, expires_at, created_at) VALUES (?,?,?,?,?)",
+        ("s1", user.id, "csrf", now_text(later), now_text(later)),
+    )
+    # 历史遗留行：直接写不带偏移的文本（旧版本/手写 SQL 的形态）
+    server_conn.execute(
+        "INSERT INTO session(id, user_id, csrf_token, expires_at, created_at) VALUES (?,?,?,?,?)",
+        ("s2", user.id, "csrf", "2030-01-01T00:00:00", "2026-09-14T00:00:00"),
+    )
+    naive_written = SessionRow.from_row(
+        server_conn.execute("SELECT * FROM session WHERE id='s1'").fetchone()
+    )
+    legacy = SessionRow.from_row(
+        server_conn.execute("SELECT * FROM session WHERE id='s2'").fetchone()
+    )
+    assert naive_written.is_expired() is False
+    assert legacy.is_expired() is False
+    assert naive_written.is_expired(later + timedelta(days=1)) is True  # naive 入参同样可比
+    assert parse_text(naive_written.expires_at).tzinfo is not None
+    assert parse_text(legacy.expires_at).tzinfo is not None
+
+
+# ---------- 全局设置 ----------
+
+def test_settings_defaults_when_unset(server_conn):
+    """规格 §15 的未决项就是这些默认值；改动它们等于改行为，要被用例挡住。"""
+    assert settings_dao.get(server_conn, "session_hours") == "12"
+    assert settings_dao.get_int(server_conn, "session_hours") == 12
+    assert settings_dao.get_int(server_conn, "retention_days") == 365
+    assert settings_dao.get_int(server_conn, "login_max_failures") == 5
+    assert settings_dao.get_int(server_conn, "login_lock_minutes") == 15
+    assert settings_dao.get_int(server_conn, "password_min_length") == 10
+    assert settings_dao.get_bool(server_conn, "password_require_letter_digit") is True
+    assert settings_dao.get(server_conn, "timezone") == "Asia/Shanghai"
+
+
+def test_settings_set_overrides_default(server_conn):
+    settings_dao.set(server_conn, "session_hours", "8")
+    assert settings_dao.get_int(server_conn, "session_hours") == 8
+    assert settings_dao.all(server_conn)["session_hours"] == "8"
+
+
+def test_settings_unknown_key_raises(server_conn):
+    """拼错键名必须立刻炸，而不是静默返回空串。"""
+    with pytest.raises(KeyError):
+        settings_dao.get(server_conn, "sessoin_hours")
+
+
+def test_settings_all_merges_defaults(server_conn):
+    values = settings_dao.all(server_conn)
+    assert values["timezone"] == "Asia/Shanghai"
+    assert set(values) == set(settings_dao.DEFAULTS)

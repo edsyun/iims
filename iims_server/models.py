@@ -1,0 +1,191 @@
+# iims_server/models.py
+"""服务端数据模型（dataclass）：与表一一对应，不含任何 Web / Qt 概念。
+
+时间统一用"本地时区、秒精度"的 ISO 文本（与 ``core/projects.py`` 的 ``created_at`` 同口径），
+``now_text()`` / ``parse_text()`` 是**唯一**的转换入口——别处再写一套 strftime/fromisoformat，
+迟早会出现两种口径。
+
+**naive 的 ``datetime`` 一律按本地时间补齐时区**（``_as_local``）：存储出来的文本永远带偏移，
+比较两边都先归一。否则 naive/aware 混用会让 ``is_locked()`` / ``is_expired()`` 抛
+``TypeError``（登录与鉴权路径直接 500），而不是返回一个 bool。
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Mapping
+
+__all__ = [
+    "BUILTIN_ROLES",
+    "PROJECT_ROLES",
+    "now_text",
+    "parse_text",
+    "User",
+    "Membership",
+    "SessionRow",
+    "AuditEntry",
+]
+
+#: role 表的四行（对应规格 §5.1 能力矩阵的四列）
+BUILTIN_ROLES = ("superadmin", "project_admin", "operator", "viewer")
+#: 只允许出现在 membership 里的三个项目角色（超管是用户级标志，见计划 §0.1）
+PROJECT_ROLES = ("project_admin", "operator", "viewer")
+
+
+def _as_local(moment: datetime) -> datetime:
+    """把时间统一成"带本地时区"的形式：``naive`` 按本地时间补上偏移。
+
+    naive 的 ``datetime`` 若原样写库，ISO 文本就没有偏移；读取端再与
+    ``datetime.now().astimezone()``（aware）比较会抛
+    ``TypeError: can't compare offset-naive and offset-aware datetimes``——
+    登录锁定/会话过期两条路径都会直接 500。写入（``now_text``）、解析（``parse_text``）
+    与比较基准（``_now``）都经过这里，是**唯一**的补时区点。
+    """
+    return moment.astimezone() if moment.tzinfo is None else moment
+
+
+def _now(moment: datetime | None) -> datetime:
+    """比较基准：没给就用"当前本地时间"，给了就先归一（naive 按本地时间解释）。"""
+    return _as_local(moment) if moment is not None else datetime.now().astimezone()
+
+
+def now_text(now: datetime | None = None) -> str:
+    """当前时刻的存储表示（本地时区、秒精度，且**一定带偏移**）；传入 ``now`` 便于测试得到确定值。"""
+    return _now(now).isoformat(timespec="seconds")
+
+
+def parse_text(text: str | None) -> datetime | None:
+    """解析存储表示，返回**带时区**的 ``datetime``（历史遗留的无偏移值按本地时间补齐）。
+
+    空值或坏值返回 ``None``（调用方按"没设过"处理）。
+    """
+    if not text:
+        return None
+    try:
+        return _as_local(datetime.fromisoformat(text))
+    except (TypeError, ValueError):
+        return None
+
+
+@dataclass
+class User:
+    """一个本地账号。``password`` 即 ``core.auth.make_password_record()`` 产出的记录。"""
+
+    id: str
+    username: str
+    display_name: str
+    password: dict
+    must_change_password: bool = False
+    is_superadmin: bool = False
+    enabled: bool = True
+    failed_attempts: int = 0
+    locked_until: str | None = None
+    last_login_at: str | None = None
+    created_at: str = ""
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "User":
+        return cls(
+            id=row["id"],
+            username=row["username"],
+            display_name=row["display_name"] or "",
+            password=json.loads(row["password_json"]),
+            must_change_password=bool(row["must_change_password"]),
+            is_superadmin=bool(row["is_superadmin"]),
+            enabled=bool(row["enabled"]),
+            failed_attempts=int(row["failed_attempts"] or 0),
+            locked_until=row["locked_until"],
+            last_login_at=row["last_login_at"],
+            created_at=row["created_at"] or "",
+        )
+
+    def is_locked(self, now: datetime | None = None) -> bool:
+        """锁定是否仍然有效：``locked_until`` 一过就自动解锁（不需要定时任务）。"""
+        until = parse_text(self.locked_until)
+        if until is None:
+            return False
+        return until > _now(now)
+
+    def can_login(self, now: datetime | None = None) -> bool:
+        return self.enabled and not self.is_locked(now)
+
+
+@dataclass(frozen=True)
+class Membership:
+    """一条项目授权（授权 = 一行）。"""
+
+    user_id: str
+    project_id: str
+    role_code: str
+    created_at: str = ""
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "Membership":
+        return cls(
+            user_id=row["user_id"],
+            project_id=row["project_id"],
+            role_code=row["role_code"],
+            created_at=row["created_at"] or "",
+        )
+
+
+@dataclass(frozen=True)
+class SessionRow:
+    """一条服务端会话（cookie 里只放签名过的会话 id，状态在库里）。"""
+
+    id: str
+    user_id: str
+    csrf_token: str
+    expires_at: str
+    ip: str = ""
+    user_agent: str = ""
+    revoked: bool = False
+    created_at: str = ""
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "SessionRow":
+        return cls(
+            id=row["id"],
+            user_id=row["user_id"],
+            csrf_token=row["csrf_token"],
+            expires_at=row["expires_at"],
+            ip=row["ip"] or "",
+            user_agent=row["user_agent"] or "",
+            revoked=bool(row["revoked"]),
+            created_at=row["created_at"] or "",
+        )
+
+    def is_expired(self, now: datetime | None = None) -> bool:
+        expires = parse_text(self.expires_at)
+        if expires is None:
+            return True  # 时间坏掉的会话按过期处理（fail-closed，与服务端基调一致）
+        return expires <= _now(now)
+
+
+@dataclass(frozen=True)
+class AuditEntry:
+    """一条审计记录。``detail`` 是自由 dict（写库时序列化为 JSON）。"""
+
+    at: str
+    action: str
+    user_id: str = ""
+    object_type: str = ""
+    object_id: str = ""
+    project_id: str = ""
+    detail: dict = field(default_factory=dict)
+    ip: str = ""
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "AuditEntry":
+        return cls(
+            at=row["at"],
+            action=row["action"],
+            user_id=row["user_id"] or "",
+            object_type=row["object_type"] or "",
+            object_id=row["object_id"] or "",
+            project_id=row["project_id"] or "",
+            detail=json.loads(row["detail_json"] or "{}"),
+            ip=row["ip"] or "",
+        )

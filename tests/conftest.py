@@ -27,3 +27,18 @@ def _isolate_server_paths(monkeypatch, tmp_path):
     这样任何用例都不可能意外写到 /var/lib/iims 或 /etc/iims。"""
     monkeypatch.setenv("IIMS_DATA_DIR", str(tmp_path / "server-data"))
     monkeypatch.setenv("IIMS_SECRET_KEY_PATH", str(tmp_path / "server-data" / "secret.key"))
+
+
+@pytest.fixture
+def server_conn(tmp_path):
+    """已迁移到最新版本的服务端数据库连接（每个用例一个独立的库）。
+
+    注意用**文件**而不是 ``:memory:``：内存库每个连接都是独立的一份，
+    迁移与断言会落在不同的库上。
+    """
+    from iims_server import db
+
+    conn = db.connect(tmp_path / "iims.db")
+    db.migrate(conn)
+    yield conn
+    conn.close()
