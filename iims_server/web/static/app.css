@@ -1,0 +1,60 @@
+/* IIMS 服务器版样式（S1 手写版）。
+ *
+ * 约束（规格 D5）：**不用 npm、不引公网 CDN**——本文件离线直发。
+ * S6 出离线包前会用 Tailwind standalone CLI 重新生成本文件（属 S6 的构建任务），
+ * 类名刻意保持与 Tailwind 习惯一致，便于届时平滑替换。
+ * 图标一律内联 SVG（见模板），不引图标字体。
+ */
+:root {
+  --bg: #f5f7fa;
+  --panel: #ffffff;
+  --text: #1f2937;
+  --muted: #6b7280;
+  --line: #e5e7eb;
+  --brand: #1d4ed8;
+  --ok: #15803d;
+  --warn: #b45309;
+  --fail: #b91c1c;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.topbar {
+  display: flex; align-items: center; gap: 16px;
+  padding: 10px 20px; background: var(--panel); border-bottom: 1px solid var(--line);
+}
+.brand { font-weight: 600; color: var(--brand); text-decoration: none; }
+.nav { display: flex; gap: 12px; flex: 1; }
+.nav a { color: var(--text); text-decoration: none; padding: 4px 8px; border-radius: 4px; }
+.nav a.active, .nav a:hover { background: #eef2ff; color: var(--brand); }
+.whoami { display: flex; align-items: center; gap: 10px; color: var(--muted); }
+.who { font-weight: 600; color: var(--text); }
+.inline-form { display: inline; margin: 0; }
+.linklike {
+  background: none; border: none; color: var(--brand);
+  cursor: pointer; padding: 0; font: inherit;
+}
+.container { max-width: 960px; margin: 24px auto; padding: 0 20px; }
+h1 { font-size: 20px; margin: 0 0 16px; }
+h2 { font-size: 16px; margin: 0 0 12px; }
+.card {
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: 8px; padding: 16px 20px; margin-bottom: 16px;
+}
+.stats { display: flex; gap: 24px; list-style: none; padding: 0; margin: 0; color: var(--muted); }
+.stats .num { font-size: 20px; font-weight: 600; color: var(--text); margin-right: 4px; }
+.table { width: 100%; border-collapse: collapse; }
+.table th, .table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.table th { color: var(--muted); font-weight: 600; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.muted { color: var(--muted); }
+.footer {
+  max-width: 960px; margin: 24px auto; padding: 0 20px 24px;
+  color: var(--muted); font-size: 12px;
+}

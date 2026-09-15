@@ -42,3 +42,73 @@ def server_conn(tmp_path):
     db.migrate(conn)
     yield conn
     conn.close()
+
+
+# ---------- Web（FastAPI）共享夹具：Task 11 起，后续 4 个 Web 测试模块都用它 ----------
+#
+# 这些夹具都依赖 ``server_app``，而它在 ``pytest.importorskip("fastapi")`` 处跳过——
+# 桌面端的 .venv 没有 fastapi，所以整个 Web 用例模块是被 **skip** 而不是失败（AGENTS.md §2）。
+
+
+@pytest.fixture
+def server_app(tmp_path, monkeypatch):
+    """一套完整的服务端运行环境：临时目录 + 已迁移的库 + 密钥 + FastAPI 应用。
+
+    返回 ``(app, master_key)``。``cookie_secure=False``：TestClient 走 http，
+    Secure cookie 不会被回传，会表现成"登录成功但仍未登录"。
+    """
+    pytest.importorskip("fastapi")
+    monkeypatch.setenv("IIMS_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("IIMS_SECRET_KEY_PATH", str(tmp_path / "etc" / "secret.key"))
+
+    from iims.core import secrets as core_secrets
+    from iims_server import db, paths
+    from iims_server.web.app import create_app
+
+    master_key = core_secrets.generate_key()
+    core_secrets.write_key(paths.secret_key_file(), master_key)
+    conn = db.connect(paths.db_file())
+    db.migrate(conn)
+    conn.close()
+    return create_app(master_key=master_key, cookie_secure=False), master_key
+
+
+@pytest.fixture
+def server_client(server_app):
+    """已连上 server_app 的 TestClient（用 with 进入，确保生命周期一致）。"""
+    test_client_module = pytest.importorskip("fastapi.testclient")
+    with test_client_module.TestClient(server_app[0]) as client:
+        yield client
+
+
+@pytest.fixture
+def server_user(server_app):
+    """在 server_app 的库里建一个**普通用户**（无任何项目授权），返回 ``(user, password)``。"""
+    from iims.core import auth as core_auth
+    from iims_server import db, paths
+    from iims_server.dao import users as users_dao
+
+    conn = db.connect(paths.db_file())
+    user = users_dao.create(
+        conn, username="alice", password_record=core_auth.make_password_record("Secret123456")
+    )
+    conn.close()
+    return user, "Secret123456"
+
+
+@pytest.fixture
+def server_admin(server_app):
+    """在 server_app 的库里建一个超级管理员，返回 ``(user, password)``。"""
+    from iims.core import auth as core_auth
+    from iims_server import db, paths
+    from iims_server.dao import users as users_dao
+
+    conn = db.connect(paths.db_file())
+    user = users_dao.create(
+        conn,
+        username="root",
+        password_record=core_auth.make_password_record("RootSecret123"),
+        is_superadmin=True,
+    )
+    conn.close()
+    return user, "RootSecret123"

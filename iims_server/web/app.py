@@ -1,0 +1,112 @@
+# iims_server/web/app.py
+"""FastAPI 应用装配。
+
+**单 worker**（规格 D1）：S4 的调度器是进程内状态，多 worker 会重复触发；SQLite 单写者
+也配单进程。本模块只管装配与横切关注点（会话解析、异常 → 303/404、静态文件、健康检查），
+业务路由在 routes_*.py。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import PlainTextResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+
+from iims.core import secrets as core_secrets
+
+from .. import auth as server_auth
+from .. import db, paths
+from ..dao import users as users_dao
+from . import deps
+from .rendering import render
+from .routes_home import router as home_router
+
+__all__ = ["create_app", "STATIC_DIR"]
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+
+def create_app(*, master_key: bytes, cookie_secure: bool = True) -> FastAPI:
+    """构造应用。
+
+    ``cookie_secure``：经 nginx https 暴露时必须为 True（默认）；测试与本地 http 调试传 False，
+    否则浏览器/httpx 不会回传 Secure cookie，表现成"登录成功但仍未登录"。
+    """
+    app = FastAPI(
+        title="IIMS 服务器版",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.state.master_key = master_key
+    app.state.cookie_secure = cookie_secure
+    # 用户读取留一个可替换点：测试要注入假用户时不必碰 SQL
+    app.state.get_user = users_dao.get
+    # 预热"陪跑用的假密码记录"：它自己要先跑一次 PBKDF2 才能构造出来，不预热的话进程内
+    # **第一次**未知用户登录约 2 倍慢（37.5ms vs 18.4ms），是用户名枚举的时序缺口。
+    server_auth._dummy_record()
+
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    app.include_router(home_router)
+
+    # ---------- 异常 → 响应（集中一处，避免每个路由都写一遍） ----------
+
+    @app.exception_handler(deps.NotAuthenticated)
+    async def _not_authenticated(request: Request, exc: deps.NotAuthenticated):
+        return RedirectResponse("/login", status_code=303)
+
+    @app.exception_handler(deps.PasswordChangeRequired)
+    async def _password_change_required(request: Request, exc: deps.PasswordChangeRequired):
+        return RedirectResponse("/me", status_code=303)
+
+    @app.exception_handler(PermissionError)
+    async def _permission_error(request: Request, exc: PermissionError):
+        # 统一 404：不告诉调用方"这东西存在但你没权限"（规格 §5.2）。
+        # 注意必须返回 Response 对象并设 status_code——异常处理器**不能**返回 (response, code) 元组。
+        response = render(request, "404.html")
+        response.status_code = 404
+        return response
+
+    # ---------- 健康检查 ----------
+
+    @app.get("/healthz", response_class=PlainTextResponse)
+    def healthz() -> str:
+        """存活探针：进程能应答就算活着（不碰数据库）。"""
+        return "ok"
+
+    @app.get("/readyz")
+    def readyz(conn=Depends(deps.get_conn)):
+        """就绪探针：数据库 schema 版本 + 密钥可用 + 报告目录可写。
+
+        刻意**不在这里跑迁移**：迁移只由 CLI 显式执行（规格 §9.5），请求路径里偷偷迁移会让
+        "降级保护"形同虚设。
+        """
+        problems: list[str] = []
+        try:
+            version = db.schema_version(conn)
+            if version != db.SCHEMA_VERSION:
+                problems.append(
+                    f"数据库 schema 版本为 {version}，应为 {db.SCHEMA_VERSION}"
+                    "（请先跑 iims-server migrate）"
+                )
+        except Exception as exc:  # noqa: BLE001 - 就绪探针要把原因说出来
+            problems.append(f"数据库不可用：{exc}")
+        try:
+            core_secrets.load_key(paths.secret_key_file())
+        except core_secrets.SecretError as exc:
+            problems.append(f"密钥不可用：{exc}")
+        try:
+            reports = paths.reports_dir()
+            reports.mkdir(parents=True, exist_ok=True)
+            probe = reports / ".writable"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+        except OSError as exc:
+            problems.append(f"报告目录不可写：{exc}")
+        if problems:
+            return PlainTextResponse("未就绪：" + "；".join(problems), status_code=503)
+        return PlainTextResponse("ok")
+
+    return app

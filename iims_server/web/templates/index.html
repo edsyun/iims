@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}我的项目 · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>我的项目</h1>
+
+{% if user.is_superadmin %}
+<section class="card">
+  <h2>系统概览</h2>
+  <p>你是<strong>超级管理员</strong>：可见全部项目，并可管理用户与项目授权。</p>
+  <ul class="stats">
+    <li><span class="num">{{ summary.users }}</span> 个用户</li>
+    <li><span class="num">{{ summary.grants }}</span> 条项目授权</li>
+    <li><span class="num">{{ summary.audit }}</span> 条审计记录</li>
+  </ul>
+</section>
+{% endif %}
+
+<section class="card">
+  <h2>我被授权的项目</h2>
+  {% if my_grants %}
+  <table class="table">
+    <thead><tr><th>项目标识</th><th>我的角色</th></tr></thead>
+    <tbody>
+      {% for grant in my_grants %}
+      <tr><td class="mono">{{ grant.project_id }}</td><td>{{ grant.role_label }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% elif user.is_superadmin %}
+  <p class="muted">超管不需要逐项目授权，可见全部项目。</p>
+  {% else %}
+  <p class="muted">你还没有被授权任何项目。请联系超级管理员在「项目授权」里为你分配。</p>
+  {% endif %}
+</section>
+{% endblock %}
