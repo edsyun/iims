@@ -17,6 +17,7 @@ import pytest
 
 from iims.core import db_models as core_db_models
 from iims.core import models as core_models
+from iims.core.config import DB_DEFAULT_PORTS
 from iims_server.models import (
     DbInstance,
     HttpTarget,
@@ -29,6 +30,9 @@ from iims_server.models import (
 
 #: 两条时间戳 NOT NULL 且**没有 DB 默认值**（Task 1 评审第 3 条），插入必须自带。
 _AT = "2026-09-16T10:00:00+08:00"
+#: 与 ``_AT`` **不同**的第二条时间戳：``created_at`` / ``updated_at`` 各自钉具体值，
+#: 两组都写同一个值会让"两列读反/复制同一列"在用例里隐身。
+_AT_LATER = "2026-09-16T11:30:00+08:00"
 
 #: 各表的最小可插入行（键 = 列名）。默认值刻意取"core 磁盘模型的默认值"。
 _PROJECT = {
@@ -95,12 +99,27 @@ def test_project_from_row_coerces_types_and_hides_ciphertext(server_conn):
     """``enabled`` 由库里的 0/1 收敛成 bool；密文可读（DAO 要解密）但**不进 repr**。"""
     cipher = "v1:PROJECT-WEBHOOK-CIPHERTEXT"
     disabled = Project.from_row(
-        _insert_project(server_conn, enabled=0, feishu_webhook_enc=cipher, customer="某客户")
+        _insert_project(
+            server_conn,
+            enabled=0,
+            feishu_webhook_enc=cipher,
+            customer="某客户",
+            note="内部备注",
+            updated_at=_AT_LATER,
+        )
     )
     enabled = Project.from_row(_insert_project(server_conn, slug="demo2", project_id="1" * 32))
 
     assert disabled.slug == "demo" and disabled.name == "演示项目"
-    assert disabled.customer == "某客户" and disabled.created_at == _AT
+    # project_id 是 core 的项目身份（uuid4 hex，32 位 hex），**不是** slug。
+    # 检查项表的 project_id 存的却是 slug（见 _TARGET/_INSTANCE），两种含义混用会静默出错：
+    # 映射写错时 as_core_target/as_core_instance 都不带 project_id，现有用例一条都不会红，
+    # 而 Task 8 的 bundle_key = project_id or name 会因此把同一个项目建成两个。
+    assert disabled.project_id == "0" * 32
+    assert disabled.project_id != disabled.slug and len(disabled.project_id) == 32
+    assert enabled.project_id == "1" * 32
+    assert disabled.customer == "某客户" and disabled.note == "内部备注"
+    assert disabled.created_at == _AT and disabled.updated_at == _AT_LATER
     assert disabled.enabled is False  # 库里是 0
     assert enabled.enabled is True  # 库里是 1
     assert disabled.feishu_webhook_enc == cipher  # 字段本身照读，解密在 secretstore
@@ -111,7 +130,9 @@ def test_project_from_row_coerces_types_and_hides_ciphertext(server_conn):
 def test_http_target_from_row_keeps_null_expected_status(server_conn):
     """NULL 的 ``expected_status`` 必须还原成 ``None``（"期望任意 2xx"），不能塌成 0。"""
     _insert_project(server_conn)
-    any_2xx = HttpTarget.from_row(_insert(server_conn, "http_target", "id", _TARGET))
+    any_2xx = HttpTarget.from_row(
+        _insert(server_conn, "http_target", "id", _TARGET, updated_at=_AT_LATER)
+    )
     exact = HttpTarget.from_row(
         _insert(
             server_conn,
@@ -130,7 +151,12 @@ def test_http_target_from_row_keeps_null_expected_status(server_conn):
     assert any_2xx.expected_status is None  # 不是 0——`or 0` 会把它变成"必须 0"
     assert any_2xx.skip_verify is True  # 库默认 1，与 core.models.Target 一致
     assert any_2xx.timeout_seconds == 5.0 and isinstance(any_2xx.timeout_seconds, float)
-    assert any_2xx.system == "门户" and any_2xx.project_id == "demo"
+    assert any_2xx.id == "t" * 32
+    # 这就是 slug，不是 uuid：http_target.project_id 是 FK → project(slug)，
+    # 不是 project.project_id（32 位 hex）——写成 uuid 会被 FK 拒，JOIN 会静默拿到空集。
+    assert any_2xx.project_id == "demo"
+    assert any_2xx.system == "门户"
+    assert any_2xx.created_at == _AT and any_2xx.updated_at == _AT_LATER
     assert exact.expected_status == 204
     assert exact.timeout_seconds == 1.5
     assert exact.skip_verify is False
@@ -155,12 +181,19 @@ def test_db_instance_from_row_hides_password_ciphertext(server_conn):
             database="3",  # Redis 的 db index 是**字符串**（db_checkers 按 isdigit 解析）
             timeout_seconds=2.5,
             enabled=0,
+            updated_at=_AT_LATER,
         )
     )
 
     assert redis.password_enc == cipher  # 字段本身照读
     assert cipher not in repr(redis)
     assert "password_enc=" not in repr(redis)
+    assert redis.id == "d" * 32
+    assert redis.project_id == "demo"  # slug，不是 uuid（同 HttpTarget.project_id）
+    # system 是 S2 出口标准"按系统分组"的回填依赖（DAO 始终写 system_of(name)）；
+    # 模型层照读、不推导——若这里"顺手补推导"，DAO 漏写就再也看不出来了。
+    assert redis.system == "缓存"
+    assert redis.created_at == _AT and redis.updated_at == _AT_LATER
     assert redis.port == 6379 and isinstance(redis.port, int)
     assert redis.timeout_seconds == 2.5 and isinstance(redis.timeout_seconds, float)
     assert redis.database == "3" and isinstance(redis.database, str)
@@ -280,7 +313,12 @@ def test_repr_of_all_new_models_never_contains_credential_fields(build, field_na
 
 
 def test_write_dtos_default_to_the_core_disk_model_values():
-    """写入 DTO（DAO 与导入适配器共用这一份口径）的默认值必须与 `core` 磁盘模型一致。"""
+    """写入 DTO 与读模型的默认值必须与 `core` **同源**（引用常量，不写字面量副本）。
+
+    读模型（``DbInstance``）的默认值也在本条守卫内：``kind`` / ``port`` 曾经是
+    ``SUPPORTED_KINDS[0]`` 与 ``DB_DEFAULT_PORTS["mysql"]`` 的**字面副本**——core 改了默认
+    端口这里会悄悄漂移。断言写成"等于 core 的常量"而不是写死 3306，语义就是"以 core 为准"。
+    """
     target = NewTarget(name="门户-首页", url="https://example.test/")
     assert target.expected_status is None
     assert target.timeout_seconds == 5.0
@@ -291,3 +329,10 @@ def test_write_dtos_default_to_the_core_disk_model_values():
     assert instance.username == "" and instance.password == ""  # password 是明文，仅内存
     assert instance.database == "" and instance.timeout_seconds == 5.0
     assert instance.enabled is True and instance.note == ""
+
+    # 读模型的构造默认值（DAO 插入时仍显式给值，这里只钉"默认不漂移"）
+    blank = DbInstance(id="d" * 32, project_id="demo", name="订单库-主库")
+    assert blank.kind == core_db_models.SUPPORTED_KINDS[0]
+    assert blank.port == DB_DEFAULT_PORTS["mysql"]  # 改引用 DB_DEFAULT_PORTS["redis"] 即红
+    assert blank.timeout_seconds == 5.0 and blank.enabled is True
+    assert blank.database == "" and blank.username == "" and blank.password_enc == ""

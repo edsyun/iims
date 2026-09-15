@@ -19,6 +19,7 @@ from typing import Any, Mapping
 
 from iims.core import db_models as core_db_models
 from iims.core import models as core_models
+from iims.core.config import DB_DEFAULT_PORTS
 
 __all__ = [
     "BUILTIN_ROLES",
@@ -271,6 +272,7 @@ class Project:
     #: ``repr=False``：飞书 webhook 的**密文**与密码同一条硬边界（密码/密文绝不进日志、
     #: 不进页面、不进审计 detail）——密文进 repr 就是"密文进日志"，所以在源头掐掉，
     #: 不指望每个调用点都记得别打印整个对象。``""`` 表示"没有 webhook"。
+    #: ⚠️ ``asdict()``/``astuple()`` 会带出密文/明文——别把对象整体序列化进日志或页面。
     feishu_webhook_enc: str = field(default="", repr=False)
     created_at: str = ""
     updated_at: str = ""
@@ -346,12 +348,16 @@ class DbInstance:
     project_id: str  # slug，不是 Project.project_id（见类 docstring）
     name: str
     system: str = ""
-    kind: str = "mysql"
+    #: 默认值**引用 core**（``SUPPORTED_KINDS[0]``），不写死 "mysql"：与 Task 1 决定表
+    #: "默认值一律以 core 模型为准"一致，避免 core 改了支持列表这里悄悄漂移。
+    kind: str = core_db_models.SUPPORTED_KINDS[0]
     host: str = ""
-    port: int = 3306
+    #: 同上：引用 ``config.DB_DEFAULT_PORTS``（Task 1 决定表），不是 3306 的字面副本。
+    port: int = DB_DEFAULT_PORTS["mysql"]
     username: str = ""
     #: ``repr=False``：密文与密码同一条硬边界（见 ``Project.feishu_webhook_enc``）；
     #: ``""`` 表示"没有密码"。明文永不落到这个字段上。
+    #: ⚠️ ``asdict()``/``astuple()`` 会带出密文/明文——别把对象整体序列化进日志或页面。
     password_enc: str = field(default="", repr=False)
     #: Redis 把它当 db index **字符串**解析（``core/db_checkers.py:120-121``），别当整数。
     database: str = ""
@@ -457,6 +463,7 @@ class NewInstance:
     username: str = ""
     #: ``repr=False``：这是**明文**口令，泄露后果比密文更直接；与 ``User.password`` /
     #: ``SessionRow.csrf_token`` 同一条硬边界。字段照读，只是不进 repr。
+    #: ⚠️ ``asdict()``/``astuple()`` 会带出密文/明文——别把对象整体序列化进日志或页面。
     password: str = field(default="", repr=False)
     database: str = ""
     timeout_seconds: float = 5.0
