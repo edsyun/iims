@@ -209,6 +209,20 @@ class AuditEntry:
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "AuditEntry":
+        """从库行构造；``detail_json`` 坏掉时**不抛异常**，退化为空 detail。
+
+        与 ``User.from_row`` 兜住坏 ``password_json`` 是同一个决定。审计页是第一个真正解析
+        ``detail_json`` 的页面，一行手改坏/半写的 JSON 不该让整页 500——脏数据只影响它自己
+        那一行（页面照常显示该行，只是拿不到额外信息），其余照常。
+        """
+        try:
+            detail = json.loads(row["detail_json"] or "{}")
+        except (TypeError, ValueError):
+            detail = {}
+        if not isinstance(detail, dict):
+            # JSON 合法但不是对象（例如被写成了 `[]`）：调用点都按 dict 用，
+            # 这里统一收敛，别把 "list indices must be integers" 留到页面里
+            detail = {}
         return cls(
             at=row["at"],
             action=row["action"],
@@ -216,6 +230,6 @@ class AuditEntry:
             object_type=row["object_type"] or "",
             object_id=row["object_id"] or "",
             project_id=row["project_id"] or "",
-            detail=json.loads(row["detail_json"] or "{}"),
+            detail=detail,
             ip=row["ip"] or "",
         )

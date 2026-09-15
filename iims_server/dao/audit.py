@@ -4,7 +4,7 @@
 最小版的范围就是"写操作处插一行"：登录/登出、用户增删改与重置密码、项目授权与收回、
 全局设置修改、报告下载。**不记录密码、密文与任何凭据**（规格 §12 第 2 条）。
 
-两条要守住的语义：
+三条要守住的语义：
 
 1. ``detail`` 只放"事后想得起来发生了什么"的结构化事实（角色、用户名、字段名……），
    **绝不放**密码、密文、token、cookie 值。本模块无法校验这一点——把关在调用点，
@@ -13,6 +13,15 @@
    刻意不兜底、不 ``default=str``：审计宁可写不进去（调用点当场报错、被测出来），
    也不能把 ``datetime`` / ``set`` 悄悄转成字符串后落库——那会立刻变成"审计内容不可信"。
    传入的时间请先自己 ``now_text()`` / ``isoformat()``。
+3. ``object_id`` 的语义**跟着 ``object_type`` 走**，每个 object_type 都必须同时定义它：
+
+   - ``user`` → 用户 id（被操作的那个账号）；
+   - ``membership`` → **被授权/收回的人**的用户 id（项目放在 ``project_id`` 列，**不**放
+     object_id：审计页要能直接显示"谁的权限变了"，项目那一列本来就有）；
+   - 其它类型 → 该对象自己的 id。
+
+   **新增 object_type 时必须同时定义它的 object_id 语义**（并给审计页补中文标签），
+   否则同一张表里会出现"同一个 object_type 两种含义"，追责时对不上。
 
 本模块不做时间比较（排序按自增 ``id``，不按 ``at`` 字符串），所以不受"跨偏移
 字符串序 ≠ 时间序"那条已知边界的影响。
@@ -27,7 +36,32 @@ from datetime import datetime
 from .. import db
 from ..models import AuditEntry, now_text
 
-__all__ = ["record", "list_recent", "count"]
+__all__ = ["record", "list_recent", "count", "ACTION_LABELS", "action_label"]
+
+#: 全部审计动作 → 中文名（审计页直接显示中文，AGENTS §2：面向用户的文案一律中文）。
+#: 中文名与领域枚举放在一起（照 ``rbac.ROLE_LABELS`` 的先例），但"放在一起"不等于自动同步，
+#: 所以漂移由 ``tests/test_server_audit_labels.py`` 用 ``ast`` 扫全部
+#: ``audit_dao.record(action=...)`` 调用点钉住：既查"每个动作都有标签"，也查"没有孤儿标签"。
+#: 新增审计调用时在这里补一行。
+ACTION_LABELS: dict[str, str] = {
+    "login": "登录",
+    "login_failed": "登录失败",
+    "logout": "退出登录",
+    "change_password": "修改密码",
+    "create_user": "新建用户",
+    "enable_user": "启用用户",
+    "disable_user": "停用用户",
+    "reset_password": "重置密码",
+    "delete_user": "删除用户",
+    "grant_project": "授予项目角色",
+    "revoke_project": "收回项目角色",
+}
+
+
+def action_label(code: str) -> str:
+    """审计动作的中文名；**未知码原样返回**——将来新增审计调用不会把页面打崩。"""
+    return ACTION_LABELS.get(code, code)
+
 
 #: ``ip`` 的落库上限，与 sessions.create 同一个理由：HTTP 头不能撑爆一行。
 #: ``action`` 是代码里的字面量，**不截断**（拼错了要立刻看见，不是悄悄砍掉）。

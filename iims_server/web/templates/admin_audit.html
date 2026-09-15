@@ -14,7 +14,7 @@
       {% for row in entries %}
       <tr>
         <td class="mono">{{ row.at }}</td>
-        <td>{{ row.action }}</td>
+        <td>{{ row.action_label }}</td>
         {# 显示用户名；裸 id 退到 title（用户可能已被删除，见路由里的回退链） #}
         <td class="mono"{% if row.actor_id %} title="{{ row.actor_id }}"{% endif %}>{{ row.actor }}</td>
         <td{% if row.object_id %} title="{{ row.object_id }}"{% endif %}>{{ row.object }}</td>

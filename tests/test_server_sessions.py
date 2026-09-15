@@ -176,13 +176,14 @@ def test_list_for_user_order_is_wrong_across_offsets(server_conn):
 
 
 def test_audit_record_and_list(server_conn):
-    user = _user(server_conn)
+    admin = _user(server_conn, "root")
+    target = _user(server_conn, "bob")
     audit_dao.record(
         server_conn,
         action="grant_project",
-        user_id=user.id,
+        user_id=admin.id,  # 操作者
         object_type="membership",
-        object_id="p-0001",
+        object_id=target.id,  # 被授权的人；项目在 project_id 列（见 audit 模块说明）
         project_id="p-0001",
         detail={"role_code": "viewer"},
         ip="10.0.0.9",

@@ -324,6 +324,11 @@ def grant_project(
         grants.grant(conn, user_id=user_id, project_id=project_id, role_code=role_code)
     except ValueError as exc:
         return _grants_page(request, conn, error=str(exc))
+    except sqlite3.IntegrityError:
+        # 能撞到这里只可能是"用户刚被删掉"（membership 只有 user_id 一个外键，project 表 S2 才建）：
+        # 非法角色已被 grants.grant 的 ValueError 挡下，重复授权由 ON CONFLICT 兜住。
+        # 两个超管并发（一个删号、一个授权）就会走到这里，别让它变成 500。
+        return _grants_page(request, conn, error="用户不存在")
     audit_dao.record(
         conn,
         action="grant_project",
@@ -402,7 +407,7 @@ def _audit_rows(entries: list[AuditEntry], names: dict[str, str]) -> list[dict]:
         rows.append(
             {
                 "at": entry.at,
-                "action": entry.action,
+                "action_label": audit_dao.action_label(entry.action),
                 "actor": actor,
                 "actor_id": entry.user_id,
                 "object": obj,
@@ -422,7 +427,10 @@ def audit_page(
 ):
     """审计查询（分页）：不记录密码与密文，所以整页可以随便看。"""
     limit = 50
-    offset = max(0, offset)
+    # ``offset`` 要有**语义上的上界**：不夹的话 ``?offset=<超大数>`` 会在绑 SQLite 参数时抛
+    # ``OverflowError``（生产即 500）。夹到 ``total`` 后越界页显示"没有记录"；total 只查一次。
+    total = audit_dao.count(conn)
+    offset = max(0, min(offset, total))
     names = {row.id: row.username for row in users_dao.list_all(conn)}
     entries = audit_dao.list_recent(conn, limit=limit, offset=offset)
     return render(
@@ -430,7 +438,7 @@ def audit_page(
         "admin_audit.html",
         active="admin_audit",
         entries=_audit_rows(entries, names),
-        total=audit_dao.count(conn),
+        total=total,
         limit=limit,
         offset=offset,
     )
