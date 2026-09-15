@@ -203,3 +203,30 @@ def test_audit_list_recent_is_newest_first(server_conn):
     for index in range(3):
         audit_dao.record(server_conn, action=f"a{index}", now=base + timedelta(minutes=index))
     assert [e.action for e in audit_dao.list_recent(server_conn)] == ["a2", "a1", "a0"]
+
+
+# ---------- 评审补的语义用例 ----------
+
+
+def test_audit_record_with_unserialisable_detail_raises_and_leaves_no_row(server_conn):
+    """审计宁可写不进去（调用点当场报错），也不能把值悄悄转成字符串落库。
+
+    靠"响亮的 TypeError + 事务回滚"保证；这条用例挡住将来有人顺手加 ``default=str``。
+    """
+    import pytest
+
+    with pytest.raises(TypeError):
+        audit_dao.record(server_conn, action="bad", detail={"at": datetime(2026, 9, 14)})
+    assert audit_dao.count(server_conn) == 0
+
+
+def test_delete_expired_keeps_revoked_but_unexpired_rows(server_conn):
+    """吊销与过期是两条清理线，别把条件合并——否则"已登出"与"该删了"会被当成一回事。"""
+    base = datetime(2026, 9, 14, 10, 0, 0)
+    user = _user(server_conn)
+    session = sessions_dao.create(server_conn, user_id=user.id, ttl_hours=48, now=base)
+    sessions_dao.revoke(server_conn, session.id)
+
+    assert sessions_dao.delete_expired(server_conn, now=base + timedelta(hours=1)) == 0
+    kept = sessions_dao.get(server_conn, session.id)
+    assert kept is not None and kept.revoked is True

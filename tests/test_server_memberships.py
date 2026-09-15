@@ -129,3 +129,35 @@ def test_scope_is_typed_and_now_is_optional_datetime():
     grants_hints = get_type_hints(grants.grant)
     assert grants_hints["now"] == datetime | None
     assert get_type_hints(grants.list_for_project)["scope"] is Scope
+
+
+def test_grant_upsert_preserves_original_created_at(server_conn, two_users):
+    """改授只换角色，**不动 created_at**：那是"这条授权什么时候给的"，有审计意义。
+
+    挡住将来有人往 upsert 里加 `created_at = excluded.created_at`（那会悄悄改掉授权时间）。
+    """
+    from datetime import datetime
+
+    alice, _ = two_users
+    first = datetime(2026, 9, 14, 10, 0, 0)
+    grants.grant(server_conn, user_id=alice.id, project_id="p-0001", role_code="viewer", now=first)
+    stamped = grants.list_for_user(server_conn, alice.id)[0].created_at
+
+    later = datetime(2026, 9, 15, 10, 0, 0)
+    grants.grant(server_conn, user_id=alice.id, project_id="p-0001", role_code="operator", now=later)
+    assert grants.role_of(server_conn, alice.id, "p-0001") == "operator"
+    assert grants.list_for_user(server_conn, alice.id)[0].created_at == stamped
+
+
+def test_list_for_project_positive_path_with_limited_scope(server_conn, two_users):
+    """成功路径此前只用 all_scope() 验过：受限 scope 命中时也必须真的返回数据。"""
+    from iims_server.dao.scope import for_projects
+
+    alice, bob = two_users
+    grants.grant(server_conn, user_id=alice.id, project_id="p-0001", role_code="viewer")
+    grants.grant(server_conn, user_id=bob.id, project_id="p-0001", role_code="operator")
+    rows = grants.list_for_project(for_projects(["p-0001"]), server_conn, "p-0001")
+    assert {(m.user_id, m.role_code) for m in rows} == {
+        (alice.id, "viewer"),
+        (bob.id, "operator"),
+    }
