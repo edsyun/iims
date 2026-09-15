@@ -9,12 +9,20 @@
    用户请求（按 membership 解析，超管 → ``all_scope()``）与后台执行器（``internal_scope()``）；
 3. 每个按项目取数的 DAO 都配"scope 不含该项目 → 拿不到数据"的用例。
 
-防线 2 不只写在文档里，``tests/test_server_scope.py`` 用源码扫描把它钉死：
-``internal_scope()`` 只许 executor / scheduler 引用，不受限 ``Scope`` 只许在本模块构造。
+防线 2 分两层落地，**别把 lint 当边界**：
+
+- **运行期（真正的保护）**：``Scope.__post_init__`` 要求"不受限"必须带 provenance 标志，
+  因此不受限 scope 只能由 ``all_scope()`` / ``internal_scope()`` 造出来——``dataclasses.replace``、
+  ``Scope(**{...})``、"变量恰好是 None"这些写法都拦得住；
+- **源码扫描（辅助 lint，拦诚实的手滑）**：``internal_scope()`` 只许 executor / scheduler 引用；
+  不受限 ``Scope`` 只许在本模块构造。扫描**挡不住**上面那几种间接写法，所以它只是提醒，
+  不是安全边界（见 ``tests/test_server_scope.py`` 的自检与说明）。
+- **刻意允许**：受限 scope 可以在别处直接构造（``Scope(project_ids=frozenset({...}))``）——
+  它失败方向是"什么都看不到"，且将来 CLI/迁移脚本可能需要；拦它只增加摩擦、不增加安全。
 
 ``project_ids is None`` 表示"不受限"：超管的 ALL 与后台的 INTERNAL 都是不受限，
 但两者语义不同（前者是人的权限，后者是系统自身），所以要能区分开——
-``is_internal`` 会被源码扫描用例限制引用面。
+``is_internal`` 的**构造**引用面由 ``__post_init__`` 与扫描用例共同限制。
 """
 
 from __future__ import annotations
@@ -33,13 +41,24 @@ class Scope:
     空集合是合法的、且含义是"什么都看不到"——这是刻意的：新用户没有授权时
     必须看到空列表，而不是意外看到全部。
 
-    **不要在本模块之外直接构造 ``Scope``**（源码扫描用例会拦下不受限的那种）：
-    超管用 ``all_scope()``、后台用 ``internal_scope()``、普通用户用 ``for_projects()``。
+    **不受限的 Scope 只能由 ``all_scope()`` / ``internal_scope()`` 构造**，这一点由
+    ``__post_init__`` 在**运行期**强制（源码扫描只是辅助 lint，见 ``tests/test_server_scope.py``）。
     """
 
     project_ids: frozenset[str] | None
     is_all: bool = False
     is_internal: bool = False
+
+    def __post_init__(self) -> None:
+        # 运行期不变量，比源码扫描可靠：扫描拦不住 dataclasses.replace(scope, project_ids=None)、
+        # Scope(**{"project_ids": None})、functools.partial(...) 以及"变量恰好是 None"这几种写法。
+        # 更关键的是它把``不受限``与"有 provenance 标志"绑死，避免 is_all/is_internal 与
+        # project_ids 各说各话。
+        if self.project_ids is None and not (self.is_all or self.is_internal):
+            raise ValueError(
+                "不受限的 Scope（project_ids=None）必须由 all_scope() 或 internal_scope() 构造；"
+                "普通用户请用 for_projects()（空集合表示什么都看不到）"
+            )
 
     def allows(self, project_id: str) -> bool:
         if self.project_ids is None:

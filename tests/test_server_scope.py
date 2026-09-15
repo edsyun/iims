@@ -212,3 +212,25 @@ def test_scope_construction_confined_to_scope_module():
         if rel not in SCOPE_CONSTRUCTION_ALLOWED
     ]
     assert offenders == []
+
+
+def test_unrestricted_scope_requires_a_sentinel_flag():
+    """运行期不变量：不受限的 Scope 必须带 provenance 标志（= 只能来自两个工厂）。
+
+    为什么用运行期检查而不是只靠源码扫描：下面第二种写法（``dataclasses.replace``）以及
+    ``Scope(**{"project_ids": None})``、``functools.partial(...)``、"变量恰好是 None"
+    都躲得过扫描——评审实测过。提权路径必须在**运行时**就断掉。
+    """
+    import dataclasses
+
+    with pytest.raises(ValueError):
+        scope_module.Scope(project_ids=None)  # 裸的不受限：既不是超管也不是后台
+    with pytest.raises(ValueError):
+        # 真正的提权写法：把"只允许 p-0001"的普通 scope 改成不受限
+        dataclasses.replace(scope_module.for_projects(["p-0001"]), project_ids=None)
+
+    # 两个工厂（带标志）是合法路径；flags 与 project_ids 因此不会各说各话
+    assert scope_module.all_scope().is_unrestricted is True
+    assert scope_module.internal_scope().is_unrestricted is True
+    # 受限构造仍然允许（失败方向是"什么都看不到"，不当安全边界用）
+    assert scope_module.Scope(project_ids=frozenset({"p-0001"})).allows("p-0001") is True
