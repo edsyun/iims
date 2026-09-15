@@ -5,7 +5,9 @@
 Task 16 的授权/审计页同样吃它。
 
 完全离线、不起 TestClient：``client_ip`` 只读 ``request.client.host`` 与 ``request.headers``，
-用一个最小桩对象即可精确构造"对端是谁 / XFF 是什么"的每一组组合。
+用一个最小桩对象即可精确构造"对端是谁 / XFF 是什么"的每一组组合。headers 用**真的**
+``starlette.datastructures.Headers``（不是 dict）：重复的同名 ``X-Forwarded-For`` 在真实请求里
+是两条独立字段，dict 根本表达不出来，``getlist`` 的行为也就无从验证。
 """
 
 from __future__ import annotations
@@ -16,13 +18,23 @@ import pytest
 
 pytest.importorskip("fastapi")
 
+from starlette.datastructures import Headers  # noqa: E402
+
 from iims_server.web import deps  # noqa: E402
 
 
-def _request(peer: str | None, forwarded: str | None = None):
-    """最小请求桩：``client_ip`` 只用到这两个属性。"""
+def _request(peer: str | None, forwarded: str | list[str] | None = None):
+    """最小请求桩：``client_ip`` 只用到 ``.client.host`` 与 ``.headers``。
+
+    ``forwarded`` 传 ``str`` = 一条头；传 ``list[str]`` = **多条**同名头。
+    """
     client = None if peer is None else SimpleNamespace(host=peer)
-    headers = {} if forwarded is None else {"x-forwarded-for": forwarded}
+    if forwarded is None:
+        headers = Headers({})
+    elif isinstance(forwarded, str):
+        headers = Headers({"x-forwarded-for": forwarded})
+    else:
+        headers = Headers(raw=[(b"x-forwarded-for", value.encode()) for value in forwarded])
     return SimpleNamespace(client=client, headers=headers)
 
 
@@ -33,6 +45,15 @@ def test_forwarded_for_is_trusted_from_loopback_and_takes_rightmost():
     取最左等于让攻击者随便改审计里的来源 IP——这条断言就是钉住"不是最左"。
     """
     assert deps.client_ip(_request("127.0.0.1", "1.2.3.4, 10.0.0.9")) == "10.0.0.9"
+
+
+def test_repeated_forwarded_for_headers_take_rightmost():
+    """**多条同名** XFF 头同样要取最右。
+
+    ``Headers.get`` 只返回第一条（框架未文档化的行为），所以实现必须用 ``getlist``——
+    否则攻击者只要多发一条 ``X-Forwarded-For`` 就能把审计里的 IP 写成自己想要的。
+    """
+    assert deps.client_ip(_request("127.0.0.1", ["1.2.3.4", "10.0.0.9"])) == "10.0.0.9"
 
 
 def test_forwarded_for_is_ignored_from_non_loopback():

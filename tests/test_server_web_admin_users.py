@@ -30,6 +30,26 @@ def _token(client) -> str:
     return extract_csrf(client.get("/admin/users").text)
 
 
+def _login_on(client, username: str, password: str) -> None:
+    """在**指定** client 上走一遍登录页。
+
+    conftest 的 ``login`` 夹具绑死在 ``server_client`` 上，而"停用/重置把别人踢下线"要同时
+    扮演两个身份，所以这里自带一个。登录链路本身归 Task 12 的用例，本文件不重复断言它。
+    """
+    token = extract_csrf(client.get("/login").text)
+    response = client.post(
+        "/login",
+        data={"username": username, "password": password, "csrf_token": token, "next": "/"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303, response.text
+
+
+def _admin_post(client, url: str, **fields):
+    """以超管身份 POST（每次都从页面现取隐藏域 token）。"""
+    return client.post(url, data={"csrf_token": _token(client), **fields}, follow_redirects=False)
+
+
 # ---------- 能力门槛 ----------
 
 
@@ -85,7 +105,13 @@ def test_list_shows_users(server_client, server_admin, server_user, login):
     login(admin.username, password)
     response = server_client.get("/admin/users")
     assert response.status_code == 200
-    assert "root" in response.text and "alice" in response.text
+    # 不能只断言 "root"：base.html 的 whoami 里本来就有当前管理员的用户名，那种断言恒真。
+    # 「用户（N）」是模板里真实的列表长度（root + alice），才算结构性断言。
+    assert "用户（2）" in response.text
+    assert "alice" in response.text
+    # "你"标记只出现在当前用户那一行，顺带钉住 C5 的 row.id == user.id；也证明两行都渲染了
+    assert '<span class="tag">你</span>' in response.text
+    # 对照：非超管看不到该页（见 test_admin_users_requires_superadmin 的 404）
 
 
 def test_create_user(server_client, server_admin, login):
@@ -240,6 +266,67 @@ def test_reset_password_forces_change_on_next_login(server_client, server_admin,
     assert core_auth.verify_password_record("ResetSecret123", refreshed.password) is True
 
 
+# ---------- 会话失效（停用 / 重置密码） ----------
+
+
+def test_disable_kills_existing_sessions_and_enable_does_not_revive(
+    server_app, server_client, server_admin, server_user, login
+):
+    """停用要**真的吊销**既有会话：只靠 ``enabled`` 检查的话，重新启用后旧 cookie 会复活。
+
+    两条断言缺一不可：①（停用期间失效）靠 ``enabled`` 就能过；②（启用后仍失效）才是
+    "吊销"那一步的判据——把 ``revoke_all_for_user`` 删掉，只有 ② 会失败。
+    """
+    from fastapi.testclient import TestClient
+
+    app, _ = server_app
+    admin, admin_password = server_admin
+    user, user_password = server_user
+
+    with TestClient(app) as user_client:  # 第二个客户端 = 被管理的那个用户
+        _login_on(user_client, user.username, user_password)
+        assert user_client.get("/").status_code == 200  # 既有会话有效
+
+        login(admin.username, admin_password)
+        assert _admin_post(server_client, f"/admin/users/{user.id}/disable").status_code == 303
+
+        response = user_client.get("/", follow_redirects=False)  # ① 停用期间立即失效
+        assert response.status_code == 303 and response.headers["location"] == "/login"
+
+        assert _admin_post(server_client, f"/admin/users/{user.id}/enable").status_code == 303
+
+        response = user_client.get("/", follow_redirects=False)  # ② 重新启用不复活
+        assert response.status_code == 303 and response.headers["location"] == "/login"
+
+
+def test_reset_password_kills_existing_sessions(
+    server_app, server_client, server_admin, server_user, login
+):
+    """重置密码要把该用户的既有会话一起吊销。
+
+    location 必须是 ``/login``（会话已被吊销 = 未登录），**不能**只是"303 到 /me"：
+    仅靠 ``must_change_password`` 的话旧会话仍然活着、只是被赶去改密页——那挡不住
+    "已经拿到旧密码的人"。
+    """
+    from fastapi.testclient import TestClient
+
+    app, _ = server_app
+    admin, admin_password = server_admin
+    user, user_password = server_user
+
+    with TestClient(app) as user_client:
+        _login_on(user_client, user.username, user_password)
+        assert user_client.get("/").status_code == 200
+
+        login(admin.username, admin_password)
+        assert _admin_post(
+            server_client, f"/admin/users/{user.id}/reset-password", password="ResetSecret123"
+        ).status_code == 303
+
+        response = user_client.get("/", follow_redirects=False)
+        assert response.status_code == 303 and response.headers["location"] == "/login"
+
+
 # ---------- 自锁守卫 ----------
 
 
@@ -311,13 +398,19 @@ def test_superadmin_can_disable_another_superadmin(server_client, server_admin, 
 # ---------- 删除级联 / 审计 / CSRF ----------
 
 
-def test_delete_user_removes_their_grants(server_client, server_admin, server_user, login):
+def test_delete_user_removes_their_grants_and_sessions(server_client, server_admin, server_user, login):
+    """删除用户时 membership 与 session 都由外键 CASCADE 一起清掉。
+
+    计划草稿只钉了 membership；session 同样重要——删号之后旧 cookie 不该还能解析出会话。
+    """
     from iims_server.dao import memberships as grants
+    from iims_server.dao import sessions as sessions_dao
 
     admin, password = server_admin
     user, _ = server_user
     conn = db.connect(paths.db_file())
     grants.grant(conn, user_id=user.id, project_id="p-0001", role_code="viewer")
+    sessions_dao.create(conn, user_id=user.id, ttl_hours=12)
     conn.close()
 
     login(admin.username, password)
@@ -329,6 +422,7 @@ def test_delete_user_removes_their_grants(server_client, server_admin, server_us
     conn = db.connect(paths.db_file())
     assert users_dao.get(conn, user.id) is None
     assert grants.list_for_user(conn, user.id) == []
+    assert sessions_dao.list_for_user(conn, user.id) == []
     conn.close()
 
 

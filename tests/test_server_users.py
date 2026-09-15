@@ -9,7 +9,7 @@ import pytest
 from iims.core import auth
 from iims_server.dao import settings as settings_dao
 from iims_server.dao import users as users_dao
-from iims_server.models import SessionRow, now_text, parse_text
+from iims_server.models import SessionRow, User, now_text, parse_text
 
 
 def _record(password: str = "Secret123456") -> dict:
@@ -32,6 +32,19 @@ def test_create_first_superadmin(server_conn):
         server_conn, username="root", password_record=_record(), is_superadmin=True
     )
     assert users_dao.get(server_conn, user.id).is_superadmin is True
+
+
+def test_user_repr_does_not_leak_password():
+    """``repr(user)`` 绝不带密码记录——"密码/密文绝不进日志"是硬边界（AGENTS §2 第 7 条）。
+
+    没有这条，将来谁写 ``logger.info(user)`` 就把 PBKDF2 记录打进日志了（dataclass 默认把
+    所有字段打进 repr）。用假记录，不烧一次 PBKDF2；断言用 ``password={`` 而不是
+    ``password=``——后者会被 ``must_change_password=False`` 命中，是恒真的假断言。
+    """
+    user = User(id="u1", username="alice", display_name="", password={"hash": "SENSITIVE"})
+    text = repr(user)
+    assert "SENSITIVE" not in text
+    assert "password={" not in text
 
 
 def test_create_duplicate_username_raises(server_conn):

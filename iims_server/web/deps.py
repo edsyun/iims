@@ -196,7 +196,10 @@ def client_ip(request: Request) -> str:
     peer = request.client.host if request.client else ""
     if not _is_loopback(peer):
         return peer
-    forwarded = request.headers.get("x-forwarded-for", "")
+    # 必须用 ``getlist``：``Headers.get`` 只返回**第一条**同名字段（框架未文档化的行为），
+    # 那样攻击者只要多发一条 ``X-Forwarded-For`` 就能把审计里的 IP 写成自己想要的。
+    # 先用逗号把全部同名字段接起来，再统一走下面"取最右"的逻辑。
+    forwarded = ", ".join(request.headers.getlist("x-forwarded-for"))
     entries = [entry.strip() for entry in forwarded.split(",")]
     real = next((entry for entry in reversed(entries) if entry), "")
     return real or peer

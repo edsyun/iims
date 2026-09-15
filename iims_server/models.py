@@ -86,7 +86,10 @@ class User:
     id: str
     username: str
     display_name: str
-    password: dict
+    #: ``repr=False``：dataclass 默认会把所有字段打进 repr，一条 ``logger.info(user)``
+    #: 就把密码记录（PBKDF2 的 salt/hash）写进日志了。"密码/密文绝不进日志"是硬边界
+    #: （AGENTS §2 第 7 条），所以在源头掐掉，不指望每个调用点都记得别打印整个对象。
+    password: dict = field(repr=False)
     must_change_password: bool = False
     is_superadmin: bool = False
     enabled: bool = True

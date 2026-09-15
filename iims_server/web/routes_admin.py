@@ -21,6 +21,7 @@ from fastapi.responses import RedirectResponse
 from .. import auth as server_auth
 from .. import rbac
 from ..dao import audit as audit_dao
+from ..dao import sessions as sessions_dao
 from ..dao import settings as settings_dao
 from ..dao import users as users_dao
 from ..models import User
@@ -180,10 +181,14 @@ def disable_user(
     if target.id == user.id:
         # 自锁守卫：手滑停用自己就再也进不来了
         return _error_page(request, conn, "不能停用自己的账号")
-    # 本阶段没有"提升/取消超管"入口，超管只增不减：操作者自己必然是另一个启用中的超管，
-    # 所以**不需要** last-superadmin 守卫（守卫得有能触达它的操作才有意义）。
-    # S2+ 增加授予/取消超管时，**必须**在这里补上该守卫。
+    # 本阶段没有**事后**的提升/取消超管入口（超管只在新建时可授予），所以超管只增不减：
+    # 操作者自己必然是另一个启用中的超管，**不需要** last-superadmin 守卫
+    # （守卫得有能触达它的操作才有意义）。S2+ 增加授予/取消超管时，**必须**在这里补上该守卫。
     users_dao.set_enabled(conn, user_id, False)
+    # 主控制仍然是 enabled 检查（停用期间任何请求都被 ``get_current_user`` 拦下）；
+    # 这里再吊销既有会话，是为了堵"停用 → 重新启用后旧 cookie **复活**"这个洞——
+    # 只靠 enabled 的话，被停用者手里的会话在启用那一刻就又有效了。
+    sessions_dao.revoke_all_for_user(conn, user_id)
     audit_dao.record(
         conn,
         action="disable_user",
@@ -217,7 +222,12 @@ def reset_password(
         )
     except server_auth.PasswordPolicyError as exc:
         return _error_page(request, conn, str(exc))
-    # 管理员代设的密码一律要求首登改密（守卫 3）
+    # 管理员代设的密码一律要求首登改密（守卫 3）。
+    # 顺序与 Task 14 的改密完全一致，是刻意的"失败安全"选择：
+    #   先吊销后设密：中途挂了 → 会话全死、密码没变 → 用户重新登录即可（失败安全）；
+    #   先设密后吊销：中途挂了 → 密码已是新的、旧会话还活着 → 正是"重置密码"要防的事。
+    # 两个 DAO 各自开一层事务（``db.transaction`` 不可嵌套），所以顺序就是唯一的保险。
+    sessions_dao.revoke_all_for_user(conn, user_id)
     users_dao.set_password(conn, user_id, record, must_change_password=True)
     audit_dao.record(
         conn,
