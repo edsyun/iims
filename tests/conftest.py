@@ -50,6 +50,18 @@ def server_conn(tmp_path):
 # 桌面端的 .venv 没有 fastapi，所以整个 Web 用例模块是被 **skip** 而不是失败（AGENTS.md §2）。
 
 
+def extract_csrf(html: str) -> str:
+    """从页面 HTML 的隐藏域里抠出 csrf_token（= 真实浏览器提交表单时带上的值）。
+
+    **唯一**一份实现（Task 12 与 Task 14 的测试模块都 import 它）：从 cookie 取 token
+    会让"登录页隐藏域渲染成空值"这类 bug 在测试里隐身——cookie 里始终有值，
+    而真实浏览器提交的恰恰是表单里的那个（可能为空的）值。
+    """
+    marker = 'name="csrf_token" value="'
+    start = html.index(marker) + len(marker)
+    return html[start : html.index('"', start)]
+
+
 @pytest.fixture
 def server_app(tmp_path, monkeypatch):
     """一套完整的服务端运行环境：临时目录 + 已迁移的库 + 密钥 + FastAPI 应用。
@@ -79,6 +91,33 @@ def server_client(server_app):
     test_client_module = pytest.importorskip("fastapi.testclient")
     with test_client_module.TestClient(server_app[0]) as client:
         yield client
+
+
+@pytest.fixture
+def login(server_client):
+    """登录助手（含登录页 CSRF 双提交）。返回 Response，便于断言跳转与报错。
+
+    token 必须从 ``GET /login`` 的 **HTML** 里取（``extract_csrf``），不能从 cookie 取：
+    Task 12 的初稿 bug 就是登录页隐藏域渲染成了空值，而"读 cookie"的助手把它藏了起来
+    （cookie 里始终有值，真实浏览器提交的却是表单里的空串 → 必然 400）。
+    """
+
+    def _login(username: str, password: str, *, next_url: str = "/"):
+        page = server_client.get("/login")
+        token = extract_csrf(page.text)
+        assert token, "登录页没有可提交的 csrf_token（隐藏域为空？）"
+        return server_client.post(
+            "/login",
+            data={
+                "username": username,
+                "password": password,
+                "csrf_token": token,
+                "next": next_url,
+            },
+            follow_redirects=False,
+        )
+
+    return _login
 
 
 @pytest.fixture

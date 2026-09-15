@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}关于 · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>关于</h1>
+<section class="card">
+  <table class="table">
+    <tbody>
+      <tr><th>版本</th><td class="mono">IIMS v{{ info.version }}</td></tr>
+      <tr><th>构建时间</th><td class="mono">{{ info.build_time }}</td></tr>
+      <tr><th>提交号</th><td class="mono">{{ info.revision }}</td></tr>
+      <tr><th>Python</th><td class="mono">{{ info.python }}</td></tr>
+      <tr><th>数据库 schema</th><td class="mono">{{ info.schema }}</td></tr>
+      <tr><th>数据目录</th><td class="mono">{{ info.data_dir }}</td></tr>
+      <tr><th>报告目录</th><td class="mono">{{ info.reports_dir }}</td></tr>
+      {% if key_fingerprint %}
+      <tr><th>密钥指纹</th><td class="mono">{{ key_fingerprint }}</td></tr>
+      {% endif %}
+    </tbody>
+  </table>
+  <p class="muted">备份时必须把 <span class="mono">iims.db</span> 与密钥文件成对保存，缺一不可。</p>
+</section>
+{% endblock %}

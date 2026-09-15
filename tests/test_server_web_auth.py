@@ -6,8 +6,9 @@
 1. **登录页隐藏域里的 csrf_token 必须是真的**，并且与 cookie 里的值一致。
    登录前没有会话，``rendering.render()`` 从 ``request.state.csrf_token`` 取的注入值是
    空串——所以 ``login_form`` 必须把刚签发的 token **显式**传进模板上下文。
-   这里所有"正常登录"都从**页面 HTML** 取 token（``_extract_csrf``）而不是从 cookie 取，
-   因为真实浏览器提交的正是表单里的值；从 cookie 取会让这个 bug 在测试里隐身。
+   这里所有"正常登录"都走共享的 ``login`` 夹具（token 从 **页面 HTML** 取，见 conftest 的
+   ``extract_csrf``）而不是从 cookie 取，因为真实浏览器提交的正是表单里的值；
+   从 cookie 取会让这个 bug 在测试里隐身。
 2. 会话 cookie 的三个属性（``HttpOnly`` / ``SameSite=Lax`` / ``Secure``）都要有用例钉住。
    共享夹具 ``server_app`` 是 ``cookie_secure=False``，所以 ``Secure`` 那条自己构造一个
    ``cookie_secure=True`` 的应用实例（见文件末尾）。
@@ -29,29 +30,7 @@ from iims_server.dao import audit as audit_dao  # noqa: E402
 from iims_server.dao import settings as settings_dao  # noqa: E402
 from iims_server.dao import users as users_dao  # noqa: E402
 from iims_server.web import deps  # noqa: E402
-
-
-def _extract_csrf(html: str) -> str:
-    """从页面 HTML 里抠出隐藏域的值（模拟浏览器提交表单时实际带上的东西）。"""
-    marker = 'name="csrf_token" value="'
-    start = html.index(marker) + len(marker)
-    return html[start : html.index('"', start)]
-
-
-def _login(client, username: str, password: str, *, next_url: str = "/"):
-    """走一遍真实浏览器会走的路：GET 登录页 → 从 **HTML** 取 token → POST。
-
-    token 为空时立刻断言失败——否则拿到的是"必然 400"的响应，问题会被后面的
-    "状态码是 200 但没登录上"掩盖。
-    """
-    page = client.get("/login")
-    token = _extract_csrf(page.text)
-    assert token, "登录页没有可提交的 csrf_token（隐藏域为空？）"
-    return client.post(
-        "/login",
-        data={"username": username, "password": password, "csrf_token": token, "next": next_url},
-        follow_redirects=False,
-    )
+from tests.conftest import extract_csrf  # noqa: E402
 
 
 def _set_cookie_for(response, name: str) -> str | None:
@@ -80,7 +59,7 @@ def test_login_page_has_hidden_csrf_form_field(server_client):
     """
     response = server_client.get("/login")
     assert response.status_code == 200
-    token = _extract_csrf(response.text)
+    token = extract_csrf(response.text)
     assert token, (
         "登录页的隐藏 csrf_token 为空：匿名请求没有 request.state.csrf_token，"
         "login_form 必须把刚签发的 token 显式传给模板"
@@ -116,7 +95,7 @@ def test_login_without_csrf_is_rejected(server_client, server_user):
 def test_login_with_tampered_csrf_is_rejected(server_client, server_user):
     user, password = server_user
     page = server_client.get("/login")
-    token = _extract_csrf(page.text)
+    token = extract_csrf(page.text)
     response = server_client.post(
         "/login",
         data={
@@ -140,7 +119,7 @@ def test_login_double_submit_requires_form_and_cookie_to_match(server_app, serve
     """
     user, password = server_user
     with TestClient(server_app[0]) as page_client:
-        token = _extract_csrf(page_client.get("/login").text)
+        token = extract_csrf(page_client.get("/login").text)
         cookie_token = page_client.cookies.get(deps.CSRF_COOKIE)
     assert token, "登录页必须先给出一个可提交的 token"
     assert token == cookie_token, "双提交要求表单值与 cookie 值一致"
@@ -159,9 +138,9 @@ def test_login_double_submit_requires_form_and_cookie_to_match(server_app, serve
 # ---------- 登录结果 ----------
 
 
-def test_login_success_sets_session_cookie_with_safe_attributes(server_client, server_user):
+def test_login_success_sets_session_cookie_with_safe_attributes(server_client, server_user, login):
     user, password = server_user
-    response = _login(server_client, user.username, password)
+    response = login(user.username, password)
     assert response.status_code == 303
     assert response.headers["location"] == "/"
     header = _set_cookie_for(response, deps.SESSION_COOKIE)
@@ -173,66 +152,66 @@ def test_login_success_sets_session_cookie_with_safe_attributes(server_client, s
     assert server_client.get("/").status_code == 200
 
 
-def test_login_wrong_password_shows_error_and_stays_anonymous(server_client, server_user):
+def test_login_wrong_password_shows_error_and_stays_anonymous(server_client, server_user, login):
     user, _ = server_user
-    response = _login(server_client, user.username, "WrongPass123")
+    response = login(user.username, "WrongPass123")
     assert response.status_code == 200
     assert "用户名或密码错误" in response.text
     assert _set_cookie_for(response, deps.SESSION_COOKIE) is None
     assert not server_client.cookies.get(deps.SESSION_COOKIE)
 
 
-def test_login_locked_account_shows_unlock_time(server_client, server_user):
+def test_login_locked_account_shows_unlock_time(server_client, server_user, login):
     """连错到阈值后，即使密码正确也进不去，且页面要显示库里的解锁时间原值。"""
     user, password = server_user
     conn = db.connect(paths.db_file())
     threshold = settings_dao.get_int(conn, "login_max_failures")
     for _ in range(threshold):
-        assert _login(server_client, user.username, "WrongPass123").status_code == 200
+        assert login(user.username, "WrongPass123").status_code == 200
     locked_until = conn.execute(
         "SELECT locked_until FROM user WHERE id = ?", (user.id,)
     ).fetchone()["locked_until"]
     conn.close()
     assert locked_until, f"连续失败 {threshold} 次后应当锁定"
 
-    response = _login(server_client, user.username, password)
+    response = login(user.username, password)
     assert response.status_code == 200
     assert "锁定" in response.text
     assert locked_until in response.text
     assert not server_client.cookies.get(deps.SESSION_COOKIE)
 
 
-def test_login_disabled_account(server_client, server_user):
+def test_login_disabled_account(server_client, server_user, login):
     user, password = server_user
     conn = db.connect(paths.db_file())
     users_dao.set_enabled(conn, user.id, False)
     conn.close()
-    response = _login(server_client, user.username, password)
+    response = login(user.username, password)
     assert response.status_code == 200
     assert "停用" in response.text
     assert not server_client.cookies.get(deps.SESSION_COOKIE)
 
 
-def test_login_unknown_user_gives_same_message(server_client, server_user):
+def test_login_unknown_user_gives_same_message(server_client, server_user, login):
     """用户不存在与密码错误必须给**完全相同**的文案（防用户名枚举）。"""
     user, _ = server_user
-    wrong = _login(server_client, user.username, "WrongPass123")
-    unknown = _login(server_client, "nobody", "WrongPass123")
+    wrong = login(user.username, "WrongPass123")
+    unknown = login("nobody", "WrongPass123")
     assert unknown.status_code == wrong.status_code == 200
     assert "用户名或密码错误" in wrong.text
     assert "用户名或密码错误" in unknown.text
 
 
 @pytest.mark.parametrize("evil", ["https://evil.example/", "//evil.example/"])
-def test_open_redirect_is_neutralised(server_client, server_user, evil):
+def test_open_redirect_is_neutralised(server_client, server_user, login, evil):
     user, password = server_user
-    response = _login(server_client, user.username, password, next_url=evil)
+    response = login(user.username, password, next_url=evil)
     assert response.status_code == 303
     assert response.headers["location"] == "/"
 
 
 @pytest.mark.parametrize("evil", ["/\\evil.example/", "/\\/evil.example/"])
-def test_open_redirect_backslash_is_neutralised(server_client, server_user, evil):
+def test_open_redirect_backslash_is_neutralised(server_client, server_user, login, evil):
     """反斜杠变体：只挡 ``//`` 是不够的。
 
     WHATWG URL 在 http(s) 下把 ``\\`` 当 ``/`` 解析，所以 ``Location: /\\evil.example``
@@ -240,7 +219,7 @@ def test_open_redirect_backslash_is_neutralised(server_client, server_user, evil
     → ``http://evil.example/``）。计划里的 ``_safe_next`` 漏了这一条。
     """
     user, password = server_user
-    response = _login(server_client, user.username, password, next_url=evil)
+    response = login(user.username, password, next_url=evil)
     assert response.status_code == 303
     assert response.headers["location"] == "/"
 
@@ -248,19 +227,19 @@ def test_open_redirect_backslash_is_neutralised(server_client, server_user, evil
 # ---------- 审计 / 会话 ----------
 
 
-def test_login_audit_records_both_outcomes(server_client, server_user):
+def test_login_audit_records_both_outcomes(server_client, server_user, login):
     user, password = server_user
-    _login(server_client, user.username, "WrongPass123")
-    _login(server_client, user.username, password)
+    login(user.username, "WrongPass123")
+    login(user.username, password)
     conn = db.connect(paths.db_file())
     actions = {entry.action for entry in audit_dao.list_recent(conn)}
     conn.close()
     assert {"login_failed", "login"} <= actions
 
 
-def test_session_slides_on_each_request(server_client, server_user):
+def test_session_slides_on_each_request(server_client, server_user, login):
     user, password = server_user
-    assert _login(server_client, user.username, password).status_code == 303
+    assert login(user.username, password).status_code == 303
     conn = db.connect(paths.db_file())
     before = conn.execute("SELECT expires_at FROM session").fetchone()["expires_at"]
     conn.close()
@@ -273,7 +252,7 @@ def test_session_slides_on_each_request(server_client, server_user):
     assert after >= before, f"滑动过期未生效：{before} → {after}"
 
 
-def test_must_change_password_redirects_to_me(server_client):
+def test_must_change_password_redirects_to_me(server_client, login):
     conn = db.connect(paths.db_file())
     user = users_dao.create(
         conn,
@@ -283,7 +262,7 @@ def test_must_change_password_redirects_to_me(server_client):
     )
     conn.close()
 
-    response = _login(server_client, user.username, "BobSecret123")
+    response = login(user.username, "BobSecret123")
     assert response.status_code == 303
     assert response.headers["location"] == "/me"
 
@@ -295,12 +274,12 @@ def test_must_change_password_redirects_to_me(server_client):
 # ---------- 登出 ----------
 
 
-def test_logout_revokes_session_and_clears_cookie(server_client, server_user):
+def test_logout_revokes_session_and_clears_cookie(server_client, server_user, login):
     user, password = server_user
-    assert _login(server_client, user.username, password).status_code == 303
+    assert login(user.username, password).status_code == 303
 
     # 已登录页面里 base.html 的退出表单带着**会话内** csrf（与登录前的那个不是一回事）
-    token = _extract_csrf(server_client.get("/").text)
+    token = extract_csrf(server_client.get("/").text)
     assert token
 
     response = server_client.post("/logout", data={"csrf_token": token}, follow_redirects=False)
@@ -318,9 +297,9 @@ def test_logout_revokes_session_and_clears_cookie(server_client, server_user):
     assert server_client.get("/", follow_redirects=False).status_code == 303
 
 
-def test_logout_with_bad_csrf_is_400(server_client, server_user):
+def test_logout_with_bad_csrf_is_400(server_client, server_user, login):
     user, password = server_user
-    assert _login(server_client, user.username, password).status_code == 303
+    assert login(user.username, password).status_code == 303
     response = server_client.post("/logout", data={"csrf_token": "bad"}, follow_redirects=False)
     assert response.status_code == 400
 
@@ -348,7 +327,7 @@ def test_cookies_are_secure_when_cookie_secure_true(server_app, server_user):
         csrf_header = _set_cookie_for(page, deps.CSRF_COOKIE)
         assert csrf_header is not None and "Secure" in csrf_header
 
-        token = _extract_csrf(page.text)
+        token = extract_csrf(page.text)
         assert token
         response = client.post(
             "/login",
@@ -408,12 +387,12 @@ def test_wrong_password_rerender_carries_a_matching_token(server_client, server_
         data={
             "username": user.username,
             "password": "definitely-wrong",
-            "csrf_token": _extract_csrf(page.text),
+            "csrf_token": extract_csrf(page.text),
             "next": "/",
         },
         follow_redirects=False,
     )
     assert response.status_code == 200
-    token = _extract_csrf(response.text)
+    token = extract_csrf(response.text)
     assert token, "失败重渲染时 csrf_token 不能为空"
     assert token == server_client.cookies.get(deps.CSRF_COOKIE)

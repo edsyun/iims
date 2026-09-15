@@ -5,9 +5,9 @@
 ``test_login_page_renders_and_carries_csrf``，它请求 ``/login`` 并断言登录页含 CSRF。
 但 ``/login``、``login.html`` 与 ``routes_auth.py`` 都是 **Task 12** 的交付物；本 Task
 不建占位路由（占位会与 Task 12 的真路由撞车）。同一条行为由 Task 12 自己的
-``tests/test_server_web_auth.py`` 覆盖，所以这里不重复。同理 ``/me``、``/about``、
-``/logout``、``/admin/*`` 也都不在本文件覆盖范围内——它们现在点了就是 404，
-这是计划认可的**增量状态**，不是缺陷。
+``tests/test_server_web_auth.py`` 覆盖，所以这里不重复。同理 ``/me`` / ``/about``
+（Task 14）、``/logout``（Task 12）、``/admin/*``（Task 15/16）也都不在本文件覆盖范围内，
+各自由对应的测试模块覆盖。
 """
 
 from __future__ import annotations
