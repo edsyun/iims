@@ -142,3 +142,77 @@ def test_unicode_password_roundtrip(auth_dir):
     auth.set_password("中文密码-2026")
     assert auth.verify_password("中文密码-2026") is True
     assert auth.verify_password("中文密码-2025") is False
+
+
+# ============ 纯函数（服务端复用：记录 ↔ 校验） ============
+
+def test_make_password_record_has_no_enabled_key():
+    """记录只描述"密码是什么"，不含"是否启用"——启用与否是文件层的事。"""
+    record = auth.make_password_record("Secret123")
+    assert set(record) == {"version", "algorithm", "iterations", "salt", "hash"}
+
+
+def test_make_password_record_is_verifiable():
+    record = auth.make_password_record("Secret123")
+    assert auth.verify_password_record("Secret123", record) is True
+    assert auth.verify_password_record("wrong", record) is False
+
+
+def test_make_password_record_accepts_fixed_salt_for_determinism():
+    salt = b"0123456789abcdef"
+    first = auth.make_password_record("Secret123", salt=salt)
+    second = auth.make_password_record("Secret123", salt=salt)
+    assert first == second
+
+
+def test_make_password_record_rejects_empty_password():
+    with pytest.raises(ValueError):
+        auth.make_password_record("   ")
+
+
+def test_verify_password_record_raises_on_malformed():
+    """纯函数严格抛错；fail-open 由调用方决定（桌面端放行、服务端拒绝）。"""
+    for bad in [None, "not-a-dict", {"algorithm": "md5"}, {"algorithm": "pbkdf2_sha256"}]:
+        with pytest.raises(ValueError):
+            auth.verify_password_record("x", bad)
+
+
+def test_verify_password_record_rejects_bad_base64():
+    bad = {
+        "algorithm": "pbkdf2_sha256",
+        "iterations": 1000,
+        "salt": "!!!",
+        "hash": "!!!",
+    }
+    with pytest.raises(ValueError):
+        auth.verify_password_record("x", bad)
+
+
+def test_verify_password_record_rejects_bool_iterations():
+    bad = {
+        "algorithm": "pbkdf2_sha256",
+        "iterations": True,
+        "salt": "YQ==",
+        "hash": "YQ==",
+    }
+    with pytest.raises(ValueError):
+        auth.verify_password_record("x", bad)
+
+
+def test_bool_iterations_falls_open_on_desktop(auth_dir):
+    """桌面端语义不变：记录非法 → 视为未启用（不把用户锁在门外）。"""
+    auth_dir.mkdir(parents=True, exist_ok=True)
+    (auth_dir / auth.AUTH_FILENAME).write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "algorithm": "pbkdf2_sha256",
+                "iterations": True,
+                "salt": "YQ==",
+                "hash": "YQ==",
+                "enabled": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert auth.verify_password("anything") is True
