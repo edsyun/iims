@@ -210,7 +210,7 @@ python3.11 -m venv .venv311 && .venv311/bin/pip install -e '.[server,test]'
   这是分阶段计划的一部分，不是遗漏。
 - **与桌面端的关系**：桌面版**冻结**（只修 bug、不加功能），服务端是唯一主线。
 
-服务端跑在 Python **3.11** 上（`.[server]` extra，无 Qt；安装见上一节），入口是 `iims-server`
+服务端跑在 Python **3.11** 上（`.[server]` extra，无 Qt；安装见「安装」一节），入口是 `iims-server`
 （等价于 `.venv311/bin/python -m iims_server`；`iims_server/web/` 是 FastAPI 应用本体）：
 
 ```bash

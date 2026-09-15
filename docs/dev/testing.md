@@ -126,7 +126,8 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py         # 界面�
 - **两个 venv**：`.venv`（3.14，桌面端，含 PySide6）与 `.venv311`（3.11，服务端目标解释器）。
   服务端用例一律在 `.venv311` 里跑（命令见 §6）。
 - **依赖 server extra 的用例必须 `pytest.importorskip`**：`test_server_web_*.py` 与
-  `test_server_isolation.py` 顶部 `pytest.importorskip("fastapi")` + `("httpx")`；
+  `test_server_isolation.py` 顶部 `pytest.importorskip("fastapi")`；其中走 `TestClient`
+  的再加 `("httpx")`（`test_server_web_deps.py` 只用最小桩对象、不 import httpx）。
   `test_server_auth.py` / `test_server_cli.py` 顶部 `pytest.importorskip("itsdangerous")`
   （`test_server_users.py` 里个别依赖 `itsdangerous` 的用例在用例内单独 skip）。
   否则桌面端 `.venv` 跑 `pytest -q` 时这些用例会整片**失败**（`ModuleNotFoundError`），
@@ -141,7 +142,11 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py         # 界面�
   用例不可能误写 `/var/lib/iims` 或 `/etc/iims`（对应 AGENTS.md §2 第 3 条）。
 - **真实起服的验证在冒烟里**：`scripts/smoke_server.py`（真 uvicorn + 真 HTTP）不入 pytest 集合。
 - **冒烟与 pytest 的分工边界（评审实证，别搞反）**：冒烟证明的是"真 uvicorn + 真 HTTP 起得来、
-  走得通"，**不覆盖权限**——把 `rbac.require` 静默改成不校验时，冒烟仍 **29/29 全绿**，
-  而 pytest 在同一改坏下 **7 failed**。权限一律由 `tests/test_server_isolation.py`、
+  走得通"，**不覆盖权限**。复核办法：把 `rbac.require` 的**函数体首行**插一句 `return`
+  （路由上的 `dependencies=` 保持不动），再跑全量
+  `.venv311/bin/python -m pytest -q --ignore=tests/test_ui.py` → 实测 **12 failed / 837 passed**
+  （`test_server_isolation.py` 4 + `test_server_web_admin_grants.py` 3 + `test_server_rbac.py` 3
+  + `test_server_web_admin_users.py` 2）；同一改坏下 `scripts/smoke_server.py` 仍
+  **29 项通过 / 0 项失败 / 退出码 0**。权限一律由 `tests/test_server_isolation.py`、
   `test_server_web_admin_users.py` / `test_server_web_admin_grants.py` 等用例顶；
   **不要**声称冒烟覆盖了权限。

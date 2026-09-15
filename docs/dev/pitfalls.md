@@ -86,8 +86,10 @@
 
 ## 7. 服务端与网络请求（v1.0 S1，都真实发生过）
 
+> 前两条**真实发生过**；第三条是评审建议的**预防性加固**（S1 的实际参数下未触发），特意标注区分。
+
 | 坑 | 后果 | 正确做法 |
 | --- | --- | --- |
-| 用 `requests` 访问本机服务却不关代理 | `requests` 会读 `HTTP_PROXY`，**连 `127.0.0.1` 都可能不走回环**（实测 `should_bypass_proxies('http://127.0.0.1:8000/…') is False`）：S0 探针真的打到了生产地址，服务端冒烟会让管理员口令经代理出行 | 显式关代理：Session 设 `trust_env = False`，裸调用带 `proxies={"http": None, "https": None}`（**两者都要**，缺一就会在 CI / 公司网络里假失败 + 凭据出行） |
+| 用 `requests` 访问本机服务却不关代理 | `requests` 会读 `HTTP_PROXY`，**连 `127.0.0.1` 都可能不走回环**（实测 `should_bypass_proxies('http://127.0.0.1:8000/…') is False`）：本仓库真发生过探针打到生产端点的事故（成因是 `XDG_DATA_HOME` 在 macOS 上不生效、读到了平台默认目录里的旧配置——与本条同属"环境变量静默没生效"，但**不是**代理劫持）；服务端冒烟这一条则**真的**会让管理员口令经代理出行 | 显式关代理：Session 设 `trust_env = False`，裸调用带 `proxies={"http": None, "https": None}`（**两者都要**，缺一就会在 CI / 公司网络里假失败 + 凭据出行） |
 | 用 `Headers.get` 读 `X-Forwarded-For` | starlette 的 `Headers.get` **只返回第一个**同名字段（实测两条里返回前者），攻击者多发一条同名头就能改写审计里的来源 IP | 用 `request.headers.getlist(...)` 取全部，再按应用规则（取**最右**）聚合 |
-| 用 `PIPE` 接 uvicorn 子进程输出却不读 | 管道缓冲区写满后子进程**卡死**（表现成冒烟超时，实际是日志写不出去） | 输出落临时文件（`scripts/smoke_server.py` 的 `stdout=log_file`） |
+| 用 `PIPE` 接 uvicorn 子进程输出却不读（**预防性，S1 实际参数下未触发**） | 管道缓冲区写满后子进程**卡死**（表现成冒烟超时，实际是日志写不出去）。S1 的实测参数（`--log-level warning` + `terminate()` 后才读）下输出远小于 64KB，几乎不会触发 | 输出落临时文件（`scripts/smoke_server.py` 的 `stdout=log_file`） |

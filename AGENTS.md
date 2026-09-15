@@ -22,7 +22,7 @@ HTTPS 应用与 MySQL / Redis / Doris 数据库，产出自包含 HTML 日报，
 
 | 形态 | 位置 | 说明 |
 | --- | --- | --- |
-| 桌面应用（主体） | `iims/` | PySide6 界面：登录 + 选项目 + 两个页签 + 链式「一键巡检」 |
+| 桌面应用（现状主体；v1.0 起冻结，只修 bug） | `iims/` | PySide6 界面：登录 + 选项目 + 两个页签 + 链式「一键巡检」 |
 | 命令行 | `iims/cli.py` | 同一套 `core` 引擎，无图形环境可跑（服务器 / cron / CI）；**不校验登录密码**，用 `--project` 指定项目 |
 | 服务端（v1.0 起，进行中） | `iims_server/` | FastAPI + SQLite + 服务端渲染：多用户 / 4 角色 / 项目级隔离；**S1 只到身份与权限**，巡检执行在 S3 |
 | 设计稿（静态 HTML） | `docs/ui/` | 3 个自包含视觉稿，浏览器直接打开即可看 |
@@ -96,7 +96,8 @@ v0.3 起支持**多项目**（一个项目 = 一套 `targets/db_instances/share`
 9. **行级过滤只在 DAO 层，且 `scope` 必须是项目作用域查询的第一个位置参数、没有默认值**——
    漏传即 `TypeError`，而不是静默返回全部数据
    （`tests/test_server_memberships.py::test_every_scoped_dao_function_puts_scope_first_without_default`
-   遍历 DAO 函数钉住这个签名）；`INTERNAL` 哨兵只许执行器 / 调度器（S3/S4）引用，路由层不许碰
+   遍历 `memberships` DAO 的函数——**当前唯一带 scope 的 DAO**——钉住这个签名）；
+   `INTERNAL` 哨兵只许执行器 / 调度器（S3/S4）引用，路由层不许碰
    （`tests/test_server_scope.py::test_internal_scope_only_referenced_by_allowed_files`
    扫描 `iims_server/` 源码，扫不到文件会响亮失败）。服务端**单 worker + 进程内调度**：
    多 worker 会让定时任务重复触发（S4 落地后尤其致命），**禁止多 worker**。
