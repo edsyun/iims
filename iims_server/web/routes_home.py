@@ -13,7 +13,7 @@ from __future__ import annotations
 import platform
 import sqlite3
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
 
 from iims import build_time, git_revision, version_string
@@ -110,9 +110,7 @@ def change_password(
 
     CSRF 用**会话内** token（不是登录前那种签名 token），失败时不做任何写操作。
     """
-    session = request.state.session
-    if not server_auth.csrf_matches(csrf_token, session.csrf_token):
-        raise HTTPException(status_code=400, detail="表单已过期，请刷新页面重试")
+    deps.check_csrf(request, csrf_token)
 
     def fail(message: str):
         """校验不通过：原地重渲染表单（**200**）并把原因显示出来。

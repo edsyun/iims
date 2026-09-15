@@ -9,7 +9,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Iterator
 
-from fastapi import Depends, Request
+from fastapi import Depends, HTTPException, Request
 
 from .. import auth as server_auth
 from .. import db, paths, rbac
@@ -30,6 +30,7 @@ __all__ = [
     "get_roles",
     "get_scope",
     "get_capabilities",
+    "check_csrf",
     "require",
     "client_ip",
 ]
@@ -141,6 +142,22 @@ def get_capabilities(
     return cached
 
 
+def check_csrf(
+    request: Request, submitted: str, *, message: str = "表单已过期，请刷新页面重试"
+) -> None:
+    """会话内 CSRF 比对；不通过 → **400**。全仓唯一的比对点。
+
+    为什么是 400 而不是"重渲染 + 200"：token 过期后重试同一个表单没用，必须先刷新页面
+    拿到新 token（表单校验失败才是 200 重渲染，见 ``routes_admin`` 的口径说明）。
+
+    ``message`` 只影响文案：登出那条说"请重新登录"（它会把会话吊销掉），其余说"请刷新
+    页面重试"。
+    """
+    session = request.state.session
+    if not server_auth.csrf_matches(submitted, session.csrf_token):
+        raise HTTPException(status_code=400, detail=message)
+
+
 def require(capability: rbac.Capability):
     """把能力绑进依赖，校验发生在**依赖解析期**。
 
@@ -153,7 +170,7 @@ def require(capability: rbac.Capability):
     能力进了闭包之后，"忘调用"在结构上不可能发生，所以旧函数已删除。
 
     目前只支持**全局能力**。项目级能力要等拿到 path 参数里的 ``project_id`` 才能判，
-    那是 Task 16 的事（届时在这里加参数），现在不提前设计。
+    等真的出现项目作用域路由时再说（S2+），现在不提前设计。
     """
 
     def _check(

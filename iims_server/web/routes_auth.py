@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
 
 from .. import auth as server_auth
@@ -191,8 +191,7 @@ def logout(
 ):
     """登出：**先校验会话内 CSRF**，再吊销会话（防止被第三方站点强制登出）。"""
     session = request.state.session
-    if not server_auth.csrf_matches(csrf_token, session.csrf_token):
-        raise HTTPException(status_code=400, detail="表单已过期，请重新登录")
+    deps.check_csrf(request, csrf_token, message="表单已过期，请重新登录")
     sessions_dao.revoke(conn, session.id)
     audit_dao.record(conn, action="logout", user_id=user.id, ip=deps.client_ip(request))
     response = RedirectResponse("/login", status_code=303)

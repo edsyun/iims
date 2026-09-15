@@ -91,3 +91,11 @@ h2 { font-size: 16px; margin: 0 0 12px; }
 .tag { background: #eef2ff; color: var(--brand); border-radius: 4px; padding: 0 4px; font-size: 12px; }
 .ok-text { color: var(--ok); }
 .fail-text { color: var(--fail); }
+
+/* 项目授权与审计页（Task 16）。 */
+.field select {
+  width: 100%; padding: 8px 10px; font: inherit;
+  border: 1px solid var(--line); border-radius: 6px; background: #fff;
+}
+.pager { display: flex; gap: 12px; margin-top: 12px; }
+.pager a { color: var(--brand); text-decoration: none; }
