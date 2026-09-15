@@ -206,3 +206,87 @@ def test_settings_all_merges_defaults(server_conn):
     values = settings_dao.all(server_conn)
     assert values["timezone"] == "Asia/Shanghai"
     assert set(values) == set(settings_dao.DEFAULTS)
+
+
+# ---------- 评审补的语义用例（此前只测了 get，没测 set 的未知键等） ----------
+
+
+def test_set_password_clears_failures_and_lock(server_conn):
+    """管理员重置密码就该把锁一起解开——原来只测了密码被换掉，没测这一条。"""
+    user = users_dao.create(server_conn, username="alice", password_record=_record())
+    base = datetime(2026, 9, 14, 10, 0, 0)
+    for _ in range(5):
+        users_dao.register_failure(server_conn, user.id, threshold=5, lock_minutes=15, now=base)
+    assert users_dao.get(server_conn, user.id).is_locked(base) is True
+
+    assert users_dao.set_password(server_conn, user.id, _record("brand-new-1")) is True
+    refreshed = users_dao.get(server_conn, user.id)
+    assert refreshed.failed_attempts == 0 and refreshed.locked_until is None
+    assert refreshed.is_locked(base) is False
+
+
+def test_set_password_reports_miss(server_conn):
+    assert users_dao.set_password(server_conn, "no-such-id", _record()) is False
+
+
+def test_settings_set_rejects_unknown_key(server_conn):
+    """写入路径也要挡住拼错的键名（原来只测了读取路径）。"""
+    with pytest.raises(KeyError):
+        settings_dao.set(server_conn, "sessoin_hours", "8")
+
+
+def test_settings_all_ignores_unknown_rows_in_db(server_conn):
+    """库里可能存在已废弃的键（升级残留）：all() 不能把它带进页面上下文。"""
+    server_conn.execute("INSERT INTO app_setting(key, value) VALUES ('legacy_key', 'x')")
+    values = settings_dao.all(server_conn)
+    assert "legacy_key" not in values
+    assert set(values) == set(settings_dao.DEFAULTS)
+
+
+def test_register_failure_returns_none_for_missing_user(server_conn):
+    assert users_dao.register_failure(server_conn, "no-such-id", threshold=5, lock_minutes=15) is None
+
+
+def test_can_login_reflects_enabled_and_lock(server_conn):
+    user = users_dao.create(server_conn, username="alice", password_record=_record())
+    base = datetime(2026, 9, 14, 10, 0, 0)
+    assert users_dao.get(server_conn, user.id).can_login(base) is True
+
+    users_dao.set_enabled(server_conn, user.id, False)
+    assert users_dao.get(server_conn, user.id).can_login(base) is False
+
+    users_dao.set_enabled(server_conn, user.id, True)
+    for _ in range(5):
+        users_dao.register_failure(server_conn, user.id, threshold=5, lock_minutes=15, now=base)
+    assert users_dao.get(server_conn, user.id).can_login(base) is False  # 锁着
+    assert users_dao.get(server_conn, user.id).can_login(base + timedelta(minutes=16)) is True
+
+
+def test_naive_written_row_survives_default_now_comparison(server_conn):
+    """混合 naive/aware 曾经直接抛 TypeError（登录锁定与会话过期都会 500）。
+
+    这条用例锁住"写入端一定带偏移 + 比较端归一"这条约定：
+    用 naive 的 now 写入，再用默认的（aware）now 比较，必须给出 bool。
+    """
+    user = users_dao.create(server_conn, username="alice", password_record=_record())
+    base = datetime(2026, 9, 14, 10, 0, 0)  # naive
+    for _ in range(5):
+        users_dao.register_failure(server_conn, user.id, threshold=5, lock_minutes=15, now=base)
+    stored = users_dao.get(server_conn, user.id).locked_until
+    parsed = parse_text(stored)
+    assert parsed is not None and parsed.tzinfo is not None  # 写入端补了偏移，不是裸字符串
+    # 关键断言：拿默认的（aware）now 去比，必须返回 bool 而不是抛 TypeError。
+    # base 是过去时刻，所以现在的结论是"已经解锁"——方向也对。
+    assert users_dao.get(server_conn, user.id).is_locked() is False
+    assert users_dao.get(server_conn, user.id).is_locked(base) is True  # 回到当时：锁着
+
+
+def test_legacy_offsetless_row_is_read_as_local(server_conn):
+    """历史遗留的无偏移字符串也要能比较（读取端按本地补齐），不能抛 TypeError。"""
+    from iims_server.models import SessionRow
+
+    row = {"id": "s1", "user_id": "u1", "csrf_token": "c", "expires_at": "2030-01-01T00:00:00",
+           "ip": "", "user_agent": "", "revoked": 0, "created_at": ""}
+    session = SessionRow.from_row(row)
+    assert session.is_expired() is False
+    assert session.is_expired(datetime(2031, 1, 1)) is True

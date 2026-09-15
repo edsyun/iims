@@ -42,6 +42,16 @@ def _as_local(moment: datetime) -> datetime:
     ``TypeError: can't compare offset-naive and offset-aware datetimes``——
     登录锁定/会话过期两条路径都会直接 500。写入（``now_text``）、解析（``parse_text``）
     与比较基准（``_now``）都经过这里，是**唯一**的补时区点。
+
+    **已知取舍（两条，都在 S1 可接受范围内，但要知道）**：
+
+    1. 这里补的是**宿主机**时区，不是 ``app_setting.timezone``（默认 ``Asia/Shanghai``）。
+       宿主机时区与配置时区不一致时，库里存的偏移是宿主机的——比较结果（谁先谁后）仍然正确，
+       但**展示**出来的时刻会与配置时区不同。S1 是单机部署、生产写入本来就带偏移，
+       所以先这样；等 Task 16 要渲染时间时，要么统一按配置时区显示，要么把时区显式传进来。
+    2. 传入的 naive 值如果**本来是 UTC**（例如来自 ``datetime.utcnow()`` 或某个返回 naive
+       时间戳的驱动），会被当成本地时间而平移一个偏移量，且**不报错**。目前没有任何
+       UTC-naive 的生产者（所有写入都走 ``now_text``），保持"naive = 本地"这条约定。
     """
     return moment.astimezone() if moment.tzinfo is None else moment
 
