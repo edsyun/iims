@@ -10,14 +10,22 @@
 token 并登录 → 首页 → 三个超管页（用户管理 / 项目授权 / 审计）→ 一次真实的表单写操作往返
 （新建用户）→ ``/about`` / 静态资源 / ``/docs`` 关闭 → 登出。
 
-两条刻意的口径：
+三条刻意的口径：
 
 1. **登录的 CSRF token 只从 ``/login`` 页面的隐藏域取，绝不从 cookie 取**。登录前没有会话，
    页面渲染时若隐藏域是空值，真实浏览器提交的就是空值；而 cookie 里始终有值——从 cookie
    取 token 会把"登录根本不可能"这种真 bug 藏起来（Task 12 踩过）。
    "cookie 确实下发了"仍单独检查一项，它验的是双提交的另一半。
-2. **绝不连真实数据库/真实网络**：数据目录与密钥都重定向到 ``tempfile`` 临时目录，只访问
-   127.0.0.1 的临时端口；超管口令只经环境变量给子进程，绝不进 argv（argv 在 ps 里可见）。
+2. **绝不连真实数据库/真实网络，且显式禁用环境代理**：数据目录与密钥都重定向到 ``tempfile``
+   临时目录，只访问 127.0.0.1 的临时端口；超管口令只经环境变量给子进程，绝不进 argv
+   （argv 在 ps 里可见）。另外 ``session.trust_env = False`` + 所有裸 ``requests`` 调用显式
+   ``proxies=_NO_PROXY``：``requests`` **不会**自动绕过 127.0.0.1，公司网络/CI 里的
+   ``HTTP_PROXY`` 会把回环请求（连带管理员口令与会话 cookie，http 代理还是明文）送去代理，
+   表现成"冒烟假失败"——这既是隔离边界问题，也是凭据外泄问题。
+3. **本冒烟不验证权限**：它全程用超管，对"能力门槛被静默取消"完全无感（评审实证：把
+   ``rbac.require`` 换成 ``return None`` 仍是 29/29 全绿）。权限由 pytest 顶
+   （``tests/test_server_isolation.py`` / ``test_server_web_admin_grants.py`` 等）。
+   这里只验"装得起来、真 HTTP 跑得通"。
 
 用法：
     .venv311/bin/python scripts/smoke_server.py
@@ -37,6 +45,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = sys.executable
+
+#: 显式"不走任何代理"：``requests`` **不会**自动绕过 127.0.0.1，环境里的 HTTP_PROXY 会把回环
+#: 请求（含管理员口令与会话 cookie）送去代理。裸 requests 调用一律带上它；Session 另设
+#: trust_env=False。两者缺一，公司网络/CI 里就会假失败 + 凭据出行。
+_NO_PROXY = {"http": None, "https": None}
 
 #: 冒烟超管（口令只进环境变量，见 _child_env）
 ADMIN_USERNAME = "root"
@@ -67,10 +80,14 @@ def _one_line(text: str, limit: int = 200) -> str:
     return flat if len(flat) <= limit else flat[:limit] + "…"
 
 
-def _last_line(text: str) -> str:
-    """取最后一行非空输出；**空输出要给明确文案**，否则 splitlines()[-1] 会把冒烟自己搞崩。"""
-    lines = text.strip().splitlines()
-    return lines[-1].strip() if lines else "（无输出）"
+def _full(text: str) -> str:
+    """压成一行但**不截断**，空输出给明确文案。
+
+    doctor 失败时 detail 必须是**整段** stdout：只留末行（「结果：存在未通过项」）恰好把
+    "哪一项 ✗"截掉，而那才是排障要的信息。空输出回「（无输出）」也顺手避免
+    ``splitlines()[-1]`` 的 IndexError。
+    """
+    return " ".join(text.split()) or "（无输出）"
 
 
 def _csrf_from(html: str) -> str:
@@ -102,7 +119,7 @@ def wait_for_http(url: str, *, timeout: float = 30.0):
     last_error = ""
     while time.time() < deadline:
         try:
-            response = requests.get(url, timeout=2)
+            response = requests.get(url, timeout=2, proxies=_NO_PROXY)
             if response.status_code == 200:
                 return response
             last_error = f"HTTP {response.status_code}"
@@ -119,18 +136,36 @@ def _child_env(tmp_path: Path) -> dict:
     env["IIMS_SECRET_KEY_PATH"] = str(tmp_path / "etc" / "secret.key")
     # 口令**只**进环境变量，绝不进 argv
     env["IIMS_ADMIN_PASSWORD"] = ADMIN_PASSWORD
+    # smoke_app 的导入期守卫：只允许冒烟用（防止误把 cookie_secure=False 的装配发上线）
+    env["IIMS_SMOKE"] = "1"
     env["PYTHONPATH"] = str(ROOT)
     return env
 
 
 def run_cli(args: list[str], env: dict) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [PYTHON, "-m", "iims_server", *args],
-        cwd=str(ROOT),
-        env=env,
-        capture_output=True,
-        text=True,
-    )
+    """跑 CLI 子进程；超时与"没有 TTY"都不许把父进程挂住。
+
+    ``stdin=DEVNULL``：万一口令环境变量没给，子进程的 ``getpass`` 会去开 ``/dev/tty``
+    **永久阻塞**父进程；``timeout`` 是最后一道保险。超时**不抛 traceback**，而是合成一个
+    失败结果，交给调用点的 ``check`` 如实报 ✗。
+    """
+    try:
+        return subprocess.run(
+            [PYTHON, "-m", "iims_server", *args],
+            cwd=str(ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=180,
+        )
+    except subprocess.TimeoutExpired as exc:
+        return subprocess.CompletedProcess(
+            exc.cmd,
+            returncode=-1,
+            stdout=exc.stdout or "",
+            stderr=f"超时（180s）未返回：{exc.cmd}",
+        )
 
 
 def _stop_server(server: subprocess.Popen) -> None:
@@ -151,6 +186,8 @@ def _http_checks(base: str) -> None:
 
     # ---------- 4) 真 HTTP 登录：token 来自表单隐藏域 ----------
     session = requests.Session()
+    # 关掉环境代理读取：见 _NO_PROXY —— 回环请求绝不能被 HTTP_PROXY 劫持（口令/cookie 会出行）
+    session.trust_env = False
     login_page = session.get(f"{base}/login", timeout=5)
     check("GET /login 200", login_page.status_code == 200, f"HTTP {login_page.status_code}")
     cookie_token = session.cookies.get("iims_csrf") or ""
@@ -177,26 +214,30 @@ def _http_checks(base: str) -> None:
     # ---------- 5) 首页与三个超管页 ----------
     # 已登录的 GET 一律 allow_redirects=False：跟到 /login 拿 200 会让"其实是登出状态"
     # 看起来像通过（/login 页脚也有「IIMS v…」，所以内容断言也必须挑只在该页出现的字样）。
+    # 断言字样一律选**该页独有**的串（「系统概览」「新建用户」「新增 / 改授」「来源 IP」）：
+    # 用「超级管理员」「项目授权」「审计记录」「IIMS v」这类跨页/页脚也有的字样，等于只验了
+    # "HTTP 通了"、没验"打开的是不是这一页"（grep 模板可复核唯一性）。
+    # 权限分工：本段只用超管走通页面，**不验**能力门槛（那由 pytest 的隔离/授权用例顶）。
     home = session.get(f"{base}/", allow_redirects=False, timeout=5)
     check("登录后 GET / 200", home.status_code == 200, f"HTTP {home.status_code}")
-    check("首页出现「超级管理员」", "超级管理员" in home.text)
+    check("首页出现超管概览「系统概览」", "系统概览" in home.text)
 
     users_page = session.get(f"{base}/admin/users", allow_redirects=False, timeout=5)
     check(
-        "/admin/users 200 且含「用户管理」",
-        users_page.status_code == 200 and "用户管理" in users_page.text,
+        "/admin/users 200 且含「新建用户」",
+        users_page.status_code == 200 and "新建用户" in users_page.text,
         f"HTTP {users_page.status_code}",
     )
     grants_page = session.get(f"{base}/admin/grants", allow_redirects=False, timeout=5)
     check(
-        "/admin/grants 200 且含「项目授权」",
-        grants_page.status_code == 200 and "项目授权" in grants_page.text,
+        "/admin/grants 200 且含「新增 / 改授」",
+        grants_page.status_code == 200 and "新增 / 改授" in grants_page.text,
         f"HTTP {grants_page.status_code}",
     )
     audit_page = session.get(f"{base}/admin/audit", allow_redirects=False, timeout=5)
     check(
-        "/admin/audit 200 且含「审计记录」",
-        audit_page.status_code == 200 and "审计记录" in audit_page.text,
+        "/admin/audit 200 且含表头「来源 IP」",
+        audit_page.status_code == 200 and "来源 IP" in audit_page.text,
         f"HTTP {audit_page.status_code}",
     )
 
@@ -205,7 +246,7 @@ def _http_checks(base: str) -> None:
     create_token = _csrf_from(users_page.text)
     check(
         "用户管理页可取到会话 CSRF token",
-        bool(create_token) and users_page.status_code == 200 and "用户管理" in users_page.text,
+        bool(create_token) and users_page.status_code == 200 and "新建用户" in users_page.text,
     )
     created = session.post(
         f"{base}/admin/users",
@@ -230,9 +271,10 @@ def _http_checks(base: str) -> None:
 
     # ---------- 7) 关于 / 静态资源 / 自带文档 ----------
     about = session.get(f"{base}/about", allow_redirects=False, timeout=5)
+    # 「IIMS v」页脚每页都有，单独用它等于没验；「数据目录」只在该页出现（版本行一并保留）
     check(
-        "GET /about 200 且显示版本",
-        about.status_code == 200 and "IIMS v" in about.text,
+        "GET /about 200 且含「数据目录」与版本",
+        about.status_code == 200 and "数据目录" in about.text and "IIMS v" in about.text,
         f"HTTP {about.status_code}",
     )
     css = session.get(f"{base}/static/app.css", timeout=5)
@@ -288,10 +330,11 @@ def main() -> int:
         # ---------- 2) CLI：自检 ----------
         print("[2] CLI doctor 自检")
         result = run_cli(["doctor"], env)
-        # stdout 为空时 _last_line 给「（无输出）」；stderr 也算进去，否则真失败原因会丢
-        detail = _last_line(result.stdout)
+        # detail 用**整段** stdout（不截断）：只留末行「结果：存在未通过项」恰好把"哪一项 ✗"
+        # 截掉；空输出给「（无输出）」，并把 stderr 一并带上（真失败原因常常只在 stderr）
+        detail = _full(result.stdout)
         if result.stderr.strip():
-            detail += f"；stderr：{_one_line(result.stderr)}"
+            detail += f"；stderr：{_full(result.stderr)}"
         check("CLI doctor 全绿", result.returncode == 0, detail)
         check("doctor 输出「结果：全部通过」", "结果：全部通过" in result.stdout, _one_line(result.stdout))
 
@@ -325,12 +368,17 @@ def main() -> int:
             )
             try:
                 try:
-                    wait_for_http(f"{base}/healthz")
-                    check("uvicorn 起得来（/healthz 200）", True)
+                    health = wait_for_http(f"{base}/healthz")
                 except RuntimeError as exc:
-                    check("uvicorn 起得来（/healthz 200）", False, str(exc))
+                    check("uvicorn 起得来（/healthz 200 且返回 ok）", False, str(exc))
                 else:
-                    ready = requests.get(f"{base}/readyz", timeout=5)
+                    # 用**真实响应**断言 /healthz 的契约（活着就返回 "ok"），不是常量 True
+                    check(
+                        "uvicorn 起得来（/healthz 200 且返回 ok）",
+                        health.status_code == 200 and health.text.strip() == "ok",
+                        _one_line(health.text),
+                    )
+                    ready = requests.get(f"{base}/readyz", timeout=5, proxies=_NO_PROXY)
                     check("/readyz 就绪", ready.status_code == 200, _one_line(ready.text))
                     _http_checks(base)
             finally:
