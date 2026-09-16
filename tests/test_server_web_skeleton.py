@@ -206,3 +206,86 @@ def test_static_request_does_not_extend_session(server_app, server_user, monkeyp
         assert test_client.get("/").status_code == 200
     assert len(writes) == 1, f"一个页面请求应只写一次（滑动过期），实际 {writes}"
     assert "UPDATE session" in writes[0]
+
+
+# ---------- Task 5：启动对账（lifespan）----------
+#
+# 三条都盯"防御性"这条硬要求（S2 计划 §0.2 第 11 条）：对账在启动期**绝不**能拖垮应用。
+# 第一条顺带钉住"lifespan 不跑迁移"（与其后的 /readyz 立场一致）。
+
+
+def test_app_starts_when_db_missing_and_does_not_migrate(server_app):
+    """库缺失时照常启动、/readyz 503，且**没有偷偷迁移**（schema 仍为 0）。
+
+    这是 Task 5 对既有 ``test_readyz_reports_not_ready_when_schema_missing`` 的重申 + 加强：
+    新增的断言是"启动期不迁移"——lifespan 只做数据对齐。
+    """
+    app, _ = server_app
+    paths.db_file().unlink()
+    with TestClient(app) as test_client:
+        response = test_client.get("/readyz")
+    assert response.status_code == 503
+    assert "schema" in response.text
+
+    conn = db.connect(paths.db_file())
+    try:
+        assert db.schema_version(conn) == 0, "启动期不允许跑迁移"
+    finally:
+        conn.close()
+
+
+def test_lifespan_reconcile_runs_and_is_idempotent(server_app):
+    """json-only 项目在启动时被采纳进表；再启动一次什么都不变（幂等）。"""
+    from iims.core import projects as core_projects
+    from iims_server.dao import projects as projects_dao
+
+    app, _ = server_app
+    core_projects.save_projects(
+        [
+            core_projects.Project(
+                slug="p-0001",
+                name="桌面端拷来的",
+                created_at="2026-09-16T10:00:00+08:00",
+                project_id="a" * 32,
+            )
+        ]
+    )
+    json_before = (paths.data_dir() / "projects.json").read_bytes()
+
+    with TestClient(app):
+        conn = db.connect(paths.db_file())
+        try:
+            adopted = conn.execute("SELECT * FROM project WHERE slug = 'p-0001'").fetchone()
+        finally:
+            conn.close()
+    assert adopted is not None, "lifespan 的对账没有跑"
+    assert adopted["project_id"] == "a" * 32
+    assert (paths.data_dir() / "projects.json").read_bytes() == json_before, "采纳不该改 json"
+
+    with TestClient(app):  # 第二次启动
+        pass
+    conn = db.connect(paths.db_file())
+    try:
+        assert conn.execute("SELECT COUNT(*) AS n FROM project").fetchone()["n"] == 1
+        assert projects_dao.reconcile(conn) == projects_dao.ReconcileResult(0, 0, 0)
+    finally:
+        conn.close()
+
+
+def test_lifespan_swallows_reconcile_errors(server_app, monkeypatch, caplog):
+    """对账抛异常也必须照常启动（防御性），并在日志里留一行中文说明。"""
+    import logging
+
+    from iims_server.dao import projects as projects_dao
+
+    def _boom(conn, *, now=None):
+        raise RuntimeError("模拟对账炸了")
+
+    monkeypatch.setattr(projects_dao, "reconcile", _boom)
+
+    app, _ = server_app
+    with caplog.at_level(logging.ERROR, logger="iims_server.web.app"):
+        with TestClient(app) as test_client:
+            response = test_client.get("/readyz")
+    assert response.status_code == 200, "对账失败不该拖垮应用"
+    assert "启动对账已跳过" in caplog.text

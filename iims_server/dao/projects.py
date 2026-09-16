@@ -1,0 +1,424 @@
+# iims_server/dao/projects.py
+"""项目 DAO：`project` 表的**单一写入点** + 启动时的幂等对账。
+
+**权威划分（S2 计划 §0.2 第 9/10 条）**：`project` 表是服务端项目元数据的权威，但
+`core` 的 ``projects.json`` 与每项目目录仍是"slug/目录语义"的载体（``core.projects``
+的每个函数都会读写它，``make_slug`` 还要靠它判重）。所以：
+
+- **建项目只有一个入口**（本模块的 `create`）：内部调 ``core.projects.create_project()``
+  （分配 slug / 建目录 / 写 projects.json），再在同一动作里插 `project` 行。
+  半失败（json 写了、行没插进去）由 `reconcile` 自愈——这是**刻意的**失败方向。
+- **进程启动时跑一次 `reconcile`**（幂等）：json 有表没有 → 采纳；表有 json 没有 →
+  物化；两边都有 → 把 json 的 ``name``/``customer``/``note``/``project_id`` 同步进表。
+  服务器独有的 ``enabled`` / ``feishu_webhook_enc`` **永远不被 json 覆盖**。
+- 检查项**不在**本表对账：`http_target` / `db_instance` 以 SQLite 表为唯一权威，
+  服务端不写也不读每项目的 ``targets.json`` / ``db_instances.json``（§0.2 第 9 条）。
+
+时间口径：`created_at` / `updated_at` 一律走 ``models.now_text()`（本地时区 + 偏移）。
+DDL 没有 DB 默认值，所以**每条 INSERT 都自带两个时间戳、每条 UPDATE 都显式刷
+``updated_at``**——漏写直接 ``IntegrityError``（Task 1 评审第 3 条）。
+
+行级防线：带 scope 的函数把 ``scope`` 放在**第一个位置参数且无默认值**（防线 1）；
+`scope.require()` 先跑，越权与不存在都表现成 ``PermissionError``/``None``，不泄露存在性。
+**唯一的例外是 `create`**：建项目是**全局**动作，路由层用全局能力 ``MANAGE_PROJECTS``
+把关，所以它的 scope **不参与行级过滤**；保留这个参数是为了 DAO 形状统一，以及给将来
+"只能在自己的项目组里建项目"（若真出现）留落点。
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass, replace
+from datetime import datetime
+
+from iims.core import projects as core_projects
+
+from .. import db, secretstore
+from ..models import Project, now_text
+from .scope import Scope
+
+__all__ = [
+    "WEBHOOK_RECORD_ID",
+    "ProjectExistsError",
+    "ProjectNotFoundError",
+    "SecretKeyUnavailableError",
+    "ReconcileResult",
+    "reconcile",
+    "list_visible",
+    "get",
+    "create",
+    "update_metadata",
+    "delete",
+    "set_webhook_enc",
+    "webhook_enc",
+]
+
+#: 项目 webhook 密文的 AAD 记录标识（`core.secrets.record_aad("feishu_webhook", slug)`）。
+#: Task 10 页面解密（`secretstore.decrypt_or_reason(...)`）必须用**同一个**值。
+WEBHOOK_RECORD_ID = "feishu_webhook"
+
+
+class ProjectExistsError(Exception):
+    """项目写不进去：slug 已被注册表/目录占用（沿用 core 的中文文案）。"""
+
+
+class ProjectNotFoundError(PermissionError):
+    """项目不存在（或不在可见范围内）。
+
+    刻意继承 ``PermissionError``：路由层已经有"越权 → 404"的统一处理器
+    （``web/app.py``），这样"不存在"与"无权"对外**字节一致**，没有存在性 oracle，
+    也不会因为没人接住而 500。
+    """
+
+
+class SecretKeyUnavailableError(Exception):
+    """主密钥不可读，无法加密 webhook——宁可中文报错，也不静默写入空密文。"""
+
+
+@dataclass(frozen=True)
+class ReconcileResult:
+    """一次对账的计数（可反复调用，第二次应全为 0）。"""
+
+    adopted: int      # json 有、表没有 → 补行（运维手工拷数据目录后的自愈路径）
+    materialized: int  # 表有、json 没有 → 补 json 条目 + 建目录
+    synced: int       # 两边都有 → 把 json 的 name/customer/note/project_id 同步进表
+
+
+# ---------- 内部助手 ----------
+
+def _fetch(conn: sqlite3.Connection, slug: str) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM project WHERE slug = ?", (slug,)).fetchone()
+
+
+def _row_to_json_project(row: sqlite3.Row) -> core_projects.Project:
+    """把表行折成 core 的 ``Project``（物化 json 条目时用）。"""
+    return core_projects.Project(
+        slug=row["slug"],
+        name=row["name"],
+        customer=row["customer"] or "",
+        note=row["note"] or "",
+        created_at=row["created_at"] or "",
+        project_id=row["project_id"],
+    )
+
+
+def _ensure_json_entry(conn: sqlite3.Connection, slug: str) -> None:
+    """保证 ``projects.json`` 里有这个 slug 的条目（表独有 → 按表行补一条）。
+
+    对账的"物化"半边在单个项目上的复用：`update_metadata` / `delete` 都要改 json，
+    而 json 里没有条目时 core 的 ``rename_project`` / ``delete_project`` 会抛
+    ``UnknownProjectError``。这里补齐后两边就一致了。
+    """
+    projects = core_projects.load_projects()
+    if any(project.slug == slug for project in projects):
+        return
+    row = _fetch(conn, slug)
+    if row is None:
+        return
+    core_projects.save_projects([*projects, _row_to_json_project(row)])
+
+
+def _replace_json_fields(
+    slug: str, *, customer: str | None = None, note: str | None = None
+) -> None:
+    """直接改 ``projects.json`` 里的 customer/note（core 没有对应 API）。"""
+    projects = core_projects.load_projects()
+    for index, project in enumerate(projects):
+        if project.slug != slug:
+            continue
+        projects[index] = replace(
+            project,
+            customer=project.customer if customer is None else customer,
+            note=project.note if note is None else note,
+        )
+        core_projects.save_projects(projects)
+        return
+
+
+# ---------- 对账 ----------
+
+def reconcile(conn: sqlite3.Connection, *, now: datetime | None = None) -> ReconcileResult:
+    """幂等对齐 `project` 表与 ``projects.json``（可在 lifespan 与测试里反复调用）。
+
+    调度：先调 ``core.projects.load_projects()``，它会**给缺 project_id 的老条目录盘补
+    uuid**（``_backfill_project_ids``）。少了这一步，从 ``Project.from_dict`` 取到的空串
+    project_id 会撞 ``project_id NOT NULL UNIQUE``（Task 1 评审第 4 条）。
+
+    权威方向：``name``/``customer``/``note``/``project_id`` 以 json 为准（json → 表）；
+    ``enabled``/``feishu_webhook_enc`` 是服务端独有列，json 里根本没有这两个字段，
+    所以**永远不被覆盖**。schema 版本不符（库没建 / 库比程序新 / 只跑到 0001）时
+    **直接返回全 0、什么都不碰**——迁移只由 CLI 显式执行，对账不许替它干活。
+    """
+    if db.schema_version(conn) != db.SCHEMA_VERSION:
+        return ReconcileResult(0, 0, 0)
+
+    ts = now_text(now)
+    # ① 先让 core 的懒补齐落盘（见 docstring）；返回值里已经带上了补齐后的 id
+    json_projects = core_projects.load_projects()
+    json_by_slug = {project.slug: project for project in json_projects}
+    rows = conn.execute("SELECT * FROM project ORDER BY slug").fetchall()
+    known_slugs = {row["slug"] for row in rows}
+
+    adopted = materialized = synced = 0
+    merged: list[core_projects.Project] = list(json_projects)
+    with db.transaction(conn):
+        # ② json 有、表没有 → 采纳（项目身份沿用 json 的 project_id）
+        for project in json_projects:
+            if project.slug in known_slugs:
+                continue
+            conn.execute(
+                "INSERT INTO project"
+                "(slug, project_id, name, customer, note, enabled, feishu_webhook_enc,"
+                " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    project.slug,
+                    project.project_id,
+                    project.name,
+                    project.customer,
+                    project.note,
+                    1,
+                    "",
+                    project.created_at or ts,
+                    ts,
+                ),
+            )
+            adopted += 1
+        # ③ 表 → json：表有 json 没有 → 物化；两边都有且字段不同 → 同步
+        for row in rows:
+            slug = row["slug"]
+            project = json_by_slug.get(slug)
+            if project is None:
+                materialized += 1
+                merged.append(_row_to_json_project(row))
+                core_projects.ensure_project_dir(slug)
+                continue
+            if (
+                project.name,
+                project.customer,
+                project.note,
+                project.project_id,
+            ) != (row["name"], row["customer"] or "", row["note"] or "", row["project_id"]):
+                conn.execute(
+                    "UPDATE project SET name=?, customer=?, note=?, project_id=?, updated_at=?"
+                    " WHERE slug=?",
+                    (
+                        project.name,
+                        project.customer,
+                        project.note,
+                        project.project_id,
+                        ts,
+                        slug,
+                    ),
+                )
+                synced += 1
+        if materialized:
+            core_projects.save_projects(merged)
+    return ReconcileResult(adopted, materialized, synced)
+
+
+# ---------- 读 ----------
+
+def list_visible(scope: Scope, conn: sqlite3.Connection) -> list[Project]:
+    """当前用户可见的项目（不受限 → 全部；空集合 → 什么都看不到）。"""
+    if scope.is_unrestricted:
+        rows = conn.execute("SELECT * FROM project ORDER BY slug").fetchall()
+        return [Project.from_row(row) for row in rows]
+    visible = scope.visible_ids() or frozenset()
+    if not visible:
+        return []
+    placeholders = ",".join("?" for _ in visible)
+    rows = conn.execute(
+        f"SELECT * FROM project WHERE slug IN ({placeholders}) ORDER BY slug",
+        tuple(sorted(visible)),
+    ).fetchall()
+    return [Project.from_row(row) for row in rows]
+
+
+def get(scope: Scope, conn: sqlite3.Connection, project_id: str) -> Project | None:
+    """按 slug 取项目；越权抛 ``PermissionError``，不受限时不存在返回 ``None``。
+
+    ``scope.require()`` **先跑**：越权的 slug 无论存在与否都得到同一个
+    ``PermissionError``，不给调用方任何存在性线索。
+    """
+    scope.require(project_id)
+    row = _fetch(conn, project_id)
+    return Project.from_row(row) if row is not None else None
+
+
+# ---------- 写 ----------
+
+def create(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    *,
+    name: str,
+    customer: str = "",
+    note: str = "",
+    slug: str | None = None,
+    now: datetime | None = None,
+) -> Project:
+    """**单一写入点**：建目录 + 写 projects.json（core）+ 插 `project` 行。
+
+    ``scope`` 不参与行级过滤：建项目是**全局**动作，路由层用全局能力
+    ``MANAGE_PROJECTS`` 把关（见模块 docstring）；保留它是为了 DAO 形状统一。
+
+    失败方向：先由 core 落盘（目录 + json），再插行。若进程在两次写之间被杀，
+    结果是"json 有、表没有"→ 下次启动的 `reconcile` 会把行补上（自愈）。
+    名称空 → ``ValueError``；slug 冲突/目录被占用 → `ProjectExistsError`（中文文案）。
+    """
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("项目名称不能为空")
+    try:
+        core_project = core_projects.create_project(
+            name, slug=slug, customer=customer, note=note
+        )
+    except core_projects.ProjectError as exc:
+        raise ProjectExistsError(str(exc)) from exc
+
+    ts = now_text(now)
+    with db.transaction(conn):
+        conn.execute(
+            "INSERT INTO project"
+            "(slug, project_id, name, customer, note, enabled, feishu_webhook_enc,"
+            " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (
+                core_project.slug,
+                core_project.project_id,
+                core_project.name,
+                core_project.customer,
+                core_project.note,
+                1,
+                "",
+                # created_at 用 core 的（json 才是创建时间的权威）；空则退化为本次时刻
+                core_project.created_at or ts,
+                ts,
+            ),
+        )
+        row = _fetch(conn, core_project.slug)
+    return Project.from_row(row)
+
+
+def update_metadata(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    *,
+    name: str | None = None,
+    customer: str | None = None,
+    note: str | None = None,
+    enabled: bool | None = None,
+    now: datetime | None = None,
+) -> Project:
+    """改项目元数据（``None`` = 不改这一项）；slug 与 project_id 永远不变。
+
+    **先写 json 再刷表**：`reconcile` 的同步方向是 json → 表，所以 json 才是
+    ``name``/``customer``/``note`` 的权威。先写 json 的失败方向是"改动生效"（下次
+    对账把表补上）；反过来先刷表，一旦崩溃就会被对账把改动"回滚"回去。
+    """
+    scope.require(project_id)
+    row = _fetch(conn, project_id)
+    if row is None:
+        raise ProjectNotFoundError(f"项目不存在：{project_id}")
+
+    new_name = row["name"]
+    if name is not None:
+        new_name = (name or "").strip()
+        if not new_name:
+            raise ValueError("项目名称不能为空")
+    new_customer = row["customer"] if customer is None else (customer or "").strip()
+    new_note = row["note"] if note is None else (note or "").strip()
+    new_enabled = bool(row["enabled"]) if enabled is None else bool(enabled)
+
+    # ① json 侧：表独有项目先物化出条目，core 才认得它
+    _ensure_json_entry(conn, project_id)
+    if name is not None:
+        # 复用 core 的改名（本次修复后它保留 project_id）
+        core_projects.rename_project(project_id, new_name)
+    if customer is not None or note is not None:
+        _replace_json_fields(project_id, customer=new_customer, note=new_note)
+
+    # ② 表侧：每条 UPDATE 显式刷 updated_at
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE project SET name=?, customer=?, note=?, enabled=?, updated_at=?"
+            " WHERE slug=?",
+            (new_name, new_customer, new_note, 1 if new_enabled else 0, now_text(now), project_id),
+        )
+        row = _fetch(conn, project_id)
+    return Project.from_row(row)
+
+
+def delete(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    *,
+    delete_reports: bool = False,
+) -> bool:
+    """删除项目（json 条目 + 配置目录 [+ 报告目录] + 表行）；未命中返回 ``False``。
+
+    **两次写的顺序是刻意的**：先动 core（json + 目录），再删表行。中途崩溃留下的状态是
+    "表行还在、json/目录已没" → 下次 `reconcile` 按表把 json 与目录**补回来**，表现为
+    "这次删除没生效"，再删一次即可；检查项（FK ``ON DELETE CASCADE``）一条都不会丢。
+    反过来先删表行，崩溃会让 json 把项目"复活"而检查项已经没了——那是丢数据的失败方向。
+
+    触发条件：进程在两次写之间被杀（单 worker + SQLite 无跨资源事务，无法原子化）。
+    处置：重新删除一次；若要强行对齐，跑一次对账再删。
+    """
+    scope.require(project_id)
+    if _fetch(conn, project_id) is None:
+        return False
+    # 表独有项目（materialize 还没跑）在 json 里没有条目，core 会拒绝删除 → 先物化
+    _ensure_json_entry(conn, project_id)
+    core_projects.delete_project(project_id, delete_reports=delete_reports)
+    with db.transaction(conn):
+        conn.execute("DELETE FROM project WHERE slug = ?", (project_id,))
+    return True
+
+
+def set_webhook_enc(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    token: str,
+    *,
+    now: datetime | None = None,
+) -> None:
+    """写飞书 webhook 密文；``token=""`` 表示显式清空（不是"不修改"）。
+
+    密钥按调用时读 ``IIMS_SECRET_KEY_PATH``（``secretstore.load_master_key()``）；
+    密钥不可读且要写非空密文时抛 `SecretKeyUnavailableError`——**绝不**退化成写空串
+    （那会把"加密失败"伪装成"用户没设置"）。AAD 固定为
+    ``record_aad("feishu_webhook", slug)``（§0.2 第 13 条：项目身份一律用 slug）。
+    """
+    scope.require(project_id)
+    if _fetch(conn, project_id) is None:
+        raise ProjectNotFoundError(f"项目不存在：{project_id}")
+
+    if token == "":
+        encrypted = ""
+    else:
+        key = secretstore.load_master_key()
+        if key is None:
+            raise SecretKeyUnavailableError(
+                "密钥不可读，无法加密飞书 webhook（请检查 IIMS_SECRET_KEY_PATH 与密钥文件）"
+            )
+        encrypted = secretstore.encrypt_secret(
+            token, key, record_id=WEBHOOK_RECORD_ID, project_id=project_id
+        )
+
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE project SET feishu_webhook_enc=?, updated_at=? WHERE slug=?",
+            (encrypted, now_text(now), project_id),
+        )
+
+
+def webhook_enc(scope: Scope, conn: sqlite3.Connection, project_id: str) -> str:
+    """取 webhook 密文（``""`` = 没设置）；页面用 `secretstore` 解密，这里绝不返回明文。"""
+    scope.require(project_id)
+    row = _fetch(conn, project_id)
+    if row is None:
+        raise ProjectNotFoundError(f"项目不存在：{project_id}")
+    return row["feishu_webhook_enc"] or ""

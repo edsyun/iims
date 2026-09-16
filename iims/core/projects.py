@@ -368,7 +368,13 @@ def create_project(
 
 
 def rename_project(slug: str, new_name: str) -> Project:
-    """只改显示名；slug（目录名与历史报告路径）保持不变。"""
+    """只改显示名；slug（目录名与历史报告路径）与 ``project_id``（项目身份）都保持不变。
+
+    ``project_id`` 必须一起带过去：它是配置包导入识别"同一个项目"的依据
+    （``bundle_key = project_id or name``）。重建对象时丢掉它会让落盘的注册表
+    出现空 id，下次 ``load_projects()`` 的懒补齐就会**换成另一个 uuid**——
+    同一个包导两次会变成两个项目。
+    """
     new_name = (new_name or "").strip()
     if not new_name:
         raise ProjectError("项目名称不能为空")
@@ -381,6 +387,7 @@ def rename_project(slug: str, new_name: str) -> Project:
                 customer=project.customer,
                 note=project.note,
                 created_at=project.created_at,
+                project_id=project.project_id,
             )
             save_projects(projects)
             return projects[index]

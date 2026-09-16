@@ -196,6 +196,26 @@ def test_rename_project_keeps_slug_and_dir(data_dirs):
     assert projects.project_dir("p-0001-hainan").is_dir()
 
 
+def test_rename_project_keeps_project_id(data_dirs):
+    """改名不能换掉项目身份：重建 ``Project`` 时必须带上 ``project_id``。
+
+    只断言返回值是不够的——``rename_project`` 一旦丢 id 并落盘，下一次
+    ``load_projects()`` 的懒补齐会**换一个 uuid**（身份丢失），而配置包导入
+    正是按 ``project_id`` 识别"同一个项目"（``bundle_key = project_id or name``）：
+    同一个包导两次就会变成两个项目。所以这里再读一次，钉住"不会触发懒补齐换 id"。
+    """
+    created = projects.create_project("旧名", slug="p-0001")
+    assert created.project_id
+
+    renamed = projects.rename_project("p-0001", "新名")
+
+    assert renamed.name == "新名"
+    assert renamed.project_id == created.project_id
+    # 关键断言：重新 load/get 一次身份也不变（懒补齐没有换 id 的机会）
+    assert projects.get_project("p-0001").project_id == created.project_id
+    assert projects.load_projects()[0].project_id == created.project_id
+
+
 def test_rename_unknown_project_raises(data_dirs):
     with pytest.raises(projects.UnknownProjectError):
         projects.rename_project("p-9999", "新名")
