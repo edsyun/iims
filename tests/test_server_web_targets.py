@@ -1,0 +1,862 @@
+# tests/test_server_web_targets.py
+"""HTTP 检查项页面：``/projects/{project_id}/targets``（列表 + 增改删 + 批量）。
+
+四条与 Task 10 一致的口径：无能力 / 越权 → **404**（HTML，且越权、不存在项目、
+不属于本项目的 ``target_id`` 三者**字节一致** ⇒ 无存在性 oracle）；CSRF → **400**；
+表单校验失败 → **200** 原地重渲染 + 中文 error + **回填用户输入**；成功 → **303**。
+
+**权限（Task 11 表）**：列表 = ``require_project(VIEW_REPORTS)``；增 / 改 / 删 / 批量 =
+``require_project(EDIT_PROJECT)``。
+
+**分组**：按 DAO 持久化的 ``http_target.system`` 列（写入时由 ``core.system_of(name)`` 派生），
+顺序由 ``ORDER BY system, name`` 决定；分组行只有 ``class="group-row"`` 一个 colspan 标题格，
+**结构上没有** checkbox / 链接 / 按钮 ⇒ 不可能被批量选中（对齐桌面端"分组行不可选中"）。
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import re
+import uuid
+
+import pytest
+
+pytest.importorskip("fastapi")
+pytest.importorskip("httpx")
+
+from iims.core import auth as core_auth  # noqa: E402
+from iims.core import models as core_models  # noqa: E402
+from iims_server import db, paths  # noqa: E402
+from iims_server.dao import memberships as grants  # noqa: E402
+from iims_server.dao import projects as projects_dao  # noqa: E402
+from iims_server.dao import targets as targets_dao  # noqa: E402
+from iims_server.dao import users as users_dao  # noqa: E402
+from iims_server.dao.scope import all_scope  # noqa: E402
+from tests.conftest import extract_csrf  # noqa: E402
+
+PASSWORD = "Secret123456"
+
+#: 本模块**全部** POST 路由（路径模板；``{pid}``/``{tid}`` 由用例填真实值）。
+#: 下面 ``test_post_route_table_covers_every_targets_post_route`` 扫 ``router.routes`` 证明这张表是全量。
+POST_ROUTES = [
+    ("target_create", "/projects/{pid}/targets"),
+    ("target_edit", "/projects/{pid}/targets/{tid}/edit"),
+    ("target_delete", "/projects/{pid}/targets/{tid}/delete"),
+    ("target_batch", "/projects/{pid}/targets/batch"),
+]
+
+
+# ---------- 夹具与助手 ----------
+
+
+@pytest.fixture
+def world(server_app, server_admin):
+    """两用户三项目（超管 ``root`` 由 ``server_admin`` 另建）：
+
+    - ``alice`` 是 ``alpha`` 与 ``gamma`` 的项目管理员（``EDIT_PROJECT``，没有全局能力）；
+    - ``bob`` 是 ``beta`` 的只读访客（能看不能写）。
+
+    ``gamma`` 是**同一个人有两个项目**的场景：跨项目 ``target_id`` 的 IDOR 用例必须在这种
+    情况下才可判别——只挂在"对 beta 完全无授权"上的话，``scope`` 本身就会挡住，路由即使
+    忽略路径里的 ``project_id`` 也测不出来（该 mutation 见偏差记录的第 ⑤ 条）。
+    """
+    conn = db.connect(paths.db_file())
+    record = core_auth.make_password_record(PASSWORD)
+    alice = users_dao.create(conn, username="alice", password_record=record)
+    bob = users_dao.create(conn, username="bob", password_record=record)
+    alpha = projects_dao.create(all_scope(), conn, name="甲项目")
+    beta = projects_dao.create(all_scope(), conn, name="乙项目")
+    gamma = projects_dao.create(all_scope(), conn, name="丙项目")
+    grants.grant(conn, user_id=alice.id, project_id=alpha.slug, role_code="project_admin")
+    grants.grant(conn, user_id=alice.id, project_id=gamma.slug, role_code="project_admin")
+    grants.grant(conn, user_id=bob.id, project_id=beta.slug, role_code="viewer")
+    conn.close()
+    return {
+        "alice": alice,
+        "bob": bob,
+        "alpha": alpha.slug,
+        "beta": beta.slug,
+        "gamma": gamma.slug,
+    }
+
+
+def _login_as(client, username: str, password: str = PASSWORD) -> None:
+    token = extract_csrf(client.get("/login").text)
+    response = client.post(
+        "/login",
+        data={"username": username, "password": password, "csrf_token": token, "next": "/"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303, response.text
+
+
+def _csrf(client, path: str = "/me") -> str:
+    """当前会话的有效 CSRF（从页面隐藏域取，与真实浏览器提交的值同源）。"""
+    return extract_csrf(client.get(path).text)
+
+
+def _make_target(slug: str, name: str, *, url: str = "", **overrides) -> str:
+    """直接走 DAO 造一条检查项（页面用例的夹具数据），返回 ``target_id``。"""
+    conn = db.connect(paths.db_file())
+    try:
+        row = targets_dao.create(
+            all_scope(),
+            conn,
+            slug,
+            name=name,
+            url=url or f"https://t{uuid.uuid4().hex[:8]}.example.com/",
+            expected_status=overrides.get("expected_status"),
+            timeout_seconds=overrides.get("timeout_seconds", 5.0),
+            skip_verify=overrides.get("skip_verify", True),
+            enabled=overrides.get("enabled", True),
+            note=overrides.get("note", ""),
+        )
+        return row.id
+    finally:
+        conn.close()
+
+
+def _rows_of(slug: str) -> list[dict]:
+    """该项目的检查项原始列（排序与页面同源：``ORDER BY system, name``）。"""
+    conn = db.connect(paths.db_file())
+    try:
+        return [
+            dict(row)
+            for row in conn.execute(
+                "SELECT * FROM http_target WHERE project_id = ? ORDER BY system, name", (slug,)
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def _row_of(slug: str, target_id: str) -> dict | None:
+    conn = db.connect(paths.db_file())
+    try:
+        row = conn.execute(
+            "SELECT * FROM http_target WHERE project_id = ? AND id = ?", (slug, target_id)
+        ).fetchone()
+        return dict(row) if row is not None else None
+    finally:
+        conn.close()
+
+
+def _audit_rows() -> list[dict]:
+    conn = db.connect(paths.db_file())
+    try:
+        return [
+            dict(row)
+            for row in conn.execute(
+                "SELECT action, project_id, object_type, object_id, detail_json, ip"
+                " FROM audit_log ORDER BY id"
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def _audit_actions() -> list[str]:
+    return [row["action"] for row in _audit_rows()]
+
+
+# ---------- 页面结构解析（用模板标记断言，不断言整页字符串） ----------
+
+_TR_RE = re.compile(r"<tr\b([^>]*)>(.*?)</tr>", re.S)
+_SYSTEM_RE = re.compile(r'data-system="([^"]*)"')
+_TARGET_ID_RE = re.compile(r'data-target-id="([^"]*)"')
+_NAME_RE = re.compile(r'<td class="target-name">(.*?)</td>', re.S)
+_GROUP_CELL_RE = re.compile(r'<th[^>]*colspan="(\d+)"[^>]*scope="colgroup"', re.S)
+
+
+def _rows(page_text: str) -> list[dict]:
+    """把表格里的 ``<tr>`` 解析成结构化行：分组行 / 数据行。
+
+    只认模板里的**分组标记**（``class="group-row"`` + ``data-group-row="1"``）与行标记
+    （``data-target-id`` / ``td.target-name``），不靠"整页字符串包含"来断言。
+    """
+    parsed: list[dict] = []
+    for attrs, body in _TR_RE.findall(page_text):
+        system_match = _SYSTEM_RE.search(attrs)
+        system = html.unescape(system_match.group(1)) if system_match else None
+        if 'data-group-row="1"' in attrs:
+            cell = _GROUP_CELL_RE.search(body)
+            parsed.append(
+                {
+                    "kind": "group",
+                    "system": system,
+                    "body": body,
+                    "colspan": int(cell.group(1)) if cell else None,
+                }
+            )
+        elif "data-target-id=" in attrs:
+            target_id = _TARGET_ID_RE.search(attrs).group(1)
+            name_match = _NAME_RE.search(body)
+            parsed.append(
+                {
+                    "kind": "row",
+                    "system": system,
+                    "id": target_id,
+                    "name": html.unescape(name_match.group(1).strip()) if name_match else None,
+                    "body": body,
+                }
+            )
+    return parsed
+
+
+def _groups(page_text: str) -> list[dict]:
+    """``[{"system": ..., "rows": [name, ...]}, ...]``，按页面顺序。"""
+    groups: list[dict] = []
+    for row in _rows(page_text):
+        if row["kind"] == "group":
+            groups.append({"system": row["system"], "rows": [], "body": row["body"], "colspan": row["colspan"]})
+        else:
+            assert groups, "出现了没有分组标题的数据行"
+            assert row["system"] == groups[-1]["system"], "数据行列的 system 与所在分组不一致"
+            groups[-1]["rows"].append(row["name"])
+    return groups
+
+
+def _list_url(slug: str) -> str:
+    return f"/projects/{slug}/targets"
+
+
+# ---------- 1. 列表：按 system 分组 + 组内按 name 排序 + 分组行不可操作 ----------
+
+
+def test_list_groups_by_system_and_orders(server_client, world):
+    """3 个系统（含"未分组"）→ 断言分组顺序、组内顺序、分组行的"只读"结构。
+
+    顺序口径是 ``ORDER BY system, name``（SQLite 字节序），所以真实期望由 Python 的
+    ``sorted`` 现算，不写死中文排序（那会把"顺序变了"误报成"字节序不一样"）。
+    """
+    alpha = world["alpha"]
+    _make_target(alpha, "乙系统-二号")
+    _make_target(alpha, "乙系统-一号")
+    _make_target(alpha, "甲系统-唯一")
+    _make_target(alpha, "无分隔符目标")  # → system_of() = 未分组
+    ungrouped = core_models.system_of("无分隔符目标")
+
+    _login_as(server_client, "alice")
+    page = server_client.get(_list_url(alpha))
+    assert page.status_code == 200
+
+    groups = _groups(page.text)
+    assert [group["system"] for group in groups] == sorted(["乙系统", "甲系统", ungrouped])
+    assert [group["rows"] for group in groups] == [
+        ["乙系统-一号", "乙系统-二号"],
+        ["无分隔符目标"],
+        ["甲系统-唯一"],
+    ]
+    # 每个系统恰好一个分组行（没有重复标题、也没有漏掉）
+    assert len(groups) == 3
+
+    # 分组行"只显示不可操作"：结构上没有任何可交互控件，只有 colspan 标题格 + .tag
+    for group in groups:
+        body = group["body"]
+        for forbidden in ("<input", "<button", "<form", "<select", "<a "):
+            assert forbidden not in body, f"分组行里出现了 {forbidden}"
+        assert 'class="tag"' in body
+        assert group["colspan"] == 8
+    # 数据行才带 checkbox（供批量操作）
+    data_rows = [row for row in _rows(page.text) if row["kind"] == "row"]
+    assert data_rows and all("<input" in row["body"] for row in data_rows)
+
+
+def test_grouping_follows_persisted_system_column(server_client, world):
+    """分组只认持久化的 ``http_target.system`` 列，**不在页面层重新派生**。
+
+    直接改库把 ``system`` 与 ``name`` 弄成不一致（DAO 正常写入时两者永远一致）：
+    页面若偷懒写 ``system_of(target.name)``，就会把这条归到「甲系统」而不是库里那个值。
+    """
+    alpha = world["alpha"]
+    target_id = _make_target(alpha, "甲系统-门户")
+    conn = db.connect(paths.db_file())
+    conn.execute(
+        "UPDATE http_target SET system = ? WHERE id = ?", ("人工改过的系统", target_id)
+    )
+    conn.commit()
+    conn.close()
+
+    _login_as(server_client, "alice")
+    page = server_client.get(_list_url(alpha))
+    groups = _groups(page.text)
+    assert [group["system"] for group in groups] == ["人工改过的系统"]
+    assert groups[0]["rows"] == ["甲系统-门户"]
+
+
+# ---------- 2. 新建默认值与 core 一致 ----------
+
+
+def test_create_target_defaults_match_core(server_client, world):
+    """不填 ``expected_status`` → ``None``（页面显示「任意 2xx」）；``skip_verify`` 勾/不勾两个方向。
+
+    ``skip_verify`` 的默认必须与 core 的 ``Target.skip_verify=True`` 一致：新建表单渲染为**勾选**；
+    未勾选（浏览器根本不发这个字段）= **False**，勾选 = True。
+    """
+    alpha = world["alpha"]
+    _login_as(server_client, "alice")
+
+    form = server_client.get(f"{_list_url(alpha)}/new")
+    assert form.status_code == 200
+    assert re.search(r'name="skip_verify"[^>]*checked', form.text), "新建表单的 skip_verify 必须默认勾选"
+    assert re.search(r'name="enabled"[^>]*checked', form.text)
+
+    token = _csrf(server_client)
+    created = server_client.post(
+        _list_url(alpha),
+        data={
+            "csrf_token": token,
+            "name": "门户系统-首页",
+            "url": "https://portal.example.com/",
+            "expected_status": "",  # 留空 = 期望任意 2xx
+            "timeout_seconds": "",  # 留空 = core 默认 5 秒
+            "skip_verify": "1",
+            "enabled": "1",
+            "note": "",
+        },
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+    assert created.headers["location"] == _list_url(alpha)
+
+    rows = _rows_of(alpha)
+    assert len(rows) == 1
+    assert rows[0]["expected_status"] is None
+    assert rows[0]["timeout_seconds"] == 5.0
+    assert rows[0]["skip_verify"] == 1
+    assert rows[0]["system"] == "门户系统"
+
+    page = server_client.get(_list_url(alpha))
+    assert '<td class="expected-status">任意 2xx</td>' in page.text
+
+    # 方向二：不勾 skip_verify（浏览器不送该字段）→ False
+    second = server_client.post(
+        _list_url(alpha),
+        data={
+            "csrf_token": token,
+            "name": "门户系统-接口",
+            "url": "https://api.example.com/",
+            "expected_status": "204",
+            "timeout_seconds": "2.5",
+            "enabled": "1",
+            "note": "",
+        },
+        follow_redirects=False,
+    )
+    assert second.status_code == 303
+    stored = {row["name"]: row for row in _rows_of(alpha)}["门户系统-接口"]
+    assert stored["skip_verify"] == 0
+    assert stored["expected_status"] == 204
+    assert stored["timeout_seconds"] == 2.5
+    # 期望状态码非空时列表显示原值，而不是「任意 2xx」
+    assert '<td class="expected-status">204</td>' in server_client.get(_list_url(alpha)).text
+
+
+# ---------- 3. 校验失败：200 + 中文 + 回填 ----------
+
+
+def test_validation_error_rerenders_with_200_and_keeps_input(server_client, world):
+    """非法 URL → **200** 原地重渲染 + 中文 error，且用户输入**回填**（表单不清空）。"""
+    alpha = world["alpha"]
+    _login_as(server_client, "alice")
+    response = server_client.post(
+        _list_url(alpha),
+        data={
+            "csrf_token": _csrf(server_client),
+            "name": "坏目标",
+            "url": "ftp://bad.example.com/",
+            "expected_status": "",
+            "timeout_seconds": "",
+            "skip_verify": "1",
+            "enabled": "1",
+            "note": "备注也要留着",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 200, "表单校验失败必须是 200 重渲染，不是 303/400/500"
+    assert "URL 必须以 http:// 或 https:// 开头" in response.text
+    assert 'value="坏目标"' in response.text
+    assert 'value="ftp://bad.example.com/"' in response.text
+    assert 'value="备注也要留着"' in response.text
+    assert _rows_of(alpha) == []
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("expected_status", "两百", "期望状态码必须是 100~599 的整数"),
+        ("expected_status", "700", "期望状态码必须是 100~599 的整数"),
+        ("timeout_seconds", "五秒", "超时时间必须大于 0 秒"),
+        ("timeout_seconds", "0", "超时时间必须大于 0 秒"),
+    ],
+)
+def test_non_numeric_and_out_of_range_fields_are_200_chinese(
+    server_client, world, field, value, message
+):
+    """非数字 / 越界的状态码与超时：**200 中文提示**，绝不 500（解析失败不能漏成 TypeError）。"""
+    alpha = world["alpha"]
+    _login_as(server_client, "alice")
+    data = {
+        "csrf_token": _csrf(server_client),
+        "name": "参数目标",
+        "url": "https://ok.example.com/",
+        "expected_status": "",
+        "timeout_seconds": "",
+        "skip_verify": "1",
+        "enabled": "1",
+        "note": "",
+    }
+    data[field] = value
+    response = server_client.post(_list_url(alpha), data=data, follow_redirects=False)
+    assert response.status_code == 200
+    assert message in response.text
+    assert f'value="{value}"' in response.text  # 原样回填
+    assert _rows_of(alpha) == []
+
+
+# ---------- 4. 重名：中文 200 ----------
+
+
+def test_duplicate_name_conflict_is_chinese_200(server_client, world):
+    """同项目重名 → **200** + 中文可操作提示，且库里原行**一字未改**。"""
+    alpha = world["alpha"]
+    _make_target(alpha, "门户系统-首页", url="https://first.example.com/")
+    before = _rows_of(alpha)
+
+    _login_as(server_client, "alice")
+    response = server_client.post(
+        _list_url(alpha),
+        data={
+            "csrf_token": _csrf(server_client),
+            "name": "门户系统-首页",
+            "url": "https://second.example.com/",
+            "expected_status": "",
+            "timeout_seconds": "",
+            "skip_verify": "1",
+            "enabled": "1",
+            "note": "",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 200
+    assert "同名检查项已存在：门户系统-首页" in response.text
+    assert _rows_of(alpha) == before
+
+
+# ---------- 5. 批量启停 / 删除 ----------
+
+
+def test_batch_enable_disable_delete(server_client, world):
+    """一次 POST 影响多行；回列表页用 ``?batch=<op>&hits=<n>`` 提示命中数。"""
+    alpha = world["alpha"]
+    ids = [
+        _make_target(alpha, "门户系统-一"),
+        _make_target(alpha, "门户系统-二"),
+        _make_target(alpha, "门户系统-三"),
+    ]
+    first, second, third = ids
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+
+    disabled = server_client.post(
+        f"{_list_url(alpha)}/batch",
+        data={"csrf_token": token, "op": "disable", "target_id": [first, second]},
+        follow_redirects=False,
+    )
+    assert disabled.status_code == 303
+    assert disabled.headers["location"] == f"{_list_url(alpha)}?batch=disable&hits=2"
+    page = server_client.get(disabled.headers["location"])
+    assert "已停用 2 条检查项" in page.text
+    stored = {row["id"]: row for row in _rows_of(alpha)}
+    assert (stored[first]["enabled"], stored[second]["enabled"], stored[third]["enabled"]) == (0, 0, 1)
+
+    enabled = server_client.post(
+        f"{_list_url(alpha)}/batch",
+        data={"csrf_token": token, "op": "enable", "target_id": [first, second]},
+        follow_redirects=False,
+    )
+    assert enabled.headers["location"].endswith("?batch=enable&hits=2")
+    assert "已启用 2 条检查项" in server_client.get(enabled.headers["location"]).text
+    stored = {row["id"]: row for row in _rows_of(alpha)}
+    assert (stored[first]["enabled"], stored[second]["enabled"]) == (1, 1)
+
+    removed = server_client.post(
+        f"{_list_url(alpha)}/batch",
+        data={"csrf_token": token, "op": "delete", "target_id": [first, second]},
+        follow_redirects=False,
+    )
+    assert removed.headers["location"].endswith("?batch=delete&hits=2")
+    page = server_client.get(removed.headers["location"])
+    assert "已删除 2 条检查项" in page.text
+    remaining = _rows_of(alpha)
+    assert [row["id"] for row in remaining] == [third]
+
+    # 一个都没勾：不报错，提示命中 0（DAO 对空 id 列表短路返回 0）
+    empty = server_client.post(
+        f"{_list_url(alpha)}/batch",
+        data={"csrf_token": token, "op": "disable"},
+        follow_redirects=False,
+    )
+    assert empty.headers["location"] == f"{_list_url(alpha)}?batch=disable&hits=0"
+    assert "已停用 0 条检查项" in server_client.get(empty.headers["location"]).text
+
+    # 未知 op：200 中文提示（闭集合，避免把自由文本反显到页面）
+    bogus = server_client.post(
+        f"{_list_url(alpha)}/batch",
+        data={"csrf_token": token, "op": "explode", "target_id": [third]},
+        follow_redirects=False,
+    )
+    assert bogus.status_code == 200
+    assert "未知的批量操作" in bogus.text
+    assert _rows_of(alpha)[0]["enabled"] == 1
+
+
+# ---------- 6. 只读访客：GET 200 / POST 404 ----------
+
+
+def test_viewer_cannot_post_but_can_view(server_client, world):
+    """``viewer`` 有 ``VIEW_REPORTS``（列表 200）但没有 ``EDIT_PROJECT``（全部 POST 404）。"""
+    beta = world["beta"]
+    target_id = _make_target(beta, "门户系统-只读")
+    before = _rows_of(beta)
+
+    _login_as(server_client, "bob")
+    page = server_client.get(_list_url(beta))
+    assert page.status_code == 200
+    assert "门户系统-只读" in page.text
+    # 体验层也不给编辑入口（权限仍由路由依赖兜底）
+    assert "新建检查项" not in page.text
+    assert "启用所选" not in page.text
+
+    token = _csrf(server_client)
+    for path, data in (
+        (_list_url(beta), {"name": "越权", "url": "https://x.example.com/"}),
+        (f"{_list_url(beta)}/{target_id}/edit", {"name": "越权改"}),
+        (f"{_list_url(beta)}/{target_id}/delete", {}),
+        (f"{_list_url(beta)}/batch", {"op": "delete", "target_id": [target_id]}),
+    ):
+        response = server_client.post(
+            path, data={"csrf_token": token, **data}, follow_redirects=False
+        )
+        assert response.status_code == 404, f"{path} 没被能力拦下"
+    assert _rows_of(beta) == before
+
+
+# ---------- 7. 非成员 / 不存在项目 / 跨项目 target_id：都是同一个 404 ----------
+
+
+def test_non_member_404_and_no_existence_oracle(server_client, world):
+    """无权限、项目不存在、``target_id`` 不属于本 ``project_id``（IDOR）→ **响应字节一致**。
+
+    三者若长得不一样，就等于给出一个存在性 oracle；这条是 Task 16 第 2/3 条的雏形。
+
+    IDOR 用 **``gamma``**（alice 对 alpha 与 gamma 都是项目管理员）：路由若忽略路径里的
+    ``project_id``、改成"在可见项目里按 id 找"，这条就会红。用 beta 测不出来——alice 对 beta
+    完全没有授权，``scope`` 本身就会挡住（这是偏差记录第 ⑤ 条 mutation 能证红的前提）。
+    """
+    alpha, beta, gamma = world["alpha"], world["beta"], world["gamma"]
+    beta_target = _make_target(beta, "乙系统-机密")
+    gamma_target = _make_target(gamma, "丙系统-同僚", url="https://gamma.example.com/")
+    alpha_target = _make_target(alpha, "甲系统-自己的")
+    alpha_before = _rows_of(alpha)
+    beta_before = _rows_of(beta)
+    gamma_before = _rows_of(gamma)
+
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+
+    unauthorised_project = server_client.get(_list_url(beta))
+    missing_project = server_client.get(_list_url("no-such-slug-at-all"))
+    assert unauthorised_project.status_code == missing_project.status_code == 404
+    assert unauthorised_project.text == missing_project.text
+    assert "乙系统-机密" not in unauthorised_project.text
+
+    # IDOR：alice 对 alpha 有 EDIT，但拿的是 **gamma（她也有权）的 target_id**
+    foreign_target = server_client.post(
+        f"{_list_url(alpha)}/{gamma_target}/delete",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    missing_target = server_client.post(
+        f"{_list_url(alpha)}/{uuid.uuid4().hex}/delete",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert foreign_target.status_code == missing_target.status_code == 404
+    assert foreign_target.text == missing_target.text
+    # 与"项目本身无权/不存在"也是同一张页
+    assert foreign_target.text == unauthorised_project.text
+
+    # GET 编辑表单跨项目同样 404（不是 200 也不是 500）
+    foreign_edit = server_client.get(f"{_list_url(alpha)}/{gamma_target}/edit")
+    assert foreign_edit.status_code == 404
+    assert foreign_edit.text == unauthorised_project.text
+
+    # 零副作用：三个项目的行都一字未动（"行还在"不算数，逐字段比）
+    assert _rows_of(alpha) == alpha_before
+    assert _rows_of(beta) == beta_before
+    assert _rows_of(gamma) == gamma_before
+    assert _row_of(alpha, alpha_target) is not None
+    assert _row_of(beta, beta_target) is not None
+
+
+def test_cross_project_edit_does_not_touch_the_other_project_row(server_client, world):
+    """跨项目 ``target_id`` 的**写**（edit POST）→ 404 且目标行逐字段不变。
+
+    同样用 **``gamma``**（two-project 场景）：路由忽略路径 ``project_id`` 时这条必须红。
+    """
+    alpha, gamma = world["alpha"], world["gamma"]
+    gamma_target = _make_target(gamma, "丙系统-只读", url="https://secret.example.com/")
+    before = _row_of(gamma, gamma_target)
+
+    _login_as(server_client, "alice")
+    response = server_client.post(
+        f"{_list_url(alpha)}/{gamma_target}/edit",
+        data={
+            "csrf_token": _csrf(server_client),
+            "name": "越权改名",
+            "url": "https://evil.example.com/",
+            "expected_status": "",
+            "timeout_seconds": "",
+            "skip_verify": "1",
+            "enabled": "1",
+            "note": "越权备注",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 404
+    assert _row_of(gamma, gamma_target) == before
+
+
+# ---------- 8. 每个 POST 都要 CSRF ----------
+
+
+def test_post_route_table_covers_every_targets_post_route(server_app):
+    """非空跑护栏：``POST_ROUTES`` 必须是本模块**全部** POST 路由（不是"我记得的那几条"）。"""
+    from iims_server.web import routes_targets
+
+    found = set()
+    for route in routes_targets.router.routes:
+        if "POST" not in getattr(route, "methods", set()):
+            continue
+        found.add(
+            route.path.replace("{project_id}", "{pid}").replace("{target_id}", "{tid}")
+        )
+    assert len(found) >= 4, f"扫到的 POST 路由太少，扫描方式可能失效：{found}"
+    assert found == {path for _, path in POST_ROUTES}, f"POST_ROUTES 没覆盖全部路由：{found}"
+
+
+@pytest.mark.parametrize("name,path", POST_ROUTES, ids=[n for n, _ in POST_ROUTES])
+def test_csrf_required_on_every_post(server_client, world, name, path):
+    """错误 token → **400**（不是 200、不是 303），且没有任何写入。"""
+    alpha = world["alpha"]
+    target_id = _make_target(alpha, "CSRF 目标")
+    before = _rows_of(alpha)
+
+    _login_as(server_client, "alice")
+    url = path.format(pid=alpha, tid=target_id)
+    response = server_client.post(
+        url,
+        data={
+            "csrf_token": "not-the-token",
+            "name": "被 CSRF 挡下",
+            "url": "https://x.example.com/",
+            "op": "delete",
+            "target_id": [target_id],
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 400, f"{name} 没校验 CSRF"
+    assert _rows_of(alpha) == before
+
+
+# ---------- 9. 四类审计 ----------
+
+
+def test_audit_records_each_action(server_client, world):
+    """create / update / delete / batch 各一行；``detail`` 只记字段名 / op / hits，绝不放值。"""
+    alpha = world["alpha"]
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+
+    created = server_client.post(
+        _list_url(alpha),
+        data={
+            "csrf_token": token,
+            "name": "门户系统-审计",
+            "url": "https://audit.example.com/",
+            "expected_status": "",
+            "timeout_seconds": "",
+            "skip_verify": "1",
+            "enabled": "1",
+            "note": "",
+        },
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+    target_id = _rows_of(alpha)[0]["id"]
+
+    edited = server_client.post(
+        f"{_list_url(alpha)}/{target_id}/edit",
+        data={
+            "csrf_token": token,
+            "name": "门户系统-审计",
+            "url": "https://changed.example.com/",
+            "expected_status": "200",
+            "timeout_seconds": "9",
+            "skip_verify": "1",
+            "enabled": "1",
+            "note": "",
+        },
+        follow_redirects=False,
+    )
+    assert edited.status_code == 303
+
+    batched = server_client.post(
+        f"{_list_url(alpha)}/batch",
+        data={"csrf_token": token, "op": "disable", "target_id": [target_id]},
+        follow_redirects=False,
+    )
+    assert batched.status_code == 303
+
+    deleted = server_client.post(
+        f"{_list_url(alpha)}/{target_id}/delete",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert deleted.status_code == 303
+
+    actions = _audit_actions()
+    for action in ("create_target", "update_target", "delete_target", "batch_targets"):
+        assert action in actions, f"缺少审计动作：{action}"
+
+    rows = {
+        row["action"]: row
+        for row in _audit_rows()
+        if row["action"] in ("create_target", "update_target", "delete_target", "batch_targets")
+    }
+    assert len(rows) == 4
+    for row in rows.values():
+        assert row["project_id"] == alpha
+        assert row["ip"] == "testclient", row["action"]
+        assert row["object_type"] == "target"
+    assert rows["create_target"]["object_id"] == target_id
+    assert rows["update_target"]["object_id"] == target_id
+    assert rows["delete_target"]["object_id"] == target_id
+    # 批量没有单一对象；明细在 detail 里
+    assert rows["batch_targets"]["object_id"] == ""
+
+    # update 的 detail 只记**改了哪些字段名**，不记值
+    update_detail = json.loads(rows["update_target"]["detail_json"])
+    assert update_detail["changed"] == ["url", "expected_status", "timeout_seconds"]
+    assert "changed.example.com" not in rows["update_target"]["detail_json"]
+    # 批量记 op + hits
+    assert json.loads(rows["batch_targets"]["detail_json"]) == {"op": "disable", "hits": 1}
+    # create / delete 只记名称与系统，不放 URL
+    assert set(json.loads(rows["create_target"]["detail_json"])) == {"name", "system"}
+    assert set(json.loads(rows["delete_target"]["detail_json"])) == {"name"}
+
+
+def test_failed_form_is_not_audited(server_client, world):
+    """校验失败 / 重名：没有动作发生 ⇒ 不插审计（与 Task 10 的"留空不插审计"同款）。"""
+    alpha = world["alpha"]
+    _make_target(alpha, "门户系统-已有")
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+    before = _audit_actions()
+
+    bad = server_client.post(
+        _list_url(alpha),
+        data={
+            "csrf_token": token,
+            "name": "坏目标",
+            "url": "not-a-url",
+            "expected_status": "",
+            "timeout_seconds": "",
+            "skip_verify": "1",
+            "enabled": "1",
+            "note": "",
+        },
+        follow_redirects=False,
+    )
+    assert bad.status_code == 200
+    duplicate = server_client.post(
+        _list_url(alpha),
+        data={
+            "csrf_token": token,
+            "name": "门户系统-已有",
+            "url": "https://x.example.com/",
+            "expected_status": "",
+            "timeout_seconds": "",
+            "skip_verify": "1",
+            "enabled": "1",
+            "note": "",
+        },
+        follow_redirects=False,
+    )
+    assert duplicate.status_code == 200
+    assert _audit_actions() == before
+
+
+# ---------- 10. 编辑不改 id / URL ----------
+
+
+def test_edit_does_not_change_id(server_client, world):
+    """编辑整行覆盖，但 ``id`` / ``created_at`` / 编辑页 URL 全部稳定。"""
+    alpha = world["alpha"]
+    target_id = _make_target(alpha, "门户系统-原", url="https://before.example.com/")
+    before = _row_of(alpha, target_id)
+
+    _login_as(server_client, "alice")
+    form = server_client.get(f"{_list_url(alpha)}/{target_id}/edit")
+    assert form.status_code == 200
+    assert 'value="门户系统-原"' in form.text
+    assert 'value="https://before.example.com/"' in form.text
+    assert 'value="5"' in form.text  # 现有超时回填
+
+    response = server_client.post(
+        f"{_list_url(alpha)}/{target_id}/edit",
+        data={
+            "csrf_token": _csrf(server_client),
+            "name": "门户系统-新",
+            "url": "https://after.example.com/",
+            "expected_status": "201",
+            "timeout_seconds": "3",
+            "skip_verify": "",  # 不勾 → False
+            "enabled": "1",
+            "note": "改过",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == _list_url(alpha)
+
+    after = _row_of(alpha, target_id)
+    assert after["id"] == before["id"]
+    assert after["created_at"] == before["created_at"]
+    assert after["project_id"] == alpha
+    assert (after["name"], after["url"], after["expected_status"]) == (
+        "门户系统-新",
+        "https://after.example.com/",
+        201,
+    )
+    assert after["timeout_seconds"] == 3.0
+    assert after["skip_verify"] == 0
+    assert after["note"] == "改过"
+    # 编辑页 URL（用 id）没变，且回填的是新值
+    again = server_client.get(f"{_list_url(alpha)}/{target_id}/edit")
+    assert again.status_code == 200
+    assert 'value="门户系统-新"' in again.text
+
+
+# ---------- 11. 详情页入口 ----------
+
+
+def test_project_detail_links_to_targets(server_client, world):
+    """详情页的「HTTP 检查项」入口必须指向 ``/projects/{project_id}/targets``（不是死链/占位）。"""
+    alpha = world["alpha"]
+    _login_as(server_client, "alice")
+    detail = server_client.get(f"/projects/{alpha}")
+    assert detail.status_code == 200
+    assert f'href="/projects/{alpha}/targets"' in detail.text

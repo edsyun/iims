@@ -18,6 +18,9 @@
    - ``user`` → 用户 id（被操作的那个账号）；
    - ``membership`` → **被授权/收回的人**的用户 id（项目放在 ``project_id`` 列，**不**放
      object_id：审计页要能直接显示"谁的权限变了"，项目那一列本来就有）；
+   - ``project`` → 项目 slug（= ``project_id`` 列的值）；
+   - ``target`` → 检查项 id；``batch_targets`` 没有单一对象 ⇒ 空串，明细在 ``detail``
+     （``{"op": "enable|disable|delete", "hits": N}``），单个动作的 ``detail`` 只记字段名/名称；
    - 其它类型 → 该对象自己的 id。
 
    **新增 object_type 时必须同时定义它的 object_id 语义**（并给审计页补中文标签），
@@ -61,6 +64,12 @@ ACTION_LABELS: dict[str, str] = {
     "update_project": "修改项目",
     "delete_project": "删除项目",
     "set_project_webhook": "设置飞书回调",
+    # S2 Task 11：HTTP 检查项页面（`routes_targets.py`）的四个写动作。标签**各任务自带**
+    # （Task 10/11/12/13 各自补自己的），Task 15 的 Step 1 只做"核对标签双向一致 + 记 detail 键"。
+    "create_target": "新建检查项",
+    "update_target": "修改检查项",
+    "delete_target": "删除检查项",
+    "batch_targets": "批量操作检查项",
 }
 
 

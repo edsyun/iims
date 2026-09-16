@@ -30,6 +30,7 @@ from .routes_admin import router as admin_router
 from .routes_auth import router as auth_router
 from .routes_home import router as home_router
 from .routes_projects import router as projects_router
+from .routes_targets import router as targets_router
 
 __all__ = ["create_app", "STATIC_DIR"]
 
@@ -102,6 +103,9 @@ def create_app(*, master_key: bytes, cookie_secure: bool = True) -> FastAPI:
     # `/projects/<静态名>`。Task 13 的 `/projects/import`（上传/预览）注册时**必须**排在本行
     # **之前**（或用不同前缀），否则会被当成 slug=`import` 的项目详情页（404 或误判）。
     app.include_router(projects_router)
+    # 检查项页面（`/projects/{project_id}/targets...`）：比 `/projects/{project_id}` 多一段，
+    # 与它不冲突；放在 projects_router 之后只是保持"先项目后子资源"的阅读顺序。
+    app.include_router(targets_router)
 
     # ---------- 异常 → 响应（集中一处，避免每个路由都写一遍） ----------
 

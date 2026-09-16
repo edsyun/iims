@@ -92,6 +92,9 @@ h2 { font-size: 16px; margin: 0 0 12px; }
 .ok-text { color: var(--ok); }
 .fail-text { color: var(--fail); }
 
+/* HTTP 检查项列表的分组行（S2 Task 11）：只显示、不可操作（与桌面端分组行同底色）。 */
+.table tr.group-row th { background: #E8EDF5; color: var(--text); font-weight: 600; }
+
 /* 项目授权与审计页（Task 16）。 */
 .field select {
   width: 100%; padding: 8px 10px; font: inherit;

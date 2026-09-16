@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}{% if mode == 'create' %}新建检查项{% else %}编辑检查项{% endif %} · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>{% if mode == 'create' %}新建检查项{% else %}编辑检查项{% endif %}</h1>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+<p class="muted">
+  项目：<a href="/projects/{{ project.slug }}">{{ project.name }}</a> ·
+  <a href="/projects/{{ project.slug }}/targets">返回检查项列表</a>
+</p>
+
+<section class="card">
+  <form method="post"
+        action="{% if mode == 'create' %}/projects/{{ project.slug }}/targets{% else %}/projects/{{ project.slug }}/targets/{{ target.id }}/edit{% endif %}"
+        class="form grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>名称（建议「系统名-应用名」）</span>
+      <input name="name" value="{{ values.name }}" required>
+    </label>
+    <label class="field"><span>URL</span>
+      <input name="url" value="{{ values.url }}" required>
+    </label>
+    <label class="field"><span>期望状态码（留空表示期望任意 2xx）</span>
+      <input name="expected_status" value="{{ values.expected_status }}" placeholder="如 200；留空 = 任意 2xx">
+    </label>
+    <label class="field"><span>超时（秒）</span>
+      <input name="timeout_seconds" value="{{ values.timeout_seconds }}" placeholder="留空 = 5">
+    </label>
+    <label class="check"><input type="checkbox" name="skip_verify" value="1"
+           {% if values.skip_verify %}checked{% endif %}> 跳过证书校验（内网 / 自签名证书场景，默认勾选）</label>
+    <label class="check"><input type="checkbox" name="enabled" value="1"
+           {% if values.enabled %}checked{% endif %}> 启用（停用后不参与巡检）</label>
+    <label class="field"><span>备注（可选）</span>
+      <input name="note" value="{{ values.note }}">
+    </label>
+    <button type="submit" class="btn primary">保存</button>
+  </form>
+  <p class="muted">
+    名称以第一个「-」之前的部分作为系统名，列表与巡检报告都按它分组；没有分隔符时归入「未分组」。
+    验证失败时本页会**原样保留**你填过的内容，改完再提交即可。
+  </p>
+</section>
+{% endblock %}
