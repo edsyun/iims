@@ -8,7 +8,8 @@
 覆盖链路：CLI ``init``（密钥 + 库 + 首个超管）→ CLI ``doctor`` → 真 uvicorn（127.0.0.1 +
 临时端口 + 单 worker）→ ``/healthz`` / ``/readyz`` → ``/login`` 取**表单隐藏域**里的 CSRF
 token 并登录 → 首页 → 三个超管页（用户管理 / 项目授权 / 审计）→ 一次真实的表单写操作往返
-（新建用户）→ ``/about`` / 静态资源 / ``/docs`` 关闭 → 登出。
+（新建用户）→ **S2：真 HTTP 新建项目 → HTTPS 检查项（校验分组回填）→ MySQL 实例（校验密码
+不回显）** → ``/about`` / 静态资源 / ``/docs`` 关闭 → 登出。
 
 三条刻意的口径：
 
@@ -36,6 +37,7 @@ token 并登录 → 首页 → 三个超管页（用户管理 / 项目授权 / �
 from __future__ import annotations
 
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -57,6 +59,15 @@ ADMIN_PASSWORD = "RootSecret123"
 #: 写操作往返里新建的用户（满足默认口令策略：>=10 位且含字母与数字）
 NEW_USERNAME = "smoke_user"
 NEW_PASSWORD = "SmokePass1234"
+
+#: S2 写往返用的项目 / 检查项 / 实例（Task 17）。名称里的「系统名-实例名」是 core 的
+#: 分组口径：``system_of("门户系统-首页") == "门户系统"``，列表页据此插分组行。
+PROJECT_NAME = "冒烟项目"
+TARGET_NAME = "门户系统-首页"
+SYSTEM_NAME = "门户系统"
+INSTANCE_NAME = "门户系统-数据库"
+#: MySQL 实例口令：**必须能在整页响应体里搜不到**（最有价值的一条断言）。
+SMOKE_DB_PASSWORD = "SmokeP@ss123"
 
 PASSED: list[str] = []
 FAILED: list[str] = []
@@ -109,6 +120,31 @@ def free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+def _slug_of(html: str, name: str) -> str:
+    """从 ``/projects`` 列表页解析出指定项目的 slug（``<a href="/projects/{slug}">{name}</a>``）。
+
+    找不到返回空串：调用点的 ``check`` 如实报 ✗，而不是让冒烟脚本自己崩掉。
+    """
+    match = re.search(rf'href="/projects/([^"/]+)"[^>]*>{re.escape(name)}</a>', html)
+    return match.group(1) if match else ""
+
+
+def _rows_with_system(html: str) -> list[tuple[str, str]]:
+    """从列表页 HTML 收出 ``(行类型, data-system)``：``group`` = 分组行、``row`` = 数据行。
+
+    按 Task 11 模板的**结构标记**断言（``tr.group-row`` / ``data-system``），**不**匹配整页
+    字符串——文案会变，属性标记不会，字符串包含断言还容易把"别的行恰好含同名"当成功。
+    """
+    found: list[tuple[str, str]] = []
+    for match in re.finditer(r"<tr\b([^>]*)>", html):
+        attrs = match.group(1)
+        system = re.search(r'data-system="([^"]*)"', attrs)
+        if not system:
+            continue
+        found.append(("group" if 'class="group-row"' in attrs else "row", system.group(1)))
+    return found
 
 
 def wait_for_http(url: str, *, timeout: float = 30.0):
@@ -180,8 +216,9 @@ def _stop_server(server: subprocess.Popen) -> None:
         server.wait(timeout=10)
 
 
-def _http_checks(base: str) -> None:
-    """真 HTTP 走一遍：登录 → 首页 → 管理页 → 写操作往返 → 关于/静态/文档 → 登出。"""
+def _http_checks(base: str, tmp_path: Path) -> None:
+    """真 HTTP 走一遍：登录 → 首页 → 管理页 → 写操作往返 → **S2 项目/检查项/实例** →
+    关于/静态/文档 → 登出。``tmp_path`` 用来断言 S2 建的项目目录落在临时数据目录里。"""
     import requests
 
     # ---------- 4) 真 HTTP 登录：token 来自表单隐藏域 ----------
@@ -269,7 +306,125 @@ def _http_checks(base: str) -> None:
     after = session.get(f"{base}/admin/users", allow_redirects=False, timeout=5)
     check(f"用户列表出现 {NEW_USERNAME}", NEW_USERNAME in after.text)
 
-    # ---------- 7) 关于 / 静态资源 / 自带文档 ----------
+    # ---------- 7) S2：真 HTTP 建项目 → 检查项 → 数据库实例（Task 17） ----------
+    # 这一段证明 S2 的写路径在"真 uvicorn + 真 HTTP"下也跑得通（pytest 覆盖逻辑与权限，
+    # 这里覆盖"起得来 + 真表单往返"）。仍然全程超管：本冒烟**不验**权限门槛（见模块说明第 3 条）。
+    projects_page = session.get(f"{base}/projects", allow_redirects=False, timeout=5)
+    check(
+        "GET /projects 200 且含「新建项目」",
+        projects_page.status_code == 200 and "新建项目" in projects_page.text,
+        f"HTTP {projects_page.status_code}",
+    )
+    project_token = _csrf_from(projects_page.text)
+    created_project = session.post(
+        f"{base}/projects",
+        data={
+            "name": PROJECT_NAME,
+            "customer": "",
+            "note": "",
+            "slug": "",
+            "csrf_token": project_token,
+        },
+        allow_redirects=False,
+        timeout=5,
+    )
+    check(
+        "新建项目成功（303 → /projects）",
+        created_project.status_code == 303
+        and created_project.headers.get("location") == "/projects",
+        f"HTTP {created_project.status_code}",
+    )
+    after_projects = session.get(f"{base}/projects", allow_redirects=False, timeout=5)
+    project_slug = _slug_of(after_projects.text, PROJECT_NAME)
+    # 目录断言顺带证明 **core 的全局路径装配生效**：``create_app`` 的 ``bind_core_paths()``
+    # 若没把 core 的 DATA_DIR 钉到服务端数据目录，项目目录会落到运维的家目录而不是临时目录。
+    project_dir = tmp_path / "data" / "projects" / project_slug if project_slug else None
+    check(
+        f"项目列表出现 {PROJECT_NAME} 且目录落在临时数据目录",
+        bool(project_slug) and project_dir is not None and project_dir.is_dir(),
+        f"slug={project_slug!r}；目录={project_dir}",
+    )
+    detail_page = session.get(f"{base}/projects/{project_slug}", allow_redirects=False, timeout=5)
+    check(
+        "GET /projects/{slug} 200 且页面上有检查项入口",
+        detail_page.status_code == 200 and "HTTP 检查项" in detail_page.text,
+        f"HTTP {detail_page.status_code}",
+    )
+    target_token = _csrf_from(detail_page.text)
+    created_target = session.post(
+        f"{base}/projects/{project_slug}/targets",
+        data={
+            "name": TARGET_NAME,
+            "url": "https://portal.example.com/",
+            "expected_status": "200",
+            "timeout_seconds": "5",
+            "skip_verify": "1",  # 内网/自签名场景：表单默认勾选
+            "enabled": "1",
+            "note": "",
+            "csrf_token": target_token,
+        },
+        allow_redirects=False,
+        timeout=5,
+    )
+    check(
+        "新建 HTTPS 检查项成功（303 → 检查项列表）",
+        created_target.status_code == 303
+        and created_target.headers.get("location")
+        == f"/projects/{project_slug}/targets",
+        f"HTTP {created_target.status_code}",
+    )
+    targets_page = session.get(
+        f"{base}/projects/{project_slug}/targets", allow_redirects=False, timeout=5
+    )
+    markers = _rows_with_system(targets_page.text)
+    check(
+        f"「{TARGET_NAME}」出现在「{SYSTEM_NAME}」分组下（system_of 回填生效）",
+        targets_page.status_code == 200
+        and ("group", SYSTEM_NAME) in markers
+        and ("row", SYSTEM_NAME) in markers,
+        f"HTTP {targets_page.status_code}；分组标记 {markers}",
+    )
+    instance_token = _csrf_from(targets_page.text)
+    created_instance = session.post(
+        f"{base}/projects/{project_slug}/instances",
+        data={
+            "name": INSTANCE_NAME,
+            "kind": "mysql",
+            "host": "10.0.0.10",
+            "port": "",  # 留空 = 按 kind 取默认端口
+            "username": "root",
+            "password": SMOKE_DB_PASSWORD,
+            "database": "",
+            "timeout_seconds": "",
+            "enabled": "1",
+            "note": "",
+            "csrf_token": instance_token,
+        },
+        allow_redirects=False,
+        timeout=5,
+    )
+    check(
+        "新建 MySQL 实例成功（303 → 实例列表）",
+        created_instance.status_code == 303
+        and created_instance.headers.get("location")
+        == f"/projects/{project_slug}/instances",
+        f"HTTP {created_instance.status_code}",
+    )
+    instances_page = session.get(
+        f"{base}/projects/{project_slug}/instances", allow_redirects=False, timeout=5
+    )
+    # **最有价值的一条**：真 HTTP 下页面显示三态「已设置」，响应体里**搜不到**明文口令。
+    # 刻意用 in 搜全文而不是搜某个 DOM 节点：密文 / 明文一旦出现在任何角落（注释、title、
+    # 隐藏域）都算泄露。detail 里只报两个布尔，绝不把口令本身打出来。
+    password_shown = "已设置" in instances_page.text
+    password_leaked = SMOKE_DB_PASSWORD in instances_page.text
+    check(
+        "实例列表 200、密码显示「已设置」且响应体搜不到明文密码",
+        instances_page.status_code == 200 and password_shown and not password_leaked,
+        f"HTTP {instances_page.status_code}；显示已设置={password_shown}；明文泄露={password_leaked}",
+    )
+
+    # ---------- 8) 关于 / 静态资源 / 自带文档 ----------
     about = session.get(f"{base}/about", allow_redirects=False, timeout=5)
     # 「IIMS v」页脚每页都有，单独用它等于没验；「数据目录」只在该页出现（版本行一并保留）
     check(
@@ -281,7 +436,7 @@ def _http_checks(base: str) -> None:
     check("/static/app.css 可取", css.status_code == 200 and len(css.text) > 200)
     check("/docs 已关闭（404）", session.get(f"{base}/docs", timeout=5).status_code == 404)
 
-    # ---------- 8) 登出（同样用页面隐藏域里的会话 CSRF token） ----------
+    # ---------- 9) 登出（同样用页面隐藏域里的会话 CSRF token） ----------
     final_home = session.get(f"{base}/", allow_redirects=False, timeout=5)
     logout_token = _csrf_from(final_home.text)
     check(
@@ -380,7 +535,7 @@ def main() -> int:
                     )
                     ready = requests.get(f"{base}/readyz", timeout=5, proxies=_NO_PROXY)
                     check("/readyz 就绪", ready.status_code == 200, _one_line(ready.text))
-                    _http_checks(base)
+                    _http_checks(base, tmp_path)
             finally:
                 _stop_server(server)
 
