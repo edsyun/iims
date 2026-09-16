@@ -12,6 +12,7 @@
    的全部写路由 + 整库/整盘快照证明零副作用）
 3. ``test_outsider_and_nonexistent_project_responses_are_byte_identical``（无存在性 oracle）
 4. ``test_no_response_body_ever_contains_a_secret``（S2 全部 GET 页面，含导入预览）
+   + ``test_page_scan_list_covers_every_rendering_get_route``（页面清单**按源码派生**比对）
 5. ``test_database_never_stores_plaintext_secrets``（库级扫描 + 能解密回原文）
 6. ``test_audit_details_never_contain_secrets``（审计全表全列，含导入路径）
 7. ``test_import_equivalence_summary_via_http``（路由级导入与 ``core.import_bundle`` 等价）
@@ -33,6 +34,7 @@
 from __future__ import annotations
 
 import ast
+import importlib
 import re
 from pathlib import Path
 
@@ -52,7 +54,10 @@ from iims_server.dao import targets as targets_dao  # noqa: E402
 from iims_server.dao import users as users_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
 from iims_server.web import (  # noqa: E402
+    routes_admin,
+    routes_auth,
     routes_bundle,
+    routes_home,
     routes_instances,
     routes_projects,
     routes_targets,
@@ -274,6 +279,96 @@ def _apply_bundle(client, token: str, *, mode_key: str = BUNDLE_PROJECT_ID, mode
     )
 
 
+# ==================== 源码扫描助手（第 4 / 11 / 14 条共用） ====================
+
+#: 路由路径里的占位符（``{project_id}`` / ``{token}`` …）；第 11 条的命名守卫与
+#: 第 4/14 条的"抹平占位符名字再比对"都用它。
+_PARAM_RE = re.compile(r"\{([^}/]+)\}")
+
+#: S2 四个 router（第 14 条的覆盖范围；第 2 条的写路由也从这四个派生）。
+_S2_ROUTERS = (routes_projects, routes_targets, routes_instances, routes_bundle)
+
+
+def _canonical_route(path: str) -> str:
+    """把占位符名字抹平，好让清单里的 ``{slug}`` 与路由里的 ``{project_id}`` 可比。"""
+    return _PARAM_RE.sub("{p}", path)
+
+
+def _called_names(node: ast.AST) -> set[str]:
+    """函数体里以裸名字调用的全部函数名（本模块的``_list_page`` / ``render`` 都在内）。"""
+    return {
+        inner.func.id
+        for inner in ast.walk(node)
+        if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name)
+    }
+
+
+def _route_modules() -> list:
+    """``iims_server/web/routes_*.py`` 的**全部**模块——按目录 glob 再 import。
+
+    刻意不手写模块元组：将来把某个新页面拆进 ``routes_xxx.py`` 时，第 4 条的密文扫描
+    会自动延伸到它，而不是因为"清单里没这个模块"静默漏掉。
+    """
+    return [
+        importlib.import_module(f"iims_server.web.{path.stem}")
+        for path in sorted((SERVER_ROOT / "web").glob("routes_*.py"))
+    ]
+
+
+def _rendering_get_routes(modules) -> set[str]:
+    """给定 ``routes_*.py`` 模块，返回其中**会渲染页面**的 GET 路由（带 router 前缀）。
+
+    **扫描前提（边界，改这块前先读）**：
+
+    1. **按 AST 判"是否渲染"，不逐行匹配**：只认函数体里以**裸名字**调用的 ``render(...)``，
+       即源码必须写 ``from .rendering import render``（当前 7 个 route 模块都是这个写法）。
+       若将来有人改成 ``from . import rendering`` + ``rendering.render(...)``，
+       本扫描会**扫不到**那条路由 ⇒ 第 4 条的覆盖护栏会红（"清单里有、派生集合里没有"），
+       提醒改这里——不会静默放过。
+    2. **传递闭包只在同模块内做**：路由函数普遍把渲染委托给 ``_list_page`` / ``_form_page`` /
+       ``_not_found`` 这类同文件助手，所以"是否渲染"要迭代到不动点；跨模块的助手不追
+       （当前没有，若将来有同样由覆盖护栏红出来）。
+    3. **路径带 ``router.prefix``**：``routes_admin`` 的 router 带 ``prefix="/admin"``，
+       装饰器里写的是 ``/users``——不加前缀会把 ``/admin/users`` 判成不存在。
+    4. **不检查方法之外的准入**：``@router.get`` 不代表匿名/已登录都能打（登录页就有认证
+       差异），这里只回答"源码里有没有会渲染页面的 GET 路由"。
+    """
+    routes: set[str] = set()
+    for module in modules:
+        prefix = getattr(module.router, "prefix", "") or ""
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+        functions = [
+            node
+            for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ]
+        renders = {node.name for node in functions if "render" in _called_names(node)}
+        changed = True
+        while changed:
+            changed = False
+            for node in functions:
+                if node.name in renders:
+                    continue
+                if _called_names(node) & renders:
+                    renders.add(node.name)
+                    changed = True
+        for node in functions:
+            if node.name not in renders:
+                continue
+            for decorator in node.decorator_list:
+                if not (
+                    isinstance(decorator, ast.Call)
+                    and isinstance(decorator.func, ast.Attribute)
+                    and decorator.func.attr == "get"
+                    and decorator.args
+                    and isinstance(decorator.args[0], ast.Constant)
+                    and isinstance(decorator.args[0].value, str)
+                ):
+                    continue
+                routes.add(prefix + decorator.args[0].value)
+    return routes
+
+
 # ==================== 1. 两用户两项目：HTTP 层互不可见 ====================
 
 
@@ -300,9 +395,6 @@ def test_two_users_two_projects_see_only_their_own(server_client, two_project_wo
 # ==================== 2. 全部写路由对越权者 404 且零副作用 ====================
 
 
-#: Task 10–13 的四个 router（写路由清单**从这里派生**，见 ``_derived_write_paths``）。
-_S2_WRITE_ROUTERS = (routes_projects, routes_targets, routes_instances, routes_bundle)
-
 #: 手写冻结的期望集合 + 下面的集合一致性护栏：新增一条 POST 路由而不补测试会**响亮失败**。
 _EXPECTED_WRITE_PATHS = frozenset(
     {
@@ -327,7 +419,7 @@ _EXPECTED_WRITE_PATHS = frozenset(
 def _derived_write_paths() -> set[str]:
     """从各 router 的 ``routes`` 派生全部 POST 路径（**不碰** ``app.routes`` 的包装对象）。"""
     paths: set[str] = set()
-    for module in _S2_WRITE_ROUTERS:
+    for module in _S2_ROUTERS:
         for route in module.router.routes:
             if "POST" in set(getattr(route, "methods", ()) or ()):
                 paths.add(route.path)
@@ -409,6 +501,14 @@ def test_every_project_scoped_write_route_is_404_for_an_outsider(
 
     token 刻意从 ``/me`` 取（真浏览器提交的那个值）：否则请求会被 CSRF 的 400 提前挡下，
     用例就"靠别的机制侥幸通过"了（Task 15/S1 同一先例）。
+
+    ⚠️ **"越权一律 404"的精确边界**：这里的越权者是**已登录但无权**的 alice，走的是
+    ``rbac.require`` / ``scope.require`` 抛 ``PermissionError`` → 应用统一渲染 404。
+    **匿名**请求根本到不了能力校验：``deps.get_current_user`` 在依赖解析期就抛
+    ``NotAuthenticated``，异常处理器统一 **303 → /login**（既不是 404、更不是 200）。
+    所以本条的 404 口径只覆盖"已登录半边"，匿名半边由下面
+    :func:`test_anonymous_write_attempts_redirect_to_login` 正向断言——
+    两半边都被显式钉住，不留"看起来 404 覆盖了全部越权"的盲区。
     """
     login("alice", USER_PASSWORD)
     token = extract_csrf(server_client.get("/me").text)
@@ -426,6 +526,30 @@ def test_every_project_scoped_write_route_is_404_for_an_outsider(
     assert response.headers["content-type"].startswith("text/html"), url
     assert _snapshot_db() == before_db, f"{url} 越权写入产生了数据库副作用"
     assert _snapshot_disk() == before_disk, f"{url} 越权写入产生了磁盘副作用"
+
+
+@pytest.mark.parametrize("path", sorted(_EXPECTED_WRITE_PATHS))
+def test_anonymous_write_attempts_redirect_to_login(server_client, two_project_world, path):
+    """**匿名**打同一条写路由：303 → ``/login``（不是 404）——上一条的"越权一律 404"的另半边。
+
+    为什么必须单独钉：上一条的越权者是**已登录**用户；匿名请求在 ``get_current_user``
+    就抛 ``NotAuthenticated``，**先于**能力/scope 校验，于是拿不到 404 页。这不是"匿名被
+    当成越权处理"，而是认证与授权两层各自的正确行为——但如果不写出来，
+    "越权一律 404"就会被读成全场景，把匿名半边变成没人看的盲区。
+
+    请求体刻意照抄已登录用例（含一个 CSRF token）：要证明的是**认证层先失败**，
+    不会因为"表单没填全"变成 422、也不会因为"token 不对"变成 400。
+    """
+    url = _fill(path, two_project_world)
+    response = server_client.post(
+        url,
+        data={"csrf_token": "x" * 32, **_form_for(path, two_project_world)},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303, f"{url} 匿名访问返回 {response.status_code}（应为 303）"
+    assert response.headers.get("location") == "/login", (
+        f"{url} 匿名访问没有跳 /login：{response.headers.get('location')!r}"
+    )
 
 
 # ==================== 3. 越权与不存在：响应字节一致（无存在性 oracle） ====================
@@ -479,27 +603,98 @@ def test_outsider_and_nonexistent_project_responses_are_byte_identical(
 # ==================== 4. 任何响应体都不含秘密 ====================
 
 
+#: 第 4 条要遍历的页面：``(label, 路由模板)``。**模板**里用 ``{slug}`` / ``{target_id}`` /
+#: ``{instance_id}`` / ``{token}`` 占位，真实 URL 由 :func:`_all_get_pages` 填（URL 需要
+#: 真实 slug/id/token，无法全自动生成）。**共 16 条**：home 3 + admin 3 + bundle 2 +
+#: projects 2 + targets 3 + instances 3（第 17 条 ``/login`` 走下面的豁免表，见那里理由）。
+#: 这张表**不是**唯一防线：:func:`test_page_scan_list_covers_every_rendering_get_route`
+#: 会从 ``routes_*.py`` 派生真实的页面 GET 路由集合并与它双向比对。
+_PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
+    ("home", "/"),
+    ("me", "/me"),
+    ("about", "/about"),
+    ("projects", "/projects"),
+    ("project_detail", "/projects/{slug}"),
+    ("targets_list", "/projects/{slug}/targets"),
+    ("targets_new", "/projects/{slug}/targets/new"),
+    ("targets_edit", "/projects/{slug}/targets/{target_id}/edit"),
+    ("instances_list", "/projects/{slug}/instances"),
+    ("instances_new", "/projects/{slug}/instances/new"),
+    ("instances_edit", "/projects/{slug}/instances/{instance_id}/edit"),
+    ("admin_users", "/admin/users"),
+    ("admin_grants", "/admin/grants"),
+    ("admin_audit", "/admin/audit"),
+    ("bundle_import", "/projects/import"),
+    ("bundle_preview", "/projects/import/{token}"),
+)
+
+#: 第 4 条扫描清单**显式豁免**的页面（键是 :func:`_canonical_route` 后的路径）。
+#: 新增豁免必须在这里登记并写理由——这就是"豁免也要过机械护栏"的意思。
+_PAGE_SCAN_EXCEPTIONS = {
+    "/login": (
+        "登录页是**登录前**的匿名面，页面上没有任何项目/检查项上下文，口令与 webhook 密文"
+        "都到不了它的模板（``login.html`` 只渲染 next / 用户名 / 错误文案）；它属 S1 的"
+        "匿名面、不在 S2 出口范围。**显式登记**而不是从清单里悄悄漏掉：将来这个模板若被"
+        "塞进密文，得先有人删掉这条豁免才会重新进入扫描范围——那正是我们要的摩擦。"
+    ),
+}
+
+
 def _all_get_pages(world: dict, import_token: str) -> list[tuple[str, str]]:
-    """S2 全部会渲染页面的 GET 路由（含导入表单与**导入预览**）。"""
-    slug = world["slug"]
-    return [
-        ("home", "/"),
-        ("me", "/me"),
-        ("about", "/about"),
-        ("projects", "/projects"),
-        ("project_detail", f"/projects/{slug}"),
-        ("targets_list", f"/projects/{slug}/targets"),
-        ("targets_new", f"/projects/{slug}/targets/new"),
-        ("targets_edit", f"/projects/{slug}/targets/{world['target_id']}/edit"),
-        ("instances_list", f"/projects/{slug}/instances"),
-        ("instances_new", f"/projects/{slug}/instances/new"),
-        ("instances_edit", f"/projects/{slug}/instances/{world['instance_id']}/edit"),
-        ("admin_users", "/admin/users"),
-        ("admin_grants", "/admin/grants"),
-        ("admin_audit", "/admin/audit"),
-        ("bundle_import", "/projects/import"),
-        ("bundle_preview", f"/projects/import/{import_token}"),
-    ]
+    """把 :data:`_PAGE_TEMPLATES` 的占位符换成真实值，得到可直接 GET 的 URL 清单。"""
+    values = {
+        "{slug}": world["slug"],
+        "{target_id}": world["target_id"],
+        "{instance_id}": world["instance_id"],
+        "{token}": import_token,
+    }
+    pages = []
+    for label, template in _PAGE_TEMPLATES:
+        url = template
+        for placeholder, value in values.items():
+            url = url.replace(placeholder, value)
+        pages.append((label, url))
+    return pages
+
+
+def test_page_scan_list_covers_every_rendering_get_route():
+    """**源码扫描护栏**：第 4 条的页面清单必须覆盖 ``routes_*.py`` 里全部"会渲染页面"的 GET 路由。
+
+    为什么需要它：第 4 条的清单是手写常量（URL 需要真实 slug/id/token），**没有**机械约束
+    保证它跟得上源码。将来新增一个"回显 webhook"的 GET 页面时，密文扫描（第 4 条）必须
+    自动延伸到它——所以清单缺失就红，而不是让新页面成为盲区（Task 16 评审 Important-1）。
+
+    三条断言：
+
+    1. 派生集合非空（实测 **17** 条：home 3 + auth 1 + admin 3 + bundle 2 + projects 2 +
+       targets 3 + instances 3），防止 glob/AST 失效导致"扫到 0 条也全绿"；
+    2. **派生 ⊆ 清单 ∪ 豁免**：少一条（且没登记豁免）就红；
+    3. **清单 ⊆ 派生**：清单里写了源码中不存在的页面（拼错路径、页面已删）也红——两个方向
+       都钉住，清单与源码不可能"看起来一致"地各自漂移。
+    """
+    derived = _rendering_get_routes(_route_modules())
+    canonical_derived = {_canonical_route(route) for route in derived}
+    assert len(derived) >= 10, f"只派生到 {len(derived)} 条渲染页面的 GET 路由：{sorted(derived)}"
+
+    covered = {_canonical_route(template) for _, template in _PAGE_TEMPLATES}
+    missing = sorted(
+        route
+        for route in canonical_derived
+        if route not in covered and route not in _PAGE_SCAN_EXCEPTIONS
+    )
+    assert not missing, (
+        f"这些渲染页面的 GET 路由没被第 4 条的清单覆盖（请补进 _PAGE_TEMPLATES 或 "
+        f"_PAGE_SCAN_EXCEPTIONS）：{missing}"
+    )
+    extra = sorted(covered - canonical_derived)
+    assert not extra, f"第 4 条清单里有 routes_*.py 不存在的页面（写错了？）：{extra}"
+    # 豁免表必须**精确**：既不能豁免不存在的路由（过期豁免没人清理），也不能空着假装豁免过。
+    assert set(_PAGE_SCAN_EXCEPTIONS) <= canonical_derived, (
+        f"豁免表里有源码中不存在的路由：{sorted(set(_PAGE_SCAN_EXCEPTIONS) - canonical_derived)}"
+    )
+    assert set(_PAGE_SCAN_EXCEPTIONS) == {_canonical_route("/login")}, (
+        "豁免集合变了：新增/删除豁免必须同时改这条断言与它的理由（防止悄悄扩大豁免面）"
+    )
 
 
 def test_no_response_body_ever_contains_a_secret(
@@ -508,6 +703,8 @@ def test_no_response_body_ever_contains_a_secret(
     """遍历 S2 全部 GET 页面（含导入预览）：明文口令 / webhook / 密文都**不许出现**。
 
     这是规格 §12 第 2 条在出口套件里的落点：页面只显示"已设置 / 未设置"这类三态文案。
+    页面清单由 :data:`_PAGE_TEMPLATES` 给出、由
+    :func:`test_page_scan_list_covers_every_rendering_get_route` 与源码双向对齐。
     """
     bundle = _build_bundle(
         tmp_path, "isolation-preview",
@@ -524,8 +721,8 @@ def test_no_response_body_ever_contains_a_secret(
     secrets = [SECRET_PW, SECRET_WEBHOOK, BUNDLE_PW, *password_ciphertext, *webhook_ciphertext]
 
     pages = _all_get_pages(secret_world, import_token)
-    # 非空跑护栏：页面数（16）与探针数都不能是"扫了个空"。
-    assert len(pages) >= 14, f"页面清单只有 {len(pages)} 条：{pages}"
+    # 非空跑护栏：清单实测 16 条（派生 17 条 − 豁免的 /login），探针两路都非空。
+    assert len(pages) == len(_PAGE_TEMPLATES) == 16, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"
@@ -569,6 +766,12 @@ def test_database_never_stores_plaintext_secrets(server_app, secret_world):
     assert project is not None and project.feishu_webhook_enc, "夹具没写出 webhook 密文"
     assert instance.password_enc != SECRET_PW
     assert project.feishu_webhook_enc != SECRET_WEBHOOK
+    # **密文形态**（结构断言，口令与 webhook 对称；Task 16 评审 Minor-3）：
+    # ``core.secrets.encrypt`` 的封装契约是 ``v1.<base64url>``，只断言"≠ 明文"的话，
+    # 存成别的可逆编码（甚至加个前缀的明文）也会通过。把 ``set_webhook_enc`` 改成存明文时，
+    # 下面前两行（≠ 明文）与这两行（形态）都会红——评审用"改坏"验过。
+    assert re.fullmatch(r"v1\.[A-Za-z0-9_=-]+", instance.password_enc), "口令密文不是 v1.<base64url> 形态"
+    assert re.fullmatch(r"v1\.[A-Za-z0-9_=-]+", project.feishu_webhook_enc), "webhook 密文不是 v1.<base64url> 形态"
     # 能解密回原文（证明存的是"可用的密文"而不是随机串）
     assert (
         secretstore.decrypt_secret(
@@ -853,21 +1056,27 @@ def test_scope_first_guard_covers_every_dao_module():
 
 
 #: ``@router.<verb>("<path>"`` 的字面量（**只认源码里的字符串**——包装对象的 ``path`` 全是 None）。
+#: **逐行**匹配：装饰器与路径字符串写在同一行才扫得到（当前 7 个 route 模块都是这个写法）。
 _ROUTE_DECORATOR_RE = re.compile(
     r"""@router\.(?:get|post|put|patch|delete)\(\s*["']([^"']+)["']"""
 )
-#: ``/projects/`` 之下的路径占位符。
-_PARAM_RE = re.compile(r"\{([^}/]+)\}")
+# 占位符正则 ``_PARAM_RE`` 在文件开头的"源码扫描助手"里定义（第 4/11/14 条共用）。
 #: 刻意例外：``/projects/import/{token}`` 的占位符标识"一次上传"而不是项目，不吃
 #: ``require_project``。**显式列进允许清单**（而不是放宽断言），这样将来新增一条
 #: ``/projects/import/{whatever}`` 之外的同形路由会响亮失败。
 _PROJECT_ROUTE_ALLOWED = frozenset({"/projects/import/{token}"})
 
 
-def _scan_project_routes() -> tuple[list[str], list[str]]:
-    """扫 ``routes_*.py`` 源码，返回 ``(紧跟 /projects/ 之后是占位符的路由, 其余带占位符的项目路由)``。"""
-    direct: list[str] = []
-    other: list[str] = []
+def _scan_project_routes() -> tuple[set[str], set[str]]:
+    """扫 ``routes_*.py`` 源码，返回 ``(紧跟 /projects/ 之后是占位符的路由, 其余带占位符的项目路由)``。
+
+    返回**集合**而不是列表：同一条 ``path`` 的 GET + POST 会在源码里各出现一次，
+    若按"行"计数就会把 13 条唯一路由数成 18 条，让任何基于条数的非空跑护栏都恒真
+    （Task 16 评审 Minor-2）。**边界**：只看 ``@router.<verb>("…")`` 装饰器那一行，
+    装饰器换行写、或路径由变量拼出来时扫不到——那种写法本该在评审里被挡住。
+    """
+    direct: set[str] = set()
+    other: set[str] = set()
     for path in sorted((SERVER_ROOT / "web").glob("routes_*.py")):
         for line in path.read_text(encoding="utf-8").splitlines():
             match = _ROUTE_DECORATOR_RE.search(line)
@@ -879,7 +1088,7 @@ def _scan_project_routes() -> tuple[list[str], list[str]]:
             if not _PARAM_RE.search(route):
                 continue
             head = route[len("/projects/"):].split("/", 1)[0]
-            (direct if head.startswith("{") else other).append(route)
+            (direct if head.startswith("{") else other).add(route)
     return direct, other
 
 
@@ -890,22 +1099,28 @@ def test_every_project_route_names_its_path_param_project_id():
     依赖里的 ``project_id`` 为空 ⇒ 旧实现会退回查询串取值，实测 ``?project_id=<有权 slug>``
     是 **200 静默越权**（校验的 id ≠ 实际使用的 id）。单条页面用例会漏，只有扫描能长期钉住。
 
-    **非空跑护栏**：先断言扫到的这类路由 ≥ 4——Task 10–13 落地后实际 17 条（见偏差记录），
-    少了就说明扫描范围失效（glob 写错 / 正则不匹配），而不是"仓库里真的没有"。
+    **非空跑护栏（Minor-2 订正后钉的是 unique）**：先断言扫到的**唯一路径** ≥ 13——
+    Task 10–13 落地后实测 unique 13 条（projects 2 + targets 4 + instances 4 +
+    ``/projects/import/{token}`` 之外的其它同形路由按路径去重；GET+POST 折叠为 1）。
+    订正前写的是"≥ 4"、按源码行计数（18 行）：**只剩 GET 半边也有 8 行**，
+    那个阈值永远不可能失败。现在改按 unique 计数并把阈值提到真实值，
+    删掉任一条项目路由都会红。
     """
     direct, other = _scan_project_routes()
-    assert len(direct) >= 4, f"只扫到 {len(direct)} 条 /projects/{{…}} 路由：扫描失效了？{direct}"
+    assert len(direct) >= 13, f"只扫到 {len(direct)} 条 /projects/{{…}} 路由：扫描失效了？{sorted(direct)}"
     offenders = [route for route in direct if not route.startswith("/projects/{project_id}")]
     assert not offenders, (
         f"这些项目路由的路径参数不叫 project_id（写成别的名字会让 require_project 拿不到 id）："
         f"{offenders}"
     )
     # 允许清单必须**恰好**覆盖"非直接占位符"的那几条：新增同形路由会响亮失败。
-    assert set(other) == _PROJECT_ROUTE_ALLOWED, (
-        f"/projects/ 之下带占位符但不在允许清单里的路由：{sorted(set(other) - _PROJECT_ROUTE_ALLOWED)}；"
-        f"允许清单里却没扫到：{sorted(_PROJECT_ROUTE_ALLOWED - set(other))}"
+    assert other == _PROJECT_ROUTE_ALLOWED, (
+        f"/projects/ 之下带占位符但不在允许清单里的路由：{sorted(other - _PROJECT_ROUTE_ALLOWED)}；"
+        f"允许清单里却没扫到：{sorted(_PROJECT_ROUTE_ALLOWED - other)}"
     )
     assert "/projects/import/{token}" in other
+    # 非空跑护栏（第 2 条同款）：允许清单分支也要能看见东西，不能因为 other 恒空而恒真。
+    assert len(other) == 1, f"other 集合实测只有 1 条（/projects/import/{token}）：{sorted(other)}"
 
 
 # ==================== 12. bundle router 必须在 projects router 之前注册 ====================
@@ -951,6 +1166,11 @@ def test_no_template_interpolates_into_inline_js_strings():
     Task 10 评审实测复现过完整链路（项目管理员改项目名 → 超管点删除 → payload 在超管会话执行）。
     这条是那一类缺陷的长期源码护栏；它读模板文件内容，与框架版本无关。
 
+    **扫描前提（边界，改这块前先读）**：**逐行**读 ``templates/*.html``，只扫描
+    "``on*="`` 与 ``{{`` **落在同一行**、且属性用**双引号**包着的情况；跨行书写的内联
+    处理器、以及单引号属性会漏。这是刻意的：本仓库的模板全部由 Jinja2 + autoescape 生成，
+    真正的护栏是"别用内联 JS 放插值"，这条扫描只需要覆盖当前模板的书写形态。
+
     **非空跑护栏**：先断言扫到的模板文件数 ≥ 5（本轮实测 16 个 ``.html``）。
     阈值刻意保持 5 而不是钉成 16：它防的是"模板目录挪走 / glob 写错 ⇒ 扫到 0 条也全绿"，
     不是"模板数量不许缩水"。
@@ -991,12 +1211,8 @@ def test_exit_criteria_no_page_nests_forms(server_client, forms_world, label, te
     assert scanned.final_depth == 0, f"{label} 渲染结束时还有未闭合的 form：{scanned}"
 
 
-def _canonical_route(path: str) -> str:
-    """把占位符名字抹平，好让 PAGES 的 ``{pid}`` 与路由的 ``{project_id}`` 可比。"""
-    return _PARAM_RE.sub("{p}", path)
-
-
 #: PAGES 覆盖不到、但有独立用例覆盖的 S2 GET 页面（**新增页面必须进 PAGES 或这里**）。
+#: ``_canonical_route`` 见文件开头"源码扫描助手"区（第 4/11/14 条共用同一份）。
 _PAGES_EXCEPTIONS = {
     _canonical_route("/projects/import/{token}"): (
         "导入预览页需要一个真实上传 token，无法静态渲染；"
@@ -1006,55 +1222,13 @@ _PAGES_EXCEPTIONS = {
 }
 
 
-def _called_names(node: ast.AST) -> set[str]:
-    """函数体里以裸名字调用的全部函数名（本模块的``_list_page`` / ``render`` 都在内）。"""
-    return {
-        inner.func.id
-        for inner in ast.walk(node)
-        if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name)
-    }
-
-
 def _s2_page_get_routes() -> set[str]:
-    """S2 各 ``routes_*.py`` 里**会渲染页面**的 GET 路由。
+    """S2 四个 router 里**会渲染页面**的 GET 路由（委托给共用的 :func:`_rendering_get_routes`）。
 
-    路由函数普遍把渲染委托给 ``_list_page`` / ``_form_page`` / ``_not_found`` 这类同模块助手，
-    所以"是否渲染"要用**一次传递闭包**判：直接或间接调用到 ``render(...)`` 的函数都算。
-    只看路由函数自己有没有 ``render`` 会得到 0 条（实测），那正是"扫描失效"的假绿。
+    扫描前提与边界（``ast.Name == "render"``、同模块传递闭包、``router.prefix``）都写在
+    :func:`_rendering_get_routes` 的 docstring 里——那边是唯一实现，这里只缩小范围。
     """
-    routes: set[str] = set()
-    for module in (routes_projects, routes_targets, routes_instances, routes_bundle):
-        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
-        functions = [
-            node
-            for node in tree.body
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        ]
-        renders = {node.name for node in functions if "render" in _called_names(node)}
-        changed = True
-        while changed:
-            changed = False
-            for node in functions:
-                if node.name in renders:
-                    continue
-                if _called_names(node) & renders:
-                    renders.add(node.name)
-                    changed = True
-        for node in functions:
-            if node.name not in renders:
-                continue
-            for decorator in node.decorator_list:
-                if not (
-                    isinstance(decorator, ast.Call)
-                    and isinstance(decorator.func, ast.Attribute)
-                    and decorator.func.attr == "get"
-                    and decorator.args
-                    and isinstance(decorator.args[0], ast.Constant)
-                    and isinstance(decorator.args[0].value, str)
-                ):
-                    continue
-                routes.add(decorator.args[0].value)
-    return routes
+    return _rendering_get_routes(_S2_ROUTERS)
 
 
 def test_exit_criteria_pages_list_covers_every_s2_get_page():
@@ -1063,6 +1237,9 @@ def test_exit_criteria_pages_list_covers_every_s2_get_page():
     少了任何一条就红——这样 Task 13/后续新增页面不会被漏出"无嵌套 form"的出口扫描。
     动态 token 的导入预览页走 :data:`_PAGES_EXCEPTIONS`（有独立用例覆盖），
     但它同样在"必须显式登记"的意义上被这条守着：新增一个页面既不进 PAGES 也不进例外表 → 红。
+
+    扫描器 :func:`_rendering_get_routes` 的前提（只会渲染页面的判定口径）写在它的 docstring 里：
+    只认**裸名字** ``render(...)``（即 ``from .rendering import render``）、传递闭包只在同模块内做。
     """
     routes = _s2_page_get_routes()
     # 非空跑护栏：实际 10 条（projects 2 + targets 3 + instances 3 + bundle 2）
