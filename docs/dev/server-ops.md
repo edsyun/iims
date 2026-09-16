@@ -94,3 +94,97 @@ uvicorn **只能单 worker**，因为：
 - SQLite 是单写者，多进程写只会互相锁。
 
 因此配置里不要出现 `--workers N`（N>1）或 `WEB_CONCURRENCY>1`。
+
+## 7. Docker 化部署（v1.0 S6 起）
+
+> 容器化部署以 Docker Compose **单 service** 形式交付，由**公司公网 nginx** 反代进入。
+> 完整计划见 [`docs/2026-09-16-docker-deployment-plan.md`](../../2026-09-16-docker-deployment-plan.md)。
+
+### 7.1 卷与目录布局
+
+| 卷 | 容器内路径 | 挂载点语义 |
+| --- | --- | --- |
+| `iims-data` | `/var/lib/iims` | `iims.db` + `reports/`（`VACUUM INTO` 热备份目标） |
+| `iims-secret` | `/etc/iims` | `secret.key`（`0600`，**不在数据目录里**） |
+
+- **不要把 secret 卷挂到 `/var/lib/iims/` 下**——一旦挂错就违背 §6.2，且没有回头路。
+- compose 显式给两个 volume 名（`iims-data`、`iims-secret`），不用 `bind mount` 到宿主具体路径。
+
+### 7.2 环境变量
+
+| 变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `IIMS_DATA_DIR` | `/var/lib/iims` | 数据目录（db + 报告） |
+| `IIMS_SECRET_KEY_PATH` | `/etc/iims/secret.key` | 加密密钥路径 |
+| `IIMS_COOKIE_SECURE` | `"1"` | 内网 HTTP 设 `"0"`，否则 Secure cookie 不回传 |
+| `IIMS_ADMIN_USERNAME` | `"admin"` | 首次 init 的超管用户名 |
+| `IIMS_ADMIN_PASSWORD` | — | 首次 init 的管理员口令（**从环境变量或 TTY 取，不进 compose 文件**） |
+| `IIMS_AUTO_INIT` | `"1"` | 首次启动自动 init；之后改 `"0"` 避免每次重启重跑 |
+| `TZ` | `Asia/Shanghai` | 容器时区 |
+
+### 7.3 启动顺序
+
+1. **只起 `iims` 单 service**；公司 nginx 独立部署在外层（§1.3 用户决议：去掉 nginx sidecar）。
+2. entrypoint 三段式：`init`（条件）→ 健康起服（轮询 `/healthz`）→ `uvicorn serve --workers 1`。
+3. 容器必须 listen `0.0.0.0`（由 entrypoint 写死），让公司 nginx（同机）从回环 `127.0.0.1:8642` 进来。
+   **端口差异**：容器化部署发布在 **8642**（2026-09-16 用户决议，宿主 8000 常被占用）；
+   上面 §5 的裸机契约仍是 **8000**，两种部署方式的 nginx `proxy_pass` 端口不同，别照抄错。
+
+### 7.4 公司 nginx 契约（最小配置片段）
+
+公司公网 nginx 必须与 iims **同机部署**（对端是 `127.0.0.1`，`client_ip()` 才认）：
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name iims.example.com;
+
+    ssl_certificate     /etc/nginx/certs/iims.example.com.crt;
+    ssl_certificate_key /etc/nginx/certs/iims.example.com.key;
+
+    client_max_body_size 24m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8642;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_read_timeout 60s;
+    }
+}
+```
+
+**关键契约**：
+- `client_max_body_size 24m` 必须大于 `project_bundle.MAX_FILE_BYTES`（20 MB）。
+- **追加**而非覆盖 `X-Forwarded-For`；`client_ip()` 才拿得到真实客户端。
+- 公司 nginx 必须与 iims **同机部署**（compose ports 显式 `127.0.0.1:8642:8642` 强制仅回环暴露）。
+
+### 7.5 不要做的事
+
+- **不要 `--workers>1`**（`serve` 子命令拒绝，compose 只一个实例）。
+- **不要把 `iims` 端口暴露到宿主非回环**（攻击面）。
+- **不要把 secret 卷和数据卷合并**（违背 §6.2）。
+- **不要给 iims 容器挂证书卷 / 不要在容器内配 nginx**（HTTPS 终止在公司公网 nginx）。
+
+### 7.6 备份与升级
+
+- 备份：`docker exec iims sqlite3 /var/lib/iims/iims.db "VACUUM INTO '/tmp/backup.db'"`，再 `docker cp` 到宿主机。
+- 升级：`docker compose pull && docker compose up -d`；先 `migrate`（容器内或宿主机都行）。
+
+### 7.7 故障排查速查
+
+```bash
+docker compose logs iims --tail 200                    # 容器进不去？
+docker compose exec iims python -m iims_server doctor  # /readyz 503？
+docker compose ps                                      # 端口冲突？看是否 healthy
+docker compose exec iims grep -E 'IIMS_COOKIE_SECURE' /proc/1/environ  # 登录失败（cookie 没回传）？
+```
+
+---
+
+## 8. 单 worker 补充说明（容器化场景）
+
+Docker 化部署同样遵守"单 worker"硬约束：compose 只起一个 `iims` service，entrypoint 写死 `--workers 1`。

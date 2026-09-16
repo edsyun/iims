@@ -1,0 +1,54 @@
+# IIMS 服务端 Docker Compose（单 service）
+#
+# 设计要点：
+# - 双独立 volume：iims-data（数据库 + 报告）与 iims-secret（密钥，0600）
+# - 端口只暴露到宿主回环 127.0.0.1:8642（公司 nginx 必须与 iims 同机部署）
+#   ⚠️ 容器端口是 8642（不是裸机契约里的 8000）——2026-09-16 用户决议：宿主 8000 被占用
+# - 内网 HTTP 场景：IIMS_COOKIE_SECURE=0（否则 Secure cookie 不回传）
+# - 公司公网已有 nginx，本计划不带 nginx sidecar（2026-09-16 用户决议）
+
+services:
+  iims:
+    build: .
+    image: iims-server:dev
+    restart: unless-stopped
+
+    environment:
+      IIMS_DATA_DIR: /var/lib/iims
+      IIMS_SECRET_KEY_PATH: /etc/iims/secret.key
+      TZ: Asia/Shanghai
+      # 内网 HTTP 部署（用户决议 2026-09-16）：**禁用 Secure cookie**，
+      # 否则浏览器收到 Set-Cookie 后不会回传给 http://localhost
+      IIMS_COOKIE_SECURE: "0"
+      # 容器必须 listen 0.0.0.0，让宿主（公司 nginx 同机）能连进来
+      # ——不显式 IIMS_LISTEN_HOST；entrypoint 写死 0.0.0.0（见 docker-entrypoint.sh）
+      # 首次启动需要管理员口令：**必须显式透传**——compose 只会把这里列出的变量送进容器，
+      # 宿主 `export IIMS_ADMIN_PASSWORD=…`（或同目录 `.env`）不会自动生效。
+      # 口令只走环境变量、不进 argv（AGENTS.md 硬性边界）。已有用户之后 `init` 会跳过建超管，
+      # 那时它不再是必需的（entrypoint 也不预检，见 docker-entrypoint.sh 的注释）。
+      IIMS_ADMIN_PASSWORD: ${IIMS_ADMIN_PASSWORD:-}
+      IIMS_ADMIN_USERNAME: ${IIMS_ADMIN_USERNAME:-admin}
+      # 首次启动自动 init；之后改 0 让 init 不再跑（幂等，但避免每次重启重跑）
+      IIMS_AUTO_INIT: ${IIMS_AUTO_INIT:-1}
+
+    volumes:
+      - iims-data:/var/lib/iims
+      - iims-secret:/etc/iims
+
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys;r=urllib.request.urlopen('http://127.0.0.1:8642/healthz',timeout=2);sys.exit(0 if r.status==200 else 1)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
+
+    # 端口只暴露到宿主回环：公司 nginx 必须与 iims 同机部署（server-ops.md §1.3 选项 A），
+    # 配 proxy_pass http://127.0.0.1:8642;，对端才是回环，client_ip() 才认
+    ports:
+      - "127.0.0.1:8642:8642"
+
+    # 没有 nginx service：公司公网已有 nginx（2026-09-16 用户决议）
+
+volumes:
+  iims-data:
+  iims-secret:

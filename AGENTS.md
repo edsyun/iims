@@ -225,6 +225,17 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py       # 界面离
 scripts/build_app.sh
 BUILD_TARGET=both scripts/build_app_linux.sh
 scripts/build_app_windows.bat
+
+# Docker：构建与起服（完整计划见 docs/2026-09-16-docker-deployment-plan.md）
+docker build -t iims-server:dev .                                    # 构建镜像（< 300 MB）
+docker compose up -d                                                # 单 service 起服（自动 init）
+docker compose logs -f iims                                         # 查看容器日志
+docker compose down                                                 # 停服（不删卷）
+docker compose down -v                                              # **危险**：删卷（清 iims.db + secret.key）
+
+# 容器内执行
+docker compose exec iims python -m iims_server doctor               # 容器内自检
+docker compose exec iims python -m iims_server migrate              # 容器内迁移 schema
 ```
 
 本仓库**没有**配置 linter / formatter，不要凭空发明 lint 命令。

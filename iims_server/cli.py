@@ -37,6 +37,7 @@ _USAGE = """用法：iims-server <命令>
   init-admin    仅创建首个超级管理员（数据库里必须还没有用户）
   migrate       执行数据库迁移
   doctor        环境自检（Python、依赖、数据库、密钥、目录、时区）
+  serve         启动 uvicorn 服务（**单 worker**，S4 调度器是进程内状态）
 
 选项：
   -V, --version  打印版本并退出
@@ -73,6 +74,23 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("migrate", add_help=False, help="执行数据库迁移")
     sub.add_parser("doctor", add_help=False, help="环境自检")
+
+    # serve：在生产路径上由容器 / systemd 显式调用。**单 worker** 写死在调用里，
+    # argparse 收到 --workers>1 时直接拒绝（server-ops.md §6 的硬约束）。
+    # host/port 默认从环境变量 IIMS_LISTEN_HOST / IIMS_LISTEN_PORT 取，CLI 参数压过
+    # 环境变量；环境变量缺省回退到 127.0.0.1 / 8000（server-ops.md §5 的"uvicorn
+    # 不直接对外"契约）。
+    serve = sub.add_parser("serve", add_help=False, help="启动 uvicorn 服务")
+    serve.add_argument("--host", default=None,
+                       help="监听地址（默认取 IIMS_LISTEN_HOST 环境变量；缺省 127.0.0.1）")
+    serve.add_argument("--port", default=None, type=int,
+                       help="监听端口（默认取 IIMS_LISTEN_PORT 环境变量；缺省 8000）")
+    serve.add_argument("--workers", default=1, type=int,
+                       help="**必须为 1**；多 worker 违反 server-ops.md §6（SQLite 单写者 + "
+                            "S4 进程内调度器）")
+    serve.add_argument("--log-level", default="info",
+                       choices=("critical", "error", "warning", "info", "debug", "trace"),
+                       help="uvicorn 日志级别（默认 info）")
     return parser
 
 
@@ -337,11 +355,75 @@ def _cmd_doctor(args) -> int:
     return 0 if ok else 1
 
 
+def _serve_host(args) -> str:
+    """监听地址取值：``--host`` CLI 参数 > ``IIMS_LISTEN_HOST`` 环境变量 > ``127.0.0.1``。
+
+    **CLI 参数压过环境变量**：运维在调试时能临时切回环（比如 ``--host 127.0.0.1``），
+    容器场景下 entrypoint 设 ``IIMS_LISTEN_HOST=0.0.0.0`` 让外部访问进来。
+    """
+    cli_value = getattr(args, "host", None)
+    if cli_value:
+        return cli_value
+    return os.environ.get("IIMS_LISTEN_HOST", "127.0.0.1")
+
+
+def _serve_port(args) -> int:
+    """监听端口取值：``--port`` CLI 参数 > ``IIMS_LISTEN_PORT`` 环境变量 > ``8000``。"""
+    cli_value = getattr(args, "port", None)
+    if cli_value:
+        return int(cli_value)
+    return int(os.environ.get("IIMS_LISTEN_PORT", "8000"))
+
+
+def _cmd_serve(args) -> int:
+    """启动 uvicorn。
+
+    **单 worker 硬约束**：argparse 把 ``--workers`` 默认置 1；如果用户传 ``--workers 2``
+    或更大，**直接拒绝**并退出 1（中文 stderr），不让 uvicorn 拿到 `--workers N` 启动。
+    这样 compose 多 worker / K8s ``replicas>1`` 都不会无声地让约束被绕过。
+
+    函数内延迟 ``import uvicorn`` —— ``--help`` / ``--version`` / ``doctor`` 等路径不需要
+    server extra 也能跑（保持"无 uvicorn 也能 import 本模块"）。
+    """
+    if args.workers != 1:
+        print(
+            f"单 worker 是硬约束（server-ops.md §6：SQLite 单写者 + S4 进程内调度器）："
+            f"收到 --workers {args.workers}，拒绝启动",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        import uvicorn
+    except ImportError as exc:
+        print(f"未安装 uvicorn：请 pip install 'iims[server]'（{exc}）", file=sys.stderr)
+        return 1
+
+    host = _serve_host(args)
+    port = _serve_port(args)
+    print(f"iims-server serve on http://{host}:{port}（workers=1, log-level={args.log_level}）")
+    # reload=False：代码改动不热重载（生产路径）；生产改代码靠"重新构建镜像 + 重启"，
+    # 而不是"改 .py 文件让 uvicorn 自动重启"。
+    uvicorn.run(
+        "iims_server.web.asgi:app",
+        host=host,
+        port=port,
+        workers=1,           # 写死，**永远不**用 args.workers（已经被上面拒绝）
+        log_level=args.log_level,
+        access_log=True,
+        reload=False,
+    )
+    # uvicorn.run 是阻塞调用，正常情况不会 return；Ctrl+C / SIGTERM 让它走 uvicorn 自带
+    # 的退出码 0。这里兜底 return 0 是为了"万一 uvicorn.run 提前返回"的极端情况。
+    return 0
+
+
 _COMMANDS = {
     "init": _cmd_init,
     "init-admin": _cmd_init_admin,
     "migrate": _cmd_migrate,
     "doctor": _cmd_doctor,
+    "serve": _cmd_serve,
 }
 
 
