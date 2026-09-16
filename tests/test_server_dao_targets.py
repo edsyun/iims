@@ -54,6 +54,20 @@ def _names(conn, project_id):
     return [row.name for row in targets_dao.list_for_project(all_scope(), conn, project_id)]
 
 
+def _row_snapshot(conn, target_id):
+    """整行的字典（逐字段比对用）。
+
+    刻意**不**用 `HttpTarget` 读模型：读模型会把列差异抹平（`system or ""`、`bool(...)`），
+    而"越权写有没有真的落库"必须看**列**。
+    """
+    row = conn.execute(
+        "SELECT id, project_id, name, system, url, expected_status, timeout_seconds,"
+        " skip_verify, enabled, note, created_at, updated_at FROM http_target WHERE id = ?",
+        (target_id,),
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
 # ---------- 校验与派生 ----------
 
 def test_create_derives_system_from_name(server_conn, server_project):
@@ -158,6 +172,38 @@ def test_duplicate_name_in_same_project_rejected_but_other_project_ok(server_con
     assert targets_dao.get(all_scope(), server_conn, slug, second.id).name == "门户系统-关于"
 
 
+def test_integrity_error_is_not_misattributed_to_duplicate_name(server_conn, server_project):
+    """评审 Minor-2：`IntegrityError` **只在 `UNIQUE` 违约时**才翻成"同名检查项已存在"。
+
+    `note=None` 在类型契约外（`NewTarget.note: str`），但它撞的是 `note TEXT NOT NULL`；
+    无差别归因会把它报成"同名检查项已存在：…"（评审实测的反例），既撒谎又把真 bug 藏起来。
+
+    **选择的行为：原样抛出 `sqlite3.IntegrityError`**（`NOT NULL constraint failed:` 自带真因）。
+    理由：这是调用方的**编程错误**（路由永远传 `str`），不是用户可操作的领域错误；翻成
+    `DuplicateNameError` 会让"参数写错"表现成"名字重复"，翻成 `ValidationError` 又会把
+    类型契约外的东西说成"用户输入不合法"。让 500 + 原始 SQLite 消息指向真因最省事。
+    """
+    slug = server_project.slug
+
+    with pytest.raises(sqlite3.IntegrityError) as excinfo:
+        _create(server_conn, slug, name="A系统-一", note=None)
+    assert not isinstance(excinfo.value, targets_dao.DuplicateNameError)
+    assert "NOT NULL" in str(excinfo.value) and "note" in str(excinfo.value)
+
+    created = _create(server_conn, slug, name="A系统-一")
+    with pytest.raises(sqlite3.IntegrityError) as excinfo:
+        targets_dao.update(all_scope(), server_conn, slug, created.id, **{**_FIELDS, "note": None})
+    assert not isinstance(excinfo.value, targets_dao.DuplicateNameError)
+    assert "NOT NULL" in str(excinfo.value)
+    # 事务回滚：失败的那次 update 没留下半截改动
+    assert targets_dao.get(all_scope(), server_conn, slug, created.id) == created
+
+    # 对照：真重名**仍然**是中文领域错误（收窄归因不等于把翻译删掉）
+    with pytest.raises(targets_dao.DuplicateNameError) as dup:
+        _create(server_conn, slug, name="A系统-一")
+    assert str(dup.value) == "同名检查项已存在：A系统-一"
+
+
 # ---------- CRUD 与批量 ----------
 
 def test_crud_and_batch_operations(server_conn, server_project):
@@ -219,6 +265,36 @@ def test_crud_and_batch_operations(server_conn, server_project):
     assert targets_dao.count_for_project(all_scope(), server_conn, slug) == 0
 
 
+def test_update_row_deleted_mid_transaction_is_a_domain_error_not_type_error(
+    server_conn, server_project, monkeypatch
+):
+    """评审 Minor-1：`update` 的取行在**事务内**，并发删除窗口不能退化成 `TypeError`。
+
+    评审实测：取行预检在事务外时，并发删除会让 `_update_row` 写 0 行、随后的 `_fetch`
+    返回 `None`，`HttpTarget.from_row(None)` 抛
+    `TypeError: 'NoneType' object is not subscriptable`（500），而不是"不存在"的 404。
+
+    确定性制造窗口：monkeypatch `_update_row`，在真正写行**之前**删掉该行。修复前这条
+    必然拿到 `TypeError`；修复后是 `TargetNotFoundError`（继承 `PermissionError` → 路由 404）。
+    """
+    slug = server_project.slug
+    created = _create(server_conn, slug, now=_NOW)
+    real_update_row = targets_dao._update_row
+
+    def vanishing_update_row(conn, project_id, target_id, item, ts):
+        conn.execute("DELETE FROM http_target WHERE id = ?", (target_id,))
+        real_update_row(conn, project_id, target_id, item, ts)
+
+    monkeypatch.setattr(targets_dao, "_update_row", vanishing_update_row)
+
+    with pytest.raises(targets_dao.TargetNotFoundError) as excinfo:
+        targets_dao.update(all_scope(), server_conn, slug, created.id, **_FIELDS)
+    assert not isinstance(excinfo.value, TypeError)
+    assert str(excinfo.value) == f"检查项不存在：{created.id}"
+    # 领域错误是在事务内抛的 → 连 monkeypatch 插进去的删除也被回滚，不会留下半截状态
+    assert targets_dao.get(all_scope(), server_conn, slug, created.id) == created
+
+
 # ---------- 防线 1：scope 第一位 + 每个函数都拒绝越权 ----------
 
 #: 每个带 scope 的函数各一条调用（参数尽量合法，确保拒绝来自 scope 而不是别的早退分支）
@@ -261,6 +337,64 @@ def test_scope_is_enforced_on_every_function(server_conn, server_project, func_n
     blocked = for_projects(["别的项目"])
     with pytest.raises(PermissionError):
         _SCOPED_CALLS[func_name](blocked, server_conn, server_project.slug)
+
+
+# ---------- 授权项目之间的 IDOR（Task 6 评审 F1，Critical 缺口） ----------
+
+def test_cross_project_target_id_cannot_be_read_or_written(server_conn, server_project):
+    """对项目 B 有权的调用者，拿 A 的 `target_id` 什么也读不到、什么也改不掉。
+
+    **这条用例是评审实测反例的堵漏**：把 `update` 的取行检查与 `_update_row` 的
+    `WHERE project_id=?` **一起**去掉后，`for_projects([B.slug])` 的调用者用
+    `project_id=B.slug` + A 的 `target_id` 能把 A 的行真的改成 `越权改名` /
+    `https://evil/`，而 Task 6 的全量用例仍然全绿（"服务端权限隔离"于是只由
+    `scope.require(project_id)` 这一层撑着）。
+
+    断言分两层，缺一不可：
+    ① 每个按 id 取数的公开函数都拒绝（`get` → None，其余 → 领域错误 / 0 / False）；
+    ② A、B 两行**逐字段**与调用前完全一致——"行还在"是不够的：反例里行也还在，只是被改了。
+    """
+    a = server_project
+    b = projects_dao.create(all_scope(), server_conn, name="另一个项目")
+    a_row = _create(server_conn, a.slug, name="A系统-一", now=_NOW)
+    b_row = _create(
+        server_conn, b.slug, name="B系统-一", url="https://b.example.com/", now=_NOW
+    )
+
+    before_a = _row_snapshot(server_conn, a_row.id)
+    before_b = _row_snapshot(server_conn, b_row.id)
+    assert before_a is not None and before_b is not None
+    assert before_a["project_id"] == a.slug and before_b["project_id"] == b.slug
+
+    # 越权载荷刻意与两行都不同：真落库时，逐字段断言必然看得见
+    evil = {**_FIELDS, "name": "越权改名", "url": "https://evil/", "note": "越权备注"}
+
+    for scope, project_id, target_id in (
+        (for_projects([b.slug]), b.slug, a_row.id),  # 对 B 有权、对 A 无权
+        (for_projects([a.slug]), a.slug, b_row.id),  # 反向：对 A 有权、对 B 无权
+    ):
+        assert targets_dao.get(scope, server_conn, project_id, target_id) is None
+        with pytest.raises(targets_dao.TargetNotFoundError):
+            targets_dao.update(scope, server_conn, project_id, target_id, **evil)
+        assert targets_dao.delete(scope, server_conn, project_id, target_id) is False
+        assert targets_dao.set_enabled_many(scope, server_conn, project_id, [target_id], False) == 0
+        assert targets_dao.delete_many(scope, server_conn, project_id, [target_id]) == 0
+
+    assert _row_snapshot(server_conn, a_row.id) == before_a
+    assert _row_snapshot(server_conn, b_row.id) == before_b
+
+    # 纵深防御（**白盒**）：`id` 是全局 `PRIMARY KEY`，跨项目同 id 在生产里不可能出现，
+    # 所以"从 `_update_row` 的 WHERE 里删掉 project_id"只能直接打这条语句才观察得到。
+    # 评审实测"只去掉 WHERE 里的 project_id（保留预检）也全绿"——这一句就是那条漏网的
+    # 变异的唯一探针：调用点全部失守时，写语句自身仍必须带 project_id。
+    targets_dao._update_row(
+        server_conn,
+        b.slug,
+        a_row.id,
+        NewTarget(name="白盒越权", url="https://evil/"),
+        now_text(_LATER),
+    )
+    assert _row_snapshot(server_conn, a_row.id) == before_a
 
 
 # ---------- id / 时间戳 / slug 的守卫 ----------
@@ -445,6 +579,45 @@ def test_replace_all_rejects_duplicate_names_atomically(server_conn, server_proj
     assert str(excinfo.value) == "同名检查项已存在：A系统-一"
     # 回滚：DELETE 也没生效，旧行还在
     assert _names(server_conn, slug) == ["旧系统-保留"]
+
+
+@pytest.mark.parametrize("op", ["create", "replace_all", "merge_by_name"])
+def test_project_vanishing_mid_write_is_a_domain_error_not_raw_integrity_error(
+    server_conn, server_project, monkeypatch, op
+):
+    """评审 Minor-3：项目行在"检查之后、写行之前"消失 → 中文领域错误，不是裸 `IntegrityError`。
+
+    三个会 INSERT 的函数（`create` / `replace_all` / `merge_by_name`）的项目检查都已在
+    **同一层事务**内；再加一层"外键失败 → `ProjectNotFoundError`"的翻译兜底——这样
+    无论窗口怎么来的，页面拿到的都是既有的 404 处理器认得的 `PermissionError`。
+
+    确定性制造窗口：`_require_project` 通过后立刻删掉项目行（`ON DELETE CASCADE` 顺手清掉
+    检查项），随后的 INSERT 必然撞 `FOREIGN KEY constraint failed`。
+    """
+    slug = server_project.slug
+    real_require_project = targets_dao._require_project
+
+    def vanishing_project(conn, project_id):
+        real_require_project(conn, project_id)
+        conn.execute("DELETE FROM project WHERE slug = ?", (project_id,))
+
+    monkeypatch.setattr(targets_dao, "_require_project", vanishing_project)
+
+    call = {
+        "create": lambda: _create(server_conn, slug, name="A系统-一"),
+        "replace_all": lambda: targets_dao.replace_all(
+            all_scope(), server_conn, slug, [NewTarget(name="A系统-一", url="https://a/1")]
+        ),
+        "merge_by_name": lambda: targets_dao.merge_by_name(
+            all_scope(), server_conn, slug, [NewTarget(name="A系统-一", url="https://a/1")]
+        ),
+    }[op]
+
+    with pytest.raises(targets_dao.ProjectNotFoundError) as excinfo:
+        call()
+    assert str(excinfo.value) == f"项目不存在：{slug}"
+    # 不是没翻译过的 sqlite3.IntegrityError（评审判定：那种 500 在单 worker + 线程池下可达）
+    assert not isinstance(excinfo.value, sqlite3.IntegrityError)
 
 
 def test_replace_all_and_merge_by_name_open_exactly_one_transaction(

@@ -25,6 +25,15 @@
 项目不存在 → `ProjectNotFoundError`（继承 ``PermissionError``，路由统一 404）；另外
 ``delete`` / ``delete_many`` / ``set_enabled_many`` 在"不受限 + 确实没有这些行"时返回
 ``False`` / ``0``（越权仍是 ``PermissionError``，因为 ``scope.require()`` 先跑）。
+
+**`IntegrityError` 的归因是收窄的**（Task 6 评审 F3）：只有 ``UNIQUE constraint failed`` 才翻成
+`DuplicateNameError`，``FOREIGN KEY constraint failed`` 才翻成 `ProjectNotFoundError`，其余
+（例如 ``note=None`` 撞 ``note TEXT NOT NULL``）**原样抛出**让真因可见——无差别归因会把
+"NOT NULL 违约"报成"同名检查项已存在"，既撒谎又藏 bug。
+
+**存在性检查与取行都在同一层事务内**（Task 6 评审 F2/F4）：``db.transaction`` 不可嵌套，
+所以是"把检查搬进去"，不是"外面再包一层事务"。``BEGIN IMMEDIATE`` 的写锁 + 同事务内的
+复查，保证并发删行/删项目不会退化成裸 `TypeError` / `IntegrityError`（500）。
 """
 
 from __future__ import annotations
@@ -99,6 +108,9 @@ def _require_project(conn: sqlite3.Connection, project_id: str) -> None:
     只在**会 INSERT 行**的函数里调（create / replace_all / merge_by_name）：批量改删
     在项目不存在时返回 0 更贴近 ``int``/``bool`` 的返回契约（与 ``projects.delete`` 未命中
     返回 ``False`` 同款）。
+
+    **必须在写函数自己的那层事务内调用**（评审 F4）：检查与 INSERT 之间隔着事务边界时，
+    并发删项目会让 FK 失败穿到页面（单 worker + 线程池下可达）。
     """
     if conn.execute("SELECT 1 FROM project WHERE slug = ?", (project_id,)).fetchone() is None:
         raise ProjectNotFoundError(f"项目不存在：{project_id}")
@@ -157,6 +169,20 @@ def _update_row(
 def _in_clause(ids: Iterable[str]) -> tuple[str, list[str]]:
     values = list(ids)
     return ",".join("?" for _ in values), values
+
+
+def _is_unique_violation(exc: sqlite3.IntegrityError) -> bool:
+    """只认 ``UNIQUE constraint failed``（Task 6 评审 F3）。
+
+    无差别地把 ``IntegrityError`` 说成"同名检查项已存在"会**撒谎**：``note=None``
+    （类型契约外，撞 ``note TEXT NOT NULL``）也会走到这里。
+    """
+    return "UNIQUE" in str(exc)
+
+
+def _is_missing_project(exc: sqlite3.IntegrityError) -> bool:
+    """只认 ``FOREIGN KEY constraint failed``：它是"项目行在检查之后消失了"的唯一信号。"""
+    return "FOREIGN KEY" in str(exc)
 
 
 # ---------- 读 ----------
@@ -220,17 +246,23 @@ def create(
         note=note,
     )
     _validate_item(item)
-    _require_project(conn, project_id)
 
     ts = now_text(now)
     try:
         with db.transaction(conn):
+            # 项目存在性检查**在事务内**：放事务外时并发删项目会让 INSERT 撞外键，
+            # 页面拿到的是裸的 `FOREIGN KEY constraint failed`（500）而不是中文的
+            # `项目不存在：…`；收窄归因（F3）之前它还会被误报成"同名检查项已存在"。
+            _require_project(conn, project_id)
             target_id = _insert(conn, project_id, item, ts)
             row = _fetch(conn, project_id, target_id)
     except sqlite3.IntegrityError as exc:
-        # 项目已在上方确认存在，所以这里的 IntegrityError 只可能是 UNIQUE(project_id, name)
-        # （id 是 uuid4 hex，碰撞概率可忽略）——统一翻成可操作的中文领域错误。
-        raise DuplicateNameError(f"同名检查项已存在：{name}") from exc
+        # **收窄归因**：只翻译真的重名与外键失败，其余原样抛（评审 F3）。
+        if _is_unique_violation(exc):
+            raise DuplicateNameError(f"同名检查项已存在：{name}") from exc
+        if _is_missing_project(exc):
+            raise ProjectNotFoundError(f"项目不存在：{project_id}") from exc
+        raise
     return HttpTarget.from_row(row)
 
 
@@ -264,16 +296,25 @@ def update(
         note=note,
     )
     _validate_item(item)
-    if _fetch(conn, project_id, target_id) is None:
-        raise TargetNotFoundError(f"检查项不存在：{target_id}")
 
     ts = now_text(now)
     try:
         with db.transaction(conn):
+            # 取行与写行必须**同一层事务**（评审 F2）：预检放事务外时，并发删除窗口里
+            # `_update_row` 写 0 行、随后的 `_fetch` 返回 None，`from_row(None)` 抛
+            # `TypeError` → 500，而不是"不存在"的 404。
+            if _fetch(conn, project_id, target_id) is None:
+                raise TargetNotFoundError(f"检查项不存在：{target_id}")
             _update_row(conn, project_id, target_id, item, ts)
             row = _fetch(conn, project_id, target_id)
+            if row is None:
+                # 同一事务 + BEGIN IMMEDIATE 的写锁下到不了这里；这是兜底，保证**任何**
+                # 情况下都是领域错误，而不是 from_row(None) 的 TypeError。
+                raise TargetNotFoundError(f"检查项不存在：{target_id}")
     except sqlite3.IntegrityError as exc:
-        raise DuplicateNameError(f"同名检查项已存在：{name}") from exc
+        if _is_unique_violation(exc):
+            raise DuplicateNameError(f"同名检查项已存在：{name}") from exc
+        raise
     return HttpTarget.from_row(row)
 
 
@@ -338,17 +379,24 @@ def replace_all(
     scope.require(project_id)
     for item in items:
         _validate_item(item)
-    _require_project(conn, project_id)
 
     ts = now_text(now)
-    with db.transaction(conn):
-        conn.execute("DELETE FROM http_target WHERE project_id = ?", (project_id,))
-        seen: set[str] = set()
-        for item in items:
-            if item.name in seen:
-                raise DuplicateNameError(f"同名检查项已存在：{item.name}")
-            seen.add(item.name)
-            _insert(conn, project_id, item, ts)
+    try:
+        with db.transaction(conn):
+            # 项目检查与整组写入**同一层事务**（评审 F4）：检查放事务外时，并发删项目
+            # 会让 INSERT 撞外键、裸的 IntegrityError 直接 500。
+            _require_project(conn, project_id)
+            conn.execute("DELETE FROM http_target WHERE project_id = ?", (project_id,))
+            seen: set[str] = set()
+            for item in items:
+                if item.name in seen:
+                    raise DuplicateNameError(f"同名检查项已存在：{item.name}")
+                seen.add(item.name)
+                _insert(conn, project_id, item, ts)
+    except sqlite3.IntegrityError as exc:
+        if _is_missing_project(exc):
+            raise ProjectNotFoundError(f"项目不存在：{project_id}") from exc
+        raise
     return len(items)
 
 
@@ -371,28 +419,35 @@ def merge_by_name(
     scope.require(project_id)
     for item in items:
         _validate_item(item)
-    _require_project(conn, project_id)
 
     incoming: dict[str, NewTarget] = {}
     for item in items:
         incoming[item.name] = item  # 包内同名：后者覆盖（与 core._merge_by_name 同）
 
-    rows = conn.execute(
-        "SELECT * FROM http_target WHERE project_id = ?", (project_id,)
-    ).fetchall()
-    local_names = {row["name"] for row in rows}
-    incoming_names = set(incoming)
-    added = len(incoming_names - local_names)
-    updated = len(incoming_names & local_names)
-    kept = len(local_names - incoming_names)
-
     ts = now_text(now)
-    with db.transaction(conn):
-        local_ids = {row["name"]: row["id"] for row in rows}
-        for name, item in incoming.items():
-            target_id = local_ids.get(name)
-            if target_id is None:
-                _insert(conn, project_id, item, ts)
-            else:
-                _update_row(conn, project_id, target_id, item, ts)
+    try:
+        with db.transaction(conn):
+            # 项目检查与本地行 SELECT 都搬进事务（评审 F4）：放外面时并发删项目/删行
+            # 会让后续 INSERT 撞外键，裸的 IntegrityError 直接 500。
+            _require_project(conn, project_id)
+            rows = conn.execute(
+                "SELECT * FROM http_target WHERE project_id = ?", (project_id,)
+            ).fetchall()
+            local_names = {row["name"] for row in rows}
+            incoming_names = set(incoming)
+            added = len(incoming_names - local_names)
+            updated = len(incoming_names & local_names)
+            kept = len(local_names - incoming_names)
+
+            local_ids = {row["name"]: row["id"] for row in rows}
+            for name, item in incoming.items():
+                target_id = local_ids.get(name)
+                if target_id is None:
+                    _insert(conn, project_id, item, ts)
+                else:
+                    _update_row(conn, project_id, target_id, item, ts)
+    except sqlite3.IntegrityError as exc:
+        if _is_missing_project(exc):
+            raise ProjectNotFoundError(f"项目不存在：{project_id}") from exc
+        raise
     return (added, updated, kept)
