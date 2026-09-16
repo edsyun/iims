@@ -84,12 +84,20 @@
 | share.py 用页脚时间覆盖「巡检结束时间」 | 页脚写的是**开始时间**，分享文案显示成「10:00:00 ~ 10:00」（v0.5 修掉） | 页脚时间只作**开始**时间的兜底，且绝不覆盖元信息表里的精确值 |
 | 打包漏掉 `cryptography` | 打包版一导出/导入就报 `ModuleNotFoundError`（或 AES 不可用） | 三个构建脚本都带 `--include-package=cryptography`（它含 `_rust.abi3.so` 扩展） |
 
-## 7. 服务端与网络请求（v1.0 S1，都真实发生过）
+## 7. 服务端与网络请求（v1.0 S1 / S2，都真实发生过）
 
-> 前两条**真实发生过**；第三条是评审建议的**预防性加固**（S1 的实际参数下未触发），特意标注区分。
+> 本表前两条与 §7.1 的三条**真实发生过**；本表第三条是评审建议的**预防性加固**（S1 的实际参数下未触发），特意标注区分。
 
 | 坑 | 后果 | 正确做法 |
 | --- | --- | --- |
 | 用 `requests` 访问本机服务却不关代理 | `requests` 会读 `HTTP_PROXY`，**连 `127.0.0.1` 都可能不走回环**（实测 `should_bypass_proxies('http://127.0.0.1:8000/…') is False`）：本仓库真发生过探针打到生产端点的事故（成因是 `XDG_DATA_HOME` 在 macOS 上不生效、读到了平台默认目录里的旧配置——与本条同属"环境变量静默没生效"，但**不是**代理劫持）；服务端冒烟这一条则**真的**会让管理员口令经代理出行 | 显式关代理：Session 设 `trust_env = False`，裸调用带 `proxies={"http": None, "https": None}`（**两者都要**，缺一就会在 CI / 公司网络里假失败 + 凭据出行） |
 | 用 `Headers.get` 读 `X-Forwarded-For` | starlette 的 `Headers.get` **只返回第一个**同名字段（实测两条里返回前者），攻击者多发一条同名头就能改写审计里的来源 IP | 用 `request.headers.getlist(...)` 取全部，再按应用规则（取**最右**）聚合 |
 | 用 `PIPE` 接 uvicorn 子进程输出却不读（**预防性，S1 实际参数下未触发**） | 管道缓冲区写满后子进程**卡死**（表现成冒烟超时，实际是日志写不出去）。S1 的实测参数（`--log-level warning` + `terminate()` 后才读）下输出远小于 64KB，几乎不会触发 | 输出落临时文件（`scripts/smoke_server.py` 的 `stdout=log_file`） |
+
+### 7.1 S2 项目 / 检查项真实踩到的三条
+
+| 坑 | 后果 | 正确做法 |
+| --- | --- | --- |
+| 把 `deps.require(...)` 挂到**项目级**路由上 | 它只支持**全局能力**：`project_id=None` 时 `rbac.can()` 对项目能力直接 False，**项目管理员也一起被 404**（这就是 S2 必须拆出 `deps.require_project` 的原因） | 项目级能力一律用 `deps.require_project(...)`（从 `request.path_params["project_id"]` 取 id）；`deps.require` 只用于全局能力（`/admin/*`、`/projects` 的建/删、配置包导入） |
+| `secretstore` 的 AAD 里 `project_id` 混用 slug 与 uuid | AAD 对不上 → 解密抛 `DecryptError`，文案是"密钥不匹配、密文被篡改…"，**看着像密钥坏了**（排查方向被带偏） | `record_aad(record_id, project_id)` 的 `project_id` 全链路统一为 **slug**（`project.slug`）；webhook 的 `record_id` 固定 `"feishu_webhook"`，实例用行 id |
+| 列表页把行内 `<form>` 套进外层批量 `<form>` | HTML5 的 form element pointer 让内层 form 起始标签被忽略，**第一行删除按钮的 form owner 被偷给批量表单**：点删除实际 POST 到 `…/batch` 且没有 `op`（删不掉、还不报错）。**HTTP 层用例全绿也发现不了**（Task 12 真浏览器实测） | 批量表单与行内表单**绝不嵌套**（批量按钮用 `form="…"` 关联、或把批量表单挪到表格外）；出口套件保留渲染层扫描 `tests/test_server_web_nested_forms.py` |

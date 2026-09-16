@@ -3,15 +3,17 @@
 > 本文是 [`AGENTS.md`](../../AGENTS.md) 的子文档。S1 只覆盖"目录布局 + 密钥 + 备份"等
 > **必须提前说清**的事；`install.sh` / systemd / nginx 的完整落地在 S6 补齐。
 >
-> **范围如实说明**：S1 只到身份与权限（登录 / 用户管理 / 项目授权 / 审计 / 项目级隔离），
-> **Web 上还不能跑巡检**——巡检执行与报告是 S3。别把本文当成"装完就能巡检"。
-> 分层见 AGENTS.md §3、硬性边界见 §2，测试与冒烟分工见 [testing.md](testing.md) §7。
+> **范围如实说明**：S1/S2 覆盖身份与权限（登录 / 用户管理 / 项目授权 / 审计 / 项目级隔离）
+> 以及 Web 上的**项目 / 检查项配置与配置包导入**，**Web 上还不能跑巡检**——巡检执行与报告是 S3。
+> 别把本文当成"装完就能巡检"。分层见 AGENTS.md §3、硬性边界见 §2，测试与冒烟分工见 [testing.md](testing.md) §7。
 
 ## 1. 目录布局
 
 | 路径 | 内容 | 环境变量 |
 | --- | --- | --- |
 | `/var/lib/iims/` | `iims.db`（WAL 模式下还有 `iims.db-wal` / `iims.db-shm`）与 `reports/` | `IIMS_DATA_DIR` |
+| `/var/lib/iims/backups/<时间戳>/<slug>.json` | **配置包导入（覆盖/合并）前的行快照**：每项目一份，`bundle_import._backup_projects()` 写；快照里**只有密文列**，没有明文口令 / webhook | `IIMS_DATA_DIR` |
+| `/var/lib/iims/imports/` | **配置包上传件的临时目录**（`routes_bundle.uploads_dir()`）：`<token>.iims.json`（上传原件）、`<token>.preview.json`（预览展示件）、`<token>.lock`（apply 互斥锁，`0600` 空文件）。新上传开始时会清掉 **1 小时**（`UPLOAD_TTL_SECONDS`）前的残留；apply 成功后本次三件即删 | `IIMS_DATA_DIR` |
 | `/etc/iims/secret.key` | 敏感字段加密密钥（`0600`） | `IIMS_SECRET_KEY_PATH` |
 
 - 两个变量都由 `iims_server/paths.py` 在**调用时**读取（AGENTS.md §2 第 5 条），
@@ -20,6 +22,10 @@
   数据与密钥是两条独立边界，丢一边不至于泄漏密文里的数据库密码与飞书 webhook。
 - 目录与文件的权限由部署层保证（systemd `UMask=0077`，S6）；应用侧只保证
   `secret.key` 由 `os.open(..., 0o600)` 创建。
+- **密文已落库**：检查项口令在 `db_instance.password_enc`、项目飞书 webhook 在
+  `project.feishu_webhook_enc`（均为 `v1.<base64url>` 信封，AAD 里的项目身份是 **slug**）。
+  所以备份必须连 `secret.key` 一起（见 §2）。**轮换密钥的工具 `rekey` / `reset-secrets`
+  仍在 S6**——现在没有"换一把密钥并把旧密文重加密"的命令，别手改库里的密文列。
 
 ## 2. 密钥与备份（备份必须成对）
 
@@ -63,13 +69,15 @@ iims-server init            # 初始化数据目录 / 库 / 密钥，并在库�
 iims-server init-admin      # 只建首个超管；**仅当库里还没有用户时可用**（已有用户 → 退出码 1）
 iims-server migrate         # 升级 schema；库版本比程序新时按降级保护**拒绝**（退出码 1）
 iims-server doctor          # 自检：Python(3.11) / 依赖 / 目录 / 库 schema / 密钥 / 时区
+iims-server serve           # 起 uvicorn（单 worker；--host / --port / --log-level）
 ```
 
 - 退出码：`0` 成功 / `1` 环境或自检未通过 / `2` 用法错误（S6 的 `install.sh` 会拿它当门禁）。
 - `init-admin` 绕过所有权限检查，所以"**仅当用户表为空**"是它的安全属性：
   一旦库里已有任何用户就必须拒绝，免得被用来偷偷种一个超管。
-- **起服入口尚未定**：S1 没有 `iims-server serve`，也没有 systemd 单元 / `install.sh`（都属 S6）。
-  目前唯一被验证过的起服方式是冒烟脚本：`.venv311/bin/python scripts/smoke_server.py`
+- **起服**：`iims-server serve`（`--host` / `--port` / `--log-level`；`--workers` 只接受 `1`，
+  >1 由 argparse 直接拒绝，见 §6）。systemd 单元 / `install.sh` 仍属 S6，尚未提供。
+  端到端验证过的起服方式是冒烟脚本：`.venv311/bin/python scripts/smoke_server.py`
   （真 uvicorn + 真 HTTP，全程临时目录）。`iims_server/smoke_app.py` 是**冒烟专用**入口
   （`cookie_secure=False`，且要求 `IIMS_SMOKE=1` 才允许导入），**不要**拿它当生产入口。
 

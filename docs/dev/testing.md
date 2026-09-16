@@ -136,17 +136,44 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py         # 界面�
   不是 `:memory:`）、`server_app`（临时目录 + 库 + 密钥 + 应用，返回 `(app, master_key)`）、
   `server_client`（连上 `server_app` 的 `TestClient`）、`server_user` / `server_admin`
   （建好的普通用户 / 超管，返回 `(user, password)`）、`login`（登录助手，从 `/login` 表单
-  隐藏域取 CSRF 做双提交）。`extract_csrf(html)` 是同文件里的**辅助函数**（不是夹具），
+  隐藏域取 CSRF 做双提交）、`server_project`（走 `projects_dao.create()` 建一个真项目，
+  返回 core 的 `Project`——它同时带 `slug` 与 uuid 形式的 `project_id`，正好用来钉
+  "表里存的是 slug 不是 uuid"）。`extract_csrf(html)` 是同文件里的**辅助函数**（不是夹具），
   也是抠 token 的唯一实现——从 cookie 取会把"登录页隐藏域渲染成空值"这类 bug 藏起来。
+- **S2 各模块自己定义的夹具**（别跨模块借用，形状不同）：`test_server_web_projects.py` /
+  `test_server_web_targets.py` / `test_server_web_instances.py` / `test_server_audit_secrets.py`
+  **各有一份 `world`**（页面级素材：项目 + 条目 + 口令）；`test_server_web_nested_forms.py` 的
+  `forms_world`（渲染层 `<form>` 扫描用）；`test_server_projects_isolation.py` 的
+  `two_project_world`（两个项目管理员 alice/bob 各带条目）与 `secret_world`
+  （一个带**真口令实例 + 真 webhook** 的项目，供密文探针用）。
+- **导入等价性：拿 `core` 当预言机**（`tests/test_server_bundle_import.py`）。`core` 的路径是
+  **调用时全局**，所以切走再还原必须显式：用 `_core_paths(data, reports)` 上下文一次性切
+  **七项**（`config.DATA_DIR` / `REPORTS_DIR` / `TARGETS_PATH` / `SHARE_PATH` / `ACTIVE_PROJECT`
+  + `db_config.DATA_DIR` + `report.REPORTS_DIR`）→ `_seed_core()` 造文件口径 → 跑
+  `core_bundle.import_bundle()` → 用 `_server_state()` 与 `_oracle_state()` 把"表口径"与"文件口径"
+  折成**同一形状**逐字段比（口令解密回明文再比，因为两侧 nonce 必然不同）。
+  护栏：预言机跑完服务端库/目录一行都没变（否则就是"core 写进了服务端目录"）。
+  路由版见 `test_server_projects_isolation.py::test_import_equivalence_summary_via_http`：
+  同一个包先喂 core、再喂 HTTP 上传 + apply，两侧 `state` 必须一字不差；切换前后逐项断言四处
+  路径确实指对——"显式切换/还原"因此不是口头承诺。
+- **S2 出口套件的入口**（都在 `.venv311` 里跑）：
+  - `tests/test_server_projects_isolation.py`：S2 出口标准（项目隔离、越权 **404** 与匿名 **303**
+    两半边、密文不回显、导入等价、迁移降级保护、能力矩阵，外加写路由清单/页面清单/项目路由命名
+    三条源码扫描护栏）；
+  - `tests/test_server_audit_secrets.py`：审计 `detail_json` 全表全列既无明文**也无密文**
+    （探针非空是承重的）；
+  - `tests/test_server_web_nested_forms.py`：渲染层扫描 `<form>` 不嵌套（HTTP 层用例**看不到**这个缺陷）；
+  - `tests/test_server_bundle_import.py`：导入三种模式与 core 预言机逐字段等价。
 - **路径隔离是自动的**：autouse 夹具把 `IIMS_DATA_DIR` / `IIMS_SECRET_KEY_PATH` 指到 tmp_path，
   用例不可能误写 `/var/lib/iims` 或 `/etc/iims`（对应 AGENTS.md §2 第 3 条）。
 - **真实起服的验证在冒烟里**：`scripts/smoke_server.py`（真 uvicorn + 真 HTTP）不入 pytest 集合。
 - **冒烟与 pytest 的分工边界（评审实证，别搞反）**：冒烟证明的是"真 uvicorn + 真 HTTP 起得来、
   走得通"，**不覆盖权限**。复核办法：把 `rbac.require` 的**函数体首行**插一句 `return`
   （路由上的 `dependencies=` 保持不动），再跑全量
-  `.venv311/bin/python -m pytest -q --ignore=tests/test_ui.py` → 实测 **12 failed / 837 passed**
+  `.venv311/bin/python -m pytest -q --ignore=tests/test_ui.py` → S1 时点实测 **12 failed / 837 passed**
   （`test_server_isolation.py` 4 + `test_server_web_admin_grants.py` 3 + `test_server_rbac.py` 3
-  + `test_server_web_admin_users.py` 2）；同一改坏下 `scripts/smoke_server.py` 仍
-  **29 项通过 / 0 项失败 / 退出码 0**。权限一律由 `tests/test_server_isolation.py`、
+  + `test_server_web_admin_users.py` 2；全量基线后来涨到 1279，绝对数字以当次为准）；
+  同一改坏下 `scripts/smoke_server.py` 仍**全绿 / 退出码 0**（Task 18 复核时 **37 项**——
+  冒烟扩展不改变"它不覆盖权限"这个结论）。权限一律由 `tests/test_server_isolation.py`、
   `test_server_web_admin_users.py` / `test_server_web_admin_grants.py` 等用例顶；
   **不要**声称冒烟覆盖了权限。

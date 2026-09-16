@@ -24,7 +24,7 @@ HTTPS 应用与 MySQL / Redis / Doris 数据库，产出自包含 HTML 日报，
 | --- | --- | --- |
 | 桌面应用（现状主体；v1.0 起冻结，只修 bug） | `iims/` | PySide6 界面：登录 + 选项目 + 两个页签 + 链式「一键巡检」 |
 | 命令行 | `iims/cli.py` | 同一套 `core` 引擎，无图形环境可跑（服务器 / cron / CI）；**不校验登录密码**，用 `--project` 指定项目 |
-| 服务端（v1.0 起，进行中） | `iims_server/` | FastAPI + SQLite + 服务端渲染：多用户 / 4 角色 / 项目级隔离；**S1 只到身份与权限**，巡检执行在 S3 |
+| 服务端（v1.0 起，进行中） | `iims_server/` | FastAPI + SQLite + 服务端渲染：多用户 / 4 角色 / 项目级隔离；**S2 起可在 Web 上配项目与检查项、导入桌面端配置包**，巡检执行在 S3 |
 | 设计稿（静态 HTML） | `docs/ui/` | 3 个自包含视觉稿，浏览器直接打开即可看 |
 
 v0.3 起支持**多项目**（一个项目 = 一套 `targets/db_instances/share` 配置 + 一个报告目录）
@@ -78,8 +78,13 @@ v0.3 起支持**多项目**（一个项目 = 一套 `targets/db_instances/share`
 6. **配置包写只写加密、口令不进 argv**——`core/project_bundle.py` 的导出**只有加密一种形态**
    （scrypt + AES-256-GCM，信封头作为 AAD），读取端才兼容明文包；CLI 的口令只从
    `IIMS_BUNDLE_PASSPHRASE` 或 `getpass` 取，**绝不接受命令行参数**（argv 在 `ps` 里可见）。
-   导入必须走 `projects.create_project()` 重新分配 slug（不许复用包里的 slug），
-   覆盖/合并前必须先备份，`projects.json` 最后一步才写。
+   导入必须走 `projects.create_project()` 落库（唯一写入点；它显式拒绝"已被注册表**或**磁盘上的
+   项目/报告目录占用"的 slug），覆盖/合并前必须先备份，`projects.json` 最后一步才写。
+   **slug 沿用只有一处收窄例外**：桌面端 / CLI 导入按原约定**重新分配** slug（包里的 slug
+   只写进 `source_slug` 供参考）；**服务端导入适配器**（`iims_server/bundle_import.py`）在
+   `new` 且 `source_slug` 安全、未被"注册表 ∪ 项目目录 ∪ 报告目录"占用时**沿用**它，否则仍
+   重新分配——目的是让从桌面端迁过来的历史报告目录 `reports/<slug>/` 不变成孤儿。它只改适配器、
+   不改 `core` 行为。边界与理由见服务端设计 §10.1；**冲突时宁可目录不对齐，也绝不覆盖/继承**。
 7. **版本号只有一个来源：`iims/__init__.py` 的 `__version__`**（规则 `x.x.x.buildid`）——
    前三段人定、第四段 buildid 由 `scripts/stamp_build.py` 从 git 提交数派生。
    `pyproject.toml` 用 `dynamic = ["version"]` 读它，三个构建脚本由 stamp 脚本导出变量；
@@ -96,7 +101,9 @@ v0.3 起支持**多项目**（一个项目 = 一套 `targets/db_instances/share`
 9. **行级过滤只在 DAO 层，且 `scope` 必须是项目作用域查询的第一个位置参数、没有默认值**——
    漏传即 `TypeError`，而不是静默返回全部数据
    （`tests/test_server_memberships.py::test_every_scoped_dao_function_puts_scope_first_without_default`
-   遍历 `memberships` DAO 的函数——**当前唯一带 scope 的 DAO**——钉住这个签名）；
+   用 `pkgutil.iter_modules` **遍历 `iims_server/dao/` 下所有模块**（`scope.py` 除外——它定义
+   `Scope` 本身）里的每个函数，凡带 `scope` 参数就要求"第一位 + 无默认值"——Task 6 起不再是
+   只守 `memberships` 一个模块）；
    `INTERNAL` 哨兵只许执行器 / 调度器（S3/S4）引用，路由层不许碰
    （`tests/test_server_scope.py::test_internal_scope_only_referenced_by_allowed_files`
    扫描 `iims_server/` 源码，扫不到文件会响亮失败）。服务端**单 worker + 进程内调度**：
@@ -127,13 +134,27 @@ iims/
   `storage_dialog` / `bundle_dialogs`（导出/口令/导入预览）/ `about_dialog`（版本标签 + 关于）/
   `report_preview` / `worker`（QThread）/
   `theme`（QSS 令牌）/ `icons`（内联 SVG）。
-- `iims_server/`：服务端（v1.0 S1 起）。`web/`（FastAPI 路由 + Jinja2 模板 + 本地 CSS）、
-  `dao/`（**行级 scope 强制**，见 §2 第 9 条）、`db.py`（SQLite 连接 + schema 版本 + 迁移驱动）、
-  `migrations.py`（迁移清单，只在末尾追加）、`models.py`（与表一一对应的 dataclass）、
-  `paths.py`（按调用时读 `IIMS_DATA_DIR` / `IIMS_SECRET_KEY_PATH`）、
-  `auth.py`（密码策略 / 登录锁定 / 会话令牌）、`rbac.py`（4 角色能力矩阵）、`cli.py`（`iims-server` 入口）。
-  `executor.py` / `scheduler.py` / `notify.py` 属 S3/S4，尚未创建。
-  运维要点（目录布局、密钥、备份、nginx 反代契约）见 [`docs/dev/server-ops.md`](docs/dev/server-ops.md)。
+- `iims_server/`：服务端（v1.0 S1 起，S2 起有项目/检查项/导入）。
+  - `web/`：`app.py`（FastAPI 装配 + 横切关注点：会话解析、异常 → 303/404、静态、`/healthz`、`/readyz`）、
+    `deps.py`（依赖：连接 / 当前用户 / `Scope` / 能力 / CSRF / `client_ip`）、`rendering.py`（Jinja2 装配），
+    路由按页面拆成 `routes_home.py`（首页 `/`、`/me`、`/about`）、`routes_auth.py`（`/login`、`/logout`）、
+    `routes_admin.py`（`/admin/*`：用户 / 授权 / 审计）、`routes_projects.py`、`routes_targets.py`、
+    `routes_instances.py`、`routes_bundle.py`（配置包上传/预览/落库）；模板与本地 CSS 同目录。
+  - `dao/`：**行级 scope 强制**（见 §2 第 9 条）。`audit` / `instances` / `memberships` / `projects` /
+    `scope`（`Scope` 本身）/ `sessions` / `settings` / `targets` / `users`。
+  - `coreenv.py`：装配期把 `core` 的路径全局（`DATA_DIR` / `REPORTS_DIR` / `TARGETS_PATH` / `SHARE_PATH` /
+    `ACTIVE_PROJECT` …）绑到服务端数据目录——`core` 的默认值面向桌面端，不绑会写进运维的家目录。
+  - `secretstore.py`：检查项口令与项目 webhook 的**密文存取**（复用 `core.secrets`；AAD 里的项目身份
+    一律 slug）。`bundle_import.py`：配置包导入适配器（表口径落库 + 预览 + 备份，见 §2 第 6 条）。
+  - `db.py`（SQLite 连接 + schema 版本 + 迁移驱动）、`migrations.py`（迁移清单，只在末尾追加）、
+    `models.py`（与表一一对应的 dataclass）、`paths.py`（按调用时读 `IIMS_DATA_DIR` / `IIMS_SECRET_KEY_PATH`）、
+    `auth.py`（密码策略 / 登录锁定 / 会话令牌）、`rbac.py`（4 角色能力矩阵）、`cli.py`（`iims-server` 入口）。
+  - **检查项以表为唯一权威**：服务端**不写也不读**每个项目的 `targets.json` / `db_instances.json`
+    （SQLite 的 `http_target` / `db_instance` 表才是权威；导入也不落那两个文件）。看到桌面端的
+    "项目 = 三个 json 文件"的写法时，别照搬进服务端。
+  - `executor.py` / `scheduler.py` / `notify.py` 属 S3/S4，尚未创建。
+  - 运维要点（目录布局、密钥、备份、导入临时目录、nginx 反代契约）见
+    [`docs/dev/server-ops.md`](docs/dev/server-ops.md)。
 
 **新增一种数据库（如 PostgreSQL）**：只需在 `db_checkers.check_db_instance` 加一个分支 +
 `db_models.SUPPORTED_KINDS` / `KIND_LABELS` / `config.DB_DEFAULT_PORTS`，模型层、报告层、
