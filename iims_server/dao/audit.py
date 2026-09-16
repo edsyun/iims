@@ -18,7 +18,10 @@
    - ``user`` → 用户 id（被操作的那个账号）；
    - ``membership`` → **被授权/收回的人**的用户 id（项目放在 ``project_id`` 列，**不**放
      object_id：审计页要能直接显示"谁的权限变了"，项目那一列本来就有）；
-   - ``project`` → 项目 slug（= ``project_id`` 列的值）；
+   - ``project`` → 项目 slug（= ``project_id`` 列的值）；**多项目动作**（``import_bundle``：
+     一个包可能新建/覆盖/合并多个项目）没有单一对象 ⇒ ``object_id`` 空串、``project_id``
+     也留空（它不是"某个项目内"的动作），明细在 ``detail``（文件名、``contains_secrets``、
+     逐项目的 slug/mode/计数；**口令与包内凭据绝不进审计**）；
    - ``target`` → 检查项 id；``batch_targets`` 没有单一对象 ⇒ 空串，明细在 ``detail``
      （``{"op": "enable|disable|delete", "hits": N}``），单个动作的 ``detail`` 只记字段名/名称；
    - ``instance`` → 数据库实例 id；``batch_instances`` 没有单一对象 ⇒ 空串，明细在 ``detail``
@@ -79,6 +82,9 @@ ACTION_LABELS: dict[str, str] = {
     "update_instance": "修改数据库实例",
     "delete_instance": "删除数据库实例",
     "batch_instances": "批量操作数据库实例",
+    # S2 Task 13：导入页面（`routes_bundle.py`）。`detail` 只有文件名、contains_secrets 与逐项目的
+    # slug/mode/计数，**口令与包内凭据一律不放**；它是多项目动作 ⇒ `object_id` / `project_id` 都是空串。
+    "import_bundle": "导入配置包",
 }
 
 

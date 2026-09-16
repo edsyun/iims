@@ -325,16 +325,22 @@ def preview(
     passphrase: str | None,
     scope: Scope,
     conn: sqlite3.Connection,
+    modes: Mapping[str, str] | None = None,
 ) -> PreviewResult:
     """只读：解析包 + 按表算计划与计数（不落库、不写盘、不改全局）。
 
     口令错误/文件过大/结构非法由 `core.project_bundle.read_bundle()` 抛中文 `BundleError`；
     包内同名检查项、本地同名歧义等由本模块抛同族的 `BundleError`。
+
+    ``modes``（Task 13 新增的**可选关键字**，默认 `None` = 全部用默认模式）与
+    :func:`apply` 的同名参数逐字同义，走的是同一个 `_build_plan`：页面在第 4 步提交模式后
+    用它重算一遍预览，确认闸门（覆盖 / 清空口令）与最终落库因此**看的是同一份计划**，
+    不会出现"确认了 A、落库了 B"。
     """
     bundle = core_bundle.read_bundle(path, passphrase=passphrase)
     return PreviewResult(
         bundle=_without_secrets(bundle),
-        planned=_build_plan(bundle, scope, conn),
+        planned=_build_plan(bundle, scope, conn, modes=modes),
         contains_secrets=bool(bundle.contains_secrets),
         skipped=bundle.skipped,
     )

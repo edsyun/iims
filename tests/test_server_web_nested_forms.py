@@ -66,6 +66,7 @@ PAGES = [
     ("instances_list", "/projects/{pid}/instances"),
     ("instances_new", "/projects/{pid}/instances/new"),
     ("instances_edit", "/projects/{pid}/instances/{iid}/edit"),
+    ("bundle_import", "/projects/import"),
     ("admin_users", "/admin/users"),
     ("admin_grants", "/admin/grants"),
 ]

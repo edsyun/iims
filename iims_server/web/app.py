@@ -28,6 +28,7 @@ from . import deps
 from .rendering import render
 from .routes_admin import router as admin_router
 from .routes_auth import router as auth_router
+from .routes_bundle import router as bundle_router
 from .routes_home import router as home_router
 from .routes_instances import router as instances_router
 from .routes_projects import router as projects_router
@@ -101,8 +102,12 @@ def create_app(*, master_key: bytes, cookie_secure: bool = True) -> FastAPI:
     app.include_router(admin_router)
     # ⚠️ **注册顺序 = 匹配优先级**（Starlette 按注册顺序线性匹配第一条命中的路由）。
     # `routes_projects` 里有 `/projects/{project_id}` 这个**通配**路径，会吞掉任何
-    # `/projects/<静态名>`。Task 13 的 `/projects/import`（上传/预览）注册时**必须**排在本行
-    # **之前**（或用不同前缀），否则会被当成 slug=`import` 的项目详情页（404 或误判）。
+    # `/projects/<静态名>`。所以 `routes_bundle` 的 `/projects/import`（上传/预览/落库）
+    # **必须**在下面的 `projects_router` 之前 include，否则会被当成 slug=`import` 的项目
+    # 详情页（超管也 404）。这条不是"注释约定"：Task 13 的 HTTP 用例（超管 GET
+    # /projects/import 必须 200 且渲染导入表单）就是它的护栏；Task 16 还会用
+    # `original_router` 下标再钉一遍。
+    app.include_router(bundle_router)
     app.include_router(projects_router)
     # 检查项页面（`/projects/{project_id}/targets...`）：比 `/projects/{project_id}` 多一段，
     # 与它不冲突；放在 projects_router 之后只是保持"先项目后子资源"的阅读顺序。

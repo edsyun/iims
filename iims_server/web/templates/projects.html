@@ -5,6 +5,12 @@
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
 {% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
 
+{# 导入配置包入口（Task 13）：**只有超管**（全局能力），服务端照样逐请求校验。
+   注意 `/projects/import` 必须由 routes_bundle 先 include（见 app.py 的注册顺序说明）。 #}
+{% if 'manage_projects' in capabilities %}
+<p class="actions"><a class="btn" href="/projects/import">导入配置包…</a></p>
+{% endif %}
+
 {# 新建只对超管渲染（``manage_projects`` 是全局能力）；服务端照样逐请求校验 #}
 {% if 'manage_projects' in capabilities %}
 <section class="card">

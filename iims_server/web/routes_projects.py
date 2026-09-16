@@ -40,6 +40,7 @@ from ..dao.scope import Scope
 from ..models import Project, User
 from . import deps
 from .rendering import render
+from .routes_bundle import imported_summary
 
 __all__ = ["router"]
 
@@ -218,8 +219,12 @@ def projects_page(
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
-    """登录即可看；**列表按 scope 过滤**（超管不受限，其余只看被授权项目）。"""
-    return _list_page(request, conn, scope)
+    """登录即可看；**列表按 scope 过滤**（超管不受限，其余只看被授权项目）。
+
+    ``?imported=1&…``（Task 13 导入成功后的 PRG 落点）由 ``routes_bundle.imported_summary``
+    折成中文摘要——它只认**整数计数**，查询串里的文本绝不进页面。
+    """
+    return _list_page(request, conn, scope, message=imported_summary(request.query_params))
 
 
 @router.post("/projects", dependencies=_REQUIRE_MANAGE_PROJECTS)
