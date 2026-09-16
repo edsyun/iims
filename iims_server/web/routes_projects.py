@@ -222,9 +222,14 @@ def projects_page(
     """登录即可看；**列表按 scope 过滤**（超管不受限，其余只看被授权项目）。
 
     ``?imported=1&…``（Task 13 导入成功后的 PRG 落点）由 ``routes_bundle.imported_summary``
-    折成中文摘要——它只认**整数计数**，查询串里的文本绝不进页面。
+    折成中文摘要——它只认**整数计数**，查询串里的文本绝不进页面；备份目录的绝对路径只对
+    具备 ``MANAGE_PROJECTS`` 的用户渲染（评审 F2）。
     """
-    return _list_page(request, conn, scope, message=imported_summary(request.query_params))
+    can_manage_projects = rbac.Capability.MANAGE_PROJECTS in _capabilities(request)
+    return _list_page(
+        request, conn, scope,
+        message=imported_summary(request.query_params, can_manage_projects=can_manage_projects),
+    )
 
 
 @router.post("/projects", dependencies=_REQUIRE_MANAGE_PROJECTS)

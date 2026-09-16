@@ -32,6 +32,13 @@
 权限都是 ``0600``，路径**只由 token 决定**（上传的 ``filename`` 只用于展示与审计，绝不参与
 路径——否则就是路径穿越面）。每次新上传顺手清掉超过 :data:`UPLOAD_TTL_SECONDS` 的残留。
 
+**同一 token 的 apply 串行化（评审 F1 修复）**：``apply_import`` 是 ``async def``，
+``await request.form()`` / ``run_in_threadpool`` 都会让出事件循环，所以**同一 token 的两个
+并发 POST 可以先后越过 ``_load_upload``**。落库前用 ``O_CREAT|O_EXCL`` 建
+``<token>.lock``（0600 空文件）原子占用：抢不到的那个立刻 200 中文、零副作用；成功/失败
+都在 ``finally`` 里放锁（失败放锁 ⇒ 同一 token 可改口令/改模式重试）。**不许**再用
+"单 worker 所以请求串行"当论据——实测不成立（双击「开始导入」能复制出两个项目）。
+
 **异步处理的两个不得已**（见偏差记录）：multipart 上传要 ``await file.read()``、动态模式字段
 要 ``await request.form()``，所以两个 POST 是 ``async def``；而 ``deps.get_conn`` 是**同步**
 依赖（由线程池创建连接，``sqlite3`` 连接有线程亲和），在 ``async def`` 里用它就是
@@ -42,6 +49,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
@@ -69,6 +77,8 @@ __all__ = ["router", "UPLOAD_TTL_SECONDS", "imported_summary"]
 
 router = APIRouter()
 
+_logger = logging.getLogger(__name__)
+
 #: 整条链路的门槛：全局能力（导入会新建/覆盖项目）。
 _REQUIRE_MANAGE_PROJECTS = [Depends(deps.require(rbac.Capability.MANAGE_PROJECTS))]
 
@@ -77,6 +87,9 @@ MODE_LABELS = {"new": "新建", "overwrite": "覆盖", "merge": "合并"}
 
 #: 上传件保留时长：超过就顺手清掉（异常中断会留下临时文件，见偏差记录）。
 UPLOAD_TTL_SECONDS = 60 * 60
+
+#: 同一 token 的 apply 已被另一个请求占用时的提示（200，零副作用）。
+APPLY_BUSY_ERROR = "该导入正在处理中或已完成，请稍后刷新项目列表确认结果，或重新上传配置包"
 
 #: token = ``uuid4().hex``：**32 个小写十六进制**。它同时是"文件名安全"的第一道闸——
 #: 不合规的 token 直接 404，绝不拿去做路径拼接。
@@ -93,6 +106,14 @@ _PLAN_FIELDS = (
 
 _UPLOAD_SUFFIX = ".iims.json"
 _SIDECAR_SUFFIX = ".preview.json"
+#: apply 占用锁的后缀（空文件，只在一次 apply 进行中存在）。
+_LOCK_SUFFIX = ".lock"
+
+#: 写上传件/展示件的统一 flags。**加 `O_NOFOLLOW`**：路径末段是符号链接时直接失败
+#: （ELOOP），否则预置一个指向外部文件的符号链接就能让我们写穿它。**刻意不加 `O_EXCL`**：
+#: 两个写点都写**本次新 uuid4 的路径**（正常不碰撞），但写入语义本就允许重写，`O_EXCL`
+#: 只会平白多一种"路径已存在"的失败模式，而符号链接这个真实攻击面已由 `O_NOFOLLOW` 关掉。
+_WRITE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
 
 
 # ---------- 上传件的路径 / 读写 / 清理 ----------
@@ -111,9 +132,41 @@ def _sidecar_path(token: str) -> Path:
     return uploads_dir() / f"{token}{_SIDECAR_SUFFIX}"
 
 
+def _lock_path(token: str) -> Path:
+    return uploads_dir() / f"{token}{_LOCK_SUFFIX}"
+
+
+def _unlink_quietly(path: Path) -> None:
+    """删文件，删不掉也不抛（清理是尽力而为，不该把请求打挂）。"""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _claim_apply(token: str) -> bool:
+    """原子占用同一 token 的 apply：``O_CREAT|O_EXCL`` 建 ``<token>.lock``。
+
+    两个并发请求只有一个能建成功；另一个拿到 ``FileExistsError`` 立刻退回（200 中文、
+    零副作用）。锁是 **0600 空文件**——不写入口令、路径或任何内容。持有者必须在
+    ``finally`` 里 :func:`_release_apply`（失败可重试）。
+    """
+    try:
+        handle = os.open(_lock_path(token), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except OSError:
+        return False
+    os.close(handle)
+    return True
+
+
+def _release_apply(token: str) -> None:
+    """放锁（成功与失败都要放）：失败放锁后同一 token 才能改口令/改模式重试。"""
+    _unlink_quietly(_lock_path(token))
+
+
 def _write_private(path: Path, data: bytes) -> None:
     """以 ``0600`` 写文件（``os.open`` 的 mode 与世界可读窗口无关，再 chmod 兜底）。"""
-    handle = os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb")
+    handle = os.fdopen(os.open(path, _WRITE_FLAGS, 0o600), "wb")
     with handle:
         handle.write(data)
     os.chmod(path, 0o600)
@@ -123,8 +176,9 @@ def cleanup_stale_uploads(*, now: float | None = None) -> None:
     """清掉 ``UPLOAD_TTL_SECONDS`` 之前的残留上传件（**廉价清扫**，尽力而为）。
 
     **调用点在"新上传的最开始"**：那时新 token 的文件还没写，所以不可能误删本次上传。
-    异常中断（进程被杀 / 连接断开）留下的文件就靠这里兜底；单文件删除失败只跳过，
-    不让清扫本身把上传打挂。
+    异常中断（进程被杀 / 连接断开）留下的文件就靠这里兜底；进程在 apply 中途被杀留下的
+    ``<token>.lock``（以及上传件/展示件）也会在这里被**按 mtime 一并清掉**——即"卡死的锁"
+    最多存在 :data:`UPLOAD_TTL_SECONDS`。单文件删除失败只跳过，不让清扫本身把上传打挂。
     """
     directory = uploads_dir()
     cutoff = (time.time() if now is None else now) - UPLOAD_TTL_SECONDS
@@ -141,11 +195,8 @@ def cleanup_stale_uploads(*, now: float | None = None) -> None:
 
 
 def _remove_upload(token: str) -> None:
-    for path in (_upload_path(token), _sidecar_path(token)):
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:      # 删不掉不影响"已落库"这个事实，只留一条残留
-            continue
+    for path in (_upload_path(token), _sidecar_path(token), _lock_path(token)):
+        _unlink_quietly(path)      # 删不掉不影响"已落库"这个事实，只留一条残留
 
 
 class _TooLarge(Exception):
@@ -159,7 +210,7 @@ async def _save_upload(upload: UploadFile, path: Path, limit: int) -> int:
     chunked``）**没有** Content-Length，只看头就等于不设防。
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    handle = os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb")
+    handle = os.fdopen(os.open(path, _WRITE_FLAGS, 0o600), "wb")
     total = 0
     try:
         with handle:
@@ -435,16 +486,18 @@ async def upload_bundle(
     except _TooLarge:
         return _upload_page(request, error=_too_large_error())
     except OSError as exc:
-        path.unlink(missing_ok=True)
-        return _upload_page(request, error=f"无法保存上传件：{exc}")
+        _unlink_quietly(path)
+        # 评审 F4：OSError 原文常含服务端绝对路径，绝不回显；只记类型名到日志
+        _logger.warning("保存上传件失败：%s", type(exc).__name__)
+        return _upload_page(request, error="无法保存上传件，请重试或联系管理员")
     if total == 0:
-        path.unlink(missing_ok=True)
+        _unlink_quietly(path)
         return _upload_page(request, error="上传的配置文件是空文件，已拒绝")
 
     try:
         result = await run_in_threadpool(_preview_sync, path, passphrase, scope)
     except core_bundle.BundleError as exc:
-        path.unlink(missing_ok=True)
+        _unlink_quietly(path)
         return _upload_page(request, error=f"导入失败：{exc}")
 
     meta = {
@@ -465,7 +518,8 @@ async def upload_bundle(
         )
     except OSError as exc:
         _remove_upload(token)
-        return _upload_page(request, error=f"无法保存导入预览：{exc}")
+        _logger.warning("保存导入预览失败：%s", type(exc).__name__)   # 同 F4：不回显原文
+        return _upload_page(request, error="无法保存导入预览，请重试或联系管理员")
     return _redirect(f"/projects/import/{token}")
 
 
@@ -515,6 +569,10 @@ async def apply_import(
     """落库：**重新输入的口令** + 每项目模式 + 二次确认。
 
     预览与确认闸门都以**本次重算**的 ``preview()`` 为准（第 3 步的展示件只是展示）。
+
+    **同一 token 只有一个请求能真正落库**：``_load_upload`` 之后立刻
+    :func:`_claim_apply` 原子占锁（``O_CREAT|O_EXCL``）。抢不到的那个 200 中文、零副作用。
+    锁在 ``finally`` 里释放：成功路径随后删掉上传件/展示件，失败路径保留它们供重试。
     """
     form = await request.form()
     deps.check_csrf(request, _form_text(form, "csrf_token"))
@@ -525,50 +583,59 @@ async def apply_import(
     except UploadBroken as exc:
         return _upload_page(request, error=str(exc))
 
+    # 占用必须在 `_load_upload`（含 uploaded_by 绑定）**之后**：否则别人的 token 会被
+    # 先占后 404，等于把上传件从合法所有者手里抢走。
+    if not _claim_apply(token):
+        return _upload_page(request, error=APPLY_BUSY_ERROR)
+
     path = _upload_path(token)
     passphrase = _form_text(form, "passphrase")
     modes = _parse_modes(form)
 
     try:
-        # 用**提交上来的模式**重算（与 apply 共用 `_build_plan`）：确认闸门看的就是将要落库的
-        # 那份计划。缺省/非法/多余的 key 都由 `_build_plan` 的 `modes.get(key, default)` 收口。
-        result = await run_in_threadpool(_preview_sync, path, passphrase, scope, modes)
-    except core_bundle.BundleError as exc:
-        return _preview_page(request, token, meta, _stored, selected=modes, error=f"导入失败：{exc}")
+        try:
+            # 用**提交上来的模式**重算（与 apply 共用 `_build_plan`）：确认闸门看的就是将要落库的
+            # 那份计划。缺省/非法/多余的 key 都由 `_build_plan` 的 `modes.get(key, default)` 收口。
+            result = await run_in_threadpool(_preview_sync, path, passphrase, scope, modes)
+        except core_bundle.BundleError as exc:
+            return _preview_page(request, token, meta, _stored, selected=modes, error=f"导入失败：{exc}")
 
-    plans = result.planned
-    if _destructive(plans) and not _checked(_form_text(form, "confirm")):
-        return _preview_page(
-            request, token, meta, plans, selected=modes,
-            error="该导入会覆盖项目或清空现有口令，请勾选二次确认后再提交",
-        )
+        plans = result.planned
+        if _destructive(plans) and not _checked(_form_text(form, "confirm")):
+            return _preview_page(
+                request, token, meta, plans, selected=modes,
+                error="该导入会覆盖项目或清空现有口令，请勾选二次确认后再提交",
+            )
 
-    detail = {
-        "filename": str(meta.get("filename") or ""),
-        "contains_secrets": bool(result.contains_secrets),
-        "items": sum(plan.targets + plan.instances for plan in plans),
-        "skipped": int(result.skipped),
-        "projects": [
-            {
-                "name": plan.name,
-                "slug": plan.slug_to_use if plan.mode == "new" else plan.matched_slug,
-                "mode": plan.mode,
-                "added": plan.added,
-                "updated": plan.updated,
-                "kept": plan.kept,
-                "removed": plan.removed,
-            }
-            for plan in plans
-        ],
-    }
-    try:
-        report = await run_in_threadpool(
-            _apply_sync, path, passphrase, modes, scope, master_key, user.id,
-            deps.client_ip(request), detail,
-        )
-    except core_bundle.BundleError as exc:
-        # 失败时**保留**上传件与展示件：用户可以改口令/改模式后重试
-        return _preview_page(request, token, meta, plans, selected=modes, error=f"导入失败：{exc}")
+        detail = {
+            "filename": str(meta.get("filename") or ""),
+            "contains_secrets": bool(result.contains_secrets),
+            "items": sum(plan.targets + plan.instances for plan in plans),
+            "skipped": int(result.skipped),
+            "projects": [
+                {
+                    "name": plan.name,
+                    "slug": plan.slug_to_use if plan.mode == "new" else plan.matched_slug,
+                    "mode": plan.mode,
+                    "added": plan.added,
+                    "updated": plan.updated,
+                    "kept": plan.kept,
+                    "removed": plan.removed,
+                }
+                for plan in plans
+            ],
+        }
+        try:
+            report = await run_in_threadpool(
+                _apply_sync, path, passphrase, modes, scope, master_key, user.id,
+                deps.client_ip(request), detail,
+            )
+        except core_bundle.BundleError as exc:
+            # 失败时**保留**上传件与展示件：用户可以改口令/改模式后重试
+            return _preview_page(request, token, meta, plans, selected=modes, error=f"导入失败：{exc}")
+    finally:
+        # 成功/失败都放锁：失败放锁 ⇒ 同一 token 可重试；成功随后 _remove_upload 再删件。
+        _release_apply(token)
 
     _remove_upload(token)
     params = [
@@ -583,11 +650,14 @@ async def apply_import(
     return _redirect("/projects?" + "&".join(params))
 
 
-def imported_summary(params: Mapping[str, str]) -> str:
+def imported_summary(params: Mapping[str, str], *, can_manage_projects: bool = False) -> str:
     """``/projects?imported=1&…`` → 中文摘要（口径照 ``core.ImportReport.summary()``）。
 
     **查询串里的文本绝不进页面**：这里只把若干计数参数按**严格整数**解析，非数字一律当 0；
     连备份目录也只用 ``backup=1`` 这个布尔开关（路径由服务端自己拼）。
+
+    **备份目录绝对路径只对具备 ``MANAGE_PROJECTS`` 的用户渲染**（评审 F2）：这台服务器的
+    数据目录路径不该让任意已登录用户读到。默认 ``False``（安全侧），非超管只看到「已备份」。
     """
     if params.get("imported") != "1":
         return ""
@@ -610,5 +680,8 @@ def imported_summary(params: Mapping[str, str]) -> str:
     if count("skipped"):
         parts.append(f"跳过 {count('skipped')} 条非法项")
     if params.get("backup") == "1":
-        parts.append(f"受影响项目的原数据已备份到 {paths.data_dir() / 'backups'} 下，可手工恢复")
+        if can_manage_projects:
+            parts.append(f"受影响项目的原数据已备份到 {paths.data_dir() / 'backups'} 下，可手工恢复")
+        else:
+            parts.append("受影响项目的原数据已备份，可联系管理员恢复")
     return "；".join(parts) if parts else "没有可导入的内容"

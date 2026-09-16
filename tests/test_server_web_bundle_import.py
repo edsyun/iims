@@ -27,6 +27,7 @@ import json
 import os
 import re
 import stat as stat_module
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -46,6 +47,7 @@ from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao import targets as targets_dao  # noqa: E402
 from iims_server.dao import users as users_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
+from iims_server.web import routes_bundle  # noqa: E402
 from tests.conftest import extract_csrf  # noqa: E402
 from tests.test_server_bundle_import import (  # noqa: E402
     PP,
@@ -886,3 +888,258 @@ def test_csrf_required_on_every_post(server_client, server_admin, tmp_path):
         follow_redirects=False,
     )
     assert apply_response.status_code == 400, apply_response.text
+
+
+# ---------- 11. 同一 token 的并发 apply：原子占用（评审 F1） ----------
+
+
+def test_concurrent_apply_with_same_token_imports_exactly_once(
+    server_client, server_admin, tmp_path, monkeypatch
+):
+    """**评审 F1 的核心回归**：双击「开始导入」不能复制出第二个项目。
+
+    两个线程并发 POST 同一 token（显式 ``mode:<id>=new``）→ **恰好一个 303 落库**
+    （项目 +1、``import_bundle`` 审计 1 行），另一个 200 中文且零副作用。
+
+    复现真实竞态：用一个 2 方屏障把**两个请求都钉在 ``apply`` 入口**——它们此刻已经越过
+    ``_load_upload`` 与 ``preview``，正是"双击"时两个请求会一起落库的窗口。有占用锁时只有
+    一个人能走到屏障（另一个在 claim 处被挡下），屏障超时后独自继续。
+    """
+    bundle = _build_bundle(tmp_path, "race", [_spec(
+        "并发项目", slug="p-src-cc", project_id="id-cc",
+        targets=[_target("门户系统-一", "https://a/")],
+    )])
+    _login_as(server_client, ADMIN, ADMIN_PASSWORD)
+    token = _token_of(_upload(server_client, bundle))
+    data = {
+        "csrf_token": _csrf(server_client, f"/projects/import/{token}"),
+        "passphrase": PP,
+        "mode:id-cc": "new",
+    }
+
+    barrier = threading.Barrier(2)
+    first_reached = threading.Event()
+    real_apply = routes_bundle._apply_sync
+
+    def gated_apply(*args, **kwargs):
+        first_reached.set()                  # 让主线程确定"first 已抢到占用、走到 apply"
+        try:
+            barrier.wait(timeout=2)          # 两个请求都到 apply 才一起放行
+        except threading.BrokenBarrierError:
+            pass                             # 有占用锁时只有一个人到，超时后独自继续
+        return real_apply(*args, **kwargs)
+
+    monkeypatch.setattr(routes_bundle, "_apply_sync", gated_apply)
+
+    outcomes: dict[str, httpx.Response] = {}
+
+    def post(name: str) -> None:
+        outcomes[name] = server_client.post(
+            f"/projects/import/{token}", data=data, follow_redirects=False
+        )
+
+    first = threading.Thread(target=post, args=("first",), daemon=True)
+    first.start()
+    assert first_reached.wait(timeout=10), "第一个请求没有走到 apply（占用/屏障没生效）"
+    second = threading.Thread(target=post, args=("second",), daemon=True)
+    second.start()
+    first.join(timeout=15)
+    second.join(timeout=15)
+    assert not first.is_alive() and not second.is_alive(), "请求线程没有结束"
+
+    codes = {name: response.status_code for name, response in outcomes.items()}
+    # 先断言"没有复制项目"：去掉占用锁后这里会红，消息带上状态码/项目数/审计行数
+    projects = _project_count()
+    audits = len(_audit_rows("import_bundle"))
+    assert projects == 1, (
+        f"同一 token 的并发 apply 复制出了第二个项目"
+        f"（状态码 {codes}，项目数 {projects}，审计 {audits} 行）"
+    )
+    assert audits == 1, f"并发 apply 写了 {audits} 行审计（状态码 {codes}）"
+
+    # 第一个抢到占用并落库；第二个被占用挡下
+    assert outcomes["first"].status_code == 303, outcomes["first"].text
+    assert outcomes["second"].status_code == 200, outcomes["second"].text
+    assert "正在处理中或已完成" in outcomes["second"].text
+
+
+def test_failed_apply_releases_the_claim_so_the_user_can_retry(
+    server_client, server_admin, tmp_path
+):
+    """**评审 F1 的可重试要求**：占用是一次性的——失败后同一 token 仍能成功落库。"""
+    bundle = _build_bundle(tmp_path, "retry", [_spec(
+        "重试项目", slug="p-src-rt", project_id="id-rt",
+        targets=[_target("门户系统-一", "https://a/")],
+    )])
+    _login_as(server_client, ADMIN, ADMIN_PASSWORD)
+    token = _token_of(_upload(server_client, bundle))
+    lock_path = _uploads_dir() / f"{token}.lock"
+
+    failed = server_client.post(
+        f"/projects/import/{token}",
+        data={"csrf_token": _csrf(server_client, f"/projects/import/{token}"),
+              "passphrase": "完全错误的口令", "mode:id-rt": "new"},
+        follow_redirects=False,
+    )
+    assert failed.status_code == 200, failed.text
+    assert "口令" in failed.text
+    assert _project_count() == 0
+    assert not lock_path.exists(), "apply 失败后必须放锁，否则重试永远拿到「正在处理中」"
+
+    retried = server_client.post(
+        f"/projects/import/{token}",
+        data={"csrf_token": _csrf(server_client, f"/projects/import/{token}"),
+              "passphrase": PP, "mode:id-rt": "new"},
+        follow_redirects=False,
+    )
+    assert retried.status_code == 303, retried.text
+    assert _project_count() == 1
+    assert not lock_path.exists(), "落库后锁文件必须消失"
+    assert not (_uploads_dir() / f"{token}.iims.json").exists(), "落库后上传件必须消失"
+    assert not (_uploads_dir() / f"{token}.preview.json").exists(), "落库后展示件必须消失"
+
+
+# ---------- 12. 展示件被篡改不改变落库（评审 F5） ----------
+
+
+def _tamper_sidecar(token: str, **changes) -> None:
+    """直接改落盘的 ``<token>.preview.json``（模拟攻击者拿到数据目录后的最坏情况）。"""
+    path = _uploads_dir() / f"{token}.preview.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for plan in data["plans"]:
+        plan.update(changes)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def test_tampered_sidecar_cannot_bypass_the_confirmation_gate(
+    server_client, server_admin, tmp_path
+):
+    """把展示件的 ``passwords_cleared`` 改成 0 → 不勾确认直接 POST **必须仍被拒**。
+
+    闸门看的是**第 4 步重算**的计划，不是展示件；库快照必须一字不变。
+    """
+    bundle = _build_bundle(tmp_path, "tamper-clear", [_spec(
+        "合并项目", slug="p-src-tc", project_id="id-tc",
+        instances=[_instance("缓存系统-空", "redis", "10.0.0.9", "")],
+    )])
+    _seed_local(
+        "合并项目", slug="p-local-tc", project_id="id-local-tc",
+        instances=[_instance("缓存系统-空", "redis", "10.0.0.9", "本地口令-乙")],
+    )
+    _login_as(server_client, ADMIN, ADMIN_PASSWORD)
+    token = _token_of(_upload(server_client, bundle))
+    assert CLEARED_HINT in server_client.get(f"/projects/import/{token}").text
+    _tamper_sidecar(token, passwords_cleared=0)
+
+    before = _db_snapshot()
+    response = server_client.post(
+        f"/projects/import/{token}",
+        data={"csrf_token": _csrf(server_client, f"/projects/import/{token}"),
+              "passphrase": PP, "mode:id-tc": "merge"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 200, (
+        f"篡改展示件的 passwords_cleared 绕过了二次确认闸门（得到 {response.status_code}）"
+    )
+    assert "确认" in response.text
+    assert _db_snapshot() == before, "篡改展示件的 passwords_cleared 绕过了二次确认闸门"
+
+
+def test_tampered_sidecar_mode_does_not_decide_the_apply_mode(
+    server_client, server_admin, tmp_path
+):
+    """把展示件的 ``mode`` 改成 ``new``，但提交 ``merge`` → 结果按 **merge**（不按展示件）。"""
+    bundle = _matching_world(tmp_path)
+    _login_as(server_client, ADMIN, ADMIN_PASSWORD)
+    token = _token_of(_upload(server_client, bundle))
+    _tamper_sidecar(token, mode="new")
+
+    response = server_client.post(
+        f"/projects/import/{token}",
+        data={"csrf_token": _csrf(server_client, f"/projects/import/{token}"),
+              "passphrase": PP, "mode:id-bundle": "merge"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303, response.text
+    assert _project_count() == 1, "按展示件的 new 行事就会多建一个项目"
+
+    rows = _audit_rows("import_bundle")
+    assert len(rows) == 1
+    detail = json.loads(rows[0]["detail_json"])
+    assert [item["mode"] for item in detail["projects"]] == ["merge"]
+
+
+# ---------- 13. 符号链接写穿（评审 F3）与错误文案（评审 F4） ----------
+
+
+def _pin_token(monkeypatch) -> str:
+    """把 token 钉成固定 uuid，好在**上传之前**预置同名符号链接。"""
+    fixed = "a" * 32
+    monkeypatch.setattr(routes_bundle.uuid, "uuid4", lambda: uuid.UUID(fixed))
+    return fixed
+
+
+@pytest.mark.parametrize("suffix", [".iims.json", ".preview.json"])
+def test_symlinked_upload_files_are_not_written_through(
+    server_client, server_admin, tmp_path, monkeypatch, suffix
+):
+    """预置符号链接 → 写入被拒（``O_NOFOLLOW``）、目标文件一字未改、200 中文不 500。"""
+    bundle = _build_bundle(tmp_path, "symlink", [_spec(
+        "甲项目", slug="p-src-sl", project_id="id-sl",
+        targets=[_target("门户系统-一", "https://a/")],
+    )])
+    _login_as(server_client, ADMIN, ADMIN_PASSWORD)
+    token = _pin_token(monkeypatch)
+
+    uploads = _uploads_dir()
+    uploads.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("外部原始内容", encoding="utf-8")
+    os.symlink(outside, uploads / f"{token}{suffix}")
+
+    response = _upload(server_client, bundle)
+    assert outside.read_text(encoding="utf-8") == "外部原始内容", "符号链接被写穿"
+    assert response.status_code == 200, response.text        # 不 500
+    assert "无法保存" in response.text
+    assert str(paths.data_dir()) not in response.text, "错误文案泄露了数据目录绝对路径"
+
+
+def test_upload_oserror_message_does_not_echo_the_exception_or_paths(
+    server_client, server_admin, monkeypatch
+):
+    """**评审 F4**：``OSError`` 原文（常含服务端绝对路径）绝不进页面，只记类型名。"""
+    async def boom(upload, path, limit):
+        raise OSError(28, "No space left on device", str(paths.data_dir() / "imports"))
+
+    monkeypatch.setattr(routes_bundle, "_save_upload", boom)
+    _login_as(server_client, ADMIN, ADMIN_PASSWORD)
+    response = server_client.post(
+        "/projects/import",
+        data={"csrf_token": _csrf(server_client), "passphrase": PP},
+        files={"file": ("b.iims.json", b"{}", "application/json")},
+        follow_redirects=False,
+    )
+    assert response.status_code == 200, response.text
+    assert "无法保存上传件" in response.text
+    assert "No space left on device" not in response.text
+    assert str(paths.data_dir()) not in response.text
+
+
+# ---------- 14. 备份路径只对超管可见（评审 F2） ----------
+
+
+def test_backup_path_in_summary_is_visible_only_to_manage_projects(
+    server_client, server_user, server_admin
+):
+    """``?imported=1&backup=1`` 的摘要：非超管看不到数据目录绝对路径，超管才看得到。"""
+    _login_as(server_client, "alice", USER_PASSWORD)
+    hidden = server_client.get("/projects?imported=1&created=1&backup=1")
+    assert hidden.status_code == 200, hidden.text
+    assert "已备份" in hidden.text
+    assert str(paths.data_dir()) not in hidden.text, "非超管看到了数据目录绝对路径"
+
+    _login_as(server_client, ADMIN, ADMIN_PASSWORD)
+    shown = server_client.get("/projects?imported=1&created=1&backup=1")
+    assert shown.status_code == 200, shown.text
+    assert str(paths.data_dir() / "backups") in shown.text
+
