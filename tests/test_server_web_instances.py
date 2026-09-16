@@ -41,7 +41,7 @@ from iims_server.dao import memberships as grants  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao import users as users_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
-from tests.conftest import extract_csrf  # noqa: E402
+from tests.conftest import extract_csrf, inline_event_handlers  # noqa: E402
 
 PASSWORD = "Secret123456"
 #: 页面三态文案（诊断口径见 routes_instances 的常量；这里刻意**另写一份**，
@@ -984,6 +984,83 @@ def test_audit(server_client, world):
     assert json.loads(rows["batch_instances"]["detail_json"]) == {"op": "disable", "hits": 1}
 
 
+def test_audit_password_changed_covers_all_five_input_paths(server_client, world):
+    """审计的 ``password_changed`` 必须如实反映**五种**输入路径（三态语义的唯一可观测出口）。
+
+    **评审实测的缺口**：把 ``routes_instances.py`` 里 ``password_changed`` 的三分支改成恒
+    ``True``，本模块 45 passed（含审计的 63 passed）**全绿**——当时只有"带新口令"这一条
+    被断言到（``test_audit`` 的 create/update 都是带口令），``False`` 的两条（留空不改 /
+    本来就无口令时勾清空）零覆盖。所以这条把五种路径一次钉全：
+
+    1. 新建带口令 → ``True``；
+    2. 编辑**留空**（未改）→ ``False``（且 ``changed`` 里不含 ``password``）；
+    3. 编辑**改了口令** → ``True``；
+    4. 勾「清空」（原本**有**口令）→ ``True``；
+    5. 勾「清空」（原本**没有**口令）→ ``False``（清空一个空口令不是变更）。
+
+    口径与计划偏差记录第 8 条一致：留空 → ``false``；显式清空 → 原来有口令才算 ``true``；
+    新口令 → ``true``（即使明文与旧值相同，也因为重新加密而算"变更"）。
+    """
+    alpha = world["alpha"]
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+
+    def flags(action: str) -> list:
+        return [
+            json.loads(row["detail_json"])["password_changed"]
+            for row in _audit_rows()
+            if row["action"] == action
+        ]
+
+    def update_audit() -> list[dict]:
+        return [row for row in _audit_rows() if row["action"] == "update_instance"]
+
+    # ① 新建带口令 → True
+    created = server_client.post(
+        _list_url(alpha),
+        data={"csrf_token": token, **_form(name="缓存系统-审计", password=PASSWORD)},
+        follow_redirects=False,
+    )
+    assert created.status_code == 303, created.text
+    instance_id = _instances_of(alpha)[0]["id"]
+    cipher_before = _instance_row(alpha, instance_id)["password_enc"]
+    assert cipher_before.startswith("v1.")
+    assert flags("create_instance") == [True]
+
+    def edit(**overrides):
+        response = server_client.post(
+            f"{_list_url(alpha)}/{instance_id}/edit",
+            data={"csrf_token": token, **_form(name="缓存系统-审计", **overrides)},
+            follow_redirects=False,
+        )
+        assert response.status_code == 303, response.text
+
+    # ② 编辑留空（未改）→ False，且密文逐字节不变、changed 里不含 password
+    edit(password="", host="10.0.0.9")
+    assert flags("update_instance") == [False]
+    assert "password" not in json.loads(update_audit()[-1]["detail_json"])["changed"]
+    assert _instance_row(alpha, instance_id)["password_enc"] == cipher_before
+
+    # ③ 编辑改了口令 → True
+    edit(password="换过的口令-2")
+    assert flags("update_instance") == [False, True]
+    cipher_after_change = _instance_row(alpha, instance_id)["password_enc"]
+    assert cipher_after_change != cipher_before
+
+    # ④ 勾「清空」（原本有口令）→ True
+    edit(password="", clear_password="1")
+    assert flags("update_instance") == [False, True, True]
+    assert _instance_row(alpha, instance_id)["password_enc"] == ""
+
+    # ⑤ 勾「清空」（原本就没口令）→ False
+    edit(password="", clear_password="1")
+    assert flags("update_instance") == [False, True, True, False]
+    assert _instance_row(alpha, instance_id)["password_enc"] == ""
+
+    # 整段跑完只有这 5 条审计动作（没有别的写操作混进来，flags 的下标才可信）
+    assert len(update_audit()) == 4
+
+
 @pytest.mark.parametrize(
     "needle",
     ["plaintext_before", "plaintext_after", "cipher_before", "cipher_after"],
@@ -1135,6 +1212,102 @@ def test_free_text_fields_are_escaped(server_client, world):
     form = server_client.get(f"{_list_url(alpha)}/{instance_id}/edit")
     assert "<script>" not in form.text
     assert "&#39;" in form.text or "&#34;" in form.text
+
+
+#: 模板自己写死的两个内联 confirm（**固定中文、零 Jinja 插值**，见 Task 10 评审 F1 与
+#: Task 12 评审修复 F1）：它们是本页唯一允许出现的内联事件处理器。任何**多出来的**
+#: （尤其是 ``aria-label`` 被 ``|safe`` 打破口后注入的 ``onerror=``）都会让断言红；
+#: 集合相等也顺带证明两个确认框**依然存在**（F1 要求"保留现有 UX"，不是删掉了事）。
+ALLOWED_INLINE_HANDLERS = {
+    ("form", "onsubmit", "return confirm('确定删除该数据库实例？该操作不可恢复。');"),
+    ("button", "onclick", "return confirm('确定删除所选数据库实例？该操作不可恢复。');"),
+}
+
+
+@pytest.mark.parametrize(
+    "payload,escaped",
+    [
+        ("<script>alert(1)</script>", "&lt;script&gt;alert(1)&lt;/script&gt;"),
+        ("\"'><img src=x onerror=alert(1)>", "&lt;img src=x onerror=alert(1)&gt;"),
+    ],
+    ids=["script", "img-onerror"],
+)
+def test_list_name_column_and_aria_label_are_autoescaped(server_client, world, payload, escaped):
+    """**名称列**（本页最显眼的输出面）必须走 autoescape，不能产生可执行标记。
+
+    评审实测缺口：原 ``test_free_text_fields_are_escaped`` 只把 payload 放在 ``note`` 上，
+    而 ``note`` **不显示在列表**（只在编辑表单）——给 ``project_instances.html`` 的
+    ``{{ row.name }}`` 加 ``|safe``，本模块照样 45 passed 全绿。所以这里把 payload 放进
+    **名称**，覆盖它出现的每一个位置：``td.instance-name``（文本）、选择框的 ``aria-label``
+    （**属性位置**——最容易被 ``|safe`` 打破口的地方）、以及分组标题 ``.tag``
+    （``system_of(name)`` 从名称派生，名称带 ``-`` 让标题也带上 payload）。
+    """
+    alpha = world["alpha"]
+    instance_id = _make_instance(alpha, payload + "-主库")
+    _login_as(server_client, "alice")
+    page = server_client.get(_list_url(alpha))
+    assert page.status_code == 200
+
+    # 正向：payload 真的渲染了，且是**转义后**的形态（不是被静默丢掉，那样断言语义就空了）
+    assert escaped in page.text, f"名称列没出现转义后的 payload：{escaped!r}"
+    # 反向：整页没有可执行形态（裸 <script / 裸 <img / 真标签上的 onerror 事件属性）
+    assert "<script" not in page.text, "名称列出现可执行的 <script>"
+    assert "<img" not in page.text, "名称列出现可执行的 <img>"
+    handlers = inline_event_handlers(page.text)
+    assert set(handlers) == ALLOWED_INLINE_HANDLERS, (
+        f"内联事件处理器集合与模板里的两个固定 confirm 不一致（多出来的就是注入的）：{handlers}"
+    )
+    assert payload not in page.text, "payload 原样出现在页面上（某个插值加了 |safe？）"
+
+    row = _row_by_id(page.text, instance_id)
+    label = re.search(r'aria-label="([^"]*)"', row["body"])
+    assert label, "数据行应有 aria-label 选择框"
+    assert not set(label.group(1)) & {'"', "'", "<", ">"}, (
+        f"aria-label 属性值里出现裸的引号/尖括号：{label.group(1)!r}"
+    )
+
+
+def test_edit_form_context_carries_no_password_material(server_client, world, monkeypatch):
+    """编辑表单的**模板上下文**里没有 ``password_enc``，也没有 ``DbInstance`` 本体。
+
+    **评审实测的事实**：``_form_page`` 原来把整只 ``DbInstance`` 递进模板上下文（模板当时
+    只用 ``instance.id``，所以**没有实际泄露**），但模块 docstring 声称"``password_enc``
+    从不进模板上下文"因此只对列表页成立。响应体断言（``test_password_never_appears_in_any_response``）
+    挡不住"上下文里有密文、只是模板暂时没渲染"这类将来会变成泄露的东西——所以这条**在渲染层
+    抓上下文**：把 ``routes_instances.render`` 换成记账的 spy，直接检查传进模板的字典。
+
+    顺带钉住"换成小 dict 之后模板仍然工作"：编辑表单的 ``action`` 必须指向这一行。
+    """
+    from iims_server.web import routes_instances
+
+    alpha = world["alpha"]
+    instance_id = _make_instance(alpha, "缓存系统-主库", password=PASSWORD)
+    ciphertext = _instance_row(alpha, instance_id)["password_enc"]
+    assert ciphertext.startswith("v1.")
+
+    captured: dict = {}
+    original_render = routes_instances.render
+
+    def spy_render(request, name, **context):
+        captured.update(context)
+        return original_render(request, name, **context)
+
+    monkeypatch.setattr(routes_instances, "render", spy_render)
+    _login_as(server_client, "alice")
+    page = server_client.get(f"{_list_url(alpha)}/{instance_id}/edit")
+    assert page.status_code == 200
+
+    # 非空跑：spy 必须真的抓到上下文（否则"没抓到也算过"）
+    assert captured, "没抓到模板上下文，spy 失效"
+    assert "password_enc" not in captured
+    assert not any(hasattr(value, "password_enc") for value in captured.values()), (
+        "模板上下文里仍有带 password_enc 的对象（DbInstance 本体）"
+    )
+    assert ciphertext not in repr(captured), "上下文里出现了这一行的密文"
+    # 密文也不该出现在响应体里（与上面那条互补：这条是"渲染后"的兜底）
+    assert "v1." not in page.text and ciphertext not in page.text
+    # 小 dict 之后模板照样拿得到 id：编辑表单的 action 指向这一行
+    assert f'action="/projects/{alpha}/instances/{instance_id}/edit"' in page.text
 
 
 def test_project_detail_links_to_instances(server_client, world):

@@ -13,8 +13,9 @@
 
 **密码（本任务的硬边界，规格 §8.4 / §A 第 6 条）**
 
-1. **明文与密文都永不回显**：列表页只显示三态文案（``password_enc`` 从不进模板上下文），
-   表单的密码框 ``value=""``。校验失败的 200 重渲染同样不回填口令。
+1. **明文与密文都永不回显**：列表页只显示三态文案；表单页也只把 ``{"id": …}`` 递进模板
+   （``password_enc`` 与 ``DbInstance`` 本体**从不进任何模板上下文**），表单的密码框
+   ``value=""``。校验失败的 200 重渲染同样不回填口令。
 2. **三条输入语义**（``_password_from_form``）：
    - 勾「清空密码」→ ``""``（**显式清空优先**：勾选时忽略输入框，与 Task 10 的项目 webhook
      表单同款）；
@@ -370,11 +371,17 @@ def _form_page(
     project: Project,
     *,
     mode: str,
-    instance: DbInstance | None = None,
+    record: DbInstance | None = None,
     raw: dict | None = None,
     error: str = "",
 ):
-    """新建 / 编辑共用 ``instance_form.html``（``mode`` 决定标题与提交地址）。"""
+    """新建 / 编辑共用 ``instance_form.html``（``mode`` 决定标题与提交地址）。
+
+    ⚠️ 递给模板的 ``instance`` **只有 ``id``**（一个小 dict，Jinja 的 ``instance.id``
+    走属性失败后的取值回退）。**绝不**把 ``DbInstance`` 本体递进模板上下文——它带
+    ``password_enc``，一旦哪天模板顺手渲染一个新字段，密文就漏到响应体里（模块 docstring
+    第 1 条"密文从不进模板上下文"因此对列表页与表单页**同时**成立）。
+    """
     kinds = [(kind, core_db_models.KIND_LABELS.get(kind, kind)) for kind in core_db_models.SUPPORTED_KINDS]
     return render(
         request,
@@ -382,8 +389,8 @@ def _form_page(
         active="projects",
         project=project,
         mode=mode,
-        instance=instance,
-        values=_form_values(raw, instance),
+        instance={"id": record.id} if record is not None else {"id": ""},
+        values=_form_values(raw, record),
         kinds=kinds,
         kind_values=[kind for kind, _ in kinds],
         error=error,
@@ -475,7 +482,11 @@ def create_instance(
         timeout_seconds=timeout_seconds,
         enabled=enabled,
         note=note,
-        # 新建表单不渲染「清空」，但显式提交时同样按"清空优先"处理（语义统一，见偏差记录）
+        # ⚠️ 新建路径**不接受也不渲染**「清空密码」（``create_instance`` 没有 ``clear_password``
+        # 形参，FastAPI 会忽略表单里多出来的这个字段）。这里恒填 ``""`` 只是让
+        # ``_form_values`` / ``_password_from_form`` 的输入形状与编辑路径一致；
+        # 手工提交 ``clear_password=1`` **被忽略**，落库的是输入框里的口令
+        # （新建语义下空串 = 不设置）。订正见本计划偏差记录第 4 条。
         clear_password="",
     )
     fields, error = _fields_from_form(raw)
@@ -540,7 +551,7 @@ def edit_instance_page(
     instance = instances_dao.get(scope, conn, project_id, instance_id)
     if instance is None:
         return _not_found(request)
-    return _form_page(request, project, mode="edit", instance=instance)
+    return _form_page(request, project, mode="edit", record=instance)
 
 
 @router.post("/projects/{project_id}/instances/{instance_id}/edit", dependencies=_REQUIRE_EDIT)
@@ -588,14 +599,14 @@ def update_instance(
     )
     fields, error = _fields_from_form(raw)
     if error:
-        return _form_page(request, project, mode="edit", instance=target, raw=raw, error=error)
+        return _form_page(request, project, mode="edit", record=target, raw=raw, error=error)
     assert fields is not None
 
     password_value = _password_from_form(raw, mode="edit")
     master_key = _master_key(password_value)
     if password_value and master_key is None:
         return _form_page(
-            request, project, mode="edit", instance=target, raw=raw, error=_KEY_UNREADABLE_ERROR
+            request, project, mode="edit", record=target, raw=raw, error=_KEY_UNREADABLE_ERROR
         )
 
     try:
@@ -613,7 +624,7 @@ def update_instance(
         return _not_found(request)
     except (instances_dao.ValidationError, instances_dao.DuplicateNameError) as exc:
         return _form_page(
-            request, project, mode="edit", instance=target, raw=raw, error=str(exc)
+            request, project, mode="edit", record=target, raw=raw, error=str(exc)
         )
 
     tracked = (

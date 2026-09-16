@@ -33,7 +33,7 @@ from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao import targets as targets_dao  # noqa: E402
 from iims_server.dao import users as users_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
-from tests.conftest import extract_csrf  # noqa: E402
+from tests.conftest import extract_csrf, inline_event_handlers  # noqa: E402
 
 PASSWORD = "Secret123456"
 
@@ -1027,6 +1027,59 @@ def test_edit_does_not_change_id(server_client, world):
 
 
 # ---------- 11. 详情页入口 ----------
+
+
+#: 模板自己写死的两个内联 confirm（**固定中文、零 Jinja 插值**，见 Task 10 评审 F1 与
+#: Task 12 评审修复 F1）：它们是本页唯一允许出现的内联事件处理器。任何**多出来的**
+#: （尤其是 ``aria-label`` 被 ``|safe`` 打破口后注入的 ``onerror=``）都会让断言红；
+#: 集合相等也顺带证明两个确认框**依然存在**。
+ALLOWED_INLINE_HANDLERS = {
+    ("form", "onsubmit", "return confirm('确定删除该检查项？该操作不可恢复。');"),
+    ("button", "onclick", "return confirm('确定删除所选检查项？该操作不可恢复。');"),
+}
+
+
+@pytest.mark.parametrize(
+    "payload,escaped",
+    [
+        ("<script>alert(1)</script>", "&lt;script&gt;alert(1)&lt;/script&gt;"),
+        ("\"'><img src=x onerror=alert(1)>", "&lt;img src=x onerror=alert(1)&gt;"),
+    ],
+    ids=["script", "img-onerror"],
+)
+def test_list_name_column_and_aria_label_are_autoescaped(server_client, world, payload, escaped):
+    """**名称列**（本页最显眼的输出面）必须走 autoescape，不能产生可执行标记。
+
+    评审实测缺口：Task 12 的原用例只把 payload 放在 ``note`` 上，而 ``note`` **不显示在
+    列表**——给列表的 ``{{ row.name }}`` 加 ``|safe``，整个模块照样全绿。检查项页同样有
+    这个面（名称 / URL / 备注都是自由文本），这里把 payload 放进**名称**，覆盖它出现的
+    每一个位置：``td.target-name``（文本）、选择框的 ``aria-label``（**属性位置**）、
+    以及分组标题 ``.tag``（``system_of(name)`` 从名称派生，名称带 ``-`` 让标题也带上 payload）。
+    """
+    alpha = world["alpha"]
+    target_id = _make_target(alpha, payload + "-门户")
+    _login_as(server_client, "alice")
+    page = server_client.get(_list_url(alpha))
+    assert page.status_code == 200
+
+    # 正向：payload 真的渲染了，且是**转义后**的形态（不是被静默丢掉，那样断言语义就空了）
+    assert escaped in page.text, f"名称列没出现转义后的 payload：{escaped!r}"
+    # 反向：整页没有可执行形态（裸 <script / 裸 <img）
+    assert "<script" not in page.text, "名称列出现可执行的 <script>"
+    assert "<img" not in page.text, "名称列出现可执行的 <img>"
+    # 属性位置：真标签上的内联事件处理器只允许模板那两个固定 confirm
+    handlers = inline_event_handlers(page.text)
+    assert set(handlers) == ALLOWED_INLINE_HANDLERS, (
+        f"内联事件处理器集合与模板里的两个固定 confirm 不一致（多出来的就是注入的）：{handlers}"
+    )
+    assert payload not in page.text, "payload 原样出现在页面上（某个插值加了 |safe？）"
+
+    row = _row_by_id(page.text, target_id)
+    label = re.search(r'aria-label="([^"]*)"', row["body"])
+    assert label, "数据行应有 aria-label 选择框"
+    assert not set(label.group(1)) & {'"', "'", "<", ">"}, (
+        f"aria-label 属性值里出现裸的引号/尖括号：{label.group(1)!r}"
+    )
 
 
 def test_project_detail_links_to_targets(server_client, world):

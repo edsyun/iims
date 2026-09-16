@@ -115,6 +115,33 @@ def extract_csrf(html: str) -> str:
     return html[start : html.index('"', start)]
 
 
+def inline_event_handlers(page_html: str) -> list[tuple[str, str, str]]:
+    """收出页面里**真标签**上的内联事件处理器：``[(标签名, 属性名, 属性值), …]``。
+
+    **唯一**一份实现（Task 11/12 的列表页转义用例都 import 它）。用标准库 ``html.parser``
+    而不是正则：被 autoescape 的属性值里 ``&gt;`` 不是字面 ``>``，正则 ``[^>]*`` 会跨过它
+    继续匹配到转义文本里的 ``onerror=`` ⇒ **假阳性**（实测踩到过）。HTMLParser 把标签与属性名
+    正确切开，只认真属性。
+
+    用途：断言"模板自己的固定 confirm 处理器之外，没有别的事件处理器"——``aria-label``
+    这类**属性位置**一旦被 ``|safe`` 打破口，注入的 ``onerror=`` 就会在这里现身。
+    """
+    from html.parser import HTMLParser
+
+    found: list[tuple[str, str, str]] = []
+
+    class _Collector(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            for name, value in attrs:
+                if name.startswith("on"):
+                    found.append((tag, name, value or ""))
+
+    parser = _Collector(convert_charrefs=True)
+    parser.feed(page_html)
+    parser.close()
+    return found
+
+
 @pytest.fixture
 def server_app(tmp_path, monkeypatch):
     """一套完整的服务端运行环境：临时目录 + 已迁移的库 + 密钥 + FastAPI 应用。
