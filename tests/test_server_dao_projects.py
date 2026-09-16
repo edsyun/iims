@@ -208,6 +208,54 @@ def test_reconcile_is_idempotent(server_conn, data_dir):
     assert projects_dao.reconcile(server_conn, now=_NOW) == projects_dao.ReconcileResult(0, 0, 0)
 
 
+def test_reconcile_second_run_does_not_write_json(server_conn, data_dir, monkeypatch):
+    """**评审 F1 / 非空跑证明**：第二次对账三项全 0 时**不调用** `save_projects`。
+
+    为什么不能只断言 `projects.json` 字节不变：内容确定时"多写一次"写出的字节也完全相同
+    （原子写 + 同样的字段顺序），字节断言**抓不到**这件事——实测把 `reconcile` 末尾的
+    `if materialized:` 去掉（无条件 `save_projects(merged)`），只靠字节断言的既有用例
+    全绿。所以这里直接计数写盘调用。
+    """
+    from iims.core import projects as core_projects
+
+    calls: list[list[str]] = []
+    real_save = core_projects.save_projects
+
+    def counting_save(items):
+        calls.append([project.slug for project in items])
+        return real_save(items)
+
+    monkeypatch.setattr(core_projects, "save_projects", counting_save)
+
+    # 三类一次凑齐，让第一次对账同时走采纳 / 物化 / 同步
+    core_projects.save_projects(
+        [
+            core_projects.Project(
+                slug="p-0001", name="json 独有", created_at=_TS, project_id="a" * 32
+            ),
+            core_projects.Project(
+                slug="p-0002", name="json 里的新名", created_at=_TS, project_id="b" * 32
+            ),
+        ]
+    )
+    _insert_project_row(server_conn, "p-0002", "b" * 32, "表里的旧名")
+    _insert_project_row(server_conn, "p-0003", "c" * 32, "表独有")
+    calls.clear()                                       # 上面的落盘是夹具，不算对账的写
+
+    first = projects_dao.reconcile(server_conn, now=_NOW)
+    assert (first.adopted, first.materialized, first.synced) == (1, 1, 1)
+    assert calls == [["p-0001", "p-0002", "p-0003"]]   # 第一次：物化时才写盘（且只写一次）
+
+    calls.clear()
+    json_before = (data_dir / "projects.json").read_bytes()
+
+    second = projects_dao.reconcile(server_conn, now=_NOW)
+
+    assert second == projects_dao.ReconcileResult(0, 0, 0)
+    assert calls == [], f"第二次对账不该写盘，实际调用了 {len(calls)} 次 save_projects"
+    assert (data_dir / "projects.json").read_bytes() == json_before
+
+
 def test_reconcile_never_clobbers_server_only_columns(server_conn, data_dir):
     """服务器独有的 `enabled` / `feishu_webhook_enc` 永远不被 json 覆盖。"""
     from iims.core import projects as core_projects
@@ -307,18 +355,29 @@ def test_create_rejects_duplicate_and_occupied_slug(server_conn):
     """两条失败路径各一例，且都是**中文领域错误**（不把 core 的异常直接漏给路由）。"""
     projects_dao.create(all_scope(), server_conn, name="甲", slug="p-0001")
 
-    with pytest.raises(projects_dao.ProjectExistsError) as duplicate:
+    with pytest.raises(projects_dao.ProjectWriteError) as duplicate:
         projects_dao.create(all_scope(), server_conn, name="甲副本", slug="p-0001")
     assert "项目标识已存在：p-0001" in str(duplicate.value)
 
     from iims.core import projects as core_projects
 
     core_projects.project_dir("p-0002").mkdir(parents=True, exist_ok=True)
-    with pytest.raises(projects_dao.ProjectExistsError) as occupied:
+    with pytest.raises(projects_dao.ProjectWriteError) as occupied:
         projects_dao.create(all_scope(), server_conn, name="乙", slug="p-0002")
     assert "已被磁盘上的目录占用：p-0002" in str(occupied.value)
     # 失败没有留下半行
     assert _row(server_conn, "p-0002") is None
+
+
+def test_create_rejects_illegal_slug_as_project_write_error(server_conn):
+    """**评审 Minor-7**：`ProjectWriteError` 覆盖的第二类失败——slug 本身非法。
+
+    旧名 `ProjectExistsError` 会把"项目标识非法：a/b"报成"已经存在"，误导调用方；
+    改名后这里把两类失败都钉在同一个（语义正确的）异常上。
+    """
+    with pytest.raises(projects_dao.ProjectWriteError) as excinfo:
+        projects_dao.create(all_scope(), server_conn, name="斜杠", slug="a/b")
+    assert "项目标识非法：a/b" in str(excinfo.value)
 
 
 def test_create_rejects_blank_name_in_chinese(server_conn):
@@ -383,6 +442,42 @@ def test_update_metadata_keeps_slug_and_project_id(server_conn, data_dir):
     entry = _json_entry(data_dir, created.slug)
     assert entry["name"] == "新名" and entry["project_id"] == created.project_id
     assert (entry["customer"], entry["note"]) == ("新客户", "新备注")
+
+
+def test_update_metadata_writes_json_before_table(server_conn, data_dir, monkeypatch):
+    """**评审 F2 / 非空跑证明**：`update_metadata` 的写序必须是"先 json、后刷表"。
+
+    实测把两步交换（先刷表后写 json）后**没有任何用例变红**（29 passed 全绿），而偏差记录
+    却声称这条失败方向"已写进 docstring"——声称有、实际没有守卫。这里让**第二步（刷表）
+    失败**，把失败方向钉死：json 已是新名、表还是旧名，下一次 `reconcile` 把表补齐
+    （= 表落后于 json，可自愈；交换顺序则 json 与表都还是旧名，本用例立刻红）。
+    """
+    from contextlib import contextmanager
+
+    created = projects_dao.create(all_scope(), server_conn, name="旧名")
+
+    @contextmanager
+    def _fail(conn):
+        raise RuntimeError("模拟刷表那步失败")
+        yield  # pragma: no cover —— 只是为了让它是生成器
+
+    real_transaction = projects_dao.db.transaction
+    monkeypatch.setattr(projects_dao.db, "transaction", _fail)
+    with pytest.raises(RuntimeError):
+        projects_dao.update_metadata(all_scope(), server_conn, created.slug, name="新名")
+    monkeypatch.setattr(projects_dao.db, "transaction", real_transaction)
+
+    # ① json 先写：已经是新名；② 表后刷且失败：还是旧名
+    assert _json_entry(data_dir, created.slug)["name"] == "新名"
+    assert _row(server_conn, created.slug)["name"] == "旧名"
+    assert _row(server_conn, created.slug)["project_id"] == created.project_id  # 身份没丢
+
+    # 失败方向 = 表落后于 json：下一步对账把它收敛成新名
+    result = projects_dao.reconcile(server_conn, now=_NOW)
+
+    assert result.synced == 1
+    assert _row(server_conn, created.slug)["name"] == "新名"
+    assert projects_dao.reconcile(server_conn, now=_NOW) == projects_dao.ReconcileResult(0, 0, 0)
 
 
 def test_update_metadata_enabled_and_blank_name(server_conn):

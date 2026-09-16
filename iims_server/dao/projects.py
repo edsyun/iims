@@ -19,7 +19,9 @@ DDL 没有 DB 默认值，所以**每条 INSERT 都自带两个时间戳、每�
 ``updated_at``**——漏写直接 ``IntegrityError``（Task 1 评审第 3 条）。
 
 行级防线：带 scope 的函数把 ``scope`` 放在**第一个位置参数且无默认值**（防线 1）；
-`scope.require()` 先跑，越权与不存在都表现成 ``PermissionError``/``None``，不泄露存在性。
+`scope.require()` 先跑，越权与不存在都表现成 ``PermissionError``/``None``，不泄露存在性
+（**唯一的第三种表现是 `delete` 未命中返回 `False`**：它照样先跑 `scope.require()`，
+越权仍是 ``PermissionError``，只有"不受限 + 确实没有这一行"才走到 ``False``）。
 **唯一的例外是 `create`**：建项目是**全局**动作，路由层用全局能力 ``MANAGE_PROJECTS``
 把关，所以它的 scope **不参与行级过滤**；保留这个参数是为了 DAO 形状统一，以及给将来
 "只能在自己的项目组里建项目"（若真出现）留落点。
@@ -39,7 +41,7 @@ from .scope import Scope
 
 __all__ = [
     "WEBHOOK_RECORD_ID",
-    "ProjectExistsError",
+    "ProjectWriteError",
     "ProjectNotFoundError",
     "SecretKeyUnavailableError",
     "ReconcileResult",
@@ -58,8 +60,17 @@ __all__ = [
 WEBHOOK_RECORD_ID = "feishu_webhook"
 
 
-class ProjectExistsError(Exception):
-    """项目写不进去：slug 已被注册表/目录占用（沿用 core 的中文文案）。"""
+class ProjectWriteError(Exception):
+    """项目写不进去（沿用 core 的中文文案）。
+
+    **涵盖两类失败**，所以刻意不叫 ``ProjectExistsError``（那会把第一类误导成"已存在"）：
+
+    1. **slug 非法**：``is_safe_slug()`` 不过（如 ``a/b``）——``create(slug=...)`` 显式传值时才会出现；
+    2. **slug 不可用**：已被注册表占用（``项目标识已存在：…``）或已被磁盘目录占用
+       （``项目标识已被磁盘上的目录占用：…``）。
+
+    路由层只需按"中文可操作错误"呈现（Task 10：重渲染 200），不必区分两者。
+    """
 
 
 class ProjectNotFoundError(PermissionError):
@@ -264,7 +275,13 @@ def create(
 
     失败方向：先由 core 落盘（目录 + json），再插行。若进程在两次写之间被杀，
     结果是"json 有、表没有"→ 下次启动的 `reconcile` 会把行补上（自愈）。
-    名称空 → ``ValueError``；slug 冲突/目录被占用 → `ProjectExistsError`（中文文案）。
+    名称空 → ``ValueError``；slug 非法 / 冲突 / 目录被占用 → `ProjectWriteError`（中文文案）。
+
+    ⚠️ **半失败（抛异常但 json/目录已经落盘）之后，请勿在本进程内重试**：单看
+    "表里没有这个 slug" 会以为没建过，于是以**新的 slug** 再建一次 —— json 里因此
+    多出一个孤儿项目，下次启动的 `reconcile` 会把它一并采纳，表现为"重复项目"。
+    正确处置：**重启进程**（`reconcile` 会把孤儿补进表并恢复一致），或先跑一次对账
+    再决定是否重试。这也正是"半失败可自愈"的方向只对**下一次启动**成立的原因。
     """
     name = (name or "").strip()
     if not name:
@@ -274,7 +291,7 @@ def create(
             name, slug=slug, customer=customer, note=note
         )
     except core_projects.ProjectError as exc:
-        raise ProjectExistsError(str(exc)) from exc
+        raise ProjectWriteError(str(exc)) from exc
 
     ts = now_text(now)
     with db.transaction(conn):
