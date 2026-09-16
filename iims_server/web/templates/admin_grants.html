@@ -13,12 +13,18 @@
   <form method="post" action="/admin/grants" class="form grid-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="field"><span>用户</span>
+      {# 下拉**不含超管**（超管可见全部项目，给项目角色是冗余且误导）。
+         路由本身仍接受任何合法 user_id——这里只是不给无效选项。 #}
       <select name="user_id" required>
         {% for row in users %}<option value="{{ row.id }}">{{ row.username }}</option>{% endfor %}
       </select>
     </label>
-    <label class="field"><span>项目标识</span>
-      <input name="project_id" placeholder="如 p-0001" required>
+    <label class="field"><span>项目</span>
+      {# value 是 **slug**（membership.project_id 的口径），显示「项目名（slug）」。
+         兜底 option 见 _grants_page：表格里有、项目表里没有的 slug 也必须在列。 #}
+      <select name="project_id" required>
+        {% for option in project_options %}<option value="{{ option.value }}">{{ option.label }}</option>{% endfor %}
+      </select>
     </label>
     <label class="field"><span>角色</span>
       <select name="role_code" required>
@@ -27,7 +33,7 @@
     </label>
     <button type="submit" class="btn primary">保存授权</button>
   </form>
-  <p class="muted">S1 尚未建项目表（S2 才建），所以这里手输项目标识；S2 起会换成项目下拉。</p>
+  <p class="muted">项目下拉列出全部项目（含已停用）；停用只影响巡检，不影响授权。</p>
 </section>
 
 <section class="card">

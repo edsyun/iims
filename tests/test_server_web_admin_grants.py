@@ -22,11 +22,58 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
+from iims.core import auth as core_auth  # noqa: E402
 from iims_server import db, paths  # noqa: E402
 from iims_server.dao import audit as audit_dao  # noqa: E402
 from iims_server.dao import memberships as grants  # noqa: E402
+from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao import users as users_dao  # noqa: E402
+from iims_server.dao.scope import all_scope  # noqa: E402
 from tests.conftest import extract_csrf  # noqa: E402
+
+#: 本模块默认项目的 slug。**显式指定**而不是让 ``core`` 分配 ``p-000N``：
+#: 断言里到处写这个字面量，自动生成的 slug 会随夹具里先建了几个项目而漂移。
+DEFAULT_SLUG = "p-0001"
+
+
+@pytest.fixture
+def world(server_app, server_admin):
+    """授权页的基本世界：一个真实项目 + 一个造项目的工厂。
+
+    授权页的项目下拉来自 ``project`` 表，所以用例必须先有项目行——只 POST 一个
+    字符串 slug 的时代（S1）结束了。
+
+    刻意**不**预建普通用户（``alice`` / ``bob`` 由需要它们的用例自己建）：
+    用户下拉里"有哪些用户"是本模块好几条用例的断言对象，多一个就多一处噪声。
+    """
+
+    def make_project(name: str, *, slug: str | None = None, enabled: bool = True):
+        conn = db.connect(paths.db_file())
+        try:
+            project = projects_dao.create(all_scope(), conn, name=name, slug=slug)
+            if not enabled:
+                project = projects_dao.update_metadata(
+                    all_scope(), conn, project.slug, enabled=False
+                )
+            return project
+        finally:
+            conn.close()
+
+    return {"project": make_project("演示项目", slug=DEFAULT_SLUG), "make_project": make_project}
+
+
+def _make_user(username: str, *, is_superadmin: bool = False):
+    """直接走 DAO 建用户（本模块只关心下拉里有什么，不走建号页面）。"""
+    conn = db.connect(paths.db_file())
+    try:
+        return users_dao.create(
+            conn,
+            username=username,
+            password_record=core_auth.make_password_record("Secret123456"),
+            is_superadmin=is_superadmin,
+        )
+    finally:
+        conn.close()
 
 
 def _token(client) -> str:
@@ -41,7 +88,7 @@ def _all_grants() -> list:
     return rows
 
 
-def _post_grant(client, user_id: str, *, project_id: str = "p-0001", role_code: str = "viewer"):
+def _post_grant(client, user_id: str, *, project_id: str = DEFAULT_SLUG, role_code: str = "viewer"):
     """以当前登录超管的身份授权（每次现取隐藏域 token）。"""
     return client.post(
         "/admin/grants",
@@ -118,7 +165,7 @@ def test_all_write_routes_require_superadmin(server_client, server_user, login):
 # ---------- 授权 / 改授 / 收回 ----------
 
 
-def test_grant_form_offers_only_project_roles(server_client, server_admin, login):
+def test_grant_form_offers_only_project_roles(server_client, server_admin, login, world):
     """下拉里只有三个**项目**角色：超管是用户级标志，库层还有 CHECK 兜底。"""
     admin, password = server_admin
     login(admin.username, password)
@@ -128,7 +175,193 @@ def test_grant_form_offers_only_project_roles(server_client, server_admin, login
         assert f'value="{code}"' in page
 
 
-def test_grant_then_see_it_on_page(server_client, server_admin, server_user, login):
+# ---------- Task 14：项目标识改成下拉 + 用户下拉过滤超管 ----------
+
+
+def _select_options(page: str, name: str) -> list[tuple[str, str]]:
+    """页面里某个 ``<select name="…">`` 的 ``[(value, 显示文本), …]``。
+
+    用标准库 ``html.parser`` 而不是正则：``admin_grants.html`` 的表格里也有 ``<option>``
+    之外的同形文本，且转义过的属性值会让 ``[^>]*`` 之类的正则跨标签匹配（Task 11 的
+    转义护栏已经吃过这个亏）。只收**目标 select 内部**的 option。
+    """
+    from html.parser import HTMLParser
+
+    class _Collector(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__(convert_charrefs=True)
+            self.in_target = False
+            self.options: list[tuple[str, str]] = []
+            self._current: str | None = None
+            self._text: list[str] = []
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == "select":
+                self.in_target = attrs.get("name") == name
+            elif tag == "option" and self.in_target:
+                self._current = attrs.get("value", "")
+                self._text = []
+
+        def handle_data(self, data):
+            if self._current is not None:
+                self._text.append(data)
+
+        def handle_endtag(self, tag):
+            if tag == "select" and self.in_target:
+                self.in_target = False
+            elif tag == "option" and self._current is not None:
+                self.options.append((self._current, "".join(self._text).strip()))
+                self._current = None
+
+    parser = _Collector()
+    parser.feed(page)
+    parser.close()
+    return parser.options
+
+
+def test_project_select_lists_all_projects_for_superadmin(server_client, server_admin, login, world):
+    """项目下拉必须来自 ``project`` 表：显示「项目名（slug）」、``value`` 是 **slug**。
+
+    三个要点一次钉住：
+
+    1. ``value`` 是 **slug**（``membership.project_id`` 的口径），**不是** ``Project.project_id``
+       （uuid4 hex）——两者都在 ``Project`` 上，写错会"页面看着对、授权落到另一个项目"；
+    2. **停用项目仍在**：停用是"不再巡检"，不是"不能再授权"，过滤掉会让运维没法给停用项目
+       补人；
+    3. 显示文本同时含项目名与 slug（只显示 uuid / 只显示名字都不是本计划的口径）。
+    """
+    admin, password = server_admin
+    project = world["project"]
+    disabled = world["make_project"]("停用项目", enabled=False)
+    login(admin.username, password)
+
+    page = server_client.get("/admin/grants").text
+    options = _select_options(page, "project_id")
+    values = [value for value, _ in options]
+    assert project.slug in values, f"项目下拉里没有 {project.slug}：{options}"
+    assert disabled.slug in values, f"停用项目被过滤掉了：{options}"
+    assert project.project_id not in values, (
+        f"下拉的 value 用了 project_id（uuid）而不是 slug：{options}"
+    )
+
+    labels = dict(options)
+    assert labels[project.slug] == f"{project.name}（{project.slug}）", labels
+    assert labels[disabled.slug] == f"停用项目（{disabled.slug}）", labels
+
+
+def test_grant_still_works_with_a_project_from_the_table(
+    server_client, server_admin, server_user, login, world
+):
+    """**端到端**口径：把下拉里的 slug POST 上去，被授权人必须**真的看得见**那个项目。
+
+    只断言 303 / 表里有行不够——那两种断言在"下拉 value 换成 uuid"时照样绿（会写进一行
+    ``project_id=<uuid>`` 的授权），而对那个用户毫无作用。所以这里三段都钉：
+
+    1. 提交的值**来自页面上真实存在的 option**（下拉没做/口径换了 → 立刻红）；
+    2. ``membership.project_id`` 存的就是它；
+    3. 被授权人自己的会话里，``/projects`` 列表真的出现这个项目（**端到端**）。
+    """
+    admin, password = server_admin
+    user, user_password = server_user
+    project = world["project"]
+    login(admin.username, password)
+    option_values = [value for value, _ in _select_options(server_client.get("/admin/grants").text, "project_id")]
+    assert project.slug in option_values, f"下拉里没有这个项目：{option_values}"
+    assert project.project_id not in option_values, (
+        f"下拉的 value 用了 project_id（uuid）而不是 slug：{option_values}"
+    )
+    assert _post_grant(server_client, user.id, project_id=project.slug, role_code="viewer").status_code == 303
+
+    conn = db.connect(paths.db_file())
+    assert grants.role_of(conn, user.id, project.slug) == "viewer"
+    conn.close()
+
+    # 退出超管、以被授权人身份登录：项目必须出现在他的项目列表里
+    logout_token = extract_csrf(server_client.get("/me").text)
+    assert (
+        server_client.post(
+            "/logout", data={"csrf_token": logout_token}, follow_redirects=False
+        ).status_code
+        == 303
+    )
+    login(user.username, user_password)
+    listing = server_client.get("/projects")
+    assert listing.status_code == 200
+    assert project.slug in listing.text, "授权后该用户仍看不到这个项目——slug 口径对不上？"
+
+
+def test_superusers_are_not_offered_in_the_user_select(server_client, server_admin, login, world):
+    """用户下拉里没有超管（超管可见全部项目，给项目角色是冗余且误导）。
+
+    但这只是"不给无效选项"：**路由仍接受任何合法 user_id**（服务端语义不变）——
+    下面紧接着断言"给超管授权仍会成功"，把这条分工钉在用例里，而不是只写在偏差记录。
+    """
+    admin, password = server_admin
+    extra_super = _make_user("root2", is_superadmin=True)
+    normal = _make_user("bob")
+    login(admin.username, password)
+
+    options = _select_options(server_client.get("/admin/grants").text, "user_id")
+    values = [value for value, _ in options]
+    assert normal.id in values, f"普通用户没出现在下拉里：{options}"
+    assert admin.id not in values, f"超管 {admin.username} 出现在用户下拉里：{options}"
+    assert extra_super.id not in values, f"超管 {extra_super.username} 出现在用户下拉里：{options}"
+
+    # 路由本身不按 is_superadmin 过滤：POST 一个超管 id 仍然成功（只是页面不给这个选项）
+    assert _post_grant(server_client, admin.id).status_code == 303
+    conn = db.connect(paths.db_file())
+    assert grants.role_of(conn, admin.id, DEFAULT_SLUG) == "viewer"
+    conn.close()
+
+
+def test_membership_with_unknown_project_still_renders_and_can_be_revoked(
+    server_client, server_admin, server_user, login, world
+):
+    """兜底路径：membership 指向一个**项目表里没有**的 slug（历史/手工数据）。
+
+    表格照原样显示那一行（收不回、改不了才是最糟的），下拉里补一个同名 option，
+    收回按钮照常工作。直接走 DAO 造这行——路由已经不允许写未知项目了（见下一条）。
+    """
+    admin, password = server_admin
+    user, _ = server_user
+    conn = db.connect(paths.db_file())
+    grants.grant(conn, user_id=user.id, project_id="p-ghost", role_code="viewer")
+    conn.close()
+
+    login(admin.username, password)
+    page = server_client.get("/admin/grants").text
+    assert "p-ghost" in page, "未知项目的授权行没有渲染出来"
+    values = [value for value, _ in _select_options(page, "project_id")]
+    assert "p-ghost" in values, f"下拉里没有给未知项目补兜底 option：{values}"
+    assert DEFAULT_SLUG in values, f"兜底 option 挤掉了真实项目：{values}"
+
+    response = server_client.post(
+        f"/admin/grants/{user.id}/revoke",
+        data={"csrf_token": _token(server_client), "project_id": "p-ghost"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert _all_grants() == []
+
+
+def test_grant_rejects_unknown_project_id(server_client, server_admin, server_user, login, world):
+    """POST 一个项目表里没有的 slug → **200 中文错误**，且不写授权。
+
+    下拉的约束只是体验（``required`` / option 集合），真实浏览器之外的客户端可以随便 POST，
+    所以校验必须在服务端。刻意不用 404：S2 的 404 口径是"越权/不存在按字节一致"，
+    而这里是**超管页面上的表单校验失败**，与"用户不存在"同一档 → 200 原地重渲染。
+    """
+    admin, password = server_admin
+    user, _ = server_user
+    login(admin.username, password)
+    response = _post_grant(server_client, user.id, project_id="p-nope")
+    assert response.status_code == 200, response.status_code
+    assert "项目不存在" in response.text
+    assert _all_grants() == []
+
+
+def test_grant_then_see_it_on_page(server_client, server_admin, server_user, login, world):
     admin, password = server_admin
     user, _ = server_user
     login(admin.username, password)
@@ -137,23 +370,23 @@ def test_grant_then_see_it_on_page(server_client, server_admin, server_user, log
         data={
             "csrf_token": _token(server_client),
             "user_id": user.id,
-            "project_id": "p-0001",
+            "project_id": DEFAULT_SLUG,
             "role_code": "operator",
         },
         follow_redirects=False,
     )
     assert response.status_code == 303
     conn = db.connect(paths.db_file())
-    assert grants.role_of(conn, user.id, "p-0001") == "operator"
+    assert grants.role_of(conn, user.id, DEFAULT_SLUG) == "operator"
     conn.close()
     page = server_client.get("/admin/grants").text
-    assert "p-0001" in page
+    assert DEFAULT_SLUG in page
     # 「用户」列必须是用户名，不是裸 UUID（id 退到 title 里）；选择框的 option 是 value=id，
     # 所以这里连同标签一起断言，避免被"下拉里本来就有 alice"蒙混过去
     assert f'title="{user.id}">alice<' in page
 
 
-def test_regrant_changes_role(server_client, server_admin, server_user, login):
+def test_regrant_changes_role(server_client, server_admin, server_user, login, world):
     admin, password = server_admin
     user, _ = server_user
     login(admin.username, password)
@@ -163,27 +396,30 @@ def test_regrant_changes_role(server_client, server_admin, server_user, login):
             data={
                 "csrf_token": _token(server_client),
                 "user_id": user.id,
-                "project_id": "p-0001",
+                "project_id": DEFAULT_SLUG,
                 "role_code": role,
             },
             follow_redirects=False,
         )
         assert response.status_code == 303
     conn = db.connect(paths.db_file())
-    assert grants.role_of(conn, user.id, "p-0001") == "project_admin"
+    assert grants.role_of(conn, user.id, DEFAULT_SLUG) == "project_admin"
     assert len(grants.list_for_user(conn, user.id)) == 1
     conn.close()
 
 
 def test_grant_rejects_superadmin_role_and_bad_project(
-    server_client, server_admin, server_user, login
+    server_client, server_admin, server_user, login, world
 ):
     """校验失败 → 200 原地重渲染（400 只留给 CSRF），且一行授权都没写进去。"""
     admin, password = server_admin
     user, _ = server_user
     login(admin.username, password)
     for payload, message in (
-        ({"user_id": user.id, "project_id": "p-0001", "role_code": "superadmin"}, "项目角色只能是"),
+        (
+            {"user_id": user.id, "project_id": DEFAULT_SLUG, "role_code": "superadmin"},
+            "项目角色只能是",
+        ),
         ({"user_id": user.id, "project_id": "", "role_code": "viewer"}, "项目标识不能为空"),
     ):
         response = server_client.post(
@@ -195,7 +431,7 @@ def test_grant_rejects_superadmin_role_and_bad_project(
     assert _all_grants() == []
 
 
-def test_grant_rejects_unknown_user(server_client, server_admin, login):
+def test_grant_rejects_unknown_user(server_client, server_admin, login, world):
     admin, password = server_admin
     login(admin.username, password)
     response = server_client.post(
@@ -203,7 +439,7 @@ def test_grant_rejects_unknown_user(server_client, server_admin, login):
         data={
             "csrf_token": _token(server_client),
             "user_id": "no-such-user",
-            "project_id": "p-0001",
+            "project_id": DEFAULT_SLUG,
             "role_code": "viewer",
         },
     )
@@ -214,7 +450,7 @@ def test_grant_rejects_unknown_user(server_client, server_admin, login):
 
 
 def test_grant_survives_user_deleted_between_check_and_write(
-    server_client, server_admin, server_user, login, monkeypatch
+    server_client, server_admin, server_user, login, monkeypatch, world
 ):
     """查到的用户在**写入那一刻**已被删掉（外键冲突）→ 200 + 中文原因，不是 500。
 
@@ -243,24 +479,24 @@ def test_grant_survives_user_deleted_between_check_and_write(
     assert _all_grants() == []
 
 
-def test_revoke_removes_grant(server_client, server_admin, server_user, login):
+def test_revoke_removes_grant(server_client, server_admin, server_user, login, world):
     admin, password = server_admin
     user, _ = server_user
     conn = db.connect(paths.db_file())
-    grants.grant(conn, user_id=user.id, project_id="p-0001", role_code="viewer")
+    grants.grant(conn, user_id=user.id, project_id=DEFAULT_SLUG, role_code="viewer")
     conn.close()
 
     login(admin.username, password)
     response = server_client.post(
         f"/admin/grants/{user.id}/revoke",
-        data={"csrf_token": _token(server_client), "project_id": "p-0001"},
+        data={"csrf_token": _token(server_client), "project_id": DEFAULT_SLUG},
         follow_redirects=False,
     )
     assert response.status_code == 303
     assert _all_grants() == []
 
 
-def test_grant_and_revoke_are_audited(server_client, server_admin, server_user, login):
+def test_grant_and_revoke_are_audited(server_client, server_admin, server_user, login, world):
     admin, password = server_admin
     user, _ = server_user
     login(admin.username, password)
@@ -270,7 +506,7 @@ def test_grant_and_revoke_are_audited(server_client, server_admin, server_user, 
             data={
                 "csrf_token": _token(server_client),
                 "user_id": user.id,
-                "project_id": "p-0001",
+                "project_id": DEFAULT_SLUG,
                 "role_code": "viewer",
             },
             follow_redirects=False,
@@ -280,7 +516,7 @@ def test_grant_and_revoke_are_audited(server_client, server_admin, server_user, 
     assert (
         server_client.post(
             f"/admin/grants/{user.id}/revoke",
-            data={"csrf_token": _token(server_client), "project_id": "p-0001"},
+            data={"csrf_token": _token(server_client), "project_id": DEFAULT_SLUG},
             follow_redirects=False,
         ).status_code
         == 303
@@ -291,14 +527,19 @@ def test_grant_and_revoke_are_audited(server_client, server_admin, server_user, 
     assert "grant_project" in actions and "revoke_project" in actions
 
 
-def test_grants_require_csrf(server_client, server_admin, server_user, login):
+def test_grants_require_csrf(server_client, server_admin, server_user, login, world):
     """授权是风险最高的操作，CSRF 必须挡住（400，且不落库）。"""
     admin, password = server_admin
     user, _ = server_user
     login(admin.username, password)
     response = server_client.post(
         "/admin/grants",
-        data={"csrf_token": "bad", "user_id": user.id, "project_id": "p-0001", "role_code": "viewer"},
+        data={
+            "csrf_token": "bad",
+            "user_id": user.id,
+            "project_id": DEFAULT_SLUG,
+            "role_code": "viewer",
+        },
     )
     assert response.status_code == 400
     assert _all_grants() == []
@@ -433,7 +674,9 @@ def test_audit_page_falls_back_when_user_is_gone(server_client, server_admin, lo
     assert "用户 · 已删除用户" in page  # reset_password 没有名字可回退
 
 
-def test_audit_page_membership_falls_back_to_detail_username(server_client, server_admin, login):
+def test_audit_page_membership_falls_back_to_detail_username(
+    server_client, server_admin, login, world
+):
     """``membership`` 审计的 object_id 也是**用户** id（项目在 ``project_id`` 列）：
     用户被删后同样按 detail 回退到用户名——既不显示裸 id，也不该是「已删除用户」。"""
     admin, password = server_admin
@@ -447,7 +690,7 @@ def test_audit_page_membership_falls_back_to_detail_username(server_client, serv
     assert "授权 · bob" in page
 
 
-def test_audit_page_shows_chinese_action_labels(server_client, server_admin, server_user, login):
+def test_audit_page_shows_chinese_action_labels(server_client, server_admin, server_user, login, world):
     """「操作」列显示中文（AGENTS §2：面向用户的文案一律中文），英文动作码不出现在页面上。"""
     admin, password = server_admin
     user, _ = server_user
@@ -458,7 +701,7 @@ def test_audit_page_shows_chinese_action_labels(server_client, server_admin, ser
     assert "grant_project" not in page
 
 
-def test_audit_page_shows_source_ip(server_client, server_admin, server_user, login):
+def test_audit_page_shows_source_ip(server_client, server_admin, server_user, login, world):
     """「来源 IP」列必须有真实数据：授权/收回的审计漏了 ``ip=`` 时它是空串。
 
     TestClient 的对端名就是 ``testclient``。只断言"页面里有 testclient"不够（登录审计本身
@@ -471,3 +714,4 @@ def test_audit_page_shows_source_ip(server_client, server_admin, server_user, lo
     page = server_client.get("/admin/audit").text
     row = page.split("授予项目角色", 1)[1].split("</tr>", 1)[0]
     assert "testclient" in row
+

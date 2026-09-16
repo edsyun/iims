@@ -23,9 +23,11 @@ from .. import auth as server_auth
 from .. import rbac
 from ..dao import audit as audit_dao
 from ..dao import memberships as grants
+from ..dao import projects as projects_dao
 from ..dao import sessions as sessions_dao
 from ..dao import settings as settings_dao
 from ..dao import users as users_dao
+from ..dao.scope import all_scope
 from ..models import PROJECT_ROLES, AuditEntry, User
 from . import deps
 from .rendering import render
@@ -280,16 +282,43 @@ def _grants_page(request: Request, conn: sqlite3.Connection, *, error: str = "")
     """授权页：首次渲染与校验失败的原地重渲染共用同一个上下文（**200**）。
 
     ``names`` 是 ``{用户 id: 用户名}``——表格里不能出现裸 UUID（运维看不懂）。
-    ``users`` 只查一次，下拉与映射共用。
+
+    **项目下拉来自 ``project`` 表**（Task 14 决定 1）：本页是 ``MANAGE_GRANTS``（只有超管），
+    所以用 ``all_scope()`` 看全部项目，**不过滤停用项目**（停用 = 不再巡检，不是不能授权，
+    过滤掉会让运维没法给停用项目补人）。``value`` 必须与 ``membership.project_id`` 同口径，
+    即 **slug**（``Project.project_id`` 是 uuid4 hex，写错会"页面看着对、授权落到另一个项目"）。
+
+    **兜底 option**：某条 membership 的 ``project_id`` 不在项目表里（S1 的历史数据 / 手工改库 /
+    reconcile 之前）时，表格仍按原样显示那一行，下拉里补一个同名 option——否则这一行改不了也
+    收不回，正是"下拉替代输入框"最容易引入的回归。兜底只补**表格里真的有**的那些 slug，
+    不让下拉重新变成自由输入。
+
+    **用户下拉过滤超管**（决定 2）：超管不需要项目角色，留着只会让人以为"给他授权有意义"。
+    但**路由本身仍接受任何合法 user_id**（服务端语义不变，只是不给无效选项）——
+    ``grant_project`` 里**没有**任何 ``is_superadmin`` 判断，这条分工由
+    ``test_superusers_are_not_offered_in_the_user_select`` 的下半段钉住。
     """
     users = users_dao.list_all(conn)
+    projects = projects_dao.list_visible(all_scope(), conn)
+    project_labels = {project.slug: f"{project.name}（{project.slug}）" for project in projects}
+    rows = grants.list_all(conn)
+    options = [{"value": project.slug, "label": project_labels[project.slug]} for project in projects]
+    known = set(project_labels)
+    options.extend(
+        {"value": row.project_id, "label": row.project_id}
+        for row in rows
+        if row.project_id and row.project_id not in known
+    )
     return render(
         request,
         "admin_grants.html",
         active="admin_grants",
-        users=users,
+        # 表格的「用户」列要能解析**所有**用户（含超管的历史授权行），所以 users 不在这里过滤；
+        # 过滤只作用于下拉。
+        users=[row for row in users if not row.is_superadmin],
         names={row.id: row.username for row in users},
-        grants=grants.list_all(conn),
+        grants=rows,
+        project_options=options,
         roles=PROJECT_ROLES,  # 只有三个项目角色，**不含** superadmin（库层还有 CHECK）
         role_labels=rbac.ROLE_LABELS,
         error=error,
@@ -314,12 +343,21 @@ def grant_project(
     user: User = Depends(deps.get_current_user),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
-    """授权 / 改授。校验失败 → 200 重渲染（400 只留给 CSRF），且不写任何审计。"""
+    """授权 / 改授。校验失败 → 200 重渲染（400 只留给 CSRF），且不写任何审计。
+
+    **项目必须存在于 ``project`` 表**（Task 14）：下拉的 option 集合只是体验层约束，
+    真实浏览器之外的客户端可以 POST 任意字符串；不校验就会写进一行"指向不存在项目"的授权
+    （membership 对 project **没有外键**，库层也挡不住）——用户拿不到任何权限，页面上却显示
+    已授权。文案与 ``ProjectNotFoundError`` 同款（"项目不存在：<slug>"），但**不是 404**：
+    这是超管页面上的表单校验失败，与"用户不存在"同一档。
+    """
     deps.check_csrf(request, csrf_token)
     target = users_dao.get(conn, user_id)
     if target is None:
         return _grants_page(request, conn, error="用户不存在")
     project_id = project_id.strip()
+    if project_id and projects_dao.get(all_scope(), conn, project_id) is None:
+        return _grants_page(request, conn, error=f"项目不存在：{project_id}")
     try:
         grants.grant(conn, user_id=user_id, project_id=project_id, role_code=role_code)
     except ValueError as exc:
