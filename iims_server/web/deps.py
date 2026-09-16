@@ -32,6 +32,7 @@ __all__ = [
     "get_capabilities",
     "check_csrf",
     "require",
+    "require_project",
     "client_ip",
 ]
 
@@ -178,6 +179,53 @@ def require(capability: rbac.Capability):
         roles: dict[str, str] = Depends(get_roles),
     ) -> None:
         rbac.require(user, capability, roles=roles)
+
+    return _check
+
+
+def require_project(capability: rbac.Capability):
+    """项目级能力依赖：``project_id`` 由 FastAPI 从**路径参数**注入。
+
+    ⚠️ **路由里的路径参数必须叫 ``project_id``**（值 = 项目 slug，见 S2 计划 §0.2 第 13 条）::
+
+        @router.get("/projects/{project_id}/targets",
+                    dependencies=[Depends(deps.require_project(rbac.Capability.VIEW_REPORTS))])
+
+    写成别的名字（如 ``/projects/{pid}/...``）的后果**不是**"无害地报错"，而是下面两种，
+    都不能靠"框架会挡"兜底：
+
+    1. 请求**不带**查询串 → **422**：``project_id`` 被当成必填查询参数。症状像"权限没
+       生效"，很容易被误判成框架坏了；
+    2. 请求**带上** ``?project_id=<自己有权访问的 slug>`` → **200 越权**：FastAPI 依次
+       从路径参数、查询参数取名，路径里没有这个名字时就取了**查询串**的值去判能力/scope
+       （有权 ⇒ 放行），而路由 handler 用的是**路径**里的值。**校验的 id 与使用的 id 不是
+       同一个，且静默通过**——这是真正危险的形态。
+
+    已实测（FastAPI 0.141 / Starlette 1.6）；钉住这两条的用例见
+    ``tests/test_server_project_capability.py`` 的最后两条。所以：路径参数逐字写
+    ``project_id``，不要用 ``pid``/``slug``/``project`` 之类。
+
+    **为什么必须是新函数**：旧 ``require`` 的 ``_check`` 只声明 ``user``/``roles``，
+    ``rbac.require(...)`` 拿到的 ``project_id=None``，而 ``rbac.can()`` 对非全局能力在
+    ``not project_id or not roles`` 时直接返回 False —— 连**项目管理员**都会被 404。
+
+    两道校验都在**依赖解析期**跑、都抛 ``PermissionError``（→ 统一 404）：
+
+    1. ``rbac.require(...)``：能力（越权 → 404）；
+    2. ``scope.require(project_id)``：行级防线 1（越权 → 404）。
+
+    两者对**不存在的项目**都给出同一个 404 页，所以没有存在性 oracle：无权限者无法判断
+    "这个项目存在吗"。顺序有意是能力在前——能力不通过时连 scope 都不必算。
+    """
+
+    def _check(
+        project_id: str,
+        user: User = Depends(get_current_user),
+        roles: dict[str, str] = Depends(get_roles),
+        scope: Scope = Depends(get_scope),
+    ) -> None:
+        rbac.require(user, capability, project_id=project_id, roles=roles)
+        scope.require(project_id)
 
     return _check
 
