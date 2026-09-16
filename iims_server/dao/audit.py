@@ -21,6 +21,9 @@
    - ``project`` → 项目 slug（= ``project_id`` 列的值）；
    - ``target`` → 检查项 id；``batch_targets`` 没有单一对象 ⇒ 空串，明细在 ``detail``
      （``{"op": "enable|disable|delete", "hits": N}``），单个动作的 ``detail`` 只记字段名/名称；
+   - ``instance`` → 数据库实例 id；``batch_instances`` 没有单一对象 ⇒ 空串，明细在 ``detail``
+     （``{"op": ..., "hits": N}``）；单个动作的 ``detail`` **绝不放密码/密文**，只记名称、派生
+     分组、改动的字段名与 ``password_changed: true/false``；
    - 其它类型 → 该对象自己的 id。
 
    **新增 object_type 时必须同时定义它的 object_id 语义**（并给审计页补中文标签），
@@ -70,6 +73,12 @@ ACTION_LABELS: dict[str, str] = {
     "update_target": "修改检查项",
     "delete_target": "删除检查项",
     "batch_targets": "批量操作检查项",
+    # S2 Task 12：数据库实例页面（`routes_instances.py`）的四个写动作。`detail` **绝不放密码**
+    # （明文与密文都不放），只记 `password_changed: true/false`、改动的字段名、op/hits。
+    "create_instance": "新建数据库实例",
+    "update_instance": "修改数据库实例",
+    "delete_instance": "删除数据库实例",
+    "batch_instances": "批量操作数据库实例",
 }
 
 

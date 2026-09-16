@@ -29,6 +29,7 @@ from .rendering import render
 from .routes_admin import router as admin_router
 from .routes_auth import router as auth_router
 from .routes_home import router as home_router
+from .routes_instances import router as instances_router
 from .routes_projects import router as projects_router
 from .routes_targets import router as targets_router
 
@@ -106,6 +107,8 @@ def create_app(*, master_key: bytes, cookie_secure: bool = True) -> FastAPI:
     # 检查项页面（`/projects/{project_id}/targets...`）：比 `/projects/{project_id}` 多一段，
     # 与它不冲突；放在 projects_router 之后只是保持"先项目后子资源"的阅读顺序。
     app.include_router(targets_router)
+    # 数据库实例页面（`/projects/{project_id}/instances...`）：同上，多一段、不冲突。
+    app.include_router(instances_router)
 
     # ---------- 异常 → 响应（集中一处，避免每个路由都写一遍） ----------
 
