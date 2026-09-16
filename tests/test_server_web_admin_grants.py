@@ -345,6 +345,34 @@ def test_membership_with_unknown_project_still_renders_and_can_be_revoked(
     assert _all_grants() == []
 
 
+def test_unknown_project_fallback_option_is_not_duplicated(
+    server_client, server_admin, server_user, login, world
+):
+    """两个用户的 membership 指向**同一个未知 slug** → 下拉里只补一个 option（评审 Minor-1）。
+
+    实测过的症状：直接 ``extend`` 会渲染成 ``['p-0001','p-ghost','p-ghost']``，运维会以为
+    有两个不同的项目。这里同时钉住**顺序**（真实项目在前、兜底项按首次出现）：
+    用 list 记账而不是无序 set，正是为了"出现的顺序稳定"。
+    """
+    admin, password = server_admin
+    user, _ = server_user
+    second = _make_user("carol")
+    conn = db.connect(paths.db_file())
+    grants.grant(conn, user_id=user.id, project_id="p-ghost", role_code="viewer")
+    grants.grant(conn, user_id=second.id, project_id="p-ghost", role_code="operator")
+    conn.close()
+
+    login(admin.username, password)
+    values = [
+        value
+        for value, _ in _select_options(
+            server_client.get("/admin/grants").text, "project_id"
+        )
+    ]
+    assert values.count("p-ghost") == 1, f"兜底 option 重复了：{values}"
+    assert values == [DEFAULT_SLUG, "p-ghost"], f"兜底 option 的顺序/集合不对：{values}"
+
+
 def test_grant_rejects_unknown_project_id(server_client, server_admin, server_user, login, world):
     """POST 一个项目表里没有的 slug → **200 中文错误**，且不写授权。
 

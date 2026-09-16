@@ -291,7 +291,8 @@ def _grants_page(request: Request, conn: sqlite3.Connection, *, error: str = "")
     **兜底 option**：某条 membership 的 ``project_id`` 不在项目表里（S1 的历史数据 / 手工改库 /
     reconcile 之前）时，表格仍按原样显示那一行，下拉里补一个同名 option——否则这一行改不了也
     收不回，正是"下拉替代输入框"最容易引入的回归。兜底只补**表格里真的有**的那些 slug，
-    不让下拉重新变成自由输入。
+    不让下拉重新变成自由输入；同一个未知 slug 被多个用户的 membership 指向时只补**一个**
+    （Task 14 评审 Minor-1：重复 option 会让运维以为有两个不同的项目）。
 
     **用户下拉过滤超管**（决定 2）：超管不需要项目角色，留着只会让人以为"给他授权有意义"。
     但**路由本身仍接受任何合法 user_id**（服务端语义不变，只是不给无效选项）——
@@ -304,11 +305,16 @@ def _grants_page(request: Request, conn: sqlite3.Connection, *, error: str = "")
     rows = grants.list_all(conn)
     options = [{"value": project.slug, "label": project_labels[project.slug]} for project in projects]
     known = set(project_labels)
-    options.extend(
-        {"value": row.project_id, "label": row.project_id}
-        for row in rows
-        if row.project_id and row.project_id not in known
-    )
+    # 兜底 option 必须**去重**（Task 14 评审 Minor-1）：两个用户的 membership 指向同一个已被删掉的
+    # 未知 slug 时，直接 ``extend`` 会让下拉出现两个一模一样的 ``p-ghost``（实测
+    # ``['p-0001','p-ghost','p-ghost']``）。用 list 记"已补过的 slug"保持**出现的顺序稳定**，
+    # 刻意不用 set——无序会让页面上的兜底项顺序随机，可读性对不上表格里的行序。
+    appended: list[str] = []
+    for row in rows:
+        if not row.project_id or row.project_id in known or row.project_id in appended:
+            continue
+        appended.append(row.project_id)
+        options.append({"value": row.project_id, "label": row.project_id})
     return render(
         request,
         "admin_grants.html",
