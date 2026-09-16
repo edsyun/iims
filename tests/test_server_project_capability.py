@@ -12,8 +12,10 @@
 的行为，与 Task 10 的页面用例是"依赖 + 页面渲染"两个层次，重复覆盖是刻意的（与
 ``test_server_isolation.py`` 对矩阵的有意重复同理）。
 
-用例共 11 条：计划 Task 9 Step 1 指定的 8 条（名字见各函数）+ 3 条是本任务实测出来的
-补充（1 条 ``_check`` 层的 scope 承重用例 + 2 条路径参数改名的**越权**用例，见偏差记录）。
+用例共 12 条：计划 Task 9 Step 1 指定的 8 条（名字见各函数）+ 4 条是本任务实测出来的
+补充（1 条 ``_check`` 层的 scope 承重用例 + 1 条顺序护栏 + 2 条"路径参数名写错/查询串冒充"
+的安全用例，见偏差记录）。评审修复轮（F1）把依赖改成**只从 ``request.path_params`` 取**
+``project_id``，改名与查询串冒充都变成 500 响亮失败。
 
 ``project_id`` 的取值全链路是 **slug**（S2 计划 §0.2 第 13 条）：路由从路径取到的就是
 ``project.slug``，本模块用 ``projects_dao.create`` 真实建项目、不手写 slug 常量。
@@ -21,12 +23,14 @@
 
 from __future__ import annotations
 
+import inspect
+
 import pytest
 
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
-from fastapi import APIRouter, Depends, Request  # noqa: E402
+from fastapi import APIRouter, Depends  # noqa: E402
 
 from iims.core import auth as core_auth  # noqa: E402
 from iims_server import db, paths, rbac  # noqa: E402
@@ -51,7 +55,8 @@ def probe_app(server_app):
 
     - ``/projects/{project_id}/probe``（VIEW_REPORTS）→ 依赖收到路径值；
     - ``/projects/{project_id}/edit-probe``（EDIT_PROJECT）→ 能力分层；
-    - ``/projects/{pid}/misnamed-probe`` → 路径参数名写错，见最后两条用例（422 与**越权**）。
+    - ``/projects/{pid}/misnamed-probe`` → 路径参数名写错：依赖读不到 ``project_id`` ⇒
+      中文 ``RuntimeError`` → **500**（不是 422、更不是 200），见最后三条用例。
     """
     app = server_app[0]
     router = APIRouter()
@@ -108,6 +113,33 @@ def project_world(server_app):
         "alpha": alpha.slug,
         "beta": beta.slug,
     }
+
+
+@pytest.fixture
+def loud_client_factory(server_app):
+    """按需造一个 ``raise_server_exceptions=False`` 的客户端：用来观察**真实 HTTP 500**。
+
+    conftest 的 ``server_client`` 用默认值（``True``），异常会原样抛进测试——那适合钉中文
+    文案，却看不到"面向请求方到底是几"。500 用例要的是后者。
+
+    **为什么是工厂而不是直接给一个 client**：cookie 必须在 ``login()`` **之后**才能拿到，
+    而夹具在测试体之前就构造完了（第一版就是这么错的：快照到的是**登录前**的空 cookie，
+    请求 303 → 跟到 /login → 拿到 200，看起来像"越权还在"）。所以这里按需造、由测试体在
+    登录后把当前 cookie 显式传进来。退出时统一 ``close()``。
+    """
+    test_client_module = pytest.importorskip("fastapi.testclient")
+    created: list = []
+
+    def _make(cookies=None):
+        client = test_client_module.TestClient(
+            server_app[0], raise_server_exceptions=False, cookies=cookies
+        )
+        created.append(client)
+        return client
+
+    yield _make
+    for client in created:
+        client.close()
 
 
 def test_project_admin_can_open_own_project_route(probe_app, project_world, login, server_client):
@@ -167,9 +199,9 @@ def _require_project_check(*, roles, scope):
 
     绕开 FastAPI 的依赖解析，只测 ``_check`` **自己的**逻辑：这是唯一能构造
     "roles 与 scope 不同源"的手段（见下面那条用例的说明）。
-    ``_check`` 的三个子依赖都是**关键字默认值**（``user``/``roles``/``scope``），
-    所以只替换 ``__defaults__`` 的**后三个**（前面若有位置参数——比如 ``project_id``——
-    是路径参数，不该被这里顶掉）；``project_id`` 照常按位置传给 ``_check``。
+    ``_check`` 的形状是 ``(request, user=..., roles=..., scope=...)``：``request`` 是**没有
+    默认值的第一个位置参数**，另外三个才是关键字默认值，所以这里只替换 ``__defaults__``
+    （= 那三个子依赖），``request`` 由调用方用 :class:`_StubRequest` 传进来。
     """
     check = deps.require_project(rbac.Capability.VIEW_REPORTS)
     user = User(
@@ -180,13 +212,34 @@ def _require_project_check(*, roles, scope):
         is_superadmin=False,
         enabled=True,
     )
-    keyword_defaults = check.__defaults__[-3:]
+    # 响亮护栏：依赖签名一变（比如又改回注入式、或 request 带上默认值）就立刻失败，
+    # 而不是让下面的 __defaults__ 替换静默错位。
+    parameters = list(inspect.signature(check).parameters.values())
+    assert [p.name for p in parameters] == ["request", "user", "roles", "scope"], (
+        "require_project 的 _check 应恰好是 (request, user, roles, scope)，"
+        f"实际是 {[p.name for p in parameters]!r}——依赖签名变了，本助手需要同步"
+    )
+    assert parameters[0].default is inspect.Parameter.empty, (
+        "_check 的第一个参数 request 必须无默认值（它由 FastAPI 注入，不是可替换子依赖）"
+    )
+    keyword_defaults = check.__defaults__
     assert len(keyword_defaults) == 3, (
         "require_project 的 _check 应恰好有 user/roles/scope 三个子依赖默认值，"
         f"实际拿到 {keyword_defaults!r}——依赖签名变了，本助手需要同步"
     )
-    check.__defaults__ = (*check.__defaults__[: -3], user, roles, scope)
+    check.__defaults__ = (user, roles, scope)
     return check
+
+
+class _StubRequest:
+    """只带 ``path_params`` 的假 Request。
+
+    ``_check`` 现在**只**读 ``request.path_params``（这正是 F1 的修法：查询串冒充不了路径
+    参数），所以这个最小替身足以驱动它——顺带说明"依赖不再从别处取值"。
+    """
+
+    def __init__(self, path_params: dict[str, str]) -> None:
+        self.path_params = path_params
 
 
 def test_scope_line_rejects_when_capability_passes():
@@ -196,19 +249,19 @@ def test_scope_line_rejects_when_capability_passes():
     ``rbac.scope_for_user(user, get_roles())``，即 **scope 必然 ⊇ roles 的项目集合**；
     而项目能力又只在 ``roles[project_id]`` 存在时才成立。于是在**真实请求**里
     "能力通过 ⇒ scope 必然含它"，两条防线互为冗余——直接删掉 ``scope.require``，
-    本模块其余 8 条全绿，``dependency_overrides`` 也造不出分歧（放大 roles 会同步放大
+    本模块其余黑盒用例全绿，``dependency_overrides`` 也造不出分歧（放大 roles 会同步放大
     scope，实测如此）。这不能证明防线 1 不重要，只说明它防的是**另一种事故**：
     scope 与 roles 不同源（将来 ``get_scope`` 换成别处取数、或缓存脏了）。
 
     所以这条在 ``_check`` 层面注入"能力通过 + scope 不含"的组合，把那个事故显式做出来：
-    删掉 ``scope.require`` 即变绿（见 Task 9 偏差记录的改坏验证②）。
+    删掉 ``scope.require`` 即变红（见 Task 9 偏差记录的改坏验证③）。
     """
     check = _require_project_check(
         roles={"p-0001": "viewer"},                  # 能力：VIEW_REPORTS 成立
         scope=for_projects(["p-0002"]),              # 范围：**不含** p-0001
     )
     with pytest.raises(PermissionError):
-        check("p-0001")
+        check(_StubRequest({"project_id": "p-0001"}))
 
 
 def test_scope_line_alone_is_not_enough_when_capability_missing():
@@ -222,7 +275,7 @@ def test_scope_line_alone_is_not_enough_when_capability_missing():
         scope=all_scope(),                           # 范围：不受限（含任何项目）
     )
     with pytest.raises(PermissionError):
-        check("p-0001")
+        check(_StubRequest({"project_id": "p-0001"}))
 
 
 def test_superadmin_can_open_any_project(probe_app, project_world, server_admin, login, server_client):
@@ -293,59 +346,86 @@ def test_global_require_still_works_for_admin_pages(
         assert server_client.get(path).status_code == 200, path
 
 
-def test_misnamed_path_parameter_fails_loudly_with_422(probe_app, server_admin, login, server_client):
-    """**实测特性**：路径参数不叫 ``project_id`` 时，依赖里的 ``project_id`` 退化成
-    **必填查询参数** → 不带查询串的请求返回 422（响亮失败，不是静默放行，也不是 404）。
+def test_misnamed_path_parameter_fails_loudly_not_422_not_200(
+    probe_app, server_admin, login, server_client, loud_client_factory
+):
+    """路径参数不叫 ``project_id`` → **响亮失败（500 + 中文）**，不是 422、更不是 200 越权。
 
-    这是给下一个人的路标：看到 422 不要以为"框架坏了"或"权限没生效"，先检查路由里的
-    路径参数名。用超管发起请求，排除"是不是权限拦的"这一歧义：到这里仍是 422，
-    说明它发生在依赖解析**取值**阶段，与能力判定无关。
+    **这条的期望值被评审订正过两次**（Task 9 偏差记录 ②+评审修复）：
+
+    - 计划初稿写"422（响亮失败）"——那是**注入式**实现的症状，而且只在**不带查询串**时成立；
+    - 带上 ``?project_id=<有权项目>`` 时注入式实现返回 **200 越权**（同一份错误结论掩盖了
+      更危险的形态）；
+    - 改成"只从 ``request.path_params`` 取"之后，框架的 422 兜底**不存在了**，路径里没有
+      ``project_id`` ⇒ 依赖自己抛中文 ``RuntimeError`` ⇒ **500**。查询串在这里**完全不参与**
+      取值，所以带不带它都一样。
+
+    用超管发起请求，排除"是不是权限拦的"这一歧义：到这里既不是 404 也不是 200，说明它发生在
+    依赖**取值**阶段，与能力判定无关。两条断言各钉一半，缺一不可：
+
+    1. ``loud_client``（``raise_server_exceptions=False``）→ 真实 HTTP 状态码 **500**；
+    2. 默认客户端 → 异常原样抛出，钉住**中文文案**（500 响应体里看不到它，Starlette 只回
+       "Internal Server Error"）。
     """
     admin, password = server_admin
     login(admin.username, password)
-    response = server_client.get("/projects/anything-at-all/misnamed-probe")
-    assert response.status_code == 422
-    # 框架的校验错误是 JSON（不是应用渲染的 404 页）——这正是"响亮"的具体形态。
-    assert response.headers["content-type"].startswith("application/json")
-    detail = response.json()["detail"]
-    assert any(item.get("loc") == ["query", "project_id"] for item in detail)
+    loud_client = loud_client_factory(server_client.cookies)
+    path = "/projects/anything-at-all/misnamed-probe"
+
+    assert loud_client.get(path).status_code == 500
+    # 带上查询串也**不会**变成另一条路径（既不 200，也不 422）
+    assert loud_client.get(f"{path}?project_id=anything-at-all").status_code == 500
+
+    with pytest.raises(RuntimeError, match="路由路径参数必须命名为 project_id"):
+        server_client.get(path)
 
 
-def test_misnamed_path_parameter_with_query_can_bypass_the_guard(
-    probe_app, project_world, login, server_client
+def test_misnamed_path_parameter_query_cannot_hijack_the_guard(
+    probe_app, project_world, login, server_client, loud_client_factory
 ):
-    """⚠️ **安全发现**：`{pid}` 路由只要**顺手带上** `?project_id=<自己有权访问的 slug>`，
-    就绕过校验并拿到**路径里那个项目**的数据——这是越权，且**静默**。
+    """⚠️ **原安全发现已修复**：`{pid}` 路由 + `?project_id=<自己有权访问的 slug>`
+    曾经**绕过校验并返回 200**（校验的 id ≠ 实际使用的 id，静默越权）。
 
-    实测（本用例）：bob 只在 ``beta`` 有 viewer 角色，请求
+    实测现象（修复前）：bob 只在 ``beta`` 有 viewer 角色，请求
     ``/projects/<alpha>/misnamed-probe?project_id=<beta>`` → **200**；对照
-    ``?project_id=<alpha>`` → 404。原因：路径里没有 ``project_id`` 这个名字，依赖就从
-    **查询串**取值去判能力/范围（拿 beta 判 ⇒ 有权 ⇒ 放行），而路由 handler 的
-    ``pid`` 用的是**路径**值（alpha）。校验的 id 与实际使用的 id **不是同一个**。
+    ``?project_id=<alpha>`` → 404。机制：FastAPI 解析依赖里的 ``project_id`` 时依次查
+    **路径参数 → 查询参数**，路径里没有这个名字 ⇒ 取**查询串**里的 beta 去判能力/范围
+    （有权 ⇒ 放行），而路由 handler 的 ``pid`` 用的是**路径**里的 alpha。
 
-    **结论（写进依赖 docstring 的硬约束）**：路由路径参数必须逐字叫 ``{project_id}``。
-    改名的后果分两种，都不能靠"框架会 422"兜底：
-
-    1. 不带查询串 → 422（上面那条用例）；
-    2. 带 ``?project_id=<有权项目>`` → **200 越权**（本条）。
-
-    这正是为什么 ``require_project`` 的 docstring 要把"必须叫 project_id"写成 ⚠️ 硬约束，
-    而不是"改了会 422 所以无所谓"。
+    修复后（``_check`` 只读 ``request.path_params``）：路径里没有 ``project_id`` ⇒ 一律
+    中文 ``RuntimeError`` → **500**，**无论查询串给什么**。**非空跑证明**：把实现改回注入式，
+    下面第一条断言会拿到 **200**（Task 9 偏差记录「评审修复」的非空跑证明①贴了真实输出）。
     """
     login("bob", PASSWORD)
     alpha, beta = project_world["alpha"], project_world["beta"]
+    loud_client = loud_client_factory(server_client.cookies)
 
-    # 不带查询串：响亮失败（422），不会放行
-    assert server_client.get(f"/projects/{alpha}/misnamed-probe").status_code == 422
-    # 带上"自己有权"的项目 id：校验被引到 beta，路径里的 alpha 照样被 handler 用上
-    bypass = server_client.get(f"/projects/{alpha}/misnamed-probe?project_id={beta}")
-    assert bypass.status_code == 200
-    # 对照：查询串给 alpha（自己无权）时，校验按 alpha 判 ⇒ 404
-    denied = server_client.get(f"/projects/{alpha}/misnamed-probe?project_id={alpha}")
-    assert denied.status_code == 404
+    hijack = loud_client.get(f"/projects/{alpha}/misnamed-probe?project_id={beta}")
+    assert hijack.status_code == 500, "查询串不再能冒充路径参数"
+    assert hijack.status_code != 200
+
+    # 不带查询串、以及查询串给自己没权的 alpha：同样是 500（改名一律响亮失败，与查询串无关）
+    assert loud_client.get(f"/projects/{alpha}/misnamed-probe").status_code == 500
+    assert (
+        loud_client.get(f"/projects/{alpha}/misnamed-probe?project_id={alpha}").status_code
+        == 500
+    )
 
 
+def test_query_string_cannot_override_a_correctly_named_path_parameter(
+    probe_app, project_world, login, server_client
+):
+    """正确命名的路由：查询串里的同名参数**不参与**判定（既不能放行、也不能误拦）。
 
+    这是 F1 修法的另一面——依赖只读 ``request.path_params``。bob 对 ``alpha`` 无任何角色、
+    对 ``beta`` 是 viewer：
 
+    - ``/projects/<alpha>/probe?project_id=<beta>`` → 查询串**不能**把他带进去 ⇒ **404**；
+    - ``/projects/<beta>/probe?project_id=<alpha>`` → 查询串也**不能**把他拦下 ⇒ **200**。
 
-
+    两条都断言，避免"实现干脆不看查询串、但也根本没读路径"这类假绿（读不到路径会是 500）。
+    """
+    login("bob", PASSWORD)
+    alpha, beta = project_world["alpha"], project_world["beta"]
+    assert server_client.get(f"/projects/{alpha}/probe?project_id={beta}").status_code == 404
+    assert server_client.get(f"/projects/{beta}/probe?project_id={alpha}").status_code == 200

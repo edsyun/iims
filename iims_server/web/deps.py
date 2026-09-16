@@ -170,8 +170,9 @@ def require(capability: rbac.Capability):
     写成 ``dependencies=[Depends(...)]`` 时会**静默不校验**（校验器进了依赖列表却没人调用）。
     能力进了闭包之后，"忘调用"在结构上不可能发生，所以旧函数已删除。
 
-    目前只支持**全局能力**。项目级能力要等拿到 path 参数里的 ``project_id`` 才能判，
-    等真的出现项目作用域路由时再说（S2+），现在不提前设计。
+    目前只支持**全局能力**。项目级能力走 :func:`require_project`（它从 ``request.path_params``
+    取 ``project_id``）；**别**把本函数挂到项目作用域路由上——``project_id=None`` 时
+    ``rbac.can()`` 对项目能力直接 False，连项目管理员都会被 404。
     """
 
     def _check(
@@ -184,26 +185,33 @@ def require(capability: rbac.Capability):
 
 
 def require_project(capability: rbac.Capability):
-    """项目级能力依赖：``project_id`` 由 FastAPI 从**路径参数**注入。
+    """项目级能力依赖：``project_id`` **只从路径参数取**（``request.path_params``）。
 
     ⚠️ **路由里的路径参数必须叫 ``project_id``**（值 = 项目 slug，见 S2 计划 §0.2 第 13 条）::
 
         @router.get("/projects/{project_id}/targets",
                     dependencies=[Depends(deps.require_project(rbac.Capability.VIEW_REPORTS))])
 
-    写成别的名字（如 ``/projects/{pid}/...``）的后果**不是**"无害地报错"，而是下面两种，
-    都不能靠"框架会挡"兜底：
+    **为什么刻意不用 FastAPI 的参数注入**：注入按**名字**在"路径参数 + 查询串 + 请求体"
+    里解析（解析期取值顺序：路径 → 查询），于是路由一旦把路径参数写成别的名字（如
+    ``/projects/{pid}/...``），依赖里的 ``project_id`` 就会去**查询串**取值：
 
-    1. 请求**不带**查询串 → **422**：``project_id`` 被当成必填查询参数。症状像"权限没
-       生效"，很容易被误判成框架坏了；
-    2. 请求**带上** ``?project_id=<自己有权访问的 slug>`` → **200 越权**：FastAPI 依次
-       从路径参数、查询参数取名，路径里没有这个名字时就取了**查询串**的值去判能力/scope
-       （有权 ⇒ 放行），而路由 handler 用的是**路径**里的值。**校验的 id 与使用的 id 不是
-       同一个，且静默通过**——这是真正危险的形态。
+    - ``GET /projects/{pid}/...``（不带查询串）→ 旧的注入式实现返回 **422**（``project_id``
+      被当成必填查询参数），症状像"权限没生效"，容易被误判成框架坏了；
+    - ``GET /projects/{pid}/...?project_id=<自己有权访问的 slug>`` → 旧的注入式实现返回
+      **200 越权**：依赖拿**查询串**里那个有权的 slug 去判能力/scope（有权 ⇒ 放行），而路由
+      handler 用的是**路径**里的值——**校验的 id 与实际使用的 id 不是同一个，且静默通过**。
+      这是真正危险的形态（实测，FastAPI 0.141 / Starlette 1.6）。
 
-    已实测（FastAPI 0.141 / Starlette 1.6）；钉住这两条的用例见
-    ``tests/test_server_project_capability.py`` 的最后两条。所以：路径参数逐字写
-    ``project_id``，不要用 ``pid``/``slug``/``project`` 之类。
+    改用 ``request.path_params`` 之后这条路在**结构上**消失：``path_params`` 只可能来自
+    路由模板匹配，查询串再也冒充不了路径参数。代价是路径参数名写错时**没有**框架的 422
+    兜底，所以下面用手写的响亮失败顶上——这是**刻意的失败方向**：
+
+    - ``if not project_id`` → 抛中文 ``RuntimeError``（→ 500），**不是** 404、更不是 200。
+      500 是"依赖被接在错误的路由上"的部署期缺陷，必须响亮；静默放行才是灾难。
+
+    所以路由路径参数逐字写 ``project_id``，不要用 ``pid``/``slug``/``project`` 之类的名字；
+    这条命名约定由 Task 16 的源码扫描护栏长期守着（单个路由的用例容易漏）。
 
     **为什么必须是新函数**：旧 ``require`` 的 ``_check`` 只声明 ``user``/``roles``，
     ``rbac.require(...)`` 拿到的 ``project_id=None``，而 ``rbac.can()`` 对非全局能力在
@@ -216,14 +224,25 @@ def require_project(capability: rbac.Capability):
 
     两者对**不存在的项目**都给出同一个 404 页，所以没有存在性 oracle：无权限者无法判断
     "这个项目存在吗"。顺序有意是能力在前——能力不通过时连 scope 都不必算。
+
+    注意 ``scope`` 在 HTTP 路径上与 ``rbac.require`` **互为冗余**（``get_scope()`` 由同一份
+    ``roles`` 派生 ⇒ "能力通过 ⇒ scope 必含该项目"），它的承重性只能在 ``_check`` 层证明，
+    见 ``tests/test_server_project_capability.py::test_scope_line_rejects_when_capability_passes``
+    与 Task 9 偏差记录 ③。
     """
 
     def _check(
-        project_id: str,
+        request: Request,
         user: User = Depends(get_current_user),
         roles: dict[str, str] = Depends(get_roles),
         scope: Scope = Depends(get_scope),
     ) -> None:
+        # 只认路径参数：查询串里的同名参数**读都不读**（结构上无法再冒充）。
+        project_id = request.path_params.get("project_id")
+        if not project_id:
+            raise RuntimeError(
+                "路由路径参数必须命名为 project_id（deps.require_project 只从路径取它）"
+            )
         rbac.require(user, capability, project_id=project_id, roles=roles)
         scope.require(project_id)
 
