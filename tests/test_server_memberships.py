@@ -139,8 +139,12 @@ def test_every_scoped_dao_function_puts_scope_first_without_default():
                 ), f"{info.name}.{name} 给 scope 加了默认值"
 
     # 非空跑护栏：模块数与带 scope 的函数数都不能是"扫了个空集合"
-    assert len(scanned) >= 3, f"扫到的 DAO 模块太少（{len(scanned)} 个）：{scanned}"
-    assert {"memberships", "projects", "targets"} <= set(scanned), f"预期的 DAO 模块没被扫到：{scanned}"
+    # Task 7 起必含集合含 `instances`，下限 4（Task 6 时点是 3：instances.py 还不存在，
+    # 写进去是假红；本任务新增该模块后必须同步扩，否则它静默不在防线内——评审 F5.5）。
+    assert len(scanned) >= 4, f"扫到的 DAO 模块太少（{len(scanned)} 个）：{scanned}"
+    assert {"memberships", "projects", "targets", "instances"} <= set(
+        scanned
+    ), f"预期的 DAO 模块没被扫到（memberships/projects/targets/instances）：{scanned}"
     assert scoped, f"一个带 scope 的 DAO 函数都没扫到（模块：{scanned}）"
 
 
