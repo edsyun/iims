@@ -71,11 +71,17 @@
   </p>
 </section>
 
+{# ⚠️ 确认文案**绝不插值**：项目名是自由文本（项目管理员可改自己的项目名），一旦插进删除表单
+   onsubmit 里的 JS 字符串实参位置，一个项目管理员就能把 `',fetch(...)//` 之类的 payload 写进
+   项目名，等超管点「删除项目」时在**超管会话**里执行任意 JS（读 CSRF token 外发 → 建/删用户、
+   改授权）。`|tojson` 也不行：它在双引号属性里会输出裸 `"`，直接闭合 HTML 属性（连正常名字都会
+   把表单打烂）。要显示"删的是哪个项目"，用页面上其它 autoescape 的位置（本页 <h1> 已显示项目名），
+   别放回 JS 字符串。 #}
 {% if can_manage %}
 <section class="card">
   <h2>危险操作</h2>
   <form method="post" action="/projects/{{ project.slug }}/delete"
-        onsubmit="return confirm('确定删除项目 {{ project.name }}？该项目的检查项配置会一并删除。');">
+        onsubmit="return confirm('确定删除该项目？该项目的检查项配置会一并删除。');">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="check"><input type="checkbox" name="delete_reports" value="1"> 同时删除该项目的报告（默认保留）</label>
     <button type="submit" class="linklike danger">删除项目</button>

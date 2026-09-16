@@ -13,6 +13,9 @@ token 一律从页面**隐藏域**取（``tests.conftest.extract_csrf``，全仓
 
 from __future__ import annotations
 
+import html
+import re
+
 import pytest
 
 pytest.importorskip("fastapi")
@@ -497,3 +500,39 @@ def test_admin_users_requires_csrf(server_client, server_admin, server_user, log
         f"/admin/users/{user.id}/delete", data={"csrf_token": "bad"}, follow_redirects=False
     )
     assert response.status_code == 400
+
+
+# ---------- 用户名绝不进内联 JS 字符串（与 project_detail.html 同款；F1 修复轮） ----------
+
+#: 与 ``tests/test_server_web_projects.py::XSS_PAYLOAD`` 同源。这里**直接插库**造出含引号的
+#: 用户名：``users_dao.create`` 本身不校验 ``USERNAME_PATTERN``（校验在路由层），所以这条用例
+#: 模拟的正是"用户名策略一放宽"——也就是这个模式今天不可利用、明天会复活的那个场景。
+XSS_USERNAME = "',fetch('//evil//\"x>')//"
+
+
+def test_username_is_never_interpolated_into_inline_js(server_client, server_admin, login):
+    """删除用户的 ``onsubmit`` 确认文案**不插值** ``row.username``。
+
+    断言方式与项目详情页那条回归一致：取 ``confirm('…')`` 的实参（按 HTML 实体解码——浏览器
+    先解析属性再解码实体，所以 ``&#39;`` 在 JS 里就是真引号），断言里面不含用户名的任何字符。
+    ``assert arguments`` 是空跑护栏：页面上必须真有这个确认框。
+    """
+    conn = db.connect(paths.db_file())
+    record = core_auth.make_password_record("Secret123456")
+    users_dao.create(conn, username=XSS_USERNAME, password_record=record)
+    conn.close()
+
+    admin, password = server_admin
+    login(admin.username, password)
+    page = server_client.get("/admin/users")
+    assert page.status_code == 200
+    # 用户名照常显示（autoescape 的文本位置），可读性没丢
+    assert "fetch" in page.text
+
+    arguments = [
+        html.unescape(match) for match in re.findall(r"confirm\('([^']*)'\)", page.text)
+    ]
+    assert arguments, "用户管理页应渲染带 confirm 的删除表单（否则本用例空跑）"
+    for argument in arguments:
+        leaked = sorted(set(argument) & set(XSS_USERNAME))
+        assert not leaked, f"用户名进了内联 JS 字符串实参：{argument!r}（泄漏字符 {leaked}）"

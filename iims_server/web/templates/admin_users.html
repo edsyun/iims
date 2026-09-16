@@ -51,8 +51,11 @@
             <input name="password" type="password" placeholder="新密码" class="inline-input">
             <button class="linklike" type="submit">重置密码</button>
           </form>
+          {# ⚠️ 确认文案**不插值** ``row.username``：与 project_detail.html 同款的"把变量插进
+             onsubmit 的 JS 字符串"模式（存储型 XSS 的温床）。今天 ``USERNAME_PATTERN`` 挡住
+             引号所以不可利用，但用户名策略一放宽就复活；本行第一列已经显示用户名，够用了。 #}
           <form method="post" action="/admin/users/{{ row.id }}/delete" class="inline-form"
-                onsubmit="return confirm('确定删除用户 {{ row.username }}？该用户的授权与会话会一并删除。');">
+                onsubmit="return confirm('确定删除该用户？该用户的授权与会话会一并删除。');">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button class="linklike danger" type="submit">删除</button>
           </form>

@@ -84,6 +84,15 @@ def _roles(request: Request) -> dict[str, str]:
     return getattr(request.state, "roles", None) or {}
 
 
+def _capabilities(request: Request) -> frozenset[rbac.Capability]:
+    """当前用户的全局能力集合（``get_current_user`` 每请求算一次并缓存，这里直接复用）。
+
+    与 ``deps.get_capabilities`` 同源；本模块的页面渲染只读 ``request.state``（和 ``_roles``
+    一致），所以不再往函数签名里塞一个依赖。
+    """
+    return getattr(request.state, "capabilities", None) or frozenset()
+
+
 def _project_row(request: Request, conn: sqlite3.Connection, scope: Scope, project: Project) -> dict:
     """列表一行的展示数据（检查项数由路由分别调两个 DAO 的 ``count_for_project`` 得来——
     ``projects`` DAO 刻意没有 ``count_items``，别在这里自己写 SQL）。"""
@@ -157,6 +166,11 @@ def _detail_page(
 
     ``can_edit`` / ``can_manage`` **只决定渲染哪些表单**（体验层）。权限仍然由路由依赖
     每请求重校验——页面隐藏不是安全措施。
+
+    ``can_manage`` 用**能力判断**（``MANAGE_PROJECTS``）而不是 ``user.is_superadmin``：
+    今天两者等价（该能力只有超管有），但渲染门槛应与路由门槛、``base.html`` 的导航口径
+    （``'manage_projects' in capabilities``）**同源**——写成 ``is_superadmin`` 就多出第三套
+    判据，将来出现第二个能力持有者时会分叉（评审 F4）。
     """
     webhook_set, webhook_reason = _webhook_state(project)
     return render(
@@ -174,7 +188,7 @@ def _detail_page(
             project_id=project.slug,
             roles=_roles(request),
         ),
-        can_manage=request.state.user.is_superadmin,
+        can_manage=rbac.Capability.MANAGE_PROJECTS in _capabilities(request),
         error=error,
         message=message,
     )
@@ -346,8 +360,12 @@ def set_project_webhook(
 ):
     """设置 / 清空 webhook（``EDIT_PROJECT``）。
 
-    语义（与 Task 12 的口令同款）：**留空 = 不修改**（不写库、不插审计）；勾「清空」=
+    表单形状与 Task 12 的口令表单同款：**留空 = 不修改**（不写库、不插审计）；勾「清空」=
     置空（勾选时**忽略**输入框，显式清空优先）；否则覆盖。
+
+    ⚠️ 但对**值**的处理与口令**不同**：这里 ``webhook.strip()`` 是安全的（**URL 语义允许
+    strip**，首尾空白无意义），而 Task 4/Task 12 的硬要求是**口令绝不 strip**（空白可以是
+    合法口令字符，``" "`` 必须原样加密）。别把这里的 strip 当成口令也该 strip 的先例。
     """
     deps.check_csrf(request, csrf_token)
     project = projects_dao.get(scope, conn, project_id)
