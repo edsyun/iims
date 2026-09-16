@@ -433,6 +433,142 @@ def test_import_reuses_source_slug_when_free_and_falls_back_when_occupied(
     assert "p-src-busy" not in _slugs(server_conn)
     assert planned.slug_to_use in _slugs(server_conn)
 
+    # 只把**报告目录**占住（刻意不建 `projects/<slug>`）→ 同样不能沿用（评审 F2）。
+    # `reports` 是 `_taken_slugs` 三处口径里最容易漏的一处：删项目保留报告时目录仍在，
+    # 只看配置目录会让预览说"空闲"、而 core 的 `create_project` 随后用中文错误拒绝它。
+    report_busy = _build_bundle(tmp_path, "report-busy", [{
+        "slug": "p-src-report", "project_id": "id-report", "name": "项目C",
+        "targets": [_target("丙-门户", "https://c.example/")],
+    }])
+    (Path(core_config.REPORTS_DIR) / "p-src-report").mkdir(parents=True, exist_ok=True)
+    assert not (core_projects.projects_root() / "p-src-report").exists()
+    planned = bundle_import.preview(
+        report_busy, passphrase=PP, scope=all_scope(), conn=server_conn
+    ).planned[0]
+    assert planned.slug_to_use and planned.slug_to_use != "p-src-report"
+    assert planned.slug_reused is False
+    bundle_import.apply(
+        report_busy, passphrase=PP, modes={}, scope=all_scope(), conn=server_conn,
+        master_key=master_key,
+    )
+    assert "p-src-report" not in _slugs(server_conn)
+    assert planned.slug_to_use in _slugs(server_conn)
+
+
+@pytest.mark.parametrize(
+    "include_secrets, package_password, expected",
+    [
+        (False, "", 1),          # ① 剥离凭据的包 → 包里口令为空 → 清掉本地
+        (True, "", 1),           # ② 含凭据的包，但这条本来就是空 → 同样清掉（谓词的关键行）
+        (True, "包里口令-甲", 0),  # ③ 包里带口令 → 覆盖，不算清空
+    ],
+)
+def test_merge_plan_reports_cleared_passwords(
+    tmp_path, server_conn, master_key, include_secrets, package_password, expected
+):
+    """F1：预览要暴露"这次 merge 会清掉几条现有口令"，且判据是**行级**的。
+
+    三行对应评审端到端实测的三种情形：
+
+    1. 剥离凭据的包（``include_secrets=False``）→ 包内口令为空 → 会清掉本地口令；
+    2. **含凭据**的包（``include_secrets=True``），但**这一条**同名实例的口令本来就是空 →
+       同样会清掉。这正是"按 ``contains_secrets`` 提示"选错谓词的证据；
+    3. 包里带口令 → 以包为准覆盖，不产生"清空"。
+
+    断言分两层：预览里的计数（页面据此提示/二次确认），以及落库后该行**真的**被清空
+    （证明这个计数不是一句空话）。
+    """
+    _seed_server(server_conn, master_key, [_LOCAL[0]])
+    spec = {
+        "slug": "p-src1", "project_id": "id-local-1", "name": "海南-门户",
+        "instances": [
+            _instance("甲-数据库", "mysql", "in-host-1", package_password),
+            # 另一条非空口令：让 `include_secrets=True` 的行**真的**是"含凭据的包"
+            _instance("乙-数据库", "mysql", "in-host-2", "包里另一条口令"),
+        ],
+    }
+    bundle_path = _build_bundle(
+        tmp_path, f"cleared-{include_secrets}-{expected}-{bool(package_password)}", [spec],
+        include_secrets=include_secrets,
+    )
+    preview = bundle_import.preview(
+        bundle_path, passphrase=PP, scope=all_scope(), conn=server_conn
+    )
+    planned = preview.planned[0]
+    assert planned.mode == "merge" and planned.match_kind == "id"
+    if include_secrets and not package_password:
+        # 第 2 行：包"含凭据"也一样会清——`contains_secrets` 不能当判据
+        assert preview.contains_secrets is True
+    assert planned.passwords_cleared == expected
+
+    bundle_import.apply(
+        bundle_path, passphrase=PP, modes={}, scope=all_scope(), conn=server_conn,
+        master_key=master_key,
+    )
+    row = server_conn.execute(
+        "SELECT id, password_enc FROM db_instance WHERE project_id = ? AND name = '甲-数据库'",
+        ("p-local1",),
+    ).fetchone()
+    if expected:
+        assert row["password_enc"] == ""
+    else:
+        assert secretstore.decrypt_secret(
+            row["password_enc"], master_key, record_id=row["id"], project_id="p-local1"
+        ) == package_password
+
+
+def test_planned_project_exposes_match_kind(tmp_path, server_conn, master_key):
+    """F4：预览要能分清"身份命中"与"仅同名命中"。
+
+    "仅同名命中预选 merge"是本适配器与 core 的刻意差异（`project_id` 漂移的自愈路径），
+    安全阀就是 `match_kind`——Task 13 据此提示"本地存在同名但身份不同的项目"。
+    """
+    _seed_server(server_conn, master_key, [_LOCAL[0], _LOCAL[2]])
+    bundle_path = _write_plain_bundle(tmp_path / "match-kind.iims", [
+        _plain_project("海南-门户", project_id="id-local-1"),    # 身份命中
+        _plain_project("本地独有项目", project_id="漂移后的-id"),  # 仅同名
+        _plain_project("全新项目", project_id="新-id"),           # 未命中
+    ])
+    planned = bundle_import.preview(
+        bundle_path, passphrase=None, scope=all_scope(), conn=server_conn
+    ).planned
+    assert [p.match_kind for p in planned] == ["id", "name", ""]
+    assert sum(1 for p in planned if p.match_kind == "id") == 1
+    assert sum(1 for p in planned if p.match_kind == "name") == 1
+    assert [p.mode for p in planned] == ["merge", "merge", "new"]
+
+
+def test_apply_uses_its_master_key_for_webhook(
+    tmp_path, server_conn, master_key, monkeypatch
+):
+    """F7：`apply(master_key=A)` 写 webhook 必须用 A，而不是回读环境里的另一把 B。
+
+    S6 `rekey` 窗口内 `IIMS_SECRET_KEY_PATH` 可能已经是新 key，而本次装配传入的是旧 key
+    （或反之）；不同源会让"实例解得开、webhook 解不开"。
+    """
+    from iims.core import secrets as core_secrets
+
+    bundle_path = _build_bundle(tmp_path, "webhook-key", _INCOMING)
+    other_key = core_secrets.generate_key()
+    other_path = tmp_path / "other" / "secret.key"
+    core_secrets.write_key(other_path, other_key)
+    monkeypatch.setenv("IIMS_SECRET_KEY_PATH", str(other_path))     # 环境里换成 B
+
+    bundle_import.apply(
+        bundle_path, passphrase=PP, modes={}, scope=all_scope(), conn=server_conn,
+        master_key=master_key,
+    )
+    enc = server_conn.execute(
+        "SELECT feishu_webhook_enc FROM project WHERE slug = ?", ("p-src2",)
+    ).fetchone()["feishu_webhook_enc"]
+    assert secretstore.decrypt_secret(
+        enc, master_key, record_id=projects_dao.WEBHOOK_RECORD_ID, project_id="p-src2"
+    ) == WEBHOOK
+    with pytest.raises(core_secrets.DecryptError):
+        secretstore.decrypt_secret(
+            enc, other_key, record_id=projects_dao.WEBHOOK_RECORD_ID, project_id="p-src2"
+        )
+
 
 def test_import_fills_system_from_name(tmp_path, server_conn, master_key):
     bundle_path = _build_bundle(tmp_path, "incoming", _INCOMING)

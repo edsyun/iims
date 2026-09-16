@@ -405,14 +405,17 @@ def set_webhook_enc(
     project_id: str,
     token: str,
     *,
+    master_key: bytes | None = None,
     now: datetime | None = None,
 ) -> None:
     """写飞书 webhook 密文；``token=""`` 表示显式清空（不是"不修改"）。
 
-    密钥按调用时读 ``IIMS_SECRET_KEY_PATH``（``secretstore.load_master_key()``）；
-    密钥不可读且要写非空密文时抛 `SecretKeyUnavailableError`——**绝不**退化成写空串
-    （那会把"加密失败"伪装成"用户没设置"）。AAD 固定为
-    ``record_aad("feishu_webhook", slug)``（§0.2 第 13 条：项目身份一律用 slug）。
+    密钥来源（评审 F7）：``master_key=None``（默认）按调用时读 ``IIMS_SECRET_KEY_PATH``
+    （``secretstore.load_master_key()``）——**老路径逐字节不变**；显式传入时用传入的那把，
+    让"用请求里/装配期的那把 key 写 webhook"与检查项口令**同源**（S6 `rekey` 窗口里不会
+    出现"实例解得开、webhook 解不开"）。密钥不可读且要写非空密文时抛
+    `SecretKeyUnavailableError`——**绝不**退化成写空串（那会把"加密失败"伪装成"用户没设置"）。
+    AAD 固定为 ``record_aad("feishu_webhook", slug)``（§0.2 第 13 条：项目身份一律用 slug）。
     """
     scope.require(project_id)
     if _fetch(conn, project_id) is None:
@@ -421,7 +424,7 @@ def set_webhook_enc(
     if token == "":
         encrypted = ""
     else:
-        key = secretstore.load_master_key()
+        key = secretstore.load_master_key() if master_key is None else master_key
         if key is None:
             raise SecretKeyUnavailableError(
                 "密钥不可读，无法加密飞书 webhook（请检查 IIMS_SECRET_KEY_PATH 与密钥文件）"

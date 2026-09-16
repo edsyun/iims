@@ -13,8 +13,9 @@ overwrite 整组替换）：本模块只做"表口径的等价实现"，并由
 逐字段比对两种落点。
 
 **唯一的写入口**：项目走 ``dao.projects``（单一写入点），检查项走 ``dao.targets`` /
-``dao.instances`` 的 `replace_all` / `merge_by_name`——本模块**一行 SQL 都不写**，也不自己推导
-``system``（三个 DAO 内部已显式 ``system_of(name)``）。
+``dao.instances`` 的 `replace_all` / `merge_by_name`——本模块**不写任何写 SQL**
+（INSERT/UPDATE/DELETE 全经 DAO），读取只用 ``SELECT``；也不自己推导 ``system``
+（三个 DAO 内部已显式 ``system_of(name)``）。
 
 **审计**：`apply` **不写**审计（Task 5 的决定）：审计行由路由层在落库后插，适配器只返回
 core 的 `ImportReport` 与"服务端自己的备份目录"供页面展示。
@@ -62,6 +63,16 @@ class PlannedProject:
     ``added/updated/kept/removed`` 是**表口径**的合并计数（按去重后的名称集合算，与
     ``core.project_bundle._merge_counts`` 同口径、两个分组求和）：新增 / 覆盖 / 本地保留 /
     整组替换时被删掉。``targets`` / ``instances`` 是包内条数。
+
+    ``passwords_cleared``（评审 F1）是 **merge 会清掉的现有口令条数**：同名实例在包内
+    ``password == ""`` 而本地 ``password_enc`` 非空时，``merge_by_name`` 会用空串覆盖那一行
+    （Task 7 的密码语义：``""`` = 显式清空），所以"包不含密码"**不是**判断依据——
+    ``contains_secrets=True`` 的包里某条实例口令本来就是空时，同样会清掉本地口令。
+    只有 merge 会这样（overwrite 是整组替换、new 没有本地行），所以非 merge 恒为 0。
+
+    ``match_kind``（评审 F4）是命中的方式：``"id"``（同一项目）/ ``"name"``（仅同名）/
+    ``""``（未命中）。取的就是 core `ImportPlan.match_kind` 的口径。"仅同名命中预选 merge"
+    是本适配器的刻意差异，页面要能据此提示"本地存在同名但身份不同的项目，将按合并处理"。
     """
 
     key: str                 # bundle_key：project_id or name
@@ -76,6 +87,8 @@ class PlannedProject:
     instances: int
     slug_to_use: str         # 预览里就能看到"这次会用哪个 slug"
     slug_reused: bool
+    passwords_cleared: int   # merge 会清掉的现有口令条数（见 docstring）
+    match_kind: str          # "id" | "name" | ""（与 core `ImportPlan.match_kind` 同口径）
 
 
 @dataclass(frozen=True)
@@ -156,9 +169,12 @@ def _reject_duplicate_names(incoming: core_bundle.BundleProject) -> None:
     ``UNIQUE (project_id, name)``（core 的文件口径没有这个约束）。
 
     在**写任何东西之前**就翻成中文可操作错误，比落库到一半再回滚更干净。
+
+    ``label`` 里的前导空格是刻意的（F6）：中文与拉丁字母之间要有空格，否则会输出
+    「多个同名HTTP 检查项」；「数据库实例」是纯中文，不加空格。
     """
     for label, items in (
-        ("HTTP 检查项", incoming.targets),
+        (" HTTP 检查项", incoming.targets),
         ("数据库实例", incoming.db_instances),
     ):
         seen: set[str] = set()
@@ -211,7 +227,7 @@ def _build_plan(
     for incoming in bundle.projects:
         _reject_duplicate_names(incoming)
         key = core_bundle.bundle_key(incoming)
-        matched, _ = _match_incoming(incoming, by_id, by_name)
+        matched, match_kind = _match_incoming(incoming, by_id, by_name)
         default_mode = "merge" if matched is not None else "new"
         mode = default_mode if modes is None else modes.get(key, default_mode)
         if mode not in core_bundle.IMPORT_MODES:
@@ -229,6 +245,7 @@ def _build_plan(
             taken.add(slug)
             total = len(incoming.targets) + len(incoming.db_instances)
             added, updated, kept, removed = total, 0, 0, 0
+            passwords_cleared = 0
         else:
             matched_slug = slug = matched["slug"]
             if slug in claimed:
@@ -250,6 +267,18 @@ def _build_plan(
                 updated += group_updated
                 kept += group_kept
             removed = kept if mode == "overwrite" else 0
+            # F1：merge 的"包内口令为空 + 本地同名行有密文"= 本次会清掉的口令条数。
+            # 只看 `mode == "merge"`：overwrite 是整组替换（口令必然全换，另有备份与二次确认），
+            # new 没有本地行。判据是**行级**的，所以 `contains_secrets=True` 也照样计入。
+            if mode == "merge":
+                local_enc = {item.name: item.password_enc for item in local_instances}
+                passwords_cleared = sum(
+                    1
+                    for inc in incoming.db_instances
+                    if inc.password == "" and local_enc.get(inc.name)
+                )
+            else:
+                passwords_cleared = 0
 
         planned.append(PlannedProject(
             key=key,
@@ -264,6 +293,8 @@ def _build_plan(
             instances=len(incoming.db_instances),
             slug_to_use=slug,
             slug_reused=bool(incoming.source_slug) and slug == incoming.source_slug,
+            passwords_cleared=passwords_cleared,
+            match_kind=match_kind,
         ))
     return tuple(planned)
 
@@ -416,18 +447,19 @@ def _write_items(
 
 def _write_webhook(
     scope: Scope, conn: sqlite3.Connection, slug: str, incoming: core_bundle.BundleProject,
-    *, clear_when_empty: bool,
+    *, clear_when_empty: bool, master_key: bytes,
 ) -> None:
     """写飞书 webhook（与 core 的 share 语义一致：overwrite 整组替换——空值也清空；
     merge **只被非空覆盖**，包内为空时保留本地已配置的 webhook）。
 
-    密文由 `projects_dao.set_webhook_enc` 加密（它按调用时读 ``IIMS_SECRET_KEY_PATH``，
-    与 ``apply`` 收到的 ``master_key`` 在生产里同源）。包内为空且不需要清空时**不写**，
+    密文由 `projects_dao.set_webhook_enc` 加密，密钥来源是 ``apply`` 收到的
+    ``master_key``（评审 F7）：检查项口令与 webhook 因此**用同一把 key**，S6 `rekey`
+    窗口里不会出现"实例解得开、webhook 解不开"。包内为空且不需要清空时**不写**，
     避免一次无意义的 UPDATE。
     """
     webhook = str((incoming.share or {}).get("feishu_webhook") or "").strip()
     if webhook or clear_when_empty:
-        projects_dao.set_webhook_enc(scope, conn, slug, webhook)
+        projects_dao.set_webhook_enc(scope, conn, slug, webhook, master_key=master_key)
 
 
 def _translate(exc: Exception, incoming: core_bundle.BundleProject) -> Exception:
@@ -514,7 +546,9 @@ def _apply_one(
             raise translated from exc
         slug = row["slug"]
         try:
-            _write_webhook(scope, conn, slug, incoming, clear_when_empty=False)
+            _write_webhook(
+                scope, conn, slug, incoming, clear_when_empty=False, master_key=master_key,
+            )
             _write_items(scope, conn, slug, incoming, merge=False, master_key=master_key)
         except Exception as exc:      # noqa: BLE001 —— 统一翻译 + 回滚
             _rollback_new_project(scope, conn, slug)
@@ -533,14 +567,18 @@ def _apply_one(
                 scope, conn, slug,
                 name=incoming.name, customer=incoming.customer, note=incoming.note,
             )
-            _write_webhook(scope, conn, slug, incoming, clear_when_empty=True)
+            _write_webhook(
+                scope, conn, slug, incoming, clear_when_empty=True, master_key=master_key,
+            )
         else:
             # 合并保留本地项目名；customer/note 只被包里的非空值覆盖（与 core 同）
             local = _row_of(conn, slug)
             customer = incoming.customer or (local["customer"] or "")
             note = incoming.note or (local["note"] or "")
             projects_dao.update_metadata(scope, conn, slug, customer=customer, note=note)
-            _write_webhook(scope, conn, slug, incoming, clear_when_empty=False)
+            _write_webhook(
+                scope, conn, slug, incoming, clear_when_empty=False, master_key=master_key,
+            )
         _write_items(
             scope, conn, slug, incoming,
             merge=planned.mode == "merge", master_key=master_key,
@@ -603,6 +641,17 @@ def apply(
                 # 与 core.import_bundle 同款：把"能救回来"的信息放在错误里，别让用户以为数据没了
                 raise core_bundle.BundleError(
                     f"{exc}；受影响项目的原数据已备份到 {report.backup_dir}，可手工恢复"
+                ) from exc
+            raise
+        except PermissionError:
+            # **先放行权限异常**（评审 F8）：路由层靠它统一转 404（`ProjectNotFoundError` /
+            # `InstanceNotFoundError` / `scope.require()` 都继承 `PermissionError`），
+            # 包成 `BundleError` 会把 404 变成 500 并改写对外语义。
+            raise
+        except Exception as exc:      # noqa: BLE001 —— core 对**所有**异常都追加备份提示
+            if report.backup_dir is not None:
+                raise core_bundle.BundleError(
+                    f"导入失败：{exc}；受影响项目的原数据已备份到 {report.backup_dir}，可手工恢复"
                 ) from exc
             raise
         report.items += incoming.item_count()

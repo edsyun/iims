@@ -639,6 +639,49 @@ def test_set_webhook_enc_without_key_is_chinese_error(server_conn):
     assert projects_dao.webhook_enc(all_scope(), server_conn, created.slug) == ""
 
 
+def test_set_webhook_enc_master_key_overrides_env_key(
+    server_conn, master_key, monkeypatch, tmp_path
+):
+    """F7：显式 ``master_key`` 用它；不传时仍读 ``IIMS_SECRET_KEY_PATH``（老路径逐字节不变）。
+
+    两条路都要钉住：只测"传了就生效"会让"不传时的行为被顺手改掉"隐身，反之亦然。
+    """
+    from iims.core import secrets as core_secrets
+    from iims_server import secretstore
+
+    created = projects_dao.create(all_scope(), server_conn, name="甲")
+    other_key = core_secrets.generate_key()
+    other_path = tmp_path / "other" / "secret.key"
+    core_secrets.write_key(other_path, other_key)
+    monkeypatch.setenv("IIMS_SECRET_KEY_PATH", str(other_path))     # 环境里换成 B
+
+    def _decrypt(token, key):
+        return secretstore.decrypt_secret(
+            token, key, record_id=WEBHOOK_RECORD_ID, project_id=created.slug
+        )
+
+    # 不传 master_key → 用环境里的 B（既有用例的路径，行为不变）
+    projects_dao.set_webhook_enc(all_scope(), server_conn, created.slug, "https://env")
+    env_enc = projects_dao.webhook_enc(all_scope(), server_conn, created.slug)
+    assert _decrypt(env_enc, other_key) == "https://env"
+    with pytest.raises(core_secrets.DecryptError):
+        _decrypt(env_enc, master_key)
+
+    # 显式传 A → 用 A，环境里是 B 也解不开
+    projects_dao.set_webhook_enc(
+        all_scope(), server_conn, created.slug, "https://explicit", master_key=master_key
+    )
+    explicit_enc = projects_dao.webhook_enc(all_scope(), server_conn, created.slug)
+    assert _decrypt(explicit_enc, master_key) == "https://explicit"
+    with pytest.raises(core_secrets.DecryptError):
+        _decrypt(explicit_enc, other_key)
+
+    # 显式清空仍然不需要任何密钥（"没有秘密"不是加密失败）
+    monkeypatch.delenv("IIMS_SECRET_KEY_PATH", raising=False)
+    projects_dao.set_webhook_enc(all_scope(), server_conn, created.slug, "")
+    assert projects_dao.webhook_enc(all_scope(), server_conn, created.slug) == ""
+
+
 def test_webhook_enc_on_missing_project_is_permission_error(server_conn):
     with pytest.raises(PermissionError):
         projects_dao.webhook_enc(all_scope(), server_conn, "p-9999")
