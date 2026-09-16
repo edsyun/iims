@@ -80,6 +80,23 @@ def server_conn(tmp_path):
     conn.close()
 
 
+@pytest.fixture
+def server_project(server_conn):
+    """建一个真实项目（走 ``projects_dao.create`` 单一写入点），供依赖 ``project(slug)`` 外键的 DAO 用例使用。
+
+    返回 core 的 ``Project``：它同时带 ``slug``（= ``http_target.project_id`` 的取值）与
+    ``project_id``（uuid4 hex，**不是**前者）——Task 6/7 的"project_id 存 slug 不是 uuid"
+    守卫正好用这两个值。
+
+    刻意**不** import fastapi：DAO 用例属于 §C 第 7 条说的"只测纯逻辑"的模块，
+    在桌面端 ``.venv`` 里应当真跑而不是跳过。
+    """
+    from iims_server.dao import projects as projects_dao
+    from iims_server.dao.scope import all_scope
+
+    return projects_dao.create(all_scope(), server_conn, name="演示项目")
+
+
 # ---------- Web（FastAPI）共享夹具：Task 11 起，后续 4 个 Web 测试模块都用它 ----------
 #
 # 这些夹具都依赖 ``server_app``，而它在 ``pytest.importorskip("fastapi")`` 处跳过——

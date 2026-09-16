@@ -102,14 +102,46 @@ def test_scope_is_first_parameter_without_default():
 
 
 def test_every_scoped_dao_function_puts_scope_first_without_default():
-    """遍历本模块所有函数：只要接了 scope，就必须是第一个、且没有默认值。"""
-    for name, func in vars(grants).items():
-        if not inspect.isfunction(func):
+    """遍历 ``iims_server/dao/`` 下**每个** DAO 模块：只要接了 scope，就必须第一位且无默认值。
+
+    泛化自 S1 的"只遍历 ``memberships``"版本（S1 遗留待办 ②）：只守一个模块时，新写的
+    DAO（Task 6 的 ``targets``、Task 7 的 ``instances``）全都在防线之外。``scope.py``
+    跳过——它定义 ``Scope`` 本身，不是 DAO。
+
+    **非空跑护栏**：下面两条断言保证"真的扫到了东西"。少了它们，模块枚举写错（例如
+    ``iter_modules`` 拿到空列表、或所有函数都被 ``continue`` 掉）会表现成"全绿"。
+    """
+    import importlib
+    import pkgutil
+
+    from iims_server import dao as dao_pkg
+
+    scanned: list[str] = []
+    scoped: list[str] = []
+    for info in sorted(pkgutil.iter_modules(dao_pkg.__path__), key=lambda i: i.name):
+        if info.name == "scope":  # 定义 Scope，不是 DAO（它没有按项目取数的函数）
             continue
-        params = list(inspect.signature(func).parameters.values())
-        if any(param.name == "scope" for param in params):
-            assert params[0].name == "scope", f"{name} 的 scope 不在第一位"
-            assert params[0].default is inspect.Parameter.empty, f"{name} 给 scope 加了默认值"
+        module = importlib.import_module(f"{dao_pkg.__name__}.{info.name}")
+        scanned.append(info.name)
+        for name, func in vars(module).items():
+            if not inspect.isfunction(func):
+                continue
+            # 只检查**定义在本模块**的函数：``from x import y`` 进来的函数由它自己的模块守，
+            # 在这里重复检查只会把报错名字指到导入点上。
+            if getattr(func, "__module__", "") != module.__name__:
+                continue
+            params = list(inspect.signature(func).parameters.values())
+            if any(param.name == "scope" for param in params):
+                scoped.append(f"{info.name}.{name}")
+                assert params[0].name == "scope", f"{info.name}.{name} 的 scope 不在第一位"
+                assert (
+                    params[0].default is inspect.Parameter.empty
+                ), f"{info.name}.{name} 给 scope 加了默认值"
+
+    # 非空跑护栏：模块数与带 scope 的函数数都不能是"扫了个空集合"
+    assert len(scanned) >= 3, f"扫到的 DAO 模块太少（{len(scanned)} 个）：{scanned}"
+    assert {"memberships", "projects", "targets"} <= set(scanned), f"预期的 DAO 模块没被扫到：{scanned}"
+    assert scoped, f"一个带 scope 的 DAO 函数都没扫到（模块：{scanned}）"
 
 
 def test_scope_is_typed_and_now_is_optional_datetime():
