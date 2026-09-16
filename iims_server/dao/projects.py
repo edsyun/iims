@@ -266,12 +266,17 @@ def create(
     customer: str = "",
     note: str = "",
     slug: str | None = None,
+    project_id: str | None = None,
     now: datetime | None = None,
 ) -> Project:
     """**单一写入点**：建目录 + 写 projects.json（core）+ 插 `project` 行。
 
     ``scope`` 不参与行级过滤：建项目是**全局**动作，路由层用全局能力
     ``MANAGE_PROJECTS`` 把关（见模块 docstring）；保留它是为了 DAO 形状统一。
+
+    ``project_id`` 是 core 的项目身份（uuid4 hex）：只有**配置包导入**会显式传它
+    （沿用包里的稳定标识，让"同一个包导两次"能识别出同一个项目，见 Task 8）；它已被
+    现有项目占用时 core 会改为新生成（两个项目不会共享同一身份）。手工新建一律传 ``None``。
 
     失败方向：先由 core 落盘（目录 + json），再插行。若进程在两次写之间被杀，
     结果是"json 有、表没有"→ 下次启动的 `reconcile` 会把行补上（自愈）。
@@ -288,7 +293,7 @@ def create(
         raise ValueError("项目名称不能为空")
     try:
         core_project = core_projects.create_project(
-            name, slug=slug, customer=customer, note=note
+            name, slug=slug, customer=customer, note=note, project_id=project_id
         )
     except core_projects.ProjectError as exc:
         raise ProjectWriteError(str(exc)) from exc
