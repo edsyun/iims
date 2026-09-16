@@ -167,6 +167,8 @@ _SYSTEM_RE = re.compile(r'data-system="([^"]*)"')
 _TARGET_ID_RE = re.compile(r'data-target-id="([^"]*)"')
 _NAME_RE = re.compile(r'<td class="target-name">(.*?)</td>', re.S)
 _GROUP_CELL_RE = re.compile(r'<th[^>]*colspan="(\d+)"[^>]*scope="colgroup"', re.S)
+#: 数据行的每个 ``<td>``（本页的 td 不嵌套，非贪婪够用）；按列序取"选择格 / 操作格"。
+_TD_RE = re.compile(r"<td\b[^>]*>(.*?)</td>", re.S)
 
 
 def _rows(page_text: str) -> list[dict]:
@@ -219,6 +221,20 @@ def _groups(page_text: str) -> list[dict]:
 
 def _list_url(slug: str) -> str:
     return f"/projects/{slug}/targets"
+
+
+def _row_by_id(page_text: str, target_id: str) -> dict:
+    """按 ``data-target-id`` 取数据行（找不到就响亮失败，别让 ``next()`` 的 ``StopIteration`` 当护栏）。"""
+    matches = [
+        row for row in _rows(page_text) if row["kind"] == "row" and row["id"] == target_id
+    ]
+    assert len(matches) == 1, f"页面上应有且仅有一条 data-target-id={target_id} 的数据行"
+    return matches[0]
+
+
+def _cells(row: dict) -> list[str]:
+    """数据行的各 ``<td>`` 内容，按列序（列数与表头一致时 len == 8）。"""
+    return _TD_RE.findall(row["body"])
 
 
 # ---------- 1. 列表：按 system 分组 + 组内按 name 排序 + 分组行不可操作 ----------
@@ -283,6 +299,44 @@ def test_grouping_follows_persisted_system_column(server_client, world):
     groups = _groups(page.text)
     assert [group["system"] for group in groups] == ["人工改过的系统"]
     assert groups[0]["rows"] == ["甲系统-门户"]
+
+
+def test_rename_moves_the_row_to_the_new_system_group(server_client, world):
+    """**web 层端到端**：把名称从「甲系统-一」改成「乙系统-二」→ 重新 GET 列表页，
+    该行出现在**「乙系统」分组**下（旧的「甲系统」分组随之消失）。
+
+    与上面那条互补：那条钉"库列与名称不一致时**不重算**"，这条钉"改名后分组**跟着库列走**"
+    ——两条合起来才说明页面只认持久化列（DAO 写入时用 ``core.system_of(name)`` 派生）。
+    只测 DAO 派生不够：这里要的是"页面刷新后真的换了组"的观测证据。
+    """
+    alpha = world["alpha"]
+    target_id = _make_target(alpha, "甲系统-一", url="https://a.example.com/")
+    _login_as(server_client, "alice")
+
+    before = _groups(server_client.get(_list_url(alpha)).text)
+    assert [group["system"] for group in before] == ["甲系统"]
+    assert before[0]["rows"] == ["甲系统-一"]
+
+    renamed = server_client.post(
+        f"{_list_url(alpha)}/{target_id}/edit",
+        data={
+            "csrf_token": _csrf(server_client),
+            "name": "乙系统-二",
+            "url": "https://a.example.com/",
+            "expected_status": "",
+            "timeout_seconds": "5",
+            "skip_verify": "1",
+            "enabled": "1",
+            "note": "",
+        },
+        follow_redirects=False,
+    )
+    assert renamed.status_code == 303
+    assert _row_of(alpha, target_id)["system"] == "乙系统"  # 持久化列已随名称派生
+
+    after = _groups(server_client.get(_list_url(alpha)).text)
+    assert [group["system"] for group in after] == ["乙系统"]
+    assert after[0]["rows"] == ["乙系统-二"]
 
 
 # ---------- 2. 新建默认值与 core 一致 ----------
@@ -389,12 +443,24 @@ def test_validation_error_rerenders_with_200_and_keeps_input(server_client, worl
         ("expected_status", "700", "期望状态码必须是 100~599 的整数"),
         ("timeout_seconds", "五秒", "超时时间必须大于 0 秒"),
         ("timeout_seconds", "0", "超时时间必须大于 0 秒"),
+        # 非有限值：``float("nan"/"inf")`` 都能解析成功，而 ``core.validate_target`` 的
+        # ``timeout <= 0`` 对 nan 判 False **会放行**。删掉路由层的 ``math.isfinite`` 后实测：
+        # ``nan`` → sqlite3 把 NaN 存成 NULL、撞 ``timeout_seconds REAL NOT NULL`` ⇒
+        # IntegrityError（生产 500）；``inf`` → SQLite 的 REAL 接受 Inf ⇒ **303 + 库里多一行
+        # ``inf``**（静默脏数据）。三条参数化分别钉住（``-inf`` 恒被 core 的 ``<=0`` 拦下）。
+        ("timeout_seconds", "nan", "超时时间必须大于 0 秒"),
+        ("timeout_seconds", "inf", "超时时间必须大于 0 秒"),
+        ("timeout_seconds", "-inf", "超时时间必须大于 0 秒"),
     ],
 )
 def test_non_numeric_and_out_of_range_fields_are_200_chinese(
     server_client, world, field, value, message
 ):
-    """非数字 / 越界的状态码与超时：**200 中文提示**，绝不 500（解析失败不能漏成 TypeError）。"""
+    """非数字 / 越界 / **非有限**的状态码与超时：**200 中文提示**，绝不 500。
+
+    ``"nan"`` / ``"inf"`` / ``"-inf"`` 是解析会成功、但 core 的校验放行（nan）或 sqlite 存不进
+    NOT NULL 列的一类值，必须在路由层收口（解析失败不能漏成 TypeError，也不能漏成 IntegrityError）。
+    """
     alpha = world["alpha"]
     _login_as(server_client, "alice")
     data = {
@@ -481,6 +547,17 @@ def test_batch_enable_disable_delete(server_client, world):
     stored = {row["id"]: row for row in _rows_of(alpha)}
     assert (stored[first]["enabled"], stored[second]["enabled"]) == (1, 1)
 
+    # ``hits`` 是 DAO 的 **SQLite rowcount 语义**：值本来就没变也计入命中。对已经启用的行
+    # 再"启用"一次仍是 hits=1（页面文案照实说"命中 1 条"）——想断言"真的变了 N 行"必须比
+    # 前后快照，别信 hits；这里就是把这条语义钉一行，免得下一个人把 hits 当"变更行数"用。
+    again = server_client.post(
+        f"{_list_url(alpha)}/batch",
+        data={"csrf_token": token, "op": "enable", "target_id": [first]},
+        follow_redirects=False,
+    )
+    assert again.headers["location"] == f"{_list_url(alpha)}?batch=enable&hits=1"
+    assert _row_of(alpha, first)["enabled"] == 1
+
     removed = server_client.post(
         f"{_list_url(alpha)}/batch",
         data={"csrf_token": token, "op": "delete", "target_id": [first, second]},
@@ -512,6 +589,75 @@ def test_batch_enable_disable_delete(server_client, world):
     assert _rows_of(alpha)[0]["enabled"] == 1
 
 
+def test_batch_cross_project_id_is_a_noop_like_a_missing_id(server_client, world):
+    """批量里的跨项目 ``target_id``：**既不命中也不报错**（303 + hits=0），与"不存在的 id"完全等价。
+
+    **这是对计划字面要求（"跨项目 ``target_id`` → 404"）的显式偏差**（见偏差记录 M-1）：
+    批量收到的是一个 id **集合**，"全有或全无"的 404 语义在这里不成立——混合集合里既有本项目的
+    行、又有外项目的 id 时，计划没给"整批拒绝还是跳过"的答案。本实现按 ``project_id`` 过滤，
+    外项目 id 自然不命中：少一次存在性查询、不引入部分写入语义、也不构成存在性 oracle
+    （两种输入的回包与页面都逐字节相同）。这条用例把"no-op + 响应等价 + 零副作用"三件事钉住。
+    """
+    alpha, gamma = world["alpha"], world["gamma"]
+    alpha_target = _make_target(alpha, "甲系统-自己的")
+    gamma_target = _make_target(gamma, "丙系统-同僚", url="https://gamma.example.com/")
+    alpha_before = _rows_of(alpha)
+    gamma_before = _rows_of(gamma)
+
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+
+    # alice 对 gamma 也有 EDIT —— 所以"被挡下"只可能来自路径里的 project_id，不是 scope
+    foreign = server_client.post(
+        f"{_list_url(alpha)}/batch",
+        data={"csrf_token": token, "op": "delete", "target_id": [gamma_target]},
+        follow_redirects=False,
+    )
+    missing = server_client.post(
+        f"{_list_url(alpha)}/batch",
+        data={"csrf_token": token, "op": "delete", "target_id": [uuid.uuid4().hex]},
+        follow_redirects=False,
+    )
+    assert foreign.status_code == missing.status_code == 303
+    assert foreign.headers["location"] == f"{_list_url(alpha)}?batch=delete&hits=0"
+    assert foreign.headers["location"] == missing.headers["location"]
+    # 提示页也逐字节相同：跨项目 id 不产生任何"这个 id 存在过"的差异
+    assert server_client.get(foreign.headers["location"]).text == server_client.get(
+        missing.headers["location"]
+    ).text
+
+    # 零副作用：两个项目的行都逐字段未动
+    assert _rows_of(alpha) == alpha_before
+    assert _rows_of(gamma) == gamma_before
+    assert _row_of(gamma, gamma_target) is not None
+    assert _row_of(alpha, alpha_target) is not None
+
+
+def test_batch_with_zero_hits_is_still_audited(server_client, world):
+    """``hits=0`` 的批量**照样插一行审计**（``{"op": ..., "hits": 0}``）。
+
+    与 Task 10 的「webhook 留空 = 没动作、不插审计」不同：批量请求本身是一次真实操作请求，
+    只是没命中任何行。零命中往往正是"勾错了项目 / 别人刚删了"的痕迹，属于最该留下的那类审计；
+    不插的话，"谁在什么时候对着哪个项目发过一次空批量"就永久查无此事。
+    """
+    alpha = world["alpha"]
+    _login_as(server_client, "alice")
+    response = server_client.post(
+        f"{_list_url(alpha)}/batch",
+        data={"csrf_token": _csrf(server_client), "op": "disable", "target_id": [uuid.uuid4().hex]},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == f"{_list_url(alpha)}?batch=disable&hits=0"
+
+    rows = [row for row in _audit_rows() if row["action"] == "batch_targets"]
+    assert len(rows) == 1, "hits=0 的批量也必须留下审计"
+    assert rows[0]["project_id"] == alpha
+    assert rows[0]["object_type"] == "target"
+    assert rows[0]["object_id"] == ""  # 批量没有单一对象
+    assert json.loads(rows[0]["detail_json"]) == {"op": "disable", "hits": 0}
+
+
 # ---------- 6. 只读访客：GET 200 / POST 404 ----------
 
 
@@ -529,6 +675,12 @@ def test_viewer_cannot_post_but_can_view(server_client, world):
     assert "新建检查项" not in page.text
     assert "启用所选" not in page.text
 
+    # **计划外新增**的 `GET .../targets/new`（新建表单）同样挂 EDIT_PROJECT：viewer 连表单都
+    # 不该拿到（404），而列表页仍是 200（上面的断言）。把它改成 `_REQUIRE_VIEW` 时本断言必须红——
+    # 只靠"页面上没有新建入口"钉不住它：GET 一条 URL 不需要页面上的链接。
+    new_form = server_client.get(f"{_list_url(beta)}/new")
+    assert new_form.status_code == 404, "只读访客不该拿到新建表单（该路由挂 EDIT_PROJECT）"
+
     token = _csrf(server_client)
     for path, data in (
         (_list_url(beta), {"name": "越权", "url": "https://x.example.com/"}),
@@ -541,6 +693,30 @@ def test_viewer_cannot_post_but_can_view(server_client, world):
         )
         assert response.status_code == 404, f"{path} 没被能力拦下"
     assert _rows_of(beta) == before
+
+
+def test_viewer_list_row_has_no_checkbox_and_dash_actions(server_client, world):
+    """只读访客的**数据行**：选择格没有 checkbox、操作格是「—」，8 列结构保持不变。
+
+    权限由路由依赖兜底（上面那条 POST 用例）；这条钉的是**渲染层**（偏差记录第 8 条）：
+    ``can_edit`` 为假时不能把可操作控件渲染出来——否则 viewer 看到的是"点了没用的 checkbox /
+    编辑链接"，既误导也会把 csrf_token 白白铺到只读页上。
+    把模板里选择格的 ``{% if can_edit %}`` 去掉（checkbox 永远渲染）时本断言必须红。
+    """
+    beta = world["beta"]
+    target_id = _make_target(beta, "门户系统-只读")
+
+    _login_as(server_client, "bob")
+    page = server_client.get(_list_url(beta))
+    assert page.status_code == 200
+
+    row = _row_by_id(page.text, target_id)
+    cells = _cells(row)
+    assert len(cells) == 8, "8 列结构必须保持一致（只读也不能少列）"
+    assert "<input" not in cells[0], "只读访客的选择格不该有 checkbox"
+    assert cells[0].strip() == "", "只读访客的选择格应为空"
+    assert cells[-1].strip() == "—", "只读访客的操作格应为「—」而不是空/按钮"
+    assert "<a " not in cells[-1] and "<form" not in cells[-1] and "<button" not in cells[-1]
 
 
 # ---------- 7. 非成员 / 不存在项目 / 跨项目 target_id：都是同一个 404 ----------
