@@ -196,12 +196,18 @@ def test_role_capabilities_cover_only_project_roles():
 
 
 def test_capability_matches_spec_matrix():
-    """能力清单就是规格 §5.1 的 8 行，不多不少——防止顺手加能力忘了补规格。"""
+    """能力清单 = 规格 §5.1 的 8 行 **+ S2 Task 10 的 ``MANAGE_PROJECTS``**，不多不少。
+
+    ``MANAGE_PROJECTS``（新建 / 删除项目）是 S2 新增的**全局**能力：建 / 删是注册表动作，
+    不属于任何项目，塞进 ``MANAGE_GRANTS`` 会让"项目授权"名不副实。三个项目角色的能力
+    集合**不变**（见 ``test_capability_matrix_is_unchanged`` 与下面的逐角色断言）。
+    """
     assert frozenset(rbac.Capability) == frozenset(
         {
             rbac.Capability.MANAGE_USERS,
             rbac.Capability.MANAGE_GRANTS,
             rbac.Capability.MANAGE_SETTINGS,
+            rbac.Capability.MANAGE_PROJECTS,
             rbac.Capability.EDIT_PROJECT,
             rbac.Capability.CONFIGURE_SCHEDULE,
             rbac.Capability.RUN_INSPECTION,
@@ -209,6 +215,8 @@ def test_capability_matches_spec_matrix():
             rbac.Capability.SHARE_REPORTS,
         }
     )
+    # 新增的全局能力必须真的进 GLOBAL_CAPABILITIES（否则项目管理员会拿到它）
+    assert rbac.Capability.MANAGE_PROJECTS in rbac.GLOBAL_CAPABILITIES
     # 规格 §5.1 的「查看结果与报告」与「下载报告」两行对四个角色**完全同号**，
     # 所以代码里合并成一个 VIEW_REPORTS（没有角色在两行上不同 → 合并是忠实的）。
     assert rbac.ROLE_CAPABILITIES["project_admin"] == frozenset(

@@ -36,6 +36,11 @@ class Capability(str, Enum):
     MANAGE_USERS = "manage_users"
     MANAGE_GRANTS = "manage_grants"
     MANAGE_SETTINGS = "manage_settings"
+    #: **新建 / 删除项目**——这是**全局**注册表动作，不属于任何项目（S2 Task 10）：
+    #: ``projects_dao.create`` 完全忽略 scope、``delete`` 只做项目级可见性，所以安全性
+    #: 全落在这个全局能力上。刻意**不**塞进 ``MANAGE_GRANTS``（"项目授权"名不副实），
+    #: 也**不**下放给三个项目角色（``ROLE_CAPABILITIES`` 一个字不动）。
+    MANAGE_PROJECTS = "manage_projects"
     EDIT_PROJECT = "edit_project"
     CONFIGURE_SCHEDULE = "configure_schedule"
     RUN_INSPECTION = "run_inspection"
@@ -48,7 +53,13 @@ class Capability(str, Enum):
 
 #: 全局能力：与具体项目无关，只有超管有
 GLOBAL_CAPABILITIES = frozenset(
-    {Capability.MANAGE_USERS, Capability.MANAGE_GRANTS, Capability.MANAGE_SETTINGS}
+    {
+        Capability.MANAGE_USERS,
+        Capability.MANAGE_GRANTS,
+        Capability.MANAGE_SETTINGS,
+        # `MANAGE_PROJECTS` 是全局注册表动作（建 / 删项目），见枚举里的说明
+        Capability.MANAGE_PROJECTS,
+    }
 )
 
 #: 三个项目角色的能力（超管不走这张表——它是"全部"）

@@ -12,6 +12,7 @@
   {% if user %}
   <nav class="nav">
     <a href="/" class="{% if active == 'home' %}active{% endif %}">我的项目</a>
+    <a href="/projects" class="{% if active == 'projects' %}active{% endif %}">项目</a>
     {% if capabilities and 'manage_users' in capabilities %}<a href="/admin/users">用户</a>{% endif %}
     {% if capabilities and 'manage_grants' in capabilities %}<a href="/admin/grants">项目授权</a>{% endif %}
     {% if capabilities and 'manage_users' in capabilities %}<a href="/admin/audit">审计</a>{% endif %}

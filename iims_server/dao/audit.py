@@ -55,6 +55,12 @@ ACTION_LABELS: dict[str, str] = {
     "delete_user": "删除用户",
     "grant_project": "授予项目角色",
     "revoke_project": "收回项目角色",
+    # S2 Task 10：项目页面（`routes_projects.py`）的四个写动作。Task 15 会补检查项/实例/导入
+    # 的动作；这里**只管这四个**（AST 守卫既查缺失也查孤儿，多写一条孤儿标签同样会红）。
+    "create_project": "新建项目",
+    "update_project": "修改项目",
+    "delete_project": "删除项目",
+    "set_project_webhook": "设置飞书回调",
 }
 
 
