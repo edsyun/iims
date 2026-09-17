@@ -56,19 +56,39 @@ async def lifespan(app: FastAPI):
     **防御性是硬要求**（S2 计划 §0.2 第 11 条）：库文件缺失、schema 不可用、对账或
     调度器自身出错，一律吞掉并照常启动，诊断交给 ``/readyz``。
     """
+    # 先记下"进来时调度器就已经在跑吗"。`scheduler` 是**进程级单例**（`_scheduler`），
+    # 而测试里会大量创建嵌套/重叠的 app：若每个 app 退出都无条件 stop()，一个从没起过
+    # 调度器的 app 会把**外层**正在跑的调度器和它的 scheduler.lock 一起收掉。
+    # 因此只有"本 app 进来时它还没跑"的才由本 app 负责停。
+    already_running = scheduler.is_running()
     try:
         conn = db.connect(paths.db_file())
         try:
             if db.schema_version(conn) == db.SCHEMA_VERSION:
-                projects_dao.reconcile(conn)
-                # 与对账同一个门控：schema 不符时连库都读不动，调度器起来只会每轮报错
-                scheduler.start(master_key=app.state.master_key)
+                # 对账与调度器**各自**吞异常、各自记日志：设计 §4.5/§6 只把调度器门控在
+                # "库能打开 + schema 匹配"上，**不含对账成功**——对账失败不该连带停掉定时采集，
+                # 否则一个数据的对齐问题会让定时采集静默失效（且 /readyz 仍报 200，极难发现）。
+                try:
+                    projects_dao.reconcile(conn)
+                except Exception as exc:  # noqa: BLE001 —— 启动期绝不因为对账失败而拒绝服务
+                    _logger.exception("启动对账已跳过（不影响启动）：%s", exc)
+                # 无论对账成没成都要起调度器；与对账同一个 schema 门控的理由是：
+                # schema 不符时连库都读不动，调度器起来只会每轮报错。
+                try:
+                    scheduler.start(master_key=app.state.master_key)
+                except Exception as exc:  # noqa: BLE001 —— 启动期绝不因为调度器失败而拒绝服务
+                    _logger.exception("定时采集调度器启动已跳过（不影响启动）：%s", exc)
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001 —— 启动期绝不因为对账失败而拒绝服务
         _logger.exception("启动对账已跳过（不影响启动）：%s", exc)
-    yield
-    scheduler.stop()
+    try:
+        yield
+    finally:
+        # 放进 finally：即使协程被扔进异常（不是正常退出）也要把调度器收干净。
+        # 只在"本 app 起的"时候停，理由见函数开头 already_running 的说明。
+        if not already_running:
+            scheduler.stop()
 
 
 def create_app(*, master_key: bytes, cookie_secure: bool = True) -> FastAPI:

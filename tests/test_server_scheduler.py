@@ -528,17 +528,17 @@ def test_lifespan_skips_scheduler_when_schema_missing(server_app):
 
     照既有 `tests/test_server_web_skeleton.py::test_readyz_reports_not_ready_when_schema_missing`
     的做法：**删掉库 = 没跑过 init**，比手工造一个坏 schema 更简单也更贴近真实故障。
+    `/healthz` 与 schema 断言都对齐那条兄弟用例，把"应用照常起来"钉得一样紧。
     """
-    import pytest as _pytest
-
-    _pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
-
-    from iims_server import paths
 
     app, _ = server_app
     paths.db_file().unlink()
     scheduler.stop()  # 夹具本身没进过 lifespan，先确保干净
     with TestClient(app) as client:
         assert scheduler._scheduler is None  # noqa: SLF001
-        assert client.get("/readyz").status_code == 503
+        response = client.get("/readyz")
+        assert response.status_code == 503
+        assert "schema" in response.text
+        # 存活探针不碰库 ⇒ 必须照常 200（"应用照常起来"的证据）
+        assert client.get("/healthz").status_code == 200

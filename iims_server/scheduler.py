@@ -31,6 +31,7 @@ __all__ = [
     "TICK_SECONDS",
     "ScheduleRun",
     "due_projects",
+    "is_running",
     "next_run_at",
     "run_due",
     "start",
@@ -424,3 +425,12 @@ def stop() -> None:
     # 本函数刻意**不清** `_master_key`：它只在"本进程还活着"的范围内有用，进程一退引用
     # 自然消失（没有跨进程泄漏面），而 `start()` 下次启动时本来就会重新赋值——清了只是
     # 多出一处需要维护的状态。
+
+
+def is_running() -> bool:
+    """进程内调度器是否已启动（`_scheduler` 非空）。
+
+    给 `lifespan` 判定"调度器是不是**本 app** 起的"用：`_scheduler` 是进程级单例，
+    嵌套/重叠的 app 退出时若无条件 `stop()`，会把别的 app 正在跑的调度器与文件锁收掉。
+    """
+    return _scheduler is not None
