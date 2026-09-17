@@ -22,9 +22,10 @@ __pycache__
 *.py[cod]
 .pytest_cache
 *.egg-info
-# dist 目录下放离线 wheels 给 Docker 构建用，其他构建产物不进镜像
-dist/build
-dist/*.whl.bak
+# dist 是本地构建产物（打包好的 .app、S0 探针 wheels 等），Docker 构建一律不需要。
+# 以前这里要精确排除 `dist/build`、`dist/*.whl.bak` 而放过 `dist/wheels`（离线构建用），
+# 现在离线 wheels 机制已移除，整个 dist 都可以丢。
+dist
 build
 docs
 tests

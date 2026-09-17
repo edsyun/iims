@@ -183,11 +183,8 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py     # 界面离�
 .venv311/bin/python -m pytest tests/test_server_ssh_collector.py -q    # 采集层（全部假 SSH）
 
 # Docker 容器化部署（v1.0 S6 起，详见 docs/dev/server-ops.md §7.8）
-# ⚠️ paramiko 是主机监控（S5）的 SSH 采集依赖，bcrypt/pynacl 是它的运行时依赖；
-#    漏下载它们会让离线构建在装 '.[server]' 时才发现缺包。
-.venv311/bin/python -m pip download -d dist/wheels fastapi uvicorn jinja2 \
-    'apscheduler>=3.10,<4' itsdangerous python-multipart requests certifi \
-    PyMySQL redis 'cryptography>=45' paramiko bcrypt pynacl   # 首次：预下载离线 wheels
+# 依赖由 pip 从阿里云 PyPI 镜像**在线**装进 builder 阶段（构建机需能访问 mirrors.aliyun.com）；
+# 早先"本地 dist/wheels + --find-links 离线构建"的做法已移除，别再往 Dockerfile 里加回来。
 docker compose up -d --build                               # 构建并启动（首次 ~3min，再次 <1s）
 docker compose ps                                          # 查看容器状态（应 healthy）
 docker compose logs -f iims                                # 跟踪服务日志
@@ -212,9 +209,8 @@ git add -A && git commit -m "…" && git push               # 已设 upstream，
 ```
 
 - `.gitignore` 已忽略 `dist/`、`build/`、`.venv/`、`__pycache__/`、`*.py[cod]`、`.pytest_cache/`、
-  `.DS_Store`、`.idea/`；新增构建或缓存产物时同步补规则。
-  **特例**：`dist/wheels/` 是 Docker 离线构建用的 wheels 目录，必须**保留**（在 .dockerignore
-  里精确排除 `dist/build`、`dist/*.whl.bak` 而不是整个 `dist/`）。
+  `.DS_Store`、`.idea/`；新增构建或缓存产物时同步补规则。`.dockerignore` 同样整个忽略 `dist`
+  （它只放本地构建产物）。
 - `tests/fixtures/selfsigned.key` 是**一次性自签测试私钥**（`CN=localhost`），允许入库；但**真实凭据与
   `targets.json` / `db_instances.json` / `share.json`（含明文密码）、`auth.json`（密码哈希）绝不能
   提交**——它们都在用户数据目录（`projects/<slug>/`）下。

@@ -5,31 +5,15 @@
 
 ## 1. 一次性准备
 
-### 1.1 预下载离线 wheels（首次 / 改依赖后必做）
+### 1.1 构建机能上网（能访问阿里云 PyPI 镜像）
 
-> **目的**：让 `docker build` 命中本地 wheels，不去 PyPI 拉（国内网络不稳）。
-> **数量**：服务端依赖闭包实测 **32 个 wheel / 约 9.8 MB**（cp311；macOS arm64 与 Linux manylinux 的包各自需要）。
-> 另外还要 `setuptools` / `wheel` 作**构建后端**——Dockerfile 装的是本地源码，pip 会先建隔离环境装后端。
+依赖由 builder 阶段从 `mirrors.aliyun.com` **在线**装（见 `Dockerfile` 第 45-50、63-67 行），
+所以构建机必须能出去；装不动就是网络问题，不是镜像问题。
 
-```bash
-# 必须在 .venv311 里跑（Python 3.11 与镜像 cp311 对齐）
-.venv311/bin/python -m pip download \
-    --retries 5 --timeout 120 \
-    -d dist/wheels \
-    fastapi uvicorn jinja2 'apscheduler>=3.10,<4' \
-    itsdangerous python-multipart requests certifi \
-    PyMySQL redis 'cryptography>=45' \
-    paramiko bcrypt pynacl setuptools wheel
-#    paramiko 是主机监控（S5）的 SSH 采集依赖，bcrypt / pynacl / invoke 是它的传递依赖；
-#    漏了任何一个，构建**不会失败**，而是静默联网去补——"是否真离线"要靠下面这条自检：
-
-# 自检（--no-index 禁网，缺包会直接报出来）
-.venv311/bin/python -m pip install --no-index --find-links=dist/wheels --dry-run \
-    --no-build-isolation --ignore-installed '.[server]'
-# 三个参数都不能省：--no-index 禁网；--no-build-isolation 免得卡在构建后端；
-# --ignore-installed 免得被"本机已经装好了"骗成假通过（少了它必然假通过）。
-# 报 "Could not find a version…" 就是还缺包，缺哪个补哪个。
-```
+> 早先这里是"先 `pip download -d dist/wheels` 备本地 wheels，再用 `--find-links` 离线构建"，
+> **该机制已移除**：那份目录 gitignore、别人 clone 不到，构建行为随机器而异；还要人工跟
+> `pyproject.toml` 同步（实测漏过 `paramiko`，而 pip 找不到时**静默回退联网**，"离线"从未被
+> 真正保证）。真正的离线诉求请交给 CI 缓存或内网 PyPI 镜像。
 
 ### 1.2 Docker 守护进程
 
@@ -222,7 +206,7 @@ docker compose down -v               # ⚠️ 删卷（清掉 iims.db + secret.k
 | `/healthz` 200 但 `/readyz` 503 | `docker compose exec iims python -m iims_server doctor` | 看哪项 ✗：数据目录不可写 / 密钥权限不是 0600 / 库 schema 落后 |
 | 登录后 303 回 `/login` | `docker compose exec iims grep IIMS_COOKIE_SECURE /proc/1/environ` | 内网 HTTP 必须设 `IIMS_COOKIE_SECURE=0` |
 | 端口冲突 | `ss -tlnp | grep ':8642'` 或 `lsof -i :8642` | 改 `compose.yml` 的 `ports:` 前半段（**不要**改后半段，那是容器内端口） |
-| `pip install` 失败：超时 | `docker build` 时仍走外网 | `dist/wheels/` 不齐（**别数个数**）：跑 §1.1 那条 `--no-index` 自检，缺哪个补哪个 |
+| `pip install` 失败：超时 | `docker build` 时仍走外网 | 构建机需能访问 `mirrors.aliyun.com`；`Dockerfile` 已带 `--retries 5 --timeout 120`，网络差可再调大 |
 | 镜像 > 300 MB | `docker history iims-server:dev --no-trunc` | 当前 286 MB 已合规；超过即触发优化策略见 §7.8.4 |
 
 ## 7. 反代契约（公司 nginx 同机部署）
