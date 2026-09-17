@@ -7,7 +7,9 @@
 
 from __future__ import annotations
 
+import errno
 import itertools
+import logging
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -430,3 +432,78 @@ def test_start_refuses_without_fcntl(monkeypatch):
     assert scheduler.start() is False
     assert scheduler._scheduler is None  # noqa: SLF001
     scheduler.stop()  # 没启动时调用也不许抛
+
+
+def test_start_releases_lock_when_scheduler_start_raises(monkeypatch, caplog):
+    """启动**中途**失败（apscheduler 注册/启动抛异常）必须把 `scheduler.lock` 还回去。
+
+    为什么必须还：`flock` 是按"打开的文件描述"计的，**同一个进程**第二次 open 一样抢不到
+    自己持有的锁。不还的话重试 `start()` 会看到 `None`，日志把原因误报成"另一个进程持锁"，
+    而且 `_lock_handle` 被覆盖成 `None`，唯一引用也丢了（CPython 靠 GC 回收 fd 侥幸自愈，
+    那不是设计）。
+
+    断言分三层：返回值 / 模块状态、**锁真的能再抢到**（这是"已释放"唯一可靠的证据——
+    fd 还开着的话同一进程的第二次 flock 会拿到 `EWOULDBLOCK`）、以及失败原因如实进日志。
+    """
+    shutdowns: list[dict] = []
+
+    class _BoomScheduler:
+        """替身：`start()` 抛异常，`shutdown` 只记录（半成品清理是被允许的）。"""
+
+        def add_job(self, *args, **kwargs):
+            return None
+
+        def start(self):
+            raise RuntimeError("boom: 启动失败")
+
+        def shutdown(self, **kwargs):
+            shutdowns.append(kwargs)
+
+    monkeypatch.setattr(
+        "apscheduler.schedulers.background.BackgroundScheduler", _BoomScheduler
+    )
+    with caplog.at_level(logging.ERROR, logger="iims_server.scheduler"):
+        assert scheduler.start() is False
+
+    assert scheduler._scheduler is None  # noqa: SLF001
+    assert scheduler._lock_handle is None  # noqa: SLF001
+    assert "启动失败" in caplog.text
+    # 半成品收掉了，但"收不掉也不许改变返回值"由上面的 assert 保证（shutdown 只是尽力）
+    assert shutdowns == [{"wait": False}]
+
+    # **唯一可靠的证据**：同一进程立刻能再抢到锁
+    handle = scheduler._acquire_process_lock()
+    try:
+        assert handle is not None
+    finally:
+        if handle is not None:
+            handle.close()
+    assert scheduler._lock_handle is None  # noqa: SLF001
+    scheduler.stop()  # 收尾：确保不给后面的用例留下任何状态
+
+
+@pytest.mark.parametrize(
+    ("err_no", "expected", "misleading"),
+    [
+        (errno.EWOULDBLOCK, "另一个进程已持有", "不支持 flock"),
+        (errno.ENOLCK, "不支持 flock", "另一个进程"),
+    ],
+)
+def test_acquire_process_lock_tells_the_two_failure_causes_apart(
+    monkeypatch, caplog, err_no, expected, misleading
+):
+    """`_acquire_process_lock` 的 `None` 有两种含义，日志必须按 `errno` 分开说。
+
+    "锁被持有"和"这个文件系统不支持 flock"的排查方向完全不同（前者去看是不是起了多副本，
+    后者得换数据目录/换文件系统）。把后者说成前者，会把排查从一开始就带偏。
+    """
+    import fcntl
+
+    def _flock_fails(fd, operation):
+        raise OSError(err_no, "flock 失败")
+
+    monkeypatch.setattr(fcntl, "flock", _flock_fails)
+    with caplog.at_level(logging.WARNING, logger="iims_server.scheduler"):
+        assert scheduler._acquire_process_lock() is None  # noqa: SLF001
+    assert expected in caplog.text
+    assert misleading not in caplog.text

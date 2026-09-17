@@ -14,6 +14,7 @@ Task 6 落地**进程内启停** `start` / `stop`（apscheduler 每分钟 tick +
 
 from __future__ import annotations
 
+import errno
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -265,8 +266,13 @@ def _acquire_process_lock() -> IO[str] | None:
     （不会留下"锁文件还在但持有者已死"的假占用）。
 
     `fcntl` 只在 Unix 上存在。没有它的平台由 `start()` 在更早处**如实拒绝启动**
-    （见 `_has_fcntl`），所以能走到这里的进程一定拿得到 `fcntl`——于是本函数的 `None`
-    只有一种含义：**锁正被另一个进程持有**。
+    （见 `_has_fcntl`），所以能走到这里的进程一定拿得到 `fcntl`。
+
+    `None` 有**两种**含义，本函数按 `errno` 分别记中文日志（调用方拿不到 errno，
+    再补一句含糊的 warning 只会盖掉真正的原因）：**锁正被另一个进程持有**，
+    或**这个文件系统不支持 `flock`**（NFS 常报 `ENOLCK` / `EOPNOTSUPP`）。两种都
+    不启动——宁可这个副本不调度，也不能冒重复触发的风险；但排查方向完全不同，
+    日志必须说清是哪一种。
     """
     import fcntl
 
@@ -276,12 +282,40 @@ def _acquire_process_lock() -> IO[str] | None:
     handle = open(data_dir / "scheduler.lock", "w", encoding="utf-8")
     try:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        # 抢不到锁（EWOULDBLOCK/EAGAIN，或文件系统不支持 flock）——**任何** OSError
-        # 都按"有别的进程在跑"处理：宁可这个副本不调度，也不能冒重复触发的风险。
+    except OSError as exc:
         handle.close()
+        if exc.errno in (errno.EWOULDBLOCK, errno.EAGAIN):
+            # 锁**被持有**：非阻塞抢锁失败的正规含义（Linux 上两者同值）。
+            _logger.warning(
+                "定时采集调度器未启动：另一个进程已持有 scheduler.lock（多副本？只允许一个）"
+            )
+        else:
+            # 锁**没被持有**，是这种文件系统压根不支持 flock。说成"另一个进程持锁"
+            # 会把人引到完全错误的方向（以为有个副本在跑，实际一个都没有）。
+            _logger.warning(
+                "定时采集调度器未启动：本文件系统不支持 flock（errno=%s），"
+                "无法保证只跑一个副本（宁可不起，也不要重复触发采集）",
+                exc.errno,
+            )
         return None
     return handle
+
+
+def _release_process_lock() -> None:
+    """关掉并清空持有中的 `scheduler.lock` 句柄——`flock` 随句柄关闭而释放。
+
+    抽成函数是因为**两条路径**都要还锁：正常 `stop()`，以及 `start()` 中途失败。
+    失败路径尤其不能漏：`flock` 是按"打开的文件描述"计数的，同一个进程第二次 open
+    一样抢不到自己持有的锁，不还的话重试 `start()` 会把原因误报成"另一个进程持锁"。
+    """
+    global _lock_handle
+    if _lock_handle is None:
+        return
+    try:
+        _lock_handle.close()
+    except Exception:  # noqa: BLE001 —— 关句柄失败不该影响调用方（stop / 启动失败清理）
+        _logger.exception("关闭 scheduler.lock 句柄时出错（已忽略）")
+    _lock_handle = None
 
 
 def _tick() -> None:
@@ -299,18 +333,22 @@ def _tick() -> None:
 
 
 def start(*, master_key: bytes | None = None) -> bool:
-    """启动进程内调度器。抢不到文件锁（多副本）、或本平台没有 `fcntl`
-    （多副本防线不成立）都返回 `False` 且**不启动**。
+    """启动进程内调度器。抢不到文件锁（多副本）、本平台没有 `fcntl`
+    （多副本防线不成立）、或启动**中途失败**（apscheduler 构造 / 注册 / `start()` 抛异常）
+    都返回 `False` 且**不启动**；中途失败还会把已抢到的锁还回去，让重试拿到准确原因。
 
     幂等：已启动时直接返回 `True`，不重复 add_job（否则同一个 tick 会被注册多份）。
     """
     global _scheduler, _lock_handle, _master_key
     if _scheduler is not None:
+        # 已启动时**参数 `master_key` 会被默默忽略**：调度器只在装配期（app 启动）用一把
+        # 密钥起一次，本函数不负责"给运行中的调度器换密钥"。真要换得先 stop() 再 start()，
+        # 别指望这一行能把新密钥灌进正在跑的 tick。
         return True
 
     # 在碰锁**之前**就如实拒绝：没有 `fcntl` 就没有多副本防线，宁可不起，也不要重复触发采集。
-    # 这条 warning 必须说真话——若走 `_acquire_process_lock` 的 `None` 分支，
-    # 用户会看到"另一个进程持锁"，那是误报。
+    # 必须专门判一次，而不是让 `_acquire_process_lock` 里的 `import fcntl` 自己失败——那条路
+    # 是未捕获的 ImportError，会把"平台不支持"报成启动崩溃，而不是一行能读懂的中文日志。
     if not _has_fcntl():
         _logger.warning(
             "定时采集调度器未启动：本平台没有 fcntl，无法保证只跑一个副本"
@@ -320,30 +358,49 @@ def start(*, master_key: bytes | None = None) -> bool:
 
     _lock_handle = _acquire_process_lock()
     if _lock_handle is None:
-        _logger.warning(
-            "定时采集调度器未启动：另一个进程已持有 scheduler.lock（多副本？只允许一个）"
-        )
+        # 具体原因（被别的进程持有 / 文件系统不支持 flock）已由 `_acquire_process_lock`
+        # 按 errno 分别记进日志——这里**刻意不再补一句**，否则又会把两种原因混成一种。
         return False
 
-    # 延迟导入：apscheduler 只在真正需要起调度器时才要求存在，`import iims_server.scheduler`
-    # 本身（纯函数/单轮执行用例）不依赖它。
-    from apscheduler.schedulers.background import BackgroundScheduler
+    # 构造/注册/启动整段包在 try 里：中途任何异常都必须**把锁还回去**。`flock` 是按
+    # "打开的文件描述"计的，同一个进程第二次 open 一样抢不到自己持有的锁——不还锁的话
+    # 重试 `start()` 会看到 `None`，日志把原因误报成"另一个进程持锁"，而且 `_lock_handle`
+    # 被覆盖成 `None`，唯一引用也丢了（CPython 靠 GC 回收 fd 侥幸自愈，不是设计）。
+    # 延迟导入也放进 try：apscheduler 缺失同样属于"启动没成"，不该漏锁。
+    instance: Any = None
+    try:
+        # 延迟导入：apscheduler 只在真正需要起调度器时才要求存在，`import iims_server.scheduler`
+        # 本身（纯函数/单轮执行用例）不依赖它。
+        from apscheduler.schedulers.background import BackgroundScheduler
 
-    # 局部名用 `instance` 而不是 `scheduler`：后者会**遮蔽模块名**，本文件后续若要引用
-    # 模块级的东西（或测试 monkeypatch 模块属性）就会读到这个局部对象，排查起来极绕。
-    instance = BackgroundScheduler()
-    instance.add_job(
-        _tick,
-        "interval",
-        seconds=TICK_SECONDS,
-        id="host-collect-tick",
-        # max_instances=1：上一轮还没跑完时本轮直接跳过（配合 `run_due` 内部的
-        # COLLECTION_LOCK，双层防重入）。coalesce=True：积压的多次触发合并成一次，
-        # 不做"补跑"——补跑会与窗口语义打架。
-        max_instances=1,
-        coalesce=True,
-    )
-    instance.start()
+        # 局部名用 `instance` 而不是 `scheduler`：后者会**遮蔽模块名**，本文件后续若要引用
+        # 模块级的东西（或测试 monkeypatch 模块属性）就会读到这个局部对象，排查起来极绕。
+        instance = BackgroundScheduler()
+        instance.add_job(
+            _tick,
+            "interval",
+            seconds=TICK_SECONDS,
+            id="host-collect-tick",
+            # max_instances=1：上一轮还没跑完时本轮直接跳过（配合 `run_due` 内部的
+            # COLLECTION_LOCK，双层防重入）。coalesce=True：积压的多次触发合并成一次，
+            # 不做"补跑"——补跑会与窗口语义打架。
+            max_instances=1,
+            coalesce=True,
+        )
+        instance.start()
+    except Exception:  # noqa: BLE001 —— 启动失败要如实返回 False，且必须还锁
+        _logger.exception("定时采集调度器启动失败（已释放 scheduler.lock，可重试）")
+        _release_process_lock()
+        if instance is not None:
+            # `start()` 可能已经起了线程/执行器，半成品也要尽量收掉；收不掉只记日志，
+            # 不能盖掉上面那条真正的原因。
+            try:
+                instance.shutdown(wait=False)
+            except Exception:  # noqa: BLE001
+                _logger.exception("定时采集调度器启动失败后清理半成品时出错（已忽略）")
+        # `_scheduler` 只在启动**完全成功**后才赋值，所以失败路径上它保持 `None`。
+        return False
+
     _scheduler = instance
     _master_key = master_key
     _logger.info("定时采集调度器已启动（每 %s 秒检查一次到期项目）", TICK_SECONDS)
@@ -356,16 +413,14 @@ def stop() -> None:
     释放文件锁是这里的关键动作——不回锁的话，容器重建/进程重启后的新副本会永远
     抢不到锁、定时采集**静默死掉**（比重复触发更隐蔽）。
     """
-    global _scheduler, _lock_handle
+    global _scheduler
     if _scheduler is not None:
         try:
             _scheduler.shutdown(wait=False)
         except Exception:  # noqa: BLE001 —— 关停失败不该影响进程退出
             _logger.exception("定时采集调度器关停时出错（已忽略）")
         _scheduler = None
-    if _lock_handle is not None:
-        try:
-            _lock_handle.close()
-        except Exception:  # noqa: BLE001
-            pass
-        _lock_handle = None
+    _release_process_lock()
+    # 本函数刻意**不清** `_master_key`：它只在"本进程还活着"的范围内有用，进程一退引用
+    # 自然消失（没有跨进程泄漏面），而 `start()` 下次启动时本来就会重新赋值——清了只是
+    # 多出一处需要维护的状态。
