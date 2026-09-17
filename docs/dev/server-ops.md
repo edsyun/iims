@@ -258,16 +258,30 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='NewPass!' iims \
 
 | 策略 | 实现位置 | 效果 |
 | --- | --- | --- |
-| apt 源换阿里云 | Dockerfile 第 21-22 行 | 避开 `deb.debian.org` 超时 |
-| pip 阿里云镜像 + 本地 wheels 双保险 | Dockerfile 第 35-36、49-53 行 | 网络抖动时仍可装 |
-| 源代码与 pyproject.toml 同层 COPY | Dockerfile 第 41-43 行 | 避免 `iims.__version__` 解析失败 |
-| 安装用 `--find-links` 优先本地 | Dockerfile 第 52 行 | 命中本地 wheel 即跳过网络 |
-| setup.py 提供静态版本号 | `setup.py` | 构建期 `iims` 包不可导入时的兜底 |
+| apt 源换阿里云 | Dockerfile 第 30-31 行 | 避开 `deb.debian.org` 超时 |
+| pip 阿里云镜像 + 本地 wheels 双保险 | Dockerfile 第 38-43、55-60 行 | 网络抖动时仍可装 |
+| 源代码与 pyproject.toml 同层 COPY | Dockerfile 第 48-51 行 | 避免 `iims.__version__` 解析失败 |
+| 安装用 `--find-links` 优先本地 | Dockerfile 第 58 行 | 命中本地 wheel 即跳过网络 |
+| `--no-cache-dir` + `--no-compile` | Dockerfile 第 55 行 | 不留 pip 缓存层、不写 `.pyc` |
+| **多阶段构建**（builder → runtime） | Dockerfile 第 28-67、69-102 行 | pip / setuptools / wheel 不进最终镜像（最终 286 MB） |
+| 清理 `__pycache__` / `tests` / `*.pyc` | Dockerfile 第 64-67 行 | 省 ~40 MB；运行时压根用不到测试集 |
+| 安装到独立 prefix `/install` 后再 COPY | Dockerfile 第 59、86 行 | 装包与运行解耦，运行时镜像白净 |
 
-**再次构建时间对比**（实测）：
-- 首次构建：~3 分钟（含 apt、pip 下载）
+**再次构建时间对比**（2026-09 重新打包实测）：
+- 首次构建：~3 分钟（含 apt、pip 下载，约 35 MB wheels 解压 + 安装）
 - 改代码再次构建：~0.4 秒（全部 CACHED）
-- 改 pyproject.toml 后再次构建：~30 秒（仅重装依赖，apt 仍命中缓存）
+- 改 pyproject.toml 后再次构建：~30 秒（builder 阶段仅重装依赖，runtime 阶段全部命中缓存）
+- 改 Dockerfile 后再次构建：~1-2 分钟（runtime 基础层失效）
+
+**镜像体积分布**（2026-09 重新打包实测，**目标 < 300 MB，实测 286 MB**）：
+- `python:3.11-slim` 基础层：~120 MB
+- `cryptography/_rust.abi3.so`：~13 MB（Rust 编译产物，**不能删**）
+- `pydantic_core`（`.so`）：~4.3 MB
+- `paramiko` + `bcrypt` + `pynacl`：~5 MB
+- 其余（fastapi / starlette / jinja2 / apscheduler / itsdangerous / uvicorn / requests / redis / PyMySQL / certifi / typing-extensions / click / h11 / anyio / pydantic / markupsafe / tzlocal）：~20 MB
+- 业务包 `iims` / `iims_server` 源码：~2 MB
+- 其它（apt tzdata + ca-certificates、entrypoint、用户、locale）：~10 MB
+- **删掉**：`pip` ~8 MB、`setuptools` ~3.5 MB、`wheel` ~0.1 MB（多阶段 builder 不进 runtime）、`__pycache__` / `*.pyc` ~3 MB、各 wheel 的 `tests/` 子树 ~5 MB
 
 ---
 
