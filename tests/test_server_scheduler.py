@@ -379,3 +379,37 @@ def test_run_due_isolates_set_schedule_state_failure(scheduled_db, monkeypatch):
     assert (
         projects_dao.schedule_view(all_scope(), scheduled_db, victim)["last_run_at"] == ""
     )
+
+
+# ---------------------------------------------------------------------------
+# start / stop（Task 6）
+#
+# 这两条**不需要任何夹具**：`scheduler.start()` 只要求数据目录存在，而 conftest 的
+# autouse 夹具已把 `IIMS_DATA_DIR` 重定向到临时目录；`_acquire_process_lock` 自己会
+# `mkdir(parents=True, exist_ok=True)`。刻意不用 `server_app` 夹具——它会
+# `importorskip("fastapi")`，把这两条无关于 web 的用例也绑死在服务端依赖上。
+# ---------------------------------------------------------------------------
+
+
+def test_start_registers_one_tick_job_and_stop_is_idempotent():
+    assert scheduler.start() is True
+    try:
+        jobs = scheduler._scheduler.get_jobs()  # noqa: SLF001 —— 测试要看真实注册结果
+        # 恰好一个 job：`start()` 里若不小心 add_job 两次，这里立刻抓到
+        assert [job.id for job in jobs] == ["host-collect-tick"]
+    finally:
+        scheduler.stop()
+        scheduler.stop()  # 幂等：第二次不许抛
+    assert scheduler._scheduler is None  # noqa: SLF001
+
+
+def test_start_refuses_when_another_process_holds_the_lock(monkeypatch):
+    """多副本防线：抢不到 `scheduler.lock` 的进程**不启动**调度器（返回 False）。
+
+    这条是唯一能真正挡住"docker compose 起两个副本 → 定时任务跑两遍"的机制
+    （`_cmd_serve` 只挡得住 `--workers`）。
+    """
+    monkeypatch.setattr(scheduler, "_acquire_process_lock", lambda: None)
+    assert scheduler.start() is False
+    assert scheduler._scheduler is None  # noqa: SLF001
+    scheduler.stop()  # 没启动时调用也不许抛
