@@ -104,7 +104,7 @@ def stop() -> None: ...                                # 幂等
    - 它抛 `CredentialUnavailable` → 记 `error=str(exc)`，**不中断其他项目**（该异常本身是"一个请求都不发"的语义，正是我们想要的失败方向）。
    - 其他异常 → 同样记进该项目，单项目失败**绝不**让整轮挂掉。
 3. 汇总 `HostCollectOutcome`：`ok = sum(o.ok)`、`failed = sum(not o.ok)`、`error` = 首条失败原因（截断）。
-4. 调新 DAO `set_schedule_state(scope, conn, project_id, *, last_run_at, ok, failed, error)` 写回。
+4. 调新 DAO `set_schedule_state(scope, conn, project_id, *, ok, failed, error, now=now)` 写回（时刻由 `now` 决定并落 `schedule_last_run_at`，**没有 `last_run_at` 形参**）。
 
 **tick job 内部整体 try/except**：任何漏网异常只留一行中文日志，绝不让异常穿出去打断调度器。
 

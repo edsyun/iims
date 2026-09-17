@@ -257,11 +257,23 @@ def test_reconcile_second_run_does_not_write_json(server_conn, data_dir, monkeyp
 
 
 def test_reconcile_never_clobbers_server_only_columns(server_conn, data_dir):
-    """服务器独有的 `enabled` / `feishu_webhook_enc` 永远不被 json 覆盖。"""
+    """服务器独有的 `enabled` / `feishu_webhook_enc` / `schedule_*` 永远不被 json 覆盖。
+
+    `schedule_*`（v6 加的六个调度列）是这里**最要命**的一条：json 里根本没有这些字段，
+    一旦 `reconcile` 的 INSERT/UPDATE 顺手带上它们，**每个项目的调度配置都会在启动时被清空**，
+    而且是静默的。所以六个列全部写成非默认值、对账后逐一断言原样保留。
+    """
     from iims.core import projects as core_projects
 
     _insert_project_row(
         server_conn, "p-0001", "a" * 32, "旧名", enabled=0, webhook="v1.SERVER-ONLY"
+    )
+    # 六个调度列全给非默认值：默认是 0/02:00/空/0/0/空，随便"覆盖"都会被这条断言抓住。
+    server_conn.execute(
+        "UPDATE project SET schedule_enabled=1, schedule_time='03:15',"
+        " schedule_last_run_at='2026-09-17T03:15:00+08:00',"
+        " schedule_last_ok=2, schedule_last_failed=1, schedule_last_error='boom'"
+        " WHERE slug='p-0001'"
     )
     core_projects.save_projects(
         [core_projects.Project(slug="p-0001", name="新名", created_at=_TS, project_id="a" * 32)]
@@ -274,6 +286,13 @@ def test_reconcile_never_clobbers_server_only_columns(server_conn, data_dir):
     assert row["name"] == "新名"                     # 该同步的同步了
     assert row["enabled"] == 0                       # 没被 json 覆盖（json 里根本没有这两个字段）
     assert row["feishu_webhook_enc"] == "v1.SERVER-ONLY"
+    # schedule_* 同样一个字节都不许动（六个都断言，别只查两个）
+    assert row["schedule_enabled"] == 1
+    assert row["schedule_time"] == "03:15"
+    assert row["schedule_last_run_at"] == "2026-09-17T03:15:00+08:00"
+    assert row["schedule_last_ok"] == 2
+    assert row["schedule_last_failed"] == 1
+    assert row["schedule_last_error"] == "boom"
 
 
 def test_reconcile_backfills_missing_project_ids_first(server_conn, data_dir):
@@ -762,8 +781,9 @@ def test_create_slug_matches_core_registry(server_conn, data_dir):
 # 用它会把这些 DAO 用例**静默跳过**——而本模块的模块 docstring 明确要求它们真跑
 # （Task 1 已踩过同一个坑）。
 
-#: 非法时刻：空串 / 缺前导零 / 越界小时 / 越界分钟 / 没有冒号 / 非数字。
-_TIME_RE_CASES = ("", "2:00", "24:00", "02:60", "0200", "aa:bb")
+#: 非法时刻：空串 / 缺前导零 / 越界小时 / 越界分钟 / 没有冒号 / 非数字 /
+#: 尾部换行（`$` 会匹配结尾换行之前，必须用 `\Z` 才挡得住）。
+_TIME_RE_CASES = ("", "2:00", "24:00", "02:60", "0200", "aa:bb", "02:00\n")
 
 
 def test_schedule_defaults_and_config_roundtrip(server_conn):
@@ -812,16 +832,48 @@ def test_set_schedule_config_requires_scope(server_conn):
 
 
 def test_set_schedule_state_truncates_and_roundtrips(server_conn):
+    """写回结果能往返；`last_error` 的截断边界**钉死**（上限不动 / 超过 = 上限 + 省略号）。
+
+    只断言 `len < 900` 太松：改成截到 100 也照样通过。这里把两边都钉住——
+    恰好等于 `_MAX_ERROR_CHARS` 的**不动**，超过的存 `_MAX_ERROR_CHARS` 字 + 一个省略号。
+    """
     project = projects_dao.create(all_scope(), server_conn, name="状态项目")
     projects_dao.set_schedule_state(
-        all_scope(), server_conn, project.slug, ok=3, failed=1, error="x" * 900
+        all_scope(), server_conn, project.slug, ok=3, failed=1, error="boom"
     )
     view = projects_dao.schedule_view(all_scope(), server_conn, project.slug)
     assert view["last_ok"] == 3
     assert view["last_failed"] == 1
     assert view["last_run_at"]  # 写回了时间戳
-    assert len(view["last_error"]) < 900  # 截断过
-    assert view["last_error"].endswith("…")
+    assert view["last_error"] == "boom"
+
+    # 恰好等于上限：**不动**
+    projects_dao.set_schedule_state(
+        all_scope(), server_conn, project.slug, ok=0, failed=1, error="x" * projects_dao._MAX_ERROR_CHARS
+    )
+    assert projects_dao.schedule_view(all_scope(), server_conn, project.slug)["last_error"] == (
+        "x" * projects_dao._MAX_ERROR_CHARS
+    )
+
+    # 超过上限：截到上限 + 省略号（长度 = 上限 + 1）
+    projects_dao.set_schedule_state(
+        all_scope(), server_conn, project.slug, ok=0, failed=1, error="x" * 900
+    )
+    truncated = projects_dao.schedule_view(all_scope(), server_conn, project.slug)["last_error"]
+    assert truncated == "x" * projects_dao._MAX_ERROR_CHARS + "…"
+    assert len(truncated) == projects_dao._MAX_ERROR_CHARS + 1
+
+
+def test_set_schedule_state_missing_project_is_silent_noop(server_conn):
+    """项目在两轮之间被删掉 → `set_schedule_state` 必须**静默 no-op、不抛**。
+
+    slug 始终来自 `list_schedules`；若这里对"写不中"抛错，未来的调度器 tick 会对每个
+    已删除的项目每轮刷一行错误日志，把日志淹掉。
+    """
+    projects_dao.set_schedule_state(
+        all_scope(), server_conn, "p-9999-ghost", ok=0, failed=0, error=""
+    )
+    assert _row(server_conn, "p-9999-ghost") is None  # 确实什么都没写
 
 
 def test_list_schedules_respects_scope(server_conn):
@@ -829,8 +881,17 @@ def test_list_schedules_respects_scope(server_conn):
     a = projects_dao.create(all_scope(), server_conn, name="A")
     b = projects_dao.create(all_scope(), server_conn, name="B")
 
-    all_slugs = {row["slug"] for row in projects_dao.list_schedules(all_scope(), server_conn)}
+    rows = projects_dao.list_schedules(all_scope(), server_conn)
+    all_slugs = {row["slug"] for row in rows}
     assert {a.slug, b.slug} <= all_slugs
+    # 这一行是未来 `due_projects(rows, now)` 的数据接口：列集必须**恰好**是这四个
+    # （多一列少一列都会让调度器的读取口径漂移；按行取列名，不用位置索引）。
+    assert set(rows[0].keys()) == {
+        "slug",
+        "schedule_enabled",
+        "schedule_time",
+        "schedule_last_run_at",
+    }
 
     assert [r["slug"] for r in projects_dao.list_schedules(for_projects([a.slug]), server_conn)] == [
         a.slug

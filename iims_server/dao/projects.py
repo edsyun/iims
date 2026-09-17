@@ -18,7 +18,9 @@
 
 时间口径：`created_at` / `updated_at` 一律走 ``models.now_text()`（本地时区 + 偏移）。
 DDL 没有 DB 默认值，所以**每条 INSERT 都自带两个时间戳、每条 UPDATE 都显式刷
-``updated_at``**——漏写直接 ``IntegrityError``（Task 1 评审第 3 条）。
+``updated_at``**——漏写直接 ``IntegrityError``（Task 1 评审第 3 条）。**唯一的例外是
+`set_schedule_state`**：调度状态写回不刷 ``updated_at``：那是项目元数据的口径，不是上次采集
+时间（若天天刷，`project_detail.html` 的「更新时间」列会变成"上次采集时间"）。
 
 行级防线：带 scope 的函数把 ``scope`` 放在**第一个位置参数且无默认值**（防线 1）；
 `scope.require()` 先跑，越权与不存在都表现成 ``PermissionError``/``None``，不泄露存在性
@@ -464,10 +466,14 @@ def webhook_enc(scope: Scope, conn: sqlite3.Connection, project_id: str) -> str:
 
 #: `schedule_time` 的合法形态：`HH:MM` 24 小时制。**只在服务端定义一处**，
 #: 路由层与 DAO 共用（两处各写一份正则迟早会漂移）。
-SCHEDULE_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+#: 用 ``\Z`` 而不是 ``$``：``$`` 也匹配**结尾换行之前**，`"02:00\n"` 会被放进来。
+SCHEDULE_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d\Z")
 
-#: `schedule_last_error` 的入库上限。多主机失败时 `str(exc)` 可能很长，
+#: `schedule_last_error` 的**保留**上限（不含省略号）。多主机失败时 `str(exc)` 可能很长，
 #: 不截断会把 project 行撑大，而这一列只是给页面显示一行。
+#: 超过上限时存 `text[:_MAX_ERROR_CHARS] + "…"`，**入库值最多 501 字（500 + 省略号）**；
+#: 恰好等于 500 的**不动**（见 `test_set_schedule_state_truncates_and_roundtrips`）。
+#: 别把这里的 500/501 当成"差一"改掉——这是刻意钉住的边界。
 _MAX_ERROR_CHARS = 500
 
 
@@ -555,7 +561,12 @@ def set_schedule_state(
     error: str,
     now: datetime | None = None,
 ) -> None:
-    """调度器写回**上一轮定时采集**的结果（`INTERNAL` scope 调用，**不记审计**）。"""
+    """调度器写回**上一轮定时采集**的结果（`INTERNAL` scope 调用，**不记审计**）。
+
+    刻意**不做存在性检查**：项目可能在两轮之间被删掉，此时必须静默 no-op、**绝不抛**——
+    否则未来的调度器 tick 会每轮刷一行错误日志（而 slug 始终来自 `list_schedules`，
+    删掉的项目下一轮就不会再出现在候选里，"写不中"是正常的收尾状态）。
+    """
     scope.require(project_id)
     with db.transaction(conn):
         conn.execute(
