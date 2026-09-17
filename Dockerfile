@@ -1,20 +1,28 @@
 # IIMS 服务端 Docker 镜像（多阶段：装包阶段 → 运行时阶段）
 #
-# 基础镜像：python:3.11-slim（~120 MB，不含 Qt）
-# 目标：< 300 MB；不装 PySide6。
+# 基础镜像：python:3.11-slim（压缩约 48 MB / 展开 222 MB，不含 Qt）
+# 目标：< 300 MB（`docker images` 口径）；不装 PySide6。
 #
 # 构建优化（**重新打包**时实测改进）：
 # 1. apt 源改为阿里云，避免网络超时
 # 2. pip 用本地 wheels（dist/wheels）离线安装，避免每次都下载
-# 3. **多阶段构建**：`builder` 阶段装完包后只把 `site-packages` 与 `iims*` 目录
-#    COPY 到 slim 的运行时镜像，**pip / setuptools / wheel / build 残留**不进最终镜像
-#    （实测省 ~12 MB；server-ops.md §7.8.5 的体积分布）
+# 3. **多阶段构建**：`builder` 阶段装完包后只把装好的 prefix 与 `iims*` 源码 COPY 到运行时
+#    镜像，构建期产物不落最终镜像——实测 `docker images` **361MB → 286MB（-75MB）**、
+#    `docker inspect .Size` **91.7MB → 62.2MB（-28.2MiB）**。省下来的是这三块：
+#      · pip 缓存层（旧 Dockerfile 用 `--cache-dir=/root/.cache/pip`，实测留了 ~16 MB）
+#      · `.pyc`（旧镜像 225 个 `__pycache__` 目录，新镜像 `--no-compile` 不写）
+#      · `/wheels` 离线 wheels 目录（8.6 MB）不再留在最终镜像里
+#    ⚠️ 多阶段**省不掉 pip 自己**：运行时阶段是全新的 `python:3.11-slim`，基础镜像自带
+#    `pip 24.0` + `setuptools 65.5.1`（约 11.7 MB），实测**仍在**最终镜像里且 `pip --version`
+#    可用。网传"多阶段后镜像里就没有 pip 了"在本项目不成立。
 # 4. 运行时镜像不再装 pip 包，所以没有 pip 缓存层、没有 egg-info 子目录
-# 5. 清理 `__pycache__` / `*.pyc` / `.dist-info/RECORD`（PEP 610 元数据）
+# 5. builder 里清理 `__pycache__` / `*.pyc` / `tests` 目录、`/wheels` 与 pip 缓存
+#    （`.dist-info/METADATA` 要留给 `importlib.metadata`，所以**不删** `RECORD` 等元数据）
 #
-# **为什么不能用单阶段删 `pip`**：基础镜像里的 `pip` / `setuptools` 在 `usr/local/lib/python3.11/site-packages`
-#  下，删了 `pip` 后 `python -m pip …` 失败；以后想 `pip check` / `pip list` 排查依赖也用不了。
-# 多阶段是更干净的做法：把"装包"和"运行"分到两个镜像，最终镜像里压根没有 `pip`。
+# **为什么不能靠"删 `pip`"瘦身**：基础镜像的 `pip` / `setuptools` 在
+#  `/usr/local/lib/python3.11/site-packages` 下，删了 `pip` 之后 `python -m pip …` 就失败，
+#  想 `pip check` / `pip list` 排查依赖也没了。多阶段的价值在"构建期产物不落最终镜像"
+#  （见上面第 3 条），**不是**去掉 pip——pip 是基础镜像自带的，多阶段并不会删掉它。
 #
 # 首次构建：先在主机执行
 #      `python -m pip download -d dist/wheels fastapi uvicorn jinja2 'apscheduler>=3.10,<4' \
@@ -51,7 +59,8 @@ COPY iims_server iims_server
 COPY dist/wheels /wheels
 
 # 装包到独立 prefix（`/install`），便于复制到运行时镜像
-# `--no-cache-dir` 关键：默认会留 ~100MB cache；`--no-compile` 不写 .pyc
+# `--no-cache-dir` 关键：旧 Dockerfile 用 `--cache-dir=/root/.cache/pip`，实测在镜像里留了
+# ~16 MB 缓存；`--no-compile` 不写 .pyc
 RUN pip install --no-cache-dir --no-compile \
     --retries 5 \
     --timeout 120 \
@@ -82,7 +91,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     LANG=C.UTF-8
 
 # 从 builder 阶段复制：装好的包 + 源码（iims 包通过 `pip install --prefix` 已经落到 site-packages）
-# 这里**只**复制 `/install` 整个 prefix，pip / setuptools / wheel 都在 builder 镜像里，不进运行时
+# 这里只复制 `/install` 整个 prefix；依赖在 `/install` 里，而 `pip` / `setuptools` 是**基础
+# 镜像自带**的（本阶段是全新的 `python:3.11-slim`），照样会出现在最终镜像里
 COPY --from=builder /install /usr/local
 COPY --from=builder /build/iims /app/iims
 COPY --from=builder /build/iims_server /app/iims_server
