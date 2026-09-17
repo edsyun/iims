@@ -10,7 +10,9 @@
   半失败（json 写了、行没插进去）由 `reconcile` 自愈——这是**刻意的**失败方向。
 - **进程启动时跑一次 `reconcile`**（幂等）：json 有表没有 → 采纳；表有 json 没有 →
   物化；两边都有 → 把 json 的 ``name``/``customer``/``note``/``project_id`` 同步进表。
-  服务器独有的 ``enabled`` / ``feishu_webhook_enc`` **永远不被 json 覆盖**。
+  服务器独有的 ``enabled`` / ``feishu_webhook_enc`` / ``schedule_*``（v6 加的六个调度列）
+  **永远不被 json 覆盖**：json 里根本没有这些字段，`reconcile` 的 INSERT/UPDATE 也都不带它们
+  ——所以往 `project` 表加这类"服务端事实"的列是安全的，这是加列前要看的依据。
 - 检查项**不在**本表对账：`http_target` / `db_instance` 以 SQLite 表为唯一权威，
   服务端不写也不读每项目的 ``targets.json`` / ``db_instances.json``（§0.2 第 9 条）。
 
@@ -29,9 +31,11 @@ DDL 没有 DB 默认值，所以**每条 INSERT 都自带两个时间戳、每�
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import dataclass, replace
 from datetime import datetime
+from typing import Any
 
 from iims.core import projects as core_projects
 
@@ -53,6 +57,11 @@ __all__ = [
     "delete",
     "set_webhook_enc",
     "webhook_enc",
+    "SCHEDULE_TIME_RE",
+    "list_schedules",
+    "schedule_view",
+    "set_schedule_config",
+    "set_schedule_state",
 ]
 
 #: 项目 webhook 密文的 AAD 记录标识（`core.secrets.record_aad("feishu_webhook", slug)`）。
@@ -156,8 +165,10 @@ def reconcile(conn: sqlite3.Connection, *, now: datetime | None = None) -> Recon
     project_id 会撞 ``project_id NOT NULL UNIQUE``（Task 1 评审第 4 条）。
 
     权威方向：``name``/``customer``/``note``/``project_id`` 以 json 为准（json → 表）；
-    ``enabled``/``feishu_webhook_enc`` 是服务端独有列，json 里根本没有这两个字段，
-    所以**永远不被覆盖**。schema 版本不符（库没建 / 库比程序新 / 只跑到 0001）时
+    ``enabled``/``feishu_webhook_enc``/``schedule_*`` 是服务端独有列，json 里根本没有这些
+    字段（``schedule_*`` 是 v6 加的六个调度列，同样只由本模块的写函数维护），所以**永远
+    不被覆盖**——下面的 INSERT 只写建行必需的前缀列、UPDATE 只写元数据列，两条都不带它们。
+    schema 版本不符（库没建 / 库比程序新 / 只跑到 0001）时
     **直接返回全 0、什么都不碰**——迁移只由 CLI 显式执行，对账不许替它干活。
     """
     if db.schema_version(conn) != db.SCHEMA_VERSION:
@@ -447,3 +458,108 @@ def webhook_enc(scope: Scope, conn: sqlite3.Connection, project_id: str) -> str:
     if row is None:
         raise ProjectNotFoundError(f"项目不存在：{project_id}")
     return row["feishu_webhook_enc"] or ""
+
+
+# ---------- 定时采集的调度配置（S4） ----------
+
+#: `schedule_time` 的合法形态：`HH:MM` 24 小时制。**只在服务端定义一处**，
+#: 路由层与 DAO 共用（两处各写一份正则迟早会漂移）。
+SCHEDULE_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+#: `schedule_last_error` 的入库上限。多主机失败时 `str(exc)` 可能很长，
+#: 不截断会把 project 行撑大，而这一列只是给页面显示一行。
+_MAX_ERROR_CHARS = 500
+
+
+def _truncate_error(text: str) -> str:
+    if len(text) <= _MAX_ERROR_CHARS:
+        return text
+    return text[:_MAX_ERROR_CHARS] + "…"
+
+
+def list_schedules(scope: Scope, conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """全部项目的调度配置行（调度器用，`ORDER BY slug`）。
+
+    `scope.visible_ids() is None`（不受限）⇒ **不过滤**，取全部；否则只取集合内的 slug。
+    **空集合是"什么都看不到"，与 `None` 是两回事**——`Scope` 的 docstring 特意强调过这一点。
+    """
+    base = (
+        "SELECT slug, schedule_enabled, schedule_time, schedule_last_run_at "
+        "FROM project"
+    )
+    ids = scope.visible_ids()
+    if ids is None:
+        return list(conn.execute(base + " ORDER BY slug").fetchall())
+    if not ids:
+        return []
+    marks = ",".join("?" * len(ids))
+    return list(
+        conn.execute(
+            f"{base} WHERE slug IN ({marks}) ORDER BY slug", tuple(sorted(ids))
+        ).fetchall()
+    )
+
+
+def schedule_view(
+    scope: Scope, conn: sqlite3.Connection, project_id: str
+) -> dict[str, Any]:
+    """调度配置 + 上一轮结果的视图（页面与测试用）。**绝不返回任何密文/口令**。"""
+    scope.require(project_id)
+    row = _fetch(conn, project_id)
+    if row is None:
+        raise ProjectNotFoundError(f"项目不存在：{project_id}")
+    return {
+        "enabled": bool(row["schedule_enabled"]),
+        "time": row["schedule_time"] or "02:00",
+        "last_run_at": row["schedule_last_run_at"] or "",
+        "last_ok": int(row["schedule_last_ok"] or 0),
+        "last_failed": int(row["schedule_last_failed"] or 0),
+        "last_error": row["schedule_last_error"] or "",
+    }
+
+
+def set_schedule_config(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    *,
+    enabled: bool,
+    time: str,
+    now: datetime | None = None,
+) -> None:
+    """写"定时采集"的开关与时刻（用户动作，路由层会记审计）。
+
+    `time` 必须匹配 `SCHEDULE_TIME_RE`：**在 DAO 再挡一次**（路由层也挡），
+    因为坏值一旦落库，表现是"开关开着但永远不跑"，最难查。
+    """
+    scope.require(project_id)
+    if not SCHEDULE_TIME_RE.match(time or ""):
+        raise ValueError(f"时刻格式必须是 HH:MM（24 小时制）：{time!r}")
+    if _fetch(conn, project_id) is None:
+        raise ProjectNotFoundError(f"项目不存在：{project_id}")
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE project SET schedule_enabled=?, schedule_time=?, updated_at=? "
+            "WHERE slug=?",
+            (1 if enabled else 0, time, now_text(now), project_id),
+        )
+
+
+def set_schedule_state(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    *,
+    ok: int,
+    failed: int,
+    error: str,
+    now: datetime | None = None,
+) -> None:
+    """调度器写回**上一轮定时采集**的结果（`INTERNAL` scope 调用，**不记审计**）。"""
+    scope.require(project_id)
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE project SET schedule_last_run_at=?, schedule_last_ok=?, "
+            "schedule_last_failed=?, schedule_last_error=? WHERE slug=?",
+            (now_text(now), int(ok), int(failed), _truncate_error(error), project_id),
+        )

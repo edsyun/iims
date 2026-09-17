@@ -753,3 +753,86 @@ def test_create_slug_matches_core_registry(server_conn, data_dir):
     created = projects_dao.create(all_scope(), server_conn, name="hainan prod")
     assert created.slug == "p-0001-hainan"
     assert core_projects.get_project(created.slug).project_id == created.project_id
+
+
+# ============ 调度配置：读与写（S4 定时采集的数据接口） ============
+#
+# 夹具一律用 `server_conn`（conftest 里那个**不 import fastapi** 的库夹具），**不用**
+# `server_app`：后者内部有 `pytest.importorskip("fastapi")`，桌面端 `.venv` 没有 fastapi，
+# 用它会把这些 DAO 用例**静默跳过**——而本模块的模块 docstring 明确要求它们真跑
+# （Task 1 已踩过同一个坑）。
+
+#: 非法时刻：空串 / 缺前导零 / 越界小时 / 越界分钟 / 没有冒号 / 非数字。
+_TIME_RE_CASES = ("", "2:00", "24:00", "02:60", "0200", "aa:bb")
+
+
+def test_schedule_defaults_and_config_roundtrip(server_conn):
+    project = projects_dao.create(all_scope(), server_conn, name="调度项目")
+
+    view = projects_dao.schedule_view(all_scope(), server_conn, project.slug)
+    assert view == {
+        "enabled": False,
+        "time": "02:00",
+        "last_run_at": "",
+        "last_ok": 0,
+        "last_failed": 0,
+        "last_error": "",
+    }
+
+    projects_dao.set_schedule_config(
+        all_scope(), server_conn, project.slug, enabled=True, time="03:15"
+    )
+    view = projects_dao.schedule_view(all_scope(), server_conn, project.slug)
+    assert view["enabled"] is True
+    assert view["time"] == "03:15"
+
+
+@pytest.mark.parametrize("bad", _TIME_RE_CASES)
+def test_set_schedule_config_rejects_bad_time(server_conn, bad):
+    """非法时刻要被**响亮拒绝**（DAO 兜底；路由层也校验一次）。
+
+    不挡的话，坏值会一直躺在库里，调度器 `due_projects` 每次都跳过它——
+    "开关打开了但永远不跑"，是最难查的那种坏。
+    """
+    project = projects_dao.create(all_scope(), server_conn, name=f"坏时刻 {bad!r}")
+    with pytest.raises(ValueError):
+        projects_dao.set_schedule_config(
+            all_scope(), server_conn, project.slug, enabled=True, time=bad
+        )
+
+
+def test_set_schedule_config_requires_scope(server_conn):
+    mine = projects_dao.create(all_scope(), server_conn, name="我的")
+    other = projects_dao.create(all_scope(), server_conn, name="别人的")
+    narrow = for_projects([mine.slug])
+    with pytest.raises(PermissionError):
+        projects_dao.set_schedule_config(
+            narrow, server_conn, other.slug, enabled=True, time="02:00"
+        )
+
+
+def test_set_schedule_state_truncates_and_roundtrips(server_conn):
+    project = projects_dao.create(all_scope(), server_conn, name="状态项目")
+    projects_dao.set_schedule_state(
+        all_scope(), server_conn, project.slug, ok=3, failed=1, error="x" * 900
+    )
+    view = projects_dao.schedule_view(all_scope(), server_conn, project.slug)
+    assert view["last_ok"] == 3
+    assert view["last_failed"] == 1
+    assert view["last_run_at"]  # 写回了时间戳
+    assert len(view["last_error"]) < 900  # 截断过
+    assert view["last_error"].endswith("…")
+
+
+def test_list_schedules_respects_scope(server_conn):
+    """`visible_ids() is None` = 不过滤；**空集合是"什么都看不到"**（两者别搞混）。"""
+    a = projects_dao.create(all_scope(), server_conn, name="A")
+    b = projects_dao.create(all_scope(), server_conn, name="B")
+
+    all_slugs = {row["slug"] for row in projects_dao.list_schedules(all_scope(), server_conn)}
+    assert {a.slug, b.slug} <= all_slugs
+
+    assert [r["slug"] for r in projects_dao.list_schedules(for_projects([a.slug]), server_conn)] == [
+        a.slug
+    ]
+    assert projects_dao.list_schedules(for_projects([]), server_conn) == []
