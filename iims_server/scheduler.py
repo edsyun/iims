@@ -7,24 +7,32 @@
 前者让"改配置"不需要管理 job 生命周期（下一个 tick 自动生效，没有"改了时刻但 job 没重排"
 这类 bug），也让"不补跑"在**结构上**成立（窗口基于**今天**的 `fire_at`，晚起必然在窗口外）。
 
-本任务（Task 3）只落地**纯函数** `due_projects` / `next_run_at`：不碰库、不碰时钟。
-执行体 `run_due` 与 `start` / `stop` 属于后续任务（Task 5 / Task 6），待它们落地时再补进
-``__all__``——`__all__` 里留未定义的名字会让 ``from scheduler import *`` 直接 AttributeError。
+Task 3 落地**纯函数** `due_projects` / `next_run_at`（不碰库、不碰时钟）；
+Task 5 落地**单轮执行** `run_due`（开连接 → 挑到期项目 → 逐个采 → 写回 last-run）。
+`start` / `stop` 属于 Task 6，待落地时再补进 ``__all__``——`__all__` 里留未定义的名字
+会让 ``from scheduler import *`` 直接 AttributeError。
 """
 
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Iterable
+from pathlib import Path
+from typing import Any, Callable, Iterable
 
+from iims_server import db, host_collect, paths
+from iims_server.dao import host_monitor as host_dao
 from iims_server.dao import projects as projects_dao
+from iims_server.dao.scope import internal_scope
 
 __all__ = [
     "GRACE",
     "TICK_SECONDS",
+    "ScheduleRun",
     "due_projects",
     "next_run_at",
+    "run_due",
 ]
 
 _logger = logging.getLogger(__name__)
@@ -97,3 +105,100 @@ def next_run_at(schedule_time: str, now: datetime) -> datetime | None:
     if fire_at <= now:
         fire_at += timedelta(days=1)
     return fire_at
+
+
+@dataclass(frozen=True)
+class ScheduleRun:
+    """一个项目这一轮定时采集的结果（只用于日志与测试断言，**不落库**）。"""
+
+    project_id: str
+    ok: int
+    failed: int
+    error: str
+
+
+def run_due(
+    now: datetime | None = None,
+    *,
+    master_key: bytes | None = None,
+    conn_factory: Callable[[Path], Any] = db.connect,
+    collect: Callable[..., list[Any]] | None = None,
+) -> list[ScheduleRun]:
+    """跑一轮"到期的"定时采集，返回本轮真跑过的项目结果。
+
+    **不包外层事务**：`collect_hosts` 内部的每个 DAO 调用自带一层事务
+    （`insert_metrics` 等），外面再包一层就是嵌套——`db.transaction` 明确不可嵌套。
+
+    `collect` / `now` / `conn_factory` 都是为了测试可注入（假采集器 + 假时钟），
+    生产路径全部走默认值。
+
+    用 `internal_scope()`（不受限）读候选：调度器要看到**所有**项目的调度配置，
+    所以 `iims_server/scheduler.py` 在 `tests/test_server_scope.py::INTERNAL_ALLOWED` 白名单里。
+    """
+    moment = now or datetime.now().astimezone()
+    scope = internal_scope()
+    collector = collect or host_collect.collect_hosts
+
+    conn = conn_factory(paths.db_file())
+    try:
+        due = due_projects(projects_dao.list_schedules(scope, conn), moment)
+        results: list[ScheduleRun] = []
+        for slug in due:
+            result = _run_one(scope, conn, slug, moment, master_key, collector)
+            if result is not None:
+                results.append(result)
+        return results
+    finally:
+        conn.close()
+
+
+def _run_one(
+    scope: Any,
+    conn: Any,
+    project_id: str,
+    now: datetime,
+    master_key: bytes | None,
+    collect: Callable[..., list[Any]],
+) -> ScheduleRun | None:
+    """采一个项目。抢不到共享锁返回 `None`（**且不写 last-run**，留给窗口内后续 tick）。
+
+    单项目的任何异常都在这里被吃掉并记进该项目的结果：**一轮里一个项目出问题
+    绝不能让其他项目不跑**。
+    """
+    if not host_collect.COLLECTION_LOCK.acquire(blocking=False):
+        _logger.info("定时采集：上一轮采集仍在运行，本轮跳过（%s）", project_id)
+        return None
+    try:
+        ips = [
+            asset.ip
+            for asset in host_dao.list_assets(scope, conn, project_id, only_enabled=True)
+        ]
+        if not ips:
+            ok = failed = 0
+            error = "没有已启用的主机"
+        else:
+            try:
+                outcomes = collect(
+                    scope, conn, project_id, ips, master_key=master_key, now=now
+                )
+            except host_collect.CredentialUnavailable as exc:
+                # 凭据缺失/坏掉是"一个请求都不发"的失败方向，正是想要的
+                ok = failed = 0
+                error = str(exc)
+            except Exception as exc:  # noqa: BLE001 —— 单项目失败不许让整轮挂掉
+                _logger.exception("定时采集失败（%s）", project_id)
+                ok = failed = 0
+                error = f"采集失败：{exc}"
+            else:
+                ok = sum(1 for item in outcomes if item.ok)
+                failed = len(outcomes) - ok
+                error = next(
+                    (item.error for item in outcomes if not item.ok and item.error), ""
+                ) or ""
+
+        projects_dao.set_schedule_state(
+            scope, conn, project_id, ok=ok, failed=failed, error=error, now=now
+        )
+        return ScheduleRun(project_id, ok, failed, error)
+    finally:
+        host_collect.COLLECTION_LOCK.release()

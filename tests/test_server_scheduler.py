@@ -1,15 +1,40 @@
 # tests/test_server_scheduler.py
-"""S4 调度器：定时采集的到期判定与下次时刻。
+"""S4 调度器：定时采集的到期判定、下次时刻与单轮执行 `run_due`。
 
-**本文件只测纯函数** `due_projects` / `next_run_at` 与模块级共享采集锁：不连网、
-不连 SSH、不碰真实时钟（AGENTS.md §2 第 2 条）。
+不连网、不连 SSH、不碰真实时钟（AGENTS.md §2 第 2 条）：采集器一律注入假实现，
+`run_due` 的时钟由 `_now(...)` 注入。
 """
 
 from __future__ import annotations
 
+import itertools
+import sys
+import types
 from datetime import datetime, timedelta, timezone
 
-from iims_server import scheduler
+import pytest
+
+# 桌面端 ``.venv``（无 fastapi）里本文件也必须**真跑**而不是跳过：``scheduler`` 现在会
+# import ``host_collect`` → ``ssh_collector``，而后者的顶层 ``import paramiko`` 只声明在
+# **服务端** extra 里。这里在导入前补一个**空壳** paramiko（导入完立刻撤掉），只为让模块
+# 能导入——本文件的采集全部由假采集器接管，**不会走到任何 SSH 代码路径**。
+# 装了真 paramiko 的 ``.venv311`` 走 ``try`` 分支，绝不会被空壳顶掉。
+try:
+    import paramiko  # noqa: F401
+except ModuleNotFoundError:  # pragma: no cover —— 只在桌面端 .venv 走到
+    sys.modules["paramiko"] = types.ModuleType("paramiko")
+    _PARAMIKO_STUB = True
+else:
+    _PARAMIKO_STUB = False
+
+from iims_server import host_collect, paths  # noqa: E402
+from iims_server import scheduler  # noqa: E402
+from iims_server.dao import host_monitor as host_dao  # noqa: E402
+from iims_server.dao import projects as projects_dao  # noqa: E402
+from iims_server.dao.scope import all_scope  # noqa: E402
+
+if _PARAMIKO_STUB:  # 空壳用完即撤，别影响同一进程里后面导入 paramiko 的模块
+    del sys.modules["paramiko"]
 
 TZ = timezone(timedelta(hours=8))
 
@@ -147,3 +172,147 @@ def test_collection_lock_is_a_shared_plain_lock():
     # 释放后必须还能用（证明是普通锁、且没被留在持有状态）
     assert lock.acquire(blocking=False) is True
     lock.release()
+
+
+# ---------- Task 5：`run_due`（单轮执行 + 失败隔离） ----------
+
+_SEQ = itertools.count(1)
+
+
+class _FakeOutcome:
+    """只带 `run_due` 真正读的三个字段（`HostCollectOutcome` 的替身）。"""
+
+    def __init__(self, ip: str, ok: bool, error: str | None = None):
+        self.ip, self.ok, self.error = ip, ok, error
+
+
+@pytest.fixture
+def scheduled_db(server_conn, monkeypatch, tmp_path):
+    """`server_conn`，外加"让 `run_due` **默认**开的那条连接落在同一个库上"。
+
+    `server_conn` 建在 `tmp_path/iims.db`，而 `run_due` 的默认 `conn_factory=db.connect`
+    开的是 `paths.db_file()`＝`$IIMS_DATA_DIR/iims.db`（conftest 把它指到
+    `tmp_path/server-data`）——**两个不同的文件**，不指过去 `run_due` 会读到一张没迁移的空库。
+    这里把数据目录改指 `tmp_path`，于是走的是**生产的默认路径 + 默认连接工厂**，又**不需要**
+    把夹具连接传进 `run_due`（它会在 `finally` 里 `close()` 掉自己开的那条）。
+    """
+    monkeypatch.setenv("IIMS_DATA_DIR", str(tmp_path))
+    # 前置条件要**响亮**地成立：conftest 若改了 `server_conn` 的落点，这里立刻红，
+    # 而不是让 `run_due` 去读一张没迁移的空库（那会报 "no such table: project"）。
+    assert paths.db_file().exists()
+    return server_conn
+
+
+def _world(
+    conn,
+    *,
+    enabled: bool,
+    time: str = "02:00",
+    hosts: tuple[str, ...] = ("10.0.0.1",),
+) -> str:
+    """建一个项目（可选开启定时）+ 若干主机，返回 slug。"""
+    project = projects_dao.create(all_scope(), conn, name=f"项目{next(_SEQ)}")
+    for ip in hosts:
+        host_dao.upsert_asset(all_scope(), conn, project.slug, ip, "应用服务器", "腾讯云", "")
+    if enabled:
+        projects_dao.set_schedule_config(
+            all_scope(), conn, project.slug, enabled=True, time=time
+        )
+    return project.slug
+
+
+def test_run_due_only_collects_due_projects(scheduled_db):
+    due_slug = _world(scheduled_db, enabled=True, time="02:00")
+    not_due_slug = _world(scheduled_db, enabled=True, time="09:00")
+    disabled_slug = _world(scheduled_db, enabled=False, time="02:00")
+
+    called: list[str] = []
+
+    def fake_collect(scope, conn, project_id, ips, **kwargs):
+        called.append(project_id)
+        return [_FakeOutcome(ips[0], True)]
+
+    results = scheduler.run_due(_now(2, 0), collect=fake_collect)
+
+    assert called == [due_slug]
+    assert not_due_slug not in called and disabled_slug not in called
+    assert [(r.project_id, r.ok, r.failed) for r in results] == [(due_slug, 1, 0)]
+
+
+def test_run_due_writes_last_run_state(scheduled_db):
+    slug = _world(scheduled_db, enabled=True, time="02:00")
+
+    def fake_collect(scope, conn, project_id, ips, **kwargs):
+        return [_FakeOutcome(ips[0], True), _FakeOutcome("10.0.0.9", False, "连不上")]
+
+    scheduler.run_due(_now(2, 0), collect=fake_collect)
+
+    view = projects_dao.schedule_view(all_scope(), scheduled_db, slug)
+    assert view["last_ok"] == 1
+    assert view["last_failed"] == 1
+    assert view["last_error"] == "连不上"
+    assert view["last_run_at"].startswith("2026-09-18")
+
+
+def test_run_due_records_credential_failure_without_crashing(scheduled_db):
+    """凭据缺失是**一个请求都不发**的失败方向：记成该项目的结果，不中断整轮。"""
+    bad = _world(scheduled_db, enabled=True, time="02:00")
+
+    def fake_collect(scope, conn, project_id, ips, **kwargs):
+        raise host_collect.CredentialUnavailable("SSH 凭据未配置")
+
+    results = scheduler.run_due(_now(2, 0), collect=fake_collect)
+    assert [(r.project_id, r.error) for r in results] == [(bad, "SSH 凭据未配置")]
+
+
+def test_run_due_isolates_one_project_failure(scheduled_db):
+    first = _world(scheduled_db, enabled=True, time="02:00")
+    second = _world(scheduled_db, enabled=True, time="02:00")
+
+    def fake_collect(scope, conn, project_id, ips, **kwargs):
+        if project_id == first:
+            raise RuntimeError("炸了")
+        return [_FakeOutcome(ips[0], True)]
+
+    results = {r.project_id: r for r in scheduler.run_due(_now(2, 0), collect=fake_collect)}
+    assert "炸了" in results[first].error
+    assert results[second].ok == 1
+
+
+def test_run_due_records_no_enabled_hosts(scheduled_db):
+    """项目一台主机都没有／主机全停用：记 `没有已启用的主机`，**仍然写 last-run**。
+
+    这一条原稿建了默认主机 `10.0.0.1` 却只停用后加的 `10.0.0.7`，于是还剩一台启用主机
+    （`host_assets.enabled` 默认 1）——断言与场景对不上。这里改成 `hosts=()`，
+    场景才真的是"有一台主机但它被停用了"。
+    """
+    slug = _world(scheduled_db, enabled=True, time="02:00", hosts=())
+    host_dao.upsert_asset(all_scope(), scheduled_db, slug, "10.0.0.7", "应用服务器", "腾讯云", "")
+    host_dao.set_enabled_many(all_scope(), scheduled_db, slug, ["10.0.0.7"], enabled=False)
+
+    def fake_collect(scope, conn, project_id, ips, **kwargs):  # pragma: no cover
+        raise AssertionError("没有启用主机时不该调用采集器")
+
+    results = scheduler.run_due(_now(2, 0), collect=fake_collect)
+    assert [r.error for r in results] == ["没有已启用的主机"]
+
+
+def test_run_due_skips_without_writing_state_when_lock_is_held(scheduled_db):
+    """抢不到锁 ⇒ **不写 last-run**，这样 10 分钟窗口内后续 tick 还能补上。
+
+    对设计 §4.4 的细化：原文只说"跳过"，但若同时写掉 last-run，一次与手动采集的
+    撞车就会让**当天**的定时采集彻底作废；不写状态则窗口内还有机会。
+    """
+    slug = _world(scheduled_db, enabled=True, time="02:00")
+
+    def fake_collect(scope, conn, project_id, ips, **kwargs):  # pragma: no cover
+        raise AssertionError("抢不到锁时不该调用采集器")
+
+    assert host_collect.COLLECTION_LOCK.acquire(blocking=False)
+    try:
+        results = scheduler.run_due(_now(2, 0), collect=fake_collect)
+    finally:
+        host_collect.COLLECTION_LOCK.release()
+
+    assert results == []
+    assert projects_dao.schedule_view(all_scope(), scheduled_db, slug)["last_run_at"] == ""
