@@ -36,6 +36,9 @@
 
 <section class="card">
   <h2>定时采集</h2>
+  {# 写路由挂的是 EDIT_PROJECT：viewer 渲染出可提交表单只会换来一个 404（下面的 SSH 凭据
+     卡片同款处理）。「上次/下次」是只读信息，放在权限分支**外面**始终显示。 #}
+  {% if can_edit %}
   {# ⚠️ 这是**顶层**表单：本页表格里每行都有自己的删除表单，任何嵌套都会被
      tests/test_server_web_nested_forms.py 的扫描抓到。 #}
   <form method="post" action="/projects/{{ project.slug }}/monitoring/schedule" class="form grid-form">
@@ -50,13 +53,16 @@
     </label>
     <button type="submit">保存</button>
   </form>
+  {% else %}
+  <p class="muted">你在该项目里的角色没有编辑权限。</p>
+  {% endif %}
   <p class="muted">
     每天到点对<b>已启用</b>的主机采集一次；服务器在预定时刻没运行就<b>跳过那一次</b>（不补跑）。
   </p>
   <p class="muted">
     上次定时执行：
     {% if schedule.last_run_at %}
-      {{ schedule.last_run_at }}（成功 {{ schedule.last_ok }} / 失败 {{ schedule.last_failed }}）
+      {{ schedule.last_run_relative }}（成功 {{ schedule.last_ok }} / 失败 {{ schedule.last_failed }}）
       {% if schedule.last_error %}<br>失败原因：{{ schedule.last_error }}{% endif %}
     {% else %}还没跑过{% endif %}
     {% if schedule.next_run %}<br>下次预计：{{ schedule.next_run.strftime("%Y-%m-%d %H:%M") }}{% endif %}

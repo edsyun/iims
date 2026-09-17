@@ -529,6 +529,10 @@ def _growth_rows(snapshots: list[tuple[str, dict[str, Any]]]) -> list[dict[str, 
 def _schedule_view(scope: Scope, conn: sqlite3.Connection, project_id: str) -> dict[str, Any]:
     """定时采集卡片的上下文：配置 + 上次结果 + 下次预计（**不含任何密文**）。"""
     view = projects_dao.schedule_view(scope, conn, project_id)
+    # 页面显示**相对时间**，不直接印 `now_text()` 的存储表示（`...T...+08:00`）：
+    # 同页的"上次采集"就是这么渲染的（`last_collected`）。空串/坏值由 `_relative_time`
+    # 统一回 `"—"`；原始值仍留在 `view["last_run_at"]`，测试与其它调用方照旧可用。
+    view["last_run_relative"] = _relative_time(view["last_run_at"])
     view["next_run"] = (
         scheduler.next_run_at(view["time"], datetime.now().astimezone())
         if view["enabled"]
@@ -1470,7 +1474,10 @@ def save_schedule(
     if project is None:
         return _not_found(request)
 
-    enabled = schedule_enabled not in ("", "0", "false", "False")
+    # 归一化后再判：浏览器只会提交 value（"1"）或什么都不提交，所以 "0"/"false" 只可能
+    # 来自**手工构造的 POST**；这里连大小写与首尾空白一起收口，与 DAO 的严格性一致
+    # （坏值绝不能落成"开关开着但永远不跑"）。
+    enabled = (schedule_enabled or "").strip().lower() not in ("", "0", "false")
     time_text = (schedule_time or "").strip() or "02:00"
     if not projects_dao.SCHEDULE_TIME_RE.match(time_text):
         # DAO 的 `set_schedule_config` 同样校验（纵深防御）：路由这层先挡，是为了给用户
@@ -1494,9 +1501,7 @@ def save_schedule(
         detail={"enabled": enabled, "time": time_text},
         ip=deps.client_ip(request),
     )
-    return RedirectResponse(
-        f"/projects/{project_id}/monitoring?schedule=ok", status_code=303
-    )
+    return _redirect(f"/projects/{project_id}/monitoring?schedule=ok")
 
 
 # ---------- 详情页 ----------

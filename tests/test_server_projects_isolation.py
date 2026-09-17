@@ -567,7 +567,7 @@ def test_write_route_inventory_matches_routers():
         f"写路由清单与 router.routes 不一致：只在 router 里 {sorted(derived - set(_EXPECTED_WRITE_PATHS))}，"
         f"只在清单里 {sorted(set(_EXPECTED_WRITE_PATHS) - derived)}"
     )
-    # 非空跑护栏：实测 22 条（S2 的 14 条 + S5 主机监控的 8 条）
+    # 非空跑护栏：实测 23 条（S2 的 14 条 + S5 主机监控的 9 条）
     assert len(derived) >= 22, f"派生的写路由只有 {len(derived)} 条：{sorted(derived)}"
 
 

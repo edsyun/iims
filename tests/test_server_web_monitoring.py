@@ -2198,9 +2198,24 @@ def test_schedule_post_rejects_bad_time(server_client, server_admin, world, logi
 
     conn = db.connect(paths.db_file())
     try:
-        assert projects_dao.schedule_view(all_scope(), conn, slug)["enabled"] is False
+        # 断言**整条视图**，不只 enabled：只查开关无法区分"什么都没写"与
+        # "写了时刻却没写开关"（后者正是坏值落库的前兆）。
+        assert projects_dao.schedule_view(all_scope(), conn, slug) == {
+            "enabled": False,
+            "time": "02:00",
+            "last_run_at": "",
+            "last_ok": 0,
+            "last_failed": 0,
+            "last_error": "",
+        }
+        # 坏值被挡在路由层 ⇒ **审计行也不该出现**（否则等于记了一次没发生的配置变更）
+        audits = conn.execute(
+            "SELECT action FROM audit_log WHERE project_id = ? AND action = 'set_collect_schedule'",
+            (slug,),
+        ).fetchall()
     finally:
         conn.close()
+    assert audits == [], "坏时刻被拒后不该留下 set_collect_schedule 审计行"
 
 
 def test_schedule_form_is_top_level(server_client, server_admin, world, login):
