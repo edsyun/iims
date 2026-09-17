@@ -117,7 +117,10 @@ def test_next_run_at_none_for_bad_time():
 def test_collection_lock_is_a_shared_plain_lock():
     """锁必须是**模块级、可复用**的同一把：两路采集靠它互斥。
 
-    只钉"存在且是 threading 风格的锁"，不钉实现细节。
+    这里钉的是"模块级、能当普通不可重入锁用"（第二条断言就是非重入：重入锁会让
+    ``acquire`` 返回 ``True``）。**路由在采集期间真的持锁**这条跨线程保证不在这里——
+    那由 ``tests/test_server_web_monitoring.py`` 的假采集器用例驱动真实
+    「立即采集」POST 来钉（本文件只碰锁对象、碰不到路由）。
 
     整段包在 ``try/finally`` 里：第二个断言若失败（典型是锁被误做成可重入，
     那次 ``acquire`` 其实已经成功），单次 ``release`` 会留下未释放的计数、

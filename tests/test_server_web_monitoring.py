@@ -989,6 +989,50 @@ def test_collect_shows_per_host_results(server_client, server_admin, world, logi
     assert set(summary) == {spec.name for spec in COLLECTION_COMMANDS}
 
 
+def test_collect_route_holds_lock_while_collecting(
+    server_client, server_admin, world, login, monkeypatch
+):
+    """「立即采集」POST 必须在**采集期间**持有 ``COLLECTION_LOCK``，且事后释放。
+
+    这是路由层唯一的持锁保证，``tests/test_server_scheduler.py`` 只碰锁对象本身、
+    碰不到路由——把 ``with host_collect.COLLECTION_LOCK:`` 删掉那里一条用例都不会红。
+    所以这里用**既有**的假采集器机制（``monkeypatch.setattr(host_collect,
+    "collect_all_hosts", ...)``，同 :func:`test_collect_shows_per_host_results`），
+    让假采集器在"本该被锁保护的那一刻"去抢锁：抢得到就是路由没加锁。
+    """
+    lock = host_collect.COLLECTION_LOCK
+
+    def _fake_collect_all(*args, **kwargs):
+        # 路由必须在采集期间持有共享锁：抢得到就说明它没加锁。
+        # 抢到了也要立刻还回去，否则断言失败时会把锁漏在自己手里、污染同进程后续用例。
+        grabbed = lock.acquire(blocking=False)
+        if grabbed:
+            lock.release()
+        assert not grabbed, (
+            "manual collect route ran the collector without holding COLLECTION_LOCK"
+        )
+        return {}
+
+    monkeypatch.setattr(host_collect, "collect_all_hosts", _fake_collect_all)
+    _login(server_client, login)
+    csrf = _csrf(server_client, world["slug"])
+    server_client.post(
+        f"/projects/{world['slug']}/monitoring/credential",
+        data={"username": "root", "password": "SmokeP@ss123", "csrf_token": csrf},
+        follow_redirects=False,
+    )
+
+    response = server_client.post(
+        f"/projects/{world['slug']}/monitoring/collect",
+        data={"csrf_token": csrf, "ip": [_IP]},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 200
+    # 采集结束（请求已返回）必须释放：只 acquire 不 release 的路由在这里红。
+    assert not lock.locked(), "manual collect route leaked COLLECTION_LOCK"
+
+
 def test_collect_reports_connection_failure(server_client, server_admin, world, login, monkeypatch):
     from iims_server.collector.ssh_collector import COLLECTION_COMMANDS, MetricResult
 
