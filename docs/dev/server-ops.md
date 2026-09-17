@@ -286,6 +286,16 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='NewPass!' iims \
 - **不占最终镜像体积**：pip 缓存层与各依赖包的 `tests/` 子树、`*.pyc` 在 builder 阶段就地删掉，
   `/wheels` 那类本地目录（若哪天再加回来）也从不 COPY 到 runtime
 
+#### 7.8.5 定时采集（S4）
+
+- **怎么开**：项目 →「主机监控」页顶部的「定时采集」卡片，勾启用 + 选时刻（`HH:MM`，服务器本地时区）。
+  只有该项目管理员（`project_admin`）能改；改动记 `audit_log`（`set_collect_schedule`）。
+- **跑什么**：每天到点对**该项目已启用**的主机采集一次（与手动点击同一套 `collect_hosts`）。
+- **错过不补跑**：服务器在预定时刻没运行，那一次就跳过。想让当天有数据，用手动「立即采集」补。
+- **单副本**：调度器启动时抢 `<数据目录>/scheduler.lock`；抢不到就**不启动**（并打一行中文日志）。
+  `docker compose` 起多副本时只会有一个真正在跑——**但别依赖它**，本就该只跑一个副本。
+- **怎么确认在跑**：`docker compose logs iims | grep 定时采集`；页面上「上次定时执行」有时间就说明跑过。
+
 ---
 
 ## 8. 主机监控运维（v1.0 S5）

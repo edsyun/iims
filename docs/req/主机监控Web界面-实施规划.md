@@ -567,7 +567,10 @@ IP（**新增时必填、编辑时只读**——IP 是 `host_assets` 主键的�
 > 实施计划见 [`docs/superpowers/plans/2026-09-17-host-enabled-and-per-host-credential.md`](../superpowers/plans/2026-09-17-host-enabled-and-per-host-credential.md)。
 > 下面第 4、5 项保留原文作为决策记录。
 
-1. 把"采集"挂到 S4 调度器每天定时（依赖 S3/S4 落地；本期手动采集已按可复用函数切分）
+1. ~~把"采集"挂到 S4 调度器每天定时~~ → **已完成（2026-09-18）**：按项目配开关与时刻、
+   错过不补跑、手动与定时共用一把采集锁、单副本文件锁。设计见
+   [`docs/superpowers/specs/2026-09-18-host-scheduled-collection-design.md`](../superpowers/specs/2026-09-18-host-scheduled-collection-design.md)。
+   （`executor.py` / `notify.py` 仍未建，§14 第 2、6 项照旧待办。）
 2. 超阈值推送飞书（与项目 webhook 共用密文链路）
 3. 7d/30d 增长率、多主机对比、趋势预测 —— **前两半已完成（2026-09-17）：主机详情页趋势卡片新增
    「较窗口起点」（最早/最新两个有该指标的点之差 + 百分比，起点为 0 时只给绝对差），

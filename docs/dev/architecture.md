@@ -110,7 +110,9 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `rbac.py` | 4 角色能力矩阵 |
 | `cli.py` | `iims-server` 入口 |
 
-`executor.py` / `scheduler.py` / `notify.py` 属 S3/S4，尚未创建。
+`iims_server/scheduler.py` **已建**（S4 第一篇：按项目定时采集主机 OS 指标，见
+`docs/superpowers/specs/2026-09-18-host-scheduled-collection-design.md`）；
+`executor.py` / `notify.py` 仍未创建。
 
 ## 4. 两条跨切约定
 

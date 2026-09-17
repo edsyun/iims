@@ -109,7 +109,9 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
   （服务端**不写也不读**每项目的 `targets.json` / `db_instances.json`，SQLite 的 `http_target` /
   `db_instance` 才是权威；**主机清单同理**——唯一权威是 `host_assets` 表，没有任何运行时读
   `hosts.json` 的路径，13 个 OS 指标的清单唯一权威是 `collector.COLLECTION_COMMANDS`）。
-  `executor.py` / `scheduler.py` / `notify.py` 属 S3/S4，尚未创建。
+  `iims_server/scheduler.py` **已建**（S4 第一篇：按项目定时采集主机 OS 指标，见
+  `docs/superpowers/specs/2026-09-18-host-scheduled-collection-design.md`）；
+  `executor.py` / `notify.py` 仍未创建。
 
 ---
 
@@ -142,6 +144,11 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
    不计入磁盘告警，但历史数据保留（采集端还会再挡一次，不靠"页面不勾"）。SSH 凭据是
    **两级回退**（`host_credential` 项目默认 + `host_credential_override` 主机级稀疏覆盖，
    覆盖的密文 AAD 绑 ip）；覆盖坏掉时**不回退**——那会以错误身份登录，比直接失败更糟。
+   主机的**定时采集**是项目级事实（`project.schedule_enabled` / `schedule_time`）：
+   每天到点对**已启用**主机采一次，**服务器在预定时刻没运行就跳过那一次、不补跑**；
+   手动采集与定时采集**共用一把 `host_collect.COLLECTION_LOCK`**（`host_metrics` 没有
+   唯一索引兜底，两路并发会灌重复行）；调度器**只允许单副本**（靠数据目录里的
+   `scheduler.lock` 挡，`--workers` 那层只管得住 uvicorn）。
 7. **行结果可能是字典也可能是元组**（PyMySQL 普通 cursor 返回元组、DictCursor 返回字典）：
    按列名取值用 `db_checkers._row_field` / `_row_number`，**不要**用 `row[index]`。
 
