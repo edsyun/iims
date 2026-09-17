@@ -99,12 +99,12 @@ def stop() -> None: ...                                # 幂等
 
 单个项目的处理：
 
-1. 取该项目**已启用**主机（`list_assets(..., only_enabled=True)`）；一台都没有 → 记 `ok=0 / failed=0 / error="没有已启用的主机"`，**仍然写 last-run 状态**（否则窗口内每个 tick 都会重算一遍）。
+1. 取该项目**已启用**主机（`list_assets(..., only_enabled=True)`）；一台都没有 → 记 `ok=0 / failed=0 / error="没有已启用的主机"`，**仍然写 last-run 状态**（否则窗口内每个 tick 都会重算一遍）。取清单本身抛异常（典型是瞬时的 `sqlite3.OperationalError`）→ 同样只记进本项目（`error="取主机清单失败：…"`）并**照常写状态**：若放它穿出，异常会中止 `run_due` 的循环，后面所有到期项目一个都不跑。
 2. 调 `collect_hosts(internal_scope(), conn, slug, ips, master_key=..., now=...)`。
-   - 它抛 `CredentialUnavailable` → 记 `error=str(exc)`，**不中断其他项目**（该异常本身是"一个请求都不发"的语义，正是我们想要的失败方向）。
-   - 其他异常 → 同样记进该项目，单项目失败**绝不**让整轮挂掉。
+   - 它抛 `CredentialUnavailable` → 记 `error=str(exc)`（原样，不加前缀），**不中断其他项目**（该异常本身是"一个请求都不发"的语义，正是我们想要的失败方向）。
+   - 其他异常 → 同样记进该项目（`error="采集失败：…"`），单项目失败**绝不**让整轮挂掉。
 3. 汇总 `HostCollectOutcome`：`ok = sum(o.ok)`、`failed = sum(not o.ok)`、`error` = 首条失败原因（截断）。
-4. 调新 DAO `set_schedule_state(scope, conn, project_id, *, ok, failed, error, now=now)` 写回（时刻由 `now` 决定并落 `schedule_last_run_at`，**没有 `last_run_at` 形参**）。
+4. 调新 DAO `set_schedule_state(scope, conn, project_id, *, ok, failed, error, now=now)` 写回（时刻由 `now` 决定并落 `schedule_last_run_at`，**没有 `last_run_at` 形参**）。写回本身失败（如瞬时库错）只记日志、**不再递归写一次"写失败"**：`schedule_last_run_at` 因此没落库 ⇒ 10 分钟窗口内后续 tick 会重试该项目，窗口一关就等到明天，重试有界。
 
 **tick job 内部整体 try/except**：任何漏网异常只留一行中文日志，绝不让异常穿出去打断调度器。
 
@@ -114,7 +114,8 @@ def stop() -> None: ...                                # 幂等
 
 - 锁放在 `iims_server/host_collect.py`（`COLLECTION_LOCK: threading.Lock`），两处都 import 它。
 - **手动路径**：阻塞获取（用户多等一会儿，但保证不并发）。
-- **定时路径**：`acquire(blocking=False)`；抢不到就写 `error="上一轮采集仍在运行，本轮跳过"` 并跳过——**不排队**，避免堆叠。
+- **定时路径**：`acquire(blocking=False)`；抢不到就**直接跳过，什么都不写**——**不排队**，避免堆叠。原稿曾要求写 `error="上一轮采集仍在运行，本轮跳过"`，实现时改成不写：一旦写掉 `schedule_last_run_at`，一次与手动采集的撞车就会让**当天**的定时采集彻底作废；不写则 10 分钟窗口内后续 tick 还有机会补上。**代价是锁跳过在页面上不可见**（`schedule_view` 里不会出现这条原因），只有日志（`_logger.info`）能看到。
+- **单项目隔离是"除 `BaseException` 外无异常能穿出"**：`_run_one` 依次抢锁 → 采集（`list_assets` 与 `collect_hosts` 都包在 `try` 里）→ 写回；采集与写回两段各自吞掉 `Exception`（`KeyboardInterrupt` / `SystemExit` 仍按惯例放行）。任何一段失败都只记进该项目的返回值，绝不让 `run_due` 的循环中止。
 - **锁不在 `collect_hosts` 内部获取，而是由两个调用点各自获取**：`collect_hosts` 保持"纯干活"、不加隐式全局状态（测试注入假采集器时不该被锁影响）；手动路径在 `routes_monitoring` 里阻塞获取，定时路径在 `run_due` 里非阻塞获取。
 - 这是本次唯一要改手动采集路径的地方（一行）。
 
@@ -146,7 +147,7 @@ def stop() -> None: ...                                # 幂等
 | 情形 | 行为 |
 | --- | --- |
 | 服务器在预定时刻未运行 | 不补跑（窗口机制保证） |
-| 上一轮采集还在跑 | 定时：非阻塞抢锁失败 → 跳过并记录；手动：阻塞等待 |
+| 上一轮采集还在跑 | 定时：非阻塞抢锁失败 → 跳过，**不写状态**（只在日志里可见）；手动：阻塞等待 |
 | 项目没有已启用主机 | 记「没有已启用的主机」，仍写 last-run（不再重试） |
 | 凭据缺失/不可用 | 记为该项目的失败原因，**一个请求都不发**，不中断其他项目 |
 | 单个项目抛任何异常 | 只影响该项目，整轮继续 |

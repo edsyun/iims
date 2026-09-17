@@ -152,6 +152,53 @@ def run_due(
         conn.close()
 
 
+def _collect_one(
+    scope: Any,
+    conn: Any,
+    project_id: str,
+    now: datetime,
+    master_key: bytes | None,
+    collect: Callable[..., list[Any]],
+) -> tuple[int, int, str]:
+    """取清单 + 采集一个项目，返回 `(ok, failed, error)`；**本函数自己吞掉所有 `Exception`**。
+
+    为什么"取主机清单"也算采集的一部分、必须在这里被包住：`list_assets` 也会失败
+    （典型是瞬时的 `sqlite3.OperationalError`，如 `BEGIN IMMEDIATE` 忙等超时）。若让它的
+    异常逃到 `_run_one` 之外，整轮 `run_due` 的循环就会中止，**后面所有到期项目一个都不跑**——
+    这正是"单项目隔离"要堵的洞。
+
+    `ok` / `failed` 只在开头初始化一次：所有失败分支都保持 `0 / 0`，只有成功分支才覆盖。
+    """
+    ok = failed = 0
+    try:
+        ips = [
+            asset.ip
+            for asset in host_dao.list_assets(scope, conn, project_id, only_enabled=True)
+        ]
+    except Exception as exc:  # noqa: BLE001 —— 单项目失败不许让整轮挂掉
+        _logger.exception("定时采集：取主机清单失败（%s）", project_id)
+        return ok, failed, f"取主机清单失败：{exc}"
+
+    if not ips:
+        return ok, failed, "没有已启用的主机"
+
+    try:
+        outcomes = collect(scope, conn, project_id, ips, master_key=master_key, now=now)
+    except host_collect.CredentialUnavailable as exc:
+        # 凭据缺失/坏掉是"一个请求都不发"的失败方向，正是想要的；文案原样透出（不加前缀）
+        return ok, failed, str(exc)
+    except Exception as exc:  # noqa: BLE001 —— 单项目失败不许让整轮挂掉
+        _logger.exception("定时采集失败（%s）", project_id)
+        return ok, failed, f"采集失败：{exc}"
+
+    ok = sum(1 for item in outcomes if item.ok)
+    failed = len(outcomes) - ok
+    # 生成器只产出**非空**的 error，所以不需要再补 `or ""`（那是永远走不到的死代码）
+    return ok, failed, next(
+        (item.error for item in outcomes if not item.ok and item.error), ""
+    )
+
+
 def _run_one(
     scope: Any,
     conn: Any,
@@ -160,45 +207,28 @@ def _run_one(
     master_key: bytes | None,
     collect: Callable[..., list[Any]],
 ) -> ScheduleRun | None:
-    """采一个项目。抢不到共享锁返回 `None`（**且不写 last-run**，留给窗口内后续 tick）。
+    """采一个项目：**抢锁 → 采集 → 写回 → 返回**。抢不到共享锁返回 `None`（且不写 last-run）。
 
     单项目的任何异常都在这里被吃掉并记进该项目的结果：**一轮里一个项目出问题
-    绝不能让其他项目不跑**。
+    绝不能让其他项目不跑**。因此除 `BaseException`（`KeyboardInterrupt` / `SystemExit`）外，
+    没有任何异常能穿出本函数——`_collect_one` 和下面的写回都各自吞掉了 `Exception`。
     """
     if not host_collect.COLLECTION_LOCK.acquire(blocking=False):
         _logger.info("定时采集：上一轮采集仍在运行，本轮跳过（%s）", project_id)
         return None
     try:
-        ips = [
-            asset.ip
-            for asset in host_dao.list_assets(scope, conn, project_id, only_enabled=True)
-        ]
-        if not ips:
-            ok = failed = 0
-            error = "没有已启用的主机"
-        else:
-            try:
-                outcomes = collect(
-                    scope, conn, project_id, ips, master_key=master_key, now=now
-                )
-            except host_collect.CredentialUnavailable as exc:
-                # 凭据缺失/坏掉是"一个请求都不发"的失败方向，正是想要的
-                ok = failed = 0
-                error = str(exc)
-            except Exception as exc:  # noqa: BLE001 —— 单项目失败不许让整轮挂掉
-                _logger.exception("定时采集失败（%s）", project_id)
-                ok = failed = 0
-                error = f"采集失败：{exc}"
-            else:
-                ok = sum(1 for item in outcomes if item.ok)
-                failed = len(outcomes) - ok
-                error = next(
-                    (item.error for item in outcomes if not item.ok and item.error), ""
-                ) or ""
-
-        projects_dao.set_schedule_state(
-            scope, conn, project_id, ok=ok, failed=failed, error=error, now=now
+        ok, failed, error = _collect_one(
+            scope, conn, project_id, now, master_key, collect
         )
+        try:
+            projects_dao.set_schedule_state(
+                scope, conn, project_id, ok=ok, failed=failed, error=error, now=now
+            )
+        except Exception:  # noqa: BLE001 —— 写状态失败也不许让整轮挂掉
+            # 写状态失败时**不再尝试写一次"写失败"**（递归只会更糟）。吞掉它是安全的：
+            # `schedule_last_run_at` 因此没落库 ⇒ 后续 tick 在既有的 10 分钟窗口内还会重试
+            # 该项目，窗口一关就等到明天——重试次数有界，不会死循环，也不会刷状态。
+            _logger.exception("定时采集：写回采集状态失败（%s）", project_id)
         return ScheduleRun(project_id, ok, failed, error)
     finally:
         host_collect.COLLECTION_LOCK.release()

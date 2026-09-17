@@ -305,3 +305,77 @@ def test_run_due_skips_without_writing_state_when_lock_is_held(scheduled_db):
 
     assert results == []
     assert projects_dao.schedule_view(all_scope(), scheduled_db, slug)["last_run_at"] == ""
+
+
+def test_run_due_isolates_list_assets_failure(scheduled_db, monkeypatch):
+    """**取主机清单**失败也必须只影响本项目。
+
+    这曾经是真洞：`list_assets` 在 try 之外，它一抛，`_run_one` 的异常就穿到 `run_due`
+    的循环外，**整轮中止**——后面按 slug 排序的到期项目一个都不跑。这个洞没有用例覆盖，
+    所以修完后必须用这条钉住。到期项目按 slug 排序执行，`victim` 取排序在前的那个，
+    这样"失败发生在前面"这一前提是**断言出来的**，而不是靠建项目顺序碰运气。
+    """
+    first = _world(scheduled_db, enabled=True, time="02:00")
+    second = _world(scheduled_db, enabled=True, time="02:00")
+    victim, survivor = sorted([first, second])
+
+    real_list_assets = host_dao.list_assets
+
+    def fake_list_assets(scope, conn, project_id, **kwargs):
+        if project_id == victim:
+            raise RuntimeError("库炸了")
+        return real_list_assets(scope, conn, project_id, **kwargs)
+
+    monkeypatch.setattr(host_dao, "list_assets", fake_list_assets)
+
+    called: list[str] = []
+
+    def fake_collect(scope, conn, project_id, ips, **kwargs):
+        called.append(project_id)
+        return [_FakeOutcome(ips[0], True)]
+
+    results = scheduler.run_due(_now(2, 0), collect=fake_collect)
+
+    assert called == [survivor]  # 排序在前的项目失败，没有再中止整轮
+    assert {r.project_id for r in results} == {victim, survivor}
+    # 失败也**写回状态**，页面才看得到原因（这是修洞的另一半：不是只吞异常）
+    view = projects_dao.schedule_view(all_scope(), scheduled_db, victim)
+    assert view["last_error"].startswith("取主机清单失败：")
+    assert view["last_run_at"].startswith("2026-09-18")
+
+
+def test_run_due_isolates_set_schedule_state_failure(scheduled_db, monkeypatch):
+    """写回状态失败也不能中止整轮，而且**不递归再写一次**。
+
+    吞掉它是安全的：`schedule_last_run_at` 没落库 ⇒ 该项目在 10 分钟窗口内会被后续 tick
+    重试，窗口一关就等到明天；重试有界，不会死循环也不会刷状态。这条用例同时钉住
+    "写失败的项目 last_run_at 仍为空"（重试的依据）与"整轮照常返回两个项目的结果"。
+    """
+    first = _world(scheduled_db, enabled=True, time="02:00")
+    second = _world(scheduled_db, enabled=True, time="02:00")
+    victim, survivor = sorted([first, second])
+
+    real_set_state = projects_dao.set_schedule_state
+
+    def fake_set_state(scope, conn, project_id, **kwargs):
+        if project_id == victim:
+            raise RuntimeError("写不进去")
+        return real_set_state(scope, conn, project_id, **kwargs)
+
+    monkeypatch.setattr(projects_dao, "set_schedule_state", fake_set_state)
+
+    called: list[str] = []
+
+    def fake_collect(scope, conn, project_id, ips, **kwargs):
+        called.append(project_id)
+        return [_FakeOutcome(ips[0], True)]
+
+    results = scheduler.run_due(_now(2, 0), collect=fake_collect)
+
+    # 写状态发生在采集**之后**：本项目的采集结果照常进返回值，整轮也没有被中止
+    assert called == [victim, survivor]
+    assert [r.project_id for r in results] == [victim, survivor]
+    # 写失败 ⇒ last_run_at 没落库 ⇒ 窗口内后续 tick 还会重试它（这正是吞掉安全的原因）
+    assert (
+        projects_dao.schedule_view(all_scope(), scheduled_db, victim)["last_run_at"] == ""
+    )
