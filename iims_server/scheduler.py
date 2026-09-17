@@ -246,6 +246,16 @@ _lock_handle: IO[str] | None = None
 _master_key: bytes | None = None
 
 
+def _has_fcntl() -> bool:
+    """本平台是否有 `fcntl`（多副本文件锁的前提）。独立成函数是为了让"没有它"这条
+    分支**可被测试**——否则它只会在非 Unix 平台上出现，等于永远没有覆盖。"""
+    try:
+        import fcntl  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
 def _acquire_process_lock() -> IO[str] | None:
     """抢数据目录里的 `scheduler.lock`（排他、非阻塞）。抢不到返回 `None`。
 
@@ -254,15 +264,11 @@ def _acquire_process_lock() -> IO[str] | None:
     排他文件锁是唯一由内核仲裁、跨进程生效的机制，且进程崩溃时锁会被内核自动释放
     （不会留下"锁文件还在但持有者已死"的假占用）。
 
-    `fcntl` 是 Unix 的东西，而本模块只可能在 Linux/macOS（Docker / 开发机）上跑；
-    万一在别的平台上 import 失败，**不静默降级**：记一条 warning 说明"多副本防线失效"，
-    然后照常启动（宁可跑起来，也不要因为一个可选防线把服务卡住）。
+    `fcntl` 只在 Unix 上存在。没有它的平台由 `start()` 在更早处**如实拒绝启动**
+    （见 `_has_fcntl`），所以能走到这里的进程一定拿得到 `fcntl`——于是本函数的 `None`
+    只有一种含义：**锁正被另一个进程持有**。
     """
-    try:
-        import fcntl
-    except ImportError:  # pragma: no cover —— 非 Unix 平台
-        _logger.warning("定时采集：本平台没有 fcntl，多副本防线不生效（请确保只跑一个副本）")
-        return None
+    import fcntl
 
     data_dir = paths.data_dir()
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -293,13 +299,24 @@ def _tick() -> None:
 
 
 def start(*, master_key: bytes | None = None) -> bool:
-    """启动进程内调度器。抢不到文件锁（多副本）返回 `False` 且**不启动**。
+    """启动进程内调度器。抢不到文件锁（多副本）、或本平台没有 `fcntl`
+    （多副本防线不成立）都返回 `False` 且**不启动**。
 
     幂等：已启动时直接返回 `True`，不重复 add_job（否则同一个 tick 会被注册多份）。
     """
     global _scheduler, _lock_handle, _master_key
     if _scheduler is not None:
         return True
+
+    # 在碰锁**之前**就如实拒绝：没有 `fcntl` 就没有多副本防线，宁可不起，也不要重复触发采集。
+    # 这条 warning 必须说真话——若走 `_acquire_process_lock` 的 `None` 分支，
+    # 用户会看到"另一个进程持锁"，那是误报。
+    if not _has_fcntl():
+        _logger.warning(
+            "定时采集调度器未启动：本平台没有 fcntl，无法保证只跑一个副本"
+            "（宁可不起，也不要重复触发采集）"
+        )
+        return False
 
     _lock_handle = _acquire_process_lock()
     if _lock_handle is None:

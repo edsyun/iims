@@ -106,7 +106,7 @@ def stop() -> None: ...                                # 幂等
 3. 汇总 `HostCollectOutcome`：`ok = sum(o.ok)`、`failed = sum(not o.ok)`、`error` = 首条失败原因（截断）。
 4. 调新 DAO `set_schedule_state(scope, conn, project_id, *, ok, failed, error, now=now)` 写回（时刻由 `now` 决定并落 `schedule_last_run_at`，**没有 `last_run_at` 形参**）。写回本身失败（如瞬时库错）只记日志、**不再递归写一次"写失败"**：`schedule_last_run_at` 因此没落库 ⇒ 10 分钟窗口内后续 tick 会重试该项目，窗口一关就等到明天，重试有界。
 
-**tick job 内部整体 try/except**：任何漏网异常只留一行中文日志，绝不让异常穿出去打断调度器。
+**tick job 内部整体 try/except**：任何漏网异常只留一行中文日志。实测 apscheduler 3.11 对抛异常的 job 仍会**继续**后续触发，所以这里兜住**不是**因为"不兜住调度器就会停摆"，而是：① 不把行为寄托在第三方内部实现上（换执行器 / 换大版本都可能变）；② 每轮失败由我们给出带中文上下文的一行日志。
 
 ### 4.4 并发：共享采集锁
 

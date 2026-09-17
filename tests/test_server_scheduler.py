@@ -413,3 +413,20 @@ def test_start_refuses_when_another_process_holds_the_lock(monkeypatch):
     assert scheduler.start() is False
     assert scheduler._scheduler is None  # noqa: SLF001
     scheduler.stop()  # 没启动时调用也不许抛
+
+
+def test_start_refuses_without_fcntl(monkeypatch):
+    """没有 `fcntl` 的平台**不启动**：文件锁是多副本防线的前提，防线不成立宁可不起。
+
+    这条分支在 Unix 上永远走不到，所以把 `_has_fcntl` 抽成函数专门留个测试口。
+    同时确认此时**根本不去碰锁**——否则日志会把"本平台没有 fcntl"误报成"另一个进程持锁"。
+    """
+
+    def _must_not_be_called():
+        raise AssertionError("没有 fcntl 时不该去抢锁（那会把原因误报成'别的进程持锁'）")
+
+    monkeypatch.setattr(scheduler, "_has_fcntl", lambda: False)
+    monkeypatch.setattr(scheduler, "_acquire_process_lock", _must_not_be_called)
+    assert scheduler.start() is False
+    assert scheduler._scheduler is None  # noqa: SLF001
+    scheduler.stop()  # 没启动时调用也不许抛
