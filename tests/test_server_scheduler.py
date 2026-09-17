@@ -8,33 +8,22 @@
 from __future__ import annotations
 
 import itertools
-import sys
-import types
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-# 桌面端 ``.venv``（无 fastapi）里本文件也必须**真跑**而不是跳过：``scheduler`` 现在会
-# import ``host_collect`` → ``ssh_collector``，而后者的顶层 ``import paramiko`` 只声明在
-# **服务端** extra 里。这里在导入前补一个**空壳** paramiko（导入完立刻撤掉），只为让模块
-# 能导入——本文件的采集全部由假采集器接管，**不会走到任何 SSH 代码路径**。
-# 装了真 paramiko 的 ``.venv311`` 走 ``try`` 分支，绝不会被空壳顶掉。
-try:
-    import paramiko  # noqa: F401
-except ModuleNotFoundError:  # pragma: no cover —— 只在桌面端 .venv 走到
-    sys.modules["paramiko"] = types.ModuleType("paramiko")
-    _PARAMIKO_STUB = True
-else:
-    _PARAMIKO_STUB = False
+# 服务端专属依赖：`scheduler` → `host_collect` → `collector.ssh_collector` 顶层 import paramiko，
+# 而 paramiko 只声明在 **server** extra 里（桌面端 `.venv` 没有）。这里按本仓库既有惯例
+# （`test_server_web_monitoring.py` 对 fastapi 的同一手法）让**整个文件**在桌面端干净跳过，
+# 而不是伪造一个 paramiko 模块塞进 `sys.modules`——假装依赖存在会掩盖真实的导入期缺陷。
+# 服务端通道（`.venv311`，装了 `[server]` extra）里本文件照常**真跑**。
+pytest.importorskip("paramiko")
 
 from iims_server import host_collect, paths  # noqa: E402
 from iims_server import scheduler  # noqa: E402
 from iims_server.dao import host_monitor as host_dao  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
-
-if _PARAMIKO_STUB:  # 空壳用完即撤，别影响同一进程里后面导入 paramiko 的模块
-    del sys.modules["paramiko"]
 
 TZ = timezone(timedelta(hours=8))
 
