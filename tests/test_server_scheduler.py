@@ -507,3 +507,38 @@ def test_acquire_process_lock_tells_the_two_failure_causes_apart(
         assert scheduler._acquire_process_lock() is None  # noqa: SLF001
     assert expected in caplog.text
     assert misleading not in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# lifespan 接线（Task 7）：应用启动时**按 schema 门控**起调度器，退出时停掉
+# ---------------------------------------------------------------------------
+
+
+def test_lifespan_starts_scheduler_when_schema_matches(server_client):
+    """`server_client` 用过 `with TestClient(...)` ⇒ 进过 lifespan ⇒ 调度器应当已启动。
+
+    （`server_app` 夹具**不进** lifespan，只有 TestClient 的 `with` 才会——所以这条
+    必须用 `server_client`，用 `server_app` 会永远看不到调度器。）
+    """
+    assert scheduler._scheduler is not None  # noqa: SLF001
+
+
+def test_lifespan_skips_scheduler_when_schema_missing(server_app):
+    """schema 版本不符 ⇒ **不启动调度器**，但应用照常起来（lifespan 的防御性硬要求）。
+
+    照既有 `tests/test_server_web_skeleton.py::test_readyz_reports_not_ready_when_schema_missing`
+    的做法：**删掉库 = 没跑过 init**，比手工造一个坏 schema 更简单也更贴近真实故障。
+    """
+    import pytest as _pytest
+
+    _pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from iims_server import paths
+
+    app, _ = server_app
+    paths.db_file().unlink()
+    scheduler.stop()  # 夹具本身没进过 lifespan，先确保干净
+    with TestClient(app) as client:
+        assert scheduler._scheduler is None  # noqa: SLF001
+        assert client.get("/readyz").status_code == 503

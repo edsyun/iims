@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from iims.core import secrets as core_secrets
 
 from .. import auth as server_auth
-from .. import db, paths
+from .. import db, paths, scheduler
 from ..coreenv import bind_core_paths
 from ..dao import projects as projects_dao
 from ..dao import users as users_dao
@@ -48,26 +48,27 @@ _logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """启动期**只做数据对齐**：把 `project` 表与 `core` 的 projects.json 对一次账。
+    """启动期：数据对账 + 启动定时采集调度器。**两件事都是尽力而为**。
 
-    **绝不在这里跑迁移**（迁移只由 ``iims-server migrate`` 显式执行，
-    见 ``readyz`` 的立场说明）——所以 schema 版本不符时**直接跳过**。
+    **绝不在这里跑迁移**（迁移只由 ``iims-server migrate`` 显式执行）——所以 schema
+    版本不符时**直接跳过**（对账与调度器都不做）。
 
-    **防御性是硬要求**（S2 计划 §0.2 第 11 条）：库文件缺失、schema 不可用、
-    对账自身出错，一律吞掉并照常启动，诊断交给 ``/readyz``。既有用例
-    ``tests/test_server_web_skeleton.py::test_readyz_reports_not_ready_when_schema_missing``
-    删库后仍要求应用能启动并返回 503；启动期抛异常会把它改红。
+    **防御性是硬要求**（S2 计划 §0.2 第 11 条）：库文件缺失、schema 不可用、对账或
+    调度器自身出错，一律吞掉并照常启动，诊断交给 ``/readyz``。
     """
     try:
         conn = db.connect(paths.db_file())
         try:
             if db.schema_version(conn) == db.SCHEMA_VERSION:
                 projects_dao.reconcile(conn)
+                # 与对账同一个门控：schema 不符时连库都读不动，调度器起来只会每轮报错
+                scheduler.start(master_key=app.state.master_key)
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001 —— 启动期绝不因为对账失败而拒绝服务
         _logger.exception("启动对账已跳过（不影响启动）：%s", exc)
     yield
+    scheduler.stop()
 
 
 def create_app(*, master_key: bytes, cookie_secure: bool = True) -> FastAPI:
