@@ -1,0 +1,96 @@
+# 分层与模块清单
+
+> 本文是 [`AGENTS.md`](../../AGENTS.md) 的子文档（AGENTS.md §3 只留三行摘要）。
+> 边界与硬约束见 AGENTS.md §2；桌面端界面约定见 [`desktop-ui.md`](desktop-ui.md)。
+
+```
+iims/
+  cli.py  命令行入口（不 import Qt）      main.py  GUI 入口
+  core/   纯 Python 巡检层（边界见 AGENTS §2）    ui/     PySide6 界面层
+iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
+```
+
+## 1. `iims/core`（纯 Python 巡检层；**服务端复用它的能力**）
+
+| 模块 | 职责 |
+| --- | --- |
+| `models` | HTTP 检查项的数据模型 |
+| `checkers` | HTTP、DNS、证书三类检查；`system_of()` 推导「系统名」 |
+| `engine` | HTTP 巡检编排：分批 10 + 批间休眠 1s |
+| `inspection_runner` | HTTP 与 DB **共用**的并发编排：分批、协作式停止、进度、顺序汇总 |
+| `report` | 自包含 HTML 报告（**唯一报告格式**）；`report_filename()` / `report_date_of()` / `safe_name_component()` |
+| `share` | 分享文案 + 飞书 webhook |
+| `db_models` | 数据库实例模型；`SUPPORTED_KINDS` / `KIND_LABELS` |
+| `db_checkers` | 按 `kind` 分派；`check_db_instance(instance, _connect=…)` 是可注入假连接的入口 |
+| `db_engine` | DB 巡检编排：并发 4，不分批不休眠 |
+| `db_config` | 数据库配置读写；`DATA_DIR` 是刻意保留的 monkeypatch 点 |
+| `config` | 路径与阈值常量、**项目作用域**（`active_root()` / `scoped_root()` / `reports_dir()`） |
+| `projects` | 项目注册表、按系统初始化、旧数据分发、`create_project()`（**唯一写入点**） |
+| `storage` | 数据存储目录设置：布局、校验、`apply()` 同步所有路径持有者 |
+| `project_bundle` | 配置包加密导出/导入、三种冲突模式、备份 |
+| `secrets` | 字段级加密（scrypt + AES-256-GCM，`record_aad()` 构造 AAD） |
+| `auth` | 登录密码 PBKDF2 哈希（含可注入的 `ITERATIONS`，供测试调低） |
+| `slow_sql_format` | 展示格式化：**0 = 不可得 → 「-」** |
+
+版本号规则在包根 `iims/__init__.py`（`version_string()` / `version_tuple()`，见 AGENTS.md §2 第 7 条）。
+
+## 2. `iims/ui`（PySide6 界面；**v1.0 起冻结**）
+
+`main_window`（页签 + 链式巡检 + 历史报告 + 分享 + 项目切换）/ `ui_models` / `db_models` /
+`grouped_table_model`（分组表格公共基类）/ `project_picker` / `login_dialog` / `storage_dialog` /
+`bundle_dialogs`（导出 / 口令 / 导入预览）/ `about_dialog`（版本标签 + 关于）/ `report_preview` /
+`worker`（QThread）/ `theme`（QSS 令牌）/ `icons`（内联 SVG）。
+
+约定与「为什么这么写」见 [`desktop-ui.md`](desktop-ui.md)。
+
+## 3. `iims_server/`（服务端，主动开发中）
+
+### `web/`
+
+| 模块 | 职责 |
+| --- | --- |
+| `app.py` | FastAPI 装配 + 横切关注点：会话解析、异常 → 303/404、静态、`/healthz`、`/readyz` |
+| `deps.py` | 依赖注入：连接 / 当前用户 / `Scope` / 能力校验 / CSRF / `client_ip` |
+| `rendering.py` | Jinja2 装配 |
+| `routes_home.py` | `/`、`/me`、`/about` |
+| `routes_auth.py` | `/login`、`/logout` |
+| `routes_admin.py` | `/admin/*`：用户 / 授权 / 审计 |
+| `routes_projects.py` | `/projects`：项目列表、详情、增改删、启停、webhook |
+| `routes_targets.py` | `/projects/{project_id}/targets`：HTTP 检查项增改删 + 批量 |
+| `routes_instances.py` | `/projects/{project_id}/instances`：数据库实例增改删 + 批量 |
+| `routes_bundle.py` | `/projects/import*`：配置包上传 → 预览 → 按项目选模式落库 |
+
+模板与本地 CSS 同目录（`web/templates/`、`web/static/`）。
+**路由注册顺序有硬要求**：`routes_bundle` 的 router 必须**先于** `routes_projects` 注册
+（`/projects/{project_id}` 会吞掉 `/projects/import`），由出口套件第 12 条钉住。
+
+### `dao/`（**行级 scope 强制**，见 AGENTS.md §2 第 9 条）
+
+`audit` / `instances` / `memberships` / `projects` / `scope`（`Scope` 本身）/ `sessions` /
+`settings` / `targets` / `users`。
+
+### 顶层模块
+
+| 模块 | 职责 |
+| --- | --- |
+| `coreenv.py` | 装配期把 `core` 的路径全局绑到服务端数据目录（`core` 默认值面向桌面端，不绑会写进运维的家目录） |
+| `secretstore.py` | 口令与 webhook 的**密文存取**；复用 `core.secrets`，AAD 里的项目身份一律 slug |
+| `bundle_import.py` | 配置包导入适配器：表口径落库 + 预览 + 备份（见 AGENTS.md §2 第 6 条） |
+| `db.py` | SQLite 连接 + schema 版本 + 迁移驱动 |
+| `migrations.py` | 迁移清单，**只在末尾追加** |
+| `models.py` | 与表一一对应的 dataclass |
+| `paths.py` | 按调用时读 `IIMS_DATA_DIR` / `IIMS_SECRET_KEY_PATH` |
+| `auth.py` | 密码策略 / 登录锁定 / 会话令牌 |
+| `rbac.py` | 4 角色能力矩阵 |
+| `cli.py` | `iims-server` 入口 |
+
+`executor.py` / `scheduler.py` / `notify.py` 属 S3/S4，尚未创建。
+
+## 4. 两条跨切约定
+
+1. **检查项以表为唯一权威**：服务端**不写也不读**每个项目的 `targets.json` / `db_instances.json`
+   （SQLite 的 `http_target` / `db_instance` 表才是权威；导入也不落那两个文件）。看到桌面端
+   "项目 = 三个 json 文件"的写法时，别照搬进服务端。
+2. **新增一种数据库（如 PostgreSQL）**：只需在 `db_checkers.check_db_instance` 加一个分支 +
+   `db_models.SUPPORTED_KINDS` / `KIND_LABELS` / `config.DB_DEFAULT_PORTS`，模型层、报告层、
+   界面层**无需改动**——这是刻意的设计（`DbCheck.metrics` 是通用 `dict[str, str]`）。
