@@ -2231,3 +2231,71 @@ def test_schedule_form_is_top_level(server_client, server_admin, world, login):
     scan = scan_form_nesting(page.text)
     assert scan.max_depth == 1
     assert f"/projects/{world['slug']}/monitoring/schedule" in scan.actions
+
+
+def test_schedule_post_without_the_checkbox_disables_and_keeps_the_time(
+    server_client, server_admin, world, login
+):
+    """取消勾选（浏览器**不提交** `schedule_enabled`）必须存成停用，且**保留**已配置的时刻。
+
+    启用路径已有用例，停用路径没有：一旦把"没提交"当成"不修改"，用户取消勾选后开关
+    仍然是开的（页面第二天照跑），而这是**关闭定时采集的唯一入口**。
+    """
+    _login(server_client, login)
+    slug = world["slug"]
+    token = _csrf(server_client, slug)
+    url = f"/projects/{slug}/monitoring/schedule"
+
+    enabled = server_client.post(
+        url,
+        data={"csrf_token": token, "schedule_enabled": "1", "schedule_time": "03:15"},
+        follow_redirects=False,
+    )
+    assert enabled.status_code == 303
+
+    # 未勾选的复选框在浏览器里根本不会被提交：模拟这种"少了 schedule_enabled"的 POST
+    disabled = server_client.post(
+        url,
+        data={"csrf_token": token, "schedule_time": "03:15"},
+        follow_redirects=False,
+    )
+    assert disabled.status_code == 303
+
+    conn = db.connect(paths.db_file())
+    try:
+        view = projects_dao.schedule_view(all_scope(), conn, slug)
+    finally:
+        conn.close()
+    assert view["enabled"] is False
+    assert view["time"] == "03:15", "停用不该把已配置的时刻一起清掉"
+
+
+def test_schedule_card_escapes_the_collector_error(server_client, server_admin, world, login):
+    """`last_error` 可能含远端主机 banner（不可信输入）⇒ Jinja autoescape 必须挡住。
+
+    真被 `|safe` 打破口就是一个存储型 XSS。这里从 DAO 直接写一条带标签的错误（等价于
+    采集器把 banner 拼进了失败原因），再断言页面里**只有转义形态**。
+    """
+    from datetime import datetime
+
+    slug = world["slug"]
+    payload = "<script>alert(1)</script>"
+    conn = db.connect(paths.db_file())
+    try:
+        projects_dao.set_schedule_state(
+            all_scope(),
+            conn,
+            slug,
+            ok=0,
+            failed=1,
+            error=payload,
+            now=datetime(2026, 9, 18, 2, 0, 0),
+        )
+    finally:
+        conn.close()
+    _login(server_client, login)
+
+    body = server_client.get(f"/projects/{slug}/monitoring").text
+
+    assert payload not in body, "错误原文（含标签）不许原样进页面"
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body, "必须看到转义后的形态"

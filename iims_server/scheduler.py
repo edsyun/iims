@@ -120,6 +120,12 @@ class ScheduleRun:
     error: str
 
 
+def _moment(now: datetime | None) -> datetime:
+    """本轮某一刻的"现在"。注入了 `now` 就用它（测试要确定性），否则读真实时钟——
+    重算到期集合时必须用**新的**时刻，否则 02:05 该跑的项目在 02:00 那轮里永远算不到。"""
+    return now if now is not None else datetime.now().astimezone()
+
+
 def run_due(
     now: datetime | None = None,
     *,
@@ -138,18 +144,39 @@ def run_due(
     用 `internal_scope()`（不受限）读候选：调度器要看到**所有**项目的调度配置，
     所以 `iims_server/scheduler.py` 在 `tests/test_server_scope.py::INTERNAL_ALLOWED` 白名单里。
     """
-    moment = now or datetime.now().astimezone()
     scope = internal_scope()
     collector = collect or host_collect.collect_hosts
 
     conn = conn_factory(paths.db_file())
     try:
-        due = due_projects(projects_dao.list_schedules(scope, conn), moment)
+        # 到期集合**每轮重算**，而不是开场算一次：本轮可能跑很久（几十台主机逐台 SSH），
+        # 而 `max_instances=1` 会把轮次期间的 tick 全部压掉——如果只在开场算一次，一个
+        # 02:05 到期的项目在 02:00 那轮里永远进不了候选，而且**什么都没写**（页面继续显示
+        # 「还没跑过」、日志里也没有错误），等于静默丢掉一整天。
+        #
+        # `handled` 是终止的保证：抢不到锁的项目本轮**不写 last-run**（见 `_run_one`），
+        # 重算后它仍然到期，没有这个集合就会原地重试到天荒地老。它同时保证每个项目每轮
+        # 至多采一次。循环因此以**项目总数**封顶：每轮要么消费掉一个 `handled`，要么
+        # `pending` 为空直接退出。
+        handled: set[str] = set()
         results: list[ScheduleRun] = []
-        for slug in due:
-            result = _run_one(scope, conn, slug, moment, master_key, collector)
-            if result is not None:
-                results.append(result)
+        while True:
+            pending = [
+                slug
+                for slug in due_projects(
+                    projects_dao.list_schedules(scope, conn), _moment(now)
+                )
+                if slug not in handled
+            ]
+            if not pending:
+                break
+            for slug in pending:
+                handled.add(slug)
+                result = _run_one(
+                    scope, conn, slug, _moment(now), master_key, collector
+                )
+                if result is not None:
+                    results.append(result)
         return results
     finally:
         conn.close()

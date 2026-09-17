@@ -102,6 +102,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `host_csv.py` | 主机清单 CSV 的解析与**逐行**校验（纯函数；落库交给 `host_monitor.import_assets` 的单事务） |
 | `collector/ssh_collector.py` | paramiko SSH 采集 13 个 OS 指标；`COLLECTION_COMMANDS` 是**指标清单的唯一权威** |
 | `reporter/html_report.py` | 主机巡检报告（自包含 HTML，无外部资源） |
+| `scheduler.py` | S4 第一篇：按项目定时采集主机 OS 指标（进程内 apscheduler + 数据库驱动到期判断；单副本靠数据目录 `scheduler.lock`） |
 | `db.py` | SQLite 连接 + schema 版本 + 迁移驱动 |
 | `migrations.py` | 迁移清单，**只在末尾追加** |
 | `models.py` | 与表一一对应的 dataclass |

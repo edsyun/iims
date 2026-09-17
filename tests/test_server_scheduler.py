@@ -383,6 +383,115 @@ def test_run_due_isolates_set_schedule_state_failure(scheduled_db, monkeypatch):
     )
 
 
+def test_run_due_recomputes_due_set_so_a_project_becoming_due_mid_round_is_collected(
+    scheduled_db, monkeypatch
+):
+    """长轮次**不许**漏掉窗口内到期的项目：到期集合每轮重算，用**新的**时刻。
+
+    场景：02:00 那轮先采 `early`（它很长），其间 02:05 的 `late` 到期。开场只算一次的话
+    `late` 永远进不了候选，而且什么都没写——页面继续显示「还没跑过」，是一整天的静默丢失。
+
+    时钟用**脚本化**的 `_moment`：前两次仍是 02:00（开场判定 + 采 early），之后推进到
+    02:06。`now=` 是单个值表达不了"轮次中间变晚"，所以才必须替换模块的时钟助手。
+    """
+    early = _world(scheduled_db, enabled=True, time="02:00")
+    late = _world(scheduled_db, enabled=True, time="02:05")
+
+    script = [_now(2, 0), _now(2, 0), _now(2, 6)]
+    calls = iter(script)
+
+    def scripted(now):  # noqa: ARG001 —— 刻意忽略注入的 `now`，改由脚本控制
+        return next(calls, script[-1])
+
+    monkeypatch.setattr(scheduler, "_moment", scripted)
+
+    called: list[str] = []
+
+    def fake_collect(scope, conn, project_id, ips, **kwargs):
+        called.append(project_id)
+        return [_FakeOutcome(ips[0], True)]
+
+    results = scheduler.run_due(_now(2, 0), collect=fake_collect)
+
+    assert called == [early, late], "轮次中间才到期的 late 也必须被采到"
+    assert {r.project_id for r in results} == {early, late}
+
+
+def test_run_due_uses_the_real_collector_path(scheduled_db, monkeypatch):
+    """**生产采集路径**必须真跑一遍（此前每条用例都注入假 `collect`）。
+
+    没被覆盖的是默认分支 `collector = collect or host_collect.collect_hosts` 以及
+    `master_key=` / `now=` 的关键字透传：签名一旦漂移，异常只在 `_tick` 的 blanket
+    `except` 里留一行日志，测试全绿也没人发现。这里 monkeypatch 的是**最内层**的
+    `host_collect.collect_all_hosts`，所以 `collect_hosts`（凭据装载 / 停用过滤 / 落库）
+    整条真实代码都跑到了，且**不发任何网络请求**。
+    """
+    from iims.core import secrets as core_secrets
+    from iims_server.collector.ssh_collector import MetricResult
+    from iims_server.models import now_text
+
+    slug = _world(scheduled_db, enabled=True, time="02:00")
+
+    # 生产路径下 `master_key=None` 会让 `collect_hosts` 现读密钥文件（AGENTS.md §2 第 5 条），
+    # 所以这里把密钥真的写进 `paths.secret_key_file()`，而不是顺手把 master_key 传进去。
+    key = core_secrets.generate_key()
+    core_secrets.write_key(paths.secret_key_file(), key)
+    host_dao.upsert_credential(
+        all_scope(),
+        scheduled_db,
+        slug,
+        username="root",
+        password="Secret123",
+        key_path=None,
+        master_key=key,
+    )
+
+    calls: list[dict] = []
+
+    def spy(hosts, credentials_by_ip, **kwargs):
+        calls.append({"hosts": hosts, "credentials": credentials_by_ip, "kwargs": kwargs})
+        return {
+            host.ip: [MetricResult(ip=host.ip, metric="cpu_usage", value=7.0)]
+            for host in hosts
+        }
+
+    monkeypatch.setattr(host_collect, "collect_all_hosts", spy)
+
+    moment = _now(2, 0)
+    scheduler.run_due(moment)  # 刻意**不传** collect：走默认的 `collect_hosts`
+
+    assert len(calls) == 1, "生产路径应当为到期项目调用一次真实编排"
+    assert [host.ip for host in calls[0]["hosts"]] == ["10.0.0.1"]
+    assert set(calls[0]["credentials"]) == {"10.0.0.1"}
+    assert calls[0]["kwargs"] == {}, "默认路径不该给采集器塞任何额外参数"
+    # `now` 从 run_due → collect_hosts → insert_metrics 一路透传：落库时间戳就是注入的固定时刻。
+    # 为什么必须钉到这里而不是只断言"采集器被调用过"：`collect_hosts` 有 `**collector_kwargs`，
+    # 把 `now=` 写成 `now2=` 不会报错——坏关键字会被当成"透传给采集器的参数"吞掉，`now` 退回
+    # `None`，落库时间戳变成真实当前时刻（实测这条断言就是这么抓到签名漂移的）。
+    metrics = host_dao.list_metrics(all_scope(), scheduled_db, slug, "10.0.0.1")
+    assert [m.metric for m in metrics] == ["cpu_usage"]
+    assert metrics[0].collected_at == now_text(moment)
+
+
+def test_run_due_writes_no_audit_row(scheduled_db):
+    """设计 §2 决策 7：配置变更记审计，**定时执行本身不记**（那是机器动作，不是用户动作）。"""
+    slug = _world(scheduled_db, enabled=True, time="02:00")
+
+    def fake_collect(scope, conn, project_id, ips, **kwargs):
+        return [_FakeOutcome(ips[0], True)]
+
+    before = scheduled_db.execute(
+        "SELECT COUNT(*) AS n FROM audit_log WHERE project_id = ?", (slug,)
+    ).fetchone()["n"]
+    results = scheduler.run_due(_now(2, 0), collect=fake_collect)
+    after = scheduled_db.execute(
+        "SELECT COUNT(*) AS n FROM audit_log WHERE project_id = ?", (slug,)
+    ).fetchone()["n"]
+
+    assert [r.ok for r in results] == [1], "这一轮必须真的采到了东西"
+    assert (before, after) == (0, 0), "定时采集不该写审计行"
+
+
 # ---------------------------------------------------------------------------
 # start / stop（Task 6）
 #
