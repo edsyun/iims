@@ -106,7 +106,7 @@ uvicorn **只能单 worker**，因为：
 ## 7. Docker 化部署（v1.0 S6 起）
 
 > 容器化部署以 Docker Compose **单 service** 形式交付，由**公司公网 nginx** 反代进入。
-> 完整计划见 [`docs/2026-09-16-docker-deployment-plan.md`](../../2026-09-16-docker-deployment-plan.md)。
+> 完整计划见 [`docs/2026-09-16-docker-deployment-plan.md`](../2026-09-16-docker-deployment-plan.md)。
 
 ### 7.1 卷与目录布局
 
