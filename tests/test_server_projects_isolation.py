@@ -47,6 +47,7 @@ from iims.core import auth as core_auth  # noqa: E402
 from iims.core import project_bundle as core_bundle  # noqa: E402
 from iims_server import db, paths, rbac, secretstore  # noqa: E402
 from iims_server.dao import audit as audit_dao  # noqa: E402
+from iims_server.dao import host_monitor as host_dao  # noqa: E402
 from iims_server.dao import instances as instances_dao  # noqa: E402
 from iims_server.dao import memberships as grants  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
@@ -59,6 +60,7 @@ from iims_server.web import (  # noqa: E402
     routes_bundle,
     routes_home,
     routes_instances,
+    routes_monitoring,
     routes_projects,
     routes_targets,
 )
@@ -102,9 +104,19 @@ SECRET_WEBHOOK = "https://open.feishu.cn/open-apis/bot/v2/hook/fake-isolation-8b
 BUNDLE_PW = "FAKE-Bundle-Pa55w0rd-3ad9f1c7e5b20468"
 #: 导入包的项目身份。
 BUNDLE_PROJECT_ID = "id-isolation-bundle"
+#: 主机监控（S5）的项目级 SSH 口令：页面上只许出现"已设置/未设置"三态，明文与密文都不许现身。
+SECRET_SSH_PW = "FAKE-Ssh-Pa55w0rd-51c7ab3e9d024f68"
+#: 主机监控夹具里的主机 IP。
+SECRET_HOST_IP = "10.0.0.7"
 
 #: 整库快照覆盖的表（刻意**不含** ``session``：每个请求都会滑动过期刷新它）。
-_SNAP_TABLES = ("project", "http_target", "db_instance", "audit_log", "membership", "user")
+#: 主机监控三张表必须纳入：越权守卫要能直接"看见"监控写路由真正改的表，否则
+#: 覆盖行被插进去也照样绿——旧版只能靠这些路由顺手写的 ``audit_log`` 间接发现，
+#: 一旦某条路由不写审计，零副作用断言就瞎了。
+_SNAP_TABLES = (
+    "project", "http_target", "db_instance", "audit_log", "membership", "user",
+    "host_assets", "host_credential", "host_credential_override",
+)
 
 
 # ==================== 夹具 ====================
@@ -141,6 +153,22 @@ def two_project_world(server_app):
             port=None, username="root", password="", database="", timeout_seconds=5.0,
             enabled=True, note="", master_key=master_key,
         )
+        # 主机监控（S5）：两个项目各有主机 + 凭据 + 主机级覆盖。乙项目那台是越权用例的
+        # **靶子**（alice 对 p-beta 无任何角色，打它的主机与覆盖应当 404 且零副作用）。
+        for slug, ip in (("p-alpha", "10.0.0.11"), ("p-beta", "10.0.0.12")):
+            host_dao.upsert_asset(
+                all_scope(), conn, slug, ip, "应用服务器", "腾讯云", ""
+            )
+            host_dao.upsert_credential(
+                all_scope(), conn, slug, username="root",
+                password="alpha-or-beta-ssh-pw", key_path=None, master_key=master_key,
+            )
+            # 再挂一条**主机级覆盖**：越权用例打 `{ip}/credential` 时要能真的命中
+            # "别人的覆盖"（没有这行，404 可能只是"主机不存在"而不是"能力拦下"）。
+            host_dao.upsert_credential_override(
+                all_scope(), conn, slug, ip, master_key=master_key,
+                username="ops", password="override-ssh-pw", key_path=None,
+            )
     finally:
         conn.close()
     return {
@@ -148,6 +176,7 @@ def two_project_world(server_app):
         "beta_slug": beta.slug,
         "beta_target_id": beta_target.id,
         "beta_instance_id": beta_instance.id,
+        "beta_host_ip": "10.0.0.12",
     }
 
 
@@ -167,9 +196,46 @@ def secret_world(server_app):
             enabled=True, note="", master_key=secretstore.load_master_key(),
         )
         projects_dao.set_webhook_enc(all_scope(), conn, project.slug, SECRET_WEBHOOK)
+        # 主机监控（S5）：一台主机 + 一条项目级 SSH 凭据。加它们是为了让第 4 条的
+        # "响应体不含秘密"扫描**自动延伸到主机监控的新页面**——凭据在页面上只能是
+        # 三态文案，明文与密文都不该出现在任何响应体里。
+        host_dao.upsert_asset(
+            all_scope(), conn, project.slug, SECRET_HOST_IP, "应用服务器", "腾讯云", ""
+        )
+        host_dao.upsert_credential(
+            all_scope(),
+            conn,
+            project.slug,
+            username="root",
+            password=SECRET_SSH_PW,
+            key_path=None,
+            master_key=secretstore.load_master_key(),
+        )
+        # 再挂一条**主机级覆盖**（口令复用 SECRET_SSH_PW，密文与项目级那条不同）：
+        # `_secret_ciphertexts` 采集覆盖表的两列后，必须有一条真行可探——否则那两个
+        # SELECT 永远返回空，第 4 条的"覆盖密文不进响应体"就只是句空话。
+        # ``key_path`` 给一个真值（其它夹具全写 None）：不然 ``key_path_enc <> ''``
+        # 这一路永远 0 行，同样是在空跑。注意**项目级**那一半依然是 0 行（全仓夹具都不给
+        # 项目级凭据配私钥），所以这里只让"覆盖的 key_path"活起来；探测列表 4 的唯一作用
+        # 是那条"非空跑"断言，它**不是**扫描输入（覆盖密文已并进列表 1 被真正扫到）。
+        host_dao.upsert_credential_override(
+            all_scope(),
+            conn,
+            project.slug,
+            SECRET_HOST_IP,
+            username="ops",
+            password=SECRET_SSH_PW,
+            key_path="/home/ops/.ssh/id_ed25519",
+            master_key=secretstore.load_master_key(),
+        )
     finally:
         conn.close()
-    return {"slug": project.slug, "target_id": target.id, "instance_id": instance.id}
+    return {
+        "slug": project.slug,
+        "target_id": target.id,
+        "instance_id": instance.id,
+        "host_ip": SECRET_HOST_IP,
+    }
 
 
 # ==================== 公共助手 ====================
@@ -216,8 +282,13 @@ def _instance_id_named(project_slug: str, name: str) -> str:
         conn.close()
 
 
-def _secret_ciphertexts() -> tuple[list[str], list[str]]:
-    """库里现存的口令密文与 webhook 密文（第 4/5/6 条的密文探针）。"""
+def _secret_ciphertexts() -> tuple[list[str], list[str], list[str], list[str]]:
+    """库里现存的口令 / webhook / 覆盖 / key_path 四路密文（第 4/5/6 条的密文探针）。
+
+    返回的**后两路刻意单独回传**，不并进第一路：它们各自的 ``WHERE ... <> ''``
+    都可能因为夹具一改就返回 0 行，而合并后的口令列表永远非空（``db_instance`` /
+    ``host_credential`` 撑着），空跑就此隐形——覆盖那一路已经真出过一次这种 bug。
+    """
     conn = db.connect(paths.db_file())
     try:
         passwords = [
@@ -232,7 +303,47 @@ def _secret_ciphertexts() -> tuple[list[str], list[str]]:
                 "SELECT feishu_webhook_enc FROM project WHERE feishu_webhook_enc <> ''"
             ).fetchall()
         ]
-        return [value for value in passwords if value], [value for value in webhooks if value]
+        ssh = [
+            row["password_enc"]
+            for row in conn.execute(
+                "SELECT password_enc FROM host_credential WHERE password_enc <> ''"
+            ).fetchall()
+        ]
+        # key_path 这一路单独记：项目级与覆盖两处都写了 key_path 才非空，合并进口令列表
+        # 就会被口令密文掩盖（历史上它一直是 0 行，因为夹具的 key_path 全写 None）。
+        key_paths = [
+            row["key_path_enc"]
+            for row in conn.execute(
+                "SELECT key_path_enc FROM host_credential WHERE key_path_enc <> ''"
+            ).fetchall()
+        ]
+        # S5+：主机级覆盖的两个密文列同样纳入探针——覆盖的密文一旦被模板渲染出去，
+        # 本条扫描就必须能发现（与项目级凭据同款口径，只取**非空**密文）。
+        override = [
+            row["password_enc"]
+            for row in conn.execute(
+                "SELECT password_enc FROM host_credential_override WHERE password_enc <> ''"
+            ).fetchall()
+        ]
+        override += [
+            row["key_path_enc"]
+            for row in conn.execute(
+                "SELECT key_path_enc FROM host_credential_override WHERE key_path_enc <> ''"
+            ).fetchall()
+        ]
+        key_paths += [
+            row["key_path_enc"]
+            for row in conn.execute(
+                "SELECT key_path_enc FROM host_credential_override WHERE key_path_enc <> ''"
+            ).fetchall()
+        ]
+        ssh += override
+        return (
+            [value for value in passwords + ssh if value],
+            [value for value in webhooks if value],
+            [value for value in override if value],
+            [value for value in key_paths if value],
+        )
     finally:
         conn.close()
 
@@ -285,8 +396,16 @@ def _apply_bundle(client, token: str, *, mode_key: str = BUNDLE_PROJECT_ID, mode
 #: 第 4/14 条的"抹平占位符名字再比对"都用它。
 _PARAM_RE = re.compile(r"\{([^}/]+)\}")
 
-#: S2 四个 router（第 14 条的覆盖范围；第 2 条的写路由也从这四个派生）。
-_S2_ROUTERS = (routes_projects, routes_targets, routes_instances, routes_bundle)
+#: 受第 2 条（写路由越权 404 + 零副作用）与第 14 条（页面不嵌套 form）覆盖的 router。
+#: S5 起把 `routes_monitoring` 也纳进来——主机监控有 8 条写路由（主机增改删、批量、导入、
+#: 凭据、覆盖、采集），它们同样是"项目作用域 + 能力"的写面，不纳入就等于给这半边留空。
+_S2_ROUTERS = (
+    routes_projects,
+    routes_targets,
+    routes_instances,
+    routes_bundle,
+    routes_monitoring,
+)
 
 
 def _canonical_route(path: str) -> str:
@@ -412,6 +531,16 @@ _EXPECTED_WRITE_PATHS = frozenset(
         "/projects/{project_id}/instances/batch",
         "/projects/import",
         "/projects/import/{token}",
+        # S5 主机监控：8 条写路由。
+        "/projects/{project_id}/monitoring/credential",
+        "/projects/{project_id}/monitoring/hosts",
+        "/projects/{project_id}/monitoring/hosts/import",
+        "/projects/{project_id}/monitoring/hosts/batch",
+        "/projects/{project_id}/monitoring/hosts/{ip}/edit",
+        "/projects/{project_id}/monitoring/hosts/{ip}/delete",
+        # S5+：主机级凭据覆盖（保存 / 清除是**同一条**路由的两个 action）。
+        "/projects/{project_id}/monitoring/hosts/{ip}/credential",
+        "/projects/{project_id}/monitoring/collect",
     }
 )
 
@@ -427,7 +556,7 @@ def _derived_write_paths() -> set[str]:
 
 
 def test_write_route_inventory_matches_routers():
-    """**路由清单不许手写后失同步**：派生集合必须与冻结的期望集合逐字一致，且 ≥ 14 条。
+    """**路由清单不许手写后失同步**：派生集合必须与冻结的期望集合逐字一致，且 ≥ 22 条。
 
     这就是"（手写 + 一条数量/集合与 ``router.routes`` 一致的护栏）"里的那条护栏：
     删掉一条写路由 → 派生集合变小 → 红；新增一条写路由 → 派生集合变大 → 红（提醒补覆盖）。
@@ -437,8 +566,8 @@ def test_write_route_inventory_matches_routers():
         f"写路由清单与 router.routes 不一致：只在 router 里 {sorted(derived - set(_EXPECTED_WRITE_PATHS))}，"
         f"只在清单里 {sorted(set(_EXPECTED_WRITE_PATHS) - derived)}"
     )
-    # 非空跑护栏：清单至少覆盖 Task 10–13 的 14 条写路由
-    assert len(derived) >= 14, f"派生的写路由只有 {len(derived)} 条：{sorted(derived)}"
+    # 非空跑护栏：实测 22 条（S2 的 14 条 + S5 主机监控的 8 条）
+    assert len(derived) >= 22, f"派生的写路由只有 {len(derived)} 条：{sorted(derived)}"
 
 
 def _fill(path: str, world: dict) -> str:
@@ -447,6 +576,7 @@ def _fill(path: str, world: dict) -> str:
         path.replace("{project_id}", world["beta_slug"])
         .replace("{target_id}", world["beta_target_id"])
         .replace("{instance_id}", world["beta_instance_id"])
+        .replace("{ip}", world["beta_host_ip"])
         .replace("{token}", "b" * 32)
     )
 
@@ -488,6 +618,24 @@ def _form_for(path: str, world: dict) -> dict:
         "/projects/{project_id}/instances/batch": {"op": "delete", "instance_id": [instance_id]},
         "/projects/import": {},
         "/projects/import/{token}": {"passphrase": "evil-passphrase"},
+        # S5 主机监控。
+        "/projects/{project_id}/monitoring/credential": {
+            "username": "evil", "password": "evil-ssh-pw", "key_path": "",
+        },
+        "/projects/{project_id}/monitoring/hosts": {
+            "ip": "10.0.0.9", "type": "应用服务器", "environment": "腾讯云", "notes": "入侵",
+        },
+        "/projects/{project_id}/monitoring/hosts/import": {},
+        "/projects/{project_id}/monitoring/hosts/batch": {"op": "delete", "ip": ["10.0.0.9"]},
+        "/projects/{project_id}/monitoring/hosts/{ip}/edit": {
+            "type": "应用服务器", "environment": "腾讯云", "notes": "入侵改名",
+        },
+        "/projects/{project_id}/monitoring/hosts/{ip}/delete": {},
+        # 主机级覆盖（S5+）：越权者提交一个"看起来会成功"的 save 表单。
+        "/projects/{project_id}/monitoring/hosts/{ip}/credential": {
+            "action": "save", "username": "evil", "password": "evil-ssh-pw", "key_path": "",
+        },
+        "/projects/{project_id}/monitoring/collect": {"ip": ["10.0.0.9"]},
     }
     assert path in forms, f"新增的写路由 {path} 没有对应的表单字段：请补进 _form_for"
     return forms[path]
@@ -626,6 +774,14 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("admin_audit", "/admin/audit"),
     ("bundle_import", "/projects/import"),
     ("bundle_preview", "/projects/import/{token}"),
+    # S5 主机监控：列表 / 采集 / 新增 / 详情 / 编辑。**必须登记**——第 4 条的"响应体不含秘密"
+    # 扫描是按这张表遍历的，漏登记就等于给新页面留一个密文泄漏的盲区
+    # （test_page_scan_list_covers_every_rendering_get_route 会把漏登记的抓出来）。
+    ("monitoring_list", "/projects/{slug}/monitoring"),
+    ("monitoring_collect", "/projects/{slug}/monitoring/collect"),
+    ("monitoring_host_new", "/projects/{slug}/monitoring/hosts/new"),
+    ("monitoring_host_detail", "/projects/{slug}/monitoring/hosts/{ip}"),
+    ("monitoring_host_edit", "/projects/{slug}/monitoring/hosts/{ip}/edit"),
 )
 
 #: 第 4 条扫描清单**显式豁免**的页面（键是 :func:`_canonical_route` 后的路径）。
@@ -647,6 +803,7 @@ def _all_get_pages(world: dict, import_token: str) -> list[tuple[str, str]]:
         "{target_id}": world["target_id"],
         "{instance_id}": world["instance_id"],
         "{token}": import_token,
+        "{ip}": world["host_ip"],
     }
     pages = []
     for label, template in _PAGE_TEMPLATES:
@@ -666,8 +823,8 @@ def test_page_scan_list_covers_every_rendering_get_route():
 
     三条断言：
 
-    1. 派生集合非空（实测 **17** 条：home 3 + auth 1 + admin 3 + bundle 2 + projects 2 +
-       targets 3 + instances 3），防止 glob/AST 失效导致"扫到 0 条也全绿"；
+    1. 派生集合非空（实测 **22** 条：home 3 + auth 1 + admin 3 + bundle 2 + projects 2 +
+       targets 3 + instances 3 + 主机监控 5），防止 glob/AST 失效导致"扫到 0 条也全绿"；
     2. **派生 ⊆ 清单 ∪ 豁免**：少一条（且没登记豁免）就红；
     3. **清单 ⊆ 派生**：清单里写了源码中不存在的页面（拼错路径、页面已删）也红——两个方向
        都钉住，清单与源码不可能"看起来一致"地各自漂移。
@@ -715,14 +872,30 @@ def test_no_response_body_ever_contains_a_secret(
     assert upload.status_code == 303, upload.text
     import_token = _upload_token(upload)
 
-    password_ciphertext, webhook_ciphertext = _secret_ciphertexts()
+    password_ciphertext, webhook_ciphertext, override_ciphertext, key_path_ciphertext = (
+        _secret_ciphertexts()
+    )
     assert password_ciphertext, "库里没有口令密文：第 4 条的密文扫描是空跑"
     assert webhook_ciphertext, "库里没有 webhook 密文：第 4 条的密文扫描是空跑"
-    secrets = [SECRET_PW, SECRET_WEBHOOK, BUNDLE_PW, *password_ciphertext, *webhook_ciphertext]
+    # 这两条是**专项**非空跑护栏（别删）：覆盖与 key_path 两路都曾因夹具写错表 / 写 None
+    # 而返回 0 行。它们与上面的口令列表**合并前**看不出空跑，合并后必须靠各自断言钉住；
+    # 且两者都是**真扫描输入**（下面都并进 ``secrets``），不是只断言不用。
+    assert override_ciphertext, "库里没有主机级覆盖密文：第 4 条的覆盖密文扫描会退化成空跑"
+    assert key_path_ciphertext, "库里没有 key_path 密文：第 4 条的 key_path 密文扫描会退化成空跑"
+    secrets = [
+        SECRET_PW,
+        SECRET_WEBHOOK,
+        BUNDLE_PW,
+        SECRET_SSH_PW,
+        *password_ciphertext,
+        *webhook_ciphertext,
+        # key_path 密文此前只断言、没并进来，等于"断言说扫了、实际没扫"——并进来才名副其实。
+        *key_path_ciphertext,
+    ]
 
     pages = _all_get_pages(secret_world, import_token)
-    # 非空跑护栏：清单实测 16 条（派生 17 条 − 豁免的 /login），探针两路都非空。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 16, f"页面清单只有 {len(pages)} 条：{pages}"
+    # 非空跑护栏：清单实测 21 条（派生 22 条 − 豁免的 /login），探针两路都非空。
+    assert len(pages) == len(_PAGE_TEMPLATES) == 21, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"
@@ -863,10 +1036,21 @@ def test_audit_details_never_contain_secrets(
     rows = _audit_rows()
     assert rows, "一条审计都没有：写路径没跑起来，扫描是空跑"
     assert any(row["action"] == "import_bundle" for row in rows), "导入路径没被走到"
-    password_ciphertext, webhook_ciphertext = _secret_ciphertexts()
+    password_ciphertext, webhook_ciphertext, _override_probe, key_path_ciphertext = (
+        _secret_ciphertexts()
+    )
     assert password_ciphertext, "库里没有口令密文：扫描是空跑"
     assert webhook_ciphertext, "库里没有 webhook 密文：扫描是空跑"
-    secrets = [SECRET_PW, SECRET_WEBHOOK, BUNDLE_PW, *password_ciphertext, *webhook_ciphertext]
+    secrets = [
+        SECRET_PW,
+        SECRET_WEBHOOK,
+        BUNDLE_PW,
+        SECRET_SSH_PW,
+        *password_ciphertext,
+        *webhook_ciphertext,
+        # key_path 密文此前只回传不并进来 = 断言之外没被扫过；并进来审计行扫描才真的覆盖它。
+        *key_path_ciphertext,
+    ]
 
     leaks = [
         (row["id"], row["action"], column, secret)
@@ -975,11 +1159,19 @@ def _table_names(conn) -> set[str]:
 
 
 def test_migration_v1_to_v2_and_downgrade_protection(tmp_path):
-    """走 ``db.migrate`` 的完整路径：v1 库升 v2、幂等、且"库比程序新"被拒绝。"""
+    """走 ``db.migrate`` 的完整路径：v1 库升到**最新**、幂等、且"库比程序新"被拒绝。
+
+    ⚠️ 本用例刻意跟着 ``db.SCHEMA_VERSION`` 走：每加一个迁移都要在这里升一次数字
+    （v4 就是漏掉了这一步，让整条基线红着——见规划 §0 的 F5）。
+    """
     conn = db.connect(tmp_path / "iims.db")
     assert db.migrate(conn, target=1) == 1
-    assert db.SCHEMA_VERSION == 2
-    assert {"project", "http_target", "db_instance"} & _table_names(conn) == set()
+    latest = db.SCHEMA_VERSION
+    assert latest == 5  # v3/v4 = 主机监控与凭据，v5 = 主机启停 + 凭据覆盖
+    assert {
+        "project", "http_target", "db_instance",
+        "host_assets", "host_metrics", "host_credential", "host_credential_override",
+    } & _table_names(conn) == set()
     # 造一行 v1 数据，证明升级不改写历史
     conn.execute(
         "INSERT INTO user(id, username, password_json, created_at) VALUES ('u1','v1user','{}',?)",
@@ -990,28 +1182,33 @@ def test_migration_v1_to_v2_and_downgrade_protection(tmp_path):
         "VALUES ('u1','p-0001','viewer','2026-09-16T00:00:00')"
     )
 
-    assert db.migrate(conn) == 2
-    assert {"project", "http_target", "db_instance"} <= _table_names(conn)
-    assert [row["version"] for row in conn.execute("SELECT version FROM schema_version")] == [1, 2]
+    assert db.migrate(conn) == latest
+    assert {
+        "project", "http_target", "db_instance",
+        "host_assets", "host_metrics", "host_credential", "host_credential_override",
+    } <= _table_names(conn)
+    assert [
+        row["version"] for row in conn.execute("SELECT version FROM schema_version")
+    ] == list(range(1, latest + 1))
     indexes = {
         row["name"]
         for row in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%'"
         ).fetchall()
     }
-    assert {"idx_session_expires", "idx_membership_project"} <= indexes
+    assert {"idx_session_expires", "idx_membership_project", "idx_metrics_scope_ip_time"} <= indexes
     assert conn.execute("SELECT COUNT(*) AS c FROM user").fetchone()["c"] == 1
     assert conn.execute("SELECT COUNT(*) AS c FROM membership").fetchone()["c"] == 1
 
     # 幂等：再跑一次不新增版本行
-    assert db.migrate(conn) == 2
-    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == 2
+    assert db.migrate(conn) == latest
+    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == latest
 
     # 降级保护：库比目标新 → 拒绝，且不留下半个迁移
     with pytest.raises(db.SchemaTooNewError) as err:
         db.migrate(conn, target=1)
     assert "降级保护" in str(err.value)
-    assert db.schema_version(conn) == 2
+    assert db.schema_version(conn) == latest
 
 
 # ==================== 9. 能力矩阵没被 S2 改动 ====================
@@ -1242,7 +1439,7 @@ def test_exit_criteria_pages_list_covers_every_s2_get_page():
     只认**裸名字** ``render(...)``（即 ``from .rendering import render``）、传递闭包只在同模块内做。
     """
     routes = _s2_page_get_routes()
-    # 非空跑护栏：实际 10 条（projects 2 + targets 3 + instances 3 + bundle 2）
+    # 非空跑护栏：实测 15 条（projects 2 + targets 3 + instances 3 + bundle 2 + 主机监控 5）
     assert len(routes) >= 6, f"S2 里会渲染页面的 GET 路由只扫到 {len(routes)} 条：{sorted(routes)}"
     covered = {_canonical_route(template) for _, template in PAGES}
     assert covered, "PAGES 清单是空的：扫描失效"

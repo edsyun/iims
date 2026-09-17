@@ -31,6 +31,7 @@ from .routes_auth import router as auth_router
 from .routes_bundle import router as bundle_router
 from .routes_home import router as home_router
 from .routes_instances import router as instances_router
+from .routes_monitoring import router as monitoring_router
 from .routes_projects import router as projects_router
 from .routes_targets import router as targets_router
 
@@ -114,6 +115,9 @@ def create_app(*, master_key: bytes, cookie_secure: bool = True) -> FastAPI:
     app.include_router(targets_router)
     # 数据库实例页面（`/projects/{project_id}/instances...`）：同上，多一段、不冲突。
     app.include_router(instances_router)
+    # 主机监控（`/projects/{project_id}/monitoring*`）：HTML 页面 + 项目作用域的只读 JSON API
+    # （`.../monitoring/api/...`），比 `/projects/{project_id}` 多一段，不冲突。
+    app.include_router(monitoring_router)
 
     # ---------- 异常 → 响应（集中一处，避免每个路由都写一遍） ----------
 

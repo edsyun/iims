@@ -101,3 +101,31 @@
 | 把 `deps.require(...)` 挂到**项目级**路由上 | 它只支持**全局能力**：`project_id=None` 时 `rbac.can()` 对项目能力直接 False，**项目管理员也一起被 404**（这就是 S2 必须拆出 `deps.require_project` 的原因） | 项目级能力一律用 `deps.require_project(...)`（从 `request.path_params["project_id"]` 取 id）；`deps.require` 只用于全局能力（`/admin/*`、`/projects` 的建/删、配置包导入） |
 | `secretstore` 的 AAD 里 `project_id` 混用 slug 与 uuid | AAD 对不上 → 解密抛 `DecryptError`，文案是"密钥不匹配、密文被篡改…"，**看着像密钥坏了**（排查方向被带偏） | `record_aad(record_id, project_id)` 的 `project_id` 全链路统一为 **slug**（`project.slug`）；webhook 的 `record_id` 固定 `"feishu_webhook"`，实例用行 id |
 | 列表页把行内 `<form>` 套进外层批量 `<form>` | HTML5 的 form element pointer 让内层 form 起始标签被忽略，**第一行删除按钮的 form owner 被偷给批量表单**：点删除实际 POST 到 `…/batch` 且没有 `op`（删不掉、还不报错）。**HTTP 层用例全绿也发现不了**（Task 12 真浏览器实测） | 批量表单与行内表单**绝不嵌套**（批量按钮用 `form="…"` 关联、或把批量表单挪到表格外）；出口套件保留渲染层扫描 `tests/test_server_web_nested_forms.py` |
+
+### 7.2 S5 主机监控真实踩到的九条
+
+> 这批的共同点：**当时没有任何用例打到过它们**。1293 条测试全绿的同时，6 条路由 500、
+> 两个写函数 100% 抛异常、磁盘容量恒为 0。教训是"新模块的写函数与路由要先有用例，
+> 别把测试排到收尾"。
+
+| 坑 | 后果 | 正确做法 |
+| --- | --- | --- |
+| 写 `SELECT id FROM host_assets` | 该表**没有 `id` 列**（主键是 `(scope, ip)`）⇒ `upsert_asset` / `insert_metrics` **每次调用都抛** `OperationalError: no such column: id`；而采集端点把 DAO 异常包进 `try/except: failed += 1`，症状只是"采集数永远是 0"，没人报错 | 按 `(scope, ip)` 取现有行；写入用一条 `INSERT … ON CONFLICT(scope, ip) DO UPDATE`（不查不分支） |
+| 以为删主机会连带删指标 | `host_metrics` **只**对 `project(slug)` 建了外键，**没有**指向 `host_assets(scope, ip)` 的外键 ⇒ 删主机后它的历史指标成为**永久孤儿**（列表看不见、报告不出现，却一直占库） | `delete_asset` 在**同一个事务**里先删指标再删资产，并返回删除条数（审计文案用它） |
+| 为了"批量导入要原子"而在外层开事务、里面循环调 `upsert_asset` | `db.transaction` **不可嵌套**（`BEGIN IMMEDIATE`）⇒ `OperationalError: cannot start a transaction within a transaction`；异常穿出时会把外层一起回滚 | "解析 + 校验"独立成纯函数（`host_csv.py`），"落库"由**一个** DAO 函数一层事务完成（`import_assets`） |
+| 服务端主机时间戳用 `datetime.utcnow().strftime("…Z")` | 全仓其它时间戳走 `models.now_text()`（**本地时区 + 偏移**），两套口径混存；而 `collected_at >= cutoff` 是**字符串比较**，排序与窗口筛选会静默出错 | 一律 `models.now_text()`；读取走 `models.parse_text()`（它本来就能兜无偏移的历史值） |
+| 把"命令输出为空"一律当采集失败 | `over_80_partitions` 在**健康主机**上本来就该输出空 ⇒ 每台正常机器都挂着一条"采集失败: 无输出"；`systemctl` 写到 stderr 的告警也会让「已部署应用」常年 fail | 成败看**退出码**（`exit_code != 0` 才算失败，stderr 只记 debug）；每个指标用 `allow_empty` 声明"空是合法结果" |
+| 在远端 awk 里做单位换算 | `df -h` 的 `$2` 是 `500G`（数值化 = 500），除以 1024 得 0 ⇒ **磁盘容量恒为 0**；`free` 默认单位是 **KiB**，除以 1024 得到 MiB 却叫 `_gb`（16 GiB 机器报 **16384**） | 远端命令只吐**原始字节**（`df -B1` / `free -b`），换算放 Python（`MetricSpec.scale`）——这样"单位对不对"**能在 pytest 里断言** |
+| 在 Jinja 里写 `row.values` | 解析到 dict 自带的 `.values()` **方法**而不是键 ⇒ `'builtin_function_or_method object' has no attribute 'items'`（500） | 上下文字典的键避开 `items` / `values` / `keys`（本项目用 `texts` / `numbers`） |
+| 把 `async def` 用作带 `get_conn` 依赖的处理函数 | `db.connect` 没关 `check_same_thread`：依赖在工作线程建连接、`async def` 在事件循环线程用它 ⇒ `sqlite3.ProgrammingError: SQLite objects created in a thread can only be used in that same thread` | 服务端处理函数一律 **sync `def`**；读上传文件用 `file.file.read()`，**不要** `await file.read()` |
+| 测试里用 `data=[("k","v"), ("k","v2")]` 提交表单 | httpx 把它当 **raw content**（`content=`）而不是表单字段 ⇒ 服务端收不到任何字段、CSRF 比对拿空串 ⇒ 用例**假红**成 400（实测踩到） | 多值字段用 `data={"k": ["v", "v2"]}`；单个字段也用 dict |
+| 以为"给 `ALTER TABLE` 加 `NOT NULL DEFAULT 0` 的新列"没关系 | 升级瞬间**所有**既有行变成 0：主机监控里就是"线上所有主机集体被停用"，静默停掉巡检 | 表达"默认开启"的新列一律 `DEFAULT 1`；能用常量默认值就别做数据回填 |
+| 复用同一个 AAD `record_id` 给"同一类但不同行"的密文 | 逐行绑定的意义消失：A 行的密文搬到 B 行**仍然解得开**，症状是"某台机器用了别人的密码"→ 认证失败，排查方向完全被带偏 | AAD 的 `record_id` 必须带**行身份**：`db_instance` 用行 id，`host_credential_override` 用 ip（私钥路径再用 `"{ip}#key"` 区分字段）；并配"跨行搬运必失败"的用例 |
+| "取现有行"读在 `db.transaction` **之外**，写又在事务里 | 三态语义（留空=不改）基于过期数据：并发下首写撞 PK 报 500、并发删除后 `from_row(None)` 报 500，最严重的是**静默复活**——线程 1 清空密码、线程 2 基于过期的"保留"把旧密文写回去（实测用假 `db.transaction` 复现过） | 读现有行必须在 `BEGIN IMMEDIATE` **之后**（`db.transaction` 之内）；密钥/文件读取刻意留在事务外（不占写锁）。守卫用例：`tests/test_server_host_monitor_dao.py` 的并发探针 |
+| 给多 op 的批量表单设一个**具破坏性的默认值**（如 `op: str = Form("delete")`） | 漏送 `op` 的请求会静默删数据；单 op 时代无害，扩成三个 op 后就成了陷阱 | 默认值给**空串**（落进闭集合报错，失败方向安全），破坏性动作必须显式传参 |
+| 只在"合并后"的探测列表上做"非空跑"断言 | 空跑护栏失效：`_secret_ciphertexts` 把新增表的密文并进总表后，总表被别的表撑着仍然非空 ⇒ 新增表的密文扫描**静默覆盖 0 行**（S5 实测踩到：覆盖表的两列原本永远返回空） | 每张新表的探测单独成列 + **各自**断言非空（`库里没有主机级覆盖密文：…是空跑`），别让"总表非空"掩盖单个探针的空跑 |
+
+> S5 还留了一条**有意的取舍**：SSH 用 `paramiko.AutoAddPolicy`（TOFU，首次连接自动信任对方
+> host key）。内网运维工具没有分发 known_hosts 的现实途径，换 `RejectPolicy` 会让"新加一台
+> 机器"永远连不上；代价是首次连接不防中间人。改这条之前先想清楚这两面。
+

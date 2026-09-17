@@ -129,7 +129,7 @@ def test_migrate_rejects_newer_schema(tmp_path):
 
 
 def test_migrate_v1_to_v2_adds_projects_and_items(tmp_path):
-    """v1 库升到 v2：三张新表 + S1 遗留的两条索引都在，0001 的数据原样保留，重复迁移幂等。
+    """v1 库升到最新：新表 + S1 遗留的两条索引都在，0001 的数据原样保留，重复迁移幂等。
 
     用 ``migrate(conn, target=1)`` 造"线上已跑过 0001 的旧库"——走的是真实的已发布脚本，
     而不是把 0001 另抄一遍（抄的那份迟早与 ``_M0001_IDENTITY`` 漂移）。
@@ -143,17 +143,20 @@ def test_migrate_v1_to_v2_adds_projects_and_items(tmp_path):
     )
     conn.execute("INSERT INTO audit_log(at, action) VALUES ('2026-09-14T00:00:00','login')")
 
-    assert db.migrate(conn) == 2
+    assert db.migrate(conn) == 5  # 现在是 v5（含监控表、主机凭据表与主机凭据覆盖表）
     tables = {
         row["name"]
         for row in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
         )
     }
-    assert {"project", "http_target", "db_instance"} <= tables
-    # 1 与 2 两行都在：升级不是"跳到最新"，历史版本记录保留
+    assert {
+        "project", "http_target", "db_instance",
+        "host_assets", "host_metrics", "host_credential", "host_credential_override",
+    } <= tables
+    # 1、2、3、4、5 五行都在：升级不是"跳到最新"，历史版本记录保留
     versions = [row["version"] for row in conn.execute("SELECT version FROM schema_version")]
-    assert sorted(versions) == [1, 2]
+    assert sorted(versions) == [1, 2, 3, 4, 5]
     # S1 遗留的两条索引只能靠新迁移补（0001 已发布，绝不回改）
     indexes = {
         row["name"]
@@ -161,14 +164,14 @@ def test_migrate_v1_to_v2_adds_projects_and_items(tmp_path):
             "SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%'"
         )
     }
-    assert {"idx_session_expires", "idx_membership_project"} <= indexes
+    assert {"idx_session_expires", "idx_membership_project", "idx_metrics_scope_ip_time"} <= indexes
     # 0001 的数据原样还在
     assert conn.execute("SELECT COUNT(*) AS c FROM user").fetchone()["c"] == 1
     assert conn.execute("SELECT COUNT(*) AS c FROM membership").fetchone()["c"] == 1
     assert conn.execute("SELECT COUNT(*) AS c FROM audit_log").fetchone()["c"] == 1
     # 幂等：再跑一次不新增 schema_version 行、也不报错
-    assert db.migrate(conn) == 2
-    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == 2
+    assert db.migrate(conn) == 5
+    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == 5
 
 
 def test_transaction_commits_and_rolls_back(tmp_path):
@@ -258,12 +261,16 @@ def test_username_is_unique(tmp_path):
         )
 
 
-def test_schema_shape_is_exactly_expected_at_v2(tmp_path):
+def test_schema_shape_is_exactly_expected_at_v5(tmp_path):
     """把 schema 形状钉死（精确集合，不是子集）：**加表/加索引必须显式更新本条**。
 
-    S1 特意把它从"子集"收紧成"相等"，就是为了让 S2+ 加表时绕不过这一步；
+    S1 特意把它从"子集"收紧成"相等"，就是为了让后续加表时绕不过这一步；
     ``audit_log`` 的 AUTOINCREMENT 会建内部表 ``sqlite_sequence``，所以必须过滤
     ``sqlite_%``（UNIQUE 约束生成的 ``sqlite_autoindex_*`` 也一并被筛掉）。
+
+    名字里的版本号要跟着 ``db.SCHEMA_VERSION`` 走：v3 加了两张主机监控表、
+    v4 加了 ``host_credential``、v5 加了 ``host_credential_override``（名字曾长期停在 v2，
+    容易让人以为当前形状是 10 张表）。
     """
     conn = _migrated(tmp_path)
     tables = {
@@ -275,6 +282,7 @@ def test_schema_shape_is_exactly_expected_at_v2(tmp_path):
     assert tables == {
         "user", "role", "membership", "session", "audit_log", "app_setting", "schema_version",
         "project", "http_target", "db_instance",
+        "host_assets", "host_metrics", "host_credential", "host_credential_override",
     }
     indexes = {
         row["name"]
@@ -286,7 +294,24 @@ def test_schema_shape_is_exactly_expected_at_v2(tmp_path):
         "idx_session_user", "idx_audit_at",
         "idx_http_target_project", "idx_db_instance_project",
         "idx_session_expires", "idx_membership_project",
+        "idx_metrics_scope_ip_time",
     }
+    # 列集合比表集合更容易被漏掉：`ALTER TABLE … ADD COLUMN` 加列不改表集合，
+    # 只钉表集合的话"v5 没加 enabled"会静默通过。
+    host_columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(host_assets)")
+    }
+    assert host_columns == {
+        "scope", "ip", "type", "environment", "notes", "updated_at", "enabled",
+    }
+    # ⚠️ 只断言"列名存在"不够：一个可空的 `enabled`（漏写 NOT NULL）能同时骗过上面两条断言，
+    # 而 `bool(NULL)` 是 False ⇒ 某天有人写进 NULL 就静默停用该主机。用 pragma 把**列契约**
+    # 也钉住（与 tests/test_server_host_credential.py 钉 `dflt_value` 同一手法）。
+    enabled_column = next(
+        row for row in conn.execute("PRAGMA table_info(host_assets)")
+        if row["name"] == "enabled"
+    )
+    assert (enabled_column["notnull"], enabled_column["dflt_value"]) == (1, "1")
 
 
 def test_duplicate_item_name_in_same_project_is_rejected(tmp_path):
@@ -314,11 +339,24 @@ def test_deleting_project_cascades_items(tmp_path):
     _insert_target(conn, "t1", "p-0001", "订单系统-门户")
     _insert_instance(conn, "d1", "p-0001", "订单系统-缓存")
     _insert_target(conn, "t2", "p-0002", "库存系统-门户")
+    # 传递级联：project → host_assets → host_credential_override（复合外键一路跟着走）。
+    conn.execute(
+        "INSERT INTO host_assets(scope, ip, updated_at)"
+        " VALUES ('p-0001','10.0.0.1','2026-09-17T10:00:00+08:00')"
+    )
+    conn.execute(
+        "INSERT INTO host_credential_override(scope, ip, updated_at)"
+        " VALUES ('p-0001','10.0.0.1','2026-09-17T10:00:00+08:00')"
+    )
 
     conn.execute("DELETE FROM project WHERE slug = 'p-0001'")
     remaining = [row["id"] for row in conn.execute("SELECT id FROM http_target")]
     assert remaining == ["t2"]
     assert conn.execute("SELECT COUNT(*) AS c FROM db_instance").fetchone()["c"] == 0
+    assert conn.execute("SELECT COUNT(*) AS c FROM host_assets").fetchone()["c"] == 0
+    assert conn.execute(
+        "SELECT COUNT(*) AS c FROM host_credential_override"
+    ).fetchone()["c"] == 0
 
 
 def test_item_defaults_match_the_core_disk_models(tmp_path):
@@ -402,3 +440,73 @@ def test_membership_project_id_has_no_foreign_key(tmp_path):
     }
     assert referenced == {"user", "role"}
     assert "project" not in referenced
+
+
+def test_migration_v4_to_v5_keeps_data_and_defaults_hosts_to_enabled(tmp_path):
+    """v4 库升 v5：老主机行自动 `enabled=1`（= 升级前行为），指标与凭据一条不丢。
+
+    ⚠️ `ALTER TABLE … ADD COLUMN` **只能加常量默认值**；用 `DEFAULT 1` 而不是 `DEFAULT 0`
+    是刻意的：升级前没有"停用"概念，若默认 0，所有既有主机在升级瞬间集体变成"停用"，
+    会静默停掉线上巡检。
+    """
+    conn = db.connect(tmp_path / "iims.db")
+    assert db.migrate(conn, target=4) == 4
+    _insert_project(conn, "p-0001")
+    conn.execute(
+        "INSERT INTO host_assets(scope, ip, type, environment, notes, updated_at)"
+        " VALUES ('p-0001','10.0.0.1','应用服务器','腾讯云','备注','2026-09-17T10:00:00+08:00')"
+    )
+    conn.execute(
+        "INSERT INTO host_metrics(scope, ip, metric, value, text_value, collected_at)"
+        " VALUES ('p-0001','10.0.0.1','cpu_usage',1.5,NULL,'2026-09-17T10:00:00+08:00')"
+    )
+    conn.execute(
+        "INSERT INTO host_credential(scope, username, password_enc, key_path_enc, updated_at)"
+        " VALUES ('p-0001','root','v1.abc','','2026-09-17T10:00:00+08:00')"
+    )
+
+    assert db.migrate(conn) == 5
+
+    row = conn.execute(
+        "SELECT * FROM host_assets WHERE scope='p-0001' AND ip='10.0.0.1'"
+    ).fetchone()
+    assert row["enabled"] == 1
+    assert (row["type"], row["notes"]) == ("应用服务器", "备注")   # 老数据没被改写
+    assert conn.execute("SELECT COUNT(*) AS c FROM host_metrics").fetchone()["c"] == 1
+    assert conn.execute(
+        "SELECT password_enc FROM host_credential WHERE scope='p-0001'"
+    ).fetchone()["password_enc"] == "v1.abc"
+    # 幂等
+    assert db.migrate(conn) == 5
+    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == 5
+
+
+def test_deleting_a_host_cascades_its_credential_override(tmp_path):
+    """新表的复合外键真的会级联——删主机时覆盖行跟着走（不像 host_metrics 要靠 DAO 手删）。"""
+    conn = _migrated(tmp_path)
+    _insert_project(conn, "p-0001")
+    conn.execute(
+        "INSERT INTO host_assets(scope, ip, updated_at)"
+        " VALUES ('p-0001','10.0.0.1','2026-09-17T10:00:00+08:00')"
+    )
+    conn.execute(
+        "INSERT INTO host_credential_override(scope, ip, username, password_enc, key_path_enc,"
+        " updated_at) VALUES ('p-0001','10.0.0.1','root','v1.x','','2026-09-17T10:00:00+08:00')"
+    )
+
+    conn.execute("DELETE FROM host_assets WHERE scope='p-0001' AND ip='10.0.0.1'")
+
+    assert conn.execute(
+        "SELECT COUNT(*) AS c FROM host_credential_override"
+    ).fetchone()["c"] == 0
+
+
+def test_credential_override_requires_an_existing_host(tmp_path):
+    """覆盖不能挂在不存在的资产上（外键兜住，避免又一种孤儿行）。"""
+    conn = _migrated(tmp_path)
+    _insert_project(conn, "p-0001")
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO host_credential_override(scope, ip, updated_at)"
+            " VALUES ('p-0001','10.9.9.9','2026-09-17T10:00:00+08:00')"
+        )

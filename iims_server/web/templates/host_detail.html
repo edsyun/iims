@@ -1,0 +1,167 @@
+{% extends "base.html" %}
+{% block title %}主机 {{ asset.ip }} · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1 class="mono">主机 {{ asset.ip }}{% if not asset.enabled %} <span class="muted">已停用</span>{% endif %}</h1>
+{# 停用标记必须由**页面自己**渲染：收藏的/直接粘贴的 URL 不经过列表页，
+   这里不说真话，用户就只能靠点进采集页才发现"少了一台"（用列表页同款灰字）。 #}
+<p class="muted">项目：<a href="/projects/{{ project.slug }}">{{ project.name }}</a>
+  · <a href="/projects/{{ project.slug }}/monitoring">返回主机监控</a></p>
+
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+
+<section class="card">
+  <h2>基本信息</h2>
+  <table class="table">
+    <tbody>
+      <tr><th>类型</th><td>{{ asset.type }}</td></tr>
+      <tr><th>环境</th><td>{{ asset.environment }}</td></tr>
+      <tr><th>备注</th><td>{{ asset.notes or '—' }}</td></tr>
+      <tr><th>项目内上次采集</th><td>{{ last_collected }}</td></tr>
+    </tbody>
+  </table>
+  <div class="actions" style="margin-top: 12px;">
+    {% if asset.enabled %}
+    <a class="btn primary" href="/projects/{{ project.slug }}/monitoring/collect">立即采集</a>
+    {% else %}
+    {# 停用主机不在采集范围内（采集页会把它滤掉）：给"怎么改回来"，而不是一个点了会落空的按钮。 #}
+    <span class="muted">该主机已停用，不在采集范围内；如需采集，请在
+      <a href="/projects/{{ project.slug }}/monitoring">列表页</a>勾选后点「启用所选」。</span>
+    {% endif %}
+    {% if can_edit %}
+    <a class="btn" href="/projects/{{ project.slug }}/monitoring/hosts/{{ asset.ip }}/edit">编辑</a>
+    {# ⚠️ 确认文案绝不插值主机字段（存储型 XSS 面，同列表页的说明）。 #}
+    <form method="post" action="/projects/{{ project.slug }}/monitoring/hosts/{{ asset.ip }}/delete"
+          class="inline-form"
+          onsubmit="return confirm('确定删除该主机？它的全部历史指标会一并删除，且不可恢复。');">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="linklike danger">删除</button>
+    </form>
+    {% endif %}
+  </div>
+</section>
+
+<section class="card">
+  <h2>SSH 凭据</h2>
+  <p>
+    生效来源：
+    {% if credential.source == 'override' %}<span class="ok-text">覆盖（本机）</span>
+    {% elif credential.source == 'project' %}<span class="muted">项目默认</span>
+    {# 项目默认也要渲染**生效 label**：不可读时必须与列表页一样说「密钥不可读」，不能只说"有"。 #}
+    · {% if credential.readable %}<span class="ok-text">{{ credential.label }}</span>{% else %}<span class="fail-text">{{ credential.label }}</span>{% endif %}
+    {# 部分字段坏掉但采集仍能跑：说清坏在哪，但不把整条判死（`_record_view` 的判据）。 #}
+    {% if credential.readable and credential.reason %}<span class="warn-text">（{{ credential.reason }}）</span>{% endif %}
+    {% else %}<span class="fail-text">未设置</span>{% endif %}
+    {% if credential.source != 'none' %}
+    · 用户名 <span class="mono">{{ credential.username }}</span>
+    · 密码 {% if credential.has_password %}<span class="ok-text">有</span>{% else %}<span class="muted">无</span>{% endif %}
+    · 私钥路径 {% if credential.has_key_path %}<span class="ok-text">有</span>{% else %}<span class="muted">无</span>{% endif %}
+    {% endif %}
+  </p>
+  <p class="muted">
+    本机覆盖：{% if credential.override_configured %}{{ credential.override_label }}{% if credential.override_readable and credential.override_reason %}<span class="warn-text">（{{ credential.override_reason }}）</span>{% endif %}{% else %}未覆盖（使用项目默认）{% endif %}
+  </p>
+  {% if can_edit %}
+  <form method="post" action="/projects/{{ project.slug }}/monitoring/hosts/{{ asset.ip }}/credential" class="form grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>SSH 用户名</span>
+      <input name="username" value="{{ credential.username }}" autocomplete="off" required></label>
+    <label class="field"><span>SSH 密码（留空 = 不修改）</span>
+      <input type="password" name="password" value="" autocomplete="new-password"></label>
+    <label class="field"><span>服务端私钥路径（留空 = 不修改）</span>
+      <input type="password" name="key_path" value="" autocomplete="new-password"></label>
+    <label class="check"><input type="checkbox" name="clear_password" value="1"> 清空本机覆盖里的密码</label>
+    <label class="check"><input type="checkbox" name="clear_key_path" value="1"> 清空本机覆盖里的私钥路径</label>
+    <div class="actions">
+      <button type="submit" name="action" value="save" class="btn primary">保存本机覆盖</button>
+      {# ⚠️ 确认文案绝不插值主机字段（存储型 XSS 面，同上方删除按钮的说明）。 #}
+      <button type="submit" name="action" value="clear" class="btn"
+              onclick="return confirm('清除本机覆盖后将回退到项目默认凭据，确定吗？');">清除本机覆盖</button>
+    </div>
+  </form>
+  <p class="muted">主机级覆盖优先于项目默认；只给需要不同账号的机器配覆盖即可。</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>当前指标</h2>
+  {% if has_metrics %}
+  <table class="table">
+    <tbody>
+      {# 13 行由采集清单派生（标签与顺序都在 `COLLECTION_COMMANDS` 里）。
+         **拿不到的指标显示「—」**，不用 0 或假值冒充（AGENTS.md §4 第 3 条）。 #}
+      {% for item in metric_rows %}
+      <tr>
+        <th>{{ item.label }}</th>
+        <td class="mono {% if item.missing %}muted{% endif %}">
+          {% if item.multiline %}<pre class="mono">{{ item.display }}</pre>{% else %}{{ item.display }}{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">这台主机还没有指标数据（未采集）。</p>
+  {% endif %}
+</section>
+
+{% if has_metrics %}
+<section class="card">
+  <h2>趋势（最近 {{ days }} 天）</h2>
+  {% for item in trends %}
+  <h3>{{ item.label }}</h3>
+  {% if item.chart %}
+  {# 内联 SVG 手画折线：不引任何第三方图表库（也不引外部资源，报告要能离线看）。
+     缺值的点直接不参与画线，**不补 0**——否则"采集失败"看起来像"使用率 0%"。 #}
+  <svg viewBox="0 0 600 120" width="100%" height="120" role="img"
+       aria-label="{{ item.label }} 趋势（{{ item.chart.count }} 个数据点）">
+    <polyline fill="none" stroke="#2b6cb0" stroke-width="2"
+              points="{{ item.chart.points }}"></polyline>
+  </svg>
+  <p class="muted mono">最新 {{ item.chart.last }} · 最低 {{ item.chart.min }} · 最高 {{ item.chart.max }}
+    · 共 {{ item.chart.count }} 个数据点</p>
+  {% else %}
+  <p class="muted">数据点不足（少于 2 次采集），画不出趋势。</p>
+  {% endif %}
+  {% endfor %}
+</section>
+
+<section class="card">
+  <h2>历史快照（{{ total_snapshots }} 次采集 · 第 {{ page }}/{{ pages }} 页）</h2>
+  {% if snapshots %}
+  <table class="table">
+    <thead>
+      <tr>
+        <th>采集时间</th>
+        {% for column in numeric_columns %}<th>{{ column.label }}</th>{% endfor %}
+        <th>文本指标</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in snapshots %}
+      <tr>
+        <td class="mono">{{ row.at }}<br><span class="muted">{{ row.relative }}</span></td>
+        {% for value in row.numbers %}<td class="mono">{{ value }}</td>{% endfor %}
+        <td class="muted">
+          {% for name, text in row.texts.items() %}<div class="mono">{{ text }}</div>{% endfor %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if pages > 1 %}
+  <p class="pager">
+    {% if page > 1 %}<a href="?days={{ days }}&page={{ page - 1 }}">上一页</a>{% endif %}
+    <span class="muted">第 {{ page }} / {{ pages }} 页</span>
+    {% if page < pages %}<a href="?days={{ days }}&page={{ page + 1 }}">下一页</a>{% endif %}
+  </p>
+  {% endif %}
+  <p class="muted">
+    窗口：<a href="?days=7">7 天</a> · <a href="?days=30">30 天</a>
+    {% if days not in (7, 30) %}（当前 {{ days }} 天）{% endif %}
+  </p>
+  {% else %}
+  <p class="muted">这个时间窗口内没有采集记录。</p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

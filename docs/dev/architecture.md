@@ -59,15 +59,37 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `routes_targets.py` | `/projects/{project_id}/targets`：HTTP 检查项增改删 + 批量 |
 | `routes_instances.py` | `/projects/{project_id}/instances`：数据库实例增改删 + 批量 |
 | `routes_bundle.py` | `/projects/import*`：配置包上传 → 预览 → 按项目选模式落库 |
+| `routes_monitoring.py` | `/projects/{project_id}/monitoring*`：主机监控（列表 / 增改删 / 批量 / CSV 导入 / SSH 凭据 / 采集 / 详情 / 报告）+ 同前缀的只读 JSON API |
 
 模板与本地 CSS 同目录（`web/templates/`、`web/static/`）。
-**路由注册顺序有硬要求**：`routes_bundle` 的 router 必须**先于** `routes_projects` 注册
-（`/projects/{project_id}` 会吞掉 `/projects/import`），由出口套件第 12 条钉住。
+
+**路由注册顺序有硬要求**（Starlette 线性首命中，两条都由用例钉住）：
+
+1. `routes_bundle` 的 router 必须**先于** `routes_projects` 注册
+   （`/projects/{project_id}` 会吞掉 `/projects/import`），由出口套件第 12 条钉住；
+2. `routes_monitoring` **内部**：`/monitoring/hosts/new`、`/monitoring/hosts/import`、
+   `/monitoring/hosts/batch` 这些**静态段**必须写在 `/monitoring/hosts/{ip}` **之前**，
+   否则 `new` / `import` / `batch` 会被 `{ip}` 吞掉（症状是"新增主机页 404"）。
+   冒烟脚本里有一条专门 GET `/monitoring/hosts/new` 的检查守着它。
+
+**监控路径必须在项目作用域下**：`deps.require_project` **只从** `request.path_params["project_id"]`
+取项目 id（见 `deps.py` 的说明），路径里没有这个占位符的路由**每个请求都是 500**——
+`routes_monitoring.py` 最初写成裸的 `/api/monitoring/*` 就是这么全挂的。
+护栏：`tests/test_server_web_monitoring.py::test_every_monitoring_route_is_project_scoped`。
 
 ### `dao/`（**行级 scope 强制**，见 AGENTS.md §2 第 9 条）
 
-`audit` / `instances` / `memberships` / `projects` / `scope`（`Scope` 本身）/ `sessions` /
-`settings` / `targets` / `users`。
+`audit` / `host_monitor`（`host_assets` / `host_metrics` / `host_credential` /
+`host_credential_override`）/ `instances` /
+`memberships` / `projects` / `scope`（`Scope` 本身）/ `sessions` / `settings` / `targets` / `users`。
+
+⚠️ `host_assets` 的主键是 `(scope, ip)`，**没有 `id` 列**：写"取现有行"一律按这两列
+（`SELECT id FROM host_assets` 曾让两个写函数 100% 抛 `OperationalError`，见 pitfalls）。
+
+`host_credential_override` 是**稀疏**表（有行 = 主机级覆盖，无行 = 回退 `host_credential`）；
+它的两个密文列 AAD 按 **ip** 绑定（`override_password_record_id` / `override_key_record_id`），
+所以跨主机的密文搬运会响亮失败。删主机时它由**复合外键**级联清掉（`host_metrics` 没有外键，
+那一张仍靠 `delete_asset` 显式删——两种子行的机制**不同**，别照搬）。
 
 ### 顶层模块
 
@@ -76,6 +98,10 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `coreenv.py` | 装配期把 `core` 的路径全局绑到服务端数据目录（`core` 默认值面向桌面端，不绑会写进运维的家目录） |
 | `secretstore.py` | 口令与 webhook 的**密文存取**；复用 `core.secrets`，AAD 里的项目身份一律 slug |
 | `bundle_import.py` | 配置包导入适配器：表口径落库 + 预览 + 备份（见 AGENTS.md §2 第 6 条） |
+| `host_collect.py` | 主机采集编排：装载/解密项目级 SSH 凭据 → 并发采集 → 落库 → 每台主机的结构化结果 |
+| `host_csv.py` | 主机清单 CSV 的解析与**逐行**校验（纯函数；落库交给 `host_monitor.import_assets` 的单事务） |
+| `collector/ssh_collector.py` | paramiko SSH 采集 13 个 OS 指标；`COLLECTION_COMMANDS` 是**指标清单的唯一权威** |
+| `reporter/html_report.py` | 主机巡检报告（自包含 HTML，无外部资源） |
 | `db.py` | SQLite 连接 + schema 版本 + 迁移驱动 |
 | `migrations.py` | 迁移清单，**只在末尾追加** |
 | `models.py` | 与表一一对应的 dataclass |
@@ -90,7 +116,8 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 
 1. **检查项以表为唯一权威**：服务端**不写也不读**每个项目的 `targets.json` / `db_instances.json`
    （SQLite 的 `http_target` / `db_instance` 表才是权威；导入也不落那两个文件）。看到桌面端
-   "项目 = 三个 json 文件"的写法时，别照搬进服务端。
+   "项目 = 三个 json 文件"的写法时，别照搬进服务端。主机清单同理：唯一权威是 `host_assets`
+   表，**没有**任何运行时读 `hosts.json` 的路径。
 2. **新增一种数据库（如 PostgreSQL）**：只需在 `db_checkers.check_db_instance` 加一个分支 +
    `db_models.SUPPORTED_KINDS` / `KIND_LABELS` / `config.DB_DEFAULT_PORTS`，模型层、报告层、
    界面层**无需改动**——这是刻意的设计（`DbCheck.metrics` 是通用 `dict[str, str]`）。

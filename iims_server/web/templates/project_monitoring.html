@@ -1,0 +1,197 @@
+{% extends "base.html" %}
+{% block title %}主机监控 · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>主机监控</h1>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
+<p class="muted">项目：<a href="/projects/{{ project.slug }}">{{ project.name }}</a></p>
+
+{% if row_errors %}
+<div class="alert error">
+  <p>导入未执行（**没有任何一行落库**）：</p>
+  <ul>
+    {% for item in row_errors %}<li>{{ item }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<section class="card">
+  <h2>概览</h2>
+  {# data-alerting 是给回归测试用的**显式**告警计数：它只数启用主机，与下面那行数字同源。 #}
+  <ul class="stats" data-alerting="{{ alerting }}">
+    <li><span class="num">{{ total }}</span> 台主机</li>
+    <li><span class="num">{{ alerting }}</span> 台磁盘告警</li>
+    <li>上次采集：{{ last_collected }}</li>
+  </ul>
+  <p class="muted">
+    磁盘告警来自每台主机<b>全部分区</b>中超过 {{ threshold }}% 的分区；
+    「inode 偏高」只看<b>根分区</b>。
+  </p>
+</section>
+
+<section class="card">
+  <h2>SSH 凭据（项目级）</h2>
+  {# 三态：**先判 configured/readable，再判原因**。反过来的话，一个恰好等于文案的真口令
+     会被显示成"未设置"（`project_detail.html` 的 webhook 部分有同款注释）。
+     明文与密文都不在上下文里——这里只有文案与布尔。 #}
+  <p>
+    状态：
+    {% if credential.readable and credential.configured %}<span class="ok-text">已设置</span>
+    {# 部分字段坏掉但采集仍能跑（`_record_view` 与采集端同判据）：不能打红字说"不可读"，
+       但坏在哪必须说出来，否则就成了静默故障。 #}
+    {% if credential.reason %}<span class="warn-text">（{{ credential.reason }}）</span>{% endif %}
+    {% elif not credential.configured %}<span class="muted">未设置</span>
+    {% else %}<span class="fail-text">{{ credential.label }}</span>
+    {% endif %}
+    {% if credential.configured %}
+    · 用户名 <span class="mono">{{ credential.username }}</span>
+    · 密码 {% if credential.has_password %}<span class="ok-text">有</span>{% else %}<span class="muted">无</span>{% endif %}
+    · 私钥路径 {% if credential.has_key_path %}<span class="ok-text">有</span>{% else %}<span class="muted">无</span>{% endif %}
+    {% endif %}
+  </p>
+  {% if can_edit %}
+  <form method="post" action="/projects/{{ project.slug }}/monitoring/credential" class="form grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>SSH 用户名</span>
+      <input name="username" value="{{ credential.username }}" autocomplete="off" required></label>
+    <label class="field"><span>SSH 密码（留空 = 不修改）</span>
+      <input type="password" name="password" value="" autocomplete="new-password"
+             placeholder="留空则不修改；填新值则整条覆盖"></label>
+    <label class="field"><span>服务端私钥路径（留空 = 不修改）</span>
+      <input type="password" name="key_path" value="" autocomplete="new-password"
+             placeholder="例如 /home/iims/.ssh/id_ed25519"></label>
+    <label class="check"><input type="checkbox" name="clear_password" value="1"> 清空已保存的密码</label>
+    <label class="check"><input type="checkbox" name="clear_key_path" value="1"> 清空已保存的私钥路径</label>
+    <button type="submit" class="btn primary">保存凭据</button>
+  </form>
+  <p class="muted">
+    密码与私钥路径加密后落库（AES-256-GCM，AAD 绑定项目），保存后**不再回显**。
+    私钥必须是<b>服务端</b>上进程可读的文件路径——这里只存路径，不存密钥内容。
+  </p>
+  {% else %}
+  <p class="muted">你在该项目里的角色没有编辑权限。</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>主机列表（{{ total }}）</h2>
+  {% if groups %}
+  {# 分组行：``class="group-row"`` + ``data-group-row="1"`` 是**只读标记**——它只有一个
+     colspan 的 <th scope="colgroup">，没有任何 input / 链接 / 按钮，所以结构上不可能被
+     批量选中（对齐桌面端"分组行不可选中"）。checkbox 只出现在数据行。 #}
+  <table class="table">
+    <thead>
+      <tr>
+        <th>{% if can_edit %}选择{% endif %}</th>
+        <th>IP</th>
+        <th>类型</th>
+        <th>状态</th>
+        <th>操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for group in groups %}
+      <tr class="group-row" data-group-row="1" data-environment="{{ group.environment }}">
+        <th colspan="5" scope="colgroup">
+          <span class="tag">{{ group.environment }}</span>
+          <span class="muted">（{{ group.rows | length }} 台）</span>
+        </th>
+      </tr>
+      {% for row in group.rows %}
+      <tr data-host-ip="{{ row.ip }}" data-environment="{{ row.environment }}">
+        <td>
+          {# checkbox 用 ``form="batch-form"`` 关联到表格**外面**的批量表单：它自己没有
+             被任何 <form> 包住，所以表格里的行内删除表单都是**顶层**表单（无嵌套）。 #}
+          {% if can_edit %}<input type="checkbox" name="ip" value="{{ row.ip }}"
+                 form="batch-form" aria-label="选择 {{ row.ip }}">{% endif %}
+        </td>
+        <td class="mono host-ip"><a href="/projects/{{ project.slug }}/monitoring/hosts/{{ row.ip }}">{{ row.ip }}</a>
+          {# 本机凭据标记：仅当这台机器有**非空**的凭据覆盖时显示（`list_override_ips` 的语义）。 #}
+          {% if row.has_override %}<span class="tag">本机凭据</span>{% endif %}</td>
+        <td>{{ row.type }}</td>
+        <td class="host-status" data-status-kind="{{ row.status.kind }}">
+          {# bad/warn/ok 各有配色；「已停用」与未知状态都落到默认分支的灰色（不必再写一支同款）。 #}
+          {% if row.status.kind == 'bad' %}<span class="fail-text">{{ row.status.label }}</span>
+          {% elif row.status.kind == 'warn' %}<span class="warn-text">{{ row.status.label }}</span>
+          {% elif row.status.kind == 'ok' %}<span class="ok-text">{{ row.status.label }}</span>
+          {% else %}<span class="muted">{{ row.status.label }}</span>{% endif %}
+          {% if row.status.detail %}<span class="muted mono">{{ row.status.detail }}</span>{% endif %}
+        </td>
+        <td>
+          {% if can_edit %}
+          <div class="actions">
+            <a href="/projects/{{ project.slug }}/monitoring/hosts/{{ row.ip }}">详情</a>
+            <a href="/projects/{{ project.slug }}/monitoring/hosts/{{ row.ip }}/edit">编辑</a>
+            {# ⚠️ 确认文案**绝不插值**：主机 IP / 备注同样是不受信的自由文本；一旦插进
+               onsubmit 的 JS 字符串实参位置，就是 Task 10 评审实测复现过的存储型 XSS
+               （读走 CSRF token 外发 → 超管提权）。IP 在同行第一列照常显示，可读性不丢。
+               回归护栏：test_no_template_interpolates_into_inline_js_strings。 #}
+            <form method="post" action="/projects/{{ project.slug }}/monitoring/hosts/{{ row.ip }}/delete"
+                  class="inline-form"
+                  onsubmit="return confirm('确定删除该主机？它的全部历史指标会一并删除，且不可恢复。');">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="linklike danger">删除</button>
+            </form>
+          </div>
+          {% else %}—{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+      {% endfor %}
+    </tbody>
+  </table>
+  {# ⚠️ 批量表单与 <table> **平级**，绝不包住整张表：表格里每行都有自己的删除 <form>，
+     外层再套一个就是**嵌套表单**，HTML5 的 form element pointer 规则会让**第一行**删除
+     按钮的 form owner 变成批量表单（真 Chromium 实测：点第一行「删除」POST 到 /batch
+     且不弹确认框）。回归护栏：tests/test_server_web_nested_forms.py::test_no_page_nests_forms。 #}
+  <form id="batch-form" method="post" action="/projects/{{ project.slug }}/monitoring/hosts/batch">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {# ⚠️ 这里**刻意没有** <input name="op">：op 由下面三个 submit 按钮各自携带。
+       若再留一个写死 op=delete 的隐藏域，"启用所选"会同时送出 op=delete 与 op=enable，
+       FastAPI 取列表的第一个 ⇒ 行为不可预测（可能点"启用"却删了机器）。 #}
+  </form>
+  {% if can_edit %}
+  <div class="actions" style="margin-top: 12px;">
+    <button type="submit" form="batch-form" name="op" value="enable" class="btn">启用所选</button>
+    <button type="submit" form="batch-form" name="op" value="disable" class="btn">停用所选</button>
+    {# 确认文案**绝不插值**主机字段（存储型 XSS，见上面行内删除那条说明）。 #}
+    <button type="submit" form="batch-form" name="op" value="delete" class="btn"
+            onclick="return confirm('确定删除所选主机？它们的历史指标会一并删除，且不可恢复。');">删除所选</button>
+  </div>
+  <p class="muted">
+    停用的主机<b>不纳入巡检范围</b>：不采集、不进报告、也不计入上面的告警数——
+    但它的历史指标仍在，随时可以重新启用。
+  </p>
+  {% endif %}
+  {% else %}
+  <p class="muted">还没有主机。可以手工新增，或用下面的 CSV 导入一次录入多台。</p>
+  {% endif %}
+  {% if can_edit %}
+  <p style="margin-top: 12px;">
+    <a class="btn primary" href="/projects/{{ project.slug }}/monitoring/hosts/new">新增主机</a>
+    <a class="btn" href="/projects/{{ project.slug }}/monitoring/collect">立即采集</a>
+    <a class="btn" href="/projects/{{ project.slug }}/monitoring/report">下载报告</a>
+  </p>
+  {% endif %}
+</section>
+
+{% if can_edit %}
+<section class="card">
+  <h2>导入 CSV</h2>
+  <p class="muted">
+    格式：<span class="mono">ip,type,environment,notes</span>（UTF-8；4 列中环境与备注可省略）。
+    首行表头、<span class="mono">#</span> 注释行与空行会被跳过。同一 IP 已存在时<b>更新</b>它。
+  </p>
+  <form method="post" action="/projects/{{ project.slug }}/monitoring/hosts/import"
+        enctype="multipart/form-data" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>CSV 文件</span><input type="file" name="file" accept=".csv,text/csv" required></label>
+    <button type="submit" class="btn primary">导入</button>
+  </form>
+  {% if raw_text %}
+  <label class="field"><span>上次导入的内容（请修正后重新上传）</span>
+    <textarea rows="6" readonly>{{ raw_text }}</textarea></label>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

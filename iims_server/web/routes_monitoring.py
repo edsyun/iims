@@ -1,0 +1,1523 @@
+"""iims_server/web/routes_monitoring.py — 主机监控：页面 + JSON API。
+
+**路径全部落在项目作用域下**（``/projects/{project_id}/monitoring…``）。这不是风格偏好：
+``deps.require_project`` **只从** ``request.path_params["project_id"]`` 取项目 id
+（见 ``deps.py`` 里那段"结构性消失"的说明），而它对这个键的处理是"没有就抛
+``RuntimeError``"⇒ 路径里没有这个占位符的路由**每一个请求都是 500**。本模块最初写成
+裸的 ``/api/monitoring/*``，于是 6 条路由全部 500 且无人发现（规划 §0 的 F2）；
+``tests/test_server_web_monitoring.py::test_every_monitoring_route_is_project_scoped``
+与 ``test_no_monitoring_route_returns_5xx`` 是这条的长期护栏。
+
+**注册顺序 = 匹配优先级**（Starlette 线性首命中，同 ``app.py`` 的说明）：本模块里
+``/hosts/new``、``/hosts/import``、``/hosts/batch`` 这些**静态段**必须写在
+``/hosts/{ip}`` **之前**，否则 ``new`` / ``import`` / ``batch`` 会被 ``{ip}`` 吞掉
+（症状是"新增主机页 404"）。文件里的顺序**就是**注册顺序，别重排。
+
+**权限**：
+
+| 动作 | 能力 |
+| --- | --- |
+| 查看资产/指标/报告 | ``require_project(VIEW_REPORTS)`` |
+| 增删改主机、配凭据、触发采集 | ``require_project(EDIT_PROJECT)`` |
+
+**秘密边界**（三条同时成立才算守住）：
+
+1. SSH 密码与私钥路径只以密文落库（``secretstore``）；
+2. 页面只渲染"已设置 / 未设置 / 密钥不可读"三态文案，**明文与密文都不进模板上下文**；
+3. 采集时解出的明文只作为实参传给采集器（``host_collect``），不写日志、不进 URL。
+
+**指标清单**从 ``collector.COLLECTION_COMMANDS`` 派生，**模板里不再手抄一份**
+（规划 §0 的 F13：两份清单必然漂移）。
+"""
+
+from __future__ import annotations
+
+import itertools
+import sqlite3
+from datetime import datetime
+from typing import Any
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
+
+from iims.core.report import safe_name_component
+
+from .. import host_collect, host_csv, rbac, secretstore
+from ..collector.ssh_collector import (
+    COLLECTION_COMMANDS,
+    HOST_DISK_WARN_PERCENT,
+    MetricSpec,
+)
+from ..dao import audit as audit_dao
+from ..dao import host_monitor as host_dao
+from ..dao import projects as projects_dao
+from ..dao.scope import Scope
+from ..models import User, parse_text
+from . import deps
+from .rendering import render
+
+__all__ = ["router"]
+
+router = APIRouter()
+
+#: 读取门槛（项目级：能力 + scope 双校验）。
+_REQUIRE_VIEW = [Depends(deps.require_project(rbac.Capability.VIEW_REPORTS))]
+#: 写门槛。
+_REQUIRE_EDIT = [Depends(deps.require_project(rbac.Capability.EDIT_PROJECT))]
+
+#: 主机类型的下拉候选（自由文本也能存，这只是"常用值"）。
+HOST_TYPES = ("应用服务器", "数据库服务器", "中间件服务器", "其他")
+#: 环境的下拉候选。
+HOST_ENVIRONMENTS = ("腾讯云", "阿里云", "自建机房", "其他")
+
+#: 历史表每页快照数。
+HISTORY_PAGE_SIZE = 50
+#: ``days`` 的允许范围（与 JSON API 的 ``Query(ge=1, le=365)`` 一致）。
+_MIN_DAYS, _MAX_DAYS = 1, 365
+
+#: 批量操作的闭集合。主机**没有单独的"单行切换"路由**：批量按钮勾一行即可（设计 §1）。
+#: 值就是回列表页时 ``?batch=`` 那个查询参数对应的中文文案（"已启用 N 台"）。
+_BATCH_ACTIONS = {"enable": "已启用", "disable": "已停用", "delete": "已删除"}
+
+#: 主机级凭据表单的闭集合动作（同一个 POST 的两个 submit 按钮）：
+#: ``save`` = 走三态保存覆盖；``clear`` = 删掉整行覆盖（回退项目默认）。
+#: "部分清空某个字段"与"整体回退"是两件事——混成一个动作会让"这台机器到底还用不用
+#: 项目默认"变得不可推断，所以刻意分成两个按钮、一个闭集合。未知值一律报错，不猜。
+_CREDENTIAL_ACTIONS = {"save", "clear"}
+
+#: 容量类指标的展示小数位（数据层存的是精确浮点，展示才收口）。
+_CAPACITY_DECIMALS = {"disk_capacity_tb": 2, "memory_capacity_gb": 1}
+
+#: 画折线图的数值指标（顺序即页面顺序）。
+_TREND_METRICS = ("cpu_usage", "memory_usage", "disk_usage")
+
+
+# ---------- 公共小件（与 routes_instances 同形）----------
+
+
+def _redirect(path: str) -> RedirectResponse:
+    """写操作成功后的 303（POST → GET，避免刷新重复提交）。"""
+    return RedirectResponse(path, status_code=303)
+
+
+def _not_found(request: Request):
+    """渲染与 ``app`` 的 ``PermissionError`` 处理器**完全相同**的 404 页。
+
+    越权与"这一行不存在"必须是同一张页：差别本身就是一个存在性 oracle。
+    刻意不用 ``HTTPException(404)``——那会返回框架 JSON，字节不同。
+    """
+    response = render(request, "404.html")
+    response.status_code = 404
+    return response
+
+
+def _can_edit(request: Request, project_id: str) -> bool:
+    """**渲染门槛**：当前用户对该项目是否有 ``EDIT_PROJECT``（权限仍由路由依赖每请求重校验）。"""
+    return rbac.can(
+        request.state.user,
+        rbac.Capability.EDIT_PROJECT,
+        project_id=project_id,
+        roles=getattr(request.state, "roles", None) or {},
+    )
+
+
+def _monitoring_of(project_id: str) -> str:
+    return f"/projects/{project_id}/monitoring"
+
+
+def _parse_int(raw: str, default: int, *, low: int, high: int) -> int:
+    """把查询串里的整数**收口**：非法值退回默认、超出范围夹到边界。
+
+    为什么不用 ``Query(ge=..., le=...)``：那会返回框架的 **422 JSON**，而这是一个
+    面向浏览器的页面——用户手改 ``?days=abc`` 时应该看到页面，不是一坨 JSON。
+    """
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(high, value))
+
+
+def _relative_time(text: str | None) -> str:
+    """"2 小时前"这类相对时间（时间戳是 ``models.now_text()`` 的本地时区 + 偏移）。"""
+    moment = parse_text(text)
+    if moment is None:
+        return "—"
+    try:
+        now = datetime.now(moment.tzinfo) if moment.tzinfo else datetime.now()
+    except (ValueError, OSError):  # 极端时区数据
+        return "—"
+    seconds = (now - moment).total_seconds()
+    if seconds < 0:
+        return "刚刚"
+    if seconds < 60:
+        return "刚刚"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} 分钟前"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)} 小时前"
+    return f"{int(seconds // 86400)} 天前"
+
+
+# ---------- 三态：凭据 ----------
+
+
+def _record_view(
+    record,
+    project_id: str,
+    password_record_id: str,
+    key_record_id: str,
+    *,
+    default_username: str,
+) -> dict[str, Any]:
+    """把**一条**凭据记录（密文）折成三态视图。
+
+    项目级默认与主机级覆盖共用这一份：两处各写一遍必然漂移，而这段里最微妙的是**判断顺序**。
+
+    ⚠️ **先判能不能读，再判原因**：反过来的话，一个恰好等于原因文案的真口令会被显示成
+    "未设置"（`project_detail.html` 的 webhook 部分有同款注释）。返回值里**只有文案与布尔**，
+    明文与密文都不出现。
+    """
+    base = {
+        "configured": False,
+        "readable": True,
+        "has_password": False,
+        "has_key_path": False,
+        "username": default_username,
+        "updated_at": "",
+        "label": "未设置",
+        "reason": "",
+    }
+    if record is None:
+        return base
+
+    key = secretstore.load_master_key()
+    password_ok, password_reason = secretstore.decrypt_or_reason(
+        record.password_enc,
+        key,
+        record_id=password_record_id,
+        project_id=project_id,
+    )
+    key_ok, key_reason = secretstore.decrypt_or_reason(
+        record.key_path_enc,
+        key,
+        record_id=key_record_id,
+        project_id=project_id,
+    )
+
+    has_password = bool(record.password_enc)
+    has_key_path = bool(record.key_path_enc)
+
+    # ⚠️ **可用**的判据必须与采集端 `host_collect.load_credentials` **一字不差**：
+    # 只要**至少一个存在**的字段能解开，采集就能成功（私钥优先，否则密码）。
+    # 因此不能因为另一个字段坏掉就把整条判成"不可读"——那会让页面打红字、采集却照跑，
+    # 同一个问题两个答案（「本机覆盖」已经栽过一次，见 `_credential_view` 的注释）。
+    # 坏掉的字段**仍要说出原因**（``reason``），否则"有东西坏了"就成了静默故障。
+    usable = password_ok or key_ok
+    broken = [
+        f"密码：{password_reason}" if has_password and not password_ok else "",
+        f"私钥路径：{key_reason}" if has_key_path and not key_ok else "",
+    ]
+    broken = [item for item in broken if item]
+    # 没有秘密时"读得出/读不出"无从谈起：保持 True，与旧行为一致（模板用 configured 分流）。
+    readable = usable or not (has_password or has_key_path)
+
+    if not (has_password or has_key_path):
+        label = "未设置"
+    elif usable:
+        label = "已设置"
+    else:
+        # 全坏：label 直接给原因（坏字段的原因由 ``broken`` 给出，别退化成空密码字段的"未设置"）。
+        label = broken[0] if broken else key_reason
+
+    return {
+        "configured": has_password or has_key_path,
+        "readable": readable,
+        "has_password": has_password,
+        "has_key_path": has_key_path,
+        "username": record.username,
+        "updated_at": record.updated_at,
+        "label": label,
+        "reason": "；".join(broken),
+    }
+
+
+def _credential_view(
+    scope: Scope, conn: sqlite3.Connection, project_id: str, *, ip: str = ""
+) -> dict[str, Any]:
+    """凭据的三态 + **生效来源**视图。
+
+    ``ip`` 为空时只看项目级默认（列表页 / 采集页的凭据卡，行为与既有版本一致）；
+    给了 ``ip`` 就按两级回退解析，并额外给出 ``source``（override / project / none）
+    与主机级覆盖自己的三态（``override_label`` / ``override_readable``）。
+
+    「生效」的判据一律取自 `host_dao.resolve_credential`（覆盖**非空**才算覆盖），
+    因此详情页的「生效来源」与列表页的「本机凭据」标记是同一个答案，不会各说各话。
+    """
+    project_view = _record_view(
+        host_dao.get_credential(scope, conn, project_id),
+        project_id,
+        host_dao.HOST_CREDENTIAL_RECORD_ID,
+        host_dao.HOST_KEY_RECORD_ID,
+        default_username=host_dao.DEFAULT_CREDENTIAL_USERNAME,
+    )
+    if not ip:
+        # 两个分支的**键集必须完全一致**：列表页将来若渲染 ``credential.override_label``，
+        # 缺键在 Jinja 里只静默渲染成空串（不报错），"键悄悄消失"就成了查不出来的漏值。
+        project_view["source"] = "project" if project_view["configured"] else "none"
+        project_view["override_configured"] = False
+        project_view["override_label"] = ""
+        project_view["override_readable"] = True
+        project_view["override_reason"] = ""
+        return project_view
+
+    override_record = host_dao.get_credential_override(scope, conn, project_id, ip)
+    override_view = _record_view(
+        override_record,
+        project_id,
+        host_dao.override_password_record_id(ip),
+        host_dao.override_key_record_id(ip),
+        default_username=host_dao.DEFAULT_CREDENTIAL_USERNAME,
+    )
+    resolved = host_dao.resolve_credential(scope, conn, project_id, ip)
+    effective = override_view if resolved.source == "override" else project_view
+    return {
+        # 页面上"当前生效的凭据"用 resolved 的口径（覆盖非空才算覆盖）
+        "configured": resolved.credential is not None,
+        "readable": effective["readable"],
+        "label": effective["label"],
+        # 生效凭据里"存在但解不开"的字段原因：readable 仍为 True（采集能跑），但页面要让人
+        # 知道有东西坏了——这是 Fix 8 的落点，别再退回"任一字段坏 = 整条不可读"。
+        "reason": effective["reason"],
+        "has_password": effective["has_password"],
+        "has_key_path": effective["has_key_path"],
+        "username": effective["username"],
+        "updated_at": effective["updated_at"],
+        "source": resolved.source,
+        # 「本机覆盖」只有一个定义：**覆盖里至少有一个非空密文**（= `resolve_credential` 判定的来源）。
+        # 不要用"覆盖行是否存在"——那一行可能两个字段都被清空，于是详情页说"已覆盖"、列表页却不打
+        # 「本机凭据」标记，同一个问题两个答案（`list_override_ips` 的 docstring 已点名这个坑）。
+        "override_configured": resolved.source == "override",
+        "override_label": override_view["label"],
+        "override_readable": override_view["readable"],
+        "override_reason": override_view["reason"],
+    }
+
+
+# ---------- 状态与指标展示 ----------
+
+
+def _host_status(summary: dict[str, Any]) -> dict[str, str]:
+    """一台主机的健康状态（列表页的徽标）。
+
+    判据只来自已采集的指标，**不引入第二套阈值**：``over_80_partitions`` 是采集层按
+    ``HOST_DISK_WARN_PERCENT`` 生成的，``disk_usage`` / ``inode_usage`` 与它比同一个常量。
+    ``inode_usage`` **只覆盖根分区**（全分区 inode 没有采集），文案里要写清。
+    """
+    if not summary:
+        return {"kind": "unknown", "label": "未采集", "detail": ""}
+
+    over = summary.get("over_80_partitions")
+    if isinstance(over, str) and over.strip():
+        return {"kind": "bad", "label": "磁盘告警", "detail": over.strip()}
+
+    disk = summary.get("disk_usage")
+    if isinstance(disk, (int, float)) and disk >= HOST_DISK_WARN_PERCENT:
+        return {"kind": "bad", "label": "磁盘告警", "detail": f"根分区 {disk:g}%"}
+
+    inode = summary.get("inode_usage")
+    if isinstance(inode, (int, float)) and inode >= HOST_DISK_WARN_PERCENT:
+        return {"kind": "warn", "label": "inode 偏高", "detail": f"根分区 inode {inode:g}%"}
+
+    return {"kind": "ok", "label": "正常", "detail": ""}
+
+
+def _display_value(spec: MetricSpec, value: Any) -> str:
+    """一个指标的展示文本。**拿不到就显示「-」**，绝不用 0 或假值冒充（AGENTS.md §4 第 3 条）。"""
+    if value is None or value == "":
+        return "—"
+    if spec.is_numeric:
+        if not isinstance(value, (int, float)):
+            return "—"
+        decimals = _CAPACITY_DECIMALS.get(spec.name)
+        return f"{value:.{decimals}f}" if decimals is not None else f"{value:g}"
+    return str(value)
+
+
+def _metric_rows(summary: dict[str, Any]) -> list[dict[str, Any]]:
+    """当前指标卡的 13 行（顺序与中文标签都来自采集清单）。"""
+    rows: list[dict[str, Any]] = []
+    for spec in COLLECTION_COMMANDS:
+        present = spec.name in summary
+        value = summary.get(spec.name) if present else None
+        text = _display_value(spec, value)
+        rows.append(
+            {
+                "name": spec.name,
+                "label": spec.label,
+                "display": text,
+                "missing": text == "—",
+                "multiline": bool(not spec.is_numeric and present and text.count("\n") >= 1),
+            }
+        )
+    return rows
+
+
+def _snapshots(scope: Scope, conn: sqlite3.Connection, project_id: str, ip: str, days: int):
+    """把"一行一个指标"的时序数据**透视**成"一行一次采集"。
+
+    ``list_metrics`` 返回的是 ``(metric, value, collected_at)`` 的平表（N 天 × 13 行）；
+    表格与折线图都要按采集时刻分组。最新在前（列表用），另给一份时间升序（画图用）。
+    """
+    by_time: dict[str, dict[str, Any]] = {}
+    for metric in host_dao.list_metrics(scope, conn, project_id, ip, days):
+        value = metric.value if metric.value is not None else metric.text_value
+        by_time.setdefault(metric.collected_at, {})[metric.metric] = value
+    newest_first = sorted(by_time.items(), key=lambda item: item[0], reverse=True)
+    return newest_first
+
+
+def _sparkline(snapshots_asc: list[tuple[str, dict[str, Any]]], metric: str) -> dict[str, Any] | None:
+    """把一个指标的时间序列算成内联 SVG 折线的坐标（**不引第三方图表库**）。
+
+    缺值的点**直接跳过**（不补 0）——否则"采集失败"在图上看起来像"使用率 0%"。
+    少于 2 个点画不出趋势，返回 ``None`` 让模板显示"数据不足"。
+    """
+    points = [
+        float(snapshot[metric])
+        for _at, snapshot in snapshots_asc
+        if isinstance(snapshot.get(metric), (int, float))
+    ]
+    if len(points) < 2:
+        return None
+
+    width, height, pad = 600.0, 120.0, 8.0
+    low, high = min(points), max(points)
+    span = (high - low) or 1.0
+    step = (width - 2 * pad) / (len(points) - 1)
+    coords = [
+        (pad + index * step, height - pad - (value - low) / span * (height - 2 * pad))
+        for index, value in enumerate(points)
+    ]
+    return {
+        "points": " ".join(f"{x:.1f},{y:.1f}" for x, y in coords),
+        "last": f"{points[-1]:g}",
+        "min": f"{low:g}",
+        "max": f"{high:g}",
+        "count": len(points),
+    }
+
+
+def _trends(snapshots: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
+    """三张折线图的数据（时间升序喂给 :func:`_sparkline`）。"""
+    ascending = list(reversed(snapshots))
+    labels = {spec.name: spec.label for spec in COLLECTION_COMMANDS}
+    trends: list[dict[str, Any]] = []
+    for metric in _TREND_METRICS:
+        trends.append(
+            {"metric": metric, "label": labels.get(metric, metric), "chart": _sparkline(ascending, metric)}
+        )
+    return trends
+
+
+# ---------- 列表页 ----------
+
+
+def _list_page(
+    request: Request,
+    conn: sqlite3.Connection,
+    scope: Scope,
+    project,
+    *,
+    error: str = "",
+    message: str = "",
+    raw: dict[str, Any] | None = None,
+    errors: list[str] | None = None,
+):
+    """列表页：首次渲染、导入/批量后的回跳、以及"渲染时的错误"共用同一上下文。"""
+    assets = host_dao.list_assets(scope, conn, project.slug)          # 含停用
+    # 一次查询拿到全部"有本机覆盖"的 IP（**不要**逐行再查一次：N+1 且顺序无关）
+    override_ips = host_dao.list_override_ips(scope, conn, project.slug)
+
+    rows: list[dict[str, Any]] = []
+    for asset in assets:
+        summary = host_dao.get_metrics_summary(scope, conn, project.slug, asset.ip)
+        # 停用主机的健康状态没有意义：不评估、不计入告警（避免陈旧数据反复报警）
+        status = (
+            _host_status(summary)
+            if asset.enabled
+            else {"kind": "disabled", "label": "已停用", "detail": ""}
+        )
+        rows.append(
+            {
+                "ip": asset.ip,
+                "type": asset.type,
+                "environment": asset.environment,
+                "notes": asset.notes,
+                "updated_at": asset.updated_at,
+                "enabled": asset.enabled,
+                "has_override": asset.ip in override_ips,
+                "status": status,
+            }
+        )
+    # 分组键取**存下来的** environment（不重算），输入先排好序才能用 groupby
+    rows.sort(key=lambda row: (row["environment"], row["ip"]))
+    groups = [
+        {"environment": environment, "rows": list(items)}
+        for environment, items in itertools.groupby(rows, key=lambda row: row["environment"])
+    ]
+
+    return render(
+        request,
+        "project_monitoring.html",
+        active="projects",
+        project=project,
+        groups=groups,
+        total=len(rows),
+        alerting=sum(
+            1 for row in rows if row["enabled"] and row["status"]["kind"] == "bad"
+        ),
+        last_collected=_relative_time(
+            host_dao.latest_collected_at(scope, conn, project.slug)
+        ),
+        credential=_credential_view(scope, conn, project.slug),
+        threshold=HOST_DISK_WARN_PERCENT,
+        host_types=HOST_TYPES,
+        host_environments=HOST_ENVIRONMENTS,
+        can_edit=_can_edit(request, project.slug),
+        error=error,
+        message=message,
+        # 导入失败时把用户粘的内容原样回填（**必须过 autoescape**：它是自由文本）
+        raw_text=(raw or {}).get("text", ""),
+        row_errors=errors or [],
+    )
+
+
+@router.get("/projects/{project_id}/monitoring", dependencies=_REQUIRE_VIEW)
+def monitoring_page(
+    request: Request,
+    project_id: str,
+    batch: str = "",
+    hits: str = "",
+    imported: str = "",
+    added: str = "",
+    updated: str = "",
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """主机资产列表 + 健康概览 + SSH 凭据配置（``VIEW_REPORTS``）。"""
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    message = ""
+    if batch and batch in _BATCH_ACTIONS:
+        message = f"{_BATCH_ACTIONS[batch]} {hits or '0'} 台主机"
+    elif imported == "ok":
+        message = f"导入完成：新增 {added or '0'} 台，更新 {updated or '0'} 台"
+
+    return _list_page(request, conn, scope, project, message=message)
+
+
+# ---------- 新增 / 编辑 / 删除 ----------
+# ⚠️ 下面三条 **静态段** 路由必须在 `/hosts/{ip}` 之前注册（见模块 docstring）。
+
+
+def _validated_host_fields(
+    ip: str, host_type: str, environment: str, notes: str
+) -> tuple[dict[str, str] | None, str]:
+    """表单 → 领域字段。返回 ``(fields, error)``；``error`` 非空时 ``fields is None``。
+
+    IP 用标准库 ``ipaddress`` 校验（**不手写正则**），与 CSV 导入共用同一条判定口径
+    （``host_csv`` 里也是 ``IPv4Address``）。
+    """
+    from ipaddress import IPv4Address
+
+    ip = (ip or "").strip()
+    host_type = (host_type or "").strip()
+    environment = (environment or "").strip()
+    notes = (notes or "").strip()
+
+    if not ip:
+        return None, "IP 地址不能为空"
+    try:
+        IPv4Address(ip)
+    except ValueError:
+        return None, "IP 地址格式不合法（只支持 IPv4，例如 10.196.104.4）"
+    if not host_type:
+        return None, "主机类型不能为空"
+    if len(host_type) > 64:
+        return None, "主机类型过长（最多 64 个字符）"
+    if len(environment) > 64:
+        return None, "环境过长（最多 64 个字符）"
+    if len(notes) > 500:
+        return None, "备注过长（最多 500 个字符）"
+
+    return {"ip": ip, "type": host_type, "environment": environment, "notes": notes}, ""
+
+
+def _form_page(
+    request: Request,
+    project,
+    *,
+    mode: str,
+    record=None,
+    raw: dict[str, str] | None = None,
+    error: str = "",
+):
+    """新建 / 编辑共用 ``host_form.html``。
+
+    编辑模式把 IP 渲染成只读（IP 是 ``host_assets`` 主键的一部分，改了等于换一台机器）。
+    """
+    values = {
+        "ip": (raw or {}).get("ip", record.ip if record is not None else ""),
+        "type": (raw or {}).get("type", record.type if record is not None else HOST_TYPES[0]),
+        "environment": (raw or {}).get(
+            "environment", record.environment if record is not None else HOST_ENVIRONMENTS[0]
+        ),
+        "notes": (raw or {}).get("notes", record.notes if record is not None else ""),
+    }
+    return render(
+        request,
+        "host_form.html",
+        active="projects",
+        project=project,
+        mode=mode,
+        values=values,
+        host_types=HOST_TYPES,
+        host_environments=HOST_ENVIRONMENTS,
+        error=error,
+    )
+
+
+@router.get("/projects/{project_id}/monitoring/hosts/new", dependencies=_REQUIRE_EDIT)
+def new_host_page(
+    request: Request,
+    project_id: str,
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """新增主机表单（``EDIT_PROJECT``）。"""
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+    return _form_page(request, project, mode="create")
+
+
+@router.post("/projects/{project_id}/monitoring/hosts", dependencies=_REQUIRE_EDIT)
+def create_host(
+    request: Request,
+    project_id: str,
+    ip: str = Form(""),
+    type: str = Form(""),  # noqa: A002 —— 表单字段名就叫 type
+    environment: str = Form(""),
+    notes: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """新增主机：校验失败 200 重渲染 + 回填；成功 303 到该主机详情页。"""
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    fields, error = _validated_host_fields(ip, type, environment, notes)
+    raw = {"ip": ip, "type": type, "environment": environment, "notes": notes}
+    if error:
+        return _form_page(request, project, mode="create", raw=raw, error=error)
+
+    assert fields is not None
+    # 新建**不覆盖**已存在的 IP：静默覆盖会让人以为"只是加了一台"，实际改掉了别人的元数据。
+    if host_dao.get_asset(scope, conn, project_id, fields["ip"]) is not None:
+        return _form_page(
+            request,
+            project,
+            mode="create",
+            raw=raw,
+            error=f"该 IP 已存在：{fields['ip']}（如需修改请用行内「编辑」）",
+        )
+
+    host_dao.upsert_asset(
+        scope, conn, project_id, fields["ip"], fields["type"], fields["environment"], fields["notes"]
+    )
+    audit_dao.record(
+        conn,
+        action="create_host",
+        user_id=user.id,
+        object_type="host",
+        object_id=fields["ip"],
+        project_id=project_id,
+        detail={"ip": fields["ip"], "type": fields["type"], "environment": fields["environment"]},
+        ip=deps.client_ip(request),
+    )
+    return _redirect(f"{_monitoring_of(project_id)}/hosts/{quote(fields['ip'])}")
+
+
+@router.post("/projects/{project_id}/monitoring/hosts/batch", dependencies=_REQUIRE_EDIT)
+def batch_hosts(
+    request: Request,
+    project_id: str,
+    # ⚠️ 默认值是**空串**而不是 `"delete"`：三个 op 里有两个是可逆的启停，把默认值设成唯一的
+    # 破坏性操作，意味着"漏送 op"的请求会静默删数据。空串会落进下面的闭集合报错——失败方向
+    # 才是安全的。页面上的按钮永远显式带 op。
+    op: str = Form(""),
+    ip: list[str] = Form([]),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """批量启用 / 停用 / 删除主机（删除会连带它们的历史指标）。
+
+    ``op`` 是**闭集合** ``{enable, disable, delete}``；未知值 200 中文报错，
+    不猜、也不把未知文本反射回页面。
+
+    ``hits`` 的语义**因 op 而异**，页面文案也照着这点写：删除是"真的删掉了几行"，
+    启停是 ``set_enabled_many`` 返回的**匹配行数**（对同一状态再点一次也照样计数），
+    所以 flash 说"已停用 N 台"这个**结束状态**，而不是"改变了 N 台"。
+    """
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+    if op not in _BATCH_ACTIONS:
+        return _list_page(
+            request, conn, scope, project,
+            error="主机批量操作只支持「启用所选 / 停用所选 / 删除所选」",
+        )
+
+    targets = [value for value in ip if value]
+    if op == "delete":
+        hits = 0
+        for value in targets:
+            removed, _metrics = host_dao.delete_asset(scope, conn, project_id, value)
+            hits += 1 if removed else 0
+    else:
+        hits = host_dao.set_enabled_many(
+            scope, conn, project_id, targets, enabled=(op == "enable")
+        )
+
+    audit_dao.record(
+        conn,
+        action="batch_hosts",
+        user_id=user.id,
+        object_type="host",
+        object_id="",
+        project_id=project_id,
+        detail={"op": op, "hits": hits},
+        ip=deps.client_ip(request),
+    )
+    return _redirect(f"{_monitoring_of(project_id)}?batch={op}&hits={hits}")
+
+
+@router.post(
+    "/projects/{project_id}/monitoring/hosts/import", dependencies=_REQUIRE_EDIT
+)
+def import_hosts(
+    request: Request,
+    project_id: str,
+    file: UploadFile = File(...),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """CSV 导入（``EDIT_PROJECT``）。
+
+    "解析 + 逐行校验"在 ``host_csv`` 里做，"落库"由 ``import_assets`` 在**单事务**里做——
+    ``db.transaction`` 不可嵌套，所以这两件事必须分开（见 ``iims_server/host_csv.py`` 的说明）。
+
+    校验不过 ⇒ **一行都不落库**，并把**全部**错误一次性显示出来。
+
+    ⚠️ 这个处理函数刻意是 **sync def**（用 ``file.file.read()`` 而不是 ``await file.read()``）：
+    ``db.connect`` 没有关 ``check_same_thread``，而 ``async def`` 会在事件循环线程里跑、
+    ``deps.get_conn`` 却在工作线程里建连接 ⇒ ``sqlite3.ProgrammingError: SQLite objects
+    created in a thread can only be used in that same thread``。本模块其它处理函数都是 sync，
+    统一走"同一线程"这条路。
+    """
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    payload = file.file.read()
+    try:
+        text = payload.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return _list_page(
+            request,
+            conn,
+            scope,
+            project,
+            error="文件不是 UTF-8 编码（Excel 请另存为「CSV UTF-8」）",
+            raw={"text": ""},
+        )
+
+    rows, errors = host_csv.parse_hosts_csv(text)
+    if errors:
+        return _list_page(
+            request, conn, scope, project, error="导入未执行：请先修正下面的问题", errors=errors,
+            raw={"text": text},
+        )
+    if not rows:
+        return _list_page(
+            request,
+            conn,
+            scope,
+            project,
+            error="文件里没有可导入的主机（空文件或只有注释行）",
+            raw={"text": text},
+        )
+
+    added, updated = host_dao.import_assets(scope, conn, project_id, rows)
+    audit_dao.record(
+        conn,
+        action="import_hosts",
+        user_id=user.id,
+        object_type="host",
+        object_id="",
+        project_id=project_id,
+        detail={"added": added, "updated": updated, "rows": len(rows)},
+        ip=deps.client_ip(request),
+    )
+    return _redirect(
+        f"{_monitoring_of(project_id)}?imported=ok&added={added}&updated={updated}"
+    )
+
+
+@router.get("/projects/{project_id}/monitoring/hosts/{ip}/edit", dependencies=_REQUIRE_EDIT)
+def edit_host_page(
+    request: Request,
+    project_id: str,
+    ip: str,
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """编辑主机表单（``EDIT_PROJECT``）。"""
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+    record = host_dao.get_asset(scope, conn, project_id, ip)
+    if record is None:
+        return _not_found(request)
+    return _form_page(request, project, mode="edit", record=record)
+
+
+@router.post("/projects/{project_id}/monitoring/hosts/{ip}/edit", dependencies=_REQUIRE_EDIT)
+def update_host(
+    request: Request,
+    project_id: str,
+    ip: str,
+    type: str = Form(""),  # noqa: A002
+    environment: str = Form(""),
+    notes: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """更新主机：IP 取**路径**，表单里的 ``ip=`` 一律忽略（IP 只读不只在渲染层）。"""
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+    record = host_dao.get_asset(scope, conn, project_id, ip)
+    if record is None:
+        return _not_found(request)
+
+    fields, error = _validated_host_fields(record.ip, type, environment, notes)
+    if error:
+        return _form_page(
+            request,
+            project,
+            mode="edit",
+            record=record,
+            raw={"ip": record.ip, "type": type, "environment": environment, "notes": notes},
+            error=error,
+        )
+    assert fields is not None
+
+    host_dao.upsert_asset(
+        scope, conn, project_id, record.ip, fields["type"], fields["environment"], fields["notes"]
+    )
+    audit_dao.record(
+        conn,
+        action="update_host",
+        user_id=user.id,
+        object_type="host",
+        object_id=record.ip,
+        project_id=project_id,
+        detail={"ip": record.ip, "type": fields["type"], "environment": fields["environment"]},
+        ip=deps.client_ip(request),
+    )
+    return _redirect(f"{_monitoring_of(project_id)}/hosts/{quote(record.ip)}")
+
+
+@router.post(
+    "/projects/{project_id}/monitoring/hosts/{ip}/credential", dependencies=_REQUIRE_EDIT
+)
+def save_host_credential(
+    request: Request,
+    project_id: str,
+    ip: str,
+    action: str = Form("save"),
+    username: str = Form(""),
+    password: str = Form(""),
+    key_path: str = Form(""),
+    clear_password: str = Form(""),
+    clear_key_path: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """保存 / 清除**主机级** SSH 凭据覆盖（``EDIT_PROJECT``）。
+
+    两个动作合成一条路由（``action`` 闭集合）：
+
+    - ``save``：走 `upsert_credential_override` 的三态（留空 = 不改 / 勾选 = 清空该字段 / 有值 = 写入）；
+    - ``clear``：删除整行覆盖 → **回退项目级默认**（忽略同表单里的其它字段）。
+
+    **回退**（整行消失）与**清空某一个字段**是两件事，混在一个动作里会让"我到底还用不用项目
+    默认"变得不可推断，所以刻意分成两个 submit 按钮。未知 ``action`` 一律 200 重渲染报错，
+    既不猜成 ``save``（那会写库），也不把用户传的值反射回页面。
+    """
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+    asset = host_dao.get_asset(scope, conn, project_id, ip)
+    if asset is None:
+        return _not_found(request)
+    if action not in _CREDENTIAL_ACTIONS:
+        return _host_detail_response(
+            request, conn, scope, project, asset,
+            error="未知的凭据操作（只支持保存 / 清除本机覆盖）",
+        )
+
+    if action == "clear":
+        # 先读一眼要删的行：审计要留下"删掉的是哪个用户名、哪两个字段真被清了"——删完这些
+        # 结构事实就没了。只读结构（DAO 只回密文），**绝不解密**。
+        existing = host_dao.get_credential_override(scope, conn, project_id, ip)
+        host_dao.delete_credential_override(scope, conn, project_id, ip)
+        audit_dao.record(
+            conn, action="set_host_credential_override", user_id=user.id,
+            object_type="host_credential", object_id=ip, project_id=project_id,
+            # 只记结构事实：用户名 + 两个"被删的那一行**本来有没有**这个字段"的布尔 + cleared
+            # 标记。**绝不放**密码、密文、私钥路径。
+            # ⚠️ 这里刻意不叫 ``*_changed``：本次请求**没有**改任何字段，它删的是整行；
+            # ``*_changed=True`` 会让审计读成"这次改了密码"，而 ``cleared`` 才是事实。
+            detail={
+                "ip": ip,
+                "username": existing.username if existing is not None else "",
+                "password_present": bool(existing is not None and existing.password_enc),
+                "key_path_present": bool(existing is not None and existing.key_path_enc),
+                "cleared": True,
+            },
+            ip=deps.client_ip(request),
+        )
+        return _redirect(f"{_monitoring_of(project_id)}/hosts/{quote(ip)}")
+
+    username = (username or "").strip()
+    if not username:
+        return _host_detail_response(
+            request, conn, scope, project, asset, error="SSH 登录用户名不能为空"
+        )
+
+    password_arg: str | None = password or None
+    key_arg: str | None = key_path or None
+    if clear_password == "1":
+        password_arg = ""
+    if clear_key_path == "1":
+        key_arg = ""
+
+    # "要写非空秘密却没有密钥" ⇒ 明确报错、**不写**；绝不退化成写空串
+    # （那会把"加密失败"伪装成"没设置"，凭据悄悄丢了）
+    needs_key = bool(password_arg) or bool(key_arg)
+    master_key = secretstore.load_master_key() if needs_key else None
+    if needs_key and master_key is None:
+        return _host_detail_response(
+            request, conn, scope, project, asset,
+            error="密钥不可读，无法保存该主机的 SSH 凭据"
+                  "（请检查 IIMS_SECRET_KEY_PATH 与密钥文件）",
+        )
+
+    try:
+        host_dao.upsert_credential_override(
+            scope, conn, project_id, ip,
+            username=username, password=password_arg, key_path=key_arg,
+            master_key=master_key,
+        )
+    except projects_dao.SecretKeyUnavailableError:
+        # 竞态兜底：上面查过的密钥在两次调用之间被换掉/删掉时，DAO 会抛这个异常。
+        # 不捕获的话就是 500，而这里能给出一句可操作的中文提示。
+        return _host_detail_response(
+            request, conn, scope, project, asset,
+            error="密钥不可读，无法保存该主机的 SSH 凭据"
+                  "（请检查 IIMS_SECRET_KEY_PATH 与密钥文件）",
+        )
+
+    audit_dao.record(
+        conn, action="set_host_credential_override", user_id=user.id,
+        object_type="host_credential", object_id=ip, project_id=project_id,
+        # 只记结构事实：用户名 + 两个"是否变化"的布尔。**绝不放密码/密文/路径**
+        detail={
+            "ip": ip,
+            "username": username,
+            "password_changed": password_arg is not None,
+            "key_path_changed": key_arg is not None,
+        },
+        ip=deps.client_ip(request),
+    )
+    return _redirect(f"{_monitoring_of(project_id)}/hosts/{quote(ip)}")
+
+
+@router.post(
+    "/projects/{project_id}/monitoring/hosts/{ip}/delete", dependencies=_REQUIRE_EDIT
+)
+def delete_host(
+    request: Request,
+    project_id: str,
+    ip: str,
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """删除主机**及其全部历史指标**（两者之间没有外键，见 ``host_monitor.delete_asset``）。"""
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    removed, metrics_removed = host_dao.delete_asset(scope, conn, project_id, ip)
+    if not removed:
+        return _not_found(request)
+
+    audit_dao.record(
+        conn,
+        action="delete_host",
+        user_id=user.id,
+        object_type="host",
+        object_id=ip,
+        project_id=project_id,
+        detail={"ip": ip, "metrics_removed": metrics_removed},
+        ip=deps.client_ip(request),
+    )
+    return _redirect(f"{_monitoring_of(project_id)}?batch=delete&hits=1")
+
+
+# ---------- SSH 凭据 ----------
+
+
+@router.post("/projects/{project_id}/monitoring/credential", dependencies=_REQUIRE_EDIT)
+def save_credential(
+    request: Request,
+    project_id: str,
+    username: str = Form(""),
+    password: str = Form(""),
+    key_path: str = Form(""),
+    clear_password: str = Form(""),
+    clear_key_path: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """保存 / 部分清空项目级 SSH 凭据（``EDIT_PROJECT``）。
+
+    三态语义与 ``project.webhook`` 完全一致（``upsert_credential`` 实现）：
+
+    - 输入框留空 + 没勾"清除" ⇒ ``None`` = **不修改**；
+    - 勾了"清除" ⇒ ``""`` = 显式清空；
+    - 填了值 ⇒ 加密落库。
+
+    **明文绝不回显**：保存成功后 303 回列表页，页面只显示三态文案。
+    """
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    username = (username or "").strip()
+    if not username:
+        return _list_page(request, conn, scope, project, error="SSH 登录用户名不能为空")
+
+    password = password or ""
+    key_path = key_path or ""
+    password_arg: str | None = password if password else None
+    key_path_arg: str | None = key_path if key_path else None
+    if clear_password == "1":
+        password_arg = ""
+    if clear_key_path == "1":
+        key_path_arg = ""
+
+    # "要写非空秘密却没有密钥" ⇒ 明确报错；**绝不**退化成写空串（那会把"加密失败"伪装成"没设置"）
+    needs_key = bool(password_arg) or bool(key_path_arg)
+    master_key = secretstore.load_master_key() if needs_key else None
+    if needs_key and master_key is None:
+        return _list_page(
+            request,
+            conn,
+            scope,
+            project,
+            error="密钥不可读，无法保存 SSH 凭据（请检查 IIMS_SECRET_KEY_PATH 与密钥文件）",
+        )
+
+    try:
+        host_dao.upsert_credential(
+            scope,
+            conn,
+            project_id,
+            username=username,
+            password=password_arg,
+            key_path=key_path_arg,
+            master_key=master_key,
+        )
+    except projects_dao.SecretKeyUnavailableError:
+        return _list_page(
+            request,
+            conn,
+            scope,
+            project,
+            error="密钥不可读，无法保存 SSH 凭据（请检查 IIMS_SECRET_KEY_PATH 与密钥文件）",
+        )
+
+    audit_dao.record(
+        conn,
+        action="set_host_credential",
+        user_id=user.id,
+        object_type="host_credential",
+        object_id="",
+        project_id=project_id,
+        # 只记结构事实：用户名 + 两个"是否变化"的布尔。**绝不放密码/密文/路径**
+        detail={
+            "username": username,
+            "password_changed": password_arg is not None,
+            "key_path_changed": key_path_arg is not None,
+        },
+        ip=deps.client_ip(request),
+    )
+    return _redirect(_monitoring_of(project_id))
+
+
+# ---------- 采集 ----------
+
+
+def _collect_page(
+    request: Request,
+    conn: sqlite3.Connection,
+    scope: Scope,
+    project,
+    *,
+    error: str = "",
+    outcomes: list | None = None,
+    selected: list[str] | None = None,
+):
+    """采集页上下文（首次渲染与"提交后重渲染"共用）。"""
+    assets = host_dao.list_assets(scope, conn, project.slug, only_enabled=True)
+    # 停用台数只为页面上那句"已跳过"提示：让"少了几台"是**说出来的**，而不是让人去数
+    skipped = len(host_dao.list_assets(scope, conn, project.slug)) - len(assets)
+    rows = []
+    for asset in assets:
+        summary = host_dao.get_metrics_summary(scope, conn, project.slug, asset.ip)
+        rows.append(
+            {
+                "ip": asset.ip,
+                "type": asset.type,
+                "environment": asset.environment,
+                "status": _host_status(summary),
+                "has_metrics": bool(summary),
+            }
+        )
+    return render(
+        request,
+        "host_collect.html",
+        active="projects",
+        project=project,
+        rows=rows,
+        total=len(rows),
+        skipped=skipped,
+        credential=_credential_view(scope, conn, project.slug),
+        outcomes=outcomes or [],
+        selected=selected or [],
+        can_edit=_can_edit(request, project.slug),
+        error=error,
+    )
+
+
+@router.get("/projects/{project_id}/monitoring/collect", dependencies=_REQUIRE_EDIT)
+def collect_page(
+    request: Request,
+    project_id: str,
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """手动触发采集的页面（``EDIT_PROJECT``）。"""
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+    return _collect_page(request, conn, scope, project)
+
+
+@router.post("/projects/{project_id}/monitoring/collect", dependencies=_REQUIRE_EDIT)
+def run_collect(
+    request: Request,
+    project_id: str,
+    ip: list[str] = Form([]),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """同步采集所选主机，**当场**在页面上显示每台的成败（``EDIT_PROJECT``）。
+
+    刻意**不**做"提交后 303 看结果"：采集结果是一条条的具体事实（哪台失败、为什么），
+    用查询串传不回来。这也与"校验失败 200 原地重渲染"的既有口径一致。
+
+    采集本身是同步 + 有总时间预算的（``host_collect`` / ``ssh_collector`` 的常量），
+    所以不需要 SSE、不需要后台任务队列、也不需要 ``/collect/status`` 轮询端点。
+    """
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    selected = [value for value in ip if value and value.strip()]
+    if not selected:
+        return _collect_page(
+            request, conn, scope, project, error="请至少选择一台主机", selected=[]
+        )
+
+    try:
+        outcomes = host_collect.collect_hosts(scope, conn, project_id, selected)
+    except host_collect.CredentialUnavailable as exc:
+        # 200 重渲染（不是 303）：没有跳转目标语义，用户要就地看到"该去配凭据"
+        return _collect_page(
+            request, conn, scope, project, error=str(exc), selected=selected
+        )
+
+    saved = sum(outcome.metrics_saved for outcome in outcomes)
+    ok_hosts = sum(1 for outcome in outcomes if outcome.ok)
+    audit_dao.record(
+        conn,
+        action="collect_host_metrics",
+        user_id=user.id,
+        object_type="host",
+        object_id="",
+        project_id=project_id,
+        # 只记计数与状态：**不记**凭据、不记指标原文
+        detail={
+            "hosts": len(outcomes),
+            "ok_hosts": ok_hosts,
+            "metrics_saved": saved,
+        },
+        ip=deps.client_ip(request),
+    )
+    return _collect_page(request, conn, scope, project, outcomes=outcomes, selected=selected)
+
+
+# ---------- 详情页 ----------
+
+
+def _host_detail_response(
+    request: Request,
+    conn: sqlite3.Connection,
+    scope: Scope,
+    project,
+    asset,
+    *,
+    error: str = "",
+    days: int = 7,
+    page: int = 1,
+):
+    """详情页上下文的**唯一**构造点：GET 与"凭据表单校验失败 200 重渲染"共用。
+
+    ⚠️ 这是普通函数、**不是路由**：``@router.get`` 必须留在下面 `host_detail_page` 上。
+    复制一份装饰器会产出两条同路径的 GET 路由，后注册的那条永远不命中，路由清单守卫会红。
+    """
+    snapshots = _snapshots(scope, conn, project.slug, asset.ip, days)
+    pages = max(1, -(-len(snapshots) // HISTORY_PAGE_SIZE))
+    current = min(page, pages)
+    start = (current - 1) * HISTORY_PAGE_SIZE
+
+    summary = host_dao.get_metrics_summary(scope, conn, project.slug, asset.ip)
+
+    return render(
+        request,
+        "host_detail.html",
+        active="projects",
+        project=project,
+        asset={
+            "ip": asset.ip,
+            "type": asset.type,
+            "environment": asset.environment,
+            "notes": asset.notes,
+            # 详情页要能说出「已停用」：收藏的/直接粘贴的 URL 不会经过列表页，
+            # 页面自己必须讲真话（否则会显示「立即采集」，点进去那台机器又不在采集范围内）。
+            "enabled": asset.enabled,
+            "updated_at": asset.updated_at,
+        },
+        has_metrics=bool(summary),
+        metric_rows=_metric_rows(summary),
+        trends=_trends(snapshots),
+        days=days,
+        page=current,
+        pages=pages,
+        total_snapshots=len(snapshots),
+        snapshots=[
+            {
+                "at": at,
+                "relative": _relative_time(at),
+                # ⚠️ 键名不能叫 ``values``：Jinja 里 ``row.values`` 会解析到 dict 自带的
+                # ``.values()`` 方法（而不是键），渲染时炸成
+                # ``'builtin_function_or_method object' has no attribute 'items'``。
+                "texts": {
+                    spec.name: _display_value(spec, snapshot.get(spec.name))
+                    for spec in COLLECTION_COMMANDS
+                    if not spec.is_numeric
+                },
+                "numbers": [
+                    _display_value(spec, snapshot.get(spec.name))
+                    for spec in COLLECTION_COMMANDS
+                    if spec.is_numeric
+                ],
+            }
+            for at, snapshot in snapshots[start : start + HISTORY_PAGE_SIZE]
+        ],
+        numeric_columns=[
+            {"name": spec.name, "label": spec.label}
+            for spec in COLLECTION_COMMANDS
+            if spec.is_numeric
+        ],
+        last_collected=_relative_time(
+            host_dao.latest_collected_at(scope, conn, project.slug)
+        ),
+        threshold=HOST_DISK_WARN_PERCENT,
+        can_edit=_can_edit(request, project.slug),
+        credential=_credential_view(scope, conn, project.slug, ip=asset.ip),
+        error=error,
+    )
+
+
+@router.get("/projects/{project_id}/monitoring/hosts/{ip}", dependencies=_REQUIRE_VIEW)
+def host_detail_page(
+    request: Request,
+    project_id: str,
+    ip: str,
+    days: str = Query("7"),
+    page: str = Query("1"),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """单机详情：当前 13 个指标 + 3 张趋势图 + 历史快照表（``VIEW_REPORTS``）。
+
+    ``days`` / ``page`` 用 :func:`_parse_int` 收口：手工输入 ``?days=abc&page=-5`` 时
+    应当照常渲染页面，而不是返回框架的 422 JSON。
+    """
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+    asset = host_dao.get_asset(scope, conn, project_id, ip)
+    if asset is None:
+        return _not_found(request)
+
+    window = _parse_int(days, 7, low=_MIN_DAYS, high=_MAX_DAYS)
+    # 先用 1 页算出总页数，再把页码夹进 [1, pages]（`_host_detail_response` 内部会再夹一次）
+    return _host_detail_response(
+        request, conn, scope, project, asset,
+        days=window, page=_parse_int(page, 1, low=1, high=_MAX_DAYS),
+    )
+
+
+# ==================== JSON API ====================
+# 这些端点是"页面之外"的机器接口（当前的页面全部服务端渲染，不 fetch）。
+# 路径同样必须在项目作用域下——否则 require_project 拿不到 project_id（模块 docstring）。
+
+
+@router.get("/projects/{project_id}/monitoring/api/assets", dependencies=_REQUIRE_VIEW)
+def list_assets_api(
+    request: Request,
+    project_id: str,
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    scope: Scope = Depends(deps.get_scope),
+) -> dict[str, Any]:
+    """项目的主机资产列表。
+
+    Returns:
+        ``{"assets": [{ip, type, environment, notes, enabled, updated_at}]}``
+    """
+    assets = host_dao.list_assets(scope, conn, project_id)
+    return {
+        "assets": [
+            {
+                "ip": a.ip,
+                "type": a.type,
+                "environment": a.environment,
+                "notes": a.notes,
+                # 机器接口必须能分辨"停用"：停用 = 不采集、不进报告（AGENTS.md §4.6）。
+                # 缺了这个字段，调用方只能把停用主机当成启用主机，两边对同一份数据的结论就不同了。
+                "enabled": a.enabled,
+                "updated_at": a.updated_at,
+            }
+            for a in assets
+        ]
+    }
+
+
+@router.get(
+    "/projects/{project_id}/monitoring/api/assets/{ip}",
+    dependencies=_REQUIRE_VIEW,
+    response_model=None,
+)
+def get_asset_api(
+    request: Request,
+    project_id: str,
+    ip: str,
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    scope: Scope = Depends(deps.get_scope),
+) -> dict[str, Any] | PlainTextResponse:
+    """单个主机资产；不存在 → 404。
+
+    Returns:
+        ``{"asset": {ip, type, environment, notes, enabled, updated_at}}``
+    """
+    asset = host_dao.get_asset(scope, conn, project_id, ip)
+    if asset is None:
+        return PlainTextResponse("主机不存在", status_code=404)
+    return {
+        "asset": {
+            "ip": asset.ip,
+            "type": asset.type,
+            "environment": asset.environment,
+            "notes": asset.notes,
+            # 与列表接口同口径：``enabled`` 必须出现在单个资产的载荷里。
+            "enabled": asset.enabled,
+            "updated_at": asset.updated_at,
+        }
+    }
+
+
+@router.get("/projects/{project_id}/monitoring/api/metrics", dependencies=_REQUIRE_VIEW)
+def list_metrics_api(
+    request: Request,
+    project_id: str,
+    ip: str = Query(..., description="主机 IP 地址"),
+    days: int = Query(7, ge=1, le=365, description="查询天数（默认 7 天，最大 365 天）"),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    scope: Scope = Depends(deps.get_scope),
+) -> dict[str, Any]:
+    """主机的历史指标（最新在前）。
+
+    Returns:
+        ``{"metrics": [{metric, value, text_value, collected_at}]}``
+    """
+    metrics = host_dao.list_metrics(scope, conn, project_id, ip, days)
+    return {
+        "metrics": [
+            {
+                "metric": m.metric,
+                "value": m.value,
+                "text_value": m.text_value,
+                "collected_at": m.collected_at,
+            }
+            for m in metrics
+        ]
+    }
+
+
+@router.get(
+    "/projects/{project_id}/monitoring/api/metrics/summary",
+    dependencies=_REQUIRE_VIEW,
+    response_model=None,
+)
+def get_metrics_summary_api(
+    request: Request,
+    project_id: str,
+    ip: str = Query(..., description="主机 IP 地址"),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    scope: Scope = Depends(deps.get_scope),
+) -> dict[str, Any] | PlainTextResponse:
+    """主机**最新**指标摘要；该主机一条指标都没有 → 404。"""
+    summary = host_dao.get_metrics_summary(scope, conn, project_id, ip)
+    if not summary:
+        return PlainTextResponse("主机无指标数据", status_code=404)
+    return {"summary": summary}
+
+
+# ==================== 报告导出（自包含 HTML）====================
+
+
+def _report_filename(project_name: str, now: datetime | None = None) -> str:
+    """报告下载用的文件名；项目名必须过 ``safe_name_component``（AGENTS.md §5 的硬约定）。
+
+    项目名是自由文本（项目管理员可改），直接拼进文件名会带上 ``/``、``..`` 之类；
+    别处另写一套清洗一定会与 ``core/report.py`` 漂移。
+    """
+    stamp = (now or datetime.now()).strftime("%Y%m%d")
+    component = safe_name_component(project_name)
+    prefix = f"{component}-" if component else ""
+    return f"主机监控-{prefix}{stamp}.html"
+
+
+@router.get(
+    "/projects/{project_id}/monitoring/report",
+    dependencies=_REQUIRE_VIEW,
+    response_class=HTMLResponse,
+)
+def export_report(
+    request: Request,
+    project_id: str,
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    scope: Scope = Depends(deps.get_scope),
+) -> HTMLResponse:
+    """导出项目的主机巡检报告（自包含 HTML，可直接分享）。
+
+    只含**启用**主机（停用 = 不纳入巡检范围，报告里另有一行口径说明）。
+    一台可报的主机都没有时返回一段中文提示页（**不是** 404：项目存在、只是没有可报的对象）。
+    提示页还要区分两种"没有"：「暂无主机数据」是**一台都没录**，「全部主机已停用（未纳入报告）」
+    是**录了但都被停用**——后者的下一步操作（去列表页启用）与前者的（去录入）完全不同，
+    合成一句话会让人以为数据丢了。
+    """
+    from ..reporter.html_report import generate_monitoring_report
+
+    assets = host_dao.list_assets(scope, conn, project_id, only_enabled=True)
+    if not assets:
+        # 看着像多余的第二次查询，其实是唯一能把两种空态分开的判据（``only_enabled`` 已经把
+        # 停用行滤掉了，从空列表本身反推不出"到底是没录还是全停用"）。
+        has_any = bool(host_dao.list_assets(scope, conn, project_id))
+        heading = "全部主机已停用（未纳入报告）" if has_any else "暂无主机数据"
+        return HTMLResponse(
+            "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+            "<title>主机监控报告</title></head><body>"
+            f"<h1>{heading}</h1>"
+            f"<p><a href=\"{_monitoring_of(project_id)}\">返回主机监控</a></p>"
+            "</body></html>"
+        )
+
+    host_summaries: list[dict[str, Any]] = [
+        {
+            "asset": {
+                "ip": asset.ip,
+                "type": asset.type,
+                "environment": asset.environment,
+                "notes": asset.notes,
+            },
+            "summary": host_dao.get_metrics_summary(scope, conn, project_id, asset.ip),
+        }
+        for asset in assets
+    ]
+
+    html = generate_monitoring_report(project_id, host_summaries)
+    project = projects_dao.get(scope, conn, project_id)
+    filename = _report_filename(project.name if project else "")
+    response = HTMLResponse(content=html)
+    # RFC 5987：中文文件名只能用 filename*（裸 filename= 会被浏览器按 latin-1 糟蹋）
+    response.headers["Content-Disposition"] = (
+        "attachment; filename=\"monitoring-report.html\"; "
+        f"filename*=UTF-8''{quote(filename)}"
+    )
+    return response

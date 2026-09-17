@@ -32,8 +32,13 @@ services:
       IIMS_AUTO_INIT: ${IIMS_AUTO_INIT:-1}
 
     volumes:
+      # 数据目录：可修改为你想要的路径，例如 /tmp/iims_data 或 ~/Documents/iims_data
+      # 默认使用 Docker 管理的卷 iims-data（推荐，数据持久化在 Docker 内部）
       - iims-data:/var/lib/iims
       - iims-secret:/etc/iims
+
+    # 如果需要使用宿主机目录挂载，取消下面的注释并修改路径：
+    # - /your/path/to/data:/var/lib/iims
 
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys;r=urllib.request.urlopen('http://127.0.0.1:8642/healthz',timeout=2);sys.exit(0 if r.status==200 else 1)"]

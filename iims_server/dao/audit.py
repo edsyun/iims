@@ -88,6 +88,18 @@ ACTION_LABELS: dict[str, str] = {
     # S2 Task 13：导入页面（`routes_bundle.py`）。`detail` 只有文件名、contains_secrets 与逐项目的
     # slug/mode/计数，**口令与包内凭据一律不放**；它是多项目动作 ⇒ `object_id` / `project_id` 都是空串。
     "import_bundle": "导入配置包",
+    # S5：主机监控页面（`routes_monitoring.py`）。`detail` **绝不放 SSH 凭据**
+    # （明文与密文都不放），只记 `password_changed` / `key_path_changed` 这类布尔与计数。
+    "create_host": "新建主机",
+    "update_host": "修改主机",
+    "delete_host": "删除主机",
+    "batch_hosts": "批量操作主机",
+    "import_hosts": "导入主机清单",
+    "set_host_credential": "设置 SSH 凭据",
+    "collect_host_metrics": "采集主机指标",
+    # S5+：主机级 SSH 凭据覆盖。`detail` 只放用户名与两个"是否变化"的布尔，
+    # **绝不放**密码、密文、私钥路径。
+    "set_host_credential_override": "设置主机级 SSH 凭据",
 }
 
 

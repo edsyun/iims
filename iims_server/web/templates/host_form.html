@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}{% if mode == 'create' %}新增主机{% else %}编辑主机{% endif %} · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>{% if mode == 'create' %}新增主机{% else %}编辑主机{% endif %}</h1>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+<p class="muted">项目：<a href="/projects/{{ project.slug }}">{{ project.name }}</a>
+  · <a href="/projects/{{ project.slug }}/monitoring">返回主机监控</a></p>
+
+<section class="card">
+  <form method="post"
+        action="{% if mode == 'create' %}/projects/{{ project.slug }}/monitoring/hosts{% else %}/projects/{{ project.slug }}/monitoring/hosts/{{ values.ip }}/edit{% endif %}"
+        class="form grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>IP 地址</span>
+      {% if mode == 'edit' %}
+      {# IP 是 ``host_assets`` 主键的一部分：改了等于换一台机器（历史指标全成孤儿）。
+         服务端也**忽略**提交上来的 ``ip=``（只从路径取值），这里只读是第二道。 #}
+      <input name="ip" value="{{ values.ip }}" readonly>
+      {% else %}
+      <input name="ip" value="{{ values.ip }}" required
+             placeholder="10.196.104.4" autocomplete="off">
+      {% endif %}
+    </label>
+    <label class="field"><span>类型</span>
+      <select name="type">
+        {% for item in host_types %}
+        <option value="{{ item }}" {% if values.type == item %}selected{% endif %}>{{ item }}</option>
+        {% endfor %}
+        {# 库里已有非候选值（例如 CSV 导入的其它类型）时，补一个选项，避免保存时被改掉 #}
+        {% if values.type and values.type not in host_types %}
+        <option value="{{ values.type }}" selected>{{ values.type }}</option>
+        {% endif %}
+      </select>
+    </label>
+    <label class="field"><span>环境</span>
+      <select name="environment">
+        {% for item in host_environments %}
+        <option value="{{ item }}" {% if values.environment == item %}selected{% endif %}>{{ item }}</option>
+        {% endfor %}
+        {% if values.environment and values.environment not in host_environments %}
+        <option value="{{ values.environment }}" selected>{{ values.environment }}</option>
+        {% endif %}
+      </select>
+    </label>
+    <label class="field"><span>备注</span>
+      <textarea name="notes" rows="3">{{ values.notes }}</textarea></label>
+    <div class="actions">
+      <button type="submit" class="btn primary">保存</button>
+      <a class="btn" href="/projects/{{ project.slug }}/monitoring">取消</a>
+    </div>
+  </form>
+  {% if mode == 'edit' %}
+  <p class="muted">要修改 IP，请删除这台主机后重新新增（历史指标按 IP 关联）。</p>
+  {% endif %}
+</section>
+{% endblock %}

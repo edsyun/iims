@@ -68,6 +68,12 @@ SYSTEM_NAME = "门户系统"
 INSTANCE_NAME = "门户系统-数据库"
 #: MySQL 实例口令：**必须能在整页响应体里搜不到**（最有价值的一条断言）。
 SMOKE_DB_PASSWORD = "SmokeP@ss123"
+#: S5 主机监控：一台主机 + 一条项目级 SSH 凭据。口令同样**必须搜不到**。
+SMOKE_HOST_IP = "10.0.0.77"
+SMOKE_SSH_PASSWORD = "SmokeSshP@ss456"
+#: 主机级覆盖的**独立**口令：若沿用项目级那条口令，「明文不回显」就分不清是
+#: `/monitoring/credential` 还是 `{ip}/credential` 在漏，断言也就不是路由专属的了。
+SMOKE_OVERRIDE_PASSWORD = "SmokeOverrideP@ss789"
 
 PASSED: list[str] = []
 FAILED: list[str] = []
@@ -424,7 +430,159 @@ def _http_checks(base: str, tmp_path: Path) -> None:
         f"HTTP {instances_page.status_code}；显示已设置={password_shown}；明文泄露={password_leaked}",
     )
 
-    # ---------- 8) 关于 / 静态资源 / 自带文档 ----------
+    # ---------- 8) 主机监控（S5）----------
+    # 只走**不碰 SSH** 的路径：建主机、配凭据、看三态、下载报告、打开采集页。
+    # **绝不**触发真实采集：那要求一台真机器 + 真凭据，而冒烟必须在任何环境都能跑
+    # （AGENTS.md §2 第 2 条：测试与冒烟绝不连真实主机）。
+    monitoring_url = f"{base}/projects/{project_slug}/monitoring"
+    # ``Location`` 是**纯路径**（RedirectResponse 不会补上 scheme/host），所以跳转断言用这条。
+    monitoring_path = f"/projects/{project_slug}/monitoring"
+    monitoring_page = session.get(monitoring_url, allow_redirects=False, timeout=5)
+    check(
+        "主机监控列表页 200",
+        monitoring_page.status_code == 200 and "主机监控" in monitoring_page.text,
+        f"HTTP {monitoring_page.status_code}",
+    )
+    monitoring_token = _csrf_from(monitoring_page.text)
+    created_host = session.post(
+        f"{monitoring_url}/hosts",
+        data={
+            "ip": SMOKE_HOST_IP,
+            "type": "应用服务器",
+            "environment": "腾讯云",
+            "notes": "冒烟",
+            "csrf_token": monitoring_token,
+        },
+        allow_redirects=False,
+        timeout=5,
+    )
+    check(
+        "新增主机成功（303 → 该主机详情页）",
+        created_host.status_code == 303
+        and created_host.headers.get("location") == f"{monitoring_path}/hosts/{SMOKE_HOST_IP}",
+        f"HTTP {created_host.status_code}；Location={created_host.headers.get('location')!r}",
+    )
+    host_detail = session.get(
+        f"{monitoring_url}/hosts/{SMOKE_HOST_IP}", allow_redirects=False, timeout=5
+    )
+    # 13 个指标一个都还没采：页面必须如实说"未采集"，**不许**用 0 或假值冒充（AGENTS.md §4 第 3 条）
+    check(
+        "主机详情页 200 且未采集时如实说明",
+        host_detail.status_code == 200 and "还没有指标数据" in host_detail.text,
+        f"HTTP {host_detail.status_code}",
+    )
+    # 「新增主机」是静态段路由：它必须不被 `/hosts/{ip}` 吞掉（注册顺序护栏）
+    new_host_page = session.get(f"{monitoring_url}/hosts/new", allow_redirects=False, timeout=5)
+    check(
+        "新增主机表单页 200（静态段没被 /hosts/{ip} 吞掉）",
+        new_host_page.status_code == 200 and "IP 地址" in new_host_page.text,
+        f"HTTP {new_host_page.status_code}",
+    )
+    credential_saved = session.post(
+        f"{monitoring_url}/credential",
+        data={
+            "username": "root",
+            "password": SMOKE_SSH_PASSWORD,
+            "key_path": "",
+            "csrf_token": monitoring_token,
+        },
+        allow_redirects=False,
+        timeout=5,
+    )
+    after_credential = session.get(monitoring_url, allow_redirects=False, timeout=5)
+    # 与实例口令同款口径：显示三态「已设置」，且响应体里搜不到明文 SSH 口令
+    ssh_shown = "已设置" in after_credential.text
+    ssh_leaked = SMOKE_SSH_PASSWORD in after_credential.text
+    check(
+        "保存 SSH 凭据 303、页面显示「已设置」且搜不到明文",
+        credential_saved.status_code == 303 and ssh_shown and not ssh_leaked,
+        f"HTTP {credential_saved.status_code}；已设置={ssh_shown}；明文泄露={ssh_leaked}",
+    )
+    report = session.get(f"{monitoring_url}/report", allow_redirects=False, timeout=5)
+    check(
+        "主机监控报告 200、是自包含 HTML 且带下载文件名",
+        report.status_code == 200
+        and report.text.lstrip().startswith("<!DOCTYPE html>")
+        and "attachment" in report.headers.get("content-disposition", ""),
+        f"HTTP {report.status_code}",
+    )
+    collect_page = session.get(f"{monitoring_url}/collect", allow_redirects=False, timeout=5)
+    check(
+        "采集页 200（本冒烟**不触发真实采集**）",
+        collect_page.status_code == 200 and "立即采集" in collect_page.text,
+        f"HTTP {collect_page.status_code}",
+    )
+
+    # 批量停用 → 报告排除 → 重新启用（覆盖"停用不进报告"这条口径）。
+    # ``ip`` 传**列表**、整体用 dict：requests 才会编码成重复字段形式的表单
+    # （传元组列表会被当成裸 body，服务端解析不到 ip）。
+    disable = session.post(
+        f"{monitoring_url}/hosts/batch",
+        data={"csrf_token": monitoring_token, "op": "disable", "ip": [SMOKE_HOST_IP]},
+        allow_redirects=False,
+        timeout=5,
+    )
+    report_after = session.get(f"{monitoring_url}/report", allow_redirects=False, timeout=5)
+    check(
+        "停用主机后：303 且报告不再包含该主机",
+        disable.status_code == 303 and SMOKE_HOST_IP not in report_after.text,
+        f"HTTP {disable.status_code}；报告仍含主机={SMOKE_HOST_IP in report_after.text}",
+    )
+    enable = session.post(
+        f"{monitoring_url}/hosts/batch",
+        data={"csrf_token": monitoring_token, "op": "enable", "ip": [SMOKE_HOST_IP]},
+        allow_redirects=False,
+        timeout=5,
+    )
+    # 正向对照：只断言 303 的话，"enable 其实什么都没干"也能过（主机永远回不到报告里）。
+    # 报告里 IP **重新出现**才与上面"停用后报告不含该主机"配成一对完整的往返断言。
+    report_enabled = session.get(f"{monitoring_url}/report", allow_redirects=False, timeout=5)
+    check(
+        "重新启用主机：303 且报告重新包含该主机",
+        enable.status_code == 303 and SMOKE_HOST_IP in report_enabled.text,
+        f"HTTP {enable.status_code}；报告含主机={SMOKE_HOST_IP in report_enabled.text}",
+    )
+
+    # 主机级凭据覆盖：保存后在详情页显示「覆盖（本机）」，且明文不回显。
+    override_saved = session.post(
+        f"{monitoring_url}/hosts/{SMOKE_HOST_IP}/credential",
+        data={
+            "csrf_token": monitoring_token, "action": "save",
+            "username": "ops", "password": SMOKE_OVERRIDE_PASSWORD, "key_path": "",
+        },
+        allow_redirects=False,
+        timeout=5,
+    )
+    detail_after = session.get(
+        f"{monitoring_url}/hosts/{SMOKE_HOST_IP}", allow_redirects=False, timeout=5
+    )
+    check(
+        "保存主机级覆盖 303、详情页显示「覆盖（本机）」且搜不到明文",
+        override_saved.status_code == 303
+        and "覆盖（本机）" in detail_after.text
+        and SMOKE_OVERRIDE_PASSWORD not in detail_after.text,
+        f"HTTP {override_saved.status_code}；明文泄露={SMOKE_OVERRIDE_PASSWORD in detail_after.text}",
+    )
+    # 与"保存"配对的另一半：``clear`` 是**同一条路由**的另一个 action，删掉整行覆盖
+    # 后生效来源必须回退到项目默认（否则"清除"只是页面文案变了、库里还在）。
+    override_cleared = session.post(
+        f"{monitoring_url}/hosts/{SMOKE_HOST_IP}/credential",
+        data={"csrf_token": monitoring_token, "action": "clear"},
+        allow_redirects=False,
+        timeout=5,
+    )
+    detail_cleared = session.get(
+        f"{monitoring_url}/hosts/{SMOKE_HOST_IP}", allow_redirects=False, timeout=5
+    )
+    check(
+        "清除主机级覆盖 303、详情页回退「未覆盖（使用项目默认）」",
+        override_cleared.status_code == 303
+        and "未覆盖（使用项目默认）" in detail_cleared.text
+        and "覆盖（本机）" not in detail_cleared.text,
+        f"HTTP {override_cleared.status_code}；仍显示覆盖={'覆盖（本机）' in detail_cleared.text}",
+    )
+
+    # ---------- 9) 关于 / 静态资源 / 自带文档 ----------
     about = session.get(f"{base}/about", allow_redirects=False, timeout=5)
     # 「IIMS v」页脚每页都有，单独用它等于没验；「数据目录」只在该页出现（版本行一并保留）
     check(

@@ -33,6 +33,7 @@ from fastapi.responses import RedirectResponse
 
 from .. import rbac, secretstore
 from ..dao import audit as audit_dao
+from ..dao import host_monitor as host_dao
 from ..dao import instances as instances_dao
 from ..dao import projects as projects_dao
 from ..dao import targets as targets_dao
@@ -181,6 +182,9 @@ def _detail_page(
         project=project,
         targets=targets_dao.count_for_project(scope, conn, project.slug),
         instances=instances_dao.count_for_project(scope, conn, project.slug),
+        # 主机监控（S5）的入口计数：主机清单的唯一权威是 SQLite 的 host_assets
+        # （不读任何 hosts.json），所以这里与 targets/instances 同源。
+        hosts=len(host_dao.list_assets(scope, conn, project.slug)),
         webhook_set=webhook_set,
         webhook_reason=webhook_reason,
         can_edit=rbac.can(

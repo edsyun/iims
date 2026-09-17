@@ -91,6 +91,16 @@ h2 { font-size: 16px; margin: 0 0 12px; }
 .tag { background: #eef2ff; color: var(--brand); border-radius: 4px; padding: 0 4px; font-size: 12px; }
 .ok-text { color: var(--ok); }
 .fail-text { color: var(--fail); }
+/* 主机监控的"偏高但未越线"状态（S5）：磁盘/inode 到阈值才红，中间态用黄。 */
+.warn-text { color: var(--warn); }
+
+/* 主机监控详情页（S5）：字段较多，让表单/表格在窄屏也能看。 */
+.field textarea {
+  width: 100%; padding: 8px 10px; font: inherit;
+  border: 1px solid var(--line); border-radius: 6px; background: #fff;
+}
+.table pre { margin: 0; white-space: pre-wrap; }
+h3 { font-size: 14px; margin: 16px 0 6px; }
 
 /* HTTP 检查项列表的分组行（S2 Task 11）：只显示、不可操作（与桌面端分组行同底色）。 */
 .table tr.group-row th { background: #E8EDF5; color: var(--text); font-weight: 600; }

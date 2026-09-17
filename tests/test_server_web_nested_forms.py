@@ -41,6 +41,7 @@ pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
 from iims_server import db, paths, secretstore  # noqa: E402
+from iims_server.dao import host_monitor as host_dao  # noqa: E402
 from iims_server.dao import instances as instances_dao  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao import targets as targets_dao  # noqa: E402
@@ -69,12 +70,19 @@ PAGES = [
     ("bundle_import", "/projects/import"),
     ("admin_users", "/admin/users"),
     ("admin_grants", "/admin/grants"),
+    # S5 主机监控：列表页（批量删除 + 行内删除）、详情页（行内删除）、两个表单页、采集页。
+    ("monitoring_list", "/projects/{pid}/monitoring"),
+    ("monitoring_host_new", "/projects/{pid}/monitoring/hosts/new"),
+    ("monitoring_host_detail", "/projects/{pid}/monitoring/hosts/{hip}"),
+    ("monitoring_host_edit", "/projects/{pid}/monitoring/hosts/{hip}/edit"),
+    ("monitoring_collect", "/projects/{pid}/monitoring/collect"),
 ]
 
 #: 两个"批量表单 + 每行一个删除表单"的列表页：(标签, 路径, 行标记, 批量 action 后缀)。
 BATCH_LIST_PAGES = [
     ("targets_list", "/projects/{pid}/targets", "data-target-id", "/targets/batch"),
     ("instances_list", "/projects/{pid}/instances", "data-instance-id", "/instances/batch"),
+    ("monitoring_list", "/projects/{pid}/monitoring", "data-host-ip", "/monitoring/hosts/batch"),
 ]
 
 #: ``<form …>`` 的 action 属性（HTMLParser 已经把属性拆好了，这里只取值）。
@@ -192,6 +200,17 @@ def forms_world(server_app, server_admin):
             note="",
             master_key=secretstore.load_master_key(),
         )
+    # 主机监控列表页（S5）：同样固定 3 行，才谈得上"表单数 = 行数 + 1"。
+    for index in range(ROWS_PER_LIST):
+        host_dao.upsert_asset(
+            all_scope(),
+            conn,
+            project.slug,
+            f"10.0.0.{index + 1}",
+            "应用服务器",
+            "腾讯云",
+            "",
+        )
     conn.close()
     return {"slug": project.slug}
 
@@ -200,8 +219,11 @@ def _page_url(world: dict, template: str) -> str:
     conn = db.connect(paths.db_file())
     target_id = targets_dao.list_for_project(all_scope(), conn, world["slug"])[0].id
     instance_id = instances_dao.list_for_project(all_scope(), conn, world["slug"])[0].id
+    host_ip = host_dao.list_assets(all_scope(), conn, world["slug"])[0].ip
     conn.close()
-    return template.format(pid=world["slug"], tid=target_id, iid=instance_id)
+    return template.format(
+        pid=world["slug"], tid=target_id, iid=instance_id, hip=host_ip
+    )
 
 
 # ---------- 0. 扫描器自身的非空跑护栏 ----------

@@ -25,7 +25,7 @@ HTTPS 应用与 MySQL / Redis / Doris 数据库，产出自包含 HTML 日报，
 | --- | --- | --- |
 | 桌面应用（**v1.0 起冻结**，只修 bug） | `iims/` | PySide6：登录 + 选项目 + 两个页签 + 链式「一键巡检」 |
 | 命令行 | `iims/cli.py` | 同一套 `core` 引擎，无图形环境可跑（服务器 / cron / CI）；**不校验登录密码**，用 `--project` 指定项目 |
-| 服务端（v1.0 起，**唯一主线**） | `iims_server/` | FastAPI + SQLite + 服务端渲染：多用户 / 4 角色 / 项目级隔离；**S2 起可在 Web 上配项目与检查项、导入桌面端配置包**，巡检执行在 S3 |
+| 服务端（v1.0 起，**唯一主线**） | `iims_server/` | FastAPI + SQLite + 服务端渲染：多用户 / 4 角色 / 项目级隔离；**S2 起可在 Web 上配项目与检查项、导入桌面端配置包**，**S5 起可在 Web 上配主机与 SSH 凭据并手动采集 OS 指标**，巡检执行在 S3 |
 | 设计稿（静态 HTML） | `docs/ui/` | 3 个自包含视觉稿，浏览器直接打开即可看 |
 
 v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一个报告目录）与**登录门槛**
@@ -107,7 +107,9 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 - **模块清单、各模块职责、路由注册顺序、两条跨切约定见
   [`docs/dev/architecture.md`](docs/dev/architecture.md)**；其中一条最容易走错：**检查项以表为唯一权威**
   （服务端**不写也不读**每项目的 `targets.json` / `db_instances.json`，SQLite 的 `http_target` /
-  `db_instance` 才是权威）。`executor.py` / `scheduler.py` / `notify.py` 属 S3/S4，尚未创建。
+  `db_instance` 才是权威；**主机清单同理**——唯一权威是 `host_assets` 表，没有任何运行时读
+  `hosts.json` 的路径，13 个 OS 指标的清单唯一权威是 `collector.COLLECTION_COMMANDS`）。
+  `executor.py` / `scheduler.py` / `notify.py` 属 S3/S4，尚未创建。
 
 ---
 
@@ -128,7 +130,18 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 6. **口径差异必须写进报告**，不要"抹平"：MySQL 慢 SQL 是 `performance_schema` 的**累计快照**
    （按**平均耗时**降序）；Doris 是 `audit_log` 的**近 7 天窗口**（按**最慢一次**降序，且不提供平均耗时
    与返回行数）。资源指标一律是**数据库自带口径**（Doris 是 BE 数据盘余量与 BE 进程内存，**非整机**；
-   Redis 的 CPU 是累计秒数**非占用率**）；主机级 CPU/内存/磁盘需 OS 侧采集，**当前不做**。
+   Redis 的 CPU 是累计秒数**非占用率**）。主机级 CPU/内存/磁盘采集（S5）**本期做**：通过 SSH 动态采集
+   （`iims_server/collector/ssh_collector.py`），13 个 OS 指标全部每次采集（当前为手动触发），存入 SQLite 时序表
+   （`host_metrics`），报告格式为自包含 HTML（`iims_server/reporter/html_report.py`）。
+   主机指标自己的口径**必须照实写**：`cpu_usage` 来自 `top -bn1`，是**开机以来均值**而非瞬时值；
+   `inode_usage` 与 `disk_usage` **只覆盖根分区**（全分区 inode 没有采集）；
+   `over_80_partitions` 才是**全分区磁盘**。阈值 `HOST_DISK_WARN_PERCENT=80` **只在
+   `collector/ssh_collector.py` 定义一处**（命令由它生成、页面红牌也读它），
+   **不要**再加进 `core/config.py`。
+   主机的**启用/停用**是服务端事实（`host_assets.enabled`）：停用 = 不采集、不进报告、
+   不计入磁盘告警，但历史数据保留（采集端还会再挡一次，不靠"页面不勾"）。SSH 凭据是
+   **两级回退**（`host_credential` 项目默认 + `host_credential_override` 主机级稀疏覆盖，
+   覆盖的密文 AAD 绑 ip）；覆盖坏掉时**不回退**——那会以错误身份登录，比直接失败更糟。
 7. **行结果可能是字典也可能是元组**（PyMySQL 普通 cursor 返回元组、DictCursor 返回字典）：
    按列名取值用 `db_checkers._row_field` / `_row_number`，**不要**用 `row[index]`。
 
@@ -150,8 +163,10 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 ## 6. 常用命令
 
 ```bash
-# 安装（可编辑）；新增 Python 子包须同步 pyproject.toml 的 [tool.setuptools] packages，
-# 否则根目录的 assets/ 会被 setuptools 当成顶层包，install 直接失败
+# 安装（可编辑）；⚠️ **新增 Python 子包必须同步 pyproject.toml 的 [tool.setuptools] packages**：
+# 漏掉不会报错，只会让**非 editable** 安装（Docker 的 pip install '.[server]'、真实 wheel）
+# 静默缺包、运行期才 ImportError（iims_server.collector / .reporter 就这么漏过一次）。
+# 反过来也不能少声明：扁平布局下 setuptools 自动发现会把根目录的 assets/ 当顶层包，install 直接失败
 .venv/bin/pip install -e '.[desktop]'                  # 只运行桌面端
 .venv/bin/pip install -e '.[desktop,test]'             # 参与开发（含测试依赖）
 python3.11 -m venv .venv311 && .venv311/bin/pip install -e '.[server,test]'   # 服务端（无 Qt，需 3.11）
@@ -161,6 +176,23 @@ python3.11 -m venv .venv311 && .venv311/bin/pip install -e '.[server,test]'   # 
 QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py     # 界面离屏冒烟（不入 pytest）
 .venv311/bin/python scripts/smoke_server.py                        # 服务端冒烟（真 uvicorn + 真 HTTP）
 .venv/bin/python -m iims.cli --help                                # 命令行巡检（无图形环境）
+
+# 主机监控（S5）：冒烟只走到"建主机 / 配凭据 / 下载报告"为止，**不触发真实 SSH 采集**
+# （AGENTS.md §2 第 2 条：测试与冒烟绝不连真实主机）。真机采集靠页面上的「立即采集」。
+.venv311/bin/python -m pytest tests/test_server_web_monitoring.py -q   # 监控页面与 API
+.venv311/bin/python -m pytest tests/test_server_ssh_collector.py -q    # 采集层（全部假 SSH）
+
+# Docker 容器化部署（v1.0 S6 起，详见 docs/dev/server-ops.md §7.8）
+# ⚠️ paramiko 是主机监控（S5）的 SSH 采集依赖，bcrypt/pynacl 是它的运行时依赖；
+#    漏下载它们会让离线构建在装 '.[server]' 时才发现缺包。
+.venv311/bin/python -m pip download -d dist/wheels fastapi uvicorn jinja2 \
+    'apscheduler>=3.10,<4' itsdangerous python-multipart requests certifi \
+    PyMySQL redis 'cryptography>=45' paramiko bcrypt pynacl   # 首次：预下载离线 wheels
+docker compose up -d --build                               # 构建并启动（首次 ~3min，再次 <1s）
+docker compose ps                                          # 查看容器状态（应 healthy）
+docker compose logs -f iims                                # 跟踪服务日志
+docker compose exec -e IIMS_ADMIN_PASSWORD='YourPass' iims \
+    iims-server init-admin --username admin                # 重置超管（仅当库里无用户时）
 ```
 
 - 打包与图标：[`docs/dev/packaging.md`](docs/dev/packaging.md)；Docker：[`docs/dev/server-ops.md`](docs/dev/server-ops.md)。
@@ -181,6 +213,8 @@ git add -A && git commit -m "…" && git push               # 已设 upstream，
 
 - `.gitignore` 已忽略 `dist/`、`build/`、`.venv/`、`__pycache__/`、`*.py[cod]`、`.pytest_cache/`、
   `.DS_Store`、`.idea/`；新增构建或缓存产物时同步补规则。
+  **特例**：`dist/wheels/` 是 Docker 离线构建用的 wheels 目录，必须**保留**（在 .dockerignore
+  里精确排除 `dist/build`、`dist/*.whl.bak` 而不是整个 `dist/`）。
 - `tests/fixtures/selfsigned.key` 是**一次性自签测试私钥**（`CN=localhost`），允许入库；但**真实凭据与
   `targets.json` / `db_instances.json` / `share.json`（含明文密码）、`auth.json`（密码哈希）绝不能
   提交**——它们都在用户数据目录（`projects/<slug>/`）下。

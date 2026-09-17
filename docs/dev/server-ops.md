@@ -191,8 +191,152 @@ docker compose ps                                      # 端口冲突？看是�
 docker compose exec iims grep -E 'IIMS_COOKIE_SECURE' /proc/1/environ  # 登录失败（cookie 没回传）？
 ```
 
+### 7.8 构建与启动（首装与日常）
+
+> 容器化部署构建的核心矛盾：**依赖下载慢、网络不稳定**（PyPI 超时是真实痛点）。
+> 解决思路——**离线 wheels + 阿里云镜像 + 分层缓存**，让首次构建稳定、再次构建秒级完成。
+
+#### 7.8.1 首次构建（宿主机需做一次依赖预下载）
+
+```bash
+# 1) 在项目根目录预下载所有第三方依赖到本地 wheels 目录
+#    （必须在主机已激活 .venv311 的 Python 3.11 环境里执行）
+.venv311/bin/python -m pip download \
+    --retries 5 --timeout 120 \
+    -d dist/wheels \
+    fastapi uvicorn jinja2 'apscheduler>=3.10,<4' \
+    itsdangerous python-multipart requests certifi PyMySQL redis 'cryptography>=45'
+
+# 2) 验证 wheels 目录有约 28 个 .whl 文件
+ls dist/wheels/*.whl | wc -l      # 应输出 ~28
+
+# 3) 构建并启动（首次约 1-3 分钟，取决于网络）
+docker compose up -d --build
+```
+
+**为什么需要 wheels**：
+- `Dockerfile` 第 49 行用 `pip install --find-links=/wheels '.[server]'`，**优先查本地 wheels**，找不到才回退 PyPI
+- 完全离线时，去掉 `--find-links` 后面的镜像行即可
+- `setup.py` 提供静态版本号作为后备（pyproject.toml 的 `attr = "iims.__version__"` 在构建时要求 `iims` 已存在）
+
+#### 7.8.2 日常构建（缓存命中，秒级完成）
+
+```bash
+# 修改代码后重新部署
+docker compose up -d --build
+# 预期：所有层 CACHED，总耗时 < 1 秒
+
+# 仅修改代码（未改 pyproject.toml）：同上，全部命中缓存
+
+# 修改依赖（增删 pyproject.toml 或 requirements）：
+# 1) 先按 7.8.1 步骤 1 更新 wheels 目录
+# 2) 再 docker compose up -d --build
+```
+
+#### 7.8.3 常用运维命令
+
+```bash
+docker compose ps                  # 查看容器状态（应显示 healthy）
+docker compose logs -f iims        # 跟踪服务日志
+docker compose restart iims        # 重启（不重建镜像）
+docker compose down                # 停止并移除容器（保留数据卷）
+docker compose down -v             # ⚠️ 同时删除数据卷（会丢数据！）
+
+# 进入容器调试
+docker compose exec iims bash
+docker compose exec iims python -m iims_server doctor
+docker compose exec iims sqlite3 /var/lib/iims/iims.db ".tables"
+
+# 重置超级管理员（先 down 再清卷，或用 SQL）
+docker compose down && docker volume rm psp-iims_iims-data
+docker compose up -d
+docker compose exec -e IIMS_ADMIN_PASSWORD='NewPass!' iims \
+    iims-server init-admin --username admin
+```
+
+#### 7.8.4 构建优化要点（Dockerfile 关键策略）
+
+| 策略 | 实现位置 | 效果 |
+| --- | --- | --- |
+| apt 源换阿里云 | Dockerfile 第 21-22 行 | 避开 `deb.debian.org` 超时 |
+| pip 阿里云镜像 + 本地 wheels 双保险 | Dockerfile 第 35-36、49-53 行 | 网络抖动时仍可装 |
+| 源代码与 pyproject.toml 同层 COPY | Dockerfile 第 41-43 行 | 避免 `iims.__version__` 解析失败 |
+| 安装用 `--find-links` 优先本地 | Dockerfile 第 52 行 | 命中本地 wheel 即跳过网络 |
+| setup.py 提供静态版本号 | `setup.py` | 构建期 `iims` 包不可导入时的兜底 |
+
+**再次构建时间对比**（实测）：
+- 首次构建：~3 分钟（含 apt、pip 下载）
+- 改代码再次构建：~0.4 秒（全部 CACHED）
+- 改 pyproject.toml 后再次构建：~30 秒（仅重装依赖，apt 仍命中缓存）
+
 ---
 
-## 8. 单 worker 补充说明（容器化场景）
+## 8. 主机监控运维（v1.0 S5）
+
+### 8.1 SSH 凭据怎么配、存在哪
+
+- 凭据是**项目级**的（一个项目一套），在「项目 → 主机监控」页底部配置：
+  登录用户名 + 密码，**或**服务端上一个私钥文件路径。
+- 库里 `host_credential.password_enc` / `key_path_enc` 都是**密文**
+  （AES-256-GCM，AAD 绑 `record_id` + 项目 slug），与实例口令、飞书 webhook 共用同一把主密钥。
+- **两个字段的 AAD 不同**（`host_credential` vs `host_credential_key`）：把密文从一列搬到另一列
+  会**响亮地解密失败**，而不是"在私钥路径框里显示出一个密码"。所以**不要手工 UPDATE 这两列**。
+- 页面只显示「已设置 / 未设置 / 密钥不可读」三态，**不回显**；采集时解出的明文只作为实参传给
+  采集器，不写日志、不进 URL。
+
+### 8.1.1 主机级覆盖（两级回退，表 `host_credential_override`）
+
+- 项目级凭据仍是**默认**；个别机器需要不同账号时，在那台主机的**详情页**配"主机级覆盖"。
+- 生效规则：**覆盖非空就用覆盖，否则回退项目默认**；两处都没有则采集前报错（**一个请求都不发**）。
+- 覆盖**坏掉时不会回退**去用项目默认——那会以错误身份登录，比直接失败更难排查。
+- 覆盖的密文 AAD 绑了该主机的 ip，所以**不能**把 A 机的密文拷到 B 机（会解不开）。
+- 「本机覆盖」只有**一个**定义：覆盖里至少有一个非空密文（详情页的"生效来源"与列表页的
+  「本机凭据」标记用的是同一条规则，不会出现"详情说已覆盖、列表却没标记"）。
+- 停止巡检某台机器用列表页的**停用**（批量按钮勾一行即可）：停用后不采集、不进报告、
+  不计入磁盘告警；历史指标保留，列表/详情仍可查。批量按钮的"已停用 N 台"是**命中数**
+  （本来就停用的也计入），不是"这一次变化了几台"。
+
+### 8.2 私钥必须放在服务端
+
+`key_path_enc` 存的是**路径**，不是密钥内容。走密钥登录时：
+
+- 私钥文件必须在**服务端**（容器里就是挂进 `/etc/iims/` 或数据卷）且 `iims` 进程可读；
+- 容器内路径按 `docker-compose.yml` 的挂载写（见 §7.1 的卷布局）；
+- 权限收紧到 600、属主给运行用户；**不要把私钥放进数据卷里跟库一起备份**。
+- 本期**不做**浏览器上传私钥（那会引入"把私钥写进服务器"的额外权限面）。
+
+### 8.3 采集：为什么是同步的、上限在哪
+
+点「立即采集」是**同步**完成的，所以没有进度条、没有 SSE、也没有轮询端点。这依赖两条
+"快失败"设置（`iims_server/collector/ssh_collector.py` 的常量）：
+
+| 常量 | 默认 | 说明 |
+| --- | --- | --- |
+| `COLLECT_CONNECT_TIMEOUT` | 5 秒 | 连不上的主机 5 秒内出结果 |
+| `COLLECT_COMMAND_TIMEOUT` | 10 秒 | 单条远程命令（`top -bn1` 最慢） |
+| `COLLECT_BUDGET_SECONDS` | 120 秒 | 整轮总预算；用尽后**不再派发**新主机，未采集的以"超出本轮时间预算"上报 |
+| `COLLECT_MAX_WORKERS` | 20 | 并发 SSH 连接数 |
+
+典型值：60 台健康主机 ≈ 12–15 秒；60 台全不可达 ≈ 15 秒（5 秒超时 ÷ 20 并发 × 3 批）。
+**超过几百台请分批采集**（一次勾选太多会撞时间预算，页面上会如实显示哪几台没采完）。
+
+### 8.4 数据量与清理
+
+- 每次采集每台主机写 **13 行** `host_metrics`（一天一次 → 一年约 4.7 万行/台，SQLite 毫无压力）。
+- 查询走 `idx_metrics_scope_ip_time (scope, ip, collected_at)`，详情页默认只看最近 7 天。
+- **删主机时它的全部历史指标会一并删除**（`delete_asset` 在同一事务里做的；两张表之间
+  **没有**外键，别指望 CASCADE）。批量删除前页面会确认。
+- 想只清历史、留主机：直接 `DELETE FROM host_metrics WHERE collected_at < '<cutoff>'`
+  （先备份，见 §2）。
+- `host_assets.scope` 与 `host_credential.scope` 都 FK 到 `project(slug)`，删项目时会自动清掉。
+
+### 8.5 报告
+
+「下载报告」产出**自包含 HTML**（无外部资源、无 `<script>`），可以直接发给别人或存进飞书。
+文件名形如 `主机监控-<项目名>-<YYYYMMDD>.html`，项目名过 `core/report.py::safe_name_component`。
+
+---
+
+## 9. 单 worker 补充说明（容器化场景）
 
 Docker 化部署同样遵守"单 worker"硬约束：compose 只起一个 `iims` service，entrypoint 写死 `--workers 1`。

@@ -212,9 +212,93 @@ CREATE INDEX IF NOT EXISTS idx_membership_project ON membership(project_id);
 """
 
 
+# 0003：主机监控（S5）
+#
+# 说明：
+# - host_assets：主机资产表（scope = project_id，type/environment/notes 从 hosts.json 导入）；
+# - host_metrics：主机指标表（时序存储，支持历史对比和增长率计算）；
+# - scope 列 = project_id（与现有表一致，行级可见范围）。
+_M0003_MONITORING = """
+CREATE TABLE IF NOT EXISTS host_assets (
+  scope        TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+  ip           TEXT NOT NULL,
+  type         TEXT NOT NULL DEFAULT '未知',
+  environment  TEXT NOT NULL DEFAULT '未知',
+  notes        TEXT NOT NULL DEFAULT '',
+  updated_at   TEXT NOT NULL,
+  PRIMARY KEY (scope, ip)
+);
+
+CREATE TABLE IF NOT EXISTS host_metrics (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope        TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+  ip           TEXT NOT NULL,
+  metric       TEXT NOT NULL,
+  value        REAL,
+  text_value   TEXT,
+  collected_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_metrics_scope_ip_time ON host_metrics (scope, ip, collected_at);
+"""
+
+
+# 0004：主机 SSH 凭据（S5 Web 界面落地）
+#
+# 设计要点：
+# - 一条项目一行（PRIMARY KEY = scope），因为同一项目下多数主机用同一套凭据；
+# - password_enc / key_path_enc 都是加密串，走 secretstore，与 webhook 共用同一把主密钥；
+# - 留 updated_at 以便排查"什么时候改的"。
+_M0004_HOST_CREDENTIAL = """
+CREATE TABLE IF NOT EXISTS host_credential (
+  scope         TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+  username      TEXT NOT NULL DEFAULT 'root',
+  password_enc  TEXT NOT NULL DEFAULT '',
+  key_path_enc  TEXT NOT NULL DEFAULT '',
+  updated_at    TEXT NOT NULL,
+  PRIMARY KEY (scope)
+);
+"""
+
+
+# 0005：主机启用/停用 + 主机级 SSH 凭据覆盖（S5 后续）
+#
+# 说明：
+# - `ALTER TABLE … ADD COLUMN` 只能加**常量默认值**的列。`DEFAULT 1` 是刻意的：升级前没有
+#   "停用"概念，若默认 0，所有既有主机会在升级瞬间集体变"停用"，静默停掉线上巡检；
+# - `host_credential_override` 是**新表**，所以能建复合外键指向 `host_assets(scope, ip)`：
+#   删主机时覆盖行自动清掉（**依赖 `db.connect` 的 `PRAGMA foreign_keys=ON`**；关掉该 pragma 的
+#   连接不会级联。`db.connect` 是全仓唯一的连接入口，所以这条前提是结构上成立的）。
+#   `host_metrics` 没这个待遇是因为它是 v3 老表（SQLite 事后补外键
+#   要重建表），那边靠 DAO 显式删除——新表不该重复踩那个坑；
+# - 稀疏语义：**有行 = 覆盖，无行 = 回退 `host_credential`（项目级默认）**；
+# - 两个密文列的 AAD 由 DAO 按 `ip` 绑定（见 `dao/host_monitor.py` 的
+#   `override_password_record_id`），所以跨主机的密文搬运会响亮地解密失败。
+_M0005_HOST_ENABLED_AND_OVERRIDE = """
+ALTER TABLE host_assets ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;
+
+CREATE TABLE IF NOT EXISTS host_credential_override (
+  scope        TEXT NOT NULL,
+  ip           TEXT NOT NULL,
+  username     TEXT NOT NULL DEFAULT 'root',
+  password_enc TEXT NOT NULL DEFAULT '',
+  key_path_enc TEXT NOT NULL DEFAULT '',
+  updated_at   TEXT NOT NULL,
+  PRIMARY KEY (scope, ip),
+  FOREIGN KEY (scope, ip) REFERENCES host_assets(scope, ip) ON DELETE CASCADE
+);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
+    Migration(3, "monitoring", _wrap(3, "monitoring", _M0003_MONITORING)),
+    Migration(4, "host_credential", _wrap(4, "host_credential", _M0004_HOST_CREDENTIAL)),
+    Migration(
+        5,
+        "host_enabled_and_override",
+        _wrap(5, "host_enabled_and_override", _M0005_HOST_ENABLED_AND_OVERRIDE),
+    ),
 )
 
 #: 本程序支持的最高 schema 版本（降级保护用它比对）
