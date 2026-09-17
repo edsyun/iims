@@ -6,8 +6,17 @@
 > 1. **内网 HTTP**：iims **只 listen 80、不挂证书、不开 443**；HTTPS 终止由公司公网 nginx 在更外层承担。
 > 2. **监听地址由环境变量切**：`IIMS_LISTEN_HOST` / `IIMS_LISTEN_PORT`（CLI `--host/--port` 压过环境变量），本机裸跑默认 `127.0.0.1`、容器内 `0.0.0.0`。
 > 3. **`IIMS_COOKIE_SECURE` 环境变量**：内网 HTTP 设 `0`，浏览器才把会话 cookie 回传给 `http://localhost`。
-> 4. **CI 纳入本计划**：8 步中含 `.github/workflows/server.yml` + `wheel-cache.yml`。
+> 4. **CI 纳入本计划**：8 步中含 `.github/workflows/server.yml` + `wheel-cache.yml`（**后者已废弃**，见下方变更说明）。
 > 5. **去掉 nginx sidecar**（2026-09-16 用户拍板）：公司公网已有 nginx，本计划不再带 `nginx` service / 不再产 `deploy/nginx/iims.conf`；反代契约下沉到公司 nginx 配置。
+>
+> **⚠️ 2026-09-18 变更：本计划的"离线 wheels"部分已废弃。**
+> 原设计的"本地 `dist/wheels` + `--find-links` 离线构建"以及配套 CI 工作流
+> `.github/workflows/wheel-cache.yml` **均已移除**（commit `68c846e`）。原因：那份 wheels 目录
+> 被 gitignore、别人 clone 不到，构建行为随机器而异；且 pip 在 `--find-links` 里找不到时会
+> **静默回退联网**——"离线"从来没被真正保证过。
+> 现状：依赖由 builder 阶段直接从阿里云 PyPI 镜像**在线**安装，以
+> [`docs/dev/server-ops.md`](docs/dev/server-ops.md) §7.8.1 为准。
+> **下文凡提到 `dist/wheels` / `--find-links` / `wheel-cache.yml` 的段落都只是历史记录，不要照做。**
 >
 > 前序：
 > - [`docs/dev/server-ops.md`](docs/dev/server-ops.md)（S1 骨架：目录布局 / 密钥 / 备份 / nginx 反代契约 / 单 worker）
@@ -28,8 +37,8 @@
 8. 与现有规范的兼容性自检（AGENTS.md §2 九条 + server-ops.md §1–§6）
 9. 计划文档自身的"自检偏差记录"
 10. 完整执行顺序（一张表；总 8 步）
-11. CI 流水线（`server.yml` + `wheel-cache.yml`）
-12. CI 后的执行步骤（步骤 7-8）
+11. CI 流水线（`server.yml` + ~~`wheel-cache.yml`~~ 已废弃）
+12. CI 后的执行步骤（步骤 7-8；其中步骤 8 已废弃）
 
 ---
 
@@ -101,10 +110,12 @@ Compose 不提供 `startupProbe`，但 entrypoint 用 bash `until /readyz` 做"�
 
 容器内 `HEALTHCHECK CMD python -c "import urllib.request,sys; r=urllib.request.urlopen('http://127.0.0.1:8642/healthz',timeout=2); sys.exit(0 if r.status==200 else 1)"`。**注意**：`-w` / `-W` 等可调参数留给 entrypoint 写日志。
 
-### 1.6 为什么镜像里不带离线 wheel 卷
+### 1.6 为什么镜像里不带离线 wheel 卷（**该机制已于 2026-09-18 整体移除**）
 
 - 当前 `[server]` extra 全部纯 Python（`fastapi / uvicorn / jinja2 / apscheduler / itsdangerous / python-multipart`），`pip install --no-index` 已能命中已存在的 `pip.conf` / `--find-links`；CI 多架构镜像膨胀（arm64 + amd64 各一份 wheel 卷 ≈ 30 MB × 2）。
-- 离线 wheel **保留在 `dist/wheels/`**（已存在约定），**不进镜像**；Dockerfile 里只 `pip install -e '.[server]'` 走 PyPI；离线场景在 CI 步骤里走 `--find-links dist/wheels`。
+- ~~离线 wheel 保留在 `dist/wheels/`~~ **（2026-09-18 已废弃）**：该目录、Dockerfile 里的
+  `--find-links=/wheels` 与 CI 工作流都已移除，依赖改由 Dockerfile 直接从阿里云 PyPI 安装
+  （见顶部变更说明与 `server-ops.md` §7.8.1）。
 - CI 多架构镜像在 `linux/amd64` 与 `linux/arm64` 间切，先 `pip download` 到本地再 COPY 进镜像，避免两个架构 wheel 在同一层混乱。
 
 ---
@@ -163,7 +174,7 @@ def _serve_port(args) -> int:
 - Base：`FROM python:3.11-slim`；首次动作 `RUN apt-get update && apt-get install -y --no-install-recommends tzdata ca-certificates && rm -rf /var/lib/apt/lists/*`（`tzdata` 给 `Asia/Shanghai`，`ca-certificates` 给 PyPI https）。
 - `ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 TZ=Asia/Shanghai LANG=C.UTF-8 PIP_DISABLE_PIP_VERSION_CHECK=1`。
 - 工作目录 `/app`；先 `COPY pyproject.toml`，再 `COPY iims iims` 与 `COPY iims_server iims_server`（**分两次 COPY** 利用构建缓存：改代码不必重装依赖）。
-- 安装：`RUN pip install -e '.[server]'`；如未来 CI 引入离线 wheel 卷则改为 `pip install --no-index --find-links=/wheels -e '.[server]'`，并在 `Dockerfile` 顶部留注释说明切点。
+- 安装：`RUN pip install -e '.[server]'`；~~如未来 CI 引入离线 wheel 卷则改为 `pip install --no-index --find-links=/wheels -e '.[server]'`，并在 `Dockerfile` 顶部留注释说明切点~~（**离线 wheel 卷机制已于 2026-09-18 移除，勿再加回**；实际实现用 `--prefix=/install` 而非 `-e`，见 `Dockerfile`）。
 - **不以 root 运行**：`RUN useradd --create-home --shell /bin/bash --uid 10001 iims`；后段 `USER iims`；目录权限用 `chown -R iims:iims /app`，但**不 chown 挂载点**（避免 entrypoint 在只读 volume 上失败）。
 - `EXPOSE 8642`（文档性，不实际发布）。
 - `ENTRYPOINT ["/app/docker-entrypoint.sh"]`；`CMD ["serve"]`。
@@ -424,7 +435,7 @@ docker run --rm iims-server:dev python -m iims_server --version
 - 镜像 < 300 MB。
 - `python -m iims_server --version` 在容器内输出版本号（验证 `pyproject.toml` 的 `dynamic = ["version"]` 在容器里也走通）。
 
-**风险**：构建时 `pip install -e .` 会拉 PyPI；离线 CI 需要换 `--find-links`，写在 Dockerfile 注释里。
+**风险**：构建时 `pip install '.[server]'` 会拉 PyPI（源是阿里云镜像）；~~离线 CI 需要换 `--find-links`~~ **该机制已于 2026-09-18 移除**。
 
 ### 步骤 4：entrypoint + compose（单 service）
 
@@ -653,7 +664,7 @@ curl -s http://127.0.0.1:8642/healthz     # 期望: ok
 | --- | --- |
 | **`HEALTHCHECK` 写错把活容器标 unhealthy** | `start_period=30s` 给足迁移时间；interval/timeout/retries 取保守值 |
 | **证书到期** | 公司 nginx 证书续期（运维侧 acme.sh / 公司 CA）；与本计划仓库无关 |
-| **`pip install -e '.[server]'` 在容器内拉 PyPI 失败** | 离线 wheel 卷用 `--find-links`；CI 步骤保留这条切点的注释 |
+| **`pip install '.[server]'` 在容器内拉 PyPI 失败** | 构建机需能访问 `mirrors.aliyun.com`（`Dockerfile` 已带 `--retries 5 --timeout 120`）；~~离线 wheel 卷用 `--find-links`~~ 该机制已于 2026-09-18 移除 |
 
 ---
 
@@ -722,7 +733,7 @@ CI 在第 11-12 章落地，本节保留分工总览。
 | `docs/dev/`（新建 `server-deploy-docker.md`） | **可选**：长篇 Dockerfile/compose 反模式与 FAQ；**本计划不强制**，留作 S6+ 后补的 FAQ | — |
 | `docs/2026-09-16-docker-deployment-plan.md` | 本计划文档（自指） | `ls docs/2026-09-16-docker-deployment-plan.md` |
 | `.github/workflows/server.yml`（新增，见第 11 章） | CI-A + CI-B + CI-C 三段流水线 | `act -j buildx` 本地复跑；查看 GH Actions 列表 |
-| `.github/workflows/wheel-cache.yml`（新增，见第 11 章） | CI-D：离线 wheel 缓存 | push 到 develop 时 actions/cache 命中 |
+| ~~`.github/workflows/wheel-cache.yml`（新增，见第 11 章）~~ **已删除** | 原 CI-D：离线 wheel 缓存 | 2026-09-18 随离线 wheels 机制一并移除（commit `68c846e`） |
 
 ---
 
@@ -777,7 +788,7 @@ CI 在第 11-12 章落地，本节保留分工总览。
 | 5 | `scripts/smoke_docker.py`（新增） | `smoke_docker.py` 29/29 通过 | 1 commit |
 | 6 | `docs/dev/server-ops.md`（新增 §7）；`AGENTS.md` §6（追加命令）；`docs/2026-09-16-docker-deployment-plan.md`（新增） | grep 关键字、文档可链 | 1 commit |
 | 7 | `.github/workflows/server.yml`（新增，CI-A + CI-B + CI-C） | push 到 develop → CI-A + CI-B 全绿；手动 tag → CI-C 推送 GHCR | 1 commit |
-| 8 | `.github/workflows/wheel-cache.yml`（新增，CI-D） | push 到 develop → actions/cache 命中；首次构建写缓存键 | 1 commit |
+| ~~8~~ | ~~`.github/workflows/wheel-cache.yml`（新增，CI-D）~~ **已删除** | 2026-09-18 移除（commit `68c846e`）；前面 7 步不受影响 | — |
 
 **总提交数：8**；每步独立可回滚。
 
@@ -932,7 +943,11 @@ release:
           docs/2026-09-16-docker-deployment-plan.md
 ```
 
-### 11.2 `.github/workflows/wheel-cache.yml`（CI-D）
+### 11.2 `.github/workflows/wheel-cache.yml`（CI-D）—— **已废弃，勿实现**
+
+> 2026-09-18：该工作流与离线 wheels 机制已整体移除（commit `68c846e`）。它当年也**没有任何
+> 工作流消费**其缓存，本仓 remote 又是 `git.tcc-cloud.com`（非 GitHub），`.github/workflows/`
+> 本来就跑不起来。下面内容仅作历史记录。
 
 **触发**：`pull_request` / `push`（`develop`）。
 
@@ -1006,7 +1021,9 @@ act -j docker           # 跑 docker job
 - `docker` job 构建成功，镜像 < 300 MB，`smoke_docker.py` 29/29；
 - 一次模拟 tag（`git tag v0.0.0-test && git push origin v0.0.0-test`）验证 release job 可触发并生成 draft release（不真推镜像）。
 
-### 步骤 8：wheel 缓存流水线（`wheel-cache.yml`）
+### 步骤 8：wheel 缓存流水线（`wheel-cache.yml`）—— **已废弃，勿执行**
+
+> 2026-09-18：该流水线已随离线 wheels 机制删除（commit `68c846e`），本步作废。
 
 **改动**：
 1. 新建 `.github/workflows/wheel-cache.yml`（见 §11.2）。
@@ -1116,7 +1133,8 @@ compose `ports: 127.0.0.1:8642:8642`、healthcheck 探针、`scripts/smoke_docke
 
 ### 13.9 有意不改（记下触发条件）
 
-- **CI 工作流（步骤 7-8）未在本机验证**：`.github/workflows/{server,wheel-cache}.yml` 已按 §11 写好，
+- **CI 工作流（步骤 7）未在本机验证**：`.github/workflows/server.yml` 已按 §11 写好，
   但 GitHub Actions 只能在远端跑（本机无 runner）。已做的只有静态检查（YAML 可解析、job/step 与 §11.3 契约对齐）。
+  （原步骤 8 的 `wheel-cache.yml` 已于 2026-09-18 随离线 wheels 机制删除。）
 - **公司 nginx 的透传**仍属运维侧契约（§4.3 已声明不在本步骤验收）。
 - `serve` 子命令的 CLI 默认端口保持 8000（裸机契约），容器由 entrypoint 用 8642 覆盖。

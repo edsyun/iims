@@ -207,7 +207,8 @@ packages = [
 ]
 ```
 
-`server` extra 补 `"paramiko>=3.4"`（并同步 Docker 的离线 wheels 下载清单）。
+`server` extra 补 `"paramiko>=3.4"`（当时还要同步 Docker 的离线 wheels 下载清单；该清单与离线构建
+已于 2026-09-18 整体移除，commit `68c846e`，不再需要同步）。
 
 `setup.py` 的 `version="0.4.0"` 必须去掉，或改为**从 `iims/__init__.py` 读文本**：
 `AGENTS.md` §2.7 只允许一个来源。若 Docker 构建期确实需要兜底，就
@@ -531,7 +532,7 @@ IP（**新增时必填、编辑时只读**——IP 是 `host_assets` 主键的�
 
 | 风险 | 应对 |
 | --- | --- |
-| `paramiko` 缺依赖声明（M11 实测） | 加进 `server` extra，同步 Docker 离线 wheels 清单与 `server-ops.md`；否则离线部署 `ImportError` |
+| `paramiko` 缺依赖声明（M11 实测） | 加进 `server` extra 并同步 `server-ops.md`；否则部署后 SSH 采集 `ImportError`（"同步 Docker 离线 wheels 清单"已随该机制于 2026-09-18 移除而作废） |
 | `known_hosts` / agent 行为 | 已用 `AutoAddPolicy`（TOFU）。**在 `pitfalls.md` 写明这是有意取舍**，并给出"主机换机后 host key 变了"的处理办法 |
 | 采集耗时长 | §6.4 的预算 + 快失败超时；不做进度条 |
 | 大批量删除主机 | 批量删除前 `confirm` 明示"将连同 N 条历史指标一起删除"，文案里给条数 |
