@@ -7,8 +7,9 @@
 
 ### 1.1 预下载离线 wheels（首次 / 改依赖后必做）
 
-> **目的**：让 `docker build` 完全离线命中本地 wheels，不去 PyPI 拉（国内网络不稳）。
-> **数量**：服务端 28 个 wheel（cp311，macOS arm64 通用 2.0 格式，Linux manylinux 同存）。
+> **目的**：让 `docker build` 命中本地 wheels，不去 PyPI 拉（国内网络不稳）。
+> **数量**：服务端依赖闭包实测 **32 个 wheel / 约 9.8 MB**（cp311；macOS arm64 与 Linux manylinux 的包各自需要）。
+> 另外还要 `setuptools` / `wheel` 作**构建后端**——Dockerfile 装的是本地源码，pip 会先建隔离环境装后端。
 
 ```bash
 # 必须在 .venv311 里跑（Python 3.11 与镜像 cp311 对齐）
@@ -18,9 +19,16 @@
     fastapi uvicorn jinja2 'apscheduler>=3.10,<4' \
     itsdangerous python-multipart requests certifi \
     PyMySQL redis 'cryptography>=45' \
-    paramiko bcrypt pynacl
+    paramiko bcrypt pynacl setuptools wheel
+#    paramiko 是主机监控（S5）的 SSH 采集依赖，bcrypt / pynacl / invoke 是它的传递依赖；
+#    漏了任何一个，构建**不会失败**，而是静默联网去补——"是否真离线"要靠下面这条自检：
 
-ls dist/wheels/*.whl | wc -l    # 应输出 28
+# 自检（--no-index 禁网，缺包会直接报出来）
+.venv311/bin/python -m pip install --no-index --find-links=dist/wheels --dry-run \
+    --no-build-isolation --ignore-installed '.[server]'
+# 三个参数都不能省：--no-index 禁网；--no-build-isolation 免得卡在构建后端；
+# --ignore-installed 免得被"本机已经装好了"骗成假通过（少了它必然假通过）。
+# 报 "Could not find a version…" 就是还缺包，缺哪个补哪个。
 ```
 
 ### 1.2 Docker 守护进程
@@ -138,7 +146,7 @@ print('详情/采集/报告 ✓')
 
 # 4.5 单元测试
 .venv311/bin/python -m pytest -q --ignore=tests/test_ui.py
-# 期望: 1555 passed
+# 期望: 1577 passed
 ```
 
 ## 5. 日常运维
@@ -214,7 +222,7 @@ docker compose down -v               # ⚠️ 删卷（清掉 iims.db + secret.k
 | `/healthz` 200 但 `/readyz` 503 | `docker compose exec iims python -m iims_server doctor` | 看哪项 ✗：数据目录不可写 / 密钥权限不是 0600 / 库 schema 落后 |
 | 登录后 303 回 `/login` | `docker compose exec iims grep IIMS_COOKIE_SECURE /proc/1/environ` | 内网 HTTP 必须设 `IIMS_COOKIE_SECURE=0` |
 | 端口冲突 | `ss -tlnp | grep ':8642'` 或 `lsof -i :8642` | 改 `compose.yml` 的 `ports:` 前半段（**不要**改后半段，那是容器内端口） |
-| `pip install` 失败：超时 | `docker build` 时仍走外网 | 检查 `dist/wheels/` 是否齐全（28 个），缺哪个补哪个 |
+| `pip install` 失败：超时 | `docker build` 时仍走外网 | `dist/wheels/` 不齐（**别数个数**）：跑 §1.1 那条 `--no-index` 自检，缺哪个补哪个 |
 | 镜像 > 300 MB | `docker history iims-server:dev --no-trunc` | 当前 286 MB 已合规；超过即触发优化策略见 §7.8.4 |
 
 ## 7. 反代契约（公司 nginx 同机部署）
@@ -257,7 +265,7 @@ server {
 | 决策 | 来源 | 为什么 |
 | --- | --- | --- |
 | 单 service（无 nginx sidecar） | `docs/2026-09-16-docker-deployment-plan.md` §1.3 | 公司已有 nginx；sidecar 重复建设 |
-| 多阶段构建 | `Dockerfile` 第 28-67 / 69-102 行 | 删 `pip` / `setuptools` / `wheel` 约 12 MB；目标 286 MB |
+| 多阶段构建 | `Dockerfile` 第 37、79 行 | 构建期产物不进最终镜像（实测 361MB → 286MB）；`pip` / `setuptools` **仍来自基础镜像**，没被删掉 |
 | 双独立 volume | `docker-compose.yml` + `server-ops.md` §1 | 拷走数据无法解密；密钥与数据两条独立边界 |
 | 端口 8642 | `server-ops.md` §7.3 | 2026-09-16 用户决议；宿主 8000 被占用 |
 | 单 worker | `iims_server/cli.py` `serve` 子命令 | SQLite 单写者 + S4 进程内调度器 |

@@ -205,19 +205,34 @@ docker compose exec iims grep -E 'IIMS_COOKIE_SECURE' /proc/1/environ  # 登录�
     --retries 5 --timeout 120 \
     -d dist/wheels \
     fastapi uvicorn jinja2 'apscheduler>=3.10,<4' \
-    itsdangerous python-multipart requests certifi PyMySQL redis 'cryptography>=45'
+    itsdangerous python-multipart requests certifi PyMySQL redis 'cryptography>=45' \
+    paramiko bcrypt pynacl setuptools wheel
+#    · paramiko 是主机监控（S5）的 SSH 采集依赖，就写在 pyproject 的 [server] 里；
+#      bcrypt / pynacl / invoke 是它的传递依赖——漏了它们，构建会**静默联网**去补。
+#    · setuptools / wheel 是**构建后端**：Dockerfile 装的是本地源码 `'.[server]'`，
+#      pip 会先建隔离环境装构建后端；不预下载它们，`--no-index` 必然失败。
+#    运行时闭包实测 **32 个 wheel / 约 9.8 MB**；本命令还额外下 setuptools / wheel（构建后端），
+#    所以 `ls dist/wheels/*.whl | wc -l` 会比 32 多一些——**别背数字，跑下面第 2 步自检**。
 
-# 2) 验证 wheels 目录有约 28 个 .whl 文件
-ls dist/wheels/*.whl | wc -l      # 应输出 ~28
+# 2) 自检：wheels 够不够离线构建（**别背数量**，依赖一变数量就变）
+.venv311/bin/python -m pip install --no-index --find-links=dist/wheels --dry-run \
+    --no-build-isolation --ignore-installed '.[server]'
+#    三个参数都不能省：--no-index 禁网；--no-build-isolation 免得卡在构建后端；
+#    --ignore-installed 免得被"本机已经装好了"骗成假通过（少了它必然假通过）。
+#    报 "Could not find a version that satisfies…" 就是还缺包，缺哪个补哪个。
 
-# 3) 构建并启动（首次约 1-3 分钟，取决于网络）
+# 3) 构建并启动（首次约 1-3 分钟）
 docker compose up -d --build
+#    是否真离线：看 build 日志里有没有 "Downloading"；有就是回退到阿里云了
 ```
 
 **为什么需要 wheels**：
-- `Dockerfile` 第 49 行用 `pip install --find-links=/wheels '.[server]'`，**优先查本地 wheels**，找不到才回退 PyPI
-- 完全离线时，去掉 `--find-links` 后面的镜像行即可
-- `setup.py` 提供静态版本号作为后备（pyproject.toml 的 `attr = "iims.__version__"` 在构建时要求 `iims` 已存在）
+- `Dockerfile` 第 64-69 行用 `pip install --find-links=/wheels '.[server]'`，**优先查本地 wheels**，找不到才回退 PyPI
+- wheels 不完整时**构建不会失败**：pip 会静默回退到 `PIP_INDEX_URL`（阿里云）下载。
+  所以"到底离不离线"只能靠上面第 2 步自检，不能靠"构建成功"来判断
+- 版本号唯一来源是 `iims/__init__.py` 的 `__version__`；`pyproject.toml` 用 `dynamic = ["version"]`
+  + `attr = "iims.__version__"` 读它，所以 `iims` 包必须和 `pyproject.toml` 一起 COPY 进 builder。
+  仓库里**没有 `setup.py`**，也别加——AGENTS.md §7 禁止出现第二个版本号来源
 
 #### 7.8.2 日常构建（缓存命中，秒级完成）
 
@@ -258,30 +273,33 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='NewPass!' iims \
 
 | 策略 | 实现位置 | 效果 |
 | --- | --- | --- |
-| apt 源换阿里云 | Dockerfile 第 30-31 行 | 避开 `deb.debian.org` 超时 |
-| pip 阿里云镜像 + 本地 wheels 双保险 | Dockerfile 第 38-43、55-60 行 | 网络抖动时仍可装 |
-| 源代码与 pyproject.toml 同层 COPY | Dockerfile 第 48-51 行 | 避免 `iims.__version__` 解析失败 |
-| 安装用 `--find-links` 优先本地 | Dockerfile 第 58 行 | 命中本地 wheel 即跳过网络 |
-| `--no-cache-dir` + `--no-compile` | Dockerfile 第 55 行 | 不留 pip 缓存层、不写 `.pyc` |
-| **多阶段构建**（builder → runtime） | Dockerfile 第 28-67、69-102 行 | pip / setuptools / wheel 不进最终镜像（最终 286 MB） |
-| 清理 `__pycache__` / `tests` / `*.pyc` | Dockerfile 第 64-67 行 | 省 ~40 MB；运行时压根用不到测试集 |
-| 安装到独立 prefix `/install` 后再 COPY | Dockerfile 第 59、86 行 | 装包与运行解耦，运行时镜像白净 |
+| apt 源换阿里云 | Dockerfile 第 40-44 行 | 避开 `deb.debian.org` 超时 |
+| pip 阿里云镜像 + 本地 wheels 双保险 | Dockerfile 第 46-51、64-69 行 | 网络抖动时仍可装 |
+| 源代码与 pyproject.toml 同层 COPY | Dockerfile 第 56-59 行 | 避免 `iims.__version__` 解析失败 |
+| 安装用 `--find-links` 优先本地 | Dockerfile 第 67 行 | 命中本地 wheel 即跳过网络 |
+| `--no-cache-dir` + `--no-compile` | Dockerfile 第 64 行 | 不留 pip 缓存层（旧版 ~16 MB）、不写 `.pyc` |
+| **多阶段构建**（builder → runtime） | Dockerfile 第 37、79 行 | 构建期产物不进最终镜像（实测 361MB → 286MB）；**pip / setuptools 仍来自基础镜像**（~11.7 MB、`pip --version` 可用），不是被多阶段删掉的 |
+| 清理 `__pycache__` / `tests` / `*.pyc` | Dockerfile 第 73-76 行 | site-packages 69 MB → 51 MB；运行时压根用不到测试集 |
+| 安装到独立 prefix `/install` 后再 COPY | Dockerfile 第 68、96 行 | 装包与运行解耦，运行时镜像白净 |
 
 **再次构建时间对比**（2026-09 重新打包实测）：
-- 首次构建：~3 分钟（含 apt、pip 下载，约 35 MB wheels 解压 + 安装）
+- 首次构建：~3 分钟（含 apt 与 pip 安装；`dist/wheels` 里 32 个 wheel 共约 9.8 MB，装完展开约 40 MB）
 - 改代码再次构建：~0.4 秒（全部 CACHED）
 - 改 pyproject.toml 后再次构建：~30 秒（builder 阶段仅重装依赖，runtime 阶段全部命中缓存）
 - 改 Dockerfile 后再次构建：~1-2 分钟（runtime 基础层失效）
 
-**镜像体积分布**（2026-09 重新打包实测，**目标 < 300 MB，实测 286 MB**）：
-- `python:3.11-slim` 基础层：~120 MB
-- `cryptography/_rust.abi3.so`：~13 MB（Rust 编译产物，**不能删**）
-- `pydantic_core`（`.so`）：~4.3 MB
-- `paramiko` + `bcrypt` + `pynacl`：~5 MB
-- 其余（fastapi / starlette / jinja2 / apscheduler / itsdangerous / uvicorn / requests / redis / PyMySQL / certifi / typing-extensions / click / h11 / anyio / pydantic / markupsafe / tzlocal）：~20 MB
+**镜像体积**（2026-09 实测，**目标 < 300 MB，实测 286 MB**——`docker images` 口径）：
+- 多阶段相对旧单阶段的 361 MB 省了 **75 MB**（`docker inspect .Size` 口径 91.7 MB → 62.2 MB）。
+  省下的是 **pip 缓存层（旧版 `--cache-dir` 留了 ~16 MB）、`*.pyc`、以及不再留在镜像里的 `/wheels`（8.6 MB）**。
+- `python:3.11-slim` 基础层：~222 MB（**已含**基础镜像自带的 `pip` ~8 MB + `setuptools` ~3.4 MB。
+  多阶段**不会**删掉它们——实测最终镜像里 `pip --version` 可用，所以别按"多阶段就没有 pip"去估体积）
+- 依赖 site-packages：~40 MB，其中 `cryptography/_rust.abi3.so` ~13 MB（Rust 编译产物，**不能删**）、
+  `pydantic_core`（`.so`）~4.3 MB、`paramiko` + `bcrypt` + `pynacl` ~5 MB，其余（fastapi / starlette / jinja2 /
+  apscheduler / itsdangerous / uvicorn / requests / redis / PyMySQL / certifi / typing-extensions / click /
+  h11 / anyio / pydantic / markupsafe / tzlocal）：~18 MB
 - 业务包 `iims` / `iims_server` 源码：~2 MB
-- 其它（apt tzdata + ca-certificates、entrypoint、用户、locale）：~10 MB
-- **删掉**：`pip` ~8 MB、`setuptools` ~3.5 MB、`wheel` ~0.1 MB（多阶段 builder 不进 runtime）、`__pycache__` / `*.pyc` ~3 MB、各 wheel 的 `tests/` 子树 ~5 MB
+- 其它（apt tzdata + ca-certificates、entrypoint、非 root 用户、locale）：~10 MB
+- **不占最终镜像体积**（都在 builder 阶段，没被 COPY 过来）：pip 缓存层、各 wheel 的 `tests/` 子树、`*.pyc`
 
 ---
 
