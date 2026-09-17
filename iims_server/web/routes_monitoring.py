@@ -43,6 +43,8 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 
 from iims.core.report import safe_name_component
 
+from iims_server import scheduler
+
 from .. import host_collect, host_csv, rbac, secretstore
 from ..collector.ssh_collector import (
     COLLECTION_COMMANDS,
@@ -524,6 +526,17 @@ def _growth_rows(snapshots: list[tuple[str, dict[str, Any]]]) -> list[dict[str, 
 # ---------- 列表页 ----------
 
 
+def _schedule_view(scope: Scope, conn: sqlite3.Connection, project_id: str) -> dict[str, Any]:
+    """定时采集卡片的上下文：配置 + 上次结果 + 下次预计（**不含任何密文**）。"""
+    view = projects_dao.schedule_view(scope, conn, project_id)
+    view["next_run"] = (
+        scheduler.next_run_at(view["time"], datetime.now().astimezone())
+        if view["enabled"]
+        else None
+    )
+    return view
+
+
 def _list_page(
     request: Request,
     conn: sqlite3.Connection,
@@ -582,6 +595,7 @@ def _list_page(
             host_dao.latest_collected_at(scope, conn, project.slug)
         ),
         credential=_credential_view(scope, conn, project.slug),
+        schedule=_schedule_view(scope, conn, project.slug),
         threshold=HOST_DISK_WARN_PERCENT,
         host_types=HOST_TYPES,
         host_environments=HOST_ENVIRONMENTS,
@@ -603,6 +617,7 @@ def monitoring_page(
     imported: str = "",
     added: str = "",
     updated: str = "",
+    schedule: str = "",
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
@@ -616,6 +631,8 @@ def monitoring_page(
         message = f"{_BATCH_ACTIONS[batch]} {hits or '0'} 台主机"
     elif imported == "ok":
         message = f"导入完成：新增 {added or '0'} 台，更新 {updated or '0'} 台"
+    elif schedule == "ok":
+        message = "定时采集配置已保存"
 
     return _list_page(request, conn, scope, project, message=message)
 
@@ -1429,6 +1446,57 @@ def run_collect(
         ip=deps.client_ip(request),
     )
     return _collect_page(request, conn, scope, project, outcomes=outcomes, selected=selected)
+
+
+@router.post("/projects/{project_id}/monitoring/schedule", dependencies=_REQUIRE_EDIT)
+def save_schedule(
+    request: Request,
+    project_id: str,
+    schedule_enabled: str = Form(""),
+    schedule_time: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """保存"定时采集"的开关与时刻（``EDIT_PROJECT``，与 role 表里 project_admin
+    的"项目内的…调度…配置"一致）。
+
+    时刻在这里**先校验一次**（DAO 还会再挡一次）：非法值要给用户一行中文说明，
+    而不是把坏值写进库——坏值落库的表现是"开关开着但永远不跑"。
+    """
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    enabled = schedule_enabled not in ("", "0", "false", "False")
+    time_text = (schedule_time or "").strip() or "02:00"
+    if not projects_dao.SCHEDULE_TIME_RE.match(time_text):
+        # DAO 的 `set_schedule_config` 同样校验（纵深防御）：路由这层先挡，是为了给用户
+        # 中文说明并**原地 200 重渲染**，而不是让越界的坏值落库成"开着但永不触发"。
+        return _list_page(
+            request, conn, scope, project,
+            error=f"时刻格式必须是 HH:MM（24 小时制）：{time_text}",
+        )
+
+    projects_dao.set_schedule_config(
+        scope, conn, project_id, enabled=enabled, time=time_text
+    )
+    audit_dao.record(
+        conn,
+        action="set_collect_schedule",
+        user_id=user.id,
+        object_type="project",
+        object_id=project_id,
+        project_id=project_id,
+        # 只记结构事实，绝不放任何凭据
+        detail={"enabled": enabled, "time": time_text},
+        ip=deps.client_ip(request),
+    )
+    return RedirectResponse(
+        f"/projects/{project_id}/monitoring?schedule=ok", status_code=303
+    )
 
 
 # ---------- 详情页 ----------

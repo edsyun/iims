@@ -531,7 +531,7 @@ _EXPECTED_WRITE_PATHS = frozenset(
         "/projects/{project_id}/instances/batch",
         "/projects/import",
         "/projects/import/{token}",
-        # S5 主机监控：8 条写路由。
+        # S5 主机监控：9 条写路由。
         "/projects/{project_id}/monitoring/credential",
         "/projects/{project_id}/monitoring/hosts",
         "/projects/{project_id}/monitoring/hosts/import",
@@ -541,6 +541,7 @@ _EXPECTED_WRITE_PATHS = frozenset(
         # S5+：主机级凭据覆盖（保存 / 清除是**同一条**路由的两个 action）。
         "/projects/{project_id}/monitoring/hosts/{ip}/credential",
         "/projects/{project_id}/monitoring/collect",
+        "/projects/{project_id}/monitoring/schedule",
     }
 )
 
@@ -636,6 +637,10 @@ def _form_for(path: str, world: dict) -> dict:
             "action": "save", "username": "evil", "password": "evil-ssh-pw", "key_path": "",
         },
         "/projects/{project_id}/monitoring/collect": {"ip": ["10.0.0.9"]},
+        # S4 定时采集：越权者提交一个"看起来会成功"的启用表单。
+        "/projects/{project_id}/monitoring/schedule": {
+            "schedule_enabled": "1", "schedule_time": "03:15",
+        },
     }
     assert path in forms, f"新增的写路由 {path} 没有对应的表单字段：请补进 _form_for"
     return forms[path]

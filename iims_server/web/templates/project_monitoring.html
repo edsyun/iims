@@ -35,6 +35,35 @@
 </section>
 
 <section class="card">
+  <h2>定时采集</h2>
+  {# ⚠️ 这是**顶层**表单：本页表格里每行都有自己的删除表单，任何嵌套都会被
+     tests/test_server_web_nested_forms.py 的扫描抓到。 #}
+  <form method="post" action="/projects/{{ project.slug }}/monitoring/schedule" class="form grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>
+      <input type="checkbox" name="schedule_enabled" value="1" {% if schedule.enabled %}checked{% endif %}>
+      启用每天定时采集
+    </label>
+    <label>
+      执行时刻
+      <input type="time" name="schedule_time" value="{{ schedule.time }}" required>
+    </label>
+    <button type="submit">保存</button>
+  </form>
+  <p class="muted">
+    每天到点对<b>已启用</b>的主机采集一次；服务器在预定时刻没运行就<b>跳过那一次</b>（不补跑）。
+  </p>
+  <p class="muted">
+    上次定时执行：
+    {% if schedule.last_run_at %}
+      {{ schedule.last_run_at }}（成功 {{ schedule.last_ok }} / 失败 {{ schedule.last_failed }}）
+      {% if schedule.last_error %}<br>失败原因：{{ schedule.last_error }}{% endif %}
+    {% else %}还没跑过{% endif %}
+    {% if schedule.next_run %}<br>下次预计：{{ schedule.next_run.strftime("%Y-%m-%d %H:%M") }}{% endif %}
+  </p>
+</section>
+
+<section class="card">
   <h2>SSH 凭据（项目级）</h2>
   {# 三态：**先判 configured/readable，再判原因**。反过来的话，一个恰好等于文案的真口令
      会被显示成"未设置"（`project_detail.html` 的 webhook 部分有同款注释）。

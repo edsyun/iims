@@ -2149,3 +2149,70 @@ def test_disabled_host_still_shows_its_own_metrics_on_its_detail_page(
     assert "23.5" in detail.text, "停用主机的历史指标在详情页必须仍然可见"
     assert "已停用" in detail.text
     assert _IP not in compare.text, "停用主机不该出现在对比页"
+
+
+def test_schedule_card_renders(server_client, server_admin, world, login):
+    _login(server_client, login)
+    page = server_client.get(f"/projects/{world['slug']}/monitoring")
+    assert page.status_code == 200
+    assert "定时采集" in page.text
+    assert 'action="/projects/%s/monitoring/schedule"' % world["slug"] in page.text
+
+
+def test_schedule_post_saves_and_audits(server_client, server_admin, world, login):
+    _login(server_client, login)
+    slug = world["slug"]
+    token = _csrf(server_client, slug)
+    response = server_client.post(
+        f"/projects/{slug}/monitoring/schedule",
+        data={"csrf_token": token, "schedule_enabled": "1", "schedule_time": "03:15"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+
+    conn = db.connect(paths.db_file())
+    try:
+        view = projects_dao.schedule_view(all_scope(), conn, slug)
+        actions = [
+            row["action"]
+            for row in conn.execute(
+                "SELECT action FROM audit_log WHERE project_id = ? ORDER BY at", (slug,)
+            )
+        ]
+    finally:
+        conn.close()
+    assert view["enabled"] is True and view["time"] == "03:15"
+    assert "set_collect_schedule" in actions
+
+
+def test_schedule_post_rejects_bad_time(server_client, server_admin, world, login):
+    _login(server_client, login)
+    slug = world["slug"]
+    token = _csrf(server_client, slug)
+    response = server_client.post(
+        f"/projects/{slug}/monitoring/schedule",
+        data={"csrf_token": token, "schedule_enabled": "1", "schedule_time": "25:99"},
+    )
+    assert response.status_code == 200
+    assert "HH:MM" in response.text
+
+    conn = db.connect(paths.db_file())
+    try:
+        assert projects_dao.schedule_view(all_scope(), conn, slug)["enabled"] is False
+    finally:
+        conn.close()
+
+
+def test_schedule_form_is_top_level(server_client, server_admin, world, login):
+    """新卡片必须是**顶层**表单（表格里的行内删除表单已经各自是顶层表单了）。
+
+    `scan_form_nesting` 返回的是 `FormScan`（`max_depth` / `actions` …），
+    **不是**字符串列表——所以要取 `.actions`，并顺带钉住 `max_depth == 1`。
+    """
+    from tests.test_server_web_nested_forms import scan_form_nesting
+
+    _login(server_client, login)
+    page = server_client.get(f"/projects/{world['slug']}/monitoring")
+    scan = scan_form_nesting(page.text)
+    assert scan.max_depth == 1
+    assert f"/projects/{world['slug']}/monitoring/schedule" in scan.actions
