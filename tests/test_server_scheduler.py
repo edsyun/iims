@@ -1,8 +1,8 @@
 # tests/test_server_scheduler.py
 """S4 调度器：定时采集的到期判定与下次时刻。
 
-**本文件只测纯函数** `due_projects` / `next_run_at`：不连网、不连 SSH、不碰真实时钟
-（AGENTS.md §2 第 2 条）。
+**本文件只测纯函数** `due_projects` / `next_run_at` 与模块级共享采集锁：不连网、
+不连 SSH、不碰真实时钟（AGENTS.md §2 第 2 条）。
 """
 
 from __future__ import annotations
@@ -112,3 +112,35 @@ def test_next_run_at_today_and_tomorrow():
 
 def test_next_run_at_none_for_bad_time():
     assert scheduler.next_run_at("25:00", _now(2, 0)) is None
+
+
+def test_collection_lock_is_a_shared_plain_lock():
+    """锁必须是**模块级、可复用**的同一把：两路采集靠它互斥。
+
+    只钉"存在且是 threading 风格的锁"，不钉实现细节。
+
+    整段包在 ``try/finally`` 里：第二个断言若失败（典型是锁被误做成可重入，
+    那次 ``acquire`` 其实已经成功），单次 ``release`` 会留下未释放的计数、
+    污染后续用例。这里按"实际成功了几次"逐个释放，保证任何断言失败都不泄漏锁。
+    """
+    from iims_server import host_collect
+
+    lock = host_collect.COLLECTION_LOCK
+    acquired = 0
+    try:
+        first = lock.acquire(blocking=False)
+        if first:
+            acquired += 1
+        assert first is True
+
+        second = lock.acquire(blocking=False)
+        if second:
+            acquired += 1
+        assert second is False
+    finally:
+        for _ in range(acquired):
+            lock.release()
+
+    # 释放后必须还能用（证明是普通锁、且没被留在持有状态）
+    assert lock.acquire(blocking=False) is True
+    lock.release()

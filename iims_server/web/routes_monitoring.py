@@ -1401,7 +1401,10 @@ def run_collect(
         )
 
     try:
-        outcomes = host_collect.collect_hosts(scope, conn, project_id, selected)
+        # 与定时采集共用一把锁：两路同时写 `host_metrics` 会灌重复行（该表没有唯一索引）。
+        # 手动路径**阻塞获取**——用户点了「立即采集」就该等到结果，而不是被静默跳过。
+        with host_collect.COLLECTION_LOCK:
+            outcomes = host_collect.collect_hosts(scope, conn, project_id, selected)
     except host_collect.CredentialUnavailable as exc:
         # 200 重渲染（不是 303）：没有跳转目标语义，用户要就地看到"该去配凭据"
         return _collect_page(

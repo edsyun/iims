@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import threading
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable, Sequence
@@ -48,6 +49,16 @@ logger = logging.getLogger(__name__)
 
 #: 指标总数（页面上的 "13 个指标"）。从采集清单派生，**不再手写一遍**。
 TOTAL_METRICS = len(COLLECTION_COMMANDS)
+
+#: 采集串行锁：**手动采集与定时采集共用同一把**。
+#:
+#: 为什么需要：两路采集会同时开 SSH 并同时写 `host_metrics`，而那张表**没有唯一索引兜底**
+#: （重复行不会被挡，只会让图表出现同一个时间点的两条数据）。
+#:
+#: 为什么放在调用点而不是 `collect_hosts` 内部：`collect_hosts` 保持"纯干活、无隐式全局状态"，
+#: 测试注入假采集器时不该被一把真锁影响。手动路径**阻塞获取**（用户多等一会儿），
+#: 定时路径**非阻塞**、抢不到就跳过本轮。
+COLLECTION_LOCK = threading.Lock()
 
 
 class CredentialUnavailable(Exception):
