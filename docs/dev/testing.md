@@ -120,7 +120,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py         # 界面�
 
 ## 7. 服务端测试（v1.0 S1 起）
 
-服务端（`iims_server/`：FastAPI + SQLite，分层见 AGENTS.md §3）的用例与桌面端放在**同一套**
+服务端（`iims_server/`：FastAPI + SQLite，分层见 [architecture.md](architecture.md)）的用例与桌面端放在**同一套**
 `tests/` 里，靠 `pytest.importorskip` 分环境跳过，而不是拆成两个测试目录。
 
 - **两个 venv**：`.venv`（3.14，桌面端，含 PySide6）与 `.venv311`（3.11，服务端目标解释器）。

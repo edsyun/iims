@@ -1,13 +1,11 @@
 # AGENTS.md
 
-本文件面向在本仓库工作的 AI 编码代理（以及新加入的人）。它记录的是**当前代码里真实成立的约定**，
-不是理想设计。改动代码时若与本文冲突，以代码为准，并顺手更新本文。
-
-本文只留**必须知道、且不该被漏掉的**约定；细节一律下沉到这些子文档：
+本文件面向在本仓库工作的 AI 编码代理（以及新加入的人）：记录**当前代码里真实成立的约定**（不是理想设计），
+改动代码时若与本文冲突，以代码为准并顺手更新本文。细节一律下沉到下列子文档：
 
 | 子文档 | 内容 |
 | --- | --- |
-| [`docs/dev/architecture.md`](docs/dev/architecture.md) | 分层与**模块清单**（§3 的全文）、路由注册顺序、两条跨切约定 |
+| [`docs/dev/architecture.md`](docs/dev/architecture.md) | 分层与**模块清单**（§3 全文）、路由注册顺序、两条跨切约定 |
 | [`docs/dev/testing.md`](docs/dev/testing.md) | 测试怎么写、假驱动模式、报告断言、离屏冒烟 |
 | [`docs/dev/pitfalls.md`](docs/dev/pitfalls.md) | 易踩的坑全表（都真实发生过） |
 | [`docs/dev/server-ops.md`](docs/dev/server-ops.md) | 服务端运维（目录布局、密钥、备份、导入临时目录、nginx、Docker） |
@@ -32,9 +30,8 @@ HTTPS 应用与 MySQL / Redis / Doris 数据库，产出自包含 HTML 日报，
 
 v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一个报告目录）与**登录门槛**
 （本地密码哈希，不是加密边界；忘记可在数据目录删 `auth.json` 重置）。首次运行先选**数据存储目录**
-（`core/storage.py`），再由 `projects.initialize_projects()` **按系统拆成 3 个项目**（旧配置同样
-分发，**旧文件不删除**）。依据：[v0.3 实施设计](docs/2026-09-14-v0.3-implementation-design.md)。
-
+（`core/storage.py`），再由 `projects.initialize_projects()` **按系统拆成 3 个项目**（旧配置同样分发，
+**旧文件不删除**）。依据：[v0.3 实施设计](docs/2026-09-14-v0.3-implementation-design.md)。
 远程 `origin` = `https://git.tcc-cloud.com/tccpsp/psp-iims.git`，**日常提交在 `develop`**（见 §7）。
 
 ---
@@ -108,10 +105,9 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 - `core`：纯 Python 巡检层，**服务端复用它的能力**；`ui`：PySide6 界面，**v1.0 起冻结**
   （约定见 [`docs/dev/desktop-ui.md`](docs/dev/desktop-ui.md)）；`iims_server/`：服务端，主动开发中。
 - **模块清单、各模块职责、路由注册顺序、两条跨切约定见
-  [`docs/dev/architecture.md`](docs/dev/architecture.md)。**
-- **检查项以表为唯一权威**：服务端**不写也不读**每个项目的 `targets.json` / `db_instances.json`
-  （SQLite 的 `http_target` / `db_instance` 表才是权威；导入也不落那两个文件）。
-- `executor.py` / `scheduler.py` / `notify.py` 属 S3/S4，尚未创建。
+  [`docs/dev/architecture.md`](docs/dev/architecture.md)**；其中一条最容易走错：**检查项以表为唯一权威**
+  （服务端**不写也不读**每项目的 `targets.json` / `db_instances.json`，SQLite 的 `http_target` /
+  `db_instance` 才是权威）。`executor.py` / `scheduler.py` / `notify.py` 属 S3/S4，尚未创建。
 
 ---
 
@@ -129,21 +125,20 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 4. **阈值只在 `core/config.py` 定义，不做逐实例覆盖**（YAGNI）：`DB_CONN_WARN_RATIO` /
    `DB_MEM_WARN_RATIO` / `DB_BE_ALIVE_WARN_RATIO`。新增展示型指标**不要**顺手引入新阈值。
 5. **面向用户的文案一律中文**，且要可操作（如「未安装 PyMySQL 驱动，请先安装：pip install PyMySQL」）。
-6. **口径差异必须写进报告**，不要"抹平"：MySQL 慢 SQL 是 `performance_schema` **自实例启动以来的
-   累计快照**（按**平均耗时**降序）；Doris 是 `audit_log` **近 7 天窗口**（按**最慢一次**降序，
-   且不提供平均耗时与返回行数）。资源指标一律是**数据库自带口径**（Doris 是 BE 数据盘余量与 BE
-   进程内存，**非整机**；Redis 的 CPU 是累计秒数**非占用率**）。
+6. **口径差异必须写进报告**，不要"抹平"：MySQL 慢 SQL 是 `performance_schema` 的**累计快照**
+   （按**平均耗时**降序）；Doris 是 `audit_log` 的**近 7 天窗口**（按**最慢一次**降序，且不提供平均耗时
+   与返回行数）。资源指标一律是**数据库自带口径**（Doris 是 BE 数据盘余量与 BE 进程内存，**非整机**；
+   Redis 的 CPU 是累计秒数**非占用率**）；主机级 CPU/内存/磁盘需 OS 侧采集，**当前不做**。
 7. **行结果可能是字典也可能是元组**（PyMySQL 普通 cursor 返回元组、DictCursor 返回字典）：
    按列名取值用 `db_checkers._row_field` / `_row_number`，**不要**用 `row[index]`。
-8. 主机级 CPU/内存/磁盘需 OS 侧采集，**当前不做**。
 
 ---
 
 ## 5. 界面层约定（桌面端）
 
-桌面端 **v1.0 起冻结**（只修 bug、不加功能），完整约定（表格分组与配色、跨线程更新与巡检链式、
-报告命名、项目切换与启动装配、配置包入口与导入后默认项目让位、存储目录对话框、版本号显示位置）
-见 [`docs/dev/desktop-ui.md`](docs/dev/desktop-ui.md)——改这块之前先读它。最容易踩的三条：
+桌面端 **v1.0 起冻结**（只修 bug、不加功能）；完整约定（表格分组与配色、跨线程更新与巡检链式、报告命名、
+项目切换与启动装配、配置包入口与导入后默认项目让位、存储目录对话框、版本号显示位置）见
+[`docs/dev/desktop-ui.md`](docs/dev/desktop-ui.md)——改这块之前先读它。最容易踩的三条：
 
 - **密码列绝不进入任何表格显示文本**（桌面端 `db_instances.json` 是本地明文存储）；
 - **耗时更新只经 Qt 信号**（队列连接），停止一律**协作式**；整轮结束**不自动弹出预览窗口**；
@@ -166,23 +161,16 @@ python3.11 -m venv .venv311 && .venv311/bin/pip install -e '.[server,test]'   # 
 QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py     # 界面离屏冒烟（不入 pytest）
 .venv311/bin/python scripts/smoke_server.py                        # 服务端冒烟（真 uvicorn + 真 HTTP）
 .venv/bin/python -m iims.cli --help                                # 命令行巡检（无图形环境）
-.venv/bin/python assets/make_icon.py                               # 重新生成应用图标
 ```
 
-- 打包（Nuitka）：[`docs/dev/packaging.md`](docs/dev/packaging.md)；Docker：[`docs/dev/server-ops.md`](docs/dev/server-ops.md)。
+- 打包与图标：[`docs/dev/packaging.md`](docs/dev/packaging.md)；Docker：[`docs/dev/server-ops.md`](docs/dev/server-ops.md)。
 - 本仓库**没有**配置 linter / formatter，不要凭空发明 lint 命令。
 
 ---
 
 ## 7. 版本控制（分支与提交约定）
 
-**日常开发与提交一律在 `develop`**（该分支同时是远程默认分支）：
-
-| 分支 | 用途 |
-| --- | --- |
-| `develop` | **默认工作分支**，已跟踪 `origin/develop`；所有提交都落在这里 |
-| `master` | 历史遗留，与 `develop` 同源；**不要**在其上开发或提交 |
-| ~~`main`~~ | 已删除，不要再使用 |
+**日常开发与提交一律在 `develop`**（该分支同时是远程默认分支）；`master` 是历史遗留不要动，`main` 已删除。
 
 ```bash
 git switch develop && git pull --rebase origin develop   # 开工前先同步
