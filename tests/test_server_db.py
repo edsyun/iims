@@ -143,7 +143,7 @@ def test_migrate_v1_to_v2_adds_projects_and_items(tmp_path):
     )
     conn.execute("INSERT INTO audit_log(at, action) VALUES ('2026-09-14T00:00:00','login')")
 
-    assert db.migrate(conn) == 5  # 现在是 v5（含监控表、主机凭据表与主机凭据覆盖表）
+    assert db.migrate(conn) == 6  # 现在是 v6（v5 主机启停/凭据覆盖 + v6 项目调度列）
     tables = {
         row["name"]
         for row in conn.execute(
@@ -154,9 +154,9 @@ def test_migrate_v1_to_v2_adds_projects_and_items(tmp_path):
         "project", "http_target", "db_instance",
         "host_assets", "host_metrics", "host_credential", "host_credential_override",
     } <= tables
-    # 1、2、3、4、5 五行都在：升级不是"跳到最新"，历史版本记录保留
+    # 1…6 六行都在：升级不是"跳到最新"，历史版本记录保留
     versions = [row["version"] for row in conn.execute("SELECT version FROM schema_version")]
-    assert sorted(versions) == [1, 2, 3, 4, 5]
+    assert sorted(versions) == [1, 2, 3, 4, 5, 6]
     # S1 遗留的两条索引只能靠新迁移补（0001 已发布，绝不回改）
     indexes = {
         row["name"]
@@ -170,8 +170,8 @@ def test_migrate_v1_to_v2_adds_projects_and_items(tmp_path):
     assert conn.execute("SELECT COUNT(*) AS c FROM membership").fetchone()["c"] == 1
     assert conn.execute("SELECT COUNT(*) AS c FROM audit_log").fetchone()["c"] == 1
     # 幂等：再跑一次不新增 schema_version 行、也不报错
-    assert db.migrate(conn) == 5
-    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == 5
+    assert db.migrate(conn) == 6
+    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == 6
 
 
 def test_transaction_commits_and_rolls_back(tmp_path):
@@ -261,7 +261,7 @@ def test_username_is_unique(tmp_path):
         )
 
 
-def test_schema_shape_is_exactly_expected_at_v5(tmp_path):
+def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
     """把 schema 形状钉死（精确集合，不是子集）：**加表/加索引必须显式更新本条**。
 
     S1 特意把它从"子集"收紧成"相等"，就是为了让后续加表时绕不过这一步；
@@ -270,7 +270,9 @@ def test_schema_shape_is_exactly_expected_at_v5(tmp_path):
 
     名字里的版本号要跟着 ``db.SCHEMA_VERSION`` 走：v3 加了两张主机监控表、
     v4 加了 ``host_credential``、v5 加了 ``host_credential_override``（名字曾长期停在 v2，
-    容易让人以为当前形状是 10 张表）。
+    容易让人以为当前形状是 10 张表）；v6 只给 ``project`` 加 6 个 ``schedule_*`` 列、
+    不动表集合与索引集合，所以下面两处集合自 v5 起就没再变（新列的默认值由
+    ``test_project_schedule_columns_have_safe_defaults`` 单独钉住）。
     """
     conn = _migrated(tmp_path)
     tables = {
@@ -465,7 +467,8 @@ def test_migration_v4_to_v5_keeps_data_and_defaults_hosts_to_enabled(tmp_path):
         " VALUES ('p-0001','root','v1.abc','','2026-09-17T10:00:00+08:00')"
     )
 
-    assert db.migrate(conn) == 5
+    # 升到最新：v6 只给 project 加调度列，主机数据一条不动
+    assert db.migrate(conn) == 6
 
     row = conn.execute(
         "SELECT * FROM host_assets WHERE scope='p-0001' AND ip='10.0.0.1'"
@@ -477,8 +480,8 @@ def test_migration_v4_to_v5_keeps_data_and_defaults_hosts_to_enabled(tmp_path):
         "SELECT password_enc FROM host_credential WHERE scope='p-0001'"
     ).fetchone()["password_enc"] == "v1.abc"
     # 幂等
-    assert db.migrate(conn) == 5
-    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == 5
+    assert db.migrate(conn) == 6
+    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == 6
 
 
 def test_deleting_a_host_cascades_its_credential_override(tmp_path):
@@ -510,3 +513,39 @@ def test_credential_override_requires_an_existing_host(tmp_path):
             "INSERT INTO host_credential_override(scope, ip, updated_at)"
             " VALUES ('p-0001','10.9.9.9','2026-09-17T10:00:00+08:00')"
         )
+
+
+def test_project_schedule_columns_have_safe_defaults(server_app):
+    """v6 的 6 个调度列：**存在**且默认是"没配置"（默认关，不补跑）。
+
+    用户升级完不该有任何项目突然开始跑 SSH，所以 `schedule_enabled` 必须是 0；
+    `schedule_time` 给个 02:00 只是"打开开关时的初值"，不是"已经排上了"。
+    """
+    from iims_server.dao import projects as projects_dao
+    from iims_server.dao.scope import all_scope
+
+    conn = db.connect(paths.db_file())
+    try:
+        names = {row["name"] for row in conn.execute("PRAGMA table_info(project)")}
+        assert {
+            "schedule_enabled",
+            "schedule_time",
+            "schedule_last_run_at",
+            "schedule_last_ok",
+            "schedule_last_failed",
+            "schedule_last_error",
+        } <= names
+
+        project = projects_dao.create(all_scope(), conn, name="默认值项目")
+        row = conn.execute(
+            "SELECT * FROM project WHERE slug = ?", (project.slug,)
+        ).fetchone()
+    finally:
+        conn.close()
+
+    assert row["schedule_enabled"] == 0
+    assert row["schedule_time"] == "02:00"
+    assert row["schedule_last_run_at"] == ""
+    assert row["schedule_last_ok"] == 0
+    assert row["schedule_last_failed"] == 0
+    assert row["schedule_last_error"] == ""

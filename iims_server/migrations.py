@@ -288,6 +288,18 @@ CREATE TABLE IF NOT EXISTS host_credential_override (
 );
 """
 
+#: v6：定时采集（S4 第一篇）。默认**关**——opt-in，升级完不会所有项目突然在半夜发 SSH。
+#: `schedule_time` 是**本地墙钟时间**（容器 TZ=Asia/Shanghai），不做时区换算。
+#: `schedule_last_*` 是调度器写回的上一轮结果（**不是用户动作，不记审计**）。
+_M0006_SCHEDULE = """
+ALTER TABLE project ADD COLUMN schedule_enabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE project ADD COLUMN schedule_time TEXT NOT NULL DEFAULT '02:00';
+ALTER TABLE project ADD COLUMN schedule_last_run_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE project ADD COLUMN schedule_last_ok INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE project ADD COLUMN schedule_last_failed INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE project ADD COLUMN schedule_last_error TEXT NOT NULL DEFAULT '';
+"""
+
 
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
@@ -299,6 +311,7 @@ MIGRATIONS: tuple[Migration, ...] = (
         "host_enabled_and_override",
         _wrap(5, "host_enabled_and_override", _M0005_HOST_ENABLED_AND_OVERRIDE),
     ),
+    Migration(6, "schedule", _wrap(6, "schedule", _M0006_SCHEDULE)),
 )
 
 #: 本程序支持的最高 schema 版本（降级保护用它比对）
