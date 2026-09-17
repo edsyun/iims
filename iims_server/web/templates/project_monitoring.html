@@ -27,6 +27,11 @@
     磁盘告警来自每台主机<b>全部分区</b>中超过 {{ threshold }}% 的分区；
     「inode 偏高」只看<b>根分区</b>。
   </p>
+  {# 「对比全部主机」是**只读**页面（只需查看权限），所以放在 can_edit 之外：
+     没有编辑权限的人同样该能看到"哪台最危险"。 #}
+  <p style="margin-top: 12px;">
+    <a class="btn" href="/projects/{{ project.slug }}/monitoring/compare">对比全部主机</a>
+  </p>
 </section>
 
 <section class="card">

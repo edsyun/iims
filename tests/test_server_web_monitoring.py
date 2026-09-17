@@ -27,6 +27,10 @@ pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
 from iims_server import db, host_collect, paths, secretstore  # noqa: E402
+from iims_server.collector.ssh_collector import (  # noqa: E402
+    COLLECTION_COMMANDS,
+    HOST_DISK_WARN_PERCENT,
+)
 from iims_server.dao import host_monitor as host_dao  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
@@ -1668,3 +1672,436 @@ def test_host_override_404_for_an_unknown_project(server_client, server_admin, w
     )
 
     assert response.status_code == 404
+
+
+# ==================== 较窗口起点的增长率（纯函数）====================
+
+#: 增长率用例用的三个采集时刻（时间**升序**喂给 ``_growth``，与 ``_sparkline`` 同口径）。
+_T1 = "2026-09-17T01:00:00+08:00"
+_T2 = "2026-09-17T02:00:00+08:00"
+_T3 = "2026-09-17T03:00:00+08:00"
+
+
+def test_growth_needs_at_least_two_points():
+    """0 个点 / 1 个点都算不出增长 ⇒ ``None``（不返回 0，那会被误读成"没变化"）。"""
+    assert routes_monitoring._growth([], "cpu_usage") is None
+    assert routes_monitoring._growth([(_T1, {"cpu_usage": 10.0})], "cpu_usage") is None
+
+
+def test_growth_is_latest_minus_earliest_with_percent():
+    growth = routes_monitoring._growth(
+        [(_T1, {"cpu_usage": 20.0}), (_T2, {"cpu_usage": 30.0})], "cpu_usage"
+    )
+
+    assert growth == {"first": 20.0, "last": 30.0, "delta": 10.0, "percent": 50.0}
+
+
+def test_growth_keeps_negative_direction():
+    """下降必须是负数：磁盘使用率降下来是好事，取绝对值就看不出来了。"""
+    growth = routes_monitoring._growth(
+        [(_T1, {"cpu_usage": 50.0}), (_T2, {"cpu_usage": 40.0})], "cpu_usage"
+    )
+
+    assert growth["delta"] == -10.0
+    assert growth["percent"] == -20.0
+
+
+def test_growth_percent_is_none_when_the_first_point_is_zero():
+    """起点为 0 ⇒ 百分比无意义（除零）⇒ ``None``，但绝对差照给。"""
+    growth = routes_monitoring._growth(
+        [(_T1, {"disk_usage": 0.0}), (_T2, {"disk_usage": 5.0})], "disk_usage"
+    )
+
+    assert growth["delta"] == 5.0
+    assert growth["percent"] is None
+
+
+def test_growth_skips_snapshots_missing_the_metric():
+    """中间那次采集失败（缺该指标）时取首尾两个**有该指标**的点，不把缺值当 0。"""
+    growth = routes_monitoring._growth(
+        [
+            (_T1, {"cpu_usage": 10.0}),
+            (_T2, {"system_type": "CentOS 7.9"}),
+            (_T3, {"cpu_usage": 30.0}),
+        ],
+        "cpu_usage",
+    )
+
+    assert growth == {"first": 10.0, "last": 30.0, "delta": 20.0, "percent": 200.0}
+
+
+def test_growth_ignores_text_metrics():
+    """文本指标没有"增长率"的概念：全是字符串 ⇒ 一个数值点都没有 ⇒ ``None``。"""
+    assert routes_monitoring._growth(
+        [(_T1, {"system_type": "CentOS 7.9"}), (_T2, {"system_type": "Ubuntu 22.04"})],
+        "system_type",
+    ) is None
+
+
+# ---------- 增长率上页面（详情页趋势卡片） ----------
+
+#: 详情页增长率的靶机：``world`` 里那台**没有指标**的主机，避免与夹具按真实当前时刻
+#: 插进去的快照抢"最早/最新"（测试要确定性，不能依赖运行时刻）。
+_NO_METRIC_IP = "10.196.104.8"
+
+#: 从详情页里抠出「较窗口起点」那张表（``data-growth-table`` 是**结构标记**，不是文案）。
+_GROWTH_TABLE_RE = re.compile(r'data-growth-table="1"(.*?)</table>', re.S)
+
+
+def _growth_table(html: str) -> str:
+    match = _GROWTH_TABLE_RE.search(html)
+    assert match, "详情页没有渲染「较窗口起点」表（data-growth-table 标记缺失）"
+    return match.group(1)
+
+
+def test_detail_page_says_growth_is_insufficient_with_one_collection(
+    server_client, server_admin, world, login
+):
+    """窗口内只有 1 次采集 ⇒ 说「数据不足」，**不许**把 0 当成"没变化"显示。"""
+    from datetime import datetime
+
+    conn = db.connect(paths.db_file())
+    host_dao.insert_metrics(
+        all_scope(), conn, world["slug"], _NO_METRIC_IP,
+        [("cpu_usage", 20.0, None)], now=datetime(2026, 9, 17, 10, 0, 0),
+    )
+    conn.close()
+    _login(server_client, login)
+
+    response = server_client.get(
+        f"/projects/{world['slug']}/monitoring/hosts/{_NO_METRIC_IP}"
+    )
+
+    assert response.status_code == 200
+    assert "数据不足" in response.text
+    assert 'data-growth-table="1"' not in response.text, "1 次采集不该渲染出增长率表"
+
+
+def test_detail_page_shows_growth_delta_and_percent(server_client, server_admin, world, login):
+    """2 次不同值 ⇒ 表里出现正确的绝对差与百分比（首点 20 → 末点 30）。"""
+    from datetime import datetime
+
+    conn = db.connect(paths.db_file())
+    for value, moment in ((20.0, datetime(2026, 9, 17, 10, 0, 0)),
+                          (30.0, datetime(2026, 9, 17, 11, 0, 0))):
+        host_dao.insert_metrics(
+            all_scope(), conn, world["slug"], _NO_METRIC_IP,
+            [("cpu_usage", value, None)], now=moment,
+        )
+    conn.close()
+    _login(server_client, login)
+
+    response = server_client.get(
+        f"/projects/{world['slug']}/monitoring/hosts/{_NO_METRIC_IP}"
+    )
+
+    table = _growth_table(response.text)
+    assert "+10" in table, table
+    assert "+50.0%" in table, table
+
+
+def test_detail_page_growth_percent_is_blank_when_the_start_is_zero(
+    server_client, server_admin, world, login
+):
+    """起点 0 ⇒ 只给绝对差，并明说算不出百分比（绝不显示假的 0%）。"""
+    from datetime import datetime
+
+    conn = db.connect(paths.db_file())
+    for value, moment in ((0.0, datetime(2026, 9, 17, 10, 0, 0)),
+                          (5.0, datetime(2026, 9, 17, 11, 0, 0))):
+        host_dao.insert_metrics(
+            all_scope(), conn, world["slug"], _NO_METRIC_IP,
+            [("disk_usage", value, None)], now=moment,
+        )
+    conn.close()
+    _login(server_client, login)
+
+    response = server_client.get(
+        f"/projects/{world['slug']}/monitoring/hosts/{_NO_METRIC_IP}"
+    )
+
+    table = _growth_table(response.text)
+    assert "+5" in table, table
+    assert "算不出百分比" in table, table
+    assert "+0.0%" not in table and "0.0%" not in table, table
+
+
+def test_detail_page_growth_table_has_only_numeric_metrics(
+    server_client, server_admin, world, login
+):
+    """文本指标不进增长率表：它没有"增长率"这个概念。"""
+    from datetime import datetime
+
+    conn = db.connect(paths.db_file())
+    for cpu, system, moment in (
+        (20.0, "CentOS 7.9", datetime(2026, 9, 17, 10, 0, 0)),
+        (30.0, "Ubuntu 22.04", datetime(2026, 9, 17, 11, 0, 0)),
+    ):
+        host_dao.insert_metrics(
+            all_scope(), conn, world["slug"], _NO_METRIC_IP,
+            [("cpu_usage", cpu, None), ("system_type", None, system)], now=moment,
+        )
+    conn.close()
+    _login(server_client, login)
+
+    response = server_client.get(
+        f"/projects/{world['slug']}/monitoring/hosts/{_NO_METRIC_IP}"
+    )
+
+    table = _growth_table(response.text)
+    assert "CPU 使用率" in table, table
+    # 文本指标的标签（`COLLECTION_COMMANDS` 里的「操作系统」）一个字都不该进这张表。
+    assert "操作系统" not in table, table
+    assert "CentOS 7.9" not in table and "Ubuntu 22.04" not in table, table
+
+
+# ==================== 多主机对比页 ====================
+
+#: 对比表的列（**闭集合**；标签一律取自 ``COLLECTION_COMMANDS``，测试也照这份派生，
+#: 不在这里手抄第二份中文清单）。
+_COMPARE_METRICS = (
+    "disk_usage", "inode_usage", "cpu_usage",
+    "memory_usage", "memory_capacity_gb", "disk_capacity_tb",
+)
+_COMPARE_LABELS = {spec.name: spec.label for spec in COLLECTION_COMMANDS}
+
+
+def _compare_order(html: str) -> list[str]:
+    """页面里数据行的 IP 顺序（``data-host-ip`` 是结构标记，不是文案）。"""
+    return re.findall(r'data-host-ip="([^"]+)"', html)
+
+
+def _seed_two_hosts_with_metrics(slug: str) -> None:
+    """给 ``world`` 的两台主机插一组**互补**的指标，让"按哪一列排"可判别。
+
+    ``_IP``：磁盘 10% / inode 90%（红黄牌可判）；另一台：磁盘 90% / inode 5%。
+    时间固定（同一次采集），避免依赖运行时刻。
+    """
+    from datetime import datetime
+
+    conn = db.connect(paths.db_file())
+    moment = datetime(2026, 9, 17, 10, 0, 0)
+    host_dao.insert_metrics(
+        all_scope(), conn, slug, _IP,
+        [("disk_usage", 10.0, None), ("inode_usage", 90.0, None)], now=moment,
+    )
+    host_dao.insert_metrics(
+        all_scope(), conn, slug, _NO_METRIC_IP,
+        [("disk_usage", 90.0, None), ("inode_usage", 5.0, None)], now=moment,
+    )
+    conn.close()
+
+
+def test_compare_page_renders_all_metric_columns(
+    server_client, server_admin, world, login
+):
+    """200 + 表头含 6 个关键数值指标的标签（标签派生自 ``COLLECTION_COMMANDS``）。"""
+    _login(server_client, login)
+
+    response = server_client.get(f"/projects/{world['slug']}/monitoring/compare")
+
+    assert response.status_code == 200
+    for metric in _COMPARE_METRICS:
+        assert _COMPARE_LABELS[metric] in response.text, metric
+    # ⚠️ 这条不是凑数：隔离套件把本页登记进了 `_PAGES_EXCEPTIONS`，理由写的是
+    # "该模板没有 <form>，结构上不可能嵌套"——那句理由必须被**钉住**，否则哪天有人给对比页
+    # 加个筛选表单，它会静默从嵌套表单扫描里漏掉（异常表不会自己失效）。
+    #
+    # 用仓库自己的扫描器断言"本页只贡献 0 个表单"：渲染出来唯一的 form 是 base.html 的登出表单。
+    # 两个坑都实测踩过：断言 `"<form" not in 响应体` **恒假**（base 顶栏必有登出表单）；
+    # 断言 `"<form" not in 模板源码` 会**假红**（模板第 8 行那句 Jinja 注释里就写着这个词）。
+    from tests.test_server_web_nested_forms import scan_form_nesting
+
+    scanned = scan_form_nesting(response.text)
+    assert scanned.actions == ["/logout"], (
+        f"对比页该是纯只读页（只应有 base.html 的登出表单），实际表单：{scanned.actions}"
+    )
+
+
+def test_compare_page_sorts_by_disk_usage_descending_by_default(
+    server_client, server_admin, world, login
+):
+    _seed_two_hosts_with_metrics(world["slug"])
+    _login(server_client, login)
+
+    page = server_client.get(f"/projects/{world['slug']}/monitoring/compare")
+
+    assert page.status_code == 200
+    # 磁盘 90% 的那台排最前（"最该看的排最前"）
+    assert _compare_order(page.text) == [_NO_METRIC_IP, _IP]
+
+
+def test_compare_page_honours_a_known_sort_column(server_client, server_admin, world, login):
+    _seed_two_hosts_with_metrics(world["slug"])
+    _login(server_client, login)
+
+    page = server_client.get(
+        f"/projects/{world['slug']}/monitoring/compare", params={"sort": "inode_usage"}
+    )
+
+    assert page.status_code == 200
+    assert _compare_order(page.text) == [_IP, _NO_METRIC_IP]
+
+
+def test_compare_page_falls_back_on_an_unknown_sort_without_echoing_it(
+    server_client, server_admin, world, login
+):
+    """未知 ``?sort=`` 回落默认且**不反射**：不 500、不把攻击者的字符串抄回页面。"""
+    _seed_two_hosts_with_metrics(world["slug"])
+    _login(server_client, login)
+
+    page = server_client.get(
+        f"/projects/{world['slug']}/monitoring/compare", params={"sort": "<script>oops"}
+    )
+
+    assert page.status_code == 200
+    assert _compare_order(page.text) == [_NO_METRIC_IP, _IP], "未知 sort 必须回落到默认列"
+    assert "oops" not in page.text, "未知 sort 值被反射进页面了"
+
+
+def test_compare_page_shows_hosts_without_metrics_last(
+    server_client, server_admin, world, login
+):
+    """"这台机器从没采过"本身就是需要看见的信息：仍出现、显示「未采集」、排最后。"""
+    from datetime import datetime
+
+    conn = db.connect(paths.db_file())
+    host_dao.insert_metrics(
+        all_scope(), conn, world["slug"], _IP,
+        [("disk_usage", 10.0, None)], now=datetime(2026, 9, 17, 10, 0, 0),
+    )
+    conn.close()
+    _login(server_client, login)
+
+    page = server_client.get(f"/projects/{world['slug']}/monitoring/compare")
+
+    assert _compare_order(page.text) == [_IP, _NO_METRIC_IP]
+    assert "未采集" in page.text
+
+
+def _compare_row(html: str, ip: str) -> str:
+    """抠出某一台主机的那一行（断言"谁的哪一格红/黄"时不能只看整页有没有这个词）。"""
+    match = re.search(rf'<tr data-host-ip="{re.escape(ip)}".*?</tr>', html, re.S)
+    assert match, f"对比表里没有 {ip} 这一行"
+    return match.group(0)
+
+
+def test_compare_page_flags_over_the_shared_threshold(
+    server_client, server_admin, world, login
+):
+    """红/黄牌复用 ``HOST_DISK_WARN_PERCENT``（**恰好等于阈值**也算超）：磁盘红、inode 黄。"""
+    from datetime import datetime
+
+    conn = db.connect(paths.db_file())
+    moment = datetime(2026, 9, 17, 10, 0, 0)
+    host_dao.insert_metrics(
+        all_scope(), conn, world["slug"], _IP,
+        [("disk_usage", float(HOST_DISK_WARN_PERCENT), None), ("inode_usage", 10.0, None)],
+        now=moment,
+    )
+    host_dao.insert_metrics(
+        all_scope(), conn, world["slug"], _NO_METRIC_IP,
+        [("disk_usage", 10.0, None), ("inode_usage", float(HOST_DISK_WARN_PERCENT), None)],
+        now=moment,
+    )
+    conn.close()
+    _login(server_client, login)
+
+    page = server_client.get(f"/projects/{world['slug']}/monitoring/compare")
+
+    assert "fail-text" in _compare_row(page.text, _IP), "磁盘到阈值必须打红牌"
+    assert "warn-text" in _compare_row(page.text, _NO_METRIC_IP), "inode 到阈值必须打黄牌"
+
+
+def test_compare_page_excludes_disabled_hosts(server_client, server_admin, world, login):
+    """停用 = 不纳入巡检范围：对比页里也不该出现（与采集/报告同口径）。"""
+    _seed_two_hosts_with_metrics(world["slug"])
+    conn = db.connect(paths.db_file())
+    host_dao.set_enabled_many(all_scope(), conn, world["slug"], [_NO_METRIC_IP], enabled=False)
+    conn.close()
+    _login(server_client, login)
+
+    page = server_client.get(f"/projects/{world['slug']}/monitoring/compare")
+
+    assert page.status_code == 200
+    assert _compare_order(page.text) == [_IP]
+    assert _NO_METRIC_IP not in page.text
+
+
+def test_compare_page_404_for_an_outsider(server_client, server_user, world):
+    """没有该项目查看权限的用户 → 404（与"项目不存在"同一张页，无存在性 oracle）。"""
+    user, password = server_user
+    token = extract_csrf(server_client.get("/login").text)
+    logged_in = server_client.post(
+        "/login",
+        data={"username": user.username, "password": password, "csrf_token": token, "next": "/"},
+        follow_redirects=False,
+    )
+    assert logged_in.status_code == 303, logged_in.text
+
+    response = server_client.get(
+        f"/projects/{world['slug']}/monitoring/compare", follow_redirects=False
+    )
+
+    assert response.status_code == 404
+    # 必须是**应用**渲染的 404 页（与"项目不存在"同字节），不是框架的 JSON 404
+    # ——后者只能说明路由没注册，证明不了权限判断真的生效。
+    assert response.headers["content-type"].startswith("text/html")
+    assert response.text.lstrip().startswith("<!DOCTYPE html>")
+
+
+def test_compare_page_requires_login(server_client, world):
+    response = server_client.get(
+        f"/projects/{world['slug']}/monitoring/compare", follow_redirects=False
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+
+
+def test_list_page_links_to_the_compare_page(server_client, server_admin, world, login):
+    """列表页必须有入口链接，否则这个页面等于藏起来了。"""
+    _login(server_client, login)
+
+    page = server_client.get(f"/projects/{world['slug']}/monitoring")
+
+    assert f'href="/projects/{world["slug"]}/monitoring/compare"' in page.text
+
+
+def test_compare_page_tolerates_sorting_by_a_column_no_host_has(
+    server_client, server_admin, world, login
+):
+    """`?sort=` 指向一个**谁都没有**的指标：不能 500，按"都缺值"稳定回落到 IP 顺序。
+
+    真实场景：某个项目从来只采了 CPU/内存，没人采过分区明细，运维手改了 URL。
+    """
+    _login(server_client, login)
+
+    response = server_client.get(
+        f"/projects/{world['slug']}/monitoring/compare", params={"sort": "partition_usage"}
+    )
+
+    assert response.status_code == 200
+    ips = [ip for ip in re.findall(r'data-host-ip="([^"]+)"', response.text)]
+    assert ips == sorted(ips), f"都缺值时该按 IP 稳定排序，实际 {ips}"
+
+
+def test_disabled_host_still_shows_its_own_metrics_on_its_detail_page(
+    server_client, server_admin, world, login
+):
+    """停用只影响"采集 / 报告 / 告警统计 / 对比"，**不影响"查历史"**。
+
+    这条钉住设计里那句"历史数据保留，列表/详情仍可查"——很容易被"停用就哪都不显示"顺手改掉。
+    """
+    conn = db.connect(paths.db_file())
+    host_dao.set_enabled_many(all_scope(), conn, world["slug"], [_IP], enabled=False)
+    conn.close()
+    _login(server_client, login)
+
+    detail = server_client.get(f"/projects/{world['slug']}/monitoring/hosts/{_IP}")
+    compare = server_client.get(f"/projects/{world['slug']}/monitoring/compare")
+
+    assert detail.status_code == 200
+    assert "23.5" in detail.text, "停用主机的历史指标在详情页必须仍然可见"
+    assert "已停用" in detail.text
+    assert _IP not in compare.text, "停用主机不该出现在对比页"

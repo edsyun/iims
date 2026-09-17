@@ -92,6 +92,20 @@ _CAPACITY_DECIMALS = {"disk_capacity_tb": 2, "memory_capacity_gb": 1}
 #: 画折线图的数值指标（顺序即页面顺序）。
 _TREND_METRICS = ("cpu_usage", "memory_usage", "disk_usage")
 
+#: 多主机对比页的列（**闭集合**，顺序即页面顺序）：只放"一眼能比出谁更危险"的关键数值指标。
+_COMPARE_METRICS = (
+    "disk_usage",
+    "inode_usage",
+    "cpu_usage",
+    "memory_usage",
+    "memory_capacity_gb",
+    "disk_capacity_tb",
+)
+#: 对比页默认排序列：磁盘使用率降序（最该看的排最前）。
+_DEFAULT_COMPARE_SORT = "disk_usage"
+#: 对比页列标签（派生自 ``COLLECTION_COMMANDS``，不手抄第二份中文清单）。
+_COMPARE_LABELS = {spec.name: spec.label for spec in COLLECTION_COMMANDS}
+
 
 # ---------- 公共小件（与 routes_instances 同形）----------
 
@@ -345,6 +359,17 @@ def _display_value(spec: MetricSpec, value: Any) -> str:
     return str(value)
 
 
+def _signed_delta(spec: MetricSpec, value: float) -> str:
+    """带正负号的增量展示，**小数位与 `_display_value` 一致**。
+
+    符号要显式（磁盘使用率降下来是好事，得看得出是负的），所以不能用 `_display_value`——
+    它不补号，而且 `-0` 这种值必须写成 `+-` 而不是被 `%g` 悄悄吞掉符号。
+    """
+    decimals = _CAPACITY_DECIMALS.get(spec.name)
+    body = f"{abs(value):.{decimals}f}" if decimals is not None else f"{abs(value):g}"
+    return f"{'+' if value >= 0 else '-'}{body}"
+
+
 def _metric_rows(summary: dict[str, Any]) -> list[dict[str, Any]]:
     """当前指标卡的 13 行（顺序与中文标签都来自采集清单）。"""
     rows: list[dict[str, Any]] = []
@@ -384,11 +409,8 @@ def _sparkline(snapshots_asc: list[tuple[str, dict[str, Any]]], metric: str) -> 
     缺值的点**直接跳过**（不补 0）——否则"采集失败"在图上看起来像"使用率 0%"。
     少于 2 个点画不出趋势，返回 ``None`` 让模板显示"数据不足"。
     """
-    points = [
-        float(snapshot[metric])
-        for _at, snapshot in snapshots_asc
-        if isinstance(snapshot.get(metric), (int, float))
-    ]
+    # 与 `_growth` 共用同一份"N 个数值点"的口径（`_numeric_points`）；两处各写一遍必然漂移。
+    points = _numeric_points(snapshots_asc, metric)
     if len(points) < 2:
         return None
 
@@ -419,6 +441,84 @@ def _trends(snapshots: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]
             {"metric": metric, "label": labels.get(metric, metric), "chart": _sparkline(ascending, metric)}
         )
     return trends
+
+
+def _numeric_points(snapshots_asc: list[tuple[str, dict[str, Any]]], metric: str) -> list[float]:
+    """一个指标在窗口内的**数值**点（时间升序）。
+
+    缺值的点**直接跳过**（不补 0）——否则"采集失败"会被算成"使用率 0%"，
+    增长率随即变成一个凭空的巨大数字。:func:`_growth` 与 :func:`_growth_rows` 共用这一份口径，
+    两处各写一遍必然漂移。
+    """
+    return [
+        float(snapshot[metric])
+        for _at, snapshot in snapshots_asc
+        if isinstance(snapshot.get(metric), (int, float))
+    ]
+
+
+def _growth(snapshots_asc: list[tuple[str, dict[str, Any]]], metric: str) -> dict[str, Any] | None:
+    """把一个指标的首尾两个点算成"较窗口起点"的增长率（**纯函数**）。
+
+    口径（设计文档 §2.1）：``增长 = 最新值 - 最早值``（绝对差），百分比
+    ``(最新-最早)/最早*100``；**起点为 0 时百分比无意义（除零）⇒ ``None``**，只给绝对差。
+    数值下降按**负数**显示，不取绝对值（磁盘使用率降下来是好事，要看得出来）。
+
+    少于 2 个**有该指标**的点返回 ``None``（不返回 0——0 会被读成"没变化"）；
+    中间某次采集失败（缺该指标）时取首尾两个有值的点，不把缺值当 0 参与计算。
+    """
+    points = _numeric_points(snapshots_asc, metric)
+    if len(points) < 2:
+        return None
+
+    first, last = points[0], points[-1]
+    return {
+        "first": first,
+        "last": last,
+        "delta": last - first,
+        "percent": None if first == 0 else (last - first) / first * 100.0,
+    }
+
+
+def _growth_rows(snapshots: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
+    """趋势卡片里「较窗口起点」表的行（只含**数值**指标，时间升序）。
+
+    窗口内 <2 次采集 ⇒ 空表，模板显示一句「数据不足」——与折线图同一条诚实降级原则。
+    窗口里有 ≥2 次采集、但某个指标只有 1 个点时，那一行标注 ``available=False``，
+    绝不能拿 0 冒充起点。窗口内从没采到过的指标连行都不占（那是"未采集"，不是"数据不足"）。
+    """
+    if len(snapshots) < 2:
+        return []
+    ascending = list(reversed(snapshots))
+    rows: list[dict[str, Any]] = []
+    for spec in COLLECTION_COMMANDS:
+        if not spec.is_numeric:
+            continue
+        if not _numeric_points(ascending, spec.name):
+            continue
+        growth = _growth(ascending, spec.name)
+        if growth is None:
+            rows.append(
+                {"label": spec.label, "available": False, "first": "—", "last": "—",
+                 "delta": "", "percent": ""}
+            )
+            continue
+        percent = growth["percent"]
+        rows.append(
+            {
+                "label": spec.label,
+                "available": True,
+                # 展示口径复用 `_display_value`（容量类指标的小数位也一并收口）。
+                "first": _display_value(spec, growth["first"]),
+                "last": _display_value(spec, growth["last"]),
+                # 增量与 first/last 用**同一套小数位**：否则容量类指标会出现
+                # "1.00 → 1.50" 而增量写 "+0.5"（同一行两种精度，读起来像两个口径）。
+                "delta": _signed_delta(spec, growth["delta"]),
+                # 百分比为 None（起点 0）时模板会给一句"算不出百分比"，不显示假的 0%。
+                "percent": None if percent is None else f"{percent:+.1f}%",
+            }
+        )
+    return rows
 
 
 # ---------- 列表页 ----------
@@ -518,6 +618,114 @@ def monitoring_page(
         message = f"导入完成：新增 {added or '0'} 台，更新 {updated or '0'} 台"
 
     return _list_page(request, conn, scope, project, message=message)
+
+
+# ---------- 多主机对比 ----------
+
+
+def _compare_sort(raw: str) -> str:
+    """把 ``?sort=`` 收口到闭集合：未知值回落到默认列，**且不反射回页面**。
+
+    与 :func:`_parse_int` 是同一条原则（收口而不是 422）：这是给浏览器看的页面，
+    手改 ``?sort=...`` 应当照常渲染，而不是拿到框架的 422 JSON；未知值也不许被抄回页面
+    （那是一个反射面）。
+    """
+    return raw if raw in _COMPARE_METRICS else _DEFAULT_COMPARE_SORT
+
+
+def _compare_cell_kind(metric: str, value: Any) -> str:
+    """对比表单元格的红/黄牌。**复用采集命令同一个阈值常量** ``HOST_DISK_WARN_PERCENT``。
+
+    与列表页 ``_host_status`` 同一套口径：``disk_usage`` 到阈值打红牌，``inode_usage``
+    到阈值打黄牌（inode 只覆盖根分区，全分区磁盘由 ``over_80_partitions`` 表达）。
+    """
+    if not isinstance(value, (int, float)) or value < HOST_DISK_WARN_PERCENT:
+        return ""
+    if metric == "disk_usage":
+        return "bad"
+    if metric == "inode_usage":
+        return "warn"
+    return ""
+
+
+def _compare_sort_value(row: dict[str, Any], metric: str) -> tuple[bool, float]:
+    """对比表的排序键：**有该指标**的行排前面（``True > False``），缺值当 0 但整体靠后。"""
+    value = row["raw_values"].get(metric)
+    if isinstance(value, (int, float)):
+        return True, float(value)
+    return False, 0.0
+
+
+def _compare_rows(
+    scope: Scope, conn: sqlite3.Connection, project_id: str, sort: str
+) -> list[dict[str, Any]]:
+    """每台**启用**主机一行（停用 = 不纳入巡检范围，与采集/报告同口径）。
+
+    无指标的主机**仍然出现**（显示「未采集」）——"这台机器从没采过"本身就是要看见的信息。
+    排序：按 ``sort`` 列降序，缺该指标的行排最后；同值按 IP 升序（先排 IP 再稳定排序）。
+    """
+    specs = {spec.name: spec for spec in COLLECTION_COMMANDS}
+    rows: list[dict[str, Any]] = []
+    for asset in host_dao.list_assets(scope, conn, project_id, only_enabled=True):
+        summary = host_dao.get_metrics_summary(scope, conn, project_id, asset.ip)
+        rows.append(
+            {
+                "ip": asset.ip,
+                "type": asset.type,
+                "environment": asset.environment,
+                "has_metrics": bool(summary),
+                # ⚠️ 键名不叫 ``values``：Jinja 里 ``row.values`` 会解析到 dict 自带的
+                # ``.values()`` 方法（同 detail 页快照行的说明）。它只用于排序，不进模板。
+                "raw_values": {name: summary.get(name) for name in _COMPARE_METRICS},
+                "cells": [
+                    {
+                        "display": _display_value(specs[name], summary.get(name)),
+                        "kind": _compare_cell_kind(name, summary.get(name)),
+                    }
+                    for name in _COMPARE_METRICS
+                ],
+            }
+        )
+    rows.sort(key=lambda row: row["ip"])
+    # 稳定排序：reverse=True 不会打乱同值行的相对顺序，所以同值时保持上面的 IP 升序。
+    rows.sort(key=lambda row: _compare_sort_value(row, sort), reverse=True)
+    return rows
+
+
+def _compare_page(request: Request, conn: sqlite3.Connection, scope: Scope, project, sort: str):
+    """对比页上下文（只读：**不渲染任何 ``<form>``**，所以只进 ``_PAGE_TEMPLATES`` 那类扫描）。"""
+    return render(
+        request,
+        "host_compare.html",
+        active="projects",
+        project=project,
+        columns=[
+            {"name": name, "label": _COMPARE_LABELS[name], "active": name == sort}
+            for name in _COMPARE_METRICS
+        ],
+        rows=_compare_rows(scope, conn, project.slug, sort),
+        sort=sort,
+        sort_label=_COMPARE_LABELS[sort],
+        threshold=HOST_DISK_WARN_PERCENT,
+    )
+
+
+@router.get("/projects/{project_id}/monitoring/compare", dependencies=_REQUIRE_VIEW)
+def compare_page(
+    request: Request,
+    project_id: str,
+    sort: str = "",
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """多主机关键指标对比（``VIEW_REPORTS``）。
+
+    ``?sort=`` 是闭集合，未知值回落默认（:func:`_compare_sort`）——不 422、不反射。
+    """
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+    return _compare_page(request, conn, scope, project, _compare_sort(sort))
 
 
 # ---------- 新增 / 编辑 / 删除 ----------
@@ -1264,6 +1472,8 @@ def _host_detail_response(
         has_metrics=bool(summary),
         metric_rows=_metric_rows(summary),
         trends=_trends(snapshots),
+        # 「较窗口起点」与折线图用**同一份**窗口快照：不额外查库（设计 §2.1）。
+        growth_rows=_growth_rows(snapshots),
         days=days,
         page=current,
         pages=pages,

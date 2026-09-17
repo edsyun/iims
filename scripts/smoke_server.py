@@ -512,6 +512,16 @@ def _http_checks(base: str, tmp_path: Path) -> None:
         collect_page.status_code == 200 and "立即采集" in collect_page.text,
         f"HTTP {collect_page.status_code}",
     )
+    # 多主机对比页（只读）：断言真的渲染出对比**表头**，而不是只有一个空 200
+    # （`<th>IP</th>` 是结构标记，不依赖中文文案是否改过）。
+    compare_page = session.get(f"{monitoring_url}/compare", allow_redirects=False, timeout=5)
+    check(
+        "主机对比页 200 且含对比表表头",
+        compare_page.status_code == 200
+        and "关键指标对比" in compare_page.text
+        and "<th>IP</th>" in compare_page.text,
+        f"HTTP {compare_page.status_code}",
+    )
 
     # 批量停用 → 报告排除 → 重新启用（覆盖"停用不进报告"这条口径）。
     # ``ip`` 传**列表**、整体用 dict：requests 才会编码成重复字段形式的表单

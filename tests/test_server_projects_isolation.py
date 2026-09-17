@@ -753,8 +753,9 @@ def test_outsider_and_nonexistent_project_responses_are_byte_identical(
 
 #: 第 4 条要遍历的页面：``(label, 路由模板)``。**模板**里用 ``{slug}`` / ``{target_id}`` /
 #: ``{instance_id}`` / ``{token}`` 占位，真实 URL 由 :func:`_all_get_pages` 填（URL 需要
-#: 真实 slug/id/token，无法全自动生成）。**共 16 条**：home 3 + admin 3 + bundle 2 +
-#: projects 2 + targets 3 + instances 3（第 17 条 ``/login`` 走下面的豁免表，见那里理由）。
+#: 真实 slug/id/token，无法全自动生成）。**共 22 条**：home 3 + admin 3 + bundle 2 +
+#: projects 2 + targets 3 + instances 3 + 主机监控 6（第 23 条 ``/login`` 走下面的豁免表，
+#: 见那里理由）。
 #: 这张表**不是**唯一防线：:func:`test_page_scan_list_covers_every_rendering_get_route`
 #: 会从 ``routes_*.py`` 派生真实的页面 GET 路由集合并与它双向比对。
 _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
@@ -774,11 +775,12 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("admin_audit", "/admin/audit"),
     ("bundle_import", "/projects/import"),
     ("bundle_preview", "/projects/import/{token}"),
-    # S5 主机监控：列表 / 采集 / 新增 / 详情 / 编辑。**必须登记**——第 4 条的"响应体不含秘密"
+    # S5 主机监控：列表 / 采集 / 新增 / 详情 / 编辑 / 对比。**必须登记**——第 4 条的"响应体不含秘密"
     # 扫描是按这张表遍历的，漏登记就等于给新页面留一个密文泄漏的盲区
     # （test_page_scan_list_covers_every_rendering_get_route 会把漏登记的抓出来）。
     ("monitoring_list", "/projects/{slug}/monitoring"),
     ("monitoring_collect", "/projects/{slug}/monitoring/collect"),
+    ("monitoring_compare", "/projects/{slug}/monitoring/compare"),
     ("monitoring_host_new", "/projects/{slug}/monitoring/hosts/new"),
     ("monitoring_host_detail", "/projects/{slug}/monitoring/hosts/{ip}"),
     ("monitoring_host_edit", "/projects/{slug}/monitoring/hosts/{ip}/edit"),
@@ -823,8 +825,8 @@ def test_page_scan_list_covers_every_rendering_get_route():
 
     三条断言：
 
-    1. 派生集合非空（实测 **22** 条：home 3 + auth 1 + admin 3 + bundle 2 + projects 2 +
-       targets 3 + instances 3 + 主机监控 5），防止 glob/AST 失效导致"扫到 0 条也全绿"；
+    1. 派生集合非空（实测 **23** 条：home 3 + auth 1 + admin 3 + bundle 2 + projects 2 +
+       targets 3 + instances 3 + 主机监控 6），防止 glob/AST 失效导致"扫到 0 条也全绿"；
     2. **派生 ⊆ 清单 ∪ 豁免**：少一条（且没登记豁免）就红；
     3. **清单 ⊆ 派生**：清单里写了源码中不存在的页面（拼错路径、页面已删）也红——两个方向
        都钉住，清单与源码不可能"看起来一致"地各自漂移。
@@ -894,8 +896,8 @@ def test_no_response_body_ever_contains_a_secret(
     ]
 
     pages = _all_get_pages(secret_world, import_token)
-    # 非空跑护栏：清单实测 21 条（派生 22 条 − 豁免的 /login），探针两路都非空。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 21, f"页面清单只有 {len(pages)} 条：{pages}"
+    # 非空跑护栏：清单实测 22 条（派生 23 条 − 豁免的 /login），探针两路都非空。
+    assert len(pages) == len(_PAGE_TEMPLATES) == 22, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"
@@ -1416,6 +1418,12 @@ _PAGES_EXCEPTIONS = {
         "它的嵌套 form 由 tests/test_server_web_bundle_import.py::"
         "test_preview_page_has_no_nested_forms 覆盖"
     ),
+    _canonical_route("/projects/{project_id}/monitoring/compare"): (
+        "主机对比页是**纯只读**页：``host_compare.html`` 里没有任何 ``<form>``（也没有 POST 动作），"
+        "结构上不可能出现嵌套表单，所以刻意不进 PAGES（那张表是「会渲染 form 的页面」清单）；"
+        "它在第 4 条的密文扫描里由 ``_PAGE_TEMPLATES`` 覆盖，"
+        "并另有 test_server_web_monitoring.py 的 compare 用例覆盖。"
+    ),
 }
 
 
@@ -1439,7 +1447,7 @@ def test_exit_criteria_pages_list_covers_every_s2_get_page():
     只认**裸名字** ``render(...)``（即 ``from .rendering import render``）、传递闭包只在同模块内做。
     """
     routes = _s2_page_get_routes()
-    # 非空跑护栏：实测 15 条（projects 2 + targets 3 + instances 3 + bundle 2 + 主机监控 5）
+    # 非空跑护栏：实测 16 条（projects 2 + targets 3 + instances 3 + bundle 2 + 主机监控 6）
     assert len(routes) >= 6, f"S2 里会渲染页面的 GET 路由只扫到 {len(routes)} 条：{sorted(routes)}"
     covered = {_canonical_route(template) for _, template in PAGES}
     assert covered, "PAGES 清单是空的：扫描失效"

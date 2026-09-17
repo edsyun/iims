@@ -59,7 +59,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `routes_targets.py` | `/projects/{project_id}/targets`：HTTP 检查项增改删 + 批量 |
 | `routes_instances.py` | `/projects/{project_id}/instances`：数据库实例增改删 + 批量 |
 | `routes_bundle.py` | `/projects/import*`：配置包上传 → 预览 → 按项目选模式落库 |
-| `routes_monitoring.py` | `/projects/{project_id}/monitoring*`：主机监控（列表 / 增改删 / 批量 / CSV 导入 / SSH 凭据 / 采集 / 详情 / 报告）+ 同前缀的只读 JSON API |
+| `routes_monitoring.py` | `/projects/{project_id}/monitoring*`：主机监控（列表 / 增改删 / 批量 / CSV 导入 / SSH 凭据 / 采集 / 详情 / 报告 / 多主机对比 `compare`）+ 同前缀的只读 JSON API |
 
 模板与本地 CSS 同目录（`web/templates/`、`web/static/`）。
 
