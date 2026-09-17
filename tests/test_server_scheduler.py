@@ -1,15 +1,13 @@
 # tests/test_server_scheduler.py
-"""S4 调度器（第一篇：定时采集）。
+"""S4 调度器：定时采集的到期判定与下次时刻。
 
-**本文件只测纯函数与可注入的执行体**：不连网、不连 SSH、不碰真实时钟
-（AGENTS.md §2 第 2 条）。apscheduler 本身不测内部，只测"注册了一个 job + stop 幂等"。
+**本文件只测纯函数** `due_projects` / `next_run_at`：不连网、不连 SSH、不碰真实时钟
+（AGENTS.md §2 第 2 条）。
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-
-import pytest
 
 from iims_server import scheduler
 
@@ -52,6 +50,22 @@ def test_due_projects_window_covers_a_late_tick():
 def test_due_projects_window_closes_after_grace():
     rows = [_row("p-a", "02:00")]
     assert scheduler.due_projects(rows, _now(2, 11)) == []
+
+
+def test_due_projects_window_is_left_open():
+    """`fire_at` 恰等于 `now - GRACE` 时**不**跑（左端不含）。
+
+    设计 §6 声称本套用例覆盖"（左开右闭）"，这条与下一条就是那个声称的依据：
+    少了它们，把 `window_start < fire_at` 写成 `<=` 也不会有任何用例变红。
+    """
+    now = datetime(2026, 9, 18, 2, 10, 0, tzinfo=TZ)  # now - GRACE == 02:00:00 == fire_at
+    assert scheduler.due_projects([_row("p-a", "02:00")], now) == []
+
+
+def test_due_projects_window_is_right_closed():
+    """`now` 恰等于 `fire_at`（整分整秒）时**要**跑（右端含）。"""
+    now = datetime(2026, 9, 18, 2, 0, 0, tzinfo=TZ)  # now == fire_at
+    assert scheduler.due_projects([_row("p-a", "02:00")], now) == ["p-a"]
 
 
 def test_due_projects_does_not_catch_up_after_restart():
