@@ -515,33 +515,37 @@ def test_credential_override_requires_an_existing_host(tmp_path):
         )
 
 
-def test_project_schedule_columns_have_safe_defaults(server_app):
-    """v6 的 6 个调度列：**存在**且默认是"没配置"（默认关，不补跑）。
+def test_project_schedule_columns_have_safe_defaults(server_project, server_conn):
+    """v6 的 6 个调度列：**存在**、**NOT NULL**、且默认是"没配置"（默认关，不补跑）。
 
     用户升级完不该有任何项目突然开始跑 SSH，所以 `schedule_enabled` 必须是 0；
     `schedule_time` 给个 02:00 只是"打开开关时的初值"，不是"已经排上了"。
+
+    **刻意不用 `server_app`**：那个夹具里有 `importorskip("fastapi")`，会让本用例
+    在桌面端 `.venv` 里被静默跳过——而本模块的约定是"DAO 用例在桌面端应当真跑"。
+    改用两个 fastapi-free 的既有夹具：`server_conn`（已迁移到最新版本的库）+
+    `server_project`（走 DAO 单一写入点建出的真实项目行）；两者都只 import stdlib 与 DAO。
     """
-    from iims_server.dao import projects as projects_dao
-    from iims_server.dao.scope import all_scope
+    columns = {row["name"]: row for row in server_conn.execute("PRAGMA table_info(project)")}
+    for name in (
+        "schedule_enabled",
+        "schedule_time",
+        "schedule_last_run_at",
+        "schedule_last_ok",
+        "schedule_last_failed",
+        "schedule_last_error",
+    ):
+        assert name in columns, f"v6 应当加列 {name}"
+        # ⚠️ 只断言"列名存在"不够：一个**可空**的调度列（漏写 NOT NULL）能骗过上面的断言，
+        # 别人显式写进 NULL 时 `bool(NULL)` 是 False ⇒ "默认关"静默变成"另一种没配置"，
+        # 而且 v6 是 `ALTER TABLE … ADD COLUMN`，列契约只能在迁移里钉死、事后补不上。
+        # 与 host_assets.enabled 的守卫（见 test_schema_shape_is_exactly_expected_at_v6）同一手法：
+        # 钉的是 notnull 这个**整数标志**，而不是去比 `dflt_value` 的字符串（引号写法太脆）。
+        assert columns[name]["notnull"] == 1, f"{name} 必须 NOT NULL"
 
-    conn = db.connect(paths.db_file())
-    try:
-        names = {row["name"] for row in conn.execute("PRAGMA table_info(project)")}
-        assert {
-            "schedule_enabled",
-            "schedule_time",
-            "schedule_last_run_at",
-            "schedule_last_ok",
-            "schedule_last_failed",
-            "schedule_last_error",
-        } <= names
-
-        project = projects_dao.create(all_scope(), conn, name="默认值项目")
-        row = conn.execute(
-            "SELECT * FROM project WHERE slug = ?", (project.slug,)
-        ).fetchone()
-    finally:
-        conn.close()
+    row = server_conn.execute(
+        "SELECT * FROM project WHERE slug = ?", (server_project.slug,)
+    ).fetchone()
 
     assert row["schedule_enabled"] == 0
     assert row["schedule_time"] == "02:00"

@@ -288,6 +288,7 @@ CREATE TABLE IF NOT EXISTS host_credential_override (
 );
 """
 
+
 #: v6：定时采集（S4 第一篇）。默认**关**——opt-in，升级完不会所有项目突然在半夜发 SSH。
 #: `schedule_time` 是**本地墙钟时间**（容器 TZ=Asia/Shanghai），不做时区换算。
 #: `schedule_last_*` 是调度器写回的上一轮结果（**不是用户动作，不记审计**）。
