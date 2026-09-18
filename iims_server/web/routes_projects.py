@@ -194,9 +194,32 @@ def _detail_page(
             roles=_roles(request),
         ),
         can_manage=rbac.Capability.MANAGE_PROJECTS in _capabilities(request),
+        # S3 巡检卡片：最近一次**已完成**（ok/fail）的轮次；scope 用**当前用户**的，
+        # 不用 internal_scope（页面只该看到自己有权项目的数据）。
+        latest_http_run=_latest_run(scope, conn, project.slug, "http"),
+        latest_db_run=_latest_run(scope, conn, project.slug, "db"),
+        can_run=rbac.can(
+            request.state.user,
+            rbac.Capability.RUN_INSPECTION,
+            project_id=project.slug,
+            roles=_roles(request),
+        ),
         error=error,
         message=message,
     )
+
+
+def _latest_run(scope: Scope, conn: sqlite3.Connection, slug: str, kind: str):
+    """该项目该类型最近一条已完成轮次；没有（或最近那条是另一类）则 ``None``。
+
+    ``latest_completed`` 取的是该项目**任意类型**最近一条；两张卡片各自只认自己的 kind，
+    所以另一类会被过滤成 None。这够本期需求（设计 §12 明确不做轮次历史），**不**新增 DAO
+    函数（YAGNI）；将来真要"按类型取最近一次"，再给 DAO 加 ``kind`` 参数并同步守卫测试。
+    """
+    from ..dao import inspection_runs as runs_dao
+
+    row = runs_dao.latest_completed(scope, slug, conn=conn)
+    return dict(row) if row is not None and row["kind"] == kind else None
 
 
 def _duplicate_name(

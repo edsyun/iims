@@ -1,0 +1,35 @@
+{# 项目详情页的巡检卡片片段：HTTP 与数据库两条完全同构，只有文案/端点/latest 不同。
+   刻意用 macro 而不是 `{% include %}` + 外层 `{% set %}`：include 的 set 会漏进调用方作用域，
+   两个卡片用同一组变量名时会互相覆盖。 #}
+{% macro inspect_card(kind, label, endpoint, latest, can_run) %}
+<section class="card">
+  <h2>{{ label }}</h2>
+  <p class="muted">对项目下全部检查项跑一轮巡检（停用的项跳过，但会出现在报告里）。</p>
+  {% if can_run %}
+  {# ⚠️ **刻意不加 `onsubmit="confirm(...)"`**：一是内联事件处理器里的 JS 字符串是存储型 XSS 的
+     温床（`test_no_template_interpolates_into_inline_js_strings` 形状守卫），二是"只读访客页面上
+     不该出现任何 confirm"由 `test_server_web_projects.py` 的正向断言钉着——启动巡检是**可恢复的
+     只读动作**，为它弹确认框得不偿失（启动本身不写配置、结果只有一份报告）。 #}
+  <form method="post" action="{{ endpoint }}" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn primary">立即巡检</button>
+  </form>
+  {% else %}
+  <p class="muted">你在该项目里的角色没有立即巡检权限。</p>
+  {% endif %}
+
+  {% if latest %}
+  <p class="muted">
+    上次：
+    {% if latest.status == 'ok' %}<span class="ok-text">正常</span>
+    {% else %}<span class="fail-text">异常</span>{% endif %}
+    · {{ latest.started_at }}
+    {% if latest.report_path %}
+    · <a href="/runs/{{ latest.id }}/report">查看报告</a>
+    {% endif %}
+  </p>
+  {% else %}
+  <p class="muted">该项目还没有{{ label }}记录。</p>
+  {% endif %}
+</section>
+{% endmacro %}

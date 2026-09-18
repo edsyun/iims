@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_run_status_macro.html" import inspect_card %}
 {% block title %}{{ project.name }} · IIMS 服务器版{% endblock %}
 {% block content %}
 <h1>{{ project.name }}</h1>
@@ -19,6 +20,13 @@
     <a href="/projects/{{ project.slug }}/monitoring">主机监控</a>
   </p>
 </section>
+
+{# S3 巡检：两张卡片放在「概览」之后——它是项目页的主操作。与其它卡片保持**平级兄弟关系**
+   （不嵌套 <form>，由 test_no_page_nests_forms 的长效扫描守着）。 #}
+{{ inspect_card('http', 'HTTP 巡检', '/projects/' ~ project.slug ~ '/inspect/http',
+                latest_http_run, can_run) }}
+{{ inspect_card('db', '数据库巡检', '/projects/' ~ project.slug ~ '/inspect/db',
+                latest_db_run, can_run) }}
 
 <section class="card">
   <h2>元数据</h2>

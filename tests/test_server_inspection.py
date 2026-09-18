@@ -833,3 +833,57 @@ def test_stuck_run_marked_orphan_on_startup(server_app, server_client, route_wor
         conn.close()
     assert row["status"] == "fail", "启动期没把 20 分钟前的 running 行清成 fail"
     assert row["report_path"] is None
+
+
+# ==================== Task 4：项目详情页的巡检卡片 ====================
+
+
+def _grant_viewer_to(server_app, username: str, slug: str) -> None:
+    """给一个已存在的用户授 ``viewer``（"按钮隐藏"用例要一个真只读访客）。"""
+    conn = db.connect(paths.db_file())
+    try:
+        user = users_dao.get_by_username(conn, username)
+        grants.grant(conn, user_id=user.id, project_id=slug, role_code="viewer")
+    finally:
+        conn.close()
+
+
+def test_project_detail_shows_inspect_buttons_for_project_admin(
+    server_client, route_world
+):
+    """项目管理员看到两张卡片与两个「立即巡检」端点。"""
+    _login(server_client, "alice")
+    html = server_client.get(f"/projects/{route_world['alpha_slug']}").text
+    assert "HTTP 巡检" in html and "数据库巡检" in html
+    assert html.count("立即巡检") == 2
+    assert f"/projects/{route_world['alpha_slug']}/inspect/http" in html
+    assert f"/projects/{route_world['alpha_slug']}/inspect/db" in html
+    assert "还没有" in html, "没有历史轮次时要说明「还没有记录」，不能留白"
+
+
+def test_project_detail_hides_inspect_buttons_for_viewer(
+    server_client, server_app, route_world
+):
+    """只读访客：不渲染按钮/端点，但保留「没有立即巡检权限」的说明（不假装功能不存在）。"""
+    _grant_viewer_to(server_app, "carol", route_world["alpha_slug"])
+
+    _login(server_client, "carol")
+    html = server_client.get(f"/projects/{route_world['alpha_slug']}").text
+    assert "/inspect/http" not in html and "/inspect/db" not in html
+    assert "没有立即巡检权限" in html
+    # 卡片本身仍在（说明为什么不给按钮），只是没有表单
+    assert "HTTP 巡检" in html and "数据库巡检" in html
+
+
+def test_project_detail_shows_latest_run_summary(
+    server_client, route_world, monkeypatch
+):
+    """跑过一轮之后：卡片显示「上次：正常 · <时间>」并链到该轮报告。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    token = _login(server_client, "alice")
+    _, run_id = _start(server_client, route_world["alpha_slug"], "http", token)
+    assert _wait_done(server_client, run_id)["status"] == "ok"
+
+    html = server_client.get(f"/projects/{route_world['alpha_slug']}").text
+    assert "上次：" in html
+    assert f"/runs/{run_id}/report" in html
