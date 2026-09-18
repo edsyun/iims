@@ -25,14 +25,16 @@
    后面三张卡片只展示各部分的"上次"结果。全部保持**平级兄弟关系**（不嵌套 <form>，
    由 test_no_page_nests_forms 的长效扫描守着）。 #}
 {{ inspect_all_card('/projects/' ~ project.slug ~ '/inspect/http', can_run, csrf_token) }}
-{{ inspect_card('http', 'HTTP 巡检', '/projects/' ~ project.slug ~ '/inspect/http',
-                latest_http_run, can_run, csrf_token) }}
-{{ inspect_card('db', '数据库巡检', '/projects/' ~ project.slug ~ '/inspect/db',
-                latest_db_run, can_run, csrf_token) }}
+{{ inspect_card('http', 'HTTP 巡检',
+                '对项目下全部 HTTP 检查项跑一轮巡检（停用的项跳过，但会出现在报告里）。',
+                latest_http_run, run_parts, can_run, csrf_token) }}
+{{ inspect_card('db', '数据库巡检',
+                '对项目下全部数据库实例跑一轮巡检（停用的实例跳过，但会出现在报告里）。',
+                latest_db_run, run_parts, can_run, csrf_token) }}
 {# 主机巡检：数据源是 host_metrics（同步编排，没有轮次表）；采集由上面的「一键巡检」触发，
    这张卡片只负责展示最近一次的结果 + 「采集详情」入口（挑单台/看逐台明细）。 #}
 {{ host_card('/projects/' ~ project.slug ~ '/monitoring/collect',
-             host_summary, can_collect_hosts, csrf_token) }}
+             host_summary, host_run, can_collect_hosts, csrf_token) }}
 
 <section class="card">
   <h2>元数据</h2>

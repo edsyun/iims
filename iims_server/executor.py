@@ -26,7 +26,7 @@ import logging
 import sqlite3
 import threading
 import json
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Callable
 
@@ -77,6 +77,34 @@ _META_LOCK = threading.Lock()
 _current_run_id: int | None = None
 #: run_id → 停止信号；worker 退出即 pop。
 _stop_events: dict[int, threading.Event] = {}
+
+
+@dataclass(frozen=True)
+class RunResults:
+    """一轮巡检的结果：HTTP 部分 + 数据库部分（主机部分由采集层另行组装）。
+
+    ``kind`` 决定报告的**主视图**（只有一种报告对象能当"主"），另一部分作为可选分区并入。
+    """
+
+    kind: str
+    http: InspectionReport
+    db: object | None = None
+
+    @property
+    def fail_count(self) -> int:
+        """两部分加起来算整轮结论（三部分一起看才有意义）。"""
+        return self.http.fail_count() + (
+            self.db.fail_count() if self.db is not None else 0
+        )
+
+    def run_report(self) -> InspectionReport:
+        """报告要用的 ``InspectionReport``：DB 主视图时给一个**空 HTTP 报告**占位。
+
+        （`core.report.render_html` 一进来就算 `report.total()/ok_count()/…`，不能传 `None`。）
+        """
+        if self.kind == "db":
+            return InspectionReport(started_at=self.http.started_at)
+        return self.http
 
 
 class RunNotStoppableError(RuntimeError):
@@ -216,18 +244,24 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
     conn = db.connect(paths.db_file())
     progress = _Progress(run_id, conn)
     try:
-        items = _load_items(slug, kind, conn)
+        # **一键巡检 = 一次运行里跑齐三项**（用户口径）：HTTP 检查项、数据库实例、主机指标。
+        # `kind` 只决定报告的"主视图"（合并报告里三块都在），不再决定"跑哪个引擎"。
+        http_items = _load_items(slug, "http", conn)
+        db_items = _load_items(slug, "db", conn)
         # 先把总数写进库（`0 / N`），页面一打开就有进度可看；否则要等第一条检查完成
         # 才显示数字，而长超时的项目可能几分钟都没有第一条。
-        if items:
-            progress.set_total(len(items))
-        result = _run_core(kind, items, stop_event.is_set, progress)
+        total_items = len(http_items) + len(db_items)
+        if total_items:
+            progress.set_total(total_items)
+        result = _run_core(
+            kind, http_items, stop_event.is_set, progress=progress, db_items=db_items,
+        )
         if stop_event.is_set():
             # 停止 = 用户主动放弃：**不落盘**（设计 D20：停止后不产生误导性报告）
             _finish(run_id, "stopped", "", conn)
             return
         progress.finish()  # 收尾：把 done 推到最后（见方法说明）
-        verdict = "ok" if result.fail_count() == 0 else "fail"
+        verdict = "ok" if result.fail_count == 0 else "fail"
         # 一次巡检 = HTTP/DB + **主机**：主机采一份最新的并进同一份报告（用户拍板的"一键巡检"）。
         # 主机采集失败**绝不**把整轮判成 fail —— 单向降级（AGENTS.md §4 第 2 条），
         # 失败的**原因**由 `collect_hosts_for_report` 写进 `note`，报告里如实说明。
@@ -312,26 +346,39 @@ def _load_items(slug: str, kind: str, conn: sqlite3.Connection) -> list:
     ]
 
 
-def _run_core(kind: str, items: list, should_stop, progress: "_Progress | None" = None):
-    """跑 core 引擎；返回 ``InspectionReport`` 或 ``DbInspectionReport``。
+def _run_core(
+    kind: str,
+    items: list,
+    should_stop,
+    *,
+    progress: "_Progress | None" = None,
+    db_items: list | None = None,
+):
+    """跑 core 引擎；返回 ``RunResults``（HTTP + DB 两部分）。
 
     **模块级函数**：测试用 ``monkeypatch.setattr(executor, "_run_core", ...)`` 注入假引擎，
     从而**绝不**连真实目标（AGENTS.md §2 第 2 条）。
 
+    一键巡检**一次跑两个引擎**（HTTP 检查项 + 数据库实例），主视图由 ``kind`` 决定；
+    主机指标由 :func:`collect_hosts_for_report` 负责（不走 core 引擎）。
+
     ``progress`` 是 :class:`_Progress`（``None`` = 不报进度；多数测试桩不需要它）。
+    假引擎可以只接 4 个位置参数（``db_items`` 是关键字参数，不传就不跑 DB 部分）。
     """
     if progress is None:
         # 兼容"按 3 个位置参数注入假引擎"的调用方（`_Progress()` 在纯汇总模式下不写库）。
         # 真引擎仍然拿得到回调：假引擎若想报进度，调 `progress.callback(done, total, check)` 即可。
         progress = _Progress()
     on_progress = progress.callback
-    if kind == "http":
-        return engine.run_inspection(
-            items, should_stop=should_stop, on_progress=on_progress,
-        )
-    return db_engine.run_db_inspection(
+    http_report = engine.run_inspection(
         items, should_stop=should_stop, on_progress=on_progress,
     )
+    db_report = None
+    if db_items:
+        db_report = db_engine.run_db_inspection(
+            list(db_items), should_stop=should_stop, on_progress=on_progress,
+        )
+    return RunResults(kind=kind, http=http_report, db=db_report)
 
 
 class _Progress:
@@ -409,17 +456,11 @@ def _write_report(
        先跑 DB、再跑 HTTP，DB 的报告就变成了 HTTP 的那份。
     """
     if kind == "db":
-        # DB 轮次：第一个位置参数必须是**真** InspectionReport（`render_html` 一进来就算
-        # `report.total()/ok_count()/…`，传 None 会 `AttributeError: 'NoneType'`），
-        # 但 HTTP 那部分要**渲染成空**才不误导：传一个 0 条的空 HTTP 报告。
-        # 唯一的"数据库巡检"分区由 `db_report` 的有无决定（`core/report.py`：
-        # `db_checks = db_report.checks if db_report is not None else []`）。
-        empty_http = InspectionReport(started_at=result.started_at)
         abs_path = core_report.write_html_report(
-            empty_http, result, reports_dir=paths.reports_dir() / slug,
+            result.run_report(), result.db, reports_dir=paths.reports_dir() / slug,
             project_name=project_name, hosts=hosts,
         )
-        date = f"{result.started_at.astimezone():%Y-%m-%d}"
+        date = f"{result.run_report().started_at.astimezone():%Y-%m-%d}"
         # `db_` 后缀放在**日期之前**（见 docstring 第 2 条）。名字**显式拼**而不是切
         # `report_filename()` 的结果：它的日期段是 `…_<date>.html`（带扩展名），
         # 按 `len(date)` 去切会把月份切坏（实测得到 `演示项目_2026-db_2026-09-18.html`）。
@@ -430,7 +471,8 @@ def _write_report(
         return f"reports/{slug}/{target.name}"
 
     abs_path = core_report.write_html_report(
-        result, reports_dir=paths.reports_dir() / slug, project_name=project_name, hosts=hosts,
+        result.run_report(), result.db, reports_dir=paths.reports_dir() / slug,
+        project_name=project_name, hosts=hosts,
     )
     return f"reports/{slug}/{abs_path.name}"
 
@@ -554,41 +596,14 @@ def store_run_results(
     但执行器解密出来的明文**绝不写库**——见下面的字段白名单）。
     """
     rows: list[dict] = []
-    for index, check in enumerate(getattr(result, "checks", []) or []):
-        if kind == "db":
-            item = check.instance
-            detail = {
-                "instance": _db_instance_detail(item),
-                "version": check.version,
-                "metrics": dict(check.metrics or {}),
-                "warnings": list(check.warnings or []),
-                "messages": list(check.messages or []),
-                "slow_queries": [asdict(entry) for entry in (check.slow_queries or [])],
-            }
-        else:
-            item = check.target
-            detail = {
-                "target": item.to_dict(),
-                "http_status": check.http_status,
-                "warning": bool(check.warning),
-                "dns_ok": bool(check.dns_ok),
-                "dns_ips": list(check.dns_ips or []),
-                "cert_not_after": check.cert_not_after,
-                "cert_days_left": check.cert_days_left,
-                "cert_expired": bool(check.cert_expired),
-                "messages": list(check.messages or []),
-            }
-        rows.append(
-            {
-                "kind": kind,
-                "ordinal": index,
-                "name": item.name,
-                "system": core_models.system_of(item.name),
-                "verdict": check.verdict,
-                "elapsed_ms": check.elapsed_ms,
-                "detail": detail,
-            }
-        )
+    # 一键巡检把两部分的逐项结果都落库（主视图在前，另一部分随后）——顺序只影响展示，
+    # 重建时按 `kind` 分开取（`read_run_report`），所以不留"谁主谁次"的耦合。
+    parts = [("http", result.http)]
+    if result.db is not None:
+        parts.append(("db", result.db))
+    for part_kind, part_report in parts:
+        for index, check in enumerate(getattr(part_report, "checks", []) or []):
+            rows.append(_result_row(part_kind, check, index))
     rows.append(
         {
             "kind": results_dao.HOSTS_KIND,
@@ -631,6 +646,42 @@ def store_run_results(
             )
 
 
+def _result_row(part_kind: str, check, index: int) -> dict:
+    """把一个检查项折成 `item_result` 的一行（HTTP / DB 两种形状）。"""
+    if part_kind == "db":
+        item = check.instance
+        detail = {
+            "instance": _db_instance_detail(item),
+            "version": check.version,
+            "metrics": dict(check.metrics or {}),
+            "warnings": list(check.warnings or []),
+            "messages": list(check.messages or []),
+            "slow_queries": [asdict(entry) for entry in (check.slow_queries or [])],
+        }
+    else:
+        item = check.target
+        detail = {
+            "target": item.to_dict(),
+            "http_status": check.http_status,
+            "warning": bool(check.warning),
+            "dns_ok": bool(check.dns_ok),
+            "dns_ips": list(check.dns_ips or []),
+            "cert_not_after": check.cert_not_after,
+            "cert_days_left": check.cert_days_left,
+            "cert_expired": bool(check.cert_expired),
+            "messages": list(check.messages or []),
+        }
+    return {
+        "kind": part_kind,
+        "ordinal": index,
+        "name": item.name,
+        "system": core_models.system_of(item.name),
+        "verdict": check.verdict,
+        "elapsed_ms": check.elapsed_ms,
+        "detail": detail,
+    }
+
+
 def _db_instance_detail(instance) -> dict:
     """数据库实例的**展示字段**（白名单，绝不含口令）。"""
     return {
@@ -661,22 +712,24 @@ def read_run_report(
     rows = results_dao.list_for_run(run_id, conn=conn)
     run = runs_dao.get(internal_scope(), run_id, conn=conn)
     kind = run["kind"]
-    checks = [row for row in rows if row["kind"] == kind]
-    if not checks:
+    if not rows:
         return None
+    # 重建按"三部分一起"来：HTTP / DB 的行都取、各自成一份报告，主视图由 `run["kind"]` 决定。
+    # 空的 `checks` 不是失败：那一轮可能只有主机部分（或全是停用项），照渲染空分区即可。
+    http_rows = [row for row in rows if row["kind"] == "http"]
+    db_rows = [row for row in rows if row["kind"] == "db"]
 
     project_name = _project_name(run["project_slug"], conn)
-    result = _db_report_from_rows(run, checks) if kind == "db" else _http_report_from_rows(run, checks)
+    db_report = _db_report_from_rows(run, db_rows) if db_rows else None
+    http_report = _http_report_from_rows(run, http_rows)
     hosts_snapshot = results_dao.snapshot_for_run(run_id, conn=conn)
     hosts = (hosts_snapshot or {}).get("hosts") if hosts_snapshot else None
 
-    if kind == "db":
-        empty_http = core_models.InspectionReport(started_at=result.started_at)
-        html = core_report.render_html(empty_http, result, project_name=project_name, hosts=hosts)
-    else:
-        html = core_report.render_html(result, None, project_name=project_name, hosts=hosts)
+    html = core_report.render_html(
+        http_report, db_report, project_name=project_name, hosts=hosts,
+    )
 
-    base = core_report.report_filename(result.started_at, project_name)
+    base = core_report.report_filename(http_report.started_at, project_name)
     filename = f"{base[:-len('.html')]}_run{run_id}.html"
     return html, filename
 

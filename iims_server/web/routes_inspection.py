@@ -231,7 +231,7 @@ def download_run_report(
         object_type="run",
         object_id=str(run_id),
         project_id=row["project_slug"],
-        detail={"kind": row["kind"]},
+        detail={"kind": row["kind"], "rebuilt": False},
         ip=deps.client_ip(request),
     )
     return FileResponse(

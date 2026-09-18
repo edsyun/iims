@@ -200,11 +200,51 @@ def _fake_collector(hosts, credentials_by_ip, **kwargs):
     }
 
 
-def _fake_http_engine(kind, items, should_stop, progress=None):
-    return InspectionReport(
+def _fake_http_engine(kind, items, should_stop, **kw):
+    report = InspectionReport(
         started_at=datetime.now().astimezone(),
         checks=[TargetCheck(target=item, verdict="ok") for item in items],
     )
+    return _wrap(kind, report)
+
+
+def _wrap(kind: str, http: InspectionReport, db=None):
+    """按执行器的契约包成 `RunResults`（`_run_core` 的返回值）。"""
+    from iims_server.executor import RunResults
+
+    return RunResults(kind=kind, http=http, db=db)
+
+
+def _fake_http_report() -> InspectionReport:
+    """HTTP 部分的空报告（DB 主视图时报告仍要有一个 HTTP 占位）。"""
+    return InspectionReport(started_at=datetime.now().astimezone())
+
+
+def _fake_engine(kind: str, items: list, should_stop, **kw):
+    """假引擎：按执行器的契约返回 `RunResults`。
+
+    一键巡检会**先后调用它一次**（HTTP 检查项当 `items`、数据库实例当 `db_items`），
+    两部分都从入参造出来 —— 这样"三部分都跑过"才是被这条用例真正验证的事。
+    """
+    from tests.test_server_inspection import _db_check as _make_db_check
+    from tests.test_server_inspection import _db_report as _make_db_report
+
+    db_items = list(kw.get("db_items") or [])
+    db_report = (
+        _make_db_report(
+            [
+                _make_db_check(name=item.name, verdict=getattr(item, "_verdict", "ok"))
+                for item in db_items
+            ]
+        )
+        if db_items
+        else None
+    )
+    http_report = InspectionReport(
+        started_at=datetime.now().astimezone(),
+        checks=[TargetCheck(target=item, verdict="ok") for item in items],
+    )
+    return _wrap(kind, http_report, db=db_report)
 
 
 def _wait(executor, run_id, conn, *, timeout=5.0):
@@ -327,11 +367,18 @@ def test_run_report_is_rebuilt_from_db_not_overwritten_file(
     assert _wait(executor, first, conn)["status"] == "ok"
 
     # 第 2 轮：同一个检查项，结论 fail（同一天！）
-    def failing_engine(kind, items, should_stop, progress=None):
-        return InspectionReport(
+    def failing_engine(kind, items, should_stop, **kw):
+        from iims.core.db_models import DbInspectionReport
+
+        http = InspectionReport(
             started_at=datetime.now().astimezone(),
             checks=[TargetCheck(target=item, verdict="fail", messages=["连不上"]) for item in items],
         )
+        db_items = list(kw.get("db_items") or [])
+        db = (
+            _db_report([_db_check(name=item.name) for item in db_items]) if db_items else None
+        )
+        return _wrap(kind, http, db=db)
 
     monkeypatch.setattr(executor, "_run_core", failing_engine)
     second = executor.start_run(project.slug, "http", user, conn=conn)
@@ -358,7 +405,9 @@ def test_db_run_results_are_persisted_and_rebuilt(
     conn, project = host_db
     user = _seed_user(conn)
 
-    monkeypatch_engine = lambda kind, items, should_stop, progress=None: _db_report_two_instances()
+    monkeypatch_engine = lambda kind, items, should_stop, **kw: _wrap(
+        kind, _fake_http_report(), db=_db_report_two_instances()
+    )
     executor_run = _persist_run_via_executor(
         executor, monkeypatch, conn, project.slug, user, monkeypatch_engine,
         kind="db", items=[],
@@ -709,3 +758,121 @@ def test_scheduler_isolates_one_project_failure(host_db):
     assert by_slug[project.slug].run_id is None and by_slug[project.slug].error
     assert "起不来" in by_slug[project.slug].error
     assert by_slug[other.slug].run_id == 9
+
+# ==================== 5. 三张卡片都反映"同一轮一键巡检" ====================
+#
+# 用户口径（原话）："调度是，执行一键巡检，同时执行 http 巡检、数据库巡检和主机巡检"。
+# 后台 `runs_due → start_run` 已经是这样；**页面**原来不是：
+# `_latest_run(每张卡片)` 按 kind 过滤，所以一键巡检（kind='http'）跑完后
+# **数据库卡片不更新**、主机卡片还在看"上一次采集"，看起来像只跑了 HTTP。
+
+
+def _make_run_with_db_part(host_db, monkeypatch, *, db_verdict: str):
+    """跑一轮一键巡检：HTTP 部分 1 项 + 数据库部分 1 台（结论可指定）。
+
+    数据库那部分的报告对象直接复用 `tests/test_server_inspection.py` 的 `_db_check` / `_db_report`
+    （**不另写一份**：两份假报告会各自漂移，而这里要验的正是"这一轮的结果里有 db 部分"）。
+    """
+    from iims_server import executor
+    from tests.test_server_inspection import _db_check, _db_report
+
+    conn, project = host_db
+    user = _seed_user(conn, "merge-card-user")
+
+    def _load_items(slug, kind, conn):
+        """给这一轮两套 items：HTTP 一个检查项、DB 一台实例（带期望结论）。"""
+        if kind == "db":
+            instance = _db_check(verdict=db_verdict).instance
+            instance._verdict = db_verdict          # 由 `_fake_engine` 读出来造报告
+            return [instance]
+        return [_Target()]
+
+    monkeypatch.setattr(executor, "_load_items", _load_items)
+    monkeypatch.setattr(executor, "_run_core", _fake_engine)
+    run_id = executor.start_run(project.slug, "http", user, conn=conn)
+    return conn, project, run_id
+
+
+def _wait_run(conn, run_id):
+    import time
+
+    for _ in range(300):
+        if conn.execute(
+            "SELECT status FROM inspection_run WHERE id=?", (run_id,)
+        ).fetchone()["status"] != "running":
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"run_id={run_id} 没跑完")
+
+
+def test_all_cards_reflect_the_same_one_click_run(host_db, monkeypatch):
+    """一轮一键巡检（HTTP + DB + 主机）⇒ 三张卡片的摘要都指向**那一轮**。"""
+    conn, project, run_id = _make_run_with_db_part(host_db, monkeypatch, db_verdict="ok")
+    _wait_run(conn, run_id)
+
+    from iims_server.web import routes_projects
+    from iims_server.web.rendering import templates
+
+    ctx = routes_projects._run_cards_context(all_scope(), conn, project.slug)
+    assert ctx["latest_http_run"]["id"] == run_id
+    # 关键：**数据库卡片也指向同一轮**（而不是"没有记录"）
+    assert ctx["latest_db_run"] is not None and ctx["latest_db_run"]["id"] == run_id
+    assert ctx["host_run"] is not None and ctx["host_run"]["id"] == run_id
+    # 各部分的报数来自那一轮的逐项结果
+    assert ctx["run_parts"]["http"] >= 1
+    assert ctx["run_parts"]["db"] == 1
+
+    html = templates.get_template("project_detail.html").render(
+        user=None, csrf_token="t", capabilities=frozenset(), active="projects",
+        project=project, targets=1, instances=1, hosts=1, webhook_set=False,
+        webhook_reason="未设置", can_edit=True, can_manage=False, can_run=True,
+        latest_http_run=ctx["latest_http_run"], latest_db_run=ctx["latest_db_run"],
+        host_run=ctx["host_run"], host_summary=ctx["host_summary"],
+        run_parts=ctx["run_parts"], can_collect_hosts=True,
+    )
+    # 三张卡片都提到"上次巡检"（同一轮），数据库卡片不再说"还没有记录"
+    assert html.count("上次巡检") >= 2, html[html.find("数据库巡检") :][:400]
+    assert "该项目还没有数据库巡检记录" not in html
+    assert "主机巡检" in html
+
+
+def test_db_card_reports_db_part_verdict_not_http_verdict(host_db, monkeypatch):
+    """数据库部分异常 ⇒ 数据库卡片跟着报异常（不因为"整轮 kind 是 http"就被当成没记录）。"""
+    conn, project, run_id = _make_run_with_db_part(host_db, monkeypatch, db_verdict="fail")
+    _wait_run(conn, run_id)
+
+    from iims_server.web import routes_projects
+
+    ctx = routes_projects._run_cards_context(all_scope(), conn, project.slug)
+    assert ctx["run_parts"]["db"] == 1
+    assert ctx["latest_db_run"]["status"] == "fail"
+
+def test_one_click_runs_http_db_and_host_in_a_single_run(host_db, monkeypatch):
+    """**一键巡检 = 一次运行里跑齐三项**（用户口径）。
+
+    早先的实现只跑 `kind` 对应的那一个引擎（点 HTTP 巡检就不碰数据库实例），
+    数据库卡片因此永远拿不到本轮结果。这条用例钉住"三个部分都在同一轮里跑过"。
+    """
+    conn, project, run_id = _make_run_with_db_part(host_db, monkeypatch, db_verdict="ok")
+    _wait_run(conn, run_id)
+
+    rows = conn.execute(
+        "SELECT kind, COUNT(*) AS n FROM item_result WHERE run_id=? GROUP BY kind", (run_id,)
+    ).fetchall()
+    counts = {r["kind"]: r["n"] for r in rows}
+    assert counts.get("http") == 1, f"HTTP 部分没跑：{counts}"
+    assert counts.get("db") == 1, f"数据库部分没跑：{counts}"
+    assert "hosts" in counts, f"主机快照没写：{counts}"
+
+    row = conn.execute("SELECT * FROM inspection_run WHERE id=?", (run_id,)).fetchone()
+    assert row["status"] == "ok", dict(row)
+
+
+def test_one_click_db_failure_marks_the_run_failed(host_db, monkeypatch):
+    """数据库部分异常 ⇒ 整轮 `fail`（三部分一起算结论），且报告里含数据库分区。"""
+    conn, project, run_id = _make_run_with_db_part(host_db, monkeypatch, db_verdict="fail")
+    _wait_run(conn, run_id)
+    row = conn.execute("SELECT * FROM inspection_run WHERE id=?", (run_id,)).fetchone()
+    assert row["status"] == "fail", dict(row)
+    html = (paths.data_dir() / row["report_path"]).read_text(encoding="utf-8")
+    assert "数据库巡检" in html and "门户系统" in html

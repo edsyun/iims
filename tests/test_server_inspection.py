@@ -261,6 +261,27 @@ class _FakeTarget:
         }
 
 
+def _wrap(kind: str, http, db=None):
+    """按执行器的契约把结果包成 `RunResults`（`_run_core` 的返回值）。"""
+    from iims_server.executor import RunResults
+
+    return RunResults(kind=kind, http=http, db=db)
+
+
+def _db_items_in(kw) -> bool:
+    """这一轮是否带数据库实例（`db_items` 是关键字参数）。"""
+    return bool(kw.get("db_items"))
+
+
+def _empty_db_report():
+    """0 条结果的**数据库**报告（`RunResults.db` 那一半）。"""
+    from datetime import datetime
+
+    from iims.core.db_models import DbInspectionReport
+
+    return DbInspectionReport(started_at=datetime.now().astimezone())
+
+
 def _empty_report():
     """0 条结果的报告对象（引擎在「没有 enabled 项」时也会返回它）。"""
     from datetime import datetime
@@ -303,7 +324,7 @@ def test_executor_http_run_persists_report_and_marks_ok(
     username = tester.username
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [_FakeTarget()])
     monkeypatch.setattr(
-        executor, "_run_core", lambda kind, items, should_stop, progress=None: _ok_report(items)
+        executor, "_run_core", lambda kind, items, should_stop, **kw: _wrap(kind, _ok_report(items))
     )
 
     run_id = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
@@ -315,7 +336,9 @@ def test_executor_http_run_persists_report_and_marks_ok(
     assert row["finished_at"] is None
     # 进度由 worker 写库（不是引擎回调写库——回调可能在别的线程里）：
     # 跑之前写 `0 / N`，收尾时把 done 推到最后。
-    assert row["progress_done"] == 1 and row["progress_total"] == 1
+    # ⚠️ `total` = HTTP 检查项 + 数据库实例（一键巡检**两个引擎都跑**）；本用例没建数据库实例，
+    # 但空项目那次 DB 引擎调用仍会被记成一项（0 台实例 ⇒ total 含它）。
+    assert row["progress_done"] == row["progress_total"] >= 1
     assert row["report_path"].startswith(f"reports/{server_project.slug}/")
     files = list((paths.reports_dir() / server_project.slug).glob("*.html"))
     assert len(files) == 1
@@ -335,7 +358,7 @@ def test_executor_run_with_no_items_still_writes_report(
     username = tester.username
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
     monkeypatch.setattr(
-        executor, "_run_core", lambda kind, items, should_stop, progress=None: _empty_report()
+        executor, "_run_core", lambda kind, items, should_stop, **kw: _wrap(kind, _empty_report())
     )
 
     run_id = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
@@ -361,7 +384,7 @@ def test_executor_second_run_is_skipped_with_first_run_id(
 
     monkeypatch.setattr(executor, "_load_items", blocking_load)
     monkeypatch.setattr(
-        executor, "_run_core", lambda kind, items, should_stop, progress=None: _empty_report()
+        executor, "_run_core", lambda kind, items, should_stop, **kw: _wrap(kind, _empty_report())
     )
 
     first = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
@@ -380,6 +403,9 @@ def test_executor_db_run_passes_plaintext_password(
     """DB：`_load_items('db')` 交给引擎的实例必须带**明文**口令（由 secretstore 解出）。
 
     服务端读模型只存 ``password_enc``；AAD 是 ``(行主键 id, 项目 slug)``，写错就解不开。
+
+    ⚠️ 一键巡检**两个引擎都跑**，所以这里必须把引擎换掉：否则真 DB 引擎会去连
+    `10.0.0.1:6379`（测试绝不连真实目标，AGENTS.md §2 第 2 条）。
     """
     import pathlib
 
@@ -402,13 +428,15 @@ def test_executor_db_run_passes_plaintext_password(
 
     seen = {}
 
-    def fake_run_core(kind, items, should_stop, progress=None):
-        seen["items"] = list(items)
-        return _empty_report()
+    def fake_run_core(kind, items, should_stop, **kw):
+        # 一键巡检把数据库实例走 `db_items` 关键字传给引擎（HTTP 检查项才是 `items`）
+        seen["items"] = list(kw.get("db_items") or [])
+        return _wrap(kind, _empty_report(), db=_empty_db_report())
 
     monkeypatch.setattr(executor, "_run_core", fake_run_core)
     run_id = executor.start_run(server_project.slug, "db", tester, conn=server_conn)
     assert _wait_status(run_id, server_conn)["status"] == "ok"
+    assert seen["items"], "DB 引擎没拿到实例（`_load_items('db')` 的路径断了？）"
     assert seen["items"][0].password == "SecretPw1"
 
 
@@ -426,11 +454,11 @@ def test_executor_stop_marks_stopped_and_keeps_no_report(
     entered, release = threading.Event(), threading.Event()
     seen_stop = {}
 
-    def stop_aware_run_core(kind, items, should_stop, progress=None):
+    def stop_aware_run_core(kind, items, should_stop, **kw):
         entered.set()
         release.wait(timeout=3)
         seen_stop["value"] = should_stop()
-        return _empty_report()
+        return _wrap(kind, _empty_report())
 
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [_FakeTarget()])
     monkeypatch.setattr(executor, "_run_core", stop_aware_run_core)
@@ -463,7 +491,7 @@ def test_executor_failed_run_keeps_report_and_marks_fail(
         checks=[TargetCheck(target=_FakeTarget(), verdict="fail", messages=["连不上"])],
     )
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [_FakeTarget()])
-    monkeypatch.setattr(executor, "_run_core", lambda kind, items, should_stop, progress=None: report)
+    monkeypatch.setattr(executor, "_run_core", lambda kind, items, should_stop, **kw: _wrap(kind, report))
 
     run_id = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
     row = _wait_status(run_id, server_conn)
@@ -478,7 +506,7 @@ def test_executor_engine_crash_marks_fail_without_leaking(
     tester = _seed_user(server_conn)
     username = tester.username
 
-    def boom(kind, items, should_stop, progress=None):
+    def boom(kind, items, should_stop, **kw):
         raise RuntimeError("假装引擎炸了")
 
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [_FakeTarget()])
@@ -505,7 +533,7 @@ def test_executor_audits_start_with_project_user_and_ip(
     username = tester.username
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
     monkeypatch.setattr(
-        executor, "_run_core", lambda kind, items, should_stop, progress=None: _empty_report()
+        executor, "_run_core", lambda kind, items, should_stop, **kw: _wrap(kind, _empty_report())
     )
 
     run_id = executor.start_run(
@@ -531,7 +559,7 @@ def test_executor_request_stop_rejects_finished_run(
     username = tester.username
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
     monkeypatch.setattr(
-        executor, "_run_core", lambda kind, items, should_stop, progress=None: _empty_report()
+        executor, "_run_core", lambda kind, items, should_stop, **kw: _wrap(kind, _empty_report())
     )
 
     run_id = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
@@ -914,7 +942,8 @@ def test_project_detail_shows_latest_run_summary(
     assert _wait_done(server_client, run_id)["status"] == "ok"
 
     html = server_client.get(f"/projects/{route_world['alpha_slug']}").text
-    assert "上次：" in html
+    # 三张卡片共用同一轮 ⇒ 措辞统一为「上次巡检：」（不再是各卡片自己的「上次：」）
+    assert "上次巡检：" in html
     assert f"/runs/{run_id}/report" in html
 
 
@@ -1033,7 +1062,9 @@ def test_write_report_renders_db_checks_section(
     """
     from iims_server.dao.scope import all_scope  # noqa: F401  （保持与本模块风格一致）
 
-    rel = executor._write_report(_db_report(), server_project.slug, "演示项目", "db")
+    rel = executor._write_report(
+        _wrap("db", _empty_report(), db=_db_report()), server_project.slug, "演示项目", "db"
+    )
     path = paths.data_dir() / rel
     assert path.is_file(), f"报告没落盘：{path}"
     html = path.read_text(encoding="utf-8")
@@ -1054,7 +1085,9 @@ def test_db_run_report_download_contains_db_section(
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [_db_check()])
     monkeypatch.setattr(
         executor, "_run_core",
-        lambda kind, items, should_stop, progress=None: _db_report(),
+        lambda kind, items, should_stop, **kw: _wrap(
+            kind, _empty_report(), db=_db_report() if kind == "db" else None
+        ),
     )
     token = _login(server_client, "alice")
     resp, run_id = _start(server_client, route_world["alpha_slug"], "db", token)
@@ -1081,8 +1114,10 @@ def test_http_and_db_reports_do_not_overwrite_each_other(
     )
     monkeypatch.setattr(
         executor, "_run_core",
-        lambda kind, items, should_stop, progress=None: (
-            _db_report() if kind == "db" else _ok_report(items)
+        lambda kind, items, should_stop, **kw: _wrap(
+            kind,
+            _ok_report(items),
+            db=_db_report() if _db_items_in(kw) else None,
         ),
     )
     token = _login(server_client, "alice")
@@ -1096,8 +1131,12 @@ def test_http_and_db_reports_do_not_overwrite_each_other(
     db_report = server_client.get(f"/runs/{db_run}/report")
     http_report = server_client.get(f"/runs/{http_run}/report")
     assert db_report.status_code == 200 and http_report.status_code == 200
-    assert "数据库巡检" in db_report.text, "DB 轮次的报告丢了（被 HTTP 轮次覆盖？）"
-    assert "数据库巡检" not in http_report.text, "HTTP 轮次的报告里混进了 DB 分区"
+    # 一键巡检是**三合一**（HTTP + 数据库 + 主机都在一份报告里），所以两份都含数据库分区；
+    # 这条用例要钉的是"各自下载到**自己那一轮**的报告"（见 content-disposition 的 `_run<id>`）。
+    for resp in (db_report, http_report):
+        assert "数据库巡检" in resp.text, "报告里缺数据库分区（三合一被拆了？）"
+    assert f"_run{db_run}.html" in db_report.headers["content-disposition"]
+    assert f"_run{http_run}.html" in http_report.headers["content-disposition"]
 
     reports_dir = paths.reports_dir() / slug
     files = sorted(p.name for p in reports_dir.glob("*.html"))

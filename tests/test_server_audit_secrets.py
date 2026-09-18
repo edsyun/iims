@@ -99,7 +99,9 @@ DETAIL_KEYS = {
     # S3 巡检执行器：启动一轮与下载报告。两条都带 project_id ⇒ 必须同时有 user_id 与 ip。
     # 定时触发的那一轮另带 `scheduled: True`，所以键集不同（见下面手工补的那条）。
     "start_manual_inspection": {"kind", "triggered_by", "scheduled"},
-    "download_report": {"kind"},
+    # `rebuilt`：True = 从 DB 重建（v10 起的主路径），False = 回落到磁盘文件（老轮次）。
+    # 两条路径的键集必须**一致**，否则审计契约会随分支漂移。
+    "download_report": {"kind", "rebuilt"},
 }
 #: 这些动作的 ``detail`` 是**空对象**（没有可记的结构事实，或值本身就是硬边界）。
 EMPTY_DETAIL_ACTIONS = {
@@ -558,6 +560,20 @@ def _run_every_write(
         time.sleep(0.05)
     assert status == "ok", status
     assert client.get(f"/runs/{run_id}/report").status_code == 200
+
+    # 再走一次**回落路径**（没有逐项结果的老轮次）：两条路径的审计键集都要被覆盖到
+    conn = db.connect(paths.db_file())
+    try:
+        legacy_id = conn.execute(
+            "INSERT INTO inspection_run(project_slug, kind, triggered_by, started_at, status, "
+            "report_path) VALUES (?, 'http', ?, "
+            "strftime('%Y-%m-%dT%H:%M:%S','now','localtime'), 'ok', ?)",
+            (slug, "root", "reports/legacy.html"),
+        ).lastrowid
+        conn.commit()
+    finally:
+        conn.close()
+    assert client.get(f"/runs/{legacy_id}/report").status_code == 404
 
     # ---------- 账户：改自己的密码（会话轮换）→ 登出（吊销会话） ----------
     assert (

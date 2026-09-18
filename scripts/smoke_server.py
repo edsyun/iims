@@ -665,8 +665,8 @@ def _http_checks(base: str, tmp_path: Path) -> None:
     )
     after_inspect = session.get(f"{base}/projects/{project_slug}", timeout=5)
     check(
-        "项目页卡片显示最近一次轮次与报告链接",
-        "上次：" in after_inspect.text and f"/runs/{run_id}/report" in after_inspect.text,
+        "项目页卡片显示最近一次轮次与报告链接（三张卡片共用同一轮）",
+        "上次巡检：" in after_inspect.text and f"/runs/{run_id}/report" in after_inspect.text,
         "卡片摘要缺失",
     )
     check(

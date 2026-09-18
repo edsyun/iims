@@ -4,22 +4,26 @@
 {# ⚠️ `csrf_token` **必须显式当参数传进来**：`{% from "…" import … %}`（没有 `with context`）
    导入的宏**看不到调用方的上下文**——宏体里直接写 `{{ csrf_token }}` 会静默渲染成空串，
    表单提交时拿到 `{"detail":"表单已过期，请刷新页面重试"}`（实测踩到）。 #}
-{% macro inspect_card(kind, label, endpoint, latest, can_run, csrf_token) %}
+{% macro inspect_card(kind, label, part_note, latest, run_parts, can_run, csrf_token) %}
 <section class="card">
   <h2>{{ label }}</h2>
-  <p class="muted">对项目下全部检查项跑一轮巡检（停用的项跳过，但会出现在报告里）。</p>
+  <p class="muted">{{ part_note }}</p>
   {% if latest %}
+  {# 三张卡片都指向**同一轮一键巡检**（一轮 = HTTP + 数据库 + 主机，一份合并报告）。
+     `run_parts` 是那一轮各部分各有多少项 —— 0 说明这一轮没跑该部分（老轮次只跑了 HTTP）。 #}
   <p class="muted">
-    上次：
+    上次巡检：
     {% if latest.status == 'ok' %}<span class="ok-text">正常</span>
     {% else %}<span class="fail-text">异常</span>{% endif %}
     · {{ latest.started_at }}
+    · 本轮共 {{ run_parts.http + run_parts.db }} 项
+    {% if run_parts[kind] == 0 %}<span class="muted">（本轮没有{{ label }}部分）</span>{% endif %}
     {% if latest.report_path %}
     · <a href="/runs/{{ latest.id }}/report">查看报告</a>
     {% endif %}
   </p>
   {% else %}
-  <p class="muted">该项目还没有{{ label }}记录。</p>
+  <p class="muted">该项目还没有巡检记录。</p>
   {% endif %}
 </section>
 {% endmacro %}
@@ -52,12 +56,12 @@
 {# 主机巡检卡片：与上面两张巡检卡片同构，但数据源不是 `inspection_run` 而是 `host_metrics`
    （主机采集是同步编排、没有轮次表；摘要口径见 `routes_projects._host_collect_summary`）。
    `csrf_token` 同样**必须显式传参**——导入的宏看不到调用方上下文。 #}
-{% macro host_card(detail_href, summary, can_collect, csrf_token) %}
+{% macro host_card(detail_href, summary, run, can_collect, csrf_token) %}
 <section class="card">
   <h2>主机巡检</h2>
   <p class="muted">
-    采集项目下全部<strong>已启用</strong>主机的 13 个 OS 指标（停用的主机跳过），
-    结果并进**同一份巡检报告**（见上面两张卡片的「一键巡检」）。
+    一并巡检项目下全部<strong>已启用</strong>主机的 13 个 OS 指标（停用的主机跳过），
+    结果并进**同一份巡检报告**（见上面的「一键巡检」）。
   </p>
   {% if can_collect %}
   <p>
@@ -67,7 +71,12 @@
   <p class="muted">你在该项目里的角色没有主机采集权限。</p>
   {% endif %}
 
-  {% if summary.hosts %}
+  {% if run %}
+  <p class="muted">
+    上次巡检：{{ run.started_at }} ·
+    主机指标{% if summary.hosts %}成功 {{ summary.ok }} 台{% if summary.warn %} · 预警 {{ summary.warn }} 台{% endif %}{% if summary.never %} · 未采集 {{ summary.never }} 台{% endif %}{% else %}本轮未采集（没有已启用主机，或采集失败见报告）{% endif %}
+  </p>
+  {% elif summary.hosts %}
   <p class="muted">
     上次采集：{{ summary.latest_at or '—' }} ·
     成功 {{ summary.ok }} 台{% if summary.short %} · 未能采全 {{ summary.short }} 台{% endif %}

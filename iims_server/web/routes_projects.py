@@ -196,8 +196,6 @@ def _detail_page(
         can_manage=rbac.Capability.MANAGE_PROJECTS in _capabilities(request),
         # S3 巡检卡片：最近一次**已完成**（ok/fail）的轮次；scope 用**当前用户**的，
         # 不用 internal_scope（页面只该看到自己有权项目的数据）。
-        latest_http_run=_latest_run(scope, conn, project.slug, "http"),
-        latest_db_run=_latest_run(scope, conn, project.slug, "db"),
         can_run=rbac.can(
             request.state.user,
             rbac.Capability.RUN_INSPECTION,
@@ -211,9 +209,9 @@ def _detail_page(
             project_id=project.slug,
             roles=_roles(request),
         ),
-        host_summary=_host_collect_summary(conn, project.slug),
         error=error,
         message=message,
+        **_run_cards_context(scope, conn, project.slug),
     )
 
 
@@ -263,17 +261,87 @@ def _host_collect_summary(conn: sqlite3.Connection, slug: str) -> dict:
     }
 
 
-def _latest_run(scope: Scope, conn: sqlite3.Connection, slug: str, kind: str):
-    """该项目该类型最近一条已完成轮次；没有（或最近那条是另一类）则 ``None``。
+def _run_cards_context(scope: Scope, conn: sqlite3.Connection, slug: str) -> dict:
+    """三张巡检卡片共用的上下文：**都指向同一轮一键巡检**。
 
-    ``latest_completed`` 取的是该项目**任意类型**最近一条；两张卡片各自只认自己的 kind，
-    所以另一类会被过滤成 None。这够本期需求（设计 §12 明确不做轮次历史），**不**新增 DAO
-    函数（YAGNI）；将来真要"按类型取最近一次"，再给 DAO 加 ``kind`` 参数并同步守卫测试。
+    用户口径："一键巡检 = 同时执行 http 巡检、数据库巡检和主机巡检"。所以卡片不该各查各的
+    轮次（早先 HTTP/数据库两卡按 `kind` 过滤、主机卡看"上一次采集"，结果是一键巡检跑完后
+    数据库卡片仍显示"还没有记录"，看起来像只跑了 HTTP）。
+
+    现在：**一轮 = 一份结果**。三张卡片都拿这一轮，
+    ``run_parts`` 给出这一轮各部分各有多少项（从 `item_result` 数出来），
+    ``host_summary`` 给出这一轮采到的主机台账（没有主机部分时为空）。
+
+    ⚠️ 主机台账**只读**（`host_run_summary` 不采集）：页面渲染绝不能触发 SSH。
+    新采集要等下一轮巡检或用户在监控页手动点。
     """
     from ..dao import inspection_runs as runs_dao
+    from ..dao import item_results as results_dao
 
-    row = runs_dao.latest_completed(scope, slug, conn=conn)
-    return dict(row) if row is not None and row["kind"] == kind else None
+    latest = runs_dao.latest_completed(scope, slug, conn=conn)
+    run = dict(latest) if latest is not None else None
+    parts = {"http": 0, "db": 0}
+    host_summary = _host_collect_summary(conn, slug)
+    if run is not None:
+        for row in results_dao.list_for_run(run["id"], conn=conn):
+            if row["kind"] in parts:
+                parts[row["kind"]] += 1
+        run["parts"] = dict(parts)
+        host_summary = host_run_summary(run["id"], conn=conn) or host_summary
+    return {
+        # 三张卡片共用同一轮：HTTP / 数据库两处都指向它
+        "latest_http_run": run,
+        "latest_db_run": run,
+        "host_run": run,
+        "run_parts": parts,
+        "host_summary": host_summary,
+    }
+
+
+def host_run_summary(run_id: int, *, conn: sqlite3.Connection) -> dict | None:
+    """从某一轮的**主机快照**（`item_result` 的 `kind='hosts'` 行）还原主机台账。
+
+    没有这一行（`kind='hosts'` 的快照是 S3+ 才有的、或该轮没采主机）→ ``None``，
+    调用方回落到"最近一次采集"的口径。
+    """
+    from ..dao import item_results as results_dao
+
+    snapshot = results_dao.snapshot_for_run(run_id, conn=conn)
+    if not snapshot:
+        return None
+    hosts = (snapshot.get("hosts") or {}).get("hosts")
+    if not hosts:
+        return None
+
+    def _class(host: dict) -> str:
+        if not host.get("summary"):
+            return "fail"
+        return "warn" if host.get("over_threshold") else "ok"
+
+    counts = {"hosts": len(hosts), "ok": 0, "warn": 0, "short": 0, "never": 0}
+    for host in hosts:
+        cls = _class(host)
+        if cls == "ok":
+            counts["ok"] += 1
+        elif cls == "warn":
+            counts["warn"] += 1
+        else:
+            counts["never"] += 1
+    counts["latest_at"] = _latest_host_collected_at(conn, hosts)
+    return counts
+
+
+def _latest_host_collected_at(conn: sqlite3.Connection, hosts: list[dict]) -> str:
+    """该轮主机台账里最新的一条采集时间（只用于卡片一行摘要）。"""
+    ips = [host.get("ip") for host in hosts if host.get("ip")]
+    if not ips:
+        return ""
+    placeholders = ",".join("?" for _ in ips)
+    row = conn.execute(
+        f"SELECT MAX(collected_at) AS latest FROM host_metrics WHERE ip IN ({placeholders})",
+        ips,
+    ).fetchone()
+    return (row["latest"] if row else "") or ""
 
 
 def _duplicate_name(
