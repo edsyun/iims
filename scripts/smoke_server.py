@@ -511,6 +511,15 @@ def _http_checks(base: str, tmp_path: Path) -> None:
         and "attachment" in report.headers.get("content-disposition", ""),
         f"HTTP {report.status_code}",
     )
+    weekly = session.get(f"{monitoring_url}/weekly-report", allow_redirects=False, timeout=30)
+    check(
+        "周巡检报告 200、是 xlsx（PK 魔数）且带下载文件名",
+        weekly.status_code == 200
+        and weekly.content[:2] == b"PK"
+        and "spreadsheetml" in weekly.headers.get("content-type", "")
+        and ".xlsx" in weekly.headers.get("content-disposition", ""),
+        f"HTTP {weekly.status_code}；type={weekly.headers.get('content-type')!r}",
+    )
     collect_page = session.get(f"{monitoring_url}/collect", allow_redirects=False, timeout=5)
     check(
         "采集页 200（本冒烟**不触发真实采集**）",

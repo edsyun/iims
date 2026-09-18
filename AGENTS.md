@@ -132,6 +132,13 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
   （`report_date_of()` 认 `<项目名>_<日期>.html` 与旧的 `<日期>.html`；每轮重建的
   `..._run<id>.html` 不列——它挂在轮次详情页上），`GET /projects/{id}/reports/{filename}`
   按文件名下载（**用户可控路径 ⇒ 一律走 `_contained_report_file()` 的包含性校验**）。
+  **`weekly_report.py` 已建**（周巡检报告 Excel 导出的**装配**层：窗口 = 上一个完整自然周，
+  内存/磁盘取窗口内**峰值**、其余指标取**最新**，只统计已启用主机；窗口内没采到的主机仍出行并
+  标「未采集/未知」）。渲染在 `iims_server/reporter/xlsx_weekly.py`（**纯渲染**，吃装配结果吐
+  bytes，不碰 DB）——模板是 `scripts/make_weekly_template.py` 由 `docs/req/零售终端平台巡检报告模板.xlsx`
+  清理出的**派生版**（每张动态表一行空样式样板行），随包分发（`package-data` 的
+  `iims_server.reporter`）。下载口 `GET /projects/{id}/monitoring/weekly-report`（`VIEW_REPORTS`，
+  `?week=YYYY-MM-DD` 选周，**按需生成不落盘**，写 `download_weekly_report` 审计但不记 IP 明细）。
 
 ---
 
@@ -166,6 +173,10 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
    （bad 级→红、watch 级→琥珀、其余→青）。**不要**在任何地方再写一套 80/85/70，
    也**不要**把阈值加进 `core/config.py`。`over_80_partitions` 保持"按固定 80% 线挑出来的
    分区清单"这个**原始事实**语义，分档只发生在结论层。
+   `autostart_missing`（未设开机自启）= **当前运行中、且 `systemctl is-enabled` 明确输出 `disabled`**
+   的服务；`static`/`indirect`/`generated`/`alias` **不算**（它们没有 `[Install]` 段，`enable` 不适用）。
+   该命令末尾的 `; true` 是承重的：`while read … done` 的退出码会让健康主机被判采集失败
+   （`tests/test_server_ssh_collector.py` 钉着）。
    主机摘里**不再有** `over_threshold` 字段（早先由执行器落库的派生状态）：结论一律
    **现算**，这样"落盘那份"与"从 DB 重建那份"不可能分叉。
    主机的**启用/停用**是服务端事实（`host_assets.enabled`）：停用 = 不采集、不进报告、
@@ -251,6 +262,10 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py     # 界面离�
 # （AGENTS.md §2 第 2 条：测试与冒烟绝不连真实主机）。真机采集靠页面上的「立即采集」。
 .venv311/bin/python -m pytest tests/test_server_web_monitoring.py -q   # 监控页面与 API
 .venv311/bin/python -m pytest tests/test_server_ssh_collector.py -q    # 采集层（全部假 SSH）
+
+# 周巡检报告（Excel）：装配 + 渲染 + 下载口（不连真 SSH；模板缺失时报中文错而不是 200）
+# 依赖：openpyxl（已在 [server] extra 里；模板随包分发，见 reporter/templates/）
+.venv311/bin/python -m pytest tests/test_server_weekly_report.py -q
 
 # Docker 容器化部署（v1.0 S6 起，详见 docs/dev/server-ops.md §7.8）
 # 依赖由 pip 从阿里云 PyPI 镜像**在线**装进 builder 阶段（构建机需能访问 mirrors.aliyun.com）；

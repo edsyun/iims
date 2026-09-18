@@ -147,6 +147,9 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py         # 界面�
   `forms_world`（渲染层 `<form>` 扫描用）；`test_server_projects_isolation.py` 的
   `two_project_world`（两个项目管理员 alice/bob 各带条目）与 `secret_world`
   （一个带**真口令实例 + 真 webhook** 的项目，供密文探针用）。
+  - **周报用例**：`tests/test_server_weekly_report.py` 覆盖取数（峰值并列取最早）、窗口归一到周一、
+    装配口径（未采集=未知）、xlsx **读回校验**（单元格值 + 克隆行样式 == 样板行样式）与下载口。
+    改模板必须跑 `scripts/make_weekly_template.py` 后再跑它。
 - **阈值类用例**：`tests/test_core_host_thresholds.py` 是分档口径的**唯一边界用例集**
   （>1T / 恰好 1.0TB / 缺容量回落、70/80/85 三档、`bad>watch>ok`、`detail` 相位顺序、
   `df` 行解析的"挂载点不是使用率"回归）。**改阈值先改它**。
