@@ -274,6 +274,7 @@ _HOST_COLUMNS: tuple[tuple[str, str], ...] = (
     ("cpu_loadavg", "平均负载"),
     ("partition_usage", "各分区使用率"),
     ("over_80_partitions", "超 80% 分区"),
+    ("autostart_missing", "未设开机自启"),
     ("deployed_apps", "已部署应用"),
 )
 #: 数值指标的展示小数位（容量类要多给一位；其余用 `%g`）。

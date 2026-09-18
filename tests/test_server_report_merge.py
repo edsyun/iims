@@ -1082,3 +1082,19 @@ def test_host_card_counts_use_the_tiered_verdict(host_db, monkeypatch):
     assert summary["warn"] == 2, summary      # 两台 82% 都是黄（<1T bad / >1T watch）
     assert summary["ok"] == 1                 # 只有 50% 那台是绿
 
+
+# ==================== 3. 两份清单不许漂移 ====================
+
+
+def test_host_columns_match_the_collection_inventory():
+    """`core/report.py` 的主机列清单与服务端采集清单**不许漂移**。
+
+    `_HOST_COLUMNS` 是**手写**的（`iims/core` 不许 import `iims_server`，派生不出来），
+    所以只能靠这条守卫：加/删指标时两份清单必须一起改。此前全仓没有这条守卫，
+    而 13→14 正是最容易漂移的时刻。
+    """
+    from iims.core.report import _HOST_COLUMNS
+    from iims_server.collector.ssh_collector import COLLECTION_COMMANDS
+
+    assert {name for name, _label in _HOST_COLUMNS} == {s.name for s in COLLECTION_COMMANDS}
+
