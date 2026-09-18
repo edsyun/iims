@@ -83,3 +83,10 @@ packages = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    # 浏览器自动化车道：需要**真 Chromium** + 真 uvicorn 子进程，**不在默认套件里**。
+    # 默认命令用 `-m "not browser"` 排除它；跑法见 docs/dev/browser-testing.md。
+    # 为什么 opt-in：仓库既有立场是"真浏览器不进 pytest"（离屏/CI 没有 Chromium，
+    # 见 tests/test_server_web_nested_forms.py 的说明）。
+    "browser: 真实浏览器端到端用例（需 playwright install chromium）",
+]
