@@ -540,7 +540,7 @@ iims_server/dao/inspection_runs.py
 
 用户拍板：项目页只留**一个「一键巡检」按钮**（`POST /projects/{id}/inspect/http`），一次跑齐
 HTTP + 数据库 + **主机**三项，产出一份**合并报告**；主机分区**以 HTTP 报告的样式为准**
-（按主机类型分组 + `grid` 表 + `badge` + `row-ok/warn/fail`，13 个指标各一列）。
+（按主机类型分组 + `grid` 表 + `badge` + `row-ok/warn/fail`，14 个指标各一列）。
 
 - `core.report.render_html(report, db_report, project_name, hosts=None)` 新增 `hosts` 参数：
   **可选**，不传时输出与旧版逐字一致（桌面端 / CLI 一个字都不用改）；

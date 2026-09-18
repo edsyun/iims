@@ -1765,7 +1765,7 @@ def host_detail_page(
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
-    """单机详情：当前 13 个指标 + 3 张趋势图 + 历史快照表（``VIEW_REPORTS``）。
+    """单机详情：当前 14 个指标 + 3 张趋势图 + 历史快照表（``VIEW_REPORTS``）。
 
     ``days`` / ``page`` 用 :func:`_parse_int` 收口：手工输入 ``?days=abc&page=-5`` 时
     应当照常渲染页面，而不是返回框架的 422 JSON。

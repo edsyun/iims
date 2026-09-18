@@ -110,7 +110,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
   [`docs/dev/architecture.md`](docs/dev/architecture.md)**；其中一条最容易走错：**检查项以表为唯一权威**
   （服务端**不写也不读**每项目的 `targets.json` / `db_instances.json`，SQLite 的 `http_target` /
   `db_instance` 才是权威；**主机清单同理**——唯一权威是 `host_assets` 表，没有任何运行时读
-  `hosts.json` 的路径，13 个 OS 指标的清单唯一权威是 `collector.COLLECTION_COMMANDS`）。
+  `hosts.json` 的路径，14 个 OS 指标的清单唯一权威是 `collector.COLLECTION_COMMANDS`）。
   `iims_server/scheduler.py` **已建**（S4 第一篇：按项目定时采集主机 OS 指标，见
   `docs/superpowers/specs/2026-09-18-host-scheduled-collection-design.md`）；
   **`executor.py` 已建**（S3：项目页「立即巡检」跑 HTTP / DB 巡检，复用 `iims/core` 引擎与
@@ -153,7 +153,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
    （按**平均耗时**降序）；Doris 是 `audit_log` 的**近 7 天窗口**（按**最慢一次**降序，且不提供平均耗时
    与返回行数）。资源指标一律是**数据库自带口径**（Doris 是 BE 数据盘余量与 BE 进程内存，**非整机**；
    Redis 的 CPU 是累计秒数**非占用率**）。主机级 CPU/内存/磁盘采集（S5）**本期做**：通过 SSH 动态采集
-   （`iims_server/collector/ssh_collector.py`），13 个 OS 指标全部每次采集（当前为手动触发），存入 SQLite 时序表
+   （`iims_server/collector/ssh_collector.py`），14 个 OS 指标全部每次采集（当前为手动触发），存入 SQLite 时序表
    （`host_metrics`），报告格式为自包含 HTML（`iims_server/reporter/html_report.py`）。
    主机指标自己的口径**必须照实写**：`cpu_usage` 来自 `top -bn1`，是**开机以来均值**而非瞬时值；
    `inode_usage` 与 `disk_usage` **只覆盖根分区**（全分区 inode 没有采集）；
@@ -172,7 +172,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
    不计入磁盘告警，但历史数据保留（采集端还会再挡一次，不靠"页面不勾"）。**项目页的「主机巡检」
    卡片**（S3+）是"一键采集全部**已启用**主机"的入口（`POST /projects/{id}/monitoring/collect-all`，
    权限与既有采集一致 = `EDIT_PROJECT`）：采完 303 回采集页看逐台明细；卡片摘要按
-   **已落库的事实**算——"成功 N 台" = 最近一次采集写下了全部 13 个指标的已启用主机
+   **已落库的事实**算——"成功 N 台" = 最近一次采集写下了全部 14 个指标的已启用主机
    （`host_metrics` 只存成功的指标，所以**查不到"哪台失败了"**，失败明细只在采集页的返回值里）。
    **巡检报告是三合一的**：项目页的「一键巡检」（`POST /projects/{id}/inspect/http`，全页唯一的巡检按钮）
    一次跑齐 HTTP + 数据库 + 主机，产出一份合并报告。**这三项在同一个轮次里跑**：
@@ -181,7 +181,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
    主机指标另由 `collect_hosts_for_report` 采集。`inspection_run.kind` **只决定报告的"主视图"**，
    不再决定"跑哪个引擎"——早先按 `kind` 只跑一个引擎，于是点一键巡检**根本不碰数据库实例**
    （数据库卡片永远显示"还没有记录"）；主机分区**按 HTTP 报告的样式**渲染
-   （按主机类型分组 + `grid` 表 + `badge` 结论 + `row-ok/warn/fail`，13 个指标各一列）。
+   （按主机类型分组 + `grid` 表 + `badge` 结论 + `row-ok/warn/fail`，14 个指标各一列）。
    主机采集失败（凭据坏 / SSH 不通）**单向降级**：整轮结论不受影响，报告里以一句
    "主机指标未采集：<原因>"如实说明。渲染入口 `core.report.render_html(..., hosts=...)`，
    数据由 `iims_server.executor.collect_hosts_for_report()` 组装（`hosts=None` 时输出与旧版逐字一致）。SSH 凭据是

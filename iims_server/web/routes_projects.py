@@ -222,7 +222,7 @@ def _host_collect_summary(conn: sqlite3.Connection, slug: str) -> dict:
 
     **口径只能落在已落库的事实上**：`host_metrics` 只存**成功**的指标（失败的只进采集
     返回值，不落库 ⇒ "哪台失败了"在这里查不到）。所以"成功"= 已启用主机里最近一次采集
-    写下了**全部 13 个**指标（``host_collect.TOTAL_METRICS``）的那几台；其余统一算
+    写下了**全部 14 个**指标（``host_collect.TOTAL_METRICS``）的那几台；其余统一算
     "未能采全"，逐台明细去采集页看。停用主机不计入（停用 = 不纳入巡检范围）。
 
     一条 SQL（关联子查询取每台主机最近一次采集时间）而不是 N 条查询：主机数没有上限，
