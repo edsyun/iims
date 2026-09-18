@@ -2636,3 +2636,22 @@ def test_host_status_keeps_returning_the_template_vocabulary():
 
     assert _host_status({})["kind"] == "unknown"
     assert _host_status({"disk_capacity_tb": 0.5, "disk_usage": 1.0})["kind"] == "ok"
+
+
+# ==================== 对比页单元格：口径改由 host_thresholds 提供 ====================
+
+
+def test_compare_cell_kind_is_tiered_by_capacity():
+    """磁盘牌按该机容量取线；内存用 80；两者都新增 70% 警戒档黄牌。"""
+    from iims_server.web.routes_monitoring import _compare_cell_kind
+
+    assert _compare_cell_kind("disk_usage", 82.0, {"disk_capacity_tb": 0.5}) == "bad"
+    assert _compare_cell_kind("disk_usage", 82.0, {"disk_capacity_tb": 2.0}) == "warn"
+    assert _compare_cell_kind("disk_usage", 70.0, {"disk_capacity_tb": 2.0}) == "warn"
+    assert _compare_cell_kind("memory_usage", 85.0, {}) == "bad"
+    assert _compare_cell_kind("memory_usage", 71.0, {}) == "warn"
+    assert _compare_cell_kind("inode_usage", 80.0, {}) == "warn"
+    # inode **没有警戒档**（固定 80 一条线，与 host_verdict / 列表页 _host_status 同口径），
+    # 这条边界必须钉住：否则 75% 的 inode 在列表页是绿、在对比页是黄。
+    assert _compare_cell_kind("inode_usage", 79.9, {}) == ""
+    assert _compare_cell_kind("cpu_usage", 99.0, {}) == ""

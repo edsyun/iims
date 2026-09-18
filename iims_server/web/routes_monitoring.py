@@ -35,17 +35,21 @@ from __future__ import annotations
 import itertools
 import sqlite3
 from datetime import datetime
-from typing import Any
+from typing import Any, Mapping
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 
 from iims.core.host_thresholds import (
+    DISK_WARN_PERCENT,
+    DISK_WATCH_PERCENT,
     KIND_BAD,
     KIND_OK,
     KIND_UNKNOWN,
     KIND_WATCH,
+    MEMORY_WARN_PERCENT,
+    disk_warn_percent,
     host_verdict,
 )
 from iims.core.report import safe_name_component
@@ -671,19 +675,36 @@ def _compare_sort(raw: str) -> str:
     return raw if raw in _COMPARE_METRICS else _DEFAULT_COMPARE_SORT
 
 
-def _compare_cell_kind(metric: str, value: Any) -> str:
-    """对比表单元格的红/黄牌。**复用采集命令同一个阈值常量** ``HOST_DISK_WARN_PERCENT``。
+def _compare_cell_kind(
+    metric: str, value: Any, row_summary: Mapping[str, Any] | None = None
+) -> str:
+    """对比表单元格的红/黄牌，判据来自 ``host_thresholds``（**全站唯一来源**）。
 
-    与列表页 ``_host_status`` 同一套口径：``disk_usage`` 到阈值打红牌，``inode_usage``
-    到阈值打黄牌（inode 只覆盖根分区，全分区磁盘由 ``over_80_partitions`` 表达）。
+    - ``disk_usage``：按**该机容量分档**的告警线（>1T→85，其余 80），到线红牌；
+    - ``memory_usage``：80 到线红牌（本次新增）；
+    - ``inode_usage``：固定 80 黄牌（inode 与容量不是一回事）——inode 只覆盖根分区；
+    - ``disk_usage`` / ``memory_usage`` 落在 ``[70, 告警线)`` 之间 → 黄牌（警戒档）；
+      ``inode_usage`` **没有警戒档**，与 ``host_verdict``（inode 只有 ≥80 这一条线）保持同口径。
     """
-    if not isinstance(value, (int, float)) or value < HOST_DISK_WARN_PERCENT:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
         return ""
+
+    line = DISK_WARN_PERCENT
     if metric == "disk_usage":
-        return "bad"
+        line = disk_warn_percent((row_summary or {}).get("disk_capacity_tb"))
+    elif metric == "memory_usage":
+        line = MEMORY_WARN_PERCENT
+    elif metric != "inode_usage":
+        return ""
+
+    if value >= line:
+        return "warn" if metric == "inode_usage" else "bad"
+    # 警戒档只覆盖磁盘与内存：``host_verdict`` 里 inode 不参与分档（固定 80 一条线），
+    # 列表页 ``_host_status`` 因此不会把 75% 的 inode 变黄——对比页必须与它同口径，
+    # 否则同一台机器在两个页面上一个绿一个黄。
     if metric == "inode_usage":
-        return "warn"
-    return ""
+        return ""
+    return "warn" if value >= DISK_WATCH_PERCENT else ""
 
 
 def _compare_sort_value(row: dict[str, Any], metric: str) -> tuple[bool, float]:
@@ -718,7 +739,7 @@ def _compare_rows(
                 "cells": [
                     {
                         "display": _display_value(specs[name], summary.get(name)),
-                        "kind": _compare_cell_kind(name, summary.get(name)),
+                        "kind": _compare_cell_kind(name, summary.get(name), summary),
                     }
                     for name in _COMPARE_METRICS
                 ],
