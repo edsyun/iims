@@ -11,6 +11,7 @@ from iims import version_string
 
 from .config import DB_DORIS_SLOW_SQL_LOOKBACK_DAYS, REPORTS_DIR
 from .db_models import KIND_LABELS, DbInspectionReport
+from .host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_verdict
 from .models import InspectionReport, app_of, system_of
 from .slow_sql_format import (
     format_count,
@@ -280,14 +281,17 @@ _HOST_CAPACITY_DECIMALS = {"memory_capacity_gb": 1, "disk_capacity_tb": 2}
 
 
 def _host_row_class(host: dict) -> str:
-    """主机行样式类：磁盘超阈值 → warn；没采到指标 → fail；否则 ok。
+    """主机行样式类：容量命中 → warn（黄）；没采到指标 → fail（红）；否则 ok。
 
-    **与 HTTP/DB 同一条口径**：预警（磁盘用量）不改变"这台主机活着"的事实，
-    只是黄色标记（AGENTS.md §4 第 1 条）。
+    **与 HTTP/DB 同一条口径**：容量预警不改变"这台主机活着"的事实，只是黄色标记
+    （AGENTS.md §4 第 1 条）。红只留给"压根没采到"。
+    判据来自 `host_thresholds.host_verdict`——**现算**，不读任何落库的派生字段
+    （`over_threshold` 已不再产出）。
     """
-    if not host.get("summary"):
+    kind = host_verdict(host.get("summary")).kind
+    if kind == KIND_UNKNOWN:
         return "fail"
-    return "warn" if host.get("over_threshold") else "ok"
+    return "warn" if kind in (KIND_WATCH, KIND_BAD) else "ok"
 
 
 def _host_value(host: dict, key: str) -> str:

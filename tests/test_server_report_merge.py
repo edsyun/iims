@@ -977,3 +977,30 @@ def test_scheduled_run_covers_http_db_and_host(host_db, monkeypatch):
     row = conn.execute("SELECT * FROM inspection_run WHERE id=?", (run_id,)).fetchone()
     assert row["triggered_by"] is None, "定时轮次没有操作者"
 
+
+def test_host_row_class_reads_the_verdict_not_a_stored_flag():
+    """配色不再依赖 `over_threshold`（该字段已不再产出/落库），而是**现算** verdict。
+
+    ⚠️ 行配色只有 ok/warn/fail 三档，所以"分档"在**这一层**的表现是：
+    <1T 82%（告警 bad）与 >1T 82%（警戒 watch）**都是黄**——真正区分两者的是
+    `host_verdict().kind`，由 `tests/test_core_host_thresholds.py` 钉。
+    """
+    from iims.core.report import _host_row_class
+
+    def host(capacity, disk):  # noqa: ANN001, ANN202
+        return {"summary": {"disk_capacity_tb": capacity, "disk_usage": disk}}
+
+    assert _host_row_class(host(0.5, 82.0)) == "warn"      # <1T：bad → 黄
+    assert _host_row_class(host(2.0, 82.0)) == "warn"      # >1T：watch → 仍黄
+    assert _host_row_class(host(0.5, 50.0)) == "ok"
+    assert _host_row_class({"summary": {}}) == "fail"      # 没采到 → 红
+    # 旧的 `over_threshold` 字段**不得**再影响配色：没摘就是"未采集" → 红
+    assert _host_row_class({"summary": {}, "over_threshold": "/dev/vdb 90% /"}) == "fail"
+
+
+def test_host_row_class_flags_memory_now():
+    """内存阈值是本次新增的：此前 85% 的内存在这张表里是绿的。"""
+    from iims.core.report import _host_row_class
+
+    assert _host_row_class({"summary": {"memory_usage": 85.0}}) == "warn"
+
