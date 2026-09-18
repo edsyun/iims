@@ -641,7 +641,7 @@ def test_host_without_data_in_the_window_still_gets_a_row(server_conn, server_pr
 def test_disabled_hosts_are_not_in_the_report(server_conn, server_project):
     slug = server_project.slug
     host_dao.upsert_asset(all_scope(), server_conn, slug, _IP_A, "应用服务器", "腾讯云", "")
-    host_dao.set_enabled_many(all_scope(), server_conn, slug, [_IP_A], False)
+    host_dao.set_enabled_many(all_scope(), server_conn, slug, [_IP_A], enabled=False)
 
     assert _build(server_conn, server_project).hosts == []
 
@@ -692,6 +692,8 @@ Expected: FAIL —— `ImportError: cannot import name 'build_weekly_report'`
 在 `iims_server/weekly_report.py` 里追加：
 
 ```python
+from typing import Any
+
 from iims.core.host_thresholds import (
     DISK_WARN_PERCENT,
     DISK_WARN_PERCENT_LARGE,
