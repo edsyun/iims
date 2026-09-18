@@ -1893,6 +1893,12 @@ git commit -m "docs+smoke: 周报导出（冒烟一项、模块清单、14 个�
 | 10 | B7 | 测试断言 `L3 == 80`（数值） | 实现写的是文本 `"80%"`，与模板"磁盘阈值"列的形态一致 ⇒ 改**测试** | 实施时 |
 | 11 | B7 | 测试里合并区期望列表按 `F9` 在 `F10` 前 | `sorted()` 下 `'F10:H10' < 'F9:H9'` ⇒ 只调整期望顺序（集合不变） | 实施时 |
 
+| 12 | B8 | 计划说「监控页新增的表单/路由**无需**登记页面清单」 | 隔离套件按 **AST 形状**判定"渲染页面的 GET"，`_PAGE_TEMPLATES`（密文扫描）+ `_PAGES_EXCEPTIONS`（非 form 页面）**都要登记**，计数 25→26；既有先例 `project_report_file` 逐字同款 | 实施时两条守卫双红 |
+| 13 | B8 | 计划完全没提 `audit.ACTION_LABELS` | `tests/test_server_audit_labels.py::test_every_audit_action_has_a_label` 要求每个审计 action 有中文标签 ⇒ 补 `"download_weekly_report": "下载周巡检报告"` | 实施时全量套件红 |
+| 14 | B8 | `_login_admin` 的用例签名漏了 `server_admin` 夹具 | 没有它，`root` 用户**根本不存在** ⇒ 登录静默失败、断言落在 200 的登录页上（症状是 "content-type 不是 xlsx"） | 实施时 RED 输出暴露 |
+| 15 | B8 | 计划代码块用 `logger.exception`，但该模块**没有** `logger` | 按同目录 `routes_bundle.py` 的写法加模块级 `_logger = logging.getLogger(__name__)`（不新造日志基建） | 实施时 |
+| 16 | B8 | 计划没给 `WeeklyReportUnavailable → 500` 路由分支的用例 | 已由 B9 补（模板缺失时断言 500 + 中文原因，覆盖 spec §5 的"绝不 200 一个坏文件"） | 终审/自审发现 |
+
 **已额外验证、不再是风险的点**：
 
 - **模板真的进了 wheel**（`pip wheel .` 后 `unzip -l` 可见
@@ -1900,4 +1906,6 @@ git commit -m "docs+smoke: 周报导出（冒烟一项、模块清单、14 个�
   不是"只在源码树里能跑"。
 - **`test_server_package.py::test_module_entry_point_prints_version` 会在"跑全量套件的同时提交"时假红**：
   它把进程内缓存的 `git rev-list --count HEAD` 与子进程现算值对比，提交会改计数。**这不是回归**，
-  重跑即绿；已记入 `docs/dev/pitfalls.md`。
+  重跑即绿；已记入 `docs/dev/pitfalls.md` §7.6（连同"模块级 `importorskip` 会让整片用例被跳过"）。
+- **模板确实进了 wheel**：`pip wheel . --no-deps` 后 `unzip -l` 可见
+  `iims_server/reporter/templates/weekly_report_template.xlsx`（`package-data` 对**非 editable** 构建生效）。
