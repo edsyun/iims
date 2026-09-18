@@ -87,7 +87,7 @@
 
 ---
 
-## Task 2: 执行器 `executor.py`（start_run / _worker / request_stop / get_run）
+## Task 2: 执行器 `executor.py`（start_run / _worker / request_stop / get_run） —— ✅ 已完成（`e24c4f9`）
 
 **Files:**
 - Create: `iims_server/executor.py`
@@ -1481,7 +1481,7 @@ git commit -m "test(server): 巡检执行器出口守卫（写路由清单/页�
 
 ---
 
-## Task 6: 文档同步 —— ✅ 已完成（本次提交）
+## Task 6: 文档同步 —— ✅ 已完成（`ccaae32`）
 
 **Files:**
 - Modify: `AGENTS.md` §3
@@ -1511,7 +1511,7 @@ git commit -m "docs: 标记 executor 已实现并回修 S3 设计的连接/落�
 
 ---
 
-## Task 7: 端到端冒烟（**不连真机、不连真库**） —— ✅ 已完成（本次提交）
+## Task 7: 端到端冒烟（**不连真机、不连真库**） —— ✅ 已完成（`ef0afc3`）
 
 **Files:** 无（手动）
 
@@ -1559,7 +1559,7 @@ git commit -m "docs: 标记 executor 已实现并回修 S3 设计的连接/落�
 
 ---
 
-## Task 8（新增）：端到端冒烟抓到的两个真 bug —— ✅ 已修（本次提交）
+## Task 8（新增）：端到端冒烟抓到的两个真 bug —— ✅ 已修（`ef0afc3`）
 
 `scripts/smoke_server.py` 扩到覆盖 S3 链路（启动 → 轮询 → 详情 → 报告下载 → 卡片摘要 →
 不存在的轮次 404），真 uvicorn + 真 HTTP。它抓到两个**单元测试看不见**的问题：
