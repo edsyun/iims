@@ -784,6 +784,12 @@ git commit -m "feat(server): executor 主体（worker 自持连接 + core 引擎
 
 ## Task 3: 路由 + 模板 + 启动期孤儿清理
 
+> **续做指引（2026-09-18）**：Task 1（`b58ad69`）与 Task 2（`e24c4f9`）已提交并推送。
+> 从本 Task 的 Step 3.1 开始；动手前先读上面的「Task 2 实施偏差记录」——其中第 3 条
+> （`server_conn` 落点）直接影响**路由用例该用哪套夹具**：路由用例走
+> `server_app` + `server_client` + `two_project_world`（与执行器用例的 `server_conn`
+> 是两套库），别把两套混在一起。
+
 **Files:**
 - Create: `iims_server/web/routes_inspection.py`
 - Create: `iims_server/web/templates/run_detail.html`
