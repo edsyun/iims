@@ -218,7 +218,7 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         verdict = "ok" if result.fail_count() == 0 else "fail"
         _finish(run_id, verdict, rel_path, conn)
     except Exception:  # noqa: BLE001 —— worker 绝不把异常抛出线程之外
-        logger.error("巡检轮次 #%s 执行失败", run_id, exc_info=True)
+        logger.exception("巡检轮次 #%s 执行失败", run_id)
         _finish_safely(run_id, "fail")
     finally:
         global _current_run_id
