@@ -93,3 +93,40 @@ def test_weekly_latest_takes_the_newest_per_host_and_metric(server_conn, server_
 def test_weekly_latest_with_no_metrics_asked_returns_empty(server_conn, server_project):
     start, end = _window()
     assert host_dao.weekly_latest(all_scope(), server_conn, server_project.slug, (), start, end) == {}
+
+
+def test_default_window_is_the_previous_full_calendar_week():
+    from iims_server.weekly_report import resolve_week
+
+    window = resolve_week(None, now=datetime(2026, 9, 18, 10, 0))   # 周五
+    assert window.monday == date(2026, 9, 7)
+    assert window.label == "2026-09-07 ~ 2026-09-13"
+    start = datetime.fromisoformat(window.start)
+    # 时区无关的断言：本地 00:00 起、整 7 天、带偏移（不写死 +08:00，否则换台机器就红）
+    assert (start.date(), start.hour, start.minute) == (date(2026, 9, 7), 0, 0)
+    assert start.utcoffset() is not None
+    assert datetime.fromisoformat(window.end) - start == timedelta(days=7)
+
+
+def test_monday_itself_still_looks_at_the_previous_week():
+    """周一导出的是**上一个完整周**，不是"本周至今"（否则周一早上导出来几乎是空的）。"""
+    from iims_server.weekly_report import resolve_week
+
+    assert resolve_week(None, now=datetime(2026, 9, 14, 8, 0)).monday == date(2026, 9, 7)
+
+
+def test_week_parameter_picks_the_week_containing_that_day():
+    from iims_server.weekly_report import resolve_week
+
+    assert resolve_week("2026-09-13", now=datetime(2026, 9, 18, 10, 0)).monday == date(2026, 9, 7)   # 周日
+    assert resolve_week("2026-09-14", now=datetime(2026, 9, 18, 10, 0)).monday == date(2026, 9, 14)  # 周一
+    assert resolve_week("2026-08-31", now=datetime(2026, 9, 18, 10, 0)).label == "2026-08-31 ~ 2026-09-06"
+
+
+def test_bad_week_parameter_falls_back_instead_of_422():
+    """参数写坏 → 回落默认周，**不 422**（给浏览器看的下载口，收口优于框架报错）。"""
+    from iims_server.weekly_report import resolve_week
+
+    now = datetime(2026, 9, 18, 10, 0)
+    for bad in ("", "  ", "上周", "2026-13-01", "2026-09-07T00:00:00"):
+        assert resolve_week(bad, now=now).monday == date(2026, 9, 7), bad
