@@ -101,6 +101,12 @@ ACTION_LABELS: dict[str, str] = {
     # S5+：主机级 SSH 凭据覆盖。`detail` 只放用户名与两个"是否变化"的布尔，
     # **绝不放**密码、密文、私钥路径。
     "set_host_credential_override": "设置主机级 SSH 凭据",
+    # S3 巡检执行器（`iims_server/executor.py`）。两条都带 `project_id` ⇒ 必须同时有
+    # `user_id` 与 `ip`（`test_server_audit_secrets.py` 的口径 2）。
+    # ⚠️ `executor.py` 里的 `action=` 必须是**字面量**：`test_server_audit_labels.py`
+    # 用 AST 扫调用点，写成变量会让这两个标签变成孤儿、那条守卫立刻红。
+    "start_manual_inspection": "启动手动巡检",
+    "stop_manual_inspection": "停止手动巡检",
 }
 
 

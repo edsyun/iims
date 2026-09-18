@@ -69,12 +69,18 @@ def _isolate_server_paths(monkeypatch, tmp_path):
 def server_conn(tmp_path):
     """已迁移到最新版本的服务端数据库连接（每个用例一个独立的库）。
 
+    路径**刻意取 ``paths.db_file()``**（= 本用例临时 ``IIMS_DATA_DIR`` 下的 ``iims.db``），
+    而不是另开一个 ``tmp_path/iims.db``：后台执行器（S3 `iims_server/executor.py`）按
+    "调用时的现值"自行开连接，它只会去 ``paths.db_file()``。两者若不是同一个文件，
+    执行器就会对着**另一个空库**跑（症状是 `no such table: inspection_run`），
+    而库级断言又永远看不到它的写入。
+
     注意用**文件**而不是 ``:memory:``：内存库每个连接都是独立的一份，
     迁移与断言会落在不同的库上。
     """
-    from iims_server import db
+    from iims_server import db, paths
 
-    conn = db.connect(tmp_path / "iims.db")
+    conn = db.connect(paths.db_file())
     db.migrate(conn)
     yield conn
     conn.close()

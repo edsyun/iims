@@ -11,6 +11,7 @@ import errno
 import itertools
 import logging
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -178,19 +179,25 @@ class _FakeOutcome:
 
 
 @pytest.fixture
-def scheduled_db(server_conn, monkeypatch, tmp_path):
+def scheduled_db(server_conn, monkeypatch):
     """`server_conn`，外加"让 `run_due` **默认**开的那条连接落在同一个库上"。
 
-    `server_conn` 建在 `tmp_path/iims.db`，而 `run_due` 的默认 `conn_factory=db.connect`
-    开的是 `paths.db_file()`＝`$IIMS_DATA_DIR/iims.db`（conftest 把它指到
-    `tmp_path/server-data`）——**两个不同的文件**，不指过去 `run_due` 会读到一张没迁移的空库。
-    这里把数据目录改指 `tmp_path`，于是走的是**生产的默认路径 + 默认连接工厂**，又**不需要**
-    把夹具连接传进 `run_due`（它会在 `finally` 里 `close()` 掉自己开的那条）。
+    `server_conn` 按 `paths.db_file()`（= 调用时的 `$IIMS_DATA_DIR/iims.db`）建库；
+    `run_due` 的默认 `conn_factory=db.connect` 也开 `paths.db_file()`——**同一个表达式**，
+    所以只要把 `IIMS_DATA_DIR` 钉到"建库那一刻的值"，两边就必然指向同一个文件，
+    又**不需要**把夹具连接传进 `run_due`（它会在 `finally` 里 `close()` 掉自己开的那条）。
+
+    库文件路径**从连接本体读**（`PRAGMA database_list`）而不是拼 `tmp_path`：
+    拼路径等于把 conftest 里的落点假设复制一份，夹具一改这里就静默对不上。
+    `assert paths.db_file().exists()` 是前置条件护栏——它响亮地失败，而不是让
+    `run_due` 去读一张没迁移的空库（那会报 "no such table: project"）。
     """
-    monkeypatch.setenv("IIMS_DATA_DIR", str(tmp_path))
-    # 前置条件要**响亮**地成立：conftest 若改了 `server_conn` 的落点，这里立刻红，
-    # 而不是让 `run_due` 去读一张没迁移的空库（那会报 "no such table: project"）。
-    assert paths.db_file().exists()
+    db_path = Path(
+        server_conn.execute("PRAGMA database_list").fetchone()[2]
+    )
+    monkeypatch.setenv("IIMS_DATA_DIR", str(db_path.parent))
+    # 前置条件要**响亮**地成立：conftest 若改了 `server_conn` 的落点，这里立刻红。
+    assert paths.db_file() == db_path and db_path.exists()
     return server_conn
 
 
