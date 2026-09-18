@@ -41,6 +41,13 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 
+from iims.core.host_thresholds import (
+    KIND_BAD,
+    KIND_OK,
+    KIND_UNKNOWN,
+    KIND_WATCH,
+    host_verdict,
+)
 from iims.core.report import safe_name_component
 
 from iims_server import scheduler
@@ -334,29 +341,29 @@ def _credential_view(
 # ---------- 状态与指标展示 ----------
 
 
+#: `host_verdict` 的 kind → 本模块（模板/CSS/`alerting` 计数）用的词表。
+#: `watch` 落到 `warn`：模板只认 bad/warn/ok/unknown，为分档再加一种 CSS 类不值得。
+_VERDICT_STATUS = {
+    KIND_BAD: "bad",
+    KIND_WATCH: "warn",
+    KIND_UNKNOWN: "unknown",
+    KIND_OK: "ok",
+}
+
+
 def _host_status(summary: dict[str, Any]) -> dict[str, str]:
     """一台主机的健康状态（列表页的徽标）。
 
-    判据只来自已采集的指标，**不引入第二套阈值**：``over_80_partitions`` 是采集层按
-    ``HOST_DISK_WARN_PERCENT`` 生成的，``disk_usage`` / ``inode_usage`` 与它比同一个常量。
-    ``inode_usage`` **只覆盖根分区**（全分区 inode 没有采集），文案里要写清。
+    判据来自 ``host_thresholds.host_verdict``——**全站唯一来源**（内存 80% / 磁盘按容量
+    分档：>1T 用 85%、其余 80% / 70% 起警戒档）。这里只做一次词表映射，不再自带第二套阈值：
+    此前这个函数只看磁盘，于是一台内存 95% 的机器在列表页是绿的。
     """
-    if not summary:
-        return {"kind": "unknown", "label": "未采集", "detail": ""}
-
-    over = summary.get("over_80_partitions")
-    if isinstance(over, str) and over.strip():
-        return {"kind": "bad", "label": "磁盘告警", "detail": over.strip()}
-
-    disk = summary.get("disk_usage")
-    if isinstance(disk, (int, float)) and disk >= HOST_DISK_WARN_PERCENT:
-        return {"kind": "bad", "label": "磁盘告警", "detail": f"根分区 {disk:g}%"}
-
-    inode = summary.get("inode_usage")
-    if isinstance(inode, (int, float)) and inode >= HOST_DISK_WARN_PERCENT:
-        return {"kind": "warn", "label": "inode 偏高", "detail": f"根分区 inode {inode:g}%"}
-
-    return {"kind": "ok", "label": "正常", "detail": ""}
+    verdict = host_verdict(summary)
+    return {
+        "kind": _VERDICT_STATUS[verdict.kind],
+        "label": verdict.label,
+        "detail": verdict.detail,
+    }
 
 
 def _display_value(spec: MetricSpec, value: Any) -> str:

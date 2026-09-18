@@ -2605,3 +2605,34 @@ def test_schedule_card_escapes_the_collector_error(server_client, server_admin, 
 
     assert payload not in body, "错误原文（含标签）不许原样进页面"
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body, "必须看到转义后的形态"
+
+
+# ==================== 列表页徽标：口径改由 host_verdict 提供 ====================
+
+
+def test_host_status_flags_memory_over_the_line():
+    """内存 80% 现在也报"内存告警"（此前这张表里没有内存这一项）。"""
+    from iims_server.web.routes_monitoring import _host_status
+
+    status = _host_status({"memory_usage": 85.0, "disk_capacity_tb": 0.5, "disk_usage": 10.0})
+    assert status["kind"] == "bad"
+    assert status["label"] == "内存告警"
+    assert "内存 85%" in status["detail"]
+
+
+def test_host_status_respects_the_capacity_tier():
+    """>1T 主机 82% 不再是"磁盘告警"，而是黄色"容量警戒"。"""
+    from iims_server.web.routes_monitoring import _host_status
+
+    large = _host_status({"disk_capacity_tb": 2.0, "disk_usage": 82.0})
+    small = _host_status({"disk_capacity_tb": 0.5, "disk_usage": 82.0})
+    assert (large["kind"], large["label"]) == ("warn", "容量警戒")
+    assert (small["kind"], small["label"]) == ("bad", "磁盘告警")
+
+
+def test_host_status_keeps_returning_the_template_vocabulary():
+    """返回值必须仍是 ``bad/warn/ok/unknown``——模板与 ``alerting`` 计数都按这套词写的。"""
+    from iims_server.web.routes_monitoring import _host_status
+
+    assert _host_status({})["kind"] == "unknown"
+    assert _host_status({"disk_capacity_tb": 0.5, "disk_usage": 1.0})["kind"] == "ok"
