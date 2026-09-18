@@ -414,7 +414,7 @@ def _conclusion(
         f"本周巡检结论（阈值：内存 {MEMORY_WARN_PERCENT}% / 磁盘 >1T 主机 "
         f"{DISK_WARN_PERCENT_LARGE}%、其余 {DISK_WARN_PERCENT}%）：",
         f"• 内存：命中告警 {counts['memory']} 台；",
-        f"• 磁盘：≤1T 主机命中告警 {counts['disk_small']} 台、>1T 主机 {counts['disk_large']} 台，"
+        f"• 磁盘：≤1T（或容量未知）主机命中告警 {counts['disk_small']} 台、>1T 主机 {counts['disk_large']} 台，"
         f"另有 {counts['disk_watch']} 台处于警戒档（≥{DISK_WATCH_PERCENT}%）；",
         f"• 自启：{counts['autostart']} 台应用服务器存在运行中但未设开机自启的关键服务。",
         f"本周共纳入 {total} 台已启用主机，其中 {collected} 台在窗口内采到了指标。",
