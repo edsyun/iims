@@ -16,7 +16,24 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+from typing import Any
 
+from iims.core.host_thresholds import (
+    DISK_WARN_PERCENT,
+    DISK_WARN_PERCENT_LARGE,
+    DISK_WATCH_PERCENT,
+    KIND_BAD,
+    KIND_OK,
+    KIND_UNKNOWN,
+    KIND_WATCH,
+    MEMORY_WARN_PERCENT,
+    disk_warn_percent,
+    host_verdict,
+    parse_partition_lines,
+)
+
+from .dao import host_monitor as host_dao
+from .dao.scope import Scope
 from .models import now_text
 
 __all__ = ["WeeklyWindow", "resolve_week"]
@@ -63,3 +80,240 @@ def resolve_week(raw: str | None, *, now: datetime | None = None) -> WeeklyWindo
             return _window_for(picked - timedelta(days=picked.weekday()))
 
     return _window_for(this_monday - timedelta(days=7))
+
+
+#: 取**峰值**的指标（"本周最危险的那一刻"）。
+_PEAK_METRICS = ("memory_usage", "disk_usage")
+
+#: 取**最新一次**的指标：文本/清单类没有"峰值"概念，容量类周内基本不变。
+_LATEST_METRICS = (
+    "system_type",
+    "deployed_apps",
+    "autostart_missing",
+    "over_80_partitions",
+    "cpu_cores",
+    "memory_capacity_gb",
+    "disk_capacity_tb",
+)
+
+#: 风险等级（模板的第 M 列）。未采集给「未知」——**刻意偏离**模板样例的"低"：
+#: 一台这周压根没采到数据的机器不是"低风险"，是"不知道"。
+_RISK_BY_KIND = {KIND_BAD: "高", KIND_WATCH: "中", KIND_OK: "低", KIND_UNKNOWN: "未知"}
+
+#: 摘要「异常汇总」的固定五行（键, 指标文案, 阈值文案, 处置建议）。
+_ANOMALY_ROWS = (
+    ("memory", f"内存使用率 ≥ {MEMORY_WARN_PERCENT}%", f"{MEMORY_WARN_PERCENT}%", "排查内存占用，评估扩容"),
+    (
+        "disk_small",
+        f"磁盘使用率 ≥ {DISK_WARN_PERCENT}%（≤1T）",
+        f"{DISK_WARN_PERCENT}%",
+        "清理日志/docker 镜像/旧 binlog；评估 LVM 扩容",
+    ),
+    (
+        "disk_large",
+        f"磁盘使用率 ≥ {DISK_WARN_PERCENT_LARGE}%（>1T）",
+        f"{DISK_WARN_PERCENT_LARGE}%",
+        "清理日志/镜像/旧 binlog；评估扩容",
+    ),
+    (
+        "disk_watch",
+        f"磁盘使用率 {DISK_WATCH_PERCENT}%~{DISK_WARN_PERCENT}%",
+        f"{DISK_WATCH_PERCENT}%~{DISK_WARN_PERCENT}%",
+        "本周内完成清理；下周观察",
+    ),
+    ("autostart", "关键服务未设开机自启", "必须开启", "补充 systemd 自启；并入变更管理"),
+)
+
+
+def _summary_of(latest: dict, peaks: dict) -> dict[str, Any]:
+    """把窗口内的取数结果折成 ``host_verdict`` 吃的那种"指标摘"。
+
+    **拿不到的指标不放 key**（AGENTS.md §4 第 3 条）——放 ``None`` 会让 ``host_verdict``
+    把一台没数据的机器当成"有数据且正常"。
+    """
+    summary: dict[str, Any] = {}
+    for metric in _LATEST_METRICS:
+        item = latest.get(metric)
+        if item is None:
+            continue
+        value = item.value if item.value is not None else item.text_value
+        if value is not None and value != "":
+            summary[metric] = value
+    for metric in _PEAK_METRICS:
+        peak = peaks.get(metric)
+        if peak is not None and peak.value is not None:
+            summary[metric] = peak.value
+    return summary
+
+
+def _suggestion(verdict, summary: dict[str, Any], warn_line: int) -> str:
+    """「本周建议」：由 verdict 的**结构化命中类别**分派，不在这里重算阈值。"""
+    if verdict.kind == KIND_UNKNOWN:
+        return "本周未采集到指标，请检查采集凭据/主机可达性"
+
+    parts: list[str] = []
+    if "memory" in verdict.bad:
+        parts.append(f"内存告警(≥{MEMORY_WARN_PERCENT}%):排查内存占用,评估扩容")
+    if "disk" in verdict.bad:
+        parts.append(f"磁盘告警(阈值 {warn_line}%):清理旧日志/镜像/binlog,评估分区扩容")
+    if "memory" in verdict.watch:
+        parts.append(f"内存已达警戒档(≥{DISK_WATCH_PERCENT}%):本周观察")
+    if "disk" in verdict.watch:
+        parts.append(f"磁盘已达警戒档(≥{DISK_WATCH_PERCENT}%):本周完成清理,下周观察")
+    if "inode" in verdict.watch:
+        parts.append(f"根分区 inode 偏高(≥{DISK_WARN_PERCENT}%):排查小文件堆积")
+    if summary.get("disk_capacity_tb") is None:
+        parts.append("容量未知,按更严的 80% 判")
+    if summary.get("autostart_missing"):
+        services = "、".join(str(summary["autostart_missing"]).split())
+        parts.append(f"关键服务未设开机自启:{services},需 3 个工作日内整改")
+    if not parts:
+        parts.append("资源使用正常,保持当前巡检频次")
+    return ";".join(parts)
+
+
+@dataclass(frozen=True)
+class WeeklyReport:
+    """一份周报的**全部数据**；渲染层只读它，不碰 DB。"""
+
+    window: WeeklyWindow
+    project_name: str
+    assets: dict[str, Any]
+    hosts: list[dict[str, Any]]
+    anomalies: list[dict[str, Any]]
+    malformed_partition_lines: int
+    conclusion: str
+    risks: list[dict[str, Any]]
+    followups: list[dict[str, Any]]
+
+
+def build_weekly_report(
+    scope: Scope, conn, project, *, window: WeeklyWindow
+) -> WeeklyReport:
+    """装配周报（**只读**：不采集、不写库）。"""
+    assets = host_dao.list_assets(scope, conn, project.slug, only_enabled=True)
+    peaks = {
+        metric: host_dao.weekly_peaks(scope, conn, project.slug, metric, window.start, window.end)
+        for metric in _PEAK_METRICS
+    }
+    latest = host_dao.weekly_latest(
+        scope, conn, project.slug, _LATEST_METRICS, window.start, window.end
+    )
+
+    hosts: list[dict[str, Any]] = []
+    malformed_total = 0
+    for index, asset in enumerate(assets, 1):
+        summary = _summary_of(latest.get(asset.ip, {}), {m: peaks[m].get(asset.ip) for m in _PEAK_METRICS})
+        verdict = host_verdict(summary)
+        usages, malformed = parse_partition_lines(summary.get("over_80_partitions"))
+        malformed_total += malformed
+        warn_line = disk_warn_percent(summary.get("disk_capacity_tb"))
+        memory_peak = peaks["memory_usage"].get(asset.ip)
+        disk_peak = peaks["disk_usage"].get(asset.ip)
+        hosts.append(
+            {
+                "index": index,
+                "ip": asset.ip,
+                "environment": asset.environment,
+                "type": asset.type,
+                "system_type": summary.get("system_type"),
+                "deployed_apps": summary.get("deployed_apps"),
+                "cpu_cores": summary.get("cpu_cores"),
+                "memory_capacity_gb": summary.get("memory_capacity_gb"),
+                "disk_capacity_tb": summary.get("disk_capacity_tb"),
+                "memory_usage": summary.get("memory_usage"),
+                "memory_usage_at": memory_peak.collected_at if memory_peak else None,
+                "disk_usage": summary.get("disk_usage"),
+                "disk_usage_at": disk_peak.collected_at if disk_peak else None,
+                "over_80_partitions": summary.get("over_80_partitions"),
+                "partition_count": len(usages),
+                "autostart_missing": summary.get("autostart_missing"),
+                "disk_warn_percent": warn_line,
+                "capacity_known": summary.get("disk_capacity_tb") is not None,
+                "verdict": verdict,
+                "risk": _RISK_BY_KIND[verdict.kind],
+                "suggestion": _suggestion(verdict, summary, warn_line),
+                "collected": bool(summary),
+            }
+        )
+
+    by_type: dict[str, int] = {}
+    by_environment: dict[str, int] = {}
+    for asset in assets:
+        by_type[asset.type] = by_type.get(asset.type, 0) + 1
+        by_environment[asset.environment] = by_environment.get(asset.environment, 0) + 1
+
+    anomalies = _anomaly_rows(hosts)
+    collected = [row for row in hosts if row["collected"]]
+    return WeeklyReport(
+        window=window,
+        project_name=project.name,
+        assets={"total": len(assets), "by_type": by_type, "by_environment": by_environment},
+        hosts=hosts,
+        anomalies=anomalies,
+        malformed_partition_lines=malformed_total,
+        conclusion=_conclusion(window, len(hosts), len(collected), anomalies),
+        risks=[],        # Task 6 填
+        followups=[],    # Task 6 填
+    )
+
+
+def _examples(rows: list[dict[str, Any]], key: str = "ip") -> str:
+    """严重主机示例：最多 3 台 + 「等」（模板的 D 列就是这么写的）。"""
+    if not rows:
+        return "无"
+    shown = "、".join(str(row[key]) for row in rows[:3])
+    return f"{shown} 等" if len(rows) > 3 else shown
+
+
+def _anomaly_rows(hosts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    memory_bad = [row for row in hosts if "memory" in row["verdict"].bad]
+    disk_bad = [row for row in hosts if "disk" in row["verdict"].bad]
+    disk_large = [row for row in disk_bad if row["disk_warn_percent"] == DISK_WARN_PERCENT_LARGE]
+    disk_small = [row for row in disk_bad if row["disk_warn_percent"] != DISK_WARN_PERCENT_LARGE]
+    disk_watch = [row for row in hosts if "disk" in row["verdict"].watch]
+    autostart = [row for row in hosts if row["autostart_missing"]]
+    buckets = {
+        "memory": (memory_bad, "高"),
+        "disk_small": (disk_small, "高"),
+        "disk_large": (disk_large, "高"),
+        "disk_watch": (disk_watch, "中"),
+        "autostart": (autostart, "中"),
+    }
+    rows: list[dict[str, Any]] = []
+    for key, label, threshold, advice in _ANOMALY_ROWS:
+        hits, risk = buckets[key]
+        rows.append(
+            {
+                "key": key,
+                "metric": label,
+                "threshold": threshold,
+                "count": len(hits),
+                "examples": _examples(hits),
+                "risk": risk if hits else "—",
+                "advice": advice if hits else "本周无此类异常",
+            }
+        )
+    return rows
+
+
+def _conclusion(
+    window: WeeklyWindow, total: int, collected: int, anomalies: list[dict[str, Any]]
+) -> str:
+    """「三、本周总体结论」：只用**已有数据**说话，没有数据就直说没有。"""
+    if collected == 0:
+        return (
+            f"{window.label} 内没有采集到任何指标：请检查主机是否启用、SSH 凭据是否可读，"
+            "以及服务器在该周是否运行（定时采集在服务器未运行时跳过且不补跑）。"
+        )
+    counts = {row["key"]: row["count"] for row in anomalies}
+    lines = [
+        f"本周巡检结论（阈值：内存 {MEMORY_WARN_PERCENT}% / 磁盘 >1T 主机 "
+        f"{DISK_WARN_PERCENT_LARGE}%、其余 {DISK_WARN_PERCENT}%）：",
+        f"• 内存：命中告警 {counts['memory']} 台；",
+        f"• 磁盘：≤1T 主机命中告警 {counts['disk_small']} 台、>1T 主机 {counts['disk_large']} 台，"
+        f"另有 {counts['disk_watch']} 台处于警戒档（≥{DISK_WATCH_PERCENT}%）；",
+        f"• 自启：{counts['autostart']} 台应用服务器存在运行中但未设开机自启的关键服务。",
+        f"本周共纳入 {total} 台已启用主机，其中 {collected} 台在窗口内采到了指标。",
+    ]
+    return "\n".join(lines)

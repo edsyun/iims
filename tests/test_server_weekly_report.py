@@ -130,3 +130,96 @@ def test_bad_week_parameter_falls_back_instead_of_422():
     now = datetime(2026, 9, 18, 10, 0)
     for bad in ("", "  ", "上周", "2026-13-01", "2026-09-07T00:00:00"):
         assert resolve_week(bad, now=now).monday == date(2026, 9, 7), bad
+
+
+def _make_host(conn, slug, ip, *, capacity, disk=None, memory=None, extra=()):  # noqa: ANN001, ANN202
+    """在窗口内给一台主机写一轮指标（`_MONDAY` 那周的周二）。"""
+    when = datetime(2026, 9, 8, 9, 0)
+    metrics = [("disk_capacity_tb", capacity, None)]
+    if disk is not None:
+        metrics.append(("disk_usage", disk, None))
+    if memory is not None:
+        metrics.append(("memory_usage", memory, None))
+    _insert(conn, slug, ip, metrics + list(extra), when)
+
+
+def _build(conn, project):
+    from iims_server.weekly_report import build_weekly_report, resolve_week
+
+    window = resolve_week(None, now=datetime(2026, 9, 18, 10, 0))
+    return build_weekly_report(all_scope(), conn, project, window=window)
+
+
+def test_detail_rows_carry_peaks_and_the_tiered_threshold(server_conn, server_project):
+    slug = server_project.slug
+    _make_host(server_conn, slug, _IP_A, capacity=0.5, disk=82.0, memory=76.0)
+    _make_host(server_conn, slug, _IP_B, capacity=2.0, disk=82.0, memory=10.0)
+
+    report = _build(server_conn, server_project)
+    rows = {row["ip"]: row for row in report.hosts}
+
+    assert rows[_IP_A]["disk_warn_percent"] == 80
+    assert rows[_IP_B]["disk_warn_percent"] == 85
+    assert rows[_IP_A]["risk"] == "高"        # <1T 82% ≥ 80
+    assert rows[_IP_B]["risk"] == "中"        # >1T 82% 只是警戒档
+    assert rows[_IP_B]["verdict"].kind == "watch"
+    assert rows[_IP_A]["memory_usage"] == 76.0
+
+
+def test_host_without_data_in_the_window_still_gets_a_row(server_conn, server_project):
+    """窗口内没采到 ⇒ 仍出行、风险等级「未知」、建议写未采集（模板的"低"+资源正常是敷衍）。"""
+    slug = server_project.slug
+    host_dao.upsert_asset(all_scope(), server_conn, slug, _IP_A, "应用服务器", "腾讯云", "")
+
+    report = _build(server_conn, server_project)
+    row = report.hosts[0]
+
+    assert row["ip"] == _IP_A
+    assert row["risk"] == "未知"
+    assert row["verdict"].kind == "unknown"
+    assert "未采集" in row["suggestion"]
+    assert row["memory_usage"] is None
+
+
+def test_disabled_hosts_are_not_in_the_report(server_conn, server_project):
+    slug = server_project.slug
+    host_dao.upsert_asset(all_scope(), server_conn, slug, _IP_A, "应用服务器", "腾讯云", "")
+    host_dao.set_enabled_many(all_scope(), server_conn, slug, [_IP_A], enabled=False)
+
+    assert _build(server_conn, server_project).hosts == []
+
+
+def test_assets_overview_counts_by_type_and_environment(server_conn, server_project):
+    slug = server_project.slug
+    host_dao.upsert_asset(all_scope(), server_conn, slug, _IP_A, "数据库服务器", "腾讯云", "")
+    host_dao.upsert_asset(all_scope(), server_conn, slug, _IP_B, "应用服务器", "自建机房", "")
+
+    report = _build(server_conn, server_project)
+
+    assert report.assets["total"] == 2
+    assert report.assets["by_type"] == {"数据库服务器": 1, "应用服务器": 1}
+    assert report.assets["by_environment"] == {"腾讯云": 1, "自建机房": 1}
+
+
+def test_anomaly_summary_counts_and_examples(server_conn, server_project):
+    slug = server_project.slug
+    _make_host(server_conn, slug, _IP_A, capacity=0.5, disk=86.0)
+    _make_host(server_conn, slug, _IP_B, capacity=2.0, disk=86.0, extra=[("autostart_missing", None, "redis.service")])
+
+    report = _build(server_conn, server_project)
+    rows = {row["key"]: row for row in report.anomalies}
+
+    assert rows["disk_small"]["count"] == 1
+    assert _IP_A in rows["disk_small"]["examples"]
+    assert rows["disk_large"]["count"] == 1
+    assert rows["autostart"]["count"] == 1
+    assert rows["memory"]["count"] == 0
+    assert rows["memory"]["risk"] == "—"
+
+
+def test_conclusion_says_so_when_nothing_was_collected(server_conn, server_project):
+    host_dao.upsert_asset(all_scope(), server_conn, server_project.slug, _IP_A, "应用服务器", "腾讯云", "")
+
+    report = _build(server_conn, server_project)
+
+    assert "没有采集到任何指标" in report.conclusion
