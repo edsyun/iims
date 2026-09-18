@@ -2016,9 +2016,10 @@ def export_weekly_report(
     try:
         content = render_weekly_workbook(report)
     except WeeklyReportUnavailable as exc:
-        # 模板缺失 / 依赖漏装：**明确的中文原因 + 日志**，绝不 200 一个坏文件。
+        # 模板缺失 / 依赖漏装：**完整原因只进日志**（异常文本里有服务端绝对路径），
+        # 响应体给不含路径的中文——任何 VIEW_REPORTS 用户都看得到它。
         _logger.exception("周巡检报告生成失败：%s", exc)
-        return PlainTextResponse(str(exc), status_code=500)
+        return PlainTextResponse("周报模板缺失，请联系管理员（详见服务端日志）", status_code=500)
 
     audit_dao.record(
         conn,
