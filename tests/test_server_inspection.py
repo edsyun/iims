@@ -12,6 +12,10 @@ Task 1 只覆盖 DAO（不依赖执行器）。后续 Task 2/3/4/5 追加执行�
 """
 from __future__ import annotations
 
+import pytest
+
+from iims.core import auth as core_auth
+
 
 class _SeededUser:
     """``server_conn`` 库里的用户：只带执行器/审计真正读的两个字段。
@@ -517,3 +521,315 @@ def test_executor_request_stop_rejects_finished_run(
         pass
     else:
         raise AssertionError("已结束的轮次不该允许停止")
+
+
+# ==================== Task 3：路由（走 server_app / server_client） ====================
+#
+# ⚠️ 这一组用例的库与 Task 2 的 ``server_conn`` **不是同一个**：路由走 ``server_app``
+# （``route_world`` 在那个库里造项目/用户/授权），轮次行通过**真 POST** 产生。
+#
+# 「空项目」= monkeypatch 掉 ``executor._load_items`` 返回 ``[]``：``route_world``
+# 的两个项目都配了真 URL / 真实例，**绝不能**让 core 引擎去连它们（AGENTS.md §2 第 2 条）。
+
+from iims_server import db  # noqa: E402
+from iims_server.dao import memberships as grants  # noqa: E402
+from iims_server.dao import projects as projects_dao  # noqa: E402
+from iims_server.dao import users as users_dao  # noqa: E402
+
+from tests.conftest import extract_csrf  # noqa: E402
+
+_ALICE_PASSWORD = "Secret123456"
+
+
+@pytest.fixture
+def route_world(server_app):
+    """一个专属"路由用例"的世界：alice@p-alpha(project_admin) 与 bob@p-beta(project_admin)。
+
+    **刻意在本模块自建**（不 import ``tests/test_server_projects_isolation.py`` 的
+    ``route_world``）：那是另一个测试模块的私有夹具，跨模块 import 夹具会把两个
+    模块的生命周期、夹具名与将来改动绑死（Task 3 的评审发现计划里假设它在 conftest，
+    其实没有）。这里只要"两个项目 + 两个互不可见的 project_admin"，最小即可。
+
+    两个项目都**不配**检查项/实例：路由用例只要"启动 → 跑完（空报告）→ 下载/越权"，
+    配了真 URL 反而会给"忘了 monkeypatch"留下发真实请求的机会。
+    """
+    conn = db.connect(paths.db_file())
+    try:
+        record = core_auth.make_password_record(_ALICE_PASSWORD)
+        alice = users_dao.create(conn, username="alice", password_record=record)
+        bob = users_dao.create(conn, username="bob", password_record=record)
+        # carol 是 p-alpha-r 的**只读访客**：有 VIEW_REPORTS、没有 RUN_INSPECTION。
+        carol = users_dao.create(conn, username="carol", password_record=record)
+        alpha = projects_dao.create(all_scope(), conn, name="甲项目", slug="p-alpha-r")
+        beta = projects_dao.create(all_scope(), conn, name="乙项目", slug="p-beta-r")
+        grants.grant(conn, user_id=alice.id, project_id=alpha.slug, role_code="project_admin")
+        grants.grant(conn, user_id=bob.id, project_id=beta.slug, role_code="project_admin")
+        grants.grant(conn, user_id=carol.id, project_id=alpha.slug, role_code="viewer")
+    finally:
+        conn.close()
+    return {"alpha_slug": alpha.slug, "beta_slug": beta.slug}
+
+
+def _login(client, username: str, password: str = _ALICE_PASSWORD) -> str:
+    """登录并返回从 ``/me`` 取的 csrf（真浏览器提交表单时用的那个值）。"""
+    token = extract_csrf(client.get("/login").text)
+    resp = client.post(
+        "/login",
+        data={"username": username, "password": password, "csrf_token": token, "next": "/"},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, resp.text
+    token = extract_csrf(client.get("/me").text)
+    assert token, "/me 没有可提交的 csrf_token"
+    return token
+
+
+def _start(client, slug: str, kind: str, token: str):
+    """POST 启动一轮，返回 ``(响应, run_id)``（不跟随重定向，便于断言 303 与 location）。"""
+    resp = client.post(
+        f"/projects/{slug}/inspect/{kind}", data={"csrf_token": token}, follow_redirects=False,
+    )
+    if resp.status_code != 303:
+        return resp, None
+    return resp, int(resp.headers["location"].rsplit("/", 1)[-1])
+
+
+def _wait_done(client, run_id: int, *, timeout: float = 3.0) -> dict:
+    """轮询状态端点直到轮次不再是 running；返回最后一次的 JSON。
+
+    轮询**状态端点**而不是详情页：详情页 200 只说明路由通了，状态端点才回答"跑完没有"。
+    """
+    deadline = time.monotonic() + timeout
+    payload = {}
+    while time.monotonic() < deadline:
+        resp = client.get(f"/runs/{run_id}/status.json")
+        assert resp.status_code == 200, resp.text
+        payload = resp.json()
+        if payload["status"] != "running":
+            return payload
+        time.sleep(0.02)
+    raise AssertionError(f"run_id={run_id} 在 {timeout}s 内没有跑完：{payload}")
+
+
+def _seed_run(server_app_slug: str, username: str, *, status: str = "ok") -> int:
+    """在 **server_app 的库**里直接插一行轮次（测"非 running"这类状态用，避免竞态）。"""
+    conn = db.connect(paths.db_file())
+    try:
+        run_id = runs_dao.create(
+            slug=server_app_slug, kind="http", triggered_by=username, conn=conn,
+        )
+        conn.execute(
+            "UPDATE inspection_run SET status=?, finished_at='2026-09-18T10:00:00+08:00' "
+            "WHERE id=?",
+            (status, run_id),
+        )
+        conn.commit()
+        return run_id
+    finally:
+        conn.close()
+
+
+def test_route_start_http_redirects_to_run_detail(
+    server_client, route_world, monkeypatch
+):
+    """POST 启动 → 303 /runs/<id>；详情页 200 且渲染该轮次。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    token = _login(server_client, "alice")
+
+    resp, run_id = _start(server_client, route_world["alpha_slug"], "http", token)
+    assert resp.status_code == 303, resp.text
+    assert resp.headers["location"] == f"/runs/{run_id}"
+
+    page = server_client.get(f"/runs/{run_id}")
+    assert page.status_code == 200
+    assert f"巡检轮次 #{run_id}" in page.text
+    assert route_world["alpha_slug"] in page.text
+
+
+def test_route_start_db_redirects_to_run_detail(
+    server_client, route_world, monkeypatch
+):
+    """数据库巡检的启动端点同样 303 到详情页。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    token = _login(server_client, "alice")
+
+    resp, run_id = _start(server_client, route_world["alpha_slug"], "db", token)
+    assert resp.status_code == 303, resp.text
+    assert _wait_done(server_client, run_id)["kind"] == "db"
+
+
+def test_route_start_without_csrf_is_rejected(
+    server_client, route_world, monkeypatch
+):
+    """缺 csrf_token 的启动请求 → 400（每条写路由都必须过 CSRF 比对）。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    _login(server_client, "alice")
+
+    resp = server_client.post(
+        f"/projects/{route_world['alpha_slug']}/inspect/http",
+        data={},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 400, resp.text
+
+
+def test_route_stop_returns_409_when_not_running(server_client, route_world):
+    """已结束的轮次再 stop → 409（路由与轮次都存在，只是状态不对）。"""
+    token = _login(server_client, "alice")
+    run_id = _seed_run(route_world["alpha_slug"], "alice", status="ok")
+
+    resp = server_client.post(
+        f"/runs/{run_id}/stop", data={"csrf_token": token}, follow_redirects=False,
+    )
+    assert resp.status_code == 409, resp.text
+
+
+def test_route_status_json_reports_progress(server_client, route_world, monkeypatch):
+    """状态端点：空项目跑完后 status='ok'、total=0、kind 正确。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    token = _login(server_client, "alice")
+
+    _, run_id = _start(server_client, route_world["alpha_slug"], "http", token)
+    payload = _wait_done(server_client, run_id)
+    assert payload["status"] == "ok"
+    assert payload["kind"] == "http"
+    assert payload["total"] == 0
+    assert "done" in payload
+
+
+def test_route_report_download_serves_written_html(
+    server_client, route_world, monkeypatch
+):
+    """跑完的轮次：GET /runs/<id>/report → 200 text/html 附件（就是执行器落盘那份）。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    token = _login(server_client, "alice")
+
+    _, run_id = _start(server_client, route_world["alpha_slug"], "http", token)
+    assert _wait_done(server_client, run_id)["status"] == "ok"
+
+    resp = server_client.get(f"/runs/{run_id}/report")
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["content-type"].startswith("text/html")
+    assert ".html" in resp.headers["content-disposition"]
+    assert "<html" in resp.text.lower()
+
+
+def test_route_report_download_404_when_no_report(server_client, route_world):
+    """没有报告的轮次（停止/失败）→ 404，而不是 500 或空文件。"""
+    _login(server_client, "alice")
+    run_id = _seed_run(route_world["alpha_slug"], "alice", status="stopped")
+
+    resp = server_client.get(f"/runs/{run_id}/report")
+    assert resp.status_code == 404, resp.text
+
+
+def test_route_outsider_cannot_start_or_read_run(
+    server_client, route_world, monkeypatch
+):
+    """越权（bob 打 alpha 的轮次）：启动 / 详情 / 状态 / 报告 / 停止全 404。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    token = _login(server_client, "alice")
+    _, run_id = _start(server_client, route_world["alpha_slug"], "http", token)
+
+    # 换成 bob（只对 p-beta 有 project_admin）
+    bob_token = _login(server_client, "bob")
+    alpha = route_world["alpha_slug"]
+
+    start = server_client.post(
+        f"/projects/{alpha}/inspect/http",
+        data={"csrf_token": bob_token},
+        follow_redirects=False,
+    )
+    assert start.status_code == 404, start.text
+
+    for url in (
+        f"/runs/{run_id}",
+        f"/runs/{run_id}/status.json",
+        f"/runs/{run_id}/report",
+    ):
+        assert server_client.get(url).status_code == 404, url
+    stop = server_client.post(
+        f"/runs/{run_id}/stop", data={"csrf_token": bob_token}, follow_redirects=False,
+    )
+    assert stop.status_code == 404, stop.text
+
+
+def test_route_missing_run_is_404(server_client, route_world):
+    """不存在的轮次 → 404（与越权同一个字节口径）。"""
+    _login(server_client, "alice")
+    assert server_client.get("/runs/999999").status_code == 404
+
+
+def test_rbac_viewer_cannot_start_inspection(server_client, route_world, monkeypatch):
+    """viewer 有 VIEW_REPORTS 但无 RUN_INSPECTION → 404（无存在性 oracle）。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    token = _login(server_client, "carol")
+
+    resp, _ = _start(server_client, route_world["alpha_slug"], "http", token)
+    assert resp.status_code == 404, resp.text
+
+
+def test_rbac_viewer_can_see_own_run_but_not_others(
+    server_client, route_world, monkeypatch
+):
+    """viewer 能看**自己项目**的轮次，看别人的 → 404（DAO 行级过滤 + 统一处理器）。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    alice_token = _login(server_client, "alice")
+    _, own_run = _start(server_client, route_world["alpha_slug"], "http", alice_token)
+
+    viewer_token = _login(server_client, "carol")
+    assert viewer_token, "carol 登录失败"   # 换成只读访客，会话随之切换
+    assert server_client.get(f"/runs/{own_run}").status_code == 200
+    assert server_client.get(f"/runs/{own_run}/status.json").status_code == 200
+    assert server_client.get(f"/runs/{own_run}/report").status_code == 200
+    # carol 不在 p-beta-r 里
+    other = _seed_run(route_world["beta_slug"], "bob", status="ok")
+    assert server_client.get(f"/runs/{other}").status_code == 404
+
+
+def test_internal_scope_allowlist_covers_executor_only():
+    """S3 的 executor 在哨兵白名单里；路由层**不**该引用哨兵（它走 deps/scope）。"""
+    from tests.test_server_scope import INTERNAL_ALLOWED
+
+    assert "iims_server/executor.py" in INTERNAL_ALLOWED
+    assert "iims_server/web/routes_inspection.py" not in INTERNAL_ALLOWED
+
+
+def test_stuck_run_marked_orphan_on_startup(server_app, server_client, route_world):
+    """lifespan：启动期把 15 分钟前的 running 行改写成 fail（孤儿清理）。
+
+    用 `with TestClient(...)` 再进一次应用生命周期来触发（`server_client` 本身已经
+    进过一次，这次是"重启进程"的等价物）。
+    """
+    from datetime import datetime, timedelta
+
+    from fastapi.testclient import TestClient
+
+    from iims_server import db, paths
+    from iims_server.web.app import create_app
+
+    conn = db.connect(paths.db_file())
+    try:
+        run_id = runs_dao.create(
+            slug=route_world["alpha_slug"], kind="http", triggered_by="alice", conn=conn,
+        )
+        stale = (datetime.now() - timedelta(minutes=20)).astimezone().isoformat(
+            timespec="seconds"
+        )
+        conn.execute("UPDATE inspection_run SET started_at=? WHERE id=?", (stale, run_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+    with TestClient(create_app(
+        master_key=server_app[1], cookie_secure=False,
+    )):
+        pass
+
+    conn = db.connect(paths.db_file())
+    try:
+        row = runs_dao.get(internal_scope(), run_id, conn=conn)
+    finally:
+        conn.close()
+    assert row["status"] == "fail", "启动期没把 20 分钟前的 running 行清成 fail"
+    assert row["report_path"] is None

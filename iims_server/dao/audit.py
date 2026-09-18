@@ -107,6 +107,8 @@ ACTION_LABELS: dict[str, str] = {
     # 用 AST 扫调用点，写成变量会让这两个标签变成孤儿、那条守卫立刻红。
     "start_manual_inspection": "启动手动巡检",
     "stop_manual_inspection": "停止手动巡检",
+    # S3：报告下载（`routes_inspection.py::download_run_report`），v1.0 设计 §8.1 要求可追溯。
+    "download_report": "下载巡检报告",
 }
 
 

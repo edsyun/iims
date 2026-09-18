@@ -30,6 +30,7 @@ from .routes_admin import router as admin_router
 from .routes_auth import router as auth_router
 from .routes_bundle import router as bundle_router
 from .routes_home import router as home_router
+from .routes_inspection import router as inspection_router
 from .routes_instances import router as instances_router
 from .routes_monitoring import router as monitoring_router
 from .routes_projects import router as projects_router
@@ -72,6 +73,16 @@ async def lifespan(app: FastAPI):
                     projects_dao.reconcile(conn)
                 except Exception as exc:  # noqa: BLE001 —— 启动期绝不因为对账失败而拒绝服务
                     _logger.exception("启动对账已跳过（不影响启动）：%s", exc)
+                # S3：启动期把上次进程死掉留下的 running 轮次改写成 fail（心跳窗口 15 分钟）。
+                # 必须在 schema 门控**之内**（schema 不符时表可能还不存在），且**在调度器之前**
+                # ——先把脏状态清掉，再让后台动起来。与前两件一样尽力而为：失败只记日志。
+                try:
+                    from ..dao import inspection_runs as runs_dao
+
+                    for stuck in runs_dao.list_stuck(conn=conn):
+                        runs_dao.mark_orphan_fail(stuck["id"], conn=conn)
+                except Exception as exc:  # noqa: BLE001 —— 启动期绝不因为清理失败而拒绝服务
+                    _logger.exception("巡检轮次孤儿清理已跳过（不影响启动）：%s", exc)
                 # 无论对账成没成都要起调度器；与对账同一个 schema 门控的理由是：
                 # schema 不符时连库都读不动，调度器起来只会每轮报错。
                 try:
@@ -139,6 +150,10 @@ def create_app(*, master_key: bytes, cookie_secure: bool = True) -> FastAPI:
     # 主机监控（`/projects/{project_id}/monitoring*`）：HTML 页面 + 项目作用域的只读 JSON API
     # （`.../monitoring/api/...`），比 `/projects/{project_id}` 多一段，不冲突。
     app.include_router(monitoring_router)
+    # 巡检轮次（S3）：`/projects/{project_id}/inspect/*` 与 `/runs/*`。前者比
+    # `/projects/{project_id}` 多一段、不冲突；后者是完全独立的前缀。放在最后只为保持
+    # "先页面后轮次"的阅读顺序。
+    app.include_router(inspection_router)
 
     # ---------- 异常 → 响应（集中一处，避免每个路由都写一遍） ----------
 

@@ -112,3 +112,8 @@ h3 { font-size: 14px; margin: 16px 0 6px; }
 }
 .pager { display: flex; gap: 12px; margin-top: 12px; }
 .pager a { color: var(--brand); text-decoration: none; }
+
+/* 巡检轮次的进度条（run_detail.html；项目页卡片只用文字进度，不画条） */
+.progress { background: #e5e7eb; border-radius: 999px; height: 8px; overflow: hidden; margin: 8px 0; }
+.progress .bar { background: var(--brand); height: 100%; transition: width .3s ease; }
+.actions .btn { width: auto; }
