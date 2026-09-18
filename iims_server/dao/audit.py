@@ -111,6 +111,9 @@ ACTION_LABELS: dict[str, str] = {
     "stop_manual_inspection": "停止手动巡检",
     # S3：报告下载（`routes_inspection.py::download_run_report`），v1.0 设计 §8.1 要求可追溯。
     "download_report": "下载巡检报告",
+    # 周巡检报告下载（`routes_monitoring.py::export_weekly_report`）：`detail` 只记周区间与
+    # 已启用主机台数，**不记 IP 明细**（`test_server_audit_secrets.py` 的口径）。
+    "download_weekly_report": "下载周巡检报告",
 }
 
 

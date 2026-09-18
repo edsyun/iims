@@ -33,13 +33,14 @@
 from __future__ import annotations
 
 import itertools
+import logging
 import sqlite3
 from datetime import datetime
 from typing import Any, Mapping
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 
 from iims.core.host_thresholds import (
     DISK_WARN_PERCENT,
@@ -72,6 +73,10 @@ from .rendering import render
 __all__ = ["router"]
 
 router = APIRouter()
+
+#: 模块日志器（本模块原先没有日志点；命名与 ``routes_bundle`` 的同款 ``_logger`` 一致，
+#: 沿用标准库 logging 的既有取舍：没人配置时静默，配置了就出得来）。
+_logger = logging.getLogger(__name__)
 
 #: 读取门槛（项目级：能力 + scope 双校验）。
 _REQUIRE_VIEW = [Depends(deps.require_project(rbac.Capability.VIEW_REPORTS))]
@@ -1970,6 +1975,69 @@ def export_report(
     # RFC 5987：中文文件名只能用 filename*（裸 filename= 会被浏览器按 latin-1 糟蹋）
     response.headers["Content-Disposition"] = (
         "attachment; filename=\"monitoring-report.html\"; "
+        f"filename*=UTF-8''{quote(filename)}"
+    )
+    return response
+
+
+#: xlsx 的 MIME（`openpyxl` 产出的就是一个 zip 容器）。
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+@router.get(
+    "/projects/{project_id}/monitoring/weekly-report",
+    dependencies=_REQUIRE_VIEW,
+)
+def export_weekly_report(
+    request: Request,
+    project_id: str,
+    week: str = Query(""),
+    user: User = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    scope: Scope = Depends(deps.get_scope),
+):
+    """导出**周巡检报告**（Excel）。
+
+    - 默认周期 = **上一个完整自然周**；``?week=YYYY-MM-DD`` 取该日期所在的那一周。
+    - 权限与其它报告一致（``VIEW_REPORTS``）；下载**写审计**（只记周区间与台数，不记 IP 明细）。
+    - **按需生成、不落盘归档**（YAGNI）：要留档就把文件存到自己那儿。
+    - 0 台已启用主机**也返回一份 xlsx**（详情表里有一行说明），不是错误页——与
+      `/monitoring/report` 那个 HTML 提示页的取舍不同：周报是"给出去填的表"，空表也是表。
+    """
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    from ..reporter.xlsx_weekly import WeeklyReportUnavailable, render_weekly_workbook
+    from ..weekly_report import build_weekly_report, resolve_week
+
+    window = resolve_week(week or None)
+    report = build_weekly_report(scope, conn, project, window=window)
+    try:
+        content = render_weekly_workbook(report)
+    except WeeklyReportUnavailable as exc:
+        # 模板缺失 / 依赖漏装：**明确的中文原因 + 日志**，绝不 200 一个坏文件。
+        _logger.exception("周巡检报告生成失败：%s", exc)
+        return PlainTextResponse(str(exc), status_code=500)
+
+    audit_dao.record(
+        conn,
+        action="download_weekly_report",
+        user_id=user.id,
+        object_type="project",
+        object_id=project.slug,
+        project_id=project.slug,
+        detail={"week": window.label, "hosts": len(report.hosts)},
+        ip=deps.client_ip(request),
+    )
+
+    filename = (
+        f"周巡检报告_{safe_name_component(project.name)}_{window.monday.isoformat()}.xlsx"
+    )
+    response = Response(content=content, media_type=XLSX_MIME)
+    # RFC 5987：中文文件名只能用 filename*（裸 filename= 会被按 latin-1 糟蹋）。
+    response.headers["Content-Disposition"] = (
+        "attachment; filename=\"weekly-report.xlsx\"; "
         f"filename*=UTF-8''{quote(filename)}"
     )
     return response

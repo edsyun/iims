@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import date, datetime, time, timedelta
 
@@ -352,3 +353,67 @@ def test_render_weekly_workbook_reports_a_missing_template(monkeypatch, tmp_path
     with pytest.raises(xlsx_weekly.WeeklyReportUnavailable) as excinfo:
         xlsx_weekly.render_weekly_workbook(_build(server_conn, server_project))
     assert "模板缺失" in str(excinfo.value)
+
+
+def _login_admin(login) -> None:  # noqa: ANN001
+    """超管登录。
+
+    `login` 夹具的真实签名是 `(username, password)`——**不要**把 `server_admin` 那个
+    `(User, password)` 元组展开（`User` 不是用户名字符串）。这里**不断言**返回值状态码，
+    与 `tests/test_server_web_monitoring.py` 的 `_login` 助手保持一致（登录成功与否由后续断言体现）。
+
+    ⚠️ `server_admin` 夹具仍然是**必须**的：是它（而不是这个助手）在库里建出 root——
+    漏写进用例参数就会"登录失败但后续断言只看到登录页"（Task 8 实测踩到：返回 200 的
+    `text/html` 登录页，而不是 xlsx）。
+    """
+    login("root", "RootSecret123")
+
+
+def test_weekly_report_route_downloads_xlsx(
+    server_client, server_admin, server_project, login
+):
+    _login_admin(login)
+
+    response = server_client.get(f"/projects/{server_project.slug}/monitoring/weekly-report")
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith(_XLSX_MIME)
+    assert response.content[:2] == b"PK", "响应不是 zip/xlsx"
+    disposition = response.headers["content-disposition"]
+    assert ".xlsx" in disposition and "filename*=UTF-8''" in disposition
+
+
+def test_weekly_report_route_records_the_window_in_the_audit(
+    server_client, server_admin, server_conn, server_project, login
+):
+    _login_admin(login)
+    server_client.get(f"/projects/{server_project.slug}/monitoring/weekly-report?week=2026-09-09")
+
+    row = server_conn.execute(
+        "SELECT detail_json FROM audit_log WHERE action = 'download_weekly_report'"
+        " ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+
+    assert row is not None, "下载周报没有写审计"
+    detail = json.loads(row["detail_json"])
+    assert detail["week"].startswith("2026-09-07"), detail
+    assert "hosts" in detail
+    assert "10.0.0" not in row["detail_json"], "审计里不该出现 IP 明细"
+
+
+def test_weekly_report_route_needs_a_project_role(
+    server_client, server_project, server_user, login
+):
+    """看不见这个项目的人拿到 **404**（与其它项目页同口径，不是 403）。"""
+    login("alice", "Secret123456")     # server_user 夹具建的就是 alice / Secret123456
+    response = server_client.get(f"/projects/{server_project.slug}/monitoring/weekly-report")
+    assert response.status_code == 404
+
+
+def test_monitoring_page_has_the_weekly_export_form(
+    server_client, server_admin, server_project, login
+):
+    _login_admin(login)
+    page = server_client.get(f"/projects/{server_project.slug}/monitoring")
+    assert f'action="/projects/{server_project.slug}/monitoring/weekly-report"' in page.text
+    assert "导出周报（Excel）" in page.text

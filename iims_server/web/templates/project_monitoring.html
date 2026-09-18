@@ -231,6 +231,20 @@
   {% endif %}
 </section>
 
+<section class="card">
+  <h2>周巡检报告</h2>
+  <p class="muted">
+    导出<b>上一个完整自然周</b>（周一 00:00 → 下周一 00:00）的 Excel 周报：资产总览、
+    本周异常汇总与结论、逐台巡检明细、风险预判与建议、本周处置跟踪。
+    要导别的周，选一个<b>该周内</b>的日期即可（留空 = 上一个完整自然周）。
+  </p>
+  <form method="get" action="/projects/{{ project.slug }}/monitoring/weekly-report" class="actions">
+    <label class="field"><span>报告周期（留空 = 上一个完整自然周）</span>
+      <input type="date" name="week" value=""></label>
+    <button type="submit" class="btn primary">导出周报（Excel）</button>
+  </form>
+</section>
+
 {% if can_edit %}
 <section class="card">
   <h2>导入 CSV</h2>

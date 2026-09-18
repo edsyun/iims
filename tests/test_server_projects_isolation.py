@@ -853,6 +853,10 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     # AST 形状判定 ⇒ 必须登记，否则"新页面成为密文扫描盲区"。
     ("project_reports", "/projects/{slug}/reports"),
     ("project_report_file", "/projects/{slug}/reports/{filename}"),
+    # 周巡检报告**下载**（xlsx）：同样只在 404 分支 `_not_found` 里 `render`，按 AST 形状
+    # 判定仍算"渲染页面的 GET"⇒ 必须登记（登记理由与 `project_report_file` 逐字同款）。
+    # 它不进 `PAGES`（不是 form 页面），走 `_PAGES_EXCEPTIONS`。
+    ("monitoring_weekly_report", "/projects/{slug}/monitoring/weekly-report"),
 )
 
 #: 第 4 条扫描清单**显式豁免**的页面（键是 :func:`_canonical_route` 后的路径）。
@@ -898,8 +902,8 @@ def test_page_scan_list_covers_every_rendering_get_route():
 
     三条断言：
 
-    1. 派生集合非空（实测 **26** 条：home 3 + auth 1 + admin 3 + bundle 2 + projects 2 +
-       targets 3 + instances 3 + 主机监控 6 + S3 巡检轮次 1 + S5 历史报告 2），防止 glob/AST
+    1. 派生集合非空（实测 **27** 条：home 3 + auth 1 + admin 3 + bundle 2 + projects 2 +
+       targets 3 + instances 3 + 主机监控 7 + S3 巡检轮次 1 + S5 历史报告 2），防止 glob/AST
        失效导致"扫到 0 条也全绿"；
     2. **派生 ⊆ 清单 ∪ 豁免**：少一条（且没登记豁免）就红；
     3. **清单 ⊆ 派生**：清单里写了源码中不存在的页面（拼错路径、页面已删）也红——两个方向
@@ -970,9 +974,9 @@ def test_no_response_body_ever_contains_a_secret(
     ]
 
     pages = _all_get_pages(secret_world, import_token)
-    # 非空跑护栏：清单实测 25 条（派生 26 条 − 豁免的 /login），探针两路都非空。
-    # S3 起 +1（`run_detail`）、S5 收尾 +2（历史报告列表 + 下载），都要过密文扫描。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 25, f"页面清单只有 {len(pages)} 条：{pages}"
+    # 非空跑护栏：清单实测 26 条（派生 27 条 − 豁免的 /login），探针两路都非空。
+    # S3 起 +1（`run_detail`）、S5 收尾 +2（历史报告列表 + 下载）、周报 +1（下载 xlsx），都要过密文扫描。
+    assert len(pages) == len(_PAGE_TEMPLATES) == 26, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"
@@ -1503,6 +1507,11 @@ _PAGES_EXCEPTIONS = {
         "结构上不可能出现嵌套表单，所以刻意不进 PAGES（那张表是「会渲染 form 的页面」清单）；"
         "它在第 4 条的密文扫描里由 ``_PAGE_TEMPLATES`` 覆盖，"
         "并另有 test_server_web_monitoring.py 的 compare 用例覆盖。"
+    ),
+    _canonical_route("/projects/{project_id}/monitoring/weekly-report"): (
+        "周巡检报告**下载**不是页面：它把 xlsx 当附件返回（``render`` 只出现在 404 分支的"
+        "``_not_found``）。它没有任何 ``<form>`` 可嵌，所以不进 PAGES；它在第 4 条的密文扫描里"
+        "由 ``_PAGE_TEMPLATES`` 覆盖，权限/审计/内容由 tests/test_server_weekly_report.py 覆盖。"
     ),
 }
 
