@@ -36,7 +36,7 @@ from .dao import host_monitor as host_dao
 from .dao.scope import Scope
 from .models import now_text
 
-__all__ = ["WeeklyWindow", "resolve_week"]
+__all__ = ["WeeklyReport", "WeeklyWindow", "build_weekly_report", "resolve_week"]
 
 
 @dataclass(frozen=True)
@@ -86,14 +86,24 @@ def resolve_week(raw: str | None, *, now: datetime | None = None) -> WeeklyWindo
 _PEAK_METRICS = ("memory_usage", "disk_usage")
 
 #: 取**最新一次**的指标：文本/清单类没有"峰值"概念，容量类周内基本不变。
+#: 这里是**除 `_PEAK_METRICS` 之外的全部指标**（12 + 2 = 14，与
+#: `collector.COLLECTION_COMMANDS` 对齐）。为什么必须全取、而不是"只取判定要用的"：
+#: ``collected`` 判的是"窗口内这台机器到底有没有采到东西"，只盯容量那几个指标会把
+#: 「只采到 cpu_usage / inode_usage」的机器误报成**未采集**；而 `inode_usage` 本身还
+#: 参与 `host_verdict` 的 inode 档，漏掉它周报就会给「低」而页面/HTML 报告给「中」。
 _LATEST_METRICS = (
     "system_type",
-    "deployed_apps",
-    "autostart_missing",
-    "over_80_partitions",
+    "kernel_version",
     "cpu_cores",
     "memory_capacity_gb",
     "disk_capacity_tb",
+    "deployed_apps",
+    "autostart_missing",
+    "over_80_partitions",
+    "cpu_usage",
+    "inode_usage",
+    "cpu_loadavg",
+    "partition_usage",
 )
 
 #: 风险等级（模板的第 M 列）。未采集给「未知」——**刻意偏离**模板样例的"低"：
@@ -105,7 +115,7 @@ _ANOMALY_ROWS = (
     ("memory", f"内存使用率 ≥ {MEMORY_WARN_PERCENT}%", f"{MEMORY_WARN_PERCENT}%", "排查内存占用，评估扩容"),
     (
         "disk_small",
-        f"磁盘使用率 ≥ {DISK_WARN_PERCENT}%（≤1T）",
+        f"磁盘使用率 ≥ {DISK_WARN_PERCENT}%（≤1T 或容量未知）",
         f"{DISK_WARN_PERCENT}%",
         "清理日志/docker 镜像/旧 binlog；评估 LVM 扩容",
     ),
@@ -163,7 +173,7 @@ def _suggestion(verdict, summary: dict[str, Any], warn_line: int) -> str:
     if "inode" in verdict.watch:
         parts.append(f"根分区 inode 偏高(≥{DISK_WARN_PERCENT}%):排查小文件堆积")
     if summary.get("disk_capacity_tb") is None:
-        parts.append("容量未知,按更严的 80% 判")
+        parts.append(f"容量未知,按更严的 {DISK_WARN_PERCENT}% 判")
     if summary.get("autostart_missing"):
         services = "、".join(str(summary["autostart_missing"]).split())
         parts.append(f"关键服务未设开机自启:{services},需 3 个工作日内整改")
@@ -208,8 +218,6 @@ def build_weekly_report(
         usages, malformed = parse_partition_lines(summary.get("over_80_partitions"))
         malformed_total += malformed
         warn_line = disk_warn_percent(summary.get("disk_capacity_tb"))
-        memory_peak = peaks["memory_usage"].get(asset.ip)
-        disk_peak = peaks["disk_usage"].get(asset.ip)
         hosts.append(
             {
                 "index": index,
@@ -222,14 +230,11 @@ def build_weekly_report(
                 "memory_capacity_gb": summary.get("memory_capacity_gb"),
                 "disk_capacity_tb": summary.get("disk_capacity_tb"),
                 "memory_usage": summary.get("memory_usage"),
-                "memory_usage_at": memory_peak.collected_at if memory_peak else None,
                 "disk_usage": summary.get("disk_usage"),
-                "disk_usage_at": disk_peak.collected_at if disk_peak else None,
                 "over_80_partitions": summary.get("over_80_partitions"),
                 "partition_count": len(usages),
                 "autostart_missing": summary.get("autostart_missing"),
                 "disk_warn_percent": warn_line,
-                "capacity_known": summary.get("disk_capacity_tb") is not None,
                 "verdict": verdict,
                 "risk": _RISK_BY_KIND[verdict.kind],
                 "suggestion": _suggestion(verdict, summary, warn_line),
@@ -373,10 +378,14 @@ def _host_hits(host: dict[str, Any], key: str) -> bool:
 
 
 def _followup_rows(risks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """「本周处置跟踪」：由风险行按主机展开；日期/负责人/状态**留空**给人填。"""
+    """「本周处置跟踪」：由风险行按主机展开；日期/负责人/状态**留空**给人填。
+
+    ``hosts`` 为空的风险（如「分区行无法解析」）**没有具体主机**，填显式的
+    「（全项目）」而不是空串——表格里留一个空白 IP 会被当成漏填。
+    """
     rows: list[dict[str, Any]] = []
     for risk in risks:
-        targets = risk["hosts"] or [""]
+        targets = risk["hosts"] or ["（全项目）"]
         for ip in targets:
             rows.append(
                 {

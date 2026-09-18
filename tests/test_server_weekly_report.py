@@ -167,6 +167,43 @@ def test_detail_rows_carry_peaks_and_the_tiered_threshold(server_conn, server_pr
     assert rows[_IP_A]["memory_usage"] == 76.0
 
 
+def test_inode_is_tracked_so_the_weekly_risk_matches_the_pages(server_conn, server_project):
+    """只采到 inode 的主机，周报风险等级必须与 host_verdict 一致（不再给"低"）。"""
+    slug = server_project.slug
+    _make_host(server_conn, slug, _IP_A, capacity=0.5, extra=[("inode_usage", 95.0, None)])
+
+    row = _build(server_conn, server_project).hosts[0]
+
+    assert row["verdict"].kind == "watch"
+    assert row["risk"] == "中"
+    assert "inode" in row["suggestion"]
+
+
+def test_a_partially_collected_host_is_not_reported_as_never_collected(server_conn, server_project):
+    """只采到一个"不参与容量判定"的指标（cpu_usage）也**不算**未采集。"""
+    slug = server_project.slug
+    _make_host(server_conn, slug, _IP_A, capacity=0.5, extra=[("cpu_usage", 12.0, None)])
+
+    row = _build(server_conn, server_project).hosts[0]
+
+    assert row["collected"] is True
+    assert row["risk"] == "低"
+
+
+def test_only_a_non_capacity_metric_still_counts_as_collected(server_conn, server_project):
+    """真正的边界：窗口里**只有** cpu_usage（连容量都没有）⇒ 仍算已采集。
+
+    上一条会因为 `_make_host` 总会写 `disk_capacity_tb`（旧清单里就有它）而不够锋利——
+    这条不写任何容量指标，正是 `collected = bool(summary)` 曾经误报「未采集/未知」的形态。
+    """
+    _insert(server_conn, server_project.slug, _IP_A, [("cpu_usage", 12.0, None)], datetime(2026, 9, 8, 9, 0))
+
+    row = _build(server_conn, server_project).hosts[0]
+
+    assert row["collected"] is True
+    assert row["risk"] == "低"
+
+
 def test_host_without_data_in_the_window_still_gets_a_row(server_conn, server_project):
     """窗口内没采到 ⇒ 仍出行、风险等级「未知」、建议写未采集（模板的"低"+资源正常是敷衍）。"""
     slug = server_project.slug
@@ -235,7 +272,7 @@ def test_risks_are_derived_from_data_only(server_conn, server_project):
     risks = _build(server_conn, server_project).risks
     items = [risk["item"] for risk in risks]
 
-    assert any("≥ 80%（≤1T）" in item for item in items)
+    assert any("≥ 80%（≤1T 或容量未知）" in item for item in items)
     assert any("自启" in item for item in items)
     assert all(risk["priority"] in ("P0", "P1", "P2") for risk in risks)
     assert all(risk["action"] for risk in risks)
@@ -262,6 +299,25 @@ def test_followups_expand_risks_per_host_with_blank_owner_and_status(server_conn
     for row in followups:
         assert row["item"]
         assert row["start"] == "" and row["end"] == "" and row["owner"] == "" and row["status"] == ""
+
+
+def test_followups_label_a_risk_without_hosts_explicitly(server_conn, server_project):
+    """「分区行无法解析」没有具体主机 ⇒ IP 列写「（全项目）」，**不留空白**让人以为漏填。"""
+    slug = server_project.slug
+    _make_host(
+        server_conn,
+        slug,
+        _IP_A,
+        capacity=0.5,
+        extra=[("over_80_partitions", None, "/dev/sda1 100G 50G 50G /")],
+    )
+
+    report = _build(server_conn, server_project)
+    rows = [row for row in report.followups if row["item"] == "分区行无法解析"]
+
+    assert report.malformed_partition_lines == 1
+    assert rows, "畸形的 df 行必须生成一条处置事项"
+    assert all(row["ip"] == "（全项目）" for row in rows)
 
 
 _XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -343,6 +399,42 @@ def test_render_weekly_workbook_notes_an_empty_project(server_conn, server_proje
     detail = book["巡检详情"]
     assert detail.max_row == 3
     assert "没有已启用的主机" in str(detail["B3"].value)
+
+
+def test_summary_tables_shift_with_the_asset_row_count(server_conn, server_project):
+    """资产总览行数变化时，异常表与结论必须整体下移，**不许与资产表重叠**。
+
+    回归：`_fill_summary` 曾把异常表锚点写死，资产行一多就与资产表重叠、表头下没有数据。
+    这里用 2 种 type + 2 种 environment ⇒ 资产行 = 1(总数) + 2(type) + 2(环境) = 5 行。
+    """
+    import pytest
+
+    pytest.importorskip("openpyxl")
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    from iims_server.reporter.xlsx_weekly import render_weekly_workbook
+
+    slug = server_project.slug
+    host_dao.upsert_asset(all_scope(), server_conn, slug, _IP_A, "数据库服务器", "腾讯云", "")
+    host_dao.upsert_asset(all_scope(), server_conn, slug, _IP_B, "应用服务器", "自建机房", "")
+    _make_host(server_conn, slug, _IP_A, capacity=0.5, disk=86.0)
+
+    report = _build(server_conn, server_project)
+    assert len(report.assets["by_type"]) == 2 and len(report.assets["by_environment"]) == 2
+
+    sheet = load_workbook(BytesIO(render_weekly_workbook(report)))["报告摘要"]
+    delta = 5 - 1                              # 资产表实际行数(5) - 1 = 插入的行数
+    anomaly_delta = len(report.anomalies) - 1  # 异常表固定 5 行 ⇒ 又下移 4 行
+    # 异常表块整体跟着资产表下移（模板里标题=8、表头=9）
+    assert sheet.cell(row=8 + delta, column=1).value == "二、本周巡检异常汇总"
+    assert sheet.cell(row=9 + delta, column=1).value == "指标"          # 异常表头
+    # 结论还要再让开异常表自己插出来的行（模板里标题=12）
+    assert sheet.cell(row=12 + delta + anomaly_delta, column=1).value == "三、本周总体结论"
+    # 资产表与异常表不许重叠：资产最后一行(6+delta)有内容，紧接着是空行
+    assert sheet.cell(row=6 + delta, column=1).value                    # 资产末行有内容
+    assert sheet.cell(row=6 + delta + 1, column=1).value is None        # 紧接着是空行
 
 
 def test_render_weekly_workbook_reports_a_missing_template(monkeypatch, tmp_path, server_conn, server_project):

@@ -12,7 +12,7 @@
 
 | # | 问题 | 结论 |
 | --- | --- | --- |
-| 1 | 「巡检详情」的内存/磁盘使用率是什么口径 | **本周峰值**（含峰值出现时间） |
+| 1 | 「巡检详情」的内存/磁盘使用率是什么口径 | **本周峰值**（取窗口内峰值；**峰值出现的时刻不渲染**：用户给的模板没有该列，加列会偏离模板；要加须先改模板与 `make_weekly_template.py`） |
 | 2 | 分档阈值放哪里 | **全站统一分档**：唯一来源落到 `iims/core/host_thresholds.py`，页面徽标/对比页红黄牌/HTML 报告/周报全读它 |
 | 3 | 「关键服务未设开机自启」 | **新增第 14 个采集指标**：运行中但 `is-enabled` 明确为 `disabled` 的服务 |
 | 4 | 「本周」窗口 | **上一个完整自然周**（周一 00:00 → 下周一 00:00，左闭右开） |
@@ -171,7 +171,7 @@ SELECT ip, value, collected_at FROM (
 
 | 指标 | 口径 |
 | --- | --- |
-| `memory_usage` / `disk_usage` | 窗口内**峰值** + 峰值出现时间 |
+| `memory_usage` / `disk_usage` | 取窗口内**峰值**（**峰值出现的时刻不渲染**：用户给的模板没有该列，加列会偏离模板；要加须先改模板与 `make_weekly_template.py`） |
 | `system_type` / `deployed_apps` / `autostart_missing` / `over_80_partitions` | 窗口内**最新一次**（文本/清单类没有"峰值"概念） |
 | `cpu_cores` / `memory_capacity_gb` / `disk_capacity_tb` | 窗口内**最新一次**（容量周内基本不变） |
 
