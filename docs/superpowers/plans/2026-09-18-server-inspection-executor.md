@@ -1620,3 +1620,27 @@ git commit -m "docs: 标记 executor 已实现并回修 S3 设计的连接/落�
 - 测试基建：写路由清单 +`/monitoring/collect-all`、`_form_for` 加空表单；项目页"按钮数"断言
   2 → 3；冒烟加 4 项（卡片存在、页面 token 非空、303 带计数、采集页显示完成/原因），
   采集器换成假实现（**绝不真连 SSH**）。
+
+---
+
+## Task 11（新增）：每轮结果落库 + 报告从 DB 重建 —— ✅ 已完成
+
+用户要求"继续实现未实现的内容"，按 v1.0 §8.1 的原始要求补上这块。
+
+**问题**：报告文件按 `<项目名>_<日期>.html` 落盘（每天覆盖，与桌面端一致），同一天跑两轮时
+第一轮的 `report_path` 指向的正是被覆盖后的内容 —— 设计文档原文就点名了这个事故：
+"通知说异常 2 项、点开却是正常"。`GET /runs/{id}/report` 的要求是**从 DB 重建**，此前没做。
+
+- **v10 迁移 + `item_result` 表**（`iims_server/dao/item_results.py`）：一行 = 该轮一个检查项
+  （HTTP 检查项 / 数据库实例），`detail_json` 放类型特有字段；`kind='hosts'` 的单行是**快照**
+  （该轮的主机指标摘 + 采集失败原因），避免再开一张只有一个用途的表。`verdict` 冗余成列，
+  便于将来做轮次历史 / 连续失败升级。
+- **执行器**：`store_run_results()` 把逐项结果 + 主机快照与**终态同一事务**写入；
+  `read_run_report()` 从行重建 `InspectionReport` / `DbInspectionReport` 并渲染，
+  文件名带 `_run<id>`；老轮次（无结果行）由路由回落到磁盘文件。
+- **端点**：`/runs/{id}/report` 优先重建（RFC 5987 中文文件名），老轮次回落文件，都要审计。
+- **顺带修**：主机采集/报告渲染/终态三者的**时序**——`finished_at` 现在忠实反映引擎记的时刻，
+  这样重建与落盘逐字一致（`test_rebuild_is_byte_identical_to_the_written_file` 钉住）。
+- **测试**：`tests/test_server_report_merge.py` +5 条（同日两轮各自正确、DB 逐项重建、
+  逐字一致、老轮次回落、端点）；冒烟 +2 项（同日第二轮 → 两份报告的 disposition 各带自己的
+  `_run<id>`）。全套 1715 passed、冒烟 59/59。

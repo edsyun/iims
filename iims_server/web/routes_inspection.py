@@ -15,9 +15,10 @@ CSRF：三个 POST 都走 ``deps.check_csrf``（项目里每条写路由都这�
 from __future__ import annotations
 
 import sqlite3
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
 
 from .. import executor, paths, rbac
 from ..dao import audit as audit_dao
@@ -182,6 +183,35 @@ def download_run_report(
     2. **下载要审计**（v1.0 §8.1）。审计只记 run_id 与 kind，**不记路径全文**。
     """
     row = _visible_run(request, run_id, scope, conn, rbac.Capability.VIEW_REPORTS)
+
+    # 优先**从 DB 重建**（v1.0 §8.1）：同一天再跑一轮会覆盖磁盘上那份按日文件，
+    # 只有重建出来的才是"那一轮"的报告。v10 之前的老轮次没有逐项结果 → 回落到磁盘文件。
+    rebuilt = executor.read_run_report(run_id, conn=conn)
+    if rebuilt is not None:
+        html, filename = rebuilt
+        audit_dao.record(
+            conn,
+            action="download_report",
+            user_id=user.id,
+            object_type="run",
+            object_id=str(run_id),
+            project_id=row["project_slug"],
+            detail={"kind": row["kind"], "rebuilt": True},
+            ip=deps.client_ip(request),
+        )
+        # 文件名含中文：HTTP 头是 latin-1 编码，直接塞 `filename="中文.html"` 会
+        # `UnicodeEncodeError`（实测踩到）。按 RFC 5987 给两个形态：ASCII 兜底 + UTF-8 真名。
+        ascii_name = filename.encode("ascii", "ignore").decode("ascii") or f"run{run_id}.html"
+        disposition = (
+            f'attachment; filename="{ascii_name}"; '
+            f"filename*=UTF-8''{quote(filename)}"
+        )
+        return Response(
+            content=html,
+            media_type="text/html",
+            headers={"content-disposition": disposition},
+        )
+
     report_path = row["report_path"]
     if not report_path:
         return PlainTextResponse("该轮次没有报告（已停止或执行失败）", status_code=404)

@@ -143,7 +143,7 @@ def test_migrate_v1_to_v2_adds_projects_and_items(tmp_path):
     )
     conn.execute("INSERT INTO audit_log(at, action) VALUES ('2026-09-14T00:00:00','login')")
 
-    assert db.migrate(conn) == 9  # v9 加了 inspection_run（S3 巡检执行器）
+    assert db.migrate(conn) == 10  # v10 加了 item_result（S3+ 每轮逐项结果）
     tables = {
         row["name"]
         for row in conn.execute(
@@ -154,9 +154,9 @@ def test_migrate_v1_to_v2_adds_projects_and_items(tmp_path):
         "project", "http_target", "db_instance",
         "host_assets", "host_metrics", "host_credential", "host_credential_override",
     } <= tables
-    # 1…9 九行都在：升级不是"跳到最新"，历史版本记录保留
+    # 1…10 十行都在：升级不是"跳到最新"，历史版本记录保留
     versions = [row["version"] for row in conn.execute("SELECT version FROM schema_version")]
-    assert sorted(versions) == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    assert sorted(versions) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     # S1 遗留的两条索引只能靠新迁移补（0001 已发布，绝不回改）
     indexes = {
         row["name"]
@@ -170,8 +170,8 @@ def test_migrate_v1_to_v2_adds_projects_and_items(tmp_path):
     assert conn.execute("SELECT COUNT(*) AS c FROM membership").fetchone()["c"] == 1
     assert conn.execute("SELECT COUNT(*) AS c FROM audit_log").fetchone()["c"] == 1
     # 幂等：再跑一次不新增 schema_version 行、也不报错
-    assert db.migrate(conn) == 9
-    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == 9
+    assert db.migrate(conn) == 10
+    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == 10
 
 
 def test_transaction_commits_and_rolls_back(tmp_path):
@@ -285,7 +285,7 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "user", "role", "membership", "session", "audit_log", "app_setting", "schema_version",
         "project", "http_target", "db_instance",
         "host_assets", "host_metrics", "host_credential", "host_credential_override",
-        "inspection_run",
+        "inspection_run", "item_result",
     }
     indexes = {
         row["name"]
@@ -298,6 +298,7 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "idx_http_target_project", "idx_db_instance_project",
         "idx_session_expires", "idx_membership_project",
         "idx_metrics_scope_ip_time", "idx_inspection_run_project",
+        "idx_item_result_run",
     }
     # 列集合比表集合更容易被漏掉：`ALTER TABLE … ADD COLUMN` 加列不改表集合，
     # 只钉表集合的话"v5 没加 enabled"会静默通过。
@@ -469,8 +470,8 @@ def test_migration_v4_to_v5_keeps_data_and_defaults_hosts_to_enabled(tmp_path):
     )
 
     # 升到最新：v6 给 project 加调度列、v7 给 host_credential_override 加 port 列、
-    # v8 给 host_credential 加 port 列，主机数据一条不动
-    assert db.migrate(conn) == 9
+    # v8 给 host_credential 加 port 列、v9 inspection_run、v10 item_result，主机数据一条不动
+    assert db.migrate(conn) == 10
 
     row = conn.execute(
         "SELECT * FROM host_assets WHERE scope='p-0001' AND ip='10.0.0.1'"
@@ -484,8 +485,8 @@ def test_migration_v4_to_v5_keeps_data_and_defaults_hosts_to_enabled(tmp_path):
     assert cred["password_enc"] == "v1.abc"
     assert cred["port"] == 22, "老项目级凭据行在 v8 升级后自动拿到默认端口 22"
     # 幂等
-    assert db.migrate(conn) == 9
-    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == 9
+    assert db.migrate(conn) == 10
+    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == 10
 
 
 def test_deleting_a_host_cascades_its_credential_override(tmp_path):

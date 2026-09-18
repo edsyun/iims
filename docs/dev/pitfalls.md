@@ -138,5 +138,11 @@
 | 把 `DbInspectionReport` 当成 HTTP 报告传给 `write_html_report(result)` | 两个报告是**两个 dataclass**：渲染时读 `check.target.name` ⇒ `AttributeError: 'DbCheck' object has no attribute 'target'`，报告根本没写出来，worker 兜底把行标成 `fail` ⇒ **数据库巡检"一律异常"**（用户实测报的正是这个）。假引擎返回的空 `InspectionReport` 渲染得出来，所以注入假引擎的用例全绿 | 照桌面端的形状写：`write_html_report(http_report, db_report, …)`；DB 轮次传一个**空 HTTP 报告**占位（`render_html` 一进来就算 `report.total()`，传 `None` 会 `'NoneType' object has no attribute 'total'`），数据库分区由 `db_report` 的有无决定。守卫：`tests/test_server_inspection.py::test_write_report_renders_db_checks_section`（用**真** `DbInspectionReport` 走真渲染） |
 | 两种轮次的报告用同一个文件名（只有项目名 + 日期） | DB 与 HTTP 同一天跑时**互相覆盖**：先 DB 后 HTTP，`/runs/<db_run>/report` 打开的是 HTTP 那份（或反之），卡片上的「查看报告」与轮次对不上 | 文件名带类型标记且放在**日期之前**（`<项目名>_db_<日期>.html`）——`report_date_of()` 只认"最后一个 `_` 之后是日期"的命名，放日期之后历史报告列表就认不出这份了。注意**显式拼名字**，别拿 `report_filename()` 的结果按 `len(date)` 去切：那个日期段带着 `.html`，切出来是 `演示项目_2026-db_2026-09-18.html` |
 
+### 7.4 S3+ 每轮结果落库（2026-09-18）
 
-
+| 坑 | 后果 | 正确做法 |
+| --- | --- | --- |
+| 先把 `inspection_run.status` 落终态、再去写这一轮的逐项结果 | 出现"终态已可见、结果还没到"的窗口：轮询到 `ok` 之后立刻 `GET /runs/<id>/report`，重建拿不到行 ⇒ 回落到被同一天后一轮覆盖过的磁盘文件（用例当场红） | 逐项结果与终态**同一条事务**提交（`store_run_results(..., finish_status=..., report_path=...)` 里一起写） |
+| 终态 SQL 写成 `finished_at=COALESCE(?, 现在)` | "引擎没记完成时刻"被兜成"现在"：重建出的报告页脚有结束时间、落盘那份是 `-`，"逐字一致"用例红；更糟的是停止/兜底路径会**悄悄改写**正常路径记下的时刻 | `finished_at` 是**三态**：传 ISO 文本 = 用引擎记的；传 `NULL` = 如实保持 NULL；**别动它** = 走另一条不给 `finished_at` 赋值的 SQL（`_FINISH_KEEP_SQL`）。兜底失败路径另有 `_FINISH_FAILED_SQL`（它没有报告、也没引擎时刻，如实取当前时间） |
+| 下载头里直接塞中文文件名：`filename="项目名_日期_run1.html"` | HTTP 头是 **latin-1** ⇒ `UnicodeEncodeError: 'latin-1' codec can't encode characters`（500） | 按 RFC 5987 给两个形态：ASCII 兜底 `filename="..."` + `filename*=UTF-8''<quote(name)>` |
+| 测试替身（假 `Target`）少了真实现有的方法（`to_dict()`） | 执行器把逐项结果落库时 `AttributeError`，被 worker 兜底成整轮 `fail` —— 症状是"功能好好的，测试全红" | 替身要与**真实现被调用到的方法**对齐；新增"读对象属性/方法"的持久化路径时，同步补所有替身（`tests/test_server_inspection.py::_FakeTarget`、`tests/test_server_report_merge.py::_Target`） |

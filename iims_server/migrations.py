@@ -365,6 +365,33 @@ CREATE INDEX IF NOT EXISTS idx_inspection_run_project
 """
 
 
+#: v10：每轮巡检的**逐项结果**（S3+ 报告可追溯）。
+#:
+#: 设计要点：
+#: - v1.0 §8.1 要求 `GET /runs/{id}/report` **从 DB 重建**后渲染，而不是指向"当天那份文件"：
+#:   报告文件按 `<项目名>_<日期>.html` 落盘（与桌面端一致的"每天覆盖"），同一天跑两轮时
+#:   第一轮的 `report_path` 会指向被覆盖后的内容 —— 通知说异常 2 项、点开却是正常。
+#: - 一行 = 该轮的一个检查项（HTTP 检查项 / 数据库实例各一行），`detail_json` 放类型特有字段
+#:   （状态码、证书、指标、慢 SQL……）；**快照类**数据（该轮的主机指标摘、采集失败原因）
+#:   用 `kind='hosts'` 的单行存同一张表，避免再开一张只有一个用途的表。
+#: - `verdict` 冗余成列（不只放在 JSON 里）：将来做"轮次历史/筛选/告警升级"都要按它查询。
+#: - JSON 序列化在 DAO 里做（`ensure_ascii=False`），报表里全是中文，`\uXXXX` 会让人没法排查。
+_M0010_ITEM_RESULT = """
+CREATE TABLE IF NOT EXISTS item_result (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id      INTEGER NOT NULL REFERENCES inspection_run(id) ON DELETE CASCADE,
+  kind        TEXT    NOT NULL CHECK(kind IN ('http','db','hosts')),
+  ordinal     INTEGER NOT NULL DEFAULT 0,
+  name        TEXT    NOT NULL DEFAULT '',
+  system      TEXT    NOT NULL DEFAULT '',
+  verdict     TEXT    NOT NULL DEFAULT '',
+  elapsed_ms  REAL,
+  detail_json TEXT    NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_item_result_run ON item_result(run_id, ordinal);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -386,6 +413,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         9,
         "inspection_run",
         _wrap(9, "inspection_run", _M0009_INSPECTION_RUN),
+    ),
+    Migration(
+        10,
+        "item_result",
+        _wrap(10, "item_result", _M0010_ITEM_RESULT),
     ),
 )
 

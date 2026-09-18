@@ -658,7 +658,9 @@ def _http_checks(base: str, tmp_path: Path) -> None:
         report.status_code == 200
         and "<html" in report.text.lower()
         and "主机巡检" in report.text
-        and ".html" in report.headers.get("content-disposition", ""),
+        and ".html" in report.headers.get("content-disposition", "")
+        # 文件名带轮次号：重建出来的内容属于**那一轮**，与磁盘上按日覆盖的那份可区分
+        and f"_run{run_id}.html" in report.headers.get("content-disposition", ""),
         f"HTTP {report.status_code}；disposition={report.headers.get('content-disposition')!r}",
     )
     after_inspect = session.get(f"{base}/projects/{project_slug}", timeout=5)
@@ -671,6 +673,38 @@ def _http_checks(base: str, tmp_path: Path) -> None:
         "不存在的轮次 → 404（与越权同一个字节口径）",
         session.get(f"{base}/runs/999999", timeout=5).status_code == 404,
         "详情路由没把不存在的轮次收敛成 404",
+    )
+
+    # 同一天再跑一轮：磁盘上那份报告会被覆盖（按日一份，桌面端口径），但**每一轮的报告
+    # 必须仍代表那一轮**（`/runs/<id>/report` 从 DB 重建，v1.0 §8.1）。
+    second_start = session.post(
+        f"{base}/projects/{project_slug}/inspect/http",
+        data={"csrf_token": inspect_token},
+        allow_redirects=False,
+        timeout=5,
+    )
+    second_run = second_start.headers.get("location", "").rsplit("/", 1)[-1]
+    check(
+        "同一天第二轮巡检启动 303 → /runs/<新 id>",
+        second_start.status_code == 303 and second_run != run_id,
+        f"HTTP {second_start.status_code}；run={second_run!r}",
+    )
+    for _ in range(200):
+        if session.get(f"{base}/runs/{second_run}/status.json", timeout=5).json()[
+            "status"
+        ] != "running":
+            break
+        time.sleep(0.05)
+    first_again = session.get(f"{base}/runs/{run_id}/report", timeout=5)
+    second_report = session.get(f"{base}/runs/{second_run}/report", timeout=5)
+    check(
+        "同一天两轮：各自下载到**自己那一轮**的报告（不是同一份文件）",
+        first_again.status_code == 200
+        and second_report.status_code == 200
+        and f"_run{run_id}.html" in first_again.headers.get("content-disposition", "")
+        and f"_run{second_run}.html" in second_report.headers.get("content-disposition", ""),
+        f"disposition: {first_again.headers.get('content-disposition')!r} / "
+        f"{second_report.headers.get('content-disposition')!r}",
     )
 
     # ---------- 9b) 项目页三张卡片 + 「采集详情」入口 ----------

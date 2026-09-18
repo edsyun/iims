@@ -218,6 +218,12 @@ def _wait(executor, run_id, conn, *, timeout=5.0):
 
 
 class _Target:
+    """`core.models.Target` 的最小替身。
+
+    **必须带 `to_dict()`**：执行器把逐项结果落库时用它序列化（真 `Target` 是个 dataclass，
+    本来就带这个方法）——替身少一个真实现有的方法会让"落库"这条路径直接炸。
+    """
+
     name = "门户系统-首页"
     url = "https://x/"
     expected_status = None
@@ -225,6 +231,17 @@ class _Target:
     enabled = True
     note = ""
     skip_verify = True
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "url": self.url,
+            "expected_status": self.expected_status,
+            "timeout_seconds": self.timeout_seconds,
+            "enabled": self.enabled,
+            "note": self.note,
+            "skip_verify": self.skip_verify,
+        }
 
 
 def test_executor_collects_hosts_and_merges_into_report(host_db, monkeypatch):
@@ -272,4 +289,258 @@ def test_executor_host_failure_degrades_one_way(host_db, monkeypatch):
     assert "门户系统" in html
     assert "主机" in html and ("凭据" in html or "未采集" in html or "失败" in html), (
         "主机部分没如实说明失败原因"
+    )
+
+
+# ==================== 3. 每轮结果落库 + 报告从 DB 重建 ====================
+#
+# 为什么必须做（v1.0 §8.1 的原始要求）：报告文件是**按项目 + 日期**落盘的
+# （`<项目名>_<日期>.html`，与桌面端一致）。同一天跑两轮，第二轮的**报告内容**当然更新，
+# 但第一轮的 `report_path` 指向的还是**同一个文件** —— 于是"点开的是最新那份"。
+# 设计文档对 `GET /runs/{id}/report` 的要求是"**从 DB 重建**后渲染，永久有效"，
+# 正是为了"通知说异常 2 项、点开却是正常"这类事故。本组用例钉住这条。
+
+
+def _runs_table():
+    from iims_server.dao import inspection_runs as runs_dao
+
+    return runs_dao
+
+
+def test_run_report_is_rebuilt_from_db_not_overwritten_file(
+    host_db, monkeypatch, server_app_for_reports
+):
+    """**核心**：同一天跑两轮，第一轮的 `/runs/<id>/report` 仍是**它自己**的结论。
+
+    两轮的报告在**磁盘上同名**（按日覆盖，与桌面端一致）—— 正是靠"从 DB 重建"才不会串。
+    """
+    from iims_server import executor
+
+    conn, project = host_db
+    user = _seed_user(conn)
+
+    # 第 1 轮：1 个检查项，结论 ok
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [] if kind == "db" else [_Target()])
+    monkeypatch.setattr(executor, "_run_core", _fake_http_engine)
+    first = executor.start_run(project.slug, "http", user, conn=conn)
+    assert _wait(executor, first, conn)["status"] == "ok"
+
+    # 第 2 轮：同一个检查项，结论 fail（同一天！）
+    def failing_engine(kind, items, should_stop, progress=None):
+        return InspectionReport(
+            started_at=datetime.now().astimezone(),
+            checks=[TargetCheck(target=item, verdict="fail", messages=["连不上"]) for item in items],
+        )
+
+    monkeypatch.setattr(executor, "_run_core", failing_engine)
+    second = executor.start_run(project.slug, "http", user, conn=conn)
+    assert _wait(executor, second, conn)["status"] == "fail"
+
+    # 磁盘上确实只有一份文件（按日覆盖——这是**有意的**桌面端口径）
+    files = sorted(p.name for p in (paths.reports_dir() / project.slug).glob("*.html"))
+    assert len(files) == 1, files
+
+    # 但从 DB 重建后：第 1 轮仍然是"正常"，第 2 轮是"异常"
+    first_html = server_app_for_reports(conn, first)
+    second_html = server_app_for_reports(conn, second)
+    assert "异常 0" in first_html, "第一轮的报告被第二轮的结论串了"
+    assert "异常 1" in second_html
+    assert "连不上" in second_html and "连不上" not in first_html
+
+
+def test_db_run_results_are_persisted_and_rebuilt(
+    host_db, server_app_for_reports, monkeypatch
+):
+    """数据库轮的逐项结论（版本/指标/预警/结论）落库，重建后仍在报告里。"""
+    from iims_server import executor
+
+    conn, project = host_db
+    user = _seed_user(conn)
+
+    monkeypatch_engine = lambda kind, items, should_stop, progress=None: _db_report_two_instances()
+    executor_run = _persist_run_via_executor(
+        executor, monkeypatch, conn, project.slug, user, monkeypatch_engine,
+        kind="db", items=[],
+    )
+    assert _wait(executor, executor_run, conn)["status"] == "fail"  # 有一台异常
+
+    html = server_app_for_reports(conn, executor_run, kind="db")
+    assert "数据库巡检" in html
+    assert "8.0.36" in html, "实例版本没落库/没重建"
+    assert "缓存系统-甲" in html or "缓存系统" in html
+    assert "85" in html, "容量预警没重建出来"
+
+
+def test_rebuild_is_byte_identical_to_the_written_file(
+    host_db, server_app_for_reports, monkeypatch
+):
+    """自包含 HTML ⇒ 从 DB 重建的那份必须与**当时落盘的那份逐字一致**。"""
+    from iims_server import executor
+
+    conn, project = host_db
+    user = _seed_user(conn)
+    run_id = _persist_run_via_executor(
+        executor, monkeypatch, conn, project.slug, user, _fake_http_engine
+    )
+    row = _wait(executor, run_id, conn)
+
+    on_disk = (paths.data_dir() / row["report_path"]).read_text(encoding="utf-8")
+    rebuilt = server_app_for_reports(conn, run_id)
+    import difflib
+
+    diff = "\n".join(
+        list(
+            difflib.unified_diff(
+                _norm(rebuilt).splitlines(), _norm(on_disk).splitlines(),
+                "rebuilt", "on_disk", lineterm="", n=1,
+            )
+        )[:20]
+    )
+    assert _norm(rebuilt) == _norm(on_disk), f"重建的报告与落盘的不一致：\n{diff}"
+
+
+def test_legacy_run_without_results_falls_back_to_the_file(
+    host_db, server_client_for_reports
+):
+    """v10 之前的**老轮次**（没有 `item_result` 行）仍能下载到当天那份文件，不是 404。
+
+    这条走**端点**而不是 `read_run_report`：回落逻辑在路由里
+    （`read_run_report` 返回 None ⇒ 用磁盘文件）。
+    """
+    from tests.conftest import extract_csrf
+
+    conn, project = host_db
+    run_id = _runs_table().create(
+        slug=project.slug, kind="http", triggered_by=_seed_user(conn).username, conn=conn,
+    )
+    assert run_id > 0
+    report_dir = paths.reports_dir() / project.slug
+    report_dir.mkdir(parents=True, exist_ok=True)
+    legacy = report_dir / "旧报告_2026-09-18.html"
+    legacy.write_text("<html><body>legacy</body></html>", encoding="utf-8")
+    conn.execute(
+        "UPDATE inspection_run SET status='ok', finished_at='2026-09-18T10:00:00+08:00', "
+        "report_path=? WHERE id=?",
+        (f"reports/{project.slug}/{legacy.name}", run_id),
+    )
+    conn.commit()
+
+    # 登录超管（下载路由要过认证 + scope，未登录会 303 到 /login）
+    user = _seed_user(conn, "legacy-admin")
+    token = extract_csrf(server_client_for_reports.get("/login").text)
+    server_client_for_reports.post(
+        "/login",
+        data={"username": user.username, "password": _PASSWORD, "csrf_token": token, "next": "/"},
+        follow_redirects=False,
+    )
+
+    resp = server_client_for_reports.get(f"/runs/{run_id}/report")
+    assert resp.status_code == 200, resp.text
+    assert "legacy" in resp.text
+
+
+def test_report_endpoint_serves_rebuilt_html(
+    host_db, server_client_for_reports, monkeypatch
+):
+    """HTTP 端点：`/runs/<id>/report` 返回**从 DB 重建**的那份（附件下载）。"""
+    from tests.conftest import extract_csrf
+
+    from iims_server import executor
+
+    conn, project = host_db
+    user = _seed_user(conn)
+
+    # 登录（超管）：下载路由要过认证与 scope，未登录会 303 到 /login
+    token = extract_csrf(server_client_for_reports.get("/login").text)
+    server_client_for_reports.post(
+        "/login",
+        data={"username": user.username, "password": _PASSWORD, "csrf_token": token, "next": "/"},
+        follow_redirects=False,
+    )
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [_Target()])
+    monkeypatch.setattr(executor, "_run_core", _fake_http_engine)
+    run_id = executor.start_run(project.slug, "http", user, conn=conn)
+    _wait(executor, run_id, conn)
+
+    resp = server_client_for_reports.get(f"/runs/{run_id}/report")
+    assert resp.status_code == 200, resp.text
+    assert "门户系统" in resp.text
+    assert ".html" in resp.headers["content-disposition"]
+
+
+# ---- 本组用例的夹具/助手 ----
+
+
+@pytest.fixture
+def report_app():
+    """本模块专用的 app：**复用同一个 `IIMS_DATA_DIR`** 与主密钥。
+
+    不用 conftest 的 `server_app`：它会 `monkeypatch.setenv("IIMS_DATA_DIR", tmp_path/"data")`
+    把核心路径重绑到**另一个**库，而这里执行器写、报告读必须落在同一个库上。
+    """
+    from fastapi.testclient import TestClient
+
+    from iims_server.web.app import create_app
+
+    key = core_secrets.load_key(paths.secret_key_file())
+    return TestClient(create_app(master_key=key, cookie_secure=False))
+
+
+@pytest.fixture
+def server_app_for_reports(report_app):
+    """把"重建一轮的报告 HTML"包装成一个函数（夹具名沿用测试里的读法）。"""
+
+    def _rebuild(conn, run_id, *, kind=None):
+        from iims_server import executor
+
+        rebuilt = executor.read_run_report(run_id, conn=conn)
+        assert rebuilt is not None, f"run_id={run_id} 没有逐项结果（重建失败）"
+        return rebuilt[0]
+
+    return _rebuild
+
+
+@pytest.fixture
+def server_client_for_reports(report_app):
+    """已进入生命周期的报告下载客户端。"""
+    with report_app as client:
+        yield client
+
+
+def _persist_run_via_executor(
+    executor, monkeypatch, conn, slug, user, engine, *, kind: str = "http", items=None
+):
+    """装好假引擎并跑一轮，返回 run_id。
+
+    ⚠️ 引擎必须用 `monkeypatch` 装：worker 是**异步线程**，`try/finally` 里立刻还原会让它
+    抢在还原之后跑**真引擎**（实测：真 HTTP 引擎去连了目标地址）。
+    """
+    loaded = [_Target()] if items is None else list(items)
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: loaded)
+    monkeypatch.setattr(executor, "_run_core", engine)
+    return executor.start_run(slug, kind, user, conn=conn)
+
+
+def _db_report_two_instances():
+    from iims.core.db_models import DbCheck, DbInspectionReport, DbInstance
+
+    def inst(name, kind="mysql", host="127.0.0.1"):
+        return DbInstance(
+            name=name, kind=kind, host=host, port=3306, username="root", password="",
+            database="", timeout_seconds=1.0, enabled=True, note="",
+        )
+
+    return DbInspectionReport(
+        started_at=datetime.now().astimezone(),
+        checks=[
+            DbCheck(
+                instance=inst("缓存系统-甲"), verdict="ok", elapsed_ms=12.0, version="8.0.36",
+                metrics={"连接数": "3"}, warnings=[], messages=[],
+            ),
+            DbCheck(
+                instance=inst("缓存系统-乙", host="10.0.0.2"), verdict="fail",
+                elapsed_ms=5.0, version=None, metrics={}, warnings=["数据盘余量 85%"],
+                messages=["连接超时"],
+            ),
+        ],
     )

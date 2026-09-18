@@ -235,7 +235,11 @@ from iims_server.dao.scope import all_scope, internal_scope
 
 
 class _FakeTarget:
-    """``core.Target`` 的最小替身：HTTP 引擎只读这些字段。"""
+    """``core.Target`` 的最小替身：HTTP 引擎只读这些字段。
+
+    **必须带 `to_dict()`**：执行器把逐项结果落库时用它序列化（真 `Target` 是 dataclass，
+    本来就带这个方法）。替身少一个真实现有的方法，会让"落库"这条路径整轮兜底成 fail。
+    """
 
     name = "t1"
     url = "https://example.com/"
@@ -244,6 +248,17 @@ class _FakeTarget:
     enabled = True
     note = ""
     skip_verify = True
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "url": self.url,
+            "expected_status": self.expected_status,
+            "timeout_seconds": self.timeout_seconds,
+            "enabled": self.enabled,
+            "note": self.note,
+            "skip_verify": self.skip_verify,
+        }
 
 
 def _empty_report():
@@ -294,7 +309,10 @@ def test_executor_http_run_persists_report_and_marks_ok(
     run_id = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
     row = _wait_status(run_id, server_conn)
     assert row["status"] == "ok"
-    assert row["finished_at"] is not None
+    # `finished_at` 忠实反映**引擎自己记的完成时刻**（报告页脚用的就是它）：
+    # 这个假引擎不设它，所以行上保持 NULL（重建报告才能与落盘那份逐字一致）。
+    # 真引擎会设（`inspection_runner` 收尾时 `report.finished_at = now`）。
+    assert row["finished_at"] is None
     # 进度由 worker 写库（不是引擎回调写库——回调可能在别的线程里）：
     # 跑之前写 `0 / N`，收尾时把 done 推到最后。
     assert row["progress_done"] == 1 and row["progress_total"] == 1
@@ -469,6 +487,7 @@ def test_executor_engine_crash_marks_fail_without_leaking(
     run_id = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
     row = _wait_status(run_id, server_conn)
     assert row["status"] == "fail"
+    # 引擎抛异常 ⇒ 走兜底终态：`finished_at` 由 SQL 兜成当前时间（同 `_finish` 的口径）
     assert row["finished_at"] is not None
 
 

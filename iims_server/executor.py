@@ -25,16 +25,21 @@ from __future__ import annotations
 import logging
 import sqlite3
 import threading
+import json
+from dataclasses import asdict
 from datetime import datetime
 from typing import Callable
 
 from iims.core import db_engine, engine
+from iims.core import models as core_models
 from iims.core import report as core_report
 from iims.core.models import InspectionReport
 
 from . import db, host_collect, paths, secretstore
 from .collector.ssh_collector import COLLECTION_COMMANDS, HOST_DISK_WARN_PERCENT
 from .dao import host_monitor as host_dao
+from .dao import item_results as results_dao
+from .dao import projects as projects_dao
 from .dao import audit as audit_dao
 from .dao import inspection_runs as runs_dao
 from .dao import instances as instances_dao
@@ -218,6 +223,7 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
             _finish(run_id, "stopped", "", conn)
             return
         progress.finish()  # 收尾：把 done 推到最后（见方法说明）
+        verdict = "ok" if result.fail_count() == 0 else "fail"
         # 一次巡检 = HTTP/DB + **主机**：主机采一份最新的并进同一份报告（用户拍板的"一键巡检"）。
         # 主机采集失败**绝不**把整轮判成 fail —— 单向降级（AGENTS.md §4 第 2 条），
         # 失败的**原因**由 `collect_hosts_for_report` 写进 `note`，报告里如实说明。
@@ -225,8 +231,13 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         rel_path = _write_report(
             result, slug, _project_name(slug, conn), kind, hosts=hosts,
         )
-        verdict = "ok" if result.fail_count() == 0 else "fail"
-        _finish(run_id, verdict, rel_path, conn)
+        # 逐项结果落库 + 终态 **同一事务**：`/runs/<id>/report` 之后从 DB 重建（v1.0 §8.1），
+        # 而"结果"与"终态"必须一起可见——分两次写会留下一个"status 已终态、结果还没到"
+        # 的窗口（轮询到 ok 时重建报告会拿不到行；实测踩到）。
+        store_run_results(
+            run_id, result, kind=kind, hosts=hosts, conn=conn,
+            finish_status=verdict, report_path=rel_path,
+        )
     except Exception:  # noqa: BLE001 —— worker 绝不把异常抛出线程之外
         logger.exception("巡检轮次 #%s 执行失败", run_id)
         _finish_safely(run_id, "fail")
@@ -247,7 +258,8 @@ def _finish_safely(run_id: int, status: str) -> None:
     try:
         conn = db.connect(paths.db_file())
         try:
-            _finish(run_id, status, "", conn)
+            with db.transaction(conn):
+                conn.execute(_FINISH_FAILED_SQL, (status, run_id))
         finally:
             conn.close()
     except Exception:  # noqa: BLE001
@@ -255,18 +267,9 @@ def _finish_safely(run_id: int, status: str) -> None:
 
 
 def _finish(run_id: int, status: str, report_path: str, conn: sqlite3.Connection) -> None:
-    """写终态（只在行仍是 running 时生效，避免覆盖并发写下的状态）。"""
+    """写终态（**不动 `finished_at`**：那是正常路径的字段，见 `_FINISH_KEEP_SQL` 的说明）。"""
     with db.transaction(conn):
-        conn.execute(
-            "UPDATE inspection_run SET status=?, finished_at=?, report_path=?, "
-            "stop_requested=0 WHERE id=? AND status='running'",
-            (
-                status,
-                datetime.now().astimezone().isoformat(timespec="seconds"),
-                report_path or None,
-                run_id,
-            ),
-        )
+        conn.execute(_FINISH_KEEP_SQL, (status, report_path or None, run_id))
 
 
 # ---------- 载入 / 执行 / 落盘 ----------
@@ -500,6 +503,247 @@ def _over_threshold_partitions(summary: dict) -> str:
         # 数值形态只有个数（P1 的 `wc -l` 口径）—— 没有分区名可展示
         return f"{int(raw)} 个" if raw else ""
     return "; ".join(part.strip() for part in str(raw).splitlines() if part.strip())
+
+
+#: 终态 SQL：只在行仍是 `running` 时生效（避免覆盖并发写下的状态）。
+#: 三个写终态的入口各自的语句见下面三处注释（正常 / 停止 / 兜底）。
+#: 终态里 ``finished_at`` 的三态（`None` 是**真实值**，所以"别动它"必须另用一个哨兵）：
+#:
+#: - 传 ``None``：引擎没记完成时刻（如实保持 NULL，重建报告才与落盘那份逐字一致）；
+#: - 传 ISO 文本：用引擎自己记的完成时刻（报告页脚用的就是它）；
+#: - **不动它**：停止/异常兜底路径用 `_FINISH_KEEP_SQL`（它们不参与报告重建）。
+#:
+#: 踩过的坑：早先写成 ``COALESCE(?, 现在)``，于是"引擎没记时刻"被兜成"现在"，
+#: 重建出来的报告页脚有结束时间、落盘那份却是 ``-``（逐字一致用例当场红）。
+_FINISH_KEEP_SQL = (
+    "UPDATE inspection_run SET status=?, report_path=?, stop_requested=0 "
+    "WHERE id=? AND status='running'"
+)
+#: 兜底终态（引擎抛异常等）：**没有报告、也没有引擎记的时刻**，`finished_at` 取当前时间，
+#: 否则这一行会永远挂着 NULL（"跑完了却说不出什么时候结束"）。
+_FINISH_FAILED_SQL = (
+    "UPDATE inspection_run SET status=?, "
+    "finished_at=COALESCE(finished_at, strftime('%Y-%m-%dT%H:%M:%S','now','localtime')), "
+    "report_path=NULL, stop_requested=0 WHERE id=? AND status='running'"
+)
+_FINISH_WITH_TIME_SQL = (
+    "UPDATE inspection_run SET status=?, finished_at=COALESCE(?, finished_at), "
+    "report_path=?, stop_requested=0 WHERE id=? AND status='running'"
+)
+
+
+def store_run_results(
+    run_id: int,
+    result,
+    *,
+    kind: str,
+    hosts: dict | None,
+    conn: sqlite3.Connection,
+    finish_status: str | None = None,
+    report_path: str | None = None,
+) -> None:
+    """把一轮的逐项结果 + 那一轮的主机快照写进 `item_result`。
+
+    一行 = 一个检查项（HTTP 检查项 / 数据库实例）；``kind='hosts'`` 的单行放快照。
+    ``detail`` 里**绝不放口令**：HTTP 用 `Target.to_dict()`（`core` 的 Target 不含凭据），
+    数据库实例用 `asdict(DbInstance)` 里的展示字段（core 的 DbInstance 有 password 字段，
+    但执行器解密出来的明文**绝不写库**——见下面的字段白名单）。
+    """
+    rows: list[dict] = []
+    for index, check in enumerate(getattr(result, "checks", []) or []):
+        if kind == "db":
+            item = check.instance
+            detail = {
+                "instance": _db_instance_detail(item),
+                "version": check.version,
+                "metrics": dict(check.metrics or {}),
+                "warnings": list(check.warnings or []),
+                "messages": list(check.messages or []),
+                "slow_queries": [asdict(entry) for entry in (check.slow_queries or [])],
+            }
+        else:
+            item = check.target
+            detail = {
+                "target": item.to_dict(),
+                "http_status": check.http_status,
+                "warning": bool(check.warning),
+                "dns_ok": bool(check.dns_ok),
+                "dns_ips": list(check.dns_ips or []),
+                "cert_not_after": check.cert_not_after,
+                "cert_days_left": check.cert_days_left,
+                "cert_expired": bool(check.cert_expired),
+                "messages": list(check.messages or []),
+            }
+        rows.append(
+            {
+                "kind": kind,
+                "ordinal": index,
+                "name": item.name,
+                "system": core_models.system_of(item.name),
+                "verdict": check.verdict,
+                "elapsed_ms": check.elapsed_ms,
+                "detail": detail,
+            }
+        )
+    rows.append(
+        {
+            "kind": results_dao.HOSTS_KIND,
+            "ordinal": 0,
+            "name": "",
+            "system": "",
+            "verdict": "",
+            "elapsed_ms": None,
+            "detail": {"hosts": hosts},
+        }
+    )
+    with db.transaction(conn):
+        conn.execute("DELETE FROM item_result WHERE run_id = ?", (run_id,))
+        conn.executemany(
+            "INSERT INTO item_result(run_id, kind, ordinal, name, system, verdict, "
+            "elapsed_ms, detail_json) VALUES (?,?,?,?,?,?,?,?)",
+            [
+                (
+                    run_id,
+                    row["kind"],
+                    int(row.get("ordinal") or 0),
+                    row.get("name") or "",
+                    row.get("system") or "",
+                    row.get("verdict") or "",
+                    row.get("elapsed_ms"),
+                    json.dumps(row.get("detail") or {}, ensure_ascii=False),
+                )
+                for row in rows
+            ],
+        )
+        if finish_status is not None:
+            conn.execute(
+                _FINISH_WITH_TIME_SQL,
+                (
+                    finish_status,
+                    _iso(getattr(result, "finished_at", None)),
+                    report_path or None,
+                    run_id,
+                ),
+            )
+
+
+def _db_instance_detail(instance) -> dict:
+    """数据库实例的**展示字段**（白名单，绝不含口令）。"""
+    return {
+        "name": instance.name,
+        "kind": instance.kind,
+        "host": instance.host,
+        "port": instance.port,
+        "username": instance.username,
+        "database": instance.database,
+        "timeout_seconds": instance.timeout_seconds,
+        "enabled": instance.enabled,
+        "note": instance.note,
+    }
+
+
+def read_run_report(
+    run_id: int,
+    *,
+    conn: sqlite3.Connection,
+    for_download: bool = False,
+) -> tuple[str, str] | None:
+    """**从 DB 重建**某一轮的报告 HTML；没有逐项结果时返回 ``None``（调用方回落到磁盘文件）。
+
+    Returns:
+        ``(html, filename)``；文件名带轮次号（``…_run12_…``）——重建出的内容是**那一轮**的，
+        与磁盘上按日覆盖的那份不是同一个东西，名字必须能区分开。
+    """
+    rows = results_dao.list_for_run(run_id, conn=conn)
+    run = runs_dao.get(internal_scope(), run_id, conn=conn)
+    kind = run["kind"]
+    checks = [row for row in rows if row["kind"] == kind]
+    if not checks:
+        return None
+
+    project_name = _project_name(run["project_slug"], conn)
+    result = _db_report_from_rows(run, checks) if kind == "db" else _http_report_from_rows(run, checks)
+    hosts_snapshot = results_dao.snapshot_for_run(run_id, conn=conn)
+    hosts = (hosts_snapshot or {}).get("hosts") if hosts_snapshot else None
+
+    if kind == "db":
+        empty_http = core_models.InspectionReport(started_at=result.started_at)
+        html = core_report.render_html(empty_http, result, project_name=project_name, hosts=hosts)
+    else:
+        html = core_report.render_html(result, None, project_name=project_name, hosts=hosts)
+
+    base = core_report.report_filename(result.started_at, project_name)
+    filename = f"{base[:-len('.html')]}_run{run_id}.html"
+    return html, filename
+
+
+def _http_report_from_rows(run: sqlite3.Row, rows: list[sqlite3.Row]):
+    """把 `item_result` 的 HTTP 行还原成 `InspectionReport`（用于重建报告）。"""
+    checks = []
+    for row in rows:
+        detail = json.loads(row["detail_json"] or "{}")
+        target = core_models.Target.from_dict(detail.get("target") or {})
+        checks.append(
+            core_models.TargetCheck(
+                target=target,
+                verdict=row["verdict"],
+                warning=bool(detail.get("warning")),
+                http_status=detail.get("http_status"),
+                elapsed_ms=row["elapsed_ms"],
+                dns_ok=bool(detail.get("dns_ok")),
+                dns_ips=list(detail.get("dns_ips") or []),
+                cert_not_after=detail.get("cert_not_after"),
+                cert_days_left=detail.get("cert_days_left"),
+                cert_expired=bool(detail.get("cert_expired")),
+                messages=list(detail.get("messages") or []),
+            )
+        )
+    return core_models.InspectionReport(
+        started_at=_parse_text(run["started_at"]),
+        finished_at=_parse_text(run["finished_at"]),
+        checks=checks,
+    )
+
+
+def _db_report_from_rows(run: sqlite3.Row, rows: list[sqlite3.Row]):
+    """把 `item_result` 的 DB 行还原成 `DbInspectionReport`。"""
+    from iims.core.db_models import DbCheck, DbInspectionReport, DbInstance, SlowSqlEntry
+
+    checks = []
+    for row in rows:
+        detail = json.loads(row["detail_json"] or "{}")
+        instance = DbInstance(**{**(detail.get("instance") or {}), "password": ""})
+        checks.append(
+            DbCheck(
+                instance=instance,
+                verdict=row["verdict"],
+                elapsed_ms=row["elapsed_ms"],
+                version=detail.get("version"),
+                metrics=dict(detail.get("metrics") or {}),
+                warnings=list(detail.get("warnings") or []),
+                messages=list(detail.get("messages") or []),
+                slow_queries=[
+                    SlowSqlEntry(**entry) for entry in (detail.get("slow_queries") or [])
+                ],
+            )
+        )
+    return DbInspectionReport(
+        started_at=_parse_text(run["started_at"]),
+        finished_at=_parse_text(run["finished_at"]),
+        checks=checks,
+    )
+
+
+def _iso(value: datetime | None) -> str | None:
+    """datetime → 库里的本地时间戳文本（与 `models.now_text()` 同形）；None 原样返回。"""
+    return value.astimezone().isoformat(timespec="seconds") if value is not None else None
+
+
+def _parse_text(value: str | None) -> datetime | None:
+    """`inspection_run` 的时间戳 → datetime（与 `iims_server.models.parse_text` 同形兜底）。"""
+    from .models import parse_text
+
+    return parse_text(value) if value else None
 
 
 def _project_name(slug: str, conn: sqlite3.Connection) -> str:
