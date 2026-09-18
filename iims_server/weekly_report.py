@@ -244,6 +244,8 @@ def build_weekly_report(
         by_environment[asset.environment] = by_environment.get(asset.environment, 0) + 1
 
     anomalies = _anomaly_rows(hosts)
+    risks = _risk_rows(hosts, anomalies, window, malformed_total)
+    followups = _followup_rows(risks)
     collected = [row for row in hosts if row["collected"]]
     return WeeklyReport(
         window=window,
@@ -253,8 +255,8 @@ def build_weekly_report(
         anomalies=anomalies,
         malformed_partition_lines=malformed_total,
         conclusion=_conclusion(window, len(hosts), len(collected), anomalies),
-        risks=[],        # Task 6 填
-        followups=[],    # Task 6 填
+        risks=risks,
+        followups=followups,
     )
 
 
@@ -294,6 +296,98 @@ def _anomaly_rows(hosts: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "advice": advice if hits else "本周无此类异常",
             }
         )
+    return rows
+
+
+#: 每一类异常的优先级（模板的 E 列）：到线是 P0，警戒/自启是 P1，数据缺口是 P2。
+_RISK_PRIORITY = {"memory": "P0", "disk_small": "P0", "disk_large": "P0", "disk_watch": "P1", "autostart": "P1"}
+
+
+def _risk_rows(
+    hosts: list[dict[str, Any]],
+    anomalies: list[dict[str, Any]],
+    window: WeeklyWindow,
+    malformed: int,
+) -> list[dict[str, Any]]:
+    """「风险预判与建议」：**只由数据推出来的**行。
+
+    模板里「阈值口径变更说明」那类人工背景行**不生成**——本系统不知道 SOP 里写了什么，
+    编一条出来就是假数据。
+    """
+    risks: list[dict[str, Any]] = []
+    for row in anomalies:
+        if not row["count"]:
+            continue
+        risks.append(
+            {
+                "item": row["metric"],
+                "description": f"命中 {row['count']} 台，例如 {row['examples']}。",
+                "action": row["advice"],
+                "priority": _RISK_PRIORITY[row["key"]],
+                "hosts": [
+                    host["ip"]
+                    for host in hosts
+                    if _host_hits(host, row["key"])
+                ],
+            }
+        )
+
+    silent = [host for host in hosts if not host["collected"]]
+    if silent:
+        risks.append(
+            {
+                "item": "窗口内未采集到指标",
+                "description": f"{len(silent)} 台主机在 {window.label} 内没有任何指标：{_examples(silent)}。",
+                "action": "检查主机是否启用、SSH 凭据是否可读、以及该周服务器是否在运行（定时采集不补跑）",
+                "priority": "P2",
+                "hosts": [host["ip"] for host in silent],
+            }
+        )
+    if malformed:
+        risks.append(
+            {
+                "item": "分区行无法解析",
+                "description": f"{malformed} 个 df 行读不出使用率，未纳入容量判定。",
+                "action": "核对采集命令输出格式是否被目标机的 df 变体改变",
+                "priority": "P2",
+                "hosts": [],
+            }
+        )
+    return risks
+
+
+def _host_hits(host: dict[str, Any], key: str) -> bool:
+    """该主机是否命中某一类异常（与 `_anomaly_rows` 同一判据，避免两处口径漂移）。"""
+    verdict = host["verdict"]
+    if key == "memory":
+        return "memory" in verdict.bad
+    if key == "disk_small":
+        return "disk" in verdict.bad and host["disk_warn_percent"] != DISK_WARN_PERCENT_LARGE
+    if key == "disk_large":
+        return "disk" in verdict.bad and host["disk_warn_percent"] == DISK_WARN_PERCENT_LARGE
+    if key == "disk_watch":
+        return "disk" in verdict.watch
+    if key == "autostart":
+        return bool(host["autostart_missing"])
+    return False
+
+
+def _followup_rows(risks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """「本周处置跟踪」：由风险行按主机展开；日期/负责人/状态**留空**给人填。"""
+    rows: list[dict[str, Any]] = []
+    for risk in risks:
+        targets = risk["hosts"] or [""]
+        for ip in targets:
+            rows.append(
+                {
+                    "ip": ip,
+                    "item": risk["item"],
+                    "start": "",
+                    "end": "",
+                    "owner": "",
+                    "status": "",
+                }
+            )
     return rows
 
 

@@ -223,3 +223,41 @@ def test_conclusion_says_so_when_nothing_was_collected(server_conn, server_proje
     report = _build(server_conn, server_project)
 
     assert "没有采集到任何指标" in report.conclusion
+
+
+def test_risks_are_derived_from_data_only(server_conn, server_project):
+    """只放**推得出来**的风险行；人工背景说明（如"阈值口径变更"）不生成。"""
+    slug = server_project.slug
+    _make_host(server_conn, slug, _IP_A, capacity=0.5, disk=86.0)
+    _make_host(server_conn, slug, _IP_B, capacity=2.0, disk=86.0, extra=[("autostart_missing", None, "redis.service")])
+
+    risks = _build(server_conn, server_project).risks
+    items = [risk["item"] for risk in risks]
+
+    assert any("≥ 80%（≤1T）" in item for item in items)
+    assert any("自启" in item for item in items)
+    assert all(risk["priority"] in ("P0", "P1", "P2") for risk in risks)
+    assert all(risk["action"] for risk in risks)
+
+
+def test_risks_mention_hosts_without_data(server_conn, server_project):
+    host_dao.upsert_asset(all_scope(), server_conn, server_project.slug, _IP_A, "应用服务器", "腾讯云", "")
+
+    risks = _build(server_conn, server_project).risks
+
+    assert any("未采集" in risk["item"] for risk in risks)
+
+
+def test_followups_expand_risks_per_host_with_blank_owner_and_status(server_conn, server_project):
+    """处置跟踪表：**只**自动填「主机/IP」与「处置事项」，日期/负责人/状态留空给人填。"""
+    slug = server_project.slug
+    _make_host(server_conn, slug, _IP_A, capacity=0.5, disk=86.0)
+    _make_host(server_conn, slug, _IP_B, capacity=0.5, disk=90.0)
+
+    followups = _build(server_conn, server_project).followups
+
+    assert followups, "两条磁盘告警至少各生成一行"
+    assert {row["ip"] for row in followups} >= {_IP_A, _IP_B}
+    for row in followups:
+        assert row["item"]
+        assert row["start"] == "" and row["end"] == "" and row["owner"] == "" and row["status"] == ""
