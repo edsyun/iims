@@ -724,17 +724,20 @@ git commit -m "refactor(executor): 主机摘不再落库 over_threshold（结论
 
 ```python
 def test_host_card_counts_use_the_tiered_verdict(host_db, monkeypatch):
-    """>1T 主机 82% **不再**计入卡片摘要的"预警"台数；<1T 主机 82% 仍计入。
+    """卡片台数由 `host_verdict` **现算**：有摘但告警的主机不再被判成 "ok"（页面不再偏绿）。
 
-    摘要读的是**那一轮的主机快照**，而快照里存的是原始指标摘——结论**现算**，不落库。
+    ⚠️ 分档在**这一层**看不见：`_class` 只有 ok/warn/fail 三档，`bad`（<1T 82%）与
+    `watch`（>1T 82%）**都是黄**——真正区分两者的是 `host_verdict().kind`，由
+    `tests/test_core_host_thresholds.py` 钉。（本任务初稿在这里断言 `warn == 1`、`ok == 1`，
+    那是把"不再告警"错当成"正常"了，与 Task 4 已修正的口径矛盾。第三台 50% 是补上的 ok 正例。）
     """
     from iims_server import executor
     from iims_server.web.routes_projects import host_run_summary
 
     conn, project = host_db
     user = _seed_user(conn, "tiered-card-user")
-    _add_host(conn, project.slug, "10.0.0.1")
-    _add_host(conn, project.slug, "10.0.0.2")
+    for ip in ("10.0.0.1", "10.0.0.2", "10.0.0.3"):
+        _add_host(conn, project.slug, ip)
     _put_metrics(
         conn, project.slug, "10.0.0.1",
         {"disk_capacity_tb": 0.5, "disk_usage": 82.0}, at="2026-09-18T09:00:00+08:00",
@@ -742,6 +745,10 @@ def test_host_card_counts_use_the_tiered_verdict(host_db, monkeypatch):
     _put_metrics(
         conn, project.slug, "10.0.0.2",
         {"disk_capacity_tb": 2.0, "disk_usage": 82.0}, at="2026-09-18T09:00:00+08:00",
+    )
+    _put_metrics(
+        conn, project.slug, "10.0.0.3",
+        {"disk_capacity_tb": 0.5, "disk_usage": 50.0}, at="2026-09-18T09:00:00+08:00",
     )
 
     monkeypatch.setattr(
@@ -756,15 +763,15 @@ def test_host_card_counts_use_the_tiered_verdict(host_db, monkeypatch):
 
     summary = host_run_summary(run_id, conn=conn)
 
-    assert summary["hosts"] == 2
-    assert summary["warn"] == 1, summary      # 只有 <1T 那台算预警
-    assert summary["ok"] == 1
-```
+    assert summary["hosts"] == 3
+    assert summary["warn"] == 2, summary      # 两台 82% 都是黄（<1T bad / >1T watch）
+    assert summary["ok"] == 1                 # 只有 50% 那台是绿
+
 
 - [ ] **Step 2: 跑测试确认失败**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_report_merge.py -q -k tiered_verdict`
-Expected: FAIL —— `summary["warn"] == 2`（旧逻辑对两台都算预警）
+Expected: FAIL —— `summary["warn"] == 0`（旧逻辑读已不再产出的 `over_threshold`，三台全判 ok）
 
 - [ ] **Step 3: 改实现**
 
