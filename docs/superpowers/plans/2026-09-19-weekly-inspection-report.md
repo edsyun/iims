@@ -223,7 +223,7 @@ Expected: FAIL —— 差集里正是 `autostart_missing`
     ("autostart_missing", "未设开机自启"),
 ```
 
-（保持与 `COLLECTION_COMMANDS` 同一顺序：`autostart_missing` 紧跟 `deployed_apps`。）
+（`_HOST_COLUMNS` 是**策展过的展示顺序**，从来就与 `COLLECTION_COMMANDS` 不同——`deployed_apps` 一直挂在末尾。把新增的文本列放在 `已部署应用` 之前，让两个长文本列留在最后；守卫只比**集合**，两种放法都绿。）
 
 - [ ] **Step 4: 跑测试确认通过**
 

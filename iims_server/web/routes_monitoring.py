@@ -393,7 +393,7 @@ def _signed_delta(spec: MetricSpec, value: float) -> str:
 
 
 def _metric_rows(summary: dict[str, Any]) -> list[dict[str, Any]]:
-    """当前指标卡的 13 行（顺序与中文标签都来自采集清单）。"""
+    """当前指标卡的 14 行（顺序与中文标签都来自采集清单）。"""
     rows: list[dict[str, Any]] = []
     for spec in COLLECTION_COMMANDS:
         present = spec.name in summary
@@ -414,7 +414,7 @@ def _metric_rows(summary: dict[str, Any]) -> list[dict[str, Any]]:
 def _snapshots(scope: Scope, conn: sqlite3.Connection, project_id: str, ip: str, days: int):
     """把"一行一个指标"的时序数据**透视**成"一行一次采集"。
 
-    ``list_metrics`` 返回的是 ``(metric, value, collected_at)`` 的平表（N 天 × 13 行）；
+    ``list_metrics`` 返回的是 ``(metric, value, collected_at)`` 的平表（N 天 × 14 行）；
     表格与折线图都要按采集时刻分组。最新在前（列表用），另给一份时间升序（画图用）。
     """
     by_time: dict[str, dict[str, Any]] = {}

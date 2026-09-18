@@ -189,7 +189,7 @@ def test_hosts_param_is_optional_and_backward_compatible(host_db):
 
 
 def _fake_collector(hosts, credentials_by_ip, **kwargs):
-    """假采集器：每台主机返回 13 条成功指标（**绝不连真 SSH**）。"""
+    """假采集器：每台主机返回 14 条成功指标（**绝不连真 SSH**）。"""
     from iims_server.collector.ssh_collector import COLLECTION_COMMANDS, MetricResult
 
     return {

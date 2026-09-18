@@ -160,7 +160,7 @@ def load_credentials(
 
 
 def _outcome(ip: str, results: list[MetricResult]) -> HostCollectOutcome:
-    """把 13 条指标结果收敛成一条 :class:`HostCollectOutcome`。"""
+    """把 14 条指标结果收敛成一条 :class:`HostCollectOutcome`。"""
     saved = [r for r in results if r.error is None]
     failed = [r for r in results if r.error is not None]
 
