@@ -103,6 +103,9 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `host_csv.py` | 主机清单 CSV 的解析与**逐行**校验（纯函数；落库交给 `host_monitor.import_assets` 的单事务） |
 | `collector/ssh_collector.py` | paramiko SSH 采集 14 个 OS 指标；`COLLECTION_COMMANDS` 是**指标清单的唯一权威** |
 | `reporter/html_report.py` | 主机巡检报告（自包含 HTML，无外部资源） |
+| `reporter/xlsx_weekly.py` | 周报 xlsx **纯渲染**（吃装配结果吐 bytes，不碰 DB；模板缺失抛 `WeeklyReportUnavailable`） |
+| `weekly_report.py` | 周巡检报告的**装配**（窗口 = 上一个完整自然周；内存/磁盘取峰值、其余取最新；只统计已启用主机） |
+| `scripts/make_weekly_template.py` | 把需求模板 `docs/req/零售终端平台巡检报告模板.xlsx` 清理成随包分发的**派生版**（一次性脚本，每张动态表只留一行空样式样板行） |
 | `scheduler.py` | S4 第一篇：按项目定时采集主机 OS 指标（进程内 apscheduler + 数据库驱动到期判断；单副本靠数据目录 `scheduler.lock`） |
 | `db.py` | SQLite 连接 + schema 版本 + 迁移驱动 |
 | `migrations.py` | 迁移清单，**只在末尾追加** |
