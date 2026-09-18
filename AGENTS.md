@@ -7,6 +7,7 @@
 | --- | --- |
 | [`docs/dev/architecture.md`](docs/dev/architecture.md) | 分层与**模块清单**（§3 全文）、路由注册顺序、两条跨切约定 |
 | [`docs/dev/testing.md`](docs/dev/testing.md) | 测试怎么写、假驱动模式、报告断言、离屏冒烟 |
+| [`docs/dev/browser-testing.md`](docs/dev/browser-testing.md) | 浏览器自动化车道（**opt-in**）：真 Chromium + 真 uvicorn、四条硬约束、踩坑清单 |
 | [`docs/dev/pitfalls.md`](docs/dev/pitfalls.md) | 易踩的坑全表（都真实发生过） |
 | [`docs/dev/server-ops.md`](docs/dev/server-ops.md) | 服务端运维（目录布局、密钥、备份、导入临时目录、nginx、Docker） |
 | [`docs/dev/v1.0-acceptance-checklist.md`](docs/dev/v1.0-acceptance-checklist.md) | **v1.0 S6/S7 真机验收清单**（部署验收 + 连续一周定时巡检的每日检查与出口判据） |
@@ -231,6 +232,12 @@ python3.11 -m venv .venv311 && .venv311/bin/pip install -e '.[server,test]'   # 
 QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py     # 界面离屏冒烟（不入 pytest）
 .venv311/bin/python scripts/smoke_server.py                        # 服务端冒烟（真 uvicorn + 真 HTTP）
 .venv/bin/python -m iims.cli --help                                # 命令行巡检（无图形环境）
+
+# 浏览器自动化车道（**opt-in**，默认套件不含它 —— 缺 Chromium 时用例 skip 而不是红）。
+# 真 Chromium 打真 uvicorn；四条硬约束（子进程 env / IIMS_COOKIE_SECURE=0 / 绝不连真目标 …）
+# 与踩坑清单见 docs/dev/browser-testing.md。用 -m "not browser" 排除它。
+.venv311/bin/pip install -e '.[browser]' && .venv311/bin/python -m playwright install chromium
+.venv311/bin/python -m pytest -m browser -q --ignore=tests/test_ui.py
 
 # 主机监控（S5）：冒烟只走到"建主机 / 配凭据 / 下载报告"为止，**不触发真实 SSH 采集**
 # （AGENTS.md §2 第 2 条：测试与冒烟绝不连真实主机）。真机采集靠页面上的「立即采集」。

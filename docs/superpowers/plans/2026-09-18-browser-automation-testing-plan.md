@@ -1,6 +1,6 @@
 # 浏览器自动化测试（可选车道）实施计划
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 用**真实 Chromium** 跑通 IIMS Web 的关键用户旅程（登录 → 建项目 → 配项目 → 一键巡检 → 看/下报告），作为**可选车道**补上"HTTP 层冒烟看不到的渲染与交互缺陷"。
 
@@ -66,13 +66,13 @@
 
 | 文件 | 内容 |
 | --- | --- |
-| `pyproject.toml` | `[browser]` 已加（待提交）；`[tool.pytest.ini_options]` 登记 `browser` marker |
+| `pyproject.toml` | `[browser]` 已加；`[tool.pytest.ini_options]` 登记 `browser` marker |
 | `AGENTS.md` §6 | 加浏览器车道命令（**写明不在默认套件**） |
 | `docs/dev/testing.md` §8 | 一句话指向 `docs/dev/browser-testing.md`（细节不复制，避免漂移） |
 
 ---
 
-## Task 1: 依赖与 marker —— ⏳ 已完成一半
+## Task 1: 依赖与 marker —— ✅ 已完成
 
 **Files:** `pyproject.toml`
 
@@ -85,7 +85,7 @@ browser = [
 ]
 ```
 
-- [ ] **Step 1.2: 登记 marker** —— 否则 `-m browser` 会报 `PytestUnknownMarkWarning`，且没人知道这条车道存在
+- [x] **Step 1.2: 登记 marker** —— 否则 `-m browser` 会报 `PytestUnknownMarkWarning`，且没人知道这条车道存在
 
 ```toml
 [tool.pytest.ini_options]
@@ -97,7 +97,7 @@ markers = [
 ]
 ```
 
-- [ ] **Step 1.3: 装依赖与浏览器并核验**
+- [x] **Step 1.3: 装依赖与浏览器并核验**
 
 ```bash
 .venv311/bin/pip install -e '.[browser]'
@@ -107,7 +107,7 @@ markers = [
 
 预期：`playwright OK`；`install chromium` 无报错（首次约 150MB）。
 
-- [ ] **Step 1.4: 确认 `tests.browser` **没有**被打进发行包**
+- [x] **Step 1.4: 确认 `tests.browser` **没有**被打进发行包**
 
 ```bash
 .venv311/bin/python -c "
@@ -119,7 +119,7 @@ print('packages 里没有 tests.*，共', len(pkgs), '项')
 "
 ```
 
-- [ ] **Step 1.5: 提交**
+- [x] **Step 1.5: 提交**
 
 ```bash
 git add pyproject.toml
@@ -128,13 +128,13 @@ git commit -m "chore(test): [browser] 可选依赖 + browser marker（车道 opt
 
 ---
 
-## Task 2: `tests/browser/conftest.py` —— 夹具（**整条车道的地基**）
+## Task 2: `tests/browser/conftest.py` —— 夹具（**整条车道的地基**）—— ✅ 已完成
 
 **Files:**
 - Create: `tests/browser/__init__.py`（空）
 - Create: `tests/browser/conftest.py`
 
-- [ ] **Step 2.1: 写夹具**
+- [x] **Step 2.1: 写夹具**
 
 ```python
 # tests/browser/conftest.py
@@ -329,7 +329,7 @@ def create_viewer_account(page, username: str, password: str) -> None:
 > 实施时先打开页面确认字段名（`username` / `password` / `confirm_password` / `is_superadmin`），
 > **别照抄这里的猜测** —— 这正是原稿最大的毛病。
 
-- [ ] **Step 2.2: 验证夹具可导入 + 收集不报错**
+- [x] **Step 2.2: 验证夹具可导入 + 收集不报错**
 
 ```bash
 .venv311/bin/python -c "import tests.browser.conftest as c; print('fixtures OK', c.live_server is not None)"
@@ -339,7 +339,7 @@ def create_viewer_account(page, username: str, password: str) -> None:
 > **`--ignore=tests/test_ui.py` 不能省**：`.venv311` 没有 PySide6（桌面端 extra），
 > 不 ignore 会在**收集期**报错（`tests/test_ui.py` 导入 PySide6 失败），与本车道无关。
 
-- [ ] **Step 2.3: 提交**
+- [x] **Step 2.3: 提交**
 
 ```bash
 git add tests/browser/__init__.py tests/browser/conftest.py
@@ -348,7 +348,7 @@ git commit -m "test(browser): 真 uvicorn 子进程 + Playwright 夹具（live_s
 
 ---
 
-## Task 3: P0 登录 / 登出 / CSRF（`test_server_login.py`）
+## Task 3: P0 登录 / 登出 / CSRF（`test_server_login.py`）—— ✅ 已完成
 
 **Files:** Create `tests/browser/test_server_login.py`
 
@@ -422,7 +422,7 @@ def test_logout_clears_session(logged_in_page):
     assert "/login" in logged_in_page.url
 ```
 
-- [ ] **Step 3.1: 跑**
+- [x] **Step 3.1: 跑**
 
 ```bash
 .venv311/bin/python -m pytest tests/browser/test_server_login.py -m browser -q --ignore=tests/test_ui.py
@@ -430,7 +430,7 @@ def test_logout_clears_session(logged_in_page):
 
 预期：6 条全过。失败先看 `tmp_path` 里那份 `uvicorn.log`。
 
-- [ ] **Step 3.2: 提交**
+- [x] **Step 3.2: 提交**
 
 ```bash
 git add tests/browser/test_server_login.py
@@ -439,7 +439,7 @@ git commit -m "test(browser): P0 登录/登出/CSRF（统一错误文案 + 防�
 
 ---
 
-## Task 4: P0 项目与三张巡检卡片（`test_server_projects.py`）
+## Task 4: P0 项目与三张巡检卡片（`test_server_projects.py`）—— ✅ 已完成
 
 **Files:** Create `tests/browser/test_server_projects.py`
 
@@ -519,7 +519,7 @@ def test_outsider_gets_404_not_403(viewer_page, logged_in_page):
 > 正好用它验证"无授权 = 404"。要验"授权后能看到卡片但没有按钮"，再写一条**显式授权**的用例
 > （走 `/admin/grants` 页面），并在用例里先断言 200、再断言按钮数 0。
 
-- [ ] **Step 4.1: 跑**
+- [x] **Step 4.1: 跑**
 
 ```bash
 .venv311/bin/python -m pytest tests/browser/test_server_projects.py -m browser -q --ignore=tests/test_ui.py
@@ -527,7 +527,7 @@ def test_outsider_gets_404_not_403(viewer_page, logged_in_page):
 
 预期：全过。**失败先怀疑选择器/路由对不上** —— 以页面源码为准，别改断言迁就实现。
 
-- [ ] **Step 4.2: 提交**
+- [x] **Step 4.2: 提交**
 
 ```bash
 git add tests/browser/test_server_projects.py
@@ -536,7 +536,7 @@ git commit -m "test(browser): P0 项目建/改/删（原生 confirm）+ 一键�
 
 ---
 
-## Task 5: P1 一键巡检全链路（`test_server_inspection.py`）
+## Task 5: P1 一键巡检全链路（`test_server_inspection.py`）—— ✅ 已完成
 
 **Files:** Create `tests/browser/test_server_inspection.py`
 
@@ -609,7 +609,7 @@ def test_status_endpoint_is_reachable(logged_in_page, base_url):
     assert payload["status"] in ("ok", "fail")
 ```
 
-- [ ] **Step 5.1: 跑**
+- [x] **Step 5.1: 跑**
 
 ```bash
 .venv311/bin/python -m pytest tests/browser/test_server_inspection.py -m browser -q --ignore=tests/test_ui.py
@@ -617,7 +617,7 @@ def test_status_endpoint_is_reachable(logged_in_page, base_url):
 
 预期：全过。卡在"运行中"就去看 `uvicorn.log`（多半是去连了真实目标 —— 那说明用例不空）。
 
-- [ ] **Step 5.2: 提交**
+- [x] **Step 5.2: 提交**
 
 ```bash
 git add tests/browser/test_server_inspection.py
@@ -626,11 +626,11 @@ git commit -m "test(browser): P1 一键巡检全链路（303→轮询→三合�
 
 ---
 
-## Task 6: P1 历史报告 + P2 主机监控
+## Task 6: P1 历史报告 + P2 主机监控 —— ✅ 已完成
 
 **Files:** Create `tests/browser/test_server_reports.py`、`tests/browser/test_server_monitoring.py`
 
-- [ ] **Step 6.1: 历史报告**（真实入口 `/projects/{slug}/reports`；每轮重建的报告**不**在列表里）
+- [x] **Step 6.1: 历史报告**（真实入口 `/projects/{slug}/reports`；每轮重建的报告**不**在列表里）
 
 ```python
 pytestmark = pytest.mark.browser
@@ -655,7 +655,7 @@ def test_archived_report_path_traversal_blocked(logged_in_page):
     assert resp.status == 404
 ```
 
-- [ ] **Step 6.2: 主机监控**（**不触发真 SSH**：只到"新增主机 → 详情 → 采集页"）
+- [x] **Step 6.2: 主机监控**（**不触发真 SSH**：只到"新增主机 → 详情 → 采集页"）
 
 ```python
 def test_add_host_and_open_pages_without_collecting(logged_in_page):
@@ -671,7 +671,7 @@ def test_add_host_and_open_pages_without_collecting(logged_in_page):
     assert "采集主机指标" in logged_in_page.content()     # **只看页面**，绝不点提交
 ```
 
-- [ ] **Step 6.3: 跑 + 提交**
+- [x] **Step 6.3: 跑 + 提交**
 
 ```bash
 .venv311/bin/python -m pytest tests/browser -m browser -q --ignore=tests/test_ui.py
@@ -681,11 +681,11 @@ git commit -m "test(browser): P1 历史报告（含路径穿越）+ P2 主机监
 
 ---
 
-## Task 7: 文档（`docs/dev/browser-testing.md` + 索引）
+## Task 7: 文档（`docs/dev/browser-testing.md` + 索引）—— ✅ 已完成
 
 **Files:** Create `docs/dev/browser-testing.md`；Modify `AGENTS.md` §6、`docs/dev/testing.md`
 
-- [ ] **Step 7.1: 写 `docs/dev/browser-testing.md`**，讲清五件事：
+- [x] **Step 7.1: 写 `docs/dev/browser-testing.md`**，讲清五件事：
 
 1. **opt-in**：要装 `[browser]` + `playwright install chromium`；**默认 `pytest -q` 不跑它**
    （`-m "not browser"` 排除）。缺 Chromium 时用例 `skip` 而不是红。
@@ -697,7 +697,7 @@ git commit -m "test(browser): P1 历史报告（含路径穿越）+ P2 主机监
    并**明确写下**"登录相关用例全挂时，先查 `IIMS_COOKIE_SECURE` 是不是 0"
    （这是本地 http 下车道最容易踩的一个坑，`server-ops.md` §7.2 记过同款）。
 
-- [ ] **Step 7.2: `AGENTS.md` §6 加命令（写明**不在默认套件**）**
+- [x] **Step 7.2: `AGENTS.md` §6 加命令（写明**不在默认套件**）**
 
 ```bash
 # 浏览器车道（**opt-in**，默认套件不含它；细节见 docs/dev/browser-testing.md）
@@ -705,9 +705,9 @@ git commit -m "test(browser): P1 历史报告（含路径穿越）+ P2 主机监
 .venv311/bin/python -m pytest -m browser -q --ignore=tests/test_ui.py
 ```
 
-- [ ] **Step 7.3: `docs/dev/testing.md` 加一句话指向**（细节不复制，避免两处漂移）
+- [x] **Step 7.3: `docs/dev/testing.md` 加一句话指向**（细节不复制，避免两处漂移）
 
-- [ ] **Step 7.4: 提交**
+- [x] **Step 7.4: 提交**
 
 ```bash
 git add docs/dev/browser-testing.md AGENTS.md docs/dev/testing.md
@@ -767,3 +767,41 @@ git commit -m "docs: 浏览器自动化车道（opt-in、真 uvicorn、与冒烟
 | 未说明"默认套件不含浏览器测试" | 已写明 **opt-in**（`-m "not browser"` + 缺 Chromium skip） |
 | `.error-message` / 「密码错误」/ `/dashboard` / `/projects/new` / `admin` / 403 / `/api/projects` / `data-action` / `/reports` | spec §5 的用例清单全部换成**真实**路由、选择器与文案 |
 | 未提 `IIMS_COOKIE_SECURE` | 已写进夹具约束（默认 True ⇒ http 下 Secure cookie 不回传 ⇒ 登录永远失败） |
+
+---
+
+## 9. 实施记录（2026-09-18）—— ✅ 全部完成
+
+**产物**：`tests/browser/`（7 个文件，**26 个用例全绿**：`26 passed in ~18s`）、
+`docs/dev/browser-testing.md`、`AGENTS.md` §6 命令 + 子文档索引、`docs/dev/testing.md` §8 指向。
+
+**与本文草稿代码的偏差**（草稿里的选择器是"按猜测写、实施时以页面为准"，逐条核对后改了 5 处）：
+
+| 草稿 | 实际 | 为什么 |
+| --- | --- | --- |
+| `while "运行中" in page.content(): wait(1000)` | 轮询 `status.json`（页面自己的同源 `fetch`） | 终态时页面 JS 会 `location.reload()`，在那期间读 `content()` 是**随机红** |
+| `requests.get(f"{base_url}/runs/{id}/status.json")` | `page.evaluate` 走同源 `fetch` | 裸 `requests` **没有会话 cookie** ⇒ 拿到跳登录的 HTML ⇒ `JSONDecodeError` |
+| `expect_download()` + `page.goto("/runs/{id}/report")` | `expect_download()` + **点详情页上的下载链接** | 导航到附件时 Playwright 抛 `Page.goto: Download is starting` |
+| 断言合并报告里有「数据库巡检」 | 断言「主机巡检」+「本次巡检没有已启用的主机」 | DB 分区标题是**条件渲染**（`if db_checks:`），空项目**本就不该**有该标题 |
+| `page.request.get(...).status` 验越权 | `page.goto(...).status`（越权/授权两处） | `page.request` 是**独立 cookie 罐**：越权用例**假绿**、授权护栏**假红** |
+
+**实施中发现的两个真缺陷（都在夹具层，不在业务代码）**：
+
+1. **`viewer_page` 与 `logged_in_page` 共用同一个 `page` 对象** ⇒ 后建的夹具用超管账号
+   **顶掉了** viewer 会话：夹具断言在"被顶掉之前"全过，用例本体突然以超管身份跑
+   （越权拿到 200、按钮全渲染），**看起来像权限实现坏了**。修法：`viewer_page` 自带
+   `browser.new_context()`（建账号也用一次性管理员 context），并加
+   `assert "系统概览" not in ...` 作护栏。
+2. **`page.request` 的独立 cookie 罐**（上表最后一行）——这是 Playwright 的既定行为，
+   但"用它验权限"是极其自然的错误写法，已在 `docs/dev/browser-testing.md` §4 记成第一条踩坑。
+
+**与业务代码的关系**：本车道**只观察、不改行为** —— `iims/core` 与 `iims_server` 一行未动
+（唯一例外是没有任何例外）。上面两个缺陷都出在测试夹具，业务代码无需修改。
+
+**验收（实测）**：
+
+```bash
+.venv311/bin/python -m pytest -m browser -q --ignore=tests/test_ui.py   # 26 passed
+.venv311/bin/python -m pytest -q --ignore=tests/test_ui.py -m "not browser"   # 默认套件不受影响
+.venv311/bin/python scripts/smoke_server.py                            # HTTP 冒烟仍全绿
+```

@@ -113,6 +113,7 @@ mock 整轮巡检落盘与状态栏 / **不自动弹预览** / 预览入口 / �
 QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py         # 界面离屏冒烟
 .venv311/bin/python -m pytest -q --ignore=tests/test_ui.py             # 服务端（3.11，无 Qt；见 §7）
 .venv311/bin/python scripts/smoke_server.py                            # 服务端冒烟（真 uvicorn + 真 HTTP，不入 pytest）
+.venv311/bin/python -m pytest -m browser -q --ignore=tests/test_ui.py  # 浏览器车道（opt-in；见 §8）
 ```
 
 本仓库**没有**配置 linter / formatter（`pyproject.toml` 里无 ruff / black 配置），
@@ -177,3 +178,12 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py         # 界面�
   冒烟扩展不改变"它不覆盖权限"这个结论）。权限一律由 `tests/test_server_isolation.py`、
   `test_server_web_admin_users.py` / `test_server_web_admin_grants.py` 等用例顶；
   **不要**声称冒烟覆盖了权限。
+
+## 8. 浏览器自动化车道（`tests/browser/`，opt-in）
+
+默认套件**不含**它（`-m "not browser"` 排除；缺 Chromium 时用例 `skip` 而不是红）。它是
+"真 Chromium 打真 uvicorn"那一层：证明**渲染出来的东西真能点、能跳、能下**——与
+`scripts/smoke_server.py`（`requests` 直打接口、管"接口与守卫"）**互补，不互相替代**。
+跑法、四条硬约束（真 uvicorn 子进程 / 跨进程 env / `IIMS_COOKIE_SECURE=0` / **绝不连真实目标**）
+与写用例时的踩坑清单（`page.request` 的独立 cookie 罐、多账号夹具必须各自 context、
+下载要点链接而不是 `goto` …）**全在 [`browser-testing.md`](browser-testing.md)**，这里不复制。
