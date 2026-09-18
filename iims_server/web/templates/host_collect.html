@@ -3,6 +3,7 @@
 {% block content %}
 <h1>采集主机指标</h1>
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
 <p class="muted">项目：<a href="/projects/{{ project.slug }}">{{ project.name }}</a>
   · <a href="/projects/{{ project.slug }}/monitoring">返回主机监控</a></p>
 

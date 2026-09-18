@@ -579,6 +579,8 @@ _EXPECTED_WRITE_PATHS = frozenset(
         # S5+：主机级凭据覆盖（保存 / 清除是**同一条**路由的两个 action）。
         "/projects/{project_id}/monitoring/hosts/{ip}/credential",
         "/projects/{project_id}/monitoring/collect",
+        # S3+：项目页「主机巡检」的一键采集（全部已启用主机）。
+        "/projects/{project_id}/monitoring/collect-all",
         "/projects/{project_id}/monitoring/schedule",
         # S3 巡检执行器：启动 HTTP / 启动 DB / 停止轮次。
         "/projects/{project_id}/inspect/http",
@@ -680,6 +682,8 @@ def _form_for(path: str, world: dict) -> dict:
             "action": "save", "username": "evil", "password": "evil-ssh-pw", "key_path": "",
         },
         "/projects/{project_id}/monitoring/collect": {"ip": ["10.0.0.9"]},
+        # 一键采集不挑主机（全量），没有表单字段。
+        "/projects/{project_id}/monitoring/collect-all": {},
         # S4 定时采集：越权者提交一个"看起来会成功"的启用表单。
         "/projects/{project_id}/monitoring/schedule": {
             "schedule_enabled": "1", "schedule_time": "03:15",

@@ -856,10 +856,13 @@ def test_project_detail_shows_inspect_buttons_for_project_admin(
     """项目管理员看到两张卡片与两个「立即巡检」端点。"""
     _login(server_client, "alice")
     html = server_client.get(f"/projects/{route_world['alpha_slug']}").text
-    assert "HTTP 巡检" in html and "数据库巡检" in html
-    assert html.count("立即巡检") == 2
-    assert f"/projects/{route_world['alpha_slug']}/inspect/http" in html
-    assert f"/projects/{route_world['alpha_slug']}/inspect/db" in html
+    assert "HTTP 巡检" in html and "数据库巡检" in html and "主机巡检" in html
+    # 三张卡片各一个「立即巡检」按钮（HTTP / 数据库 / 主机）
+    assert html.count("立即巡检") == 3, html.count("立即巡检")
+    slug = route_world["alpha_slug"]
+    for endpoint in (f"/projects/{slug}/inspect/http", f"/projects/{slug}/inspect/db",
+                     f"/projects/{slug}/monitoring/collect-all"):
+        assert endpoint in html, endpoint
     assert "还没有" in html, "没有历史轮次时要说明「还没有记录」，不能留白"
 
 
@@ -1076,3 +1079,214 @@ def test_http_and_db_reports_do_not_overwrite_each_other(
     reports_dir = paths.reports_dir() / slug
     files = sorted(p.name for p in reports_dir.glob("*.html"))
     assert len(files) >= 2, f"同一天的 HTTP/DB 报告应各留一份，实际只有 {files}"
+
+
+# ==================== 主机巡检：项目页一键采集全部已启用主机（EDIT_PROJECT） ====================
+#
+# 形态（用户拍板）：点一下 = 对**全部已启用**主机采一轮 13 个 OS 指标（不能挑主机，挑主机去
+# `/monitoring/collect`）；卡片摘要 = 上次采集时间 + 成功/失败台数；权限 = 与既有采集一致
+# （EDIT_PROJECT，即项目管理员）。
+#
+# "成功台数"只能落在**已落库的事实**上：`host_metrics` 只存成功的指标（失败指标不落库），
+# 所以口径是"该项目已启用主机里，最近一次采集写下了全部 13 个指标的有几台"——
+# 主机级的失败明细不在这里（点「采集详情」去采集页看）。
+
+
+def _grant_project_admin_to(server_app, username: str, slug: str) -> None:
+    conn = db.connect(paths.db_file())
+    try:
+        user = users_dao.get_by_username(conn, username)
+        grants.grant(conn, user_id=user.id, project_id=slug, role_code="project_admin")
+    finally:
+        conn.close()
+
+
+def _fake_host_collector(hosts, credentials_by_ip, **kwargs):
+    """假采集器：每台主机返回 13 条成功指标（**绝不真连 SSH**）。"""
+    from iims_server.collector.ssh_collector import COLLECTION_COMMANDS, MetricResult
+
+    return {
+        host.ip: [
+            MetricResult(ip=host.ip, metric=spec.name, value=1.0, text_value=None)
+            for spec in COLLECTION_COMMANDS
+        ]
+        for host in hosts
+    }
+
+
+def _add_host(server_app, slug: str, ip: str = "10.0.0.11") -> str:
+    """在 **server_app 的库**里加一台**已启用**主机（`upsert_asset` 建的行默认 enabled=1）。
+
+    `route_world` 刻意不配主机（见夹具说明），所以主机巡检的用例自己造。
+    """
+    from iims_server.dao import host_monitor as host_dao
+
+    conn = db.connect(paths.db_file())
+    try:
+        host_dao.upsert_asset(all_scope(), conn, slug, ip, "应用服务器", "腾讯云", "")
+    finally:
+        conn.close()
+    return ip
+
+
+def _set_project_ssh_credential(server_app, slug: str, *, password: str = "fake-ssh-pw") -> None:
+    """给项目配一条**项目级** SSH 凭据（`credential=master_key=None` 时按现值读密钥）。
+
+    不连真 SSH：这里的凭据只是让 `collect_hosts` 能过"凭据装载"这一关，采集器本身被换成了
+    假实现（`collect_all_hosts`）。
+    """
+    from iims_server import secretstore
+    from iims_server.dao import host_monitor as host_dao
+
+    conn = db.connect(paths.db_file())
+    try:
+        host_dao.upsert_credential(
+            all_scope(), conn, slug, username="root", password=password, key_path=None,
+            master_key=secretstore.load_master_key(),
+        )
+    finally:
+        conn.close()
+
+
+def _put_host_metric(server_app, slug: str, ip: str, *, at: str, metric: str = "cpu_usage") -> None:
+    """直接写一行原始指标（造"上次采集"的时间戳，用于摘要口径测试）。"""
+    conn = db.connect(paths.db_file())
+    try:
+        conn.execute(
+            "INSERT INTO host_metrics(scope, ip, metric, value, text_value, collected_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (slug, ip, metric, 1.0, None, at),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_host_collect_now_collects_all_enabled_hosts(
+    server_client, server_app, route_world, monkeypatch
+):
+    """POST /monitoring/collect-all → 303 到采集页，并给全部已启用主机各落 13 个指标。"""
+    from iims_server import host_collect
+
+    slug = route_world["alpha_slug"]
+    _grant_project_admin_to(server_app, "alice", slug)
+    _add_host(server_app, slug)
+    _set_project_ssh_credential(server_app, slug)
+    monkeypatch.setattr(host_collect, "collect_all_hosts", _fake_host_collector)
+    token = _login(server_client, "alice")
+
+    resp = server_client.post(
+        f"/projects/{slug}/monitoring/collect-all",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, resp.text
+    location = resp.headers["location"]
+    assert location.startswith(f"/projects/{slug}/monitoring/collect"), location
+
+    conn = db.connect(paths.db_file())
+    try:
+        rows = conn.execute(
+            "SELECT ip, COUNT(*) AS n FROM host_metrics WHERE scope=? GROUP BY ip ORDER BY ip",
+            (slug,),
+        ).fetchall()
+    finally:
+        conn.close()
+    assert {r["ip"]: r["n"] for r in rows} == {"10.0.0.11": 13}, f"采集落库不对：{dict(rows)}"
+
+
+def test_host_collect_now_redirects_with_credential_error(
+    server_client, server_app, route_world
+):
+    """凭据不可用 → 303 带**中文原因**去采集页，而不是 500、也不是静默成功。"""
+    from iims_server import secretstore
+
+    slug = route_world["alpha_slug"]
+    _grant_project_admin_to(server_app, "alice", slug)
+
+    _add_host(server_app, slug)
+    _set_project_ssh_credential(server_app, slug)
+    # 把项目级凭据的密文锯坏（AAD/密文不匹配 ⇒ 解不开）
+    conn = db.connect(paths.db_file())
+    try:
+        conn.execute(
+            "UPDATE host_credential SET password_enc='v1.bogus' WHERE scope=?", (slug,)
+        )
+        conn.execute("DELETE FROM host_credential_override WHERE scope=?", (slug,))
+        conn.commit()
+    finally:
+        conn.close()
+    assert secretstore is not None  # 保持 import 有意义（本用例改的就是密文）
+
+    token = _login(server_client, "alice")
+    resp = server_client.post(
+        f"/projects/{slug}/monitoring/collect-all",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, resp.text
+    assert "error=" in resp.headers["location"], resp.headers["location"]
+
+    page = server_client.get(resp.headers["location"])
+    assert page.status_code == 200
+    assert "凭据" in page.text, "采集页没显示出凭据原因"
+
+
+def test_host_collect_now_requires_edit_project(
+    server_client, server_app, route_world
+):
+    """viewer（有 VIEW_REPORTS、无 EDIT_PROJECT）打一键采集 → 404。
+
+    刻意用 **viewer 而不是 outsider** 也要能过：`_REQUIRE_EDIT` 的能力校验发生在
+    scope 之前，所以两者都是 404；但这条用例真正想钉的是"viewer 不被放行"。
+    """
+    slug = route_world["alpha_slug"]
+    _grant_viewer_to(server_app, "carol", slug)
+    token = _login(server_client, "carol")
+
+    resp = server_client.post(
+        f"/projects/{slug}/monitoring/collect-all",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 404, resp.text
+
+
+def test_host_collect_now_without_csrf_is_rejected(
+    server_client, server_app, route_world
+):
+    slug = route_world["alpha_slug"]
+    _grant_project_admin_to(server_app, "alice", slug)
+    _login(server_client, "alice")
+    resp = server_client.post(
+        f"/projects/{slug}/monitoring/collect-all", data={}, follow_redirects=False
+    )
+    assert resp.status_code == 400, resp.text
+
+
+def test_project_page_shows_host_summary(server_client, server_app, route_world):
+    """卡片摘要：上次采集时间 + 成功台数（按"已启用主机最近一次是否采全 13 个指标"算）。"""
+    slug = route_world["alpha_slug"]
+    _grant_project_admin_to(server_app, "alice", slug)
+    _add_host(server_app, slug)
+    # 那台已启用主机只写 3 个指标 ⇒ "未能采全"
+    for metric in ("cpu_usage", "mem_usage", "disk_usage"):
+        _put_host_metric(server_app, slug, "10.0.0.11", at="2026-09-18T09:30:00+08:00", metric=metric)
+
+    _login(server_client, "alice")
+    html = server_client.get(f"/projects/{slug}").text
+    assert "主机巡检" in html
+    assert "上次采集" in html and "2026-09-18" in html
+    assert "成功 0 台" in html and "未能采全 1 台" in html
+
+
+def test_host_card_hidden_without_edit_project(server_client, server_app, route_world):
+    """没有 EDIT_PROJECT（viewer）→ 卡片仍在（含摘要），但不渲染采集按钮。"""
+    slug = route_world["alpha_slug"]
+    _grant_viewer_to(server_app, "carol", slug)
+    _login(server_client, "carol")
+
+    html = server_client.get(f"/projects/{slug}").text
+    assert "主机巡检" in html
+    assert f"/projects/{slug}/monitoring/collect-all" not in html
+    assert "没有主机采集权限" in html

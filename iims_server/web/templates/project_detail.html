@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_run_status_macro.html" import inspect_card %}
+{% from "_run_status_macro.html" import host_card, inspect_card %}
 {% block title %}{{ project.name }} · IIMS 服务器版{% endblock %}
 {% block content %}
 <h1>{{ project.name }}</h1>
@@ -27,6 +27,10 @@
                 latest_http_run, can_run, csrf_token) }}
 {{ inspect_card('db', '数据库巡检', '/projects/' ~ project.slug ~ '/inspect/db',
                 latest_db_run, can_run, csrf_token) }}
+{# 主机巡检：一键采集全部已启用主机（同步编排，没有轮次表；权限与既有采集一致 = EDIT_PROJECT）。 #}
+{{ host_card('/projects/' ~ project.slug ~ '/monitoring/collect-all',
+             '/projects/' ~ project.slug ~ '/monitoring/collect',
+             host_summary, can_collect_hosts, csrf_token) }}
 
 <section class="card">
   <h2>元数据</h2>

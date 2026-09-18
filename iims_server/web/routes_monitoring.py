@@ -254,8 +254,8 @@ def _record_view(
         "has_password": has_password,
         "has_key_path": has_key_path,
         "username": record.username,
-        # 端口字段：项目级默认行没列（``record.port`` 由 ``from_row`` 默认填 0），
-        # 主机级覆盖行拿到实际端口（默认 22）；模板拿 ``port or 22`` 渲染。
+        # 端口：v8 起**两级都有**该列（`from_row` 对旧库 / 旧夹具防御式取 0，模板 ``port or 22``
+        # 落到 22）。所以项目级默认与主机级覆盖现在都从行里拿真实端口。
         "port": record.port,
         "updated_at": record.updated_at,
         "label": label,
@@ -290,9 +290,8 @@ def _credential_view(
         project_view["override_label"] = ""
         project_view["override_readable"] = True
         project_view["override_reason"] = ""
-        # 列表页 / 采集页（无 ip）不显示端口——项目级默认的 port 永远是 22，
-        # 模板里 ``credential.port or 22`` 自然落到 22；这里补 0 是为了让键集对齐详情页。
-        project_view["port"] = 0
+        # 项目级端口（v8 起）由 ``_record_view`` 从行里取（未设 / 旧库 → 0，模板 ``port or 22``
+        # 落到 22）；这里**不改写**它——列表页与采集页也要显示项目级凭据卡的真实端口。
         return project_view
 
     override_record = host_dao.get_credential_override(scope, conn, project_id, ip)
@@ -1290,6 +1289,7 @@ def save_credential(
     username: str = Form(""),
     password: str = Form(""),
     key_path: str = Form(""),
+    port: str = Form(""),
     clear_password: str = Form(""),
     clear_key_path: str = Form(""),
     csrf_token: str = Form(""),
@@ -1305,6 +1305,9 @@ def save_credential(
     - 勾了"清除" ⇒ ``""`` = 显式清空；
     - 填了值 ⇒ 加密落库。
 
+    端口字段 ``port`` 参考**主机级**覆盖的同名处理（v8 起项目级也能改端口）：表单空串 /
+    缺省 → ``None``（保留现有值，DAO 不动）；合法整数 1-65535 → 写新值。范围校验在路由层做。
+
     **明文绝不回显**：保存成功后 303 回列表页，页面只显示三态文案。
     """
     deps.check_csrf(request, csrf_token)
@@ -1315,6 +1318,25 @@ def save_credential(
     username = (username or "").strip()
     if not username:
         return _list_page(request, conn, scope, project, error="SSH 登录用户名不能为空")
+
+    # 端口：空串 / 缺省 → ``None``（保留现有值），其它必须解析为 1-65535 的整数。
+    # 与 `save_host_credential` / `instances._parse_port` 保持同一拒绝口径。
+    port_raw = (port or "").strip()
+    port_value: int | None
+    if port_raw == "":
+        port_value = None
+    else:
+        try:
+            parsed = int(port_raw)
+        except ValueError:
+            return _list_page(
+                request, conn, scope, project, error="SSH 端口必须是 1-65535 的整数"
+            )
+        if parsed < 1 or parsed > 65535:
+            return _list_page(
+                request, conn, scope, project, error="SSH 端口必须是 1-65535 的整数"
+            )
+        port_value = parsed
 
     password = password or ""
     key_path = key_path or ""
@@ -1345,6 +1367,7 @@ def save_credential(
             username=username,
             password=password_arg,
             key_path=key_path_arg,
+            port=port_value,
             master_key=master_key,
         )
     except projects_dao.SecretKeyUnavailableError:
@@ -1363,11 +1386,12 @@ def save_credential(
         object_type="host_credential",
         object_id="",
         project_id=project_id,
-        # 只记结构事实：用户名 + 两个"是否变化"的布尔。**绝不放密码/密文/路径**
+        # 只记结构事实：用户名 + 三个"是否变化"的布尔。**绝不放密码/密文/路径**
         detail={
             "username": username,
             "password_changed": password_arg is not None,
             "key_path_changed": key_path_arg is not None,
+            "port_changed": port_value is not None,
         },
         ip=deps.client_ip(request),
     )
@@ -1384,6 +1408,7 @@ def _collect_page(
     project,
     *,
     error: str = "",
+    message: str = "",
     outcomes: list | None = None,
     selected: list[str] | None = None,
 ):
@@ -1416,6 +1441,72 @@ def _collect_page(
         selected=selected or [],
         can_edit=_can_edit(request, project.slug),
         error=error,
+        message=message,
+    )
+
+
+@router.post("/projects/{project_id}/monitoring/collect-all", dependencies=_REQUIRE_EDIT)
+def collect_all_hosts_now(
+    request: Request,
+    project_id: str,
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """项目页「主机巡检」按钮：**一键**采集该项目全部**已启用**主机（``EDIT_PROJECT``）。
+
+    与既有 `/monitoring/collect` 的分工：那条是"勾选若干台 + 同步显示每台成败"的页面；
+    本路由是"全量一键"，采完 **303 回采集页**看逐台明细（与项目页 HTTP/DB 巡检按钮
+    "提交后看结果"的体验一致，也符合"提交-重定向-渲染"的既有形状）。
+
+    **不做**后台线程/进度轮询：主机采集本身是同步且有总时间预算的（``ssh_collector`` 的常量），
+    多一层轮次状态只会多一份需要维护的失败态。
+
+    凭据不可用（``CredentialUnavailable``）→ 303 带 ``?error=<中文原因>`` 回采集页，
+    而不是 500、也不是静默成功（AGENTS.md §4 第 5 条：面向用户的文案要可操作）。
+    """
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    ips = [asset.ip for asset in host_dao.list_assets(scope, conn, project_id, only_enabled=True)]
+    if not ips:
+        return RedirectResponse(
+            f"/projects/{project_id}/monitoring/collect?error="
+            f"{quote('该项目没有已启用的主机：请先在主机监控页添加并启用主机')}",
+            status_code=303,
+        )
+
+    try:
+        # 与手动采集/定时采集共用同一把锁（`host_metrics` 没有唯一索引兜底）。
+        # 这里**阻塞获取**：用户点了按钮就该等结果，而不是被静默跳过。
+        with host_collect.COLLECTION_LOCK:
+            outcomes = host_collect.collect_hosts(scope, conn, project_id, ips)
+    except host_collect.CredentialUnavailable as exc:
+        return RedirectResponse(
+            f"/projects/{project_id}/monitoring/collect?error={quote(str(exc))}",
+            status_code=303,
+        )
+
+    ok_hosts = sum(1 for outcome in outcomes if outcome.ok)
+    saved = sum(outcome.metrics_saved for outcome in outcomes)
+    audit_dao.record(
+        conn,
+        action="collect_host_metrics",
+        user_id=user.id,
+        object_type="batch_hosts",
+        object_id="",
+        project_id=project_id,
+        # 只记计数：**不记**凭据、不记指标原文（与页面上的「立即采集」同口径）
+        detail={"hosts": len(outcomes), "ok_hosts": ok_hosts, "metrics_saved": saved},
+        ip=deps.client_ip(request),
+    )
+    return RedirectResponse(
+        f"/projects/{project_id}/monitoring/collect?error=&ok={ok_hosts}"
+        f"&short={len(outcomes) - ok_hosts}",
+        status_code=303,
     )
 
 
@@ -1423,14 +1514,24 @@ def _collect_page(
 def collect_page(
     request: Request,
     project_id: str,
+    error: str = "",
+    ok: str = "",
+    short: str = "",
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
-    """手动触发采集的页面（``EDIT_PROJECT``）。"""
+    """手动触发采集的页面（``EDIT_PROJECT``）。
+
+    ``error`` 由「主机巡检」一键采集的 303 回跳带回来（凭据缺失/不可用等中文原因）；
+    ``ok`` / ``short`` 是一键采集的计数（显示"采集完成：成功 N 台 · 未能采全 M 台"）。
+    """
     project = projects_dao.get(scope, conn, project_id)
     if project is None:
         return _not_found(request)
-    return _collect_page(request, conn, scope, project)
+    message = ""
+    if ok or short:
+        message = f"采集完成：成功 {ok or '0'} 台 · 未能采全 {short or '0'} 台"
+    return _collect_page(request, conn, scope, project, error=error, message=message)
 
 
 @router.post("/projects/{project_id}/monitoring/collect", dependencies=_REQUIRE_EDIT)

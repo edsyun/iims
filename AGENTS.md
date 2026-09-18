@@ -146,7 +146,11 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
    `collector/ssh_collector.py` 定义一处**（命令由它生成、页面红牌也读它），
    **不要**再加进 `core/config.py`。
    主机的**启用/停用**是服务端事实（`host_assets.enabled`）：停用 = 不采集、不进报告、
-   不计入磁盘告警，但历史数据保留（采集端还会再挡一次，不靠"页面不勾"）。SSH 凭据是
+   不计入磁盘告警，但历史数据保留（采集端还会再挡一次，不靠"页面不勾"）。**项目页的「主机巡检」
+   卡片**（S3+）是"一键采集全部**已启用**主机"的入口（`POST /projects/{id}/monitoring/collect-all`，
+   权限与既有采集一致 = `EDIT_PROJECT`）：采完 303 回采集页看逐台明细；卡片摘要按
+   **已落库的事实**算——"成功 N 台" = 最近一次采集写下了全部 13 个指标的已启用主机
+   （`host_metrics` 只存成功的指标，所以**查不到"哪台失败了"**，失败明细只在采集页的返回值里）。SSH 凭据是
    **两级回退**（`host_credential` 项目默认 + `host_credential_override` 主机级稀疏覆盖，
    覆盖的密文 AAD 绑 ip）；覆盖坏掉时**不回退**——那会以错误身份登录，比直接失败更糟。
    SSH **端口**（v8 起）**两级都有**（`host_credential` 项目默认 + `host_credential_override`

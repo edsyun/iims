@@ -1598,3 +1598,25 @@ git commit -m "docs: 标记 executor 已实现并回修 S3 设计的连接/落�
 回归用例（都在 `tests/test_server_inspection.py`）：`test_write_report_renders_db_checks_section`
 （真 `DbInspectionReport` 走真渲染）、`test_db_run_report_download_contains_db_section`、
 `test_http_and_db_reports_do_not_overwrite_each_other`。两条坑一并记进 `docs/dev/pitfalls.md` §7.3。
+
+---
+
+## Task 10（新增）：项目页「主机巡检」卡片（一键采集全部已启用主机）—— ✅ 已完成
+
+用户要求：项目主页「数据库巡检」下面再加一张「主机巡检」。三个形态问题当面确认后：
+**一键采集全部已启用主机** / 摘要 = **上次采集时间 + 成功·未能采全台数** / 权限 = **与既有采集一致（`EDIT_PROJECT`）**。
+
+- 新路由 `POST /projects/{id}/monitoring/collect-all`（`routes_monitoring.py`）：`check_csrf` →
+  取 `list_assets(only_enabled=True)` → 共用 `COLLECTION_LOCK` **阻塞**采集 → 审计
+  （`collect_host_metrics`，只记计数）→ **303 回采集页**看逐台明细
+  （`?ok=N&short=M`；凭据不可用 → `?error=<中文原因>`，采集页已有 `alert error/message` 块）。
+  **不做**后台线程/进度轮询：主机采集本身同步且有总时间预算，多一层轮次状态只是多一份要维护的失败态。
+- 卡片（`_run_status_macro.html::host_card`，`csrf_token` **显式传参**——宏看不到调用方上下文）：
+  主按钮「立即巡检」+ 次入口「采集详情」（去 `/monitoring/collect` 挑单台）；无权限时给出说明。
+- 摘要口径（`routes_projects._host_collect_summary`，**一条 SQL**，不按台数线性放大查询）：
+  只统计**已启用**主机；**成功** = 最近一次采集写下了全部 `TOTAL_METRICS`（13）个指标；
+  其余算"未能采全"；从没采过的单列一台数。**这是数据决定的边界**：`host_metrics` 只存成功的
+  指标（失败不落库），所以页面**给不出**"哪台失败了"——逐台原因去采集页看。
+- 测试基建：写路由清单 +`/monitoring/collect-all`、`_form_for` 加空表单；项目页"按钮数"断言
+  2 → 3；冒烟加 4 项（卡片存在、页面 token 非空、303 带计数、采集页显示完成/原因），
+  采集器换成假实现（**绝不真连 SSH**）。

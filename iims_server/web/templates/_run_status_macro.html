@@ -36,3 +36,35 @@
   {% endif %}
 </section>
 {% endmacro %}
+
+{# 主机巡检卡片：与上面两张巡检卡片同构，但数据源不是 `inspection_run` 而是 `host_metrics`
+   （主机采集是同步编排、没有轮次表；摘要口径见 `routes_projects._host_collect_summary`）。
+   `csrf_token` 同样**必须显式传参**——导入的宏看不到调用方上下文。 #}
+{% macro host_card(endpoint, detail_href, summary, can_collect, csrf_token) %}
+<section class="card">
+  <h2>主机巡检</h2>
+  <p class="muted">
+    对项目下全部<strong>已启用</strong>主机采集 13 个 OS 指标（停用的主机跳过；
+    要挑单台采集请点「采集详情」）。
+  </p>
+  {% if can_collect %}
+  <form method="post" action="{{ endpoint }}" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn primary">立即巡检</button>
+    <a class="btn" href="{{ detail_href }}">采集详情</a>
+  </form>
+  {% else %}
+  <p class="muted">你在该项目里的角色没有主机采集权限。</p>
+  {% endif %}
+
+  {% if summary.hosts %}
+  <p class="muted">
+    上次采集：{{ summary.latest_at or '—' }} ·
+    成功 {{ summary.ok }} 台{% if summary.short %} · 未能采全 {{ summary.short }} 台{% endif %}
+    {% if summary.never %}· 还没采集过 {{ summary.never }} 台{% endif %}
+  </p>
+  {% else %}
+  <p class="muted">该项目还没有已启用的主机。</p>
+  {% endif %}
+</section>
+{% endmacro %}

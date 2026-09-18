@@ -204,9 +204,63 @@ def _detail_page(
             project_id=project.slug,
             roles=_roles(request),
         ),
+        # 主机巡检卡片：一键采集全部已启用主机的权限与既有采集路由**同门槛**（EDIT_PROJECT）。
+        can_collect_hosts=rbac.can(
+            request.state.user,
+            rbac.Capability.EDIT_PROJECT,
+            project_id=project.slug,
+            roles=_roles(request),
+        ),
+        host_summary=_host_collect_summary(conn, project.slug),
         error=error,
         message=message,
     )
+
+
+def _host_collect_summary(conn: sqlite3.Connection, slug: str) -> dict:
+    """主机巡检卡片的摘要：上次采集时间 + 成功/未能采全/从未采集的台数。
+
+    **口径只能落在已落库的事实上**：`host_metrics` 只存**成功**的指标（失败的只进采集
+    返回值，不落库 ⇒ "哪台失败了"在这里查不到）。所以"成功"= 已启用主机里最近一次采集
+    写下了**全部 13 个**指标（``host_collect.TOTAL_METRICS``）的那几台；其余统一算
+    "未能采全"，逐台明细去采集页看。停用主机不计入（停用 = 不纳入巡检范围）。
+
+    一条 SQL（关联子查询取每台主机最近一次采集时间）而不是 N 条查询：主机数没有上限，
+    页面渲染不该按台数线性放大 SQL 次数。
+    """
+    from .. import host_collect
+
+    total = host_collect.TOTAL_METRICS
+    rows = conn.execute(
+        """
+        SELECT COUNT(*) AS hosts,
+               COUNT(latest) AS collected,
+               MAX(latest) AS latest_at,
+               COALESCE(SUM(CASE WHEN n = ? THEN 1 ELSE 0 END), 0) AS ok
+        FROM (
+            SELECT a.ip,
+                   (SELECT MAX(m.collected_at) FROM host_metrics m
+                     WHERE m.scope = a.scope AND m.ip = a.ip) AS latest,
+                   (SELECT COUNT(*) FROM host_metrics m
+                     WHERE m.scope = a.scope AND m.ip = a.ip
+                       AND m.collected_at = (SELECT MAX(m2.collected_at) FROM host_metrics m2
+                                              WHERE m2.scope = a.scope AND m2.ip = a.ip)) AS n
+              FROM host_assets a
+             WHERE a.scope = ? AND a.enabled = 1
+        )
+        """,
+        (total, slug),
+    ).fetchone()
+    hosts = int(rows["hosts"] or 0)
+    collected = int(rows["collected"] or 0)
+    ok = int(rows["ok"] or 0)
+    return {
+        "hosts": hosts,
+        "ok": ok,
+        "short": collected - ok,
+        "never": hosts - collected,
+        "latest_at": rows["latest_at"],
+    }
 
 
 def _latest_run(scope: Scope, conn: sqlite3.Connection, slug: str, kind: str):

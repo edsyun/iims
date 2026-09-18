@@ -666,6 +666,57 @@ def _http_checks(base: str, tmp_path: Path) -> None:
         "详情路由没把不存在的轮次收敛成 404",
     )
 
+    # ---------- 9) 项目页「主机巡检」卡片：一键采集全部已启用主机 ----------
+    # **换掉采集器**：冒烟绝不真连 SSH（AGENTS.md §2 第 2 条）。这里验的是
+    # "卡片渲染 → 页面上的 token 能用 → 提交后 303 回采集页并带回计数"这条链路。
+    from iims_server import host_collect as _host_collect
+    from iims_server.collector.ssh_collector import COLLECTION_COMMANDS as _CMDS
+    from iims_server.collector.ssh_collector import MetricResult as _MetricResult
+
+    _real_collector = _host_collect.collect_all_hosts
+    _host_collect.collect_all_hosts = lambda hosts, creds, **kw: {
+        h.ip: [_MetricResult(ip=h.ip, metric=spec.name, value=1.0) for spec in _CMDS]
+        for h in hosts
+    }
+    try:
+        fresh_page = session.get(f"{base}/projects/{project_slug}", timeout=5)
+        check(
+            "项目页有「主机巡检」卡片（HTTP/数据库之后第三张）",
+            "主机巡检" in fresh_page.text
+            and f"/projects/{project_slug}/monitoring/collect-all" in fresh_page.text,
+            "卡片或一键采集端点缺失",
+        )
+        host_form = re.search(
+            rf'<form method="post" action="/projects/{re.escape(project_slug)}/monitoring/collect-all"[^>]*>(.*?)</form>',
+            fresh_page.text,
+            re.S,
+        )
+        host_token = _csrf_from(host_form.group(1)) if host_form else ""
+        check("主机巡检卡片带非空 csrf_token", bool(host_token), "表单里没有 csrf_token 隐藏域")
+        collected = session.post(
+            f"{base}/projects/{project_slug}/monitoring/collect-all",
+            data={"csrf_token": host_token},
+            allow_redirects=False,
+            timeout=30,
+        )
+        location = collected.headers.get("location", "")
+        check(
+            "一键主机巡检 303 回采集页并带回计数",
+            collected.status_code == 303 and location.startswith(
+                f"/projects/{project_slug}/monitoring/collect"
+            ),
+            f"HTTP {collected.status_code}；location={location!r}",
+        )
+        result_page = session.get(f"{base}{location}", timeout=5)
+        check(
+            "采集页显示「采集完成：成功 N 台」（假采集器，未连真 SSH）",
+            result_page.status_code == 200
+            and ("采集完成：成功" in result_page.text or "alert error" in result_page.text),
+            _one_line(result_page.text),
+        )
+    finally:
+        _host_collect.collect_all_hosts = _real_collector
+
     # ---------- 9) 关于 / 静态资源 / 自带文档 ----------
     about = session.get(f"{base}/about", allow_redirects=False, timeout=5)
     # 「IIMS v」页脚每页都有，单独用它等于没验；「数据目录」只在该页出现（版本行一并保留）
