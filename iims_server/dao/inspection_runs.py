@@ -1,0 +1,136 @@
+# iims_server/dao/inspection_runs.py
+"""inspection_run 表 DAO（S3 巡检执行器）。
+
+约束（与既有 DAO 同款）：
+- **读函数**（``get`` / ``latest_completed``）：``scope`` 是第一个位置参数且无默认值
+  （``tests/test_server_memberships.py`` 的元用例遍历整个 ``dao/`` 钉住它）。
+- **写函数**（``create`` / ``mark_skipped`` / ``update_progress`` / ``request_stop`` /
+  ``mark_orphan_fail``）：**不接 scope**——调用方是执行器或调度器（已经内部许可）；
+  路由层直连 DB 写本表的场景**不存在**（设计 §5.0 "唯一路径"）。
+
+行级过滤语义：``get`` 越权 → ``PermissionError``（继承自 ``Scope.allows`` 的拒绝；
+路由层已有"越权 → 404"的统一处理器，与 TargetNotFoundError 同款对外字节一致）。
+
+库细节：``inspection_run.project_slug`` 是 slug（FK → ``project(slug)``）；
+``triggered_by`` 是 username（FK → ``user.username``，与现有 audit 同款）。
+"""
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timedelta
+
+from .. import db
+from ..models import now_text
+from .scope import Scope
+
+__all__ = [
+    "create",
+    "mark_skipped",
+    "update_progress",
+    "request_stop",
+    "get",
+    "latest_completed",
+    "list_stuck",
+    "mark_orphan_fail",
+]
+
+
+#: 启动期判定 "running 行是否成了孤儿" 的窗口（与 host_collect 心跳 15min 对齐）
+_STUCK_AFTER = timedelta(minutes=15)
+
+
+def create(slug: str, kind: str, triggered_by: str, *,
+           conn: sqlite3.Connection) -> int:
+    """INSERT 一行 status='running'；返回 run_id。"""
+    with db.transaction(conn):
+        cur = conn.execute(
+            "INSERT INTO inspection_run(project_slug, kind, triggered_by, "
+            "started_at, status) VALUES (?,?,?,?, 'running')",
+            (slug, kind, triggered_by, now_text()),
+        )
+        return int(cur.lastrowid)
+
+
+def mark_skipped(run_id: int, skip_reason: str, *,
+                 conn: sqlite3.Connection) -> None:
+    """同行的 UPDATE：status='skipped' + skip_reason + finished_at。
+
+    仅当行仍处于 ``running`` 时才更新——防御性：避免重入罕见竞态下被覆盖。
+    """
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE inspection_run SET status='skipped', finished_at=?, "
+            "skip_reason=? WHERE id=? AND status='running'",
+            (now_text(), skip_reason, run_id),
+        )
+
+
+def update_progress(run_id: int, done: int, total: int, *,
+                    conn: sqlite3.Connection) -> None:
+    """进度更新；不动 finished_at。"""
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE inspection_run SET progress_done=?, progress_total=? "
+            "WHERE id=? AND status='running'",
+            (done, total, run_id),
+        )
+
+
+def request_stop(run_id: int, *, conn: sqlite3.Connection) -> None:
+    """置 stop_requested=1；不动 status（status 由 worker 协同改写）。"""
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE inspection_run SET stop_requested=1 "
+            "WHERE id=? AND status='running'",
+            (run_id,),
+        )
+
+
+def get(scope: Scope, run_id: int, *,
+       conn: sqlite3.Connection) -> sqlite3.Row:
+    """按 scope 过滤：用户 scope 不含该项目 → ``PermissionError``（路由转 404）。
+
+    行不存在时也抛 ``PermissionError``——与 TargetNotFoundError 同款，避免"存在性 oracle"。
+    """
+    row = conn.execute(
+        "SELECT * FROM inspection_run WHERE id=?", (run_id,),
+    ).fetchone()
+    if row is None:
+        raise PermissionError(f"run_id={run_id} 不存在")
+    if not scope.allows(row["project_slug"]):
+        raise PermissionError(f"run_id={run_id} 不在可见范围")
+    return row
+
+
+def latest_completed(scope: Scope, slug: str, *,
+                     conn: sqlite3.Connection) -> sqlite3.Row | None:
+    """项目页摘要用：该项目最近一条 ``status IN ('ok','fail')`` 的轮次；``LIMIT 1``。
+
+    用 ``scope.require`` 走标准防御；越权 → ``PermissionError``。
+    """
+    scope.require(slug)
+    return conn.execute(
+        "SELECT * FROM inspection_run WHERE project_slug=? "
+        "AND status IN ('ok','fail') ORDER BY started_at DESC LIMIT 1",
+        (slug,),
+    ).fetchone()
+
+
+def list_stuck(*, conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """启动期清理：``status='running' AND started_at < now - 15min``。"""
+    cutoff = (datetime.now() - _STUCK_AFTER).astimezone().isoformat(timespec="seconds")
+    return list(conn.execute(
+        "SELECT * FROM inspection_run WHERE status='running' "
+        "AND started_at < ?",
+        (cutoff,),
+    ).fetchall())
+
+
+def mark_orphan_fail(run_id: int, *, conn: sqlite3.Connection) -> None:
+    """启动期把孤儿 running 行改写成 ``status='fail'``；不留 report_path。"""
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE inspection_run SET status='fail', finished_at=?, "
+            "report_path=NULL WHERE id=? AND status='running'",
+            (now_text(), run_id),
+        )

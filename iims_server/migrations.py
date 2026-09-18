@@ -305,13 +305,63 @@ ALTER TABLE project ADD COLUMN schedule_last_error TEXT NOT NULL DEFAULT '';
 #: v7：主机级 SSH 端口（S5 后续）
 #:
 #: 设计要点：
-#: - **只给 `host_credential_override` 加**：项目级默认保留 22 不变（用户决议"端口只在本机覆盖
-#:   里改"），范围 1-65535 由路由层校验；列存**整数**而不是字符串，下游采集器直接转 int 传 paramiko。
+#: - 给 `host_credential_override` 加端口，范围 1-65535 由路由层校验；列存**整数**而不是
+#:   字符串，下游采集器直接转 int 传 paramiko。
 #: - `DEFAULT 22` 是刻意的：升级瞬间既有覆盖行自动拿到默认端口（不会"没端口采不动"）。
-#: - 与 password_enc / key_path_enc 不同：**端口不是秘密**，不加密、不进 AAD。`host_credential`
-#:   沿用 SSH 22 默认值（不动这张表），需要改端口的少数机器在本机覆盖里改。
+#: - 与 password_enc / key_path_enc 不同：**端口不是秘密**，不加密、不进 AAD。
+#: - 当时的决议是"端口只在本机覆盖里改"、项目级默认保持 22；**v8 已推翻该决议**
+#:   （项目级也要能改端口），见 `_M0008_HOST_CREDENTIAL_PORT`。端口现在**两级回退**：
+#:   项目级是默认值，主机级覆盖可逐台覆盖。
 _M0007_HOST_OVERRIDE_PORT = """
 ALTER TABLE host_credential_override ADD COLUMN port INTEGER NOT NULL DEFAULT 22;
+"""
+
+
+#: v8：项目级 SSH 端口（S5 后续）
+#:
+#: 设计要点：
+#: - 给 **项目级默认** `host_credential` 也加端口（v7 只加了主机级覆盖，用户在项目级凭据卡上
+#:   找不到端口入口）：语义与 v7 的覆盖端口**完全对称**——范围 1-65535、路由层校验、存整数、
+#:   不加密不进 AAD。生效端口 = 主机级覆盖非空时用覆盖端口，否则用项目级端口（两级回退）。
+#: - `DEFAULT 22` 是刻意的：升级瞬间既有项目级行自动拿到 22（不会"没端口采不动"）。
+#: - `from_row` 仍保留 `"port" in row.keys()` 的防御式判断（旧库/旧测试夹具可能没有该列）。
+_M0008_HOST_CREDENTIAL_PORT = """
+ALTER TABLE host_credential ADD COLUMN port INTEGER NOT NULL DEFAULT 22;
+"""
+
+
+#: v9：HTTP+DB 巡检轮次表（S3 执行器）
+#:
+#: 设计要点：
+#: - `inspection_run` 是服务端"手动巡检"的主表：每点一次「立即巡检」插一行，worker
+#:   后台线程更新 status / progress / report_path。
+#: - `status='running'` 的行 15 分钟没动（心跳窗口）即成孤儿——lifespan 启动期改写成
+#:   'fail'。参考 `host_collect` 心跳语义（v1.0 设计 §2 D14）。
+#: - 进度更新（`progress_done` / `progress_total`）只 UPDATE 这两列，不动 finished_at，
+#:   避免"还在跑"被显示成"已完成"。
+#: - `report_path` 是**项目级相对路径**（`reports/<slug>/<项目名>_<当地日>.html`），
+#:   存相对路径而非绝对路径：数据目录迁移后报告链接仍有效。
+#: - `triggered_by` 是 username（FK → `user.username`，与 audit 同款；user 被删除时
+#:   `ON DELETE RESTRICT` 保护历史记录不丢上下文）。
+_M0009_INSPECTION_RUN = """
+CREATE TABLE IF NOT EXISTS inspection_run (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_slug    TEXT    NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    kind            TEXT    NOT NULL CHECK(kind IN ('http','db')),
+    triggered_by    TEXT    NOT NULL REFERENCES user(username) ON DELETE RESTRICT,
+    started_at      TEXT    NOT NULL,
+    finished_at     TEXT,
+    status          TEXT    NOT NULL CHECK(status IN (
+        'running','ok','fail','stopped','skipped'
+    )),
+    progress_done   INTEGER NOT NULL DEFAULT 0,
+    progress_total  INTEGER NOT NULL DEFAULT 0,
+    stop_requested  INTEGER NOT NULL DEFAULT 0,
+    report_path     TEXT,
+    skip_reason     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_inspection_run_project
+    ON inspection_run(project_slug, started_at DESC);
 """
 
 
@@ -327,6 +377,16 @@ MIGRATIONS: tuple[Migration, ...] = (
     ),
     Migration(6, "schedule", _wrap(6, "schedule", _M0006_SCHEDULE)),
     Migration(7, "host_override_port", _wrap(7, "host_override_port", _M0007_HOST_OVERRIDE_PORT)),
+    Migration(
+        8,
+        "host_credential_port",
+        _wrap(8, "host_credential_port", _M0008_HOST_CREDENTIAL_PORT),
+    ),
+    Migration(
+        9,
+        "inspection_run",
+        _wrap(9, "inspection_run", _M0009_INSPECTION_RUN),
+    ),
 )
 
 #: 本程序支持的最高 schema 版本（降级保护用它比对）
