@@ -417,3 +417,18 @@ def test_monitoring_page_has_the_weekly_export_form(
     page = server_client.get(f"/projects/{server_project.slug}/monitoring")
     assert f'action="/projects/{server_project.slug}/monitoring/weekly-report"' in page.text
     assert "导出周报（Excel）" in page.text
+
+
+def test_weekly_report_route_reports_a_missing_template_as_a_chinese_error(
+    server_client, server_project, server_admin, login, monkeypatch
+):
+    """模板缺失（打包漏了 package-data）⇒ **500 + 中文原因**，绝不 200 一个坏文件。"""
+    from iims_server.reporter import xlsx_weekly
+
+    _login_admin(login)
+    monkeypatch.setattr(xlsx_weekly, "TEMPLATE_PATH", xlsx_weekly.TEMPLATE_PATH.parent / "nope.xlsx")
+
+    response = server_client.get(f"/projects/{server_project.slug}/monitoring/weekly-report")
+
+    assert response.status_code == 500
+    assert "模板缺失" in response.text

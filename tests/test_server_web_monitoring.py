@@ -2710,6 +2710,27 @@ def test_monitoring_report_does_not_alert_on_a_partition_below_the_tiered_line()
     assert "异常分区告警" not in html, "不该为警戒档的分区出告警段"
 
 
+def test_monitoring_report_keeps_only_the_note_when_no_partition_alert_remains():
+    """一条告警都没有、但有读不懂的行 ⇒ 只留说明，不挂"异常分区告警"标题（空列表配告警标题是误导）。"""
+    from iims_server.reporter.html_report import generate_monitoring_report
+
+    html = generate_monitoring_report(
+        "演示项目",
+        [
+            {
+                "asset": {"ip": _IP, "type": "应用服务器", "environment": "腾讯云", "notes": ""},
+                "summary": {
+                    "disk_capacity_tb": 2.0,
+                    "disk_usage": 10.0,
+                    "over_80_partitions": "/dev/vdb 不是一条能解析的 df 行",
+                },
+            }
+        ],
+    )
+    assert "异常分区告警" not in html
+    assert "个分区行无法解析" in html
+
+
 def test_monitoring_report_usage_class_is_tiered():
     """统一规则：**单指标颜色 = `host_verdict` 对该指标的定级**（bad→红、watch→琥珀、ok→青）。
 

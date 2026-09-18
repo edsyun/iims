@@ -391,6 +391,12 @@ def _generate_partition_alerts(host_summaries: list[dict[str, Any]]) -> str:
         return ""
 
     note = f"<p class=\"muted\">{unparsed} 个分区行无法解析，未计入本表。</p>" if unparsed else ""
+
+    if not alerts:
+        # 一条告警都没有时**不挂**"异常分区告警"标题：标题 + 空 `<ul>` 是误导（警戒档不是异常）。
+        # 只有读不懂的畸形行仍要如实说明——那是需要被看见的信息。
+        return note
+
     return f"""
         <h2>三、异常分区告警（按容量分档：&gt;1T 主机 {DISK_WARN_PERCENT_LARGE}%、其余 {DISK_WARN_PERCENT}%）</h2>
         <ul class="alert-list">
