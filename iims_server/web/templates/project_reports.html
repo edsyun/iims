@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}历史报告 · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>历史报告</h1>
+<p class="muted">
+  项目：<a href="/projects/{{ project.slug }}">{{ project.name }}</a> ·
+  <a href="/projects/{{ project.slug }}/targets">HTTP 检查项</a> ·
+  <a href="/projects/{{ project.slug }}/monitoring">主机监控</a>
+</p>
+
+<section class="card">
+  <h2>按日归档的报告</h2>
+  <p class="muted">
+    这里只列**认得出日期**的报告（桌面端迁移过来的历史报告就是这种命名，整目录拷进
+    <span class="mono">reports/{{ project.slug }}/</span> 即可）。每天一份、当天重跑会覆盖；
+    想看**某一轮**的原始结果请到那一轮的详情页下载（每轮的报告单独留存、不会被覆盖）。
+  </p>
+  {% if reports %}
+  <table class="table">
+    <thead>
+      <tr><th>日期</th><th>文件</th><th>大小</th><th>操作</th></tr>
+    </thead>
+    <tbody>
+      {% for report in reports %}
+      <tr>
+        <td class="mono">{{ report.date }}</td>
+        <td class="mono">{{ report.name }}</td>
+        <td class="muted">{{ report.size_kb }} KB</td>
+        <td><a href="/projects/{{ project.slug }}/reports/{{ report.name | urlencode }}">下载</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">该项目还没有按日归档的历史报告。</p>
+  {% endif %}
+</section>
+{% endblock %}

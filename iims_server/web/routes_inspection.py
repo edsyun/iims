@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse,
 
 from .. import executor, paths, rbac
 from ..dao import audit as audit_dao
+from ..dao import projects as projects_dao
 from ..dao.scope import Scope
 from ..models import User
 from . import deps
@@ -32,6 +33,8 @@ __all__ = ["router"]
 router = APIRouter()
 
 _REQUIRE_RUN = [Depends(deps.require_project(rbac.Capability.RUN_INSPECTION))]
+#: 项目作用域页面（路径里有 `project_id`）用得上；`/runs/*` **不能**用它（见下面说明）。
+_REQUIRE_VIEW = [Depends(deps.require_project(rbac.Capability.VIEW_REPORTS))]
 #: ⚠️ ``/runs/*`` 上**不能**挂 ``deps.require_project(...)``：它只从 ``request.path_params``
 #: 取 ``project_id``，这些路径里没有这个参数 → 依赖解析期抛 ``RuntimeError``（→500），
 #: 而不是 404。``/runs/*`` 的授权一律走 :func:`_visible_run`（先查行、再用
@@ -97,6 +100,112 @@ def stop_run(
     except executor.RunNotStoppableError as exc:
         return PlainTextResponse(str(exc), status_code=409)
     return RedirectResponse(f"/runs/{run_id}", status_code=303)
+
+
+# ---------- 历史报告（只读） ----------
+
+
+def list_archived_reports(slug: str) -> list[dict]:
+    """项目报告目录里的**按日历史报告**（新版/旧版命名都认）。
+
+    只列**认得出日期**的 ``.html``：`report_date_of()` 认 ``<项目名>_<日期>.html``（新）与
+    ``<日期>.html``（旧，桌面端拷过来的就是这种）。刻意**不**列每轮重建的那份
+    （``..._run<id>.html``，它挂在轮次详情页上）与随手丢进去的其它文件。
+
+    排序按日期**倒序**（最新的在最上面）；同一日期时按文件名稳定排序。
+    """
+    from pathlib import Path
+
+    from iims.core.report import report_date_of
+
+    directory = paths.reports_dir() / slug
+    if not directory.is_dir():
+        return []
+    items: list[dict] = []
+    for path in sorted(directory.glob("*.html")):
+        date = report_date_of(path.name)
+        if date is None:
+            continue
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        items.append(
+            {
+                "name": path.name,
+                "date": date.strftime("%Y-%m-%d"),
+                "size_kb": max(1, round(size / 1024)),
+            }
+        )
+    items.sort(key=lambda item: (item["date"], item["name"]), reverse=True)
+    return items
+
+
+@router.get("/projects/{project_id}/reports", dependencies=_REQUIRE_VIEW)
+def project_reports(
+    request: Request,
+    project_id: str,
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """项目的**历史报告**列表（只读）。
+
+    为什么需要：桌面端迁移过来的历史报告是按 ``reports/<slug>/`` 整目录拷的（v1.0 §10），
+    没有这个页面它们在服务端**看不见**——只能去服务器上翻目录。
+    """
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+    return render(
+        request,
+        "project_reports.html",
+        active="projects",
+        project=project,
+        reports=list_archived_reports(project.slug),
+    )
+
+
+@router.get("/projects/{project_id}/reports/{filename}", dependencies=_REQUIRE_VIEW)
+def download_archived_report(
+    request: Request,
+    project_id: str,
+    filename: str,
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """下载/预览**某一份历史报告**。
+
+    ``filename`` 是用户可控字符串 ⇒ 一律走 :func:`_contained_report_file` 的包含性校验
+    （越界、不存在、非普通文件都 404，不泄露路径细节）。文件名里的中文按 RFC 5987 编码。
+    """
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    target = _contained_report_file(f"reports/{project.slug}/{filename}")
+    if target is None:
+        return PlainTextResponse("报告文件不存在或不可访问", status_code=404)
+
+    audit_dao.record(
+        conn,
+        action="download_report",
+        user_id=user.id,
+        object_type="project",
+        object_id=project.slug,
+        project_id=project.slug,
+        detail={"kind": "archived", "rebuilt": False},
+        ip=deps.client_ip(request),
+    )
+    ascii_name = target.name.encode("ascii", "ignore").decode("ascii") or "report.html"
+    disposition = (
+        f'attachment; filename="{ascii_name}"; filename*=UTF-8''{quote(target.name)}'
+    )
+    return FileResponse(
+        target,
+        media_type="text/html",
+        headers={"content-disposition": disposition},
+    )
 
 
 # ---------- 详情 / 轮询 / 报告 ----------
@@ -165,6 +274,34 @@ def run_status_json(
     }
 
 
+def _not_found(request: Request):
+    """统一 404 页（与 `routes_projects` 同款：越权/不存在字节一致）。"""
+    response = render(request, "404.html")
+    response.status_code = 404
+    return response
+
+
+def _contained_report_file(rel_path: str):
+    """把库里的**相对**报告路径解析成绝对文件，并校验它落在报告根之内。
+
+    两条硬要求（两处下载共用这一份实现，安全逻辑绝不复制）：
+
+    1. **包含性校验**：``rel_path`` 是不可信字符串，解析后必须落在 ``paths.reports_dir()``
+       之内，否则一个被篡改的路径（``../../etc/passwd``）会变成任意文件读取；
+    2. **存在性先判**：``not target.is_file()`` 必须放在前面用 ``or`` 连——目标不是普通文件时
+       （例如指向报告根目录本身）``root in target.parents`` 为假，先判存在性才不会漏。
+
+    返回 ``Path | None``；``None`` = 不可用（调用方转 404，不泄露路径细节）。
+    """
+    if not rel_path:
+        return None
+    root = paths.reports_dir().resolve()
+    target = (paths.data_dir() / rel_path).resolve()
+    if not target.is_file() or root not in target.parents:
+        return None
+    return target
+
+
 @router.get("/runs/{run_id}/report", response_class=FileResponse)
 def download_run_report(
     request: Request,
@@ -216,11 +353,8 @@ def download_run_report(
     if not report_path:
         return PlainTextResponse("该轮次没有报告（已停止或执行失败）", status_code=404)
 
-    root = paths.reports_dir().resolve()
-    target = (paths.data_dir() / report_path).resolve()
-    # 注意 `not target.is_file()` **必须**放在前面用 `or` 连：目标不是普通文件时
-    # （例如指向报告根目录本身）`root in target.parents` 为假，先判存在性才不会漏。
-    if not target.is_file() or root not in target.parents:
+    target = _contained_report_file(report_path)
+    if target is None:
         # 库里记着路径但盘上没有 / 路径越界：都当「报告不可用」，不泄露路径细节。
         return PlainTextResponse("报告文件不存在或不可访问", status_code=404)
 

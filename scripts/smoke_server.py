@@ -716,6 +716,29 @@ def _http_checks(base: str, tmp_path: Path) -> None:
         "卡片或采集详情入口缺失",
     )
 
+    # ---------- 9c) 历史报告（只读页 + 下载某一份） ----------
+    reports_page = session.get(f"{base}/projects/{project_slug}/reports", timeout=5)
+    check(
+        "历史报告页 200 且列出按日归档的报告",
+        reports_page.status_code == 200
+        and "历史报告" in reports_page.text
+        and ".html" in reports_page.text,
+        f"HTTP {reports_page.status_code}",
+    )
+    # 一键巡检会写一份按日报告 ⇒ 列表里至少有一条；取第一条去下载
+    archive = re.search(r'/projects/[^"]+/reports/([^"]+\.html)', reports_page.text)
+    check(
+        "历史报告下载 200（按文件名取回那份归档）",
+        archive is not None
+        and session.get(f"{base}{archive.group(0)}", timeout=5).status_code == 200,
+        f"匹配到：{archive.group(0) if archive else None}",
+    )
+    # 路径穿越必须被挡（借它读报告目录之外的文件是安全缺陷）
+    escaped = session.get(
+        f"{base}/projects/{project_slug}/reports/..%2F..%2Fsecret.key", timeout=5
+    )
+    check("历史报告下载挡住路径穿越（404）", escaped.status_code == 404, f"HTTP {escaped.status_code}")
+
     # ---------- 9) 关于 / 静态资源 / 自带文档 ----------
     about = session.get(f"{base}/about", allow_redirects=False, timeout=5)
     # 「IIMS v」页脚每页都有，单独用它等于没验；「数据目录」只在该页出现（版本行一并保留）

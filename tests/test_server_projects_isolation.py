@@ -269,6 +269,8 @@ def secret_world(server_app):
         "instance_id": instance.id,
         "host_ip": SECRET_HOST_IP,
         "run_id": run,
+        # S5：历史报告下载页要一个真实存在的文件名（就是上面那份报告）
+        "report_filename": report_file.name,
     }
 
 
@@ -846,6 +848,11 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     # S3 巡检轮次详情页：必须登记——它渲染轮次状态/进度/报告链接，第 4 条的"响应体不含秘密"
     # 扫描要覆盖它（`project_slug` / `triggered_by` / `report_path` 都在页面上）。
     ("run_detail", "/runs/{run_id}"),
+    # S5 收尾：历史报告只读页（列 `reports/<slug>/` 下的按日报告）+ 下载某一份。
+    # 下载那条也在这里：它的 `render` 只出现在 404 分支（`_not_found`），但页面扫描按
+    # AST 形状判定 ⇒ 必须登记，否则"新页面成为密文扫描盲区"。
+    ("project_reports", "/projects/{slug}/reports"),
+    ("project_report_file", "/projects/{slug}/reports/{filename}"),
 )
 
 #: 第 4 条扫描清单**显式豁免**的页面（键是 :func:`_canonical_route` 后的路径）。
@@ -870,6 +877,8 @@ def _all_get_pages(world: dict, import_token: str) -> list[tuple[str, str]]:
         "{ip}": world["host_ip"],
         # S3：轮次详情页要一个**真实存在**的 run_id（`secret_world` 会造一行）。
         "{run_id}": str(world["run_id"]),
+        # S5 收尾：报告下载要一个**真实存在**的历史报告文件名（`secret_world` 会写一份）
+        "{filename}": world["report_filename"],
     }
     pages = []
     for label, template in _PAGE_TEMPLATES:
@@ -889,9 +898,9 @@ def test_page_scan_list_covers_every_rendering_get_route():
 
     三条断言：
 
-    1. 派生集合非空（实测 **24** 条：home 3 + auth 1 + admin 3 + bundle 2 + projects 2 +
-       targets 3 + instances 3 + 主机监控 6 + S3 巡检轮次 1），防止 glob/AST 失效导致
-       "扫到 0 条也全绿"；
+    1. 派生集合非空（实测 **26** 条：home 3 + auth 1 + admin 3 + bundle 2 + projects 2 +
+       targets 3 + instances 3 + 主机监控 6 + S3 巡检轮次 1 + S5 历史报告 2），防止 glob/AST
+       失效导致"扫到 0 条也全绿"；
     2. **派生 ⊆ 清单 ∪ 豁免**：少一条（且没登记豁免）就红；
     3. **清单 ⊆ 派生**：清单里写了源码中不存在的页面（拼错路径、页面已删）也红——两个方向
        都钉住，清单与源码不可能"看起来一致"地各自漂移。
@@ -961,9 +970,9 @@ def test_no_response_body_ever_contains_a_secret(
     ]
 
     pages = _all_get_pages(secret_world, import_token)
-    # 非空跑护栏：清单实测 23 条（派生 24 条 − 豁免的 /login），探针两路都非空。
-    # S3 起 +1：`run_detail`（`/runs/{run_id}`）也要过密文扫描。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 23, f"页面清单只有 {len(pages)} 条：{pages}"
+    # 非空跑护栏：清单实测 25 条（派生 26 条 − 豁免的 /login），探针两路都非空。
+    # S3 起 +1（`run_detail`）、S5 收尾 +2（历史报告列表 + 下载），都要过密文扫描。
+    assert len(pages) == len(_PAGE_TEMPLATES) == 25, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"
@@ -1479,6 +1488,11 @@ def test_exit_criteria_no_page_nests_forms(server_client, forms_world, label, te
 #: PAGES 覆盖不到、但有独立用例覆盖的 S2 GET 页面（**新增页面必须进 PAGES 或这里**）。
 #: ``_canonical_route`` 见文件开头"源码扫描助手"区（第 4/11/14 条共用同一份）。
 _PAGES_EXCEPTIONS = {
+    _canonical_route("/projects/{project_id}/reports/{filename}"): (
+        "历史报告**下载**不是页面：它只把磁盘文件当附件返回（`render` 只出现在 404 分支）。"
+        "它的路径穿越防护由 tests/test_server_inspection.py::"
+        "test_historical_report_download_refuses_escaping_paths 覆盖。"
+    ),
     _canonical_route("/projects/import/{token}"): (
         "导入预览页需要一个真实上传 token，无法静态渲染；"
         "它的嵌套 form 由 tests/test_server_web_bundle_import.py::"

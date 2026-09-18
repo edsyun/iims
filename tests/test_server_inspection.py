@@ -1352,3 +1352,102 @@ def test_host_card_hidden_without_edit_project(server_client, server_app, route_
     assert "主机巡检" in html
     assert f"/projects/{slug}/monitoring/collect-all" not in html
     assert "没有主机采集权限" in html
+
+
+# ==================== 历史报告只读页（v1.0 S5 收尾） ====================
+#
+# 桌面端历史报告的位置是 `reports/<slug>/<项目名>_<日期>.html`（与 v1.0 §10 的迁移路径一致：
+# 整目录拷过来即可）。服务端此前没有任何"列历史报告"的入口，这一组钉住它。
+
+
+def _archived_report(slug: str, name: str, text: str = "<html><body>历史报告</body></html>"):
+    """在项目报告目录里放一份历史报告文件，返回相对路径。"""
+    path = paths.reports_dir() / slug / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return f"reports/{slug}/{name}"
+
+
+def test_historical_reports_page_lists_dated_reports(
+    server_client, server_app, route_world
+):
+    """列表页只列**认得出日期**的报告（新旧两种命名都认），并显示大小与日期。"""
+    slug = route_world["alpha_slug"]
+    _grant_project_admin_to(server_app, "alice", slug)
+    _archived_report(slug, "甲项目_2026-09-17.html")
+    _archived_report(slug, "2026-09-16.html")                      # 旧命名（无项目名）
+    _archived_report(slug, "甲项目_db_2026-09-15.html")            # DB 那一种（也认得出）
+    _archived_report(slug, "随手放的说明.html")                     # 认不出日期 ⇒ 不列
+    _archived_report(slug, "甲项目_2026-09-14_run7.html")          # 每轮重建的那份 ⇒ 不列
+
+    _login(server_client, "alice")
+    resp = server_client.get(f"/projects/{slug}/reports")
+    assert resp.status_code == 200, resp.text
+    assert "历史报告" in resp.text
+    for name in ("甲项目_2026-09-17.html", "2026-09-16.html", "甲项目_db_2026-09-15.html"):
+        assert name in resp.text, f"列表里少了 {name}"
+    assert "随手放的说明.html" not in resp.text, "认不出日期的文件不该列进历史报告"
+    assert "甲项目_2026-09-14_run7.html" not in resp.text, "每轮重建的报告不该混进按日历史"
+    # 日期列（倒序：最新的在前）
+    assert resp.text.index("2026-09-17") < resp.text.index("2026-09-15")
+
+
+def test_historical_reports_page_is_empty_for_a_fresh_project(
+    server_client, server_app, route_world
+):
+    """一个报告都没有 ⇒ 200 + 中文空态（不是 404、不是 500）。"""
+    slug = route_world["beta_slug"]
+    _grant_project_admin_to(server_app, "bob", slug)
+    _login(server_client, "bob")
+
+    resp = server_client.get(f"/projects/{slug}/reports")
+    assert resp.status_code == 200
+    assert "还没有" in resp.text or "暂无" in resp.text
+
+
+def test_historical_report_download_serves_the_file(server_client, server_app, route_world):
+    """按文件名下载历史报告：200 + 自包含 HTML + 附件名。"""
+    slug = route_world["alpha_slug"]
+    _grant_project_admin_to(server_app, "alice", slug)
+    _archived_report(slug, "甲项目_2026-09-17.html", "<html><body>ARCHIVED-MARK</body></html>")
+
+    _login(server_client, "alice")
+    resp = server_client.get(f"/projects/{slug}/reports/%E7%94%B2%E9%A1%B9%E7%9B%AE_2026-09-17.html")
+    assert resp.status_code == 200, resp.text
+    assert "ARCHIVED-MARK" in resp.text
+    assert ".html" in resp.headers["content-disposition"]
+
+
+def test_historical_report_download_refuses_escaping_paths(
+    server_client, server_app, route_world
+):
+    """路径穿越/不存在的文件名一律 404（**绝不**能借它读报告目录之外的文件）。"""
+    slug = route_world["alpha_slug"]
+    _grant_project_admin_to(server_app, "alice", slug)
+    outside = paths.data_dir() / "secret.txt"
+    outside.write_text("TOP-SECRET", encoding="utf-8")
+
+    _login(server_client, "alice")
+    for name in ("../secret.txt", "..%2Fsecret.txt", "sub/../../secret.txt", "不存在.html"):
+        resp = server_client.get(f"/projects/{slug}/reports/{name}")
+        assert resp.status_code == 404, f"{name} 没被挡：{resp.status_code}"
+        assert "TOP-SECRET" not in resp.text
+
+
+def test_historical_reports_page_requires_view_reports(
+    server_client, server_app, route_world
+):
+    """**可见**项目但角色不够 / 不可见项目 → 404（与其它项目页同口径）。
+
+    刻意用 viewer（看得见项目、有 `VIEW_REPORTS` ⇒ 应当 200）+ bob（看不见 alpha ⇒ 404），
+    两条都钉住；如果只测"bob 打 alpha"，路由就算没实现也是 404，等于假绿。
+    """
+    slug = route_world["alpha_slug"]
+    _grant_viewer_to(server_app, "carol", slug)
+    _login(server_client, "carol")
+    assert server_client.get(f"/projects/{slug}/reports").status_code == 200, (
+        "viewer 有 VIEW_REPORTS，历史报告页应当可看"
+    )
+
+    _login(server_client, "bob")
+    assert server_client.get(f"/projects/{slug}/reports").status_code == 404

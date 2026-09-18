@@ -125,6 +125,11 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
   `IIMS_BASE_URL` 决定通知里的报告链接前缀（留空则用相对路径）。
   监控页/项目页有「发送测试通知」按钮（`POST /projects/{id}/webhook/test`，`EDIT_PROJECT`）——
   通知只在异常时才发，配错的 webhook 平时看不出来，所以要能当场验证。
+  **历史报告只读页**（S5 收尾）在 `routes_inspection.py`：
+  `GET /projects/{id}/reports` 列 `reports/<slug>/` 下**认得出日期**的报告
+  （`report_date_of()` 认 `<项目名>_<日期>.html` 与旧的 `<日期>.html`；每轮重建的
+  `..._run<id>.html` 不列——它挂在轮次详情页上），`GET /projects/{id}/reports/{filename}`
+  按文件名下载（**用户可控路径 ⇒ 一律走 `_contained_report_file()` 的包含性校验**）。
 
 ---
 
