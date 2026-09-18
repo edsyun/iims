@@ -132,20 +132,18 @@ CREATE INDEX inspection_run_project_idx ON inspection_run(project_slug, started_
 
 ## 5. 执行器 `iims_server/executor.py`
 
-### 5.0 连接传递的"唯一路径"
+### 5.0 连接传递的"唯一路径"（**已于 2026-09-18 修正，见文末《实施回修》**）
 
-worker 是 daemon 线程；模块级全局槽（`_LOAD_CONN = ...`）会被
-`tests/conftest.py::autouse _restore_core_path_globals` 在每条用例前后擦写，污染跨用例。
+> ⚠️ **本节原文（`thread._iims_conn` + ContextVar + `_set_load_conn`）实现不出来，已废弃**。
+> 现行为：**worker 自己开一条连接** `db.connect(paths.db_file())`，`finally` 关。
+> 理由与最终口径见文末《实施回修（2026-09-18）》第 1 条。
 
-**确定路径**（不混合别的方式）：
+| 调用方 | 连接来源 |
+| --- | --- |
+| 同步路径：`start_run` / `request_stop` / `runs_dao.create` / `audit_dao.record` | 形参 `conn: sqlite3.Connection`（routes 注入的每请求连接） |
+| 异步路径：worker 线程体及其全部内部助手（`_load_items` / `_write_report` / `_finish` / `_project_name`） | worker **自开** `db.connect(paths.db_file())`，`finally` 关闭 |
 
-| 调用方 | 连接来源 | 备注 |
-| --- | --- | --- |
-| 同步路径：`start_run` / `request_stop` / `runs_dao.create` / `_audit_start` | 形参 `conn: sqlite3.Connection`（routes 注入） | **不走 ContextVar**；同步路径在主线程，conftest 的 autouse 不会跨线程污染，但显式参数更易读且易测 |
-| 异步路径：worker 线程体 | `thread._iims_conn`（`start_run` 在 `thread.start()` 之前赋值），worker 入口 `threading.current_thread()._iims_conn` 取 | 跨线程传递最直白；ContextVar 不会跨线程继承，绕一圈不如直接挂 thread |
-| 异步路径内部：`_load_items` / `_finish_done` / `_finish_stopped` / `_finish_failed` / `_project_name` / `_make_progress_cb` | `ContextVar.get()` | worker 入口把自己 set 进 ContextVar（`conn_token = _LOAD_CONN.set(conn)`），finally `reset` |
-
-**铁律**：模块级**没有** `_LOAD_CONN = None` 这种全局槽；只有 `ContextVar` 与 `thread` 自身的私有属性。
+**铁律**：worker **不碰**请求连接，也**不碰** `INSPECTION_LOCK`（见《实施回修》第 1/2 条）。
 
 ### 5.1 模块级状态（**进程内**）
 
@@ -270,16 +268,13 @@ def _run_core(kind: str, items: list, stop_event: threading.Event):
 ### 5.4 落盘
 
 ```python
-def _write_report(report, project_slug: str, project_name: str) -> str:
-    # project_name 用于报告标题与文件名前缀；
-    # 与桌面端 desktop-ui.md §5 约定一致（文件名 → report_filename()）
-    rel_dir = f"reports/{project_slug}"
-    abs_dir = config.active_root() / rel_dir               # 现值读取，符合 §2 第 5 条
-    abs_dir.mkdir(parents=True, exist_ok=True)
-    filename = report.report_filename(project_name=project_name)
-    abs_path = abs_dir / filename
-    report.write_report(abs_path)                           # 复用 core API
-    return f"{rel_dir}/{filename}"                          # 写库用相对路径
+def _write_report(result, slug: str, project_name: str) -> str:
+    # ⚠️ 报告对象**没有** report_filename()/write_report() 方法：真实 API 是
+    # `iims.core.report` 的两个模块级函数。reports_dir 传**调用时**的现值（§2 第 5 条）。
+    abs_path = core_report.write_html_report(
+        result, reports_dir=paths.reports_dir() / slug, project_name=project_name,
+    )
+    return f"reports/{slug}/{abs_path.name}"                # 写库用相对路径
 ```
 
 ### 5.5 `core` 数据类构造
@@ -288,35 +283,37 @@ def _write_report(report, project_slug: str, project_name: str) -> str:
 - 前者是 iims_server 自己的 ORM-ish 模型（来自 SQLite row），字段含 `enabled / created_at / updated_at` 等元数据；
 - 后者才是 `core.engine.run_inspection(...)` 接受的对象。
 
-二者字段大致一致但**不能直接互换**。本设计新增两个**纯函数**映射器（写在 `dao/targets.py` 与 `dao/instances.py`）：
+二者字段大致一致但**不能直接互换**。⚠️ **映射器早已存在**——S2 为 S3 预留的
+`iims_server/models.py::as_core_target(row)` / `as_core_instance(row, plaintext_password)`
+就是同一份口径（`tests/test_server_models.py` 已钉住字段），**不要**在 DAO 里再造一份。
 
 ```python
-# dao/targets.py
-def row_to_core_target(http_target: HttpTarget) -> core_models.Target:
-    """iims_server.HttpTarget → core.Target；保留 core 已有的字段语义。
-
-    注意：
-    - `enabled` 在服务端列；core 没有，所以映射时**不**过滤——上层 `executor._load_items`
-      必须先调 `list_for_project`（已带 `enabled=1` 过滤），保证只有 enabled 项进入。
-    - `system` 不复制：core 的 system_of(name) 是动态推导，不是字段（Task 1 评审第 2 条）。
-    - `skip_verify`：服务端 `http_target.skip_verify` 是布尔；core 默认 True。
-    """
-
-# dao/instances.py
-def row_to_core_instance(db_instance: DbInstance) -> core_models.DbInstance:
-    """iims_server.DbInstance → core.DbInstance；同上约定。"""
+# iims_server/models.py（既有）
+def as_core_target(row: HttpTarget) -> core_models.Target: ...
+def as_core_instance(row: DbInstance, plaintext_password: str) -> core_db_models.DbInstance: ...
 ```
 
-`executor._load_items` 用法：
+注意：
+- `list_for_project` 返回**全量（含停用）**：过滤 `enabled` 是 core 引擎的事（它会跳过 disabled
+  但仍把停用项放进报告），执行器**不**再过滤一遍，否则"停用项显示成从未巡检过"与桌面端口径不一致；
+- DB 路径要逐条解密：`secretstore.decrypt_secret(row.password_enc, key, record_id=row.id,
+  project_id=slug)` —— AAD 必须是 `(行主键, slug)`，写错会解不开。
+
+`executor._load_items` 用法（见实际实现 `iims_server/executor.py`）：
 
 ```python
-def _load_items(slug: str, kind: str) -> list:
+def _load_items(slug: str, kind: str, conn: sqlite3.Connection) -> list:
     scope = internal_scope()
     if kind == "http":
-        rows = dao.targets.list_for_project(scope, conn, slug)     # 已是 enabled 过滤
-        return [dao.targets.row_to_core_target(r) for r in rows]
-    rows = dao.instances.list_for_project(scope, conn, slug)
-    return [dao.instances.row_to_core_instance(r) for r in rows]
+        return [as_core_target(r) for r in targets_dao.list_for_project(scope, conn, slug)]
+    rows = instances_dao.list_for_project(scope, conn, slug)
+    key = secretstore.load_master_key()
+    return [
+        as_core_instance(
+            r, secretstore.decrypt_secret(r.password_enc, key, record_id=r.id, project_id=slug)
+        )
+        for r in rows
+    ]
 ```
 
 明确**不做**的事：
@@ -391,22 +388,25 @@ def mark_orphan_fail(run_id, *, conn) -> None:
 
 ```
 POST /projects/<slug>/inspect/http
-POST /projects/<slug>/inspect/db
+POST /projects/<slug>/inspect/db   （两者都先 deps.check_csrf）
     鉴权：rbac.require(RUN_INSPECTION, project_id=slug, roles=...)
     audit.log('start_manual_inspection', target=str(run_id), detail={'kind': kind})
     executor.start_run(slug, kind, current_user, conn=...)
     → 302 /runs/<run_id>
 
 POST /runs/<run_id>/stop
-    鉴权：rbac.require(RUN_INSPECTION, project_id=<run.project_slug>, roles=...)
-    executor.request_stop(run_id, conn=...)
-    audit.log('stop_manual_inspection', target=str(run_id))
-    → 302 /runs/<run_id>
+    ⚠️ 这条（以及下面两条 GET）**不能**挂 deps.require_project：它只从 request.path_params
+    取 project_id，而这些路径里没有该参数 → 依赖解析期 RuntimeError(500)。
+    鉴权：先 executor.get_run(run_id, user_scope)（行级过滤），再用 row['project_slug'] 判能力；
+    已结束的轮次 → 409。→ 303 /runs/<run_id>
 
 GET /runs/<run_id>
-    鉴权：rbac.require(VIEW_REPORTS, project_id=<run.project_slug>, roles=...)
-    executor.get_run(run_id, user_scope, conn=...)
+    鉴权：同上（先查行、后判能力；行不存在/越权都 → 404）
     渲染 templates/run_detail.html
+
+GET /runs/<run_id>/report
+    鉴权同上；report_path 解析后必须落在 paths.reports_dir() 内（包含性校验，防篡改路径
+    变任意文件读取），FileResponse 附件下载；**写 download_report 审计**（v1.0 §8.1）
 ```
 
 路由注册顺序：`app.py` 里挂在 `routes_home` 之后、`routes_admin` 之前；与 v1.0 §3.2 路由顺序一致。
@@ -422,9 +422,12 @@ GET /runs/<run_id>
 ### 8.3 给轮询用的 JSON 端点
 
 ```
-GET /runs/<run_id>.json
+GET /runs/<run_id>/status.json
     鉴权同 GET /runs/<run_id>
-    返回 {"status": "running", "done": 24, "total": 46}
+    返回 {"status": "running", "done": 24, "total": 46, "kind": "http"}
+
+⚠️ 路径**不是** `/runs/<run_id>.json`：`{run_id}` 段在 Starlette 里是 `[^/]+`，带点号的后缀
+会与详情路由抢匹配，能否命中取决于注册顺序（靠顺序侥幸）。
 ```
 
 ---
@@ -504,3 +507,31 @@ iims_server/dao/inspection_runs.py
 5. lifespan 启动期清理
 6. 审计 / ACTION_LABELS / `_EXPECTED_WRITE_PATHS`
 7. 文档同步（AGENTS.md / v1.0 设计 §3.2）
+
+---
+
+## 实施回修（2026-09-18，Task 2/3 落地后）
+
+实施时按 TDD 走，抓到本文档 4 处**写错/过时**的地方。**以代码 + 实施计划为准**：
+`iims_server/executor.py` / `web/routes_inspection.py`，
+`docs/superpowers/plans/2026-09-18-server-inspection-executor.md`（§0 修订记录 + Task 2 偏差记录）。
+
+1. **worker 自持连接（推翻 §5.0 原文的 thread/ContextVar 方案）**：`sqlite3.connect()` 的
+   `check_same_thread` 默认 True（`iims_server/db.py` 没关），跨线程 `execute` 抛
+   `ProgrammingError`；且 `deps.get_conn` 是每请求连接、响应结束即 `close()`。所以 worker
+   自开 `db.connect(paths.db_file())` 并在 `finally` 关闭；`_LOAD_CONN` / `thread._iims_conn` /
+   `_set_load_conn` 三样**全部不需要**。
+2. **全局并发 1 的锁只有 `start_run` 碰**：原文让请求线程抢锁、worker 再 `with` 同一把 ——
+   `threading.Lock` 不可重入，worker 会**永久死锁**（行停在 running）。现为：`start_run`
+   非阻塞抢一次并一直持有到 worker 收尾 `release()`；"抢执行权 + 登记 `_current_run_id`"
+   放进 `_META_LOCK` 同一临界区（否则并发请求可能各起一个 worker）。
+3. **报告落盘是模块级函数**：`core_report.write_html_report(result, reports_dir=..., project_name=...)`，
+   报告对象没有这两个方法（§5.4 已回修）。
+4. **`/runs/*` 不能用 `deps.require_project`**：它只从 path_params 取 `project_id`，这些路径
+   没有该参数 → 依赖解析期 `RuntimeError`（500）。改为"先查行（scope 过滤）、再用
+   `row['project_slug']` 判能力"（§8.1 已回修）。
+
+另外两处与本文档无关、但实施时必须知道的事实：
+- 审计 `action=` 必须在调用点写成**字面量**（`tests/test_server_audit_labels.py` 用 AST 扫调用点）；
+- `tests/conftest.py::server_conn` 建在 `paths.db_file()`（与执行器的自开连接同一个库）——
+  夹具若另开一个文件，执行器会对着空库跑。

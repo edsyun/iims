@@ -782,7 +782,7 @@ git commit -m "feat(server): executor 主体（worker 自持连接 + core 引擎
 
 ---
 
-## Task 3: 路由 + 模板 + 启动期孤儿清理
+## Task 3: 路由 + 模板 + 启动期孤儿清理 —— ✅ 已完成（`92e0715`）
 
 > **续做指引（2026-09-18）**：Task 1（`b58ad69`）与 Task 2（`e24c4f9`）已提交并推送。
 > 从本 Task 的 Step 3.1 开始；动手前先读上面的「Task 2 实施偏差记录」——其中第 3 条
@@ -798,7 +798,7 @@ git commit -m "feat(server): executor 主体（worker 自持连接 + core 引擎
 - Modify: `iims_server/dao/audit.py`（`download_report` 标签）
 - Test: `tests/test_server_inspection.py`
 
-- [ ] **Step 3.1: 写失败的测试** —— 路由用例走**真 HTTP**（`server_client` + `two_project_world` 那套夹具，即 `server_app` 的库），**不要**用 `server_conn`（Task 2 的执行器用例才用它；两套是不同的临时库）：
+- [x] **Step 3.1: 写失败的测试** —— 路由用例走**真 HTTP**（`server_client` + `two_project_world` 那套夹具，即 `server_app` 的库），**不要**用 `server_conn`（Task 2 的执行器用例才用它；两套是不同的临时库）：
 
 ```python
 # ---------- Task 3：路由（走 server_client / two_project_world 的库） ----------
@@ -837,9 +837,9 @@ def test_route_start_http_redirects_to_run_detail(
 >    bob 打 alpha 轮次的 `GET /runs/{id}` 与 `GET /runs/{id}/status.json` → 404。
 > 7. **不存在 404**：`GET /runs/999999` → 404（与越权字节一致）。
 
-- [ ] **Step 3.2: 跑测试确认失败** —— `pytest tests/test_server_inspection.py -k route -v`，期望 404（路由未注册）
+- [x] **Step 3.2: 跑测试确认失败** —— `pytest tests/test_server_inspection.py -k route -v`，期望 404（路由未注册）
 
-- [ ] **Step 3.3: 写路由** —— `iims_server/web/routes_inspection.py`（完整文件）：
+- [x] **Step 3.3: 写路由** —— `iims_server/web/routes_inspection.py`（完整文件）：
 
 ```python
 # iims_server/web/routes_inspection.py
@@ -1041,7 +1041,7 @@ def download_run_report(
     "download_report": "下载巡检报告",
 ```
 
-- [ ] **Step 3.4: 注册路由 + lifespan 孤儿清理** —— `iims_server/web/app.py`：
+- [x] **Step 3.4: 注册路由 + lifespan 孤儿清理** —— `iims_server/web/app.py`：
 
 ```python
 # 顶部 import 区（与其它 routes_* 并列、按字母序）
@@ -1072,7 +1072,7 @@ from .routes_inspection import router as inspection_router
 > 位置很关键：必须在 schema 门控**之内**（schema 不符时表可能还不存在），且**在
 > `scheduler.start(...)` 之前**（先把脏状态清掉，再让后台动起来）。
 
-- [ ] **Step 3.5: 模板 + 样式** —— `iims_server/web/templates/run_detail.html`：
+- [x] **Step 3.5: 模板 + 样式** —— `iims_server/web/templates/run_detail.html`：
 
 ```html
 {% extends "base.html" %}
@@ -1159,12 +1159,12 @@ from .routes_inspection import router as inspection_router
 .actions .btn { width: auto; }
 ```
 
-- [ ] **Step 3.6: 跑测试确认通过** ——
+- [x] **Step 3.6: 跑测试确认通过** ——
   - `pytest tests/test_server_inspection.py -q`
   - `pytest tests/test_server_audit_labels.py tests/test_server_scope.py -q`
   - `pytest tests/test_server_web_nested_forms.py -q`（此时 `/runs/{run_id}` 还没进 `PAGES`，只扫既有页面）
 
-- [ ] **Step 3.7: 提交**
+- [x] **Step 3.7: 提交**
 
 ```bash
 git add iims_server/web/routes_inspection.py iims_server/web/templates/run_detail.html \
@@ -1305,7 +1305,7 @@ git commit -m "feat(server): 项目页加 HTTP/DB 巡检卡片与最近一次摘
 
 ---
 
-## Task 5: 测试基建与出口守卫（**这一 Task 不做，前面任务在 CI 上会红**）
+## Task 5: 测试基建与出口守卫 —— ✅ 已完成（`92b4f85`）
 
 **Files:**
 - Modify: `tests/test_server_projects_isolation.py`（6 处）
@@ -1313,7 +1313,7 @@ git commit -m "feat(server): 项目页加 HTTP/DB 巡检卡片与最近一次摘
 - Modify: `tests/test_server_audit_secrets.py`（`DETAIL_KEYS` + 流程里走一次巡检/下载）
 - Modify: `tests/test_server_inspection.py`（RBAC 用例）
 
-- [ ] **Step 5.1: `tests/test_server_projects_isolation.py` 六处**
+- [x] **Step 5.1: `tests/test_server_projects_isolation.py` 六处**
 
 1. import 区把 `routes_inspection` 加进 `from iims_server.web import (...)` 那个元组。
 2. `_S2_ROUTERS` 加 `routes_inspection`（名字不改，注释里说明它现在覆盖 S2+S3；若想改成
@@ -1355,7 +1355,7 @@ git commit -m "feat(server): 项目页加 HTTP/DB 巡检卡片与最近一次摘
         return {..., "run_id": run_id}
 ```
 
-- [ ] **Step 5.2: `tests/test_server_web_nested_forms.py`**
+- [x] **Step 5.2: `tests/test_server_web_nested_forms.py`**
 
 1. `PAGES` 加 `("run_detail", "/runs/{rid}")`（详情页有「停止」表单，必须被嵌套扫描覆盖）。
 2. `_page_url()` 里按需造一条轮次行并替换 `{rid}`：
@@ -1384,7 +1384,7 @@ git commit -m "feat(server): 项目页加 HTTP/DB 巡检卡片与最近一次摘
 > 需要给该文件加 `users_dao` / `internal_scope` 的 import（若不想加，直接硬编码
 > `triggered_by="root"`——`server_admin` 夹具建的用户名就是 `root`，外键能过）。
 
-- [ ] **Step 5.3: `tests/test_server_audit_secrets.py`**
+- [x] **Step 5.3: `tests/test_server_audit_secrets.py`**
 
 1. `DETAIL_KEYS` 加两行：
 
@@ -1436,7 +1436,7 @@ git commit -m "feat(server): 项目页加 HTTP/DB 巡检卡片与最近一次摘
    还需要在该文件顶部加 `import time` 与 `_empty_report()` 助手（可直接 import
    `tests.test_server_inspection._empty_report`，避免抄第二份）。
 
-- [ ] **Step 5.4: `tests/test_server_inspection.py` 补 RBAC / 守卫用例**
+- [x] **Step 5.4: `tests/test_server_inspection.py` 补 RBAC / 守卫用例**
 
 ```python
 def test_rbac_viewer_cannot_start_inspection(server_client, two_project_world, login):
@@ -1459,7 +1459,7 @@ def test_internal_scope_allowlist_covers_executor_only():
     assert "iims_server/web/routes_inspection.py" not in INTERNAL_ALLOWED
 ```
 
-- [ ] **Step 5.5: 跑全套** ——
+- [x] **Step 5.5: 跑全套** ——
 
 ```bash
 .venv311/bin/python -m pytest tests/test_server_inspection.py -v
@@ -1472,7 +1472,7 @@ def test_internal_scope_allowlist_covers_executor_only():
 期望：全过。**若 `test_every_action_detail_has_the_expected_keys` 报 `download_report` 没被触发**，
 说明 Step 5.3 的下载没走通（多半 `report_path` 为空——回查 Task 2 的 F4 修正是否落地）。
 
-- [ ] **Step 5.6: 提交**
+- [x] **Step 5.6: 提交**
 
 ```bash
 git add tests/
@@ -1481,7 +1481,7 @@ git commit -m "test(server): 巡检执行器出口守卫（写路由清单/页�
 
 ---
 
-## Task 6: 文档同步
+## Task 6: 文档同步 —— ✅ 已完成（本次提交）
 
 **Files:**
 - Modify: `AGENTS.md` §3

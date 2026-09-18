@@ -111,7 +111,12 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
   `hosts.json` 的路径，13 个 OS 指标的清单唯一权威是 `collector.COLLECTION_COMMANDS`）。
   `iims_server/scheduler.py` **已建**（S4 第一篇：按项目定时采集主机 OS 指标，见
   `docs/superpowers/specs/2026-09-18-host-scheduled-collection-design.md`）；
-  `executor.py` / `notify.py` 仍未创建。
+  **`executor.py` 已建**（S3：项目页「立即巡检」跑 HTTP / DB 巡检，复用 `iims/core` 引擎与
+  `core.report` 落盘，轮次表 `inspection_run`，routes 在 `web/routes_inspection.py`；见
+  `docs/superpowers/specs/2026-09-18-server-inspection-executor-design.md`。
+  **worker 自己开数据库连接**——`sqlite3.connect` 默认禁止跨线程，请求连接又在响应结束时关闭；
+  全局并发 1 的锁**只有 `start_run` 碰**，worker 再抢会死锁）；
+  `notify.py` 仍未创建。
 
 ---
 
@@ -144,8 +149,10 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
    不计入磁盘告警，但历史数据保留（采集端还会再挡一次，不靠"页面不勾"）。SSH 凭据是
    **两级回退**（`host_credential` 项目默认 + `host_credential_override` 主机级稀疏覆盖，
    覆盖的密文 AAD 绑 ip）；覆盖坏掉时**不回退**——那会以错误身份登录，比直接失败更糟。
-   SSH **端口**（v7 起）只在主机级覆盖里有（`host_credential_override.port`，DDL 默认 22），
-   不加密、不进 AAD（端口不是秘密）；范围 1-65535 由路由层校验，留空 = 保留现有值
+   SSH **端口**（v8 起）**两级都有**（`host_credential` 项目默认 + `host_credential_override`
+   主机级覆盖，两列 DDL 默认 22）：项目级是默认值，单台机器可在详情页覆盖——v7 只给主机级
+   加了 `port`，项目级当时**硬编码 22**，v8 补齐，于是"整个项目换端口"不必逐台配覆盖。
+   端口**不是秘密**：不加密、不进 AAD；范围 1-65535 由路由层校验，留空 = 保留现有值
    （端口**永远有值**，没有"清空"语义）。
    主机的**定时采集**是项目级事实（`project.schedule_enabled` / `schedule_time`）：
    每天到点对**已启用**主机采一次，**服务器在预定时刻没运行就跳过那一次、不补跑**；
