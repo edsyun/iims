@@ -201,18 +201,24 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
     ⚠️ **不碰 `INSPECTION_LOCK`**：那是请求线程抢的（见模块级锁的说明）。
     """
     conn = db.connect(paths.db_file())
+    progress = _Progress(run_id, conn)
     try:
         items = _load_items(slug, kind, conn)
-        result = _run_core(kind, items, stop_event.is_set)
+        # 先把总数写进库（`0 / N`），页面一打开就有进度可看；否则要等第一条检查完成
+        # 才显示数字，而长超时的项目可能几分钟都没有第一条。
+        if items:
+            progress.set_total(len(items))
+        result = _run_core(kind, items, stop_event.is_set, progress)
         if stop_event.is_set():
             # 停止 = 用户主动放弃：**不落盘**（设计 D20：停止后不产生误导性报告）
             _finish(run_id, "stopped", "", conn)
             return
+        progress.finish()  # 收尾：把 done 推到最后（见方法说明）
         rel_path = _write_report(result, slug, _project_name(slug, conn))
         verdict = "ok" if result.fail_count() == 0 else "fail"
         _finish(run_id, verdict, rel_path, conn)
     except Exception:  # noqa: BLE001 —— worker 绝不把异常抛出线程之外
-        logger.exception("巡检轮次 #%s 执行失败", run_id)
+        logger.error("巡检轮次 #%s 执行失败", run_id, exc_info=True)
         _finish_safely(run_id, "fail")
     finally:
         global _current_run_id
@@ -289,15 +295,82 @@ def _load_items(slug: str, kind: str, conn: sqlite3.Connection) -> list:
     ]
 
 
-def _run_core(kind: str, items: list, should_stop):
+def _run_core(kind: str, items: list, should_stop, progress: "_Progress | None" = None):
     """跑 core 引擎；返回 ``InspectionReport`` 或 ``DbInspectionReport``。
 
     **模块级函数**：测试用 ``monkeypatch.setattr(executor, "_run_core", ...)`` 注入假引擎，
     从而**绝不**连真实目标（AGENTS.md §2 第 2 条）。
+
+    ``progress`` 是 :class:`_Progress`（``None`` = 不报进度；多数测试桩不需要它）。
     """
+    if progress is None:
+        # 兼容"按 3 个位置参数注入假引擎"的调用方（`_Progress()` 在纯汇总模式下不写库）。
+        # 真引擎仍然拿得到回调：假引擎若想报进度，调 `progress.callback(done, total, check)` 即可。
+        progress = _Progress()
+    on_progress = progress.callback
     if kind == "http":
-        return engine.run_inspection(items, should_stop=should_stop)
-    return db_engine.run_db_inspection(items, should_stop=should_stop)
+        return engine.run_inspection(
+            items, should_stop=should_stop, on_progress=on_progress,
+        )
+    return db_engine.run_db_inspection(
+        items, should_stop=should_stop, on_progress=on_progress,
+    )
+
+
+class _Progress:
+    """进度汇总器：引擎回调 → 由 **worker 自己的线程**写库。
+
+    为什么要绕一层：``engine.run_inspection`` 的回调会在 ``ThreadPoolExecutor`` 的
+    **工作线程**里触发（`inspection_runner` 的 ``as_completed`` 循环），而 sqlite 连接
+    默认禁止跨线程使用（``check_same_thread=True``）。所以回调只把最新数字写进内存（带锁），
+    真正的 ``UPDATE inspection_run`` 只在 worker 线程的检查点发生：**开始时**（写上
+    ``progress_total``，让页面立刻显示 ``0 / N``）、**结束时**。
+
+    顺带的好处：进度写库变成**常数次**——几千个检查项也不会每完成一个就写一次库。
+    """
+
+    def __init__(self, run_id: int | None = None, conn: sqlite3.Connection | None = None):
+        #: ``None`` = 只汇总不写库：给"没有 run_id 的调用方"与测试用（见 `_write`）。
+        self._run_id = run_id
+        self._conn = conn
+        self._lock = threading.Lock()
+        self._done = 0
+        self._total = 0
+
+    def _write(self, done: int, total: int) -> None:
+        """把数字写库；没有 run_id/连接时**静默跳过**（纯汇总模式）。"""
+        if self._run_id is None or self._conn is None:
+            return
+        runs_dao.update_progress(self._run_id, done, total, conn=self._conn)
+
+    def callback(self, done: int, total: int, _check) -> None:
+        """引擎的 ``on_progress``：只记内存（**绝不写库**，它在别的线程里）。"""
+        with self._lock:
+            self._done, self._total = done, total
+
+    def set_total(self, total: int) -> None:
+        """跑之前先把总数写进库（`0 / N`），让页面立刻有进度可看。"""
+        with self._lock:
+            self._total = total
+        self._write(0, total)
+
+    def flush(self) -> None:
+        """把最新进度写库（**只许 worker 线程调用**）。"""
+        with self._lock:
+            done, total = self._done, self._total
+        self._write(done, total)
+
+    def finish(self) -> None:
+        """收尾：``done`` 推到 ``total``。
+
+        为什么不能只靠引擎的最后一次回调：``inspection_runner`` 在**停止**或**异常**路径上
+        可能在最后一项完成之前就跳出循环，进度会停在 ``done < total``。跑完了却显示
+        "3 / 5" 会让人以为还有指标没收。**只在正常收尾调用**（stopped/fail 走各自的终态）。
+        """
+        with self._lock:
+            self._done = self._total
+            done, total = self._done, self._total
+        self._write(done, total)
 
 
 def _write_report(result, slug: str, project_name: str) -> str:

@@ -1175,7 +1175,7 @@ git commit -m "feat(server): 巡检路由（启动/停止/详情/轮询/报告�
 
 ---
 
-## Task 4: 项目详情页加 HTTP/DB 巡检卡片
+## Task 4: 项目详情页加 HTTP/DB 巡检卡片 —— ✅ 已完成（`6aa84a1`）
 
 **Files:**
 - Create: `iims_server/web/templates/_run_status_macro.html`
@@ -1183,7 +1183,7 @@ git commit -m "feat(server): 巡检路由（启动/停止/详情/轮询/报告�
 - Modify: `iims_server/web/routes_projects.py::_detail_page`
 - Test: `tests/test_server_inspection.py`
 
-- [ ] **Step 4.1: 写失败的测试** —— 2 条（走 `server_client` + `two_project_world`）：
+- [x] **Step 4.1: 写失败的测试** —— 2 条（走 `server_client` + `two_project_world`）：
 
 ```python
 def test_project_detail_shows_inspect_buttons_for_project_admin(
@@ -1209,9 +1209,9 @@ def test_project_detail_hides_inspect_buttons_for_viewer(
 > 夹具的用户 + `memberships_dao.grant(...)` 授 `viewer` 到 alpha 项目（或按夹具真实提供的角色，
 > 以能真正登录并授权成功的写法为准；**别改夹具的既有用户**）。
 
-- [ ] **Step 4.2: 跑测试确认失败** —— `pytest tests/test_server_inspection.py -k project_detail -v`，期望页面里没有按钮
+- [x] **Step 4.2: 跑测试确认失败** —— `pytest tests/test_server_inspection.py -k project_detail -v`，期望页面里没有按钮
 
-- [ ] **Step 4.3: routes 层塞上下文** —— `iims_server/web/routes_projects.py::_detail_page` 的 `render(...)` 调用里追加：
+- [x] **Step 4.3: routes 层塞上下文** —— `iims_server/web/routes_projects.py::_detail_page` 的 `render(...)` 调用里追加：
 
 ```python
         # S3 巡检卡片：最近一次**已完成**（ok/fail）的轮次；scope 用**当前用户**的，
@@ -1241,7 +1241,7 @@ def _latest_run(scope: Scope, conn: sqlite3.Connection, slug: str, kind: str):
 > kind，所以另一类会被过滤成 None。这够本期需求（设计 §12 明确不做轮次历史），**不**新增 DAO
 > 函数（YAGNI）；将来真要"按类型取最近一次"，再给 DAO 加 `kind` 参数并同步守卫测试。
 
-- [ ] **Step 4.4: 模板** —— 新建 `iims_server/web/templates/_run_status_macro.html`：
+- [x] **Step 4.4: 模板** —— 新建 `iims_server/web/templates/_run_status_macro.html`：
 
 ```html
 {# 项目详情页的巡检卡片片段：HTTP 与数据库两条完全同构，只有文案/端点/latest 不同。
@@ -1291,11 +1291,11 @@ def _latest_run(scope: Scope, conn: sqlite3.Connection, slug: str, kind: str):
 > 插在「概览」后而不是页尾：巡检是项目页的主操作。两张卡片与既有卡片保持**平级兄弟关系**
 > （不嵌套 `<form>`，由 `test_no_page_nests_forms` 的长效扫描守着）。
 
-- [ ] **Step 4.5: 跑测试确认通过** ——
+- [x] **Step 4.5: 跑测试确认通过** ——
   - `pytest tests/test_server_inspection.py -k project_detail -q`
   - `pytest tests/test_server_web_projects.py tests/test_server_web_nested_forms.py -q`（既有页面用例不许红）
 
-- [ ] **Step 4.6: 提交**
+- [x] **Step 4.6: 提交**
 
 ```bash
 git add iims_server/web/routes_projects.py iims_server/web/templates/project_detail.html \
@@ -1511,17 +1511,17 @@ git commit -m "docs: 标记 executor 已实现并回修 S3 设计的连接/落�
 
 ---
 
-## Task 7: 端到端冒烟（**不连真机、不连真库**）
+## Task 7: 端到端冒烟（**不连真机、不连真库**） —— ✅ 已完成（本次提交）
 
 **Files:** 无（手动）
 
-- [ ] **Step 7.1: 服务端冒烟不回归** —— `.venv311/bin/python scripts/smoke_server.py`（期望 healthy 200）
-- [ ] **Step 7.2: 浏览器冒烟（可选但推荐）** —— 起临时数据目录的 dev 服务（**managed background job**），
+- [x] **Step 7.1: 服务端冒烟不回归** —— `.venv311/bin/python scripts/smoke_server.py`（期望 healthy 200）
+- [x] **Step 7.2: 浏览器冒烟（可选但推荐）** —— 起临时数据目录的 dev 服务（**managed background job**），
   登录后打开 `/projects/<slug>`，点「立即巡检」：
   - 跳到 `/runs/<id>`；进度每 3s 刷新；结束后出现「下载本轮报告」；
   - **项目下不放任何检查项**即可全程不发网络请求（空项目 → 空报告，`total=0`）；
   - 测完 `job_kill` 并删掉临时目录。
-- [ ] **Step 7.3: 收尾核对** —— `git log --oneline -6`、`git status --short`（无残留），
+- [x] **Step 7.3: 收尾核对** —— `git log --oneline -6`、`git status --short`（无残留），
   最后再跑一次 `.venv311/bin/python -m pytest -q --ignore=tests/test_ui.py`
 
 ---
@@ -1556,3 +1556,23 @@ git commit -m "docs: 标记 executor 已实现并回修 S3 设计的连接/落�
 调度器本期不自动触发 HTTP/DB 巡检；不做检查项勾选子集；不做轮次历史列表/翻页；
 不做飞书通知（`notify.py` 未建）；报告**按天覆盖**（同日重跑覆盖同一份文件，与桌面端口径一致，
 `/runs/{id}/report` 读到的是"当天最后一份"）。
+
+---
+
+## Task 8（新增）：端到端冒烟抓到的两个真 bug —— ✅ 已修（本次提交）
+
+`scripts/smoke_server.py` 扩到覆盖 S3 链路（启动 → 轮询 → 详情 → 报告下载 → 卡片摘要 →
+不存在的轮次 404），真 uvicorn + 真 HTTP。它抓到两个**单元测试看不见**的问题：
+
+1. **进度从未写库**：`_run_core` 没把 `on_progress` 传给引擎（只传了 `should_stop`），
+   于是 `progress_total` 永远是 0 —— 浏览器上的进度条会是死的。单测没抓到是因为它们都
+   monkeypatch 掉了 `_run_core`；冒烟用真引擎（`total` 应当反映检查项数）当场红。
+   **修法**：新增 `executor._Progress` 汇总器——引擎回调**可能在 ThreadPoolExecutor 的
+   工作线程里**触发，而 sqlite 连接禁止跨线程，所以回调只写内存（带锁），真正的
+   `UPDATE inspection_run` 只在 worker 线程发生（开始时写 `0 / N`、收尾 `finish()` 推到最后）。
+2. **冒烟断言本身错了一次**（不是代码 bug）：本冒烟项目里那个检查项的 URL 是内网地址、
+   连不上，正确的终态就是 `fail`；最初断言 `status == 'ok' and total == 0` 把
+   "连不上"误判成失败。现在钉的是"跑完 + 给出结论（ok/fail）+ total 非零"。
+
+**给后来者的教训**：单元测试全部注入假引擎 ⇒ 真引擎的接线（`on_progress` / `concurrency` /
+参数名）没有任何用例覆盖。这类"接线"必须由冒烟或一条"用真引擎但没检查项"的用例兜住。

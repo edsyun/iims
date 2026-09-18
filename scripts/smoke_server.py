@@ -587,9 +587,70 @@ def _http_checks(base: str, tmp_path: Path) -> None:
     check(
         "清除主机级覆盖 303、详情页回退「未覆盖（使用项目默认）」",
         override_cleared.status_code == 303
-        and "未覆盖（使用项目默认）" in detail_cleared.text
+        and "未覆盖（使用项目默认，端口" in detail_cleared.text
         and "覆盖（本机）" not in detail_cleared.text,
         f"HTTP {override_cleared.status_code}；仍显示覆盖={'覆盖（本机）' in detail_cleared.text}",
+    )
+
+    # ---------- 9) 巡检执行器（S3）：启动 → 轮询 → 报告下载 → 卡片摘要 ----------
+    # **不连真实目标**：本冒烟的项目里没有任何检查项/数据库实例，所以执行器加载到空列表、
+    # 立刻产出一份 total=0 的自包含报告（真 HTTP、真线程、真落盘，但不发任何外部请求）。
+    # 这也顺带验证了空项目的语义：**仍有报告**，不是"ok + 空路径"。
+    inspect_token = _csrf_from(session.get(f"{base}/projects/{project_slug}", timeout=5).text)
+    started = session.post(
+        f"{base}/projects/{project_slug}/inspect/http",
+        data={"csrf_token": inspect_token},
+        allow_redirects=False,
+        timeout=5,
+    )
+    run_id = started.headers.get("location", "").rsplit("/", 1)[-1]
+    check(
+        "立即巡检启动 303 → /runs/<id>",
+        started.status_code == 303 and run_id.isdigit(),
+        f"HTTP {started.status_code}；location={started.headers.get('location')!r}",
+    )
+    finished = None
+    for _ in range(60):                      # 最多 ~3s：空项目应当秒级完成
+        status_resp = session.get(f"{base}/runs/{run_id}/status.json", timeout=5)
+        if status_resp.status_code == 200 and status_resp.json()["status"] != "running":
+            finished = status_resp.json()
+            break
+        time.sleep(0.05)
+    # 本冒烟项目里**有一个**检查项，其 URL 是内网地址（连不上）⇒ 正确的终态是 ``fail``，
+    # 而且必须**落盘**一份异常报告（与"停止"不同：跑完了就要留证据）。这里钉的是
+    # "跑完 + 有结论 + 报数非零"，**不是**某个特定 verdict——冒烟环境能不能连通那个地址
+    # 不该决定这条用例的红绿。
+    check(
+        "轮次跑完并给出结论（status ∈ {ok, fail}，total 反映实际检查项数）",
+        bool(finished) and finished["status"] in ("ok", "fail") and finished["total"] >= 1,
+        f"最后一次状态：{finished}",
+    )
+    detail = session.get(f"{base}/runs/{run_id}", timeout=5)
+    check(
+        "轮次详情页 200 且渲染轮次号与终态徽标",
+        detail.status_code == 200
+        and f"巡检轮次 #{run_id}" in detail.text
+        and ("正常" in detail.text or "异常" in detail.text),
+        f"HTTP {detail.status_code}",
+    )
+    report = session.get(f"{base}/runs/{run_id}/report", timeout=5)
+    check(
+        "报告下载 200、是自包含 HTML 且带附件文件名",
+        report.status_code == 200
+        and "<html" in report.text.lower()
+        and ".html" in report.headers.get("content-disposition", ""),
+        f"HTTP {report.status_code}；disposition={report.headers.get('content-disposition')!r}",
+    )
+    after_inspect = session.get(f"{base}/projects/{project_slug}", timeout=5)
+    check(
+        "项目页卡片显示最近一次轮次与报告链接",
+        "上次：" in after_inspect.text and f"/runs/{run_id}/report" in after_inspect.text,
+        "卡片摘要缺失",
+    )
+    check(
+        "不存在的轮次 → 404（与越权同一个字节口径）",
+        session.get(f"{base}/runs/999999", timeout=5).status_code == 404,
+        "详情路由没把不存在的轮次收敛成 404",
     )
 
     # ---------- 9) 关于 / 静态资源 / 自带文档 ----------

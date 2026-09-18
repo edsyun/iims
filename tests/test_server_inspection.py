@@ -287,15 +287,16 @@ def test_executor_http_run_persists_report_and_marks_ok(
     username = tester.username
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [_FakeTarget()])
     monkeypatch.setattr(
-        executor, "_run_core", lambda kind, items, should_stop: _ok_report(items)
+        executor, "_run_core", lambda kind, items, should_stop, progress=None: _ok_report(items)
     )
 
     run_id = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
     row = _wait_status(run_id, server_conn)
     assert row["status"] == "ok"
     assert row["finished_at"] is not None
-    # 假引擎不回调进度（真引擎的 on_progress 才写进度），所以进度保持 0
-    assert row["progress_done"] == 0
+    # 进度由 worker 写库（不是引擎回调写库——回调可能在别的线程里）：
+    # 跑之前写 `0 / N`，收尾时把 done 推到最后。
+    assert row["progress_done"] == 1 and row["progress_total"] == 1
     assert row["report_path"].startswith(f"reports/{server_project.slug}/")
     files = list((paths.reports_dir() / server_project.slug).glob("*.html"))
     assert len(files) == 1
@@ -315,7 +316,7 @@ def test_executor_run_with_no_items_still_writes_report(
     username = tester.username
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
     monkeypatch.setattr(
-        executor, "_run_core", lambda kind, items, should_stop: _empty_report()
+        executor, "_run_core", lambda kind, items, should_stop, progress=None: _empty_report()
     )
 
     run_id = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
@@ -341,7 +342,7 @@ def test_executor_second_run_is_skipped_with_first_run_id(
 
     monkeypatch.setattr(executor, "_load_items", blocking_load)
     monkeypatch.setattr(
-        executor, "_run_core", lambda kind, items, should_stop: _empty_report()
+        executor, "_run_core", lambda kind, items, should_stop, progress=None: _empty_report()
     )
 
     first = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
@@ -382,7 +383,7 @@ def test_executor_db_run_passes_plaintext_password(
 
     seen = {}
 
-    def fake_run_core(kind, items, should_stop):
+    def fake_run_core(kind, items, should_stop, progress=None):
         seen["items"] = list(items)
         return _empty_report()
 
@@ -406,7 +407,7 @@ def test_executor_stop_marks_stopped_and_keeps_no_report(
     entered, release = threading.Event(), threading.Event()
     seen_stop = {}
 
-    def stop_aware_run_core(kind, items, should_stop):
+    def stop_aware_run_core(kind, items, should_stop, progress=None):
         entered.set()
         release.wait(timeout=3)
         seen_stop["value"] = should_stop()
@@ -443,7 +444,7 @@ def test_executor_failed_run_keeps_report_and_marks_fail(
         checks=[TargetCheck(target=_FakeTarget(), verdict="fail", messages=["连不上"])],
     )
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [_FakeTarget()])
-    monkeypatch.setattr(executor, "_run_core", lambda kind, items, should_stop: report)
+    monkeypatch.setattr(executor, "_run_core", lambda kind, items, should_stop, progress=None: report)
 
     run_id = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
     row = _wait_status(run_id, server_conn)
@@ -458,7 +459,7 @@ def test_executor_engine_crash_marks_fail_without_leaking(
     tester = _seed_user(server_conn)
     username = tester.username
 
-    def boom(kind, items, should_stop):
+    def boom(kind, items, should_stop, progress=None):
         raise RuntimeError("假装引擎炸了")
 
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [_FakeTarget()])
@@ -484,7 +485,7 @@ def test_executor_audits_start_with_project_user_and_ip(
     username = tester.username
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
     monkeypatch.setattr(
-        executor, "_run_core", lambda kind, items, should_stop: _empty_report()
+        executor, "_run_core", lambda kind, items, should_stop, progress=None: _empty_report()
     )
 
     run_id = executor.start_run(
@@ -510,7 +511,7 @@ def test_executor_request_stop_rejects_finished_run(
     username = tester.username
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
     monkeypatch.setattr(
-        executor, "_run_core", lambda kind, items, should_stop: _empty_report()
+        executor, "_run_core", lambda kind, items, should_stop, progress=None: _empty_report()
     )
 
     run_id = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
