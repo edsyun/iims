@@ -49,6 +49,7 @@ from iims_server import db, paths, rbac, secretstore  # noqa: E402
 from iims_server.dao import audit as audit_dao  # noqa: E402
 from iims_server.dao import host_monitor as host_dao  # noqa: E402
 from iims_server.dao import instances as instances_dao  # noqa: E402
+from iims_server.dao import inspection_runs as runs_dao  # noqa: E402
 from iims_server.dao import memberships as grants  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao import targets as targets_dao  # noqa: E402
@@ -60,6 +61,7 @@ from iims_server.web import (  # noqa: E402
     routes_bundle,
     routes_home,
     routes_instances,
+    routes_inspection,
     routes_monitoring,
     routes_projects,
     routes_targets,
@@ -116,6 +118,8 @@ SECRET_HOST_IP = "10.0.0.7"
 _SNAP_TABLES = (
     "project", "http_target", "db_instance", "audit_log", "membership", "user",
     "host_assets", "host_credential", "host_credential_override",
+    # S3：越权启动巡检会往这张表插一行 running。不纳入快照的话，"零副作用"断言看不见它。
+    "inspection_run",
 )
 
 
@@ -169,6 +173,11 @@ def two_project_world(server_app):
                 all_scope(), conn, slug, ip, master_key=master_key,
                 username="ops", password="override-ssh-pw", key_path=None,
             )
+        # S3：**乙项目**的一条轮次行——`/runs/{run_id}/stop` 的越权靶子必须是"别人的 run"
+        # （alice 对 p-beta 无任何角色）。`triggered_by` 用 bob（他才是 beta 的 project_admin）。
+        run_id = runs_dao.create(
+            slug=beta.slug, kind="http", triggered_by=bob.username, conn=conn,
+        )
     finally:
         conn.close()
     return {
@@ -177,6 +186,7 @@ def two_project_world(server_app):
         "beta_target_id": beta_target.id,
         "beta_instance_id": beta_instance.id,
         "beta_host_ip": "10.0.0.12",
+        "run_id": run_id,
     }
 
 
@@ -228,6 +238,29 @@ def secret_world(server_app):
             key_path="/home/ops/.ssh/id_ed25519",
             master_key=secretstore.load_master_key(),
         )
+        # S3：造一条**已完成**的轮次行 + 一份真报告文件。
+        # 第 4 条的页面扫描会 GET `/runs/{id}`：没有这行它是 404、扫描就白跑；
+        # 详情页上的"下载本轮报告"链接指向 `/runs/{id}/report`，所以那个文件必须真在盘上
+        # （否则 `test_no_response_body_ever_contains_a_secret` 只会看到 404 页）。
+        # `triggered_by` 有 FK → 必须先有一个真用户（不能用字面量 "root"：这个库是
+        # `secret_world` 自己建的，超管 `root` 属于 `server_admin` 夹具、不一定在同一次运行里）。
+        owner = users_dao.create(
+            conn, username="secret-owner", password_record=core_auth.make_password_record(
+                "SecretOwner-Pa55w0rd"
+            ),
+        )
+        run = runs_dao.create(
+            slug=project.slug, kind="http", triggered_by=owner.username, conn=conn,
+        )
+        report_dir = paths.reports_dir() / project.slug
+        report_dir.mkdir(parents=True, exist_ok=True)
+        report_file = report_dir / "密文项目_2026-09-18.html"
+        report_file.write_text("<html><body>扫描用报告</body></html>", encoding="utf-8")
+        conn.execute(
+            "UPDATE inspection_run SET status='ok', finished_at='2026-09-18T10:00:00+08:00', "
+            "report_path=? WHERE id=?",
+            (f"reports/{project.slug}/{report_file.name}", run),
+        )
     finally:
         conn.close()
     return {
@@ -235,6 +268,7 @@ def secret_world(server_app):
         "target_id": target.id,
         "instance_id": instance.id,
         "host_ip": SECRET_HOST_IP,
+        "run_id": run,
     }
 
 
@@ -399,12 +433,16 @@ _PARAM_RE = re.compile(r"\{([^}/]+)\}")
 #: 受第 2 条（写路由越权 404 + 零副作用）与第 14 条（页面不嵌套 form）覆盖的 router。
 #: S5 起把 `routes_monitoring` 也纳进来——主机监控有 8 条写路由（主机增改删、批量、导入、
 #: 凭据、覆盖、采集），它们同样是"项目作用域 + 能力"的写面，不纳入就等于给这半边留空。
+#: 参与"写路由清单 / 页面扫描"派生的全部 router 模块。
+#: 名字沿用 S2 时期（`_S2_ROUTERS`），但 S3 起也含 `routes_inspection`——它同样提供
+#: 项目作用域写路由与渲染页面，两条守卫都必须覆盖它。
 _S2_ROUTERS = (
     routes_projects,
     routes_targets,
     routes_instances,
     routes_bundle,
     routes_monitoring,
+    routes_inspection,
 )
 
 
@@ -542,6 +580,10 @@ _EXPECTED_WRITE_PATHS = frozenset(
         "/projects/{project_id}/monitoring/hosts/{ip}/credential",
         "/projects/{project_id}/monitoring/collect",
         "/projects/{project_id}/monitoring/schedule",
+        # S3 巡检执行器：启动 HTTP / 启动 DB / 停止轮次。
+        "/projects/{project_id}/inspect/http",
+        "/projects/{project_id}/inspect/db",
+        "/runs/{run_id}/stop",
     }
 )
 
@@ -579,6 +621,7 @@ def _fill(path: str, world: dict) -> str:
         .replace("{instance_id}", world["beta_instance_id"])
         .replace("{ip}", world["beta_host_ip"])
         .replace("{token}", "b" * 32)
+        .replace("{run_id}", str(world["run_id"]))
     )
 
 
@@ -641,6 +684,10 @@ def _form_for(path: str, world: dict) -> dict:
         "/projects/{project_id}/monitoring/schedule": {
             "schedule_enabled": "1", "schedule_time": "03:15",
         },
+        # S3：越权者提交一个"看起来会成功"的巡检启动/停止表单（csrf 由用例从 /me 取）。
+        "/projects/{project_id}/inspect/http": {},
+        "/projects/{project_id}/inspect/db": {},
+        "/runs/{run_id}/stop": {},
     }
     assert path in forms, f"新增的写路由 {path} 没有对应的表单字段：请补进 _form_for"
     return forms[path]
@@ -789,6 +836,9 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("monitoring_host_new", "/projects/{slug}/monitoring/hosts/new"),
     ("monitoring_host_detail", "/projects/{slug}/monitoring/hosts/{ip}"),
     ("monitoring_host_edit", "/projects/{slug}/monitoring/hosts/{ip}/edit"),
+    # S3 巡检轮次详情页：必须登记——它渲染轮次状态/进度/报告链接，第 4 条的"响应体不含秘密"
+    # 扫描要覆盖它（`project_slug` / `triggered_by` / `report_path` 都在页面上）。
+    ("run_detail", "/runs/{run_id}"),
 )
 
 #: 第 4 条扫描清单**显式豁免**的页面（键是 :func:`_canonical_route` 后的路径）。
@@ -811,6 +861,8 @@ def _all_get_pages(world: dict, import_token: str) -> list[tuple[str, str]]:
         "{instance_id}": world["instance_id"],
         "{token}": import_token,
         "{ip}": world["host_ip"],
+        # S3：轮次详情页要一个**真实存在**的 run_id（`secret_world` 会造一行）。
+        "{run_id}": str(world["run_id"]),
     }
     pages = []
     for label, template in _PAGE_TEMPLATES:
@@ -830,8 +882,9 @@ def test_page_scan_list_covers_every_rendering_get_route():
 
     三条断言：
 
-    1. 派生集合非空（实测 **23** 条：home 3 + auth 1 + admin 3 + bundle 2 + projects 2 +
-       targets 3 + instances 3 + 主机监控 6），防止 glob/AST 失效导致"扫到 0 条也全绿"；
+    1. 派生集合非空（实测 **24** 条：home 3 + auth 1 + admin 3 + bundle 2 + projects 2 +
+       targets 3 + instances 3 + 主机监控 6 + S3 巡检轮次 1），防止 glob/AST 失效导致
+       "扫到 0 条也全绿"；
     2. **派生 ⊆ 清单 ∪ 豁免**：少一条（且没登记豁免）就红；
     3. **清单 ⊆ 派生**：清单里写了源码中不存在的页面（拼错路径、页面已删）也红——两个方向
        都钉住，清单与源码不可能"看起来一致"地各自漂移。
@@ -901,8 +954,9 @@ def test_no_response_body_ever_contains_a_secret(
     ]
 
     pages = _all_get_pages(secret_world, import_token)
-    # 非空跑护栏：清单实测 22 条（派生 23 条 − 豁免的 /login），探针两路都非空。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 22, f"页面清单只有 {len(pages)} 条：{pages}"
+    # 非空跑护栏：清单实测 23 条（派生 24 条 − 豁免的 /login），探针两路都非空。
+    # S3 起 +1：`run_detail`（`/runs/{run_id}`）也要过密文扫描。
+    assert len(pages) == len(_PAGE_TEMPLATES) == 23, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"

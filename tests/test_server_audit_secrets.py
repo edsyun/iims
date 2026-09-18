@@ -39,6 +39,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -46,7 +47,7 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
-from iims_server import db, paths  # noqa: E402
+from iims_server import db, executor, paths  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
 from tests.conftest import extract_csrf  # noqa: E402
@@ -95,6 +96,9 @@ DETAIL_KEYS = {
     "create_user": {"username", "is_superadmin"},
     "delete_user": {"username"},
     "login_failed": {"reason"},
+    # S3 巡检执行器：启动一轮与下载报告。两条都带 project_id ⇒ 必须同时有 user_id 与 ip。
+    "start_manual_inspection": {"kind", "triggered_by"},
+    "download_report": {"kind"},
 }
 #: 这些动作的 ``detail`` 是**空对象**（没有可记的结构事实，或值本身就是硬边界）。
 EMPTY_DETAIL_ACTIONS = {
@@ -221,7 +225,9 @@ def _upload_bundle(client, bundle: Path, *, filename: str = "审计包.iims.json
     )
 
 
-def _run_every_write(client, world, bundle: Path) -> list[tuple[list[str], list[str]]]:
+def _run_every_write(
+    client, world, bundle: Path, monkeypatch
+) -> list[tuple[list[str], list[str]]]:
     """把 S2 的全部写路径走一遍（项目 / 检查项 / 实例 / webhook / 批量 / 导入 / 账户）。
 
     返回**流程中途**采集的密文快照列表（实例被删之前、webhook 写入之后、导入落库之后都在内）。
@@ -490,6 +496,32 @@ def _run_every_write(client, world, bundle: Path) -> list[tuple[list[str], list[
         == 200
     )
 
+    # ---------- S3：启动一轮 HTTP 巡检（假引擎，不连真目标）+ 下载报告 ----------
+    # 这一步同时覆盖两条审计动作：`start_manual_inspection` 与 `download_report`
+    # （两者都带 project_id ⇒ 必须凑齐 user_id 与 ip，见 test_project_scoped_audit_rows_...）。
+    # ⚠️ **不 monkeypatch `IIMS_DATA_DIR`**：`server_app` 已把它设成自己的数据目录，
+    # worker 的 `paths.db_file()` 读的是同一个值（路径按现值读取）；另设一个目录会让
+    # worker 写进另一个库、路由读不到。
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    started = client.post(
+        f"/projects/{slug}/inspect/http",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert started.status_code == 303, started.text
+    run_id = int(started.headers["location"].rsplit("/", 1)[-1])
+    deadline = time.monotonic() + 3
+    status = "running"
+    while time.monotonic() < deadline:
+        payload = client.get(f"/runs/{run_id}/status.json")
+        assert payload.status_code == 200, payload.text
+        status = payload.json()["status"]
+        if status != "running":
+            break
+        time.sleep(0.05)
+    assert status == "ok", status
+    assert client.get(f"/runs/{run_id}/report").status_code == 200
+
     # ---------- 账户：改自己的密码（会话轮换）→ 登出（吊销会话） ----------
     assert (
         client.post(
@@ -558,7 +590,7 @@ def _latest_slug() -> str:
 
 
 @pytest.fixture
-def written(server_client, server_admin, login, world, tmp_path):
+def written(server_client, server_admin, login, world, tmp_path, monkeypatch):
     """跑完所有写路径，返回 ``(audit 全表行, Secrets)``。
 
     密文探针 = **中途快照 ∪ 结束快照**；由于流程结束时库里已无口令密文，
@@ -567,7 +599,7 @@ def written(server_client, server_admin, login, world, tmp_path):
     admin, password = server_admin
     login(admin.username, password)
     bundle = _build_bundle(tmp_path, "audit-secrets", [_bundle_spec()])
-    snapshots = _run_every_write(server_client, world, bundle)
+    snapshots = _run_every_write(server_client, world, bundle, monkeypatch)
 
     all_snapshots = [*snapshots, _ciphertexts()]
     password_ciphertext = sorted({value for pw, _ in all_snapshots for value in pw})

@@ -42,9 +42,12 @@ pytest.importorskip("httpx")
 
 from iims_server import db, paths, secretstore  # noqa: E402
 from iims_server.dao import host_monitor as host_dao  # noqa: E402
+from iims.core import auth as core_auth  # noqa: E402
 from iims_server.dao import instances as instances_dao  # noqa: E402
+from iims_server.dao import inspection_runs as runs_dao  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao import targets as targets_dao  # noqa: E402
+from iims_server.dao import users as users_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
 from tests.conftest import extract_csrf  # noqa: E402
 
@@ -76,6 +79,8 @@ PAGES = [
     ("monitoring_host_detail", "/projects/{pid}/monitoring/hosts/{hip}"),
     ("monitoring_host_edit", "/projects/{pid}/monitoring/hosts/{hip}/edit"),
     ("monitoring_collect", "/projects/{pid}/monitoring/collect"),
+    # S3 巡检轮次详情页：宿主是「停止」表单（`running` 时才渲染），必须被嵌套扫描覆盖。
+    ("run_detail", "/runs/{rid}"),
 ]
 
 #: 两个"批量表单 + 每行一个删除表单"的列表页：(标签, 路径, 行标记, 批量 action 后缀)。
@@ -220,9 +225,27 @@ def _page_url(world: dict, template: str) -> str:
     target_id = targets_dao.list_for_project(all_scope(), conn, world["slug"])[0].id
     instance_id = instances_dao.list_for_project(all_scope(), conn, world["slug"])[0].id
     host_ip = host_dao.list_assets(all_scope(), conn, world["slug"])[0].ip
+    # S3 轮次详情页：按需造一行（`requested_at` 走 DAO 的时间戳），它是「停止」表单的宿主。
+    run_row = conn.execute(
+        "SELECT id FROM inspection_run WHERE project_slug=? ORDER BY id LIMIT 1",
+        (world["slug"],),
+    ).fetchone()
+    if run_row is None:
+        # `triggered_by` 有 FK：`forms_world` 自己造一个用户（超管 `root` 属于 `server_admin`
+        # 夹具，模板用例里用不到它）。
+        owner = users_dao.get_by_username(conn, "forms-owner") or users_dao.create(
+            conn,
+            username="forms-owner",
+            password_record=core_auth.make_password_record("FormsOwner-Pa55w0rd"),
+        )
+        run_id = runs_dao.create(
+            slug=world["slug"], kind="http", triggered_by=owner.username, conn=conn,
+        )
+    else:
+        run_id = run_row["id"]
     conn.close()
     return template.format(
-        pid=world["slug"], tid=target_id, iid=instance_id, hip=host_ip
+        pid=world["slug"], tid=target_id, iid=instance_id, hip=host_ip, rid=run_id
     )
 
 
