@@ -77,6 +77,9 @@ docker compose up -d
 
 ## 4. 验收
 
+> 真机验收（含 S6/S7 的完整清单与"出现异常先看哪里"）见
+> [`v1.0-acceptance-checklist.md`](v1.0-acceptance-checklist.md)。
+
 ```bash
 # 4.1 探针
 curl -s http://127.0.0.1:8642/healthz     # 期望: ok
@@ -130,7 +133,8 @@ print('详情/采集/报告 ✓')
 
 # 4.5 单元测试
 .venv311/bin/python -m pytest -q --ignore=tests/test_ui.py
-# 期望: 1577 passed
+# 期望: 0 failed / 0 error（条数随提交增长，别把某个数字写死当判据；
+#       写这份文档时是 1746 passed）
 ```
 
 ## 5. 日常运维
