@@ -1004,3 +1004,33 @@ def test_host_row_class_flags_memory_now():
 
     assert _host_row_class({"summary": {"memory_usage": 85.0}}) == "warn"
 
+
+# ==================== 3. 执行器：主机摘不落库派生结论 ====================
+
+
+def test_collect_hosts_does_not_persist_derived_verdict(host_db):
+    """主机摘里**不再**有 ``over_threshold``：派生状态不落库，渲染时现算。
+
+    落库会让"落盘那份"与"从 DB 重建那份"有分叉风险（后者要从旧快照里读一个派生字段）。
+    """
+    from iims_server.executor import collect_hosts_for_report
+
+    conn, project = host_db
+    _add_host(conn, project.slug, "10.0.0.1")
+    _put_metrics(
+        conn,
+        project.slug,
+        "10.0.0.1",
+        {"disk_capacity_tb": 0.5, "disk_usage": 86.0},
+        at="2026-09-18T09:00:00+08:00",
+    )
+
+    # `collect=` 传**假实现**：这条用例绝不去连真 SSH（AGENTS.md §2 第 2 条）。摘本来就来自
+    # `host_metrics`（`get_metrics_summary`），与本次采集无关。
+    hosts = collect_hosts_for_report(project.slug, conn, collect=lambda *a, **k: [])
+
+    assert [h["ip"] for h in hosts["hosts"]] == ["10.0.0.1"]
+    assert "over_threshold" not in hosts["hosts"][0]
+    assert (hosts["warn"], hosts["ok"], hosts["unseen"]) == (1, 0, 0)
+    assert set(hosts) >= {"hosts", "total", "ok", "warn", "unseen", "note"}
+

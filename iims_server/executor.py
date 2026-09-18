@@ -34,6 +34,7 @@ from iims.core import db_engine, engine
 from iims.core import models as core_models
 from iims.core import report as core_report
 from iims.core.models import InspectionReport
+from iims.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_verdict
 
 from . import db, host_collect, paths, secretstore
 from .collector.ssh_collector import COLLECTION_COMMANDS, HOST_DISK_WARN_PERCENT
@@ -490,8 +491,11 @@ def collect_hosts_for_report(
     """本项目**已启用**主机的最新指标摘 → 报告的主机分区数据。
 
     返回 ``{"hosts": [...], "total"/"ok"/"warn"/"unseen": int, "note": str}``；每台主机是
-    ``{"ip","type","environment","summary","over_threshold"}``，``summary`` 是
-    ``{metric_name: 值}``（``host_dao.get_metrics_summary`` 的既有形状）。
+    ``{"ip","type","environment","summary"}``——**不再有** ``over_threshold``：结论由
+    :func:`iims.core.host_thresholds.host_verdict` 现算（派生状态不落库，于是"落盘那份"与
+    "从 DB 重建那份"不可能分叉）。旧轮次的快照里可能仍带这个键，那是历史数据，读侧
+    （``core.report`` 的主机分区）已不读它。``summary`` 是 ``{metric_name: 值}``
+    （``host_dao.get_metrics_summary`` 的既有形状）。
 
     ``collect`` 是采集实现，**默认在调用时才取**（``host_collect.collect_hosts``）——
     写成函数默认值会在 ``def`` 时绑死，测试 monkeypatch ``collect_all_hosts`` 就不生效
@@ -517,42 +521,28 @@ def collect_hosts_for_report(
     hosts = []
     for asset in assets:
         summary = host_dao.get_metrics_summary(internal_scope(), conn, slug, asset.ip)
-        over = _over_threshold_partitions(summary)
         hosts.append(
             {
                 "ip": asset.ip,
                 "type": asset.type,
                 "environment": asset.environment,
                 "summary": summary,
-                "over_threshold": over,
             }
         )
 
-    seen = [h for h in hosts if h["summary"]]
-    warned = [h for h in seen if h["over_threshold"]]
+    # 结论**现算**、不落库（`host_verdict` 是纯函数）：这样"落盘那份"与"从 DB 重建那份"
+    # 不可能分叉。`unseen` 与 `ok` 的分母口径与旧的 `seen` 完全一致（空摘 = 未采集）。
+    verdicts = {host["ip"]: host_verdict(host["summary"]) for host in hosts}
+    warned = [h for h in hosts if verdicts[h["ip"]].kind in (KIND_BAD, KIND_WATCH)]
+    unseen = [h for h in hosts if verdicts[h["ip"]].kind == KIND_UNKNOWN]
     return {
         "hosts": hosts,
         "total": len(hosts),
-        "ok": len(seen) - len(warned),
+        "ok": len(hosts) - len(warned) - len(unseen),
         "warn": len(warned),
-        "unseen": len(hosts) - len(seen),
+        "unseen": len(unseen),
         "note": note,
     }
-
-
-def _over_threshold_partitions(summary: dict) -> str:
-    """把 ``over_80_partitions`` 从"只统计个数"还原成可读文字。
-
-    `core` 里没有这个字段（它是主机采集的展示型指标），所以格式化放这里；列表类文本
-    （``over_80_partitions`` / ``deployed_apps``）用 `; ` 连接，报告里换行显示。
-    """
-    raw = summary.get("over_80_partitions")
-    if raw in (None, ""):
-        return ""
-    if isinstance(raw, (int, float)):
-        # 数值形态只有个数（P1 的 `wc -l` 口径）—— 没有分区名可展示
-        return f"{int(raw)} 个" if raw else ""
-    return "; ".join(part.strip() for part in str(raw).splitlines() if part.strip())
 
 
 #: 终态 SQL：只在行仍是 `running` 时生效（避免覆盖并发写下的状态）。
