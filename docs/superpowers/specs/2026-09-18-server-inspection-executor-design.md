@@ -546,8 +546,9 @@ HTTP + 数据库 + **主机**三项，产出一份**合并报告**；主机分�
   **可选**，不传时输出与旧版逐字一致（桌面端 / CLI 一个字都不用改）；
   `write_html_report(..., hosts=...)` 同步透传。
 - `hosts` 的形状由 `iims_server/executor.collect_hosts_for_report()` 组装（`core` 不认识服务端）：
-  `{"hosts": [{"ip","type","environment","summary","over_threshold"}], "total","ok","warn","unseen","note"}`；
-  `summary` 就是 `host_dao.get_metrics_summary()` 的既有形状。
+  `{"hosts": [{"ip","type","environment","summary"}], "total","ok","warn","unseen","note"}`；
+  `summary` 就是 `host_dao.get_metrics_summary()` 的既有形状；`ok`/`warn` 等结论由
+  `iims.core.host_thresholds.host_verdict()` **现算**，不落库。
 - 主机采集失败（`CredentialUnavailable` 或任何异常）**单向降级**：整轮不判 fail，
   报告里以 `note`（"主机指标未采集：<原因>"）如实说明——与"单个指标失败只写 messages"同一条精神。
 - 既有「主机监控报告」（`/monitoring/report`）**保留**，不动。

@@ -157,9 +157,17 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
    （`host_metrics`），报告格式为自包含 HTML（`iims_server/reporter/html_report.py`）。
    主机指标自己的口径**必须照实写**：`cpu_usage` 来自 `top -bn1`，是**开机以来均值**而非瞬时值；
    `inode_usage` 与 `disk_usage` **只覆盖根分区**（全分区 inode 没有采集）；
-   `over_80_partitions` 才是**全分区磁盘**。阈值 `HOST_DISK_WARN_PERCENT=80` **只在
-   `collector/ssh_collector.py` 定义一处**（命令由它生成、页面红牌也读它），
-   **不要**再加进 `core/config.py`。
+   `over_80_partitions` 才是**全分区磁盘**。阈值的**唯一来源**是
+   **`iims/core/host_thresholds.py`**（内存 80%；磁盘 >1T 主机 85%、其余 80%；70% 起算警戒档）——
+   放 `core` 是因为 `core/report.py` 也要用它，而 `iims/core` 不许 import `iims_server`；
+   `collector/ssh_collector.py` 的 `HOST_DISK_WARN_PERCENT` 是它的**同名别名**（采集命令生成
+   `over_80_partitions` 用的仍是这个数字）。页面徽标、对比页红黄牌、HTML 报告与巡检报告的
+   主机分区**全部**走 `host_thresholds.host_verdict()`；**单指标**上色与该函数对指标的定级一致
+   （bad 级→红、watch 级→琥珀、其余→青）。**不要**在任何地方再写一套 80/85/70，
+   也**不要**把阈值加进 `core/config.py`。`over_80_partitions` 保持"按固定 80% 线挑出来的
+   分区清单"这个**原始事实**语义，分档只发生在结论层。
+   主机摘里**不再有** `over_threshold` 字段（早先由执行器落库的派生状态）：结论一律
+   **现算**，这样"落盘那份"与"从 DB 重建那份"不可能分叉。
    主机的**启用/停用**是服务端事实（`host_assets.enabled`）：停用 = 不采集、不进报告、
    不计入磁盘告警，但历史数据保留（采集端还会再挡一次，不靠"页面不勾"）。**项目页的「主机巡检」
    卡片**（S3+）是"一键采集全部**已启用**主机"的入口（`POST /projects/{id}/monitoring/collect-all`，

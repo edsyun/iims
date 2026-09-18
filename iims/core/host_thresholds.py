@@ -21,7 +21,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Mapping, NamedTuple
 
 __all__ = [
     "MEMORY_WARN_PERCENT",
@@ -102,6 +102,18 @@ class HostVerdict:
     watch: tuple[str, ...] = ()
 
 
+class _Hit(NamedTuple):
+    """一条命中：``category`` 是结构化类别（memory/disk/inode）、``phase`` 是它在 ``detail``
+    里的相位（1=内存、2=根分区磁盘、3=分区、4=inode）、``label`` 是类别标签（只有告警才有）、
+    ``text`` 是说明、``severity`` 是 ``KIND_BAD`` / ``KIND_WATCH``。"""
+
+    category: str
+    phase: int
+    label: str
+    text: str
+    severity: str
+
+
 def host_verdict(summary: Mapping[str, Any] | None) -> HostVerdict:
     """一台主机的容量结论（``bad`` > ``watch`` > ``ok``；没指标 = ``unknown``）。
 
@@ -127,43 +139,43 @@ def host_verdict(summary: Mapping[str, Any] | None) -> HostVerdict:
     # 内存 → 根分区磁盘 → 分区（按解析顺序）→ inode（用例会断言这个顺序）。
     # 相位号是承重的：`test_rebuild_is_byte_identical_to_the_written_file` 要求"落盘那份"
     # 与"从 DB 重建那份"逐字节一致，任何依赖 dict 顺序的拼接都会让它随机红。
-    hits: list[tuple[str, int, str, str, str]] = []  # (类别, 相位, 类别标签, 说明, 严重度)
+    hits: list[_Hit] = []
 
     if memory is not None:
         if memory >= MEMORY_WARN_PERCENT:
-            hits.append(("memory", 1, "内存告警", f"内存 {memory:g}% ≥ {MEMORY_WARN_PERCENT}%", KIND_BAD))
+            hits.append(_Hit("memory", 1, "内存告警", f"内存 {memory:g}% ≥ {MEMORY_WARN_PERCENT}%", KIND_BAD))
         elif memory >= DISK_WATCH_PERCENT:
-            hits.append(("memory", 1, "", f"内存 {memory:g}% 已达警戒档（{DISK_WATCH_PERCENT}%）", KIND_WATCH))
+            hits.append(_Hit("memory", 1, "", f"内存 {memory:g}% 已达警戒档（{DISK_WATCH_PERCENT}%）", KIND_WATCH))
 
     if disk is not None:
         if disk >= warn_line:
-            hits.append(("disk", 2, "磁盘告警", f"根分区磁盘 {disk:g}% ≥ {warn_line:g}%", KIND_BAD))
+            hits.append(_Hit("disk", 2, "磁盘告警", f"根分区磁盘 {disk:g}% ≥ {warn_line:g}%", KIND_BAD))
         elif disk >= DISK_WATCH_PERCENT:
-            hits.append(("disk", 2, "", f"根分区磁盘 {disk:g}% 已达警戒档（{DISK_WATCH_PERCENT}%）", KIND_WATCH))
+            hits.append(_Hit("disk", 2, "", f"根分区磁盘 {disk:g}% 已达警戒档（{DISK_WATCH_PERCENT}%）", KIND_WATCH))
 
     for usage in usages:
         if usage.percent >= warn_line:
             hits.append(
-                ("disk", 3, "磁盘告警", f"分区 {usage.partition} {usage.percent:g}% ≥ {warn_line:g}%", KIND_BAD)
+                _Hit("disk", 3, "磁盘告警", f"分区 {usage.partition} {usage.percent:g}% ≥ {warn_line:g}%", KIND_BAD)
             )
 
     if inode is not None and inode >= DISK_WARN_PERCENT:
-        hits.append(("inode", 4, "", f"根分区 inode {inode:g}% ≥ {DISK_WARN_PERCENT}%", KIND_WATCH))
+        hits.append(_Hit("inode", 4, "", f"根分区 inode {inode:g}% ≥ {DISK_WARN_PERCENT}%", KIND_WATCH))
 
-    bad_hits = [hit for hit in hits if hit[4] == KIND_BAD]
-    watch_hits = [hit for hit in hits if hit[4] == KIND_WATCH]
+    bad_hits = [hit for hit in hits if hit.severity == KIND_BAD]
+    watch_hits = [hit for hit in hits if hit.severity == KIND_WATCH]
 
     if not bad_hits and not watch_hits:
         return HostVerdict(KIND_OK, "正常", "")
 
     # 拼接顺序按相位号，与命中项的严重度无关（告警与警戒在 detail 里按相位交错）。
-    detail = "；".join(text for _c, _p, _l, text, _s in sorted(hits, key=lambda hit: hit[1]))
-    bad = tuple(dict.fromkeys(category for category, _p, _l, _t, _s in bad_hits))
-    watch = tuple(dict.fromkeys(category for category, _p, _l, _t, _s in watch_hits))
+    detail = "；".join(hit.text for hit in sorted(hits, key=lambda hit: hit.phase))
+    bad = tuple(dict.fromkeys(hit.category for hit in bad_hits))
+    watch = tuple(dict.fromkeys(hit.category for hit in watch_hits))
 
     if bad_hits:
         # 类别标签（内存告警 / 磁盘告警）去重后取**第一个**当 label。
-        labels = list(dict.fromkeys(label for _c, _p, label, _t, _s in bad_hits))
+        labels = list(dict.fromkeys(hit.label for hit in bad_hits))
         return HostVerdict(KIND_BAD, labels[0], detail, bad, watch)
 
     return HostVerdict(KIND_WATCH, "inode 偏高" if watch == ("inode",) else "容量警戒", detail, (), watch)
