@@ -26,7 +26,7 @@
 │  └─ 10.196.104.8（数据库服务器）            │
 │     └─ ...                                 │
 ├─────────────────────────────────────────────┤
-│  三、异常分区告警（使用率 >80%）             │
+│  三、异常分区告警（按容量分档：80% / 85%）   │
 │  ├─ 10.196.104.8 /dev/sdb1 85.3%           │
 │  └─ ...                                    │
 └─────────────────────────────────────────────┘
@@ -35,7 +35,16 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Mapping
+
+from iims.core.host_thresholds import (
+    DISK_WARN_PERCENT,
+    DISK_WARN_PERCENT_LARGE,
+    DISK_WATCH_PERCENT,
+    MEMORY_WARN_PERCENT,
+    disk_warn_percent,
+    parse_partition_lines,
+)
 
 __all__ = ["generate_monitoring_report"]
 
@@ -301,17 +310,25 @@ def _generate_host_details(groups: dict[str, list[dict[str, Any]]]) -> str:
             if cpu_cores:
                 metrics_html += _metric_row("CPU 核心数", f"{cpu_cores} 核")
             if cpu_usage is not None:
-                metrics_html += _metric_row("CPU 使用率", f"{cpu_usage:.1f}%", _usage_class(cpu_usage))
+                metrics_html += _metric_row(
+                    "CPU 使用率", f"{cpu_usage:.1f}%", _usage_class("cpu_usage", cpu_usage, summary)
+                )
             if memory_capacity:
                 metrics_html += _metric_row("内存容量", f"{memory_capacity} GB")
             if memory_usage is not None:
-                metrics_html += _metric_row("内存使用率", f"{memory_usage:.1f}%", _usage_class(memory_usage))
+                metrics_html += _metric_row(
+                    "内存使用率", f"{memory_usage:.1f}%", _usage_class("memory_usage", memory_usage, summary)
+                )
             if disk_capacity:
                 metrics_html += _metric_row("磁盘容量", f"{disk_capacity} TB")
             if disk_usage is not None:
-                metrics_html += _metric_row("磁盘使用率", f"{disk_usage:.1f}%", _usage_class(disk_usage))
+                metrics_html += _metric_row(
+                    "磁盘使用率", f"{disk_usage:.1f}%", _usage_class("disk_usage", disk_usage, summary)
+                )
             if inode_usage is not None:
-                metrics_html += _metric_row("Inode 使用率", f"{inode_usage:.1f}%", _usage_class(inode_usage))
+                metrics_html += _metric_row(
+                    "Inode 使用率", f"{inode_usage:.1f}%", _usage_class("inode_usage", inode_usage, summary)
+                )
             if cpu_loadavg:
                 metrics_html += _metric_row("CPU 平均负载", f"{cpu_loadavg:.2f}")
             if partition_usage and partition_usage != "-":
@@ -342,37 +359,36 @@ def _generate_host_details(groups: dict[str, list[dict[str, Any]]]) -> str:
 
 
 def _generate_partition_alerts(host_summaries: list[dict[str, Any]]) -> str:
-    """生成异常分区告警 HTML。"""
+    """生成异常分区告警 HTML。
+
+    使用率由 ``core.host_thresholds.parse_partition_lines`` 解析——**共享一份实现**，
+    绝不在这里再写一遍 ``split()`` 取列（这里曾用 ``parts[-1]``，把**挂载点**当成了使用率）。
+    """
     alerts = []
+    unparsed = 0
 
     for hs in host_summaries:
         summary = hs.get("summary", {})
         ip = hs["asset"]["ip"]
-
-        # 检查 >80% 分区列表
-        over_80 = summary.get("over_80_partitions", "")
-        if over_80 and over_80 != "-":
-            lines = over_80.strip().split("\n")
-            for line in lines:
-                parts = line.split()
-                if len(parts) >= 2:
-                    partition = parts[0]
-                    usage = parts[-1].replace("%", "")
-                    alerts.append(f"""
+        usages, malformed = parse_partition_lines(summary.get("over_80_partitions"))
+        unparsed += malformed
+        for usage in usages:
+            alerts.append(f"""
                     <li class="alert-item">
                         <span class="ip">{ip}</span>
-                        <span class="partition">{partition}</span>
-                        <span class="usage">{usage}%</span>
+                        <span class="partition">{usage.partition}</span>
+                        <span class="usage">{usage.percent:g}%</span>
                     </li>""")
 
-    if not alerts:
+    if not alerts and not unparsed:
         return ""
 
+    note = f"<p class=\"muted\">{unparsed} 个分区行无法解析，未计入本表。</p>" if unparsed else ""
     return f"""
-        <h2>三、异常分区告警（使用率 &gt;80%）</h2>
+        <h2>三、异常分区告警（按容量分档：&gt;1T 主机 {DISK_WARN_PERCENT_LARGE}%、其余 {DISK_WARN_PERCENT}%）</h2>
         <ul class="alert-list">
             {''.join(alerts)}
-        </ul>"""
+        </ul>{note}"""
 
 
 def _metric_row(label: str, value: str, status_class: str = "") -> str:
@@ -384,10 +400,21 @@ def _metric_row(label: str, value: str, status_class: str = "") -> str:
                 </div>"""
 
 
-def _usage_class(usage: float) -> str:
-    """根据使用率返回状态类名。"""
-    if usage >= 90:
+def _usage_class(metric: str, usage: float, summary: Mapping[str, Any]) -> str:
+    """单个使用率指标的样式类（红 = 到本机告警线，琥珀 = 警戒档，青 = 正常）。
+
+    判据全部来自 ``host_thresholds``（全站唯一来源）。此前这里写死了 90/80 两档，与页面、
+    采集命令各说各话；而且 `cpu_usage` 也会被它染红——CPU 不是容量指标，本函数对它一律
+    返回 ``ok``。``inode_usage`` 与容量无关，固定用 ``DISK_WARN_PERCENT``。
+    """
+    if metric == "memory_usage":
+        line = MEMORY_WARN_PERCENT
+    elif metric == "disk_usage":
+        line = disk_warn_percent(summary.get("disk_capacity_tb"))
+    elif metric == "inode_usage":
+        line = DISK_WARN_PERCENT
+    else:
+        return "ok"
+    if usage >= line:
         return "fail"
-    elif usage >= 80:
-        return "warn"
-    return "ok"
+    return "warn" if usage >= DISK_WATCH_PERCENT else "ok"

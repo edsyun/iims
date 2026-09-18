@@ -2655,3 +2655,40 @@ def test_compare_cell_kind_is_tiered_by_capacity():
     # 这条边界必须钉住：否则 75% 的 inode 在列表页是绿、在对比页是黄。
     assert _compare_cell_kind("inode_usage", 79.9, {}) == ""
     assert _compare_cell_kind("cpu_usage", 99.0, {}) == ""
+
+
+# ==================== 报告侧：异常分区告警与使用率上色收口到统一阈值 ====================
+
+
+def test_monitoring_report_shows_the_partition_percent_not_the_mount_point():
+    """**回归**：报告里"异常分区告警"曾把 `df` 行的挂载点当使用率显示（`parts[-1]`）。"""
+    from iims_server.reporter.html_report import generate_monitoring_report
+
+    html = generate_monitoring_report(
+        "演示项目",
+        [
+            {
+                "asset": {"ip": _IP, "type": "应用服务器", "environment": "腾讯云", "notes": ""},
+                "summary": {
+                    "disk_usage": 81.0,
+                    "disk_capacity_tb": 0.5,
+                    "over_80_partitions": "/dev/mapper/ubuntu--vg-root 197G 152G 36G 81% /",
+                },
+            }
+        ],
+    )
+    assert "81%" in html
+    assert ">/>" not in html, "又把挂载点当使用率了"
+
+
+def test_monitoring_report_usage_class_is_tiered():
+    """按各自口径上色：**到本机告警线 → 红（fail）**、70% 起 → 琥珀（warn）、否则青（ok）。"""
+    from iims_server.reporter.html_report import _usage_class
+
+    assert _usage_class("memory_usage", 85.0, {}) == "fail"       # 到内存告警线（80）
+    assert _usage_class("memory_usage", 75.0, {}) == "warn"       # 警戒档
+    assert _usage_class("disk_usage", 82.0, {"disk_capacity_tb": 0.5}) == "fail"   # <1T 到线
+    assert _usage_class("disk_usage", 82.0, {"disk_capacity_tb": 2.0}) == "warn"   # >1T 未到 85
+    assert _usage_class("disk_usage", 92.0, {"disk_capacity_tb": 2.0}) == "fail"
+    assert _usage_class("inode_usage", 85.0, {}) == "fail"        # inode 固定 80
+    assert _usage_class("cpu_usage", 99.0, {}) == "ok"            # CPU 不是容量指标
