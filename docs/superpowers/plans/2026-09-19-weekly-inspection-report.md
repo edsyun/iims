@@ -1134,6 +1134,10 @@ git commit -m "feat(weekly): 风险行（只由数据推导）+ 处置跟踪行�
 
 ## Task 7: 模板清理 + xlsx 渲染
 
+> ⚠️ **本任务计划里的代码有 6 处已被实施修正的缺陷，不要照抄本文的代码块** ——
+> 以 `iims_server/reporter/xlsx_weekly.py`、`scripts/make_weekly_template.py` 的**现状**与文末
+> **§10 实施记录**为准。照抄会得到"清空标题行 + 异常表与资产表重叠 + 直接 KeyError"。
+
 **Files:**
 - Create: `scripts/make_weekly_template.py`、`iims_server/reporter/templates/weekly_report_template.xlsx`、`iims_server/reporter/xlsx_weekly.py`
 - Modify: `pyproject.toml`
@@ -1867,3 +1871,33 @@ git commit -m "docs+smoke: 周报导出（冒烟一项、模块清单、14 个�
 | 有无占位符 | 无 TBD/TODO；Task 5/6 给了完整实现；"实施提示"只出现在 Task 8 的 import 核对上（给了 grep 判据） |
 | 类型一致性 | `WeeklyWindow` / `WeeklyReport` / `resolve_week` / `build_weekly_report` / `render_weekly_workbook` / `WeeklyReportUnavailable` / `TEMPLATE_PATH` / `weekly_peaks` / `weekly_latest` / `_fit_rows` 全程同名同签名；`WeeklyReport` 的 9 个字段在 Task 5 定义、Task 6 填全、Task 7 消费 |
 | 前后半衔接 | Task 2 依赖前半的 `_HOST_COLUMNS` 现状；Task 5/6 依赖 `host_verdict().bad/.watch`（前半 Task 2 的 Step 3b 已定义）；Task 8 依赖前半删掉 `HOST_DISK_WARN_PERCENT` 的 web 引用 |
+
+---
+
+## 10. 实施记录（2026-09-19，B1–B9 执行期逐条记录）
+
+计划是**一次性写出来的**，实施时被逐任务核对，下面这些是**计划本身的错**（不是实施者的自由发挥）。
+每一条都已回写或已由代码注释永久记录；留此备忘，避免后续代理照抄。
+
+| # | 任务 | 计划里的错 | 实际 | 怎么发现的 |
+| --- | --- | --- | --- | --- |
+| 1 | B1 | 只列了 4 个文件里写死的 `13`，漏了 `test_server_web_monitoring.py` 的 `assert "13" in response.text`、`test_server_host_collect.py` 的部分失败条数等 2 处 | 一并改成派生 | 实施时 RED 暴露 |
+| 2 | B2 | 括注写「保持与 `COLLECTION_COMMANDS` 同一顺序」 | `_HOST_COLUMNS` 是**策展过的展示顺序**，从来就与采集顺序不同（`deployed_apps` 一直挂末尾）；新列放在 `已部署应用` 之前 | 实施者指出并保留更合理的一种 |
+| 3 | B3 | 测试文件模块级写了 `pytest.importorskip("openpyxl")` | openpyxl 是 B7 才装的依赖，模块级 skip 会让 B3–B6 的用例**整片被跳过**（命令看着全绿，其实一条没跑）⇒ 已改成只在渲染用例内 skip | 派发前自查发现 |
+| 4 | B5 | 测试里 `set_enabled_many(..., False)` 用位置参数 | 该参数是 **keyword-only**（`*, enabled: bool`）⇒ 必须 `enabled=False` | 实施时 `TypeError` |
+| 5 | B5 | 代码块用了 `Any` 但没带 `from typing import Any` | 补上 | 实施时 |
+| 6 | B7 | 清模板脚本**先删行再解合并** | openpyxl 的 `unmerge_cells` 会无条件 `del self._cells[坐标]`，而 `delete_rows` **不平移** `merged_cells` ⇒ `KeyError`。必须**先解合并、再删行** | 实施时崩溃 |
+| 7 | B7 | 清样板行的循环写成清 `_KEEP` 里的**全部**行 | 那会把**标题行与表头行一起清空**（与 `_KEEP` 自己的注释、用例断言、验收条目全矛盾），且撞上 `MergedCell.value` 只读会 `AttributeError` ⇒ 只清 `_SAMPLE_ROWS`（摘要 6/10/13、另三表 3） | 实施时崩溃 + 逻辑自查 |
+| 8 | B7 | `_fill_summary` 的异常表锚点写死 `sample_row=10` | 资产表插行后异常表整块下移，写死锚点会让**异常表与资产表重叠**、表头下没有数据 ⇒ 改成 `10 + (max(1, len(lines)) - 1)` | 实施时实测 |
+| 9 | B7 | `_fill_followups` 的兜底字典缺 `start/end/owner/status` | 空项目用例直接 `KeyError` | 实施时 |
+| 10 | B7 | 测试断言 `L3 == 80`（数值） | 实现写的是文本 `"80%"`，与模板"磁盘阈值"列的形态一致 ⇒ 改**测试** | 实施时 |
+| 11 | B7 | 测试里合并区期望列表按 `F9` 在 `F10` 前 | `sorted()` 下 `'F10:H10' < 'F9:H9'` ⇒ 只调整期望顺序（集合不变） | 实施时 |
+
+**已额外验证、不再是风险的点**：
+
+- **模板真的进了 wheel**（`pip wheel .` 后 `unzip -l` 可见
+  `iims_server/reporter/templates/weekly_report_template.xlsx`）——`package-data` 对**非 editable** 构建生效，
+  不是"只在源码树里能跑"。
+- **`test_server_package.py::test_module_entry_point_prints_version` 会在"跑全量套件的同时提交"时假红**：
+  它把进程内缓存的 `git rev-list --count HEAD` 与子进程现算值对比，提交会改计数。**这不是回归**，
+  重跑即绿；已记入 `docs/dev/pitfalls.md`。
