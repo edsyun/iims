@@ -81,8 +81,15 @@
     <label class="check"><input type="checkbox" name="clear_webhook" value="1"> 清空 webhook（勾选后忽略上面的输入）</label>
     <button type="submit" class="btn primary">保存</button>
   </form>
+  {% if webhook_set %}
+  <form method="post" action="/projects/{{ project.slug }}/webhook/test" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn">发送测试通知</button>
+  </form>
+  {% endif %}
   {% endif %}
   <p class="muted">
+    巡检**异常**时会自动往这里推一条（含各部分计数与报告链接；连续 3 次异常会带升级提示）。
     出于安全考虑，webhook 保存后**不再回显**，这里只显示它当前是否可读。
     密文以项目标识做 AAD 绑定入库；读取失败时请检查
     <span class="mono">IIMS_SECRET_KEY_PATH</span> 与密钥文件是否完好。

@@ -276,6 +276,8 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
             run_id, result, kind=kind, hosts=hosts, conn=conn,
             finish_status=verdict, report_path=rel_path,
         )
+        # 通知放在**终态提交之后**：先让结论可见，再尽力推送（推不出去也不能影响巡检）。
+        _notify(run_id, conn)
     except Exception:  # noqa: BLE001 —— worker 绝不把异常抛出线程之外
         logger.exception("巡检轮次 #%s 执行失败", run_id)
         _finish_safely(run_id, "fail")
@@ -298,6 +300,8 @@ def _finish_safely(run_id: int, status: str) -> None:
         try:
             with db.transaction(conn):
                 conn.execute(_FINISH_FAILED_SQL, (status, run_id))
+            # 兜底失败也是"巡检异常"，同样通知（通知自己出错由 `_notify` 吞掉）
+            _notify(run_id, conn)
         finally:
             conn.close()
     except Exception:  # noqa: BLE001
@@ -789,6 +793,13 @@ def _db_report_from_rows(run: sqlite3.Row, rows: list[sqlite3.Row]):
         finished_at=_parse_text(run["finished_at"]),
         checks=checks,
     )
+
+
+def _notify(run_id: int, conn: sqlite3.Connection) -> None:
+    """轮次收尾后的通知（尽力而为：`notify.run_completed` 自己吞掉所有异常）。"""
+    from . import notify as notify_mod
+
+    notify_mod.run_completed(run_id, conn=conn)
 
 
 def _iso(value: datetime | None) -> str | None:

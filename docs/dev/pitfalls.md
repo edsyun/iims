@@ -146,3 +146,13 @@
 | 终态 SQL 写成 `finished_at=COALESCE(?, 现在)` | "引擎没记完成时刻"被兜成"现在"：重建出的报告页脚有结束时间、落盘那份是 `-`，"逐字一致"用例红；更糟的是停止/兜底路径会**悄悄改写**正常路径记下的时刻 | `finished_at` 是**三态**：传 ISO 文本 = 用引擎记的；传 `NULL` = 如实保持 NULL；**别动它** = 走另一条不给 `finished_at` 赋值的 SQL（`_FINISH_KEEP_SQL`）。兜底失败路径另有 `_FINISH_FAILED_SQL`（它没有报告、也没引擎时刻，如实取当前时间） |
 | 下载头里直接塞中文文件名：`filename="项目名_日期_run1.html"` | HTTP 头是 **latin-1** ⇒ `UnicodeEncodeError: 'latin-1' codec can't encode characters`（500） | 按 RFC 5987 给两个形态：ASCII 兜底 `filename="..."` + `filename*=UTF-8''<quote(name)>` |
 | 测试替身（假 `Target`）少了真实现有的方法（`to_dict()`） | 执行器把逐项结果落库时 `AttributeError`，被 worker 兜底成整轮 `fail` —— 症状是"功能好好的，测试全红" | 替身要与**真实现被调用到的方法**对齐；新增"读对象属性/方法"的持久化路径时，同步补所有替身（`tests/test_server_inspection.py::_FakeTarget`、`tests/test_server_report_merge.py::_Target`） |
+
+### 7.5 S4 通知与排序（2026-09-18）
+
+| 坑 | 后果 | 正确做法 |
+| --- | --- | --- |
+| `latest_completed` 只按 `started_at DESC` 排序 | 该列只到**秒**：同一秒内跑两轮（或测试里连着造几轮）时 `LIMIT 1` 会**任意**返回一条。实测三轮失败里返回了第 1 轮 ⇒ "最新一轮"判断与连续失败计数全错，通知会推**已经过时的那一条** | 排序一律带 `id DESC` 破并列（自增 id 才是真正的先后；`audit.list_recent` 早就是这个口径）。凡是"取最新一条"的查询都该问一句：并列时凭什么定序？ |
+| 定时任务里把"执行器忙不忙"写在**每个项目之前** | 巡检是全局并发 1，**本轮自己起的第一轮**会立刻把锁占住 ⇒ 同一 tick 里后面的到期项目全被判"忙"跳过。每个项目每天只有这一次机会，多项目场景下当天只有第一个跑 | "忙不忙"**每 tick 只算一次**（`busy_at_tick`）；tick 内逐个起，由执行器的非阻塞锁串行化 |
+| 用**桩** starter 测"同一 tick 跑多个项目" | 锁根本没被占，用例**假绿**（修不修都过）。这是"注入假实现 ⇒ 真接线无人覆盖"的又一例 | 让用例**模拟真锁**：有状态的 `is_busy`（起第一轮后变忙），或直接用真 `start_run` |
+| 新增的后台模块引用 `internal_scope()` | `test_server_scope.py` 的源码扫描会**响亮失败**（不是 bug，是设计：后台路径要显式登记） | 把新文件加进 `INTERNAL_ALLOWED` 并写清理由（本项目 `notify.py` 就是这么加的） |
+| 通知类代码在"发送失败"时把异常抛出去 | 巡检结论早已落库，一条通知发不出去却让调用方（worker）出错，等于"通知把巡检带崩" | 通知**只报告不抛**：`NotifyOutcome(sent, reason, streak)` 如实带回原因；执行器在**终态提交之后**调用它 |

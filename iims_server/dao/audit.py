@@ -73,6 +73,8 @@ ACTION_LABELS: dict[str, str] = {
     "update_project": "修改项目",
     "delete_project": "删除项目",
     "set_project_webhook": "设置飞书回调",
+    # S4 第三篇：运维当场验证 webhook 是否可用（通知只在异常时才发，配错平时看不出来）。
+    "test_webhook": "测试飞书通知",
     # S2 Task 11：HTTP 检查项页面（`routes_targets.py`）的四个写动作。标签**各任务自带**
     # （Task 10/11/12/13 各自补自己的），Task 15 的 Step 1 只做"核对标签双向一致 + 记 detail 键"。
     "create_target": "新建检查项",

@@ -27,6 +27,9 @@ INTERNAL_ALLOWED = frozenset(
     {
         "iims_server/executor.py",
         "iims_server/scheduler.py",
+        # 通知（S4 第三篇）：由执行器在轮次收尾后调用，按轮次自己的项目读配置/结果，
+        # 没有"当前用户"可言 —— 与执行器/调度器同属后台路径。
+        "iims_server/notify.py",
         "iims_server/dao/scope.py",
     }
 )

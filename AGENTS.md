@@ -116,7 +116,15 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
   `docs/superpowers/specs/2026-09-18-server-inspection-executor-design.md`。
   **worker 自己开数据库连接**——`sqlite3.connect` 默认禁止跨线程，请求连接又在响应结束时关闭；
   全局并发 1 的锁**只有 `start_run` 碰**，worker 再抢会死锁）；
-  `notify.py` 仍未创建。
+  **`notify.py` 已建**（S4 第三篇：轮次异常时推飞书）。三条口径：
+  **只报忧**（只推 `status='fail'`；正常/停止/跳过都不推）、**只推最新那一轮**
+  （同一串失败不刷屏）、**连续失败升级**（`ESCALATE_AFTER=3`，从该轮往前数连续 fail，
+  中间有 `ok`/`stopped`/`skipped` 就中断）。webhook 是项目级密文（AAD 绑 slug），
+  解密后只在内存用一次；**发送失败绝不影响巡检**（结论早已落库）。
+  它引用 `internal_scope()`（后台路径、没有"当前用户"），在 `test_server_scope.py` 的白名单里。
+  `IIMS_BASE_URL` 决定通知里的报告链接前缀（留空则用相对路径）。
+  监控页/项目页有「发送测试通知」按钮（`POST /projects/{id}/webhook/test`，`EDIT_PROJECT`）——
+  通知只在异常时才发，配错的 webhook 平时看不出来，所以要能当场验证。
 
 ---
 

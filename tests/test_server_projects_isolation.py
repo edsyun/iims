@@ -558,6 +558,8 @@ _EXPECTED_WRITE_PATHS = frozenset(
         "/projects",
         "/projects/{project_id}",
         "/projects/{project_id}/webhook",
+        # S4 第三篇：发一条测试通知（验证 webhook 是否可用）
+        "/projects/{project_id}/webhook/test",
         "/projects/{project_id}/delete",
         "/projects/{project_id}/targets",
         "/projects/{project_id}/targets/{target_id}/edit",
@@ -639,6 +641,7 @@ def _form_for(path: str, world: dict) -> dict:
         "/projects": {"name": "入侵项目", "customer": "", "note": "", "slug": ""},
         "/projects/{project_id}": {"name": "入侵改名", "customer": "", "note": "", "enabled": "1"},
         "/projects/{project_id}/webhook": {"webhook": "https://open.feishu.cn/hook/evil"},
+        "/projects/{project_id}/webhook/test": {},
         "/projects/{project_id}/delete": {"delete_reports": "1"},
         "/projects/{project_id}/targets": {
             "name": "入侵-门户", "url": "https://evil.example/", "expected_status": "200",

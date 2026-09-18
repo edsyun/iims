@@ -558,6 +558,56 @@ def set_project_webhook(
     return _redirect(f"/projects/{project_id}")
 
 
+# ---------- 飞书通知 ----------
+
+
+@router.post("/projects/{project_id}/webhook/test", dependencies=_REQUIRE_EDIT)
+def test_webhook(
+    request: Request,
+    project_id: str,
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """给项目 webhook 发一条**测试通知**（``EDIT_PROJECT``）。
+
+    为什么需要它：通知只在"巡检异常"时才发，而配错了 webhook（地址过期、机器人被移出群）
+    平时看不出来 —— 真出事那天才发现没推出去。这个按钮让运维**当场**验证一次。
+
+    诚实的失败方向：未配置 / 密文解不开 / 发送失败都走 ``200 重渲染 + 中文原因``
+    （与"校验失败 200 原地重渲染"的既有口径一致），不 303、不 500。
+    """
+    from .. import notify as notify_mod
+
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    webhook, reason = notify_mod._webhook_for(project.slug, conn=conn)
+    if not webhook:
+        return _detail_page(request, conn, scope, project, error=reason)
+
+    text = f"【IIMS 测试通知】{project.name}\n如果你看到这条，说明本项目的飞书回调可用。"
+    try:
+        notify_mod._send_feishu(webhook, text)
+    except Exception as exc:  # noqa: BLE001 —— 发送失败是**预期内**的运维结果，不是 500
+        return _detail_page(request, conn, scope, project, error=f"测试通知发送失败：{exc}")
+
+    audit_dao.record(
+        conn,
+        action="test_webhook",
+        user_id=user.id,
+        object_type="project",
+        object_id=project.slug,
+        project_id=project.slug,
+        detail={"state": "ok"},
+        ip=deps.client_ip(request),
+    )
+    return _detail_page(request, conn, scope, project, message="测试通知已发送，请查看飞书群")
+
+
 # ---------- 删除 ----------
 
 

@@ -107,11 +107,15 @@ def latest_completed(scope: Scope, slug: str, *,
     """项目页摘要用：该项目最近一条 ``status IN ('ok','fail')`` 的轮次；``LIMIT 1``。
 
     用 ``scope.require`` 走标准防御；越权 → ``PermissionError``。
+
+    **排序必须带 ``id DESC`` 破并列**：`started_at` 只到秒，同一秒内跑两轮（或测试里连着造几轮）
+    时 `ORDER BY started_at DESC` 会**任意**返回其中一条——实测踩到：三轮失败里返回了第 1 轮，
+    于是"最新一轮"的判断与连续失败计数全错（通知会推错的那一条）。
     """
     scope.require(slug)
     return conn.execute(
         "SELECT * FROM inspection_run WHERE project_slug=? "
-        "AND status IN ('ok','fail') ORDER BY started_at DESC LIMIT 1",
+        "AND status IN ('ok','fail') ORDER BY started_at DESC, id DESC LIMIT 1",
         (slug,),
     ).fetchone()
 
