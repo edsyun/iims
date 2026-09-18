@@ -37,7 +37,6 @@ from iims.core.models import InspectionReport
 from iims.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_verdict
 
 from . import db, host_collect, paths, secretstore
-from .collector.ssh_collector import COLLECTION_COMMANDS, HOST_DISK_WARN_PERCENT
 from .dao import host_monitor as host_dao
 from .dao import item_results as results_dao
 from .dao import projects as projects_dao

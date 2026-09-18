@@ -31,6 +31,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `secrets` | 字段级加密（scrypt + AES-256-GCM，`record_aad()` 构造 AAD） |
 | `auth` | 登录密码 PBKDF2 哈希（含可注入的 `ITERATIONS`，供测试调低） |
 | `slow_sql_format` | 展示格式化：**0 = 不可得 → 「-」** |
+| `host_thresholds` | 主机容量阈值的**唯一来源**（内存 80%、磁盘按容量分档 85/80、70% 警戒档）与 `host_verdict()` 结论函数 |
 
 版本号规则在包根 `iims/__init__.py`（`version_string()` / `version_tuple()`，见 AGENTS.md §2 第 7 条）。
 

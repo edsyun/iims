@@ -78,9 +78,9 @@ def _seed_run(conn, project, user, *, status: str, http: int = 1, dbn: int = 0):
         {"kind": "hosts", "ordinal": 0, "name": "", "system": "", "verdict": "",
          "elapsed_ms": None, "detail": {"hosts": {"hosts": [
              {"ip": "10.0.0.1", "type": "应用服务器", "environment": "腾讯云",
-              "summary": {"cpu_usage": 1.0}, "over_threshold": ""},
+              "summary": {"cpu_usage": 1.0}},
              {"ip": "10.0.0.2", "type": "应用服务器", "environment": "腾讯云",
-              "summary": {}, "over_threshold": ""},
+              "summary": {}},
          ], "total": 2, "ok": 1, "warn": 0, "unseen": 1, "note": ""}}},
     )
     results_dao.replace_for_run(run_id, rows, conn=conn)

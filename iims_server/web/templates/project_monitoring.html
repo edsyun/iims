@@ -20,12 +20,12 @@
   {# data-alerting 是给回归测试用的**显式**告警计数：它只数启用主机，与下面那行数字同源。 #}
   <ul class="stats" data-alerting="{{ alerting }}">
     <li><span class="num">{{ total }}</span> 台主机</li>
-    <li><span class="num">{{ alerting }}</span> 台磁盘告警</li>
+    <li><span class="num">{{ alerting }}</span> 台告警</li>
     <li>上次采集：{{ last_collected }}</li>
   </ul>
   <p class="muted">
-    磁盘告警来自每台主机<b>全部分区</b>中超过<b>本机阈值</b>（&gt;1T 主机 85%、其余 80%）的分区；
-    「inode 偏高」只看<b>根分区</b>。
+    告警来自：内存使用率 ≥ 80%；或每台主机<b>全部分区</b>中超过<b>本机阈值</b>（&gt;1T 主机 85%、其余 80%）的分区；
+    「inode 偏高」与「磁盘警戒档（≥70%）」都只看<b>根分区</b>（inode 不与容量分档）。
   </p>
   {# 「对比全部主机」是**只读**页面（只需查看权限），所以放在 can_edit 之外：
      没有编辑权限的人同样该能看到"哪台最危险"。 #}
