@@ -59,7 +59,6 @@ from iims_server import scheduler
 from .. import host_collect, host_csv, rbac, secretstore
 from ..collector.ssh_collector import (
     COLLECTION_COMMANDS,
-    HOST_DISK_WARN_PERCENT,
     MetricSpec,
 )
 from ..dao import audit as audit_dao
@@ -621,7 +620,6 @@ def _list_page(
         ),
         credential=_credential_view(scope, conn, project.slug),
         schedule=_schedule_view(scope, conn, project.slug),
-        threshold=HOST_DISK_WARN_PERCENT,
         host_types=HOST_TYPES,
         host_environments=HOST_ENVIRONMENTS,
         can_edit=_can_edit(request, project.slug),
@@ -765,7 +763,6 @@ def _compare_page(request: Request, conn: sqlite3.Connection, scope: Scope, proj
         rows=_compare_rows(scope, conn, project.slug, sort),
         sort=sort,
         sort_label=_COMPARE_LABELS[sort],
-        threshold=HOST_DISK_WARN_PERCENT,
     )
 
 
@@ -1752,7 +1749,6 @@ def _host_detail_response(
         last_collected=_relative_time(
             host_dao.latest_collected_at(scope, conn, project.slug)
         ),
-        threshold=HOST_DISK_WARN_PERCENT,
         can_edit=_can_edit(request, project.slug),
         credential=_credential_view(scope, conn, project.slug, ip=asset.ip),
         error=error,
