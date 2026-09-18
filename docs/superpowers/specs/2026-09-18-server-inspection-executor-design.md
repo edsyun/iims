@@ -535,3 +535,21 @@ iims_server/dao/inspection_runs.py
 - 审计 `action=` 必须在调用点写成**字面量**（`tests/test_server_audit_labels.py` 用 AST 扫调用点）；
 - `tests/conftest.py::server_conn` 建在 `paths.db_file()`（与执行器的自开连接同一个库）——
   夹具若另开一个文件，执行器会对着空库跑。
+
+## 实施回修 2（2026-09-18）：报告三合一
+
+用户拍板：项目页只留**一个「一键巡检」按钮**（`POST /projects/{id}/inspect/http`），一次跑齐
+HTTP + 数据库 + **主机**三项，产出一份**合并报告**；主机分区**以 HTTP 报告的样式为准**
+（按主机类型分组 + `grid` 表 + `badge` + `row-ok/warn/fail`，13 个指标各一列）。
+
+- `core.report.render_html(report, db_report, project_name, hosts=None)` 新增 `hosts` 参数：
+  **可选**，不传时输出与旧版逐字一致（桌面端 / CLI 一个字都不用改）；
+  `write_html_report(..., hosts=...)` 同步透传。
+- `hosts` 的形状由 `iims_server/executor.collect_hosts_for_report()` 组装（`core` 不认识服务端）：
+  `{"hosts": [{"ip","type","environment","summary","over_threshold"}], "total","ok","warn","unseen","note"}`；
+  `summary` 就是 `host_dao.get_metrics_summary()` 的既有形状。
+- 主机采集失败（`CredentialUnavailable` 或任何异常）**单向降级**：整轮不判 fail，
+  报告里以 `note`（"主机指标未采集：<原因>"）如实说明——与"单个指标失败只写 messages"同一条精神。
+- 既有「主机监控报告」（`/monitoring/report`）**保留**，不动。
+- 三张结果卡片（HTTP / 数据库 / 主机）不再各带按钮：三个按钮提交的是同一个动作，
+  摆在一起只会让人以为要各点一次；主机卡片保留「采集详情」入口（挑单台 / 看逐台明细）。

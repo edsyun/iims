@@ -150,7 +150,13 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
    卡片**（S3+）是"一键采集全部**已启用**主机"的入口（`POST /projects/{id}/monitoring/collect-all`，
    权限与既有采集一致 = `EDIT_PROJECT`）：采完 303 回采集页看逐台明细；卡片摘要按
    **已落库的事实**算——"成功 N 台" = 最近一次采集写下了全部 13 个指标的已启用主机
-   （`host_metrics` 只存成功的指标，所以**查不到"哪台失败了"**，失败明细只在采集页的返回值里）。SSH 凭据是
+   （`host_metrics` 只存成功的指标，所以**查不到"哪台失败了"**，失败明细只在采集页的返回值里）。
+   **巡检报告是三合一的**：项目页的「一键巡检」（`POST /projects/{id}/inspect/http`，全页唯一的巡检按钮）
+   一次跑齐 HTTP + 数据库 + 主机，产出一份合并报告；主机分区**按 HTTP 报告的样式**渲染
+   （按主机类型分组 + `grid` 表 + `badge` 结论 + `row-ok/warn/fail`，13 个指标各一列）。
+   主机采集失败（凭据坏 / SSH 不通）**单向降级**：整轮结论不受影响，报告里以一句
+   "主机指标未采集：<原因>"如实说明。渲染入口 `core.report.render_html(..., hosts=...)`，
+   数据由 `iims_server.executor.collect_hosts_for_report()` 组装（`hosts=None` 时输出与旧版逐字一致）。SSH 凭据是
    **两级回退**（`host_credential` 项目默认 + `host_credential_override` 主机级稀疏覆盖，
    覆盖的密文 AAD 绑 ip）；覆盖坏掉时**不回退**——那会以错误身份登录，比直接失败更糟。
    SSH **端口**（v8 起）**两级都有**（`host_credential` 项目默认 + `host_credential_override`

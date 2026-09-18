@@ -8,19 +8,6 @@
 <section class="card">
   <h2>{{ label }}</h2>
   <p class="muted">对项目下全部检查项跑一轮巡检（停用的项跳过，但会出现在报告里）。</p>
-  {% if can_run %}
-  {# ⚠️ **刻意不加 `onsubmit="confirm(...)"`**：一是内联事件处理器里的 JS 字符串是存储型 XSS 的
-     温床（`test_no_template_interpolates_into_inline_js_strings` 形状守卫），二是"只读访客页面上
-     不该出现任何 confirm"由 `test_server_web_projects.py` 的正向断言钉着——启动巡检是**可恢复的
-     只读动作**，为它弹确认框得不偿失（启动本身不写配置、结果只有一份报告）。 #}
-  <form method="post" action="{{ endpoint }}" class="actions">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit" class="btn primary">立即巡检</button>
-  </form>
-  {% else %}
-  <p class="muted">你在该项目里的角色没有立即巡检权限。</p>
-  {% endif %}
-
   {% if latest %}
   <p class="muted">
     上次：
@@ -37,22 +24,45 @@
 </section>
 {% endmacro %}
 
+{# 「一键巡检」卡片：**全页唯一的巡检按钮**。一次跑齐 HTTP + 数据库 + 主机三项，
+   产出**一份合并报告**（风格以 HTTP 报告为标准）。三张结果卡片只展示"上次"的结果，
+   不再各带一个按钮——三个按钮提交的是同一个动作，摆在页面上只会让人以为要各点一次。 #}
+{% macro inspect_all_card(endpoint, can_run, csrf_token) %}
+<section class="card">
+  <h2>一键巡检</h2>
+  <p class="muted">
+    一次跑齐 <strong>HTTP 检查项 + 数据库实例 + 主机指标</strong>，产出一份合并报告
+    （停用的检查项 / 实例 / 主机一律跳过）。
+  </p>
+  {% if can_run %}
+  {# ⚠️ **刻意不加 `onsubmit="confirm(...)"`**：一是内联事件处理器里的 JS 字符串是存储型 XSS 的
+     温床（`test_no_template_interpolates_into_inline_js_strings` 形状守卫），二是"只读访客页面上
+     不该出现任何 confirm"由 `test_server_web_projects.py` 的正向断言钉着——启动巡检是**可恢复的
+     只读动作**，为它弹确认框得不偿失。 #}
+  <form method="post" action="{{ endpoint }}" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn primary">一键巡检</button>
+  </form>
+  {% else %}
+  <p class="muted">你在该项目里的角色没有立即巡检权限。</p>
+  {% endif %}
+</section>
+{% endmacro %}
+
 {# 主机巡检卡片：与上面两张巡检卡片同构，但数据源不是 `inspection_run` 而是 `host_metrics`
    （主机采集是同步编排、没有轮次表；摘要口径见 `routes_projects._host_collect_summary`）。
    `csrf_token` 同样**必须显式传参**——导入的宏看不到调用方上下文。 #}
-{% macro host_card(endpoint, detail_href, summary, can_collect, csrf_token) %}
+{% macro host_card(detail_href, summary, can_collect, csrf_token) %}
 <section class="card">
   <h2>主机巡检</h2>
   <p class="muted">
-    对项目下全部<strong>已启用</strong>主机采集 13 个 OS 指标（停用的主机跳过；
-    要挑单台采集请点「采集详情」）。
+    采集项目下全部<strong>已启用</strong>主机的 13 个 OS 指标（停用的主机跳过），
+    结果并进**同一份巡检报告**（见上面两张卡片的「一键巡检」）。
   </p>
   {% if can_collect %}
-  <form method="post" action="{{ endpoint }}" class="actions">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit" class="btn primary">立即巡检</button>
-    <a class="btn" href="{{ detail_href }}">采集详情</a>
-  </form>
+  <p>
+    <a class="btn" href="{{ detail_href }}">采集详情 / 挑单台采集</a>
+  </p>
   {% else %}
   <p class="muted">你在该项目里的角色没有主机采集权限。</p>
   {% endif %}

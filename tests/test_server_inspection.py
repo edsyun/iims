@@ -853,16 +853,21 @@ def _grant_viewer_to(server_app, username: str, slug: str) -> None:
 def test_project_detail_shows_inspect_buttons_for_project_admin(
     server_client, route_world
 ):
-    """项目管理员看到两张卡片与两个「立即巡检」端点。"""
+    """项目管理员看到三张卡片与**一个**「一键巡检」按钮（跑齐三项、产出合并报告）。"""
     _login(server_client, "alice")
     html = server_client.get(f"/projects/{route_world['alpha_slug']}").text
     assert "HTTP 巡检" in html and "数据库巡检" in html and "主机巡检" in html
-    # 三张卡片各一个「立即巡检」按钮（HTTP / 数据库 / 主机）
-    assert html.count("立即巡检") == 3, html.count("立即巡检")
+    # 现在是**一个**「一键巡检」按钮：跑齐三项、产出一份合并报告（用户拍板的形态）。
+    # 注意别用 `html.count("一键巡检")`：卡片说明文字里也提到它多次，
+    # 要数的是**提交表单**（一个 form + 一个 primary 按钮）。
+    assert html.count('action="/projects/' + route_world['alpha_slug'] + '/inspect/http"') == 1
+    assert html.count('class="btn primary">一键巡检</button>') == 1
+    assert "立即巡检" not in html, "旧的三按钮形态应已合并成一个「一键巡检」"
     slug = route_world["alpha_slug"]
-    for endpoint in (f"/projects/{slug}/inspect/http", f"/projects/{slug}/inspect/db",
-                     f"/projects/{slug}/monitoring/collect-all"):
-        assert endpoint in html, endpoint
+    assert f"/projects/{slug}/inspect/http" in html      # 一键巡检的提交端点
+    # 主机卡片不再单独给采集按钮，但保留「采集详情」入口
+    assert f"/projects/{slug}/monitoring/collect-all" not in html
+    assert f"/projects/{slug}/monitoring/collect" in html
     assert "还没有" in html, "没有历史轮次时要说明「还没有记录」，不能留白"
 
 
@@ -926,12 +931,11 @@ def test_project_page_forms_carry_non_empty_csrf(server_client, route_world):
     empty = [action for action, token in forms if not token]
     assert not empty, f"这些表单的 csrf_token 渲染成了空串（提交必然 400）：{empty}"
 
-    # 巡检卡片那两条必须在，且 token 非空
+    # 「一键巡检」那一条必须在，且 token 非空（它现在是**唯一**的巡检表单）
     inspect_forms = {a: t for a, t in forms if "/inspect/" in a}
     assert set(inspect_forms) == {
-        f"/projects/{route_world['alpha_slug']}/inspect/http",
-        f"/projects/{route_world['alpha_slug']}/inspect/db",
-    }, f"巡检卡片表单缺失：{forms}"
+        f"/projects/{route_world['alpha_slug']}/inspect/http"
+    }, f"一键巡检表单缺失或不止一个：{forms}"
     assert all(inspect_forms.values()), f"巡检表单 csrf 为空：{inspect_forms}"
 
 

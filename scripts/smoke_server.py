@@ -69,7 +69,12 @@ INSTANCE_NAME = "门户系统-数据库"
 #: MySQL 实例口令：**必须能在整页响应体里搜不到**（最有价值的一条断言）。
 SMOKE_DB_PASSWORD = "SmokeP@ss123"
 #: S5 主机监控：一台主机 + 一条项目级 SSH 凭据。口令同样**必须搜不到**。
-SMOKE_HOST_IP = "10.0.0.77"
+#: 冒烟主机 IP：**回环地址**。一键巡检会连带采主机，而冒烟里**没有**假采集器可注入
+#: （执行器跑在 uvicorn 子进程里，父进程的 monkeypatch 够不着）——用内网地址会真的去 SSH
+#: 并卡到采集超时（违反"冒烟绝不连真实主机"）。回环 + 冒烟配的假凭据：本机没跑 sshd 就
+#: 立刻 connection refused，跑了也是"认证失败"，都是**快速失败**，不碰任何真实主机。
+#: 主机 IP 必须过 `ipaddress.IPv4Address` 校验（`.invalid` 这种域名会被表单拒掉）。
+SMOKE_HOST_IP = "127.0.0.1"
 SMOKE_SSH_PASSWORD = "SmokeSshP@ss456"
 #: 主机级覆盖的**独立**口令：若沿用项目级那条口令，「明文不回显」就分不清是
 #: `/monitoring/credential` 还是 `{ip}/credential` 在漏，断言也就不是路由专属的了。
@@ -606,7 +611,7 @@ def _http_checks(base: str, tmp_path: Path) -> None:
     )
     inspect_token = _csrf_from(inspect_form.group(1)) if inspect_form else ""
     check(
-        "项目页巡检卡片带非空 csrf_token（否则点击必然 400）",
+        "项目页「一键巡检」表单带非空 csrf_token（否则点击必然 400）",
         bool(inspect_token),
         "卡片表单里没有 csrf_token 隐藏域（宏/上下文作用域问题？）",
     )
@@ -623,7 +628,8 @@ def _http_checks(base: str, tmp_path: Path) -> None:
         f"HTTP {started.status_code}；location={started.headers.get('location')!r}",
     )
     finished = None
-    for _ in range(60):                      # 最多 ~3s：空项目应当秒级完成
+    # 最多 ~10s：一键巡检会连带跑主机采集（`.invalid` 解析立刻失败，但别赌 3s）
+    for _ in range(200):
         status_resp = session.get(f"{base}/runs/{run_id}/status.json", timeout=5)
         if status_resp.status_code == 200 and status_resp.json()["status"] != "running":
             finished = status_resp.json()
@@ -648,9 +654,10 @@ def _http_checks(base: str, tmp_path: Path) -> None:
     )
     report = session.get(f"{base}/runs/{run_id}/report", timeout=5)
     check(
-        "报告下载 200、是自包含 HTML 且带附件文件名",
+        "报告下载 200、是自包含 HTML 且含主机分区（一键巡检 = 三合一）",
         report.status_code == 200
         and "<html" in report.text.lower()
+        and "主机巡检" in report.text
         and ".html" in report.headers.get("content-disposition", ""),
         f"HTTP {report.status_code}；disposition={report.headers.get('content-disposition')!r}",
     )
@@ -666,56 +673,14 @@ def _http_checks(base: str, tmp_path: Path) -> None:
         "详情路由没把不存在的轮次收敛成 404",
     )
 
-    # ---------- 9) 项目页「主机巡检」卡片：一键采集全部已启用主机 ----------
-    # **换掉采集器**：冒烟绝不真连 SSH（AGENTS.md §2 第 2 条）。这里验的是
-    # "卡片渲染 → 页面上的 token 能用 → 提交后 303 回采集页并带回计数"这条链路。
-    from iims_server import host_collect as _host_collect
-    from iims_server.collector.ssh_collector import COLLECTION_COMMANDS as _CMDS
-    from iims_server.collector.ssh_collector import MetricResult as _MetricResult
-
-    _real_collector = _host_collect.collect_all_hosts
-    _host_collect.collect_all_hosts = lambda hosts, creds, **kw: {
-        h.ip: [_MetricResult(ip=h.ip, metric=spec.name, value=1.0) for spec in _CMDS]
-        for h in hosts
-    }
-    try:
-        fresh_page = session.get(f"{base}/projects/{project_slug}", timeout=5)
-        check(
-            "项目页有「主机巡检」卡片（HTTP/数据库之后第三张）",
-            "主机巡检" in fresh_page.text
-            and f"/projects/{project_slug}/monitoring/collect-all" in fresh_page.text,
-            "卡片或一键采集端点缺失",
-        )
-        host_form = re.search(
-            rf'<form method="post" action="/projects/{re.escape(project_slug)}/monitoring/collect-all"[^>]*>(.*?)</form>',
-            fresh_page.text,
-            re.S,
-        )
-        host_token = _csrf_from(host_form.group(1)) if host_form else ""
-        check("主机巡检卡片带非空 csrf_token", bool(host_token), "表单里没有 csrf_token 隐藏域")
-        collected = session.post(
-            f"{base}/projects/{project_slug}/monitoring/collect-all",
-            data={"csrf_token": host_token},
-            allow_redirects=False,
-            timeout=30,
-        )
-        location = collected.headers.get("location", "")
-        check(
-            "一键主机巡检 303 回采集页并带回计数",
-            collected.status_code == 303 and location.startswith(
-                f"/projects/{project_slug}/monitoring/collect"
-            ),
-            f"HTTP {collected.status_code}；location={location!r}",
-        )
-        result_page = session.get(f"{base}{location}", timeout=5)
-        check(
-            "采集页显示「采集完成：成功 N 台」（假采集器，未连真 SSH）",
-            result_page.status_code == 200
-            and ("采集完成：成功" in result_page.text or "alert error" in result_page.text),
-            _one_line(result_page.text),
-        )
-    finally:
-        _host_collect.collect_all_hosts = _real_collector
+    # ---------- 9b) 项目页三张卡片 + 「采集详情」入口 ----------
+    fresh_page = session.get(f"{base}/projects/{project_slug}", timeout=5)
+    check(
+        "项目页有「一键巡检」+ 三张结果卡片（HTTP / 数据库 / 主机）",
+        all(k in fresh_page.text for k in ("一键巡检", "HTTP 巡检", "数据库巡检", "主机巡检"))
+        and f"/projects/{project_slug}/monitoring/collect" in fresh_page.text,
+        "卡片或采集详情入口缺失",
+    )
 
     # ---------- 9) 关于 / 静态资源 / 自带文档 ----------
     about = session.get(f"{base}/about", allow_redirects=False, timeout=5)

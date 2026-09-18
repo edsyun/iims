@@ -257,6 +257,123 @@ def _db_row_class(check) -> str:
     return "warn" if check.has_warning() else "ok"
 
 
+#: 主机指标的展示顺序与中文表头（唯一权威是采集侧，don't 在这里重写一套规则）。
+#: key 必须与 ``iims_server/collector/ssh_collector.COLLECTION_COMMANDS`` 的 ``name`` 一致；
+#: 采集侧新增/改名时这里会**缺列**而不是渲染出错（`_host_value` 找不到就显示 "-"）。
+_HOST_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("system_type", "操作系统"),
+    ("kernel_version", "内核版本"),
+    ("cpu_cores", "CPU 核数"),
+    ("memory_capacity_gb", "内存(GB)"),
+    ("disk_capacity_tb", "磁盘(TB)"),
+    ("cpu_usage", "CPU 使用率(%)"),
+    ("memory_usage", "内存使用率(%)"),
+    ("disk_usage", "磁盘使用率(%)"),
+    ("inode_usage", "Inode 使用率(%)"),
+    ("cpu_loadavg", "平均负载"),
+    ("partition_usage", "各分区使用率"),
+    ("over_80_partitions", "超 80% 分区"),
+    ("deployed_apps", "已部署应用"),
+)
+#: 数值指标的展示小数位（容量类要多给一位；其余用 `%g`）。
+_HOST_CAPACITY_DECIMALS = {"memory_capacity_gb": 1, "disk_capacity_tb": 2}
+
+
+def _host_row_class(host: dict) -> str:
+    """主机行样式类：磁盘超阈值 → warn；没采到指标 → fail；否则 ok。
+
+    **与 HTTP/DB 同一条口径**：预警（磁盘用量）不改变"这台主机活着"的事实，
+    只是黄色标记（AGENTS.md §4 第 1 条）。
+    """
+    if not host.get("summary"):
+        return "fail"
+    return "warn" if host.get("over_threshold") else "ok"
+
+
+def _host_value(host: dict, key: str) -> str:
+    """一个主机指标的展示文本；拿不到显示 ``-``（绝不用 0 冒充，AGENTS.md §4 第 3 条）。"""
+    value = (host.get("summary") or {}).get(key)
+    if value is None or value == "":
+        return "-"
+    if key in _HOST_CAPACITY_DECIMALS and isinstance(value, (int, float)):
+        return f"{value:.{_HOST_CAPACITY_DECIMALS[key]}f}"
+    if isinstance(value, (int, float)):
+        return f"{value:g}"
+    # 列表类文本（分区 / 已部署应用）：元数据里的换行在表格里换成 `<br>`
+    return "<br>".join(escape(line.strip()) for line in str(value).splitlines() if line.strip()) or "-"
+
+
+def _host_section(hosts: dict) -> list[str]:
+    """报告的主机分区：**按主机类型分组** + `grid` 表格 + 徽标结论（与 HTTP 报告同款样式）。
+
+    数据形状见 ``iims_server/executor.collect_hosts_for_report``：主机是**已启用的全量**
+    （停用主机不纳入巡检范围），没采到指标的台照实显示"未采集"。
+    """
+    parts: list[str] = ["<h2>主机巡检</h2>"]
+    rows = list(hosts.get("hosts") or [])
+    note = (hosts.get("note") or "").strip()
+    if note:
+        parts.append(f'<p class="section-empty">{escape(note)}</p>')
+    if not rows:
+        parts.append('<p class="section-empty">本次巡检没有已启用的主机。</p>')
+        return parts
+
+    groups: dict[str, list[dict]] = {}
+    for host in rows:
+        groups.setdefault(str(host.get("type") or "未知"), []).append(host)
+
+    total = len(rows)
+    ok = sum(1 for h in rows if _host_row_class(h) == "ok")
+    warn = sum(1 for h in rows if _host_row_class(h) == "warn")
+    fail = sum(1 for h in rows if _host_row_class(h) == "fail")
+    parts.append(
+        '<table class="grid summary"><thead><tr>'
+        "<th>主机类型</th><th>台数</th><th>正常</th><th>异常</th><th>预警</th>"
+        "</tr></thead><tbody>"
+    )
+    for type_name, type_hosts in groups.items():
+        t_ok = sum(1 for h in type_hosts if _host_row_class(h) == "ok")
+        t_warn = sum(1 for h in type_hosts if _host_row_class(h) == "warn")
+        t_fail = sum(1 for h in type_hosts if _host_row_class(h) == "fail")
+        row_cls = "row-fail" if t_fail else ("row-warn" if t_warn else "row-ok")
+        parts.append(
+            f'<tr class="{row_cls}"><td>{escape(type_name)}</td>'
+            f"<td>{len(type_hosts)}</td><td>{t_ok}</td><td>{t_fail}</td><td>{t_warn}</td></tr>"
+        )
+    if len(groups) > 1:
+        parts.append(
+            '<tr class="row-total"><td>合计</td>'
+            f"<td>{total}</td><td>{ok}</td><td>{fail}</td><td>{warn}</td></tr>"
+        )
+    parts.append("</tbody></table>")
+
+    header = "<th>主机</th><th>环境</th><th>结论</th>" + "".join(
+        f"<th>{escape(label)}</th>" for _, label in _HOST_COLUMNS
+    )
+    for type_name, type_hosts in groups.items():
+        t_ok = sum(1 for h in type_hosts if _host_row_class(h) == "ok")
+        t_warn = sum(1 for h in type_hosts if _host_row_class(h) == "warn")
+        t_fail = sum(1 for h in type_hosts if _host_row_class(h) == "fail")
+        parts.append(
+            f'<h3 class="sys-title">{escape(type_name)}'
+            f'<span class="sys-stats">共 {len(type_hosts)} 台 · 正常 {t_ok} · '
+            f"异常 {t_fail} · 预警 {t_warn}</span></h3>"
+        )
+        parts.append(f'<table class="grid"><thead><tr>{header}</tr></thead><tbody>')
+        for host in type_hosts:
+            cls = _host_row_class(host)
+            conclusion = {"ok": "正常", "warn": "预警", "fail": "未采集"}[cls]
+            parts.append(f'<tr class="row-{cls}">')
+            parts.append(f'<td class="mono">{escape(str(host.get("ip") or "-"))}</td>')
+            parts.append(f'<td>{escape(str(host.get("environment") or "-"))}</td>')
+            parts.append(f'<td><span class="badge badge-{cls}">{conclusion}</span></td>')
+            for key, _label in _HOST_COLUMNS:
+                parts.append(f"<td>{_host_value(host, key)}</td>")
+            parts.append("</tr>")
+        parts.append("</tbody></table>")
+    return parts
+
+
 def _db_kind_label(kind: str) -> str:
     """数据库类型的中文展示名，未知类型原样返回。"""
     return KIND_LABELS.get(kind, kind)
@@ -288,6 +405,7 @@ def render_html(
     report: InspectionReport,
     db_report: DbInspectionReport | None = None,
     project_name: str = "",
+    hosts: dict | None = None,
 ) -> str:
     """把巡检结果渲染为自包含的中文 HTML（内联 CSS，可直接离线查看/发送）。
 
@@ -632,6 +750,10 @@ def render_html(
                         parts.append("</tr>")
                     parts.append("</tbody></table>")
 
+    # —— 主机巡检（可选分区：与 HTTP / 数据库两块独立汇总） ——
+    if hosts:
+        parts.extend(_host_section(hosts))
+
     # —— 页脚 ——
     # 版本号**追加在末尾**：share.py 用两条子串正则从页脚抠"共 N 个目标…"与日期，
     # 插在中间会破坏它们的假设（见 docs/2026-09-14-v0.5-version-display-planning.md §6）。
@@ -663,6 +785,7 @@ def write_html_report(
     db_report: DbInspectionReport | None = None,
     reports_dir: Path | str | None = None,
     project_name: str = "",
+    hosts: dict | None = None,
 ) -> Path:
     """把 HTML 报告写入 reports_dir（缺省 REPORTS_DIR）。
 
@@ -682,6 +805,7 @@ def write_html_report(
     reports_dir.mkdir(parents=True, exist_ok=True)
     path = reports_dir / report_filename(report.started_at, project_name)
     path.write_text(
-        render_html(report, db_report, project_name=project_name), encoding="utf-8"
+        render_html(report, db_report, project_name=project_name, hosts=hosts),
+        encoding="utf-8",
     )
     return path

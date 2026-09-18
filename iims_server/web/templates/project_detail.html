@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_run_status_macro.html" import host_card, inspect_card %}
+{% from "_run_status_macro.html" import host_card, inspect_all_card, inspect_card %}
 {% block title %}{{ project.name }} · IIMS 服务器版{% endblock %}
 {% block content %}
 <h1>{{ project.name }}</h1>
@@ -21,15 +21,17 @@
   </p>
 </section>
 
-{# S3 巡检：两张卡片放在「概览」之后——它是项目页的主操作。与其它卡片保持**平级兄弟关系**
-   （不嵌套 <form>，由 test_no_page_nests_forms 的长效扫描守着）。 #}
+{# S3 巡检：「一键巡检」卡片放最前（它是项目页的主操作，也是**全页唯一的巡检按钮**），
+   后面三张卡片只展示各部分的"上次"结果。全部保持**平级兄弟关系**（不嵌套 <form>，
+   由 test_no_page_nests_forms 的长效扫描守着）。 #}
+{{ inspect_all_card('/projects/' ~ project.slug ~ '/inspect/http', can_run, csrf_token) }}
 {{ inspect_card('http', 'HTTP 巡检', '/projects/' ~ project.slug ~ '/inspect/http',
                 latest_http_run, can_run, csrf_token) }}
 {{ inspect_card('db', '数据库巡检', '/projects/' ~ project.slug ~ '/inspect/db',
                 latest_db_run, can_run, csrf_token) }}
-{# 主机巡检：一键采集全部已启用主机（同步编排，没有轮次表；权限与既有采集一致 = EDIT_PROJECT）。 #}
-{{ host_card('/projects/' ~ project.slug ~ '/monitoring/collect-all',
-             '/projects/' ~ project.slug ~ '/monitoring/collect',
+{# 主机巡检：数据源是 host_metrics（同步编排，没有轮次表）；采集由上面的「一键巡检」触发，
+   这张卡片只负责展示最近一次的结果 + 「采集详情」入口（挑单台/看逐台明细）。 #}
+{{ host_card('/projects/' ~ project.slug ~ '/monitoring/collect',
              host_summary, can_collect_hosts, csrf_token) }}
 
 <section class="card">

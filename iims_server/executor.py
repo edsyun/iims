@@ -26,12 +26,15 @@ import logging
 import sqlite3
 import threading
 from datetime import datetime
+from typing import Callable
 
 from iims.core import db_engine, engine
 from iims.core import report as core_report
 from iims.core.models import InspectionReport
 
-from . import db, paths, secretstore
+from . import db, host_collect, paths, secretstore
+from .collector.ssh_collector import COLLECTION_COMMANDS, HOST_DISK_WARN_PERCENT
+from .dao import host_monitor as host_dao
 from .dao import audit as audit_dao
 from .dao import inspection_runs as runs_dao
 from .dao import instances as instances_dao
@@ -215,7 +218,13 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
             _finish(run_id, "stopped", "", conn)
             return
         progress.finish()  # 收尾：把 done 推到最后（见方法说明）
-        rel_path = _write_report(result, slug, _project_name(slug, conn), kind)
+        # 一次巡检 = HTTP/DB + **主机**：主机采一份最新的并进同一份报告（用户拍板的"一键巡检"）。
+        # 主机采集失败**绝不**把整轮判成 fail —— 单向降级（AGENTS.md §4 第 2 条），
+        # 失败的**原因**由 `collect_hosts_for_report` 写进 `note`，报告里如实说明。
+        hosts = collect_hosts_for_report(slug, conn)
+        rel_path = _write_report(
+            result, slug, _project_name(slug, conn), kind, hosts=hosts,
+        )
         verdict = "ok" if result.fail_count() == 0 else "fail"
         _finish(run_id, verdict, rel_path, conn)
     except Exception:  # noqa: BLE001 —— worker 绝不把异常抛出线程之外
@@ -374,7 +383,9 @@ class _Progress:
         self._write(done, total)
 
 
-def _write_report(result, slug: str, project_name: str, kind: str) -> str:
+def _write_report(
+    result, slug: str, project_name: str, kind: str, *, hosts: dict | None = None,
+) -> str:
     """落盘自包含 HTML；返回库里的**相对路径**（数据目录搬家后链接仍有效）。
 
     两条口径（都踩过）：
@@ -399,7 +410,7 @@ def _write_report(result, slug: str, project_name: str, kind: str) -> str:
         empty_http = InspectionReport(started_at=result.started_at)
         abs_path = core_report.write_html_report(
             empty_http, result, reports_dir=paths.reports_dir() / slug,
-            project_name=project_name,
+            project_name=project_name, hosts=hosts,
         )
         date = f"{result.started_at.astimezone():%Y-%m-%d}"
         # `db_` 后缀放在**日期之前**（见 docstring 第 2 条）。名字**显式拼**而不是切
@@ -412,9 +423,83 @@ def _write_report(result, slug: str, project_name: str, kind: str) -> str:
         return f"reports/{slug}/{target.name}"
 
     abs_path = core_report.write_html_report(
-        result, reports_dir=paths.reports_dir() / slug, project_name=project_name,
+        result, reports_dir=paths.reports_dir() / slug, project_name=project_name, hosts=hosts,
     )
     return f"reports/{slug}/{abs_path.name}"
+
+
+def collect_hosts_for_report(
+    slug: str,
+    conn: sqlite3.Connection,
+    *,
+    collect: "Callable[..., list] | None" = None,
+) -> dict:
+    """本项目**已启用**主机的最新指标摘 → 报告的主机分区数据。
+
+    返回 ``{"hosts": [...], "total"/"ok"/"warn"/"unseen": int, "note": str}``；每台主机是
+    ``{"ip","type","environment","summary","over_threshold"}``，``summary`` 是
+    ``{metric_name: 值}``（``host_dao.get_metrics_summary`` 的既有形状）。
+
+    ``collect`` 是采集实现，**默认在调用时才取**（``host_collect.collect_hosts``）——
+    写成函数默认值会在 ``def`` 时绑死，测试 monkeypatch ``collect_all_hosts`` 就不生效
+    （与 `host_collect.collect_hosts` 同样的理由）。
+    """
+    assets = host_dao.list_assets(internal_scope(), conn, slug, only_enabled=True)
+    note = ""
+    if assets:
+        collector = collect or host_collect.collect_hosts
+        try:
+            # 与手动/定时采集共用同一把锁（`host_metrics` 没有唯一索引兜底，两路并发会灌重复行）。
+            # 这里**阻塞获取**：一轮巡检的一部分，等它采完。
+            with host_collect.COLLECTION_LOCK:
+                collector(
+                    internal_scope(), conn, slug, [asset.ip for asset in assets]
+                )
+        except host_collect.CredentialUnavailable as exc:
+            note = f"主机指标未采集：{exc}"
+        except Exception as exc:  # noqa: BLE001 —— 主机采集绝不拖垮整轮巡检
+            logger.exception("巡检期间的主机采集失败")
+            note = f"主机指标未采集（采集过程出错）：{exc}"
+
+    hosts = []
+    for asset in assets:
+        summary = host_dao.get_metrics_summary(internal_scope(), conn, slug, asset.ip)
+        over = _over_threshold_partitions(summary)
+        hosts.append(
+            {
+                "ip": asset.ip,
+                "type": asset.type,
+                "environment": asset.environment,
+                "summary": summary,
+                "over_threshold": over,
+            }
+        )
+
+    seen = [h for h in hosts if h["summary"]]
+    warned = [h for h in seen if h["over_threshold"]]
+    return {
+        "hosts": hosts,
+        "total": len(hosts),
+        "ok": len(seen) - len(warned),
+        "warn": len(warned),
+        "unseen": len(hosts) - len(seen),
+        "note": note,
+    }
+
+
+def _over_threshold_partitions(summary: dict) -> str:
+    """把 ``over_80_partitions`` 从"只统计个数"还原成可读文字。
+
+    `core` 里没有这个字段（它是主机采集的展示型指标），所以格式化放这里；列表类文本
+    （``over_80_partitions`` / ``deployed_apps``）用 `; ` 连接，报告里换行显示。
+    """
+    raw = summary.get("over_80_partitions")
+    if raw in (None, ""):
+        return ""
+    if isinstance(raw, (int, float)):
+        # 数值形态只有个数（P1 的 `wc -l` 口径）—— 没有分区名可展示
+        return f"{int(raw)} 个" if raw else ""
+    return "; ".join(part.strip() for part in str(raw).splitlines() if part.strip())
 
 
 def _project_name(slug: str, conn: sqlite3.Connection) -> str:
