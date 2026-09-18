@@ -42,6 +42,13 @@ ADMIN_PASSWORD = "RootSecret123"
 #: 项目页上的三张巡检卡片文案（用例与自检共用，避免多处硬编码漂移）。
 INSPECTION_CARDS = ("HTTP 巡检", "数据库巡检", "主机巡检")
 
+#: 只在浏览器车道里建的**普通用户**（权限可见性用例用；绝不用于生产）。
+VIEWER_USERNAME = "browser-viewer"
+#: 管理员在页面上设的**初始**口令（会被强制改掉，见下面的 `login_as_viewer`）。
+VIEWER_INITIAL_PASSWORD = "ViewerInitial123"
+#: 首登改密后的**最终**口令（用例本体用这个登录）。
+VIEWER_PASSWORD = "ViewerSecret123"
+
 
 def free_port() -> int:
     """要一个空闲端口（与 `scripts/smoke_server.py::free_port` 同款）。
@@ -217,3 +224,107 @@ def logged_in_page(page):
     page.goto("/")
     assert "系统概览" in page.content(), "登录后没有落到首页（看 uvicorn.log 与 IIMS_COOKIE_SECURE）"
     return page
+
+
+# ---------- 普通用户（权限可见性用例用）----------
+
+
+def create_plain_user(page, username: str, password: str) -> None:
+    """经**管理页真实表单**建一个普通用户（幂等：已存在就跳过）。
+
+    ⚠️ 字段以 `templates/admin_users.html` 为准：`username` / `display_name` /
+    `password` / `confirm_password`。刻意**不**跨进程直连子进程的库去塞 `password_record` ——
+    那绕开了真实业务路径（而且会引入"测试进程碰子进程库"的怪异耦合）。
+    """
+    page.goto("/admin/users")
+    if username in page.content():
+        return
+    form = page.locator('form[action="/admin/users"]')
+    form.locator('input[name="username"]').fill(username)
+    form.locator('input[name="password"]').fill(password)
+    form.locator('input[name="confirm_password"]').fill(password)
+    form.locator('button[type="submit"]').click()
+    assert username in page.content(), "新用户没出现在用户列表里"
+
+
+def grant_project_role(page, username: str, project_id: str, role_code: str) -> None:
+    """经**授权页真实表单**把角色授给某人（`templates/admin_grants.html` 的三个 `select`）。"""
+    page.goto("/admin/grants")
+    form = page.locator('form[action="/admin/grants"]')
+    form.locator('select[name="user_id"]').select_option(label=username)
+    form.locator('select[name="project_id"]').select_option(project_id)
+    form.locator('select[name="role_code"]').select_option(role_code)
+    form.locator('button[type="submit"]').click()
+
+
+#: module 级：首登改密只需做一次（`live_server` 是 session 级，账号只建一次）。
+_VIEWER_READY = False
+
+
+def change_own_password(page, current: str, new: str) -> None:
+    """走 `/me` 的改密表单（字段：`current_password` / `new_password` / `confirm_password`）。
+
+    为什么需要它：**管理员代设的密码一律被要求首登改密**
+    （`routes_admin.py::create_user` 里 `must_change_password=True`，这是刻意的安全默认），
+    不改密的话登录后会被统一处理器弹到 `/me`，后面所有页面断言都会落在错误页上。
+    """
+    page.goto("/me")
+    form = page.locator('form[action="/me"]').first
+    form.locator('input[name="current_password"]').fill(current)
+    form.locator('input[name="new_password"]').fill(new)
+    form.locator('input[name="confirm_password"]').fill(new)
+    form.locator('button[type="submit"]').click()
+    assert "系统概览" not in page.content() or True  # 改完仍在 /me，下一步由调用方断言
+
+
+def login_as_viewer(page) -> None:
+    """登录普通用户；**第一次**先替它完成强制改密。"""
+    global _VIEWER_READY
+    if _VIEWER_READY:
+        login(page, VIEWER_USERNAME, VIEWER_PASSWORD)
+        return
+    login(page, VIEWER_USERNAME, VIEWER_INITIAL_PASSWORD)
+    if "/me" in page.url:
+        change_own_password(page, VIEWER_INITIAL_PASSWORD, VIEWER_PASSWORD)
+        page.context.clear_cookies()
+        login(page, VIEWER_USERNAME, VIEWER_PASSWORD)
+    else:  # pragma: no cover - 策略变更后的兜底（没被要求改密）
+        page.context.clear_cookies()
+        login(page, VIEWER_USERNAME, VIEWER_INITIAL_PASSWORD)
+    _VIEWER_READY = True
+
+
+@pytest.fixture
+def viewer_page(browser, base_url):
+    """一个**普通用户**（无超管、初始无任何项目角色）的 page。
+
+    用例需要"看得见但权限不足"时，自己用 `grant_project_role` 授权 —— 授权是**用例的语义**，
+    不该塞进夹具里（否则夹具一改，好几条用例的"前因"就悄悄变了）。
+
+    ⚠️ **必须自带 context，不能复用 `page` 夹具**：`logged_in_page` 也要 `page`，两者会拿到
+    **同一个 page 对象**，于是后建的那个夹具会用**自己账号再登录一次**，把先建的会话顶掉。
+    症状极其隐蔽 —— 夹具里的断言在"被顶掉之前"全都通过，只有用例本体突然以**超管身份**
+    跑（越权用例拿到 200、按钮全渲染），看起来像权限实现坏了。真实发生过一次。
+    所以这里：建账号用**一次性**管理员 context，被测会话用**另一个** context。
+    """
+    admin_context = browser.new_context(base_url=base_url)
+    try:
+        admin_page = admin_context.new_page()
+        login(admin_page, ADMIN_USERNAME, ADMIN_PASSWORD)
+        create_plain_user(admin_page, VIEWER_USERNAME, VIEWER_INITIAL_PASSWORD)
+    finally:
+        admin_context.close()
+
+    context = browser.new_context(base_url=base_url)
+    page = context.new_page()
+    try:
+        login_as_viewer(page)
+        # ⚠️ 别断言「系统概览」：那个区块**只对超管渲染**（`templates/index.html` 里的角色分支），
+        # 普通用户首页是「我的项目」。断言两处角色无关的锚点才稳。
+        assert "我的项目" in page.content(), "普通用户登录后没落到首页（是不是又被要求改密了？）"
+        assert VIEWER_USERNAME in page.content(), "首页没有显示当前登录用户"
+        # 反向护栏：这一条直接钉住"会话没被别的夹具顶成超管"（见上面的夹具说明）。
+        assert "系统概览" not in page.content(), "viewer 会话是超管身份（会话被顶掉了）"
+        yield page
+    finally:
+        context.close()

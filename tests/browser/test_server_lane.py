@@ -54,6 +54,24 @@ def test_login_page_renders_in_a_real_browser(page):
     assert page.locator('input[name="csrf_token"]').input_value(), "CSRF 隐藏域是空的"
 
 
+def test_anonymous_visitor_is_redirected_to_login(page, base_url):
+    """未登录访问受保护页 ⇒ **303 到 `/login`**（不是 200 空页、不是 500）。
+
+    这里 `page.request` 的那个"独立 cookie 罐"正好是我们要的**匿名访客**
+    （踩坑记录见 `docs/dev/browser-testing.md` §4）。再用浏览器走一遍：
+    最终停在登录页、且看不到受保护内容 —— 状态码与"人看到什么"两半边都钉住。
+    """
+    for path in ("/projects", "/admin/users"):
+        resp = page.request.get(f"{base_url}{path}", max_redirects=0)
+        assert resp.status == 303, f"{path} 未登录返回了 {resp.status}"
+        assert "/login" in resp.headers.get("location", ""), resp.headers
+
+    page.goto("/projects")           # 浏览器跟随 303
+    assert "/login" in page.url, page.url
+    assert page.locator('input[name="password"]').is_visible()
+    assert "系统概览" not in page.content()
+
+
 def test_browser_marker_is_registered():
     """marker 已登记：否则 `-m browser` 会静默变成"跑全部"，而这条车道本来是 opt-in。"""
     import tomllib
