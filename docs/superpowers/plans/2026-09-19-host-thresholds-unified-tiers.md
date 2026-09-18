@@ -1042,19 +1042,27 @@ def test_monitoring_report_shows_the_partition_percent_not_the_mount_point():
 
 
 def test_monitoring_report_usage_class_is_tiered():
-    """内存/磁盘按各自口径上色：>1T 主机 82% 不再是 fail 级红。"""
+    """按各自口径上色：**到本机告警线 → 红（fail）**、70% 起 → 琥珀（warn）、否则青（ok）。
+
+    （计划初稿在这里断言 `memory 85 → "warn"`，与它自己给的实现"≥line → fail"矛盾。
+    以实现为准：这张卡是**单指标**读数，红锚在"到告警线"上保留了旧版"≥90 红"的表达力；
+    整机**行**配色仍是三档、红只留给未采集，两者不冲突——旧版本来就是这个形态。）
+    """
     from iims_server.reporter.html_report import _usage_class
 
-    assert _usage_class("memory_usage", 85.0, {}) == "warn"
-    assert _usage_class("disk_usage", 82.0, {"disk_capacity_tb": 2.0}) == "warn"
+    assert _usage_class("memory_usage", 85.0, {}) == "fail"       # 到内存告警线（80）
+    assert _usage_class("memory_usage", 75.0, {}) == "warn"       # 警戒档
+    assert _usage_class("disk_usage", 82.0, {"disk_capacity_tb": 0.5}) == "fail"   # <1T 到线
+    assert _usage_class("disk_usage", 82.0, {"disk_capacity_tb": 2.0}) == "warn"   # >1T 未到 85
     assert _usage_class("disk_usage", 92.0, {"disk_capacity_tb": 2.0}) == "fail"
-    assert _usage_class("cpu_usage", 99.0, {}) == "ok"
+    assert _usage_class("inode_usage", 85.0, {}) == "fail"        # inode 固定 80
+    assert _usage_class("cpu_usage", 99.0, {}) == "ok"            # CPU 不是容量指标
 ```
 
 - [ ] **Step 2: 跑测试确认失败**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_web_monitoring.py -q -k monitoring_report`
-Expected: FAIL —— `_usage_class` 现在只吃一个参数；挂载点断言的用例也会红
+Expected: FAIL —— `_usage_class` 现在只吃一个参数（`TypeError`）；挂载点断言的用例也会红
 
 - [ ] **Step 3: 改实现**
 
