@@ -797,6 +797,8 @@ def test_schedule_defaults_and_config_roundtrip(server_conn):
         "last_ok": 0,
         "last_failed": 0,
         "last_error": "",
+                "inspect_last_run_at": "",
+                "inspect_last_error": "",
     }
 
     projects_dao.set_schedule_config(

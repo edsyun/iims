@@ -93,6 +93,7 @@ def start_run(
     *,
     conn: sqlite3.Connection,
     ip: str = "",
+    triggered_by: str = "manual",
 ) -> int:
     """启动一轮巡检；返回 ``run_id``（抢不到锁时返回**被跳过**那一行的 id）。
 
@@ -103,6 +104,9 @@ def start_run(
             这里取 ``getattr(user, "username", user)`` 写 ``triggered_by``。
         conn: 路由注入的每请求连接（同步路径专用）。
         ip: 客户端 IP，进审计（带 ``project_id`` 的审计行必须同时有 ``user_id`` 与 ``ip``）。
+        triggered_by: ``"manual"``（页面按钮 / 测试）或 ``"scheduler"``（定时任务）。
+            定时轮次**没有操作者**（`user=None`），审计里以 ``detail.scheduled=True`` 标记，
+            这是"带 project_id 就必须凑齐 user_id + ip"那条口径的唯一例外。
     """
     if kind not in ("http", "db"):
         raise ValueError(f"kind 必须是 'http' 或 'db'，收到 {kind!r}")
@@ -113,7 +117,7 @@ def start_run(
     # "抢执行权"与"登记正在跑的轮次"必须在**同一个临界区**里：否则两个并发请求可能都看到
     # 锁是空的、各自起一个 worker（一个跑、一个阻塞），就破了"全局并发 1"。
     global _current_run_id
-    user_id, detail = _audit_fields(user, kind)
+    user_id, detail = _audit_fields(user, kind, triggered_by=triggered_by)
     with _META_LOCK:
         if not INSPECTION_LOCK.acquire(blocking=False):
             # 重入：上一轮还在跑 → 本轮立刻收尾成 skipped（详情页会显示原因）。
@@ -771,11 +775,15 @@ def _actor(user) -> tuple[str, str]:
     return getattr(user, "id", ""), getattr(user, "username", user)
 
 
-def _audit_fields(user, kind: str) -> tuple[str, dict]:
+def _audit_fields(user, kind: str, *, triggered_by: str = "manual") -> tuple[str, dict]:
     """审计的公共实参：``(user_id, detail)``；``kind`` 是 ``'http'`` / ``'db'``。
 
     故意**不**把 ``action`` 也收进来：那样调用点就得写 ``action=action``，AST 守卫扫不到
     字面量（见本节开头的说明）。
     """
     user_id, username = _actor(user)
-    return user_id, {"kind": kind, "triggered_by": username}
+    detail = {"kind": kind, "triggered_by": username}
+    if triggered_by == "scheduler":
+        # 定时任务触发的轮次：没有操作者（见 start_run 的说明）
+        detail["scheduled"] = True
+    return user_id, detail

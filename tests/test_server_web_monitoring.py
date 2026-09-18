@@ -914,6 +914,128 @@ def test_credential_requires_csrf(server_client, server_admin, world, login):
     assert response.status_code == 400
 
 
+def test_project_credential_form_renders_the_port_field(
+    server_client, server_admin, world, login
+):
+    """v8 起项目级凭据卡必须有端口输入框——这正是用户"界面端口还是没有"的落点。
+
+    旧版（v7）只给主机级覆盖加了端口，项目级表单里连字段都没有，模板便无从渲染端口。
+    """
+    _login(server_client, login)
+    page = server_client.get(f"/projects/{world['slug']}/monitoring")
+    assert page.status_code == 200
+    assert 'name="port"' in page.text, "项目级凭据表单缺少端口输入框"
+    # 未设 → 渲染 22（``credential.port or 22``）
+    assert 'value="22"' in page.text
+
+
+def test_saving_a_project_credential_with_custom_port_persists_and_renders(
+    server_client, server_admin, world, login
+):
+    """项目级**显式设**端口 → 落库整数、列表页显示该端口、审计 ``port_changed=True``。"""
+    _login(server_client, login)
+    csrf = _csrf(server_client, world["slug"])
+
+    response = server_client.post(
+        f"/projects/{world['slug']}/monitoring/credential",
+        data={
+            "username": "root",
+            "password": "ProjectP@ss123",
+            "key_path": "",
+            "port": "2222",
+            "csrf_token": csrf,
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+
+    conn = db.connect(paths.db_file())
+    row = conn.execute(
+        "SELECT port FROM host_credential WHERE scope = ?", (world["slug"],)
+    ).fetchone()
+    conn.close()
+    assert row["port"] == 2222
+
+    page = server_client.get(f"/projects/{world['slug']}/monitoring")
+    assert "已设置" in page.text
+    assert 'value="2222"' in page.text  # form input value
+    # 明文绝不回显
+    assert "ProjectP@ss123" not in page.text
+
+    detail = _last_project_credential_audit(world["slug"])
+    assert detail["port_changed"] is True
+    assert "ProjectP@ss123" not in json.dumps(detail, ensure_ascii=False)
+
+
+def test_blank_project_port_form_field_preserves_existing_value(
+    server_client, server_admin, world, login
+):
+    """项目级端口**留空** → 现有端口不变（端口永远有值，没有"清空"语义）。"""
+    _login(server_client, login)
+    csrf = _csrf(server_client, world["slug"])
+
+    assert server_client.post(
+        f"/projects/{world['slug']}/monitoring/credential",
+        data={
+            "username": "root",
+            "password": "ProjectP@ss123",
+            "port": "2222",
+            "csrf_token": csrf,
+        },
+        follow_redirects=False,
+    ).status_code == 303
+
+    # 再提交一次，端口字段**留空**（不传）→ 应保留 2222
+    csrf = _csrf(server_client, world["slug"])
+    assert server_client.post(
+        f"/projects/{world['slug']}/monitoring/credential",
+        data={"username": "root", "password": "", "csrf_token": csrf},
+        follow_redirects=False,
+    ).status_code == 303
+
+    conn = db.connect(paths.db_file())
+    row = conn.execute(
+        "SELECT port FROM host_credential WHERE scope = ?", (world["slug"],)
+    ).fetchone()
+    conn.close()
+    assert row["port"] == 2222, "表单空 = 端口保留 2222"
+
+
+def test_project_port_out_of_range_is_rejected_with_chinese_error(
+    server_client, server_admin, world, login
+):
+    """项目级端口越界（<1 或 >65535）→ 200 重渲染 + 中文错误，库不动。"""
+    _login(server_client, login)
+    csrf = _csrf(server_client, world["slug"])
+
+    assert server_client.post(
+        f"/projects/{world['slug']}/monitoring/credential",
+        data={
+            "username": "root",
+            "password": "ProjectP@ss123",
+            "port": "22",
+            "csrf_token": csrf,
+        },
+        follow_redirects=False,
+    ).status_code == 303
+
+    csrf = _csrf(server_client, world["slug"])
+    response = server_client.post(
+        f"/projects/{world['slug']}/monitoring/credential",
+        data={"username": "root", "password": "", "port": "0", "csrf_token": csrf},
+        follow_redirects=False,
+    )
+    assert response.status_code == 200, "校验失败应 200 重渲染，不能 303"
+    assert "1-65535" in response.text
+
+    conn = db.connect(paths.db_file())
+    row = conn.execute(
+        "SELECT port FROM host_credential WHERE scope = ?", (world["slug"],)
+    ).fetchone()
+    conn.close()
+    assert row["port"] == 22, "越界值不能落库"
+
+
 # ==================== 采集页 ====================
 
 
@@ -1262,6 +1384,19 @@ def _last_host_override_audit(slug: str) -> dict:
     return json.loads(row["detail_json"])
 
 
+def _last_project_credential_audit(slug: str) -> dict:
+    """最近一条项目级凭据审计的 ``detail``（v8 起含 ``port_changed``）。"""
+    conn = db.connect(paths.db_file())
+    row = conn.execute(
+        "SELECT detail_json FROM audit_log WHERE action = ? AND project_id = ?"
+        " ORDER BY id DESC LIMIT 1",
+        ("set_host_credential", slug),
+    ).fetchone()
+    conn.close()
+    assert row is not None, "没有 set_host_credential 审计记录"
+    return json.loads(row["detail_json"])
+
+
 def test_host_detail_shows_the_effective_credential_source(
     server_client, server_admin, world, login
 ):
@@ -1426,6 +1561,34 @@ def test_blank_port_form_field_preserves_existing_value(
     ).fetchone()
     conn.close()
     assert row["port"] == 2222, "表单空 = 端口保留 2222"
+
+
+def test_override_form_defaults_its_port_to_the_project_level_port(
+    server_client, server_admin, world, login
+):
+    """项目级端口非 22、本机**未**覆盖时，本机覆盖表单的端口默认值要回显**项目级端口**。
+
+    否则在项目级端口为 2222 的项目里新建覆盖：浏览器总会带上表单里的端口值，若这里硬编码 22，
+    保存后会把这台主机悄悄拽回 22（v8 让项目级端口可非 22 之后才暴露的交互缺陷）。
+    """
+    _login(server_client, login)
+    csrf = _csrf(server_client, world["slug"])
+
+    # 项目级默认：端口 2222
+    assert server_client.post(
+        f"/projects/{world['slug']}/monitoring/credential",
+        data={
+            "username": "root",
+            "password": "ProjectP@ss",
+            "port": "2222",
+            "csrf_token": csrf,
+        },
+        follow_redirects=False,
+    ).status_code == 303
+
+    page = server_client.get(f"/projects/{world['slug']}/monitoring/hosts/{_IP}")
+    assert page.status_code == 200
+    assert 'value="2222"' in page.text, "本机覆盖表单的端口默认值要回显项目级端口，不能硬编码 22"
 
 
 def test_port_out_of_range_is_rejected_with_chinese_error(
@@ -1711,7 +1874,9 @@ def test_a_both_cleared_override_is_not_reported_as_an_override(
 
     detail = server_client.get(f"/projects/{world['slug']}/monitoring/hosts/{_IP}")
     assert detail.status_code == 200
-    assert "未覆盖（使用项目默认，端口 22）" in detail.text
+    # v8 起项目级端口可非 22，回退文案里的端口是**生效端口**（这里没配项目级默认 → 22），
+    # 且以 ``mono`` 片段渲染，所以断言整段渲染结果而不是无标记的纯文本。
+    assert '未覆盖（使用项目默认，端口 <span class="mono">22</span>）' in detail.text
     assert "本机覆盖：未设置" not in detail.text, "行存在但两个字段都空，不许说成'已覆盖但未设置'"
 
 
@@ -2346,6 +2511,8 @@ def test_schedule_post_rejects_bad_time(server_client, server_admin, world, logi
             "last_ok": 0,
             "last_failed": 0,
             "last_error": "",
+                "inspect_last_run_at": "",
+                "inspect_last_error": "",
         }
         # 坏值被挡在路由层 ⇒ **审计行也不该出现**（否则等于记了一次没发生的配置变更）
         audits = conn.execute(

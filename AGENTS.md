@@ -165,7 +165,16 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
    端口**不是秘密**：不加密、不进 AAD；范围 1-65535 由路由层校验，留空 = 保留现有值
    （端口**永远有值**，没有"清空"语义）。
    主机的**定时采集**是项目级事实（`project.schedule_enabled` / `schedule_time`）：
-   每天到点对**已启用**主机采一次，**服务器在预定时刻没运行就跳过那一次、不补跑**；
+   每天到点对**已启用**主机采一次，**服务器在预定时刻没运行就跳过那一次、不补跑**。
+   **同一个时刻也跑一轮「一键巡检」**（`scheduler.runs_due`：HTTP + DB + 主机，产出一份合并报告）：
+   两件事共用这一份"到点"配置，但 **last-run 各记各的**（`schedule_last_*` vs
+   `inspect_last_run_at` / `inspect_last_error`，v11 加）——共用一列会出现"巡检跑了导致
+   今天的采集被跳过"的串台。巡检是**全局并发 1**：执行器正忙时那一轮**跳过并记原因**
+   （留给明天，不排队），单项目失败不影响其它项目。
+   **定时轮次没有操作者**：`inspection_run.triggered_by` 存 NULL（v11 起该列可空）、审计
+   `user_id` / `ip` 留空并以 `detail.scheduled=True` 标记——这是"带 project_id 的审计行必须
+   凑齐 user_id + ip"那条口径的**唯一例外**（`tests/test_server_audit_secrets.py` 按 detail 标记放行）。
+   **刻意不种"系统用户"**：那会让 `iims-server init` 认为库里已有用户而跳过首个超管的创建。
    手动采集与定时采集**共用一把 `host_collect.COLLECTION_LOCK`**（`host_metrics` 没有
    唯一索引兜底，两路并发会灌重复行）；调度器**只允许单副本**（靠数据目录里的
    `scheduler.lock` 挡，`--workers` 那层只管得住 uvicorn）。

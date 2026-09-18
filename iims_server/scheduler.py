@@ -21,17 +21,19 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, Callable, Iterable
 
-from iims_server import db, host_collect, paths
+from iims_server import db, executor, host_collect, paths
 from iims_server.dao import host_monitor as host_dao
 from iims_server.dao import projects as projects_dao
 from iims_server.dao.scope import internal_scope
 
 __all__ = [
     "GRACE",
+    "ScheduledInspection",
     "TICK_SECONDS",
     "ScheduleRun",
     "due_projects",
     "is_running",
+    "runs_due",
     "next_run_at",
     "run_due",
     "start",
@@ -61,14 +63,19 @@ def _hour_minute(text: str) -> tuple[int, int] | None:
     return int(hour_text), int(minute_text)
 
 
-def due_projects(rows: Iterable[Any], now: datetime) -> list[str]:
-    """此刻该跑定时采集的项目 slug（**纯函数**：不碰库、不碰时钟）。
+def due_projects(
+    rows: Iterable[Any], now: datetime, *, last_run_field: str = "schedule_last_run_at"
+) -> list[str]:
+    """此刻该跑定时任务的项目 slug（**纯函数**：不碰库、不碰时钟）。
 
     三条同时成立才算到期：
 
     1. `schedule_enabled`；
     2. `schedule_time` 落在 `(now - GRACE, now]` 内（`fire_at` 用**今天**的日期）；
-    3. `schedule_last_run_at` 的日期 ≠ 今天（今天还没跑过）。
+    3. `last_run_field` 那一列的日期 ≠ 今天（今天还没跑过）。
+
+    ``last_run_field`` 让**宿主采集**与**一键巡检**共用这一份到期判断（时刻只有一份配置），
+    但各查各的 last-run 列——共用一列会出现"巡检跑了导致今天的采集被跳过"这种串台。
 
     第 2 条的窗口是**左开右闭**且 `fire_at` 只借今天的日期，所以"窗口"不会变成补跑：
     服务器 09:00 才起来时 `fire_at` = 今天 02:00，早在 `now - GRACE` 之前 ⇒ 不跑。
@@ -92,7 +99,7 @@ def due_projects(rows: Iterable[Any], now: datetime) -> list[str]:
         fire_at = now.replace(hour=parsed[0], minute=parsed[1], second=0, microsecond=0)
         if not window_start < fire_at <= now:
             continue
-        last_run_at = row["schedule_last_run_at"] or ""
+        last_run_at = row[last_run_field] or ""
         if last_run_at[:10] == today:
             continue
         due.append(row["slug"])
@@ -177,6 +184,85 @@ def run_due(
                 )
                 if result is not None:
                     results.append(result)
+        return results
+    finally:
+        conn.close()
+
+
+#: 定时巡检**没有操作者**：`inspection_run.triggered_by` 存 NULL、审计的 `user_id` 留空。
+#: 刻意不种一个假用户行（见 v11 迁移的说明：那会让 `init` 跳过首个超管、污染用户列表）。
+TRIGGERED_BY_SYSTEM = None
+
+
+@dataclass(frozen=True)
+class ScheduledInspection:
+    """一轮定时巡检的结果（`run_id=None` 表示没起起来，`skipped` 写明原因）。"""
+
+    slug: str
+    run_id: int | None
+    skipped: str = ""
+    error: str = ""
+
+
+def runs_due(
+    now: datetime | None = None,
+    *,
+    conn_factory: Callable[[Path], Any] = db.connect,
+    start: Callable[..., int] | None = None,
+    is_busy: Callable[[], bool] | None = None,
+    lock: Any = None,
+) -> list[ScheduledInspection]:
+    """跑一轮"到期的"**一键巡检**（HTTP + DB + 主机），返回每个到期项目的结果。
+
+    与宿主定时采集（:func:`run_due`）共用同一份 `schedule_enabled` / `schedule_time`，
+    但**各记各的 last-run**（`inspect_last_run_at`）：共用一列会让"巡检跑了"把"今天的采集"
+    顶掉。到期判断复用纯函数 :func:`due_projects`（每天一次、10 分钟宽限、不补跑）。
+
+    Args:
+        now: 假时钟（测试注入）。
+        conn_factory: 连接工厂（测试注入）。
+        start: 起一轮巡检的实现，默认 :func:`iims_server.executor.start_run`。
+            签名 ``(slug, kind, user, *, conn, ip="") -> run_id``。
+        is_busy: 判断"巡检执行器是否正忙"（默认读 `executor.INSPECTION_LOCK`）。
+            巡检是**全局并发 1**：正忙就让这一轮到点不跑并记下原因（留给明天，不排队）。
+        lock: 兼容旧签名（测试里曾传 `lock=`）；给了就按"锁对象"判忙。
+
+    **单项目隔离**：任一项目起不来都只记它自己的 error，不影响其它到期项目。
+    """
+    scope = internal_scope()
+    starter = start or executor.start_run
+    if is_busy is None:
+        busy = (lambda: lock.locked()) if lock is not None else executor.INSPECTION_LOCK.locked
+    else:
+        busy = is_busy
+
+    moment = _moment(now)
+    conn = conn_factory(paths.db_file())
+    results: list[ScheduledInspection] = []
+    try:
+        rows = projects_dao.list_inspection_schedules(scope, conn)
+        for slug in due_projects(rows, moment, last_run_field="inspect_last_run_at"):
+            try:
+                if busy():
+                    reason = "巡检执行器正忙（有其它轮次在跑），这一轮跳过"
+                    projects_dao.set_inspect_state(scope, conn, slug, error=reason)
+                    results.append(ScheduledInspection(slug=slug, run_id=None, skipped=reason))
+                    continue
+                run_id = starter(
+                    slug, "http", TRIGGERED_BY_SYSTEM, conn=conn, ip="",
+                    triggered_by="scheduler",
+                )
+            except Exception as exc:  # noqa: BLE001 —— 单项目隔离：一个起不来不影响别人
+                _logger.exception("项目 %s 的定时巡检起不来（其它项目继续）", slug)
+                message = f"起不来：{exc}"
+                projects_dao.set_inspect_state(scope, conn, slug, error=message)
+                results.append(ScheduledInspection(slug=slug, run_id=None, error=message))
+                continue
+            projects_dao.set_inspect_state(
+                scope, conn, slug, run_at=moment.isoformat(timespec="seconds"), error=""
+            )
+            _logger.info("项目 %s 的定时巡检已启动：run_id=%s", slug, run_id)
+            results.append(ScheduledInspection(slug=slug, run_id=run_id))
         return results
     finally:
         conn.close()
@@ -358,6 +444,11 @@ def _tick() -> None:
         run_due(master_key=_master_key)
     except Exception:  # noqa: BLE001 —— 调度器必须活着，失败留给下一轮
         _logger.exception("定时采集这一轮整体失败（下一轮会照常尝试）")
+    # 同一个 tick 里也跑"到点的一键巡检"（S4 第二篇）：两件事各自吞异常、互不牵连。
+    try:
+        runs_due()
+    except Exception:  # noqa: BLE001 —— 同上，巡检失败留给下一轮
+        _logger.exception("定时巡检这一轮整体失败（下一轮会照常尝试）")
 
 
 def start(*, master_key: bytes | None = None) -> bool:

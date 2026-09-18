@@ -483,6 +483,49 @@ def _truncate_error(text: str) -> str:
     return text[:_MAX_ERROR_CHARS] + "…"
 
 
+def list_inspection_schedules(scope: Scope, conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """定时**巡检**的到期判断用：``slug / schedule_enabled / schedule_time / inspect_last_run_at``。
+
+    与 :func:`list_schedules`（宿主采集）刻意分开：两者共用同一份"到点"配置，
+    但 last-run 各记各的（共用会让"巡检跑了"把"今天的采集"顶掉）。
+    """
+    return list(
+        conn.execute(
+            "SELECT slug, schedule_enabled, schedule_time, inspect_last_run_at "
+            "FROM project WHERE enabled = 1 ORDER BY slug"
+        ).fetchall()
+    )
+
+
+def set_inspect_state(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    slug: str,
+    *,
+    run_at: str | None = None,
+    error: str | None = None,
+) -> None:
+    """写回定时**巡检**的 last-run / last-error（``None`` = 不动该列）。
+
+    ``error`` 走 :func:`_truncate_error` 截断——与宿主采集的 ``set_schedule_state`` **共用**同一份
+    口径（一条异常文本可能很长，页面与库里都不该被撑爆）。
+    """
+    scope.require(slug)
+    sets: list[str] = []
+    params: list[object] = []
+    if run_at is not None:
+        sets.append("inspect_last_run_at = ?")
+        params.append(run_at)
+    if error is not None:
+        sets.append("inspect_last_error = ?")
+        params.append(_truncate_error(error))
+    if not sets:
+        return
+    params.append(slug)
+    with db.transaction(conn):
+        conn.execute(f"UPDATE project SET {', '.join(sets)} WHERE slug = ?", params)
+
+
 def list_schedules(scope: Scope, conn: sqlite3.Connection) -> list[sqlite3.Row]:
     """全部项目的调度配置行（调度器用，`ORDER BY slug`）。
 
@@ -521,6 +564,9 @@ def schedule_view(
         "last_ok": int(row["schedule_last_ok"] or 0),
         "last_failed": int(row["schedule_last_failed"] or 0),
         "last_error": row["schedule_last_error"] or "",
+        # 定时**巡检**的 last-run 与采集**分开**记（同一份"到点"配置，两件事各记各的）
+        "inspect_last_run_at": row["inspect_last_run_at"] or "",
+        "inspect_last_error": row["inspect_last_error"] or "",
     }
 
 

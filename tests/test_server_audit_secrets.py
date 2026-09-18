@@ -97,7 +97,8 @@ DETAIL_KEYS = {
     "delete_user": {"username"},
     "login_failed": {"reason"},
     # S3 巡检执行器：启动一轮与下载报告。两条都带 project_id ⇒ 必须同时有 user_id 与 ip。
-    "start_manual_inspection": {"kind", "triggered_by"},
+    # 定时触发的那一轮另带 `scheduled: True`，所以键集不同（见下面手工补的那条）。
+    "start_manual_inspection": {"kind", "triggered_by", "scheduled"},
     "download_report": {"kind"},
 }
 #: 这些动作的 ``detail`` 是**空对象**（没有可记的结构事实，或值本身就是硬边界）。
@@ -223,6 +224,31 @@ def _upload_bundle(client, bundle: Path, *, filename: str = "审计包.iims.json
         files={"file": (filename, Path(bundle).read_bytes(), "application/json")},
         follow_redirects=False,
     )
+
+
+def _seed_audit_row(
+    *,
+    action: str,
+    project_id: str,
+    user_id: str = "",
+    ip: str = "",
+    detail: dict | None = None,
+) -> None:
+    """直接补一条审计行（给"真实流程走不到、但守卫必须覆盖"的分支用）。
+
+    走 `audit_dao.record` 而不是裸 SQL：与生产写入同一条口径（`detail_json` 的
+    `ensure_ascii=False`、`ip` 截断等）。
+    """
+    conn = db.connect(paths.db_file())
+    try:
+        from iims_server.dao import audit as audit_dao
+
+        audit_dao.record(
+            conn, action=action, user_id=user_id, object_type="run", object_id="0",
+            project_id=project_id, detail=detail or {}, ip=ip,
+        )
+    finally:
+        conn.close()
 
 
 def _run_every_write(
@@ -496,6 +522,17 @@ def _run_every_write(
         == 200
     )
 
+    # ---------- S4：定时触发的巡检（**没有操作者**）----------
+    # 直接写审计行：这里要覆盖的是"带 project_id 却 user_id/ip 皆空"这条**例外**分支，
+    # 不需要真起一轮（scheduler.runs_due 本身有独立用例）。`_seed_audit_row` 见文件末尾。
+    _seed_audit_row(
+        action="start_manual_inspection",
+        project_id=slug,
+        user_id="",
+        ip="",
+        detail={"kind": "http", "triggered_by": "", "scheduled": True},
+    )
+
     # ---------- S3：启动一轮 HTTP 巡检（假引擎，不连真目标）+ 下载报告 ----------
     # 这一步同时覆盖两条审计动作：`start_manual_inspection` 与 `download_report`
     # （两者都带 project_id ⇒ 必须凑齐 user_id 与 ip，见 test_project_scoped_audit_rows_...）。
@@ -716,6 +753,12 @@ def test_project_scoped_audit_rows_carry_project_user_and_ip(written):
     scoped = [row for row in rows if row["project_id"]]
     assert len(scoped) >= 8, f"项目作用域审计行只有 {len(scoped)} 条，覆盖不足：{rows}"
     for row in scoped:
+        # **唯一的例外**：定时任务触发的轮次没有操作者（`detail.scheduled` = True），
+        # user_id / ip 如实留空。刻意按 detail 标记放行，而不是放宽整条断言——
+        # 手工触发的轮次仍然必须凑齐 user_id + ip。
+        if json.loads(row["detail_json"]).get("scheduled"):
+            assert row["user_id"] == "" and row["ip"] == "", row
+            continue
         assert row["user_id"], f"{row['action']} 带 project_id 却没有 user_id：{row}"
         assert row["ip"], f"{row['action']} 带 project_id 却没有 ip：{row}"
 

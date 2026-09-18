@@ -1644,3 +1644,25 @@ git commit -m "docs: 标记 executor 已实现并回修 S3 设计的连接/落�
 - **测试**：`tests/test_server_report_merge.py` +5 条（同日两轮各自正确、DB 逐项重建、
   逐字一致、老轮次回落、端点）；冒烟 +2 项（同日第二轮 → 两份报告的 disposition 各带自己的
   `_run<id>`）。全套 1715 passed、冒烟 59/59。
+
+---
+
+## Task 12（新增）：自动巡检调度（每天到点跑一键巡检）—— ✅ 已完成
+
+v1.0 S4 的后半段。宿主机定时采集（S4 第一篇）已有，这里补"到点自动跑**一键巡检**"。
+
+- `scheduler.runs_due()`：与定时采集**共用** `schedule_enabled` / `schedule_time`，
+  但 last-run **各记各的**（v11 的 `inspect_last_run_at` / `inspect_last_error`）。
+  复用纯函数 `due_projects(rows, now, last_run_field=...)`（每天一次、10 分钟宽限、不补跑）。
+- 巡检走 `executor.start_run`，因此自动获得并发 1 / 进度 / 停止 / 逐项结果落库 / 报告重建。
+  执行器正忙 → 这一轮**跳过并记原因**（不排队）；单项目失败不影响其它项目；
+  `_tick` 里采集与巡检各自吞异常。
+- **定时轮次没有操作者**：`inspection_run.triggered_by` 改**可空**（v11 表重建，历史数据不丢），
+  审计 `user_id` / `ip` 留空 + `detail.scheduled=True`。这是"带 project_id 的审计行必须凑齐
+  user_id + ip"的**唯一例外**，守卫按 detail 标记放行（且该分支由测试流程显式覆盖）。
+  **不种假用户**：第一版种了个 `scheduler` 用户，`test_server_cli.py::test_init_rejects_bad_username`
+  当场红——`init` 会以为库里已有用户而跳过首个超管创建。
+- 监控页「定时采集」卡片改名「定时任务」，写明"到点各跑一次：一键巡检 + 主机采集"，
+  并显示上次定时巡检与跳过/失败原因。
+- 测试：`tests/test_server_report_merge.py` +6（v11 可空且无假用户、到点起一轮、忙则跳过记原因、
+  同日不重复、未启用不跑、单项目隔离）；迁移期望 10→11。全套 1721 passed、冒烟 59/59。

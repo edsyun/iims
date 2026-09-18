@@ -143,7 +143,7 @@ def test_migrate_v1_to_v2_adds_projects_and_items(tmp_path):
     )
     conn.execute("INSERT INTO audit_log(at, action) VALUES ('2026-09-14T00:00:00','login')")
 
-    assert db.migrate(conn) == 10  # v10 加了 item_result（S3+ 每轮逐项结果）
+    assert db.migrate(conn) == 11  # v11 加了定时巡检查询列 + triggered_by 可空
     tables = {
         row["name"]
         for row in conn.execute(
@@ -154,9 +154,9 @@ def test_migrate_v1_to_v2_adds_projects_and_items(tmp_path):
         "project", "http_target", "db_instance",
         "host_assets", "host_metrics", "host_credential", "host_credential_override",
     } <= tables
-    # 1…10 十行都在：升级不是"跳到最新"，历史版本记录保留
+    # 1…11 十一行都在：升级不是"跳到最新"，历史版本记录保留
     versions = [row["version"] for row in conn.execute("SELECT version FROM schema_version")]
-    assert sorted(versions) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    assert sorted(versions) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     # S1 遗留的两条索引只能靠新迁移补（0001 已发布，绝不回改）
     indexes = {
         row["name"]
@@ -170,8 +170,8 @@ def test_migrate_v1_to_v2_adds_projects_and_items(tmp_path):
     assert conn.execute("SELECT COUNT(*) AS c FROM membership").fetchone()["c"] == 1
     assert conn.execute("SELECT COUNT(*) AS c FROM audit_log").fetchone()["c"] == 1
     # 幂等：再跑一次不新增 schema_version 行、也不报错
-    assert db.migrate(conn) == 10
-    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == 10
+    assert db.migrate(conn) == 11
+    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == 11
 
 
 def test_transaction_commits_and_rolls_back(tmp_path):
@@ -470,8 +470,9 @@ def test_migration_v4_to_v5_keeps_data_and_defaults_hosts_to_enabled(tmp_path):
     )
 
     # 升到最新：v6 给 project 加调度列、v7 给 host_credential_override 加 port 列、
-    # v8 给 host_credential 加 port 列、v9 inspection_run、v10 item_result，主机数据一条不动
-    assert db.migrate(conn) == 10
+    # v8 给 host_credential 加 port 列、v9 inspection_run、v10 item_result、
+    # v11 定时巡检两列 + inspection_run 表重建（triggered_by 可空），主机数据一条不动
+    assert db.migrate(conn) == 11
 
     row = conn.execute(
         "SELECT * FROM host_assets WHERE scope='p-0001' AND ip='10.0.0.1'"
@@ -485,8 +486,8 @@ def test_migration_v4_to_v5_keeps_data_and_defaults_hosts_to_enabled(tmp_path):
     assert cred["password_enc"] == "v1.abc"
     assert cred["port"] == 22, "老项目级凭据行在 v8 升级后自动拿到默认端口 22"
     # 幂等
-    assert db.migrate(conn) == 10
-    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == 10
+    assert db.migrate(conn) == 11
+    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == 11
 
 
 def test_deleting_a_host_cascades_its_credential_override(tmp_path):

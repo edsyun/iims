@@ -35,6 +35,7 @@ from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao import users as users_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
 
+
 _PASSWORD = "Secret123456"
 
 
@@ -544,3 +545,167 @@ def _db_report_two_instances():
             ),
         ],
     )
+
+
+# ==================== 4. 自动巡检调度（每天到点跑一键巡检） ====================
+#
+# v1.0 S4："配『每天 7:30』实测自动跑"。宿主侧定时采集已有（S4 第一篇），这里补上
+# **一键巡检**（HTTP + DB + 主机）的定时触发：复用同一份 `schedule_enabled` / `schedule_time`
+# 配置，只是把"采主机"换成"跑一轮完整巡检"。
+#
+# 设计口径（与宿主采集一致的地方刻意保持一致，别再造一套）：
+# - 每天到点跑一次；**服务器在预定时刻没运行就跳过那一次、不补跑**（10 分钟宽限窗口）；
+# - 巡检是**全局并发 1**（执行器的锁）：抢不到就让这一轮到点不跑（记下原因，留给明天）；
+# - 失败/跳过**不抛出**到 tick：调度器必须活着，失败留给下一轮。
+
+
+def _fresh_conn():
+    """`runs_due` 会关掉它拿到的连接（与 `run_due` 同口径：工厂进来的连接由它负责关），
+    所以注入的工厂要**每次开一条新的**，断言也要另开一条。"""
+    return db.connect(paths.db_file())
+
+
+def _set_schedule(conn, slug: str, *, enabled: bool = True, at: str = "07:30") -> None:
+    conn.execute(
+        "UPDATE project SET schedule_enabled=?, schedule_time=? WHERE slug=?",
+        (1 if enabled else 0, at, slug),
+    )
+    conn.commit()
+
+
+def test_v11_allows_system_triggered_runs_without_fake_user(host_db):
+    """v11 让 `triggered_by` 可空（系统触发），且**不**种假用户。
+
+    种假用户会让 `iims-server init` 认为"库里已有用户"而跳过首个超管的创建——
+    v11 的第一版就是这么写的，被 `test_server_cli.py::test_init_rejects_bad_username` 当场抓到。
+    """
+    conn, project = host_db
+    assert users_dao.get_by_username(conn, "scheduler") is None, "不该种假用户"
+    info = {row[1]: row[3] for row in conn.execute("PRAGMA table_info(inspection_run)")}
+    assert info["triggered_by"] == 0, "triggered_by 必须可空（系统触发 = NULL）"
+    # 表重建不能丢历史数据（这里至少证明还能正常插一行 NULL 触发者）
+    run_id = _runs_table().create(
+        slug=project.slug, kind="http", triggered_by=None, conn=conn,
+    )
+    assert _runs_table().get(all_scope(), run_id, conn=conn)["triggered_by"] is None
+
+
+def test_scheduler_starts_inspection_for_due_project(host_db, monkeypatch):
+    """到点的项目 → 起一轮一键巡检；`triggered_by` 是系统用户；写回巡检的 last-run。"""
+    from iims_server import scheduler
+
+    conn, project = host_db
+    _set_schedule(conn, project.slug, at="07:30")
+    started = {}
+
+    def fake_start(slug, kind, user, *, conn, ip="", triggered_by="manual"):
+        started.update(slug=slug, kind=kind, user=user, ip=ip, triggered_by=triggered_by)
+        return 42
+
+    out = scheduler.runs_due(
+        datetime(2026, 9, 18, 7, 30).astimezone(),
+        conn_factory=lambda _p: _fresh_conn(),
+        start=fake_start,
+        lock=None,                      # 不注入锁：用真的 INSPECTION_LOCK（当前空闲）
+    )
+    assert [r.slug for r in out] == [project.slug]
+    assert out[0].run_id == 42 and out[0].skipped == ""
+    assert started["kind"] == "http"           # 一键巡检的入口端点就是 inspect/http
+    assert started["user"] is None             # 系统触发：没有操作者
+    assert started["triggered_by"] == "scheduler"
+    check = _fresh_conn()
+    try:
+        row = check.execute(
+            "SELECT inspect_last_run_at FROM project WHERE slug=?", (project.slug,)
+        ).fetchone()
+    finally:
+        check.close()
+    assert row["inspect_last_run_at"], "没有写回巡检的 last-run（明天会重复跑）"
+
+
+def test_scheduler_skips_when_another_inspection_is_running(host_db):
+    """执行器正忙（全局并发 1）→ 这一轮到点不跑，**记下原因**且不抛异常。"""
+    import threading
+
+    from iims_server import executor, scheduler
+
+    conn, project = host_db
+    _set_schedule(conn, project.slug, at="07:30")
+    called = []
+    held = threading.Lock()
+
+    with held:                                    # 假装手工巡检正在跑
+        out = scheduler.runs_due(
+            datetime(2026, 9, 18, 7, 30).astimezone(),
+            conn_factory=lambda _p: _fresh_conn(),
+            start=lambda *a, **kw: called.append(a) or 1,
+            lock=held,
+        )
+    assert called == [], "执行器正忙时不该起新一轮"
+    assert out and out[0].skipped, "跳过必须留下原因"
+    assert "忙" in out[0].skipped
+    check = _fresh_conn()
+    try:
+        row = check.execute(
+            "SELECT inspect_last_error FROM project WHERE slug=?", (project.slug,)
+        ).fetchone()
+    finally:
+        check.close()
+    assert out[0].skipped in row["inspect_last_error"]
+
+
+def test_scheduler_does_not_repeat_within_the_same_day(host_db):
+    """同一天跑过就不再跑（`inspect_last_run_at` 的日期 = 今天）。"""
+    from iims_server import scheduler
+
+    conn, project = host_db
+    _set_schedule(conn, project.slug, at="07:30")
+    fake = lambda *a, **kw: 7
+    first = scheduler.runs_due(
+        datetime(2026, 9, 18, 7, 30).astimezone(),
+        conn_factory=lambda _p: _fresh_conn(), start=fake, lock=None,
+    )
+    second = scheduler.runs_due(
+        datetime(2026, 9, 18, 7, 31).astimezone(),
+        conn_factory=lambda _p: _fresh_conn(), start=fake, lock=None,
+    )
+    assert len(first) == 1
+    assert second == [], "同一天到点两次不该跑两轮"
+
+
+def test_scheduler_ignores_disabled_schedule(host_db):
+    """没开定时（或时刻没到）的项目一个都不跑。"""
+    from iims_server import scheduler
+
+    conn, project = host_db
+    _set_schedule(conn, project.slug, enabled=False, at="07:30")
+    out = scheduler.runs_due(
+        datetime(2026, 9, 18, 7, 30).astimezone(),
+        conn_factory=lambda _p: _fresh_conn(), start=lambda *a, **kw: 1, lock=None,
+    )
+    assert out == []
+
+
+def test_scheduler_isolates_one_project_failure(host_db):
+    """一个项目起不来**不**影响其它项目（与宿主采集的单项目隔离同口径）。"""
+    from iims_server import scheduler
+
+    conn, project = host_db
+    other = projects_dao.create(all_scope(), conn, name="第二个项目")
+    _set_schedule(conn, project.slug, at="07:30")
+    _set_schedule(conn, other.slug, at="07:30")
+
+    def flaky(slug, kind, user, *, conn, ip="", triggered_by="manual"):
+        if slug == project.slug:
+            raise RuntimeError("假装这个项目起不来")
+        return 9
+
+    out = scheduler.runs_due(
+        datetime(2026, 9, 18, 7, 30).astimezone(),
+        conn_factory=lambda _p: _fresh_conn(), start=flaky, lock=None,
+    )
+    by_slug = {r.slug: r for r in out}
+    # 失败的项目**仍在结果里**（记下原因），成功的照常跑起来 —— 这才叫"单项目隔离"
+    assert by_slug[project.slug].run_id is None and by_slug[project.slug].error
+    assert "起不来" in by_slug[project.slug].error
+    assert by_slug[other.slug].run_id == 9

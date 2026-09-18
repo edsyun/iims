@@ -392,6 +392,45 @@ CREATE INDEX IF NOT EXISTS idx_item_result_run ON item_result(run_id, ordinal);
 """
 
 
+#: v11：**定时一键巡检**的调度状态 + 允许"系统触发"（S4 第二篇）。
+#:
+#: 设计要点：
+#: - 巡检复用既有的 `schedule_enabled` / `schedule_time`（与宿主定时采集同一份配置：
+#:   "到点"这件事只该有一个时刻），但 last-run **另立两列**：巡检与采集是两件事，
+#:   共用一列会出现"巡检跑了导致今天的采集被跳过"这种串台。
+#: - `inspection_run.triggered_by` 改成**可空**：定时轮次没有操作者，NULL 是"系统触发"的
+#:   诚实表示。**刻意不种一个假用户行**——那会让 `iims-server init` 认为"库里已有用户"而
+#:   跳过首个超管的创建（`ensure_first_admin` 那条路），也会污染用户列表/计数。
+#:   SQLite 不能把已有列改成可空（没有 `ALTER COLUMN`），所以按官方推荐做**表重建**：
+#:   建新表 → 拷数据 → 换名。历史轮次一条不丢。
+_M0011_INSPECT_SCHEDULE = """
+ALTER TABLE project ADD COLUMN inspect_last_run_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE project ADD COLUMN inspect_last_error TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE inspection_run_new (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_slug    TEXT    NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    kind            TEXT    NOT NULL CHECK(kind IN ('http','db')),
+    triggered_by    TEXT    REFERENCES user(username) ON DELETE RESTRICT,
+    started_at      TEXT    NOT NULL,
+    finished_at     TEXT,
+    status          TEXT    NOT NULL CHECK(status IN (
+        'running','ok','fail','stopped','skipped'
+    )),
+    progress_done   INTEGER NOT NULL DEFAULT 0,
+    progress_total  INTEGER NOT NULL DEFAULT 0,
+    stop_requested  INTEGER NOT NULL DEFAULT 0,
+    report_path     TEXT,
+    skip_reason     TEXT
+);
+INSERT INTO inspection_run_new SELECT * FROM inspection_run;
+DROP TABLE inspection_run;
+ALTER TABLE inspection_run_new RENAME TO inspection_run;
+CREATE INDEX IF NOT EXISTS idx_inspection_run_project
+    ON inspection_run(project_slug, started_at DESC);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -418,6 +457,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         10,
         "item_result",
         _wrap(10, "item_result", _M0010_ITEM_RESULT),
+    ),
+    Migration(
+        11,
+        "inspect_schedule",
+        _wrap(11, "inspect_schedule", _M0011_INSPECT_SCHEDULE),
     ),
 )
 

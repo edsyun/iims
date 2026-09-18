@@ -35,7 +35,7 @@
 </section>
 
 <section class="card">
-  <h2>定时采集</h2>
+  <h2>定时任务</h2>
   {# 写路由挂的是 EDIT_PROJECT：viewer 渲染出可提交表单只会换来一个 404（下面的 SSH 凭据
      卡片同款处理）。「上次/下次」是只读信息，放在权限分支**外面**始终显示。 #}
   {% if can_edit %}
@@ -45,7 +45,7 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>
       <input type="checkbox" name="schedule_enabled" value="1" {% if schedule.enabled %}checked{% endif %}>
-      启用每天定时采集
+      启用每天定时任务
     </label>
     <label>
       执行时刻
@@ -57,13 +57,20 @@
   <p class="muted">你在该项目里的角色没有编辑权限。</p>
   {% endif %}
   <p class="muted">
-    每天到点对<b>已启用</b>的主机采集一次；服务器在预定时刻没运行就<b>跳过那一次</b>（不补跑）。
+    每天到点各跑一次：<b>一键巡检</b>（HTTP + 数据库 + 主机，产出一份合并报告）与
+    <b>主机采集</b>（13 个 OS 指标）。服务器在预定时刻没运行就<b>跳过那一次</b>（不补跑）。
+    执行器正忙（有手工巡检在跑）时，那一轮**跳过**并把原因记在下面。
   </p>
   <p class="muted">
-    上次定时执行：
+    上次定时采集：
     {% if schedule.last_run_at %}
       {{ schedule.last_run_relative }}（成功 {{ schedule.last_ok }} / 失败 {{ schedule.last_failed }}）
       {% if schedule.last_error %}<br>失败原因：{{ schedule.last_error }}{% endif %}
+    {% else %}还没跑过{% endif %}
+    <br>上次定时巡检：
+    {% if schedule.inspect_last_run_at %}
+      <span class="mono">{{ schedule.inspect_last_run_at }}</span>
+      {% if schedule.inspect_last_error %}<br>跳过/失败原因：{{ schedule.inspect_last_error }}{% endif %}
     {% else %}还没跑过{% endif %}
     {% if schedule.next_run %}<br>下次预计：{{ schedule.next_run.strftime("%Y-%m-%d %H:%M") }}{% endif %}
   </p>
@@ -87,6 +94,8 @@
     · 用户名 <span class="mono">{{ credential.username }}</span>
     · 密码 {% if credential.has_password %}<span class="ok-text">有</span>{% else %}<span class="muted">无</span>{% endif %}
     · 私钥路径 {% if credential.has_key_path %}<span class="ok-text">有</span>{% else %}<span class="muted">无</span>{% endif %}
+    {# 项目级端口（v8 起）：未设 / 旧库 → 0，模板 ``port or 22`` 落到 22。 #}
+    · 端口 <span class="mono">{{ credential.port or 22 }}</span>
     {% endif %}
   </p>
   {% if can_edit %}
@@ -94,6 +103,12 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="field"><span>SSH 用户名</span>
       <input name="username" value="{{ credential.username }}" autocomplete="off" required></label>
+    <label class="field"><span>SSH 端口（留空 = 保留现有值；1-65535）</span>
+      {# 渲染项目级默认里实际存的端口（未设 / 旧库 → 0 → 22）。端口不加密、不进 AAD，
+         路由层校验范围 1-65535，**留空 = 保留现有值**（端口永远有值，没有"清空"语义）。 #}
+      <input type="number" name="port" min="1" max="65535" step="1"
+             value="{{ credential.port or 22 }}" inputmode="numeric"
+             autocomplete="off"></label>
     <label class="field"><span>SSH 密码（留空 = 不修改）</span>
       <input type="password" name="password" value="" autocomplete="new-password"
              placeholder="留空则不修改；填新值则整条覆盖"></label>
@@ -107,6 +122,7 @@
   <p class="muted">
     密码与私钥路径加密后落库（AES-256-GCM，AAD 绑定项目），保存后**不再回显**。
     私钥必须是<b>服务端</b>上进程可读的文件路径——这里只存路径，不存密钥内容。
+    端口不加密，是项目级默认值；单台机器要不同端口请到主机详情页配<b>本机覆盖</b>。
   </p>
   {% else %}
   <p class="muted">你在该项目里的角色没有编辑权限。</p>

@@ -197,3 +197,22 @@ def stop() -> None: ...                                # 幂等
 5. `lifespan` 接线（含 schema 守卫）
 6. 路由 + 模板卡片 + `_EXPECTED_WRITE_PATHS` + `ACTION_LABELS`
 7. 文档同步（§8）
+
+---
+
+## 后续（2026-09-18，S4 第二篇）：同一个时刻也跑「一键巡检」
+
+原设计只定时**采主机**。用户要求"继续实现未实现的内容"后，把 v1.0 S4 的"每天到点自动跑
+（一键）巡检"补上，落地在 `iims_server/scheduler.py::runs_due`：
+
+- **共用** `project.schedule_enabled` / `schedule_time`（"到点"只该有一个时刻），复用纯函数
+  `due_projects(..., last_run_field=...)`（每天一次 / 10 分钟宽限 / 不补跑）；
+- **各记各的 last-run**：v11 给 `project` 加 `inspect_last_run_at` / `inspect_last_error`。
+  共用一列会出现"巡检跑了导致今天的采集被跳过"；
+- 巡检走执行器的入口（`start_run(slug, "http", user=None, triggered_by="scheduler")`），
+  因此**自动获得**全局并发 1 / 进度 / 停止 / 逐项结果落库 / 报告重建；
+- **执行器正忙 → 跳过并记原因**（不排队）；**单项目失败不影响其它项目**；
+  `_tick` 里采集与巡检**各自吞异常**，互不牵连；
+- v11 同时把 `inspection_run.triggered_by` 改成**可空**（表重建，历史数据不动）：
+  定时轮次没有操作者，NULL 是诚实表示。**不种假用户**——那会让 `init` 跳过首个超管创建
+  （v11 第一版这么写，被 CLI 用例当场抓到）。

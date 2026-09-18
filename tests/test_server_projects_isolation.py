@@ -1232,7 +1232,7 @@ def test_migration_v1_to_v2_and_downgrade_protection(tmp_path):
     conn = db.connect(tmp_path / "iims.db")
     assert db.migrate(conn, target=1) == 1
     latest = db.SCHEMA_VERSION
-    assert latest == 10  # v3/v4 = 主机监控与凭据，v5 = 主机启停 + 凭据覆盖，v6 = 项目调度列，v7 = 主机覆盖端口，v8 = 项目级凭据端口，v9 = inspection_run
+    assert latest == 11  # v3/v4 = 主机监控与凭据，v5 = 主机启停 + 凭据覆盖，v6 = 项目调度列，v7 = 主机覆盖端口，v8 = 项目级凭据端口，v9 = inspection_run
     assert {
         "project", "http_target", "db_instance",
         "host_assets", "host_metrics", "host_credential", "host_credential_override",
