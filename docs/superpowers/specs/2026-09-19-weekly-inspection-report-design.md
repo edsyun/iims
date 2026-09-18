@@ -43,7 +43,11 @@ def parse_partition_lines(text: str) -> tuple[list[tuple[str, float]], int]: ...
 def host_verdict(summary: Mapping[str, Any] | None) -> HostVerdict: ...
 ```
 
-`HostVerdict` 是 frozen dataclass：`kind ∈ {"ok","watch","bad","unknown"}`、`label`（中文短标签）、`detail`（命中的具体项，多项用「；」连接；无命中为空串）。
+`HostVerdict` 是 frozen dataclass：`kind ∈ {"ok","watch","bad","unknown"}`、`label`（中文短标签）、`detail`（命中的具体项，多项用「；」连接；无命中为空串），外加两个**结构化**命中类别元组 `bad: tuple[str, ...]` 与 `watch: tuple[str, ...]`（取值 `"memory"` / `"disk"` / `"inode"`）。
+
+> 为什么要那两个元组：周报的「本周建议」要按"命中了内存还是磁盘"分派文案。只给 `label` + `detail`
+> 的话，调用方就得**在 detail 里找字符串**才知道命中了什么，那等于把阈值规则抄了第二遍
+> ——正是本设计要消灭的东西。给结构化类别后，调用方只做 `if "disk" in verdict.bad`。
 
 **`disk_warn_percent`**：`capacity_tb > 1.0` → `85`；否则 → `80`；**容量缺失/非数值 → `80`**（宁多报不漏报），调用方在 detail 里注明「容量未知，按 80% 判」。
 
