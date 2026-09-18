@@ -3,6 +3,15 @@
 > **✅ 本计划已实施完成（S0–S7）。** 实现状态见文末 §15「实施结果」；
 > 下面是计划原文（保留作为设计依据与决策记录）。
 >
+> ⚠️ **2026-09-19 起阈值与指标数已变，本文相关表述只代表当时的需求**：磁盘阈值不再只有固定 80 ——
+> 已收口到 **`iims/core/host_thresholds.py`** 并按**容量分档**（>1T 主机 85%、其余 80%，70% 起算警戒档；
+> 另新增**内存 80%**，此前没有内存阈值），页面徽标/对比页红黄牌/HTML 报告/周巡检报告全部走
+> `host_thresholds.host_verdict()`；`collector/ssh_collector.py` 的 `HOST_DISK_WARN_PERCENT` 保留为**同名别名**。
+> 采集指标 13 → **14**（新增 `autostart_missing`「未设开机自启」）。现状见 `AGENTS.md` §4 与
+> `docs/dev/architecture.md`；因此本文里"一处定义阈值（`ssh_collector.py`）"、
+> "`over_80_partitions` 非空 → 红"、"`inode_usage >= HOST_DISK_WARN_PERCENT` → 黄"这些句子
+> **不要照它实现**。
+>
 > 范围：把工作树里**已存在但未提交**的 `iims_server/collector/ssh_collector.py` +
 > `iims_server/dao/host_monitor.py` + `iims_server/reporter/html_report.py` +
 > `iims_server/web/routes_monitoring.py` 补成可用的 Web 界面，并**先修掉它们里已经存在的硬缺陷**。

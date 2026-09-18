@@ -43,7 +43,12 @@
   ——"这台机器从没采过"本身就是需要看见的信息。
 - 排序：按 `disk_usage` 降序（最该看的排最前），无指标的排最后；提供按其它列排序的链接
   （`?sort=<metric>`，**闭集合**，未知值回落到默认，不反射）。
-- 红黄牌复用**同一个阈值** `HOST_DISK_WARN_PERCENT`（页面与采集命令同源）。
+- 红黄牌复用**同一个阈值**来源（页面与采集命令同源）。
+  **2026-09-19 更新**：阈值已收口到 `iims/core/host_thresholds.py` 并**按容量分档**
+  （>1T 主机 85%、其余 80%，70% 起算黄牌；内存 80%、inode 固定 80），对比页改调
+  `disk_warn_percent()`，`_compare_cell_kind` 签名多了"该行指标摘"参数；
+  `HOST_DISK_WARN_PERCENT` 保留为同名别名。详见 `AGENTS.md` §4 与
+  `docs/superpowers/specs/2026-09-19-weekly-inspection-report-design.md` §1。
 - 列表页加一个「对比全部主机」入口链接。
 
 ### 2.3 不引入的东西（YAGNI）
