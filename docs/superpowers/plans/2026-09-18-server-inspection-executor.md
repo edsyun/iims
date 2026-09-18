@@ -62,44 +62,67 @@
 
 **架构说明**：DAO 必须放在 `iims_server/dao/`（不是 `iims_server/` 根），这样 `tests/test_server_memberships.py` 的 `pkgutil.iter_modules` 守卫会自动扫到。
 
-- [ ] **Step 1.1: 写失败的测试** —— `tests/test_server_inspection.py` 第一组 4 条：
+- [ ] **Step 1.1: 写失败的测试** —— `tests/test_server_inspection.py` 第一组 4 条（**fixture 按 conftest 真实名**：用 `server_conn` + `server_project`，不用 `conn`/`project`；`internal_scope` 直接 import）：
 
 ```python
-def test_inspection_runs_create_marks_running(conn, project):
+def test_inspection_runs_create_marks_running(server_conn, server_project):
     from iims_server.dao import inspection_runs as runs_dao
-    run_id = runs_dao.create(slug=project.slug, kind="http",
-                             triggered_by="admin", conn=conn)
-    row = runs_dao.get(internal_scope(), run_id, conn=conn)
+    from iims_server.dao.scope import internal_scope
+    run_id = runs_dao.create(slug=server_project.slug, kind="http",
+                             triggered_by="admin", conn=server_conn)
+    row = runs_dao.get(internal_scope(), run_id, conn=server_conn)
     assert row["status"] == "running"
     assert row["progress_done"] == 0
     assert row["report_path"] is None
 
-def test_inspection_runs_mark_skipped_writes_reason(conn, project):
+def test_inspection_runs_mark_skipped_writes_reason(server_conn, server_project):
     from iims_server.dao import inspection_runs as runs_dao
-    run_id = runs_dao.create(slug=project.slug, kind="db",
-                             triggered_by="admin", conn=conn)
-    runs_dao.mark_skipped(run_id, "上一轮 http 巡检还在跑 run_id=42", conn=conn)
-    row = runs_dao.get(internal_scope(), run_id, conn=conn)
+    from iims_server.dao.scope import internal_scope
+    run_id = runs_dao.create(slug=server_project.slug, kind="db",
+                             triggered_by="admin", conn=server_conn)
+    runs_dao.mark_skipped(run_id, "上一轮 http 巡检还在跑 run_id=42",
+                          conn=server_conn)
+    row = runs_dao.get(internal_scope(), run_id, conn=server_conn)
     assert row["status"] == "skipped"
     assert "run_id=42" in row["skip_reason"]
 
-def test_inspection_runs_update_progress_writes_done_total(conn, project):
+def test_inspection_runs_update_progress_writes_done_total(server_conn, server_project):
     from iims_server.dao import inspection_runs as runs_dao
-    run_id = runs_dao.create(slug=project.slug, kind="http",
-                             triggered_by="admin", conn=conn)
-    runs_dao.update_progress(run_id, 12, 46, conn=conn)
-    row = runs_dao.get(internal_scope(), run_id, conn=conn)
+    from iims_server.dao.scope import internal_scope
+    run_id = runs_dao.create(slug=server_project.slug, kind="http",
+                             triggered_by="admin", conn=server_conn)
+    runs_dao.update_progress(run_id, 12, 46, conn=server_conn)
+    row = runs_dao.get(internal_scope(), run_id, conn=server_conn)
     assert row["progress_done"] == 12
     assert row["progress_total"] == 46
     assert row["finished_at"] is None  # 进度不触 finished_at
 
-def test_inspection_runs_scope_violation_returns_404_for_outsider(
-    server_client, two_project_world, login,
+def test_inspection_runs_latest_completed_returns_none_for_fresh_project(
+    server_conn, server_project,
 ):
-    """outsider 用自己的 user scope 查 A 项目的 run → ScopeViolationError。"""
-    # 用 conftest 里 two_project_world + login(outsider) 套路
-    # 期望：runs_dao.get(outsider_scope, run_id_of_project_A) 抛 PermissionError
-    ...
+    from iims_server.dao import inspection_runs as runs_dao
+    from iims_server.dao.scope import all_scope
+    row = runs_dao.latest_completed(all_scope(), server_project.slug,
+                                    conn=server_conn)
+    assert row is None
+```
+
+**同时**：在 `tests/test_server_inspection.py` 顶部加一个**本地 fixture**（参考 `tests/test_server_projects_isolation.py::two_project_world`，简化为只造一个 outsider 项目与一个跑 A 项目的 run_id）：
+
+```python
+@pytest.fixture
+def outsider_view(server_app):
+    """在 server_app 的库里再造一个 outsider（没任何项目授权）。"""
+    from iims.core import auth as core_auth
+    from iims_server import db, paths
+    from iims_server.dao import users as users_dao
+    conn = db.connect(paths.db_file())
+    user = users_dao.create(
+        conn, username="outsider",
+        password_record=core_auth.make_password_record("OutsiderSecret123"),
+    )
+    conn.close()
+    return user, "OutsiderSecret123"
 ```
 
 - [ ] **Step 1.2: 跑测试确认失败** —— `pytest tests/test_server_inspection.py -v`，期望 `ImportError: cannot import name 'inspection_runs'`
@@ -260,31 +283,58 @@ _STUCK_AFTER = timedelta(minutes=15)
 
 **架构说明**：执行器是**进程内单例**状态（`_current_run_id`、`_stop_events`），但**测试要能注入** core 引擎的假实现——所以把 `_run_core` 设计成模块级可替换函数，与 `iims.core.engine.run_inspection` 解耦。
 
-- [ ] **Step 2.1: 写失败的测试** —— 7 条覆盖 §10 测试矩阵的关键路径：
+- [ ] **Step 2.1: 写失败的测试** —— 7 条覆盖 §10 测试矩阵的关键路径（**fixture 名按 conftest 真实提供**：`server_conn` / `server_project` / `server_admin`；`admin_user` 拆成 `server_admin[0]`；用 `monkeypatch` 注入 `_run_core` 与 `_load_items`）：
 
 ```python
-def test_executor_http_run_writes_html_report(conn, project, monkeypatch, tmp_path):
-    """假 check_target → 1 轮 HTTP → 落盘 HTML + status='ok'。"""
+import threading
+import time
+import pytest
+
+from iims_server.dao import inspection_runs as runs_dao
+from iims_server.dao.scope import internal_scope
+
+
+def _wait_for_status(run_id, expected, conn, *, timeout=3.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        row = runs_dao.get(internal_scope(), run_id, conn=conn)
+        if row["status"] != "running":
+            return row
+        time.sleep(0.05)
+    raise AssertionError(f"run_id={run_id} 在 {timeout}s 内未退出 running")
+
+
+def test_executor_http_run_writes_html_report(
+    server_conn, server_project, server_admin, monkeypatch,
+):
     from iims_server import executor
-    fake_targets = [_mk_fake_target(name="t1")]
-    monkeypatch.setattr(executor, "_load_items", lambda slug, kind: fake_targets)
+    admin = server_admin[0]
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind: [_fake_target()])
     monkeypatch.setattr(executor, "_write_report",
-                        lambda report, slug, name: f"reports/{slug}/{name}.html")
-    run_id = executor.start_run(project.slug, "http", admin_user, conn=conn)
-    _wait_for_status(run_id, "ok", conn, timeout=3)
-    row = executor.get_run(internal_scope(), run_id, conn=conn)
+                        lambda r, slug, name: f"reports/{slug}/{name}.html")
+    monkeypatch.setattr(executor, "_run_core",
+                        lambda *a, **kw: _empty_ok_report())
+    executor._set_load_conn(server_conn)
+    run_id = executor.start_run(server_project.slug, "http", admin,
+                                conn=server_conn)
+    row = _wait_for_status(run_id, "ok", server_conn)
     assert row["status"] == "ok"
     assert row["report_path"].startswith("reports/")
 
 
-def test_executor_db_run_writes_html_report(...):  # 同上 kind="db"
+def test_executor_db_run_writes_html_report(
+    server_conn, server_project, server_admin, monkeypatch,
+):
+    # 同上 kind="db"
     ...
 
-def test_executor_global_concurrency_one(conn, project, monkeypatch):
-    """第 1 轮 worker 还在跑时第 2 次 start_run → status='skipped'。"""
+
+def test_executor_global_concurrency_one(
+    server_conn, server_project, server_admin, monkeypatch,
+):
     from iims_server import executor
-    started = threading.Event()
-    proceed = threading.Event()
+    admin = server_admin[0]
+    started, proceed = threading.Event(), threading.Event()
 
     def slow_load(slug, kind):
         started.set()
@@ -292,72 +342,114 @@ def test_executor_global_concurrency_one(conn, project, monkeypatch):
         return []
 
     monkeypatch.setattr(executor, "_load_items", slow_load)
-    monkeypatch.setattr(executor, "_run_core", lambda *a, **kw: _empty_report())
+    monkeypatch.setattr(executor, "_run_core", lambda *a, **kw: _empty_ok_report())
 
-    rid1 = executor.start_run(project.slug, "http", admin_user, conn=conn)
-    started.wait(timeout=2)            # 等第 1 轮真进了 worker
-    rid2 = executor.start_run(project.slug, "http", admin_user, conn=conn)
-    proceed.set()                       # 放行第 1 轮
-    _wait_for_status(rid1, "ok", conn, timeout=3)
-    row2 = executor.get_run(internal_scope(), rid2, conn=conn)
+    executor._set_load_conn(server_conn)
+    rid1 = executor.start_run(server_project.slug, "http", admin,
+                              conn=server_conn)
+    started.wait(timeout=2)
+    rid2 = executor.start_run(server_project.slug, "http", admin,
+                              conn=server_conn)
+    proceed.set()
+    _wait_for_status(rid1, "ok", server_conn)
+    row2 = runs_dao.get(internal_scope(), rid2, conn=server_conn)
     assert row2["status"] == "skipped"
     assert str(rid1) in row2["skip_reason"]
 
 
-def test_executor_stop_does_not_persist_report(...):
+def test_executor_stop_does_not_persist_report(
+    server_conn, server_project, server_admin, monkeypatch,
+):
     """中途 stop → status='stopped' + report_path=NULL + 磁盘无新增 HTML。"""
-    # 假 check_target 在 sleep 中检查 stop_event
+    # 假 _run_core 在 sleep 中检查 stop_event
     ...
 
 
-def test_executor_failed_run_persists_partial_report(...):
+def test_executor_failed_run_persists_partial_report(
+    server_conn, server_project, server_admin, monkeypatch,
+):
     """部分 fail（HTTP 探测失败）→ status='fail' + 落盘。"""
-    # 与 stop 的关键区别：worker 自然走完，只是 verdict='fail'
     ...
 
 
-def test_audit_records_start_and_stop(conn, project, monkeypatch, tmp_path):
-    """两个动作各 1 条 audit（即便 skipped 也记 start）。"""
+def test_audit_records_start_and_stop(
+    server_conn, server_project, server_admin, monkeypatch,
+):
     from iims_server.dao import audit as audit_dao
     from iims_server import executor
+    admin = server_admin[0]
     monkeypatch.setattr(executor, "_load_items", lambda *a, **kw: [])
-    rid = executor.start_run(project.slug, "http", admin_user, conn=conn)
-    _wait_for_status(rid, "ok", conn)
-    executor.request_stop(rid, conn=conn)  # 此时已 ok → 应抛 RunNotStoppableError
-    rows = audit_dao.list_recent(conn, limit=10)
+    monkeypatch.setattr(executor, "_run_core", lambda *a, **kw: _empty_ok_report())
+    executor._set_load_conn(server_conn)
+    rid = executor.start_run(server_project.slug, "http", admin,
+                              conn=server_conn)
+    _wait_for_status(rid, "ok", server_conn)
+    rows = audit_dao.list_recent(server_conn, limit=10)
     assert any(r.action == "start_manual_inspection" for r in rows)
+
+
+# ---- helpers ----
+class _FakeTarget:
+    name = "t1"; url = "https://example.com/"; enabled = True
+    timeout_seconds = 5.0; expected_status = None; skip_verify = True
+    note = ""
+    def to_dict(self): return {"name": self.name, "url": self.url}
+
+
+def _fake_target():
+    return _FakeTarget()
+
+
+class _EmptyOkReport:
+    def fail_count(self): return 0
+    def warn_count(self): return 0
+    def ok_count(self): return 0
+    def total(self): return 0
+    def report_filename(self, *, project_name): return f"{project_name}_empty.html"
+    def write_report(self, path): path.write_text("<html></html>", encoding="utf-8")
+
+
+def _empty_ok_report():
+    return _EmptyOkReport()
 ```
+
+> 测试模块顶部用 `from iims_server.dao.scope import internal_scope` 与辅助函数；fixtures 与 `server_admin[0]` 取 User。
 
 - [ ] **Step 2.2: 跑测试确认失败** —— `pytest tests/test_server_inspection.py -k executor -v`，期望 `ImportError`
 
-- [ ] **Step 2.3: 写执行器** —— `iims_server/executor.py`：
+- [ ] **Step 2.3: 写执行器** —— `iims_server/executor.py`（**严格按设计 §5.0–§5.4 的「唯一路径」写**）：
 
 ```python
 """巡检执行器（S3）：复用 iims.core 引擎，全局并发 1，重入跳过，停止不落盘。
 
-线程模型：
+线程模型与连接传递：
 - start_run 同步返回 run_id；后台 daemon 线程跑实际巡检
 - 全局 INSPECTION_LOCK 保证同一时刻只有一个轮次在跑（D12）
 - 轮次级 threading.Event 承载停止信号
 - _current_run_id 唯一告诉 start_run "上一轮是否还在"
+- **连接来源严格区分两条路**（设计 §5.0）：
+    * 同步路径（start_run / request_stop / runs_dao.create / _audit_start）——
+      形参 conn 显式传入，不走 ContextVar；
+    * 异步路径（worker 线程体）—— `thread._iims_conn` 拿 routes 的 conn，
+      worker 入口 set 到 _LOAD_CONN ContextVar，子调用 get()。
 
 依赖：
-- iims.core.engine.run_inspection / iims.core.db_engine.run_db_inspection（同步）
-- iims.core.report.write_report + report_filename（落盘）
-- iims_server.dao.targets.list_for_project / iims_server.dao.instances.list_for_project
-- iims_server.dao.targets.row_to_core_target / iims_server.dao.instances.row_to_core_instance
+- iims.core.engine.run_inspection / iims.core.db_engine.run_db_inspection
+- iims.core.report.* (write_report + report_filename)
+- iims_server.dao.targets.list_for_project / row_to_core_target
+- iims_server.dao.instances.list_for_project / row_to_core_instance
 - iims_server.dao.inspection_runs.*
 - iims_server.dao.scope.internal_scope
 - iims_server.dao.audit.record
-- iims.config.active_root()（落盘路径现值读取）
+- iims.core.config.active_root()（落盘路径现值读取）
 """
 from __future__ import annotations
+import contextvars
 import sqlite3
 import threading
-from datetime import timedelta
 from typing import Callable
 
-from iims.core import engine, db_engine, report as core_report
+from iims.core import engine, db_engine
 from iims.core.config import active_root
 from iims_server.dao import audit as audit_dao
 from iims_server.dao import inspection_runs as runs_dao
@@ -375,6 +467,11 @@ INSPECTION_LOCK = threading.Lock()
 _current_run_id: int | None = None
 _stop_events: dict[int, threading.Event] = {}
 
+#: worker 内部"当前连接"槽（ContextVar 不会跨线程继承，必须 worker 入口自己 set）。
+_LOAD_CONN: contextvars.ContextVar[sqlite3.Connection] = contextvars.ContextVar(
+    "executor_load_conn",
+)
+
 
 class RunNotStoppableError(RuntimeError):
     """轮次不在 running 状态，无法停止。"""
@@ -382,28 +479,19 @@ class RunNotStoppableError(RuntimeError):
 
 def start_run(slug: str, kind: str, user: User, *,
               conn: sqlite3.Connection) -> int:
-    """启动一轮巡检；返回 run_id。
-
-    行为（设计 §5.1）：
-    1. 先 INSERT status='running'（拿 run_id）
-    2. 非阻塞抢锁：
-       - 抢到 → 起后台线程；返回 run_id
-       - 抢不到 → 同行的 UPDATE 为 status='skipped' + skip_reason；
-                 仍返回 run_id
-    3. 写 audit（无论 skipped 与否；用户确实点了按钮）
-    """
+    """启动一轮巡检；返回 run_id。"""
     if kind not in ("http", "db"):
         raise ValueError(f"kind 必须是 'http' 或 'db'，收到 {kind!r}")
     run_id = runs_dao.create(slug=slug, kind=kind,
                              triggered_by=user.username, conn=conn)
     got_lock = INSPECTION_LOCK.acquire(blocking=False)
     if not got_lock:
-        running = current_run_id()
+        running = _current_run_id
         reason = (f"上一轮 {kind} 巡检还在跑：run_id={running}"
                   if running is not None
                   else f"巡检执行器正忙：run_id={running}")
         runs_dao.mark_skipped(run_id, reason, conn=conn)
-        _audit_start(user, run_id, slug, kind)
+        _audit_start(conn, user, run_id, slug, kind)
         return run_id
 
     global _current_run_id
@@ -411,11 +499,12 @@ def start_run(slug: str, kind: str, user: User, *,
     stop_event = threading.Event()
     _stop_events[run_id] = stop_event
     thread = threading.Thread(
-        target=_worker, args=(run_id, slug, kind, user.username, stop_event),
+        target=_worker, args=(run_id, slug, kind, stop_event),
         daemon=True, name=f"inspection-run-{run_id}",
     )
+    thread._iims_conn = conn                              # noqa: SLF001
     thread.start()
-    _audit_start(user, run_id, slug, kind)
+    _audit_start(conn, user, run_id, slug, kind)
     return run_id
 
 
@@ -440,7 +529,6 @@ def request_stop(run_id: int, *, conn: sqlite3.Connection) -> None:
 
 def get_run(run_id: int, scope: Scope, *,
             conn: sqlite3.Connection) -> sqlite3.Row:
-    """轮次详情；用户 scope 不含该项目 → PermissionError（路由转 404）。"""
     return runs_dao.get(scope, run_id, conn=conn)
 
 
@@ -451,65 +539,52 @@ def current_run_id() -> int | None:
 # ---------- worker ----------
 
 def _worker(run_id: int, slug: str, kind: str,
-            triggered_by: str, stop_event: threading.Event) -> None:
+            stop_event: threading.Event) -> None:
     """后台线程体。绝不抛异常出来（外层 try 兜底 → status='fail'）。"""
+    thread = threading.current_thread()
+    conn = thread._iims_conn                              # noqa: SLF001
+    conn_token = _LOAD_CONN.set(conn)
     try:
         with INSPECTION_LOCK:
             items = _load_items(slug, kind)
             if not items:
-                _finish_ok(run_id, report_path=None)
+                _finish_ok(run_id, report_path="")
                 return
-            inspection_report = _run_core(kind, items, stop_event)
+            report = _run_core(kind, items, stop_event)
             if stop_event.is_set():
                 _finish_stopped(run_id)
                 return
-            rel_path = _write_report(inspection_report, slug, _project_name(slug))
-            verdict = _verdict_of(inspection_report)
+            rel_path = _write_report(report, slug, _project_name(slug))
+            verdict = "ok" if report.fail_count() == 0 else "fail"
             _finish_done(run_id, verdict, rel_path)
-    except Exception as exc:                       # noqa: BLE001 兜底
-        _finish_failed(run_id, repr(exc))
+    except Exception:                                      # noqa: BLE001 - 兜底
+        _finish_failed(run_id)
     finally:
         global _current_run_id
         with INSPECTION_LOCK:
             if _current_run_id == run_id:
                 _current_run_id = None
         _stop_events.pop(run_id, None)
+        _LOAD_CONN.reset(conn_token)
 
 
-# ---------- 内部助手（测试可 monkeypatch）----------
+# ---------- 内部助手（worker 内，走 ContextVar）----------
 
 def _load_items(slug: str, kind: str) -> list:
-    """从 dao 拉 enabled 项，转成 core 模型。"""
     scope = internal_scope()
+    conn = _LOAD_CONN.get()
     if kind == "http":
-        rows = targets_dao.list_for_project(scope, conn=_get_conn_for_load(),
-                                            project_id=slug)
+        rows = targets_dao.list_for_project(scope, conn=conn, project_id=slug)
         return [targets_dao.row_to_core_target(r) for r in rows]
-    rows = instances_dao.list_for_project(scope, conn=_get_conn_for_load(),
-                                          project_id=slug)
+    rows = instances_dao.list_for_project(scope, conn=conn, project_id=slug)
     return [instances_dao.row_to_core_instance(r) for r in rows]
-
-
-#: 给 _load_items 用的"当前连接"槽；测试里 monkeypatch 为假连接。
-#: 设计原因：core 的同步函数不需要连接，但 dao 要；为了不让 _worker 形参列表再膨胀，
-#: 用模块级槽 + 单实例模式（start_run 期间 set，_worker 完 clear）。
-_LOAD_CONN: sqlite3.Connection | None = None
-
-
-def _set_load_conn(conn: sqlite3.Connection | None) -> None:
-    global _LOAD_CONN
-    _LOAD_CONN = conn
-
-
-def _get_conn_for_load() -> sqlite3.Connection:
-    if _LOAD_CONN is None:
-        raise RuntimeError("start_run 未注入连接（_set_load_conn 未调用）")
-    return _LOAD_CONN
 
 
 def _run_core(kind: str, items: list, stop_event: threading.Event):
     """执行 core 引擎；返回 InspectionReport 或 DbInspectionReport。"""
-    progress_cb = _make_progress_cb()
+    progress_cb = lambda d, t, _c: runs_dao.update_progress(
+        _current_run_id(), d, t, conn=_LOAD_CONN.get(),
+    )
     if kind == "http":
         return engine.run_inspection(
             items, should_stop=stop_event.is_set, on_progress=progress_cb,
@@ -517,17 +592,6 @@ def _run_core(kind: str, items: list, stop_event: threading.Event):
     return db_engine.run_db_inspection(
         items, should_stop=stop_event.is_set, on_progress=progress_cb,
     )
-
-
-def _make_progress_cb() -> Callable[[int, int, object], None]:
-    """用 _LOAD_CONN 写进度（设计 §5.3）。"""
-    def _cb(done: int, total: int, _check) -> None:
-        conn = _get_conn_for_load()
-        runs_dao.update_progress(_LOAD_RUN_ID, done, total, conn=conn)
-    return _cb
-
-
-_LOAD_RUN_ID: int = -1
 
 
 def _write_report(report_obj, slug: str, project_name: str) -> str:
@@ -539,27 +603,19 @@ def _write_report(report_obj, slug: str, project_name: str) -> str:
     return f"reports/{slug}/{filename}"
 
 
-def _verdict_of(report_obj) -> str:
-    """整体判定：所有 check 都 ok → 'ok'，否则 'fail'。"""
-    if hasattr(report_obj, "fail_count"):
-        return "ok" if report_obj.fail_count() == 0 else "fail"
-    return "ok" if report_obj.fail_count() == 0 else "fail"
-
-
 def _project_name(slug: str) -> str:
-    """落盘文件名要带项目名；从 project 表读（单次查询足够）。"""
-    conn = _get_conn_for_load()
+    conn = _LOAD_CONN.get()
     row = conn.execute(
         "SELECT name FROM project WHERE slug=?", (slug,),
     ).fetchone()
     return row["name"] if row else slug
 
 
-# ---------- 收尾 ----------
+# ---------- 收尾（worker 内，走 ContextVar）----------
 
 def _finish_done(run_id: int, verdict: str, report_path: str) -> None:
-    conn = _get_conn_for_load()
-    with _TASK_LOCK:
+    conn = _LOAD_CONN.get()
+    with db.transaction(conn):
         conn.execute(
             "UPDATE inspection_run SET status=?, finished_at=?, report_path=? "
             "WHERE id=? AND status='running'",
@@ -568,8 +624,8 @@ def _finish_done(run_id: int, verdict: str, report_path: str) -> None:
 
 
 def _finish_stopped(run_id: int) -> None:
-    conn = _get_conn_for_load()
-    with _TASK_LOCK:
+    conn = _LOAD_CONN.get()
+    with db.transaction(conn):
         conn.execute(
             "UPDATE inspection_run SET status='stopped', finished_at=?, "
             "report_path=NULL WHERE id=? AND status='running'",
@@ -577,13 +633,13 @@ def _finish_stopped(run_id: int) -> None:
         )
 
 
-def _finish_ok(run_id: int, *, report_path: str | None) -> None:
-    _finish_done(run_id, "ok", report_path or "")
+def _finish_ok(run_id: int, *, report_path: str) -> None:
+    _finish_done(run_id, "ok", report_path)
 
 
-def _finish_failed(run_id: int, _reason: str) -> None:
-    conn = _get_conn_for_load()
-    with _TASK_LOCK:
+def _finish_failed(run_id: int) -> None:
+    conn = _LOAD_CONN.get()
+    with db.transaction(conn):
         conn.execute(
             "UPDATE inspection_run SET status='fail', finished_at=?, "
             "report_path=NULL WHERE id=? AND status='running'",
@@ -591,8 +647,9 @@ def _finish_failed(run_id: int, _reason: str) -> None:
         )
 
 
-def _audit_start(user: User, run_id: int, slug: str, kind: str) -> None:
-    conn = _get_conn_for_load()
+def _audit_start(conn: sqlite3.Connection, user: User,
+                 run_id: int, slug: str, kind: str) -> None:
+    """start_run 同步调用，conn 由 routes 显式传入；worker 不写 start audit。"""
     audit_dao.record(
         conn, action="start_manual_inspection",
         user_id=user.username, object_type="run", object_id=str(run_id),
@@ -603,15 +660,7 @@ def _audit_start(user: User, run_id: int, slug: str, kind: str) -> None:
 def _now_text() -> str:
     from iims_server.models import now_text
     return now_text()
-
-
-_TASK_LOCK = threading.Lock()    # 单线程 worker 用不到，留作扩展
 ```
-
-**关键修正**：
-- `start_run` 里**不**调 `_set_load_conn`——在 routes 层（Task 3）调，那是事务边界；
-- `_worker` 用 `_get_conn_for_load()`，所以 routes 必须在 `start_run` 前 `executor._set_load_conn(conn)`；
-- 测试用 `monkeypatch.setattr(executor, "_run_core", lambda *a, **kw: fake_report)` 替换核心。
 
 - [ ] **Step 2.4: 写两个映射函数** —— `iims_server/dao/targets.py` 与 `iims_server/dao/instances.py` 各加 `row_to_core_target` / `row_to_core_instance`。`core_models.Target` 字段：name, url, expected_status, timeout_seconds, enabled（不复制）, note, skip_verify。`core_models.DbInstance` 字段：name, kind, host, port, username, password, database, timeout_seconds, enabled（不复制）, note。
 
