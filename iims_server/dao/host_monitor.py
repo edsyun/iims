@@ -53,6 +53,8 @@ __all__ = [
     "list_metrics",
     "get_metrics_summary",
     "latest_collected_at",
+    "weekly_peaks",
+    "weekly_latest",
     "get_credential",
     "upsert_credential",
     "delete_credential",
@@ -177,9 +179,10 @@ class HostCredential:
     本类**绝不**持有明文——页面要用 ``decrypt_or_reason`` 自行解密并渲染三态。
     来源由 :class:`ResolvedCredential` 携带（DAO 只回密文，不回"这是哪来的"）。
 
-    ``port`` 是**仅主机级覆盖**有意义的字段（v7 起）：项目级默认 ``host_credential`` 表没有
-    这一列，从该行构造出来时 ``port = 0``（表示"未设"，与"已设为 22"在采集时都按 22 处理）；
-    主机级覆盖从 ``host_credential_override`` 构造时拿到实际端口（默认 22）。
+    ``port`` 是**项目级默认与主机级覆盖共有**的字段（项目级 v8 起有该列、主机级 v7 起有）。
+    两处语义一致：存整数、默认 22、不加密不进 AAD。从行构造时若该列不存在（旧库 / 旧测试夹具）
+    则 ``port = 0``（表示"未设"，采集时按 22 处理，与"已设为 22"等价）；
+    生效端口 = 主机级覆盖非空时用覆盖端口，否则用项目级端口（见 :func:`resolve_credential`）。
     端口**不是秘密**——不加密、不进 AAD。
     """
 
@@ -205,7 +208,7 @@ class HostCredential:
             username=row["username"],
             password_enc=row["password_enc"] or "",
             key_path_enc=row["key_path_enc"] or "",
-            # 项目级默认行没有 port 列 → 0 = "未设"，采集器按 22 处理
+            # 旧库 / 旧测试夹具可能没有 port 列 → 0 = "未设"，采集器按 22 处理
             port=row["port"] if "port" in row.keys() else 0,
             updated_at=row["updated_at"],
         )
@@ -545,6 +548,78 @@ def list_metrics(
     return [MetricInfo.from_row(row) for row in rows]
 
 
+def weekly_peaks(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    metric: str,
+    start: str,
+    end: str,
+) -> dict[str, MetricInfo]:
+    """窗口内每台主机**峰值**那一条（``{ip: MetricInfo}``）。
+
+    窗口**左闭右开** ``[start, end)``；``start`` / ``end`` 与 ``collected_at`` 同为
+    :func:`iims_server.models.now_text` 口径（本地时区、秒精度、带偏移），沿用既有的
+    **字符串比较**（与 :func:`list_metrics` 完全一致）。
+
+    ``ORDER BY value DESC, collected_at ASC, id ASC``：并列时取**最早**出现的那次——
+    确定性是承重的，报告"落盘那份"与"从 DB 重建那份"要求逐字节一致。
+    窗口内没有任何数据的主机**不出现在返回值里**（由调用方按主机清单补「未采集」行）。
+    """
+    scope.require(project_id)
+
+    rows = conn.execute(
+        """SELECT ip, id, metric, value, text_value, collected_at FROM (
+               SELECT ip, id, metric, value, text_value, collected_at,
+                      ROW_NUMBER() OVER (
+                          PARTITION BY ip ORDER BY value DESC, collected_at ASC, id ASC
+                      ) AS rn
+                 FROM host_metrics
+                WHERE scope = ? AND metric = ? AND collected_at >= ? AND collected_at < ?
+           ) WHERE rn = 1""",
+        (project_id, metric, start, end),
+    ).fetchall()
+    return {row["ip"]: MetricInfo.from_row(row) for row in rows}
+
+
+def weekly_latest(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    metrics: Sequence[str],
+    start: str,
+    end: str,
+) -> dict[str, dict[str, MetricInfo]]:
+    """窗口内**每台主机 × 每个指标**的最新一条（``{ip: {metric: MetricInfo}}``）。
+
+    破并列口径与 :func:`list_metrics` 一致（``collected_at DESC, id DESC``）：``now_text``
+    只到秒，同一秒补采两次时只按时间排序是未定义的。
+    """
+    scope.require(project_id)
+    wanted = list(metrics)
+    if not wanted:
+        return {}
+
+    placeholders = ",".join("?" * len(wanted))
+    rows = conn.execute(
+        f"""SELECT ip, id, metric, value, text_value, collected_at FROM (
+                SELECT ip, id, metric, value, text_value, collected_at,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY ip, metric ORDER BY collected_at DESC, id DESC
+                       ) AS rn
+                  FROM host_metrics
+                 WHERE scope = ? AND metric IN ({placeholders})
+                   AND collected_at >= ? AND collected_at < ?
+            ) WHERE rn = 1""",
+        (project_id, *wanted, start, end),
+    ).fetchall()
+
+    result: dict[str, dict[str, MetricInfo]] = {}
+    for row in rows:
+        result.setdefault(row["ip"], {})[row["metric"]] = MetricInfo.from_row(row)
+    return result
+
+
 def latest_collected_at(
     scope: Scope, conn: sqlite3.Connection, project_id: str
 ) -> str | None:
@@ -612,6 +687,7 @@ def upsert_credential(
     username: str,
     password: str | None,
     key_path: str | None,
+    port: int | None = None,
     master_key: bytes | None = None,
     now: datetime | None = None,
 ) -> HostCredential:
@@ -622,6 +698,10 @@ def upsert_credential(
     - ``None`` = **不修改**，保留库里现有密文（表单留空）；
     - ``""`` = **显式清空**（用户在"清除"复选框上打了勾）；
     - 其它 = 加密后落库。
+
+    端口字段 ``port`` **不走三态**（端口永远有值，不可能"清空"）：``None`` = 保留现有值
+    （表单留空时路由层把空串转 ``None``）；``int`` = 写新值（1-65535，路由层校验）。
+    与主机级覆盖的端口语义**完全对称**（见 :func:`upsert_credential_override`）。
 
     要写非空密文而密钥不可读时抛 `SecretKeyUnavailableError`——**绝不**退化成写空串
     （那会把"加密失败"伪装成"用户没设置"，凭据悄悄丢了）。AAD 用固定 record_id +
@@ -657,6 +737,10 @@ def upsert_credential(
         ).fetchone()
         current_password = existing["password_enc"] if existing is not None else ""
         current_key_path = existing["key_path_enc"] if existing is not None else ""
+        # 端口有 DDL 默认 22，所以"没有该列的旧库"在 v8 迁移后也会拿到 22，
+        # 这里只在有值时才写——避免给"占位 None"硬塞 22 把用户输入清空。
+        current_port = existing["port"] if existing is not None else 22
+        new_port = current_port if port is None else port
 
         new_password = _resolve_secret(
             password,
@@ -676,15 +760,15 @@ def upsert_credential(
         if existing is None:
             conn.execute(
                 "INSERT INTO host_credential"
-                " (scope, username, password_enc, key_path_enc, updated_at)"
-                " VALUES (?, ?, ?, ?, ?)",
-                (project_id, username, new_password, new_key_path, ts),
+                " (scope, username, password_enc, key_path_enc, port, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (project_id, username, new_password, new_key_path, new_port, ts),
             )
         else:
             conn.execute(
                 "UPDATE host_credential SET username=?, password_enc=?, key_path_enc=?,"
-                " updated_at=? WHERE scope=?",
-                (username, new_password, new_key_path, ts, project_id),
+                " port=?, updated_at=? WHERE scope=?",
+                (username, new_password, new_key_path, new_port, ts, project_id),
             )
         row = conn.execute(
             "SELECT * FROM host_credential WHERE scope = ?", (project_id,)
