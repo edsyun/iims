@@ -323,19 +323,26 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='NewPass!' iims \
   不计入磁盘告警；历史指标保留，列表/详情仍可查。批量按钮的"已停用 N 台"是**命中数**
   （本来就停用的也计入），不是"这一次变化了几台"。
 
-### 8.1.2 SSH 端口（v7 起，`host_credential_override.port`）
+### 8.1.2 SSH 端口（v7 加主机级、v8 补齐项目级）
 
-- 端口是**只给主机级覆盖**加的字段：项目级默认永远 22（SSH 标准端口），需要改端口
-  的少数机器在本机覆盖里改——`host_credential_override` 多了一列 `port INTEGER DEFAULT 22`。
+- 端口**两级都有**：项目级默认在 `host_credential.port`，主机级覆盖在
+  `host_credential_override.port`（两列都是 `INTEGER NOT NULL DEFAULT 22`）。
+  v7 只给主机级覆盖加了该列，项目级默认被**硬编码成 22**；v8 把项目级补齐，于是
+  "整个项目换端口"不必逐台配覆盖。**单台机器**要不同端口仍到主机详情页配**本机覆盖**。
 - 端口**不是秘密**：不加密、不进 AAD；列就是普通整数，下游采集器 `client.connect(port=…)`
-  直接喂给 paramiko。覆盖里**未设**时（DDL 默认 22）也按 22 处理。
-- 范围校验在路由层：`port` 留空 = 保留现有值（**不是**"清空"，端口永远有值），
-  非空则必须 1-65535 的整数——越界 200 重渲染 + 中文错误，不写库。
-- 审计 `set_host_credential_override` 的 `detail` 多一个布尔 `port_changed`（与
-  `password_changed` / `key_path_changed` 同形）；clear 走 `port_before` 记录删前值。
-- 优先级：覆盖里的端口 > 主机静态信息（`HostInfo.ssh_port`，暂未用）> 22；
-  `CollectCredentials.ssh_port` 把端口带进采集端，与 `username` / `password` / `key_path`
-  一起经 `client.connect(port=…)` 生效。
+  直接喂给 paramiko。**未设**时（DDL 默认 22）按 22 处理。
+- 范围校验在路由层（项目级 `save_credential`、主机级 `save_host_credential` 各一处）：
+  `port` 留空 = 保留现有值（**不是**"清空"，端口永远有值），非空则必须 1-65535 的整数——
+  越界 200 重渲染 + 中文错误，不写库。
+- 审计：项目级 `set_host_credential` 与主机级 `set_host_credential_override` 的 `detail`
+  各多一个布尔 `port_changed`（与 `password_changed` / `key_path_changed` 同形）；
+  主机级 clear 走 `port_before` 记录删前值。
+- 优先级：覆盖里的端口 > 项目级 `host_credential.port` > 主机静态信息
+  （`HostInfo.ssh_port`，暂未用）> 22；`CollectCredentials.ssh_port` 把端口带进采集端，
+  与 `username` / `password` / `key_path` 一起经 `client.connect(port=…)` 生效。
+- 主机详情页的**本机覆盖表单**端口默认值按"覆盖端口 → 项目级端口 → 22"三档回显
+  （v8 起项目级可非 22；若这里硬写 22，在项目级端口为 2222 的项目里新建覆盖会默认提交 22、
+  把主机悄悄拽回 22）。
 
 ### 8.2 私钥必须放在服务端
 

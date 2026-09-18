@@ -1115,14 +1115,35 @@ def test_override_port_none_does_not_clear_existing(server_conn, server_project,
     assert row.port == 2222
 
 
-def test_project_credential_has_no_port_column(server_conn, server_project, key):
-    """项目级默认行没有 ``port`` 列：从 ``host_credential`` 读出来的 ``HostCredential.port`` 是 0
-    （``from_row`` 检测列缺失的兜底），采集器按 22 处理。
-    """
+def test_project_credential_port_defaults_to_22(server_conn, server_project, key):
+    """v8 起项目级默认行也有 ``port`` 列：首次写**不传** ``port`` → 落库 22（DDL 默认）。"""
     _save_project_credential(server_conn, server_project.slug, key, password="ProjectP@ss")
     row = host_dao.get_credential(all_scope(), server_conn, server_project.slug)
     assert row is not None
-    assert row.port == 0, "项目级默认行没有 port 列，from_row 兜底为 0"
+    assert row.port == 22, "项目级默认行的 port 默认 22"
+
+
+def test_project_credential_port_can_be_set_and_preserved(server_conn, server_project, key):
+    """``port=2222`` → 落库 2222；二次写入其它字段不传 ``port`` → 2222 保留。
+
+    与主机级覆盖端口语义**完全对称**（`test_override_port_can_be_set_explicitly` 的同构用例）。
+    """
+    host_dao.upsert_credential(
+        all_scope(), server_conn, server_project.slug,
+        master_key=key, now=_NOW,
+        username="root", password="ProjectP@ss", key_path=None, port=2222,
+    )
+    row = host_dao.get_credential(all_scope(), server_conn, server_project.slug)
+    assert row is not None and row.port == 2222
+
+    # 再次写入，**不传 port**（保留），其它字段也不变
+    host_dao.upsert_credential(
+        all_scope(), server_conn, server_project.slug,
+        master_key=key, now=_LATER,
+        username="root", password=None, key_path=None, port=None,
+    )
+    row = host_dao.get_credential(all_scope(), server_conn, server_project.slug)
+    assert row.port == 2222, "不传 port 应保留现有值"
 
 
 def test_resolve_credential_falls_back_to_default_when_override_has_no_secrets(
