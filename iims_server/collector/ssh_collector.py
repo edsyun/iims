@@ -24,6 +24,8 @@
 
 from __future__ import annotations
 
+from iims.core.host_thresholds import DISK_WARN_PERCENT as _DISK_WARN_PERCENT
+
 import logging
 import socket
 import time
@@ -51,10 +53,12 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-#: 磁盘/分区"偏高"的唯一阈值（百分比）。**只此一处**：``over_80_partitions`` 的命令由它
-#: 生成，页面红牌也读它。刻意**不**放进 ``core/config.py``——那是已冻结的桌面层，
-#: 而且把同一个数字放三处比放一处更容易出事（规划 §0 的 F12）。
-HOST_DISK_WARN_PERCENT = 80
+#: 磁盘/分区"偏高"的**采集线**（百分比）。定义已收口到 ``iims.core.host_thresholds``
+#: ——**全站唯一来源**：``core/report.py`` 也要用它，而 ``iims/core`` 不许 import
+#: ``iims_server``（AGENTS.md §2 第 1 条），所以定义只能在 core 那边。这里保留同名别名，
+#: 采集命令（``over_80_partitions``）与既有的 ``from ... import HOST_DISK_WARN_PERCENT``
+#: 一个字都不用改。"同一个数字只有一处"这条（规划 §0 的 F12）依然成立。
+HOST_DISK_WARN_PERCENT = _DISK_WARN_PERCENT
 
 #: 文本指标的截断上限（``systemctl`` 在大机器上能吐几十 KB，天天存库不合适）。
 MAX_TEXT_CHARS = 4000
