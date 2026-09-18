@@ -23,7 +23,7 @@
 | **A2** | `with async_playwright()` + 同步 `@pytest.fixture` + `async def` 测试 | 三者不能混：同步夹具里拿到的是协程管理器；`async def` 测试需要 `pytest-asyncio`（**本仓库没装**，也不该为它装） | 全改 **sync API**（`playwright.sync_api.sync_playwright`）+ 普通 `def` 测试 |
 | **A3** | "每个用例独立浏览器实例"（注释又说 session 复用） | 自相矛盾；每用例起一次 Chromium 会把 20+ 用例拖到分钟级 | 明确：**browser = session 级**（贵，起一次）；**context/page = function 级**（cookie/localStorage 全干净）。隔离靠 context，不靠重启浏览器 |
 | **A4** | `tests/browser/scripts/test_*.py` + `scripts/__init__.py` | 仓库既有约定是 `tests/test_server_*.py`（`docs/dev/testing.md` §1）；`scripts/` 这一层没有任何作用（浏览器测试不是脚本） | 改 `tests/browser/test_server_*.py`，删掉 `scripts/` 层 |
-| **A5** | Task 1 新增 `[browser]` 依赖 | **工作区已经改好了**（`pyproject.toml` 未提交 diff 里就是那 4 行），`.venv311` 也装了 playwright 1.63 / pytest-playwright 0.9 | Task 1 记为**部分已完成**；补上**marker 登记**，并把"不把 `tests.browser` 打进 packages"写成可执行断言 |
+| **A5** | Task 1 新增 `[browser]` 依赖 | **工作区已经改好了**（`pyproject.toml` 未提交 diff 里就是那 4 行），`.venv311` 也装了 playwright 1.63 / pytest-playwright 0.9 | Task 1 记为**部分已完成**；补上**marker 登记**，并把"不把 `tests.browser` 打进 packages"写成可执行断言。依赖与计划已随 `6f1dc2e` 入库 |
 | **A6** | 用 `admin` / `wrong_password`，断言 `.error-message` 含「密码错误」 | ① 库里**没有** `admin`（`init` 建的是 `root`）；② 文案是**统一的**「用户名或密码错误」（`auth.py:89`，刻意不区分哪个错）；③ **没有 `.error-message`** —— 模板是 `<div class="alert error">` | 用真实账号/文案/class；并**新增一条**"用户名不存在与密码错误文案一致"的断言（把这条安全设计用页面钉住） |
 | **A7** | CSRF 用例：改 token 后提交，期望 **403** | 逻辑写反（改完**仍然**提交了一个 token），且服务端失败是 **400**（`deps.check_csrf`）不是 403；断言里 `page.response is None or …` 又恒真 | 改成**清空**隐藏域后提交，断言"回到 400 且**没有**登录成功"，去掉恒真兜底 |
 | **A8** | `click('a[href="/logout"]')` | 登出是 **POST 表单**（`base.html`），没有 `<a>`；GET 会 405 | 点表单按钮；再断言"登出后访问 `/` 被送回 `/login`" |
@@ -753,13 +753,17 @@ git commit -m "docs: 浏览器自动化车道（opt-in、真 uvicorn、与冒烟
 
 ---
 
-## 8. 顺带回修 spec（**必做**，否则下一个代理会照过时事实行事）
+## 8. spec 回修 —— ✅ 已完成（2026-09-18）
 
-`docs/superpowers/specs/2026-09-18-browser-automation-testing-design.md` 里有三处**已经过时**的事实：
+`docs/superpowers/specs/2026-09-18-browser-automation-testing-design.md` **已整篇重写**为与本文一致的设计，
+并在其 **§11 逐条列出 16 处修订**（不止原先记的那三处）：
 
-| spec 原文 | 现状 |
+| 原设计的问题 | 现状 |
 | --- | --- |
-| "Playwright **未安装**（`pyproject.toml` 无相关依赖）" | 已有 `[browser]` extra（工作区待提交），`.venv311` 里 playwright 1.63 + pytest-playwright 0.9 都在 |
-| "Chrome DevTools MCP **已连接**（`.trae/mcps/`）" | 本仓库**没有** `.trae/mcps/` 这个目录；这条是当时那台机器的现状，不该写进仓库文档 |
-| §2 决策 7/8："提供业务级封装 `BrowserOps`" / "两套工具混合" | 计划已收窄为**只用 Playwright**（A18）；spec 的决策节要同步，否则设计文档与计划继续对不上 |
-| 未说明"默认套件不含浏览器测试" | 必须写明 opt-in（A19），否则有人会把它加进 `pytest -q` |
+| "与 `server_app` 夹具集成"（`TestClient`） | spec 已改为 `live_server`（真 uvicorn 子进程）作为地基 |
+| "Playwright **未安装**" | 已装（playwright 1.63 / pytest-playwright 0.9），`[browser]` extra 已入库 |
+| "Chrome DevTools MCP **已连接**（`.trae/mcps/`）" | 该目录在本仓库**不存在**；这条现状已删，`chrome_mcp_client.py` / `BrowserOps` 整体不做 |
+| "两套工具混合 + `BrowserOps`" | 收窄为**只用 Playwright**（一套工具） |
+| 未说明"默认套件不含浏览器测试" | 已写明 **opt-in**（`-m "not browser"` + 缺 Chromium skip） |
+| `.error-message` / 「密码错误」/ `/dashboard` / `/projects/new` / `admin` / 403 / `/api/projects` / `data-action` / `/reports` | spec §5 的用例清单全部换成**真实**路由、选择器与文案 |
+| 未提 `IIMS_COOKIE_SECURE` | 已写进夹具约束（默认 True ⇒ http 下 Secure cookie 不回传 ⇒ 登录永远失败） |
