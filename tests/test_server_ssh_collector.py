@@ -26,7 +26,7 @@ import pytest
 from iims_server.collector import ssh_collector as sc
 from iims_server.collector.ssh_collector import CollectCredentials
 
-#: 13 个指标的**期望名单**（顺序即采集顺序）。这张表是刻意的硬编码：
+#: 14 个指标的**期望名单**（顺序即采集顺序）。这张表是刻意的硬编码：
 #: 它让"顺手删/加一个指标"变成红灯，而不是悄悄改变报告口径。
 EXPECTED_METRICS = (
     "system_type",
@@ -35,6 +35,7 @@ EXPECTED_METRICS = (
     "memory_capacity_gb",
     "disk_capacity_tb",
     "deployed_apps",
+    "autostart_missing",
     "cpu_usage",
     "memory_usage",
     "disk_usage",
@@ -114,7 +115,7 @@ def _client_factory(client: _FakeSSHClient):
 
 
 def _default_responses(**overrides: str) -> dict[str, tuple[str, str, int]]:
-    """给 13 条命令都造一个"成功且有输出"的默认响应，再按指标名覆盖。"""
+    """给 14 条命令都造一个"成功且有输出"的默认响应，再按指标名覆盖。"""
     responses: dict[str, tuple[str, str, int]] = {}
     for spec in sc.COLLECTION_COMMANDS:
         responses[spec.command] = ("1" if spec.is_numeric else "ok", "", 0)
@@ -125,23 +126,23 @@ def _default_responses(**overrides: str) -> dict[str, tuple[str, str, int]]:
 
 # ---------- 清单 ----------
 
-def test_collection_specs_are_the_thirteen_documented_metrics():
+def test_collection_specs_are_the_fourteen_documented_metrics():
     assert tuple(s.name for s in sc.COLLECTION_COMMANDS) == EXPECTED_METRICS
-    assert len({s.name for s in sc.COLLECTION_COMMANDS}) == 13
+    assert len({s.name for s in sc.COLLECTION_COMMANDS}) == 14
 
 
 def test_every_spec_has_a_unique_chinese_label_and_a_command():
     """标签由**采集清单**提供，前端不再手抄第二份指标清单（规划 §0 的 F13）。"""
     labels = [s.label for s in sc.COLLECTION_COMMANDS]
     assert all(labels), "有指标没写中文标签"
-    assert len(set(labels)) == 13
+    assert len(set(labels)) == 14
     assert all(s.command.strip() for s in sc.COLLECTION_COMMANDS)
 
 
-def test_five_text_metrics_and_eight_numeric():
-    """5 个文本指标（系统/内核/已部署应用/各分区使用率/超阈值分区）+ 8 个数值指标。
+def test_six_text_metrics_and_eight_numeric():
+    """6 个文本指标（系统/内核/已部署应用/未设开机自启/各分区使用率/超阈值分区）+ 8 个数值指标。
 
-    这个 5/8 的划分是**契约**：文本走 ``text_value``、数值走 ``value``，前端与报告都据此
+    这个 6/8 的划分是**契约**：文本走 ``text_value``、数值走 ``value``，前端与报告都据此
     分派（拿不到的指标显示「-」，绝不用 0 冒充）。
     """
     text = [s.name for s in sc.COLLECTION_COMMANDS if not s.is_numeric]
@@ -150,6 +151,7 @@ def test_five_text_metrics_and_eight_numeric():
         "system_type",
         "kernel_version",
         "deployed_apps",
+        "autostart_missing",
         "partition_usage",
         "over_80_partitions",
     ]
@@ -161,6 +163,7 @@ def test_only_the_generated_metrics_allow_empty_output():
     assert {s.name for s in sc.COLLECTION_COMMANDS if s.allow_empty} == {
         "deployed_apps",
         "over_80_partitions",
+        "autostart_missing",
     }
 
 
@@ -281,13 +284,13 @@ def test_long_text_values_are_truncated(monkeypatch):
 
 # ---------- 连接层 ----------
 
-def test_connect_failure_marks_all_thirteen_metrics(monkeypatch):
+def test_connect_failure_marks_all_fourteen_metrics(monkeypatch):
     client = _FakeSSHClient(connect_error=OSError("Connection refused"))
     monkeypatch.setattr(sc, "_open_ssh_client", _client_factory(client))
 
     results = sc.collect_host_metrics(sc.HostInfo("10.0.0.1", "应用", "云"))
 
-    assert len(results) == 13
+    assert len(results) == len(sc.COLLECTION_COMMANDS)
     assert [r.metric for r in results] == list(EXPECTED_METRICS)
     assert all(r.error for r in results)
     assert "Connection refused" in results[0].error
@@ -343,7 +346,7 @@ def test_collect_all_hosts_covers_every_host(monkeypatch):
 
 
 def test_collect_all_hosts_reports_hosts_that_raise(monkeypatch):
-    """某台主机在采集期抛异常：它必须带着 13 条 error 结果出现在报表里。"""
+    """某台主机在采集期抛异常：它必须带着全部 error 结果出现在报表里。"""
     def _boom(host, *args, **kwargs):
         if host.ip == "10.0.0.2":
             raise RuntimeError("线程里炸了")
@@ -353,7 +356,7 @@ def test_collect_all_hosts_reports_hosts_that_raise(monkeypatch):
 
     results = sc.collect_all_hosts(_hosts("10.0.0.1", "10.0.0.2"), _creds_for("10.0.0.1", "10.0.0.2"))
 
-    assert len(results["10.0.0.2"]) == 13
+    assert len(results["10.0.0.2"]) == len(sc.COLLECTION_COMMANDS)
     assert all("线程里炸了" in (r.error or "") for r in results["10.0.0.2"])
     # 成功的那台不受影响
     assert all(r.error is None for r in results["10.0.0.1"])
@@ -376,7 +379,7 @@ def test_collect_all_hosts_respects_time_budget(monkeypatch):
     assert called == [], "预算为 0 时不该派发任何主机"
     assert set(results) == {"10.0.0.1", "10.0.0.2"}
     assert all("时间预算" in (r.error or "") for r in results["10.0.0.1"])
-    assert len(results["10.0.0.1"]) == 13
+    assert len(results["10.0.0.1"]) == len(sc.COLLECTION_COMMANDS)
 
 
 def test_collect_all_hosts_returns_empty_for_no_hosts():
@@ -422,9 +425,9 @@ def test_collect_all_hosts_fails_hosts_without_credentials(monkeypatch):
     results = sc.collect_all_hosts(_hosts("10.0.0.1", "10.0.0.2"), _creds_for("10.0.0.1"))
 
     assert all(r.error is None for r in results["10.0.0.1"])
-    assert len(results["10.0.0.2"]) == 13
+    assert len(results["10.0.0.2"]) == len(sc.COLLECTION_COMMANDS)
     assert all("凭据" in (r.error or "") for r in results["10.0.0.2"])
-    # ⚠️ 核心不变量是"**不去连它**"：只断言 13 条 error 不够——"先连上再失败"的实现也能满足
+    # ⚠️ 核心不变量是"**不去连它**"：只断言指标条数不够——"先连上再失败"的实现也能满足
     # 上面三条。缺凭据的主机必须在 `collect_host_metrics`（也就是建连）**之前**就被拦下，
     # 所以"只开了一个客户端"才是这条用例真正要钉的东西。
     assert len(opened) == 1, f"只有 1 台主机有凭据，却开了 {len(opened)} 个 SSH 客户端"
@@ -500,3 +503,42 @@ def test_collect_all_hosts_propagates_credential_port(monkeypatch):
     # 所以 ``opened[0].connect_kwargs["port"] == 2222``，依此类推。
     assert opened[0].connect_kwargs.get("port") == 2222, "主机 1 用覆盖里设的 2222"
     assert opened[1].connect_kwargs.get("port") == 8022, "主机 2 用主机静态信息里的 8022"
+
+
+# ---------- 第 14 个指标：未设开机自启（运行中但 is-enabled=disabled）----------
+
+
+def test_autostart_command_is_posix_and_always_exits_zero():
+    """命令末尾必须有 `; true`。
+
+    **承重**：采集层"成败看退出码"（本模块 docstring 第 3 条），而 `while read … done` 的退出码
+    是**循环体最后一次执行**的状态——最后一台服务恰好不是 disabled 时整条命令返回非 0，
+    于是**健康主机被判成采集失败**（随机复现）。这条用例把它钉死。
+
+    同时钉住"不许用 bash 专有语法"：`exec_command` 的执行环境不保证 bash，
+    进程替换 `<(...)` 在 `sh` 下直接语法错。
+    """
+    command = _command_of("autostart_missing")
+    assert command.rstrip().endswith("; true")
+    assert "systemctl is-enabled" in command
+    assert "<(" not in command and ">(" not in command
+
+
+def test_autostart_metric_accepts_empty_output(monkeypatch):
+    """一台服务都配好了自启 ⇒ 空输出是**正常结果**，不是"采集失败: 无输出"。"""
+    client = _FakeSSHClient(_default_responses(autostart_missing=""))
+    monkeypatch.setattr(sc, "_open_ssh_client", _client_factory(client))
+
+    results = {r.metric: r for r in sc.collect_host_metrics(sc.HostInfo("10.0.0.1", "应用", "云"))}
+
+    assert results["autostart_missing"].error is None
+    assert results["autostart_missing"].text_value == ""
+
+
+def test_autostart_metric_keeps_the_service_list(monkeypatch):
+    client = _FakeSSHClient(_default_responses(autostart_missing="redis.service\npos-push.service"))
+    monkeypatch.setattr(sc, "_open_ssh_client", _client_factory(client))
+
+    results = {r.metric: r for r in sc.collect_host_metrics(sc.HostInfo("10.0.0.1", "应用", "云"))}
+
+    assert "pos-push.service" in results["autostart_missing"].text_value

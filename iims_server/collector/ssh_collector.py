@@ -1,11 +1,11 @@
 """iims_server/collector/ssh_collector.py — SSH 远程采集 OS 指标。
 
 通过 paramiko 远程执行 shell 命令，采集主机级运维指标（系统、内核、CPU/内存/磁盘
-容量与使用率、多分区检测等 13 个指标）。**全部每天动态采集**。
+容量与使用率、多分区检测等 14 个指标）。**全部每天动态采集**。
 
 设计上刻意收敛成三件事，改这块前先读：
 
-1. **`COLLECTION_COMMANDS` 是 13 个指标的唯一定义处**（名字 / 中文标签 / 命令 /
+1. **`COLLECTION_COMMANDS` 是 14 个指标的唯一定义处**（名字 / 中文标签 / 命令 /
    是否数值 / 换算系数 / 是否允许空）。前端与报告都从它派生，**不要**在模板里再手抄一份
    指标清单——两份清单必然漂移（规划 §0 的 F13）。
 2. **单位换算发生在 Python 里**（``MetricSpec.scale``），远端命令只负责吐出**原始数值**。
@@ -24,8 +24,6 @@
 
 from __future__ import annotations
 
-from iims.core.host_thresholds import DISK_WARN_PERCENT as _DISK_WARN_PERCENT
-
 import logging
 import socket
 import time
@@ -33,6 +31,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
 import paramiko
+
+from iims.core.host_thresholds import DISK_WARN_PERCENT as _DISK_WARN_PERCENT
 
 __all__ = [
     "HOST_DISK_WARN_PERCENT",
@@ -97,7 +97,7 @@ class MetricSpec:
     allow_empty: bool = False
 
 
-#: 13 个 OS 指标（顺序即采集顺序，也是页面/报告的展示顺序）。
+#: 14 个 OS 指标（顺序即采集顺序，也是页面/报告的展示顺序）。
 #:
 #: 容量类指标刻意让远端吐**字节**（``free -b`` / ``df -B1``），换算交给 Python——
 #: 这样"单位对不对"能在 pytest 里断言（见 tests/test_server_ssh_collector.py）。
@@ -140,6 +140,26 @@ COLLECTION_COMMANDS: tuple[MetricSpec, ...] = (
         command=(
             "systemctl list-units --type=service --state=running"
             " --no-pager --no-legend | awk '{print $1}'"
+        ),
+        is_numeric=False,
+        allow_empty=True,
+    ),
+    MetricSpec(
+        name="autostart_missing",
+        label="未设开机自启",
+        # 运行中、但 `is-enabled` **明确**输出 disabled 的服务。
+        # ⚠️ 末尾的 `; true` 承重：`while read … done` 的退出码是循环体最后一次执行的状态，
+        # 最后一台服务恰好不是 disabled 时整条命令返回非 0，而采集层"成败看退出码"
+        # ⇒ 健康主机会被判成采集失败（随机复现）。见 tests 里的
+        # `test_autostart_command_is_posix_and_always_exits_zero`。
+        # 口径：static / indirect / generated / alias **不算**——它们没有 [Install] 段，
+        # `systemctl enable` 本身不适用，算进去会造出成片假告警。
+        command=(
+            "systemctl list-units --type=service --state=running --no-legend"
+            " | awk '{print $1}'"
+            " | while read -r u; do"
+            " [ \"$(systemctl is-enabled \"$u\" 2>/dev/null)\" = disabled ] && echo \"$u\";"
+            " done; true"
         ),
         is_numeric=False,
         allow_empty=True,
@@ -314,7 +334,7 @@ def _collect_one_metric(
 
 
 def _failed_results(ip: str, reason: str) -> list[MetricResult]:
-    """13 条全部标记为失败（连接失败 / 主机级异常 / 超出时间预算都走这里）。"""
+    """全部指标标记为失败（连接失败 / 主机级异常 / 超出时间预算都走这里）。"""
     return [MetricResult(ip=ip, metric=spec.name, error=reason) for spec in COLLECTION_COMMANDS]
 
 
@@ -327,7 +347,7 @@ def collect_host_metrics(
     connect_timeout: int = COLLECT_CONNECT_TIMEOUT,
     command_timeout: int = COLLECT_COMMAND_TIMEOUT,
 ) -> list[MetricResult]:
-    """采集单个主机的全部 13 个 OS 指标（连一次，跑完 13 条命令）。
+    """采集单个主机的全部 14 个 OS 指标（连一次，跑完 14 条命令）。
 
     Args:
         host: 主机静态信息。
@@ -340,7 +360,7 @@ def collect_host_metrics(
         command_timeout: 单条命令超时（秒）。
 
     Returns:
-        **恰好 13 条**结果（顺序同 ``COLLECTION_COMMANDS``）；连接失败时全部带 ``error``。
+        **恰好 14 条**结果（顺序同 ``COLLECTION_COMMANDS``）；连接失败时全部带 ``error``。
     """
     results: list[MetricResult] = []
     client = _open_ssh_client()
@@ -387,7 +407,7 @@ def collect_all_hosts(
 
     1. 每台主机用**它自己**的凭据（``credentials_by_ip``）——同一个项目下不同机器可能用
        不同账号，甚至一部分用密码、一部分用私钥；
-    2. 某台主机的采集**抛异常**时，它仍然带着 13 条 error 结果进结果表——旧实现只
+    2. 某台主机的采集**抛异常**时，它仍然带着全部 error 结果进结果表——旧实现只
        ``logger.error`` 就把它丢了，于是"采集了 60 台、只回来 58 台"没人知道；
     3. ``budget_seconds`` 用尽后**不再派发**新主机，未采集的以"超出本轮时间预算"上报。
        同步 HTTP 请求里跑采集必须有这个上限，否则 60 台不可达的主机会把请求挂到超时。

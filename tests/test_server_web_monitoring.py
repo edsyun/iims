@@ -1102,9 +1102,9 @@ def test_collect_shows_per_host_results(server_client, server_admin, world, logi
     )
 
     assert response.status_code == 200
-    assert "13" in response.text
+    assert str(len(COLLECTION_COMMANDS)) in response.text
     # ``world`` 里本来就有 2 条旧指标（cpu_usage / system_type），所以断言的是
-    # "13 个指标名**全部**有了最新值"，而不是"表里恰好 13 行"。
+    # "全部指标名**全部**有了最新值"，而不是"表里恰好 len(COLLECTION_COMMANDS) 行"。
     conn = db.connect(paths.db_file())
     summary = host_dao.get_metrics_summary(all_scope(), conn, world["slug"], _IP)
     conn.close()

@@ -1145,12 +1145,12 @@ def test_http_and_db_reports_do_not_overwrite_each_other(
 
 # ==================== 主机巡检：项目页一键采集全部已启用主机（EDIT_PROJECT） ====================
 #
-# 形态（用户拍板）：点一下 = 对**全部已启用**主机采一轮 13 个 OS 指标（不能挑主机，挑主机去
+# 形态（用户拍板）：点一下 = 对**全部已启用**主机采一轮 14 个 OS 指标（不能挑主机，挑主机去
 # `/monitoring/collect`）；卡片摘要 = 上次采集时间 + 成功/失败台数；权限 = 与既有采集一致
 # （EDIT_PROJECT，即项目管理员）。
 #
 # "成功台数"只能落在**已落库的事实**上：`host_metrics` 只存成功的指标（失败指标不落库），
-# 所以口径是"该项目已启用主机里，最近一次采集写下了全部 13 个指标的有几台"——
+# 所以口径是"该项目已启用主机里，最近一次采集写下了全部 14 个指标的有几台"——
 # 主机级的失败明细不在这里（点「采集详情」去采集页看）。
 
 
@@ -1164,7 +1164,7 @@ def _grant_project_admin_to(server_app, username: str, slug: str) -> None:
 
 
 def _fake_host_collector(hosts, credentials_by_ip, **kwargs):
-    """假采集器：每台主机返回 13 条成功指标（**绝不真连 SSH**）。"""
+    """假采集器：每台主机返回 14 条成功指标（**绝不真连 SSH**）。"""
     from iims_server.collector.ssh_collector import COLLECTION_COMMANDS, MetricResult
 
     return {
@@ -1227,8 +1227,9 @@ def _put_host_metric(server_app, slug: str, ip: str, *, at: str, metric: str = "
 def test_host_collect_now_collects_all_enabled_hosts(
     server_client, server_app, route_world, monkeypatch
 ):
-    """POST /monitoring/collect-all → 303 到采集页，并给全部已启用主机各落 13 个指标。"""
+    """POST /monitoring/collect-all → 303 到采集页，并给全部已启用主机各落 14 个指标。"""
     from iims_server import host_collect
+    from iims_server.collector.ssh_collector import COLLECTION_COMMANDS
 
     slug = route_world["alpha_slug"]
     _grant_project_admin_to(server_app, "alice", slug)
@@ -1254,7 +1255,9 @@ def test_host_collect_now_collects_all_enabled_hosts(
         ).fetchall()
     finally:
         conn.close()
-    assert {r["ip"]: r["n"] for r in rows} == {"10.0.0.11": 13}, f"采集落库不对：{dict(rows)}"
+    assert {r["ip"]: r["n"] for r in rows} == {"10.0.0.11": len(COLLECTION_COMMANDS)}, (
+        f"采集落库不对：{dict(rows)}"
+    )
 
 
 def test_host_collect_now_redirects_with_credential_error(
@@ -1327,7 +1330,7 @@ def test_host_collect_now_without_csrf_is_rejected(
 
 
 def test_project_page_shows_host_summary(server_client, server_app, route_world):
-    """卡片摘要：上次采集时间 + 成功台数（按"已启用主机最近一次是否采全 13 个指标"算）。"""
+    """卡片摘要：上次采集时间 + 成功台数（按"已启用主机最近一次是否采全 14 个指标"算）。"""
     slug = route_world["alpha_slug"]
     _grant_project_admin_to(server_app, "alice", slug)
     _add_host(server_app, slug)

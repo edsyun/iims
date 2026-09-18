@@ -48,7 +48,7 @@ def _save_credential(conn, slug, key, *, password=_PASSWORD, key_path=None):
     )
 
 
-def _results(ip: str, *, ok: int = 13) -> list[MetricResult]:
+def _results(ip: str, *, ok: int = len(_ALL_METRICS)) -> list[MetricResult]:
     """前 ``ok`` 个指标成功，其余失败。"""
     out: list[MetricResult] = []
     for index, name in enumerate(_ALL_METRICS):
@@ -248,14 +248,16 @@ def test_collect_saves_metrics_and_reports_success(server_conn, server_project, 
 
     assert [o.ip for o in outcomes] == [_IP]
     assert outcomes[0].ok is True
-    assert outcomes[0].metrics_saved == 13
+    assert outcomes[0].metrics_saved == len(COLLECTION_COMMANDS)
     assert outcomes[0].error is None
     # 真的落库了
-    assert len(host_dao.list_metrics(all_scope(), server_conn, server_project.slug, _IP)) == 13
+    assert len(host_dao.list_metrics(all_scope(), server_conn, server_project.slug, _IP)) == len(
+        COLLECTION_COMMANDS
+    )
 
 
 def test_collect_reports_total_failure_without_saving(server_conn, server_project, key):
-    """连接失败：13 条全错 ⇒ 一条指标都不写，但**主机依然出现在结果里**。"""
+    """连接失败：全部指标都错 ⇒ 一条都不写，但**主机依然出现在结果里**。"""
     _save_credential(server_conn, server_project.slug, key)
 
     outcomes = host_collect.collect_hosts(
@@ -289,7 +291,9 @@ def test_collect_saves_partial_results_and_flags_them(server_conn, server_projec
 
     assert outcomes[0].ok is True
     assert outcomes[0].metrics_saved == 10
-    assert "3" in outcomes[0].error and "部分" in outcomes[0].error
+    # 失败的条数 = 全量指标数 − 成功的 10 条（不写死，否则加指标就会红一次）
+    assert f"{len(COLLECTION_COMMANDS) - 10}/{len(COLLECTION_COMMANDS)} 条失败" in outcomes[0].error
+    assert "部分" in outcomes[0].error
     assert len(host_dao.list_metrics(all_scope(), server_conn, server_project.slug, _IP)) == 10
 
 
