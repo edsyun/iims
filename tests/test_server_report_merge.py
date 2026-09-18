@@ -876,3 +876,104 @@ def test_one_click_db_failure_marks_the_run_failed(host_db, monkeypatch):
     assert row["status"] == "fail", dict(row)
     html = (paths.data_dir() / row["report_path"]).read_text(encoding="utf-8")
     assert "数据库巡检" in html and "门户系统" in html
+
+def test_scheduler_starts_all_due_projects_in_one_tick(host_db):
+    """**同一 tick 里所有到期项目都要跑**（巡检由执行器串行，但不该在 tick 内互相判忙）。
+
+    踩过的坑：`busy()` 写在每个项目之前 ⇒ 第一个项目起跑后执行器的锁就归它了，
+    后面的项目全被判"忙"跳过（每个项目每天只有这一次机会，等于当天白丢）。
+    """
+    from iims_server import scheduler
+
+    conn, project = host_db
+    other = projects_dao.create(all_scope(), conn, name="第二个项目")
+    _set_schedule(conn, project.slug, at="07:30")
+    _set_schedule(conn, other.slug, at="07:30")
+    started: list[str] = []
+    # 模拟真执行器：一旦起了第一轮，`INSPECTION_LOCK` 就被它占着（worker 收尾才还）。
+    busy_now = {"value": False}
+
+    def fake_start(slug, kind, user, *, conn, ip="", triggered_by="manual"):
+        started.append(slug)
+        busy_now["value"] = True          # ← 真 start_run 就是这样（非阻塞抢锁成功）
+        return len(started)
+
+    def is_busy() -> bool:
+        return busy_now["value"]
+
+    out = scheduler.runs_due(
+        datetime(2026, 9, 18, 7, 30).astimezone(),
+        conn_factory=lambda _p: _fresh_conn(), start=fake_start, is_busy=is_busy,
+    )
+    assert started == [project.slug, other.slug], f"有项目没跑起来：{started}"
+    assert [r.run_id for r in out] == [1, 2]
+    assert all(r.skipped == "" for r in out), out
+
+
+def test_scheduler_skips_all_due_projects_when_executor_is_already_busy(host_db):
+    """**已经**有轮次在跑（手工/上一轮）⇒ 这一 tick 全部到期项目都跳过并各记原因。"""
+    import threading
+
+    from iims_server import scheduler
+
+    conn, project = host_db
+    other = projects_dao.create(all_scope(), conn, name="第二个项目")
+    _set_schedule(conn, project.slug, at="07:30")
+    _set_schedule(conn, other.slug, at="07:30")
+    started: list[str] = []
+    held = threading.Lock()
+
+    with held:
+        out = scheduler.runs_due(
+            datetime(2026, 9, 18, 7, 30).astimezone(),
+            conn_factory=lambda _p: _fresh_conn(),
+            start=lambda *a, **kw: started.append(a) or 1,
+            lock=held,
+        )
+    assert started == [], "执行器正忙时不该起任何一轮"
+    assert [r.slug for r in out] == [project.slug, other.slug]
+    assert all(r.skipped for r in out), out
+    check = _fresh_conn()
+    try:
+        for slug in (project.slug, other.slug):
+            row = check.execute(
+                "SELECT inspect_last_run_at, inspect_last_error FROM project WHERE slug=?",
+                (slug,),
+            ).fetchone()
+            assert row["inspect_last_run_at"] == "", "跳过的那天要留着今天再试，不算跑过"
+            assert "忙" in row["inspect_last_error"]
+    finally:
+        check.close()
+
+
+def test_scheduled_run_covers_http_db_and_host(host_db, monkeypatch):
+    """**定时触发的**那一轮也跑齐三项（HTTP + 数据库 + 主机），与手工一键巡检同一条路径。"""
+    from iims_server import executor, scheduler
+
+    conn, project = host_db
+    _set_schedule(conn, project.slug, at="07:30")
+
+    def _load_items(slug, kind, conn):
+        from tests.test_server_inspection import _db_check as _make_db_check
+
+        return [_make_db_check().instance] if kind == "db" else [_Target()]
+
+    monkeypatch.setattr(executor, "_load_items", _load_items)
+    monkeypatch.setattr(executor, "_run_core", _fake_engine)
+
+    out = scheduler.runs_due(
+        datetime(2026, 9, 18, 7, 30).astimezone(),
+        conn_factory=lambda _p: _fresh_conn(), lock=None,
+    )
+    assert [r.slug for r in out] == [project.slug]
+    run_id = out[0].run_id
+    _wait_run(conn, run_id)
+
+    kinds = {
+        r["kind"]
+        for r in conn.execute("SELECT DISTINCT kind FROM item_result WHERE run_id=?", (run_id,))
+    }
+    assert {"http", "db", "hosts"} <= kinds, f"定时巡检没跑齐三项：{kinds}"
+    row = conn.execute("SELECT * FROM inspection_run WHERE id=?", (run_id,)).fetchone()
+    assert row["triggered_by"] is None, "定时轮次没有操作者"
+

@@ -241,9 +241,13 @@ def runs_due(
     results: list[ScheduledInspection] = []
     try:
         rows = projects_dao.list_inspection_schedules(scope, conn)
+        # ⚠️ "忙不忙"**每 tick 只看一次**：执行器是全局并发 1，而**本轮自己起的**第一轮
+        # 会立刻把锁占住 —— 若在每个项目前都查一次，同一 tick 里后面的项目会被自己刚起的
+        # 那一轮判成"忙"而全部跳过（多项目只有第一个跑，其余当天白丢）。
+        busy_at_tick = busy()
         for slug in due_projects(rows, moment, last_run_field="inspect_last_run_at"):
             try:
-                if busy():
+                if busy_at_tick:
                     reason = "巡检执行器正忙（有其它轮次在跑），这一轮跳过"
                     projects_dao.set_inspect_state(scope, conn, slug, error=reason)
                     results.append(ScheduledInspection(slug=slug, run_id=None, skipped=reason))

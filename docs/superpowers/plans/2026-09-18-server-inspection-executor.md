@@ -1692,3 +1692,21 @@ v1.0 S4 的后半段。宿主机定时采集（S4 第一篇）已有，这里补
 测试：`tests/test_server_report_merge.py` +4（三卡同一轮、数据库卡片报数据库部分的结论、
 一轮跑齐三项、数据库失败 ⇒ 整轮 fail）；既有用例的假引擎全部改成返回 `RunResults` 契约。
 全套 1725 passed、冒烟 59/59。
+
+## Task 14（新增）：定时调度也要"跑齐三项 + 多项目都跑" —— ✅ 已完成
+
+用户澄清："定时调度也同时调度 HTTP / 数据库 / 主机 3 个定时巡检"。核对结论：
+
+- **三项已经跑齐**：`runs_due` 走的就是 `start_run`（Task 13 之后一次运行跑两个引擎 + 主机），
+  新增用例 `test_scheduled_run_covers_http_db_and_host` 用**真** `start_run` 钉住
+  `item_result` 里同时有 `http` / `db` / `hosts` 三种行、且 `triggered_by` 为 NULL。
+- **但多项目有个真 bug**：`busy()` 写在**每个项目之前**，而第一轮起跑后执行器的锁就归它了
+  ⇒ 同一 tick 里后面的到期项目全被判"忙"跳过（每个项目每天只有一次机会，当天白丢）。
+  修法：`busy_at_tick` 在循环外只算一次；tick 内逐个起，由执行器的非阻塞锁串行化
+  （抢不到的那一轮由 `start_run` 记成 `skipped` 并写明原因）。
+  守卫：`test_scheduler_starts_all_due_projects_in_one_tick`（用**有状态**的 `is_busy`
+  模拟真锁：起第一轮后变忙 —— 这才是能抓住该 bug 的形状）+
+  `test_scheduler_skips_all_due_projects_when_executor_is_already_busy`
+  （开跑前就忙 ⇒ 全部跳过、各记原因，且**不写** `inspect_last_run_at`，当天还会重试）。
+
+全套 1728 passed、冒烟 59/59。
