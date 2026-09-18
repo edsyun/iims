@@ -100,7 +100,13 @@
 2. **异步路径**（worker 线程体）**自己开连接** `db.connect(paths.db_file())`，`finally` 关（见 §0 F1）。
 3. `_run_core` 是**模块级可替换函数**（形参 `(kind, items, should_stop)`），测试用 `monkeypatch.setattr(executor, "_run_core", ...)` 注入假引擎——**绝不**发真实网络/数据库请求。
 
-- [ ] **Step 2.1: 写失败的测试** —— 在 `tests/test_server_inspection.py` 末尾追加（文件顶部已有的 `_seed_user` 继续用）：
+- [x] **Step 2.1: 写失败的测试** —— 在 `tests/test_server_inspection.py` 末尾追加（文件顶部已有的 `_seed_user` 继续用）：
+
+> ⚠️ **本 Step 的代码块是"首版草稿"，已按实施结果过时**——以
+> `tests/test_server_inspection.py`（`e24c4f9` 之后的版本）为唯一准则。已修正的差别：
+> `_seed_user` 返回带 `id`/`username` 的 `_SeededUser`（审计断言要 `user_id`）；DAO 用例
+> 写 `triggered_by=_seed_user(server_conn).username`；不再 `monkeypatch.setenv("IIMS_DATA_DIR")`，
+> 报告路径断言改成 `paths.reports_dir()` / `paths.data_dir()` 的现值。见下面「Task 2 实施偏差记录」。
 
 ```python
 # ---------- Task 2：执行器 ----------
@@ -108,7 +114,7 @@
 import threading
 import time
 
-from iims_server import executor
+from iims_server import executor, paths
 from iims_server.dao.scope import all_scope, internal_scope
 
 
@@ -162,7 +168,6 @@ def test_executor_http_run_persists_report_and_marks_ok(
     """HTTP：落盘 1 份 HTML + status='ok' + report_path 是 reports/<slug>/ 下的相对路径。"""
     import pathlib
 
-    monkeypatch.setenv("IIMS_DATA_DIR", str(tmp_path / "data"))
     username = _seed_user(server_conn)
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [_FakeTarget()])
     monkeypatch.setattr(
@@ -175,9 +180,7 @@ def test_executor_http_run_persists_report_and_marks_ok(
     assert row["finished_at"] is not None
     assert row["progress_done"] == 0  # 假引擎不回调进度；进度由真引擎的 on_progress 驱动
     assert row["report_path"].startswith(f"reports/{server_project.slug}/")
-    files = list(
-        (pathlib.Path(tmp_path) / "data" / "reports" / server_project.slug).glob("*.html")
-    )
+    files = list((paths.reports_dir() / server_project.slug).glob("*.html"))
     assert len(files) == 1
     assert "<html" in files[0].read_text(encoding="utf-8").lower()
 
@@ -192,10 +195,10 @@ def test_executor_db_run_passes_plaintext_password(
 
     from iims_server.dao import instances as instances_dao
 
-    monkeypatch.setenv("IIMS_DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.setenv("IIMS_SECRET_KEY_PATH", str(tmp_path / "etc" / "secret.key"))
     key = core_secrets.generate_key()
-    core_secrets.write_key(pathlib.Path(tmp_path / "etc" / "secret.key"), key)
+    key_path = paths.secret_key_file()
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    core_secrets.write_key(key_path, key)
     username = _seed_user(server_conn)
     instances_dao.create(
         all_scope(), server_conn, server_project.slug,
@@ -222,7 +225,6 @@ def test_executor_run_with_no_items_still_writes_report(
     """没有 enabled 项：仍落一份 total=0 的报告，report_path **不是**空串。"""
     import pathlib
 
-    monkeypatch.setenv("IIMS_DATA_DIR", str(tmp_path / "data"))
     username = _seed_user(server_conn)
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
     monkeypatch.setattr(
@@ -233,14 +235,13 @@ def test_executor_run_with_no_items_still_writes_report(
     assert row["status"] == "ok"
     assert row["progress_total"] == 0
     assert row["report_path"], "空轮次也要有报告路径（详情页要能点击）"
-    assert (pathlib.Path(tmp_path) / "data" / row["report_path"]).exists()
+    assert (paths.data_dir() / row["report_path"]).is_file()
 
 
 def test_executor_second_run_is_skipped_with_first_run_id(
     server_conn, server_project, tmp_path, monkeypatch
 ):
     """全局并发 1：第一轮还在跑时点第二次 → 第二轮 skipped，skip_reason 含第一轮 id。"""
-    monkeypatch.setenv("IIMS_DATA_DIR", str(tmp_path / "data"))
     username = _seed_user(server_conn)
     started, release = threading.Event(), threading.Event()
 
@@ -269,7 +270,6 @@ def test_executor_stop_marks_stopped_and_keeps_no_report(
     """中途停止：status='stopped' + report_path 为空 + 报告目录里没有该轮的文件。"""
     import pathlib
 
-    monkeypatch.setenv("IIMS_DATA_DIR", str(tmp_path / "data"))
     username = _seed_user(server_conn)
     entered, release = threading.Event(), threading.Event()
     seen_stop = {}
@@ -290,7 +290,7 @@ def test_executor_stop_marks_stopped_and_keeps_no_report(
     assert seen_stop["value"] is True, "worker 没把 stop_event.is_set 交给引擎"
     assert row["status"] == "stopped"
     assert not row["report_path"]
-    reports_dir = pathlib.Path(tmp_path) / "data" / "reports" / server_project.slug
+    reports_dir = paths.reports_dir() / server_project.slug
     assert not reports_dir.exists() or not list(reports_dir.glob("*.html"))
 
 
@@ -302,7 +302,6 @@ def test_executor_failed_run_keeps_report_and_marks_fail(
 
     from iims.core.models import InspectionReport, TargetCheck
 
-    monkeypatch.setenv("IIMS_DATA_DIR", str(tmp_path / "data"))
     username = _seed_user(server_conn)
     report = InspectionReport(
         started_at=datetime.now().astimezone(),
@@ -322,7 +321,6 @@ def test_executor_engine_crash_marks_fail_without_leaking(
     server_conn, server_project, tmp_path, monkeypatch
 ):
     """引擎抛异常 → worker 兜底写 status='fail'，异常不外泄、线程不挂。"""
-    monkeypatch.setenv("IIMS_DATA_DIR", str(tmp_path / "data"))
     username = _seed_user(server_conn)
 
     def boom(kind, items, should_stop):
@@ -342,7 +340,6 @@ def test_executor_audits_start_with_project_user_and_ip(
     """审计：start_manual_inspection 带 user_id / project_id / ip，detail 记 kind 与触发者。"""
     import json
 
-    monkeypatch.setenv("IIMS_DATA_DIR", str(tmp_path / "data"))
     username = _seed_user(server_conn)
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
     monkeypatch.setattr(
@@ -367,7 +364,6 @@ def test_executor_request_stop_rejects_finished_run(
     server_conn, server_project, tmp_path, monkeypatch
 ):
     """已结束的轮次再 stop → RunNotStoppableError（路由转 409）。"""
-    monkeypatch.setenv("IIMS_DATA_DIR", str(tmp_path / "data"))
     username = _seed_user(server_conn)
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
     monkeypatch.setattr(
@@ -386,9 +382,9 @@ def test_executor_request_stop_rejects_finished_run(
 > `_seed_user` 返回 **username 字符串**（不是 `User` 对象），所以 `start_run` 的 `user` 形参要接受两者
 > （实现里用 `getattr(user, "username", user)`）。`server_project` 的 `slug` 是真实项目，`FK` 能过。
 
-- [ ] **Step 2.2: 跑测试确认失败** —— `pytest tests/test_server_inspection.py -k executor -v`，期望 `ModuleNotFoundError: No module named 'iims_server.executor'`
+- [x] **Step 2.2: 跑测试确认失败** —— `pytest tests/test_server_inspection.py -k executor -v`，期望 `ModuleNotFoundError: No module named 'iims_server.executor'`
 
-- [ ] **Step 2.3: 写执行器** —— `iims_server/executor.py`（完整文件，照抄）：
+- [x] **Step 2.3: 写执行器** —— `iims_server/executor.py`（完整文件，照抄）：
 
 ```python
 # iims_server/executor.py
@@ -443,12 +439,21 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 #: 全局并发 1（设计 D12）：同一时刻只允许一个巡检轮次在跑。
+#:
+#: ⚠️ **只有 `start_run` 碰这把锁**（非阻塞抢一次，抢到就一直持有到 `_worker` 收尾时释放）。
+#: 为什么不让 worker 自己 `with INSPECTION_LOCK:`：`threading.Lock` **不可重入**，请求线程
+#: 抢到之后 worker 再抢同一把会**永久死锁**——worker 卡在 `acquire`，行永远停在 ``running``
+#: （实测踩到过）。所以"谁能跑"的判定与"谁去跑"必须在同一个调用点完成。
+#:
 #: **进程内**锁；多副本不挡（已知限制，见设计 §6.3）。刻意与
 #: `host_collect.COLLECTION_LOCK` **分开**：主机采集不该被一轮巡检长时间堵住，反之亦然
 #: （两者写的是不同的表，没有互斥需求）。
 INSPECTION_LOCK = threading.Lock()
 
-#: 正在跑的 run_id（诊断 / 错误文案用）；worker 退出时在锁内清回 None。
+#: 保护下面两个模块级变量的**元数据锁**（与 `INSPECTION_LOCK` 是两码事）。
+_META_LOCK = threading.Lock()
+
+#: 正在跑的 run_id（诊断 / 错误文案用）；worker 退出时清回 None。
 _current_run_id: int | None = None
 #: run_id → 停止信号；worker 退出即 pop。
 _stop_events: dict[int, threading.Event] = {}
@@ -485,29 +490,52 @@ def start_run(
 
     run_id = runs_dao.create(slug=slug, kind=kind, triggered_by=username, conn=conn)
 
-    if not INSPECTION_LOCK.acquire(blocking=False):
-        # 重入：上一轮还在跑 → 本轮立刻收尾成 skipped（详情页会显示原因）。
-        busy = _current_run_id
-        reason = (
-            f"上一轮巡检还在跑（run_id={busy}），本轮已跳过"
-            if busy is not None
-            else "巡检执行器正忙，本轮已跳过"
-        )
-        runs_dao.mark_skipped(run_id, reason, conn=conn)
-        _audit(conn, "start_manual_inspection", user, run_id, slug, kind, ip)
-        return run_id
-
+    # "抢执行权"与"登记正在跑的轮次"必须在**同一个临界区**里：否则两个并发请求可能都看到
+    # 锁是空的、各自起一个 worker（一个跑、一个阻塞），就破了"全局并发 1"。
     global _current_run_id
-    _current_run_id = run_id
-    stop_event = threading.Event()
-    _stop_events[run_id] = stop_event
-    threading.Thread(
-        target=_worker,
-        args=(run_id, slug, kind, stop_event),
-        name=f"inspection-run-{run_id}",
-        daemon=True,
-    ).start()
-    _audit(conn, "start_manual_inspection", user, run_id, slug, kind, ip)
+    user_id, detail = _audit_fields(user, kind)
+    with _META_LOCK:
+        if not INSPECTION_LOCK.acquire(blocking=False):
+            # 重入：上一轮还在跑 → 本轮立刻收尾成 skipped（详情页会显示原因）。
+            busy = _current_run_id
+            reason = (
+                f"上一轮巡检还在跑（run_id={busy}），本轮已跳过"
+                if busy is not None
+                else "巡检执行器正忙，本轮已跳过"
+            )
+            runs_dao.mark_skipped(run_id, reason, conn=conn)
+            audit_dao.record(
+                conn,
+                action="start_manual_inspection",   # ← 必须是字面量（AST 守卫）
+                user_id=user_id,
+                object_type="run",
+                object_id=str(run_id),
+                project_id=slug,
+                detail=detail,
+                ip=ip,
+            )
+            return run_id
+
+        _current_run_id = run_id
+        stop_event = threading.Event()
+        _stop_events[run_id] = stop_event
+        threading.Thread(
+            target=_worker,
+            args=(run_id, slug, kind, stop_event),
+            name=f"inspection-run-{run_id}",
+            daemon=True,
+        ).start()
+
+    audit_dao.record(
+        conn,
+        action="start_manual_inspection",
+        user_id=user_id,
+        object_type="run",
+        object_id=str(run_id),
+        project_id=slug,
+        detail=detail,
+        ip=ip,
+    )
     return run_id
 
 
@@ -547,28 +575,33 @@ def current_run_id() -> int | None:
 
 
 def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> None:
-    """后台线程体：自开连接、跑引擎、落盘、写终态。**绝不**把异常抛出线程。"""
+    """后台线程体：自开连接、跑引擎、落盘、写终态。**绝不**把异常抛出线程。
+
+    ⚠️ **不碰 `INSPECTION_LOCK`**：那是请求线程抢的（见模块级锁的说明；worker 再抢会死锁）。
+    """
     conn = db.connect(paths.db_file())
     try:
-        with INSPECTION_LOCK:
-            items = _load_items(slug, kind, conn)
-            result = _run_core(kind, items, stop_event.is_set)
-            if stop_event.is_set():
-                # 停止 = 用户主动放弃：**不落盘**（设计 D20：停止后不产生误导性报告）
-                _finish(run_id, "stopped", "", conn)
-                return
-            rel_path = _write_report(result, slug, _project_name(slug, conn))
-            verdict = "ok" if result.fail_count() == 0 else "fail"
-            _finish(run_id, verdict, rel_path, conn)
+        items = _load_items(slug, kind, conn)
+        result = _run_core(kind, items, stop_event.is_set)
+        if stop_event.is_set():
+            # 停止 = 用户主动放弃：**不落盘**（设计 D20：停止后不产生误导性报告）
+            _finish(run_id, "stopped", "", conn)
+            return
+        rel_path = _write_report(result, slug, _project_name(slug, conn))
+        verdict = "ok" if result.fail_count() == 0 else "fail"
+        _finish(run_id, verdict, rel_path, conn)
     except Exception:  # noqa: BLE001 —— worker 绝不把异常抛出线程之外
         logger.exception("巡检轮次 #%s 执行失败", run_id)
         _finish_safely(run_id, "fail")
     finally:
-        with INSPECTION_LOCK:
-            global _current_run_id
+        global _current_run_id
+        with _META_LOCK:
             if _current_run_id == run_id:
                 _current_run_id = None
-        _stop_events.pop(run_id, None)
+            _stop_events.pop(run_id, None)
+            # 执行权必须**无条件**还回去：即使终态写入也失败了，也不能让锁永远锁着。
+            if INSPECTION_LOCK.locked():
+                INSPECTION_LOCK.release()
         conn.close()
 
 
@@ -712,17 +745,40 @@ _OBJECT_LABELS = {"user": "用户", "membership": "授权", "run": "巡检轮次
 > `download_report` 的标签与调用点留到 Task 3 一起落地（`test_server_audit_secrets.py` 会检查
 > "键表里的动作必须被触发过"，所以标签、调用点、测试流程必须同一步到位）。
 
-- [ ] **Step 2.4: 跑测试确认通过** ——
+- [x] **Step 2.4: 跑测试确认通过** ——
   - `pytest tests/test_server_inspection.py -k executor -v`（全过）
   - `pytest tests/test_server_audit_labels.py -q`（标签双向一致）
   - `pytest tests/test_server_scope.py -q`（`executor.py` 已在 `INTERNAL_ALLOWED`，且只用 `internal_scope`）
 
-- [ ] **Step 2.5: 提交**
+- [x] **Step 2.5: 提交**
 
 ```bash
 git add iims_server/executor.py iims_server/dao/audit.py iims_server/web/routes_admin.py tests/test_server_inspection.py
 git commit -m "feat(server): executor 主体（worker 自持连接 + core 引擎复用 + 审计）"
 ```
+
+### Task 2 实施偏差记录（2026-09-18，已提交 `e24c4f9`）
+
+实施时按 TDD 走，抓到三处本文档原来仍然写错/漏掉的地方，**代码以实际实现为准**：
+
+1. **原计划的 worker 写法会永久死锁（比 §0 F1 更严重）**：本文档 Step 2.3 原文让
+   `start_run` 非阻塞抢 `INSPECTION_LOCK`，worker 再 `with INSPECTION_LOCK:` ——
+   `threading.Lock` **不可重入**，worker 会永远卡在 `acquire`，行停在 `running`。
+   实际实现：**只有 `start_run` 碰这把锁**（一直持有到 worker 收尾时 `release()`），
+   worker 完全不碰；"抢执行权 + 登记 `_current_run_id`"放进 `_META_LOCK` 同一临界区，
+   否则两个并发请求可能都看到锁是空的、各起一个 worker（破了全局并发 1）。
+2. **`_audit` 辅助函数必须让 `action=` 留在调用点当字面量**：`test_server_audit_labels.py`
+   用 AST 扫 `audit_dao.record(...)`，`action=action` 会让它**响亮失败**（这条守卫刻意不静默跳过）。
+   实际实现只有 `_actor()` / `_audit_fields()` 两个纯函数，`audit_dao.record(...)` 在两处各写一遍。
+3. **`server_conn` 夹具的落点必须与执行器一致**：执行器 worker 按**现值**自开
+   `paths.db_file()`，而原 `server_conn` 建在 `tmp_path/iims.db` —— **两个不同的库**，
+   症状是 worker 报 `no such table: inspection_run`、而库级断言永远看不到它的写入。
+   `tests/conftest.py::server_conn` 已改为 `db.connect(paths.db_file())`；
+   `tests/test_server_scheduler.py::scheduled_db`（S4）随之改为**从连接本体读库路径**
+   （`PRAGMA database_list`）而不是拼 `tmp_path`——它自己的前置断言先红了一次，
+   正好证明那条护栏有效（**改夹具落点时必须跟着改它**）。
+4. `tests/test_server_inspection.py::_seed_user` 现在返回带 `id` / `username` 的最小 User 替身
+   （`_SeededUser`），因为审计断言要 `user_id`；DAO 用例改用 `.username`。
 
 ---
 
@@ -1342,7 +1398,7 @@ git commit -m "feat(server): 项目页加 HTTP/DB 巡检卡片与最近一次摘
     # ⚠️ **不要**改 IIMS_DATA_DIR：server_app 已把它设成自己的数据目录，worker 的
     # `paths.db_file()` 会读到同一个值（这正是路径按现值读取的意义）；另设一个目录会让
     # worker 写进另一个库、路由读不到。
-    from iims_server import executor
+    from iims_server import executor, paths
 
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
     monkeypatch.setattr(
