@@ -146,10 +146,16 @@ def load_credentials(
     if key_ok:
         # 私钥优先：密码此时可能只是"没清掉的历史值"
         return CollectCredentials(
-            username=record.username, password=None, key_path=key_path_value
+            username=record.username,
+            password=None,
+            key_path=key_path_value,
+            ssh_port=record.port,
         )
     return CollectCredentials(
-        username=record.username, password=password_value, key_path=None
+        username=record.username,
+        password=password_value,
+        key_path=None,
+        ssh_port=record.port,
     )
 
 

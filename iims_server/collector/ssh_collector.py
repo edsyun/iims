@@ -192,12 +192,18 @@ COLLECTION_COMMANDS: tuple[MetricSpec, ...] = (
 
 @dataclass
 class HostInfo:
-    """主机静态信息（来自 ``host_assets`` 表；不再从 hosts.json 读）。"""
+    """主机静态信息（来自 ``host_assets`` 表；不再从 hosts.json 读）。
+
+    ``ssh_port`` 是该主机的 SSH 端口（v7 起）；``0`` 表示"按 22 默认"，便于
+    ``from dataclasses import replace`` 不传时显式继承。**不**带默认 ``= 22``：那样会让
+    ``replace(host, ip=...)`` 把 ``ssh_port`` 也带上，传空 dataclass 就丢端口语义。
+    """
 
     ip: str
     type: str
     environment: str
     notes: str = ""
+    ssh_port: int = 0
 
 
 @dataclass(frozen=True)
@@ -214,11 +220,14 @@ class CollectCredentials:
     两个秘密字段本身也带 ``repr=False``：不写的话 ``logger.info(creds)`` 同样会把明文口令
     打进日志——"只放进专用数据类"还不够，``repr`` 是第二条漏出去的路径。
     （同样的手法见 `iims_server/models.py` 的 `NewInstance.password`。）
+
+    ``ssh_port`` 不是秘密，与 ``HostInfo`` 同样约定 ``0`` = 默认 22。
     """
 
     username: str
     password: str | None = field(repr=False)
     key_path: str | None = field(repr=False)
+    ssh_port: int = 0
 
 
 @dataclass
@@ -310,6 +319,7 @@ def collect_host_metrics(
     username: str = "root",
     password: str | None = None,
     key_filename: str | None = None,
+    port: int = 0,
     connect_timeout: int = COLLECT_CONNECT_TIMEOUT,
     command_timeout: int = COLLECT_COMMAND_TIMEOUT,
 ) -> list[MetricResult]:
@@ -320,6 +330,8 @@ def collect_host_metrics(
         username: SSH 登录用户名。
         password: SSH 密码（与 ``key_filename`` 二选一）。
         key_filename: SSH 私钥文件路径（与 ``password`` 二选一）。
+        port: SSH 端口；``0`` = 默认 22（与 paramiko 同语义）。**显式**传 ``host.ssh_port``
+            或从凭据里取，与历史的"不传 → 默认"行为对齐。
         connect_timeout: 连接超时（秒）。
         command_timeout: 单条命令超时（秒）。
 
@@ -335,6 +347,7 @@ def collect_host_metrics(
             username=username,
             password=password,
             key_filename=key_filename,
+            port=port,
             timeout=connect_timeout,
             banner_timeout=connect_timeout,
         )
@@ -406,6 +419,8 @@ def collect_all_hosts(
             username=credentials.username,
             password=credentials.password,
             key_filename=credentials.key_path,
+            # 主机级端口优先；项目级默认与主机级都未设时（``port == 0``）用 22
+            port=credentials.ssh_port or host.ssh_port,
             connect_timeout=connect_timeout,
             command_timeout=command_timeout,
         )

@@ -144,6 +144,9 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
    不计入磁盘告警，但历史数据保留（采集端还会再挡一次，不靠"页面不勾"）。SSH 凭据是
    **两级回退**（`host_credential` 项目默认 + `host_credential_override` 主机级稀疏覆盖，
    覆盖的密文 AAD 绑 ip）；覆盖坏掉时**不回退**——那会以错误身份登录，比直接失败更糟。
+   SSH **端口**（v7 起）只在主机级覆盖里有（`host_credential_override.port`，DDL 默认 22），
+   不加密、不进 AAD（端口不是秘密）；范围 1-65535 由路由层校验，留空 = 保留现有值
+   （端口**永远有值**，没有"清空"语义）。
    主机的**定时采集**是项目级事实（`project.schedule_enabled` / `schedule_time`）：
    每天到点对**已启用**主机采一次，**服务器在预定时刻没运行就跳过那一次、不补跑**；
    手动采集与定时采集**共用一把 `host_collect.COLLECTION_LOCK`**（`host_metrics` 没有

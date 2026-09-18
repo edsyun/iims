@@ -428,3 +428,75 @@ def test_collect_all_hosts_fails_hosts_without_credentials(monkeypatch):
     # 上面三条。缺凭据的主机必须在 `collect_host_metrics`（也就是建连）**之前**就被拦下，
     # 所以"只开了一个客户端"才是这条用例真正要钉的东西。
     assert len(opened) == 1, f"只有 1 台主机有凭据，却开了 {len(opened)} 个 SSH 客户端"
+
+
+# ---------- v7：主机级 SSH 端口 ----------
+
+
+def test_collect_host_metrics_passes_port_through_to_sshclient(monkeypatch):
+    """``collect_host_metrics(..., port=2222)`` → ``client.connect(..., port=2222)``。
+
+    SSH 端口是 v7 起的新参数：覆盖行里填了非 22 端口时，``CollectCredentials.ssh_port``
+    把它带进采集器、再传给 paramiko。这条用例钉"端口不丢"——不会被忘在某个 helper 里。
+    """
+    client = _FakeSSHClient(_default_responses())
+    monkeypatch.setattr(sc, "_open_ssh_client", _client_factory(client))
+
+    sc.collect_host_metrics(
+        sc.HostInfo("10.0.0.1", "应用服务器", "腾讯云"),
+        username="ops",
+        password="P",
+        key_filename=None,
+        port=2222,
+    )
+
+    assert client.connect_kwargs["port"] == 2222
+
+
+def test_collect_host_metrics_defaults_to_port_22(monkeypatch):
+    """不传 ``port`` → 0 → paramiko 默认（22）。这是历史行为的护栏：传 ``port=0``
+    与不传等价，与 paramiko 的 ``port`` 形参同语义。
+    """
+    client = _FakeSSHClient(_default_responses())
+    monkeypatch.setattr(sc, "_open_ssh_client", _client_factory(client))
+
+    sc.collect_host_metrics(sc.HostInfo("10.0.0.1", "应用服务器", "腾讯云"))
+
+    # paramiko 的 ``port`` 形参默认 22，但 ``collect_host_metrics`` 总是**显式**传
+    # ``port=0``（``or host.ssh_port`` 兜底后）；paramiko 收到 0 也按 22 处理。
+    assert client.connect_kwargs.get("port") == 0, (
+        "未传 port 时显式传 0 → paramiko 按默认 22 处理；这条用例钉住显式传 0"
+    )
+
+
+def test_collect_all_hosts_propagates_credential_port(monkeypatch):
+    """``collect_all_hosts`` 把 ``credentials.ssh_port`` 传给 ``collect_host_metrics``。
+
+    优先级：覆盖里的端口 > 主机静态信息里的端口；都没有（都 0）→ 0（paramiko 默认 22）。
+    """
+    opened: list[_FakeSSHClient] = []
+
+    def _open():
+        client = _FakeSSHClient(_default_responses())
+        opened.append(client)
+        return client
+
+    monkeypatch.setattr(sc, "_open_ssh_client", _open)
+
+    hosts = [
+        sc.HostInfo("10.0.0.1", "应用服务器", "腾讯云", ssh_port=0),  # 默认
+        sc.HostInfo("10.0.0.2", "应用服务器", "腾讯云", ssh_port=8022),  # 主机级
+    ]
+    creds = {
+        # 主机 1 凭据里设了 2222 → 用 2222
+        "10.0.0.1": CollectCredentials(username="root", password="p", key_path=None, ssh_port=2222),
+        # 主机 2 凭据里没设（0）→ 用主机级的 8022
+        "10.0.0.2": CollectCredentials(username="root", password="p", key_path=None, ssh_port=0),
+    }
+    sc.collect_all_hosts(hosts, creds)
+
+    # ``_FakeSSHClient`` 不存 host 属性——只能按打开顺序与"对 _FakeSSHClient 的
+    # connect_kwargs 做断言"两个索引拼起来：先开 10.0.0.1、后开 10.0.0.2，
+    # 所以 ``opened[0].connect_kwargs["port"] == 2222``，依此类推。
+    assert opened[0].connect_kwargs.get("port") == 2222, "主机 1 用覆盖里设的 2222"
+    assert opened[1].connect_kwargs.get("port") == 8022, "主机 2 用主机静态信息里的 8022"

@@ -302,6 +302,19 @@ ALTER TABLE project ADD COLUMN schedule_last_error TEXT NOT NULL DEFAULT '';
 """
 
 
+#: v7：主机级 SSH 端口（S5 后续）
+#:
+#: 设计要点：
+#: - **只给 `host_credential_override` 加**：项目级默认保留 22 不变（用户决议"端口只在本机覆盖
+#:   里改"），范围 1-65535 由路由层校验；列存**整数**而不是字符串，下游采集器直接转 int 传 paramiko。
+#: - `DEFAULT 22` 是刻意的：升级瞬间既有覆盖行自动拿到默认端口（不会"没端口采不动"）。
+#: - 与 password_enc / key_path_enc 不同：**端口不是秘密**，不加密、不进 AAD。`host_credential`
+#:   沿用 SSH 22 默认值（不动这张表），需要改端口的少数机器在本机覆盖里改。
+_M0007_HOST_OVERRIDE_PORT = """
+ALTER TABLE host_credential_override ADD COLUMN port INTEGER NOT NULL DEFAULT 22;
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -313,6 +326,7 @@ MIGRATIONS: tuple[Migration, ...] = (
         _wrap(5, "host_enabled_and_override", _M0005_HOST_ENABLED_AND_OVERRIDE),
     ),
     Migration(6, "schedule", _wrap(6, "schedule", _M0006_SCHEDULE)),
+    Migration(7, "host_override_port", _wrap(7, "host_override_port", _M0007_HOST_OVERRIDE_PORT)),
 )
 
 #: 本程序支持的最高 schema 版本（降级保护用它比对）

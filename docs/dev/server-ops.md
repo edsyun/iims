@@ -323,6 +323,20 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='NewPass!' iims \
   不计入磁盘告警；历史指标保留，列表/详情仍可查。批量按钮的"已停用 N 台"是**命中数**
   （本来就停用的也计入），不是"这一次变化了几台"。
 
+### 8.1.2 SSH 端口（v7 起，`host_credential_override.port`）
+
+- 端口是**只给主机级覆盖**加的字段：项目级默认永远 22（SSH 标准端口），需要改端口
+  的少数机器在本机覆盖里改——`host_credential_override` 多了一列 `port INTEGER DEFAULT 22`。
+- 端口**不是秘密**：不加密、不进 AAD；列就是普通整数，下游采集器 `client.connect(port=…)`
+  直接喂给 paramiko。覆盖里**未设**时（DDL 默认 22）也按 22 处理。
+- 范围校验在路由层：`port` 留空 = 保留现有值（**不是**"清空"，端口永远有值），
+  非空则必须 1-65535 的整数——越界 200 重渲染 + 中文错误，不写库。
+- 审计 `set_host_credential_override` 的 `detail` 多一个布尔 `port_changed`（与
+  `password_changed` / `key_path_changed` 同形）；clear 走 `port_before` 记录删前值。
+- 优先级：覆盖里的端口 > 主机静态信息（`HostInfo.ssh_port`，暂未用）> 22；
+  `CollectCredentials.ssh_port` 把端口带进采集端，与 `username` / `password` / `key_path`
+  一起经 `client.connect(port=…)` 生效。
+
 ### 8.2 私钥必须放在服务端
 
 `key_path_enc` 存的是**路径**，不是密钥内容。走密钥登录时：

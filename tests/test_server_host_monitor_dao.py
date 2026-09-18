@@ -1044,3 +1044,108 @@ def test_get_override_for_another_projects_host_returns_none(server_conn, server
     assert host_dao.get_credential_override(
         all_scope(), server_conn, server_project.slug, _IP
     ) is None
+
+
+# ---------- v7：主机级 SSH 端口 ----------
+
+
+def test_override_port_defaults_to_22_when_not_set(server_conn, server_project, key):
+    """首次写覆盖行**不传** ``port`` → 落库 22（DDL 默认值），读回来也是 22。"""
+    host_dao.upsert_asset(
+        all_scope(), server_conn, server_project.slug, _IP, "应用服务器", "腾讯云", "",
+        now=_NOW,
+    )
+    _save_override(server_conn, server_project.slug, key, _IP)
+    row = host_dao.get_credential_override(
+        all_scope(), server_conn, server_project.slug, _IP
+    )
+    assert row is not None and row.port == 22
+
+
+def test_override_port_can_be_set_explicitly(server_conn, server_project, key):
+    """``port=2222`` → 落库 2222；二次写入其它字段不传 ``port`` → 2222 保留。"""
+    host_dao.upsert_asset(
+        all_scope(), server_conn, server_project.slug, _IP, "应用服务器", "腾讯云", "",
+        now=_NOW,
+    )
+    _save_override(server_conn, server_project.slug, key, _IP)
+    host_dao.upsert_credential_override(
+        all_scope(), server_conn, server_project.slug, _IP,
+        master_key=key, now=_NOW,
+        username="ops", password="OverrideP@ss", key_path=None, port=2222,
+    )
+    row = host_dao.get_credential_override(
+        all_scope(), server_conn, server_project.slug, _IP
+    )
+    assert row is not None and row.port == 2222
+
+    # 再次写入，**不传 port**（保留），其它字段也不变
+    host_dao.upsert_credential_override(
+        all_scope(), server_conn, server_project.slug, _IP,
+        master_key=key, now=_LATER,
+        username="ops", password=None, key_path=None, port=None,
+    )
+    row = host_dao.get_credential_override(
+        all_scope(), server_conn, server_project.slug, _IP
+    )
+    assert row.port == 2222, "不传 port 应保留现有值"
+
+
+def test_override_port_none_does_not_clear_existing(server_conn, server_project, key):
+    """``port=None`` 显式留空（DAO 调用）→ 与"不传"等价，**不**会清成 22。"""
+    host_dao.upsert_asset(
+        all_scope(), server_conn, server_project.slug, _IP, "应用服务器", "腾讯云", "",
+        now=_NOW,
+    )
+    _save_override(server_conn, server_project.slug, key, _IP)
+    host_dao.upsert_credential_override(
+        all_scope(), server_conn, server_project.slug, _IP,
+        master_key=key, now=_NOW,
+        username="ops", password="OverrideP@ss", key_path=None, port=2222,
+    )
+    # 再次写入，``port=None`` → 2222 保留
+    host_dao.upsert_credential_override(
+        all_scope(), server_conn, server_project.slug, _IP,
+        master_key=key, now=_LATER,
+        username="ops", password=None, key_path=None, port=None,
+    )
+    row = host_dao.get_credential_override(
+        all_scope(), server_conn, server_project.slug, _IP
+    )
+    assert row.port == 2222
+
+
+def test_project_credential_has_no_port_column(server_conn, server_project, key):
+    """项目级默认行没有 ``port`` 列：从 ``host_credential`` 读出来的 ``HostCredential.port`` 是 0
+    （``from_row`` 检测列缺失的兜底），采集器按 22 处理。
+    """
+    _save_project_credential(server_conn, server_project.slug, key, password="ProjectP@ss")
+    row = host_dao.get_credential(all_scope(), server_conn, server_project.slug)
+    assert row is not None
+    assert row.port == 0, "项目级默认行没有 port 列，from_row 兜底为 0"
+
+
+def test_resolve_credential_falls_back_to_default_when_override_has_no_secrets(
+    server_conn, server_project, key
+):
+    """覆盖行存在但两个秘密字段都被清空，且 ``port`` 默认 22：``resolve_credential`` 仍判定为
+    "无覆盖"→ 回退项目级默认；列表页"本机凭据"标记也不会被打上。
+    """
+    host_dao.upsert_asset(
+        all_scope(), server_conn, server_project.slug, _IP, "应用服务器", "腾讯云", "",
+        now=_NOW,
+    )
+    _save_project_credential(server_conn, server_project.slug, key, password="ProjectP@ss")
+    # 覆盖行存在，但秘密字段都空
+    host_dao.upsert_credential_override(
+        all_scope(), server_conn, server_project.slug, _IP,
+        master_key=None, now=_NOW,
+        username="ops", password="", key_path="",
+    )
+    resolved = host_dao.resolve_credential(
+        all_scope(), server_conn, server_project.slug, _IP
+    )
+    assert resolved.source == "project", "两个秘密字段都空 → 回退项目级默认"
+    assert _IP not in host_dao.list_override_ips(
+        all_scope(), server_conn, server_project.slug
+    )

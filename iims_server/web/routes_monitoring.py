@@ -201,6 +201,7 @@ def _record_view(
         "has_password": False,
         "has_key_path": False,
         "username": default_username,
+        "port": 0,
         "updated_at": "",
         "label": "未设置",
         "reason": "",
@@ -253,6 +254,9 @@ def _record_view(
         "has_password": has_password,
         "has_key_path": has_key_path,
         "username": record.username,
+        # 端口字段：项目级默认行没列（``record.port`` 由 ``from_row`` 默认填 0），
+        # 主机级覆盖行拿到实际端口（默认 22）；模板拿 ``port or 22`` 渲染。
+        "port": record.port,
         "updated_at": record.updated_at,
         "label": label,
         "reason": "；".join(broken),
@@ -286,6 +290,9 @@ def _credential_view(
         project_view["override_label"] = ""
         project_view["override_readable"] = True
         project_view["override_reason"] = ""
+        # 列表页 / 采集页（无 ip）不显示端口——项目级默认的 port 永远是 22，
+        # 模板里 ``credential.port or 22`` 自然落到 22；这里补 0 是为了让键集对齐详情页。
+        project_view["port"] = 0
         return project_view
 
     override_record = host_dao.get_credential_override(scope, conn, project_id, ip)
@@ -309,6 +316,7 @@ def _credential_view(
         "has_password": effective["has_password"],
         "has_key_path": effective["has_key_path"],
         "username": effective["username"],
+        "port": effective["port"],
         "updated_at": effective["updated_at"],
         "source": resolved.source,
         # 「本机覆盖」只有一个定义：**覆盖里至少有一个非空密文**（= `resolve_credential` 判定的来源）。
@@ -318,6 +326,9 @@ def _credential_view(
         "override_label": override_view["label"],
         "override_readable": override_view["readable"],
         "override_reason": override_view["reason"],
+        # 主机级覆盖里"实际填的端口"——即便凭据全空（配置字段都清空），``port`` 仍然有意义。
+        # 模板用 ``override.port or 22`` 渲染。
+        "override_port": override_view["port"],
     }
 
 
@@ -1096,6 +1107,7 @@ def save_host_credential(
     username: str = Form(""),
     password: str = Form(""),
     key_path: str = Form(""),
+    port: str = Form(""),
     clear_password: str = Form(""),
     clear_key_path: str = Form(""),
     csrf_token: str = Form(""),
@@ -1113,6 +1125,10 @@ def save_host_credential(
     **回退**（整行消失）与**清空某一个字段**是两件事，混在一个动作里会让"我到底还用不用项目
     默认"变得不可推断，所以刻意分成两个 submit 按钮。未知 ``action`` 一律 200 重渲染报错，
     既不猜成 ``save``（那会写库），也不把用户传的值反射回页面。
+
+    端口字段 ``port`` 不走三态（端口**永远有值**，不可能"清空"）：表单空串 / 缺省 → ``None``
+    （保留现有值，DAO 不动）；合法整数 1-65535 → 写新值。范围校验在路由层做——不让"端口
+    是字符串"或"负数"穿过路由，DAO 拿到 ``int`` 就直接落库。
     """
     deps.check_csrf(request, csrf_token)
     project = projects_dao.get(scope, conn, project_id)
@@ -1135,8 +1151,8 @@ def save_host_credential(
         audit_dao.record(
             conn, action="set_host_credential_override", user_id=user.id,
             object_type="host_credential", object_id=ip, project_id=project_id,
-            # 只记结构事实：用户名 + 两个"被删的那一行**本来有没有**这个字段"的布尔 + cleared
-            # 标记。**绝不放**密码、密文、私钥路径。
+            # 只记结构事实：用户名 + 两个"被删的那一行**本来有没有**这个字段"的布尔 +
+            # 删前端口值 + cleared 标记。**绝不放**密码、密文、私钥路径。
             # ⚠️ 这里刻意不叫 ``*_changed``：本次请求**没有**改任何字段，它删的是整行；
             # ``*_changed=True`` 会让审计读成"这次改了密码"，而 ``cleared`` 才是事实。
             detail={
@@ -1144,6 +1160,7 @@ def save_host_credential(
                 "username": existing.username if existing is not None else "",
                 "password_present": bool(existing is not None and existing.password_enc),
                 "key_path_present": bool(existing is not None and existing.key_path_enc),
+                "port_before": existing.port if existing is not None else 0,
                 "cleared": True,
             },
             ip=deps.client_ip(request),
@@ -1155,6 +1172,27 @@ def save_host_credential(
         return _host_detail_response(
             request, conn, scope, project, asset, error="SSH 登录用户名不能为空"
         )
+
+    # 端口：表单空串 / 缺省 → ``None``（保留现有值），其它必须解析为 1-65535 的整数。
+    # 与 `instances._parse_port` 保持同一拒绝口径（拒 NaN / inf 等"能 int() 但不可用"的值）。
+    port_raw = (port or "").strip()
+    port_value: int | None
+    if port_raw == "":
+        port_value = None
+    else:
+        try:
+            parsed = int(port_raw)
+        except ValueError:
+            return _host_detail_response(
+                request, conn, scope, project, asset,
+                error="SSH 端口必须是 1-65535 的整数",
+            )
+        if parsed < 1 or parsed > 65535:
+            return _host_detail_response(
+                request, conn, scope, project, asset,
+                error="SSH 端口必须是 1-65535 的整数",
+            )
+        port_value = parsed
 
     password_arg: str | None = password or None
     key_arg: str | None = key_path or None
@@ -1178,6 +1216,7 @@ def save_host_credential(
         host_dao.upsert_credential_override(
             scope, conn, project_id, ip,
             username=username, password=password_arg, key_path=key_arg,
+            port=port_value,
             master_key=master_key,
         )
     except projects_dao.SecretKeyUnavailableError:
@@ -1192,12 +1231,14 @@ def save_host_credential(
     audit_dao.record(
         conn, action="set_host_credential_override", user_id=user.id,
         object_type="host_credential", object_id=ip, project_id=project_id,
-        # 只记结构事实：用户名 + 两个"是否变化"的布尔。**绝不放密码/密文/路径**
+        # 只记结构事实：用户名 + 两个"是否变化"的布尔 + 端口"是否变化"的布尔。
+        # **绝不放密码/密文/路径**
         detail={
             "ip": ip,
             "username": username,
             "password_changed": password_arg is not None,
             "key_path_changed": key_arg is not None,
+            "port_changed": port_value is not None,
         },
         ip=deps.client_ip(request),
     )

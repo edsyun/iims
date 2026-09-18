@@ -176,9 +176,14 @@ class HostCredential:
     ``password_enc`` / ``key_path_enc`` 一律是 ``secretstore`` 产出的密文（``""`` = 未设置），
     本类**绝不**持有明文——页面要用 ``decrypt_or_reason`` 自行解密并渲染三态。
     来源由 :class:`ResolvedCredential` 携带（DAO 只回密文，不回"这是哪来的"）。
+
+    ``port`` 是**仅主机级覆盖**有意义的字段（v7 起）：项目级默认 ``host_credential`` 表没有
+    这一列，从该行构造出来时 ``port = 0``（表示"未设"，与"已设为 22"在采集时都按 22 处理）；
+    主机级覆盖从 ``host_credential_override`` 构造时拿到实际端口（默认 22）。
+    端口**不是秘密**——不加密、不进 AAD。
     """
 
-    __slots__ = ("username", "password_enc", "key_path_enc", "updated_at")
+    __slots__ = ("username", "password_enc", "key_path_enc", "port", "updated_at")
 
     def __init__(
         self,
@@ -186,10 +191,12 @@ class HostCredential:
         password_enc: str,
         key_path_enc: str,
         updated_at: str,
+        port: int = 0,
     ) -> None:
         self.username = username
         self.password_enc = password_enc
         self.key_path_enc = key_path_enc
+        self.port = port
         self.updated_at = updated_at
 
     @classmethod
@@ -198,6 +205,8 @@ class HostCredential:
             username=row["username"],
             password_enc=row["password_enc"] or "",
             key_path_enc=row["key_path_enc"] or "",
+            # 项目级默认行没有 port 列 → 0 = "未设"，采集器按 22 处理
+            port=row["port"] if "port" in row.keys() else 0,
             updated_at=row["updated_at"],
         )
 
@@ -736,16 +745,20 @@ def upsert_credential_override(
     username: str,
     password: str | None,
     key_path: str | None,
+    port: int | None = None,
     master_key: bytes | None = None,
     now: datetime | None = None,
 ) -> HostCredential:
     """新增或更新主机级覆盖；返回写入后的密文行。
 
-    三态语义与 :func:`upsert_credential` **完全同构**：
+    三态语义与 :func:`upsert_credential` **完全同构**（密码 / 私钥路径）：
 
     - ``None`` = **不修改**，保留库里现有密文（表单留空）；
     - ``""`` = **显式清空**该字段（"清除"复选框）；
     - 其它 = 加密后落库。
+
+    端口字段 ``port`` 不走三态（端口**永远有值**，不可能"清空"）：``None`` = 保留现有值
+    （表单留空时路由层把空串转 ``None``）；``int`` = 写新值（1-65535，路由层校验）。
 
     要写非空密文而密钥不可读时抛 `SecretKeyUnavailableError`——**绝不**退化成写空串
     （那会把"加密失败"伪装成"用户没设置"，凭据悄悄丢了）。AAD 按 ip 绑定，理由见
@@ -785,6 +798,10 @@ def upsert_credential_override(
             ).fetchone()
             current_password = existing["password_enc"] if existing is not None else ""
             current_key_path = existing["key_path_enc"] if existing is not None else ""
+            # 端口有 DDL 默认 22，所以"没有该列的旧库"在 v7 迁移后也会拿到 22，
+            # 这里只在有值时才写——避免给"占位 None"硬塞 22 把用户输入清空。
+            current_port = existing["port"] if existing is not None else 22
+            new_port = current_port if port is None else port
 
             new_password = _resolve_secret(
                 password,
@@ -804,15 +821,15 @@ def upsert_credential_override(
             if existing is None:
                 conn.execute(
                     "INSERT INTO host_credential_override"
-                    " (scope, ip, username, password_enc, key_path_enc, updated_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?)",
-                    (project_id, ip, username, new_password, new_key_path, ts),
+                    " (scope, ip, username, password_enc, key_path_enc, port, updated_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (project_id, ip, username, new_password, new_key_path, new_port, ts),
                 )
             else:
                 conn.execute(
                     "UPDATE host_credential_override SET username=?, password_enc=?,"
-                    " key_path_enc=?, updated_at=? WHERE scope=? AND ip=?",
-                    (username, new_password, new_key_path, ts, project_id, ip),
+                    " key_path_enc=?, port=?, updated_at=? WHERE scope=? AND ip=?",
+                    (username, new_password, new_key_path, new_port, ts, project_id, ip),
                 )
             row = conn.execute(
                 "SELECT * FROM host_credential_override WHERE scope = ? AND ip = ?",

@@ -55,16 +55,25 @@
     · 用户名 <span class="mono">{{ credential.username }}</span>
     · 密码 {% if credential.has_password %}<span class="ok-text">有</span>{% else %}<span class="muted">无</span>{% endif %}
     · 私钥路径 {% if credential.has_key_path %}<span class="ok-text">有</span>{% else %}<span class="muted">无</span>{% endif %}
+    {# 端口：覆盖生效时显示本机端口（可能不是 22）；项目级默认永远是 22。 #}
+    · 端口 <span class="mono">{{ credential.port or 22 }}</span>
     {% endif %}
   </p>
   <p class="muted">
-    本机覆盖：{% if credential.override_configured %}{{ credential.override_label }}{% if credential.override_readable and credential.override_reason %}<span class="warn-text">（{{ credential.override_reason }}）</span>{% endif %}{% else %}未覆盖（使用项目默认）{% endif %}
+    本机覆盖：{% if credential.override_configured %}{{ credential.override_label }}{% if credential.override_readable and credential.override_reason %}<span class="warn-text">（{{ credential.override_reason }}）</span>{% endif %} · 端口 <span class="mono">{{ credential.override_port or 22 }}</span>{% else %}未覆盖（使用项目默认，端口 22）{% endif %}
   </p>
   {% if can_edit %}
   <form method="post" action="/projects/{{ project.slug }}/monitoring/hosts/{{ asset.ip }}/credential" class="form grid-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="field"><span>SSH 用户名</span>
       <input name="username" value="{{ credential.username }}" autocomplete="off" required></label>
+    <label class="field"><span>SSH 端口（留空 = 保留现有值；1-65535）</span>
+      {# 渲染**覆盖里实际存的端口**：表单只编辑本机覆盖，没覆盖时显示 22。
+         ``override_port`` 来自 `_credential_view`（覆盖行 ``port`` 列）；路由层不会
+         把"项目级默认 22"反射到本机覆盖的输入框——避免误导用户把项目级值复制到这里。 #}
+      <input type="number" name="port" min="1" max="65535" step="1"
+             value="{{ credential.override_port or 22 }}" inputmode="numeric"
+             autocomplete="off"></label>
     <label class="field"><span>SSH 密码（留空 = 不修改）</span>
       <input type="password" name="password" value="" autocomplete="new-password"></label>
     <label class="field"><span>服务端私钥路径（留空 = 不修改）</span>
@@ -78,7 +87,7 @@
               onclick="return confirm('清除本机覆盖后将回退到项目默认凭据，确定吗？');">清除本机覆盖</button>
     </div>
   </form>
-  <p class="muted">主机级覆盖优先于项目默认；只给需要不同账号的机器配覆盖即可。</p>
+  <p class="muted">主机级覆盖优先于项目默认；只给需要不同账号或端口的机器配覆盖即可。</p>
   {% endif %}
 </section>
 

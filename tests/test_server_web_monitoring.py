@@ -1326,15 +1326,154 @@ def test_saving_a_host_override_redirects_and_takes_effect(
     assert row["password_enc"].startswith("v1.")
     assert "HostP@ss123" not in row["password_enc"]
 
-    # 审计只记结构事实：ip + 用户名 + 两个"是否变化"的布尔，**绝不放**密码/密文/路径
+    # 审计只记结构事实：ip + 用户名 + 三个"是否变化"的布尔，**绝不放**密码/密文/路径
     detail = _last_host_override_audit(world["slug"])
     assert detail == {
         "ip": _IP,
         "username": "ops",
         "password_changed": True,
         "key_path_changed": False,
+        # 表单没填端口 → ``port_value is None`` → "没改"
+        "port_changed": False,
     }
     assert "HostP@ss123" not in json.dumps(detail, ensure_ascii=False)
+
+
+def test_saving_a_host_override_with_custom_port_persists_and_renders(
+    server_client, server_admin, world, login
+):
+    """覆盖里**显式设**端口 → 详情页显示该端口，采集器拿到的 ``ssh_port`` 也是它。
+
+    三态语义里端口**永远有值**，不存在"清空"——表单空字符串 / 缺省才走"保留现有值"。
+    """
+    _login(server_client, login)
+    csrf = _csrf(server_client, world["slug"])
+
+    response = server_client.post(
+        _host_credential_url(world["slug"], _IP),
+        data={
+            "action": "save",
+            "username": "ops",
+            "password": "HostP@ss123",
+            "key_path": "",
+            "port": "2222",
+            "csrf_token": csrf,
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+
+    # 落库：端口是**整数**列，原样存
+    conn = db.connect(paths.db_file())
+    row = conn.execute(
+        "SELECT port FROM host_credential_override WHERE scope = ? AND ip = ?",
+        (world["slug"], _IP),
+    ).fetchone()
+    conn.close()
+    assert row["port"] == 2222
+
+    # 详情页：覆盖来源 + 端口渲染
+    page = server_client.get(f"/projects/{world['slug']}/monitoring/hosts/{_IP}")
+    assert page.status_code == 200
+    assert "覆盖（本机）" in page.text
+    assert ">2222<" in page.text  # form input value
+
+    # 审计：port_changed=True
+    detail = _last_host_override_audit(world["slug"])
+    assert detail["port_changed"] is True
+
+
+def test_blank_port_form_field_preserves_existing_value(
+    server_client, server_admin, world, login
+):
+    """表单里**留空**端口 → 现有端口不变（区别于密码的"留空=不变"语义）。"""
+    _login(server_client, login)
+    csrf = _csrf(server_client, world["slug"])
+
+    # 先把端口设到 2222
+    assert server_client.post(
+        _host_credential_url(world["slug"], _IP),
+        data={
+            "action": "save",
+            "username": "ops",
+            "password": "HostP@ss123",
+            "key_path": "",
+            "port": "2222",
+            "csrf_token": csrf,
+        },
+        follow_redirects=False,
+    ).status_code == 303
+
+    # 再提交一次，端口字段**留空**（不传）→ 应当保留 2222
+    csrf = _csrf(server_client, world["slug"])
+    assert server_client.post(
+        _host_credential_url(world["slug"], _IP),
+        data={
+            "action": "save",
+            "username": "ops",
+            "password": "",  # 留空 = 不改密码（既有的"留空=不变"语义保留）
+            "key_path": "",
+            # 不传 ``port``：表单空 → 现有端口保留
+            "csrf_token": csrf,
+        },
+        follow_redirects=False,
+    ).status_code == 303
+
+    conn = db.connect(paths.db_file())
+    row = conn.execute(
+        "SELECT port FROM host_credential_override WHERE scope = ? AND ip = ?",
+        (world["slug"], _IP),
+    ).fetchone()
+    conn.close()
+    assert row["port"] == 2222, "表单空 = 端口保留 2222"
+
+
+def test_port_out_of_range_is_rejected_with_chinese_error(
+    server_client, server_admin, world, login
+):
+    """端口越界（<1 或 >65535）→ 200 重渲染 + 中文错误，库不动。"""
+    _login(server_client, login)
+    csrf = _csrf(server_client, world["slug"])
+
+    # 先建一个有效覆盖，端口 = 22，作为"基准"
+    assert server_client.post(
+        _host_credential_url(world["slug"], _IP),
+        data={
+            "action": "save",
+            "username": "ops",
+            "password": "HostP@ss123",
+            "key_path": "",
+            "port": "22",
+            "csrf_token": csrf,
+        },
+        follow_redirects=False,
+    ).status_code == 303
+
+    # 试图把端口设成 0 → 200 重渲染 + 错误文案
+    csrf = _csrf(server_client, world["slug"])
+    response = server_client.post(
+        _host_credential_url(world["slug"], _IP),
+        data={
+            "action": "save",
+            "username": "ops",
+            "password": "",
+            "key_path": "",
+            "port": "0",
+            "csrf_token": csrf,
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 200, "校验失败应 200 重渲染，不能 303"
+    assert "1-65535" in response.text
+
+    # 端口没被越界值污染
+    conn = db.connect(paths.db_file())
+    row = conn.execute(
+        "SELECT port FROM host_credential_override WHERE scope = ? AND ip = ?",
+        (world["slug"], _IP),
+    ).fetchone()
+    conn.close()
+    assert row["port"] == 22, "越界值不能落库"
 
 
 def test_clearing_a_host_override_falls_back_to_the_project_default(
@@ -1572,7 +1711,7 @@ def test_a_both_cleared_override_is_not_reported_as_an_override(
 
     detail = server_client.get(f"/projects/{world['slug']}/monitoring/hosts/{_IP}")
     assert detail.status_code == 200
-    assert "未覆盖（使用项目默认）" in detail.text
+    assert "未覆盖（使用项目默认，端口 22）" in detail.text
     assert "本机覆盖：未设置" not in detail.text, "行存在但两个字段都空，不许说成'已覆盖但未设置'"
 
 
