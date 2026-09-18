@@ -266,7 +266,8 @@ import pytest
 
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
-pytest.importorskip("openpyxl")
+# ⚠️ **不要**在这里 `importorskip("openpyxl")`：openpyxl 是 Task 7 才加的依赖，模块级 skip 会让
+# Task 3–6 的取数/装配用例**整片被跳过**（看起来全绿，其实一条没跑）。渲染用例自己在用例内 skip。
 
 from iims_server.dao import host_monitor as host_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
@@ -1239,7 +1240,11 @@ def test_template_shape_is_one_sample_row_per_table():
     """模板必须是**清理过**的派生版：每张动态表恰好一行、且样板行是空的。
 
     这条守卫是"清理脚本跑没跑/跑对没有"的唯一自动判据。
+
+    ⚠️ 渲染类用例的 `importorskip("openpyxl")` **放在用例内部**（不要提到模块级）：
+    模块级会让本文件里**取数与装配**的用例一起被跳过。
     """
+    pytest.importorskip("openpyxl")
     from openpyxl import load_workbook
 
     from iims_server.reporter.xlsx_weekly import TEMPLATE_PATH
@@ -1267,6 +1272,7 @@ def _style_key(cell):  # noqa: ANN001, ANN202
 def test_render_weekly_workbook_fills_values_and_clones_the_sample_style(
     server_conn, server_project
 ):
+    pytest.importorskip("openpyxl")
     from io import BytesIO
 
     from openpyxl import load_workbook
@@ -1292,6 +1298,7 @@ def test_render_weekly_workbook_fills_values_and_clones_the_sample_style(
 
 
 def test_render_weekly_workbook_notes_an_empty_project(server_conn, server_project):
+    pytest.importorskip("openpyxl")
     """0 台已启用主机 ⇒ 详情表插一行灰字说明，不留一片空白让人猜。"""
     from io import BytesIO
 
@@ -1306,6 +1313,7 @@ def test_render_weekly_workbook_notes_an_empty_project(server_conn, server_proje
 
 
 def test_render_weekly_workbook_reports_a_missing_template(monkeypatch, tmp_path, server_conn, server_project):
+    pytest.importorskip("openpyxl")
     from iims_server.reporter import xlsx_weekly
 
     monkeypatch.setattr(xlsx_weekly, "TEMPLATE_PATH", tmp_path / "nope.xlsx")
