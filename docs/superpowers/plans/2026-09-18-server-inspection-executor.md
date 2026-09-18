@@ -54,9 +54,11 @@
 ## Task 1: v7 迁移 + `dao/inspection_runs.py`（带 scope-first 守卫）
 
 **Files:**
-- Modify: `iims_server/migrations.py`（追加一个 `Migration(...)` 注册）
+- Modify: `iims_server/migrations.py`（追加一个 `Migration(version=9, ...)` 注册）
 - Create: `iims_server/dao/inspection_runs.py`
 - Test: `tests/test_server_inspection.py`（只覆盖 DAO 部分）
+
+**注意**：仓库当前 `SCHEMA_VERSION = 8`（v8 = `host_credential` 加端口），本设计落地于 **v9**。实施时把 `Migration(9, ...)` 加在元组末尾，`SCHEMA_VERSION` 会自动跟着取 MIGRATIONS 末位。
 
 **架构说明**：DAO 必须放在 `iims_server/dao/`（不是 `iims_server/` 根），这样 `tests/test_server_memberships.py` 的 `pkgutil.iter_modules` 守卫会自动扫到。
 
@@ -102,38 +104,34 @@ def test_inspection_runs_scope_violation_returns_404_for_outsider(
 
 - [ ] **Step 1.2: 跑测试确认失败** —— `pytest tests/test_server_inspection.py -v`，期望 `ImportError: cannot import name 'inspection_runs'`
 
-- [ ] **Step 1.3: 写 v7 迁移** —— 在 `iims_server/migrations.py` 的 `MIGRATIONS` 元组末尾追加：
+- [ ] **Step 1.3: 写 v9 迁移** —— 在 `iims_server/migrations.py` 的 `MIGRATIONS` 元组末尾追加（**当前是 v8**）：
 
 ```python
-Migration(
-    version=7,
-    description="巡检轮次表 inspection_run",
-    up=lambda conn: conn.executescript(
-        """
-        CREATE TABLE inspection_run (
-            id              INTEGER PRIMARY KEY AUTOINCREMENT,
-            project_slug    TEXT    NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
-            kind            TEXT    NOT NULL CHECK(kind IN ('http','db')),
-            triggered_by    TEXT    NOT NULL REFERENCES user(username) ON DELETE RESTRICT,
-            started_at      TEXT    NOT NULL,
-            finished_at     TEXT,
-            status          TEXT    NOT NULL CHECK(status IN (
-                'running','ok','fail','stopped','skipped'
-            )),
-            progress_done   INTEGER NOT NULL DEFAULT 0,
-            progress_total  INTEGER NOT NULL DEFAULT 0,
-            stop_requested  INTEGER NOT NULL DEFAULT 0,
-            report_path     TEXT,
-            skip_reason     TEXT
-        );
-        CREATE INDEX inspection_run_project_idx
-            ON inspection_run(project_slug, started_at DESC);
-        """
-    ),
-)
+_M0009_INSPECTION_RUN = """
+CREATE TABLE IF NOT EXISTS inspection_run (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_slug    TEXT    NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    kind            TEXT    NOT NULL CHECK(kind IN ('http','db')),
+    triggered_by    TEXT    NOT NULL REFERENCES user(username) ON DELETE RESTRICT,
+    started_at      TEXT    NOT NULL,
+    finished_at     TEXT,
+    status          TEXT    NOT NULL CHECK(status IN (
+        'running','ok','fail','stopped','skipped'
+    )),
+    progress_done   INTEGER NOT NULL DEFAULT 0,
+    progress_total  INTEGER NOT NULL DEFAULT 0,
+    stop_requested  INTEGER NOT NULL DEFAULT 0,
+    report_path     TEXT,
+    skip_reason     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_inspection_run_project
+    ON inspection_run(project_slug, started_at DESC);
+"""
 ```
 
-并把 `db.SCHEMA_VERSION` 同步加 1（具体位置：grep 当前值后 +1）。
+并把 `Migration(version=9, name="inspection_run", script=_wrap(9, "inspection_run", _M0009_INSPECTION_RUN))` 加到 `MIGRATIONS` 元组末尾。`SCHEMA_VERSION` 是 `MIGRATIONS[-1].version`，自动 +1，不用手改。
+
+**实际 SQL 用 `_wrap(9, "inspection_run", _M0009_INSPECTION_RUN)`**——`executescript` 不会自动管理事务，所有迁移都通过 `_wrap` 走事务包裹，参考 _M0002–_M0008 现有写法。
 
 - [ ] **Step 1.4: 写 DAO** —— `iims_server/dao/inspection_runs.py`：
 

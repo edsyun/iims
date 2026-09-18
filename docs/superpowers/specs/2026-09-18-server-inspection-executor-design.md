@@ -98,9 +98,9 @@ POST /runs/<run_id>/stop
 
 ---
 
-## 4. 数据模型：v7 迁移 + 新表 `inspection_run`
+## 4. 数据模型：v9 迁移 + 新表 `inspection_run`
 
-迁移位置：`iims_server/migrations.py` 追加 `0007`（沿用既有 `Migration` 框架）。
+迁移位置：`iims_server/migrations.py` 追加 `Migration(version=9, ...)`（沿用既有 `Migration` 框架；当前最新是 v8）。
 
 ```sql
 CREATE TABLE inspection_run (
@@ -475,7 +475,7 @@ iims_server/dao/inspection_runs.py
 
 ## 13. 实施拆分（供 writing-plans 进一步切）
 
-1. v7 迁移 + `dao/inspection_runs.py` + 守卫测试
+1. v9 迁移 + `dao/inspection_runs.py` + 守卫测试
 2. `executor.py` 主体（start_run / request_stop / get_run / _worker + 假 core 注入）
 3. `routes_inspection.py` + 模板（含 JSON 端点）
 4. `project_detail.html` 加两张卡片 + 摘要行
