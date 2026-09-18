@@ -261,3 +261,94 @@ def test_followups_expand_risks_per_host_with_blank_owner_and_status(server_conn
     for row in followups:
         assert row["item"]
         assert row["start"] == "" and row["end"] == "" and row["owner"] == "" and row["status"] == ""
+
+
+_XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def test_template_shape_is_one_sample_row_per_table():
+    """模板必须是**清理过**的派生版：每张动态表恰好一行、且样板行是空的。
+
+    这条守卫是"清理脚本跑没跑/跑对没有"的唯一自动判据。
+
+    ⚠️ 渲染类用例的 `importorskip("openpyxl")` **放在用例内部**（不要提到模块级）：
+    模块级会让本文件里**取数与装配**的用例一起被跳过。
+    """
+    pytest.importorskip("openpyxl")
+    from openpyxl import load_workbook
+
+    from iims_server.reporter.xlsx_weekly import TEMPLATE_PATH
+
+    sheet = load_workbook(TEMPLATE_PATH)["巡检详情"]
+    assert sheet.max_row == 3, f"巡检详情应当只剩 标题+表头+样板 三行，实际 {sheet.max_row}"
+    assert sheet["A3"].value is None and sheet["B3"].value is None
+    summary = load_workbook(TEMPLATE_PATH)["报告摘要"]
+    # 注意顺序是**字符串排序**的结果（不是行号顺序）：'F10:H10' < 'F9:H9'。
+    assert sorted(str(m) for m in summary.merged_cells.ranges) == [
+        "A12:H12", "A13:H13", "A1:H1", "A2:H2", "A4:H4", "A8:H8",
+        "C5:H5", "C6:H6", "F10:H10", "F9:H9",
+    ]
+
+
+def _style_key(cell):  # noqa: ANN001, ANN202
+    return (
+        cell.font.name,
+        cell.font.bold,
+        cell.border.bottom.style,
+        cell.border.top.style,
+        cell.alignment.horizontal,
+    )
+
+
+def test_render_weekly_workbook_fills_values_and_clones_the_sample_style(
+    server_conn, server_project
+):
+    pytest.importorskip("openpyxl")
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    from iims_server.reporter.xlsx_weekly import render_weekly_workbook
+
+    slug = server_project.slug
+    _make_host(server_conn, slug, _IP_A, capacity=0.5, disk=86.0, memory=85.0)
+    _make_host(server_conn, slug, _IP_B, capacity=2.0, disk=82.0, memory=10.0)
+
+    report = _build(server_conn, server_project)
+    book = load_workbook(BytesIO(render_weekly_workbook(report)))
+
+    assert book.sheetnames == ["报告摘要", "巡检详情", "风险预判与建议", "本周处置跟踪"]
+    detail = book["巡检详情"]
+    assert detail["A3"].value == 1 and detail["B3"].value == _IP_A
+    # 「磁盘阈值」列与模板一致，带百分号的**文本**（模板样板值就是 '85%'）。
+    assert detail["L3"].value == "80%" and detail["M3"].value == "高"
+    assert detail["B4"].value == _IP_B and detail["L4"].value == "85%" and detail["M4"].value == "中"
+    assert "内存告警" in detail["N3"].value
+    # 克隆行的样式必须与样板行一致（否则新行是白底无边框）
+    assert _style_key(detail.cell(row=3, column=2)) == _style_key(detail.cell(row=4, column=2))
+    assert _style_key(detail.cell(row=3, column=14)) == _style_key(detail.cell(row=4, column=14))
+
+
+def test_render_weekly_workbook_notes_an_empty_project(server_conn, server_project):
+    pytest.importorskip("openpyxl")
+    """0 台已启用主机 ⇒ 详情表插一行灰字说明，不留一片空白让人猜。"""
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    from iims_server.reporter.xlsx_weekly import render_weekly_workbook
+
+    book = load_workbook(BytesIO(render_weekly_workbook(_build(server_conn, server_project))))
+    detail = book["巡检详情"]
+    assert detail.max_row == 3
+    assert "没有已启用的主机" in str(detail["B3"].value)
+
+
+def test_render_weekly_workbook_reports_a_missing_template(monkeypatch, tmp_path, server_conn, server_project):
+    pytest.importorskip("openpyxl")
+    from iims_server.reporter import xlsx_weekly
+
+    monkeypatch.setattr(xlsx_weekly, "TEMPLATE_PATH", tmp_path / "nope.xlsx")
+    with pytest.raises(xlsx_weekly.WeeklyReportUnavailable) as excinfo:
+        xlsx_weekly.render_weekly_workbook(_build(server_conn, server_project))
+    assert "模板缺失" in str(excinfo.value)

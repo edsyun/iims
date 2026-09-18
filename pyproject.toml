@@ -36,6 +36,8 @@ server = [
     # 主机监控（S5）：SSH 采集 OS 指标。**纯 Python**（依赖 bcrypt/cryptography/pynacl，
     # 其中 cryptography 已在基础依赖里），所以离线闭包只多几个 wheel。
     "paramiko>=3.4",
+    # 周巡检报告（Excel 导出）：纯 Python，只拖 et_xmlfile 一个小包。
+    "openpyxl>=3.1",
 ]
 test = [
     "pytest>=8",
@@ -80,6 +82,8 @@ packages = [
     "static/*",
     "static/**/*",
 ]
+# 周报模板（清理过的派生版）：`docs/` 不进 wheel，所以必须随包分发。
+"iims_server.reporter" = ["templates/*.xlsx"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
