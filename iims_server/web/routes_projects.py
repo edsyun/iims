@@ -31,6 +31,8 @@ import sqlite3
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
 
+from iims.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_verdict
+
 from .. import rbac, secretstore
 from ..dao import audit as audit_dao
 from ..dao import host_monitor as host_dao
@@ -314,9 +316,11 @@ def host_run_summary(run_id: int, *, conn: sqlite3.Connection) -> dict | None:
         return None
 
     def _class(host: dict) -> str:
-        if not host.get("summary"):
+        # 现算结论（`over_threshold` 已不再产出/落库）；红只留给"这台没采到"。
+        kind = host_verdict(host.get("summary")).kind
+        if kind == KIND_UNKNOWN:
             return "fail"
-        return "warn" if host.get("over_threshold") else "ok"
+        return "warn" if kind in (KIND_BAD, KIND_WATCH) else "ok"
 
     counts = {"hosts": len(hosts), "ok": 0, "warn": 0, "short": 0, "never": 0}
     for host in hosts:

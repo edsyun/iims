@@ -1034,3 +1034,51 @@ def test_collect_hosts_does_not_persist_derived_verdict(host_db):
     assert (hosts["warn"], hosts["ok"], hosts["unseen"]) == (1, 0, 0)
     assert set(hosts) >= {"hosts", "total", "ok", "warn", "unseen", "note"}
 
+
+def test_host_card_counts_use_the_tiered_verdict(host_db, monkeypatch):
+    """卡片台数由 `host_verdict` **现算**：有摘但告警的主机不再被判成 "ok"（页面不再偏绿）。
+
+    分档在**这一层**看不见：`_class` 只有 ok/warn/fail 三档，`bad`（<1T 82%）与
+    `watch`（>1T 82%）**都是黄**——真正区分两者的是 `host_verdict().kind`，由
+    `tests/test_core_host_thresholds.py` 钉。（计划 Task 6 初稿在这里断言 `warn == 1`、
+    `ok == 1`，那是把"不再告警"错当成"正常"了，与 Task 4 已修正的口径矛盾。）
+
+    摘要读的是**那一轮的主机快照**，而快照里存的是原始指标摘——结论**现算**，不落库。
+    """
+    from iims_server import executor
+    from iims_server.web.routes_projects import host_run_summary
+
+    conn, project = host_db
+    user = _seed_user(conn, "tiered-card-user")
+    _add_host(conn, project.slug, "10.0.0.1")
+    _add_host(conn, project.slug, "10.0.0.2")
+    _add_host(conn, project.slug, "10.0.0.3")
+    _put_metrics(
+        conn, project.slug, "10.0.0.1",
+        {"disk_capacity_tb": 0.5, "disk_usage": 82.0}, at="2026-09-18T09:00:00+08:00",
+    )
+    _put_metrics(
+        conn, project.slug, "10.0.0.2",
+        {"disk_capacity_tb": 2.0, "disk_usage": 82.0}, at="2026-09-18T09:00:00+08:00",
+    )
+    _put_metrics(
+        conn, project.slug, "10.0.0.3",
+        {"disk_capacity_tb": 0.5, "disk_usage": 50.0}, at="2026-09-18T09:00:00+08:00",
+    )
+
+    monkeypatch.setattr(
+        executor, "_load_items", lambda slug, kind, conn: [] if kind == "db" else [_Target()]
+    )
+    monkeypatch.setattr(executor, "_run_core", _fake_http_engine)
+    # 假采集：这条用例只验"摘要怎么算"，绝不连真 SSH（AGENTS.md §2 第 2 条）。
+    monkeypatch.setattr("iims_server.host_collect.collect_all_hosts", lambda *a, **k: [])
+
+    run_id = executor.start_run(project.slug, "http", user, conn=conn)
+    _wait(executor, run_id, conn)
+
+    summary = host_run_summary(run_id, conn=conn)
+
+    assert summary["hosts"] == 3
+    assert summary["warn"] == 2, summary      # 两台 82% 都是黄（<1T bad / >1T watch）
+    assert summary["ok"] == 1                 # 只有 50% 那台是绿
+
