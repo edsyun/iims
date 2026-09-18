@@ -953,7 +953,8 @@ def _compare_cell_kind(
     - ``disk_usage``：按**该机容量分档**的告警线（>1T→85，其余 80），到线红牌；
     - ``memory_usage``：80 到线红牌（本次新增）；
     - ``inode_usage``：固定 80 黄牌（inode 与容量不是一回事）——inode 只覆盖根分区；
-    - 任一项落在 ``[70, 告警线)`` 之间 → 黄牌（警戒档）。
+    - ``disk_usage`` / ``memory_usage`` 落在 ``[70, 告警线)`` 之间 → 黄牌（警戒档）；
+      ``inode_usage`` **没有警戒档**，与 ``host_verdict``（inode 只有 ≥80 这一条线）同口径。
     """
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return ""
@@ -968,6 +969,11 @@ def _compare_cell_kind(
 
     if value >= line:
         return "warn" if metric == "inode_usage" else "bad"
+    # 警戒档只覆盖磁盘与内存：``host_verdict`` 里 inode 不参与分档（固定 80 一条线），
+    # 列表页 ``_host_status`` 因此不会把 75% 的 inode 变黄——对比页必须与它同口径，
+    # 否则同一台机器在两个页面上一个绿一个黄。
+    if metric == "inode_usage":
+        return ""
     return "warn" if value >= DISK_WATCH_PERCENT else ""
 ```
 
