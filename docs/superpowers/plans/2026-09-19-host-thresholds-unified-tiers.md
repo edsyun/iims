@@ -542,21 +542,25 @@ git commit -m "refactor(collector): 磁盘阈值定义收口到 iims.core.host_t
 - [ ] **Step 1: 写失败测试**（追加到 `tests/test_server_report_merge.py` 末尾）
 
 ```python
-def test_host_row_class_is_tiered_by_disk_capacity():
-    """>1T 主机 82% **不再**黄牌；<1T 主机 82% 仍黄牌；没指标仍是红牌。
+def test_host_row_class_reads_the_verdict_not_a_stored_flag():
+    """配色不再依赖 `over_threshold`（该字段已不再产出/落库），而是**现算** verdict。
 
-    这是本次"全站统一分档"在报告侧的落点：配色不再看 ``over_threshold`` 那个已删除的字段，
-    而是现算 verdict。
+    ⚠️ 行配色只有 ok/warn/fail 三档，所以"分档"在**这一层**的表现是：
+    <1T 82%（告警 bad）与 >1T 82%（警戒 watch）**都是黄**——真正区分两者的是
+    `host_verdict().kind`，由 `tests/test_core_host_thresholds.py` 钉。
+    （计划初稿曾在这里断言 >1T 82% 是 "ok"，那是把"不再告警"错当成"正常"了。）
     """
     from iims.core.report import _host_row_class
 
     def host(capacity, disk):  # noqa: ANN001, ANN202
         return {"summary": {"disk_capacity_tb": capacity, "disk_usage": disk}}
 
-    assert _host_row_class(host(0.5, 82.0)) == "warn"
-    assert _host_row_class(host(2.0, 82.0)) == "ok"
-    assert _host_row_class(host(2.0, 85.0)) == "warn"
-    assert _host_row_class({"summary": {}}) == "fail"
+    assert _host_row_class(host(0.5, 82.0)) == "warn"      # <1T：bad → 黄
+    assert _host_row_class(host(2.0, 82.0)) == "warn"      # >1T：watch → 仍黄
+    assert _host_row_class(host(0.5, 50.0)) == "ok"
+    assert _host_row_class({"summary": {}}) == "fail"      # 没采到 → 红
+    # 旧的 `over_threshold` 字段**不得**再影响配色：没摘就是"未采集" → 红
+    assert _host_row_class({"summary": {}, "over_threshold": "/dev/vdb 90% /"}) == "fail"
 
 
 def test_host_row_class_flags_memory_now():
@@ -569,7 +573,9 @@ def test_host_row_class_flags_memory_now():
 - [ ] **Step 2: 跑测试确认失败**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_report_merge.py -q -k host_row_class`
-Expected: FAIL —— `host(2.0, 82.0)` 现在返回 `"warn"`（旧逻辑只看 `over_threshold`，缺该键时为假 → 其实会返回 `"ok"`；`test_host_row_class_flags_memory_now` 一定失败）
+Expected: FAIL —— 两条都会红：旧逻辑读的是 `over_threshold`（缺该键），所以
+`{"summary": {}, "over_threshold": ...}` 会返回 `"fail"`（碰巧对）但 `host(0.5, 82.0)` 返回 `"ok"`（应为 warn）；
+`test_host_row_class_flags_memory_now` 必然失败（旧逻辑完全不看内存）。
 
 - [ ] **Step 3: 改实现**
 
