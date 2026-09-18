@@ -21,7 +21,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Mapping
 
 __all__ = [
     "MEMORY_WARN_PERCENT",
@@ -29,9 +29,15 @@ __all__ = [
     "DISK_WARN_PERCENT",
     "DISK_LARGE_CAPACITY_TB",
     "DISK_WARN_PERCENT_LARGE",
+    "KIND_OK",
+    "KIND_WATCH",
+    "KIND_BAD",
+    "KIND_UNKNOWN",
+    "HostVerdict",
     "PartitionUsage",
     "disk_warn_percent",
     "parse_partition_lines",
+    "host_verdict",
 ]
 
 #: 内存告警线（百分比）。
@@ -70,6 +76,99 @@ def disk_warn_percent(capacity_tb: Any) -> int:
     return DISK_WARN_PERCENT
 
 
+#: 结论的四种取值（页面的红/黄/绿/灰牌由调用方映射到自己的词表）。
+KIND_OK = "ok"
+KIND_WATCH = "watch"
+KIND_BAD = "bad"
+KIND_UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class HostVerdict:
+    """一台主机的容量结论。
+
+    ``detail`` 列出**全部**命中项（用「；」连接），不做"只报第一条"的截断——排查时缺一条
+    就等于又跑一趟机器。无命中时是空串。
+
+    ``bad`` / ``watch`` 是**结构化**的命中类别（``"memory"`` / ``"disk"`` / ``"inode"``）：
+    周报的「本周建议」要按"命中了哪一项"分派文案，有了它们调用方就不必去 ``detail`` 里
+    找字符串（那等于把阈值规则抄第二遍）。
+    """
+
+    kind: str
+    label: str
+    detail: str = ""
+    bad: tuple[str, ...] = ()
+    watch: tuple[str, ...] = ()
+
+
+def host_verdict(summary: Mapping[str, Any] | None) -> HostVerdict:
+    """一台主机的容量结论（``bad`` > ``watch`` > ``ok``；没指标 = ``unknown``）。
+
+    ``inode_usage`` **不参与分档**：inode 用量与磁盘容量不是一回事，仍用固定的
+    ``DISK_WARN_PERCENT``。``parse_partition_lines`` 的畸形行数**不进结论**——读不懂的行
+    会让一台机器平白变黄，而"有 N 行读不懂"该由报告如实说明（周报的摘要里会写），
+    不该伪装成容量告警。
+
+    ``detail`` 的拼接顺序按**相位号**（内存 → 根分区磁盘 → 分区 → inode）而非严重度：
+    告警与警戒在 ``detail`` 里按相位交错，这是为了让同一台机器在页面、报告与周报里
+    每次都是同一串字节。
+    """
+    if not summary:
+        return HostVerdict(KIND_UNKNOWN, "未采集", "")
+
+    warn_line = float(disk_warn_percent(summary.get("disk_capacity_tb")))
+    memory = _number(summary.get("memory_usage"))
+    disk = _number(summary.get("disk_usage"))
+    inode = _number(summary.get("inode_usage"))
+    usages, _malformed = parse_partition_lines(summary.get("over_80_partitions"))
+
+    # 每条命中按 1-4 的相位号记录，最后统一排序拼接，于是 detail 顺序**固定**为：
+    # 内存 → 根分区磁盘 → 分区（按解析顺序）→ inode（用例会断言这个顺序）。
+    # 相位号是承重的：`test_rebuild_is_byte_identical_to_the_written_file` 要求"落盘那份"
+    # 与"从 DB 重建那份"逐字节一致，任何依赖 dict 顺序的拼接都会让它随机红。
+    hits: list[tuple[str, int, str, str, str]] = []  # (类别, 相位, 类别标签, 说明, 严重度)
+
+    if memory is not None:
+        if memory >= MEMORY_WARN_PERCENT:
+            hits.append(("memory", 1, "内存告警", f"内存 {memory:g}% ≥ {MEMORY_WARN_PERCENT}%", KIND_BAD))
+        elif memory >= DISK_WATCH_PERCENT:
+            hits.append(("memory", 1, "", f"内存 {memory:g}% 已达警戒档（{DISK_WATCH_PERCENT}%）", KIND_WATCH))
+
+    if disk is not None:
+        if disk >= warn_line:
+            hits.append(("disk", 2, "磁盘告警", f"根分区磁盘 {disk:g}% ≥ {warn_line:g}%", KIND_BAD))
+        elif disk >= DISK_WATCH_PERCENT:
+            hits.append(("disk", 2, "", f"根分区磁盘 {disk:g}% 已达警戒档（{DISK_WATCH_PERCENT}%）", KIND_WATCH))
+
+    for usage in usages:
+        if usage.percent >= warn_line:
+            hits.append(
+                ("disk", 3, "磁盘告警", f"分区 {usage.partition} {usage.percent:g}% ≥ {warn_line:g}%", KIND_BAD)
+            )
+
+    if inode is not None and inode >= DISK_WARN_PERCENT:
+        hits.append(("inode", 4, "", f"根分区 inode {inode:g}% ≥ {DISK_WARN_PERCENT}%", KIND_WATCH))
+
+    bad_hits = [hit for hit in hits if hit[4] == KIND_BAD]
+    watch_hits = [hit for hit in hits if hit[4] == KIND_WATCH]
+
+    if not bad_hits and not watch_hits:
+        return HostVerdict(KIND_OK, "正常", "")
+
+    # 拼接顺序按相位号，与命中项的严重度无关（告警与警戒在 detail 里按相位交错）。
+    detail = "；".join(text for _c, _p, _l, text, _s in sorted(hits, key=lambda hit: hit[1]))
+    bad = tuple(dict.fromkeys(category for category, _p, _l, _t, _s in bad_hits))
+    watch = tuple(dict.fromkeys(category for category, _p, _l, _t, _s in watch_hits))
+
+    if bad_hits:
+        # 类别标签（内存告警 / 磁盘告警）去重后取**第一个**当 label。
+        labels = list(dict.fromkeys(label for _c, _p, label, _t, _s in bad_hits))
+        return HostVerdict(KIND_BAD, labels[0], detail, bad, watch)
+
+    return HostVerdict(KIND_WATCH, "inode 偏高" if watch == ("inode",) else "容量警戒", detail, (), watch)
+
+
 @dataclass(frozen=True)
 class PartitionUsage:
     """一个分区的使用率（从 `df` 行里解析出来的）。"""
@@ -86,9 +185,10 @@ def parse_partition_lines(text: Any) -> tuple[list[PartitionUsage], int]:
         /dev/mapper/ubuntu--vg-root 197G 152G 36G 81% /
 
     取使用率的规则是**从左往右第一个以 ``%`` 结尾的字段**，不是 ``parts[-1]``：`df -h` 的
-    末列是**挂载点**，而挂载点还可能含空格（此时 ``parts[-2]`` 也是错的）。分区名取
-    ``parts[0]``。解析不出来的行**计入畸形容数**，绝不猜值——"这一行读不懂"本身是需要
-    被看见的信息。
+    末列是**挂载点**，而挂载点还可能含空格（此时 ``parts[-2]`` 也是错的）。查找**从第二个
+    字段起**，避免把分区名本身当成使用率——退化输入 ``"81%"`` 这种单字段行必须判为畸形。
+    分区名取 ``parts[0]``。解析不出来的行**计入畸形行数**，绝不猜值——"这一行读不懂"本身
+    是需要被看见的信息。
     """
     usages: list[PartitionUsage] = []
     malformed = 0
