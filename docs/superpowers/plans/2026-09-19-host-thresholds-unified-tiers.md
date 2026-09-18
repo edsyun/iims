@@ -391,62 +391,68 @@ class HostVerdict:
 def host_verdict(summary: Mapping[str, Any] | None) -> HostVerdict:
     """一台主机的容量结论（``bad`` > ``watch`` > ``ok``；没指标 = ``unknown``）。
 
+    ⚠️ **本样例曾是错的（已按实测修正）**：早先那版把命中分成 ``bad_hits`` / ``watch_hits``
+    两个列表、`detail` 先拼全部 bad 再拼全部 watch，于是"根分区磁盘落在警戒档"会被排到
+    "某个分区告警"之后，**违反本任务自己的顺序用例**（实测 `assert 35 < 13`）。
+    正确做法是给每条命中记一个**相位号**（内存 1 → 根分区磁盘 2 → 分区 3 → inode 4），
+    最后统一按相位排序拼接 —— 告警与警戒在 `detail` 里**按相位交错**，与严重度无关。
+
     ``inode_usage`` **不参与分档**：inode 用量与磁盘容量不是一回事，仍用固定的
-    ``DISK_WARN_PERCENT``。``parse_partition_lines`` 的畸形容数**不进结论**——读不懂的行
-    会让一台机器平白变黄，而"有 N 行读不懂"该由报告如实说明（周报的摘要里会写），
-    不该伪装成容量告警。
+    ``DISK_WARN_PERCENT``。``parse_partition_lines`` 的畸形行数**不进结论**。
     """
     if not summary:
         return HostVerdict(KIND_UNKNOWN, "未采集", "")
 
-    warn_line = disk_warn_percent(summary.get("disk_capacity_tb"))
+    warn_line = float(disk_warn_percent(summary.get("disk_capacity_tb")))
     memory = _number(summary.get("memory_usage"))
     disk = _number(summary.get("disk_usage"))
     inode = _number(summary.get("inode_usage"))
     usages, _malformed = parse_partition_lines(summary.get("over_80_partitions"))
 
-    # 拼接顺序固定：内存 → 根分区磁盘 → 分区（按解析顺序）→ inode。
-    # 每条命中都带**结构化类别**（memory/disk/inode），供周报按类别分派建议文案。
-    bad_hits: list[tuple[str, str, str]] = []    # (类别, 类别标签, 说明)
-    watch_hits: list[tuple[str, str]] = []       # (类别, 说明)
+    # 每条命中按 1-4 的相位号记录，最后统一排序拼接，于是 detail 顺序**固定**为：
+    # 内存 → 根分区磁盘 → 分区（按解析顺序）→ inode（用例会断言这个顺序）。
+    # 相位号是承重的：`test_rebuild_is_byte_identical_to_the_written_file` 要求"落盘那份"
+    # 与"从 DB 重建那份"逐字节一致，任何依赖 dict 顺序的拼接都会让它随机红。
+    hits: list[tuple[str, int, str, str, str]] = []  # (类别, 相位, 类别标签, 说明, 严重度)
 
     if memory is not None:
         if memory >= MEMORY_WARN_PERCENT:
-            bad_hits.append(("memory", "内存告警", f"内存 {memory:g}% ≥ {MEMORY_WARN_PERCENT}%"))
+            hits.append(("memory", 1, "内存告警", f"内存 {memory:g}% ≥ {MEMORY_WARN_PERCENT}%", KIND_BAD))
         elif memory >= DISK_WATCH_PERCENT:
-            watch_hits.append(("memory", f"内存 {memory:g}% 已达警戒档（{DISK_WATCH_PERCENT}%）"))
+            hits.append(("memory", 1, "", f"内存 {memory:g}% 已达警戒档（{DISK_WATCH_PERCENT}%）", KIND_WATCH))
 
     if disk is not None:
         if disk >= warn_line:
-            bad_hits.append(("disk", "磁盘告警", f"根分区磁盘 {disk:g}% ≥ {warn_line}%"))
+            hits.append(("disk", 2, "磁盘告警", f"根分区磁盘 {disk:g}% ≥ {warn_line:g}%", KIND_BAD))
         elif disk >= DISK_WATCH_PERCENT:
-            watch_hits.append(("disk", f"根分区磁盘 {disk:g}% 已达警戒档（{DISK_WATCH_PERCENT}%）"))
+            hits.append(("disk", 2, "", f"根分区磁盘 {disk:g}% 已达警戒档（{DISK_WATCH_PERCENT}%）", KIND_WATCH))
 
     for usage in usages:
         if usage.percent >= warn_line:
-            bad_hits.append(
-                ("disk", "磁盘告警", f"分区 {usage.partition} {usage.percent:g}% ≥ {warn_line}%")
+            hits.append(
+                ("disk", 3, "磁盘告警", f"分区 {usage.partition} {usage.percent:g}% ≥ {warn_line:g}%", KIND_BAD)
             )
 
     if inode is not None and inode >= DISK_WARN_PERCENT:
-        watch_hits.append(("inode", f"根分区 inode {inode:g}% ≥ {DISK_WARN_PERCENT}%"))
+        hits.append(("inode", 4, "", f"根分区 inode {inode:g}% ≥ {DISK_WARN_PERCENT}%", KIND_WATCH))
+
+    bad_hits = [hit for hit in hits if hit[4] == KIND_BAD]
+    watch_hits = [hit for hit in hits if hit[4] == KIND_WATCH]
+
+    if not bad_hits and not watch_hits:
+        return HostVerdict(KIND_OK, "正常", "")
+
+    # 拼接顺序按相位号，与命中项的严重度无关（告警与警戒在 detail 里按相位交错）。
+    detail = "；".join(text for _c, _p, _l, text, _s in sorted(hits, key=lambda hit: hit[1]))
+    bad = tuple(dict.fromkeys(category for category, _p, _l, _t, _s in bad_hits))
+    watch = tuple(dict.fromkeys(category for category, _p, _l, _t, _s in watch_hits))
 
     if bad_hits:
-        labels: list[str] = []
-        for _category, label, _text in bad_hits:
-            if label not in labels:
-                labels.append(label)
-        bad = tuple(dict.fromkeys(category for category, _label, _text in bad_hits))
-        watch = tuple(dict.fromkeys(category for category, _text in watch_hits))
-        detail = "；".join([text for _c, _l, text in bad_hits] + [text for _c, text in watch_hits])
+        # 类别标签（内存告警 / 磁盘告警）去重后取**第一个**当 label。
+        labels = list(dict.fromkeys(label for _c, _p, label, _t, _s in bad_hits))
         return HostVerdict(KIND_BAD, labels[0], detail, bad, watch)
 
-    if watch_hits:
-        watch = tuple(dict.fromkeys(category for category, _text in watch_hits))
-        detail = "；".join(text for _c, text in watch_hits)
-        return HostVerdict(KIND_WATCH, "inode 偏高" if watch == ("inode",) else "容量警戒", detail, (), watch)
-
-    return HostVerdict(KIND_OK, "正常", "")
+    return HostVerdict(KIND_WATCH, "inode 偏高" if watch == ("inode",) else "容量警戒", detail, (), watch)
 ```
 
 - [ ] **Step 3b: 补两条结构化类别的断言**（追加到同一测试文件）
@@ -469,7 +475,7 @@ def test_verdict_exposes_structured_hit_categories():
 - [ ] **Step 4: 跑测试确认通过**
 
 Run: `.venv311/bin/python -m pytest tests/test_core_host_thresholds.py -q`
-Expected: `17 passed`
+Expected: `16 passed`（Task 1 的 7 条 + 本任务的 9 条）
 
 - [ ] **Step 5: 提交**
 
@@ -1188,6 +1194,28 @@ git commit -m "docs(web): 阈值文案改为分档说明 + 删掉从未被使用
 **Files:**
 - Modify: `AGENTS.md` §4、`docs/dev/testing.md`
 
+- [ ] **Step 0: 把 `host_verdict` 的命中记录换成 `NamedTuple`（评审提的可读性收尾）**
+
+`iims/core/host_thresholds.py` 里现在用 5 元组 + 位置下标（`hit[1]` / `hit[4]`）承载
+「类别 / 相位 / 类别标签 / 说明 / 严重度」，加字段时容易错位。改成：
+
+```python
+class _Hit(NamedTuple):
+    """一条命中：``category`` 结构化类别、``phase`` detail 里的相位（1-4）、
+    ``label`` 类别标签（只有告警才有）、``text`` 说明、``severity`` 是 ``KIND_BAD``/``KIND_WATCH``。"""
+
+    category: str
+    phase: int
+    label: str
+    text: str
+    severity: str
+```
+
+并把 `hits.append((...))` 改成 `hits.append(_Hit(...))`、消费点改成属性访问
+（`hit.severity` / `hit.phase` / `hit.label` / `hit.category` / `hit.text`）。
+**纯重构、零行为变化**：改完必须 `.venv311/bin/python -m pytest tests/test_core_host_thresholds.py -q`
+仍是 `16 passed`。
+
 - [ ] **Step 1: 改 `AGENTS.md` §4**
 
 把「阈值 `HOST_DISK_WARN_PERCENT=80` **只在 `collector/ssh_collector.py` 定义一处**
@@ -1241,4 +1269,5 @@ git commit -m "docs: 阈值唯一来源改指 iims/core/host_thresholds.py（分
 | spec §5 的"分区行无法解析" | Task 9 在 HTML 报告里如实标注（`unparsed` 计数）；周报侧在下一份计划 |
 | spec §6 的测试条目 | `tests/test_core_host_thresholds.py` 新建；既有 3 个文件按 Task 4/5/6/7/8/9 更新 |
 | 有无占位符 | Task 5 Step 1 与 Task 6 Step 1 的两处"按实际名字传/换成实际 slug"是**必须现场核对**的锚点（已给检索线索与判定标准），不是"自行补充实现"；其余步骤都给了完整代码 |
+| 实施后回写 | A2 的代码样例在实施时被发现**违反本任务自己的顺序用例**（`assert 35 < 13`，实测可复现）——已把实测通过的**相位号**版本回写进本文件，并在样例上标明"曾是错的"，避免后续代理照抄旧样例重新引入 |
 | 类型一致性 | `host_verdict` / `HostVerdict` / `disk_warn_percent` / `parse_partition_lines` / `PartitionUsage` / `KIND_*` 全程同名；`_compare_cell_kind` 的第三个参数在 Task 8 定义并被 Task 8 的调用点使用；`_usage_class` 的三参签名在 Task 9 定义并使用 |
