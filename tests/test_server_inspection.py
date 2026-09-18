@@ -967,3 +967,112 @@ def test_run_detail_page_stop_form_carries_non_empty_csrf(
     forms = {a: t for a, t in _forms_with_action(html)}
     assert f"/runs/{run_id}/stop" in forms, f"详情页没有停止表单：{forms}"
     assert forms[f"/runs/{run_id}/stop"], "停止表单的 csrf_token 是空串"
+
+
+# ==================== 回归：数据库巡检的报告必须真渲染出来 ====================
+#
+# 背景（用户实测报"数据库巡检显示异常"）：`_write_report` 把 `DbInspectionReport` 当 HTTP 报告
+# 传给 `core.report.write_html_report` 的第一个位置参数，渲染时抛
+# `AttributeError: 'DbCheck' object has no attribute 'target'` —— 报告根本没写出来，
+# worker 兜底把行标成 `fail`。**只注入假引擎的用例全都看不到**（假引擎返回的是空
+# InspectionReport，渲染得出来），所以下面用**真** DbInspectionReport 走真渲染。
+
+def _db_check(name: str = "DB回归-实例", verdict: str = "ok"):
+    from iims.core.db_models import DbCheck, DbInstance
+
+    instance = DbInstance(
+        name=name, kind="mysql", host="127.0.0.1", port=3306, username="root",
+        password="", database="", timeout_seconds=5.0, enabled=True, note="",
+    )
+    return DbCheck(instance=instance, verdict=verdict, messages=[])
+
+
+def _db_report(checks=None):
+    from datetime import datetime
+
+    from iims.core.db_models import DbInspectionReport
+
+    return DbInspectionReport(
+        started_at=datetime.now().astimezone(),
+        checks=list(checks if checks is not None else [_db_check()]),
+    )
+
+
+def test_write_report_renders_db_checks_section(
+    server_conn, server_project, tmp_path, monkeypatch
+):
+    """`_write_report(..., kind='db')` 必须渲染出数据库分区，且文件名带 `_db_` 标记。
+
+    直接测这个纯函数（不开线程、不打卡片）：它就是那个 AttributeError 的现场。
+    """
+    from iims_server.dao.scope import all_scope  # noqa: F401  （保持与本模块风格一致）
+
+    rel = executor._write_report(_db_report(), server_project.slug, "演示项目", "db")
+    path = paths.data_dir() / rel
+    assert path.is_file(), f"报告没落盘：{path}"
+    html = path.read_text(encoding="utf-8")
+    assert "数据库巡检" in html, "报告里没有数据库分区"
+    # 报告里实例列渲染的是 `app_of(instance.name)`（去掉「系统-」前缀），所以查"实例"而不是全名
+    assert "实例" in html, "报告里没有那台实例"
+    assert "_db_" in path.name, f"DB 报告文件名应带 _db_ 标记（避免与 HTTP 报告同日互相覆盖）：{path.name}"
+    # 文件名必须仍能被 core 的历史报告日期解析认出（前缀型命名）
+    from iims.core.report import report_date_of
+
+    assert report_date_of(path.name) is not None, f"文件名解析不出日期：{path.name}"
+
+
+def test_db_run_report_download_contains_db_section(
+    server_client, route_world, monkeypatch
+):
+    """端到端：DB 轮次跑完 → `status='ok'`（不是 fail）且下载的报告含数据库分区。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [_db_check()])
+    monkeypatch.setattr(
+        executor, "_run_core",
+        lambda kind, items, should_stop, progress=None: _db_report(),
+    )
+    token = _login(server_client, "alice")
+    resp, run_id = _start(server_client, route_world["alpha_slug"], "db", token)
+    assert resp.status_code == 303, resp.text
+
+    payload = _wait_done(server_client, run_id)
+    assert payload["status"] == "ok", f"DB 轮次被兜底成 fail（报告渲染失败？）：{payload}"
+    report = server_client.get(f"/runs/{run_id}/report")
+    assert report.status_code == 200, report.text
+    assert "数据库巡检" in report.text and "实例" in report.text
+
+
+def test_http_and_db_reports_do_not_overwrite_each_other(
+    server_client, route_world, monkeypatch
+):
+    """同一天先跑 DB 再跑 HTTP：两份报告各留各的，互相不覆盖。
+
+    这是"文件名只带项目名 + 日期"会踩的坑：后跑的那轮会把先跑的那份覆盖掉，
+    于是 HTTP 卡片上的「查看报告」链到的是 DB 报告（或反过来）。
+    """
+    monkeypatch.setattr(
+        executor, "_load_items",
+        lambda slug, kind, conn: [] if kind == "http" else [_db_check()],
+    )
+    monkeypatch.setattr(
+        executor, "_run_core",
+        lambda kind, items, should_stop, progress=None: (
+            _db_report() if kind == "db" else _ok_report(items)
+        ),
+    )
+    token = _login(server_client, "alice")
+    slug = route_world["alpha_slug"]
+
+    _, db_run = _start(server_client, slug, "db", token)
+    assert _wait_done(server_client, db_run)["status"] == "ok"
+    _, http_run = _start(server_client, slug, "http", token)
+    assert _wait_done(server_client, http_run)["status"] == "ok"
+
+    db_report = server_client.get(f"/runs/{db_run}/report")
+    http_report = server_client.get(f"/runs/{http_run}/report")
+    assert db_report.status_code == 200 and http_report.status_code == 200
+    assert "数据库巡检" in db_report.text, "DB 轮次的报告丢了（被 HTTP 轮次覆盖？）"
+    assert "数据库巡检" not in http_report.text, "HTTP 轮次的报告里混进了 DB 分区"
+
+    reports_dir = paths.reports_dir() / slug
+    files = sorted(p.name for p in reports_dir.glob("*.html"))
+    assert len(files) >= 2, f"同一天的 HTTP/DB 报告应各留一份，实际只有 {files}"

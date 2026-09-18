@@ -1576,3 +1576,25 @@ git commit -m "docs: 标记 executor 已实现并回修 S3 设计的连接/落�
 
 **给后来者的教训**：单元测试全部注入假引擎 ⇒ 真引擎的接线（`on_progress` / `concurrency` /
 参数名）没有任何用例覆盖。这类"接线"必须由冒烟或一条"用真引擎但没检查项"的用例兜住。
+
+---
+
+## Task 9（新增）：用户实测的两个报告 bug —— ✅ 已修
+
+1. **数据库巡检"一律异常"**：`_write_report` 把 `DbInspectionReport` 当 HTTP 报告传给
+   `core.report.write_html_report(result)` 的**第一个位置参数**，渲染时读 `check.target.name`
+   ⇒ `AttributeError: 'DbCheck' object has no attribute 'target'`，报告写不出来、worker 兜底成
+   `fail`。**只注入假引擎的用例全都看不到**（假引擎返回空 `InspectionReport`，渲染得出来）。
+   修法：照桌面端形状传 `write_html_report(空 HTTP 报告, db_report, …)`；数据库分区由
+   `db_report` 的有无决定（`render_html` 一进来就算 `report.total()`，占位报告不能传 `None`）。
+   验证：起了一台**临时 MySQL 8.4**（`/tmp` 数据目录、127.0.0.1:13306，验完即停即删），
+   真跑一轮 DB 巡检 → `status='ok'`、报告含「数据库巡检」分区与实例行。
+
+2. **同一天 HTTP / DB 报告互相覆盖**：报告文件名只含项目名 + 日期，先跑 DB 再跑 HTTP 时，
+   `/runs/<db_run>/report` 打开的是 HTTP 那份。修法：文件名加类型标记且放在**日期之前**
+   （`<项目名>_db_<日期>.html`，保住 `report_date_of()` 的历史列表识别）。踩坑细节：
+   别拿 `report_filename()` 的结果按 `len(date)` 去切，那个日期段带着 `.html`。
+
+回归用例（都在 `tests/test_server_inspection.py`）：`test_write_report_renders_db_checks_section`
+（真 `DbInspectionReport` 走真渲染）、`test_db_run_report_download_contains_db_section`、
+`test_http_and_db_reports_do_not_overwrite_each_other`。两条坑一并记进 `docs/dev/pitfalls.md` §7.3。

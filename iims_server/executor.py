@@ -29,6 +29,7 @@ from datetime import datetime
 
 from iims.core import db_engine, engine
 from iims.core import report as core_report
+from iims.core.models import InspectionReport
 
 from . import db, paths, secretstore
 from .dao import audit as audit_dao
@@ -214,7 +215,7 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
             _finish(run_id, "stopped", "", conn)
             return
         progress.finish()  # 收尾：把 done 推到最后（见方法说明）
-        rel_path = _write_report(result, slug, _project_name(slug, conn))
+        rel_path = _write_report(result, slug, _project_name(slug, conn), kind)
         verdict = "ok" if result.fail_count() == 0 else "fail"
         _finish(run_id, verdict, rel_path, conn)
     except Exception:  # noqa: BLE001 —— worker 绝不把异常抛出线程之外
@@ -373,12 +374,43 @@ class _Progress:
         self._write(done, total)
 
 
-def _write_report(result, slug: str, project_name: str) -> str:
+def _write_report(result, slug: str, project_name: str, kind: str) -> str:
     """落盘自包含 HTML；返回库里的**相对路径**（数据目录搬家后链接仍有效）。
 
-    文件名与标题都走 `iims.core.report` 的唯一实现（AGENTS.md §5）：
-    ``<项目名>_<当地日>.html``，当天重跑**覆盖同一份**（与桌面端一致）。
+    两条口径（都踩过）：
+
+    1. **DB 报告必须走 ``db_report=`` 参数**：`core.report.render_html` 的两个报告是**两个
+       dataclass**，把 ``DbInspectionReport`` 当成 HTTP 报告传第一个位置参数会抛
+       ``AttributeError: 'DbCheck' object has no attribute 'target'`` —— 症状是"数据库巡检
+       一律异常"（报告根本没写出来，行被兜底成 ``fail``）。桌面端也是
+       ``write_html_report(http_report, db_report, …)`` 这个形状。
+    2. **文件名必须带类型后缀，且**DB 报告的后缀放在**日期之前**：``report_filename`` 只认
+       "最后一个 ``_`` 之后是日期"的命名（`report_date_of` 靠它列历史报告），所以
+       ``<项目名>_db_<日期>.html`` 能被历史列表认出，而 ``<项目名>_<日期>_db.html`` 认不出。
+       不带后缀会让同一天的 HTTP 与 DB 两轮**互相覆盖**（文件名含项目名 + 日期，不含类型）：
+       先跑 DB、再跑 HTTP，DB 的报告就变成了 HTTP 的那份。
     """
+    if kind == "db":
+        # DB 轮次：第一个位置参数必须是**真** InspectionReport（`render_html` 一进来就算
+        # `report.total()/ok_count()/…`，传 None 会 `AttributeError: 'NoneType'`），
+        # 但 HTTP 那部分要**渲染成空**才不误导：传一个 0 条的空 HTTP 报告。
+        # 唯一的"数据库巡检"分区由 `db_report` 的有无决定（`core/report.py`：
+        # `db_checks = db_report.checks if db_report is not None else []`）。
+        empty_http = InspectionReport(started_at=result.started_at)
+        abs_path = core_report.write_html_report(
+            empty_http, result, reports_dir=paths.reports_dir() / slug,
+            project_name=project_name,
+        )
+        date = f"{result.started_at.astimezone():%Y-%m-%d}"
+        # `db_` 后缀放在**日期之前**（见 docstring 第 2 条）。名字**显式拼**而不是切
+        # `report_filename()` 的结果：它的日期段是 `…_<date>.html`（带扩展名），
+        # 按 `len(date)` 去切会把月份切坏（实测得到 `演示项目_2026-db_2026-09-18.html`）。
+        label = core_report.safe_name_component(project_name)
+        target = abs_path.with_name(f"{label}_db_{date}.html" if label else f"db_{date}.html")
+        if target != abs_path:
+            abs_path.replace(target)   # 改名，避免留下一个"被覆盖过的"中间文件
+        return f"reports/{slug}/{target.name}"
+
     abs_path = core_report.write_html_report(
         result, reports_dir=paths.reports_dir() / slug, project_name=project_name,
     )
