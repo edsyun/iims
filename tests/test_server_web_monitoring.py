@@ -2678,11 +2678,18 @@ def test_monitoring_report_shows_the_partition_percent_not_the_mount_point():
         ],
     )
     assert "81%" in html
-    assert ">/>" not in html, "又把挂载点当使用率了"
+    # 精确断言：直接把 usage 片段取出来比对。旧 bug（把挂载点当使用率）会得到 ['/%']，
+    # 而 `assert ">/>" not in html` 打不中它（旧实现输出的是 `<span class="usage">/%</span>`）。
+    usage_spans = re.findall(r'<span class="usage">([^<]*)</span>', html)
+    assert usage_spans == ["81%"], f"分区使用率片段不对（旧 bug 会得到 ['/%']）：{usage_spans}"
 
 
 def test_monitoring_report_usage_class_is_tiered():
-    """按各自口径上色：**到本机告警线 → 红（fail）**、70% 起 → 琥珀（warn）、否则青（ok）。"""
+    """统一规则：**单指标颜色 = `host_verdict` 对该指标的定级**（bad→红、watch→琥珀、ok→青）。
+
+    于是到线是 ``bad`` 级的内存/磁盘 → 红（``fail``）；inode 到线只是 ``watch`` 级
+    （`host_verdict` 从不因它把整机判 bad）→ 琥珀（``warn``）；内存/磁盘的 [70, 告警线) → ``warn``。
+    """
     from iims_server.reporter.html_report import _usage_class
 
     assert _usage_class("memory_usage", 85.0, {}) == "fail"       # 到内存告警线（80）
@@ -2690,5 +2697,6 @@ def test_monitoring_report_usage_class_is_tiered():
     assert _usage_class("disk_usage", 82.0, {"disk_capacity_tb": 0.5}) == "fail"   # <1T 到线
     assert _usage_class("disk_usage", 82.0, {"disk_capacity_tb": 2.0}) == "warn"   # >1T 未到 85
     assert _usage_class("disk_usage", 92.0, {"disk_capacity_tb": 2.0}) == "fail"
-    assert _usage_class("inode_usage", 85.0, {}) == "fail"        # inode 固定 80
+    assert _usage_class("inode_usage", 85.0, {}) == "warn"        # inode 到线是**警戒级**（与 host_verdict 一致）
+    assert _usage_class("inode_usage", 70.0, {}) == "ok"          # inode 没有 70% 警戒档
     assert _usage_class("cpu_usage", 99.0, {}) == "ok"            # CPU 不是容量指标

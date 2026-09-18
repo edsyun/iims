@@ -401,20 +401,25 @@ def _metric_row(label: str, value: str, status_class: str = "") -> str:
 
 
 def _usage_class(metric: str, usage: float, summary: Mapping[str, Any]) -> str:
-    """单个使用率指标的样式类（红 = 到本机告警线，琥珀 = 警戒档，青 = 正常）。
+    """单个使用率指标的样式类：**与 `host_verdict` 对该指标的定级一致**。
 
-    判据全部来自 ``host_thresholds``（全站唯一来源）。此前这里写死了 90/80 两档，与页面、
-    采集命令各说各话；而且 `cpu_usage` 也会被它染红——CPU 不是容量指标，本函数对它一律
-    返回 ``ok``。``inode_usage`` 与容量无关，固定用 ``DISK_WARN_PERCENT``。
+    - 到线即 ``bad`` 级的指标（``memory_usage`` / ``disk_usage``）→ ``fail``（红）；
+    - 到线只到 ``watch`` 级的指标（``inode_usage``，`host_verdict` 从不因它把整机判 bad）→ ``warn``（琥珀）；
+    - 内存/磁盘的 ``[70, 告警线)`` 警戒档 → ``warn``；
+    - ``inode_usage`` **没有** 70% 警戒档（与 `host_verdict`、列表页、对比页同口径）；
+    - ``cpu_usage`` 等非容量指标一律 ``ok``（CPU 不是容量指标，此前它也会被染红）。
     """
     if metric == "memory_usage":
-        line = MEMORY_WARN_PERCENT
+        line, severe = MEMORY_WARN_PERCENT, True
     elif metric == "disk_usage":
-        line = disk_warn_percent(summary.get("disk_capacity_tb"))
+        line, severe = disk_warn_percent(summary.get("disk_capacity_tb")), True
     elif metric == "inode_usage":
-        line = DISK_WARN_PERCENT
+        line, severe = DISK_WARN_PERCENT, False
     else:
         return "ok"
+
     if usage >= line:
-        return "fail"
+        return "fail" if severe else "warn"
+    if not severe:
+        return "ok"
     return "warn" if usage >= DISK_WATCH_PERCENT else "ok"
