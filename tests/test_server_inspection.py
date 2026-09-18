@@ -225,6 +225,7 @@ def test_inspection_runs_stuck_listing_and_mark_orphan(
 #   否则 ``triggered_by`` 的外键会直接把 INSERT 拒掉。
 # - **绝不**发真实网络/数据库请求：core 引擎与检查项装载都被 monkeypatch 换成假实现。
 
+import re
 import threading
 import time
 
@@ -888,3 +889,81 @@ def test_project_detail_shows_latest_run_summary(
     html = server_client.get(f"/projects/{route_world['alpha_slug']}").text
     assert "上次：" in html
     assert f"/runs/{run_id}/report" in html
+
+
+# ==================== 回归：页面渲染出来的表单必须带**非空** csrf ====================
+#
+# 为什么单独立一组：`/projects/{id}/inspect/*` 的卡片是**宏**渲染的，而
+# `{% from "…" import … %}`（默认不带 `with context`）导入的宏**看不到调用方上下文** ——
+# 宏体里直接写 `{{ csrf_token }}` 会静默渲染成空串，提交时得到
+# `{"detail":"表单已过期，请刷新页面重试"}`。上面那些"从 /me 取 token 再 POST"的用例
+# **抓不到**这个问题（它们验证的是路由的 CSRF 校验，不是**页面渲染出来的表单**）。
+# 下面的用例一律用"页面里那个表单自己带的 token"去提交。
+
+_CSRF_INPUT_RE = re.compile(r'name="csrf_token" value="([^"]*)"')
+
+
+def _forms_with_action(html: str) -> list[tuple[str, str]]:
+    """页面里每个 ``<form method="post">`` 的 ``(action, 该表单的 csrf_token)``。"""
+    return [
+        (action, (_CSRF_INPUT_RE.search(body).group(1) if _CSRF_INPUT_RE.search(body) else ""))
+        for action, body in re.findall(
+            r'<form method="post" action="([^"]*)"[^>]*>(.*?)</form>', html, re.S
+        )
+    ]
+
+
+def test_project_page_forms_carry_non_empty_csrf(server_client, route_world):
+    """项目详情页每个 POST 表单都带非空 csrf（宏渲染的巡检卡片最容易漏）。"""
+    _login(server_client, "alice")
+    html = server_client.get(f"/projects/{route_world['alpha_slug']}").text
+
+    forms = _forms_with_action(html)
+    assert len(forms) >= 2, f"项目页应当至少有 2 个 POST 表单，实际 {forms}"
+    empty = [action for action, token in forms if not token]
+    assert not empty, f"这些表单的 csrf_token 渲染成了空串（提交必然 400）：{empty}"
+
+    # 巡检卡片那两条必须在，且 token 非空
+    inspect_forms = {a: t for a, t in forms if "/inspect/" in a}
+    assert set(inspect_forms) == {
+        f"/projects/{route_world['alpha_slug']}/inspect/http",
+        f"/projects/{route_world['alpha_slug']}/inspect/db",
+    }, f"巡检卡片表单缺失：{forms}"
+    assert all(inspect_forms.values()), f"巡检表单 csrf 为空：{inspect_forms}"
+
+
+def test_inspect_form_token_from_the_page_actually_works(
+    server_client, route_world, monkeypatch
+):
+    """**端到端**：用页面里那个表单自己的 token 提交 → 303（而不是 400）。
+
+    这条是上面那个 bug 的回归钉：宏里 `{{ csrf_token }}` 渲染成空串时，本用例红，
+    而"从 /me 取 token"的用例仍绿。
+    """
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    _login(server_client, "alice")
+    html = server_client.get(f"/projects/{route_world['alpha_slug']}").text
+    page_token = dict(_forms_with_action(html))[
+        f"/projects/{route_world['alpha_slug']}/inspect/http"
+    ]
+
+    resp = server_client.post(
+        f"/projects/{route_world['alpha_slug']}/inspect/http",
+        data={"csrf_token": page_token},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, f"页面表单的 token 不生效：{resp.status_code} {resp.text[:120]}"
+
+
+def test_run_detail_page_stop_form_carries_non_empty_csrf(
+    server_client, route_world, monkeypatch
+):
+    """轮次详情页的「停止」表单也带非空 csrf（`running` 时才渲染）。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    _login(server_client, "alice")
+    run_id = _seed_run(route_world["alpha_slug"], "alice", status="running")
+
+    html = server_client.get(f"/runs/{run_id}").text
+    forms = {a: t for a, t in _forms_with_action(html)}
+    assert f"/runs/{run_id}/stop" in forms, f"详情页没有停止表单：{forms}"
+    assert forms[f"/runs/{run_id}/stop"], "停止表单的 csrf_token 是空串"

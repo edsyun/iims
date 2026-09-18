@@ -129,3 +129,11 @@
 > host key）。内网运维工具没有分发 known_hosts 的现实途径，换 `RejectPolicy` 会让"新加一台
 > 机器"永远连不上；代价是首次连接不防中间人。改这条之前先想清楚这两面。
 
+### 7.3 S3 巡检执行器真实踩到的两条（2026-09-18）
+
+| 坑 | 后果 | 正确做法 |
+| --- | --- | --- |
+| `{% from "x.html" import macro %}` 导入的宏里直接读**调用方上下文的变量**（`{{ csrf_token }}`） | **没有 `with context` 的导入宏看不到调用方上下文**，该变量是 `Undefined` ⇒ 静默渲染成**空串**。实测：项目页两张巡检卡片渲染出 `<input name="csrf_token" value="">`，一点按钮就是 `{"detail":"表单已过期，请刷新页面重试"}`；同一页面上"直接写在模板里"的表单却完全正常（所以肉眼看页面看不出差别） | 宏要用的东西**一律当参数显式传进去**（`inspect_card(..., csrf_token)`）；确实需要整个上下文才写 `{% from … import … with context %}`。守卫：`tests/test_server_inspection.py::test_project_page_forms_carry_non_empty_csrf` + `test_inspect_form_token_from_the_page_actually_works`（用**页面里那个表单自己的 token**提交，而不是从 `/me` 另取一个）+ 冒烟的同名检查 |
+| 以为"注入了假引擎"就能覆盖执行器的接线 | `_run_core` 漏传 `on_progress` ⇒ `progress_total` 永远是 0、页面进度条是死的。**1690 条测试全绿**，因为所有用例都 monkeypatch 掉了 `_run_core`，真引擎的接线（`should_stop` / `on_progress` / 参数名）没有一条用例走到 | 单元测试必注入假引擎（AGENTS.md §2 第 2 条），所以**接线本身**要由别的层兜住：端到端冒烟（`scripts/smoke_server.py` 跑到"轮次跑完 + total 非零"）或用"真引擎 + 空项目"的用例。看到"注入点全绿"先问一句：**真实现在这条路径上跑过吗？** |
+
+

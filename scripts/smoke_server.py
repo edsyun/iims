@@ -596,7 +596,20 @@ def _http_checks(base: str, tmp_path: Path) -> None:
     # **不连真实目标**：本冒烟的项目里没有任何检查项/数据库实例，所以执行器加载到空列表、
     # 立刻产出一份 total=0 的自包含报告（真 HTTP、真线程、真落盘，但不发任何外部请求）。
     # 这也顺带验证了空项目的语义：**仍有报告**，不是"ok + 空路径"。
-    inspect_token = _csrf_from(session.get(f"{base}/projects/{project_slug}", timeout=5).text)
+    # 取的是**项目页那个巡检表单自己带的** token（等价于用户在浏览器里点按钮），
+    # 不是从 /me 另取一个——后者会让"卡片渲染成空 token"这类缺陷从冒烟里溜过去。
+    project_page = session.get(f"{base}/projects/{project_slug}", timeout=5)
+    inspect_form = re.search(
+        rf'<form method="post" action="/projects/{re.escape(project_slug)}/inspect/http"[^>]*>(.*?)</form>',
+        project_page.text,
+        re.S,
+    )
+    inspect_token = _csrf_from(inspect_form.group(1)) if inspect_form else ""
+    check(
+        "项目页巡检卡片带非空 csrf_token（否则点击必然 400）",
+        bool(inspect_token),
+        "卡片表单里没有 csrf_token 隐藏域（宏/上下文作用域问题？）",
+    )
     started = session.post(
         f"{base}/projects/{project_slug}/inspect/http",
         data={"csrf_token": inspect_token},

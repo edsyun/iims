@@ -24,9 +24,9 @@
 {# S3 巡检：两张卡片放在「概览」之后——它是项目页的主操作。与其它卡片保持**平级兄弟关系**
    （不嵌套 <form>，由 test_no_page_nests_forms 的长效扫描守着）。 #}
 {{ inspect_card('http', 'HTTP 巡检', '/projects/' ~ project.slug ~ '/inspect/http',
-                latest_http_run, can_run) }}
+                latest_http_run, can_run, csrf_token) }}
 {{ inspect_card('db', '数据库巡检', '/projects/' ~ project.slug ~ '/inspect/db',
-                latest_db_run, can_run) }}
+                latest_db_run, can_run, csrf_token) }}
 
 <section class="card">
   <h2>元数据</h2>

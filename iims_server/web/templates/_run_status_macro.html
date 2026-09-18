@@ -1,7 +1,10 @@
 {# 项目详情页的巡检卡片片段：HTTP 与数据库两条完全同构，只有文案/端点/latest 不同。
    刻意用 macro 而不是 `{% include %}` + 外层 `{% set %}`：include 的 set 会漏进调用方作用域，
    两个卡片用同一组变量名时会互相覆盖。 #}
-{% macro inspect_card(kind, label, endpoint, latest, can_run) %}
+{# ⚠️ `csrf_token` **必须显式当参数传进来**：`{% from "…" import … %}`（没有 `with context`）
+   导入的宏**看不到调用方的上下文**——宏体里直接写 `{{ csrf_token }}` 会静默渲染成空串，
+   表单提交时拿到 `{"detail":"表单已过期，请刷新页面重试"}`（实测踩到）。 #}
+{% macro inspect_card(kind, label, endpoint, latest, can_run, csrf_token) %}
 <section class="card">
   <h2>{{ label }}</h2>
   <p class="muted">对项目下全部检查项跑一轮巡检（停用的项跳过，但会出现在报告里）。</p>
