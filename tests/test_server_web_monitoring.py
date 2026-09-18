@@ -2684,6 +2684,32 @@ def test_monitoring_report_shows_the_partition_percent_not_the_mount_point():
     assert usage_spans == ["81%"], f"分区使用率片段不对（旧 bug 会得到 ['/%']）：{usage_spans}"
 
 
+def test_monitoring_report_does_not_alert_on_a_partition_below_the_tiered_line():
+    """>1T 主机的 82% 非根分区**不该**出现在"异常分区告警"里（与 host_verdict 同口径）。
+
+    回归：曾把固定 >80 的原始清单原样列为异常，于是同一台机器页面说正常、报告说异常。
+    """
+    import re
+
+    from iims_server.reporter.html_report import generate_monitoring_report
+
+    html = generate_monitoring_report(
+        "演示项目",
+        [
+            {
+                "asset": {"ip": _IP, "type": "应用服务器", "environment": "腾讯云", "notes": ""},
+                "summary": {
+                    "disk_capacity_tb": 2.0,
+                    "disk_usage": 10.0,
+                    "over_80_partitions": "/dev/vdb 40G 36G 2G 82% /data",
+                },
+            }
+        ],
+    )
+    assert re.findall(r'<span class="usage">([^<]*)</span>', html) == []
+    assert "异常分区告警" not in html, "不该为警戒档的分区出告警段"
+
+
 def test_monitoring_report_usage_class_is_tiered():
     """统一规则：**单指标颜色 = `host_verdict` 对该指标的定级**（bad→红、watch→琥珀、ok→青）。
 

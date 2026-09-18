@@ -370,9 +370,16 @@ def _generate_partition_alerts(host_summaries: list[dict[str, Any]]) -> str:
     for hs in host_summaries:
         summary = hs.get("summary", {})
         ip = hs["asset"]["ip"]
+        # 采集层的 `over_80_partitions` 是按**固定 80%** 线挑出来的原始清单（语义不许改），
+        # 这里必须按**该主机的分档线**再过滤一次：否则 >1T 主机的 80~84% 会在监控页徽标是
+        # 「正常」、在报告里却被列成「异常分区」——同一台机器两处结论打架。
+        line = disk_warn_percent(summary.get("disk_capacity_tb"))
         usages, malformed = parse_partition_lines(summary.get("over_80_partitions"))
         unparsed += malformed
         for usage in usages:
+            if usage.percent < line:
+                # >1T 主机的 80~84% 是"警戒档"，不是异常（与 host_verdict 同口径）
+                continue
             alerts.append(f"""
                     <li class="alert-item">
                         <span class="ip">{ip}</span>
