@@ -203,7 +203,12 @@ def download_archived_report(
         target,
         media_type="text/html",
         headers={"content-disposition": (
-            f'attachment; filename="{ascii_name}"; filename*=UTF-8''{quote(target.name)}'
+            # ⚠️ 这一行**必须**拆成两段、第二段用双引号：单引号里连着写 `UTF-8''{...}` 时，
+            # 那对空引号会**终止并重启**字符串字面量，`{quote(...)}` 于是落在**非 f** 的片段里
+            # 被字面发出（实测响应头是 `filename*=UTF-8{quote(target.name)}`，中文名因此退化成
+            # ASCII 兜底）。轮次报告那条一直是对的，就是因为它拆成了两段。
+            f'attachment; filename="{ascii_name}"; '
+            f"filename*=UTF-8''{quote(target.name)}"
         )},
     )
     if inline:

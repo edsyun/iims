@@ -207,6 +207,29 @@ def test_archived_report_inline_and_preview_page(
     assert "allow-scripts" not in page.text
 
 
+def test_archived_report_download_keeps_the_rfc5987_chinese_filename(
+    server_client, server_project, server_admin
+):
+    """归档报告**下载**的 `filename*` 必须是百分号编码的真名，不能是字面量 `{quote(...)}`。
+
+    回归：那行 f-string 用单引号包裹却含 `''` ⇒ 字符串被截断，`{quote(target.name)}` 落在
+    非 f 片段里被**字面**发出（响应头实测 `filename*=UTF-8{quote(target.name)}`），
+    中文文件名因此静默退化成 ASCII 兜底。
+    """
+    from urllib.parse import quote
+
+    _login(server_client)
+    name = "中文名_2026-09-15.html"
+    _write_report_file(server_project.slug, name)
+
+    response = server_client.get(f"/projects/{server_project.slug}/reports/{quote(name)}")
+
+    disposition = response.headers["content-disposition"]
+    assert disposition.startswith("attachment;"), disposition
+    assert f"filename*=UTF-8''{quote(name)}" in disposition, disposition
+    assert "{quote(" not in disposition, f"f-string 又被空引号截断了：{disposition}"
+
+
 def test_archived_report_preview_refuses_escaping_paths(
     server_client, server_project, server_admin
 ):
