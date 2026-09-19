@@ -863,6 +863,9 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     # Task 3：归档报告与主机监控报告的预览页（同一套 `report_preview.html` 外壳）。
     ("report_preview_archived", "/projects/{slug}/reports/{filename}/preview"),
     ("report_preview_monitoring", "/projects/{slug}/monitoring/report/preview"),
+    # Task 4：周报（xlsx）预览页——**外壳 + 服务端转出的表格**（浏览器不能原生渲染 xlsx，
+    # 所以这个页面没有 iframe，字节就是它自己发的）。
+    ("report_preview_weekly", "/projects/{slug}/monitoring/weekly-report/preview"),
 )
 
 #: 第 4 条扫描清单**显式豁免**的页面（键是 :func:`_canonical_route` 后的路径）。
@@ -908,8 +911,8 @@ def test_page_scan_list_covers_every_rendering_get_route():
 
     三条断言：
 
-    1. 派生集合非空（实测 **30** 条：home 3 + auth 1 + admin 3 + bundle 2 + projects 2 +
-       targets 3 + instances 3 + 主机监控 8 + S3 巡检轮次 2 + S5 历史报告 3），防止 glob/AST
+    1. 派生集合非空（实测 **31** 条：home 3 + auth 1 + admin 3 + bundle 2 + projects 2 +
+       targets 3 + instances 3 + 主机监控 9 + S3 巡检轮次 2 + S5 历史报告 3），防止 glob/AST
        失效导致"扫到 0 条也全绿"；
     2. **派生 ⊆ 清单 ∪ 豁免**：少一条（且没登记豁免）就红；
     3. **清单 ⊆ 派生**：清单里写了源码中不存在的页面（拼错路径、页面已删）也红——两个方向
@@ -980,10 +983,10 @@ def test_no_response_body_ever_contains_a_secret(
     ]
 
     pages = _all_get_pages(secret_world, import_token)
-    # 非空跑护栏：清单实测 29 条（派生 30 条 − 豁免的 /login），探针两路都非空。
+    # 非空跑护栏：清单实测 30 条（派生 31 条 − 豁免的 /login），探针两路都非空。
     # S3 起 +1（`run_detail`）、S5 收尾 +2（历史报告列表 + 下载）、周报 +1（下载 xlsx）、
-    # 报告预览 +3（轮次 / 归档 / 监控），都要过密文扫描。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 29, f"页面清单只有 {len(pages)} 条：{pages}"
+    # 报告预览 +3（轮次 / 归档 / 监控）、周报预览 +1（xlsx→表格），都要过密文扫描。
+    assert len(pages) == len(_PAGE_TEMPLATES) == 30, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"
@@ -1540,6 +1543,13 @@ _PAGES_EXCEPTIONS = {
         "``?inline=1`` 请求发出去、在那边记 ``preview_report``）；没有任何 ``<form>``，所以不进 "
         "PAGES；它在第 4 条的密文扫描里由 ``_PAGE_TEMPLATES`` 覆盖，行为由 "
         "tests/test_server_report_preview.py 覆盖。"
+    ),
+    _canonical_route("/projects/{project_id}/monitoring/weekly-report/preview"): (
+        "周报预览页是**外壳 + 服务端转出的表格**（xlsx 浏览器不能原生渲染）：既没有 ``<iframe>`` "
+        "也**没有** ``<form>``，所以不进 PAGES（那张表是「会渲染 form 的页面」清单）；与另外三个"
+        "预览页的关键差别是**它自己写 ``preview_weekly_report`` 审计**——表格就是它渲染的，"
+        "没有第二次请求可挂（同一次浏览只留一条审计）。它在第 4 条的密文扫描里由 "
+        "``_PAGE_TEMPLATES`` 覆盖，行为由 tests/test_server_report_preview.py 覆盖。"
     ),
 }
 

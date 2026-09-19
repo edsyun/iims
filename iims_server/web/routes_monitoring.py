@@ -2091,3 +2091,62 @@ def export_weekly_report(
         f"filename*=UTF-8''{quote(filename)}"
     )
     return response
+
+
+@router.get(
+    "/projects/{project_id}/monitoring/weekly-report/preview", dependencies=_REQUIRE_VIEW
+)
+def preview_weekly_report(
+    request: Request,
+    project_id: str,
+    week: str = Query(""),
+    user: User = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    scope: Scope = Depends(deps.get_scope),
+):
+    """周报的**管理端预览页**：服务端把 xlsx 转成表格（浏览器不能原生渲染 xlsx）。
+
+    这是四个预览页里**唯一自己写审计**的一个（`preview_weekly_report`）：表格是它渲染的，
+    没有第二次请求；另外三个 HTML 预览页只是外壳，字节由 iframe 那次 `?inline=1` 发出去、
+    由那边记 `preview_report`——**同一次浏览只留一条审计**。
+    """
+    from ..reporter.xlsx_preview import workbook_to_sheets
+    from ..reporter.xlsx_weekly import WeeklyReportUnavailable, render_weekly_workbook
+    from ..weekly_report import build_weekly_report, resolve_week
+
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    window = resolve_week(week or None)
+    report = build_weekly_report(scope, conn, project, window=window)
+    try:
+        sheets = workbook_to_sheets(render_weekly_workbook(report))
+    except WeeklyReportUnavailable as exc:
+        _logger.exception("周报预览生成失败：%s", exc)
+        return PlainTextResponse(str(exc), status_code=500)
+
+    audit_dao.record(
+        conn,
+        action="preview_weekly_report",
+        user_id=user.id,
+        object_type="project",
+        object_id=project.slug,
+        project_id=project.slug,
+        detail={"week": window.label, "hosts": len(report.hosts)},
+        ip=deps.client_ip(request),
+    )
+    download = f"/projects/{project.slug}/monitoring/weekly-report"
+    if week:
+        download = f"{download}?week={quote(week)}"
+    return render(
+        request,
+        "report_preview.html",
+        active="projects",
+        title=f"报告预览 · 周巡检报告 · {project.name}",
+        meta=[("项目", project.name), ("报告周期", window.label), ("纳入主机", f"{len(report.hosts)} 台")],
+        sheets=sheets,
+        download_url=download,
+        back_url=f"/projects/{project.slug}/monitoring",
+        note="近似预览：不还原颜色、数字格式与换行；正式填报请下载 xlsx。",
+    )

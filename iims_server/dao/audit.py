@@ -114,6 +114,10 @@ ACTION_LABELS: dict[str, str] = {
     # 报告**预览**（`routes_inspection.py` 的三个 `?inline=1` 内容路由）。与下载分开记：
     # 下载/预览各自的审计只写一条（`audit_report_read` 的 if/else）。
     "preview_report": "预览报告",
+    # 周报预览（`routes_monitoring.py::preview_weekly_report`）：xlsx 由**本页**转成表格，
+    # 没有第二次请求可挂审计（另外三个 HTML 预览页的字节由 iframe 那次 `?inline=1` 发出、
+    # 在那边记 `preview_report`），所以这条是唯一由预览页自己写的审计。
+    "preview_weekly_report": "预览周报",
     # 周巡检报告下载（`routes_monitoring.py::export_weekly_report`）：`detail` 只记周区间与
     # 已启用主机台数，**不记 IP 明细**（`test_server_audit_secrets.py` 的口径）。
     "download_weekly_report": "下载周巡检报告",

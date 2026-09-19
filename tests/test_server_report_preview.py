@@ -4,7 +4,8 @@
 分四块钉：
 1. **转换契约**（`workbook_to_sheets`：合并区 → rowspan/colspan、表头数据驱动、空行不渲染）；
 2. **内容服务**（`?inline=1` → inline + CSP；不带参数 → 逐字仍是 attachment）；
-3. **预览页**（四个页面 200、外壳正确、iframe 必须带 sandbox）；
+3. **预览页**（四个页面 200、外壳正确；三个 HTML 预览页的 iframe 必须带 sandbox，
+   周报是服务端转出的表格、**没有** iframe）；
 4. **审计与权限**（预览写 preview_*、下载写 download_*、两者不同时出现；越权 404）。
 """
 
@@ -254,3 +255,39 @@ def test_monitoring_report_inline_and_preview_page(
     assert page.status_code == 200, page.text
     assert f"/projects/{server_project.slug}/monitoring/report?inline=1" in page.text
     assert re.search(r"<iframe[^>]*\bsandbox\b", page.text)
+
+
+# ==================== Task 4：周报（xlsx）的服务端表格预览 ====================
+
+
+def test_weekly_report_preview_renders_tables(
+    server_client, server_conn, server_project, server_admin
+):
+    _login(server_client)
+
+    page = server_client.get(f"/projects/{server_project.slug}/monitoring/weekly-report/preview")
+
+    assert page.status_code == 200, page.text
+    for name in ("报告摘要", "巡检详情", "风险预判与建议", "本周处置跟踪"):
+        assert name in page.text, f"预览页缺少「{name}」表"
+    assert "近似预览" in page.text, "必须写明这是近似预览"
+    assert "colspan" in page.text, "合并单元格没有被还原（A1:H1 那种大标题）"
+    assert f"/projects/{server_project.slug}/monitoring/weekly-report" in page.text, "要有下载入口"
+    assert "sandbox" not in page.text, "周报是服务端转的表格，不该有 iframe"
+
+
+def test_weekly_report_preview_passes_the_week_through_and_is_audited(
+    server_client, server_conn, server_project, server_admin
+):
+    _login(server_client)
+
+    page = server_client.get(
+        f"/projects/{server_project.slug}/monitoring/weekly-report/preview?week=2026-09-09"
+    )
+
+    assert page.status_code == 200
+    assert "2026-09-07 ~ 2026-09-13" in page.text, "元信息要写出解析后的具体区间"
+    assert "week=2026-09-09" in page.text, "下载链接要带上同一个 week"
+    assert _audit_rows(server_conn, "preview_weekly_report") == [
+        {"week": "2026-09-07 ~ 2026-09-13", "hosts": 0}
+    ]
