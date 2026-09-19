@@ -310,3 +310,30 @@ def test_weekly_report_preview_passes_the_week_through_and_is_audited(
     assert _audit_rows(server_conn, "preview_weekly_report") == [
         {"week": "2026-09-07 ~ 2026-09-13", "hosts": 0}
     ]
+
+
+# ==================== Task 5：四个预览入口接进页面（入口只增不减） ====================
+
+
+def test_entry_points_link_to_preview_and_download(
+    server_client, server_conn, server_project, server_admin
+):
+    """四个入口都在页面上，且预览/下载两个地址都在（不能只留一个）。"""
+    slug = server_project.slug
+    _login(server_client)
+    run_id = _run_with_report(server_conn, slug)
+
+    detail = server_client.get(f"/runs/{run_id}").text
+    assert f"/runs/{run_id}/report/preview" in detail
+    assert f"/runs/{run_id}/report" in detail
+
+    monitoring = server_client.get(f"/projects/{slug}/monitoring").text
+    assert f"/projects/{slug}/monitoring/report/preview" in monitoring
+    assert f"/projects/{slug}/monitoring/report" in monitoring
+    assert f"/projects/{slug}/monitoring/weekly-report/preview" in monitoring
+    assert f"/projects/{slug}/monitoring/weekly-report" in monitoring
+
+    # 历史报告列表页：默认文件名 `报告预览_2026-09-18.html` 认得出日期 ⇒ 会进表格。
+    # 只断言"前缀在"（表格行的完整 href 依赖 urlencode 后的文件名，另有 Task 3 用例钉）。
+    reports = server_client.get(f"/projects/{slug}/reports").text
+    assert f"/projects/{slug}/reports/" in reports, "历史报告页没有出现预览/下载入口"

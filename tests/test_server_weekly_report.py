@@ -508,7 +508,9 @@ def test_monitoring_page_has_the_weekly_export_form(
     _login_admin(login)
     page = server_client.get(f"/projects/{server_project.slug}/monitoring")
     assert f'action="/projects/{server_project.slug}/monitoring/weekly-report"' in page.text
-    assert "导出周报（Excel）" in page.text
+    # Task 5 起表单有两个提交按钮（都靠 `formaction` 改写提交地址）：预览周报 / 下载 Excel。
+    assert "预览周报" in page.text
+    assert "下载 Excel" in page.text
 
 
 def test_weekly_report_route_reports_a_missing_template_as_a_chinese_error(
