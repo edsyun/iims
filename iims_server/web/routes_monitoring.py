@@ -69,6 +69,10 @@ from ..dao.scope import Scope
 from ..models import User, parse_text
 from . import deps
 from .rendering import render
+#: `?inline=1` 时覆盖 `Content-Disposition` 并加 CSP/nosniff 的**唯一**实现（在
+#: `routes_inspection` 里）——监控报告不另写一份 CSP，否则两处的安全策略迟早漂移。
+#: 读审计同理复用 `audit_report_read`（`action` 是常量字符串，见该函数的 docstring）。
+from .routes_inspection import audit_report_read, inline_report_headers
 
 __all__ = ["router"]
 
@@ -1928,6 +1932,8 @@ def _report_filename(project_name: str, now: datetime | None = None) -> str:
 def export_report(
     request: Request,
     project_id: str,
+    inline: bool = Query(False),
+    user: User = Depends(deps.get_current_user),
     conn: sqlite3.Connection = Depends(deps.get_conn),
     scope: Scope = Depends(deps.get_scope),
 ) -> HTMLResponse:
@@ -1938,6 +1944,9 @@ def export_report(
     提示页还要区分两种"没有"：「暂无主机数据」是**一台都没录**，「全部主机已停用（未纳入报告）」
     是**录了但都被停用**——后者的下一步操作（去列表页启用）与前者的（去录入）完全不同，
     合成一句话会让人以为数据丢了。
+
+    ``?inline=1`` = 管理端预览（disposition 换 ``inline`` + CSP/nosniff），内容与下载**逐字相同**。
+    报告是**现生成**的（不是"从 DB 重建"），所以审计 ``detail`` 只记 ``kind``，不写 ``rebuilt``。
     """
     from ..reporter.html_report import generate_monitoring_report
 
@@ -1977,7 +1986,47 @@ def export_report(
         "attachment; filename=\"monitoring-report.html\"; "
         f"filename*=UTF-8''{quote(filename)}"
     )
+    # 监控报告原先**没有**审计（只导出 HTML）；补上读审计，这样"预览/下载监控报告"也可追溯。
+    audit_report_read(
+        conn,
+        inline=inline,
+        user=user,
+        object_type="project",
+        object_id=project.slug,
+        project_id=project.slug,
+        detail={"kind": "monitoring"},
+        ip=deps.client_ip(request),
+    )
+    if inline:
+        response.headers.update(inline_report_headers(filename))
     return response
+
+
+@router.get(
+    "/projects/{project_id}/monitoring/report/preview", dependencies=_REQUIRE_VIEW
+)
+def preview_monitoring_report(
+    request: Request,
+    project_id: str,
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    scope: Scope = Depends(deps.get_scope),
+):
+    """主机监控报告的**管理端预览页**（外壳 + 沙箱 iframe）。"""
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+    hosts = host_dao.list_assets(scope, conn, project_id, only_enabled=True)
+    return render(
+        request,
+        "report_preview.html",
+        active="projects",
+        title=f"报告预览 · 主机监控 · {project.name}",
+        meta=[("项目", project.name), ("已启用主机", f"{len(hosts)} 台")],
+        iframe_url=f"/projects/{project.slug}/monitoring/report?inline=1",
+        download_url=f"/projects/{project.slug}/monitoring/report",
+        back_url=f"/projects/{project.slug}/monitoring",
+        note="预览对脚本做了安全限制；要看原始效果请下载后本地打开。",
+    )
 
 
 #: xlsx 的 MIME（`openpyxl` 产出的就是一个 zip 容器）。

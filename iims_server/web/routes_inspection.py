@@ -170,6 +170,7 @@ def download_archived_report(
     request: Request,
     project_id: str,
     filename: str,
+    inline: bool = Query(False),
     user: User = Depends(deps.get_current_user),
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
@@ -187,10 +188,10 @@ def download_archived_report(
     if target is None:
         return PlainTextResponse("报告文件不存在或不可访问", status_code=404)
 
-    audit_dao.record(
+    audit_report_read(
         conn,
-        action="download_report",
-        user_id=user.id,
+        inline=inline,
+        user=user,
         object_type="project",
         object_id=project.slug,
         project_id=project.slug,
@@ -198,13 +199,55 @@ def download_archived_report(
         ip=deps.client_ip(request),
     )
     ascii_name = target.name.encode("ascii", "ignore").decode("ascii") or "report.html"
-    disposition = (
-        f'attachment; filename="{ascii_name}"; filename*=UTF-8''{quote(target.name)}'
-    )
-    return FileResponse(
+    response = FileResponse(
         target,
         media_type="text/html",
-        headers={"content-disposition": disposition},
+        headers={"content-disposition": (
+            f'attachment; filename="{ascii_name}"; filename*=UTF-8''{quote(target.name)}'
+        )},
+    )
+    if inline:
+        response.headers.update(inline_report_headers(target.name))
+    return response
+
+
+@router.get(
+    "/projects/{project_id}/reports/{filename}/preview", dependencies=_REQUIRE_VIEW
+)
+def preview_archived_report(
+    request: Request,
+    project_id: str,
+    filename: str,
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """历史报告的**管理端预览页**。
+
+    路径包含性校验**复用** :func:`_contained_report_file`（安全逻辑只有一份：越界、不存在、
+    非普通文件一律 404，不泄露路径细节）。
+    """
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+    target = _contained_report_file(f"reports/{project.slug}/{filename}")
+    if target is None:
+        return PlainTextResponse("报告文件不存在或不可访问", status_code=404)
+    # 属性值里**不**做百分号编码：Jinja 自动转义负责 HTML 引号安全，中文由浏览器/客户端在
+    # 发请求时自行编码——与 `project_reports.html` 的 `| urlencode` 发出的请求字节一致。
+    return render(
+        request,
+        "report_preview.html",
+        active="projects",
+        title=f"报告预览 · {filename}",
+        meta=[
+            ("项目", project.name),
+            ("文件", filename),
+            ("大小", f"{max(1, round(target.stat().st_size / 1024))} KB"),
+        ],
+        iframe_url=f"/projects/{project.slug}/reports/{filename}?inline=1",
+        download_url=f"/projects/{project.slug}/reports/{filename}",
+        back_url=f"/projects/{project.slug}/reports",
+        note="预览对脚本做了安全限制；要看原始效果请下载后本地打开。",
     )
 
 

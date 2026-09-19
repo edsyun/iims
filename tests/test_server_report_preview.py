@@ -177,3 +177,57 @@ def test_preview_records_its_own_audit_action(server_client, server_conn, server
     server_client.get(f"/runs/{run_id}/report")
     assert _audit_rows(server_conn, "download_report") == [{"kind": "http", "rebuilt": False}]
     assert len(_audit_rows(server_conn, "preview_report")) == 1, "预览审计被重复写了"
+
+
+# ==================== Task 3：归档报告与主机监控报告的 inline 与预览页 ====================
+
+
+def test_archived_report_inline_and_preview_page(
+    server_client, server_conn, server_project, server_admin
+):
+    _login(server_client)
+    name = "预览用例_2026-09-17.html"
+    _write_report_file(server_project.slug, name)
+
+    inline = server_client.get(f"/projects/{server_project.slug}/reports/{name}?inline=1")
+    assert inline.status_code == 200
+    assert inline.headers["content-disposition"].startswith("inline;")
+    assert MARK in inline.text
+
+    page = server_client.get(f"/projects/{server_project.slug}/reports/{name}/preview")
+    assert page.status_code == 200, page.text
+    assert f"/projects/{server_project.slug}/reports/{name}?inline=1" in page.text
+    assert re.search(r"<iframe[^>]*\bsandbox\b", page.text)
+    assert "allow-scripts" not in page.text
+
+
+def test_archived_report_preview_refuses_escaping_paths(
+    server_client, server_project, server_admin
+):
+    """借预览口做路径穿越必须 404（复用 `_contained_report_file`，不另写校验）。"""
+    _login(server_client)
+    assert (
+        server_client.get(
+            f"/projects/{server_project.slug}/reports/..%2F..%2Fsecret.key/preview"
+        ).status_code
+        == 404
+    )
+
+
+def test_monitoring_report_inline_and_preview_page(
+    server_client, server_conn, server_project, server_admin
+):
+    from iims_server.dao import host_monitor as host_dao
+
+    _login(server_client)
+    host_dao.upsert_asset(all_scope(), server_conn, server_project.slug, "10.0.0.9", "应用服务器", "腾讯云", "")
+
+    inline = server_client.get(f"/projects/{server_project.slug}/monitoring/report?inline=1")
+    assert inline.status_code == 200
+    assert inline.headers["content-disposition"].startswith("inline;")
+    assert "10.0.0.9" in inline.text
+
+    page = server_client.get(f"/projects/{server_project.slug}/monitoring/report/preview")
+    assert page.status_code == 200, page.text
+    assert f"/projects/{server_project.slug}/monitoring/report?inline=1" in page.text
+    assert re.search(r"<iframe[^>]*\bsandbox\b", page.text)
