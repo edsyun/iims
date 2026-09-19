@@ -139,6 +139,14 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
   清理出的**派生版**（每张动态表一行空样式样板行），随包分发（`package-data` 的
   `iims_server.reporter`）。下载口 `GET /projects/{id}/monitoring/weekly-report`（`VIEW_REPORTS`，
   `?week=YYYY-MM-DD` 选周，**按需生成不落盘**，写 `download_weekly_report` 审计但不记 IP 明细）。
+  **报告预览**：四类报告都能在管理端直接看 —— `GET /runs/{id}/report/preview`、
+  `/projects/{id}/reports/{filename}/preview`、`/projects/{id}/monitoring/report/preview`、
+  `/projects/{id}/monitoring/weekly-report/preview`（都是 `VIEW_REPORTS`；外壳 = 元信息 +
+  下载/返回 + **沙箱 iframe** 或 xlsx 转出的表格）。三个 HTML 内容路由加了 `?inline=1`
+  （`Content-Disposition: inline` + `default-src 'none'` 的 CSP + `nosniff`），**下载路径不变**。
+  审计：预览写 `preview_report` / `preview_weekly_report`，与下载分列；**同一次浏览只留一条**
+  （三条 HTML 预览页由 iframe 那次 `?inline=1` 请求记，周报预览页自己记）。xlsx→表格的转换在
+  `iims_server/reporter/xlsx_preview.py`（纯函数，不碰 DB）。
 
 ---
 
@@ -217,6 +225,9 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
    手动采集与定时采集**共用一把 `host_collect.COLLECTION_LOCK`**（`host_metrics` 没有
    唯一索引兜底，两路并发会灌重复行）；调度器**只允许单副本**（靠数据目录里的
    `scheduler.lock` 挡，`--workers` 那层只管得住 uvicorn）。
+   报告**预览**对脚本做了硬限制（iframe `sandbox` 不带 `allow-scripts` + inline 响应的
+   `default-src 'none'`）：**历史按日报告是磁盘上的任意 HTML**（桌面端拷入/手工丢入），
+   这是刻意的安全边界 —— 依赖脚本或外链图片的旧报告在预览里会不完整，出口是"下载后本地打开"。
 7. **行结果可能是字典也可能是元组**（PyMySQL 普通 cursor 返回元组、DictCursor 返回字典）：
    按列名取值用 `db_checkers._row_field` / `_row_number`，**不要**用 `row[index]`。
 
