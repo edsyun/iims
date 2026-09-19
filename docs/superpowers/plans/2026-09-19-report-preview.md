@@ -353,7 +353,11 @@ def test_preview_records_its_own_audit_action(server_client, server_conn, server
     _login(server_client)
     run_id = _run_with_report(server_conn, server_project.slug)
 
+    # ① 打开**预览页外壳**本身**不写**审计（报告字节还没发出去）
     server_client.get(f"/runs/{run_id}/report/preview")
+    assert _audit_rows(server_conn, "preview_report") == []
+    # ② 真正读报告的是 iframe 那次 `?inline=1` 请求 ⇒ 只有它写 `preview_report`
+    server_client.get(f"/runs/{run_id}/report?inline=1")
     assert _audit_rows(server_conn, "preview_report") == [{"kind": "http", "rebuilt": False}]
     assert _audit_rows(server_conn, "download_report") == []
 
@@ -539,8 +543,13 @@ def audit_report_read(
 
 在 `routes_inspection.py` 的 `download_run_report` **之后**插入：
 
+> ⚠️ **`/runs/*` 上不许挂 `dependencies=_REQUIRE_VIEW`**：它是 `deps.require_project(...)`，只从
+> **路径参数**取 `project_id`，而 `/runs/*` 没有这个参数 ⇒ 依赖解析期 `RuntimeError` → **500**
+> （该文件开头第 38-41 行已写明这条规则，下载路由本身也没挂）。授权照下载同款走
+> `_visible_run(request, run_id, scope, conn, rbac.Capability.VIEW_REPORTS)`（越权/不存在 → 统一 404）。
+
 ```python
-@router.get("/runs/{run_id}/report/preview", dependencies=_REQUIRE_VIEW)
+@router.get("/runs/{run_id}/report/preview")
 def preview_run_report(
     request: Request,
     run_id: int,
@@ -576,11 +585,32 @@ def preview_run_report(
 
 （`render` / `projects_dao` 若该模块未 import，按该文件既有 import 风格补上。）
 
+- [ ] **Step 6b: 两条必须顺手做的改动（否则守卫会红）**
+
+(a) **`ACTION_LABELS` 提前加一行**（原计划放在 Task 5，但本任务的 Step 7 要求
+`test_server_audit_labels.py` 全过，而那条守卫是**双向**扫描——加了动作没标签就红）：
+`iims_server/dao/audit.py` 里加 `"preview_report": "预览报告",`。
+（`preview_weekly_report` **留到 Task 4** 用到时才加；早了就是孤儿标签，同样会红。）
+
+(b) **页面清单登记**（同一条道理：本任务新增了"会渲染页面的 GET"，两条源码扫描护栏立刻会红，
+**不许把红旗留到下一个提交**）：`tests/test_server_projects_isolation.py` 的 `_PAGE_TEMPLATES` 末尾加
+
+```python
+    ("report_preview_run", "/runs/{run_id}/report/preview"),
+```
+并把唯一那处写死计数改成 `assert len(pages) == len(_PAGE_TEMPLATES) == 27, ...`；
+`_PAGES_EXCEPTIONS` 加一条（键 `_canonical_route("/runs/{run_id}/report/preview")`，理由：
+"纯只读外壳：只有一个 `<iframe sandbox>` 与两个 `<a>`，且**它自身不写审计**（字节由 iframe 那次
+`?inline=1` 请求发出去、在那边记 `preview_report`）；没有任何 `<form>`，所以不进 PAGES"）。
+
+> **后续任务的计数推进**：Task 3 加 2 条（27→29）、Task 4 加 1 条（29→30）。
+> **每个提交都必须是全绿的** —— 这是本仓库的硬约定（曾经因为"半提交"让 `develop` 红过一整天）。
+
 - [ ] **Step 7: 跑测试确认通过**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_report_preview.py -q`
 Expected: `5 passed`
-Run: `.venv311/bin/python -m pytest tests/test_server_inspection.py tests/test_server_report_merge.py tests/test_server_audit_labels.py -q`
+Run: `.venv311/bin/python -m pytest tests/test_server_inspection.py tests/test_server_report_merge.py tests/test_server_audit_labels.py tests/test_server_projects_isolation.py -q`
 Expected: 全过（**下载路径没被改动**的证据）
 
 - [ ] **Step 8: 提交**
@@ -772,10 +802,28 @@ Expected: `8 passed`
 Run: `.venv311/bin/python -m pytest tests/test_server_inspection.py tests/test_server_web_monitoring.py -q`
 Expected: 全过
 
+- [ ] **Step 6b: 两条页面清单登记（27 → 29）**
+
+`tests/test_server_projects_isolation.py`：`_PAGE_TEMPLATES` 末尾加
+
+```python
+    ("report_preview_archived", "/projects/{slug}/reports/{filename}/preview"),
+    ("report_preview_monitoring", "/projects/{slug}/monitoring/report/preview"),
+```
+写死计数 `== 27` 改成 `== 29`；`_PAGES_EXCEPTIONS` 加两条（键分别是
+`_canonical_route("/projects/{project_id}/reports/{filename}/preview")` 与
+`_canonical_route("/projects/{project_id}/monitoring/report/preview")`，理由同 Task 2 那条：
+纯只读外壳、无 `<form>`、自身不写审计）。
+
+- [ ] **Step 6c: `preview_report` 的标签在 Task 2 已加过，本任务不要再加**
+
+（`export_report` 补的审计走 `audit_report_read`，用的就是 `preview_report` / `download_report`
+两个已有动作，不需要新标签。）
+
 - [ ] **Step 7: 提交**
 
 ```bash
-git add iims_server/web/routes_inspection.py iims_server/web/routes_monitoring.py tests/test_server_report_preview.py
+git add iims_server/web/routes_inspection.py iims_server/web/routes_monitoring.py tests/test_server_projects_isolation.py tests/test_server_report_preview.py
 git commit -m "feat(web): 归档报告与主机监控报告的 ?inline=1 与预览页（含监控报告补审计）"
 ```
 
@@ -897,32 +945,45 @@ def preview_weekly_report(
 Run: `.venv311/bin/python -m pytest tests/test_server_report_preview.py -q`
 Expected: `10 passed`
 
+- [ ] **Step 4b: 一条登记（29 → 30）+ 一条审计标签**
+
+(a) `tests/test_server_projects_isolation.py`：`_PAGE_TEMPLATES` 末尾加
+
+```python
+    ("report_preview_weekly", "/projects/{slug}/monitoring/weekly-report/preview"),
+```
+写死计数 `== 29` 改成 `== 30`；`_PAGES_EXCEPTIONS` 加一条
+（键 `_canonical_route("/projects/{project_id}/monitoring/weekly-report/preview")`，理由：
+"外壳 + 服务端转出的表格，**既没有 `<iframe>` 也没有 `<form>`**，且**它自己写** `preview_weekly_report`
+审计（表格是它渲染的，没有第二次请求）"）。
+
+(b) `iims_server/dao/audit.py` 的 `ACTION_LABELS` 加 `"preview_weekly_report": "预览周报",`
+（**这是本任务才用到的新动作**；`preview_report` 在 Task 2 已加过，别重复）。
+
+Run: `.venv311/bin/python -m pytest tests/test_server_report_preview.py tests/test_server_audit_labels.py tests/test_server_projects_isolation.py -q`
+Expected: 全过
+
 - [ ] **Step 5: 提交**
 
 ```bash
-git add iims_server/web/routes_monitoring.py tests/test_server_report_preview.py
+git add iims_server/web/routes_monitoring.py iims_server/dao/audit.py tests/test_server_projects_isolation.py tests/test_server_report_preview.py
 git commit -m "feat(web): 周报预览页（xlsx→表格，近似预览说明 + preview_weekly_report 审计）"
 ```
 
 ---
 
-## Task 5: 四个入口 + 三处登记
+## Task 5: 四个入口（登记与标签已随页面落地）
+
+> 计划初稿把"页面清单登记 + 两个审计标签"全压在本任务，结果是**前面两个提交在 develop 上是红的**
+> ——那违背"每个提交全绿"的硬约定。现已改成**随页面落地就登记**：Task 2 加 1 条（26→27）、
+> Task 3 加 2 条（27→29）、Task 4 加 1 条（29→30）并在各自提交里带上对应的审计标签。
+> 所以**本任务不再改** `audit.py` 与隔离套件，只做入口 + 核对。
 
 **Files:**
 - Modify: `templates/run_detail.html`、`templates/project_reports.html`、`templates/project_monitoring.html`
-- Modify: `iims_server/dao/audit.py`、`tests/test_server_projects_isolation.py`
 - Test: `tests/test_server_report_preview.py`
 
-- [ ] **Step 1: 加两个审计标签**
-
-`iims_server/dao/audit.py` 的 `ACTION_LABELS` 里（`download_report` 那两行附近）加：
-
-```python
-    "preview_report": "预览报告",
-    "preview_weekly_report": "预览周报",
-```
-
-- [ ] **Step 2: 四个入口**
+- [ ] **Step 1: 四个入口**
 
 (a) `templates/run_detail.html`：把报告卡片里的下载链接改成预览为主、下载为次：
 
@@ -961,69 +1022,30 @@ git commit -m "feat(web): 周报预览页（xlsx→表格，近似预览说明 +
 （`formaction` 覆盖 form 的 action 且**保留 `week` 字段**，不需要 JS。该表单本身就是 GET，
 所以两个按钮都只是"换个提交地址"。）
 
-- [ ] **Step 3: 三处登记**
-
-`tests/test_server_projects_isolation.py`：
-
-(a) `_PAGE_TEMPLATES` 里加 4 条（放在监控那组之后）：
-
-```python
-    # 报告**预览页**（外壳：元信息 + 下载/返回 + 沙箱 iframe 或 xlsx 表格）。必须登记——
-    # 第 4 条的"响应体不含秘密"扫描按这张表遍历，漏登记 = 给新页面留一个密文泄漏盲区。
-    ("report_preview_run", "/runs/{run_id}/report/preview"),
-    ("report_preview_archived", "/projects/{slug}/reports/{filename}/preview"),
-    ("report_preview_monitoring", "/projects/{slug}/monitoring/report/preview"),
-    ("report_preview_weekly", "/projects/{slug}/monitoring/weekly-report/preview"),
-```
-
-(b) 同文件的 `assert len(pages) == len(_PAGE_TEMPLATES) == 26` 改成 `== 30`。
-
-(c) `_PAGES_EXCEPTIONS` 里加 4 条（纯只读外壳，没有任何 `<form>`，所以不进 `PAGES`）：
-
-```python
-    _canonical_route("/runs/{run_id}/report/preview"): (
-        "报告预览页是**纯只读外壳**：只有一个 ``<iframe sandbox>`` 与两个 ``<a>``（下载/返回），"
-        "没有任何 ``<form>``，所以不进 PAGES（那张表是「会渲染 form 的页面」清单）；"
-        "它在第 4 条的密文扫描里由 ``_PAGE_TEMPLATES`` 覆盖，行为由 "
-        "tests/test_server_report_preview.py 覆盖。"
-    ),
-    _canonical_route("/projects/{project_id}/reports/{filename}/preview"): (
-        "历史报告预览页：同上（纯只读外壳、无 ``<form>``）。路径穿越由 "
-        "tests/test_server_report_preview.py::test_archived_report_preview_refuses_escaping_paths 覆盖。"
-    ),
-    _canonical_route("/projects/{project_id}/monitoring/report/preview"): (
-        "主机监控报告预览页：同上（纯只读外壳、无 ``<form>``）。"
-    ),
-    _canonical_route("/projects/{project_id}/monitoring/weekly-report/preview"): (
-        "周报预览页：外壳 + 服务端转出的表格，**没有** ``<iframe>`` 也没有 ``<form>``；"
-        "xlsx 转换契约由 tests/test_server_report_preview.py::"
-        "test_workbook_to_sheets_restores_merged_cells_and_skips_empty_rows 覆盖。"
-    ),
-```
-
-**这四处登记已经核对过，不需要再猜**（实施时按上面写就行）：
-
-- `_all_get_pages()` 的占位符表**已经**含 `{run_id}` 与 `{filename}`，两者都由 `secret_world` 提供 ——
-  它造的那条轮次**已设 `report_path`** 且报告文件真在盘上（`密文项目_2026-09-18.html`），
-  所以四个预览页在扫描里都会是 **200**（扫描断言每个页面 200，404 会红）。
-- 页面扫描集 `_S2_ROUTERS` **包含** `routes_inspection` 与 `routes_monitoring` ⇒ 四个预览页
-  都受"要么进 `PAGES`、要么进 `_PAGES_EXCEPTIONS`"那条守卫管；它们都没有 `<form>` ⇒ 走例外表。
-- 全仓**只有一处**写死条目数：`test_no_response_body_ever_contains_a_secret` 里的
-  `len(pages) == len(_PAGE_TEMPLATES) == 26` ⇒ 改成 **30**（`PAGES` 那边没有写死数字，
-  `test_server_web_nested_forms.py` 用的是 `seen_pages == len(PAGES)`，不用动）。
-
-- [ ] **Step 4: 跑测试确认通过**
-
-Run: `.venv311/bin/python -m pytest tests/test_server_report_preview.py tests/test_server_projects_isolation.py tests/test_server_audit_labels.py tests/test_server_web_nested_forms.py -q`
-Expected: 全过
-
-- [ ] **Step 5: 提交**
+- [ ] **Step 2: 核对登记与标签都已就位（不再新增，只验证）**
 
 ```bash
-git add iims_server/dao/audit.py iims_server/web/templates/run_detail.html \
-        iims_server/web/templates/project_reports.html iims_server/web/templates/project_monitoring.html \
-        tests/test_server_projects_isolation.py
-git commit -m "feat(web): 四个预览入口 + 三处登记（页面清单 26→30、豁免理由、审计标签）"
+grep -n "report_preview_run\|report_preview_archived\|report_preview_monitoring\|report_preview_weekly" tests/test_server_projects_isolation.py
+grep -n "== 30" tests/test_server_projects_isolation.py
+grep -n "preview_report\|preview_weekly_report" iims_server/dao/audit.py
+```
+Expected：第一条命中 **8** 处（4 条 `_PAGE_TEMPLATES` + 4 条 `_PAGES_EXCEPTIONS` 键）；
+第二条命中那处计数断言且是 `== 30`；第三条命中 `ACTION_LABELS` 里的两行。
+
+若发现有缺：补在它该在的那个任务的语义下（页面缺登记就补登记并同步计数；标签缺就补标签），
+并在报告里说明是谁漏的。
+
+- [ ] **Step 3: 跑测试确认通过**
+
+Run: `.venv311/bin/python -m pytest tests/test_server_report_preview.py tests/test_server_projects_isolation.py tests/test_server_audit_labels.py tests/test_server_web_nested_forms.py tests/test_server_web_projects.py -q`
+Expected: 全过（页面清单计数、嵌套 form、审计标签三条守卫都在里面）
+
+- [ ] **Step 4: 提交**
+
+```bash
+git add iims_server/web/templates/run_detail.html \
+        iims_server/web/templates/project_reports.html iims_server/web/templates/project_monitoring.html
+git commit -m "feat(web): 四个报告预览入口（轮次/历史/监控/周报）"
 ```
 
 ---
