@@ -857,6 +857,9 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     # 判定仍算"渲染页面的 GET"⇒ 必须登记（登记理由与 `project_report_file` 逐字同款）。
     # 它不进 `PAGES`（不是 form 页面），走 `_PAGES_EXCEPTIONS`。
     ("monitoring_weekly_report", "/projects/{slug}/monitoring/weekly-report"),
+    # 报告**预览页**（外壳：元信息 + 下载/返回 + 沙箱 iframe 或 xlsx 表格）。必须登记——
+    # 第 4 条的"响应体不含秘密"扫描按这张表遍历，漏登记 = 给新页面留一个密文泄漏盲区。
+    ("report_preview_run", "/runs/{run_id}/report/preview"),
 )
 
 #: 第 4 条扫描清单**显式豁免**的页面（键是 :func:`_canonical_route` 后的路径）。
@@ -976,7 +979,7 @@ def test_no_response_body_ever_contains_a_secret(
     pages = _all_get_pages(secret_world, import_token)
     # 非空跑护栏：清单实测 26 条（派生 27 条 − 豁免的 /login），探针两路都非空。
     # S3 起 +1（`run_detail`）、S5 收尾 +2（历史报告列表 + 下载）、周报 +1（下载 xlsx），都要过密文扫描。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 26, f"页面清单只有 {len(pages)} 条：{pages}"
+    assert len(pages) == len(_PAGE_TEMPLATES) == 27, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"
@@ -1492,6 +1495,13 @@ def test_exit_criteria_no_page_nests_forms(server_client, forms_world, label, te
 #: PAGES 覆盖不到、但有独立用例覆盖的 S2 GET 页面（**新增页面必须进 PAGES 或这里**）。
 #: ``_canonical_route`` 见文件开头"源码扫描助手"区（第 4/11/14 条共用同一份）。
 _PAGES_EXCEPTIONS = {
+    _canonical_route("/runs/{run_id}/report/preview"): (
+        "报告预览页是**纯只读外壳**：只有一个 ``<iframe sandbox>`` 与两个 ``<a>``（下载/返回），"
+        "且它自身**不写审计**（报告字节由 iframe 那次 ``?inline=1`` 请求发出去、在那边记 "
+        "``preview_report``）。它没有任何 ``<form>``，所以不进 PAGES（那张表是「会渲染 form 的页面」"
+        "清单）；它在第 4 条的密文扫描里由 ``_PAGE_TEMPLATES`` 覆盖，行为由 "
+        "tests/test_server_report_preview.py 覆盖。"
+    ),
     _canonical_route("/projects/{project_id}/reports/{filename}"): (
         "历史报告**下载**不是页面：它只把磁盘文件当附件返回（`render` 只出现在 404 分支）。"
         "它的路径穿越防护由 tests/test_server_inspection.py::"
