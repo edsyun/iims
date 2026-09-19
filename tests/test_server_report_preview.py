@@ -96,3 +96,84 @@ def test_workbook_to_sheets_column_widths_are_percentages(server_conn, server_pr
 
     assert len(detail["columns"]) == 14
     assert abs(sum(detail["columns"]) - 100) < 1.0, detail["columns"]
+
+
+# ==================== Task 2：轮次报告的 inline 与预览页 ====================
+
+
+def _login(server_client) -> None:
+    """超管登录（`login` 夹具的签名是 `(username, password)`）。"""
+    from tests.conftest import extract_csrf
+
+    token = extract_csrf(server_client.get("/login").text)
+    assert token, "登录页没有可提交的 csrf_token"
+    response = server_client.post(
+        "/login",
+        data={"username": "root", "password": "RootSecret123", "csrf_token": token, "next": "/"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303, response.text
+
+
+def _audit_rows(conn, action: str) -> list[dict]:
+    import json
+
+    rows = conn.execute(
+        "SELECT detail_json FROM audit_log WHERE action = ? ORDER BY id", (action,)
+    ).fetchall()
+    return [json.loads(row["detail_json"]) for row in rows]
+
+
+def test_run_report_inline_is_the_same_bytes_with_inline_disposition(
+    server_client, server_conn, server_project, server_admin
+):
+    """`?inline=1`：**同一份报告**，但 disposition 变 inline 且带上安全头。"""
+    _login(server_client)
+    run_id = _run_with_report(server_conn, server_project.slug)
+
+    downloaded = server_client.get(f"/runs/{run_id}/report")
+    previewed = server_client.get(f"/runs/{run_id}/report?inline=1")
+
+    assert downloaded.status_code == previewed.status_code == 200
+    assert downloaded.content == previewed.content, "inline 不该改变报告内容"
+    assert "attachment" in downloaded.headers["content-disposition"]
+    assert "inline" in previewed.headers["content-disposition"]
+    assert previewed.headers["content-disposition"].startswith("inline;")
+    csp = previewed.headers["content-security-policy"]
+    assert "default-src 'none'" in csp and "frame-ancestors 'self'" in csp
+    assert previewed.headers["x-content-type-options"] == "nosniff"
+    assert "content-security-policy" not in downloaded.headers, "下载不该被我们的 CSP 影响"
+
+
+def test_run_report_preview_page_embeds_a_sandboxed_iframe(
+    server_client, server_conn, server_project, server_admin
+):
+    _login(server_client)
+    run_id = _run_with_report(server_conn, server_project.slug)
+
+    page = server_client.get(f"/runs/{run_id}/report/preview")
+
+    assert page.status_code == 200, page.text
+    assert f'src="/runs/{run_id}/report?inline=1"' in page.text
+    assert re.search(r"<iframe[^>]*\bsandbox\b", page.text), "iframe 必须带 sandbox"
+    assert "allow-scripts" not in page.text, "sandbox 绝不能放开脚本"
+    assert f'href="/runs/{run_id}/report"' in page.text, "预览页要有下载入口"
+    assert MARK in server_client.get(f"/runs/{run_id}/report?inline=1").text
+
+
+def test_preview_records_its_own_audit_action(server_client, server_conn, server_project, server_admin):
+    """审计不重不漏：`?inline=1` 只写 `preview_report`，不带参数只写 `download_report`。"""
+    _login(server_client)
+    run_id = _run_with_report(server_conn, server_project.slug)
+
+    server_client.get(f"/runs/{run_id}/report/preview")
+    # 预览页**外壳**自己不写审计：真实浏览器里紧接着就是 iframe 那次 `?inline=1` 请求，
+    # 外壳再记一条就是重复计数（模板注释与 spec §3 都钉了这条）。写审计的是下面那次。
+    assert _audit_rows(server_conn, "preview_report") == [], "预览页外壳不该自己写审计"
+    server_client.get(f"/runs/{run_id}/report?inline=1")
+    assert _audit_rows(server_conn, "preview_report") == [{"kind": "http", "rebuilt": False}]
+    assert _audit_rows(server_conn, "download_report") == []
+
+    server_client.get(f"/runs/{run_id}/report")
+    assert _audit_rows(server_conn, "download_report") == [{"kind": "http", "rebuilt": False}]
+    assert len(_audit_rows(server_conn, "preview_report")) == 1, "预览审计被重复写了"

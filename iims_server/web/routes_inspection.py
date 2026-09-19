@@ -17,7 +17,7 @@ from __future__ import annotations
 import sqlite3
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Form, Request
+from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
 
 from .. import executor, paths, rbac
@@ -302,10 +302,71 @@ def _contained_report_file(rel_path: str):
     return target
 
 
+#: `?inline=1`（预览）时追加到报告响应上的安全头。
+#:
+#: - `default-src 'none'` 覆盖了 `script-src` ⇒ **归档报告里的脚本即使被直接打开也不会执行**
+#:   （历史报告是磁盘上的任意 HTML，可能来自桌面端或手工拷入，这是本功能唯一真正的风险点）；
+#: - `style-src 'unsafe-inline'` 是必需的：报告全用内联样式；
+#: - `frame-ancestors 'self'` 既允许我们自己的预览页内嵌，又挡住别的站点嵌入（点击劫持）；
+#: - `nosniff` 禁止内容类型嗅探。
+#: **刻意不给 `img-src`**：我们生成的报告里没有图片；将来真要放图/外链，必须来这里显式放开。
+_INLINE_REPORT_CSP = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'"
+
+
+def inline_report_headers(filename: str) -> dict[str, str]:
+    """预览（`inline=True`）时**覆盖**报告响应的 `Content-Disposition` 并加安全头。
+
+    `inline=False`（下载）**完全不经过它** —— 那条路逐字保持改前行为，既有下载用例就是证据。
+    文件名仍按 RFC 5987 给 UTF-8 真名（HTTP 头是 latin-1，中文直接塞会 `UnicodeEncodeError`），
+    这样"预览时另存为"拿到的还是正确文件名。
+    """
+    ascii_name = filename.encode("ascii", "ignore").decode("ascii") or "report.html"
+    return {
+        "content-disposition": (
+            f'inline; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(filename)}'
+        ),
+        "content-security-policy": _INLINE_REPORT_CSP,
+        "x-content-type-options": "nosniff",
+    }
+
+
+def audit_report_read(
+    conn: sqlite3.Connection,
+    *,
+    inline: bool,
+    user: User,
+    object_type: str,
+    object_id: str,
+    project_id: str,
+    detail: dict,
+    ip: str,
+) -> None:
+    """报告**被读出去**时的审计：下载 → ``download_report``，预览 → ``preview_report``。
+
+    ⚠️ `action` 必须是**常量字符串**：`tests/test_server_audit_labels.py` 用 `ast` 扫全部
+    `audit_dao.record(action=...)` 调用点，写成变量或条件表达式会让标签检查漏掉它（守卫会响亮失败）。
+    所以这里刻意 `if/else` **两次字面量调用**，而不是 `action=... if inline else ...` ——
+    把这条规则留在**一个**地方，比在三处路由里各写一遍更不容易破。
+    """
+    common = {
+        "user_id": user.id,
+        "object_type": object_type,
+        "object_id": str(object_id),
+        "project_id": project_id,
+        "detail": detail,
+        "ip": ip,
+    }
+    if inline:
+        audit_dao.record(conn, action="preview_report", **common)
+    else:
+        audit_dao.record(conn, action="download_report", **common)
+
+
 @router.get("/runs/{run_id}/report", response_class=FileResponse)
 def download_run_report(
     request: Request,
     run_id: int,
+    inline: bool = Query(False),
     user: User = Depends(deps.get_current_user),
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
@@ -326,12 +387,12 @@ def download_run_report(
     rebuilt = executor.read_run_report(run_id, conn=conn)
     if rebuilt is not None:
         html, filename = rebuilt
-        audit_dao.record(
+        audit_report_read(
             conn,
-            action="download_report",
-            user_id=user.id,
+            inline=inline,
+            user=user,
             object_type="run",
-            object_id=str(run_id),
+            object_id=run_id,
             project_id=row["project_slug"],
             detail={"kind": row["kind"], "rebuilt": True},
             ip=deps.client_ip(request),
@@ -343,10 +404,13 @@ def download_run_report(
             f'attachment; filename="{ascii_name}"; '
             f"filename*=UTF-8''{quote(filename)}"
         )
+        headers = {"content-disposition": disposition}
+        if inline:
+            headers.update(inline_report_headers(filename))
         return Response(
             content=html,
             media_type="text/html",
-            headers={"content-disposition": disposition},
+            headers=headers,
         )
 
     report_path = row["report_path"]
@@ -358,19 +422,58 @@ def download_run_report(
         # 库里记着路径但盘上没有 / 路径越界：都当「报告不可用」，不泄露路径细节。
         return PlainTextResponse("报告文件不存在或不可访问", status_code=404)
 
-    audit_dao.record(
+    audit_report_read(
         conn,
-        action="download_report",
-        user_id=user.id,
+        inline=inline,
+        user=user,
         object_type="run",
-        object_id=str(run_id),
+        object_id=run_id,
         project_id=row["project_slug"],
         detail={"kind": row["kind"], "rebuilt": False},
         ip=deps.client_ip(request),
     )
-    return FileResponse(
+    response = FileResponse(
         target,
         media_type="text/html",
         filename=target.name,
         content_disposition_type="attachment",
+    )
+    if inline:
+        response.headers.update(inline_report_headers(target.name))
+    return response
+
+
+@router.get("/runs/{run_id}/report/preview")
+def preview_run_report(
+    request: Request,
+    run_id: int,
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """轮次报告的**管理端预览页**（外壳：元信息 + 下载/返回 + 沙箱 iframe）。
+
+    权限与下载一致（``VIEW_REPORTS``）；报告不存在时与下载**同口径 404**，不另造错误语义。
+    ⚠️ **不挂** ``_REQUIRE_VIEW``：``/runs/*`` 路径里没有 ``project_id``，那条依赖会在解析期抛
+    ``RuntimeError``（→500）。授权一律走 :func:`_visible_run`（与上面下载路由同款，见模块开头说明）。
+    """
+    row = _visible_run(request, run_id, scope, conn, rbac.Capability.VIEW_REPORTS)
+    project = projects_dao.get(scope, conn, row["project_slug"])
+    if project is None or not row["report_path"]:
+        return PlainTextResponse("该轮次没有报告（已停止或执行失败）", status_code=404)
+    return render(
+        request,
+        "report_preview.html",
+        active="projects",
+        title=f"报告预览 · 巡检轮次 #{run_id}",
+        meta=[
+            ("项目", project.name),
+            ("轮次", f"#{run_id}"),
+            ("类型", "HTTP 巡检" if row["kind"] == "http" else "数据库巡检"),
+            ("开始", row["started_at"]),
+            ("完成", row["finished_at"] or "—"),
+        ],
+        iframe_url=f"/runs/{run_id}/report?inline=1",
+        download_url=f"/runs/{run_id}/report",
+        back_url=f"/runs/{run_id}",
+        note="预览对脚本做了安全限制；要看原始效果请下载后本地打开。",
     )
