@@ -19,7 +19,7 @@
     · 本轮共 {{ run_parts.http + run_parts.db }} 项
     {% if run_parts[kind] == 0 %}<span class="muted">（本轮没有{{ label }}部分）</span>{% endif %}
     {% if latest.report_path %}
-    · <a href="/runs/{{ latest.id }}/report">查看报告</a>
+    · <a href="/runs/{{ latest.id }}/report/preview" target="_blank" rel="noopener">查看报告</a>
     {% endif %}
   </p>
   {% else %}

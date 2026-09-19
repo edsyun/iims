@@ -675,7 +675,10 @@ def _http_checks(base: str, tmp_path: Path) -> None:
     after_inspect = session.get(f"{base}/projects/{project_slug}", timeout=5)
     check(
         "项目页卡片显示最近一次轮次与报告链接（三张卡片共用同一轮）",
-        "上次巡检：" in after_inspect.text and f"/runs/{run_id}/report" in after_inspect.text,
+        # ⚠️ 断言必须带 `href="` 与 `target="_blank"`：光比 `/runs/{id}/report` 子串的话，
+        # `/runs/{id}/report/preview` 会把它顺带满足 —— 卡片链接指回**下载**路由时冒烟照样绿。
+        "上次巡检：" in after_inspect.text
+        and f'href="/runs/{run_id}/report/preview" target="_blank"' in after_inspect.text,
         "卡片摘要缺失",
     )
     check(

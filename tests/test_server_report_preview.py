@@ -354,6 +354,40 @@ def test_weekly_report_preview_passes_the_week_through_and_is_audited(
 # ==================== Task 5：四个预览入口接进页面（入口只增不减） ====================
 
 
+def test_preview_entries_open_in_a_new_window_and_downloads_stay_in_place(
+    server_client, server_conn, server_project, server_admin
+):
+    """预览入口一律**新开窗口**，下载入口留在当前窗口（用户口径）。
+
+    回归：「查看报告」曾指向**下载**路由（点下去直接下载，而文案写的是"查看"）。
+    """
+    from urllib.parse import quote
+
+    slug = server_project.slug
+    _login(server_client)
+    run_id = _run_with_report(server_conn, slug)
+
+    detail = server_client.get(f"/runs/{run_id}").text
+    assert f'href="/runs/{run_id}/report/preview" target="_blank" rel="noopener"' in detail
+    assert f'href="/runs/{run_id}/report"' in detail, "下载入口仍要在"
+    assert f'href="/runs/{run_id}/report" target=' not in detail, "下载不该新开窗口"
+
+    project_page = server_client.get(f"/projects/{slug}").text
+    assert (
+        f'href="/runs/{run_id}/report/preview" target="_blank" rel="noopener"' in project_page
+    ), "卡片上的「查看报告」必须指预览（不是下载）且新开窗口"
+
+    monitoring = server_client.get(f"/projects/{slug}/monitoring").text
+    assert f'href="/projects/{slug}/monitoring/report/preview" target="_blank"' in monitoring
+    assert f'href="/projects/{slug}/monitoring/report"' in monitoring
+    assert 'formtarget="_blank"' in monitoring, "「预览周报」要新开窗口"
+    assert 'formtarget="_self"' in monitoring, "「下载 Excel」留在当前窗口"
+
+    reports = server_client.get(f"/projects/{slug}/reports").text
+    archived = f'href="/projects/{slug}/reports/{quote("报告预览_2026-09-18.html")}/preview"'
+    assert archived in reports and f'{archived} target="_blank"' in reports
+
+
 def test_entry_points_link_to_preview_and_download(
     server_client, server_conn, server_project, server_admin
 ):

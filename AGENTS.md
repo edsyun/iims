@@ -144,6 +144,8 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
   `/projects/{id}/monitoring/weekly-report/preview`（都是 `VIEW_REPORTS`；外壳 = 元信息 +
   下载/返回 + **沙箱 iframe** 或 xlsx 转出的表格）。三个 HTML 内容路由加了 `?inline=1`
   （`Content-Disposition: inline` + CSP `default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'` + `nosniff`），**下载路径不变**。
+  入口口径：**预览一律新窗口**（`target="_blank" rel="noopener"`；周报表单用 `formtarget`）、
+  **下载留在当前窗口**——卡片上那个「查看报告」也必须指预览，别再指回下载路由。
   审计：预览写 `preview_report` / `preview_weekly_report`，与下载分列；**同一次浏览只留一条**
   （三条 HTML 预览页由 iframe 那次 `?inline=1` 请求记，周报预览页自己记）。xlsx→表格的转换在
   `iims_server/reporter/xlsx_preview.py`（纯函数，不碰 DB）。

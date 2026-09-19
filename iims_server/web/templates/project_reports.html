@@ -27,7 +27,7 @@
         <td class="mono">{{ report.name }}</td>
         <td class="muted">{{ report.size_kb }} KB</td>
         <td>
-          <a href="/projects/{{ project.slug }}/reports/{{ report.name | urlencode }}/preview">预览</a>
+          <a href="/projects/{{ project.slug }}/reports/{{ report.name | urlencode }}/preview" target="_blank" rel="noopener">预览</a>
           · <a href="/projects/{{ project.slug }}/reports/{{ report.name | urlencode }}">下载</a>
         </td>
       </tr>

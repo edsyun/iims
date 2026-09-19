@@ -944,7 +944,12 @@ def test_project_detail_shows_latest_run_summary(
     html = server_client.get(f"/projects/{route_world['alpha_slug']}").text
     # 三张卡片共用同一轮 ⇒ 措辞统一为「上次巡检：」（不再是各卡片自己的「上次：」）
     assert "上次巡检：" in html
-    assert f"/runs/{run_id}/report" in html
+    # ⚠️ 卡片上的「查看报告」必须指向**预览**路由并新开窗口 —— 别用 `f"/runs/{run_id}/report" in html`
+    # 那种子串断言：它会被 `/runs/{run_id}/report/preview` 顺带满足，于是"链接指回下载路由"
+    # 这个 bug 照样绿（实测踩过）。
+    assert (
+        f'href="/runs/{run_id}/report/preview" target="_blank" rel="noopener"' in html
+    ), "卡片上的「查看报告」应指向预览页并新开窗口"
 
 
 # ==================== 回归：页面渲染出来的表单必须带**非空** csrf ====================
