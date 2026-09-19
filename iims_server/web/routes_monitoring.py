@@ -2035,10 +2035,10 @@ def preview_monitoring_report(
         meta=[
             ("项目", project.name),
             ("已启用主机", f"{len(hosts)} 台"),
-            # 报告是**现生成**的（每次请求都重跑一遍），所以"生成时间"就是这一刻；
-            # 展示沿用本文件既有的 `_relative_time`（与监控页"上次采集"同一种写法），
-            # 不在这里另造一套时间格式。
-            ("生成时间", _relative_time(now_text())),
+            # 报告是**现生成**的（每次请求都重跑一遍），所以"生成时间"就是这一刻。
+            # ⚠️ 用**绝对时间**而不是 `_relative_time`：后者对"此刻"恒等于「刚刚」，等于没信息；
+            # 格式与报告自己页脚的时间口径一致（`%Y-%m-%d %H:%M`）。
+            ("生成时间", f"{datetime.now().astimezone():%Y-%m-%d %H:%M}"),
         ],
         iframe_url=f"/projects/{project.slug}/monitoring/report?inline=1",
         download_url=f"/projects/{project.slug}/monitoring/report",

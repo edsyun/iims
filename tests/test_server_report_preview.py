@@ -261,6 +261,22 @@ def test_archived_report_preview_encodes_special_characters_in_the_filename(
     assert "?inline=1" in page.text
 
 
+def test_monitoring_preview_meta_has_an_absolute_generation_time(
+    server_client, server_project, server_admin
+):
+    """「生成时间」要是**绝对时间**（报告是现生成的，但恒显示「刚刚」等于没信息）。"""
+    from datetime import datetime
+
+    _login(server_client)
+
+    page = server_client.get(f"/projects/{server_project.slug}/monitoring/report/preview")
+
+    assert page.status_code == 200
+    assert "生成时间" in page.text
+    assert f"{datetime.now().astimezone():%Y-%m-%d}" in page.text, "生成时间必须是绝对日期"
+    assert "刚刚" not in page.text
+
+
 def test_monitoring_report_inline_and_preview_page(
     server_client, server_conn, server_project, server_admin
 ):
