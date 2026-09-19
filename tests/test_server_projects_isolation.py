@@ -814,9 +814,9 @@ def test_outsider_and_nonexistent_project_responses_are_byte_identical(
 
 #: 第 4 条要遍历的页面：``(label, 路由模板)``。**模板**里用 ``{slug}`` / ``{target_id}`` /
 #: ``{instance_id}`` / ``{token}`` 占位，真实 URL 由 :func:`_all_get_pages` 填（URL 需要
-#: 真实 slug/id/token，无法全自动生成）。**共 29 条**：home 3 + admin 3 + bundle 2 +
-#: projects 2 + targets 3 + instances 3 + 主机监控 8 + S3 巡检轮次 2 + S5 历史报告 3
-#: （``/login`` 走下面的豁免表，见那里理由）。
+#: 真实 slug/id/token，无法全自动生成）。**共 31 条**：home 3 + admin 3 + bundle 2 +
+#: projects 2 + targets 3 + instances 3 + 主机监控 8（含报告下载）+ S3 巡检轮次 1 +
+#: S5 历史报告 2 + 报告预览 4（``/login`` 走下面的豁免表，见那里理由）。
 #: 这张表**不是**唯一防线：:func:`test_page_scan_list_covers_every_rendering_get_route`
 #: 会从 ``routes_*.py`` 派生真实的页面 GET 路由集合并与它双向比对。
 _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
@@ -857,6 +857,11 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     # 判定仍算"渲染页面的 GET"⇒ 必须登记（登记理由与 `project_report_file` 逐字同款）。
     # 它不进 `PAGES`（不是 form 页面），走 `_PAGES_EXCEPTIONS`。
     ("monitoring_weekly_report", "/projects/{slug}/monitoring/weekly-report"),
+    # 主机监控报告**导出**（HTML；`?inline=1` 是同一路由）：`render` 只出现在「项目不存在」
+    # 收口的那次 `_not_found`，但页面扫描按 AST 形状判定 ⇒ 必须登记，否则成为密文扫描盲区
+    # （登记理由与上面 `project_report_file` / `monitoring_weekly_report` 逐字同款）。
+    # 它同样不进 `PAGES`（不是 form 页面），走 `_PAGES_EXCEPTIONS`。
+    ("monitoring_report", "/projects/{slug}/monitoring/report"),
     # 报告**预览页**（外壳：元信息 + 下载/返回 + 沙箱 iframe 或 xlsx 表格）。必须登记——
     # 第 4 条的"响应体不含秘密"扫描按这张表遍历，漏登记 = 给新页面留一个密文泄漏盲区。
     ("report_preview_run", "/runs/{run_id}/report/preview"),
@@ -911,8 +916,8 @@ def test_page_scan_list_covers_every_rendering_get_route():
 
     三条断言：
 
-    1. 派生集合非空（实测 **31** 条：home 3 + auth 1 + admin 3 + bundle 2 + projects 2 +
-       targets 3 + instances 3 + 主机监控 9 + S3 巡检轮次 2 + S5 历史报告 3），防止 glob/AST
+    1. 派生集合非空（实测 **32** 条：home 3 + auth 1 + admin 3 + bundle 2 + projects 2 +
+       targets 3 + instances 3 + 主机监控 10 + S3 巡检轮次 2 + S5 历史报告 3），防止 glob/AST
        失效导致"扫到 0 条也全绿"；
     2. **派生 ⊆ 清单 ∪ 豁免**：少一条（且没登记豁免）就红；
     3. **清单 ⊆ 派生**：清单里写了源码中不存在的页面（拼错路径、页面已删）也红——两个方向
@@ -983,10 +988,10 @@ def test_no_response_body_ever_contains_a_secret(
     ]
 
     pages = _all_get_pages(secret_world, import_token)
-    # 非空跑护栏：清单实测 30 条（派生 31 条 − 豁免的 /login），探针两路都非空。
+    # 非空跑护栏：清单实测 31 条（派生 32 条 − 豁免的 /login），探针两路都非空。
     # S3 起 +1（`run_detail`）、S5 收尾 +2（历史报告列表 + 下载）、周报 +1（下载 xlsx）、
-    # 报告预览 +3（轮次 / 归档 / 监控）、周报预览 +1（xlsx→表格），都要过密文扫描。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 30, f"页面清单只有 {len(pages)} 条：{pages}"
+    # 报告预览 +3（轮次 / 归档 / 监控）、周报预览 +1（xlsx→表格）、监控报告下载 +1，都要过密文扫描。
+    assert len(pages) == len(_PAGE_TEMPLATES) == 31, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"
@@ -1529,6 +1534,12 @@ _PAGES_EXCEPTIONS = {
         "周巡检报告**下载**不是页面：它把 xlsx 当附件返回（``render`` 只出现在 404 分支的"
         "``_not_found``）。它没有任何 ``<form>`` 可嵌，所以不进 PAGES；它在第 4 条的密文扫描里"
         "由 ``_PAGE_TEMPLATES`` 覆盖，权限/审计/内容由 tests/test_server_weekly_report.py 覆盖。"
+    ),
+    _canonical_route("/projects/{project_id}/monitoring/report"): (
+        "主机监控报告**下载/预览（``?inline=1``）**不是页面：它把现生成的 HTML 当附件（或 inline）"
+        "返回，``render`` 只出现在「项目不存在」收口的那次 ``_not_found``——扫描器的同模块传递闭包"
+        "因此会把它算成「渲染路由」，但它没有任何 ``<form>`` 可嵌，所以不进 PAGES。内容、inline 头"
+        "与审计由 tests/test_server_report_preview.py 覆盖。"
     ),
     _canonical_route("/projects/{project_id}/reports/{filename}/preview"): (
         "归档报告预览页是**纯只读外壳**：只有一个 ``<iframe sandbox>`` 与两个 ``<a>``（下载/返回），"

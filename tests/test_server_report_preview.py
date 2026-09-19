@@ -362,3 +362,31 @@ def test_entry_points_link_to_preview_and_download(
     # 只断言"前缀在"（表格行的完整 href 依赖 urlencode 后的文件名，另有 Task 3 用例钉）。
     reports = server_client.get(f"/projects/{slug}/reports").text
     assert f"/projects/{slug}/reports/" in reports, "历史报告页没有出现预览/下载入口"
+
+
+# ==================== 终审评审：预览页元信息与空主机 inline 头的回归 ====================
+
+
+def test_run_preview_shows_the_verdict(server_client, server_conn, server_project, server_admin):
+    """轮次预览页的元信息要有「结论」（= 轮次状态的中文），不能只有时间。"""
+    _login(server_client)
+    run_id = _run_with_report(server_conn, server_project.slug)   # 这条轮次是 status='ok'
+
+    page = server_client.get(f"/runs/{run_id}/report/preview")
+
+    assert page.status_code == 200
+    assert "结论" in page.text and "正常" in page.text
+
+
+def test_monitoring_inline_headers_also_on_the_empty_project_page(
+    server_client, server_project, server_admin
+):
+    """0 台启用主机时那条中文提示页**也要**有 inline 头（口径是"`?inline=1` 一律 inline + CSP"）。"""
+    _login(server_client)
+
+    response = server_client.get(f"/projects/{server_project.slug}/monitoring/report?inline=1")
+
+    assert response.status_code == 200
+    assert response.headers["content-disposition"].startswith("inline;")
+    assert "default-src 'none'" in response.headers["content-security-policy"]
+    assert response.headers["x-content-type-options"] == "nosniff"

@@ -66,7 +66,7 @@ from ..dao import audit as audit_dao
 from ..dao import host_monitor as host_dao
 from ..dao import projects as projects_dao
 from ..dao.scope import Scope
-from ..models import User, parse_text
+from ..models import User, now_text, parse_text
 from . import deps
 from .rendering import render
 #: `?inline=1` 时覆盖 `Content-Disposition` 并加 CSP/nosniff 的**唯一**实现（在
@@ -1947,8 +1947,18 @@ def export_report(
 
     ``?inline=1`` = 管理端预览（disposition 换 ``inline`` + CSP/nosniff），内容与下载**逐字相同**。
     报告是**现生成**的（不是"从 DB 重建"），所以审计 ``detail`` 只记 ``kind``，不写 ``rebuilt``。
+
+    ⚠️ 「暂无主机数据」那条提示页与"正常生成报告"**共用同一个出口**：先拿到 ``response``，
+    再无差别地加 disposition / inline 头与记审计。别在空主机分支里提前 ``return`` ——
+    那样 `?inline=1` 在那条路径上既没有 inline/CSP/nosniff，也不写审计，与字面口径不符。
     """
     from ..reporter.html_report import generate_monitoring_report
+
+    # 与同文件其它预览路由一致地收口：项目不存在 → 统一 404（`_REQUIRE_VIEW` 实际上已经保证
+    # 它存在，这里是为了让下面 `project.slug` / `project.name` 的使用不依赖那个隐含前提）。
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
 
     assets = host_dao.list_assets(scope, conn, project_id, only_enabled=True)
     if not assets:
@@ -1956,37 +1966,38 @@ def export_report(
         # 停用行滤掉了，从空列表本身反推不出"到底是没录还是全停用"）。
         has_any = bool(host_dao.list_assets(scope, conn, project_id))
         heading = "全部主机已停用（未纳入报告）" if has_any else "暂无主机数据"
-        return HTMLResponse(
+        response = HTMLResponse(
             "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
             "<title>主机监控报告</title></head><body>"
             f"<h1>{heading}</h1>"
             f"<p><a href=\"{_monitoring_of(project_id)}\">返回主机监控</a></p>"
             "</body></html>"
         )
+    else:
+        host_summaries: list[dict[str, Any]] = [
+            {
+                "asset": {
+                    "ip": asset.ip,
+                    "type": asset.type,
+                    "environment": asset.environment,
+                    "notes": asset.notes,
+                },
+                "summary": host_dao.get_metrics_summary(scope, conn, project_id, asset.ip),
+            }
+            for asset in assets
+        ]
+        response = HTMLResponse(content=generate_monitoring_report(project_id, host_summaries))
 
-    host_summaries: list[dict[str, Any]] = [
-        {
-            "asset": {
-                "ip": asset.ip,
-                "type": asset.type,
-                "environment": asset.environment,
-                "notes": asset.notes,
-            },
-            "summary": host_dao.get_metrics_summary(scope, conn, project_id, asset.ip),
-        }
-        for asset in assets
-    ]
-
-    html = generate_monitoring_report(project_id, host_summaries)
-    project = projects_dao.get(scope, conn, project_id)
-    filename = _report_filename(project.name if project else "")
-    response = HTMLResponse(content=html)
+    # 文件名两条路径同源（`_report_filename`），提示页也带同一个 disposition —— 它确实把
+    # "报告"页发出去了，只是内容是提示文案。
+    filename = _report_filename(project.name)
     # RFC 5987：中文文件名只能用 filename*（裸 filename= 会被浏览器按 latin-1 糟蹋）
     response.headers["Content-Disposition"] = (
         "attachment; filename=\"monitoring-report.html\"; "
         f"filename*=UTF-8''{quote(filename)}"
     )
     # 监控报告原先**没有**审计（只导出 HTML）；补上读审计，这样"预览/下载监控报告"也可追溯。
+    # 提示页同样记：`detail` 与正常分支同形（`object_type="project"`、`object_id=project.slug`）。
     audit_report_read(
         conn,
         inline=inline,
@@ -2021,7 +2032,14 @@ def preview_monitoring_report(
         "report_preview.html",
         active="projects",
         title=f"报告预览 · 主机监控 · {project.name}",
-        meta=[("项目", project.name), ("已启用主机", f"{len(hosts)} 台")],
+        meta=[
+            ("项目", project.name),
+            ("已启用主机", f"{len(hosts)} 台"),
+            # 报告是**现生成**的（每次请求都重跑一遍），所以"生成时间"就是这一刻；
+            # 展示沿用本文件既有的 `_relative_time`（与监控页"上次采集"同一种写法），
+            # 不在这里另造一套时间格式。
+            ("生成时间", _relative_time(now_text())),
+        ],
         iframe_url=f"/projects/{project.slug}/monitoring/report?inline=1",
         download_url=f"/projects/{project.slug}/monitoring/report",
         back_url=f"/projects/{project.slug}/monitoring",

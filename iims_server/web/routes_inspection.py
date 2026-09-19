@@ -241,6 +241,11 @@ def preview_archived_report(
     # 文件名是用户可控的（往报告目录里拷文件即可），**不编码会让 `#` / `?` 截断 URL**，
     # 那种失败表现为"预览 404"，排查方向会被完全带偏。Jinja 的自动转义另管 HTML 引号安全。
     encoded = quote(filename)
+    # 日期从文件名反推（`report_date_of` 是唯一的认日期入口，别在这里另写正则）；
+    # 认不出就给「—」——预览页仍要能打开，不因为文件名不规范而 404。
+    from iims.core.report import report_date_of
+
+    date = report_date_of(filename)
     return render(
         request,
         "report_preview.html",
@@ -249,6 +254,7 @@ def preview_archived_report(
         meta=[
             ("项目", project.name),
             ("文件", filename),
+            ("日期", date.strftime("%Y-%m-%d") if date is not None else "—"),
             ("大小", f"{max(1, round(target.stat().st_size / 1024))} KB"),
         ],
         iframe_url=f"/projects/{project.slug}/reports/{encoded}?inline=1",
@@ -508,7 +514,12 @@ def preview_run_report(
     """
     row = _visible_run(request, run_id, scope, conn, rbac.Capability.VIEW_REPORTS)
     project = projects_dao.get(scope, conn, row["project_slug"])
-    if project is None or not row["report_path"]:
+    # 口径与下载（`download_run_report`）**完全对齐**：先看能不能从 DB 重建那一轮的报告，
+    # 不能重建才回落到磁盘路径。只看 `report_path` 会漏掉"重建得出来但没落盘"的轮次，
+    # 于是同一轮出现"预览 404、下载 200"。
+    if project is None or (
+        not row["report_path"] and executor.read_run_report(run_id, conn=conn) is None
+    ):
         return PlainTextResponse("该轮次没有报告（已停止或执行失败）", status_code=404)
     return render(
         request,
@@ -519,6 +530,11 @@ def preview_run_report(
             ("项目", project.name),
             ("轮次", f"#{run_id}"),
             ("类型", "HTTP 巡检" if row["kind"] == "http" else "数据库巡检"),
+            # 结论直接由轮次状态翻译，**不另算一遍**（`row["status"]` 就是权威）：
+            # 与报告正文结论同源，避免"预览页正常、报告异常"这种分叉。
+            ("结论", {"ok": "正常", "fail": "异常", "stopped": "已停止", "skipped": "已跳过"}.get(
+                row["status"], row["status"]
+            )),
             ("开始", row["started_at"]),
             ("完成", row["finished_at"] or "—"),
         ],
