@@ -1025,20 +1025,26 @@ git commit -m "feat(web): 周报预览页（xlsx→表格，近似预览说明 +
 - [ ] **Step 2: 核对登记与标签都已就位（不再新增，只验证）**
 
 ```bash
-grep -n "report_preview_run\|report_preview_archived\|report_preview_monitoring\|report_preview_weekly" tests/test_server_projects_isolation.py
-grep -n "== 30" tests/test_server_projects_isolation.py
-grep -n "preview_report\|preview_weekly_report" iims_server/dao/audit.py
+grep -c "report_preview_" tests/test_server_projects_isolation.py      # 期望 4（_PAGE_TEMPLATES 的条目名）
+grep -n "monitoring/report/preview\|weekly-report/preview" tests/test_server_projects_isolation.py   # 期望 6（3 清单 + 3 豁免键…含 archived 共 8 处 preview 键）
+grep -n "== 30" tests/test_server_projects_isolation.py                # 期望命中且是 == 30
+grep -n "preview_report\|preview_weekly_report" iims_server/dao/audit.py   # 期望命中两行
 ```
-Expected：第一条命中 **8** 处（4 条 `_PAGE_TEMPLATES` + 4 条 `_PAGES_EXCEPTIONS` 键）；
-第二条命中那处计数断言且是 `== 30`；第三条命中 `ACTION_LABELS` 里的两行。
+⚠️ **别用 `grep -c "report_preview_"` 去数"8 处登记"**：只有 `_PAGE_TEMPLATES` 的条目名带这个前缀，
+`_PAGES_EXCEPTIONS` 的键是 `_canonical_route(...)` 后的**路由字符串**（`/projects/{project_id}/…/preview`，
+注意是 `project_id` 不是 `slug`），字面上不含 `report_preview_`。**四个预览页在两处都齐全即通过**；
+为了让计数凑数字而给豁免键改名是污染结构。
 
 若发现有缺：补在它该在的那个任务的语义下（页面缺登记就补登记并同步计数；标签缺就补标签），
 并在报告里说明是谁漏的。
 
 - [ ] **Step 3: 跑测试确认通过**
 
-Run: `.venv311/bin/python -m pytest tests/test_server_report_preview.py tests/test_server_projects_isolation.py tests/test_server_audit_labels.py tests/test_server_web_nested_forms.py tests/test_server_web_projects.py -q`
-Expected: 全过（页面清单计数、嵌套 form、审计标签三条守卫都在里面）
+Run: `.venv311/bin/python -m pytest tests/test_server_report_preview.py tests/test_server_projects_isolation.py tests/test_server_audit_labels.py tests/test_server_web_nested_forms.py tests/test_server_web_projects.py tests/test_server_weekly_report.py -q`
+Expected: 全过（页面清单计数、嵌套 form、审计标签三条守卫都在里面）。
+⚠️ **`tests/test_server_weekly_report.py` 不能漏**：它有一条用例断言监控页上的按钮文案
+（原「导出周报（Excel）」），本任务把它改成「预览周报」+「下载 Excel」两个按钮 ⇒ 那条会红，
+按新文案**最小修正**即可（保留它对 `action=` 的断言）。
 
 - [ ] **Step 4: 提交**
 
