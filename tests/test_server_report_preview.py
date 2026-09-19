@@ -323,15 +323,17 @@ def test_entry_points_link_to_preview_and_download(
     _login(server_client)
     run_id = _run_with_report(server_conn, slug)
 
+    # ⚠️ 断言必须带 `href="` 前缀：光比路径子串的话，`/x/report` 会被 `/x/report/preview`
+    # 顺带满足 —— 下载链接真被删掉时用例照样绿（等于没测）。
     detail = server_client.get(f"/runs/{run_id}").text
-    assert f"/runs/{run_id}/report/preview" in detail
-    assert f"/runs/{run_id}/report" in detail
+    assert f'href="/runs/{run_id}/report/preview"' in detail
+    assert f'href="/runs/{run_id}/report"' in detail
 
     monitoring = server_client.get(f"/projects/{slug}/monitoring").text
-    assert f"/projects/{slug}/monitoring/report/preview" in monitoring
-    assert f"/projects/{slug}/monitoring/report" in monitoring
-    assert f"/projects/{slug}/monitoring/weekly-report/preview" in monitoring
-    assert f"/projects/{slug}/monitoring/weekly-report" in monitoring
+    assert f'href="/projects/{slug}/monitoring/report/preview"' in monitoring
+    assert f'href="/projects/{slug}/monitoring/report"' in monitoring
+    assert f'formaction="/projects/{slug}/monitoring/weekly-report/preview"' in monitoring
+    assert f'formaction="/projects/{slug}/monitoring/weekly-report"' in monitoring
 
     # 历史报告列表页：默认文件名 `报告预览_2026-09-18.html` 认得出日期 ⇒ 会进表格。
     # 只断言"前缀在"（表格行的完整 href 依赖 urlencode 后的文件名，另有 Task 3 用例钉）。
