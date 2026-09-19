@@ -196,7 +196,12 @@ def test_archived_report_inline_and_preview_page(
 
     page = server_client.get(f"/projects/{server_project.slug}/reports/{name}/preview")
     assert page.status_code == 200, page.text
-    assert f"/projects/{server_project.slug}/reports/{name}?inline=1" in page.text
+    # 路径段必须**百分号编码**（与列表页的 `| urlencode` 同口径）：不编码时 `#`/`?` 会截断 URL，
+    # 症状是"预览 404"，且中文名在属性里原样出现只是"看起来能用"。
+    from urllib.parse import quote
+
+    assert f"/projects/{server_project.slug}/reports/{quote(name)}?inline=1" in page.text
+    assert f"/projects/{server_project.slug}/reports/{quote(name)}" in page.text
     assert re.search(r"<iframe[^>]*\bsandbox\b", page.text)
     assert "allow-scripts" not in page.text
 
@@ -212,6 +217,24 @@ def test_archived_report_preview_refuses_escaping_paths(
         ).status_code
         == 404
     )
+
+
+def test_archived_report_preview_encodes_special_characters_in_the_filename(
+    server_client, server_project, server_admin
+):
+    """文件名里的 `#` / `?` 必须被百分号编码：不编码时 URL 会被当 fragment 截断，
+    症状是"预览 404"（而不是报错），排查方向会被完全带偏。"""
+    from urllib.parse import quote
+
+    _login(server_client)
+    name = "带#号_2026-09-16.html"
+    _write_report_file(server_project.slug, name)
+
+    page = server_client.get(f"/projects/{server_project.slug}/reports/{quote(name)}/preview")
+
+    assert page.status_code == 200, page.text
+    assert "%23" in page.text, "`#` 没有被编码 —— 浏览器会把它后面当 fragment"
+    assert "?inline=1" in page.text
 
 
 def test_monitoring_report_inline_and_preview_page(

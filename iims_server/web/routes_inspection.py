@@ -232,8 +232,10 @@ def preview_archived_report(
     target = _contained_report_file(f"reports/{project.slug}/{filename}")
     if target is None:
         return PlainTextResponse("报告文件不存在或不可访问", status_code=404)
-    # 属性值里**不**做百分号编码：Jinja 自动转义负责 HTML 引号安全，中文由浏览器/客户端在
-    # 发请求时自行编码——与 `project_reports.html` 的 `| urlencode` 发出的请求字节一致。
+    # 路径段按 RFC 3986 百分号编码（与 `project_reports.html` 的 `| urlencode` 同口径）：
+    # 文件名是用户可控的（往报告目录里拷文件即可），**不编码会让 `#` / `?` 截断 URL**，
+    # 那种失败表现为"预览 404"，排查方向会被完全带偏。Jinja 的自动转义另管 HTML 引号安全。
+    encoded = quote(filename)
     return render(
         request,
         "report_preview.html",
@@ -244,8 +246,8 @@ def preview_archived_report(
             ("文件", filename),
             ("大小", f"{max(1, round(target.stat().st_size / 1024))} KB"),
         ],
-        iframe_url=f"/projects/{project.slug}/reports/{filename}?inline=1",
-        download_url=f"/projects/{project.slug}/reports/{filename}",
+        iframe_url=f"/projects/{project.slug}/reports/{encoded}?inline=1",
+        download_url=f"/projects/{project.slug}/reports/{encoded}",
         back_url=f"/projects/{project.slug}/reports",
         note="预览对脚本做了安全限制；要看原始效果请下载后本地打开。",
     )
