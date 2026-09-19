@@ -2032,6 +2032,11 @@ def preview_monitoring_report(
 #: xlsx 的 MIME（`openpyxl` 产出的就是一个 zip 容器）。
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
+#: 周报**生成不可用**时的响应文案（模板缺失 / 依赖没装）。刻意**不含路径**：
+#: 异常文本里有服务端绝对路径，而任何 `VIEW_REPORTS` 用户都能看到响应体 —— 完整原因只进日志。
+#: 下载口与预览页**共用这一份**，避免两处文案各自漂移。
+_WEEKLY_UNAVAILABLE_MESSAGE = "周报模板缺失，请联系管理员（详见服务端日志）"
+
 
 @router.get(
     "/projects/{project_id}/monitoring/weekly-report",
@@ -2068,7 +2073,7 @@ def export_weekly_report(
         # 模板缺失 / 依赖漏装：**完整原因只进日志**（异常文本里有服务端绝对路径），
         # 响应体给不含路径的中文——任何 VIEW_REPORTS 用户都看得到它。
         _logger.exception("周巡检报告生成失败：%s", exc)
-        return PlainTextResponse("周报模板缺失，请联系管理员（详见服务端日志）", status_code=500)
+        return PlainTextResponse(_WEEKLY_UNAVAILABLE_MESSAGE, status_code=500)
 
     audit_dao.record(
         conn,
@@ -2123,8 +2128,9 @@ def preview_weekly_report(
     try:
         sheets = workbook_to_sheets(render_weekly_workbook(report))
     except WeeklyReportUnavailable as exc:
+        # 与下载口同款脱敏：异常文本含服务端绝对路径，**只进日志**。
         _logger.exception("周报预览生成失败：%s", exc)
-        return PlainTextResponse(str(exc), status_code=500)
+        return PlainTextResponse(_WEEKLY_UNAVAILABLE_MESSAGE, status_code=500)
 
     audit_dao.record(
         conn,

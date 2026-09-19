@@ -260,6 +260,25 @@ def test_monitoring_report_inline_and_preview_page(
 # ==================== Task 4：周报（xlsx）的服务端表格预览 ====================
 
 
+def test_weekly_report_preview_error_does_not_leak_the_template_path(
+    server_client, server_project, server_admin, monkeypatch
+):
+    """模板缺失时预览页 **500 + 不含路径的中文**（与下载口同款脱敏）。
+
+    回归：预览页曾把异常文本原样返回，而它含服务端绝对路径 —— 任何 `VIEW_REPORTS` 用户都看得到。
+    """
+    from iims_server.reporter import xlsx_weekly
+
+    _login(server_client)
+    monkeypatch.setattr(xlsx_weekly, "TEMPLATE_PATH", xlsx_weekly.TEMPLATE_PATH.parent / "nope.xlsx")
+
+    page = server_client.get(f"/projects/{server_project.slug}/monitoring/weekly-report/preview")
+
+    assert page.status_code == 500
+    assert "模板缺失" in page.text, "要给出可操作的中文原因"
+    assert "nope.xlsx" not in page.text and "/" not in page.text, f"响应体不该含路径：{page.text!r}"
+
+
 def test_weekly_report_preview_renders_tables(
     server_client, server_conn, server_project, server_admin
 ):
