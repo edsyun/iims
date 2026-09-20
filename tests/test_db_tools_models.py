@@ -58,7 +58,10 @@ def test_snapshot_table_lookup_by_name():
 
 
 def test_column_is_generated_flags_generated_columns():
-    """`EXTRA` 里带 GENERATED 就是生成列（spec §6.2 例外 2 的判定依据）。"""
+    """只认 `VIRTUAL/STORED GENERATED`（MySQL 8 的 `DEFAULT_GENERATED` 是**普通列**）。
+
+    完整的正负例在 `test_is_generated_only_matches_real_generated_columns`。
+    """
     base = _column()
     assert base.is_generated is False
     assert replace(base, extra="STORED GENERATED").is_generated is True
