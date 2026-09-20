@@ -177,14 +177,14 @@ def download_archived_report(
 ):
     """下载/预览**某一份历史报告**。
 
-    ``filename`` 是用户可控字符串 ⇒ 一律走 :func:`_contained_report_file` 的包含性校验
+    ``filename`` 是用户可控字符串 ⇒ 一律走 :func:`paths.contained_report_file` 的包含性校验
     （越界、不存在、非普通文件都 404，不泄露路径细节）。文件名里的中文按 RFC 5987 编码。
     """
     project = projects_dao.get(scope, conn, project_id)
     if project is None:
         return _not_found(request)
 
-    target = _contained_report_file(f"reports/{project.slug}/{filename}")
+    target = paths.contained_report_file(f"reports/{project.slug}/{filename}")
     if target is None:
         return PlainTextResponse("报告文件不存在或不可访问", status_code=404)
 
@@ -228,13 +228,13 @@ def preview_archived_report(
 ):
     """历史报告的**管理端预览页**。
 
-    路径包含性校验**复用** :func:`_contained_report_file`（安全逻辑只有一份：越界、不存在、
+    路径包含性校验**复用** :func:`paths.contained_report_file`（安全逻辑只有一份：越界、不存在、
     非普通文件一律 404，不泄露路径细节）。
     """
     project = projects_dao.get(scope, conn, project_id)
     if project is None:
         return _not_found(request)
-    target = _contained_report_file(f"reports/{project.slug}/{filename}")
+    target = paths.contained_report_file(f"reports/{project.slug}/{filename}")
     if target is None:
         return PlainTextResponse("报告文件不存在或不可访问", status_code=404)
     # 路径段按 RFC 3986 百分号编码（与 `project_reports.html` 的 `| urlencode` 同口径）：
@@ -335,27 +335,6 @@ def _not_found(request: Request):
     response = render(request, "404.html")
     response.status_code = 404
     return response
-
-
-def _contained_report_file(rel_path: str):
-    """把库里的**相对**报告路径解析成绝对文件，并校验它落在报告根之内。
-
-    两条硬要求（两处下载共用这一份实现，安全逻辑绝不复制）：
-
-    1. **包含性校验**：``rel_path`` 是不可信字符串，解析后必须落在 ``paths.reports_dir()``
-       之内，否则一个被篡改的路径（``../../etc/passwd``）会变成任意文件读取；
-    2. **存在性先判**：``not target.is_file()`` 必须放在前面用 ``or`` 连——目标不是普通文件时
-       （例如指向报告根目录本身）``root in target.parents`` 为假，先判存在性才不会漏。
-
-    返回 ``Path | None``；``None`` = 不可用（调用方转 404，不泄露路径细节）。
-    """
-    if not rel_path:
-        return None
-    root = paths.reports_dir().resolve()
-    target = (paths.data_dir() / rel_path).resolve()
-    if not target.is_file() or root not in target.parents:
-        return None
-    return target
 
 
 #: `?inline=1`（预览）时追加到报告响应上的安全头。
@@ -473,7 +452,7 @@ def download_run_report(
     if not report_path:
         return PlainTextResponse("该轮次没有报告（已停止或执行失败）", status_code=404)
 
-    target = _contained_report_file(report_path)
+    target = paths.contained_report_file(report_path)
     if target is None:
         # 库里记着路径但盘上没有 / 路径越界：都当「报告不可用」，不泄露路径细节。
         return PlainTextResponse("报告文件不存在或不可访问", status_code=404)

@@ -7,7 +7,7 @@
   `/projects/{slug}/reports/{文件名}`（模板里对文件名做了 `urlencode`）；
 - 只列**认得出日期**的报告（`core.report.report_date_of`：`<项目名>_<日期>.html` 或旧的
   `<日期>.html`）——**每轮重建的那份 `..._run<id>.html` 不在列表里**（它挂在轮次详情页上）；
-- 下载走同一份包含性校验（`routes_inspection._contained_report_file`），
+- 下载走同一份包含性校验（`paths.contained_report_file`），
   越界或不存在一律 **404**（不泄露路径细节）。
 """
 

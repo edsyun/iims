@@ -233,7 +233,7 @@ def test_archived_report_download_keeps_the_rfc5987_chinese_filename(
 def test_archived_report_preview_refuses_escaping_paths(
     server_client, server_project, server_admin
 ):
-    """借预览口做路径穿越必须 404（复用 `_contained_report_file`，不另写校验）。"""
+    """借预览口做路径穿越必须 404（复用 `paths.contained_report_file`，不另写校验）。"""
     _login(server_client)
     assert (
         server_client.get(
@@ -440,3 +440,22 @@ def test_monitoring_inline_headers_also_on_the_empty_project_page(
     assert response.headers["content-disposition"].startswith("inline;")
     assert "default-src 'none'" in response.headers["content-security-policy"]
     assert response.headers["x-content-type-options"] == "nosniff"
+
+
+def test_contained_report_file_rejects_escape_and_directories(server_app):
+    """包含性校验的**唯一实现**在 `paths`：越界、目录、不存在的相对路径一律 None。
+
+    这是"用户可控文件名"那条路上唯一的守门函数，所以它自己要被直接钉住
+    （不再只靠下载路由的间接覆盖）。
+    """
+    from iims_server import paths
+
+    root = paths.reports_dir() / "演示项目"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "ok.sql").write_text("select 1;", encoding="utf-8")
+
+    assert paths.contained_report_file("reports/演示项目/ok.sql") is not None
+    assert paths.contained_report_file("reports/演示项目/../../etc/passwd") is None
+    assert paths.contained_report_file("reports/演示项目") is None          # 目录不是普通文件
+    assert paths.contained_report_file("reports/演示项目/nope.sql") is None
+    assert paths.contained_report_file("") is None
