@@ -164,13 +164,126 @@ def _column_statements(diff: TableDiff, source: Table) -> list[str]:
     return statements
 
 
+def _index_keyword(index: Index) -> str:
+    kind = index.index_type.upper()
+    if index.name.upper() == "PRIMARY":
+        return "PRIMARY KEY"
+    if kind == "FULLTEXT":
+        return "FULLTEXT KEY"
+    if kind == "SPATIAL":
+        return "SPATIAL KEY"
+    return "UNIQUE KEY" if index.unique else "KEY"
+
+
+def _part_sql(part: IndexPart) -> str:
+    text = f"`{part.column}`" if part.column else "(表达式)"
+    if part.sub_part:
+        text += f"({part.sub_part})"
+    if part.descending:
+        text += " DESC"
+    return text
+
+
+def _add_index_sql(table: str, index: Index) -> str:
+    keyword = _index_keyword(index)
+    columns = ", ".join(_part_sql(part) for part in index.parts)
+    if keyword == "PRIMARY KEY":
+        return f"ALTER TABLE `{table}` ADD PRIMARY KEY ({columns});"
+    return f"ALTER TABLE `{table}` ADD {keyword} `{index.name}` ({columns});"
+
+
+def _drop_index_sql(table: str, name: str) -> str:
+    if name.upper() == "PRIMARY":
+        return f"ALTER TABLE `{table}` DROP PRIMARY KEY;"
+    return f"ALTER TABLE `{table}` DROP INDEX `{name}`;"
+
+
+def _index_statements(diff: TableDiff, source: Table) -> list[str]:
+    """索引语句：**先 DROP 再 ADD**（同一索引"列变了"时两条都要）。
+
+    ``kind`` 是裸字符串（`diff` 里没有枚举），未知取值**必须响亮失败**：静默什么都不做正是
+    "页面列了、脚本没有"那条不变量被击穿的路径（执行期要求第 2 条）。
+    """
+    indexes = {index.name: index for index in source.indexes}
+    drops: list[str] = []
+    adds: list[str] = []
+    for item in diff.index_diffs:
+        if item.kind in ("removed", "changed"):
+            drops.append(_drop_index_sql(source.name, item.name))
+        if item.kind in ("added", "changed"):
+            adds.append(_add_index_sql(source.name, indexes[item.name]))
+        if item.kind not in ("added", "removed", "changed"):
+            raise ValueError(f"未知的差异类别：{item.kind}")
+    return drops + adds
+
+
+def _fk_sql(table: str, fk: ForeignKey) -> str:
+    columns = ", ".join(f"`{name}`" for name in fk.columns)
+    refs = ", ".join(f"`{name}`" for name in fk.ref_columns)
+    return (f"ALTER TABLE `{table}` ADD CONSTRAINT `{fk.name}` FOREIGN KEY ({columns}) "
+            f"REFERENCES `{fk.ref_table}` ({refs}) "
+            f"ON DELETE {fk.on_delete} ON UPDATE {fk.on_update};")
+
+
+def _fk_statements(diff: TableDiff, source: Table) -> list[str]:
+    """外键语句：同一个表内 **DROP 全在 ADD 之前**（否则改动作时会撞已存在的约束名）。
+
+    未知 `kind` 的处置同 `_index_statements`（执行期要求第 2 条）。
+    """
+    fks = {fk.name: fk for fk in source.fks}
+    drops: list[str] = []
+    adds: list[str] = []
+    for item in diff.fk_diffs:
+        if item.kind in ("removed", "changed"):
+            drops.append(f"ALTER TABLE `{source.name}` DROP FOREIGN KEY `{item.name}`;")
+        if item.kind in ("added", "changed"):
+            adds.append(_fk_sql(source.name, fks[item.name]))
+        if item.kind not in ("added", "removed", "changed"):
+            raise ValueError(f"未知的差异类别：{item.kind}")
+    return drops + adds
+
+
+def create_table_order(names: list[str], source: Snapshot) -> tuple[list[str], bool]:
+    """按**引用拓扑序**排要新建的表：被引用的先建。返回 ``(顺序, 是否成环)``。
+
+    有环（互为外键）时无法排序 ⇒ 退化为名字典序，并让调用方写一条提示——**不假装**
+    排对了（spec §6.5）。
+    """
+    pending = sorted(names)
+    ordered: list[str] = []
+    remaining = set(pending)
+    while pending:
+        placed = False
+        for name in list(pending):
+            table = source.table(name)
+            refs = {fk.ref_table for fk in table.fks} if table else set()
+            if not (refs & (remaining - {name})):
+                ordered.append(name)
+                remaining.discard(name)
+                pending.remove(name)
+                placed = True
+                break
+        if not placed:
+            ordered.extend(sorted(pending))
+            return ordered, True
+    return ordered, False
+
+
 def _table_block(diff: TableDiff, source: Table) -> list[str]:
-    """一张表的完整语句块；顺序固定：表选项 → 列 → （索引/外键在后续任务接上）→ 起点。"""
+    """一张表的完整语句块；顺序固定：表选项 → 列 → 索引（DROP 在前）→ 外键 → 起点。
+
+    表进了 `changed` 却一条语句都没生成，是"凡在 `changed` 里就一定生成了 SQL"被击穿的
+    信号 ⇒ 留一条响亮注释（**降级不静默**），绝不返回空块（执行期要求第 1 条）。
+    """
     statements = _table_option_statements(diff, source)
     statements += _column_statements(diff, source)
+    statements += _index_statements(diff, source)
+    statements += _fk_statements(diff, source)
     statements += _auto_increment_statement(diff, source)
     if not statements:
-        return []
+        return [f"-- 修改表：`{diff.name}`",
+                f"-- ⚠️ 表 `{diff.name}` 的差异未能生成任何语句（请人工核对该表）",
+                ""]
     return [f"-- 修改表：`{diff.name}`", *statements, ""]
 
 
@@ -201,7 +314,8 @@ def render_sql(
     ddl_by_table = dict(create_sql or {})
     lines = _header(diff, meta)
 
-    for name in diff.only_in_source:
+    order, has_cycle = create_table_order(list(diff.only_in_source), source)
+    for name in order:
         lines.append(f"-- 新建表：`{name}`")
         ddl = ddl_by_table.get(name)
         if ddl:
@@ -209,12 +323,21 @@ def render_sql(
         else:
             lines.append(f"-- ⚠️ 未能从源库取到 `{name}` 的建表语句，请 DBA 手工导出该表结构")
         lines.append("")
-    if diff.only_in_source:
+    if order:
+        lines.append("")
+    if has_cycle:
+        lines.append("-- 注意：新建表之间存在互相引用（外键成环），上面的顺序是字典序，"
+                     "请按实际依赖调整")
         lines.append("")
 
     for table_diff in diff.changed:
         table = source.table(table_diff.name)
         if table is None:
+            # 差异里说这张表变了、源快照里却没有 = 两个输入自相矛盾。静默 `continue` 会让
+            # "页面列了、脚本没有"无声发生 ⇒ 先留一条注释再继续（执行期要求第 3 条）。
+            lines.append(f"-- ⚠️ 表 `{table_diff.name}` 在源快照里找不到，"
+                         "无法生成语句（源快照与差异不一致，请人工核对）")
+            lines.append("")
             continue
         lines += _table_block(table_diff, table)
 

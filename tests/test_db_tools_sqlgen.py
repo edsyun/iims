@@ -13,7 +13,16 @@ from datetime import datetime, timezone
 
 import pytest
 
-from iims_server.db_tools.diff import IgnoreOptions, diff_snapshots
+from iims_server.db_tools.diff import (
+    ColumnDiff,
+    FieldChange,
+    FkDiff,
+    IgnoreOptions,
+    IndexDiff,
+    SchemaDiff,
+    TableDiff,
+    diff_snapshots,
+)
 from iims_server.db_tools.models import Column, ForeignKey, Index, IndexPart, Snapshot, Table
 from iims_server.db_tools.sqlgen import ScriptMeta, render_sql
 
@@ -191,3 +200,166 @@ def test_forbidden_statements_never_appear():
     # `UPDATE`/`DELETE` 不在此列：本模块没有任何路径能产出 DML，而 `ON UPDATE RESTRICT`
     # 这种合法片段会让"包含 UPDATE 就失败"的断言变成假阳性。
     assert "INSERT INTO" not in generated
+
+
+# ---------- Task 11：索引 / 外键 / 新建表依赖顺序 ----------
+
+
+def index(name, parts, *, unique=False, index_type="BTREE") -> Index:
+    return Index(name=name, unique=unique, index_type=index_type,
+                 parts=tuple(IndexPart(column=part[0], sub_part=part[1] if len(part) > 1 else None)
+                             for part in parts))
+
+
+def foreign_key(name="fk_a", columns=("A_ID",), ref_table="t_a", ref_columns=("ID",),
+                on_delete="RESTRICT", on_update="RESTRICT") -> ForeignKey:
+    return ForeignKey(name=name, columns=tuple(columns), ref_table=ref_table,
+                      ref_columns=tuple(ref_columns), on_delete=on_delete, on_update=on_update)
+
+
+def test_index_added_removed_changed_statement_shapes():
+    source = snapshot(tables=[table(indexes=[index("PRIMARY", [("ID",)]),
+                                             index("idx_code", [("CODE", 20)]),
+                                             index("uk_a", [("A",)], unique=True),
+                                             index("ft_b", [("B",)], index_type="FULLTEXT")])])
+    target = snapshot(tables=[table(indexes=[index("PRIMARY", [("ID",)]),
+                                             index("idx_old", [("OLD",)]),
+                                             index("idx_code", [("CODE",)]),
+                                             index("uk_a", [("A",)]),
+                                             index("ft_b", [("B",)])])])
+    sql = render_sql(diff_snapshots(source, target), source, meta=meta())
+
+    assert "ALTER TABLE `t_order` DROP INDEX `idx_old`;" in sql
+    assert "ALTER TABLE `t_order` DROP INDEX `idx_code`;" in sql
+    assert "ALTER TABLE `t_order` ADD KEY `idx_code` (`CODE`(20));" in sql
+    assert "ALTER TABLE `t_order` ADD UNIQUE KEY `uk_a` (`A`);" in sql
+    assert "ALTER TABLE `t_order` ADD FULLTEXT KEY `ft_b` (`B`);" in sql
+
+
+def test_primary_key_index_change_uses_drop_primary_key():
+    source = snapshot(tables=[table(indexes=[index("PRIMARY", [("ID",), ("TENANT_ID",)])])])
+    target = snapshot(tables=[table(indexes=[index("PRIMARY", [("ID",)])])])
+    sql = render_sql(diff_snapshots(source, target), source, meta=meta())
+
+    assert "ALTER TABLE `t_order` DROP PRIMARY KEY;" in sql
+    assert "ALTER TABLE `t_order` ADD PRIMARY KEY (`ID`, `TENANT_ID`);" in sql
+
+
+def test_foreign_key_statements_and_ordering():
+    """外键：DROP 在 ADD 之前，ADD 排在索引之后。"""
+    source = snapshot(tables=[table(fks=[foreign_key("fk_tenant", ref_table="t_tenant",
+                                                       on_delete="CASCADE")])])
+    target = snapshot(tables=[table(fks=[foreign_key("fk_tenant", ref_table="t_tenant",
+                                                       on_delete="RESTRICT")])])
+    sql = render_sql(diff_snapshots(source, target), source, meta=meta())
+
+    drop = "ALTER TABLE `t_order` DROP FOREIGN KEY `fk_tenant`;"
+    add = ("ALTER TABLE `t_order` ADD CONSTRAINT `fk_tenant` FOREIGN KEY (`A_ID`) "
+           "REFERENCES `t_tenant` (`ID`) ON DELETE CASCADE ON UPDATE RESTRICT;")
+    assert drop in sql and add in sql
+    assert sql.index(drop) < sql.index(add)
+
+
+def test_created_tables_are_ordered_by_reference():
+    """被引用的表先建；互相引用（成环）时退化为字典序并留提示。"""
+    source = snapshot(tables=[table("t_child", fks=[foreign_key(ref_table="t_parent")]),
+                              table("t_parent")])
+    diff = diff_snapshots(source, snapshot(tables=[]))
+    sql = render_sql(diff, source, meta=meta(),
+                     create_sql={"t_child": "CREATE TABLE `t_child` (`ID` bigint);",
+                                 "t_parent": "CREATE TABLE `t_parent` (`ID` bigint);"})
+    assert sql.index("CREATE TABLE `t_parent`") < sql.index("CREATE TABLE `t_child`")
+
+    cyclic = snapshot(tables=[table("a", fks=[foreign_key(ref_table="b")]),
+                              table("b", fks=[foreign_key(ref_table="a")])])
+    cyclic_sql = render_sql(diff_snapshots(cyclic, snapshot(tables=[])), cyclic, meta=meta(),
+                            create_sql={"a": "CREATE TABLE `a` (`ID` bigint);",
+                                        "b": "CREATE TABLE `b` (`ID` bigint);"})
+    assert "外键成环" in cyclic_sql
+
+
+def test_manual_trailer_lists_all_kinds_in_chinese():
+    """需人工处理的清单要在脚本尾部逐条出现（不生成 ≠ 不告诉你）。"""
+    source = snapshot(tables=[table(columns=[column("ID"), column("NEW_COL")])])
+    target = snapshot(tables=[table("t_gone"),
+                              table(columns=[column("ID"), column("OLD_COL")])])
+    sql = render_sql(diff_snapshots(source, target), source, meta=meta())
+
+    assert "需人工处理（" in sql
+    assert "[待改库独有的表] t_gone" in sql
+    assert "[待改库多出的列] t_order" in sql
+
+
+def test_every_changed_table_produces_a_modify_block():
+    """**正向不变量**（执行期要求第 4 条）：凡在 `diff.changed` 里，就一定生成了 `-- 修改表：` 块。
+
+    负向反断言（"脚本里没有 DROP TABLE"）挡不住"该生成而没生成"，所以守卫必须写成正向的：
+    夹具刻意覆盖**四类**差异（表选项 / 列 / 索引 / 外键），且两张表都进了 `changed`。
+    """
+    source = snapshot(tables=[
+        table(comment="新注释", engine="InnoDB",
+              columns=[column("ID"), column("NAME", "varchar(20)")],
+              indexes=[index("idx_new", [("NAME",)])],
+              fks=[foreign_key("fk_a")]),
+        table("t_other", indexes=[index("idx_other", [("ID",)])]),
+    ])
+    target = snapshot(tables=[
+        table(comment="旧注释", engine="MyISAM",
+              columns=[column("ID"), column("NAME", "varchar(10)")],
+              indexes=[index("idx_old", [("ID",)])]),
+        table("t_other"),
+    ])
+    diff = diff_snapshots(source, target)
+    sql = render_sql(diff, source, meta=meta())
+
+    assert {item.name for item in diff.changed} == {"t_order", "t_other"}
+    for item in diff.changed:
+        assert f"-- 修改表：`{item.name}`" in sql
+
+
+# ---------- Task 11 执行期要求：三处静默路径各一条响亮出口 ----------
+
+
+def diff_with(table_diff: TableDiff) -> SchemaDiff:
+    """手工构造只含给定 `TableDiff` 的差异——用来打**运行期守卫**（`diff_snapshots` 产不出来）。"""
+    return SchemaDiff(source_db="source_db", target_db="target_db",
+                      only_in_source=(), only_in_target=(), changed=(table_diff,),
+                      manual=(), ignored=(), notes=(), counts={})
+
+
+def test_table_block_with_diffs_but_no_statements_warns_loudly():
+    """出口 1：表进了 `changed` 却生不出任何语句 ⇒ 留响亮注释，**绝不**返回空块。"""
+    diff = diff_with(TableDiff(name="t_order", option_changes=(
+        FieldChange(field="engine", source="InnoDB", target="MyISAM"),)))
+    # 源表 engine 为空 ⇒ `_table_option_statements` 生不出 ENGINE 语句，块里一条语句都没有
+    sql = render_sql(diff, snapshot(tables=[table(engine=None)]), meta=meta())
+
+    assert "-- 修改表：`t_order`" in sql
+    assert "-- ⚠️ 表 `t_order` 的差异未能生成任何语句（请人工核对该表）" in sql
+
+
+def test_unknown_index_kind_raises_loudly():
+    """出口 2a：`kind` 是裸字符串、仓库没有类型检查器 ⇒ 未知取值必须运行期响亮失败。"""
+    diff = diff_with(TableDiff(name="t_order", index_diffs=(
+        IndexDiff(name="idx_a", kind="mystery"),)))
+
+    with pytest.raises(ValueError, match="未知的差异类别：mystery"):
+        render_sql(diff, snapshot(tables=[table(indexes=[index("idx_a", [("ID",)])])]), meta=meta())
+
+
+def test_unknown_fk_kind_raises_loudly():
+    """出口 2b：外键侧同一条守卫。"""
+    diff = diff_with(TableDiff(name="t_order", fk_diffs=(
+        FkDiff(name="fk_a", kind="mystery"),)))
+
+    with pytest.raises(ValueError, match="未知的差异类别：mystery"):
+        render_sql(diff, snapshot(tables=[table(fks=[foreign_key()])]), meta=meta())
+
+
+def test_changed_table_missing_from_source_snapshot_warns_loudly():
+    """出口 3：`changed` 里的表在源快照里找不到 = 快照与差异不一致，必须让 DBA 看见。"""
+    diff = diff_with(TableDiff(name="t_ghost", column_diffs=(
+        ColumnDiff(name="X", kind="added"),)))
+    sql = render_sql(diff, snapshot(tables=[]), meta=meta())
+
+    assert "-- ⚠️ 表 `t_ghost` 在源快照里找不到" in sql
