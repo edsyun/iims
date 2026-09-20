@@ -197,3 +197,53 @@ def test_read_snapshot_emits_immutable_tuples():
     assert isinstance(snap.tables[0].columns, tuple)
     assert isinstance(snap.notes, tuple)
     assert isinstance(hash(snap), int)          # 有 list 字段就会 TypeError
+
+
+def test_read_snapshot_reads_indexes_and_foreign_keys():
+    """索引按 SEQ_IN_INDEX 拼成 parts（含前缀长度与 DESC）；外键带 ON DELETE/ON UPDATE。"""
+    conn = FakeConnection({
+        "information_schema.SCHEMATA": [("db1", "utf8mb4", "utf8mb4_general_ci")],
+        "information_schema.TABLES": [
+            ("t_order", "InnoDB", "utf8mb4_general_ci", "", None, "", "BASE TABLE"),
+        ],
+        "information_schema.COLUMNS": [],
+        "information_schema.STATISTICS": [
+            ("t_order", "PRIMARY", 0, 1, "ID", None, "BTREE", "A"),
+            ("t_order", "idx_code", 0, 1, "CODE", 20, "BTREE", "D"),
+            ("t_order", "idx_code", 0, 2, "TENANT_ID", None, "BTREE", "A"),
+        ],
+        "information_schema.KEY_COLUMN_USAGE": [
+            ("fk_tenant", "t_order", "TENANT_ID", 1, "t_tenant", "ID"),
+        ],
+        "information_schema.REFERENTIAL_CONSTRAINTS": [
+            ("fk_tenant", "RESTRICT", "CASCADE"),
+        ],
+    })
+    snap = snapshot_module.read_snapshot(instance(), "db1", _connect=lambda item: conn)
+    table = snap.tables[0]
+
+    assert [index.name for index in table.indexes] == ["PRIMARY", "idx_code"]
+    primary = table.indexes[0]
+    assert (primary.unique, primary.index_type, primary.parts[0].column) == (True, "BTREE", "ID")
+    code = table.indexes[1]
+    assert [(part.column, part.sub_part, part.descending) for part in code.parts] == [
+        ("CODE", 20, True), ("TENANT_ID", None, False)
+    ]
+
+    assert len(table.fks) == 1
+    fk = table.fks[0]
+    assert (fk.name, fk.columns, fk.ref_table, fk.ref_columns) == (
+        "fk_tenant", ("TENANT_ID",), "t_tenant", ("ID",))
+    assert (fk.on_delete, fk.on_update) == ("CASCADE", "RESTRICT")
+
+
+def test_read_create_table_returns_verbatim_ddl():
+    """`SHOW CREATE TABLE` 的第二列就是原文（逐字保留，**不**由信息模式重建）。"""
+    conn = FakeConnection({"SHOW CREATE TABLE": [
+        ("t_order", "CREATE TABLE `t_order` (\n  `ID` bigint NOT NULL\n) ENGINE=InnoDB"),
+    ]})
+    ddl = snapshot_module.read_create_table(instance(), "db1", "t_order",
+                                            _connect=lambda item: conn)
+
+    assert ddl.startswith("CREATE TABLE `t_order`")
+    assert conn.closed is True

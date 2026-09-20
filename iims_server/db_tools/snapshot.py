@@ -118,6 +118,25 @@ _SCHEMA_SQL = (
     " FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = %s"
 )
 
+#: 索引 / 外键的三条批量查询（同样**不逐表查**）。
+_STATISTICS_SQL = (
+    "SELECT TABLE_NAME, INDEX_NAME, NON_UNIQUE, SEQ_IN_INDEX, COLUMN_NAME, SUB_PART,"
+    " INDEX_TYPE, COLLATION"
+    " FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = %s"
+    " ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX"
+)
+_KEY_COLUMN_SQL = (
+    "SELECT CONSTRAINT_NAME, TABLE_NAME, COLUMN_NAME, ORDINAL_POSITION,"
+    " REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME"
+    " FROM information_schema.KEY_COLUMN_USAGE"
+    " WHERE TABLE_SCHEMA = %s AND REFERENCED_TABLE_NAME IS NOT NULL"
+    " ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION"
+)
+_REFERENTIAL_SQL = (
+    "SELECT CONSTRAINT_NAME, UPDATE_RULE, DELETE_RULE"
+    " FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = %s"
+)
+
 #: 降级说明（spec §4.3）。
 _NOTE_GENERATED = "该实例不支持生成列对比（information_schema.COLUMNS 里没有 GENERATION_EXPRESSION）"
 
@@ -150,8 +169,77 @@ def _column_of(row) -> Column:
     )
 
 
+def _read_indexes(conn, database: str) -> dict[str, list[Index]]:
+    """把 STATISTICS 的逐列行拼回"一个索引一条"的形状（parts 按 SEQ_IN_INDEX 保序）。"""
+    grouped: dict[tuple[str, str], dict] = {}
+    order: dict[str, list[tuple[str, str]]] = {}
+    for row in _fetch(conn, _STATISTICS_SQL, [database]):
+        table_name = _cell(row, 0, "TABLE_NAME")
+        index_name = _cell(row, 1, "INDEX_NAME")
+        key = (table_name, index_name)
+        if key not in grouped:
+            grouped[key] = {
+                "unique": str(_cell(row, 2, "NON_UNIQUE")) in ("0", "False", "false"),
+                "index_type": _cell(row, 6, "INDEX_TYPE") or "BTREE",
+                "parts": [],
+            }
+            order.setdefault(table_name, []).append(key)
+        grouped[key]["parts"].append(IndexPart(
+            column=_cell(row, 4, "COLUMN_NAME"),
+            sub_part=_as_int(_cell(row, 5, "SUB_PART")),
+            descending=str(_cell(row, 7, "COLLATION") or "").upper() == "D",
+        ))
+
+    by_table: dict[str, list[Index]] = {}
+    for table_name, keys in order.items():
+        by_table[table_name] = [
+            Index(name=key[1], unique=grouped[key]["unique"],
+                  index_type=grouped[key]["index_type"], parts=tuple(grouped[key]["parts"]))
+            for key in keys
+        ]
+    return by_table
+
+
+def _read_fks(conn, database: str) -> dict[str, list[ForeignKey]]:
+    """外键：列与引用列来自 KEY_COLUMN_USAGE，动作来自 REFERENTIAL_CONSTRAINTS。
+
+    `UPDATE_RULE` / `DELETE_RULE` **按真实列名**取（`_REFERENTIAL_SQL` 的选择顺序就是
+    名字的来源）；写成 `(on_delete, on_update)` 会静默把两个动作对调。
+    """
+    rules = {_cell(row, 0, "CONSTRAINT_NAME"): (
+        str(_cell(row, 1, "UPDATE_RULE") or "RESTRICT"),
+        str(_cell(row, 2, "DELETE_RULE") or "RESTRICT"),
+    ) for row in _fetch(conn, _REFERENTIAL_SQL, [database])}
+
+    grouped: dict[tuple[str, str], dict] = {}
+    order: dict[str, list[tuple[str, str]]] = {}
+    for row in _fetch(conn, _KEY_COLUMN_SQL, [database]):
+        table_name = _cell(row, 1, "TABLE_NAME")
+        name = _cell(row, 0, "CONSTRAINT_NAME")
+        key = (table_name, name)
+        if key not in grouped:
+            grouped[key] = {"columns": [], "ref_table": _cell(row, 4, "REFERENCED_TABLE_NAME"),
+                            "ref_columns": []}
+            order.setdefault(table_name, []).append(key)
+        grouped[key]["columns"].append(_cell(row, 2, "COLUMN_NAME"))
+        grouped[key]["ref_columns"].append(_cell(row, 5, "REFERENCED_COLUMN_NAME"))
+
+    by_table: dict[str, list[ForeignKey]] = {}
+    for table_name, keys in order.items():
+        items = []
+        for key in keys:
+            data = grouped[key]
+            on_update, on_delete = rules.get(key[1], ("RESTRICT", "RESTRICT"))
+            items.append(ForeignKey(name=key[1], columns=tuple(data["columns"]),
+                                    ref_table=data["ref_table"],
+                                    ref_columns=tuple(data["ref_columns"]),
+                                    on_delete=on_delete, on_update=on_update))
+        by_table[table_name] = items
+    return by_table
+
+
 def read_snapshot(instance: DbInstance, database: str, *, _connect=None) -> Snapshot:
-    """读一个库的结构快照：库默认字符集 + 表选项 + 列（索引与外键在后续任务接上）。"""
+    """读一个库的结构快照：库默认字符集 + 表选项 + 列 + 索引 + 外键（4+2 条批量查询）。"""
     conn = _open(instance, _connect)
     notes: list[str] = []
     try:
@@ -168,6 +256,10 @@ def read_snapshot(instance: DbInstance, database: str, *, _connect=None) -> Snap
         for row in column_rows:
             columns_by_table.setdefault(_cell(row, 0, "TABLE_NAME"), []).append(_column_of(row))
 
+        #: 索引/外键在 `tables` 循环**之前**整库读一次（逐表查是 N+1）。
+        indexes_by_table = _read_indexes(conn, database)
+        fks_by_table = _read_fks(conn, database)
+
         tables: list[Table] = []
         for row in _fetch(conn, _TABLES_SQL, [database]):
             name = _cell(row, 0, "TABLE_NAME")
@@ -179,11 +271,30 @@ def read_snapshot(instance: DbInstance, database: str, *, _connect=None) -> Snap
                 auto_increment=_as_int(_cell(row, 4, "AUTO_INCREMENT")),
                 partitioned="partitioned" in str(_cell(row, 5, "CREATE_OPTIONS") or "").lower(),
                 columns=tuple(columns_by_table.get(name, ())),
-                indexes=(),
-                fks=(),
+                indexes=tuple(indexes_by_table.get(name, ())),
+                fks=tuple(fks_by_table.get(name, ())),
             ))
     finally:
         conn.close()
     return Snapshot(database=database, default_charset=default_charset,
                     default_collation=default_collation, tables=tuple(tables),
                     notes=tuple(notes))
+
+
+def read_create_table(instance: DbInstance, database: str, table: str, *, _connect=None) -> str:
+    """取单表的 `SHOW CREATE TABLE` **原文**（只给要新建的表用，spec §4.2）。
+
+    逐字保留：信息模式重建的建表语句会丢分区、生成列、索引细节。库名与表名都来自
+    服务端自己的快照（不是用户输入），但仍走反引号包裹 + 名称校验。
+    """
+    for name in (database, table):
+        if "`" in name:
+            raise ValueError(f"非法的库/表名：{name}")
+    conn = _open(instance, _connect)
+    try:
+        rows = _fetch(conn, f"SHOW CREATE TABLE `{database}`.`{table}`")
+    finally:
+        conn.close()
+    if not rows:
+        raise LookupError(f"取不到建表语句：{database}.{table}")
+    return str(_cell(rows[0], 1, "Create Table") or "")
