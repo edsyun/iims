@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from iims.core.db_models import DbInstance
 from iims_server.db_tools import snapshot as snapshot_module
 
@@ -52,6 +54,26 @@ class FakeConnection:
 def instance(name="生产库", database="") -> DbInstance:
     return DbInstance(name=name, kind="mysql", host="10.0.0.1", port=3306, username="u",
                       password="p", database=database, timeout_seconds=5.0)
+
+
+def snapshot_rows(**extra) -> dict:
+    """一份最小的正常库（一张表、一列）；U1/U2/U4/U7/U9 共用，避免每处重抄预置行。"""
+    rows = {
+        "information_schema.SCHEMATA": [("db1", "utf8mb4", "utf8mb4_general_ci")],
+        "information_schema.TABLES": [
+            ("t_order", "InnoDB", "utf8mb4_general_ci", "", None, "", "BASE TABLE"),
+        ],
+        "information_schema.COLUMNS": [
+            ("t_order", "ID", 1, "bigint", "NO", None, "", "", None, None, ""),
+        ],
+    }
+    rows.update(extra)
+    return rows
+
+
+def executed_sql(conn, marker: str) -> str:
+    """取出执行记录里含 `marker` 的那条 SQL 文本（每条查询只应命中一条）。"""
+    return next(sql for sql, _ in conn.cursor_obj.executed if marker in sql)
 
 
 def test_list_databases_filters_system_schemas_and_honours_prefix():
@@ -247,3 +269,157 @@ def test_read_create_table_returns_verbatim_ddl():
 
     assert ddl.startswith("CREATE TABLE `t_order`")
     assert conn.closed is True
+
+
+# ---------------------------------------------------------------------------
+# 回修 10：以下九处行为经变异测试确认**完全无守卫**（删掉它们 9 条老用例全绿）。
+# 它们的共同点是"不报错、只是静默走样"，所以只能靠契约/默认值断言钉住。
+# ---------------------------------------------------------------------------
+
+
+def test_tables_sql_only_lists_base_tables_and_orders_by_name():
+    """`_TABLES_SQL` 的两条约定都是承重的（发出去的 SQL 是契约，不是实现细节）。
+
+    - `TABLE_TYPE = 'BASE TABLE'`：漏了就**把视图也当表**快照下来，于是"只在源库存在的
+      视图"会被生成 `CREATE TABLE`——把视图建成表，比漏掉更糟；
+    - `ORDER BY TABLE_NAME`：顺序稳定才谈得上"两次快照可比"（缺了它顺序随实例而变，
+      差异报告会冒出纯由顺序引起的噪声）。
+
+    排序确实发生在数据库里（Python 侧不排），所以只能盯 SQL 文本。
+    """
+    conn = FakeConnection(snapshot_rows())
+    snapshot_module.read_snapshot(instance(), "db1", _connect=lambda item: conn)
+
+    sql = executed_sql(conn, "information_schema.TABLES")
+    assert "TABLE_TYPE = 'BASE TABLE'" in sql
+    assert "ORDER BY TABLE_NAME" in sql
+
+
+def test_columns_sql_orders_by_table_then_ordinal_position():
+    """列查询的 `ORDER BY TABLE_NAME, ORDINAL_POSITION` 是"列序"的**唯一**来源。
+
+    列序对 `sqlgen` 是承重的：重建的 `CREATE TABLE` 里列序错了不报错，只是静默走样
+    （`AFTER` / 位置索引全都对不上）。生产代码自己不排序——它把顺序托付给这句 SQL。
+    """
+    conn = FakeConnection(snapshot_rows())
+    snapshot_module.read_snapshot(instance(), "db1", _connect=lambda item: conn)
+
+    sql = executed_sql(conn, "information_schema.COLUMNS")
+    assert "ORDER BY TABLE_NAME, ORDINAL_POSITION" in sql
+
+
+def test_read_snapshot_raises_when_database_is_invisible():
+    """`_SCHEMA_SQL` 查不到行 ⇒ `LookupError`（"库不存在/不可见"必须响亮失败）。
+
+    否则默认字符集/排序规则会静默变成 `None`，快照看起来"读到了"，差异全是假的。
+    连接也必须关掉——报错路径同样是泄漏点。
+
+    **`match` 是必需的**：`IndexError` / `KeyError` 都是 `LookupError` 的子类，
+    只写 `pytest.raises(LookupError)` 会连"顺手 `schema_rows[0]` 越界"一起放过——
+    那正是把这条守卫删掉后发生的事（变异测试实测：漏了 `match` 这一格是绿的）。
+    """
+    conn = FakeConnection({"information_schema.SCHEMATA": []})
+    with pytest.raises(LookupError, match="看不到数据库"):
+        snapshot_module.read_snapshot(instance(), "gone", _connect=lambda item: conn)
+    assert conn.closed is True
+
+
+def test_read_snapshot_closes_connection_on_success():
+    """成功路径也必须关连接（`finally`）：漏了它，每建一次快照就漏一个连接。"""
+    conn = FakeConnection(snapshot_rows())
+    snapshot_module.read_snapshot(instance(), "db1", _connect=lambda item: conn)
+
+    assert conn.closed is True
+
+
+def test_read_create_table_rejects_backtick_in_database_before_connecting():
+    """库名带反引号 ⇒ `ValueError`，并且**在 `_open` 之前**就拒绝。
+
+    反引号是标识符定界符：拼进 ``SHOW CREATE TABLE `{db}`.`{t}` `` 会提前闭合标识符，
+    构造出注入形状的语句。校验若排在 open 之后，等于白建一个连接——下面这个 `_connect`
+    一旦被调用就报错，正是为了钉住"顺序"（守卫必须先于 `_open`）。
+    """
+    def _must_not_connect(item):
+        raise AssertionError("反引号守卫必须在 `_open` 之前生效")
+
+    with pytest.raises(ValueError):
+        snapshot_module.read_create_table(instance(), "db`1", "t_order",
+                                          _connect=_must_not_connect)
+
+
+def test_read_create_table_rejects_backtick_in_table_before_connecting():
+    """表名带反引号同样是 `ValueError`，且同样先于 `_open`（库名合法不代表表名合法）。"""
+    def _must_not_connect(item):
+        raise AssertionError("反引号守卫必须在 `_open` 之前生效")
+
+    with pytest.raises(ValueError):
+        snapshot_module.read_create_table(instance(), "db1", "t`order",
+                                          _connect=_must_not_connect)
+
+
+def test_read_create_table_raises_when_show_returns_nothing():
+    """`SHOW CREATE TABLE` 返回空 ⇒ `LookupError`（表在读快照与取 DDL 之间被删了）。
+
+    静默返回空串会让 `sqlgen` 生成 `CREATE TABLE ... ()` 这样的废语句；连接同样要关。
+    同 U3：`IndexError` 也是 `LookupError`，所以必须用 `match` 钉住**是这条**显式抛错。
+    """
+    conn = FakeConnection({"SHOW CREATE TABLE": []})
+    with pytest.raises(LookupError, match="取不到建表语句"):
+        snapshot_module.read_create_table(instance(), "db1", "t_order",
+                                          _connect=lambda item: conn)
+    assert conn.closed is True
+
+
+def test_index_type_falls_back_to_btree_when_null():
+    """`INDEX_TYPE` 为 NULL ⇒ 落成 `"BTREE"` 而**不是空串**。
+
+    只有老版本/异常行才走得到这个默认值，但走错一次，差异比对就会把同一个索引判成
+    "变了"，生成毫无意义的 DROP/ADD INDEX；所以默认值本身要有守卫。
+    """
+    conn = FakeConnection(snapshot_rows(**{
+        "information_schema.STATISTICS": [
+            ("t_order", "idx_code", 0, 1, "CODE", None, None, "A"),
+        ],
+    }))
+    snap = snapshot_module.read_snapshot(instance(), "db1", _connect=lambda item: conn)
+
+    assert snap.tables[0].indexes[0].index_type == "BTREE"
+
+
+def test_foreign_key_rules_fall_back_to_restrict_when_constraint_missing():
+    """外键在 `KEY_COLUMN_USAGE` 里、却不在 `REFERENTIAL_CONSTRAINTS` 里 ⇒ 两个动作都 `RESTRICT`。
+
+    MySQL 的默认就是 `RESTRICT`；默认成 `CASCADE` 之类，差异比对会把它当成"已明确配置"，
+    从而静默改掉删改行为——这是数据安全事故。所以**两个方向都断言**，别只断一个。
+    """
+    conn = FakeConnection(snapshot_rows(**{
+        "information_schema.KEY_COLUMN_USAGE": [
+            ("fk_tenant", "t_order", "TENANT_ID", 1, "t_tenant", "ID"),
+        ],
+    }))
+    snap = snapshot_module.read_snapshot(instance(), "db1", _connect=lambda item: conn)
+
+    fk = snap.tables[0].fks[0]
+    assert (fk.on_delete, fk.on_update) == ("RESTRICT", "RESTRICT")
+
+
+def test_multi_column_foreign_key_keeps_ordinal_position_order():
+    """多列外键的列序（含引用列序）来自 `ORDINAL_POSITION` 的顺序。
+
+    生产代码自己不排序——它把顺序**托付给** `_KEY_COLUMN_SQL` 末尾那句
+    `ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION`。所以两件事一起钉：
+    装配出来的行内顺序，以及那句 ORDER BY 契约本身（删掉它，顺序就变成运气）。
+    """
+    conn = FakeConnection(snapshot_rows(**{
+        "information_schema.KEY_COLUMN_USAGE": [
+            ("fk_tenant", "t_order", "TENANT_ID", 1, "t_tenant", "ID"),
+            ("fk_tenant", "t_order", "USER_ID", 2, "t_user", "USER_ID"),
+        ],
+    }))
+    snap = snapshot_module.read_snapshot(instance(), "db1", _connect=lambda item: conn)
+
+    fk = snap.tables[0].fks[0]
+    assert fk.columns == ("TENANT_ID", "USER_ID")
+    assert fk.ref_columns == ("ID", "USER_ID")
+    assert "ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION" in executed_sql(
+        conn, "information_schema.KEY_COLUMN_USAGE")
