@@ -370,6 +370,139 @@ def db_tools_compare(
                   databases=databases)
 
 
+@router.post("/projects/{project_id}/db-tools/scripts", dependencies=_REQUIRE_EDIT)
+def db_tools_save_script(
+    request: Request,
+    project_id: str,
+    source_instance: str = Form(""),
+    source_db: str = Form(""),
+    target_instance: str = Form(""),
+    target_db: str = Form(""),
+    ignore_comments: str = Form(""),
+    ignore_auto_increment: str = Form(""),
+    ignore_charset: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """把变更脚本落盘到 `reports/<slug>/`（`EDIT_PROJECT` + CSRF）。
+
+    **重新对比一次**而不是接收客户端回传的 SQL：否则"把任意 SQL 写进项目目录"就成了
+    用户可控输入（spec §7.1）。成本可以忽略（每库 4 条批量查询）。
+
+    落盘**只写本机** `reports/<slug>/`：对比走的仍是 `_run_compare` 那三条只读入口
+    （`SELECT` / `SHOW`），不碰被对比的库（spec §9.1）。
+    """
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    values = {
+        "source_instance": source_instance, "source_db": source_db,
+        "target_instance": target_instance, "target_db": target_db,
+        "ignore_comments": ignore_comments, "ignore_auto_increment": ignore_auto_increment,
+        "ignore_charset": ignore_charset,
+    }
+    ignore = _flags(values)
+
+    def _fail(message: str):
+        return render(request, "db_tools.html",
+                      **_page_context(request, project, scope, conn, values=values,
+                                      error=message),
+                      databases={})
+
+    if not (source_instance and source_db and target_instance and target_db):
+        return _fail("请先选好基准库与待改库")
+    rows: dict[str, DbInstance] = {}
+    for instance_id in dict.fromkeys((source_instance, target_instance)):
+        row = _mysql_row(scope, conn, project.slug, instance_id)
+        if row is None:
+            return _not_found(request)
+        rows[instance_id] = row
+
+    try:
+        diff, source, create_sql = _run_compare(
+            rows, project.slug,
+            source_instance=source_instance, source_db=source_db,
+            target_instance=target_instance, target_db=target_db, ignore=ignore,
+        )
+    except _SecretKeyUnavailable as exc:       # 环境没配好：消息本身就是中文说明
+        return _fail(str(exc))
+    except Exception as exc:                   # noqa: BLE001 - 连库/查询失败 → 中文原因页
+        # ⚠️ 计划 Step 3 的原文是 `_fail(f"结构对比失败：{exc}")`——那会把 PyMySQL 异常原文
+        # （主机名 / 账号名，认证失败时两者都在）直接印到页面上，与同文件 compare 路由的既定
+        # 收敛口径（`_connect_failure_reason`，spec §9.3 / §10）冲突。这里走同一口径。
+        _logger.warning("结构对比失败（项目 %s，落盘）：%s", project.slug, exc)
+        return _fail(_connect_failure_reason(exc, "结构对比"))
+
+    generated_at = _now()
+    meta = ScriptMeta(
+        project_name=project.name,
+        source_label=f"{rows[source_instance].name} / {source_db}",
+        target_label=f"{rows[target_instance].name} / {target_db}",
+        generated_at=generated_at, ignore=ignore,
+    )
+    script = render_sql(diff, source, meta=meta, create_sql=create_sql)
+    filename = artifacts.script_filename(project.name, source_db, target_db, generated_at)
+    try:
+        path = artifacts.write_script(project.slug, filename, script)
+    except OSError as exc:                     # 磁盘满 / 权限 / 只读挂载 → 中文原因（spec §10）
+        _logger.warning("变更脚本落盘失败（项目 %s）：%s", project.slug, exc)
+        return _fail("保存失败：写入报告目录时出错，请检查磁盘空间与目录权限")
+
+    audit_dao.record(
+        conn, action="save_db_schema_script", user_id=user.id, object_type="project",
+        object_id=project.slug, project_id=project.slug,
+        detail={"filename": path.name, "source_db": source_db, "target_db": target_db,
+                "counts": diff.counts, "statements": script.count(";")},
+        ip=deps.client_ip(request),
+    )
+    return _redirect(f"/projects/{project.slug}/db-tools")
+
+
+@router.get("/projects/{project_id}/db-tools/scripts/{filename}", dependencies=_REQUIRE_VIEW)
+def db_tools_download_script(
+    request: Request,
+    project_id: str,
+    filename: str,
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """下载已保存的变更脚本（`VIEW_REPORTS`）。
+
+    `filename` 是用户可控字符串 ⇒ 一律走 `paths.contained_report_file()` 的包含性校验
+    （越界、不存在、非普通文件都 404，不泄露路径细节）。**不提供 inline 预览**：
+    脚本不是 HTML 报告，不给第二个渲染面（spec §8）。
+
+    `.sql` 白名单是**本路由**的职责：包含性校验只保证"在报告根之内"，报告根里还躺着
+    历史 `.html`；没有这道判据，一个能看报告的人就能把任意报告当脚本抓走。
+    """
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+    target = paths.contained_report_file(f"reports/{project.slug}/{filename}")
+    if target is None or target.suffix != ".sql":
+        return _not_found(request)
+
+    audit_dao.record(
+        conn, action="download_db_schema_script", user_id=user.id, object_type="project",
+        object_id=project.slug, project_id=project.slug,
+        detail={"filename": target.name}, ip=deps.client_ip(request),
+    )
+    ascii_name = target.name.encode("ascii", "ignore").decode("ascii") or "migration.sql"
+    return FileResponse(
+        target,
+        media_type="application/sql; charset=utf-8",
+        headers={"content-disposition": (
+            f'attachment; filename="{ascii_name}"; '
+            f"filename*=UTF-8''{quote(target.name)}"
+        )},
+    )
+
+
 def _now() -> datetime:
     """本地时间带时区偏移（与全仓 `models.now_text()` 的口径一致）。"""
     return datetime.now().astimezone()

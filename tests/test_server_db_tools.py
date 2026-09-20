@@ -259,3 +259,180 @@ def test_compare_page_translates_snapshot_error_without_leaking(leaky, monkeypat
     assert response.status_code == 200
     assert "结构对比失败" in response.text
     _assert_no_credentials(response.text)
+
+
+# ---------- Task 14：落盘（POST）与脚本下载（GET） ----------
+
+
+def _csrf(client, slug):
+    from tests.conftest import extract_csrf
+    return extract_csrf(client.get(f"/projects/{slug}/db-tools").text)
+
+
+def test_save_script_writes_file_and_audit(prepared, server_app):
+    """落盘：POST + CSRF + EDIT_PROJECT；文件出现在 reports/<slug>/ 且写一条审计。"""
+    from iims_server import db, paths
+
+    client, slug, ids = prepared
+    response = client.post(
+        f"/projects/{slug}/db-tools/scripts",
+        data={"source_instance": ids[0], "source_db": "db1",
+              "target_instance": ids[1], "target_db": "db2",
+              "csrf_token": _csrf(client, slug)},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    written = list((paths.reports_dir() / slug).glob("*.sql"))
+    assert len(written) == 1
+    assert written[0].read_text(encoding="utf-8").startswith("-- IIMS 数据库结构变更脚本")
+
+    conn = db.connect(paths.db_file())
+    row = conn.execute("SELECT detail_json FROM audit_log"
+                       " WHERE action = 'save_db_schema_script'").fetchone()
+    conn.close()
+    assert row is not None and written[0].name in row["detail_json"]
+
+
+def test_save_script_requires_csrf(prepared):
+    client, slug, ids = prepared
+    response = client.post(
+        f"/projects/{slug}/db-tools/scripts",
+        data={"source_instance": ids[0], "source_db": "db1",
+              "target_instance": ids[1], "target_db": "db2", "csrf_token": "wrong"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 400
+
+
+def test_save_script_reports_disk_failure_in_chinese(prepared, monkeypatch):
+    """落盘失败（磁盘满 / 权限）⇒ 中文原因页而不是 500（spec §10）。
+
+    计划没写这条，但 `artifacts.write_script` 的 OSError 若直接冒出去就是一个英文 500；
+    "不留半个文件"由 `write_script` 的 temp+replace 保证，本用例只管**文案**。
+    """
+    from iims_server.db_tools import artifacts
+
+    client, slug, ids = prepared
+
+    def _boom(*args, **kwargs):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(artifacts, "write_script", _boom)
+    response = client.post(
+        f"/projects/{slug}/db-tools/scripts",
+        data={"source_instance": ids[0], "source_db": "db1",
+              "target_instance": ids[1], "target_db": "db2",
+              "csrf_token": _csrf(client, slug)},
+        follow_redirects=False,
+    )
+    assert response.status_code == 200
+    assert "保存失败" in response.text
+    assert "No space left" not in response.text
+
+
+def test_download_saved_script(prepared, server_app):
+    """下载：媒体类型 `application/sql`、附件、审计 `download_db_schema_script`。"""
+    from iims_server import db, paths
+    from iims_server.db_tools import artifacts
+
+    client, slug, ids = prepared
+    artifacts.write_script(slug, "演示项目_变更脚本_a_to_b_2026-09-20_153005.sql", "select 1;\n")
+
+    response = client.get(
+        f"/projects/{slug}/db-tools/scripts/演示项目_变更脚本_a_to_b_2026-09-20_153005.sql")
+    assert response.status_code == 200
+    assert response.text == "select 1;\n"
+    assert response.headers["content-type"].startswith("application/sql")
+    assert "attachment" in response.headers["content-disposition"]
+    assert "filename*=UTF-8''" in response.headers["content-disposition"]
+
+    conn = db.connect(paths.db_file())
+    row = conn.execute("SELECT detail_json FROM audit_log"
+                       " WHERE action = 'download_db_schema_script'").fetchone()
+    conn.close()
+    assert row is not None
+
+
+def test_download_rejects_path_escape(prepared):
+    """路径穿越必须 404（复用 `paths.contained_report_file`，不另写校验）。"""
+    client, slug, _ = prepared
+    for name in ("..%2F..%2Fetc%2Fpasswd", "nope.sql"):
+        assert client.get(f"/projects/{slug}/db-tools/scripts/{name}").status_code == 404
+
+
+def test_download_rejects_existing_non_sql_file(prepared):
+    """**已存在**的非 `.sql` 文件同样 404：包含性校验只保证"在报告根内"，
+    扩展名白名单是本路由的职责（计划 Step 3 的 `target.suffix != ".sql"`）。
+    """
+    from iims_server import paths
+
+    client, slug, _ = prepared
+    directory = paths.reports_dir() / slug
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "notes.html").write_text("<p>secret</p>", encoding="utf-8")
+    assert client.get(f"/projects/{slug}/db-tools/scripts/notes.html").status_code == 404
+
+
+def test_viewer_cannot_save_but_can_compare(server_app, prepared):
+    """只读访客：能看能比，**不能**落盘（落盘是项目级写入）。
+
+    用**另一个 TestClient** 登录 bob，而不是在同一个 client 上切账号：`/logout` 是 POST
+    （`client.get("/logout")` 会 405），而同一 client 复用 cookie 会让"到底是谁"变得含糊。
+    """
+    from fastapi.testclient import TestClient
+
+    from iims.core import auth as core_auth
+    from iims_server import db, paths
+    from iims_server.dao import memberships as memberships_dao
+    from iims_server.dao import users as users_dao
+    from tests.conftest import extract_csrf
+
+    _, slug, ids = prepared
+    conn = db.connect(paths.db_file())
+    viewer = users_dao.create(conn, username="bob",
+                              password_record=core_auth.make_password_record("Viewer123456"))
+    memberships_dao.grant(conn, user_id=viewer.id, project_id=slug, role_code="viewer")
+    conn.close()
+
+    with TestClient(server_app[0]) as viewer_client:
+        token = extract_csrf(viewer_client.get("/login").text)
+        viewer_client.post("/login", data={"username": "bob", "password": "Viewer123456",
+                                           "csrf_token": token, "next": "/"},
+                           follow_redirects=False)
+
+        assert viewer_client.get(
+            f"/projects/{slug}/db-tools/compare",
+            params={"source_instance": ids[0], "source_db": "db1",
+                    "target_instance": ids[1], "target_db": "db2"}).status_code == 200
+
+        save_token = extract_csrf(viewer_client.get(f"/projects/{slug}/db-tools").text)
+        response = viewer_client.post(
+            f"/projects/{slug}/db-tools/scripts",
+            data={"source_instance": ids[0], "source_db": "db1",
+                  "target_instance": ids[1], "target_db": "db2", "csrf_token": save_token},
+        )
+        assert response.status_code == 404
+
+
+def test_save_script_translates_driver_error_without_leaking(leaky):
+    """落盘：**重新对比**时连库失败 ⇒ 200 + 中文原因页，且不漏凭据/驱动原文。
+
+    ⚠️ **计划 Step 3 的偏差（已修）**：计划原文是 ``_fail(f"结构对比失败：{exc}")``，
+    而 `exc` 是 PyMySQL 异常原文（形如
+    ``(1045, "Access denied for user 'leaky_admin'@'10.9.8.7'")``）——直接拼进页面
+    等于把内网拓扑与账号名送出去，与同文件 compare 路由的既有收敛口径
+    （`_connect_failure_reason`，spec §9.3 / §10）和本仓库既有的
+    `test_compare_page_translates_snapshot_error_without_leaking` 直接冲突。
+    这里按 compare 的同一口径收敛，并用本用例把落盘路径也钉住。
+    """
+    client, slug, instance_id = leaky
+    response = client.post(
+        f"/projects/{slug}/db-tools/scripts",
+        data={"source_instance": instance_id, "source_db": "db1",
+              "target_instance": instance_id, "target_db": "db2",
+              "csrf_token": _csrf(client, slug)},
+        follow_redirects=False,
+    )
+    assert response.status_code == 200
+    assert "结构对比失败" in response.text
+    _assert_no_credentials(response.text)

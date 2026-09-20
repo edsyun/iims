@@ -127,6 +127,12 @@ ACTION_LABELS: dict[str, str] = {
     # 落盘/下载路由一起加**：本文件的 AST 守卫（`test_server_audit_labels.py`）两个方向都扫，
     # 先写标签而调用点还没落地会让它变成孤儿、守卫立刻红。标签与调用点必须同一步落地。
     "compare_db_schema": "对比数据库结构",
+    # Task 14：落盘 / 下载。落盘的 `detail` = compare 那套 + `filename` + 语句条数；
+    # 下载只有 `filename`——**不记 IP 明细**（下载者身份在 `user_id` / `ip` 两列上，
+    # 与 `download_weekly_report` 同一口径，spec §7.3）。两条都带 `project_id`
+    # ⇒ 必须同时有 `user_id` 与 `ip`（`test_server_audit_secrets.py` 的口径 2）。
+    "save_db_schema_script": "保存变更脚本",
+    "download_db_schema_script": "下载变更脚本",
 }
 
 
