@@ -170,7 +170,25 @@ class Column:
     comment: str
     charset: str | None
     collation: str | None
-    generation_expression: str | None = None   # 5.7 以下读不到时省略该维度（§4.3）
+    generation_expression: str | None = None   # None = 不是生成列**或**该实例读不到该维度
+                                               # （§4.3 降级；降级事实在 Snapshot.notes）
+
+    @property
+    def is_generated(self) -> bool:
+        """只认真正的生成列标记（`VIRTUAL GENERATED` / `STORED GENERATED`）。
+
+        刻意**不**用"`EXTRA` 里含 GENERATED 子串"：MySQL 8 会给表达式默认值列加
+        `DEFAULT_GENERATED`（`DEFAULT CURRENT_TIMESTAMP` 就属此类），那是**普通列**。
+        误判不会报错，只会把普通列当成生成列、在脚本里静默漏掉它的 MODIFY。
+        """
+
+    @property
+    def extra_normalized(self) -> str:
+        """剥掉 MySQL 8 的内部标记 `DEFAULT_GENERATED` 后的 `EXTRA`。
+
+        比较与生成都用它：那是"表达式默认值"的内部记账，不是结构差异（5.7 的同一列没有它）。
+        **归一规则只此一份**，`diff` 与 `sqlgen` 都不要各写一遍。
+        """
 
 @dataclass(frozen=True)
 class IndexPart:
@@ -213,6 +231,9 @@ class Snapshot:
     default_collation: str | None
     tables: tuple[Table, ...]
     notes: tuple[str, ...] = ()   # 降级说明（§4.3），逐字渲染到结果页
+
+    def table(self, name: str) -> Table | None:
+        """按名取表；未命中返回 ``None``（线性扫描，单库几十~几百张表够用）。"""
 ```
 
 ### 5.2 差异（`diff.py` 的输出）
@@ -282,6 +303,8 @@ class SchemaDiff:
     counts: dict[str, int]              # tables_scanned / tables_changed / tables_created /
                                         # tables_only_in_target / manual / ignored
 ```
+
+> **哈希性口径**：`Snapshot` 需要**值语义 + 可哈希**（`diff` 用 `==` 比，可能还要进 `set`），所以它的字段全是不可变标量或元组；`SchemaDiff` **刻意不可哈希**（`counts` 是 `dict`），它只被渲染与消费、不进 `set`。两条口径并存是有意的——别为了"统一"把 `counts` 改成元组，也别往 `Snapshot` 里加可变容器（`tests/test_db_tools_models.py` 钉住了这一点）。
 
 ### 5.3 方向语义（最容易出事的地方）
 
