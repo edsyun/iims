@@ -871,6 +871,10 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     # Task 4：周报（xlsx）预览页——**外壳 + 服务端转出的表格**（浏览器不能原生渲染 xlsx，
     # 所以这个页面没有 iframe，字节就是它自己发的）。
     ("report_preview_weekly", "/projects/{slug}/monitoring/weekly-report/preview"),
+    # 数据库结构对比工具（只读）：页面必须登记——第 4 条的"响应体不含秘密"扫描按这张表遍历，
+    # 漏登记 = 给新页面留一个密文泄漏盲区。`secret_world` 的实例是 **redis**，页面只列 MySQL
+    # 实例 ⇒ 不会发起任何连库（AGENTS §2 第 2 条）。
+    ("db_tools_page", "/projects/{slug}/db-tools"),
 )
 
 #: 第 4 条扫描清单**显式豁免**的页面（键是 :func:`_canonical_route` 后的路径）。
@@ -881,6 +885,18 @@ _PAGE_SCAN_EXCEPTIONS = {
         "都到不了它的模板（``login.html`` 只渲染 next / 用户名 / 错误文案）；它属 S1 的"
         "匿名面、不在 S2 出口范围。**显式登记**而不是从清单里悄悄漏掉：将来这个模板若被"
         "塞进密文，得先有人删掉这条豁免才会重新进入扫描范围——那正是我们要的摩擦。"
+    ),
+    "/projects/{p}/db-tools/compare": (
+        "对比路由**必须**带真实的源/目标实例与库名参数才会渲染结果页；被塞进扫描清单就会"
+        "在这个用例里发起**真实连库**（AGENTS §2 第 2 条禁止），带假参数则一律 404。"
+        "它的'响应体不含口令/驱动原文'由 `tests/test_server_db_tools.py` 的 canary 用例"
+        "专门覆盖（假连接注入，三条失败路径各断言不含主机/账号/口令/异常原文）。"
+    ),
+    "/projects/{p}/db-tools/scripts/{p}": (
+        "脚本下载路由：**只在 404 分支**才 `render`（与 `project_report_file` 同款 AST 形状，"
+        "所以被派生规则算作'渲染页面的 GET'），而在 `secret_world` 里没有对应的 `.sql` ⇒ 永远"
+        "拿不到 200、进不了那张要求逐页 200 的清单。包含性/扩展名/分隔符三道校验由"
+        "`tests/test_server_db_tools.py` 的下载用例逐条钉住。"
     ),
 }
 
@@ -943,7 +959,11 @@ def test_page_scan_list_covers_every_rendering_get_route():
     assert set(_PAGE_SCAN_EXCEPTIONS) <= canonical_derived, (
         f"豁免表里有源码中不存在的路由：{sorted(set(_PAGE_SCAN_EXCEPTIONS) - canonical_derived)}"
     )
-    assert set(_PAGE_SCAN_EXCEPTIONS) == {_canonical_route("/login")}, (
+    assert set(_PAGE_SCAN_EXCEPTIONS) == {
+        _canonical_route("/login"),
+        _canonical_route("/projects/{project_id}/db-tools/compare"),
+        _canonical_route("/projects/{project_id}/db-tools/scripts/{filename}"),
+    }, (
         "豁免集合变了：新增/删除豁免必须同时改这条断言与它的理由（防止悄悄扩大豁免面）"
     )
 
@@ -988,10 +1008,11 @@ def test_no_response_body_ever_contains_a_secret(
     ]
 
     pages = _all_get_pages(secret_world, import_token)
-    # 非空跑护栏：清单实测 31 条（派生 32 条 − 豁免的 /login），探针两路都非空。
+    # 非空跑护栏：清单实测 32 条（派生 35 条 − 豁免的 /login + 两条 db-tools 例外），探针两路都非空。
     # S3 起 +1（`run_detail`）、S5 收尾 +2（历史报告列表 + 下载）、周报 +1（下载 xlsx）、
-    # 报告预览 +3（轮次 / 归档 / 监控）、周报预览 +1（xlsx→表格）、监控报告下载 +1，都要过密文扫描。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 31, f"页面清单只有 {len(pages)} 条：{pages}"
+    # 报告预览 +3（轮次 / 归档 / 监控）、周报预览 +1（xlsx→表格）、监控报告下载 +1、
+    # 数据库结构对比页 +1（`db_tools_page`），都要过密文扫描。
+    assert len(pages) == len(_PAGE_TEMPLATES) == 32, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"

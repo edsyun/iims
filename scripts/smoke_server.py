@@ -361,6 +361,15 @@ def _http_checks(base: str, tmp_path: Path) -> None:
         detail_page.status_code == 200 and "HTTP 检查项" in detail_page.text,
         f"HTTP {detail_page.status_code}",
     )
+    # 数据库结构对比页（只读）：冒烟只验"页面能打开"，**绝不触发真实连库**
+    # （AGENTS §2 第 2 条；真机对比靠运维在页面上点）。
+    db_tools_page = session.get(f"{base}/projects/{project_slug}/db-tools",
+                                allow_redirects=False, timeout=5)
+    check(
+        "GET /projects/{slug}/db-tools 200 且含「结构对比」",
+        db_tools_page.status_code == 200 and "结构对比" in db_tools_page.text,
+        f"HTTP {db_tools_page.status_code}",
+    )
     target_token = _csrf_from(detail_page.text)
     created_target = session.post(
         f"{base}/projects/{project_slug}/targets",
