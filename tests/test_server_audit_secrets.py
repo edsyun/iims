@@ -102,6 +102,11 @@ DETAIL_KEYS = {
     # `rebuilt`：True = 从 DB 重建（v10 起的主路径），False = 回落到磁盘文件（老轮次）。
     # 两条路径的键集必须**一致**，否则审计契约会随分支漂移。
     "download_report": {"kind", "rebuilt"},
+    # S6 数据库结构对比：落盘与下载。两条都带 project_id ⇒ 必须同时有 user_id 与 ip。
+    # `source_db` / `target_db` 是**用户可控**字符串，进了 detail 就必须过本模块的全表扫描
+    # （所以 `_run_every_write` 里真的要走一遍这三条路由，否则键表无从核对）。
+    "save_db_schema_script": {"filename", "source_db", "target_db", "counts", "statements"},
+    "download_db_schema_script": {"filename"},
 }
 #: 这些动作的 ``detail`` 是**空对象**（没有可记的结构事实，或值本身就是硬边界）。
 EMPTY_DETAIL_ACTIONS = {
@@ -381,6 +386,43 @@ def _run_every_write(
     assert created_instance.status_code == 303
     instance_id = _first_id("db_instance")
     snapshots.append(_ciphertexts())     # SECRET_1 的密文（这条实例随后会被删！）
+
+    # ---------- S6 数据库结构对比：对比（只读）/ 落盘 / 下载三条审计 ----------
+    # 三条路由都只经 `snapshot` 的三个只读入口 ⇒ 全部打桩（绝不连真库，AGENTS §2 第 2 条）。
+    # 这里顺带覆盖 `save_db_schema_script` / `download_db_schema_script` 的 detail 键集
+    # （DETAIL_KEYS 里那两行）；它们带着**用户可控的 source_db / target_db**，
+    # 必须真的落进 audit_log 才会被本模块的全表扫描看到。
+    from iims_server.db_tools import models as db_tools_models
+    from iims_server.db_tools import snapshot as snapshot_module
+
+    monkeypatch.setattr(snapshot_module, "list_databases", lambda *a, **k: ["db1", "db2"])
+    monkeypatch.setattr(
+        snapshot_module,
+        "read_snapshot",
+        lambda instance, database, **k: db_tools_models.Snapshot(
+            database=database, default_charset="utf8mb4",
+            default_collation="utf8mb4_general_ci", tables=(), notes=(),
+        ),
+    )
+    monkeypatch.setattr(snapshot_module, "read_create_table", lambda *a, **k: "")
+    db_tools = f"/projects/{slug}/db-tools"
+    assert client.get(
+        f"{db_tools}/compare",
+        params={"source_instance": instance_id, "source_db": "db1",
+                "target_instance": instance_id, "target_db": "db2"},
+    ).status_code == 200
+    saved_script = client.post(
+        f"{db_tools}/scripts",
+        data={"source_instance": instance_id, "source_db": "db1",
+              "target_instance": instance_id, "target_db": "db2",
+              "csrf_token": _csrf(client, db_tools)},
+        follow_redirects=False,
+    )
+    assert saved_script.status_code == 303, saved_script.text
+    script_names = sorted(path.name for path in (paths.reports_dir() / slug).glob("*.sql"))
+    assert len(script_names) == 1, script_names
+    assert client.get(f"{db_tools}/scripts/{script_names[0]}").status_code == 200
+
     assert (
         client.post(
             f"/projects/{slug}/instances/{instance_id}/edit",

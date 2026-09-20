@@ -13,6 +13,13 @@ from iims_server.db_tools.models import Column, Snapshot, Table
 
 pytestmark = pytest.mark.usefixtures("server_app")
 
+#: `prepared` 夹具里实例口令的 **canary**。
+#:
+#: 初版用单字符 ``"p"``，于是 ``assert "p" != row["detail_json"]`` **恒真**——任何 JSON
+#: 文本都含字母 p（"password"、"project_id" 到处是）。这里换成长且独特的假口令，
+#: "口令不出现"才是一条有鉴别力的断言（与 `leaky` 夹具同一动机）。
+_PREPARED_PASSWORD = "FAKE-db-tools-Pa55w0rd-9c1f7a3e5b2d4068"
+
 
 def _snapshot(database="db1", *, comment="") -> Snapshot:
     return Snapshot(
@@ -52,8 +59,8 @@ def prepared(server_app, monkeypatch):
     for name in ("生产库", "测试库"):
         instances_dao.create(
             all_scope(), conn, project.slug, name=name, kind="mysql", host="10.0.0.1",
-            port=3306, username="u", password="p", database="", timeout_seconds=5.0,
-            enabled=True, note="", master_key=master_key,
+            port=3306, username="u", password=_PREPARED_PASSWORD, database="",
+            timeout_seconds=5.0, enabled=True, note="", master_key=master_key,
         )
     # 实例 id 要在关连接**之前**取出来（`conn.close()` 之后再查会抛 ProgrammingError）
     instance_ids = [item.id for item in
@@ -120,9 +127,10 @@ def test_compare_writes_audit_without_secrets(prepared, server_app):
     from iims_server import db, paths
 
     client, slug, ids = prepared
-    client.get(f"/projects/{slug}/db-tools/compare",
-               params={"source_instance": ids[0], "source_db": "db1",
-                       "target_instance": ids[1], "target_db": "db2"})
+    response = client.get(f"/projects/{slug}/db-tools/compare",
+                          params={"source_instance": ids[0], "source_db": "db1",
+                                  "target_instance": ids[1], "target_db": "db2"})
+    assert response.status_code == 200
     conn = db.connect(paths.db_file())
     row = conn.execute("SELECT project_id, detail_json FROM audit_log"
                        " WHERE action = 'compare_db_schema'").fetchone()
@@ -134,7 +142,11 @@ def test_compare_writes_audit_without_secrets(prepared, server_app):
     # 那张表里**没有** slug（项目标识是 `audit_log.project_id` 这一列）。按实现（与 spec）钉在
     # 列上，detail 继续只放实例 id / 库名 / 开关 / 计数——少一个"值顺手混进 detail"的口子。
     assert row["project_id"] == slug
-    assert "p" != row["detail_json"]            # 口令不会以裸值出现
+    # 口令 canary：**页面与审计明细两处都不许出现**。这里刻意用长且独特的假口令——初版的
+    # `assert "p" != row["detail_json"]` 因为口令就是单字符 `"p"` 而恒真，等于没有断言
+    # （评审 Important：判别性为零）。
+    assert _PREPARED_PASSWORD not in response.text
+    assert _PREPARED_PASSWORD not in row["detail_json"]
     assert "password" not in row["detail_json"]
     assert ciphertext not in row["detail_json"]  # 密文同样不进审计
 
@@ -145,6 +157,76 @@ def test_unknown_instance_is_not_found(prepared):
                           params={"source_instance": "nope", "source_db": "db1",
                                   "target_instance": "nope2", "target_db": "db2"})
     assert response.status_code == 404
+
+
+# ---------- 库名必须对**权威清单**校验（Fix 1） ----------
+#
+# `source_db` / `target_db` 是用户可控字符串，后面会进 `snapshot.read_create_table` 的
+# ``SHOW CREATE TABLE `{database}`.`{table}` `` **原始反引号插值**。只读保证就压在
+# "库名必须出现在刚取到的可见库清单里"这一刀上。
+
+
+def test_compare_rejects_db_absent_from_the_fetched_list(prepared, monkeypatch):
+    """库名不在**刚取到的**可见库清单里 ⇒ 中文"重选库"错误页，且一次 `read_snapshot` 都不发。
+
+    非空跑护栏是一条**调用计数器**：没有 Fix 1 时校验不存在、`read_snapshot` 会被调用，
+    `calls == []` 立刻红（这正是改坏验证要证明的）。
+    """
+    from iims_server.db_tools import snapshot as snapshot_module
+
+    client, slug, ids = prepared
+    calls: list[tuple] = []
+    monkeypatch.setattr(snapshot_module, "read_snapshot",
+                        lambda *a, **k: calls.append(a) or _snapshot("db1"))
+
+    response = client.get(f"/projects/{slug}/db-tools/compare",
+                          params={"source_instance": ids[0], "source_db": "db1",
+                                  "target_instance": ids[1], "target_db": "ghost_db"})
+
+    assert response.status_code == 200
+    assert "不存在" in response.text and "已改名" in response.text
+    assert "请刷新库列表" in response.text and "重选" in response.text
+    assert calls == [], "库名不在清单里却仍然发了 read_snapshot"
+    # Fix 3e：库列表刚刚取成功，出错页必须保留两个下拉（否则用户还要再点一次刷新）。
+    assert '<option value="db2"' in response.text
+
+
+def test_lookup_error_from_snapshot_yields_repick_remedy(prepared, monkeypatch):
+    """`read_snapshot` 抛中文 ``LookupError``（清单里还在、快照时已看不到）⇒ **重选库**补救。
+
+    这条钉的是 `_connect_failure_reason` 新增的 `LookupError` /"看不到数据库"分支：
+    它必须给出"刷新库列表后重选"，而不是落进最后那条通用网络文案
+    （"无法访问数据库，请检查实例配置、账号权限与网络连通性"）。
+    """
+    from iims_server.db_tools import snapshot as snapshot_module
+
+    client, slug, ids = prepared
+
+    def _vanished(instance, database, **kwargs):
+        raise LookupError(f"实例上看不到数据库：{database}")
+
+    monkeypatch.setattr(snapshot_module, "read_snapshot", _vanished)
+
+    response = client.get(f"/projects/{slug}/db-tools/compare",
+                          params={"source_instance": ids[0], "source_db": "db1",
+                                  "target_instance": ids[1], "target_db": "db2"})
+
+    assert response.status_code == 200
+    assert "结构对比失败" in response.text
+    assert "请刷新库列表" in response.text and "重选" in response.text
+    assert "无法访问数据库" not in response.text
+
+
+def test_refresh_preserves_ignore_checkboxes(prepared):
+    """「刷新库列表」是同一个 GET 表单 ⇒ 查询串里的三个开关要回显成勾选状态（Fix 3d）。"""
+    client, slug, ids = prepared
+    response = client.get(f"/projects/{slug}/db-tools",
+                          params={"source_instance": ids[0], "target_instance": ids[1],
+                                  "ignore_comments": "1", "ignore_charset": "1"})
+    assert response.status_code == 200
+    assert 'name="ignore_comments" value="1" checked' in response.text
+    assert 'name="ignore_charset" value="1" checked' in response.text
+    assert 'name="ignore_auto_increment" value="1" checked' not in response.text
 
 
 # ---------- 错误文本收敛（spec §9.3 / §10）：中文、可操作、**不含凭据** ----------
@@ -354,10 +436,61 @@ def test_download_saved_script(prepared, server_app):
 
 
 def test_download_rejects_path_escape(prepared):
-    """路径穿越必须 404（复用 `paths.contained_report_file`，不另写校验）。"""
+    """路径穿越必须 404（复用 `paths.contained_report_file`，不另写校验）。
+
+    ⚠️ 本条的 ``..%2F..%2Fetc%2Fpasswd`` **到不了处理器**：``/`` 会截断路径参数，路由根本
+    不匹配（那是路由层 404）。它是"URL 形状"这一层的回归，**不能**用来证明下面的分隔符守卫。
+    真正到处理器的那条在 :func:`test_download_rejects_separator_names`。
+    """
     client, slug, _ = prepared
     for name in ("..%2F..%2Fetc%2Fpasswd", "nope.sql"):
         assert client.get(f"/projects/{slug}/db-tools/scripts/{name}").status_code == 404
+
+
+def test_download_rejects_separator_names(prepared):
+    """**反向证明**的名字：`\\` 与 NUL 必须 404，且不泄露任何文件内容。
+
+    为什么 `\\` 才是承重的用例：``%5C`` 不是 ``/``，路由会把原样的 ``\\`` 交给处理器；
+    而 `contained_report_file` 是**报告根**作用域（不是 slug 作用域），在 Windows 主机上
+    ``reports/A/..\\B\\script.sql`` 会解析成**另一个项目**的脚本。POSIX 上 ``\\`` 只是普通
+    字符，所以下面真的在本项目目录里写了一个带 ``\\`` 的文件——守卫若被删掉，路由会把它
+    当合法脚本发出来（``leaked`` 会现身），这条立刻红。
+
+    NUL 那半条在 POSIX 上由 `contained_report_file` 也会挡（返回 None），但它必须**是 404
+    而不是 500**；显式守卫让这条性质不依赖下游实现。
+    """
+    from iims_server import paths
+
+    client, slug, _ = prepared
+    directory = paths.reports_dir() / slug
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "a\\b.sql").write_text("select 'leaked';\n", encoding="utf-8")
+
+    for name in ("a%5Cb.sql", "..%5Cb%5Cscript.sql", "a%00.sql"):
+        response = client.get(f"/projects/{slug}/db-tools/scripts/{name}")
+        assert response.status_code == 404, name
+        assert "leaked" not in response.text, name
+
+
+def test_download_strips_quotes_and_newlines_from_content_disposition(prepared):
+    """`Content-Disposition` 里的裸 ``filename=`` 不许带引号 / CR / LF（Fix 3b，防御纵深）。
+
+    文件名来自报告目录，正常不含这些字符，所以这里**手工造一个**：清洗若不存在，
+    ``filename="ab.sql"`` 这段断言就匹配不上（更糟的是 ``\\n`` 会拆出第二个响应头）。
+    """
+    from iims_server import paths
+
+    client, slug, _ = prepared
+    directory = paths.reports_dir() / slug
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / 'a"\nb.sql').write_text("select 2;\n", encoding="utf-8")
+
+    response = client.get(f"/projects/{slug}/db-tools/scripts/a%22%0Ab.sql")
+
+    assert response.status_code == 200
+    disposition = response.headers["content-disposition"]
+    assert 'filename="ab.sql"' in disposition
+    assert "\n" not in disposition and "\r" not in disposition
 
 
 def test_download_rejects_existing_non_sql_file(prepared):
@@ -412,6 +545,55 @@ def test_viewer_cannot_save_but_can_compare(server_app, prepared):
                   "target_instance": ids[1], "target_db": "db2", "csrf_token": save_token},
         )
         assert response.status_code == 404
+
+
+def test_role_without_view_reports_is_denied_on_all_read_routes(server_app, prepared, monkeypatch):
+    """**反向权限**：有项目 scope、但没有 `VIEW_REPORTS` 的角色打三条读路由 ⇒ 404。
+
+    为什么要在**判定层**动手脚而不是换一个内置角色：`project_admin` / `operator` / `viewer`
+    **都有** `VIEW_REPORTS`，而 `get_scope()` 又是由同一份 roles 派生的 ⇒ 真实请求里
+    "scope 含项目" 与 "能力成立" 永远同真，构造不出"看得到项目却没资格看报告"的用户
+    （`test_server_project_capability.py` 的 docstring 把这条同源性说得很清楚）。
+    这里直接把 ``viewer`` 的能力临时挖空：scope 仍在（项目可见），能力为假——这正是
+    ``_REQUIRE_VIEW`` 必须拦下的组合。**改坏验证**：把 `_REQUIRE_VIEW` 从页面路由摘掉，
+    页面会 200（`projects_dao.get` 拿得到项目），本用例立刻红。
+    """
+    from fastapi.testclient import TestClient
+
+    from iims.core import auth as core_auth
+    from iims_server import db, paths, rbac
+    from iims_server.dao import memberships as memberships_dao
+    from iims_server.dao import users as users_dao
+    from tests.conftest import extract_csrf
+
+    _, slug, ids = prepared
+    conn = db.connect(paths.db_file())
+    limited = users_dao.create(conn, username="carol",
+                               password_record=core_auth.make_password_record("Limited123456"))
+    memberships_dao.grant(conn, user_id=limited.id, project_id=slug, role_code="viewer")
+    conn.close()
+
+    monkeypatch.setitem(rbac.ROLE_CAPABILITIES, "viewer", frozenset())
+
+    with TestClient(server_app[0]) as limited_client:
+        token = extract_csrf(limited_client.get("/login").text)
+        limited_client.post("/login",
+                            data={"username": "carol", "password": "Limited123456",
+                                  "csrf_token": token, "next": "/"},
+                            follow_redirects=False)
+
+        page = limited_client.get(f"/projects/{slug}/db-tools")
+        assert page.status_code == 404
+        # 应用渲染的 404 页（路由确实存在），不是框架默认 JSON 404——后者证明不了权限生效。
+        assert page.headers["content-type"].startswith("text/html")
+
+        assert limited_client.get(
+            f"/projects/{slug}/db-tools/databases",
+            params={"instance": ids[0]}).status_code == 404
+        assert limited_client.get(
+            f"/projects/{slug}/db-tools/compare",
+            params={"source_instance": ids[0], "source_db": "db1",
+                    "target_instance": ids[1], "target_db": "db2"}).status_code == 404
 
 
 def test_save_script_translates_driver_error_without_leaking(leaky):

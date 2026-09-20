@@ -56,6 +56,11 @@ _REQUIRE_EDIT = [Depends(deps.require_project(rbac.Capability.EDIT_PROJECT))]
 #: 时静默、配置了就出得来"，未配置时 WARNING 经 `logging.lastResort` 落 stderr。
 _logger = logging.getLogger(__name__)
 
+#: 「这个库在实例上看不到」的统一补救措辞。**一处定义、两处使用**：库名权威清单校验与
+#: `_connect_failure_reason` 的 `LookupError` 分支。分开写两遍迟早会给出不同建议，而用户
+#: 看到的差别只是"到底该刷新还是该重选"这种本该一致的废话。
+_REPICK_DATABASE = "不存在或已改名，请刷新库列表后重选"
+
 
 class _SecretKeyUnavailable(RuntimeError):
     """主密钥不可读；**消息本身就是面向用户的中文说明**，可以原样进页面。
@@ -86,8 +91,12 @@ def _connect_failure_reason(exc: BaseException, action: str) -> str:
         return f"{action}失败：账号认证未通过，请在「数据库实例」页核对用户名与口令"
     if "refused" in name or "refused" in text:
         return f"{action}失败：连接被拒绝，请确认数据库已启动且端口正确"
-    if "unknown database" in text:
-        return f"{action}失败：目标库不存在或已改名，请点「刷新库列表」后重选"
+    # `read_snapshot` 对"实例上看不到这个库"抛的是中文 ``LookupError``（消息含"看不到数据库"），
+    # 于是驱动原文的 MySQL 1049（"Unknown database"）根本轮不到——两条必须落到同一条补救。
+    # `type(exc) is LookupError` 刻意用精确类型而不是 `isinstance`：`KeyError` / `IndexError`
+    # 也是 `LookupError` 的子类，把它们认成"库不存在"会把内部 bug 伪装成用户操作问题。
+    if "看不到数据库" in text or "unknown database" in text or type(exc) is LookupError:
+        return f"{action}失败：目标库{_REPICK_DATABASE}"
     if "unknown" in text and "column" in text:
         return f"{action}失败：目标实例版本过旧或结构不兼容，请确认 MySQL 版本"
     return f"{action}失败：无法访问数据库，请检查实例配置、账号权限与网络连通性"
@@ -177,13 +186,25 @@ def _load_databases(rows: dict[str, DbInstance], slug: str) -> tuple[dict[str, l
     return databases, ""
 
 
+def _instance_options(rows: list[DbInstance]) -> list[dict[str, str]]:
+    """下拉用的**展示投影**：只留 id / name / system / kind。
+
+    为什么不把 `DbInstance` 行整个交给模板：行里带着 `password_enc`，而
+    `rendering.render` 的契约是"密码/密文/密钥永不进入上下文"（见该模块 docstring）；
+    模板实际只读 id 与 name，多带一个密文字段就是给将来"顺手 {{ item.password_enc }}"
+    留口子。投影在**进入上下文之前**完成，模板拿到的对象里根本没有那个字段。
+    """
+    return [{"id": item.id, "name": item.name, "system": item.system, "kind": item.kind}
+            for item in rows]
+
+
 def _page_context(request, project, scope, conn, *, values=None, error="", result=None):
     """对比页的上下文（表单 + 已保存脚本 [+ 结果]）。"""
     instances = _mysql_instances(scope, conn, project.slug)
     return {
         "active": "projects",
         "project": project,
-        "instances": instances,
+        "instances": _instance_options(instances),
         "values": values or {},
         "error": error,
         "result": result,
@@ -202,14 +223,25 @@ def db_tools_page(
     project_id: str,
     source_instance: str = Query(""),
     target_instance: str = Query(""),
+    ignore_comments: str = Query(""),
+    ignore_auto_increment: str = Query(""),
+    ignore_charset: str = Query(""),
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
-    """对比页：表单 + 已保存脚本列表。带了实例参数就把库下拉填好（无 JS 也能用）。"""
+    """对比页：表单 + 已保存脚本列表。带了实例参数就把库下拉填好（无 JS 也能用）。
+
+    三个 ``ignore_*`` 也一并收进来：页面上的「刷新库列表」是同一个 GET 表单提交的，
+    不接受它们就会在刷新时把用户勾好的忽略项重置掉（表单里明明带着那几个字段）。
+    """
     project = projects_dao.get(scope, conn, project_id)
     if project is None:
         return _not_found(request)
-    values = {"source_instance": source_instance, "target_instance": target_instance}
+    values = {
+        "source_instance": source_instance, "target_instance": target_instance,
+        "ignore_comments": ignore_comments, "ignore_auto_increment": ignore_auto_increment,
+        "ignore_charset": ignore_charset,
+    }
     rows: dict[str, DbInstance] = {}
     for instance_id in dict.fromkeys(item for item in (source_instance, target_instance) if item):
         row = _mysql_row(scope, conn, project.slug, instance_id)
@@ -312,11 +344,13 @@ def db_tools_compare(
     }
     ignore = _flags(values)
 
-    def _fail(message: str):
+    def _fail(message: str, databases: dict[str, list[str]] | None = None):
+        """错误页。``databases`` **能拿到就原样带回**——库列表刚刚取成功，
+        没道理因为对比出错就把两个下拉清空（用户还得重新点一遍刷新）。"""
         return render(request, "db_tools.html",
                       **_page_context(request, project, scope, conn, values=values,
                                       error=message),
-                      databases={})
+                      databases=databases or {})
 
     if not (source_instance and source_db and target_instance and target_db):
         return _fail("请先选好基准库与待改库")
@@ -329,7 +363,16 @@ def db_tools_compare(
 
     databases, list_error = _load_databases(rows, project.slug)
     if list_error:
-        return _fail(list_error)
+        return _fail(list_error, databases)
+    # **用户可控库名的权威校验**：`source_db` / `target_db` 接下来会进 `read_snapshot`
+    # （参数化，安全）与 `read_create_table`（``SHOW CREATE TABLE `{db}`.`{table}```，
+    # 原始反引号插值）。只读保证就压在这一刀上：不在**刚才取到的**可见库清单里 ⇒ 直接
+    # 判错、一次 `read_snapshot` 都不发（用例用计数器钉着）。库名来自请求，所以文案
+    # 不回显它以外的任何东西。
+    for instance_id, database in ((source_instance, source_db),
+                                  (target_instance, target_db)):
+        if database not in databases.get(instance_id, []):
+            return _fail(f"数据库「{database}」{_REPICK_DATABASE}", databases)
     try:
         diff, source, create_sql = _run_compare(
             rows, project.slug,
@@ -337,10 +380,10 @@ def db_tools_compare(
             target_instance=target_instance, target_db=target_db, ignore=ignore,
         )
     except _SecretKeyUnavailable as exc:       # 环境没配好：消息本身就是中文说明
-        return _fail(str(exc))
+        return _fail(str(exc), databases)
     except Exception as exc:                   # noqa: BLE001 - 连库/查询失败 → 中文原因页
         _logger.warning("结构对比失败（项目 %s）：%s", project.slug, exc)
-        return _fail(_connect_failure_reason(exc, "结构对比"))
+        return _fail(_connect_failure_reason(exc, "结构对比"), databases)
 
     meta = ScriptMeta(
         project_name=project.name,
@@ -448,7 +491,10 @@ def db_tools_save_script(
     filename = artifacts.script_filename(project.name, source_db, target_db, generated_at)
     try:
         path = artifacts.write_script(project.slug, filename, script)
-    except OSError as exc:                     # 磁盘满 / 权限 / 只读挂载 → 中文原因（spec §10）
+    except (OSError, ValueError) as exc:
+        # OSError：磁盘满 / 权限 / 只读挂载；ValueError：`write_script` / `_checked_slug`
+        # 对非法 slug 或含分隔符的文件名的拒绝。两者都是"落不了盘"，都要中文原因而不是
+        # 英文 500（spec §10）。ValueError 的消息会带用户可控输入，所以只进日志、不上页面。
         _logger.warning("变更脚本落盘失败（项目 %s）：%s", project.slug, exc)
         return _fail("保存失败：写入报告目录时出错，请检查磁盘空间与目录权限")
 
@@ -471,17 +517,27 @@ def db_tools_download_script(
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
-    """下载已保存的变更脚本（`VIEW_REPORTS`）。
+    r"""下载已保存的变更脚本（`VIEW_REPORTS`）。
 
     `filename` 是用户可控字符串 ⇒ 一律走 `paths.contained_report_file()` 的包含性校验
     （越界、不存在、非普通文件都 404，不泄露路径细节）。**不提供 inline 预览**：
     脚本不是 HTML 报告，不给第二个渲染面（spec §8）。
 
-    `.sql` 白名单是**本路由**的职责：包含性校验只保证"在报告根之内"，报告根里还躺着
-    历史 `.html`；没有这道判据，一个能看报告的人就能把任意报告当脚本抓走。
+    与**包含性校验并列的两道本地判据**（都走同一个 `_not_found` 收口，不回显输入）：
+
+    1. 文件名含 ``/``、``\`` 或 NUL ⇒ 404。`contained_report_file` 是**报告根**作用域、
+       不是 slug 作用域，单靠它挡不住 Windows 上的 ``..\B\`` 跨项目读；
+    2. 后缀不是 ``.sql`` ⇒ 404（包含性校验只保证"在报告根之内"，报告根里还躺着历史 ``.html``）。
     """
     project = projects_dao.get(scope, conn, project_id)
     if project is None:
+        return _not_found(request)
+    # **分隔符先于一切解析挡掉**：`paths.contained_report_file` 只保证"落在报告根之内"，
+    # 而报告根是**所有项目共用**的——它没有 slug 作用域。`\` 会被路由原样送到这里
+    # （`%5C`），在 Windows 主机上 `reports/A/..\B\script.sql` 就是"另一个项目的脚本"。
+    # NUL 也要显式挡：漏过去会在下游路径操作里冒成英文异常。判据与 `artifacts.write_script`
+    # （本功能唯一的写入方）逐字一致——读侧与写侧不该有两套规则。
+    if "/" in filename or "\\" in filename or "\x00" in filename:
         return _not_found(request)
     target = paths.contained_report_file(f"reports/{project.slug}/{filename}")
     if target is None or target.suffix != ".sql":
@@ -493,6 +549,10 @@ def db_tools_download_script(
         detail={"filename": target.name}, ip=deps.client_ip(request),
     )
     ascii_name = target.name.encode("ascii", "ignore").decode("ascii") or "migration.sql"
+    # 防御性清洗：`filename=` 这一段是**未加引号转义**的裸插值（`filename*` 走 quote() 是安全的），
+    # CR/LF 会造成响应头拆分、引号会提前闭合字符串。文件名来自报告目录，正常绝不含这些字符，
+    # 但清洗的代价是一行 replace，收益是"这条头永远拼不出第二个头"。
+    ascii_name = ascii_name.replace('"', "").replace("\r", "").replace("\n", "")
     return FileResponse(
         target,
         media_type="application/sql; charset=utf-8",
