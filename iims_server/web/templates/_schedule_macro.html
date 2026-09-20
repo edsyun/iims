@@ -1,0 +1,49 @@
+{# 定时任务的**唯一** markup：主机监控页与项目页共用。
+
+   两页共用同一份配置（`schedule_enabled` / `schedule_time`），表单也 POST 到**同一个**
+   写入端点；`next_target` 只决定保存后回跳哪一页——路由那边按**闭集白名单**判断，
+   绝不把用户输入拼进 Location（否则就是开放重定向）。
+
+   说明段落由调用方用 `{% call %}` 传入（两页措辞不同，且里面要有 <b>）：
+   宏**不能**把 intro 当字符串参数收——那会被 autoescape 成字面量 <b>。
+
+   ⚠️ 这是**顶层**表单：调用页里任何嵌套都会被 tests/test_server_web_nested_forms.py 抓到。
+#}
+{% macro schedule_card(title, action, next_target, schedule, can_edit, enable_label) %}
+<section class="card">
+  <h2>{{ title }}</h2>
+  {# 写路由挂的是 EDIT_PROJECT：viewer 渲染出可提交表单只会换来一个 404。
+     「上次/下次」是只读信息，放在权限分支**外面**始终显示。 #}
+  {% if can_edit %}
+  <form method="post" action="{{ action }}" class="form grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next_target" value="{{ next_target }}">
+    <label>
+      <input type="checkbox" name="schedule_enabled" value="1" {% if schedule.enabled %}checked{% endif %}>
+      {{ enable_label }}
+    </label>
+    <label>
+      执行时刻
+      <input type="time" name="schedule_time" value="{{ schedule.time }}" required>
+    </label>
+    <button type="submit">保存</button>
+  </form>
+  {% else %}
+  <p class="muted">你在该项目里的角色没有编辑权限。</p>
+  {% endif %}
+  {{ caller() }}
+  <p class="muted">
+    上次定时采集：
+    {% if schedule.last_run_at %}
+      {{ schedule.last_run_relative }}（成功 {{ schedule.last_ok }} / 失败 {{ schedule.last_failed }}）
+      {% if schedule.last_error %}<br>失败原因：{{ schedule.last_error }}{% endif %}
+    {% else %}还没跑过{% endif %}
+    <br>上次定时巡检：
+    {% if schedule.inspect_last_run_at %}
+      <span class="mono">{{ schedule.inspect_last_run_at }}</span>
+      {% if schedule.inspect_last_error %}<br>跳过/失败原因：{{ schedule.inspect_last_error }}{% endif %}
+    {% else %}还没跑过{% endif %}
+    {% if schedule.next_run %}<br>下次预计：{{ schedule.next_run.strftime("%Y-%m-%d %H:%M") }}{% endif %}
+  </p>
+</section>
+{% endmacro %}

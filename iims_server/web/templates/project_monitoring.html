@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_schedule_macro.html" import schedule_card %}
 {% block title %}主机监控 · {{ project.name }} · IIMS 服务器版{% endblock %}
 {% block content %}
 <h1>主机监控</h1>
@@ -34,47 +35,13 @@
   </p>
 </section>
 
-<section class="card">
-  <h2>定时任务</h2>
-  {# 写路由挂的是 EDIT_PROJECT：viewer 渲染出可提交表单只会换来一个 404（下面的 SSH 凭据
-     卡片同款处理）。「上次/下次」是只读信息，放在权限分支**外面**始终显示。 #}
-  {% if can_edit %}
-  {# ⚠️ 这是**顶层**表单：本页表格里每行都有自己的删除表单，任何嵌套都会被
-     tests/test_server_web_nested_forms.py 的扫描抓到。 #}
-  <form method="post" action="/projects/{{ project.slug }}/monitoring/schedule" class="form grid-form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label>
-      <input type="checkbox" name="schedule_enabled" value="1" {% if schedule.enabled %}checked{% endif %}>
-      启用每天定时任务
-    </label>
-    <label>
-      执行时刻
-      <input type="time" name="schedule_time" value="{{ schedule.time }}" required>
-    </label>
-    <button type="submit">保存</button>
-  </form>
-  {% else %}
-  <p class="muted">你在该项目里的角色没有编辑权限。</p>
-  {% endif %}
+{% call schedule_card('定时任务', '/projects/' ~ project.slug ~ '/monitoring/schedule', 'monitoring', schedule, can_edit, '启用每天定时任务') %}
   <p class="muted">
     每天到点各跑一次：<b>一键巡检</b>（HTTP + 数据库 + 主机，产出一份合并报告）与
     <b>主机采集</b>（14 个 OS 指标）。服务器在预定时刻没运行就<b>跳过那一次</b>（不补跑）。
     执行器正忙（有手工巡检在跑）时，那一轮**跳过**并把原因记在下面。
   </p>
-  <p class="muted">
-    上次定时采集：
-    {% if schedule.last_run_at %}
-      {{ schedule.last_run_relative }}（成功 {{ schedule.last_ok }} / 失败 {{ schedule.last_failed }}）
-      {% if schedule.last_error %}<br>失败原因：{{ schedule.last_error }}{% endif %}
-    {% else %}还没跑过{% endif %}
-    <br>上次定时巡检：
-    {% if schedule.inspect_last_run_at %}
-      <span class="mono">{{ schedule.inspect_last_run_at }}</span>
-      {% if schedule.inspect_last_error %}<br>跳过/失败原因：{{ schedule.inspect_last_error }}{% endif %}
-    {% else %}还没跑过{% endif %}
-    {% if schedule.next_run %}<br>下次预计：{{ schedule.next_run.strftime("%Y-%m-%d %H:%M") }}{% endif %}
-  </p>
-</section>
+{% endcall %}
 
 <section class="card">
   <h2>SSH 凭据（项目级）</h2>
