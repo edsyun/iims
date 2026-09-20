@@ -51,6 +51,45 @@ class FakeConnection:
         self.closed = True
 
 
+class FakeDriverError(Exception):
+    """驱动形状的错误：``args[0]`` 是 MySQL 错误码，``str`` 里带原文。
+
+    刻意不用 `pymysql.err.OperationalError`：测试环境不保证装了驱动，
+    而降级判据看的是 ``args[0] == 1054`` 与消息文本，不是异常类本身。
+    """
+
+    def __init__(self, code, message):
+        super().__init__(code, message)
+
+
+class GeneratedColumnDegradingConnection(FakeConnection):
+    """在带 ``GENERATION_EXPRESSION`` 的列查询上抛预置错误，其余查询照常返回。
+
+    与基类不同，所有游标**共享同一个 ``executed`` 列表**——`read_snapshot` 每次都新开
+    游标，只有共享才能断言"降级查询到底发没发出去"（这正是 Fix 2 要钉的东西）。
+    """
+
+    def __init__(self, rows_by_marker, error):
+        super().__init__(rows_by_marker)
+        self._error = error
+        self.executed: list[tuple[str, object]] = []
+
+    def cursor(self):
+        outer = self
+
+        class _Cur(FakeCursor):
+            def __init__(self, rows_by_marker):
+                super().__init__(rows_by_marker)
+                self.executed = outer.executed
+
+            def execute(self, sql, params=None):
+                if "information_schema.COLUMNS" in sql and "GENERATION_EXPRESSION" in sql:
+                    raise outer._error
+                return super().execute(sql, params)
+
+        return _Cur(outer._rows_by_marker)
+
+
 def instance(name="生产库", database="") -> DbInstance:
     return DbInstance(name=name, kind="mysql", host="10.0.0.1", port=3306, username="u",
                       password="p", database=database, timeout_seconds=5.0)
@@ -88,7 +127,7 @@ def test_list_databases_filters_system_schemas_and_honours_prefix():
     assert names == ["dfrhn_pos_test", "dfrhn_member_test"]
     sql, params = conn.cursor_obj.executed[-1]
     assert "LIKE %s" in sql
-    assert params == ["dfrhn\\_%"]
+    assert params == ["dfrhn!_%"]
     assert conn.closed is True
 
 
@@ -108,17 +147,33 @@ def test_list_databases_without_prefix_lists_all():
 
 
 def test_list_databases_treats_backslash_prefix_as_literal():
-    """`\\` 是 MySQL `LIKE` 的默认转义字符：前缀自身必须以**字面量**参与匹配。
+    """前缀必须以**字面量**参与匹配，转义字符是 ``!`` 所以反斜杠是普通字符。
 
-    漏转 `\\` 的后果不是报错，而是前缀末尾的反斜杠把追加的 `%` 吞掉，
-    于是"前缀过滤"静默变成"以 `abc%` 开头的全表匹配"。
+    曾经用 ``ESCAPE '\\'``：那时末尾的反斜杠会吞掉追加的 ``%``，"前缀过滤"静默变成
+    "以 `abc%` 开头的全表匹配"；但那个写法在 ``sql_mode=NO_BACKSLASH_ESCAPES`` 下
+    直接报 1210（``'\\'`` 变成两个字符）。改用 ``!`` 后反斜杠不必再转，
+    它只是普通字符——下面钉住"原样出现在参数里"。
     """
     conn = FakeConnection({"information_schema.SCHEMATA": [("abc\\d",)]})
     snapshot_module.list_databases(instance(), prefix="abc\\", _connect=lambda item: conn)
 
     sql, params = conn.cursor_obj.executed[-1]
-    assert params == ["abc\\\\%"]
-    assert "ESCAPE" in sql
+    assert params == ["abc\\%"]
+    assert "ESCAPE '!'" in sql
+
+
+def test_list_databases_doubles_bang_prefix_as_literal():
+    """``!`` 是转义字符自己：前缀里的它必须翻倍，否则会把后一个字符"吞"成字面量。
+
+    例如前缀 ``ab!c`` 原样拼进 ``LIKE 'ab!c%' ESCAPE '!'``，MySQL 读成 ``ab`` + 字面 ``c``，
+    于是匹配的是"以 abc 开头"——用户输入的字面量前缀承诺又断了。
+    """
+    conn = FakeConnection({"information_schema.SCHEMATA": [("ab!c_d",)]})
+    snapshot_module.list_databases(instance(), prefix="ab!c_", _connect=lambda item: conn)
+
+    sql, params = conn.cursor_obj.executed[-1]
+    assert params == ["ab!!c!_%"]
+    assert "ESCAPE '!'" in sql
 
 
 def test_read_snapshot_reads_tables_and_columns():
@@ -172,31 +227,59 @@ def test_generation_expression_is_degraded_when_column_missing():
 
     这条是从 `docs/exports/ddl/` 那批 dump 的教训来的：头部宣称的东西实际一个都没有，
     而看的人无从知道。所以降级必须留字，绝不静默当成"没有生成列"。
+
+    降级判据是 **1054 且消息点名该列**（`FakeDriverError` 是驱动形状，不依赖 PyMySQL）；
+    假行给满 **11** 列、末尾是字面 `''`——那才是 `_COLUMNS_SQL_NO_GENERATED` 的真实形状，
+    也才走得到 `_column_of` 的 `'' → None` 哨兵（给 10 列只测到短元组容忍，测不到哨兵）。
     """
-    class Degrading(FakeConnection):
-        def cursor(self):
-            outer = self
-
-            class _Cur(FakeCursor):
-                def execute(self, sql, params=None):
-                    if "information_schema.COLUMNS" in sql and "GENERATION_EXPRESSION" in sql:
-                        raise RuntimeError("Unknown column 'GENERATION_EXPRESSION'")
-                    return super().execute(sql, params)
-
-            return _Cur(outer._rows_by_marker)
-
-    conn = Degrading({
-        "information_schema.SCHEMATA": [("db1", "utf8mb4", "utf8mb4_general_ci")],
-        "information_schema.TABLES": [
-            ("t_a", "InnoDB", "utf8mb4_general_ci", "", None, "", "BASE TABLE"),
-        ],
-        "information_schema.COLUMNS": [("t_a", "ID", 1, "bigint", "NO", None, "", "", None, None)],
-    })
+    conn = GeneratedColumnDegradingConnection(
+        {
+            "information_schema.SCHEMATA": [("db1", "utf8mb4", "utf8mb4_general_ci")],
+            "information_schema.TABLES": [
+                ("t_a", "InnoDB", "utf8mb4_general_ci", "", None, "", "BASE TABLE"),
+            ],
+            "information_schema.COLUMNS": [
+                ("t_a", "ID", 1, "bigint", "NO", None, "", "", None, None, ""),
+            ],
+        },
+        FakeDriverError(1054, "Unknown column 'GENERATION_EXPRESSION' in 'field list'"),
+    )
     snap = snapshot_module.read_snapshot(instance(), "db1", _connect=lambda item: conn)
 
     assert [column.name for column in snap.tables[0].columns] == ["ID"]
     assert snap.tables[0].columns[0].generation_expression is None
     assert any("生成列" in note for note in snap.notes)
+
+    #: 降级确实换了 SQL：发出去的只有不带 `GENERATION_EXPRESSION` 的那条（参数照旧是库名）。
+    fallback = [stmt for stmt, _ in conn.executed if "information_schema.COLUMNS" in stmt]
+    assert fallback == [snapshot_module._COLUMNS_SQL_NO_GENERATED]
+    assert "GENERATION_EXPRESSION" not in fallback[0]
+    assert conn.executed[-1] == (snapshot_module._TABLES_SQL, ["db1"])
+
+
+def test_non_1054_error_while_reading_columns_propagates_without_degradation():
+    """**不是** 1054 的失败必须原样抛，绝不当成"该实例不支持生成列对比"降级。
+
+    `_read_columns` 早先是裸 `except Exception`：判据成了"第一条查询失败了"，于是
+    KILL QUERY / 代理超时 / `max_execution_time` 这类**重试就能过**的瞬时故障、
+    或者 `_COLUMNS_SQL` 将来被改错，都会被伪装成"老版本 MySQL 降级成功"——
+    快照静默少比一个维度，还配一句"该实例不支持"的假说明。权限错（1045）是最好举的例子：
+    它带着一句看起来"很数据库"的消息，但显然不是"缺列"。
+    """
+    conn = GeneratedColumnDegradingConnection(
+        snapshot_rows(),
+        FakeDriverError(1045, "Access denied for user 'u'@'10.0.0.1' (using password: YES)"),
+    )
+    with pytest.raises(FakeDriverError) as caught:
+        snapshot_module.read_snapshot(instance(), "db1", _connect=lambda item: conn)
+
+    assert caught.value.args[0] == 1045
+    #: 没发降级查询 ⇒ 不存在"降级说明"这种东西。
+    assert not any(
+        "information_schema.COLUMNS" in stmt and "GENERATION_EXPRESSION" not in stmt
+        for stmt, _ in conn.executed
+    )
+    assert conn.closed is True
 
 
 def test_read_snapshot_emits_immutable_tuples():

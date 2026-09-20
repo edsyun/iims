@@ -31,10 +31,14 @@ _SYSTEM_SCHEMAS = frozenset({"information_schema", "performance_schema", "mysql"
 
 #: ``LIKE`` 里的通配符转义（用户输入的前缀必须当字面量）。
 #:
-#: **必须连反斜杠一起转**：MySQL 默认转义字符就是 ``\``，前缀末尾若是一个 ``\``
-#: 会把紧跟着追加的 ``%`` 通配符吞掉（`"abc\"` 变成"以 `abc%` 开头"），
-#: 于是"字面量前缀"的承诺就断了。SQL 侧配套 ``ESCAPE '\\'``（显式声明，不依赖默认值）。
-_LIKE_ESCAPE = str.maketrans({"%": r"\%", "_": r"\_", "\\": r"\\"})
+#: 三样都要转：``%`` / ``_`` 是通配符，``!`` 是**转义字符自己**——不翻倍的话，
+#: 前缀里的 ``!`` 会把紧随其后的那个字符"吞"成字面量，"字面量前缀"的承诺同样断掉。
+#:
+#: **转义字符选 ``!`` 而不是反斜杠，是为了模式无关**：``sql_mode=NO_BACKSLASH_ESCAPES``
+#: 下 SQL 字面量 ``'\\'`` 是**两个**字符，MySQL 直接报 1210（ESCAPE 参数只允许一个字符），
+#: `list_databases(prefix=...)` 在那种实例上会整条失败；``!`` 不受该模式影响。
+#: SQL 侧配套 ``ESCAPE '!'``（显式声明，不依赖默认值）。
+_LIKE_ESCAPE = str.maketrans({"%": "!%", "_": "!_", "!": "!!"})
 
 
 #: 取行：按名优先，**行不是字典**（元组/序列）时自动回退到位置索引。
@@ -78,7 +82,7 @@ def list_databases(instance: DbInstance, *, prefix: str = "", _connect=None) -> 
     sql = "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA"
     params: list[str] = []
     if prefix:
-        sql += " WHERE SCHEMA_NAME LIKE %s ESCAPE '\\\\'"
+        sql += " WHERE SCHEMA_NAME LIKE %s ESCAPE '!'"
         params.append(prefix.translate(_LIKE_ESCAPE) + "%")
     sql += " ORDER BY SCHEMA_NAME"
 
@@ -141,12 +145,33 @@ _REFERENTIAL_SQL = (
 _NOTE_GENERATED = "该实例不支持生成列对比（information_schema.COLUMNS 里没有 GENERATION_EXPRESSION）"
 
 
+def _is_unknown_generated_column(exc: BaseException) -> bool:
+    """是不是"该实例没有 GENERATION_EXPRESSION 这一列"（MySQL 1054）。
+
+    只认这一种：其余错误（连接断、超时、权限、SQL 拼错）必须原样抛出——
+    把瞬时故障降级成"该实例不支持生成列对比"会让运维以为比过了，实际少比一个维度。
+    """
+    text = str(exc).upper()
+    if "GENERATION_EXPRESSION" not in text:
+        return False
+    code = (getattr(exc, "args", None) or (None,))[0]
+    return code == 1054 or "1054" in text
+
+
 def _read_columns(conn, database: str):
-    """读列；`GENERATION_EXPRESSION` 缺失时**降级并留字**（不是静默当没有）。"""
+    """读列；`GENERATION_EXPRESSION` 缺失时**降级并留字**（不是静默当没有）。
+
+    降级只认 MySQL 1054 且消息点名 `GENERATION_EXPRESSION`：其余错误原样抛出。
+    把 KILL QUERY / 代理超时 / `max_execution_time` 这类瞬时故障降级成
+    "该实例不支持生成列对比"，会让快照静默少比一个维度还配上一句假说明——
+    单向降级可以少比，但绝不能撒谎（spec §4.3）。
+    """
     try:
         rows = _fetch(conn, _COLUMNS_SQL, [database])
         return rows, None
-    except Exception:                      # noqa: BLE001 - 老版本 MySQL 没有该列
+    except Exception as exc:               # noqa: BLE001 - 先判后抛，见 `_is_unknown_generated_column`
+        if not _is_unknown_generated_column(exc):
+            raise
         rows = _fetch(conn, _COLUMNS_SQL_NO_GENERATED, [database])
         return rows, _NOTE_GENERATED
 
