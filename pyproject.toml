@@ -68,6 +68,7 @@ packages = [
     "iims_server",
     "iims_server.collector",
     "iims_server.dao",
+    "iims_server.db_tools",
     "iims_server.reporter",
     "iims_server.web",
 ]

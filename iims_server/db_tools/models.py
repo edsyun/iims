@@ -25,17 +25,33 @@ class Column:
     comment: str
     charset: str | None
     collation: str | None
-    generation_expression: str | None = None
+    generation_expression: str | None = None  # None = 不是生成列**或**该实例读不到该维度（§4.3 降级，事实在 Snapshot.notes）
 
     @property
     def is_generated(self) -> bool:
-        """是否是生成列（`EXTRA` 里的标记，MySQL 5.7+）。"""
-        return "GENERATED" in (self.extra or "").upper()
+        """是否是**生成列**（MySQL 5.7+ 的 `VIRTUAL GENERATED` / `STORED GENERATED`）。
+
+        刻意**不**用"`EXTRA` 里含 GENERATED 子串"：MySQL 8 会给表达式默认值列加
+        `DEFAULT_GENERATED`（`DEFAULT CURRENT_TIMESTAMP` 就属此类），那种列是**普通列**。
+        误判的后果不是报错，而是把普通列当成生成列、在变更脚本里静默漏掉它的 MODIFY。
+        """
+        extra = (self.extra or "").upper()
+        return "VIRTUAL GENERATED" in extra or "STORED GENERATED" in extra
+
+    @property
+    def extra_normalized(self) -> str:
+        """去掉 MySQL 8 的内部标记 `DEFAULT_GENERATED` 后的 `EXTRA`。
+
+        比较与生成都用它：`DEFAULT_GENERATED` 是"表达式默认值"的内部记账，
+        不是结构差异（5.7 的同一列不会有它）。**归一规则只此一份**，
+        `diff` 与 `sqlgen` 都不要各写一遍。
+        """
+        return " ".join((self.extra or "").replace("DEFAULT_GENERATED", "").split())
 
 
 @dataclass(frozen=True)
 class IndexPart:
-    column: str | None
+    column: str | None                    # 函数索引（8.0.13+）时为 None；见 spec §4.3
     sub_part: int | None = None
     descending: bool = False
 
@@ -65,7 +81,7 @@ class Table:
     collation: str | None                 # 表默认排序规则
     comment: str
     auto_increment: int | None
-    partitioned: bool
+    partitioned: bool                     # CREATE_OPTIONS 含 partitioned；只用于进 manual（§6.3），不参与生成
     columns: tuple[Column, ...]            # 保序（ORDINAL_POSITION）
     indexes: tuple[Index, ...]
     fks: tuple[ForeignKey, ...]
