@@ -50,12 +50,32 @@
   <button type="submit">开始对比</button>
 </form>
 
-{# 无 JS 时的回退：改实例后点「刷新库列表」即可（服务端把库下拉填好）。 #}
+{# 改实例时**就地**换掉同一行的库下拉（spec §7.1 的 `.../db-tools/databases` JSON 接口）；
+   任何一步失败（网络/404/`ok=false`）都回退成整页 GET——也就是下面那个「刷新库列表」按钮，
+   所以**没有 JS 也完全能用**（服务端会把下拉填好）。 #}
 <script>
 function reloadDatabases(select) {
   var form = select.form;
-  form.querySelectorAll('select[name$="_db"]').forEach(function (item) { item.value = ""; });
-  form.querySelector('button[formaction$="/db-tools"]').click();
+  var target = form.querySelector('select[name="' + select.name.replace('_instance', '_db') + '"]');
+  var fallback = function () {
+    form.querySelector('button[formaction$="/db-tools"]').click();
+  };
+  if (!target) { return; }
+  target.value = "";
+  if (!select.value) { return; }
+  fetch('/projects/{{ project.slug }}/db-tools/databases?instance=' + encodeURIComponent(select.value),
+        {headers: {'Accept': 'application/json'}})
+    .then(function (response) { return response.ok ? response.json() : null; })
+    .then(function (data) {
+      if (!data || !data.ok) { fallback(); return; }
+      data.databases.forEach(function (name) {
+        var option = document.createElement('option');
+        option.value = name;
+        option.textContent = name;
+        target.appendChild(option);
+      });
+    })
+    .catch(fallback);
 }
 </script>
 

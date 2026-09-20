@@ -102,9 +102,11 @@ DETAIL_KEYS = {
     # `rebuilt`：True = 从 DB 重建（v10 起的主路径），False = 回落到磁盘文件（老轮次）。
     # 两条路径的键集必须**一致**，否则审计契约会随分支漂移。
     "download_report": {"kind", "rebuilt"},
-    # S6 数据库结构对比：落盘与下载。两条都带 project_id ⇒ 必须同时有 user_id 与 ip。
+    # S6 数据库结构对比：对比 / 落盘 / 下载。三条都带 project_id ⇒ 必须同时有 user_id 与 ip。
     # `source_db` / `target_db` 是**用户可控**字符串，进了 detail 就必须过本模块的全表扫描
     # （所以 `_run_every_write` 里真的要走一遍这三条路由，否则键表无从核对）。
+    "compare_db_schema": {"source_instance", "source_db", "target_instance", "target_db",
+                          "ignore", "counts", "notes", "statements"},
     "save_db_schema_script": {"filename", "source_db", "target_db", "counts", "statements"},
     "download_db_schema_script": {"filename"},
 }

@@ -223,6 +223,8 @@ def db_tools_page(
     project_id: str,
     source_instance: str = Query(""),
     target_instance: str = Query(""),
+    source_db: str = Query(""),
+    target_db: str = Query(""),
     ignore_comments: str = Query(""),
     ignore_auto_increment: str = Query(""),
     ignore_charset: str = Query(""),
@@ -231,14 +233,16 @@ def db_tools_page(
 ):
     """对比页：表单 + 已保存脚本列表。带了实例参数就把库下拉填好（无 JS 也能用）。
 
-    三个 ``ignore_*`` 也一并收进来：页面上的「刷新库列表」是同一个 GET 表单提交的，
-    不接受它们就会在刷新时把用户勾好的忽略项重置掉（表单里明明带着那几个字段）。
+    三个 ``ignore_*`` 与两个 ``*_db`` 也一并收进来：「刷新库列表」是同一个 GET 表单提交的，
+    不接受它们就会在刷新时把用户已经选好的忽略项与库名重置掉（表单里明明带着这几个字段）。
+    ``*_db`` 只是**回显**，权威与否由后面的对比路由按刚列出来的库清单判定。
     """
     project = projects_dao.get(scope, conn, project_id)
     if project is None:
         return _not_found(request)
     values = {
         "source_instance": source_instance, "target_instance": target_instance,
+        "source_db": source_db, "target_db": target_db,
         "ignore_comments": ignore_comments, "ignore_auto_increment": ignore_auto_increment,
         "ignore_charset": ignore_charset,
     }
@@ -450,20 +454,23 @@ def db_tools_save_script(
     }
     ignore = _flags(values)
 
-    def _fail(message: str):
-        return render(request, "db_tools.html",
-                      **_page_context(request, project, scope, conn, values=values,
-                                      error=message),
-                      databases={})
-
-    if not (source_instance and source_db and target_instance and target_db):
-        return _fail("请先选好基准库与待改库")
+    # 先把选中的实例解析出来：失败页也要能把库下拉填回去（否则用户一报错就丢了上下文）。
     rows: dict[str, DbInstance] = {}
-    for instance_id in dict.fromkeys((source_instance, target_instance)):
+    for instance_id in dict.fromkeys(item for item in (source_instance, target_instance) if item):
         row = _mysql_row(scope, conn, project.slug, instance_id)
         if row is None:
             return _not_found(request)
         rows[instance_id] = row
+
+    def _fail(message: str):
+        databases, _ = _load_databases(rows, project.slug)
+        return render(request, "db_tools.html",
+                      **_page_context(request, project, scope, conn, values=values,
+                                      error=message),
+                      databases=databases)
+
+    if not (source_instance and source_db and target_instance and target_db):
+        return _fail("请先选好基准库与待改库")
 
     try:
         diff, source, create_sql = _run_compare(
