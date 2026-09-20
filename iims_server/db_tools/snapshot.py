@@ -144,6 +144,14 @@ _REFERENTIAL_SQL = (
 #: 降级说明（spec §4.3）。
 _NOTE_GENERATED = "该实例不支持生成列对比（information_schema.COLUMNS 里没有 GENERATION_EXPRESSION）"
 
+#: 函数索引（MySQL 8.0.13+）的**表达式**降级说明（spec §4.3）。
+#:
+#: `_STATISTICS_SQL` 不选 `STATISTICS.EXPRESSION`，所以函数索引的 `COLUMN_NAME` 是 NULL，
+#: 落成 `IndexPart(column=None, ...)`：两边**同名但表达式不同**的索引于是 dataclass 值相等，
+#: 差异比对静默报"没变"、变更脚本也不生成——工具的看家本领出现盲区还不能让人知道。
+#: 计划 §4.3 的选择是**如实留字**（而不是加 `EXPRESSION` 查询：那需要按实例版本门控）。
+_NOTE_FUNCTIONAL_INDEX = "该实例存在函数索引（MySQL 8.0.13+），本工具不比较其表达式"
+
 
 def _is_unknown_generated_column(exc: BaseException) -> bool:
     """是不是"该实例没有 GENERATION_EXPRESSION 这一列"（MySQL 1054）。
@@ -204,7 +212,11 @@ def _read_indexes(conn, database: str) -> dict[str, list[Index]]:
         key = (table_name, index_name)
         if key not in grouped:
             grouped[key] = {
-                "unique": str(_cell(row, 2, "NON_UNIQUE")) in ("0", "False", "false"),
+                #: `NON_UNIQUE` 与 `_as_bool` 是**反向**语义：0 = 唯一。
+                #: 用 `_as_int` 而非 `str(...) in ("0", ...)`——驱动返回 `b"0"` / `0.0` /
+                #: `Decimal(0)` 时后者会静默丢掉唯一性（`str(b"0") == "b'0'"`）；
+                #: 取不到值时 `_as_int` 给 None，偏向"不唯一"这个保守结论。
+                "unique": _as_int(_cell(row, 2, "NON_UNIQUE")) == 0,
                 "index_type": _cell(row, 6, "INDEX_TYPE") or "BTREE",
                 "parts": [],
             }
@@ -283,6 +295,13 @@ def read_snapshot(instance: DbInstance, database: str, *, _connect=None) -> Snap
 
         #: 索引/外键在 `tables` 循环**之前**整库读一次（逐表查是 N+1）。
         indexes_by_table = _read_indexes(conn, database)
+        #: 函数索引的 `COLUMN_NAME` 是 NULL ⇒ 同名不同表达式会值相等（静默漏报）。
+        #: 只要任意一个 part 无列名就留一次字（**不按索引重复**）：降级必须可见（spec §4.3）。
+        if any(part.column is None
+               for indexes in indexes_by_table.values()
+               for index in indexes
+               for part in index.parts):
+            notes.append(_NOTE_FUNCTIONAL_INDEX)
         fks_by_table = _read_fks(conn, database)
 
         tables: list[Table] = []

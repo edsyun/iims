@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
 
 from iims.core.db_models import DbInstance
@@ -506,3 +508,107 @@ def test_multi_column_foreign_key_keeps_ordinal_position_order():
     assert fk.ref_columns == ("ID", "USER_ID")
     assert "ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION" in executed_sql(
         conn, "information_schema.KEY_COLUMN_USAGE")
+
+
+# ---------------------------------------------------------------------------
+# 评审回修：函数索引降级留字 + 索引按 (表, 索引名) 分组。
+# ---------------------------------------------------------------------------
+
+
+def test_functional_index_is_surfaced_in_notes():
+    """函数索引（`COLUMN_NAME = NULL`）⇒ 必须在 `notes` 里留字（计划 §4.3 的"不支持"桶）。
+
+    `_STATISTICS_SQL` 刻意不选 `STATISTICS.EXPRESSION`（那需要按实例版本门控），
+    于是两边**同名但表达式不同**的函数索引都落成 `IndexPart(column=None, ...)`：
+    dataclass 值相等 ⇒ 差异比对静默报"没变"、变更脚本也不生成。工具的看家本领出现盲区
+    却毫无提示，比"少比一个维度"更糟。所以照生成列降级的先例**如实留字**。
+
+    夹具给**两个**函数索引：`count == 1` 才钉得住"一次，不按索引重复"——
+    只给一个的话"每索引追加一次"也能过。
+    """
+    conn = FakeConnection(snapshot_rows(**{
+        "information_schema.STATISTICS": [
+            ("t_order", "idx_fn_a", 0, 1, None, None, "BTREE", "A"),
+            ("t_order", "idx_fn_b", 0, 1, None, None, "BTREE", "A"),
+        ],
+    }))
+    snap = snapshot_module.read_snapshot(instance(), "db1", _connect=lambda item: conn)
+
+    assert snapshot_module._NOTE_FUNCTIONAL_INDEX in snap.notes
+    assert snap.notes.count(snapshot_module._NOTE_FUNCTIONAL_INDEX) == 1
+
+
+def test_named_columns_do_not_emit_functional_index_note():
+    """只有具名列的普通索引 ⇒ **不**留函数索引说明（别把正常库也标成降级）。
+
+    这是上一条的**反向守卫**：没有它，"无条件往 notes 里塞一句"也能让上一条变绿，
+    而那种实现会让每份快照都带一句假降级——单向降级可以少比，但绝不能撒谎。
+    """
+    conn = FakeConnection(snapshot_rows(**{
+        "information_schema.STATISTICS": [
+            ("t_order", "idx_code", 0, 1, "CODE", None, "BTREE", "A"),
+        ],
+    }))
+    snap = snapshot_module.read_snapshot(instance(), "db1", _connect=lambda item: conn)
+
+    assert snapshot_module._NOTE_FUNCTIONAL_INDEX not in snap.notes
+    assert snap.notes == ()
+
+
+def test_non_unique_parses_driver_shapes_without_losing_uniqueness():
+    """`NON_UNIQUE` 必须按**整数**解析，覆盖 `b"0"` / `0.0` / `Decimal(0)` 这些驱动形状。
+
+    早先是 `str(value) in ("0", "False", "false")`：PyMySQL 给 int `0` 时对，但换成
+    `b"0"`（`str(b"0") == "b'0'"`）或 `0.0` 就静默把**唯一**索引判成普通索引——
+    差异比对凭空冒出无意义的 DROP/ADD INDEX，且全程不报错。取不到值（`None`）保守判
+    **不唯一**（宁可多报也不漏报）。反向语义相对 `_as_bool`：这里 `0` = 唯一。
+    """
+    conn = FakeConnection(snapshot_rows(**{
+        "information_schema.STATISTICS": [
+            ("t_order", "uniq_bytes", b"0", 1, "CODE", None, "BTREE", "A"),
+            ("t_order", "nonuniq_bytes", b"1", 1, "CODE", None, "BTREE", "A"),
+            ("t_order", "uniq_float", 0.0, 1, "CODE", None, "BTREE", "A"),
+            ("t_order", "uniq_decimal", Decimal(0), 1, "CODE", None, "BTREE", "A"),
+            ("t_order", "missing", None, 1, "CODE", None, "BTREE", "A"),
+        ],
+    }))
+    snap = snapshot_module.read_snapshot(instance(), "db1", _connect=lambda item: conn)
+
+    assert {index.name: index.unique for index in snap.tables[0].indexes} == {
+        "uniq_bytes": True,
+        "nonuniq_bytes": False,
+        "uniq_float": True,
+        "uniq_decimal": True,
+        "missing": False,
+    }
+
+
+def test_indexes_are_grouped_per_table_not_merged_by_index_name():
+    """索引分组的键必须是 `(TABLE_NAME, INDEX_NAME)`，不能只用索引名。
+
+    每张表都有 `PRIMARY`，所以**单表夹具看不见**这个 bug：只用索引名分组时，
+    两张表的 `PRIMARY` 会合成一条、parts 串台，而单表夹具里恰好没有第二张表来暴露它。
+    后果不是报错，是差异报告与变更脚本双双走样（同名索引比错对象）。
+    """
+    conn = FakeConnection({
+        "information_schema.SCHEMATA": [("db1", "utf8mb4", "utf8mb4_general_ci")],
+        "information_schema.TABLES": [
+            ("t_order", "InnoDB", "utf8mb4_general_ci", "", None, "", "BASE TABLE"),
+            ("t_user", "InnoDB", "utf8mb4_general_ci", "", None, "", "BASE TABLE"),
+        ],
+        "information_schema.COLUMNS": [],
+        "information_schema.STATISTICS": [
+            ("t_order", "PRIMARY", 0, 1, "ID", None, "BTREE", "A"),
+            ("t_order", "idx_code", 0, 1, "CODE", None, "BTREE", "A"),
+            ("t_user", "PRIMARY", 0, 1, "USER_ID", None, "BTREE", "A"),
+            ("t_user", "idx_name", 0, 1, "NAME", None, "BTREE", "A"),
+        ],
+    })
+    snap = snapshot_module.read_snapshot(instance(), "db1", _connect=lambda item: conn)
+    order, user = snap.tables
+
+    #: 连 parts 一起断：只用索引名分组时，t_order 的 PRIMARY 会是 ("ID", "USER_ID")。
+    assert [(index.name, tuple(part.column for part in index.parts))
+            for index in order.indexes] == [("PRIMARY", ("ID",)), ("idx_code", ("CODE",))]
+    assert [(index.name, tuple(part.column for part in index.parts))
+            for index in user.indexes] == [("PRIMARY", ("USER_ID",)), ("idx_name", ("NAME",))]
