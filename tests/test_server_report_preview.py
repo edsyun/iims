@@ -475,25 +475,37 @@ def test_contained_report_file_rejects_escape_and_directories():
 
 
 def test_contained_report_file_treats_malformed_input_as_unavailable():
-    """畸形输入**失败即关闭**：一律返回 ``None``，绝不把 ``ValueError`` / ``OSError`` 抛给调用方。
+    """畸形输入**失败即关闭**：一律返回 ``None``，绝不把异常抛给调用方。
 
-    回归：``resolve()`` 遇 NUL 字节抛 ``ValueError: embedded null byte``、超长文件名的
-    ``is_file()`` 抛 ``OSError: [Errno 63] File name too long``；两条都曾冒到路由层变成 **500**，
-    与公开契约"``None`` = 不可用（调用方转 404）"矛盾。
+    回归（三类都实测过，每一类都曾冒到路由层变成 **500**，与公开契约"``None`` = 不可用
+    （调用方转 404）"矛盾）：
+
+    - NUL 字节：``resolve()`` 抛 ``ValueError: embedded null byte``；
+    - 超长文件名：``is_file()`` 抛 ``OSError: [Errno 63] File name too long``；
+    - **符号链接环**：``resolve()`` 抛 ``RuntimeError: Symlink loop from ...``
+      （``pathlib._raise_symlink_loop``）——它**不是** ``OSError``，所以只收
+      ``(ValueError, OSError)`` 的那个版本漏掉它（复审实测：报告目录内自指链接 ⇒ 500）。
     """
     assert paths.contained_report_file("reports/演示项目/a\x00b.html") is None
     assert paths.contained_report_file("reports/演示项目/" + "x" * 5000 + ".html") is None
+
+    loop = paths.reports_dir() / "演示项目" / "loop.html"
+    loop.parent.mkdir(parents=True, exist_ok=True)
+    loop.symlink_to(loop)                                  # 自指 → Path.resolve() 抛 RuntimeError
+    assert paths.contained_report_file("reports/演示项目/loop.html") is None
 
 
 def test_run_report_download_refuses_an_escaping_report_path(
     server_client, server_conn, server_project, server_admin
 ):
-    """轮次报告下载口是**唯一真正走到包含性守卫**的 HTTP 入口：被篡改的 `report_path` 越界 ⇒ 404 无泄漏。
+    """轮次报告下载口是**唯一能带着越界路径走到包含性守卫**的 HTTP 入口：被篡改的 `report_path` 越界 ⇒ 404 无泄漏。
 
-    为什么非它不可：归档报告下载口的越界 URL 在进路由**之前**就被解码 / 规范化（`%2F` → `/`、
-    `.` 段被折叠），多出来的路径段让 `{filename}` 根本不匹配 ⇒ 那个 404 是**路由**给出的，
-    守卫压根没被调用（评审对守卫下探针实测 `guard_calls=[]`）。轮次报告口从 DB 的
-    `report_path` 直接拼路径、**不经过**路径参数规范化，所以能真正到达守卫。
+    措辞要准：归档报告下载口对**普通文件名**其实**会**调用守卫（探针实测
+    `reports/<slug>/不存在.html` 计到 1 次），只是它的越界 URL 在进路由**之前**就被解码 /
+    规范化（`%2F` → `/`、`.` 段被折叠），多出来的路径段让 `{filename}` 根本不匹配 ⇒ 那个
+    404 是**路由**给出的，守卫收到的永远不是越界路径（评审对守卫下探针实测 `guard_calls=[]`）。
+    轮次报告口从 DB 的 `report_path` 直接拼路径、**不经过**路径参数规范化，所以是唯一能
+    真正把越界路径交给守卫的入口。
 
     鉴别力：删掉包含性判断后，这条会 **200 并把 canary 读出来**。
     """

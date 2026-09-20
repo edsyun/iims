@@ -1433,11 +1433,12 @@ def test_historical_report_download_refuses_escaping_paths(
 
     这条钉的是**本层**的事实：这个 URL 拿不到报告目录之外的内容。真正先挡下它的是**路由段
     匹配**（`%2F` 在进路由前被解码成 `/`、`.` 段被规范化，多出的路径段让 `{filename}` 不匹配，
-    404 是路由给出的，包含性守卫**根本没被调用**）。包含性校验本身的举证在
+    404 是路由给出的，守卫收到的永远不是越界路径；普通文件名如 `不存在.html` 反而**会**让
+    守卫被调用一次）。包含性校验本身的举证在
     `tests/test_server_report_preview.py::test_contained_report_file_rejects_escape_and_directories`
     （直接钉函数，越界向量指向真实存在的文件）与
-    `::test_run_report_download_refuses_an_escaping_report_path`（轮次报告口，唯一真正走到守卫的
-    HTTP 入口）。防御纵深仍值得保留：路由层哪天放宽了，文件层还在。
+    `::test_run_report_download_refuses_an_escaping_report_path`（轮次报告口，唯一能**带着越界
+    路径**走到守卫的 HTTP 入口）。防御纵深仍值得保留：路由层哪天放宽了，文件层还在。
     """
     slug = route_world["alpha_slug"]
     _grant_project_admin_to(server_app, "alice", slug)

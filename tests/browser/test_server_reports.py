@@ -65,11 +65,12 @@ def test_archived_report_path_traversal_and_missing_file_are_404(logged_in_page)
     """借下载口读报告目录**之外**的文件必须 404；报告目录里不存在的文件同样 404。
 
     口径要说清：这条证明的是"这个 URL 拿不到越界内容"——在本层它由**路由段匹配**先挡下
-    （`%2F` 解码成 `/` + `.` 段规范化让 `{filename}` 不匹配），**不是**包含性校验的举证。
+    （`%2F` 解码成 `/` + `.` 段规范化让 `{filename}` 不匹配），**不是**包含性校验的举证
+    （下方那条 `nope.html` 反而**会**让守卫被调用一次，只是收到的不是越界路径）。
     包含性校验本身由 `tests/test_server_report_preview.py` 直接钉：
     `test_contained_report_file_rejects_escape_and_directories`（函数级，越界向量指向真实存在的
     文件）与 `test_run_report_download_refuses_an_escaping_report_path`（轮次报告口，全仓库唯一
-    真正走到守卫的 HTTP 入口）。两层都要有：路由层挡不住时，文件层还在。
+    能**带着越界路径**走到守卫的 HTTP 入口）。两层都要有：路由层挡不住时，文件层还在。
     """
     slug = create_project(logged_in_page, unique("穿越"))
     encoded = f"/projects/{slug}/reports/..%2F..%2Fsecret.key"

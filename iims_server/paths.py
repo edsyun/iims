@@ -56,8 +56,10 @@ def contained_report_file(rel_path: str) -> Path | None:
        ``reports_dir()`` 之内，否则一个被篡改的路径（``../../etc/passwd``）会变成任意文件读取；
     2. **畸形输入失败即关闭**：NUL 字节（``embedded null byte``）、超长路径段
        （``File name too long``）、编码失败等会让 ``resolve()`` / ``is_file()`` 抛
-       ``ValueError`` / ``OSError`` 的输入，一律**返回 ``None`` 而不是抛** —— 契约就是
-       "``None`` = 不可用"，调用方转 404，异常不许冒成 500。
+       ``ValueError`` / ``OSError`` 的输入，以及**符号链接环**（``resolve()`` 抛
+       ``RuntimeError``，不是 ``OSError`` —— 见下方 ``except`` 的注释）——所有这些
+       一律**返回 ``None`` 而不是抛**，契约就是 "``None`` = 不可用"，调用方转 404，
+       异常不许冒成 500。
 
     判定顺序：先短路判存在性（``not target.is_file()`` —— 目标是目录时包含性自然也不成立），
     再做包含性校验；两者任一不成立都返回 ``None``。
@@ -71,7 +73,10 @@ def contained_report_file(rel_path: str) -> Path | None:
         target = (data_dir() / rel_path).resolve()
         if not target.is_file():
             return None
-    except (ValueError, OSError):  # NUL 字节 / 路径过长 / 编码失败：一律当作"不可用"
+    except (ValueError, OSError, RuntimeError):
+        # ValueError：NUL 字节等非法路径；OSError：路径过长 / 权限 / ELOOP；
+        # RuntimeError：Python 3.11 的 `Path.resolve()` 在**符号链接环**上抛的就是它
+        # （`pathlib._raise_symlink_loop`）——**不是 OSError**，漏掉它会让守门函数抛 500。
         return None
     if root not in target.parents:
         return None
