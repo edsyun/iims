@@ -170,13 +170,13 @@ class Column:
     comment: str
     charset: str | None
     collation: str | None
-    generation_expression: str | None
+    generation_expression: str | None = None   # 5.7 以下读不到时省略该维度（§4.3）
 
 @dataclass(frozen=True)
 class IndexPart:
     column: str | None
-    sub_part: int | None      # 前缀长度，KEY(CODE(20))
-    descending: bool          # STATISTICS.COLLATION == 'D'
+    sub_part: int | None = None      # 前缀长度，KEY(CODE(20))
+    descending: bool = False         # STATISTICS.COLLATION == 'D'
 
 @dataclass(frozen=True)
 class Index:
@@ -212,7 +212,7 @@ class Snapshot:
     default_charset: str | None
     default_collation: str | None
     tables: tuple[Table, ...]
-    notes: tuple[str, ...]     # 降级说明（§4.3），逐字渲染到结果页
+    notes: tuple[str, ...] = ()   # 降级说明（§4.3），逐字渲染到结果页
 ```
 
 ### 5.2 差异（`diff.py` 的输出）
