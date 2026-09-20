@@ -405,9 +405,16 @@ class IgnoreOptions:
 1. `CREATE TABLE`（按**引用拓扑序**：被引用的先建）
 2. 表选项
 3. 列变更（`MODIFY` / `ADD`）
-4. 索引（`DROP` 在前、`ADD` 在后）
-5. 外键（同一表内 `DROP FOREIGN KEY` 在前、`ADD CONSTRAINT` 最后）
-6. `AUTO_INCREMENT` 起点
+4. **外键 `DROP FOREIGN KEY`**（必须先于第 5 步）
+5. 索引（`DROP` 在前、`ADD` 在后）
+6. **外键 `ADD CONSTRAINT`**（排在索引 `ADD` 之后）
+7. `AUTO_INCREMENT` 起点
+
+> **实施回修（2026-09-20，见计划《回修 14》提交 `67551fa`）**：原第 4/5 条把索引放在外键之前，
+> 但 MySQL 会**拒绝 `DROP INDEX` 掉一个仍被外键需要的索引**（ERROR 1553
+> `Cannot drop index …: needed in a foreign key constraint`）；DDL 非事务、脚本头部又刻意不生成
+> `SET FOREIGN_KEY_CHECKS=0`，顺序反了就是一份**执行到一半**的脚本且没有逃生口。故拆成
+> 「FK DROP → 索引 DROP/ADD → FK ADD」：先把外键拆掉再动索引；索引先建好，外键才有索引可用。
 
 拓扑排序只在"新建表"之间做；**有环**（互相引用）时退化为按名字典序，并在脚本里插一条注释提醒"DBA 若遇外键阻碍请调整顺序"——不假装排序一定正确。
 
