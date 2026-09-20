@@ -43,7 +43,7 @@
   产出一份合并报告）；**同一时刻也跑一次主机采集**（14 个 OS 指标）；服务器在预定时刻没运行
   就**跳过那一次**（不补跑）；执行器正忙（有手工巡检在跑）时那一轮**跳过**并把原因写在下面。
 - **表单**：`启用` 复选框 + `执行时刻`（`type="time"`，`required`）+ 保存按钮；
-  隐藏 `csrf_token` 与 `next=project`；POST 到既有 `/projects/{slug}/monitoring/schedule`。
+  隐藏 `csrf_token` 与 `next_target=project`；POST 到既有 `/projects/{slug}/monitoring/schedule`。
 - **状态**（在权限分支**之外**，始终显示）：启用/停用、上次定时巡检、上次定时采集
   （成功 N / 失败 M + 原因）、下次预计时刻。
 - **无编辑权限**：只显示一行「你在该项目里的角色没有编辑权限。」——与页内其它卡片同款。
@@ -59,12 +59,12 @@
 | `title` | 卡片标题（监控页「定时任务」、项目页「定时巡检」） |
 | `intro` | 说明段落（两页措辞不同：监控页侧重"两件事都跑"，项目页侧重"内容 = 一键巡检"） |
 | `action` | 表单 POST 的 URL（两页都是 `/projects/{slug}/monitoring/schedule`） |
-| `next_target` | 隐藏字段 `next` 的值（`monitoring` / `project`） |
+| `next_target` | 隐藏字段 `next_target` 的值（`monitoring` / `project`） |
 | `schedule` | `schedule_view()` 的返回值 + `last_run_relative` + `next_run` |
 | `can_edit` | 是否渲染表单（体验层；权限仍由路由依赖重校验） |
 
-监控页把现有「定时任务」卡片整段换成 `{{ schedule_card(...) }}`（文案与 `next=monitoring`
-与今天逐字一致，避免"顺手改文案"混进这次改动）；项目页用同一宏（`next=project`）。
+监控页把现有「定时任务」卡片整段换成 `{{ schedule_card(...) }}`（文案与 `next_target=monitoring`
+与今天逐字一致，避免"顺手改文案"混进这次改动）；项目页用同一宏（`next_target=project`）。
 **一处 markup 两页同步**——否则改了一张忘了另一张，正是这次要防的那类漂移。
 
 状态区的"上次定时巡检 / 上次定时采集 / 下次预计"三行两页完全一致，所以它们也进宏。
@@ -85,11 +85,12 @@
 
 ---
 
-## 5. 保存后回跳：`next` 闭集白名单
+## 5. 保存后回跳：`next_target` 闭集白名单
 
-`save_schedule` 增加形参 `next: str = Form("")`：
+`save_schedule` 增加表单字段 `next_target: str = Form("")`
+（**不叫 `next`**：那会遮蔽内置函数，也让 FastAPI 需要 `alias=` 才能对上字段名）：
 
-| `next` 的值 | 结果 |
+| `next_target` 的值 | 结果 |
 | --- | --- |
 | `"project"` | `303 → /projects/{slug}?schedule=ok` |
 | 其它 / 缺省（老表单没有这个字段） | `303 → /projects/{slug}/monitoring?schedule=ok`（**既有行为不变**） |
@@ -110,7 +111,7 @@
 | 项目页 | `303 → /projects/{slug}?schedule=bad`，项目页用自己的错误区显示中文提示 |
 
 为什么不直接渲染项目页：`routes_projects` 要导入 `routes_monitoring.schedule_view`，
-反向再导入就成了**模块级循环导入**。用 `next` 分流既避开环，也不必让监控路由知道项目页怎么渲染。
+反向再导入就成了**模块级循环导入**。用 `next_target` 分流既避开环，也不必让监控路由知道项目页怎么渲染。
 
 ---
 
@@ -129,11 +130,11 @@
 `tests/test_server_web_projects.py` 详情页段）：
 
 1. **项目页渲染出卡片**：含 `action="/projects/<slug>/monitoring/schedule"`、
-   `name="next" value="project"`、字样「定时巡检」与状态行。
-2. **从项目页保存**：POST（带 `next=project`）→ `303` 且 `Location` **精确等于**
+   `name="next_target" value="project"`、字样「定时巡检」与状态行。
+2. **从项目页保存**：POST（带 `next_target=project`）→ `303` 且 `Location` **精确等于**
    `/projects/<slug>?schedule=ok`；`projects_dao.schedule_view` 显示新值；
    审计恰好一条 `set_collect_schedule`。
-3. **回跳闭集**：`next=https://evil.example/`、`next=whatever`、不带 `next`
+3. **回跳闭集**：`next_target=https://evil.example/`、`next_target=whatever`、不带 `next_target`
    → 都 `303` 到 `/monitoring?schedule=ok`（**输入不被反射**）。
 4. **项目页提示**：`?schedule=ok` 与 `?schedule=bad` 分别渲染对应中文文案。
 5. **只读角色**：viewer 在项目页**看不到**该表单（页面里没有那个 action），
