@@ -1640,6 +1640,7 @@ def save_schedule(
     project_id: str,
     schedule_enabled: str = Form(""),
     schedule_time: str = Form(""),
+    next_target: str = Form(""),
     csrf_token: str = Form(""),
     user: User = Depends(deps.get_current_user),
     scope: Scope = Depends(deps.get_scope),
@@ -1650,6 +1651,10 @@ def save_schedule(
 
     时刻在这里**先校验一次**（DAO 还会再挡一次）：非法值要给用户一行中文说明，
     而不是把坏值写进库——坏值落库的表现是"开关开着但永远不跑"。
+
+    ``next_target`` 决定**保存后回跳哪一页**（项目页的「定时巡检」卡片传 ``"project"``）：
+    闭集白名单，只做等值判断——**绝不把用户传来的值拼进 ``Location``**（那是开放重定向）。
+    未知 / 缺省（老表单没有这个字段）一律回落到监控页，行为与加这个字段之前一致。
     """
     deps.check_csrf(request, csrf_token)
     project = projects_dao.get(scope, conn, project_id)
@@ -1663,7 +1668,13 @@ def save_schedule(
     time_text = (schedule_time or "").strip() or "02:00"
     if not projects_dao.SCHEDULE_TIME_RE.match(time_text):
         # DAO 的 `set_schedule_config` 同样校验（纵深防御）：路由这层先挡，是为了给用户
-        # 中文说明并**原地 200 重渲染**，而不是让越界的坏值落库成"开着但永不触发"。
+        # 中文说明并**不落库**，而不是让越界的坏值落库成"开着但永不触发"。
+        #
+        # 从项目页提交时**不能**在这里原地渲染项目页：`routes_projects` 要导入本模块的
+        # `schedule_view`，反向再导入就成了模块级循环导入。所以回跳项目页并带 `?schedule=bad`，
+        # 由项目页用自己的错误区显示（**不回显用户输入**）。
+        if next_target == "project":
+            return _redirect(f"/projects/{project_id}?schedule=bad")
         return _list_page(
             request, conn, scope, project,
             error=f"时刻格式必须是 HH:MM（24 小时制）：{time_text}",
@@ -1683,6 +1694,8 @@ def save_schedule(
         detail={"enabled": enabled, "time": time_text},
         ip=deps.client_ip(request),
     )
+    if next_target == "project":
+        return _redirect(f"/projects/{project_id}?schedule=ok")
     return _redirect(f"/projects/{project_id}/monitoring?schedule=ok")
 
 

@@ -440,14 +440,26 @@ def create_project(
 def project_detail(
     request: Request,
     project_id: str,
+    schedule: str = "",
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
-    """详情页（``VIEW_REPORTS``）。越权/不存在都由依赖或下面这一行收敛成同一个 404 页。"""
+    """详情页（``VIEW_REPORTS``）。越权/不存在都由依赖或下面这一行收敛成同一个 404 页。
+
+    ``?schedule=`` 是**保存定时巡检后的回跳标记**（`routes_monitoring.save_schedule`
+    只写 `ok` / `bad` 两个字面量）。它是闭集：未知值什么提示都不显示，
+    也**不回显**查询串里的内容。
+    """
     project = projects_dao.get(scope, conn, project_id)
     if project is None:
         return _not_found(request)
-    return _detail_page(request, conn, scope, project)
+
+    message = error = ""
+    if schedule == "ok":
+        message = "定时巡检配置已保存（同一时刻也会跑主机采集）"
+    elif schedule == "bad":
+        error = "时刻格式必须是 HH:MM（24 小时制），请重新填写，配置未保存"
+    return _detail_page(request, conn, scope, project, error=error, message=message)
 
 
 @router.post("/projects/{project_id}", dependencies=_REQUIRE_EDIT)
