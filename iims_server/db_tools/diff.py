@@ -249,7 +249,79 @@ def _diff_table(source: Table, target: Table, ignore: IgnoreOptions):
         manual.append(ManualItem(table=source.name, kind="column_order",
                                  detail="列的次序与基准库不同（改列序需重建表）"))
 
-    return TableDiff(name=source.name, option_changes=tuple(option_changes)), ignored, manual
+    column_diffs, column_ignored, column_manual = _diff_columns(source, target, ignore)
+    ignored.extend(column_ignored)
+    manual.extend(column_manual)
+
+    # 注意：不再返回 `None` 哨兵——"该不该进 changed"由 `TableDiff.has_generated_changes`
+    # 一处说了算（回修 5 的 Q2），否则"哪些类别算数"那张清单会在 Task 5/6 各人工同步一遍。
+    return TableDiff(
+        name=source.name,
+        option_changes=tuple(option_changes),
+        column_diffs=tuple(column_diffs),
+    ), ignored, manual
+
+
+def _primary_key_columns(table: Table) -> frozenset[str]:
+    """表的主键列集合（`PRIMARY` 索引的列；没有主键时是空集）。"""
+    for index in table.indexes:
+        if index.name.upper() == "PRIMARY":
+            return frozenset(part.column for part in index.parts if part.column)
+    return frozenset()
+
+
+def _diff_columns(source: Table, target: Table, ignore: IgnoreOptions):
+    """返回 ``(column_diffs, ignored, manual)``。
+
+    两条**整列下沉**（spec §6.2 例外）：主键列的类型变更、生成列表达式变更——两者都
+    **不进 changed**。大前提是"`changed` 里每一条都会生成 SQL"，所以一旦某类差异不生成，
+    就必须整列搬走，不能让它留在 changed 里。
+    """
+    diffs: list[ColumnDiff] = []
+    ignored: list[IgnoredItem] = []
+    manual: list[ManualItem] = []
+    target_by_name = {item.name: item for item in target.columns}
+    source_names = {item.name for item in source.columns}
+    pk_columns = _primary_key_columns(source)
+
+    for column in source.columns:
+        other = target_by_name.get(column.name)
+        if other is None:
+            diffs.append(ColumnDiff(name=column.name, kind="added"))
+            continue
+
+        # 生成列表达式变更：整列下沉（先判，避免它同时出现在 changed 里）
+        if column.generation_expression != other.generation_expression:
+            manual.append(ManualItem(
+                table=source.name, kind="generated_column",
+                detail=f"列 `{column.name}` 的生成列表达式不同（需重建或手工处理）",
+            ))
+            continue
+
+        # 主键列类型变更：整列下沉
+        if column.column_type != other.column_type and column.name in pk_columns:
+            manual.append(ManualItem(
+                table=source.name, kind="pk_type",
+                detail=(f"主键列 `{column.name}` 的类型不同："
+                        f"{column.column_type} → {other.column_type}"),
+            ))
+            continue
+
+        changes, column_ignored = _route_changes(
+            _column_value, column, other, _COLUMN_FIELDS, ignore,
+            table=source.name, where=f"列 `{column.name}`",
+        )
+        ignored.extend(column_ignored)
+        if changes:
+            diffs.append(ColumnDiff(name=column.name, kind="changed", changes=tuple(changes)))
+
+    for column in target.columns:
+        if column.name not in source_names:
+            manual.append(ManualItem(
+                table=source.name, kind="column_only_in_target",
+                detail=f"列 `{column.name}` 只存在于待改库（删列不可逆，本工具不生成）",
+            ))
+    return diffs, ignored, manual
 
 
 def _column_order_differs(source: Table, target: Table) -> bool:

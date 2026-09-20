@@ -154,3 +154,149 @@ def test_schema_diff_is_deliberately_unhashable():
     assert not isinstance(result, Hashable)
     with pytest.raises(TypeError):
         hash(result)
+
+
+# ---------- Task 5：列级差异 + 忽略开关 + 两类整列下沉 ----------
+
+
+def test_added_column_is_reported_and_removed_column_is_manual():
+    """源有目标无的列 ⇒ ColumnDiff('added')；目标多出的列 ⇒ 只进 manual。"""
+    source = snapshot(tables=[table(columns=[column("ID"), column("NEW_COL", "varchar(10)")])])
+    target = snapshot(tables=[table(columns=[column("ID"), column("OLD_COL", "varchar(10)")])])
+    result = diff_snapshots(source, target)
+
+    kinds = {item.name: item.kind for item in result.changed[0].column_diffs}
+    assert kinds == {"NEW_COL": "added"}
+    assert [(item.kind) for item in result.manual] == ["column_only_in_target"]
+    assert "OLD_COL" in result.manual[0].detail
+
+
+def test_column_changes_are_field_level_and_merged():
+    """同一列的多项差异要在一条 ColumnDiff 里逐字段给出（sqlgen 才能合并成一条 MODIFY）。"""
+    source = snapshot(tables=[table(columns=[column("NAME", "varchar(20)", nullable=False, comment="新名")])])
+    target = snapshot(tables=[table(columns=[column("NAME", "varchar(10)", nullable=True, comment="旧名")])])
+    result = diff_snapshots(source, target)
+
+    assert len(result.changed[0].column_diffs) == 1
+    diff = result.changed[0].column_diffs[0]
+    assert diff.kind == "changed"
+    assert [(c.field, c.source, c.target) for c in diff.changes] == [
+        ("column_type", "varchar(20)", "varchar(10)"),
+        ("nullable", "否", "是"),
+        ("comment", "新名", "旧名"),
+    ]
+
+
+def test_per_column_collation_difference_is_detected():
+    """逐列 collation 是真实数据里的**常态**（`docs/exports/ddl/` 实测），必须报出来。"""
+    source = snapshot(tables=[table(columns=[column("CODE", "varchar(20)", charset="utf8mb4",
+                                                   collation="utf8mb4_bin")])])
+    target = snapshot(tables=[table(columns=[column("CODE", "varchar(20)", charset="utf8mb4",
+                                                   collation="utf8mb4_general_ci")])])
+    result = diff_snapshots(source, target)
+
+    fields = [change.field for change in result.changed[0].column_diffs[0].changes]
+    assert fields == ["collation"]
+
+
+def test_ignore_switch_moves_difference_to_ignored_not_away():
+    """忽略 ≠ 丢弃：被忽略的差异要出现在 `ignored` 里，且带源值/目标值。"""
+    source = snapshot(tables=[table(comment="新注释", auto_increment=100,
+                                    columns=[column(comment="新列注释")])])
+    target = snapshot(tables=[table(comment="旧注释", auto_increment=500,
+                                    columns=[column(comment="旧列注释")])])
+
+    strict = diff_snapshots(source, target)
+    assert len(strict.changed[0].option_changes) == 2      # comment + auto_increment
+    assert len(strict.changed[0].column_diffs) == 1
+    assert strict.ignored == ()
+
+    lenient = diff_snapshots(source, target,
+                             ignore=IgnoreOptions(comments=True, auto_increment=True))
+    assert lenient.changed == ()
+    assert lenient.manual == ()
+    fields = {(item.where, item.field) for item in lenient.ignored}
+    assert fields == {("表选项", "comment"), ("表选项", "auto_increment"),
+                      ("列 `ID`", "comment")}
+    assert lenient.counts["ignored"] == 3
+
+
+def test_ignore_charset_only_affects_charset_and_collation():
+    """开关是**字段级**的：忽略字符集不会顺手把类型差异也吞掉。"""
+    source = snapshot(tables=[table(columns=[column("CODE", "varchar(20)", collation="utf8mb4_bin")])])
+    target = snapshot(tables=[table(columns=[column("CODE", "varchar(10)", collation="utf8mb4_general_ci")])])
+    result = diff_snapshots(source, target, ignore=IgnoreOptions(charset=True))
+
+    fields = [change.field for change in result.changed[0].column_diffs[0].changes]
+    assert fields == ["column_type"]
+    assert [item.field for item in result.ignored] == ["collation"]
+
+
+def test_primary_key_type_change_sinks_whole_column_into_manual():
+    """主键列的类型变更**整列**下沉到 manual：不进 changed（否则"页面列了但脚本没有"）。
+
+    ⚠️ 计划原文此处断言 `result.changed[0].column_diffs == ()`：整列下沉后该表**一条可生成
+    的差异都没有**，`changed` 本就是空的，取 `[0]` 直接 IndexError（计划笔误）。这里改成
+    **更强**的 `changed == ()`——"连表都不许进 changed"，与 spec §6.2 例外 1 一致。
+    """
+    source = snapshot(tables=[table(columns=[column("ID", "bigint")],
+                                    indexes=[Index(name="PRIMARY", unique=True, index_type="BTREE",
+                                                   parts=(IndexPart(column="ID"),))])])
+    target = snapshot(tables=[table(columns=[column("ID", "int")],
+                                    indexes=[Index(name="PRIMARY", unique=True, index_type="BTREE",
+                                                   parts=(IndexPart(column="ID"),))])])
+    result = diff_snapshots(source, target)
+
+    kinds = [(item.table, item.kind) for item in result.manual]
+    assert ("t_order", "pk_type") in kinds
+    assert result.changed == ()
+
+
+def test_primary_key_comment_change_still_generates_modify():
+    """主键列的**其它**变更照常生成（只有 `column_type` 触发整列下沉）。"""
+    pk = [Index(name="PRIMARY", unique=True, index_type="BTREE", parts=(IndexPart(column="ID"),))]
+    source = snapshot(tables=[table(columns=[column("ID", "bigint", comment="新")], indexes=pk)])
+    target = snapshot(tables=[table(columns=[column("ID", "bigint", comment="旧")], indexes=pk)])
+    result = diff_snapshots(source, target)
+
+    assert [(c.name, c.kind) for c in result.changed[0].column_diffs] == [("ID", "changed")]
+    assert [item.kind for item in result.manual] == []
+
+
+def test_generated_column_expression_change_sinks_whole_column_into_manual():
+    """生成列表达式变更整列下沉（spec §6.2 例外 2）。"""
+    source = snapshot(tables=[table(columns=[
+        column("TOTAL", "int", extra="STORED GENERATED", generation_expression="(`A` + `B`)")])])
+    target = snapshot(tables=[table(columns=[
+        column("TOTAL", "int", extra="STORED GENERATED", generation_expression="(`A` - `B`)")])])
+    result = diff_snapshots(source, target)
+
+    assert result.changed == ()
+    assert [item.kind for item in result.manual] == ["generated_column"]
+
+
+def test_column_order_difference_is_manual():
+    """列集合相同、次序不同 ⇒ manual（不生成）。"""
+    source = snapshot(tables=[table(columns=[column("A"), column("B")])])
+    target = snapshot(tables=[table(columns=[column("B"), column("A")])])
+    result = diff_snapshots(source, target)
+
+    assert [item.kind for item in result.manual] == ["column_order"]
+
+
+def test_mysql8_default_generated_marker_is_not_a_difference():
+    """MySQL 8 的 `DEFAULT_GENERATED` 是内部标记，**不是**结构差异（Task 3 评审 M6）。
+
+    源库 5.7 / 目标库 8.0 时，每个 `DEFAULT CURRENT_TIMESTAMP` 列都会带上它；
+    按原值比会让这些列全部报假的 `extra` 差异，把真差异淹掉。
+    """
+    source = snapshot(tables=[table(columns=[
+        column("CREATED_AT", "datetime", extra="on update CURRENT_TIMESTAMP")])])
+    target = snapshot(tables=[table(columns=[
+        column("CREATED_AT", "datetime",
+               extra="DEFAULT_GENERATED on update CURRENT_TIMESTAMP")])])
+    result = diff_snapshots(source, target)
+
+    assert result.changed == ()
+    assert result.manual == ()
+    assert result.ignored == ()
