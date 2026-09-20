@@ -516,30 +516,45 @@ def test_foreign_key_added_and_removed():
 
 
 def test_field_registries_stay_in_sync_with_the_models():
-    """三个 `_*_FIELDS` 只登记**真实且有意比较**的字段——漏登记 = 该维度静默消失。
+    """四个 `_*_FIELDS` 只登记**真实且有意比较**的字段——漏登记 = 该维度静默消失。
 
-    前一句钉"登记的必须是真字段"；后一句是**显式排除集**：模型新增字段却不登记时它会红，
-    逼着做一次"要不要比这个字段"的决定。最后三句把当前登记内容钉成字面量。
+    第一句钉"登记的必须是真字段"；后两句守住**显式排除集的两个方向**：模型新增字段却不登记时
+    会红，逼着做一次"要不要比这个字段"的决定；排除项写错名字时也会红。最后四句把当前登记
+    内容钉成字面量。
+
+    `_TABLE_FIELDS` 是第四个同形登记表（由 `_table_option_changes` 消费）：漏登记它同样会让
+    表级维度静默消失（`changed` / `manual` / `ignored` 三个出口都没有），与本用例防的原始病灶同类。
     """
     import dataclasses
 
-    from iims_server.db_tools.diff import _COLUMN_FIELDS, _FK_FIELDS, _INDEX_FIELDS
-    from iims_server.db_tools.models import Column, ForeignKey, Index
+    from iims_server.db_tools.diff import _COLUMN_FIELDS, _FK_FIELDS, _INDEX_FIELDS, _TABLE_FIELDS
+    from iims_server.db_tools.models import Column, ForeignKey, Index, Table
 
-    for fields, model in ((_COLUMN_FIELDS, Column), (_INDEX_FIELDS, Index), (_FK_FIELDS, ForeignKey)):
+    for fields, model, excluded in (
+        # `generation_expression` 走 `_sink_column` 单独判定，`name` 是配对键。
+        (_COLUMN_FIELDS, Column, {"name", "generation_expression"}),
+        (_INDEX_FIELDS, Index, {"name"}),
+        (_FK_FIELDS, ForeignKey, {"name"}),
+        # `columns` / `indexes` / `fks` 是独立结构（各由 `_diff_columns` / `_diff_indexes` /
+        # `_diff_fks` 逐项比较）；`partitioned` 走 `_diff_table` 的 manual 分支。
+        (_TABLE_FIELDS, Table, {"name", "columns", "indexes", "fks", "partitioned"}),
+    ):
         available = {item.name for item in dataclasses.fields(model)}
         assert set(fields) <= available, f"{model.__name__} 里没有这些字段：{set(fields) - available}"
-        # **有意不比较**的字段必须在这里显式列出：模型新增字段却不登记时这一句会红
-        # （前一句只保证"登记的是真字段"，抓不住"漏登记"——`generation_expression` 走
-        # `_sink_column` 单独判定，`name` 是配对键）。
-        excluded = {"name"} | ({"generation_expression"} if model is Column else set())
-        assert available - set(fields) == excluded, (
-            f"{model.__name__} 有字段既没登记也没被显式排除：{available - set(fields) - excluded}")
+        missing = available - set(fields)
+        # 漏登记 = 该维度静默消失：模型新增字段却没登记也没显式排除时这一句会红
+        # （上一句只保证"登记的是真字段"，抓不住"漏登记"）。
+        assert missing <= excluded, (
+            f"{model.__name__} 有字段既没登记也没被显式排除：{missing - excluded}")
+        # 反过来：`excluded` 里的名字必须是真实字段（拼错的排除项会让 `<=` 静默放过）
+        assert excluded <= available, (
+            f"{model.__name__} 的排除集里有不存在的字段：{excluded - available}")
 
     assert set(_COLUMN_FIELDS) == {
         "column_type", "nullable", "default", "extra", "comment", "charset", "collation"}
     assert set(_INDEX_FIELDS) == {"parts", "unique", "index_type"}
     assert set(_FK_FIELDS) == {"columns", "ref_table", "ref_columns", "on_delete", "on_update"}
+    assert set(_TABLE_FIELDS) == {"engine", "collation", "comment", "auto_increment"}
 
 
 def test_named_diff_classes_are_isomorphic():
