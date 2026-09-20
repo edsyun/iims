@@ -229,7 +229,11 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
    **同一个时刻也跑一轮「一键巡检」**（`scheduler.runs_due`：HTTP + DB + 主机，产出一份合并报告）：
    两件事共用这一份"到点"配置，但 **last-run 各记各的**（`schedule_last_*` vs
    `inspect_last_run_at` / `inspect_last_error`，v11 加）——共用一列会出现"巡检跑了导致
-   今天的采集被跳过"的串台。巡检是**全局并发 1**：执行器正忙时那一轮**跳过并记原因**
+   今天的采集被跳过"的串台。**配置入口有两个、同一份配置**：项目页的「**定时巡检**」卡片与
+   主机监控页的「定时任务」卡片（同一个写入端点 `POST /projects/{id}/monitoring/schedule`，
+   卡片 markup 抽在 `web/templates/_schedule_macro.html` 里共用；项目页表单带
+   `next_target=project` 决定保存后回跳，路由按**闭集**判断、绝不拼接用户输入）。
+   巡检是**全局并发 1**：执行器正忙时那一轮**跳过并记原因**
    （留给明天，不排队），单项目失败不影响其它项目。
    **定时轮次没有操作者**：`inspection_run.triggered_by` 存 NULL（v11 起该列可空）、审计
    `user_id` / `ip` 留空并以 `detail.scheduled=True` 标记——这是"带 project_id 的审计行必须

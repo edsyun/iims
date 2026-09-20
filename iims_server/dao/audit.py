@@ -99,7 +99,7 @@ ACTION_LABELS: dict[str, str] = {
     "import_hosts": "导入主机清单",
     "set_host_credential": "设置 SSH 凭据",
     "collect_host_metrics": "采集主机指标",
-    "set_collect_schedule": "设置定时采集",
+    "set_collect_schedule": "设置定时任务（巡检 + 采集）",
     # S5+：主机级 SSH 凭据覆盖。`detail` 只放用户名与两个"是否变化"的布尔，
     # **绝不放**密码、密文、私钥路径。
     "set_host_credential_override": "设置主机级 SSH 凭据",
