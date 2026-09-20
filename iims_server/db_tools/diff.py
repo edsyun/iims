@@ -142,12 +142,15 @@ class SchemaDiff:
 # ---------- 值 → 可显示文本 ----------
 
 
-def _render(value, field: str) -> str | None:
+def _render(value) -> str | None:
     """把比较值渲染成**展示文本**；``None`` 保持 ``None``。
 
     ⚠️ **判等绝不走这里**：判等用结构化的原值（见 `_route_changes`）。若拿展示文本判等，
     将来任何一次"为了好看"的格式调整（大小写、空白、单位、i18n）都会**静默改变差异判定**，
     而这种故障排查起来极贵。展示与判等必须同源但不同路。
+
+    刻意**不**收 `field` 参数（回修 6）：字段相关的格式化是"展示随字段分流"的入口，
+    一旦留下，日后很容易在这里塞进与字段挂钩的判等分支，侵蚀上面那条分路。
     """
     if value is None:
         return None
@@ -216,8 +219,8 @@ def _route_changes(value_of, source, target, fields, ignore: IgnoreOptions, *,
         right = value_of(target, field)
         if left == right:
             continue
-        source_text = _render(left, field)
-        target_text = _render(right, field)
+        source_text = _render(left)
+        target_text = _render(right)
         if _is_ignored(field, ignore):
             ignored.append(IgnoredItem(table=table, where=where, field=field,
                                        source=source_text, target=target_text))

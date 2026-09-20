@@ -10,7 +10,15 @@ from __future__ import annotations
 
 import pytest
 
-from iims_server.db_tools.diff import IgnoreOptions, diff_snapshots
+from iims_server.db_tools.diff import (
+    ColumnDiff,
+    FieldChange,
+    FkDiff,
+    IgnoreOptions,
+    IndexDiff,
+    TableDiff,
+    diff_snapshots,
+)
 from iims_server.db_tools.models import Column, ForeignKey, Index, IndexPart, Snapshot, Table
 
 
@@ -90,6 +98,17 @@ def test_database_default_collation_difference_is_manual():
     assert [item.kind for item in result.manual] == ["database_default"]
     assert result.manual[0].table == ""
 
+    # `_plain()` 的直接断言：有一侧读不到默认字符集时，detail 里**不许**漏出英文 `None`
+    # （否则"面向用户文案一律中文"这条会以最不起眼的方式破掉）。
+    missing = diff_snapshots(
+        snapshot(tables=[table()], charset=None, collation=None),
+        snapshot(tables=[table()], charset="utf8mb4", collation="utf8mb4_bin"),
+    )
+    detail = missing.manual[0].detail
+    assert [item.kind for item in missing.manual] == ["database_default"]
+    assert "None" not in detail
+    assert "无" in detail
+
 
 def test_snapshot_notes_are_merged_and_deduplicated():
     """两边的降级说明都要带上（spec §4.3：降级不许静默），同名只留一条。"""
@@ -100,15 +119,24 @@ def test_snapshot_notes_are_merged_and_deduplicated():
     assert result.notes == ("该实例不支持生成列对比", "该实例不支持函数索引")
 
 
-def test_changed_only_contains_tables_with_generated_changes():
-    """核心不变量的 diff 侧半边：`changed` 里**不许**出现没有可生成差异的表。
+def test_has_generated_changes_covers_every_category():
+    """四类差异**各自**都能让表进 `changed`——新增第五类时忘了登记，这里会红。
 
-    这条同时钉住 `TableDiff.has_generated_changes`：Task 5/6 新增差异类别时忘了在
-    那个属性里登记，这里会红——否则症状是"页面列了、脚本没有"。
+    这是那条核心不变量在 diff 侧的**唯一真守卫**：`changed` 是 `has_generated_changes`
+    过滤出来的，所以"断言 changed 里的元素都有该属性"是**恒真式**（Task 4 复审实测：
+    把属性强制成"所有类别都漏登记"，那条旧用例仍绿）。逐类别断言才有鉴别力。
     """
-    result = diff_snapshots(snapshot(tables=[table()]), snapshot(tables=[table()]))
-    assert all(item.has_generated_changes for item in result.changed)
-    assert result.changed == ()
+    empty = TableDiff(name="t")
+    assert empty.has_generated_changes is False
+
+    assert TableDiff(name="t", option_changes=(FieldChange("engine", "InnoDB", "MyISAM"),)
+                     ).has_generated_changes is True
+    assert TableDiff(name="t", column_diffs=(ColumnDiff(name="c", kind="added"),)
+                     ).has_generated_changes is True
+    assert TableDiff(name="t", index_diffs=(IndexDiff(name="i", kind="added"),)
+                     ).has_generated_changes is True
+    assert TableDiff(name="t", fk_diffs=(FkDiff(name="f", kind="added"),)
+                     ).has_generated_changes is True
 
 
 def test_counts_and_containers_agree_and_keys_are_fixed():
