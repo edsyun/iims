@@ -138,6 +138,12 @@ def test_has_generated_changes_covers_every_category():
     assert TableDiff(name="t", fk_diffs=(FkDiff(name="f", kind="added"),)
                      ).has_generated_changes is True
 
+    # 登记表必须与 TableDiff 的字段**逐一对应**：新增第五类差异却不登记进
+    # `has_generated_changes` 时，这一行会红（前四条断言抓不住那种漏登记）。
+    assert {name for name in TableDiff.__dataclass_fields__ if name != "name"} == {
+        "option_changes", "column_diffs", "index_diffs", "fk_diffs",
+    }
+
 
 def test_counts_and_containers_agree_and_keys_are_fixed():
     """`counts` 六个键**一个不多一个不少**，且与容器长度一致（页面概览直接吃这些数字）。
@@ -328,3 +334,103 @@ def test_mysql8_default_generated_marker_is_not_a_difference():
     assert result.changed == ()
     assert result.manual == ()
     assert result.ignored == ()
+
+
+# ---------- Task 5 评审回修（I1/I2/I3 + Q4 第二缺口）----------
+
+
+def _primary_key(column_name: str) -> list[Index]:
+    return [Index(name="PRIMARY", unique=True, index_type="BTREE",
+                  parts=(IndexPart(column=column_name),))]
+
+
+def test_primary_key_on_target_only_still_sinks_column_type_change():
+    """**目标有 PK、源无 PK** 且该列类型不同 ⇒ 仍整列下沉（评审 I2）。
+
+    SQL 在**目标库**执行，风险来自目标库当前的主键状态；spec §6.5 的语句顺序是
+    "表选项 → 列变更 → 索引"，MODIFY 执行时目标的主键约束**还在**。只看源表会漏掉这种
+    情形，直接生成 `column_type bigint→int` 的 MODIFY——正是 §6.3 称为"值域/数据风险
+    最高"的那一类。
+    """
+    source = snapshot(tables=[table(columns=[column("ID", "bigint")])])
+    target = snapshot(tables=[table(columns=[column("ID", "int")], indexes=_primary_key("ID"))])
+    result = diff_snapshots(source, target)
+
+    assert result.changed == ()
+    assert [(item.table, item.kind) for item in result.manual] == [("t_order", "pk_type")]
+
+
+def test_virtual_stored_switch_sinks_whole_column():
+    """`VIRTUAL ↔ STORED`、表达式与类型都不变 ⇒ 仍整列下沉（评审 I3）。
+
+    MySQL 不支持把 Virtual 生成列改成 Stored（反之亦然），只能 DROP + ADD；若放进
+    `changed`，Task 10 会生成一条**必然被拒**的 MODIFY。
+    """
+    source = snapshot(tables=[table(columns=[
+        column("TOTAL", "int", extra="VIRTUAL GENERATED",
+               generation_expression="(`A` + `B`)")])])
+    target = snapshot(tables=[table(columns=[
+        column("TOTAL", "int", extra="STORED GENERATED",
+               generation_expression="(`A` + `B`)")])])
+    result = diff_snapshots(source, target)
+
+    assert result.changed == ()
+    assert [item.kind for item in result.manual] == ["generated_column"]
+
+
+def test_generated_primary_key_column_reports_both_reasons():
+    """既是生成列又是主键的列（STORED 生成列可做 PK）⇒ 两条下沉原因**都要报**（评审 Q4）。
+
+    first-match-wins 会吞掉 `pk_type`，DBA 就看不到"它还是主键"（意味着要先 DROP PK 再 ADD）。
+    顺序固定为"生成列 → 主键类型"。
+    """
+    source = snapshot(tables=[table(
+        columns=[column("TOTAL", "bigint", extra="STORED GENERATED",
+                        generation_expression="(`A` + `B`)")],
+        indexes=_primary_key("TOTAL"),
+    )])
+    target = snapshot(tables=[table(
+        columns=[column("TOTAL", "int", extra="STORED GENERATED",
+                        generation_expression="(`A` - `B`)")],
+        indexes=_primary_key("TOTAL"),
+    )])
+    result = diff_snapshots(source, target)
+
+    assert result.changed == ()
+    assert [item.kind for item in result.manual] == ["generated_column", "pk_type"]
+
+
+def test_sunk_column_detail_lists_every_unsent_change():
+    """下沉列同时有**其它**差异时，`manual` 的 detail 必须列出**全部**未生成差异（评审 I1）。
+
+    否则 DBA 会以为"只差类型"，而 `comment` 的"旧 → 新"在任何出口都不存在。
+    """
+    source = snapshot(tables=[table(columns=[column("ID", "bigint", comment="新注释")],
+                                    indexes=_primary_key("ID"))])
+    target = snapshot(tables=[table(columns=[column("ID", "int", comment="旧注释")],
+                                    indexes=_primary_key("ID"))])
+    result = diff_snapshots(source, target)
+
+    assert result.changed == ()
+    assert [item.kind for item in result.manual] == ["pk_type"]
+    detail = result.manual[0].detail
+    assert "comment" in detail
+    assert "新注释" in detail and "旧注释" in detail
+
+
+def test_sunk_column_still_reports_ignored_field_level_differences():
+    """下沉列 + 忽略开关：`comment` 进 `ignored`，**同时**该列仍因 `pk_type` 下沉（评审 I1）。
+
+    "忽略 ≠ 丢弃"与"整列下沉"两条口径各管各的：忽略是**字段级**的，与整列是否下沉无关。
+    """
+    source = snapshot(tables=[table(columns=[column("ID", "bigint", comment="新注释")],
+                                    indexes=_primary_key("ID"))])
+    target = snapshot(tables=[table(columns=[column("ID", "int", comment="旧注释")],
+                                    indexes=_primary_key("ID"))])
+    result = diff_snapshots(source, target, ignore=IgnoreOptions(comments=True))
+
+    assert result.changed == ()
+    assert [(item.where, item.field, item.source, item.target) for item in result.ignored] == [
+        ("列 `ID`", "comment", "新注释", "旧注释"),
+    ]
+    assert [item.kind for item in result.manual] == ["pk_type"]

@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .models import Column, ForeignKey, Index, IndexPart, Snapshot, Table
 
@@ -273,19 +273,72 @@ def _primary_key_columns(table: Table) -> frozenset[str]:
     return frozenset()
 
 
+def _generated_kind(column: Column) -> str | None:
+    """生成列的存储方式：``"VIRTUAL"`` / ``"STORED"`` / ``None``（非生成列）。
+
+    刻意不看 `Column.is_generated`（那是布尔的"是不是生成列"）：这里要区分**哪一种**，
+    因为 VIRTUAL ↔ STORED 在 MySQL 里不能靠 ALTER 改，只能 DROP + ADD。
+    """
+    extra = (column.extra or "").upper()
+    if "VIRTUAL GENERATED" in extra:
+        return "VIRTUAL"
+    if "STORED GENERATED" in extra:
+        return "STORED"
+    return None
+
+
+def _sink_column(table: str, column: Column, other: Column, pk_columns: frozenset[str],
+                 changes: list[FieldChange]) -> list[ManualItem]:
+    """该列是否必须**整列下沉**（不生成任何语句）；返回**全部**原因（可能不止一条）。
+
+    两条规则（spec §6.2 例外）：
+    1. **生成列的定义或存储方式变化**：`generation_expression` 变了，或 VIRTUAL ↔ STORED /
+       生成 ↔ 非生成——MySQL 不支持这两种 ALTER，只能 DROP + ADD；
+    2. **主键列的类型变更**：源或目标**任一侧**把它当主键都算（并集，见 I2）。
+
+    **多条原因全部返回**：first-match-wins 会吞掉第二个原因，DBA 就看不到"它还是主键"
+    （那意味着要先 DROP PK 再 ADD）。顺序固定为"生成列 → 主键类型"，便于用例断言。
+
+    ⚠️ `generation_expression` 是**原值比较、无归一**（不同于 `extra_normalized`）：
+    MySQL 版本间对同一表达式加括号/反引号的差异会造成**保守的**假 sink——方向安全，
+    但别把它当精确判定。
+    """
+    reasons: list[ManualItem] = []
+    if (_generated_kind(column) != _generated_kind(other)
+            or column.generation_expression != other.generation_expression):
+        reasons.append(ManualItem(
+            table=table, kind="generated_column",
+            detail=(f"列 `{column.name}` 的生成列定义不同："
+                    f"{_plain(column.generation_expression)}"
+                    f"（{_plain(_generated_kind(column))}） → "
+                    f"{_plain(other.generation_expression)}"
+                    f"（{_plain(_generated_kind(other))}）"),
+        ))
+    if column.column_type != other.column_type and column.name in pk_columns:
+        reasons.append(ManualItem(
+            table=table, kind="pk_type",
+            detail=(f"主键列 `{column.name}` 的类型不同："
+                    f"{column.column_type} → {other.column_type}"),
+        ))
+    return reasons
+
+
 def _diff_columns(source: Table, target: Table, ignore: IgnoreOptions):
     """返回 ``(column_diffs, ignored, manual)``。
 
-    两条**整列下沉**（spec §6.2 例外）：主键列的类型变更、生成列表达式变更——两者都
+    两条**整列下沉**（spec §6.2 例外）：主键列的类型变更、生成列定义/存储方式变更——两者都
     **不进 changed**。大前提是"`changed` 里每一条都会生成 SQL"，所以一旦某类差异不生成，
-    就必须整列搬走，不能让它留在 changed 里。
+    就必须整列搬走，不能让它留在 changed 里。判定集中在 `_sink_column`。
     """
     diffs: list[ColumnDiff] = []
     ignored: list[IgnoredItem] = []
     manual: list[ManualItem] = []
     target_by_name = {item.name: item for item in target.columns}
     source_names = {item.name for item in source.columns}
-    pk_columns = _primary_key_columns(source)
+    # 源与目标的**并集**：SQL 在目标库执行，风险来自目标库当前的主键状态（列变更早于
+    # 索引变更 ⇒ MODIFY 时主键约束还在）；只看源表会漏掉"源无 PK、目标有 PK"这种情形
+    # （Task 5 评审 I2）。
+    pk_columns = _primary_key_columns(source) | _primary_key_columns(target)
 
     for column in source.columns:
         other = target_by_name.get(column.name)
@@ -293,28 +346,24 @@ def _diff_columns(source: Table, target: Table, ignore: IgnoreOptions):
             diffs.append(ColumnDiff(name=column.name, kind="added"))
             continue
 
-        # 生成列表达式变更：整列下沉（先判，避免它同时出现在 changed 里）
-        if column.generation_expression != other.generation_expression:
-            manual.append(ManualItem(
-                table=source.name, kind="generated_column",
-                detail=f"列 `{column.name}` 的生成列表达式不同（需重建或手工处理）",
-            ))
-            continue
-
-        # 主键列类型变更：整列下沉
-        if column.column_type != other.column_type and column.name in pk_columns:
-            manual.append(ManualItem(
-                table=source.name, kind="pk_type",
-                detail=(f"主键列 `{column.name}` 的类型不同："
-                        f"{column.column_type} → {other.column_type}"),
-            ))
-            continue
-
+        # **先**算差异（含忽略分流），**再**判下沉：否则被忽略项与"未生成的其它差异"
+        # 都无处可去（Task 5 评审 I1）。忽略是**字段级**的，与整列是否下沉无关。
         changes, column_ignored = _route_changes(
             _column_value, column, other, _COLUMN_FIELDS, ignore,
             table=source.name, where=f"列 `{column.name}`",
         )
         ignored.extend(column_ignored)
+
+        reasons = _sink_column(source.name, column, other, pk_columns, changes)
+        if reasons:
+            if changes:
+                listed = "；".join(f"{c.field} {c.source} → {c.target}" for c in changes)
+                reasons[0] = replace(
+                    reasons[0],
+                    detail=f"{reasons[0].detail}（该列全部差异都不生成：{listed}）",
+                )
+            manual.extend(reasons)
+            continue
         if changes:
             diffs.append(ColumnDiff(name=column.name, kind="changed", changes=tuple(changes)))
 
