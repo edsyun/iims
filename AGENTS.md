@@ -149,6 +149,12 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
   审计：预览写 `preview_report` / `preview_weekly_report`，与下载分列；**同一次浏览只留一条**
   （三条 HTML 预览页由 iframe 那次 `?inline=1` 请求记，周报预览页自己记）。xlsx→表格的转换在
   `iims_server/reporter/xlsx_preview.py`（纯函数，不碰 DB）。
+  **数据库结构对比工具**（只读，`iims_server/db_tools/` + `web/routes_db_tools.py`）：
+  选两个 MySQL 库比结构、生成变更脚本交给 DBA 执行。复用 `db_instance`（**不新建连接表**）、
+  **零新表零迁移**；读口径 `VIEW_REPORTS`、落盘 `POST + CSRF + EDIT_PROJECT`；
+  生成的 `.sql` 落 `reports/<slug>/`（`artifacts.py` 是唯一碰文件系统的模块）。
+  分工铁律：`snapshot.py` 唯一碰网络/驱动，`diff.py`/`sqlgen.py` 是纯函数，`models.py` 只是数据类。
+  **系统里没有任何修改外部库的代码路径**——发现"顺手让它执行"的改动一律视为 bug。
 
 ---
 

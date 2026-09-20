@@ -61,6 +61,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `routes_instances.py` | `/projects/{project_id}/instances`：数据库实例增改删 + 批量 |
 | `routes_bundle.py` | `/projects/import*`：配置包上传 → 预览 → 按项目选模式落库 |
 | `routes_monitoring.py` | `/projects/{project_id}/monitoring*`：主机监控（列表 / 增改删 / 批量 / CSV 导入 / SSH 凭据 / 采集 / 详情 / 报告 / 多主机对比 `compare`）+ 同前缀的只读 JSON API |
+| `routes_db_tools.py` | `/projects/{project_id}/db-tools*`：数据库结构对比（页面 / 库下拉 JSON / 对比 = `VIEW_REPORTS`；保存与下载变更脚本 = `POST+CSRF+EDIT_PROJECT` / `VIEW_REPORTS`）。**只读**：没有任何修改被对比库的代码路径 |
 
 模板与本地 CSS 同目录（`web/templates/`、`web/static/`）。
 
@@ -104,6 +105,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `collector/ssh_collector.py` | paramiko SSH 采集 14 个 OS 指标；`COLLECTION_COMMANDS` 是**指标清单的唯一权威** |
 | `reporter/html_report.py` | 主机巡检报告（自包含 HTML，无外部资源） |
 | `reporter/xlsx_weekly.py` | 周报 xlsx **纯渲染**（吃装配结果吐 bytes，不碰 DB；模板缺失抛 `WeeklyReportUnavailable`） |
+| `db_tools/` | 数据库结构对比（**只读，不执行任何变更**）：`snapshot.py` 是唯一碰网络/驱动的模块（复用 `core.db_checkers`，`_connect` 注入）、`diff.py`/`sqlgen.py` 是纯函数（不碰网络/文件/SQLite）、`artifacts.py` 是唯一碰文件系统的模块（落 `reports/<slug>/`，路径按调用时取）、`models.py` 是快照/差异数据类（不对应任何表）。**零新表、零迁移** |
 | `weekly_report.py` | 周巡检报告的**装配**（窗口 = 上一个完整自然周；内存/磁盘取峰值、其余取最新；只统计已启用主机） |
 | `scripts/make_weekly_template.py` | 把需求模板 `docs/req/零售终端平台巡检报告模板.xlsx` 清理成随包分发的**派生版**（一次性脚本，每张动态表只留一行空样式样板行） |
 | `scheduler.py` | S4 第一篇：按项目定时采集主机 OS 指标（进程内 apscheduler + 数据库驱动到期判断；单副本靠数据目录 `scheduler.lock`） |
