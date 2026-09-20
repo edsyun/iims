@@ -30,7 +30,11 @@ __all__ = ["list_databases", "read_create_table", "read_snapshot"]
 _SYSTEM_SCHEMAS = frozenset({"information_schema", "performance_schema", "mysql", "sys"})
 
 #: ``LIKE`` 里的通配符转义（用户输入的前缀必须当字面量）。
-_LIKE_ESCAPE = str.maketrans({"%": r"\%", "_": r"\_"})
+#:
+#: **必须连反斜杠一起转**：MySQL 默认转义字符就是 ``\``，前缀末尾若是一个 ``\``
+#: 会把紧跟着追加的 ``%`` 通配符吞掉（`"abc\"` 变成"以 `abc%` 开头"），
+#: 于是"字面量前缀"的承诺就断了。SQL 侧配套 ``ESCAPE '\\'``（显式声明，不依赖默认值）。
+_LIKE_ESCAPE = str.maketrans({"%": r"\%", "_": r"\_", "\\": r"\\"})
 
 
 #: 取行：按名优先，**行不是字典**（元组/序列）时自动回退到位置索引。
@@ -74,14 +78,112 @@ def list_databases(instance: DbInstance, *, prefix: str = "", _connect=None) -> 
     sql = "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA"
     params: list[str] = []
     if prefix:
-        sql += " WHERE SCHEMA_NAME LIKE %s"
+        sql += " WHERE SCHEMA_NAME LIKE %s ESCAPE '\\\\'"
         params.append(prefix.translate(_LIKE_ESCAPE) + "%")
     sql += " ORDER BY SCHEMA_NAME"
 
     conn = _open(instance, _connect)
     try:
-        rows = _fetch(conn, sql, params)
+        #: 无前缀时空列表要传 ``None``——PyMySQL 对 ``[]`` 也会走 ``%`` 格式化，
+        #: 等哪天 SQL 里出现字面 ``%`` 就会炸（Task 7 评审 M3）。
+        rows = _fetch(conn, sql, params or None)
     finally:
         conn.close()
     return [name for name in (_cell(row, 0, "SCHEMA_NAME") for row in rows)
             if name and name not in _SYSTEM_SCHEMAS]
+
+
+#: 列查询的两套 SQL：带 / 不带生成列（后者是 MySQL 5.7 以下的降级路径）。
+_COLUMNS_SQL = (
+    "SELECT TABLE_NAME, COLUMN_NAME, ORDINAL_POSITION, COLUMN_TYPE, IS_NULLABLE,"
+    " COLUMN_DEFAULT, EXTRA, COLUMN_COMMENT, CHARACTER_SET_NAME, COLLATION_NAME,"
+    " GENERATION_EXPRESSION"
+    " FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = %s"
+    " ORDER BY TABLE_NAME, ORDINAL_POSITION"
+)
+_COLUMNS_SQL_NO_GENERATED = (
+    "SELECT TABLE_NAME, COLUMN_NAME, ORDINAL_POSITION, COLUMN_TYPE, IS_NULLABLE,"
+    " COLUMN_DEFAULT, EXTRA, COLUMN_COMMENT, CHARACTER_SET_NAME, COLLATION_NAME, ''"
+    " FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = %s"
+    " ORDER BY TABLE_NAME, ORDINAL_POSITION"
+)
+_TABLES_SQL = (
+    "SELECT TABLE_NAME, ENGINE, TABLE_COLLATION, TABLE_COMMENT, AUTO_INCREMENT,"
+    " CREATE_OPTIONS, TABLE_TYPE"
+    " FROM information_schema.TABLES WHERE TABLE_SCHEMA = %s AND TABLE_TYPE = 'BASE TABLE'"
+    " ORDER BY TABLE_NAME"
+)
+_SCHEMA_SQL = (
+    "SELECT SCHEMA_NAME, DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME"
+    " FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = %s"
+)
+
+#: 降级说明（spec §4.3）。
+_NOTE_GENERATED = "该实例不支持生成列对比（information_schema.COLUMNS 里没有 GENERATION_EXPRESSION）"
+
+
+def _read_columns(conn, database: str):
+    """读列；`GENERATION_EXPRESSION` 缺失时**降级并留字**（不是静默当没有）。"""
+    try:
+        rows = _fetch(conn, _COLUMNS_SQL, [database])
+        return rows, None
+    except Exception:                      # noqa: BLE001 - 老版本 MySQL 没有该列
+        rows = _fetch(conn, _COLUMNS_SQL_NO_GENERATED, [database])
+        return rows, _NOTE_GENERATED
+
+
+def _column_of(row) -> Column:
+    return Column(
+        name=_cell(row, 1, "COLUMN_NAME"),
+        column_type=str(_cell(row, 3, "COLUMN_TYPE") or ""),
+        nullable=_as_bool(_cell(row, 4, "IS_NULLABLE")),
+        default=None if _cell(row, 5, "COLUMN_DEFAULT") is None
+        else str(_cell(row, 5, "COLUMN_DEFAULT")),
+        extra=str(_cell(row, 6, "EXTRA") or ""),
+        comment=str(_cell(row, 7, "COLUMN_COMMENT") or ""),
+        charset=_cell(row, 8, "CHARACTER_SET_NAME"),
+        collation=_cell(row, 9, "COLLATION_NAME"),
+        generation_expression=(
+            None if _cell(row, 10, "GENERATION_EXPRESSION") in (None, "")
+            else str(_cell(row, 10, "GENERATION_EXPRESSION"))
+        ),
+    )
+
+
+def read_snapshot(instance: DbInstance, database: str, *, _connect=None) -> Snapshot:
+    """读一个库的结构快照：库默认字符集 + 表选项 + 列（索引与外键在后续任务接上）。"""
+    conn = _open(instance, _connect)
+    notes: list[str] = []
+    try:
+        schema_rows = _fetch(conn, _SCHEMA_SQL, [database])
+        if not schema_rows:
+            raise LookupError(f"实例上看不到数据库：{database}")
+        default_charset = _cell(schema_rows[0], 1, "DEFAULT_CHARACTER_SET_NAME")
+        default_collation = _cell(schema_rows[0], 2, "DEFAULT_COLLATION_NAME")
+
+        columns_by_table: dict[str, list[Column]] = {}
+        column_rows, note = _read_columns(conn, database)
+        if note:
+            notes.append(note)
+        for row in column_rows:
+            columns_by_table.setdefault(_cell(row, 0, "TABLE_NAME"), []).append(_column_of(row))
+
+        tables: list[Table] = []
+        for row in _fetch(conn, _TABLES_SQL, [database]):
+            name = _cell(row, 0, "TABLE_NAME")
+            tables.append(Table(
+                name=name,
+                engine=_cell(row, 1, "ENGINE"),
+                collation=_cell(row, 2, "TABLE_COLLATION"),
+                comment=str(_cell(row, 3, "TABLE_COMMENT") or ""),
+                auto_increment=_as_int(_cell(row, 4, "AUTO_INCREMENT")),
+                partitioned="partitioned" in str(_cell(row, 5, "CREATE_OPTIONS") or "").lower(),
+                columns=tuple(columns_by_table.get(name, ())),
+                indexes=(),
+                fks=(),
+            ))
+    finally:
+        conn.close()
+    return Snapshot(database=database, default_charset=default_charset,
+                    default_collation=default_collation, tables=tuple(tables),
+                    notes=tuple(notes))
