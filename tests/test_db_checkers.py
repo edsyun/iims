@@ -1158,3 +1158,40 @@ def test_unsupported_kind_fails():
 
     assert not check.is_ok()
     assert any("不支持" in m for m in check.messages)
+
+
+def test_public_connect_and_row_helpers_are_exported():
+    """服务端要复用连库与取行，所以这三个必须是公开名（不是 `_` 前缀的内部名）。
+
+    三者都是"服务端与 desktop 必须拿到同一份实现"的东西：连库（延迟导入驱动 +
+    中文 DbDriverMissingError + `_connect` 注入）、按列名取行（字典或元组都吃得下）。
+    """
+    from iims.core import db_checkers
+
+    assert "open_mysql_connection" in db_checkers.__all__
+    assert "row_field" in db_checkers.__all__
+    assert callable(db_checkers.open_mysql_connection)
+    assert callable(db_checkers.row_field)
+
+
+def test_open_mysql_connection_uses_injected_connect():
+    """`_connect` 注入优先：注入时绝不碰 pymysql（离线测试的全部依据）。"""
+    from iims.core import db_checkers
+    from iims.core.db_models import DbInstance
+
+    instance = DbInstance(
+        name="演示库", kind="mysql", host="10.0.0.1", port=3306,
+        username="u", password="p", database="", timeout_seconds=5.0,
+    )
+    sentinel = object()
+    assert db_checkers.open_mysql_connection(instance, lambda item: sentinel) is sentinel
+
+
+def test_row_field_accepts_dict_rows_and_rejects_tuple_rows():
+    """字典行按列名取值（大小写不敏感）；元组行返回 None，由调用方回退到位置索引。"""
+    from iims.core import db_checkers
+
+    assert db_checkers.row_field({"SCHEMA_NAME": "db1"}, "schema_name") == "db1"
+    assert db_checkers.row_field({"schema_name": "db1"}, "SCHEMA_NAME") == "db1"
+    assert db_checkers.row_field(("db1",), "SCHEMA_NAME") is None
+    assert db_checkers.row_field({"schema_name": None}, "SCHEMA_NAME") is None
