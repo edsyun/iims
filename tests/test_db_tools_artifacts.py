@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
+import os
 import re
 from datetime import datetime, timezone
+
+import pytest
 
 from iims_server import paths
 from iims_server.db_tools import artifacts
@@ -62,3 +65,85 @@ def test_list_scripts_ignores_html_reports():
     assert [item["name"] for item in artifacts.list_scripts("演示项目")] == [
         "演示项目_变更脚本_a_to_b_2026-09-20_153005.sql"
     ]
+
+
+# ============ 回修 13：三处 Important ============
+
+def test_list_scripts_orders_by_mtime_not_filename():
+    """列表按 **mtime 倒序**，不是文件名字典序（时间戳在最后一段，库名对主导字典序）。
+
+    刻意构造"字典序"与"时间顺序"相反的一对：``zdb..._100000`` 是**旧**的，
+    ``adb..._120000`` 才是新的。字典序倒序先给 ``zdb``（旧脚本报成最新），
+    只有按 mtime 才给 ``adb``。
+    """
+    root = paths.reports_dir() / "排序项目"
+    root.mkdir(parents=True, exist_ok=True)
+    older = root / "演示项目_变更脚本_zdb_to_t_2026-09-20_100000.sql"
+    newer = root / "演示项目_变更脚本_adb_to_t_2026-09-20_120000.sql"
+    older.write_text("select 1;\n", encoding="utf-8")
+    newer.write_text("select 2;\n", encoding="utf-8")
+    os.utime(older, (1_700_000_000, 1_700_000_000))
+    os.utime(newer, (1_700_000_100, 1_700_000_100))
+
+    assert [item["name"] for item in artifacts.list_scripts("排序项目")] == [
+        newer.name, older.name
+    ]
+
+
+def test_list_scripts_size_kb_rounds_up_and_zero_stays_zero():
+    """`(size + 1023) // 1024`：1025 B → 2 KB（`round` 会给出 1）；0 字节如实报 0。"""
+    root = paths.reports_dir() / "大小项目"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "a_to_b_1025.sql").write_bytes(b"x" * 1025)
+    (root / "a_to_b_empty.sql").write_bytes(b"")
+
+    by_name = {item["name"]: item["size_kb"] for item in artifacts.list_scripts("大小项目")}
+    assert by_name["a_to_b_1025.sql"] == 2
+    assert by_name["a_to_b_empty.sql"] == 0
+
+
+def test_filename_disambiguates_cleaned_db_names():
+    """清洗撞名必须挂摘要区分；没改字的普通 ASCII 库名逐字保持可读名字。"""
+    plain = artifacts.script_filename("演示项目", "postest", "postest", WHEN)
+    assert plain == f"演示项目_变更脚本_postest_to_postest_{STAMP}.sql"
+
+    dashed = artifacts.script_filename("演示项目", "pos-test", "postest", WHEN)
+    spaced = artifacts.script_filename("演示项目", "pos test", "postest", WHEN)
+    assert dashed != plain and spaced != plain and dashed != spaced
+
+    # 两个不同的非 ASCII 库名对都清洗成 `db_to_db`：只能靠摘要区分。
+    cn_a = artifacts.script_filename("演示项目", "库甲", "库乙", WHEN)
+    cn_b = artifacts.script_filename("演示项目", "数据库一", "数据库二", WHEN)
+    assert cn_a != cn_b
+    assert "_db_to_db_" in cn_a and "_db_to_db_" in cn_b
+    for name in (dashed, spaced, cn_a, cn_b):
+        assert "/" not in name and "`" not in name and " " not in name
+        assert name.endswith(f"_{STAMP}.sql")
+
+
+def test_write_script_rejects_path_traversal_slug_and_creates_nothing():
+    """slug 是 FS 边界：`../../x` 必须被中文 ValueError 挡下，且一个目录都不许建。
+
+    `list_scripts` 的选择是**同样抛**（不是返回 ``[]``）：非法 slug 是调用方 bug 或
+    探测，和"这个项目还没有脚本"不是一回事（文档写在 `list_scripts` 的 docstring 里）。
+    """
+    root = paths.reports_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    escaped = (root / "../../x").resolve()
+    assert not escaped.exists()
+
+    with pytest.raises(ValueError) as excinfo:
+        artifacts.write_script("../../x", "a_to_b_2026-09-20_153005.sql", "select 1;\n")
+    assert "非法" in str(excinfo.value)
+    assert not escaped.exists()
+
+    with pytest.raises(ValueError):
+        artifacts.list_scripts("../../x")
+    assert not escaped.exists()
+
+
+def test_write_script_rejects_nul_in_filename():
+    """NUL 若漏过守卫，会在 `write_text` 里冒成英文 `embedded null byte`。"""
+    with pytest.raises(ValueError) as excinfo:
+        artifacts.write_script("demo", "bad\x00name.sql", "select 1;\n")
+    assert "非法" in str(excinfo.value)
