@@ -74,7 +74,9 @@ from .rendering import render
 #: 读审计同理复用 `audit_report_read`（`action` 是常量字符串，见该函数的 docstring）。
 from .routes_inspection import audit_report_read, inline_report_headers
 
-__all__ = ["router"]
+#: `schedule_view` 是**跨模块共用**的（项目页的「定时巡检」卡片直接用同一份计算），
+#: 所以它进 `__all__`——与 `routes_bundle.imported_summary` 同款处理。
+__all__ = ["router", "schedule_view"]
 
 router = APIRouter()
 
@@ -555,8 +557,12 @@ def _growth_rows(snapshots: list[tuple[str, dict[str, Any]]]) -> list[dict[str, 
 # ---------- 列表页 ----------
 
 
-def _schedule_view(scope: Scope, conn: sqlite3.Connection, project_id: str) -> dict[str, Any]:
-    """定时采集卡片的上下文：配置 + 上次结果 + 下次预计（**不含任何密文**）。"""
+def schedule_view(scope: Scope, conn: sqlite3.Connection, project_id: str) -> dict[str, Any]:
+    """「定时任务」卡片的上下文：配置 + 上次结果 + 下次预计（**不含任何密文**）。
+
+    主机监控页与项目页**共用**这一份计算（`routes_projects` 直接导入它）：
+    两处显示的是同一份配置，各算一份迟早会出现"两页数字不一样"。
+    """
     view = projects_dao.schedule_view(scope, conn, project_id)
     # 页面显示**相对时间**，不直接印 `now_text()` 的存储表示（`...T...+08:00`）：
     # 同页的"上次采集"就是这么渲染的（`last_collected`）。空串/坏值由 `_relative_time`
@@ -628,7 +634,7 @@ def _list_page(
             host_dao.latest_collected_at(scope, conn, project.slug)
         ),
         credential=_credential_view(scope, conn, project.slug),
-        schedule=_schedule_view(scope, conn, project.slug),
+        schedule=schedule_view(scope, conn, project.slug),
         host_types=HOST_TYPES,
         host_environments=HOST_ENVIRONMENTS,
         can_edit=_can_edit(request, project.slug),

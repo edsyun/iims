@@ -744,3 +744,34 @@ def test_project_name_is_never_interpolated_into_inline_js(
         assert not leaked, f"项目名进了内联 JS 字符串实参：{argument!r}（泄漏字符 {leaked}）"
         # 更直白的一层：JS 字符串里出现这些字符就说明属性被"逃逸"了
         assert not (set("'\"<>`\\") & set(argument)), repr(argument)
+
+
+# ---------- 14. 项目页的「定时巡检」设置（与监控页同一份配置） ----------
+
+
+SCHEDULE_URL = "/projects/%s/monitoring/schedule"
+
+
+def _schedule_view(slug: str) -> dict:
+    """直接读 DAO，绕开页面断言"配置真的落库了"。"""
+    conn = db.connect(paths.db_file())
+    try:
+        return projects_dao.schedule_view(all_scope(), conn, slug)
+    finally:
+        conn.close()
+
+
+def test_project_page_has_schedule_card(server_client, world):
+    """项目页要能**配**也能**看**定时巡检：表单指向既有的写入端点，`next_target=project` 决定回跳。
+
+    「一键巡检」是手动跑一次，这张卡是同一件事到点自动跑——用户口径"内容和一键巡检一样"。
+    """
+    _login_as(server_client, "alice", PASSWORD)      # alpha 的项目管理员（有 EDIT_PROJECT）
+    page = _detail(server_client, world["alpha"])
+    assert page.status_code == 200
+    assert "定时巡检" in page.text
+    assert 'action="/projects/%s/monitoring/schedule"' % world["alpha"] in page.text
+    assert 'name="next_target" value="project"' in page.text
+    # 只读状态区（在权限分支之外，viewer 也看得到）
+    assert "上次定时巡检" in page.text
+    assert "上次定时采集" in page.text

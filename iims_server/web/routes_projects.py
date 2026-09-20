@@ -44,6 +44,9 @@ from ..models import Project, User
 from . import deps
 from .rendering import render
 from .routes_bundle import imported_summary
+# 「定时巡检」卡片的视图计算与监控页**共用一份**（`routes_monitoring` 拥有它、`__all__` 已导出）：
+# 两页显示的是同一份配置，各算一份迟早会漂移。
+from .routes_monitoring import schedule_view
 
 __all__ = ["router"]
 
@@ -213,6 +216,8 @@ def _detail_page(
         ),
         error=error,
         message=message,
+        # 定时巡检卡片：与监控页那张卡**同一份配置**（同一个 `schedule_view` 计算）。
+        schedule=schedule_view(scope, conn, project.slug),
         **_run_cards_context(scope, conn, project.slug),
     )
 

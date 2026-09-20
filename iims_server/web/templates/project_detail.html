@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_run_status_macro.html" import host_card, inspect_all_card, inspect_card %}
+{% from "_schedule_macro.html" import schedule_card %}
 {% block title %}{{ project.name }} · IIMS 服务器版{% endblock %}
 {% block content %}
 <h1>{{ project.name }}</h1>
@@ -36,6 +37,17 @@
    这张卡片只负责展示最近一次的结果 + 「采集详情」入口（挑单台/看逐台明细）。 #}
 {{ host_card('/projects/' ~ project.slug ~ '/monitoring/collect',
              host_summary, host_run, can_collect_hosts, csrf_token) }}
+
+{# 定时巡检：与上面「一键巡检」是**同一件事**（HTTP + 数据库 + 主机，一份合并报告），
+   只是到点自动跑。配置与监控页那张卡是同一份（`schedule_enabled` / `schedule_time`），
+   POST 也打同一个写入端点；`next_target=project` 让保存后回到本页而不是跳到监控页。 #}
+{% call schedule_card('定时巡检', '/projects/' ~ project.slug ~ '/monitoring/schedule', 'project', schedule, can_edit, '启用每天定时巡检') %}
+  <p class="muted">
+    每天到点自动跑一次<b>一键巡检</b>（HTTP + 数据库 + 主机，产出一份合并报告）；
+    同一时刻也跑一次<b>主机采集</b>（14 个 OS 指标）。服务器在预定时刻没运行就
+    <b>跳过那一次</b>（不补跑）；执行器正忙（有手工巡检在跑）时那一轮<b>跳过</b>并把原因记在下面。
+  </p>
+{% endcall %}
 
 {# 数据库结构对比（只读）：选两个 MySQL 库比结构、生成变更脚本给 DBA 执行。
    唯一写动作是把它保存到本机报告目录，**不执行任何 DDL/DML**。 #}
