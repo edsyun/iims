@@ -231,7 +231,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
    `default-src 'none'`）：**历史按日报告是磁盘上的任意 HTML**（桌面端拷入/手工丢入），
    这是刻意的安全边界 —— 依赖脚本或外链图片的旧报告在预览里会不完整，出口是"下载后本地打开"。
 7. **行结果可能是字典也可能是元组**（PyMySQL 普通 cursor 返回元组、DictCursor 返回字典）：
-   按列名取值用 `db_checkers.row_field` / `_row_number`，**不要**用 `row[index]`。
+   按列名取值用 `db_checkers.cell`（按名优先，非字典行自动回退位置索引）/ `db_checkers.row_field`，**不要**用 `row[index]`；`_row_number` 是 core 内部名，服务端不要 import。
 
 ---
 

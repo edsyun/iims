@@ -31,6 +31,7 @@ from .db_models import DbCheck, DbInstance, SlowSqlEntry
 __all__ = [
     "check_db_instance",
     "DbDriverMissingError",
+    "cell",
     "open_mysql_connection",
     "row_field",
 ]
@@ -94,6 +95,9 @@ def open_mysql_connection(instance: DbInstance, _connect=None):
     """打开 MySQL/Doris 连接（Doris 复用 MySQL 协议与 PyMySQL 驱动）。
 
     公开给服务端的结构对比工具复用——连库实现只有这一份。
+
+    ``_connect`` 是**离线测试用的连接工厂**（``callable(instance) -> connection``），
+    不是连接对象；传入时不会 import PyMySQL。生产路径不传。
     """
     if _connect is not None:
         return _connect(instance)
@@ -786,10 +790,16 @@ def _row_cells(row) -> list:
 
 
 def row_field(row, name: str):
-    """按列名取值（大小写不敏感）。
+    """按列名取一列的值（列名大小写不敏感、忽略两端空白）。
 
-    字典行（DictCursor）直接按键取；元组行无法按名取，返回 None，
-    由调用方决定是否回退到位置索引。
+    只对**字典行**（DictCursor）有效；元组等其它行型一律返回 ``None``。
+
+    ⚠️ ``None`` 有**三种**来源，**不能**只凭 ``value is None`` 断定"这是元组行"：
+      1. 行不是 dict（元组行）——只有这一种才该回退位置索引；
+      2. 字典行里没有这一列；
+      3. 字典行里该列的值是 SQL NULL。
+    要"按名优先 + 非字典行回退索引"，用 :func:`cell`——那条规则只在那里实现一次；
+    自己写 ``if value is None: row[index]`` 会对字典行抛 KeyError。
     """
     if isinstance(row, dict):
         target = name.strip().lower()
@@ -797,6 +807,25 @@ def row_field(row, name: str):
             if str(key).strip().lower() == target:
                 return value
     return None
+
+
+def cell(row, index: int, name: str):
+    """按列名取一列的值；行**不是字典**（元组/序列）时自动回退到位置索引。
+
+    为什么要有它：``row_field`` 的 ``None`` 有三种来源（行不是字典 / 没这一列 / 值是 NULL），
+    只凭 ``None`` 判定"这是元组行"是错的——对字典行用 ``row[index]`` 会 KeyError。
+    "按名优先 + 回退索引"这条规则只在这里实现一次，跨包消费者（服务端）直接用本函数，
+    **不要**各自再写一遍 ``isinstance(row, dict)`` 判断。
+
+    行越界、或行型既不支持按名也不支持按下标时返回 ``None``。
+    """
+    value = row_field(row, name)
+    if value is None and not isinstance(row, dict):
+        try:
+            return row[index]
+        except (IndexError, KeyError, TypeError):
+            return None
+    return value
 
 
 def _row_number(row, name: str) -> float | None:
