@@ -29,6 +29,7 @@ from .rendering import render
 from .routes_admin import router as admin_router
 from .routes_auth import router as auth_router
 from .routes_bundle import router as bundle_router
+from .routes_db_tools import router as db_tools_router
 from .routes_home import router as home_router
 from .routes_inspection import router as inspection_router
 from .routes_instances import router as instances_router
@@ -154,6 +155,9 @@ def create_app(*, master_key: bytes, cookie_secure: bool = True) -> FastAPI:
     # `/projects/{project_id}` 多一段、不冲突；后者是完全独立的前缀。放在最后只为保持
     # "先页面后轮次"的阅读顺序。
     app.include_router(inspection_router)
+    # 数据库结构对比工具（只读）：`/projects/{project_id}/db-tools…` 比
+    # `/projects/{project_id}` 多一段、不与任何通配冲突，注册顺序无关紧要。
+    app.include_router(db_tools_router)
 
     # ---------- 异常 → 响应（集中一处，避免每个路由都写一遍） ----------
 

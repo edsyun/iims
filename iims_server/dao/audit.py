@@ -121,6 +121,12 @@ ACTION_LABELS: dict[str, str] = {
     # 周巡检报告下载（`routes_monitoring.py::export_weekly_report`）：`detail` 只记周区间与
     # 已启用主机台数，**不记 IP 明细**（`test_server_audit_secrets.py` 的口径）。
     "download_weekly_report": "下载周巡检报告",
+    # 数据库结构对比工具（只读）：比对了哪两个库、保存/下载了哪份脚本。
+    # `detail` 只放 instance_id / 库名 / 开关 / 计数，**绝不放口令或密文**。
+    # ⚠️ `save_db_schema_script` / `download_db_schema_script` 两条标签**随 Task 14 的
+    # 落盘/下载路由一起加**：本文件的 AST 守卫（`test_server_audit_labels.py`）两个方向都扫，
+    # 先写标签而调用点还没落地会让它变成孤儿、守卫立刻红。标签与调用点必须同一步落地。
+    "compare_db_schema": "对比数据库结构",
 }
 
 

@@ -1,0 +1,158 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>结构对比 · {{ project.name }}</h1>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+
+{# ---------- 区块 1：选库 + 开关 + 开始对比 ---------- #}
+<form method="get" action="/projects/{{ project.slug }}/db-tools/compare" id="compare-form">
+  <table class="form-table">
+    <tr><th>基准库（源）</th>
+      <td>
+        <select name="source_instance" onchange="reloadDatabases(this)">
+          <option value="">— 选实例 —</option>
+          {% for item in instances %}
+          <option value="{{ item.id }}" {% if values.source_instance == item.id %}selected{% endif %}>{{ item.name }}</option>
+          {% endfor %}
+        </select>
+        <select name="source_db">
+          <option value="">— 选库 —</option>
+          {% for name in databases.get(values.source_instance, []) %}
+          <option value="{{ name }}" {% if values.source_db == name %}selected{% endif %}>{{ name }}</option>
+          {% endfor %}
+        </select>
+      </td>
+    </tr>
+    <tr><th>待改库（目标）</th>
+      <td>
+        <select name="target_instance" onchange="reloadDatabases(this)">
+          <option value="">— 选实例 —</option>
+          {% for item in instances %}
+          <option value="{{ item.id }}" {% if values.target_instance == item.id %}selected{% endif %}>{{ item.name }}</option>
+          {% endfor %}
+        </select>
+        <select name="target_db">
+          <option value="">— 选库 —</option>
+          {% for name in databases.get(values.target_instance, []) %}
+          <option value="{{ name }}" {% if values.target_db == name %}selected{% endif %}>{{ name }}</option>
+          {% endfor %}
+        </select>
+      </td>
+    </tr>
+    <tr><th>忽略</th>
+      <td>
+        <label><input type="checkbox" name="ignore_comments" value="1" {% if values.ignore_comments == "1" %}checked{% endif %}> 表与列注释</label>
+        <label><input type="checkbox" name="ignore_auto_increment" value="1" {% if values.ignore_auto_increment == "1" %}checked{% endif %}> AUTO_INCREMENT 起点</label>
+        <label><input type="checkbox" name="ignore_charset" value="1" {% if values.ignore_charset == "1" %}checked{% endif %}> 字符集与排序规则</label>
+      </td>
+    </tr>
+  </table>
+  <button type="submit" formaction="/projects/{{ project.slug }}/db-tools">刷新库列表</button>
+  <button type="submit">开始对比</button>
+</form>
+
+{# 无 JS 时的回退：改实例后点「刷新库列表」即可（服务端把库下拉填好）。 #}
+<script>
+function reloadDatabases(select) {
+  var form = select.form;
+  form.querySelectorAll('select[name$="_db"]').forEach(function (item) { item.value = ""; });
+  form.querySelector('button[formaction$="/db-tools"]').click();
+}
+</script>
+
+{% if result %}
+<hr>
+{# ---------- 结果 ---------- #}
+<h2>把「{{ result.target_db }}」改成「{{ result.source_db }}」的样子</h2>
+<ul>
+  <li>扫描表：{{ result.diff.counts.tables_scanned }}</li>
+  <li>有差异的表：{{ result.diff.counts.tables_changed }}</li>
+  <li>待新建的表：{{ result.diff.counts.tables_created }}</li>
+  <li>待改库独有：{{ result.diff.counts.tables_only_in_target }}</li>
+  <li>需人工处理：{{ result.diff.counts.manual }}</li>
+  <li>已忽略：{{ result.diff.counts.ignored }}</li>
+</ul>
+
+{% for note in result.diff.notes %}<p class="warn">{{ note }}</p>{% endfor %}
+
+{% if result.diff.only_in_source %}
+<h3>仅基准库有（将生成 CREATE TABLE）</h3>
+<ul>{% for name in result.diff.only_in_source %}<li>{{ name }}</li>{% endfor %}</ul>
+{% endif %}
+{% if result.diff.only_in_target %}
+<h3>仅待改库有（不生成 DROP）</h3>
+<ul>{% for name in result.diff.only_in_target %}<li>{{ name }}</li>{% endfor %}</ul>
+{% endif %}
+
+<h3>逐表差异</h3>
+{% for table in result.diff.changed %}
+<details>
+  <summary>{{ table.name }}</summary>
+  <ul>
+    {% for change in table.option_changes %}
+    <li>表选项 {{ change.field }}：{{ change.source }} → {{ change.target }}</li>
+    {% endfor %}
+    {% for column in table.column_diffs %}
+    <li>列 {{ column.name }} {% if column.kind == "added" %}（新增）{% endif %}
+      {% for change in column.changes %}{{ change.field }}：{{ change.source }} → {{ change.target }}；{% endfor %}
+    </li>
+    {% endfor %}
+    {% for index in table.index_diffs %}
+    <li>索引 {{ index.name }}（{{ index.kind }}）{% for change in index.changes %}{{ change.field }}：{{ change.source }} → {{ change.target }}；{% endfor %}</li>
+    {% endfor %}
+    {% for fk in table.fk_diffs %}
+    <li>外键 {{ fk.name }}（{{ fk.kind }}）{% for change in fk.changes %}{{ change.field }}：{{ change.source }} → {{ change.target }}；{% endfor %}</li>
+    {% endfor %}
+  </ul>
+</details>
+{% endfor %}
+
+<h3>需人工处理 {{ result.diff.counts.manual }} 项</h3>
+<ul>
+  {% for item in result.diff.manual %}
+  <li>[{{ manual_labels.get(item.kind, item.kind) }}] {{ item.table or "（库级）" }}：{{ item.detail }}</li>
+  {% endfor %}
+</ul>
+
+{% if result.diff.ignored %}
+<details>
+  <summary>已忽略 {{ result.diff.counts.ignored }} 项（未生成语句）</summary>
+  <ul>
+    {% for item in result.diff.ignored %}
+    <li>{{ item.where }} {{ item.field }}：{{ item.source }} → {{ item.target }}</li>
+    {% endfor %}
+  </ul>
+</details>
+{% endif %}
+
+<h3>变更脚本预览</h3>
+<pre class="script-preview">{{ result.script }}</pre>
+
+{% if can_edit %}
+<form method="post" action="/projects/{{ project.slug }}/db-tools/scripts">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {% for key, value in values.items() %}
+  <input type="hidden" name="{{ key }}" value="{{ value }}">
+  {% endfor %}
+  <button type="submit">保存到报告目录</button>
+</form>
+{% endif %}
+{% endif %}
+
+<hr>
+{# ---------- 区块 2：已保存的变更脚本 ---------- #}
+<h2>已保存的变更脚本</h2>
+{% if scripts %}
+<table>
+  <tr><th>文件名</th><th>大小</th><th></th></tr>
+  {% for item in scripts %}
+  <tr>
+    <td>{{ item.name }}</td>
+    <td>{{ item.size_kb }} KB</td>
+    <td><a href="/projects/{{ project.slug }}/db-tools/scripts/{{ item.name }}">下载</a></td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>还没有保存过变更脚本。</p>
+{% endif %}
+{% endblock %}

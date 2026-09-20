@@ -37,6 +37,14 @@
 {{ host_card('/projects/' ~ project.slug ~ '/monitoring/collect',
              host_summary, host_run, can_collect_hosts, csrf_token) }}
 
+{# 数据库结构对比（只读）：选两个 MySQL 库比结构、生成变更脚本给 DBA 执行。
+   唯一写动作是把它保存到本机报告目录，**不执行任何 DDL/DML**。 #}
+<div class="card">
+  <h2>数据库结构对比</h2>
+  <p>选两个 MySQL 库比结构，生成变更脚本交给 DBA 执行（本工具只读，不执行变更）。</p>
+  <p><a class="button" href="/projects/{{ project.slug }}/db-tools">打开结构对比</a></p>
+</div>
+
 <section class="card">
   <h2>元数据</h2>
   {% if can_edit %}

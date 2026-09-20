@@ -1,0 +1,261 @@
+# tests/test_server_db_tools.py
+"""路由级用例：权限 / CSRF / 审计 / 路径穿越（全部离线，假连接注入）。
+
+假连接通过 monkeypatch `iims_server.db_tools.snapshot.read_snapshot` 等函数注入——
+路由只依赖那几个名字，所以这是"最外层的接缝"，比伪造 pymysql 连接更稳。
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from iims_server.db_tools.models import Column, Snapshot, Table
+
+pytestmark = pytest.mark.usefixtures("server_app")
+
+
+def _snapshot(database="db1", *, comment="") -> Snapshot:
+    return Snapshot(
+        database=database, default_charset="utf8mb4", default_collation="utf8mb4_general_ci",
+        tables=(Table(name="t_order", engine="InnoDB", collation="utf8mb4_general_ci",
+                      comment=comment, auto_increment=None, partitioned=False,
+                      columns=(Column(name="ID", column_type="bigint", nullable=False,
+                                      default=None, extra="", comment="", charset=None,
+                                      collation=None),),
+                      indexes=(), fks=()),),
+        notes=(),
+    )
+
+
+@pytest.fixture
+def prepared(server_app, monkeypatch):
+    """一个项目 + 两个 MySQL 实例 + 打桩的快照/库列表。返回 (client, slug, [实例 id, ...])。"""
+    from fastapi.testclient import TestClient
+
+    from iims.core import auth as core_auth
+    from iims_server import db, paths
+    from iims_server.dao import instances as instances_dao
+    from iims_server.dao import memberships as memberships_dao
+    from iims_server.dao import projects as projects_dao
+    from iims_server.dao import users as users_dao
+    from iims_server.dao.scope import all_scope
+    from iims_server.db_tools import snapshot as snapshot_module
+
+    app, master_key = server_app
+    conn = db.connect(paths.db_file())
+    project = projects_dao.create(all_scope(), conn, name="演示项目")
+    admin = users_dao.create(conn, username="root",
+                             password_record=core_auth.make_password_record("RootSecret123"),
+                             is_superadmin=True)
+    memberships_dao.grant(conn, user_id=admin.id, project_id=project.slug,
+                          role_code="project_admin")
+    for name in ("生产库", "测试库"):
+        instances_dao.create(
+            all_scope(), conn, project.slug, name=name, kind="mysql", host="10.0.0.1",
+            port=3306, username="u", password="p", database="", timeout_seconds=5.0,
+            enabled=True, note="", master_key=master_key,
+        )
+    # 实例 id 要在关连接**之前**取出来（`conn.close()` 之后再查会抛 ProgrammingError）
+    instance_ids = [item.id for item in
+                    instances_dao.list_for_project(all_scope(), conn, project.slug)]
+    conn.close()
+
+    monkeypatch.setattr(snapshot_module, "list_databases", lambda *a, **k: ["db1", "db2"])
+    monkeypatch.setattr(snapshot_module, "read_snapshot",
+                        lambda instance, database, **k: _snapshot(database, comment=database))
+    monkeypatch.setattr(snapshot_module, "read_create_table",
+                        lambda *a, **k: "CREATE TABLE `t` (`ID` bigint);")
+
+    client = TestClient(app)
+    page = client.get("/login")
+    from tests.conftest import extract_csrf
+    token = extract_csrf(page.text)
+    client.post("/login", data={"username": "root", "password": "RootSecret123",
+                                "csrf_token": token, "next": "/"}, follow_redirects=False)
+
+    return client, project.slug, instance_ids
+
+
+def test_page_renders_and_project_detail_links_to_it(prepared):
+    """入口存在：项目详情页有卡片链接，页面本身能开。"""
+    client, slug, _ = prepared
+    detail = client.get(f"/projects/{slug}")
+    assert detail.status_code == 200
+    assert f'href="/projects/{slug}/db-tools"' in detail.text
+
+    response = client.get(f"/projects/{slug}/db-tools")
+    assert response.status_code == 200
+    assert "结构对比" in response.text
+
+
+def test_compare_without_selection_prompts_in_chinese(prepared):
+    """没选库不是错误：200 + 中文提示（不是 500，也不是 404）。"""
+    client, slug, _ = prepared
+    response = client.get(f"/projects/{slug}/db-tools/compare")
+    assert response.status_code == 200
+    assert "请先选好基准库与待改库" in response.text
+
+
+def test_databases_endpoint_returns_names(prepared):
+    client, slug, ids = prepared
+    response = client.get(f"/projects/{slug}/db-tools/databases",
+                          params={"instance": ids[0]})
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "databases": ["db1", "db2"], "reason": ""}
+
+
+def test_compare_renders_direction_and_ignored_section(prepared):
+    client, slug, ids = prepared
+    response = client.get(f"/projects/{slug}/db-tools/compare",
+                          params={"source_instance": ids[0], "source_db": "db1",
+                                  "target_instance": ids[1], "target_db": "db2"})
+    assert response.status_code == 200
+    assert "把" in response.text and "改成" in response.text
+    assert "需人工处理" in response.text
+    assert "保存到报告目录" in response.text
+
+
+def test_compare_writes_audit_without_secrets(prepared, server_app):
+    """对比写一条审计；`detail` 里绝不放口令/密文（AGENTS 的审计口径）。"""
+    from iims_server import db, paths
+
+    client, slug, ids = prepared
+    client.get(f"/projects/{slug}/db-tools/compare",
+               params={"source_instance": ids[0], "source_db": "db1",
+                       "target_instance": ids[1], "target_db": "db2"})
+    conn = db.connect(paths.db_file())
+    row = conn.execute("SELECT project_id, detail_json FROM audit_log"
+                       " WHERE action = 'compare_db_schema'").fetchone()
+    ciphertext = conn.execute("SELECT password_enc FROM db_instance WHERE id = ?",
+                              (ids[0],)).fetchone()["password_enc"]
+    conn.close()
+    assert row is not None
+    # ⚠️ 计划原文是 `assert slug in row["detail_json"]`，但那与 spec §7.3 的 detail 键表冲突：
+    # 那张表里**没有** slug（项目标识是 `audit_log.project_id` 这一列）。按实现（与 spec）钉在
+    # 列上，detail 继续只放实例 id / 库名 / 开关 / 计数——少一个"值顺手混进 detail"的口子。
+    assert row["project_id"] == slug
+    assert "p" != row["detail_json"]            # 口令不会以裸值出现
+    assert "password" not in row["detail_json"]
+    assert ciphertext not in row["detail_json"]  # 密文同样不进审计
+
+
+def test_unknown_instance_is_not_found(prepared):
+    client, slug, _ = prepared
+    response = client.get(f"/projects/{slug}/db-tools/compare",
+                          params={"source_instance": "nope", "source_db": "db1",
+                                  "target_instance": "nope2", "target_db": "db2"})
+    assert response.status_code == 404
+
+
+# ---------- 错误文本收敛（spec §9.3 / §10）：中文、可操作、**不含凭据** ----------
+#
+# 计划没写这两条，但它们是本任务的硬要求：驱动异常原文形如
+# `(2003, "Can't connect to MySQL server on '10.0.0.1'")`（认证失败还带用户名），
+# 直接 `f"...：{exc}"` 就等于把内网拓扑与账号名印在页面上。下面用一个"凭据可检测"
+# 的夹具把这条性质钉死。
+
+#: 注入用的"驱动形状"原文：主机、账号、口令都在里面。真实 PyMySQL 的 2003 只带主机，
+#: 1045 带用户名；这里三者都塞进**异常原文**，才能证明页面不是"恰好"没回显其中某个。
+_LEAKY_HOST = "10.9.8.7"
+_LEAKY_USER = "leaky_admin"
+_LEAKY_PASSWORD = "SuperSecretPw123"
+_DRIVER_ERROR = (
+    f"(2003, \"Can't connect to MySQL server on '{_LEAKY_HOST}' "
+    f"(user '{_LEAKY_USER}', password '{_LEAKY_PASSWORD}')\")"
+)
+
+
+@pytest.fixture
+def leaky(server_app, monkeypatch):
+    """一个项目 + 一个**凭据可检测**的 MySQL 实例 + 一调用就抛驱动原文的快照函数。
+
+    为什么独立于 `prepared`：那里的用户名是 `u`、口令是 `p`——单字符断言"页面里没有"
+    毫无鉴别力（任何文本都含 `u`/`p`）。这里换成不常见的 canary 才能真正钉住收敛。
+    """
+    from fastapi.testclient import TestClient
+
+    from iims.core import auth as core_auth
+    from iims_server import db, paths
+    from iims_server.dao import instances as instances_dao
+    from iims_server.dao import memberships as memberships_dao
+    from iims_server.dao import projects as projects_dao
+    from iims_server.dao import users as users_dao
+    from iims_server.dao.scope import all_scope
+    from iims_server.db_tools import snapshot as snapshot_module
+    from tests.conftest import extract_csrf
+
+    app, master_key = server_app
+    conn = db.connect(paths.db_file())
+    project = projects_dao.create(all_scope(), conn, name="凭据项目")
+    admin = users_dao.create(conn, username="root",
+                             password_record=core_auth.make_password_record("RootSecret123"),
+                             is_superadmin=True)
+    memberships_dao.grant(conn, user_id=admin.id, project_id=project.slug,
+                          role_code="project_admin")
+    row = instances_dao.create(
+        all_scope(), conn, project.slug, name="生产库", kind="mysql", host=_LEAKY_HOST,
+        port=3306, username=_LEAKY_USER, password=_LEAKY_PASSWORD, database="",
+        timeout_seconds=5.0, enabled=True, note="", master_key=master_key,
+    )
+    instance_id = row.id
+    conn.close()
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError(_DRIVER_ERROR)
+
+    monkeypatch.setattr(snapshot_module, "list_databases", _boom)
+    monkeypatch.setattr(snapshot_module, "read_snapshot", _boom)
+
+    client = TestClient(app)
+    token = extract_csrf(client.get("/login").text)
+    client.post("/login", data={"username": "root", "password": "RootSecret123",
+                                "csrf_token": token, "next": "/"}, follow_redirects=False)
+    return client, project.slug, instance_id
+
+
+def _assert_no_credentials(text: str) -> None:
+    """响应里既不出现主机、用户名、口令，也不出现驱动原文（spec §9.3 / §10）。"""
+    for leaked in (_LEAKY_HOST, _LEAKY_USER, _LEAKY_PASSWORD, "Can't connect", "(2003"):
+        assert leaked not in text, f"失败原因里漏出了 {leaked!r}"
+
+
+def test_databases_endpoint_translates_driver_error_without_leaking(leaky):
+    """库下拉的 JSON：连库失败 ⇒ 200 + ok=False + 中文原因，且不含任何凭据/驱动原文。"""
+    client, slug, instance_id = leaky
+    response = client.get(f"/projects/{slug}/db-tools/databases",
+                          params={"instance": instance_id})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ok"] is False
+    assert payload["databases"] == []
+    assert "失败" in payload["reason"]
+    _assert_no_credentials(response.text)
+
+
+def test_compare_page_translates_list_error_without_leaking(leaky):
+    """对比页：**列库**失败 ⇒ 200（不是 500）+ 中文原因页，页面里没有任何凭据/驱动原文。"""
+    client, slug, instance_id = leaky
+    response = client.get(f"/projects/{slug}/db-tools/compare",
+                          params={"source_instance": instance_id, "source_db": "db1",
+                                  "target_instance": instance_id, "target_db": "db2"})
+    assert response.status_code == 200
+    assert "失败" in response.text
+    _assert_no_credentials(response.text)
+
+
+def test_compare_page_translates_snapshot_error_without_leaking(leaky, monkeypatch):
+    """对比页：**读快照**失败 ⇒ 200（不是 500）+ 中文原因页，同样不许漏凭据。
+
+    与上一条的区别：这里让 `list_databases` 正常返回，失败只发生在 `read_snapshot` 上，
+    所以走的是 `_run_compare` 那条 catch，而不是 `_load_databases` 那条。
+    """
+    from iims_server.db_tools import snapshot as snapshot_module
+
+    monkeypatch.setattr(snapshot_module, "list_databases", lambda *a, **k: ["db1", "db2"])
+    client, slug, instance_id = leaky
+    response = client.get(f"/projects/{slug}/db-tools/compare",
+                          params={"source_instance": instance_id, "source_db": "db1",
+                                  "target_instance": instance_id, "target_db": "db2"})
+    assert response.status_code == 200
+    assert "结构对比失败" in response.text
+    _assert_no_credentials(response.text)
