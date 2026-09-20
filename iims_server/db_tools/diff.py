@@ -190,10 +190,12 @@ def _column_value(column: Column, field: str):
 
 
 def _index_value(index: Index, field: str):
+    """索引的**结构化原值**（判等用；`parts` 直接给元组，展示由 `_render` 负责）。"""
     return getattr(index, field)
 
 
 def _fk_value(fk: ForeignKey, field: str):
+    """外键的**结构化原值**（判等用；`columns` / `ref_columns` 直接给元组）。"""
     return getattr(fk, field)
 
 
@@ -229,6 +231,50 @@ def _route_changes(value_of, source, target, fields, ignore: IgnoreOptions, *,
     return changes, ignored
 
 
+def _diff_named(source_items, target_items, diff_cls, *, fields, value_of, ignore,
+                table: str, label: str, sink=None, removed_manual=None):
+    """按 ``name`` 精确配对算一类差异；返回 ``(diffs, ignored, manual)``。
+
+    - ``diff_cls``：``ColumnDiff`` / ``IndexDiff`` / ``FkDiff``（三者同形）。
+    - **先逐字段比较**（`_route_changes`）**再**调 ``sink``：这样"下沉项照样收集 `ignored`、
+      照样看得到其余差异"由骨架保证，不靠调用方自觉。
+    - ``sink(item, other, changes) -> list[ManualItem]``：非空即**整项下沉**（不进 ``diffs``）。
+    - ``removed_manual(name) -> ManualItem``：给 None 时目标多出的项构造
+      ``diff_cls(name=name, kind="removed")``（**会生成语句**，索引/外键走这条）；
+      给了就收进 ``manual``（列走这条——删列不生成）。
+    """
+    diffs: list = []
+    ignored: list[IgnoredItem] = []
+    manual: list[ManualItem] = []
+    target_by_name = {item.name: item for item in target_items}
+    source_names = {item.name for item in source_items}
+
+    for item in source_items:
+        other = target_by_name.get(item.name)
+        if other is None:
+            diffs.append(diff_cls(name=item.name, kind="added"))
+            continue
+        changes, item_ignored = _route_changes(value_of, item, other, fields, ignore,
+                                               table=table, where=f"{label} `{item.name}`")
+        # `ignored` **无条件**上抛：忽略是字段级的，与整项是否下沉无关
+        ignored.extend(item_ignored)
+        reasons = sink(item, other, changes) if sink is not None else None
+        if reasons:
+            manual.extend(reasons)
+            continue
+        if changes:
+            diffs.append(diff_cls(name=item.name, kind="changed", changes=tuple(changes)))
+
+    for item in target_items:
+        if item.name in source_names:
+            continue
+        if removed_manual is not None:
+            manual.append(removed_manual(item.name))
+        else:
+            diffs.append(diff_cls(name=item.name, kind="removed"))
+    return diffs, ignored, manual
+
+
 def _table_option_changes(source: Table, target: Table, ignore: IgnoreOptions):
     """返回 ``(option_changes, ignored)``。"""
     return _route_changes(_table_value, source, target, _TABLE_FIELDS, ignore,
@@ -253,8 +299,10 @@ def _diff_table(source: Table, target: Table, ignore: IgnoreOptions):
                                  detail="列的次序与基准库不同（改列序需重建表）"))
 
     column_diffs, column_ignored, column_manual = _diff_columns(source, target, ignore)
-    ignored.extend(column_ignored)
-    manual.extend(column_manual)
+    index_diffs, index_ignored, index_manual = _diff_indexes(source, target, ignore)
+    fk_diffs, fk_ignored, fk_manual = _diff_fks(source, target, ignore)
+    ignored.extend([*column_ignored, *index_ignored, *fk_ignored])
+    manual.extend([*column_manual, *index_manual, *fk_manual])
 
     # 注意：不再返回 `None` 哨兵——"该不该进 changed"由 `TableDiff.has_generated_changes`
     # 一处说了算（回修 5 的 Q2），否则"哪些类别算数"那张清单会在 Task 5/6 各人工同步一遍。
@@ -262,6 +310,8 @@ def _diff_table(source: Table, target: Table, ignore: IgnoreOptions):
         name=source.name,
         option_changes=tuple(option_changes),
         column_diffs=tuple(column_diffs),
+        index_diffs=tuple(index_diffs),
+        fk_diffs=tuple(fk_diffs),
     ), ignored, manual
 
 
@@ -271,6 +321,12 @@ def _primary_key_columns(table: Table) -> frozenset[str]:
         if index.name.upper() == "PRIMARY":
             return frozenset(part.column for part in index.parts if part.column)
     return frozenset()
+
+
+def _pk_columns(source: Table, target: Table) -> frozenset[str]:
+    """主键列集合取**源与目标的并集**：SQL 在目标库执行，风险来自目标库当前的主键状态，
+    而语句顺序里列变更早于索引变更 ⇒ MODIFY 时目标的主键约束还在。"""
+    return _primary_key_columns(source) | _primary_key_columns(target)
 
 
 def _generated_kind(column: Column) -> str | None:
@@ -302,6 +358,9 @@ def _sink_column(table: str, column: Column, other: Column, pk_columns: frozense
     ⚠️ `generation_expression` 是**原值比较、无归一**（不同于 `extra_normalized`）：
     MySQL 版本间对同一表达式加括号/反引号的差异会造成**保守的**假 sink——方向安全，
     但别把它当精确判定。
+
+    下沉原因之外，**"该列全部差异都不生成"那段 detail 也由本函数拼**（N2：`changes` 形参
+    的真实用途）——留在调用方会变成"传了参数却不用"，误导读者。
     """
     reasons: list[ManualItem] = []
     if (_generated_kind(column) != _generated_kind(other)
@@ -320,60 +379,49 @@ def _sink_column(table: str, column: Column, other: Column, pk_columns: frozense
             detail=(f"主键列 `{column.name}` 的类型不同："
                     f"{column.column_type} → {other.column_type}"),
         ))
+    if reasons and changes:
+        # 整列下沉 = 该列**一条语句都不生成**：把全部差异列出来，否则 DBA 会以为只差类型。
+        # 值走 `_plain`（`None` → 「无」），**绝不漏出英文 `None`**。
+        listed = "；".join(f"{c.field} {_plain(c.source)} → {_plain(c.target)}" for c in changes)
+        reasons[0] = replace(reasons[0], detail=f"{reasons[0].detail}（该列全部差异都不生成：{listed}）")
     return reasons
 
 
 def _diff_columns(source: Table, target: Table, ignore: IgnoreOptions):
-    """返回 ``(column_diffs, ignored, manual)``。
+    """列：新增进 ``changed``；目标多出的列进 ``manual``（删列不生成）；两类下沉走 ``sink``。
 
     两条**整列下沉**（spec §6.2 例外）：主键列的类型变更、生成列定义/存储方式变更——两者都
     **不进 changed**。大前提是"`changed` 里每一条都会生成 SQL"，所以一旦某类差异不生成，
     就必须整列搬走，不能让它留在 changed 里。判定集中在 `_sink_column`。
     """
-    diffs: list[ColumnDiff] = []
-    ignored: list[IgnoredItem] = []
-    manual: list[ManualItem] = []
-    target_by_name = {item.name: item for item in target.columns}
-    source_names = {item.name for item in source.columns}
-    # 源与目标的**并集**：SQL 在目标库执行，风险来自目标库当前的主键状态（列变更早于
-    # 索引变更 ⇒ MODIFY 时主键约束还在）；只看源表会漏掉"源无 PK、目标有 PK"这种情形
-    # （Task 5 评审 I2）。
-    pk_columns = _primary_key_columns(source) | _primary_key_columns(target)
+    pk = _pk_columns(source, target)
+    return _diff_named(
+        source.columns, target.columns, ColumnDiff,
+        fields=_COLUMN_FIELDS, value_of=_column_value, ignore=ignore,
+        table=source.name, label="列",
+        sink=lambda column, other, changes: _sink_column(source.name, column, other, pk, changes),
+        removed_manual=lambda name: ManualItem(
+            table=source.name, kind="column_only_in_target",
+            detail=f"列 `{name}` 只存在于待改库（删列不可逆，本工具不生成）"),
+    )
 
-    for column in source.columns:
-        other = target_by_name.get(column.name)
-        if other is None:
-            diffs.append(ColumnDiff(name=column.name, kind="added"))
-            continue
 
-        # **先**算差异（含忽略分流），**再**判下沉：否则被忽略项与"未生成的其它差异"
-        # 都无处可去（Task 5 评审 I1）。忽略是**字段级**的，与整列是否下沉无关。
-        changes, column_ignored = _route_changes(
-            _column_value, column, other, _COLUMN_FIELDS, ignore,
-            table=source.name, where=f"列 `{column.name}`",
-        )
-        ignored.extend(column_ignored)
+def _diff_indexes(source: Table, target: Table, ignore: IgnoreOptions):
+    """索引：**三种 kind 都会生成 SQL**（`removed` 生成 `DROP INDEX`）⇒ 不用 `removed_manual`。"""
+    return _diff_named(
+        source.indexes, target.indexes, IndexDiff,
+        fields=_INDEX_FIELDS, value_of=_index_value, ignore=ignore,
+        table=source.name, label="索引",
+    )
 
-        reasons = _sink_column(source.name, column, other, pk_columns, changes)
-        if reasons:
-            if changes:
-                listed = "；".join(f"{c.field} {c.source} → {c.target}" for c in changes)
-                reasons[0] = replace(
-                    reasons[0],
-                    detail=f"{reasons[0].detail}（该列全部差异都不生成：{listed}）",
-                )
-            manual.extend(reasons)
-            continue
-        if changes:
-            diffs.append(ColumnDiff(name=column.name, kind="changed", changes=tuple(changes)))
 
-    for column in target.columns:
-        if column.name not in source_names:
-            manual.append(ManualItem(
-                table=source.name, kind="column_only_in_target",
-                detail=f"列 `{column.name}` 只存在于待改库（删列不可逆，本工具不生成）",
-            ))
-    return diffs, ignored, manual
+def _diff_fks(source: Table, target: Table, ignore: IgnoreOptions):
+    """外键：同 `_diff_indexes`。"""
+    return _diff_named(
+        source.fks, target.fks, FkDiff,
+        fields=_FK_FIELDS, value_of=_fk_value, ignore=ignore,
+        table=source.name, label="外键",
+    )
 
 
 def _column_order_differs(source: Table, target: Table) -> bool:

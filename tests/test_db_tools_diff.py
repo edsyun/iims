@@ -351,12 +351,20 @@ def test_primary_key_on_target_only_still_sinks_column_type_change():
     "表选项 → 列变更 → 索引"，MODIFY 执行时目标的主键约束**还在**。只看源表会漏掉这种
     情形，直接生成 `column_type bigint→int` 的 MODIFY——正是 §6.3 称为"值域/数据风险
     最高"的那一类。
+
+    ⚠️ **Task 6 修正了一处断言**（本夹具的行为变了，I2 的守卫没变）：本夹具里"目标有 PK、
+    源无 PK"**本身**就是一条可生成的索引差异——`IndexDiff('PRIMARY', 'removed')`，Task 10
+    会生成 `DROP PRIMARY KEY`（计划 Task 10 `_drop_index_sql` 明写）。所以这张表**理应**进
+    `changed`，原断言 `result.changed == ()` 在索引级差异落地后必然不成立。
+    I2 真正要守的是"该列**一条 MODIFY 都不生成**"，故改为钉 `column_diffs` 为空：
+    它比 `changed == ()` 更**精确**（既不放过该列的任何列差异，也不被索引维度误伤）。
     """
     source = snapshot(tables=[table(columns=[column("ID", "bigint")])])
     target = snapshot(tables=[table(columns=[column("ID", "int")], indexes=_primary_key("ID"))])
     result = diff_snapshots(source, target)
 
-    assert result.changed == ()
+    # 该表进 changed 的唯一原因是索引差异（PRIMARY removed）；列维度**一条都不能有**
+    assert all(not item.column_diffs for item in result.changed)
     assert [(item.table, item.kind) for item in result.manual] == [("t_order", "pk_type")]
 
 
@@ -434,3 +442,85 @@ def test_sunk_column_still_reports_ignored_field_level_differences():
         ("列 `ID`", "comment", "新注释", "旧注释"),
     ]
     assert [item.kind for item in result.manual] == ["pk_type"]
+
+
+# ---------- Task 6：索引级 + 外键级差异 ----------
+
+
+def index(name, parts, *, unique=False, index_type="BTREE") -> Index:
+    return Index(name=name, unique=unique, index_type=index_type,
+                 parts=tuple(IndexPart(column=part[0], sub_part=part[1] if len(part) > 1 else None,
+                                       descending=part[2] if len(part) > 2 else False)
+                             for part in parts))
+
+
+def foreign_key(name="fk_a", columns=("A_ID",), ref_table="t_a", ref_columns=("ID",),
+                on_delete="RESTRICT", on_update="RESTRICT") -> ForeignKey:
+    return ForeignKey(name=name, columns=tuple(columns), ref_table=ref_table,
+                      ref_columns=tuple(ref_columns), on_delete=on_delete, on_update=on_update)
+
+
+def test_index_added_removed_and_changed():
+    """索引：新增/删除/变更都**会生成 SQL**，所以都进 changed（`removed` 生成 DROP INDEX）。"""
+    source = snapshot(tables=[table(indexes=[index("PRIMARY", [("ID",)]),
+                                             index("idx_code", [("CODE", 20)])])])
+    target = snapshot(tables=[table(indexes=[index("PRIMARY", [("ID",)]),
+                                             index("idx_old", [("OLD",)]),
+                                             index("idx_code", [("CODE",)])])])
+    result = diff_snapshots(source, target)
+    diffs = {item.name: item for item in result.changed[0].index_diffs}
+
+    assert diffs["idx_old"].kind == "removed"
+    assert diffs["idx_code"].kind == "changed"
+    assert [(c.field, c.source, c.target) for c in diffs["idx_code"].changes] == [("parts", "CODE(20)", "CODE")]
+
+
+def test_index_unique_and_type_differences_are_detected():
+    """唯一性与索引类型（FULLTEXT 等）都要比——只比列会漏掉真正的差异。"""
+    source = snapshot(tables=[table(indexes=[index("uk_a", [("A",)], unique=True, index_type="BTREE")])])
+    target = snapshot(tables=[table(indexes=[index("uk_a", [("A",)], unique=False, index_type="FULLTEXT")])])
+    result = diff_snapshots(source, target)
+
+    fields = [c.field for c in result.changed[0].index_diffs[0].changes]
+    assert fields == ["unique", "index_type"]
+
+
+def test_foreign_key_rules_are_compared():
+    """外键动作（ON DELETE/ON UPDATE）是真正的差异：只比列会漏掉 CASCADE → RESTRICT。"""
+    source = snapshot(tables=[table(fks=[foreign_key(on_delete="CASCADE")])])
+    target = snapshot(tables=[table(fks=[foreign_key(on_delete="RESTRICT")])])
+    result = diff_snapshots(source, target)
+
+    assert [(c.field, c.source, c.target) for c in result.changed[0].fk_diffs[0].changes] == [
+        ("on_delete", "CASCADE", "RESTRICT")
+    ]
+
+
+def test_foreign_key_added_and_removed():
+    source = snapshot(tables=[table(fks=[foreign_key("fk_new", ref_table="t_b")])])
+    target = snapshot(tables=[table(fks=[foreign_key("fk_old", ref_table="t_c")])])
+    result = diff_snapshots(source, target)
+    kinds = {item.name: item.kind for item in result.changed[0].fk_diffs}
+
+    assert kinds == {"fk_new": "added", "fk_old": "removed"}
+
+
+def test_field_registries_stay_in_sync_with_the_models():
+    """三个 `_*_FIELDS` 只登记**真实且有意比较**的字段——漏登记 = 该维度静默消失。
+
+    前两句钉"登记的必须是真字段"；最后三句是**显式登记**：新增模型字段时它们会红，
+    逼着做一次"要不要比这个字段"的决定。
+    """
+    import dataclasses
+
+    from iims_server.db_tools.diff import _COLUMN_FIELDS, _FK_FIELDS, _INDEX_FIELDS
+    from iims_server.db_tools.models import Column, ForeignKey, Index
+
+    for fields, model in ((_COLUMN_FIELDS, Column), (_INDEX_FIELDS, Index), (_FK_FIELDS, ForeignKey)):
+        available = {item.name for item in dataclasses.fields(model)}
+        assert set(fields) <= available, f"{model.__name__} 里没有这些字段：{set(fields) - available}"
+
+    assert set(_COLUMN_FIELDS) == {
+        "column_type", "nullable", "default", "extra", "comment", "charset", "collation"}
+    assert set(_INDEX_FIELDS) == {"parts", "unique", "index_type"}
+    assert set(_FK_FIELDS) == {"columns", "ref_table", "ref_columns", "on_delete", "on_update"}
