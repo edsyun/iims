@@ -131,7 +131,7 @@ iims_server/web/templates/db_tools.html
 | 索引 | `information_schema.STATISTICS` | `INDEX_NAME` / `NON_UNIQUE` / `SEQ_IN_INDEX` / `COLUMN_NAME` / `SUB_PART` / `INDEX_TYPE` / `COLLATION`（列升降序） |
 | 外键 | `information_schema.KEY_COLUMN_USAGE`（`REFERENCED_TABLE_NAME IS NOT NULL`）+ `information_schema.REFERENTIAL_CONSTRAINTS` | 约束名 / 列序 / 引用表列 / `UPDATE_RULE` / `DELETE_RULE` |
 
-`SHOW CREATE TABLE` **只在**生成"新建表"语句时按表调用（§6.1），不参与对比。
+`SHOW CREATE TABLE` **不参与对比**，且**只在需要时按表调用**：仅对 `only_in_source`（要新建的表）里那些表，由 `snapshot.read_create_table()` 抓成文本后作为**入参**交给 `sqlgen.render_sql(diff, meta, create_sql={表名: DDL})`。这样"取 DDL"仍归 `snapshot.py`（唯一碰网络的模块），而 `sqlgen` 保持纯函数；某张表抓不到时 `create_sql` 里就没有它 → §10 的降级分支。
 
 ### 4.3 版本兼容的**单向降级**（不许静默）
 
@@ -227,7 +227,8 @@ class FieldChange:
 @dataclass(frozen=True)
 class ColumnDiff:
     name: str
-    kind: str                 # 'added'（源有目标无） / 'removed'（目标有源无） / 'changed'
+    kind: str                 # 'added'（源有目标无） / 'changed'（两边都有但有差异）
+                              # 注意**没有** 'removed'：删除列一律进 manual（§6.3）
     changes: tuple[FieldChange, ...]
 
 @dataclass(frozen=True)
@@ -253,9 +254,10 @@ class TableDiff:
 @dataclass(frozen=True)
 class ManualItem:
     """**不生成 SQL** 的差异：只提示人工处理（§6.3）。"""
-    table: str
+    table: str                # 表名；库级差异用空串（页面上渲染成「（库级）」）
     kind: str                 # 'table_only_in_target' / 'column_only_in_target' /
-                              # 'column_order' / 'partition' / 'generated_column' / 'pk_type'
+                              # 'column_order' / 'partition' / 'generated_column' /
+                              # 'pk_type' / 'database_default'
     detail: str
 
 @dataclass(frozen=True)
@@ -277,7 +279,8 @@ class SchemaDiff:
     manual: tuple[ManualItem, ...]      # 「需人工处理 N 项」
     ignored: tuple[IgnoredItem, ...]    # 被开关忽略的差异（**仍然可见**）
     notes: tuple[str, ...]              # 快照的降级说明
-    counts: dict[str, int]              # tables_scanned / changed / added / removed / manual / ignored
+    counts: dict[str, int]              # tables_scanned / tables_changed / tables_created /
+                                        # tables_only_in_target / manual / ignored
 ```
 
 ### 5.3 方向语义（最容易出事的地方）
@@ -324,6 +327,9 @@ class IgnoreOptions:
 
 ### 6.2 生成规则
 
+> **本设计的核心不变量：`SchemaDiff.changed`、`only_in_source`、`only_in_target` 里的每一条都会生成 SQL；凡是**不生成**的差异，一律在 `manual` 里。**
+> 这条把"页面上列了什么"与"脚本里生成了什么"锁成同一份事实，也让"某类差异不生成"只有一处实现（`diff.py`），`sqlgen.py` 只消费结果——不存在"生成器绕过清单"的可能。判定规则见本节末。
+
 | 差异 | 生成的 SQL |
 | --- | --- |
 | 源有目标无的表 | `CREATE TABLE` —— **逐字取源库 `SHOW CREATE TABLE`**（D8） |
@@ -342,23 +348,24 @@ class IgnoreOptions:
 | 表注释变更 | `ALTER TABLE t COMMENT='…'`（转义单引号） |
 | `AUTO_INCREMENT` 起点（**未忽略**时） | `ALTER TABLE t AUTO_INCREMENT=N` |
 
-**两条"差异存在但一定不生成 MODIFY"的例外**（否则 §6.3 的清单会被 SQL 生成器绕过）：
+**两条"整列进 `manual`、连一条 `MODIFY` 都不生成"的例外**：
 
-1. **主键列的类型变更**：该列仍会出现在 `changed` 里供人看，但**不生成** `MODIFY COLUMN`——改为一条 `ManualItem(kind='pk_type')`；
-2. **生成列（`EXTRA` 含 `VIRTUAL GENERATED` / `STORED GENERATED`）的定义变更**：同样只进 `ManualItem(kind='generated_column')`，不生成 `MODIFY`。
+1. **主键列的类型变更**（`column_type` 不同且该列在主键里）→ `ManualItem(kind='pk_type')`，该列**不出现在** `changed`；
+2. **生成列（`EXTRA` 含 `VIRTUAL GENERATED` / `STORED GENERATED`）的定义变更** → `ManualItem(kind='generated_column')`，同样不进 `changed`。
 
-判定发生在 `diff.py`（决定"这条差异归 `changed` 还是 `manual`"），`sqlgen.py` 只消费结果——这样"某类差异一律不生成"只有一处实现。
+两条例外都放在 `diff.py` 判定，理由见本节开头的不变量：如果让它们同时出现在 `changed` 与 `manual` 里，"页面列了但脚本没有"就成了常态，DBA 每次都要逐条核对。（主键列的**其它**变更——注释、默认值等——照常生成 `MODIFY`，只有 `column_type` 这一项会触发整列下沉。）
 
 ### 6.3 只提示、不生成（`manual` 清单）
 
-| 差异 | 为什么 |
-| --- | --- |
-| 目标独有的表 | 删表不可逆 |
-| 目标多出的列 | 删列丢数据、不可逆 |
-| 列顺序不同 | 改列序要重建表 |
-| 分区定义不同 | 分区维护要重建/`ALTER TABLE … PARTITION`，语义复杂 |
-| 生成列表达式不同 | 需要 `DROP`+`ADD` 或重建 |
-| 主键列类型变更 | 值域/数据风险最高的一类 |
+| 差异 | `kind` | 为什么 |
+| --- | --- | --- |
+| 目标独有的表 | `table_only_in_target` | 删表不可逆（该表同时出现在 `only_in_target`，页面单列） |
+| 目标多出的列 | `column_only_in_target` | 删列丢数据、不可逆 |
+| 列顺序不同（列的**集合**相同、**次序**不同） | `column_order` | 改列序要重建表 |
+| 分区定义不同 | `partition` | 分区维护要重建/`ALTER TABLE … PARTITION`，语义复杂 |
+| 生成列表达式不同 | `generated_column` | 需要 `DROP`+`ADD` 或重建 |
+| 主键列类型变更 | `pk_type` | 值域/数据风险最高的一类 |
+| 两库**默认**字符集/排序规则不同 | `database_default` | 要改得用 `ALTER DATABASE`，与本脚本"只改表"的定位不同，交人工决定 |
 
 页面上这一节标题固定为「**需人工处理 N 项**」，每条给出"表 / 类型 / 说明"，并同样写进脚本结尾注释——**不生成 ≠ 不告诉你**。
 
