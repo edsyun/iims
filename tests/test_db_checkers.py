@@ -1184,9 +1184,13 @@ def test_public_connect_and_row_helpers_are_exported():
 def test_open_mysql_connection_uses_injected_connect(monkeypatch):
     """`_connect` 注入优先：注入时**连 pymysql 都不碰**（离线测试的全部依据）。
 
-    刻意把 pymysql 换成"一被调用就炸"的假模块：本机是装了真驱动的，若哪天短路判断
-    被挪到 import 之后、或被删掉，这条用例会**立即**红，而不是去连真实的 10.0.0.1
-    （那会违反 AGENTS §2 第 2 条：测试与冒烟绝不发真实网络请求）。
+    刻意把 pymysql 换成"一被调用就炸"的假模块（本机装了真驱动）：若哪天短路判断被
+    **删掉**，这里会立刻 `AssertionError`，而不是去连真实的 10.0.0.1 —— 那会违反
+    AGENTS §2 第 2 条：测试与冒烟绝不发真实网络请求。
+
+    注意本用例的**射程**：假模块只在"被调用 connect"时发作，所以它证明的是
+    "不会真的去连"，**不**证明"连 import 都没发生"——把短路挪到 `import pymysql`
+    之后仍会绿（此时没有网络请求，只是多一次 import）。
     """
     from iims.core import db_checkers
 
@@ -1249,5 +1253,5 @@ def test_open_mysql_connection_raises_chinese_error_without_driver(monkeypatch):
     from iims.core import db_checkers
 
     monkeypatch.setitem(sys.modules, "pymysql", None)   # None ⇒ import 时抛 ImportError
-    with pytest.raises(db_checkers.DbDriverMissingError, match="PyMySQL"):
+    with pytest.raises(db_checkers.DbDriverMissingError, match="未安装 PyMySQL 驱动"):
         db_checkers.open_mysql_connection(_inst(kind="mysql"))
