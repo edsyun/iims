@@ -40,6 +40,19 @@ def table(name="t_order", *, engine="InnoDB", collation="utf8mb4_general_ci", co
     )
 
 
+def index(name, parts, *, unique=False, index_type="BTREE") -> Index:
+    return Index(name=name, unique=unique, index_type=index_type,
+                 parts=tuple(IndexPart(column=part[0], sub_part=part[1] if len(part) > 1 else None,
+                                       descending=part[2] if len(part) > 2 else False)
+                             for part in parts))
+
+
+def foreign_key(name="fk_a", columns=("A_ID",), ref_table="t_a", ref_columns=("ID",),
+                on_delete="RESTRICT", on_update="RESTRICT") -> ForeignKey:
+    return ForeignKey(name=name, columns=tuple(columns), ref_table=ref_table,
+                      ref_columns=tuple(ref_columns), on_delete=on_delete, on_update=on_update)
+
+
 def snapshot(database="dfrhn_pos_test", tables=(), *, charset="utf8mb4",
              collation="utf8mb4_general_ci", notes=()) -> Snapshot:
     return Snapshot(database=database, default_charset=charset,
@@ -365,6 +378,10 @@ def test_primary_key_on_target_only_still_sinks_column_type_change():
 
     # 该表进 changed 的唯一原因是索引差异（PRIMARY removed）；列维度**一条都不能有**
     assert all(not item.column_diffs for item in result.changed)
+    # 钉住"这张表为什么进 changed"：只有目标多出的 PRIMARY（会生成 DROP PRIMARY KEY）。
+    # 少了这句，`all()` 在 `changed` 为空时会空真通过（上面那句索引维度被弄丢的回归就抓不住）。
+    assert [(t.name, [(d.name, d.kind) for d in t.index_diffs]) for t in result.changed] == [
+        ("t_order", [("PRIMARY", "removed")])]
     assert [(item.table, item.kind) for item in result.manual] == [("t_order", "pk_type")]
 
 
@@ -412,10 +429,12 @@ def test_sunk_column_detail_lists_every_unsent_change():
     """下沉列同时有**其它**差异时，`manual` 的 detail 必须列出**全部**未生成差异（评审 I1）。
 
     否则 DBA 会以为"只差类型"，而 `comment` 的"旧 → 新"在任何出口都不存在。
+    夹具里 `default=None → "5"` 是**鉴别 `_plain`** 用的：detail 里 `None` 必须显示成「无」，
+    不能漏出英文 `None`（N1 的修法此前无任何用例钉住，换回 `_render` 全部用例仍绿）。
     """
-    source = snapshot(tables=[table(columns=[column("ID", "bigint", comment="新注释")],
+    source = snapshot(tables=[table(columns=[column("ID", "bigint", default=None, comment="新注释")],
                                     indexes=_primary_key("ID"))])
-    target = snapshot(tables=[table(columns=[column("ID", "int", comment="旧注释")],
+    target = snapshot(tables=[table(columns=[column("ID", "int", default="5", comment="旧注释")],
                                     indexes=_primary_key("ID"))])
     result = diff_snapshots(source, target)
 
@@ -424,6 +443,8 @@ def test_sunk_column_detail_lists_every_unsent_change():
     detail = result.manual[0].detail
     assert "comment" in detail
     assert "新注释" in detail and "旧注释" in detail
+    assert "None" not in detail          # `None` 必须走 `_plain` 显示成「无」
+    assert "无" in detail
 
 
 def test_sunk_column_still_reports_ignored_field_level_differences():
@@ -447,22 +468,10 @@ def test_sunk_column_still_reports_ignored_field_level_differences():
 # ---------- Task 6：索引级 + 外键级差异 ----------
 
 
-def index(name, parts, *, unique=False, index_type="BTREE") -> Index:
-    return Index(name=name, unique=unique, index_type=index_type,
-                 parts=tuple(IndexPart(column=part[0], sub_part=part[1] if len(part) > 1 else None,
-                                       descending=part[2] if len(part) > 2 else False)
-                             for part in parts))
-
-
-def foreign_key(name="fk_a", columns=("A_ID",), ref_table="t_a", ref_columns=("ID",),
-                on_delete="RESTRICT", on_update="RESTRICT") -> ForeignKey:
-    return ForeignKey(name=name, columns=tuple(columns), ref_table=ref_table,
-                      ref_columns=tuple(ref_columns), on_delete=on_delete, on_update=on_update)
-
-
 def test_index_added_removed_and_changed():
     """索引：新增/删除/变更都**会生成 SQL**，所以都进 changed（`removed` 生成 DROP INDEX）。"""
     source = snapshot(tables=[table(indexes=[index("PRIMARY", [("ID",)]),
+                                             index("idx_new", [("NEW",)]),
                                              index("idx_code", [("CODE", 20)])])])
     target = snapshot(tables=[table(indexes=[index("PRIMARY", [("ID",)]),
                                              index("idx_old", [("OLD",)]),
@@ -470,6 +479,7 @@ def test_index_added_removed_and_changed():
     result = diff_snapshots(source, target)
     diffs = {item.name: item for item in result.changed[0].index_diffs}
 
+    assert diffs["idx_new"].kind == "added"
     assert diffs["idx_old"].kind == "removed"
     assert diffs["idx_code"].kind == "changed"
     assert [(c.field, c.source, c.target) for c in diffs["idx_code"].changes] == [("parts", "CODE(20)", "CODE")]
@@ -508,8 +518,8 @@ def test_foreign_key_added_and_removed():
 def test_field_registries_stay_in_sync_with_the_models():
     """三个 `_*_FIELDS` 只登记**真实且有意比较**的字段——漏登记 = 该维度静默消失。
 
-    前两句钉"登记的必须是真字段"；最后三句是**显式登记**：新增模型字段时它们会红，
-    逼着做一次"要不要比这个字段"的决定。
+    前一句钉"登记的必须是真字段"；后一句是**显式排除集**：模型新增字段却不登记时它会红，
+    逼着做一次"要不要比这个字段"的决定。最后三句把当前登记内容钉成字面量。
     """
     import dataclasses
 
@@ -519,8 +529,22 @@ def test_field_registries_stay_in_sync_with_the_models():
     for fields, model in ((_COLUMN_FIELDS, Column), (_INDEX_FIELDS, Index), (_FK_FIELDS, ForeignKey)):
         available = {item.name for item in dataclasses.fields(model)}
         assert set(fields) <= available, f"{model.__name__} 里没有这些字段：{set(fields) - available}"
+        # **有意不比较**的字段必须在这里显式列出：模型新增字段却不登记时这一句会红
+        # （前一句只保证"登记的是真字段"，抓不住"漏登记"——`generation_expression` 走
+        # `_sink_column` 单独判定，`name` 是配对键）。
+        excluded = {"name"} | ({"generation_expression"} if model is Column else set())
+        assert available - set(fields) == excluded, (
+            f"{model.__name__} 有字段既没登记也没被显式排除：{available - set(fields) - excluded}")
 
     assert set(_COLUMN_FIELDS) == {
         "column_type", "nullable", "default", "extra", "comment", "charset", "collation"}
     assert set(_INDEX_FIELDS) == {"parts", "unique", "index_type"}
     assert set(_FK_FIELDS) == {"columns", "ref_table", "ref_columns", "on_delete", "on_update"}
+
+
+def test_named_diff_classes_are_isomorphic():
+    """`_diff_named` 靠"三个 diff 类同形"的隐式约定构造它们；把约定显式钉住。"""
+    from iims_server.db_tools.diff import ColumnDiff, FkDiff, IndexDiff
+
+    for cls in (ColumnDiff, IndexDiff, FkDiff):
+        assert {"name", "kind", "changes"} <= set(cls.__dataclass_fields__)
