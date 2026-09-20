@@ -11,6 +11,17 @@
 
 from __future__ import annotations
 
+from .diff import IgnoreOptions, SchemaDiff, diff_snapshots
 from .models import Column, ForeignKey, Index, IndexPart, Snapshot, Table
 
-__all__ = ["Column", "ForeignKey", "Index", "IndexPart", "Snapshot", "Table"]
+__all__ = [
+    "Column",
+    "ForeignKey",
+    "IgnoreOptions",
+    "Index",
+    "IndexPart",
+    "SchemaDiff",
+    "Snapshot",
+    "Table",
+    "diff_snapshots",
+]
