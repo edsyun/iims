@@ -110,7 +110,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `db.py` | SQLite 连接 + schema 版本 + 迁移驱动 |
 | `migrations.py` | 迁移清单，**只在末尾追加** |
 | `models.py` | 与表一一对应的 dataclass |
-| `paths.py` | 按调用时读 `IIMS_DATA_DIR` / `IIMS_SECRET_KEY_PATH` |
+| `paths.py` | 按调用时读 `IIMS_DATA_DIR` / `IIMS_SECRET_KEY_PATH`；报告路径**包含性校验**（`contained_report_file`，安全判定：越界 / 畸形输入一律 `None`，下载口与预览口共用这一份） |
 | `auth.py` | 密码策略 / 登录锁定 / 会话令牌 |
 | `rbac.py` | 4 角色能力矩阵 |
 | `cli.py` | `iims-server` 入口 |

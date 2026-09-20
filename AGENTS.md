@@ -131,7 +131,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
   `GET /projects/{id}/reports` 列 `reports/<slug>/` 下**认得出日期**的报告
   （`report_date_of()` 认 `<项目名>_<日期>.html` 与旧的 `<日期>.html`；每轮重建的
   `..._run<id>.html` 不列——它挂在轮次详情页上），`GET /projects/{id}/reports/{filename}`
-  按文件名下载（**用户可控路径 ⇒ 一律走 `_contained_report_file()` 的包含性校验**）。
+  按文件名下载（**用户可控路径 ⇒ 一律走 `paths.contained_report_file()` 的包含性校验**）。
   **`weekly_report.py` 已建**（周巡检报告 Excel 导出的**装配**层：窗口 = 上一个完整自然周，
   内存/磁盘取窗口内**峰值**、其余指标取**最新**，只统计已启用主机；窗口内没采到的主机仍出行并
   标「未采集/未知」）。渲染在 `iims_server/reporter/xlsx_weekly.py`（**纯渲染**，吃装配结果吐

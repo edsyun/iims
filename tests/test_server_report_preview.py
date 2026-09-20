@@ -442,20 +442,78 @@ def test_monitoring_inline_headers_also_on_the_empty_project_page(
     assert response.headers["x-content-type-options"] == "nosniff"
 
 
-def test_contained_report_file_rejects_escape_and_directories(server_app):
+def test_contained_report_file_rejects_escape_and_directories():
     """包含性校验的**唯一实现**在 `paths`：越界、目录、不存在的相对路径一律 None。
 
     这是"用户可控文件名"那条路上唯一的守门函数，所以它自己要被直接钉住
     （不再只靠下载路由的间接覆盖）。
+
+    ⚠️ **鉴别力是刻意的**：三个越界向量指向的文件都必须**真实存在**。早先的写法只给一个
+    ``reports/演示项目/../../etc/passwd``，而它从不创建 ⇒ ``not target.is_file()`` 就先返回
+    ``None``，包含性判断整段删掉用例照样绿（评审用变异测试实测：1861 passed）。
+    先真建报告根之外的文件，包含性才成为**唯一**能挡住它的判定。
     """
-    from iims_server import paths
+    outside = paths.data_dir() / "etc" / "passwd"        # 报告根之外，且**真实存在**
+    outside.parent.mkdir(parents=True, exist_ok=True)
+    outside.write_text("root:x:0:0::/root:/bin/sh\n", encoding="utf-8")
 
-    root = paths.reports_dir() / "演示项目"
-    root.mkdir(parents=True, exist_ok=True)
-    (root / "ok.sql").write_text("select 1;", encoding="utf-8")
-
-    assert paths.contained_report_file("reports/演示项目/ok.sql") is not None
     assert paths.contained_report_file("reports/演示项目/../../etc/passwd") is None
+    assert paths.contained_report_file(str(outside)) is None                 # 绝对路径
+    link = paths.reports_dir() / "演示项目" / "escape.sql"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(outside)
+    assert paths.contained_report_file("reports/演示项目/escape.sql") is None  # 符号链接
+
+    # 成功路径也要钉语义：返回**绝对、已 resolve** 的路径（不是原样拼接的相对路径）
+    rel_ok = _write_report_file("演示项目", "ok.sql", "select 1;")
+    assert paths.contained_report_file(rel_ok) == (
+        paths.reports_dir() / "演示项目" / "ok.sql"
+    ).resolve()
     assert paths.contained_report_file("reports/演示项目") is None          # 目录不是普通文件
     assert paths.contained_report_file("reports/演示项目/nope.sql") is None
     assert paths.contained_report_file("") is None
+
+
+def test_contained_report_file_treats_malformed_input_as_unavailable():
+    """畸形输入**失败即关闭**：一律返回 ``None``，绝不把 ``ValueError`` / ``OSError`` 抛给调用方。
+
+    回归：``resolve()`` 遇 NUL 字节抛 ``ValueError: embedded null byte``、超长文件名的
+    ``is_file()`` 抛 ``OSError: [Errno 63] File name too long``；两条都曾冒到路由层变成 **500**，
+    与公开契约"``None`` = 不可用（调用方转 404）"矛盾。
+    """
+    assert paths.contained_report_file("reports/演示项目/a\x00b.html") is None
+    assert paths.contained_report_file("reports/演示项目/" + "x" * 5000 + ".html") is None
+
+
+def test_run_report_download_refuses_an_escaping_report_path(
+    server_client, server_conn, server_project, server_admin
+):
+    """轮次报告下载口是**唯一真正走到包含性守卫**的 HTTP 入口：被篡改的 `report_path` 越界 ⇒ 404 无泄漏。
+
+    为什么非它不可：归档报告下载口的越界 URL 在进路由**之前**就被解码 / 规范化（`%2F` → `/`、
+    `.` 段被折叠），多出来的路径段让 `{filename}` 根本不匹配 ⇒ 那个 404 是**路由**给出的，
+    守卫压根没被调用（评审对守卫下探针实测 `guard_calls=[]`）。轮次报告口从 DB 的
+    `report_path` 直接拼路径、**不经过**路径参数规范化，所以能真正到达守卫。
+
+    鉴别力：删掉包含性判断后，这条会 **200 并把 canary 读出来**。
+    """
+    canary = "CANARY-ESCAPE-7f3a"
+    outside = paths.data_dir() / "secret.txt"        # 报告根之外，且**真实存在**
+    outside.write_text(canary, encoding="utf-8")
+
+    _login(server_client)
+    # 刻意**不**写 `item_result` 行：`executor.read_run_report` 返回 None ⇒ 走磁盘 `report_path` 分支
+    # （与 `_run_with_report` 同款，只是路径由本用例故意写成越界的）。
+    run_id = runs_dao.create(
+        slug=server_project.slug, kind="http", triggered_by=None, conn=server_conn
+    )
+    server_conn.execute(
+        "UPDATE inspection_run SET status='ok', finished_at=?, report_path=? WHERE id=?",
+        (now_text(), f"reports/{server_project.slug}/../../secret.txt", run_id),
+    )
+    server_conn.commit()
+
+    response = server_client.get(f"/runs/{run_id}/report")
+
+    assert response.status_code == 404, response.text
+    assert canary not in response.text

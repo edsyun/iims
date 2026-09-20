@@ -1,6 +1,10 @@
 # iims_server/paths.py
 """服务端路径：数据目录、数据库、报告目录、密钥文件。
 
+它还承担**报告路径包含性校验**（:func:`contained_report_file`）：用户可控 / 库里存着的
+``report_path`` 是不可信字符串，必须在读文件前判定它落在报告根之内 —— 这是下载口与预览口
+共用的安全判定，不是普通的路径拼接工具。
+
 **全部按调用时读取环境变量**（AGENTS.md §2.5：路径绝不模块级固化）——
 测试用 ``monkeypatch.setenv`` 重定向，不需要去 patch 模块内部符号。
 
@@ -43,23 +47,33 @@ def reports_dir() -> Path:
     return data_dir() / "reports"
 
 
-def contained_report_file(rel_path: str):
+def contained_report_file(rel_path: str) -> Path | None:
     """把**相对**报告路径解析成绝对文件，并校验它落在报告根之内。
 
     两条硬要求（下载口共用这一份实现，安全逻辑绝不复制）：
 
-    1. **包含性校验**：``rel_path`` 是不可信字符串，解析后必须落在 ``reports_dir()``
-       之内，否则一个被篡改的路径（``../../etc/passwd``）会变成任意文件读取；
-    2. **存在性先判**：``not target.is_file()`` 必须放在前面用 ``or`` 连——目标不是普通文件时
-       （例如指向报告根目录本身）``root in target.parents`` 为假，先判存在性才不会漏。
+    1. **包含性校验**：``rel_path`` 是不可信字符串，``resolve()`` 后必须落在
+       ``reports_dir()`` 之内，否则一个被篡改的路径（``../../etc/passwd``）会变成任意文件读取；
+    2. **畸形输入失败即关闭**：NUL 字节（``embedded null byte``）、超长路径段
+       （``File name too long``）、编码失败等会让 ``resolve()`` / ``is_file()`` 抛
+       ``ValueError`` / ``OSError`` 的输入，一律**返回 ``None`` 而不是抛** —— 契约就是
+       "``None`` = 不可用"，调用方转 404，异常不许冒成 500。
 
-    返回 ``Path | None``；``None`` = 不可用（调用方转 404，不泄露路径细节）。
+    判定顺序：先短路判存在性（``not target.is_file()`` —— 目标是目录时包含性自然也不成立），
+    再做包含性校验；两者任一不成立都返回 ``None``。
+
+    返回**绝对、已 resolve** 的 ``Path``；``None`` = 不可用（调用方 404，不泄露路径细节）。
     """
     if not rel_path:
         return None
     root = reports_dir().resolve()
-    target = (data_dir() / rel_path).resolve()
-    if not target.is_file() or root not in target.parents:
+    try:
+        target = (data_dir() / rel_path).resolve()
+        if not target.is_file():
+            return None
+    except (ValueError, OSError):  # NUL 字节 / 路径过长 / 编码失败：一律当作"不可用"
+        return None
+    if root not in target.parents:
         return None
     return target
 
