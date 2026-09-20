@@ -2462,6 +2462,17 @@ def test_schedule_card_renders(server_client, server_admin, world, login):
     assert "定时采集" in page.text
     assert 'action="/projects/%s/monitoring/schedule"' % world["slug"] in page.text
 
+    # 卡片是 `{% from %}` 导入的宏渲染的：宏**看不到调用方上下文**，`csrf_token` 必须由调用点
+    # 当实参传进来。漏传不会报错（Jinja 渲染成 Undefined ⇒ 空串），只会让提交拿到 400——
+    # 所以这里用**页面里那个表单自己的** token 断言非空（同款守卫见
+    # `test_server_inspection.py::test_project_page_forms_carry_non_empty_csrf`）。
+    from tests.test_server_inspection import _forms_with_action
+
+    token = dict(_forms_with_action(page.text)).get(
+        f"/projects/{world['slug']}/monitoring/schedule"
+    )
+    assert token, "定时任务卡片的 csrf_token 渲染成了空串（提交必然 400）"
+
 
 def test_schedule_post_saves_and_audits(server_client, server_admin, world, login):
     _login(server_client, login)

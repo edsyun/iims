@@ -907,7 +907,7 @@ def test_all_cards_reflect_the_same_one_click_run(host_db, monkeypatch):
     conn, project, run_id = _make_run_with_db_part(host_db, monkeypatch, db_verdict="ok")
     _wait_run(conn, run_id)
 
-    from iims_server.web import routes_projects
+    from iims_server.web import routes_monitoring, routes_projects
     from iims_server.web.rendering import templates
 
     ctx = routes_projects._run_cards_context(all_scope(), conn, project.slug)
@@ -926,6 +926,9 @@ def test_all_cards_reflect_the_same_one_click_run(host_db, monkeypatch):
         latest_http_run=ctx["latest_http_run"], latest_db_run=ctx["latest_db_run"],
         host_run=ctx["host_run"], host_summary=ctx["host_summary"],
         run_parts=ctx["run_parts"], can_collect_hosts=True,
+        # 「定时巡检」卡片也要上下文（用**生产那份计算**，不手搓一份 dict——
+        # 手搓的会随视图形状变化而失效）。
+        schedule=routes_monitoring.schedule_view(all_scope(), conn, project.slug),
     )
     # 三张卡片都提到"上次巡检"（同一轮），数据库卡片不再说"还没有记录"
     assert html.count("上次巡检") >= 2, html[html.find("数据库巡检") :][:400]

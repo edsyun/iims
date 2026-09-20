@@ -8,8 +8,15 @@
    宏**不能**把 intro 当字符串参数收——那会被 autoescape 成字面量 <b>。
 
    ⚠️ 这是**顶层**表单：调用页里任何嵌套都会被 tests/test_server_web_nested_forms.py 抓到。
+
+   ⚠️ `csrf_token` 必须由调用方**当实参传进来**（与 `_run_status_macro.html` 同款）：
+   `{% from %}` 导入的宏默认**看不到调用方上下文**，宏体里直接写 `{{ csrf_token }}`
+   会静默渲染成空串、提交换来 400。**漏传实参也不会报错**（Jinja 渲染成 Undefined ⇒ 还是空串），
+   所以两个调用页各有一条用例钉"这个表单的 csrf 非空"：
+   `test_project_page_forms_carry_non_empty_csrf`（项目页）与
+   `test_schedule_card_renders`（监控页）。往这里加需要上下文的东西时，**先加实参、再加断言**。
 #}
-{% macro schedule_card(title, action, next_target, schedule, can_edit, enable_label) %}
+{% macro schedule_card(title, action, next_target, schedule, can_edit, enable_label, csrf_token) %}
 <section class="card">
   <h2>{{ title }}</h2>
   {# 写路由挂的是 EDIT_PROJECT：viewer 渲染出可提交表单只会换来一个 404。

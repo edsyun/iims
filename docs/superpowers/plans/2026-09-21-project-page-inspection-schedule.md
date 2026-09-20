@@ -630,3 +630,18 @@ Expected: 只剩本来就有的未跟踪目录 `?? docs/exports/`
 4. 回跳目标不接受用户输入（`Location` 只能是两个字面量之一）。
 5. viewer 在项目页看得到状态、看不到表单；越权 POST 仍是 404。
 6. 全量服务端套件全绿。
+
+---
+
+## 回修 1（执行期发现，Task 5 全量回归抓出来的两条）
+
+1. **宏里的 `csrf_token` 渲染成了空串**（`test_server_inspection.py::test_project_page_forms_carry_non_empty_csrf`
+   红）。根因：`{% from "…" import … %}` 导入的宏**默认不带上下文**，宏体里写 `{{ csrf_token }}`
+   解析成 Undefined ⇒ 空串；而且**漏传实参也不会报错**（同样是空串）。
+   修法：`csrf_token` 作为**第 7 个必填实参**传入（与隔壁 `_run_status_macro.html` 同款），
+   两个调用页各传一次；并在 `test_schedule_card_renders`（监控页）补一条"这个表单的 csrf 非空"断言
+   ——项目页那条既有守卫只覆盖项目页。已用**变异验证**：把监控页调用点的实参删掉，新断言当场红。
+2. **`test_server_report_merge.py::test_all_cards_reflect_the_same_one_click_run` 红**：它手工拼上下文
+   直接渲染 `project_detail.html`，模板新增 `schedule` 变量后 `schedule.enabled` 触发 UndefinedError。
+   修法：把 `schedule=routes_monitoring.schedule_view(all_scope(), conn, project.slug)` 加进那次 render，
+   **用生产那份计算**而不是手搓 dict（手搓的会随视图形状变化而失效）。

@@ -41,7 +41,7 @@
 {# 定时巡检：与上面「一键巡检」是**同一件事**（HTTP + 数据库 + 主机，一份合并报告），
    只是到点自动跑。配置与监控页那张卡是同一份（`schedule_enabled` / `schedule_time`），
    POST 也打同一个写入端点；`next_target=project` 让保存后回到本页而不是跳到监控页。 #}
-{% call schedule_card('定时巡检', '/projects/' ~ project.slug ~ '/monitoring/schedule', 'project', schedule, can_edit, '启用每天定时巡检') %}
+{% call schedule_card('定时巡检', '/projects/' ~ project.slug ~ '/monitoring/schedule', 'project', schedule, can_edit, '启用每天定时巡检', csrf_token) %}
   <p class="muted">
     每天到点自动跑一次<b>一键巡检</b>（HTTP + 数据库 + 主机，产出一份合并报告）；
     同一时刻也跑一次<b>主机采集</b>（14 个 OS 指标）。服务器在预定时刻没运行就
