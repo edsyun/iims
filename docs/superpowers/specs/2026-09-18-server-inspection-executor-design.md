@@ -542,6 +542,11 @@ iims_server/dao/inspection_runs.py
 HTTP + 数据库 + **主机**三项，产出一份**合并报告**；主机分区**以 HTTP 报告的样式为准**
 （按主机类型分组 + `grid` 表 + `badge` + `row-ok/warn/fail`，14 个指标各一列）。
 
+> **2026-09-24 修订**：上面的「14 个指标各一列」已废弃 —— 17 列宽表实测 1670px 而正文只有
+> 960px（`main{overflow:hidden}` 把右半边直接裁掉），多行清单还把单行撑到 900px 以上。
+> 现改为**按类型分组 + 每台一张卡片**（顶部仍复用 `grid` 汇总表 + `badge`），长清单折成
+> 「前 5 项 + 等 N 项」、全文进 `title`；口径与数据形状（`hosts` 参数）不变。
+
 - `core.report.render_html(report, db_report, project_name, hosts=None)` 新增 `hosts` 参数：
   **可选**，不传时输出与旧版逐字一致（桌面端 / CLI 一个字都不用改）；
   `write_html_report(..., hosts=...)` 同步透传。

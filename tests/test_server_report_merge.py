@@ -4,7 +4,10 @@
 形态（用户拍板）：
 
 1. **一个「一键巡检」按钮**跑齐三项（HTTP + DB + 主机），产出一份**合并报告**；
-2. 主机部分按 HTTP 报告的样式：按类型分组 + `grid` 表格 + `badge` 结论 + `row-ok/warn/fail` 配色；
+2. 主机部分**按类型分组**渲染：顶部是 `grid` 汇总表，明细**一台主机一张卡片**
+   （指标网格 + `badge` 结论 + `host-ok/warn/fail` 配色）。**改回 17 列宽表是退回已修的 bug**：
+   实测 1670px 宽而正文只有 960px，`main{overflow:hidden}` 会把右半边直接裁掉，
+   多行清单还会把单行撑到 900px 以上（见 `report._HOST_CARD_ROWS`）；
 3. 现有「主机监控报告」（`/monitoring/report`）**保留**，不动它。
 
 分工（**别再混**）：
@@ -120,8 +123,13 @@ _FULL_METRICS = {
 
 
 def test_render_html_shows_host_section_grouped_by_type(host_db):
-    """主机分区：按类型分组的小标题 + 每台一行的 grid 表 + 结论徽标（HTTP 报告那套样式）。"""
-    from iims.core.report import render_html
+    """主机分区：按类型分组的小标题 + **每台一张卡片**（指标网格）+ 结论徽标。
+
+    历史：明细曾是 17 列宽表 —— 实测 1670px，而正文容器只有 960px 且
+    `main{overflow:hidden}`，右半边（分区 / 未自启 / 应用）被**直接裁掉**；
+    多行清单还把单行撑到 900px 以上。所以改成一台一张卡片（见 `report._HOST_CARD_ROWS`）。
+    """
+    from iims.core.report import _HOST_COLUMNS, render_html
     from iims_server.executor import collect_hosts_for_report
 
     conn, project = host_db
@@ -132,11 +140,16 @@ def test_render_html_shows_host_section_grouped_by_type(host_db):
     html = render_html(_empty_http_report(), None, project_name="合并报告项目", hosts=hosts)
 
     assert "主机巡检" in html
-    assert 'class="grid"' in html                       # 与 HTTP 报告同款表格
-    assert "badge" in html                              # 同款结论徽标
-    assert re.search(r'<tr class="row-(ok|warn|fail)"', html), "主机行没有 row-* 配色"
+    assert 'class="grid summary"' in html                # 顶部汇总表仍复用既有表格样式
+    assert 'class="host-metrics"' in html                # 明细 = 卡片里的指标网格
+    assert "badge" in html                               # 同款结论徽标
+    assert re.search(r'<section class="host-card host-(ok|warn|fail)"', html), "主机卡片没有 host-* 配色"
+    assert html.count('<section class="host-card') == 1, "卡片数应等于主机数"
     assert "10.0.0.1" in html
     assert "应用服务器" in html, "没有按主机类型分组的小标题"
+    # 14 个采集指标的中文表头**一个都不能少**（布局清单与 `_HOST_COLUMNS` 的漂移另有守卫）
+    for _name, label in _HOST_COLUMNS:
+        assert label in html, f"主机卡片里少了「{label}」列"
     for label in ("CPU 使用率", "内存使用率", "磁盘使用率", "Inode", "各分区使用率", "已部署应用"):
         assert label in html, f"主机表里少了「{label}」列"
     assert "45.5" in html and "85" in html
@@ -156,7 +169,7 @@ def test_host_section_reports_degraded_collection_as_warning(host_db):
 
 
 def test_host_section_marks_disk_warning(host_db):
-    """磁盘超阈值的主机 → 行配色 warn + 数值可见（不改变可用性结论）。"""
+    """磁盘超阈值的主机 → 卡片配色 warn + 数值可见（不改变可用性结论）。"""
     from iims.core.report import render_html
     from iims_server.executor import collect_hosts_for_report
 
@@ -171,8 +184,92 @@ def test_host_section_marks_disk_warning(host_db):
         _empty_http_report(), None,
         hosts=collect_hosts_for_report(project.slug, conn),
     )
-    assert re.search(r'<tr class="row-warn"', html), "磁盘超阈值的主机行没标 warn"
+    assert re.search(r'<section class="host-card host-warn"', html), "磁盘超阈值的主机卡片没标 warn"
     assert "91" in html
+
+
+def test_host_card_folds_long_lists_and_keeps_full_text_in_title(host_db):
+    """长清单（应用 / 分区 / 未自启）在卡片里**折叠**，全文进 `title`——行高因此有界。"""
+    from iims.core.report import render_html
+    from iims_server.executor import collect_hosts_for_report
+
+    conn, project = host_db
+    _add_host(conn, project.slug, "10.0.0.3")
+    apps = [f"svc{i:02d}.service" for i in range(12)]
+    partitions = [f"/dev/sd{i} 40G 36G 2G 85% /data{i}" for i in range(9)]
+    _put_metrics(
+        conn, project.slug, "10.0.0.3",
+        {
+            "deployed_apps": "\n".join(apps),
+            "over_80_partitions": "\n".join(partitions),
+            "autostart_missing": "firewalld.service\nhttpd.service",
+        },
+        at="2026-09-18T09:00:00+08:00",
+    )
+
+    html = render_html(_empty_http_report(), None, hosts=collect_hosts_for_report(project.slug, conn))
+
+    assert "等 12 项" in html, "超长应用清单没有折叠"
+    assert "等 9 个分区" in html, "超长分区清单没有折叠"
+    # 折叠**不丢信息**：被折掉的项仍能从悬停全文里读到
+    assert 'title="svc00.service' in html, "折叠后的悬停全文丢了"
+    assert "svc11.service" in html, "被折掉的应用没进悬停全文"
+    assert "/data8" not in html, "分区悬停全文里混进了 df 整行"
+    assert "/dev/sd8 85%" in html, "被折掉的分区没进悬停全文"
+    # systemd 的 `.service` 后缀是纯噪声：正文去掉，悬停全文保留原文
+    assert ">svc00、svc01" in html
+    assert "svc00.service" in html
+
+
+def test_host_over_80_partitions_is_not_the_raw_df_row(host_db):
+    """`超 80% 分区` 只渲染「分区 使用率」，不再把 `df` 整行塞进报告。"""
+    from iims.core.report import render_html
+    from iims_server.executor import collect_hosts_for_report
+
+    conn, project = host_db
+    _add_host(conn, project.slug, "10.0.0.4")
+    _put_metrics(
+        conn, project.slug, "10.0.0.4",
+        {"over_80_partitions": "/dev/sdb1 40G 36G 2G 91% /data"},
+        at="2026-09-18T09:00:00+08:00",
+    )
+
+    html = render_html(_empty_http_report(), None, hosts=collect_hosts_for_report(project.slug, conn))
+
+    assert "/dev/sdb1 91%" in html
+    assert "40G" not in html and "36G" not in html, "df 整行仍然漏进报告"
+
+
+def test_host_card_shows_the_verdict_reason(host_db):
+    """卡头写出容量命中的**原因**（`host_verdict().detail`），结论仍是现算、不落库。"""
+    from iims.core.report import render_html
+    from iims_server.executor import collect_hosts_for_report
+
+    conn, project = host_db
+    _add_host(conn, project.slug, "10.0.0.5")
+    _put_metrics(
+        conn, project.slug, "10.0.0.5",
+        {"memory_usage": 86.0, "partition_usage": "/ 58%"},
+        at="2026-09-18T09:00:00+08:00",
+    )
+
+    html = render_html(_empty_http_report(), None, hosts=collect_hosts_for_report(project.slug, conn))
+
+    assert '<div class="host-note">内存 86% ≥ 80%</div>' in html
+    assert "/ 58%" in html, "分区使用率没渲染"
+
+
+def test_host_card_layout_covers_every_collected_metric():
+    """卡片布局清单（短指标排布 + 整行长清单）**恰好**覆盖 `_HOST_COLUMNS` 的全部 key。
+
+    `_HOST_COLUMNS` 已经钉住"与服务端采集清单不许漂移"；这条再钉住"每个采集到的指标
+    都真的会出现在卡片里、且只出现一次"——少一个就是报告缺数据，多一个就是渲染重复。
+    """
+    from iims.core.report import _HOST_CARD_ROWS, _HOST_CARD_WIDE, _HOST_COLUMNS
+
+    keys = [key for row in _HOST_CARD_ROWS for key in row] + list(_HOST_CARD_WIDE)
+    assert len(keys) == len(set(keys)), f"卡片布局里有重复指标：{keys}"
+    assert set(keys) == {name for name, _label in _HOST_COLUMNS}
 
 
 def test_hosts_param_is_optional_and_backward_compatible(host_db):

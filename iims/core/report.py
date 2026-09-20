@@ -6,12 +6,20 @@ import re
 from datetime import datetime
 from html import escape
 from pathlib import Path
+from typing import Any
 
 from iims import version_string
 
 from .config import DB_DORIS_SLOW_SQL_LOOKBACK_DAYS, REPORTS_DIR
 from .db_models import KIND_LABELS, DbInspectionReport
-from .host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_verdict
+from .host_thresholds import (
+    KIND_BAD,
+    KIND_UNKNOWN,
+    KIND_WATCH,
+    HostVerdict,
+    host_verdict,
+    parse_partition_lines,
+)
 from .models import InspectionReport, app_of, system_of
 from .slow_sql_format import (
     format_count,
@@ -181,6 +189,38 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
 .badge-fail { background: #fbe3e1; color: #b4232a; }
 .badge-warn { background: #fbf0d3; color: #8a6314; }
 
+/* —— 主机卡片（一台一张） ——
+   14 个指标 + 主机/环境/结论共 17 列，做成宽表实测 1670px，而正文只有 960px 且
+   `main{overflow:hidden}` 会把右半边**直接裁掉**；多行清单还会把单行撑到 900px 以上。
+   卡片把宽度锁在容器内（`table-layout: fixed` 的 14% + 36% 两列组），长清单在
+   渲染层就折成「前 N 项 + 等 N 项」，行高因此**有界**。 */
+.host-cards { margin: 0 0 6px; }
+.host-card {
+  border: 1px solid #e4dfd4; border-left: 4px solid #cfc8b8; border-radius: 8px;
+  background: #fdfcf9; padding: 12px 16px 8px; margin: 0 0 12px;
+}
+.host-card.host-ok { border-left-color: #1f7a4d; }
+.host-card.host-warn { border-left-color: #a8761b; background: #fdfaf2; }
+.host-card.host-fail { border-left-color: #b4232a; background: #fcf7f6; }
+.host-head { padding-bottom: 8px; margin-bottom: 6px; border-bottom: 1px solid #ece7dd; }
+.host-ip { margin-right: 12px; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 15px; font-weight: 700; color: #1b2430; }
+.host-env { margin-right: 10px; font-size: 12.5px; color: #8b939c; }
+/* 容量命中说明：直接写清"为什么是预警"（结论仍是现算，不落库） */
+.host-note { margin: 6px 0 8px; font-size: 12.5px; color: #8a6314; }
+.host-card.host-fail .host-note { color: #b4232a; }
+.host-metrics { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.host-metrics th {
+  width: 14%; padding: 5px 8px 5px 0; border: 0; text-align: left; vertical-align: top;
+  font-size: 12.5px; font-weight: 600; letter-spacing: .5px; color: #8b939c; white-space: nowrap;
+}
+.host-metrics td {
+  width: 36%; padding: 5px 14px 5px 0; border: 0; vertical-align: top;
+  font-size: 13px; color: #26303b; word-break: break-word;
+}
+.host-metrics tr.hm-wide td { width: 86%; }
+.host-metrics .hm-more { color: #8b939c; font-size: 12px; }
+.host-metrics .hm-empty { color: #b9c0c8; }
+
 /* —— 明细 / 空态 —— */
 .detail { margin: 10px 0; padding: 14px 18px; background: #fcfaf6; border: 1px solid #ece7dd; border-left: 4px solid #b4232a; border-radius: 6px; }
 .detail.warn-block { border-left-color: #a8761b; }
@@ -199,6 +239,11 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
   .masthead, .body { padding-left: 20px; padding-right: 20px; }
   .mast-right { text-align: left; }
   .seal-box { margin-top: 12px; }
+  /* 窄屏把「标签 + 值」竖排成一组，免得两列组挤成一行**（仅浏览器生效，Qt 忽略） */
+  .host-metrics, .host-metrics tbody, .host-metrics tr, .host-metrics th, .host-metrics td { display: block; width: auto; }
+  .host-metrics tr.hm-wide td { width: auto; }
+  .host-metrics th { padding: 5px 0 0; }
+  .host-metrics td { padding: 0 0 6px; }
 }
 @media print {
   body { background: #ffffff; padding: 0; }
@@ -279,37 +324,192 @@ _HOST_COLUMNS: tuple[tuple[str, str], ...] = (
 )
 #: 数值指标的展示小数位（容量类要多给一位；其余用 `%g`）。
 _HOST_CAPACITY_DECIMALS = {"memory_capacity_gb": 1, "disk_capacity_tb": 2}
+#: 指标 key → 中文表头（从 `_HOST_COLUMNS` 派生，标签只有一处定义）。
+_HOST_LABEL = {name: label for name, label in _HOST_COLUMNS}
+
+#: 卡片里「短指标」的排布：每行 **2 组「标签 + 值」**（对应 CSS 的 14% + 36% 两列组）。
+#: 与 `_HOST_CARD_WIDE` 一起必须**恰好覆盖** `_HOST_COLUMNS` 的全部 key（有守卫用例），
+#: 顺序即卡片里的阅读顺序（先短指标、后整行的长清单）。
+_HOST_CARD_ROWS: tuple[tuple[str, ...], ...] = (
+    ("system_type", "kernel_version"),
+    ("cpu_cores", "cpu_loadavg"),
+    ("memory_capacity_gb", "memory_usage"),
+    ("disk_capacity_tb", "disk_usage"),
+    ("cpu_usage", "inode_usage"),
+)
+#: 单独占整行的长文本指标（分区清单 / 应用清单 / 未开机自启）。
+_HOST_CARD_WIDE: tuple[str, ...] = (
+    "partition_usage",
+    "over_80_partitions",
+    "autostart_missing",
+    "deployed_apps",
+)
+#: 长清单在卡片里最多展示几项，其余折成「等 N 项」——**全文永远在 `title` 里**。
+_HOST_LIST_PREVIEW = 5
+#: `df` 行清单（按「分区 使用率」展示，不再是 df 整行）。
+_HOST_PARTITION_KEYS = frozenset({"partition_usage", "over_80_partitions"})
+#: systemd 单元名的后缀：逐个列出来是纯噪声，展示时去掉（`title` 里保留原文）。
+_SERVICE_SUFFIX = ".service"
+#: 拿不到指标时的占位（绝不用 0 / 假值冒充，AGENTS.md §4 第 3 条）。
+_HOST_EMPTY = '<span class="hm-empty">-</span>'
+#: 结论 kind → 徽标文案。
+_HOST_CONCLUSION = {"ok": "正常", "warn": "预警", "fail": "未采集"}
 
 
-def _host_row_class(host: dict) -> str:
-    """主机行样式类：容量命中 → warn（黄）；没采到指标 → fail（红）；否则 ok。
+def _host_kind_class(kind: str) -> str:
+    """结论 kind → 样式类：容量命中（watch/bad）→ warn；没采到 → fail；否则 ok。
 
     **与 HTTP/DB 同一条口径**：容量预警不改变"这台主机活着"的事实，只是黄色标记
     （AGENTS.md §4 第 1 条）。红只留给"压根没采到"。
-    判据来自 `host_thresholds.host_verdict`——**现算**，不读任何落库的派生字段
-    （`over_threshold` 已不再产出）。
     """
-    kind = host_verdict(host.get("summary")).kind
     if kind == KIND_UNKNOWN:
         return "fail"
     return "warn" if kind in (KIND_WATCH, KIND_BAD) else "ok"
 
 
+def _host_row_class(host: dict) -> str:
+    """主机结论样式类；判据来自 `host_thresholds.host_verdict`——**现算**，不读落库派生字段。"""
+    return _host_kind_class(host_verdict(host.get("summary")).kind)
+
+
 def _host_value(host: dict, key: str) -> str:
-    """一个主机指标的展示文本；拿不到显示 ``-``（绝不用 0 冒充，AGENTS.md §4 第 3 条）。"""
+    """一个**单值**主机指标的展示文本；拿不到显示 ``-``（绝不用 0 冒充，AGENTS.md §4 第 3 条）。"""
     value = (host.get("summary") or {}).get(key)
     if value is None or value == "":
-        return "-"
+        return _HOST_EMPTY
     if key in _HOST_CAPACITY_DECIMALS and isinstance(value, (int, float)):
-        return f"{value:.{_HOST_CAPACITY_DECIMALS[key]}f}"
+        # 容量去掉无意义的尾零：`0.20 TB` → `0.2 TB`（精度上限仍是 1/2 位）。
+        text = f"{value:.{_HOST_CAPACITY_DECIMALS[key]}f}".rstrip("0").rstrip(".")
+        return escape(text or "0")
     if isinstance(value, (int, float)):
-        return f"{value:g}"
-    # 列表类文本（分区 / 已部署应用）：元数据里的换行在表格里换成 `<br>`
-    return "<br>".join(escape(line.strip()) for line in str(value).splitlines() if line.strip()) or "-"
+        return escape(f"{value:g}")
+    return escape(" ".join(str(value).split())) or _HOST_EMPTY
+
+
+def _host_list_text(value: Any, *, strip_service: bool = False) -> tuple[str, str]:
+    """多行清单 → ``(展示片段, 悬停全文)``：最多 ``_HOST_LIST_PREVIEW`` 项 + 「等 N 项」。
+
+    长清单是**行高被撑爆**的根因（35 个 running 服务 = 35 行），所以折叠发生在渲染层，
+    且折叠**不丢信息**——全文进 `title`（原生属性，沙箱 iframe 里也无需脚本）。
+    """
+    items = [line.strip() for line in str(value or "").splitlines() if line.strip()]
+    if not items:
+        return _HOST_EMPTY, ""
+    display = items
+    if strip_service:
+        display = [
+            item[: -len(_SERVICE_SUFFIX)] if item.endswith(_SERVICE_SUFFIX) else item
+            for item in items
+        ]
+    shown = "、".join(escape(item) for item in display[:_HOST_LIST_PREVIEW])
+    if len(items) > _HOST_LIST_PREVIEW:
+        shown += f'<span class="hm-more"> 等 {len(items)} 项</span>'
+    # 悬停全文用**原始**单元名（正文去后缀只是省地方，原文不丢）
+    return shown, "\n".join(items)
+
+
+def _host_partition_text(value: Any) -> tuple[str, str]:
+    """``df`` 行清单 → ``(展示片段, 悬停全文)``：只留「分区 使用率」。
+
+    解析走 ``host_thresholds.parse_partition_lines``——**与结论层同一份实现**；
+    读不懂的行**如实计数**、绝不猜值。悬停全文也是**规范化后的**清单（`df` 整行里的
+    容量列是纯噪声）；只有真有读不懂的行时才把原始输出附在全文末尾。
+    """
+    raw = str(value or "").strip()
+    usages, malformed = parse_partition_lines(raw)
+    shown = " · ".join(
+        f"{escape(usage.partition)} {usage.percent:g}%" for usage in usages[:_HOST_LIST_PREVIEW]
+    )
+    if len(usages) > _HOST_LIST_PREVIEW:
+        shown += f'<span class="hm-more"> 等 {len(usages)} 个分区</span>'
+    if malformed:
+        shown += f'<span class="hm-more">（另有 {malformed} 行无法解析）</span>'
+    # 悬停全文用**规范化后的**分区清单（`df` 整行里的容量列是纯噪声）；
+    # 只有在真有读不懂的行时才把原始输出附上——计数进正文，原文不丢。
+    full = "\n".join(f"{usage.partition} {usage.percent:g}%" for usage in usages)
+    if malformed:
+        full = f"{full}\n\n原始输出：\n{raw}" if full else raw
+    return (shown or _HOST_EMPTY), full
+
+
+def _host_metric_cells(host: dict, key: str) -> str:
+    """短指标的一组「标签 + 值」。"""
+    return f"<th>{escape(_HOST_LABEL[key])}</th><td>{_host_value(host, key)}</td>"
+
+
+def _host_wide_value(host: dict, key: str) -> str:
+    """整行长清单的单元格内容：折叠后的片段 + 全文 `title`。"""
+    value = (host.get("summary") or {}).get(key)
+    if key in _HOST_PARTITION_KEYS:
+        shown, full = _host_partition_text(value)
+    else:
+        shown, full = _host_list_text(value, strip_service=True)
+    if not full:
+        return shown
+    return f'<span title="{escape(full, quote=True)}">{shown}</span>'
+
+
+def _host_card(host: dict, verdict: HostVerdict) -> str:
+    """一台主机的卡片：卡头（IP / 环境 / 结论徽标）+ 容量命中说明 + 指标网格。"""
+    cls = _host_kind_class(verdict.kind)
+    detail = verdict.detail.strip()
+    if detail:
+        note = f'<div class="host-note">{escape(detail)}</div>'
+    elif cls == "fail":
+        note = '<div class="host-note">本轮未采集到指标</div>'
+    else:
+        note = ""
+    cells = [
+        "<tr>" + "".join(_host_metric_cells(host, key) for key in keys) + "</tr>"
+        for keys in _HOST_CARD_ROWS
+    ]
+    cells += [
+        f'<tr class="hm-wide"><th>{escape(_HOST_LABEL[key])}</th>'
+        f'<td colspan="3">{_host_wide_value(host, key)}</td></tr>'
+        for key in _HOST_CARD_WIDE
+    ]
+    return (
+        f'<section class="host-card host-{cls}">'
+        '<div class="host-head">'
+        f'<span class="host-ip">{escape(str(host.get("ip") or "-"))}</span>'
+        f'<span class="host-env">{escape(str(host.get("environment") or "-"))}</span>'
+        f'<span class="badge badge-{cls}">{_HOST_CONCLUSION[cls]}</span>'
+        "</div>"
+        f"{note}"
+        f'<table class="host-metrics"><tbody>{"".join(cells)}</tbody></table>'
+        "</section>"
+    )
+
+
+def _host_counts(members: list[tuple[dict, HostVerdict]]) -> tuple[int, int, int]:
+    """一组主机的 ``(正常, 异常, 预警)`` 台数。"""
+    counts = {"ok": 0, "warn": 0, "fail": 0}
+    for _host, verdict in members:
+        counts[_host_kind_class(verdict.kind)] += 1
+    return counts["ok"], counts["fail"], counts["warn"]
+
+
+def _host_summary_row(
+    label: str, members: list[tuple[dict, HostVerdict]], *, total_row: bool = False
+) -> str:
+    """汇总表的一行（合计行用 `row-total`，其余按该组最重结论配色）。"""
+    ok, fail, warn = _host_counts(members)
+    if total_row:
+        row_cls = "row-total"
+    else:
+        row_cls = "row-fail" if fail else ("row-warn" if warn else "row-ok")
+    return (
+        f'<tr class="{row_cls}"><td>{escape(label)}</td>'
+        f"<td>{len(members)}</td><td>{ok}</td><td>{fail}</td><td>{warn}</td></tr>"
+    )
 
 
 def _host_section(hosts: dict) -> list[str]:
-    """报告的主机分区：**按主机类型分组** + `grid` 表格 + 徽标结论（与 HTTP 报告同款样式）。
+    """报告的主机分区：**按主机类型分组** + 每台一张**卡片**（指标网格 + 徽标结论）。
+
+    为什么不是宽表：14 个指标 + 主机/环境/结论共 17 列，实测 1670px 宽，而正文容器只有
+    960px——`main{overflow:hidden}` 会把右半边（分区 / 未自启 / 应用）**直接裁掉**；
+    多行清单又把单行撑到 900px 以上。卡片把宽度锁在容器内、长清单折叠，行高因此有界。
 
     数据形状见 ``iims_server/executor.collect_hosts_for_report``：主机是**已启用的全量**
     （停用主机不纳入巡检范围），没采到指标的台照实显示"未采集"。
@@ -323,59 +523,35 @@ def _host_section(hosts: dict) -> list[str]:
         parts.append('<p class="section-empty">本次巡检没有已启用的主机。</p>')
         return parts
 
-    groups: dict[str, list[dict]] = {}
-    for host in rows:
-        groups.setdefault(str(host.get("type") or "未知"), []).append(host)
+    # 结论**只算一次**（`host_verdict` 是纯函数）：汇总表、卡片配色与卡片里的命中说明共用。
+    judged: list[tuple[dict, HostVerdict]] = [
+        (host, host_verdict(host.get("summary"))) for host in rows
+    ]
+    groups: dict[str, list[tuple[dict, HostVerdict]]] = {}
+    for host, verdict in judged:
+        groups.setdefault(str(host.get("type") or "未知"), []).append((host, verdict))
 
-    total = len(rows)
-    ok = sum(1 for h in rows if _host_row_class(h) == "ok")
-    warn = sum(1 for h in rows if _host_row_class(h) == "warn")
-    fail = sum(1 for h in rows if _host_row_class(h) == "fail")
     parts.append(
         '<table class="grid summary"><thead><tr>'
         "<th>主机类型</th><th>台数</th><th>正常</th><th>异常</th><th>预警</th>"
         "</tr></thead><tbody>"
     )
-    for type_name, type_hosts in groups.items():
-        t_ok = sum(1 for h in type_hosts if _host_row_class(h) == "ok")
-        t_warn = sum(1 for h in type_hosts if _host_row_class(h) == "warn")
-        t_fail = sum(1 for h in type_hosts if _host_row_class(h) == "fail")
-        row_cls = "row-fail" if t_fail else ("row-warn" if t_warn else "row-ok")
-        parts.append(
-            f'<tr class="{row_cls}"><td>{escape(type_name)}</td>'
-            f"<td>{len(type_hosts)}</td><td>{t_ok}</td><td>{t_fail}</td><td>{t_warn}</td></tr>"
-        )
+    for type_name, members in groups.items():
+        parts.append(_host_summary_row(type_name, members))
     if len(groups) > 1:
-        parts.append(
-            '<tr class="row-total"><td>合计</td>'
-            f"<td>{total}</td><td>{ok}</td><td>{fail}</td><td>{warn}</td></tr>"
-        )
+        parts.append(_host_summary_row("合计", judged, total_row=True))
     parts.append("</tbody></table>")
 
-    header = "<th>主机</th><th>环境</th><th>结论</th>" + "".join(
-        f"<th>{escape(label)}</th>" for _, label in _HOST_COLUMNS
-    )
-    for type_name, type_hosts in groups.items():
-        t_ok = sum(1 for h in type_hosts if _host_row_class(h) == "ok")
-        t_warn = sum(1 for h in type_hosts if _host_row_class(h) == "warn")
-        t_fail = sum(1 for h in type_hosts if _host_row_class(h) == "fail")
+    for type_name, members in groups.items():
+        t_ok, t_fail, t_warn = _host_counts(members)
         parts.append(
             f'<h3 class="sys-title">{escape(type_name)}'
-            f'<span class="sys-stats">共 {len(type_hosts)} 台 · 正常 {t_ok} · '
+            f'<span class="sys-stats">共 {len(members)} 台 · 正常 {t_ok} · '
             f"异常 {t_fail} · 预警 {t_warn}</span></h3>"
         )
-        parts.append(f'<table class="grid"><thead><tr>{header}</tr></thead><tbody>')
-        for host in type_hosts:
-            cls = _host_row_class(host)
-            conclusion = {"ok": "正常", "warn": "预警", "fail": "未采集"}[cls]
-            parts.append(f'<tr class="row-{cls}">')
-            parts.append(f'<td class="mono">{escape(str(host.get("ip") or "-"))}</td>')
-            parts.append(f'<td>{escape(str(host.get("environment") or "-"))}</td>')
-            parts.append(f'<td><span class="badge badge-{cls}">{conclusion}</span></td>')
-            for key, _label in _HOST_COLUMNS:
-                parts.append(f"<td>{_host_value(host, key)}</td>")
-            parts.append("</tr>")
-        parts.append("</tbody></table>")
+        parts.append('<div class="host-cards">')
+        parts.extend(_host_card(host, verdict) for host, verdict in members)
+        parts.append("</div>")
     return parts
 
 

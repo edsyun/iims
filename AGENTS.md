@@ -207,8 +207,13 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
    `db_items`，关键字传参）并返回 `RunResults`（`http` / `db` 两份结果 + `fail_count` 合计），
    主机指标另由 `collect_hosts_for_report` 采集。`inspection_run.kind` **只决定报告的"主视图"**，
    不再决定"跑哪个引擎"——早先按 `kind` 只跑一个引擎，于是点一键巡检**根本不碰数据库实例**
-   （数据库卡片永远显示"还没有记录"）；主机分区**按 HTTP 报告的样式**渲染
-   （按主机类型分组 + `grid` 表 + `badge` 结论 + `row-ok/warn/fail`，14 个指标各一列）。
+   （数据库卡片永远显示"还没有记录"）；主机分区**按主机类型分组 + 每台一张卡片**渲染
+   （顶部仍复用 `grid` 汇总表 + `badge` 结论；明细是卡片里的指标网格，14 个指标一个不少）。
+   **不要再改回 17 列宽表**：实测 1670px 宽而正文只有 960px、`main{overflow:hidden}` 会把
+   右半边（分区 / 未自启 / 应用）直接裁掉；多行清单还会把单行撑到 900px 以上。卡片把宽度锁在
+   容器内，长清单（分区 / 应用 / 未自启）在渲染层折成「前 5 项 + 等 N 项」、全文进 `title`，
+   行高因此有界；卡片布局清单（`_HOST_CARD_ROWS` + `_HOST_CARD_WIDE`）必须与 `_HOST_COLUMNS`
+   的 key 集合完全一致（有守卫用例）。
    主机采集失败（凭据坏 / SSH 不通）**单向降级**：整轮结论不受影响，报告里以一句
    "主机指标未采集：<原因>"如实说明。渲染入口 `core.report.render_html(..., hosts=...)`，
    数据由 `iims_server.executor.collect_hosts_for_report()` 组装（`hosts=None` 时输出与旧版逐字一致）。SSH 凭据是
