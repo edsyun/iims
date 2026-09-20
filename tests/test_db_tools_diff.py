@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from iims_server.db_tools.diff import IgnoreOptions, diff_snapshots
 from iims_server.db_tools.models import Column, ForeignKey, Index, IndexPart, Snapshot, Table
 
@@ -96,3 +98,59 @@ def test_snapshot_notes_are_merged_and_deduplicated():
         snapshot(tables=[table()], notes=["该实例不支持生成列对比", "该实例不支持函数索引"]),
     )
     assert result.notes == ("该实例不支持生成列对比", "该实例不支持函数索引")
+
+
+def test_changed_only_contains_tables_with_generated_changes():
+    """核心不变量的 diff 侧半边：`changed` 里**不许**出现没有可生成差异的表。
+
+    这条同时钉住 `TableDiff.has_generated_changes`：Task 5/6 新增差异类别时忘了在
+    那个属性里登记，这里会红——否则症状是"页面列了、脚本没有"。
+    """
+    result = diff_snapshots(snapshot(tables=[table()]), snapshot(tables=[table()]))
+    assert all(item.has_generated_changes for item in result.changed)
+    assert result.changed == ()
+
+
+def test_counts_and_containers_agree_and_keys_are_fixed():
+    """`counts` 六个键**一个不多一个不少**，且与容器长度一致（页面概览直接吃这些数字）。
+
+    `tables_scanned` 是**源表数**（源有 `a` 与 `gone` 两张）：`a` 有差异进 changed、
+    `gone` 进 only_in_source，所以这里恰好 = `len(changed) + len(only_in_source)`；
+    没有"两边都有、但只有 manual 差异"的表参与这个等式。
+    """
+    result = diff_snapshots(
+        snapshot(tables=[table("a"), table("gone")]),
+        snapshot(tables=[table("a", engine="MyISAM"), table("extra")]),
+    )
+    assert set(result.counts) == {
+        "tables_scanned", "tables_changed", "tables_created",
+        "tables_only_in_target", "manual", "ignored",
+    }
+    assert result.counts["tables_scanned"] == 2
+    assert result.counts["tables_created"] == 1
+    assert result.counts["tables_changed"] == len(result.changed)
+    assert result.counts["tables_scanned"] == len(result.changed) + len(result.only_in_source)
+    assert result.counts["tables_created"] == len(result.only_in_source)
+    assert result.counts["tables_only_in_target"] == len(result.only_in_target)
+    assert result.counts["manual"] == len(result.manual)
+    assert result.counts["ignored"] == len(result.ignored)
+
+
+def test_partitioned_difference_is_manual():
+    """`partitioned` 不同 ⇒ manual，且**不改 changed**（这条分支原本零用例覆盖）。"""
+    result = diff_snapshots(
+        snapshot(tables=[table(partitioned=True)]),
+        snapshot(tables=[table(partitioned=False)]),
+    )
+    assert result.changed == ()
+    assert [(item.table, item.kind) for item in result.manual] == [("t_order", "partition")]
+
+
+def test_schema_diff_is_deliberately_unhashable():
+    """`SchemaDiff` 刻意不可哈希（spec §5.2）——`isinstance` 就该是 False，不是"调用才炸"。"""
+    from collections.abc import Hashable
+
+    result = diff_snapshots(snapshot(tables=[table()]), snapshot(tables=[table()]))
+    assert not isinstance(result, Hashable)
+    with pytest.raises(TypeError):
+        hash(result)

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .models import ForeignKey, Index, IndexPart, Snapshot, Table
+from .models import Column, ForeignKey, Index, IndexPart, Snapshot, Table
 
 __all__ = [
     "ColumnDiff",
@@ -91,6 +91,16 @@ class TableDiff:
     index_diffs: tuple[IndexDiff, ...] = ()
     fk_diffs: tuple[FkDiff, ...] = ()
 
+    @property
+    def has_generated_changes(self) -> bool:
+        """有没有需要生成 SQL 的差异（= 这张表该进 ``changed``）。
+
+        **新增差异类别必须在这里登记**——漏登记 = 该表被静默丢出 ``changed``，
+        页面看不到、脚本也不生成。`tests/test_db_tools_diff.py` 有一条不变量用例钉着它。
+        """
+        return bool(self.option_changes or self.column_diffs
+                    or self.index_diffs or self.fk_diffs)
+
 
 @dataclass(frozen=True)
 class ManualItem:
@@ -124,17 +134,35 @@ class SchemaDiff:
     notes: tuple[str, ...]
     counts: dict[str, int]
 
+    #: `counts` 是 dict ⇒ 本类型**刻意不可哈希**（spec §5.2）：只有 `Snapshot` 需要值语义
+    #: 与可哈希。显式置 None，免得看着能哈希、`hash()` 才炸。
+    __hash__ = None            # type: ignore[assignment]
+
 
 # ---------- 值 → 可显示文本 ----------
 
 
-def _text(value) -> str | None:
-    """把快照里的值转成可显示文本；``None`` 保持 ``None``（页面渲染成「无」）。"""
+def _render(value, field: str) -> str | None:
+    """把比较值渲染成**展示文本**；``None`` 保持 ``None``。
+
+    ⚠️ **判等绝不走这里**：判等用结构化的原值（见 `_route_changes`）。若拿展示文本判等，
+    将来任何一次"为了好看"的格式调整（大小写、空白、单位、i18n）都会**静默改变差异判定**，
+    而这种故障排查起来极贵。展示与判等必须同源但不同路。
+    """
     if value is None:
         return None
     if isinstance(value, bool):
         return "是" if value else "否"
+    if isinstance(value, tuple):
+        return "、".join(
+            _part_text(item) if isinstance(item, IndexPart) else str(item) for item in value
+        ) or None
     return str(value)
+
+
+def _plain(value) -> str:
+    """给人看的**纯文本**（`detail` 文案用）：`None` → 「无」，绝不漏出英文 `None`。"""
+    return "无" if value is None else str(value)
 
 
 def _part_text(part: IndexPart) -> str:
@@ -146,8 +174,24 @@ def _part_text(part: IndexPart) -> str:
     return text
 
 
-def _table_text(table: Table, field: str) -> str | None:
-    return _text(getattr(table, field))
+def _table_value(table: Table, field: str):
+    return getattr(table, field)
+
+
+def _column_value(column: Column, field: str):
+    # `extra` 的归一**只在模型层**（`Column.extra_normalized`）：MySQL 8 的 DEFAULT_GENERATED
+    # 是内部标记，5.7 的同一列没有它（见 models.py 与《实施回修·回修 4》）。
+    if field == "extra":
+        return column.extra_normalized
+    return getattr(column, field)
+
+
+def _index_value(index: Index, field: str):
+    return getattr(index, field)
+
+
+def _fk_value(fk: ForeignKey, field: str):
+    return getattr(fk, field)
 
 
 def _is_ignored(field: str, ignore: IgnoreOptions) -> bool:
@@ -156,28 +200,43 @@ def _is_ignored(field: str, ignore: IgnoreOptions) -> bool:
     return bool(switch) and bool(getattr(ignore, switch))
 
 
-def _table_option_changes(source: Table, target: Table, ignore: IgnoreOptions):
-    """返回 ``(option_changes, ignored)``：逐字段比较，被开关命中的进 ignored。"""
+def _route_changes(value_of, source, target, fields, ignore: IgnoreOptions, *,
+                   table: str, where: str):
+    """把 ``fields`` 里的逐字段差异分流——**核心不变量的唯一执行点**。
+
+    相等 → 丢弃；命中忽略开关 → ``ignored``（**仍然可见**）；其余 → ``changes``（会生成 SQL）。
+    `value_of(obj, field)` 返回**结构化原值**（判等用），`_render` 负责展示文本。
+    索引/外键的字段目前都不在 `_IGNORABLE` 里，忽略分支不会命中；保留它是为了
+    "开关是字段级"这条在将来给它们新增字段时自动成立——否则会静默不遵守开关。
+    """
     changes: list[FieldChange] = []
     ignored: list[IgnoredItem] = []
-    for field in _TABLE_FIELDS:
-        left = _table_text(source, field)
-        right = _table_text(target, field)
+    for field in fields:
+        left = value_of(source, field)
+        right = value_of(target, field)
         if left == right:
             continue
+        source_text = _render(left, field)
+        target_text = _render(right, field)
         if _is_ignored(field, ignore):
-            ignored.append(IgnoredItem(table=source.name, where="表选项", field=field,
-                                       source=left, target=right))
+            ignored.append(IgnoredItem(table=table, where=where, field=field,
+                                       source=source_text, target=target_text))
             continue
-        changes.append(FieldChange(field=field, source=left, target=right))
+        changes.append(FieldChange(field=field, source=source_text, target=target_text))
     return changes, ignored
 
 
-def _diff_table(source: Table, target: Table, ignore: IgnoreOptions):
-    """返回 ``(TableDiff | None, ignored, manual)``。
+def _table_option_changes(source: Table, target: Table, ignore: IgnoreOptions):
+    """返回 ``(option_changes, ignored)``。"""
+    return _route_changes(_table_value, source, target, _TABLE_FIELDS, ignore,
+                          table=source.name, where="表选项")
 
-    ``TableDiff`` 为 ``None`` = 这张表除了 manual/ignored 之外没有需要生成 SQL 的差异
-    （调用方据此决定要不要放进 ``changed``）。
+
+def _diff_table(source: Table, target: Table, ignore: IgnoreOptions):
+    """返回 ``(TableDiff, ignored, manual)``。
+
+    永远返回 ``TableDiff``（哪怕一条可生成的差异都没有）："这张表算不算数"由
+    ``TableDiff.has_generated_changes`` 单点判定，不再由本函数用 ``None`` 哨兵表达。
     """
     option_changes, ignored = _table_option_changes(source, target, ignore)
     manual: list[ManualItem] = []
@@ -190,8 +249,6 @@ def _diff_table(source: Table, target: Table, ignore: IgnoreOptions):
         manual.append(ManualItem(table=source.name, kind="column_order",
                                  detail="列的次序与基准库不同（改列序需重建表）"))
 
-    if not option_changes:
-        return None, ignored, manual
     return TableDiff(name=source.name, option_changes=tuple(option_changes)), ignored, manual
 
 
@@ -229,7 +286,7 @@ def diff_snapshots(
         table_diff, table_ignored, table_manual = _diff_table(table, other, options)
         ignored.extend(table_ignored)
         manual.extend(table_manual)
-        if table_diff is not None:
+        if table_diff.has_generated_changes:
             changed.append(table_diff)
 
     for name in only_in_target:
@@ -240,9 +297,9 @@ def diff_snapshots(
             or source.default_charset != target.default_charset):
         manual.append(ManualItem(
             table="", kind="database_default",
-            detail=(f"库默认字符集/排序规则不同：{_text(source.default_charset)}/"
-                    f"{_text(source.default_collation)} → "
-                    f"{_text(target.default_charset)}/{_text(target.default_collation)}"),
+            detail=(f"库默认字符集/排序规则不同：{_plain(source.default_charset)}/"
+                    f"{_plain(source.default_collation)} → "
+                    f"{_plain(target.default_charset)}/{_plain(target.default_collation)}"),
         ))
 
     counts = {
