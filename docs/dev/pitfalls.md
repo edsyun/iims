@@ -7,8 +7,8 @@
 | 坑 | 后果 | 正确做法 |
 | --- | --- | --- |
 | 直接跑 `pytest` / 改 `smoke_ui.py` 却不重定向数据目录 | 污染真实 `~/Documents/巡检报告` 与用户配置 | 重定向 `config.DATA_DIR` + `REPORTS_DIR` + `db_config.DATA_DIR`（+ `report.REPORTS_DIR`）；项目化后还要复位 `config.ACTIVE_PROJECT`（见 §6） |
-| 按位置索引读 `SHOW xxx` 结果（`row[index]`） | 遇到字典行静默算错（历史缺陷：`_alive_counts`） | 用 `db_checkers._row_field` / `_row_number` 按列名取值 |
-| 顶层 import `pymysql` / `redis` | 未装驱动时连 `import iims.core` 都失败 | 在 `_open_mysql` / `_open_redis` 函数内延迟导入 |
+| 按位置索引读 `SHOW xxx` 结果（`row[index]`） | 遇到字典行静默算错（历史缺陷：`_alive_counts`） | 用 `db_checkers.row_field` / `_row_number` 按列名取值 |
+| 顶层 import `pymysql` / `redis` | 未装驱动时连 `import iims.core` 都失败 | 在 `open_mysql_connection` / `_open_redis` 函数内延迟导入 |
 | 新增展示型指标时顺手加预警阈值 | 偏离设计文档 §7.2 的阈值集合 | 先确认；展示型指标不加阈值 |
 | 把 Doris 与 MySQL 的慢 SQL 数字横比 | 口径不同（窗口 vs 累计、最慢 vs 平均） | 报告与界面都标注了来源，看的时候别忽略 |
 | 拿不到指标时用 `0` 或假值冒充 | 读者把「不可得」当成真实值 | 不输出该 key；展示层用 `slow_sql_format`，**0 → 「-」** |

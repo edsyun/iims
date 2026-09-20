@@ -53,7 +53,7 @@ v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一
    > 别写成 `^\s*(import|from)\s+.*\b(PySide6|PyQt)\b`：会**漏掉** `from iims import ui`，
    > 又会把 `from iims.core import auth  # 供 iims.ui 调用` 这种合法代码误判为违规。
 
-   `pymysql` / `redis` 只在 `_open_mysql` / `_open_redis` 内部 import，失败时抛
+   `pymysql` / `redis` 只在 `open_mysql_connection` / `_open_redis` 内部 import，失败时抛
    `DbDriverMissingError` 并转成中文 `fail`（顶层 import 会让未装驱动的环境连 `import iims.core` 都挂）。
 2. **测试与冒烟绝不连真实数据库、不发真实网络请求**——用
    `check_db_instance(instance, _connect=lambda i: fake_conn)` 注入假连接，或 monkeypatch
@@ -231,7 +231,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
    `default-src 'none'`）：**历史按日报告是磁盘上的任意 HTML**（桌面端拷入/手工丢入），
    这是刻意的安全边界 —— 依赖脚本或外链图片的旧报告在预览里会不完整，出口是"下载后本地打开"。
 7. **行结果可能是字典也可能是元组**（PyMySQL 普通 cursor 返回元组、DictCursor 返回字典）：
-   按列名取值用 `db_checkers._row_field` / `_row_number`，**不要**用 `row[index]`。
+   按列名取值用 `db_checkers.row_field` / `_row_number`，**不要**用 `row[index]`。
 
 ---
 
