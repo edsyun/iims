@@ -645,3 +645,17 @@ Expected: 只剩本来就有的未跟踪目录 `?? docs/exports/`
    直接渲染 `project_detail.html`，模板新增 `schedule` 变量后 `schedule.enabled` 触发 UndefinedError。
    修法：把 `schedule=routes_monitoring.schedule_view(all_scope(), conn, project.slug)` 加进那次 render，
    **用生产那份计算**而不是手搓 dict（手搓的会随视图形状变化而失效）。
+
+## 回修 2（超出计划但必要：浏览器车道补一条真机用例）
+
+计划只写了 HTTP 层（TestClient）用例。实际执行时在 `tests/browser/test_server_projects.py`
+加了一条 `test_schedule_card_saves_and_returns_to_project`：真 Chromium 里勾选 + 填时刻 + 点保存，
+断言落回 `/projects/{slug}?schedule=ok` 且状态回显正确。
+
+理由是**手搓 POST 验不了表单本身**：隐藏域 `next_target`、复选框提交的 `value`、
+`type="time"` 的取值格式这三样只有真浏览器构造的请求才代表用户实际提交的东西
+（浏览器自动化车道存在的意义就是这个，见 `docs/dev/browser-testing.md`）。
+时刻取"当前 + 1 小时"：调度器只在 `fire_at ∈ (now-10min, now]` 时触发，所以该用例
+不可能在 session 内真的起一轮巡检。
+
+跑法：`.venv311/bin/python -m pytest tests/browser/test_server_projects.py -q` → 7 passed。

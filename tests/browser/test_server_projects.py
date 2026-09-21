@@ -15,7 +15,9 @@
 
 from __future__ import annotations
 
+import re
 import uuid
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -62,6 +64,34 @@ def test_detail_has_three_cards_and_one_button(logged_in_page):
         assert label in content, f"详情页缺少「{label}」卡片"
     assert logged_in_page.locator(f'form[action="/projects/{slug}/inspect/http"]').count() == 1
     assert logged_in_page.locator('button:has-text("一键巡检")').count() == 1
+
+
+def test_schedule_card_saves_and_returns_to_project(logged_in_page):
+    """项目页「定时巡检」卡片：真浏览器填表 ⇒ 回**项目页**并提示已保存（不是跳到监控页）。
+
+    真浏览器的价值在**它自己构造的那份表单数据**：隐藏域 `next_target`、复选框的 `value`、
+    `type="time"` 的取值格式——手搓 POST 的用例验不了这三样。
+
+    时刻取"当前 + 1 小时"：调度器只在 `fire_at` 落进 `(now-10min, now]` 时才跑
+    （`scheduler.GRACE`），所以本用例**不可能**在这个 session 里真的触发一轮巡检。
+    本项目也没造任何检查项/主机（浏览器车道的硬约束：绝不连真实目标）。
+    """
+    slug = create_project(logged_in_page, unique("定时巡检"))
+    logged_in_page.goto(f"/projects/{slug}")
+
+    form = logged_in_page.locator(f'form[action="/projects/{slug}/monitoring/schedule"]')
+    assert form.count() == 1, "项目页没有「定时巡检」表单"
+    when = (datetime.now() + timedelta(hours=1)).strftime("%H:%M")
+    form.locator('input[name="schedule_enabled"]').check()
+    form.locator('input[name="schedule_time"]').fill(when)
+    form.locator('button[type="submit"]').click()
+    logged_in_page.wait_for_url(re.compile(r"\?schedule=ok$"))
+
+    content = logged_in_page.content()
+    assert "定时巡检配置已保存" in content
+    # 两个入口是同一份配置：时刻与开关都被真的存下来了（回显在表单上）
+    assert f'value="{when}"' in content
+    assert logged_in_page.locator('input[name="schedule_enabled"]').is_checked()
 
 
 def test_rename_project(logged_in_page):
