@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,25 @@ TEMPLATES_DIR = Path(__file__).parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 #: 版本号只有一个来源（iims/__init__.py），模板里用 {{ version }}
 templates.env.globals["version"] = version_string()
+
+
+def _format_datetime(value: str | None) -> str:
+    """将 ISO 时间文本格式化为 `yyyy-MM-dd HH:mm:ss`。
+
+    服务端存的是带偏移的 ISO 文本（如 ``2024-01-15T10:30:45+08:00``），
+    模板里直接显示可读性差——这个过滤器统一成 ``%Y-%m-%d %H:%M:%S`` 格式。
+    空值或解析失败时返回 ``"—"``。
+    """
+    if not value:
+        return "—"
+    try:
+        dt = datetime.fromisoformat(value)
+        return dt.strftime("%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        return "—"
+
+
+templates.env.filters["format_datetime"] = _format_datetime
 
 
 def render(request: Request, name: str, **context: Any):

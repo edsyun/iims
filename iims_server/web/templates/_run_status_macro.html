@@ -15,7 +15,7 @@
     上次巡检：
     {% if latest.status == 'ok' %}<span class="ok-text">正常</span>
     {% else %}<span class="fail-text">异常</span>{% endif %}
-    · {{ latest.started_at }}
+    · {{ latest.started_at | format_datetime }}
     · 本轮共 {{ run_parts.http + run_parts.db }} 项
     {% if run_parts[kind] == 0 %}<span class="muted">（本轮没有{{ label }}部分）</span>{% endif %}
     {% if latest.report_path %}
@@ -73,7 +73,7 @@
 
   {% if run %}
   <p class="muted">
-    上次巡检：{{ run.started_at }} ·
+    上次巡检：{{ run.started_at | format_datetime }} ·
     主机指标{% if summary.hosts %}成功 {{ summary.ok }} 台{% if summary.warn %} · 预警 {{ summary.warn }} 台{% endif %}{% if summary.never %} · 未采集 {{ summary.never }} 台{% endif %}{% else %}本轮未采集（没有已启用主机，或采集失败见报告）{% endif %}
   </p>
   {% elif summary.hosts %}

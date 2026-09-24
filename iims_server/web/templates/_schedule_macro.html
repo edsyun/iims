@@ -47,10 +47,10 @@
     {% else %}还没跑过{% endif %}
     <br>上次定时巡检：
     {% if schedule.inspect_last_run_at %}
-      <span class="mono">{{ schedule.inspect_last_run_at }}</span>
+      <span class="mono">{{ schedule.inspect_last_run_at | format_datetime }}</span>
       {% if schedule.inspect_last_error %}<br>跳过/失败原因：{{ schedule.inspect_last_error }}{% endif %}
     {% else %}还没跑过{% endif %}
-    {% if schedule.next_run %}<br>下次预计：{{ schedule.next_run.strftime("%Y-%m-%d %H:%M") }}{% endif %}
+    {% if schedule.next_run %}<br>下次预计：{{ schedule.next_run | format_datetime }}{% endif %}
   </p>
 </section>
 {% endmacro %}

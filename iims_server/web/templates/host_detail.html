@@ -16,7 +16,7 @@
       <tr><th>类型</th><td>{{ asset.type }}</td></tr>
       <tr><th>环境</th><td>{{ asset.environment }}</td></tr>
       <tr><th>备注</th><td>{{ asset.notes or '—' }}</td></tr>
-      <tr><th>项目内上次采集</th><td>{{ last_collected }}</td></tr>
+      <tr><th>项目内上次采集</th><td>{{ last_collected | format_datetime }}</td></tr>
     </tbody>
   </table>
   <div class="actions" style="margin-top: 12px;">
@@ -184,7 +184,7 @@
     <tbody>
       {% for row in snapshots %}
       <tr>
-        <td class="mono">{{ row.at }}<br><span class="muted">{{ row.relative }}</span></td>
+        <td class="mono">{{ row.at | format_datetime }}<br><span class="muted">{{ row.relative }}</span></td>
         {% for value in row.numbers %}<td class="mono">{{ value }}</td>{% endfor %}
         <td class="muted">
           {% for name, text in row.texts.items() %}<div class="mono">{{ text }}</div>{% endfor %}

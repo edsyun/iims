@@ -6,7 +6,7 @@
   项目：<span class="mono">{{ run.project_slug }}</span> ·
   类型：{{ 'HTTP 巡检' if run.kind == 'http' else '数据库巡检' }} ·
   发起人：<span class="mono">{{ run.triggered_by }}</span> ·
-  开始：<span class="mono">{{ run.started_at }}</span>
+  开始：<span class="mono">{{ run.started_at | format_datetime }}</span>
 </p>
 
 <section class="card">
@@ -27,7 +27,7 @@
   </div>
 
   {% if run.skip_reason %}<p class="muted">跳过原因：{{ run.skip_reason }}</p>{% endif %}
-  {% if run.finished_at %}<p class="muted">完成时间：{{ run.finished_at }}</p>{% endif %}
+  {% if run.finished_at %}<p class="muted">完成时间：{{ run.finished_at | format_datetime }}</p>{% endif %}
 </section>
 
 {% if run.report_path %}
