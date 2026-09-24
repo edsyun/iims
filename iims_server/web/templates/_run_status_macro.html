@@ -1,0 +1,89 @@
+{# 项目详情页的巡检卡片片段：HTTP 与数据库两条完全同构，只有文案/端点/latest 不同。
+   刻意用 macro 而不是 `{% include %}` + 外层 `{% set %}`：include 的 set 会漏进调用方作用域，
+   两个卡片用同一组变量名时会互相覆盖。 #}
+{# ⚠️ `csrf_token` **必须显式当参数传进来**：`{% from "…" import … %}`（没有 `with context`）
+   导入的宏**看不到调用方的上下文**——宏体里直接写 `{{ csrf_token }}` 会静默渲染成空串，
+   表单提交时拿到 `{"detail":"表单已过期，请刷新页面重试"}`（实测踩到）。 #}
+{% macro inspect_card(kind, label, part_note, latest, run_parts, can_run, csrf_token) %}
+<section class="card">
+  <h2>{{ label }}</h2>
+  <p class="muted">{{ part_note }}</p>
+  {% if latest %}
+  {# 三张卡片都指向**同一轮一键巡检**（一轮 = HTTP + 数据库 + 主机，一份合并报告）。
+     `run_parts` 是那一轮各部分各有多少项 —— 0 说明这一轮没跑该部分（老轮次只跑了 HTTP）。 #}
+  <p class="muted">
+    上次巡检：
+    {% if latest.status == 'ok' %}<span class="ok-text">正常</span>
+    {% else %}<span class="fail-text">异常</span>{% endif %}
+    · {{ latest.started_at | format_datetime }}
+    · 本轮共 {{ run_parts.http + run_parts.db }} 项
+    {% if run_parts[kind] == 0 %}<span class="muted">（本轮没有{{ label }}部分）</span>{% endif %}
+    {% if latest.report_path %}
+    · <a href="/runs/{{ latest.id }}/report/preview" target="_blank" rel="noopener">查看报告</a>
+    {% endif %}
+  </p>
+  {% else %}
+  <p class="muted">该项目还没有巡检记录。</p>
+  {% endif %}
+</section>
+{% endmacro %}
+
+{# 「一键巡检」卡片：**全页唯一的巡检按钮**。一次跑齐 HTTP + 数据库 + 主机三项，
+   产出**一份合并报告**（风格以 HTTP 报告为标准）。三张结果卡片只展示"上次"的结果，
+   不再各带一个按钮——三个按钮提交的是同一个动作，摆在页面上只会让人以为要各点一次。 #}
+{% macro inspect_all_card(endpoint, can_run, csrf_token) %}
+<section class="card">
+  <h2>一键巡检</h2>
+  <p class="muted">
+    一次跑齐 <strong>HTTP 检查项 + 数据库实例 + 主机指标</strong>，产出一份合并报告
+    （停用的检查项 / 实例 / 主机一律跳过）。
+  </p>
+  {% if can_run %}
+  {# ⚠️ **刻意不加 `onsubmit="confirm(...)"`**：一是内联事件处理器里的 JS 字符串是存储型 XSS 的
+     温床（`test_no_template_interpolates_into_inline_js_strings` 形状守卫），二是"只读访客页面上
+     不该出现任何 confirm"由 `test_server_web_projects.py` 的正向断言钉着——启动巡检是**可恢复的
+     只读动作**，为它弹确认框得不偿失。 #}
+  <form method="post" action="{{ endpoint }}" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn primary">一键巡检</button>
+  </form>
+  {% else %}
+  <p class="muted">你在该项目里的角色没有立即巡检权限。</p>
+  {% endif %}
+</section>
+{% endmacro %}
+
+{# 主机巡检卡片：与上面两张巡检卡片同构，但数据源不是 `inspection_run` 而是 `host_metrics`
+   （主机采集是同步编排、没有轮次表；摘要口径见 `routes_projects._host_collect_summary`）。
+   `csrf_token` 同样**必须显式传参**——导入的宏看不到调用方上下文。 #}
+{% macro host_card(detail_href, summary, run, can_collect, csrf_token) %}
+<section class="card">
+  <h2>主机巡检</h2>
+  <p class="muted">
+    一并巡检项目下全部<strong>已启用</strong>主机的 14 个 OS 指标（停用的主机跳过），
+    结果并进**同一份巡检报告**（见上面的「一键巡检」）。
+  </p>
+  {% if can_collect %}
+  <p>
+    <a class="btn" href="{{ detail_href }}">采集详情 / 挑单台采集</a>
+  </p>
+  {% else %}
+  <p class="muted">你在该项目里的角色没有主机采集权限。</p>
+  {% endif %}
+
+  {% if run %}
+  <p class="muted">
+    上次巡检：{{ run.started_at | format_datetime }} ·
+    主机指标{% if summary.hosts %}成功 {{ summary.ok }} 台{% if summary.warn %} · 预警 {{ summary.warn }} 台{% endif %}{% if summary.never %} · 未采集 {{ summary.never }} 台{% endif %}{% else %}本轮未采集（没有已启用主机，或采集失败见报告）{% endif %}
+  </p>
+  {% elif summary.hosts %}
+  <p class="muted">
+    上次采集：{{ summary.latest_at or '—' }} ·
+    成功 {{ summary.ok }} 台{% if summary.short %} · 未能采全 {{ summary.short }} 台{% endif %}
+    {% if summary.never %}· 还没采集过 {{ summary.never }} 台{% endif %}
+  </p>
+  {% else %}
+  <p class="muted">该项目还没有已启用的主机。</p>
+  {% endif %}
+</section>
+{% endmacro %}

@@ -1,0 +1,33 @@
+# Docker 构建上下文忽略列表（减小镜像体积与构建时间）
+#
+# 保留：pyproject.toml、iims/（**含 iims/ui 源码**）、iims_server/
+# 丢弃：测试、脚本、文档、虚拟环境
+#
+# ⚠️ **不能忽略 `iims/ui`**（早期版本忽略了它，`docker build` 必然失败）：
+# `pyproject.toml` 的 `[tool.setuptools] packages` 里声明了 `iims.ui`，而 setuptools 在
+# 元数据阶段会校验"声明的包目录必须存在"，于是 `pip install -e '.[server]'` 直接报
+# `error: package directory 'iims/ui' does not exist`。
+# 它 576 KB 的**惰性源码**进镜像不违反"服务端不含 Qt"这条约束——真正的约束是**依赖**：
+# `.[server]` 不装 PySide6，且 `iims_server` 从不 import `iims.ui`
+# （由 tests/test_server_package.py 的两个 Qt 守卫用例钉住）。
+
+.git
+.gitignore
+.github
+.venv
+.venv311
+.idea
+.vscode
+__pycache__
+*.py[cod]
+.pytest_cache
+*.egg-info
+# dist 是本地构建产物（打包好的 .app、S0 探针 wheels 等），Docker 构建一律不需要。
+# 以前这里要精确排除 `dist/build`、`dist/*.whl.bak` 而放过 `dist/wheels`（离线构建用），
+# 现在离线 wheels 机制已移除，整个 dist 都可以丢。
+dist
+build
+docs
+tests
+scripts
+assets

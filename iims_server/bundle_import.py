@@ -1,0 +1,664 @@
+# iims_server/bundle_import.py
+"""配置包导入适配器（S2 计划 Task 8）：解析 → 预览 → 落库 → `system` 回填 → slug 有条件沿用。
+
+**为什么不直接复用 `core.project_bundle.import_bundle()`**（计划 §0.2 第 9/12 条）：
+
+- 它把结果写进每个项目的 ``targets.json`` / ``db_instances.json``，而服务端的检查项在
+  **表**里（表是唯一权威，服务端既不读也不写那两个文件）；
+- 它的 `classify()` 计数是**读文件**算出来的，服务端目录里没有这些文件，会算出错的合并计数。
+
+但它仍是**冲突语义的预言机**（按 name 合并、同名以包为准、本地独有保留、share 只被非空覆盖、
+overwrite 整组替换）：本模块只做"表口径的等价实现"，并由
+``tests/test_server_bundle_import.py::test_import_matches_core_oracle_for_all_three_modes``
+逐字段比对两种落点。
+
+**唯一的写入口**：项目走 ``dao.projects``（单一写入点），检查项走 ``dao.targets`` /
+``dao.instances`` 的 `replace_all` / `merge_by_name`——本模块**不写任何写 SQL**
+（INSERT/UPDATE/DELETE 全经 DAO），读取只用 ``SELECT``；也不自己推导 ``system``
+（三个 DAO 内部已显式 ``system_of(name)``）。
+
+**审计**：`apply` **不写**审计（Task 5 的决定）：审计行由路由层在落库后插，适配器只返回
+core 的 `ImportReport` 与"服务端自己的备份目录"供页面展示。
+
+**口令**：包里的 ``db_instances[*].password`` 是内存里的明文，读取后**立即**交给
+``instances`` DAO 加密；本模块不把它写进任何预览结构、日志、审计或备份。
+`preview()` 返回的 `Bundle` 是**剥掉凭据的副本**（见 `_without_secrets`）——core 的解析结果
+里带着内存明文，而"预览结构里不放明文"是硬边界。
+
+**备份**：`overwrite` / `merge` 命中已有项目时，把受影响项目的**现有行快照**写到
+``<IIMS_DATA_DIR>/backups/<时间戳>/<slug>.json``（服务端自己的备份，不是 core 的文件备份），
+路径经 `ImportReport.backup_dir` 返回。快照里只有密文列，没有明文。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+from dataclasses import dataclass, replace
+from datetime import datetime
+from pathlib import Path
+from typing import Mapping, Sequence
+
+from iims.core import config as core_config
+from iims.core import project_bundle as core_bundle
+from iims.core import projects as core_projects
+
+from . import paths
+from .dao import instances as instances_dao
+from .dao import projects as projects_dao
+from .dao import targets as targets_dao
+from .dao.scope import Scope
+from .models import NewInstance, NewTarget
+
+__all__ = ["PlannedProject", "PreviewResult", "preview", "apply"]
+
+_logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class PlannedProject:
+    """一个待导入项目的计划（预览与落库共用同一份计算，保证两边一致）。
+
+    ``added/updated/kept/removed`` 是**表口径**的合并计数（按去重后的名称集合算，与
+    ``core.project_bundle._merge_counts`` 同口径、两个分组求和）：新增 / 覆盖 / 本地保留 /
+    整组替换时被删掉。``targets`` / ``instances`` 是包内条数。
+
+    ``passwords_cleared``（评审 F1）是 **merge 会清掉的现有口令条数**：同名实例在包内
+    ``password == ""`` 而本地 ``password_enc`` 非空时，``merge_by_name`` 会用空串覆盖那一行
+    （Task 7 的密码语义：``""`` = 显式清空），所以"包不含密码"**不是**判断依据——
+    ``contains_secrets=True`` 的包里某条实例口令本来就是空时，同样会清掉本地口令。
+    只有 merge 会这样（overwrite 是整组替换、new 没有本地行），所以非 merge 恒为 0。
+
+    ``match_kind``（评审 F4）是命中的方式：``"id"``（同一项目）/ ``"name"``（仅同名）/
+    ``""``（未命中）。取的就是 core `ImportPlan.match_kind` 的口径。"仅同名命中预选 merge"
+    是本适配器的刻意差异，页面要能据此提示"本地存在同名但身份不同的项目，将按合并处理"。
+    """
+
+    key: str                 # bundle_key：project_id or name
+    name: str
+    mode: str                # "new" | "overwrite" | "merge"
+    matched_slug: str        # 命中的本地项目（new 时为空）
+    added: int
+    updated: int
+    kept: int
+    removed: int
+    targets: int
+    instances: int
+    slug_to_use: str         # 预览里就能看到"这次会用哪个 slug"
+    slug_reused: bool
+    passwords_cleared: int   # merge 会清掉的现有口令条数（见 docstring）
+    match_kind: str          # "id" | "name" | ""（与 core `ImportPlan.match_kind` 同口径）
+
+
+@dataclass(frozen=True)
+class PreviewResult:
+    """预览结果。``bundle`` 是 core 解析结果的**去凭据副本**（同类型、结构不变）。"""
+
+    bundle: core_bundle.Bundle
+    planned: tuple[PlannedProject, ...]
+    contains_secrets: bool
+    skipped: int
+
+
+# ---------- 本地现状：注册表 / 目录 / 表 ----------
+
+
+def _registry_slugs() -> set[str]:
+    """``projects.json`` 里的 slug 集合（**按原始 JSON 读**，不触发 core 的懒补齐写盘）。
+
+    `preview()` 必须只读，而 `core.projects.load_projects()` 在"有条目缺 project_id"时
+    会顺手落盘一次。判 slug 是否被占用只需要 slug 字段本身，所以这里自己读。
+    """
+    path = Path(core_config.DATA_DIR) / core_projects.PROJECTS_FILENAME
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return set()
+    if not isinstance(data, list):
+        return set()
+    return {
+        str(item["slug"])
+        for item in data
+        if isinstance(item, dict) and item.get("slug")
+    }
+
+
+def _taken_slugs() -> set[str]:
+    """已被占用的 slug：注册表 ∪ 项目配置目录 ∪ 报告目录（core `_taken_slugs` 的口径）。
+
+    三处都要看：只看注册表时，"删了项目但保留了报告目录/配置目录"的 slug 会在预览里被
+    判成"空闲"，而 `core.projects.create_project()` 随后用
+    ``项目标识已被磁盘上的目录占用`` 拒绝它——那就是**假预览**。
+    """
+    taken = _registry_slugs()
+    for root in (core_projects.projects_root(), Path(core_config.REPORTS_DIR)):
+        try:
+            taken.update(entry.name for entry in root.iterdir() if entry.is_dir())
+        except OSError:
+            continue
+    return taken
+
+
+def _local_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """本地项目的表行（**表**才是服务端项目元数据的权威）。"""
+    return conn.execute("SELECT * FROM project ORDER BY slug").fetchall()
+
+
+def _match_incoming(incoming: core_bundle.BundleProject, by_id: dict, by_name: dict):
+    """匹配本地项目：先按 `project_id`，再按 `name`（容忍身份漂移）。
+
+    返回 ``(row, match_kind)``；不命中返回 ``(None, "")``。同名歧义（本地有多个同名项目）
+    不猜——抛中文错误让用户先把本地整理干净（与"两个 incoming 命中同一个本地项目"同款）。
+    """
+    if incoming.project_id and incoming.project_id in by_id:
+        return by_id[incoming.project_id], "id"
+    matches = by_name.get(incoming.name)
+    if not matches:
+        return None, ""
+    if len(matches) > 1:
+        raise core_bundle.BundleError(
+            f"本地有 {len(matches)} 个同名项目「{incoming.name}」，无法确定导入哪一个；"
+            "请先在服务端把重名项目改名或删除"
+        )
+    return matches[0], "name"
+
+
+def _reject_duplicate_names(incoming: core_bundle.BundleProject) -> None:
+    """包内同名检查项：`new` / `overwrite` 走 `replace_all`，而表有
+    ``UNIQUE (project_id, name)``（core 的文件口径没有这个约束）。
+
+    在**写任何东西之前**就翻成中文可操作错误，比落库到一半再回滚更干净。
+
+    ``label`` 里的前导空格是刻意的（F6）：中文与拉丁字母之间要有空格，否则会输出
+    「多个同名HTTP 检查项」；「数据库实例」是纯中文，不加空格。
+    """
+    for label, items in (
+        (" HTTP 检查项", incoming.targets),
+        ("数据库实例", incoming.db_instances),
+    ):
+        seen: set[str] = set()
+        for item in items:
+            if item.name in seen:
+                raise core_bundle.BundleError(
+                    f"配置包项目「{incoming.name}」里有多个同名{label}「{item.name}」；"
+                    "同一项目内的检查项名称必须唯一，请在配置包里改名后重试"
+                )
+            seen.add(item.name)
+
+
+def _name_counts(local: Sequence, incoming: Sequence) -> tuple[int, int, int]:
+    """``(新增, 更新, 保留)``——按去重后的名称集合算（与 core `_merge_counts` 同）。"""
+    local_names = {getattr(item, "name", "") for item in local}
+    new_names = {getattr(item, "name", "") for item in incoming}
+    return len(new_names - local_names), len(new_names & local_names), len(local_names - new_names)
+
+
+def _build_plan(
+    bundle: core_bundle.Bundle,
+    scope: Scope,
+    conn: sqlite3.Connection,
+    *,
+    modes: Mapping[str, str] | None = None,
+) -> tuple[PlannedProject, ...]:
+    """算计划：匹配 + 模式解析 + 计数 + slug 决策（`preview` 与 `apply` 共用）。
+
+    ``modes is None`` 表示"全部用默认模式"（预览的形态）：命中 → ``merge``，未命中 → ``new``。
+    默认模式与 core 的 `ImportPlan` **有一处刻意的差异**：仅 **name 命中**时 core 预选 ``new``，
+    而本适配器预选 ``merge``。理由是 Task 5 评审 F3-1 的前向要求——`project_id` 在两次启动
+    之间可能漂移，预选 ``new`` 会让"同一个包导两次"退化成"新建两个项目"，破坏 §A 第 3 条的
+    幂等承诺；``merge`` 失败方向可自愈（且 overwrite/merge 有备份，新建没有）。
+    显式传 ``modes`` 仍然完全照 core 的三种模式语义执行。
+
+    **slug 决策**：命中 → 本地 slug（不改）；未命中 → ``source_slug`` 安全且空闲才沿用，
+    否则按原规则重新分配（``make_slug``）。**顺序分配**：同一批里的多个新项目会依次占用
+    自己分到的 slug（``taken`` 累加），所以预览给出的 ``slug_to_use`` 就是落库结果。
+    """
+    rows = _local_rows(conn)
+    by_id = {row["project_id"]: row for row in rows if row["project_id"]}
+    by_name: dict[str, list[sqlite3.Row]] = {}
+    for row in rows:
+        by_name.setdefault(row["name"], []).append(row)
+
+    taken = _taken_slugs()
+    claimed: dict[str, str] = {}
+    planned: list[PlannedProject] = []
+
+    for incoming in bundle.projects:
+        _reject_duplicate_names(incoming)
+        key = core_bundle.bundle_key(incoming)
+        matched, match_kind = _match_incoming(incoming, by_id, by_name)
+        default_mode = "merge" if matched is not None else "new"
+        mode = default_mode if modes is None else modes.get(key, default_mode)
+        if mode not in core_bundle.IMPORT_MODES:
+            raise core_bundle.BundleError(f"未知的导入模式：{mode}")
+        if matched is None:
+            mode = "new"          # 没有可覆盖/合并的对象，退回新建（与 core 同）
+
+        if mode == "new":
+            matched_slug = ""
+            source_slug = (incoming.source_slug or "").strip()
+            if source_slug and core_projects.is_safe_slug(source_slug) and source_slug not in taken:
+                slug = source_slug
+            else:
+                slug = core_projects.make_slug(incoming.name, taken)
+            taken.add(slug)
+            total = len(incoming.targets) + len(incoming.db_instances)
+            added, updated, kept, removed = total, 0, 0, 0
+            passwords_cleared = 0
+        else:
+            matched_slug = slug = matched["slug"]
+            if slug in claimed:
+                raise core_bundle.BundleError(
+                    f"配置包里有多个项目命中同一个本地项目「{matched['name']}」"
+                    f"（{claimed[slug]} 与 {key}）；请把包内重复的项目提前合并或改名"
+                )
+            claimed[slug] = key
+            scope.require(slug)     # 可见性先跑：越权与不存在不可区分（fail-closed）
+            local_targets = targets_dao.list_for_project(scope, conn, slug)
+            local_instances = instances_dao.list_for_project(scope, conn, slug)
+            added = updated = kept = 0
+            for local, new in (
+                (local_targets, incoming.targets),
+                (local_instances, incoming.db_instances),
+            ):
+                group_added, group_updated, group_kept = _name_counts(local, new)
+                added += group_added
+                updated += group_updated
+                kept += group_kept
+            removed = kept if mode == "overwrite" else 0
+            # F1：merge 的"包内口令为空 + 本地同名行有密文"= 本次会清掉的口令条数。
+            # 只看 `mode == "merge"`：overwrite 是整组替换（口令必然全换，另有备份与二次确认），
+            # new 没有本地行。判据是**行级**的，所以 `contains_secrets=True` 也照样计入。
+            if mode == "merge":
+                local_enc = {item.name: item.password_enc for item in local_instances}
+                passwords_cleared = sum(
+                    1
+                    for inc in incoming.db_instances
+                    if inc.password == "" and local_enc.get(inc.name)
+                )
+            else:
+                passwords_cleared = 0
+
+        planned.append(PlannedProject(
+            key=key,
+            name=incoming.name,
+            mode=mode,
+            matched_slug=matched_slug,
+            added=added,
+            updated=updated,
+            kept=kept,
+            removed=removed,
+            targets=len(incoming.targets),
+            instances=len(incoming.db_instances),
+            slug_to_use=slug,
+            slug_reused=bool(incoming.source_slug) and slug == incoming.source_slug,
+            passwords_cleared=passwords_cleared,
+            match_kind=match_kind,
+        ))
+    return tuple(planned)
+
+
+def _without_secrets(bundle: core_bundle.Bundle) -> core_bundle.Bundle:
+    """去掉凭据的副本（同类型）：密码置空串、share 置空。
+
+    core 的 `Bundle` 里留着内存明文（`DbInstance.password` 是普通字段，`repr` 也会带出来），
+    而预览结果要交给页面/日志，所以**不进预览**。真正的明文只在 `apply` 内部从
+    `read_bundle()` 到 DAO 加密之间存活。
+    """
+    return replace(bundle, projects=tuple(
+        replace(
+            project,
+            db_instances=tuple(replace(item, password="") for item in project.db_instances),
+            share={},
+        )
+        for project in bundle.projects
+    ))
+
+
+# ---------- 预览 ----------
+
+
+def preview(
+    path: Path | str,
+    *,
+    passphrase: str | None,
+    scope: Scope,
+    conn: sqlite3.Connection,
+    modes: Mapping[str, str] | None = None,
+) -> PreviewResult:
+    """只读：解析包 + 按表算计划与计数（不落库、不写盘、不改全局）。
+
+    口令错误/文件过大/结构非法由 `core.project_bundle.read_bundle()` 抛中文 `BundleError`；
+    包内同名检查项、本地同名歧义等由本模块抛同族的 `BundleError`。
+
+    ``modes``（Task 13 新增的**可选关键字**，默认 `None` = 全部用默认模式）与
+    :func:`apply` 的同名参数逐字同义，走的是同一个 `_build_plan`：页面在第 4 步提交模式后
+    用它重算一遍预览，确认闸门（覆盖 / 清空口令）与最终落库因此**看的是同一份计划**，
+    不会出现"确认了 A、落库了 B"。
+    """
+    bundle = core_bundle.read_bundle(path, passphrase=passphrase)
+    return PreviewResult(
+        bundle=_without_secrets(bundle),
+        planned=_build_plan(bundle, scope, conn, modes=modes),
+        contains_secrets=bool(bundle.contains_secrets),
+        skipped=bundle.skipped,
+    )
+
+
+# ---------- 备份（服务端自己的行快照）----------
+
+
+def _snapshot_rows(conn: sqlite3.Connection, slug: str) -> dict:
+    """一个项目的现有行快照（密文原样，没有明文）。"""
+    project = conn.execute("SELECT * FROM project WHERE slug = ?", (slug,)).fetchone()
+    targets = conn.execute(
+        "SELECT * FROM http_target WHERE project_id = ? ORDER BY id", (slug,)
+    ).fetchall()
+    instances = conn.execute(
+        "SELECT * FROM db_instance WHERE project_id = ? ORDER BY id", (slug,)
+    ).fetchall()
+    return {
+        "slug": slug,
+        "backed_up_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "project": dict(project) if project is not None else None,
+        "http_targets": [dict(row) for row in targets],
+        "db_instances": [dict(row) for row in instances],
+    }
+
+
+def _backup_projects(conn: sqlite3.Connection, slugs: Sequence[str]) -> Path:
+    """把受影响项目的现有行快照写到 ``<IIMS_DATA_DIR>/backups/<时间戳>/<slug>.json``。"""
+    stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S-%f")
+    root = Path(paths.data_dir()) / "backups" / stamp
+    root.mkdir(parents=True, exist_ok=True)
+    for slug in dict.fromkeys(slugs):        # 去重、保序
+        core_config.write_json_atomic(root / f"{slug}.json", _snapshot_rows(conn, slug))
+    return root
+
+
+# ---------- 落库 ----------
+
+
+def _as_core_project(row: sqlite3.Row) -> core_projects.Project:
+    """表行 → core `Project`（`ImportReport` 的三个列表用的是 core 类型）。"""
+    return core_projects.Project(
+        slug=row["slug"],
+        name=row["name"],
+        customer=row["customer"] or "",
+        note=row["note"] or "",
+        created_at=row["created_at"] or "",
+        project_id=row["project_id"],
+    )
+
+
+def _row_of(conn: sqlite3.Connection, slug: str) -> sqlite3.Row:
+    return conn.execute("SELECT * FROM project WHERE slug = ?", (slug,)).fetchone()
+
+
+def _new_targets(incoming: core_bundle.BundleProject) -> list[NewTarget]:
+    """core 的 `Target` → 写入 DTO（`system` 由 DAO 按 name 派生，不在这里算）。"""
+    return [
+        NewTarget(
+            name=item.name,
+            url=item.url,
+            expected_status=item.expected_status,
+            timeout_seconds=item.timeout_seconds,
+            skip_verify=item.skip_verify,
+            enabled=item.enabled,
+            note=item.note,
+        )
+        for item in incoming.targets
+    ]
+
+
+def _new_instances(incoming: core_bundle.BundleProject) -> list[NewInstance]:
+    """core 的 `DbInstance` → 写入 DTO（``password`` 是明文，交给 DAO 立即加密）。"""
+    return [
+        NewInstance(
+            name=item.name,
+            kind=item.kind,
+            host=item.host,
+            port=item.port,
+            username=item.username,
+            password=item.password,
+            database=item.database,
+            timeout_seconds=item.timeout_seconds,
+            enabled=item.enabled,
+            note=item.note,
+        )
+        for item in incoming.db_instances
+    ]
+
+
+def _write_items(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    slug: str,
+    incoming: core_bundle.BundleProject,
+    *,
+    merge: bool,
+    master_key: bytes,
+) -> None:
+    """整组写入检查项：`replace_all`（覆盖/新建）或 `merge_by_name`（合并）。"""
+    targets = _new_targets(incoming)
+    instances = _new_instances(incoming)
+    if merge:
+        targets_dao.merge_by_name(scope, conn, slug, targets)
+        instances_dao.merge_by_name(scope, conn, slug, instances, master_key)
+    else:
+        targets_dao.replace_all(scope, conn, slug, targets)
+        instances_dao.replace_all(scope, conn, slug, instances, master_key)
+
+
+def _write_webhook(
+    scope: Scope, conn: sqlite3.Connection, slug: str, incoming: core_bundle.BundleProject,
+    *, clear_when_empty: bool, master_key: bytes,
+) -> None:
+    """写飞书 webhook（与 core 的 share 语义一致：overwrite 整组替换——空值也清空；
+    merge **只被非空覆盖**，包内为空时保留本地已配置的 webhook）。
+
+    密文由 `projects_dao.set_webhook_enc` 加密，密钥来源是 ``apply`` 收到的
+    ``master_key``（评审 F7）：检查项口令与 webhook 因此**用同一把 key**，S6 `rekey`
+    窗口里不会出现"实例解得开、webhook 解不开"。包内为空且不需要清空时**不写**，
+    避免一次无意义的 UPDATE。
+    """
+    webhook = str((incoming.share or {}).get("feishu_webhook") or "").strip()
+    if webhook or clear_when_empty:
+        projects_dao.set_webhook_enc(scope, conn, slug, webhook, master_key=master_key)
+
+
+def _translate(exc: Exception, incoming: core_bundle.BundleProject) -> Exception:
+    """领域错误 → 中文 `BundleError`；`PermissionError` 与 core 的 `BundleError` 原样穿出。
+
+    ``sqlite3.Error`` 也必须翻掉：裸的 `IntegrityError` 文案不该出现在页面上（Task 8
+    用例第 10 条）。权限异常不能包：路由层要靠它统一转 404。
+    """
+    name = incoming.name
+    if isinstance(exc, (targets_dao.DuplicateNameError, instances_dao.DuplicateNameError)):
+        return core_bundle.BundleError(
+            f"导入项目「{name}」失败：{exc}。同一项目内的检查项名称必须唯一，"
+            "请在配置包里改名后重试"
+        )
+    if isinstance(exc, (targets_dao.ValidationError, instances_dao.ValidationError)):
+        return core_bundle.BundleError(f"导入项目「{name}」失败：{exc}")
+    if isinstance(exc, (projects_dao.ProjectWriteError, projects_dao.SecretKeyUnavailableError)):
+        return core_bundle.BundleError(f"导入项目「{name}」失败：{exc}")
+    if isinstance(exc, sqlite3.Error):
+        return core_bundle.BundleError(f"导入项目「{name}」失败：数据库写入出错（{exc}）")
+    return exc
+
+
+def _rollback_new_project(scope: Scope, conn: sqlite3.Connection, slug: str) -> None:
+    """删掉本次刚建的项目（表行 + json 条目 + 配置目录），不留半个项目在库里。
+
+    失败只记日志：原异常才是调用方要看到的，回滚失败属于需要人工核对的严重情况。
+    """
+    try:
+        projects_dao.delete(scope, conn, slug)
+    except Exception:      # noqa: BLE001 —— 回滚失败不能让原异常被顶掉
+        _logger.exception("导入失败后回滚新建项目「%s」也没成功，请人工核对", slug)
+
+
+def _create_project(
+    planned: PlannedProject,
+    incoming: core_bundle.BundleProject,
+    scope: Scope,
+    conn: sqlite3.Connection,
+) -> sqlite3.Row:
+    """新建项目（单一写入点）；`slug` 被竞态占用时**防御性回退**到重新分配。
+
+    预览里的 `slug_to_use` 是按"当时的三处占用情况"算的；真落到磁盘前目录被别人建出来
+    （或报告目录被占）时 core 会抛 `ProjectWriteError`。此时不能让导入失败——退回
+    ``slug=None``（core 按原规则重新分配）。触发条件：两个进程/请求同时导入，
+    或预览与落库之间有人手工建了同名目录。
+    """
+    def _create(slug: str | None) -> sqlite3.Row:
+        project = projects_dao.create(
+            scope, conn,
+            name=incoming.name,
+            customer=incoming.customer,
+            note=incoming.note,
+            slug=slug,
+            # 沿用包里的稳定身份，让"重复导入"能识别出同一个项目（core 的 _create_new 同款）
+            project_id=incoming.project_id or None,
+        )
+        return _row_of(conn, project.slug)
+
+    try:
+        return _create(planned.slug_to_use or None)
+    except projects_dao.ProjectWriteError:
+        _logger.warning("项目标识「%s」在落库时已不可用，改为按规则重新分配", planned.slug_to_use)
+        return _create(None)
+
+
+def _apply_one(
+    planned: PlannedProject,
+    incoming: core_bundle.BundleProject,
+    *,
+    scope: Scope,
+    conn: sqlite3.Connection,
+    master_key: bytes,
+    report: core_bundle.ImportReport,
+) -> None:
+    """应用一个项目的计划（每个项目一组写；新建项目失败时整组回滚）。"""
+    if planned.mode == "new":
+        try:
+            row = _create_project(planned, incoming, scope, conn)
+        except Exception as exc:      # noqa: BLE001 —— 连"建项目"失败也要翻成中文
+            translated = _translate(exc, incoming)
+            if translated is exc:
+                raise
+            raise translated from exc
+        slug = row["slug"]
+        try:
+            _write_webhook(
+                scope, conn, slug, incoming, clear_when_empty=False, master_key=master_key,
+            )
+            _write_items(scope, conn, slug, incoming, merge=False, master_key=master_key)
+        except Exception as exc:      # noqa: BLE001 —— 统一翻译 + 回滚
+            _rollback_new_project(scope, conn, slug)
+            translated = _translate(exc, incoming)
+            if translated is exc:
+                raise
+            raise translated from exc
+        report.created.append(_as_core_project(row))
+        return
+
+    slug = planned.matched_slug
+    try:
+        if planned.mode == "overwrite":
+            # 覆盖 = 整组替换：元数据、share、检查项都换成包里的
+            projects_dao.update_metadata(
+                scope, conn, slug,
+                name=incoming.name, customer=incoming.customer, note=incoming.note,
+            )
+            _write_webhook(
+                scope, conn, slug, incoming, clear_when_empty=True, master_key=master_key,
+            )
+        else:
+            # 合并保留本地项目名；customer/note 只被包里的非空值覆盖（与 core 同）
+            local = _row_of(conn, slug)
+            customer = incoming.customer or (local["customer"] or "")
+            note = incoming.note or (local["note"] or "")
+            projects_dao.update_metadata(scope, conn, slug, customer=customer, note=note)
+            _write_webhook(
+                scope, conn, slug, incoming, clear_when_empty=False, master_key=master_key,
+            )
+        _write_items(
+            scope, conn, slug, incoming,
+            merge=planned.mode == "merge", master_key=master_key,
+        )
+    except Exception as exc:      # noqa: BLE001 —— 统一翻译（已有备份，可人工恢复）
+        translated = _translate(exc, incoming)
+        if translated is exc:
+            raise
+        raise translated from exc
+
+    row = _row_of(conn, slug)
+    project = _as_core_project(row)
+    if planned.mode == "overwrite":
+        report.overwritten.append(project)
+    else:
+        report.merged.append(project)
+
+
+def apply(
+    path: Path | str,
+    *,
+    passphrase: str | None,
+    modes: Mapping[str, str],
+    scope: Scope,
+    conn: sqlite3.Connection,
+    master_key: bytes,
+    backup: bool = True,
+) -> core_bundle.ImportReport:
+    """把配置包落进服务端库（表口径），返回 core 的 `ImportReport` 供路由写审计与页面展示。
+
+    - ``modes``：``{bundle_key: mode}``；缺省的项目用 `_build_plan` 给的默认模式；
+      非法模式值抛中文 `BundleError`（复用 core 的异常类）；
+    - **不写审计**（Task 5 的决定），也不碰 ``audit_log``；
+    - ``overwrite`` / ``merge`` 命中已有项目时先做**行快照**备份（``backup=False`` 关闭）；
+    - 中途失败：新建的项目整组回滚；覆盖/合并不回滚（先前的备份路径在 `report.backup_dir`，
+      失败信息里也会带上），失败方向与 core 的 `import_bundle` 一致——**如实暴露**而不是静默半提交。
+    """
+    bundle = core_bundle.read_bundle(path, passphrase=passphrase)
+    planned = _build_plan(bundle, scope, conn, modes=modes)
+    report = core_bundle.ImportReport(skipped=bundle.skipped)
+
+    affected = [
+        item.matched_slug
+        for item in planned
+        if item.mode in ("overwrite", "merge") and item.matched_slug
+    ]
+    if backup and affected:
+        report.backup_dir = _backup_projects(conn, affected)
+
+    # `_build_plan` 与 `bundle.projects` 一一对应且同序，用 zip 而不是按 key 建索引
+    # （包内两个项目带同一个 project_id 时，索引会静默串项）。
+    for item, incoming in zip(planned, bundle.projects):
+        try:
+            _apply_one(
+                item, incoming, scope=scope, conn=conn, master_key=master_key,
+                report=report,
+            )
+        except core_bundle.BundleError as exc:
+            if report.backup_dir is not None:
+                # 与 core.import_bundle 同款：把"能救回来"的信息放在错误里，别让用户以为数据没了
+                raise core_bundle.BundleError(
+                    f"{exc}；受影响项目的原数据已备份到 {report.backup_dir}，可手工恢复"
+                ) from exc
+            raise
+        except PermissionError:
+            # **先放行权限异常**（评审 F8）：路由层靠它统一转 404（`ProjectNotFoundError` /
+            # `InstanceNotFoundError` / `scope.require()` 都继承 `PermissionError`），
+            # 包成 `BundleError` 会把 404 变成 500 并改写对外语义。
+            raise
+        except Exception as exc:      # noqa: BLE001 —— core 对**所有**异常都追加备份提示
+            if report.backup_dir is not None:
+                raise core_bundle.BundleError(
+                    f"导入失败：{exc}；受影响项目的原数据已备份到 {report.backup_dir}，可手工恢复"
+                ) from exc
+            raise
+        report.items += incoming.item_count()
+    return report

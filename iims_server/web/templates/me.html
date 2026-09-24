@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}个人设置 · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>个人设置</h1>
+
+{% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if user.must_change_password %}
+<div class="alert error">你正在使用初始密码，请先修改后再使用其它功能。</div>
+{% endif %}
+
+<section class="card">
+  <h2>账号信息</h2>
+  <table class="table">
+    <tbody>
+      <tr><th>用户名</th><td class="mono">{{ user.username }}</td></tr>
+      <tr><th>显示名</th><td>{{ user.display_name or '—' }}</td></tr>
+      <tr><th>角色</th><td>{% if user.is_superadmin %}超级管理员{% else %}普通用户（按项目授权）{% endif %}</td></tr>
+      <tr><th>上次登录</th><td>{{ user.last_login_at or '—' }}</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="card">
+  <h2>修改密码</h2>
+  <p class="muted">修改成功后，你在其它设备上的登录会全部失效，需要重新登录。</p>
+  <form method="post" action="/me" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>当前密码</span>
+      <input name="current_password" type="password" autocomplete="current-password" required></label>
+    <label class="field"><span>新密码</span>
+      <input name="new_password" type="password" autocomplete="new-password" required></label>
+    <label class="field"><span>确认新密码</span>
+      <input name="confirm_password" type="password" autocomplete="new-password" required></label>
+    <button type="submit" class="btn primary">保存</button>
+  </form>
+</section>
+{% endblock %}

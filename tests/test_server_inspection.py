@@ -1,0 +1,1471 @@
+# tests/test_server_inspection.py
+"""S3 巡检执行器测试矩阵（设计 §10）。
+
+Task 1 只覆盖 DAO（不依赖执行器）。后续 Task 2/3/4/5 追加执行器 / 路由 / 页面测试。
+
+约定：
+- 用 conftest 真实提供的 fixture：``server_conn`` / ``server_project``；
+- ``internal_scope`` / ``all_scope`` 直接 import；
+- 不连真实数据库（设计 §1 + AGENTS.md §2 第 2 条）。
+- ``triggered_by`` 必须用真实存在的 username；本测试模块**自己造一个 user**
+  （``server_admin`` 写的是 ``server_app`` 的库，与 ``server_conn`` 不是同一库）。
+"""
+from __future__ import annotations
+
+import pytest
+
+from iims.core import auth as core_auth
+
+
+class _SeededUser:
+    """``server_conn`` 库里的用户：只带执行器/审计真正读的两个字段。
+
+    刻意用最小替身而不是 ``iims_server.models.User``：本模块是 DAO/执行器层用例，不该为了
+    造一个用户把密码哈希字段全填一遍。真实路由传进来的当然是完整 ``User``。
+    """
+
+    def __init__(self, user_id: str, username: str):
+        self.id = user_id
+        self.username = username
+
+
+def _seed_user(server_conn, username: str = "tester") -> _SeededUser:
+    """在 ``server_conn`` 库里直接造一个 user，绕开密码哈希（对 FK 约束够用）。
+
+    user 表实际列：``id / username / display_name / password_json / must_change_password
+    / is_superadmin / enabled / failed_attempts / locked_until / last_login_at / created_at``。
+    ``user.username`` 有 UNIQUE 约束，重跑幂等。
+    """
+    user_id = f"u-{username}"
+    server_conn.execute(
+        "INSERT OR IGNORE INTO user(id, username, display_name, password_json, "
+        "must_change_password, is_superadmin, enabled, created_at) "
+        "VALUES (?, ?, ?, '{}', 0, 0, 1, "
+        "strftime('%Y-%m-%dT%H:%M:%S','now'))",
+        (user_id, username, username),
+    )
+    server_conn.commit()
+    return _SeededUser(user_id, username)
+
+
+def test_inspection_runs_create_marks_running(server_conn, server_project):
+    """INSERT 后行 status='running'、进度 0、report_path NULL。"""
+    from iims_server.dao import inspection_runs as runs_dao
+    from iims_server.dao.scope import internal_scope
+
+    run_id = runs_dao.create(
+        slug=server_project.slug, kind="http",
+        triggered_by=_seed_user(server_conn).username, conn=server_conn,
+    )
+    row = runs_dao.get(internal_scope(), run_id, conn=server_conn)
+    assert row["status"] == "running"
+    assert row["progress_done"] == 0
+    assert row["progress_total"] == 0
+    assert row["report_path"] is None
+    assert row["finished_at"] is None
+    assert row["skip_reason"] is None
+    assert row["stop_requested"] == 0
+
+
+def test_inspection_runs_mark_skipped_writes_reason(server_conn, server_project):
+    """UPDATE 同行为 skipped + skip_reason + finished_at。"""
+    from iims_server.dao import inspection_runs as runs_dao
+    from iims_server.dao.scope import internal_scope
+
+    run_id = runs_dao.create(
+        slug=server_project.slug, kind="db",
+        triggered_by=_seed_user(server_conn).username, conn=server_conn,
+    )
+    runs_dao.mark_skipped(
+        run_id, "上一轮 http 巡检还在跑 run_id=42",
+        conn=server_conn,
+    )
+    row = runs_dao.get(internal_scope(), run_id, conn=server_conn)
+    assert row["status"] == "skipped"
+    assert row["finished_at"] is not None
+    assert "run_id=42" in row["skip_reason"]
+
+
+def test_inspection_runs_update_progress_writes_done_total(
+    server_conn, server_project,
+):
+    """进度更新不动 finished_at。"""
+    from iims_server.dao import inspection_runs as runs_dao
+    from iims_server.dao.scope import internal_scope
+
+    run_id = runs_dao.create(
+        slug=server_project.slug, kind="http",
+        triggered_by=_seed_user(server_conn).username, conn=server_conn,
+    )
+    runs_dao.update_progress(run_id, 12, 46, conn=server_conn)
+    row = runs_dao.get(internal_scope(), run_id, conn=server_conn)
+    assert row["progress_done"] == 12
+    assert row["progress_total"] == 46
+    assert row["finished_at"] is None
+
+
+def test_inspection_runs_latest_completed_returns_none_for_fresh_project(
+    server_conn, server_project,
+):
+    """新项目没有已完成轮次 → None。"""
+    from iims_server.dao import inspection_runs as runs_dao
+    from iims_server.dao.scope import all_scope
+
+    row = runs_dao.latest_completed(
+        all_scope(), server_project.slug, conn=server_conn,
+    )
+    assert row is None
+
+
+def test_inspection_runs_latest_completed_filters_out_running_and_skipped(
+    server_conn, server_project,
+):
+    """只返回 status IN ('ok','fail') 的最新一条；running/skipped/stopped 不算。"""
+    from iims_server.dao import inspection_runs as runs_dao
+    from iims_server.dao.scope import all_scope
+
+    rid_running = runs_dao.create(
+        slug=server_project.slug, kind="http",
+        triggered_by=_seed_user(server_conn).username, conn=server_conn,
+    )
+    rid_skipped = runs_dao.create(
+        slug=server_project.slug, kind="db",
+        triggered_by=_seed_user(server_conn).username, conn=server_conn,
+    )
+    runs_dao.mark_skipped(rid_skipped, "跳", conn=server_conn)
+
+    rid_ok = runs_dao.create(
+        slug=server_project.slug, kind="http",
+        triggered_by=_seed_user(server_conn).username, conn=server_conn,
+    )
+    # 直接 UPDATE 到 ok（不走执行器，本测试只覆盖 DAO）
+    server_conn.execute(
+        "UPDATE inspection_run SET status='ok', finished_at=strftime('%Y-%m-%dT%H:%M:%S','now'), "
+        "report_path='reports/x/y.html' WHERE id=?",
+        (rid_ok,),
+    )
+
+    latest = runs_dao.latest_completed(
+        all_scope(), server_project.slug, conn=server_conn,
+    )
+    assert latest is not None
+    assert latest["id"] == rid_ok
+    assert latest["status"] == "ok"
+
+
+def test_inspection_runs_get_raises_permission_for_other_project(
+    server_conn, server_project,
+):
+    """get：用户的 scope 不含该项目 → PermissionError（路由转 404）。"""
+    from iims_server.dao import inspection_runs as runs_dao
+    from iims_server.dao.scope import for_projects, internal_scope
+
+    rid = runs_dao.create(
+        slug=server_project.slug, kind="http",
+        triggered_by=_seed_user(server_conn).username, conn=server_conn,
+    )
+    # 超管拿得到
+    assert runs_dao.get(internal_scope(), rid, conn=server_conn)["id"] == rid
+    # outsider 看不到
+    outsider = for_projects(["some-other-slug"])
+    try:
+        runs_dao.get(outsider, rid, conn=server_conn)
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("outsider 应该被 PermissionError 挡")
+
+
+def test_inspection_runs_get_raises_permission_for_missing_id(server_conn):
+    """get：行不存在 → PermissionError（与 TargetNotFoundError 同款，无存在性 oracle）。"""
+    from iims_server.dao import inspection_runs as runs_dao
+    from iims_server.dao.scope import internal_scope
+
+    try:
+        runs_dao.get(internal_scope(), 999_999, conn=server_conn)
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("不存在的 run_id 应该被 PermissionError 挡")
+
+
+def test_inspection_runs_stuck_listing_and_mark_orphan(
+    server_conn, server_project,
+):
+    """list_stuck 找 15 分钟前的 running 行；mark_orphan_fail 改写成 fail。"""
+    from datetime import datetime, timedelta
+
+    from iims_server.dao import inspection_runs as runs_dao
+    from iims_server.dao.scope import internal_scope
+
+    rid = runs_dao.create(
+        slug=server_project.slug, kind="http",
+        triggered_by=_seed_user(server_conn).username, conn=server_conn,
+    )
+    # 把 started_at 改成 20 分钟前
+    old = (datetime.now() - timedelta(minutes=20)).astimezone().isoformat(timespec="seconds")
+    server_conn.execute(
+        "UPDATE inspection_run SET started_at=? WHERE id=?", (old, rid),
+    )
+    stuck = runs_dao.list_stuck(conn=server_conn)
+    assert any(r["id"] == rid for r in stuck), "20 分钟前的 running 行应在孤儿列表中"
+
+    runs_dao.mark_orphan_fail(rid, conn=server_conn)
+    row = runs_dao.get(internal_scope(), rid, conn=server_conn)
+    assert row["status"] == "fail"
+    assert row["report_path"] is None
+    assert row["finished_at"] is not None
+
+
+# ==================== Task 2：执行器 ====================
+#
+# 约定（与 Task 1 的 DAO 用例同款）：
+# - ``server_conn`` 是**本模块自己的**临时库，``server_app`` 那套夹具是另一个库；
+#   所以触发者用本模块的 ``_seed_user(server_conn)``（不是 ``server_admin``），
+#   否则 ``triggered_by`` 的外键会直接把 INSERT 拒掉。
+# - **绝不**发真实网络/数据库请求：core 引擎与检查项装载都被 monkeypatch 换成假实现。
+
+import re
+import threading
+import time
+
+from iims_server import executor, paths
+from iims_server.dao import inspection_runs as runs_dao
+from iims_server.dao.scope import all_scope, internal_scope
+
+
+class _FakeTarget:
+    """``core.Target`` 的最小替身：HTTP 引擎只读这些字段。
+
+    **必须带 `to_dict()`**：执行器把逐项结果落库时用它序列化（真 `Target` 是 dataclass，
+    本来就带这个方法）。替身少一个真实现有的方法，会让"落库"这条路径整轮兜底成 fail。
+    """
+
+    name = "t1"
+    url = "https://example.com/"
+    expected_status = None
+    timeout_seconds = 5.0
+    enabled = True
+    note = ""
+    skip_verify = True
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "url": self.url,
+            "expected_status": self.expected_status,
+            "timeout_seconds": self.timeout_seconds,
+            "enabled": self.enabled,
+            "note": self.note,
+            "skip_verify": self.skip_verify,
+        }
+
+
+def _wrap(kind: str, http, db=None):
+    """按执行器的契约把结果包成 `RunResults`（`_run_core` 的返回值）。"""
+    from iims_server.executor import RunResults
+
+    return RunResults(kind=kind, http=http, db=db)
+
+
+def _db_items_in(kw) -> bool:
+    """这一轮是否带数据库实例（`db_items` 是关键字参数）。"""
+    return bool(kw.get("db_items"))
+
+
+def _empty_db_report():
+    """0 条结果的**数据库**报告（`RunResults.db` 那一半）。"""
+    from datetime import datetime
+
+    from iims.core.db_models import DbInspectionReport
+
+    return DbInspectionReport(started_at=datetime.now().astimezone())
+
+
+def _empty_report():
+    """0 条结果的报告对象（引擎在「没有 enabled 项」时也会返回它）。"""
+    from datetime import datetime
+
+    from iims.core.models import InspectionReport
+
+    return InspectionReport(started_at=datetime.now().astimezone())
+
+
+def _ok_report(items):
+    """把每个 item 都判成 ok 的报告。"""
+    from datetime import datetime
+
+    from iims.core.models import InspectionReport, TargetCheck
+
+    return InspectionReport(
+        started_at=datetime.now().astimezone(),
+        checks=[TargetCheck(target=item, verdict="ok") for item in items],
+    )
+
+
+def _wait_status(run_id, conn, *, timeout=3.0):
+    """等 worker 退出 running；返回最终那一行。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        row = runs_dao.get(internal_scope(), run_id, conn=conn)
+        if row["status"] != "running":
+            return row
+        time.sleep(0.02)
+    raise AssertionError(f"run_id={run_id} 在 {timeout}s 内没有退出 running")
+
+
+def test_executor_http_run_persists_report_and_marks_ok(
+    server_conn, server_project, tmp_path, monkeypatch
+):
+    """HTTP：落盘 1 份 HTML + status='ok' + report_path 是 reports/<slug>/ 下的相对路径。"""
+    import pathlib
+
+    tester = _seed_user(server_conn)
+    username = tester.username
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [_FakeTarget()])
+    monkeypatch.setattr(
+        executor, "_run_core", lambda kind, items, should_stop, **kw: _wrap(kind, _ok_report(items))
+    )
+
+    run_id = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
+    row = _wait_status(run_id, server_conn)
+    assert row["status"] == "ok"
+    # `finished_at` 忠实反映**引擎自己记的完成时刻**（报告页脚用的就是它）：
+    # 这个假引擎不设它，所以行上保持 NULL（重建报告才能与落盘那份逐字一致）。
+    # 真引擎会设（`inspection_runner` 收尾时 `report.finished_at = now`）。
+    assert row["finished_at"] is None
+    # 进度由 worker 写库（不是引擎回调写库——回调可能在别的线程里）：
+    # 跑之前写 `0 / N`，收尾时把 done 推到最后。
+    # ⚠️ `total` = HTTP 检查项 + 数据库实例（一键巡检**两个引擎都跑**）；本用例没建数据库实例，
+    # 但空项目那次 DB 引擎调用仍会被记成一项（0 台实例 ⇒ total 含它）。
+    assert row["progress_done"] == row["progress_total"] >= 1
+    assert row["report_path"].startswith(f"reports/{server_project.slug}/")
+    files = list((paths.reports_dir() / server_project.slug).glob("*.html"))
+    assert len(files) == 1
+    assert "<html" in files[0].read_text(encoding="utf-8").lower()
+
+
+def test_executor_run_with_no_items_still_writes_report(
+    server_conn, server_project, tmp_path, monkeypatch
+):
+    """没有 enabled 项：仍落一份 total=0 的报告，report_path **不是**空串。
+
+    空项目下"ok + 空路径"是无证据的成功：用户点完「立即巡检」既拿不到报告也看不到原因。
+    """
+    import pathlib
+
+    tester = _seed_user(server_conn)
+    username = tester.username
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    monkeypatch.setattr(
+        executor, "_run_core", lambda kind, items, should_stop, **kw: _wrap(kind, _empty_report())
+    )
+
+    run_id = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
+    row = _wait_status(run_id, server_conn)
+    assert row["status"] == "ok"
+    assert row["progress_total"] == 0
+    assert row["report_path"], "空轮次也要有报告路径（详情页要能点击）"
+    assert (paths.data_dir() / row["report_path"]).is_file()
+
+
+def test_executor_second_run_is_skipped_with_first_run_id(
+    server_conn, server_project, tmp_path, monkeypatch
+):
+    """全局并发 1：第一轮还在跑时点第二次 → 第二轮 skipped，skip_reason 含第一轮 id。"""
+    tester = _seed_user(server_conn)
+    username = tester.username
+    started, release = threading.Event(), threading.Event()
+
+    def blocking_load(slug, kind, conn):
+        started.set()
+        release.wait(timeout=3)
+        return []
+
+    monkeypatch.setattr(executor, "_load_items", blocking_load)
+    monkeypatch.setattr(
+        executor, "_run_core", lambda kind, items, should_stop, **kw: _wrap(kind, _empty_report())
+    )
+
+    first = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
+    assert started.wait(timeout=3), "worker 没进 _load_items"
+    second = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
+    second_row = runs_dao.get(internal_scope(), second, conn=server_conn)
+    assert second_row["status"] == "skipped"
+    assert str(first) in second_row["skip_reason"]
+    release.set()
+    assert _wait_status(first, server_conn)["status"] == "ok"
+
+
+def test_executor_db_run_passes_plaintext_password(
+    server_conn, server_project, tmp_path, monkeypatch
+):
+    """DB：`_load_items('db')` 交给引擎的实例必须带**明文**口令（由 secretstore 解出）。
+
+    服务端读模型只存 ``password_enc``；AAD 是 ``(行主键 id, 项目 slug)``，写错就解不开。
+
+    ⚠️ 一键巡检**两个引擎都跑**，所以这里必须把引擎换掉：否则真 DB 引擎会去连
+    `10.0.0.1:6379`（测试绝不连真实目标，AGENTS.md §2 第 2 条）。
+    """
+    import pathlib
+
+    from iims.core import secrets as core_secrets
+
+    from iims_server.dao import instances as instances_dao
+
+    key = core_secrets.generate_key()
+    key_path = paths.secret_key_file()
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    core_secrets.write_key(key_path, key)
+    tester = _seed_user(server_conn)
+    username = tester.username
+    instances_dao.create(
+        all_scope(), server_conn, server_project.slug,
+        name="缓存系统-甲", kind="redis", host="10.0.0.1", port=None,
+        username="root", password="SecretPw1", database="", timeout_seconds=5.0,
+        enabled=True, note="", master_key=key,
+    )
+
+    seen = {}
+
+    def fake_run_core(kind, items, should_stop, **kw):
+        # 一键巡检把数据库实例走 `db_items` 关键字传给引擎（HTTP 检查项才是 `items`）
+        seen["items"] = list(kw.get("db_items") or [])
+        return _wrap(kind, _empty_report(), db=_empty_db_report())
+
+    monkeypatch.setattr(executor, "_run_core", fake_run_core)
+    run_id = executor.start_run(server_project.slug, "db", tester, conn=server_conn)
+    assert _wait_status(run_id, server_conn)["status"] == "ok"
+    assert seen["items"], "DB 引擎没拿到实例（`_load_items('db')` 的路径断了？）"
+    assert seen["items"][0].password == "SecretPw1"
+
+
+def test_executor_stop_marks_stopped_and_keeps_no_report(
+    server_conn, server_project, tmp_path, monkeypatch
+):
+    """中途停止：status='stopped' + report_path 为空 + 报告目录里没有该轮的文件。
+
+    停止 = 用户主动放弃，落一份"跑了一半"的报告会误导人（设计 D20）。
+    """
+    import pathlib
+
+    tester = _seed_user(server_conn)
+    username = tester.username
+    entered, release = threading.Event(), threading.Event()
+    seen_stop = {}
+
+    def stop_aware_run_core(kind, items, should_stop, **kw):
+        entered.set()
+        release.wait(timeout=3)
+        seen_stop["value"] = should_stop()
+        return _wrap(kind, _empty_report())
+
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [_FakeTarget()])
+    monkeypatch.setattr(executor, "_run_core", stop_aware_run_core)
+
+    run_id = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
+    assert entered.wait(timeout=3)
+    executor.request_stop(run_id, conn=server_conn)
+    release.set()
+
+    row = _wait_status(run_id, server_conn)
+    assert seen_stop["value"] is True, "worker 没把 stop_event.is_set 交给引擎"
+    assert row["status"] == "stopped"
+    assert not row["report_path"]
+    reports_dir = paths.reports_dir() / server_project.slug
+    assert not reports_dir.exists() or not list(reports_dir.glob("*.html"))
+
+
+def test_executor_failed_run_keeps_report_and_marks_fail(
+    server_conn, server_project, tmp_path, monkeypatch
+):
+    """跑完了但有 fail → status='fail'（与 stopped 的区别：跑完就要落盘）。"""
+    from datetime import datetime
+
+    from iims.core.models import InspectionReport, TargetCheck
+
+    tester = _seed_user(server_conn)
+    username = tester.username
+    report = InspectionReport(
+        started_at=datetime.now().astimezone(),
+        checks=[TargetCheck(target=_FakeTarget(), verdict="fail", messages=["连不上"])],
+    )
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [_FakeTarget()])
+    monkeypatch.setattr(executor, "_run_core", lambda kind, items, should_stop, **kw: _wrap(kind, report))
+
+    run_id = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
+    row = _wait_status(run_id, server_conn)
+    assert row["status"] == "fail"
+    assert row["report_path"], "跑完了就该落盘，哪怕是异常报告"
+
+
+def test_executor_engine_crash_marks_fail_without_leaking(
+    server_conn, server_project, tmp_path, monkeypatch
+):
+    """引擎抛异常 → worker 兜底写 status='fail'，异常不外泄、线程不挂。"""
+    tester = _seed_user(server_conn)
+    username = tester.username
+
+    def boom(kind, items, should_stop, **kw):
+        raise RuntimeError("假装引擎炸了")
+
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [_FakeTarget()])
+    monkeypatch.setattr(executor, "_run_core", boom)
+
+    run_id = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
+    row = _wait_status(run_id, server_conn)
+    assert row["status"] == "fail"
+    # 引擎抛异常 ⇒ 走兜底终态：`finished_at` 由 SQL 兜成当前时间（同 `_finish` 的口径）
+    assert row["finished_at"] is not None
+
+
+def test_executor_audits_start_with_project_user_and_ip(
+    server_conn, server_project, tmp_path, monkeypatch
+):
+    """审计：start_manual_inspection 带 user_id / project_id / ip，detail 记 kind 与触发者。
+
+    带 ``project_id`` 的审计行必须同时有 ``user_id`` 与 ``ip``
+    （``test_server_audit_secrets.py::test_project_scoped_audit_rows_carry_project_user_and_ip``）。
+    """
+    import json
+
+    tester = _seed_user(server_conn)
+    username = tester.username
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    monkeypatch.setattr(
+        executor, "_run_core", lambda kind, items, should_stop, **kw: _wrap(kind, _empty_report())
+    )
+
+    run_id = executor.start_run(
+        server_project.slug, "http", tester, conn=server_conn, ip="127.0.0.1",
+    )
+    _wait_status(run_id, server_conn)
+    row = server_conn.execute(
+        "SELECT * FROM audit_log WHERE action='start_manual_inspection'"
+    ).fetchone()
+    assert row is not None
+    assert row["user_id"], "审计必须有 user_id（带 project_id 的行必须凑齐）"
+    assert row["project_id"] == server_project.slug
+    assert row["ip"] == "127.0.0.1"
+    assert row["object_type"] == "run" and row["object_id"] == str(run_id)
+    assert json.loads(row["detail_json"]) == {"kind": "http", "triggered_by": username}
+
+
+def test_executor_request_stop_rejects_finished_run(
+    server_conn, server_project, tmp_path, monkeypatch
+):
+    """已结束的轮次再 stop → RunNotStoppableError（路由转 409）。"""
+    tester = _seed_user(server_conn)
+    username = tester.username
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    monkeypatch.setattr(
+        executor, "_run_core", lambda kind, items, should_stop, **kw: _wrap(kind, _empty_report())
+    )
+
+    run_id = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
+    _wait_status(run_id, server_conn)
+    try:
+        executor.request_stop(run_id, conn=server_conn)
+    except executor.RunNotStoppableError:
+        pass
+    else:
+        raise AssertionError("已结束的轮次不该允许停止")
+
+
+# ==================== Task 3：路由（走 server_app / server_client） ====================
+#
+# ⚠️ 这一组用例的库与 Task 2 的 ``server_conn`` **不是同一个**：路由走 ``server_app``
+# （``route_world`` 在那个库里造项目/用户/授权），轮次行通过**真 POST** 产生。
+#
+# 「空项目」= monkeypatch 掉 ``executor._load_items`` 返回 ``[]``：``route_world``
+# 的两个项目都配了真 URL / 真实例，**绝不能**让 core 引擎去连它们（AGENTS.md §2 第 2 条）。
+
+from iims_server import db  # noqa: E402
+from iims_server.dao import memberships as grants  # noqa: E402
+from iims_server.dao import projects as projects_dao  # noqa: E402
+from iims_server.dao import users as users_dao  # noqa: E402
+
+from tests.conftest import extract_csrf  # noqa: E402
+
+_ALICE_PASSWORD = "Secret123456"
+
+
+@pytest.fixture
+def route_world(server_app):
+    """一个专属"路由用例"的世界：alice@p-alpha(project_admin) 与 bob@p-beta(project_admin)。
+
+    **刻意在本模块自建**（不 import ``tests/test_server_projects_isolation.py`` 的
+    ``route_world``）：那是另一个测试模块的私有夹具，跨模块 import 夹具会把两个
+    模块的生命周期、夹具名与将来改动绑死（Task 3 的评审发现计划里假设它在 conftest，
+    其实没有）。这里只要"两个项目 + 两个互不可见的 project_admin"，最小即可。
+
+    两个项目都**不配**检查项/实例：路由用例只要"启动 → 跑完（空报告）→ 下载/越权"，
+    配了真 URL 反而会给"忘了 monkeypatch"留下发真实请求的机会。
+    """
+    conn = db.connect(paths.db_file())
+    try:
+        record = core_auth.make_password_record(_ALICE_PASSWORD)
+        alice = users_dao.create(conn, username="alice", password_record=record)
+        bob = users_dao.create(conn, username="bob", password_record=record)
+        # carol 是 p-alpha-r 的**只读访客**：有 VIEW_REPORTS、没有 RUN_INSPECTION。
+        carol = users_dao.create(conn, username="carol", password_record=record)
+        alpha = projects_dao.create(all_scope(), conn, name="甲项目", slug="p-alpha-r")
+        beta = projects_dao.create(all_scope(), conn, name="乙项目", slug="p-beta-r")
+        grants.grant(conn, user_id=alice.id, project_id=alpha.slug, role_code="project_admin")
+        grants.grant(conn, user_id=bob.id, project_id=beta.slug, role_code="project_admin")
+        grants.grant(conn, user_id=carol.id, project_id=alpha.slug, role_code="viewer")
+    finally:
+        conn.close()
+    return {"alpha_slug": alpha.slug, "beta_slug": beta.slug}
+
+
+def _login(client, username: str, password: str = _ALICE_PASSWORD) -> str:
+    """登录并返回从 ``/me`` 取的 csrf（真浏览器提交表单时用的那个值）。"""
+    token = extract_csrf(client.get("/login").text)
+    resp = client.post(
+        "/login",
+        data={"username": username, "password": password, "csrf_token": token, "next": "/"},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, resp.text
+    token = extract_csrf(client.get("/me").text)
+    assert token, "/me 没有可提交的 csrf_token"
+    return token
+
+
+def _start(client, slug: str, kind: str, token: str):
+    """POST 启动一轮，返回 ``(响应, run_id)``（不跟随重定向，便于断言 303 与 location）。"""
+    resp = client.post(
+        f"/projects/{slug}/inspect/{kind}", data={"csrf_token": token}, follow_redirects=False,
+    )
+    if resp.status_code != 303:
+        return resp, None
+    return resp, int(resp.headers["location"].rsplit("/", 1)[-1])
+
+
+def _wait_done(client, run_id: int, *, timeout: float = 3.0) -> dict:
+    """轮询状态端点直到轮次不再是 running；返回最后一次的 JSON。
+
+    轮询**状态端点**而不是详情页：详情页 200 只说明路由通了，状态端点才回答"跑完没有"。
+    """
+    deadline = time.monotonic() + timeout
+    payload = {}
+    while time.monotonic() < deadline:
+        resp = client.get(f"/runs/{run_id}/status.json")
+        assert resp.status_code == 200, resp.text
+        payload = resp.json()
+        if payload["status"] != "running":
+            return payload
+        time.sleep(0.02)
+    raise AssertionError(f"run_id={run_id} 在 {timeout}s 内没有跑完：{payload}")
+
+
+def _seed_run(server_app_slug: str, username: str, *, status: str = "ok") -> int:
+    """在 **server_app 的库**里直接插一行轮次（测"非 running"这类状态用，避免竞态）。"""
+    conn = db.connect(paths.db_file())
+    try:
+        run_id = runs_dao.create(
+            slug=server_app_slug, kind="http", triggered_by=username, conn=conn,
+        )
+        conn.execute(
+            "UPDATE inspection_run SET status=?, finished_at='2026-09-18T10:00:00+08:00' "
+            "WHERE id=?",
+            (status, run_id),
+        )
+        conn.commit()
+        return run_id
+    finally:
+        conn.close()
+
+
+def test_route_start_http_redirects_to_run_detail(
+    server_client, route_world, monkeypatch
+):
+    """POST 启动 → 303 /runs/<id>；详情页 200 且渲染该轮次。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    token = _login(server_client, "alice")
+
+    resp, run_id = _start(server_client, route_world["alpha_slug"], "http", token)
+    assert resp.status_code == 303, resp.text
+    assert resp.headers["location"] == f"/runs/{run_id}"
+
+    page = server_client.get(f"/runs/{run_id}")
+    assert page.status_code == 200
+    assert f"巡检轮次 #{run_id}" in page.text
+    assert route_world["alpha_slug"] in page.text
+
+
+def test_route_start_db_redirects_to_run_detail(
+    server_client, route_world, monkeypatch
+):
+    """数据库巡检的启动端点同样 303 到详情页。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    token = _login(server_client, "alice")
+
+    resp, run_id = _start(server_client, route_world["alpha_slug"], "db", token)
+    assert resp.status_code == 303, resp.text
+    assert _wait_done(server_client, run_id)["kind"] == "db"
+
+
+def test_route_start_without_csrf_is_rejected(
+    server_client, route_world, monkeypatch
+):
+    """缺 csrf_token 的启动请求 → 400（每条写路由都必须过 CSRF 比对）。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    _login(server_client, "alice")
+
+    resp = server_client.post(
+        f"/projects/{route_world['alpha_slug']}/inspect/http",
+        data={},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 400, resp.text
+
+
+def test_route_stop_returns_409_when_not_running(server_client, route_world):
+    """已结束的轮次再 stop → 409（路由与轮次都存在，只是状态不对）。"""
+    token = _login(server_client, "alice")
+    run_id = _seed_run(route_world["alpha_slug"], "alice", status="ok")
+
+    resp = server_client.post(
+        f"/runs/{run_id}/stop", data={"csrf_token": token}, follow_redirects=False,
+    )
+    assert resp.status_code == 409, resp.text
+
+
+def test_route_status_json_reports_progress(server_client, route_world, monkeypatch):
+    """状态端点：空项目跑完后 status='ok'、total=0、kind 正确。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    token = _login(server_client, "alice")
+
+    _, run_id = _start(server_client, route_world["alpha_slug"], "http", token)
+    payload = _wait_done(server_client, run_id)
+    assert payload["status"] == "ok"
+    assert payload["kind"] == "http"
+    assert payload["total"] == 0
+    assert "done" in payload
+
+
+def test_route_report_download_serves_written_html(
+    server_client, route_world, monkeypatch
+):
+    """跑完的轮次：GET /runs/<id>/report → 200 text/html 附件（就是执行器落盘那份）。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    token = _login(server_client, "alice")
+
+    _, run_id = _start(server_client, route_world["alpha_slug"], "http", token)
+    assert _wait_done(server_client, run_id)["status"] == "ok"
+
+    resp = server_client.get(f"/runs/{run_id}/report")
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["content-type"].startswith("text/html")
+    assert ".html" in resp.headers["content-disposition"]
+    assert "<html" in resp.text.lower()
+
+
+def test_route_report_download_404_when_no_report(server_client, route_world):
+    """没有报告的轮次（停止/失败）→ 404，而不是 500 或空文件。"""
+    _login(server_client, "alice")
+    run_id = _seed_run(route_world["alpha_slug"], "alice", status="stopped")
+
+    resp = server_client.get(f"/runs/{run_id}/report")
+    assert resp.status_code == 404, resp.text
+
+
+def test_route_outsider_cannot_start_or_read_run(
+    server_client, route_world, monkeypatch
+):
+    """越权（bob 打 alpha 的轮次）：启动 / 详情 / 状态 / 报告 / 停止全 404。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    token = _login(server_client, "alice")
+    _, run_id = _start(server_client, route_world["alpha_slug"], "http", token)
+
+    # 换成 bob（只对 p-beta 有 project_admin）
+    bob_token = _login(server_client, "bob")
+    alpha = route_world["alpha_slug"]
+
+    start = server_client.post(
+        f"/projects/{alpha}/inspect/http",
+        data={"csrf_token": bob_token},
+        follow_redirects=False,
+    )
+    assert start.status_code == 404, start.text
+
+    for url in (
+        f"/runs/{run_id}",
+        f"/runs/{run_id}/status.json",
+        f"/runs/{run_id}/report",
+    ):
+        assert server_client.get(url).status_code == 404, url
+    stop = server_client.post(
+        f"/runs/{run_id}/stop", data={"csrf_token": bob_token}, follow_redirects=False,
+    )
+    assert stop.status_code == 404, stop.text
+
+
+def test_route_missing_run_is_404(server_client, route_world):
+    """不存在的轮次 → 404（与越权同一个字节口径）。"""
+    _login(server_client, "alice")
+    assert server_client.get("/runs/999999").status_code == 404
+
+
+def test_rbac_viewer_cannot_start_inspection(server_client, route_world, monkeypatch):
+    """viewer 有 VIEW_REPORTS 但无 RUN_INSPECTION → 404（无存在性 oracle）。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    token = _login(server_client, "carol")
+
+    resp, _ = _start(server_client, route_world["alpha_slug"], "http", token)
+    assert resp.status_code == 404, resp.text
+
+
+def test_rbac_viewer_can_see_own_run_but_not_others(
+    server_client, route_world, monkeypatch
+):
+    """viewer 能看**自己项目**的轮次，看别人的 → 404（DAO 行级过滤 + 统一处理器）。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    alice_token = _login(server_client, "alice")
+    _, own_run = _start(server_client, route_world["alpha_slug"], "http", alice_token)
+
+    viewer_token = _login(server_client, "carol")
+    assert viewer_token, "carol 登录失败"   # 换成只读访客，会话随之切换
+    assert server_client.get(f"/runs/{own_run}").status_code == 200
+    assert server_client.get(f"/runs/{own_run}/status.json").status_code == 200
+    assert server_client.get(f"/runs/{own_run}/report").status_code == 200
+    # carol 不在 p-beta-r 里
+    other = _seed_run(route_world["beta_slug"], "bob", status="ok")
+    assert server_client.get(f"/runs/{other}").status_code == 404
+
+
+def test_internal_scope_allowlist_covers_executor_only():
+    """S3 的 executor 在哨兵白名单里；路由层**不**该引用哨兵（它走 deps/scope）。"""
+    from tests.test_server_scope import INTERNAL_ALLOWED
+
+    assert "iims_server/executor.py" in INTERNAL_ALLOWED
+    assert "iims_server/web/routes_inspection.py" not in INTERNAL_ALLOWED
+
+
+def test_stuck_run_marked_orphan_on_startup(server_app, server_client, route_world):
+    """lifespan：启动期把 15 分钟前的 running 行改写成 fail（孤儿清理）。
+
+    用 `with TestClient(...)` 再进一次应用生命周期来触发（`server_client` 本身已经
+    进过一次，这次是"重启进程"的等价物）。
+    """
+    from datetime import datetime, timedelta
+
+    from fastapi.testclient import TestClient
+
+    from iims_server import db, paths
+    from iims_server.web.app import create_app
+
+    conn = db.connect(paths.db_file())
+    try:
+        run_id = runs_dao.create(
+            slug=route_world["alpha_slug"], kind="http", triggered_by="alice", conn=conn,
+        )
+        stale = (datetime.now() - timedelta(minutes=20)).astimezone().isoformat(
+            timespec="seconds"
+        )
+        conn.execute("UPDATE inspection_run SET started_at=? WHERE id=?", (stale, run_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+    with TestClient(create_app(
+        master_key=server_app[1], cookie_secure=False,
+    )):
+        pass
+
+    conn = db.connect(paths.db_file())
+    try:
+        row = runs_dao.get(internal_scope(), run_id, conn=conn)
+    finally:
+        conn.close()
+    assert row["status"] == "fail", "启动期没把 20 分钟前的 running 行清成 fail"
+    assert row["report_path"] is None
+
+
+# ==================== Task 4：项目详情页的巡检卡片 ====================
+
+
+def _grant_viewer_to(server_app, username: str, slug: str) -> None:
+    """给一个已存在的用户授 ``viewer``（"按钮隐藏"用例要一个真只读访客）。"""
+    conn = db.connect(paths.db_file())
+    try:
+        user = users_dao.get_by_username(conn, username)
+        grants.grant(conn, user_id=user.id, project_id=slug, role_code="viewer")
+    finally:
+        conn.close()
+
+
+def test_project_detail_shows_inspect_buttons_for_project_admin(
+    server_client, route_world
+):
+    """项目管理员看到三张卡片与**一个**「一键巡检」按钮（跑齐三项、产出合并报告）。"""
+    _login(server_client, "alice")
+    html = server_client.get(f"/projects/{route_world['alpha_slug']}").text
+    assert "HTTP 巡检" in html and "数据库巡检" in html and "主机巡检" in html
+    # 现在是**一个**「一键巡检」按钮：跑齐三项、产出一份合并报告（用户拍板的形态）。
+    # 注意别用 `html.count("一键巡检")`：卡片说明文字里也提到它多次，
+    # 要数的是**提交表单**（一个 form + 一个 primary 按钮）。
+    assert html.count('action="/projects/' + route_world['alpha_slug'] + '/inspect/http"') == 1
+    assert html.count('class="btn primary">一键巡检</button>') == 1
+    assert "立即巡检" not in html, "旧的三按钮形态应已合并成一个「一键巡检」"
+    slug = route_world["alpha_slug"]
+    assert f"/projects/{slug}/inspect/http" in html      # 一键巡检的提交端点
+    # 主机卡片不再单独给采集按钮，但保留「采集详情」入口
+    assert f"/projects/{slug}/monitoring/collect-all" not in html
+    assert f"/projects/{slug}/monitoring/collect" in html
+    assert "还没有" in html, "没有历史轮次时要说明「还没有记录」，不能留白"
+
+
+def test_project_detail_hides_inspect_buttons_for_viewer(
+    server_client, server_app, route_world
+):
+    """只读访客：不渲染按钮/端点，但保留「没有立即巡检权限」的说明（不假装功能不存在）。"""
+    _grant_viewer_to(server_app, "carol", route_world["alpha_slug"])
+
+    _login(server_client, "carol")
+    html = server_client.get(f"/projects/{route_world['alpha_slug']}").text
+    assert "/inspect/http" not in html and "/inspect/db" not in html
+    assert "没有立即巡检权限" in html
+    # 卡片本身仍在（说明为什么不给按钮），只是没有表单
+    assert "HTTP 巡检" in html and "数据库巡检" in html
+
+
+def test_project_detail_shows_latest_run_summary(
+    server_client, route_world, monkeypatch
+):
+    """跑过一轮之后：卡片显示「上次：正常 · <时间>」并链到该轮报告。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    token = _login(server_client, "alice")
+    _, run_id = _start(server_client, route_world["alpha_slug"], "http", token)
+    assert _wait_done(server_client, run_id)["status"] == "ok"
+
+    html = server_client.get(f"/projects/{route_world['alpha_slug']}").text
+    # 三张卡片共用同一轮 ⇒ 措辞统一为「上次巡检：」（不再是各卡片自己的「上次：」）
+    assert "上次巡检：" in html
+    # ⚠️ 卡片上的「查看报告」必须指向**预览**路由并新开窗口 —— 别用 `f"/runs/{run_id}/report" in html`
+    # 那种子串断言：它会被 `/runs/{run_id}/report/preview` 顺带满足，于是"链接指回下载路由"
+    # 这个 bug 照样绿（实测踩过）。
+    assert (
+        f'href="/runs/{run_id}/report/preview" target="_blank" rel="noopener"' in html
+    ), "卡片上的「查看报告」应指向预览页并新开窗口"
+
+
+# ==================== 回归：页面渲染出来的表单必须带**非空** csrf ====================
+#
+# 为什么单独立一组：`/projects/{id}/inspect/*` 的卡片是**宏**渲染的，而
+# `{% from "…" import … %}`（默认不带 `with context`）导入的宏**看不到调用方上下文** ——
+# 宏体里直接写 `{{ csrf_token }}` 会静默渲染成空串，提交时得到
+# `{"detail":"表单已过期，请刷新页面重试"}`。上面那些"从 /me 取 token 再 POST"的用例
+# **抓不到**这个问题（它们验证的是路由的 CSRF 校验，不是**页面渲染出来的表单**）。
+# 下面的用例一律用"页面里那个表单自己带的 token"去提交。
+
+_CSRF_INPUT_RE = re.compile(r'name="csrf_token" value="([^"]*)"')
+
+
+def _forms_with_action(html: str) -> list[tuple[str, str]]:
+    """页面里每个 ``<form method="post">`` 的 ``(action, 该表单的 csrf_token)``。"""
+    return [
+        (action, (_CSRF_INPUT_RE.search(body).group(1) if _CSRF_INPUT_RE.search(body) else ""))
+        for action, body in re.findall(
+            r'<form method="post" action="([^"]*)"[^>]*>(.*?)</form>', html, re.S
+        )
+    ]
+
+
+def test_project_page_forms_carry_non_empty_csrf(server_client, route_world):
+    """项目详情页每个 POST 表单都带非空 csrf（宏渲染的巡检卡片最容易漏）。"""
+    _login(server_client, "alice")
+    html = server_client.get(f"/projects/{route_world['alpha_slug']}").text
+
+    forms = _forms_with_action(html)
+    assert len(forms) >= 2, f"项目页应当至少有 2 个 POST 表单，实际 {forms}"
+    empty = [action for action, token in forms if not token]
+    assert not empty, f"这些表单的 csrf_token 渲染成了空串（提交必然 400）：{empty}"
+
+    # 「一键巡检」那一条必须在，且 token 非空（它现在是**唯一**的巡检表单）
+    inspect_forms = {a: t for a, t in forms if "/inspect/" in a}
+    assert set(inspect_forms) == {
+        f"/projects/{route_world['alpha_slug']}/inspect/http"
+    }, f"一键巡检表单缺失或不止一个：{forms}"
+    assert all(inspect_forms.values()), f"巡检表单 csrf 为空：{inspect_forms}"
+
+
+def test_inspect_form_token_from_the_page_actually_works(
+    server_client, route_world, monkeypatch
+):
+    """**端到端**：用页面里那个表单自己的 token 提交 → 303（而不是 400）。
+
+    这条是上面那个 bug 的回归钉：宏里 `{{ csrf_token }}` 渲染成空串时，本用例红，
+    而"从 /me 取 token"的用例仍绿。
+    """
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    _login(server_client, "alice")
+    html = server_client.get(f"/projects/{route_world['alpha_slug']}").text
+    page_token = dict(_forms_with_action(html))[
+        f"/projects/{route_world['alpha_slug']}/inspect/http"
+    ]
+
+    resp = server_client.post(
+        f"/projects/{route_world['alpha_slug']}/inspect/http",
+        data={"csrf_token": page_token},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, f"页面表单的 token 不生效：{resp.status_code} {resp.text[:120]}"
+
+
+def test_run_detail_page_stop_form_carries_non_empty_csrf(
+    server_client, route_world, monkeypatch
+):
+    """轮次详情页的「停止」表单也带非空 csrf（`running` 时才渲染）。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
+    _login(server_client, "alice")
+    run_id = _seed_run(route_world["alpha_slug"], "alice", status="running")
+
+    html = server_client.get(f"/runs/{run_id}").text
+    forms = {a: t for a, t in _forms_with_action(html)}
+    assert f"/runs/{run_id}/stop" in forms, f"详情页没有停止表单：{forms}"
+    assert forms[f"/runs/{run_id}/stop"], "停止表单的 csrf_token 是空串"
+
+
+# ==================== 回归：数据库巡检的报告必须真渲染出来 ====================
+#
+# 背景（用户实测报"数据库巡检显示异常"）：`_write_report` 把 `DbInspectionReport` 当 HTTP 报告
+# 传给 `core.report.write_html_report` 的第一个位置参数，渲染时抛
+# `AttributeError: 'DbCheck' object has no attribute 'target'` —— 报告根本没写出来，
+# worker 兜底把行标成 `fail`。**只注入假引擎的用例全都看不到**（假引擎返回的是空
+# InspectionReport，渲染得出来），所以下面用**真** DbInspectionReport 走真渲染。
+
+def _db_check(name: str = "DB回归-实例", verdict: str = "ok"):
+    from iims.core.db_models import DbCheck, DbInstance
+
+    instance = DbInstance(
+        name=name, kind="mysql", host="127.0.0.1", port=3306, username="root",
+        password="", database="", timeout_seconds=5.0, enabled=True, note="",
+    )
+    return DbCheck(instance=instance, verdict=verdict, messages=[])
+
+
+def _db_report(checks=None):
+    from datetime import datetime
+
+    from iims.core.db_models import DbInspectionReport
+
+    return DbInspectionReport(
+        started_at=datetime.now().astimezone(),
+        checks=list(checks if checks is not None else [_db_check()]),
+    )
+
+
+def test_write_report_renders_db_checks_section(
+    server_conn, server_project, tmp_path, monkeypatch
+):
+    """`_write_report(..., kind='db')` 必须渲染出数据库分区，且文件名带 `_db_` 标记。
+
+    直接测这个纯函数（不开线程、不打卡片）：它就是那个 AttributeError 的现场。
+    """
+    from iims_server.dao.scope import all_scope  # noqa: F401  （保持与本模块风格一致）
+
+    rel = executor._write_report(
+        _wrap("db", _empty_report(), db=_db_report()), server_project.slug, "演示项目", "db"
+    )
+    path = paths.data_dir() / rel
+    assert path.is_file(), f"报告没落盘：{path}"
+    html = path.read_text(encoding="utf-8")
+    assert "数据库巡检" in html, "报告里没有数据库分区"
+    # 报告里实例列渲染的是 `app_of(instance.name)`（去掉「系统-」前缀），所以查"实例"而不是全名
+    assert "实例" in html, "报告里没有那台实例"
+    assert "_db_" in path.name, f"DB 报告文件名应带 _db_ 标记（避免与 HTTP 报告同日互相覆盖）：{path.name}"
+    # 文件名必须仍能被 core 的历史报告日期解析认出（前缀型命名）
+    from iims.core.report import report_date_of
+
+    assert report_date_of(path.name) is not None, f"文件名解析不出日期：{path.name}"
+
+
+def test_db_run_report_download_contains_db_section(
+    server_client, route_world, monkeypatch
+):
+    """端到端：DB 轮次跑完 → `status='ok'`（不是 fail）且下载的报告含数据库分区。"""
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [_db_check()])
+    monkeypatch.setattr(
+        executor, "_run_core",
+        lambda kind, items, should_stop, **kw: _wrap(
+            kind, _empty_report(), db=_db_report() if kind == "db" else None
+        ),
+    )
+    token = _login(server_client, "alice")
+    resp, run_id = _start(server_client, route_world["alpha_slug"], "db", token)
+    assert resp.status_code == 303, resp.text
+
+    payload = _wait_done(server_client, run_id)
+    assert payload["status"] == "ok", f"DB 轮次被兜底成 fail（报告渲染失败？）：{payload}"
+    report = server_client.get(f"/runs/{run_id}/report")
+    assert report.status_code == 200, report.text
+    assert "数据库巡检" in report.text and "实例" in report.text
+
+
+def test_http_and_db_reports_do_not_overwrite_each_other(
+    server_client, route_world, monkeypatch
+):
+    """同一天先跑 DB 再跑 HTTP：两份报告各留各的，互相不覆盖。
+
+    这是"文件名只带项目名 + 日期"会踩的坑：后跑的那轮会把先跑的那份覆盖掉，
+    于是 HTTP 卡片上的「查看报告」链到的是 DB 报告（或反过来）。
+    """
+    monkeypatch.setattr(
+        executor, "_load_items",
+        lambda slug, kind, conn: [] if kind == "http" else [_db_check()],
+    )
+    monkeypatch.setattr(
+        executor, "_run_core",
+        lambda kind, items, should_stop, **kw: _wrap(
+            kind,
+            _ok_report(items),
+            db=_db_report() if _db_items_in(kw) else None,
+        ),
+    )
+    token = _login(server_client, "alice")
+    slug = route_world["alpha_slug"]
+
+    _, db_run = _start(server_client, slug, "db", token)
+    assert _wait_done(server_client, db_run)["status"] == "ok"
+    _, http_run = _start(server_client, slug, "http", token)
+    assert _wait_done(server_client, http_run)["status"] == "ok"
+
+    db_report = server_client.get(f"/runs/{db_run}/report")
+    http_report = server_client.get(f"/runs/{http_run}/report")
+    assert db_report.status_code == 200 and http_report.status_code == 200
+    # 一键巡检是**三合一**（HTTP + 数据库 + 主机都在一份报告里），所以两份都含数据库分区；
+    # 这条用例要钉的是"各自下载到**自己那一轮**的报告"（见 content-disposition 的 `_run<id>`）。
+    for resp in (db_report, http_report):
+        assert "数据库巡检" in resp.text, "报告里缺数据库分区（三合一被拆了？）"
+    assert f"_run{db_run}.html" in db_report.headers["content-disposition"]
+    assert f"_run{http_run}.html" in http_report.headers["content-disposition"]
+
+    reports_dir = paths.reports_dir() / slug
+    files = sorted(p.name for p in reports_dir.glob("*.html"))
+    assert len(files) >= 2, f"同一天的 HTTP/DB 报告应各留一份，实际只有 {files}"
+
+
+# ==================== 主机巡检：项目页一键采集全部已启用主机（EDIT_PROJECT） ====================
+#
+# 形态（用户拍板）：点一下 = 对**全部已启用**主机采一轮 14 个 OS 指标（不能挑主机，挑主机去
+# `/monitoring/collect`）；卡片摘要 = 上次采集时间 + 成功/失败台数；权限 = 与既有采集一致
+# （EDIT_PROJECT，即项目管理员）。
+#
+# "成功台数"只能落在**已落库的事实**上：`host_metrics` 只存成功的指标（失败指标不落库），
+# 所以口径是"该项目已启用主机里，最近一次采集写下了全部 14 个指标的有几台"——
+# 主机级的失败明细不在这里（点「采集详情」去采集页看）。
+
+
+def _grant_project_admin_to(server_app, username: str, slug: str) -> None:
+    conn = db.connect(paths.db_file())
+    try:
+        user = users_dao.get_by_username(conn, username)
+        grants.grant(conn, user_id=user.id, project_id=slug, role_code="project_admin")
+    finally:
+        conn.close()
+
+
+def _fake_host_collector(hosts, credentials_by_ip, **kwargs):
+    """假采集器：每台主机返回 14 条成功指标（**绝不真连 SSH**）。"""
+    from iims_server.collector.ssh_collector import COLLECTION_COMMANDS, MetricResult
+
+    return {
+        host.ip: [
+            MetricResult(ip=host.ip, metric=spec.name, value=1.0, text_value=None)
+            for spec in COLLECTION_COMMANDS
+        ]
+        for host in hosts
+    }
+
+
+def _add_host(server_app, slug: str, ip: str = "10.0.0.11") -> str:
+    """在 **server_app 的库**里加一台**已启用**主机（`upsert_asset` 建的行默认 enabled=1）。
+
+    `route_world` 刻意不配主机（见夹具说明），所以主机巡检的用例自己造。
+    """
+    from iims_server.dao import host_monitor as host_dao
+
+    conn = db.connect(paths.db_file())
+    try:
+        host_dao.upsert_asset(all_scope(), conn, slug, ip, "应用服务器", "腾讯云", "")
+    finally:
+        conn.close()
+    return ip
+
+
+def _set_project_ssh_credential(server_app, slug: str, *, password: str = "fake-ssh-pw") -> None:
+    """给项目配一条**项目级** SSH 凭据（`credential=master_key=None` 时按现值读密钥）。
+
+    不连真 SSH：这里的凭据只是让 `collect_hosts` 能过"凭据装载"这一关，采集器本身被换成了
+    假实现（`collect_all_hosts`）。
+    """
+    from iims_server import secretstore
+    from iims_server.dao import host_monitor as host_dao
+
+    conn = db.connect(paths.db_file())
+    try:
+        host_dao.upsert_credential(
+            all_scope(), conn, slug, username="root", password=password, key_path=None,
+            master_key=secretstore.load_master_key(),
+        )
+    finally:
+        conn.close()
+
+
+def _put_host_metric(server_app, slug: str, ip: str, *, at: str, metric: str = "cpu_usage") -> None:
+    """直接写一行原始指标（造"上次采集"的时间戳，用于摘要口径测试）。"""
+    conn = db.connect(paths.db_file())
+    try:
+        conn.execute(
+            "INSERT INTO host_metrics(scope, ip, metric, value, text_value, collected_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (slug, ip, metric, 1.0, None, at),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_host_collect_now_collects_all_enabled_hosts(
+    server_client, server_app, route_world, monkeypatch
+):
+    """POST /monitoring/collect-all → 303 到采集页，并给全部已启用主机各落 14 个指标。"""
+    from iims_server import host_collect
+    from iims_server.collector.ssh_collector import COLLECTION_COMMANDS
+
+    slug = route_world["alpha_slug"]
+    _grant_project_admin_to(server_app, "alice", slug)
+    _add_host(server_app, slug)
+    _set_project_ssh_credential(server_app, slug)
+    monkeypatch.setattr(host_collect, "collect_all_hosts", _fake_host_collector)
+    token = _login(server_client, "alice")
+
+    resp = server_client.post(
+        f"/projects/{slug}/monitoring/collect-all",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, resp.text
+    location = resp.headers["location"]
+    assert location.startswith(f"/projects/{slug}/monitoring/collect"), location
+
+    conn = db.connect(paths.db_file())
+    try:
+        rows = conn.execute(
+            "SELECT ip, COUNT(*) AS n FROM host_metrics WHERE scope=? GROUP BY ip ORDER BY ip",
+            (slug,),
+        ).fetchall()
+    finally:
+        conn.close()
+    assert {r["ip"]: r["n"] for r in rows} == {"10.0.0.11": len(COLLECTION_COMMANDS)}, (
+        f"采集落库不对：{dict(rows)}"
+    )
+
+
+def test_host_collect_now_redirects_with_credential_error(
+    server_client, server_app, route_world
+):
+    """凭据不可用 → 303 带**中文原因**去采集页，而不是 500、也不是静默成功。"""
+    from iims_server import secretstore
+
+    slug = route_world["alpha_slug"]
+    _grant_project_admin_to(server_app, "alice", slug)
+
+    _add_host(server_app, slug)
+    _set_project_ssh_credential(server_app, slug)
+    # 把项目级凭据的密文锯坏（AAD/密文不匹配 ⇒ 解不开）
+    conn = db.connect(paths.db_file())
+    try:
+        conn.execute(
+            "UPDATE host_credential SET password_enc='v1.bogus' WHERE scope=?", (slug,)
+        )
+        conn.execute("DELETE FROM host_credential_override WHERE scope=?", (slug,))
+        conn.commit()
+    finally:
+        conn.close()
+    assert secretstore is not None  # 保持 import 有意义（本用例改的就是密文）
+
+    token = _login(server_client, "alice")
+    resp = server_client.post(
+        f"/projects/{slug}/monitoring/collect-all",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, resp.text
+    assert "error=" in resp.headers["location"], resp.headers["location"]
+
+    page = server_client.get(resp.headers["location"])
+    assert page.status_code == 200
+    assert "凭据" in page.text, "采集页没显示出凭据原因"
+
+
+def test_host_collect_now_requires_edit_project(
+    server_client, server_app, route_world
+):
+    """viewer（有 VIEW_REPORTS、无 EDIT_PROJECT）打一键采集 → 404。
+
+    刻意用 **viewer 而不是 outsider** 也要能过：`_REQUIRE_EDIT` 的能力校验发生在
+    scope 之前，所以两者都是 404；但这条用例真正想钉的是"viewer 不被放行"。
+    """
+    slug = route_world["alpha_slug"]
+    _grant_viewer_to(server_app, "carol", slug)
+    token = _login(server_client, "carol")
+
+    resp = server_client.post(
+        f"/projects/{slug}/monitoring/collect-all",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 404, resp.text
+
+
+def test_host_collect_now_without_csrf_is_rejected(
+    server_client, server_app, route_world
+):
+    slug = route_world["alpha_slug"]
+    _grant_project_admin_to(server_app, "alice", slug)
+    _login(server_client, "alice")
+    resp = server_client.post(
+        f"/projects/{slug}/monitoring/collect-all", data={}, follow_redirects=False
+    )
+    assert resp.status_code == 400, resp.text
+
+
+def test_project_page_shows_host_summary(server_client, server_app, route_world):
+    """卡片摘要：上次采集时间 + 成功台数（按"已启用主机最近一次是否采全 14 个指标"算）。"""
+    slug = route_world["alpha_slug"]
+    _grant_project_admin_to(server_app, "alice", slug)
+    _add_host(server_app, slug)
+    # 那台已启用主机只写 3 个指标 ⇒ "未能采全"
+    for metric in ("cpu_usage", "mem_usage", "disk_usage"):
+        _put_host_metric(server_app, slug, "10.0.0.11", at="2026-09-18T09:30:00+08:00", metric=metric)
+
+    _login(server_client, "alice")
+    html = server_client.get(f"/projects/{slug}").text
+    assert "主机巡检" in html
+    assert "上次采集" in html and "2026-09-18" in html
+    assert "成功 0 台" in html and "未能采全 1 台" in html
+
+
+def test_host_card_hidden_without_edit_project(server_client, server_app, route_world):
+    """没有 EDIT_PROJECT（viewer）→ 卡片仍在（含摘要），但不渲染采集按钮。"""
+    slug = route_world["alpha_slug"]
+    _grant_viewer_to(server_app, "carol", slug)
+    _login(server_client, "carol")
+
+    html = server_client.get(f"/projects/{slug}").text
+    assert "主机巡检" in html
+    assert f"/projects/{slug}/monitoring/collect-all" not in html
+    assert "没有主机采集权限" in html
+
+
+# ==================== 历史报告只读页（v1.0 S5 收尾） ====================
+#
+# 桌面端历史报告的位置是 `reports/<slug>/<项目名>_<日期>.html`（与 v1.0 §10 的迁移路径一致：
+# 整目录拷过来即可）。服务端此前没有任何"列历史报告"的入口，这一组钉住它。
+
+
+def _archived_report(slug: str, name: str, text: str = "<html><body>历史报告</body></html>"):
+    """在项目报告目录里放一份历史报告文件，返回相对路径。"""
+    path = paths.reports_dir() / slug / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return f"reports/{slug}/{name}"
+
+
+def test_historical_reports_page_lists_dated_reports(
+    server_client, server_app, route_world
+):
+    """列表页只列**认得出日期**的报告（新旧两种命名都认），并显示大小与日期。"""
+    slug = route_world["alpha_slug"]
+    _grant_project_admin_to(server_app, "alice", slug)
+    _archived_report(slug, "甲项目_2026-09-17.html")
+    _archived_report(slug, "2026-09-16.html")                      # 旧命名（无项目名）
+    _archived_report(slug, "甲项目_db_2026-09-15.html")            # DB 那一种（也认得出）
+    _archived_report(slug, "随手放的说明.html")                     # 认不出日期 ⇒ 不列
+    _archived_report(slug, "甲项目_2026-09-14_run7.html")          # 每轮重建的那份 ⇒ 不列
+
+    _login(server_client, "alice")
+    resp = server_client.get(f"/projects/{slug}/reports")
+    assert resp.status_code == 200, resp.text
+    assert "历史报告" in resp.text
+    for name in ("甲项目_2026-09-17.html", "2026-09-16.html", "甲项目_db_2026-09-15.html"):
+        assert name in resp.text, f"列表里少了 {name}"
+    assert "随手放的说明.html" not in resp.text, "认不出日期的文件不该列进历史报告"
+    assert "甲项目_2026-09-14_run7.html" not in resp.text, "每轮重建的报告不该混进按日历史"
+    # 日期列（倒序：最新的在前）
+    assert resp.text.index("2026-09-17") < resp.text.index("2026-09-15")
+
+
+def test_historical_reports_page_is_empty_for_a_fresh_project(
+    server_client, server_app, route_world
+):
+    """一个报告都没有 ⇒ 200 + 中文空态（不是 404、不是 500）。"""
+    slug = route_world["beta_slug"]
+    _grant_project_admin_to(server_app, "bob", slug)
+    _login(server_client, "bob")
+
+    resp = server_client.get(f"/projects/{slug}/reports")
+    assert resp.status_code == 200
+    assert "还没有" in resp.text or "暂无" in resp.text
+
+
+def test_historical_report_download_serves_the_file(server_client, server_app, route_world):
+    """按文件名下载历史报告：200 + 自包含 HTML + 附件名。"""
+    slug = route_world["alpha_slug"]
+    _grant_project_admin_to(server_app, "alice", slug)
+    _archived_report(slug, "甲项目_2026-09-17.html", "<html><body>ARCHIVED-MARK</body></html>")
+
+    _login(server_client, "alice")
+    resp = server_client.get(f"/projects/{slug}/reports/%E7%94%B2%E9%A1%B9%E7%9B%AE_2026-09-17.html")
+    assert resp.status_code == 200, resp.text
+    assert "ARCHIVED-MARK" in resp.text
+    assert ".html" in resp.headers["content-disposition"]
+
+
+def test_historical_report_download_refuses_escaping_paths(
+    server_client, server_app, route_world
+):
+    """路径穿越/不存在的文件名一律 404 —— 但**不是**包含性校验的举证。
+
+    这条钉的是**本层**的事实：这个 URL 拿不到报告目录之外的内容。真正先挡下它的是**路由段
+    匹配**（`%2F` 在进路由前被解码成 `/`、`.` 段被规范化，多出的路径段让 `{filename}` 不匹配，
+    404 是路由给出的，守卫收到的永远不是越界路径；普通文件名如 `不存在.html` 反而**会**让
+    守卫被调用一次）。包含性校验本身的举证在
+    `tests/test_server_report_preview.py::test_contained_report_file_rejects_escape_and_directories`
+    （直接钉函数，越界向量指向真实存在的文件）与
+    `::test_run_report_download_refuses_an_escaping_report_path`（轮次报告口，唯一能**带着越界
+    路径**走到守卫的 HTTP 入口）。防御纵深仍值得保留：路由层哪天放宽了，文件层还在。
+    """
+    slug = route_world["alpha_slug"]
+    _grant_project_admin_to(server_app, "alice", slug)
+    outside = paths.data_dir() / "secret.txt"
+    outside.write_text("TOP-SECRET", encoding="utf-8")
+
+    _login(server_client, "alice")
+    for name in ("../secret.txt", "..%2Fsecret.txt", "sub/../../secret.txt", "不存在.html"):
+        resp = server_client.get(f"/projects/{slug}/reports/{name}")
+        assert resp.status_code == 404, f"{name} 没被挡：{resp.status_code}"
+        assert "TOP-SECRET" not in resp.text
+
+
+def test_historical_reports_page_requires_view_reports(
+    server_client, server_app, route_world
+):
+    """**可见**项目但角色不够 / 不可见项目 → 404（与其它项目页同口径）。
+
+    刻意用 viewer（看得见项目、有 `VIEW_REPORTS` ⇒ 应当 200）+ bob（看不见 alpha ⇒ 404），
+    两条都钉住；如果只测"bob 打 alpha"，路由就算没实现也是 404，等于假绿。
+    """
+    slug = route_world["alpha_slug"]
+    _grant_viewer_to(server_app, "carol", slug)
+    _login(server_client, "carol")
+    assert server_client.get(f"/projects/{slug}/reports").status_code == 200, (
+        "viewer 有 VIEW_REPORTS，历史报告页应当可看"
+    )
+
+    _login(server_client, "bob")
+    assert server_client.get(f"/projects/{slug}/reports").status_code == 404

@@ -1,0 +1,191 @@
+# iims_server/dao/audit.py
+"""审计日志：多用户 + 项目隔离必须可追责（规格 §2.2 D9）。
+
+最小版的范围就是"写操作处插一行"：登录/登出、用户增删改与重置密码、项目授权与收回、
+全局设置修改、报告下载。**不记录密码、密文与任何凭据**（规格 §12 第 2 条）。
+
+三条要守住的语义：
+
+1. ``detail`` 只放"事后想得起来发生了什么"的结构化事实（角色、用户名、字段名……），
+   **绝不放**密码、密文、token、cookie 值。本模块无法校验这一点——把关在调用点，
+   所以新增审计调用时先问一句"这串东西进日志安全吗"；
+   **每条动作的 ``detail`` 键集合是显式契约**，写在
+   ``tests/test_server_audit_secrets.py`` 的 ``DETAIL_KEYS`` 里（新增/改键要同时改那张表）：
+   它既给后续的导出/检索当字段清单，也在"某个值顺手混进 detail"时响亮失败；
+2. ``detail`` 无法 JSON 序列化时**直接抛 TypeError**（``json.dumps`` 的原生行为），
+   刻意不兜底、不 ``default=str``：审计宁可写不进去（调用点当场报错、被测出来），
+   也不能把 ``datetime`` / ``set`` 悄悄转成字符串后落库——那会立刻变成"审计内容不可信"。
+   传入的时间请先自己 ``now_text()`` / ``isoformat()``。
+3. ``object_id`` 的语义**跟着 ``object_type`` 走**，每个 object_type 都必须同时定义它：
+
+   - ``user`` → 用户 id（被操作的那个账号）；
+   - ``membership`` → **被授权/收回的人**的用户 id（项目放在 ``project_id`` 列，**不**放
+     object_id：审计页要能直接显示"谁的权限变了"，项目那一列本来就有）；
+   - ``project`` → 项目 slug（= ``project_id`` 列的值）；**多项目动作**（``import_bundle``：
+     一个包可能新建/覆盖/合并多个项目）没有单一对象 ⇒ ``object_id`` 空串、``project_id``
+     也留空（它不是"某个项目内"的动作），明细在 ``detail``（文件名、``contains_secrets``、
+     逐项目的 slug/mode/计数；**口令与包内凭据绝不进审计**）；
+   - ``target`` → 检查项 id；``batch_targets`` 没有单一对象 ⇒ 空串，明细在 ``detail``
+     （``{"op": "enable|disable|delete", "hits": N}``），单个动作的 ``detail`` 只记字段名/名称；
+   - ``instance`` → 数据库实例 id；``batch_instances`` 没有单一对象 ⇒ 空串，明细在 ``detail``
+     （``{"op": ..., "hits": N}``）；单个动作的 ``detail`` **绝不放密码/密文**，只记名称、派生
+     分组、改动的字段名与 ``password_changed: true/false``；
+   - 其它类型 → 该对象自己的 id。
+
+   **新增 object_type 时必须同时定义它的 object_id 语义**（并给审计页补中文标签），
+   否则同一张表里会出现"同一个 object_type 两种含义"，追责时对不上。
+
+本模块不做时间比较（排序按自增 ``id``，不按 ``at`` 字符串），所以不受"跨偏移
+字符串序 ≠ 时间序"那条已知边界的影响。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime
+
+from .. import db
+from ..models import AuditEntry, now_text
+
+__all__ = ["record", "list_recent", "count", "ACTION_LABELS", "action_label"]
+
+#: 全部审计动作 → 中文名（审计页直接显示中文，AGENTS §2：面向用户的文案一律中文）。
+#: 中文名与领域枚举放在一起（照 ``rbac.ROLE_LABELS`` 的先例），但"放在一起"不等于自动同步，
+#: 所以漂移由 ``tests/test_server_audit_labels.py`` 用 ``ast`` 扫全部
+#: ``audit_dao.record(action=...)`` 调用点钉住：既查"每个动作都有标签"，也查"没有孤儿标签"。
+#: 新增审计调用时在这里补一行。
+ACTION_LABELS: dict[str, str] = {
+    "login": "登录",
+    "login_failed": "登录失败",
+    "logout": "退出登录",
+    "change_password": "修改密码",
+    "create_user": "新建用户",
+    "enable_user": "启用用户",
+    "disable_user": "停用用户",
+    "reset_password": "重置密码",
+    "delete_user": "删除用户",
+    "grant_project": "授予项目角色",
+    "revoke_project": "收回项目角色",
+    # S2 Task 10：项目页面（`routes_projects.py`）的四个写动作。Task 15 会补检查项/实例/导入
+    # 的动作；这里**只管这四个**（AST 守卫既查缺失也查孤儿，多写一条孤儿标签同样会红）。
+    "create_project": "新建项目",
+    "update_project": "修改项目",
+    "delete_project": "删除项目",
+    "set_project_webhook": "设置飞书回调",
+    # S4 第三篇：运维当场验证 webhook 是否可用（通知只在异常时才发，配错平时看不出来）。
+    "test_webhook": "测试飞书通知",
+    # S2 Task 11：HTTP 检查项页面（`routes_targets.py`）的四个写动作。标签**各任务自带**
+    # （Task 10/11/12/13 各自补自己的），Task 15 的 Step 1 只做"核对标签双向一致 + 记 detail 键"。
+    "create_target": "新建检查项",
+    "update_target": "修改检查项",
+    "delete_target": "删除检查项",
+    "batch_targets": "批量操作检查项",
+    # S2 Task 12：数据库实例页面（`routes_instances.py`）的四个写动作。`detail` **绝不放密码**
+    # （明文与密文都不放），只记 `password_changed: true/false`、改动的字段名、op/hits。
+    "create_instance": "新建数据库实例",
+    "update_instance": "修改数据库实例",
+    "delete_instance": "删除数据库实例",
+    "batch_instances": "批量操作数据库实例",
+    # S2 Task 13：导入页面（`routes_bundle.py`）。`detail` 只有文件名、contains_secrets 与逐项目的
+    # slug/mode/计数，**口令与包内凭据一律不放**；它是多项目动作 ⇒ `object_id` / `project_id` 都是空串。
+    "import_bundle": "导入配置包",
+    # S5：主机监控页面（`routes_monitoring.py`）。`detail` **绝不放 SSH 凭据**
+    # （明文与密文都不放），只记 `password_changed` / `key_path_changed` 这类布尔与计数。
+    "create_host": "新建主机",
+    "update_host": "修改主机",
+    "delete_host": "删除主机",
+    "batch_hosts": "批量操作主机",
+    "import_hosts": "导入主机清单",
+    "set_host_credential": "设置 SSH 凭据",
+    "collect_host_metrics": "采集主机指标",
+    "set_collect_schedule": "设置定时任务（巡检 + 采集）",
+    # S5+：主机级 SSH 凭据覆盖。`detail` 只放用户名与两个"是否变化"的布尔，
+    # **绝不放**密码、密文、私钥路径。
+    "set_host_credential_override": "设置主机级 SSH 凭据",
+    # S3 巡检执行器（`iims_server/executor.py`）。两条都带 `project_id` ⇒ 必须同时有
+    # `user_id` 与 `ip`（`test_server_audit_secrets.py` 的口径 2）。
+    # ⚠️ `executor.py` 里的 `action=` 必须是**字面量**：`test_server_audit_labels.py`
+    # 用 AST 扫调用点，写成变量会让这两个标签变成孤儿、那条守卫立刻红。
+    "start_manual_inspection": "启动手动巡检",
+    "stop_manual_inspection": "停止手动巡检",
+    # S3：报告下载（`routes_inspection.py::download_run_report`），v1.0 设计 §8.1 要求可追溯。
+    "download_report": "下载巡检报告",
+    # 报告**预览**（`routes_inspection.py` 的三个 `?inline=1` 内容路由）。与下载分开记：
+    # 下载/预览各自的审计只写一条（`audit_report_read` 的 if/else）。
+    "preview_report": "预览报告",
+    # 周报预览（`routes_monitoring.py::preview_weekly_report`）：xlsx 由**本页**转成表格，
+    # 没有第二次请求可挂审计（另外三个 HTML 预览页的字节由 iframe 那次 `?inline=1` 发出、
+    # 在那边记 `preview_report`），所以这条是唯一由预览页自己写的审计。
+    "preview_weekly_report": "预览周报",
+    # 周巡检报告下载（`routes_monitoring.py::export_weekly_report`）：`detail` 只记周区间与
+    # 已启用主机台数，**不记 IP 明细**（`test_server_audit_secrets.py` 的口径）。
+    "download_weekly_report": "下载周巡检报告",
+    # 数据库结构对比工具（只读）：比对了哪两个库、保存/下载了哪份脚本。
+    # `detail` 只放 instance_id / 库名 / 开关 / 计数，**绝不放口令或密文**。
+    # ⚠️ `save_db_schema_script` / `download_db_schema_script` 两条标签**随 Task 14 的
+    # 落盘/下载路由一起加**：本文件的 AST 守卫（`test_server_audit_labels.py`）两个方向都扫，
+    # 先写标签而调用点还没落地会让它变成孤儿、守卫立刻红。标签与调用点必须同一步落地。
+    "compare_db_schema": "对比数据库结构",
+    # Task 14：落盘 / 下载。落盘的 `detail` = compare 那套 + `filename` + 语句条数；
+    # 下载只有 `filename`——**不记 IP 明细**（下载者身份在 `user_id` / `ip` 两列上，
+    # 与 `download_weekly_report` 同一口径，spec §7.3）。两条都带 `project_id`
+    # ⇒ 必须同时有 `user_id` 与 `ip`（`test_server_audit_secrets.py` 的口径 2）。
+    "save_db_schema_script": "保存变更脚本",
+    "download_db_schema_script": "下载变更脚本",
+}
+
+
+def action_label(code: str) -> str:
+    """审计动作的中文名；**未知码原样返回**——将来新增审计调用不会把页面打崩。"""
+    return ACTION_LABELS.get(code, code)
+
+
+#: ``ip`` 的落库上限，与 sessions.create 同一个理由：HTTP 头不能撑爆一行。
+#: ``action`` 是代码里的字面量，**不截断**（拼错了要立刻看见，不是悄悄砍掉）。
+_IP_MAX = 200
+
+
+def record(
+    conn: sqlite3.Connection,
+    *,
+    action: str,
+    user_id: str = "",
+    object_type: str = "",
+    object_id: str = "",
+    project_id: str = "",
+    detail: dict | None = None,
+    ip: str = "",
+    now: datetime | None = None,
+) -> None:
+    """写一条审计。``detail`` 里**绝不能**放密码/密文（会被页面与导出看到）。"""
+    with db.transaction(conn):
+        conn.execute(
+            "INSERT INTO audit_log(at, user_id, action, object_type, object_id, "
+            "project_id, detail_json, ip) VALUES (?,?,?,?,?,?,?,?)",
+            (
+                now_text(now),
+                user_id,
+                action,
+                object_type,
+                object_id,
+                project_id,
+                json.dumps(detail or {}, ensure_ascii=False),
+                ip[:_IP_MAX],
+            ),
+        )
+
+
+def list_recent(
+    conn: sqlite3.Connection, *, limit: int = 200, offset: int = 0
+) -> list[AuditEntry]:
+    """按时间倒序（``id`` 倒序，避免同一秒内顺序不定）。"""
+    rows = conn.execute(
+        "SELECT * FROM audit_log ORDER BY id DESC LIMIT ? OFFSET ?", (limit, offset)
+    ).fetchall()
+    return [AuditEntry.from_row(row) for row in rows]
+
+
+def count(conn: sqlite3.Connection) -> int:
+    """总条数（分页用）。"""
+    return int(conn.execute("SELECT COUNT(*) AS c FROM audit_log").fetchone()["c"])

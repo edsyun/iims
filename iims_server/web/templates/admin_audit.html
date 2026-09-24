@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}审计 · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>审计记录</h1>
+<p class="muted">共 {{ total }} 条，按时间倒序；不记录密码与密文。</p>
+
+<section class="card">
+  {% if entries %}
+  <table class="table">
+    <thead>
+      <tr><th>时间</th><th>操作</th><th>操作者</th><th>对象</th><th>项目</th><th>来源 IP</th></tr>
+    </thead>
+    <tbody>
+      {% for row in entries %}
+      <tr>
+        <td class="mono">{{ row.at | format_datetime }}</td>
+        <td>{{ row.action_label }}</td>
+        {# 显示用户名；裸 id 退到 title（用户可能已被删除，见路由里的回退链） #}
+        <td class="mono"{% if row.actor_id %} title="{{ row.actor_id }}"{% endif %}>{{ row.actor }}</td>
+        <td{% if row.object_id %} title="{{ row.object_id }}"{% endif %}>{{ row.object }}</td>
+        <td class="mono">{{ row.project_id or '—' }}</td>
+        <td class="mono">{{ row.ip or '—' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <nav class="pager">
+    {% if offset > 0 %}
+    <a href="/admin/audit?offset={{ [offset - limit, 0] | max }}">上一页</a>
+    {% endif %}
+    {% if offset + limit < total %}
+    <a href="/admin/audit?offset={{ offset + limit }}">下一页</a>
+    {% endif %}
+  </nav>
+  {% else %}
+  <p class="muted">没有记录。</p>
+  {% endif %}
+</section>
+{% endblock %}

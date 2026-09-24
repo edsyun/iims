@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% from "_run_status_macro.html" import host_card, inspect_all_card, inspect_card %}
+{% from "_schedule_macro.html" import schedule_card %}
+{% block title %}{{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>{{ project.name }}</h1>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
+
+<section class="card">
+  <h2>概览</h2>
+  <ul class="stats">
+    <li><span class="num">{{ targets }}</span> 个 HTTP 检查项</li>
+    <li><span class="num">{{ instances }}</span> 个数据库实例</li>
+    <li><span class="num">{{ hosts }}</span> 台主机</li>
+    <li>状态：{% if project.enabled %}<span class="ok-text">启用</span>{% else %}<span class="fail-text">停用</span>{% endif %}</li>
+  </ul>
+  <p>
+    <a href="/projects/{{ project.slug }}/targets">HTTP 检查项</a> ·
+    <a href="/projects/{{ project.slug }}/instances">数据库实例</a> ·
+    <a href="/projects/{{ project.slug }}/monitoring">主机监控</a> ·
+    <a href="/projects/{{ project.slug }}/reports">历史报告</a>
+  </p>
+</section>
+
+{# S3 巡检：「一键巡检」卡片放最前（它是项目页的主操作，也是**全页唯一的巡检按钮**），
+   后面三张卡片只展示各部分的"上次"结果。全部保持**平级兄弟关系**（不嵌套 <form>，
+   由 test_no_page_nests_forms 的长效扫描守着）。 #}
+{{ inspect_all_card('/projects/' ~ project.slug ~ '/inspect/http', can_run, csrf_token) }}
+{{ inspect_card('http', 'HTTP 巡检',
+                '对项目下全部 HTTP 检查项跑一轮巡检（停用的项跳过，但会出现在报告里）。',
+                latest_http_run, run_parts, can_run, csrf_token) }}
+{{ inspect_card('db', '数据库巡检',
+                '对项目下全部数据库实例跑一轮巡检（停用的实例跳过，但会出现在报告里）。',
+                latest_db_run, run_parts, can_run, csrf_token) }}
+{# 主机巡检：数据源是 host_metrics（同步编排，没有轮次表）；采集由上面的「一键巡检」触发，
+   这张卡片只负责展示最近一次的结果 + 「采集详情」入口（挑单台/看逐台明细）。 #}
+{{ host_card('/projects/' ~ project.slug ~ '/monitoring/collect',
+             host_summary, host_run, can_collect_hosts, csrf_token) }}
+
+{# 定时巡检：与上面「一键巡检」是**同一件事**（HTTP + 数据库 + 主机，一份合并报告），
+   只是到点自动跑。配置与监控页那张卡是同一份（`schedule_enabled` / `schedule_time`），
+   POST 也打同一个写入端点；`next_target=project` 让保存后回到本页而不是跳到监控页。 #}
+{% call schedule_card('定时巡检', '/projects/' ~ project.slug ~ '/monitoring/schedule', 'project', schedule, can_edit, '启用每天定时巡检', csrf_token) %}
+  <p class="muted">
+    每天到点自动跑一次<b>一键巡检</b>（HTTP + 数据库 + 主机，产出一份合并报告）；
+    同一时刻也跑一次<b>主机采集</b>（14 个 OS 指标）。服务器在预定时刻没运行就
+    <b>跳过那一次</b>（不补跑）；执行器正忙（有手工巡检在跑）时那一轮<b>跳过</b>并把原因记在下面。
+  </p>
+{% endcall %}
+
+{# 数据库结构对比（只读）：选两个 MySQL 库比结构、生成变更脚本给 DBA 执行。
+   唯一写动作是把它保存到本机报告目录，**不执行任何 DDL/DML**。 #}
+<div class="card">
+  <h2>数据库结构对比</h2>
+  <p>选两个 MySQL 库比结构，生成变更脚本交给 DBA 执行（本工具只读，不执行变更）。</p>
+  <p><a class="button" href="/projects/{{ project.slug }}/db-tools">打开结构对比</a></p>
+</div>
+
+<section class="card">
+  <h2>元数据</h2>
+  {% if can_edit %}
+  <form method="post" action="/projects/{{ project.slug }}" class="form grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>项目名称</span><input name="name" value="{{ project.name }}" required></label>
+    <label class="field"><span>客户</span><input name="customer" value="{{ project.customer }}"></label>
+    <label class="field"><span>备注</span><input name="note" value="{{ project.note }}"></label>
+    <label class="check"><input type="checkbox" name="enabled" value="1" {% if project.enabled %}checked{% endif %}> 启用（停用后调度不再运行，数据仍然可见）</label>
+    <button type="submit" class="btn primary">保存</button>
+  </form>
+  {% else %}
+  <p class="muted">你在该项目里的角色没有编辑权限。</p>
+  {% endif %}
+  <table class="table">
+    <tbody>
+      <tr><th>项目标识</th><td class="mono">{{ project.slug }}</td></tr>
+      <tr><th>项目身份</th><td class="mono">{{ project.project_id }}</td></tr>
+      <tr><th>创建时间</th><td class="mono">{{ project.created_at or '—' }}</td></tr>
+      <tr><th>更新时间</th><td class="mono">{{ project.updated_at or '—' }}</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="card">
+  <h2>飞书回调（webhook）</h2>
+  {# 三态：**先判 webhook_set，再判原因**。反过来的话，一个恰好等于文案的真口令会被
+     显示成"未设置"（Task 4 评审硬要求）。明文永不进入上下文 / 页面。 #}
+  <p>
+    状态：
+    {% if webhook_set %}<span class="ok-text">已设置</span>
+    {% else %}<span class="fail-text">{{ webhook_reason }}</span>
+    {% endif %}
+  </p>
+  {% if can_edit %}
+  <form method="post" action="/projects/{{ project.slug }}/webhook" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field">
+      <span>新的 webhook 地址（留空 = 不修改）</span>
+      <input type="password" name="webhook" value="" autocomplete="new-password"
+             placeholder="留空则不修改；粘贴新地址则整条覆盖">
+    </label>
+    <label class="check"><input type="checkbox" name="clear_webhook" value="1"> 清空 webhook（勾选后忽略上面的输入）</label>
+    <button type="submit" class="btn primary">保存</button>
+  </form>
+  {% if webhook_set %}
+  <form method="post" action="/projects/{{ project.slug }}/webhook/test" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn">发送测试通知</button>
+  </form>
+  {% endif %}
+  {% endif %}
+  <p class="muted">
+    巡检**异常**时会自动往这里推一条（含各部分计数与报告链接；连续 3 次异常会带升级提示）。
+    出于安全考虑，webhook 保存后**不再回显**，这里只显示它当前是否可读。
+    密文以项目标识做 AAD 绑定入库；读取失败时请检查
+    <span class="mono">IIMS_SECRET_KEY_PATH</span> 与密钥文件是否完好。
+  </p>
+</section>
+
+{# ⚠️ 确认文案**绝不插值**：项目名是自由文本（项目管理员可改自己的项目名），一旦插进删除表单
+   onsubmit 里的 JS 字符串实参位置，一个项目管理员就能把 `',fetch(...)//` 之类的 payload 写进
+   项目名，等超管点「删除项目」时在**超管会话**里执行任意 JS（读 CSRF token 外发 → 建/删用户、
+   改授权）。`|tojson` 也不行：它在双引号属性里会输出裸 `"`，直接闭合 HTML 属性（连正常名字都会
+   把表单打烂）。要显示"删的是哪个项目"，用页面上其它 autoescape 的位置（本页 <h1> 已显示项目名），
+   别放回 JS 字符串。 #}
+{% if can_manage %}
+<section class="card">
+  <h2>危险操作</h2>
+  <form method="post" action="/projects/{{ project.slug }}/delete"
+        onsubmit="return confirm('确定删除该项目？该项目的检查项配置会一并删除。');">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="check"><input type="checkbox" name="delete_reports" value="1"> 同时删除该项目的报告（默认保留）</label>
+    <button type="submit" class="linklike danger">删除项目</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

@@ -359,3 +359,99 @@ def test_data_dir_linux_falls_back_without_xdg(monkeypatch):
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     expected = Path.home() / ".local" / "share" / "IIMS"
     assert config._default_data_dir() == expected
+
+
+# ============ 项目作用域（v0.3） ============
+# 约定：ACTIVE_PROJECT 是进程级全局，用例用 monkeypatch 设置即可自动复位。
+
+
+def test_active_root_scopes_under_project(monkeypatch, tmp_path):
+    """设置活动项目后，配置根目录收窄为 DATA_DIR/projects/<slug>。"""
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "ACTIVE_PROJECT", "p-0001")
+    assert config.active_root() == tmp_path / "projects" / "p-0001"
+    assert config.scoped_root(tmp_path) == tmp_path / "projects" / "p-0001"
+
+
+def test_active_root_returns_data_dir_without_project(monkeypatch, tmp_path):
+    """未设活动项目时退回旧布局（active_root == DATA_DIR）。"""
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "ACTIVE_PROJECT", None)
+    assert config.active_root() == tmp_path
+    assert config.scoped_root(tmp_path) == tmp_path
+
+
+def test_targets_scoped_to_active_project(monkeypatch, tmp_path):
+    """目标的读写落在当前项目目录，不污染旧布局路径。"""
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "ACTIVE_PROJECT", "p-0001")
+    target = Target(name="示例站", url="https://example.com")
+    config.save_targets([target])
+
+    project_file = tmp_path / "projects" / "p-0001" / "targets.json"
+    assert project_file.exists()
+    assert not (tmp_path / "targets.json").exists()
+    assert config.load_targets() == [target]
+
+
+def test_share_scoped_to_active_project(monkeypatch, tmp_path):
+    """分享配置同样按项目隔离。"""
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "ACTIVE_PROJECT", "p-0002")
+    config.save_share_config({"feishu_webhook": "https://example.com/hook"})
+
+    project_file = tmp_path / "projects" / "p-0002" / "share.json"
+    assert project_file.exists()
+    assert config.load_share_config()["feishu_webhook"] == "https://example.com/hook"
+
+
+def test_reports_dir_scoped_to_active_project(monkeypatch, tmp_path):
+    """报告目录按项目派生一层子目录；未设项目时退回根目录。"""
+    monkeypatch.setattr(config, "REPORTS_DIR", tmp_path / "reports")
+    monkeypatch.setattr(config, "ACTIVE_PROJECT", "p-0001")
+    assert config.reports_dir() == tmp_path / "reports" / "p-0001"
+
+    monkeypatch.setattr(config, "ACTIVE_PROJECT", None)
+    assert config.reports_dir() == tmp_path / "reports"
+
+
+def test_set_active_project_normalizes_empty_to_none():
+    """set_active_project 把 None/空串统一归一为 None（退回旧布局）。"""
+    try:
+        config.set_active_project("p-0009")
+        assert config.ACTIVE_PROJECT == "p-0009"
+        config.set_active_project("")
+        assert config.ACTIVE_PROJECT is None
+        config.set_active_project(None)
+        assert config.ACTIVE_PROJECT is None
+    finally:
+        config.set_active_project(None)
+
+
+def test_ensure_dirs_creates_project_dir(monkeypatch, tmp_path):
+    """ensure_dirs 创建当前项目目录（含中间目录）。"""
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(config, "ACTIVE_PROJECT", "p-0001")
+    config.ensure_dirs()
+    assert (tmp_path / "data" / "projects" / "p-0001").is_dir()
+
+
+# ---------- 守卫：`iims.core` 不再"再导出"路径常量 ----------
+
+
+@pytest.mark.parametrize("name", ["DATA_DIR", "REPORTS_DIR", "TARGETS_PATH", "SHARE_PATH"])
+def test_iims_core_does_not_reexport_path_constants(name):
+    """`iims.core` 绝不导出这四个路径常量。
+
+    `from .config import DATA_DIR` 是 import 期的**值拷贝**：绑 `config` 对它无效，
+    于是它看起来像"现值"、实际永远是旧值（AGENTS.md §2 第 5 条）——服务端
+    `bind_core_paths()` 与测试重定向都会踩空。S2 Task 2 评审（F4）决定删除，
+    需要路径请用 `iims.core.config.<NAME>`（模块属性，按调用时读现值）。
+    """
+    import iims.core
+
+    assert not hasattr(iims.core, name), (
+        f"iims.core.{name} 又出现了：它是 `from .config import {name}` 的值拷贝，"
+        f"绑定 `iims.core.config` 对它无效（看似现值、实为旧值）。"
+        f"请改用 `iims.core.config.{name}`。"
+    )

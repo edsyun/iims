@@ -1,0 +1,280 @@
+# iims_server/auth.py
+"""服务端认证：用户名/密码策略、登录与锁定、会话令牌签名、CSRF 比对。
+
+与桌面端的差异（**刻意**，桌面版已冻结）：
+- 桌面端 auth.json 是"使用门槛"，文件损坏 fail-open（不锁人）；
+- 服务端是真正的访问控制 → 密码记录损坏 **fail-closed**（拒绝登录）。
+共用的是 ``core.auth`` 的 PBKDF2 纯函数；策略与 fail 方向各自一套。
+
+两处安全细节：
+1. 用户不存在时也跑一次 PBKDF2 假校验——否则"响应快 = 用户不存在"就是用户名枚举侧信道；
+2. 会话签名密钥由主密钥派生，不直接复用（同一把密钥不跨用途）。
+
+**已知取舍（时间侧信道）**：停用/锁定的账号在 PBKDF2 之前就返回（见 ``authenticate``），
+因此比"密码错误"更快；而这两条路径**本来就**用不同的错误文案（「账号已停用」/「账号已锁定」）
+回答，攻击者由文案即可得知账号存在，计时没有多泄露任何东西。真正需要等时的是
+"用户不存在 vs 密码错误"——那两条的文案被刻意做成完全一致，所以必须陪跑一次派生。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import re
+import sqlite3
+from datetime import datetime
+from functools import lru_cache
+from secrets import token_urlsafe
+
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+
+from iims.core import auth as core_auth
+
+from .dao import settings as settings_dao
+from .dao import users as users_dao
+from .models import User
+
+__all__ = [
+    "USERNAME_PATTERN",
+    "AuthError",
+    "UsernameError",
+    "PasswordPolicyError",
+    "InvalidCredentials",
+    "AccountLocked",
+    "AccountDisabled",
+    "normalize_username",
+    "validate_username",
+    "password_policy_errors",
+    "make_password_record",
+    "authenticate",
+    "generate_master_key",
+    "signing_key",
+    "sign_session_id",
+    "unsign_session_id",
+    "sign_csrf_token",
+    "verify_csrf_token",
+    "csrf_matches",
+]
+
+#: 用户名规则：3~32 位，字母/数字/点/下划线/连字符，必须字母或数字开头（全小写存储）
+USERNAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{2,31}$")
+
+_SIGNING_SALT = b"iims-session-v1"
+_SERIALIZER_SALT = "iims-session-id"
+
+
+@lru_cache(maxsize=1)
+def _dummy_record() -> dict:
+    """用户不存在时用来"陪跑"一次 PBKDF2 的假记录。
+
+    懒加载（``lru_cache``）：PBKDF2 是 26 万次迭代，放模块级会让每次 import 都烧约 0.1 秒。
+    缓存的只是**记录**；每次 ``verify_password_record`` 仍会真跑一遍派生，等时代价就在这里。
+    """
+    return core_auth.make_password_record("not-a-real-password", salt=b"\x00" * 16)
+
+
+class AuthError(Exception):
+    """本模块所有错误的基类。"""
+
+
+class UsernameError(AuthError):
+    """用户名不符合规则。"""
+
+
+class PasswordPolicyError(AuthError):
+    """密码不符合策略。"""
+
+
+class InvalidCredentials(AuthError):
+    """用户名或密码错误（**统一措辞**，不区分是哪一个错）。"""
+
+
+class AccountLocked(AuthError):
+    """账号被锁定（消息里带解锁时间，登录页要显示）。"""
+
+
+class AccountDisabled(AuthError):
+    """账号已停用。"""
+
+
+def normalize_username(raw: str) -> str:
+    """规范化为存储形式：去空白 + 转小写（用户名大小写不敏感）。"""
+    return (raw or "").strip().lower()
+
+
+def validate_username(raw: str) -> str:
+    """校验并返回规范化用户名；不合规则抛 ``UsernameError``。"""
+    name = normalize_username(raw)
+    if not USERNAME_PATTERN.match(name):
+        raise UsernameError(
+            "用户名只能是 3~32 位的小写字母、数字、点、下划线或连字符，并以字母或数字开头"
+        )
+    return name
+
+
+def password_policy_errors(
+    password: str,
+    *,
+    min_length: int | None = None,
+    require_letter_digit: bool | None = None,
+) -> list[str]:
+    """返回策略错误列表（空 = 通过）；默认值对应规格 §15 U4。
+
+    ``None`` 表示"按 ``settings_dao.DEFAULTS`` 的**现值**取默认"（调用时读取，不写死）：
+    默认值只有一个来源，运维按规格 U4 把 ``password_min_length`` 调大后，
+    忘了显式传参的调用点也不会静默退回 10 位。带连接的调用点应当显式传
+    ``settings_dao.get_int/get_bool``（库里的覆盖值优先于默认值）。
+    """
+    password = password or ""
+    if min_length is None:
+        min_length = settings_dao.default_int("password_min_length")
+    if require_letter_digit is None:
+        require_letter_digit = settings_dao.default_bool("password_require_letter_digit")
+    errors: list[str] = []
+    if len(password) < min_length:
+        errors.append(f"密码至少 {min_length} 位")
+    if password != password.strip():
+        errors.append("密码首尾不能有空格")
+    if require_letter_digit and not (
+        re.search(r"[A-Za-z]", password) and re.search(r"\d", password)
+    ):
+        errors.append("密码必须同时包含字母与数字")
+    return errors
+
+
+def make_password_record(
+    password: str,
+    *,
+    min_length: int | None = None,
+    require_letter_digit: bool | None = None,
+) -> dict:
+    """按服务端策略校验后生成密码记录（复用的是 core 的纯函数）。
+
+    两个策略参数的 ``None`` 语义同 ``password_policy_errors``：取 ``DEFAULTS`` 现值。
+    """
+    errors = password_policy_errors(
+        password, min_length=min_length, require_letter_digit=require_letter_digit
+    )
+    if errors:
+        raise PasswordPolicyError("；".join(errors))
+    return core_auth.make_password_record(password)
+
+
+def _lookup_user(conn: sqlite3.Connection, username: str) -> User | None:
+    """按规范化用户名取用户；**行本身坏了也返回 None**（当作"无此用户"）。
+
+    第一道防线在 ``User.from_row``：``password_json`` 不是合法 JSON 时它退化为空记录
+    （这样 ``/admin/users`` 之类的读取路径不会 500）。这里再兜一层：万一将来 ``from_row``
+    新增了别的会抛 ``ValueError`` 的解析，登录也不该因此 500——收成 ``None`` 后走的就是
+    "用户不存在"那条路：同样的措辞、同样陪跑一次 PBKDF2，时序与文案都不泄露任何东西。
+
+    注意只吞 ``ValueError``：``sqlite3.Error``（表缺失、连接关闭）必须照常冒泡，
+    那是运维故障，不该伪装成"用户不存在"。
+    """
+    try:
+        return users_dao.get_by_username(conn, normalize_username(username))
+    except ValueError:
+        return None
+
+
+def authenticate(
+    conn: sqlite3.Connection,
+    username: str,
+    password: str,
+    *,
+    now: datetime | None = None,
+) -> User:
+    """校验并返回用户；失败抛 ``InvalidCredentials`` / ``AccountLocked`` / ``AccountDisabled``。
+
+    顺序刻意如此：**先判停用与锁定**（不消耗 PBKDF2），再校验密码；密码错误才计失败次数。
+    停用/锁定因此比密码错误更快返回，代价见模块说明（这两条路径本来就带不同文案）。
+    """
+    user = _lookup_user(conn, username)
+    if user is None:
+        # 陪跑一次同代价的派生，避免"响应快 = 用户不存在"
+        core_auth.verify_password_record(password or "", _dummy_record())
+        raise InvalidCredentials("用户名或密码错误")
+    if not user.enabled:
+        raise AccountDisabled("账号已停用，请联系管理员")
+    if user.is_locked(now):
+        raise AccountLocked(f"账号已锁定，请于 {user.locked_until} 之后重试")
+    try:
+        matched = core_auth.verify_password_record(password or "", user.password)
+    except ValueError:
+        matched = False  # fail-closed：记录坏了就是登录失败（与桌面端相反）
+    if not matched:
+        users_dao.register_failure(
+            conn,
+            user.id,
+            threshold=settings_dao.get_int(conn, "login_max_failures"),
+            lock_minutes=settings_dao.get_int(conn, "login_lock_minutes"),
+            now=now,
+        )
+        raise InvalidCredentials("用户名或密码错误")
+    users_dao.register_success(conn, user.id, now=now)
+    return users_dao.get(conn, user.id)
+
+
+def generate_master_key() -> bytes:
+    """生成新的 AES 主密钥（CLI ``init`` 用；与 core.secrets.KEY_BYTES 一致）。"""
+    from iims.core import secrets as core_secrets
+
+    return core_secrets.generate_key()
+
+
+def signing_key(master_key: bytes) -> bytes:
+    """从主密钥派生会话签名密钥（**不直接复用**主密钥）。"""
+    return hashlib.sha256(_SIGNING_SALT + master_key).digest()
+
+
+def _serializer(master_key: bytes) -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(signing_key(master_key), salt=_SERIALIZER_SALT)
+
+
+def sign_session_id(session_id: str, master_key: bytes) -> str:
+    """把会话 id 签成 cookie 值（cookie 里不含用户信息与权限）。"""
+    return _serializer(master_key).dumps(session_id)
+
+
+def unsign_session_id(
+    token: str, master_key: bytes, *, max_age_seconds: int
+) -> str | None:
+    """校验 cookie；签名错/过期/被改一律返回 ``None``。"""
+    if not token:
+        return None
+    try:
+        return _serializer(master_key).loads(token, max_age=max_age_seconds)
+    except (BadSignature, SignatureExpired):
+        return None
+
+
+_CSRF_SALT = "iims-csrf-v1"
+
+
+def _csrf_serializer(master_key: bytes) -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(signing_key(master_key) + b"-csrf", salt=_CSRF_SALT)
+
+
+def sign_csrf_token(master_key: bytes) -> str:
+    """签发登录前的 CSRF token（登录页用；此时还没有会话可绑定）。"""
+    return _csrf_serializer(master_key).dumps(token_urlsafe(16))
+
+
+def verify_csrf_token(
+    token: str, master_key: bytes, *, max_age_seconds: int = 3600
+) -> bool:
+    """校验登录前的 CSRF token；过期/被改/为空一律 False。"""
+    if not token:
+        return False
+    try:
+        _csrf_serializer(master_key).loads(token, max_age=max_age_seconds)
+    except (BadSignature, SignatureExpired):
+        return False
+    return True
+
+
+def csrf_matches(submitted: str, expected: str) -> bool:
+    """CSRF token 比对；任一侧为空一律不通过（避免"空 == 空"意外放行）。"""
+    if not submitted or not expected:
+        return False
+    return hmac.compare_digest(submitted, expected)

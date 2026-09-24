@@ -1,0 +1,289 @@
+# iims_server/web/deps.py
+"""FastAPI 依赖：数据库连接、当前用户、行级 scope、能力校验。
+
+这里是**唯一**构造 ``Scope`` 的地方（规格 §5.2 防线 2）：路由层不许自己拼 project_id 列表。
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from typing import Iterator
+
+from fastapi import Depends, HTTPException, Request
+
+from .. import auth as server_auth
+from .. import db, paths, rbac
+from ..dao import memberships as grants
+from ..dao import sessions as sessions_dao
+from ..dao import settings as settings_dao
+from ..dao.scope import Scope
+from ..models import User
+
+__all__ = [
+    "SESSION_COOKIE",
+    "CSRF_COOKIE",
+    "NotAuthenticated",
+    "PasswordChangeRequired",
+    "get_conn",
+    "get_master_key",
+    "get_current_user",
+    "get_roles",
+    "get_scope",
+    "get_capabilities",
+    "check_csrf",
+    "require",
+    "require_project",
+    "client_ip",
+]
+
+#: 会话 cookie 名（值是签名过的会话 id，**不含**用户信息）
+SESSION_COOKIE = "iims_session"
+#: 登录前的 CSRF 双提交 cookie（见 routes_auth）
+CSRF_COOKIE = "iims_csrf"
+
+
+class NotAuthenticated(Exception):
+    """没有有效会话；异常处理器统一 303 到 /login。"""
+
+
+class PasswordChangeRequired(Exception):
+    """必须先改密码；异常处理器统一 303 到 /me。"""
+
+
+def get_master_key(request: Request) -> bytes:
+    """主密钥由 create_app 放进 app.state（测试可直接构造应用传入）。"""
+    return request.app.state.master_key
+
+
+def get_conn(request: Request) -> Iterator[sqlite3.Connection]:
+    """每请求一个连接（单 worker，不需要连接池）。"""
+    conn = db.connect(paths.db_file())
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def get_current_user(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+    master_key: bytes = Depends(get_master_key),
+) -> User:
+    """解析会话 cookie → 当前用户；失败抛 ``NotAuthenticated``。
+
+    校验链条（任一环节不过都等于未登录）：签名 → 未过期 → 未吊销 → 用户仍启用。
+    另外做**滑动过期**：通过校验就把到期时间往后推（规格 U3）。
+    """
+    token = request.cookies.get(SESSION_COOKIE, "")
+    ttl_hours = settings_dao.get_int(conn, "session_hours")
+    session_id = server_auth.unsign_session_id(
+        token, master_key, max_age_seconds=ttl_hours * 3600
+    )
+    if not session_id:
+        raise NotAuthenticated("会话无效或已过期")
+    session = sessions_dao.get(conn, session_id)
+    if session is None or session.revoked or session.is_expired():
+        raise NotAuthenticated("会话无效或已过期")
+    user = request.app.state.get_user(conn, session.user_id)
+    if user is None or not user.enabled:
+        raise NotAuthenticated("账号不可用")
+    sessions_dao.extend(conn, session_id, ttl_hours=ttl_hours)
+    roles = grants.roles_of(conn, user.id)
+    request.state.session = session
+    request.state.user = user
+    request.state.csrf_token = session.csrf_token
+    # 角色既给能力判断用，也缓存给 get_roles 复用——membership 每请求**只查一次**
+    request.state.roles = roles
+    request.state.capabilities = rbac.capabilities_for(user, roles=roles)
+    if user.must_change_password and request.url.path not in ("/me", "/logout"):
+        raise PasswordChangeRequired("请先修改初始密码")
+    return user
+
+
+def get_roles(
+    request: Request,
+    user: User = Depends(get_current_user),
+    conn: sqlite3.Connection = Depends(get_conn),
+) -> dict[str, str]:
+    """当前用户的 ``{project_id: role_code}``（超管也返回它，但权限判断走 is_superadmin）。
+
+    ``get_current_user`` 已经查过一次并写进 ``request.state.roles``（它算能力时本来就要这份
+    角色表）；这里直接复用，**不为第二个依赖再查一遍 membership**。``get_scope`` /
+    ``get_capabilities`` 都依赖本函数，所以它们也不会各自重复查询。
+    """
+    cached = getattr(request.state, "roles", None)
+    if cached is None:
+        cached = grants.roles_of(conn, user.id)
+        request.state.roles = cached
+    return cached
+
+
+def get_scope(
+    user: User = Depends(get_current_user),
+    roles: dict[str, str] = Depends(get_roles),
+) -> Scope:
+    """当前请求的行级可见范围——**唯一**来源（防线 2）。"""
+    return rbac.scope_for_user(user, roles)
+
+
+def get_capabilities(
+    request: Request,
+    user: User = Depends(get_current_user),
+    roles: dict[str, str] = Depends(get_roles),
+) -> frozenset[rbac.Capability]:
+    """给模板决定"显示哪些入口"用；**不是**权限校验。
+
+    ``get_current_user`` 已经算过一次（写进 ``request.state``），这里直接复用，
+    避免同一个请求把 membership 查两遍。
+    """
+    cached = getattr(request.state, "capabilities", None)
+    if cached is None:
+        cached = rbac.capabilities_for(user, roles=roles)
+        request.state.capabilities = cached
+    return cached
+
+
+def check_csrf(
+    request: Request, submitted: str, *, message: str = "表单已过期，请刷新页面重试"
+) -> None:
+    """会话内 CSRF 比对；不通过 → **400**。全仓唯一的比对点。
+
+    为什么是 400 而不是"重渲染 + 200"：token 过期后重试同一个表单没用，必须先刷新页面
+    拿到新 token（表单校验失败才是 200 重渲染，见 ``routes_admin`` 的口径说明）。
+
+    ``message`` 只影响文案：登出那条说"请重新登录"（它会把会话吊销掉），其余说"请刷新
+    页面重试"。
+    """
+    session = request.state.session
+    if not server_auth.csrf_matches(submitted, session.csrf_token):
+        raise HTTPException(status_code=400, detail=message)
+
+
+def require(capability: rbac.Capability):
+    """把能力绑进依赖，校验发生在**依赖解析期**。
+
+    用法（唯一的正确形式）::
+
+        @router.post("/x", dependencies=[Depends(deps.require(rbac.Capability.MANAGE_USERS))])
+
+    为什么是这个形状：``require_capability`` 那种"返回校验器、必须在路由体内调用"的写法，
+    写成 ``dependencies=[Depends(...)]`` 时会**静默不校验**（校验器进了依赖列表却没人调用）。
+    能力进了闭包之后，"忘调用"在结构上不可能发生，所以旧函数已删除。
+
+    目前只支持**全局能力**。项目级能力走 :func:`require_project`（它从 ``request.path_params``
+    取 ``project_id``）；**别**把本函数挂到项目作用域路由上——``project_id=None`` 时
+    ``rbac.can()`` 对项目能力直接 False，连项目管理员都会被 404。
+    """
+
+    def _check(
+        user: User = Depends(get_current_user),
+        roles: dict[str, str] = Depends(get_roles),
+    ) -> None:
+        rbac.require(user, capability, roles=roles)
+
+    return _check
+
+
+def require_project(capability: rbac.Capability):
+    """项目级能力依赖：``project_id`` **只从路径参数取**（``request.path_params``）。
+
+    ⚠️ **路由里的路径参数必须叫 ``project_id``**（值 = 项目 slug，见 S2 计划 §0.2 第 13 条）::
+
+        @router.get("/projects/{project_id}/targets",
+                    dependencies=[Depends(deps.require_project(rbac.Capability.VIEW_REPORTS))])
+
+    **为什么刻意不用 FastAPI 的参数注入**：注入按**名字**在"路径参数 + 查询串 + 请求体"
+    里解析（解析期取值顺序：路径 → 查询），于是路由一旦把路径参数写成别的名字（如
+    ``/projects/{pid}/...``），依赖里的 ``project_id`` 就会去**查询串**取值：
+
+    - ``GET /projects/{pid}/...``（不带查询串）→ 旧的注入式实现返回 **422**（``project_id``
+      被当成必填查询参数），症状像"权限没生效"，容易被误判成框架坏了；
+    - ``GET /projects/{pid}/...?project_id=<自己有权访问的 slug>`` → 旧的注入式实现返回
+      **200 越权**：依赖拿**查询串**里那个有权的 slug 去判能力/scope（有权 ⇒ 放行），而路由
+      handler 用的是**路径**里的值——**校验的 id 与实际使用的 id 不是同一个，且静默通过**。
+      这是真正危险的形态（实测，FastAPI 0.141 / Starlette 1.6）。
+
+    改用 ``request.path_params`` 之后这条路在**结构上**消失：``path_params`` 只可能来自
+    路由模板匹配，查询串再也冒充不了路径参数。代价是路径参数名写错时**没有**框架的 422
+    兜底，所以下面用手写的响亮失败顶上——这是**刻意的失败方向**：
+
+    - ``if not project_id`` → 抛中文 ``RuntimeError``（→ 500），**不是** 404、更不是 200。
+      500 是"依赖被接在错误的路由上"的部署期缺陷，必须响亮；静默放行才是灾难。
+
+    所以路由路径参数逐字写 ``project_id``，不要用 ``pid``/``slug``/``project`` 之类的名字；
+    这条命名约定由 Task 16 的源码扫描护栏长期守着（单个路由的用例容易漏）。
+
+    **为什么必须是新函数**：旧 ``require`` 的 ``_check`` 只声明 ``user``/``roles``，
+    ``rbac.require(...)`` 拿到的 ``project_id=None``，而 ``rbac.can()`` 对非全局能力在
+    ``not project_id or not roles`` 时直接返回 False —— 连**项目管理员**都会被 404。
+
+    两道校验都在**依赖解析期**跑、都抛 ``PermissionError``（→ 统一 404）：
+
+    1. ``rbac.require(...)``：能力（越权 → 404）；
+    2. ``scope.require(project_id)``：行级防线 1（越权 → 404）。
+
+    两者对**不存在的项目**都给出同一个 404 页，所以没有存在性 oracle：无权限者无法判断
+    "这个项目存在吗"。顺序有意是能力在前——能力不通过时连 scope 都不必算。
+
+    注意 ``scope`` 在 HTTP 路径上与 ``rbac.require`` **互为冗余**（``get_scope()`` 由同一份
+    ``roles`` 派生 ⇒ "能力通过 ⇒ scope 必含该项目"），它的承重性只能在 ``_check`` 层证明，
+    见 ``tests/test_server_project_capability.py::test_scope_line_rejects_when_capability_passes``
+    与 Task 9 偏差记录 ③。
+    """
+
+    def _check(
+        request: Request,
+        user: User = Depends(get_current_user),
+        roles: dict[str, str] = Depends(get_roles),
+        scope: Scope = Depends(get_scope),
+    ) -> None:
+        # 只认路径参数：查询串里的同名参数**读都不读**（结构上无法再冒充）。
+        project_id = request.path_params.get("project_id")
+        if not project_id:
+            raise RuntimeError(
+                "路由路径参数必须命名为 project_id（deps.require_project 只从路径取它）"
+            )
+        rbac.require(user, capability, project_id=project_id, roles=roles)
+        scope.require(project_id)
+
+    return _check
+
+
+#: 回环对端：只有这些地址才可能是我方 nginx（规格 §9.3 只信任来自 127.0.0.1 的 XFF）
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1"})
+
+
+def _is_loopback(host: str) -> bool:
+    """对端地址是否回环。
+
+    双栈监听时 IPv4 连接会以 IPv4 映射地址（``::ffff:127.0.0.1``）出现，先剥掉这个前缀——
+    否则"nginx 明明在本机"也会被判成非回环，最终记录的还是代理地址。
+    """
+    host = (host or "").strip().lower()
+    if host.startswith("::ffff:"):
+        host = host[len("::ffff:") :]
+    return host in _LOOPBACK_HOSTS
+
+
+def client_ip(request: Request) -> str:
+    """真实客户端 IP：**只信任来自回环对端的** ``X-Forwarded-For``。
+
+    **为什么取最右边那一条**：nginx 用 ``$proxy_add_x_forwarded_for`` 是**追加**，
+    客户端自己伪造的 XFF 会留在最左边；取最左等于让攻击者随便改审计与会话里的来源 IP。
+    最右那一条才是我们自己的 nginx 加上的，所以这里取最右的**非空**条目。
+
+    对端不是回环（直连，或中间还有别的代理）→ 不采信 XFF，退回 ``request.client.host``；
+    ``request.client is None``（ASGI 层没给对端）→ ``""``。
+
+    这里不截断长度：``audit`` / ``sessions`` DAO 已各自截到 200。
+    """
+    peer = request.client.host if request.client else ""
+    if not _is_loopback(peer):
+        return peer
+    # 必须用 ``getlist``：``Headers.get`` 只返回**第一条**同名字段（框架未文档化的行为），
+    # 那样攻击者只要多发一条 ``X-Forwarded-For`` 就能把审计里的 IP 写成自己想要的。
+    # 先用逗号把全部同名字段接起来，再统一走下面"取最右"的逻辑。
+    forwarded = ", ".join(request.headers.getlist("x-forwarded-for"))
+    entries = [entry.strip() for entry in forwarded.split(",")]
+    real = next((entry for entry in reversed(entries) if entry), "")
+    return real or peer

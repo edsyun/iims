@@ -1,0 +1,395 @@
+# 服务端运维要点（v1.0）
+
+> 本文是 [`AGENTS.md`](../../AGENTS.md) 的子文档。S1 只覆盖"目录布局 + 密钥 + 备份"等
+> **必须提前说清**的事；`install.sh` / systemd / nginx 的完整落地在 S6 补齐。
+>
+> **范围如实说明**：S1/S2 覆盖身份与权限（登录 / 用户管理 / 项目授权 / 审计 / 项目级隔离）
+> 以及 Web 上的**项目 / 检查项配置与配置包导入**，**Web 上还不能跑巡检**——巡检执行与报告是 S3。
+> 别把本文当成"装完就能巡检"。分层与模块清单见 [architecture.md](architecture.md)、硬性边界见 AGENTS.md §2，测试与冒烟分工见 [testing.md](testing.md) §7。
+
+## 1. 目录布局
+
+| 路径 | 内容 | 环境变量 |
+| --- | --- | --- |
+| `/var/lib/iims/` | `iims.db`（WAL 模式下还有 `iims.db-wal` / `iims.db-shm`）与 `reports/` | `IIMS_DATA_DIR` |
+| `/var/lib/iims/backups/<时间戳>/<slug>.json` | **配置包导入（覆盖/合并）前的行快照**：每项目一份，`bundle_import._backup_projects()` 写；快照里**只有密文列**，没有明文口令 / webhook | `IIMS_DATA_DIR` |
+| `/var/lib/iims/imports/` | **配置包上传件的临时目录**（`routes_bundle.uploads_dir()`）：`<token>.iims.json`（上传原件）、`<token>.preview.json`（预览展示件）、`<token>.lock`（apply 互斥锁，`0600` 空文件）。新上传开始时会清掉 **1 小时**（`UPLOAD_TTL_SECONDS`）前的残留；apply 成功后本次三件即删 | `IIMS_DATA_DIR` |
+| `/etc/iims/secret.key` | 敏感字段加密密钥（`0600`） | `IIMS_SECRET_KEY_PATH` |
+
+- 两个变量都由 `iims_server/paths.py` 在**调用时**读取（AGENTS.md §2 第 5 条），
+  所以测试与冒烟可以整体重定向到临时目录。
+- **密钥刻意不在数据目录里**：这样"拷走数据目录"或"恢复一份数据备份"都拿不到密钥——
+  数据与密钥是两条独立边界，丢一边不至于泄漏密文里的数据库密码与飞书 webhook。
+- 目录与文件的权限由部署层保证（systemd `UMask=0077`，S6）；应用侧只保证
+  `secret.key` 由 `os.open(..., 0o600)` 创建。
+- **密文已落库**：检查项口令在 `db_instance.password_enc`、项目飞书 webhook 在
+  `project.feishu_webhook_enc`（均为 `v1.<base64url>` 信封，AAD 里的项目身份是 **slug**）。
+  所以备份必须连 `secret.key` 一起（见 §2）。**轮换密钥的工具 `rekey` / `reset-secrets`
+  仍在 S6**——现在没有"换一把密钥并把旧密文重加密"的命令，别手改库里的密文列。
+
+## 2. 密钥与备份（备份必须成对）
+
+**绝不能直接 `cp iims.db`**：WAL 模式下已提交的数据可能还在 `-wal` 里，`cp` 主库文件会丢数据
+（实测：写完未 checkpoint 时 `cp` 出来的副本打开报 `no such table`）。正确做法是 SQLite 的
+一致性快照 `VACUUM INTO`：
+
+```bash
+# S6 会有：iims-server backup --to /backup/iims/<日期>   ← 该子命令目前**不存在**（S1 未实现）
+# S1 先手动三步（先建目录；VACUUM INTO 要求目标文件不存在）：
+mkdir -p /backup/iims/2026-09-14
+sqlite3 /var/lib/iims/iims.db "VACUUM INTO '/backup/iims/2026-09-14/iims.db'"
+cp -a /var/lib/iims/reports  /backup/iims/2026-09-14/
+cp -a /etc/iims/secret.key   /backup/iims/2026-09-14/
+```
+
+- **缺密钥 = 库里已加密的敏感字段全部不可解**（AES-256-GCM，没有后门；S2 起落库的
+  数据库密码与飞书 webhook 都靠它）。所以备份必须**成对**：数据 + 密钥。
+- `iims-server doctor` 会打印**密钥指纹**（形如
+  `[✓] 密钥可读：/etc/iims/secret.key（指纹 <16 位十六进制>）`），用它核对
+  "备份里那把密钥是不是这一把"——指纹不同就别覆盖恢复。
+- 恢复是逆过程：停服 → 把 `VACUUM INTO` 出的 `iims.db` 放回 `IIMS_DATA_DIR`、`secret.key`
+  放回 `IIMS_SECRET_KEY_PATH` → `iims-server migrate` → `iims-server doctor`。
+
+## 3. 口令规则
+
+管理员初始密码只从环境变量 `IIMS_ADMIN_PASSWORD` 或**终端交互**读取，
+**不接受命令行参数**——`ps` 里本机所有用户都看得到 argv。
+这条与配置包口令（AGENTS.md §2 第 6 条）是同一条理由。
+
+```bash
+IIMS_ADMIN_PASSWORD='…' iims-server init        # 非交互（脚本 / 流水线）
+iims-server init                                # 终端里会 getpass 提示两次
+iims-server init-admin --password '…'           # ✗ 会被 argparse 拒绝（退出码 2）
+```
+
+## 4. 日常命令
+
+```bash
+iims-server init            # 初始化数据目录 / 库 / 密钥，并在库里还没有用户时建首个超管
+iims-server init-admin      # 只建首个超管；**仅当库里还没有用户时可用**（已有用户 → 退出码 1）
+iims-server migrate         # 升级 schema；库版本比程序新时按降级保护**拒绝**（退出码 1）
+iims-server doctor          # 自检：Python(3.11) / 依赖 / 目录 / 库 schema / 密钥 / 时区
+iims-server serve           # 起 uvicorn（单 worker；--host / --port / --log-level）
+```
+
+- 退出码：`0` 成功 / `1` 环境或自检未通过 / `2` 用法错误（S6 的 `install.sh` 会拿它当门禁）。
+- `init-admin` 绕过所有权限检查，所以"**仅当用户表为空**"是它的安全属性：
+  一旦库里已有任何用户就必须拒绝，免得被用来偷偷种一个超管。
+- **起服**：`iims-server serve`（`--host` / `--port` / `--log-level`；`--workers` 只接受 `1`，
+  >1 由 argparse 直接拒绝，见 §6）。systemd 单元 / `install.sh` 仍属 S6，尚未提供。
+  端到端验证过的起服方式是冒烟脚本：`.venv311/bin/python scripts/smoke_server.py`
+  （真 uvicorn + 真 HTTP，全程临时目录）。`iims_server/smoke_app.py` 是**冒烟专用**入口
+  （`cookie_secure=False`，且要求 `IIMS_SMOKE=1` 才允许导入），**不要**拿它当生产入口。
+
+## 5. nginx 反代契约（S6 落地，先记下）
+
+- 443 + 内网证书；`/static/` 由 nginx **直发**；反代 `127.0.0.1:8000`——
+  **uvicorn 不直接对外**。
+- 透传真实客户端 IP：`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`
+  应用侧 `client_ip()` **取最右那条非空条目**：nginx 是**追加**，最左那条是客户端自己写的、
+  可以伪造；最右那条才是我们自己的 nginx 加上的。
+- 应用**只信任来自回环对端（`127.0.0.1` / `::1`）的 `X-Forwarded-For`**；对端不是回环就退回
+  直连地址。因此 nginx 必须与 uvicorn 同机、且 uvicorn 只监听回环。
+- `client_max_body_size 24m`——**刻意大于** `project_bundle.MAX_FILE_BYTES`（20 MB）：
+  multipart 信封与其它字段还有开销，卡在 20m 会让"刚好 20 MB 的合法包"被 nginx 先一步
+  以 413 拒掉，而不是应用层那句可操作的中文提示。
+
+## 6. 单 worker（硬约束）
+
+uvicorn **只能单 worker**，因为：
+
+- 调度器是**进程内**的（S4 落地），多 worker 会让定时任务**重复触发**；
+- SQLite 是单写者，多进程写只会互相锁。
+
+因此配置里不要出现 `--workers N`（N>1）或 `WEB_CONCURRENCY>1`。
+
+## 7. Docker 化部署（v1.0 S6 起）
+
+> 容器化部署以 Docker Compose **单 service** 形式交付，由**公司公网 nginx** 反代进入。
+> 完整计划见 [`docs/2026-09-16-docker-deployment-plan.md`](../2026-09-16-docker-deployment-plan.md)。
+
+### 7.1 卷与目录布局
+
+| 卷 | 容器内路径 | 挂载点语义 |
+| --- | --- | --- |
+| `iims-data` | `/var/lib/iims` | `iims.db` + `reports/`（`VACUUM INTO` 热备份目标） |
+| `iims-secret` | `/etc/iims` | `secret.key`（`0600`，**不在数据目录里**） |
+
+- **不要把 secret 卷挂到 `/var/lib/iims/` 下**——一旦挂错就违背 §6.2，且没有回头路。
+- compose 显式给两个 volume 名（`iims-data`、`iims-secret`），不用 `bind mount` 到宿主具体路径。
+
+### 7.2 环境变量
+
+| 变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `IIMS_DATA_DIR` | `/var/lib/iims` | 数据目录（db + 报告） |
+| `IIMS_SECRET_KEY_PATH` | `/etc/iims/secret.key` | 加密密钥路径 |
+| `IIMS_COOKIE_SECURE` | `"1"` | 内网 HTTP 设 `"0"`，否则 Secure cookie 不回传 |
+| `IIMS_ADMIN_USERNAME` | `"admin"` | 首次 init 的超管用户名 |
+| `IIMS_ADMIN_PASSWORD` | — | 首次 init 的管理员口令（**从环境变量或 TTY 取，不进 compose 文件**） |
+| `IIMS_AUTO_INIT` | `"1"` | 首次启动自动 init；之后改 `"0"` 避免每次重启重跑 |
+| `TZ` | `Asia/Shanghai` | 容器时区 |
+
+### 7.3 启动顺序
+
+1. **只起 `iims` 单 service**；公司 nginx 独立部署在外层（§1.3 用户决议：去掉 nginx sidecar）。
+2. entrypoint 三段式：`init`（条件）→ 健康起服（轮询 `/healthz`）→ `uvicorn serve --workers 1`。
+3. 容器必须 listen `0.0.0.0`（由 entrypoint 写死），让公司 nginx（同机）从回环 `127.0.0.1:8642` 进来。
+   **端口差异**：容器化部署发布在 **8642**（2026-09-16 用户决议，宿主 8000 常被占用）；
+   上面 §5 的裸机契约仍是 **8000**，两种部署方式的 nginx `proxy_pass` 端口不同，别照抄错。
+
+### 7.4 公司 nginx 契约（最小配置片段）
+
+公司公网 nginx 必须与 iims **同机部署**（对端是 `127.0.0.1`，`client_ip()` 才认）：
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name iims.example.com;
+
+    ssl_certificate     /etc/nginx/certs/iims.example.com.crt;
+    ssl_certificate_key /etc/nginx/certs/iims.example.com.key;
+
+    client_max_body_size 24m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8642;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_read_timeout 60s;
+    }
+}
+```
+
+**关键契约**：
+- `client_max_body_size 24m` 必须大于 `project_bundle.MAX_FILE_BYTES`（20 MB）。
+- **追加**而非覆盖 `X-Forwarded-For`；`client_ip()` 才拿得到真实客户端。
+- 公司 nginx 必须与 iims **同机部署**（compose ports 显式 `127.0.0.1:8642:8642` 强制仅回环暴露）。
+
+### 7.5 不要做的事
+
+- **不要 `--workers>1`**（`serve` 子命令拒绝，compose 只一个实例）。
+- **不要把 `iims` 端口暴露到宿主非回环**（攻击面）。
+- **不要把 secret 卷和数据卷合并**（违背 §6.2）。
+- **不要给 iims 容器挂证书卷 / 不要在容器内配 nginx**（HTTPS 终止在公司公网 nginx）。
+
+### 7.6 备份与升级
+
+- 备份：**容器里没有 `sqlite3` CLI**（见 §7.8.3），用 Python 的 `sqlite3` 模块；完整示例见
+  [`docker-deploy.md`](docker-deploy.md) §5.3。一行版（先 `docker compose exec iims mkdir -p /var/lib/iims/backups`）：
+  `docker compose exec iims python -c "import sqlite3; sqlite3.connect('/var/lib/iims/iims.db').execute(\"VACUUM INTO '/var/lib/iims/backups/manual.db'\")"`，再 `docker cp` 到宿主机。
+- 升级：`docker compose pull && docker compose up -d`；先 `migrate`（容器内或宿主机都行）。
+
+### 7.7 故障排查速查
+
+```bash
+docker compose logs iims --tail 200                    # 容器进不去？
+docker compose exec iims python -m iims_server doctor  # /readyz 503？
+docker compose ps                                      # 端口冲突？看是否 healthy
+docker compose exec iims grep -E 'IIMS_COOKIE_SECURE' /proc/1/environ  # 登录失败（cookie 没回传）？
+```
+
+### 7.8 构建与启动（首装与日常）
+
+> 容器化部署构建的核心矛盾：**依赖下载慢、网络不稳定**（PyPI 超时是真实痛点）。
+> 解决思路——**阿里云 PyPI 镜像 + 分层缓存**，让首次构建稳定、再次构建秒级完成。
+> 构建**需要网络**（能访问 `mirrors.aliyun.com`）；本地 wheels 离线构建已移除，原因见 §7.8.1。
+
+#### 7.8.1 首次构建
+
+```bash
+cd <项目根目录>
+docker compose up -d --build      # 首次约 1-3 分钟（apt + 从阿里云装依赖）
+```
+
+**构建怎么拿依赖**：
+- `Dockerfile` 第 63-67 行是 `pip install --prefix=/install '.[server]'`，源由 `PIP_INDEX_URL`
+  指向阿里云（第 45-50 行）；`--retries 5 --timeout 120` 是给网络抖动留的余量。
+- **构建机必须能访问 `mirrors.aliyun.com`**。装不动是网络问题，不是镜像本身的问题。
+- 早先的做法是"先在宿主机 `pip download -d dist/wheels`，再用 `--find-links=/wheels` 离线装"，
+  **已移除**：那份目录 gitignore、别人 clone 不到，构建行为随机器而异；还得人工跟
+  `pyproject.toml` 保持同步（实测漏过 `paramiko`，而 pip 找不到时**静默回退联网**——
+  "离线"从来没被真正保证过）。真正的离线诉求请交给 CI 缓存或内网 PyPI 镜像。
+- 版本号唯一来源是 `iims/__init__.py` 的 `__version__`；`pyproject.toml` 用 `dynamic = ["version"]`
+  + `attr = "iims.__version__"` 读它，所以 `iims` 包必须和 `pyproject.toml` 一起 COPY 进 builder。
+  仓库里**没有 `setup.py`**，也别加——AGENTS.md §7 禁止出现第二个版本号来源
+
+#### 7.8.2 日常构建（缓存命中，秒级完成）
+
+```bash
+# 修改代码后重新部署
+docker compose up -d --build
+# 预期：所有层 CACHED，总耗时 < 1 秒
+
+# 仅修改代码（未改 pyproject.toml）：同上，全部命中缓存
+
+# 修改依赖（增删 pyproject.toml 或 requirements）：直接重建即可（会重新从阿里云解析）
+docker compose up -d --build
+```
+
+#### 7.8.3 常用运维命令
+
+```bash
+docker compose ps                  # 查看容器状态（应显示 healthy）
+docker compose logs -f iims        # 跟踪服务日志
+docker compose restart iims        # 重启（不重建镜像）
+docker compose down                # 停止并移除容器（保留数据卷）
+docker compose down -v             # ⚠️ 同时删除数据卷（会丢数据！）
+
+# 进入容器调试
+docker compose exec iims bash
+docker compose exec iims python -m iims_server doctor
+# 容器里**没有 sqlite3 CLI**（slim 基础镜像不带，见 docker-deploy.md §8），用 Python 的 sqlite3 模块替代
+docker compose exec iims python -c "import sqlite3; print(sorted(r[0] for r in sqlite3.connect('/var/lib/iims/iims.db').execute('select name from sqlite_master')))"
+
+# 重置超级管理员（先 down 再清卷，或用 SQL）
+docker compose down && docker volume rm psp-iims_iims-data
+docker compose up -d
+docker compose exec -e IIMS_ADMIN_PASSWORD='NewPass!' iims \
+    iims-server init-admin --username admin
+```
+
+#### 7.8.4 构建优化要点（Dockerfile 关键策略）
+
+| 策略 | 实现位置 | 效果 |
+| --- | --- | --- |
+| apt 源换阿里云 | Dockerfile 第 39-43 行 | 避开 `deb.debian.org` 超时 |
+| pip 走阿里云 PyPI 镜像 | Dockerfile 第 45-50 行 | 避开 PyPI 超时；**构建因此需要网络** |
+| 源代码与 pyproject.toml 同层 COPY | Dockerfile 第 55-57 行 | 避免 `iims.__version__` 解析失败 |
+| `--no-cache-dir` + `--no-compile` | Dockerfile 第 63 行 | 不留 pip 缓存层（旧版 ~16 MB）、不写 `.pyc` |
+| `--retries` / `--timeout` 放宽 | Dockerfile 第 63-67 行 | 国内网络单次抖动不至于整轮构建失败 |
+| **多阶段构建**（builder → runtime） | Dockerfile 第 36、77 行 | 构建期产物不进最终镜像（实测 361MB → 286MB）；**pip / setuptools 仍来自基础镜像**（~11.7 MB、`pip --version` 可用），不是被多阶段删掉的 |
+| 清理 `__pycache__` / `tests` / `*.pyc` | Dockerfile 第 71-74 行 | site-packages 69 MB → 51 MB；运行时压根用不到测试集 |
+| 安装到独立 prefix `/install` 后再 COPY | Dockerfile 第 66、94 行 | 装包与运行解耦，运行时镜像白净 |
+
+**再次构建时间对比**（2026-09 重新打包实测）：
+- 首次构建：~3 分钟（含 apt 与从阿里云装依赖，下载量约 40 MB；网络差会更久）
+- 改代码再次构建：~0.4 秒（全部 CACHED）
+- 改 pyproject.toml 后再次构建：~30 秒（builder 阶段仅重装依赖，runtime 阶段全部命中缓存）
+- 改 Dockerfile 后再次构建：~1-2 分钟（runtime 基础层失效）
+
+**镜像体积**（2026-09 实测，**目标 < 300 MB，实测 286 MB**——`docker images` 口径）：
+- 多阶段相对旧单阶段的 361 MB 省了 **75 MB**（`docker inspect .Size` 口径 91.7 MB → 62.2 MB）。
+  省下的是 **pip 缓存层（旧版 `--cache-dir` 留了 ~16 MB）与 `*.pyc`**。
+- `python:3.11-slim` 基础层：~222 MB（**已含**基础镜像自带的 `pip` ~8 MB + `setuptools` ~3.4 MB。
+  多阶段**不会**删掉它们——实测最终镜像里 `pip --version` 可用，所以别按"多阶段就没有 pip"去估体积）
+- 依赖 site-packages：~40 MB，其中 `cryptography/_rust.abi3.so` ~13 MB（Rust 编译产物，**不能删**）、
+  `pydantic_core`（`.so`）~4.3 MB、`paramiko` + `bcrypt` + `pynacl` ~5 MB，其余（fastapi / starlette / jinja2 /
+  apscheduler / itsdangerous / uvicorn / requests / redis / PyMySQL / certifi / typing-extensions / click /
+  h11 / anyio / pydantic / markupsafe / tzlocal）：~18 MB
+- 业务包 `iims` / `iims_server` 源码：~2 MB
+- 其它（apt tzdata + ca-certificates、entrypoint、非 root 用户、locale）：~10 MB
+- **不占最终镜像体积**：pip 缓存层与各依赖包的 `tests/` 子树、`*.pyc` 在 builder 阶段就地删掉，
+  `/wheels` 那类本地目录（若哪天再加回来）也从不 COPY 到 runtime
+
+#### 7.8.5 定时巡检 / 定时采集（S4）
+
+- **怎么开**：**两个入口、同一份配置**——项目页的「**定时巡检**」卡片，或项目 →「主机监控」页的
+  「定时任务」卡片；勾启用 + 选时刻（`HH:MM`，服务器本地时区）即可。
+  只有该项目管理员（`project_admin`）能改；改动记 `audit_log`（`set_collect_schedule`）。
+- **跑什么**：每天到点跑**两件事**——① **一键巡检**（HTTP + 数据库 + 主机，产出一份合并报告）；
+  ② 对**该项目已启用**的主机采集一次 14 个 OS 指标（与手动点击同一套 `collect_hosts`）。
+  两件事**各记各的 last-run**（巡检看页面的「上次定时巡检」），所以一个跑了不会把另一个顶掉。
+- **错过不补跑**：服务器在预定时刻没运行，那一次就跳过。想让当天有数据，用手动「一键巡检」/
+  「立即采集」补。
+- **单副本**：调度器启动时抢 `<数据目录>/scheduler.lock`；抢不到就**不启动**（并打一行中文日志）。
+  `docker compose` 起多副本时只会有一个真正在跑——**但别依赖它**，本就该只跑一个副本。
+- **怎么确认在跑**：`docker compose logs iims | grep 定时`；页面上「上次定时执行 / 上次定时巡检」
+  有时间就说明跑过。
+
+---
+
+## 8. 主机监控运维（v1.0 S5）
+
+### 8.1 SSH 凭据怎么配、存在哪
+
+- 凭据是**项目级**的（一个项目一套），在「项目 → 主机监控」页底部配置：
+  登录用户名 + 密码，**或**服务端上一个私钥文件路径。
+- 库里 `host_credential.password_enc` / `key_path_enc` 都是**密文**
+  （AES-256-GCM，AAD 绑 `record_id` + 项目 slug），与实例口令、飞书 webhook 共用同一把主密钥。
+- **两个字段的 AAD 不同**（`host_credential` vs `host_credential_key`）：把密文从一列搬到另一列
+  会**响亮地解密失败**，而不是"在私钥路径框里显示出一个密码"。所以**不要手工 UPDATE 这两列**。
+- 页面只显示「已设置 / 未设置 / 密钥不可读」三态，**不回显**；采集时解出的明文只作为实参传给
+  采集器，不写日志、不进 URL。
+
+### 8.1.1 主机级覆盖（两级回退，表 `host_credential_override`）
+
+- 项目级凭据仍是**默认**；个别机器需要不同账号时，在那台主机的**详情页**配"主机级覆盖"。
+- 生效规则：**覆盖非空就用覆盖，否则回退项目默认**；两处都没有则采集前报错（**一个请求都不发**）。
+- 覆盖**坏掉时不会回退**去用项目默认——那会以错误身份登录，比直接失败更难排查。
+- 覆盖的密文 AAD 绑了该主机的 ip，所以**不能**把 A 机的密文拷到 B 机（会解不开）。
+- 「本机覆盖」只有**一个**定义：覆盖里至少有一个非空密文（详情页的"生效来源"与列表页的
+  「本机凭据」标记用的是同一条规则，不会出现"详情说已覆盖、列表却没标记"）。
+- 停止巡检某台机器用列表页的**停用**（批量按钮勾一行即可）：停用后不采集、不进报告、
+  不计入磁盘告警；历史指标保留，列表/详情仍可查。批量按钮的"已停用 N 台"是**命中数**
+  （本来就停用的也计入），不是"这一次变化了几台"。
+
+### 8.1.2 SSH 端口（v7 加主机级、v8 补齐项目级）
+
+- 端口**两级都有**：项目级默认在 `host_credential.port`，主机级覆盖在
+  `host_credential_override.port`（两列都是 `INTEGER NOT NULL DEFAULT 22`）。
+  v7 只给主机级覆盖加了该列，项目级默认被**硬编码成 22**；v8 把项目级补齐，于是
+  "整个项目换端口"不必逐台配覆盖。**单台机器**要不同端口仍到主机详情页配**本机覆盖**。
+- 端口**不是秘密**：不加密、不进 AAD；列就是普通整数，下游采集器 `client.connect(port=…)`
+  直接喂给 paramiko。**未设**时（DDL 默认 22）按 22 处理。
+- 范围校验在路由层（项目级 `save_credential`、主机级 `save_host_credential` 各一处）：
+  `port` 留空 = 保留现有值（**不是**"清空"，端口永远有值），非空则必须 1-65535 的整数——
+  越界 200 重渲染 + 中文错误，不写库。
+- 审计：项目级 `set_host_credential` 与主机级 `set_host_credential_override` 的 `detail`
+  各多一个布尔 `port_changed`（与 `password_changed` / `key_path_changed` 同形）；
+  主机级 clear 走 `port_before` 记录删前值。
+- 优先级：覆盖里的端口 > 项目级 `host_credential.port` > 主机静态信息
+  （`HostInfo.ssh_port`，暂未用）> 22；`CollectCredentials.ssh_port` 把端口带进采集端，
+  与 `username` / `password` / `key_path` 一起经 `client.connect(port=…)` 生效。
+- 主机详情页的**本机覆盖表单**端口默认值按"覆盖端口 → 项目级端口 → 22"三档回显
+  （v8 起项目级可非 22；若这里硬写 22，在项目级端口为 2222 的项目里新建覆盖会默认提交 22、
+  把主机悄悄拽回 22）。
+
+### 8.2 私钥必须放在服务端
+
+`key_path_enc` 存的是**路径**，不是密钥内容。走密钥登录时：
+
+- 私钥文件必须在**服务端**（容器里就是挂进 `/etc/iims/` 或数据卷）且 `iims` 进程可读；
+- 容器内路径按 `docker-compose.yml` 的挂载写（见 §7.1 的卷布局）；
+- 权限收紧到 600、属主给运行用户；**不要把私钥放进数据卷里跟库一起备份**。
+- 本期**不做**浏览器上传私钥（那会引入"把私钥写进服务器"的额外权限面）。
+
+### 8.3 采集：为什么是同步的、上限在哪
+
+点「立即采集」是**同步**完成的，所以没有进度条、没有 SSE、也没有轮询端点。这依赖两条
+"快失败"设置（`iims_server/collector/ssh_collector.py` 的常量）：
+
+| 常量 | 默认 | 说明 |
+| --- | --- | --- |
+| `COLLECT_CONNECT_TIMEOUT` | 5 秒 | 连不上的主机 5 秒内出结果 |
+| `COLLECT_COMMAND_TIMEOUT` | 10 秒 | 单条远程命令（`top -bn1` 最慢） |
+| `COLLECT_BUDGET_SECONDS` | 120 秒 | 整轮总预算；用尽后**不再派发**新主机，未采集的以"超出本轮时间预算"上报 |
+| `COLLECT_MAX_WORKERS` | 20 | 并发 SSH 连接数 |
+
+典型值：60 台健康主机 ≈ 12–15 秒；60 台全不可达 ≈ 15 秒（5 秒超时 ÷ 20 并发 × 3 批）。
+**超过几百台请分批采集**（一次勾选太多会撞时间预算，页面上会如实显示哪几台没采完）。
+
+### 8.4 数据量与清理
+
+- 每次采集每台主机写 **13 行** `host_metrics`（一天一次 → 一年约 4.7 万行/台，SQLite 毫无压力）。
+- 查询走 `idx_metrics_scope_ip_time (scope, ip, collected_at)`，详情页默认只看最近 7 天。
+- **删主机时它的全部历史指标会一并删除**（`delete_asset` 在同一事务里做的；两张表之间
+  **没有**外键，别指望 CASCADE）。批量删除前页面会确认。
+- 想只清历史、留主机：直接 `DELETE FROM host_metrics WHERE collected_at < '<cutoff>'`
+  （先备份，见 §2）。
+- `host_assets.scope` 与 `host_credential.scope` 都 FK 到 `project(slug)`，删项目时会自动清掉。
+
+### 8.5 报告
+
+「下载报告」产出**自包含 HTML**（无外部资源、无 `<script>`），可以直接发给别人或存进飞书。
+文件名形如 `主机监控-<项目名>-<YYYYMMDD>.html`，项目名过 `core/report.py::safe_name_component`。
+
+---
+
+## 9. 单 worker 补充说明（容器化场景）
+
+Docker 化部署同样遵守"单 worker"硬约束：compose 只起一个 `iims` service，entrypoint 写死 `--workers 1`。

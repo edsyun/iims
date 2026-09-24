@@ -7,7 +7,8 @@
 #
 # 前置条件：
 #   1) Linux 环境已安装 Python 3.11+
-#   2) 已安装依赖：pip install -e .[build]（含 Nuitka）
+#   2) 已安装依赖：pip install -e '.[desktop,build]'
+#      （PySide6 在 desktop extra 里；只装 .[build] 会让 GUI 目标缺少 Qt）
 #   3) 有可用的 C 编译器（gcc / clang）与 patchelf（onefile 模式需要）
 #
 # 用法：
@@ -31,7 +32,10 @@ cd "$ROOT"
 PYTHON="${PYTHON:-.venv/bin/python}"
 CLI_NAME="iims"
 GUI_NAME="iims-gui"
-VERSION="0.1.0"
+
+# 版本号唯一来源：iims/__init__.py（规则 x.x.x.buildid）；stamp 必须早于 Nuitka
+eval "$("$PYTHON" scripts/stamp_build.py --shell-vars)"
+echo "版本：${FULL_VERSION}"
 BUILD_TARGET="${BUILD_TARGET:-cli}"
 BUILD_MODE="${BUILD_MODE:-onefile}"
 
@@ -44,8 +48,10 @@ GUI_ENTRY="iims/main.py"
 # requests 通过 certifi 定位 CA 根证书，需随包携带 certifi/cacert.pem
 CERTIFI_ARGS=(--include-package=certifi --include-package-data=certifi)
 
-# 数据库驱动在 db_checkers 内延迟导入，Nuitka 静态分析可能看不到，需显式携带
-DB_ARGS=(--include-package=pymysql --include-package=redis)
+# 这些包在静态分析里可能看不到（驱动是延迟导入、cryptography 带 Rust 扩展），需显式携带：
+#   pymysql / redis   —— 数据库驱动在 db_checkers 内延迟导入
+#   cryptography      —— 配置包口令加密（含 _rust.abi3.so 扩展模块）
+DB_ARGS=(--include-package=pymysql --include-package=redis --include-package=cryptography)
 
 # Linux 图标仅在 onefile 模式下嵌入；缺失时自动跳过
 ICON_ARGS=()
@@ -91,7 +97,7 @@ case "$BUILD_TARGET" in
 esac
 
 echo
-echo "构建完成（版本 ${VERSION}），产物位于 dist/："
+echo "构建完成（版本 ${FULL_VERSION}），产物位于 dist/："
 if [[ "${BUILD_MODE}" == "onefile" ]]; then
   if [[ "${BUILD_TARGET}" != "gui" ]]; then
     echo "  命令行：./dist/${CLI_NAME} --help"

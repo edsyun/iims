@@ -1,0 +1,667 @@
+# iims_server/web/routes_projects.py
+"""项目页面：`/projects`（列表 + 新建）与 `/projects/{project_id}`（详情 + 改名 + 启停 + webhook + 删除）。
+
+**权限（S2 Task 10 表）**
+
+| 动作 | 能力 |
+| --- | --- |
+| 看列表 / 看详情 | 登录即可（列表按 ``scope`` 过滤；详情用 ``require_project(VIEW_REPORTS)``） |
+| 改名 / 改 customer / note、启停、webhook | ``require_project(EDIT_PROJECT)`` |
+| **新建 / 删除项目** | **全局** ``MANAGE_PROJECTS``（只有超管有） |
+
+新建 / 删除刻意挂**全局**能力而不是 ``require_project``：``projects_dao.create`` 完全忽略
+scope、``delete`` 只做项目级可见性，一个项目管理员若只挂在 ``EDIT_PROJECT`` 上就能对自己
+项目之外的注册表动手（Task 5 评审 Important 的前向验收）。
+
+**路径参数逐字写作 ``project_id``**（值 = 项目 slug）：``deps.require_project`` 只从
+``request.path_params`` 取这个名字，写错会响亮失败 500（Task 9 的硬约束）。
+
+**状态码口径**（与 ``routes_admin`` 一致）：CSRF 失败 **400**；表单校验失败 **200** 原地
+重渲染 + 中文 error；成功 **303**。无能力 / 越权一律 **404**（HTML），且与"不存在的 slug"
+字节一致（无存在性 oracle）。
+
+**密文**：webhook 只显示三态（已设置 / 未设置 / 密钥不可读），明文与恰好等于状态文案的
+"真口令"都永不回显；审计 ``detail`` 只有 ``set`` / ``cleared``，绝不放地址。
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+from fastapi import APIRouter, Depends, Form, Request
+from fastapi.responses import RedirectResponse
+
+from iims.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_verdict
+
+from .. import rbac, secretstore
+from ..dao import audit as audit_dao
+from ..dao import host_monitor as host_dao
+from ..dao import instances as instances_dao
+from ..dao import projects as projects_dao
+from ..dao import targets as targets_dao
+from ..dao.scope import Scope
+from ..models import Project, User
+from . import deps
+from .rendering import render
+from .routes_bundle import imported_summary
+# 「定时巡检」卡片的视图计算与监控页**共用一份**（`routes_monitoring` 拥有它、`__all__` 已导出）：
+# 两页显示的是同一份配置，各算一份迟早会漂移。
+from .routes_monitoring import schedule_view
+
+__all__ = ["router"]
+
+router = APIRouter()
+
+#: 新建 / 删除项目的门槛：**全局**能力（逐条挂在路由上，不挂 router 级——router 级会让
+#: "这条路由到底要什么能力"看不出来，也挂不出项目级能力）。
+_REQUIRE_MANAGE_PROJECTS = [Depends(deps.require(rbac.Capability.MANAGE_PROJECTS))]
+#: 详情页的读取门槛（项目级：能力 + scope 双校验）。
+_REQUIRE_VIEW = [Depends(deps.require_project(rbac.Capability.VIEW_REPORTS))]
+#: 改名 / 启停 / webhook 的门槛。
+_REQUIRE_EDIT = [Depends(deps.require_project(rbac.Capability.EDIT_PROJECT))]
+
+
+def _redirect(path: str) -> RedirectResponse:
+    """写操作成功后的 303（POST → GET，避免刷新重复提交）。"""
+    return RedirectResponse(path, status_code=303)
+
+
+def _checked(raw: str) -> bool:
+    """复选框是否勾选：模板送 ``value="1"``，没勾时浏览器根本不发这个字段（空串）。
+
+    不能写成 ``bool(raw)``——``"0"`` 也不是空串，会把"没勾"判成勾选。
+    """
+    return raw.strip() == "1"
+
+
+def _not_found(request: Request):
+    """渲染与 ``app`` 的 ``PermissionError`` 处理器**完全相同**的 404 页。
+
+    超管访问不存在的 slug 时（``scope`` 不受限 ⇒ 依赖放行）只能在这里发现"没有这一行"。
+    刻意不用 ``HTTPException(404)``：那会返回框架的 JSON，与越权时的 HTML 404 字节不同，
+    等于给出一个存在性 oracle。
+    """
+    response = render(request, "404.html")
+    response.status_code = 404
+    return response
+
+
+def _roles(request: Request) -> dict[str, str]:
+    """当前用户的 ``{project_id: role_code}``（``get_current_user`` 已缓存）。"""
+    return getattr(request.state, "roles", None) or {}
+
+
+def _capabilities(request: Request) -> frozenset[rbac.Capability]:
+    """当前用户的全局能力集合（``get_current_user`` 每请求算一次并缓存，这里直接复用）。
+
+    与 ``deps.get_capabilities`` 同源；本模块的页面渲染只读 ``request.state``（和 ``_roles``
+    一致），所以不再往函数签名里塞一个依赖。
+    """
+    return getattr(request.state, "capabilities", None) or frozenset()
+
+
+def _project_row(request: Request, conn: sqlite3.Connection, scope: Scope, project: Project) -> dict:
+    """列表一行的展示数据（检查项数由路由分别调两个 DAO 的 ``count_for_project`` 得来——
+    ``projects`` DAO 刻意没有 ``count_items``，别在这里自己写 SQL）。"""
+    role = _roles(request).get(project.slug, "")
+    if request.state.user.is_superadmin:
+        role_label = rbac.ROLE_LABELS["superadmin"]
+    else:
+        role_label = rbac.ROLE_LABELS.get(role, role or "—")
+    return {
+        "slug": project.slug,
+        "name": project.name,
+        "customer": project.customer,
+        "role_label": role_label,
+        "targets": targets_dao.count_for_project(scope, conn, project.slug),
+        "instances": instances_dao.count_for_project(scope, conn, project.slug),
+        "enabled": project.enabled,
+    }
+
+
+def _list_page(
+    request: Request,
+    conn: sqlite3.Connection,
+    scope: Scope,
+    *,
+    error: str = "",
+    message: str = "",
+):
+    """项目列表页；首次渲染与"新建校验失败"的原地重渲染（**200**）共用同一上下文。"""
+    projects = projects_dao.list_visible(scope, conn)
+    return render(
+        request,
+        "projects.html",
+        active="projects",
+        projects=[_project_row(request, conn, scope, project) for project in projects],
+        error=error,
+        message=message,
+    )
+
+
+def _webhook_state(project: Project) -> tuple[bool, str]:
+    """webhook 的三态：``(是否可读, 不可读时的中文原因)``。
+
+    - ``ok=True`` → 模板显示「已设置」，**明文不进入上下文**（永不回显的本质：压根不传）；
+    - ``ok=False`` → 模板显示原因（``未设置`` / ``密钥不可读`` / ``密文无法解密…``）。
+
+    ⚠️ 模板必须**先判 ``ok`` 再判原因**。反过来的话，一个恰好等于文案的真口令
+    （用户真把 webhook 设成 ``"未设置"``）会被显示成"未设置"（Task 4 评审的硬要求）。
+
+    密钥**按调用时**读文件（``load_master_key()``），刻意不用 ``app.state.master_key``：
+    后者在进程启动后就与磁盘脱钩，删掉密钥文件也照样"解得开"，与"不可读就如实降级"矛盾。
+    """
+    ok, value_or_reason = secretstore.decrypt_or_reason(
+        project.feishu_webhook_enc,
+        secretstore.load_master_key(),
+        record_id=projects_dao.WEBHOOK_RECORD_ID,
+        project_id=project.slug,
+    )
+    return ok, ("" if ok else value_or_reason)
+
+
+def _detail_page(
+    request: Request,
+    conn: sqlite3.Connection,
+    scope: Scope,
+    project: Project,
+    *,
+    error: str = "",
+    message: str = "",
+):
+    """项目详情页；与列表页同理，是"校验失败 → 200 重渲染"的落点。
+
+    ``can_edit`` / ``can_manage`` **只决定渲染哪些表单**（体验层）。权限仍然由路由依赖
+    每请求重校验——页面隐藏不是安全措施。
+
+    ``can_manage`` 用**能力判断**（``MANAGE_PROJECTS``）而不是 ``user.is_superadmin``：
+    今天两者等价（该能力只有超管有），但渲染门槛应与路由门槛、``base.html`` 的导航口径
+    （``'manage_projects' in capabilities``）**同源**——写成 ``is_superadmin`` 就多出第三套
+    判据，将来出现第二个能力持有者时会分叉（评审 F4）。
+    """
+    webhook_set, webhook_reason = _webhook_state(project)
+    return render(
+        request,
+        "project_detail.html",
+        active="projects",
+        project=project,
+        targets=targets_dao.count_for_project(scope, conn, project.slug),
+        instances=instances_dao.count_for_project(scope, conn, project.slug),
+        # 主机监控（S5）的入口计数：主机清单的唯一权威是 SQLite 的 host_assets
+        # （不读任何 hosts.json），所以这里与 targets/instances 同源。
+        hosts=len(host_dao.list_assets(scope, conn, project.slug)),
+        webhook_set=webhook_set,
+        webhook_reason=webhook_reason,
+        can_edit=rbac.can(
+            request.state.user,
+            rbac.Capability.EDIT_PROJECT,
+            project_id=project.slug,
+            roles=_roles(request),
+        ),
+        can_manage=rbac.Capability.MANAGE_PROJECTS in _capabilities(request),
+        # S3 巡检卡片：最近一次**已完成**（ok/fail）的轮次；scope 用**当前用户**的，
+        # 不用 internal_scope（页面只该看到自己有权项目的数据）。
+        can_run=rbac.can(
+            request.state.user,
+            rbac.Capability.RUN_INSPECTION,
+            project_id=project.slug,
+            roles=_roles(request),
+        ),
+        # 主机巡检卡片：一键采集全部已启用主机的权限与既有采集路由**同门槛**（EDIT_PROJECT）。
+        can_collect_hosts=rbac.can(
+            request.state.user,
+            rbac.Capability.EDIT_PROJECT,
+            project_id=project.slug,
+            roles=_roles(request),
+        ),
+        error=error,
+        message=message,
+        # 定时巡检卡片：与监控页那张卡**同一份配置**（同一个 `schedule_view` 计算）。
+        schedule=schedule_view(scope, conn, project.slug),
+        **_run_cards_context(scope, conn, project.slug),
+    )
+
+
+def _host_collect_summary(conn: sqlite3.Connection, slug: str) -> dict:
+    """主机巡检卡片的摘要：上次采集时间 + 成功/未能采全/从未采集的台数。
+
+    **口径只能落在已落库的事实上**：`host_metrics` 只存**成功**的指标（失败的只进采集
+    返回值，不落库 ⇒ "哪台失败了"在这里查不到）。所以"成功"= 已启用主机里最近一次采集
+    写下了**全部 14 个**指标（``host_collect.TOTAL_METRICS``）的那几台；其余统一算
+    "未能采全"，逐台明细去采集页看。停用主机不计入（停用 = 不纳入巡检范围）。
+
+    一条 SQL（关联子查询取每台主机最近一次采集时间）而不是 N 条查询：主机数没有上限，
+    页面渲染不该按台数线性放大 SQL 次数。
+    """
+    from .. import host_collect
+
+    total = host_collect.TOTAL_METRICS
+    rows = conn.execute(
+        """
+        SELECT COUNT(*) AS hosts,
+               COUNT(latest) AS collected,
+               MAX(latest) AS latest_at,
+               COALESCE(SUM(CASE WHEN n = ? THEN 1 ELSE 0 END), 0) AS ok
+        FROM (
+            SELECT a.ip,
+                   (SELECT MAX(m.collected_at) FROM host_metrics m
+                     WHERE m.scope = a.scope AND m.ip = a.ip) AS latest,
+                   (SELECT COUNT(*) FROM host_metrics m
+                     WHERE m.scope = a.scope AND m.ip = a.ip
+                       AND m.collected_at = (SELECT MAX(m2.collected_at) FROM host_metrics m2
+                                              WHERE m2.scope = a.scope AND m2.ip = a.ip)) AS n
+              FROM host_assets a
+             WHERE a.scope = ? AND a.enabled = 1
+        )
+        """,
+        (total, slug),
+    ).fetchone()
+    hosts = int(rows["hosts"] or 0)
+    collected = int(rows["collected"] or 0)
+    ok = int(rows["ok"] or 0)
+    return {
+        "hosts": hosts,
+        "ok": ok,
+        "short": collected - ok,
+        "never": hosts - collected,
+        "latest_at": rows["latest_at"],
+    }
+
+
+def _run_cards_context(scope: Scope, conn: sqlite3.Connection, slug: str) -> dict:
+    """三张巡检卡片共用的上下文：**都指向同一轮一键巡检**。
+
+    用户口径："一键巡检 = 同时执行 http 巡检、数据库巡检和主机巡检"。所以卡片不该各查各的
+    轮次（早先 HTTP/数据库两卡按 `kind` 过滤、主机卡看"上一次采集"，结果是一键巡检跑完后
+    数据库卡片仍显示"还没有记录"，看起来像只跑了 HTTP）。
+
+    现在：**一轮 = 一份结果**。三张卡片都拿这一轮，
+    ``run_parts`` 给出这一轮各部分各有多少项（从 `item_result` 数出来），
+    ``host_summary`` 给出这一轮采到的主机台账（没有主机部分时为空）。
+
+    ⚠️ 主机台账**只读**（`host_run_summary` 不采集）：页面渲染绝不能触发 SSH。
+    新采集要等下一轮巡检或用户在监控页手动点。
+    """
+    from ..dao import inspection_runs as runs_dao
+    from ..dao import item_results as results_dao
+
+    latest = runs_dao.latest_completed(scope, slug, conn=conn)
+    run = dict(latest) if latest is not None else None
+    parts = {"http": 0, "db": 0}
+    host_summary = _host_collect_summary(conn, slug)
+    if run is not None:
+        for row in results_dao.list_for_run(run["id"], conn=conn):
+            if row["kind"] in parts:
+                parts[row["kind"]] += 1
+        run["parts"] = dict(parts)
+        host_summary = host_run_summary(run["id"], conn=conn) or host_summary
+    return {
+        # 三张卡片共用同一轮：HTTP / 数据库两处都指向它
+        "latest_http_run": run,
+        "latest_db_run": run,
+        "host_run": run,
+        "run_parts": parts,
+        "host_summary": host_summary,
+    }
+
+
+def host_run_summary(run_id: int, *, conn: sqlite3.Connection) -> dict | None:
+    """从某一轮的**主机快照**（`item_result` 的 `kind='hosts'` 行）还原主机台账。
+
+    没有这一行（`kind='hosts'` 的快照是 S3+ 才有的、或该轮没采主机）→ ``None``，
+    调用方回落到"最近一次采集"的口径。
+    """
+    from ..dao import item_results as results_dao
+
+    snapshot = results_dao.snapshot_for_run(run_id, conn=conn)
+    if not snapshot:
+        return None
+    hosts = (snapshot.get("hosts") or {}).get("hosts")
+    if not hosts:
+        return None
+
+    def _class(host: dict) -> str:
+        # 现算结论（`over_threshold` 已不再产出/落库）；红只留给"这台没采到"。
+        kind = host_verdict(host.get("summary")).kind
+        if kind == KIND_UNKNOWN:
+            return "fail"
+        return "warn" if kind in (KIND_BAD, KIND_WATCH) else "ok"
+
+    counts = {"hosts": len(hosts), "ok": 0, "warn": 0, "short": 0, "never": 0}
+    for host in hosts:
+        cls = _class(host)
+        if cls == "ok":
+            counts["ok"] += 1
+        elif cls == "warn":
+            counts["warn"] += 1
+        else:
+            counts["never"] += 1
+    counts["latest_at"] = _latest_host_collected_at(conn, hosts)
+    return counts
+
+
+def _latest_host_collected_at(conn: sqlite3.Connection, hosts: list[dict]) -> str:
+    """该轮主机台账里最新的一条采集时间（只用于卡片一行摘要）。"""
+    ips = [host.get("ip") for host in hosts if host.get("ip")]
+    if not ips:
+        return ""
+    placeholders = ",".join("?" for _ in ips)
+    row = conn.execute(
+        f"SELECT MAX(collected_at) AS latest FROM host_metrics WHERE ip IN ({placeholders})",
+        ips,
+    ).fetchone()
+    return (row["latest"] if row else "") or ""
+
+
+def _duplicate_name(
+    conn: sqlite3.Connection, scope: Scope, name: str, *, exclude: str = ""
+) -> bool:
+    """项目名是否已被占用（在**可见范围**内查，避免用报错文案泄露看不见的项目存在性）。
+
+    服务端的项目名是给人看的稳定标识（报告文件名也用它），允许重名只会让运维分不清；
+    ``core`` 本身不禁止重名，所以这条校验落在路由层。代价：项目管理员改的名若撞上
+    **自己看不见**的项目，这里查不出来——见偏差记录的遗留顾虑。
+    """
+    return any(
+        project.name == name and project.slug != exclude
+        for project in projects_dao.list_visible(scope, conn)
+    )
+
+
+# ---------- 列表 / 新建 ----------
+
+
+@router.get("/projects")
+def projects_page(
+    request: Request,
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """登录即可看；**列表按 scope 过滤**（超管不受限，其余只看被授权项目）。
+
+    ``?imported=1&…``（Task 13 导入成功后的 PRG 落点）由 ``routes_bundle.imported_summary``
+    折成中文摘要——它只认**整数计数**，查询串里的文本绝不进页面；备份目录的绝对路径只对
+    具备 ``MANAGE_PROJECTS`` 的用户渲染（评审 F2）。
+    """
+    can_manage_projects = rbac.Capability.MANAGE_PROJECTS in _capabilities(request)
+    return _list_page(
+        request, conn, scope,
+        message=imported_summary(request.query_params, can_manage_projects=can_manage_projects),
+    )
+
+
+@router.post("/projects", dependencies=_REQUIRE_MANAGE_PROJECTS)
+def create_project(
+    request: Request,
+    name: str = Form(""),
+    customer: str = Form(""),
+    note: str = Form(""),
+    slug: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """新建项目（**只有超管**）：走 ``projects_dao.create`` 单一写入点（建目录 + 写 json + 插行）。
+
+    校验失败 → **200** 重渲染列表 + 中文 error；``slug`` 留空由 ``core`` 分配（``p-000N``）。
+    """
+    deps.check_csrf(request, csrf_token)
+    name = name.strip()
+    slug = slug.strip()
+    if not name:
+        return _list_page(request, conn, scope, error="项目名称不能为空")
+    if _duplicate_name(conn, scope, name):
+        return _list_page(request, conn, scope, error=f"项目名称已存在：{name}")
+    try:
+        project = projects_dao.create(
+            scope, conn, name=name, customer=customer, note=note, slug=slug or None
+        )
+    except (ValueError, projects_dao.ProjectWriteError) as exc:
+        # ValueError = 名称为空；ProjectWriteError = slug 非法 / 已被占用（中文可操作文案）
+        return _list_page(request, conn, scope, error=str(exc))
+    audit_dao.record(
+        conn,
+        action="create_project",
+        user_id=user.id,
+        object_type="project",
+        object_id=project.slug,
+        project_id=project.slug,
+        detail={"name": project.name, "slug": project.slug, "customer": project.customer},
+        ip=deps.client_ip(request),
+    )
+    return _redirect("/projects")
+
+
+# ---------- 详情 / 元数据 ----------
+
+
+@router.get("/projects/{project_id}", dependencies=_REQUIRE_VIEW)
+def project_detail(
+    request: Request,
+    project_id: str,
+    schedule: str = "",
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """详情页（``VIEW_REPORTS``）。越权/不存在都由依赖或下面这一行收敛成同一个 404 页。
+
+    ``?schedule=`` 是**保存定时巡检后的回跳标记**（`routes_monitoring.save_schedule`
+    只写 `ok` / `bad` 两个字面量）。它是闭集：未知值什么提示都不显示，
+    也**不回显**查询串里的内容。
+    """
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    message = error = ""
+    if schedule == "ok":
+        message = "定时巡检配置已保存（同一时刻也会跑主机采集）"
+    elif schedule == "bad":
+        error = "时刻格式必须是 HH:MM（24 小时制），请重新填写，配置未保存"
+    return _detail_page(request, conn, scope, project, error=error, message=message)
+
+
+@router.post("/projects/{project_id}", dependencies=_REQUIRE_EDIT)
+def update_project(
+    request: Request,
+    project_id: str,
+    name: str = Form(""),
+    customer: str = Form(""),
+    note: str = Form(""),
+    enabled: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """改名 / 客户 / 备注 / 启停（``EDIT_PROJECT``）。slug 与 project_id 永不变。
+
+    改名走 ``projects_dao.update_metadata``（内部**先写 json 再刷表**，Task 5 已定），
+    路由层不写任何 SQL。
+    """
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    name = name.strip()
+    if not name:
+        return _detail_page(request, conn, scope, project, error="项目名称不能为空")
+    if _duplicate_name(conn, scope, name, exclude=project_id):
+        return _detail_page(request, conn, scope, project, error=f"项目名称已存在：{name}")
+
+    before = (project.name, project.customer, project.note, project.enabled)
+    try:
+        updated = projects_dao.update_metadata(
+            scope,
+            conn,
+            project_id,
+            name=name,
+            customer=customer,
+            note=note,
+            enabled=_checked(enabled),
+        )
+    except (ValueError, projects_dao.ProjectNotFoundError) as exc:
+        return _detail_page(request, conn, scope, project, error=str(exc))
+
+    fields = ("name", "customer", "note", "enabled")
+    changed = [
+        field
+        for field, old, new in zip(fields, before, (updated.name, updated.customer, updated.note, updated.enabled))
+        if old != new
+    ]
+    audit_dao.record(
+        conn,
+        action="update_project",
+        user_id=user.id,
+        object_type="project",
+        object_id=project_id,
+        project_id=project_id,
+        detail={"changed": changed, "enabled": updated.enabled},
+        ip=deps.client_ip(request),
+    )
+    return _redirect(f"/projects/{project_id}")
+
+
+# ---------- 飞书 webhook（密文） ----------
+
+
+@router.post("/projects/{project_id}/webhook", dependencies=_REQUIRE_EDIT)
+def set_project_webhook(
+    request: Request,
+    project_id: str,
+    webhook: str = Form(""),
+    clear_webhook: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """设置 / 清空 webhook（``EDIT_PROJECT``）。
+
+    表单形状与 Task 12 的口令表单同款：**留空 = 不修改**（不写库、不插审计）；勾「清空」=
+    置空（勾选时**忽略**输入框，显式清空优先）；否则覆盖。
+
+    ⚠️ 但对**值**的处理与口令**不同**：这里 ``webhook.strip()`` 是安全的（**URL 语义允许
+    strip**，首尾空白无意义），而 Task 4/Task 12 的硬要求是**口令绝不 strip**（空白可以是
+    合法口令字符，``" "`` 必须原样加密）。别把这里的 strip 当成口令也该 strip 的先例。
+    """
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    if _checked(clear_webhook):
+        token, state = "", "cleared"
+    elif webhook.strip() == "":
+        return _redirect(f"/projects/{project_id}")
+    else:
+        token, state = webhook.strip(), "set"
+
+    try:
+        # 不显式传 master_key：DAO 默认按调用时读密钥文件，与页面读取（load_master_key）
+        # 同源，密钥不可读时就中文报错，而不是写进一份谁也解不开的密文。
+        projects_dao.set_webhook_enc(scope, conn, project_id, token)
+    except projects_dao.SecretKeyUnavailableError as exc:
+        return _detail_page(request, conn, scope, project, error=str(exc))
+    audit_dao.record(
+        conn,
+        action="set_project_webhook",
+        user_id=user.id,
+        object_type="project",
+        object_id=project_id,
+        project_id=project_id,
+        # ⚠️ 只有 set / cleared，**绝不放地址明文**（Task 15 的硬要求）
+        detail={"state": state},
+        ip=deps.client_ip(request),
+    )
+    return _redirect(f"/projects/{project_id}")
+
+
+# ---------- 飞书通知 ----------
+
+
+@router.post("/projects/{project_id}/webhook/test", dependencies=_REQUIRE_EDIT)
+def test_webhook(
+    request: Request,
+    project_id: str,
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """给项目 webhook 发一条**测试通知**（``EDIT_PROJECT``）。
+
+    为什么需要它：通知只在"巡检异常"时才发，而配错了 webhook（地址过期、机器人被移出群）
+    平时看不出来 —— 真出事那天才发现没推出去。这个按钮让运维**当场**验证一次。
+
+    诚实的失败方向：未配置 / 密文解不开 / 发送失败都走 ``200 重渲染 + 中文原因``
+    （与"校验失败 200 原地重渲染"的既有口径一致），不 303、不 500。
+    """
+    from .. import notify as notify_mod
+
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    webhook, reason = notify_mod._webhook_for(project.slug, conn=conn)
+    if not webhook:
+        return _detail_page(request, conn, scope, project, error=reason)
+
+    text = f"【IIMS 测试通知】{project.name}\n如果你看到这条，说明本项目的飞书回调可用。"
+    try:
+        notify_mod._send_feishu(webhook, text)
+    except Exception as exc:  # noqa: BLE001 —— 发送失败是**预期内**的运维结果，不是 500
+        return _detail_page(request, conn, scope, project, error=f"测试通知发送失败：{exc}")
+
+    audit_dao.record(
+        conn,
+        action="test_webhook",
+        user_id=user.id,
+        object_type="project",
+        object_id=project.slug,
+        project_id=project.slug,
+        detail={"state": "ok"},
+        ip=deps.client_ip(request),
+    )
+    return _detail_page(request, conn, scope, project, message="测试通知已发送，请查看飞书群")
+
+
+# ---------- 删除 ----------
+
+
+@router.post("/projects/{project_id}/delete", dependencies=_REQUIRE_MANAGE_PROJECTS)
+def delete_project(
+    request: Request,
+    project_id: str,
+    delete_reports: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """删除项目（**全局 MANAGE_PROJECTS**，只有超管）：json 条目 + 配置目录 + 表行。
+
+    ``delete_reports`` 是显式复选框，默认**保留**报告（与 ``core.projects.delete_project``
+    的默认一致）。
+    """
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+    removed_reports = _checked(delete_reports)
+    if not projects_dao.delete(scope, conn, project_id, delete_reports=removed_reports):
+        return _not_found(request)
+    audit_dao.record(
+        conn,
+        action="delete_project",
+        user_id=user.id,
+        object_type="project",
+        object_id=project_id,
+        project_id=project_id,
+        detail={"name": project.name, "delete_reports": removed_reports},
+        ip=deps.client_ip(request),
+    )
+    return _redirect("/projects")

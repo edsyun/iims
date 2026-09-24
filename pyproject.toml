@@ -1,35 +1,97 @@
 [project]
 name = "iims"
-version = "0.1.0"
+# 版本号唯一来源是 iims/__init__.py 的 __version__（规则 x.x.x.buildid）：
+# 这里用 dynamic 读过来，避免"pyproject 与代码各写一个版本号"的老问题。
+dynamic = ["version"]
 description = "Intelligent Inspection Management System（IIMS）—— 跨平台桌面 HTTPS 巡检工具（core：巡检核心引擎；ui：PySide6 界面层）"
 requires-python = ">=3.11"
 dependencies = [
-    "PySide6>=6.6",
     "requests>=2.31",
     "certifi>=2023.7.22",
     # 数据库巡检：MySQL 与 Doris（MySQL 协议）共用 PyMySQL，Redis 用 redis-py。
     # 两者均为纯 Python，打包友好；驱动在 db_checkers 内延迟导入。
     "PyMySQL>=1.1",
     "redis>=5.0",
+    # 项目配置包导出/导入的口令加密（scrypt + AES-256-GCM）。
+    # 有 cp311+ 各平台 wheel，不需要 Rust 工具链；打包脚本需 --include-package=cryptography。
+    "cryptography>=45",
 ]
 
 [project.scripts]
 iims = "iims.cli:main"
+iims-server = "iims_server.cli:main"
 
 [project.optional-dependencies]
+# 桌面端界面（已冻结）：只有装这个 extra 才有 PySide6。
+# 服务端刻意不装，离线包才能瘦到约 10MB。
+desktop = ["PySide6>=6.6"]
+# 服务端：全部纯 Python，实测离线闭包 28 个 wheel / 9.3 MB（cp311）。
+server = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "jinja2>=3.1",
+    "apscheduler>=3.10,<4",
+    "itsdangerous>=2.1",
+    "python-multipart>=0.0.9",
+    # 主机监控（S5）：SSH 采集 OS 指标。**纯 Python**（依赖 bcrypt/cryptography/pynacl，
+    # 其中 cryptography 已在基础依赖里），所以离线闭包只多几个 wheel。
+    "paramiko>=3.4",
+    # 周巡检报告（Excel 导出）：纯 Python，只拖 et_xmlfile 一个小包。
+    "openpyxl>=3.1",
+]
 test = [
     "pytest>=8",
+    "httpx>=0.27",  # fastapi TestClient 依赖它
+]
+browser = [
+    "playwright>=1.40",
+    "pytest-playwright>=0.5",
 ]
 build = [
     "nuitka>=2.7",
 ]
 
+[tool.setuptools.dynamic]
+version = {attr = "iims.__version__"}
+
 [tool.setuptools]
 # 必须显式声明包列表：扁平布局下 setuptools 自动发现会把根目录的 assets/ 也当成
 # 顶层包（缺 __init__.py 也不例外），导致 `pip install -e .` 报
 # "Multiple top-level packages discovered"。docs/ 在 setuptools 的默认排除列表里，
-# 不受影响。新增 Python 包时记得同步这里。
-packages = ["iims", "iims.core", "iims.ui"]
+# 不受影响。**新增 Python 子包时记得同步这里**——漏掉不会报错，只会让**非 editable**
+# 安装（Docker 的 `pip install '.[server]'`）静默缺包，运行期才 ImportError。
+# `iims_server.collector` / `iims_server.reporter` 就是这么漏过一次的（见规划 §0 的 M1）。
+packages = [
+    "iims",
+    "iims.core",
+    "iims.ui",
+    "iims_server",
+    "iims_server.collector",
+    "iims_server.dao",
+    "iims_server.db_tools",
+    "iims_server.reporter",
+    "iims_server.web",
+]
+
+[tool.setuptools.package-data]
+# 模板与静态资源随包分发（离线 tar 包是整树拷贝，但真实 pip 安装依赖这条）。
+# 同时列 * 与 **/*：递归 ** 需要 setuptools>=67.6，旧版本会退化成单层匹配，
+# 从而**静默丢掉顶层模板**（base.html 就没了）——两种写法都写才与后端版本无关。
+"iims_server.web" = [
+    "templates/*",
+    "templates/**/*",
+    "static/*",
+    "static/**/*",
+]
+# 周报模板（清理过的派生版）：`docs/` 不进 wheel，所以必须随包分发。
+"iims_server.reporter" = ["templates/*.xlsx"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    # 浏览器自动化车道：需要**真 Chromium** + 真 uvicorn 子进程，**不在默认套件里**。
+    # 默认命令用 `-m "not browser"` 排除它；跑法见 docs/dev/browser-testing.md。
+    # 为什么 opt-in：仓库既有立场是"真浏览器不进 pytest"（离屏/CI 没有 Chromium，
+    # 见 tests/test_server_web_nested_forms.py 的说明）。
+    "browser: 真实浏览器端到端用例（需 playwright install chromium）",
+]

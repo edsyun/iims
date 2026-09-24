@@ -2,11 +2,24 @@
 
 from __future__ import annotations
 
+import re
+from datetime import datetime
 from html import escape
 from pathlib import Path
+from typing import Any
+
+from iims import version_string
 
 from .config import DB_DORIS_SLOW_SQL_LOOKBACK_DAYS, REPORTS_DIR
 from .db_models import KIND_LABELS, DbInspectionReport
+from .host_thresholds import (
+    KIND_BAD,
+    KIND_UNKNOWN,
+    KIND_WATCH,
+    HostVerdict,
+    host_verdict,
+    parse_partition_lines,
+)
 from .models import InspectionReport, app_of, system_of
 from .slow_sql_format import (
     format_count,
@@ -15,7 +28,79 @@ from .slow_sql_format import (
     format_rows,
 )
 
-__all__ = ["render_html", "write_html_report"]
+__all__ = [
+    "render_html",
+    "write_html_report",
+    "report_filename",
+    "report_date_of",
+    "safe_name_component",
+]
+
+#: 文件名里不能出现的字符（Windows 禁用集合 + 路径分隔符）
+_UNSAFE_FILENAME_CHARS = '<>:"/\\|?*'
+#: 项目名在文件名里的最大长度（给「_日期.html」留余量，也避开各平台路径长度上限）
+MAX_NAME_COMPONENT = 60
+#: 报告文件名里的日期段：必须是零填充的 YYYY-MM-DD（我们自己只写这种）
+_DATE_TEXT_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def safe_name_component(text: str) -> str:
+    """把项目名转成可安全用作文件名片段的字符串。
+
+    把 Windows 禁用字符（`<>:"/\\|?*`）与控制字符替换为下划线，压缩空白，
+    去掉首尾空白与结尾的点，并限制长度。结果为空时返回空串（调用方回退成不带项目名的文件名）。
+
+    注意：中文等普通字符原样保留（各平台文件系统都支持 UTF-8 名称），只清洗真正危险的字符。
+    """
+    cleaned = "".join(
+        "_" if (char in _UNSAFE_FILENAME_CHARS or ord(char) < 32) else char
+        for char in (text or "")
+    )
+    cleaned = " ".join(cleaned.split())      # 压缩空白（含换行/制表符）
+    cleaned = cleaned.strip().strip(".").strip()
+    return cleaned[:MAX_NAME_COMPONENT].strip()
+
+
+def report_filename(started_at: datetime, project_name: str = "") -> str:
+    """报告文件名：有项目名时为 ``<项目名>_<YYYY-MM-DD>.html``，否则 ``<YYYY-MM-DD>.html``。
+
+    日期取本地时区的自然日（与「同日重跑覆盖同一份报告」的语义一致）。
+    不带项目名的分支用于旧布局 / 未选项目 / CLI 显式指定输出目录的场景，保持向后兼容。
+    """
+    date = f"{started_at.astimezone():%Y-%m-%d}"
+    label = safe_name_component(project_name)
+    return f"{label}_{date}.html" if label else f"{date}.html"
+
+
+def report_date_of(filename: str | Path) -> datetime | None:
+    """从报告文件名解析日期；解析不出来返回 None（调用方忽略该文件）。
+
+    同时支持两种命名：
+    - 新：``<项目名>_<YYYY-MM-DD>.html``（取最后一个 ``_`` 之后的部分）
+    - 旧：``<YYYY-MM-DD>.html``
+    """
+    stem = Path(filename).stem
+    if _is_report_date(stem):
+        return datetime.strptime(stem, "%Y-%m-%d")
+    _prefix, sep, tail = stem.rpartition("_")
+    if sep and _is_report_date(tail):
+        return datetime.strptime(tail, "%Y-%m-%d")
+    return None
+
+
+def _is_report_date(text: str) -> bool:
+    """是否是本工具写出的日期段（零填充 YYYY-MM-DD 且真实存在）。
+
+    刻意比 `strptime` 更严：`2026-9-14` 这类非零填充写法会被忽略，
+    避免把 `backup_2026-1-1.html` 之类的无关文件当成本工具的报告列出来。
+    """
+    if not _DATE_TEXT_RE.fullmatch(text):
+        return False
+    try:
+        datetime.strptime(text, "%Y-%m-%d")
+    except ValueError:
+        return False
+    return True
 
 # 自包含内联样式：单文件离线可看（无外部字体/资源）。
 # 说明：浏览器渲染为精致排版；Qt 内置富文本仅支持 CSS 子集（忽略 CSS 变量、
@@ -104,6 +189,38 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
 .badge-fail { background: #fbe3e1; color: #b4232a; }
 .badge-warn { background: #fbf0d3; color: #8a6314; }
 
+/* —— 主机卡片（一台一张） ——
+   14 个指标 + 主机/环境/结论共 17 列，做成宽表实测 1670px，而正文只有 960px 且
+   `main{overflow:hidden}` 会把右半边**直接裁掉**；多行清单还会把单行撑到 900px 以上。
+   卡片把宽度锁在容器内（`table-layout: fixed` 的 14% + 36% 两列组），长清单在
+   渲染层就折成「前 N 项 + 等 N 项」，行高因此**有界**。 */
+.host-cards { margin: 0 0 6px; }
+.host-card {
+  border: 1px solid #e4dfd4; border-left: 4px solid #cfc8b8; border-radius: 8px;
+  background: #fdfcf9; padding: 12px 16px 8px; margin: 0 0 12px;
+}
+.host-card.host-ok { border-left-color: #1f7a4d; }
+.host-card.host-warn { border-left-color: #a8761b; background: #fdfaf2; }
+.host-card.host-fail { border-left-color: #b4232a; background: #fcf7f6; }
+.host-head { padding-bottom: 8px; margin-bottom: 6px; border-bottom: 1px solid #ece7dd; }
+.host-ip { margin-right: 12px; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 15px; font-weight: 700; color: #1b2430; }
+.host-env { margin-right: 10px; font-size: 12.5px; color: #8b939c; }
+/* 容量命中说明：直接写清"为什么是预警"（结论仍是现算，不落库） */
+.host-note { margin: 6px 0 8px; font-size: 12.5px; color: #8a6314; }
+.host-card.host-fail .host-note { color: #b4232a; }
+.host-metrics { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.host-metrics th {
+  width: 14%; padding: 5px 8px 5px 0; border: 0; text-align: left; vertical-align: top;
+  font-size: 12.5px; font-weight: 600; letter-spacing: .5px; color: #8b939c; white-space: nowrap;
+}
+.host-metrics td {
+  width: 36%; padding: 5px 14px 5px 0; border: 0; vertical-align: top;
+  font-size: 13px; color: #26303b; word-break: break-word;
+}
+.host-metrics tr.hm-wide td { width: 86%; }
+.host-metrics .hm-more { color: #8b939c; font-size: 12px; }
+.host-metrics .hm-empty { color: #b9c0c8; }
+
 /* —— 明细 / 空态 —— */
 .detail { margin: 10px 0; padding: 14px 18px; background: #fcfaf6; border: 1px solid #ece7dd; border-left: 4px solid #b4232a; border-radius: 6px; }
 .detail.warn-block { border-left-color: #a8761b; }
@@ -122,6 +239,11 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
   .masthead, .body { padding-left: 20px; padding-right: 20px; }
   .mast-right { text-align: left; }
   .seal-box { margin-top: 12px; }
+  /* 窄屏把「标签 + 值」竖排成一组，免得两列组挤成一行**（仅浏览器生效，Qt 忽略） */
+  .host-metrics, .host-metrics tbody, .host-metrics tr, .host-metrics th, .host-metrics td { display: block; width: auto; }
+  .host-metrics tr.hm-wide td { width: auto; }
+  .host-metrics th { padding: 5px 0 0; }
+  .host-metrics td { padding: 0 0 6px; }
 }
 @media print {
   body { background: #ffffff; padding: 0; }
@@ -181,6 +303,258 @@ def _db_row_class(check) -> str:
     return "warn" if check.has_warning() else "ok"
 
 
+#: 主机指标的展示顺序与中文表头（唯一权威是采集侧，don't 在这里重写一套规则）。
+#: key 必须与 ``iims_server/collector/ssh_collector.COLLECTION_COMMANDS`` 的 ``name`` 一致；
+#: 采集侧新增/改名时这里会**缺列**而不是渲染出错（`_host_value` 找不到就显示 "-"）。
+_HOST_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("system_type", "操作系统"),
+    ("kernel_version", "内核版本"),
+    ("cpu_cores", "CPU 核数"),
+    ("memory_capacity_gb", "内存(GB)"),
+    ("disk_capacity_tb", "磁盘(TB)"),
+    ("cpu_usage", "CPU 使用率(%)"),
+    ("memory_usage", "内存使用率(%)"),
+    ("disk_usage", "磁盘使用率(%)"),
+    ("inode_usage", "Inode 使用率(%)"),
+    ("cpu_loadavg", "平均负载"),
+    ("partition_usage", "各分区使用率"),
+    ("over_80_partitions", "超 80% 分区"),
+    ("autostart_missing", "未设开机自启"),
+    ("deployed_apps", "已部署应用"),
+)
+#: 数值指标的展示小数位（容量类要多给一位；其余用 `%g`）。
+_HOST_CAPACITY_DECIMALS = {"memory_capacity_gb": 1, "disk_capacity_tb": 2}
+#: 指标 key → 中文表头（从 `_HOST_COLUMNS` 派生，标签只有一处定义）。
+_HOST_LABEL = {name: label for name, label in _HOST_COLUMNS}
+
+#: 卡片里「短指标」的排布：每行 **2 组「标签 + 值」**（对应 CSS 的 14% + 36% 两列组）。
+#: 与 `_HOST_CARD_WIDE` 一起必须**恰好覆盖** `_HOST_COLUMNS` 的全部 key（有守卫用例），
+#: 顺序即卡片里的阅读顺序（先短指标、后整行的长清单）。
+_HOST_CARD_ROWS: tuple[tuple[str, ...], ...] = (
+    ("system_type", "kernel_version"),
+    ("cpu_cores", "cpu_loadavg"),
+    ("memory_capacity_gb", "memory_usage"),
+    ("disk_capacity_tb", "disk_usage"),
+    ("cpu_usage", "inode_usage"),
+)
+#: 单独占整行的长文本指标（分区清单 / 应用清单 / 未开机自启）。
+_HOST_CARD_WIDE: tuple[str, ...] = (
+    "partition_usage",
+    "over_80_partitions",
+    "autostart_missing",
+    "deployed_apps",
+)
+#: 长清单在卡片里最多展示几项，其余折成「等 N 项」——**全文永远在 `title` 里**。
+_HOST_LIST_PREVIEW = 5
+#: `df` 行清单（按「分区 使用率」展示，不再是 df 整行）。
+_HOST_PARTITION_KEYS = frozenset({"partition_usage", "over_80_partitions"})
+#: systemd 单元名的后缀：逐个列出来是纯噪声，展示时去掉（`title` 里保留原文）。
+_SERVICE_SUFFIX = ".service"
+#: 拿不到指标时的占位（绝不用 0 / 假值冒充，AGENTS.md §4 第 3 条）。
+_HOST_EMPTY = '<span class="hm-empty">-</span>'
+#: 结论 kind → 徽标文案。
+_HOST_CONCLUSION = {"ok": "正常", "warn": "预警", "fail": "未采集"}
+
+
+def _host_kind_class(kind: str) -> str:
+    """结论 kind → 样式类：容量命中（watch/bad）→ warn；没采到 → fail；否则 ok。
+
+    **与 HTTP/DB 同一条口径**：容量预警不改变"这台主机活着"的事实，只是黄色标记
+    （AGENTS.md §4 第 1 条）。红只留给"压根没采到"。
+    """
+    if kind == KIND_UNKNOWN:
+        return "fail"
+    return "warn" if kind in (KIND_WATCH, KIND_BAD) else "ok"
+
+
+def _host_row_class(host: dict) -> str:
+    """主机结论样式类；判据来自 `host_thresholds.host_verdict`——**现算**，不读落库派生字段。"""
+    return _host_kind_class(host_verdict(host.get("summary")).kind)
+
+
+def _host_value(host: dict, key: str) -> str:
+    """一个**单值**主机指标的展示文本；拿不到显示 ``-``（绝不用 0 冒充，AGENTS.md §4 第 3 条）。"""
+    value = (host.get("summary") or {}).get(key)
+    if value is None or value == "":
+        return _HOST_EMPTY
+    if key in _HOST_CAPACITY_DECIMALS and isinstance(value, (int, float)):
+        # 容量去掉无意义的尾零：`0.20 TB` → `0.2 TB`（精度上限仍是 1/2 位）。
+        text = f"{value:.{_HOST_CAPACITY_DECIMALS[key]}f}".rstrip("0").rstrip(".")
+        return escape(text or "0")
+    if isinstance(value, (int, float)):
+        return escape(f"{value:g}")
+    return escape(" ".join(str(value).split())) or _HOST_EMPTY
+
+
+def _host_list_text(value: Any, *, strip_service: bool = False) -> tuple[str, str]:
+    """多行清单 → ``(展示片段, 悬停全文)``：最多 ``_HOST_LIST_PREVIEW`` 项 + 「等 N 项」。
+
+    长清单是**行高被撑爆**的根因（35 个 running 服务 = 35 行），所以折叠发生在渲染层，
+    且折叠**不丢信息**——全文进 `title`（原生属性，沙箱 iframe 里也无需脚本）。
+    """
+    items = [line.strip() for line in str(value or "").splitlines() if line.strip()]
+    if not items:
+        return _HOST_EMPTY, ""
+    display = items
+    if strip_service:
+        display = [
+            item[: -len(_SERVICE_SUFFIX)] if item.endswith(_SERVICE_SUFFIX) else item
+            for item in items
+        ]
+    shown = "、".join(escape(item) for item in display[:_HOST_LIST_PREVIEW])
+    if len(items) > _HOST_LIST_PREVIEW:
+        shown += f'<span class="hm-more"> 等 {len(items)} 项</span>'
+    # 悬停全文用**原始**单元名（正文去后缀只是省地方，原文不丢）
+    return shown, "\n".join(items)
+
+
+def _host_partition_text(value: Any) -> tuple[str, str]:
+    """``df`` 行清单 → ``(展示片段, 悬停全文)``：只留「分区 使用率」。
+
+    解析走 ``host_thresholds.parse_partition_lines``——**与结论层同一份实现**；
+    读不懂的行**如实计数**、绝不猜值。悬停全文也是**规范化后的**清单（`df` 整行里的
+    容量列是纯噪声）；只有真有读不懂的行时才把原始输出附在全文末尾。
+    """
+    raw = str(value or "").strip()
+    usages, malformed = parse_partition_lines(raw)
+    shown = " · ".join(
+        f"{escape(usage.partition)} {usage.percent:g}%" for usage in usages[:_HOST_LIST_PREVIEW]
+    )
+    if len(usages) > _HOST_LIST_PREVIEW:
+        shown += f'<span class="hm-more"> 等 {len(usages)} 个分区</span>'
+    if malformed:
+        shown += f'<span class="hm-more">（另有 {malformed} 行无法解析）</span>'
+    # 悬停全文用**规范化后的**分区清单（`df` 整行里的容量列是纯噪声）；
+    # 只有在真有读不懂的行时才把原始输出附上——计数进正文，原文不丢。
+    full = "\n".join(f"{usage.partition} {usage.percent:g}%" for usage in usages)
+    if malformed:
+        full = f"{full}\n\n原始输出：\n{raw}" if full else raw
+    return (shown or _HOST_EMPTY), full
+
+
+def _host_metric_cells(host: dict, key: str) -> str:
+    """短指标的一组「标签 + 值」。"""
+    return f"<th>{escape(_HOST_LABEL[key])}</th><td>{_host_value(host, key)}</td>"
+
+
+def _host_wide_value(host: dict, key: str) -> str:
+    """整行长清单的单元格内容：折叠后的片段 + 全文 `title`。"""
+    value = (host.get("summary") or {}).get(key)
+    if key in _HOST_PARTITION_KEYS:
+        shown, full = _host_partition_text(value)
+    else:
+        shown, full = _host_list_text(value, strip_service=True)
+    if not full:
+        return shown
+    return f'<span title="{escape(full, quote=True)}">{shown}</span>'
+
+
+def _host_card(host: dict, verdict: HostVerdict) -> str:
+    """一台主机的卡片：卡头（IP / 环境 / 结论徽标）+ 容量命中说明 + 指标网格。"""
+    cls = _host_kind_class(verdict.kind)
+    detail = verdict.detail.strip()
+    if detail:
+        note = f'<div class="host-note">{escape(detail)}</div>'
+    elif cls == "fail":
+        note = '<div class="host-note">本轮未采集到指标</div>'
+    else:
+        note = ""
+    cells = [
+        "<tr>" + "".join(_host_metric_cells(host, key) for key in keys) + "</tr>"
+        for keys in _HOST_CARD_ROWS
+    ]
+    cells += [
+        f'<tr class="hm-wide"><th>{escape(_HOST_LABEL[key])}</th>'
+        f'<td colspan="3">{_host_wide_value(host, key)}</td></tr>'
+        for key in _HOST_CARD_WIDE
+    ]
+    return (
+        f'<section class="host-card host-{cls}">'
+        '<div class="host-head">'
+        f'<span class="host-ip">{escape(str(host.get("ip") or "-"))}</span>'
+        f'<span class="host-env">{escape(str(host.get("environment") or "-"))}</span>'
+        f'<span class="badge badge-{cls}">{_HOST_CONCLUSION[cls]}</span>'
+        "</div>"
+        f"{note}"
+        f'<table class="host-metrics"><tbody>{"".join(cells)}</tbody></table>'
+        "</section>"
+    )
+
+
+def _host_counts(members: list[tuple[dict, HostVerdict]]) -> tuple[int, int, int]:
+    """一组主机的 ``(正常, 异常, 预警)`` 台数。"""
+    counts = {"ok": 0, "warn": 0, "fail": 0}
+    for _host, verdict in members:
+        counts[_host_kind_class(verdict.kind)] += 1
+    return counts["ok"], counts["fail"], counts["warn"]
+
+
+def _host_summary_row(
+    label: str, members: list[tuple[dict, HostVerdict]], *, total_row: bool = False
+) -> str:
+    """汇总表的一行（合计行用 `row-total`，其余按该组最重结论配色）。"""
+    ok, fail, warn = _host_counts(members)
+    if total_row:
+        row_cls = "row-total"
+    else:
+        row_cls = "row-fail" if fail else ("row-warn" if warn else "row-ok")
+    return (
+        f'<tr class="{row_cls}"><td>{escape(label)}</td>'
+        f"<td>{len(members)}</td><td>{ok}</td><td>{fail}</td><td>{warn}</td></tr>"
+    )
+
+
+def _host_section(hosts: dict) -> list[str]:
+    """报告的主机分区：**按主机类型分组** + 每台一张**卡片**（指标网格 + 徽标结论）。
+
+    为什么不是宽表：14 个指标 + 主机/环境/结论共 17 列，实测 1670px 宽，而正文容器只有
+    960px——`main{overflow:hidden}` 会把右半边（分区 / 未自启 / 应用）**直接裁掉**；
+    多行清单又把单行撑到 900px 以上。卡片把宽度锁在容器内、长清单折叠，行高因此有界。
+
+    数据形状见 ``iims_server/executor.collect_hosts_for_report``：主机是**已启用的全量**
+    （停用主机不纳入巡检范围），没采到指标的台照实显示"未采集"。
+    """
+    parts: list[str] = ["<h2>主机巡检</h2>"]
+    rows = list(hosts.get("hosts") or [])
+    note = (hosts.get("note") or "").strip()
+    if note:
+        parts.append(f'<p class="section-empty">{escape(note)}</p>')
+    if not rows:
+        parts.append('<p class="section-empty">本次巡检没有已启用的主机。</p>')
+        return parts
+
+    # 结论**只算一次**（`host_verdict` 是纯函数）：汇总表、卡片配色与卡片里的命中说明共用。
+    judged: list[tuple[dict, HostVerdict]] = [
+        (host, host_verdict(host.get("summary"))) for host in rows
+    ]
+    groups: dict[str, list[tuple[dict, HostVerdict]]] = {}
+    for host, verdict in judged:
+        groups.setdefault(str(host.get("type") or "未知"), []).append((host, verdict))
+
+    parts.append(
+        '<table class="grid summary"><thead><tr>'
+        "<th>主机类型</th><th>台数</th><th>正常</th><th>异常</th><th>预警</th>"
+        "</tr></thead><tbody>"
+    )
+    for type_name, members in groups.items():
+        parts.append(_host_summary_row(type_name, members))
+    if len(groups) > 1:
+        parts.append(_host_summary_row("合计", judged, total_row=True))
+    parts.append("</tbody></table>")
+
+    for type_name, members in groups.items():
+        t_ok, t_fail, t_warn = _host_counts(members)
+        parts.append(
+            f'<h3 class="sys-title">{escape(type_name)}'
+            f'<span class="sys-stats">共 {len(members)} 台 · 正常 {t_ok} · '
+            f"异常 {t_fail} · 预警 {t_warn}</span></h3>"
+        )
+        parts.append('<div class="host-cards">')
+        parts.extend(_host_card(host, verdict) for host, verdict in members)
+        parts.append("</div>")
+    return parts
+
+
 def _db_kind_label(kind: str) -> str:
     """数据库类型的中文展示名，未知类型原样返回。"""
     return KIND_LABELS.get(kind, kind)
@@ -209,15 +583,23 @@ def _db_has_slow_sql(checks) -> bool:
 
 
 def render_html(
-    report: InspectionReport, db_report: DbInspectionReport | None = None
+    report: InspectionReport,
+    db_report: DbInspectionReport | None = None,
+    project_name: str = "",
+    hosts: dict | None = None,
 ) -> str:
-    """把巡检结果渲染为自包含的中文 HTML（内联 CSS，可直接离线查看/发送）。"""
+    """把巡检结果渲染为自包含的中文 HTML（内联 CSS，可直接离线查看/发送）。
+
+    project_name 非空时在标题、所属项目行与页脚标注项目名；
+    为空时输出与"单项目/无项目"时代逐字一致（向后兼容）。
+    """
     esc = escape
     total = report.total()
     ok_count = report.ok_count()
     fail_count = report.fail_count()
     warn_count = report.warn_count()
     started_local = report.started_at.astimezone()
+    project_label = (project_name or "").strip()
 
     parts: list[str] = []
     parts.append("<!DOCTYPE html>")
@@ -225,7 +607,13 @@ def render_html(
     parts.append("<head>")
     parts.append('<meta charset="utf-8">')
     parts.append('<meta name="viewport" content="width=device-width, initial-scale=1">')
-    parts.append(f"<title>IIMS 智能巡检管理系统报告 - {started_local:%Y-%m-%d}</title>")
+    if project_label:
+        parts.append(
+            f"<title>IIMS 智能巡检管理系统报告 · {esc(project_label)} - "
+            f"{started_local:%Y-%m-%d}</title>"
+        )
+    else:
+        parts.append(f"<title>IIMS 智能巡检管理系统报告 - {started_local:%Y-%m-%d}</title>")
     parts.append(f"<style>{_HTML_STYLE}</style>")
     parts.append("</head>")
     parts.append("<body>")
@@ -262,6 +650,11 @@ def render_html(
 
     # —— 元信息 ——
     parts.append('<table class="meta"><tbody>')
+    if project_label:
+        parts.append(
+            f'<tr><td class="k">所属项目</td>'
+            f'<td class="v">{esc(project_label)}</td></tr>'
+        )
     parts.append(
         f'<tr><td class="k">巡检开始时间</td>'
         f'<td class="v">{started_local:%Y-%m-%d %H:%M:%S}</td></tr>'
@@ -538,12 +931,28 @@ def render_html(
                         parts.append("</tr>")
                     parts.append("</tbody></table>")
 
+    # —— 主机巡检（可选分区：与 HTTP / 数据库两块独立汇总） ——
+    if hosts:
+        parts.extend(_host_section(hosts))
+
     # —— 页脚 ——
-    parts.append(
-        f'<footer class="footer">巡检报告 · {started_local:%Y-%m-%d %H:%M} · '
+    # 版本号**追加在末尾**：share.py 用两条子串正则从页脚抠"共 N 个目标…"与日期，
+    # 插在中间会破坏它们的假设（见 docs/2026-09-14-v0.5-version-display-planning.md §6）。
+    tail = (
         f"共 {total} 个目标 · 正常 {ok_count} · 异常 {fail_count} · 预警 {warn_count}"
-        "</footer>"
+        f" · IIMS v{esc(version_string())}"
     )
+    if project_label:
+        parts.append(
+            f'<footer class="footer">巡检报告 · {esc(project_label)} · '
+            f"{started_local:%Y-%m-%d %H:%M} · {tail}"
+            "</footer>"
+        )
+    else:
+        parts.append(
+            f'<footer class="footer">巡检报告 · {started_local:%Y-%m-%d %H:%M} · {tail}'
+            "</footer>"
+        )
 
     parts.append("</div>")
     parts.append("</main>")
@@ -556,19 +965,28 @@ def write_html_report(
     report: InspectionReport,
     db_report: DbInspectionReport | None = None,
     reports_dir: Path | str | None = None,
+    project_name: str = "",
+    hosts: dict | None = None,
 ) -> Path:
-    """把 HTML 报告写入 reports_dir（缺省 REPORTS_DIR），文件名 YYYY-MM-DD.html。
+    """把 HTML 报告写入 reports_dir（缺省 REPORTS_DIR）。
 
-    目录自动 makedirs(parents=True, exist_ok=True)；文件名为
-    report.started_at.astimezone() 的本地日期，故当天重跑即覆盖；UTF-8 写入并
-    返回 Path。目录创建失败抛 OSError（交由 UI 层提示）。
+    文件名由 `report_filename()` 决定：有 project_name 时为
+    ``<项目名>_<YYYY-MM-DD>.html``，否则 ``<YYYY-MM-DD>.html``。
+    日期取 report.started_at.astimezone() 的本地自然日，故**当天重跑即覆盖**；
+    目录自动 makedirs(parents=True, exist_ok=True)，UTF-8 写入并返回 Path。
+    目录创建失败抛 OSError（交由 UI 层提示）。
+
+    项目化：由调用方传入该项目的报告目录（如 config.reports_dir()）与 project_name；
+    report 模块本身不认识"项目"数据模型，只把它当作展示标签与文件名来源。
     """
     if reports_dir is None:
         reports_dir = Path(REPORTS_DIR)
     else:
         reports_dir = Path(reports_dir)
     reports_dir.mkdir(parents=True, exist_ok=True)
-    local_date = report.started_at.astimezone()
-    path = reports_dir / f"{local_date:%Y-%m-%d}.html"
-    path.write_text(render_html(report, db_report), encoding="utf-8")
+    path = reports_dir / report_filename(report.started_at, project_name)
+    path.write_text(
+        render_html(report, db_report, project_name=project_name, hosts=hosts),
+        encoding="utf-8",
+    )
     return path

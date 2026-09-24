@@ -7,13 +7,9 @@
 from .models import InspectionReport, Target, TargetCheck, validate_target
 from .config import (
     CERT_WARN_DAYS,
-    DATA_DIR,
     DEFAULT_CONCURRENCY,
     DEFAULT_SHARE_CONFIG,
     DEFAULT_TIMEOUT_SECONDS,
-    REPORTS_DIR,
-    SHARE_PATH,
-    TARGETS_PATH,
     default_targets,
     ensure_dirs,
     load_share_config,
@@ -44,10 +40,11 @@ __all__ = [
     "InspectionReport",
     "validate_target",
     # 配置与持久化
-    "DATA_DIR",
-    "TARGETS_PATH",
-    "SHARE_PATH",
-    "REPORTS_DIR",
+    #
+    # 路径常量（config.DATA_DIR / TARGETS_PATH / SHARE_PATH / REPORTS_DIR）**刻意不在这里
+    # 再导出**：`from .config import DATA_DIR` 是 import 期的**值拷贝**，绑定 `config`
+    # 对它无效，于是它看起来像"现值"、实际永远是旧值（AGENTS.md §2 第 5 条）。
+    # 需要路径请用 `iims.core.config.<NAME>`（模块属性，按调用时读现值）。
     "DEFAULT_TIMEOUT_SECONDS",
     "DEFAULT_CONCURRENCY",
     "CERT_WARN_DAYS",

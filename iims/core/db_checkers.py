@@ -28,7 +28,13 @@ from .config import (
 )
 from .db_models import DbCheck, DbInstance, SlowSqlEntry
 
-__all__ = ["check_db_instance", "DbDriverMissingError"]
+__all__ = [
+    "check_db_instance",
+    "DbDriverMissingError",
+    "cell",
+    "open_mysql_connection",
+    "row_field",
+]
 
 #: INFO keyspace 形如 'db0:keys=1000,expires=10' 的条目名
 _KEYSPACE_KEY_RE = re.compile(r"db\d+")
@@ -85,8 +91,14 @@ def check_db_instance(
 # ---------- 连接（延迟导入驱动） ----------
 
 
-def _open_mysql(instance: DbInstance, _connect):
-    """打开 MySQL/Doris 连接（Doris 复用 MySQL 协议与 PyMySQL 驱动）。"""
+def open_mysql_connection(instance: DbInstance, _connect=None):
+    """打开 MySQL/Doris 连接（Doris 复用 MySQL 协议与 PyMySQL 驱动）。
+
+    公开给服务端的结构对比工具复用——连库实现只有这一份。
+
+    ``_connect`` 是**离线测试用的连接工厂**（``callable(instance) -> connection``），
+    不是连接对象；传入时不会 import PyMySQL。生产路径不传。
+    """
     if _connect is not None:
         return _connect(instance)
     try:
@@ -135,7 +147,7 @@ def _open_redis(instance: DbInstance, _connect):
 
 
 def _check_mysql(instance: DbInstance, start: float, _connect) -> DbCheck:
-    conn = _open_mysql(instance, _connect)
+    conn = open_mysql_connection(instance, _connect)
     try:
         cur = conn.cursor()
         try:
@@ -639,7 +651,7 @@ def _is_pong(value) -> bool:
 def _check_doris(
     instance: DbInstance, start: float, _connect, now: datetime | None = None
 ) -> DbCheck:
-    conn = _open_mysql(instance, _connect)
+    conn = open_mysql_connection(instance, _connect)
     try:
         cur = conn.cursor()
         try:
@@ -749,7 +761,7 @@ def _alive_counts(cur, rows) -> tuple[int, int]:
     """
     alive = 0
     for row in rows:
-        value = _row_field(row, "Alive")
+        value = row_field(row, "Alive")
         if value is None:
             value = next(
                 (
@@ -777,11 +789,17 @@ def _row_cells(row) -> list:
         return []
 
 
-def _row_field(row, name: str):
-    """按列名取值（大小写不敏感）。
+def row_field(row, name: str):
+    """按列名取一列的值（列名大小写不敏感、忽略两端空白）。
 
-    字典行（DictCursor）直接按键取；元组行无法按名取，返回 None，
-    由调用方决定是否回退到位置索引。
+    只对**字典行**（DictCursor）有效；元组等其它行型一律返回 ``None``。
+
+    ⚠️ ``None`` 有**三种**来源，**不能**只凭 ``value is None`` 断定"这是元组行"：
+      1. 行不是 dict（元组行）——只有这一种才该回退位置索引；
+      2. 字典行里没有这一列；
+      3. 字典行里该列的值是 SQL NULL。
+    要"按名优先 + 非字典行回退索引"，用 :func:`cell`——那条规则只在那里实现一次；
+    自己写 ``if value is None: row[index]`` 会对字典行抛 KeyError。
     """
     if isinstance(row, dict):
         target = name.strip().lower()
@@ -791,9 +809,28 @@ def _row_field(row, name: str):
     return None
 
 
+def cell(row, index: int, name: str):
+    """按列名取一列的值；行**不是字典**（元组/序列）时自动回退到位置索引。
+
+    为什么要有它：``row_field`` 的 ``None`` 有三种来源（行不是字典 / 没这一列 / 值是 NULL），
+    只凭 ``None`` 判定"这是元组行"是错的——对字典行用 ``row[index]`` 会 KeyError。
+    "按名优先 + 回退索引"这条规则只在这里实现一次，跨包消费者（服务端）直接用本函数，
+    **不要**各自再写一遍 ``isinstance(row, dict)`` 判断。
+
+    行越界、或行型既不支持按名也不支持按下标时返回 ``None``。
+    """
+    value = row_field(row, name)
+    if value is None and not isinstance(row, dict):
+        try:
+            return row[index]
+        except (IndexError, KeyError, TypeError):
+            return None
+    return value
+
+
 def _row_number(row, name: str) -> float | None:
     """按列名取数值；列不存在或不可解析时返回 None（用于「字段可选」的兼容）。"""
-    return _to_float(_row_field(row, name))
+    return _to_float(row_field(row, name))
 
 
 def _fetch_rows(cur, sql: str, params=None) -> list:

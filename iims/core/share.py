@@ -52,6 +52,7 @@ class _Summary:
 
     title: str
     file_name: str
+    project: str = ""
     started: str = ""
     finished: str = ""
     total: int | None = None
@@ -146,7 +147,11 @@ def _split_name_url(text: str) -> tuple[str, str]:
 def _parse_html(raw: str, title: str, file_name: str) -> _Summary:
     summary = _Summary(title=title, file_name=file_name)
 
-    for key, attribute in (("巡检开始时间", "started"), ("巡检结束时间", "finished")):
+    for key, attribute in (
+        ("所属项目", "project"),
+        ("巡检开始时间", "started"),
+        ("巡检结束时间", "finished"),
+    ):
         match = re.search(
             rf'<td class="k">{key}</td><td class="v">(.*?)</td>', raw, re.S
         )
@@ -167,8 +172,12 @@ def _parse_html(raw: str, title: str, file_name: str) -> _Summary:
                 int(value) for value in counts.groups()
             )
         moment = re.search(r"·\s*(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})", footer_text)
-        if moment:
-            summary.finished = f"{moment.group(1)} {moment.group(2)}"
+        if moment and not summary.started:
+            # 页脚里的时间戳是**开始时间**（渲染器写的是 started_local），所以：
+            # ① 只在元信息表缺失时兜底；② 绝不能拿去覆盖「巡检结束时间」——
+            # 历史上这里无条件赋给 finished，把精确的 10:01:00 覆盖成页脚的 10:00，
+            # 分享文案于是显示成「10:00:00 ~ 10:00」。
+            summary.started = f"{moment.group(1)} {moment.group(2)}"
 
     if "已手动停止" in raw:
         summary.stopped = True
@@ -204,7 +213,10 @@ def _entry_label(entry: _Entry) -> str:
 
 
 def _format_summary(summary: _Summary) -> str:
-    lines: list[str] = [f"【IIMS 智能巡检管理系统报告】{summary.title}", ""]
+    lines: list[str] = [f"【IIMS 智能巡检管理系统报告】{summary.title}"]
+    if summary.project:
+        lines.append(f"所属项目：{summary.project}")
+    lines.append("")
 
     span = " ~ ".join(part for part in (summary.started, summary.finished) if part)
     if span:

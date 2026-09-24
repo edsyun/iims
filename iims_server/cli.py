@@ -1,0 +1,469 @@
+# iims_server/cli.py
+"""服务端命令行：init / init-admin / migrate / doctor。
+
+与桌面端的 ``iims`` 分成两个入口：服务端不需要 Qt，两个入口混在一起会互相拖累。
+
+**口令规则**：管理员初始密码只从 ``IIMS_ADMIN_PASSWORD`` 或 TTY 交互读取，
+**绝不接受命令行参数**——argv 在 ``ps`` 里对所有本机用户可见（AGENTS.md §2.6 同款理由）。
+
+**import 边界**：``iims_server.auth``（依赖 ``itsdangerous``，server extra）只在真正要
+建管理员时才延迟导入。这样 ``--version`` / ``--help`` / ``migrate`` / ``doctor`` 在缺
+server 依赖的环境里也能 import 并给出有用信息，而不是 import 阶段就 ModuleNotFoundError。
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import importlib
+import os
+import sys
+import warnings
+
+from iims import version_string
+
+from . import db, paths
+from .dao import users as users_dao
+
+__all__ = ["main"]
+
+#: 管理员初始密码的环境变量名（口令**唯一**的非交互来源）
+_ADMIN_PASSWORD_ENV = "IIMS_ADMIN_PASSWORD"
+
+_USAGE = """用法：iims-server <命令>
+
+命令：
+  init          初始化数据目录、数据库与密钥（并创建首个超级管理员）
+  init-admin    仅创建首个超级管理员（数据库里必须还没有用户）
+  migrate       执行数据库迁移
+  doctor        环境自检（Python、依赖、数据库、密钥、目录、时区）
+  serve         启动 uvicorn 服务（**单 worker**，S4 调度器是进程内状态）
+
+选项：
+  -V, --version  打印版本并退出
+  -h, --help     打印本帮助
+
+退出码（S6 的 install.sh 会拿它当门禁）：
+  0  成功
+  1  环境/自检未通过（doctor 有 ✗、迁移被降级保护拒绝、口令缺失或不合规）
+  2  用法错误（未知命令、未知参数、没给命令）
+
+管理员初始密码只从环境变量 IIMS_ADMIN_PASSWORD 或终端交互读取，
+**不接受命令行参数**（argv 在 ps 里对本机所有用户可见）。
+"""
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    """``add_help=False``（含每个子命令）是**刻意的**：让本模块自己掌握 -h/--help 的
+    输出与返回码。argparse 默认会把帮助 print 到 stdout 并 ``SystemExit(0)``，
+    破坏 ``main()`` 的 int 契约与"无参数退 2"的既有行为（Task 1 的契约）。
+    """
+    parser = argparse.ArgumentParser(prog="iims-server", add_help=False)
+    sub = parser.add_subparsers(dest="command")
+
+    init = sub.add_parser("init", add_help=False, help="初始化数据目录、数据库与密钥")
+    init.add_argument("--username", default="admin", help="首个超级管理员的用户名（默认 admin）")
+    init.add_argument("--display-name", default="", help="显示名（可选）")
+    init.add_argument(
+        "--no-admin", action="store_true", help="只初始化数据库与密钥，不创建管理员"
+    )
+
+    admin = sub.add_parser("init-admin", add_help=False, help="创建首个超级管理员")
+    admin.add_argument("--username", default="admin", help="用户名（默认 admin）")
+    admin.add_argument("--display-name", default="", help="显示名（可选）")
+
+    sub.add_parser("migrate", add_help=False, help="执行数据库迁移")
+    sub.add_parser("doctor", add_help=False, help="环境自检")
+
+    # serve：在生产路径上由容器 / systemd 显式调用。**单 worker** 写死在调用里，
+    # argparse 收到 --workers>1 时直接拒绝（server-ops.md §6 的硬约束）。
+    # host/port 默认从环境变量 IIMS_LISTEN_HOST / IIMS_LISTEN_PORT 取，CLI 参数压过
+    # 环境变量；环境变量缺省回退到 127.0.0.1 / 8000（server-ops.md §5 的"uvicorn
+    # 不直接对外"契约）。
+    serve = sub.add_parser("serve", add_help=False, help="启动 uvicorn 服务")
+    serve.add_argument("--host", default=None,
+                       help="监听地址（默认取 IIMS_LISTEN_HOST 环境变量；缺省 127.0.0.1）")
+    serve.add_argument("--port", default=None, type=int,
+                       help="监听端口（默认取 IIMS_LISTEN_PORT 环境变量；缺省 8000）")
+    serve.add_argument("--workers", default=1, type=int,
+                       help="**必须为 1**；多 worker 违反 server-ops.md §6（SQLite 单写者 + "
+                            "S4 进程内调度器）")
+    serve.add_argument("--log-level", default="info",
+                       choices=("critical", "error", "warning", "info", "debug", "trace"),
+                       help="uvicorn 日志级别（默认 info）")
+    return parser
+
+
+def _system_exit_code(exc: SystemExit) -> int:
+    """把 ``SystemExit`` 翻成 ``main()`` 的返回码。
+
+    子命令用 ``SystemExit("人话")`` 表达"用法/环境错误"：字符串消息打到 stderr 并退 1；
+    整数码（argparse 自己的 2）原样返回。这样 ``main()`` 的 int 契约不被破坏。
+    """
+    code = exc.code
+    if isinstance(code, str):
+        print(code, file=sys.stderr)
+        return 1
+    return int(code or 0)
+
+
+def _read_admin_password() -> str:
+    """管理员初始密码：环境变量优先，其次交互输入；**不接受命令行参数**。"""
+    from_env = os.environ.get(_ADMIN_PASSWORD_ENV)
+    if from_env:
+        return from_env
+    if not sys.stdin.isatty():
+        raise SystemExit(
+            f"未提供管理员密码：请设置环境变量 {_ADMIN_PASSWORD_ENV}，或在终端里交互输入"
+        )
+    first = getpass.getpass("请输入管理员密码：")
+    second = getpass.getpass("请再次输入：")
+    if first != second:
+        raise SystemExit("两次输入的密码不一致")
+    return first
+
+
+def _ensure_key() -> bool:
+    """确保密钥存在；返回是否新建。
+
+    **必须先 ``exists()`` 再决定是否 ``write_key``**：``write_key`` 默认拒绝覆盖内容
+    不同的既有密钥（防止无声换密钥导致既有密文永久解不开），直接调用会在已有密钥时抛
+    ``KeyExistsError``。已存在时仍要 ``load_key`` 读一遍——内容坏了（非十六进制/是个目录）
+    必须在这里以中文报错结束，而不是留到运行期才炸。
+    """
+    from iims.core import secrets as core_secrets
+
+    path = paths.secret_key_file()
+    if path.exists():
+        try:
+            core_secrets.load_key(path)
+        except core_secrets.SecretError as exc:
+            raise SystemExit(f"密钥文件不可用：{exc}；请修复或删除该文件后重试") from exc
+        return False
+    try:
+        core_secrets.write_key(path, core_secrets.generate_key())
+    except (core_secrets.SecretError, OSError) as exc:
+        raise SystemExit(f"无法写入密钥文件 {path}：{exc}") from exc
+    return True
+
+
+def _connect_and_migrate() -> int:
+    """打开数据库并迁移到最新版；打印路径与前后版本，返回迁移后的版本。"""
+    conn = db.connect(paths.db_file())
+    try:
+        before = db.schema_version(conn)
+        after = db.migrate(conn)
+    finally:
+        conn.close()
+    print(f"数据库：{paths.db_file()}")
+    print(f"schema 版本：{before} → {after}（程序支持 {db.SCHEMA_VERSION}）")
+    return after
+
+
+def _create_admin(username: str, display_name: str) -> None:
+    """创建首个超管；用户名或密码不合规时以退出码 1 结束（不建半个账号）。
+
+    ``server_auth`` 在这里才导入（依赖 itsdangerous，见模块说明）。
+    """
+    from . import auth as server_auth
+
+    try:
+        name = server_auth.validate_username(username)
+    except server_auth.UsernameError as exc:
+        raise SystemExit(str(exc)) from exc
+    password = _read_admin_password()
+    try:
+        record = server_auth.make_password_record(password)
+    except server_auth.PasswordPolicyError as exc:
+        raise SystemExit(str(exc)) from exc
+    conn = db.connect(paths.db_file())
+    try:
+        users_dao.create(
+            conn,
+            username=name,
+            password_record=record,
+            display_name=display_name,
+            is_superadmin=True,
+        )
+    finally:
+        conn.close()
+    print(f"已创建超级管理员：{name}")
+
+
+def _cmd_init(args) -> int:
+    """初始化数据目录、密钥、库，并在**库里还没有用户**时建首个超管（可幂等重跑）。"""
+    paths.data_dir().mkdir(parents=True, exist_ok=True)
+    created_key = _ensure_key()
+    print(f"数据目录：{paths.data_dir()}")
+    print(f"密钥文件：{paths.secret_key_file()}" + ("（已新建）" if created_key else "（已存在）"))
+    _connect_and_migrate()
+    conn = db.connect(paths.db_file())
+    try:
+        existing = users_dao.count(conn)
+    finally:
+        conn.close()
+    if args.no_admin:
+        print("已跳过管理员创建（--no-admin）")
+    elif existing:
+        print(f"数据库里已有 {existing} 个用户，跳过管理员创建（如需新增请用 init-admin 或登录后建）")
+    else:
+        _create_admin(args.username, args.display_name)
+    print("已初始化完成。下一步：iims-server doctor 自检，然后启动服务。")
+    return 0
+
+
+def _cmd_init_admin(args) -> int:
+    """只建首个超管。
+
+    这个子命令绕过所有权限检查，所以"**仅当用户表为空**"是它的安全属性（规格 D10）：
+    一旦库里已有任何用户，它就必须拒绝，免得被用来偷偷种一个超管。
+    """
+    _ensure_key()
+    _connect_and_migrate()
+    conn = db.connect(paths.db_file())
+    try:
+        existing = users_dao.count(conn)
+    finally:
+        conn.close()
+    if existing:
+        raise SystemExit(f"数据库里已有用户（{existing} 个），拒绝用 init-admin 创建超管")
+    _create_admin(args.username, args.display_name)
+    return 0
+
+
+def _cmd_migrate(args) -> int:
+    """执行迁移；库版本比程序新时按降级保护拒绝。"""
+    try:
+        _connect_and_migrate()
+    except db.SchemaTooNewError as exc:
+        print(f"迁移失败：{exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _cmd_doctor(args) -> int:
+    """逐项自检；任一项不过就退出码 1（便于装完脚本里当门禁）。"""
+    from iims.core import secrets as core_secrets
+
+    ok = True
+
+    def report(passed: bool, label: str, detail: str = "") -> None:
+        nonlocal ok
+        ok = ok and passed
+        print(f"  [{'✓' if passed else '✗'}] {label}{('：' + detail) if detail else ''}")
+
+    print(f"IIMS 服务器版 自检（iims-server {version_string()}）")
+
+    # 1) Python 版本：目标解释器是**钉死的 3.11**（离线 wheel 按 cp311 打包），
+    #    所以这里刻意用失败而不是警告——3.12/3.14 上装 cp311 的 wheel 本来就装不上。
+    version = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    report(
+        sys.version_info[:2] == (3, 11),
+        f"Python 版本 {version}",
+        "" if sys.version_info[:2] == (3, 11) else "服务端目标版本是 3.11，离线 wheel 按 cp311 打包",
+    )
+
+    # 2) 服务端依赖齐备
+    missing = []
+    for module in ("fastapi", "uvicorn", "jinja2", "itsdangerous", "multipart"):
+        try:
+            # 探测"能不能 import"；multipart 在 import 时会发一条与本任务无关的
+            # PendingDeprecationWarning，探测期间压掉，别让 doctor 输出变脏。
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                importlib.import_module(module)
+        except ImportError:
+            missing.append(module)
+    report(
+        not missing,
+        "服务端依赖齐备",
+        "缺少：" + ", ".join(missing) if missing else "fastapi/uvicorn/jinja2/itsdangerous/multipart",
+    )
+
+    # 3) 数据目录可写
+    data_dir = paths.data_dir()
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        probe = data_dir / ".writable"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        report(True, "数据目录可写", str(data_dir))
+    except OSError as exc:
+        report(False, "数据目录可写", f"{data_dir}（{exc}）")
+
+    # 4) 数据库 schema 版本
+    try:
+        conn = db.connect(paths.db_file())
+        try:
+            current = db.schema_version(conn)
+        finally:
+            conn.close()
+        report(
+            current == db.SCHEMA_VERSION,
+            "数据库 schema 版本",
+            f"{current}（程序支持 {db.SCHEMA_VERSION}）",
+        )
+    except Exception as exc:  # noqa: BLE001 - 自检要把原因说出来
+        report(False, "数据库可用", str(exc))
+
+    # 5) 密钥可读（顺带打印指纹，运维用它核对备份里那把是不是同一把）+ 加解密自检
+    key_path = paths.secret_key_file()
+    try:
+        key = core_secrets.load_key(key_path)
+        report(True, "密钥可读", f"{key_path}（指纹 {core_secrets.key_fingerprint(key)}）")
+        try:
+            token = core_secrets.encrypt("probe", key, aad="doctor")
+            passed = core_secrets.decrypt(token, key, aad="doctor") == "probe"
+        except core_secrets.SecretError:
+            passed = False
+        report(passed, "加解密自检")
+    except core_secrets.SecretError as exc:
+        report(False, "密钥可读", str(exc))
+
+    # 6) 报告目录可写
+    try:
+        reports = paths.reports_dir()
+        reports.mkdir(parents=True, exist_ok=True)
+        probe = reports / ".writable"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        report(True, "报告目录可写", str(reports))
+    except OSError as exc:
+        report(False, "报告目录可写", f"{paths.reports_dir()}（{exc}）")
+
+    # 7) 时区：库还没迁移时退回默认值，而不是误报"时区不可用"
+    timezone = "Asia/Shanghai"
+    try:
+        conn = db.connect(paths.db_file())
+        try:
+            from .dao import settings as settings_dao
+
+            timezone = settings_dao.get(conn, "timezone")
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - 拿不到设置就用默认值，时区检查本身仍要做
+        timezone = "Asia/Shanghai"
+    try:
+        from zoneinfo import ZoneInfo
+
+        ZoneInfo(timezone)
+        report(True, "时区可用", timezone)
+    except Exception as exc:  # noqa: BLE001
+        report(False, "时区可用", str(exc))
+
+    print("结果：全部通过" if ok else "结果：存在未通过项（见上方 ✗）")
+    return 0 if ok else 1
+
+
+def _serve_host(args) -> str:
+    """监听地址取值：``--host`` CLI 参数 > ``IIMS_LISTEN_HOST`` 环境变量 > ``127.0.0.1``。
+
+    **CLI 参数压过环境变量**：运维在调试时能临时切回环（比如 ``--host 127.0.0.1``），
+    容器场景下 entrypoint 设 ``IIMS_LISTEN_HOST=0.0.0.0`` 让外部访问进来。
+    """
+    cli_value = getattr(args, "host", None)
+    if cli_value:
+        return cli_value
+    return os.environ.get("IIMS_LISTEN_HOST", "127.0.0.1")
+
+
+def _serve_port(args) -> int:
+    """监听端口取值：``--port`` CLI 参数 > ``IIMS_LISTEN_PORT`` 环境变量 > ``8000``。"""
+    cli_value = getattr(args, "port", None)
+    if cli_value:
+        return int(cli_value)
+    return int(os.environ.get("IIMS_LISTEN_PORT", "8000"))
+
+
+def _cmd_serve(args) -> int:
+    """启动 uvicorn。
+
+    **单 worker 硬约束**：argparse 把 ``--workers`` 默认置 1；如果用户传 ``--workers 2``
+    或更大，**直接拒绝**并退出 1（中文 stderr），不让 uvicorn 拿到 `--workers N` 启动。
+    这样 compose 多 worker / K8s ``replicas>1`` 都不会无声地让约束被绕过。
+
+    函数内延迟 ``import uvicorn`` —— ``--help`` / ``--version`` / ``doctor`` 等路径不需要
+    server extra 也能跑（保持"无 uvicorn 也能 import 本模块"）。
+    """
+    if args.workers != 1:
+        print(
+            f"单 worker 是硬约束（server-ops.md §6：SQLite 单写者 + S4 进程内调度器）："
+            f"收到 --workers {args.workers}，拒绝启动",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        import uvicorn
+    except ImportError as exc:
+        print(f"未安装 uvicorn：请 pip install 'iims[server]'（{exc}）", file=sys.stderr)
+        return 1
+
+    host = _serve_host(args)
+    port = _serve_port(args)
+    print(f"iims-server serve on http://{host}:{port}（workers=1, log-level={args.log_level}）")
+    # reload=False：代码改动不热重载（生产路径）；生产改代码靠"重新构建镜像 + 重启"，
+    # 而不是"改 .py 文件让 uvicorn 自动重启"。
+    uvicorn.run(
+        "iims_server.web.asgi:app",
+        host=host,
+        port=port,
+        workers=1,           # 写死，**永远不**用 args.workers（已经被上面拒绝）
+        log_level=args.log_level,
+        access_log=True,
+        reload=False,
+    )
+    # uvicorn.run 是阻塞调用，正常情况不会 return；Ctrl+C / SIGTERM 让它走 uvicorn 自带
+    # 的退出码 0。这里兜底 return 0 是为了"万一 uvicorn.run 提前返回"的极端情况。
+    return 0
+
+
+_COMMANDS = {
+    "init": _cmd_init,
+    "init-admin": _cmd_init_admin,
+    "migrate": _cmd_migrate,
+    "doctor": _cmd_doctor,
+    "serve": _cmd_serve,
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    """处理 "--version/--help/无参数/未知命令"，再分发给子命令。
+
+    子命令抛的 ``SystemExit``（口令缺失、密码不合规、已有用户…）在这里翻成退出码，
+    保住 ``main()`` 的 int 契约——否则测试与装完脚本都拿不到返回值。
+    """
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] in ("-V", "--version"):
+        print(f"iims-server {version_string()}")
+        return 0
+    if args and args[0] in ("-h", "--help"):
+        print(_USAGE)
+        return 0
+    if not args:
+        print(_USAGE, file=sys.stderr)
+        return 2
+    if args[0] not in _COMMANDS:
+        # 未知命令要给中文提示（Task 1 的契约）；不能落到 argparse 的英文 invalid choice
+        print(f"未知命令：{args[0]}\n", file=sys.stderr)
+        print(_USAGE, file=sys.stderr)
+        return 2
+
+    parser = _build_parser()
+    try:
+        # 未知参数（比如 --password）由 argparse 自己 print 到 stderr 并 SystemExit(2)；
+        # 这里翻成返回值。参数解析在**任何**文件/目录创建之前发生，什么都没建。
+        parsed = parser.parse_args(args)
+    except SystemExit as exc:
+        return _system_exit_code(exc)
+    try:
+        return int(_COMMANDS[parsed.command](parsed))
+    except SystemExit as exc:
+        return _system_exit_code(exc)
+    except db.SchemaTooNewError as exc:
+        # init / init-admin 也会迁移：降级保护同样要给人话而不是 traceback
+        print(f"迁移失败：{exc}", file=sys.stderr)
+        return 1
+    except users_dao.UserExistsError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1

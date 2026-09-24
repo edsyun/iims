@@ -1,0 +1,195 @@
+# iims_server/notify.py
+"""巡检通知（S4 第三篇）：轮次异常时推飞书，连续失败升级。
+
+**只报忧**：`status='fail'` 的轮次才推送——正常轮次每天一条会把群刷爆，而巡检的价值在于
+"有问题时叫人"。停止 / 跳过（用户主动、重入）也不推：那不是"巡检发现问题"。
+
+**只推最新那一轮**：同一串连续失败里，更早的轮次已经被后面的取代，重复推送等于刷屏
+（`_is_latest_completed` 判定）。这条同时让"服务停了一天、恢复后补推"只推一条。
+
+**连续失败升级**：从该轮往前数连续的 `fail` 次数（`_consecutive_failures`），达到
+`ESCALATE_AFTER` 时在文案开头加一句"⚠️ 连续 N 次异常"——设计 §8.2 要的"连续 3 次失败升级"。
+
+**秘密边界**：webhook 是项目级密文（`project.feishu_webhook_enc`，AAD = slug），
+本模块解密后**只在内存里**用一次，绝不进日志、审计或页面。
+
+**失败方向**：发送失败（网络 / 机器人报错 / 密文解不开）**绝不影响巡检本身**——
+巡检的结论早已落库，通知只是尽力而为；原因由 :class:`NotifyOutcome` 如实带回。
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sqlite3
+from dataclasses import dataclass
+
+from iims.core.share import ShareError, send_feishu_webhook
+
+from . import secretstore
+from .dao import inspection_runs as runs_dao
+from .dao import item_results as results_dao
+from .dao import projects as projects_dao
+from .dao.scope import internal_scope
+
+__all__ = ["ESCALATE_AFTER", "NotifyOutcome", "run_completed"]
+
+_logger = logging.getLogger(__name__)
+
+#: 连续失败到几次算"升级"（设计 §8.2）。
+ESCALATE_AFTER = 3
+
+#: 部署级基础地址（`IIMS_BASE_URL`，如 `https://iims.example`）。**按调用时读环境变量**：
+#: 与 `paths.py` 的环境变量同一条约定（路径/地址不模块级固化）。留空 ⇒ 用相对路径，
+#: 群里点开仍能跳到同一台机器的报告页。
+BASE_URL_ENV = "IIMS_BASE_URL"
+
+#: 走飞书发送的实现（测试注入点：测试**绝不**发真实 webhook，AGENTS.md §2 第 2 条）。
+_send_feishu = send_feishu_webhook
+
+
+@dataclass(frozen=True)
+class NotifyOutcome:
+    """一次通知尝试的结果（给调用方/测试一个可断言的结构，而不是只看日志）。"""
+
+    sent: bool
+    reason: str = ""
+    streak: int = 0
+
+
+def run_completed(
+    run_id: int,
+    *,
+    conn: sqlite3.Connection,
+    send=None,
+    base_url: str | None = None,
+) -> NotifyOutcome:
+    """轮次收尾后的通知入口（执行器在写完终态后调用）。
+
+    Args:
+        run_id: 轮次 id。
+        conn: 数据库连接（执行器 worker 自己那条）。
+        send: 发送实现，签名 ``(webhook_url, text) -> None``；``None`` = 真发飞书。
+        base_url: 报告链接前缀；``None`` = 读 ``IIMS_BASE_URL``，再留空则用相对路径。
+
+    Returns:
+        :class:`NotifyOutcome`；**任何异常都在这里收敛**，绝不外抛。
+    """
+    try:
+        return _run_completed(run_id, conn=conn, send=send, base_url=base_url)
+    except Exception as exc:  # noqa: BLE001 —— 通知绝不拖垮巡检
+        _logger.exception("轮次 #%s 的通知流程失败", run_id)
+        return NotifyOutcome(sent=False, reason=f"通知流程出错：{exc}")
+
+
+def _run_completed(run_id, *, conn, send, base_url) -> NotifyOutcome:
+    row = runs_dao.get(internal_scope(), run_id, conn=conn)
+    if row["status"] != "fail":
+        reason = (
+            "本轮正常，不推送（通知只报忧）"
+            if row["status"] == "ok"
+            else f"轮次状态是 {row['status']}，不推送（只对异常轮次推送）"
+        )
+        return NotifyOutcome(sent=False, reason=reason)
+    if not _is_latest_completed(row["project_slug"], run_id, conn=conn):
+        return NotifyOutcome(sent=False, reason="后面还有更新的轮次，这一条不再推送")
+
+    webhook, reason = _webhook_for(row["project_slug"], conn=conn)
+    if not webhook:
+        return NotifyOutcome(sent=False, reason=reason)
+
+    streak = _consecutive_failures(row["project_slug"], run_id, conn=conn)
+    text = _message(row, streak=streak, conn=conn, base_url=base_url)
+    sender = send or _send_feishu
+    try:
+        sender(webhook, text)
+    except (ShareError, Exception) as exc:  # noqa: BLE001 —— 发送失败也要如实返回
+        return NotifyOutcome(sent=False, reason=f"飞书发送失败：{exc}", streak=streak)
+    return NotifyOutcome(sent=True, reason="已推送", streak=streak)
+
+
+def _webhook_for(slug: str, *, conn: sqlite3.Connection) -> tuple[str, str]:
+    """取项目级 webhook 明文（解密失败/未配置都返回 ``("", 中文原因)``）。
+
+    AAD 是 ``(固定哨兵串, slug)``——与 `projects.set_webhook_enc` 写入时一致；
+    刻意**不**把密文、密钥或异常原文带进返回值，`reason` 只说明"哪一步不行"。
+    """
+    enc = projects_dao.webhook_enc(internal_scope(), conn, slug)
+    if not enc:
+        return "", "项目未配置飞书 webhook，跳过通知"
+    key = secretstore.load_master_key()
+    if key is None:
+        return "", "密钥不可读（IIMS_SECRET_KEY_PATH），无法解密 webhook，跳过通知"
+    try:
+        return secretstore.decrypt_secret(
+            enc, key, record_id=projects_dao.WEBHOOK_RECORD_ID, project_id=slug
+        ), ""
+    except Exception:  # noqa: BLE001 —— 解不开就是"不可用"，别把密文带出去
+        _logger.warning("项目 %s 的 webhook 密文解不开（重新保存一次即可）", slug)
+        return "", "webhook 密文无法解密（请重新保存一次），跳过通知"
+
+
+def _is_latest_completed(slug: str, run_id: int, *, conn: sqlite3.Connection) -> bool:
+    """这一轮是不是该项目**最新**的已完成轮次（同一串失败只推最后一条）。"""
+    latest = runs_dao.latest_completed(internal_scope(), slug, conn=conn)
+    return latest is not None and int(latest["id"]) == int(run_id)
+
+
+def _consecutive_failures(slug: str, run_id: int, *, conn: sqlite3.Connection) -> int:
+    """从这一轮往前数连续的 `fail` 次数（中间有 `ok` 就停）。
+
+    **按 `id` 倒序**而不是时间戳：同一秒内的顺序不确定（与 `audit.list_recent` 同一条理由）。
+    只数 `ok` / `fail` 两种终态：`stopped` / `skipped` 既不算失败也不算"正常跑过"，
+    直接**中断计数**（用户主动停止之后的失败，不该继承停止之前的连续次数）。
+    """
+    rows = conn.execute(
+        "SELECT id, status FROM inspection_run WHERE project_slug = ? AND id <= ? "
+        "AND status IN ('ok','fail','stopped','skipped') ORDER BY id DESC",
+        (slug, run_id),
+    ).fetchall()
+    streak = 0
+    for row in rows:
+        if row["status"] != "fail":
+            break
+        streak += 1
+    return streak
+
+
+def _message(row, *, streak: int, conn: sqlite3.Connection, base_url: str | None) -> str:
+    """通知正文（纯文本）：结论 + 各部分计数 + 报告链接。
+
+    计数从**逐项结果**数出来（不是从 `kind` 猜）：一键巡检一轮里 HTTP 与数据库都在。
+    """
+    slug = row["project_slug"]
+    project = projects_dao.get(internal_scope(), conn, slug)
+    name = project.name if project is not None else slug
+    parts = {"http": 0, "db": 0}
+    for item in results_dao.list_for_run(int(row["id"]), conn=conn):
+        if item["kind"] in parts:
+            parts[item["kind"]] += 1
+    snapshot = results_dao.snapshot_for_run(int(row["id"]), conn=conn) or {}
+    hosts = (snapshot.get("hosts") or {})
+
+    lines = []
+    if streak >= ESCALATE_AFTER:
+        lines.append(f"⚠️ 连续 {streak} 次巡检异常，请尽快处理")
+    lines.append(f"【IIMS 巡检异常】{name}")
+    lines.append(f"结论：异常（{row['started_at']}）")
+    lines.append(f"HTTP 检查项 {parts['http']} 项 · 数据库实例 {parts['db']} 个", )
+    if hosts:
+        lines.append(
+            f"主机 {hosts.get('total', 0)} 台"
+            f"（成功 {hosts.get('ok', 0)} · 预警 {hosts.get('warn', 0)}"
+            f" · 未采集 {hosts.get('unseen', 0)}）"
+        )
+    link = _report_link(int(row["id"]), base_url)
+    if link:
+        lines.append(f"报告：{link}")
+    return "\n".join(lines)
+
+
+def _report_link(run_id: int, base_url: str | None) -> str:
+    """报告链接：``<base>/runs/<id>/report``；没配 base_url 就给相对路径。"""
+    base = (base_url if base_url is not None else os.environ.get(BASE_URL_ENV, "")).strip()
+    path = f"/runs/{run_id}/report"
+    return f"{base.rstrip('/')}{path}" if base else path

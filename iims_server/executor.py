@@ -1,0 +1,842 @@
+# iims_server/executor.py
+"""巡检执行器（S3）：复用 `iims.core` 引擎，全局并发 1，重入跳过，停止不落盘。
+
+线程模型（**两条路别混**）：
+
+- **同步路径**（`start_run` / `request_stop` / 审计）：只走形参 ``conn``——它是路由注入的
+  每请求连接，在本调用线程内合法。
+- **异步路径**（worker 线程体）：worker **自己开一条连接**（``db.connect(paths.db_file())``），
+  ``finally`` 里关。为什么不复用请求连接：``sqlite3.connect()`` 的 ``check_same_thread``
+  默认 True（``iims_server/db.py`` 没关它），跨线程 execute 会抛 ``ProgrammingError``；
+  而且 ``deps.get_conn`` 是每请求连接、响应结束就 ``close()``，daemon worker 比请求活得久。
+  连接自持之后就不需要 ContextVar 了（它本来就只是为了把连接递进 worker）。
+
+分工：
+
+- ``start_run`` 同步插行、非阻塞抢锁、起 daemon 线程，返回 ``run_id``；
+- ``_worker`` 载入检查项 → 跑 core 引擎 → 落盘 → 写终态；**任何异常都兜底成 fail**；
+- ``request_stop`` 置 ``stop_requested`` 并 set 轮次级 Event，worker 在**下一个**检查点退出。
+
+秘密边界：DB 实例口令只在 worker 内存里解密存活，**不进日志、不进审计、不进报告路径**。
+"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+import threading
+import json
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from typing import Callable
+
+from iims.core import db_engine, engine
+from iims.core import models as core_models
+from iims.core import report as core_report
+from iims.core.models import InspectionReport
+from iims.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_verdict
+
+from . import db, host_collect, paths, secretstore
+from .dao import host_monitor as host_dao
+from .dao import item_results as results_dao
+from .dao import projects as projects_dao
+from .dao import audit as audit_dao
+from .dao import inspection_runs as runs_dao
+from .dao import instances as instances_dao
+from .dao import targets as targets_dao
+from .dao.scope import Scope, internal_scope
+from .models import as_core_instance, as_core_target
+
+__all__ = [
+    "INSPECTION_LOCK",
+    "RunNotStoppableError",
+    "start_run",
+    "request_stop",
+    "get_run",
+    "current_run_id",
+]
+
+logger = logging.getLogger(__name__)
+
+#: 全局并发 1（设计 D12）：同一时刻只允许一个巡检轮次在跑。
+#:
+#: ⚠️ **只有 `start_run` 碰这把锁**（非阻塞抢一次，抢到就一直持有到 `_worker` 收尾时释放）。
+#: 为什么不让 worker 自己 `with INSPECTION_LOCK:`：`threading.Lock` **不可重入**，请求线程
+#: 抢到之后 worker 再抢同一把会**永久死锁**——worker 卡在 `acquire`，行永远停在 ``running``
+#: （实测踩到过）。所以"谁能跑"的判定与"谁去跑"必须在同一个调用点完成。
+#:
+#: **进程内**锁；多副本不挡（已知限制，见设计 §6.3）。刻意与
+#: `host_collect.COLLECTION_LOCK` **分开**：主机采集不该被一轮巡检长时间堵住，反之亦然
+#: （两者写的是不同的表，没有互斥需求）。
+INSPECTION_LOCK = threading.Lock()
+
+#: 保护下面两个模块级变量的**元数据锁**（与 `INSPECTION_LOCK` 是两码事）。
+_META_LOCK = threading.Lock()
+
+#: 正在跑的 run_id（诊断 / 错误文案用）；worker 退出时清回 None。
+_current_run_id: int | None = None
+#: run_id → 停止信号；worker 退出即 pop。
+_stop_events: dict[int, threading.Event] = {}
+
+
+@dataclass(frozen=True)
+class RunResults:
+    """一轮巡检的结果：HTTP 部分 + 数据库部分（主机部分由采集层另行组装）。
+
+    ``kind`` 决定报告的**主视图**（只有一种报告对象能当"主"），另一部分作为可选分区并入。
+    """
+
+    kind: str
+    http: InspectionReport
+    db: object | None = None
+
+    @property
+    def fail_count(self) -> int:
+        """两部分加起来算整轮结论（三部分一起看才有意义）。"""
+        return self.http.fail_count() + (
+            self.db.fail_count() if self.db is not None else 0
+        )
+
+    def run_report(self) -> InspectionReport:
+        """报告要用的 ``InspectionReport``：DB 主视图时给一个**空 HTTP 报告**占位。
+
+        （`core.report.render_html` 一进来就算 `report.total()/ok_count()/…`，不能传 `None`。）
+        """
+        if self.kind == "db":
+            return InspectionReport(started_at=self.http.started_at)
+        return self.http
+
+
+class RunNotStoppableError(RuntimeError):
+    """轮次不在 running 状态，无法停止（路由转 409）。"""
+
+
+# ---------- 同步路径 ----------
+
+
+def start_run(
+    slug: str,
+    kind: str,
+    user,
+    *,
+    conn: sqlite3.Connection,
+    ip: str = "",
+    triggered_by: str = "manual",
+) -> int:
+    """启动一轮巡检；返回 ``run_id``（抢不到锁时返回**被跳过**那一行的 id）。
+
+    Args:
+        slug: 项目 slug。
+        kind: ``'http'`` 或 ``'db'``。
+        user: 触发者 ``User``（或直接给 username 字符串——DAO 级测试就这么用）；
+            这里取 ``getattr(user, "username", user)`` 写 ``triggered_by``。
+        conn: 路由注入的每请求连接（同步路径专用）。
+        ip: 客户端 IP，进审计（带 ``project_id`` 的审计行必须同时有 ``user_id`` 与 ``ip``）。
+        triggered_by: ``"manual"``（页面按钮 / 测试）或 ``"scheduler"``（定时任务）。
+            定时轮次**没有操作者**（`user=None`），审计里以 ``detail.scheduled=True`` 标记，
+            这是"带 project_id 就必须凑齐 user_id + ip"那条口径的唯一例外。
+    """
+    if kind not in ("http", "db"):
+        raise ValueError(f"kind 必须是 'http' 或 'db'，收到 {kind!r}")
+    username = getattr(user, "username", user)
+
+    run_id = runs_dao.create(slug=slug, kind=kind, triggered_by=username, conn=conn)
+
+    # "抢执行权"与"登记正在跑的轮次"必须在**同一个临界区**里：否则两个并发请求可能都看到
+    # 锁是空的、各自起一个 worker（一个跑、一个阻塞），就破了"全局并发 1"。
+    global _current_run_id
+    user_id, detail = _audit_fields(user, kind, triggered_by=triggered_by)
+    with _META_LOCK:
+        if not INSPECTION_LOCK.acquire(blocking=False):
+            # 重入：上一轮还在跑 → 本轮立刻收尾成 skipped（详情页会显示原因）。
+            busy = _current_run_id
+            reason = (
+                f"上一轮巡检还在跑（run_id={busy}），本轮已跳过"
+                if busy is not None
+                else "巡检执行器正忙，本轮已跳过"
+            )
+            runs_dao.mark_skipped(run_id, reason, conn=conn)
+            audit_dao.record(
+                conn,
+                action="start_manual_inspection",
+                user_id=user_id,
+                object_type="run",
+                object_id=str(run_id),
+                project_id=slug,
+                detail=detail,
+                ip=ip,
+            )
+            return run_id
+
+        _current_run_id = run_id
+        stop_event = threading.Event()
+        _stop_events[run_id] = stop_event
+        threading.Thread(
+            target=_worker,
+            args=(run_id, slug, kind, stop_event),
+            name=f"inspection-run-{run_id}",
+            daemon=True,
+        ).start()
+
+    audit_dao.record(
+        conn,
+        action="start_manual_inspection",
+        user_id=user_id,
+        object_type="run",
+        object_id=str(run_id),
+        project_id=slug,
+        detail=detail,
+        ip=ip,
+    )
+    return run_id
+
+
+def request_stop(
+    run_id: int,
+    *,
+    conn: sqlite3.Connection,
+    user=None,
+    ip: str = "",
+) -> None:
+    """协同停止：置 ``stop_requested`` + set Event。
+
+    Raises:
+        RunNotStoppableError: 轮次不在 ``running``（路由转 409）。
+    """
+    row = runs_dao.get(internal_scope(), run_id, conn=conn)
+    if row["status"] != "running":
+        raise RunNotStoppableError(f"轮次 #{run_id} 当前状态是 {row['status']}，不能停止")
+    runs_dao.request_stop(run_id, conn=conn)
+    event = _stop_events.get(run_id)
+    if event is not None:
+        event.set()
+    user_id, detail = _audit_fields(user, row["kind"])
+    audit_dao.record(
+        conn,
+        action="stop_manual_inspection",
+        user_id=user_id,
+        object_type="run",
+        object_id=str(run_id),
+        project_id=row["project_slug"],
+        detail=detail,
+        ip=ip,
+    )
+
+
+def get_run(run_id: int, scope: Scope, *, conn: sqlite3.Connection) -> sqlite3.Row:
+    """轮次详情；越权/不存在 → ``PermissionError``（路由统一 404，无存在性 oracle）。"""
+    return runs_dao.get(scope, run_id, conn=conn)
+
+
+def current_run_id() -> int | None:
+    """正在跑的 run_id；没有则 ``None``（诊断 / 测试用）。"""
+    return _current_run_id
+
+
+# ---------- 异步路径（worker 线程体） ----------
+
+
+def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> None:
+    """后台线程体：自开连接、跑引擎、落盘、写终态。**绝不**把异常抛出线程。
+
+    ⚠️ **不碰 `INSPECTION_LOCK`**：那是请求线程抢的（见模块级锁的说明）。
+    """
+    conn = db.connect(paths.db_file())
+    progress = _Progress(run_id, conn)
+    try:
+        # **一键巡检 = 一次运行里跑齐三项**（用户口径）：HTTP 检查项、数据库实例、主机指标。
+        # `kind` 只决定报告的"主视图"（合并报告里三块都在），不再决定"跑哪个引擎"。
+        http_items = _load_items(slug, "http", conn)
+        db_items = _load_items(slug, "db", conn)
+        # 先把总数写进库（`0 / N`），页面一打开就有进度可看；否则要等第一条检查完成
+        # 才显示数字，而长超时的项目可能几分钟都没有第一条。
+        total_items = len(http_items) + len(db_items)
+        if total_items:
+            progress.set_total(total_items)
+        result = _run_core(
+            kind, http_items, stop_event.is_set, progress=progress, db_items=db_items,
+        )
+        if stop_event.is_set():
+            # 停止 = 用户主动放弃：**不落盘**（设计 D20：停止后不产生误导性报告）
+            _finish(run_id, "stopped", "", conn)
+            return
+        progress.finish()  # 收尾：把 done 推到最后（见方法说明）
+        verdict = "ok" if result.fail_count == 0 else "fail"
+        # 一次巡检 = HTTP/DB + **主机**：主机采一份最新的并进同一份报告（用户拍板的"一键巡检"）。
+        # 主机采集失败**绝不**把整轮判成 fail —— 单向降级（AGENTS.md §4 第 2 条），
+        # 失败的**原因**由 `collect_hosts_for_report` 写进 `note`，报告里如实说明。
+        hosts = collect_hosts_for_report(slug, conn)
+        rel_path = _write_report(
+            result, slug, _project_name(slug, conn), kind, hosts=hosts,
+        )
+        # 逐项结果落库 + 终态 **同一事务**：`/runs/<id>/report` 之后从 DB 重建（v1.0 §8.1），
+        # 而"结果"与"终态"必须一起可见——分两次写会留下一个"status 已终态、结果还没到"
+        # 的窗口（轮询到 ok 时重建报告会拿不到行；实测踩到）。
+        store_run_results(
+            run_id, result, kind=kind, hosts=hosts, conn=conn,
+            finish_status=verdict, report_path=rel_path,
+        )
+        # 通知放在**终态提交之后**：先让结论可见，再尽力推送（推不出去也不能影响巡检）。
+        _notify(run_id, conn)
+    except Exception:  # noqa: BLE001 —— worker 绝不把异常抛出线程之外
+        logger.exception("巡检轮次 #%s 执行失败", run_id)
+        _finish_safely(run_id, "fail")
+    finally:
+        global _current_run_id
+        with _META_LOCK:
+            if _current_run_id == run_id:
+                _current_run_id = None
+            _stop_events.pop(run_id, None)
+            # 执行权必须**无条件**还回去：即使上面的终态写入也失败了，也不能让锁永远锁着。
+            if INSPECTION_LOCK.locked():
+                INSPECTION_LOCK.release()
+        conn.close()
+
+
+def _finish_safely(run_id: int, status: str) -> None:
+    """异常路径的终态写入：**再开一条连接**，失败也只记日志（绝不再抛）。"""
+    try:
+        conn = db.connect(paths.db_file())
+        try:
+            with db.transaction(conn):
+                conn.execute(_FINISH_FAILED_SQL, (status, run_id))
+            # 兜底失败也是"巡检异常"，同样通知（通知自己出错由 `_notify` 吞掉）
+            _notify(run_id, conn)
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        logger.exception("巡检轮次 #%s 的终态写入也失败了", run_id)
+
+
+def _finish(run_id: int, status: str, report_path: str, conn: sqlite3.Connection) -> None:
+    """写终态（**不动 `finished_at`**：那是正常路径的字段，见 `_FINISH_KEEP_SQL` 的说明）。"""
+    with db.transaction(conn):
+        conn.execute(_FINISH_KEEP_SQL, (status, report_path or None, run_id))
+
+
+# ---------- 载入 / 执行 / 落盘 ----------
+
+
+def _load_items(slug: str, kind: str, conn: sqlite3.Connection) -> list:
+    """项目下的全部检查项 → core 模型。
+
+    ⚠️ ``list_for_project`` 返回**全量（含停用）**：过滤 ``enabled`` 是 core 引擎自己的事
+    （`inspection_runner` 会跳过 disabled，但仍把它们放进报告）。这里**不**再过滤一遍，
+    否则"停用项显示成从未巡检过"会与桌面端口径不一致。
+
+    DB 路径要逐条解密口令：AAD 必须是 ``(行主键 id, 项目 slug)``——与 ``instances_dao``
+    写入时用的完全一致，写错会抛"密钥不匹配"这种极具误导性的错误。
+    """
+    scope = internal_scope()
+    if kind == "http":
+        rows = targets_dao.list_for_project(scope, conn, slug)
+        return [as_core_target(row) for row in rows]
+
+    rows = instances_dao.list_for_project(scope, conn, slug)
+    master_key = secretstore.load_master_key()
+    if master_key is None:
+        raise RuntimeError(
+            "密钥不可读（IIMS_SECRET_KEY_PATH 指向的密钥文件缺失或损坏），"
+            "无法解密数据库实例口令"
+        )
+    return [
+        as_core_instance(
+            row,
+            secretstore.decrypt_secret(
+                row.password_enc, master_key, record_id=row.id, project_id=slug,
+            ),
+        )
+        for row in rows
+    ]
+
+
+def _run_core(
+    kind: str,
+    items: list,
+    should_stop,
+    *,
+    progress: "_Progress | None" = None,
+    db_items: list | None = None,
+):
+    """跑 core 引擎；返回 ``RunResults``（HTTP + DB 两部分）。
+
+    **模块级函数**：测试用 ``monkeypatch.setattr(executor, "_run_core", ...)`` 注入假引擎，
+    从而**绝不**连真实目标（AGENTS.md §2 第 2 条）。
+
+    一键巡检**一次跑两个引擎**（HTTP 检查项 + 数据库实例），主视图由 ``kind`` 决定；
+    主机指标由 :func:`collect_hosts_for_report` 负责（不走 core 引擎）。
+
+    ``progress`` 是 :class:`_Progress`（``None`` = 不报进度；多数测试桩不需要它）。
+    假引擎可以只接 4 个位置参数（``db_items`` 是关键字参数，不传就不跑 DB 部分）。
+    """
+    if progress is None:
+        # 兼容"按 3 个位置参数注入假引擎"的调用方（`_Progress()` 在纯汇总模式下不写库）。
+        # 真引擎仍然拿得到回调：假引擎若想报进度，调 `progress.callback(done, total, check)` 即可。
+        progress = _Progress()
+    on_progress = progress.callback
+    http_report = engine.run_inspection(
+        items, should_stop=should_stop, on_progress=on_progress,
+    )
+    db_report = None
+    if db_items:
+        db_report = db_engine.run_db_inspection(
+            list(db_items), should_stop=should_stop, on_progress=on_progress,
+        )
+    return RunResults(kind=kind, http=http_report, db=db_report)
+
+
+class _Progress:
+    """进度汇总器：引擎回调 → 由 **worker 自己的线程**写库。
+
+    为什么要绕一层：``engine.run_inspection`` 的回调会在 ``ThreadPoolExecutor`` 的
+    **工作线程**里触发（`inspection_runner` 的 ``as_completed`` 循环），而 sqlite 连接
+    默认禁止跨线程使用（``check_same_thread=True``）。所以回调只把最新数字写进内存（带锁），
+    真正的 ``UPDATE inspection_run`` 只在 worker 线程的检查点发生：**开始时**（写上
+    ``progress_total``，让页面立刻显示 ``0 / N``）、**结束时**。
+
+    顺带的好处：进度写库变成**常数次**——几千个检查项也不会每完成一个就写一次库。
+    """
+
+    def __init__(self, run_id: int | None = None, conn: sqlite3.Connection | None = None):
+        #: ``None`` = 只汇总不写库：给"没有 run_id 的调用方"与测试用（见 `_write`）。
+        self._run_id = run_id
+        self._conn = conn
+        self._lock = threading.Lock()
+        self._done = 0
+        self._total = 0
+
+    def _write(self, done: int, total: int) -> None:
+        """把数字写库；没有 run_id/连接时**静默跳过**（纯汇总模式）。"""
+        if self._run_id is None or self._conn is None:
+            return
+        runs_dao.update_progress(self._run_id, done, total, conn=self._conn)
+
+    def callback(self, done: int, total: int, _check) -> None:
+        """引擎的 ``on_progress``：只记内存（**绝不写库**，它在别的线程里）。"""
+        with self._lock:
+            self._done, self._total = done, total
+
+    def set_total(self, total: int) -> None:
+        """跑之前先把总数写进库（`0 / N`），让页面立刻有进度可看。"""
+        with self._lock:
+            self._total = total
+        self._write(0, total)
+
+    def flush(self) -> None:
+        """把最新进度写库（**只许 worker 线程调用**）。"""
+        with self._lock:
+            done, total = self._done, self._total
+        self._write(done, total)
+
+    def finish(self) -> None:
+        """收尾：``done`` 推到 ``total``。
+
+        为什么不能只靠引擎的最后一次回调：``inspection_runner`` 在**停止**或**异常**路径上
+        可能在最后一项完成之前就跳出循环，进度会停在 ``done < total``。跑完了却显示
+        "3 / 5" 会让人以为还有指标没收。**只在正常收尾调用**（stopped/fail 走各自的终态）。
+        """
+        with self._lock:
+            self._done = self._total
+            done, total = self._done, self._total
+        self._write(done, total)
+
+
+def _write_report(
+    result, slug: str, project_name: str, kind: str, *, hosts: dict | None = None,
+) -> str:
+    """落盘自包含 HTML；返回库里的**相对路径**（数据目录搬家后链接仍有效）。
+
+    两条口径（都踩过）：
+
+    1. **DB 报告必须走 ``db_report=`` 参数**：`core.report.render_html` 的两个报告是**两个
+       dataclass**，把 ``DbInspectionReport`` 当成 HTTP 报告传第一个位置参数会抛
+       ``AttributeError: 'DbCheck' object has no attribute 'target'`` —— 症状是"数据库巡检
+       一律异常"（报告根本没写出来，行被兜底成 ``fail``）。桌面端也是
+       ``write_html_report(http_report, db_report, …)`` 这个形状。
+    2. **文件名必须带类型后缀，且**DB 报告的后缀放在**日期之前**：``report_filename`` 只认
+       "最后一个 ``_`` 之后是日期"的命名（`report_date_of` 靠它列历史报告），所以
+       ``<项目名>_db_<日期>.html`` 能被历史列表认出，而 ``<项目名>_<日期>_db.html`` 认不出。
+       不带后缀会让同一天的 HTTP 与 DB 两轮**互相覆盖**（文件名含项目名 + 日期，不含类型）：
+       先跑 DB、再跑 HTTP，DB 的报告就变成了 HTTP 的那份。
+    """
+    if kind == "db":
+        abs_path = core_report.write_html_report(
+            result.run_report(), result.db, reports_dir=paths.reports_dir() / slug,
+            project_name=project_name, hosts=hosts,
+        )
+        date = f"{result.run_report().started_at.astimezone():%Y-%m-%d}"
+        # `db_` 后缀放在**日期之前**（见 docstring 第 2 条）。名字**显式拼**而不是切
+        # `report_filename()` 的结果：它的日期段是 `…_<date>.html`（带扩展名），
+        # 按 `len(date)` 去切会把月份切坏（实测得到 `演示项目_2026-db_2026-09-18.html`）。
+        label = core_report.safe_name_component(project_name)
+        target = abs_path.with_name(f"{label}_db_{date}.html" if label else f"db_{date}.html")
+        if target != abs_path:
+            abs_path.replace(target)   # 改名，避免留下一个"被覆盖过的"中间文件
+        return f"reports/{slug}/{target.name}"
+
+    abs_path = core_report.write_html_report(
+        result.run_report(), result.db, reports_dir=paths.reports_dir() / slug,
+        project_name=project_name, hosts=hosts,
+    )
+    return f"reports/{slug}/{abs_path.name}"
+
+
+def collect_hosts_for_report(
+    slug: str,
+    conn: sqlite3.Connection,
+    *,
+    collect: "Callable[..., list] | None" = None,
+) -> dict:
+    """本项目**已启用**主机的最新指标摘 → 报告的主机分区数据。
+
+    返回 ``{"hosts": [...], "total"/"ok"/"warn"/"unseen": int, "note": str}``；每台主机是
+    ``{"ip","type","environment","summary"}``——**不再有** ``over_threshold``：结论由
+    :func:`iims.core.host_thresholds.host_verdict` 现算（派生状态不落库，于是"落盘那份"与
+    "从 DB 重建那份"不可能分叉）。旧轮次的快照里可能仍带这个键，那是历史数据，读侧
+    （``core.report`` 的主机分区）已不读它。``summary`` 是 ``{metric_name: 值}``
+    （``host_dao.get_metrics_summary`` 的既有形状）。
+
+    ``collect`` 是采集实现，**默认在调用时才取**（``host_collect.collect_hosts``）——
+    写成函数默认值会在 ``def`` 时绑死，测试 monkeypatch ``collect_all_hosts`` 就不生效
+    （与 `host_collect.collect_hosts` 同样的理由）。
+    """
+    assets = host_dao.list_assets(internal_scope(), conn, slug, only_enabled=True)
+    note = ""
+    if assets:
+        collector = collect or host_collect.collect_hosts
+        try:
+            # 与手动/定时采集共用同一把锁（`host_metrics` 没有唯一索引兜底，两路并发会灌重复行）。
+            # 这里**阻塞获取**：一轮巡检的一部分，等它采完。
+            with host_collect.COLLECTION_LOCK:
+                collector(
+                    internal_scope(), conn, slug, [asset.ip for asset in assets]
+                )
+        except host_collect.CredentialUnavailable as exc:
+            note = f"主机指标未采集：{exc}"
+        except Exception as exc:  # noqa: BLE001 —— 主机采集绝不拖垮整轮巡检
+            logger.exception("巡检期间的主机采集失败")
+            note = f"主机指标未采集（采集过程出错）：{exc}"
+
+    hosts = []
+    for asset in assets:
+        summary = host_dao.get_metrics_summary(internal_scope(), conn, slug, asset.ip)
+        hosts.append(
+            {
+                "ip": asset.ip,
+                "type": asset.type,
+                "environment": asset.environment,
+                "summary": summary,
+            }
+        )
+
+    # 结论**现算**、不落库（`host_verdict` 是纯函数）：这样"落盘那份"与"从 DB 重建那份"
+    # 不可能分叉。`unseen` 与 `ok` 的分母口径与旧的 `seen` 完全一致（空摘 = 未采集）。
+    verdicts = {host["ip"]: host_verdict(host["summary"]) for host in hosts}
+    warned = [h for h in hosts if verdicts[h["ip"]].kind in (KIND_BAD, KIND_WATCH)]
+    unseen = [h for h in hosts if verdicts[h["ip"]].kind == KIND_UNKNOWN]
+    return {
+        "hosts": hosts,
+        "total": len(hosts),
+        "ok": len(hosts) - len(warned) - len(unseen),
+        "warn": len(warned),
+        "unseen": len(unseen),
+        "note": note,
+    }
+
+
+#: 终态 SQL：只在行仍是 `running` 时生效（避免覆盖并发写下的状态）。
+#: 三个写终态的入口各自的语句见下面三处注释（正常 / 停止 / 兜底）。
+#: 终态里 ``finished_at`` 的三态（`None` 是**真实值**，所以"别动它"必须另用一个哨兵）：
+#:
+#: - 传 ``None``：引擎没记完成时刻（如实保持 NULL，重建报告才与落盘那份逐字一致）；
+#: - 传 ISO 文本：用引擎自己记的完成时刻（报告页脚用的就是它）；
+#: - **不动它**：停止/异常兜底路径用 `_FINISH_KEEP_SQL`（它们不参与报告重建）。
+#:
+#: 踩过的坑：早先写成 ``COALESCE(?, 现在)``，于是"引擎没记时刻"被兜成"现在"，
+#: 重建出来的报告页脚有结束时间、落盘那份却是 ``-``（逐字一致用例当场红）。
+_FINISH_KEEP_SQL = (
+    "UPDATE inspection_run SET status=?, report_path=?, stop_requested=0 "
+    "WHERE id=? AND status='running'"
+)
+#: 兜底终态（引擎抛异常等）：**没有报告、也没有引擎记的时刻**，`finished_at` 取当前时间，
+#: 否则这一行会永远挂着 NULL（"跑完了却说不出什么时候结束"）。
+_FINISH_FAILED_SQL = (
+    "UPDATE inspection_run SET status=?, "
+    "finished_at=COALESCE(finished_at, strftime('%Y-%m-%dT%H:%M:%S','now','localtime')), "
+    "report_path=NULL, stop_requested=0 WHERE id=? AND status='running'"
+)
+_FINISH_WITH_TIME_SQL = (
+    "UPDATE inspection_run SET status=?, finished_at=COALESCE(?, finished_at), "
+    "report_path=?, stop_requested=0 WHERE id=? AND status='running'"
+)
+
+
+def store_run_results(
+    run_id: int,
+    result,
+    *,
+    kind: str,
+    hosts: dict | None,
+    conn: sqlite3.Connection,
+    finish_status: str | None = None,
+    report_path: str | None = None,
+) -> None:
+    """把一轮的逐项结果 + 那一轮的主机快照写进 `item_result`。
+
+    一行 = 一个检查项（HTTP 检查项 / 数据库实例）；``kind='hosts'`` 的单行放快照。
+    ``detail`` 里**绝不放口令**：HTTP 用 `Target.to_dict()`（`core` 的 Target 不含凭据），
+    数据库实例用 `asdict(DbInstance)` 里的展示字段（core 的 DbInstance 有 password 字段，
+    但执行器解密出来的明文**绝不写库**——见下面的字段白名单）。
+    """
+    rows: list[dict] = []
+    # 一键巡检把两部分的逐项结果都落库（主视图在前，另一部分随后）——顺序只影响展示，
+    # 重建时按 `kind` 分开取（`read_run_report`），所以不留"谁主谁次"的耦合。
+    parts = [("http", result.http)]
+    if result.db is not None:
+        parts.append(("db", result.db))
+    for part_kind, part_report in parts:
+        for index, check in enumerate(getattr(part_report, "checks", []) or []):
+            rows.append(_result_row(part_kind, check, index))
+    rows.append(
+        {
+            "kind": results_dao.HOSTS_KIND,
+            "ordinal": 0,
+            "name": "",
+            "system": "",
+            "verdict": "",
+            "elapsed_ms": None,
+            "detail": {"hosts": hosts},
+        }
+    )
+    with db.transaction(conn):
+        conn.execute("DELETE FROM item_result WHERE run_id = ?", (run_id,))
+        conn.executemany(
+            "INSERT INTO item_result(run_id, kind, ordinal, name, system, verdict, "
+            "elapsed_ms, detail_json) VALUES (?,?,?,?,?,?,?,?)",
+            [
+                (
+                    run_id,
+                    row["kind"],
+                    int(row.get("ordinal") or 0),
+                    row.get("name") or "",
+                    row.get("system") or "",
+                    row.get("verdict") or "",
+                    row.get("elapsed_ms"),
+                    json.dumps(row.get("detail") or {}, ensure_ascii=False),
+                )
+                for row in rows
+            ],
+        )
+        if finish_status is not None:
+            conn.execute(
+                _FINISH_WITH_TIME_SQL,
+                (
+                    finish_status,
+                    _iso(getattr(result, "finished_at", None)),
+                    report_path or None,
+                    run_id,
+                ),
+            )
+
+
+def _result_row(part_kind: str, check, index: int) -> dict:
+    """把一个检查项折成 `item_result` 的一行（HTTP / DB 两种形状）。"""
+    if part_kind == "db":
+        item = check.instance
+        detail = {
+            "instance": _db_instance_detail(item),
+            "version": check.version,
+            "metrics": dict(check.metrics or {}),
+            "warnings": list(check.warnings or []),
+            "messages": list(check.messages or []),
+            "slow_queries": [asdict(entry) for entry in (check.slow_queries or [])],
+        }
+    else:
+        item = check.target
+        detail = {
+            "target": item.to_dict(),
+            "http_status": check.http_status,
+            "warning": bool(check.warning),
+            "dns_ok": bool(check.dns_ok),
+            "dns_ips": list(check.dns_ips or []),
+            "cert_not_after": check.cert_not_after,
+            "cert_days_left": check.cert_days_left,
+            "cert_expired": bool(check.cert_expired),
+            "messages": list(check.messages or []),
+        }
+    return {
+        "kind": part_kind,
+        "ordinal": index,
+        "name": item.name,
+        "system": core_models.system_of(item.name),
+        "verdict": check.verdict,
+        "elapsed_ms": check.elapsed_ms,
+        "detail": detail,
+    }
+
+
+def _db_instance_detail(instance) -> dict:
+    """数据库实例的**展示字段**（白名单，绝不含口令）。"""
+    return {
+        "name": instance.name,
+        "kind": instance.kind,
+        "host": instance.host,
+        "port": instance.port,
+        "username": instance.username,
+        "database": instance.database,
+        "timeout_seconds": instance.timeout_seconds,
+        "enabled": instance.enabled,
+        "note": instance.note,
+    }
+
+
+def read_run_report(
+    run_id: int,
+    *,
+    conn: sqlite3.Connection,
+    for_download: bool = False,
+) -> tuple[str, str] | None:
+    """**从 DB 重建**某一轮的报告 HTML；没有逐项结果时返回 ``None``（调用方回落到磁盘文件）。
+
+    Returns:
+        ``(html, filename)``；文件名带轮次号（``…_run12_…``）——重建出的内容是**那一轮**的，
+        与磁盘上按日覆盖的那份不是同一个东西，名字必须能区分开。
+    """
+    rows = results_dao.list_for_run(run_id, conn=conn)
+    run = runs_dao.get(internal_scope(), run_id, conn=conn)
+    kind = run["kind"]
+    if not rows:
+        return None
+    # 重建按"三部分一起"来：HTTP / DB 的行都取、各自成一份报告，主视图由 `run["kind"]` 决定。
+    # 空的 `checks` 不是失败：那一轮可能只有主机部分（或全是停用项），照渲染空分区即可。
+    http_rows = [row for row in rows if row["kind"] == "http"]
+    db_rows = [row for row in rows if row["kind"] == "db"]
+
+    project_name = _project_name(run["project_slug"], conn)
+    db_report = _db_report_from_rows(run, db_rows) if db_rows else None
+    http_report = _http_report_from_rows(run, http_rows)
+    hosts_snapshot = results_dao.snapshot_for_run(run_id, conn=conn)
+    hosts = (hosts_snapshot or {}).get("hosts") if hosts_snapshot else None
+
+    html = core_report.render_html(
+        http_report, db_report, project_name=project_name, hosts=hosts,
+    )
+
+    base = core_report.report_filename(http_report.started_at, project_name)
+    filename = f"{base[:-len('.html')]}_run{run_id}.html"
+    return html, filename
+
+
+def _http_report_from_rows(run: sqlite3.Row, rows: list[sqlite3.Row]):
+    """把 `item_result` 的 HTTP 行还原成 `InspectionReport`（用于重建报告）。"""
+    checks = []
+    for row in rows:
+        detail = json.loads(row["detail_json"] or "{}")
+        target = core_models.Target.from_dict(detail.get("target") or {})
+        checks.append(
+            core_models.TargetCheck(
+                target=target,
+                verdict=row["verdict"],
+                warning=bool(detail.get("warning")),
+                http_status=detail.get("http_status"),
+                elapsed_ms=row["elapsed_ms"],
+                dns_ok=bool(detail.get("dns_ok")),
+                dns_ips=list(detail.get("dns_ips") or []),
+                cert_not_after=detail.get("cert_not_after"),
+                cert_days_left=detail.get("cert_days_left"),
+                cert_expired=bool(detail.get("cert_expired")),
+                messages=list(detail.get("messages") or []),
+            )
+        )
+    return core_models.InspectionReport(
+        started_at=_parse_text(run["started_at"]),
+        finished_at=_parse_text(run["finished_at"]),
+        checks=checks,
+    )
+
+
+def _db_report_from_rows(run: sqlite3.Row, rows: list[sqlite3.Row]):
+    """把 `item_result` 的 DB 行还原成 `DbInspectionReport`。"""
+    from iims.core.db_models import DbCheck, DbInspectionReport, DbInstance, SlowSqlEntry
+
+    checks = []
+    for row in rows:
+        detail = json.loads(row["detail_json"] or "{}")
+        instance = DbInstance(**{**(detail.get("instance") or {}), "password": ""})
+        checks.append(
+            DbCheck(
+                instance=instance,
+                verdict=row["verdict"],
+                elapsed_ms=row["elapsed_ms"],
+                version=detail.get("version"),
+                metrics=dict(detail.get("metrics") or {}),
+                warnings=list(detail.get("warnings") or []),
+                messages=list(detail.get("messages") or []),
+                slow_queries=[
+                    SlowSqlEntry(**entry) for entry in (detail.get("slow_queries") or [])
+                ],
+            )
+        )
+    return DbInspectionReport(
+        started_at=_parse_text(run["started_at"]),
+        finished_at=_parse_text(run["finished_at"]),
+        checks=checks,
+    )
+
+
+def _notify(run_id: int, conn: sqlite3.Connection) -> None:
+    """轮次收尾后的通知（尽力而为：`notify.run_completed` 自己吞掉所有异常）。"""
+    from . import notify as notify_mod
+
+    notify_mod.run_completed(run_id, conn=conn)
+
+
+def _iso(value: datetime | None) -> str | None:
+    """datetime → 库里的本地时间戳文本（与 `models.now_text()` 同形）；None 原样返回。"""
+    return value.astimezone().isoformat(timespec="seconds") if value is not None else None
+
+
+def _parse_text(value: str | None) -> datetime | None:
+    """`inspection_run` 的时间戳 → datetime（与 `iims_server.models.parse_text` 同形兜底）。"""
+    from .models import parse_text
+
+    return parse_text(value) if value else None
+
+
+def _project_name(slug: str, conn: sqlite3.Connection) -> str:
+    """报告标题/文件名用的项目名；查不到就退回 slug（不抛）。"""
+    row = conn.execute("SELECT name FROM project WHERE slug=?", (slug,)).fetchone()
+    return (row["name"] if row else "") or slug
+
+
+# ---------- 审计 ----------
+#
+# ⚠️ ``action=`` 必须在每个调用点写成**字面量**：`tests/test_server_audit_labels.py`
+# 用 AST 扫全部 ``audit_dao.record(...)`` 调用点，非字面量会让中文标签守卫**扫不到**它
+# （那条守卫刻意不静默跳过——写在变量里正好把这次要防的漂移藏起来）。
+# 所以这里只抽公共字段，调用点各自写 action。
+
+
+def _actor(user) -> tuple[str, str]:
+    """从 ``User``（或裸 username 字符串）取 ``(user_id, username)``。
+
+    ``user_id`` 取 ``user.id``（UUID，带 project_id 的审计行必须有它）；username 进 detail，
+    用户被删后审计页仍能显示是谁触发的。
+    """
+    if user is None:
+        return "", ""
+    return getattr(user, "id", ""), getattr(user, "username", user)
+
+
+def _audit_fields(user, kind: str, *, triggered_by: str = "manual") -> tuple[str, dict]:
+    """审计的公共实参：``(user_id, detail)``；``kind`` 是 ``'http'`` / ``'db'``。
+
+    故意**不**把 ``action`` 也收进来：那样调用点就得写 ``action=action``，AST 守卫扫不到
+    字面量（见本节开头的说明）。
+    """
+    user_id, username = _actor(user)
+    detail = {"kind": kind, "triggered_by": username}
+    if triggered_by == "scheduler":
+        # 定时任务触发的轮次：没有操作者（见 start_run 的说明）
+        detail["scheduled"] = True
+    return user_id, detail

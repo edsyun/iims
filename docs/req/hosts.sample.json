@@ -1,0 +1,19 @@
+{
+    "_comment": "主机清单示例（仅供「主机监控 → 导入 CSV / 新增主机」的首批录入参考）。",
+    "_runtime": "⚠️ 服务端**不读**这个文件：主机清单的唯一权威是 SQLite 的 host_assets 表（AGENTS.md §3）。原 iims_server/config/hosts.json 是个没有任何调用点的死文件，且它所在的 iims_server/config/ 没有 __init__.py、也不在 pyproject 的 packages 里，非 editable 安装根本不会带上它。",
+    "csv_columns": "ip,type,environment,notes",
+    "hosts": [
+        {
+            "ip": "10.196.104.4",
+            "type": "应用服务器",
+            "environment": "腾讯云",
+            "notes": ""
+        },
+        {
+            "ip": "10.196.104.8",
+            "type": "数据库服务器",
+            "environment": "腾讯云",
+            "notes": "主数据库"
+        }
+    ]
+}

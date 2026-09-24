@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}项目 · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>项目</h1>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
+
+{# 导入配置包入口（Task 13）：**只有超管**（全局能力），服务端照样逐请求校验。
+   注意 `/projects/import` 必须由 routes_bundle 先 include（见 app.py 的注册顺序说明）。 #}
+{% if 'manage_projects' in capabilities %}
+<p class="actions"><a class="btn" href="/projects/import">导入配置包…</a></p>
+{% endif %}
+
+{# 新建只对超管渲染（``manage_projects`` 是全局能力）；服务端照样逐请求校验 #}
+{% if 'manage_projects' in capabilities %}
+<section class="card">
+  <h2>新建项目</h2>
+  <form method="post" action="/projects" class="form grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>项目名称</span><input name="name" required></label>
+    <label class="field"><span>客户（可选）</span><input name="customer"></label>
+    <label class="field"><span>备注（可选）</span><input name="note"></label>
+    <label class="field"><span>项目标识（可选，留空自动分配）</span><input name="slug" placeholder="如 p-0001"></label>
+    <button type="submit" class="btn primary">创建</button>
+  </form>
+  <p class="muted">
+    项目标识（slug）是报告目录、项目授权与详情页 URL 的稳定标识，创建后不再改变；
+    留空由系统分配。名称在可见范围内不能重复。
+  </p>
+</section>
+{% endif %}
+
+<section class="card">
+  <h2>项目（{{ projects | length }}）</h2>
+  {% if projects %}
+  <table class="table">
+    <thead>
+      <tr><th>项目名</th><th>项目标识</th><th>客户</th><th>我的角色</th><th>检查项数</th><th>状态</th></tr>
+    </thead>
+    <tbody>
+      {% for row in projects %}
+      <tr>
+        <td><a href="/projects/{{ row.slug }}">{{ row.name }}</a></td>
+        <td class="mono">{{ row.slug }}</td>
+        <td>{{ row.customer or '—' }}</td>
+        <td>{{ row.role_label }}</td>
+        <td>{{ row.targets }} 个 HTTP / {{ row.instances }} 个数据库</td>
+        {# 停用 = 调度不跑，不是"看不见"：仍在列表里，只标注状态 #}
+        <td>{% if row.enabled %}<span class="ok-text">启用</span>{% else %}<span class="fail-text">停用</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">你还没有可见的项目。请联系超级管理员新建项目并在「项目授权」里为你分配角色。</p>
+  {% endif %}
+</section>
+{% endblock %}

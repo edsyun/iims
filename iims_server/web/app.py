@@ -1,0 +1,227 @@
+# iims_server/web/app.py
+"""FastAPI 应用装配。
+
+**单 worker**（规格 D1）：S4 的调度器是进程内状态，多 worker 会重复触发；SQLite 单写者
+也配单进程。本模块只管装配与横切关注点（会话解析、异常 → 303/404、静态文件、健康检查），
+业务路由在 routes_*.py。
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import PlainTextResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+
+from iims.core import secrets as core_secrets
+
+from .. import auth as server_auth
+from .. import db, paths, scheduler
+from ..coreenv import bind_core_paths
+from ..dao import projects as projects_dao
+from ..dao import users as users_dao
+from . import deps
+from .rendering import render
+from .routes_admin import router as admin_router
+from .routes_auth import router as auth_router
+from .routes_bundle import router as bundle_router
+from .routes_db_tools import router as db_tools_router
+from .routes_home import router as home_router
+from .routes_inspection import router as inspection_router
+from .routes_instances import router as instances_router
+from .routes_monitoring import router as monitoring_router
+from .routes_projects import router as projects_router
+from .routes_targets import router as targets_router
+
+__all__ = ["create_app", "STATIC_DIR"]
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+#: 启动对账失败时的留痕通道。`iims_server/` 的既有破例先例是 `secretstore`
+#: （为一条兜底分支引入标准库 logging 而不是自建日志基建），这里沿用同一取舍：
+#: "没人配置 logging 时静默、配置了就出得来"，且 ERROR 级在未配置时也会经
+#: `logging.lastResort` 落到 stderr，满足"一行中文说明"。
+_logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """启动期：数据对账 + 启动定时采集调度器。**两件事都是尽力而为**。
+
+    **绝不在这里跑迁移**（迁移只由 ``iims-server migrate`` 显式执行）——所以 schema
+    版本不符时**直接跳过**（对账与调度器都不做）。
+
+    **防御性是硬要求**（S2 计划 §0.2 第 11 条）：库文件缺失、schema 不可用、对账或
+    调度器自身出错，一律吞掉并照常启动，诊断交给 ``/readyz``。
+    """
+    # 先记下"进来时调度器就已经在跑吗"。`scheduler` 是**进程级单例**（`_scheduler`），
+    # 而测试里会大量创建嵌套/重叠的 app：若每个 app 退出都无条件 stop()，一个从没起过
+    # 调度器的 app 会把**外层**正在跑的调度器和它的 scheduler.lock 一起收掉。
+    # 因此只有"本 app 进来时它还没跑"的才由本 app 负责停。
+    already_running = scheduler.is_running()
+    try:
+        conn = db.connect(paths.db_file())
+        try:
+            if db.schema_version(conn) == db.SCHEMA_VERSION:
+                # 对账与调度器**各自**吞异常、各自记日志：设计 §4.5/§6 只把调度器门控在
+                # "库能打开 + schema 匹配"上，**不含对账成功**——对账失败不该连带停掉定时采集，
+                # 否则一个数据的对齐问题会让定时采集静默失效（且 /readyz 仍报 200，极难发现）。
+                try:
+                    projects_dao.reconcile(conn)
+                except Exception as exc:  # noqa: BLE001 —— 启动期绝不因为对账失败而拒绝服务
+                    _logger.exception("启动对账已跳过（不影响启动）：%s", exc)
+                # S3：启动期把上次进程死掉留下的 running 轮次改写成 fail（心跳窗口 15 分钟）。
+                # 必须在 schema 门控**之内**（schema 不符时表可能还不存在），且**在调度器之前**
+                # ——先把脏状态清掉，再让后台动起来。与前两件一样尽力而为：失败只记日志。
+                try:
+                    from ..dao import inspection_runs as runs_dao
+
+                    for stuck in runs_dao.list_stuck(conn=conn):
+                        runs_dao.mark_orphan_fail(stuck["id"], conn=conn)
+                except Exception as exc:  # noqa: BLE001 —— 启动期绝不因为清理失败而拒绝服务
+                    _logger.exception("巡检轮次孤儿清理已跳过（不影响启动）：%s", exc)
+                # 无论对账成没成都要起调度器；与对账同一个 schema 门控的理由是：
+                # schema 不符时连库都读不动，调度器起来只会每轮报错。
+                try:
+                    scheduler.start(master_key=app.state.master_key)
+                except Exception as exc:  # noqa: BLE001 —— 启动期绝不因为调度器失败而拒绝服务
+                    _logger.exception("定时采集调度器启动已跳过（不影响启动）：%s", exc)
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 —— 启动期绝不因为对账失败而拒绝服务
+        _logger.exception("启动对账已跳过（不影响启动）：%s", exc)
+    try:
+        yield
+    finally:
+        # 放进 finally：即使协程被扔进异常（不是正常退出）也要把调度器收干净。
+        # 只在"本 app 起的"时候停，理由见函数开头 already_running 的说明。
+        if not already_running:
+            scheduler.stop()
+
+
+def create_app(*, master_key: bytes, cookie_secure: bool = True) -> FastAPI:
+    """构造应用。
+
+    ``cookie_secure``：经 nginx https 暴露时必须为 True（默认）；测试与本地 http 调试传 False，
+    否则浏览器/httpx 不会回传 Secure cookie，表现成"登录成功但仍未登录"。
+    """
+    app = FastAPI(
+        title="IIMS 服务器版",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=lifespan,
+    )
+    app.state.master_key = master_key
+    app.state.cookie_secure = cookie_secure
+    # 用户读取留一个可替换点：测试要注入假用户时不必碰 SQL
+    app.state.get_user = users_dao.get
+    # 进程装配期一次把 core 的路径全局钉到服务端数据目录：core 的默认值是桌面端的
+    # （config.REPORTS_DIR 默认 ~/Documents/巡检报告，config.DATA_DIR 默认平台应用目录），
+    # 不绑就会往运维的家目录写。**只在这里调一次**——请求里改全局在单 worker 多用户下会串项目。
+    # 放在 app.state 赋值之后、`_dummy_record()` 预热之前：装配期所有"改进程全局"的动作集中
+    # 一处，且早于任何会真正干活的 core 调用（预热是 CPU 开销，与路径无关）。
+    bind_core_paths()
+    # 预热"陪跑用的假密码记录"：它自己要先跑一次 PBKDF2 才能构造出来，不预热的话进程内
+    # **第一次**未知用户登录约 2 倍慢（37.5ms vs 18.4ms），是用户名枚举的时序缺口。
+    server_auth._dummy_record()
+
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    app.include_router(home_router)
+    app.include_router(auth_router)
+    app.include_router(admin_router)
+    # ⚠️ **注册顺序 = 匹配优先级**（Starlette 按注册顺序线性匹配第一条命中的路由）。
+    # `routes_projects` 里有 `/projects/{project_id}` 这个**通配**路径，会吞掉任何
+    # `/projects/<静态名>`。所以 `routes_bundle` 的 `/projects/import`（上传/预览/落库）
+    # **必须**在下面的 `projects_router` 之前 include，否则会被当成 slug=`import` 的项目
+    # 详情页（超管也 404）。这条不是"注释约定"：Task 13 的 HTTP 用例（超管 GET
+    # /projects/import 必须 200 且渲染导入表单）就是它的护栏；Task 16 还会用
+    # `original_router` 下标再钉一遍。
+    app.include_router(bundle_router)
+    app.include_router(projects_router)
+    # 检查项页面（`/projects/{project_id}/targets...`）：比 `/projects/{project_id}` 多一段，
+    # 与它不冲突；放在 projects_router 之后只是保持"先项目后子资源"的阅读顺序。
+    app.include_router(targets_router)
+    # 数据库实例页面（`/projects/{project_id}/instances...`）：同上，多一段、不冲突。
+    app.include_router(instances_router)
+    # 主机监控（`/projects/{project_id}/monitoring*`）：HTML 页面 + 项目作用域的只读 JSON API
+    # （`.../monitoring/api/...`），比 `/projects/{project_id}` 多一段，不冲突。
+    app.include_router(monitoring_router)
+    # 巡检轮次（S3）：`/projects/{project_id}/inspect/*` 与 `/runs/*`。前者比
+    # `/projects/{project_id}` 多一段、不冲突；后者是完全独立的前缀。放在最后只为保持
+    # "先页面后轮次"的阅读顺序。
+    app.include_router(inspection_router)
+    # 数据库结构对比工具（只读）：`/projects/{project_id}/db-tools…` 比
+    # `/projects/{project_id}` 多一段、不与任何通配冲突，注册顺序无关紧要。
+    app.include_router(db_tools_router)
+
+    # ---------- 异常 → 响应（集中一处，避免每个路由都写一遍） ----------
+
+    @app.exception_handler(deps.NotAuthenticated)
+    async def _not_authenticated(request: Request, exc: deps.NotAuthenticated):
+        return RedirectResponse("/login", status_code=303)
+
+    @app.exception_handler(deps.PasswordChangeRequired)
+    async def _password_change_required(request: Request, exc: deps.PasswordChangeRequired):
+        return RedirectResponse("/me", status_code=303)
+
+    @app.exception_handler(PermissionError)
+    async def _permission_error(request: Request, exc: PermissionError):
+        # 统一 404：不告诉调用方"这东西存在但你没权限"（规格 §5.2）。
+        # 注意必须返回 Response 对象并设 status_code——异常处理器**不能**返回 (response, code) 元组。
+        response = render(request, "404.html")
+        response.status_code = 404
+        return response
+
+    # ---------- 健康检查 ----------
+
+    @app.get("/healthz", response_class=PlainTextResponse)
+    def healthz() -> str:
+        """存活探针：进程能应答就算活着（不碰数据库）。"""
+        return "ok"
+
+    @app.get("/readyz")
+    def readyz(conn=Depends(deps.get_conn)):
+        """就绪探针：数据库 schema 版本 + 密钥可用 + 报告目录可写。
+
+        刻意**不在这里跑迁移**：迁移只由 CLI 显式执行（规格 §9.5），请求路径里偷偷迁移会让
+        "降级保护"形同虚设。
+        """
+        problems: list[str] = []
+        try:
+            version = db.schema_version(conn)
+            if version != db.SCHEMA_VERSION:
+                problems.append(
+                    f"数据库 schema 版本为 {version}，应为 {db.SCHEMA_VERSION}"
+                    "（请先跑 iims-server migrate）"
+                )
+        except Exception as exc:  # noqa: BLE001 - 就绪探针要把原因说出来
+            problems.append(f"数据库不可用：{exc}")
+        try:
+            core_secrets.load_key(paths.secret_key_file())
+        except core_secrets.SecretError as exc:
+            problems.append(f"密钥不可用：{exc}")
+        try:
+            reports = paths.reports_dir()
+            reports.mkdir(parents=True, exist_ok=True)
+            # 用**唯一**临时名：固定文件名在并发探测时会互相删对方刚建的文件，
+            # 于是"目录其实可写"却报 503（单 worker 也不排除运维脚本与探针同时打进来）。
+            import tempfile
+
+            fd, name = tempfile.mkstemp(dir=str(reports), prefix=".writable-")
+            os.close(fd)
+            try:
+                Path(name).write_text("ok", encoding="utf-8")
+            finally:
+                Path(name).unlink(missing_ok=True)
+        except OSError as exc:
+            problems.append(f"报告目录不可写：{exc}")
+        if problems:
+            return PlainTextResponse("未就绪：" + "；".join(problems), status_code=503)
+        return PlainTextResponse("ok")
+
+    return app

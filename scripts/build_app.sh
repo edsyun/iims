@@ -8,12 +8,18 @@ cd "$ROOT"
 PYTHON="${PYTHON:-.venv/bin/python}"
 APP_NAME="智能巡检管理系统"
 BUNDLE_ID="com.iims.inspection"
-VERSION="0.1.0"
+
+# 版本号唯一来源：iims/__init__.py（规则 x.x.x.buildid）。
+# stamp 必须早于 Nuitka——它要把构建号"烤"进产物（打包后没有 .git，运行期算不出来）。
+eval "$("$PYTHON" scripts/stamp_build.py --shell-vars)"
+echo "版本：${FULL_VERSION}（文件元数据只写三段 ${APP_VERSION}——macOS 的 CFBundleShortVersionString 不允许 4 段）"
 
 rm -rf dist build
 
-# 数据库驱动在 db_checkers 内延迟导入，Nuitka 静态分析可能看不到，需显式携带
-DB_ARGS=(--include-package=pymysql --include-package=redis)
+# 这些包在静态分析里可能看不到（驱动是延迟导入、cryptography 带 Rust 扩展），需显式携带：
+#   pymysql / redis   —— 数据库驱动在 db_checkers 内延迟导入
+#   cryptography      —— 配置包口令加密（含 _rust.abi3.so 扩展模块）
+DB_ARGS=(--include-package=pymysql --include-package=redis --include-package=cryptography)
 
 # 应用图标（缺失时自动跳过，不阻塞构建）；由 assets/make_icon.py 生成
 ICON_ARGS=()
@@ -27,7 +33,7 @@ fi
   --mode=app-dist \
   --enable-plugin=pyside6 \
   --macos-app-name="$APP_NAME" \
-  --macos-app-version="$VERSION" \
+  --macos-app-version="$APP_VERSION" \
   --output-dir=dist \
   "${ICON_ARGS[@]}" \
   "${DB_ARGS[@]}" \

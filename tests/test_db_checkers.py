@@ -8,6 +8,8 @@ import sys
 import types
 from datetime import datetime
 
+import pytest
+
 from iims.core.config import (
     DB_DORIS_SLOW_SQL_LOOKBACK_DAYS,
     DB_DORIS_SLOW_SQL_TOP_N,
@@ -1158,3 +1160,98 @@ def test_unsupported_kind_fails():
 
     assert not check.is_ok()
     assert any("不支持" in m for m in check.messages)
+
+
+def test_public_connect_and_row_helpers_are_exported():
+    """服务端要复用连库与取行，所以这三个必须是公开名（不是 `_` 前缀的内部名）：
+
+    `open_mysql_connection` / `row_field` / `cell`。
+
+    三者都是"服务端与 desktop 必须拿到同一份实现"的东西：连库（延迟导入驱动 +
+    中文 DbDriverMissingError + `_connect` 注入）、按列名取行（字典或元组都吃得下）、
+    按名优先 + 非字典行回退索引（规则只实现一次，见 `cell`）。
+    """
+    from iims.core import db_checkers
+
+    assert "open_mysql_connection" in db_checkers.__all__
+    assert "row_field" in db_checkers.__all__
+    assert "cell" in db_checkers.__all__
+    assert callable(db_checkers.open_mysql_connection)
+    assert callable(db_checkers.row_field)
+    assert callable(db_checkers.cell)
+
+
+def test_open_mysql_connection_uses_injected_connect(monkeypatch):
+    """`_connect` 注入优先：注入时**连 pymysql 都不碰**（离线测试的全部依据）。
+
+    刻意把 pymysql 换成"一被调用就炸"的假模块（本机装了真驱动）：若哪天短路判断被
+    **删掉**，这里会立刻 `AssertionError`，而不是去连真实的 10.0.0.1 —— 那会违反
+    AGENTS §2 第 2 条：测试与冒烟绝不发真实网络请求。
+
+    注意本用例的**射程**：假模块只在"被调用 connect"时发作，所以它证明的是
+    "不会真的去连"，**不**证明"连 import 都没发生"——把短路挪到 `import pymysql`
+    之后仍会绿（此时没有网络请求，只是多一次 import）。
+    """
+    from iims.core import db_checkers
+
+    def _boom(**_kwargs):
+        raise AssertionError("注入 `_connect` 时不应触碰 pymysql")
+
+    _install_fake_pymysql(monkeypatch, _boom)
+    instance = _inst(kind="mysql")
+    sentinel = object()
+    seen = []
+
+    got = db_checkers.open_mysql_connection(
+        instance, lambda item: (seen.append(item), sentinel)[1]
+    )
+
+    assert got is sentinel
+    assert len(seen) == 1 and seen[0] is instance   # 连接工厂必须拿到 instance 本身
+
+
+def test_row_field_accepts_dict_rows_and_rejects_tuple_rows():
+    """字典行按列名取值（大小写不敏感）；元组行返回 None，由调用方回退到位置索引。"""
+    from iims.core import db_checkers
+
+    assert db_checkers.row_field({"SCHEMA_NAME": "db1"}, "schema_name") == "db1"
+    assert db_checkers.row_field({"schema_name": "db1"}, "SCHEMA_NAME") == "db1"
+    assert db_checkers.row_field(("db1",), "SCHEMA_NAME") is None
+    assert db_checkers.row_field({"schema_name": None}, "SCHEMA_NAME") is None
+
+
+def test_cell_falls_back_to_position_only_for_non_dict_rows():
+    """回退规则只有一条：**非字典行**才按下标取；字典行绝不回退。"""
+    from iims.core import db_checkers
+
+    assert db_checkers.cell({"SCHEMA_NAME": "db1"}, 0, "SCHEMA_NAME") == "db1"
+    assert db_checkers.cell(("db1",), 0, "SCHEMA_NAME") == "db1"      # 元组行回退
+    assert db_checkers.cell(["db1"], 0, "SCHEMA_NAME") == "db1"       # 非 tuple 的序列同样回退
+    assert db_checkers.cell(("db1",), 5, "SCHEMA_NAME") is None       # 越界 → None，不抛
+    # 字典行**绝不**回退：列不存在、值为 NULL、行根本不是序列，都安静返回 None
+    assert db_checkers.cell({"OTHER": 1}, 0, "SCHEMA_NAME") is None
+    assert db_checkers.cell({"SCHEMA_NAME": None}, 0, "SCHEMA_NAME") is None
+    assert db_checkers.cell(None, 0, "SCHEMA_NAME") is None
+
+
+def test_row_field_edge_shapes_return_none_without_raising():
+    """非字典行型一律安静返回 None（契约是安全的，但要被钉住）。"""
+    from iims.core import db_checkers
+
+    assert db_checkers.row_field({}, "SCHEMA_NAME") is None
+    assert db_checkers.row_field(["db1"], "SCHEMA_NAME") is None      # 非 tuple 的序列
+    assert db_checkers.row_field(None, "SCHEMA_NAME") is None
+    assert db_checkers.row_field(42, "SCHEMA_NAME") is None
+
+
+def test_open_mysql_connection_raises_chinese_error_without_driver(monkeypatch):
+    """公开入口的"驱动缺失"契约：中文、可操作、且是 `DbDriverMissingError`。
+
+    服务端会**直接**调这个公开函数，所以这条契约要在公开层被钉住，
+    而不是只靠经 `check_db_instance` 的间接覆盖。
+    """
+    from iims.core import db_checkers
+
+    monkeypatch.setitem(sys.modules, "pymysql", None)   # None ⇒ import 时抛 ImportError
+    with pytest.raises(db_checkers.DbDriverMissingError, match="未安装 PyMySQL 驱动"):
+        db_checkers.open_mysql_connection(_inst(kind="mysql"))

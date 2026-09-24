@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}IIMS 服务器版{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/">IIMS 服务器版</a>
+  {% if user %}
+  <nav class="nav">
+    <a href="/" class="{% if active == 'home' %}active{% endif %}">我的项目</a>
+    <a href="/projects" class="{% if active == 'projects' %}active{% endif %}">项目</a>
+    {% if capabilities and 'manage_users' in capabilities %}<a href="/admin/users">用户</a>{% endif %}
+    {% if capabilities and 'manage_grants' in capabilities %}<a href="/admin/grants">项目授权</a>{% endif %}
+    {% if capabilities and 'manage_users' in capabilities %}<a href="/admin/audit">审计</a>{% endif %}
+    <a href="/about">关于</a>
+  </nav>
+  <div class="whoami">
+    <span class="who">{{ user.display_name or user.username }}</span>
+    <a href="/me">个人设置</a>
+    <form method="post" action="/logout" class="inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+      <button type="submit" class="linklike">退出</button>
+    </form>
+  </div>
+  {% endif %}
+</header>
+<main class="container">
+  {% block content %}{% endblock %}
+</main>
+<footer class="footer">
+  <span>IIMS v{{ version }}</span>
+</footer>
+</body>
+</html>

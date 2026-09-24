@@ -1,0 +1,489 @@
+# iims_server/web/routes_admin.py
+"""超管页面：用户管理、项目授权、审计查询（同一个 router，三组路由两个能力）。
+
+**能力校验发生在依赖解析期**：每个路由都挂
+``dependencies=[Depends(deps.require(rbac.Capability.XXX))]``，不满足就抛
+``PermissionError`` → ``app`` 层统一渲染 404（不暴露"存在但无权"）。
+用户管理与审计用 ``MANAGE_USERS``、项目授权用 ``MANAGE_GRANTS``，两者能力不同，所以
+**逐条**挂在路由上，绝不挂 ``APIRouter(dependencies=...)``——router 级能力会让
+"这条路由到底要什么能力"看不出来，也挂不出两种。
+
+状态码口径（Task 14 已定，跨任务一致）：CSRF 失败 **400**（表单已过期，重试没用，必须刷新）；
+表单内容不合法 / 自锁守卫命中 → **200** 原地重渲染并显示中文原因。
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi.responses import RedirectResponse
+
+from .. import auth as server_auth
+from .. import rbac
+from ..dao import audit as audit_dao
+from ..dao import memberships as grants
+from ..dao import projects as projects_dao
+from ..dao import sessions as sessions_dao
+from ..dao import settings as settings_dao
+from ..dao import users as users_dao
+from ..dao.scope import all_scope
+from ..models import PROJECT_ROLES, AuditEntry, User
+from . import deps
+from .rendering import render
+
+__all__ = ["router"]
+
+router = APIRouter(prefix="/admin")
+
+#: 用户管理与审计的能力门槛。逐条挂在路由上（**不挂 router 级**，见模块说明）。
+_REQUIRE_MANAGE_USERS = [Depends(deps.require(rbac.Capability.MANAGE_USERS))]
+#: 项目授权的能力门槛（与上面是**两个**能力，别合并）。
+_REQUIRE_MANAGE_GRANTS = [Depends(deps.require(rbac.Capability.MANAGE_GRANTS))]
+
+
+def _redirect(path: str) -> RedirectResponse:
+    """写操作成功后的 303（POST → GET，避免刷新重复提交）。"""
+    return RedirectResponse(path, status_code=303)
+
+
+def _error_page(request: Request, conn: sqlite3.Connection, message: str):
+    """校验/守卫失败：重渲染用户管理页并显示中文原因，状态**200**（不是 400）。
+
+    400 只留给 CSRF：那儿重试没用、必须先刷新页面；这里的失败用户重填即可——
+    与登录页"密码错 → 200 重渲染"同一口径。
+    """
+    return render(
+        request,
+        "admin_users.html",
+        active="admin_users",
+        users=users_dao.list_all(conn),
+        error=message,
+        message="",
+    )
+
+
+def _target_or_404(conn: sqlite3.Connection, user_id: str) -> User:
+    target = users_dao.get(conn, user_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    return target
+
+
+def _checked(raw: str) -> bool:
+    """复选框是否勾选：模板送 ``value="1"``，没勾时浏览器根本不发这个字段（空串）。
+
+    不能写成 ``bool(raw)``——``"0"`` 也不是空串，会把"没勾"判成超管。
+    """
+    return raw.strip() == "1"
+
+
+# ---------- 用户列表 / 新建 ----------
+
+
+@router.get("/users", dependencies=_REQUIRE_MANAGE_USERS)
+def users_page(
+    request: Request,
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    return render(
+        request,
+        "admin_users.html",
+        active="admin_users",
+        users=users_dao.list_all(conn),
+        error="",
+        message="",
+    )
+
+
+@router.post("/users", dependencies=_REQUIRE_MANAGE_USERS)
+def create_user(
+    request: Request,
+    username: str = Form(""),
+    display_name: str = Form(""),
+    password: str = Form(""),
+    confirm_password: str = Form(""),
+    is_superadmin: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    deps.check_csrf(request, csrf_token)
+    if password != confirm_password:
+        return _error_page(request, conn, "两次输入的密码不一致")
+    min_length = settings_dao.get_int(conn, "password_min_length")
+    require_letter_digit = settings_dao.get_bool(conn, "password_require_letter_digit")
+    try:
+        record = server_auth.make_password_record(
+            password, min_length=min_length, require_letter_digit=require_letter_digit
+        )
+        name = server_auth.validate_username(username)
+    except (server_auth.PasswordPolicyError, server_auth.UsernameError) as exc:
+        return _error_page(request, conn, str(exc))
+    try:
+        created = users_dao.create(
+            conn,
+            username=name,
+            password_record=record,
+            display_name=display_name.strip(),
+            is_superadmin=_checked(is_superadmin),
+            must_change_password=True,  # 别人代设的密码一律要求首登改密
+        )
+    except users_dao.UserExistsError as exc:
+        return _error_page(request, conn, str(exc))
+    audit_dao.record(
+        conn,
+        action="create_user",
+        user_id=user.id,
+        object_type="user",
+        object_id=created.id,
+        detail={"username": created.username, "is_superadmin": created.is_superadmin},
+        ip=deps.client_ip(request),
+    )
+    return _redirect("/admin/users")
+
+
+# ---------- 启用 / 停用 ----------
+
+
+@router.post("/users/{user_id}/enable", dependencies=_REQUIRE_MANAGE_USERS)
+def enable_user(
+    request: Request,
+    user_id: str,
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    deps.check_csrf(request, csrf_token)
+    _target_or_404(conn, user_id)
+    users_dao.set_enabled(conn, user_id, True)
+    audit_dao.record(
+        conn,
+        action="enable_user",
+        user_id=user.id,
+        object_type="user",
+        object_id=user_id,
+        ip=deps.client_ip(request),
+    )
+    return _redirect("/admin/users")
+
+
+@router.post("/users/{user_id}/disable", dependencies=_REQUIRE_MANAGE_USERS)
+def disable_user(
+    request: Request,
+    user_id: str,
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    deps.check_csrf(request, csrf_token)
+    target = _target_or_404(conn, user_id)
+    if target.id == user.id:
+        # 自锁守卫：手滑停用自己就再也进不来了
+        return _error_page(request, conn, "不能停用自己的账号")
+    # 本阶段没有**事后**的提升/取消超管入口（超管只在新建时可授予），所以超管只增不减：
+    # 操作者自己必然是另一个启用中的超管，**不需要** last-superadmin 守卫
+    # （守卫得有能触达它的操作才有意义）。S2+ 增加授予/取消超管时，**必须**在这里补上该守卫。
+    users_dao.set_enabled(conn, user_id, False)
+    # 主控制仍然是 enabled 检查（停用期间任何请求都被 ``get_current_user`` 拦下）；
+    # 这里再吊销既有会话，是为了堵"停用 → 重新启用后旧 cookie **复活**"这个洞——
+    # 只靠 enabled 的话，被停用者手里的会话在启用那一刻就又有效了。
+    sessions_dao.revoke_all_for_user(conn, user_id)
+    audit_dao.record(
+        conn,
+        action="disable_user",
+        user_id=user.id,
+        object_type="user",
+        object_id=user_id,
+        ip=deps.client_ip(request),
+    )
+    return _redirect("/admin/users")
+
+
+# ---------- 重置密码 ----------
+
+
+@router.post("/users/{user_id}/reset-password", dependencies=_REQUIRE_MANAGE_USERS)
+def reset_password(
+    request: Request,
+    user_id: str,
+    password: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    deps.check_csrf(request, csrf_token)
+    target = _target_or_404(conn, user_id)
+    if target.id == user.id:
+        # 自锁守卫：改自己的密码有专门的 /me（它会轮换会话、且**不**把你踢下线）。在这里重置自己
+        # 等于用管理员入口做个人操作，还会因 must_change_password=True 逼自己再改一次，
+        # 并且（吊销会话后）下一个请求就被弹回 /login。
+        # 刻意**不**走"补发一个新会话"那条路：那会引入会话轮换的额外失败面，收益不抵。
+        return _error_page(request, conn, "请在个人设置里修改自己的密码")
+    min_length = settings_dao.get_int(conn, "password_min_length")
+    require_letter_digit = settings_dao.get_bool(conn, "password_require_letter_digit")
+    try:
+        record = server_auth.make_password_record(
+            password, min_length=min_length, require_letter_digit=require_letter_digit
+        )
+    except server_auth.PasswordPolicyError as exc:
+        return _error_page(request, conn, str(exc))
+    # 管理员代设的密码一律要求首登改密（守卫 3）。
+    # 顺序与 Task 14 的改密完全一致，是刻意的"失败安全"选择：
+    #   先吊销后设密：中途挂了 → 会话全死、密码没变 → 用户重新登录即可（失败安全）；
+    #   先设密后吊销：中途挂了 → 密码已是新的、旧会话还活着 → 正是"重置密码"要防的事。
+    # 两个 DAO 各自开一层事务（``db.transaction`` 不可嵌套），所以顺序就是唯一的保险。
+    sessions_dao.revoke_all_for_user(conn, user_id)
+    users_dao.set_password(conn, user_id, record, must_change_password=True)
+    audit_dao.record(
+        conn,
+        action="reset_password",
+        user_id=user.id,
+        object_type="user",
+        object_id=user_id,
+        ip=deps.client_ip(request),
+    )
+    return _redirect("/admin/users")
+
+
+# ---------- 删除 ----------
+
+
+@router.post("/users/{user_id}/delete", dependencies=_REQUIRE_MANAGE_USERS)
+def delete_user(
+    request: Request,
+    user_id: str,
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    deps.check_csrf(request, csrf_token)
+    target = _target_or_404(conn, user_id)
+    if target.id == user.id:
+        return _error_page(request, conn, "不能删除自己的账号")
+    # 同上：S2+ 增加"取消超管"后，这里必须补 last-superadmin 守卫。
+    users_dao.delete(conn, user_id)
+    audit_dao.record(
+        conn,
+        action="delete_user",
+        user_id=user.id,
+        object_type="user",
+        object_id=user_id,
+        detail={"username": target.username},
+        ip=deps.client_ip(request),
+    )
+    return _redirect("/admin/users")
+
+
+# ---------- 项目授权 ----------
+
+
+def _grants_page(request: Request, conn: sqlite3.Connection, *, error: str = ""):
+    """授权页：首次渲染与校验失败的原地重渲染共用同一个上下文（**200**）。
+
+    ``names`` 是 ``{用户 id: 用户名}``——表格里不能出现裸 UUID（运维看不懂）。
+
+    **项目下拉来自 ``project`` 表**（Task 14 决定 1）：本页是 ``MANAGE_GRANTS``（只有超管），
+    所以用 ``all_scope()`` 看全部项目，**不过滤停用项目**（停用 = 不再巡检，不是不能授权，
+    过滤掉会让运维没法给停用项目补人）。``value`` 必须与 ``membership.project_id`` 同口径，
+    即 **slug**（``Project.project_id`` 是 uuid4 hex，写错会"页面看着对、授权落到另一个项目"）。
+
+    **兜底 option**：某条 membership 的 ``project_id`` 不在项目表里（S1 的历史数据 / 手工改库 /
+    reconcile 之前）时，表格仍按原样显示那一行，下拉里补一个同名 option——否则这一行改不了也
+    收不回，正是"下拉替代输入框"最容易引入的回归。兜底只补**表格里真的有**的那些 slug，
+    不让下拉重新变成自由输入；同一个未知 slug 被多个用户的 membership 指向时只补**一个**
+    （Task 14 评审 Minor-1：重复 option 会让运维以为有两个不同的项目）。
+
+    **用户下拉过滤超管**（决定 2）：超管不需要项目角色，留着只会让人以为"给他授权有意义"。
+    但**路由本身仍接受任何合法 user_id**（服务端语义不变，只是不给无效选项）——
+    ``grant_project`` 里**没有**任何 ``is_superadmin`` 判断，这条分工由
+    ``test_superusers_are_not_offered_in_the_user_select`` 的下半段钉住。
+    """
+    users = users_dao.list_all(conn)
+    projects = projects_dao.list_visible(all_scope(), conn)
+    project_labels = {project.slug: f"{project.name}（{project.slug}）" for project in projects}
+    rows = grants.list_all(conn)
+    options = [{"value": project.slug, "label": project_labels[project.slug]} for project in projects]
+    known = set(project_labels)
+    # 兜底 option 必须**去重**（Task 14 评审 Minor-1）：两个用户的 membership 指向同一个已被删掉的
+    # 未知 slug 时，直接 ``extend`` 会让下拉出现两个一模一样的 ``p-ghost``（实测
+    # ``['p-0001','p-ghost','p-ghost']``）。用 list 记"已补过的 slug"保持**出现的顺序稳定**，
+    # 刻意不用 set——无序会让页面上的兜底项顺序随机，可读性对不上表格里的行序。
+    appended: list[str] = []
+    for row in rows:
+        if not row.project_id or row.project_id in known or row.project_id in appended:
+            continue
+        appended.append(row.project_id)
+        options.append({"value": row.project_id, "label": row.project_id})
+    return render(
+        request,
+        "admin_grants.html",
+        active="admin_grants",
+        # 表格的「用户」列要能解析**所有**用户（含超管的历史授权行），所以 users 不在这里过滤；
+        # 过滤只作用于下拉。
+        users=[row for row in users if not row.is_superadmin],
+        names={row.id: row.username for row in users},
+        grants=rows,
+        project_options=options,
+        roles=PROJECT_ROLES,  # 只有三个项目角色，**不含** superadmin（库层还有 CHECK）
+        role_labels=rbac.ROLE_LABELS,
+        error=error,
+    )
+
+
+@router.get("/grants", dependencies=_REQUIRE_MANAGE_GRANTS)
+def grants_page(
+    request: Request,
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    return _grants_page(request, conn)
+
+
+@router.post("/grants", dependencies=_REQUIRE_MANAGE_GRANTS)
+def grant_project(
+    request: Request,
+    user_id: str = Form(""),
+    project_id: str = Form(""),
+    role_code: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """授权 / 改授。校验失败 → 200 重渲染（400 只留给 CSRF），且不写任何审计。
+
+    **项目必须存在于 ``project`` 表**（Task 14）：下拉的 option 集合只是体验层约束，
+    真实浏览器之外的客户端可以 POST 任意字符串；不校验就会写进一行"指向不存在项目"的授权
+    （membership 对 project **没有外键**，库层也挡不住）——用户拿不到任何权限，页面上却显示
+    已授权。文案与 ``ProjectNotFoundError`` 同款（"项目不存在：<slug>"），但**不是 404**：
+    这是超管页面上的表单校验失败，与"用户不存在"同一档。
+    """
+    deps.check_csrf(request, csrf_token)
+    target = users_dao.get(conn, user_id)
+    if target is None:
+        return _grants_page(request, conn, error="用户不存在")
+    project_id = project_id.strip()
+    if project_id and projects_dao.get(all_scope(), conn, project_id) is None:
+        return _grants_page(request, conn, error=f"项目不存在：{project_id}")
+    try:
+        grants.grant(conn, user_id=user_id, project_id=project_id, role_code=role_code)
+    except ValueError as exc:
+        return _grants_page(request, conn, error=str(exc))
+    except sqlite3.IntegrityError:
+        # 能撞到这里只可能是"用户刚被删掉"（membership 只有 user_id 一个外键，project 表 S2 才建）：
+        # 非法角色已被 grants.grant 的 ValueError 挡下，重复授权由 ON CONFLICT 兜住。
+        # 两个超管并发（一个删号、一个授权）就会走到这里，别让它变成 500。
+        return _grants_page(request, conn, error="用户不存在")
+    audit_dao.record(
+        conn,
+        action="grant_project",
+        user_id=user.id,
+        object_type="membership",
+        # 审计的"对象"是**被授权的人**（项目另有 project_id 列）：这样审计页能直接显示
+        # 用户名，而不是一句"membership · p-0001"（谁被授权了才是关键信息）。
+        object_id=target.id,
+        project_id=project_id,
+        detail={"username": target.username, "role_code": role_code},
+        ip=deps.client_ip(request),
+    )
+    return _redirect("/admin/grants")
+
+
+@router.post("/grants/{user_id}/revoke", dependencies=_REQUIRE_MANAGE_GRANTS)
+def revoke_project(
+    request: Request,
+    user_id: str,
+    project_id: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """收回授权；没有这一行也照样记审计（``removed`` 说明是否真的命中）。"""
+    deps.check_csrf(request, csrf_token)
+    target = _target_or_404(conn, user_id)
+    project_id = project_id.strip()
+    removed = grants.revoke(conn, user_id, project_id)
+    audit_dao.record(
+        conn,
+        action="revoke_project",
+        user_id=user.id,
+        object_type="membership",
+        object_id=target.id,
+        project_id=project_id,
+        detail={"username": target.username, "removed": removed},
+        ip=deps.client_ip(request),
+    )
+    return _redirect("/admin/grants")
+
+
+# ---------- 审计 ----------
+
+#: 审计行的对象类型 → 中文标签；未知类型原样显示（宁可显示原始值，也不藏信息）
+#: ``run`` = S3 巡检轮次（``executor.py`` 的两条审计），``object_id`` 就是 run_id。
+_OBJECT_LABELS = {"user": "用户", "membership": "授权", "run": "巡检轮次"}
+#: 这几类审计的 ``object_id`` 是**用户** id，要解析成用户名
+_USER_OBJECT_TYPES = frozenset({"user", "membership"})
+#: 用户已被删除、本行 detail 里也没留名字时的回退文案
+_GONE_USER = "已删除用户"
+
+
+def _audit_rows(entries: list[AuditEntry], names: dict[str, str]) -> list[dict]:
+    """把审计行的裸 UUID 解析成用户名，模板直接渲染。
+
+    ``audit_log`` **没有外键**（只有 membership / session 是 CASCADE）：用户删掉后审计行还在，
+    用户表里却查不到它。所以逐级回退：users 表 → 本行 ``detail`` 里留下的用户名
+    （``create_user`` / ``delete_user`` 正好记了它）→ 「已删除用户」。
+    裸 id 一律保留在 ``title`` 里，排障时鼠标悬停可见——**主显示绝不是裸 id**。
+
+    回退放在 Python 而不是模板里：这是有分支的逻辑，模板只负责把结果摆进格子。
+    """
+    rows = []
+    for entry in entries:
+        actor = names.get(entry.user_id) or (_GONE_USER if entry.user_id else "—")
+        label = _OBJECT_LABELS.get(entry.object_type, entry.object_type)
+        if not entry.object_type:
+            obj = "—"
+        elif entry.object_type in _USER_OBJECT_TYPES and entry.object_id:
+            name = names.get(entry.object_id) or entry.detail.get("username") or _GONE_USER
+            obj = f"{label} · {name}"
+        elif entry.object_id:
+            obj = f"{label} · {entry.object_id}"
+        else:
+            obj = label
+        rows.append(
+            {
+                "at": entry.at,
+                "action_label": audit_dao.action_label(entry.action),
+                "actor": actor,
+                "actor_id": entry.user_id,
+                "object": obj,
+                "object_id": entry.object_id,
+                "project_id": entry.project_id,
+                "ip": entry.ip,
+            }
+        )
+    return rows
+
+
+@router.get("/audit", dependencies=_REQUIRE_MANAGE_USERS)
+def audit_page(
+    request: Request,
+    offset: int = 0,
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """审计查询（分页）：不记录密码与密文，所以整页可以随便看。"""
+    limit = 50
+    # ``offset`` 要有**语义上的上界**：不夹的话 ``?offset=<超大数>`` 会在绑 SQLite 参数时抛
+    # ``OverflowError``（生产即 500）。夹到 ``total`` 后越界页显示"没有记录"；total 只查一次。
+    total = audit_dao.count(conn)
+    offset = max(0, min(offset, total))
+    names = {row.id: row.username for row in users_dao.list_all(conn)}
+    entries = audit_dao.list_recent(conn, limit=limit, offset=offset)
+    return render(
+        request,
+        "admin_audit.html",
+        active="admin_audit",
+        entries=_audit_rows(entries, names),
+        total=total,
+        limit=limit,
+        offset=offset,
+    )

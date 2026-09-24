@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}主机对比 · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>主机对比</h1>
+<p class="muted">项目：<a href="/projects/{{ project.slug }}">{{ project.name }}</a>
+  · <a href="/projects/{{ project.slug }}/monitoring">返回主机监控</a></p>
+
+{# 纯只读页：**没有任何 <form>**（也不该有）。列表页的批量/删除表单不在这儿。 #}
+
+<section class="card">
+  <h2>关键指标对比（{{ rows | length }} 台启用主机）</h2>
+  <p class="muted">
+    按「{{ sort_label }}」降序；该列没数据的主机排在最后。点表头可换一列排序。
+    红/黄牌按<b>容量分档</b>（&gt;1T 主机 85%、其余 80%，70% 起黄牌），与页面其它地方同源；
+    「磁盘使用率」与「Inode 使用率」都<b>只看根分区</b>。
+  </p>
+  {% if rows %}
+  <table class="table">
+    <thead>
+      <tr>
+        <th>IP</th>
+        {% for column in columns %}
+        <th>{% if column.active %}<span class="tag">{{ column.label }}</span>{% else %}<a href="?sort={{ column.name }}">{{ column.label }}</a>{% endif %}</th>
+        {% endfor %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr data-host-ip="{{ row.ip }}">
+        <td class="mono"><a href="/projects/{{ project.slug }}/monitoring/hosts/{{ row.ip }}">{{ row.ip }}</a>
+          {# 「从没采过」本身就是要看见的信息：不能因为一行数据都没有就把这台机器藏掉。 #}
+          {% if not row.has_metrics %}<span class="tag">未采集</span>{% endif %}</td>
+        {% for cell in row.cells %}
+        {# 配色只由 `_compare_cell_kind` 给的 kind 决定；模板不自己算阈值。 #}
+        <td class="mono{% if cell.kind == 'bad' %} fail-text{% elif cell.kind == 'warn' %} warn-text{% endif %}">{{ cell.display }}</td>
+        {% endfor %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">还没有启用主机（停用的主机不纳入对比）。请先在
+    <a href="/projects/{{ project.slug }}/monitoring">主机监控</a>里新增或启用主机。</p>
+  {% endif %}
+</section>
+{% endblock %}
