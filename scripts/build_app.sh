@@ -5,7 +5,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-PYTHON="${PYTHON:-.venv/bin/python}"
+# 打包解释器默认 .venv311（3.11，含 PySide6）；要改用 docs/dev/testing.md 里那个桌面端
+# `.venv`（3.14）就传 PYTHON=.venv/bin/python 覆盖（见 docs/dev/packaging.md §1）。
+PYTHON="${PYTHON:-.venv311/bin/python}"
 APP_NAME="智能巡检管理系统"
 BUNDLE_ID="com.iims.inspection"
 
@@ -26,9 +28,11 @@ ICON_ARGS=()
 if [[ -f assets/app.icns ]]; then
   ICON_ARGS=(--macos-app-icon=assets/app.icns)
 else
-  echo "提示：未找到 assets/app.icns，本次构建不带图标（可运行 .venv/bin/python assets/make_icon.py 生成）" >&2
+  echo "提示：未找到 assets/app.icns，本次构建不带图标（可运行 $PYTHON assets/make_icon.py 生成）" >&2
 fi
 
+# `--update-check=never` 是承重的：Nuitka 的更新检查要写 ~/Library/Caches/Nuitka，
+# 该目录被系统保护（不可 chown/chmod）时写缓存抛 PermissionError，整个构建直接崩溃。
 "$PYTHON" -m nuitka \
   --mode=app-dist \
   --enable-plugin=pyside6 \
@@ -39,6 +43,7 @@ fi
   "${DB_ARGS[@]}" \
   --assume-yes-for-downloads \
   --remove-output \
+  --update-check=never \
   iims/main.py
 
 # Nuitka 以入口文件名命名产物（main.app），此处改为应用显示名
