@@ -431,6 +431,44 @@ CREATE INDEX IF NOT EXISTS idx_inspection_run_project
 """
 
 
+# 0012：主机主动上报采集（Agent 心跳）
+#
+# 说明：
+# - `host_assets.collection_method`：采集方式闭集 {ssh, agent}，默认 ssh ⇒ 升级后零行为变化。
+#   取值由路由层校验，**不用 SQL CHECK**（ALTER TABLE ADD COLUMN 带 CHECK 在老 SQLite 上
+#   行为不一致）；读到非法值时按 ssh 处理并记 WARNING（失败方向 = 退回旧通道）。
+# - `host_agent`：一行一机；**没生成过令牌就没有行**（稀疏）。
+#   令牌**只存 sha256**——校验不需要还原明文，所以不用 secretstore 的密文形态；
+#   明文只在"生成令牌"那一次出现在响应体里（页面刷新后不可再见）。
+# - `request_*` 四列 = **单槽待采请求**（新请求覆盖旧请求，不排队）。幂等靠 `request_id`
+#   一次性消费，**不靠** `host_metrics` 的唯一索引——那张表没有唯一索引。
+# - 外键指向 `host_assets(scope, ip)`：删主机即连带吊销令牌（照 `host_credential_override` 的先例）。
+_M0012_HOST_AGENT = """
+ALTER TABLE host_assets ADD COLUMN collection_method TEXT NOT NULL DEFAULT 'ssh';
+
+CREATE TABLE IF NOT EXISTS host_agent (
+  scope              TEXT NOT NULL,
+  ip                 TEXT NOT NULL,
+  token_hash         TEXT NOT NULL DEFAULT '',
+  token_created_at   TEXT NOT NULL DEFAULT '',
+  token_used_at      TEXT NOT NULL DEFAULT '',
+  agent_version      TEXT NOT NULL DEFAULT '',
+  last_heartbeat_at  TEXT NOT NULL DEFAULT '',
+  last_report_at     TEXT NOT NULL DEFAULT '',
+  last_error         TEXT NOT NULL DEFAULT '',
+  request_id         TEXT NOT NULL DEFAULT '',
+  request_kind       TEXT NOT NULL DEFAULT '',
+  request_at         TEXT NOT NULL DEFAULT '',
+  request_expires_at TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (scope, ip),
+  FOREIGN KEY (scope, ip) REFERENCES host_assets(scope, ip) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_host_agent_token
+  ON host_agent (token_hash) WHERE token_hash <> '';
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -463,6 +501,7 @@ MIGRATIONS: tuple[Migration, ...] = (
         "inspect_schedule",
         _wrap(11, "inspect_schedule", _M0011_INSPECT_SCHEDULE),
     ),
+    Migration(12, "host_agent", _wrap(12, "host_agent", _M0012_HOST_AGENT)),
 )
 
 #: 本程序支持的最高 schema 版本（降级保护用它比对）
