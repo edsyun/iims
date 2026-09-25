@@ -16,6 +16,12 @@
 - 注释与用户可见文案**一律中文**；秘密（令牌明文）**绝不进日志/审计/异常文案**。
 - 一个 DAO 函数一层事务（`db.transaction` **不可嵌套**）；不在事务里调用别的 DAO 函数。
 - 每个任务末尾提交（`git commit`），提交信息用中文，形如 `feat(agent): …`。
+- **夹具语义（已实测踩过）**：`tests/conftest.py` 的 `server_project` 返回的是 core 的 `Project`
+  对象（同时带 `slug` 与 uuid 形式的 `project_id`）。任何把它当 `project_id` 用的地方**一律写
+  `server_project.slug`**，否则 sqlite 绑定参数时会 `InterfaceError`。
+- **DAO 用例的落点**：纯 DAO（不 import fastapi）的用例放 `tests/test_server_host_monitor_dao.py`
+  这类文件里——它们刻意不写 `pytest.importorskip("fastapi")`，在桌面端 `.venv` 里也要**真跑**；
+  放进 `tests/test_server_web_monitoring.py` 会被静默 skip。
 
 ---
 
@@ -277,14 +283,15 @@ git commit -m "refactor(collector): 解析函数公开为 parse_metric_output（
 
 **Files:**
 - Modify: `iims_server/dao/host_monitor.py:103-140`（`AssetInfo`）、`:304-350`（`upsert_asset`）
-- Test: `tests/test_server_host_monitor.py`（若无此文件，追加到 `tests/test_server_web_monitoring.py` 末尾）
+- Test: `tests/test_server_host_monitor_dao.py`（**已存在**：主机监控 DAO 的直测文件，刻意不写
+  `pytest.importorskip("fastapi")`，DAO 用例在桌面端 `.venv` 里也真跑）
 
 - [ ] **Step 1: 写失败的用例**
 
 ```python
 def test_asset_carries_collection_method_defaulting_to_ssh(server_conn, server_project):
     """`collection_method` 是**每台主机**的采集方式：默认 ssh（升级后零行为变化）。"""
-    slug = server_project
+    slug = server_project.slug  # 夹具返回 Project 对象，当 project_id 用要取 .slug
     host_dao.upsert_asset(all_scope(), server_conn, slug, "10.0.0.9", "应用服务器", "腾讯云", "")
     asset = host_dao.get_asset(all_scope(), server_conn, slug, "10.0.0.9")
     assert asset.collection_method == "ssh"
@@ -458,21 +465,21 @@ _NOW = datetime(2026, 9, 25, 10, 0, 0)
 
 @pytest.fixture
 def world(server_conn, server_project):
-    host_dao.upsert_asset(all_scope(), server_conn, server_project, "10.0.0.9", "应用服务器", "腾讯云", "")
+    host_dao.upsert_asset(all_scope(), server_conn, server_project.slug, "10.0.0.9", "应用服务器", "腾讯云", "")
     agent_dao.upsert_token(
-        all_scope(), server_conn, server_project, "10.0.0.9", token_hash="a" * 64, now=_NOW
+        all_scope(), server_conn, server_project.slug, "10.0.0.9", token_hash="a" * 64, now=_NOW
     )
-    return server_project
+    return server_project.slug
 
 
 def test_upsert_token_flips_collection_method(server_conn, server_project):
-    host_dao.upsert_asset(all_scope(), server_conn, server_project, "10.0.0.9", "应用服务器", "腾讯云", "")
+    host_dao.upsert_asset(all_scope(), server_conn, server_project.slug, "10.0.0.9", "应用服务器", "腾讯云", "")
     agent_dao.upsert_token(
-        all_scope(), server_conn, server_project, "10.0.0.9", token_hash="b" * 64, now=_NOW
+        all_scope(), server_conn, server_project.slug, "10.0.0.9", token_hash="b" * 64, now=_NOW
     )
-    asset = host_dao.get_asset(all_scope(), server_conn, server_project, "10.0.0.9")
+    asset = host_dao.get_asset(all_scope(), server_conn, server_project.slug, "10.0.0.9")
     assert asset.collection_method == "agent"
-    assert agent_dao.get_agent(all_scope(), server_conn, server_project, "10.0.0.9").token_hash == "b" * 64
+    assert agent_dao.get_agent(all_scope(), server_conn, server_project.slug, "10.0.0.9").token_hash == "b" * 64
 
 
 def test_clear_token_also_returns_the_host_to_ssh(server_conn, world):
@@ -498,9 +505,9 @@ def test_set_request_overwrites_the_single_slot(server_conn, world):
 
 
 def test_set_request_without_a_token_row_is_a_noop(server_conn, server_project):
-    host_dao.upsert_asset(all_scope(), server_conn, server_project, "10.0.0.8", "应用服务器", "腾讯云", "")
+    host_dao.upsert_asset(all_scope(), server_conn, server_project.slug, "10.0.0.8", "应用服务器", "腾讯云", "")
     assert agent_dao.set_request(
-        all_scope(), server_conn, server_project, "10.0.0.8",
+        all_scope(), server_conn, server_project.slug, "10.0.0.8",
         request_id="r1", kind="manual", expires_at=now_text(_NOW + timedelta(hours=6)), now=_NOW,
     ) is False
 
@@ -1193,9 +1200,9 @@ _NOW = datetime(2026, 9, 25, 10, 0, 0)
 
 @pytest.fixture
 def world(server_conn, server_project):
-    host_dao.upsert_asset(all_scope(), server_conn, server_project, "10.0.0.9", "应用服务器", "腾讯云", "")
-    host_dao.upsert_asset(all_scope(), server_conn, server_project, "10.0.0.8", "数据库服务器", "腾讯云", "")
-    return server_project
+    host_dao.upsert_asset(all_scope(), server_conn, server_project.slug, "10.0.0.9", "应用服务器", "腾讯云", "")
+    host_dao.upsert_asset(all_scope(), server_conn, server_project.slug, "10.0.0.8", "数据库服务器", "腾讯云", "")
+    return server_project.slug
 
 
 def test_generate_token_stores_only_the_hash_and_flips_method(server_conn, world):
@@ -2618,7 +2625,7 @@ git commit -m "feat(agent): 主机侧 agent 脚本与安装器（令牌不进 ar
 ```python
 def test_dispatch_splits_ssh_and_agent_hosts(server_conn, server_project, monkeypatch):
     """**唯一分流点**：SSH 主机走同步采集，agent 主机只下发请求，两边互不干扰。"""
-    slug = server_project
+    slug = server_project.slug  # 夹具返回 Project 对象
     host_dao.upsert_asset(all_scope(), server_conn, slug, "10.0.0.1", "应用服务器", "腾讯云", "")
     host_dao.upsert_asset(all_scope(), server_conn, slug, "10.0.0.2", "应用服务器", "腾讯云", "")
     agent_collect.generate_token(all_scope(), server_conn, slug, "10.0.0.2")
@@ -2645,7 +2652,7 @@ def test_dispatch_reports_agent_hosts_without_a_token_instead_of_dropping_them(
     server_conn, server_project, monkeypatch
 ):
     """方式被改成 agent 但还没生成令牌：**说出来**，不要静默消失。"""
-    slug = server_project
+    slug = server_project.slug  # 夹具返回 Project 对象
     host_dao.upsert_asset(
         all_scope(), server_conn, slug, "10.0.0.3", "应用服务器", "腾讯云", "",
         collection_method="agent",
@@ -2659,7 +2666,7 @@ def test_dispatch_reports_agent_hosts_without_a_token_instead_of_dropping_them(
 
 
 def test_dispatch_skips_disabled_hosts_on_both_channels(server_conn, server_project):
-    slug = server_project
+    slug = server_project.slug  # 夹具返回 Project 对象
     host_dao.upsert_asset(all_scope(), server_conn, slug, "10.0.0.4", "应用服务器", "腾讯云", "")
     host_dao.set_enabled_many(all_scope(), server_conn, slug, ["10.0.0.4"], enabled=False)
     result = host_collect.dispatch_collection(
