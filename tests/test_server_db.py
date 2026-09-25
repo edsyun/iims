@@ -343,6 +343,53 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         if name not in ("scope", "ip"):
             assert column["dflt_value"] == "''", f"host_agent.{name} 默认值应为空串"
 
+    # 唯一索引**只断言名字是不够的**：把 `UNIQUE` 去掉、或把 `WHERE token_hash <> ''`
+    # 去掉，名字集合断言都照样绿。谓词去掉的后果很具体——**第二次吊销令牌**时
+    # （两行 `token_hash=''`）会在一个与吊销毫不相干的动作上抛 IntegrityError。
+    index_row = next(
+        row for row in conn.execute("PRAGMA index_list(host_agent)")
+        if row["name"] == "idx_host_agent_token"
+    )
+    assert index_row["unique"] == 1, "idx_host_agent_token 必须是唯一索引"
+    index_sql = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_host_agent_token'"
+    ).fetchone()["sql"]
+    assert "WHERE token_hash <> ''" in index_sql, (
+        "idx_host_agent_token 必须带部分谓词（否则多行空串令牌会互相冲突）"
+    )
+
+    # 行为探测（断言写约束真的生效，而不是只看 DDL 文本）：
+    # 两台"还没生成令牌"的主机（token_hash 都是空串）必须能共存；
+    # 同一个非空 hash 绑两台机器必须被拒。
+    #
+    # 前置数据不能省：`host_agent` 对 `host_assets(scope, ip)` 有**复合外键**，而连接的
+    # `PRAGMA foreign_keys=ON`（见 db.py），`host_assets.scope` 自己又引用 `project(slug)`
+    # ——所以四台机器都得先有真实项目行 + 资产行，否则这里的 INSERT 会先被外键挡下来。
+    _insert_project(conn, "p-x")
+    conn.execute(
+        "INSERT INTO host_assets(scope, ip, updated_at) VALUES"
+        " ('p-x','10.0.0.1',?), ('p-x','10.0.0.2',?),"
+        " ('p-x','10.0.0.3',?), ('p-x','10.0.0.4',?)",
+        (_STAMP, _STAMP, _STAMP, _STAMP),
+    )
+    conn.execute(
+        "INSERT INTO host_agent (scope, ip) VALUES ('p-x', '10.0.0.1'), ('p-x', '10.0.0.2')"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO host_agent (scope, ip, token_hash) VALUES ('p-x', '10.0.0.3', 'dup')"
+        )
+        conn.execute(
+            "INSERT INTO host_agent (scope, ip, token_hash) VALUES ('p-x', '10.0.0.4', 'dup')"
+        )
+
+    # v12 的外键真的写了 CASCADE（与 `host_credential_override` 同款：删主机必须连带吊销令牌）。
+    cascades = {
+        row["table"]: row["on_delete"]
+        for row in conn.execute("PRAGMA foreign_key_list(host_agent)")
+    }
+    assert cascades == {"host_assets": "CASCADE"}, "删主机必须连带吊销它的上报令牌"
+
 
 def test_duplicate_item_name_in_same_project_is_rejected(tmp_path):
     """UNIQUE (project_id, name) 真的生效：同项目同名 → IntegrityError，跨项目同名 → 可以。"""
@@ -506,6 +553,8 @@ def test_migration_v4_to_v5_keeps_data_and_defaults_hosts_to_enabled(tmp_path):
     ).fetchone()
     assert row["enabled"] == 1
     assert (row["type"], row["notes"]) == ("应用服务器", "备注")   # 老数据没被改写
+    # 「升级后零行为变化」这句话要落在**真实既有行**上，而不是只靠列默认值的契约断言
+    assert row["collection_method"] == "ssh"
     assert conn.execute("SELECT COUNT(*) AS c FROM host_metrics").fetchone()["c"] == 1
     cred = conn.execute(
         "SELECT password_enc, port FROM host_credential WHERE scope='p-0001'"

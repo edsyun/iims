@@ -431,35 +431,42 @@ CREATE INDEX IF NOT EXISTS idx_inspection_run_project
 """
 
 
-# 0012：主机主动上报采集（Agent 心跳）
-#
-# 说明：
-# - `host_assets.collection_method`：采集方式闭集 {ssh, agent}，默认 ssh ⇒ 升级后零行为变化。
-#   取值由路由层校验，**不用 SQL CHECK**（ALTER TABLE ADD COLUMN 带 CHECK 在老 SQLite 上
-#   行为不一致）；读到非法值时按 ssh 处理并记 WARNING（失败方向 = 退回旧通道）。
-# - `host_agent`：一行一机；**没生成过令牌就没有行**（稀疏）。
-#   令牌**只存 sha256**——校验不需要还原明文，所以不用 secretstore 的密文形态；
-#   明文只在"生成令牌"那一次出现在响应体里（页面刷新后不可再见）。
-# - `request_*` 四列 = **单槽待采请求**（新请求覆盖旧请求，不排队）。幂等靠 `request_id`
-#   一次性消费，**不靠** `host_metrics` 的唯一索引——那张表没有唯一索引。
-# - 外键指向 `host_assets(scope, ip)`：删主机即连带吊销令牌（照 `host_credential_override` 的先例）。
+#: v12：主机主动上报采集（Agent 心跳）
+#:
+#: 说明：
+#: - `host_assets.collection_method`：采集方式闭集 {ssh, agent}，默认 ssh ⇒ 升级后零行为变化。
+#:   取值由路由层校验，**不用 SQL CHECK**（ALTER TABLE ADD COLUMN 带 CHECK 在老 SQLite 上
+#:   行为不一致）；读到非法值时按 ssh 处理并记 WARNING（失败方向 = 退回旧通道）。
+#: - `host_agent`：一行一机；**没生成过令牌就没有行**（稀疏）。
+#:   令牌**只存 sha256**——校验不需要还原明文，所以不用 secretstore 的密文形态；
+#:   明文只在"生成令牌"那一次出现在响应体里（页面刷新后不可再见）。
+#: - `request_*` 四列 = **单槽待采请求**（新请求覆盖旧请求，不排队）。幂等靠 `request_id`
+#:   一次性消费，**不靠** `host_metrics` 的唯一索引——那张表没有唯一索引。
+#: - 外键指向 `host_assets(scope, ip)`：删主机即连带吊销令牌（照 `host_credential_override` 的先例）。
 _M0012_HOST_AGENT = """
 ALTER TABLE host_assets ADD COLUMN collection_method TEXT NOT NULL DEFAULT 'ssh';
 
 CREATE TABLE IF NOT EXISTS host_agent (
   scope              TEXT NOT NULL,
   ip                 TEXT NOT NULL,
-  token_hash         TEXT NOT NULL DEFAULT '',
+  token_hash         TEXT NOT NULL DEFAULT '',   -- sha256(明文令牌) 的 hex；不可逆
   token_created_at   TEXT NOT NULL DEFAULT '',
-  token_used_at      TEXT NOT NULL DEFAULT '',
-  agent_version      TEXT NOT NULL DEFAULT '',
+  token_used_at      TEXT NOT NULL DEFAULT '',   -- 最近一次用该令牌成功通过鉴权
+  agent_version      TEXT NOT NULL DEFAULT '',   -- 心跳自报，页面可诊断
   last_heartbeat_at  TEXT NOT NULL DEFAULT '',
   last_report_at     TEXT NOT NULL DEFAULT '',
-  last_error         TEXT NOT NULL DEFAULT '',
-  request_id         TEXT NOT NULL DEFAULT '',
-  request_kind       TEXT NOT NULL DEFAULT '',
+  last_error         TEXT NOT NULL DEFAULT '',   -- 上报失败/部分失败的中文原因（截断 500）
+  request_id         TEXT NOT NULL DEFAULT '',   -- 空 = 没有待采请求（单槽，新请求覆盖旧请求）
+  request_kind       TEXT NOT NULL DEFAULT '',   -- manual | scheduled 闭集，**由 DAO/路由层校验**
+                                                 -- （写入方只有 `agent_collect.issue_requests` 的
+                                                 --  `kind` 调用点常量，不来自用户输入。新表本来
+                                                 --  可以写 SQL CHECK——见 `item_result.kind`——
+                                                 --  这里刻意只在应用层挡：与 collection_method
+                                                 --  同一套"闭集在应用层校验、非法值退回安全默认"
+                                                 --  的口径，不让一个内部笔误在 agent 通道上炸成
+                                                 --  IntegrityError）
   request_at         TEXT NOT NULL DEFAULT '',
-  request_expires_at TEXT NOT NULL DEFAULT '',
+  request_expires_at TEXT NOT NULL DEFAULT '',   -- 过期由字符串比较判定（本地时间 + 时区偏移同格式）
   PRIMARY KEY (scope, ip),
   FOREIGN KEY (scope, ip) REFERENCES host_assets(scope, ip) ON DELETE CASCADE
 );
