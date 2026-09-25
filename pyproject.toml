@@ -66,6 +66,7 @@ packages = [
     "iims.core",
     "iims.ui",
     "iims_server",
+    "iims_server.agent_scripts",
     "iims_server.collector",
     "iims_server.dao",
     "iims_server.db_tools",
@@ -85,6 +86,8 @@ packages = [
 ]
 # 周报模板（清理过的派生版）：`docs/` 不进 wheel，所以必须随包分发。
 "iims_server.reporter" = ["templates/*.xlsx"]
+# 主机侧 agent 脚本（pip 安装依赖这条；离线 tar 包是整树拷贝不依赖它）。
+"iims_server.agent_scripts" = ["*.sh"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

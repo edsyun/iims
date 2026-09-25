@@ -17,12 +17,13 @@
 from __future__ import annotations
 
 import logging
+import os
 import sqlite3
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 
-from .. import agent_collect, agent_protocol
+from .. import agent_collect, agent_protocol, agent_scripts, notify
 from . import deps
 
 __all__ = ["router"]
@@ -84,3 +85,31 @@ async def metrics(
     return PlainTextResponse(
         agent_protocol.encode_report_ack(outcome.saved, outcome.failed, outcome.error)
     )
+
+
+def _server_base_url(request: Request) -> str:
+    """服务端对外地址（拼安装命令与安装脚本用）。
+
+    优先部署级 ``IIMS_BASE_URL`` （与飞书通知里的报告链接同一口径，
+    ``notify.BASE_URL_ENV``），否则用本次请求的 scheme+host——nginx 传了
+    ``X-Forwarded-Proto`` 时 uvicorn 会还原成 https。
+    """
+    configured = os.environ.get(notify.BASE_URL_ENV, "").strip()
+    return (configured or str(request.base_url)).rstrip("/")
+
+
+@router.get("/install.sh")
+def install_script(
+    request: Request,
+    auth: deps.HostAgentAuth = Depends(deps.require_host_agent),
+):
+    """按主机渲染安装器（内嵌对外地址与**明文令牌**）。
+
+    明文令牌是**从请求头原样回填**的：服务端只存 sha256，无从"取出"它；而请求方本来就有它。
+    响应体含令牌 ⇒ 这条路由不进任何页面清单，也不写审计/日志（只打 401 的匿名探测）。
+    """
+    token = deps.bearer_token(request)
+    script = agent_scripts.render_install_script(
+        server_url=_server_base_url(request), token=token
+    )
+    return Response(content=script, media_type="text/x-shellscript")
