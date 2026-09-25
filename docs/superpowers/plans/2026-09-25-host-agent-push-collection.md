@@ -547,7 +547,12 @@ def test_finish_report_rejects_a_consumed_or_expired_request_without_writing(ser
 
 
 def test_find_by_token_hash_is_the_only_function_without_a_scope(server_conn, world):
-    """鉴权时还不知道项目，所以查找按**唯一索引**跨项目做；它不返回任何项目数据。"""
+    """鉴权时还不知道项目，所以查找跨项目做；它不返回任何项目数据。
+
+    （`idx_host_agent_token` 是**部分**唯一索引：SQLite 不认为 `token_hash = ?` 能推出
+    `token_hash <> ''`，所以查询里那句 `AND token_hash <> ''` 不能被"优化"掉——
+    去掉它就从索引查找退化成全表扫描。见 DAO 里的说明。）
+    """
     state = agent_dao.find_by_token_hash(server_conn, "a" * 64)
     assert (state.scope, state.ip) == (world, "10.0.0.9")
     assert agent_dao.find_by_token_hash(server_conn, "") is None
@@ -666,11 +671,17 @@ def find_by_token_hash(conn: sqlite3.Connection, token_hash: str) -> AgentState 
     """按令牌哈希查一行（**本模块唯一没有 scope 的函数**，理由见模块 docstring）。
 
     空哈希一律返回 ``None``——否则会命中所有"还没生成令牌"的行（它们的 token_hash 是空串）。
+
+    SQL 里那个 ``token_hash <> ''`` 是**承重的**（不只是防御）：`idx_host_agent_token` 是
+    **部分**唯一索引，而 SQLite 的蕴含证明器不认 ``token_hash = ?`` 能推出 ``token_hash <> ''``
+    （实测 `EXPLAIN QUERY PLAN`：不带这个条件时是 `SCAN host_agent`，带上才是
+    `SEARCH … USING INDEX idx_host_agent_token`）。所以这个索引既是写约束、也只在这条查询里
+    才真的被当查找路径用。
     """
     if not token_hash:
         return None
     row = conn.execute(
-        "SELECT * FROM host_agent WHERE token_hash = ?", (token_hash,)
+        "SELECT * FROM host_agent WHERE token_hash = ? AND token_hash <> ''", (token_hash,)
     ).fetchone()
     return AgentState.from_row(row) if row is not None else None
 

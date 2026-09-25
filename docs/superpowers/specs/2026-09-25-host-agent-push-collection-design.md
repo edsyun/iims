@@ -103,11 +103,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_host_agent_token
 
 设计说明：
 
+- **`request_kind` 取值闭集 `{manual, scheduled}`，只在应用层校验**（新建表本可以写 `CHECK`，
+  像 `item_result.kind` 那样；这里刻意不写，与 `collection_method` 同一条口径：闭集校验集中在
+  DAO/路由层，新增 kind 时不必再开一次迁移）。
 - **`collection_method` 取值闭集 `{ssh, agent}`**，由路由层校验（与 `enabled` 同样在应用层校验，
   不用 SQL CHECK；加列带 CHECK 在老 SQLite 上行为不一致）。取值不是闭集时**按 `ssh` 处理**并记一条
   WARNING（失败方向 = 退回旧通道，而不是"没有采集方式"）。
 - **令牌只存哈希**：校验不需要还原明文。256 位随机（`secrets.token_urlsafe(32)`，前缀 `iims_agent_`），
-  比对用 `hmac.compare_digest`。唯一索引兼作"令牌 → 主机"的查找路径。
+  比对用 `hmac.compare_digest`。唯一索引是**写约束**（同一令牌不许绑两台机器）；查询侧只有在
+  `WHERE token_hash = ? AND token_hash <> ''` 时才会被 SQLite 当作查找路径用——部分是部分索引的
+  谓词让蕴含证明器认不出来（实测 `EXPLAIN QUERY PLAN`），所以那句 `AND token_hash <> ''` 不能省。
 - **外键 CASCADE**（照 `host_credential_override` 的先例）：删主机即连带吊销令牌；agent 下次心跳 401。
 - **单槽待采请求**：每台主机同时只有一个。`AGENT_REQUEST_TTL_SECONDS = 6 * 3600`
   ——主机断电/维护窗口错过当天时刻，开机后仍能补上；同一天的定时请求与手动请求互相覆盖，不排队。
