@@ -26,7 +26,7 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
-from iims_server import db, host_collect, paths, secretstore  # noqa: E402
+from iims_server import agent_collect, db, host_collect, paths, secretstore  # noqa: E402
 from iims_server.collector.ssh_collector import (  # noqa: E402
     COLLECTION_COMMANDS,
     HOST_DISK_WARN_PERCENT,
@@ -1244,12 +1244,14 @@ def test_detail_page_tolerates_bad_query_params(server_client, server_admin, wor
 
 def test_detail_page_renders_a_trend_svg(server_client, server_admin, world, login):
     """趋势线来自**多次**采集：至少 2 个数据点才画线（1 个点画不出趋势，页面会说明）。"""
-    from datetime import datetime
+    from datetime import datetime, timedelta
 
     conn = db.connect(paths.db_file())
     host_dao.insert_metrics(
         all_scope(), conn, world["slug"], _IP, [("cpu_usage", 41.0, None)],
-        now=datetime(2026, 9, 17, 12, 0, 0),
+        # 相对当前时刻（详情页窗口 = 最近 7 天）：写死日期的用例会随日期推进掉出窗口，
+        # 于是"2 个点画线"会在某一天变成"1 个点数据不足"而突然变红。
+        now=datetime.now() - timedelta(hours=2),
     )
     conn.close()
     _login(server_client, login)
@@ -2106,12 +2108,12 @@ def test_detail_page_says_growth_is_insufficient_with_one_collection(
     server_client, server_admin, world, login
 ):
     """窗口内只有 1 次采集 ⇒ 说「数据不足」，**不许**把 0 当成"没变化"显示。"""
-    from datetime import datetime
+    from datetime import datetime, timedelta
 
     conn = db.connect(paths.db_file())
     host_dao.insert_metrics(
         all_scope(), conn, world["slug"], _NO_METRIC_IP,
-        [("cpu_usage", 20.0, None)], now=datetime(2026, 9, 17, 10, 0, 0),
+        [("cpu_usage", 20.0, None)], now=datetime.now() - timedelta(hours=2),
     )
     conn.close()
     _login(server_client, login)
@@ -2127,11 +2129,12 @@ def test_detail_page_says_growth_is_insufficient_with_one_collection(
 
 def test_detail_page_shows_growth_delta_and_percent(server_client, server_admin, world, login):
     """2 次不同值 ⇒ 表里出现正确的绝对差与百分比（首点 20 → 末点 30）。"""
-    from datetime import datetime
+    from datetime import datetime, timedelta
 
     conn = db.connect(paths.db_file())
-    for value, moment in ((20.0, datetime(2026, 9, 17, 10, 0, 0)),
-                          (30.0, datetime(2026, 9, 17, 11, 0, 0))):
+    base = datetime.now()
+    for value, moment in ((20.0, base - timedelta(hours=2)),
+                          (30.0, base - timedelta(hours=1))):
         host_dao.insert_metrics(
             all_scope(), conn, world["slug"], _NO_METRIC_IP,
             [("cpu_usage", value, None)], now=moment,
@@ -2152,11 +2155,12 @@ def test_detail_page_growth_percent_is_blank_when_the_start_is_zero(
     server_client, server_admin, world, login
 ):
     """起点 0 ⇒ 只给绝对差，并明说算不出百分比（绝不显示假的 0%）。"""
-    from datetime import datetime
+    from datetime import datetime, timedelta
 
     conn = db.connect(paths.db_file())
-    for value, moment in ((0.0, datetime(2026, 9, 17, 10, 0, 0)),
-                          (5.0, datetime(2026, 9, 17, 11, 0, 0))):
+    base = datetime.now()
+    for value, moment in ((0.0, base - timedelta(hours=2)),
+                          (5.0, base - timedelta(hours=1))):
         host_dao.insert_metrics(
             all_scope(), conn, world["slug"], _NO_METRIC_IP,
             [("disk_usage", value, None)], now=moment,
@@ -2178,12 +2182,13 @@ def test_detail_page_growth_table_has_only_numeric_metrics(
     server_client, server_admin, world, login
 ):
     """文本指标不进增长率表：它没有"增长率"这个概念。"""
-    from datetime import datetime
+    from datetime import datetime, timedelta
 
     conn = db.connect(paths.db_file())
+    base = datetime.now()
     for cpu, system, moment in (
-        (20.0, "CentOS 7.9", datetime(2026, 9, 17, 10, 0, 0)),
-        (30.0, "Ubuntu 22.04", datetime(2026, 9, 17, 11, 0, 0)),
+        (20.0, "CentOS 7.9", base - timedelta(hours=2)),
+        (30.0, "Ubuntu 22.04", base - timedelta(hours=1)),
     ):
         host_dao.insert_metrics(
             all_scope(), conn, world["slug"], _NO_METRIC_IP,
@@ -2758,3 +2763,56 @@ def test_monitoring_report_usage_class_is_tiered():
     assert _usage_class("inode_usage", 85.0, {}) == "warn"        # inode 到线是**警戒级**（与 host_verdict 一致）
     assert _usage_class("inode_usage", 70.0, {}) == "ok"          # inode 没有 70% 警戒档
     assert _usage_class("cpu_usage", 99.0, {}) == "ok"            # CPU 不是容量指标
+
+
+# ---------- Task 11：采集方式（SSH / 上报）----------
+
+
+def test_list_page_shows_collection_method(server_client, server_admin, world, login):
+    """列表页要同时看得到「上报」与「SSH」两种标记（两种方式并存是常态）。"""
+    _login(server_client, login)
+    conn = db.connect(paths.db_file())
+    agent_collect.generate_token(all_scope(), conn, world["slug"], _IP)
+    conn.close()
+    page = server_client.get(f"/projects/{world['slug']}/monitoring")
+    assert page.status_code == 200
+    assert "上报" in page.text and "SSH" in page.text
+
+
+def test_host_form_can_switch_collection_method(server_client, server_admin, world, login):
+    """编辑页能改采集方式，且真的落库。"""
+    _login(server_client, login)
+    slug = world["slug"]
+    edit = server_client.get(f"/projects/{slug}/monitoring/hosts/{_IP}/edit")
+    assert 'name="collection_method"' in edit.text
+
+    response = server_client.post(
+        f"/projects/{slug}/monitoring/hosts/{_IP}/edit",
+        data={
+            "type": "应用服务器", "environment": "腾讯云", "notes": "",
+            "collection_method": "agent", "csrf_token": _csrf(server_client, slug),
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    conn = db.connect(paths.db_file())
+    assert host_dao.get_asset(all_scope(), conn, slug, _IP).collection_method == "agent"
+    conn.close()
+
+
+def test_host_form_rejects_an_unknown_collection_method(server_client, server_admin, world, login):
+    """非法采集方式一律**拒绝保存**（不猜成 ssh，也不把未知文本反射回页面）。"""
+    _login(server_client, login)
+    slug = world["slug"]
+    response = server_client.post(
+        f"/projects/{slug}/monitoring/hosts/{_IP}/edit",
+        data={
+            "type": "应用服务器", "environment": "腾讯云", "notes": "",
+            "collection_method": "telepathy", "csrf_token": _csrf(server_client, slug),
+        },
+    )
+    assert response.status_code == 200  # 校验失败原地重渲染
+    assert "采集方式" in response.text
+    conn = db.connect(paths.db_file())
+    assert host_dao.get_asset(all_scope(), conn, slug, _IP).collection_method == "ssh"
+    conn.close()

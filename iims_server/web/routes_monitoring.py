@@ -57,12 +57,13 @@ from iims.core.report import safe_name_component
 
 from iims_server import scheduler
 
-from .. import host_collect, host_csv, rbac, secretstore
+from .. import agent_collect, host_collect, host_csv, rbac, secretstore
 from ..collector.ssh_collector import (
     COLLECTION_COMMANDS,
     MetricSpec,
 )
 from ..dao import audit as audit_dao
+from ..dao import host_agent as agent_dao
 from ..dao import host_monitor as host_dao
 from ..dao import projects as projects_dao
 from ..dao.scope import Scope
@@ -108,6 +109,20 @@ _BATCH_ACTIONS = {"enable": "已启用", "disable": "已停用", "delete": "已�
 #: "部分清空某个字段"与"整体回退"是两件事——混成一个动作会让"这台机器到底还用不用
 #: 项目默认"变得不可推断，所以刻意分成两个按钮、一个闭集合。未知值一律报错，不猜。
 _CREDENTIAL_ACTIONS = {"save", "clear"}
+
+#: 采集方式的闭集（值是落库值；中文标签给模板）。非法值一律**拒绝保存**并原地重渲染——
+#: 猜成 ssh 会让用户以为"切到上报了"却什么都没发生（与 `_BATCH_ACTIONS` 同样的口径）。
+COLLECTION_METHODS = {"ssh": "SSH（服务端主动采集）", "agent": "上报（主机侧 agent）"}
+
+
+def _validated_collection_method(value: str, current: str) -> str:
+    """表单来的采集方式 → 落库值；空串 = 不改（与 `upsert_asset(collection_method=None)` 对齐）。"""
+    value = (value or "").strip()
+    if not value:
+        return current
+    if value not in COLLECTION_METHODS:
+        raise ValueError("采集方式不合法（只支持 SSH / 上报）")
+    return value
 
 #: 容量类指标的展示小数位（数据层存的是精确浮点，展示才收口）。
 _CAPACITY_DECIMALS = {"disk_capacity_tb": 2, "memory_capacity_gb": 1}
@@ -576,6 +591,24 @@ def schedule_view(scope: Scope, conn: sqlite3.Connection, project_id: str) -> di
     return view
 
 
+def _agent_row_view(state) -> dict[str, Any]:
+    """列表页一行上的「上报状态」视图；``None`` = 这台主机还没生成过令牌。
+
+    ``configured`` 的判据是**哈希非空**，不是"行是否存在"——一行可能被吊销成空哈希
+    （`clear_token` 只清哈希，保留行以便历史与 `last_report_at` 可查）。
+    """
+    if state is None or not state.token_hash:
+        return {
+            "configured": False, "pending": False, "last_report": "", "stale": False,
+        }
+    return {
+        "configured": True,
+        "pending": state.pending,
+        "last_report": state.last_report_at,
+        "stale": agent_collect.is_stale(state),
+    }
+
+
 def _list_page(
     request: Request,
     conn: sqlite3.Connection,
@@ -591,6 +624,8 @@ def _list_page(
     assets = host_dao.list_assets(scope, conn, project.slug)          # 含停用
     # 一次查询拿到全部"有本机覆盖"的 IP（**不要**逐行再查一次：N+1 且顺序无关）
     override_ips = host_dao.list_override_ips(scope, conn, project.slug)
+    # 上报状态同理**一次查询**建映射（`list_agents` 只回有 `host_agent` 行的主机）。
+    agents = {state.ip: state for state in agent_dao.list_agents(scope, conn, project.slug)}
 
     rows: list[dict[str, Any]] = []
     for asset in assets:
@@ -611,6 +646,10 @@ def _list_page(
                 "enabled": asset.enabled,
                 "has_override": asset.ip in override_ips,
                 "status": status,
+                "collection_method": asset.collection_method,
+                # 键集必须恒定（缺键在 Jinja 里只静默渲染成空串）：没生成过令牌的主机
+                # 也走同一个形状，只是 `configured=False`。
+                "agent": _agent_row_view(agents.get(asset.ip)),
             }
         )
     # 分组键取**存下来的** environment（不重算），输入先排好序才能用 groupby
@@ -856,6 +895,10 @@ def _form_page(
             "environment", record.environment if record is not None else HOST_ENVIRONMENTS[0]
         ),
         "notes": (raw or {}).get("notes", record.notes if record is not None else ""),
+        # 新建时默认 ssh（`upsert_asset` 的 DDL 默认也是 ssh）：两种口径必须是同一个答案。
+        "collection_method": (raw or {}).get(
+            "collection_method", record.collection_method if record is not None else "ssh"
+        ),
     }
     return render(
         request,
@@ -866,6 +909,7 @@ def _form_page(
         values=values,
         host_types=HOST_TYPES,
         host_environments=HOST_ENVIRONMENTS,
+        collection_methods=COLLECTION_METHODS,
         error=error,
     )
 
@@ -1093,6 +1137,7 @@ def update_host(
     type: str = Form(""),  # noqa: A002
     environment: str = Form(""),
     notes: str = Form(""),
+    collection_method: str = Form(""),
     csrf_token: str = Form(""),
     user: User = Depends(deps.get_current_user),
     scope: Scope = Depends(deps.get_scope),
@@ -1108,19 +1153,29 @@ def update_host(
         return _not_found(request)
 
     fields, error = _validated_host_fields(record.ip, type, environment, notes)
+    method = record.collection_method
+    if not error:
+        try:
+            method = _validated_collection_method(collection_method, record.collection_method)
+        except ValueError as exc:
+            error = str(exc)
     if error:
         return _form_page(
             request,
             project,
             mode="edit",
             record=record,
-            raw={"ip": record.ip, "type": type, "environment": environment, "notes": notes},
+            raw={
+                "ip": record.ip, "type": type, "environment": environment, "notes": notes,
+                "collection_method": collection_method or record.collection_method,
+            },
             error=error,
         )
     assert fields is not None
 
     host_dao.upsert_asset(
-        scope, conn, project_id, record.ip, fields["type"], fields["environment"], fields["notes"]
+        scope, conn, project_id, record.ip, fields["type"], fields["environment"], fields["notes"],
+        collection_method=method,
     )
     audit_dao.record(
         conn,
@@ -1129,7 +1184,12 @@ def update_host(
         object_type="host",
         object_id=record.ip,
         project_id=project_id,
-        detail={"ip": record.ip, "type": fields["type"], "environment": fields["environment"]},
+        detail={
+            "ip": record.ip,
+            "type": fields["type"],
+            "environment": fields["environment"],
+            "collection_method": method,
+        },
         ip=deps.client_ip(request),
     )
     return _redirect(f"{_monitoring_of(project_id)}/hosts/{quote(record.ip)}")
