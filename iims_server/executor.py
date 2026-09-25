@@ -485,7 +485,7 @@ def collect_hosts_for_report(
     slug: str,
     conn: sqlite3.Connection,
     *,
-    collect: "Callable[..., list] | None" = None,
+    collect: "Callable[..., host_collect.DispatchResult] | None" = None,
 ) -> dict:
     """本项目**已启用**主机的最新指标摘 → 报告的主机分区数据。
 
@@ -502,28 +502,30 @@ def collect_hosts_for_report(
     """
     assets = host_dao.list_assets(internal_scope(), conn, slug, only_enabled=True)
     note = ""
+    pending: list[str] = []
     if assets:
-        # 分流：dispatch_collection 只返回 SSH 主机（agent 主机由心跳通道自行采集）。
-        dispatch_result, ssh_hosts = host_collect.dispatch_collection(
-            internal_scope(), conn, slug, [a.ip for a in assets]
+        dispatcher = collect or host_collect.dispatch_collection
+        try:
+            # SSH 部分与手动/定时采集共用同一把锁（`host_metrics` 没有唯一索引兜底）；
+            # 上报模式的主机只是被下发一次请求（不写 `host_metrics`，所以不占锁）。
+            with host_collect.COLLECTION_LOCK:
+                result = dispatcher(
+                    internal_scope(), conn, slug, [asset.ip for asset in assets], kind="manual"
+                )
+            pending = list(result.pending)
+        except host_collect.CredentialUnavailable as exc:
+            note = f"主机指标未采集：{exc}"
+        except Exception as exc:  # noqa: BLE001 —— 主机采集绝不拖垮整轮巡检
+            logger.exception("巡检期间的主机采集失败")
+            note = f"主机指标未采集（采集过程出错）：{exc}"
+    if pending:
+        # 上报模式的主机这一轮**不可能**当场有数据：如实说明，而不是假装采过
+        # （AGENTS.md §4 单向降级：整轮结论不受影响，报告里讲真话）
+        note = f"{note}；" if note else ""
+        note += (
+            f"其中 {len(pending)} 台为上报模式，已下发采集请求（等待主机上报）："
+            "本轮报告不含它们的最新数据"
         )
-        if dispatch_result.kind == "none":
-            note = "没有已启用的主机"
-        elif dispatch_result.kind == "agent":
-            note = "所有主机都走 agent 通道（巡检报告不含主机指标）"
-        else:
-            try:
-                # 与手动/定时采集共用同一把锁（`host_metrics` 没有唯一索引兜底，两路并发会灌重复行）。
-                # 这里**阻塞获取**：一轮巡检的一部分，等它采完。
-                with host_collect.COLLECTION_LOCK:
-                    collector(
-                        internal_scope(), conn, slug, [h.ip for h in ssh_hosts]
-                    )
-            except host_collect.CredentialUnavailable as exc:
-                note = f"主机指标未采集：{exc}"
-            except Exception as exc:  # noqa: BLE001 —— 主机采集绝不拖垮整轮巡检
-                logger.exception("巡检期间的主机采集失败")
-                note = f"主机指标未采集（采集过程出错）：{exc}"
 
     hosts = []
     for asset in assets:

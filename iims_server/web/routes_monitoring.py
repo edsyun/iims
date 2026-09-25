@@ -1621,6 +1621,17 @@ def _collect_page(
     assets = host_dao.list_assets(scope, conn, project.slug, only_enabled=True)
     # 停用台数只为页面上那句"已跳过"提示：让"少了几台"是**说出来的**，而不是让人去数
     skipped = len(host_dao.list_assets(scope, conn, project.slug)) - len(assets)
+    # 上报模式里"已下发、等主机回话"的主机：它们这一轮**不会有 SSH 结果**，
+    # 不说出来就会被看成"点了采集却什么都没发生"。
+    pending = [
+        {
+            "ip": state.ip,
+            "kind": "手动" if state.request_kind == "manual" else "定时",
+            "requested_at": state.request_at,
+            "expires_at": state.request_expires_at,
+        }
+        for state in agent_dao.list_pending(scope, conn, project.slug)
+    ]
     rows = []
     for asset in assets:
         summary = host_dao.get_metrics_summary(scope, conn, project.slug, asset.ip)
@@ -1641,6 +1652,7 @@ def _collect_page(
         rows=rows,
         total=len(rows),
         skipped=skipped,
+        pending=pending,
         credential=_credential_view(scope, conn, project.slug),
         outcomes=outcomes or [],
         selected=selected or [],
@@ -1685,30 +1697,20 @@ def collect_all_hosts_now(
         )
 
     try:
-        # 分流：dispatch_collection 只返回 SSH 主机（agent 主机由心跳通道自行采集）。
-        dispatch_result, ssh_hosts = host_collect.dispatch_collection(
-            scope, conn, project_id, ips
-        )
-        if dispatch_result.kind == "none":
-            return RedirectResponse(
-                f"/projects/{project_id}/monitoring/collect?error=没有已启用的主机",
-                status_code=303,
-            )
-        if dispatch_result.kind == "agent":
-            return RedirectResponse(
-                f"/projects/{project_id}/monitoring/collect?error=所有主机都走 agent 通道（无 SSH 主机）",
-                status_code=303,
-            )
         # 与手动采集/定时采集共用同一把锁（`host_metrics` 没有唯一索引兜底）。
-        # 这里**阻塞获取**：用户点了按钮就该等结果，而不是被静默跳过。
+        # 这里**阻塞获取**：用户点了按钮就该等结果（上报模式的主机是异步的，
+        # 由 dispatch 分流后写进 pending，页面上显示「待上报」）。
         with host_collect.COLLECTION_LOCK:
-            outcomes = host_collect.collect_hosts(scope, conn, project_id, [h.ip for h in ssh_hosts])
+            result = host_collect.dispatch_collection(
+                scope, conn, project_id, ips, kind="manual"
+            )
     except host_collect.CredentialUnavailable as exc:
         return RedirectResponse(
             f"/projects/{project_id}/monitoring/collect?error={quote(str(exc))}",
             status_code=303,
         )
 
+    outcomes = result.outcomes
     ok_hosts = sum(1 for outcome in outcomes if outcome.ok)
     saved = sum(outcome.metrics_saved for outcome in outcomes)
     audit_dao.record(
@@ -1718,13 +1720,19 @@ def collect_all_hosts_now(
         object_type="batch_hosts",
         object_id="",
         project_id=project_id,
-        # 只记计数：**不记**凭据、不记指标原文（与页面上的「立即采集」同口径）
-        detail={"hosts": len(outcomes), "ok_hosts": ok_hosts, "metrics_saved": saved},
+        # 只记计数：**不记**凭据、不记指标原文（与页面上的「立即采集」同口径）。
+        # `hosts` 是"本轮涉及的台数"（同步 + 待上报），pending 单独一个键。
+        detail={
+            "hosts": len(outcomes) + len(result.pending),
+            "ok_hosts": ok_hosts,
+            "metrics_saved": saved,
+            "pending": len(result.pending),
+        },
         ip=deps.client_ip(request),
     )
     return RedirectResponse(
         f"/projects/{project_id}/monitoring/collect?error=&ok={ok_hosts}"
-        f"&short={len(outcomes) - ok_hosts}",
+        f"&short={len(outcomes) - ok_hosts}&pending={len(result.pending)}",
         status_code=303,
     )
 
@@ -1736,19 +1744,26 @@ def collect_page(
     error: str = "",
     ok: str = "",
     short: str = "",
+    pending: str = "",
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
     """手动触发采集的页面（``EDIT_PROJECT``）。
 
     ``error`` 由「主机巡检」一键采集的 303 回跳带回来（凭据缺失/不可用等中文原因）；
-    ``ok`` / ``short`` 是一键采集的计数（显示"采集完成：成功 N 台 · 未能采全 M 台"）。
+    ``ok`` / ``short`` 是一键采集的计数（显示"采集完成：成功 N 台 · 未能采全 M 台"）；
+    ``pending`` 是**上报模式**下发成功的台数（它们要等下一次心跳，不在这次的结果里）。
     """
     project = projects_dao.get(scope, conn, project_id)
     if project is None:
         return _not_found(request)
     message = ""
-    if ok or short:
+    if pending.isdigit() and int(pending) > 0:
+        message = (
+            f"已向 {int(pending)} 台上报模式的主机下发采集请求："
+            "它们会在下一次心跳（最迟 1 分钟）后上报，本页会自动刷新。"
+        )
+    elif ok or short:
         message = f"采集完成：成功 {ok or '0'} 台 · 未能采全 {short or '0'} 台"
     return _collect_page(request, conn, scope, project, error=error, message=message)
 
@@ -1782,30 +1797,21 @@ def run_collect(
             request, conn, scope, project, error="请至少选择一台主机", selected=[]
         )
 
-    # 分流：dispatch_collection 只返回 SSH 主机（agent 主机由心跳通道自行采集）。
-    dispatch_result, ssh_hosts = host_collect.dispatch_collection(
-        scope, conn, project_id, selected
-    )
-    if dispatch_result.kind == "none":
-        return _collect_page(
-            request, conn, scope, project, error="没有已启用的主机", selected=selected
-        )
-    if dispatch_result.kind == "agent":
-        return _collect_page(
-            request, conn, scope, project, error="所有主机都走 agent 通道（无 SSH 主机）", selected=selected
-        )
-
     try:
         # 与定时采集共用一把锁：两路同时写 `host_metrics` 会灌重复行（该表没有唯一索引）。
-        # 手动路径**阻塞获取**——用户点了「立即采集」就该等到结果，而不是被静默跳过。
+        # 手动路径**阻塞获取**——用户点了「立即采集」就该等到结果（上报模式的主机是异步的，
+        # 由 dispatch 分流后写进 pending，页面上显示「待上报」）。
         with host_collect.COLLECTION_LOCK:
-            outcomes = host_collect.collect_hosts(scope, conn, project_id, [h.ip for h in ssh_hosts])
+            result = host_collect.dispatch_collection(
+                scope, conn, project_id, selected, kind="manual"
+            )
     except host_collect.CredentialUnavailable as exc:
         # 200 重渲染（不是 303）：没有跳转目标语义，用户要就地看到"该去配凭据"
         return _collect_page(
             request, conn, scope, project, error=str(exc), selected=selected
         )
 
+    outcomes = result.outcomes
     saved = sum(outcome.metrics_saved for outcome in outcomes)
     ok_hosts = sum(1 for outcome in outcomes if outcome.ok)
     audit_dao.record(
@@ -1815,11 +1821,13 @@ def run_collect(
         object_type="host",
         object_id="",
         project_id=project_id,
-        # 只记计数与状态：**不记**凭据、不记指标原文
+        # 只记计数与状态：**不记**凭据、不记指标原文。
+        # `hosts` 是本轮涉及的台数（同步 + 待上报），pending 单独一个键。
         detail={
-            "hosts": len(outcomes),
+            "hosts": len(outcomes) + len(result.pending),
             "ok_hosts": ok_hosts,
             "metrics_saved": saved,
+            "pending": len(result.pending),
         },
         ip=deps.client_ip(request),
     )

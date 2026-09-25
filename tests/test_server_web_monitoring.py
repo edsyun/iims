@@ -2887,3 +2887,47 @@ def test_agent_token_actions_are_audited_without_the_secret(
     conn.close()
     assert row is not None
     assert "iims_agent_" not in (row["detail_json"] or "")  # 审计里绝不放令牌明文
+
+
+# ---------- Task 13：采集页「待上报」与项目页摘要 ----------
+
+
+def test_collect_page_shows_pending_hosts_and_auto_refreshes(
+    server_client, server_admin, world, login
+):
+    """有待上报的主机 ⇒ 列出来 + 自动刷新；清空后**不再**刷新（免得白跳）。"""
+    _login(server_client, login)
+    slug = world["slug"]
+    conn = db.connect(paths.db_file())
+    agent_collect.generate_token(all_scope(), conn, slug, _IP)
+    agent_collect.issue_requests(all_scope(), conn, slug, [_IP], kind="manual")
+    conn.close()
+
+    page = server_client.get(f"/projects/{slug}/monitoring/collect")
+    assert page.status_code == 200
+    assert "待上报" in page.text
+    assert 'http-equiv="refresh"' in page.text  # 有待上报 ⇒ 自动刷新
+
+    # 没有待上报时不刷新（否则每次打开页面都自己跳一下）
+    conn = db.connect(paths.db_file())
+    agent_dao.finish_report(
+        all_scope(), conn, slug, _IP,
+        request_id=agent_dao.get_agent(all_scope(), conn, slug, _IP).request_id,
+        metrics=[("cpu_cores", 1.0, None)], error="",
+    )
+    conn.close()
+    page = server_client.get(f"/projects/{slug}/monitoring/collect")
+    assert 'http-equiv="refresh"' not in page.text
+
+
+def test_project_page_counts_pending_agent_hosts(server_client, server_admin, world, login):
+    """项目页摘要要说清"有几台已下发、在等主机回话"，免得被看成没采。"""
+    _login(server_client, login)
+    slug = world["slug"]
+    conn = db.connect(paths.db_file())
+    agent_collect.generate_token(all_scope(), conn, slug, _IP)
+    agent_collect.issue_requests(all_scope(), conn, slug, [_IP], kind="manual")
+    conn.close()
+    page = server_client.get(f"/projects/{slug}")
+    assert page.status_code == 200
+    assert "待上报 1 台" in page.text

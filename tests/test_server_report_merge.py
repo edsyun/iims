@@ -1113,6 +1113,7 @@ def test_collect_hosts_does_not_persist_derived_verdict(host_db):
 
     落库会让"落盘那份"与"从 DB 重建那份"有分叉风险（后者要从旧快照里读一个派生字段）。
     """
+    from iims_server import host_collect
     from iims_server.executor import collect_hosts_for_report
 
     conn, project = host_db
@@ -1127,7 +1128,9 @@ def test_collect_hosts_does_not_persist_derived_verdict(host_db):
 
     # `collect=` 传**假实现**：这条用例绝不去连真 SSH（AGENTS.md §2 第 2 条）。摘本来就来自
     # `host_metrics`（`get_metrics_summary`），与本次采集无关。
-    hosts = collect_hosts_for_report(project.slug, conn, collect=lambda *a, **k: [])
+    hosts = collect_hosts_for_report(
+        project.slug, conn, collect=lambda *a, **k: host_collect.DispatchResult([], [])
+    )
 
     assert [h["ip"] for h in hosts["hosts"]] == ["10.0.0.1"]
     assert "over_threshold" not in hosts["hosts"][0]

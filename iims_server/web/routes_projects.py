@@ -35,6 +35,7 @@ from iims.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_v
 
 from .. import rbac, secretstore
 from ..dao import audit as audit_dao
+from ..dao import host_agent as agent_dao
 from ..dao import host_monitor as host_dao
 from ..dao import instances as instances_dao
 from ..dao import projects as projects_dao
@@ -190,6 +191,8 @@ def _detail_page(
         # 主机监控（S5）的入口计数：主机清单的唯一权威是 SQLite 的 host_assets
         # （不读任何 hosts.json），所以这里与 targets/instances 同源。
         hosts=len(host_dao.list_assets(scope, conn, project.slug)),
+        # 上报模式主机里"已下发、等主机回话"的台数（页面摘要上说出来，免得看成没采）
+        pending_hosts=len(agent_dao.list_pending(scope, conn, project.slug)),
         webhook_set=webhook_set,
         webhook_reason=webhook_reason,
         can_edit=rbac.can(

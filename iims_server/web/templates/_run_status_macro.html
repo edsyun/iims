@@ -56,7 +56,7 @@
 {# 主机巡检卡片：与上面两张巡检卡片同构，但数据源不是 `inspection_run` 而是 `host_metrics`
    （主机采集是同步编排、没有轮次表；摘要口径见 `routes_projects._host_collect_summary`）。
    `csrf_token` 同样**必须显式传参**——导入的宏看不到调用方上下文。 #}
-{% macro host_card(detail_href, summary, run, can_collect, csrf_token) %}
+{% macro host_card(detail_href, summary, run, can_collect, csrf_token, pending=0) %}
 <section class="card">
   <h2>主机巡检</h2>
   <p class="muted">
@@ -84,6 +84,10 @@
   </p>
   {% else %}
   <p class="muted">该项目还没有已启用的主机。</p>
+  {% endif %}
+
+  {% if pending %}
+  <p class="warn-text">待上报 {{ pending }} 台：已下发采集请求，等主机下一次心跳（最迟 1 分钟）送回来。</p>
   {% endif %}
 </section>
 {% endmacro %}
