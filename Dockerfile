@@ -33,7 +33,7 @@
 # 后续构建：缓存命中后只需几秒即可构建完成。
 
 # ===== 阶段 1：装包（builder）=====
-FROM python:3.11-slim AS builder
+FROM swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/python:3.11-slim AS builder
 
 # apt 源换阿里云（避免默认源在某些网络下超时）
 RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
