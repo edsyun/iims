@@ -1490,6 +1490,11 @@ def test_issue_requests_skips_hosts_without_a_token_or_disabled(server_conn, wor
 
 def test_accept_report_parses_with_the_ssh_parser_and_stores_metrics(server_conn, world):
     assert agent_collect.parse_metric_output is parse_metric_output  # 口径唯一
+    # 包级重导出也要真的指向同一个函数（Task 2 的用例只调了模块属性，"从 __all__ 里被删掉"
+    # 这件事它抓不到；这里补齐）
+    from iims_server.collector import parse_metric_output as packaged
+
+    assert packaged is parse_metric_output
     issued = agent_collect.generate_token(all_scope(), server_conn, world, "10.0.0.9", now=_NOW)
     identity = agent_collect.authenticate(server_conn, issued.token)
     agent_collect.issue_requests(all_scope(), server_conn, world, ["10.0.0.9"], kind="manual", now=_NOW)
@@ -1757,8 +1762,16 @@ def accept_report(
             # 同一次上报里的重复指标行：只认第一条（否则一轮就灌两行）
             continue
         seen.add(item.name)
-            results.append(
-            parse_metric_output(identity.ip, specs[item.name], item.stdout, item.stderr, item.exit_code)
+            # **关键字传参**：`stdout` / `stderr` 顺序传反是**静默错误**（对 allow_empty 的文本指标
+        # 会得到"成功但空值"，告警清单被悄悄丢掉），而线协议数据类的字段序恰好与解析函数不同。
+        results.append(
+            parse_metric_output(
+                identity.ip,
+                specs[item.name],
+                stdout=item.stdout,
+                stderr=item.stderr,
+                exit_code=item.exit_code,
+            )
         )
     for spec in COLLECTION_COMMANDS:
         if spec.name not in seen:
@@ -3671,10 +3684,10 @@ git commit -m "feat(web): 采集页待上报列表与自动刷新、项目页待
 
 - [ ] **Step 2: 文档同步（逐条照写）**
 
-1. `docs/dev/architecture.md`：模块清单加 `agent_protocol.py` / `agent_collect.py` / `dao/host_agent.py` / `web/routes_agent.py` / `agent_scripts/`；路由表加 3 条 `/api/agent/*` 与 2 条令牌写路由；加一句铁律：**"按采集方式分流只在 `host_collect.dispatch_collection` 一处"**、**"`/api/agent/*` 是唯一不调 `check_csrf` 的写路由（它没有 cookie 会话）"**。
+1. `docs/dev/architecture.md`：模块清单加 `agent_protocol.py` / `agent_collect.py` / `dao/host_agent.py` / `web/routes_agent.py` / `agent_scripts/`；路由表加 3 条 `/api/agent/*` 与 2 条令牌写路由；加三句铁律：**"按采集方式分流只在 `host_collect.dispatch_collection` 一处"**、**"`/api/agent/*` 是唯一不调 `check_csrf` 的写路由（它没有 cookie 会话）"**、**"`COLLECTION_COMMANDS` 是指标清单的唯一权威，`parse_metric_output` 是输出解析的唯一权威（两条通道共用，谁都不许另写一份 float / 空输出判定）"**。第 105 行那句"`collector/ssh_collector.py` … `COLLECTION_COMMANDS` 是**指标清单的唯一权威**"要一起补上后半句——函数住在叫 *ssh* 的模块里，后人先读到的就是这一行。
 2. `docs/dev/server-ops.md`：新增「主机上报（agent）」小节 —— 安装（一行命令）/ 自检成功与失败的输出 / 卸载（`iims-agent.sh --uninstall`）/ 令牌轮换（重新生成即作废旧令牌）/ 文件位置（`/etc/iims-agent/agent.conf` 0600、`/usr/local/bin/iims-agent.sh`、timer 或 `/etc/cron.d/iims-agent`）/ 日志（`journalctl -t iims-agent` 或 `/var/log/messages`）/ 自签证书用 `IIMS_CACERT=` 写进配置（**不要** `-k`）/ nginx 需允许 ≥1 MiB 请求体 / **shell history 暴露面**与"用 `read -s` 交互粘贴"的替代做法。
 3. `docs/dev/pitfalls.md`：四条新坑 —— ① `base64` 默认 76 列折行，主机侧必须 `tr -d '\n'`；② 令牌一旦 `export` 就会被被采集的命令看到（`sed` 读成非导出变量）；③ 令牌明文只在生成那一次出现，刷新结果页会**重新生成并作废旧令牌**；④ `host_metrics` **没有唯一索引**，幂等只能靠 `request_id` 一次性消费（`finish_report` 的条件 UPDATE 是承重的）。
-4. `AGENTS.md` §3 模块清单补一句（`agent_collect.py` / `agent_protocol.py` / `routes_agent.py` / `agent_scripts/`），§4 补一段：**两种采集方式（SSH 默认 / agent 上报）**、分流唯一入口、令牌只存 sha256、`/api/agent/*` 不认 cookie、上报数据同表同形状。
+4. `AGENTS.md` §3 模块清单补一句（`agent_collect.py` / `agent_protocol.py` / `routes_agent.py` / `agent_scripts/`），§4 补一段：**两种采集方式（SSH 默认 / agent 上报）**、分流唯一入口、令牌只存 sha256、`/api/agent/*` 不认 cookie、上报数据同表同形状，并点名 **`parse_metric_output` 是两条通道共用的唯一解析口径**（不要只写"同表同形状"）。
 5. 设计文档（`docs/superpowers/specs/2026-09-25-host-agent-push-collection-design.md`）**逐条对齐实现期的改名**：
    - §6.4/§10：`iims_server/agent/` → **`iims_server/agent_scripts/`**（避免与 `agent_collect.py` 混淆）；
    - §6/§10：补一行 **`iims_server/agent_protocol.py`**（线协议编解码，纯函数）；
