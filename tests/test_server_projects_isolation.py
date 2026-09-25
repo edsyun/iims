@@ -582,6 +582,8 @@ _EXPECTED_WRITE_PATHS = frozenset(
         "/projects/{project_id}/monitoring/hosts/{ip}/delete",
         # S5+：主机级凭据覆盖（保存 / 清除是**同一条**路由的两个 action）。
         "/projects/{project_id}/monitoring/hosts/{ip}/credential",
+        # 主机上报（agent）：生成 / 吊销令牌是**同一条**路由的两个 action。
+        "/projects/{project_id}/monitoring/hosts/{ip}/agent-token",
         "/projects/{project_id}/monitoring/collect",
         # S3+：项目页「主机巡检」的一键采集（全部已启用主机）。
         "/projects/{project_id}/monitoring/collect-all",
@@ -686,6 +688,8 @@ def _form_for(path: str, world: dict) -> dict:
         "/projects/{project_id}/monitoring/hosts/{ip}/credential": {
             "action": "save", "username": "evil", "password": "evil-ssh-pw", "key_path": "",
         },
+        # 上报令牌（agent）：越权者提交一个"看起来会成功"的生成表单（应当 404）。
+        "/projects/{project_id}/monitoring/hosts/{ip}/agent-token": {"action": "generate"},
         "/projects/{project_id}/monitoring/collect": {"ip": ["10.0.0.9"]},
         # 一键采集不挑主机（全量），没有表单字段。
         "/projects/{project_id}/monitoring/collect-all": {},

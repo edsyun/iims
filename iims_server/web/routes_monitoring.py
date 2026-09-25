@@ -74,6 +74,10 @@ from .rendering import render
 #: `routes_inspection` 里）——监控报告不另写一份 CSP，否则两处的安全策略迟早漂移。
 #: 读审计同理复用 `audit_report_read`（`action` 是常量字符串，见该函数的 docstring）。
 from .routes_inspection import audit_report_read, inline_report_headers
+#: 服务端**对外地址**的口径只有一份（`routes_agent._server_base_url`：优先部署级
+#: `IIMS_BASE_URL`，否则本次请求的 scheme+host）。这里再写一份的话，安装命令里的地址
+#: 与安装脚本内嵌的地址会在 nginx 反代场景下各说各话。
+from .routes_agent import _server_base_url
 
 #: `schedule_view` 是**跨模块共用**的（项目页的「定时巡检」卡片直接用同一份计算），
 #: 所以它进 `__all__`——与 `routes_bundle.imported_summary` 同款处理。
@@ -114,6 +118,9 @@ _CREDENTIAL_ACTIONS = {"save", "clear"}
 #: 猜成 ssh 会让用户以为"切到上报了"却什么都没发生（与 `_BATCH_ACTIONS` 同样的口径）。
 COLLECTION_METHODS = {"ssh": "SSH（服务端主动采集）", "agent": "上报（主机侧 agent）"}
 
+#: 令牌卡片的动作闭集（一个 POST 的两个 submit 按钮）。未知值一律报错，不猜。
+_AGENT_TOKEN_ACTIONS = {"generate", "revoke"}
+
 
 def _validated_collection_method(value: str, current: str) -> str:
     """表单来的采集方式 → 落库值；空串 = 不改（与 `upsert_asset(collection_method=None)` 对齐）。"""
@@ -123,6 +130,7 @@ def _validated_collection_method(value: str, current: str) -> str:
     if value not in COLLECTION_METHODS:
         raise ValueError("采集方式不合法（只支持 SSH / 上报）")
     return value
+
 
 #: 容量类指标的展示小数位（数据层存的是精确浮点，展示才收口）。
 _CAPACITY_DECIMALS = {"disk_capacity_tb": 2, "memory_capacity_gb": 1}
@@ -605,6 +613,34 @@ def _agent_row_view(state) -> dict[str, Any]:
         "configured": True,
         "pending": state.pending,
         "last_report": state.last_report_at,
+        "stale": agent_collect.is_stale(state),
+    }
+
+
+def _agent_view(
+    scope: Scope, conn: sqlite3.Connection, project_id: str, ip: str
+) -> dict[str, Any]:
+    """令牌卡片的三态视图（**绝不含明文令牌**：它只存在于"刚生成"的那一次响应里）。
+
+    与 :func:`_agent_row_view` 的 ``configured`` 判据必须一致（**哈希非空**，不是"行是否存在"）：
+    两个视图各判一次，判据一漂移就会出现"列表说已生成、详情说没生成"。
+    """
+    state = agent_dao.get_agent(scope, conn, project_id, ip)
+    if state is None or not state.token_hash:
+        return {
+            "configured": False, "created_at": "", "used_at": "", "version": "",
+            "last_heartbeat": "", "last_report": "", "last_error": "", "pending": False,
+            "stale": False,
+        }
+    return {
+        "configured": True,
+        "created_at": state.token_created_at,
+        "used_at": state.token_used_at,
+        "version": state.agent_version,
+        "last_heartbeat": state.last_heartbeat_at,
+        "last_report": state.last_report_at,
+        "last_error": state.last_error,
+        "pending": state.pending,
         "stale": agent_collect.is_stale(state),
     }
 
@@ -1345,6 +1381,75 @@ def save_host_credential(
 
 
 @router.post(
+    "/projects/{project_id}/monitoring/hosts/{ip}/agent-token", dependencies=_REQUIRE_EDIT
+)
+def manage_agent_token(
+    request: Request,
+    project_id: str,
+    ip: str,
+    action: str = Form("generate"),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """生成 / 吊销本机的上报令牌（``EDIT_PROJECT``）。
+
+    ``generate``：**当场 200 渲染**详情页并把一行安装命令显示出来（**不 303**——重定向会丢明文；
+    令牌在服务端只留 sha256，没有任何"再取出来"的路径）。刷新结果页会**重新提交**并生成**新**
+    令牌、作废旧令牌，按钮文案已提示这一点。
+
+    ``revoke``：清哈希并把采集方式切回 ssh（同一事务，见 DAO）。
+
+    审计只记结构事实与动作：**绝不记令牌明文**。
+    """
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+    asset = host_dao.get_asset(scope, conn, project_id, ip)
+    if asset is None:
+        return _not_found(request)
+    if action not in _AGENT_TOKEN_ACTIONS:
+        return _host_detail_response(
+            request, conn, scope, project, asset, error="未知的令牌操作（只支持生成 / 吊销）"
+        )
+
+    if action == "revoke":
+        removed = agent_collect.revoke_token(scope, conn, project_id, ip)
+        audit_dao.record(
+            conn,
+            action="revoke_host_agent_token",
+            user_id=user.id,
+            object_type="host_agent",
+            object_id=ip,
+            project_id=project_id,
+            detail={"ip": ip, "removed": removed},
+            ip=deps.client_ip(request),
+        )
+        return _redirect(f"{_monitoring_of(project_id)}/hosts/{quote(ip)}")
+
+    issued = agent_collect.generate_token(scope, conn, project_id, ip)
+    audit_dao.record(
+        conn,
+        action="generate_host_agent_token",
+        user_id=user.id,
+        object_type="host_agent",
+        object_id=ip,
+        project_id=project_id,
+        # 只记"这台机器生成过令牌"这个事实；明文与哈希都不放
+        detail={"ip": ip},
+        ip=deps.client_ip(request),
+    )
+    base = _server_base_url(request)
+    command = (
+        f"curl -fsSL {base}/api/agent/install.sh"
+        f" -H 'Authorization: Bearer {issued.token}' | sudo sh"
+    )
+    return _host_detail_response(request, conn, scope, project, asset, agent_command=command)
+
+
+@router.post(
     "/projects/{project_id}/monitoring/hosts/{ip}/delete", dependencies=_REQUIRE_EDIT
 )
 def delete_host(
@@ -1799,11 +1904,15 @@ def _host_detail_response(
     error: str = "",
     days: int = 7,
     page: int = 1,
+    agent_command: str = "",
 ):
     """详情页上下文的**唯一**构造点：GET 与"凭据表单校验失败 200 重渲染"共用。
 
     ⚠️ 这是普通函数、**不是路由**：``@router.get`` 必须留在下面 `host_detail_page` 上。
     复制一份装饰器会产出两条同路径的 GET 路由，后注册的那条永远不命中，路由清单守卫会红。
+
+    ``agent_command`` 由**调用方**算好传进来（只有"刚生成令牌"那一次才有值）：
+    在这里拼会让它变成"每次渲染都有的东西"，而明文令牌除了那一刻**无处可取**。
     """
     snapshots = _snapshots(scope, conn, project.slug, asset.ip, days)
     pages = max(1, -(-len(snapshots) // HISTORY_PAGE_SIZE))
@@ -1817,6 +1926,8 @@ def _host_detail_response(
         "host_detail.html",
         active="projects",
         project=project,
+        agent=_agent_view(scope, conn, project.slug, asset.ip),
+        agent_command=agent_command,
         asset={
             "ip": asset.ip,
             "type": asset.type,

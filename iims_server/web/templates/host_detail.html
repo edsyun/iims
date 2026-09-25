@@ -93,6 +93,48 @@
 </section>
 
 <section class="card">
+  <h2>主机上报（Agent）</h2>
+  {# 令牌明文只在「刚生成」的那一次响应里有（`agent_command` 非空）；本卡片此后只显示结构事实。 #}
+  {% if agent.configured %}
+  <p>令牌：<span class="ok-text">已生成</span>
+    · 生成于 {{ agent.created_at | format_datetime }}
+    · 最近使用 {{ agent.used_at | format_datetime }}
+    {% if agent.version %}· agent 版本 <span class="mono">{{ agent.version }}</span>{% endif %}</p>
+  <p class="muted">最近心跳 {{ agent.last_heartbeat | format_datetime }}
+    · 最近上报 {% if agent.last_report %}{{ agent.last_report | format_datetime }}{% else %}从未{% endif %}
+    {% if agent.stale %}<span class="warn-text">（已逾期未上报）</span>{% endif %}</p>
+  {% if agent.pending %}<p class="warn-text">已下发采集请求，等待主机上报（最迟 1 分钟）。</p>{% endif %}
+  {% if agent.last_error %}<div class="alert error">最近一次上报有问题：{{ agent.last_error }}</div>{% endif %}
+  {% else %}
+  <p class="muted">这台主机还没有上报令牌：生成后把安装命令拿到主机上执行，
+    该主机就会改成「上报」模式（服务端不再 SSH 连接它）。</p>
+  {% endif %}
+
+  {% if agent_command %}
+  <div class="alert">
+    <p><strong>请立刻复制这行命令到主机上执行</strong>（刷新后不再显示；忘了就点「重新生成」）：</p>
+    <pre class="mono">{{ agent_command }}</pre>
+  </div>
+  {% endif %}
+
+  {% if can_edit %}
+  <form method="post" action="/projects/{{ project.slug }}/monitoring/hosts/{{ asset.ip }}/agent-token"
+        class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% if agent.configured %}
+    <button type="submit" name="action" value="generate" class="btn">重新生成（会作废旧令牌）</button>
+    <button type="submit" name="action" value="revoke" class="btn">吊销令牌并切回 SSH</button>
+    {% else %}
+    <button type="submit" name="action" value="generate" class="btn primary">生成上报令牌</button>
+    {% endif %}
+  </form>
+  <p class="muted">上报模式适合服务端 SSH 不到的主机：主机侧 agent 每分钟心跳领指令、
+    自己跑命令并把原始输出回传，数据与 SSH 采集落在同一张表里，报告与页面口径不变。
+    生成令牌会把该主机切到「上报」；吊销则切回 SSH（历史指标都保留）。</p>
+  {% endif %}
+</section>
+
+<section class="card">
   <h2>当前指标</h2>
   {% if has_metrics %}
   <table class="table">

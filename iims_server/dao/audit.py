@@ -103,6 +103,11 @@ ACTION_LABELS: dict[str, str] = {
     # S5+：主机级 SSH 凭据覆盖。`detail` 只放用户名与两个"是否变化"的布尔，
     # **绝不放**密码、密文、私钥路径。
     "set_host_credential_override": "设置主机级 SSH 凭据",
+    # 主机主动上报（agent）通道的令牌管理（`routes_monitoring.py::manage_agent_token`）。
+    # `detail` 只记 ip 与 `removed`：**明文与 sha256 都不放**——服务端本来就取不回明文，
+    # 记哈希则等于把"哪个令牌是真的"写进审计，没有必要。
+    "generate_host_agent_token": "生成主机上报令牌",
+    "revoke_host_agent_token": "吊销主机上报令牌",
     # S3 巡检执行器（`iims_server/executor.py`）。两条都带 `project_id` ⇒ 必须同时有
     # `user_id` 与 `ip`（`test_server_audit_secrets.py` 的口径 2）。
     # ⚠️ `executor.py` 里的 `action=` 必须是**字面量**：`test_server_audit_labels.py`

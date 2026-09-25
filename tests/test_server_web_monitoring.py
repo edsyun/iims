@@ -31,6 +31,7 @@ from iims_server.collector.ssh_collector import (  # noqa: E402
     COLLECTION_COMMANDS,
     HOST_DISK_WARN_PERCENT,
 )
+from iims_server.dao import host_agent as agent_dao  # noqa: E402
 from iims_server.dao import host_monitor as host_dao  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
@@ -2816,3 +2817,73 @@ def test_host_form_rejects_an_unknown_collection_method(server_client, server_ad
     conn = db.connect(paths.db_file())
     assert host_dao.get_asset(all_scope(), conn, slug, _IP).collection_method == "ssh"
     conn.close()
+
+
+# ---------- Task 12：详情页令牌卡片（生成 / 一次性显示 / 吊销）----------
+
+
+def test_generate_token_shows_the_command_once_and_stores_only_the_hash(
+    server_client, server_admin, world, login
+):
+    """生成令牌：**当场**显示安装命令（明文只此一次），库里只留 sha256。"""
+    _login(server_client, login)
+    slug = world["slug"]
+    response = server_client.post(
+        f"/projects/{slug}/monitoring/hosts/{_IP}/agent-token",
+        data={"action": "generate", "csrf_token": _csrf(server_client, slug)},
+    )
+    assert response.status_code == 200
+    assert "/api/agent/install.sh" in response.text
+    conn = db.connect(paths.db_file())
+    state = agent_dao.get_agent(all_scope(), conn, slug, _IP)
+    conn.close()
+    assert state.token_hash and len(state.token_hash) == 64
+    assert state.token_hash not in response.text  # 页面显示的是明文，不是哈希
+
+    # 再 GET 一次详情页：**明文不可再见**（只显示"已生成"）
+    again = server_client.get(f"/projects/{slug}/monitoring/hosts/{_IP}")
+    assert "/api/agent/install.sh" not in again.text
+    assert "已生成" in again.text
+    # 生成令牌同时把采集方式切到 agent（避免"装了 agent 却还在走 SSH"）
+    conn = db.connect(paths.db_file())
+    assert host_dao.get_asset(all_scope(), conn, slug, _IP).collection_method == "agent"
+    conn.close()
+
+
+def test_revoke_token_invalidates_and_returns_to_ssh(server_client, server_admin, world, login):
+    """吊销令牌：哈希清空 + 采集方式切回 ssh（同一事务）。"""
+    _login(server_client, login)
+    slug = world["slug"]
+    server_client.post(
+        f"/projects/{slug}/monitoring/hosts/{_IP}/agent-token",
+        data={"action": "generate", "csrf_token": _csrf(server_client, slug)},
+    )
+    response = server_client.post(
+        f"/projects/{slug}/monitoring/hosts/{_IP}/agent-token",
+        data={"action": "revoke", "csrf_token": _csrf(server_client, slug)},
+    )
+    assert response.status_code == 200
+    conn = db.connect(paths.db_file())
+    assert agent_dao.get_agent(all_scope(), conn, slug, _IP).token_hash == ""
+    assert host_dao.get_asset(all_scope(), conn, slug, _IP).collection_method == "ssh"
+    conn.close()
+
+
+def test_agent_token_actions_are_audited_without_the_secret(
+    server_client, server_admin, world, login
+):
+    """审计只记"生成过令牌"这个事实：明文一个字都不许进审计。"""
+    _login(server_client, login)
+    slug = world["slug"]
+    server_client.post(
+        f"/projects/{slug}/monitoring/hosts/{_IP}/agent-token",
+        data={"action": "generate", "csrf_token": _csrf(server_client, slug)},
+    )
+    conn = db.connect(paths.db_file())
+    row = conn.execute(
+        "SELECT action, detail_json FROM audit_log"
+        " WHERE action = 'generate_host_agent_token'"
+    ).fetchone()
+    conn.close()
+    assert row is not None
+    assert "iims_agent_" not in (row["detail_json"] or "")  # 审计里绝不放令牌明文
