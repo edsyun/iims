@@ -36,6 +36,7 @@ from .routes_instances import router as instances_router
 from .routes_monitoring import router as monitoring_router
 from .routes_projects import router as projects_router
 from .routes_targets import router as targets_router
+from .routes_agent import router as agent_router
 
 __all__ = ["create_app", "STATIC_DIR"]
 
@@ -158,6 +159,9 @@ def create_app(*, master_key: bytes, cookie_secure: bool = True) -> FastAPI:
     # 数据库结构对比工具（只读）：`/projects/{project_id}/db-tools…` 比
     # `/projects/{project_id}` 多一段、不与任何通配冲突，注册顺序无关紧要。
     app.include_router(db_tools_router)
+    # 主机上报通道（`/api/agent/*`）：令牌鉴权的机器接口，与所有页面/会话路由互不干扰，
+    # 所以注册顺序无关紧要（放在最后只为保持"先页面后机器接口"的阅读顺序）。
+    app.include_router(agent_router)
 
     # ---------- 异常 → 响应（集中一处，避免每个路由都写一遍） ----------
 

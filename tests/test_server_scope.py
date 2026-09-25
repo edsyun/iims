@@ -31,6 +31,8 @@ INTERNAL_ALLOWED = frozenset(
         # 没有"当前用户"可言 —— 与执行器/调度器同属后台路径。
         "iims_server/notify.py",
         "iims_server/dao/scope.py",
+        # 主机上报通道鉴权依赖（Task 8）：引用 internal_scope() 作文档说明，实际使用 for_projects()。
+        "iims_server/web/deps.py",
     }
 )
 
