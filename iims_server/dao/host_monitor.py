@@ -50,6 +50,7 @@ __all__ = [
     "import_assets",
     "set_enabled_many",
     "insert_metrics",
+    "insert_metrics_rows",
     "list_metrics",
     "get_metrics_summary",
     "latest_collected_at",
@@ -480,6 +481,40 @@ def set_enabled_many(
 
 # ---------- 指标表操作 ----------
 
+
+def insert_metrics_rows(
+    conn: sqlite3.Connection,
+    project_id: str,
+    ip: str,
+    metrics: Sequence[tuple[str, float | None, str | None]],
+    ts: str,
+) -> None:
+    """**不做 scope 校验、不开事务**的裸插入（调用方必须已经在事务里）。
+
+    只为跨模块复用而公开：``insert_metrics``（自带事务）与
+    ``dao/host_agent.finish_report``（**必须与"消费待采请求"同一个事务**）共用同一段 SQL。
+    抄第二份的话，"自动补资产行"这条语义迟早只在一个调用点成立。
+    """
+    conn.execute(
+        "INSERT INTO host_assets (scope, ip, type, environment, notes, updated_at)"
+        " VALUES (?, ?, '未知', '未知', '', ?)"
+        " ON CONFLICT(scope, ip) DO NOTHING",
+        (project_id, ip, ts),
+    )
+    metrics = list(metrics)
+    if not metrics:
+        return
+    placeholders = ",".join(["(?, ?, ?, ?, ?, ?)"] * len(metrics))
+    values: list[object] = []
+    for metric_name, value, text_value in metrics:
+        values.extend([project_id, ip, metric_name, value, text_value, ts])
+    conn.execute(
+        "INSERT INTO host_metrics (scope, ip, metric, value, text_value, collected_at)"
+        f" VALUES {placeholders}",
+        values,
+    )
+
+
 def insert_metrics(
     scope: Scope,
     conn: sqlite3.Connection,
@@ -507,28 +542,10 @@ def insert_metrics(
     """
     scope.require(project_id)
     ts = _ts(now)
-    metrics = list(metrics)
 
     with db.transaction(conn):
         _require_project(conn, project_id)
-        conn.execute(
-            "INSERT INTO host_assets (scope, ip, type, environment, notes, updated_at)"
-            " VALUES (?, ?, '未知', '未知', '', ?)"
-            " ON CONFLICT(scope, ip) DO NOTHING",
-            (project_id, ip, ts),
-        )
-
-        if metrics:
-            # 每条 6 个占位符，多行 VALUES 的括号不能省
-            placeholders = ",".join(["(?, ?, ?, ?, ?, ?)"] * len(metrics))
-            values: list[object] = []
-            for metric_name, value, text_value in metrics:
-                values.extend([project_id, ip, metric_name, value, text_value, ts])
-            conn.execute(
-                "INSERT INTO host_metrics (scope, ip, metric, value, text_value, collected_at)"
-                f" VALUES {placeholders}",
-                values,
-            )
+        insert_metrics_rows(conn, project_id, ip, metrics, ts)
 
     return len(metrics)
 
