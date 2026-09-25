@@ -17,7 +17,7 @@
 | --- | --- |
 | 采集 = 服务端 **SSH 拉取**：`paramiko` 连上去跑 14 条命令 | `iims_server/collector/ssh_collector.py` |
 | 14 个指标的**唯一定义处**是 `COLLECTION_COMMANDS`（`MetricSpec`: name/label/command/is_numeric/scale/allow_empty） | 同上 `:104-214` |
-| 输出解析与成败判定在 `_collect_one_metric`（退出码为准；stderr 非空但退出码 0 ≠ 失败；单位换算在 Python 侧 `scale`） | 同上 `:310-333`；**测试零引用**，可安全改为公开名 |
+| 输出解析与成败判定集中在一个函数里（退出码为准；stderr 非空但退出码 0 ≠ 失败；单位换算在 Python 侧 `scale`） | 同上；原名 `_collect_one_metric`，**已按本设计 §6.1 公开为 `parse_metric_output` 并导出**（`collector/__init__.py`） |
 | 编排层 `collect_hosts(scope, conn, project_id, ips, *, master_key, now, collector, **kw) -> list[HostCollectOutcome]` | `iims_server/host_collect.py:184` |
 | 手动与定时采集**共用** `host_collect.COLLECTION_LOCK`（`host_metrics` 无唯一索引兜底） | `host_collect.py:62` |
 | `collect_hosts` 的调用点 = **3 处（4 个位置）**：采集页两个写路由（一键采集 / 表单批量）、调度器 `run_due`、巡检 `collect_hosts_for_report` | `web/routes_monitoring.py:1526,1610`、`scheduler.py:155`、`executor.py:506` |
