@@ -163,6 +163,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_host_agent_token
 """
 ```
 
+> 实施补记（`9ac6d28`）：落地时给 `host_agent` 的每一列补回了设计 §3 的行内中文注释（`--` 注释，DDL 语义未变），
+> 并把块首注释改成与 v9–v11 一致的 `#: v12：…` 形态。契约护栏另补了三条：索引的 `unique == 1` 与部分谓词、
+> 外键 CASCADE、以及"老库既有行真的拿到 `'ssh'`"的行级断言。
+
 在 `MIGRATIONS` 元组末尾追加：
 
 ```python

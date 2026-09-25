@@ -303,7 +303,9 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "idx_session_expires", "idx_membership_project",
         "idx_metrics_scope_ip_time", "idx_inspection_run_project",
         "idx_item_result_run",
-        # v12：令牌 → 主机的查找路径（唯一），兼作"同一令牌不绑两台机器"的护栏
+        # v12：令牌的**写约束**（同一令牌不绑两台机器）。注意它是**部分**唯一索引：
+        # SQLite 不认为 `token_hash = ?` 蕴含 `token_hash <> ''`，所以只有查询里带上
+        # `AND token_hash <> ''`（见 `dao/host_agent.find_by_token_hash`）才会被当查找路径用。
         "idx_host_agent_token",
     }
     # 列集合比表集合更容易被漏掉：`ALTER TABLE … ADD COLUMN` 加列不改表集合，
