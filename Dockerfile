@@ -74,7 +74,7 @@ RUN find /install -type d -name __pycache__ -prune -exec rm -rf {} + \
     && rm -rf /root/.cache /tmp/*
 
 # ===== 阶段 2：运行时（runtime）=====
-FROM python:3.11-slim
+FROM swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/python:3.11-slim
 
 # apt 源换阿里云（避免默认源在某些网络下超时）
 RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
