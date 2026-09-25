@@ -14,6 +14,10 @@
 #   # 只构建，不推送:
 #   DOCKER_USERNAME=jenkins DOCKER_PASSWORD='Fts-123456' \
 #       ./scripts/build_and_push.sh 1.0.0-Beta --no-push
+#
+#   # 远程构建（在目标服务器上构建，避免跨架构问题）:
+#   REMOTE_HOST=10.0.0.1 DOCKER_USERNAME=jenkins DOCKER_PASSWORD='Fts-123456' \
+#       ./scripts/build_and_push.sh 1.0.0-Beta
 # =============================================================================
 
 set -euo pipefail
@@ -35,6 +39,9 @@ BUILD_NO_PUSH="no"
 if [[ "${2:-}" == "--no-push" ]]; then
     BUILD_NO_PUSH="yes"
 fi
+
+# 远程主机（可选，用于在目标服务器上构建，解决跨架构问题）
+REMOTE_HOST="${REMOTE_HOST:-}"
 
 # --------------------------- Docker Desktop socket 路径（macOS）---------------------------
 DOCKER_SOCKET="${DOCKER_HOST:-}"
@@ -82,31 +89,18 @@ echo ""
 echo "  镜像标签 : ${FULL_IMAGE}"
 echo "  仓库目录 : ${REPO_ROOT}"
 echo "  推送镜像 : $( [[ "$BUILD_NO_PUSH" == "yes" ]] && echo '跳过' || echo '推送' )"
-echo ""
-
-# --------------------------- 构建镜像 ---------------------------
-echo ">>> 开始构建镜像: ${FULL_IMAGE}"
-echo "--------------------------------------------"
-
-DOCKER_CONFIG="${DOCKER_TMP_CONFIG}" docker build \
-    -t "${FULL_IMAGE}" \
-    -f "${REPO_ROOT}/Dockerfile" \
-    "${REPO_ROOT}"
-
-echo ""
-echo "✅ 镜像构建完成: ${FULL_IMAGE}"
-
-# --------------------------- 推送镜像 ---------------------------
-if [[ "$BUILD_NO_PUSH" == "yes" ]]; then
-    echo ""
-    echo "⏭️  已指定 --no-push，跳过推送。"
-    exit 0
+if [[ -n "$REMOTE_HOST" ]]; then
+    echo "  远程构建 : ${REMOTE_HOST}"
+else
+    echo "  远程构建 : 本地"
 fi
+echo ""
 
-# 如果提供了凭据，手动写入 auth（绕过 keychain）
-if [[ -n "$DOCKER_USERNAME" && -n "$DOCKER_PASSWORD" ]]; then
-    AUTH_KEY=$(echo -n "${DOCKER_USERNAME}:${DOCKER_PASSWORD}" | base64)
-    cat > "${DOCKER_TMP_CONFIG}/config.json" <<EOF
+# --------------------------- 认证配置（绕过 keychain）---------------------------
+configure_auth() {
+    if [[ -n "$DOCKER_USERNAME" && -n "$DOCKER_PASSWORD" ]]; then
+        AUTH_KEY=$(echo -n "${DOCKER_USERNAME}:${DOCKER_PASSWORD}" | base64)
+        cat > "${DOCKER_TMP_CONFIG}/config.json" <<EOF
 {
   "auths": {
     "${REGISTRY}": {
@@ -115,20 +109,120 @@ if [[ -n "$DOCKER_USERNAME" && -n "$DOCKER_PASSWORD" ]]; then
   }
 }
 EOF
-    echo "  认证信息已配置（用户: ${DOCKER_USERNAME}）"
-elif [[ -n "$DOCKER_USERNAME" ]]; then
-    echo "⚠️  已指定 DOCKER_USERNAME 但未提供 DOCKER_PASSWORD，跳过认证配置。"
+        echo "  认证信息已配置（用户: ${DOCKER_USERNAME}）"
+    elif [[ -n "$DOCKER_USERNAME" ]]; then
+        echo "⚠️  已指定 DOCKER_USERNAME 但未提供 DOCKER_PASSWORD，跳过认证配置。"
+    fi
+}
+
+# --------------------------- 本地构建 ---------------------------
+build_locally() {
+    echo ">>> 开始构建镜像: ${FULL_IMAGE}"
+    echo "--------------------------------------------"
+
+    if [[ "$BUILD_NO_PUSH" == "yes" ]]; then
+        # 仅构建不推送：用 --load 加载到本地
+        DOCKER_CONFIG="${DOCKER_TMP_CONFIG}" docker build \
+            -t "${FULL_IMAGE}" \
+            -f "${REPO_ROOT}/Dockerfile" \
+            --load \
+            "${REPO_ROOT}"
+    else
+        # 构建并推送：直接推送到远程仓库
+        DOCKER_CONFIG="${DOCKER_TMP_CONFIG}" docker build \
+            -t "${FULL_IMAGE}" \
+            -f "${REPO_ROOT}/Dockerfile" \
+            --push \
+            "${REPO_ROOT}"
+    fi
+
+    echo ""
+    echo "✅ 镜像构建完成: ${FULL_IMAGE}"
+}
+
+# --------------------------- 远程构建（在目标服务器上构建）---------------------------
+build_remotely() {
+    if ! command -v ssh &> /dev/null; then
+        echo "❌ 错误: 未找到 ssh 命令，无法远程构建。"
+        exit 1
+    fi
+
+    echo ">>> 远程构建: ${REMOTE_HOST}"
+    echo "--------------------------------------------"
+
+    # 创建临时目录用于传输构建上下文
+    TEMP_DIR=$(mktemp -d)
+    trap "rm -rf '${TEMP_DIR}'" EXIT
+
+    # 复制必要的构建文件到临时目录
+    cp "${REPO_ROOT}/Dockerfile" "${TEMP_DIR}/"
+    # 复制 pyproject.toml 和源码目录
+    cp "${REPO_ROOT}/pyproject.toml" "${TEMP_DIR}/" 2>/dev/null || true
+    if [[ -d "${REPO_ROOT}/iims" ]]; then
+        cp -r "${REPO_ROOT}/iims" "${TEMP_DIR}/"
+    fi
+    if [[ -d "${REPO_ROOT}/iims_server" ]]; then
+        cp -r "${REPO_ROOT}/iims_server" "${TEMP_DIR}/"
+    fi
+
+    # 通过 SSH 远程构建并推送
+    echo "  正在传输构建上下文到 ${REMOTE_HOST} ..."
+    ssh "${REMOTE_HOST}" "mkdir -p /tmp/iims-build" 2>/dev/null || true
+    scp -r "${TEMP_DIR}"/* "${REMOTE_HOST}:/tmp/iims-build/" 2>/dev/null
+
+    echo "  正在远程构建镜像 ..."
+    SSH_AUTH="${DOCKER_USERNAME:+DOCKER_USERNAME=${DOCKER_USERNAME} DOCKER_PASSWORD=${DOCKER_PASSWORD}}"
+    ssh "${REMOTE_HOST}" "cd /tmp/iims-build && ${SSH_AUTH} docker build \
+        -t '${FULL_IMAGE}' \
+        -f Dockerfile \
+        ." 2>&1
+
+    if [[ "$BUILD_NO_PUSH" == "no" ]]; then
+        echo "  正在远程推送镜像到 ${REGISTRY} ..."
+        ssh "${REMOTE_HOST}" "${SSH_AUTH} docker push '${FULL_IMAGE}'" 2>&1
+    fi
+
+    # 清理远程临时文件
+    ssh "${REMOTE_HOST}" "rm -rf /tmp/iims-build" 2>/dev/null || true
+
+    echo ""
+    echo "✅ 远程镜像构建完成: ${FULL_IMAGE}"
+}
+
+# --------------------------- 推送镜像 ---------------------------
+push_image() {
+    if [[ "$BUILD_NO_PUSH" == "yes" ]]; then
+        echo ""
+        echo "⏭️  已指定 --no-push，跳过推送。"
+        exit 0
+    fi
+
+    echo ""
+    echo ">>> 开始推送镜像到 ${REGISTRY}"
+    echo "--------------------------------------------"
+
+    DOCKER_CONFIG="${DOCKER_TMP_CONFIG}" docker push "${FULL_IMAGE}"
+
+    echo ""
+    echo "✅ 镜像推送完成: ${FULL_IMAGE}"
+    echo ""
+    echo "============================================"
+    echo " 完成！镜像地址: ${FULL_IMAGE}"
+    echo "============================================"
+}
+
+# --------------------------- 主流程 ---------------------------
+configure_auth
+
+if [[ -n "$REMOTE_HOST" ]]; then
+    # 远程构建模式（解决跨架构问题）
+    build_remotely
+else
+    # 本地构建模式
+    build_locally
 fi
 
-echo ""
-echo ">>> 开始推送镜像到 ${REGISTRY}"
-echo "--------------------------------------------"
-
-DOCKER_CONFIG="${DOCKER_TMP_CONFIG}" docker push "${FULL_IMAGE}"
-
-echo ""
-echo "✅ 镜像推送完成: ${FULL_IMAGE}"
-echo ""
-echo "============================================"
-echo " 完成！镜像地址: ${FULL_IMAGE}"
-echo "============================================"
+# 推送镜像（仅非 --no-push 模式）
+if [[ "$BUILD_NO_PUSH" == "no" ]]; then
+    push_image
+fi
