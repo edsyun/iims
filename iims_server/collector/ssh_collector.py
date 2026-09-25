@@ -16,6 +16,10 @@
    ``if stderr: 失败`` 会让「已部署应用」在正常机器上常年 fail（规划 §0 的 M5）；
    而 ``over_80_partitions`` 在健康主机上**本来就该输出空**，那是结果不是错误。
 
+上面第 2、3 条的口径**只有一份实现**：公开函数 :func:`parse_metric_output`。SSH 直连与
+主机主动上报（``iims_server/agent_collect.py``）**共用**它——命令的输出形状本来就是同一套，
+谁都不许另写一份 float / 空输出判定，否则同一台机器换条通道结论就会变。
+
 采集失败的主机标记为 ``fail``，不影响其他主机；批量采集并发执行，并受**总时间预算**约束
 （同步 HTTP 请求里跑，必须"快失败"，见规划 §6.4）。
 
@@ -47,6 +51,7 @@ __all__ = [
     "HostInfo",
     "CollectCredentials",
     "MetricResult",
+    "parse_metric_output",
     "collect_host_metrics",
     "collect_all_hosts",
 ]
@@ -307,10 +312,15 @@ def _truncate(text: str) -> str:
     return text[:MAX_TEXT_CHARS] + TRUNCATED_MARKER
 
 
-def _collect_one_metric(
+def parse_metric_output(
     ip: str, spec: MetricSpec, stdout: str, stderr: str, exit_code: int | None
 ) -> MetricResult:
-    """把一条命令的执行结果翻成 :class:`MetricResult`（成败判定集中在这里）。"""
+    """把一条命令的执行结果翻成 :class:`MetricResult`（成败判定集中在这里）。
+
+    **两条采集通道共用这一个函数**（SSH 直连与主机上报）——命令的输出形状是同一套，
+    所以"退出码为准 / stderr 只是告警 / 空输出是否算失败 / 单位换算"只允许有一份实现。
+    上报通道（`iims_server/agent_collect.py`）直接 import 它。
+    """
     if exit_code is None:
         return MetricResult(ip=ip, metric=spec.name, error=f"采集失败: {stderr or '执行异常'}")
     if exit_code != 0:
@@ -378,7 +388,7 @@ def collect_host_metrics(
 
         for spec in COLLECTION_COMMANDS:
             stdout, stderr, exit_code = _execute_command(client, spec.command, command_timeout)
-            results.append(_collect_one_metric(host.ip, spec, stdout, stderr, exit_code))
+            results.append(parse_metric_output(host.ip, spec, stdout, stderr, exit_code))
 
     except (socket.timeout, socket.gaierror, OSError) as exc:
         results = _failed_results(host.ip, f"连接失败: {exc}")

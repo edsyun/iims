@@ -542,3 +542,31 @@ def test_autostart_metric_keeps_the_service_list(monkeypatch):
     results = {r.metric: r for r in sc.collect_host_metrics(sc.HostInfo("10.0.0.1", "应用", "云"))}
 
     assert "pos-push.service" in results["autostart_missing"].text_value
+
+
+# ---------- 解析口径公开化（两条采集通道共用一份实现） ----------
+
+
+def test_parse_metric_output_is_public_and_matches_the_shared_spec():
+    """两条采集通道（SSH / 主机上报）必须共用**同一个**解析函数。
+
+    口径漂移的现实形态：上报通道自己写一份 float/空输出判定，于是"SSH 算失败、上报算成功"，
+    同一台机器换条通道结论就变了。这条用例钉住"只有一个解析函数"。
+    """
+    spec = _spec("cpu_cores")
+    ok = sc.parse_metric_output("10.0.0.1", spec, "8", "", 0)
+    assert (ok.metric, ok.value, ok.text_value, ok.error) == ("cpu_cores", 8.0, None, None)
+
+    # 空输出（且 allow_empty=False）算失败；stderr 非空但退出码 0 **不算**失败
+    assert sc.parse_metric_output("10.0.0.1", spec, "", "warning: x", 0).error == "采集失败: 无输出"
+    assert sc.parse_metric_output("10.0.0.1", spec, "8", "warning: x", 0).error is None
+
+    # 传输层失败用 exit_code=None 表达（与 SSH 通道同语义）
+    assert "采集失败" in sc.parse_metric_output("10.0.0.1", spec, "", "boom", None).error
+
+
+def test_metric_scale_is_applied_by_the_parser_not_the_caller():
+    """单位换算发生在解析层（`MetricSpec.scale`）——上报通道不许自己乘一遍。"""
+    spec = _spec("memory_capacity_gb")
+    result = sc.parse_metric_output("10.0.0.1", spec, str(16 * 1024**3), "", 0)
+    assert result.value == 16.0

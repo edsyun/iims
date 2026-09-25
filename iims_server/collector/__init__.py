@@ -12,6 +12,7 @@ from .ssh_collector import (
     HostInfo,
     MetricResult,
     MetricSpec,
+    parse_metric_output,
     collect_all_hosts,
     collect_host_metrics,
 )
@@ -23,6 +24,7 @@ __all__ = [
     "HostInfo",
     "MetricResult",
     "MetricSpec",
+    "parse_metric_output",
     "collect_all_hosts",
     "collect_host_metrics",
 ]
