@@ -2931,3 +2931,57 @@ def test_project_page_counts_pending_agent_hosts(server_client, server_admin, wo
     page = server_client.get(f"/projects/{slug}")
     assert page.status_code == 200
     assert "待上报 1 台" in page.text
+
+
+def test_switching_a_host_back_to_ssh_makes_collect_go_through_ssh(
+    server_client, server_admin, world, login, monkeypatch
+):
+    """出口判据 4：吊销令牌后「立即采集」回到**同步 SSH** 路径，不再显示「待上报」。
+
+    假采集器注入在 `host_collect` 上（`collect_hosts` 在调用时才取它），
+    所以这条用例绝不真连任何主机（AGENTS.md §2 第 2 条）。
+    """
+    from iims.core import secrets as core_secrets
+    from iims_server.collector.ssh_collector import MetricResult
+
+    _login(server_client, login)
+    slug = world["slug"]
+
+    # 1) 先切到上报模式并下发一次：采集页显示「待上报」
+    conn = db.connect(paths.db_file())
+    agent_collect.generate_token(all_scope(), conn, slug, _IP)
+    conn.close()
+    pending_page = server_client.post(
+        f"/projects/{slug}/monitoring/collect",
+        data={"csrf_token": _csrf(server_client, slug), "ip": [_IP]},
+    )
+    assert "待上报" in pending_page.text
+
+    # 2) 吊销令牌（同一事务把采集方式切回 ssh）+ 配上 SSH 凭据（否则采集会在凭据那一步失败）
+    # 密钥**复用 `server_app` 已经建好的那一份**：另写一把会撞 `KeyExistsError`
+    # （覆盖既有密钥会让人已加密的密文永久解不开，所以 core 刻意拒绝静默覆盖）。
+    key = core_secrets.load_key(paths.secret_key_file())
+    conn = db.connect(paths.db_file())
+    agent_collect.revoke_token(all_scope(), conn, slug, _IP)
+    host_dao.upsert_credential(
+        all_scope(), conn, slug,
+        username="root", password="Secret123", key_path=None, master_key=key,
+    )
+    conn.close()
+
+    called: list[list[str]] = []
+
+    def fake_collect_all(hosts, credentials_by_ip, **kwargs):
+        called.append([host.ip for host in hosts])
+        return {host.ip: [MetricResult(ip=host.ip, metric="cpu_usage", value=7.0)] for host in hosts}
+
+    monkeypatch.setattr(host_collect, "collect_all_hosts", fake_collect_all)
+
+    # 3) 再点一次采集：必须走 SSH 拨（假采集器被调用），页面上**不再**有「待上报」
+    response = server_client.post(
+        f"/projects/{slug}/monitoring/collect",
+        data={"csrf_token": _csrf(server_client, slug), "ip": [_IP]},
+    )
+    assert response.status_code == 200
+    assert called == [[_IP]], "切回 ssh 后应当走同步采集"
+    assert "待上报" not in response.text

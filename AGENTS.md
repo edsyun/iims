@@ -5,7 +5,7 @@
 
 | 子文档 | 内容 |
 | --- | --- |
-| [`docs/dev/architecture.md`](docs/dev/architecture.md) | 分层与**模块清单**（§3 全文）、路由注册顺序、两条跨切约定 |
+| [`docs/dev/architecture.md`](docs/dev/architecture.md) | 分层与**模块清单**（§3 全文）、路由注册顺序、四条跨切约定 |
 | [`docs/dev/testing.md`](docs/dev/testing.md) | 测试怎么写、假驱动模式、报告断言、离屏冒烟 |
 | [`docs/dev/browser-testing.md`](docs/dev/browser-testing.md) | 浏览器自动化车道（**opt-in**）：真 Chromium + 真 uvicorn、四条硬约束、踩坑清单 |
 | [`docs/dev/pitfalls.md`](docs/dev/pitfalls.md) | 易踩的坑全表（都真实发生过） |
@@ -106,7 +106,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 
 - `core`：纯 Python 巡检层，**服务端复用它的能力**；`ui`：PySide6 界面，**v1.0 起冻结**
   （约定见 [`docs/dev/desktop-ui.md`](docs/dev/desktop-ui.md)）；`iims_server/`：服务端，主动开发中。
-- **模块清单、各模块职责、路由注册顺序、两条跨切约定见
+- **模块清单、各模块职责、路由注册顺序、四条跨切约定见
   [`docs/dev/architecture.md`](docs/dev/architecture.md)**；其中一条最容易走错：**检查项以表为唯一权威**
   （服务端**不写也不读**每项目的 `targets.json` / `db_instances.json`，SQLite 的 `http_target` /
   `db_instance` 才是权威；**主机清单同理**——唯一权威是 `host_assets` 表，没有任何运行时读

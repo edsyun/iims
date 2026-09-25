@@ -55,7 +55,7 @@
 - Modify: `tests/test_server_db.py:284-318`
 - Modify: `tests/test_server_projects_isolation.py:1289`
 
-- [ ] **Step 1: 写失败的 schema 用例**
+- [x] **Step 1: 写失败的 schema 用例**
 
 把 `tests/test_server_db.py` 里那张精确集合改掉（新增一条 `host_agent`、一个新索引），并在 `host_columns` 断言后追加 `host_agent` 的列契约断言：
 
@@ -121,12 +121,12 @@
     assert latest == 12  # …v9 = inspection_run，v10 = item_result，v11 = 巡检调度列，v12 = 主机上报（agent）
 ```
 
-- [ ] **Step 2: 跑用例，确认红**
+- [x] **Step 2: 跑用例，确认红**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_db.py tests/test_server_projects_isolation.py::test_migration_v1_to_v2_and_downgrade_protection -q`
 Expected: FAIL（`assert 11 == 12`、表集合多/少一项）
 
-- [ ] **Step 3: 加迁移**
+- [x] **Step 3: 加迁移**
 
 在 `iims_server/migrations.py` 的 `_M0011_INSPECT_SCHEDULE` 定义之后追加：
 
@@ -179,12 +179,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_host_agent_token
     Migration(12, "host_agent", _wrap(12, "host_agent", _M0012_HOST_AGENT)),
 ```
 
-- [ ] **Step 4: 跑用例，确认绿**
+- [x] **Step 4: 跑用例，确认绿**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_db.py tests/test_server_projects_isolation.py -q`
 Expected: PASS
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add iims_server/migrations.py tests/test_server_db.py tests/test_server_projects_isolation.py
@@ -200,7 +200,7 @@ git commit -m "feat(agent): v12 迁移——host_assets.collection_method 与 ho
 - Modify: `iims_server/collector/__init__.py`
 - Test: `tests/test_server_ssh_collector.py`
 
-- [ ] **Step 1: 写失败的用例**
+- [x] **Step 1: 写失败的用例**
 
 追加到 `tests/test_server_ssh_collector.py`：
 
@@ -232,12 +232,12 @@ def test_metric_scale_is_applied_by_the_parser_not_the_caller():
 
 （`_spec(name)` 是本文件既有的助手，返回 `COLLECTION_COMMANDS` 里对应的一项。）
 
-- [ ] **Step 2: 跑用例，确认红**
+- [x] **Step 2: 跑用例，确认红**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_ssh_collector.py -q -k parse_metric_output`
 Expected: FAIL with `AttributeError: module ... has no attribute 'parse_metric_output'`
 
-- [ ] **Step 3: 改名并导出**
+- [x] **Step 3: 改名并导出**
 
 `iims_server/collector/ssh_collector.py`：
 
@@ -265,12 +265,12 @@ def parse_metric_output(
 
 `iims_server/collector/__init__.py`：import 列表与 `__all__` 各加一项 `parse_metric_output`。
 
-- [ ] **Step 4: 跑用例，确认绿**
+- [x] **Step 4: 跑用例，确认绿**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_ssh_collector.py tests/test_server_host_collect.py -q`
 Expected: PASS
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add iims_server/collector/ tests/test_server_ssh_collector.py
@@ -286,7 +286,7 @@ git commit -m "refactor(collector): 解析函数公开为 parse_metric_output（
 - Test: `tests/test_server_host_monitor_dao.py`（**已存在**：主机监控 DAO 的直测文件，刻意不写
   `pytest.importorskip("fastapi")`，DAO 用例在桌面端 `.venv` 里也真跑）
 
-- [ ] **Step 1: 写失败的用例**
+- [x] **Step 1: 写失败的用例**
 
 ```python
 def test_asset_carries_collection_method_defaulting_to_ssh(server_conn, server_project):
@@ -308,12 +308,12 @@ def test_asset_carries_collection_method_defaulting_to_ssh(server_conn, server_p
     assert (asset.collection_method, asset.type) == ("agent", "数据库服务器")
 ```
 
-- [ ] **Step 2: 跑用例，确认红**
+- [x] **Step 2: 跑用例，确认红**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_web_monitoring.py -q -k collection_method`
 Expected: FAIL（`TypeError: upsert_asset() got an unexpected keyword argument`）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `AssetInfo`：`__slots__` 加 `"collection_method"`，构造参数加在 `enabled` 之后，`from_row` 里：
 
@@ -363,12 +363,12 @@ SQL 改成（`ON CONFLICT` 里用 `COALESCE`，一条语句同时支持"改"与"
             )
 ```
 
-- [ ] **Step 4: 跑用例，确认绿**
+- [x] **Step 4: 跑用例，确认绿**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_web_monitoring.py tests/test_server_host_collect.py -q`
 Expected: PASS
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add iims_server/dao/host_monitor.py tests/
@@ -384,7 +384,7 @@ git commit -m "feat(agent): 主机读模型与 upsert 支持 collection_method�
 - Modify: `iims_server/dao/host_monitor.py`（抽出 `insert_metrics_rows`）
 - Test: `tests/test_server_host_agent.py`（新建）
 
-- [ ] **Step 1: 先抽公共插入助手（不改行为）**
+- [x] **Step 1: 先抽公共插入助手（不改行为）**
 
 `iims_server/dao/host_monitor.py`：把 `insert_metrics` 事务体内的两条 SQL 抽成模块级函数，`insert_metrics` 调用它。
 
@@ -433,7 +433,7 @@ def insert_metrics_rows(
 Run: `.venv311/bin/python -m pytest tests/test_server_host_collect.py tests/test_server_report_merge.py -q`
 Expected: PASS（纯重构，行为不变）
 
-- [ ] **Step 2: 写失败的 DAO 用例**
+- [x] **Step 2: 写失败的 DAO 用例**
 
 新建 `tests/test_server_host_agent.py`：
 
@@ -578,12 +578,12 @@ def test_scope_isolation(server_conn, world):
         agent_dao.get_agent(for_projects([world]), server_conn, other.slug, "10.0.0.9")
 ```
 
-- [ ] **Step 3: 跑用例，确认红**
+- [x] **Step 3: 跑用例，确认红**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_host_agent.py -q`
 Expected: FAIL with `ModuleNotFoundError: No module named 'iims_server.dao.host_agent'`
 
-- [ ] **Step 4: 实现 DAO**
+- [x] **Step 4: 实现 DAO**
 
 新建 `iims_server/dao/host_agent.py`：
 
@@ -857,12 +857,12 @@ def list_pending(scope: Scope, conn: sqlite3.Connection, project_id: str) -> lis
     return [AgentState.from_row(row) for row in rows]
 ```
 
-- [ ] **Step 5: 跑用例，确认绿**
+- [x] **Step 5: 跑用例，确认绿**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_host_agent.py tests/test_server_memberships.py -q`
 Expected: PASS（`test_every_scoped_dao_function_puts_scope_first_without_default` 会自动扫到新模块）
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add iims_server/dao/host_agent.py iims_server/dao/host_monitor.py tests/test_server_host_agent.py
@@ -877,7 +877,7 @@ git commit -m "feat(agent): host_agent DAO（令牌哈希、单槽待采请求�
 - Create: `iims_server/agent_protocol.py`
 - Test: `tests/test_server_agent_protocol.py`（新建）
 
-- [ ] **Step 1: 写失败的用例**
+- [x] **Step 1: 写失败的用例**
 
 新建 `tests/test_server_agent_protocol.py`：
 
@@ -965,12 +965,12 @@ def test_ack_encodes_the_error_field():
     assert proto.b64_decode(lines["ERROR"]).decode() == "1 个指标未采集：采集失败: 无输出"
 ```
 
-- [ ] **Step 2: 跑用例，确认红**
+- [x] **Step 2: 跑用例，确认红**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_agent_protocol.py -q`
 Expected: FAIL with `ModuleNotFoundError: No module named 'iims_server.agent_protocol'`
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 新建 `iims_server/agent_protocol.py`：
 
@@ -1157,12 +1157,12 @@ def encode_report_ack(saved: int, failed: int, error: str = "") -> str:
     return "\n".join(lines) + "\n"
 ```
 
-- [ ] **Step 4: 跑用例，确认绿**
+- [x] **Step 4: 跑用例，确认绿**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_agent_protocol.py -q`
 Expected: PASS
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add iims_server/agent_protocol.py tests/test_server_agent_protocol.py
@@ -1177,7 +1177,7 @@ git commit -m "feat(agent): 线协议编解码模块（text/plain + TAB + 字段
 - Create: `iims_server/agent_collect.py`
 - Test: `tests/test_server_agent_collect.py`（新建）
 
-- [ ] **Step 1: 写失败的用例**
+- [x] **Step 1: 写失败的用例**
 
 新建 `tests/test_server_agent_collect.py`：
 
@@ -1243,12 +1243,12 @@ def test_deleting_a_host_revokes_its_token(server_conn, world):
     assert agent_collect.authenticate(server_conn, issued.token) is None
 ```
 
-- [ ] **Step 2: 跑用例，确认红**
+- [x] **Step 2: 跑用例，确认红**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_agent_collect.py -q`
 Expected: FAIL with `ModuleNotFoundError: No module named 'iims_server.agent_collect'`
 
-- [ ] **Step 3: 实现（本任务只落常量 + 令牌 + 鉴权）**
+- [x] **Step 3: 实现（本任务只落常量 + 令牌 + 鉴权）**
 
 新建 `iims_server/agent_collect.py`：
 
@@ -1391,12 +1391,12 @@ def authenticate(conn: sqlite3.Connection, token: str) -> AgentIdentity | None:
     return AgentIdentity(project_id=state.scope, ip=state.ip)
 ```
 
-- [ ] **Step 4: 跑用例，确认绿**
+- [x] **Step 4: 跑用例，确认绿**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_agent_collect.py -q`
 Expected: PASS
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add iims_server/agent_collect.py tests/test_server_agent_collect.py
@@ -1411,7 +1411,7 @@ git commit -m "feat(agent): 编排层令牌与鉴权（只存哈希、轮换即�
 - Modify: `iims_server/agent_collect.py`（追加 `HeartbeatPlan` / `heartbeat` / `issue_requests` / `ReportOutcome` / `ReportRejected` / `accept_report` / `is_stale`）
 - Test: `tests/test_server_agent_collect.py`（追加）
 
-- [ ] **Step 1: 写失败的用例**
+- [x] **Step 1: 写失败的用例**
 
 追加到 `tests/test_server_agent_collect.py`：
 
@@ -1591,12 +1591,12 @@ def test_is_stale_only_after_the_threshold(server_conn, world):
 
 （文件顶部补 `from datetime import timedelta` 的 import。）
 
-- [ ] **Step 2: 跑用例，确认红**
+- [x] **Step 2: 跑用例，确认红**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_agent_collect.py -q`
 Expected: FAIL（`AttributeError: module 'iims_server.agent_collect' has no attribute 'heartbeat'`）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 在 `iims_server/agent_collect.py` 追加（令牌部分之后）：
 
@@ -1817,12 +1817,12 @@ def is_stale(state: agent_dao.AgentState, *, now: datetime | None = None) -> boo
 
 同时把 `from uuid import uuid4` 加进文件顶部 import。
 
-- [ ] **Step 4: 跑用例，确认绿**
+- [x] **Step 4: 跑用例，确认绿**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_agent_collect.py tests/test_server_host_agent.py -q`
 Expected: PASS
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add iims_server/agent_collect.py tests/test_server_agent_collect.py
@@ -1839,7 +1839,7 @@ git commit -m "feat(agent): 心跳判定、待采下发与上报受理（复用 
 - Modify: `iims_server/web/app.py:145-160`
 - Test: `tests/test_server_web_agent.py`（新建）
 
-- [ ] **Step 1: 写失败的用例**
+- [x] **Step 1: 写失败的用例**
 
 新建 `tests/test_server_web_agent.py`：
 
@@ -1985,12 +1985,12 @@ def test_cookie_session_is_ignored_by_the_agent_api(server_client, server_admin,
 
 （`GET /api/agent/install.sh` 的用例在 Task 9——那条路由依赖 Task 9 才建的脚本包。）
 
-- [ ] **Step 2: 跑用例，确认红**
+- [x] **Step 2: 跑用例，确认红**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_web_agent.py -q`
 Expected: FAIL（404 / `ModuleNotFoundError`）
 
-- [ ] **Step 3: 实现 deps**
+- [x] **Step 3: 实现 deps**
 
 `iims_server/web/deps.py`：import 区加 `from dataclasses import dataclass`、`from .. import agent_collect`，并把 `from ..dao.scope import Scope` 改成 `from ..dao.scope import Scope, for_projects`；`__all__` 加四个名字。文件末尾追加：
 
@@ -2047,7 +2047,7 @@ def require_host_agent(
     )
 ```
 
-- [ ] **Step 4: 实现路由 + 注册**
+- [x] **Step 4: 实现路由 + 注册**
 
 新建 `iims_server/web/routes_agent.py`：
 
@@ -2150,12 +2150,12 @@ async def metrics(
     app.include_router(agent_router)
 ```
 
-- [ ] **Step 5: 跑用例，确认绿**
+- [x] **Step 5: 跑用例，确认绿**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_web_agent.py -q`
 Expected: 除 `test_install_script_*` 外全绿（那条要等 Task 9 的脚本包）
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add iims_server/web/deps.py iims_server/web/routes_agent.py iims_server/web/app.py tests/test_server_web_agent.py
@@ -2173,7 +2173,7 @@ git commit -m "feat(agent): /api/agent 三条路由 + 令牌鉴权依赖（不�
 - Modify: `pyproject.toml:60-88`
 - Test: `tests/test_server_agent_scripts.py`（新建）
 
-- [ ] **Step 1: 写失败的用例**
+- [x] **Step 1: 写失败的用例**
 
 新建 `tests/test_server_agent_scripts.py`：
 
@@ -2233,12 +2233,12 @@ def test_both_scripts_are_syntactically_valid_posix_sh():
         assert result.returncode == 0, f"{name} 语法错误：{result.stderr}"
 ```
 
-- [ ] **Step 2: 跑用例，确认红**
+- [x] **Step 2: 跑用例，确认红**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_agent_scripts.py -q`
 Expected: FAIL with `ModuleNotFoundError: No module named 'iims_server.agent_scripts'`
 
-- [ ] **Step 3: 写 `iims-agent.sh`**
+- [x] **Step 3: 写 `iims-agent.sh`**
 
 新建 `iims_server/agent_scripts/iims-agent.sh`（**POSIX sh**，逐字照抄）：
 
@@ -2383,7 +2383,7 @@ exit 0
 > 用编辑器直接敲 Tab 键；`sh -n` 与静态用例都查不出"退化成空格"，只有真机跑才会发现
 > 每个指标名都带着一列空白。实现时用 `printf` 核对一次：`grep -n "IFS=" iims_server/agent_scripts/iims-agent.sh | cat -A`。
 
-- [ ] **Step 4: 写 `install.sh` 模板**
+- [x] **Step 4: 写 `install.sh` 模板**
 
 新建 `iims_server/agent_scripts/install.sh`（占位符由 `render_install_script` 替换；**逐字照抄**）：
 
@@ -2460,7 +2460,7 @@ echo "安装完成。卸载：sudo $AGENT --uninstall"
 同时把 `IIMS_CACERT=/path/to/ca.crt` 写进 `server-ops.md`（Task 14）——自签内网证书时用它，
 **不要**教人 `-k`。
 
-- [ ] **Step 5: 写渲染器 + 打包声明**
+- [x] **Step 5: 写渲染器 + 打包声明**
 
 新建 `iims_server/agent_scripts/__init__.py`：
 
@@ -2531,7 +2531,7 @@ def render_install_script(*, server_url: str, token: str) -> str:
 "iims_server.agent_scripts" = ["*.sh"]
 ```
 
-- [ ] **Step 6: 追加 `GET /api/agent/install.sh` 与它的用例**
+- [x] **Step 6: 追加 `GET /api/agent/install.sh` 与它的用例**
 
 `iims_server/web/routes_agent.py`：import 区补三个（`os` / `notify` / `agent_scripts`）与 `Response`：
 
@@ -2595,12 +2595,12 @@ def test_install_script_requires_a_token(server_client, world):
     assert server_client.get("/api/agent/install.sh").status_code == 401
 ```
 
-- [ ] **Step 7: 跑用例（含 Task 8 的 `/api/agent/*` 用例）**
+- [x] **Step 7: 跑用例（含 Task 8 的 `/api/agent/*` 用例）**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_agent_scripts.py tests/test_server_web_agent.py -q`
 Expected: PASS
 
-- [ ] **Step 8: 提交**
+- [x] **Step 8: 提交**
 
 ```bash
 git add iims_server/agent_scripts iims_server/web/routes_agent.py pyproject.toml tests/
@@ -2618,7 +2618,7 @@ git commit -m "feat(agent): 主机侧 agent 脚本与安装器（令牌不进 ar
 - Modify: `iims_server/web/routes_monitoring.py:1488-1551`、`:1577-1636`
 - Test: `tests/test_server_host_collect.py`（追加）
 
-- [ ] **Step 1: 写失败的用例**
+- [x] **Step 1: 写失败的用例**
 
 追加到 `tests/test_server_host_collect.py`：
 
@@ -2678,12 +2678,12 @@ def test_dispatch_skips_disabled_hosts_on_both_channels(server_conn, server_proj
 
 （文件顶部补 `from iims_server import agent_collect`、`host_collect`、`host_dao`、`all_scope` 的 import——按本文件既有风格。）
 
-- [ ] **Step 2: 跑用例，确认红**
+- [x] **Step 2: 跑用例，确认红**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_host_collect.py -q -k dispatch`
 Expected: FAIL with `AttributeError: module 'iims_server.host_collect' has no attribute 'dispatch_collection'`
 
-- [ ] **Step 3: 实现分流**
+- [x] **Step 3: 实现分流**
 
 `iims_server/host_collect.py`：import 区加 `from . import agent_collect`；`__all__` 加 `"DispatchResult"`、`"dispatch_collection"`；文件末尾追加：
 
@@ -2778,7 +2778,7 @@ def dispatch_collection(
     return DispatchResult(outcomes=outcomes, pending=pending)
 ```
 
-- [ ] **Step 4: 接三个调用点**
+- [x] **Step 4: 接三个调用点**
 
 1）`iims_server/web/routes_monitoring.py` 的 `run_collect`（`:1596-1610`）：
 
@@ -2924,7 +2924,7 @@ def collect_hosts_for_report(
         )
 ```
 
-- [ ] **Step 5: 更新既有测试里注入的 fake（**必须做，否则这批用例会红**）**
+- [x] **Step 5: 更新既有测试里注入的 fake（**必须做，否则这批用例会红**）**
 
 分流入口的返回类型变了（`list[HostCollectOutcome]` → `DispatchResult`），所以**凡是注入
 `collect=` 假实现**的既有用例都要跟着改。两处：
@@ -2969,12 +2969,12 @@ def test_run_due_does_not_count_pending_agent_hosts_as_failures(scheduled_db):
     assert "已下发采集请求" in run.error
 ```
 
-- [ ] **Step 6: 跑用例，确认绿**
+- [x] **Step 6: 跑用例，确认绿**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_host_collect.py tests/test_server_inspection.py tests/test_server_scheduler.py tests/test_server_report_merge.py -q`
 Expected: PASS
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 git add iims_server/host_collect.py iims_server/scheduler.py iims_server/executor.py iims_server/web/routes_monitoring.py tests/
@@ -2990,7 +2990,7 @@ git commit -m "feat(agent): 唯一分流点 dispatch_collection + 手动/定时/
 - Modify: `iims_server/web/templates/project_monitoring.html`、`iims_server/web/templates/host_form.html`
 - Test: `tests/test_server_web_monitoring.py`（追加）
 
-- [ ] **Step 1: 写失败的用例**
+- [x] **Step 1: 写失败的用例**
 
 追加到 `tests/test_server_web_monitoring.py`：
 
@@ -3045,12 +3045,12 @@ def test_host_form_rejects_an_unknown_collection_method(server_client, server_ad
 （**测试文件** `tests/test_server_web_monitoring.py` 顶部补 `from iims_server import agent_collect`、
 `from iims_server.dao import host_agent as agent_dao`、`from iims_server.dao.scope import all_scope`。）
 
-- [ ] **Step 2: 跑用例，确认红**
+- [x] **Step 2: 跑用例，确认红**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_web_monitoring.py -q -k collection_method`
 Expected: FAIL
 
-- [ ] **Step 3: 实现路由与模板**
+- [x] **Step 3: 实现路由与模板**
 
 `iims_server/web/routes_monitoring.py`：import 区补两个（本任务与 Task 12 都要用），
 然后加常量与校验函数：
@@ -3189,12 +3189,12 @@ def _agent_row_view(state) -> dict[str, Any]:
 
 （列名与列数必须与表头一致——模板里那张表的 `<thead>`/`<tbody>` 一起改，`<td>` 数量要对齐。）
 
-- [ ] **Step 4: 跑用例，确认绿**
+- [x] **Step 4: 跑用例，确认绿**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_web_monitoring.py tests/test_server_projects_isolation.py -q`
 Expected: PASS
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add iims_server/web/routes_monitoring.py iims_server/web/templates/ tests/test_server_web_monitoring.py
@@ -3212,7 +3212,7 @@ git commit -m "feat(web): 主机列表与编辑页支持采集方式（SSH / 上
 - Modify: `tests/test_server_projects_isolation.py:558-587`（写路由清单）
 - Test: `tests/test_server_web_monitoring.py`（追加）
 
-- [ ] **Step 1: 写失败的用例**
+- [x] **Step 1: 写失败的用例**
 
 追加到 `tests/test_server_web_monitoring.py`：
 
@@ -3280,12 +3280,12 @@ def test_agent_token_actions_are_audited_without_the_secret(
     assert "iims_agent_" not in (row["detail"] or "")  # 审计里绝不放令牌明文
 ```
 
-- [ ] **Step 2: 跑用例，确认红**
+- [x] **Step 2: 跑用例，确认红**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_web_monitoring.py -q -k agent_token`
 Expected: FAIL（404）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `iims_server/dao/audit.py` 的 `ACTION_LABELS` 里加两行（放在主机那组之后）：
 
@@ -3457,7 +3457,7 @@ from .routes_agent import _server_base_url
 </section>
 ```
 
-- [ ] **Step 4: 补写路由清单与审计标签用例**
+- [x] **Step 4: 补写路由清单与审计标签用例**
 
 `tests/test_server_projects_isolation.py` 的 `_EXPECTED_WRITE_PATHS` 里，在主机监控那组之后加：
 
@@ -3469,7 +3469,7 @@ from .routes_agent import _server_base_url
 Run: `.venv311/bin/python -m pytest tests/test_server_web_monitoring.py tests/test_server_projects_isolation.py tests/test_server_audit_labels.py -q`
 Expected: PASS
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add iims_server/web/ iims_server/dao/audit.py tests/
@@ -3486,7 +3486,7 @@ git commit -m "feat(web): 主机详情页令牌卡片（生成即切模式、明
 - Modify: `iims_server/web/routes_projects.py`（项目页上下文加 `pending_hosts`）
 - Test: `tests/test_server_web_monitoring.py`（追加）
 
-- [ ] **Step 1: 写失败的用例**
+- [x] **Step 1: 写失败的用例**
 
 ```python
 def test_collect_page_shows_pending_hosts_and_auto_refreshes(
@@ -3528,12 +3528,12 @@ def test_project_page_counts_pending_agent_hosts(server_client, server_admin, wo
     assert "待上报 1 台" in page.text
 ```
 
-- [ ] **Step 2: 跑用例，确认红**
+- [x] **Step 2: 跑用例，确认红**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_web_monitoring.py -q -k "pending or auto_refresh"`
 Expected: FAIL
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `_collect_page`：加 `pending` 上下文：
 
@@ -3633,12 +3633,12 @@ Expected: FAIL
              host_summary, host_run, can_collect_hosts, csrf_token, pending_hosts) }}
 ```
 
-- [ ] **Step 4: 跑用例，确认绿**
+- [x] **Step 4: 跑用例，确认绿**
 
 Run: `.venv311/bin/python -m pytest tests/test_server_web_monitoring.py tests/test_server_web_projects.py -q`
 Expected: PASS
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add iims_server/web/ tests/test_server_web_monitoring.py
@@ -3654,7 +3654,7 @@ git commit -m "feat(web): 采集页待上报列表与自动刷新、项目页待
 - Modify: `scripts/smoke_server.py`
 - Modify: `docs/superpowers/specs/2026-09-25-host-agent-push-collection-design.md`（把实现期改名的地方对齐）
 
-- [ ] **Step 1: 冒烟往返**
+- [x] **Step 1: 冒烟往返**
 
 在 `scripts/smoke_server.py` 的主机监控段之后追加一段（**真 HTTP，不连真主机**；令牌从页面生成）。
 文件顶部 import 区补三处：`from iims_server import agent_collect, agent_protocol`、
@@ -3689,7 +3689,7 @@ git commit -m "feat(web): 采集页待上报列表与自动刷新、项目页待
     print("[smoke] 主机上报通道：心跳 → 上报 → 落库 14 个指标 ✓")
 ```
 
-- [ ] **Step 2: 文档同步（逐条照写）**
+- [x] **Step 2: 文档同步（逐条照写）**
 
 1. `docs/dev/architecture.md`：模块清单加 `agent_protocol.py` / `agent_collect.py` / `dao/host_agent.py` / `web/routes_agent.py` / `agent_scripts/`；路由表加 3 条 `/api/agent/*` 与 2 条令牌写路由；加三句铁律：**"按采集方式分流只在 `host_collect.dispatch_collection` 一处"**、**"`/api/agent/*` 是唯一不调 `check_csrf` 的写路由（它没有 cookie 会话）"**、**"`COLLECTION_COMMANDS` 是指标清单的唯一权威，`parse_metric_output` 是输出解析的唯一权威（两条通道共用，谁都不许另写一份 float / 空输出判定）"**。第 105 行那句"`collector/ssh_collector.py` … `COLLECTION_COMMANDS` 是**指标清单的唯一权威**"要一起补上后半句——函数住在叫 *ssh* 的模块里，后人先读到的就是这一行。
 2. `docs/dev/server-ops.md`：新增「主机上报（agent）」小节 —— 安装（一行命令）/ 自检成功与失败的输出 / 卸载（`iims-agent.sh --uninstall`）/ 令牌轮换（重新生成即作废旧令牌）/ 文件位置（`/etc/iims-agent/agent.conf` 0600、`/usr/local/bin/iims-agent.sh`、timer 或 `/etc/cron.d/iims-agent`）/ 日志（`journalctl -t iims-agent` 或 `/var/log/messages`）/ 自签证书用 `IIMS_CACERT=` 写进配置（**不要** `-k`）/ nginx 需允许 ≥1 MiB 请求体 / **shell history 暴露面**与"用 `read -s` 交互粘贴"的替代做法。
@@ -3703,7 +3703,7 @@ git commit -m "feat(web): 采集页待上报列表与自动刷新、项目页待
    - §5.2：删掉"curl 无则 wget"——**只依赖 curl**（wget 的 `--header` 只能进 argv，会破坏"令牌不进 argv"）；
    - §4.1/§4.2：补上编码函数名（`encode_plan` / `encode_no_collect` / `encode_report_ack`）与 `ReportRejected(status)` 的状态码映射。
 
-- [ ] **Step 3: 全量离线校验**
+- [x] **Step 3: 全量离线校验**
 
 Run: `.venv311/bin/python -m pytest -q --ignore=tests/test_ui.py`
 Expected: 全绿（无 `failed`）
@@ -3713,17 +3713,17 @@ Expected: 全绿（无 `failed`）
 Run: `.venv/bin/python -m pytest -q`
 Expected: 全绿
 
-- [ ] **Step 4: Qt import 自检（AGENTS.md §2 第 1 条）**
+- [x] **Step 4: Qt import 自检（AGENTS.md §2 第 1 条）**
 
 Run: `grep -rnE "^\s*(import\s+([A-Za-z0-9_.]+,\s*)*(PySide6|PyQt[0-9]?|iims\.(ui|main))\b|from\s+(PySide6|PyQt[0-9]?|iims\.(ui|main))\b|from\s+iims\s+import\s+(\(|(ui|main)\b))" iims/core/ iims_server/ --include=*.py`
 Expected: 空输出
 
-- [ ] **Step 5: 服务端冒烟**
+- [x] **Step 5: 服务端冒烟**
 
 Run: `.venv311/bin/python scripts/smoke_server.py`
 Expected: 末行包含 `[smoke] 主机上报通道：心跳 → 上报 → 落库 14 个指标 ✓`
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add docs/ AGENTS.md scripts/smoke_server.py
