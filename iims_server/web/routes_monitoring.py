@@ -1520,10 +1520,24 @@ def collect_all_hosts_now(
         )
 
     try:
+        # 分流：dispatch_collection 只返回 SSH 主机（agent 主机由心跳通道自行采集）。
+        dispatch_result, ssh_hosts = host_collect.dispatch_collection(
+            scope, conn, project_id, ips
+        )
+        if dispatch_result.kind == "none":
+            return RedirectResponse(
+                f"/projects/{project_id}/monitoring/collect?error=没有已启用的主机",
+                status_code=303,
+            )
+        if dispatch_result.kind == "agent":
+            return RedirectResponse(
+                f"/projects/{project_id}/monitoring/collect?error=所有主机都走 agent 通道（无 SSH 主机）",
+                status_code=303,
+            )
         # 与手动采集/定时采集共用同一把锁（`host_metrics` 没有唯一索引兜底）。
         # 这里**阻塞获取**：用户点了按钮就该等结果，而不是被静默跳过。
         with host_collect.COLLECTION_LOCK:
-            outcomes = host_collect.collect_hosts(scope, conn, project_id, ips)
+            outcomes = host_collect.collect_hosts(scope, conn, project_id, [h.ip for h in ssh_hosts])
     except host_collect.CredentialUnavailable as exc:
         return RedirectResponse(
             f"/projects/{project_id}/monitoring/collect?error={quote(str(exc))}",
@@ -1603,11 +1617,24 @@ def run_collect(
             request, conn, scope, project, error="请至少选择一台主机", selected=[]
         )
 
+    # 分流：dispatch_collection 只返回 SSH 主机（agent 主机由心跳通道自行采集）。
+    dispatch_result, ssh_hosts = host_collect.dispatch_collection(
+        scope, conn, project_id, selected
+    )
+    if dispatch_result.kind == "none":
+        return _collect_page(
+            request, conn, scope, project, error="没有已启用的主机", selected=selected
+        )
+    if dispatch_result.kind == "agent":
+        return _collect_page(
+            request, conn, scope, project, error="所有主机都走 agent 通道（无 SSH 主机）", selected=selected
+        )
+
     try:
         # 与定时采集共用一把锁：两路同时写 `host_metrics` 会灌重复行（该表没有唯一索引）。
         # 手动路径**阻塞获取**——用户点了「立即采集」就该等到结果，而不是被静默跳过。
         with host_collect.COLLECTION_LOCK:
-            outcomes = host_collect.collect_hosts(scope, conn, project_id, selected)
+            outcomes = host_collect.collect_hosts(scope, conn, project_id, [h.ip for h in ssh_hosts])
     except host_collect.CredentialUnavailable as exc:
         # 200 重渲染（不是 303）：没有跳转目标语义，用户要就地看到"该去配凭据"
         return _collect_page(

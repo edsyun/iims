@@ -302,8 +302,17 @@ def _collect_one(
     if not ips:
         return ok, failed, "没有已启用的主机"
 
+    # 分流：dispatch_collection 只返回 SSH 主机（agent 主机由心跳通道自行采集）。
+    dispatch_result, ssh_hosts = host_collect.dispatch_collection(
+        scope, conn, project_id, ips
+    )
+    if dispatch_result.kind == "none":
+        return ok, failed, "没有已启用的主机"
+    if not ssh_hosts:
+        return ok, failed, "所有主机都走 agent 通道（无 SSH 主机）"
+
     try:
-        outcomes = collect(scope, conn, project_id, ips, master_key=master_key, now=now)
+        outcomes = collect(scope, conn, project_id, [h.ip for h in ssh_hosts], master_key=master_key, now=now)
     except host_collect.CredentialUnavailable as exc:
         # 凭据缺失/坏掉是"一个请求都不发"的失败方向，正是想要的；文案原样透出（不加前缀）
         return ok, failed, str(exc)

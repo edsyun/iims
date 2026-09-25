@@ -503,19 +503,27 @@ def collect_hosts_for_report(
     assets = host_dao.list_assets(internal_scope(), conn, slug, only_enabled=True)
     note = ""
     if assets:
-        collector = collect or host_collect.collect_hosts
-        try:
-            # 与手动/定时采集共用同一把锁（`host_metrics` 没有唯一索引兜底，两路并发会灌重复行）。
-            # 这里**阻塞获取**：一轮巡检的一部分，等它采完。
-            with host_collect.COLLECTION_LOCK:
-                collector(
-                    internal_scope(), conn, slug, [asset.ip for asset in assets]
-                )
-        except host_collect.CredentialUnavailable as exc:
-            note = f"主机指标未采集：{exc}"
-        except Exception as exc:  # noqa: BLE001 —— 主机采集绝不拖垮整轮巡检
-            logger.exception("巡检期间的主机采集失败")
-            note = f"主机指标未采集（采集过程出错）：{exc}"
+        # 分流：dispatch_collection 只返回 SSH 主机（agent 主机由心跳通道自行采集）。
+        dispatch_result, ssh_hosts = host_collect.dispatch_collection(
+            internal_scope(), conn, slug, [a.ip for a in assets]
+        )
+        if dispatch_result.kind == "none":
+            note = "没有已启用的主机"
+        elif dispatch_result.kind == "agent":
+            note = "所有主机都走 agent 通道（巡检报告不含主机指标）"
+        else:
+            try:
+                # 与手动/定时采集共用同一把锁（`host_metrics` 没有唯一索引兜底，两路并发会灌重复行）。
+                # 这里**阻塞获取**：一轮巡检的一部分，等它采完。
+                with host_collect.COLLECTION_LOCK:
+                    collector(
+                        internal_scope(), conn, slug, [h.ip for h in ssh_hosts]
+                    )
+            except host_collect.CredentialUnavailable as exc:
+                note = f"主机指标未采集：{exc}"
+            except Exception as exc:  # noqa: BLE001 —— 主机采集绝不拖垮整轮巡检
+                logger.exception("巡检期间的主机采集失败")
+                note = f"主机指标未采集（采集过程出错）：{exc}"
 
     hosts = []
     for asset in assets:

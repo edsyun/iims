@@ -40,9 +40,11 @@ from .dao.scope import Scope
 __all__ = [
     "CredentialUnavailable",
     "CollectCredentials",
+    "DispatchResult",
     "HostCollectOutcome",
     "load_credentials",
     "collect_hosts",
+    "dispatch_collection",
 ]
 
 logger = logging.getLogger(__name__)
@@ -287,3 +289,70 @@ def collect_hosts(
         )
 
     return outcomes
+
+
+@dataclass(frozen=True)
+class DispatchResult:
+    """`dispatch_collection` 的返回值：决定"怎么采"。
+
+    分流只有一处（调用方按这个对象的 ``kind`` 决定走 SSH 还是调 agent 通道），
+    行为对调用方透明——SSH 路径的 ``collect_hosts`` 零变化。
+    """
+
+    #: ``"ssh"`` = 走 SSH 采集（默认）；``"agent"`` = 下发命令清单给主机侧 agent。
+    kind: str
+    #: ``None`` = 不可采（原因见 ``error``）；非空 = 要采的主机列表。
+    hosts: Sequence[HostInfo] | None
+    #: 凭据（SSH 路径用）；agent 路径为 ``None``。
+    credentials: dict[str, CollectCredentials] | None
+    #: 不可采的原因（``kind != "ssh"`` 时为空）。
+    error: str | None
+
+
+def dispatch_collection(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    ips: Sequence[str],
+) -> tuple[DispatchResult, list[HostInfo]]:
+    """按每台主机的 ``collection_method`` 分流（**唯一分流点**）。
+
+    返回 ``(DispatchResult, effective_hosts)``：
+    - ``DispatchResult.kind == "ssh"`` → 调用方走 ``collect_hosts``（默认路径，零变化）。
+    - ``DispatchResult.kind == "agent"`` → 调用方走 agent 通道（心跳 / 下发）。
+    - ``DispatchResult.kind == "none"`` → 不可采（已停用 / 无有效主机），调用方跳过。
+
+    **调用方**（调度器、执行器、路由层）只拿到 ``DispatchResult`` 和一份
+    ``effective_hosts``（已过滤停用主机、只保留目标 IP），**不碰** ``collection_method``。
+    """
+    # 1. 查出所有目标主机的 collection_method（只读，不写 DB）。
+    all_assets = host_dao.list_assets(scope, conn, project_id)
+    method_map: dict[str, str | None] = {}
+    for a in all_assets:
+        if a.ip in ips:
+            method_map[a.ip] = a.collection_method
+
+    # 2. 判断分流策略：只要有一台是 agent，就走 agent（整轮统一通道）。
+    has_agent = any(m == "agent" for m in method_map.values())
+    has_ssh = any(m is None or m == "ssh" for m in method_map.values())
+
+    if not has_agent and not has_ssh:
+        # 全部不可采（没有目标主机）。
+        return DispatchResult(kind="none", hosts=None, credentials=None, error=""), []
+
+    if has_agent:
+        # 有 agent 主机：过滤出 agent 主机（SSH 主机不在此轮处理，由调用方另行处理）。
+        agent_ips = {ip for ip in ips if method_map.get(ip) == "agent"}
+        agent_hosts = [a for a in all_assets if a.ip in agent_ips]
+        return (
+            DispatchResult(kind="agent", hosts=agent_hosts, credentials=None, error=None),
+            agent_hosts,
+        )
+
+    # 全部走 SSH（默认路径，零变化）。
+    ssh_ips = {ip for ip in ips if method_map.get(ip) is None or method_map.get(ip) == "ssh"}
+    ssh_hosts = [a for a in all_assets if a.ip in ssh_ips]
+    return (
+        DispatchResult(kind="ssh", hosts=ssh_hosts, credentials=None, error=None),
+        ssh_hosts,
+    )
