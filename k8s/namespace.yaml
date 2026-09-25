@@ -1,0 +1,10 @@
+# =============================================================================
+# namespace.yaml — IIMS 命名空间
+# =============================================================================
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: iims
+  labels:
+    app.kubernetes.io/name: psp-iims
+    app.kubernetes.io/component: platform

@@ -1,0 +1,20 @@
+# =============================================================================
+# pdb.yaml — IIMS Pod 中断预算（PodDisruptionBudget）
+#
+# 设计要点：
+#   · replicas: 1 的单副本部署，任何自愿中断（节点维护、集群升级）都会导致停机
+#   · minAvailable: 1 确保至少一个 Pod 始终运行
+#   · 配合 maxSurge: 0 的 RollingUpdate 策略，滚动更新不会中断服务
+# =============================================================================
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: iims-pdb
+  namespace: iims
+  labels:
+    app.kubernetes.io/name: psp-iims
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: psp-iims
