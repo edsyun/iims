@@ -62,6 +62,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `routes_bundle.py` | `/projects/import*`：配置包上传 → 预览 → 按项目选模式落库 |
 | `routes_monitoring.py` | `/projects/{project_id}/monitoring*`：主机监控（列表 / 增改删 / 批量 / CSV 导入 / SSH 凭据 / 采集 / 详情 / 报告 / 多主机对比 `compare`）+ 同前缀的只读 JSON API |
 | `routes_db_tools.py` | `/projects/{project_id}/db-tools*`：数据库结构对比（页面 / 库下拉 JSON / 对比 = `VIEW_REPORTS`；保存与下载变更脚本 = `POST+CSRF+EDIT_PROJECT` / `VIEW_REPORTS`）。**只读**：没有任何修改被对比库的代码路径 |
+| `routes_agent.py` | `/api/agent/*`：主机上报通道的 HTTP 入口（3 条，见下）。鉴权是**逐台令牌**（`Authorization: Bearer`），**不认 cookie 会话**，是全仓唯一**不调 `check_csrf`** 的写路由 |
 
 模板与本地 CSS 同目录（`web/templates/`、`web/static/`）。
 
@@ -81,7 +82,9 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 
 ### `dao/`（**行级 scope 强制**，见 AGENTS.md §2 第 9 条）
 
-`audit` / `host_monitor`（`host_assets` / `host_metrics` / `host_credential` /
+`audit` / `host_agent`（`host_agent`：上报令牌哈希 + 单槽待采请求 + 心跳/上报时刻；**唯一一个
+没有 `scope` 参数的函数是 `find_by_token_hash`**——鉴权时还没有项目身份，它按令牌哈希全局查一行）/
+`host_monitor`（`host_assets` / `host_metrics` / `host_credential` /
 `host_credential_override`）/ `instances` /
 `memberships` / `projects` / `scope`（`Scope` 本身）/ `sessions` / `settings` / `targets` / `users`。
 
@@ -100,9 +103,12 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `coreenv.py` | 装配期把 `core` 的路径全局绑到服务端数据目录（`core` 默认值面向桌面端，不绑会写进运维的家目录） |
 | `secretstore.py` | 口令与 webhook 的**密文存取**；复用 `core.secrets`，AAD 里的项目身份一律 slug |
 | `bundle_import.py` | 配置包导入适配器：表口径落库 + 预览 + 备份（见 AGENTS.md §2 第 6 条） |
-| `host_collect.py` | 主机采集编排：装载/解密项目级 SSH 凭据 → 并发采集 → 落库 → 每台主机的结构化结果 |
+| `host_collect.py` | 主机采集编排：装载/解密项目级 SSH 凭据 → 并发采集 → 落库 → 每台主机的结构化结果。**`dispatch_collection` 是全仓唯一的"按采集方式分流"入口**（SSH 拨走 `collect_hosts`、agent 拨只写待采槽），手动 / 定时 / 巡检三个调用点都走它 |
+| `agent_protocol.py` | 主机上报通道的**线协议编解码**（纯函数，不碰 DB/HTTP）：`text/plain` + TAB + 字段 base64；`encode_plan` / `encode_no_collect` / `encode_report_ack` 与两个 `decode_*` |
+| `agent_collect.py` | 上报通道的**编排层**：令牌（生成/轮换/吊销/鉴权，**只存 sha256**）、心跳判定（闭集原因）、受理上报（复用 `parse_metric_output`）、下发待采请求 |
+| `agent_scripts/` | **主机侧**脚本，随包分发：`iims-agent.sh`（每分钟心跳 → 采集 → 回传，**令牌不进 argv / 不 export**）、`install.sh`（安装器模板，占位符由 `render_install_script` 替换）。新增子包必须同步 `pyproject.toml` 的 `packages` + `package-data` |
 | `host_csv.py` | 主机清单 CSV 的解析与**逐行**校验（纯函数；落库交给 `host_monitor.import_assets` 的单事务） |
-| `collector/ssh_collector.py` | paramiko SSH 采集 14 个 OS 指标；`COLLECTION_COMMANDS` 是**指标清单的唯一权威** |
+| `collector/ssh_collector.py` | paramiko SSH 采集 14 个 OS 指标；`COLLECTION_COMMANDS` 是**指标清单的唯一权威**，`parse_metric_output` 是**输出解析的唯一权威**（SSH 与主机上报**两条通道共用**——函数住在这个叫 *ssh* 的模块里，但它**不是** SSH 专属；谁都不许另写一份 float / 空输出判定） |
 | `reporter/html_report.py` | 主机巡检报告（自包含 HTML，无外部资源） |
 | `reporter/xlsx_weekly.py` | 周报 xlsx **纯渲染**（吃装配结果吐 bytes，不碰 DB；模板缺失抛 `WeeklyReportUnavailable`） |
 | `db_tools/` | 数据库结构对比（**只读，不执行任何变更**）：`snapshot.py` 是唯一碰网络/驱动的模块（复用 `core.db_checkers`，`_connect` 注入）、`diff.py`/`sqlgen.py` 是纯函数（不碰网络/文件/SQLite）、`artifacts.py` 是唯一碰文件系统的模块（落 `reports/<slug>/`，路径按调用时取）、`models.py` 是快照/差异数据类（不对应任何表）。**零新表、零迁移** |
@@ -117,11 +123,27 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `rbac.py` | 4 角色能力矩阵 |
 | `cli.py` | `iims-server` 入口 |
 
-`iims_server/scheduler.py` **已建**（S4 第一篇：按项目定时采集主机 OS 指标，见
-`docs/superpowers/specs/2026-09-18-host-scheduled-collection-design.md`）；
-`executor.py` / `notify.py` 仍未创建。
+`iims_server/scheduler.py` / `executor.py` / `notify.py` **已建**（S3/S4：
+`executor.py` 跑一键巡检三合一、`notify.py` 轮次异常推飞书、`scheduler.py` 定时采集与定时巡检，
+单副本靠数据目录 `scheduler.lock`；设计见 `docs/superpowers/specs/2026-09-18-host-scheduled-collection-design.md`
+与 `docs/superpowers/specs/2026-09-18-server-inspection-executor-design.md`）。
+**主机上报通道**由 `agent_protocol.py` / `agent_collect.py` / `dao/host_agent.py` /
+`web/routes_agent.py` / `agent_scripts/` 五个模块组成，设计见
+`docs/superpowers/specs/2026-09-25-host-agent-push-collection-design.md`。
 
-## 4. 两条跨切约定
+**上报通道的三条路由**（都在 `routes_agent.py`，前缀 `/api/agent`）：
+
+| 路由 | 方法 | 作用 |
+| --- | --- | --- |
+| `/api/agent/heartbeat` | POST | 心跳：回「采吗 + 原因」，要采时连**命令清单**一起回（`COLLECTION_COMMANDS` 派生） |
+| `/api/agent/metrics` | POST | 受理一次上报：解析（复用 SSH 口径）→ 与"消费待采请求"**同事务**落库 |
+| `/api/agent/install.sh` | GET | 按主机渲染安装器（内嵌对外地址与**明文令牌**，令牌从请求头原样回填） |
+
+**令牌的写路由只有一条**（`POST /projects/{project_id}/monitoring/hosts/{ip}/agent-token`，
+两个 action：`generate` / `revoke`），与主机级凭据覆盖同形——它**在项目作用域下**、走 `csrf`、
+权限 `EDIT_PROJECT`；`generate` **当场 200 渲染**（不 303：重定向会丢明文令牌）。
+
+## 4. 四条跨切约定
 
 1. **检查项以表为唯一权威**：服务端**不写也不读**每个项目的 `targets.json` / `db_instances.json`
    （SQLite 的 `http_target` / `db_instance` 表才是权威；导入也不落那两个文件）。看到桌面端
@@ -130,3 +152,17 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 2. **新增一种数据库（如 PostgreSQL）**：只需在 `db_checkers.check_db_instance` 加一个分支 +
    `db_models.SUPPORTED_KINDS` / `KIND_LABELS` / `config.DB_DEFAULT_PORTS`，模型层、报告层、
    界面层**无需改动**——这是刻意的设计（`DbCheck.metrics` 是通用 `dict[str, str]`）。
+3. **按采集方式分流只在 `host_collect.dispatch_collection` 一处**：手动（`run_collect` /
+   `collect_all_hosts_now`）、定时（`scheduler._collect_one`）、巡检
+   （`executor.collect_hosts_for_report`）三个调用点全部走它。**绝不**在调用点抄一份
+   `if method == 'agent'`——三份必然漂移，症状是"某条路径把 agent 主机也塞进 SSH 采集"，
+   于是那几台永远报连接失败。分流的两个结果桶 `DispatchResult.outcomes` / `.pending`
+   **刻意不混**：把"已下发、等主机回话"伪装成成功会让成功率说谎，伪装成失败会让人去查
+   不存在的问题（`pending` 在定时路径上**不计失败**，只写进说明）。
+4. **`/api/agent/*` 是全仓唯一不调 `check_csrf` 的写路由**：请求不携带 cookie 也能通过，
+   所以**不存在** CSRF 面；反过来说，它**绝不**回退到 cookie 会话——一旦回退，第三方站点
+   就能借浏览器里的登录态打这些接口，CSRF 面立刻回来
+   （`tests/test_server_web_agent.py::test_cookie_session_is_ignored_by_the_agent_api` 钉着）。
+   令牌只从 `Authorization: Bearer` 取（**绝不放 URL**，否则会写进 nginx access log），
+   且令牌与上报正文**都不进日志、不进审计**（审计只记 `generate_host_agent_token` /
+   `revoke_host_agent_token` 这两个动作与 ip）。

@@ -375,7 +375,8 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='NewPass!' iims \
 
 ### 8.4 数据量与清理
 
-- 每次采集每台主机写 **13 行** `host_metrics`（一天一次 → 一年约 4.7 万行/台，SQLite 毫无压力）。
+- 每次采集每台主机写 **14 行** `host_metrics`（一天一次 → 一年约 5.1 万行/台，SQLite 毫无压力；
+  指标个数派生自 `COLLECTION_COMMANDS`，别在这里手写死数字）。
 - 查询走 `idx_metrics_scope_ip_time (scope, ip, collected_at)`，详情页默认只看最近 7 天。
 - **删主机时它的全部历史指标会一并删除**（`delete_asset` 在同一事务里做的；两张表之间
   **没有**外键，别指望 CASCADE）。批量删除前页面会确认。
@@ -387,6 +388,70 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='NewPass!' iims \
 
 「下载报告」产出**自包含 HTML**（无外部资源、无 `<script>`），可以直接发给别人或存进飞书。
 文件名形如 `主机监控-<项目名>-<YYYYMMDD>.html`，项目名过 `core/report.py::safe_name_component`。
+
+### 8.6 主机上报（agent）通道
+
+服务端 SSH 不到的主机（网络策略、没开 sshd、只允许出站）可以改用**主机侧 agent 主动上报**：
+主机上每分钟跑一次脚本，先心跳问服务端"现在采吗"，要采就自己跑那 14 条命令、
+把**原始输出**回传，服务端用**与 SSH 完全相同的解析口径**落进同一张 `host_metrics`。
+报告与页面无需任何改动。
+
+**安装（在主机详情页点「生成上报令牌」，把页面给出的那一行拷到主机上执行）**
+
+```sh
+curl -fsSL https://iims.example.com/api/agent/install.sh \
+  -H 'Authorization: Bearer iims_agent_xxxxxxxx' | sudo sh
+```
+
+安装器会做四件事：写 `/etc/iims-agent/agent.conf`（**0600**，含对外地址与令牌）、
+写 `/usr/local/bin/iims-agent.sh`（0755）、装定时器（有 systemd 用 `iims-agent.timer` 每分钟触发，
+否则退化成 `/etc/cron.d/iims-agent`）、最后**立刻自检一次心跳**。
+
+- **自检成功**：末行 `安装完成。卸载：sudo /usr/local/bin/iims-agent.sh --uninstall`，
+  且服务端该主机详情页随即出现「最近心跳」。
+- **自检失败**（`心跳失败（HTTP 401）` / `连接超时` / `未安装 curl`）：安装仍然算完成
+  （配置与定时器已落盘），但**每一分钟的日志都会重复这条错误**。按提示排查：
+  401 ⇒ 令牌被作废了（重新生成后重装）；超时 ⇒ 主机的出站网络到不了该地址；
+  `SSL certificate problem` ⇒ 自签证书场景，往配置里加一行 `IIMS_CACERT=/etc/pki/tls/certs/xxx.crt`
+  （**不要**用 `curl -k`——它同时也关掉了主机对服务端的身份校验）。
+
+**文件位置**
+
+| 路径 | 权限 | 说明 |
+| --- | --- | --- |
+| `/etc/iims-agent/agent.conf` | 0700 目录 / 0600 文件 | `IIMS_SERVER=` / `IIMS_TOKEN=`（明文，**主机上只此一份**）；自签场景可加 `IIMS_CACERT=` |
+| `/usr/local/bin/iims-agent.sh` | 0755 | agent 本体（与 `iims_server/agent_scripts/iims-agent.sh` 同源，安装时 base64 内嵌下发） |
+| `/etc/systemd/system/iims-agent.{service,timer}` 或 `/etc/cron.d/iims-agent` | — | 每分钟触发一次；两者**只会存在一种** |
+
+**卸载**：`sudo /usr/local/bin/iims-agent.sh --uninstall`（停并删掉定时器、删掉 `/etc/iims-agent/`；
+脚本本体保留，可手动删）。服务端那边请点「吊销令牌并切回 SSH」——**只删主机侧不吊销**，
+那台主机在页面上会一直是"逾期未上报"。
+
+**日志**：`journalctl -t iims-agent -f`（systemd 系）或 `grep iims-agent /var/log/messages`（cron 系）。
+`no_request` 是常态（每分钟心跳、一天只采一次），**不写日志**，所以日志里出现的都是值得看的。
+
+**令牌轮换**：页面上点「重新生成（会作废旧令牌）」⇒ 立刻作废旧的，**必须拿着新命令重装/改配置**。
+危险点：**刷新那个显示安装命令的结果页 = 重新提交表单 = 再生成一个令牌**，
+而旧令牌同时被作废——刚装好的主机会立刻开始 401。
+
+**shell history 暴露面**：上面那行 `curl … -H 'Authorization: Bearer …' | sudo sh` 会把
+**明文令牌写进主机的 `~/.bash_history`**（也写进服务端页面的滚动记录）。让令牌不进 history 的做法：
+
+```sh
+read -rs IIMS_T && echo                     # 粘贴令牌（不回显、不进 history）
+sudo sh -c "curl -fsSL https://iims.example.com/api/agent/install.sh \
+  -H \"Authorization: Bearer $IIMS_T\" | sh" && unset IIMS_T
+```
+
+（history 里那份**可以靠页面上「重新生成」一键作废**，这也是轮换比"手工清理 history"更省事的原因。）
+
+**nginx 契约**：上报正文是 base64 后的原始命令输出，**可能到几百 KB**——
+需要允许 **≥ 1 MiB** 的请求体（`client_max_body_size 1m;`），否则心跳/上报会拿到 **413**，
+症状是主机日志里 `上报失败（HTTP 413）`。服务端自己也有一道 1 MiB 的闸门
+（`AGENT_MAX_BODY_BYTES`，超限 413 且**不解析**），两道都要放得下。
+
+**不要做的两件事**：① 不要让 agent 自己决定"什么时候采"（服务端是调度的**唯一权威**，
+主机侧没有时刻表）；② 不要在主机上手工改 `host_metrics`/直连 SQLite——agent 只经 HTTP 说话。
 
 ---
 

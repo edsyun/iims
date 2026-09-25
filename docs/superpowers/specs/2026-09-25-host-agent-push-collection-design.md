@@ -146,7 +146,7 @@ hostname<TAB><b64 主机名>
 host_time<TAB>2026-09-25T02:00:03+08:00
 ```
 
-响应 200（要采）：
+响应 200（要采，由 `encode_plan(request_id, expires_at, metrics)` 编码）：
 
 ```
 COLLECT<TAB>yes
@@ -158,7 +158,7 @@ METRIC<TAB>kernel_version<TAB><b64 命令>
 …（14 行，顺序同 COLLECTION_COMMANDS）
 ```
 
-响应 200（不采）：
+响应 200（不采，由 `encode_no_collect(reason, interval=60)` 编码）：
 
 ```
 COLLECT<TAB>no
@@ -180,16 +180,19 @@ RESULT<TAB>system_type<TAB>0<TAB><b64 stdout><TAB><b64 stderr>
 RESULT<TAB>cpu_cores<TAB>0<TAB><b64 stdout><TAB>
 ```
 
-响应 200：
+响应 200（`encode_report_ack(saved, failed, error)`）：
 
 ```
-SAVED<TAB>13
+SAVED<TAB>14
 FAILED<TAB>1
 ERROR<TAB><b64 中文原因>
 ```
 
 失败响应（`text/plain` 中文原因）：**401** 令牌无效/已吊销/主机已删；**409** 请求不存在/不匹配/已过期/已消费；
 **400** 未知指标名、字段数不符；**413** body > `AGENT_MAX_BODY_BYTES = 1 MiB`。
+状态码映射的唯一落点是编排层抛的 **`ReportRejected`**（带 `status` 属性）——
+路由 `except ReportRejected as exc: return PlainTextResponse(str(exc), status_code=exc.status)`，
+**不在路由里重判**（重判就是第二份口径）。
 （`ERROR` 字段同样是 base64：主机侧**不强制解码**，直接把该行送进 syslog 即可。）
 
 受理规则：
@@ -205,8 +208,11 @@ ERROR<TAB><b64 中文原因>
 ### 4.3 `GET /api/agent/install.sh`
 
 同一令牌鉴权，返回 `text/x-shellscript`：内嵌该主机的 `IIMS_SERVER`（取 `IIMS_BASE_URL`，空则用请求的
-scheme+host）与 `IIMS_TOKEN`，内容 = 静态模板 `iims_server/agent/install.sh` 的两个占位符替换。
-**令牌只经请求头传输**（URL 查询串会把令牌写进 nginx access log）。
+scheme+host）与 `IIMS_TOKEN`，内容 = 静态模板 `iims_server/agent_scripts/install.sh` 的三个占位符替换
+（`__IIMS_SERVER__` / `__IIMS_TOKEN__` / `__IIMS_AGENT_B64__`——agent 正文用 base64 内嵌，
+base64 字母表里没有引号/反斜杠/换行，塞进单引号对任何内容都安全）。
+**令牌只从请求头回填**（URL 查询串会把令牌写进 nginx access log；服务端只存 sha256，
+明文除了"请求方自己带的那份"无从取出）。
 
 ---
 
@@ -253,7 +259,9 @@ IIMS_TOKEN=$(sed -n 's/^IIMS_TOKEN=//p' "$CONF" | head -n1)
 
 要点与理由：
 
-- **只依赖** POSIX sh + `curl`（无则 `wget`）+ `base64` + `awk`/`sed` + `logger`；**不依赖 python/jq**。
+- **只依赖** POSIX sh + `curl` + `base64` + `awk`/`sed` + `logger`；**不依赖 python/jq**。
+  （**只依赖 curl**：`wget` 的 `--header` 只能进 argv，而"令牌不进 argv"是硬约束——
+  所以刻意不做"curl 无则 wget"的降级；没装 curl 就在日志里给出 `yum install -y curl`。）
 - **令牌与正文都不进 argv**（`ps` 可见）：令牌走请求头，正文 `--data-binary @<mktemp>`；
   配置 0600 且用 `sed` 读成非导出变量。
 - 命令清单里的 base64 命令**先解码再 `sh -c`**；单条命令超时（`timeout` 存在时用 10 秒，
@@ -265,6 +273,11 @@ IIMS_TOKEN=$(sed -n 's/^IIMS_TOKEN=//p' "$CONF" | head -n1)
 
 ## 6. 服务端模块与接口
 
+新增五个文件（**实现期最终命名**）：`iims_server/agent_protocol.py`（线协议编解码，纯函数，不碰 DB/HTTP）、
+`iims_server/agent_collect.py`（编排）、`iims_server/dao/host_agent.py`（纯 SQL）、
+`iims_server/web/routes_agent.py`（HTTP 层）、`iims_server/agent_scripts/`（主机侧脚本）。
+分流本身不加新文件，只落在既有的 `iims_server/host_collect.py`（§6.6）。
+
 ### 6.1 复用解析（**口径唯一的落点**）
 
 `collector/ssh_collector.py`：把 `_collect_one_metric` 改名为公开的
@@ -275,16 +288,21 @@ IIMS_TOKEN=$(sed -n 's/^IIMS_TOKEN=//p' "$CONF" | head -n1)
 ### 6.2 `iims_server/dao/host_agent.py`（纯 SQL）
 
 `__all__`：`get_agent` / `upsert_token` / `clear_token` / `set_heartbeat` / `set_request` /
-`clear_request` / `mark_report` / `list_agents` / `list_pending`。
+`finish_report` / `list_agents` / `list_pending`（实现期把原计划的 `clear_request` / `mark_report`
+合并成 **`finish_report`**：消费请求与写指标**必须同一个事务**，拆两个函数就等于允许调用方拆两个事务）。
 
 - `set_heartbeat(scope, conn, project_id, ip, *, agent_version, now=None)` **一次写三个字段**
   （`last_heartbeat_at` / `agent_version` / `token_used_at`）：心跳是最高频调用，
   拆成多次 DAO 调用就是多个事务。
 
-- **每个函数 `scope` 是第一个位置参数且无默认值**（AGENTS §2 第 9 条，守卫自动覆盖新模块）。
+- `clear_token(...)` **同时把 `collection_method` 置回 `ssh`**（同一事务）：吊销令牌的语义就是
+  "这台机器改回服务端主动采集"，只清哈希会让它停在"上报模式但没令牌"的悬空态。
+- **唯一一个没有 `scope` 参数的函数是 `find_by_token_hash(conn, token_hash)`**：
+  鉴权发生在"知道是哪个项目之前"，只能按令牌哈希全局查一行。其余**每个函数 `scope` 是第一个
+  位置参数且无默认值**（AGENTS §2 第 9 条，守卫自动覆盖新模块）。
 - 时间戳统一 `models.now_text()`（本地时区 + 偏移），**不新增时间口径**。
-- `list_pending(scope, conn, project_id)` 返回 `(ip, request_kind, request_at, request_expires_at)`，
-  供采集页与项目页渲染「待上报」。
+- `list_pending(scope, conn, project_id)` 返回 `list[AgentState]`（`AgentState.pending` =
+  `request_id` 非空），供采集页与项目页渲染「待上报」。
 
 ### 6.3 `iims_server/agent_collect.py`（编排）
 
@@ -311,23 +329,32 @@ IIMS_TOKEN=$(sed -n 's/^IIMS_TOKEN=//p' "$CONF" | head -n1)
   同 kind 也覆盖，即"不排队，只保最新"），返回写入成功的 ip 列表。
   停用主机 / 非 agent 方式的主机**静默跳过**（分流层已拦过，这里再挡一次）。
 
-### 6.4 `iims_server/agent/`（新子包：主机侧脚本）
+### 6.4 `iims_server/agent_scripts/`（新子包：主机侧脚本）
+
+> 实现期改名：原计划的 `iims_server/agent/` → **`iims_server/agent_scripts/`**
+> （避免与 `agent_collect.py` / `agent_protocol.py` 混淆——前者是编排层，这里是**要装到主机上**的脚本）。
 
 ```
-iims_server/agent/__init__.py    # read_script(name) -> str：按包内路径读并 utf-8 解码
-iims_server/agent/iims-agent.sh  # 主机侧 agent（§5.2）
-iims_server/agent/install.sh     # 安装器模板（占位符 __IIMS_SERVER__ / __IIMS_TOKEN__）
+iims_server/agent_scripts/__init__.py     # read_script(name) / render_install_script(...)
+iims_server/agent_scripts/iims-agent.sh   # 主机侧 agent（§5.2）
+iims_server/agent_scripts/install.sh      # 安装器模板（三个占位符见 §4.3）
 ```
 
-⚠️ **`pyproject.toml` 必须同步**：`[tool.setuptools] packages` 加 `iims_server.agent`，
-`package-data` 加 `iims_server.agent = ["*.sh"]`。漏了在 Docker（非 editable 安装）下
+⚠️ **`pyproject.toml` 必须同步**：`[tool.setuptools] packages` 加 `iims_server.agent_scripts`，
+`package-data` 加 `iims_server.agent_scripts = ["*.sh"]`。漏了在 Docker（非 editable 安装）下
 `read_script` 直接 `FileNotFoundError`——AGENTS §6 已警告过同类事故。
+`render_install_script` 在替换后会**检查三个占位符是否还有残留**，有就抛 `RuntimeError`
+（漏替换的症状是"心跳永远 401 而看不出为什么"，所以这里宁可响亮失败）。
 
 ### 6.5 `iims_server/web/routes_agent.py`（HTTP 层）
 
-三个路由（§4）。鉴权依赖写在 `deps.py`：`require_host_agent(request, conn) -> AgentIdentity`，
+三个路由（§4）。鉴权依赖写在 `deps.py`：`require_host_agent(request, conn) -> deps.HostAgentAuth`，
+`HostAgentAuth` 是 `scope` + `identity`（`AgentIdentity`：`project_id` + `ip`，**不含令牌明文**）；
 内部构造 `for_projects([slug])` 受限 `Scope`（**`Scope` 的构造仍只在 `deps.py`**；
 **不用** `internal_scope()`，`test_server_scope.py` 白名单一个字不动）。
+线协议编解码另立 `iims_server/agent_protocol.py`（**纯函数，不碰 DB/HTTP**）：
+`b64_encode` / `b64_decode`、`decode_heartbeat_request` / `decode_report`、
+`encode_plan` / `encode_no_collect`（附 `interval`）/ `encode_report_ack(saved, failed, error)`。
 
 三条硬约束：
 
@@ -445,11 +472,11 @@ def dispatch_collection(scope, conn, project_id, ips, *, kind: str,
 
 | 文件 | 改什么 |
 | --- | --- |
-| `pyproject.toml` | `packages` 加 `iims_server.agent`；`package-data` 加 `*.sh` |
-| `docs/dev/architecture.md` | 模块清单（4 个新文件）、路由表（3 个 agent API + 2 个写路由）、**分流铁律**、唯一例外（agent 路由不调 `check_csrf` 的理由） |
+| `pyproject.toml` | `packages` 加 `iims_server.agent_scripts`；`package-data` 加 `iims_server.agent_scripts = ["*.sh"]` |
+| `docs/dev/architecture.md` | 模块清单（5 个新文件，含 `agent_protocol.py`）、路由表（3 个 agent API + **1 条**令牌写路由，两个 action）、**分流铁律**、唯一例外（agent 路由不调 `check_csrf` 的理由） |
 | `docs/dev/server-ops.md` | 新「主机上报（agent）」小节：安装/卸载、令牌轮换、`/etc/iims-agent/` 与日志位置、nginx 需允许 1 MiB 请求体、history 暴露面 |
 | `docs/dev/pitfalls.md` | 新坑：`base64` 默认折行必须先 `tr -d '\n'`；`export` 令牌会让被采集命令看到它；令牌只在响应体出现一次（刷新即失效）；`host_metrics` 无唯一索引 ⇒ 幂等必须靠 `request_id` |
-| `AGENTS.md` | §3 模块清单加一句（`agent_collect.py` / `routes_agent.py` / `iims_server/agent/`）、§4 加"两种采集方式"的边界（默认 ssh、分流唯一入口、令牌只存哈希） |
+| `AGENTS.md` | §3 模块清单加一句（`agent_collect.py` / `agent_protocol.py` / `routes_agent.py` / `agent_scripts/`）、§4 加"两种采集方式"的边界（默认 ssh、分流唯一入口、令牌只存 sha256） |
 | `scripts/smoke_server.py` | 加一条真 HTTP 往返：登录 → 生成令牌 → 心跳 → 上报假数据 → 采集页看到 14 个指标（不连真主机） |
 
 版本号：**不动** `iims/__init__.py`（仍是唯一来源，随发布 stamp）。
@@ -475,7 +502,7 @@ def dispatch_collection(scope, conn, project_id, ips, *, kind: str,
 2. **解析复用**：`parse_metric_output` 改名 + 导出 + §9 第 1 条口径回归用例。
 3. **编排层**：`agent_collect.py`（令牌、心跳、受理、下发）+ 单测。
 4. **HTTP 层**：`routes_agent.py` + `deps.require_host_agent` + 线协议解析与错误码 + 单测。
-5. **主机侧脚本**：`iims_server/agent/`（两个 .sh）+ `pyproject.toml` 打包声明 + 静态校验用例。
+5. **主机侧脚本**：`iims_server/agent_scripts/`（两个 .sh）+ `pyproject.toml` 打包声明 + 静态校验用例。
 6. **分流接线**：`dispatch_collection` + 三个调用点改造 + 混合项目用例。
 7. **页面**：列表页列、编辑页单选、详情页令牌卡片、采集页待上报段、项目页摘要。
 8. **文档与冒烟**：§10 的五份文档 + `smoke_server.py` 一条往返 + 全量离线测试。

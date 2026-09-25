@@ -155,6 +155,15 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
   生成的 `.sql` 落 `reports/<slug>/`（`artifacts.py` 是唯一碰文件系统的模块）。
   分工铁律：`snapshot.py` 唯一碰网络/驱动，`diff.py`/`sqlgen.py` 是纯函数，`models.py` 只是数据类。
   **系统里没有任何修改外部库的代码路径**——发现"顺手让它执行"的改动一律视为 bug。
+  **主机主动上报（agent 通道）**：SSH 不到的主机由主机侧脚本每分钟心跳领指令、自己跑命令、
+  把**原始输出**回传，数据落进同一张 `host_metrics`、报告与页面零改动即生效。
+  模块：`agent_protocol.py`（线协议编解码，纯函数）、`agent_collect.py`（令牌/心跳/受理/下发编排）、
+  `dao/host_agent.py`（纯 SQL）、`web/routes_agent.py`（`/api/agent/*` 三条）、
+  `agent_scripts/`（`iims-agent.sh` + `install.sh`，随包分发）。
+  三条铁律：**按采集方式分流只在 `host_collect.dispatch_collection` 一处**；
+  **`/api/agent/*` 是全仓唯一不调 `check_csrf` 的写路由**（它没有 cookie 会话，
+  也**绝不**回退到 cookie——一旦回退，CSRF 面立刻回来）；**`COLLECTION_COMMANDS` 是指标清单的
+  唯一权威、`parse_metric_output` 是输出解析的唯一权威**（两条通道共用，谁都不许另写一份判定）。
 
 ---
 
@@ -175,8 +184,18 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 6. **口径差异必须写进报告**，不要"抹平"：MySQL 慢 SQL 是 `performance_schema` 的**累计快照**
    （按**平均耗时**降序）；Doris 是 `audit_log` 的**近 7 天窗口**（按**最慢一次**降序，且不提供平均耗时
    与返回行数）。资源指标一律是**数据库自带口径**（Doris 是 BE 数据盘余量与 BE 进程内存，**非整机**；
-   Redis 的 CPU 是累计秒数**非占用率**）。主机级 CPU/内存/磁盘采集（S5）**本期做**：通过 SSH 动态采集
-   （`iims_server/collector/ssh_collector.py`），14 个 OS 指标全部每次采集（当前为手动触发），存入 SQLite 时序表
+   Redis 的 CPU 是累计秒数**非占用率**）。主机级 CPU/内存/磁盘采集（S5）**本期做**：**两种采集方式**
+   ——默认 **SSH**（服务端主动连，`iims_server/collector/ssh_collector.py`）、或 **agent 上报**
+   （主机侧脚本每分钟心跳领指令、自己跑命令、把原始输出回传；`web/routes_agent.py` +
+   `agent_collect.py` + `agent_scripts/`）。**分流只有 `host_collect.dispatch_collection` 一处**：
+   SSH 拨走 `collect_hosts`，agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁），
+   停用主机两边都不进。**上报数据与 SSH 同表同形状**（都进 `host_metrics`），
+   而**解析口径唯一**：两条通道都调 `collector.parse_metric_output`，
+   **谁都不许另写一份 float / 空输出判定**（另写一份必然与 SSH 通道漂移，
+   症状是"同一条命令两种结论"）。令牌**只存 sha256**（明文只在生成那一次响应里出现），
+   页面上的安装命令**刷新即不可再见**；`/api/agent/*` **不认 cookie 会话**、
+   是唯一不调 `check_csrf` 的写路由（它没有 CSRF 面，但**绝不**回退到 cookie）。
+   14 个 OS 指标全部每次采集（当前为手动触发），存入 SQLite 时序表
    （`host_metrics`），报告格式为自包含 HTML（`iims_server/reporter/html_report.py`）。
    主机指标自己的口径**必须照实写**：`cpu_usage` 来自 `top -bn1`，是**开机以来均值**而非瞬时值；
    `inode_usage` 与 `disk_usage` **只覆盖根分区**（全分区 inode 没有采集）；
