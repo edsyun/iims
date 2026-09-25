@@ -1170,3 +1170,24 @@ def test_resolve_credential_falls_back_to_default_when_override_has_no_secrets(
     assert _IP not in host_dao.list_override_ips(
         all_scope(), server_conn, server_project.slug
     )
+
+
+# ---------- Task 3（主机主动上报）：读模型与 upsert 的 `collection_method` ----------
+
+def test_asset_carries_collection_method_defaulting_to_ssh(server_conn, server_project):
+    """`collection_method` 是**每台主机**的采集方式：默认 ssh（升级后零行为变化）。"""
+    slug = server_project.slug
+    host_dao.upsert_asset(all_scope(), server_conn, slug, "10.0.0.9", "应用服务器", "腾讯云", "")
+    asset = host_dao.get_asset(all_scope(), server_conn, slug, "10.0.0.9")
+    assert asset.collection_method == "ssh"
+
+    host_dao.upsert_asset(
+        all_scope(), server_conn, slug, "10.0.0.9", "应用服务器", "腾讯云", "",
+        collection_method="agent",
+    )
+    assert host_dao.get_asset(all_scope(), server_conn, slug, "10.0.0.9").collection_method == "agent"
+
+    # `None` = 不改（表单只改 type/environment/notes 时不能顺手把采集方式重置回 ssh）
+    host_dao.upsert_asset(all_scope(), server_conn, slug, "10.0.0.9", "数据库服务器", "腾讯云", "")
+    asset = host_dao.get_asset(all_scope(), server_conn, slug, "10.0.0.9")
+    assert (asset.collection_method, asset.type) == ("agent", "数据库服务器")
