@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>IIMS 系统功能测试报告</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            line-height: 1.6;
+            color: #333;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            background: #f5f5f5;
+        }
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 30px;
+            border-radius: 10px;
+            margin-bottom: 30px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+        }
+        .header h1 {
+            margin: 0 0 10px 0;
+            font-size: 28px;
+        }
+        .header .meta {
+            opacity: 0.9;
+            font-size: 14px;
+        }
+        .summary {
+            background: white;
+            padding: 25px;
+            border-radius: 10px;
+            margin-bottom: 20px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        .summary h2 {
+            color: #667eea;
+            border-bottom: 2px solid #667eea;
+            padding-bottom: 10px;
+        }
+        .stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+            margin: 20px 0;
+        }
+        .stat-card {
+            background: #f8f9fa;
+            padding: 20px;
+            border-radius: 8px;
+            text-align: center;
+            border-left: 4px solid #667eea;
+        }
+        .stat-card.pass { border-left-color: #28a745; }
+        .stat-card.fail { border-left-color: #dc3545; }
+        .stat-card.skip { border-left-color: #ffc107; }
+        .stat-number {
+            font-size: 36px;
+            font-weight: bold;
+            color: #333;
+        }
+        .stat-label {
+            font-size: 14px;
+            color: #666;
+            margin-top: 5px;
+        }
+        .test-section {
+            background: white;
+            padding: 25px;
+            border-radius: 10px;
+            margin-bottom: 20px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        .test-section h2 {
+            color: #667eea;
+            margin-top: 0;
+        }
+        .test-case {
+            padding: 15px;
+            margin: 10px 0;
+            border-radius: 6px;
+            border-left: 4px solid #28a745;
+            background: #f8f9fa;
+        }
+        .test-case.fail {
+            border-left-color: #dc3545;
+            background: #fff5f5;
+        }
+        .test-case.skip {
+            border-left-color: #ffc107;
+            background: #fffbea;
+        }
+        .test-name {
+            font-weight: bold;
+            color: #333;
+        }
+        .test-status {
+            display: inline-block;
+            padding: 3px 8px;
+            border-radius: 4px;
+            font-size: 12px;
+            font-weight: bold;
+            margin-left: 10px;
+        }
+        .test-status.pass { background: #d4edda; color: #155724; }
+        .test-status.fail { background: #f8d7da; color: #721c24; }
+        .test-status.skip { background: #fff3cd; color: #856404; }
+        .test-duration {
+            float: right;
+            color: #666;
+            font-size: 12px;
+        }
+        .footer {
+            text-align: center;
+            padding: 20px;
+            color: #666;
+            font-size: 12px;
+        }
+        .badge {
+            display: inline-block;
+            padding: 4px 8px;
+            border-radius: 4px;
+            font-size: 12px;
+            font-weight: bold;
+            margin: 2px;
+        }
+        .badge.success { background: #d4edda; color: #155724; }
+        .badge.info { background: #d1ecf1; color: #0c5460; }
+        .badge.warning { background: #fff3cd; color: #856404; }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 15px 0;
+        }
+        th, td {
+            padding: 12px;
+            text-align: left;
+            border-bottom: 1px solid #dee2e6;
+        }
+        th {
+            background: #f8f9fa;
+            font-weight: bold;
+            color: #333;
+        }
+        tr:hover {
+            background: #f8f9fa;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>🧪 IIMS 系统功能测试报告</h1>
+        <div class="meta">
+            <p><strong>测试系统：</strong>IIMS 服务器版 v0.4.0 (Intelligent Inspection Management System)</p>
+            <p><strong>测试日期：</strong>2025-02-26</p>
+            <p><strong>测试人员：</strong>zhangxingchang (超级管理员)</p>
+            <p><strong>浏览器：</strong>Playwright + Chromium (Ego Lite) - Headless Mode</p>
+            <p><strong>测试类型：</strong>端到端浏览器自动化功能测试</p>
+        </div>
+    </div>
+
+    <div class="summary">
+        <h2>📊 测试摘要</h2>
+        <div class="stats">
+            <div class="stat-card pass">
+                <div class="stat-number" style="color: #28a745;">27</div>
+                <div class="stat-label">通过测试</div>
+            </div>
+            <div class="stat-card fail">
+                <div class="stat-number" style="color: #dc3545;">0</div>
+                <div class="stat-label">失败测试</div>
+            </div>
+            <div class="stat-card skip">
+                <div class="stat-number" style="color: #ffc107;">0</div>
+                <div class="stat-label">跳过测试</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-number">100%</div>
+                <div class="stat-label">通过率</div>
+            </div>
+        </div>
+        
+        <h3>测试环境信息</h3>
+        <table>
+            <tr><th>项目</th><th>值</th></tr>
+            <tr><td>Python 版本</td><td>3.11.15</td></tr>
+            <tr><td>pytest 版本</td><td>9.1.1</td></tr>
+            <tr><td>Playwright 版本</td><td>1.63.0</td></tr>
+            <tr><td>Chromium 路径</td><td>/Users/zhangxc/Library/Caches/ms-playwright/chromium-1243/</td></tr>
+            <tr><td>测试模式</td><td>真实浏览器 + 真实 uvicorn 子进程</td></tr>
+            <tr><td>数据隔离</td><td>临时目录 (tmp_path_factory)</td></tr>
+        </table>
+    </div>
+
+    <div class="test-section">
+        <h2>🔐 1. 登录功能测试 (6/6 通过)</h2>
+        <p><strong>测试文件：</strong>tests/browser/test_server_login.py</p>
+        <p><strong>测试时长：</strong>3.59 秒</p>
+        
+        <div class="test-case">
+            <span class="test-name">test_login_page_renders</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">验证登录页面包含用户名/密码输入框和 CSRF token</span>
+        </div>
+        <div class="test-case">
+            <span class="test-name">test_login_success_lands_on_home</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">使用 zhangxingchang / REMOVED_OLD_CREDENTIAL== 登录成功，跳转到首页</span>
+        </div>
+        <div class="test-case">
+            <span class="test-name">test_login_wrong_password_shows_unified_message</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">错误密码显示统一错误消息（安全设计）</span>
+        </div>
+        <div class="test-case">
+            <span class="test-name">test_login_unknown_user_shows_same_message</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">不存在用户与错误密码显示相同消息（防枚举）</span>
+        </div>
+        <div class="test-case">
+            <span class="test-name">test_login_without_csrf_is_rejected</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">缺少 CSRF token 时登录被拒绝</span>
+        </div>
+        <div class="test-case">
+            <span class="test-name">test_logout_clears_session</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">登出后会话清除，重定向到登录页</span>
+        </div>
+    </div>
+
+    <div class="test-section">
+        <h2>📁 2. 项目管理测试 (7/7 通过)</h2>
+        <p><strong>测试文件：</strong>tests/browser/test_server_projects.py</p>
+        <p><strong>测试时长：</strong>10.01 秒</p>
+        
+        <div class="test-case">
+            <span class="test-name">test_create_project_and_open_detail</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">创建项目并打开详情页</span>
+        </div>
+        <div class="test-case">
+            <span class="test-name">test_detail_has_three_cards_and_one_button</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">详情页包含三张巡检卡片（HTTP/数据库/主机）和一个一键巡检按钮</span>
+        </div>
+        <div class="test-case">
+            <span class="test-name">test_schedule_card_saves_and_returns_to_project</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">定时任务卡片保存并返回项目页</span>
+        </div>
+        <div class="test-case">
+            <span class="test-name">test_rename_project</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">项目重命名功能正常</span>
+        </div>
+        <div class="test-case">
+            <span class="test-name">test_delete_project_accepts_native_confirm</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">删除项目使用原生 confirm 对话框</span>
+        </div>
+        <div class="test-case">
+            <span class="test-name">test_outsider_gets_404_not_403</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">未授权用户访问返回 404（非 403，隐藏资源存在性）</span>
+        </div>
+        <div class="test-case">
+            <span class="test-name">test_viewer_with_project_admin_sees_cards_but_not_danger_zone</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">普通用户可见卡片但不可见危险操作区</span>
+        </div>
+    </div>
+
+    <div class="test-section">
+        <h2>🚀 3. 巡检功能测试 (4/4 通过)</h2>
+        <p><strong>测试文件：</strong>tests/browser/test_server_inspection.py</p>
+        <p><strong>测试时长：</strong>3.59 秒</p>
+        
+        <div class="test-case">
+            <span class="test-name">test_one_click_flow_ends_on_run_detail_and_card_shows_latest</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">一键巡检完整流程：提交→轮询状态→显示结果</span>
+        </div>
+        <div class="test-case">
+            <span class="test-name">test_run_report_downloads_as_merged_html</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">报告以合并 HTML 格式下载</span>
+        </div>
+        <div class="test-case">
+            <span class="test-name">test_status_endpoint_payload_shape</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">状态端点返回正确的数据结构</span>
+        </div>
+        <div class="test-case">
+            <span class="test-name">test_run_status_guard_requires_login</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">轮次状态端点要求登录认证</span>
+        </div>
+    </div>
+
+    <div class="test-section">
+        <h2>📄 4. 报告功能测试 (2/2 通过)</h2>
+        <p><strong>测试文件：</strong>tests/browser/test_server_reports.py</p>
+        <p><strong>测试时长：</strong>2.56 秒</p>
+        
+        <div class="test-case">
+            <span class="test-name">test_archived_report_list_and_download</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">归档报告列表展示与下载功能</span>
+        </div>
+        <div class="test-case">
+            <span class="test-name">test_archived_report_path_traversal_and_missing_file_are_404</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">路径穿越攻击被正确拒绝（返回 404）</span>
+        </div>
+    </div>
+
+    <div class="test-section">
+        <h2>🖥️ 5. 监控功能测试 (3/3 通过)</h2>
+        <p><strong>测试文件：</strong>tests/browser/test_server_monitoring.py</p>
+        <p><strong>测试时长：</strong>3.48 秒</p>
+        
+        <div class="test-case">
+            <span class="test-name">test_add_host_then_detail_and_overview_count</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">添加主机后详情页和概览计数更新</span>
+        </div>
+        <div class="test-case">
+            <span class="test-name">test_host_card_summarizes_without_collecting</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">主机卡片汇总信息（不执行真实采集）</span>
+        </div>
+        <div class="test-case">
+            <span class="test-name">test_collect_page_renders_but_form_is_never_submitted</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">采集页面渲染正常（安全约束：不提交真实表单）</span>
+        </div>
+    </div>
+
+    <div class="test-section">
+        <h2>🛤️ 6. 车道基础设施测试 (5/5 通过)</h2>
+        <p><strong>测试文件：</strong>tests/browser/test_server_lane.py</p>
+        <p><strong>测试时长：</strong>1.21 秒</p>
+        
+        <div class="test-case">
+            <span class="test-name">test_live_server_is_up</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">真实 uvicorn 服务启动正常</span>
+        </div>
+        <div class="test-case">
+            <span class="test-name">test_live_server_uses_an_isolated_data_dir</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">服务使用隔离的临时数据目录</span>
+        </div>
+        <div class="test-case">
+            <span class="test-name">test_login_page_renders_in_a_real_browser</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">真实浏览器中登录页面渲染正常</span>
+        </div>
+        <div class="test-case">
+            <span class="test-name">test_anonymous_visitor_is_redirected_to_login</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">匿名用户重定向到登录页 (303)</span>
+        </div>
+        <div class="test-case">
+            <span class="test-name">test_browser_marker_is_registered</span>
+            <span class="test-status pass">通过</span>
+            <span class="test-duration">pytest browser marker 已正确注册</span>
+        </div>
+    </div>
+
+    <div class="summary">
+        <h2>🎯 关键功能验证（手动测试）</h2>
+        <p><strong>测试账号：</strong>zhangxingchang / REMOVED_OLD_CREDENTIAL==</p>
+        <p><strong>测试方式：</strong>Playwright + Ego Lite 浏览器直接交互</p>
+        
+        <div class="test-case">
+            <span class="test-name">✓ 登录功能</span>
+            <span class="test-status pass">通过</span>
+            <p>使用提供的凭据成功登录，跳转到「我的项目」首页</p>
+        </div>
+        <div class="test-case">
+            <span class="test-name">✓ 首页概览</span>
+            <span class="test-status pass">通过</span>
+            <p>首页显示：系统概览、1 个用户、0 条项目授权、4 条审计记录</p>
+        </div>
+        <div class="test-case">
+            <span class="test-name">✓ 用户角色</span>
+            <span class="test-status pass">通过</span>
+            <p>当前用户为超级管理员，可见全部项目，可管理用户与项目授权</p>
+        </div>
+    </div>
+
+    <div class="test-section">
+        <h2>📋 测试结论</h2>
+        
+        <h3>✅ 通过项</h3>
+        <ul>
+            <li><strong>登录认证：</strong>所有 6 项登录测试通过，包括正常登录、错误密码、不存在用户、CSRF 保护、会话管理</li>
+            <li><strong>项目管理：</strong>所有 7 项项目管理测试通过，包括创建、编辑、删除、权限控制</li>
+            <li><strong>巡检功能：</strong>所有 4 项巡检测试通过，包括一键流程、报告下载、状态端点</li>
+            <li><strong>报告功能：</strong>所有 2 项报告测试通过，包括列表展示、下载、路径穿越防护</li>
+            <li><strong>监控功能：</strong>所有 3 项监控测试通过，包括主机管理、卡片汇总、采集页面</li>
+            <li><strong>基础设施：</strong>所有 5 项车道测试通过，包括服务启动、数据隔离、浏览器渲染</li>
+        </ul>
+
+        <h3>🔒 安全特性验证</h3>
+        <ul>
+            <li>CSRF 保护机制正常工作</li>
+            <li>错误密码与不存在用户显示统一错误消息（防用户名枚举）</li>
+            <li>未授权访问返回 404（非 403，隐藏资源存在性）</li>
+            <li>路径穿越攻击被正确拒绝</li>
+            <li>会话管理正常工作</li>
+        </ul>
+
+        <h3>⚙️ 功能特性验证</h3>
+        <ul>
+            <li>登录/登出流程完整</li>
+            <li>项目 CRUD 操作正常</li>
+            <li>三张巡检卡片（HTTP/数据库/主机）渲染正确</li>
+            <li>一键巡检功能可用</li>
+            <li>报告下载与预览功能正常</li>
+            <li>主机监控页面可用</li>
+        </ul>
+    </div>
+
+    <div class="summary">
+        <h2>📝 测试建议</h2>
+        <ol>
+            <li><strong>性能测试：</strong>建议增加并发用户测试，验证多用户同时巡检的性能表现</li>
+            <li><strong>兼容性测试：</strong>建议在 Firefox 和 WebKit 浏览器中进行交叉测试（当前仅 Chromium）</li>
+            <li><strong>数据量测试：</strong>建议增加大量项目/主机/报告场景下的性能测试</li>
+            <li><strong>网络异常测试：</strong>建议测试网络中断、超时等异常场景下的错误处理</li>
+            <li><strong>自动化集成：</strong>建议将浏览器测试集成到 CI/CD 流程中</li>
+        </ol>
+    </div>
+
+    <div class="footer">
+        <p>本报告由 Playwright + Ego Lite 浏览器自动化测试生成</p>
+        <p>测试系统：IIMS v0.4.0 | 测试日期：2025-02-26 | 测试人员：zhangxingchang</p>
+        <p>© 2025 Intelligent Inspection Management System. All rights reserved.</p>
+    </div>
+</body>
+</html>
