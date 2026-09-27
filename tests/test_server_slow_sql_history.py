@@ -570,3 +570,51 @@ class TestMigrationV16:
             assert version_after_second == SCHEMA_VERSION
         finally:
             conn.close()
+
+
+class TestTrendForDigest:
+    """趋势查询：取同 digest 的**上一轮** max_ms；查不到返回 None（单向降级）。"""
+
+    def test_returns_previous_run_max_ms(self):
+        from iims_server.dao.slow_sql_history import archive_entries, trend_for_digest
+
+        conn = _create_test_db()
+        project_slug, instance_id, run_id = _insert_test_data(conn)
+        archive_entries(run_id, project_slug, conn=conn)
+
+        digest = "SELECT * FROM orders WHERE id = 12345 AND status = 'pending'"
+        trend = trend_for_digest(digest, project_slug, instance_id, conn=conn)
+
+        assert trend is not None
+        assert trend["prev_max_ms"] == 12300.0
+        conn.close()
+
+    def test_unknown_digest_returns_none(self):
+        from iims_server.dao.slow_sql_history import trend_for_digest
+
+        conn = _create_test_db()
+        project_slug, instance_id, _ = _insert_test_data(conn)
+
+        assert (
+            trend_for_digest(
+                "SELECT 1", project_slug, instance_id, conn=conn
+            )
+            is None
+        )
+        conn.close()
+
+    def test_excludes_the_current_run(self):
+        """趋势必须是**别的轮次**：本轮自己不能当自己的"上轮"。"""
+        from iims_server.dao.slow_sql_history import archive_entries, trend_for_digest
+
+        conn = _create_test_db()
+        project_slug, instance_id, run_id = _insert_test_data(conn)
+        archive_entries(run_id, project_slug, conn=conn)
+
+        digest = "SELECT * FROM orders WHERE id = 12345 AND status = 'pending'"
+        trend = trend_for_digest(
+            digest, project_slug, instance_id, conn=conn, exclude_run_id=run_id
+        )
+
+        assert trend is None
+        conn.close()

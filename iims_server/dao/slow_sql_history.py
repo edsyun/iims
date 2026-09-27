@@ -23,6 +23,7 @@ __all__ = [
     "archive_entries",
     "list_by_project",
     "list_by_instance",
+    "trend_for_digest",
 ]
 
 
@@ -418,3 +419,49 @@ def _aggregate_by_digest(
         key=lambda e: float(e.get("max_ms") or 0),
         reverse=True,
     )
+
+
+def trend_for_digest(
+    sql_digest: str,
+    project_id: str,
+    instance_id: str,
+    *,
+    exclude_run_id: int | None = None,
+    days: int = 30,
+    conn: sqlite3.Connection,
+) -> dict[str, Any] | None:
+    """指定 digest 在指定实例上的**上一轮** ``max_ms``。
+
+    取窗口内**最近一次不等于 ``exclude_run_id``** 的那条记录（``collected_at`` 倒序）。
+    查不到 → ``None``（调用方降级为「首次出现」，绝不报错）。
+
+    Args:
+        sql_digest: 已归一的 SQL 模板（= ``slow_sql_history.sql_digest``）。
+        project_id: 项目 slug。
+        instance_id: 实例 uuid 字符串。
+        exclude_run_id: 要排除的轮次（就是"本轮"），避免自己跟自己比。
+        days: 回看天数。
+        conn: SQLite 连接。
+    """
+    cutoff = (datetime.now() - timedelta(days=days)).isoformat()
+    params: list[Any] = [project_id, instance_id, sql_digest, cutoff]
+    sql = (
+        "SELECT max_ms, collected_at FROM slow_sql_history "
+        "WHERE project_id = ? AND instance_id = ? AND sql_digest = ? "
+        "AND collected_at >= ?"
+    )
+    if exclude_run_id is not None:
+        sql += " AND run_id != ?"
+        params.append(exclude_run_id)
+    sql += " ORDER BY collected_at DESC LIMIT 1"
+
+    try:
+        row = conn.execute(sql, tuple(params)).fetchone()
+    except sqlite3.Error:
+        return None
+    if row is None:
+        return None
+    return {
+        "prev_max_ms": float(row["max_ms"] or 0.0),
+        "prev_collected_at": row["collected_at"],
+    }

@@ -736,8 +736,18 @@ def read_run_report(
     hosts_snapshot = results_dao.snapshot_for_run(run_id, conn=conn)
     hosts = (hosts_snapshot or {}).get("hosts") if hosts_snapshot else None
 
+    slow_sql_trend = (
+        _build_slow_sql_trend(run_id, run["project_slug"], conn)
+        if db_rows
+        else None
+    )
+
     html = core_report.render_html(
-        http_report, db_report, project_name=project_name, hosts=hosts,
+        http_report,
+        db_report,
+        project_name=project_name,
+        hosts=hosts,
+        slow_sql_trend=slow_sql_trend,
     )
 
     base = core_report.report_filename(http_report.started_at, project_name)
@@ -771,6 +781,52 @@ def _http_report_from_rows(run: sqlite3.Row, rows: list[sqlite3.Row]):
         finished_at=_parse_text(run["finished_at"]),
         checks=checks,
     )
+
+
+def _build_slow_sql_trend(
+    run_id: int, project_slug: str, conn: sqlite3.Connection
+) -> dict:
+    """为本轮报告装配趋势：``{实例名: {sql_template: {"prev_max_ms": ...}}}``。
+
+    键用**实例名**（``db_instance`` 有 ``UNIQUE (project_id, name)``，故项目内唯一），
+    因为 ``core.report.render_html`` 只认实例名、不认 uuid。
+    任何单个趋势查询失败都只让那一条退化为「首次出现」，不影响整份报告。
+    """
+    from .dao import instances as instances_dao
+    from .dao.scope import internal_scope
+    from .dao.slow_sql_history import trend_for_digest
+
+    names = {
+        inst.id: inst.name
+        for inst in instances_dao.list_for_project(
+            internal_scope(), conn, project_slug
+        )
+    }
+    trend: dict[str, dict] = {}
+    for row in results_dao.list_for_run(run_id, conn=conn):
+        if row["kind"] != "db":
+            continue
+        detail = json.loads(row["detail_json"] or "{}")
+        instance = detail.get("instance") or {}
+        instance_id = instance.get("id")
+        name = instance.get("name") or names.get(instance_id or "") or ""
+        if not instance_id or not name:
+            continue
+        bucket = trend.setdefault(name, {})
+        for entry in detail.get("slow_queries") or []:
+            digest = entry.get("sql_template") or ""
+            if not digest or digest in bucket:
+                continue
+            found = trend_for_digest(
+                digest,
+                project_slug,
+                instance_id,
+                exclude_run_id=run_id,
+                conn=conn,
+            )
+            if found:
+                bucket[digest] = found
+    return trend
 
 
 def _db_report_from_rows(run: sqlite3.Row, rows: list[sqlite3.Row]):
