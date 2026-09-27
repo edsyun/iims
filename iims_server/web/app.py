@@ -39,7 +39,7 @@ from .routes_monitoring_reports import router as monitoring_reports_router
 from .routes_projects import router as projects_router
 from .routes_targets import router as targets_router
 from .routes_agent import router as agent_router
-from . import routes_slow_sql as slow_sql_router
+from .routes_slow_sql import router as slow_sql_router
 
 __all__ = ["create_app", "STATIC_DIR"]
 
