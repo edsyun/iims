@@ -250,6 +250,20 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
   main { max-width: none; border: 0; box-shadow: none; }
   h2 { break-after: avoid; }
 }
+
+/* 慢 SQL 分档：青/黄/红（阈值唯一来源 iims/core/slow_sql_thresholds.py） */
+.grid tbody tr.slow-fine td:first-child { border-left: 4px solid #2f8f8f; }
+.grid tbody tr.slow-notice td { background: #fdf7e8; }
+.grid tbody tr.slow-notice td:first-child { border-left: 4px solid #a8761b; }
+.grid tbody tr.slow-severe td { background: #fcf1f0; }
+.grid tbody tr.slow-severe td:first-child { border-left: 4px solid #b03a2e; }
+.slow-summary { margin: 8px 0 12px; font-size: 13.5px; color: #46505c; }
+.slow-summary b { color: #1b2430; }
+.slow-tier-severe { color: #b03a2e; font-weight: 700; }
+.slow-tier-notice { color: #a8761b; font-weight: 700; }
+.slow-tier-fine   { color: #2f8f8f; }
+details.slow-sql { margin: 0; }
+details.slow-sql > summary { cursor: pointer; color: #46505c; font-size: 13px; }
 """.strip()
 
 
@@ -582,16 +596,81 @@ def _db_has_slow_sql(checks) -> bool:
     )
 
 
+def _slow_sql_summary_bar(summary) -> str:
+    """段内汇总条：红/黄/青条数与最慢耗时（一眼看轻重）。"""
+    return (
+        '<p class="slow-summary">本轮：'
+        f'<span class="slow-tier-severe">红 {summary["severe"]}</span> · '
+        f'<span class="slow-tier-notice">黄 {summary["notice"]}</span> · '
+        f'<span class="slow-tier-fine">青 {summary["fine"]}</span> · '
+        f'共 {summary["total"]} 条'
+        f' · 最慢 <b>{escape(format_millis(summary["worst_ms"]))}</b></p>'
+    )
+
+
+def _slow_sql_table(rows) -> str:
+    """慢 SQL 明细表：阶梯色 + 合并列 + SQL 全文进 title（离线报告无 JS）。"""
+    out = [
+        '<table class="grid"><thead><tr>'
+        "<th>SQL 模板</th><th>库</th><th>执行次数</th><th>平均耗时</th>"
+        "<th>最大耗时</th><th>扫描 / 返回</th><th>首次 → 最近</th><th>趋势</th>"
+        "</tr></thead><tbody>"
+    ]
+    for row in rows:
+        out.append(f'<tr class="slow-{escape(row["tier"])}">')
+        out.append(
+            f'<td title="{escape(row["sql_full"])}">'
+            f'<details class="slow-sql"><summary>{escape(row["sql_short"])}</summary>'
+            f'<pre>{escape(row["sql_full"])}</pre></details></td>'
+        )
+        out.append(f'<td>{escape(row["schema"])}</td>')
+        out.append(f'<td>{escape(row["count_text"])}</td>')
+        out.append(f'<td>{escape(row["avg_text"])}</td>')
+        out.append(f'<td>{escape(row["max_text"])}</td>')
+        out.append(f'<td>{escape(row["rows_text"])}</td>')
+        out.append(f'<td>{escape(row["seen_text"])}</td>')
+        out.append(f'<td>{escape(_slow_sql_trend_text(row["trend"]))}</td>')
+        out.append("</tr>")
+    out.append("</tbody></table>")
+    return "".join(out)
+
+
+def _slow_sql_trend_text(trend) -> str:
+    """趋势三态：▲ 上升 N% / ▼ 下降 N% / · 首次出现（无历史）。"""
+    status = trend.get("status")
+    if status == "new":
+        return "· 首次出现"
+    delta = trend.get("delta_pct")
+    if status == "up":
+        return f"▲ 上升 {delta:.0f}%"
+    if status == "down":
+        return f"▼ 下降 {abs(delta):.0f}%"
+    return "· 持平"
+
+
+def _slow_sql_rest_block(rows) -> str:
+    """其余条目：CSS-only 折叠（``<details>`` 是原生 HTML5，无脚本也能展开）。"""
+    return (
+        '<details class="slow-sql"><summary>还有 '
+        f"{len(rows)} 条（点击展开）</summary>"
+        f"{_slow_sql_table(rows)}</details>"
+    )
+
+
 def render_html(
     report: InspectionReport,
     db_report: DbInspectionReport | None = None,
     project_name: str = "",
     hosts: dict | None = None,
+    slow_sql_trend: dict | None = None,
 ) -> str:
     """把巡检结果渲染为自包含的中文 HTML（内联 CSS，可直接离线查看/发送）。
 
     project_name 非空时在标题、所属项目行与页脚标注项目名；
     为空时输出与"单项目/无项目"时代逐字一致（向后兼容）。
+
+    ``slow_sql_trend`` 的形状：``{实例名: {sql_template: {"prev_max_ms": float}}}``；
+    `None` 或某一条查询失败时该条退化为「首次出现」，不影响整份报告。
     """
     esc = escape
     total = report.total()
@@ -885,51 +964,35 @@ def render_html(
 
         # —— 慢 SQL TopN 明细（按实例分块；仅当采集到明细时渲染） ——
         if _db_has_slow_sql(db_checks):
+            from .slow_sql_view import build_slow_sql_view
+
             parts.append("<h3>慢 SQL TopN</h3>")
             parts.append(
                 '<p class="section-empty">数据源：MySQL 取 performance_schema 累计快照'
                 "（自实例启动以来）；Doris 取 __internal_schema.audit_log 近 "
                 f"{DB_DORIS_SLOW_SQL_LOOKBACK_DAYS} 天（需开启审计日志）。"
-                "SQL 已归一为模板（不含参数值）；「-」表示该数据库不提供该项指标。</p>"
+                "SQL 已归一为模板（不含参数值）；「-」表示该数据库不提供该项指标。"
+                "<br>分档（按最慢耗时）：青 &lt;1s · 黄 1–5s · 红 ≥5s。"
+                "注意 MySQL 的「最慢」是<strong>实例启动以来</strong>的最慢一次，"
+                "历史尖峰会长期挂红——请结合趋势判断。</p>"
             )
             for system, sys_checks in db_grouped:
                 for check in sys_checks:
                     entries = getattr(check, "slow_queries", None) or []
                     if not entries:
                         continue
+                    per_instance = (slow_sql_trend or {}).get(
+                        getattr(check.instance, "name", "")
+                    ) or {}
+                    view = build_slow_sql_view(entries, per_instance)
                     parts.append(
                         f'<h4 class="sys-title">'
                         f"{esc(app_of(check.instance.name))}</h4>"
                     )
-                    parts.append(
-                        '<table class="grid"><thead><tr>'
-                        "<th>SQL 模板</th><th>库</th><th>执行次数</th>"
-                        "<th>平均耗时</th><th>最大耗时</th>"
-                        "<th>扫描行数</th><th>返回行数</th>"
-                        "<th>首次出现</th><th>最近出现</th>"
-                        "</tr></thead><tbody>"
-                    )
-                    for entry in entries:
-                        parts.append('<tr class="row-warn">')
-                        parts.append(f"<td>{esc(entry.sql_template)}</td>")
-                        parts.append(f"<td>{esc(entry.schema) or '-'}</td>")
-                        parts.append(f"<td>{esc(format_count(entry.count))}</td>")
-                        parts.append(
-                            f"<td>{esc(format_millis(entry.avg_ms))}</td>"
-                        )
-                        parts.append(
-                            f"<td>{esc(format_millis(entry.max_ms))}</td>"
-                        )
-                        parts.append(f"<td>{esc(format_rows(entry.rows_examined))}</td>")
-                        parts.append(f"<td>{esc(format_rows(entry.rows_sent))}</td>")
-                        parts.append(
-                            f"<td>{esc(format_first_seen(entry.first_seen))}</td>"
-                        )
-                        parts.append(
-                            f"<td>{esc(format_first_seen(entry.last_seen))}</td>"
-                        )
-                        parts.append("</tr>")
-                    parts.append("</tbody></table>")
+                    parts.append(_slow_sql_summary_bar(view["summary"]))
+                    parts.append(_slow_sql_table(view["top_n"]))
+                    if view["rest"]:
+                        parts.append(_slow_sql_rest_block(view["rest"]))
 
     # —— 主机巡检（可选分区：与 HTTP / 数据库两块独立汇总） ——
     if hosts:
