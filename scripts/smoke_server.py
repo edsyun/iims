@@ -845,6 +845,36 @@ def _http_checks(base: str, tmp_path: Path) -> None:
         f"{second_report.headers.get('content-disposition')!r}",
     )
 
+    # ---------- 9c) 慢 SQL 监控页面（S+） ----------
+    print("  慢 SQL 监控页面...")
+    resp = session.get(f"{base}/projects/{project_slug}/slow-sql", timeout=5)
+    check(
+        "慢 SQL 汇总页面可访问（不 500）",
+        resp.status_code < 500,
+        f"页面 {resp.status_code}: {resp.text[:200]}",
+    )
+
+    resp = session.get(f"{base}/projects/{project_slug}/slow-sql.json", timeout=5)
+    check(
+        "慢 SQL 汇总 JSON API 可访问（不 500）",
+        resp.status_code < 500,
+        f"API {resp.status_code}: {resp.text[:200]}",
+    )
+
+    resp = session.get(f"{base}/projects/{project_slug}/slow-sql/1", timeout=5)
+    check(
+        "慢 SQL 详情页面可访问（不 500）",
+        resp.status_code < 500,
+        f"页面 {resp.status_code}: {resp.text[:200]}",
+    )
+
+    resp = session.get(f"{base}/projects/{project_slug}/slow-sql/1.json", timeout=5)
+    check(
+        "慢 SQL 详情 JSON API 可访问（不 500）",
+        resp.status_code < 500,
+        f"API {resp.status_code}: {resp.text[:200]}",
+    )
+
     # ---------- 9b) 项目页三张卡片 + 「采集详情」入口 ----------
     fresh_page = session.get(f"{base}/projects/{project_slug}", timeout=5)
     check(
