@@ -355,3 +355,31 @@ class TestInstanceDetailShape:
         assert "password" not in detail
         assert "password_enc" not in detail
         assert "SuperSecret" not in json.dumps(detail, ensure_ascii=False)
+
+
+class TestMigrationV16:
+    """守卫：``slow_sql_history.instance_id`` 必须是 TEXT（与 ``db_instance.id`` 的 uuid 同型）。"""
+
+    def test_instance_id_column_is_text(self):
+        """fixture 中 ``instance_id`` 声明为 INTEGER，应 FAIL（迁移前）。"""
+        conn = _create_test_db()
+        rows = conn.execute("PRAGMA table_info(slow_sql_history)").fetchall()
+        col_type = {r[1]: r[2] for r in rows}
+        # 当前 fixture 是 INTEGER；迁移 v16 后应为 TEXT
+        assert col_type["instance_id"] == "TEXT"
+        conn.close()
+
+    def test_uuid_instance_id_round_trips(self):
+        """写入一个 32 位 uuid 实例 id，读回来必须**逐字相等**（INTEGER 亲和性会把它变味）。"""
+        conn = _create_test_db()
+        uuid_hex = "0123456789abcdef0123456789abcdef"
+        conn.execute(
+            "INSERT INTO slow_sql_history(run_id, project_id, instance_id, sql_digest, "
+            "sql_template, collected_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (1, "test-slug", uuid_hex, "SELECT 1", "SELECT 1", "2026-09-27T01:00:00"),
+        )
+        got = conn.execute(
+            "SELECT instance_id FROM slow_sql_history WHERE sql_digest = 'SELECT 1'"
+        ).fetchone()[0]
+        assert got == uuid_hex
+        conn.close()

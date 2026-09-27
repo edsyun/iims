@@ -543,6 +543,54 @@ MIGRATIONS: tuple[Migration, ...] = (
     ),
     Migration(12, "host_agent", _wrap(12, "host_agent", _M0012_HOST_AGENT)),
     Migration(15, "slow_sql_history", _wrap(15, "slow_sql_history", _M0015_SLOW_SQL_HISTORY)),
+    # 0016：`slow_sql_history.instance_id` 的类型修正（INTEGER → TEXT）。
+    #
+    # 背景：0015 把 ``instance_id`` 声明成 INTEGER，但 ``db_instance.id`` 是 TEXT
+    # （``uuid.uuid4().hex``）。类型对不上导致两件事：写入端存进去的值变味、
+    # 读取端 ``int(instance_id)`` 对 uuid 抛 ValueError。
+    #
+    # 生产环境该表**必为空**（0015 归档因缺 id 从未成功过），所以 ``INSERT ... SELECT``
+    # 实际是空操作。两条 SQLite 约束决定了这里的写法（写错会静默出错或让升级回滚）：
+    # 1. **不能在迁移里改 ``PRAGMA foreign_keys``** —— ``db.connect`` 设了 ON，
+    #    而 ``_wrap`` 把每个迁移包在 BEGIN/COMMIT 里，SQLite 规定事务中改该 pragma
+    #    是**静默 no-op**；
+    # 2. 因此重建表时外键**始终生效**，``INSERT`` 必须自带**孤儿过滤**：
+    #    让解析不到实例的行被丢掉，而不是让整个升级事务回滚。
+    Migration(
+        16,
+        "slow_sql_instance_text",
+        _wrap(
+            16,
+            "slow_sql_instance_text",
+            """\
+CREATE TABLE slow_sql_history_v16 (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id        INTEGER NOT NULL REFERENCES inspection_run(id),
+    project_id    TEXT    NOT NULL,
+    instance_id   TEXT    NOT NULL REFERENCES db_instance(id),
+    sql_digest    TEXT    NOT NULL,
+    sql_template  TEXT,
+    schema_name   TEXT    DEFAULT '',
+    count         INTEGER DEFAULT 0,
+    avg_ms        REAL    DEFAULT 0,
+    max_ms        REAL    DEFAULT 0,
+    rows_examined INTEGER DEFAULT 0,
+    rows_sent     INTEGER DEFAULT 0,
+    first_seen    TEXT,
+    last_seen     TEXT,
+    collected_at  TEXT    NOT NULL
+);
+INSERT INTO slow_sql_history_v16
+    SELECT * FROM slow_sql_history
+    WHERE instance_id IN (SELECT id FROM db_instance);
+DROP TABLE slow_sql_history;
+ALTER TABLE slow_sql_history_v16 RENAME TO slow_sql_history;
+CREATE INDEX IF NOT EXISTS idx_ssh_run      ON slow_sql_history(run_id);
+CREATE INDEX IF NOT EXISTS idx_ssh_instance ON slow_sql_history(instance_id);
+CREATE INDEX IF NOT EXISTS idx_ssh_digest   ON slow_sql_history(sql_digest);
+"""),
+        ),
+    ),
 )
 
 #: 本程序支持的最高 schema 版本（降级保护用它比对）
