@@ -35,7 +35,11 @@ from iims_server.dao import host_agent as agent_dao  # noqa: E402
 from iims_server.dao import host_monitor as host_dao  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
-from iims_server.web import routes_monitoring  # noqa: E402
+from iims_server.web import routes_monitoring  # noqa: E402  # backward-compat: router + schedule_view
+from iims_server.web import routes_monitoring_views  # noqa: E402
+from iims_server.web import routes_monitoring_forms  # noqa: E402
+from iims_server.web import routes_monitoring_reports  # noqa: E402
+from iims_server.web.routes_monitoring import router as monitoring_pages_router  # noqa: E402
 from tests.conftest import extract_csrf  # noqa: E402
 
 _IP = "10.196.104.4"
@@ -88,9 +92,12 @@ def test_every_monitoring_route_is_project_scoped():
     路径里没有这个占位符（或名字写错）时依赖会在解析期抛 ``RuntimeError`` → 500，
     而那是一个"部署期缺陷"，不是单个页面用例能兜住的（每个路由都要单独记得测才行）。
     """
+    all_routes = list(monitoring_pages_router.routes)
+    all_routes += list(routes_monitoring_forms.router.routes)
+    all_routes += list(routes_monitoring_reports.router.routes)
     paths_seen = {
         route.path
-        for route in routes_monitoring.router.routes
+        for route in all_routes
         if getattr(route, "path", None)
     }
     assert paths_seen, "routes_monitoring.router 是空的：扫描失效"
@@ -110,9 +117,13 @@ def test_no_monitoring_route_returns_5xx(server_client, server_admin, world, log
     _login(server_client, login)
     slug = world["slug"]
 
+    all_routes = list(monitoring_pages_router.routes)
+    all_routes += list(routes_monitoring_forms.router.routes)
+    all_routes += list(routes_monitoring_reports.router.routes)
+
     substitutions = {"project_id": slug, "ip": _IP}
     checked = 0
-    for route in routes_monitoring.router.routes:
+    for route in all_routes:
         methods = set(getattr(route, "methods", ()) or ())
         path = getattr(route, "path", "") or ""
         if "GET" not in methods:
@@ -2035,12 +2046,12 @@ _T3 = "2026-09-17T03:00:00+08:00"
 
 def test_growth_needs_at_least_two_points():
     """0 个点 / 1 个点都算不出增长 ⇒ ``None``（不返回 0，那会被误读成"没变化"）。"""
-    assert routes_monitoring._growth([], "cpu_usage") is None
-    assert routes_monitoring._growth([(_T1, {"cpu_usage": 10.0})], "cpu_usage") is None
+    assert routes_monitoring_views._growth([], "cpu_usage") is None
+    assert routes_monitoring_views._growth([(_T1, {"cpu_usage": 10.0})], "cpu_usage") is None
 
 
 def test_growth_is_latest_minus_earliest_with_percent():
-    growth = routes_monitoring._growth(
+    growth = routes_monitoring_views._growth(
         [(_T1, {"cpu_usage": 20.0}), (_T2, {"cpu_usage": 30.0})], "cpu_usage"
     )
 
@@ -2049,7 +2060,7 @@ def test_growth_is_latest_minus_earliest_with_percent():
 
 def test_growth_keeps_negative_direction():
     """下降必须是负数：磁盘使用率降下来是好事，取绝对值就看不出来了。"""
-    growth = routes_monitoring._growth(
+    growth = routes_monitoring_views._growth(
         [(_T1, {"cpu_usage": 50.0}), (_T2, {"cpu_usage": 40.0})], "cpu_usage"
     )
 
@@ -2059,7 +2070,7 @@ def test_growth_keeps_negative_direction():
 
 def test_growth_percent_is_none_when_the_first_point_is_zero():
     """起点为 0 ⇒ 百分比无意义（除零）⇒ ``None``，但绝对差照给。"""
-    growth = routes_monitoring._growth(
+    growth = routes_monitoring_views._growth(
         [(_T1, {"disk_usage": 0.0}), (_T2, {"disk_usage": 5.0})], "disk_usage"
     )
 
@@ -2069,7 +2080,7 @@ def test_growth_percent_is_none_when_the_first_point_is_zero():
 
 def test_growth_skips_snapshots_missing_the_metric():
     """中间那次采集失败（缺该指标）时取首尾两个**有该指标**的点，不把缺值当 0。"""
-    growth = routes_monitoring._growth(
+    growth = routes_monitoring_views._growth(
         [
             (_T1, {"cpu_usage": 10.0}),
             (_T2, {"system_type": "CentOS 7.9"}),
@@ -2083,7 +2094,7 @@ def test_growth_skips_snapshots_missing_the_metric():
 
 def test_growth_ignores_text_metrics():
     """文本指标没有"增长率"的概念：全是字符串 ⇒ 一个数值点都没有 ⇒ ``None``。"""
-    assert routes_monitoring._growth(
+    assert routes_monitoring_views._growth(
         [(_T1, {"system_type": "CentOS 7.9"}), (_T2, {"system_type": "Ubuntu 22.04"})],
         "system_type",
     ) is None
@@ -2629,7 +2640,7 @@ def test_schedule_card_escapes_the_collector_error(server_client, server_admin, 
 
 def test_host_status_flags_memory_over_the_line():
     """内存 80% 现在也报"内存告警"（此前这张表里没有内存这一项）。"""
-    from iims_server.web.routes_monitoring import _host_status
+    from iims_server.web.routes_monitoring_views import _host_status
 
     status = _host_status({"memory_usage": 85.0, "disk_capacity_tb": 0.5, "disk_usage": 10.0})
     assert status["kind"] == "bad"
@@ -2639,7 +2650,7 @@ def test_host_status_flags_memory_over_the_line():
 
 def test_host_status_respects_the_capacity_tier():
     """>1T 主机 82% 不再是"磁盘告警"，而是黄色"容量警戒"。"""
-    from iims_server.web.routes_monitoring import _host_status
+    from iims_server.web.routes_monitoring_views import _host_status
 
     large = _host_status({"disk_capacity_tb": 2.0, "disk_usage": 82.0})
     small = _host_status({"disk_capacity_tb": 0.5, "disk_usage": 82.0})
@@ -2649,7 +2660,7 @@ def test_host_status_respects_the_capacity_tier():
 
 def test_host_status_keeps_returning_the_template_vocabulary():
     """返回值必须仍是 ``bad/warn/ok/unknown``——模板与 ``alerting`` 计数都按这套词写的。"""
-    from iims_server.web.routes_monitoring import _host_status
+    from iims_server.web.routes_monitoring_views import _host_status
 
     assert _host_status({})["kind"] == "unknown"
     assert _host_status({"disk_capacity_tb": 0.5, "disk_usage": 1.0})["kind"] == "ok"
@@ -2660,7 +2671,7 @@ def test_host_status_keeps_returning_the_template_vocabulary():
 
 def test_compare_cell_kind_is_tiered_by_capacity():
     """磁盘牌按该机容量取线；内存用 80；两者都新增 70% 警戒档黄牌。"""
-    from iims_server.web.routes_monitoring import _compare_cell_kind
+    from iims_server.web.routes_monitoring import _compare_cell_kind  # pages module
 
     assert _compare_cell_kind("disk_usage", 82.0, {"disk_capacity_tb": 0.5}) == "bad"
     assert _compare_cell_kind("disk_usage", 82.0, {"disk_capacity_tb": 2.0}) == "warn"

@@ -63,6 +63,8 @@ from iims_server.web import (  # noqa: E402
     routes_instances,
     routes_inspection,
     routes_monitoring,
+    routes_monitoring_forms,
+    routes_monitoring_reports,
     routes_projects,
     routes_targets,
 )
@@ -444,6 +446,8 @@ _S2_ROUTERS = (
     routes_instances,
     routes_bundle,
     routes_monitoring,
+    routes_monitoring_forms,
+    routes_monitoring_reports,
     routes_inspection,
 )
 
@@ -485,14 +489,45 @@ def _rendering_get_routes(modules) -> set[str]:
        本扫描会**扫不到**那条路由 ⇒ 第 4 条的覆盖护栏会红（"清单里有、派生集合里没有"），
        提醒改这里——不会静默放过。
     2. **传递闭包只在同模块内做**：路由函数普遍把渲染委托给 ``_list_page`` / ``_form_page`` /
-       ``_not_found`` 这类同文件助手，所以"是否渲染"要迭代到不动点；跨模块的助手不追
-       （当前没有，若将来有同样由覆盖护栏红出来）。
+       ``_not_found`` 这类同文件助手，所以"是否渲染"要迭代到不动点；**S5 拆包后**，
+       主机监控的 4 个模块（``routes_monitoring`` / ``_forms`` / ``_reports`` / ``_views``）
+       是一个逻辑单元——``monitoring_page``（pages 模块）调 ``_list_page``（views 模块），
+       跨模块助手**也追**，否则拆出来的路由不会被识别为"渲染页面"。
     3. **路径带 ``router.prefix``**：``routes_admin`` 的 router 带 ``prefix="/admin"``，
        装饰器里写的是 ``/users``——不加前缀会把 ``/admin/users`` 判成不存在。
     4. **不检查方法之外的准入**：``@router.get`` 不代表匿名/已登录都能打（登录页就有认证
        差异），这里只回答"源码里有没有会渲染页面的 GET 路由"。
     """
     routes: set[str] = set()
+    # 收集全部模块的函数名 + 调用关系，跨模块追踪（见上文第 2 条）。
+    # `routes_monitoring_views` 不在 `routes_*.py` glob 里（它没有路由），手动追加。
+    all_modules = list(modules)
+    try:
+        import iims_server.web.routes_monitoring_views as _views_mod
+        all_modules.append(_views_mod)
+    except ImportError:
+        pass
+
+    # 先在所有模块上做传递闭包（跨模块共享"会渲染"集合）
+    all_functions: dict[str, ast.FunctionDef] = {}
+    all_calls: dict[str, set[str]] = {}
+    for module in all_modules:
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                all_functions[node.name] = node
+                all_calls[node.name] = _called_names(node)
+    renders = {name for name, calls in all_calls.items() if "render" in calls}
+    changed = True
+    while changed:
+        changed = False
+        for name, calls in all_calls.items():
+            if name in renders:
+                continue
+            if calls & renders:
+                renders.add(name)
+                changed = True
+
     for module in modules:
         prefix = getattr(module.router, "prefix", "") or ""
         tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
@@ -501,16 +536,6 @@ def _rendering_get_routes(modules) -> set[str]:
             for node in tree.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         ]
-        renders = {node.name for node in functions if "render" in _called_names(node)}
-        changed = True
-        while changed:
-            changed = False
-            for node in functions:
-                if node.name in renders:
-                    continue
-                if _called_names(node) & renders:
-                    renders.add(node.name)
-                    changed = True
         for node in functions:
             if node.name not in renders:
                 continue
