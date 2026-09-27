@@ -43,6 +43,12 @@ def archive_entries(
     """
     from ..dao import item_results as results_dao
 
+    # 从 inspection_run 获取 finished_at（item_result 没有这个列）
+    run_row = conn.execute(
+        "SELECT finished_at FROM inspection_run WHERE id = ?", (run_id,)
+    ).fetchone()
+    collected_at = run_row["finished_at"] if run_row else datetime.now().isoformat()
+
     rows = results_dao.list_for_run(run_id, conn=conn)
     for row in rows:
         if row["kind"] != "db":
@@ -83,7 +89,7 @@ def archive_entries(
                     entry.get("rows_sent", 0),
                     entry.get("first_seen"),
                     entry.get("last_seen"),
-                    row["finished_at"] or datetime.now().isoformat(),
+                    collected_at,
                 ),
             )
 
@@ -212,13 +218,14 @@ def _recent_entries(
     from ..dao import item_results as results_dao
 
     runs = conn.execute(
-        "SELECT id FROM inspection_run WHERE project_slug = ? AND finished_at >= ? ORDER BY finished_at DESC",
+        "SELECT id, finished_at FROM inspection_run WHERE project_slug = ? AND finished_at >= ? ORDER BY finished_at DESC",
         (project_id, cutoff),
     ).fetchall()
 
     entries: list[dict[str, Any]] = []
     for run_row in runs:
         run_id = run_row["id"]
+        collected_at = run_row["finished_at"]
         rows = results_dao.list_for_run(run_id, conn=conn)
         for row in rows:
             if row["kind"] != "db":
@@ -243,7 +250,7 @@ def _recent_entries(
                     "rows_sent": entry.get("rows_sent", 0),
                     "first_seen": entry.get("first_seen"),
                     "last_seen": entry.get("last_seen"),
-                    "collected_at": row["finished_at"],
+                    "collected_at": collected_at,
                 })
     return entries
 
@@ -281,13 +288,14 @@ def _recent_entries_for_instance(
     from ..dao import item_results as results_dao
 
     runs = conn.execute(
-        "SELECT id FROM inspection_run WHERE project_slug = ? AND finished_at >= ? ORDER BY finished_at DESC",
+        "SELECT id, finished_at FROM inspection_run WHERE project_slug = ? AND finished_at >= ? ORDER BY finished_at DESC",
         (project_id, cutoff),
     ).fetchall()
 
     entries: list[dict[str, Any]] = []
     for run_row in runs:
         run_id = run_row["id"]
+        collected_at = run_row["finished_at"]
         rows = results_dao.list_for_run(run_id, conn=conn)
         for row in rows:
             if row["kind"] != "db":
@@ -314,7 +322,7 @@ def _recent_entries_for_instance(
                     "rows_sent": entry.get("rows_sent", 0),
                     "first_seen": entry.get("first_seen"),
                     "last_seen": entry.get("last_seen"),
-                    "collected_at": row["finished_at"],
+                    "collected_at": collected_at,
                 })
     return entries
 
