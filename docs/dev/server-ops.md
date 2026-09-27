@@ -135,8 +135,7 @@ uvicorn **只能单 worker**，因为：
 1. **只起 `iims` 单 service**；公司 nginx 独立部署在外层（§1.3 用户决议：去掉 nginx sidecar）。
 2. entrypoint 三段式：`init`（条件）→ 健康起服（轮询 `/healthz`）→ `uvicorn serve --workers 1`。
 3. 容器必须 listen `0.0.0.0`（由 entrypoint 写死），让公司 nginx（同机）从回环 `127.0.0.1:8642` 进来。
-   **端口差异**：容器化部署发布在 **8642**（2026-09-16 用户决议，宿主 8000 常被占用）；
-   上面 §5 的裸机契约仍是 **8000**，两种部署方式的 nginx `proxy_pass` 端口不同，别照抄错。
+   **端口统一**：容器化与裸机部署都默认监听 8642（2026-09-16 用户决议），nginx `proxy_pass` 端口一致。
 
 ### 7.4 公司 nginx 契约（最小配置片段）
 
