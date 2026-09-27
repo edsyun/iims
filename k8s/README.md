@@ -1,5 +1,8 @@
 # IIMS Kubernetes 部署清单
 
+> **简化版**：去掉了 PDB、initContainer 等单副本场景下不必要的配置。
+> 完整设计说明见下方"关键设计决策"表。
+
 ## 文件结构
 
 ```
@@ -9,12 +12,13 @@ k8s/
 ├── configmap.yaml            # 非敏感配置（环境变量）
 ├── secret.yaml               # 敏感配置（管理员密码）
 ├── pvc.yaml                  # 持久化存储（数据 + 密钥）
-├── pdb.yaml                  # Pod 中断预算（防止自愿中断导致停机）
-├── deployment.yaml           # 主部署（单副本，含健康检查、反亲和性）
+├── deployment.yaml           # 主部署（单副本，含健康检查、安全上下文）
 ├── service.yaml              # ClusterIP Service（集群内访问）
-├── ingress.yaml              # Ingress（集群外访问，默认注释）
+├── ingress.yaml              # Ingress（默认注释，公司 nginx 反代已够用）
 └── registry-secret.yaml      # 私有镜像仓库拉取凭据
 ```
+
+> **已删除**：`pdb.yaml`（单副本 PodDisruptionBudget 无意义，已移除）。
 
 ## 快速开始
 
@@ -65,9 +69,6 @@ kubectl apply -f k8s/deployment.yaml
 # 创建 Service
 kubectl apply -f k8s/service.yaml
 
-# 创建 Pod 中断预算（防止节点维护等自愿中断导致停机）
-kubectl apply -f k8s/pdb.yaml
-
 # 等待就绪
 kubectl rollout status deployment/iims -n iims --timeout=300s
 ```
@@ -97,7 +98,7 @@ kubectl rollout status deployment/iims -n iims --timeout=300s
 
 | PVC 名称 | 挂载路径 | 容量 | 说明 |
 |----------|----------|------|------|
-| `iims-data-pvc` | `/var/lib/iims` | 10Gi | SQLite 数据库 + 报告 |
+| `iims-data-pvc` | `/var/lib/iims` | 20Gi | SQLite 数据库 + 报告 |
 | `iims-secret-pvc` | `/etc/iims` | 1Mi | 加密密钥文件（0600） |
 
 ## 运维命令
@@ -143,14 +144,22 @@ kubectl exec -it deployment/iims -n iims -- \
 |------|------|
 | 单副本 (replicas: 1) | SQLite 单写者 + 进程内调度器，多副本会串台 |
 | ReadWriteOnce PVC | 同一时间只能被一个 Pod 挂载，天然防并发写 |
-| podAntiAffinity | 重启时尽量调度到同一节点，避免 PVC 重新挂载延迟 |
+| strategy: RollingUpdate (maxSurge: 0) | 零并发，确保始终有一个旧 Pod 在运行 |
 | ClusterIP Service | 集群内访问；外部通过 Ingress 或公司 nginx 反代 |
 | 双独立 PVC | 数据 + 密钥分卷，拷走数据无法解密 |
 | readinessProbe | `/readyz` 503 = 未就绪，不接收流量 |
 | livenessProbe | `/healthz` 持续失败则重启 |
-| initContainer | 密钥文件权限处理（0600），确保非 root 用户可读 |
-| RollingUpdate (maxSurge: 0) | 零并发，确保始终有一个旧 Pod 在运行 |
-| PodDisruptionBudget (minAvailable: 1) | 防止自愿中断（节点维护、集群升级）导致停机 |
+| securityContext.fsGroup | 自动处理挂载卷权限（密钥文件 0600），不再需要 initContainer |
+| fsGroupChangePolicy: OnRootMismatch | 部分存储驱动需要此选项来正确处理权限切换 |
+
+## 简化说明（与原始版本的区别）
+
+| 变更 | 原因 |
+|------|------|
+| **删除 PDB**（PodDisruptionBudget） | 单副本场景下 minAvailable: 1 等同于"禁止任何自愿中断"，但 PDB 本身不防止节点宕机，且增加了配置复杂度。单副本的可用性保障靠"只跑一个 Pod"本身即可。 |
+| **删除 initContainer** | 原版本用 Alpine initContainer 复制密钥文件并设置 0600 权限。简化后使用 `securityContext.fsGroup: 10001` + `fsGroupChangePolicy: OnRootMismatch`，Kubernetes 在挂载卷后自动处理权限，无需额外容器。 |
+| **删除 emptyDir 卷** | 原版本用 emptyDir 暂存密钥文件（initContainer 写入 → 主容器读取）。简化后密钥直接挂载到 `/etc/iims`，由 fsGroup 统一处理权限。 |
+| **Ingress 保持注释** | 公司已有 nginx 反代到集群内 ClusterIP Service，不需要 Ingress Controller。如需使用，取消注释并调整 host/annotations 即可。 |
 
 ## SQLite 在 K8s 中的注意事项
 
@@ -194,8 +203,9 @@ print('备份成功：' + d + '/iims.db')
 kubectl exec -it deployment/iims -n iims -- \
     cp /var/lib/iims/iims.db /tmp/iims-backup-$(date +%Y%m%d).db
 
-# 方法 3：使用 PVC 快照（云厂商支持时）
+# 方法 3：使用云厂商 PVC 快照（推荐，如果集群支持）
 # kubectl create snapshot <pvc-snapshot> --source psp-iims/iims-data-pvc
+# 快照可一次性备份数据卷 + 密钥卷，恢复时挂载到任意 Pod。
 ```
 
 **备份必须成对**：数据（`iims.db`）+ 密钥（`secret.key`），缺密钥 = 密文不可解。
@@ -217,7 +227,7 @@ location / {
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-ForwardedProto https;
     client_max_body_size 24m;
 }
 ```

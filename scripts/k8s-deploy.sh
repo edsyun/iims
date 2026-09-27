@@ -118,11 +118,7 @@ cmd_deploy() {
     info ">>> 创建 Service..."
     kubectl apply -f "${K8S_DIR}/service.yaml" -n "${NAMESPACE}"
 
-    # 8. 创建 Pod 中断预算（防止自愿中断导致停机）
-    info ">>> 创建 Pod 中断预算..."
-    kubectl apply -f "${K8S_DIR}/pdb.yaml" -n "${NAMESPACE}"
-
-    # 9. 等待 Pod 就绪
+    # 8. 等待 Pod 就绪
     info ">>> 等待 Pod 就绪..."
     kubectl rollout status deployment/iims -n "${NAMESPACE}" --timeout=300s
 
@@ -179,10 +175,6 @@ cmd_status() {
     echo ""
     info "PVC:"
     kubectl get pvc -n "${NAMESPACE}" -l app.kubernetes.io/name=psp-iims
-
-    echo ""
-    info "Pod 中断预算:"
-    kubectl get pdb -n "${NAMESPACE}" -l app.kubernetes.io/name=psp-iims
 
     echo ""
     info "Deployment:"

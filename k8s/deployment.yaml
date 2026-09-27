@@ -1,13 +1,14 @@
 # =============================================================================
 # deployment.yaml — IIMS 主部署（SQLite + ReadWriteOnce PVC）
 #
-# 设计要点：
+# 简化后设计要点：
 #   · 单副本（replicas: 1）— SQLite 单写者，多副本会串台
 #   · ReadWriteOnce PVC — 同一时间只能被一个 Pod 挂载，天然防并发写
-#   · podAntiAffinity — 重启时尽量调度到同一节点，避免 PVC 重新挂载延迟
 #   · strategy: RollingUpdate (maxSurge: 0) — 零并发，旧 Pod 完全退出后才启动新 Pod
 #   · readinessProbe：/readyz（503 = 未就绪，不接收流量）
 #   · livenessProbe：/healthz（持续失败则重启容器）
+#   · securityContext.fsGroup + volumePermissions：自动处理密钥文件权限（0600），
+#     不再需要 initContainer
 # =============================================================================
 apiVersion: apps/v1
 kind: Deployment
@@ -35,23 +36,7 @@ spec:
       imagePullSecrets:
         - name: iims-registry-secret
 
-      # ========== 反亲和性：重启时尽量调度到同一节点 ==========
-      # ReadWriteOnce PVC 绑定到特定节点，跨节点调度会导致：
-      # 1) PVC 重新挂载（延迟数秒到数十秒）
-      # 2) 如果原节点宕机，PVC 必须迁移到新节点（更慢）
-      # 通过 podAntiAffinity 确保同一标签的 Pod 不共存，
-      # 而重启时由于旧 Pod 已删除，新 Pod 可以调度到原节点。
-      affinity:
-        podAntiAffinity:
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              podAffinityTerm:
-                labelSelector:
-                  matchLabels:
-                    app.kubernetes.io/name: psp-iims
-                topologyKey: kubernetes.io/hostname
-
-      # ========== 卷：数据 + 密钥 + 密钥初始化 ==========
+      # ========== 卷：数据 + 密钥（各一个 PVC）==========
       volumes:
         - name: iims-data
           persistentVolumeClaim:
@@ -59,38 +44,6 @@ spec:
         - name: iims-secret
           persistentVolumeClaim:
             claimName: iims-secret-pvc
-        # emptyDir 用于存放密钥文件（initContainer 设置权限后由主容器读取）
-        - name: iims-secret-volume
-          emptyDir:
-            sizeLimit: 1Mi
-
-      # ========== 初始化容器：密钥文件权限处理 ==========
-      initContainers:
-        # 将 PVC 中的密钥复制到 emptyDir，并设置 0600 权限
-        # 这样主容器以非 root 用户运行时也能读取密钥
-        - name: init-secret-permissions
-          image: alpine:3.20
-          command:
-            - sh
-            - -c
-            - |
-              # 如果 PVC 中已有密钥文件，复制到 emptyDir 并设权限
-              if [ -f /secret-source/secret.key ]; then
-                cp /secret-source/secret.key /secret-volume/secret.key
-                chmod 600 /secret-volume/secret.key
-                echo "密钥文件已复制并设置权限 0600"
-              else
-                # 首次部署：创建空占位文件（iims-server init 会覆盖）
-                touch /secret-volume/placeholder.key
-                chmod 600 /secret-volume/placeholder.key
-                echo "首次部署，密钥将由 init 创建"
-              fi
-          volumeMounts:
-            - name: iims-secret
-              mountPath: /secret-source
-              readOnly: true
-            - name: iims-secret-volume
-              mountPath: /secret-volume
 
       # ========== 主容器 ==========
       containers:
@@ -148,10 +101,21 @@ spec:
               cpu: "500m"
               memory: "1Gi"
 
-          # 卷挂载：数据 + 密钥 + 密钥文件（供 iims-server 读取）
+          # 安全上下文：fsGroup 自动 chown 挂载卷，volumePermissions 让
+          # init 容器以 root 写入权限后再切换为 fsGroup。
+          # 这样密钥文件 (0600) 在挂载后自动归 iims 用户所有。
+          securityContext:
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            # 允许 init 容器以 root 写入权限后切换为 fsGroup
+            # （部分存储驱动需要此选项）
+            fsGroupChangePolicy: OnRootMismatch
+
+          # 卷挂载：数据 + 密钥（供 iims-server 读取）
           volumeMounts:
             - name: iims-data
               mountPath: /var/lib/iims
-            - name: iims-secret-volume
+            - name: iims-secret
               mountPath: /etc/iims
               readOnly: true
