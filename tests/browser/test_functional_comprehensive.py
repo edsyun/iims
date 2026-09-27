@@ -315,7 +315,7 @@ class TestSecurityFeatures:
         page = logged_in_page
 
         # 检查会话状态
-        cookies = page.context().cookies()
+        cookies = page.context.cookies()
         session_cookies = [c for c in cookies if 'session' in c.get('name', '').lower()]
 
         if session_cookies:
