@@ -904,6 +904,10 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     # 漏登记 = 给新页面留一个密文泄漏盲区。`secret_world` 的实例是 **redis**，页面只列 MySQL
     # 实例 ⇒ 不会发起任何连库（AGENTS §2 第 2 条）。
     ("db_tools_page", "/projects/{slug}/db-tools"),
+    # 慢 SQL 监控（项目级 Top10）：项目汇总页 + 单实例历史明细页。
+    # 必须登记——第 4 条的"响应体不含秘密"扫描按这张表遍历，漏登记 = 给新页面留一个密文泄漏盲区。
+    ("slow_sql", "/projects/{slug}/slow-sql"),
+    ("slow_sql_detail", "/projects/{slug}/slow-sql/{instance_id}"),
 )
 
 #: 第 4 条扫描清单**显式豁免**的页面（键是 :func:`_canonical_route` 后的路径）。
@@ -1041,7 +1045,7 @@ def test_no_response_body_ever_contains_a_secret(
     # S3 起 +1（`run_detail`）、S5 收尾 +2（历史报告列表 + 下载）、周报 +1（下载 xlsx）、
     # 报告预览 +3（轮次 / 归档 / 监控）、周报预览 +1（xlsx→表格）、监控报告下载 +1、
     # 数据库结构对比页 +1（`db_tools_page`），都要过密文扫描。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 32, f"页面清单只有 {len(pages)} 条：{pages}"
+    assert len(pages) == len(_PAGE_TEMPLATES) == 34, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"
@@ -1313,7 +1317,7 @@ def test_migration_v1_to_v2_and_downgrade_protection(tmp_path):
     conn = db.connect(tmp_path / "iims.db")
     assert db.migrate(conn, target=1) == 1
     latest = db.SCHEMA_VERSION
-    assert latest == 12  # …v9 = inspection_run，v10 = item_result，v11 = 巡检调度列，v12 = 主机上报（agent）
+    assert latest == 15  # …v9 = inspection_run，v10 = item_result，v11 = 巡检调度列，v12 = 主机上报（agent），v15 = 慢 SQL 历史表（v13/v14 暂未发布）
     assert {
         "project", "http_target", "db_instance",
         "host_assets", "host_metrics", "host_credential", "host_credential_override",
@@ -1333,9 +1337,10 @@ def test_migration_v1_to_v2_and_downgrade_protection(tmp_path):
         "project", "http_target", "db_instance",
         "host_assets", "host_metrics", "host_credential", "host_credential_override",
     } <= _table_names(conn)
+    # 注意：v13、v14 暂未发布（直接跳到 v15），所以 schema_version 缺这两行
     assert [
         row["version"] for row in conn.execute("SELECT version FROM schema_version")
-    ] == list(range(1, latest + 1))
+    ] == [v for v in range(1, latest + 1) if v not in (13, 14)]
     indexes = {
         row["name"]
         for row in conn.execute(
@@ -1348,7 +1353,7 @@ def test_migration_v1_to_v2_and_downgrade_protection(tmp_path):
 
     # 幂等：再跑一次不新增版本行
     assert db.migrate(conn) == latest
-    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == latest
+    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == latest - 2
 
     # 降级保护：库比目标新 → 拒绝，且不留下半个迁移
     with pytest.raises(db.SchemaTooNewError) as err:

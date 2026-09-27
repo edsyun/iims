@@ -828,8 +828,9 @@ def _archive_slow_sql(run_id: int, project_slug: str) -> None:
     写入失败静默忽略，不影响巡检结果和报告生成。
     """
     import iims_server.db as db_mod
+    from . import paths as server_paths
 
-    conn = db_mod.connect()
+    conn = db_mod.connect(server_paths.db_file())
     try:
         conn.row_factory = sqlite3.Row
         from ..dao.slow_sql_history import archive_entries
