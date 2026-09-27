@@ -84,29 +84,29 @@ def slow_sql_detail_page(
     """单实例历史明细页面。"""
     from ..dao.slow_sql_history import list_by_instance
 
-    try:
-        instance_id_int = int(instance_id)
-    except ValueError:
-        return render(request, "404.html", status=404)
-
     projects = projects_dao.list_visible(scope, conn=conn)
     project = next((p for p in projects if p.slug == project_id), None)
     if not project:
         return render(request, "404.html", status=404)
 
+    # 验证 instance_id 是合法的 uuid（与 db_instance.id 同型）
+    import uuid
+    try:
+        uuid.UUID(instance_id)
+    except ValueError:
+        return render(request, "404.html", status=404)
+
     # 获取实例列表（用于侧边栏选择器）
     instances = instances_dao.list_for_project(scope, conn, project_id)
 
-    data = list_by_instance(
-        project_id, instance_id_int, conn=conn
-    )
+    data = list_by_instance(project_id, instance_id, conn=conn)
     return render(
         request,
         "slow_sql_detail.html",
         project=project,
         projects=projects,
         instances=instances,
-        selected_instance_id=instance_id_int,
+        selected_instance_id=instance_id,
         data=data,
     )
 
@@ -126,12 +126,14 @@ def slow_sql_detail_json(
     """单实例历史明细 JSON API。"""
     from ..dao.slow_sql_history import list_by_instance
 
+    # 验证 instance_id 是合法的 uuid（与 db_instance.id 同型）
+    import uuid
     try:
-        instance_id_int = int(instance_id)
+        uuid.UUID(instance_id)
     except ValueError:
         from fastapi import HTTPException
-        raise HTTPException(status_code=404, detail="instance_id 必须为整数")
+        raise HTTPException(status_code=404, detail="instance_id 必须是合法的 uuid")
 
     return list_by_instance(
-        project_id, instance_id_int, since=since, page=page, page_size=page_size, conn=conn
+        project_id, instance_id, since=since, page=page, page_size=page_size, conn=conn
     )

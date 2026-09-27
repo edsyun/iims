@@ -148,7 +148,7 @@ def list_by_project(
 
 def list_by_instance(
     project_id: str,
-    instance_id: int,
+    instance_id: str,
     since: str | None = None,
     page: int = 1,
     page_size: int = 50,
@@ -156,12 +156,12 @@ def list_by_instance(
 ) -> dict[str, Any]:
     """单实例历史明细：该实例历次巡检的慢 SQL 记录（分页）。
 
-    优先从 `slow_sql_history` 表查询；如果历史表为空（刚上线、归档未完成），
-    回退到从 `item_result.detail_json` 实时提取。
+    优先从 ``slow_sql_history`` 表查询；如果历史表为空（刚上线、归档未完成），
+    回退到从 ``item_result.detail_json`` 实时提取。
 
     Args:
         project_id: 项目 ID（slug）。
-        instance_id: 数据库实例 ID。
+        instance_id: 数据库实例 ID（uuid 字符串）。
         since: ISO 时间戳，只返回此时间之后的数据；默认最近 30 天。
         page: 页码（从 1 开始）。
         page_size: 每页条数。
