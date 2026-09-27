@@ -39,6 +39,7 @@ from .routes_monitoring_reports import router as monitoring_reports_router
 from .routes_projects import router as projects_router
 from .routes_targets import router as targets_router
 from .routes_agent import router as agent_router
+from . import routes_slow_sql as slow_sql_router
 
 __all__ = ["create_app", "STATIC_DIR"]
 
@@ -170,6 +171,9 @@ def create_app(*, master_key: bytes, cookie_secure: bool = True) -> FastAPI:
     # 主机上报通道（`/api/agent/*`）：令牌鉴权的机器接口，与所有页面/会话路由互不干扰，
     # 所以注册顺序无关紧要（放在最后只为保持"先页面后机器接口"的阅读顺序）。
     app.include_router(agent_router)
+    # 慢 SQL 监控（S+）：`/projects/{project_id}/slow-sql...` 比
+    # `/projects/{project_id}` 多一段，不与任何通配冲突。
+    app.include_router(slow_sql_router)
 
     # ---------- 异常 → 响应（集中一处，避免每个路由都写一遍） ----------
 
