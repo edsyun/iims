@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, Query, Request
 
 from .. import paths, rbac
 from ..dao import projects as projects_dao
+from ..dao import instances as instances_dao
 from ..dao.scope import Scope
 from ..models import User
 from . import deps
@@ -33,20 +34,20 @@ def slow_sql_page(
     request: Request,
     project_id: str,
     conn: sqlite3.Connection = Depends(deps.get_conn),
-    scope: Scope = deps.get_scope,
+    scope: Scope = Depends(deps.get_scope),
 ) -> Any:
     """项目级汇总页面。"""
     from ..dao.slow_sql_history import list_by_project
 
-    projects = projects_dao.list(scope, conn=conn)
-    project = next((p for p in projects if p["slug"] == project_id), None)
+    projects = projects_dao.list_visible(scope, conn=conn)
+    project = next((p for p in projects if p.slug == project_id), None)
     if not project:
-        return render("404.html", status=404)
+        return render(request, "404.html", status=404)
 
     data = list_by_project(project_id, conn=conn)
     return render(
+        request,
         "slow_sql.html",
-        request=request,
         project=project,
         projects=projects,
         data=data,
@@ -60,7 +61,7 @@ def slow_sql_json(
     page_size: int = Query(50, ge=1, le=200),
     since: str | None = Query(None),
     conn: sqlite3.Connection = Depends(deps.get_conn),
-    scope: Scope = deps.get_scope,
+    scope: Scope = Depends(deps.get_scope),
 ) -> dict[str, Any]:
     """项目级汇总 JSON API。"""
     from ..dao.slow_sql_history import list_by_project
@@ -76,31 +77,36 @@ def slow_sql_json(
 def slow_sql_detail_page(
     request: Request,
     project_id: str,
-    instance_id: int,
+    instance_id: str,
     conn: sqlite3.Connection = Depends(deps.get_conn),
-    scope: Scope = deps.get_scope,
+    scope: Scope = Depends(deps.get_scope),
 ) -> Any:
     """单实例历史明细页面。"""
     from ..dao.slow_sql_history import list_by_instance
 
-    projects = projects_dao.list(scope, conn=conn)
-    project = next((p for p in projects if p["slug"] == project_id), None)
+    try:
+        instance_id_int = int(instance_id)
+    except ValueError:
+        return render(request, "404.html", status=404)
+
+    projects = projects_dao.list_visible(scope, conn=conn)
+    project = next((p for p in projects if p.slug == project_id), None)
     if not project:
-        return render("404.html", status=404)
+        return render(request, "404.html", status=404)
 
     # 获取实例列表（用于侧边栏选择器）
-    instances = projects_dao.list_instances(scope, project_id, conn=conn)
+    instances = instances_dao.list_for_project(scope, conn, project_id)
 
     data = list_by_instance(
-        project_id, int(instance_id), conn=conn
+        project_id, instance_id_int, conn=conn
     )
     return render(
+        request,
         "slow_sql_detail.html",
-        request=request,
         project=project,
         projects=projects,
         instances=instances,
-        selected_instance_id=int(instance_id),
+        selected_instance_id=instance_id_int,
         data=data,
     )
 
@@ -110,16 +116,22 @@ def slow_sql_detail_page(
 )
 def slow_sql_detail_json(
     project_id: str,
-    instance_id: int,
+    instance_id: str,
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     since: str | None = Query(None),
     conn: sqlite3.Connection = Depends(deps.get_conn),
-    scope: Scope = deps.get_scope,
+    scope: Scope = Depends(deps.get_scope),
 ) -> dict[str, Any]:
     """单实例历史明细 JSON API。"""
     from ..dao.slow_sql_history import list_by_instance
 
+    try:
+        instance_id_int = int(instance_id)
+    except ValueError:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=404, detail="instance_id 必须为整数")
+
     return list_by_instance(
-        project_id, int(instance_id), since=since, page=page, page_size=page_size, conn=conn
+        project_id, instance_id_int, since=since, page=page, page_size=page_size, conn=conn
     )
