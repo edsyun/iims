@@ -1,0 +1,166 @@
+# iims/core/slow_sql_view.py
+"""慢 SQL 展示模型：日报 HTML 与 Web 页**唯一共享**的装配层（纯函数，不碰 DB / 网络）。
+
+设计要点（为什么不是"共享一份 Jinja2 macro"）：
+
+- **必须不分叉的是逻辑**：分档阈值、趋势涨跌算法、``0 → 「-」`` 语义、TopN 拆分口径 —— 这些单源。
+- **markup 本来就该不同**：日报要自包含离线（内联 CSS、无 JS 依赖），Web 页有布局/筛选/分页。
+- 共享 markup 会逼两端迁就最低公分母；共享模型不会。
+
+依赖只允许标准库 + ``iims.core`` 内部（AGENTS.md §2 第 1 条）。
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Iterable, Mapping
+
+from .config import DB_SLOW_SQL_TOP_N
+from .slow_sql_format import (
+    UNKNOWN_TEXT,
+    format_count,
+    format_first_seen,
+    format_millis,
+    format_rows,
+)
+from .slow_sql_thresholds import (
+    KIND_FINE,
+    KIND_NOTICE,
+    KIND_SEVERE,
+    KIND_UNKNOWN,
+    slow_query_tier,
+)
+
+__all__ = ["build_slow_sql_view"]
+
+#: 「首次 → 最近」合并列的连接符。
+_SEEN_ARROW = " → "
+#: 「首次 → 最近」列用短格式（月-日 时:分），不再带年份。
+_SEEN_FMT = "%m-%d %H:%M"
+
+
+def _trend_of(entry, trend_map: Mapping[str, Any] | None) -> dict[str, Any]:
+    """趋势：与上轮同 digest 的 max_ms 比涨跌。
+
+    无历史 / 上轮值不可用 → ``new``；``prev_max_ms <= 0`` 视为不可比（不许拿 0 当分母）。
+    """
+    if not trend_map:
+        return {"status": "new", "delta_pct": None, "prev_max_ms": None}
+    prev = (trend_map.get(entry.sql_template) or {}).get("prev_max_ms")
+    try:
+        prev_value = float(prev) if prev is not None else 0.0
+    except (TypeError, ValueError):
+        prev_value = 0.0
+    if prev_value <= 0:
+        return {"status": "new", "delta_pct": None, "prev_max_ms": None}
+
+    current = float(entry.max_ms or 0.0)
+    delta = (current - prev_value) / prev_value * 100.0
+    if delta > 0:
+        status = "up"
+    elif delta < 0:
+        status = "down"
+    else:
+        status = "same"
+    return {"status": status, "delta_pct": delta, "prev_max_ms": prev_value}
+
+
+def _merged_rows_text(entry) -> str:
+    """「扫描 / 返回」合并列；两者都不可得时退化成单个「-」而不是「- / -」。"""
+    examined = format_rows(entry.rows_examined)
+    sent = format_rows(entry.rows_sent)
+    if examined == UNKNOWN_TEXT and sent == UNKNOWN_TEXT:
+        return UNKNOWN_TEXT
+    return f"{examined} / {sent}"
+
+
+def _as_datetime(value):
+    """把 ``datetime`` 或 ISO 文本统一成 ``datetime``；认不出返回 ``None``。
+
+    必要性：报告侧拿到的 ``SlowSqlEntry.first_seen`` 是 ``datetime``，而 Web 侧来自
+    ``slow_sql_history`` 表的是 **ISO 文本**。``format_first_seen`` 只吃 ``datetime``
+    （对字符串会 ``TypeError`` → 显示「-」），所以这里必须先归一，
+    否则 Web 的「首次 → 最近」列会**恒为「-」**。
+    """
+    if value is None or isinstance(value, datetime):
+        return value
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _merged_seen_text(entry) -> str:
+    """「首次 → 最近」合并列；两端都不可得时显示单个「-」。"""
+    first = format_first_seen(_as_datetime(entry.first_seen), fmt=_SEEN_FMT)
+    last = format_first_seen(_as_datetime(entry.last_seen), fmt=_SEEN_FMT)
+    if first == UNKNOWN_TEXT and last == UNKNOWN_TEXT:
+        return UNKNOWN_TEXT
+    return f"{first}{_SEEN_ARROW}{last}"
+
+
+def _to_row(entry, trend_map: Mapping[str, Any] | None) -> dict[str, Any]:
+    """一条 ``SlowSqlEntry`` → 展示行（数值与格式化文本都给，两端各取所需）。"""
+    return {
+        "sql_short": entry.sql_template,
+        "sql_full": entry.sql_template,
+        "schema": entry.schema or UNKNOWN_TEXT,
+        "tier": slow_query_tier(entry.max_ms),
+        "max_ms": float(entry.max_ms or 0.0),
+        "avg_ms": float(entry.avg_ms or 0.0),
+        "count": int(entry.count or 0),
+        "max_text": format_millis(entry.max_ms),
+        "avg_text": format_millis(entry.avg_ms),
+        "count_text": format_count(entry.count),
+        "rows_text": _merged_rows_text(entry),
+        "seen_text": _merged_seen_text(entry),
+        "trend": _trend_of(entry, trend_map),
+    }
+
+
+def build_slow_sql_view(
+    entries: Iterable[Any],
+    trend_map: Mapping[str, Any] | None = None,
+    *,
+    top_n: int = DB_SLOW_SQL_TOP_N,
+) -> dict[str, Any]:
+    """把慢 SQL 列表装配成两端共用的展示模型。
+
+    Args:
+        entries: ``SlowSqlEntry`` 可迭代对象（可带 ``instance_id`` / ``instance_name`` 属性）。
+        trend_map: ``{sql_template: {"prev_max_ms": float}}``；缺省则趋势一律 ``new``。
+        top_n: 展开条数上限；默认**复用采集常量** ``DB_SLOW_SQL_TOP_N``（=10），不引入新数字。
+
+    Returns:
+        ``{"summary", "top_n", "rest", "total"}``；行按 ``max_ms`` 降序。
+    """
+    rows = [_to_row(entry, trend_map) for entry in entries]
+    # 把 instance 身份带上（汇总页跳详情页 + 「实例」列要用）
+    for row, entry in zip(rows, entries):
+        row["instance_id"] = getattr(entry, "instance_id", None)
+        row["instance_name"] = getattr(entry, "instance_name", "") or ""
+    rows.sort(key=lambda r: r["max_ms"], reverse=True)
+
+    by_tier = {KIND_SEVERE: 0, KIND_NOTICE: 0, KIND_FINE: 0, KIND_UNKNOWN: 0}
+    for row in rows:
+        by_tier[row["tier"]] = by_tier.get(row["tier"], 0) + 1
+
+    summary = {
+        "severe": by_tier[KIND_SEVERE],
+        "notice": by_tier[KIND_NOTICE],
+        "fine": by_tier[KIND_FINE],
+        "unknown": by_tier[KIND_UNKNOWN],
+        "total": len(rows),
+        "worst_ms": max((r["max_ms"] for r in rows), default=0.0),
+        "total_count": sum(r["count"] for r in rows),
+    }
+
+    limit = max(0, int(top_n))
+    return {
+        "summary": summary,
+        "top_n": rows[:limit],
+        "rest": rows[limit:],
+        "total": len(rows),
+    }
