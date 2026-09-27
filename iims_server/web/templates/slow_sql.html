@@ -9,7 +9,7 @@
 
   <div class="toolbar">
     <label>数据库实例：
-      <select id="instanceFilter">
+      <select id="instanceFilter" onchange="applyFilter()">
         <option value="all">全部</option>
         {% for inst in instances %}
         <option value="{{ inst.id }}">{{ inst.name }}</option>
@@ -17,7 +17,7 @@
       </select>
     </label>
     <label>时间范围：
-      <select id="timeRange">
+      <select id="timeRange" onchange="applyFilter()">
         <option value="7d">最近 7 天</option>
         <option value="30d" selected>最近 30 天</option>
         <option value="all">全部</option>
@@ -25,72 +25,72 @@
     </label>
   </div>
 
-  <table id="summaryTable">
+  <p class="slow-summary">
+    本轮：<b class="slow-tier-severe">红 {{ view.summary.severe }}</b> ·
+    <b class="slow-tier-notice">黄 {{ view.summary.notice }}</b> ·
+    <span class="slow-tier-fine">青 {{ view.summary.fine }}</span> ·
+    共 {{ view.total }} 条 · 最慢 <b>{{ view.summary.worst_ms | round(0) | int }}ms</b>
+  </p>
+
+  <table class="grid">
     <thead>
       <tr>
-        <th>SQL 模板</th>
-        <th>最慢</th>
-        <th>累计执行</th>
-        <th>扫描行数</th>
-        <th>实例</th>
+        <th>SQL 模板</th><th>最慢</th><th>累计执行</th><th>扫描行数</th><th>实例</th><th>趋势</th>
       </tr>
     </thead>
-    <tbody></tbody>
+    <tbody>
+      {% for row in view.top_n %}
+      <tr class="slow-{{ row.tier }}" data-instance="{{ row.instance_id }}">
+        <td title="{{ row.sql_full }}"><code>{{ row.sql_short }}</code></td>
+        <td>{{ row.max_text }}</td>
+        <td>{{ row.count_text }}</td>
+        <td>{{ row.rows_text }}</td>
+        <td>{{ row.instance_name or '-' }}</td>
+        <td>
+          {% if row.trend.status == 'new' %}· 首次出现
+          {% elif row.trend.status == 'up' %}▲ {{ row.trend.delta_pct | round(0) | int }}%
+          {% elif row.trend.status == 'down' %}▼ {{ (0 - row.trend.delta_pct) | round(0) | int }}%
+          {% else %}· 持平{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
   </table>
 
-  <div id="loading" style="display:none;">加载中...</div>
+  {% if view.rest %}
+  <details class="slow-rest">
+    <summary>还有 {{ view.rest | length }} 条（点击展开）</summary>
+    <table class="grid">
+      <thead>
+        <tr><th>SQL 模板</th><th>最慢</th><th>累计执行</th><th>扫描行数</th><th>实例</th><th>趋势</th></tr>
+      </thead>
+      <tbody>
+        {% for row in view.rest %}
+        <tr class="slow-{{ row.tier }}">
+          <td title="{{ row.sql_full }}"><code>{{ row.sql_short }}</code></td>
+          <td>{{ row.max_text }}</td><td>{{ row.count_text }}</td>
+          <td>{{ row.rows_text }}</td><td>{{ row.instance_name or '-' }}</td>
+          <td>{% if row.trend.status == 'new' %}· 首次出现{% else %}{{ row.trend.status }}{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </details>
+  {% endif %}
+
+  {% if not view.total %}
+  <p class="section-empty">最近窗口内没有采集到慢 SQL。</p>
+  {% endif %}
 </div>
 
 <script>
-// 从服务端注入初始数据
-const initialData = {{ data | tojson }};
-
-function renderTable(data) {
-  const tbody = document.querySelector('#summaryTable tbody');
-  tbody.innerHTML = '';
-  for (const item of data.items) {
-    const tr = document.createElement('tr');
-    tr.innerHTML = `
-      <td title="${escapeHtml(item.sql_digest)}">${escapeHtml(item.sql_template)}</td>
-      <td>${formatMs(item.max_ms)}</td>
-      <td>${item.total_count?.toLocaleString() || '-'}</td>
-      <td>${formatRows(item.total_rows_examined)}</td>
-      <td>${escapeHtml(item.instance_name || '')}</td>
-    `;
-    tr.addEventListener('click', () => showDetail(item));
-    tbody.appendChild(tr);
-  }
+function applyFilter() {
+  const inst = document.getElementById('instanceFilter').value;
+  const range = document.getElementById('timeRange').value;
+  const params = new URLSearchParams();
+  if (inst !== 'all') params.set('instance', inst);
+  if (range !== '30d') params.set('range', range);
+  window.location.search = params.toString();
 }
-
-function escapeHtml(text) {
-  const div = document.createElement('div');
-  div.textContent = text || '';
-  return div.innerHTML;
-}
-
-function formatMs(ms) {
-  if (!ms || ms <= 0) return '-';
-  const s = ms / 1000;
-  return s >= 1 ? s.toFixed(1) + 's' : Math.round(ms) + 'ms';
-}
-
-function formatRows(rows) {
-  if (!rows || rows <= 0) return '-';
-  if (rows >= 1e6) return (rows / 1e6).toFixed(1) + 'M';
-  if (rows >= 1e3) return (rows / 1e3).toFixed(1) + 'K';
-  return rows.toLocaleString();
-}
-
-function showDetail(item) {
-  window.location.href = `/projects/${encodeURIComponent('{{ project.slug }}')}/slow-sql/${item.instance_id}?digest=${encodeURIComponent(item.sql_digest)}`;
-}
-
-// 初始渲染
-renderTable(initialData);
-
-// 实例筛选器
-document.getElementById('instanceFilter').addEventListener('change', () => {});
-// 时间范围选择器
-document.getElementById('timeRange').addEventListener('change', () => {});
 </script>
 {% endblock %}

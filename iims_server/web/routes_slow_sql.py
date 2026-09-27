@@ -20,6 +20,7 @@ from ..dao.scope import Scope
 from ..models import User
 from . import deps
 from .rendering import render
+from iims.core.slow_sql_view import build_slow_sql_view
 
 __all__ = ["router"]
 
@@ -37,7 +38,7 @@ def slow_sql_page(
     scope: Scope = Depends(deps.get_scope),
 ) -> Any:
     """项目级汇总页面。"""
-    from ..dao.slow_sql_history import list_by_project
+    from ..dao.slow_sql_history import list_by_project, trend_for_digest
 
     projects = projects_dao.list_visible(scope, conn=conn)
     project = next((p for p in projects if p.slug == project_id), None)
@@ -45,12 +46,53 @@ def slow_sql_page(
         return render(request, "404.html", status=404)
 
     data = list_by_project(project_id, conn=conn)
+
+    # 项目级汇总的趋势：键是 sql_template（汇总行已按 digest 跨实例折叠，
+    # 所以"这条 SQL 模板的上轮最慢"正是这里要的语义）。
+    trend_map: dict[str, dict] = {}
+    for item in data["items"]:
+        digest = item.get("sql_digest") or ""
+        instance_id = item.get("instance_id")
+        if not digest or not instance_id or digest in trend_map:
+            continue
+        found = trend_for_digest(digest, project_id, instance_id, conn=conn)
+        if found:
+            trend_map[digest] = found
+
+    view = build_slow_sql_view(
+        [_view_input(i) for i in data["items"]], trend_map
+    )
     return render(
         request,
         "slow_sql.html",
         project=project,
         projects=projects,
         data=data,
+        view=view,
+    )
+
+
+def _view_input(item: dict):
+    """``list_by_project`` 的一行 → ``build_slow_sql_view`` 读的对象。
+
+    ``slow_sql_view`` 读属性：``sql_template / schema / count / avg_ms / max_ms /
+    rows_examined / rows_sent / first_seen / last_seen / instance_id / instance_name``。
+    这里逐字段显式映射（含 ``total_*`` 优先），**不改 ``slow_sql_view`` 去迁就 DAO 命名**。
+    """
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        sql_template=item.get("sql_digest") or item.get("sql_template") or "",
+        schema=item.get("schema_name") or "",
+        count=item.get("total_count", item.get("count", 0)),
+        avg_ms=item.get("avg_ms", 0.0),
+        max_ms=item.get("max_ms", 0.0),
+        rows_examined=item.get("total_rows_examined", item.get("rows_examined", 0)),
+        rows_sent=item.get("rows_sent", 0),
+        first_seen=item.get("first_seen"),
+        last_seen=item.get("last_seen"),
+        instance_id=item.get("instance_id"),
+        instance_name=item.get("instance_name", ""),
     )
 
 
@@ -82,7 +124,7 @@ def slow_sql_detail_page(
     scope: Scope = Depends(deps.get_scope),
 ) -> Any:
     """单实例历史明细页面。"""
-    from ..dao.slow_sql_history import list_by_instance
+    from ..dao.slow_sql_history import list_by_instance, trend_for_digest
 
     projects = projects_dao.list_visible(scope, conn=conn)
     project = next((p for p in projects if p.slug == project_id), None)
@@ -100,6 +142,22 @@ def slow_sql_detail_page(
     instances = instances_dao.list_for_project(scope, conn, project_id)
 
     data = list_by_instance(project_id, instance_id, conn=conn)
+
+    # 单实例趋势：键是 sql_template
+    trend_map: dict[str, dict] = {}
+    for item in data["items"]:
+        digest = item.get("sql_digest") or ""
+        if not digest or digest in trend_map:
+            continue
+        found = trend_for_digest(
+            digest, project_id, instance_id, conn=conn
+        )
+        if found:
+            trend_map[digest] = found
+
+    view = build_slow_sql_view(
+        [_view_input(i) for i in data["items"]], trend_map
+    )
     return render(
         request,
         "slow_sql_detail.html",
@@ -108,6 +166,7 @@ def slow_sql_detail_page(
         instances=instances,
         selected_instance_id=instance_id,
         data=data,
+        view=view,
     )
 
 

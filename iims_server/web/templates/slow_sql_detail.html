@@ -9,9 +9,9 @@
 
   <div class="toolbar">
     <label>数据库实例：
-      <select id="instanceSelect">
+      <select id="instanceSelect" onchange="location.href=this.value">
         {% for inst in instances %}
-        <option value="{{ inst.id }}"
+        <option value="/projects/{{ project.slug }}/slow-sql/{{ inst.id }}"
           {% if inst.id == selected_instance_id %}selected{% endif %}>
           {{ inst.name }}
         </option>
@@ -19,7 +19,7 @@
       </select>
     </label>
     <label>时间范围：
-      <select id="timeRange">
+      <select id="timeRange" onchange="applyTimeRange(this.value)">
         <option value="7d">最近 7 天</option>
         <option value="30d" selected>最近 30 天</option>
         <option value="all">全部</option>
@@ -27,96 +27,86 @@
     </label>
   </div>
 
-  <table id="detailTable">
+  <p class="slow-summary">
+    本实例：<b class="slow-tier-severe">红 {{ view.summary.severe }}</b> ·
+    <b class="slow-tier-notice">黄 {{ view.summary.notice }}</b> ·
+    <span class="slow-tier-fine">青 {{ view.summary.fine }}</span> ·
+    共 {{ view.total }} 条 · 最慢 <b>{{ view.summary.worst_ms | round(0) | int }}ms</b>
+  </p>
+
+  <table class="grid">
     <thead>
       <tr>
-        <th>巡检日期</th>
-        <th>SQL 模板</th>
-        <th>最慢</th>
-        <th>平均</th>
-        <th>执行次数</th>
-        <th>扫描行数</th>
+        <th>SQL 模板</th><th>最慢</th><th>平均</th><th>执行次数</th>
+        <th>扫描 / 返回</th><th>首次 → 最近</th><th>趋势</th>
       </tr>
     </thead>
-    <tbody></tbody>
+    <tbody>
+      {% for row in view.top_n %}
+      <tr class="slow-{{ row.tier }}">
+        <td title="{{ row.sql_full }}"><code>{{ row.sql_short }}</code></td>
+        <td>{{ row.max_text }}</td>
+        <td>{{ row.avg_text }}</td>
+        <td>{{ row.count_text }}</td>
+        <td>{{ row.rows_text }}</td>
+        <td>{{ row.seen_text }}</td>
+        <td>
+          {% if row.trend.status == 'new' %}· 首次出现
+          {% elif row.trend.status == 'up' %}▲ {{ row.trend.delta_pct | round(0) | int }}%
+          {% elif row.trend.status == 'down' %}▼ {{ (0 - row.trend.delta_pct) | round(0) | int }}%
+          {% else %}· 持平{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
   </table>
 
-  <div id="pagination" class="pagination"></div>
-  <div id="loading" style="display:none;">加载中...</div>
+  {% if view.rest %}
+  <details class="slow-rest">
+    <summary>还有 {{ view.rest | length }} 条（点击展开）</summary>
+    <table class="grid">
+      <thead>
+        <tr>
+          <th>SQL 模板</th><th>最慢</th><th>平均</th><th>执行次数</th>
+          <th>扫描 / 返回</th><th>首次 → 最近</th><th>趋势</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in view.rest %}
+        <tr class="slow-{{ row.tier }}">
+          <td title="{{ row.sql_full }}"><code>{{ row.sql_short }}</code></td>
+          <td>{{ row.max_text }}</td>
+          <td>{{ row.avg_text }}</td>
+          <td>{{ row.count_text }}</td>
+          <td>{{ row.rows_text }}</td>
+          <td>{{ row.seen_text }}</td>
+          <td>
+            {% if row.trend.status == 'new' %}· 首次出现
+            {% elif row.trend.status == 'up' %}▲ {{ row.trend.delta_pct | round(0) | int }}%
+            {% elif row.trend.status == 'down' %}▼ {{ (0 - row.trend.delta_pct) | round(0) | int }}%
+            {% else %}· 持平{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </details>
+  {% endif %}
+
+  {% if not view.total %}
+  <p class="section-empty">最近窗口内没有采集到慢 SQL。</p>
+  {% endif %}
 </div>
 
 <script>
-const initialData = {{ data | tojson }};
-const currentProject = '{{ project.slug }}';
-const currentInstanceId = {{ selected_instance_id }};
-
-function renderDetail(data) {
-  const tbody = document.querySelector('#detailTable tbody');
-  tbody.innerHTML = '';
-  for (const item of data.items) {
-    const tr = document.createElement('tr');
-    tr.innerHTML = `
-      <td>${escapeHtml(item.collected_at?.slice(0, 10) || '-')}</td>
-      <td title="${escapeHtml(item.sql_digest)}">${escapeHtml(item.sql_template)}</td>
-      <td>${formatMs(item.max_ms)}</td>
-      <td>${formatMs(item.avg_ms)}</td>
-      <td>${(item.count || 0).toLocaleString()}</td>
-      <td>${formatRows(item.rows_examined)}</td>
-    `;
-    tbody.appendChild(tr);
+function applyTimeRange(range) {
+  if (range === '30d') {
+    window.location.search = '';
+  } else {
+    const params = new URLSearchParams(window.location.search);
+    params.set('since', range);
+    window.location.search = params.toString();
   }
-  renderPagination(data);
 }
-
-function renderPagination(data) {
-  const container = document.getElementById('pagination');
-  if (data.total <= data.page_size) {
-    container.innerHTML = '';
-    return;
-  }
-  const totalPages = Math.ceil(data.total / data.page_size);
-  let html = '';
-  for (let i = 1; i <= totalPages; i++) {
-    const cls = i === data.page ? 'active' : '';
-    html += `<a href="?page=${i}" class="${cls}">${i}</a> `;
-  }
-  container.innerHTML = html;
-}
-
-function escapeHtml(text) {
-  const div = document.createElement('div');
-  div.textContent = text || '';
-  return div.innerHTML;
-}
-
-function formatMs(ms) {
-  if (!ms || ms <= 0) return '-';
-  const s = ms / 1000;
-  return s >= 1 ? s.toFixed(1) + 's' : Math.round(ms) + 'ms';
-}
-
-function formatRows(rows) {
-  if (!rows || rows <= 0) return '-';
-  if (rows >= 1e6) return (rows / 1e6).toFixed(1) + 'M';
-  if (rows >= 1e3) return (rows / 1e3).toFixed(1) + 'K';
-  return rows.toLocaleString();
-}
-
-// 初始渲染
-renderDetail(initialData);
-
-// 实例切换
-document.getElementById('instanceSelect').addEventListener('change', (e) => {
-  const instId = e.target.value;
-  window.location.href = `/projects/${encodeURIComponent(currentProject)}/slow-sql/${instId}`;
-});
-
-// 时间范围切换
-document.getElementById('timeRange').addEventListener('change', (e) => {
-  const range = e.target.value;
-  const params = new URLSearchParams(window.location.search);
-  params.set('range', range);
-  window.location.search = params.toString();
-});
 </script>
 {% endblock %}
