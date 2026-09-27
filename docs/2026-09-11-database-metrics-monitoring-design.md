@@ -255,6 +255,18 @@ DB_DEFAULT_PORTS = {"mysql": 3306, "redis": 6379, "doris": 9030}
 
 阈值统一为常量、不做逐实例覆盖，以保持轻量与实现简单（YAGNI）。
 
+### 7.x 慢 SQL 展示分档（唯一来源：`iims/core/slow_sql_thresholds.py`）
+
+| 档 | 区间（按 `max_ms`） | 色 | 含义 |
+| --- | --- | --- | --- |
+| `fine` | `< 1000ms` | 青 | 低于慢查询兜底阈值（`DB_SLOW_SQL_DEFAULT_SECONDS = 1.0`） |
+| `notice` | `[1000ms, 5000ms)` | 黄 | 慢，用户可感知 |
+| `severe` | `≥ 5000ms` | 红 | 严重，可能触发超时 / 连接池耗尽 |
+
+青/黄分界**不引入新数字**（就是 `DB_SLOW_SQL_DEFAULT_SECONDS` 的毫秒换算）；
+`5000ms` 是唯一新增数字。**分档只影响展示，不参与 `verdict`**。
+页面徽标与报告**一律**走 `slow_query_tier()`，任何地方都不许再写一套 1000/5000。
+
 ## 8. 巡检引擎（`core/db_engine.py`）
 
 与 `core/engine.py` 同构，但更精简：
