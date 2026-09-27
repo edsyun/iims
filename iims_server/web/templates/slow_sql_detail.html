@@ -1,5 +1,6 @@
 {# iims_server/web/templates/slow_sql_detail.html #}
 {% extends "base.html" %}
+{% import "_slow_sql_macro.html" as ss %}
 
 {% block title %}慢 SQL 监控 · {{ project.name }} · 实例详情{% endblock %}
 
@@ -31,31 +32,28 @@
     本实例：<b class="slow-tier-severe">红 {{ view.summary.severe }}</b> ·
     <b class="slow-tier-notice">黄 {{ view.summary.notice }}</b> ·
     <span class="slow-tier-fine">青 {{ view.summary.fine }}</span> ·
-    共 {{ view.total }} 条 · 最慢 <b>{{ view.summary.worst_ms | round(0) | int }}ms</b>
+    共 {{ view.total }} 条 · 最慢 <b>{{ view.summary.worst_ms | format_millis }}</b>
   </p>
 
   <table class="grid">
     <thead>
       <tr>
-        <th>SQL 模板</th><th>最慢</th><th>平均</th><th>执行次数</th>
+        {# 「窗口增量」与汇总页同名：DAO 按窗口算增量（累计型取相邻正差之和、
+           窗口型取最近一次），**不是**把各轮的累计值相加 #}
+        <th>SQL 模板</th><th>最慢</th><th>平均</th><th>窗口增量</th>
         <th>扫描 / 返回</th><th>首次 → 最近</th><th>趋势</th>
       </tr>
     </thead>
     <tbody>
       {% for row in view.top_n %}
-      <tr class="slow-{{ row.tier }}">
+      <tr class="{{ ss.row_class(row.tier) }}">
         <td title="{{ row.sql_full }}"><code>{{ row.sql_short }}</code></td>
         <td>{{ row.max_text }}</td>
         <td>{{ row.avg_text }}</td>
         <td>{{ row.count_text }}</td>
         <td>{{ row.rows_text }}</td>
         <td>{{ row.seen_text }}</td>
-        <td>
-          {% if row.trend.status == 'new' %}· 首次出现
-          {% elif row.trend.status == 'up' %}▲ {{ row.trend.delta_pct | round(0) | int }}%
-          {% elif row.trend.status == 'down' %}▼ {{ (0 - row.trend.delta_pct) | round(0) | int }}%
-          {% else %}· 持平{% endif %}
-        </td>
+        <td>{{ ss.trend_cell(row.trend) }}</td>
       </tr>
       {% endfor %}
     </tbody>
@@ -67,25 +65,20 @@
     <table class="grid">
       <thead>
         <tr>
-          <th>SQL 模板</th><th>最慢</th><th>平均</th><th>执行次数</th>
+          <th>SQL 模板</th><th>最慢</th><th>平均</th><th>窗口增量</th>
           <th>扫描 / 返回</th><th>首次 → 最近</th><th>趋势</th>
         </tr>
       </thead>
       <tbody>
         {% for row in view.rest %}
-        <tr class="slow-{{ row.tier }}">
+        <tr class="{{ ss.row_class(row.tier) }}">
           <td title="{{ row.sql_full }}"><code>{{ row.sql_short }}</code></td>
           <td>{{ row.max_text }}</td>
           <td>{{ row.avg_text }}</td>
           <td>{{ row.count_text }}</td>
           <td>{{ row.rows_text }}</td>
           <td>{{ row.seen_text }}</td>
-          <td>
-            {% if row.trend.status == 'new' %}· 首次出现
-            {% elif row.trend.status == 'up' %}▲ {{ row.trend.delta_pct | round(0) | int }}%
-            {% elif row.trend.status == 'down' %}▼ {{ (0 - row.trend.delta_pct) | round(0) | int }}%
-            {% else %}· 持平{% endif %}
-          </td>
+          <td>{{ ss.trend_cell(row.trend) }}</td>
         </tr>
         {% endfor %}
       </tbody>

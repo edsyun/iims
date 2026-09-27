@@ -101,9 +101,16 @@ class RunResults:
         """报告要用的 ``InspectionReport``：DB 主视图时给一个**空 HTTP 报告**占位。
 
         （`core.report.render_html` 一进来就算 `report.total()/ok_count()/…`，不能传 `None`。）
+
+        ⚠️ 占位报告**必须带上 ``finished_at``**：报告页脚（`core.report` 只读第一个位置参数的
+        ``finished_at``）与 ``inspection_run.finished_at`` 都是从它取的；漏掉会让 DB 主视图那轮
+        "跑完了却说不出什么时候结束"，进而在重建报告时与落盘那份不一致。
         """
         if self.kind == "db":
-            return InspectionReport(started_at=self.http.started_at)
+            return InspectionReport(
+                started_at=self.http.started_at,
+                finished_at=self.http.finished_at,
+            )
         return self.http
 
 
@@ -644,11 +651,27 @@ def store_run_results(
                 _FINISH_WITH_TIME_SQL,
                 (
                     finish_status,
-                    _iso(getattr(result, "finished_at", None)),
+                    _run_finished_at(result),
                     report_path or None,
                     run_id,
                 ),
             )
+
+
+def _run_finished_at(result) -> str | None:
+    """本轮结束时刻（库里的本地时间戳文本），取**引擎自己记的**那个。
+
+    ⚠️ **不要**写成 ``getattr(result, "finished_at", None)``：``RunResults`` 上根本没有这个
+    字段（只有 ``kind/http/db``），取不到 → ``_FINISH_WITH_TIME_SQL`` 的
+    ``finished_at=COALESCE(NULL, finished_at)`` 保持 NULL。连锁后果（三条一起发生）：
+    ``archive_entries`` 用 ``finished_at`` 当 ``collected_at`` → 撞 ``NOT NULL`` 约束、
+    被归档线程静默吞掉 → ``slow_sql_history`` 永久为空；DAO 的
+    ``finished_at >= cutoff`` 比较对 NULL 恒假 → 慢 SQL 两页永远渲染空页。
+
+    取 ``run_report()`` 而不是 ``result.http``：与报告页脚**同源**，这样
+    ``inspection_run.finished_at`` 与落盘报告逐字一致，重建报告也不会多/少一个页脚时刻。
+    """
+    return _iso(getattr(result.run_report(), "finished_at", None))
 
 
 def _result_row(part_kind: str, check, index: int) -> dict:
@@ -892,21 +915,36 @@ def _archive_slow_sql(run_id: int, project_slug: str) -> None:
     """从 item_result 提取慢 SQL 明细，写入 `slow_sql_history`。
 
     以独立线程调用（fire-and-forget），不阻塞巡检结果落库。
-    写入失败静默忽略，不影响巡检结果和报告生成。
+    **失败不抛**（不影响巡检结果和报告生成），但会**记一条 warning**：
+    这里曾经完全静默，于是"`collected_at` 撞 NOT NULL"与"`instance_id` 撞外键"
+    这两类系统性失败在生产上**毫无痕迹**，症状只剩"慢 SQL 页面永远是空的"。
+    巡检结论照旧不受影响（单向降级）；日志只用于事后定位。
+
+    ``connect()`` 也必须在 try 里：它在外层抛错时会撞上未绑定的 ``conn``（finally 里），
+    异常逃出守护线程（pytest 里表现为 ``PytestUnhandledThreadExceptionWarning``，
+    数据目录不可写时必现）。
     """
     import iims_server.db as db_mod
     from . import paths as server_paths
 
-    conn = db_mod.connect(server_paths.db_file())
+    conn = None
     try:
+        conn = db_mod.connect(server_paths.db_file())
         conn.row_factory = sqlite3.Row
-        from ..dao.slow_sql_history import archive_entries
+        # ⚠️ 单点：本模块是 `iims_server.executor`，`..dao` 会解析成不存在的 `iims.dao`
+        # （曾是 `..dao` → `ImportError: attempted relative import beyond top-level package`，
+        # 每次归档都在这里死掉、被上面的 except 吞掉 ⇒ 归档从未成功过一次）。
+        from .dao.slow_sql_history import archive_entries
 
         archive_entries(run_id, project_slug, conn=conn)
-    except Exception:  # noqa: BLE001 — 写入失败静默忽略，不影响巡检结果
-        pass
+    except Exception:  # noqa: BLE001 — 归档失败不影响巡检结果
+        logger.warning(
+            "慢 SQL 归档失败（不影响本轮结论）：run_id=%s project=%s",
+            run_id, project_slug, exc_info=True,
+        )
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 def _schedule_slow_sql_archive(run_id: int, project_slug: str) -> None:

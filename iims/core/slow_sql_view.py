@@ -39,6 +39,21 @@ _SEEN_ARROW = " → "
 _SEEN_FMT = "%m-%d %H:%M"
 
 
+def _trend_key(entry) -> str:
+    """趋势查表的键。
+
+    优先显式 ``digest``：Web 侧列表展示的是**截断模板**（``sql_template``，≤200 字），
+    而趋势表是按**完整 SQL**（``sql_digest``）建的——两者在长 SQL 上不是同一个字符串，
+    拿截断文本去查会恒查不到（趋势全变「首次出现」）。
+    回退 ``sql_template``：报告侧的 ``SlowSqlEntry`` 没有 ``digest`` 属性，且它本来就
+    以完整模板为键，行为与改动前一致。
+    """
+    digest = getattr(entry, "digest", None)
+    if digest:
+        return digest
+    return getattr(entry, "sql_template", "") or ""
+
+
 def _trend_of(entry, trend_map: Mapping[str, Any] | None) -> dict[str, Any]:
     """趋势：与上轮同 digest 的 max_ms 比涨跌。
 
@@ -46,7 +61,7 @@ def _trend_of(entry, trend_map: Mapping[str, Any] | None) -> dict[str, Any]:
     """
     if not trend_map:
         return {"status": "new", "delta_pct": None, "prev_max_ms": None}
-    prev = (trend_map.get(entry.sql_template) or {}).get("prev_max_ms")
+    prev = (trend_map.get(_trend_key(entry)) or {}).get("prev_max_ms")
     try:
         prev_value = float(prev) if prev is not None else 0.0
     except (TypeError, ValueError):
@@ -102,10 +117,14 @@ def _merged_seen_text(entry) -> str:
 
 
 def _to_row(entry, trend_map: Mapping[str, Any] | None) -> dict[str, Any]:
-    """一条 ``SlowSqlEntry`` → 展示行（数值与格式化文本都给，两端各取所需）。"""
+    """一条 ``SlowSqlEntry`` → 展示行（数值与格式化文本都给，两端各取所需）。
+
+    ``sql_short`` = 列表里显示的（可截断），``sql_full`` = ``title`` / 折叠里的全文。
+    Web 侧两者不同（展示截断版、悬浮看全文）；报告侧没给 ``sql_full``，两者相同（原行为）。
+    """
     return {
         "sql_short": entry.sql_template,
-        "sql_full": entry.sql_template,
+        "sql_full": getattr(entry, "sql_full", None) or entry.sql_template,
         "schema": entry.schema or UNKNOWN_TEXT,
         "tier": slow_query_tier(entry.max_ms),
         "max_ms": float(entry.max_ms or 0.0),

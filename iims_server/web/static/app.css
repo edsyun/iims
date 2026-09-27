@@ -117,3 +117,32 @@ h3 { font-size: 14px; margin: 16px 0 6px; }
 .progress { background: #e5e7eb; border-radius: 999px; height: 8px; overflow: hidden; margin: 8px 0; }
 .progress .bar { background: var(--brand); height: 100%; transition: width .3s ease; }
 .actions .btn { width: auto; }
+
+/* 慢 SQL 监控（slow_sql.html / slow_sql_detail.html）。
+   ⚠️ 这些类名是**展示契约**：模板经 `_slow_sql_macro.row_class(tier)` 产出 `slow-<tier>`，
+   `tier` 的唯一来源是 `iims/core/slow_sql_thresholds.py`（fine/notice/severe/unknown）。
+   配色与离线日报（`iims/core/report.py` 的内联 <style>）**刻意同源**，改一处要改两处。
+
+   历史教训：模板用 `class="grid"` + `slow-*`，但这份 CSS 里**一个字都没有**（其余 17 个
+   模板用 `.table`）——于是"分档配色 + 汇总条"这个重构的头号视觉目标在浏览器里全是纯文本，
+   而用例只断言"类名字符串出现过"，永远发现不了。守卫见
+   `tests/test_server_slow_sql_api.py::TestSlowSqlCssContract`。 */
+.grid { width: 100%; border-collapse: collapse; }
+.grid th, .grid td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.grid th { color: var(--muted); font-weight: 600; }
+.grid code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+
+.grid tbody tr.slow-fine td:first-child { border-left: 4px solid #2f8f8f; }
+.grid tbody tr.slow-notice td { background: #fdf7e8; }
+.grid tbody tr.slow-notice td:first-child { border-left: 4px solid #a8761b; }
+.grid tbody tr.slow-severe td { background: #fcf1f0; }
+.grid tbody tr.slow-severe td:first-child { border-left: 4px solid #b03a2e; }
+
+.slow-summary { margin: 8px 0 12px; font-size: 13.5px; color: var(--muted); }
+.slow-summary b { color: var(--text); }
+.slow-tier-severe { color: #b03a2e; font-weight: 700; }
+.slow-tier-notice { color: #a8761b; font-weight: 700; }
+.slow-tier-fine { color: #2f8f8f; }
+
+details.slow-rest { margin-top: 12px; }
+details.slow-rest > summary { cursor: pointer; color: var(--muted); font-size: 13px; }

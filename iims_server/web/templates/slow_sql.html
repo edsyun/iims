@@ -1,5 +1,6 @@
 {# iims_server/web/templates/slow_sql.html #}
 {% extends "base.html" %}
+{% import "_slow_sql_macro.html" as ss %}
 
 {% block title %}慢 SQL 监控 · {{ project.name }}{% endblock %}
 
@@ -10,48 +11,43 @@
   <div class="toolbar">
     <label>数据库实例：
       <select id="instanceFilter" onchange="applyFilter()">
-        <option value="all">全部</option>
+        <option value="all"{% if not selected_instance %} selected{% endif %}>全部</option>
         {% for inst in instances %}
-        <option value="{{ inst.id }}">{{ inst.name }}</option>
+        <option value="{{ inst.id }}"{% if inst.id == selected_instance %} selected{% endif %}>{{ inst.name }}</option>
         {% endfor %}
       </select>
     </label>
     <label>时间范围：
       <select id="timeRange" onchange="applyFilter()">
-        <option value="7d">最近 7 天</option>
-        <option value="30d" selected>最近 30 天</option>
-        <option value="all">全部</option>
+        <option value="7d"{% if range_value == '7d' %} selected{% endif %}>最近 7 天</option>
+        <option value="30d"{% if range_value == '30d' %} selected{% endif %}>最近 30 天</option>
+        <option value="all"{% if range_value == 'all' %} selected{% endif %}>全部</option>
       </select>
     </label>
   </div>
 
   <p class="slow-summary">
-    本轮：<b class="slow-tier-severe">红 {{ view.summary.severe }}</b> ·
+    {% if selected_instance %}本实例{% else %}本轮{% endif %}：<b class="slow-tier-severe">红 {{ view.summary.severe }}</b> ·
     <b class="slow-tier-notice">黄 {{ view.summary.notice }}</b> ·
     <span class="slow-tier-fine">青 {{ view.summary.fine }}</span> ·
-    共 {{ view.total }} 条 · 最慢 <b>{{ view.summary.worst_ms | round(0) | int }}ms</b>
+    共 {{ view.total }} 条 · 最慢 <b>{{ view.summary.worst_ms | format_millis }}</b>
   </p>
 
   <table class="grid">
     <thead>
       <tr>
-        <th>SQL 模板</th><th>最慢</th><th>累计执行</th><th>扫描行数</th><th>实例</th><th>趋势</th>
+        <th>SQL 模板</th><th>最慢</th><th>窗口增量</th><th>扫描 / 返回</th><th>实例</th><th>趋势</th>
       </tr>
     </thead>
     <tbody>
       {% for row in view.top_n %}
-      <tr class="slow-{{ row.tier }}" data-instance="{{ row.instance_id }}">
+      <tr class="{{ ss.row_class(row.tier) }}">
         <td title="{{ row.sql_full }}"><code>{{ row.sql_short }}</code></td>
         <td>{{ row.max_text }}</td>
         <td>{{ row.count_text }}</td>
         <td>{{ row.rows_text }}</td>
         <td>{{ row.instance_name or '-' }}</td>
-        <td>
-          {% if row.trend.status == 'new' %}· 首次出现
-          {% elif row.trend.status == 'up' %}▲ {{ row.trend.delta_pct | round(0) | int }}%
-          {% elif row.trend.status == 'down' %}▼ {{ (0 - row.trend.delta_pct) | round(0) | int }}%
-          {% else %}· 持平{% endif %}
-        </td>
+        <td>{{ ss.trend_cell(row.trend) }}</td>
       </tr>
       {% endfor %}
     </tbody>
@@ -62,15 +58,15 @@
     <summary>还有 {{ view.rest | length }} 条（点击展开）</summary>
     <table class="grid">
       <thead>
-        <tr><th>SQL 模板</th><th>最慢</th><th>累计执行</th><th>扫描行数</th><th>实例</th><th>趋势</th></tr>
+        <tr><th>SQL 模板</th><th>最慢</th><th>窗口增量</th><th>扫描 / 返回</th><th>实例</th><th>趋势</th></tr>
       </thead>
       <tbody>
         {% for row in view.rest %}
-        <tr class="slow-{{ row.tier }}">
+        <tr class="{{ ss.row_class(row.tier) }}">
           <td title="{{ row.sql_full }}"><code>{{ row.sql_short }}</code></td>
           <td>{{ row.max_text }}</td><td>{{ row.count_text }}</td>
           <td>{{ row.rows_text }}</td><td>{{ row.instance_name or '-' }}</td>
-          <td>{% if row.trend.status == 'new' %}· 首次出现{% else %}{{ row.trend.status }}{% endif %}</td>
+          <td>{{ ss.trend_cell(row.trend) }}</td>
         </tr>
         {% endfor %}
       </tbody>

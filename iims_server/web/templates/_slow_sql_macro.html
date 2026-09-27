@@ -1,0 +1,24 @@
+{# iims_server/web/templates/_slow_sql_macro.html #}
+{# 慢 SQL 行渲染公共件：Web 端两页（汇总 slow_sql.html / 明细 slow_sql_detail.html）共用。
+   与 _schedule_macro.html 同一先例（下划线前缀 + import ... as ss）。
+
+   ⚠️ 作用域只到 **Web**，不含离线日报：`iims/core/report.py` 有自己的内联 markup
+   （日报要自包含、不能依赖模板），它的趋势文案是 `▲ 上升 N%` / `· 持平`，
+   与本文件的 `▲ N%` / `· 持平 (0%)` **措辞不同**（语义相同）。
+   改这里的文案**不会**同步到日报；两端要一起改的是
+   `iims/core/slow_sql_view.py`（趋势算法与分档）——
+   那才是"逻辑单源"，markup 本来就该各写各的。
+
+   `row_class(tier)` 的 tier 词表来自 `iims/core/slow_sql_thresholds.py`（全站唯一来源），
+   `slow-<tier>` 的样式在 `iims_server/web/static/app.css`（缺了就是"有类名没效果"，
+   守卫见 `tests/test_server_slow_sql_api.py::TestSlowSqlCssContract`）。 #}
+{% macro trend_cell(trend) -%}
+{% if trend.status == 'new' %}· 首次出现
+{%- elif trend.status == 'up' %}▲ {{ trend.delta_pct | round(0) | int }}%
+{%- elif trend.status == 'down' %}▼ {{ (0 - trend.delta_pct) | round(0) | int }}%
+{%- elif trend.status == 'same' %}· 持平 (0%)
+{%- else %}· 首次出现
+{%- endif %}
+{%- endmacro %}
+
+{% macro row_class(tier) -%}slow-{{ tier }}{%- endmacro %}

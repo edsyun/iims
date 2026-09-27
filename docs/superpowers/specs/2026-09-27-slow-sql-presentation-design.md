@@ -352,11 +352,69 @@ def build_slow_sql_view(entries, trend_map=None, *, top_n=DB_SLOW_SQL_TOP_N) -> 
 
 ### 8.3 DAO 修复（`iims_server/dao/slow_sql_history.py`）
 
-- `list_by_project()` **真正按 `sql_digest` 聚合**：`MAX(max_ms)` 作排序依据、`SUM(count)` 作累计、补 `instance_name`
-  （从 `db_instance` 取，注意 scope 约束）—— 修掉 §3.4 的三列恒 `-` 与跨轮次重复；
+- `list_by_project()` **真正按 `sql_digest` 聚合**：`MAX(max_ms)` 作排序依据、计数字段走
+  **窗口内增量**（见 §8.3.1）、补 `instance_name`（从 `db_instance` 取，注意 scope 约束）
+  —— 修掉 §3.4 的三列恒 `-` 与跨轮次重复；
 - 新增 `trend_for_digest(sql_digest, project_id, days=30, conn)`：返回 `{"prev_max_ms": float | None}`，
   查询失败返回 `None`（单向降级）；
 - 键名与模板**对齐并加回归用例**（§9）。
+
+#### 8.3.1 聚合口径（`_aggregate_by_digest`，两端共用）
+
+同一条 `sql_digest` 折叠成一行，各列取法**必须**与模板表头语义一致：
+
+| 列 | 取法 | 理由 |
+|---|---|---|
+| `max_ms`（最慢） | **MAX** | 排序依据；也是「长期挂红」那条历史尖峰的载体（AGENTS.md §4.6） |
+| `window_count`（**窗口增量**） | **窗口内增量**（见下） | MySQL 的 `count` 是**实例启动以来**的累计值，跨轮相加会重复计数 |
+| `window_rows_examined` / `window_rows_sent`（扫描 / 返回） | **同 `window_count`** | 三者同源（MySQL 的 `SUM_ROWS_*` 也是累计快照），只改一个会让同一格混两种口径 |
+| `avg_ms` | 按**各次观测的增量**加权 | 用累计次数加权会让越靠后的观测权重越大，等于把早期观测挤没 |
+| `instance_id` / `instance_name` / `schema_name` / `first_seen` / `last_seen` / `collected_at` / `run_id` | 取**最慢那条**（整组一起换） | 汇总行只能挂一个实例；混血行会显示"B 库的这条 SQL，首次出现时间来自 A 库" |
+
+**「窗口增量」怎么算**（`_series_window_value`）——**按数据库类型分两套，不能混**：
+
+| 类型 | 例 | 采集到的值是什么 | 窗口取值 |
+|---|---|---|---|
+| **累计型** | MySQL `performance_schema` | **实例启动以来**累计（`COUNT_STAR` / `SUM_ROWS_*`） | 相邻两次观测的**正差之和**；计数**回落**说明实例重启，把回落后的值整体计入 |
+| **窗口型** | Doris `audit_log` | 每次采集本身就是**近 N 天窗口**的值 | 取**最近一次**观测值（不是算差、更不是相加） |
+
+分两层：**先按实例内部**按 `collected_at` 升序算（增量只在同一实例的序列内才有意义），
+**再把各实例的窗口值相加**（每个都是真实增量/真实窗口值，相加有意义）。
+数据库类型按 `instance_id` 反查 `db_instance.kind`（`slow_sql_history` 不存 kind）。
+
+**不可得的处理**：累计型实例只有 **1 次观测** → 缺基线、算不出增量 → 记 `0`
+（按 `slow_sql_format` 的既有约定展示为「-」，AGENTS.md §4.3）。
+**不要**退回"把累计值当窗口值"——那会把"实例启动以来"的次数冒充成"窗口内"的次数。
+
+> ⚠️ 各列的**观察窗口本来就不同**（这是刻意的、要在页面上说清）：
+> `max_ms` 仍是"实例启动以来最慢一次"（MySQL `MAX_TIMER_WAIT`，§4.6），
+> 而 `window_*` 是"本窗口内的增量"。所以一条历史尖峰会让该行**长期挂红**、
+> 同时窗口增量可能很小——**这正是趋势列存在的意义**（区分"老尖峰、现已恢复"与"正在变坏"）。
+
+> 去重键是 `(run_id, instance_id, sql_digest)`：**必须带 instance_id**——同一轮里两个实例
+> 完全可能采到同一条 SQL 模板，只用 `(run_id, sql_digest)` 会把其中一个实例的记录整条丢掉。
+
+**两端一致**：离线日报 `iims/core/report.py` 的慢 SQL 段走的是**同一个** `build_slow_sql_view`，
+但它的数据来自"本轮采集结果"（单轮快照），不是 `slow_sql_history`，因此**没有**窗口增量语义——
+日报那列写的是**本轮**的 `count`（即"实例启动以来累计"），口径差异由报告正文的说明承担。
+
+#### 8.3.2 「排除本轮自己」的两条通道（不可互相替代）
+
+`trend_for_digest()` 提供两个参数，**默认值刻意不同**：
+
+| 参数 | 默认 | 适用方 | 理由 |
+|---|---|---|---|
+| `exclude_run_id` | `None` | **报告路径**（`executor.collect_trend_for_report`） | 手里有本轮 `run_id`，**精确**排除 |
+| `min_age_seconds` | **`0`（关闭）** | **Web 详情/汇总页**（`routes_slow_sql`） | 无状态 GET **不知道**本轮是谁，只能按时间躲 |
+
+**为什么 `min_age_seconds` 的默认值必须是 0 而不是那个 1 小时经验值**：它是"无状态页面"的
+补偿手段。若把它设成全局默认，**精确知道本轮**的报告路径会被一起误伤——1 小时内跑过两轮
+（手动补跑 / 手动+定时）时，上一轮明明存在却被时间窗排除，报告趋势退化成「首次出现」，
+恰是趋势列本来要解决的问题。经验值因此属于**调用方**：Web 路由里的
+`_TREND_MIN_AGE_SECONDS = 3600`（1 小时足够躲开"刷新即看"，又不误伤每日调度）。
+
+回归守卫：`test_default_does_not_exclude_recent_history`（报告路径形状：只传
+`exclude_run_id`，上一轮 30 分钟前结束 —— 必须能找到）。
 
 ---
 
@@ -396,12 +454,15 @@ def build_slow_sql_view(entries, trend_map=None, *, top_n=DB_SLOW_SQL_TOP_N) -> 
 | `iims/core/slow_sql_thresholds.py` | 新增 | 分档阈值唯一来源 |
 | `iims/core/slow_sql_view.py` | 新增 | 展示模型装配（纯 stdlib） |
 | `iims/core/report.py` | 修改 | 慢 SQL 段消费展示模型 + CSS 分档 + 折叠 |
-| `iims_server/executor.py` | 修改 | `_db_instance_detail` 补 `id` |
+| `iims_server/executor.py` | 修改 | `_db_instance_detail` 补 `id`；`_run_finished_at` 取引擎时刻（见 §12.1） |
 | `iims_server/migrations.py` | 修改 | v16：`instance_id` INTEGER → TEXT |
 | `iims_server/dao/slow_sql_history.py` | 修改 | 聚合修复、补 `instance_name`、`trend_for_digest()` |
-| `iims_server/web/routes_slow_sql.py` | 修改 | 去 `int()`、传展示模型、scope 校验 |
-| `iims_server/web/templates/slow_sql.html.j2` | 修改 | 汇总页重设计 |
-| `iims_server/web/templates/slow_sql_detail.html.j2` | 修改 | 明细页重设计 |
+| `iims_server/web/routes_slow_sql.py` | 修改 | 去 `int()`、传展示模型、scope 校验；**筛选器接线** + `_TREND_MIN_AGE_SECONDS` |
+| `iims_server/web/static/app.css` | 修改 | **慢 SQL 的类名必须有样式**（见 §12.2）；`.grid` + `slow-<tier>` + `slow-tier-*` + `slow-summary` |
+| `iims_server/web/rendering.py` | 修改 | 注册 `format_millis` 过滤器（0 → `-` 的单源语义，与日报一致） |
+| `iims_server/web/templates/_slow_sql_macro.html` | 新增 | Web 两页共享的行渲染宏（`trend_cell` / `row_class`）；**不含日报**（见文件头注释） |
+| `iims_server/web/templates/slow_sql.html` | 修改 | 汇总页重设计 + 筛选器回显 |
+| `iims_server/web/templates/slow_sql_detail.html` | 修改 | 明细页重设计 |
 | `docs/2026-09-11-database-metrics-monitoring-design.md` | 修改 | §7 登记 5s 展示阈值；§6 补口径警告 |
 | `tests/test_slow_sql_thresholds.py` | 新增 | 分档边界 |
 | `tests/test_slow_sql_view.py` | 新增 | 展示模型口径 |
@@ -425,6 +486,62 @@ def build_slow_sql_view(entries, trend_map=None, *, top_n=DB_SLOW_SQL_TOP_N) -> 
    （AGENTS.md §2 第 9 条）。
 7. **报告自包含** —— 日报 HTML 内联 CSS、**不依赖 JS**（`<details>` 是原生 HTML5，无脚本也能折叠）。
 8. **归档失败不影响巡检** —— 维持 `executor.py:839` 的静默忽略。
+
+---
+
+## 12. 两条"测试全绿但功能是死的"教训（实现后复盘）
+
+> 这两条都在本设计落地后**实际发生过**，且都被"测试通过"掩盖。记在这里，因为它们的
+> 共同形态是**用例断言的东西比功能真正需要的东西弱**，而不是代码写错。
+
+### 12.1 归档链从未成功过一次：三个根因叠在一起
+
+- **症状**：慢 SQL 汇总页/明细页在生产上永远渲染空页；`slow_sql_history` 永远为空。
+- **根因（三个，各自都足以致命，且都被"测试通过"掩盖）**：
+  1. **`id` 缺失**（设计 §3.1）：`_db_instance_detail` 不吐 `id`，`archive_entries` 对每行
+     `continue`。→ W1 已修。
+  2. **`finished_at` 恒为 NULL**：`store_run_results` 取 `getattr(result, "finished_at", None)`，
+     而 `result` 是 `RunResults`（字段只有 `kind/http/db`）——引擎**记了**时刻
+     （`inspection_runner` 收尾设 `report.finished_at`），只是没人去读。于是
+     `COALESCE(NULL, finished_at)` 保持 NULL → `collected_at`（NOT NULL）撞
+     `IntegrityError`；同期数据查询 `finished_at >= cutoff` 对 NULL 恒假 → 整轮消失。
+  3. **非法相对导入**：`_archive_slow_sql` 写的是 `from ..dao.slow_sql_history import ...`。
+     本模块是 `iims_server.executor`，`..` 解析成不存在的 `iims.dao` →
+     `ImportError: attempted relative import beyond top-level package`。
+     **归档因此从未成功执行过一次**（同文件第 800 行用的是正确的单点 `from .dao ...`）。
+- **为什么全都没被发现**：归档跑在 fire-and-forget 守护线程里，`except Exception: pass`
+  把所有异常吞得干干净净；而新加的 HTML 用例又**自己往库里手插** `finished_at`，
+  于是"页面渲染正常、用例全绿"。
+- **修法与守卫**：
+  - `executor._run_finished_at(result)` 取 `result.run_report().finished_at`（与报告页脚**同源**，
+    库列与落盘报告逐字一致）；DB 主视图的占位报告补上 `finished_at`。
+  - `archive_entries` 的 `collected_at` 兜底 `finished_at → started_at → now`；
+    近期查询用 `COALESCE(finished_at, started_at)` 对齐同一口径（纵深防御）。
+  - 相对导入改单点。
+  - **归档失败改为记 `logger.warning`（仍不影响巡检结论，仍不抛）**：正是这条日志
+    在验证时把第 3 个根因直接打了出来。完全静默的 `except` 会让这类系统性失败
+    "永远只在用户那里表现为空页面"。
+  - 守卫：`test_slow_sql_archive_chain_end_to_end`（真实执行路径 + 真实实例行，
+    **不手插** `finished_at`，断言 `finished_at` 非 NULL、`slow_sql_history` 真有行、
+    `collected_at == finished_at`、两个查询口都看得到）、
+    `test_executor_persists_engine_finished_at`、
+    `test_collected_at_falls_back_when_finished_at_is_null`、
+    `test_archived_round_is_visible_when_finished_at_is_null`。
+  - 注意 `slow_sql_history.instance_id` 有 **FK 指向 `db_instance(id)`**：实例被删/结果里
+    带的是凭空 uuid 时归档会撞外键（同样被降级吞掉）。用例必须造**真实实例行**。
+
+### 12.2 类名有、样式没有（视觉目标在浏览器里是纯文本）
+
+- **症状**：本次重构的头号目标是"分档配色 + 汇总条"，但在浏览器上两页和纯文本一样。
+- **根因**：模板用 `class="grid"` + `slow-<tier>` + `slow-tier-*`（沿用日报的类名），
+  但 `iims_server/web/static/app.css` 里**这些类名一个都没有**（其余 17 个模板统一用 `.table`）。
+  那套配色只存在于 `iims/core/report.py` 的内联 `<style>`（日报要自包含，不共用 CSS 文件）。
+- **为什么没被发现**：用例断言的是 `"slow-severe" in html`——**类名字符串**，
+  它无法区分"有类名有效果"与"有类名没效果"。
+- **修法与守卫**：`app.css` 补齐 `.grid` + `slow-<tier>` + `.slow-tier-*` + `.slow-summary`
+  （配色与日报刻意同源）；守卫 `TestSlowSqlCssContract` 直接读 `app.css` 断言**规则存在**，
+  并校验 tier 词表与 `slow_sql_thresholds` 同源。
+- **一般化**：凡是"往模板里塞 class"的改动，都要问一句"这个 class 的样式在哪儿"。
 
 ---
 
