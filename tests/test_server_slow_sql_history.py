@@ -230,6 +230,102 @@ class TestArchiveEntries:
         conn.close()
 
 
+class TestListByProjectAggregation:
+    """守卫：项目级汇总必须按 sql_digest 聚合，并补齐模板要读的键。
+
+    实现要点（见实施计划 Task 5）：
+    - 同一 digest 跨轮次折叠成一行（``_aggregate_by_digest``）
+    - 补 ``instance_name`` / ``total_count`` / ``total_rows_examined`` 三个键
+    """
+
+    def test_same_digest_across_runs_collapses_to_one_row(self):
+        from iims_server.dao.slow_sql_history import archive_entries, list_by_project
+
+        conn = _create_test_db()
+        project_slug, instance_id, run_id = _insert_test_data(conn)
+        archive_entries(run_id, project_slug, conn=conn)
+
+        # 第二轮：同一条 SQL 再出现一次（克隆上一条 item_result）
+        conn.execute(
+            "INSERT INTO item_result(run_id, kind, ordinal, name, system, verdict, detail_json) "
+            "SELECT run_id, kind, ordinal, name, system, verdict, detail_json FROM item_result"
+        )
+        archive_entries(run_id, project_slug, conn=conn)
+
+        result = list_by_project(project_slug, conn=conn)
+        digests = [it["sql_digest"] for it in result["items"]]
+        assert len(digests) == len(set(digests)), "同一 digest 不许出现多行"
+        assert len(result["items"]) == 2, f"应剩 2 条不同 SQL，实际 {len(result['items'])}"
+        conn.close()
+
+    def test_rows_carry_keys_the_template_reads(self):
+        from iims_server.dao.slow_sql_history import archive_entries, list_by_project
+
+        conn = _create_test_db()
+        project_slug, instance_id, run_id = _insert_test_data(conn)
+        archive_entries(run_id, project_slug, conn=conn)
+
+        item = list_by_project(project_slug, conn=conn)["items"][0]
+        for key in (
+            "total_count",
+            "total_rows_examined",
+            "instance_name",
+            "sql_digest",
+            "max_ms",
+        ):
+            assert key in item, f"模板要读 {key}，DAO 必须产出（此前缺失 ⇒ 页面恒显示 '-'）"
+        assert item["instance_name"] == "MySQL-\u8ba2\u5355\u5e93"
+        assert item["total_count"] > 0
+        conn.close()
+
+    def test_aggregation_max_ms_takes_largest(self):
+        """同一 digest 跨轮次时 max_ms 必须取 MAX（最慢一次）。"""
+        from iims_server.dao.slow_sql_history import archive_entries, list_by_project
+
+        conn = _create_test_db()
+        project_slug, instance_id, run_id = _insert_test_data(conn)
+        archive_entries(run_id, project_slug, conn=conn)
+
+        # 第二轮：第二条 SQL 的 max_ms 改为更高；第一条保留
+        conn.execute(
+            "UPDATE item_result SET detail_json = ?",
+            (json.dumps(
+                {
+                    "instance": {"id": instance_id, "name": "MySQL-\u8ba2\u5355\u5e93"},
+                    "slow_queries": [
+                        {
+                            "sql_template": "SELECT * FROM orders WHERE id = 12345 AND status = 'pending'",
+                            "schema": "orders_db",
+                            "count": 100,
+                            "avg_ms": 9999.0,
+                            "max_ms": 99999.0,
+                            "rows_examined": 1000,
+                            "rows_sent": 1,
+                        },
+                        {
+                            "sql_template": "SELECT id FROM users WHERE email = 'test@example.com'",
+                            "schema": "users_db",
+                            "count": 50,
+                            "avg_ms": 100.0,
+                            "max_ms": 200.0,
+                            "rows_examined": 100,
+                            "rows_sent": 1,
+                        },
+                    ],
+                },
+                ensure_ascii=False,
+            ),),
+        )
+        archive_entries(run_id, project_slug, conn=conn)
+
+        items = list_by_project(project_slug, conn=conn)["items"]
+        orders = [it for it in items if "orders" in it["sql_digest"]]
+        assert len(orders) == 1
+        # 第一次归档 max_ms=12300.0，第二次 99999.0；聚合必须取 MAX
+        assert orders[0]["max_ms"] == 99999.0
+        conn.close()
+
+
 class TestListByProject:
     """测试 list_by_project 函数。"""
 

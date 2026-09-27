@@ -130,8 +130,9 @@ def list_by_project(
         # 远期：从 slow_sql_history 表查询
         archived = _archived_entries(project_id, cutoff, conn)
 
-        # 合并去重（按 run_id + sql_digest），按 max_ms 降序，分页
-        merged = _merge_and_sort(recent, archived)
+        # 合并去重（按 run_id + sql_digest），按 max_ms 降序，
+        # 然后按 sql_digest 聚合成汇总行（同一条 SQL 跨轮次折叠）
+        merged = _aggregate_by_digest(_merge_and_sort(recent, archived))
         total = len(merged)
         start = (page - 1) * page_size
         end = start + page_size
@@ -236,6 +237,7 @@ def _recent_entries(
                 entries.append({
                     "run_id": run_id,
                     "instance_id": instance.get("id"),
+                    "instance_name": (instance.get("name") or ""),
                     "sql_digest": entry.get("sql_template", ""),
                     "sql_template": (
                         entry.get("sql_template", "")[:199] + "\u2026"
@@ -258,14 +260,17 @@ def _recent_entries(
 def _archived_entries(
     project_id: str, cutoff: str, conn: sqlite3.Connection
 ) -> list[dict[str, Any]]:
-    """从 `slow_sql_history` 表查询远期数据。"""
+    """从 `slow_sql_history` 表查询远期数据，补 ``instance_name``。"""
     rows = conn.execute(
         "SELECT * FROM slow_sql_history "
         "WHERE project_id = ? AND collected_at >= ? "
         "ORDER BY collected_at DESC",
         (project_id, cutoff),
     ).fetchall()
-    return [dict(r) for r in rows]
+    entries = [dict(r) for r in rows]
+    # 历史表没有存 instance_name，按 instance_id 一次性回填（一次查询，O(实例数)）
+    _backfill_instance_name(entries, conn)
+    return entries
 
 
 def _archived_entries_for_instance(
@@ -341,6 +346,75 @@ def _merge_and_sort(
             seen[key] = entry
     return sorted(
         seen.values(),
+        key=lambda e: float(e.get("max_ms") or 0),
+        reverse=True,
+    )
+
+
+def _backfill_instance_name(
+    entries: list[dict[str, Any]], conn: sqlite3.Connection
+) -> None:
+    """按 ``instance_id`` 一次性回填 ``instance_name``（历史表本身不存）。"""
+    ids = {e.get("instance_id") for e in entries if e.get("instance_id")}
+    if not ids:
+        return
+    placeholders = ",".join("?" for _ in ids)
+    rows = conn.execute(
+        f"SELECT id, name FROM db_instance WHERE id IN ({placeholders})",
+        list(ids),
+    ).fetchall()
+    name_by_id = {r["id"]: r["name"] for r in rows}
+    for e in entries:
+        iid = e.get("instance_id")
+        if iid and not e.get("instance_name"):
+            e["instance_name"] = name_by_id.get(iid, "")
+
+
+def _aggregate_by_digest(
+    entries: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """按 ``sql_digest`` 聚合成汇总行（跨轮次折叠）。
+
+    口径：
+    - ``max_ms`` 取 **MAX**（最慢一次，排序依据）；
+    - ``total_count`` / ``total_rows_examined`` 取 **SUM**（窗口内累计）；
+    - ``avg_ms`` 取**出现次数加权**的平均（各轮 avg_ms 是各自窗口均值，直接平均失真）；
+    - ``instance_name`` / ``instance_id`` 取**最慢那条**所属的实例（汇总行只能挂一个）。
+    """
+    grouped: dict[str, dict[str, Any]] = {}
+    weights: dict[str, float] = {}
+    for entry in entries:
+        digest = entry.get("sql_digest") or ""
+        if not digest:
+            continue
+        row = grouped.get(digest)
+        if row is None:
+            grouped[digest] = {
+                **entry,
+                "total_count": int(entry.get("count") or 0),
+                "total_rows_examined": int(entry.get("rows_examined") or 0),
+            }
+            weights[digest] = float(entry.get("count") or 1)
+            continue
+        weight = float(entry.get("count") or 1)
+        total_weight = weights[digest] + weight
+        row["avg_ms"] = (
+            row["avg_ms"] * weights[digest]
+            + float(entry.get("avg_ms") or 0.0) * weight
+        ) / total_weight
+        weights[digest] = total_weight
+        row["total_count"] += int(entry.get("count") or 0)
+        row["total_rows_examined"] += int(entry.get("rows_examined") or 0)
+        if float(entry.get("max_ms") or 0) > float(row.get("max_ms") or 0):
+            row.update({
+                "max_ms": entry.get("max_ms"),
+                "sql_template": entry.get("sql_template"),
+                "instance_id": entry.get("instance_id"),
+                "instance_name": entry.get("instance_name"),
+                "collected_at": entry.get("collected_at"),
+            })
+    return sorted(
+        grouped.values(),
         key=lambda e: float(e.get("max_ms") or 0),
         reverse=True,
     )
