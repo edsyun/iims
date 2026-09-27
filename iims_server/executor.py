@@ -693,9 +693,12 @@ def _db_instance_detail(instance) -> dict:
     ``id`` 是承重的：``dao/slow_sql_history.archive_entries()`` 靠它把慢 SQL
     挂到实例上，缺了它归档会**静默跳过所有行**（``slow_sql_history`` 永远为空）。
     它是 uuid，不是秘密。
+
+    来自 ``db_instance`` DAO 行的对象带 ``id``；来自 ``core.db_models.DbInstance``
+    （无 id 字段）的对象不带 —— ``getattr`` 兜底为 ``None``，避免重建报告时 AttributeError。
     """
     return {
-        "id": instance.id,
+        "id": getattr(instance, "id", None),
         "name": instance.name,
         "kind": instance.kind,
         "host": instance.host,
@@ -836,7 +839,9 @@ def _db_report_from_rows(run: sqlite3.Row, rows: list[sqlite3.Row]):
     checks = []
     for row in rows:
         detail = json.loads(row["detail_json"] or "{}")
-        instance = DbInstance(**{**(detail.get("instance") or {}), "password": ""})
+        # ``DbInstance`` 不含 ``id``（那是服务端的 uuid 字段），从 detail 里剔除
+        instance_dict = {k: v for k, v in (detail.get("instance") or {}).items() if k != "id"}
+        instance = DbInstance(**{**instance_dict, "password": ""})
         checks.append(
             DbCheck(
                 instance=instance,

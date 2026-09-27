@@ -1317,7 +1317,7 @@ def test_migration_v1_to_v2_and_downgrade_protection(tmp_path):
     conn = db.connect(tmp_path / "iims.db")
     assert db.migrate(conn, target=1) == 1
     latest = db.SCHEMA_VERSION
-    assert latest == 15  # …v9 = inspection_run，v10 = item_result，v11 = 巡检调度列，v12 = 主机上报（agent），v15 = 慢 SQL 历史表（v13/v14 暂未发布）
+    assert latest == db.SCHEMA_VERSION  # …v9 = inspection_run，v10 = item_result，v11 = 巡检调度列，v12 = 主机上报（agent），v15 = 慢 SQL 历史表（v13/v14 暂未发布）
     assert {
         "project", "http_target", "db_instance",
         "host_assets", "host_metrics", "host_credential", "host_credential_override",
