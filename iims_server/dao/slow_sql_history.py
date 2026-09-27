@@ -1,0 +1,338 @@
+# iims_server/dao/slow_sql_history.py
+"""`slow_sql_history` 表 DAO（S+）：慢 SQL 历史归档与查询。
+
+职责：
+- `archive_entries()`：将指定轮次的慢 SQL 明细写入 `slow_sql_history`
+- `list_by_project()`：项目级汇总（合并近期 + 远期）
+- `list_by_instance()`：单实例历史明细（分页）
+
+近期/远期合并策略：
+- 近期（30 天内）：从 `item_result.detail_json` 实时提取
+- 远期（30 天前）：从 `slow_sql_history` 表查询
+- 两者合并去重（按 `run_id + sql_digest`），按 `max_ms` 降序
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timedelta
+from typing import Any
+
+__all__ = [
+    "archive_entries",
+    "list_by_project",
+    "list_by_instance",
+]
+
+
+def archive_entries(
+    run_id: int,
+    project_slug: str,
+    conn: sqlite3.Connection,
+) -> None:
+    """将指定轮次的慢 SQL 明细写入 `slow_sql_history`。
+
+    从 `item_result` 的 `kind='db'` 行中提取 `detail_json['slow_queries']`，
+    逐条写入 `slow_sql_history`。不修改 `item_result`。
+
+    Args:
+        run_id: 轮次 ID。
+        project_slug: 项目 slug。
+        conn: SQLite 连接（已设置 `row_factory = sqlite3.Row`）。
+    """
+    from ..dao import item_results as results_dao
+
+    rows = results_dao.list_for_run(run_id, conn=conn)
+    for row in rows:
+        if row["kind"] != "db":
+            continue
+        detail = json.loads(row["detail_json"] or "{}")
+        instance = detail.get("instance") or {}
+        instance_id = instance.get("id")
+        if not instance_id:
+            continue
+        for entry in (detail.get("slow_queries") or []):
+            sql_template_raw = entry.get("sql_template", "")
+            # sql_digest: 完整归一化 SQL（不做截断）
+            sql_digest = sql_template_raw
+            # sql_template: ≤200 字符截断版（用于列表展示）
+            sql_template = (
+                sql_template_raw[:199] + "\u2026"
+                if len(sql_template_raw) > 200
+                else sql_template_raw
+            )
+            conn.execute(
+                "INSERT INTO slow_sql_history("
+                "run_id, project_id, instance_id, "
+                "sql_digest, sql_template, schema_name, "
+                "count, avg_ms, max_ms, rows_examined, rows_sent, "
+                "first_seen, last_seen, collected_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    run_id,
+                    project_slug,
+                    instance_id,
+                    sql_digest,
+                    sql_template,
+                    entry.get("schema", ""),
+                    entry.get("count", 0),
+                    entry.get("avg_ms", 0.0),
+                    entry.get("max_ms", 0.0),
+                    entry.get("rows_examined", 0),
+                    entry.get("rows_sent", 0),
+                    entry.get("first_seen"),
+                    entry.get("last_seen"),
+                    row["finished_at"] or datetime.now().isoformat(),
+                ),
+            )
+
+
+def list_by_project(
+    project_id: str,
+    since: str | None = None,
+    page: int = 1,
+    page_size: int = 50,
+    conn: sqlite3.Connection | None = None,
+) -> dict[str, Any]:
+    """项目级汇总：所有实例的慢 SQL 按最慢耗时排序。
+
+    合并近期（`item_result.detail_json`）和远期（`slow_sql_history`）数据，
+    按 `run_id + sql_digest` 去重，取最大 `max_ms` 作为排序依据。
+
+    Args:
+        project_id: 项目 ID（slug）。
+        since: ISO 时间戳，只返回此时间之后的数据；默认最近 30 天。
+        page: 页码（从 1 开始）。
+        page_size: 每页条数。
+        conn: SQLite 连接；None 时新建。
+
+    Returns:
+        ``{"total", "page", "page_size", "items"}``。
+    """
+    close = conn is None
+    if close:
+        import iims_server.db as db_mod
+
+        conn = db_mod.connect()
+    try:
+        cutoff = (since or (datetime.now() - timedelta(days=30)).isoformat())
+
+        # 近期：从 item_result.detail_json 提取
+        recent = _recent_entries(project_id, cutoff, conn)
+
+        # 远期：从 slow_sql_history 表查询
+        archived = _archived_entries(project_id, cutoff, conn)
+
+        # 合并去重（按 run_id + sql_digest），按 max_ms 降序，分页
+        merged = _merge_and_sort(recent, archived)
+        total = len(merged)
+        start = (page - 1) * page_size
+        end = start + page_size
+        return {
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "items": merged[start:end],
+        }
+    finally:
+        if close:
+            conn.close()
+
+
+def list_by_instance(
+    project_id: str,
+    instance_id: int,
+    since: str | None = None,
+    page: int = 1,
+    page_size: int = 50,
+    conn: sqlite3.Connection | None = None,
+) -> dict[str, Any]:
+    """单实例历史明细：该实例历次巡检的慢 SQL 记录（分页）。
+
+    优先从 `slow_sql_history` 表查询；如果历史表为空（刚上线、归档未完成），
+    回退到从 `item_result.detail_json` 实时提取。
+
+    Args:
+        project_id: 项目 ID（slug）。
+        instance_id: 数据库实例 ID。
+        since: ISO 时间戳，只返回此时间之后的数据；默认最近 30 天。
+        page: 页码（从 1 开始）。
+        page_size: 每页条数。
+        conn: SQLite 连接；None 时新建。
+
+    Returns:
+        ``{"total", "page", "page_size", "items"}``。
+    """
+    close = conn is None
+    if close:
+        import iims_server.db as db_mod
+
+        conn = db_mod.connect()
+    try:
+        cutoff = (since or (datetime.now() - timedelta(days=30)).isoformat())
+
+        # 优先查历史表
+        archived = _archived_entries_for_instance(
+            project_id, instance_id, cutoff, conn
+        )
+
+        # 如果历史表为空（刚上线），回退到 item_result
+        if not archived:
+            recent = _recent_entries_for_instance(
+                project_id, instance_id, cutoff, conn
+            )
+            items = sorted(
+                recent, key=lambda e: float(e.get("max_ms") or 0), reverse=True
+            )
+        else:
+            items = sorted(archived, key=lambda e: e["collected_at"], reverse=True)
+
+        total = len(items)
+        start = (page - 1) * page_size
+        end = start + page_size
+        return {
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "items": items[start:end],
+        }
+    finally:
+        if close:
+            conn.close()
+
+
+# ---------- 内部辅助函数 ----------
+
+
+def _recent_entries(
+    project_id: str, cutoff: str, conn: sqlite3.Connection
+) -> list[dict[str, Any]]:
+    """从 `item_result.detail_json` 提取近期慢 SQL（30 天内）。"""
+    from ..dao import item_results as results_dao
+
+    runs = conn.execute(
+        "SELECT id FROM inspection_run WHERE project_slug = ? AND finished_at >= ? ORDER BY finished_at DESC",
+        (project_id, cutoff),
+    ).fetchall()
+
+    entries: list[dict[str, Any]] = []
+    for run_row in runs:
+        run_id = run_row["id"]
+        rows = results_dao.list_for_run(run_id, conn=conn)
+        for row in rows:
+            if row["kind"] != "db":
+                continue
+            detail = json.loads(row["detail_json"] or "{}")
+            instance = detail.get("instance") or {}
+            for entry in (detail.get("slow_queries") or []):
+                entries.append({
+                    "run_id": run_id,
+                    "instance_id": instance.get("id"),
+                    "sql_digest": entry.get("sql_template", ""),
+                    "sql_template": (
+                        entry.get("sql_template", "")[:199] + "\u2026"
+                        if len(entry.get("sql_template", "")) > 200
+                        else entry.get("sql_template", "")
+                    ),
+                    "schema_name": entry.get("schema", ""),
+                    "count": entry.get("count", 0),
+                    "avg_ms": entry.get("avg_ms", 0.0),
+                    "max_ms": entry.get("max_ms", 0.0),
+                    "rows_examined": entry.get("rows_examined", 0),
+                    "rows_sent": entry.get("rows_sent", 0),
+                    "first_seen": entry.get("first_seen"),
+                    "last_seen": entry.get("last_seen"),
+                    "collected_at": row["finished_at"],
+                })
+    return entries
+
+
+def _archived_entries(
+    project_id: str, cutoff: str, conn: sqlite3.Connection
+) -> list[dict[str, Any]]:
+    """从 `slow_sql_history` 表查询远期数据。"""
+    rows = conn.execute(
+        "SELECT * FROM slow_sql_history "
+        "WHERE project_id = ? AND collected_at >= ? "
+        "ORDER BY collected_at DESC",
+        (project_id, cutoff),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _archived_entries_for_instance(
+    project_id: str, instance_id: int, cutoff: str, conn: sqlite3.Connection
+) -> list[dict[str, Any]]:
+    """从 `slow_sql_history` 表查询指定实例的远期数据。"""
+    rows = conn.execute(
+        "SELECT * FROM slow_sql_history "
+        "WHERE project_id = ? AND instance_id = ? AND collected_at >= ? "
+        "ORDER BY collected_at DESC",
+        (project_id, instance_id, cutoff),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _recent_entries_for_instance(
+    project_id: str, instance_id: int, cutoff: str, conn: sqlite3.Connection
+) -> list[dict[str, Any]]:
+    """从 `item_result.detail_json` 提取指定实例的近期慢 SQL。"""
+    from ..dao import item_results as results_dao
+
+    runs = conn.execute(
+        "SELECT id FROM inspection_run WHERE project_slug = ? AND finished_at >= ? ORDER BY finished_at DESC",
+        (project_id, cutoff),
+    ).fetchall()
+
+    entries: list[dict[str, Any]] = []
+    for run_row in runs:
+        run_id = run_row["id"]
+        rows = results_dao.list_for_run(run_id, conn=conn)
+        for row in rows:
+            if row["kind"] != "db":
+                continue
+            detail = json.loads(row["detail_json"] or "{}")
+            instance = detail.get("instance") or {}
+            if instance.get("id") != instance_id:
+                continue
+            for entry in (detail.get("slow_queries") or []):
+                entries.append({
+                    "run_id": run_id,
+                    "instance_id": instance_id,
+                    "sql_digest": entry.get("sql_template", ""),
+                    "sql_template": (
+                        entry.get("sql_template", "")[:199] + "\u2026"
+                        if len(entry.get("sql_template", "")) > 200
+                        else entry.get("sql_template", "")
+                    ),
+                    "schema_name": entry.get("schema", ""),
+                    "count": entry.get("count", 0),
+                    "avg_ms": entry.get("avg_ms", 0.0),
+                    "max_ms": entry.get("max_ms", 0.0),
+                    "rows_examined": entry.get("rows_examined", 0),
+                    "rows_sent": entry.get("rows_sent", 0),
+                    "first_seen": entry.get("first_seen"),
+                    "last_seen": entry.get("last_seen"),
+                    "collected_at": row["finished_at"],
+                })
+    return entries
+
+
+def _merge_and_sort(
+    recent: list[dict[str, Any]], archived: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """合并近期和远期数据，按 `run_id + sql_digest` 去重，按 `max_ms` 降序。"""
+    # 去重：key = (run_id, sql_digest)，保留 max_ms 最大的那条
+    seen: dict[tuple[int | None, str], dict[str, Any]] = {}
+    for entry in archived + recent:
+        key = (entry.get("run_id"), entry.get("sql_digest"))
+        if key not in seen or float(entry.get("max_ms") or 0) > float(
+            seen[key].get("max_ms") or 0
+        ):
+            seen[key] = entry
+    return sorted(
+        seen.values(),
+        key=lambda e: float(e.get("max_ms") or 0),
+        reverse=True,
+    )
