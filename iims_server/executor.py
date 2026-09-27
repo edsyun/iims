@@ -276,6 +276,8 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
             run_id, result, kind=kind, hosts=hosts, conn=conn,
             finish_status=verdict, report_path=rel_path,
         )
+        # 异步归档慢 SQL 到 slow_sql_history 表（独立线程，不阻塞巡检结果落库）
+        _schedule_slow_sql_archive(run_id, slug)
         # 通知放在**终态提交之后**：先让结论可见，再尽力推送（推不出去也不能影响巡检）。
         _notify(run_id, conn)
     except Exception:  # noqa: BLE001 —— worker 绝不把异常抛出线程之外
@@ -817,6 +819,36 @@ def _project_name(slug: str, conn: sqlite3.Connection) -> str:
     """报告标题/文件名用的项目名；查不到就退回 slug（不抛）。"""
     row = conn.execute("SELECT name FROM project WHERE slug=?", (slug,)).fetchone()
     return (row["name"] if row else "") or slug
+
+
+def _archive_slow_sql(run_id: int, project_slug: str) -> None:
+    """从 item_result 提取慢 SQL 明细，写入 `slow_sql_history`。
+
+    以独立线程调用（fire-and-forget），不阻塞巡检结果落库。
+    写入失败静默忽略，不影响巡检结果和报告生成。
+    """
+    import iims_server.db as db_mod
+
+    conn = db_mod.connect()
+    try:
+        conn.row_factory = sqlite3.Row
+        from ..dao.slow_sql_history import archive_entries
+
+        archive_entries(run_id, project_slug, conn=conn)
+    except Exception:  # noqa: BLE001 — 写入失败静默忽略，不影响巡检结果
+        pass
+    finally:
+        conn.close()
+
+
+def _schedule_slow_sql_archive(run_id: int, project_slug: str) -> None:
+    """以独立线程启动慢 SQL 归档（fire-and-forget）。"""
+    threading.Thread(
+        target=_archive_slow_sql,
+        args=(run_id, project_slug),
+        daemon=True,
+        name="slow-sql-archive",
+    ).start()
 
 
 # ---------- 审计 ----------
