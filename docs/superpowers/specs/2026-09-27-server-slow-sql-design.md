@@ -71,8 +71,8 @@ CREATE INDEX idx_ssh_digest    ON slow_sql_history(sql_digest);
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `sql_digest` | TEXT | SQL 模板归一化后的摘要（如 `SELECT * FROM users WHERE id = ?`），用于跨轮次聚合分析 |
-| `sql_template` | TEXT | 截断后的可读 SQL 模板（≤200 字符，与 `core/db_checkers.py::_shorten()` 一致） |
+| `sql_digest` | TEXT | 完整归一化 SQL 模板（不做截断），用于跨轮次聚合分析 |
+| `sql_template` | TEXT | 截断后的可读 SQL 模板（≤200 字符，与 `core/db_checkers.py::_shorten()` 一致），用于列表展示 |
 | `schema_name` | TEXT | 数据库 schema 名（可为空） |
 | `count` | INTEGER | 执行次数（MySQL `COUNT_STAR`） |
 | `avg_ms` | REAL | 平均耗时（毫秒；MySQL `AVG_TIMER_WAIT` 换算） |
@@ -145,8 +145,8 @@ def _archive_slow_sql(run_id: int, project_slug: str) -> None:
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         run_id, project_slug, instance_id,
-                        entry.get("sql_template", ""),
-                        entry.get("sql_template", ""),  # sql_digest = sql_template（MySQL 侧）
+                        entry.get("sql_template", ""),  # sql_digest: 完整归一化 SQL（不做截断）
+                        (lambda t: t[:199] + "…" if len(t) > 200 else t)(entry.get("sql_template", "")),  # sql_template: ≤200 字符截断版
                         entry.get("schema", ""),
                         entry.get("count", 0),
                         entry.get("avg_ms", 0.0),
