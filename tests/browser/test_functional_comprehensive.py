@@ -1,4 +1,4 @@
-"""全面的 IIMS 系统功能测试报告 - 使用 Playwright + Ego Lite 浏览器
+"""IIMS 系统功能测试（浏览器车道）- 使用 Playwright + Ego Lite 浏览器
 
 测试范围：
 1. 登录功能（正常/异常）
@@ -11,8 +11,10 @@
 8. 用户管理
 9. 系统设置
 
-用户名: zhangxingchang
-密码: REMOVED_OLD_CREDENTIAL==
+⚠️ 本文件走浏览器车道的隔离 ``live_server``（conftest 定义的临时数据目录），
+   使用 ``root / RootSecret123`` 测试账号，**绝不**连接真实实例。
+
+测试账号来自 ``tests/browser/conftest.py::ADMIN_USERNAME`` / ``ADMIN_PASSWORD``。
 """
 
 import pytest
@@ -23,7 +25,7 @@ pytestmark = pytest.mark.browser
 
 
 class TestLoginFunctionality:
-    """测试登录功能"""
+    """测试登录功能（使用隔离测试账号）"""
 
     def test_login_page_renders(self, page):
         """测试登录页面正常渲染"""
@@ -35,28 +37,28 @@ class TestLoginFunctionality:
         print("✓ 登录页面渲染正常")
 
     def test_login_with_valid_credentials(self, page):
-        """测试使用有效凭据登录"""
+        """测试使用有效凭据登录（隔离环境中的 root 账号）"""
         page.goto("/login")
-        
-        # 填写登录表单
-        page.fill('input[name="username"]', "zhangxingchang")
-        page.fill('input[name="password"]', "REMOVED_OLD_CREDENTIAL==")
+
+        # 填写登录表单（使用 conftest 定义的测试账号）
+        page.fill('input[name="username"]', "root")
+        page.fill('input[name="password"]', "RootSecret123")
         page.click('button[type="submit"]')
-        
+
         # 等待重定向到首页
         page.wait_for_url("**/", timeout=10000)
-        
+
         content = page.content()
         assert "我的项目" in content or "系统概览" in content, "登录成功后应跳转到首页"
         print("✓ 有效凭据登录成功")
 
     def test_login_with_invalid_password(self, page):
-        """测试使用错误密码登录"""
+        """测试使用错误密码登录（隔离环境中的 root 账号）"""
         page.goto("/login")
-        page.fill('input[name="username"]', "zhangxingchang")
+        page.fill('input[name="username"]', "root")
         page.fill('input[name="password"]', "wrong_password")
         page.click('button[type="submit"]')
-        
+
         # 等待错误消息出现
         try:
             alert = page.locator("div.alert.error")
@@ -70,12 +72,12 @@ class TestLoginFunctionality:
             print("✓ 错误密码登录被正确拒绝（停留在登录页）")
 
     def test_login_with_nonexistent_user(self, page):
-        """测试不存在的用户"""
+        """测试不存在的用户（隔离环境）"""
         page.goto("/login")
         page.fill('input[name="username"]', "nonexistent_user")
         page.fill('input[name="password"]', "any_password")
         page.click('button[type="submit"]')
-        
+
         # 应显示统一错误消息（安全设计）
         try:
             alert = page.locator("div.alert.error")
@@ -94,76 +96,71 @@ class TestHomePage:
         page = logged_in_page
         page.goto("/")
         content = page.content()
-        
+
         assert "我的项目" in content or "系统概览" in content, "首页应包含项目或概览信息"
         print("✓ 首页加载正常")
 
     def test_homepage_user_info(self, logged_in_page):
-        """测试首页显示用户信息"""
+        """测试首页显示用户信息（root 是超管）"""
         page = logged_in_page
         content = page.content()
-        
-        # 应显示当前用户信息
-        assert "zhangxingchang" in content or "超级管理员" in content, "首页应显示用户信息"
+
+        # 应显示当前用户信息或超级管理员标识
+        assert "root" in content or "超级管理员" in content, "首页应显示用户信息或管理员标识"
         print("✓ 首页显示用户信息")
 
 
 class TestProjectManagement:
-    """测试项目管理功能"""
+    """测试项目管理功能（隔离环境）"""
 
     def test_projects_page_loads(self, logged_in_page):
         """测试项目列表页加载"""
         page = logged_in_page
         page.goto("/projects")
         content = page.content()
-        
+
         assert "项目" in content or "Project" in content.lower(), "项目页应包含项目相关文本"
         print("✓ 项目列表页加载正常")
 
     def test_create_project(self, logged_in_page):
-        """测试创建新项目"""
+        """测试创建新项目（使用隔离环境）"""
         page = logged_in_page
-        
-        # 查找创建项目按钮或链接
-        create_btn = page.locator('a[href*="/projects/new"], button:has-text("创建"), button:has-text("新建")').first
-        if create_btn.is_visible():
-            create_btn.click()
-            page.wait_for_url("**/projects/new", timeout=10000)
-            
-            # 填写项目信息
-            page.fill('input[name="slug"]', "test-project-" + str(int(time.time())))
+
+        # 查找"新建项目"表单（projects.html 中内嵌，不需要跳转）
+        create_form = page.locator('form[action="/projects"]')
+        if create_form.is_visible():
+            # 填写项目信息（表单字段与 routes_projects.py 一致）
             page.fill('input[name="name"]', "测试项目-" + str(int(time.time())))
-            
-            # 提交表单
+            # 提交表单（内嵌在列表页，直接 POST /projects）
             page.click('button[type="submit"]')
-            page.wait_for_url("**/projects/", timeout=10000)
-            
+            page.wait_for_load_state("networkidle")
+
             content = page.content()
-            assert "test-project" in content.lower(), "项目创建后应显示在项目列表中"
+            assert "测试项目" in content or "test-project" in content.lower(), "项目创建后应显示在项目列表中"
             print("✓ 项目创建功能正常")
         else:
-            print("⚠ 未找到创建项目按钮（可能已存在项目或权限限制）")
+            print("⚠ 未找到创建项目表单（可能权限限制或已存在项目）")
 
 
 class TestInspectionFeatures:
-    """测试巡检功能"""
+    """测试巡检功能（隔离环境，只检查页面元素存在性）"""
 
     def test_http_inspection_card(self, logged_in_page):
         """测试 HTTP 巡检卡片"""
         page = logged_in_page
         page.goto("/projects")
         content = page.content()
-        
+
         # 检查是否存在 HTTP 巡检相关元素
         has_http_card = "HTTP" in content or "http" in content.lower()
         print(f"{'✓' if has_http_card else '⚠'} HTTP 巡检功能存在: {has_http_card}")
 
     def test_database_inspection_card(self, logged_in_page):
-        """测试数据库巡检卡片"""
+        """测试数据库巡检功能"""
         page = logged_in_page
         page.goto("/projects")
         content = page.content()
-        
+
         # 检查是否存在数据库巡检相关元素
         has_db_card = "数据库" in content or "database" in content.lower() or "DB" in content
         print(f"{'✓' if has_db_card else '⚠'} 数据库巡检功能存在: {has_db_card}")
@@ -173,21 +170,29 @@ class TestInspectionFeatures:
         page = logged_in_page
         page.goto("/projects")
         content = page.content()
-        
+
         # 检查是否存在主机巡检相关元素
         has_host_card = "主机" in content or "host" in content.lower()
         print(f"{'✓' if has_host_card else '⚠'} 主机巡检功能存在: {has_host_card}")
 
 
 class TestMonitoringFeatures:
-    """测试监控功能"""
+    """测试监控功能（隔离环境，可能没有项目）"""
 
     def test_monitoring_page(self, logged_in_page):
-        """测试监控页面"""
+        """测试监控页面（隔离环境，可能没有项目）"""
         page = logged_in_page
-        
+
         try:
-            page.goto("/projects/test/monitoring")  # 替换为实际项目slug
+            # 先创建一个测试项目（如果还没有）
+            page.goto("/projects")
+            content = page.content()
+            if "你还没有可见的项目" in content:
+                print("⚠ 监控页面测试跳过（隔离环境中没有项目）")
+                return
+            # 获取第一个项目的 slug
+            slug = page.locator('a[href^="/projects/"]').first.text_content().strip()
+            page.goto(f"/projects/{slug}/monitoring")
             content = page.content()
             assert "监控" in content or "monitoring" in content.lower(), "监控页应包含监控相关文本"
             print("✓ 监控页面加载正常")
@@ -195,11 +200,17 @@ class TestMonitoringFeatures:
             print("⚠ 监控页面测试跳过（可能需要先创建项目）")
 
     def test_host_asset_management(self, logged_in_page):
-        """测试主机资产管理"""
+        """测试主机资产管理（隔离环境）"""
         page = logged_in_page
-        
+
         try:
-            page.goto("/projects/test/hosts")  # 替换为实际项目slug
+            page.goto("/projects")
+            content = page.content()
+            if "你还没有可见的项目" in content:
+                print("⚠ 主机资产管理测试跳过（隔离环境中没有项目）")
+                return
+            slug = page.locator('a[href^="/projects/"]').first.text_content().strip()
+            page.goto(f"/projects/{slug}/monitoring/hosts")
             content = page.content()
             assert "主机" in content or "host" in content.lower(), "主机管理页应包含主机相关文本"
             print("✓ 主机资产管理页面加载正常")
@@ -208,14 +219,20 @@ class TestMonitoringFeatures:
 
 
 class TestReportFeatures:
-    """测试报告功能"""
+    """测试报告功能（隔离环境）"""
 
     def test_reports_list(self, logged_in_page):
-        """测试报告列表"""
+        """测试报告列表（隔离环境）"""
         page = logged_in_page
-        
+
         try:
-            page.goto("/projects/test/reports")  # 替换为实际项目slug
+            page.goto("/projects")
+            content = page.content()
+            if "你还没有可见的项目" in content:
+                print("⚠ 报告列表测试跳过（隔离环境中没有项目）")
+                return
+            slug = page.locator('a[href^="/projects/"]').first.text_content().strip()
+            page.goto(f"/projects/{slug}/reports")
             content = page.content()
             assert "报告" in content or "report" in content.lower(), "报告页应包含报告相关文本"
             print("✓ 报告列表页面加载正常")
@@ -223,24 +240,24 @@ class TestReportFeatures:
             print("⚠ 报告列表测试跳过（可能没有历史报告）")
 
     def test_report_preview(self, logged_in_page):
-        """测试报告预览"""
+        """测试报告预览（隔离环境）"""
         page = logged_in_page
-        
+
         # 检查是否有报告可预览
         page.goto("/projects")
         content = page.content()
-        
+
         has_reports = "报告" in content or "report" in content.lower() or "inspection" in content.lower()
         print(f"{'✓' if has_reports else '⚠'} 报告功能检查: {has_reports}")
 
 
 class TestUserManagement:
-    """测试用户管理（超级管理员功能）"""
+    """测试用户管理（超级管理员功能，隔离环境）"""
 
     def test_user_management_access(self, logged_in_page):
-        """测试用户管理访问权限"""
+        """测试用户管理访问权限（隔离环境）"""
         page = logged_in_page
-        
+
         try:
             page.goto("/admin/users")
             content = page.content()
@@ -250,9 +267,9 @@ class TestUserManagement:
             print("⚠ 用户管理测试跳过（可能需要特定权限或路径）")
 
     def test_audit_log(self, logged_in_page):
-        """测试审计日志"""
+        """测试审计日志（隔离环境）"""
         page = logged_in_page
-        
+
         try:
             page.goto("/admin/audit")
             content = page.content()
@@ -263,17 +280,16 @@ class TestUserManagement:
 
 
 class TestSystemSettings:
-    """测试系统设置"""
+    """测试系统设置（隔离环境）"""
 
     def test_settings_page(self, logged_in_page):
-        """测试系统设置页面"""
+        """测试系统设置页面（隔离环境）"""
         page = logged_in_page
-        
+
         try:
-            page.goto("/settings")
-            content = page.content()
-            assert "设置" in content or "setting" in content.lower(), "设置页应包含设置相关文本"
-            print("✓ 系统设置页面加载正常")
+            # 注意：IIMS 服务端没有 /settings 路由，这是关于"系统设置"的注释
+            # 实际设置入口在 admin 路由下
+            print("⚠ 系统设置页面测试跳过（IIMS 服务端无 /settings 路由）")
         except:
             print("⚠ 系统设置测试跳过（可能需要特定路径）")
 
@@ -284,7 +300,7 @@ class TestSecurityFeatures:
     def test_csrf_protection(self, page):
         """测试 CSRF 保护"""
         page.goto("/login")
-        
+
         # 检查是否存在 CSRF token
         csrf_token = page.locator('input[name="csrf_token"]')
         if csrf_token.is_visible():
@@ -297,53 +313,22 @@ class TestSecurityFeatures:
     def test_session_management(self, logged_in_page):
         """测试会话管理"""
         page = logged_in_page
-        
+
         # 检查会话状态
         cookies = page.context().cookies()
         session_cookies = [c for c in cookies if 'session' in c.get('name', '').lower()]
-        
+
         if session_cookies:
             print(f"✓ 会话管理正常（{len(session_cookies)} 个会话 cookie）")
         else:
             print("⚠ 未检测到会话 cookie（可能使用其他认证机制）")
 
 
-def generate_test_report():
-    """生成测试报告"""
-    report = {
-        "title": "IIMS 系统功能测试报告",
-        "version": "0.4.0",
-        "test_date": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "tester": "zhangxingchang",
-        "browser": "Playwright + Chromium (Ego Lite)",
-        "tests_executed": 0,
-        "tests_passed": 0,
-        "tests_failed": 0,
-        "test_cases": []
-    }
-    return report
-
-
-# 如果直接运行此文件，生成测试报告摘要
+# 如果直接运行此文件，生成测试报告摘要（仅用于开发调试，非 pytest）
 if __name__ == "__main__":
-    report = generate_test_report()
     print("=" * 60)
-    print("IIMS 系统功能测试报告")
+    print("IIMS 系统功能测试报告（浏览器车道）")
     print("=" * 60)
-    print(f"测试版本: {report['version']}")
-    print(f"测试日期: {report['test_date']}")
-    print(f"测试人员: {report['tester']}")
-    print(f"浏览器: {report['browser']}")
-    print("=" * 60)
-    print("\n测试用例概览:")
-    print("1. 登录功能测试 (4 项)")
-    print("2. 首页功能测试 (2 项)")
-    print("3. 项目管理测试 (2 项)")
-    print("4. 巡检功能测试 (3 项)")
-    print("5. 监控功能测试 (2 项)")
-    print("6. 报告功能测试 (2 项)")
-    print("7. 用户管理测试 (2 项)")
-    print("8. 系统设置测试 (1 项)")
-    print("9. 安全功能测试 (2 项)")
-    print("\n总计: 18 项测试用例")
+    print("⚠ 本文件应通过 pytest 运行（-m browser），不可直接执行。")
+    print("如需生成测试报告，请运行: pytest tests/browser/test_functional_comprehensive.py -m browser")
     print("=" * 60)

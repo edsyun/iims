@@ -13,6 +13,10 @@ server 依赖的环境里也能 import 并给出有用信息，而不是 import 
 
 from __future__ import annotations
 
+#: 服务端默认监听端口（2026-09-16 用户决议：宿主 8000 常被占用，改用 8642）。
+#: 所有部署方式（裸机、Docker Compose、K8s）统一引用此常量。
+DEFAULT_LISTEN_PORT: int = 8642
+
 import argparse
 import getpass
 import importlib
@@ -78,13 +82,13 @@ def _build_parser() -> argparse.ArgumentParser:
     # serve：在生产路径上由容器 / systemd 显式调用。**单 worker** 写死在调用里，
     # argparse 收到 --workers>1 时直接拒绝（server-ops.md §6 的硬约束）。
     # host/port 默认从环境变量 IIMS_LISTEN_HOST / IIMS_LISTEN_PORT 取，CLI 参数压过
-    # 环境变量；环境变量缺省回退到 127.0.0.1 / 8000（server-ops.md §5 的"uvicorn
+    # 环境变量；环境变量缺省回退到 127.0.0.1 / ``DEFAULT_LISTEN_PORT``（server-ops.md §5 的"uvicorn
     # 不直接对外"契约）。
     serve = sub.add_parser("serve", add_help=False, help="启动 uvicorn 服务")
     serve.add_argument("--host", default=None,
                        help="监听地址（默认取 IIMS_LISTEN_HOST 环境变量；缺省 127.0.0.1）")
     serve.add_argument("--port", default=None, type=int,
-                       help="监听端口（默认取 IIMS_LISTEN_PORT 环境变量；缺省 8000）")
+                       help=f"监听端口（默认取 IIMS_LISTEN_PORT 环境变量；缺省 {DEFAULT_LISTEN_PORT}）")
     serve.add_argument("--workers", default=1, type=int,
                        help="**必须为 1**；多 worker 违反 server-ops.md §6（SQLite 单写者 + "
                             "S4 进程内调度器）")
@@ -368,11 +372,11 @@ def _serve_host(args) -> str:
 
 
 def _serve_port(args) -> int:
-    """监听端口取值：``--port`` CLI 参数 > ``IIMS_LISTEN_PORT`` 环境变量 > ``8000``。"""
+    """监听端口取值：``--port`` CLI 参数 > ``IIMS_LISTEN_PORT`` 环境变量 > ``DEFAULT_LISTEN_PORT``。"""
     cli_value = getattr(args, "port", None)
     if cli_value:
         return int(cli_value)
-    return int(os.environ.get("IIMS_LISTEN_PORT", "8000"))
+    return int(os.environ.get("IIMS_LISTEN_PORT", str(DEFAULT_LISTEN_PORT)))
 
 
 def _cmd_serve(args) -> int:

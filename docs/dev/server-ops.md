@@ -83,7 +83,7 @@ iims-server serve           # 起 uvicorn（单 worker；--host / --port / --log
 
 ## 5. nginx 反代契约（S6 落地，先记下）
 
-- 443 + 内网证书；`/static/` 由 nginx **直发**；反代 `127.0.0.1:8000`——
+- 443 + 内网证书；`/static/` 由 nginx **直发**；反代 `127.0.0.1:{DEFAULT_LISTEN_PORT}`——
   **uvicorn 不直接对外**。
 - 透传真实客户端 IP：`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`
   应用侧 `client_ip()` **取最右那条非空条目**：nginx 是**追加**，最左那条是客户端自己写的、

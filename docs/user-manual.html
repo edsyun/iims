@@ -1,0 +1,1366 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>IIMS 智能巡检管理系统 - 用户手册</title>
+    <style>
+        /* ===== 基础样式 ===== */
+        :root {
+            --primary: #2563eb;
+            --primary-dark: #1d4ed8;
+            --secondary: #64748b;
+            --success: #22c55e;
+            --warning: #f59e0b;
+            --danger: #ef4444;
+            --bg: #f8fafc;
+            --card-bg: #ffffff;
+            --text: #1e293b;
+            --text-light: #64748b;
+            --border: #e2e8f0;
+            --shadow: 0 1px 3px rgba(0,0,0,0.1);
+            --shadow-lg: 0 4px 6px rgba(0,0,0,0.1);
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans SC", sans-serif;
+            line-height: 1.6;
+            color: var(--text);
+            background: var(--bg);
+        }
+
+        /* ===== 侧边栏导航 ===== */
+        .sidebar {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 280px;
+            height: 100vh;
+            background: var(--card-bg);
+            border-right: 1px solid var(--border);
+            overflow-y: auto;
+            padding: 2rem 1.5rem;
+            z-index: 100;
+        }
+
+        .sidebar-logo {
+            font-size: 1.25rem;
+            font-weight: 700;
+            color: var(--primary);
+            margin-bottom: 2rem;
+            padding-bottom: 1rem;
+            border-bottom: 2px solid var(--primary);
+        }
+
+        .sidebar-nav {
+            list-style: none;
+        }
+
+        .sidebar-nav li {
+            margin-bottom: 0.5rem;
+        }
+
+        .sidebar-nav a {
+            display: block;
+            padding: 0.5rem 1rem;
+            color: var(--text-light);
+            text-decoration: none;
+            border-radius: 0.375rem;
+            transition: all 0.2s;
+            font-size: 0.95rem;
+        }
+
+        .sidebar-nav a:hover {
+            background: var(--bg);
+            color: var(--primary);
+        }
+
+        .sidebar-nav a.active {
+            background: var(--primary);
+            color: white;
+        }
+
+        .sidebar-nav .sub-item {
+            padding-left: 2rem;
+            font-size: 0.875rem;
+        }
+
+        /* ===== 主内容区 ===== */
+        .main {
+            margin-left: 280px;
+            padding: 2rem 3rem;
+            max-width: 900px;
+        }
+
+        /* ===== 标题样式 ===== */
+        h1 {
+            font-size: 2rem;
+            color: var(--text);
+            margin-bottom: 1rem;
+        }
+
+        h2 {
+            font-size: 1.5rem;
+            color: var(--text);
+            margin: 2rem 0 1rem;
+            padding-bottom: 0.5rem;
+            border-bottom: 2px solid var(--primary);
+        }
+
+        h3 {
+            font-size: 1.25rem;
+            color: var(--text);
+            margin: 1.5rem 0 0.75rem;
+        }
+
+        h4 {
+            font-size: 1.1rem;
+            color: var(--text);
+            margin: 1rem 0 0.5rem;
+        }
+
+        /* ===== 内容样式 ===== */
+        p {
+            margin-bottom: 1rem;
+            color: var(--text);
+        }
+
+        a {
+            color: var(--primary);
+            text-decoration: none;
+        }
+
+        a:hover {
+            text-decoration: underline;
+        }
+
+        code {
+            background: #f1f5f9;
+            padding: 0.125rem 0.375rem;
+            border-radius: 0.25rem;
+            font-family: "Monaco", "Menlo", "Ubuntu Mono", monospace;
+            font-size: 0.9em;
+        }
+
+        pre {
+            background: #1e293b;
+            color: #e2e8f0;
+            padding: 1rem;
+            border-radius: 0.5rem;
+            overflow-x: auto;
+            margin-bottom: 1rem;
+        }
+
+        pre code {
+            background: none;
+            padding: 0;
+        }
+
+        blockquote {
+            border-left: 4px solid var(--primary);
+            padding: 1rem;
+            margin: 1rem 0;
+            background: #eff6ff;
+            border-radius: 0 0.5rem 0.5rem 0;
+        }
+
+        /* ===== 表格样式 ===== */
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-bottom: 1.5rem;
+            background: var(--card-bg);
+            border-radius: 0.5rem;
+            overflow: hidden;
+            box-shadow: var(--shadow);
+        }
+
+        th {
+            background: var(--primary);
+            color: white;
+            padding: 0.75rem 1rem;
+            text-align: left;
+            font-weight: 600;
+        }
+
+        td {
+            padding: 0.75rem 1rem;
+            border-bottom: 1px solid var(--border);
+        }
+
+        tr:hover {
+            background: #f8fafc;
+        }
+
+        /* ===== 截图样式 ===== */
+        .screenshot {
+            max-width: 100%;
+            border: 1px solid var(--border);
+            border-radius: 0.5rem;
+            box-shadow: var(--shadow-lg);
+            margin: 1rem 0;
+        }
+
+        .screenshot-caption {
+            text-align: center;
+            font-size: 0.875rem;
+            color: var(--text-light);
+            margin-top: 0.5rem;
+            font-style: italic;
+        }
+
+        /* ===== 卡片样式 ===== */
+        .card {
+            background: var(--card-bg);
+            border: 1px solid var(--border);
+            border-radius: 0.5rem;
+            padding: 1.5rem;
+            margin-bottom: 1.5rem;
+            box-shadow: var(--shadow);
+        }
+
+        .card-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 1rem;
+            margin-bottom: 1.5rem;
+        }
+
+        .card-grid .card {
+            margin-bottom: 0;
+        }
+
+        /* ===== 徽章样式 ===== */
+        .badge {
+            display: inline-block;
+            padding: 0.25rem 0.75rem;
+            border-radius: 9999px;
+            font-size: 0.875rem;
+            font-weight: 500;
+        }
+
+        .badge-success {
+            background: #dcfce7;
+            color: #166534;
+        }
+
+        .badge-warning {
+            background: #fef3c7;
+            color: #92400e;
+        }
+
+        .badge-danger {
+            background: #fee2e2;
+            color: #991b1b;
+        }
+
+        .badge-info {
+            background: #dbeafe;
+            color: #1e40af;
+        }
+
+        /* ===== 列表样式 ===== */
+        ul, ol {
+            margin-bottom: 1rem;
+            padding-left: 1.5rem;
+        }
+
+        li {
+            margin-bottom: 0.5rem;
+        }
+
+        /* ===== 分隔线 ===== */
+        hr {
+            border: none;
+            border-top: 1px solid var(--border);
+            margin: 2rem 0;
+        }
+
+        /* ===== 响应式设计 ===== */
+        @media (max-width: 768px) {
+            .sidebar {
+                display: none;
+            }
+
+            .main {
+                margin-left: 0;
+                padding: 1rem;
+            }
+
+            h1 {
+                font-size: 1.5rem;
+            }
+
+            h2 {
+                font-size: 1.25rem;
+            }
+        }
+
+        /* ===== 打印样式 ===== */
+        @media print {
+            .sidebar {
+                display: none;
+            }
+
+            .main {
+                margin-left: 0;
+                padding: 1rem;
+            }
+
+            body {
+                background: white;
+            }
+
+            .card {
+                box-shadow: none;
+                border: 1px solid #ddd;
+            }
+        }
+    </style>
+</head>
+<body>
+    <!-- ===== 侧边栏导航 ===== -->
+    <aside class="sidebar">
+        <div class="sidebar-logo">IIMS 用户手册</div>
+        <nav>
+            <ul class="sidebar-nav">
+                <li><a href="#overview" class="active">1. 系统概述</a></li>
+                <li><a href="#quickstart">2. 快速开始</a></li>
+                <li><a href="#login">3. 登录系统</a></li>
+                <li><a href="#projects">4. 项目管理</a></li>
+                <li><a href="#http">5. HTTP 巡检</a></li>
+                <li><a href="#database">6. 数据库巡检</a></li>
+                <li><a href="#host">7. 主机监控</a></li>
+                <li><a href="#reports">8. 报告查看</a></li>
+                <li><a href="#admin">9. 系统管理</a></li>
+                <li><a href="#faq">10. 常见问题</a></li>
+                <li><a href="#appendix">附录</a></li>
+            </ul>
+        </nav>
+    </aside>
+
+    <!-- ===== 主内容区 ===== -->
+    <main class="main">
+        <!-- 封面 -->
+        <section id="cover">
+            <h1>IIMS 智能巡检管理系统</h1>
+            <p style="font-size: 1.25rem; color: var(--text-light);">用户手册 v1.0</p>
+            <div class="card" style="margin-top: 2rem;">
+                <h4>版本信息</h4>
+                <ul style="list-style: none; padding-left: 0;">
+                    <li><strong>系统名称</strong>: IIMS (Intelligent Inspection Management System)</li>
+                    <li><strong>当前版本</strong>: 服务器版 (FastAPI + SQLite)</li>
+                    <li><strong>文档版本</strong>: v1.0</li>
+                    <li><strong>最后更新</strong>: 2026 年</li>
+                </ul>
+            </div>
+        </section>
+
+        <hr>
+
+        <!-- 1. 系统概述 -->
+        <section id="overview">
+            <h2>1. 系统概述</h2>
+            <p>IIMS（智能巡检管理系统）是一个集成的巡检管理平台，支持以下功能：</p>
+            
+            <div class="card-grid">
+                <div class="card">
+                    <h4>HTTP 巡检</h4>
+                    <p>自动检查 Web 服务的可用性和性能</p>
+                </div>
+                <div class="card">
+                    <h4>数据库巡检</h4>
+                    <p>监控 MySQL、Doris、Redis 等数据库的健康状态</p>
+                </div>
+                <div class="card">
+                    <h4>主机监控</h4>
+                    <p>采集服务器 CPU、内存、磁盘等 14 项 OS 指标</p>
+                </div>
+                <div class="card">
+                    <h4>报告生成</h4>
+                    <p>自动生成 HTML 格式的详细巡检报告</p>
+                </div>
+            </div>
+
+            <h3>系统架构</h3>
+            <pre><code>浏览器 → 端口 8642 (宿主) → FastAPI 服务端 (端口 8642) → SQLite 数据库
+                              ↓
+                    巡检引擎 (core/)
+                      ↓
+              HTTP/DB/主机采集器</code></pre>
+
+            <h3>访问地址</h3>
+            <p><strong>系统地址</strong>: <code>http://127.0.0.1:8642</code></p>
+        </section>
+
+        <hr>
+
+        <!-- 2. 快速开始 -->
+        <section id="quickstart">
+            <h2>2. 快速开始</h2>
+            
+            <h3 id="login">2.1 首次登录</h3>
+            <ol>
+                <li>打开浏览器，访问系统地址 <code>http://127.0.0.1:8642</code></li>
+                <li>看到登录页面：</li>
+            </ol>
+
+            <img src="ui/screenshots/01-login.png" alt="登录页面" class="screenshot">
+            <p class="screenshot-caption">图 1: 登录页面</p>
+
+            <blockquote>
+                <p>IIMS 服务器版<br>请使用管理员分配给你的账号登录。<br><br>用户名: [输入框]<br>密码: [输入框]<br>[登录按钮]</p>
+            </blockquote>
+
+            <ol start="3">
+                <li>输入管理员分配的<strong>用户名</strong>和<strong>密码</strong></li>
+                <li>点击「登录」按钮</li>
+            </ol>
+
+            <h3>2.2 登录凭证示例</h3>
+            <blockquote>
+                <p>⚠️ 以下为示例占位符，实际使用时替换为管理员分配的真实凭证。</p>
+            </blockquote>
+            <ul>
+                <li><strong>用户名</strong>: <code>&lt;你的用户名&gt;</code></li>
+                <li><strong>密码</strong>: <code>&lt;你的密码&gt;</code></li>
+            </ul>
+
+            <blockquote>
+                <p><strong>安全提示</strong>: 密码仅存储在服务器端哈希中，不会在网络中明文传输。</p>
+            </blockquote>
+
+            <h3>2.3 登录成功</h3>
+            <p>登录后将进入<strong>首页仪表盘</strong>，显示：</p>
+            <ul>
+                <li>系统状态概览</li>
+                <li>最近巡检结果</li>
+                <li>待处理告警</li>
+            </ul>
+        </section>
+
+        <hr>
+
+        <!-- 3. 登录系统 -->
+        <section id="login">
+            <h2>3. 登录系统</h2>
+            
+            <h3>3.1 登录页面功能</h3>
+            <table>
+                <thead>
+                    <tr>
+                        <th>元素</th>
+                        <th>说明</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>用户名输入框</td>
+                        <td>输入您的账号名称</td>
+                    </tr>
+                    <tr>
+                        <td>密码输入框</td>
+                        <td>输入您的登录密码（隐藏显示）</td>
+                    </tr>
+                    <tr>
+                        <td>登录按钮</td>
+                        <td>提交登录请求</td>
+                    </tr>
+                </tbody>
+            </table>
+
+            <h3>3.2 登录失败处理</h3>
+            <ul>
+                <li><strong>用户名或密码错误</strong>: 页面会显示红色错误提示</li>
+                <li><strong>账号被禁用</strong>: 联系管理员重新启用</li>
+                <li><strong>系统维护中</strong>: 请稍后重试</li>
+            </ul>
+
+            <h3>3.3 安全特性</h3>
+            <ul>
+                <li>密码使用哈希存储，不保存明文</li>
+                <li>会话使用 Secure Cookie（生产环境）</li>
+                <li>CSRF 保护所有写操作</li>
+                <li>审计日志记录所有登录尝试</li>
+            </ul>
+        </section>
+
+        <hr>
+
+        <!-- 4. 项目管理 -->
+        <section id="projects">
+            <h2>4. 项目管理</h2>
+            
+            <h3>4.1 查看项目列表</h3>
+            <p>登录后，在首页点击「项目管理」卡片或侧边栏「项目」菜单。</p>
+
+            <img src="ui/screenshots/03-project-list.png" alt="项目列表" class="screenshot">
+            <p class="screenshot-caption">图 2: 项目列表页面</p>
+
+            <p><strong>项目列表显示</strong>:</p>
+            <ul>
+                <li>项目名称 (slug)</li>
+                <li>创建时间</li>
+                <li>最近巡检时间</li>
+                <li>状态（启用/停用）</li>
+            </ul>
+
+            <h3>4.2 创建新项目</h3>
+            <ol>
+                <li>点击页面右上角「新建项目」按钮</li>
+                <li>填写项目信息：
+                    <ul>
+                        <li><strong>项目名称</strong>: 唯一标识（英文小写，如 <code>retail-platform</code>）</li>
+                        <li><strong>显示名称</strong>: 中文描述（如「零售终端平台」）</li>
+                        <li><strong>描述</strong>: 项目用途说明（可选）</li>
+                    </ul>
+                </li>
+                <li>点击「保存」</li>
+            </ol>
+
+            <h3>4.3 项目配置</h3>
+            <p>每个项目包含以下配置模块：</p>
+            <table>
+                <thead>
+                    <tr>
+                        <th>模块</th>
+                        <th>说明</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>HTTP 目标</td>
+                        <td>Web 服务地址和检查项</td>
+                    </tr>
+                    <tr>
+                        <td>数据库实例</td>
+                        <td>MySQL、Doris、Redis 连接信息</td>
+                    </tr>
+                    <tr>
+                        <td>主机资产</td>
+                        <td>服务器 IP 和 SSH 凭据</td>
+                    </tr>
+                    <tr>
+                        <td>通知配置</td>
+                        <td>异常时的飞书 Webhook</td>
+                    </tr>
+                </tbody>
+            </table>
+        </section>
+
+        <hr>
+
+        <!-- 5. HTTP 巡检 -->
+        <section id="http">
+            <h2>5. HTTP 巡检</h2>
+            
+            <h3>5.1 添加 HTTP 目标</h3>
+            <ol>
+                <li>进入目标项目页面</li>
+                <li>点击「HTTP 巡检」卡片</li>
+            </ol>
+
+            <img src="ui/screenshots/05-http-inspection.png" alt="HTTP 巡检页面" class="screenshot">
+            <p class="screenshot-caption">图 3: HTTP 巡检页面</p>
+
+            <ol start="3">
+                <li>点击「添加目标」按钮</li>
+            </ol>
+
+            <p><strong>填写目标信息</strong>:</p>
+            <table>
+                <thead>
+                    <tr>
+                        <th>字段</th>
+                        <th>必填</th>
+                        <th>说明</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>URL</td>
+                        <td>是</td>
+                        <td>要检查的完整 URL（如 <code>https://example.com/health</code>）</td>
+                    </tr>
+                    <tr>
+                        <td>方法</td>
+                        <td>否</td>
+                        <td>HTTP 方法（GET/POST，默认 GET）</td>
+                    </tr>
+                    <tr>
+                        <td>预期状态码</td>
+                        <td>否</td>
+                        <td>期望的 HTTP 状态码（默认 200）</td>
+                    </tr>
+                    <tr>
+                        <td>超时时间</td>
+                        <td>否</td>
+                        <td>请求超时秒数（默认 5 秒）</td>
+                    </tr>
+                    <tr>
+                        <td>检查项</td>
+                        <td>否</td>
+                        <td>响应内容中必须包含的字符串</td>
+                    </tr>
+                </tbody>
+            </table>
+
+            <h3>5.2 执行巡检</h3>
+            <ul>
+                <li><strong>手动巡检</strong>: 点击项目页「立即巡检」按钮</li>
+                <li><strong>定时巡检</strong>: 在项目设置中配置定时任务</li>
+            </ul>
+
+            <p><strong>巡检结果</strong>:</p>
+            <table>
+                <thead>
+                    <tr>
+                        <th>状态</th>
+                        <th>含义</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td><span class="badge badge-success">✅ ok</span></td>
+                        <td>正常，响应符合预期</td>
+                    </tr>
+                    <tr>
+                        <td><span class="badge badge-danger">❌ fail</span></td>
+                        <td>失败，连接错误或响应异常</td>
+                    </tr>
+                    <tr>
+                        <td><span class="badge badge-warning">⏭️ skipped</span></td>
+                        <td>跳过，目标已停用</td>
+                    </tr>
+                </tbody>
+            </table>
+
+            <h3>5.3 查看 HTTP 巡检历史</h3>
+            <p>在「HTTP 巡检」页面可查看：</p>
+            <ul>
+                <li>每次巡检的时间戳</li>
+                <li>响应时间（毫秒）</li>
+                <li>状态码</li>
+                <li>响应内容摘要</li>
+            </ul>
+        </section>
+
+        <hr>
+
+        <!-- 6. 数据库巡检 -->
+        <section id="database">
+            <h2>6. 数据库巡检</h2>
+            
+            <h3>6.1 添加数据库实例</h3>
+            <ol>
+                <li>进入目标项目页面</li>
+                <li>点击「数据库巡检」卡片</li>
+            </ol>
+
+            <img src="ui/screenshots/06-db-inspection.png" alt="数据库巡检页面" class="screenshot">
+            <p class="screenshot-caption">图 4: 数据库巡检页面</p>
+
+            <ol start="3">
+                <li>点击「添加实例」按钮</li>
+            </ol>
+
+            <p><strong>填写数据库信息</strong>:</p>
+            <table>
+                <thead>
+                    <tr>
+                        <th>字段</th>
+                        <th>必填</th>
+                        <th>说明</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>数据库类型</td>
+                        <td>是</td>
+                        <td>MySQL / Doris / Redis</td>
+                    </tr>
+                    <tr>
+                        <td>主机地址</td>
+                        <td>是</td>
+                        <td>IP 或域名</td>
+                    </tr>
+                    <tr>
+                        <td>端口</td>
+                        <td>是</td>
+                        <td>数据库端口</td>
+                    </tr>
+                    <tr>
+                        <td>用户名</td>
+                        <td>是</td>
+                        <td>数据库账号</td>
+                    </tr>
+                    <tr>
+                        <td>密码</td>
+                        <td>是</td>
+                        <td>数据库密码（加密存储）</td>
+                    </tr>
+                    <tr>
+                        <td>数据库名</td>
+                        <td>MySQL/Doris</td>
+                        <td>要检查的数据库名称</td>
+                    </tr>
+                </tbody>
+            </table>
+
+            <h3>6.2 巡检指标</h3>
+            <p>系统自动采集以下指标：</p>
+
+            <h4>MySQL/Doris</h4>
+            <table>
+                <thead>
+                    <tr>
+                        <th>指标</th>
+                        <th>说明</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>连接数</td>
+                        <td>当前活跃连接数</td>
+                    </tr>
+                    <tr>
+                        <td>连接池使用率</td>
+                        <td>连接池占用百分比</td>
+                    </tr>
+                    <tr>
+                        <td>慢 SQL 数量</td>
+                        <td>超过阈值的慢查询</td>
+                    </tr>
+                    <tr>
+                        <td>最慢查询耗时</td>
+                        <td>最慢一条 SQL 的执行时间</td>
+                    </tr>
+                    <tr>
+                        <td>扫描行数</td>
+                        <td>最慢查询扫描的行数</td>
+                    </tr>
+                </tbody>
+            </table>
+
+            <h4>Redis</h4>
+            <table>
+                <thead>
+                    <tr>
+                        <th>指标</th>
+                        <th>说明</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>内存使用率</td>
+                        <td>已用内存占比</td>
+                    </tr>
+                    <tr>
+                        <td>连接数</td>
+                        <td>当前客户端连接数</td>
+                    </tr>
+                    <tr>
+                        <td>命令耗时</td>
+                        <td>慢命令执行时间</td>
+                    </tr>
+                </tbody>
+            </table>
+
+            <h3>6.3 阈值告警</h3>
+            <table>
+                <thead>
+                    <tr>
+                        <th>指标</th>
+                        <th>警告阈值</th>
+                        <th>严重阈值</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>连接池使用率</td>
+                        <td><span class="badge badge-warning">80%</span></td>
+                        <td><span class="badge badge-danger">90%</span></td>
+                    </tr>
+                    <tr>
+                        <td>内存使用率</td>
+                        <td><span class="badge badge-warning">80%</span></td>
+                        <td><span class="badge badge-danger">90%</span></td>
+                    </tr>
+                    <tr>
+                        <td>BE 存活状态</td>
+                        <td>N/A</td>
+                        <td><span class="badge badge-danger">不存活</span></td>
+                    </tr>
+                </tbody>
+            </table>
+
+            <blockquote>
+                <p><strong>注意</strong>: 容量预警（黄色标记）不影响整体结论，只有连接失败或 BE 不存活才会标记为 <code>fail</code>。</p>
+            </blockquote>
+        </section>
+
+        <hr>
+
+        <!-- 7. 主机监控 -->
+        <section id="host">
+            <h2>7. 主机监控</h2>
+            
+            <h3>7.1 添加主机资产</h3>
+            <ol>
+                <li>进入目标项目页面</li>
+                <li>点击「主机监控」卡片</li>
+            </ol>
+
+            <img src="ui/screenshots/07-host-monitoring.png" alt="主机监控页面" class="screenshot">
+            <p class="screenshot-caption">图 5: 主机监控页面</p>
+
+            <ol start="3">
+                <li>点击「添加主机」按钮</li>
+            </ol>
+
+            <p><strong>填写主机信息</strong>:</p>
+            <table>
+                <thead>
+                    <tr>
+                        <th>字段</th>
+                        <th>必填</th>
+                        <th>说明</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>IP 地址</td>
+                        <td>是</td>
+                        <td>服务器 IP 或域名</td>
+                    </tr>
+                    <tr>
+                        <td>主机名</td>
+                        <td>否</td>
+                        <td>显示名称</td>
+                    </tr>
+                    <tr>
+                        <td>SSH 端口</td>
+                        <td>否</td>
+                        <td>SSH 端口（默认 22）</td>
+                    </tr>
+                    <tr>
+                        <td>用户名</td>
+                        <td>是</td>
+                        <td>SSH 登录用户名</td>
+                    </tr>
+                    <tr>
+                        <td>密码/密钥</td>
+                        <td>是</td>
+                        <td>SSH 认证信息</td>
+                    </tr>
+                </tbody>
+            </table>
+
+            <h3>7.2 采集指标（14 项）</h3>
+            <p>系统自动采集以下 OS 指标：</p>
+            <table>
+                <thead>
+                    <tr>
+                        <th>编号</th>
+                        <th>指标名称</th>
+                        <th>数据来源</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr><td>1</td><td>cpu_usage</td><td><code>top -bn1</code> 开机以来均值</td></tr>
+                    <tr><td>2</td><td>mem_usage</td><td>内存使用百分比</td></tr>
+                    <tr><td>3</td><td>disk_usage</td><td>根分区磁盘使用率</td></tr>
+                    <tr><td>4</td><td>inode_usage</td><td>根分区 inode 使用率</td></tr>
+                    <tr><td>5</td><td>over_80_partitions</td><td>使用率 &gt; 80% 的分区列表</td></tr>
+                    <tr><td>6</td><td>load_avg_1m</td><td>1 分钟负载均值</td></tr>
+                    <tr><td>7</td><td>load_avg_5m</td><td>5 分钟负载均值</td></tr>
+                    <tr><td>8</td><td>load_avg_15m</td><td>15 分钟负载均值</td></tr>
+                    <tr><td>9</td><td>net_bytes_in</td><td>网络入站流量</td></tr>
+                    <tr><td>10</td><td>net_bytes_out</td><td>网络出站流量</td></tr>
+                    <tr><td>11</td><td>open_files</td><td>打开文件数</td></tr>
+                    <tr><td>12</td><td>processes_total</td><td>总进程数</td></tr>
+                    <tr><td>13</td><td>processes_running</td><td>运行中进程数</td></tr>
+                    <tr><td>14</td><td>services_enabled</td><td>开机自启服务列表</td></tr>
+                </tbody>
+            </table>
+
+            <h3>7.3 采集方式</h3>
+            <table>
+                <thead>
+                    <tr>
+                        <th>方式</th>
+                        <th>说明</th>
+                        <th>适用场景</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>SSH 主动采集</td>
+                        <td>服务端主动连接主机执行命令</td>
+                        <td>网络可达的主机</td>
+                    </tr>
+                    <tr>
+                        <td>Agent 上报</td>
+                        <td>主机侧脚本定时回传数据</td>
+                        <td>SSH 不可达的主机</td>
+                    </tr>
+                </tbody>
+            </table>
+
+            <h3>7.4 执行采集</h3>
+            <ul>
+                <li><strong>手动采集</strong>: 点击项目页「主机巡检」卡片</li>
+                <li><strong>定时采集</strong>: 在「定时任务」卡片中配置</li>
+            </ul>
+
+            <blockquote>
+                <p><strong>注意</strong>: 定时采集与手动巡检共用同一把锁，避免并发冲突。</p>
+            </blockquote>
+        </section>
+
+        <hr>
+
+        <!-- 8. 报告查看 -->
+        <section id="reports">
+            <h2>8. 报告查看</h2>
+            
+            <h3>8.1 报告类型</h3>
+            <table>
+                <thead>
+                    <tr>
+                        <th>类型</th>
+                        <th>说明</th>
+                        <th>访问路径</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>轮次报告</td>
+                        <td>每次巡检生成的详细报告</td>
+                        <td><code>/runs/{id}/report/preview</code></td>
+                    </tr>
+                    <tr>
+                        <td>历史报告</td>
+                        <td>按日期归档的报告列表</td>
+                        <td><code>/projects/{id}/reports</code></td>
+                    </tr>
+                    <tr>
+                        <td>周巡检报告</td>
+                        <td>每周汇总的 Excel 报表</td>
+                        <td><code>/projects/{id}/monitoring/weekly-report</code></td>
+                    </tr>
+                </tbody>
+            </table>
+
+            <h3>8.2 查看报告预览</h3>
+            <ol>
+                <li>在巡检轮次列表中找到目标轮次</li>
+                <li>点击「查看报告」按钮</li>
+            </ol>
+
+            <img src="ui/screenshots/08-history-reports.png" alt="历史报告列表" class="screenshot">
+            <p class="screenshot-caption">图 6: 历史报告列表</p>
+
+            <ol start="3">
+                <li>在新窗口中打开 HTML 报告</li>
+            </ol>
+
+            <p><strong>报告内容包含</strong>:</p>
+            <ul>
+                <li>巡检时间戳</li>
+                <li>HTTP 巡检结果（状态码、响应时间）</li>
+                <li>数据库巡检结果（连接状态、慢 SQL）</li>
+                <li>主机监控指标（CPU、内存、磁盘等）</li>
+                <li>总体结论（ok/fail）</li>
+                <li>警告信息（黄色标记）</li>
+            </ul>
+
+            <h3>8.3 下载报告</h3>
+            <ul>
+                <li>点击「下载报告」按钮</li>
+                <li>选择保存位置</li>
+                <li>报告格式为自包含 HTML（含内联 CSS/JS）</li>
+            </ul>
+
+            <h3>8.4 周巡检报告</h3>
+            <ol>
+                <li>进入「主机监控」页面</li>
+                <li>点击「周巡检报告」卡片</li>
+                <li>选择目标周（YYYY-MM-DD 格式）</li>
+                <li>点击「生成报告」或「预览」</li>
+            </ol>
+
+            <p><strong>周报告特点</strong>:</p>
+            <ul>
+                <li>时间范围: 上一个完整自然周</li>
+                <li>内存/磁盘取窗口内<strong>峰值</strong></li>
+                <li>其余指标取<strong>最新</strong>值</li>
+                <li>只统计已启用主机</li>
+            </ul>
+        </section>
+
+        <hr>
+
+        <!-- 9. 系统管理 -->
+        <section id="admin">
+            <h2>9. 系统管理</h2>
+            
+            <h3>9.1 用户管理（仅超管）</h3>
+
+            <p><strong>功能</strong>:</p>
+            <ul>
+                <li>查看所有用户列表</li>
+                <li>创建新用户</li>
+                <li>分配角色（VIEW_REPORTS / EDIT_PROJECT / ADMIN）</li>
+                <li>禁用/启用用户</li>
+            </ul>
+
+            <img src="ui/screenshots/09-user-management.png" alt="用户管理页面" class="screenshot">
+            <p class="screenshot-caption">图 7: 用户管理页面</p>
+
+            <p><strong>角色说明</strong>:</p>
+            <table>
+                <thead>
+                    <tr>
+                        <th>角色</th>
+                        <th>权限</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>VIEW_REPORTS</td>
+                        <td>查看报告、下载报告</td>
+                    </tr>
+                    <tr>
+                        <td>EDIT_PROJECT</td>
+                        <td>编辑项目配置、执行巡检</td>
+                    </tr>
+                    <tr>
+                        <td>ADMIN</td>
+                        <td>所有权限 + 用户管理</td>
+                    </tr>
+                </tbody>
+            </table>
+
+            <h3>9.2 通知配置</h3>
+
+            <p><strong>配置飞书 Webhook</strong>:</p>
+            <ol>
+                <li>进入项目设置</li>
+                <li>找到「通知配置」部分</li>
+                <li>输入飞书机器人 Webhook URL</li>
+                <li>点击「保存」</li>
+            </ol>
+
+            <p><strong>测试通知</strong>:</p>
+            <ul>
+                <li>点击「发送测试通知」按钮</li>
+                <li>验证飞书群是否收到测试消息</li>
+            </ul>
+
+            <p><strong>通知规则</strong>:</p>
+            <ul>
+                <li>只推送 <code>fail</code> 状态的轮次</li>
+                <li>同一失败不刷屏（合并推送）</li>
+                <li>连续 3 次失败后升级通知</li>
+            </ul>
+
+            <h3>9.3 审计日志</h3>
+
+            <p><strong>可查看</strong>:</p>
+            <ul>
+                <li>用户登录记录</li>
+                <li>配置变更历史</li>
+                <li>巡检执行记录</li>
+                <li>报告预览/下载记录</li>
+            </ul>
+        </section>
+
+        <hr>
+
+        <!-- 10. 常见问题 -->
+        <section id="faq">
+            <h2>10. 常见问题</h2>
+            
+            <h3>10.1 登录问题</h3>
+
+            <p><strong>Q: 忘记密码怎么办？</strong></p>
+            <p>A: 联系系统管理员重置。管理员可通过后台禁用/重新创建账号。</p>
+
+            <p><strong>Q: 登录提示"系统维护中"</strong></p>
+            <p>A: 可能是服务器正在升级或重启，请稍后重试。</p>
+
+            <h3>10.2 巡检问题</h3>
+
+            <p><strong>Q: HTTP 巡检一直显示 fail</strong></p>
+            <p>A: 检查以下事项：</p>
+            <ol>
+                <li>URL 是否正确可访问</li>
+                <li>网络是否通畅</li>
+                <li>预期状态码是否设置正确</li>
+                <li>检查项字符串是否匹配</li>
+            </ol>
+
+            <p><strong>Q: 数据库巡检连接失败</strong></p>
+            <p>A: 确认：</p>
+            <ol>
+                <li>数据库服务是否运行</li>
+                <li>IP 和端口是否正确</li>
+                <li>用户名和密码是否正确</li>
+                <li>防火墙是否允许连接</li>
+            </ol>
+
+            <p><strong>Q: 主机采集失败</strong></p>
+            <p>A: 检查：</p>
+            <ol>
+                <li>SSH 端口是否正确（默认 22）</li>
+                <li>SSH 凭据是否正确</li>
+                <li>网络是否可达</li>
+                <li>主机是否已启用</li>
+            </ol>
+
+            <h3>10.3 报告问题</h3>
+
+            <p><strong>Q: 报告预览中脚本不执行</strong></p>
+            <p>A: 这是安全设计。预览时使用沙箱 iframe，禁止脚本执行。如需查看完整报告，请<strong>下载报告后本地打开</strong>。</p>
+
+            <p><strong>Q: 周报告中某些主机显示"未采集"</strong></p>
+            <p>A: 该主机在本周内没有成功的采集记录。可能是：</p>
+            <ol>
+                <li>主机已停用</li>
+                <li>采集时 SSH 连接失败</li>
+                <li>定时任务未配置</li>
+            </ol>
+
+            <h3>10.4 系统问题</h3>
+
+            <p><strong>Q: 系统访问速度慢</strong></p>
+            <p>A: 可能原因：</p>
+            <ol>
+                <li>网络延迟高</li>
+                <li>数据库查询量大</li>
+                <li>报告生成耗时较长（尤其是周报告）</li>
+            </ol>
+
+            <p><strong>Q: 如何备份数据？</strong></p>
+            <p>A: 数据目录包含 SQLite 数据库和密钥文件，直接拷贝整个目录即可备份。</p>
+
+            <pre><code># 示例备份命令
+cp -r /var/lib/iims /backup/iims_backup_$(date +%Y%m%d)</code></pre>
+        </section>
+
+        <hr>
+
+        <!-- 附录 -->
+        <section id="appendix">
+            <h2>附录</h2>
+            
+            <h3 id="screenshots">截图指南</h3>
+
+            <p>用户手册中的截图可通过以下两种方式获取：</p>
+
+            <h4>方式一：自动截图脚本（推荐）</h4>
+
+            <p>系统提供了自动化截图脚本，可一键截取所有功能页面：</p>
+
+            <pre><code># 安装 playwright（首次使用）
+pip install playwright
+playwright install chromium
+
+# 运行截图脚本
+python scripts/capture_manual_screenshots.py</code></pre>
+
+            <p><strong>环境变量配置</strong>:</p>
+            <table>
+                <thead>
+                    <tr>
+                        <th>变量</th>
+                        <th>说明</th>
+                        <th>默认值</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td><code>IIMS_BASE_URL</code></td>
+                        <td>系统地址</td>
+                        <td><code>http://127.0.0.1:8642</code></td>
+                    </tr>
+                    <tr>
+                        <td><code>IIMS_USERNAME</code></td>
+                        <td>登录用户名</td>
+                        <td><code>admin</code></td>
+                    </tr>
+                    <tr>
+                        <td><code>IIMS_PASSWORD</code></td>
+                        <td>登录密码</td>
+                        <td><code>admin</code></td>
+                    </tr>
+                </tbody>
+            </table>
+
+            <p><strong>示例</strong>:</p>
+
+            <pre><code>IIMS_BASE_URL=http://127.0.0.1:8642 \
+IIMS_USERNAME=&lt;你的用户名&gt; \
+IIMS_PASSWORD='&lt;你的密码&gt;' \
+python scripts/capture_manual_screenshots.py</code></pre>
+
+            <p>截图将保存至 <code>docs/ui/screenshots/</code> 目录，命名规则：</p>
+            <ul>
+                <li><code>01-login.png</code> - 登录页面</li>
+                <li><code>02-dashboard.png</code> - 首页仪表盘</li>
+                <li><code>03-project-list.png</code> - 项目列表</li>
+                <li><code>04-create-project.png</code> - 创建项目</li>
+                <li><code>05-http-inspection.png</code> - HTTP 巡检</li>
+                <li><code>06-db-inspection.png</code> - 数据库巡检</li>
+                <li><code>07-host-monitoring.png</code> - 主机监控</li>
+                <li><code>08-history-reports.png</code> - 历史报告</li>
+                <li><code>09-user-management.png</code> - 用户管理</li>
+                <li><code>10-system-settings.png</code> - 系统设置</li>
+            </ul>
+
+            <h4>方式二：手动截图</h4>
+
+            <p>如不使用自动脚本，可手动截取关键页面：</p>
+            <ol>
+                <li>登录系统：<code>http://127.0.0.1:8642/login</code></li>
+                <li>依次访问各功能页面</li>
+                <li>使用浏览器截图功能（或系统截图工具）保存全屏截图</li>
+                <li>将截图文件重命名后放入 <code>docs/ui/screenshots/</code> 目录</li>
+            </ol>
+
+            <p><strong>macOS 截图快捷键</strong>:</p>
+            <ul>
+                <li>全屏截图: <code>Cmd + Shift + 3</code></li>
+                <li>区域截图: <code>Cmd + Shift + 4</code></li>
+            </ul>
+
+            <p><strong>Windows 截图快捷键</strong>:</p>
+            <ul>
+                <li>全屏截图: <code>PrtScn</code></li>
+                <li>活动窗口: <code>Alt + PrtScn</code></li>
+            </ul>
+
+            <hr>
+
+            <h3>A. 端口说明</h3>
+            <table>
+                <thead>
+                    <tr>
+                        <th>端口</th>
+                        <th>用途</th>
+                        <th>说明</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>8642</td>
+                        <td>系统访问端口</td>
+                        <td>宿主回环端口，用户通过此地址访问系统</td>
+                    </tr>
+                    <tr>
+                        <td>8642</td>
+                        <td>容器内监听端口</td>
+                        <td>默认值，可通过 <code>IIMS_LISTEN_PORT</code> 覆盖</td>
+                    </tr>
+                </tbody>
+            </table>
+
+            <h3>B. 环境变量</h3>
+            <table>
+                <thead>
+                    <tr>
+                        <th>变量名</th>
+                        <th>说明</th>
+                        <th>默认值</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr><td><code>IIMS_DATA_DIR</code></td><td>数据目录路径</td><td>系统默认</td></tr>
+                    <tr><td><code>IIMS_SECRET_KEY_PATH</code></td><td>密钥文件路径</td><td>系统默认</td></tr>
+                    <tr><td><code>IIMS_LISTEN_HOST</code></td><td>监听地址</td><td><code>127.0.0.1</code></td></tr>
+                    <tr><td><code>IIMS_LISTEN_PORT</code></td><td>监听端口</td><td><code>8642</code></td></tr>
+                    <tr><td><code>IIMS_ADMIN_PASSWORD</code></td><td>管理员初始密码</td><td>无（需交互输入）</td></tr>
+                    <tr><td><code>IIMS_COOKIE_SECURE</code></td><td>Cookie 安全标志</td><td><code>"1"</code>（生产环境）</td></tr>
+                    <tr><td><code>IIMS_BASE_URL</code></td><td>系统基础 URL</td><td>空（相对路径）</td></tr>
+                </tbody>
+            </table>
+
+            <h3>C. 命令参考</h3>
+            <pre><code># 启动服务
+iims-server serve
+
+# 创建首个管理员
+iims-server init-admin --username admin
+
+# 数据库迁移
+iims-server migrate
+
+# 环境自检
+iims-server doctor
+
+# 查看帮助
+iims-server --help
+
+# 自动生成用户手册截图
+python scripts/capture_manual_screenshots.py</code></pre>
+
+            <h3>D. 技术支持</h3>
+            <ul>
+                <li><strong>系统文档</strong>: <code>docs/dev/</code> 目录</li>
+                <li><strong>设计稿</strong>: <code>docs/ui/</code> 目录（静态 HTML，浏览器直接打开）</li>
+                <li><strong>问题反馈</strong>: 联系系统管理员</li>
+            </ul>
+
+            <hr>
+
+            <p style="text-align: center; color: var(--text-light); margin-top: 2rem;">
+                <strong>文档结束</strong><br>
+                <em>本手册基于 IIMS v1.0 服务器版编写，如有版本差异请以实际系统为准。</em>
+            </p>
+        </section>
+    </main>
+
+    <!-- ===== JavaScript：侧边栏高亮 ===== -->
+    <script>
+        // 滚动时高亮当前章节
+        const sections = document.querySelectorAll('section[id]');
+        const navLinks = document.querySelectorAll('.sidebar-nav a');
+
+        window.addEventListener('scroll', () => {
+            let current = '';
+            sections.forEach(section => {
+                const sectionTop = section.offsetTop;
+                if (pageYOffset >= sectionTop - 100) {
+                    current = section.getAttribute('id');
+                }
+            });
+
+            navLinks.forEach(link => {
+                link.classList.remove('active');
+                if (link.getAttribute('href') === `#${current}`) {
+                    link.classList.add('active');
+                }
+            });
+        });
+
+        // 点击导航平滑滚动
+        navLinks.forEach(link => {
+            link.addEventListener('click', (e) => {
+                e.preventDefault();
+                const targetId = link.getAttribute('href').substring(1);
+                const targetSection = document.getElementById(targetId);
+                if (targetSection) {
+                    targetSection.scrollIntoView({ behavior: 'smooth' });
+                }
+            });
+        });
+    </script>
+</body>
+</html>
