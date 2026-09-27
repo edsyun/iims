@@ -476,6 +476,39 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_host_agent_token
 """
 
 
+#: v15：慢 SQL 历史表（服务端慢 SQL 监控 S+）。
+#:
+#: 设计要点：
+#: - `sql_digest` 存完整归一化 SQL（不做截断），用于跨轮次聚合分析；
+#:   `sql_template` 存 ≤200 字符截断版（用于列表展示）。
+#: - `collected_at` 是巡检完成时间戳，用于"30 天分界"判断；
+#:   近期轮次从 `item_result.detail_json` 实时提取，
+#:   超过 30 天的从本表查询（混合方案）。
+#: - 索引 `idx_ssh_digest` 用于汇总页按 SQL 模板聚合。
+_M0015_SLOW_SQL_HISTORY = """
+CREATE TABLE IF NOT EXISTS slow_sql_history (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id        INTEGER NOT NULL REFERENCES inspection_run(id),
+    project_id    TEXT    NOT NULL,
+    instance_id   INTEGER NOT NULL REFERENCES db_instance(id),
+    sql_digest    TEXT    NOT NULL,
+    sql_template  TEXT,
+    schema_name   TEXT    DEFAULT '',
+    count         INTEGER DEFAULT 0,
+    avg_ms        REAL    DEFAULT 0,
+    max_ms        REAL    DEFAULT 0,
+    rows_examined INTEGER DEFAULT 0,
+    rows_sent     INTEGER DEFAULT 0,
+    first_seen    TEXT,
+    last_seen     TEXT,
+    collected_at  TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ssh_run ON slow_sql_history(run_id);
+CREATE INDEX IF NOT EXISTS idx_ssh_instance ON slow_sql_history(instance_id);
+CREATE INDEX IF NOT EXISTS idx_ssh_digest ON slow_sql_history(sql_digest);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -509,6 +542,7 @@ MIGRATIONS: tuple[Migration, ...] = (
         _wrap(11, "inspect_schedule", _M0011_INSPECT_SCHEDULE),
     ),
     Migration(12, "host_agent", _wrap(12, "host_agent", _M0012_HOST_AGENT)),
+    Migration(15, "slow_sql_history", _wrap(15, "slow_sql_history", _M0015_SLOW_SQL_HISTORY)),
 )
 
 #: 本程序支持的最高 schema 版本（降级保护用它比对）
