@@ -358,28 +358,119 @@ class TestInstanceDetailShape:
 
 
 class TestMigrationV16:
-    """守卫：``slow_sql_history.instance_id`` 必须是 TEXT（与 ``db_instance.id`` 的 uuid 同型）。"""
+    """守卫：``slow_sql_history.instance_id`` 必须是 TEXT（与 ``db_instance.id`` 的 uuid 同型）。
 
-    def test_instance_id_column_is_text(self):
-        """fixture 中 ``instance_id`` 声明为 INTEGER，应 FAIL（迁移前）。"""
-        conn = _create_test_db()
-        rows = conn.execute("PRAGMA table_info(slow_sql_history)").fetchall()
-        col_type = {r[1]: r[2] for r in rows}
-        # 当前 fixture 是 INTEGER；迁移 v16 后应为 TEXT
-        assert col_type["instance_id"] == "TEXT"
-        conn.close()
+    走真实迁移链路：``db.connect`` + ``db.migrate`` —— 直接拿 PRAGMA 比对。
+    """
 
-    def test_uuid_instance_id_round_trips(self):
-        """写入一个 32 位 uuid 实例 id，读回来必须**逐字相等**（INTEGER 亲和性会把它变味）。"""
-        conn = _create_test_db()
-        uuid_hex = "0123456789abcdef0123456789abcdef"
-        conn.execute(
-            "INSERT INTO slow_sql_history(run_id, project_id, instance_id, sql_digest, "
-            "sql_template, collected_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (1, "test-slug", uuid_hex, "SELECT 1", "SELECT 1", "2026-09-27T01:00:00"),
-        )
-        got = conn.execute(
-            "SELECT instance_id FROM slow_sql_history WHERE sql_digest = 'SELECT 1'"
-        ).fetchone()[0]
-        assert got == uuid_hex
-        conn.close()
+    def test_instance_id_column_is_text_after_migrate(self, tmp_path):
+        """运行全部迁移后，``slow_sql_history.instance_id`` 列类型必须是 TEXT。"""
+        import os
+        os.environ["IIMS_DATA_DIR"] = str(tmp_path)
+
+        from iims_server import db, paths
+        from iims_server.migrations import SCHEMA_VERSION
+
+        conn = db.connect(paths.db_file())
+        try:
+            db.migrate(conn)
+            assert SCHEMA_VERSION == 16, f"预期最高版本 16，实际 {SCHEMA_VERSION}"
+            rows = conn.execute(
+                "PRAGMA table_info(slow_sql_history)"
+            ).fetchall()
+            col_type = {r[1]: r[2] for r in rows}
+            assert col_type["instance_id"] == "TEXT", (
+                f"预期 TEXT，实际 {col_type['instance_id']}（M16 未生效）"
+            )
+        finally:
+            conn.close()
+
+    def test_uuid_instance_id_round_trips(self, tmp_path):
+        """迁移后写入一个 32 位 uuid 实例 id，读回来必须**逐字相等**。"""
+        import os
+        os.environ["IIMS_DATA_DIR"] = str(tmp_path)
+
+        from iims_server import db, paths
+
+        conn = db.connect(paths.db_file())
+        try:
+            db.migrate(conn)
+            # 创建 project（满足 db_instance.project_id 的外键约束）
+            conn.execute(
+                "INSERT INTO project(slug, project_id, name, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    "test-slug",
+                    "test-slug-uuid",
+                    "测试项目",
+                    "2026-09-27T01:00:00",
+                    "2026-09-27T01:00:00",
+                ),
+            )
+            uuid_hex = "0123456789abcdef0123456789abcdef"
+            conn.execute(
+                "INSERT INTO db_instance(id, project_id, name, kind, host, port, "
+                "database, username, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    uuid_hex,
+                    "test-slug",
+                    "MySQL-订单库",
+                    "mysql",
+                    "10.0.0.1",
+                    3306,
+                    "orders_db",
+                    "u",
+                    "2026-09-27T01:00:00",
+                    "2026-09-27T01:00:00",
+                ),
+            )
+            conn.execute(
+                "INSERT INTO inspection_run(project_slug, status, started_at, kind) "
+                "VALUES (?, ?, ?, ?)",
+                ("test-slug", "ok", "2026-09-27T01:00:00", "http"),
+            )
+            run_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            conn.execute(
+                "INSERT INTO slow_sql_history(run_id, project_id, instance_id, "
+                "sql_digest, sql_template, collected_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    run_id,
+                    "test-slug",
+                    uuid_hex,
+                    "SELECT 1",
+                    "SELECT 1",
+                    "2026-09-27T01:00:00",
+                ),
+            )
+            got = conn.execute(
+                "SELECT instance_id FROM slow_sql_history WHERE sql_digest = 'SELECT 1'"
+            ).fetchone()[0]
+            assert got == uuid_hex, f"uuid 变味了：写入 {uuid_hex!r}，读回 {got!r}"
+        finally:
+            conn.close()
+
+    def test_migrate_is_idempotent(self, tmp_path):
+        """再跑一次迁移应该是 no-op（最高版本号已登记）。"""
+        import os
+        os.environ["IIMS_DATA_DIR"] = str(tmp_path)
+
+        from iims_server import db, paths
+        from iims_server.migrations import SCHEMA_VERSION
+
+        conn = db.connect(paths.db_file())
+        try:
+            db.migrate(conn)
+            version_after_first = (
+                conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+            )
+            assert version_after_first == SCHEMA_VERSION
+            # 再跑一次不应抛错
+            db.migrate(conn)
+            version_after_second = (
+                conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+            )
+            assert version_after_second == SCHEMA_VERSION
+        finally:
+            conn.close()
