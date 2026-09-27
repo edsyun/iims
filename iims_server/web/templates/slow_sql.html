@@ -1,0 +1,96 @@
+{# iims_server/web/templates/slow_sql.html #}
+{% extends "base.html" %}
+
+{% block title %}慢 SQL 监控 · {{ project.name }}{% endblock %}
+
+{% block content %}
+<div class="card">
+  <h2>慢 SQL 监控 · {{ project.name }}</h2>
+
+  <div class="toolbar">
+    <label>数据库实例：
+      <select id="instanceFilter">
+        <option value="all">全部</option>
+        {% for inst in instances %}
+        <option value="{{ inst.id }}">{{ inst.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>时间范围：
+      <select id="timeRange">
+        <option value="7d">最近 7 天</option>
+        <option value="30d" selected>最近 30 天</option>
+        <option value="all">全部</option>
+      </select>
+    </label>
+  </div>
+
+  <table id="summaryTable">
+    <thead>
+      <tr>
+        <th>SQL 模板</th>
+        <th>最慢</th>
+        <th>累计执行</th>
+        <th>扫描行数</th>
+        <th>实例</th>
+      </tr>
+    </thead>
+    <tbody></tbody>
+  </table>
+
+  <div id="loading" style="display:none;">加载中...</div>
+</div>
+
+<script>
+// 从服务端注入初始数据
+const initialData = {{ data | tojson }};
+
+function renderTable(data) {
+  const tbody = document.querySelector('#summaryTable tbody');
+  tbody.innerHTML = '';
+  for (const item of data.items) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td title="${escapeHtml(item.sql_digest)}">${escapeHtml(item.sql_template)}</td>
+      <td>${formatMs(item.max_ms)}</td>
+      <td>${item.total_count?.toLocaleString() || '-'}</td>
+      <td>${formatRows(item.total_rows_examined)}</td>
+      <td>${escapeHtml(item.instance_name || '')}</td>
+    `;
+    tr.addEventListener('click', () => showDetail(item));
+    tbody.appendChild(tr);
+  }
+}
+
+function escapeHtml(text) {
+  const div = document.createElement('div');
+  div.textContent = text || '';
+  return div.innerHTML;
+}
+
+function formatMs(ms) {
+  if (!ms || ms <= 0) return '-';
+  const s = ms / 1000;
+  return s >= 1 ? s.toFixed(1) + 's' : Math.round(ms) + 'ms';
+}
+
+function formatRows(rows) {
+  if (!rows || rows <= 0) return '-';
+  if (rows >= 1e6) return (rows / 1e6).toFixed(1) + 'M';
+  if (rows >= 1e3) return (rows / 1e3).toFixed(1) + 'K';
+  return rows.toLocaleString();
+}
+
+function showDetail(item) {
+  window.location.href = `/projects/${encodeURIComponent('{{ project.slug }}')}/slow-sql/${item.instance_id}?digest=${encodeURIComponent(item.sql_digest)}`;
+}
+
+// 初始渲染
+renderTable(initialData);
+
+// 实例筛选器
+document.getElementById('instanceFilter').addEventListener('change', () => {});
+// 时间范围选择器
+document.getElementById('timeRange').addEventListener('change', () => {});
+</script>
+{% endblock %}
