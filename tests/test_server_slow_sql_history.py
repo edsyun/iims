@@ -304,3 +304,54 @@ class TestListByInstance:
         # 应该从 item_result 提取到数据
         assert result["total"] >= 2
         conn.close()
+
+
+class TestInstanceDetailShape:
+    """守卫：``_db_instance_detail()`` 必须吐 ``id``。
+
+    真实生产者不吐 ``id`` ⇒ ``archive_entries`` 永远 ``continue`` ⇒
+    ``slow_sql_history`` 永久为空。这条用例是那个 bug 的回归守卫
+    （fixture 曾用**手造**的 detail 掩盖了它）。
+    """
+
+    def test_db_instance_detail_includes_id(self):
+        from iims_server.executor import _db_instance_detail
+
+        class _Stub:
+            id = "a" * 32
+            name = "MySQL-\u8ba2\u5355\u5e93"
+            kind = "mysql"
+            host = "10.0.0.1"
+            port = 3306
+            username = "u"
+            database = "orders_db"
+            timeout_seconds = 5.0
+            enabled = True
+            note = ""
+
+        detail = _db_instance_detail(_Stub())
+        assert detail["id"] == "a" * 32
+
+    def test_db_instance_detail_has_no_secret(self):
+        """``id`` 加进去了，但口令相关字段一个都不许有（该函数是白名单）。"""
+        from iims_server.executor import _db_instance_detail
+        import json
+
+        class _Stub:
+            id = "b" * 32
+            name = "n"
+            kind = "mysql"
+            host = "h"
+            port = 3306
+            username = "u"
+            database = "d"
+            timeout_seconds = 5.0
+            enabled = True
+            note = ""
+            password = "SuperSecret"
+            password_enc = "enc-blob"
+
+        detail = _db_instance_detail(_Stub())
+        assert "password" not in detail
+        assert "password_enc" not in detail
+        assert "SuperSecret" not in json.dumps(detail, ensure_ascii=False)

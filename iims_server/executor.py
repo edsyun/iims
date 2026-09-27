@@ -688,8 +688,14 @@ def _result_row(part_kind: str, check, index: int) -> dict:
 
 
 def _db_instance_detail(instance) -> dict:
-    """数据库实例的**展示字段**（白名单，绝不含口令）。"""
+    """数据库实例的**展示字段**（白名单，绝不含口令）。
+
+    ``id`` 是承重的：``dao/slow_sql_history.archive_entries()`` 靠它把慢 SQL
+    挂到实例上，缺了它归档会**静默跳过所有行**（``slow_sql_history`` 永远为空）。
+    它是 uuid，不是秘密。
+    """
     return {
+        "id": instance.id,
         "name": instance.name,
         "kind": instance.kind,
         "host": instance.host,
