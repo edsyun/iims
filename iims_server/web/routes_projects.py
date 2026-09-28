@@ -26,11 +26,13 @@ scope、``delete`` 只做项目级可见性，一个项目管理员若只挂在 
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
+from iims.core import project_bundle as core_bundle
 from iims.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_verdict
 
 from .. import rbac, secretstore
@@ -668,3 +670,85 @@ def delete_project(
         ip=deps.client_ip(request),
     )
     return _redirect("/projects")
+
+
+# ---------- 导出：单项目配置包 ----------
+
+
+def _payload_has_secrets(payload: dict) -> bool:
+    """判断 payload 是否含凭据（与 core_bundle._payload_has_secrets 同源）。
+
+    包信封里的 ``contains_secrets`` 不能凭 ``include_secrets`` 标志假报——
+    "不含密码"是真的不含，"含密码"也可能因 webhook 空串变成"实际不含"。
+    这里按 ``projects[*].db_instances[*].password`` 与
+    ``projects[*].share.feishu_webhook`` 真值判定。"""
+    for entry in payload.get("projects") or []:
+        if any(item.get("password") for item in entry.get("db_instances") or []):
+            return True
+        if (entry.get("share") or {}).get("feishu_webhook"):
+            return True
+    return False
+
+
+@router.post("/projects/{project_id}/export/bundle", dependencies=_REQUIRE_EDIT)
+def export_project_bundle(
+    request: Request,
+    project_id: str,
+    passphrase: str = Form(""),
+    include_secrets: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """导出项目配置为加密配置包（浏览器下载，不落盘）。
+
+    权限：``EDIT_PROJECT``（项目级）。
+    返回 JSON：``{ "data": envelope_json, "filename": "slug_YYYYMMDD-HHMMSS.iims.json" }``。
+    写入审计记录。
+
+    实现要点：
+    - 口令必须非空（与 ``core.export_bundle`` 一致），否则 200 重渲染 + 中文错误；
+    - ``include_secrets`` 是用户是否包含凭据的口令，仅作审计语义；
+    - 信封 ``contains_secrets`` 按 payload 实际内容判定（``_payload_has_secrets``），
+      不被表单勾选状态误导。
+    """
+    import time
+
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    if not passphrase.strip():
+        return _detail_page(request, conn, scope, project, error="导出配置包必须设置口令")
+
+    include_secrets_flag = _checked(include_secrets)
+    payload = core_bundle.build_payload([project], include_secrets=include_secrets_flag)
+    envelope = core_bundle._seal(
+        payload, passphrase.strip(),
+        contains_secrets=_payload_has_secrets(payload),
+    )
+
+    targets_count = targets_dao.count_for_project(scope, conn, project_id)
+    instances_count = instances_dao.count_for_project(scope, conn, project_id)
+    audit_dao.record(
+        conn,
+        action="export_bundle",
+        user_id=user.id,
+        object_type="project",
+        object_id=project_id,
+        project_id=project_id,
+        detail={
+            "include_secrets": include_secrets_flag,
+            "project_count": 1,
+            "item_count": targets_count + instances_count,
+        },
+        ip=deps.client_ip(request),
+    )
+
+    timestamp = time.strftime("%Y%m%d-%H%M%S")
+    return JSONResponse({
+        "data": json.dumps(envelope, ensure_ascii=False),
+        "filename": f"{project_id}_{timestamp}.iims.json",
+    })
