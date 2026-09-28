@@ -187,9 +187,10 @@ document.getElementById('export-form').addEventListener('submit', function(e) {
     body: formData,
     headers: {'X-Requested-With': 'XMLHttpRequest'}
   }).then(function(resp) {
-    {# 服务器失败时返回 HTML 错误页（200 重渲染或 404），不是 JSON。
-       从 HTML 中抽取 <div class="alert error"> 的文案作为错误提示。 #}
-    if (!resp.ok) {
+    {# 服务器返回 JSON（成功导出）或 HTML（错误页重渲染，状态码 200）。
+       通过 Content-Type 区分：JSON 走 Blob 下载，HTML 抽取错误文案。 #}
+    var ct = resp.headers.get('content-type') || '';
+    if (ct.indexOf('application/json') === -1) {
       return resp.text().then(function(html) {
         var m = html.match(/<div class="alert error">([^<]+)<\/div>/);
         throw new Error(m ? m[1] : '导出失败，请检查口令后重试。');
