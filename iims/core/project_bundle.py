@@ -41,7 +41,7 @@ from iims import version_string
 
 from . import config, db_config, projects
 from .db_models import DbInstance, validate_instance
-from .models import Target, validate_target
+from .models import HostAsset, Target, validate_host_asset, validate_target
 
 __all__ = [
     "FORMAT",
@@ -129,9 +129,10 @@ class BundleProject:
     targets: tuple[Target, ...] = ()
     db_instances: tuple[DbInstance, ...] = ()
     share: Mapping[str, str] = field(default_factory=dict)
+    host_assets: tuple[HostAsset, ...] = ()
 
     def item_count(self) -> int:
-        return len(self.targets) + len(self.db_instances)
+        return len(self.targets) + len(self.db_instances) + len(self.host_assets)
 
 
 @dataclass(frozen=True)
@@ -413,11 +414,19 @@ def _instance_payload(instance: DbInstance, include_secrets: bool) -> dict:
 
 
 def build_payload(
-    selected: Sequence[projects.Project], *, include_secrets: bool = True
+    selected: Sequence[projects.Project],
+    *,
+    include_secrets: bool = True,
+    host_assets: Mapping[str, Sequence[HostAsset]] | None = None,
 ) -> dict:
-    """把若干项目读成配置包 payload（纯数据，便于测试与复用）。"""
+    """把若干项目读成配置包 payload（纯数据，便于测试与复用）。
+
+    ``host_assets`` 是按项目 slug 分组的主机资产列表（服务端注入；core 不读磁盘）。
+    桌面端 / CLI 不传该参数 → 主机字段保持空列表。
+    """
     entries = []
     for project in selected:
+        hosts_for_project = list((host_assets or {}).get(project.slug, ()))
         entries.append({
             "project_id": project.project_id,
             "name": project.name,
@@ -430,6 +439,7 @@ def build_payload(
                 _instance_payload(i, include_secrets) for i in _read_instances(project.slug)
             ],
             "share": _read_share(project.slug) if include_secrets else {},
+            "host_assets": [h.to_dict() for h in hosts_for_project],
         })
     # app_version 放加密 payload 里，**不要放信封头**：头整体参与 AAD 认证，
     # 往头里加字段会让 v0.4 的旧读者解密失败（还报成"口令错误"）。
@@ -506,6 +516,19 @@ def _parse_share(raw) -> dict[str, str]:
     return {"feishu_webhook": webhook} if webhook else {}
 
 
+def _parse_host_asset(raw) -> HostAsset | None:
+    """解析单条主机资产；非法返回 None。"""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        asset = HostAsset.from_dict(raw)
+    except (TypeError, ValueError):
+        return None
+    if validate_host_asset(asset):
+        return None
+    return asset
+
+
 def _parse_bundle_project(raw) -> tuple[BundleProject | None, int]:
     """解析一个项目；返回 (项目, 被跳过的条目数)。项目本身非法时返回 (None, 1)。"""
     if not isinstance(raw, dict):
@@ -529,6 +552,13 @@ def _parse_bundle_project(raw) -> tuple[BundleProject | None, int]:
             skipped += 1
         else:
             instances.append(parsed)
+    hosts: list[HostAsset] = []
+    for item in raw.get("host_assets") or []:
+        parsed = _parse_host_asset(item)
+        if parsed is None:
+            skipped += 1
+        else:
+            hosts.append(parsed)
 
     return BundleProject(
         name=name.strip(),
@@ -540,6 +570,7 @@ def _parse_bundle_project(raw) -> tuple[BundleProject | None, int]:
         targets=tuple(targets),
         db_instances=tuple(instances),
         share=_parse_share(raw.get("share")),
+        host_assets=tuple(hosts),
     ), skipped
 
 
@@ -565,6 +596,7 @@ def read_bundle(path: Path | str, *, passphrase: str | None = None) -> Bundle:
         if isinstance(item, dict) and (
             len(item.get("targets") or []) > MAX_ITEMS_PER_PROJECT
             or len(item.get("db_instances") or []) > MAX_ITEMS_PER_PROJECT
+            or len(item.get("host_assets") or []) > MAX_ITEMS_PER_PROJECT
         ):
             raise BundleFormatError(f"单个项目的检查项超过上限 {MAX_ITEMS_PER_PROJECT}")
         project, item_skipped = _parse_bundle_project(item)

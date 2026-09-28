@@ -13,6 +13,7 @@ import pytest
 from iims.core import project_bundle as core_bundle
 from iims_server import db, paths  # noqa: E402
 from iims_server.dao import instances as instances_dao  # noqa: E402
+from iims_server.dao import host_monitor as host_dao  # noqa: E402
 from iims_server.dao import memberships as grants  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao import targets as targets_dao  # noqa: E402
@@ -63,6 +64,20 @@ def roundtrip_world(server_app, server_admin):
             all_scope(), conn, project_id=proj.slug,
             token="https://open.feishu.cn/open-apis/bot/v2/hook/roundtrip",
             master_key=master_key,
+        )
+        # 主机资产：两台（启用 / 停用各一）
+        host_dao.upsert_asset(
+            all_scope(), conn, project_id=proj.slug,
+            ip="10.0.0.10", type="linux", environment="production",
+            notes="web 节点 1", collection_method="ssh",
+        )
+        host_dao.upsert_asset(
+            all_scope(), conn, project_id=proj.slug,
+            ip="10.0.0.11", type="linux", environment="staging",
+            notes="web 节点 2", collection_method="agent",
+        )
+        host_dao.set_enabled_many(
+            all_scope(), conn, proj.slug, ["10.0.0.11"], enabled=False,
         )
         grants.grant(conn, user_id=alice.id, project_id=proj.slug, role_code="project_admin")
         conn.close()
@@ -256,3 +271,98 @@ class TestExportImportRoundtrip:
 
         for inst in project_entry.get("db_instances") or []:
             assert "password" not in inst, "不包含密码时不应有 password 字段"
+
+    def test_roundtrip_includes_host_assets(self, roundtrip_world, server_app, tmp_path):
+        """导出包含主机资产（启用 / 停用各一），解密后字段与原始 SQLite 一致。"""
+        app, _ = server_app
+        client = TestClient(app)
+        _login_as(client, "rt_alice")
+        token = _csrf(client, f"/projects/{roundtrip_world['proj_slug']}")
+
+        resp = client.post(
+            f"/projects/{roundtrip_world['proj_slug']}/export/bundle",
+            data={
+                "passphrase": PP,
+                "include_secrets": "1",
+                "csrf_token": token,
+            },
+        )
+        assert resp.status_code == 200
+
+        bundle_path = tmp_path / "host_roundtrip.iims.json"
+        bundle_path.write_text(resp.json()["data"], encoding="utf-8")
+        bundle = core_bundle.read_bundle(bundle_path, passphrase=PP)
+
+        project = bundle.projects[0]
+        hosts = list(project.host_assets)
+        assert len(hosts) == 2, f"应有两台主机（启用 + 停用），实际 {len(hosts)}"
+
+        by_ip = {h.ip: h for h in hosts}
+        assert "10.0.0.10" in by_ip
+        assert "10.0.0.11" in by_ip
+
+        h1 = by_ip["10.0.0.10"]
+        assert h1.type == "linux"
+        assert h1.environment == "production"
+        assert h1.notes == "web 节点 1"
+        assert h1.enabled is True
+        assert h1.collection_method == "ssh"
+
+        h2 = by_ip["10.0.0.11"]
+        assert h2.environment == "staging"
+        assert h2.enabled is False, "停用主机的 enabled 应为 False"
+        assert h2.collection_method == "agent"
+
+    def test_roundtrip_import_writes_hosts(self, roundtrip_world, server_app, tmp_path):
+        """导出包导入后，主机资产被正确写入项目的 host_assets 表。
+
+        用 ``overwrite`` 模式：先把项目存在的事实抛开，重置 host_assets 表再写。
+        """
+        from iims_server import bundle_import
+
+        app, master_key = server_app
+        # 用 alice 导出
+        client = TestClient(app)
+        _login_as(client, "rt_alice")
+        export_resp = client.post(
+            f"/projects/{roundtrip_world['proj_slug']}/export/bundle",
+            data={
+                "passphrase": PP,
+                "include_secrets": "1",
+                "csrf_token": _csrf(client, f"/projects/{roundtrip_world['proj_slug']}"),
+            },
+        )
+        assert export_resp.status_code == 200
+
+        envelope_data = export_resp.json()["data"]
+        bundle_path = tmp_path / "import_with_hosts.iims.json"
+        bundle_path.write_text(envelope_data, encoding="utf-8")
+
+        conn = db.connect(paths.db_file())
+        try:
+            from iims_server.dao.scope import all_scope
+            # 先清空本地主机，再 overwrite 导入 —— 直接走 adapter 验证落库语义
+            existing = host_dao.list_assets(all_scope(), conn, roundtrip_world['proj_slug'])
+            for asset in existing:
+                host_dao.delete_asset(
+                    all_scope(), conn, roundtrip_world['proj_slug'], asset.ip,
+                )
+            bundle = core_bundle.read_bundle(bundle_path, passphrase=PP)
+            bundle_key = core_bundle.bundle_key(bundle.projects[0])
+
+            report = bundle_import.apply(
+                bundle_path, passphrase=PP,
+                modes={bundle_key: "overwrite"},
+                scope=all_scope(), conn=conn, master_key=master_key, backup=False,
+            )
+            assert len(report.overwritten) >= 1, "应当 overwrite 命中已有项目"
+
+            rows = host_dao.list_assets(all_scope(), conn, roundtrip_world['proj_slug'])
+            ips = sorted(r.ip for r in rows)
+            assert ips == ["10.0.0.10", "10.0.0.11"], f"导出的主机资产应被落库，实际 {ips}"
+            # 停用状态保留
+            enabled_map = {r.ip: r.enabled for r in rows}
+            assert enabled_map["10.0.0.10"] is True
+            assert enabled_map["10.0.0.11"] is False
+        finally:
+            conn.close()

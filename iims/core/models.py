@@ -13,7 +13,8 @@ __all__ = [
     "Target",
     "TargetCheck",
     "InspectionReport",
-    "validate_target",
+    "HostAsset",
+    "validate_host_asset",
     "system_of",
     "app_of",
 ]
@@ -160,3 +161,64 @@ class InspectionReport:
 
     def total(self) -> int:
         return len(self.checks)
+
+
+@dataclass
+class HostAsset:
+    """一台待纳入主机监控的服务器（仅元数据，**不含凭据密文**）。
+
+    用于配置包导出/导入：核心层不依赖服务端 SQLite 结构，仅承载可序列化字段。
+    凭据（密码 / 私钥路径）由服务端适配器在导入时重新加密入库。
+    """
+
+    ip: str
+    type: str = "linux"
+    environment: str = "production"
+    enabled: bool = True
+    notes: str = ""
+    collection_method: str = "ssh"
+
+    def to_dict(self) -> dict:
+        return {
+            "ip": self.ip,
+            "type": self.type,
+            "environment": self.environment,
+            "enabled": bool(self.enabled),
+            "notes": self.notes,
+            "collection_method": self.collection_method,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "HostAsset":
+        return cls(
+            ip=str(data.get("ip") or "").strip(),
+            type=str(data.get("type") or "linux").strip() or "linux",
+            environment=str(data.get("environment") or "production").strip() or "production",
+            enabled=bool(data.get("enabled", True)),
+            notes=str(data.get("notes") or ""),
+            collection_method=str(data.get("collection_method") or "ssh").strip() or "ssh",
+        )
+
+
+def validate_host_asset(asset: HostAsset) -> list[str]:
+    """校验主机资产字段，返回错误信息列表（空列表表示通过）。
+
+    规则：ip 是合法的 IPv4；type/environment/collection_method 非空。
+    """
+    import ipaddress
+
+    errors: list[str] = []
+    if not asset.ip:
+        errors.append("IP 地址不能为空")
+    else:
+        try:
+            ipaddress.IPv4Address(asset.ip)
+        except (ipaddress.AddressValueError, ValueError):
+            errors.append("IP 地址必须是合法的 IPv4")
+    if not asset.type:
+        errors.append("类型不能为空")
+    if not asset.environment:
+        errors.append("环境不能为空")
+    if asset.collection_method not in ("ssh", "agent"):
+        errors.append("采集方式必须是 ssh 或 agent")
+    return errors

@@ -147,7 +147,7 @@ class TestBuildPayloadShape:
         entry = payload["projects"][0]
         assert set(entry.keys()) == {
             "project_id", "name", "customer", "note", "created_at", "source_slug",
-            "targets", "db_instances", "share",
+            "targets", "db_instances", "share", "host_assets",
         }
         assert entry["project_id"] == project.project_id
         assert entry["name"] == "导出适配器项目"

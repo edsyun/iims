@@ -45,6 +45,7 @@ from iims.core import project_bundle as core_bundle
 from iims.core import projects as core_projects
 
 from . import paths
+from .dao import host_monitor as host_dao
 from .dao import instances as instances_dao
 from .dao import projects as projects_dao
 from .dao import targets as targets_dao
@@ -85,6 +86,7 @@ class PlannedProject:
     removed: int
     targets: int
     instances: int
+    hosts: int
     slug_to_use: str         # 预览里就能看到"这次会用哪个 slug"
     slug_reused: bool
     passwords_cleared: int   # merge 会清掉的现有口令条数（见 docstring）
@@ -291,6 +293,7 @@ def _build_plan(
             removed=removed,
             targets=len(incoming.targets),
             instances=len(incoming.db_instances),
+            hosts=len(incoming.host_assets),
             slug_to_use=slug,
             slug_reused=bool(incoming.source_slug) and slug == incoming.source_slug,
             passwords_cleared=passwords_cleared,
@@ -358,12 +361,16 @@ def _snapshot_rows(conn: sqlite3.Connection, slug: str) -> dict:
     instances = conn.execute(
         "SELECT * FROM db_instance WHERE project_id = ? ORDER BY id", (slug,)
     ).fetchall()
+    hosts = conn.execute(
+        "SELECT * FROM host_assets WHERE scope = ? ORDER BY ip", (slug,)
+    ).fetchall()
     return {
         "slug": slug,
         "backed_up_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "project": dict(project) if project is not None else None,
         "http_targets": [dict(row) for row in targets],
         "db_instances": [dict(row) for row in instances],
+        "host_assets": [dict(row) for row in hosts],
     }
 
 
@@ -429,6 +436,60 @@ def _new_instances(incoming: core_bundle.BundleProject) -> list[NewInstance]:
         )
         for item in incoming.db_instances
     ]
+
+
+def _write_hosts(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    slug: str,
+    incoming: core_bundle.BundleProject,
+    *,
+    merge: bool,
+) -> int:
+    """整组写入主机资产。
+
+    ``merge=False``（overwrite / new）：先把该 slug 的全部现存资产删干净（按 ip 删），
+    再按包内条目 upsert——避免"包内少了一台主机、本地却还留着"的双写问题。
+
+    ``merge=True``：仅 upsert 包内条目（按 ip 主键）；包内没有的本地主机保留。
+    凭据（host_credential / host_credential_override）**不随包导入**——它们是 SSH
+    密码密文，跨机器搬运会触发 AAD 错配（``override_password_record_id(ip)`` 把
+    record_id 绑到 ip），且本来就是机密的"哪台机器用哪个口令"的源真相——迁移时由
+    用户在新机器上重新配。
+    """
+    hosts = list(incoming.host_assets or ())
+    if merge:
+        for asset in hosts:
+            host_dao.upsert_asset(
+                scope, conn, slug,
+                ip=asset.ip,
+                type=asset.type,
+                environment=asset.environment,
+                notes=asset.notes,
+                collection_method=asset.collection_method,
+            )
+            host_dao.set_enabled_many(
+                scope, conn, slug, [asset.ip], enabled=bool(asset.enabled),
+            )
+        return len(hosts)
+
+    # overwrite / new：整组替换
+    existing = host_dao.list_assets(scope, conn, slug)
+    for asset in existing:
+        host_dao.delete_asset(scope, conn, slug, asset.ip)
+    for asset in hosts:
+        host_dao.upsert_asset(
+            scope, conn, slug,
+            ip=asset.ip,
+            type=asset.type,
+            environment=asset.environment,
+            notes=asset.notes,
+            collection_method=asset.collection_method,
+        )
+        host_dao.set_enabled_many(
+            scope, conn, slug, [asset.ip], enabled=bool(asset.enabled),
+        )
+    return len(hosts)
 
 
 def _write_items(
@@ -556,6 +617,7 @@ def _apply_one(
                 scope, conn, slug, incoming, clear_when_empty=False, master_key=master_key,
             )
             _write_items(scope, conn, slug, incoming, merge=False, master_key=master_key)
+            _write_hosts(scope, conn, slug, incoming, merge=False)
         except Exception as exc:      # noqa: BLE001 —— 统一翻译 + 回滚
             _rollback_new_project(scope, conn, slug)
             translated = _translate(exc, incoming)
@@ -588,6 +650,10 @@ def _apply_one(
         _write_items(
             scope, conn, slug, incoming,
             merge=planned.mode == "merge", master_key=master_key,
+        )
+        _write_hosts(
+            scope, conn, slug, incoming,
+            merge=planned.mode == "merge",
         )
     except Exception as exc:      # noqa: BLE001 —— 统一翻译（已有备份，可人工恢复）
         translated = _translate(exc, incoming)
