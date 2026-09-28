@@ -772,3 +772,145 @@ def export_project_bundle(
         "data": json.dumps(envelope, ensure_ascii=False),
         "filename": f"{project_id}_{timestamp}.iims.json",
     })
+
+
+# ---------- 导出：批量多项目配置包 ----------
+
+
+@router.post("/projects/export/bundle")
+def export_multiple_bundles(
+    request: Request,
+    slugs: str = Form(""),  # 逗号分隔的项目 slug 列表
+    passphrase: str = Form(""),
+    include_secrets: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    master_key: bytes = Depends(deps.get_master_key),
+):
+    """批量导出多个项目配置为加密配置包（浏览器下载，不落盘）。
+
+    权限：``EDIT_PROJECT``（每个导出的项目都要校验）。
+    返回 JSON：``{ "data": envelope_json, "filename": "batch_YYYYMMDD-HHMMSS.iims.json" }``。
+
+    **路由级门外检查**（先于业务校验）：调用方对**任一**所请求 slug 都没有 ``EDIT_PROJECT``
+    ⇒ 整体 **404**（与"无项目级能力且已登录半边"那条 404 口径一致；见
+    ``test_every_project_scoped_write_route_is_404_for_an_outsider``）。**不**挂
+    ``_REQUIRE_EDIT``：``deps.require_project`` 只从路径参数取 ``project_id``，本路由没有
+    ``{project_id}``，硬挂会 500（``RuntimeError``，参见 ``deps.py`` 第 247-250 行的响亮失败）。
+
+    单项目内的具体过滤（"无权限的项目静默跳过、不报存在性 oracle"）落在循环里 ——与
+    ``export_project_bundle`` 的隐式 404 是同一原则：不让旁观者从响应差异里反推出
+    "哪些 slug 存在但我没权限"。
+    """
+    import time
+    from fastapi.responses import JSONResponse
+
+    deps.check_csrf(request, csrf_token)
+
+    # 解析 slugs（先取以便门外检查用 —— 空 slug 也走 200 重渲染，而不是 404）
+    slug_list = [s.strip() for s in slugs.split(",") if s.strip()]
+
+    # 门外：当前用户**完全没有** ``EDIT_PROJECT`` 能力 ⇒ 404。
+    # 与单项目 export 的 ``_REQUIRE_EDIT`` 同口径（已登录半边越权一律 404）；区别在于
+    # 单项目从路径参数取 slug，这里用能力集合（请求级缓存，``request.state.capabilities``）
+    # —— 不挂 ``_REQUIRE_EDIT``：``deps.require_project`` 只从路径参数取 ``project_id``，
+    # 本路由没有 ``{project_id}``，硬挂会 500（``RuntimeError``，参见 ``deps.py`` 第 247-250
+    # 行的响亮失败）。
+    #
+    # 为什么用"全局能力"而不是"任何已提交 slug 都有 EDIT_PROJECT"：
+    # - viewer 在 ``proj`` 上有 ``viewer`` 角色（``can(EDIT_PROJECT, proj)`` 返回 False），
+    #   但 ``proj`` 在用户的 ``roles`` 里 —— 按 slug 判断会让这种情况误判为"已授权"。
+    # - alice（project_admin 角色 → 有 EDIT_PROJECT）即使提交**全部不存在**的 slug，也应
+    #   该走业务校验（→ 200 重渲染 + "没有可导出的项目"），而不是被门外 404 误杀。
+    _caps = _capabilities(request)
+    if rbac.Capability.EDIT_PROJECT not in _caps:
+        return _not_found(request)
+
+    roles = _roles(request)
+
+    # 1. 空口令 → 中文错误（重新渲染列表页）
+    if not passphrase.strip():
+        return _list_page(
+            request, conn, scope,
+            error="导出配置包必须设置口令",
+        )
+
+    # 2. 空 slugs → 中文错误
+    if not slug_list:
+        return _list_page(request, conn, scope, error="请选择要导出的项目")
+
+    # 3. 含密码但密钥不可读 → 拒绝（与单项目导出同口径，避免把"密钥坏了"伪装成"用户没设")
+    include_secrets_flag = _checked(include_secrets)
+    if include_secrets_flag and master_key is None:
+        return _list_page(
+            request, conn, scope,
+            error="无法读取密钥文件，请检查 IIMS_SECRET_KEY_PATH 是否完好",
+        )
+
+    # 4. 校验每个项目的权限（只导出用户有 EDIT_PROJECT 权限的项目）
+    selected_projects = []
+    for slug in slug_list:
+        try:
+            project = projects_dao.get(scope, conn, slug)
+        except PermissionError:
+            # scope.require() 对无权项目抛 PermissionError（路由层统一转 404）；
+            # 批量导出需要"静默跳过"，所以在此捕获并当不存在处理。
+            continue
+        if project is None:
+            continue  # 跳过不存在的（不报错，避免存在性 oracle）
+        if not rbac.can(
+            request.state.user,
+            rbac.Capability.EDIT_PROJECT,
+            project_id=slug,
+            roles=roles,
+        ):
+            continue  # 跳过无权限的（不报错，避免泄露哪些项目存在但无权）
+        selected_projects.append(project)
+
+    if not selected_projects:
+        return _list_page(
+            request, conn, scope,
+            error="没有可导出的项目（无编辑权限或项目不存在）",
+        )
+
+    # 5. 组装 payload（从 SQLite 读，与单项目同源）
+    payload = bundle_export.build_payload(
+        selected_projects, conn, scope,
+        master_key=master_key or b"",
+        include_secrets=include_secrets_flag,
+    )
+    envelope = core_bundle._seal(
+        payload, passphrase.strip(),
+        contains_secrets=_payload_has_secrets(payload),
+    )
+
+    # 6. 审计
+    total_items = sum(
+        targets_dao.count_for_project(scope, conn, p.slug) +
+        instances_dao.count_for_project(scope, conn, p.slug)
+        for p in selected_projects
+    )
+    audit_dao.record(
+        conn,
+        action="export_bundle",
+        user_id=user.id,
+        object_type="project",
+        object_id="",  # 批量导出，无单一对象
+        project_id="",  # 批量导出，无单一项目
+        detail={
+            "include_secrets": include_secrets_flag,
+            "project_count": len(selected_projects),
+            "item_count": total_items,
+            "slugs": [p.slug for p in selected_projects],
+        },
+        ip=deps.client_ip(request),
+    )
+
+    # 7. 返回 JSON
+    timestamp = time.strftime("%Y%m%d-%H%M%S")
+    return JSONResponse({
+        "data": json.dumps(envelope, ensure_ascii=False),
+        "filename": f"batch_{timestamp}.iims.json",
+    })

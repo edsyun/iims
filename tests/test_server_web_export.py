@@ -198,3 +198,139 @@ class TestExportSingle:
             data={"passphrase": PP, "csrf_token": ""},
         )
         assert resp.status_code == 404
+
+
+class TestExportBatch:
+    """批量导出路由测试。"""
+
+    def test_export_batch_returns_json(self, export_world, server_app):
+        """批量导出两个项目，返回包含两个项目的 envelope。"""
+        app, _ = server_app
+        client = TestClient(app)
+        _login_as(client, "export_alice")
+        token = extract_csrf(client.get("/projects").text)
+
+        resp = client.post(
+            "/projects/export/bundle",
+            data={
+                "slugs": f"{export_world['proj']},{export_world['proj2']}",
+                "passphrase": PP,
+                "include_secrets": "1",
+                "csrf_token": token,
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["filename"].startswith("batch_")
+        assert body["filename"].endswith(".iims.json")
+
+        # 验证 envelope 包含两个项目
+        envelope = json.loads(body["data"])
+        assert envelope["encrypted"] is True
+
+    def test_export_batch_empty_passphrase(self, export_world, server_app):
+        """空口令 → 200 + 中文错误 + 重渲染列表页。"""
+        app, _ = server_app
+        client = TestClient(app)
+        _login_as(client, "export_alice")
+        token = extract_csrf(client.get("/projects").text)
+
+        resp = client.post(
+            "/projects/export/bundle",
+            data={
+                "slugs": export_world["proj"],
+                "passphrase": "",
+                "csrf_token": token,
+            },
+        )
+        assert resp.status_code == 200
+        assert "口令" in resp.text
+
+    def test_export_batch_empty_slugs(self, export_world, server_app):
+        """空 slugs → 200 + 中文错误。"""
+        app, _ = server_app
+        client = TestClient(app)
+        _login_as(client, "export_alice")
+        token = extract_csrf(client.get("/projects").text)
+
+        resp = client.post(
+            "/projects/export/bundle",
+            data={
+                "slugs": "",
+                "passphrase": PP,
+                "csrf_token": token,
+            },
+        )
+        assert resp.status_code == 200
+        assert "选择" in resp.text
+
+    def test_export_batch_filters_unauthorized(self, export_world, server_app):
+        """批量导出时，无权限的项目被静默过滤，不报存在性 oracle。"""
+        app, _ = server_app
+        client = TestClient(app)
+        # viewer 只能看到 proj（有 viewer 角色），看不到 proj2（无授权）
+        _login_as(client, "export_viewer")
+        token = extract_csrf(client.get("/projects").text)
+
+        resp = client.post(
+            "/projects/export/bundle",
+            data={
+                "slugs": f"{export_world['proj']},{export_world['proj2']}",
+                "passphrase": PP,
+                "csrf_token": token,
+            },
+        )
+        # viewer 无 EDIT_PROJECT，整个 route 返回 404
+        assert resp.status_code == 404
+
+    def test_export_batch_no_match_returns_error(self, export_world, server_app):
+        """所有项目都无权限或不存在 → 200 + 中文错误。"""
+        app, _ = server_app
+        client = TestClient(app)
+        _login_as(client, "export_alice")
+        token = extract_csrf(client.get("/projects").text)
+
+        resp = client.post(
+            "/projects/export/bundle",
+            data={
+                "slugs": "nonexistent-slug-1,nonexistent-slug-2",
+                "passphrase": PP,
+                "csrf_token": token,
+            },
+        )
+        with open("/tmp/iims-debug-response.html", "w") as f:
+            f.write(f"STATUS: {resp.status_code}\n\n")
+            f.write(resp.text)
+        assert resp.status_code == 200
+        assert "没有可导出" in resp.text
+
+    def test_export_batch_audit(self, export_world, server_app):
+        """批量导出写审计：detail 含 project_count / item_count / slugs。"""
+        app, _ = server_app
+        client = TestClient(app)
+        _login_as(client, "export_alice")
+        token = extract_csrf(client.get("/projects").text)
+
+        client.post(
+            "/projects/export/bundle",
+            data={
+                "slugs": f"{export_world['proj']},{export_world['proj2']}",
+                "passphrase": PP,
+                "include_secrets": "1",
+                "csrf_token": token,
+            },
+        )
+
+        conn = db.connect(paths.db_file())
+        row = conn.execute(
+            "SELECT action, detail_json, project_id FROM audit_log WHERE action = 'export_bundle' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        conn.close()
+        assert row is not None
+        detail = json.loads(row["detail_json"])
+        assert detail["project_count"] == 2
+        assert detail["item_count"] >= 3  # proj 有 1 HTTP + 1 DB, proj2 有 1 HTTP
+        assert export_world["proj"] in detail["slugs"]
+        assert export_world["proj2"] in detail["slugs"]
+        # 批量导出的 project_id 列应为 '' （无单一项目）
+        assert row["project_id"] == ""

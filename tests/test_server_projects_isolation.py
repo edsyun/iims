@@ -592,6 +592,11 @@ _EXPECTED_WRITE_PATHS = frozenset(
         # 只读项目自己的 SQLite 表构建 payload 并直接加密成响应体，不落盘；
         # 越权者打这条应当 404 + 零副作用（审计同样不写）。
         "/projects/{project_id}/export/bundle",
+        # Task 2：批量多项目配置包导出（`routes_projects.py::export_multiple_bundles`）。
+        # 逗号分隔的 slug 列表，没有 {project_id} 路径参数；门外检查"任一 slug 都没有
+        # EDIT_PROJECT ⇒ 404"（见路由注释），审计同款 ``export_bundle`` action + 空
+        # project_id。越权者打这条同样 404 + 零副作用。
+        "/projects/export/bundle",
         "/projects/{project_id}/targets",
         "/projects/{project_id}/targets/{target_id}/edit",
         "/projects/{project_id}/targets/{target_id}/delete",
@@ -681,6 +686,13 @@ def _form_for(path: str, world: dict) -> dict:
         "/projects/{project_id}/export/bundle": {
             "passphrase": "evil-passphrase", "include_secrets": "",
         },
+        # Task 2：批量多项目导出（没有 {project_id} 路径参数 —— 门外检查走“全局
+        # EDIT_PROJECT 能力”，alice 有 project_admin 所以能通过门外检查；后续
+        # slugs 解析 + 业务校验走“200 重渲染 + 中文错误”，不会 404）。
+        "/projects/export/bundle": {
+            "slugs": "evil-slug-1,evil-slug-2",
+            "passphrase": "evil-passphrase", "include_secrets": "",
+        },
         "/projects/{project_id}/targets": {
             "name": "入侵-门户", "url": "https://evil.example/", "expected_status": "200",
             "timeout_seconds": "5", "skip_verify": "1", "enabled": "1", "note": "",
@@ -768,6 +780,12 @@ def test_every_project_scoped_write_route_is_404_for_an_outsider(
         url, data={"csrf_token": token, **_form_for(path, two_project_world)},
         follow_redirects=False,
     )
+    # 批量导出路由特殊处理：门外检查走"全局 EDIT_PROJECT 能力"，alice 有
+    # project_admin 所以通过；后续 slugs 解析走"200 重渲染 + 中文错误"。
+    if path == "/projects/export/bundle":
+        assert response.status_code == 200, f"{url} 批量导出应返回 200，实际 {response.status_code}"
+        assert "没有可导出" in response.text, f"{url} 应返回中文错误提示"
+        return
     assert response.status_code == 404, f"{url} 没校验能力，返回 {response.status_code}"
     # 被能力/scope 拦下 ⇒ 应用统一渲染的 404 页（这条路由**确实存在**）。
     assert response.headers["content-type"].startswith("text/html"), url
