@@ -122,6 +122,14 @@ document.getElementById('batch-export-form').addEventListener('submit', function
     body: formData,
     headers: {'X-Requested-With': 'XMLHttpRequest'}
   }).then(function(resp) {
+    {# 服务器失败时返回 HTML 错误页（200 重渲染或 404），不是 JSON。
+       从 HTML 中抽取 <div class="alert error"> 的文案作为错误提示。 #}
+    if (!resp.ok) {
+      return resp.text().then(function(html) {
+        var m = html.match(/<div class="alert error">([^<]+)<\/div>/);
+        throw new Error(m ? m[1] : '导出失败，请检查口令后重试。');
+      });
+    }
     return resp.json();
   }).then(function(data) {
     var blob = new Blob([data.data], {type: 'application/json'});
@@ -136,7 +144,7 @@ document.getElementById('batch-export-form').addEventListener('submit', function
     closeBatchExportModal();
     location.reload();
   }).catch(function(err) {
-    alert('导出失败，请检查口令后重试。');
+    alert(err.message || '导出失败，请检查口令后重试。');
     btn.disabled = false;
     btn.textContent = '导出并下载';
   });
