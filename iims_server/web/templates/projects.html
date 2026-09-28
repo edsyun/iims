@@ -5,15 +5,17 @@
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
 {% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
 
-{# 导入配置包入口（Task 13）：**只有超管**（全局能力），服务端照样逐请求校验。
-   注意 `/projects/import` 必须由 routes_bundle 先 include（见 app.py 的注册顺序说明）。 #}
-{% if 'manage_projects' in capabilities %}
-<p class="actions"><a class="btn" href="/projects/import">导入配置包…</a></p>
-{% endif %}
-
-{# 批量导出入口（EDIT_PROJECT）：已登录用户只要有任意项目的 EDIT_PROJECT 能力即可使用。 #}
-{% if 'edit_project' in capabilities %}
-<p class="actions"><a class="btn" href="javascript:void(0)" onclick="openBatchExportModal()">批量导出配置包…</a></p>
+{# 配置包入口（导入 / 导出）：两个按钮并排在一行——导入是超管全局能力，批量导出是
+   EDIT_PROJECT 项目级能力；两个 `if` 互不重叠、任一命中就渲染。 #}
+{% if 'manage_projects' in capabilities or 'edit_project' in capabilities %}
+<p class="actions">
+  {% if 'manage_projects' in capabilities %}
+    <a class="btn" href="/projects/import">导入配置包…</a>
+  {% endif %}
+  {% if 'edit_project' in capabilities %}
+    <a class="btn" href="javascript:void(0)" onclick="openBatchExportModal()">批量导出配置包…</a>
+  {% endif %}
+</p>
 {% endif %}
 
 {# 新建只对超管渲染（``manage_projects`` 是全局能力）；服务端照样逐请求校验 #}
