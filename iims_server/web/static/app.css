@@ -146,3 +146,24 @@ h3 { font-size: 14px; margin: 16px 0 6px; }
 
 details.slow-rest { margin-top: 12px; }
 details.slow-rest > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+
+/* ---------- 导出配置包模态框（唯一样式来源：templates/_export_macro.html） ---------- */
+.modal { position: fixed; inset: 0; z-index: 1000; }
+.modal-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.5); }
+.modal-content {
+  position: relative; margin: 8vh auto; padding: 24px; width: 520px; max-width: 92vw;
+  /* 长项目清单不能把口令框与提交按钮顶出视口：整层可滚 + 清单自己也有上限 */
+  max-height: 84vh; overflow: auto;
+  background: var(--bg, #fff); border-radius: 8px; box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
+}
+.modal-content h2 { margin-top: 0; }
+.export-project-list {
+  max-height: 40vh; overflow: auto; margin: 8px 0;
+  border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px;
+}
+.export-project-check { display: block; padding: 3px 0; }
+.export-select-all { border-bottom: 1px solid var(--line); padding-bottom: 6px; margin-bottom: 4px; }
+.export-summary { margin: 6px 0 0; font-size: 13.5px; color: var(--muted); }
+.export-status { margin: 8px 0 0; font-size: 13.5px; }
+.export-status.error { color: #b03a2e; font-weight: 600; }
+.export-status.ok { color: #2f8f7a; font-weight: 600; }

@@ -986,3 +986,44 @@ git commit -m "feat: 服务器版项目配置导出功能（单/批量 + 口令�
 - 两条路由都使用 `Form` 参数类型（`passphrase`, `include_secrets`, `csrf_token`, `slugs`）。
 - 都返回 `JSONResponse`，格式一致（`{data, filename}`）。
 - 前端都使用 `fetch` + `Blob` + `<a download>` 触发下载，模式一致。
+
+---
+
+## 实施偏差与代码评审后的修正（2026-09-28 收尾）
+
+计划里的示例代码**不是**最终形态：落地时按"计划服从规格、代码服从既有不变量"调整了若干处，
+并在代码评审后修掉两个真实缺陷。记录在此，避免下一个代理照计划重做。
+
+### 相对计划的有意偏离
+
+| 偏离 | 计划写法 | 实际做法 | 理由 |
+| --- | --- | --- | --- |
+| 批量路由的权限 | 挂 `_REQUIRE_EDIT`（`deps.require_project`） | 门外能力检查 + 逐 slug `rbac.can()` | 该依赖只从 `request.path_params` 取 `project_id`，本路由没有该路径参数 ⇒ 硬挂会 500 |
+| payload 来源 | 直接调 `core_bundle.build_payload` | 新增 `iims_server/bundle_export.py` 从**表**读 | core 那版读磁盘 JSON，服务端不写那些文件 ⇒ 会静默导出**空包** |
+| 出包入口 | 调私有 `core_bundle._seal` + 复制 `_payload_has_secrets` | core 新增公开 `seal_envelope()` | 私有 API + 重复实现，`contains_secrets` 的判定只应有一处 |
+| 「包含密码」默认值 | `checked`（默认勾选） | 落地时漏了 `checked`，**本次已补回** | spec §4.1 明确"默认勾选"；漏掉会让默认导出静默丢掉全部口令与 webhook |
+| 模态框摘要 | Task 3/4 的 `exportSummary` / 选中计数 | 落地时未实现，**本次已补** | spec §4.3 要求"项目摘要仅显示计数" |
+| 模态框代码位置 | 两个模板各写一份 | 抽到 `templates/_export_macro.html` + `static/app.css` | 两份逐字复制导致每个前端修复都要改两遍（"改用 Content-Type 区分"就发生过） |
+| 批量勾选框 | `name="project-slug"` | 去掉 `name`，只提交隐藏的 `slugs` | 每勾一个多一个字段，Starlette `max_fields=1000` 会在近千项目时报 400 |
+
+### 评审后修掉的两个真实缺陷
+
+1. **overwrite 导入静默毁掉本地主机状态（数据丢失）**。旧实现"先删光 `host_assets` 再重建"：
+   删资产会显式删 `host_metrics`，并由外键级联删 `host_credential_override` 与 `host_agent`；
+   而导入备份**不含**后两张表 ⇒ 不可恢复。触发条件很常见：桌面端 / CLI 的包没有 `host_assets`
+   键，旧代码把"键缺失"与"空列表"当成同一件事。修法 = `hosts_known` 存在性语义 +
+   `host_dao.replace_assets()`（单事务、只删包外资产、不删指标）+ 备份补两张表。
+   回归用例在 `tests/test_server_bundle_roundtrip.py::TestOverwriteImportPreservesHostState`。
+2. **失败被当成成功，下载一个名为 `undefined` 的文件**。前端只按 Content-Type 判别，而
+   FastAPI 对 `HTTPException`（CSRF 400 等）回的**也是 JSON**，与成功响应同类型不同形状。
+   修法 = 前端同时校验 `resp.ok` 与 `data.data`/`data.filename`；服务端对 XHR 失败回
+   `400 + {"error": …}`（见 `routes_projects._export_error`）。用例在
+   `tests/test_server_web_export.py::TestExportFailureContract`。
+
+### 顺带关闭的守卫缺口
+
+- `export_bundle` 已进 `tests/test_server_audit_secrets.py::DETAIL_KEYS`，两条导出路由都在
+  `_run_every_write` 里真的走一遍（导出用的口令也进了全表密文扫描的明文清单）。
+- 两条路由的 `detail` **键集合完全相同**（单项目是一个元素的 `slugs` 列表）。
+- 新增：CSRF 400（两条路由）、混合权限批量导出、密钥不可读、重复 slug 去重、超上限、
+  模态框渲染契约（默认勾选 / 摘要 / CSRF 非空）。

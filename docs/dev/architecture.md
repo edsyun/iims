@@ -27,7 +27,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `config` | 路径与阈值常量、**项目作用域**（`active_root()` / `scoped_root()` / `reports_dir()`） |
 | `projects` | 项目注册表、按系统初始化、旧数据分发、`create_project()`（**唯一写入点**） |
 | `storage` | 数据存储目录设置：布局、校验、`apply()` 同步所有路径持有者 |
-| `project_bundle` | 配置包加密导出/导入、三种冲突模式、备份 |
+| `project_bundle` | 配置包加密导出/导入、三种冲突模式、备份；`seal_envelope()` 是"内存出包"的**公开**入口（服务端导出路由用它，不碰私有 `_seal`）。`BundleProject.hosts_known` 区分"包带主机清单"（权威，`overwrite` 整组替换）与"包不管主机"（**不动**本地主机） |
 | `secrets` | 字段级加密（scrypt + AES-256-GCM，`record_aad()` 构造 AAD） |
 | `auth` | 登录密码 PBKDF2 哈希（含可注入的 `ITERATIONS`，供测试调低） |
 | `slow_sql_format` | 展示格式化：**0 = 不可得 → 「-」** |
@@ -102,7 +102,8 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | --- | --- |
 | `coreenv.py` | 装配期把 `core` 的路径全局绑到服务端数据目录（`core` 默认值面向桌面端，不绑会写进运维的家目录） |
 | `secretstore.py` | 口令与 webhook 的**密文存取**；复用 `core.secrets`，AAD 里的项目身份一律 slug |
-| `bundle_import.py` | 配置包导入适配器：表口径落库 + 预览 + 备份（见 AGENTS.md §2 第 6 条） |
+| `bundle_import.py` | 配置包导入适配器：表口径落库 + 预览 + 备份（见 AGENTS.md §2 第 6 条）。主机资产走 `host_dao.replace_assets`（单事务、**不删指标**）；包里没有主机清单信息时**不动**本地主机（见 `core.project_bundle` 的 `hosts_known`） |
+| `bundle_export.py` | 配置包**导出**适配器：从**表**（不是磁盘 JSON）读 HTTP 检查项 / 数据库实例 / 主机资产 / webhook，组装成 `core.project_bundle.seal_envelope()` 吃的 payload。与 `bundle_import.py` 互为反方向，同样把"表是唯一权威"贯穿到导出端 |
 | `host_collect.py` | 主机采集编排：装载/解密项目级 SSH 凭据 → 并发采集 → 落库 → 每台主机的结构化结果。**`dispatch_collection` 是全仓唯一的"按采集方式分流"入口**（SSH 拨走 `collect_hosts`、agent 拨只写待采槽），手动 / 定时 / 巡检三个调用点都走它 |
 | `agent_protocol.py` | 主机上报通道的**线协议编解码**（纯函数，不碰 DB/HTTP）：`text/plain` + TAB + 字段 base64；`encode_plan` / `encode_no_collect` / `encode_report_ack` 与两个 `decode_*` |
 | `agent_collect.py` | 上报通道的**编排层**：令牌（生成/轮换/吊销/鉴权，**只存 sha256**）、心跳判定（闭集原因）、受理上报（复用 `parse_metric_output`）、下发待采请求 |

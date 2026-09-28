@@ -48,6 +48,9 @@
           <th>项目身份</th>
           <th>命中的本地项目</th>
           <th>将使用的标识</th>
+          {# 包内条目按类型拆开显示：主机资产也是条目，"新增/更新/保留"里含主机时
+             用户要能看出是哪几类（否则"删掉 40 台主机"会被读成一个抽象数字）。 #}
+          <th>包内（HTTP / DB / 主机）</th>
           <th>新增 / 更新 / 保留</th>
           <th>默认模式</th>
           <th>命中方式</th>
@@ -62,6 +65,7 @@
           <td class="mono">{{ row.key }}</td>
           <td class="mono">{{ row.matched_slug or '—' }}</td>
           <td class="mono">{{ row.slug_to_use }}</td>
+          <td class="mono">{{ row.targets }} / {{ row.instances }} / {{ row.hosts }}</td>
           <td>{{ row.added }} / {{ row.updated }} / {{ row.kept }}</td>
           <td>{{ mode_labels.get(row.mode, row.mode) }}</td>
           <td>{% if row.match_kind == 'id' %}身份一致{% elif row.match_kind == 'name' %}仅同名{% else %}未命中{% endif %}</td>

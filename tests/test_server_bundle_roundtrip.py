@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 
@@ -164,7 +165,6 @@ class TestExportImportRoundtrip:
         )
         assert resp.status_code == 200
 
-        envelope = json.loads(resp.json()["data"])
         bundle_path = tmp_path / "webhook_roundtrip.iims.json"
         bundle_path.write_text(resp.json()["data"], encoding="utf-8")
         bundle = core_bundle.read_bundle(bundle_path, passphrase=PP)
@@ -199,54 +199,111 @@ class TestExportImportRoundtrip:
             assert "password" not in inst
 
     def test_roundtrip_import_to_new_project(self, roundtrip_world, server_app, server_admin, tmp_path):
-        """导出的包可以成功上传到导入页面（第1步：预览）——用超管账号执行导入。"""
+        """**导出 → 导入闭环**：服务端导出 → 超管经 HTTP 导入为**新项目** → 断言落库的行。
+
+        这是 spec §8 明确要求的闭环，旧版只走到"上传预览"就断言
+        ``A in text or B in text``（几乎恒真，什么也没证明）。
+
+        包里的项目身份要改成"另一个项目"才能用 ``new`` 模式：原包的 ``project_id`` 已被
+        本地项目占用（``project.project_id`` 有 UNIQUE 约束），直接 ``new`` 会撞约束。
+        """
         app, _ = server_app
-        admin_user, _ = server_admin
 
-        # 1. 用 alice 导出
-        client = TestClient(app)
-        _login_as(client, "rt_alice")
-
-        export_resp = client.post(
-            f"/projects/{roundtrip_world['proj_slug']}/export/bundle",
+        # 1. 用 alice 导出（HTTP + DB + webhook + 两台主机）
+        export_client = TestClient(app)
+        _login_as(export_client, "rt_alice")
+        slug = roundtrip_world["proj_slug"]
+        export_resp = export_client.post(
+            f"/projects/{slug}/export/bundle",
             data={
                 "passphrase": PP,
                 "include_secrets": "1",
-                "csrf_token": _csrf(client, f"/projects/{roundtrip_world['proj_slug']}"),
+                "csrf_token": _csrf(export_client, f"/projects/{slug}"),
             },
         )
-        assert export_resp.status_code == 200
+        assert export_resp.status_code == 200, export_resp.text
 
-        # 2. 将导出包写入临时文件
-        envelope_data = export_resp.json()["data"]
+        # 2. 解包 → 换身份（新 project_id / 新名字 / 不沿用 slug）→ 重新封包
+        envelope = json.loads(export_resp.json()["data"])
+        payload = core_bundle._open(envelope, PP)
+        entry = payload["projects"][0]
+        assert entry["host_assets"], "服务端导出的包必须带主机清单（权威）"
+        entry["project_id"] = "id-roundtrip-copy"
+        entry["name"] = "闭环导入副本"
+        entry["source_slug"] = ""
         bundle_path = tmp_path / "import_test.iims.json"
-        bundle_path.write_text(envelope_data, encoding="utf-8")
+        bundle_path.write_text(
+            json.dumps(core_bundle.seal_envelope(payload, PP), ensure_ascii=False),
+            encoding="utf-8",
+        )
 
-        # 3. 用超管登录并上传到导入页面（第1步：预览）
-        ADMIN_PASSWORD = "RootSecret123"
+        # 3. 超管上传 → 预览页（303 到预览地址）
         admin_client = TestClient(app)
         admin_token = extract_csrf(admin_client.get("/login").text)
-        admin_client.post(
+        login_resp = admin_client.post(
             "/login",
-            data={
-                "username": "root",
-                "password": ADMIN_PASSWORD,
-                "csrf_token": admin_token,
+            data={"username": "root", "password": "RootSecret123", "csrf_token": admin_token},
+            follow_redirects=False,
+        )
+        assert login_resp.status_code == 303
+        upload = admin_client.post(
+            "/projects/import",
+            data={"passphrase": PP, "csrf_token": _csrf(admin_client, "/projects/import")},
+            files={
+                "file": (
+                    "import_test.iims.json",
+                    bundle_path.read_text(encoding="utf-8"),
+                    "application/json",
+                )
             },
             follow_redirects=False,
         )
+        assert upload.status_code == 303, upload.text
+        preview_location = upload.headers["location"]
+        assert preview_location.startswith("/projects/import/"), preview_location
+        token = preview_location.rsplit("/", 1)[-1]
+        preview = admin_client.get(preview_location)
+        assert preview.status_code == 200
+        assert "闭环导入副本" in preview.text
 
-        upload_resp = admin_client.post(
-            "/projects/import",
+        # 4. 落库（new 模式）
+        applied = admin_client.post(
+            preview_location,
             data={
+                "csrf_token": extract_csrf(preview.text),
                 "passphrase": PP,
-                "csrf_token": _csrf(admin_client, "/projects/import"),
+                "mode:id-roundtrip-copy": "new",
             },
-            files={"file": ("import_test.iims.json", bundle_path.read_text(encoding="utf-8"), "application/json")},
+            follow_redirects=False,
         )
-        assert upload_resp.status_code == 200, f"导入预览返回 {upload_resp.status_code}: {upload_resp.text[:500]}"
-        # 预览页面应显示项目信息
-        assert "闭环测试项目" in upload_resp.text or "导入预览" in upload_resp.text
+        assert applied.status_code == 303, applied.text
+
+        # 5. 断言新项目的行真的写进去了（表口径：targets / instances / hosts）
+        conn = db.connect(paths.db_file())
+        try:
+            row = conn.execute(
+                "SELECT slug FROM project WHERE name = ?", ("闭环导入副本",)
+            ).fetchone()
+            assert row is not None, "新项目应被创建"
+            new_slug = row["slug"]
+            assert new_slug != slug, "new 模式必须重新分配 slug（原 slug 已被占用）"
+            counts = {}
+            for table, column, value in (
+                ("http_target", "project_id", new_slug),
+                ("db_instance", "project_id", new_slug),
+                ("host_assets", "scope", new_slug),
+            ):
+                counts[table] = conn.execute(
+                    f"SELECT COUNT(*) AS n FROM {table} WHERE {column} = ?", (value,)
+                ).fetchone()["n"]
+            assert counts == {"http_target": 1, "db_instance": 1, "host_assets": 2}, counts
+            # 口令随包过来（密文非空），说明 include_secrets 一路通了
+            enc = conn.execute(
+                "SELECT password_enc FROM db_instance WHERE project_id = ?", (new_slug,)
+            ).fetchone()["password_enc"]
+            assert enc, "导入的实例口令密文不应为空"
+        finally:
+            conn.close()
 
     def test_roundtrip_no_password_on_server_when_export_excluded(self, roundtrip_world, server_app):
         """服务端不导出密码时，响应 envelope 中不包含密码信息。"""
@@ -341,12 +398,11 @@ class TestExportImportRoundtrip:
         conn = db.connect(paths.db_file())
         try:
             from iims_server.dao.scope import all_scope
-            # 先清空本地主机，再 overwrite 导入 —— 直接走 adapter 验证落库语义
-            existing = host_dao.list_assets(all_scope(), conn, roundtrip_world['proj_slug'])
-            for asset in existing:
-                host_dao.delete_asset(
-                    all_scope(), conn, roundtrip_world['proj_slug'], asset.ip,
-                )
+            # **不再**先手工清空本地主机：overwrite 的整组替换语义本身就该把包内主机
+            # upsert 进来、把包外主机删掉（`host_dao.replace_assets`）。旧实现要先删光
+            # 才能写对，正是 C1 那个数据丢失缺陷的形态。
+            # "包外主机被删 / 包内主机凭据与指标保留" 由
+            # `TestOverwriteImportPreservesHostState` 专门覆盖。
             bundle = core_bundle.read_bundle(bundle_path, passphrase=PP)
             bundle_key = core_bundle.bundle_key(bundle.projects[0])
 
@@ -364,5 +420,217 @@ class TestExportImportRoundtrip:
             enabled_map = {r.ip: r.enabled for r in rows}
             assert enabled_map["10.0.0.10"] is True
             assert enabled_map["10.0.0.11"] is False
+        finally:
+            conn.close()
+
+
+# ---------- C1 回归：overwrite 导入**不能**毁掉本地主机状态 ----------
+#
+# 旧实现是"先把该项目的 host_assets 全删一遍，再按包重建"。删资产会：
+#   ① 显式删掉 host_metrics（`delete_asset` 的行为）；
+#   ② 由外键级联删掉 host_credential_override（主机级 SSH 凭据密文）；
+#   ③ 由外键级联删掉 host_agent（agent 令牌哈希）。
+# 而导入备份当时**不含**后两张表 ⇒ 不可恢复的数据丢失。更隐蔽的是触发条件：
+# 桌面端 / CLI 导出的包（走 core 的 `build_payload`）本来**没有** host_assets 键，
+# 旧代码把"键缺失"与"空列表"当成同一件事 ⇒ 一次 overwrite 导入清空全部主机配置。
+
+
+def _seed_host_state(conn, slug: str, ip: str, *, with_metrics: bool = True) -> None:
+    """给一台主机配上"用户手工配的、包里恢复不出来的"三样东西。"""
+    host_dao.upsert_asset(
+        all_scope(), conn, slug, ip=ip, type="linux", environment="production",
+        notes="", collection_method="agent",
+    )
+    if with_metrics:
+        host_dao.insert_metrics(all_scope(), conn, slug, ip, [("cpu_cores", 8.0, None)])
+    conn.execute(
+        "INSERT INTO host_credential_override(scope, ip, username, password_enc,"
+        " key_path_enc, updated_at, port) VALUES (?,?,?,?,?,?,?)",
+        (slug, ip, "root", "v1.fakecipher", "", "2026-09-28T00:00:00", 22),
+    )
+    conn.execute(
+        "INSERT INTO host_agent(scope, ip, token_hash, token_created_at) VALUES (?,?,?,?)",
+        # 令牌哈希按 ip 派生：`host_agent.token_hash` 上有**唯一**索引（部分索引，
+        # token_hash <> '' 时生效），两台主机用同一个哈希会撞约束。
+        (slug, ip, hashlib.sha256(ip.encode()).hexdigest(), "2026-09-28T00:00:00"),
+    )
+
+
+def _host_state(conn, slug: str, ip: str) -> dict:
+    """某台主机的四类行是否还在。"""
+    def count(table: str) -> int:
+        return conn.execute(
+            f"SELECT COUNT(*) AS n FROM {table} WHERE scope = ? AND ip = ?", (slug, ip)
+        ).fetchone()["n"]
+
+    return {
+        "asset": count("host_assets"),
+        "metrics": count("host_metrics"),
+        "override": count("host_credential_override"),
+        "agent": count("host_agent"),
+    }
+
+
+def _write_plain_bundle(path, projects: list[dict]):
+    """写一个**明文**包（读取端兼容明文），用于精确控制 payload 形状。
+
+    比调 `core.export_bundle` 更直接：这些用例要区分的正是"有没有 host_assets 这个键"。
+    """
+    path.write_text(
+        json.dumps(
+            {
+                "format": core_bundle.FORMAT,
+                "format_version": core_bundle.FORMAT_VERSION,
+                "encrypted": False,
+                "contains_secrets": False,
+                "projects": projects,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+
+def _overwrite_bundle(conn, tmp_path, slug: str, *, host_assets_key):
+    """构造并 overwrite 导入一个"只有项目身份"的包。
+
+    ``host_assets_key``：``None`` = 不带该键（桌面端 / CLI 包的形状）；
+    给了值（list）= 带该键（服务端包的形状，权威）。
+    """
+    from iims_server import bundle_import
+
+    row = conn.execute("SELECT * FROM project WHERE slug = ?", (slug,)).fetchone()
+    entry = {
+        "project_id": row["project_id"],
+        "name": row["name"],
+        "customer": row["customer"] or "",
+        "note": row["note"] or "",
+        "created_at": row["created_at"] or "",
+        "source_slug": slug,
+        "targets": [],
+        "db_instances": [],
+        "share": {},
+    }
+    if host_assets_key is not None:
+        entry["host_assets"] = host_assets_key
+    path = tmp_path / "hosts.iims.json"
+    _write_plain_bundle(path, [entry])
+    return bundle_import.apply(
+        path, passphrase=None, modes={row["project_id"]: "overwrite"},
+        scope=all_scope(), conn=conn, master_key=None, backup=False,
+    )
+
+
+class TestOverwriteImportPreservesHostState:
+    """overwrite 导入对本地主机状态的影响（C1 回归）。"""
+
+    def test_bundle_without_hosts_key_keeps_everything(
+        self, roundtrip_world, server_app, tmp_path
+    ):
+        """包**不带** host_assets 键 ⇒ 本地主机、凭据、令牌、指标**一个都不能少**。"""
+        slug = roundtrip_world["proj_slug"]
+        conn = db.connect(paths.db_file())
+        try:
+            _seed_host_state(conn, slug, "10.0.0.42")
+            before = _host_state(conn, slug, "10.0.0.42")
+            assert before == {"asset": 1, "metrics": 1, "override": 1, "agent": 1}
+
+            _overwrite_bundle(conn, tmp_path, slug, host_assets_key=None)
+
+            after = _host_state(conn, slug, "10.0.0.42")
+            assert after == before, f"不带主机信息的包不该动本地主机，实际 {after}"
+        finally:
+            conn.close()
+
+    def test_bundle_with_hosts_key_replaces_and_preserves_kept_hosts(
+        self, roundtrip_world, server_app, tmp_path
+    ):
+        """包**带** host_assets（权威）⇒ 包外主机被移除，但**包内主机**的凭据/令牌/指标全保住。
+
+        这正是旧实现与"整组替换"的分水岭：旧实现把每台主机都删一遍，于是连**包内**主机的
+        覆盖凭据与 agent 令牌也一起没了。
+        """
+        slug = roundtrip_world["proj_slug"]
+        conn = db.connect(paths.db_file())
+        try:
+            _seed_host_state(conn, slug, "10.0.0.10")   # 包内保留
+            _seed_host_state(conn, slug, "10.0.0.99")   # 包外，应被移除
+
+            _overwrite_bundle(
+                conn, tmp_path, slug,
+                host_assets_key=[{
+                    "ip": "10.0.0.10", "type": "linux", "environment": "production",
+                    "enabled": True, "notes": "", "collection_method": "agent",
+                }],
+            )
+
+            kept = _host_state(conn, slug, "10.0.0.10")
+            assert kept == {"asset": 1, "metrics": 1, "override": 1, "agent": 1}, (
+                f"包内主机的凭据/令牌/指标必须原样保留，实际 {kept}"
+            )
+
+            gone = _host_state(conn, slug, "10.0.0.99")
+            assert gone["asset"] == 0, "包外主机应被移除（整组替换）"
+            # 指标历史**刻意保留**（导入是配置操作，不该毁掉时序数据）
+            assert gone["metrics"] == 1, "被移除主机的指标历史应保留"
+            # 凭据与令牌由外键级联删除——这台机器已不属于本项目，留着才是问题
+            assert gone["override"] == 0 and gone["agent"] == 0
+        finally:
+            conn.close()
+
+    def test_merge_never_removes_local_hosts(self, roundtrip_world, server_app, tmp_path):
+        """merge 只 upsert，**不删**任何本地主机（连包外的也留）。"""
+        from iims_server import bundle_import
+
+        slug = roundtrip_world["proj_slug"]
+        conn = db.connect(paths.db_file())
+        try:
+            _seed_host_state(conn, slug, "10.0.0.10")
+            _seed_host_state(conn, slug, "10.0.0.99")
+
+            row = conn.execute("SELECT * FROM project WHERE slug = ?", (slug,)).fetchone()
+            path = tmp_path / "merge.iims.json"
+            _write_plain_bundle(path, [{
+                "project_id": row["project_id"], "name": row["name"],
+                "customer": "", "note": "", "created_at": "", "source_slug": slug,
+                "targets": [], "db_instances": [], "share": {},
+                "host_assets": [{
+                    "ip": "10.0.0.10", "type": "linux", "environment": "staging",
+                    "enabled": True, "notes": "合并更新", "collection_method": "agent",
+                }],
+            }])
+            bundle_import.apply(
+                path, passphrase=None, modes={row["project_id"]: "merge"},
+                scope=all_scope(), conn=conn, master_key=None, backup=False,
+            )
+
+            assert _host_state(conn, slug, "10.0.0.99")["asset"] == 1, "merge 不该删包外主机"
+            kept = _host_state(conn, slug, "10.0.0.10")
+            assert kept == {"asset": 1, "metrics": 1, "override": 1, "agent": 1}
+            # 元数据按包更新
+            updated = host_dao.get_asset(all_scope(), conn, slug, "10.0.0.10")
+            assert updated.environment == "staging"
+            assert updated.notes == "合并更新"
+        finally:
+            conn.close()
+
+    def test_backup_covers_credentials_and_agent_rows(
+        self, roundtrip_world, server_app
+    ):
+        """导入备份必须覆盖"会被级联删掉且包里没有"的两张表，否则"可手工恢复"是假话。"""
+        from iims_server import bundle_import
+
+        slug = roundtrip_world["proj_slug"]
+        conn = db.connect(paths.db_file())
+        try:
+            _seed_host_state(conn, slug, "10.0.0.42")
+            snap = bundle_import._snapshot_rows(conn, slug)
+            assert snap["host_assets"], "资产行应在快照里"
+            assert snap["host_credential_overrides"], "主机级凭据覆盖必须在快照里"
+            assert snap["host_agents"], "agent 令牌行必须在快照里"
+            # 备份里只有密文/哈希，没有明文口令
+            dumped = json.dumps(snap, ensure_ascii=False)
+            assert "v1.fakecipher" in dumped
+            assert hashlib.sha256(b"10.0.0.42").hexdigest() in dumped
         finally:
             conn.close()

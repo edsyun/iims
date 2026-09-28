@@ -11,17 +11,27 @@
 - Task 1 的"测试夹具手工把 SQLite 行物化成 JSON"是临时方案，它掩盖了上述真因；本模块
   把数据源换成 DAO，让那种物化操作彻底没机会发生。
 
-本适配器读 SQLite 表（``http_target`` / ``db_instance`` / ``project.feishu_webhook_enc``），
-按 ``core_bundle._seal()`` 期望的格式组装 payload，字段名 / 取值与 ``build_payload``
-**逐字段一致**（``tests/test_server_bundle_export.py`` 里有与 ``core_bundle.build_payload``
-在"磁盘文件由适配器物化"前提下的等价性测试，以及加密包经 ``core_bundle.read_bundle`` 解
-密后的字段级比对）。
+本适配器读 SQLite 表（``http_target`` / ``db_instance`` / ``project.feishu_webhook_enc`` /
+``host_assets``），按 ``core_bundle`` 期望的格式组装 payload，字段名与 ``build_payload``
+对齐（``tests/test_server_bundle_export.py`` 逐字段比对 key 集合与取值）。**一处刻意的差异**：
+某条实例在库里本来就没有口令密文时，core 会写 ``password: ""``，本适配器**省略该键**——
+导入端的 ``DbInstance.from_dict`` 对两种情况都得到空串，所以语义等价，但"键不存在"更贴近
+``secretstore`` 的既有约定（``""`` = 没有这个秘密）。
+
+**主机清单一定会写**：``host_assets`` 是"权威/非权威"的分水岭（见
+``core.project_bundle.BundleProject.hosts_known``）。服务端**掌握**主机清单，所以哪怕一个
+项目没有主机也要写空列表；桌面端 / CLI 走 core 的 ``build_payload``（不传 ``host_assets``）
+则**不写**该键，导入端据此不动本地主机。
 
 **口令 / webhook 处理**：实例密码 / 项目 webhook 都是 SQLite 里的密文。导出时若
 ``include_secrets=True``，先用 ``secretstore.decrypt_or_reason`` 解密；若解密失败（如
 密钥不可读 / AAD 对不上 / 密文为空），则该字段**不出现**（与 ``core_bundle._instance_payload``
 在 ``include_secrets=False`` 时的语义一致——**键直接不存在**，不是空串）。审计行由路由层负责，
 适配器只返回 payload。
+
+⚠️ **"密钥整体不可读"与"单条密文坏掉"要分开看**：前者由路由层**直接拒绝导出**（否则审计写着
+"含凭据"而包里其实没有，是把加密失败伪装成用户没设）；后者无法在导出时修好，所以**记一条
+warning**（只打实例名，绝不打明文/密文）——行级解密失败只体现为包里少一个键，不留痕就没人知道。
 
 **对称性**：导入侧 ``iims_server/bundle_import.py`` 是"读磁盘 → 写表"，本模块是"读表 → 写
 加密包"。两者都不直接写 ``targets.json`` / ``db_instances.json`` / ``share.json``，把"表是
@@ -30,6 +40,7 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from typing import Sequence
 
@@ -41,9 +52,13 @@ from .dao import host_monitor as host_dao
 from .dao import instances as instances_dao
 from .dao import projects as projects_dao
 from .dao import targets as targets_dao
+from .dao.host_monitor import AssetInfo
 from .dao.scope import Scope
 
 __all__ = ["build_payload"]
+
+#: 只打项目/实例名与条数，**绝不打明文口令或密文**（密文进日志等于把它搬到另一处）。
+_logger = logging.getLogger(__name__)
 
 
 # ---------- 行 → dict（core_bundle 期望的形态）----------
@@ -108,11 +123,14 @@ def _share_dict(project: Project, master_key: bytes, *, include_secrets: bool) -
         project_id=project.slug,
     )
     if not ok or not value:
+        _logger.warning(
+            "导出配置包：项目「%s」的飞书 webhook 密文无法解密（该包不含 webhook）", project.slug
+        )
         return {}
     return {"feishu_webhook": value}
 
 
-def _host_to_dict(row) -> dict:
+def _host_to_dict(row: AssetInfo) -> dict:
     """``host_assets`` 表行 → core_bundle 期望的 dict。
 
     字段名与 ``core.models.HostAsset.to_dict()`` 一致；不含任何凭据（密码 / 私钥路径
@@ -219,5 +237,12 @@ def _decrypt_password(
         project_id=project_slug,
     )
     if not ok or not value:
+        # **留痕**：这里"少一条凭据"只体现为包里的 password 键不存在，而审计写的是
+        # `include_secrets=True`（那是**用户的请求**，不等于每条密文都成功包含）。
+        # 密钥整体不可读在路由层就已经拒绝导出了，所以走到这里只可能是**行级**问题
+        # （密文被改坏 / AAD 对不上，例如把 A 行的密码搬到了 B 行）——不记日志就没人知道。
+        _logger.warning(
+            "导出配置包：实例「%s」的口令密文无法解密（该条不含口令）", row.name
+        )
         return None
     return value

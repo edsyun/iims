@@ -240,7 +240,9 @@ class BundleImportDialog(QDialog):
             else (bundle.generated_by or "未知来源")
         )
         summary = (
-            f"包内有 {len(bundle.projects)} 个项目、共 {bundle.item_count()} 条检查项"
+            # "配置项"而不是"检查项"：条目数含主机资产（服务端导入会写；桌面端不写主机，
+            # 桌面端的包本来也不含主机，所以这里对桌面端口径不变）
+            f"包内有 {len(bundle.projects)} 个项目、共 {bundle.item_count()} 条配置项"
             f"（来自 {source}，{bundle.generated_at or '时间未知'}）"
         )
         self._summary = QLabel(summary)

@@ -863,7 +863,7 @@ def test_imported_summary_is_generated_and_never_reflects_query_text(server_clie
     summary = server_client.get("/projects?imported=1&created=2&items=5")
     assert summary.status_code == 200
     assert "新建 2 个项目" in summary.text
-    assert "共写入 5 条检查项" in summary.text
+    assert "共写入 5 条配置项" in summary.text
 
 
 def test_csrf_required_on_every_post(server_client, server_admin, tmp_path):

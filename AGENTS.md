@@ -75,6 +75,13 @@ v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一
    "注册表 ∪ 项目目录 ∪ 报告目录"占用时**沿用**，否则仍重新分配——为让桌面端历史报告目录
    `reports/<slug>/` 不成孤儿。只改适配器、不改 `core`；边界见服务端设计 §10.1，
    **冲突时宁可目录不对齐，也绝不覆盖/继承**。
+   **主机清单的"存在性"是承重语义**（详见导出设计 §6.4）：`host_assets` 键**存在** = 导出端
+   掌握主机清单（权威，`overwrite` 整组替换）；键**缺失** = 导出端不管主机（桌面端 / CLI 的包），
+   导入时**一个本地主机都不许动**。两者混同会让"桌面端导出的包在服务端 overwrite 导入"变成
+   静默数据丢失（本地主机 + 主机级 SSH 凭据 + agent 令牌 + 指标历史一起没）。主机整组写入只走
+   `host_dao.replace_assets()`（单事务、只删包外资产行、**绝不删 `host_metrics`**），别再用
+   "逐台 `delete_asset` 再重建"；导入备份必须含 `host_credential_override` 与 `host_agent`，
+   否则"可手工恢复"是假话。
 7. **版本号只有一个来源：`iims/__init__.py` 的 `__version__`**（`x.x.x.buildid`：前三段人定，
    第四段 buildid 由 `scripts/stamp_build.py` 从 git 提交数派生）。`pyproject.toml` 用
    `dynamic = ["version"]` 读它；**不许在构建脚本/文档/其它模块里再写死版本号**。打包产物没有

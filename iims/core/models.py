@@ -14,6 +14,7 @@ __all__ = [
     "TargetCheck",
     "InspectionReport",
     "HostAsset",
+    "validate_target",
     "validate_host_asset",
     "system_of",
     "app_of",

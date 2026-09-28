@@ -298,9 +298,6 @@ class TestExportBatch:
                 "csrf_token": token,
             },
         )
-        with open("/tmp/iims-debug-response.html", "w") as f:
-            f.write(f"STATUS: {resp.status_code}\n\n")
-            f.write(resp.text)
         assert resp.status_code == 200
         assert "没有可导出" in resp.text
 
@@ -334,3 +331,292 @@ class TestExportBatch:
         assert export_world["proj2"] in detail["slugs"]
         # 批量导出的 project_id 列应为 '' （无单一项目）
         assert row["project_id"] == ""
+
+
+def _make_foreign_project() -> str:
+    """直接建一个 alice **没有**任何授权的项目，返回 slug（用于混合权限用例）。"""
+    conn = db.connect(paths.db_file())
+    try:
+        return projects_dao.create(all_scope(), conn, name="外人项目").slug
+    finally:
+        conn.close()
+
+
+class TestExportFailureContract:
+    """失败响应的形状：模态框（XHR）必须拿到**可判别**的 JSON，且 CSRF 一定拦得住。"""
+
+    def test_single_export_rejects_bad_csrf(self, export_world, server_app):
+        """CSRF 不匹配 ⇒ 400（缺了这条，`deps.check_csrf` 被删也不会有人发现）。"""
+        app, _ = server_app
+        client = TestClient(app)
+        _login_as(client, "export_alice")
+        resp = client.post(
+            f"/projects/{export_world['proj']}/export/bundle",
+            data={"passphrase": PP, "csrf_token": "bad-token"},
+        )
+        assert resp.status_code == 400
+
+    def test_batch_export_rejects_bad_csrf(self, export_world, server_app):
+        """批量路由同样 400（它是全仓唯一不挂 require_project 的写路由，更要钉住）。"""
+        app, _ = server_app
+        client = TestClient(app)
+        _login_as(client, "export_alice")
+        resp = client.post(
+            "/projects/export/bundle",
+            data={
+                "slugs": export_world["proj"],
+                "passphrase": PP,
+                "csrf_token": "bad-token",
+            },
+        )
+        assert resp.status_code == 400
+
+    def test_xhr_error_is_json_with_error_field(self, export_world, server_app):
+        """XHR 失败回 400 + `{"error": ...}`（前端据此区分"失败"与"成功"）。
+
+        这是 C2 的服务端一半：模态框只能靠响应形状判成败，而 FastAPI 对 HTTPException
+        回的也是 JSON，所以失败必须有自己的**形状**（`error` 字段）而不是只靠 Content-Type。
+        """
+        app, _ = server_app
+        client = TestClient(app)
+        _login_as(client, "export_alice")
+        page = client.get(f"/projects/{export_world['proj']}")
+        token = extract_csrf(page.text)
+        resp = client.post(
+            f"/projects/{export_world['proj']}/export/bundle",
+            data={"passphrase": "", "csrf_token": token},
+            headers={"X-Requested-With": "XMLHttpRequest"},
+        )
+        assert resp.status_code == 400
+        assert resp.headers["content-type"].startswith("application/json")
+        body = resp.json()
+        assert "error" in body and "口令" in body["error"]
+        # 关键：失败响应里**没有** data/filename，前端不会拿它去下载
+        assert "data" not in body and "filename" not in body
+
+    def test_non_xhr_error_still_renders_html_page(self, export_world, server_app):
+        """普通表单提交仍是"200 重渲染 + 中文错误"（既有口径不变）。"""
+        app, _ = server_app
+        client = TestClient(app)
+        _login_as(client, "export_alice")
+        page = client.get(f"/projects/{export_world['proj']}")
+        token = extract_csrf(page.text)
+        resp = client.post(
+            f"/projects/{export_world['proj']}/export/bundle",
+            data={"passphrase": "", "csrf_token": token},
+        )
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("text/html")
+        assert "导出配置包必须设置口令" in resp.text
+
+    def test_export_with_secrets_rejected_when_key_unreadable(
+        self, export_world, server_app, tmp_path, monkeypatch
+    ):
+        """密钥不可读 + 要求包含凭据 ⇒ 明确报错（不静默导出"看起来有凭据"的空包）。"""
+        app, _ = server_app
+        client = TestClient(app)
+        _login_as(client, "export_alice")
+        token = extract_csrf(client.get(f"/projects/{export_world['proj']}").text)
+        # 密钥路径按**调用时**读环境变量，所以这里换成一个不存在的文件即可
+        monkeypatch.setenv("IIMS_SECRET_KEY_PATH", str(tmp_path / "gone" / "secret.key"))
+
+        resp = client.post(
+            f"/projects/{export_world['proj']}/export/bundle",
+            data={"passphrase": PP, "include_secrets": "1", "csrf_token": token},
+        )
+        assert resp.status_code == 200
+        assert "密钥不可读" in resp.text
+
+        resp_xhr = client.post(
+            f"/projects/{export_world['proj']}/export/bundle",
+            data={"passphrase": PP, "include_secrets": "1", "csrf_token": token},
+            headers={"X-Requested-With": "XMLHttpRequest"},
+        )
+        assert resp_xhr.status_code == 400
+        assert "密钥不可读" in resp_xhr.json()["error"]
+
+    def test_batch_export_uses_request_time_key(
+        self, export_world, server_app, tmp_path, monkeypatch
+    ):
+        """批量路由与单项目路由用**同一个**密钥来源（按调用时读文件）。
+
+        批量路由曾用 `Depends(deps.get_master_key)`（= 启动期 `app.state.master_key`），
+        密钥轮换/删除后会与磁盘脱钩 ⇒ 静默丢光所有凭据而审计仍写 include_secrets=True。
+        这条用例把两者都钉在"按调用时读文件"上。
+        """
+        app, _ = server_app
+        client = TestClient(app)
+        _login_as(client, "export_alice")
+        token = extract_csrf(client.get("/projects").text)
+        monkeypatch.setenv("IIMS_SECRET_KEY_PATH", str(tmp_path / "gone" / "secret.key"))
+
+        resp = client.post(
+            "/projects/export/bundle",
+            data={
+                "slugs": export_world["proj"],
+                "passphrase": PP,
+                "include_secrets": "1",
+                "csrf_token": token,
+            },
+        )
+        assert resp.status_code == 200
+        assert "密钥不可读" in resp.text
+
+
+class TestExportBatchLimits:
+    """重复 slug 与数量上限：不能把同一个项目重复塞进包，也不能产出自己读不回来的包。"""
+
+    def test_duplicate_slugs_are_deduped(self, export_world, server_app):
+        """同一 slug 提交 5 次 ⇒ 包内只有 1 个项目（否则会白跑查询、条目数虚高）。"""
+        from iims.core import project_bundle as core_bundle
+
+        app, _ = server_app
+        client = TestClient(app)
+        _login_as(client, "export_alice")
+        token = extract_csrf(client.get("/projects").text)
+        slug = export_world["proj"]
+
+        resp = client.post(
+            "/projects/export/bundle",
+            data={
+                "slugs": ",".join([slug] * 5),
+                "passphrase": PP,
+                "include_secrets": "",
+                "csrf_token": token,
+            },
+        )
+        assert resp.status_code == 200
+        payload = core_bundle._open(json.loads(resp.json()["data"]), PP)
+        assert len(payload["projects"]) == 1
+        assert resp.json()["project_count"] == 1
+
+    def test_over_limit_is_rejected_with_chinese_error(
+        self, export_world, server_app, monkeypatch
+    ):
+        """超过 `MAX_PROJECTS` 个**不同**项目 ⇒ 中文错误，而不是产出一个自己读不回来的包。
+
+        曾经的形态：服务端 200 出包，但 `read_bundle` 抛"超过上限 200"——"看起来成功的备份"，
+        恢复时才发现不可用（最坏的一类失败）。
+
+        这里把上限调到 1 来测边界（真造 201 个不同项目没有必要，且会拖慢套件）：
+        路由读的是**调用时**的模块常量，所以 `monkeypatch` 生效。
+        """
+        from iims.core import project_bundle as core_bundle
+
+        monkeypatch.setattr(core_bundle, "MAX_PROJECTS", 1)
+        app, _ = server_app
+        client = TestClient(app)
+        _login_as(client, "export_alice")
+        token = extract_csrf(client.get("/projects").text)
+
+        resp = client.post(
+            "/projects/export/bundle",
+            data={
+                # 两个**不同**且都有权限的项目 ⇒ 超过（被 monkeypatch 成 1 的）上限
+                "slugs": f"{export_world['proj']},{export_world['proj2']}",
+                "passphrase": PP,
+                "include_secrets": "",
+                "csrf_token": token,
+            },
+        )
+        assert resp.status_code == 200
+        assert "最多导出 1 个项目" in resp.text
+
+    def test_xhr_over_limit_reports_json_error(
+        self, export_world, server_app, monkeypatch
+    ):
+        """上限错误在模态框（XHR）下同样是可判别的 JSON。"""
+        from iims.core import project_bundle as core_bundle
+
+        monkeypatch.setattr(core_bundle, "MAX_PROJECTS", 1)
+        app, _ = server_app
+        client = TestClient(app)
+        _login_as(client, "export_alice")
+        token = extract_csrf(client.get("/projects").text)
+
+        resp = client.post(
+            "/projects/export/bundle",
+            data={
+                "slugs": f"{export_world['proj']},{export_world['proj2']}",
+                "passphrase": PP,
+                "csrf_token": token,
+            },
+            headers={"X-Requested-With": "XMLHttpRequest"},
+        )
+        assert resp.status_code == 400
+        assert "最多导出" in resp.json()["error"]
+
+
+class TestExportBatchMixedPermissions:
+    """混合权限：无权 / 不存在的 slug 静默跳过，且回带**实际导出**的清单。"""
+
+    def test_mixed_slugs_export_only_authorized(self, export_world, server_app):
+        """alice（proj 的 project_admin）提交 proj + 外人项目 ⇒ 只导出 proj。"""
+        from iims.core import project_bundle as core_bundle
+
+        foreign = _make_foreign_project()
+        app, _ = server_app
+        client = TestClient(app)
+        _login_as(client, "export_alice")
+        token = extract_csrf(client.get("/projects").text)
+
+        resp = client.post(
+            "/projects/export/bundle",
+            data={
+                "slugs": f"{export_world['proj']},{foreign},not-exist-at-all",
+                "passphrase": PP,
+                "include_secrets": "",
+                "csrf_token": token,
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        payload = core_bundle._open(json.loads(body["data"]), PP)
+        slugs = [entry["source_slug"] for entry in payload["projects"]]
+        assert slugs == [export_world["proj"]]
+        # 响应回带实际导出的清单（页面据此说明"跳过了 N 个"）
+        assert body["project_count"] == 1
+        assert [p["slug"] for p in body["projects"]] == [export_world["proj"]]
+
+        conn = db.connect(paths.db_file())
+        try:
+            row = conn.execute(
+                "SELECT detail_json FROM audit_log WHERE action = 'export_bundle'"
+                " ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        finally:
+            conn.close()
+        detail = json.loads(row["detail_json"])
+        assert detail["slugs"] == [export_world["proj"]]
+        assert foreign not in detail["slugs"]
+        assert detail["project_count"] == 1
+
+
+class TestExportModalRendering:
+    """模态框渲染契约（前端修复的另一半：默认勾选、CSRF 非空、摘要在）。"""
+
+    def test_single_modal_has_checked_secrets_and_summary(self, export_world, server_app):
+        """「包含凭据」默认**勾选**（spec §4.1 / plan 的 `checked`），且显示项目摘要。"""
+        app, _ = server_app
+        client = TestClient(app)
+        _login_as(client, "export_alice")
+        page = client.get(f"/projects/{export_world['proj']}").text
+
+        assert 'id="export-modal-secrets"' in page
+        assert "checked" in page.split('id="export-modal-secrets"', 1)[1].split(">", 1)[0]
+        assert "当前项目：" in page
+        # 表单里的 CSRF 必须非空（`_export_macro` 是导入的宏，看不到调用方上下文）
+        assert extract_csrf(page)
+
+    def test_batch_modal_lists_projects_with_counts(self, export_world, server_app):
+        """批量模态框列出项目与计数，并显示"已选"摘要容器。"""
+        app, _ = server_app
+        client = TestClient(app)
+        _login_as(client, "export_alice")
+        page = client.get("/projects").text
+
+        assert 'id="batch-export-modal"' in page
+        assert "export-project-check" in page
+        assert 'id="batch-export-modal-summary"' in page
+        assert "data-items=" in page
+        assert extract_csrf(page)

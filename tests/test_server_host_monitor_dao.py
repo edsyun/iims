@@ -1191,3 +1191,101 @@ def test_asset_carries_collection_method_defaulting_to_ssh(server_conn, server_p
     host_dao.upsert_asset(all_scope(), server_conn, slug, "10.0.0.9", "数据库服务器", "腾讯云", "")
     asset = host_dao.get_asset(all_scope(), server_conn, slug, "10.0.0.9")
     assert (asset.collection_method, asset.type) == ("agent", "数据库服务器")
+
+
+# ---------- replace_assets：配置包导入用的整组写入（单事务） ----------
+
+
+def _rows(*entries):
+    """``(ip, type, env, notes, method, enabled)`` 的行列表。"""
+    return [
+        (ip, "linux", "production", "", "ssh", enabled)
+        for ip, enabled in entries
+    ]
+
+
+def test_replace_assets_merge_only_upserts_and_never_deletes(server_conn, server_project):
+    """``merge=True``：只 upsert 给定条目，包外的本地主机原样保留。"""
+    slug = server_project.slug
+    host_dao.replace_assets(
+        all_scope(), server_conn, slug, _rows(("10.0.0.1", True)), merge=False,
+    )
+    host_dao.replace_assets(
+        all_scope(), server_conn, slug, _rows(("10.0.0.2", True)), merge=True,
+    )
+    ips = sorted(a.ip for a in host_dao.list_assets(all_scope(), server_conn, slug))
+    assert ips == ["10.0.0.1", "10.0.0.2"]
+
+
+def test_replace_assets_replace_deletes_only_absent_hosts(server_conn, server_project):
+    """``merge=False``：包内 upsert、包外删除（整组替换），且**不动指标历史**。"""
+    slug = server_project.slug
+    host_dao.replace_assets(
+        all_scope(), server_conn, slug,
+        _rows(("10.0.0.1", True), ("10.0.0.2", False)), merge=False,
+    )
+    # 给两台都写上指标（时间序列历史）
+    host_dao.insert_metrics(all_scope(), server_conn, slug, "10.0.0.1", [("cpu_cores", 4.0, None)])
+    host_dao.insert_metrics(all_scope(), server_conn, slug, "10.0.0.2", [("cpu_cores", 8.0, None)])
+
+    host_dao.replace_assets(
+        all_scope(), server_conn, slug, _rows(("10.0.0.1", False)), merge=False,
+    )
+
+    assets = {a.ip: a for a in host_dao.list_assets(all_scope(), server_conn, slug)}
+    assert sorted(assets) == ["10.0.0.1"], "包外主机应被移除"
+    assert assets["10.0.0.1"].enabled is False, "包内的 enabled 应被写入"
+
+    # 指标历史**保留**（导入是配置操作，不该毁掉时序数据）——两台都还在
+    kept = server_conn.execute(
+        "SELECT ip, COUNT(*) AS n FROM host_metrics WHERE scope = ? GROUP BY ip", (slug,)
+    ).fetchall()
+    assert {row["ip"]: row["n"] for row in kept} == {"10.0.0.1": 1, "10.0.0.2": 1}
+
+
+def test_replace_assets_with_empty_list_clears_assets_but_keeps_metrics(
+    server_conn, server_project,
+):
+    """空列表（包权威且没有主机）⇒ 清空资产行，但指标历史保留。"""
+    slug = server_project.slug
+    host_dao.replace_assets(
+        all_scope(), server_conn, slug, _rows(("10.0.0.1", True)), merge=False,
+    )
+    host_dao.insert_metrics(all_scope(), server_conn, slug, "10.0.0.1", [("cpu_cores", 4.0, None)])
+
+    host_dao.replace_assets(all_scope(), server_conn, slug, [], merge=False)
+
+    assert host_dao.list_assets(all_scope(), server_conn, slug) == []
+    assert host_dao.list_metrics(all_scope(), server_conn, slug, "10.0.0.1"), "指标历史保留"
+
+
+def test_replace_assets_handles_more_hosts_than_sqlite_variable_limit(
+    server_conn, server_project,
+):
+    """主机数超过 SQLite 变量上限也不许炸。
+
+    曾经的写法是 ``DELETE ... WHERE ip NOT IN (?, ?, …)``：占位符个数随主机数线性增长，
+    大项目（包上限 5000 条）会撞 "too many SQL variables"。现在按"现存 ip 集合 − 包内 ip 集合"
+    逐台删，占位符只有 2 个。
+    """
+    slug = server_project.slug
+    count = 1200  # > SQLite 默认 SQLITE_MAX_VARIABLE_NUMBER
+    rows = [(f"10.1.{i // 250}.{i % 250}", "linux", "production", "", "ssh", True)
+            for i in range(count)]
+    assert host_dao.replace_assets(all_scope(), server_conn, slug, rows, merge=False) == count
+
+    # 再替换成只有前 3 台 ⇒ 其余全部删除，且不报"变量太多"
+    kept_rows = rows[:3]
+    host_dao.replace_assets(all_scope(), server_conn, slug, kept_rows, merge=False)
+    ips = sorted(a.ip for a in host_dao.list_assets(all_scope(), server_conn, slug))
+    assert ips == sorted(row[0] for row in kept_rows)
+
+
+def test_replace_assets_requires_scope_and_existing_project(server_conn, server_project):
+    """越权 / 项目不存在都抛 ``PermissionError``（与其它写函数一致，不可区分）。"""
+    other = projects_dao.create(all_scope(), server_conn, name="另一个项目")
+    with pytest.raises(PermissionError):
+        host_dao.replace_assets(
+            for_projects([server_project.slug]), server_conn, other.slug,
+            _rows(("10.0.0.1", True)), merge=False,
+        )
