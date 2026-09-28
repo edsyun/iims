@@ -588,6 +588,10 @@ _EXPECTED_WRITE_PATHS = frozenset(
         # S4 第三篇：发一条测试通知（验证 webhook 是否可用）
         "/projects/{project_id}/webhook/test",
         "/projects/{project_id}/delete",
+        # Task 1：项目级配置包导出（`routes_projects.py::export_project_bundle`）。
+        # 只读项目自己的 SQLite 表构建 payload 并直接加密成响应体，不落盘；
+        # 越权者打这条应当 404 + 零副作用（审计同样不写）。
+        "/projects/{project_id}/export/bundle",
         "/projects/{project_id}/targets",
         "/projects/{project_id}/targets/{target_id}/edit",
         "/projects/{project_id}/targets/{target_id}/delete",
@@ -672,6 +676,11 @@ def _form_for(path: str, world: dict) -> dict:
         "/projects/{project_id}/webhook": {"webhook": "https://open.feishu.cn/hook/evil"},
         "/projects/{project_id}/webhook/test": {},
         "/projects/{project_id}/delete": {"delete_reports": "1"},
+        # Task 1：导出配置包（路由只关心 `passphrase` 是否非空、`include_secrets` 是否勾选），
+        # 越权者提交一个"看起来会成功"的表单。
+        "/projects/{project_id}/export/bundle": {
+            "passphrase": "evil-passphrase", "include_secrets": "",
+        },
         "/projects/{project_id}/targets": {
             "name": "入侵-门户", "url": "https://evil.example/", "expected_status": "200",
             "timeout_seconds": "5", "skip_verify": "1", "enabled": "1", "note": "",

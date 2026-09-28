@@ -138,6 +138,9 @@ ACTION_LABELS: dict[str, str] = {
     # ⇒ 必须同时有 `user_id` 与 `ip`（`test_server_audit_secrets.py` 的口径 2）。
     "save_db_schema_script": "保存变更脚本",
     "download_db_schema_script": "下载变更脚本",
+    # Task 1：项目级配置包导出（`routes_projects.py::export_project_bundle`）。
+    # `detail` 只放 `include_secrets` 布尔 + 计数（项目/检查项/实例），**绝不放**口令与密文。
+    "export_bundle": "导出配置包",
 }
 
 
