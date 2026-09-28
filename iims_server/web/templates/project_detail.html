@@ -117,6 +117,109 @@
   </p>
 </section>
 
+{% if can_edit %}
+<section class="card">
+  <h2>配置导出</h2>
+  <p><a class="btn" href="javascript:void(0)" onclick="openExportModal()">导出配置包…</a></p>
+  <p class="muted">导出当前项目的 HTTP 检查项、数据库实例与飞书 webhook，打包为加密配置文件（`.iims.json`），浏览器直接下载。</p>
+</section>
+{% endif %}
+
+{# 导出模态框 #}
+<div id="export-modal" class="modal" style="display:none;" role="dialog" aria-modal="true">
+  <div class="modal-backdrop" onclick="closeExportModal()"></div>
+  <div class="modal-content">
+    <h2>导出配置包</h2>
+    <form id="export-form" method="post" action="/projects/{{ project.slug }}/export/bundle">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label class="field">
+        <span>配置包口令</span>
+        <input type="password" id="export-passphrase" name="passphrase" value="" autocomplete="off" required
+               placeholder="设置口令用于解密配置包">
+      </label>
+      <label class="check">
+        <input type="checkbox" id="export-secrets" name="include_secrets" value="1">
+        包含数据库密码（勾选后配置包内含加密的凭据）
+      </label>
+      <div class="actions">
+        <button type="submit" class="btn primary" id="export-submit-btn">导出并下载</button>
+        <a class="btn" href="javascript:void(0)" onclick="closeExportModal()">取消</a>
+      </div>
+    </form>
+    <p class="muted">
+      口令只在浏览器内存中使用；配置文件经 scrypt + AES-256-GCM 加密后由浏览器直接下载，
+      不落服务端磁盘。
+    </p>
+  </div>
+</div>
+
+<style>
+.modal { position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 1000; }
+.modal-backdrop { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); }
+.modal-content {
+  position: relative; margin: 10% auto; padding: 24px; width: 500px; max-width: 90vw;
+  background: var(--bg, #fff); border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.3);
+}
+.modal-content h2 { margin-top: 0; }
+</style>
+
+<script>
+function openExportModal() {
+  var modal = document.getElementById('export-modal');
+  modal.style.display = 'block';
+  document.getElementById('export-passphrase').focus();
+}
+function closeExportModal() {
+  document.getElementById('export-modal').style.display = 'none';
+}
+
+{# 浏览器端加密导出：表单提交后拦截响应，将 JSON 数据写入 Blob 并触发下载。 #}
+document.getElementById('export-form').addEventListener('submit', function(e) {
+  e.preventDefault();
+  var form = this;
+  var btn = document.getElementById('export-submit-btn');
+  btn.disabled = true;
+  btn.textContent = '导出中…';
+
+  var formData = new FormData(form);
+  fetch(form.action, {
+    method: 'POST',
+    body: formData,
+    headers: {'X-Requested-With': 'XMLHttpRequest'}
+  }).then(function(resp) {
+    return resp.json();
+  }).then(function(data) {
+    {# 将 base64 data 写入文件并触发下载 #}
+    var blob = new Blob([data.data], {type: 'application/json'});
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = data.filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    closeExportModal();
+    {# 刷新页面以显示可能的消息 #}
+    location.reload();
+  }).catch(function(err) {
+    alert('导出失败，请检查口令后重试。');
+    btn.disabled = false;
+    btn.textContent = '导出并下载';
+  });
+});
+
+{# ESC 关闭模态框 #}
+document.addEventListener('keydown', function(e) {
+  if (e.key === 'Escape') {
+    var modal = document.getElementById('export-modal');
+    if (modal && modal.style.display !== 'none') {
+      closeExportModal();
+    }
+  }
+});
+</script>
+
 {# ⚠️ 确认文案**绝不插值**：项目名是自由文本（项目管理员可改自己的项目名），一旦插进删除表单
    onsubmit 里的 JS 字符串实参位置，一个项目管理员就能把 `',fetch(...)//` 之类的 payload 写进
    项目名，等超管点「删除项目」时在**超管会话**里执行任意 JS（读 CSRF token 外发 → 建/删用户、
