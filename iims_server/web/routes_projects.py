@@ -118,6 +118,7 @@ def _project_row(request: Request, conn: sqlite3.Connection, scope: Scope, proje
         "role_label": role_label,
         "targets": targets_dao.count_for_project(scope, conn, project.slug),
         "instances": instances_dao.count_for_project(scope, conn, project.slug),
+        "hosts": host_dao.count_for_project(scope, conn, project.slug),
         "enabled": project.enabled,
     }
 

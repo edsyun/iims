@@ -44,6 +44,7 @@ __all__ = [
     "MetricInfo",
     "HostCredential",
     "list_assets",
+    "count_for_project",
     "get_asset",
     "upsert_asset",
     "delete_asset",
@@ -296,6 +297,15 @@ def list_assets(
         sql += " AND enabled = 1"
     rows = conn.execute(sql + " ORDER BY ip", (project_id,)).fetchall()
     return [AssetInfo.from_row(row) for row in rows]
+
+
+def count_for_project(scope: Scope, conn: sqlite3.Connection, project_id: str) -> int:
+    """项目的主机资产条数（含停用，页头概览与导出选择列表共用）。"""
+    scope.require(project_id)
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM host_assets WHERE scope = ?", (project_id,)
+    ).fetchone()
+    return int(row["n"])
 
 
 def get_asset(

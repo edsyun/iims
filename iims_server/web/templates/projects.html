@@ -77,7 +77,7 @@
         <label class="check export-project-check">
           <input type="checkbox" name="project-slug" value="{{ row.slug }}"
                  data-name="{{ row.name }}">
-          {{ row.name }}（{{ row.targets }} 个 HTTP / {{ row.instances }} 个数据库）
+          {{ row.name }}（{{ row.targets }} 个 HTTP / {{ row.instances }} 个数据库 / {{ row.hosts }} 个主机）
         </label>
         {% endfor %}
       </div>
