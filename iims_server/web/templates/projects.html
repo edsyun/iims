@@ -68,6 +68,19 @@
     <h2>批量导出配置包</h2>
     <form id="batch-export-form" method="post" action="/projects/export/bundle">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="slugs" id="batch-export-slugs" value="">
+      <div class="export-project-list">
+        <label class="check export-select-all">
+          <input type="checkbox" id="batch-export-select-all"> 全选 / 全不选
+        </label>
+        {% for row in projects %}
+        <label class="check export-project-check">
+          <input type="checkbox" name="project-slug" value="{{ row.slug }}"
+                 data-name="{{ row.name }}">
+          {{ row.name }}（{{ row.targets }} 个 HTTP / {{ row.instances }} 个数据库）
+        </label>
+        {% endfor %}
+      </div>
       <label class="field">
         <span>配置包口令</span>
         <input type="password" id="batch-export-passphrase" name="passphrase" value="" autocomplete="off" required
@@ -109,8 +122,27 @@ function closeBatchExportModal() {
   document.getElementById('batch-export-modal').style.display = 'none';
 }
 
+{# 全选/全不选 #}
+document.getElementById('batch-export-select-all').addEventListener('change', function() {
+  var checks = document.querySelectorAll('.export-project-check input[type=checkbox]');
+  for (var i = 0; i < checks.length; i++) {
+    checks[i].checked = this.checked;
+  }
+});
+
+{# 同步已选项目 slug 到隐藏字段 #}
+function syncSlugs() {
+  var slugs = [];
+  var checks = document.querySelectorAll('.export-project-check input[type=checkbox]:checked');
+  for (var i = 0; i < checks.length; i++) {
+    slugs.push(checks[i].value);
+  }
+  document.getElementById('batch-export-slugs').value = slugs.join(',');
+}
+
 document.getElementById('batch-export-form').addEventListener('submit', function(e) {
   e.preventDefault();
+  syncSlugs();
   var form = this;
   var btn = document.getElementById('batch-export-submit-btn');
   btn.disabled = true;
