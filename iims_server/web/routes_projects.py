@@ -35,7 +35,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from iims.core import project_bundle as core_bundle
 from iims.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_verdict
 
-from .. import rbac, secretstore
+from .. import bundle_export, rbac, secretstore
 from ..dao import audit as audit_dao
 from ..dao import host_agent as agent_dao
 from ..dao import host_monitor as host_dao
@@ -724,7 +724,27 @@ def export_project_bundle(
         return _detail_page(request, conn, scope, project, error="导出配置包必须设置口令")
 
     include_secrets_flag = _checked(include_secrets)
-    payload = core_bundle.build_payload([project], include_secrets=include_secrets_flag)
+    # 数据源是 SQLite 表（DAO），不是磁盘的 targets.json / db_instances.json / share.json。
+    # 用 ``core_bundle.build_payload`` 会在服务端静默导出空包（磁盘文件不存在），所以走
+    # ``bundle_export`` 的表口径版本。返回的 payload 与 ``core_bundle._seal`` 期望的格式
+    # 逐字段一致（见 ``iims_server/bundle_export.py`` 的 docstring）。
+    #
+    # 若用户请求包含凭据而密钥不可读，**直接报错**：再让 ``build_payload`` 静默把 password /
+    # webhook 字段都吃掉，审计上写着"包含凭据"但实际为空，是把加密失败伪装成用户没设置。
+    # ``include_secrets=False`` 时不读密钥（adapter 也不解密）。
+    if include_secrets_flag:
+        master_key = secretstore.load_master_key()
+        if master_key is None:
+            return _detail_page(
+                request, conn, scope, project,
+                error="密钥不可读（IIMS_SECRET_KEY_PATH 指向的密钥文件缺失或损坏），"
+                "无法导出包含凭据的配置包",
+            )
+    else:
+        master_key = b""
+    payload = bundle_export.build_payload(
+        [project], conn, scope, master_key=master_key, include_secrets=include_secrets_flag,
+    )
     envelope = core_bundle._seal(
         payload, passphrase.strip(),
         contains_secrets=_payload_has_secrets(payload),

@@ -2,16 +2,17 @@
 
 复用服务端库 + pytest 的同步 TestClient（`fastapi.testclient.TestClient`）。
 
-服务端**导出**走 ``core_bundle.build_payload``，它从磁盘的 ``targets.json`` /
-``db_instances.json`` / ``share.json`` 读数据；``targets_dao.create`` /
-``instances_dao.create`` 只写表，**不**写盘。本测试夹具手工把 SQLite 行物化成
-这三份 JSON（与 ``_seed_core`` 同源），保证 ``build_payload`` 能读到。
+**适配器口径**：服务端**导出**走 ``iims_server.bundle_export.build_payload``，它从
+SQLite 表（``http_target`` / ``db_instance`` / ``project.feishu_webhook_enc``）读数据，
+与"表是唯一权威、服务端不写也不读每项目 ``targets.json`` / ``db_instances.json`` /
+``share.json``"那条 S2 不变量一致。Task 1 那版曾手工把 SQLite 行物化成磁盘 JSON 来喂
+``core_bundle.build_payload``——那是掩盖真因（"build_payload 读磁盘，服务端没文件"）
+的临时方案；适配器落地后那种物化彻底不需要了。
 """
 
 from __future__ import annotations
 
 import json
-import sqlite3
 
 import pytest
 
@@ -21,8 +22,6 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from iims.core import auth as core_auth  # noqa: E402
-from iims.core import config as core_config  # noqa: E402
-from iims.core import projects as core_projects  # noqa: E402
 from iims_server import db, paths  # noqa: E402
 from iims_server.dao import instances as instances_dao  # noqa: E402
 from iims_server.dao import memberships as grants  # noqa: E402
@@ -41,8 +40,8 @@ def export_world(server_app, server_admin):
     """两个项目（一个有 HTTP+DB，一个只有 HTTP）+ 两个用户（admin + viewer）。
 
     ``alice`` 是两个项目的项目管理员；``viewer`` 只对 ``proj`` 有 ``viewer`` 角色
-    （无 ``EDIT_PROJECT``）。**所有 SQLite 行都同步写一份 JSON 到项目目录**，让
-    ``core_bundle.build_payload`` 读得到。
+    （无 ``EDIT_PROJECT``）。**只往表里写、不写盘**——``bundle_export`` 直接从表读，
+    磁盘文件存在与否与导出无关。
     """
     # server_app 是 (app, master_key) 元组；先取出 app 拿其下的 TestClient
     app, master_key = server_app
@@ -72,65 +71,16 @@ def export_world(server_app, server_admin):
         timeout_seconds=5.0, skip_verify=True, enabled=True, note="",
     )
 
-    # 镜像到磁盘 JSON（core_bundle.build_payload 读这里）
-    _mirror_project_files(conn, proj.slug, master_key=master_key)
-    _mirror_project_files(conn, proj2.slug, master_key=master_key)
+    # 镜像到磁盘 JSON 的操作**已删除**：
+    # ``bundle_export.build_payload`` 直接从 SQLite 表读，磁盘文件存在与否与导出无关。
+    # Task 1 旧版的 ``_mirror_project_files`` 因此被彻底删除（不是 no-op，是删除——保留
+    # 一个永远不被调用的工具只会让"为什么还在写磁盘 JSON"这种考古问题越来越难回答）。
 
     grants.grant(conn, user_id=alice.id, project_id=proj.slug, role_code="project_admin")
     grants.grant(conn, user_id=alice.id, project_id=proj2.slug, role_code="project_admin")
     grants.grant(conn, user_id=viewer.id, project_id=proj.slug, role_code="viewer")
     conn.close()
     return {"alice": alice, "viewer": viewer, "proj": proj.slug, "proj2": proj2.slug}
-
-
-def _mirror_project_files(conn: sqlite3.Connection, slug: str, *, master_key: bytes) -> None:
-    """把 ``http_target`` / ``db_instance`` 表行序列化到项目目录的 JSON。
-
-    与 ``core.config.load_targets_from`` / ``db_config.load_instances_from``
-    的字段名一致；密码用**明文**（与桌面端约定相同：本地配置包导出=本地明文）。
-    """
-    targets = [
-        dict(row) for row in conn.execute(
-            "SELECT name, url, expected_status, timeout_seconds, skip_verify, enabled, note"
-            " FROM http_target WHERE project_id = ? ORDER BY name",
-            (slug,),
-        ).fetchall()
-    ]
-    instances = []
-    for row in conn.execute(
-        "SELECT id, name, kind, host, port, username, password_enc, database,"
-        " timeout_seconds, enabled, note"
-        " FROM db_instance WHERE project_id = ? ORDER BY name",
-        (slug,),
-    ).fetchall():
-        plain = _decrypt_password(row, master_key, slug)
-        instances.append({
-            "name": row["name"],
-            "kind": row["kind"],
-            "host": row["host"],
-            "port": row["port"],
-            "username": row["username"],
-            "password": plain,
-            "database": row["database"],
-            "timeout_seconds": row["timeout_seconds"],
-            "enabled": bool(row["enabled"]),
-            "note": row["note"] or "",
-        })
-    directory = core_projects.project_dir(slug)
-    directory.mkdir(parents=True, exist_ok=True)
-    core_config.write_json_atomic(directory / "targets.json", targets)
-    core_config.write_json_atomic(directory / "db_instances.json", instances)
-    core_config.write_json_atomic(directory / "share.json", {})
-
-
-def _decrypt_password(row: sqlite3.Row, master_key: bytes, project_id: str) -> str:
-    """按行 id + slug 解密（与 ``instances_dao`` 写入时同源）。"""
-    from iims_server import secretstore
-
-    return secretstore.decrypt_secret(
-        row["password_enc"], master_key,
-        record_id=row["id"], project_id=project_id,
-    )
 
 
 def _login_as(client: TestClient, username: str) -> None:
