@@ -1,6 +1,6 @@
 # IIMS 服务器版 Docker 容器化部署实施计划
 
-> 范围：在不引入 K8s / 多副本 / 多 worker / 反代容器 的前提下，把 IIMS 服务端 (`iims_server/`) 以 Docker Compose 单服务形式交付，由**公司公网 nginx** 反代进入。本计划补齐"生产入口"的最后一块：正式 ASGI 入口 + `iims-server serve` + Docker 镜像 + 运维文档 + CI 流水线。
+> 范围：在不引入多副本 / 多 worker / 反代容器 的前提下，把 IIMS 服务端 (`iims_server/`) 以 Docker Compose 单服务形式交付，由**公司公网 nginx** 反代进入。本计划补齐"生产入口"的最后一块：正式 ASGI 入口 + `iims-server serve` + Docker 镜像 + 运维文档 + CI 流水线。
 >
 > **关键决议（2026-09-16 用户拍板）**：
 > 1. **内网 HTTP**：iims **只 listen 80、不挂证书、不开 443**；HTTPS 终止由公司公网 nginx 在更外层承担。
@@ -164,7 +164,7 @@ def _serve_port(args) -> int:
     return int(getattr(args, "port", None) or os.environ.get("IIMS_LISTEN_PORT", "8642"))
 ```
 
-**为什么这么排**：本机裸跑时服务端默认仍只听回环（`server-ops.md §5` 的"uvicorn 不直接对外"契约不靠 K8s / docker 强制，靠默认值）；进入容器后 entrypoint 设置 `IIMS_LISTEN_HOST=0.0.0.0` 才外露；CLI 参数压过两者，让 ops 在调试时能临时切回环。
+**为什么这么排**：本机裸跑时服务端默认仍只听回环（`server-ops.md §5` 的"uvicorn 不直接对外"契约靠默认值）；进入容器后 entrypoint 设置 `IIMS_LISTEN_HOST=0.0.0.0` 才外露；CLI 参数压过两者，让 ops 在调试时能临时切回环。
 
 ### 2.3 新增：`Dockerfile`
 
@@ -190,7 +190,7 @@ def _serve_port(args) -> int:
 - **第二段**（始终）：`until curl-等价` 用 `python -c` 自检 `/healthz`（参考 §1.5 写法），最多 30s，超时 exit 1。
 - **第三段**：exec `IIMS_LISTEN_HOST=0.0.0.0 IIMS_LISTEN_PORT=8642 python -m iims_server serve --workers 1`。容器必须 listen `0.0.0.0` 让公司 nginx（同机、§1.3 选项 A）从回环 `127.0.0.1:8642` 进来。**容器侧没有 nginx sidecar、没有 `client_max_body_size`、没有 `proxy_set_header`**——这些反代配置全部在公司 nginx 上落地（最小配置见 §2.7）。
 - **TERM 信号转发**：exec 后 uvicorn 直接接管 PID 1，Docker `stop` 发 SIGTERM 时 uvicorn 会优雅退出（uvicorn 0.30 默认 30s 内收 SIGTERM 即停）。
-- **不要在 entrypoint 写日志轮转 / 时区设置 / etc**——交给 compose / K8s 部署层。
+- **不要在 entrypoint 写日志轮转 / 时区设置 / etc**——交给 compose 部署层。
 
 ### 2.5 新增：`docker-compose.yml`
 
@@ -642,7 +642,7 @@ curl -s http://127.0.0.1:8642/healthz     # 期望: ok
 | 风险 | 缓解 |
 | --- | --- |
 | **secret.key 落到数据目录里**——破坏 §6.2（拷走数据就能解库） | compose 显式两卷；`.dockerignore` 不丢 `deploy/`；entrypoint 启动时检查 `IIMS_SECRET_KEY_PATH` 不在 `IIMS_DATA_DIR` 子树下，发现就 `SystemExit` |
-| **多 worker**（uvicorn `--workers>1` 或 K8s 多副本）违反 §6 | `serve` 子命令拒绝 `--workers>1`；compose 只起一个 `iims` service；文档显式禁多副本 |
+| **多 worker**（uvicorn `--workers>1`）违反 §6 | `serve` 子命令拒绝 `--workers>1`；compose 只起一个 `iims` service；文档显式禁多副本 |
 | **管理员口令进 argv / compose 文件** | compose 文档明示从 `.env` 或 Docker secret 取；`init` 不接 `--password`；entrypoint 仅读 `IIMS_ADMIN_PASSWORD` |
 | **容器内 timezone 不是 `Asia/Shanghai`** | `TZ=Asia/Shanghai` + 装 `tzdata` |
 | **公司 nginx 与 iims 不同机** —— `client_ip()` 只信任回环对端（§1.3 选项 A），不同机则审计"来源 IP"列拿不到真实客户端，**性质上是审计盲点** | compose ports 显式 `127.0.0.1:8642:8642` 强制仅回环暴露；server-ops §7 把"必须同机"写成硬约束；CI 冒烟不验此项（验收在生产域名） |
@@ -719,7 +719,7 @@ CI 在第 11-12 章落地，本节保留分工总览。
 
 > 触发原则：**CI-A 必须通过才允许进 CI-B**；CI-B 通过才允许 tag 与发布。
 >
-> **不在本计划内**：K8s 部署 / Helm chart / ArgoCD 同步——它们是 S6+ 后续的运维侧资产。
+> **不在本计划内**：Helm chart / ArgoCD 同步——它们是 S6+ 后续的运维侧资产。
 
 ---
 
@@ -802,7 +802,7 @@ CI 在第 11-12 章落地，本节保留分工总览。
 > - **CI-A（单测）必须先于 CI-B（构建）**：契约测试不通过就别花时间 buildx；
 > - **多架构构建（`linux/amd64` + `linux/arm64`）走 buildx 缓存**：避免每个 PR 都重下 wheel；
 > - **离线 wheel 单独走 actions/cache**：wheel 不 bake 进镜像（与 §1.6 一致）；
-> - **不在工作流里跑 K8s / Helm**：那是 S6+ 的事。
+> - **不在工作流里跑 Helm**：那是 S6+ 的事。
 
 ### 11.1 `.github/workflows/server.yml`（CI-A + CI-B + CI-C）
 
@@ -1079,7 +1079,7 @@ error: package directory 'iims/ui' does not exist
    `exec: "/app/docker-entrypoint.sh": no such file or directory`
    → 补 `COPY docker-entrypoint.sh /app/docker-entrypoint.sh` + `RUN chmod +x`（git 里已是 100755，chmod 兜住 Windows/zip 检出丢位）。
 2. **entrypoint 在"起服之前"等 `/healthz`**（§2.4 的"第二段"）：那时还没有任何服务在监听 → 循环必然跑满 30 次后 `exit 1`，**容器永远起不来**。
-   → 删除该段。就绪是部署层的职责：compose 的 `healthcheck` 探 `/healthz`、K8s 用 readinessProbe；
+   → 删除该段。就绪是部署层的职责：compose 的 `healthcheck` 探 `/healthz`；
    `init` 本身是同步的（建库 + 迁移 + 密钥 + 首超管），返回即代表数据库可用。
 3. **`exec VAR=val cmd` 语法错**：
    `/app/docker-entrypoint.sh: line 44: exec: IIMS_LISTEN_HOST=0.0.0.0: not found`（退出码 127 → `restart: unless-stopped` 永久崩溃循环）

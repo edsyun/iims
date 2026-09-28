@@ -5,7 +5,7 @@
 #
 # **就绪探测不在这里做**：早期版本在起服**之前**用 `python -c urlopen(/healthz)` 等就绪，
 # 而那时还没有服务在监听 → 循环必然跑满 30 次后 exit 1，容器**永远起不来**。
-# 就绪是部署层的职责：compose 的 `healthcheck` 会探 `/healthz`，K8s 用 readinessProbe。
+# 就绪是部署层的职责：compose 的 `healthcheck` 会探 `/healthz`。
 # `init` 本身是同步的（建库 + 迁移 + 密钥 + 首个超管），返回即代表数据库可用。
 #
 # 环境变量：
