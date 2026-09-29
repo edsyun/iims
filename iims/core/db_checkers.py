@@ -458,13 +458,16 @@ def _collect_mysql_slow_queries(
         return
 
     if scan.saturated:
-        # 有明细但采集不完整：表里还留着旧 digest，新语句已被折叠
+        # 有明细但采集不完整：表里还留着旧 digest，新语句已被折叠。
+        # 折叠条数**必须进指标值**（不能只写 messages）：`_db_notes` 对 ok 实例不渲染
+        # messages，只写那里等于报告里根本看不见"采集不完整"（评审发现）。
         messages.append(_digest_full_message(scan, detail_available=True))
 
     worst = scan.entries[0] if scan.entries else None
     worst_ms = worst.max_ms if worst is not None else None
     worst_text = _format_seconds(worst_ms / 1000.0) if worst_ms is not None else "未知"
-    metrics["慢SQL"] = f"{scan.count} 条（最慢 {worst_text}）"
+    folded = _digest_folded_suffix(scan) if scan.saturated else ""
+    metrics["慢SQL"] = f"{scan.count} 条（最慢 {worst_text}{folded}）"
     detail = f"：{_shorten(worst.sql_template)}" if worst is not None else ""
     extra = ""
     if worst is not None and worst.rows_examined:
@@ -522,12 +525,23 @@ def _slow_sql_detail_unavailable(
         return _digest_full_metrics_text(scan), _digest_full_message(
             scan, detail_available=False
         )
-    # 阈值来自实例自己（兜底阈值与计数器的口径对不上，不能拿计数器当证据）
-    if scan.threshold_from_instance and slow_counter:
+    # 实例自己的计数器 > 0 → 一定有慢查询，明细为 0 只能解释成「拿不到」。
+    # **不能**因为"阈值是兜底值"就退回「无」：`long_query_time` 读不到或为 0 时
+    # `Slow_queries` 会计入所有语句，与兜底阈值口径不同——两者都无法断言「无慢 SQL」，
+    # 但报告里「慢SQL 无 + 慢查询计数 2616」并排出现是自相矛盾的（评审发现）。
+    if slow_counter:
+        if scan.threshold_from_instance:
+            return (
+                f"明细不可得（累计慢查询 {slow_counter} 条）",
+                f"慢 SQL 明细不可得：实例累计慢查询 {slow_counter} 条，"
+                "但 performance_schema 未提供对应明细（digest 表可能已被清理或容量不足）",
+            )
         return (
-            f"明细不可得（累计慢查询 {slow_counter} 条）",
-            f"慢 SQL 明细不可得：实例累计慢查询 {slow_counter} 条，"
-            "但 performance_schema 未提供对应明细（digest 表可能已被清理或容量不足）",
+            f"明细不可得（阈值不可用，累计计数 {slow_counter} 条）",
+            f"慢 SQL 明细不可得：实例的 long_query_time 读不到或为 0，"
+            f"本次按兜底阈值 {DB_SLOW_SQL_DEFAULT_SECONDS:g}s 过滤 digest；"
+            f"实例自己的 Slow_queries 累计为 {slow_counter} 条"
+            "（long_query_time 为 0 时它会计入所有语句），两者口径不同、无法比对",
         )
     return None
 
@@ -542,6 +556,13 @@ def _digest_full_metrics_text(scan: _SlowSqlScan) -> str:
         else ""
     )
     return f"明细不可得（digest 表已满，已折叠 {scan.folded_statements} 条{slowest}）"
+
+
+def _digest_folded_suffix(scan: _SlowSqlScan) -> str:
+    """`metrics["慢SQL"]` 里「另有折叠」的短后缀（有明细但表已满时的让读者知情）。"""
+    if scan.folded_statements > 0:
+        return f"，另有 {scan.folded_statements} 条被折叠"
+    return "，另有折叠语句未计入"
 
 
 def _digest_full_message(scan: _SlowSqlScan, *, detail_available: bool) -> str:

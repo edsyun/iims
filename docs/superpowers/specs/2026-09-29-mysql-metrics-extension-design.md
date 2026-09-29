@@ -112,7 +112,9 @@ docs/
   记录规则约定），且窗口是**实际观测间隔**（≤ `DB_METRICS_LOOKBACK_SECONDS`，不保证正好 300s），
   文档与实现注释都要写清这个近似。
 
-**展示与否的取舍（B1 修订）**：`metrics` 是**全量拼接**展示的（[report.py `_db_metrics_text`](../../../iims/core/report.py#L577-L581)、
+**展示与否的取舍（B1 修订）**：`metrics` 是**全量展示**的（当时由 7 列明细表的
+[report.py `_db_metrics_text`](../../../iims/core/report.py) 拼接；2026-09-30 起改为数据库卡片按
+`metrics` 自动铺排的指标网格 `_db_card_rows`，见[卡片设计](../2026-09-30-db-inspection-cards-design.md)）、
 [ui/db_models.py `_format_metrics`](../../../iims/ui/db_models.py#L138-L145)），键同时就是标签。
 若无差别地把 8 个新 key 全塞进 `metrics`，MySQL 一行的指标数会从 6 涨到 14，其中 3 项（存活、连接数、最大连接数）
 与既有展示**信息重复**。因此：**英文名一律进 `prometheus_metrics`；中文展示只加真正增量信息的 5 项**（#2/#3/#4/#7/#8；#1/#5/#6 与既有展示重复，不进）。此取舍可在实现前覆盖。

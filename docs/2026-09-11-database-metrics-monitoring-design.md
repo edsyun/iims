@@ -247,13 +247,20 @@ Doris 通过 MySQL 协议访问（FE 查询端口默认 9030），因此复用 `
   被折叠的语句数与其中最大耗时（外加 `Performance_schema_digest_lost`）。**只有**「表在正常
   记录、没有折叠、且 `Slow_queries` 计数器为 0」时才写「无」；否则写「明细不可得（原因）」
   并在 `messages` 记一条中文说明（含处置建议）——不可得**绝不**用 0/「无」冒充；
-- `Slow_queries` 计数器当证据有个前提：阈值必须**来自实例自己**。`long_query_time <= 0`
-  （或读不到）时用的是兜底阈值，计数器会把所有语句都算成慢查询，不能拿来断言「有慢查询」；
-- 报告侧：明细不可得时**不再整段静默**——「慢 SQL」分区照样渲染并输出一行说明
-  （`iims/core/report.py::_slow_sql_unavailable_note`），读者看到的是「采不到」而非「没有」；
+- **计数器 > 0 就是"有慢查询"**，此时哪怕 `long_query_time` 读不到 / 为 0（本次用的是兜底阈值）
+  也不能写「无」——`long_query_time = 0` 时 `Slow_queries` 会计入所有语句，两种口径无法比对，
+  于是写「明细不可得（阈值不可用，累计计数 N 条）」并说明原因。报告里「慢SQL 无」与
+  「慢查询计数 2616」并排出现是自相矛盾的（评审发现）；
+- 有明细但表已满（采集不完整）时，折叠条数**必须进指标值**
+  （`N 条（最慢 X，另有 M 条被折叠）`）：只写 `messages` 等于没写——`_db_notes` 对 `ok` 实例
+  不渲染 `messages`；
+- 报告侧：明细不可得时**不再整段静默**——「慢 SQL」分区照样渲染并输出一行说明，
+  判定只有一处实现（`iims/core/slow_sql_format.slow_sql_unavailable_note`，只认「明细不可得」
+  前缀；桌面端「慢 SQL Top10」面板共用它，**正常的「N 条」不得被当成采集故障**）；
 - 处置（**手工**，系统全程只读、绝不代改库）：
   `TRUNCATE performance_schema.events_statements_summary_by_digest;` 或调大
-  `performance_schema_digests_size`（需重启）。
+  `performance_schema_digests_size`（需重启）。这段处置必须写在**报告里可见的文案**中
+  （ok 实例的 `messages` 不会渲染）。
 
 **Doris 慢 SQL 的边界**（与 MySQL 侧口径不同，报告中会标注来源）：
 
@@ -438,6 +445,9 @@ HTML 复用现有 `_HTML_STYLE` 的类（`.summary` / `.sys-title` / `.badge` / 
   避免界面与报告出现两套口径；
 - 交互：选中实例行 → 装载该实例明细；无慢 SQL → 列表清空并提示「本次巡检未发现慢 SQL」；
   提示行区分「共 N 条」与「共 N 条，已列出最慢 10 条」；
+  **明细「拿不到」时显示原因，而不是「未发现慢 SQL」**：判据与报告侧同源
+  （`slow_sql_format.slow_sql_unavailable_note`，只认「明细不可得」前缀）——否则同一屏的
+  「关键指标」列写着「明细不可得」、面板却提示未发现，自相矛盾（评审发现）；
 - 整轮巡检结束后，若存在命中慢 SQL 的实例，自动选中第一个并展开列表（放在整轮结束时
   执行，避免巡检过程中反复抢走用户的选中行）；
 - 不可得指标沿用 `slow_sql_format` 的约定显示「-」（如 Doris 无平均耗时与返回行数）。

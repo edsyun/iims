@@ -58,6 +58,10 @@
 - **配色**：`db-ok` 绿、`db-warn` 黄（容量预警）、`db-fail` 红（未采集/异常）——
   判据仍走 `_db_row_class`（`fail` → fail；有 `warnings` → warn；否则 ok），**口径不变**。
 - **徽标文案**：`正常` / `容量预警` / `异常`（表格时代的「容量预警」只在汇总表里，卡片里要写清）。
+- **版本在哪儿**：优先留在指标网格里——三种库的采集侧都会写 `metrics["版本"]`（MySQL / Redis /
+  Doris 各一处 `metrics["版本"] = str(version)`），而 `DbCheck.version` 是同一事实的镜像字段。
+  只有**网格里没有该键**时（旧数据 / 自造数据）才在卡头补一个 `<span class="db-version">`：
+  同一事实不显示两遍，但也绝不静默丢掉（服务端重建报告的既有守卫断言版本必须出现）。
 - **说明区**：`_db_notes` 的既有口径（容量预警始终保留；异常时追加 `messages`）不变，
   只是把 `<br>` 拼接改成 `<ul>` 逐条——原来拼在一格里的多行文字同样难读。
 
@@ -120,9 +124,18 @@
 | 指标一个不漏 | 每张卡片的 metrics 里每个 key 的中文标签与值都在 html 里；`<section class="db-card` 数量 = 实例数 |
 | 宽值整行 | 长值指标落在 `<tr class="dm-wide">`、窄指标两两并排 |
 | 三态 | ok → `db-ok` + `badge-ok` 正常；有 warnings → `db-warn` + `容量预警`；连不上 → `db-fail` + `异常` + `未采集到指标` + messages 逐条 |
+| 版本回退 | `metrics` 有「版本」→ 网格里出 `<th>版本</th>`、卡头不出 `db-version`；没有 → 卡头出且全文只出现一次 |
 | 空 metrics | 网格显示「未采集到指标」，不出现 0 |
 | 转义 | 实例名/说明里的 `<script>`、`<img onerror>` 必须被转义 |
 | 主机不回归 | `tests/test_server_report_merge.py` 全部保持绿 |
+
+### 5.1 顺带修复（同一提交内）
+
+`report.py::_slow_sql_unavailable_note` 原先对**任何**非「无」的 `metrics["慢SQL"]` 值都当成
+"采不到"渲染，于是正常的「1 条（最慢 5.2s · 近 7 天）」会被写成「请检查 performance_schema
+配置」——把正常结论说成采集故障（与上一版设计「只有 `明细不可得（…）` 才出说明」的契约不符）。
+收紧为**只认「明细不可得」前缀**，并加假阳性回归用例
+（`test_render_html_slow_sql_note_only_for_unavailable_values`）。
 
 ## 6. 验收
 

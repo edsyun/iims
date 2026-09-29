@@ -1046,6 +1046,36 @@ def test_main_window_loads_selected_project(qapp, project_dirs):
     win.close()
 
 
+def test_main_window_slow_sql_panel_reports_unavailable_detail(qapp, project_dirs, monkeypatch):
+    """明细「拿不到」时面板不得提示「本次巡检未发现慢 SQL」。
+
+    同一屏的「关键指标」列正显示 `慢SQL 明细不可得（…）`，面板却说"未发现"——自相矛盾
+    （评审发现；与报告侧 `_slow_sql_unavailable_note` 同一条口径，判定只有一处实现）。
+    """
+    from iims.ui.main_window import MainWindow
+
+    win = MainWindow()
+    inst = DbInstance(name="门户系统-主库", kind="mysql", host="db.example.com", port=3306)
+    win._db_model.set_instances([inst])
+    win._db_results = {"门户系统-主库": DbCheck(
+        instance=inst, verdict="ok",
+        metrics={"慢SQL": "明细不可得（digest 表已满，已折叠 2616 条，最慢 3.2s）"},
+    )}
+    win._db_table.selectRow(win._db_model.find_row("门户系统-主库"))
+
+    assert win._slow_sql_model.rowCount() == 0
+    assert "明细不可得" in win._slow_sql_hint.text()
+    assert "未发现慢 SQL" not in win._slow_sql_hint.text()
+
+    # 确实没有慢 SQL 的实例仍是原来的提示
+    win._db_results = {"门户系统-主库": DbCheck(
+        instance=inst, verdict="ok", metrics={"慢SQL": "无"},
+    )}
+    win._refresh_slow_sql_panel()
+    assert "未发现慢 SQL" in win._slow_sql_hint.text()
+    win.close()
+
+
 def test_main_window_without_project_uses_legacy_layout(qapp, project_dirs):
     """project=None 时退回旧布局（未设活动项目），保持单项目行为。"""
     from iims.ui.main_window import MainWindow

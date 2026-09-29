@@ -528,7 +528,25 @@ def test_render_html_db_card_lists_every_metric():
 
     for label, value in metrics.items():
         assert f"<th>{label}</th>" in html, f"指标标签掉了：{label}"
-        assert value in html, f"指标值掉了：{label}={value}"
+        # 用整格断言而不是子串：`value in html` 会被别的单元格（如 慢SQL 里的 2616）误判通过。
+        # 长值走整行的 colspan 单元格，两种形状都算「在」。
+        assert (
+            f"<td>{value}</td>" in html or f'<td colspan="3">{value}</td>' in html
+        ), f"指标值掉了：{label}={value}"
+
+
+def test_render_html_db_card_tolerates_null_and_broken_values():
+    """坏值不许把报告页打崩，也不许把 None 当值渲染出来（JSON 往返可能带 null）。"""
+    checks = [_db_check("门户系统-主库", "mysql", "ok", metrics={"连接数": None})]
+    html = _flat(render_html(_http_ok_report(), db_report=_db_report(checks)))
+    assert "<th>连接数</th><td>-</td>" in html
+    assert "None" not in html
+
+    # metrics 形状坏掉（不是 dict）时退化为空态，而不是 AttributeError → 报告页 500
+    broken = _db_check("门户系统-从库", "mysql", "ok")
+    broken.metrics = ["连接数"]          # type: ignore[assignment]
+    html = _flat(render_html(_http_ok_report(), db_report=_db_report([broken])))
+    assert "未采集到指标" in html
 
 
 def test_render_html_db_card_wide_value_takes_own_row():
@@ -719,6 +737,10 @@ def test_render_html_slow_sql_section_reports_unavailable_detail():
     assert "2616" in html
     # 没有明细就不该出明细表（更不该凭空造行）
     assert "<th>SQL 模板</th>" not in html
+    # 处置办法必须出现在**报告里**（只写在 messages 里没用：ok 实例的说明区不渲染 messages）
+    assert "TRUNCATE performance_schema.events_statements_summary_by_digest" in html
+    assert "performance_schema_digests_size" in html
+    assert "本系统只读" in html
 
 
 def test_render_html_slow_sql_note_only_for_unavailable_values():

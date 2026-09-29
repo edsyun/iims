@@ -720,7 +720,11 @@ def test_mysql_slow_zero_counter_with_empty_detail_still_says_none():
 
 
 def test_mysql_slow_detail_with_saturated_table_notes_incomplete_collection():
-    """有明细但 digest 表已满：明细照旧渲染，同时如实说明采集不完整。"""
+    """有明细但 digest 表已满：明细照旧渲染，**指标值本身**也要带出折叠条数。
+
+    只写进 messages 是不够的：`_db_notes` 对 ok 实例不渲染 messages，于是"采集不完整"
+    在报告里根本看不见（评审发现）。折叠条数必须进 `metrics["慢SQL"]`。
+    """
     handler = _slow_sql_handler(
         count=3,
         rows=[_slow_sql_row("SELECT * FROM orders WHERE status = ?",
@@ -729,8 +733,51 @@ def test_mysql_slow_detail_with_saturated_table_notes_incomplete_collection():
     )
     check = _run_slow_sql(handler)
 
-    assert check.metrics["慢SQL"] == "3 条（最慢 4.2s）"
+    assert check.metrics["慢SQL"] == "3 条（最慢 4.2s，另有 88 条被折叠）"
     assert any("digest 表已满" in m for m in check.messages)
+
+
+def test_mysql_slow_unusable_threshold_with_counter_reports_unavailable():
+    """阈值不可用（读不到 / 为 0）时，计数器的 2616 条不能与「无」并排出现。
+
+    `long_query_time` 为 0 时 `Slow_queries` 会计入**所有**语句，与兜底阈值（1.0s）口径不同：
+    既不能断言「无慢 SQL」（报告里「慢SQL 无 · 慢查询计数 2616」自相矛盾），也不能说
+    「有 2616 条慢 SQL」，只能如实写「明细不可得」并说明原因。
+    """
+    for threshold in (None, "0.000000"):
+        check = _run_slow_sql(_slow_sql_handler(
+            threshold=threshold, count=0, digest_rows=500, slow_queries="2616",
+        ))
+
+        assert check.metrics["慢SQL"].startswith("明细不可得"), check.metrics["慢SQL"]
+        assert "2616" in check.metrics["慢SQL"]
+        assert any("2616" in m for m in check.messages)
+
+
+def test_mysql_slow_unavailable_reaches_report_html():
+    """采集 → 展示的接缝：digest 表满时报告卡片必须写「明细不可得」，不能写「无」。
+
+    这次改动的两个提交分别落在采集侧与展示侧，单侧用例都过、接缝却可能说错话——
+    所以钉一条真接缝用例（假驱动 → DbCheck → render_html）。
+    """
+    from iims.core.db_models import DbInspectionReport
+    from iims.core.models import InspectionReport
+    from iims.core.report import render_html
+
+    check = _run_slow_sql(_slow_sql_handler(
+        count=0, digest_rows=10000, folded_statements=2616,
+        folded_max_ps=3.2e12, digest_lost="2616", slow_queries="2616",
+    ))
+    now = datetime(2026, 9, 30, 10, 0)
+    html = render_html(
+        InspectionReport(started_at=now, checks=[]),
+        db_report=DbInspectionReport(started_at=now, checks=[check]),
+    )
+
+    # 「明细不可得（…）」很长 → 走整行的 colspan 单元格；关键是**不能**是「无」
+    assert '<th>慢SQL</th><td colspan="3">明细不可得' in html
+    assert "<th>慢SQL</th><td>无</td>" not in html
+    assert "慢查询计数</th><td>2616</td>" in html
 
 
 def test_mysql_slow_counter_written_after_slow_sql_metric():
