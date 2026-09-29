@@ -7,7 +7,7 @@
 
 <section class="card">
   <h2>新建用户</h2>
-  <form method="post" action="/admin/users" class="form grid-form">
+  <form method="post" action="{{ (context_path or '') + '/admin/users' }}" class="form grid-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="field"><span>用户名</span><input name="username" required></label>
     <label class="field"><span>显示名（可选）</span><input name="display_name"></label>
@@ -36,17 +36,17 @@
         <td class="mono">{{ row.last_login_at or '—' }}</td>
         <td class="actions">
           {% if row.enabled %}
-          <form method="post" action="/admin/users/{{ row.id }}/disable" class="inline-form">
+          <form method="post" action="{{ (context_path or '') + '/admin/users/' ~ row.id ~ '/disable' }}" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button class="linklike" type="submit">停用</button>
           </form>
           {% else %}
-          <form method="post" action="/admin/users/{{ row.id }}/enable" class="inline-form">
+          <form method="post" action="{{ (context_path or '') + '/admin/users/' ~ row.id ~ '/enable' }}" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button class="linklike" type="submit">启用</button>
           </form>
           {% endif %}
-          <form method="post" action="/admin/users/{{ row.id }}/reset-password" class="inline-form">
+          <form method="post" action="{{ (context_path or '') + '/admin/users/' ~ row.id ~ '/reset-password' }}" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input name="password" type="password" placeholder="新密码" class="inline-input">
             <button class="linklike" type="submit">重置密码</button>
@@ -54,7 +54,7 @@
           {# ⚠️ 确认文案**不插值** ``row.username``：与 project_detail.html 同款的"把变量插进
              onsubmit 的 JS 字符串"模式（存储型 XSS 的温床）。今天 ``USERNAME_PATTERN`` 挡住
              引号所以不可利用，但用户名策略一放宽就复活；本行第一列已经显示用户名，够用了。 #}
-          <form method="post" action="/admin/users/{{ row.id }}/delete" class="inline-form"
+          <form method="post" action="{{ (context_path or '') + '/admin/users/' ~ row.id ~ '/delete' }}" class="inline-form"
                 onsubmit="return confirm('确定删除该用户？该用户的授权与会话会一并删除。');">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button class="linklike danger" type="submit">删除</button>

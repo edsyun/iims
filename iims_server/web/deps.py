@@ -39,6 +39,7 @@ __all__ = [
     "require_host_agent",
     "require_project",
     "client_ip",
+    "context_url",
 ]
 
 #: 会话 cookie 名（值是签名过的会话 id，**不含**用户信息）
@@ -53,6 +54,26 @@ class NotAuthenticated(Exception):
 
 class PasswordChangeRequired(Exception):
     """必须先改密码；异常处理器统一 303 到 /me。"""
+
+
+def context_url(request: Request, path: str) -> str:
+    """把**站内绝对路径**按部署的 ``context_path`` 补成带前缀的绝对路径。
+
+    全仓**唯一**一处拼 context path 的地方：``"/iims"`` + ``"/projects"`` → ``"/iims/projects"``。
+    所有 ``RedirectResponse`` 的目标、以及模板里要自己拼的站内 URL 都走它。
+
+    **返回值必须以 ``/`` 开头**：``Location`` 里给相对引用（如 ``iims/projects``）时，
+    浏览器按 RFC 7231 §7.1.2 以**当前请求 URI 的目录**为基准解析——在 ``/iims/`` 下它会被
+    解析成 ``/iims/iims/projects``，于是登录后、以及每次表单提交成功后的 303 全部落到 404。
+    早期版本在拼接后误加了 ``.lstrip("/")``，正是这个 bug（根路径部署时恰好看不出来，
+    因为那时不带前缀、也走不着这段拼接）。
+
+    ``context_path`` 为空（根路径部署）时**原样返回** ``path``，既有行为逐字不变。
+    """
+    prefix = getattr(request.app.state, "context_path", "") or ""
+    if not prefix:
+        return path
+    return prefix + (path if path.startswith("/") else "/" + path)
 
 
 def get_master_key(request: Request) -> bytes:
@@ -100,7 +121,12 @@ def get_current_user(
     # 角色既给能力判断用，也缓存给 get_roles 复用——membership 每请求**只查一次**
     request.state.roles = roles
     request.state.capabilities = rbac.capabilities_for(user, roles=roles)
-    if user.must_change_password and request.url.path not in ("/me", "/logout"):
+    # `must_change_password` 的**两个出口**自身不能被拦（否则用户被钉在改不了密码的循环里）。
+    # 用 context_url 而不是写死两份路径：context_path 为一个前缀或为空各写一份，很容易漏。
+    if user.must_change_password and request.url.path not in (
+        context_url(request, "/me"),
+        context_url(request, "/logout"),
+    ):
         raise PasswordChangeRequired("请先修改初始密码")
     return user
 

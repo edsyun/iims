@@ -8,7 +8,7 @@
 {# ---------- 第 1 步：上传 ---------- #}
 <section class="card">
   <h2>上传配置包</h2>
-  <form method="post" action="/projects/import" enctype="multipart/form-data" class="form">
+  <form method="post" action="{{ (context_path or '') + '/projects/import' }}" enctype="multipart/form-data" class="form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="field"><span>配置文件</span><input type="file" name="file" required></label>
     <label class="field">
@@ -39,7 +39,7 @@
   {% endif %}
   {# 整个预览表在**一个**表单里（表内只有 select，没有别的 form）⇒ 不产生嵌套表单；
      回归护栏：tests/test_server_web_nested_forms.py。 #}
-  <form method="post" action="/projects/import/{{ token }}" class="form">
+  <form method="post" action="{{ (context_path or '') + '/projects/import/' ~ token }}" class="form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <table class="table">
       <thead>
@@ -99,7 +99,7 @@
     {% endif %}
     <div class="actions">
       <button type="submit" class="btn primary">开始导入</button>
-      <a class="btn" href="/projects/import">重新上传</a>
+      <a class="btn" href="{{ (context_path or '') + '/projects/import' }}">重新上传</a>
     </div>
   </form>
   <p class="muted">

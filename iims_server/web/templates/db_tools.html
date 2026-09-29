@@ -4,7 +4,7 @@
 {% if error %}<p class="error">{{ error }}</p>{% endif %}
 
 {# ---------- 区块 1：选库 + 开关 + 开始对比 ---------- #}
-<form method="get" action="/projects/{{ project.slug }}/db-tools/compare" id="compare-form">
+<form method="get" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/db-tools/compare' }}" id="compare-form">
   <table class="form-table">
     <tr><th>基准库（源）</th>
       <td>
@@ -46,9 +46,9 @@
       </td>
     </tr>
   </table>
-  <button type="submit" formaction="/projects/{{ project.slug }}/db-tools">刷新库列表</button>
+  <button type="submit" formaction="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/db-tools' }}">刷新库列表</button>
   <button type="submit">开始对比</button>
-</form>
+  </form>
 
 {# 改实例时**就地**换掉同一行的库下拉（spec §7.1 的 `.../db-tools/databases` JSON 接口）；
    任何一步失败（网络/404/`ok=false`）都回退成整页 GET——也就是下面那个「刷新库列表」按钮，
@@ -63,7 +63,7 @@ function reloadDatabases(select) {
   if (!target) { return; }
   target.value = "";
   if (!select.value) { return; }
-  fetch('/projects/{{ project.slug }}/db-tools/databases?instance=' + encodeURIComponent(select.value),
+  fetch('{{ (context_path or "") + "/projects/" ~ project.slug ~ "/db-tools/databases?instance=" }}' + encodeURIComponent(select.value),
         {headers: {'Accept': 'application/json'}})
     .then(function (response) { return response.ok ? response.json() : null; })
     .then(function (data) {
@@ -148,7 +148,7 @@ function reloadDatabases(select) {
 <pre class="script-preview">{{ result.script }}</pre>
 
 {% if can_edit %}
-<form method="post" action="/projects/{{ project.slug }}/db-tools/scripts">
+<form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/db-tools/scripts' }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   {% for key, value in values.items() %}
   <input type="hidden" name="{{ key }}" value="{{ value }}">
@@ -168,7 +168,7 @@ function reloadDatabases(select) {
   <tr>
     <td>{{ item.name }}</td>
     <td>{{ item.size_kb }} KB</td>
-    <td><a href="/projects/{{ project.slug }}/db-tools/scripts/{{ item.name }}">下载</a></td>
+    <td><a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/db-tools/scripts/' ~ item.name }}">下载</a></td>
   </tr>
   {% endfor %}
 </table>

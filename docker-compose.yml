@@ -7,6 +7,7 @@ services:
     environment:
       IIMS_DATA_DIR: /var/lib/iims
       IIMS_SECRET_KEY_PATH: /etc/iims/secret.key
+      IIMS_CONTEXT_PATH: /iims
       TZ: Asia/Shanghai
       IIMS_COOKIE_SECURE: "0"
       IIMS_ADMIN_PASSWORD: ${IIMS_ADMIN_PASSWORD:-Fts#20260929}

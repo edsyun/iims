@@ -6,8 +6,8 @@
 <h1>采集主机指标</h1>
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
 {% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
-<p class="muted">项目：<a href="/projects/{{ project.slug }}">{{ project.name }}</a>
-  · <a href="/projects/{{ project.slug }}/monitoring">返回主机监控</a></p>
+<p class="muted">项目：<a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
+  · <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">返回主机监控</a></p>
 
 <section class="card">
   <h2>SSH 凭据</h2>
@@ -23,7 +23,7 @@
   </p>
   {% if not credential.configured or not credential.readable %}
   <p class="muted">
-    请先在<a href="/projects/{{ project.slug }}/monitoring">主机监控页</a>配置可读的 SSH 凭据，
+    请先在<a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">主机监控页</a>配置可读的 SSH 凭据，
     否则采集无法开始（这里不会带着空密码去连主机）。
   </p>
   {% endif %}
@@ -76,10 +76,10 @@
   {# 只列启用主机 ⇒ 少的那几台必须**说出来**，否则用户只会觉得"主机丢了" #}
   {% if skipped %}
   <p class="muted">{{ skipped }} 台已停用，已跳过（如需采集请先在
-    <a href="/projects/{{ project.slug }}/monitoring">主机监控</a>启用）。</p>
+    <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">主机监控</a>启用）。</p>
   {% endif %}
   {% if rows %}
-  <form method="post" action="/projects/{{ project.slug }}/monitoring/collect" class="form">
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/collect' }}" class="form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <table class="table">
       <thead>
@@ -111,7 +111,7 @@
     <button type="submit" class="btn primary">立即采集</button>
   </form>
   {% else %}
-  <p class="muted">还没有主机。<a href="/projects/{{ project.slug }}/monitoring">先去添加主机</a>。</p>
+  <p class="muted">还没有主机。<a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">先去添加主机</a>。</p>
   {% endif %}
 </section>
 {% endblock %}

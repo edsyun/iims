@@ -430,9 +430,10 @@ def preview_monitoring_report(
             # 格式与报告自己页脚的时间口径一致（`%Y-%m-%d %H:%M`）。
             ("生成时间", f"{datetime.now().astimezone():%Y-%m-%d %H:%M}"),
         ],
-        iframe_url=f"/projects/{project.slug}/monitoring/report?inline=1",
-        download_url=f"/projects/{project.slug}/monitoring/report",
-        back_url=f"/projects/{project.slug}/monitoring",
+        # 模板逐字使用，必须给完整路径（见 `routes_inspection.preview_archived_report` 同款说明）。
+        iframe_url=deps.context_url(request, f"/projects/{project.slug}/monitoring/report?inline=1"),
+        download_url=deps.context_url(request, f"/projects/{project.slug}/monitoring/report"),
+        back_url=deps.context_url(request, f"/projects/{project.slug}/monitoring"),
         note="预览对脚本做了安全限制；要看原始效果请下载后本地打开。",
     )
 
@@ -550,7 +551,7 @@ def preview_weekly_report(
         detail={"week": window.label, "hosts": len(report.hosts)},
         ip=deps.client_ip(request),
     )
-    download = f"/projects/{project.slug}/monitoring/weekly-report"
+    download = deps.context_url(request, f"/projects/{project.slug}/monitoring/weekly-report")
     if week:
         download = f"{download}?week={quote(week)}"
     return render(
@@ -561,6 +562,6 @@ def preview_weekly_report(
         meta=[("项目", project.name), ("报告周期", window.label), ("纳入主机", f"{len(report.hosts)} 台")],
         sheets=sheets,
         download_url=download,
-        back_url=f"/projects/{project.slug}/monitoring",
+        back_url=deps.context_url(request, f"/projects/{project.slug}/monitoring"),
         note="近似预览：不还原颜色、数字格式与换行；正式填报请下载 xlsx。",
     )

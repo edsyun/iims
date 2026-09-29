@@ -57,7 +57,9 @@ def start_http_inspection(
     run_id = executor.start_run(
         project_id, "http", user, conn=conn, ip=deps.client_ip(request),
     )
-    return RedirectResponse(f"/runs/{run_id}", status_code=303)
+    return RedirectResponse(
+        deps.context_url(request, f"/runs/{run_id}"), status_code=303
+    )
 
 
 @router.post("/projects/{project_id}/inspect/db", dependencies=_REQUIRE_RUN)
@@ -73,7 +75,9 @@ def start_db_inspection(
     run_id = executor.start_run(
         project_id, "db", user, conn=conn, ip=deps.client_ip(request),
     )
-    return RedirectResponse(f"/runs/{run_id}", status_code=303)
+    return RedirectResponse(
+        deps.context_url(request, f"/runs/{run_id}"), status_code=303
+    )
 
 
 # ---------- 停止 ----------
@@ -99,7 +103,9 @@ def stop_run(
         executor.request_stop(run_id, conn=conn, user=user, ip=deps.client_ip(request))
     except executor.RunNotStoppableError as exc:
         return PlainTextResponse(str(exc), status_code=409)
-    return RedirectResponse(f"/runs/{run_id}", status_code=303)
+    return RedirectResponse(
+        deps.context_url(request, f"/runs/{run_id}"), status_code=303
+    )
 
 
 # ---------- 历史报告（只读） ----------
@@ -257,9 +263,10 @@ def preview_archived_report(
             ("日期", date.strftime("%Y-%m-%d") if date is not None else "—"),
             ("大小", f"{max(1, round(target.stat().st_size / 1024))} KB"),
         ],
-        iframe_url=f"/projects/{project.slug}/reports/{encoded}?inline=1",
-        download_url=f"/projects/{project.slug}/reports/{encoded}",
-        back_url=f"/projects/{project.slug}/reports",
+        # 模板是逐字用的（`report_preview.html` 不拼前缀），所以这里必须给**完整**路径。
+        iframe_url=deps.context_url(request, f"/projects/{project.slug}/reports/{encoded}?inline=1"),
+        download_url=deps.context_url(request, f"/projects/{project.slug}/reports/{encoded}"),
+        back_url=deps.context_url(request, f"/projects/{project.slug}/reports"),
         note="预览对脚本做了安全限制；要看原始效果请下载后本地打开。",
     )
 
@@ -517,8 +524,9 @@ def preview_run_report(
             ("开始", row["started_at"]),
             ("完成", row["finished_at"] or "—"),
         ],
-        iframe_url=f"/runs/{run_id}/report?inline=1",
-        download_url=f"/runs/{run_id}/report",
-        back_url=f"/runs/{run_id}",
+        # 模板逐字使用，必须给完整路径（见 `preview_archived_report` 同款说明）。
+        iframe_url=deps.context_url(request, f"/runs/{run_id}/report?inline=1"),
+        download_url=deps.context_url(request, f"/runs/{run_id}/report"),
+        back_url=deps.context_url(request, f"/runs/{run_id}"),
         note="预览对脚本做了安全限制；要看原始效果请下载后本地打开。",
     )

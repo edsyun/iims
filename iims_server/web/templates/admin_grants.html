@@ -10,7 +10,7 @@
 
 <section class="card">
   <h2>新增 / 改授</h2>
-  <form method="post" action="/admin/grants" class="form grid-form">
+  <form method="post" action="{{ (context_path or '') + '/admin/grants' }}" class="form grid-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="field"><span>用户</span>
       {# 下拉**不含超管**（超管可见全部项目，给项目角色是冗余且误导）。
@@ -49,7 +49,7 @@
         <td class="mono" title="{{ grant.user_id }}">{{ names.get(grant.user_id, grant.user_id) }}</td>
         <td>{{ role_labels.get(grant.role_code, grant.role_code) }}</td>
         <td>
-          <form method="post" action="/admin/grants/{{ grant.user_id }}/revoke" class="inline-form">
+          <form method="post" action="{{ (context_path or '') + '/admin/grants/' ~ grant.user_id ~ '/revoke' }}" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="project_id" value="{{ grant.project_id }}">
             <button class="linklike danger" type="submit">收回</button>

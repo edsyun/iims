@@ -107,12 +107,23 @@ async def lifespan(app: FastAPI):
             scheduler.stop()
 
 
-def create_app(*, master_key: bytes, cookie_secure: bool = True) -> FastAPI:
+def create_app(
+    *,
+    master_key: bytes,
+    cookie_secure: bool = True,
+    context_path: str = "",
+) -> FastAPI:
     """构造应用。
 
     ``cookie_secure``：经 nginx https 暴露时必须为 True（默认）；测试与本地 http 调试传 False，
     否则浏览器/httpx 不会回传 Secure cookie，表现成"登录成功但仍未登录"。
+
+    ``context_path``：部署时的 context path（如 ``"/iims"``）。为空时保持现有行为（根路径
+    ``/``）；非空时所有路由前缀、静态文件挂载点、cookie path 都自动加上这个前缀。
     """
+    # 规范化：去掉尾部斜杠，确保首尾都有 /
+    if context_path:
+        context_path = ("/" + context_path.strip("/")).rstrip("/")
     app = FastAPI(
         title="IIMS 服务器版",
         docs_url=None,
@@ -122,6 +133,10 @@ def create_app(*, master_key: bytes, cookie_secure: bool = True) -> FastAPI:
     )
     app.state.master_key = master_key
     app.state.cookie_secure = cookie_secure
+    app.state.context_path = context_path
+    # 路由前缀就是 context_path 本身（上面已规范化成"以 / 开头、不带尾斜杠"；
+    # 空串 = 不加前缀，即过去的根路径行为）。FastAPI 的 prefix 恰好也是这个要求。
+    prefix = context_path
     # 用户读取留一个可替换点：测试要注入假用户时不必碰 SQL
     app.state.get_user = users_dao.get
     # 进程装配期一次把 core 的路径全局钉到服务端数据目录：core 的默认值是桌面端的
@@ -134,10 +149,11 @@ def create_app(*, master_key: bytes, cookie_secure: bool = True) -> FastAPI:
     # **第一次**未知用户登录约 2 倍慢（37.5ms vs 18.4ms），是用户名枚举的时序缺口。
     server_auth._dummy_record()
 
-    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
-    app.include_router(home_router)
-    app.include_router(auth_router)
-    app.include_router(admin_router)
+    # 静态文件挂载点跟着前缀走：根路径 = `/static`，`/iims` 部署 = `/iims/static`。
+    static_mount = (context_path or "") + "/static"
+    app.mount(static_mount, StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    # 所有业务路由通过 prefix 加上 context_path（空字符串时等价于无前缀）。
     # ⚠️ **注册顺序 = 匹配优先级**（Starlette 按注册顺序线性匹配第一条命中的路由）。
     # `routes_projects` 里有 `/projects/{project_id}` 这个**通配**路径，会吞掉任何
     # `/projects/<静态名>`。所以 `routes_bundle` 的 `/projects/import`（上传/预览/落库）
@@ -145,45 +161,52 @@ def create_app(*, master_key: bytes, cookie_secure: bool = True) -> FastAPI:
     # 详情页（超管也 404）。这条不是"注释约定"：Task 13 的 HTTP 用例（超管 GET
     # /projects/import 必须 200 且渲染导入表单）就是它的护栏；Task 16 还会用
     # `original_router` 下标再钉一遍。
-    app.include_router(bundle_router)
-    app.include_router(projects_router)
+    app.include_router(home_router, prefix=prefix)
+    app.include_router(auth_router, prefix=prefix)
+    app.include_router(admin_router, prefix=prefix)
+    app.include_router(bundle_router, prefix=prefix)
+    app.include_router(projects_router, prefix=prefix)
     # 检查项页面（`/projects/{project_id}/targets...`）：比 `/projects/{project_id}` 多一段，
     # 与它不冲突；放在 projects_router 之后只是保持"先项目后子资源"的阅读顺序。
-    app.include_router(targets_router)
+    app.include_router(targets_router, prefix=prefix)
     # 数据库实例页面（`/projects/{project_id}/instances...`）：同上，多一段、不冲突。
-    app.include_router(instances_router)
+    app.include_router(instances_router, prefix=prefix)
     # 主机监控（`/projects/{project_id}/monitoring*`）：HTML 页面 + 项目作用域的只读 JSON API
     # （`.../monitoring/api/...`），比 `/projects/{project_id}` 多一段，不冲突。
     # **注册顺序 = 匹配优先级**：按 pages → forms → reports 顺序 include。
     # 静态段路由（如 `/hosts/new`）必须在动态段 `/hosts/{ip}` 之前，而所有静态段
     # 都在 pages/forms 模块里、动态段都在 reports 模块里，所以这个顺序就保证
     # Starlette 线性首命中正确（见各模块 docstring）。
-    app.include_router(monitoring_pages_router)
-    app.include_router(monitoring_forms_router)
-    app.include_router(monitoring_reports_router)
+    app.include_router(monitoring_pages_router, prefix=prefix)
+    app.include_router(monitoring_forms_router, prefix=prefix)
+    app.include_router(monitoring_reports_router, prefix=prefix)
     # 巡检轮次（S3）：`/projects/{project_id}/inspect/*` 与 `/runs/*`。前者比
     # `/projects/{project_id}` 多一段、不冲突；后者是完全独立的前缀。放在最后只为保持
     # "先页面后轮次"的阅读顺序。
-    app.include_router(inspection_router)
+    app.include_router(inspection_router, prefix=prefix)
     # 数据库结构对比工具（只读）：`/projects/{project_id}/db-tools…` 比
     # `/projects/{project_id}` 多一段、不与任何通配冲突，注册顺序无关紧要。
-    app.include_router(db_tools_router)
+    app.include_router(db_tools_router, prefix=prefix)
     # 主机上报通道（`/api/agent/*`）：令牌鉴权的机器接口，与所有页面/会话路由互不干扰，
     # 所以注册顺序无关紧要（放在最后只为保持"先页面后机器接口"的阅读顺序）。
-    app.include_router(agent_router)
+    app.include_router(agent_router, prefix=prefix)
     # 慢 SQL 监控（S+）：`/projects/{project_id}/slow-sql...` 比
     # `/projects/{project_id}` 多一段，不与任何通配冲突。
-    app.include_router(slow_sql_router)
+    app.include_router(slow_sql_router, prefix=prefix)
 
     # ---------- 异常 → 响应（集中一处，避免每个路由都写一遍） ----------
 
+    def _redirect_to(request: Request, path: str) -> RedirectResponse:
+        """按 context_path 拼接目标路径（**必须**是绝对路径，见 ``deps.context_url``）。"""
+        return RedirectResponse(deps.context_url(request, path), status_code=303)
+
     @app.exception_handler(deps.NotAuthenticated)
     async def _not_authenticated(request: Request, exc: deps.NotAuthenticated):
-        return RedirectResponse("/login", status_code=303)
+        return _redirect_to(request, "/login")
 
     @app.exception_handler(deps.PasswordChangeRequired)
     async def _password_change_required(request: Request, exc: deps.PasswordChangeRequired):
-        return RedirectResponse("/me", status_code=303)
+        return _redirect_to(request, "/me")
 
     @app.exception_handler(PermissionError)
     async def _permission_error(request: Request, exc: PermissionError):

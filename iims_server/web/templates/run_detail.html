@@ -34,8 +34,8 @@
 <section class="card">
   <h2>报告</h2>
   <p>
-    <a class="btn primary" href="/runs/{{ run.id }}/report/preview" target="_blank" rel="noopener">预览本轮报告</a>
-    <a class="btn" href="/runs/{{ run.id }}/report">下载本轮报告（HTML）</a>
+    <a class="btn primary" href="{{ (context_path or '') + '/runs/' ~ run.id ~ '/report/preview' }}" target="_blank" rel="noopener">预览本轮报告</a>
+    <a class="btn" href="{{ (context_path or '') + '/runs/' ~ run.id ~ '/report' }}">下载本轮报告（HTML）</a>
   </p>
 </section>
 {% endif %}
@@ -43,7 +43,7 @@
 {% if can_stop %}
 <section class="card">
   <h2>停止</h2>
-  <form method="post" action="/runs/{{ run.id }}/stop"
+  <form method="post" action="{{ (context_path or '') + '/runs/' ~ run.id ~ '/stop' }}"
         onsubmit="return confirm('确定停止本轮巡检？停止后不会落盘报告。');">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit" class="btn">停止本轮</button>
@@ -55,7 +55,7 @@
 <script>
 // 轮询进度：3s 一次；状态一变就刷新整页（让模板渲染终态与报告链接）。
 (function () {
-  var url = "/runs/{{ run.id }}/status.json";
+  var url = "{{ (context_path or '') + '/runs/' ~ run.id ~ '/status.json' }}";
   function tick() {
     fetch(url, {credentials: "same-origin"})
       .then(function (r) { return r.json(); })

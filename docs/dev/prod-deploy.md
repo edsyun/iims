@@ -83,6 +83,7 @@ IIMS_AUTO_INIT=1
 # IIMS_DATA_DIR=/var/lib/iims
 # IIMS_SECRET_KEY_PATH=/etc/iims/secret.key
 # IIMS_COOKIE_SECURE=0   # 内网 HTTP 必须设 0
+# IIMS_CONTEXT_PATH=/iims  # 应用 context path（留空 = 根路径 /）
 ```
 
 > **安全提醒**：`.env` 文件已加入 `.gitignore`，**切勿提交到版本库**。
@@ -107,7 +108,7 @@ docker compose logs -f iims
 ```bash
 # 健康检查
 curl -s http://127.0.0.1:8642/healthz    # 期望: ok
-curl -s http://127.0.0.1:8642/readyz     # 期望: ok
+curl -s http://127.0.0.1:8642/iims/readyz     # 期望: ok
 
 # 容器内自检（8 项全过）
 docker compose exec iims python -m iims_server doctor
@@ -137,7 +138,10 @@ server {
     # 必须 > project_bundle.MAX_FILE_BYTES（20 MB）
     client_max_body_size 24m;
 
-    location / {
+    location /iims {
+        # ⚠️ **不能**带尾部斜杠写成 `proxy_pass http://127.0.0.1:8642/;`：那种写法会把匹配到的
+        # `/iims` 替换成 `/`，而上游应用的 context path 本身就是 `/iims`（`IIMS_CONTEXT_PATH`），
+        # 前缀被剥掉后 `/iims/login` 到上游变成 `/login`，直接 404。必须原样透传。
         proxy_pass http://127.0.0.1:8642;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -159,6 +163,8 @@ server {
 | 使用 `$proxy_add_x_forwarded_for` | 覆盖式赋值会丢失真实客户端 IP |
 | `client_max_body_size 24m` | 合法配置包最大 20 MB，nginx 需留余量 |
 | 容器不挂证书 / 不配 nginx | HTTPS 终止在公司公网 nginx |
+| `location` 的前缀与 `IIMS_CONTEXT_PATH` **必须一致** | 应用自己就带前缀（`/iims/login`）；反向代理再剥一次就直接 404 |
+| `proxy_pass` **不带**尾部斜杠 | 带斜杠 = nginx 替换掉 `/iims` 前缀，等于把应用的前缀剥掉 |
 
 ---
 
@@ -281,6 +287,7 @@ docker compose down -v               # ⚠️ 删卷（清掉 iims.db + secret.k
 | `IIMS_COOKIE_SECURE` | `"0"`（compose 已设） | 内网 HTTP 必须设 `0`，否则浏览器不传 Secure cookie |
 | `IIMS_DATA_DIR` | `/var/lib/iims` | 数据目录（db + 报告） |
 | `IIMS_SECRET_KEY_PATH` | `/etc/iims/secret.key` | 密钥文件路径 |
+| `IIMS_CONTEXT_PATH` | ``（空 = 根路径）` | 应用 context path，设为 `/iims` 后所有路由前缀、静态文件挂载点自动加上 `/iims` |
 | `TZ` | `Asia/Shanghai` | 容器时区 |
 
 ---

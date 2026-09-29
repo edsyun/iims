@@ -4,7 +4,7 @@
 {# ⚠️ `csrf_token` **必须显式当参数传进来**：`{% from "…" import … %}`（没有 `with context`）
    导入的宏**看不到调用方的上下文**——宏体里直接写 `{{ csrf_token }}` 会静默渲染成空串，
    表单提交时拿到 `{"detail":"表单已过期，请刷新页面重试"}`（实测踩到）。 #}
-{% macro inspect_card(kind, label, part_note, latest, run_parts, can_run, csrf_token) %}
+{% macro inspect_card(kind, label, part_note, latest, run_parts, can_run, csrf_token, context_path="") %}
 <section class="card">
   <h2>{{ label }}</h2>
   <p class="muted">{{ part_note }}</p>
@@ -19,7 +19,7 @@
     · 本轮共 {{ run_parts.http + run_parts.db }} 项
     {% if run_parts[kind] == 0 %}<span class="muted">（本轮没有{{ label }}部分）</span>{% endif %}
     {% if latest.report_path %}
-    · <a href="/runs/{{ latest.id }}/report/preview" target="_blank" rel="noopener">查看报告</a>
+    · <a href="{{ (context_path or '') + '/runs/' ~ latest.id ~ '/report/preview' }}" target="_blank" rel="noopener">查看报告</a>
     {% endif %}
   </p>
   {% else %}

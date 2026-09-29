@@ -11,7 +11,7 @@
 {% if 'manage_projects' in capabilities or 'edit_project' in capabilities %}
 <p class="actions">
   {% if 'manage_projects' in capabilities %}
-    <a class="btn" href="/projects/import">导入配置包…</a>
+    <a class="btn" href="{{ (context_path or '') + '/projects/import' }}">导入配置包…</a>
   {% endif %}
   {% if 'edit_project' in capabilities %}
     <a class="btn" href="javascript:void(0)" data-export-open="batch-export-modal">批量导出配置包…</a>
@@ -23,7 +23,7 @@
 {% if 'manage_projects' in capabilities %}
 <section class="card">
   <h2>新建项目</h2>
-  <form method="post" action="/projects" class="form grid-form">
+  <form method="post" action="{{ (context_path or '') + '/projects' }}" class="form grid-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="field"><span>项目名称</span><input name="name" required></label>
     <label class="field"><span>客户（可选）</span><input name="customer"></label>
@@ -48,7 +48,7 @@
     <tbody>
       {% for row in projects %}
       <tr>
-        <td><a href="/projects/{{ row.slug }}">{{ row.name }}</a></td>
+        <td><a href="{{ (context_path or '') + '/projects/' ~ row.slug }}">{{ row.name }}</a></td>
         <td class="mono">{{ row.slug }}</td>
         <td>{{ row.customer or '—' }}</td>
         <td>{{ row.role_label }}</td>
@@ -69,7 +69,7 @@
 {% if 'edit_project' in capabilities %}
 {{ export_modal(
      'batch-export-modal',
-     '/projects/export/bundle',
+     (context_path or '') + '/projects/export/bundle',
      '批量导出配置包',
      csrf_token,
      projects=projects,

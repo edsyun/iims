@@ -5,7 +5,7 @@
 <h1>主机监控</h1>
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
 {% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
-<p class="muted">项目：<a href="/projects/{{ project.slug }}">{{ project.name }}</a></p>
+<p class="muted">项目：<a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a></p>
 
 {% if row_errors %}
 <div class="alert error">
@@ -31,7 +31,7 @@
   {# 「对比全部主机」是**只读**页面（只需查看权限），所以放在 can_edit 之外：
      没有编辑权限的人同样该能看到"哪台最危险"。 #}
   <p style="margin-top: 12px;">
-    <a class="btn" href="/projects/{{ project.slug }}/monitoring/compare">对比全部主机</a>
+    <a class="btn" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/compare' }}">对比全部主机</a>
   </p>
 </section>
 
@@ -66,7 +66,7 @@
     {% endif %}
   </p>
   {% if can_edit %}
-  <form method="post" action="/projects/{{ project.slug }}/monitoring/credential" class="form grid-form">
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/credential' }}" class="form grid-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="field"><span>SSH 用户名</span>
       <input name="username" value="{{ credential.username }}" autocomplete="off" required></label>
@@ -129,7 +129,7 @@
           {% if can_edit %}<input type="checkbox" name="ip" value="{{ row.ip }}"
                  form="batch-form" aria-label="选择 {{ row.ip }}">{% endif %}
         </td>
-        <td class="mono host-ip"><a href="/projects/{{ project.slug }}/monitoring/hosts/{{ row.ip }}">{{ row.ip }}</a>
+        <td class="mono host-ip"><a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/' ~ row.ip }}">{{ row.ip }}</a>
           {# 本机凭据标记：仅当这台机器有**非空**的凭据覆盖时显示（`list_override_ips` 的语义）。 #}
           {% if row.has_override %}<span class="tag">本机凭据</span>{% endif %}</td>
         <td>{{ row.type }}</td>
@@ -156,13 +156,13 @@
         <td>
           {% if can_edit %}
           <div class="actions">
-            <a href="/projects/{{ project.slug }}/monitoring/hosts/{{ row.ip }}">详情</a>
-            <a href="/projects/{{ project.slug }}/monitoring/hosts/{{ row.ip }}/edit">编辑</a>
+            <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/' ~ row.ip }}">详情</a>
+            <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/' ~ row.ip ~ '/edit' }}">编辑</a>
             {# ⚠️ 确认文案**绝不插值**：主机 IP / 备注同样是不受信的自由文本；一旦插进
                onsubmit 的 JS 字符串实参位置，就是 Task 10 评审实测复现过的存储型 XSS
                （读走 CSRF token 外发 → 超管提权）。IP 在同行第一列照常显示，可读性不丢。
                回归护栏：test_no_template_interpolates_into_inline_js_strings。 #}
-            <form method="post" action="/projects/{{ project.slug }}/monitoring/hosts/{{ row.ip }}/delete"
+            <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/' ~ row.ip ~ '/delete' }}"
                   class="inline-form"
                   onsubmit="return confirm('确定删除该主机？它的全部历史指标会一并删除，且不可恢复。');">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -180,7 +180,7 @@
      外层再套一个就是**嵌套表单**，HTML5 的 form element pointer 规则会让**第一行**删除
      按钮的 form owner 变成批量表单（真 Chromium 实测：点第一行「删除」POST 到 /batch
      且不弹确认框）。回归护栏：tests/test_server_web_nested_forms.py::test_no_page_nests_forms。 #}
-  <form id="batch-form" method="post" action="/projects/{{ project.slug }}/monitoring/hosts/batch">
+  <form id="batch-form" method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/batch' }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     {# ⚠️ 这里**刻意没有** <input name="op">：op 由下面三个 submit 按钮各自携带。
        若再留一个写死 op=delete 的隐藏域，"启用所选"会同时送出 op=delete 与 op=enable，
@@ -204,10 +204,10 @@
   {% endif %}
   {% if can_edit %}
   <p style="margin-top: 12px;">
-    <a class="btn primary" href="/projects/{{ project.slug }}/monitoring/hosts/new">新增主机</a>
-    <a class="btn" href="/projects/{{ project.slug }}/monitoring/collect">立即采集</a>
-    <a class="btn primary" href="/projects/{{ project.slug }}/monitoring/report/preview" target="_blank" rel="noopener">预览报告</a>
-    <a class="btn" href="/projects/{{ project.slug }}/monitoring/report">下载报告</a>
+    <a class="btn primary" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/new' }}">新增主机</a>
+    <a class="btn" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/collect' }}">立即采集</a>
+    <a class="btn primary" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/report/preview' }}" target="_blank" rel="noopener">预览报告</a>
+    <a class="btn" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/report' }}">下载报告</a>
   </p>
   {% endif %}
 </section>
@@ -219,14 +219,14 @@
     本周异常汇总与结论、逐台巡检明细、风险预判与建议、本周处置跟踪。
     要导别的周，选一个<b>该周内</b>的日期即可（留空 = 上一个完整自然周）。
   </p>
-  <form method="get" action="/projects/{{ project.slug }}/monitoring/weekly-report" class="actions">
+  <form method="get" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/weekly-report' }}" class="actions">
     <label class="field"><span>报告周期（留空 = 上一个完整自然周）</span>
       <input type="date" name="week" value=""></label>
     <button type="submit" class="btn primary"
-            formaction="/projects/{{ project.slug }}/monitoring/weekly-report/preview"
+            formaction="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/weekly-report/preview' }}"
             formtarget="_blank">预览周报</button>
     <button type="submit" class="btn"
-            formaction="/projects/{{ project.slug }}/monitoring/weekly-report"
+            formaction="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/weekly-report' }}"
             formtarget="_self">下载 Excel</button>
   </form>
 </section>
@@ -238,7 +238,7 @@
     格式：<span class="mono">ip,type,environment,notes</span>（UTF-8；4 列中环境与备注可省略）。
     首行表头、<span class="mono">#</span> 注释行与空行会被跳过。同一 IP 已存在时<b>更新</b>它。
   </p>
-  <form method="post" action="/projects/{{ project.slug }}/monitoring/hosts/import"
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/import' }}"
         enctype="multipart/form-data" class="form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="field"><span>CSV 文件</span><input type="file" name="file" accept=".csv,text/csv" required></label>

@@ -349,5 +349,5 @@ def create_host(
         detail={"ip": fields["ip"], "type": fields["type"], "environment": fields["environment"]},
         ip=deps.client_ip(request),
     )
-    return _redirect(f"{_monitoring_of(project_id)}/hosts/{quote(fields['ip'])}")
+    return _redirect(request, f"{_monitoring_of(project_id)}/hosts/{quote(fields['ip'])}")
 

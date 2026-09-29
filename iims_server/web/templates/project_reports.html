@@ -3,9 +3,9 @@
 {% block content %}
 <h1>历史报告</h1>
 <p class="muted">
-  项目：<a href="/projects/{{ project.slug }}">{{ project.name }}</a> ·
-  <a href="/projects/{{ project.slug }}/targets">HTTP 检查项</a> ·
-  <a href="/projects/{{ project.slug }}/monitoring">主机监控</a>
+  项目：<a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a> ·
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/targets' }}">HTTP 检查项</a> ·
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">主机监控</a>
 </p>
 
 <section class="card">
@@ -27,8 +27,8 @@
         <td class="mono">{{ report.name }}</td>
         <td class="muted">{{ report.size_kb }} KB</td>
         <td>
-          <a href="/projects/{{ project.slug }}/reports/{{ report.name | urlencode }}/preview" target="_blank" rel="noopener">预览</a>
-          · <a href="/projects/{{ project.slug }}/reports/{{ report.name | urlencode }}">下载</a>
+          <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/reports/' ~ (report.name | urlencode) ~ '/preview' }}" target="_blank" rel="noopener">预览</a>
+          · <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/reports/' ~ (report.name | urlencode) }}">下载</a>
         </td>
       </tr>
       {% endfor %}

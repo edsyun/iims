@@ -144,7 +144,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 两个 action：`generate` / `revoke`），与主机级凭据覆盖同形——它**在项目作用域下**、走 `csrf`、
 权限 `EDIT_PROJECT`；`generate` **当场 200 渲染**（不 303：重定向会丢明文令牌）。
 
-## 4. 四条跨切约定
+## 4. 五条跨切约定
 
 1. **检查项以表为唯一权威**：服务端**不写也不读**每个项目的 `targets.json` / `db_instances.json`
    （SQLite 的 `http_target` / `db_instance` 表才是权威；导入也不落那两个文件）。看到桌面端
@@ -167,3 +167,14 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
    令牌只从 `Authorization: Bearer` 取（**绝不放 URL**，否则会写进 nginx access log），
    且令牌与上报正文**都不进日志、不进审计**（审计只记 `generate_host_agent_token` /
    `revoke_host_agent_token` 这两个动作与 ip）。
+5. **context path 只有 `deps.context_url(request, path)` 一处拼接**：部署在 `/iims` 下时
+   （`IIMS_CONTEXT_PATH`），路由前缀与静态挂载点由 `create_app` 加，**站内 URL 的拼接一律走这个
+   函数**——所有 `RedirectResponse` 的目标、模板里要自己拼的预览/下载链接都算。两条硬约束：
+   返回的必须是**绝对路径**（以 `/` 开头），且 `context_path` 为空时**原样返回**（根路径部署
+   行为逐字不变）。⚠️ 拼接后**绝不能** `.lstrip("/")`：那样 `Location` 变成相对引用
+   （`iims/login`），浏览器按 RFC 7231 §7.1.2 以当前请求的目录为基准解析，在 `/iims/` 下会变成
+   `/iims/iims/login`，于是登录后与每次表单提交成功后全部 404；而根路径部署下压根走不着这段
+   拼接，测试全绿也发现不了。守卫：`tests/test_server_web_asgi.py::
+   test_context_path_redirect_locations_are_absolute`（断言 `Location` 字面值）与
+   `test_context_url_keeps_leading_slash`（取值表）。nginx 侧同款坑见
+   [`server-ops.md`](server-ops.md) §7.4：`proxy_pass` 带尾部斜杠会把应用的前缀再剥一次。

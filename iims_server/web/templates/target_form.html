@@ -4,13 +4,13 @@
 <h1>{% if mode == 'create' %}新建检查项{% else %}编辑检查项{% endif %}</h1>
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
 <p class="muted">
-  项目：<a href="/projects/{{ project.slug }}">{{ project.name }}</a> ·
-  <a href="/projects/{{ project.slug }}/targets">返回检查项列表</a>
+  项目：<a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a> ·
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/targets' }}">返回检查项列表</a>
 </p>
 
 <section class="card">
   <form method="post"
-        action="{% if mode == 'create' %}/projects/{{ project.slug }}/targets{% else %}/projects/{{ project.slug }}/targets/{{ target.id }}/edit{% endif %}"
+        action="{% if mode == 'create' %}{{ (context_path or '') + '/projects/' ~ project.slug ~ '/targets' }}{% else %}{{ (context_path or '') + '/projects/' ~ project.slug ~ '/targets/' ~ target.id ~ '/edit' }}{% endif %}"
         class="form grid-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="field"><span>名称（建议「系统名-应用名」）</span>

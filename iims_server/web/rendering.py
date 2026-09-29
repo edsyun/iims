@@ -55,8 +55,13 @@ templates.env.filters["format_millis"] = format_millis
 
 
 def render(request: Request, name: str, **context: Any):
-    """渲染模板：自动补上 user / csrf_token / capabilities（调用方显式传的优先）。"""
+    """渲染模板：自动补上 user / csrf_token / capabilities（调用方显式传的优先）。
+
+    额外注入 ``context_path``（来自 ``request.app.state.context_path``），模板里用
+    ``{{ context_path }}`` 读取，用于拼接所有硬编码的站内链接。
+    """
     context.setdefault("user", getattr(request.state, "user", None))
     context.setdefault("csrf_token", getattr(request.state, "csrf_token", ""))
     context.setdefault("capabilities", getattr(request.state, "capabilities", frozenset()))
+    context.setdefault("context_path", getattr(request.app.state, "context_path", ""))
     return templates.TemplateResponse(request, name, context)

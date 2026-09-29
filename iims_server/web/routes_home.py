@@ -177,7 +177,9 @@ def change_password(
         ip=deps.client_ip(request),
     )
 
-    response = RedirectResponse("/me?changed=1", status_code=303)
+    response = RedirectResponse(
+        deps.context_url(request, "/me?changed=1"), status_code=303
+    )
     response.set_cookie(
         deps.SESSION_COOKIE,
         server_auth.sign_session_id(fresh.id, request.app.state.master_key),
@@ -185,7 +187,7 @@ def change_password(
         httponly=True,
         samesite="lax",
         secure=bool(request.app.state.cookie_secure),
-        path="/",
+        path=request.app.state.context_path or "/",
     )
     return response
 

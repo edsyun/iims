@@ -125,6 +125,7 @@ uvicorn **只能单 worker**，因为：
 | `IIMS_DATA_DIR` | `/var/lib/iims` | 数据目录（db + 报告） |
 | `IIMS_SECRET_KEY_PATH` | `/etc/iims/secret.key` | 加密密钥路径 |
 | `IIMS_COOKIE_SECURE` | `"1"` | 内网 HTTP 设 `"0"`，否则 Secure cookie 不回传 |
+| `IIMS_CONTEXT_PATH` | ``（空 = 根路径）` | 应用 context path（compose 里设 `/iims`）；路由前缀、静态挂载点与 cookie `Path` 都跟着它走 |
 | `IIMS_ADMIN_USERNAME` | `"admin"` | 首次 init 的超管用户名 |
 | `IIMS_ADMIN_PASSWORD` | — | 首次 init 的管理员口令（**从环境变量或 TTY 取，不进 compose 文件**） |
 | `IIMS_AUTO_INIT` | `"1"` | 首次启动自动 init；之后改 `"0"` 避免每次重启重跑 |
@@ -139,7 +140,11 @@ uvicorn **只能单 worker**，因为：
 
 ### 7.4 公司 nginx 契约（最小配置片段）
 
-公司公网 nginx 必须与 iims **同机部署**（对端是 `127.0.0.1`，`client_ip()` 才认）：
+公司公网 nginx 必须与 iims **同机部署**（对端是 `127.0.0.1`，`client_ip()` 才认）。
+
+下例假设应用跑在 **context path `/iims`** 下（compose 里的 `IIMS_CONTEXT_PATH: /iims`，全站
+路由与静态资源都在 `/iims/...`）。根路径部署（`IIMS_CONTEXT_PATH` 留空）时把 `location` 改回
+`/` 即可，其余不变。
 
 ```nginx
 server {
@@ -151,7 +156,9 @@ server {
 
     client_max_body_size 24m;
 
-    location / {
+    location /iims {
+        # ⚠️ **不带**尾部斜杠：`proxy_pass …/;` 会把匹配到的 `/iims` 替换成 `/`，
+        # 而上游应用自己就带 `/iims` 前缀（`IIMS_CONTEXT_PATH`），再剥一次就 404。
         proxy_pass http://127.0.0.1:8642;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -168,6 +175,9 @@ server {
 - `client_max_body_size 24m` 必须大于 `project_bundle.MAX_FILE_BYTES`（20 MB）。
 - **追加**而非覆盖 `X-Forwarded-For`；`client_ip()` 才拿得到真实客户端。
 - 公司 nginx 必须与 iims **同机部署**（compose ports 显式 `127.0.0.1:8642:8642` 强制仅回环暴露）。
+- `location` 前缀必须与 `IIMS_CONTEXT_PATH` **一致**，且 `proxy_pass` **不带**尾部斜杠——
+  两者都由应用自己处理前缀，中间任何一处"顺手剥掉"都会让全站 404。
+  `/healthz`、`/readyz` **刻意留在根路径**（供容器 healthcheck 直连回环用），不经 nginx 暴露。
 
 ### 7.5 不要做的事
 
