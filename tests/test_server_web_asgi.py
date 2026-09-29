@@ -462,3 +462,45 @@ def test_context_path_no_internal_url_is_missing_the_prefix(monkeypatch, tmp_pat
             + "\n  ".join(offenders)
         )
 
+
+
+def test_context_path_sweeps_legacy_root_path_cookies(monkeypatch, tmp_path):
+    """**老浏览器自愈**：`cdbfc5f` 之前写下的 ``Path=/`` 旧 cookie 必须被顺手清掉。
+
+    不清的后果就是"本地起来后登录一直跳回登录页"：``/iims/...`` 的请求会同时带新旧两个
+    同名 cookie，服务端解析到的是**旧的那个** ⇒ 登录 POST 即使成功（303），下一个请求也认不出
+    会话、又被弹回登录页；CSRF 那一份取错还会先吃一个 400。重复登录多少次都没用，
+    ``logout`` 按新 path 删也删不到它 —— 只能手清浏览器 cookie 才恢复。
+
+    这条用例**真的把旧 cookie 放回去**（挂在 ``Path=/`` 上，与真实浏览器一致），
+    所以它同时钉住"400"与"303 回环"两个症状。
+    """
+    from fastapi.testclient import TestClient
+
+    app = _context_app(tmp_path, monkeypatch, "/iims")
+    _seed_context_world(app)
+
+    with TestClient(app) as client:
+        # 模拟"改动前就在用的那个浏览器"：会话与 CSRF 两个 cookie 都挂在 Path=/ 上。
+        # `domain` 必须与 TestClient 的基址（testserver）一致：`http.cookiejar` 按
+        # (domain, path, name) 三元组匹配删除，domain 对不上时服务端发的删除头就落不到它身上。
+        client.cookies.set("iims_session", "LEGACY_ROOT_PATH", domain="testserver", path="/")
+        client.cookies.set("iims_csrf", "LEGACY_ROOT_PATH", domain="testserver", path="/")
+
+        # 登录页这一次就该把旧 path 的那两个删掉（响应头是可断言的契约）
+        page = client.get("/iims/login")
+        deleted = {
+            header.split("=", 1)[0]
+            for header in page.headers.get_list("set-cookie")
+            if "Max-Age=0" in header and "Path=/;" in header
+        }
+        assert deleted == {"iims_session", "iims_csrf"}, (
+            f"登录页没有清掉历史 Path=/ 的 cookie，实际只发了：{deleted}"
+        )
+
+        # 旧的那份被清掉之后，登录必须真的能进去（不清的话这里先 400：CSRF cookie 取到旧的）
+        _login_as_root(client)
+        # 不再被弹回登录页（旧 cookie 还在的话这里是 303）。
+        # ⚠️ 必须 `follow_redirects=False`：默认会跟着 303 跳到登录页，而登录页本身也是 200，
+        # 断言就恒真了 —— 这条用例第一版正是在这里空跑。
+        assert client.get("/iims/", follow_redirects=False).status_code == 200
