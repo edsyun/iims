@@ -26,14 +26,17 @@ scope、``delete`` 只做项目级可见性，一个项目管理员若只挂在 
 
 from __future__ import annotations
 
+import json
 import sqlite3
+import time
 
 from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
+from iims.core import project_bundle as core_bundle
 from iims.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_verdict
 
-from .. import rbac, secretstore
+from .. import bundle_export, rbac, secretstore
 from ..dao import audit as audit_dao
 from ..dao import host_agent as agent_dao
 from ..dao import host_monitor as host_dao
@@ -116,6 +119,7 @@ def _project_row(request: Request, conn: sqlite3.Connection, scope: Scope, proje
         "role_label": role_label,
         "targets": targets_dao.count_for_project(scope, conn, project.slug),
         "instances": instances_dao.count_for_project(scope, conn, project.slug),
+        "hosts": host_dao.count_for_project(scope, conn, project.slug),
         "enabled": project.enabled,
     }
 
@@ -668,3 +672,283 @@ def delete_project(
         ip=deps.client_ip(request),
     )
     return _redirect("/projects")
+
+
+# ---------- 导出：配置包（单项目 / 批量） ----------
+#
+# 两条路由都**不落盘**：信封在内存里生成后直接作为 JSON 响应体交给浏览器下载。
+# `core_bundle.seal_envelope()` 是"内存出包"的唯一公开入口（信封里的 `contains_secrets`
+# 由它按 payload 实际内容判定，不在路由里重写一份判断）。
+
+
+def _wants_json(request: Request) -> bool:
+    """请求是否来自导出模态框（`fetch`，带 `X-Requested-With`）。"""
+    return request.headers.get("x-requested-with", "").strip().lower() == "xmlhttprequest"
+
+
+def _export_error(request: Request, message: str, *, fallback):
+    """导出失败：模态框（XHR）回 **JSON**，普通表单回**重渲染的 HTML 页**。
+
+    为什么必须分两种形状：模态框用 `fetch` 提交，只能靠响应形状判成败，而 FastAPI 对
+    `HTTPException`（如 CSRF 400，见 `deps.check_csrf`）回的**也是 JSON**——与成功响应
+    同类型、不同形状。前端只按 Content-Type 判断就会把失败当成功（症状：下载一个名为
+    `undefined` 的文件，且用户看不到任何错误）。所以对 XHR 请求我们**自己**回一个带
+    `error` 字段的 JSON，让"失败"在结构上可判别。
+
+    `fallback(message)` 负责非 XHR 的 HTML 重渲染——"校验失败 → 200 重渲染"是既有口径，
+    有既有用例钉着，不在这里改。
+    """
+    if _wants_json(request):
+        return JSONResponse({"error": message}, status_code=400)
+    return fallback(message)
+
+
+def _export_item_count(scope: Scope, conn: sqlite3.Connection, slug: str) -> int:
+    """一个项目的导出条目数：HTTP 检查项 + 数据库实例 + 主机资产。
+
+    与 ``core_bundle.BundleProject.item_count()`` **同口径**（含主机）：审计里的
+    ``item_count`` 必须和包自己的计数一致，否则"导出了多少条"在两处各说各话。
+    """
+    return (
+        targets_dao.count_for_project(scope, conn, slug)
+        + instances_dao.count_for_project(scope, conn, slug)
+        + host_dao.count_for_project(scope, conn, slug)
+    )
+
+
+@router.post("/projects/{project_id}/export/bundle", dependencies=_REQUIRE_EDIT)
+def export_project_bundle(
+    request: Request,
+    project_id: str,
+    passphrase: str = Form(""),
+    include_secrets: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """导出项目配置为加密配置包（浏览器下载，不落盘）。
+
+    权限：``EDIT_PROJECT``（项目级）。
+    返回 JSON：``{ "data": envelope_json, "filename": "slug_YYYYMMDD-HHMMSS.iims.json",
+    "project_count": 1 }``。写入审计记录。
+
+    实现要点：
+    - 口令必须非空（与 ``core.export_bundle`` 一致）：普通表单 200 重渲染 + 中文错误，
+      模态框（XHR）则回 400 + ``{"error": ...}``（见 :func:`_export_error`）；
+    - 信封的 ``contains_secrets`` 由 ``core_bundle.seal_envelope`` 按 payload 实际内容判定，
+      不受表单勾选状态影响。
+    """
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    def _detail_error(message: str):
+        return _detail_page(request, conn, scope, project, error=message)
+
+    if not passphrase.strip():
+        return _export_error(
+            request, "导出配置包必须设置口令", fallback=_detail_error
+        )
+
+    include_secrets_flag = _checked(include_secrets)
+    # 数据源是 SQLite 表（DAO），不是磁盘的 targets.json / db_instances.json / share.json。
+    # 用 ``core_bundle.build_payload`` 会在服务端静默导出空包（磁盘文件不存在），所以走
+    # ``bundle_export`` 的表口径版本。两者的 payload 形态逐字段对齐（见
+    # ``iims_server/bundle_export.py`` 的 docstring）。
+    #
+    # 若用户请求包含凭据而密钥不可读，**直接报错**：再让 ``build_payload`` 静默把 password /
+    # webhook 字段都吃掉，审计上写着"包含凭据"但实际为空，是把加密失败伪装成用户没设置。
+    # ``include_secrets=False`` 时不读密钥（adapter 也不解密）。
+    # 密钥**按调用时**读文件，与 `_webhook_state` 同一条约定（`app.state.master_key` 是
+    # 启动期快照，密钥轮换后就与磁盘脱钩）。
+    master_key = secretstore.load_master_key() if include_secrets_flag else b""
+    if include_secrets_flag and master_key is None:
+        return _export_error(
+            request,
+            "密钥不可读（IIMS_SECRET_KEY_PATH 指向的密钥文件缺失或损坏），"
+            "无法导出包含凭据的配置包",
+            fallback=_detail_error,
+        )
+    payload = bundle_export.build_payload(
+        [project], conn, scope, master_key=master_key, include_secrets=include_secrets_flag,
+    )
+    envelope = core_bundle.seal_envelope(payload, passphrase)
+
+    audit_dao.record(
+        conn,
+        action="export_bundle",
+        user_id=user.id,
+        object_type="project",
+        object_id=project_id,
+        project_id=project_id,
+        detail={
+            "include_secrets": include_secrets_flag,
+            "project_count": 1,
+            # 条目数 = HTTP 检查项 + 数据库实例 + 主机资产，与包的 `item_count()` 同口径
+            "item_count": _export_item_count(scope, conn, project_id),
+            # 与批量路由**同一个键集合**（单项目就是一个元素的列表）：同一个 action 的
+            # detail 形状只在**一处**定义，审计键表守卫才有意义。
+            "slugs": [project_id],
+        },
+        ip=deps.client_ip(request),
+    )
+
+    return JSONResponse({
+        "data": json.dumps(envelope, ensure_ascii=False),
+        "filename": f"{project_id}_{time.strftime('%Y%m%d-%H%M%S')}.iims.json",
+        "project_count": 1,
+    })
+
+
+# ---------- 导出：批量多项目配置包 ----------
+
+
+@router.post("/projects/export/bundle")
+def export_multiple_bundles(
+    request: Request,
+    slugs: str = Form(""),  # 逗号分隔的项目 slug 列表
+    passphrase: str = Form(""),
+    include_secrets: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """批量导出多个项目配置为加密配置包（浏览器下载，不落盘）。
+
+    权限：``EDIT_PROJECT``（每个导出的项目都要校验）。
+    返回 JSON：``{ "data": envelope_json, "filename": "batch_YYYYMMDD-HHMMSS.iims.json",
+    "project_count": N, "projects": [{"slug", "name"}] }``——回带**实际导出**的项目清单，
+    让页面能对"勾了 3 个、只导出 1 个"（其余无编辑权限）如实说明，而不是让用户以为都导出了。
+
+    **路由级门外检查**（先于业务校验）：调用方**完全没有** ``EDIT_PROJECT`` 能力 ⇒ 整体
+    **404**（与"无项目级能力且已登录半边"那条 404 口径一致；见
+    ``test_every_project_scoped_write_route_is_404_for_an_outsider``）。**不**挂
+    ``_REQUIRE_EDIT``：``deps.require_project`` 只从路径参数取 ``project_id``，本路由没有
+    ``{project_id}``，硬挂会 500（``RuntimeError``，参见 ``deps.py`` 第 247-250 行的响亮失败）。
+
+    单个 slug 的过滤（"无权限 / 不存在的项目静默跳过、不报存在性 oracle"）落在循环里 ——
+    与 ``export_project_bundle`` 的隐式 404 是同一原则：不让旁观者从响应差异里反推出
+    "哪些 slug 存在但我没权限"。
+    """
+    deps.check_csrf(request, csrf_token)
+
+    # 解析 slugs：**去重且保序**。手写的 POST 可以带一堆重复 slug（"p, p, p, …"），不去重
+    # 就会把同一个项目重复放进 payload——既白跑若干轮 DAO 查询、又让包内条目数虚高，
+    # 而且能让服务端产出一个**自己都读不回来**的包（见下面的上限校验）。
+    slug_list = list(dict.fromkeys(s.strip() for s in slugs.split(",") if s.strip()))
+
+    # 门外：当前用户**完全没有** ``EDIT_PROJECT`` 能力 ⇒ 404。
+    # 与单项目 export 的 ``_REQUIRE_EDIT`` 同口径（已登录半边越权一律 404）；区别在于
+    # 单项目从路径参数取 slug，这里用能力集合（请求级缓存，``request.state.capabilities``）。
+    #
+    # 为什么用"全局能力"而不是"任何已提交 slug 都有 EDIT_PROJECT"：
+    # - viewer 在 ``proj`` 上有 ``viewer`` 角色（``can(EDIT_PROJECT, proj)`` 返回 False），
+    #   但 ``proj`` 在用户的 ``roles`` 里 —— 按 slug 判断会让这种情况误判为"已授权"。
+    # - alice（project_admin 角色 → 有 EDIT_PROJECT）即使提交**全部不存在**的 slug，也应
+    #   该走业务校验（→ 200 重渲染 + "没有可导出的项目"），而不是被门外 404 误杀。
+    _caps = _capabilities(request)
+    if rbac.Capability.EDIT_PROJECT not in _caps:
+        return _not_found(request)
+
+    roles = _roles(request)
+
+    def _list_error(message: str):
+        return _list_page(request, conn, scope, error=message)
+
+    # 1. 空口令 → 中文错误（普通表单重渲染列表页；模态框回 JSON）
+    if not passphrase.strip():
+        return _export_error(request, "导出配置包必须设置口令", fallback=_list_error)
+
+    # 2. 空 slugs → 中文错误
+    if not slug_list:
+        return _export_error(request, "请选择要导出的项目", fallback=_list_error)
+
+    # 3. 数量上限：与**导入端**同一个数字（``core_bundle.MAX_PROJECTS``）。导出侧不设限的话，
+    #    可以产出一个自己都读不回来的包（``read_bundle`` 会抛"超过上限"）——那正是"看起来
+    #    成功的备份"这类最坏的失败：用户以为备份好了，恢复时才发现不可用。
+    if len(slug_list) > core_bundle.MAX_PROJECTS:
+        return _export_error(
+            request,
+            f"一次最多导出 {core_bundle.MAX_PROJECTS} 个项目"
+            f"（已选 {len(slug_list)} 个），请分批导出",
+            fallback=_list_error,
+        )
+
+    # 4. 含密码但密钥不可读 → 拒绝（与单项目导出同口径，避免把"密钥坏了"伪装成"用户没设"）。
+    #    密钥**按调用时**读文件（``secretstore.load_master_key()``），与单项目导出和
+    #    ``_webhook_state`` 同一条约定：``app.state.master_key`` 是进程启动时的快照，
+    #    密钥轮换 / 删除后它会与磁盘脱钩，于是"解不开"被伪装成"用户没设密码"。
+    include_secrets_flag = _checked(include_secrets)
+    master_key = secretstore.load_master_key() if include_secrets_flag else None
+    if include_secrets_flag and master_key is None:
+        return _export_error(
+            request,
+            "密钥不可读（IIMS_SECRET_KEY_PATH 指向的密钥文件缺失或损坏），"
+            "无法导出包含凭据的配置包",
+            fallback=_list_error,
+        )
+
+    # 5. 校验每个项目的权限（只导出用户有 EDIT_PROJECT 权限的项目）
+    selected_projects = []
+    for slug in slug_list:
+        try:
+            project = projects_dao.get(scope, conn, slug)
+        except PermissionError:
+            # scope.require() 对无权项目抛 PermissionError（路由层统一转 404）；
+            # 批量导出需要"静默跳过"，所以在此捕获并当不存在处理。
+            continue
+        if project is None:
+            continue  # 跳过不存在的（不报错，避免存在性 oracle）
+        if not rbac.can(
+            request.state.user,
+            rbac.Capability.EDIT_PROJECT,
+            project_id=slug,
+            roles=roles,
+        ):
+            continue  # 跳过无权限的（不报错，避免泄露哪些项目存在但无权）
+        selected_projects.append(project)
+
+    if not selected_projects:
+        return _export_error(
+            request, "没有可导出的项目（无编辑权限或项目不存在）", fallback=_list_error
+        )
+
+    # 6. 组装 payload（从 SQLite 读，与单项目同源）
+    payload = bundle_export.build_payload(
+        selected_projects, conn, scope,
+        master_key=master_key or b"",
+        include_secrets=include_secrets_flag,
+    )
+    envelope = core_bundle.seal_envelope(payload, passphrase)
+
+    # 7. 审计
+    total_items = sum(
+        _export_item_count(scope, conn, project.slug)
+        for project in selected_projects
+    )
+    audit_dao.record(
+        conn,
+        action="export_bundle",
+        user_id=user.id,
+        object_type="project",
+        object_id="",  # 批量导出，无单一对象
+        project_id="",  # 批量导出，无单一项目
+        detail={
+            "include_secrets": include_secrets_flag,
+            "project_count": len(selected_projects),
+            "item_count": total_items,
+            "slugs": [p.slug for p in selected_projects],
+        },
+        ip=deps.client_ip(request),
+    )
+
+    # 8. 返回 JSON（回带实际导出的项目清单，见 docstring）
+    return JSONResponse({
+        "data": json.dumps(envelope, ensure_ascii=False),
+        "filename": f"batch_{time.strftime('%Y%m%d-%H%M%S')}.iims.json",
+        "project_count": len(selected_projects),
+        "projects": [{"slug": p.slug, "name": p.name} for p in selected_projects],
+    })

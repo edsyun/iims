@@ -545,7 +545,7 @@ def test_import_report_summary(bundle_env, tmp_path):
     report = pb.import_bundle(bundle)
 
     text = report.summary()
-    assert "新建 1 个项目" in text and "1 条检查项" in text
+    assert "新建 1 个项目" in text and "1 条配置项" in text
 
 
 def test_import_rejects_unknown_mode(bundle_env, tmp_path):
@@ -612,3 +612,95 @@ def test_export_then_import_roundtrip_of_initialized_projects(bundle_env, tmp_pa
     counts = [projects.count_project_items(p.slug)[0] for p in report.created]
     assert sorted(counts) == [8, 19, 19]
     assert sum(counts) == 46
+
+
+# ---------- 主机清单的**存在性**语义（presence，不是"空不空"） ----------
+#
+# `host_assets` 键缺失与"显式空列表"是**两件不同的事**：
+#   缺失 = 导出端不管主机（桌面端 / CLI 走 core 的 build_payload，没传 host_assets）
+#   空列表 = 导出端管主机，而这个项目确实没有主机（服务端导出的包）
+# 导入端按 `hosts_known` 区分：前者**不动**本地主机，后者整组替换。
+# 混为一谈会在 overwrite 导入时静默清空本地主机及其凭据/令牌（真实踩到过）。
+
+
+def test_build_payload_omits_hosts_key_when_caller_has_no_host_data(bundle_env, tmp_path):
+    """``host_assets=None``（默认；桌面端 / CLI）⇒ payload 里**没有**该键。"""
+    project = _make_project("无主机数据项目", targets=[_target("甲-门户")])
+
+    payload = pb.build_payload([project], include_secrets=True)
+    entry = payload["projects"][0]
+    assert "host_assets" not in entry, "不掌握主机清单的导出端不该写这个键"
+
+
+def test_build_payload_includes_hosts_key_when_supplied(bundle_env, tmp_path):
+    """给了 ``host_assets``（哪怕是空 dict）⇒ 每个项目都带该键（空项目带空列表）。"""
+    from iims.core.models import HostAsset
+
+    project = _make_project("带主机数据项目", targets=[_target("甲-门户")])
+
+    payload = pb.build_payload(
+        [project],
+        include_secrets=True,
+        host_assets={project.slug: [HostAsset(ip="10.0.0.10", type="linux")]},
+    )
+    entry = payload["projects"][0]
+    assert [h["ip"] for h in entry["host_assets"]] == ["10.0.0.10"]
+
+    # 同一个包里另一个项目没有主机时，键仍在（值是空列表）——这是"权威"的含义
+    other = _make_project("另一个项目", targets=[_target("乙-门户")])
+    payload2 = pb.build_payload([other], include_secrets=True, host_assets={})
+    assert payload2["projects"][0]["host_assets"] == []
+
+
+def test_read_bundle_reports_whether_hosts_are_known(bundle_env, tmp_path):
+    """``hosts_known``：键在 ⇒ True（哪怕空列表）；键缺 ⇒ False。"""
+    def _write(path, entry):
+        path.write_text(
+            json.dumps({
+                "format": pb.FORMAT, "format_version": pb.FORMAT_VERSION,
+                "encrypted": False, "contains_secrets": False, "projects": [entry],
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+    base = {"project_id": "p-x", "name": "项目", "targets": [], "db_instances": [], "share": {}}
+
+    without = tmp_path / "without.iims.json"
+    _write(without, dict(base))
+    bundle = pb.read_bundle(without)
+    assert bundle.projects[0].hosts_known is False
+    assert bundle.projects[0].host_assets == ()
+
+    with_empty = tmp_path / "with-empty.iims.json"
+    _write(with_empty, {**base, "host_assets": []})
+    bundle2 = pb.read_bundle(with_empty)
+    assert bundle2.projects[0].hosts_known is True, "空列表也是**权威**的主机清单"
+    assert bundle2.projects[0].host_assets == ()
+
+    with_host = tmp_path / "with-host.iims.json"
+    _write(with_host, {**base, "host_assets": [{"ip": "10.0.0.10"}]})
+    bundle3 = pb.read_bundle(with_host)
+    assert bundle3.projects[0].hosts_known is True
+    assert [h.ip for h in bundle3.projects[0].host_assets] == ["10.0.0.10"]
+
+
+def test_seal_envelope_matches_export_bundle_output(bundle_env, tmp_path):
+    """``seal_envelope`` 是服务端"内存出包"的公开入口，与 ``export_bundle`` 同源。"""
+    project = _make_project("信封项目", targets=[_target("甲-门户")])
+
+    path = _export([project], tmp_path / "file.iims.json")
+    from_file = json.loads(path.read_text(encoding="utf-8"))
+
+    payload = pb.build_payload([project], include_secrets=True)
+    sealed = pb.seal_envelope(payload, PASSPHRASE)
+
+    assert sealed["encrypted"] is True
+    assert sealed["contains_secrets"] == from_file["contains_secrets"]
+    # 用同一口令能解回同一份 payload（信封头参与 AAD，格式必须完全一致）
+    assert pb._open(sealed, PASSPHRASE) == pb._open(from_file, PASSPHRASE)
+
+
+def test_seal_envelope_requires_passphrase(bundle_env):
+    """空口令 ⇒ 中文 `BundleError`（与 `export_bundle` 同一条口径）。"""
+    with pytest.raises(pb.BundleError):
+        pb.seal_envelope({"projects": []}, "   ")

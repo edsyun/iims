@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_run_status_macro.html" import host_card, inspect_all_card, inspect_card %}
 {% from "_schedule_macro.html" import schedule_card %}
+{% from "_export_macro.html" import export_modal %}
 {% block title %}{{ project.name }} · IIMS 服务器版{% endblock %}
 {% block content %}
 <h1>{{ project.name }}</h1>
@@ -116,6 +117,24 @@
     <span class="mono">IIMS_SECRET_KEY_PATH</span> 与密钥文件是否完好。
   </p>
 </section>
+
+{% if can_edit %}
+<section class="card">
+  <h2>配置导出</h2>
+  <p><a class="btn" href="javascript:void(0)" data-export-open="export-modal">导出配置包…</a></p>
+  <p class="muted">导出当前项目的 HTTP 检查项、数据库实例、主机资产与飞书 webhook，打包为加密配置文件（`.iims.json`），浏览器直接下载（不含 SSH 凭据）。</p>
+</section>
+
+{# 导出模态框：markup 与 JS 都在 `_export_macro.html` 里（两页共用，避免修复只改一处）。
+   渲染在 `can_edit` 之内：没有能力的人既看不到入口，也不该拿到一个含口令输入框的空壳 DOM。 #}
+{{ export_modal(
+     'export-modal',
+     '/projects/' ~ project.slug ~ '/export/bundle',
+     '导出配置包',
+     csrf_token,
+     summary='当前项目：' ~ project.name ~ '（' ~ targets ~ ' 个 HTTP 检查项 / ' ~ instances ~ ' 个数据库实例 / ' ~ hosts ~ ' 台主机）',
+   ) }}
+{% endif %}
 
 {# ⚠️ 确认文案**绝不插值**：项目名是自由文本（项目管理员可改自己的项目名），一旦插进删除表单
    onsubmit 里的 JS 字符串实参位置，一个项目管理员就能把 `',fetch(...)//` 之类的 payload 写进

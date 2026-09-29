@@ -45,6 +45,7 @@ from iims.core import project_bundle as core_bundle
 from iims.core import projects as core_projects
 
 from . import paths
+from .dao import host_monitor as host_dao
 from .dao import instances as instances_dao
 from .dao import projects as projects_dao
 from .dao import targets as targets_dao
@@ -60,9 +61,13 @@ _logger = logging.getLogger(__name__)
 class PlannedProject:
     """一个待导入项目的计划（预览与落库共用同一份计算，保证两边一致）。
 
-    ``added/updated/kept/removed`` 是**表口径**的合并计数（按去重后的名称集合算，与
-    ``core.project_bundle._merge_counts`` 同口径、两个分组求和）：新增 / 覆盖 / 本地保留 /
-    整组替换时被删掉。``targets`` / ``instances`` 是包内条数。
+    ``added/updated/kept/removed`` 是**表口径**的合并计数（按去重后的身份键算，与
+    ``core.project_bundle._merge_counts`` 同口径；HTTP 检查项与数据库实例按 ``name``、
+    主机资产按 ``ip``，分组求和）：新增 / 覆盖 / 本地保留 / 整组替换时被删掉。
+    ``targets`` / ``instances`` / ``hosts`` 是包内条数。
+
+    **主机只在包带主机清单时才计入增量**（``incoming.hosts_known``）：桌面端 / CLI 的包
+    不含主机信息，导入时也不动本地主机，算进来会让预览与实际落库不一致。
 
     ``passwords_cleared``（评审 F1）是 **merge 会清掉的现有口令条数**：同名实例在包内
     ``password == ""`` 而本地 ``password_enc`` 非空时，``merge_by_name`` 会用空串覆盖那一行
@@ -85,6 +90,7 @@ class PlannedProject:
     removed: int
     targets: int
     instances: int
+    hosts: int
     slug_to_use: str         # 预览里就能看到"这次会用哪个 slug"
     slug_reused: bool
     passwords_cleared: int   # merge 会清掉的现有口令条数（见 docstring）
@@ -187,11 +193,26 @@ def _reject_duplicate_names(incoming: core_bundle.BundleProject) -> None:
             seen.add(item.name)
 
 
-def _name_counts(local: Sequence, incoming: Sequence) -> tuple[int, int, int]:
-    """``(新增, 更新, 保留)``——按去重后的名称集合算（与 core `_merge_counts` 同）。"""
-    local_names = {getattr(item, "name", "") for item in local}
-    new_names = {getattr(item, "name", "") for item in incoming}
-    return len(new_names - local_names), len(new_names & local_names), len(local_names - new_names)
+def _key_counts(local: Sequence, incoming: Sequence, key) -> tuple[int, int, int]:
+    """``(新增, 更新, 保留)``——按去重后的**键**集合算（与 core `_merge_counts` 同口径）。
+
+    ``key`` 把条目映射成身份：HTTP 检查项 / 数据库实例用 ``name``（各自的表有
+    ``UNIQUE (project_id, name)``），主机资产用 ``ip``。主机**没有** ``name`` 字段，
+    沿用按 name 的写法会把所有主机塌成同一个 ``""`` 键，计数退化成 0/1/0。
+    """
+    local_keys = {key(item) for item in local}
+    new_keys = {key(item) for item in incoming}
+    return len(new_keys - local_keys), len(new_keys & local_keys), len(local_keys - new_keys)
+
+
+def _name_key(item) -> str:
+    """检查项 / 实例的身份键。"""
+    return getattr(item, "name", "")
+
+
+def _ip_key(item) -> str:
+    """主机资产的身份键（主键是 ``(scope, ip)``）。"""
+    return getattr(item, "ip", "")
 
 
 def _build_plan(
@@ -257,12 +278,19 @@ def _build_plan(
             scope.require(slug)     # 可见性先跑：越权与不存在不可区分（fail-closed）
             local_targets = targets_dao.list_for_project(scope, conn, slug)
             local_instances = instances_dao.list_for_project(scope, conn, slug)
+            groups = [
+                (local_targets, incoming.targets, _name_key),
+                (local_instances, incoming.db_instances, _name_key),
+            ]
+            # 只有包**带主机清单**时才算主机增量：不带主机信息的包（桌面端 / CLI 导出）
+            # 根本不会动本地主机，把它们算进"新增/覆盖/保留"会让预览与实际落库对不上。
+            if incoming.hosts_known:
+                groups.append(
+                    (host_dao.list_assets(scope, conn, slug), incoming.host_assets, _ip_key)
+                )
             added = updated = kept = 0
-            for local, new in (
-                (local_targets, incoming.targets),
-                (local_instances, incoming.db_instances),
-            ):
-                group_added, group_updated, group_kept = _name_counts(local, new)
+            for local, new, key_of in groups:
+                group_added, group_updated, group_kept = _key_counts(local, new, key_of)
                 added += group_added
                 updated += group_updated
                 kept += group_kept
@@ -291,6 +319,7 @@ def _build_plan(
             removed=removed,
             targets=len(incoming.targets),
             instances=len(incoming.db_instances),
+            hosts=len(incoming.host_assets),
             slug_to_use=slug,
             slug_reused=bool(incoming.source_slug) and slug == incoming.source_slug,
             passwords_cleared=passwords_cleared,
@@ -350,7 +379,13 @@ def preview(
 
 
 def _snapshot_rows(conn: sqlite3.Connection, slug: str) -> dict:
-    """一个项目的现有行快照（密文原样，没有明文）。"""
+    """一个项目的现有行快照（密文原样，没有明文）。
+
+    ``host_credential_override`` 与 ``host_agent`` **必须一起快照**：它们是覆盖导入时
+    唯一会被外键级联删掉、且**无法从包里恢复**的两张表（主机级 SSH 凭据密文、agent
+    令牌哈希——都只有密文/哈希，没有明文，备份里也不会出现口令）。少了它们，
+    失败路径上"原数据已备份到 …，可手工恢复"就是一句假话。
+    """
     project = conn.execute("SELECT * FROM project WHERE slug = ?", (slug,)).fetchone()
     targets = conn.execute(
         "SELECT * FROM http_target WHERE project_id = ? ORDER BY id", (slug,)
@@ -358,12 +393,24 @@ def _snapshot_rows(conn: sqlite3.Connection, slug: str) -> dict:
     instances = conn.execute(
         "SELECT * FROM db_instance WHERE project_id = ? ORDER BY id", (slug,)
     ).fetchall()
+    hosts = conn.execute(
+        "SELECT * FROM host_assets WHERE scope = ? ORDER BY ip", (slug,)
+    ).fetchall()
+    host_overrides = conn.execute(
+        "SELECT * FROM host_credential_override WHERE scope = ? ORDER BY ip", (slug,)
+    ).fetchall()
+    host_agents = conn.execute(
+        "SELECT * FROM host_agent WHERE scope = ? ORDER BY ip", (slug,)
+    ).fetchall()
     return {
         "slug": slug,
         "backed_up_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "project": dict(project) if project is not None else None,
         "http_targets": [dict(row) for row in targets],
         "db_instances": [dict(row) for row in instances],
+        "host_assets": [dict(row) for row in hosts],
+        "host_credential_overrides": [dict(row) for row in host_overrides],
+        "host_agents": [dict(row) for row in host_agents],
     }
 
 
@@ -429,6 +476,49 @@ def _new_instances(incoming: core_bundle.BundleProject) -> list[NewInstance]:
         )
         for item in incoming.db_instances
     ]
+
+
+def _write_hosts(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    slug: str,
+    incoming: core_bundle.BundleProject,
+    *,
+    merge: bool,
+) -> int:
+    """整组写入主机资产（**单事务**；包内不带主机清单时**什么都不做**）。
+
+    ``incoming.hosts_known is False`` ⇒ 导出端根本不管主机（桌面端 / CLI 的包只有
+    ``targets``/``db_instances``/``share`` 三个键），此时**必须原样保留本地主机**：
+    包里的空列表不代表"这个项目没有主机"。把两者混为一谈，会在 ``overwrite`` 导入时
+    静默清空本地主机及其凭据与令牌（真实踩到过，见 ``BundleProject.hosts_known``）。
+
+    ``merge=False``（overwrite / new）交给 ``host_dao.replace_assets`` 做整组替换：
+    只删**不在包内**的资产行，**不删指标**，也不动仍在的主机的覆盖凭据与 agent 令牌
+    （细节见该 DAO 的 docstring）。
+
+    凭据（host_credential / host_credential_override）本身**不随包导入**——它们是 SSH
+    密码密文，跨机器搬运会触发 AAD 错配（``override_password_record_id(ip)`` 把
+    record_id 绑到 ip），且本来就是机密的"哪台机器用哪个口令"的源真相——迁移时由
+    用户在新机器上重新配。
+    """
+    if not incoming.hosts_known:
+        _logger.info(
+            "配置包里没有主机清单信息（导出端不管主机），保留项目 %s 的现有主机", slug
+        )
+        return 0
+    rows = [
+        (
+            asset.ip,
+            asset.type,
+            asset.environment,
+            asset.notes,
+            asset.collection_method,
+            bool(asset.enabled),
+        )
+        for asset in incoming.host_assets or ()
+    ]
+    return host_dao.replace_assets(scope, conn, slug, rows, merge=merge)
 
 
 def _write_items(
@@ -556,6 +646,7 @@ def _apply_one(
                 scope, conn, slug, incoming, clear_when_empty=False, master_key=master_key,
             )
             _write_items(scope, conn, slug, incoming, merge=False, master_key=master_key)
+            _write_hosts(scope, conn, slug, incoming, merge=False)
         except Exception as exc:      # noqa: BLE001 —— 统一翻译 + 回滚
             _rollback_new_project(scope, conn, slug)
             translated = _translate(exc, incoming)
@@ -588,6 +679,10 @@ def _apply_one(
         _write_items(
             scope, conn, slug, incoming,
             merge=planned.mode == "merge", master_key=master_key,
+        )
+        _write_hosts(
+            scope, conn, slug, incoming,
+            merge=planned.mode == "merge",
         )
     except Exception as exc:      # noqa: BLE001 —— 统一翻译（已有备份，可人工恢复）
         translated = _translate(exc, incoming)

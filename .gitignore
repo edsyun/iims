@@ -30,3 +30,6 @@ __pycache__/
 tests/browser/*_report*.html
 tests/browser/TEST_REPORT_SUMMARY.md
 docs/ui/screenshots/*.png
+
+# 但用户手册引用的截图（与 HTML 一同发布）需要入库
+!docs/ui/screenshots/*.png

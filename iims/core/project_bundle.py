@@ -41,7 +41,7 @@ from iims import version_string
 
 from . import config, db_config, projects
 from .db_models import DbInstance, validate_instance
-from .models import Target, validate_target
+from .models import HostAsset, Target, validate_host_asset, validate_target
 
 __all__ = [
     "FORMAT",
@@ -61,6 +61,7 @@ __all__ = [
     "ImportReport",
     "peek_header",
     "build_payload",
+    "seal_envelope",
     "export_bundle",
     "read_bundle",
     "bundle_key",
@@ -129,9 +130,22 @@ class BundleProject:
     targets: tuple[Target, ...] = ()
     db_instances: tuple[DbInstance, ...] = ()
     share: Mapping[str, str] = field(default_factory=dict)
+    host_assets: tuple[HostAsset, ...] = ()
+    #: 包内**是否带主机清单信息**（即 ``host_assets`` 键存在）。
+    #:
+    #: 这个布尔是承重的：``host_assets == ()`` 有**两种**互斥含义——
+    #: "导出端管主机，而这个项目确实没有主机"（权威，导入时应当整组替换）与
+    #: "导出端*根本不管*主机，所以没写这个键"（非权威，导入时**绝不能**动本地主机）。
+    #: 两者混淆的后果是**静默数据丢失**：桌面端 / CLI 走 ``core`` 的 ``build_payload``
+    #: （``host_assets=None``，不写该键），把这种包在服务端按 ``overwrite`` 导入时，
+    #: 本地已配好的主机、主机级 SSH 凭据、agent 令牌与指标历史会被整组清空。
+    #: 服务端适配器（``iims_server/bundle_export.py``）总是写这个键，所以服务端导出的包
+    #: 永远是权威的。
+    hosts_known: bool = False
 
     def item_count(self) -> int:
-        return len(self.targets) + len(self.db_instances)
+        """包内条目总数（HTTP 检查项 + 数据库实例 + 主机资产）。"""
+        return len(self.targets) + len(self.db_instances) + len(self.host_assets)
 
 
 @dataclass(frozen=True)
@@ -191,7 +205,8 @@ class ImportReport:
         if self.merged:
             parts.append(f"合并 {len(self.merged)} 个项目")
         if self.items:
-            parts.append(f"共写入 {self.items} 条检查项")
+            # 条目含主机资产（服务端导入会写），措辞不再用"检查项"（那个词只覆盖 HTTP 检查项）
+            parts.append(f"共写入 {self.items} 条配置项")
         if self.skipped:
             parts.append(f"跳过 {self.skipped} 条非法项")
         if self.backup_dir is not None:
@@ -413,12 +428,22 @@ def _instance_payload(instance: DbInstance, include_secrets: bool) -> dict:
 
 
 def build_payload(
-    selected: Sequence[projects.Project], *, include_secrets: bool = True
+    selected: Sequence[projects.Project],
+    *,
+    include_secrets: bool = True,
+    host_assets: Mapping[str, Sequence[HostAsset]] | None = None,
 ) -> dict:
-    """把若干项目读成配置包 payload（纯数据，便于测试与复用）。"""
+    """把若干项目读成配置包 payload（纯数据，便于测试与复用）。
+
+    ``host_assets`` 是按项目 slug 分组的主机资产列表（服务端注入；core 不读磁盘）。
+    **``None``（默认）表示"本导出端不管主机"**：此时 payload 里**不写** ``host_assets``
+    键，读回来的 ``BundleProject.hosts_known`` 是 ``False``，导入端据此**不动**本地主机。
+    给了值（哪怕是空 dict）就代表"导出端掌握主机清单"，每个项目都会带上该键（可能是空列表），
+    此时导入端按权威处理（``overwrite`` 会整组替换）。两者的区别见 ``BundleProject.hosts_known``。
+    """
     entries = []
     for project in selected:
-        entries.append({
+        entry = {
             "project_id": project.project_id,
             "name": project.name,
             "customer": project.customer,
@@ -430,7 +455,12 @@ def build_payload(
                 _instance_payload(i, include_secrets) for i in _read_instances(project.slug)
             ],
             "share": _read_share(project.slug) if include_secrets else {},
-        })
+        }
+        if host_assets is not None:
+            entry["host_assets"] = [
+                h.to_dict() for h in (host_assets.get(project.slug) or ())
+            ]
+        entries.append(entry)
     # app_version 放加密 payload 里，**不要放信封头**：头整体参与 AAD 认证，
     # 往头里加字段会让 v0.4 的旧读者解密失败（还报成"口令错误"）。
     return {"app_version": version_string(), "projects": entries}
@@ -446,6 +476,26 @@ def _payload_has_secrets(payload: Mapping) -> bool:
     return False
 
 
+def seal_envelope(
+    payload: Mapping, passphrase: str, *, contains_secrets: bool | None = None
+) -> dict:
+    """把 payload 封成**加密**信封并返回（**不落盘**）。
+
+    这是"内存里出一个加密包"的**唯一**公开入口，给不写文件的使用方（服务端导出路由：
+    直接把信封作为 JSON 响应体交给浏览器下载）用。``contains_secrets=None``（默认）时
+    按 payload 的**实际内容**判定（``_payload_has_secrets``），而不是听调用方的声明——
+    这样包信封里的标记永远不说假话。
+
+    Raises:
+        BundleError: 口令为空（与 ``export_bundle`` 同一条口径）。
+    """
+    if not (passphrase or "").strip():
+        raise BundleError("导出配置包必须设置口令")
+    if contains_secrets is None:
+        contains_secrets = _payload_has_secrets(payload)
+    return _seal(payload, passphrase, contains_secrets=bool(contains_secrets))
+
+
 def export_bundle(
     selected: Sequence[projects.Project],
     path: Path | str,
@@ -456,11 +506,9 @@ def export_bundle(
     """把选中的项目导出为**加密**配置包，返回写入路径。"""
     if not selected:
         raise BundleError("没有可导出的项目")
-    if not (passphrase or "").strip():
-        raise BundleError("导出配置包必须设置口令")
 
     payload = build_payload(selected, include_secrets=include_secrets)
-    envelope = _seal(payload, passphrase, contains_secrets=_payload_has_secrets(payload))
+    envelope = seal_envelope(payload, passphrase)
     target = Path(path)
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -506,6 +554,19 @@ def _parse_share(raw) -> dict[str, str]:
     return {"feishu_webhook": webhook} if webhook else {}
 
 
+def _parse_host_asset(raw) -> HostAsset | None:
+    """解析单条主机资产；非法返回 None。"""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        asset = HostAsset.from_dict(raw)
+    except (TypeError, ValueError):
+        return None
+    if validate_host_asset(asset):
+        return None
+    return asset
+
+
 def _parse_bundle_project(raw) -> tuple[BundleProject | None, int]:
     """解析一个项目；返回 (项目, 被跳过的条目数)。项目本身非法时返回 (None, 1)。"""
     if not isinstance(raw, dict):
@@ -529,6 +590,17 @@ def _parse_bundle_project(raw) -> tuple[BundleProject | None, int]:
             skipped += 1
         else:
             instances.append(parsed)
+    hosts: list[HostAsset] = []
+    raw_hosts = raw.get("host_assets")
+    # 键**存在且是列表**才算"这个包带了主机清单"（空列表也权威）。
+    # 键缺失 = 导出端不管主机 ⇒ ``hosts_known=False``，导入端不动本地主机（见 ``BundleProject``）。
+    hosts_known = isinstance(raw_hosts, list)
+    for item in raw_hosts or []:
+        parsed = _parse_host_asset(item)
+        if parsed is None:
+            skipped += 1
+        else:
+            hosts.append(parsed)
 
     return BundleProject(
         name=name.strip(),
@@ -540,6 +612,8 @@ def _parse_bundle_project(raw) -> tuple[BundleProject | None, int]:
         targets=tuple(targets),
         db_instances=tuple(instances),
         share=_parse_share(raw.get("share")),
+        host_assets=tuple(hosts),
+        hosts_known=hosts_known,
     ), skipped
 
 
@@ -565,8 +639,12 @@ def read_bundle(path: Path | str, *, passphrase: str | None = None) -> Bundle:
         if isinstance(item, dict) and (
             len(item.get("targets") or []) > MAX_ITEMS_PER_PROJECT
             or len(item.get("db_instances") or []) > MAX_ITEMS_PER_PROJECT
+            or len(item.get("host_assets") or []) > MAX_ITEMS_PER_PROJECT
         ):
-            raise BundleFormatError(f"单个项目的检查项超过上限 {MAX_ITEMS_PER_PROJECT}")
+            raise BundleFormatError(
+                f"单个项目的条目数超过上限 {MAX_ITEMS_PER_PROJECT}"
+                "（HTTP 检查项 + 数据库实例 + 主机资产各自计数）"
+            )
         project, item_skipped = _parse_bundle_project(item)
         skipped += item_skipped
         if project is not None:
@@ -796,7 +874,10 @@ def import_bundle(
                 )
                 registry[_index_of(registry, matched.slug)] = updated
                 report.merged.append(updated)
-            report.items += incoming.item_count()
+            # core 的导入**不写主机**（桌面端 / CLI 没有主机存储，``_write_project_files``
+            # 只写 targets.json / db_instances.json / share.json），所以计数只算真正落盘的
+            # 那两类——摘要文案是"共写入 N 条配置项"，把被丢弃的主机也算进去就是说假话。
+            report.items += len(incoming.targets) + len(incoming.db_instances)
 
         projects.save_projects(registry)        # 最后一步
     except Exception as exc:

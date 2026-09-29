@@ -44,8 +44,10 @@ __all__ = [
     "MetricInfo",
     "HostCredential",
     "list_assets",
+    "count_for_project",
     "get_asset",
     "upsert_asset",
+    "replace_assets",
     "delete_asset",
     "import_assets",
     "set_enabled_many",
@@ -298,6 +300,15 @@ def list_assets(
     return [AssetInfo.from_row(row) for row in rows]
 
 
+def count_for_project(scope: Scope, conn: sqlite3.Connection, project_id: str) -> int:
+    """项目的主机资产条数（含停用，页头概览与导出选择列表共用）。"""
+    scope.require(project_id)
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM host_assets WHERE scope = ?", (project_id,)
+    ).fetchone()
+    return int(row["n"])
+
+
 def get_asset(
     scope: Scope, conn: sqlite3.Connection, project_id: str, ip: str
 ) -> AssetInfo | None:
@@ -445,6 +456,90 @@ def import_assets(
 
     updated = sum(1 for ip, *_ in rows if ip in existing)
     return len(rows) - updated, updated
+
+
+def replace_assets(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    rows: Sequence[tuple[str, str, str, str, str, bool]],
+    *,
+    merge: bool,
+    now: datetime | None = None,
+) -> int:
+    """配置包导入用的**整组**主机资产写入（**单事务**）；返回写入的条目数。
+
+    ``rows``：``[(ip, type, environment, notes, collection_method, enabled), ...]``。
+    校验（IPv4、采集方式闭集）由调用方在**调用本函数之前**做完（与 `import_assets` 同款分工），
+    所以这里能在**一个事务**里做完，真正实现"要么全成、要么全不成"。
+
+    两种语义：
+
+    - ``merge=True``：只 upsert 给定条目，**不删**任何本地主机（包里没有的本地主机保留）；
+    - ``merge=False``（overwrite / new）：给定条目 upsert 之后，把**不在给定集合里**的本地
+      主机删掉（整组替换），使包成为权威。
+
+    三条**刻意**的行为，都是踩过坑之后定下来的：
+
+    1. **只删 ``host_assets`` 行，绝不删 ``host_metrics``**。`delete_asset`（列表页的"删除主机"）
+       会顺手删指标，那是"用户主动删掉一台机器"的语义；导入是**配置操作**，不该毁掉时序历史。
+       指标即便暂时没有对应资产行也留在库里，重新导入同一台机器即可继续用。
+    2. **行还在的主机，其主机级 SSH 凭据（``host_credential_override``）与 agent 令牌
+       （``host_agent``）不受影响**——这正是"整组替换"与"先删光再重建"的关键区别：
+       后者会把**每一台**主机都删一遍，于是凭据与令牌被外键级联清掉，而导入备份并不包含
+       这两张表 ⇒ **不可恢复的数据丢失**（真实发生过）。
+    3. 真正被移除（不在给定集合里）的主机，其覆盖凭据与 agent 令牌仍会由外键级联删除——
+       那是对的：这台机器已不属于本项目，留着它的密码与令牌才是问题。指标按第 1 条保留。
+
+    越权一律 ``PermissionError``；项目不存在同样（与其它写函数一致，不可区分）。
+    """
+    scope.require(project_id)
+    ts = _ts(now)
+
+    try:
+        with db.transaction(conn):
+            _require_project(conn, project_id)
+            for ip, host_type, environment, notes, collection_method, enabled in rows:
+                conn.execute(
+                    "INSERT INTO host_assets"
+                    " (scope, ip, type, environment, notes, updated_at,"
+                    "  collection_method, enabled)"
+                    " VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, 'ssh'), ?)"
+                    " ON CONFLICT(scope, ip) DO UPDATE SET"
+                    "   type = excluded.type,"
+                    "   environment = excluded.environment,"
+                    "   notes = excluded.notes,"
+                    "   updated_at = excluded.updated_at,"
+                    "   collection_method = COALESCE(?, host_assets.collection_method),"
+                    "   enabled = excluded.enabled",
+                    (
+                        project_id, ip, host_type, environment, notes, ts,
+                        collection_method, int(bool(enabled)), collection_method,
+                    ),
+                )
+            if not merge:
+                # 先取**写入之后**的现存 ip 集合，再逐台删掉不在包内的。
+                # 刻意不用 `DELETE ... WHERE ip NOT IN (...)`：占位符个数随主机数增长，
+                # 大项目（上限 5000）会撞 SQLite 的变量数上限（"too many SQL variables"）。
+                existing = {
+                    row["ip"]
+                    for row in conn.execute(
+                        "SELECT ip FROM host_assets WHERE scope = ?", (project_id,)
+                    ).fetchall()
+                }
+                for ip in sorted(existing - {row[0] for row in rows}):
+                    # 只删资产行——**不删指标**（见第 1 条）；它的覆盖凭据与 agent 令牌
+                    # 由外键级联删除（见第 3 条）。
+                    conn.execute(
+                        "DELETE FROM host_assets WHERE scope = ? AND ip = ?",
+                        (project_id, ip),
+                    )
+    except sqlite3.IntegrityError as exc:
+        if "FOREIGN KEY" in str(exc):
+            raise PermissionError(f"项目不存在：{project_id}") from exc
+        raise
+
+    return len(rows)
 
 
 def set_enabled_many(

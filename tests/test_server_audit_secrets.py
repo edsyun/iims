@@ -67,6 +67,9 @@ SECRET_2 = "FAKE-Pa55w0rd-2-1a2b3c4d5e6f7081"
 SECRET_3 = "FAKE-Pa55w0rd-3-90fe12cd34ab56ef"
 #: 明文 webhook：路径尾巴足够独特（真实 webhook 的 token 也是这个形状）。
 SECRET_WEBHOOK = "https://open.feishu.cn/open-apis/bot/v2/hook/fake-3f9a1c7e5b2d4068"
+#: 配置包导出用的口令：它会被 POST 到服务端并用于加密，**绝不能**落进审计/日志。
+#: 带 SECRET_1 前缀是为了让"它没进 audit_log"这条断言真的有意义。
+EXPORT_PASSWORD = f"{SECRET_1}-export-pw"
 
 #: 导入包里的项目身份（= 预览页 ``mode:<key>`` 表单字段的后缀）。
 BUNDLE_PROJECT_ID = "id-audit-bundle"
@@ -92,6 +95,10 @@ DETAIL_KEYS = {
     # Task 13 的多项目动作：明细在 detail（文件名、是否含凭据、逐项目 mode 与计数），
     # ``object_id`` / ``project_id`` 都是空串。
     "import_bundle": {"filename", "contains_secrets", "items", "skipped", "projects"},
+    # 配置**导出**（单项目 / 批量共用同一个 action，detail 形状也**完全相同**）。
+    # 口令绝不进 detail——这里只有"是否含凭据"与计数；`slugs` 取自 DB 返回的
+    # Project.slug，**不是**用户提交的原始字符串（单项目就是一个元素的列表）。
+    "export_bundle": {"include_secrets", "project_count", "item_count", "slugs"},
     # 全局账户动作里有明细的两条。
     "create_user": {"username", "is_superadmin"},
     "delete_user": {"username"},
@@ -503,6 +510,31 @@ def _run_every_write(
         == 303
     )
 
+    # ---------- 配置**导出**（单项目 + 批量）：detail 只放计数，口令绝不进去 ----------
+    # 两条路由都必须**真的走一遍**：DETAIL_KEYS 里 `export_bundle` 那行要靠这里的实际
+    # 写入来核对（本模块没有"某条写路由没被覆盖"的兜底）。这两条都把口令 POST 上来，
+    # 正是最该被全表扫描盯住的场景。
+    export_password = EXPORT_PASSWORD
+    exported = client.post(
+        f"/projects/{slug}/export/bundle",
+        data={
+            "csrf_token": _csrf(client, f"/projects/{slug}"),
+            "passphrase": export_password,
+            "include_secrets": "1",
+        },
+    )
+    assert exported.status_code == 200, exported.text
+    batch_exported = client.post(
+        "/projects/export/bundle",
+        data={
+            "csrf_token": _csrf(client, "/projects"),
+            "slugs": slug,
+            "passphrase": export_password,
+            "include_secrets": "1",
+        },
+    )
+    assert batch_exported.status_code == 200, batch_exported.text
+
     # ---------- 账户：新建用户 + 停用/启用/重置密码/删除 + 失败登录 ----------
     assert (
         client.post(
@@ -708,6 +740,9 @@ def written(server_client, server_admin, login, world, tmp_path, monkeypatch):
             SECRET_2,
             SECRET_3,
             SECRET_WEBHOOK,
+            # 导出配置包的口令：走的是同样的"POST 上来、服务端用一次"的路径，
+            # 所以必须和其它明文口令一起被全表扫描盯着。
+            EXPORT_PASSWORD,
             f"wrong-{SECRET_1}",
         ],
         password_ciphertext=password_ciphertext,

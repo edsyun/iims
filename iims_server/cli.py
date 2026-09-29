@@ -14,7 +14,7 @@ server 依赖的环境里也能 import 并给出有用信息，而不是 import 
 from __future__ import annotations
 
 #: 服务端默认监听端口（2026-09-16 用户决议：宿主 8000 常被占用，改用 8642）。
-#: 所有部署方式（裸机、Docker Compose、K8s）统一引用此常量。
+#: 所有部署方式（裸机、Docker Compose）统一引用此常量。
 DEFAULT_LISTEN_PORT: int = 8642
 
 import argparse
@@ -384,7 +384,7 @@ def _cmd_serve(args) -> int:
 
     **单 worker 硬约束**：argparse 把 ``--workers`` 默认置 1；如果用户传 ``--workers 2``
     或更大，**直接拒绝**并退出 1（中文 stderr），不让 uvicorn 拿到 `--workers N` 启动。
-    这样 compose 多 worker / K8s ``replicas>1`` 都不会无声地让约束被绕过。
+    这样 compose 多 worker 都不会无声地让约束被绕过。
 
     函数内延迟 ``import uvicorn`` —— ``--help`` / ``--version`` / ``doctor`` 等路径不需要
     server extra 也能跑（保持"无 uvicorn 也能 import 本模块"）。
