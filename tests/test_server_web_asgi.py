@@ -297,3 +297,168 @@ def test_context_path_redirect_locations_are_absolute(monkeypatch, tmp_path):
 
         # 跟着跳一次，确认真的落在一个 200 的页面上（而不是靠断言 Location 自我安慰）
         assert client.get(resp.headers["location"]).status_code == 200
+
+
+# ---------- context path：站内绝对路径的**全站**守卫 ----------
+#
+# 上面几条只覆盖登录页与项目列表页。cdbfc5f（支持 context path）正是**只**改了肉眼能看到的
+# 那几处链接，漏掉三处"把端点当宏实参传进去"的调用（`inspect_all_card` / `host_card` /
+# `schedule_card`）与一处**手写 HTML** 的兜底页，于是 `/iims` 部署下：
+#
+#   `POST /projects/<slug>/inspect/http`（**一键巡检**的表单 action 少了前缀）→ 404
+#
+# 那种失败在测试里看不出来（测试全在前缀为空的根路径部署下跑），在浏览器里也只是一句
+# "Not Found"。所以这里不再逐条列举链接，而是**真的抓一遍站内页面**，把每一条根相对
+# URL 都验一次前缀 —— 新增页面/卡片时它自动跟着覆盖。
+
+
+#: 抓取时只看这几个属性——它们才是"浏览器会照着去请求的地址"。
+_URL_ATTRS = (
+    # (标签, 属性)；正则不做 HTML 解析，够用且不受转义影响（属性值是双引号包裹的原文）。
+    ("form", "action"),
+    ("a", "href"),
+    ("link", "href"),
+    ("script", "src"),
+    ("img", "src"),
+    ("iframe", "src"),
+)
+
+#: 不以 ``/`` 开头的地址（外链、锚点、mailto、javascript:、协议相对 URL）都不是"站内绝对路径"，
+#: 与 context path 无关。
+_NOT_ROOT_RELATIVE = ("//", "#", "mailto:", "javascript:", "data:", "http:", "https:")
+
+
+def _seed_context_world(app):
+    """在 ``_context_app`` 造好的库里放一份最小世界：超管 + 一个项目（含各类子资源）+ 一个轮次。
+
+    有数据才渲染得出"每行的编辑/删除"这类带端点的表单——空列表页只有"新建"那一个入口；
+    有一个 ``skipped`` 轮次才抓得到 ``/runs/{id}``（轮次详情页也是站内链接密集的一页）。
+    """
+    from iims.core import auth as core_auth
+    from iims_server import db, paths
+    from iims_server.dao import host_monitor as host_dao
+    from iims_server.dao import inspection_runs as runs_dao
+    from iims_server.dao import instances as instances_dao
+    from iims_server.dao import projects as projects_dao
+    from iims_server.dao import targets as targets_dao
+    from iims_server.dao import users as users_dao
+    from iims_server.dao.scope import all_scope
+
+    conn = db.connect(paths.db_file())
+    users_dao.create(
+        conn,
+        username="root",
+        password_record=core_auth.make_password_record("RootSecret123"),
+        is_superadmin=True,
+    )
+    project = projects_dao.create(all_scope(), conn, name="演示项目")
+    targets_dao.create(
+        all_scope(), conn, project_id=project.slug,
+        name="演示检查项", url="https://example.com", expected_status=200,
+        timeout_seconds=5.0, skip_verify=True, enabled=True, note="",
+    )
+    instances_dao.create(
+        all_scope(), conn, project_id=project.slug,
+        name="演示实例", kind="mysql", host="127.0.0.1", port=3306,
+        username="root", password="secret123", database="testdb",
+        timeout_seconds=5.0, enabled=True, note="",
+        master_key=app.state.master_key,
+    )
+    host_dao.upsert_asset(all_scope(), conn, project.slug, "10.0.0.9", "应用服务器", "腾讯云", "")
+    run_id = runs_dao.create(project.slug, "http", "root", conn=conn)
+    runs_dao.mark_skipped(run_id, "测试用：跳过本次", conn=conn)
+    conn.close()
+    return project, run_id
+
+
+def _login_as_root(client) -> None:
+    """用登录页隐藏域里的 CSRF 走一遍真实登录（cookie 里的那个值不算数）。"""
+    page = client.get("/iims/login")
+    resp = client.post(
+        "/iims/login",
+        data={
+            "username": "root",
+            "password": "RootSecret123",
+            "csrf_token": _csrf_from(page.text),
+            "next": "/",
+        },
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, resp.status_code
+
+
+def _internal_urls(html: str) -> list[tuple[str, str]]:
+    """收出页面里会指向**本站**的根相对地址：``[(标签, 地址), …]``。
+
+    只认 ``/`` 开头且不是 ``//`` 的地址——那才是"少了前缀就去到应用根路径之外"的那一类。
+    """
+    import re
+
+    found: list[tuple[str, str]] = []
+    for tag, attr in _URL_ATTRS:
+        pattern = re.compile(
+            rf"<{tag}\b[^>]*?\b{attr}=\"([^\"]*)\"", re.IGNORECASE
+        )
+        for value in pattern.findall(html):
+            value = value.strip()
+            if not value.startswith("/") or value.startswith(_NOT_ROOT_RELATIVE):
+                continue
+            found.append((tag, value))
+    return found
+
+
+def test_context_path_no_internal_url_is_missing_the_prefix(monkeypatch, tmp_path):
+    """**全站**守卫：``context_path=/iims`` 时页面里不许出现没带前缀的根相对 URL。
+
+    做法是从首页起按链接广度优先抓一遍站内页面（预算 60 页，跳过 ``/api/``），把每个页面
+    的 ``form@action`` / ``a@href`` / ``link@href`` / ``script@src`` 全部收集起来验前缀。
+
+    为什么不逐条列举链接：cdbfc5f 那次回归就是"列举式断言"漏掉的——被漏掉的四处都不在
+    任何既有断言里。抓取式守卫对**新增页面**同样有效，代价只是几十次内部 GET。
+
+    断言里带上"是哪一页的哪个地址"，失败时直接能看到该改哪个模板/路由。
+    """
+    from urllib.parse import urljoin
+
+    from fastapi.testclient import TestClient
+
+    prefix = "/iims"
+    app = _context_app(tmp_path, monkeypatch, prefix)
+    project, run_id = _seed_context_world(app)
+
+    with TestClient(app) as client:
+        _login_as_root(client)
+
+        seen: set[str] = set()
+        queue = [
+            prefix + "/",
+            prefix + "/projects",
+            f"{prefix}/projects/{project.slug}",
+            f"{prefix}/runs/{run_id}",
+        ]
+        offenders: list[str] = []
+        fetched = 0
+        while queue and fetched < 60:
+            url = queue.pop(0)
+            if url in seen:
+                continue
+            seen.add(url)
+            resp = client.get(url, follow_redirects=False)
+            fetched += 1
+            # 只验**渲染出来的 HTML 页面**：重定向（303）、404、文件下载、JSON API 都不含
+            # 需要前缀的链接。
+            if resp.status_code != 200 or "text/html" not in resp.headers.get("content-type", ""):
+                continue
+            for tag, value in _internal_urls(resp.text):
+                if not value.startswith(prefix):
+                    offenders.append(f"{url} 里的 <{tag}> 指向 {value}")
+                nxt = urljoin(url, value).split("#")[0]
+                if nxt not in seen and "/api/" not in nxt:
+                    queue.append(nxt)
+
+        assert fetched >= 10, f"抓取式守卫几乎没抓到页面（只 {fetched} 页），它已经失去意义"
+        assert not offenders, (
+            "context_path 部署下这些站内地址少了前缀，浏览器会打到应用根路径之外：\n  "
+            + "\n  ".join(offenders)
+        )
+
