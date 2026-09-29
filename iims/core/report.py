@@ -596,6 +596,23 @@ def _db_has_slow_sql(checks) -> bool:
     )
 
 
+def _slow_sql_unavailable_note(check) -> str:
+    """实例**拿不到慢 SQL 明细**时的说明文案（能拿到或确实没有时返回空串）。
+
+    唯一来源是 `metrics["慢SQL"]`：采集侧对「不可得」写得明明白白（如
+    「明细不可得（digest 表已满，已折叠 2616 条）」），而**确实没有**慢 SQL 时才写
+    「无」。报告据此决定要不要渲染说明——不这样做，digest 表已满的实例会在报告里
+    对慢 SQL **完全沉默**（TopN 分区整段消失），读者会误以为"没有慢 SQL"。
+    """
+    value = str((getattr(check, "metrics", None) or {}).get("慢SQL") or "").strip()
+    return "" if value in ("", "无") else value
+
+
+def _db_has_slow_sql_note(checks) -> bool:
+    """本轮是否有实例**拿不到**慢 SQL 明细（需要渲染说明而不是整段跳过）。"""
+    return any(_slow_sql_unavailable_note(check) for check in checks)
+
+
 def _slow_sql_summary_bar(summary) -> str:
     """段内汇总条：红/黄/青条数与最慢耗时（一眼看轻重）。"""
     return (
@@ -962,8 +979,8 @@ def render_html(
             "本报告不提供；未列出的指标即表示该数据库拿不到。</p>"
         )
 
-        # —— 慢 SQL TopN 明细（按实例分块；仅当采集到明细时渲染） ——
-        if _db_has_slow_sql(db_checks):
+        # —— 慢 SQL TopN 明细（按实例分块；有明细或**明细不可得**时都要渲染） ——
+        if _db_has_slow_sql(db_checks) or _db_has_slow_sql_note(db_checks):
             from .slow_sql_view import build_slow_sql_view
 
             parts.append("<h3>慢 SQL TopN</h3>")
@@ -974,12 +991,28 @@ def render_html(
                 "SQL 已归一为模板（不含参数值）；「-」表示该数据库不提供该项指标。"
                 "<br>分档（按最慢耗时）：青 &lt;1s · 黄 1–5s · 红 ≥5s。"
                 "注意 MySQL 的「最慢」是<strong>实例启动以来</strong>的最慢一次，"
-                "历史尖峰会长期挂红——请结合趋势判断。</p>"
+                "历史尖峰会长期挂红——请结合趋势判断。"
+                "<br>MySQL 的明细来自 performance_schema 的 digest 表；"
+                "该表容量（performance_schema_digests_size）用尽后新语句会被折叠，"
+                "此时只给得出「不可得」的说明，不会拿 0 冒充「没有慢 SQL」。</p>"
             )
             for system, sys_checks in db_grouped:
                 for check in sys_checks:
                     entries = getattr(check, "slow_queries", None) or []
                     if not entries:
+                        # 拿不到明细也要出声：否则读者会把「采不到」读成「没有」
+                        note = _slow_sql_unavailable_note(check)
+                        if not note:
+                            continue
+                        parts.append(
+                            f'<h4 class="sys-title">'
+                            f"{esc(app_of(check.instance.name))}</h4>"
+                        )
+                        parts.append(
+                            f'<p class="section-empty">慢 SQL {esc(note)}。'
+                            "请检查该实例的 performance_schema 配置"
+                            "（digest 表容量 / statements_digest 消费）</p>"
+                        )
                         continue
                     per_instance = (slow_sql_trend or {}).get(
                         getattr(check.instance, "name", "")

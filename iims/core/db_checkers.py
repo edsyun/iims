@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 import time
 from datetime import datetime, timedelta
+from typing import NamedTuple
 
 from .config import (
     DB_BE_ALIVE_WARN_RATIO,
@@ -171,10 +172,17 @@ def _check_mysql(
             _collect_mysql_buffer_pool(cur, metrics, messages)
             _collect_mysql_uptime(cur, metrics, messages)
             _collect_capacity(cur, instance, metrics, messages)
-            _collect_mysql_slow_queries(cur, metrics, warnings, messages, slow_entries)
-            _collect_mysql_slow_counter(
-                cur, instance, metrics, prometheus, messages, now=now
+            # 慢查询计数器**先采**（「明细到底有没有」要用它当证据），但**后写**：
+            # 「慢SQL → 慢查询计数 → 慢查询5分钟增量」的展示顺序不能变（既有报告/用例钉着）。
+            slow_counter_metrics: dict[str, str] = {}
+            slow_counter = _collect_mysql_slow_counter(
+                cur, instance, slow_counter_metrics, prometheus, messages, now=now
             )
+            _collect_mysql_slow_queries(
+                cur, metrics, warnings, messages, slow_entries,
+                slow_counter=slow_counter,
+            )
+            metrics.update(slow_counter_metrics)
             slave_failure = _collect_mysql_slave(cur, metrics, prometheus, messages)
         finally:
             cur.close()
@@ -341,11 +349,30 @@ _SLOW_SQL_COLUMNS = (
 )
 
 
-#: 慢 SQL 计数（按最慢一次 MAX_TIMER_WAIT 与阈值比较）
-_SLOW_SQL_COUNT_SQL = (
-    "SELECT COUNT(*) FROM performance_schema.events_statements_summary_by_digest "
-    "WHERE DIGEST_TEXT IS NOT NULL AND MAX_TIMER_WAIT >= %s"
+#: digest 表健康度扫描（一次查询同时回答「有没有慢 SQL」与「明细可不可信」）
+#:
+#: 为什么要连表总行数与折叠行一起查：`performance_schema_digests_size`（默认 10000）用尽后，
+#: MySQL 把**新** digest 的统计全部累加到 index 0 那一行（`DIGEST` / `DIGEST_TEXT` 均为 NULL，
+#: 见 perfschema/pfs_digest.cc 的 `statements_digest_stat_array[0]` + `digest_lost++`）。而
+#: 「慢 SQL 明细」查询按 `DIGEST_TEXT IS NOT NULL` 过滤，正好把这一行滤掉——只看明细就会
+#: 得出「慢SQL 无」的假阴性（实测现场：实例累计慢查询 2616 条，报告却写「无」、TopN 整段消失）。
+#:
+#: 四个列的含义：
+#: - `slow_digests`：有模板且最慢一次超过阈值的 digest 条数（沿用既有「慢 SQL 条数」口径）；
+#: - `digest_rows`：digest 表总行数。0 = performance_schema 根本没在记录语句统计
+#:   （未启用 / `statements_digest` 消费关闭），这不是「没有慢 SQL」；
+#: - `folded_statements` / `folded_max_wait`：被折叠进 catch-all 行的语句数与其中最大耗时（皮秒）。
+_DIGEST_SCAN_SQL = (
+    "SELECT "
+    "COALESCE(SUM((DIGEST_TEXT IS NOT NULL) AND (MAX_TIMER_WAIT >= %s)), 0) AS slow_digests, "
+    "COUNT(*) AS digest_rows, "
+    "COALESCE(SUM(CASE WHEN DIGEST IS NULL THEN COUNT_STAR END), 0) AS folded_statements, "
+    "COALESCE(MAX(CASE WHEN DIGEST IS NULL THEN MAX_TIMER_WAIT END), 0) AS folded_max_wait "
+    "FROM performance_schema.events_statements_summary_by_digest"
 )
+
+#: digest 表满后累计「丢弃」的 digest 次数（表已满的直接证据，比推断折叠行更直白）
+_DIGEST_LOST_SQL = "SHOW GLOBAL STATUS LIKE 'Performance_schema_digest_lost'"
 
 #: 慢 SQL TopN 明细（按平均耗时降序；占位符依次为阈值、条数上限）
 _SLOW_SQL_TOP_SQL = (
@@ -357,7 +384,13 @@ _SLOW_SQL_TOP_SQL = (
 
 
 def _collect_mysql_slow_queries(
-    cur, metrics, warnings, messages, slow_entries: list
+    cur,
+    metrics,
+    warnings,
+    messages,
+    slow_entries: list,
+    *,
+    slow_counter: int | None = None,
 ) -> None:
     """用 performance_schema 的 digest 累计统计采集慢 SQL（只读，不依赖慢日志文件）。
 
@@ -370,48 +403,171 @@ def _collect_mysql_slow_queries(
     明细按 `AVG_TIMER_WAIT`（平均耗时）降序取前 `DB_SLOW_SQL_TOP_N` 条，与「慢 SQL
     监控」页要求的排序口径一致；计数仍按 `MAX_TIMER_WAIT`（最慢一次）与阈值比较，
     避免「单次偶发很慢但平均不慢」的语句被漏掉。
+
+    **拿不到明细时绝不写「无」**：digest 表可能已满（新语句全被折叠进 catch-all 行）、
+    可能根本没在记录（performance_schema 未启用），也可能被清理过——这三种情形下
+    「0 条明细」都不等于「没有慢 SQL」（AGENTS.md §4.3：不可得不得用 0/假值冒充）。
+    判定见 `_slow_sql_detail_unavailable`；`slow_counter` 是实例自己的累计计数器，
+    是「确实有过慢查询」的独立证据（读不到时传 None）。
     """
 
     def gather():
         threshold = _show_float(cur, "SHOW GLOBAL VARIABLES LIKE 'long_query_time'")
-        if threshold is None or threshold <= 0:
+        threshold_from_instance = threshold is not None and threshold > 0
+        if not threshold_from_instance:
             threshold = DB_SLOW_SQL_DEFAULT_SECONDS
         limit_ps = threshold * _P_S_TIMER_PS
-        count = _to_int(
-            _fetch_scalar(cur, _SLOW_SQL_COUNT_SQL, limit_ps)
-        ) or 0
-        if count == 0 or DB_SLOW_SQL_TOP_N <= 0:
-            return count, []
-        rows = _fetch_rows(
-            cur, _SLOW_SQL_TOP_SQL + " LIMIT %s", (limit_ps, int(DB_SLOW_SQL_TOP_N))
+        rows = _fetch_rows(cur, _DIGEST_SCAN_SQL, limit_ps)
+        count, digest_rows, folded_statements, folded_max_ms = _digest_scan(rows)
+        # digest 表满计数单独兜底：读不到（老版本/权限）只是少一条证据，不能让整个指标失败
+        digest_lost = _guard(
+            messages, "digest 表满计数", lambda: _show_number(cur, _DIGEST_LOST_SQL)
         )
-        entries = [
-            entry for entry in (_slow_sql_entry(row) for row in rows) if entry is not None
-        ]
-        return count, entries
+        entries: list = []
+        if count > 0 and DB_SLOW_SQL_TOP_N > 0:
+            detail_rows = _fetch_rows(
+                cur, _SLOW_SQL_TOP_SQL + " LIMIT %s", (limit_ps, int(DB_SLOW_SQL_TOP_N))
+            )
+            entries = [
+                entry
+                for entry in (_slow_sql_entry(row) for row in detail_rows)
+                if entry is not None
+            ]
+        return _SlowSqlScan(
+            count=count,
+            entries=entries,
+            digest_rows=digest_rows,
+            folded_statements=folded_statements,
+            folded_max_ms=folded_max_ms,
+            digest_lost=digest_lost,
+            threshold_from_instance=threshold_from_instance,
+        )
 
-    result = _guard(messages, "慢 SQL", gather)
-    if result is None:
+    scan = _guard(messages, "慢 SQL", gather)
+    if scan is None:
         return
-    count, entries = result
-    if count == 0:
-        metrics["慢SQL"] = "无"
+
+    if scan.count == 0:
+        unavailable = _slow_sql_detail_unavailable(scan, slow_counter)
+        if unavailable is None:
+            # 唯一允许说「无」的情形：digest 表在正常记录、没有折叠，且实例累计计数为 0
+            metrics["慢SQL"] = "无"
+            return
+        metrics["慢SQL"], note = unavailable
+        messages.append(note)
         return
-    worst = entries[0] if entries else None
+
+    if scan.saturated:
+        # 有明细但采集不完整：表里还留着旧 digest，新语句已被折叠
+        messages.append(_digest_full_message(scan, detail_available=True))
+
+    worst = scan.entries[0] if scan.entries else None
     worst_ms = worst.max_ms if worst is not None else None
     worst_text = _format_seconds(worst_ms / 1000.0) if worst_ms is not None else "未知"
-    metrics["慢SQL"] = f"{count} 条（最慢 {worst_text}）"
+    metrics["慢SQL"] = f"{scan.count} 条（最慢 {worst_text}）"
     detail = f"：{_shorten(worst.sql_template)}" if worst is not None else ""
     extra = ""
     if worst is not None and worst.rows_examined:
         extra = f"，单次最多扫描 {worst.rows_examined} 行"
-    warnings.append(f"存在 {count} 条慢 SQL，最慢 {worst_text}{extra}{detail}")
-    slow_entries.extend(entries)
+    warnings.append(f"存在 {scan.count} 条慢 SQL，最慢 {worst_text}{extra}{detail}")
+    slow_entries.extend(scan.entries)
+
+
+class _SlowSqlScan(NamedTuple):
+    """`_DIGEST_SCAN_SQL` 的解包结果 + 判定所需的上下文。"""
+
+    count: int                     # 有模板且命中阈值的 digest 条数
+    entries: list                  # TopN 明细（拿不到时为空的列表）
+    digest_rows: int               # digest 表总行数
+    folded_statements: int         # 被折叠进 catch-all 行的语句数
+    folded_max_ms: float | None    # 折叠语句中的最慢耗时（毫秒；0 → None）
+    digest_lost: int | None        # Performance_schema_digest_lost（None = 读不到）
+    threshold_from_instance: bool  # 阈值是否来自实例的 long_query_time（False = 用了兜底值）
+
+    @property
+    def saturated(self) -> bool:
+        """digest 表是否已满（有折叠行，或满计数 > 0）。"""
+        return self.folded_statements > 0 or bool(self.digest_lost)
+
+
+def _digest_scan(rows) -> tuple[int, int, int, float | None]:
+    """解包 `_DIGEST_SCAN_SQL` 的一行：``(慢 digest 条数, 表总行数, 折叠条数, 折叠最慢 ms)``。
+
+    列缺失或为空一律按 0 处理——查询里已 COALESCE，这里只是对老版本驱动/异常形状兜底。
+    """
+    row = rows[0] if rows else None
+    count = _to_int(cell(row, 0, "slow_digests")) or 0
+    digest_rows = _to_int(cell(row, 1, "digest_rows")) or 0
+    folded = _to_int(cell(row, 2, "folded_statements")) or 0
+    folded_max_ps = _to_float(cell(row, 3, "folded_max_wait"))
+    return count, digest_rows, folded, (_ps_to_ms(folded_max_ps) if folded_max_ps else None)
+
+
+def _slow_sql_detail_unavailable(
+    scan: _SlowSqlScan, slow_counter: int | None
+) -> tuple[str, str] | None:
+    """明细为 0 条时，判断是「确实没有慢 SQL」还是「拿不到明细」。
+
+    返回 ``(metrics 文本, 报告说明)``；返回 ``None`` 表示**确实没有**慢 SQL（照旧写「无」）。
+    顺序即优先级：表根本没记录 > 表已满（折叠） > 实例计数器说有慢查询。
+    """
+    if scan.digest_rows == 0:
+        return (
+            "明细不可得（performance_schema 未记录语句统计）",
+            "慢 SQL 明细不可得：performance_schema 未记录任何语句统计"
+            "（events_statements_summary_by_digest 为空），"
+            "疑似 performance_schema 未启用或 statements_digest 消费未开启",
+        )
+    if scan.saturated:
+        return _digest_full_metrics_text(scan), _digest_full_message(
+            scan, detail_available=False
+        )
+    # 阈值来自实例自己（兜底阈值与计数器的口径对不上，不能拿计数器当证据）
+    if scan.threshold_from_instance and slow_counter:
+        return (
+            f"明细不可得（累计慢查询 {slow_counter} 条）",
+            f"慢 SQL 明细不可得：实例累计慢查询 {slow_counter} 条，"
+            "但 performance_schema 未提供对应明细（digest 表可能已被清理或容量不足）",
+        )
+    return None
+
+
+def _digest_full_metrics_text(scan: _SlowSqlScan) -> str:
+    """digest 表已满时的 metrics 汇总文本（没有折叠计数就不编数字）。"""
+    if scan.folded_statements <= 0:
+        return "明细不可得（digest 表已满）"
+    slowest = (
+        f"，最慢 {_format_seconds(scan.folded_max_ms / 1000.0)}"
+        if scan.folded_max_ms
+        else ""
+    )
+    return f"明细不可得（digest 表已满，已折叠 {scan.folded_statements} 条{slowest}）"
+
+
+def _digest_full_message(scan: _SlowSqlScan, *, detail_available: bool) -> str:
+    """digest 表已满时的中文说明（含可操作建议；系统只读，绝不代改库）。"""
+    lost = (
+        f"（Performance_schema_digest_lost={scan.digest_lost}）"
+        if scan.digest_lost is not None
+        else ""
+    )
+    folded = (
+        f"{scan.folded_statements} 条语句被折叠进同一行、无法区分模板"
+        if scan.folded_statements > 0
+        else "新语句被折叠进同一行、无法区分模板"
+    )
+    head = "慢 SQL 明细不可得" if not detail_available else "慢 SQL 采集不完整"
+    return (
+        f"{head}：performance_schema digest 表已满{lost}，{folded}；"
+        "建议清理该表（TRUNCATE performance_schema.events_statements_summary_by_digest）"
+        "或调大 performance_schema_digests_size（需重启）；"
+        "本系统只读，不会自动改库"
+    )
 
 
 def _collect_mysql_slow_counter(
     cur, instance: DbInstance, metrics, prometheus, messages, *, now: datetime | None = None
-) -> None:
+) -> int | None:
     """采集 `Slow_queries` 累计计数器，并与 JSONL 基线差分出「近 5 分钟增量」。
 
     口径（见设计 §6）：`Slow_queries` 是自实例启动以来的累计值（counter），单轮只能看到
@@ -420,6 +576,10 @@ def _collect_mysql_slow_counter(
 
     增量不可得的情形一律只跳过「增量」这一项，累计值与 verdict 都不受影响
     （AGENTS.md §4 单向降级）：无基线 / 实例重启导致计数回落 / 快照读写失败。
+
+    返回本轮累计值（读不到为 None）供 `_collect_mysql_slow_queries` 当证据；
+    ``metrics`` 由调用方传入**待写字典**——计数指标必须在「慢SQL」之后落位，
+    以保持既有展示顺序（见 `_check_mysql`）。
     """
     current = _guard(
         messages,
@@ -427,7 +587,7 @@ def _collect_mysql_slow_counter(
         lambda: _show_number(cur, "SHOW GLOBAL STATUS LIKE 'Slow_queries'"),
     )
     if current is None:
-        return
+        return None
     metrics["慢查询计数"] = str(current)
     prometheus["mysql_global_status_slow_queries"] = str(current)
 
@@ -450,6 +610,7 @@ def _collect_mysql_slow_counter(
         db_metrics_history.append_snapshot(path, instance_name, current, now_ts=now_ts)
     except OSError as exc:
         messages.append(f"指标快照落盘失败：{exc}")
+    return current
 
 
 def _slow_sql_entry(row) -> SlowSqlEntry | None:

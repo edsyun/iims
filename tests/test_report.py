@@ -604,6 +604,30 @@ def test_render_html_slow_sql_absent_when_no_entries():
     assert "<th>SQL 模板</th>" not in html
 
 
+def test_render_html_slow_sql_section_reports_unavailable_detail():
+    """明细「拿不到」时不能整段消失：否则报告对慢 SQL 完全沉默（假阴性）。
+
+    症状现场：实例累计慢查询 2616 条，报告却只有一行「慢SQL 无」、TopN 分区整段没有。
+    """
+    checks = [
+        _db_check(
+            "海南日销品26版系统-订单库", "mysql", "ok", version="8.0.30-cynos",
+            elapsed_ms=12.4,
+            metrics={"慢SQL": "明细不可得（digest 表已满，已折叠 2616 条，最慢 3.2s）",
+                     "慢查询计数": "2616"},
+            messages=["慢 SQL 明细不可得：performance_schema digest 表已满……"],
+        ),
+    ]
+    html = _flat(render_html(_http_ok_report(), db_report=_db_report(checks)))
+
+    assert "<h3>慢 SQL TopN</h3>" in html
+    assert '<h4 class="sys-title">订单库</h4>' in html
+    assert "明细不可得" in html
+    assert "2616" in html
+    # 没有明细就不该出明细表（更不该凭空造行）
+    assert "<th>SQL 模板</th>" not in html
+
+
 def _doris_entries():
     """Doris 审计日志能提供的字段更少：无平均耗时、无返回行数。"""
     return [
