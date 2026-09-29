@@ -106,9 +106,10 @@ docker compose logs -f iims
 ### 3.4 验证部署
 
 ```bash
-# 健康检查
+# 健康检查：**两个探针都在根路径**，不跟 IIMS_CONTEXT_PATH 走
+# （它们是给容器 healthcheck / 编排直连回环用的，不经 nginx 暴露）
 curl -s http://127.0.0.1:8642/healthz    # 期望: ok
-curl -s http://127.0.0.1:8642/iims/readyz     # 期望: ok
+curl -s http://127.0.0.1:8642/readyz     # 期望: ok
 
 # 容器内自检（8 项全过）
 docker compose exec iims python -m iims_server doctor

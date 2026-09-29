@@ -116,20 +116,34 @@ uvicorn **只能单 worker**，因为：
 | `iims-secret` | `/etc/iims` | `secret.key`（`0600`，**不在数据目录里**） |
 
 - **不要把 secret 卷挂到 `/var/lib/iims/` 下**——一旦挂错就违背 §6.2，且没有回头路。
-- compose 显式给两个 volume 名（`iims-data`、`iims-secret`），不用 `bind mount` 到宿主具体路径。
+- compose **用的是宿主机绝对路径的 bind mount**（生产机上就是 `/mnt/disk1/work/psp/iims/iims-{data,secret}`），
+  不是 named volume。两个源路径都由变量给出，**不写变量时就是生产机的那两条路径**：
+  `IIMS_DATA_HOST_DIR` / `IIMS_SECRET_HOST_DIR`（见 §7.2 与 §7.9）。
 
 ### 7.2 环境变量
+
+容器内的（`environment:` 段）：
 
 | 变量 | 默认值 | 用途 |
 | --- | --- | --- |
 | `IIMS_DATA_DIR` | `/var/lib/iims` | 数据目录（db + 报告） |
 | `IIMS_SECRET_KEY_PATH` | `/etc/iims/secret.key` | 加密密钥路径 |
 | `IIMS_COOKIE_SECURE` | `"1"` | 内网 HTTP 设 `"0"`，否则 Secure cookie 不回传 |
-| `IIMS_CONTEXT_PATH` | ``（空 = 根路径）` | 应用 context path（compose 里设 `/iims`）；路由前缀、静态挂载点与 cookie `Path` 都跟着它走 |
+| `IIMS_CONTEXT_PATH` | `/iims`（compose 默认） | 应用 context path；路由前缀、静态挂载点与 cookie `Path` 都跟着它走。容器内留空 = 根路径部署 |
 | `IIMS_ADMIN_USERNAME` | `"admin"` | 首次 init 的超管用户名 |
 | `IIMS_ADMIN_PASSWORD` | — | 首次 init 的管理员口令（**从环境变量或 TTY 取，不进 compose 文件**） |
 | `IIMS_AUTO_INIT` | `"1"` | 首次启动自动 init；之后改 `"0"` 避免每次重启重跑 |
 | `TZ` | `Asia/Shanghai` | 容器时区 |
+
+宿主机侧的（只影响 compose 怎么挂盘，**不进容器**）：`.env` 里的这两个键——
+
+| 变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `IIMS_DATA_HOST_DIR` | `/mnt/disk1/work/psp/iims/iims-data` | 挂到容器 `/var/lib/iims` 的**宿主**目录 |
+| `IIMS_SECRET_HOST_DIR` | `/mnt/disk1/work/psp/iims/iims-secret` | 挂到容器 `/etc/iims` 的**宿主**目录 |
+
+> ⚠️ `.env` 只对 compose 文件里写成 `${…}` 的键生效。往 `.env` 里加一个 compose 没引用的键
+> （或 compose 里硬编码了字面量）**不会报错，也完全没作用**——"改了没反应"最难查。
 
 ### 7.3 启动顺序
 
@@ -309,6 +323,43 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='NewPass!' iims \
   `docker compose` 起多副本时只会有一个真正在跑——**但别依赖它**，本就该只跑一个副本。
 - **怎么确认在跑**：`docker compose logs iims | grep 定时`；页面上「上次定时执行 / 上次定时巡检」
   有时间就说明跑过。
+
+#### 7.8.6 本地开发机（macOS / Windows）跑容器
+
+生产 compose 里的两个挂载源是**服务器绝对路径**（`/mnt/disk1/...`）。在 macOS 上
+`/mnt` 根本不存在（根目录受 SIP 保护，也建不出来），Docker Desktop 会直接拒绝起容器：
+
+```
+Error response from daemon: mounts denied:
+The path /mnt/disk1/work/psp/iims/iims-secret is not shared from the host ...
+```
+
+**不要**为此去改 `Docker -> Preferences -> Resources -> File Sharing`（加不了不存在的路径）；
+在 `.env`（已 gitignore）里把宿主目录指到仓库内即可，compose 会自动用相对路径解析：
+
+```bash
+# .env —— 本地开发追加这两行
+IIMS_DATA_HOST_DIR=./.devdata/data
+IIMS_SECRET_HOST_DIR=./.devdata/secret
+```
+
+```bash
+docker compose up -d --build
+curl -s http://127.0.0.1:8642/healthz          # ok（探针在根路径）
+open http://127.0.0.1:8642/iims/login          # 页面在 context path 下
+```
+
+`.devdata/` 已在 `.gitignore` 里（里面有 `secret.key` 与 `iims.db`，**绝不能入库**）。
+
+> 只是想在本地看页面、不关心容器的话，**别用 Docker**——直接跑更省事（无需构建、改完即生效）：
+>
+> ```bash
+> export IIMS_DATA_DIR="$PWD/.devdata/data" \
+>        IIMS_SECRET_KEY_PATH="$PWD/.devdata/secret/secret.key" \
+>        IIMS_CONTEXT_PATH=/iims IIMS_COOKIE_SECURE=0
+> .venv311/bin/python -m iims_server init --username admin   # 口令从 IIMS_ADMIN_PASSWORD 或 TTY 取
+> .venv311/bin/python -m iims_server serve --host 127.0.0.1 --port 8642
+> ```
 
 ---
 

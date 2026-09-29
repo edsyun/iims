@@ -7,16 +7,24 @@ services:
     environment:
       IIMS_DATA_DIR: /var/lib/iims
       IIMS_SECRET_KEY_PATH: /etc/iims/secret.key
-      IIMS_CONTEXT_PATH: /iims
+      # 用 `-`（不带冒号）而不是 `:-`：这样 `.env` 里写 `IIMS_CONTEXT_PATH=`（空）是
+      # **明确要求"不加前缀"**，而不写这一行才取默认 `/iims`。
+      # 注意 `.env` 只对 `${…}` 生效——早先这里硬编码 `/iims`，于是 `.env` 里的同名键
+      # **静默无效**（改了没反应，最难查）。
+      IIMS_CONTEXT_PATH: ${IIMS_CONTEXT_PATH-/iims}
       TZ: Asia/Shanghai
       IIMS_COOKIE_SECURE: "0"
       IIMS_ADMIN_PASSWORD: ${IIMS_ADMIN_PASSWORD:-Fts#20260929}
       IIMS_ADMIN_USERNAME: ${IIMS_ADMIN_USERNAME:-admin}
       IIMS_AUTO_INIT: ${IIMS_AUTO_INIT:-1}
 
+    # 宿主目录走变量，默认值 = 生产服务器上的路径（不写 `.env` 时行为与过去逐字一致）。
+    # 为什么必须可覆盖：这些是**生产机**的绝对路径，换台机器（尤其 macOS 开发机）根本没有
+    # `/mnt/disk1`，Docker Desktop 会直接拒绝启动容器（mounts denied: not shared from the host）。
+    # 本地开发在 `.env` 里指到仓库内的目录即可，见 docs/dev/server-ops.md §7.2。
     volumes:
-      - /mnt/disk1/work/psp/iims/iims-data:/var/lib/iims
-      - /mnt/disk1/work/psp/iims/iims-secret:/etc/iims
+      - ${IIMS_DATA_HOST_DIR:-/mnt/disk1/work/psp/iims/iims-data}:/var/lib/iims
+      - ${IIMS_SECRET_HOST_DIR:-/mnt/disk1/work/psp/iims/iims-secret}:/etc/iims
 
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys;r=urllib.request.urlopen('http://127.0.0.1:8642/healthz',timeout=2);sys.exit(0 if r.status==200 else 1)"]
