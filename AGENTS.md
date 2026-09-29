@@ -14,6 +14,7 @@
 | [`docs/dev/desktop-ui.md`](docs/dev/desktop-ui.md) | 桌面端（`iims/ui`）约定 = §5 全文 |
 | [`docs/dev/packaging.md`](docs/dev/packaging.md) | Nuitka 打包与三平台图标 |
 | [`docs/dev/design-workbench.md`](docs/dev/design-workbench.md) | `docs/ui/` 设计稿约定与工作台重建 |
+| [`docs/dev/prod-deploy.md`](docs/dev/prod-deploy.md) | **生产部署手册**（从拿到 Jenkins 构建产物到服务上线） |
 | [数据库巡检设计](docs/2026-09-11-database-metrics-monitoring-design.md) | 指标口径、阈值、边界 |
 
 ---
