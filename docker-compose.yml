@@ -1,45 +1,21 @@
-# IIMS 服务端 Docker Compose（单 service）
-#
-# 设计要点：
-# - 双独立 volume：iims-data（数据库 + 报告）与 iims-secret（密钥，0600）
-# - 端口暴露到所有网卡 8642（腾讯云 SLB 直接转发到本端口）
-#   ⚠️ 容器端口是 8642（不是裸机契约里的 8000）——2026-09-16 用户决议：宿主 8000 被占用
-# - 内网 HTTP 场景：IIMS_COOKIE_SECURE=0（否则 Secure cookie 不回传）
-# - 公司公网已有 nginx，本计划不带 nginx sidecar（2026-09-16 用户决议）
-# - SLB 健康检查：探测 http://服务器IP:8642/healthz
-
 services:
   iims:
     build: .
-    image: iims-server:dev
+    image: docker.tcc-cloud.com/psp/iims:1.0.0
     restart: unless-stopped
 
     environment:
       IIMS_DATA_DIR: /var/lib/iims
       IIMS_SECRET_KEY_PATH: /etc/iims/secret.key
       TZ: Asia/Shanghai
-      # 内网 HTTP 部署（用户决议 2026-09-16）：**禁用 Secure cookie**，
-      # 否则浏览器收到 Set-Cookie 后不会回传给 http://localhost
       IIMS_COOKIE_SECURE: "0"
-      # 容器必须 listen 0.0.0.0，让宿主（公司 nginx 同机）能连进来
-      # ——不显式 IIMS_LISTEN_HOST；entrypoint 写死 0.0.0.0（见 docker-entrypoint.sh）
-      # 首次启动需要管理员口令：**必须显式透传**——compose 只会把这里列出的变量送进容器，
-      # 宿主 `export IIMS_ADMIN_PASSWORD=…`（或同目录 `.env`）不会自动生效。
-      # 口令只走环境变量、不进 argv（AGENTS.md 硬性边界）。已有用户之后 `init` 会跳过建超管，
-      # 那时它不再是必需的（entrypoint 也不预检，见 docker-entrypoint.sh 的注释）。
-      IIMS_ADMIN_PASSWORD: ${IIMS_ADMIN_PASSWORD:-}
+      IIMS_ADMIN_PASSWORD: ${IIMS_ADMIN_PASSWORD:-Fts#20260929}
       IIMS_ADMIN_USERNAME: ${IIMS_ADMIN_USERNAME:-admin}
-      # 首次启动自动 init；之后改 0 让 init 不再跑（幂等，但避免每次重启重跑）
       IIMS_AUTO_INIT: ${IIMS_AUTO_INIT:-1}
 
     volumes:
-      # 数据目录：可修改为你想要的路径，例如 /tmp/iims_data 或 ~/Documents/iims_data
-      # 默认使用 Docker 管理的卷 iims-data（推荐，数据持久化在 Docker 内部）
-      - iims-data:/var/lib/iims
-      - iims-secret:/etc/iims
-
-    # 如果需要使用宿主机目录挂载，取消下面的注释并修改路径：
-    # - /your/path/to/data:/var/lib/iims
+      - /mnt/disk1/work/psp/iims/iims-data:/var/lib/iims
+      - /mnt/disk1/work/psp/iims/iims-secret:/etc/iims
 
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys;r=urllib.request.urlopen('http://127.0.0.1:8642/healthz',timeout=2);sys.exit(0 if r.status==200 else 1)"]
@@ -48,13 +24,5 @@ services:
       retries: 5
       start_period: 30s
 
-    # ⚠️ 已修改：端口从 127.0.0.1:8642:8642 改为 8642:8642
-    # 直接暴露给腾讯云 SLB，SLB 负责 HTTPS 终止和客户端 IP 透传
     ports:
-      - "8642:8642"
-
-    # 没有 nginx service：公司公网已有 nginx（2026-09-16 用户决议）
-
-volumes:
-  iims-data:
-  iims-secret:
+      - "0.0.0.0:8642:8642"
