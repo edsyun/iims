@@ -462,30 +462,40 @@ def test_render_html_db_section():
     assert "<td>合计</td><td>3</td><td>2</td><td>1</td><td>1</td>" in html
     assert 'class="row-total"' in html  # 多系统合计行
 
-    # 明细表头
+    # 明细不再是表格：数据库分区里一个明细表头都不该有
+    # （关键指标挤在一格里就是这次要改掉的东西；`<th>结论</th>` 是 HTTP 分区的表头，故按分区取子串）
+    db_html = html.split("<h2>数据库巡检</h2>", 1)[1]
     for header in ("<th>实例</th>", "<th>类型</th>", "<th>版本</th>", "<th>结论</th>",
                    "<th>耗时(ms)</th>", "<th>关键指标</th>", "<th>说明</th>"):
-        assert header in html
+        assert header not in db_html
 
-    # 汇总 + 明细表（复用既有样式类）
+    # 汇总表照旧（复用既有样式类）
     assert 'class="grid summary"' in html
     assert 'class="row-warn"' in html   # 容量预警行（黄色）
     assert 'badge badge-warn' in html
-    # fail 行来自 DB（HTTP 部分全为 ok）
-    assert 'class="row-fail"' in html
 
-    # 明细行：应用名（去系统前缀）、类型中文名、版本、结论、耗时、指标拼接、说明
-    assert ("<td>订单库</td><td>MySQL</td><td>8.0.36</td>"
-            "<td><span class=\"badge badge-ok\">正常</span></td>"
-            "<td>12</td><td>连接数使用率 42/100（42%） · 数据容量 3.2 GB</td>"
-            "<td>-</td>") in html
-    assert ("<td>缓存</td><td>Redis</td><td>7.2.4</td>"
-            "<td><span class=\"badge badge-warn\">正常</span></td>"
-            "<td>5</td><td>内存使用 7.0 GB/8.0 GB（88%）</td>"
-            "<td>内存使用率已达 88%，接近上限</td>") in html
-    assert ("<td>分析库</td><td>Doris</td><td>-</td>"
-            "<td><span class=\"badge badge-fail\">异常</span></td>"
-            "<td>30</td><td>-</td><td>连接被拒绝（10.0.0.1:9030）</td>") in html
+    # 每实例一张卡片：卡头 = 应用名（去系统前缀）+ 类型中文名 + 耗时 + 结论徽标
+    assert html.count('<section class="db-card db-') == 3
+    assert '<span class="db-name">订单库</span>' in html
+    assert '<span class="db-kind">MySQL</span>' in html
+    assert '<span class="db-elapsed">12ms</span>' in html
+    assert '<span class="badge badge-ok">正常</span>' in html
+    assert '<span class="db-name">缓存</span>' in html
+    assert '<span class="db-kind">Redis</span>' in html
+    assert '<span class="db-elapsed">5ms</span>' in html
+    assert '<span class="badge badge-warn">容量预警</span>' in html
+    assert '<span class="db-name">分析库</span>' in html
+    assert '<span class="db-kind">Doris</span>' in html
+    assert '<span class="db-elapsed">30ms</span>' in html
+    assert '<span class="badge badge-fail">异常</span>' in html
+
+    # 指标进网格：窄指标两两并排（标签 + 值各占一格），不再是「标签 值 · 标签 值」
+    assert "<th>连接数使用率</th><td>42/100（42%）</td>" in html
+    assert "<th>数据容量</th><td>3.2 GB</td>" in html
+    assert "连接数使用率 42/100（42%） · 数据容量" not in html
+    # 说明改为逐条列表
+    assert "<li>内存使用率已达 88%，接近上限</li>" in html
+    assert "<li>连接被拒绝（10.0.0.1:9030）</li>" in html
 
     # 明细按系统分组小标题（含各系统汇总值）
     assert ("海南日销品26版系统<span class=\"sys-stats\">"
@@ -493,6 +503,82 @@ def test_render_html_db_section():
     assert ("新零售平台26版系统<span class=\"sys-stats\">"
             "共 1 实例 · 正常 0 · 异常 1 · 容量预警 0</span>") in html
     assert "MySQL" in html and "Redis" in html and "Doris" in html
+
+
+def test_render_html_db_card_lists_every_metric():
+    """守卫：实例的每一个 metric（标签 + 值）都必须出现在卡片里，一个不漏。
+
+    **没有固定列清单可对**是数据库卡片与主机卡片的关键差别：`metrics` 是各 kind 自由拼的
+    中文 key，所以铺排必须自动化——硬编码清单会让新增指标静默从报告里消失。
+    """
+    metrics = {
+        "版本": "8.0.30-cynos-3.1.16.003",
+        "连接数使用率": "43/2500（2%）",
+        "缓冲池占用": "97%",
+        "运行时长": "327天13小时",
+        "数据容量": "573.0 MB",
+        "慢SQL": "明细不可得（digest 表已满，已折叠 2616 条，最慢 3.2s）",
+        "慢查询计数": "2616",
+        "主从IO线程": "Yes",
+        "主从延迟": "0s",
+    }
+    checks = [_db_check("海南日销品26版系统-订单库", "mysql", "ok",
+                        version="8.0.30-cynos-3.1.16.003", metrics=metrics)]
+    html = _flat(render_html(_http_ok_report(), db_report=_db_report(checks)))
+
+    for label, value in metrics.items():
+        assert f"<th>{label}</th>" in html, f"指标标签掉了：{label}"
+        assert value in html, f"指标值掉了：{label}={value}"
+
+
+def test_render_html_db_card_wide_value_takes_own_row():
+    """长值（说明型指标）独占整行，短指标两两并排——行高因此有界。"""
+    metrics = {
+        "缓冲池占用": "97%",
+        "慢查询计数": "2616",
+        "慢SQL": "明细不可得（digest 表已满，已折叠 2616 条，最慢 3.2s）",
+    }
+    checks = [_db_check("门户系统-主库", "mysql", "ok", metrics=metrics)]
+    html = _flat(render_html(_http_ok_report(), db_report=_db_report(checks)))
+
+    # 两个窄指标并成一行（各占「标签 + 值」两格）
+    assert "<tr><th>缓冲池占用</th><td>97%</td><th>慢查询计数</th><td>2616</td></tr>" in html
+    # 长值独占整行（colspan=3：标签 1 格 + 值 3 格）
+    assert ('<tr class="dm-wide"><th>慢SQL</th>'
+            '<td colspan="3">明细不可得（digest 表已满，已折叠 2616 条，最慢 3.2s）</td></tr>'
+            ) in html
+    # 长值不会被切成两格
+    assert "<th>慢SQL</th><td>明细不可得" not in html
+
+
+def test_render_html_db_card_version_falls_back_to_head():
+    """版本优先留在指标网格；网格里没有它时（旧数据 / 自造数据）卡头补一段，不显示两遍。"""
+    in_grid = _flat(render_html(_http_ok_report(), db_report=_db_report([
+        _db_check("门户系统-主库", "mysql", "ok", version="8.0.36",
+                  metrics={"版本": "8.0.36", "连接数": "3"}),
+    ])))
+    assert "<th>版本</th><td>8.0.36</td>" in in_grid
+    assert 'class="db-version"' not in in_grid
+
+    in_head = _flat(render_html(_http_ok_report(), db_report=_db_report([
+        _db_check("门户系统-主库", "mysql", "ok", version="8.0.36",
+                  metrics={"连接数": "3"}),
+    ])))
+    assert '<span class="db-version">8.0.36</span>' in in_head
+    assert in_head.count("8.0.36") == 1
+
+
+def test_render_html_db_card_escapes_dynamic_fields():
+    """卡片里的动态文本（实例名 / 指标名 / 指标值 / 说明）一律转义。"""
+    checks = [
+        _db_check("系统-<script>库", "mysql", "ok",
+                  metrics={"指标<b>名": "<img src=x onerror=alert(1)>"}),
+    ]
+    html = render_html(_http_ok_report(), db_report=_db_report(checks))
+    assert "<script>" not in html
+    assert "<img" not in html
+    assert "&lt;script&gt;" in html
+    assert "&lt;img" in html
 
 
 def test_render_html_db_single_system_no_total_row():
@@ -507,12 +593,18 @@ def test_render_html_db_single_system_no_total_row():
 
 
 def test_render_html_db_empty_metrics_and_missing_version():
-    """metrics 为空、version 缺失时以 '-' 占位。"""
-    checks = [_db_check("未分组库", "mysql", "ok")]
+    """metrics 为空（连不上）时卡片如实说「未采集到指标」，绝不用 0 冒充。"""
+    checks = [_db_check("未分组库", "mysql", "fail", messages=["连接被拒绝（10.0.0.1:3306）"])]
     html = _flat(render_html(_http_ok_report(), db_report=_db_report(checks)))
-    assert ("<td>未分组库</td><td>MySQL</td><td>-</td>"
-            "<td><span class=\"badge badge-ok\">正常</span></td>"
-            "<td>-</td><td>-</td><td>-</td>") in html
+    assert '<span class="db-name">未分组库</span>' in html
+    assert '<span class="db-kind">MySQL</span>' in html
+    assert '<span class="db-elapsed">-</span>' in html
+    assert '<span class="badge badge-fail">异常</span>' in html
+    assert "未采集到指标" in html
+    assert "<li>连接被拒绝（10.0.0.1:3306）</li>" in html
+    # 没有任何指标时不得凭空造出 0（只看卡片内部，汇总表的计数列不算）
+    card = html.split('<section class="db-card', 1)[1]
+    assert "<td>0</td>" not in card
 
 
 def test_render_html_db_escapes_dynamic_fields():
@@ -532,7 +624,8 @@ def test_write_html_report_with_db_section(tmp_path):
                              reports_dir=tmp_path)
     content = _flat(path.read_text(encoding="utf-8"))
     assert "<h2>数据库巡检</h2>" in content
-    assert "<td>订单库</td><td>MySQL</td><td>8.0.36</td>" in content
+    assert '<section class="db-card db-ok"><div class="db-head">' in content
+    assert '<span class="db-name">订单库</span>' in content
 
 
 # ============ 慢 SQL TopN 分区 ============
@@ -628,6 +721,23 @@ def test_render_html_slow_sql_section_reports_unavailable_detail():
     assert "<th>SQL 模板</th>" not in html
 
 
+def test_render_html_slow_sql_note_only_for_unavailable_values():
+    """「明细不可得」说明只对**真拿不到**的实例出：正常的「N 条」值不能触发。
+
+    反例（实测踩到）：实例的 `metrics["慢SQL"]` 是正常的「1 条（最慢 5.2s · 近 7 天）」，
+    只是本轮没带明细 entry，报告却渲染成「请检查 performance_schema 配置」——把正常结论
+    说成了采集故障。
+    """
+    checks = [
+        _db_check("新零售平台26版系统-分析库", "doris", "ok", port=9030,
+                  metrics={"慢SQL": "1 条（最慢 5.2s · 近 7 天）"}),
+    ]
+    html = _flat(render_html(_http_ok_report(), db_report=_db_report(checks)))
+
+    assert "慢 SQL TopN" not in html
+    assert "performance_schema 配置" not in html
+
+
 def _doris_entries():
     """Doris 审计日志能提供的字段更少：无平均耗时、无返回行数。"""
     return [
@@ -665,10 +775,10 @@ def test_render_html_reports_resource_metric_scope():
     ]
     html = _flat(render_html(_http_ok_report(), db_report=_db_report(checks)))
 
-    # 指标值本身出现在「关键指标」列
-    assert "剩余磁盘 9.0 GB（最紧张 / 3 台 BE）" in html
-    assert "CPU 核心 16" in html
-    assert "累计 CPU 14秒" in html
+    # 指标值本身出现在卡片网格里（标签与值各占一格）
+    assert "<th>剩余磁盘</th><td>9.0 GB（最紧张 / 3 台 BE）</td>" in html
+    assert "<th>CPU 核心</th><td>16</td>" in html
+    assert "<th>累计 CPU</th><td>14秒</td>" in html
     # 报告带口径说明：数据库自带口径、非整机、主机级需 OS 侧采集
     assert "SHOW BACKENDS" in html
     assert "非整机" in html

@@ -189,37 +189,41 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
 .badge-fail { background: #fbe3e1; color: #b4232a; }
 .badge-warn { background: #fbf0d3; color: #8a6314; }
 
-/* —— 主机卡片（一台一张） ——
-   14 个指标 + 主机/环境/结论共 17 列，做成宽表实测 1670px，而正文只有 960px 且
-   `main{overflow:hidden}` 会把右半边**直接裁掉**；多行清单还会把单行撑到 900px 以上。
-   卡片把宽度锁在容器内（`table-layout: fixed` 的 14% + 36% 两列组），长清单在
-   渲染层就折成「前 N 项 + 等 N 项」，行高因此**有界**。 */
-.host-cards { margin: 0 0 6px; }
-.host-card {
+/* —— 卡片（主机 / 数据库共用同一套骨架，选择器并列，不复制规则） ——
+   主机卡片为什么不做宽表：14 个指标 + 主机/环境/结论共 17 列，实测 1670px，而正文只有
+   960px 且 `main{overflow:hidden}` 会把右半边**直接裁掉**；多行清单还会把单行撑到 900px 以上。
+   数据库卡片同理：7 列表格里「关键指标」一栏要塞 8~12 个指标，挤成一段没结构的散文。
+   卡片把宽度锁在容器内（`table-layout: fixed` 的 14% + 36% 两列组），长清单/长文本在渲染层
+   就折行或独占整行，行高因此**有界**。 */
+.host-cards, .db-cards { margin: 0 0 6px; }
+.host-card, .db-card {
   border: 1px solid #e4dfd4; border-left: 4px solid #cfc8b8; border-radius: 8px;
   background: #fdfcf9; padding: 12px 16px 8px; margin: 0 0 12px;
 }
-.host-card.host-ok { border-left-color: #1f7a4d; }
-.host-card.host-warn { border-left-color: #a8761b; background: #fdfaf2; }
-.host-card.host-fail { border-left-color: #b4232a; background: #fcf7f6; }
-.host-head { padding-bottom: 8px; margin-bottom: 6px; border-bottom: 1px solid #ece7dd; }
-.host-ip { margin-right: 12px; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 15px; font-weight: 700; color: #1b2430; }
-.host-env { margin-right: 10px; font-size: 12.5px; color: #8b939c; }
+.host-card.host-ok, .db-card.db-ok { border-left-color: #1f7a4d; }
+.host-card.host-warn, .db-card.db-warn { border-left-color: #a8761b; background: #fdfaf2; }
+.host-card.host-fail, .db-card.db-fail { border-left-color: #b4232a; background: #fcf7f6; }
+.host-head, .db-head { padding-bottom: 8px; margin-bottom: 6px; border-bottom: 1px solid #ece7dd; }
+.host-ip, .db-name { margin-right: 12px; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 15px; font-weight: 700; color: #1b2430; }
+.host-env, .db-kind, .db-version, .db-elapsed { margin-right: 10px; font-size: 12.5px; color: #8b939c; }
 /* 容量命中说明：直接写清"为什么是预警"（结论仍是现算，不落库） */
 .host-note { margin: 6px 0 8px; font-size: 12.5px; color: #8a6314; }
 .host-card.host-fail .host-note { color: #b4232a; }
-.host-metrics { width: 100%; table-layout: fixed; border-collapse: collapse; }
-.host-metrics th {
+/* 数据库卡片的说明区（容量预警 / 异常原因，逐条列出） */
+.db-notes { margin: 8px 0 0; padding-left: 20px; font-size: 12.5px; color: #3a444f; }
+.db-notes li { margin: 3px 0; }
+.host-metrics, .db-metrics { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.host-metrics th, .db-metrics th {
   width: 14%; padding: 5px 8px 5px 0; border: 0; text-align: left; vertical-align: top;
   font-size: 12.5px; font-weight: 600; letter-spacing: .5px; color: #8b939c; white-space: nowrap;
 }
-.host-metrics td {
+.host-metrics td, .db-metrics td {
   width: 36%; padding: 5px 14px 5px 0; border: 0; vertical-align: top;
   font-size: 13px; color: #26303b; word-break: break-word;
 }
-.host-metrics tr.hm-wide td { width: 86%; }
+.host-metrics tr.hm-wide td, .db-metrics tr.dm-wide td { width: 86%; }
 .host-metrics .hm-more { color: #8b939c; font-size: 12px; }
-.host-metrics .hm-empty { color: #b9c0c8; }
+.host-metrics .hm-empty, .db-metrics .dm-empty { color: #b9c0c8; }
 
 /* —— 明细 / 空态 —— */
 .detail { margin: 10px 0; padding: 14px 18px; background: #fcfaf6; border: 1px solid #ece7dd; border-left: 4px solid #b4232a; border-radius: 6px; }
@@ -240,10 +244,11 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
   .mast-right { text-align: left; }
   .seal-box { margin-top: 12px; }
   /* 窄屏把「标签 + 值」竖排成一组，免得两列组挤成一行**（仅浏览器生效，Qt 忽略） */
-  .host-metrics, .host-metrics tbody, .host-metrics tr, .host-metrics th, .host-metrics td { display: block; width: auto; }
-  .host-metrics tr.hm-wide td { width: auto; }
-  .host-metrics th { padding: 5px 0 0; }
-  .host-metrics td { padding: 0 0 6px; }
+  .host-metrics, .host-metrics tbody, .host-metrics tr, .host-metrics th, .host-metrics td,
+  .db-metrics, .db-metrics tbody, .db-metrics tr, .db-metrics th, .db-metrics td { display: block; width: auto; }
+  .host-metrics tr.hm-wide td, .db-metrics tr.dm-wide td { width: auto; }
+  .host-metrics th, .db-metrics th { padding: 5px 0 0; }
+  .host-metrics td, .db-metrics td { padding: 0 0 6px; }
 }
 @media print {
   body { background: #ffffff; padding: 0; }
@@ -574,11 +579,89 @@ def _db_kind_label(kind: str) -> str:
     return KIND_LABELS.get(kind, kind)
 
 
-def _db_metrics_text(check) -> str:
-    """把 metrics 紧凑拼接为「指标 值 · 指标 值」，无指标时以 '-' 占位。"""
-    if not check.metrics:
-        return "-"
-    return " · ".join(f"{name} {value}" for name, value in check.metrics.items())
+#: 数据库卡片的铺排参数：标签超过这个字数、或值超过这个长度，该指标就独占整行。
+#: 为什么是**自动**铺排而不是像主机那样写死清单：`DbCheck.metrics` 是各 kind 自由拼的中文
+#: key（AGENTS.md §3：新增一种数据库不该改报告层），写死清单会让新指标从报告里静默消失。
+_DB_CARD_WIDE_LABEL = 7
+_DB_CARD_WIDE_VALUE = 24
+#: 结论样式类 → 徽标文案。表格时代「容量预警」只在汇总表里，卡片没有表头可依赖，必须写明。
+_DB_CONCLUSION = {"ok": "正常", "warn": "容量预警", "fail": "异常"}
+#: 一点指标都没有时的占位（连不上就是连不上，绝不用 0 冒充，AGENTS.md §4 第 3 条）。
+_DB_EMPTY = '<span class="dm-empty">未采集到指标</span>'
+
+
+def _db_cell_wide(label: str, value: str) -> bool:
+    """该指标是否独占一行：标签太长或值太长（说明型长文本挤进半格必然折成三行）。"""
+    return len(label) > _DB_CARD_WIDE_LABEL or len(value) > _DB_CARD_WIDE_VALUE
+
+
+def _db_card_rows(metrics: dict) -> list[str]:
+    """把 `metrics` 铺成两列组网格：长指标独占整行，短指标贪心两两并排。
+
+    两格一行正好对上 CSS 的 14% + 36% 两列组；行尾不足两组就留空，不补占位单元格
+    （`table-layout: fixed` 的列宽由 CSS 给定，不靠单元格数量）。
+    """
+    if not metrics:
+        return [f'<tr><td class="dm-empty" colspan="4">{_DB_EMPTY}</td></tr>']
+    rows: list[str] = []
+    pending: list[str] = []
+
+    def flush() -> None:
+        if pending:
+            rows.append(f"<tr>{''.join(pending)}</tr>")
+            pending.clear()
+
+    for name, value in metrics.items():
+        label, text = str(name), str(value)
+        if _db_cell_wide(label, text):
+            flush()
+            rows.append(
+                f'<tr class="dm-wide"><th>{escape(label)}</th>'
+                f'<td colspan="3">{escape(text)}</td></tr>'
+            )
+            continue
+        pending.append(f"<th>{escape(label)}</th><td>{escape(text)}</td>")
+        if len(pending) == 2:  # 两组「标签 + 值」= 一行
+            flush()
+    flush()
+    return rows
+
+
+def _db_card(check) -> str:
+    """一个数据库实例的卡片：卡头（实例 / 类型 / 耗时 / 结论徽标）+ 指标网格 + 说明。
+
+    说明沿用 `_db_notes` 的既有口径（容量预警始终保留、异常时追加 messages），只是从
+    一格里的 `<br>` 拼接改成逐条列表——多行文字挤在一格同样读不动。
+    """
+    cls = _db_row_class(check)
+    elapsed = f"{check.elapsed_ms:.0f}ms" if check.elapsed_ms is not None else "-"
+    # 版本优先留在指标网格里（三种库的采集侧都会写 `metrics["版本"]`）；只有网格里没有它
+    # 时候（旧数据 / 自造数据）才在卡头补一段——同一事实不显示两遍，但也绝不静默丢掉。
+    version = (
+        f'<span class="db-version">{escape(str(check.version))}</span>'
+        if check.version and "版本" not in (check.metrics or {})
+        else ""
+    )
+    grid = "".join(_db_card_rows(check.metrics))
+    notes = _db_notes(check)
+    notes_html = (
+        f'<ul class="db-notes">{"".join(f"<li>{escape(n)}</li>" for n in notes)}</ul>'
+        if notes
+        else ""
+    )
+    return (
+        f'<section class="db-card db-{cls}">'
+        '<div class="db-head">'
+        f'<span class="db-name">{escape(app_of(check.instance.name))}</span>'
+        f'<span class="db-kind">{escape(_db_kind_label(check.instance.kind))}</span>'
+        f"{version}"
+        f'<span class="db-elapsed">{elapsed}</span>'
+        f'<span class="badge badge-{cls}">{_DB_CONCLUSION[cls]}</span>'
+        "</div>"
+        f'<table class="db-metrics"><tbody>{grid}</tbody></table>'
+        f"{notes_html}"
+        "</section>"
+    )
 
 
 def _db_notes(check) -> list[str]:
@@ -596,16 +679,21 @@ def _db_has_slow_sql(checks) -> bool:
     )
 
 
+#: 采集侧「明细拿不到」时 `metrics["慢SQL"]` 的固定前缀（见 `db_checkers` 的三态文案）。
+#: **只认这个前缀**：正常的「N 条（最慢 …）」绝不能当成采集故障——那会把正常结论说成故障。
+_DB_SLOW_SQL_UNAVAILABLE_PREFIX = "明细不可得"
+
+
 def _slow_sql_unavailable_note(check) -> str:
     """实例**拿不到慢 SQL 明细**时的说明文案（能拿到或确实没有时返回空串）。
 
-    唯一来源是 `metrics["慢SQL"]`：采集侧对「不可得」写得明明白白（如
-    「明细不可得（digest 表已满，已折叠 2616 条）」），而**确实没有**慢 SQL 时才写
-    「无」。报告据此决定要不要渲染说明——不这样做，digest 表已满的实例会在报告里
-    对慢 SQL **完全沉默**（TopN 分区整段消失），读者会误以为"没有慢 SQL"。
+    唯一来源是 `metrics["慢SQL"]`：采集侧对「不可得」写成
+    「明细不可得（digest 表已满，已折叠 2616 条）」（见 `db_checkers`），而**确实没有**
+    慢 SQL 时才写「无」。报告据此决定要不要渲染说明——不这样做，digest 表已满的实例会在
+    报告里对慢 SQL **完全沉默**（TopN 分区整段消失），读者会误以为"没有慢 SQL"。
     """
     value = str((getattr(check, "metrics", None) or {}).get("慢SQL") or "").strip()
-    return "" if value in ("", "无") else value
+    return value if value.startswith(_DB_SLOW_SQL_UNAVAILABLE_PREFIX) else ""
 
 
 def _db_has_slow_sql_note(checks) -> bool:
@@ -941,34 +1029,13 @@ def render_html(
                 f'<span class="sys-stats">共 {sys_total} 实例 · 正常 {sys_ok} · '
                 f"异常 {sys_fail} · 容量预警 {sys_warn}</span></h3>"
             )
+            # 明细 = 每实例一张卡片（指标网格自动铺排），不再是 7 列宽表：
+            # 「关键指标」一栏要塞 8~12 个指标，挤成一段没结构的散文（见 _db_card 注释）。
             parts.append(
-                '<table class="grid"><thead><tr>'
-                "<th>实例</th><th>类型</th><th>版本</th><th>结论</th>"
-                "<th>耗时(ms)</th><th>关键指标</th><th>说明</th>"
-                "</tr></thead><tbody>"
+                '<div class="db-cards">'
+                + "".join(_db_card(check) for check in sys_checks)
+                + "</div>"
             )
-            for check in sys_checks:
-                cls = _db_row_class(check)
-                conclusion = "正常" if check.is_ok() else "异常"
-                version = esc(check.version) if check.version else "-"
-                elapsed = (
-                    f"{check.elapsed_ms:.0f}" if check.elapsed_ms is not None else "-"
-                )
-                metrics = esc(_db_metrics_text(check))
-                notes = _db_notes(check)
-                note = "<br>".join(esc(n) for n in notes) if notes else "-"
-                parts.append(f'<tr class="row-{cls}">')
-                parts.append(f"<td>{esc(app_of(check.instance.name))}</td>")
-                parts.append(f"<td>{esc(_db_kind_label(check.instance.kind))}</td>")
-                parts.append(f"<td>{version}</td>")
-                parts.append(
-                    f'<td><span class="badge badge-{cls}">{conclusion}</span></td>'
-                )
-                parts.append(
-                    f"<td>{elapsed}</td><td>{metrics}</td><td>{note}</td>"
-                )
-                parts.append("</tr>")
-            parts.append("</tbody></table>")
 
         # 资源指标口径说明：避免把「数据库自带口径」误读成主机级指标
         parts.append(
