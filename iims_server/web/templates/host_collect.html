@@ -1,4 +1,6 @@
 {% extends "base.html" %}
+{# 有主机在等上报 ⇒ 每 15 秒自动刷新，等它把数据送回来；平时不渲染，免得每次打开都自己跳。 #}
+{% block head_extra %}{% if pending %}<meta http-equiv="refresh" content="15">{% endif %}{% endblock %}
 {% block title %}采集主机指标 · {{ project.name }} · IIMS 服务器版{% endblock %}
 {% block content %}
 <h1>采集主机指标</h1>
@@ -41,6 +43,27 @@
         <td>{% if item.ok %}<span class="ok-text">成功</span>{% else %}<span class="fail-text">失败</span>{% endif %}</td>
         <td>{{ item.metrics_saved }}</td>
         <td class="muted">{{ item.error or '全部指标已保存' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if pending %}
+<section class="card">
+  <h2>待上报（{{ pending | length }} 台）</h2>
+  <p class="muted">这些主机是「上报」模式：服务端已下发采集请求，等主机下一次心跳（最迟 1 分钟）
+    把数据送回来。本页每 15 秒自动刷新。</p>
+  <table class="table">
+    <thead><tr><th>IP</th><th>来源</th><th>下发时间</th><th>最迟响应</th></tr></thead>
+    <tbody>
+      {% for item in pending %}
+      <tr>
+        <td class="mono">{{ item.ip }}</td>
+        <td>{{ item.kind }}</td>
+        <td>{{ item.requested_at | format_datetime }}</td>
+        <td>{{ item.expires_at | format_datetime }}</td>
       </tr>
       {% endfor %}
     </tbody>

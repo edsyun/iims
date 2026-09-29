@@ -1,0 +1,866 @@
+-- ===========================================================
+-- 数据库: dfrhn_security_test
+-- 导出时间: 2026-09-20 16:41:27
+-- 字符集: utf8mb4 / 排序规则: utf8mb4_general_ci
+-- ===========================================================
+
+CREATE DATABASE IF NOT EXISTS `dfrhn_security_test`
+  DEFAULT CHARACTER SET utf8mb4
+  DEFAULT COLLATE general_ci;
+USE `dfrhn_security_test`;
+
+
+-- BASE TABLE: `a_api_definition`  (接口定义表)
+CREATE TABLE `a_api_definition` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人姓名',
+  `API_NAME` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '接口名称',
+  `API_URL` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '接口URL',
+  `PERMISSION_TYPE` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '接口访问权限类型',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  `API_CLASS_NAME` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '接口类名称',
+  `API_CLASS_TAG` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '接口类标签',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='接口定义表';
+
+-- BASE TABLE: `a_app`  (应用表)
+CREATE TABLE `a_app` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人姓名',
+  `APP_NAME` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '应用名称',
+  `APP_CODE` varchar(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '应用编码',
+  `APP_TYPE` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '应用类型',
+  `APP_ID` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '应用ID',
+  `APP_PRIVATE_SECRET` varchar(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '应用访问私钥',
+  `APP_PUBLIC_SECRET` varchar(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '应用访问公钥',
+  `VERSION_NUM` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '1' COMMENT '版本号',
+  `DESCRIPTION` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '描述',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  `CONFIG` varchar(4000) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL,
+  `MULTI_TENANT` smallint DEFAULT '0' COMMENT '是否多租户应用 （0：单租户 ，1：多租户）',
+  `BUSINESS_SCENE` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT 'OTHER' COMMENT '业务场景',
+  `APP_CONTENT_AES_SECRET` varchar(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '应用内容AES密钥',
+  PRIMARY KEY (`ID`),
+  KEY `IDX_APP_STATUS` (`STATUS`,`APP_ID`,`APP_TYPE`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='应用表';
+
+-- BASE TABLE: `a_app_api`  (应用接口关系表)
+CREATE TABLE `a_app_api` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人姓名',
+  `APP_ID` bigint NOT NULL COMMENT '应用ID',
+  `API_DEFINITION_ID` bigint NOT NULL COMMENT '接口定义ID',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='应用接口关系表';
+
+-- BASE TABLE: `a_app_pay_prop`  (应用支付参数)
+CREATE TABLE `a_app_pay_prop` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) DEFAULT NULL COMMENT '更新人姓名',
+  `APP_ID` bigint NOT NULL COMMENT '应用ID',
+  `PAY_SCENE_CODE` varchar(20) NOT NULL COMMENT '支付场景编码',
+  `PAY_WAY_CODE` varchar(40) NOT NULL COMMENT '支付方式编码',
+  `CONFIG` varchar(4096) NOT NULL COMMENT '支付信息配置',
+  `PAY_GATEWAY_SERVER_URL` varchar(200) NOT NULL COMMENT '支付网关服务器地址',
+  `CERT_FILE_NAME` varchar(60) DEFAULT NULL COMMENT '退款证书文件名称',
+  `CERT_FILE_URL` varchar(200) DEFAULT NULL COMMENT '退款证书URL',
+  `CERT_FILE_PWD` varchar(40) DEFAULT NULL COMMENT '退款证书密码',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  `CERT_FILE_TEMP_DIRECTORY` varchar(100) DEFAULT '/home/tccuser/' COMMENT '退款证书本地临时目录',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='应用支付参数';
+
+-- BASE TABLE: `a_app_version`  (应用版本表)
+CREATE TABLE `a_app_version` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) DEFAULT NULL COMMENT '更新人姓名',
+  `APP_ID` bigint NOT NULL COMMENT '应用ID',
+  `VERSION_CODE` varchar(40) NOT NULL COMMENT '版本编号',
+  `VERSION_DESCRIPTION` varchar(500) DEFAULT NULL COMMENT '版本描述',
+  `ORDER_REFUND` smallint NOT NULL DEFAULT '0' COMMENT '是否强制更新 (1:是，0：否)',
+  `VERSION_NUM` int NOT NULL DEFAULT '1' COMMENT '版本号',
+  `DOWNLOAD_URL` varchar(200) DEFAULT NULL COMMENT '下载链接',
+  `FILE_MD5` varchar(200) DEFAULT NULL COMMENT '文件MD5',
+  `MUST_UPGRADE` int DEFAULT NULL COMMENT '是否强制更新 (1:是，0：否)',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='应用版本表';
+
+-- BASE TABLE: `a_app_version_file`  (应用版本文件表)
+CREATE TABLE `a_app_version_file` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) DEFAULT NULL COMMENT '更新人姓名',
+  `APP_ID` bigint NOT NULL COMMENT '应用ID',
+  `APP_VERSION_ID` bigint NOT NULL COMMENT '应用版本ID',
+  `FILE_NAME` varchar(100) NOT NULL COMMENT '文件名称',
+  `FILE_VERSION_NUM` varchar(40) NOT NULL DEFAULT '1' COMMENT '文件版本号',
+  `FILE_MD5` varchar(200) DEFAULT NULL COMMENT '文件MD5',
+  `DOWNLOAD_URL` varchar(200) NOT NULL COMMENT '下载链接',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='应用版本文件表';
+
+-- BASE TABLE: `app_prop`  (应用参数表)
+CREATE TABLE `app_prop` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人姓名',
+  `APP_ID` bigint NOT NULL COMMENT '应用ID',
+  `NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '名称',
+  `CODE` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '编码',
+  `PROP_VALUE` varchar(2048) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '参数值',
+  `DESCRIPTION` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '描述',
+  `SORT_ORDER` int NOT NULL DEFAULT '0' COMMENT '数字越大排序越靠前',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  `OWNER_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '拥有者类型',
+  `OWNER_ID` bigint DEFAULT NULL COMMENT '拥有者ID',
+  `OWNER_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '拥有者名称',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='应用参数表';
+
+-- BASE TABLE: `base_dept`  (部门表)
+CREATE TABLE `base_dept` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人姓名',
+  `PARENT_DEPT_ID` bigint NOT NULL COMMENT '父部门ID',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  `SORT_ORDER` int NOT NULL DEFAULT '0' COMMENT '数字越大排序越靠前',
+  `DEPT_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '部门名称',
+  `DEPT_CODE` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '部门编码',
+  `DESCRIPTION` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '备注',
+  `CREATOR_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人类型',
+  `UPDATER_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人类型',
+  `DEPT_LEVEL` int DEFAULT '1' COMMENT '部门级别',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='部门表';
+
+-- BASE TABLE: `cms_ad`  (广告表)
+CREATE TABLE `cms_ad` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) DEFAULT NULL COMMENT '更新人姓名',
+  `GROUP_ID` bigint NOT NULL COMMENT '广告分组ID',
+  `CODE` varchar(30) NOT NULL COMMENT '编码',
+  `NAME` varchar(100) NOT NULL COMMENT '标题',
+  `START_DATE` date NOT NULL COMMENT '开始日期',
+  `END_DATE` date NOT NULL COMMENT '结束日期',
+  `IMAGE_URL` varchar(200) DEFAULT NULL COMMENT '广告图',
+  `LINK_TYPE` varchar(40) NOT NULL COMMENT '链接类型',
+  `MINI_PROGRAM_APP_ID` varchar(20) DEFAULT NULL COMMENT '小程序应用ID',
+  `LINK_URL` varchar(512) DEFAULT NULL COMMENT '链接URL',
+  `LINK_PARAMS` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci DEFAULT NULL COMMENT '链接参数',
+  `SORT_ORDER` int NOT NULL DEFAULT '0' COMMENT '排序',
+  `DESCRIPTION` text COMMENT '内容',
+  `STATUS` smallint NOT NULL DEFAULT '0' COMMENT '状态（0.停用,1.正常）',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='广告表';
+
+-- BASE TABLE: `cms_ad_group`  (广告分组表)
+CREATE TABLE `cms_ad_group` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) DEFAULT NULL COMMENT '更新人姓名',
+  `NAME` varchar(60) NOT NULL COMMENT '名称',
+  `CODE` varchar(20) NOT NULL COMMENT '编码',
+  `DESCRIPTION` varchar(200) DEFAULT NULL COMMENT '描述',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  `OWNER_TYPE` varchar(20) DEFAULT NULL COMMENT '拥有者类型',
+  `OWNER_ID` bigint DEFAULT NULL COMMENT '拥有者ID',
+  `OWNER_NAME` varchar(60) DEFAULT NULL COMMENT '拥有者名称',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='广告分组表';
+
+-- BASE TABLE: `cms_article`  (文章表)
+CREATE TABLE `cms_article` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) DEFAULT NULL COMMENT '更新人姓名',
+  `CODE` varchar(20) NOT NULL COMMENT '编码',
+  `TITLE` varchar(100) NOT NULL COMMENT '标题',
+  `CONTENT` text COMMENT '内容',
+  `SORT_ORDER` int NOT NULL DEFAULT '0' COMMENT '数字越大排序越靠前',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  `OWNER_TYPE` varchar(20) DEFAULT NULL COMMENT '拥有者类型',
+  `OWNER_ID` bigint DEFAULT NULL COMMENT '拥有者ID',
+  `OWNER_NAME` varchar(60) DEFAULT NULL COMMENT '拥有者名称',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='文章表';
+
+-- BASE TABLE: `cms_page`  (页面表)
+CREATE TABLE `cms_page` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) DEFAULT NULL COMMENT '更新人姓名',
+  `APP_ID` bigint NOT NULL COMMENT '应用ID',
+  `CODE` varchar(20) NOT NULL COMMENT '编码',
+  `NAME` varchar(60) NOT NULL COMMENT '名称',
+  `TITLE` varchar(100) NOT NULL COMMENT '标题',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  PRIMARY KEY (`ID`),
+  KEY `IDX_CMS_PAGE_APPID_CODE` (`APP_ID`,`CODE`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='页面表';
+
+-- BASE TABLE: `cms_page_column`  (页面栏位表)
+CREATE TABLE `cms_page_column` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) DEFAULT NULL COMMENT '更新人姓名',
+  `PAGE_ID` bigint NOT NULL COMMENT '页面ID',
+  `TITLE` varchar(20) DEFAULT NULL COMMENT '标题',
+  `COLUMN_STYLE` varchar(40) NOT NULL COMMENT '栏位样式',
+  `SORT_ORDER` int NOT NULL DEFAULT '0' COMMENT '数字越大排序越靠前',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  PRIMARY KEY (`ID`),
+  KEY `IDX_CPC_STATUS_PAGEID_SORT_ORDER` (`PAGE_ID`,`SORT_ORDER`,`STATUS`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='页面栏位表';
+
+-- BASE TABLE: `cms_page_column_item`  (页面栏位项表)
+CREATE TABLE `cms_page_column_item` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) DEFAULT NULL COMMENT '更新人姓名',
+  `PAGE_ID` bigint NOT NULL COMMENT '页面ID',
+  `COLUMN_ID` bigint NOT NULL COMMENT '栏位ID',
+  `TITLE` varchar(20) DEFAULT NULL COMMENT '标题',
+  `COLUMN_ITEM_SKIP_TYPE` varchar(40) NOT NULL COMMENT '栏位项跳转类型',
+  `IMAGE_URL` varchar(200) DEFAULT NULL COMMENT '门店图片。可以存放多张照片，以分号隔开',
+  `SKIP_URL` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci DEFAULT NULL COMMENT '跳转链接',
+  `SORT_ORDER` int NOT NULL DEFAULT '0' COMMENT '数字越大排序越靠前',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  `MINI_PROGRAM_APP_ID` varchar(20) DEFAULT NULL COMMENT '小程序应用ID',
+  PRIMARY KEY (`ID`),
+  KEY `IDX_CPC_STATUS_COLUMNID` (`COLUMN_ID`,`STATUS`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='页面栏位项表';
+
+-- BASE TABLE: `cms_view`  (装修页面表)
+CREATE TABLE `cms_view` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) DEFAULT NULL COMMENT '更新人姓名',
+  `APP_ID` bigint NOT NULL COMMENT '应用ID',
+  `NAME` varchar(60) NOT NULL COMMENT '名称',
+  `VIEW_USE_SCENE` varchar(40) NOT NULL COMMENT '使用场景',
+  `CODE` varchar(20) NOT NULL COMMENT '编码',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  `CATEGORY` varchar(40) DEFAULT NULL COMMENT '分类',
+  `OWNER_TYPE` varchar(20) DEFAULT NULL COMMENT '拥有者类型',
+  `OWNER_ID` bigint DEFAULT NULL COMMENT '拥有者ID',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='装修页面表';
+
+-- BASE TABLE: `cms_view_version_record`  (装修页面版本记录表)
+CREATE TABLE `cms_view_version_record` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) DEFAULT NULL COMMENT '更新人姓名',
+  `VIEW_ID` bigint NOT NULL COMMENT '页面ID',
+  `CURRENT_VERSION` smallint NOT NULL DEFAULT '0' COMMENT '是否当前版本 (0:否 1：是)',
+  `CONTENT` text COMMENT '内容',
+  `GEN_TIME` datetime DEFAULT NULL COMMENT '生成时间',
+  `VERSION_NUM` varchar(20) NOT NULL COMMENT '版本号',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='装修页面版本记录表';
+
+-- BASE TABLE: `code_catalog`  (大类信息表)
+CREATE TABLE `code_catalog` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人姓名',
+  `NAME` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '名称',
+  `CODE` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '编码',
+  `INIT_TYPE` smallint NOT NULL DEFAULT '0' COMMENT '状态（0.自定义，1.系统默认）',
+  `DESCRIPTION` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '备注',
+  `SORT_ORDER` int NOT NULL DEFAULT '0' COMMENT '数字越大排序越靠前',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  `CODE_TYPE` smallint DEFAULT '0',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='大类信息表';
+
+-- BASE TABLE: `code_category`  (小类信息表)
+CREATE TABLE `code_category` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人姓名',
+  `CODE_CATALOG_ID` bigint NOT NULL COMMENT '大类ID',
+  `PARENT_ID` bigint NOT NULL COMMENT '父分类ID',
+  `NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '名称',
+  `CODE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '编码',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  `SORT_ORDER` int NOT NULL DEFAULT '0' COMMENT '数字越大排序越靠前',
+  `CODE_TYPE` smallint DEFAULT '0' COMMENT '编码类型',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='小类信息表';
+
+-- BASE TABLE: `se_app_function`  (应用功能表)
+CREATE TABLE `se_app_function` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) DEFAULT NULL COMMENT '更新人姓名',
+  `GROUP_ID` bigint NOT NULL COMMENT '应用功能分组ID',
+  `NAME` varchar(60) NOT NULL COMMENT '名称',
+  `CODE` varchar(20) NOT NULL COMMENT '编码',
+  `URL` varchar(512) DEFAULT NULL COMMENT '跳转路径',
+  `ICON` varchar(200) DEFAULT NULL COMMENT '图标',
+  `DESCRIPTION` varchar(200) DEFAULT NULL COMMENT '描述',
+  `SORT_ORDER` int NOT NULL DEFAULT '0' COMMENT '数字越大排序越靠前',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='应用功能表';
+
+-- BASE TABLE: `se_app_function_group`  (应用功能分组表)
+CREATE TABLE `se_app_function_group` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) DEFAULT NULL COMMENT '更新人姓名',
+  `APP_ID` bigint NOT NULL COMMENT '应用ID',
+  `NAME` varchar(60) NOT NULL COMMENT '名称',
+  `CODE` varchar(20) NOT NULL COMMENT '编码',
+  `DESCRIPTION` varchar(200) DEFAULT NULL COMMENT '描述',
+  `SORT_ORDER` int NOT NULL DEFAULT '0' COMMENT '数字越大排序越靠前',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='应用功能分组表';
+
+-- BASE TABLE: `se_resource`  (资源表)
+CREATE TABLE `se_resource` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人姓名',
+  `NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '资源名称',
+  `URL` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '资源路径',
+  `ICON` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '图标',
+  `DESCRIPTION` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '菜单描述',
+  `PARENT_ID` bigint NOT NULL COMMENT '父资源ID',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  `SORT_ORDER` int NOT NULL DEFAULT '0' COMMENT '数字越大排序越靠前',
+  `EN_NAME` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '英文名称',
+  `TW_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '繁体名称',
+  PRIMARY KEY (`ID`),
+  KEY `IDX_SE_RESOURCE_PARENT_D` (`TENANT_ID`,`PARENT_ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='资源表';
+
+-- BASE TABLE: `se_resource_component`  (资源组件表)
+CREATE TABLE `se_resource_component` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) DEFAULT NULL COMMENT '更新人姓名',
+  `RESOURCE_ID` bigint NOT NULL COMMENT '资源ID',
+  `COMPONENT_NAME` varchar(60) NOT NULL COMMENT '组件名称',
+  `COMPONENT_KEY` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL COMMENT '组件标识',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='资源组件表';
+
+-- BASE TABLE: `se_role`  (角色表)
+CREATE TABLE `se_role` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人姓名',
+  `DEPT_ID` bigint NOT NULL COMMENT '部门ID',
+  `NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '角色名称',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  `DEPT_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '部门名称',
+  `OUTER_ID` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '外部ID',
+  `DEPT_CHAIN_IDS` varchar(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '部门链路IDS',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='角色表';
+
+-- BASE TABLE: `se_role_app_function`  (角色功能表)
+CREATE TABLE `se_role_app_function` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) DEFAULT NULL COMMENT '更新人姓名',
+  `RELATION_ID` bigint NOT NULL COMMENT '关系ID',
+  `ROLE_ID` bigint NOT NULL COMMENT '角色ID',
+  `RELATION_TYPE` int NOT NULL COMMENT '关系类型',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='角色功能表';
+
+-- BASE TABLE: `se_role_resource`  (角色资源关系表)
+CREATE TABLE `se_role_resource` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人姓名',
+  `RESOURCE_ID` bigint NOT NULL COMMENT '资源ID',
+  `ROLE_ID` bigint NOT NULL COMMENT '角色ID',
+  PRIMARY KEY (`ID`),
+  KEY `idx_TENANT_ID_ROLE_ID_RESOURCE_ID` (`TENANT_ID`,`ROLE_ID`,`RESOURCE_ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='角色资源关系表';
+
+-- BASE TABLE: `se_role_resource_component`  (角色资源组件关系表)
+CREATE TABLE `se_role_resource_component` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) DEFAULT NULL COMMENT '更新人姓名',
+  `ROLE_ID` bigint NOT NULL COMMENT '角色ID',
+  `RESOURCE_ID` bigint NOT NULL COMMENT '资源ID',
+  `RESOURCE_COMPONENT_ID` bigint NOT NULL COMMENT '资源组件ID',
+  PRIMARY KEY (`ID`),
+  KEY `idx_TENANT_ID_ROLE_ID_RESOURCE_ID` (`TENANT_ID`,`ROLE_ID`,`RESOURCE_ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='角色资源组件关系表';
+
+-- BASE TABLE: `se_security_config`  (权限配置表)
+CREATE TABLE `se_security_config` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) DEFAULT NULL COMMENT '更新人姓名',
+  `OPEN_MONITOR` smallint NOT NULL DEFAULT '1' COMMENT '是否开启监控: 0:否 1:是',
+  `MONITOR_SERVICE_CONFIG` varchar(512) DEFAULT NULL COMMENT '监控服务配置',
+  `USER_PASSWORD_MIN_LENGTH` smallint NOT NULL DEFAULT '6' COMMENT '用户密码最小长度',
+  `USER_PASSWORD_MAX_LENGTH` smallint NOT NULL DEFAULT '20' COMMENT '用户密码最小长度',
+  `USER_PASSWORD_UPDATE_DAYS` smallint NOT NULL DEFAULT '0' COMMENT '用户密码更换天数',
+  `USER_PASSWORD_COMPLEXITY` varchar(40) NOT NULL DEFAULT 'NOT_LIMIT' COMMENT '密码复杂度',
+  `INPUT_PASSWORD_ERROR_QTY` int DEFAULT '0' COMMENT '密码N次输错需要输入校验码',
+  `OPEN_SSO` int DEFAULT '0' COMMENT '是否开启SSO',
+  `SSO_SERVICE_CONFIG` varchar(512) DEFAULT NULL COMMENT 'SSO服务配置',
+  `USER_DEFAULT_PASSWORD` varchar(40) DEFAULT 'Tcc@123456' COMMENT '用户默认密码',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='权限配置表';
+
+-- BASE TABLE: `se_user`  (用户表)
+CREATE TABLE `se_user` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime DEFAULT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录更新时间',
+  `CREATOR_ID` bigint DEFAULT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人姓名',
+  `USERNAME` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '用户名',
+  `REAL_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '真实姓名',
+  `MOBILE` varchar(15) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '手机',
+  `PASSWORD_SALT` varchar(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '密码加密盐',
+  `PASSWORD` varchar(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '密码',
+  `EMAIL` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '邮箱',
+  `DESCRIPTION` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '备注',
+  `AVATAR` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '用户图像',
+  `STATUS` smallint DEFAULT NULL COMMENT '状态',
+  `ADDRESS` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '地址',
+  `CREATOR_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人类型',
+  `UPDATER_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人类型',
+  `TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT 'CORPORATION' COMMENT '类型',
+  `PASSWORD_UPDATE_TIME` datetime DEFAULT NULL COMMENT '密码更新时间',
+  `OUTER_ID` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '外部ID',
+  `INPUT_PASSWORD_ERROR_QTY` int DEFAULT '0' COMMENT '密码输入错误次数',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='用户表';
+
+-- BASE TABLE: `se_user_dept`  (用户部门关系)
+CREATE TABLE `se_user_dept` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人姓名',
+  `DEPT_ID` bigint NOT NULL COMMENT '部门ID',
+  `USER_ID` bigint NOT NULL COMMENT '用户ID',
+  `DEPT_CHAIN_IDS` varchar(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '部门链路IDS',
+  `DEPT_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '部门名称',
+  `DEPT_LEVEL` int DEFAULT '1' COMMENT '部门级别',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='用户部门关系';
+
+-- BASE TABLE: `se_user_login_record`  (用户登录记录)
+CREATE TABLE `se_user_login_record` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) DEFAULT NULL COMMENT '更新人姓名',
+  `USER_ID` bigint NOT NULL COMMENT '用户ID',
+  `USERNAME` varchar(20) NOT NULL COMMENT '用户名',
+  `USER_LOGIN_TYPE` varchar(40) NOT NULL DEFAULT 'LOGIN_SUCCESS' COMMENT '登录类型',
+  `IP` varchar(60) DEFAULT NULL COMMENT 'IP',
+  `OPERATE_TIME` datetime NOT NULL COMMENT '操作时间',
+  `OPERATE_INFO` varchar(200) DEFAULT NULL COMMENT '操作信息',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用户登录记录';
+
+-- BASE TABLE: `se_user_role`  (用户角色关系表)
+CREATE TABLE `se_user_role` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人姓名',
+  `ROLE_ID` bigint NOT NULL COMMENT '角色ID',
+  `USER_ID` bigint NOT NULL COMMENT '用户ID',
+  `OUTER_ID` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '外部ID',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='用户角色关系表';
+
+-- BASE TABLE: `se_user_type`  (用户类型表)
+CREATE TABLE `se_user_type` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) DEFAULT NULL COMMENT '更新人姓名',
+  `NAME` varchar(100) NOT NULL COMMENT '名称',
+  `CODE` varchar(20) NOT NULL COMMENT '编码',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用户类型表';
+
+-- BASE TABLE: `sequence_config`  (序列配置表)
+CREATE TABLE `sequence_config` (
+  `TENANT_ID` int DEFAULT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人姓名',
+  `NAME` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '名称',
+  `CODE` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '编码',
+  `GEN_WAY` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '生成方式',
+  `SEQ_LENGTH` smallint NOT NULL DEFAULT '10' COMMENT '长度',
+  `SKIP_FOUR` smallint NOT NULL DEFAULT '1' COMMENT '是否跳过4',
+  `PREFIX` varchar(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '前缀',
+  `SUFFIX` varchar(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '后缀',
+  `TIME_IDENTIFICATION` varchar(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '时间标识',
+  `CURRENT_VALUE` bigint NOT NULL DEFAULT '0' COMMENT '会员ID',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='序列配置表';
+
+-- BASE TABLE: `sys_prop`  (系统参数表)
+CREATE TABLE `sys_prop` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) DEFAULT NULL COMMENT '更新人姓名',
+  `GROUP_ID` bigint NOT NULL COMMENT '系统参数分组ID',
+  `NAME` varchar(60) NOT NULL COMMENT '名称',
+  `CODE` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL COMMENT '编码',
+  `PROP_VALUE` varchar(2048) NOT NULL COMMENT '参数值',
+  `DESCRIPTION` varchar(200) DEFAULT NULL COMMENT '描述',
+  `SORT_ORDER` int NOT NULL DEFAULT '0' COMMENT '数字越大排序越靠前',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='系统参数表';
+
+-- BASE TABLE: `sys_prop_group`  (系统参数分组表)
+CREATE TABLE `sys_prop_group` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) DEFAULT NULL COMMENT '更新人姓名',
+  `NAME` varchar(60) NOT NULL COMMENT '名称',
+  `CODE` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL COMMENT '编码',
+  `DESCRIPTION` varchar(200) DEFAULT NULL COMMENT '描述',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='系统参数分组表';
+
+-- BASE TABLE: `system_district`  (行政区域表)
+CREATE TABLE `system_district` (
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人姓名',
+  `PARENT_ID` bigint NOT NULL DEFAULT '0' COMMENT '父区域ID',
+  `NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '名称',
+  `CODE` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '编码',
+  `SORT_ORDER` int NOT NULL DEFAULT '1' COMMENT '数字越大排序越靠前',
+  `STATUS` smallint NOT NULL DEFAULT '0' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  PRIMARY KEY (`ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='行政区域表';
+
+-- BASE TABLE: `system_tenant`  (租户表)
+CREATE TABLE `system_tenant` (
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人姓名',
+  `CODE` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '编码',
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `NAME` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '名称',
+  `CONTACT_PERSON` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '联系人',
+  `CONTACT_PHONE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '联系电话',
+  `ADDRESS` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '地址',
+  `DESCRIPTION` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '备注',
+  `LICENSE_ID` varchar(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '许可ID',
+  `LICENSE` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '许可内容',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  PRIMARY KEY (`ID`),
+  KEY `IDX_TENANT_CODE` (`CODE`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='租户表';
+
+-- BASE TABLE: `temp_se_resource`
+CREATE TABLE `temp_se_resource` (
+  `TENANT_ID` int NOT NULL COMMENT '租户ID',
+  `ID` bigint NOT NULL COMMENT 'ID',
+  `CREATE_TIME` datetime NOT NULL COMMENT '记录创建时间',
+  `UPDATE_TIME` datetime DEFAULT NULL COMMENT '记录最后更新时间',
+  `CREATOR_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人类型',
+  `CREATOR_ID` bigint NOT NULL COMMENT '创建人ID',
+  `CREATOR_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '创建人姓名',
+  `UPDATER_TYPE` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人类型',
+  `UPDATER_ID` bigint DEFAULT NULL COMMENT '更新人ID',
+  `UPDATER_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '更新人姓名',
+  `NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '资源名称',
+  `URL` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '资源路径',
+  `ICON` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '图标',
+  `DESCRIPTION` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '菜单描述',
+  `PARENT_ID` bigint NOT NULL COMMENT '父资源ID',
+  `STATUS` smallint DEFAULT '1' COMMENT '状态（0.停用,1.正常,-1.归档）',
+  `SORT_ORDER` int NOT NULL DEFAULT '0' COMMENT '数字越大排序越靠前',
+  `EN_NAME` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '英文名称',
+  `TW_NAME` varchar(60) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '繁体名称'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- BASE TABLE: `tranferdeletesql`
+CREATE TABLE `tranferdeletesql` (
+  `SQLTEXT` varchar(200) NOT NULL,
+  `CLBJ` int DEFAULT '0',
+  `TM` decimal(15,0) DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3;
+
+-- BASE TABLE: `undo_log`  (AT transaction mode undo table)
+CREATE TABLE `undo_log` (
+  `branch_id` bigint NOT NULL COMMENT 'branch transaction id',
+  `xid` varchar(128) NOT NULL COMMENT 'global transaction id',
+  `context` varchar(128) NOT NULL COMMENT 'undo_log context,such as serialization',
+  `rollback_info` longblob NOT NULL COMMENT 'rollback info',
+  `log_status` int NOT NULL COMMENT '0:normal status,1:defense status',
+  `log_created` datetime(6) NOT NULL COMMENT 'create datetime',
+  `log_modified` datetime(6) NOT NULL COMMENT 'modify datetime',
+  UNIQUE KEY `ux_undo_log` (`xid`,`branch_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 COMMENT='AT transaction mode undo table';

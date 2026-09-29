@@ -143,7 +143,7 @@ def test_migrate_v1_to_v2_adds_projects_and_items(tmp_path):
     )
     conn.execute("INSERT INTO audit_log(at, action) VALUES ('2026-09-14T00:00:00','login')")
 
-    assert db.migrate(conn) == 11  # v11 加了定时巡检查询列 + triggered_by 可空
+    assert db.migrate(conn) == db.SCHEMA_VERSION  # v15 慢 SQL 历史表 巡检调度列 + triggered_by 可空，v12 主机上报（agent）
     tables = {
         row["name"]
         for row in conn.execute(
@@ -154,9 +154,12 @@ def test_migrate_v1_to_v2_adds_projects_and_items(tmp_path):
         "project", "http_target", "db_instance",
         "host_assets", "host_metrics", "host_credential", "host_credential_override",
     } <= tables
-    # 1…11 十一行都在：升级不是"跳到最新"，历史版本记录保留
+    # 1…12 + 15 都在：升级不是"跳到最新"，历史版本记录保留。
+# 注意：v13、v14 暂未发布（直接跳到 v15），所以缺两行；将来补 v13/v14 时这行也要扩。
     versions = [row["version"] for row in conn.execute("SELECT version FROM schema_version")]
-    assert sorted(versions) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    # 1...N 全部在：升级不是"跳到最新"，历史版本记录保留
+    # （v13/v14 暂未发布，但 M16 加进来了；将来补 v13/v14 时此断言自然覆盖）
+    assert sorted(versions) == [m.version for m in __import__("iims_server.migrations", fromlist=["MIGRATIONS"]).MIGRATIONS]
     # S1 遗留的两条索引只能靠新迁移补（0001 已发布，绝不回改）
     indexes = {
         row["name"]
@@ -170,8 +173,8 @@ def test_migrate_v1_to_v2_adds_projects_and_items(tmp_path):
     assert conn.execute("SELECT COUNT(*) AS c FROM membership").fetchone()["c"] == 1
     assert conn.execute("SELECT COUNT(*) AS c FROM audit_log").fetchone()["c"] == 1
     # 幂等：再跑一次不新增 schema_version 行、也不报错
-    assert db.migrate(conn) == 11
-    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == 11
+    assert db.migrate(conn) == db.SCHEMA_VERSION
+    assert conn.execute("SELECT MAX(version) AS v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
 
 
 def test_transaction_commits_and_rolls_back(tmp_path):
@@ -272,7 +275,9 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
     v4 加了 ``host_credential``、v5 加了 ``host_credential_override``（名字曾长期停在 v2，
     容易让人以为当前形状是 10 张表）；v6 只给 ``project`` 加 6 个 ``schedule_*`` 列、
     不动表集合与索引集合；v9 加了 ``inspection_run`` 与索引 ``idx_inspection_run_project``
-    （S3 巡检执行器）。
+    （S3 巡检执行器）；v10 加了 ``item_result``；v11 只给 ``project`` 加两列巡检调度、
+    不动表集合；v12 加 ``host_assets.collection_method`` 与 ``host_agent`` 表
+    及唯一索引 ``idx_host_agent_token``。
     """
     conn = _migrated(tmp_path)
     tables = {
@@ -286,6 +291,10 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "project", "http_target", "db_instance",
         "host_assets", "host_metrics", "host_credential", "host_credential_override",
         "inspection_run", "item_result",
+        # v12：主机上报（agent 心跳）的令牌与状态
+        "host_agent",
+        # v15：慢 SQL 历史表（项目级 Top10 监控）
+        "slow_sql_history",
     }
     indexes = {
         row["name"]
@@ -299,6 +308,12 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "idx_session_expires", "idx_membership_project",
         "idx_metrics_scope_ip_time", "idx_inspection_run_project",
         "idx_item_result_run",
+        # v12：令牌的**写约束**（同一令牌不绑两台机器）。注意它是**部分**唯一索引：
+        # SQLite 不认为 `token_hash = ?` 蕴含 `token_hash <> ''`，所以只有查询里带上
+        # `AND token_hash <> ''`（见 `dao/host_agent.find_by_token_hash`）才会被当查找路径用。
+        "idx_host_agent_token",
+        # v15：慢 SQL 历史表查询索引
+        "idx_ssh_run", "idx_ssh_instance", "idx_ssh_digest",
     }
     # 列集合比表集合更容易被漏掉：`ALTER TABLE … ADD COLUMN` 加列不改表集合，
     # 只钉表集合的话"v5 没加 enabled"会静默通过。
@@ -307,6 +322,7 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
     }
     assert host_columns == {
         "scope", "ip", "type", "environment", "notes", "updated_at", "enabled",
+        "collection_method",
     }
     # ⚠️ 只断言"列名存在"不够：一个可空的 `enabled`（漏写 NOT NULL）能同时骗过上面两条断言，
     # 而 `bool(NULL)` 是 False ⇒ 某天有人写进 NULL 就静默停用该主机。用 pragma 把**列契约**
@@ -316,6 +332,72 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         if row["name"] == "enabled"
     )
     assert (enabled_column["notnull"], enabled_column["dflt_value"]) == (1, "1")
+    # `collection_method` 的**列契约**：NOT NULL + 默认 'ssh'（升级后零行为变化的那一条）。
+    collection_column = next(
+        row for row in conn.execute("PRAGMA table_info(host_assets)")
+        if row["name"] == "collection_method"
+    )
+    assert (collection_column["notnull"], collection_column["dflt_value"]) == (1, "'ssh'")
+    agent_columns = {
+        row["name"]: row for row in conn.execute("PRAGMA table_info(host_agent)")
+    }
+    assert set(agent_columns) == {
+        "scope", "ip", "token_hash", "token_created_at", "token_used_at", "agent_version",
+        "last_heartbeat_at", "last_report_at", "last_error",
+        "request_id", "request_kind", "request_at", "request_expires_at",
+    }
+    # 这一组列全是"没设过就是空串"：NOT NULL 是硬要求（空值会让字符串比较静默为假）。
+    for name, column in agent_columns.items():
+        assert column["notnull"] == 1, f"host_agent.{name} 必须 NOT NULL"
+        if name not in ("scope", "ip"):
+            assert column["dflt_value"] == "''", f"host_agent.{name} 默认值应为空串"
+
+    # 唯一索引**只断言名字是不够的**：把 `UNIQUE` 去掉、或把 `WHERE token_hash <> ''`
+    # 去掉，名字集合断言都照样绿。谓词去掉的后果很具体——**第二次吊销令牌**时
+    # （两行 `token_hash=''`）会在一个与吊销毫不相干的动作上抛 IntegrityError。
+    index_row = next(
+        row for row in conn.execute("PRAGMA index_list(host_agent)")
+        if row["name"] == "idx_host_agent_token"
+    )
+    assert index_row["unique"] == 1, "idx_host_agent_token 必须是唯一索引"
+    index_sql = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_host_agent_token'"
+    ).fetchone()["sql"]
+    assert "WHERE token_hash <> ''" in index_sql, (
+        "idx_host_agent_token 必须带部分谓词（否则多行空串令牌会互相冲突）"
+    )
+
+    # 行为探测（断言写约束真的生效，而不是只看 DDL 文本）：
+    # 两台"还没生成令牌"的主机（token_hash 都是空串）必须能共存；
+    # 同一个非空 hash 绑两台机器必须被拒。
+    #
+    # 前置数据不能省：`host_agent` 对 `host_assets(scope, ip)` 有**复合外键**，而连接的
+    # `PRAGMA foreign_keys=ON`（见 db.py），`host_assets.scope` 自己又引用 `project(slug)`
+    # ——所以四台机器都得先有真实项目行 + 资产行，否则这里的 INSERT 会先被外键挡下来。
+    _insert_project(conn, "p-x")
+    conn.execute(
+        "INSERT INTO host_assets(scope, ip, updated_at) VALUES"
+        " ('p-x','10.0.0.1',?), ('p-x','10.0.0.2',?),"
+        " ('p-x','10.0.0.3',?), ('p-x','10.0.0.4',?)",
+        (_STAMP, _STAMP, _STAMP, _STAMP),
+    )
+    conn.execute(
+        "INSERT INTO host_agent (scope, ip) VALUES ('p-x', '10.0.0.1'), ('p-x', '10.0.0.2')"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO host_agent (scope, ip, token_hash) VALUES ('p-x', '10.0.0.3', 'dup')"
+        )
+        conn.execute(
+            "INSERT INTO host_agent (scope, ip, token_hash) VALUES ('p-x', '10.0.0.4', 'dup')"
+        )
+
+    # v12 的外键真的写了 CASCADE（与 `host_credential_override` 同款：删主机必须连带吊销令牌）。
+    cascades = {
+        row["table"]: row["on_delete"]
+        for row in conn.execute("PRAGMA foreign_key_list(host_agent)")
+    }
+    assert cascades == {"host_assets": "CASCADE"}, "删主机必须连带吊销它的上报令牌"
 
 
 def test_duplicate_item_name_in_same_project_is_rejected(tmp_path):
@@ -471,23 +553,26 @@ def test_migration_v4_to_v5_keeps_data_and_defaults_hosts_to_enabled(tmp_path):
 
     # 升到最新：v6 给 project 加调度列、v7 给 host_credential_override 加 port 列、
     # v8 给 host_credential 加 port 列、v9 inspection_run、v10 item_result、
-    # v11 定时巡检两列 + inspection_run 表重建（triggered_by 可空），主机数据一条不动
-    assert db.migrate(conn) == 11
+    # v11 定时巡检两列 + inspection_run 表重建（triggered_by 可空）、v12 主机上报列 + host_agent，
+    # 主机数据一条不动
+    assert db.migrate(conn) == db.SCHEMA_VERSION
 
     row = conn.execute(
         "SELECT * FROM host_assets WHERE scope='p-0001' AND ip='10.0.0.1'"
     ).fetchone()
     assert row["enabled"] == 1
     assert (row["type"], row["notes"]) == ("应用服务器", "备注")   # 老数据没被改写
+    # 「升级后零行为变化」这句话要落在**真实既有行**上，而不是只靠列默认值的契约断言
+    assert row["collection_method"] == "ssh"
     assert conn.execute("SELECT COUNT(*) AS c FROM host_metrics").fetchone()["c"] == 1
     cred = conn.execute(
         "SELECT password_enc, port FROM host_credential WHERE scope='p-0001'"
     ).fetchone()
     assert cred["password_enc"] == "v1.abc"
     assert cred["port"] == 22, "老项目级凭据行在 v8 升级后自动拿到默认端口 22"
-    # 幂等
-    assert db.migrate(conn) == 11
-    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == 11
+    # 幂等：再跑一次不新增 schema_version 行、也不报错
+    assert db.migrate(conn) == db.SCHEMA_VERSION
+    assert conn.execute("SELECT MAX(version) AS v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
 
 
 def test_deleting_a_host_cascades_its_credential_override(tmp_path):

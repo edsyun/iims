@@ -16,7 +16,7 @@ from datetime import datetime
 import pytest
 
 from iims.core import secrets as core_secrets
-from iims_server import host_collect, secretstore
+from iims_server import agent_collect, host_collect, secretstore
 from iims_server.collector.ssh_collector import COLLECTION_COMMANDS, HostInfo, MetricResult
 from iims_server.dao import host_monitor as host_dao
 from iims_server.dao import projects as projects_dao
@@ -606,3 +606,60 @@ def test_duplicate_ips_are_collected_once(server_conn, server_project, key):
     assert [host.ip for host in hosts] == [_IP, _OTHER_IP], (
         f"重复（含带空格的重复）ip 应只采一次：{[host.ip for host in hosts]}"
     )
+
+
+# ---------- Task 10：唯一分流点 ----------
+
+
+def test_dispatch_splits_ssh_and_agent_hosts(server_conn, server_project):
+    """**唯一分流点**：SSH 主机走同步采集，agent 主机只下发请求，两边互不干扰。"""
+    slug = server_project.slug  # 夹具返回 Project 对象
+    host_dao.upsert_asset(all_scope(), server_conn, slug, "10.0.0.1", "应用服务器", "腾讯云", "")
+    host_dao.upsert_asset(all_scope(), server_conn, slug, "10.0.0.2", "应用服务器", "腾讯云", "")
+    agent_collect.generate_token(all_scope(), server_conn, slug, "10.0.0.2")
+
+    collected: list[list[str]] = []
+
+    def fake_collect(scope, conn, project_id, ips, **kwargs):
+        collected.append(list(ips))
+        return [
+            host_collect.HostCollectOutcome(ip=ip, ok=True, metrics_saved=14, error=None)
+            for ip in ips
+        ]
+
+    result = host_collect.dispatch_collection(
+        all_scope(), server_conn, slug, ["10.0.0.1", "10.0.0.2"],
+        kind="manual", collector=fake_collect,
+    )
+    assert collected == [["10.0.0.1"]]
+    assert result.pending == ["10.0.0.2"]
+    assert [outcome.ip for outcome in result.outcomes] == ["10.0.0.1"]
+
+
+def test_dispatch_reports_agent_hosts_without_a_token_instead_of_dropping_them(
+    server_conn, server_project
+):
+    """方式被改成 agent 但还没生成令牌：**说出来**，不要静默消失。"""
+    slug = server_project.slug  # 夹具返回 Project 对象
+    host_dao.upsert_asset(
+        all_scope(), server_conn, slug, "10.0.0.3", "应用服务器", "腾讯云", "",
+        collection_method="agent",
+    )
+    result = host_collect.dispatch_collection(
+        all_scope(), server_conn, slug, ["10.0.0.3"], kind="manual", collector=lambda *a, **k: []
+    )
+    assert result.pending == []
+    assert len(result.outcomes) == 1
+    assert "令牌" in result.outcomes[0].error
+
+
+def test_dispatch_skips_disabled_hosts_on_both_channels(server_conn, server_project):
+    """停用主机**两边都不进**（SSH 不采、agent 也不下发），但仍然出一条说明。"""
+    slug = server_project.slug  # 夹具返回 Project 对象
+    host_dao.upsert_asset(all_scope(), server_conn, slug, "10.0.0.4", "应用服务器", "腾讯云", "")
+    host_dao.set_enabled_many(all_scope(), server_conn, slug, ["10.0.0.4"], enabled=False)
+    result = host_collect.dispatch_collection(
+        all_scope(), server_conn, slug, ["10.0.0.4"], kind="manual", collector=lambda *a, **k: []
+    )
+    assert result.pending == []
+    assert result.outcomes[0].error.startswith("已停用")

@@ -137,11 +137,11 @@ Compose 不提供 `startupProbe`，但 entrypoint 用 bash `until /readyz` 做"�
 
 ### 2.2 改：`iims_server/cli.py` — 新增 `serve` 子命令
 
-**做什么**：`iims-server serve --host 127.0.0.1 --port 8000` 起 uvicorn。
+**做什么**：`iims-server serve --host 127.0.0.1 --port 8642` 起 uvicorn。
 
 **关键点**：
 - 在 `_build_parser()` 加一个 `serve` 子解析器：
-  - `host`（**默认从 `IIMS_LISTEN_HOST` 环境变量读**；环境变量缺省时回退到 `127.0.0.1`。**CLI `--host` 优先级最高**，覆盖环境变量；详见下方"双来源取值"小节）、`port`（默认 `8000`，同款环境变量 `IIMS_LISTEN_PORT` 可覆盖）、`workers`（**默认 `1` 且拒绝 `>1`**，违反 `server-ops.md §6` 时以退出码 1 报错）、`log-level`（默认 `info`）。
+  - `host`（**默认从 `IIMS_LISTEN_HOST` 环境变量读**；环境变量缺省时回退到 `127.0.0.1`。**CLI `--host` 优先级最高**，覆盖环境变量；详见下方"双来源取值"小节）、`port`（默认 `8642`，同款环境变量 `IIMS_LISTEN_PORT` 可覆盖）、`workers`（**默认 `1` 且拒绝 `>1`**，违反 `server-ops.md §6` 时以退出码 1 报错）、`log-level`（默认 `info`）。
 - 实现：函数内延迟 `import uvicorn`（保持"无 server extra 也能 `--help`"），调 `uvicorn.run("iims_server.web.asgi:app", host=..., port=..., workers=1, log_level=..., access_log=True)`。
 - `--workers 1` 写死在调用里而不是命令行：argparse 收到 `--workers 2` 时直接 `SystemExit("单 worker 是硬约束（server-ops.md §6）")`，退出码 1。
 - 加入 `_COMMANDS = {..., "serve": _cmd_serve}`；`_USAGE` 同步加一行说明。
@@ -151,7 +151,7 @@ Compose 不提供 `startupProbe`，但 entrypoint 用 bash `until /readyz` 做"�
 | 来源 | 优先级 | 用法 |
 | --- | --- | --- |
 | `IIMS_LISTEN_HOST` 环境变量 | 2 | 缺省 → `127.0.0.1`；容器化时由 entrypoint 设 `0.0.0.0` |
-| `IIMS_LISTEN_PORT` 环境变量 | 2 | 缺省 → `8000` |
+| `IIMS_LISTEN_PORT` 环境变量 | 2 | 缺省 → `8642` |
 | CLI `--host` / `--port` | 1（最高） | 覆盖环境变量；便于本地调试临时端口 |
 
 实现伪码：
@@ -161,7 +161,7 @@ def _serve_host(args) -> str:
     return getattr(args, "host", None) or os.environ.get("IIMS_LISTEN_HOST", "127.0.0.1")
 
 def _serve_port(args) -> int:
-    return int(getattr(args, "port", None) or os.environ.get("IIMS_LISTEN_PORT", "8000"))
+    return int(getattr(args, "port", None) or os.environ.get("IIMS_LISTEN_PORT", "8642"))
 ```
 
 **为什么这么排**：本机裸跑时服务端默认仍只听回环（`server-ops.md §5` 的"uvicorn 不直接对外"契约不靠 K8s / docker 强制，靠默认值）；进入容器后 entrypoint 设置 `IIMS_LISTEN_HOST=0.0.0.0` 才外露；CLI 参数压过两者，让 ops 在调试时能临时切回环。
@@ -188,7 +188,7 @@ def _serve_port(args) -> int:
 - `set -euo pipefail`；开 `IFS` 默认；带中文注释。
 - **第一段**（条件）：若 `IIMS_AUTO_INIT=1`，跑 `python -m iims_server init --username "${IIMS_ADMIN_USERNAME:-admin}"`，从环境变量 `IIMS_ADMIN_PASSWORD` 取口令；若 `IIMS_ADMIN_PASSWORD` 为空且 stdin 非 TTY，`SystemExit("未提供管理员密码：…")`。**必须不传 `--password`**（AGENTS.md 的"硬性边界"段）。
 - **第二段**（始终）：`until curl-等价` 用 `python -c` 自检 `/healthz`（参考 §1.5 写法），最多 30s，超时 exit 1。
-- **第三段**：exec `IIMS_LISTEN_HOST=0.0.0.0 IIMS_LISTEN_PORT=8000 python -m iims_server serve --workers 1`。容器必须 listen `0.0.0.0` 让公司 nginx（同机、§1.3 选项 A）从回环 `127.0.0.1:8642` 进来。**容器侧没有 nginx sidecar、没有 `client_max_body_size`、没有 `proxy_set_header`**——这些反代配置全部在公司 nginx 上落地（最小配置见 §2.7）。
+- **第三段**：exec `IIMS_LISTEN_HOST=0.0.0.0 IIMS_LISTEN_PORT=8642 python -m iims_server serve --workers 1`。容器必须 listen `0.0.0.0` 让公司 nginx（同机、§1.3 选项 A）从回环 `127.0.0.1:8642` 进来。**容器侧没有 nginx sidecar、没有 `client_max_body_size`、没有 `proxy_set_header`**——这些反代配置全部在公司 nginx 上落地（最小配置见 §2.7）。
 - **TERM 信号转发**：exec 后 uvicorn 直接接管 PID 1，Docker `stop` 发 SIGTERM 时 uvicorn 会优雅退出（uvicorn 0.30 默认 30s 内收 SIGTERM 即停）。
 - **不要在 entrypoint 写日志轮转 / 时区设置 / etc**——交给 compose / K8s 部署层。
 
@@ -231,7 +231,7 @@ services:
     # 端口直接暴露到**宿主回环**：公司 nginx 必须与 iims 同机部署（§1.3 选项 A），
     # 配 `proxy_pass http://127.0.0.1:8642;`，对端才是回环，client_ip() 才认
     ports:
-      - "127.0.0.1:8642:8000"
+      - "127.0.0.1:8642:8642"
     # 没有 nginx service：公司公网已有 nginx（2026-09-16 用户决议）
 
 volumes:
@@ -618,7 +618,7 @@ docker compose exec iims python -m iims_server doctor
 
 # 端口冲突？
 docker compose ps                  # 看 iims 是否 healthy
-ss -tlnp | grep ':8642'            # 宿主回环 8000 应是 docker-proxy；其它进程占用 → 端口冲突
+ss -tlnp | grep ':8642'            # 宿主回环 8642 应是 docker-proxy；其它进程占用 → 端口冲突
 
 # 登录失败（cookie 没回传）？
 docker compose exec iims grep -E 'IIMS_COOKIE_SECURE' /proc/1/environ
@@ -645,7 +645,7 @@ curl -s http://127.0.0.1:8642/healthz     # 期望: ok
 | **多 worker**（uvicorn `--workers>1` 或 K8s 多副本）违反 §6 | `serve` 子命令拒绝 `--workers>1`；compose 只起一个 `iims` service；文档显式禁多副本 |
 | **管理员口令进 argv / compose 文件** | compose 文档明示从 `.env` 或 Docker secret 取；`init` 不接 `--password`；entrypoint 仅读 `IIMS_ADMIN_PASSWORD` |
 | **容器内 timezone 不是 `Asia/Shanghai`** | `TZ=Asia/Shanghai` + 装 `tzdata` |
-| **公司 nginx 与 iims 不同机** —— `client_ip()` 只信任回环对端（§1.3 选项 A），不同机则审计"来源 IP"列拿不到真实客户端，**性质上是审计盲点** | compose ports 显式 `127.0.0.1:8642:8000` 强制仅回环暴露；server-ops §7 把"必须同机"写成硬约束；CI 冒烟不验此项（验收在生产域名） |
+| **公司 nginx 与 iims 不同机** —— `client_ip()` 只信任回环对端（§1.3 选项 A），不同机则审计"来源 IP"列拿不到真实客户端，**性质上是审计盲点** | compose ports 显式 `127.0.0.1:8642:8642` 强制仅回环暴露；server-ops §7 把"必须同机"写成硬约束；CI 冒烟不验此项（验收在生产域名） |
 
 ### 中风险
 
@@ -900,9 +900,9 @@ docker:
 
     - name: 端口绑定门禁（必须仅绑宿主回环）
       run: |
-        # 单 service / 端口绑 127.0.0.1:8642:8000 是"必须同机部署"的程序化守门
-        docker compose config | grep -E '127\.0\.0\.1:8000:8000' \
-          || (echo "compose ports 必须显式绑宿主回环 127.0.0.1:8642:8000"; exit 1)
+        # 单 service / 端口绑 127.0.0.1:8642:8642 是"必须同机部署"的程序化守门
+        docker compose config | grep -E '127\.0\.0\.1:8642:8642' \
+          || (echo "compose ports 必须显式绑宿主回环 127.0.0.1:8642:8642"; exit 1)
 
     - name: docker compose 起服并跑 smoke_docker.py
       run: |
@@ -1052,7 +1052,7 @@ act -j docker           # 跑 docker job
 
 | 失败 | 真实报错 | 根因与修法 |
 | --- | --- | --- |
-| `test_cli_serve_help_prints_options` | `assert None == 8000` | 断言的是 **argparse 层**，而 §2.2 的双来源规则规定该层默认 `None`（回退在 `_serve_host/_serve_port` 里）。→ 改为断言"argparse 层为 None + 取值函数回退 127.0.0.1/8000 + env 可覆盖 + CLI 压过 env" |
+| `test_cli_serve_help_prints_options` | `assert None == 8642` | 断言的是 **argparse 层**，而 §2.2 的双来源规则规定该层默认 `None`（回退在 `_serve_host/_serve_port` 里）。→ 改为断言"argparse 层为 None + 取值函数回退 127.0.0.1/8642 + env 可覆盖 + CLI 压过 env" |
 | `test_asgi_module_loads_...` | `KeyMissingError: 密钥文件无法读取（... 'utf-8' codec can't decode byte 0x91 ...）` | 测试用 `key_file.write_bytes(os.urandom(32))` 造密钥，而 `core.secrets.load_key` 读的是 **`write_key()` 产出的十六进制文本**。→ 改用 `core_secrets.write_key(path, core_secrets.generate_key())` |
 | 同上（`finally` 里） | `TypeError: Path.rmdir() got an unexpected keyword argument 'missing_ok'` | `Path.rmdir` 没有 `missing_ok`。→ 改用 pytest 的 `tmp_path` + `monkeypatch`，删掉手工 mkdtemp/rmdir 清理 |
 
@@ -1104,11 +1104,11 @@ entrypoint 在 `IIMS_AUTO_INIT=1` 时**无条件**要求 `IIMS_ADMIN_PASSWORD`�
 ### 13.6 端口 8000 → 8642（**用户决议**）
 
 宿主 `127.0.0.1:8000` 被其它进程占用（实测 `lsof` 命中一个宿主 `python3.1`），
-用户指示改为 **8642**。统一改到位：容器内监听（`IIMS_LISTEN_PORT=8642`）、`EXPOSE 8642`、
+用户指示容器默认端口改为 **8642**。统一改到位：容器内监听（`IIMS_LISTEN_PORT=8642`）、
 compose `ports: 127.0.0.1:8642:8642`、healthcheck 探针、`scripts/smoke_docker.py` 的 `BASE_URL`、
 本计划与 `docs/dev/server-ops.md` §7 的示例。
 **注意**：`docs/dev/server-ops.md` §5 的**裸机** nginx 契约仍是 `127.0.0.1:8000`（那是另一套部署方式），
-§7 已注明两者端口不同、别照抄；`iims-server serve` 的 CLI 默认值也仍是 8000（由 entrypoint 覆盖）。
+§7 已注明两者端口不同、别照抄；`iims-server serve` 的 CLI 默认值也改为 8642（容器由 entrypoint 覆盖为 8642）。
 
 ### 13.7 验收数字订正：容器化冒烟是 **23 项**，不是 29 项
 
@@ -1137,4 +1137,4 @@ compose `ports: 127.0.0.1:8642:8642`、healthcheck 探针、`scripts/smoke_docke
   但 GitHub Actions 只能在远端跑（本机无 runner）。已做的只有静态检查（YAML 可解析、job/step 与 §11.3 契约对齐）。
   （原步骤 8 的 `wheel-cache.yml` 已于 2026-09-18 随离线 wheels 机制删除。）
 - **公司 nginx 的透传**仍属运维侧契约（§4.3 已声明不在本步骤验收）。
-- `serve` 子命令的 CLI 默认端口保持 8000（裸机契约），容器由 entrypoint 用 8642 覆盖。
+- `serve` 子命令的 CLI 默认端口改为 8642（裸机契约），容器由 entrypoint 用 8642 覆盖。

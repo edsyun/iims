@@ -108,6 +108,7 @@
         <th>{% if can_edit %}选择{% endif %}</th>
         <th>IP</th>
         <th>类型</th>
+        <th>采集方式</th>
         <th>状态</th>
         <th>操作</th>
       </tr>
@@ -115,7 +116,7 @@
     <tbody>
       {% for group in groups %}
       <tr class="group-row" data-group-row="1" data-environment="{{ group.environment }}">
-        <th colspan="5" scope="colgroup">
+        <th colspan="6" scope="colgroup">
           <span class="tag">{{ group.environment }}</span>
           <span class="muted">（{{ group.rows | length }} 台）</span>
         </th>
@@ -132,6 +133,18 @@
           {# 本机凭据标记：仅当这台机器有**非空**的凭据覆盖时显示（`list_override_ips` 的语义）。 #}
           {% if row.has_override %}<span class="tag">本机凭据</span>{% endif %}</td>
         <td>{{ row.type }}</td>
+        <td class="host-method" data-collection-method="{{ row.collection_method }}">
+          {# 「上报」才展开状态；SSH 行只标一个字，避免把"服务端会去连它"说成一件要关注的事。 #}
+          {% if row.collection_method == 'agent' %}
+            <span class="tag">上报</span>
+            {% if row.agent.pending %}<span class="warn-text">待上报</span>
+            {% elif not row.agent.last_report %}<span class="muted">从未上报</span>
+            {% elif row.agent.stale %}<span class="warn-text">已逾期未上报</span>
+            {% else %}<span class="muted">{{ row.agent.last_report | format_datetime }}</span>{% endif %}
+          {% else %}
+            <span class="muted">SSH</span>
+          {% endif %}
+        </td>
         <td class="host-status" data-status-kind="{{ row.status.kind }}">
           {# bad/warn/ok 各有配色；「已停用」与未知状态都落到默认分支的灰色（不必再写一支同款）。 #}
           {% if row.status.kind == 'bad' %}<span class="fail-text">{{ row.status.label }}</span>

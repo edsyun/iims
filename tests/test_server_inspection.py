@@ -291,14 +291,21 @@ def _empty_report():
     return InspectionReport(started_at=datetime.now().astimezone())
 
 
-def _ok_report(items):
-    """把每个 item 都判成 ok 的报告。"""
+def _ok_report(items, *, with_finished_at: bool = False):
+    """把每个 item 都判成 ok 的报告。
+
+    ``with_finished_at=True`` 用来模拟**真引擎**：``inspection_runner`` 收尾时会设
+    ``report.finished_at``（假引擎默认不设，于是库里那列保持 NULL —— 这是既有用例
+    刻意依赖的口径，别改默认值）。
+    """
     from datetime import datetime
 
     from iims.core.models import InspectionReport, TargetCheck
 
+    now = datetime.now().astimezone()
     return InspectionReport(
-        started_at=datetime.now().astimezone(),
+        started_at=now,
+        finished_at=now if with_finished_at else None,
         checks=[TargetCheck(target=item, verdict="ok") for item in items],
     )
 
@@ -343,6 +350,164 @@ def test_executor_http_run_persists_report_and_marks_ok(
     files = list((paths.reports_dir() / server_project.slug).glob("*.html"))
     assert len(files) == 1
     assert "<html" in files[0].read_text(encoding="utf-8").lower()
+
+
+def test_executor_persists_engine_finished_at(
+    server_conn, server_project, tmp_path, monkeypatch
+):
+    """守卫 C2：引擎记了完成时刻，``inspection_run.finished_at`` 就必须落下来。
+
+    回归背景：这里曾经读 ``getattr(result, "finished_at", None)``，而 ``RunResults``
+    **根本没有这个字段**（只有 ``kind/http/db``）⇒ 恒为 NULL。三条连锁后果：
+    ``archive_entries`` 的 ``collected_at`` 撞 NOT NULL、被归档线程静默吞掉 ⇒
+    ``slow_sql_history`` 永久为空；DAO 的 ``finished_at >= cutoff`` 对 NULL 恒假 ⇒
+    慢 SQL 汇总/详情页在生产上永远渲染空页。**测试全绿但功能是死的**那种 bug。
+    """
+    tester = _seed_user(server_conn)
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [_FakeTarget()])
+    monkeypatch.setattr(
+        executor,
+        "_run_core",
+        lambda kind, items, should_stop, **kw: _wrap(
+            kind, _ok_report(items, with_finished_at=True)
+        ),
+    )
+
+    run_id = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
+    row = _wait_status(run_id, server_conn)
+
+    assert row["status"] == "ok"
+    assert row["finished_at"] is not None, (
+        "引擎记了 finished_at，库列却仍是 NULL —— 归档会撞 NOT NULL 被静默吞掉，"
+        "慢 SQL 两页也会因此永远为空"
+    )
+
+
+def test_slow_sql_archive_chain_end_to_end(
+    server_conn, server_project, tmp_path, monkeypatch
+):
+    """端到端守卫 C2：一轮成功的含慢 SQL 巡检必须让 ``slow_sql_history`` **真的有行**。
+
+    这是整个慢 SQL 特性的地基。C2 曾经让这条链**每一环看起来都对**：
+    引擎记了时刻 → executor 读不到（``RunResults`` 没这个字段）→ 库列 NULL →
+    ``collected_at`` 撞 NOT NULL → 归档线程 ``except Exception: pass`` 吞掉 →
+    ``slow_sql_history`` 永久为空、两个页面永远空。而当时新加的 HTML 用例
+    自己往库里手插 ``finished_at``，所以测试全绿。
+
+    本用例刻意**不插** ``finished_at``：让它由真实执行路径写出来，再断言归档落库。
+    """
+    import time as _time
+    from datetime import datetime
+
+    from iims.core.db_models import (
+        DbCheck,
+        DbInstance,
+        DbInspectionReport,
+        SlowSqlEntry,
+    )
+    from iims.core.models import InspectionReport, TargetCheck
+    from iims_server.dao import item_results as results_dao
+    from iims_server.models import now_text
+
+    tester = _seed_user(server_conn)
+
+    # 实例必须是**库里真实存在的行**：`slow_sql_history.instance_id` 有 FK 指向
+    # `db_instance(id)`，凭空造的 uuid 会让归档撞 `IntegrityError: FOREIGN KEY constraint failed`
+    # 并被归档线程吞掉（症状同样是"页面永远为空"）。生产里执行器就是从这张表取的实例。
+    # 这里**直接插行**而不是走 `instances_dao.create`：本用例不碰凭据（`_run_core` 被替换），
+    # 而 create 需要已初始化的主密钥，与本用例的夹具无关。
+    instance_id = "c" * 32
+    ts = now_text()
+    server_conn.execute(
+        "INSERT INTO db_instance(id, project_id, name, kind, host, port, username, "
+        "password_enc, database, timeout_seconds, enabled, note, created_at, updated_at) "
+        "VALUES (?, ?, ?, 'mysql', '10.0.0.1', 3306, 'u', '', 'orders_db', 5.0, 1, '', ?, ?)",
+        (instance_id, server_project.slug, "订单系统-端到端库", ts, ts),
+    )
+    server_conn.commit()
+
+    def _fake_run_core(kind, items, should_stop, **kw):
+        from iims_server.executor import RunResults
+
+        now = datetime.now().astimezone()
+        # 真实数据类（`_result_row` 用 `asdict(entry)` 序列化，替身类不行）
+        inst = DbInstance(
+            name="订单系统-端到端库", kind="mysql", host="10.0.0.1", port=3306,
+            username="u", database="orders_db", timeout_seconds=5.0,
+            enabled=True, note="",
+        )
+        # 生产里 `id` 由 `db_instance` DAO 行带出来（core 的 DbInstance 没这个字段）
+        inst.id = instance_id
+        check = DbCheck(
+            instance=inst,
+            verdict="ok",
+            elapsed_ms=12.0,
+            version="8.0.0",
+            slow_queries=[
+                SlowSqlEntry(
+                    sql_template="SELECT * FROM orders WHERE id = 1",
+                    schema="orders_db",
+                    count=42,
+                    avg_ms=2500.0,
+                    max_ms=9000.0,
+                    rows_examined=1000,
+                    rows_sent=7,
+                )
+            ],
+        )
+        http = InspectionReport(
+            started_at=now, finished_at=now,
+            checks=[TargetCheck(target=item, verdict="ok") for item in items],
+        )
+        db = DbInspectionReport(started_at=now, finished_at=now, checks=[check])
+        return RunResults(kind=kind, http=http, db=db)
+
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [_FakeTarget()])
+    monkeypatch.setattr(executor, "_run_core", _fake_run_core)
+
+    run_id = executor.start_run(server_project.slug, "db", tester, conn=server_conn)
+    row = _wait_status(run_id, server_conn)
+    assert row["status"] == "ok"
+    assert row["finished_at"] is not None, "地基第一环：库列必须拿到引擎的结束时刻"
+
+    # 归档在独立守护线程里跑，轮询等它落库（不 mock 线程，测真实路径）
+    deadline = _time.monotonic() + 5.0
+    n = 0
+    while _time.monotonic() < deadline:
+        n = server_conn.execute(
+            "SELECT COUNT(*) FROM slow_sql_history WHERE run_id = ?", (run_id,)
+        ).fetchone()[0]
+        if n:
+            break
+        _time.sleep(0.05)
+
+    assert n == 1, (
+        "归档必须真的写进 slow_sql_history（C2 的症状就是这里恒为 0，"
+        "而异常被归档线程静默吞掉）"
+    )
+    archived = server_conn.execute(
+        "SELECT collected_at, max_ms, count FROM slow_sql_history WHERE run_id = ?",
+        (run_id,),
+    ).fetchone()
+    assert archived["collected_at"] == row["finished_at"], (
+        "collected_at 必须等于本轮的 finished_at（口径同源）"
+    )
+    assert archived["max_ms"] == 9000.0
+    assert archived["count"] == 42
+
+    # 地基最后一环：归档出来的行必须能在页面的数据源里查到
+    from iims_server.dao.slow_sql_history import list_by_instance, list_by_project
+
+    assert list_by_project(server_project.slug, conn=server_conn)["total"] >= 1
+    assert (
+        list_by_instance(server_project.slug, instance_id, conn=server_conn)["total"]
+        >= 1
+    )
+    # item_result 里那条 db 行也必须带 id（否则归档会 continue 跳过）
+    db_rows = [
+        r for r in results_dao.list_for_run(run_id, conn=server_conn) if r["kind"] == "db"
+    ]
+    assert db_rows, "本轮必须有一条 db 结果行"
 
 
 def test_executor_run_with_no_items_still_writes_report(

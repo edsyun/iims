@@ -33,9 +33,13 @@ from .routes_db_tools import router as db_tools_router
 from .routes_home import router as home_router
 from .routes_inspection import router as inspection_router
 from .routes_instances import router as instances_router
-from .routes_monitoring import router as monitoring_router
+from .routes_monitoring import router as monitoring_pages_router
+from .routes_monitoring_forms import router as monitoring_forms_router
+from .routes_monitoring_reports import router as monitoring_reports_router
 from .routes_projects import router as projects_router
 from .routes_targets import router as targets_router
+from .routes_agent import router as agent_router
+from .routes_slow_sql import router as slow_sql_router
 
 __all__ = ["create_app", "STATIC_DIR"]
 
@@ -150,7 +154,13 @@ def create_app(*, master_key: bytes, cookie_secure: bool = True) -> FastAPI:
     app.include_router(instances_router)
     # 主机监控（`/projects/{project_id}/monitoring*`）：HTML 页面 + 项目作用域的只读 JSON API
     # （`.../monitoring/api/...`），比 `/projects/{project_id}` 多一段，不冲突。
-    app.include_router(monitoring_router)
+    # **注册顺序 = 匹配优先级**：按 pages → forms → reports 顺序 include。
+    # 静态段路由（如 `/hosts/new`）必须在动态段 `/hosts/{ip}` 之前，而所有静态段
+    # 都在 pages/forms 模块里、动态段都在 reports 模块里，所以这个顺序就保证
+    # Starlette 线性首命中正确（见各模块 docstring）。
+    app.include_router(monitoring_pages_router)
+    app.include_router(monitoring_forms_router)
+    app.include_router(monitoring_reports_router)
     # 巡检轮次（S3）：`/projects/{project_id}/inspect/*` 与 `/runs/*`。前者比
     # `/projects/{project_id}` 多一段、不冲突；后者是完全独立的前缀。放在最后只为保持
     # "先页面后轮次"的阅读顺序。
@@ -158,6 +168,12 @@ def create_app(*, master_key: bytes, cookie_secure: bool = True) -> FastAPI:
     # 数据库结构对比工具（只读）：`/projects/{project_id}/db-tools…` 比
     # `/projects/{project_id}` 多一段、不与任何通配冲突，注册顺序无关紧要。
     app.include_router(db_tools_router)
+    # 主机上报通道（`/api/agent/*`）：令牌鉴权的机器接口，与所有页面/会话路由互不干扰，
+    # 所以注册顺序无关紧要（放在最后只为保持"先页面后机器接口"的阅读顺序）。
+    app.include_router(agent_router)
+    # 慢 SQL 监控（S+）：`/projects/{project_id}/slow-sql...` 比
+    # `/projects/{project_id}` 多一段，不与任何通配冲突。
+    app.include_router(slow_sql_router)
 
     # ---------- 异常 → 响应（集中一处，避免每个路由都写一遍） ----------
 

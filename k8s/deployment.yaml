@@ -1,0 +1,121 @@
+# =============================================================================
+# deployment.yaml — IIMS 主部署（SQLite + ReadWriteOnce PVC）
+#
+# 简化后设计要点：
+#   · 单副本（replicas: 1）— SQLite 单写者，多副本会串台
+#   · ReadWriteOnce PVC — 同一时间只能被一个 Pod 挂载，天然防并发写
+#   · strategy: RollingUpdate (maxSurge: 0) — 零并发，旧 Pod 完全退出后才启动新 Pod
+#   · readinessProbe：/readyz（503 = 未就绪，不接收流量）
+#   · livenessProbe：/healthz（持续失败则重启容器）
+#   · securityContext.fsGroup + volumePermissions：自动处理密钥文件权限（0600），
+#     不再需要 initContainer
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: iims
+  namespace: iims
+  labels:
+    app.kubernetes.io/name: psp-iims
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0          # 零并发：旧 Pod 完全退出后才启动新 Pod
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: psp-iims
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: psp-iims
+    spec:
+      # ========== 镜像拉取（私有仓库凭据）==========
+      imagePullSecrets:
+        - name: iims-registry-secret
+
+      # ========== 卷：数据 + 密钥（各一个 PVC）==========
+      volumes:
+        - name: iims-data
+          persistentVolumeClaim:
+            claimName: iims-data-pvc
+        - name: iims-secret
+          persistentVolumeClaim:
+            claimName: iims-secret-pvc
+
+      # ========== 主容器 ==========
+      containers:
+        - name: iims
+          # 镜像地址（替换为你的私有仓库地址）
+          image: docker.tcc-cloud.com/psp/psp-iims:1.0.0-Beta
+          imagePullPolicy: IfNotPresent
+
+          # 环境变量：从 ConfigMap 注入非敏感配置
+          envFrom:
+            - configMapRef:
+                name: iims-config
+          # 敏感环境变量：从 Secret 注入
+          env:
+            - name: IIMS_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: iims-secret-data
+                  key: IIMS_ADMIN_PASSWORD
+                  # 已有用户后可设为空字符串或删除此条目
+
+          # 端口声明（与 Dockerfile EXPOSE 8642 对应）
+          ports:
+            - name: http
+              containerPort: 8642
+              protocol: TCP
+
+          # ========== 健康检查 ==========
+          # readinessProbe：/readyz 返回 503 = 未就绪，不接收流量
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+
+          # livenessProbe：/healthz 持续失败则重启容器
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 5
+
+          # 资源限制（按需调整）
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "500m"
+              memory: "1Gi"
+
+          # 安全上下文：fsGroup 自动 chown 挂载卷，volumePermissions 让
+          # init 容器以 root 写入权限后再切换为 fsGroup。
+          # 这样密钥文件 (0600) 在挂载后自动归 iims 用户所有。
+          securityContext:
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            # 允许 init 容器以 root 写入权限后切换为 fsGroup
+            # （部分存储驱动需要此选项）
+            fsGroupChangePolicy: OnRootMismatch
+
+          # 卷挂载：数据 + 密钥（供 iims-server 读取）
+          volumeMounts:
+            - name: iims-data
+              mountPath: /var/lib/iims
+            - name: iims-secret
+              mountPath: /etc/iims
+              readOnly: true

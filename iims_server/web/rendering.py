@@ -19,6 +19,7 @@ from fastapi import Request
 from fastapi.templating import Jinja2Templates
 
 from iims import version_string
+from iims.core.slow_sql_format import format_millis
 
 __all__ = ["TEMPLATES_DIR", "templates", "render"]
 
@@ -46,6 +47,11 @@ def _format_datetime(value: str | None) -> str:
 
 
 templates.env.filters["format_datetime"] = _format_datetime
+
+#: 耗时展示复用 `iims/core/slow_sql_format.format_millis`（**不新写一份判定**）：
+#: 它自带"0 = 不可得 → 「-」"的约定（AGENTS.md §4.3），与离线日报同源。
+#: 模板里若写成 `{{ ms | round(0) | int }}ms`，空数据会显示"最慢 0ms"（把"拿不到"冒充成 0）。
+templates.env.filters["format_millis"] = format_millis
 
 
 def render(request: Request, name: str, **context: Any):

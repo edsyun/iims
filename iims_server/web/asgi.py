@@ -11,7 +11,7 @@
 "是否生产"这件事下沉到环境变量。这与 ``smoke_app.py`` 的"显式哨兵 + 强制 False"互为对照。
 
 用法：
-    uvicorn iims_server.web.asgi:app --host 0.0.0.0 --port 8000
+    uvicorn iims_server.web.asgi:app --host 0.0.0.0 --port {DEFAULT_LISTEN_PORT}
 """
 
 from __future__ import annotations

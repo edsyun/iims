@@ -30,6 +30,17 @@ scripts\build_app_windows.bat
 
 其余可调项：`BUILD_MODE=standalone`（目录模式，启动更快、体积更大）、`PYTHON=<解释器路径>`。
 
+**解释器的默认值各脚本不同**：`build_app_linux.sh` 与 `build_app_windows.bat` 用 `.venv/bin/python`
+与 `python`，而 `build_app.sh` 默认 `.venv311/bin/python`——本机只维护了 `.venv311`（3.11）这一个环境，
+PySide6 也装在里面，所以它同时承担桌面端构建。若按 `docs/dev/testing.md` 的「两个 venv」用 3.14 的
+桌面端 `.venv`，传 `PYTHON=.venv/bin/python scripts/build_app.sh` 即可；缺 `PYTHON=` 覆盖又删掉
+`.venv311` 时，报错是 `.venv311/bin/python: No such file or directory` 紧跟
+`FULL_VERSION: unbound variable`（后者只是前者连带的结果，不是版本脚本本身的问题）。
+
+macOS 脚本还带 `--update-check=never`：Nuitka 的更新检查要写 `~/Library/Caches/Nuitka`，那目录在
+本机被系统保护（`chown`/`chmod` 都报 `Operation not permitted`），写缓存抛 `PermissionError`
+会让构建在编译前就崩掉。别把它当成可删的冗余选项。
+
 ## 2. 应用图标（`assets/`）
 
 `assets/` 下已随仓库提供三平台图标，无需自己准备：

@@ -1,10 +1,10 @@
 # tests/test_server_cli_serve.py
 """`serve` 子命令：argparse 契约、双来源取值、单 worker 硬约束（全部离线，不真正起服）。
 
-**双来源取值规则**（计划 §2.2）：CLI `--host`/`--port` > `IIMS_LISTEN_*` 环境变量 > 默认
-(`127.0.0.1` / `8000`)。所以 **argparse 层的默认值是 `None`**（"没传就用环境变量兜"），
+**双来源取值规则**（计划 §2.2）：CLI ``--host``/``--port`` > ``IIMS_LISTEN_*`` 环境变量 > 默认
+(``127.0.0.1`` / ``DEFAULT_LISTEN_PORT``)。所以 **argparse 层的默认值是 `None`**（"没传就用环境变量兜"），
 真正的回退发生在 ``_serve_host()`` / ``_serve_port()`` 里——本文件按这个分层断言，
-不要断言 `parsed.port == 8000`（那会把环境变量覆盖能力测没）。
+不要断言 ``parsed.port == DEFAULT_LISTEN_PORT``（那会把环境变量覆盖能力测没）。
 """
 
 from __future__ import annotations
@@ -32,13 +32,16 @@ def test_cli_serve_parses_and_defers_host_port_to_env(capsys):
 
 
 def test_serve_host_and_port_fall_back_to_defaults(monkeypatch):
-    """没有 CLI 参数、没有环境变量 → 回环 + 8000（本机裸跑默认只听回环）。"""
+    """没有 CLI 参数、没有环境变量 → 回环 + ``DEFAULT_LISTEN_PORT``（本机裸跑默认只听回环）。"""
     cli = _cli()
     monkeypatch.delenv("IIMS_LISTEN_HOST", raising=False)
     monkeypatch.delenv("IIMS_LISTEN_PORT", raising=False)
     parsed = cli._build_parser().parse_args(["serve"])
     assert cli._serve_host(parsed) == "127.0.0.1"
-    assert cli._serve_port(parsed) == 8000
+    # 从 cli 模块取常量，断言硬编码值随常量同步
+    from iims_server.cli import DEFAULT_LISTEN_PORT
+
+    assert cli._serve_port(parsed) == DEFAULT_LISTEN_PORT
 
 
 def test_serve_host_and_port_take_env_then_cli_wins(monkeypatch):
@@ -107,3 +110,10 @@ def test_serve_subcommand_exists_in_parser():
     cli = _cli()
     parsed = cli._build_parser().parse_args(["serve"])
     assert parsed.command == "serve"
+
+
+def test_default_listen_port_is_8642():
+    """DEFAULT_LISTEN_PORT 必须等于 8642（2026-09-16 用户决议）。"""
+    from iims_server.cli import DEFAULT_LISTEN_PORT
+
+    assert DEFAULT_LISTEN_PORT == 8642

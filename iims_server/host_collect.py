@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable, Sequence
 
-from . import secretstore
+from . import agent_collect, secretstore
 from .collector.ssh_collector import (
     COLLECTION_COMMANDS,
     CollectCredentials,
@@ -40,9 +40,11 @@ from .dao.scope import Scope
 __all__ = [
     "CredentialUnavailable",
     "CollectCredentials",
+    "DispatchResult",
     "HostCollectOutcome",
     "load_credentials",
     "collect_hosts",
+    "dispatch_collection",
 ]
 
 logger = logging.getLogger(__name__)
@@ -287,3 +289,93 @@ def collect_hosts(
         )
 
     return outcomes
+
+
+@dataclass(frozen=True)
+class DispatchResult:
+    """一次分流的两个结果桶。
+
+    ``outcomes`` 只装**同步**（SSH）结果与"已停用，跳过采集"；
+    ``pending`` 装"已下发、等待主机上报"的 ip。两者**刻意不混**：
+    把"已下发"伪装成"成功"会让页面上的成功率说谎，伪装成"失败"会让人去查根本不存在的问题。
+    """
+
+    outcomes: list[HostCollectOutcome]
+    pending: list[str]
+
+
+def dispatch_collection(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    ips: Sequence[str],
+    *,
+    kind: str,
+    now: datetime | None = None,
+    master_key: bytes | None = None,
+    collector: Callable[..., dict[str, list[MetricResult]]] | None = None,
+    issue: Callable[..., list[str]] | None = None,
+    **collector_kwargs: object,
+) -> DispatchResult:
+    """**全仓唯一**的"按采集方式分流"入口（手动 / 定时 / 巡检三个调用点都走它）。
+
+    绝不把这段判断抄到调用点：三份 ``if method == 'agent'`` 必然漂移，
+    症状是"某条路径把 agent 主机也塞进 SSH 采集"，于是那几台永远报连接失败。
+
+    - ``ssh`` 拨 → :func:`collect_hosts`（原样；``COLLECTION_LOCK`` 仍由调用点持有）；
+    - ``agent`` 拨 → :func:`agent_collect.issue_requests`（**只写待采槽，不碰 `host_metrics`**，
+      所以不需要那把采集锁）；
+    - 停用主机两边都不进（与既有"已停用，跳过采集"的 outcome 一字不差）；
+    - 方式是 agent 但**没有令牌**的主机 → 一条明确说明的 outcome（不静默消失）。
+    """
+    requested = list(dict.fromkeys(ip.strip() for ip in ips if ip and ip.strip()))
+    if not requested:
+        scope.require(project_id)
+        return DispatchResult(outcomes=[], pending=[])
+
+    assets = {asset.ip: asset for asset in host_dao.list_assets(scope, conn, project_id)}
+    ssh_ips: list[str] = []
+    agent_ips: list[str] = []
+    skipped: list[str] = []
+    for ip in requested:
+        asset = assets.get(ip)
+        if asset is not None and not asset.enabled:
+            skipped.append(ip)
+        elif asset is not None and asset.collection_method == "agent":
+            agent_ips.append(ip)
+        else:
+            ssh_ips.append(ip)
+
+    outcomes: list[HostCollectOutcome] = [
+        HostCollectOutcome(
+            ip=ip,
+            ok=False,
+            metrics_saved=0,
+            error="已停用，跳过采集（如需采集请先在列表页启用该主机）",
+        )
+        for ip in skipped
+    ]
+    if ssh_ips:
+        outcomes.extend(
+            (collector or collect_hosts)(
+                scope, conn, project_id, ssh_ips, master_key=master_key, now=now, **collector_kwargs
+            )
+        )
+
+    pending: list[str] = []
+    if agent_ips:
+        pending = (issue or agent_collect.issue_requests)(
+            scope, conn, project_id, agent_ips, kind=kind, now=now
+        )
+        for ip in agent_ips:
+            if ip in pending:
+                continue
+            outcomes.append(
+                HostCollectOutcome(
+                    ip=ip,
+                    ok=False,
+                    metrics_saved=0,
+                    error="该主机是上报模式但还没有令牌：请在主机详情页生成上报令牌后再采集",
+                )
+            )
+    return DispatchResult(outcomes=outcomes, pending=pending)

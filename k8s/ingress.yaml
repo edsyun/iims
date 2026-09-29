@@ -1,0 +1,35 @@
+# =============================================================================
+# ingress.yaml — IIMS Ingress（集群外访问入口）
+#
+# 说明：
+#   · 如果集群外已有公司 nginx，可跳过此文件，直接在 nginx 配置反向代理到
+#     ClusterIP Service（iims.iims.svc.cluster.local:8642）
+#   · 如果使用 Kubernetes Ingress Controller（如 nginx-ingress、traefic 等），
+#     取消注释并修改以下配置
+# =============================================================================
+# apiVersion: networking.k8s.io/v1
+# kind: Ingress
+# metadata:
+#   name: iims-ingress
+#   namespace: iims
+#   labels:
+#     app.kubernetes.io/name: psp-iims
+#   annotations:
+#     # nginx-ingress 注解（按需调整）
+#     nginx.ingress.kubernetes.io/proxy-body-size: "24m"
+#     # HTTPS（使用集群的 Ingress Controller 自带证书管理）
+#     # nginx.ingress.kubernetes.io/ssl-redirect: "true"
+# spec:
+#   rules:
+#     - host: iims.example.com
+#       http:
+#         paths:
+#           - path: /
+#             pathType: Prefix
+#             backend:
+#               service:
+#                 name: iims
+#                 port:
+#                   number: 8642
+#   # 如需指定 Ingress Controller
+#   # ingressClassName: nginx

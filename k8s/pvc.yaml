@@ -1,0 +1,38 @@
+# =============================================================================
+# pvc.yaml — IIMS 持久化存储（双独立 PVC，与 docker-compose.yml 双 volume 对应）
+#
+# 设计要点：
+#   · iims-data-pvc  → /var/lib/iims  （数据库 + 报告）
+#   · iims-secret-pvc → /etc/iims     （密钥文件，权限 0600）
+#   · 两条独立边界：拷走数据无法解密（缺密钥）
+# =============================================================================
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: iims-data-pvc
+  namespace: iims
+  labels:
+    app.kubernetes.io/name: psp-iims
+spec:
+  accessModes:
+    - ReadWriteOnce
+  # 按需调整 storageClassName（如 "nfs"、"alicloud-disk-ssd" 等）
+  storageClassName: ""
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: iims-secret-pvc
+  namespace: iims
+  labels:
+    app.kubernetes.io/name: psp-iims
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ""
+  resources:
+    requests:
+      storage: 1Mi

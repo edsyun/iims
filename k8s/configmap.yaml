@@ -1,0 +1,34 @@
+# =============================================================================
+# configmap.yaml — IIMS 非敏感配置（通过 ConfigMap 注入）
+# =============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: iims-config
+  namespace: iims
+  labels:
+    app.kubernetes.io/name: psp-iims
+data:
+  # 数据目录（SQLite + 报告存放位置）
+  IIMS_DATA_DIR: /var/lib/iims
+
+  # 加密密钥路径（与数据分卷，不在数据目录内）
+  IIMS_SECRET_KEY_PATH: /etc/iims/secret.key
+
+  # 时区
+  TZ: Asia/Shanghai
+
+  # 内网 HTTP 部署：禁用 Secure cookie，否则浏览器不回传
+  IIMS_COOKIE_SECURE: "0"
+
+  # 容器监听地址（K8s 内部 Service 暴露，无需回环绑定）
+  IIMS_LISTEN_HOST: "0.0.0.0"
+
+  # 容器监听端口
+  IIMS_LISTEN_PORT: "8642"
+
+  # 管理员用户名（首次 init 用）
+  IIMS_ADMIN_USERNAME: admin
+
+  # 首次启动自动 init；已有用户后改为 "0"
+  IIMS_AUTO_INIT: "1"

@@ -36,7 +36,7 @@
 {# 主机巡检：数据源是 host_metrics（同步编排，没有轮次表）；采集由上面的「一键巡检」触发，
    这张卡片只负责展示最近一次的结果 + 「采集详情」入口（挑单台/看逐台明细）。 #}
 {{ host_card('/projects/' ~ project.slug ~ '/monitoring/collect',
-             host_summary, host_run, can_collect_hosts, csrf_token) }}
+             host_summary, host_run, can_collect_hosts, csrf_token, pending_hosts) }}
 
 {# 定时巡检：与上面「一键巡检」是**同一件事**（HTTP + 数据库 + 主机，一份合并报告），
    只是到点自动跑。配置与监控页那张卡是同一份（`schedule_enabled` / `schedule_time`），

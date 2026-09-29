@@ -44,6 +44,17 @@
     </label>
     <label class="field"><span>备注</span>
       <textarea name="notes" rows="3">{{ values.notes }}</textarea></label>
+    <label class="field"><span>采集方式</span>
+      <select name="collection_method">
+        {% for value, label in collection_methods.items() %}
+        <option value="{{ value }}" {% if values.collection_method == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% if values.collection_method == 'agent' %}
+    <p class="muted">上报模式：这台主机由主机侧 agent 主动心跳上报，服务端不再 SSH 连接它。
+      切回 SSH 后，已生成的上报令牌会**保留**（切回来不必重装 agent），只是不再下发采集请求。</p>
+    {% endif %}
     <div class="actions">
       <button type="submit" class="btn primary">保存</button>
       <a class="btn" href="/projects/{{ project.slug }}/monitoring">取消</a>

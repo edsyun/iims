@@ -7,23 +7,27 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import dataclass
 from typing import Iterator
 
 from fastapi import Depends, HTTPException, Request
 
+from .. import agent_collect
 from .. import auth as server_auth
 from .. import db, paths, rbac
 from ..dao import memberships as grants
 from ..dao import sessions as sessions_dao
 from ..dao import settings as settings_dao
-from ..dao.scope import Scope
+from ..dao.scope import Scope, for_projects
 from ..models import User
 
 __all__ = [
     "SESSION_COOKIE",
     "CSRF_COOKIE",
+    "HostAgentAuth",
     "NotAuthenticated",
     "PasswordChangeRequired",
+    "bearer_token",
     "get_conn",
     "get_master_key",
     "get_current_user",
@@ -32,6 +36,7 @@ __all__ = [
     "get_capabilities",
     "check_csrf",
     "require",
+    "require_host_agent",
     "require_project",
     "client_ip",
 ]
@@ -287,3 +292,63 @@ def client_ip(request: Request) -> str:
     entries = [entry.strip() for entry in forwarded.split(",")]
     real = next((entry for entry in reversed(entries) if entry), "")
     return real or peer
+
+
+# ---------- 主机上报通道专用依赖 ----------
+
+
+@dataclass(frozen=True)
+class HostAgentAuth:
+    """已鉴权的主机上报身份：受限 scope + 项目 slug + ip（**不含令牌明文**）。
+
+    令牌明文刻意不放进这里：它只被 `routes_agent.install_script` 当场用一次（客户端本来就有），
+    放进一个带默认 ``repr`` 的数据类意味着某天 ``logger.info(auth)`` 就把令牌打进日志。
+    """
+
+    scope: Scope
+    project_id: str
+    ip: str
+
+    @property
+    def identity(self) -> agent_collect.AgentIdentity:
+        """给路由层用的快捷方式：不带 scope 的身份对象。"""
+        return agent_collect.AgentIdentity(project_id=self.project_id, ip=self.ip)
+
+
+def bearer_token(request: Request) -> str:
+    """从 ``Authorization: Bearer <令牌>`` 取令牌；缺失或格式不对返回空串。
+
+    单独抽出来是因为安装脚本路由要把**明文令牌原样回填**进脚本，而 `require_host_agent`
+    只返回身份、不带令牌——两处共用同一个解析，避免"两套头解析迟早漂移"。
+    """
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer":
+        return ""
+    return token.strip()
+
+
+def require_host_agent(
+    request: Request, conn: sqlite3.Connection = Depends(get_conn)
+) -> HostAgentAuth:
+    """主机上报的令牌鉴权（**不认 cookie 会话**）。
+
+    `Scope` 的构造仍然只在这里：令牌解析出 ``(项目 slug, ip)`` 后，用
+    ``for_projects([slug])`` 造**受限** scope——**不用** ``internal_scope()``（那是
+    executor / scheduler 的白名单，`tests/test_server_scope.py` 钉着）。
+    """
+    token = bearer_token(request)
+    if not token:
+        raise HTTPException(
+            status_code=401, detail="缺少 Authorization: Bearer <上报令牌> 请求头"
+        )
+    identity = agent_collect.authenticate(conn, token)
+    if identity is None:
+        raise HTTPException(
+            status_code=401,
+            detail="上报令牌无效或已失效（主机可能已被删除）：请在服务端重新生成上报令牌",
+        )
+    return HostAgentAuth(
+        scope=for_projects([identity.project_id]),
+        project_id=identity.project_id,
+        ip=identity.ip,
+    )

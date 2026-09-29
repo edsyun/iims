@@ -101,9 +101,16 @@ class RunResults:
         """报告要用的 ``InspectionReport``：DB 主视图时给一个**空 HTTP 报告**占位。
 
         （`core.report.render_html` 一进来就算 `report.total()/ok_count()/…`，不能传 `None`。）
+
+        ⚠️ 占位报告**必须带上 ``finished_at``**：报告页脚（`core.report` 只读第一个位置参数的
+        ``finished_at``）与 ``inspection_run.finished_at`` 都是从它取的；漏掉会让 DB 主视图那轮
+        "跑完了却说不出什么时候结束"，进而在重建报告时与落盘那份不一致。
         """
         if self.kind == "db":
-            return InspectionReport(started_at=self.http.started_at)
+            return InspectionReport(
+                started_at=self.http.started_at,
+                finished_at=self.http.finished_at,
+            )
         return self.http
 
 
@@ -276,6 +283,8 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
             run_id, result, kind=kind, hosts=hosts, conn=conn,
             finish_status=verdict, report_path=rel_path,
         )
+        # 异步归档慢 SQL 到 slow_sql_history 表（独立线程，不阻塞巡检结果落库）
+        _schedule_slow_sql_archive(run_id, slug)
         # 通知放在**终态提交之后**：先让结论可见，再尽力推送（推不出去也不能影响巡检）。
         _notify(run_id, conn)
     except Exception:  # noqa: BLE001 —— worker 绝不把异常抛出线程之外
@@ -485,7 +494,7 @@ def collect_hosts_for_report(
     slug: str,
     conn: sqlite3.Connection,
     *,
-    collect: "Callable[..., list] | None" = None,
+    collect: "Callable[..., host_collect.DispatchResult] | None" = None,
 ) -> dict:
     """本项目**已启用**主机的最新指标摘 → 报告的主机分区数据。
 
@@ -502,20 +511,30 @@ def collect_hosts_for_report(
     """
     assets = host_dao.list_assets(internal_scope(), conn, slug, only_enabled=True)
     note = ""
+    pending: list[str] = []
     if assets:
-        collector = collect or host_collect.collect_hosts
+        dispatcher = collect or host_collect.dispatch_collection
         try:
-            # 与手动/定时采集共用同一把锁（`host_metrics` 没有唯一索引兜底，两路并发会灌重复行）。
-            # 这里**阻塞获取**：一轮巡检的一部分，等它采完。
+            # SSH 部分与手动/定时采集共用同一把锁（`host_metrics` 没有唯一索引兜底）；
+            # 上报模式的主机只是被下发一次请求（不写 `host_metrics`，所以不占锁）。
             with host_collect.COLLECTION_LOCK:
-                collector(
-                    internal_scope(), conn, slug, [asset.ip for asset in assets]
+                result = dispatcher(
+                    internal_scope(), conn, slug, [asset.ip for asset in assets], kind="manual"
                 )
+            pending = list(result.pending)
         except host_collect.CredentialUnavailable as exc:
             note = f"主机指标未采集：{exc}"
         except Exception as exc:  # noqa: BLE001 —— 主机采集绝不拖垮整轮巡检
             logger.exception("巡检期间的主机采集失败")
             note = f"主机指标未采集（采集过程出错）：{exc}"
+    if pending:
+        # 上报模式的主机这一轮**不可能**当场有数据：如实说明，而不是假装采过
+        # （AGENTS.md §4 单向降级：整轮结论不受影响，报告里讲真话）
+        note = f"{note}；" if note else ""
+        note += (
+            f"其中 {len(pending)} 台为上报模式，已下发采集请求（等待主机上报）："
+            "本轮报告不含它们的最新数据"
+        )
 
     hosts = []
     for asset in assets:
@@ -632,11 +651,27 @@ def store_run_results(
                 _FINISH_WITH_TIME_SQL,
                 (
                     finish_status,
-                    _iso(getattr(result, "finished_at", None)),
+                    _run_finished_at(result),
                     report_path or None,
                     run_id,
                 ),
             )
+
+
+def _run_finished_at(result) -> str | None:
+    """本轮结束时刻（库里的本地时间戳文本），取**引擎自己记的**那个。
+
+    ⚠️ **不要**写成 ``getattr(result, "finished_at", None)``：``RunResults`` 上根本没有这个
+    字段（只有 ``kind/http/db``），取不到 → ``_FINISH_WITH_TIME_SQL`` 的
+    ``finished_at=COALESCE(NULL, finished_at)`` 保持 NULL。连锁后果（三条一起发生）：
+    ``archive_entries`` 用 ``finished_at`` 当 ``collected_at`` → 撞 ``NOT NULL`` 约束、
+    被归档线程静默吞掉 → ``slow_sql_history`` 永久为空；DAO 的
+    ``finished_at >= cutoff`` 比较对 NULL 恒假 → 慢 SQL 两页永远渲染空页。
+
+    取 ``run_report()`` 而不是 ``result.http``：与报告页脚**同源**，这样
+    ``inspection_run.finished_at`` 与落盘报告逐字一致，重建报告也不会多/少一个页脚时刻。
+    """
+    return _iso(getattr(result.run_report(), "finished_at", None))
 
 
 def _result_row(part_kind: str, check, index: int) -> dict:
@@ -676,8 +711,17 @@ def _result_row(part_kind: str, check, index: int) -> dict:
 
 
 def _db_instance_detail(instance) -> dict:
-    """数据库实例的**展示字段**（白名单，绝不含口令）。"""
+    """数据库实例的**展示字段**（白名单，绝不含口令）。
+
+    ``id`` 是承重的：``dao/slow_sql_history.archive_entries()`` 靠它把慢 SQL
+    挂到实例上，缺了它归档会**静默跳过所有行**（``slow_sql_history`` 永远为空）。
+    它是 uuid，不是秘密。
+
+    来自 ``db_instance`` DAO 行的对象带 ``id``；来自 ``core.db_models.DbInstance``
+    （无 id 字段）的对象不带 —— ``getattr`` 兜底为 ``None``，避免重建报告时 AttributeError。
+    """
     return {
+        "id": getattr(instance, "id", None),
         "name": instance.name,
         "kind": instance.kind,
         "host": instance.host,
@@ -718,8 +762,18 @@ def read_run_report(
     hosts_snapshot = results_dao.snapshot_for_run(run_id, conn=conn)
     hosts = (hosts_snapshot or {}).get("hosts") if hosts_snapshot else None
 
+    slow_sql_trend = (
+        _build_slow_sql_trend(run_id, run["project_slug"], conn)
+        if db_rows
+        else None
+    )
+
     html = core_report.render_html(
-        http_report, db_report, project_name=project_name, hosts=hosts,
+        http_report,
+        db_report,
+        project_name=project_name,
+        hosts=hosts,
+        slow_sql_trend=slow_sql_trend,
     )
 
     base = core_report.report_filename(http_report.started_at, project_name)
@@ -755,6 +809,52 @@ def _http_report_from_rows(run: sqlite3.Row, rows: list[sqlite3.Row]):
     )
 
 
+def _build_slow_sql_trend(
+    run_id: int, project_slug: str, conn: sqlite3.Connection
+) -> dict:
+    """为本轮报告装配趋势：``{实例名: {sql_template: {"prev_max_ms": ...}}}``。
+
+    键用**实例名**（``db_instance`` 有 ``UNIQUE (project_id, name)``，故项目内唯一），
+    因为 ``core.report.render_html`` 只认实例名、不认 uuid。
+    任何单个趋势查询失败都只让那一条退化为「首次出现」，不影响整份报告。
+    """
+    from .dao import instances as instances_dao
+    from .dao.scope import internal_scope
+    from .dao.slow_sql_history import trend_for_digest
+
+    names = {
+        inst.id: inst.name
+        for inst in instances_dao.list_for_project(
+            internal_scope(), conn, project_slug
+        )
+    }
+    trend: dict[str, dict] = {}
+    for row in results_dao.list_for_run(run_id, conn=conn):
+        if row["kind"] != "db":
+            continue
+        detail = json.loads(row["detail_json"] or "{}")
+        instance = detail.get("instance") or {}
+        instance_id = instance.get("id")
+        name = instance.get("name") or names.get(instance_id or "") or ""
+        if not instance_id or not name:
+            continue
+        bucket = trend.setdefault(name, {})
+        for entry in detail.get("slow_queries") or []:
+            digest = entry.get("sql_template") or ""
+            if not digest or digest in bucket:
+                continue
+            found = trend_for_digest(
+                digest,
+                project_slug,
+                instance_id,
+                exclude_run_id=run_id,
+                conn=conn,
+            )
+            if found:
+                bucket[digest] = found
+    return trend
+
+
 def _db_report_from_rows(run: sqlite3.Row, rows: list[sqlite3.Row]):
     """把 `item_result` 的 DB 行还原成 `DbInspectionReport`。"""
     from iims.core.db_models import DbCheck, DbInspectionReport, DbInstance, SlowSqlEntry
@@ -762,7 +862,9 @@ def _db_report_from_rows(run: sqlite3.Row, rows: list[sqlite3.Row]):
     checks = []
     for row in rows:
         detail = json.loads(row["detail_json"] or "{}")
-        instance = DbInstance(**{**(detail.get("instance") or {}), "password": ""})
+        # ``DbInstance`` 不含 ``id``（那是服务端的 uuid 字段），从 detail 里剔除
+        instance_dict = {k: v for k, v in (detail.get("instance") or {}).items() if k != "id"}
+        instance = DbInstance(**{**instance_dict, "password": ""})
         checks.append(
             DbCheck(
                 instance=instance,
@@ -807,6 +909,52 @@ def _project_name(slug: str, conn: sqlite3.Connection) -> str:
     """报告标题/文件名用的项目名；查不到就退回 slug（不抛）。"""
     row = conn.execute("SELECT name FROM project WHERE slug=?", (slug,)).fetchone()
     return (row["name"] if row else "") or slug
+
+
+def _archive_slow_sql(run_id: int, project_slug: str) -> None:
+    """从 item_result 提取慢 SQL 明细，写入 `slow_sql_history`。
+
+    以独立线程调用（fire-and-forget），不阻塞巡检结果落库。
+    **失败不抛**（不影响巡检结果和报告生成），但会**记一条 warning**：
+    这里曾经完全静默，于是"`collected_at` 撞 NOT NULL"与"`instance_id` 撞外键"
+    这两类系统性失败在生产上**毫无痕迹**，症状只剩"慢 SQL 页面永远是空的"。
+    巡检结论照旧不受影响（单向降级）；日志只用于事后定位。
+
+    ``connect()`` 也必须在 try 里：它在外层抛错时会撞上未绑定的 ``conn``（finally 里），
+    异常逃出守护线程（pytest 里表现为 ``PytestUnhandledThreadExceptionWarning``，
+    数据目录不可写时必现）。
+    """
+    import iims_server.db as db_mod
+    from . import paths as server_paths
+
+    conn = None
+    try:
+        conn = db_mod.connect(server_paths.db_file())
+        conn.row_factory = sqlite3.Row
+        # ⚠️ 单点：本模块是 `iims_server.executor`，`..dao` 会解析成不存在的 `iims.dao`
+        # （曾是 `..dao` → `ImportError: attempted relative import beyond top-level package`，
+        # 每次归档都在这里死掉、被上面的 except 吞掉 ⇒ 归档从未成功过一次）。
+        from .dao.slow_sql_history import archive_entries
+
+        archive_entries(run_id, project_slug, conn=conn)
+    except Exception:  # noqa: BLE001 — 归档失败不影响巡检结果
+        logger.warning(
+            "慢 SQL 归档失败（不影响本轮结论）：run_id=%s project=%s",
+            run_id, project_slug, exc_info=True,
+        )
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _schedule_slow_sql_archive(run_id: int, project_slug: str) -> None:
+    """以独立线程启动慢 SQL 归档（fire-and-forget）。"""
+    threading.Thread(
+        target=_archive_slow_sql,
+        args=(run_id, project_slug),
+        daemon=True,
+        name="slow-sql-archive",
+    ).start()
 
 
 # ---------- 审计 ----------

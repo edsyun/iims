@@ -50,6 +50,7 @@ __all__ = [
     "import_assets",
     "set_enabled_many",
     "insert_metrics",
+    "insert_metrics_rows",
     "list_metrics",
     "get_metrics_summary",
     "latest_collected_at",
@@ -106,9 +107,11 @@ class AssetInfo:
     唯一的预期构造入口是 :meth:`from_row`——它逐列显式取值，漏了列会立刻 ``IndexError``。
     ``enabled`` **刻意不给默认值**：若将来某个 ``SELECT`` 忘了带 ``enabled`` 列，我们宁可
     在读模型这里响亮地失败，也不要静默退回 ``True`` 把一台已停用的主机伪装成启用。
+    ``collection_method``（闭集 ``{ssh, agent}``）出于**同一个理由**也不给默认值。
     """
 
-    __slots__ = ("ip", "type", "environment", "notes", "updated_at", "enabled")
+    __slots__ = ("ip", "type", "environment", "notes", "updated_at", "enabled",
+                 "collection_method")
 
     def __init__(
         self,
@@ -118,6 +121,7 @@ class AssetInfo:
         notes: str,
         updated_at: str,
         enabled: bool,
+        collection_method: str,
     ) -> None:
         self.ip = ip
         self.type = type
@@ -125,6 +129,7 @@ class AssetInfo:
         self.notes = notes
         self.updated_at = updated_at
         self.enabled = enabled
+        self.collection_method = collection_method
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "AssetInfo":
@@ -136,6 +141,9 @@ class AssetInfo:
             updated_at=row["updated_at"],
             # 列是 INTEGER 0/1；读模型一律给 bool（页面直接判真假）
             enabled=bool(row["enabled"]),
+            # 与 `enabled` 同样**不给默认值**：某个 SELECT 忘了带列时宁可在这里响亮失败，
+            # 也不要静默退回 'ssh'，把一台上报模式的主机伪装成"该走 SSH"。
+            collection_method=row["collection_method"],
         )
 
 
@@ -310,12 +318,18 @@ def upsert_asset(
     environment: str,
     notes: str,
     now: datetime | None = None,
+    *,
+    collection_method: str | None = None,
 ) -> AssetInfo:
     """新增或更新主机资产；返回写入后的行。
 
     ``project_id`` 必须是**已存在**的项目 slug。
     用一条 ``INSERT … ON CONFLICT(scope, ip) DO UPDATE`` 完成（主键就是这两列），
     **不要**再"先 SELECT 再分支"——那版实现查的是不存在的 ``id`` 列。
+
+    ``collection_method``：``None`` = **不改**（表单只改元数据时不许顺手重置采集方式）；
+    给了值就一起写。合法性（闭集 ``{ssh, agent}``）由**路由层**校验——DAO 只负责落库，
+    与 `enabled` 的分工一致。
     """
     scope.require(project_id)
     ts = _ts(now)
@@ -324,14 +338,16 @@ def upsert_asset(
         with db.transaction(conn):
             _require_project(conn, project_id)
             conn.execute(
-                "INSERT INTO host_assets (scope, ip, type, environment, notes, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?)"
+                "INSERT INTO host_assets"
+                " (scope, ip, type, environment, notes, updated_at, collection_method)"
+                " VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, 'ssh'))"
                 " ON CONFLICT(scope, ip) DO UPDATE SET"
                 "   type = excluded.type,"
                 "   environment = excluded.environment,"
                 "   notes = excluded.notes,"
-                "   updated_at = excluded.updated_at",
-                (project_id, ip, type, environment, notes, ts),
+                "   updated_at = excluded.updated_at,"
+                "   collection_method = COALESCE(?, host_assets.collection_method)",
+                (project_id, ip, type, environment, notes, ts, collection_method, collection_method),
             )
 
             row = conn.execute(
@@ -465,6 +481,40 @@ def set_enabled_many(
 
 # ---------- 指标表操作 ----------
 
+
+def insert_metrics_rows(
+    conn: sqlite3.Connection,
+    project_id: str,
+    ip: str,
+    metrics: Sequence[tuple[str, float | None, str | None]],
+    ts: str,
+) -> None:
+    """**不做 scope 校验、不开事务**的裸插入（调用方必须已经在事务里）。
+
+    只为跨模块复用而公开：``insert_metrics``（自带事务）与
+    ``dao/host_agent.finish_report``（**必须与"消费待采请求"同一个事务**）共用同一段 SQL。
+    抄第二份的话，"自动补资产行"这条语义迟早只在一个调用点成立。
+    """
+    conn.execute(
+        "INSERT INTO host_assets (scope, ip, type, environment, notes, updated_at)"
+        " VALUES (?, ?, '未知', '未知', '', ?)"
+        " ON CONFLICT(scope, ip) DO NOTHING",
+        (project_id, ip, ts),
+    )
+    metrics = list(metrics)
+    if not metrics:
+        return
+    placeholders = ",".join(["(?, ?, ?, ?, ?, ?)"] * len(metrics))
+    values: list[object] = []
+    for metric_name, value, text_value in metrics:
+        values.extend([project_id, ip, metric_name, value, text_value, ts])
+    conn.execute(
+        "INSERT INTO host_metrics (scope, ip, metric, value, text_value, collected_at)"
+        f" VALUES {placeholders}",
+        values,
+    )
+
+
 def insert_metrics(
     scope: Scope,
     conn: sqlite3.Connection,
@@ -492,28 +542,10 @@ def insert_metrics(
     """
     scope.require(project_id)
     ts = _ts(now)
-    metrics = list(metrics)
 
     with db.transaction(conn):
         _require_project(conn, project_id)
-        conn.execute(
-            "INSERT INTO host_assets (scope, ip, type, environment, notes, updated_at)"
-            " VALUES (?, ?, '未知', '未知', '', ?)"
-            " ON CONFLICT(scope, ip) DO NOTHING",
-            (project_id, ip, ts),
-        )
-
-        if metrics:
-            # 每条 6 个占位符，多行 VALUES 的括号不能省
-            placeholders = ",".join(["(?, ?, ?, ?, ?, ?)"] * len(metrics))
-            values: list[object] = []
-            for metric_name, value, text_value in metrics:
-                values.extend([project_id, ip, metric_name, value, text_value, ts])
-            conn.execute(
-                "INSERT INTO host_metrics (scope, ip, metric, value, text_value, collected_at)"
-                f" VALUES {placeholders}",
-                values,
-            )
+        insert_metrics_rows(conn, project_id, ip, metrics, ts)
 
     return len(metrics)
 

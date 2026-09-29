@@ -31,6 +31,12 @@ from iims_server.dao.scope import all_scope  # noqa: E402
 TZ = timezone(timedelta(hours=8))
 
 
+#: 分流入口（`host_collect.dispatch_collection`）的返回类型。**定时路径也走同一条分流**，
+#: 所以注入的假实现必须回 `DispatchResult`——返回裸 list 会在 `result.pending` 上炸。
+def _dispatched(outcomes):
+    return host_collect.DispatchResult(outcomes=list(outcomes), pending=[])
+
+
 def _now(hh: int, mm: int) -> datetime:
     return datetime(2026, 9, 18, hh, mm, 30, tzinfo=TZ)
 
@@ -228,7 +234,7 @@ def test_run_due_only_collects_due_projects(scheduled_db):
 
     def fake_collect(scope, conn, project_id, ips, **kwargs):
         called.append(project_id)
-        return [_FakeOutcome(ips[0], True)]
+        return _dispatched([_FakeOutcome(ips[0], True)])
 
     results = scheduler.run_due(_now(2, 0), collect=fake_collect)
 
@@ -241,7 +247,7 @@ def test_run_due_writes_last_run_state(scheduled_db):
     slug = _world(scheduled_db, enabled=True, time="02:00")
 
     def fake_collect(scope, conn, project_id, ips, **kwargs):
-        return [_FakeOutcome(ips[0], True), _FakeOutcome("10.0.0.9", False, "连不上")]
+        return _dispatched([_FakeOutcome(ips[0], True), _FakeOutcome("10.0.0.9", False, "连不上")])
 
     scheduler.run_due(_now(2, 0), collect=fake_collect)
 
@@ -270,7 +276,7 @@ def test_run_due_isolates_one_project_failure(scheduled_db):
     def fake_collect(scope, conn, project_id, ips, **kwargs):
         if project_id == first:
             raise RuntimeError("炸了")
-        return [_FakeOutcome(ips[0], True)]
+        return _dispatched([_FakeOutcome(ips[0], True)])
 
     results = {r.project_id: r for r in scheduler.run_due(_now(2, 0), collect=fake_collect)}
     assert "炸了" in results[first].error
@@ -341,7 +347,7 @@ def test_run_due_isolates_list_assets_failure(scheduled_db, monkeypatch):
 
     def fake_collect(scope, conn, project_id, ips, **kwargs):
         called.append(project_id)
-        return [_FakeOutcome(ips[0], True)]
+        return _dispatched([_FakeOutcome(ips[0], True)])
 
     results = scheduler.run_due(_now(2, 0), collect=fake_collect)
 
@@ -377,7 +383,7 @@ def test_run_due_isolates_set_schedule_state_failure(scheduled_db, monkeypatch):
 
     def fake_collect(scope, conn, project_id, ips, **kwargs):
         called.append(project_id)
-        return [_FakeOutcome(ips[0], True)]
+        return _dispatched([_FakeOutcome(ips[0], True)])
 
     results = scheduler.run_due(_now(2, 0), collect=fake_collect)
 
@@ -416,7 +422,7 @@ def test_run_due_recomputes_due_set_so_a_project_becoming_due_mid_round_is_colle
 
     def fake_collect(scope, conn, project_id, ips, **kwargs):
         called.append(project_id)
-        return [_FakeOutcome(ips[0], True)]
+        return _dispatched([_FakeOutcome(ips[0], True)])
 
     results = scheduler.run_due(_now(2, 0), collect=fake_collect)
 
@@ -475,7 +481,9 @@ def test_run_due_uses_the_real_collector_path(scheduled_db, monkeypatch):
     # 为什么必须钉到这里而不是只断言"采集器被调用过"：`collect_hosts` 有 `**collector_kwargs`，
     # 把 `now=` 写成 `now2=` 不会报错——坏关键字会被当成"透传给采集器的参数"吞掉，`now` 退回
     # `None`，落库时间戳变成真实当前时刻（实测这条断言就是这么抓到签名漂移的）。
-    metrics = host_dao.list_metrics(all_scope(), scheduled_db, slug, "10.0.0.1")
+    # 窗口**相对注入的那个时刻**算（`now=moment`），而不是相对真实当前时刻：
+    # 夹具的"今天"是 2026-09-18，用例跑在 7 天之后时数据会掉出默认窗口、断言假红。
+    metrics = host_dao.list_metrics(all_scope(), scheduled_db, slug, "10.0.0.1", now=moment)
     assert [m.metric for m in metrics] == ["cpu_usage"]
     assert metrics[0].collected_at == now_text(moment)
 
@@ -485,7 +493,7 @@ def test_run_due_writes_no_audit_row(scheduled_db):
     slug = _world(scheduled_db, enabled=True, time="02:00")
 
     def fake_collect(scope, conn, project_id, ips, **kwargs):
-        return [_FakeOutcome(ips[0], True)]
+        return _dispatched([_FakeOutcome(ips[0], True)])
 
     before = scheduled_db.execute(
         "SELECT COUNT(*) AS n FROM audit_log WHERE project_id = ?", (slug,)
@@ -658,3 +666,16 @@ def test_lifespan_skips_scheduler_when_schema_missing(server_app):
         assert "schema" in response.text
         # 存活探针不碰库 ⇒ 必须照常 200（"应用照常起来"的证据）
         assert client.get("/healthz").status_code == 200
+
+
+def test_run_due_does_not_count_pending_agent_hosts_as_failures(scheduled_db):
+    """上报模式的主机被下发请求 ⇒ 不计失败，但错误说明里必须**说清楚**。"""
+    slug = _world(scheduled_db, enabled=True, time="02:00")
+
+    def fake_collect(scope, conn, project_id, ips, **kwargs):
+        return host_collect.DispatchResult(outcomes=[], pending=list(ips))
+
+    results = scheduler.run_due(_now(2, 0), collect=fake_collect)
+    run = next(r for r in results if r.project_id == slug)
+    assert (run.ok, run.failed) == (0, 0)
+    assert "已下发采集请求" in run.error

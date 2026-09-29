@@ -26,15 +26,20 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
-from iims_server import db, host_collect, paths, secretstore  # noqa: E402
+from iims_server import agent_collect, db, host_collect, paths, secretstore  # noqa: E402
 from iims_server.collector.ssh_collector import (  # noqa: E402
     COLLECTION_COMMANDS,
     HOST_DISK_WARN_PERCENT,
 )
+from iims_server.dao import host_agent as agent_dao  # noqa: E402
 from iims_server.dao import host_monitor as host_dao  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
-from iims_server.web import routes_monitoring  # noqa: E402
+from iims_server.web import routes_monitoring  # noqa: E402  # backward-compat: router + schedule_view
+from iims_server.web import routes_monitoring_views  # noqa: E402
+from iims_server.web import routes_monitoring_forms  # noqa: E402
+from iims_server.web import routes_monitoring_reports  # noqa: E402
+from iims_server.web.routes_monitoring import router as monitoring_pages_router  # noqa: E402
 from tests.conftest import extract_csrf  # noqa: E402
 
 _IP = "10.196.104.4"
@@ -87,9 +92,12 @@ def test_every_monitoring_route_is_project_scoped():
     路径里没有这个占位符（或名字写错）时依赖会在解析期抛 ``RuntimeError`` → 500，
     而那是一个"部署期缺陷"，不是单个页面用例能兜住的（每个路由都要单独记得测才行）。
     """
+    all_routes = list(monitoring_pages_router.routes)
+    all_routes += list(routes_monitoring_forms.router.routes)
+    all_routes += list(routes_monitoring_reports.router.routes)
     paths_seen = {
         route.path
-        for route in routes_monitoring.router.routes
+        for route in all_routes
         if getattr(route, "path", None)
     }
     assert paths_seen, "routes_monitoring.router 是空的：扫描失效"
@@ -109,9 +117,13 @@ def test_no_monitoring_route_returns_5xx(server_client, server_admin, world, log
     _login(server_client, login)
     slug = world["slug"]
 
+    all_routes = list(monitoring_pages_router.routes)
+    all_routes += list(routes_monitoring_forms.router.routes)
+    all_routes += list(routes_monitoring_reports.router.routes)
+
     substitutions = {"project_id": slug, "ip": _IP}
     checked = 0
-    for route in routes_monitoring.router.routes:
+    for route in all_routes:
         methods = set(getattr(route, "methods", ()) or ())
         path = getattr(route, "path", "") or ""
         if "GET" not in methods:
@@ -1244,12 +1256,14 @@ def test_detail_page_tolerates_bad_query_params(server_client, server_admin, wor
 
 def test_detail_page_renders_a_trend_svg(server_client, server_admin, world, login):
     """趋势线来自**多次**采集：至少 2 个数据点才画线（1 个点画不出趋势，页面会说明）。"""
-    from datetime import datetime
+    from datetime import datetime, timedelta
 
     conn = db.connect(paths.db_file())
     host_dao.insert_metrics(
         all_scope(), conn, world["slug"], _IP, [("cpu_usage", 41.0, None)],
-        now=datetime(2026, 9, 17, 12, 0, 0),
+        # 相对当前时刻（详情页窗口 = 最近 7 天）：写死日期的用例会随日期推进掉出窗口，
+        # 于是"2 个点画线"会在某一天变成"1 个点数据不足"而突然变红。
+        now=datetime.now() - timedelta(hours=2),
     )
     conn.close()
     _login(server_client, login)
@@ -2032,12 +2046,12 @@ _T3 = "2026-09-17T03:00:00+08:00"
 
 def test_growth_needs_at_least_two_points():
     """0 个点 / 1 个点都算不出增长 ⇒ ``None``（不返回 0，那会被误读成"没变化"）。"""
-    assert routes_monitoring._growth([], "cpu_usage") is None
-    assert routes_monitoring._growth([(_T1, {"cpu_usage": 10.0})], "cpu_usage") is None
+    assert routes_monitoring_views._growth([], "cpu_usage") is None
+    assert routes_monitoring_views._growth([(_T1, {"cpu_usage": 10.0})], "cpu_usage") is None
 
 
 def test_growth_is_latest_minus_earliest_with_percent():
-    growth = routes_monitoring._growth(
+    growth = routes_monitoring_views._growth(
         [(_T1, {"cpu_usage": 20.0}), (_T2, {"cpu_usage": 30.0})], "cpu_usage"
     )
 
@@ -2046,7 +2060,7 @@ def test_growth_is_latest_minus_earliest_with_percent():
 
 def test_growth_keeps_negative_direction():
     """下降必须是负数：磁盘使用率降下来是好事，取绝对值就看不出来了。"""
-    growth = routes_monitoring._growth(
+    growth = routes_monitoring_views._growth(
         [(_T1, {"cpu_usage": 50.0}), (_T2, {"cpu_usage": 40.0})], "cpu_usage"
     )
 
@@ -2056,7 +2070,7 @@ def test_growth_keeps_negative_direction():
 
 def test_growth_percent_is_none_when_the_first_point_is_zero():
     """起点为 0 ⇒ 百分比无意义（除零）⇒ ``None``，但绝对差照给。"""
-    growth = routes_monitoring._growth(
+    growth = routes_monitoring_views._growth(
         [(_T1, {"disk_usage": 0.0}), (_T2, {"disk_usage": 5.0})], "disk_usage"
     )
 
@@ -2066,7 +2080,7 @@ def test_growth_percent_is_none_when_the_first_point_is_zero():
 
 def test_growth_skips_snapshots_missing_the_metric():
     """中间那次采集失败（缺该指标）时取首尾两个**有该指标**的点，不把缺值当 0。"""
-    growth = routes_monitoring._growth(
+    growth = routes_monitoring_views._growth(
         [
             (_T1, {"cpu_usage": 10.0}),
             (_T2, {"system_type": "CentOS 7.9"}),
@@ -2080,7 +2094,7 @@ def test_growth_skips_snapshots_missing_the_metric():
 
 def test_growth_ignores_text_metrics():
     """文本指标没有"增长率"的概念：全是字符串 ⇒ 一个数值点都没有 ⇒ ``None``。"""
-    assert routes_monitoring._growth(
+    assert routes_monitoring_views._growth(
         [(_T1, {"system_type": "CentOS 7.9"}), (_T2, {"system_type": "Ubuntu 22.04"})],
         "system_type",
     ) is None
@@ -2106,12 +2120,12 @@ def test_detail_page_says_growth_is_insufficient_with_one_collection(
     server_client, server_admin, world, login
 ):
     """窗口内只有 1 次采集 ⇒ 说「数据不足」，**不许**把 0 当成"没变化"显示。"""
-    from datetime import datetime
+    from datetime import datetime, timedelta
 
     conn = db.connect(paths.db_file())
     host_dao.insert_metrics(
         all_scope(), conn, world["slug"], _NO_METRIC_IP,
-        [("cpu_usage", 20.0, None)], now=datetime(2026, 9, 17, 10, 0, 0),
+        [("cpu_usage", 20.0, None)], now=datetime.now() - timedelta(hours=2),
     )
     conn.close()
     _login(server_client, login)
@@ -2127,11 +2141,12 @@ def test_detail_page_says_growth_is_insufficient_with_one_collection(
 
 def test_detail_page_shows_growth_delta_and_percent(server_client, server_admin, world, login):
     """2 次不同值 ⇒ 表里出现正确的绝对差与百分比（首点 20 → 末点 30）。"""
-    from datetime import datetime
+    from datetime import datetime, timedelta
 
     conn = db.connect(paths.db_file())
-    for value, moment in ((20.0, datetime(2026, 9, 17, 10, 0, 0)),
-                          (30.0, datetime(2026, 9, 17, 11, 0, 0))):
+    base = datetime.now()
+    for value, moment in ((20.0, base - timedelta(hours=2)),
+                          (30.0, base - timedelta(hours=1))):
         host_dao.insert_metrics(
             all_scope(), conn, world["slug"], _NO_METRIC_IP,
             [("cpu_usage", value, None)], now=moment,
@@ -2152,11 +2167,12 @@ def test_detail_page_growth_percent_is_blank_when_the_start_is_zero(
     server_client, server_admin, world, login
 ):
     """起点 0 ⇒ 只给绝对差，并明说算不出百分比（绝不显示假的 0%）。"""
-    from datetime import datetime
+    from datetime import datetime, timedelta
 
     conn = db.connect(paths.db_file())
-    for value, moment in ((0.0, datetime(2026, 9, 17, 10, 0, 0)),
-                          (5.0, datetime(2026, 9, 17, 11, 0, 0))):
+    base = datetime.now()
+    for value, moment in ((0.0, base - timedelta(hours=2)),
+                          (5.0, base - timedelta(hours=1))):
         host_dao.insert_metrics(
             all_scope(), conn, world["slug"], _NO_METRIC_IP,
             [("disk_usage", value, None)], now=moment,
@@ -2178,12 +2194,13 @@ def test_detail_page_growth_table_has_only_numeric_metrics(
     server_client, server_admin, world, login
 ):
     """文本指标不进增长率表：它没有"增长率"这个概念。"""
-    from datetime import datetime
+    from datetime import datetime, timedelta
 
     conn = db.connect(paths.db_file())
+    base = datetime.now()
     for cpu, system, moment in (
-        (20.0, "CentOS 7.9", datetime(2026, 9, 17, 10, 0, 0)),
-        (30.0, "Ubuntu 22.04", datetime(2026, 9, 17, 11, 0, 0)),
+        (20.0, "CentOS 7.9", base - timedelta(hours=2)),
+        (30.0, "Ubuntu 22.04", base - timedelta(hours=1)),
     ):
         host_dao.insert_metrics(
             all_scope(), conn, world["slug"], _NO_METRIC_IP,
@@ -2623,7 +2640,7 @@ def test_schedule_card_escapes_the_collector_error(server_client, server_admin, 
 
 def test_host_status_flags_memory_over_the_line():
     """内存 80% 现在也报"内存告警"（此前这张表里没有内存这一项）。"""
-    from iims_server.web.routes_monitoring import _host_status
+    from iims_server.web.routes_monitoring_views import _host_status
 
     status = _host_status({"memory_usage": 85.0, "disk_capacity_tb": 0.5, "disk_usage": 10.0})
     assert status["kind"] == "bad"
@@ -2633,7 +2650,7 @@ def test_host_status_flags_memory_over_the_line():
 
 def test_host_status_respects_the_capacity_tier():
     """>1T 主机 82% 不再是"磁盘告警"，而是黄色"容量警戒"。"""
-    from iims_server.web.routes_monitoring import _host_status
+    from iims_server.web.routes_monitoring_views import _host_status
 
     large = _host_status({"disk_capacity_tb": 2.0, "disk_usage": 82.0})
     small = _host_status({"disk_capacity_tb": 0.5, "disk_usage": 82.0})
@@ -2643,7 +2660,7 @@ def test_host_status_respects_the_capacity_tier():
 
 def test_host_status_keeps_returning_the_template_vocabulary():
     """返回值必须仍是 ``bad/warn/ok/unknown``——模板与 ``alerting`` 计数都按这套词写的。"""
-    from iims_server.web.routes_monitoring import _host_status
+    from iims_server.web.routes_monitoring_views import _host_status
 
     assert _host_status({})["kind"] == "unknown"
     assert _host_status({"disk_capacity_tb": 0.5, "disk_usage": 1.0})["kind"] == "ok"
@@ -2654,7 +2671,7 @@ def test_host_status_keeps_returning_the_template_vocabulary():
 
 def test_compare_cell_kind_is_tiered_by_capacity():
     """磁盘牌按该机容量取线；内存用 80；两者都新增 70% 警戒档黄牌。"""
-    from iims_server.web.routes_monitoring import _compare_cell_kind
+    from iims_server.web.routes_monitoring import _compare_cell_kind  # pages module
 
     assert _compare_cell_kind("disk_usage", 82.0, {"disk_capacity_tb": 0.5}) == "bad"
     assert _compare_cell_kind("disk_usage", 82.0, {"disk_capacity_tb": 2.0}) == "warn"
@@ -2758,3 +2775,224 @@ def test_monitoring_report_usage_class_is_tiered():
     assert _usage_class("inode_usage", 85.0, {}) == "warn"        # inode 到线是**警戒级**（与 host_verdict 一致）
     assert _usage_class("inode_usage", 70.0, {}) == "ok"          # inode 没有 70% 警戒档
     assert _usage_class("cpu_usage", 99.0, {}) == "ok"            # CPU 不是容量指标
+
+
+# ---------- Task 11：采集方式（SSH / 上报）----------
+
+
+def test_list_page_shows_collection_method(server_client, server_admin, world, login):
+    """列表页要同时看得到「上报」与「SSH」两种标记（两种方式并存是常态）。"""
+    _login(server_client, login)
+    conn = db.connect(paths.db_file())
+    agent_collect.generate_token(all_scope(), conn, world["slug"], _IP)
+    conn.close()
+    page = server_client.get(f"/projects/{world['slug']}/monitoring")
+    assert page.status_code == 200
+    assert "上报" in page.text and "SSH" in page.text
+
+
+def test_host_form_can_switch_collection_method(server_client, server_admin, world, login):
+    """编辑页能改采集方式，且真的落库。"""
+    _login(server_client, login)
+    slug = world["slug"]
+    edit = server_client.get(f"/projects/{slug}/monitoring/hosts/{_IP}/edit")
+    assert 'name="collection_method"' in edit.text
+
+    response = server_client.post(
+        f"/projects/{slug}/monitoring/hosts/{_IP}/edit",
+        data={
+            "type": "应用服务器", "environment": "腾讯云", "notes": "",
+            "collection_method": "agent", "csrf_token": _csrf(server_client, slug),
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    conn = db.connect(paths.db_file())
+    assert host_dao.get_asset(all_scope(), conn, slug, _IP).collection_method == "agent"
+    conn.close()
+
+
+def test_host_form_rejects_an_unknown_collection_method(server_client, server_admin, world, login):
+    """非法采集方式一律**拒绝保存**（不猜成 ssh，也不把未知文本反射回页面）。"""
+    _login(server_client, login)
+    slug = world["slug"]
+    response = server_client.post(
+        f"/projects/{slug}/monitoring/hosts/{_IP}/edit",
+        data={
+            "type": "应用服务器", "environment": "腾讯云", "notes": "",
+            "collection_method": "telepathy", "csrf_token": _csrf(server_client, slug),
+        },
+    )
+    assert response.status_code == 200  # 校验失败原地重渲染
+    assert "采集方式" in response.text
+    conn = db.connect(paths.db_file())
+    assert host_dao.get_asset(all_scope(), conn, slug, _IP).collection_method == "ssh"
+    conn.close()
+
+
+# ---------- Task 12：详情页令牌卡片（生成 / 一次性显示 / 吊销）----------
+
+
+def test_generate_token_shows_the_command_once_and_stores_only_the_hash(
+    server_client, server_admin, world, login
+):
+    """生成令牌：**当场**显示安装命令（明文只此一次），库里只留 sha256。"""
+    _login(server_client, login)
+    slug = world["slug"]
+    response = server_client.post(
+        f"/projects/{slug}/monitoring/hosts/{_IP}/agent-token",
+        data={"action": "generate", "csrf_token": _csrf(server_client, slug)},
+    )
+    assert response.status_code == 200
+    assert "/api/agent/install.sh" in response.text
+    conn = db.connect(paths.db_file())
+    state = agent_dao.get_agent(all_scope(), conn, slug, _IP)
+    conn.close()
+    assert state.token_hash and len(state.token_hash) == 64
+    assert state.token_hash not in response.text  # 页面显示的是明文，不是哈希
+
+    # 再 GET 一次详情页：**明文不可再见**（只显示"已生成"）
+    again = server_client.get(f"/projects/{slug}/monitoring/hosts/{_IP}")
+    assert "/api/agent/install.sh" not in again.text
+    assert "已生成" in again.text
+    # 生成令牌同时把采集方式切到 agent（避免"装了 agent 却还在走 SSH"）
+    conn = db.connect(paths.db_file())
+    assert host_dao.get_asset(all_scope(), conn, slug, _IP).collection_method == "agent"
+    conn.close()
+
+
+def test_revoke_token_invalidates_and_returns_to_ssh(server_client, server_admin, world, login):
+    """吊销令牌：哈希清空 + 采集方式切回 ssh（同一事务）。"""
+    _login(server_client, login)
+    slug = world["slug"]
+    server_client.post(
+        f"/projects/{slug}/monitoring/hosts/{_IP}/agent-token",
+        data={"action": "generate", "csrf_token": _csrf(server_client, slug)},
+    )
+    response = server_client.post(
+        f"/projects/{slug}/monitoring/hosts/{_IP}/agent-token",
+        data={"action": "revoke", "csrf_token": _csrf(server_client, slug)},
+    )
+    assert response.status_code == 200
+    conn = db.connect(paths.db_file())
+    assert agent_dao.get_agent(all_scope(), conn, slug, _IP).token_hash == ""
+    assert host_dao.get_asset(all_scope(), conn, slug, _IP).collection_method == "ssh"
+    conn.close()
+
+
+def test_agent_token_actions_are_audited_without_the_secret(
+    server_client, server_admin, world, login
+):
+    """审计只记"生成过令牌"这个事实：明文一个字都不许进审计。"""
+    _login(server_client, login)
+    slug = world["slug"]
+    server_client.post(
+        f"/projects/{slug}/monitoring/hosts/{_IP}/agent-token",
+        data={"action": "generate", "csrf_token": _csrf(server_client, slug)},
+    )
+    conn = db.connect(paths.db_file())
+    row = conn.execute(
+        "SELECT action, detail_json FROM audit_log"
+        " WHERE action = 'generate_host_agent_token'"
+    ).fetchone()
+    conn.close()
+    assert row is not None
+    assert "iims_agent_" not in (row["detail_json"] or "")  # 审计里绝不放令牌明文
+
+
+# ---------- Task 13：采集页「待上报」与项目页摘要 ----------
+
+
+def test_collect_page_shows_pending_hosts_and_auto_refreshes(
+    server_client, server_admin, world, login
+):
+    """有待上报的主机 ⇒ 列出来 + 自动刷新；清空后**不再**刷新（免得白跳）。"""
+    _login(server_client, login)
+    slug = world["slug"]
+    conn = db.connect(paths.db_file())
+    agent_collect.generate_token(all_scope(), conn, slug, _IP)
+    agent_collect.issue_requests(all_scope(), conn, slug, [_IP], kind="manual")
+    conn.close()
+
+    page = server_client.get(f"/projects/{slug}/monitoring/collect")
+    assert page.status_code == 200
+    assert "待上报" in page.text
+    assert 'http-equiv="refresh"' in page.text  # 有待上报 ⇒ 自动刷新
+
+    # 没有待上报时不刷新（否则每次打开页面都自己跳一下）
+    conn = db.connect(paths.db_file())
+    agent_dao.finish_report(
+        all_scope(), conn, slug, _IP,
+        request_id=agent_dao.get_agent(all_scope(), conn, slug, _IP).request_id,
+        metrics=[("cpu_cores", 1.0, None)], error="",
+    )
+    conn.close()
+    page = server_client.get(f"/projects/{slug}/monitoring/collect")
+    assert 'http-equiv="refresh"' not in page.text
+
+
+def test_project_page_counts_pending_agent_hosts(server_client, server_admin, world, login):
+    """项目页摘要要说清"有几台已下发、在等主机回话"，免得被看成没采。"""
+    _login(server_client, login)
+    slug = world["slug"]
+    conn = db.connect(paths.db_file())
+    agent_collect.generate_token(all_scope(), conn, slug, _IP)
+    agent_collect.issue_requests(all_scope(), conn, slug, [_IP], kind="manual")
+    conn.close()
+    page = server_client.get(f"/projects/{slug}")
+    assert page.status_code == 200
+    assert "待上报 1 台" in page.text
+
+
+def test_switching_a_host_back_to_ssh_makes_collect_go_through_ssh(
+    server_client, server_admin, world, login, monkeypatch
+):
+    """出口判据 4：吊销令牌后「立即采集」回到**同步 SSH** 路径，不再显示「待上报」。
+
+    假采集器注入在 `host_collect` 上（`collect_hosts` 在调用时才取它），
+    所以这条用例绝不真连任何主机（AGENTS.md §2 第 2 条）。
+    """
+    from iims.core import secrets as core_secrets
+    from iims_server.collector.ssh_collector import MetricResult
+
+    _login(server_client, login)
+    slug = world["slug"]
+
+    # 1) 先切到上报模式并下发一次：采集页显示「待上报」
+    conn = db.connect(paths.db_file())
+    agent_collect.generate_token(all_scope(), conn, slug, _IP)
+    conn.close()
+    pending_page = server_client.post(
+        f"/projects/{slug}/monitoring/collect",
+        data={"csrf_token": _csrf(server_client, slug), "ip": [_IP]},
+    )
+    assert "待上报" in pending_page.text
+
+    # 2) 吊销令牌（同一事务把采集方式切回 ssh）+ 配上 SSH 凭据（否则采集会在凭据那一步失败）
+    # 密钥**复用 `server_app` 已经建好的那一份**：另写一把会撞 `KeyExistsError`
+    # （覆盖既有密钥会让人已加密的密文永久解不开，所以 core 刻意拒绝静默覆盖）。
+    key = core_secrets.load_key(paths.secret_key_file())
+    conn = db.connect(paths.db_file())
+    agent_collect.revoke_token(all_scope(), conn, slug, _IP)
+    host_dao.upsert_credential(
+        all_scope(), conn, slug,
+        username="root", password="Secret123", key_path=None, master_key=key,
+    )
+    conn.close()
+
+    called: list[list[str]] = []
+
+    def fake_collect_all(hosts, credentials_by_ip, **kwargs):
+        called.append([host.ip for host in hosts])
+        return {host.ip: [MetricResult(ip=host.ip, metric="cpu_usage", value=7.0)] for host in hosts}
+
+    monkeypatch.setattr(host_collect, "collect_all_hosts", fake_collect_all)
+
+    # 3) 再点一次采集：必须走 SSH 拨（假采集器被调用），页面上**不再**有「待上报」
+    response = server_client.post(
+        f"/projects/{slug}/monitoring/collect",
+        data={"csrf_token": _csrf(server_client, slug), "ip": [_IP]},
+    )
+    assert response.status_code == 200
+    assert called == [[_IP]], "切回 ssh 后应当走同步采集"
+    assert "待上报" not in response.text

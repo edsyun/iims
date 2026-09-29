@@ -573,24 +573,28 @@ def test_render_html_slow_sql_section():
     assert "<h3>慢 SQL TopN</h3>" in html
     # 分区位于数据库明细之后
     assert html.index("<h2>数据库巡检</h2>") < html.index("<h3>慢 SQL TopN</h3>")
-    # 表头（与「慢 SQL 监控」页要求的列一致）
+    # 表头（与「慢 SQL 监控」页要求的列一致；合并列 + 趋势列）
     for header in ("<th>SQL 模板</th>", "<th>库</th>", "<th>执行次数</th>",
-                   "<th>平均耗时</th>", "<th>最大耗时</th>", "<th>扫描行数</th>",
-                   "<th>返回行数</th>", "<th>首次出现</th>", "<th>最近出现</th>"):
+                   "<th>平均耗时</th>", "<th>最大耗时</th>", "<th>扫描 / 返回</th>",
+                   "<th>首次 → 最近</th>", "<th>趋势</th>"):
         assert header in html
-    # 明细行：秒级/亚秒级耗时格式化、首次出现到分钟
-    assert ("<td>SELECT * FROM orders WHERE status = ?</td><td>appdb</td>"
-            "<td>12</td><td>2s</td><td>4.2s</td><td>120000</td><td>3</td>"
-            "<td>2026-09-01 08:30</td><td>-</td>") in html
+    # 明细行：秒级/亚秒级耗时格式化、合并列 + 短格式首次/最近
+    # SQL 全文进 title，short 文本进 summary（details/summary 嵌套）
+    assert 'title="SELECT * FROM orders WHERE status = ?"' in html
+    assert "<td>2s</td><td>4.2s</td>" in html
+    assert "<td>120000 / 3</td>" in html
+    # 合并的「首次 → 最近」列
+    assert "09-01 08:30 →" in html
+    # 趋势列（新展示模型给的占位是「首次出现」）
+    assert "· 首次出现" in html
     # 缺失 first_seen / 亚秒平均耗时
-    assert ("<td>SELECT id FROM users WHERE name LIKE ?</td><td>appdb</td>"
-            "<td>40</td><td>1.2s</td><td>2.5s</td><td>8000</td><td>40</td>"
-            "<td>-</td><td>-</td>") in html
+    assert "<td>1.2s</td><td>2.5s</td>" in html
+    assert "<td>8000 / 40</td>" in html
     # 按实例分块的小标题（仅含真正有明细的实例）
     assert '<h4 class="sys-title">订单库</h4>' in html
     assert "缓存" not in html.split("<h3>慢 SQL TopN</h3>")[1]
-    # 明细行复用既有黄色语义类
-    assert html.count('class="row-warn"') >= 2
+    # 行 class 改成分档（这里是黄档 → slow-notice，不再 row-warn）
+    assert html.count('class="slow-notice"') >= 2
 
 
 def test_render_html_slow_sql_absent_when_no_entries():
@@ -653,12 +657,11 @@ def test_render_html_doris_slow_sql_marks_unavailable_metrics():
                              db_report=_db_report(_db_checks_with_doris_slow_sql())))
 
     assert "SELECT * FROM dws_orders WHERE dt = ?" in html
-    assert ("<td>SELECT * FROM dws_orders WHERE dt = ?</td><td>dws</td><td>7</td>"
-            "<td>-</td><td>5.2s</td><td>980000</td><td>-</td>"
-            "<td>2026-09-12 08:00</td><td>2026-09-13 09:30</td>") in html
+    # 合并列：扫描/返回 → 都不可得时退化为单个「-」
+    assert "<td>-</td>" in html
+    # 短格式「首次 → 最近」（实施计划口径：mm-dd HH:MM）
+    assert "09-12 08:00 → 09-13 09:30" in html
     assert '<h4 class="sys-title">分析库</h4>' in html
-    # 平均耗时与返回行数为「-」
-    assert html.count("<td>-</td>") >= 2
     # 说明栏提示了两类数据源与 Doris 的回看窗口
     assert "audit_log" in html
     assert "7 天" in html

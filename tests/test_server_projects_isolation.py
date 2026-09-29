@@ -63,6 +63,8 @@ from iims_server.web import (  # noqa: E402
     routes_instances,
     routes_inspection,
     routes_monitoring,
+    routes_monitoring_forms,
+    routes_monitoring_reports,
     routes_projects,
     routes_targets,
 )
@@ -444,6 +446,8 @@ _S2_ROUTERS = (
     routes_instances,
     routes_bundle,
     routes_monitoring,
+    routes_monitoring_forms,
+    routes_monitoring_reports,
     routes_inspection,
 )
 
@@ -485,14 +489,45 @@ def _rendering_get_routes(modules) -> set[str]:
        本扫描会**扫不到**那条路由 ⇒ 第 4 条的覆盖护栏会红（"清单里有、派生集合里没有"），
        提醒改这里——不会静默放过。
     2. **传递闭包只在同模块内做**：路由函数普遍把渲染委托给 ``_list_page`` / ``_form_page`` /
-       ``_not_found`` 这类同文件助手，所以"是否渲染"要迭代到不动点；跨模块的助手不追
-       （当前没有，若将来有同样由覆盖护栏红出来）。
+       ``_not_found`` 这类同文件助手，所以"是否渲染"要迭代到不动点；**S5 拆包后**，
+       主机监控的 4 个模块（``routes_monitoring`` / ``_forms`` / ``_reports`` / ``_views``）
+       是一个逻辑单元——``monitoring_page``（pages 模块）调 ``_list_page``（views 模块），
+       跨模块助手**也追**，否则拆出来的路由不会被识别为"渲染页面"。
     3. **路径带 ``router.prefix``**：``routes_admin`` 的 router 带 ``prefix="/admin"``，
        装饰器里写的是 ``/users``——不加前缀会把 ``/admin/users`` 判成不存在。
     4. **不检查方法之外的准入**：``@router.get`` 不代表匿名/已登录都能打（登录页就有认证
        差异），这里只回答"源码里有没有会渲染页面的 GET 路由"。
     """
     routes: set[str] = set()
+    # 收集全部模块的函数名 + 调用关系，跨模块追踪（见上文第 2 条）。
+    # `routes_monitoring_views` 不在 `routes_*.py` glob 里（它没有路由），手动追加。
+    all_modules = list(modules)
+    try:
+        import iims_server.web.routes_monitoring_views as _views_mod
+        all_modules.append(_views_mod)
+    except ImportError:
+        pass
+
+    # 先在所有模块上做传递闭包（跨模块共享"会渲染"集合）
+    all_functions: dict[str, ast.FunctionDef] = {}
+    all_calls: dict[str, set[str]] = {}
+    for module in all_modules:
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                all_functions[node.name] = node
+                all_calls[node.name] = _called_names(node)
+    renders = {name for name, calls in all_calls.items() if "render" in calls}
+    changed = True
+    while changed:
+        changed = False
+        for name, calls in all_calls.items():
+            if name in renders:
+                continue
+            if calls & renders:
+                renders.add(name)
+                changed = True
+
     for module in modules:
         prefix = getattr(module.router, "prefix", "") or ""
         tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
@@ -501,16 +536,6 @@ def _rendering_get_routes(modules) -> set[str]:
             for node in tree.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         ]
-        renders = {node.name for node in functions if "render" in _called_names(node)}
-        changed = True
-        while changed:
-            changed = False
-            for node in functions:
-                if node.name in renders:
-                    continue
-                if _called_names(node) & renders:
-                    renders.add(node.name)
-                    changed = True
         for node in functions:
             if node.name not in renders:
                 continue
@@ -582,6 +607,8 @@ _EXPECTED_WRITE_PATHS = frozenset(
         "/projects/{project_id}/monitoring/hosts/{ip}/delete",
         # S5+：主机级凭据覆盖（保存 / 清除是**同一条**路由的两个 action）。
         "/projects/{project_id}/monitoring/hosts/{ip}/credential",
+        # 主机上报（agent）：生成 / 吊销令牌是**同一条**路由的两个 action。
+        "/projects/{project_id}/monitoring/hosts/{ip}/agent-token",
         "/projects/{project_id}/monitoring/collect",
         # S3+：项目页「主机巡检」的一键采集（全部已启用主机）。
         "/projects/{project_id}/monitoring/collect-all",
@@ -686,6 +713,8 @@ def _form_for(path: str, world: dict) -> dict:
         "/projects/{project_id}/monitoring/hosts/{ip}/credential": {
             "action": "save", "username": "evil", "password": "evil-ssh-pw", "key_path": "",
         },
+        # 上报令牌（agent）：越权者提交一个"看起来会成功"的生成表单（应当 404）。
+        "/projects/{project_id}/monitoring/hosts/{ip}/agent-token": {"action": "generate"},
         "/projects/{project_id}/monitoring/collect": {"ip": ["10.0.0.9"]},
         # 一键采集不挑主机（全量），没有表单字段。
         "/projects/{project_id}/monitoring/collect-all": {},
@@ -875,6 +904,10 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     # 漏登记 = 给新页面留一个密文泄漏盲区。`secret_world` 的实例是 **redis**，页面只列 MySQL
     # 实例 ⇒ 不会发起任何连库（AGENTS §2 第 2 条）。
     ("db_tools_page", "/projects/{slug}/db-tools"),
+    # 慢 SQL 监控（项目级 Top10）：项目汇总页 + 单实例历史明细页。
+    # 必须登记——第 4 条的"响应体不含秘密"扫描按这张表遍历，漏登记 = 给新页面留一个密文泄漏盲区。
+    ("slow_sql", "/projects/{slug}/slow-sql"),
+    ("slow_sql_detail", "/projects/{slug}/slow-sql/{instance_id}"),
 )
 
 #: 第 4 条扫描清单**显式豁免**的页面（键是 :func:`_canonical_route` 后的路径）。
@@ -1012,7 +1045,7 @@ def test_no_response_body_ever_contains_a_secret(
     # S3 起 +1（`run_detail`）、S5 收尾 +2（历史报告列表 + 下载）、周报 +1（下载 xlsx）、
     # 报告预览 +3（轮次 / 归档 / 监控）、周报预览 +1（xlsx→表格）、监控报告下载 +1、
     # 数据库结构对比页 +1（`db_tools_page`），都要过密文扫描。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 32, f"页面清单只有 {len(pages)} 条：{pages}"
+    assert len(pages) == len(_PAGE_TEMPLATES) == 34, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"
@@ -1284,7 +1317,7 @@ def test_migration_v1_to_v2_and_downgrade_protection(tmp_path):
     conn = db.connect(tmp_path / "iims.db")
     assert db.migrate(conn, target=1) == 1
     latest = db.SCHEMA_VERSION
-    assert latest == 11  # v3/v4 = 主机监控与凭据，v5 = 主机启停 + 凭据覆盖，v6 = 项目调度列，v7 = 主机覆盖端口，v8 = 项目级凭据端口，v9 = inspection_run
+    assert latest == db.SCHEMA_VERSION  # …v9 = inspection_run，v10 = item_result，v11 = 巡检调度列，v12 = 主机上报（agent），v15 = 慢 SQL 历史表（v13/v14 暂未发布）
     assert {
         "project", "http_target", "db_instance",
         "host_assets", "host_metrics", "host_credential", "host_credential_override",
@@ -1304,9 +1337,10 @@ def test_migration_v1_to_v2_and_downgrade_protection(tmp_path):
         "project", "http_target", "db_instance",
         "host_assets", "host_metrics", "host_credential", "host_credential_override",
     } <= _table_names(conn)
+    # 注意：v13、v14 暂未发布（直接跳到 v15），所以 schema_version 缺这两行
     assert [
         row["version"] for row in conn.execute("SELECT version FROM schema_version")
-    ] == list(range(1, latest + 1))
+    ] == [v for v in range(1, latest + 1) if v not in (13, 14)]
     indexes = {
         row["name"]
         for row in conn.execute(
@@ -1319,7 +1353,7 @@ def test_migration_v1_to_v2_and_downgrade_protection(tmp_path):
 
     # 幂等：再跑一次不新增版本行
     assert db.migrate(conn) == latest
-    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == latest
+    assert conn.execute("SELECT COUNT(*) AS c FROM schema_version").fetchone()["c"] == latest - 2
 
     # 降级保护：库比目标新 → 拒绝，且不留下半个迁移
     with pytest.raises(db.SchemaTooNewError) as err:

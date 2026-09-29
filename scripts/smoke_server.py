@@ -126,6 +126,16 @@ def _csrf_from(html: str) -> str:
         return ""
 
 
+def _bearer_from(html: str) -> str:
+    """从详情页的安装命令里抠出**明文令牌**（`Authorization: Bearer iims_agent_…`）。
+
+    这是冒烟唯一能拿到它的途径：服务端只存 sha256，"再取出来"的路径**不存在**。
+    找不到返回空串，让调用点的 check 如实报 ✗。
+    """
+    match = re.search(r"Bearer (iims_agent_[A-Za-z0-9_\-]+)", html)
+    return match.group(1) if match else ""
+
+
 def free_port() -> int:
     """让内核分配一个空闲端口（绑 0 再看回来），避免与真实服务撞端口。"""
     with socket.socket() as sock:
@@ -576,6 +586,113 @@ def _http_checks(base: str, tmp_path: Path) -> None:
         f"HTTP {enable.status_code}；报告含主机={SMOKE_HOST_IP in report_enabled.text}",
     )
 
+    # ---------- 8b) 主机上报通道（agent）：生成令牌 → 下发 → 心跳 → 上报 → 落库 ----------
+    # 全程**真 HTTP**，一台上报主机都不需要（AGENTS.md §2 第 2 条：不连真主机/真 SSH）。
+    # 令牌从页面上生成（顺带验 Task 12 的那条路由），明文也只能从**这一次**响应里抠出来。
+    # 延迟导入：本脚本本体不依赖 paramiko（`ssh_collector` 顶层 import 它），
+    # 只有这一段用到指标清单/线协议编解码。
+    from iims_server.agent_protocol import b64_encode  # noqa: PLC0415
+    from iims_server.collector.ssh_collector import COLLECTION_COMMANDS  # noqa: PLC0415
+
+    token_page = session.post(
+        f"{monitoring_url}/hosts/{SMOKE_HOST_IP}/agent-token",
+        data={"action": "generate", "csrf_token": monitoring_token},
+        allow_redirects=False,
+        timeout=5,
+    )
+    agent_token = _bearer_from(token_page.text)
+    check(
+        "生成上报令牌：200 并当场显示安装命令（明文只此一次）",
+        token_page.status_code == 200
+        and "/api/agent/install.sh" in token_page.text
+        and bool(agent_token),
+        f"HTTP {token_page.status_code}；取到令牌={bool(agent_token)}",
+    )
+    detail_after_token = session.get(
+        f"{monitoring_url}/hosts/{SMOKE_HOST_IP}", allow_redirects=False, timeout=5
+    )
+    check(
+        "刷新详情页后明文不再出现（只显示「已生成」）",
+        "/api/agent/install.sh" not in detail_after_token.text
+        and "已生成" in detail_after_token.text,
+        "详情页仍含安装命令" if "/api/agent/install.sh" in detail_after_token.text else "",
+    )
+    # 勾这台主机点采集：上报模式的主机**不当场 SSH 采**，而是被下发一次请求 ⇒ 页面显示「待上报」。
+    requested = session.post(
+        f"{monitoring_url}/collect",
+        data={"csrf_token": monitoring_token, "ip": [SMOKE_HOST_IP]},
+        allow_redirects=False,
+        timeout=5,
+    )
+    check(
+        "上报模式主机在采集页显示「待上报」（已下发，等主机心跳）",
+        requested.status_code == 200 and "待上报" in requested.text,
+        f"HTTP {requested.status_code}",
+    )
+    heartbeat = session.post(
+        f"{base}/api/agent/heartbeat",
+        data=f"agent_version\t1\nhostname\t{b64_encode(b'smoke')}\n",
+        headers={
+            "Authorization": f"Bearer {agent_token}",
+            # 协议是 text/plain（服务端不靠 Content-Type 判协议，这里是为了贴近真 agent）
+            "Content-Type": "text/plain; charset=utf-8",
+        },
+        timeout=5,
+    )
+    check(
+        "agent 心跳：200 并回「要采」+ 命令清单",
+        heartbeat.status_code == 200 and "COLLECT\tyes" in heartbeat.text,
+        f"HTTP {heartbeat.status_code}；body={_one_line(heartbeat.text)}",
+    )
+    request_id = next(
+        (
+            line.split("\t")[1]
+            for line in heartbeat.text.splitlines()
+            if line.startswith("REQUEST_ID\t")
+        ),
+        "",
+    )
+    # 每个指标都回一个"退出码 0 + stdout=1"的结果：验证的是**协议往返与落库**，
+    # 不是解析口径（解析由 pytest 的 `test_server_agent_collect` 全覆盖）。
+    report_body = f"REQUEST_ID\t{request_id}\nAGENT_VERSION\t1\n" + "".join(
+        f"RESULT\t{spec.name}\t0\t{b64_encode(b'1')}\t\n"
+        for spec in COLLECTION_COMMANDS
+    )
+    reported = session.post(
+        f"{base}/api/agent/metrics",
+        data=report_body,
+        headers={
+            "Authorization": f"Bearer {agent_token}",
+            "Content-Type": "text/plain; charset=utf-8",
+        },
+        timeout=5,
+    )
+    expected_saved = f"SAVED\t{len(COLLECTION_COMMANDS)}"
+    check(
+        "agent 上报：200 且全部指标落库（SAVED 14）",
+        reported.status_code == 200 and expected_saved in reported.text,
+        f"HTTP {reported.status_code}；body={_one_line(reported.text)}",
+    )
+    # 未带令牌的匿名探测必须 401（这条接口不认 cookie 会话，也不进页面清单）
+    anonymous = session.post(
+        f"{base}/api/agent/heartbeat", data="agent_version\t1\n", timeout=5
+    )
+    check(
+        "agent 接口认令牌不认 cookie：已登录的浏览器直接打也是 401",
+        anonymous.status_code == 401,
+        f"HTTP {anonymous.status_code}",
+    )
+    collected_detail = session.get(
+        f"{monitoring_url}/hosts/{SMOKE_HOST_IP}", allow_redirects=False, timeout=5
+    )
+    check(
+        "上报后主机详情页显示「最近心跳」且不再说「还没有指标数据」",
+        collected_detail.status_code == 200
+        and "最近心跳" in collected_detail.text
+        and "还没有指标数据" not in collected_detail.text,
+        f"HTTP {collected_detail.status_code}",
+    )
+
     # 主机级凭据覆盖：保存后在详情页显示「覆盖（本机）」，且明文不回显。
     override_saved = session.post(
         f"{monitoring_url}/hosts/{SMOKE_HOST_IP}/credential",
@@ -726,6 +843,36 @@ def _http_checks(base: str, tmp_path: Path) -> None:
         and f"_run{second_run}.html" in second_report.headers.get("content-disposition", ""),
         f"disposition: {first_again.headers.get('content-disposition')!r} / "
         f"{second_report.headers.get('content-disposition')!r}",
+    )
+
+    # ---------- 9c) 慢 SQL 监控页面（S+） ----------
+    print("  慢 SQL 监控页面...")
+    resp = session.get(f"{base}/projects/{project_slug}/slow-sql", timeout=5)
+    check(
+        "慢 SQL 汇总页面可访问（不 500）",
+        resp.status_code < 500,
+        f"页面 {resp.status_code}: {resp.text[:200]}",
+    )
+
+    resp = session.get(f"{base}/projects/{project_slug}/slow-sql.json", timeout=5)
+    check(
+        "慢 SQL 汇总 JSON API 可访问（不 500）",
+        resp.status_code < 500,
+        f"API {resp.status_code}: {resp.text[:200]}",
+    )
+
+    resp = session.get(f"{base}/projects/{project_slug}/slow-sql/1", timeout=5)
+    check(
+        "慢 SQL 详情页面可访问（不 500）",
+        resp.status_code < 500,
+        f"页面 {resp.status_code}: {resp.text[:200]}",
+    )
+
+    resp = session.get(f"{base}/projects/{project_slug}/slow-sql/1.json", timeout=5)
+    check(
+        "慢 SQL 详情 JSON API 可访问（不 500）",
+        resp.status_code < 500,
+        f"API {resp.status_code}: {resp.text[:200]}",
     )
 
     # ---------- 9b) 项目页三张卡片 + 「采集详情」入口 ----------
