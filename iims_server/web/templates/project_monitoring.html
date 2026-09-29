@@ -35,7 +35,7 @@
   </p>
 </section>
 
-{% call schedule_card('定时任务', '/projects/' ~ project.slug ~ '/monitoring/schedule', 'monitoring', schedule, can_edit, '启用每天定时任务', csrf_token) %}
+{% call schedule_card('定时任务', (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/schedule', 'monitoring', schedule, can_edit, '启用每天定时任务', csrf_token) %}
   <p class="muted">
     每天到点各跑一次：<b>一键巡检</b>（HTTP + 数据库 + 主机，产出一份合并报告）与
     <b>主机采集</b>（14 个 OS 指标）。服务器在预定时刻没运行就<b>跳过那一次</b>（不补跑）。

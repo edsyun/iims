@@ -27,7 +27,7 @@
 {# S3 巡检：「一键巡检」卡片放最前（它是项目页的主操作，也是**全页唯一的巡检按钮**），
    后面三张卡片只展示各部分的"上次"结果。全部保持**平级兄弟关系**（不嵌套 <form>，
    由 test_no_page_nests_forms 的长效扫描守着）。 #}
-{{ inspect_all_card('/projects/' ~ project.slug ~ '/inspect/http', can_run, csrf_token) }}
+{{ inspect_all_card((context_path or '') + '/projects/' ~ project.slug ~ '/inspect/http', can_run, csrf_token) }}
 {{ inspect_card('http', 'HTTP 巡检',
                 '对项目下全部 HTTP 检查项跑一轮巡检（停用的项跳过，但会出现在报告里）。',
                 latest_http_run, run_parts, can_run, csrf_token, context_path) }}
@@ -36,13 +36,13 @@
                 latest_db_run, run_parts, can_run, csrf_token, context_path) }}
 {# 主机巡检：数据源是 host_metrics（同步编排，没有轮次表）；采集由上面的「一键巡检」触发，
    这张卡片只负责展示最近一次的结果 + 「采集详情」入口（挑单台/看逐台明细）。 #}
-{{ host_card('/projects/' ~ project.slug ~ '/monitoring/collect',
+{{ host_card((context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/collect',
              host_summary, host_run, can_collect_hosts, csrf_token, pending_hosts) }}
 
 {# 定时巡检：与上面「一键巡检」是**同一件事**（HTTP + 数据库 + 主机，一份合并报告），
    只是到点自动跑。配置与监控页那张卡是同一份（`schedule_enabled` / `schedule_time`），
    POST 也打同一个写入端点；`next_target=project` 让保存后回到本页而不是跳到监控页。 #}
-{% call schedule_card('定时巡检', '/projects/' ~ project.slug ~ '/monitoring/schedule', 'project', schedule, can_edit, '启用每天定时巡检', csrf_token) %}
+{% call schedule_card('定时巡检', (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/schedule', 'project', schedule, can_edit, '启用每天定时巡检', csrf_token) %}
   <p class="muted">
     每天到点自动跑一次<b>一键巡检</b>（HTTP + 数据库 + 主机，产出一份合并报告）；
     同一时刻也跑一次<b>主机采集</b>（14 个 OS 指标）。服务器在预定时刻没运行就

@@ -360,7 +360,11 @@ def export_report(
             "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
             "<title>主机监控报告</title></head><body>"
             f"<h1>{heading}</h1>"
-            f"<p><a href=\"{_monitoring_of(project_id)}\">返回主机监控</a></p>"
+            # ⚠️ 这段是**手写 HTML**、不走模板，所以 `{{ context_path }}` 帮不上忙：
+            # 站内链接必须自己过 `deps.context_url`，否则部署在 `/iims` 下时这个「返回主机监控」
+            # 会打到 `/projects/...` —— 应用根路径之外，浏览器拿到 404。
+            f"<p><a href=\"{deps.context_url(request, _monitoring_of(project_id))}\">"
+            "返回主机监控</a></p>"
             "</body></html>"
         )
     else:

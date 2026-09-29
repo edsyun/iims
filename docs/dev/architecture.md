@@ -178,3 +178,13 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
    test_context_path_redirect_locations_are_absolute`（断言 `Location` 字面值）与
    `test_context_url_keeps_leading_slash`（取值表）。nginx 侧同款坑见
    [`server-ops.md`](server-ops.md) §7.4：`proxy_pass` 带尾部斜杠会把应用的前缀再剥一次。
+
+   模板侧的两个补充口径（cdbfc5f 漏掉过，症状是「一键巡检」一点就 404）：
+
+   - 模板里手拼站内链接写成 `{{ (context_path or '') + '/projects/' ~ … }}`（`context_path` 由
+     `rendering.render` 注入）；**当端点作为实参传给 `{% from %}` 导入的宏时，必须在调用处就拼好**
+     —— 导入的宏看不到调用方上下文，宏体里读 `context_path` 恒为空；
+   - **不走模板的手写 HTML**（如路由里直接 `HTMLResponse("<a href=…>")`）用不了 `context_path`，
+     一律过 `deps.context_url(request, path)`。
+   - 守卫：`tests/test_server_web_asgi.py::test_context_path_no_internal_url_is_missing_the_prefix`
+     （登录后按链接抓一遍全站页面，凡根相对 URL 未带前缀即失败——新增页面自动覆盖）。
