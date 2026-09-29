@@ -35,6 +35,33 @@ def _inst(**overrides) -> DbInstance:
 # ---------- 假 MySQL / Doris 连接 ----------
 
 
+#: 需要按列名取值的假查询：列名顺序必须与 handler 返回的**行元组顺序**一致。
+#: 真实驱动由 cursor.description 提供这份信息；假驱动只能在这里手工给。
+_FAKE_DESCRIPTIONS: dict[str, tuple[str, ...]] = {
+    "show slave status": (
+        "Slave_IO_State", "Master_Host", "Master_User", "Master_Port", "Connect_Retry",
+        "Master_Log_File", "Read_Master_Log_Pos", "Relay_Log_File", "Relay_Log_Pos",
+        "Relay_Master_Log_File", "Slave_IO_Running", "Slave_SQL_Running",
+        "Replicate_Do_DB", "Replicate_Ignore_DB", "Replicate_Do_Table",
+        "Replicate_Ignore_Table", "Replicate_Wild_Do_Table",
+        "Replicate_Wild_Ignore_Table", "Last_Errno", "Last_Error", "Skip_Counter",
+        "Exec_Master_Log_Pos", "Relay_Log_Space", "Until_Condition", "Until_Log_File",
+        "Until_Log_Pos", "Master_SSL_Allowed", "Master_SSL_CA_File",
+        "Master_SSL_CA_Path", "Master_SSL_Cert", "Master_SSL_Cipher", "Master_SSL_Key",
+        "Seconds_Behind_Master",
+    ),
+}
+
+
+def _description_for(sql):
+    """按 SQL 片段给出 cursor.description 形状（仅 SHOW SLAVE STATUS 需要）。"""
+    text = " ".join(str(sql).lower().split())
+    for key, columns in _FAKE_DESCRIPTIONS.items():
+        if key in text:
+            return [(name,) + (None,) * 6 for name in columns]
+    return None
+
+
 class _FakeMysqlCursor:
     def __init__(self, handler):
         self._handler = handler
@@ -43,6 +70,7 @@ class _FakeMysqlCursor:
 
     def execute(self, sql, params=None):
         self._rows = list(self._handler(sql, params))
+        self.description = _description_for(sql)
         return len(self._rows)
 
     def fetchone(self):
@@ -90,6 +118,10 @@ def _mysql_handler(sql, params):
         return [(3435973837,)]
     if "long_query_time" in s:
         return [("long_query_time", "1.000000")]
+    if "slow_queries" in s:
+        return [("Slow_queries", "0")]
+    if "show slave status" in s:
+        return []
     if "events_statements_summary_by_digest" in s:
         return [(0,)]
     raise AssertionError(f"未预期的 SQL: {sql}")
@@ -126,7 +158,8 @@ def test_mysql_ok_path(monkeypatch):
     assert check.metrics["运行时长"] == "1天3小时"
     assert check.metrics["数据容量"] == "3.2 GB"
     assert check.warnings == []
-    assert check.messages == []
+    # 未配置主从复制（单实例）属正常情形：不输出主从指标，仅记一句说明
+    assert check.messages == ["未配置主从复制"]
     assert check.elapsed_ms is not None and check.elapsed_ms >= 0
     assert conn.closed is True
 
@@ -237,6 +270,302 @@ def test_mysql_driver_missing(monkeypatch):
 
     assert not check.is_ok()
     assert any("PyMySQL" in m for m in check.messages)
+
+
+# ---------- MySQL 连接数原子指标 ----------
+
+
+def test_mysql_atomic_connection_metrics(monkeypatch):
+    conn = _FakeMysqlConn(_mysql_handler)
+    check = check_db_instance(_inst(kind="mysql"), _connect=lambda i: conn)
+
+    assert check.prometheus_metrics["mysql_global_status_threads_connected"] == "42"
+    assert check.prometheus_metrics["mysql_global_variables_max_connections"] == "100"
+    assert check.metrics["连接数使用率"] == "42/100（42%）"
+
+
+def test_mysql_connection_queries_are_not_duplicated(monkeypatch):
+    """原子指标必须复用同一次 gather：每个变量只查一次（避免多 2 次往返/取值不一致）。"""
+    calls: list[str] = []
+
+    def handler(sql, params):
+        s = " ".join(str(sql).lower().split())
+        if "threads_connected" in s or "max_connections" in s:
+            calls.append(s)
+        return _mysql_handler(sql, params)
+
+    conn = _FakeMysqlConn(handler)
+    check_db_instance(_inst(kind="mysql"), _connect=lambda i: conn)
+
+    assert len(calls) == 2
+
+
+def test_mysql_connection_atomic_metrics_skipped_on_failure(monkeypatch):
+    def handler(sql, params):
+        s = " ".join(str(sql).lower().split())
+        if "threads_connected" in s:
+            raise RuntimeError("no privilege")
+        return _mysql_handler(sql, params)
+
+    conn = _FakeMysqlConn(handler)
+    check = check_db_instance(_inst(kind="mysql"), _connect=lambda i: conn)
+
+    assert check.is_ok()
+    assert "mysql_global_status_threads_connected" not in check.prometheus_metrics
+    assert "mysql_global_variables_max_connections" not in check.prometheus_metrics
+    assert "连接数使用率" not in check.metrics
+
+
+# ---------- MySQL 慢查询计数与跨轮增量 ----------
+
+
+def _slow_counter_handler(value):
+    def handler(sql, params):
+        s = " ".join(str(sql).lower().split())
+        if "slow_queries" in s:
+            return [("Slow_queries", value)]
+        return _mysql_handler(sql, params)
+
+    return handler
+
+
+_NOW = datetime.fromtimestamp(1_700_000_100.0)
+
+
+def test_mysql_slow_counter_and_delta(monkeypatch, tmp_path):
+    from iims.core import config
+    from iims.core.db_metrics_history import append_snapshot
+
+    path = tmp_path / "h.jsonl"
+    append_snapshot(path, "门户系统-主库", 1000, now_ts=1_700_000_000.0)
+    monkeypatch.setattr(config, "db_metrics_history_path", lambda: path)
+
+    conn = _FakeMysqlConn(_slow_counter_handler("1027"))
+    check = check_db_instance(_inst(kind="mysql"), now=_NOW, _connect=lambda i: conn)
+
+    assert check.metrics["慢查询计数"] == "1027"
+    assert check.metrics["慢查询5分钟增量"] == "+27"
+    assert check.prometheus_metrics["mysql_global_status_slow_queries"] == "1027"
+    assert check.prometheus_metrics["mysql_global_status_slow_queries:rate5m"] == "27"
+
+
+def test_mysql_slow_counter_delta_skipped_on_restart(monkeypatch, tmp_path):
+    from iims.core import config
+    from iims.core.db_metrics_history import append_snapshot
+
+    path = tmp_path / "h.jsonl"
+    append_snapshot(path, "门户系统-主库", 5000, now_ts=1_700_000_000.0)
+    monkeypatch.setattr(config, "db_metrics_history_path", lambda: path)
+
+    conn = _FakeMysqlConn(_slow_counter_handler("3"))  # 实例重启后计数回落
+    check = check_db_instance(_inst(kind="mysql"), now=_NOW, _connect=lambda i: conn)
+
+    assert check.is_ok()
+    assert check.metrics["慢查询计数"] == "3"
+    assert "慢查询5分钟增量" not in check.metrics
+    assert "mysql_global_status_slow_queries:rate5m" not in check.prometheus_metrics
+
+
+def test_mysql_slow_counter_without_baseline_still_appends(monkeypatch, tmp_path):
+    from iims.core import config
+
+    path = tmp_path / "h.jsonl"
+    monkeypatch.setattr(config, "db_metrics_history_path", lambda: path)
+
+    conn = _FakeMysqlConn(_slow_counter_handler("1027"))
+    check = check_db_instance(_inst(kind="mysql"), now=_NOW, _connect=lambda i: conn)
+
+    assert check.is_ok()
+    assert check.metrics["慢查询计数"] == "1027"
+    assert "慢查询5分钟增量" not in check.metrics
+    assert path.exists()  # 本轮仍落盘，供下一轮做基线
+
+
+def test_mysql_slow_counter_missing_metric_keeps_ok(monkeypatch, tmp_path):
+    from iims.core import config
+
+    monkeypatch.setattr(config, "db_metrics_history_path", lambda: tmp_path / "h.jsonl")
+
+    def handler(sql, params):
+        s = " ".join(str(sql).lower().split())
+        if "slow_queries" in s:
+            raise RuntimeError("no privilege")
+        return _mysql_handler(sql, params)
+
+    conn = _FakeMysqlConn(handler)
+    check = check_db_instance(_inst(kind="mysql"), now=_NOW, _connect=lambda i: conn)
+
+    assert check.is_ok()
+    assert "慢查询计数" not in check.metrics
+    assert any("慢查询计数查询失败" in m for m in check.messages)
+
+
+def test_mysql_slow_counter_append_failure_keeps_ok(monkeypatch, tmp_path):
+    from iims.core import config
+
+    target = tmp_path / "blocked"  # 用文件占住目录名，mkdir 必然失败
+    target.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(
+        config, "db_metrics_history_path", lambda: target / "h.jsonl"
+    )
+
+    conn = _FakeMysqlConn(_slow_counter_handler("5"))
+    check = check_db_instance(_inst(kind="mysql"), now=_NOW, _connect=lambda i: conn)
+
+    assert check.is_ok()
+    assert check.metrics["慢查询计数"] == "5"
+    assert any("指标快照落盘失败" in m for m in check.messages)
+
+
+# ---------- MySQL 主从复制 ----------
+
+
+def _slave_row(**overrides):
+    """按 SHOW SLAVE STATUS 的列顺序构造一行；未指定的列填空串。"""
+    columns = _FAKE_DESCRIPTIONS["show slave status"]
+    values = {name: "" for name in columns}
+    values.update(overrides)
+    return tuple(values[name] for name in columns)
+
+
+def _slave_handler(row):
+    """row=None 表示未配置复制（空结果集）。"""
+
+    def handler(sql, params):
+        s = " ".join(str(sql).lower().split())
+        if "show slave status" in s:
+            return [] if row is None else [row]
+        return _mysql_handler(sql, params)
+
+    return handler
+
+
+def test_mysql_slave_healthy(monkeypatch):
+    row = _slave_row(
+        Slave_IO_Running="Yes", Slave_SQL_Running="Yes", Seconds_Behind_Master=12
+    )
+    conn = _FakeMysqlConn(_slave_handler(row))
+    check = check_db_instance(_inst(kind="mysql"), _connect=lambda i: conn)
+
+    assert check.is_ok()
+    assert check.metrics["主从IO线程"] == "Yes"
+    assert check.metrics["主从SQL线程"] == "Yes"
+    assert check.metrics["主从延迟"] == "12s"
+    assert check.prometheus_metrics["mysql_slave_status_slave_io_running"] == "1"
+    assert check.prometheus_metrics["mysql_slave_status_slave_sql_running"] == "1"
+    assert check.prometheus_metrics["mysql_slave_status_seconds_behind_master"] == "12"
+    assert "未配置主从复制" not in check.messages
+
+
+def test_mysql_slave_zero_lag_renders_as_0s(monkeypatch):
+    """延迟为 0（完全同步）是最常见的健康值，必须渲染成 "0s" 而不是 "0us"。"""
+
+    row = _slave_row(
+        Slave_IO_Running="Yes", Slave_SQL_Running="Yes", Seconds_Behind_Master=0
+    )
+    conn = _FakeMysqlConn(_slave_handler(row))
+    check = check_db_instance(_inst(kind="mysql"), _connect=lambda i: conn)
+
+    assert check.is_ok()
+    assert check.metrics["主从延迟"] == "0s"
+    assert check.prometheus_metrics["mysql_slave_status_seconds_behind_master"] == "0"
+
+
+def test_mysql_slave_io_not_running_fails(monkeypatch):
+    row = _slave_row(
+        Slave_IO_Running="No", Slave_SQL_Running="Yes", Seconds_Behind_Master=0
+    )
+    conn = _FakeMysqlConn(_slave_handler(row))
+    check = check_db_instance(_inst(kind="mysql"), _connect=lambda i: conn)
+
+    assert not check.is_ok()
+    assert any("主从 IO 线程未运行" in m for m in check.messages)
+    assert check.prometheus_metrics["mysql_slave_status_slave_io_running"] == "0"
+
+
+def test_mysql_slave_sql_not_running_fails(monkeypatch):
+    row = _slave_row(
+        Slave_IO_Running="Yes", Slave_SQL_Running="No", Seconds_Behind_Master=0
+    )
+    conn = _FakeMysqlConn(_slave_handler(row))
+    check = check_db_instance(_inst(kind="mysql"), _connect=lambda i: conn)
+
+    assert not check.is_ok()
+    assert any("主从 SQL 线程未运行" in m for m in check.messages)
+
+
+def test_mysql_slave_connecting_fails(monkeypatch):
+    row = _slave_row(
+        Slave_IO_Running="Connecting", Slave_SQL_Running="Yes", Seconds_Behind_Master=None
+    )
+    conn = _FakeMysqlConn(_slave_handler(row))
+    check = check_db_instance(_inst(kind="mysql"), _connect=lambda i: conn)
+
+    assert not check.is_ok()
+    assert any("Connecting" in m for m in check.messages)
+    assert check.prometheus_metrics["mysql_slave_status_slave_io_running"] == "0"
+
+
+def test_mysql_slave_lag_null_fails(monkeypatch):
+    row = _slave_row(
+        Slave_IO_Running="Yes", Slave_SQL_Running="Yes", Seconds_Behind_Master=None
+    )
+    conn = _FakeMysqlConn(_slave_handler(row))
+    check = check_db_instance(_inst(kind="mysql"), _connect=lambda i: conn)
+
+    assert not check.is_ok()
+    assert any("主从延迟不可读" in m for m in check.messages)
+    assert check.metrics["主从延迟"] == "-"
+    # 延迟不可得 → 该 Prometheus key 不输出（对齐「拿不到的指标不要输出 key」）
+    assert "mysql_slave_status_seconds_behind_master" not in check.prometheus_metrics
+
+
+def test_mysql_no_replication_keeps_ok(monkeypatch):
+    conn = _FakeMysqlConn(_slave_handler(None))
+    check = check_db_instance(_inst(kind="mysql"), _connect=lambda i: conn)
+
+    assert check.is_ok()
+    for key in ("主从IO线程", "主从SQL线程", "主从延迟"):
+        assert key not in check.metrics
+    for key in (
+        "mysql_slave_status_slave_io_running",
+        "mysql_slave_status_slave_sql_running",
+        "mysql_slave_status_seconds_behind_master",
+    ):
+        assert key not in check.prometheus_metrics
+    assert "未配置主从复制" in check.messages
+
+
+def test_mysql_slave_query_failure_keeps_ok(monkeypatch):
+    def handler(sql, params):
+        s = " ".join(str(sql).lower().split())
+        if "show slave status" in s:
+            raise RuntimeError("no privilege")
+        return _mysql_handler(sql, params)
+
+    conn = _FakeMysqlConn(handler)
+    check = check_db_instance(_inst(kind="mysql"), _connect=lambda i: conn)
+
+    assert check.is_ok()
+    assert any("主从状态查询失败" in m for m in check.messages)
+    assert "主从IO线程" not in check.metrics
+
+
+def test_mysql_up_present_on_success(monkeypatch):
+    conn = _FakeMysqlConn(_mysql_handler)
+    check = check_db_instance(_inst(kind="mysql"), _connect=lambda i: conn)
+    assert check.prometheus_metrics["mysql_up"] == "1"
+
+
+def test_mysql_up_absent_on_connection_failure(monkeypatch):
+    def connect(**kw):
+        raise ConnectionRefusedError(61, "Connection refused")
+
+    _install_fake_pymysql(monkeypatch, connect)
+    check = check_db_instance(_inst(kind="mysql"))
+
+    assert not check.is_ok()
+    assert "mysql_up" not in check.prometheus_metrics
 
 
 # ---------- MySQL 慢 SQL（performance_schema） ----------
