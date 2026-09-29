@@ -57,6 +57,36 @@ def _safe_next(target: str) -> str:
     return target
 
 
+def _legacy_cookie_path(request: Request) -> str | None:
+    """需要顺手清理的**历史 cookie path**；没有则 ``None``。
+
+    `cdbfc5f` 把会话 / CSRF cookie 的 ``Path`` 从 ``/`` 改成 context path（如 ``/iims``），
+    但浏览器**不会**丢弃旧的那份：之后每个 ``/iims/...`` 请求都同时带新旧两个同名 cookie，
+    服务端解析到的是**旧的那个** ⇒ 登录 POST 即使成功（303），下一个请求也认不出会话，又被
+    弹回登录页；重复登录多少次都一样，而 ``logout`` 按新 path 删也删不到它。症状就是
+    "本地起来后登录一直跳回登录页"，只有手清浏览器 cookie 才能恢复。
+
+    根路径部署（``context_path`` 为空）时 cookie 的 path 本来就是 ``/``，**什么都不能清**
+    —— 清它会把刚写的那份一起删掉。
+    """
+    path = request.app.state.context_path or "/"
+    return "/" if path != "/" else None
+
+
+def _clear_legacy_cookies(response, request: Request) -> bool:
+    """把历史 path 上的会话 / CSRF cookie 删掉；返回"这次清过没有"。
+
+    调用方据此决定要不要重写当前 path 的 CSRF cookie：旧的被删掉之后浏览器就只剩新的那一份，
+    若新那份不存在，表单里带回来的 token 就对不上 cookie 了（比原 bug 更难查）。
+    """
+    legacy = _legacy_cookie_path(request)
+    if legacy is None:
+        return False
+    for name in (deps.SESSION_COOKIE, deps.CSRF_COOKIE):
+        response.delete_cookie(name, path=legacy)
+    return True
+
+
 def _set_session_cookie(response, request: Request, token: str, ttl_hours: int) -> None:
     response.set_cookie(
         deps.SESSION_COOKIE,
@@ -114,7 +144,12 @@ def _render_login(request: Request, *, error: str, username: str, next_url: str,
         csrf_token=token,
     )
     response.status_code = status
-    if rotate:
+    # ⚠️ 清理**必须无条件调用**（不能写成 `if rotate or _clear_legacy_cookies(...)`）：
+    # `or` 会短路，`rotate=True` 时清理根本不会执行 —— 正是这条用例当场抓到的写法错误。
+    cleared = _clear_legacy_cookies(response, request)
+    # 清掉历史 path 上的旧 cookie 之后必须保证当前 path 这份存在且有值（见 _clear_legacy_cookies）：
+    # 否则表单带回来的 token 在 cookie 里找不到，登录直接 400「表单已过期」。
+    if rotate or cleared:
         _set_csrf_cookie(response, request, token)
     return response
 
@@ -180,6 +215,8 @@ def login_submit(
         response, request, server_auth.sign_session_id(session.id, master_key), ttl_hours
     )
     response.delete_cookie(deps.CSRF_COOKIE, path=request.app.state.context_path or "/")
+    # 顺手清掉历史 path 上的旧会话 cookie：不清的话它会一直盖住刚写的这份（见 _legacy_cookie_path）。
+    _clear_legacy_cookies(response, request)
     return response
 
 
@@ -201,4 +238,6 @@ def logout(
     response.delete_cookie(
         deps.SESSION_COOKIE, path=request.app.state.context_path or "/"
     )
+    # 登出必须把历史 path 那份也删掉，否则"点了退出却还是登录态 / 或者一直被迫跳登录页"。
+    _clear_legacy_cookies(response, request)
     return response

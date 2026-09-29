@@ -188,3 +188,14 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
      一律过 `deps.context_url(request, path)`。
    - 守卫：`tests/test_server_web_asgi.py::test_context_path_no_internal_url_is_missing_the_prefix`
      （登录后按链接抓一遍全站页面，凡根相对 URL 未带前缀即失败——新增页面自动覆盖）。
+
+   **cookie 的 `Path` 也跟着 context path 走，所以必须清理历史 path 上的同名 cookie**：会话与 CSRF
+   cookie 的 path 是 `context_path or "/"`；从根路径部署切到 `/iims` 时浏览器**不会**丢弃旧的那份，
+   之后每个请求都同时带新旧两个同名 cookie，服务端解析到的是**旧的那个** ⇒ 登录 POST 成功（303）
+   后下一个请求认不出会话、又被弹回登录页，CSRF 那份取错还会先吃一个 400；重复登录多少次都没用，
+   `logout` 按新 path 删也删不到它（症状：**"本地起来后登录一直跳回登录页"**，只能手清浏览器 cookie）。
+   因此 `routes_auth` 在**登录页 / 登录成功 / 登出**三处都无条件调 `_clear_legacy_cookies()`
+   （即 `delete_cookie(name, path="/")`），并且清完要保证当前 path 那份 CSRF 仍存在且有值
+   （否则表单 token 对不上 cookie，登录直接 400）。**别写成 `if rotate or _clear_legacy_cookies()`**
+   —— `or` 会短路、清理被跳过（这条写法错误就是被守卫当场抓到的）。守卫：
+   `tests/test_server_web_asgi.py::test_context_path_sweeps_legacy_root_path_cookies`。
