@@ -1027,3 +1027,41 @@ class TestTrendForDigest:
         assert trend is not None
         assert trend["prev_max_ms"] == 12300.0
         conn.close()
+
+
+def test_db_detail_json_round_trips_prometheus_metrics():
+    """db 行的 detail_json 必须带上 prometheus_metrics，且能从行重建回 DbCheck。"""
+    from iims.core.db_models import DbCheck, DbInstance
+    from iims_server.executor import _db_report_from_rows, _result_row
+
+    instance = DbInstance(name="门户系统-主库", kind="mysql", host="10.0.0.1", port=3306)
+    check = DbCheck(
+        instance=instance,
+        verdict="ok",
+        metrics={"版本": "8.0.36"},
+        prometheus_metrics={"mysql_up": "1", "mysql_global_status_slow_queries": "1027"},
+    )
+    row = _result_row("db", check, 0)
+    assert row["detail"]["prometheus_metrics"] == {
+        "mysql_up": "1",
+        "mysql_global_status_slow_queries": "1027",
+    }
+
+    rebuilt = _db_report_from_rows(
+        {"started_at": "2026-09-29 10:00:00", "finished_at": None},
+        [{"detail_json": json.dumps(row["detail"], ensure_ascii=False),
+          "verdict": "ok", "elapsed_ms": 12.0}],
+    )
+    assert rebuilt.checks[0].prometheus_metrics == check.prometheus_metrics
+
+
+def test_db_detail_json_without_prometheus_metrics_is_backward_compatible():
+    """旧行没有该键时应重建为空 dict，而不是抛异常。"""
+    from iims_server.executor import _db_report_from_rows
+
+    detail = {"instance": {"name": "A-主库", "kind": "mysql", "host": "h", "port": 3306}}
+    rebuilt = _db_report_from_rows(
+        {"started_at": "2026-09-29 10:00:00", "finished_at": None},
+        [{"detail_json": json.dumps(detail), "verdict": "ok", "elapsed_ms": 1.0}],
+    )
+    assert rebuilt.checks[0].prometheus_metrics == {}
