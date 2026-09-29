@@ -161,6 +161,11 @@ class DbCheck:
     # 慢 SQL TopN 明细（按平均耗时降序）；未采集/无命中时为空列表。
     # 与 metrics["慢SQL"] 的汇总文本并存：汇总用于列表展示，明细用于报告与详情。
     slow_queries: list[SlowSqlEntry] = field(default_factory=list)
+    # Prometheus 风格的指标名 → 值（如 {"mysql_up": "1"}）。
+    # 与 metrics 的「中文展示键」双轨并存：metrics 负责报告/UI 展示（键同时就是标签），
+    # 本字段只作另存，供后续监控/Prometheus 对接；**不参与展示、不影响 verdict**。
+    # 放在最后是有意的：不改变 dataclass 既有字段的位置顺序。
+    prometheus_metrics: dict[str, str] = field(default_factory=dict)
 
     def is_ok(self) -> bool:
         """verdict == 'ok' 即视为正常。"""
