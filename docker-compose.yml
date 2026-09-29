@@ -2,10 +2,11 @@
 #
 # 设计要点：
 # - 双独立 volume：iims-data（数据库 + 报告）与 iims-secret（密钥，0600）
-# - 端口只暴露到宿主回环 127.0.0.1:8642（公司 nginx 必须与 iims 同机部署）
+# - 端口暴露到所有网卡 8642（腾讯云 SLB 直接转发到本端口）
 #   ⚠️ 容器端口是 8642（不是裸机契约里的 8000）——2026-09-16 用户决议：宿主 8000 被占用
 # - 内网 HTTP 场景：IIMS_COOKIE_SECURE=0（否则 Secure cookie 不回传）
 # - 公司公网已有 nginx，本计划不带 nginx sidecar（2026-09-16 用户决议）
+# - SLB 健康检查：探测 http://服务器IP:8642/healthz
 
 services:
   iims:
@@ -47,10 +48,10 @@ services:
       retries: 5
       start_period: 30s
 
-    # 端口只暴露到宿主回环：公司 nginx 必须与 iims 同机部署（server-ops.md §1.3 选项 A），
-    # 配 proxy_pass http://127.0.0.1:8642;，对端才是回环，client_ip() 才认
+    # ⚠️ 已修改：端口从 127.0.0.1:8642:8642 改为 8642:8642
+    # 直接暴露给腾讯云 SLB，SLB 负责 HTTPS 终止和客户端 IP 透传
     ports:
-      - "127.0.0.1:8642:8642"
+      - "8642:8642"
 
     # 没有 nginx service：公司公网已有 nginx（2026-09-16 用户决议）
 
