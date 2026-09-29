@@ -602,7 +602,7 @@ def _db_card_rows(metrics: dict) -> list[str]:
     （`table-layout: fixed` 的列宽由 CSS 给定，不靠单元格数量）。
     """
     if not metrics:
-        return [f'<tr><td class="dm-empty" colspan="4">{_DB_EMPTY}</td></tr>']
+        return [f'<tr><td colspan="4">{_DB_EMPTY}</td></tr>']
     rows: list[str] = []
     pending: list[str] = []
 
