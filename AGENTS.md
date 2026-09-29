@@ -246,6 +246,12 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
    容器内，长清单（分区 / 应用 / 未自启）在渲染层折成「前 5 项 + 等 N 项」、全文进 `title`，
    行高因此有界；卡片布局清单（`_HOST_CARD_ROWS` + `_HOST_CARD_WIDE`）必须与 `_HOST_COLUMNS`
    的 key 集合完全一致（有守卫用例）。
+   **数据库分区的明细也是卡片**（`.db-card`，与主机卡片并列选择器共用一段 CSS）：卡头给
+   实例/类型/耗时/结论徽标，网格按 `check.metrics` **自动铺排**（短指标两两并排、长值独占整行）
+   ——**不许硬编码指标清单**（`metrics` 是各 kind 自由拼的中文 key，写死清单会让新增指标
+   从报告里静默消失；主机那份能写死是因为 `COLLECTION_COMMANDS` 是唯一权威清单）。
+   守卫用例：实例的每个 metric 都必须出现在报告里；`metrics["慢SQL"]` 只有以「明细不可得」
+   开头时才允许渲染成"采不到"的说明（正常值「N 条」被当成故障就是假阳性）。
    主机采集失败（凭据坏 / SSH 不通）**单向降级**：整轮结论不受影响，报告里以一句
    "主机指标未采集：<原因>"如实说明。渲染入口 `core.report.render_html(..., hosts=...)`，
    数据由 `iims_server.executor.collect_hosts_for_report()` 组装（`hosts=None` 时输出与旧版逐字一致）。SSH 凭据是
