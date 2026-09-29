@@ -11,15 +11,31 @@ Doris `audit_log` 二者都没有），因此这里统一处理「0 表示不可
 from __future__ import annotations
 
 __all__ = [
+    "SLOW_SQL_UNAVAILABLE_PREFIX",
     "UNKNOWN_TEXT",
     "format_count",
     "format_first_seen",
     "format_millis",
     "format_rows",
+    "slow_sql_unavailable_note",
 ]
 
 #: 指标不可得时的占位符
 UNKNOWN_TEXT = "-"
+
+#: 采集侧「慢 SQL 明细拿不到」时 `metrics["慢SQL"]` 的固定前缀（见 `db_checkers` 的三态文案：
+#: 有明细 / 确实没有（「无」）/ 拿不到（本前缀 + 原因）。
+SLOW_SQL_UNAVAILABLE_PREFIX = "明细不可得"
+
+
+def slow_sql_unavailable_note(value) -> str:
+    """`metrics["慢SQL"]` 的值表示「拿不到明细」时原样返回，否则返回空串。
+
+    **判定只有这一处实现**（报告分区、桌面端面板都调它）：只认前缀，正常的
+    「N 条（最慢 …）」绝不能被当成采集故障——那会把正常结论说成故障（假阳性）。
+    """
+    text = str(value or "").strip()
+    return text if text.startswith(SLOW_SQL_UNAVAILABLE_PREFIX) else ""
 
 
 def format_millis(milliseconds) -> str:

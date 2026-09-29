@@ -26,6 +26,7 @@ from .slow_sql_format import (
     format_first_seen,
     format_millis,
     format_rows,
+    slow_sql_unavailable_note,
 )
 
 __all__ = [
@@ -222,6 +223,8 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
   font-size: 13px; color: #26303b; word-break: break-word;
 }
 .host-metrics tr.hm-wide td, .db-metrics tr.dm-wide td { width: 86%; }
+/* 宽行的标签仍只占 14%：长标签（如「慢查询5分钟增量」）必须允许换行，否则会压进值那一列 */
+.host-metrics tr.hm-wide th, .db-metrics tr.dm-wide th { white-space: normal; }
 .host-metrics .hm-more { color: #8b939c; font-size: 12px; }
 .host-metrics .hm-empty, .db-metrics .dm-empty { color: #b9c0c8; }
 
@@ -600,8 +603,11 @@ def _db_card_rows(metrics: dict) -> list[str]:
 
     两格一行正好对上 CSS 的 14% + 36% 两列组；行尾不足两组就留空，不补占位单元格
     （`table-layout: fixed` 的列宽由 CSS 给定，不靠单元格数量）。
+
+    ``metrics`` 不是 dict（`detail_json` 往返可能带来坏形状）时按"没有指标"处理：
+    报告页绝不能因为一个形状坏掉的字段 500。
     """
-    if not metrics:
+    if not metrics or not isinstance(metrics, dict):
         return [f'<tr><td colspan="4">{_DB_EMPTY}</td></tr>']
     rows: list[str] = []
     pending: list[str] = []
@@ -612,7 +618,9 @@ def _db_card_rows(metrics: dict) -> list[str]:
             pending.clear()
 
     for name, value in metrics.items():
-        label, text = str(name), str(value)
+        # None（JSON null）不能渲染成字面量 "None"：不可得就按既有约定显示「-」
+        label = str(name)
+        text = "-" if value is None else str(value)
         if _db_cell_wide(label, text):
             flush()
             rows.append(
@@ -679,11 +687,6 @@ def _db_has_slow_sql(checks) -> bool:
     )
 
 
-#: 采集侧「明细拿不到」时 `metrics["慢SQL"]` 的固定前缀（见 `db_checkers` 的三态文案）。
-#: **只认这个前缀**：正常的「N 条（最慢 …）」绝不能当成采集故障——那会把正常结论说成故障。
-_DB_SLOW_SQL_UNAVAILABLE_PREFIX = "明细不可得"
-
-
 def _slow_sql_unavailable_note(check) -> str:
     """实例**拿不到慢 SQL 明细**时的说明文案（能拿到或确实没有时返回空串）。
 
@@ -691,9 +694,11 @@ def _slow_sql_unavailable_note(check) -> str:
     「明细不可得（digest 表已满，已折叠 2616 条）」（见 `db_checkers`），而**确实没有**
     慢 SQL 时才写「无」。报告据此决定要不要渲染说明——不这样做，digest 表已满的实例会在
     报告里对慢 SQL **完全沉默**（TopN 分区整段消失），读者会误以为"没有慢 SQL"。
+    判定本身在 `slow_sql_format.slow_sql_unavailable_note`（桌面端面板共用同一处）。
     """
-    value = str((getattr(check, "metrics", None) or {}).get("慢SQL") or "").strip()
-    return value if value.startswith(_DB_SLOW_SQL_UNAVAILABLE_PREFIX) else ""
+    metrics = getattr(check, "metrics", None)
+    value = metrics.get("慢SQL") if isinstance(metrics, dict) else None
+    return slow_sql_unavailable_note(value)
 
 
 def _db_has_slow_sql_note(checks) -> bool:
@@ -1075,10 +1080,14 @@ def render_html(
                             f'<h4 class="sys-title">'
                             f"{esc(app_of(check.instance.name))}</h4>"
                         )
+                        # 处置办法必须写在**报告里**：这类实例的 verdict 是 ok，
+                        # 而 `_db_notes` 对 ok 实例不渲染 messages——只写 messages 等于没写。
                         parts.append(
                             f'<p class="section-empty">慢 SQL {esc(note)}。'
-                            "请检查该实例的 performance_schema 配置"
-                            "（digest 表容量 / statements_digest 消费）</p>"
+                            "处置（手工）：由 DBA 清理该表"
+                            "（TRUNCATE performance_schema.events_statements_summary_by_digest）"
+                            "或调大 performance_schema_digests_size（需重启）；"
+                            "本系统只读，不会自动改库</p>"
                         )
                         continue
                     per_instance = (slow_sql_trend or {}).get(

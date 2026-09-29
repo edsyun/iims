@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
 )
 
 from iims.core import config, db_config, projects, report, share
+from iims.core.slow_sql_format import slow_sql_unavailable_note
 from iims import version_string
 from iims.ui import icons, theme
 from iims.ui.about_dialog import AboutDialog, version_label
@@ -556,7 +557,10 @@ class MainWindow(QMainWindow):
             self._slow_sql_hint.setText(suffix)
         else:
             self._slow_sql_title.setText(f"慢 SQL Top10 · {name}")
-            self._slow_sql_hint.setText("本次巡检未发现慢 SQL")
+            # 明细「拿不到」时不能写"未发现慢 SQL"：同一屏的「关键指标」列正显示
+            # 「慢SQL 明细不可得（…）」（判定与报告侧共用 slow_sql_format 的同一处实现）
+            note = slow_sql_unavailable_note(check.metrics.get("慢SQL"))
+            self._slow_sql_hint.setText(note or "本次巡检未发现慢 SQL")
 
     @staticmethod
     def _slow_sql_count(check) -> int:

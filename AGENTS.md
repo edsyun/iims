@@ -194,8 +194,13 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
    与返回行数）。**MySQL 的 digest 表会满**（`performance_schema_digests_size` 用尽后新语句被折叠进
    `DIGEST IS NULL` 那一行，明细查询按 `DIGEST_TEXT IS NOT NULL` 过滤正好把它滤掉）——
    所以「0 条明细」**不等于**「没有慢 SQL」：只有「表在正常记录 + 没有折叠 + `Slow_queries` 计数器为 0」
-   才写「无」，否则写「明细不可得（原因）」并在报告里出一行说明（`report.py::_slow_sql_unavailable_note`），
-   不可得一律不得用 0/「无」冒充；处置（清表/调大容量）只能写进文案，系统全程只读、绝不代改库。
+   才写「无」；只要计数器 > 0（**哪怕 `long_query_time` 读不到或为 0、本次用的是兜底阈值**）就必须写
+   「明细不可得（原因）」——报告里「慢SQL 无」与「慢查询计数 2616」并排出现是自相矛盾的（评审发现）。
+   「拿不到」的判定只有一处实现（`slow_sql_format.slow_sql_unavailable_note`，只认「明细不可得」前缀），
+   报告分区与桌面端面板都调它；**正常的「N 条（最慢 …）」不得被当成采集故障**（假阳性）。
+   不可得一律不得用 0/「无」冒充；处置（`TRUNCATE performance_schema.events_statements_summary_by_digest`
+   或调大 `performance_schema_digests_size`）必须写进**报告可见的文案**（ok 实例的 `messages` 不会渲染），
+   系统全程只读、绝不代改库。
    资源指标一律是**数据库自带口径**（Doris 是 BE 数据盘余量与 BE 进程内存，**非整机**；
    Redis 的 CPU 是累计秒数**非占用率**）。主机级 CPU/内存/磁盘采集（S5）**本期做**：**两种采集方式**
    ——默认 **SSH**（服务端主动连，`iims_server/collector/ssh_collector.py`）、或 **agent 上报**
