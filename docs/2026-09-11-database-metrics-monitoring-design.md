@@ -233,6 +233,28 @@ Doris 通过 MySQL 协议访问（FE 查询端口默认 9030），因此复用 `
   `DB_CONN_WARN_RATIO` / `DB_MEM_WARN_RATIO` / `DB_BE_ALIVE_WARN_RATIO` 产生；
 - 主机级 CPU / 内存 / 磁盘需要 OS 侧采集（如 SSH 或 node_exporter），不在本设计范围。
 
+**MySQL 慢 SQL 的边界（digest 表会满：「拿不到」≠「没有」）**：
+
+- 明细来自 `performance_schema.events_statements_summary_by_digest`（自实例启动以来的
+  累计快照）；阈值取实例的 `long_query_time`，读不到时回退 `DB_SLOW_SQL_DEFAULT_SECONDS`，
+  明细按 `AVG_TIMER_WAIT` 降序取 `DB_SLOW_SQL_TOP_N` 条，计数按 `MAX_TIMER_WAIT` 与阈值比较；
+- digest 表容量由 `performance_schema_digests_size`（默认 10000）限制。**表满之后**，MySQL
+  把新 digest 的统计全部累加到 index 0 那一行（`DIGEST` / `DIGEST_TEXT` 均为 NULL、
+  `Performance_schema_digest_lost` 递增，见 perfschema/`pfs_digest.cc`），而明细查询按
+  `DIGEST_TEXT IS NOT NULL` 过滤，正好把这一行滤掉——只看明细会得出「慢 SQL 无」的
+  **假阴性**（实测现场：实例累计慢查询 2616 条，报告却写「无」且 TopN 分区整段消失）；
+- 采集侧因此一次查出四个事实（`_DIGEST_SCAN_SQL`）：慢 digest 条数、digest 表总行数、
+  被折叠的语句数与其中最大耗时（外加 `Performance_schema_digest_lost`）。**只有**「表在正常
+  记录、没有折叠、且 `Slow_queries` 计数器为 0」时才写「无」；否则写「明细不可得（原因）」
+  并在 `messages` 记一条中文说明（含处置建议）——不可得**绝不**用 0/「无」冒充；
+- `Slow_queries` 计数器当证据有个前提：阈值必须**来自实例自己**。`long_query_time <= 0`
+  （或读不到）时用的是兜底阈值，计数器会把所有语句都算成慢查询，不能拿来断言「有慢查询」；
+- 报告侧：明细不可得时**不再整段静默**——「慢 SQL」分区照样渲染并输出一行说明
+  （`iims/core/report.py::_slow_sql_unavailable_note`），读者看到的是「采不到」而非「没有」；
+- 处置（**手工**，系统全程只读、绝不代改库）：
+  `TRUNCATE performance_schema.events_statements_summary_by_digest;` 或调大
+  `performance_schema_digests_size`（需重启）。
+
 **Doris 慢 SQL 的边界**（与 MySQL 侧口径不同，报告中会标注来源）：
 
 - 数据源是审计日志表，**Doris 默认未开启审计**（需 `set global enable_audit_plugin = true`）；

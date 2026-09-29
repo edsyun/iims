@@ -426,6 +426,7 @@ def build_slow_sql_view(entries, trend_map=None, *, top_n=DB_SLOW_SQL_TOP_N) -> 
 | `slow_sql_history` 为空（刚上线） | 趋势列整体退化为「首次出现」，报告照常出 |
 | `trend_for_digest` 查询异常 | 捕获后返回 `None`，**不影响本轮结论**（AGENTS.md §4.2 单向降级） |
 | 实例连不上 / 采不到慢 SQL | 现状不变：走 `messages`，整轮结论不受影响 |
+| MySQL digest 表已满 / 没在记录（明细恒 0 条） | **不许写「无」**：`metrics["慢SQL"]` 写「明细不可得（原因）」并记 `messages`，报告「慢 SQL」分区照样渲染并说明（`report.py::_slow_sql_unavailable_note`）——把「拿不到」说成「没有」是假阴性（详见[数据库巡检设计 §6.1](../../2026-09-11-database-metrics-monitoring-design.md)） |
 | 某条 entry 字段缺失 | `slow_sql_format` 的 `-` 语义兜住（既有约定，不改） |
 | 归档线程失败 | 现状不变：静默忽略（`executor.py:839`），不影响巡检结果 |
 

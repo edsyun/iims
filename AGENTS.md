@@ -191,7 +191,12 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 5. **面向用户的文案一律中文**，且要可操作（如「未安装 PyMySQL 驱动，请先安装：pip install PyMySQL」）。
 6. **口径差异必须写进报告**，不要"抹平"：MySQL 慢 SQL 是 `performance_schema` 的**累计快照**
    （按**平均耗时**降序）；Doris 是 `audit_log` 的**近 7 天窗口**（按**最慢一次**降序，且不提供平均耗时
-   与返回行数）。资源指标一律是**数据库自带口径**（Doris 是 BE 数据盘余量与 BE 进程内存，**非整机**；
+   与返回行数）。**MySQL 的 digest 表会满**（`performance_schema_digests_size` 用尽后新语句被折叠进
+   `DIGEST IS NULL` 那一行，明细查询按 `DIGEST_TEXT IS NOT NULL` 过滤正好把它滤掉）——
+   所以「0 条明细」**不等于**「没有慢 SQL」：只有「表在正常记录 + 没有折叠 + `Slow_queries` 计数器为 0」
+   才写「无」，否则写「明细不可得（原因）」并在报告里出一行说明（`report.py::_slow_sql_unavailable_note`），
+   不可得一律不得用 0/「无」冒充；处置（清表/调大容量）只能写进文案，系统全程只读、绝不代改库。
+   资源指标一律是**数据库自带口径**（Doris 是 BE 数据盘余量与 BE 进程内存，**非整机**；
    Redis 的 CPU 是累计秒数**非占用率**）。主机级 CPU/内存/磁盘采集（S5）**本期做**：**两种采集方式**
    ——默认 **SSH**（服务端主动连，`iims_server/collector/ssh_collector.py`）、或 **agent 上报**
    （主机侧脚本每分钟心跳领指令、自己跑命令、把原始输出回传；`web/routes_agent.py` +

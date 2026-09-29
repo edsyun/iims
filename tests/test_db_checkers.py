@@ -118,12 +118,16 @@ def _mysql_handler(sql, params):
         return [(3435973837,)]
     if "long_query_time" in s:
         return [("long_query_time", "1.000000")]
+    if "performance_schema_digest_lost" in s:
+        return [("Performance_schema_digest_lost", "0")]
     if "slow_queries" in s:
         return [("Slow_queries", "0")]
     if "show slave status" in s:
         return []
     if "events_statements_summary_by_digest" in s:
-        return [(0,)]
+        # digest 表健康度扫描行：慢 digest 条数 / 表总行数 / 折叠语句数 / 折叠最慢（皮秒）。
+        # 表总行数给 100 而不是 0——跑过一段时间的实例，digest 表不会是空的。
+        return [(0, 100, 0, 0)]
     raise AssertionError(f"未预期的 SQL: {sql}")
 
 
@@ -586,13 +590,27 @@ def _slow_sql_row(
     return (template, schema, count, avg_ps, max_ps, examined, sent, first_seen)
 
 
-def _slow_sql_handler(*, threshold="1.000000", count=0, rows=None, error=None):
+def _slow_sql_handler(
+    *,
+    threshold="1.000000",
+    count=0,
+    rows=None,
+    error=None,
+    digest_rows=100,
+    folded_statements=0,
+    folded_max_ps=0,
+    digest_lost="0",
+    slow_queries="0",
+):
     """构造带慢 SQL 应答的 MySQL 假处理器。
 
     threshold 为 long_query_time 的字符串值（None 表示查不到该变量）；
     count 为命中阈值的 digest 条数；rows 为明细行列表（见 _slow_sql_row，顺序即
     生产 SQL 的 `ORDER BY AVG_TIMER_WAIT DESC LIMIT n` 结果）；
-    error 非空时让 performance_schema 查询抛错，用于验证降级路径。
+    error 非空时让 performance_schema 查询抛错，用于验证降级路径；
+    digest_rows / folded_statements / folded_max_ps / digest_lost 是 digest 表健康度
+    （总行数、被折叠进 catch-all 行的语句数与最慢耗时、Performance_schema_digest_lost
+    计数），用于覆盖「digest 表已满」「表为空」两种拿不到明细的情形。
     """
 
     def handler(sql, params):
@@ -601,11 +619,15 @@ def _slow_sql_handler(*, threshold="1.000000", count=0, rows=None, error=None):
             if threshold is None:
                 return []
             return [("long_query_time", threshold)]
+        if "performance_schema_digest_lost" in s:
+            return [("Performance_schema_digest_lost", digest_lost)]
+        if "slow_queries" in s:
+            return [("Slow_queries", slow_queries)]
         if "events_statements_summary_by_digest" in s:
             if error is not None:
                 raise error
-            if "count(*)" in s:
-                return [(count,)]
+            if "digest_rows" in s:
+                return [(count, digest_rows, folded_statements, folded_max_ps)]
             return list(rows or [])
         return _mysql_handler(sql, params)
 
@@ -638,6 +660,85 @@ def test_mysql_slow_sql_none_keeps_ok_without_warning():
     assert check.warnings == []
     assert check.slow_queries == []
     assert check.has_slow_queries() is False
+
+
+# ---------- MySQL 慢 SQL：拿不到明细 ≠ 没有慢 SQL（假阴性回归） ----------
+
+
+def test_mysql_slow_digest_table_full_reports_unavailable():
+    """digest 表已满：新语句全被折叠进 `DIGEST IS NULL` 那一行，明细查询恒为 0。
+
+    此时**不能**输出「慢SQL 无」——那是把「拿不到」说成「没有」（AGENTS.md §4.3），
+    而 MySQL 自己的计数器明确记着 2616 条慢查询。
+    """
+    handler = _slow_sql_handler(
+        count=0, digest_rows=10000, folded_statements=2616,
+        folded_max_ps=3.2e12, digest_lost="2616",
+    )
+    check = _run_slow_sql(handler)
+
+    assert check.is_ok()
+    assert check.metrics["慢SQL"] == "明细不可得（digest 表已满，已折叠 2616 条，最慢 3.2s）"
+    # 拿不到明细时不得凭空造明细，也不得触发慢 SQL 预警
+    assert check.slow_queries == []
+    assert check.has_slow_queries() is False
+    assert check.warnings == []
+    assert any("digest 表已满" in m and "TRUNCATE" in m for m in check.messages)
+
+
+def test_mysql_slow_empty_digest_table_reports_unavailable():
+    """digest 表一行都没有（performance_schema 没在记录）同样不是「没有慢 SQL」。"""
+    check = _run_slow_sql(_slow_sql_handler(count=0, digest_rows=0))
+
+    assert check.is_ok()
+    assert check.metrics["慢SQL"] == "明细不可得（performance_schema 未记录语句统计）"
+    assert any("performance_schema" in m for m in check.messages)
+    assert check.slow_queries == []
+
+
+def test_mysql_slow_counter_without_detail_reports_unavailable():
+    """实例累计慢查询 > 0 但 digest 里一条明细都没有：只能是拿不到明细。
+
+    单个 digest 行可能已被清理（TRUNCATE / 容量淘汰），而 `Slow_queries` 计数器
+    不回退——「0 条明细」于是不能解释成「没有慢 SQL」。
+    """
+    handler = _slow_sql_handler(count=0, digest_rows=500, slow_queries="2616")
+    check = _run_slow_sql(handler)
+
+    assert check.is_ok()
+    assert check.metrics["慢SQL"] == "明细不可得（累计慢查询 2616 条）"
+    assert check.metrics["慢查询计数"] == "2616"
+    assert any("2616" in m for m in check.messages)
+
+
+def test_mysql_slow_zero_counter_with_empty_detail_still_says_none():
+    """计数器为 0（实例自己都说没有慢查询）时，才允许输出「无」。"""
+    check = _run_slow_sql(_slow_sql_handler(count=0, digest_rows=500, slow_queries="0"))
+
+    assert check.metrics["慢SQL"] == "无"
+    assert check.messages == ["未配置主从复制"]
+
+
+def test_mysql_slow_detail_with_saturated_table_notes_incomplete_collection():
+    """有明细但 digest 表已满：明细照旧渲染，同时如实说明采集不完整。"""
+    handler = _slow_sql_handler(
+        count=3,
+        rows=[_slow_sql_row("SELECT * FROM orders WHERE status = ?",
+                            avg_ps=2.0e12, max_ps=4.2e12)],
+        digest_rows=10000, folded_statements=88, digest_lost="88",
+    )
+    check = _run_slow_sql(handler)
+
+    assert check.metrics["慢SQL"] == "3 条（最慢 4.2s）"
+    assert any("digest 表已满" in m for m in check.messages)
+
+
+def test_mysql_slow_counter_written_after_slow_sql_metric():
+    """「慢查询计数」仍排在「慢SQL」之后（既有展示顺序不能被打乱）。"""
+    check = _run_slow_sql(_slow_sql_handler(count=3, digest_rows=100))
+
+    keys = list(check.metrics)
+    assert keys[-2:] == ["慢SQL", "慢查询计数"]
 
 
 def test_mysql_slow_sql_hits_warn_but_keep_ok():
