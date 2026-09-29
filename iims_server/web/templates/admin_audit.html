@@ -26,10 +26,10 @@
   </table>
   <nav class="pager">
     {% if offset > 0 %}
-    <a href="/admin/audit?offset={{ [offset - limit, 0] | max }}">上一页</a>
+    <a href="{{ (context_path or '') + '/admin/audit?offset=' ~ [offset - limit, 0] | max }}">上一页</a>
     {% endif %}
     {% if offset + limit < total %}
-    <a href="/admin/audit?offset={{ offset + limit }}">下一页</a>
+    <a href="{{ (context_path or '') + '/admin/audit?offset=' ~ (offset + limit) }}">下一页</a>
     {% endif %}
   </nav>
   {% else %}

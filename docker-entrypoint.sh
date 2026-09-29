@@ -14,6 +14,7 @@
 #   IIMS_ADMIN_PASSWORD     管理员密码（仅环境变量，不进 argv）
 #   IIMS_DATA_DIR           数据目录（默认 /var/lib/iims）
 #   IIMS_SECRET_KEY_PATH    密钥路径（默认 /etc/iims/secret.key）
+#   IIMS_CONTEXT_PATH     应用 context path（默认空 = 根路径；如 `/iims`）
 #   IIMS_COOKIE_SECURE="0"  内网 HTTP 必须设 0（否则 Secure cookie 不回传）
 
 set -euo pipefail

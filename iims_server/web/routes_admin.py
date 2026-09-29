@@ -42,9 +42,9 @@ _REQUIRE_MANAGE_USERS = [Depends(deps.require(rbac.Capability.MANAGE_USERS))]
 _REQUIRE_MANAGE_GRANTS = [Depends(deps.require(rbac.Capability.MANAGE_GRANTS))]
 
 
-def _redirect(path: str) -> RedirectResponse:
+def _redirect(request: Request, path: str) -> RedirectResponse:
     """写操作成功后的 303（POST → GET，避免刷新重复提交）。"""
-    return RedirectResponse(path, status_code=303)
+    return RedirectResponse(deps.context_url(request, path), status_code=303)
 
 
 def _error_page(request: Request, conn: sqlite3.Connection, message: str):
@@ -140,7 +140,7 @@ def create_user(
         detail={"username": created.username, "is_superadmin": created.is_superadmin},
         ip=deps.client_ip(request),
     )
-    return _redirect("/admin/users")
+    return _redirect(request, "/admin/users")
 
 
 # ---------- 启用 / 停用 ----------
@@ -165,7 +165,7 @@ def enable_user(
         object_id=user_id,
         ip=deps.client_ip(request),
     )
-    return _redirect("/admin/users")
+    return _redirect(request, "/admin/users")
 
 
 @router.post("/users/{user_id}/disable", dependencies=_REQUIRE_MANAGE_USERS)
@@ -197,7 +197,7 @@ def disable_user(
         object_id=user_id,
         ip=deps.client_ip(request),
     )
-    return _redirect("/admin/users")
+    return _redirect(request, "/admin/users")
 
 
 # ---------- 重置密码 ----------
@@ -243,7 +243,7 @@ def reset_password(
         object_id=user_id,
         ip=deps.client_ip(request),
     )
-    return _redirect("/admin/users")
+    return _redirect(request, "/admin/users")
 
 
 # ---------- 删除 ----------
@@ -272,7 +272,7 @@ def delete_user(
         detail={"username": target.username},
         ip=deps.client_ip(request),
     )
-    return _redirect("/admin/users")
+    return _redirect(request, "/admin/users")
 
 
 # ---------- 项目授权 ----------
@@ -385,7 +385,7 @@ def grant_project(
         detail={"username": target.username, "role_code": role_code},
         ip=deps.client_ip(request),
     )
-    return _redirect("/admin/grants")
+    return _redirect(request, "/admin/grants")
 
 
 @router.post("/grants/{user_id}/revoke", dependencies=_REQUIRE_MANAGE_GRANTS)
@@ -412,7 +412,7 @@ def revoke_project(
         detail={"username": target.username, "removed": removed},
         ip=deps.client_ip(request),
     )
-    return _redirect("/admin/grants")
+    return _redirect(request, "/admin/grants")
 
 
 # ---------- 审计 ----------

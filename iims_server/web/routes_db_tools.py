@@ -102,9 +102,9 @@ def _connect_failure_reason(exc: BaseException, action: str) -> str:
     return f"{action}失败：无法访问数据库，请检查实例配置、账号权限与网络连通性"
 
 
-def _redirect(path: str) -> RedirectResponse:
+def _redirect(request: Request, path: str) -> RedirectResponse:
     """写操作成功后的 303（POST → GET，避免刷新重复提交）。"""
-    return RedirectResponse(path, status_code=303)
+    return RedirectResponse(deps.context_url(request, path), status_code=303)
 
 
 def _not_found(request: Request):
@@ -512,7 +512,7 @@ def db_tools_save_script(
                 "counts": diff.counts, "statements": script.count(";")},
         ip=deps.client_ip(request),
     )
-    return _redirect(f"/projects/{project.slug}/db-tools")
+    return _redirect(request, f"/projects/{project.slug}/db-tools")
 
 
 @router.get("/projects/{project_id}/db-tools/scripts/{filename}", dependencies=_REQUIRE_VIEW)

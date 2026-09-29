@@ -12,7 +12,7 @@
     <label>数据库实例：
       <select id="instanceSelect" onchange="location.href=this.value">
         {% for inst in instances %}
-        <option value="/projects/{{ project.slug }}/slow-sql/{{ inst.id }}"
+        <option value="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/slow-sql/' ~ inst.id }}"
           {% if inst.id == selected_instance_id %}selected{% endif %}>
           {{ inst.name }}
         </option>

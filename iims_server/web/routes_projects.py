@@ -65,9 +65,9 @@ _REQUIRE_VIEW = [Depends(deps.require_project(rbac.Capability.VIEW_REPORTS))]
 _REQUIRE_EDIT = [Depends(deps.require_project(rbac.Capability.EDIT_PROJECT))]
 
 
-def _redirect(path: str) -> RedirectResponse:
+def _redirect(request: Request, path: str) -> RedirectResponse:
     """写操作成功后的 303（POST → GET，避免刷新重复提交）。"""
-    return RedirectResponse(path, status_code=303)
+    return RedirectResponse(deps.context_url(request, path), status_code=303)
 
 
 def _checked(raw: str) -> bool:
@@ -437,7 +437,7 @@ def create_project(
         detail={"name": project.name, "slug": project.slug, "customer": project.customer},
         ip=deps.client_ip(request),
     )
-    return _redirect("/projects")
+    return _redirect(request, "/projects")
 
 
 # ---------- 详情 / 元数据 ----------
@@ -528,7 +528,7 @@ def update_project(
         detail={"changed": changed, "enabled": updated.enabled},
         ip=deps.client_ip(request),
     )
-    return _redirect(f"/projects/{project_id}")
+    return _redirect(request, f"/projects/{project_id}")
 
 
 # ---------- 飞书 webhook（密文） ----------
@@ -562,7 +562,7 @@ def set_project_webhook(
     if _checked(clear_webhook):
         token, state = "", "cleared"
     elif webhook.strip() == "":
-        return _redirect(f"/projects/{project_id}")
+        return _redirect(request, f"/projects/{project_id}")
     else:
         token, state = webhook.strip(), "set"
 
@@ -583,7 +583,7 @@ def set_project_webhook(
         detail={"state": state},
         ip=deps.client_ip(request),
     )
-    return _redirect(f"/projects/{project_id}")
+    return _redirect(request, f"/projects/{project_id}")
 
 
 # ---------- 飞书通知 ----------
@@ -671,7 +671,7 @@ def delete_project(
         detail={"name": project.name, "delete_reports": removed_reports},
         ip=deps.client_ip(request),
     )
-    return _redirect("/projects")
+    return _redirect(request, "/projects")
 
 
 # ---------- 导出：配置包（单项目 / 批量） ----------

@@ -65,7 +65,7 @@ def _set_session_cookie(response, request: Request, token: str, ttl_hours: int) 
         httponly=True,
         samesite="lax",
         secure=bool(request.app.state.cookie_secure),
-        path="/",
+        path=request.app.state.context_path or "/",
     )
 
 
@@ -77,7 +77,7 @@ def _set_csrf_cookie(response, request: Request, token: str) -> None:
         httponly=True,
         samesite="lax",
         secure=bool(request.app.state.cookie_secure),
-        path="/",
+        path=request.app.state.context_path or "/",
     )
 
 
@@ -174,11 +174,12 @@ def login_submit(
         conn, action="login", user_id=user.id, object_type="user", object_id=user.id, ip=ip
     )
     target = "/me" if user.must_change_password else _safe_next(next)
-    response = RedirectResponse(target, status_code=303)
+    # target 是合法站内路径（_safe_next 已白名单式判过），按 context_path 补成绝对路径。
+    response = RedirectResponse(deps.context_url(request, target), status_code=303)
     _set_session_cookie(
         response, request, server_auth.sign_session_id(session.id, master_key), ttl_hours
     )
-    response.delete_cookie(deps.CSRF_COOKIE, path="/")
+    response.delete_cookie(deps.CSRF_COOKIE, path=request.app.state.context_path or "/")
     return response
 
 
@@ -194,6 +195,10 @@ def logout(
     deps.check_csrf(request, csrf_token, message="表单已过期，请重新登录")
     sessions_dao.revoke(conn, session.id)
     audit_dao.record(conn, action="logout", user_id=user.id, ip=deps.client_ip(request))
-    response = RedirectResponse("/login", status_code=303)
-    response.delete_cookie(deps.SESSION_COOKIE, path="/")
+    response = RedirectResponse(
+        deps.context_url(request, "/login"), status_code=303
+    )
+    response.delete_cookie(
+        deps.SESSION_COOKIE, path=request.app.state.context_path or "/"
+    )
     return response

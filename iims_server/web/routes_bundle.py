@@ -357,8 +357,9 @@ def _apply_sync(
 # ---------- 页面渲染 ----------
 
 
-def _redirect(path: str) -> RedirectResponse:
-    return RedirectResponse(path, status_code=303)
+def _redirect(request: Request, path: str) -> RedirectResponse:
+    """写操作成功后的 303（POST → GET，避免刷新重复提交）。"""
+    return RedirectResponse(deps.context_url(request, path), status_code=303)
 
 
 def _checked(raw) -> bool:
@@ -520,7 +521,7 @@ async def upload_bundle(
         _remove_upload(token)
         _logger.warning("保存导入预览失败：%s", type(exc).__name__)   # 同 F4：不回显原文
         return _upload_page(request, error="无法保存导入预览，请重试或联系管理员")
-    return _redirect(f"/projects/import/{token}")
+    return _redirect(request, f"/projects/import/{token}")
 
 
 # ---------- 路由：预览 / 落库 ----------
@@ -650,7 +651,7 @@ async def apply_import(
         f"skipped={report.skipped}",
         f"backup={1 if report.backup_dir is not None else 0}",
     ]
-    return _redirect("/projects?" + "&".join(params))
+    return _redirect(request, "/projects?" + "&".join(params))
 
 
 def imported_summary(params: Mapping[str, str], *, can_manage_projects: bool = False) -> str:

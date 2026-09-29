@@ -70,9 +70,9 @@ _BATCH_ACTIONS = {"enable": "已启用", "disable": "已停用", "delete": "已�
 # ---------- 公共小件（与 routes_projects 同形） ----------
 
 
-def _redirect(path: str) -> RedirectResponse:
+def _redirect(request: Request, path: str) -> RedirectResponse:
     """写操作成功后的 303（POST → GET，避免刷新重复提交）。"""
-    return RedirectResponse(path, status_code=303)
+    return RedirectResponse(deps.context_url(request, path), status_code=303)
 
 
 def _checked(raw: str) -> bool:
@@ -399,7 +399,7 @@ def create_target(
         detail={"name": created.name, "system": created.system},
         ip=deps.client_ip(request),
     )
-    return _redirect(_targets_of(project_id))
+    return _redirect(request, _targets_of(project_id))
 
 
 # ---------- 编辑 ----------
@@ -498,7 +498,7 @@ def update_target(
         detail={"changed": changed},
         ip=deps.client_ip(request),
     )
-    return _redirect(_targets_of(project_id))
+    return _redirect(request, _targets_of(project_id))
 
 
 # ---------- 删除 ----------
@@ -535,7 +535,7 @@ def delete_target(
         detail={"name": target.name},
         ip=deps.client_ip(request),
     )
-    return _redirect(_targets_of(project_id))
+    return _redirect(request, _targets_of(project_id))
 
 
 # ---------- 批量 ----------
@@ -581,4 +581,4 @@ def batch_targets(
         detail={"op": op, "hits": hits},
         ip=deps.client_ip(request),
     )
-    return _redirect(f"{_targets_of(project_id)}?batch={op}&hits={hits}")
+    return _redirect(request, f"{_targets_of(project_id)}?batch={op}&hits={hits}")

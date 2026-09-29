@@ -156,9 +156,9 @@ _COMPARE_LABELS = {spec.name: spec.label for spec in COLLECTION_COMMANDS}
 # ---------- 公共小件（与 routes_instances 同形）----------
 
 
-def _redirect(path: str) -> RedirectResponse:
+def _redirect(request: Request, path: str) -> RedirectResponse:
     """写操作成功后的 303（POST → GET，避免刷新重复提交）。"""
-    return RedirectResponse(path, status_code=303)
+    return RedirectResponse(deps.context_url(request, path), status_code=303)
 
 
 def _not_found(request: Request):

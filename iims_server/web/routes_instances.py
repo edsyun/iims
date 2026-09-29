@@ -109,9 +109,9 @@ _KEY_UNREADABLE_ERROR = "密钥不可读，无法保存密码（请检查 IIMS_S
 # ---------- 公共小件（与 routes_targets 同形） ----------
 
 
-def _redirect(path: str) -> RedirectResponse:
+def _redirect(request: Request, path: str) -> RedirectResponse:
     """写操作成功后的 303（POST → GET，避免刷新重复提交）。"""
-    return RedirectResponse(path, status_code=303)
+    return RedirectResponse(deps.context_url(request, path), status_code=303)
 
 
 def _checked(raw: str) -> bool:
@@ -530,7 +530,7 @@ def create_instance(
         },
         ip=deps.client_ip(request),
     )
-    return _redirect(_instances_of(project_id))
+    return _redirect(request, _instances_of(project_id))
 
 
 # ---------- 编辑 ----------
@@ -660,7 +660,7 @@ def update_instance(
         detail={"changed": changed, "password_changed": password_changed},
         ip=deps.client_ip(request),
     )
-    return _redirect(_instances_of(project_id))
+    return _redirect(request, _instances_of(project_id))
 
 
 # ---------- 删除 ----------
@@ -697,7 +697,7 @@ def delete_instance(
         detail={"name": instance.name},
         ip=deps.client_ip(request),
     )
-    return _redirect(_instances_of(project_id))
+    return _redirect(request, _instances_of(project_id))
 
 
 # ---------- 批量 ----------
@@ -743,4 +743,4 @@ def batch_instances(
         detail={"op": op, "hits": hits},
         ip=deps.client_ip(request),
     )
-    return _redirect(f"{_instances_of(project_id)}?batch={op}&hits={hits}")
+    return _redirect(request, f"{_instances_of(project_id)}?batch={op}&hits={hits}")

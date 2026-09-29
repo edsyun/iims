@@ -4,8 +4,8 @@
 <h1 class="mono">主机 {{ asset.ip }}{% if not asset.enabled %} <span class="muted">已停用</span>{% endif %}</h1>
 {# 停用标记必须由**页面自己**渲染：收藏的/直接粘贴的 URL 不经过列表页，
    这里不说真话，用户就只能靠点进采集页才发现"少了一台"（用列表页同款灰字）。 #}
-<p class="muted">项目：<a href="/projects/{{ project.slug }}">{{ project.name }}</a>
-  · <a href="/projects/{{ project.slug }}/monitoring">返回主机监控</a></p>
+<p class="muted">项目：<a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
+  · <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">返回主机监控</a></p>
 
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
 
@@ -21,16 +21,16 @@
   </table>
   <div class="actions" style="margin-top: 12px;">
     {% if asset.enabled %}
-    <a class="btn primary" href="/projects/{{ project.slug }}/monitoring/collect">立即采集</a>
+    <a class="btn primary" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/collect' }}">立即采集</a>
     {% else %}
     {# 停用主机不在采集范围内（采集页会把它滤掉）：给"怎么改回来"，而不是一个点了会落空的按钮。 #}
     <span class="muted">该主机已停用，不在采集范围内；如需采集，请在
-      <a href="/projects/{{ project.slug }}/monitoring">列表页</a>勾选后点「启用所选」。</span>
+      <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">列表页</a>勾选后点「启用所选」。</span>
     {% endif %}
     {% if can_edit %}
-    <a class="btn" href="/projects/{{ project.slug }}/monitoring/hosts/{{ asset.ip }}/edit">编辑</a>
+    <a class="btn" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/' ~ asset.ip ~ '/edit' }}">编辑</a>
     {# ⚠️ 确认文案绝不插值主机字段（存储型 XSS 面，同列表页的说明）。 #}
-    <form method="post" action="/projects/{{ project.slug }}/monitoring/hosts/{{ asset.ip }}/delete"
+    <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/' ~ asset.ip ~ '/delete' }}"
           class="inline-form"
           onsubmit="return confirm('确定删除该主机？它的全部历史指标会一并删除，且不可恢复。');">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -63,7 +63,7 @@
     本机覆盖：{% if credential.override_configured %}{{ credential.override_label }}{% if credential.override_readable and credential.override_reason %}<span class="warn-text">（{{ credential.override_reason }}）</span>{% endif %} · 端口 <span class="mono">{{ credential.override_port or 22 }}</span>{% else %}未覆盖（使用项目默认，端口 <span class="mono">{{ credential.port or 22 }}</span>）{% endif %}
   </p>
   {% if can_edit %}
-  <form method="post" action="/projects/{{ project.slug }}/monitoring/hosts/{{ asset.ip }}/credential" class="form grid-form">
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/' ~ asset.ip ~ '/credential' }}" class="form grid-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="field"><span>SSH 用户名</span>
       <input name="username" value="{{ credential.username }}" autocomplete="off" required></label>
@@ -118,7 +118,7 @@
   {% endif %}
 
   {% if can_edit %}
-  <form method="post" action="/projects/{{ project.slug }}/monitoring/hosts/{{ asset.ip }}/agent-token"
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/' ~ asset.ip ~ '/agent-token' }}"
         class="form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     {% if agent.configured %}

@@ -111,3 +111,189 @@ def test_cookie_secure_env_parsing(monkeypatch, tmp_path, raw, expected):
     """``_cookie_secure_from_env()`` 的取值表（含"未设置"与"无法识别"两种边界）。"""
     asgi_module = _reload_asgi(monkeypatch, tmp_path, IIMS_COOKIE_SECURE=raw)
     assert asgi_module._cookie_secure_from_env() is expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, ""),          # 未设置 → 空串（根路径）
+        ("", ""),            # 空串 → 空串
+        ("/iims", "/iims"),  # 标准值
+        ("iims", "/iims"),   # 不带前导斜杠，规范化后一致
+        ("/iims/", "/iims"), # 带尾部斜杠，规范化后一致
+    ],
+)
+def test_context_path_env_parsing(monkeypatch, tmp_path, raw, expected):
+    """``_context_path_from_env()`` 的取值表。"""
+    asgi_module = _reload_asgi(monkeypatch, tmp_path, IIMS_CONTEXT_PATH=raw)
+    assert asgi_module._context_path_from_env() == expected
+
+
+def _context_app(tmp_path, monkeypatch, context_path: str):
+    """造一个带 ``context_path`` 的应用（临时数据目录 + 已迁移的库 + 合法密钥）。
+
+    与 ``smoke_app`` / ``asgi`` 无关：这里直接调 ``create_app``，把 context path 当成
+    参数传进去，避免为每条用例重载 asgi 模块。
+    """
+    pytest.importorskip("fastapi")
+    from iims.core import secrets as core_secrets
+    from iims_server import db, paths
+    from iims_server.web.app import create_app
+
+    monkeypatch.setenv("IIMS_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("IIMS_SECRET_KEY_PATH", str(tmp_path / "etc" / "secret.key"))
+
+    master_key = core_secrets.generate_key()
+    core_secrets.write_key(paths.secret_key_file(), master_key)
+    conn = db.connect(paths.db_file())
+    db.migrate(conn)
+    conn.close()
+    return create_app(master_key=master_key, cookie_secure=False, context_path=context_path)
+
+
+def _csrf_from(html: str) -> str:
+    """从页面隐藏域抠出会话 CSRF（= 真实浏览器提交表单时带的值）。"""
+    marker = 'name="csrf_token" value="'
+    start = html.index(marker) + len(marker)
+    return html[start : html.index('"', start)]
+
+
+def test_context_path_prefixes_routes_and_static(monkeypatch, tmp_path):
+    """context_path 非空时：业务路由 + 静态文件挂载点自动加上前缀；
+    健康检查端点（/healthz, /readyz）始终在根路径，不受前缀影响。
+    """
+    from fastapi.testclient import TestClient
+
+    app = _context_app(tmp_path, monkeypatch, "/iims")
+
+    with TestClient(app) as client:
+        # 健康检查在根路径（不被前缀包裹，供容器编排使用）
+        resp = client.get("/healthz")
+        assert resp.status_code == 200
+
+        # 业务路由带前缀：/login 在 /iims/login
+        resp = client.get("/login")
+        assert resp.status_code == 404
+        resp = client.get("/iims/login")
+        assert resp.status_code == 200
+
+        # 静态文件带前缀
+        resp = client.get("/iims/static/app.css")
+        assert resp.status_code == 200
+        assert "text/css" in resp.headers["content-type"]
+
+        # 无前缀路径应 404
+        resp = client.get("/static/app.css")
+        assert resp.status_code == 404
+
+
+def test_context_path_html_contains_prefixed_links(monkeypatch, tmp_path):
+    """context_path 非空时，HTML 输出中的链接应带前缀。"""
+    from fastapi.testclient import TestClient
+
+    app = _context_app(tmp_path, monkeypatch, "/iims")
+
+    with TestClient(app) as client:
+        # 登录页不带前缀应 404（路由被前缀包裹）
+        resp = client.get("/login")
+        assert resp.status_code == 404
+        # 带前缀的登录页应 200
+        resp = client.get("/iims/login")
+        assert resp.status_code == 200
+        # base.html 中的 CSS 引用应带前缀
+        assert "/iims/static/app.css" in resp.text
+
+
+def test_context_url_keeps_leading_slash():
+    """``deps.context_url`` 的取值表。
+
+    ⚠️ **返回值必须以 ``/`` 开头**。相对引用（``iims/projects``）会被浏览器按
+    RFC 7231 §7.1.2 以"当前请求 URI 的目录"为基准解析：在 ``/iims/`` 下它变成
+    ``/iims/iims/projects``。早期版本拼接后误加了 ``.lstrip("/")``（根路径部署时
+    恰好看不出来），这个取值表就是那条回归的守卫。
+    """
+    from types import SimpleNamespace
+
+    from iims_server.web import deps
+
+    def _request(prefix: str):
+        return SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace(context_path=prefix))
+        )
+
+    # 根路径部署：逐字不变（不带前缀时连拼接都不该发生）
+    assert deps.context_url(_request(""), "/projects") == "/projects"
+    assert deps.context_url(_request(""), "projects") == "projects"
+    # 带前缀：绝对路径 + 前缀；查询串原样保留
+    assert deps.context_url(_request("/iims"), "/projects") == "/iims/projects"
+    assert deps.context_url(_request("/iims"), "projects") == "/iims/projects"
+    assert (
+        deps.context_url(_request("/iims"), "/projects?batch=create&hits=2")
+        == "/iims/projects?batch=create&hits=2"
+    )
+
+
+def test_context_path_redirect_locations_are_absolute(monkeypatch, tmp_path):
+    """端到端回归：303 的 ``Location`` 必须是**带前缀的绝对路径**。
+
+    覆盖两条来源不同的路径（``lstrip`` 那个 bug 两条都中过）：
+
+    1. 异常处理器（未登录 → ``/login``）；
+    2. 业务写操作的 303（登录成功 → 首页；建项目 → ``/projects``）。
+
+    断言的是**字面值**而不是"以某前缀开头"：``iims/projects`` 这种相对引用一旦回来，
+    前缀检查也会通过（它确实以 ``iims`` 开头），只有字面值能钉住它。
+    """
+    from fastapi.testclient import TestClient
+
+    from iims.core import auth as core_auth
+    from iims_server import db, paths
+    from iims_server.dao import users as users_dao
+
+    app = _context_app(tmp_path, monkeypatch, "/iims")
+    conn = db.connect(paths.db_file())
+    users_dao.create(
+        conn,
+        username="root",
+        password_record=core_auth.make_password_record("RootSecret123"),
+        is_superadmin=True,
+    )
+    conn.close()
+
+    with TestClient(app) as client:
+        # ① 异常处理器：未登录的首页 → /iims/login（相对引用会变成 /iims/iims/login）
+        resp = client.get("/iims/", follow_redirects=False)
+        assert resp.status_code == 303
+        assert resp.headers["location"] == "/iims/login"
+
+        # ② 登录成功后的 303，顺带钉住 cookie 的 Path（否则同域别的应用会收到这个 cookie）
+        login_page = client.get("/iims/login")
+        resp = client.post(
+            "/iims/login",
+            data={
+                "username": "root",
+                "password": "RootSecret123",
+                "csrf_token": _csrf_from(login_page.text),
+                "next": "/",
+            },
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303
+        assert resp.headers["location"] == "/iims/"
+        assert "Path=/iims" in resp.headers["set-cookie"]
+
+        # ③ 业务写操作的 303（`routes_projects._redirect`，走 deps.context_url）
+        projects_page = client.get("/iims/projects")
+        resp = client.post(
+            "/iims/projects",
+            data={
+                "name": "演示项目",
+                "csrf_token": _csrf_from(projects_page.text),
+            },
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303
+        assert resp.headers["location"] == "/iims/projects"
+
+        # 跟着跳一次，确认真的落在一个 200 的页面上（而不是靠断言 Location 自我安慰）
+        assert client.get(resp.headers["location"]).status_code == 200

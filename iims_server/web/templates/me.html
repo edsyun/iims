@@ -24,7 +24,7 @@
 <section class="card">
   <h2>修改密码</h2>
   <p class="muted">修改成功后，你在其它设备上的登录会全部失效，需要重新登录。</p>
-  <form method="post" action="/me" class="form">
+  <form method="post" action="{{ (context_path or '') + '/me' }}" class="form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="field"><span>当前密码</span>
       <input name="current_password" type="password" autocomplete="current-password" required></label>

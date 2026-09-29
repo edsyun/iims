@@ -110,7 +110,7 @@ def batch_hosts(
         detail={"op": op, "hits": hits},
         ip=deps.client_ip(request),
     )
-    return _redirect(f"{_monitoring_of(project_id)}?batch={op}&hits={hits}")
+    return _redirect(request, f"{_monitoring_of(project_id)}?batch={op}&hits={hits}")
 
 
 @router.post(
@@ -184,6 +184,7 @@ def import_hosts(
         ip=deps.client_ip(request),
     )
     return _redirect(
+        request,
         f"{_monitoring_of(project_id)}?imported=ok&added={added}&updated={updated}"
     )
 
@@ -269,7 +270,7 @@ def update_host(
         },
         ip=deps.client_ip(request),
     )
-    return _redirect(f"{_monitoring_of(project_id)}/hosts/{quote(record.ip)}")
+    return _redirect(request, f"{_monitoring_of(project_id)}/hosts/{quote(record.ip)}")
 
 
 @router.post(
@@ -341,7 +342,7 @@ def save_host_credential(
             },
             ip=deps.client_ip(request),
         )
-        return _redirect(f"{_monitoring_of(project_id)}/hosts/{quote(ip)}")
+        return _redirect(request, f"{_monitoring_of(project_id)}/hosts/{quote(ip)}")
 
     username = (username or "").strip()
     if not username:
@@ -418,7 +419,7 @@ def save_host_credential(
         },
         ip=deps.client_ip(request),
     )
-    return _redirect(f"{_monitoring_of(project_id)}/hosts/{quote(ip)}")
+    return _redirect(request, f"{_monitoring_of(project_id)}/hosts/{quote(ip)}")
 
 
 @router.post(
@@ -468,7 +469,7 @@ def manage_agent_token(
             detail={"ip": ip, "removed": removed},
             ip=deps.client_ip(request),
         )
-        return _redirect(f"{_monitoring_of(project_id)}/hosts/{quote(ip)}")
+        return _redirect(request, f"{_monitoring_of(project_id)}/hosts/{quote(ip)}")
 
     issued = agent_collect.generate_token(scope, conn, project_id, ip)
     audit_dao.record(
@@ -522,7 +523,7 @@ def delete_host(
         detail={"ip": ip, "metrics_removed": metrics_removed},
         ip=deps.client_ip(request),
     )
-    return _redirect(f"{_monitoring_of(project_id)}?batch=delete&hits=1")
+    return _redirect(request, f"{_monitoring_of(project_id)}?batch=delete&hits=1")
 
 
 # ---------- SSH 凭据 ----------
@@ -641,7 +642,7 @@ def save_credential(
         },
         ip=deps.client_ip(request),
     )
-    return _redirect(_monitoring_of(project_id))
+    return _redirect(request, _monitoring_of(project_id))
 
 
 # ---------- 采集 ----------
@@ -915,7 +916,7 @@ def save_schedule(
         # `schedule_view`，反向再导入就成了模块级循环导入。所以回跳项目页并带 `?schedule=bad`，
         # 由项目页用自己的错误区显示（**不回显用户输入**）。
         if next_target == "project":
-            return _redirect(f"/projects/{project_id}?schedule=bad")
+            return _redirect(request, f"/projects/{project_id}?schedule=bad")
         return _list_page(
             request, conn, scope, project,
             error=f"时刻格式必须是 HH:MM（24 小时制）：{time_text}",
@@ -936,5 +937,5 @@ def save_schedule(
         ip=deps.client_ip(request),
     )
     if next_target == "project":
-        return _redirect(f"/projects/{project_id}?schedule=ok")
-    return _redirect(f"/projects/{project_id}/monitoring?schedule=ok")
+        return _redirect(request, f"/projects/{project_id}?schedule=ok")
+    return _redirect(request, f"/projects/{project_id}/monitoring?schedule=ok")

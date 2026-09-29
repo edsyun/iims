@@ -4,7 +4,7 @@
 <h1>数据库实例</h1>
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
 {% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
-<p class="muted">项目：<a href="/projects/{{ project.slug }}">{{ project.name }}</a></p>
+<p class="muted">项目：<a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a></p>
 
 <section class="card">
   <h2>数据库实例（{{ total }}）</h2>
@@ -55,11 +55,11 @@
         <td>
           {% if can_edit %}
           <div class="actions">
-            <a href="/projects/{{ project.slug }}/instances/{{ row.id }}/edit">编辑</a>
+            <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/instances/' ~ row.id ~ '/edit' }}">编辑</a>
             {# ⚠️ 确认文案**绝不插值**：实例名称同样是不受信的自由文本；一旦插进
                onsubmit 的 JS 字符串实参，就是 Task 10 评审实测复现过的存储型 XSS →
                超管提权（读走 CSRF token 外发）。名称在同行第一列照常显示，可读性不丢。 #}
-            <form method="post" action="/projects/{{ project.slug }}/instances/{{ row.id }}/delete"
+            <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/instances/' ~ row.id ~ '/delete' }}"
                   class="inline-form"
                   onsubmit="return confirm('确定删除该数据库实例？该操作不可恢复。');">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -83,7 +83,7 @@
      修法：行 checkbox 与工具栏按钮都用 `form="batch-form"` 关联（带 form 属性的提交按钮
      会把自己的 name/value 一并提交）。
      回归护栏：tests/test_server_web_nested_forms.py::test_no_page_nests_forms。 #}
-  <form id="batch-form" method="post" action="/projects/{{ project.slug }}/instances/batch">
+  <form id="batch-form" method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/instances/batch' }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   </form>
   {% if can_edit %}
@@ -98,7 +98,7 @@
   <p class="muted">还没有数据库实例。</p>
   {% endif %}
   {% if can_edit %}
-  <p style="margin-top: 12px;"><a class="btn primary" href="/projects/{{ project.slug }}/instances/new">新建数据库实例</a></p>
+  <p style="margin-top: 12px;"><a class="btn primary" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/instances/new' }}">新建数据库实例</a></p>
   {% endif %}
 </section>
 {% endblock %}

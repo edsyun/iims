@@ -3,12 +3,12 @@
 {% block content %}
 <h1>{% if mode == 'create' %}新增主机{% else %}编辑主机{% endif %}</h1>
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
-<p class="muted">项目：<a href="/projects/{{ project.slug }}">{{ project.name }}</a>
-  · <a href="/projects/{{ project.slug }}/monitoring">返回主机监控</a></p>
+<p class="muted">项目：<a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
+  · <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">返回主机监控</a></p>
 
 <section class="card">
   <form method="post"
-        action="{% if mode == 'create' %}/projects/{{ project.slug }}/monitoring/hosts{% else %}/projects/{{ project.slug }}/monitoring/hosts/{{ values.ip }}/edit{% endif %}"
+        action="{% if mode == 'create' %}{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts' }}{% else %}{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/' ~ values.ip ~ '/edit' }}{% endif %}"
         class="form grid-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="field"><span>IP 地址</span>
@@ -57,7 +57,7 @@
     {% endif %}
     <div class="actions">
       <button type="submit" class="btn primary">保存</button>
-      <a class="btn" href="/projects/{{ project.slug }}/monitoring">取消</a>
+      <a class="btn" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">取消</a>
     </div>
   </form>
   {% if mode == 'edit' %}

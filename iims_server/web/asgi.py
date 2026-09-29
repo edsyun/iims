@@ -23,7 +23,7 @@ from iims.core import secrets as core_secrets
 from .. import paths
 from .app import create_app
 
-__all__ = ["app", "_cookie_secure_from_env"]
+__all__ = ["app", "_cookie_secure_from_env", "_context_path_from_env"]
 
 #: 把字符串环境变量翻译成 bool。约定：``"0" / "false" / "no"`` → ``False``，其它非空视作
 #: ``True``。空 / 未设置 → 默认 ``True``（保留现有安全姿态，不让"忘了设"变成"内网 HTTP"）。
@@ -43,9 +43,22 @@ def _cookie_secure_from_env() -> bool:
     return raw not in _FALSY
 
 
+def _context_path_from_env() -> str:
+    """读 ``IIMS_CONTEXT_PATH`` 环境变量。
+
+    - 未设置 / 空 → ``""``（根路径 ``/``，保持现有行为）；
+    - 非空 → 去掉首尾斜杠后的值（如 ``"/iims"`` → ``"/iims"``）。
+    """
+    raw = os.environ.get("IIMS_CONTEXT_PATH", "").strip()
+    if not raw:
+        return ""
+    return ("/" + raw.strip("/")).rstrip("/")
+
+
 #: 模块级装配——uvicorn 直接加载。``master_key`` 在导入期加载一次，由
 #: ``core.secrets.load_key`` 内部保证 ``secret.key`` 由 ``os.open(..., 0o600)`` 创建。
 app = create_app(
     master_key=core_secrets.load_key(paths.secret_key_file()),
     cookie_secure=_cookie_secure_from_env(),
+    context_path=_context_path_from_env(),
 )
