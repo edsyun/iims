@@ -31,3 +31,9 @@ docs
 tests
 scripts
 assets
+# `.devdata/` 是本地 docker 开发用的数据目录（`.env` 的 IIMS_DATA_HOST_DIR /
+# IIMS_SECRET_HOST_DIR 指向它）：里面有 **secret.key**（所有业务密文的主密钥，丢了就永久
+# 解不开）与 iims.db（用户密码哈希、将来的 webhook / SSH 凭据密文）。
+# 今天的 Dockerfile 只 COPY 显式路径，所以它没进过镜像；但**构建上下文会把它整个发给
+# daemon**，而且哪天有人顺手加一行 `COPY . .` 就是真泄露 —— 一律排除。
+.devdata
