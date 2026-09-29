@@ -415,11 +415,11 @@ def main():
     # —— 10b) 慢 SQL TopN：表格悬浮提示 + 报告分区 ——
     assert "<h3>慢 SQL TopN</h3>" in html_text, "报告应含慢 SQL TopN 分区"
     for header in ("<th>SQL 模板</th>", "<th>库</th>", "<th>执行次数</th>",
-                   "<th>平均耗时</th>", "<th>最大耗时</th>", "<th>扫描行数</th>",
-                   "<th>返回行数</th>", "<th>首次出现</th>", "<th>最近出现</th>"):
+                   "<th>平均耗时</th>", "<th>最大耗时</th>", "<th>扫描 / 返回</th>",
+                   "<th>首次 → 最近</th>", "<th>趋势</th>"):
         assert header in html_text, f"慢 SQL 表头应含 {header}"
     assert "SELECT * FROM orders WHERE status = ?" in html_text
-    assert "2026-09-01 08:30" in html_text, "首次出现应渲染到分钟"
+    assert "09-01 08:30 → -" in html_text, "「首次 → 最近」应合并渲染且到分钟"
     tip = win._db_model.data(
         win._db_model.index(1, 6), Qt.ItemDataRole.ToolTipRole
     )
@@ -470,12 +470,11 @@ def main():
 
     doris_html = html_written.read_text(encoding="utf-8")
     # Doris 不提供的指标（平均耗时 / 返回行数）渲染为「-」，绝不能是 0
-    assert "<td>SELECT * FROM dws_orders WHERE dt = ?</td>" in doris_html
-    assert "<td>980000</td>" in doris_html
-    assert "<td>2026-09-12 08:00</td>" in doris_html
-    assert "<td>2026-09-13 09:30</td>" in doris_html
-    assert doris_html.count("<td>-</td>") >= 2, \
-        "Doris 慢 SQL 行应把不可得指标渲染为「-」"
+    assert "SELECT * FROM dws_orders WHERE dt = ?" in doris_html
+    assert "<td>980000 / -</td>" in doris_html, "扫描行数可得、返回行数不可得"
+    assert "<td>09-12 08:00 → 09-13 09:30</td>" in doris_html
+    assert "<td>-</td><td>5.2s</td>" in doris_html, \
+        "Doris 无平均耗时 → 「-」（不可得绝不用 0 冒充），其后紧邻的最大耗时是 5.2s"
     doris_row = win._db_model.find_row("新零售平台26版系统-分析库")
     assert doris_row > 0, "Doris 实例应出现在表格中"
     get_doris_metrics = win._db_model.data(win._db_model.index(doris_row, 6))

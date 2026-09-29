@@ -26,6 +26,7 @@ from .config import (
     DB_SLOW_SQL_DEFAULT_SECONDS,
     DB_SLOW_SQL_TOP_N,
 )
+from . import config, db_metrics_history
 from .db_models import DbCheck, DbInstance, SlowSqlEntry
 
 __all__ = [
@@ -61,7 +62,7 @@ def check_db_instance(
     start = time.perf_counter()
     try:
         if instance.kind == "mysql":
-            return _check_mysql(instance, start, _connect)
+            return _check_mysql(instance, start, _connect, now)
         if instance.kind == "redis":
             return _check_redis(instance, start, _connect)
         if instance.kind == "doris":
@@ -146,32 +147,46 @@ def _open_redis(instance: DbInstance, _connect):
 # ---------- MySQL ----------
 
 
-def _check_mysql(instance: DbInstance, start: float, _connect) -> DbCheck:
+def _check_mysql(
+    instance: DbInstance, start: float, _connect, now: datetime | None = None
+) -> DbCheck:
     conn = open_mysql_connection(instance, _connect)
     try:
         cur = conn.cursor()
         try:
             _fetch_rows(cur, "SELECT 1")
             metrics: dict[str, str] = {}
+            prometheus: dict[str, str] = {}
             warnings: list[str] = []
             messages: list[str] = []
             slow_entries: list[SlowSqlEntry] = []
+            # SELECT 1 成功（连接已建立）→ 存活指示器固定为 1；
+            # 连接失败时走外层异常分支，该 key 自然不出现（fail 路径不输出指标）
+            prometheus["mysql_up"] = "1"
+
             version = _fetch_scalar(cur, "SELECT VERSION()")
             if version is not None:
                 metrics["版本"] = str(version)
-            _collect_mysql_connections(cur, metrics, warnings, messages)
+            _collect_mysql_connections(cur, metrics, prometheus, warnings, messages)
             _collect_mysql_buffer_pool(cur, metrics, messages)
             _collect_mysql_uptime(cur, metrics, messages)
             _collect_capacity(cur, instance, metrics, messages)
             _collect_mysql_slow_queries(cur, metrics, warnings, messages, slow_entries)
+            _collect_mysql_slow_counter(
+                cur, instance, metrics, prometheus, messages, now=now
+            )
+            slave_failure = _collect_mysql_slave(cur, metrics, prometheus, messages)
         finally:
             cur.close()
+        if slave_failure:
+            messages.append(slave_failure)
         return DbCheck(
             instance=instance,
-            verdict="ok",
+            verdict="fail" if slave_failure else "ok",
             elapsed_ms=_elapsed_ms(start),
             version=str(version) if version is not None else None,
             metrics=metrics,
+            prometheus_metrics=prometheus,
             warnings=warnings,
             messages=messages,
             slow_queries=slow_entries,
@@ -180,7 +195,12 @@ def _check_mysql(instance: DbInstance, start: float, _connect) -> DbCheck:
         conn.close()
 
 
-def _collect_mysql_connections(cur, metrics, warnings, messages) -> None:
+def _collect_mysql_connections(cur, metrics, prometheus, warnings, messages) -> None:
+    """采集连接数：一次查询同时产出「连接数使用率」聚合与两个原子指标。
+
+    Threads_connected 与 max_connections 只查这一次——聚合值与原子值同源，
+    既省往返，也不会出现「同一实例同一轮里两个数对不上」。
+    """
     def gather():
         threads = _show_number(cur, "SHOW GLOBAL STATUS LIKE 'Threads_connected'")
         maximum = _show_number(cur, "SHOW GLOBAL VARIABLES LIKE 'max_connections'")
@@ -190,6 +210,10 @@ def _collect_mysql_connections(cur, metrics, warnings, messages) -> None:
     if not result:
         return
     threads, maximum = result
+    if threads is not None:
+        prometheus["mysql_global_status_threads_connected"] = str(threads)
+    if maximum:
+        prometheus["mysql_global_variables_max_connections"] = str(maximum)
     if threads is None or not maximum:
         return
     ratio = threads / maximum
@@ -227,6 +251,58 @@ def _collect_mysql_uptime(cur, metrics, messages) -> None:
     if uptime is None:
         return
     metrics["运行时长"] = _format_duration(uptime)
+
+
+def _collect_mysql_slave(
+    cur, metrics: dict[str, str], prometheus: dict[str, str], messages: list[str]
+) -> str | None:
+    """采集主从复制三项；返回「应使 verdict=fail 的中文原因」，无问题返回 None。
+
+    判定（对齐设计 §5.2）：IO 与 SQL 线程都必须为 'Yes'；两者都 Yes 却拿不到延迟
+    （NULL）同样视为异常。未配置复制（空结果集）不是故障——不输出任何主从指标，
+    只在 messages 记一句说明（与 Doris「审计日志未开启」的降级写法一致），
+    不影响 verdict。
+    """
+    rows = _guard(messages, "主从状态", lambda: _fetch_rows(cur, "SHOW SLAVE STATUS"))
+    if rows is None:
+        return None
+    if not rows:
+        messages.append("未配置主从复制")
+        return None
+    if len(rows) > 1:
+        # 多源复制会返回多行；本次只检查第一个通道（已知限制，见设计 §12）
+        messages.append(f"存在 {len(rows)} 个复制通道，仅检查第一个")
+    positions = _column_positions(cur)
+    row = rows[0]
+    io_state = _slave_state(row, positions, "Slave_IO_Running")
+    sql_state = _slave_state(row, positions, "Slave_SQL_Running")
+    lag_raw = _slave_state(row, positions, "Seconds_Behind_Master")
+    io_text = str(io_state).strip() if io_state is not None else ""
+    sql_text = str(sql_state).strip() if sql_state is not None else ""
+    lag = _to_int(lag_raw)
+
+    metrics["主从IO线程"] = io_text or "-"
+    metrics["主从SQL线程"] = sql_text or "-"
+    # 延迟为 0（完全同步）是最常见的健康值；`_format_seconds(0)` 会渲染成 "0us"
+    # （它是为亚秒级慢 SQL 设计的），用在延迟上语义误导，故 0 显式写成 "0s"
+    if lag is None:
+        metrics["主从延迟"] = "-"
+    elif lag <= 0:
+        metrics["主从延迟"] = "0s"
+    else:
+        metrics["主从延迟"] = _format_seconds(lag)
+    prometheus["mysql_slave_status_slave_io_running"] = "1" if io_text == "Yes" else "0"
+    prometheus["mysql_slave_status_slave_sql_running"] = "1" if sql_text == "Yes" else "0"
+    if lag is not None:
+        prometheus["mysql_slave_status_seconds_behind_master"] = str(lag)
+
+    if io_text != "Yes":
+        return f"主从 IO 线程未运行（{io_text or '未知'}）"
+    if sql_text != "Yes":
+        return f"主从 SQL 线程未运行（{sql_text or '未知'}）"
+    if lag is None:
+        return "主从延迟不可读（疑似配置异常）"
+    return None
 
 
 def _collect_capacity(cur, instance: DbInstance, metrics, messages) -> None:
@@ -331,6 +407,49 @@ def _collect_mysql_slow_queries(
         extra = f"，单次最多扫描 {worst.rows_examined} 行"
     warnings.append(f"存在 {count} 条慢 SQL，最慢 {worst_text}{extra}{detail}")
     slow_entries.extend(entries)
+
+
+def _collect_mysql_slow_counter(
+    cur, instance: DbInstance, metrics, prometheus, messages, *, now: datetime | None = None
+) -> None:
+    """采集 `Slow_queries` 累计计数器，并与 JSONL 基线差分出「近 5 分钟增量」。
+
+    口径（见设计 §6）：`Slow_queries` 是自实例启动以来的累计值（counter），单轮只能看到
+    总数。本函数先读快照基线、再追加本轮取值，供下一轮差分；**先读后写**是关键，
+    顺序反了本轮会自己当自己的基线。
+
+    增量不可得的情形一律只跳过「增量」这一项，累计值与 verdict 都不受影响
+    （AGENTS.md §4 单向降级）：无基线 / 实例重启导致计数回落 / 快照读写失败。
+    """
+    current = _guard(
+        messages,
+        "慢查询计数",
+        lambda: _show_number(cur, "SHOW GLOBAL STATUS LIKE 'Slow_queries'"),
+    )
+    if current is None:
+        return
+    metrics["慢查询计数"] = str(current)
+    prometheus["mysql_global_status_slow_queries"] = str(current)
+
+    now_ts = (now or datetime.now()).timestamp()
+    path = config.db_metrics_history_path()
+    instance_name = str(instance.name)
+    # 读基线：找不到/损坏/文件不存在都由 read_baseline 内部吞掉并返回 None
+    baseline = db_metrics_history.read_baseline(
+        path,
+        instance_name,
+        now_ts=now_ts,
+        lookback_seconds=config.DB_METRICS_LOOKBACK_SECONDS,
+        tail_lines=config.DB_METRICS_HISTORY_TAIL_LINES,
+    )
+    if baseline is not None and current > baseline:
+        delta = current - baseline
+        metrics["慢查询5分钟增量"] = f"+{delta}"
+        prometheus["mysql_global_status_slow_queries:rate5m"] = str(delta)
+    try:
+        db_metrics_history.append_snapshot(path, instance_name, current, now_ts=now_ts)
+    except OSError as exc:
+        messages.append(f"指标快照落盘失败：{exc}")
 
 
 def _slow_sql_entry(row) -> SlowSqlEntry | None:
@@ -807,6 +926,37 @@ def row_field(row, name: str):
             if str(key).strip().lower() == target:
                 return value
     return None
+
+
+def _column_positions(cur) -> dict[str, int]:
+    """从 cursor.description 建立「列名小写 → 下标」映射。
+
+    仅 `SHOW SLAVE STATUS` 这类**必须按列名取值**的查询需要它：默认 cursor 返回元组，
+    `row_field` 只认字典行、取不到值；拿到 description 里的下标后交给 `cell()`
+    （名优先、非字典行回退下标）。
+
+    description 缺失（部分假驱动 / 未执行过语句）时返回空 dict——元组行于是取不到值，
+    降级为 None，不会误取某一列。
+    """
+    positions: dict[str, int] = {}
+    for index, column in enumerate(getattr(cur, "description", None) or []):
+        try:
+            name = str(column[0]).strip().lower()
+        except (TypeError, IndexError):
+            continue
+        if name:
+            positions[name] = index
+    return positions
+
+
+def _slave_state(row, positions: dict[str, int], name: str):
+    """按列名取 SHOW SLAVE STATUS 的一列；取不到返回 None。
+
+    用「越界哨兵」串起 `cell()` 的既有语义：description 里没有该列时传 `len(row)`
+    作为下标，`row[len(row)]` 必然 IndexError 被 `cell` 吞掉返回 None——
+    避免退化成 `row[-1]`（那会静默取到最后一列，即把别列的值当成本列的值）。
+    """
+    return cell(row, positions.get(name.strip().lower(), len(row)), name)
 
 
 def cell(row, index: int, name: str):

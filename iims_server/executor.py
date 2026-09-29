@@ -682,6 +682,9 @@ def _result_row(part_kind: str, check, index: int) -> dict:
             "instance": _db_instance_detail(item),
             "version": check.version,
             "metrics": dict(check.metrics or {}),
+            "prometheus_metrics": dict(
+                getattr(check, "prometheus_metrics", None) or {}
+            ),
             "warnings": list(check.warnings or []),
             "messages": list(check.messages or []),
             "slow_queries": [asdict(entry) for entry in (check.slow_queries or [])],
@@ -872,6 +875,7 @@ def _db_report_from_rows(run: sqlite3.Row, rows: list[sqlite3.Row]):
                 elapsed_ms=row["elapsed_ms"],
                 version=detail.get("version"),
                 metrics=dict(detail.get("metrics") or {}),
+                prometheus_metrics=dict(detail.get("prometheus_metrics") or {}),
                 warnings=list(detail.get("warnings") or []),
                 messages=list(detail.get("messages") or []),
                 slow_queries=[

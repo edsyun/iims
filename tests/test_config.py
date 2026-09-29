@@ -455,3 +455,20 @@ def test_iims_core_does_not_reexport_path_constants(name):
         f"绑定 `iims.core.config` 对它无效（看似现值、实为旧值）。"
         f"请改用 `iims.core.config.{name}`。"
     )
+
+
+def test_db_metrics_history_path_follows_project(tmp_path, monkeypatch):
+    """快照路径按 DATA_DIR 与 ACTIVE_PROJECT 的现值计算（不是模块常量）。"""
+    from iims.core import config
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    config.set_active_project(None)
+    try:
+        assert config.db_metrics_history_path() == tmp_path / "db_metrics_history.jsonl"
+        config.set_active_project("demo")
+        assert (
+            config.db_metrics_history_path()
+            == tmp_path / "projects" / "demo" / "db_metrics_history.jsonl"
+        )
+    finally:
+        config.set_active_project(None)

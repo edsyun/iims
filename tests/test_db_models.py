@@ -200,3 +200,24 @@ def test_db_report_empty_defaults():
     assert report.total() == 0
     assert report.finished_at is None
     assert report.stopped is False
+
+
+def test_dbcheck_prometheus_metrics_default_is_empty():
+    check = DbCheck(instance=_instance(), verdict="ok")
+    assert check.prometheus_metrics == {}
+
+
+def test_dbcheck_prometheus_metrics_instances_are_isolated():
+    first = DbCheck(instance=_instance(), verdict="ok")
+    first.prometheus_metrics["mysql_up"] = "1"
+    assert DbCheck(instance=_instance(), verdict="ok").prometheus_metrics == {}
+
+
+def test_dbcheck_prometheus_metrics_does_not_affect_verdict():
+    check = DbCheck(
+        instance=_instance(),
+        verdict="ok",
+        prometheus_metrics={"mysql_up": "1"},
+    )
+    assert check.is_ok()
+    assert not check.has_warning()
