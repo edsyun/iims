@@ -38,3 +38,5 @@ docs/ui/screenshots/*.png
 # 里面有 **secret.key** 与 iims.db：一旦入库就等于把加密密钥交了（AGENTS.md §7 明令禁止）。
 # 服务器上不用这条——那边挂的是 /mnt/disk1/... 的绝对路径。
 /.devdata/
+/.claude/
+/.trae/
