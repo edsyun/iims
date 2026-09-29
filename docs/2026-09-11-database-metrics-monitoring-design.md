@@ -168,6 +168,30 @@ def check_db_instance(
 | 运行时长 | `Uptime` | 格式化为可读时长 |
 | 数据容量 | `information_schema.TABLES` 汇总 `DATA_LENGTH + INDEX_LENGTH` | 指定 `database` 时仅统计该库；未指定时汇总当前可见库 |
 | 缓冲池占用 | `Innodb_buffer_pool_pages_data` / `Innodb_buffer_pool_pages_total` | 实例**内部**内存占用率（MySQL 侧唯一可得的内存指标），非主机内存 |
+| 存活 | `SELECT 1` 成功即 1（`prometheus_metrics["mysql_up"]`） | 连接失败时不输出该 key |
+| 主从 IO 线程 | `SHOW SLAVE STATUS` → `Slave_IO_Running` | 非 `Yes` → `fail`；未配置复制则不输出 |
+| 主从 SQL 线程 | 同上 → `Slave_SQL_Running` | 非 `Yes` → `fail`；未配置复制则不输出 |
+| 主从延迟 | 同上 → `Seconds_Behind_Master` | 原值展示（本次不设阈值）；`NULL` 且两线程均 `Yes` → `fail` |
+| 连接数（原子） | `SHOW GLOBAL STATUS` → `Threads_connected` | 与「连接数使用率」同源一次查询 |
+| 最大连接数（原子） | `SHOW GLOBAL VARIABLES` → `max_connections` | 同上 |
+| 慢查询计数 | `SHOW GLOBAL STATUS` → `Slow_queries`（自启动累计值） | 与上面的「慢 SQL」来源不同：这是计数器，不是 digest 明细 |
+| 慢查询近 5 分钟增量 | 本轮计数 − 快照基线（见下方「跨轮差分快照」） | 无基线/计数回落则不输出 |
+
+**跨轮差分快照（仅 MySQL 慢查询增量使用）**
+
+`Slow_queries` 是自实例启动以来的累计计数器，单轮快照只能看到总数、看不出增长，
+因此「近 5 分钟增量」需要跨轮差分：
+
+- 存储：`DATA_DIR[/projects/<slug>]/db_metrics_history.jsonl`，一行一条
+  `{"ts": <unix 秒>, "instance": "<实例名>", "slow_queries": <累计值>}`；
+  路径由 `config.db_metrics_history_path()` 按**现值**计算（项目感知，非模块常量）；
+- 读写顺序：**先读基线、再追加本轮值**（顺序反了本轮会自己当自己的基线，增量恒为 0）；
+- 基线选取：从文件末尾向前扫最多 `DB_METRICS_HISTORY_TAIL_LINES`（200）行，取同实例且
+  `ts >= now - DB_METRICS_LOOKBACK_SECONDS`（300s）的**最末**一条；
+- 降级：无基线 / 计数回落（实例重启）/ 文件损坏 / 落盘失败，一律**只跳过增量**这一项，
+  不影响 verdict（AGENTS.md §4 单向降级）；落盘失败额外记一条 messages 便于排查。
+
+> 该文件随项目隔离（`scoped_root`），**不是**阈值配置——不要写进 §7.2 的阈值常量表。
 
 ### 6.2 Redis
 
@@ -230,6 +254,11 @@ Doris 通过 MySQL 协议访问（FE 查询端口默认 9030），因此复用 `
 格式化的短字符串（如「42/100（42%）」）。`warnings` 中的容量预警为人类可读中文
 句子（如「连接数使用率已达 85%，接近上限」），用于在报告/表格中以黄色标注，但
 **不改变 `verdict`**（容量预警仍算 `ok`）。
+
+> **双轨命名**：`DbCheck.metrics` 的键一律是中文展示名（报告/UI 直接拼接展示）；
+> 需要 Prometheus 风格英文名的指标另存于 `DbCheck.prometheus_metrics`
+> （仅落库/另存，不参与展示、不影响 verdict）。名字以官方 exporter 为准——
+> `max_connections` 属 `SHOW GLOBAL VARIABLES`，故为 `mysql_global_variables_max_connections`。
 
 ## 7. 配置持久化与阈值常量
 
