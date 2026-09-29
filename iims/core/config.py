@@ -40,6 +40,9 @@ __all__ = [
     "DB_CONN_WARN_RATIO",
     "DB_MEM_WARN_RATIO",
     "DB_BE_ALIVE_WARN_RATIO",
+    "db_metrics_history_path",
+    "DB_METRICS_LOOKBACK_SECONDS",
+    "DB_METRICS_HISTORY_TAIL_LINES",
     "DB_SLOW_SQL_DEFAULT_SECONDS",
     "DB_SLOW_SQL_TOP_N",
     "DB_DORIS_SLOW_SQL_LOOKBACK_DAYS",
@@ -138,6 +141,22 @@ DB_SLOW_SQL_TOP_N = 10              # 单实例最多采集的慢 SQL 明细条�
 DB_DORIS_SLOW_SQL_LOOKBACK_DAYS = 7   # 查询 __internal_schema.audit_log 的回看天数
 DB_DORIS_SLOW_SQL_TOP_N = 10          # Doris 单实例最多采集的慢 SQL 明细条数
 DB_DEFAULT_PORTS: dict[str, int] = {"mysql": 3306, "redis": 6379, "doris": 9030}
+
+
+def db_metrics_history_path() -> Path:
+    """当前项目的指标快照文件（JSONL）；未设项目时退回 DATA_DIR。
+
+    必须是**函数**而非模块常量：`ACTIVE_PROJECT` 是运行期可变全局，模块级常量在导入时
+    就求值了，做不到"切项目即换文件"。同理按 `DATA_DIR` 的现值现算，便于测试 monkeypatch
+    重定向（与 `_targets_path()` 同一套路）。
+    """
+    return active_root() / "db_metrics_history.jsonl"
+
+
+# 「慢查询5分钟增量」的回看窗口；读基线时从文件末尾向前扫描的行数上限
+# （200 行 ≈ 16 小时容量，见设计 §6.2）
+DB_METRICS_LOOKBACK_SECONDS = 300
+DB_METRICS_HISTORY_TAIL_LINES = 200
 
 #: 分享配置默认值：feishu_webhook 为空表示尚未配置飞书机器人
 DEFAULT_SHARE_CONFIG: dict[str, str] = {"feishu_webhook": ""}
