@@ -498,18 +498,26 @@ def _write_report(
 
 
 def _trend_history_for_run(
-    slug: str, conn: sqlite3.Connection, *, exclude_run_id: int | None = None,
+    slug: str, conn: sqlite3.Connection, *,
+    exclude_run_id: int | None = None, before: str | None = None,
 ) -> list[dict]:
     """本项目最近 10 次**已完成**轮次的统计摘要（供报告的趋势对比区）。
 
-    `exclude_run_id` 用于**重建**路径：重建时该轮已是终态、会被 `recent_completed_runs`
-    查出来，不排除就会"自己跟自己比"→ 永远显示"无变化"。
+    两个过滤都是承重的：
+    - `exclude_run_id`：**重建**路径上该轮已是终态、会被查出来，不排除就"自己跟自己比"
+      → 永远显示「无变化」；
+    - `before`：重建**旧**轮次时，历史里可能混进比它更新的轮次，与「与最近一次巡检」
+      的标题矛盾；按 `started_at` 上界切掉（ISO 文本同格式，字典序即时间序）。
     """
     history = runs_dao.recent_completed_runs(
         internal_scope(), slug, limit=10, conn=conn,
     )
     if exclude_run_id is not None:
         history = [h for h in history if h.get("id") != exclude_run_id]
+    if before is not None:
+        # 缺 `started_at` 的条目一律丢弃：拿不到时间就无法判断它是否早于本轮
+        # （宁可少一条历史，也不能让"未来的轮次"混进来当"上一次"）。
+        history = [h for h in history if h.get("started_at") and h["started_at"] <= before]
     return history
 
 
@@ -800,9 +808,11 @@ def read_run_report(
         project_name=project_name,
         hosts=hosts,
         slow_sql_trend=slow_sql_trend,
-        # 重建的这一轮**已是终态**、会被查出来，必须排除，否则"自己跟自己比"→ 永远"无变化"。
+        # 重建的这一轮**已是终态**、会被查出来，必须排除，否则"自己跟自己比"→ 永远"无变化"；
+        # 同时按 `started_at` 切掉比它更新的轮次——否则「与最近一次巡检」会比到"未来"。
         trend_history=_trend_history_for_run(
             run["project_slug"], conn, exclude_run_id=run_id,
+            before=run["started_at"],
         ),
     )
 

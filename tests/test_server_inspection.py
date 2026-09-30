@@ -1397,6 +1397,59 @@ def test_trend_history_excludes_current_run_on_rebuild(server_conn, server_proje
     assert [h["id"] for h in rebuild] == [first]
 
 
+def test_trend_history_before_drops_runs_newer_than_the_rebuilt_one(
+    server_conn, server_project,
+):
+    """重建**旧**轮次时，比它更新的轮次不许进历史。
+
+    不切 `before` 的话，「与最近一次巡检」标题下的对比对象会是一个**未来**的轮次
+    （重建路径上 `exclude_run_id` 只排得掉自己，排不掉排在后面的轮次）。
+    """
+    early = _seed_completed_run(
+        server_conn, server_project.slug, started_at="2026-09-17T10:00:00+08:00",
+    )
+    rebuilt = _seed_completed_run(
+        server_conn, server_project.slug, started_at="2026-09-18T10:00:00+08:00",
+    )
+    newer = _seed_completed_run(
+        server_conn, server_project.slug, started_at="2026-09-19T10:00:00+08:00",
+    )
+
+    # 缺 `before` = 要修的旧行为：更新的那一轮混了进来
+    without_before = executor._trend_history_for_run(
+        server_project.slug, server_conn, exclude_run_id=rebuilt,
+    )
+    assert [h["id"] for h in without_before] == [newer, early]
+
+    # 带上 `before`：只剩比本轮早的那一条（自己与更新的一起被切掉）
+    history = executor._trend_history_for_run(
+        server_project.slug, server_conn, exclude_run_id=rebuilt,
+        before="2026-09-18T10:00:00+08:00",
+    )
+    assert [h["id"] for h in history] == [early]
+
+
+def test_trend_history_before_skips_entries_without_started_at(
+    server_conn, server_project, monkeypatch,
+):
+    """拿不到 `started_at` 的条目一律丢弃（判断不了先后，不能当"上一次"）。"""
+    _seed_completed_run(
+        server_conn, server_project.slug, started_at="2026-09-17T10:00:00+08:00",
+    )
+    real = runs_dao.recent_completed_runs
+
+    def _with_broken_row(scope, slug, *, limit, conn):
+        rows = real(scope, slug, limit=limit, conn=conn)
+        return [{"id": 999, "started_at": None}, *rows]
+
+    monkeypatch.setattr(runs_dao, "recent_completed_runs", _with_broken_row)
+    history = executor._trend_history_for_run(
+        server_project.slug, server_conn, before="2026-09-18T10:00:00+08:00",
+    )
+    assert 999 not in [h["id"] for h in history]
+    assert len(history) == 1
+
+
 def test_trend_history_ignores_running_and_skipped(server_conn, server_project):
     """未完成的轮次不是"上一次巡检"，不许进历史（否则对比对象是个半成品）。"""
     done = _seed_completed_run(server_conn, server_project.slug)
