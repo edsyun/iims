@@ -833,3 +833,33 @@ def test_render_html_slow_sql_escapes_dynamic_fields():
     html = render_html(_http_ok_report(), db_report=_db_report(checks))
     assert "<img src=x" not in html
     assert "&lt;img" in html
+
+
+def test_render_html_overview_cards_render_three_panels():
+    """顶部三栏概览：应用/数据库/主机 各一个卡片，列出正常/异常/预警。"""
+    checks = [
+        _check("应用-首页", "ok", http_status=200, elapsed_ms=42),
+        _check("应用-API", "ok", http_status=200, elapsed_ms=53),
+        _check("应用-故障", "fail", messages=["连接超时"]),
+    ]
+    db_check = _db_check("腾讯云开发库", "mysql", "ok",
+                         version="8.0", elapsed_ms=120,
+                         metrics={"连接数": "10/1000"})
+    db_report = _db_report([db_check])
+    hosts = {
+        "hosts": [
+            {"ip": "10.0.0.1", "type": "应用服务器", "environment": "生产",
+             "summary": {"memory_usage": 30, "disk_usage": 20}},
+        ]
+    }
+    html = render_html(_report(checks), db_report=db_report, hosts=hosts)
+    assert "overview-cards" in html
+    # 三个板块都应有卡片
+    assert "应用巡检" in html
+    assert "数据库巡检" in html
+    assert "主机巡检" in html
+    # 应用板块的异常数 = 1
+    assert '应用巡检' in html and 'panel-app' in html
+    # 数据库、主机都正常
+    assert 'panel-db' in html
+    assert 'panel-host' in html

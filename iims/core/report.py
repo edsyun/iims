@@ -272,6 +272,29 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
 .slow-tier-fine   { color: #2f8f8f; }
 details.slow-sql { margin: 0; }
 details.slow-sql > summary { cursor: pointer; color: #46505c; font-size: 13px; }
+
+/* —— 顶部三栏概览卡片 —— */
+.overview-cards { width: 100%; border-collapse: collapse; margin: 20px 0 6px; }
+.overview-cards td.overview-td { width: 33.33%; padding: 0 6px; vertical-align: top; }
+.overview-card {
+  border: 1px solid #e4dfd4; border-radius: 8px;
+  background: #faf8f3; padding: 18px 20px;
+}
+.overview-card.panel-ok { border-top-color: #1f7a4d; }
+.overview-card.panel-warn { border-top-color: #a8761b; }
+.overview-card.panel-fail { border-top-color: #b4232a; background: #fcf0ef; }
+.overview-name { font-size: 13px; font-weight: 600; letter-spacing: 1px; color: #8b939c; margin-bottom: 10px; }
+.overview-num { font-size: 32px; font-weight: 700; line-height: 1.15; font-family: "SF Mono", Menlo, Consolas, monospace; }
+.overview-num.ok { color: #1f7a4d; }
+.overview-num.fail { color: #b4232a; }
+.overview-num.warn { color: #a8761b; }
+.overview-label { margin-top: 2px; font-size: 12px; letter-spacing: 1px; color: #8b939c; }
+@media (max-width: 720px) {
+  .overview-cards, .overview-cards tr, .overview-cards td.overview-td {
+    display: block; width: 100%;
+  }
+  .overview-cards td.overview-td { margin-bottom: 12px; }
+}
 """.strip()
 
 
@@ -767,6 +790,102 @@ def _slow_sql_rest_block(rows) -> str:
     )
 
 
+#: 顶部三栏概览卡片各板块的"有异常"判定函数（与 `verdict_class` 同款口径）。
+_OVERVIEW_PANELS = (
+    ("panel-app", "应用巡检"),
+    ("panel-db", "数据库巡检"),
+    ("panel-host", "主机巡检"),
+)
+
+
+def _overview_panel_state(report_section, db_section, host_section) -> dict:
+    """统计三个板块各自的 ok/fail/warn 数。
+
+    Args:
+        report_section: InspectionReport 或 None
+        db_section: DbInspectionReport 或 None
+        host_section: 主机字典（含 'hosts'）或 None
+
+    Returns:
+        {板块名: {"ok": N, "fail": N, "warn": N}, ...}
+
+    只有「实际有数据」的板块才会进入概览——``db_section`` 没采集到任何实例、
+    ``host_section`` 里没有主机，都不出卡片（与「不渲染数据库分区」的口径一致）。
+    """
+    states = {}
+    if report_section is not None and report_section.checks:
+        states["应用巡检"] = {
+            "ok": report_section.ok_count(),
+            "fail": report_section.fail_count(),
+            "warn": report_section.warn_count(),
+        }
+    if db_section is not None and db_section.checks:
+        states["数据库巡检"] = {
+            "ok": db_section.ok_count(),
+            "fail": db_section.fail_count(),
+            "warn": db_section.warn_count(),
+        }
+    if host_section is not None:
+        rows = host_section.get("hosts") or []
+        if rows:
+            ok, fail, warn = 0, 0, 0
+            for host in rows:
+                kind = host_verdict(host.get("summary")).kind
+                if kind == KIND_UNKNOWN:
+                    fail += 1
+                elif kind in (KIND_WATCH, KIND_BAD):
+                    warn += 1
+                else:
+                    ok += 1
+            states["主机巡检"] = {"ok": ok, "fail": fail, "warn": warn}
+    return states
+
+
+def _overview_card(panel_key: str, name: str, stats: dict) -> str:
+    """单个板块的概览卡片 HTML。
+
+    配色按"最重的结论"决定：fail → 红色顶边；warn → 黄色；否则绿色。
+    ``panel_key`` 是该板块的语义类（``panel-app`` / ``panel-db`` / ``panel-host``），
+    供外层 CSS 钩子和断言使用。
+    """
+    ok, fail, warn = stats["ok"], stats["fail"], stats["warn"]
+    if fail:
+        accent = "#b4232a"
+        severity_cls = "panel-fail"
+    elif warn:
+        accent = "#a8761b"
+        severity_cls = "panel-warn"
+    else:
+        accent = "#1f7a4d"
+        severity_cls = "panel-ok"
+    return (
+        f'<td class="overview-td">'
+        f'<div class="overview-card {panel_key} {severity_cls}" '
+        f'style="border-top: 3px solid {accent};">'
+        f'<div class="overview-name">{escape(name)}</div>'
+        f'<div class="overview-num ok">{ok}</div>'
+        f'<div class="overview-label">正常</div>'
+        + (f'<div class="overview-num fail">{fail}</div>'
+           f'<div class="overview-label">异常</div>' if fail else "")
+        + (f'<div class="overview-num warn">{warn}</div>'
+           f'<div class="overview-label">预警</div>' if warn else "")
+        + "</div></td>"
+    )
+
+
+def _render_overview_cards(report, db_report, hosts) -> str:
+    """顶部三栏概览卡片：应用/数据库/主机。"""
+    states = _overview_panel_state(report, db_report, hosts)
+    if not states:
+        return ""
+    cells = "".join(
+        _overview_card(panel_key, name, states[name])
+        for panel_key, name in _OVERVIEW_PANELS
+        if name in states
+    )
+    return f'<table class="overview-cards"><tr>{cells}</tr></table>'
+
+
 def render_html(
     report: InspectionReport,
     db_report: DbInspectionReport | None = None,
@@ -863,6 +982,11 @@ def render_html(
             "<td class=\"v\">已手动停止（仅完成部分目标）</td></tr>"
         )
     parts.append("</tbody></table>")
+
+    # —— 顶部三栏概览卡片 ——
+    overview_html = _render_overview_cards(report, db_report, hosts)
+    if overview_html:
+        parts.append(overview_html)
 
     # —— 汇总卡片 ——
     parts.append('<table class="stats"><tr>')
