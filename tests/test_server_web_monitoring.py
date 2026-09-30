@@ -2900,6 +2900,46 @@ def test_agent_token_actions_are_audited_without_the_secret(
     assert "iims_agent_" not in (row["detail_json"] or "")  # 审计里绝不放令牌明文
 
 
+def test_agent_token_card_offers_copy_button_only_on_first_render(
+    server_client, server_admin, world, login
+):
+    """生成令牌的当场响应里**有**复制按钮（明文只此一次），下一次 GET 详情页**没有**
+    ——结构事实与明文同寿命（免得按钮成了"再点一次拿回明文"的口子）。
+
+    命令本身仍以原貌出现在 `<pre>` 里供手动框选；按钮只省一次框选。
+    """
+    import re
+
+    _login(server_client, login)
+    slug = world["slug"]
+    response = server_client.post(
+        f"/projects/{slug}/monitoring/hosts/{_IP}/agent-token",
+        data={"action": "generate", "csrf_token": _csrf(server_client, slug)},
+    )
+    assert response.status_code == 200
+    # 复制按钮存在
+    assert "copy-btn" in response.text
+    assert "data-copy=" in response.text
+    # data-copy 属性里包含完整命令（这是给 JS 用的源数据；密码 `display:none` 那种做法不靠谱）
+    m = re.search(r'data-copy="([^"]+)"', response.text)
+    assert m, "复制按钮缺少 data-copy 属性"
+    copied = m.group(1)
+    assert "/api/agent/install.sh" in copied
+    assert "| sudo sh" in copied
+    # 命令本身在 <pre> 里仍以原貌出现一次（不是只在 data-copy 里），用户能框选
+    assert "<pre class=\"mono\">" in response.text
+    # 命令里含的换行/转义与原貌一致：data-copy 里的字符应能在页面文本里找到（HTML 转义后）
+    assert copied.replace("&amp;", "&").replace("&quot;", '"').replace("&lt;", "<").replace("&gt;", ">") \
+        in response.text.replace("&amp;", "&").replace("&quot;", '"').replace("&lt;", "<").replace("&gt;", ">")
+
+    # GET 详情页：明文已不可见，复制按钮与 data-copy 也跟着没
+    again = server_client.get(f"/projects/{slug}/monitoring/hosts/{_IP}")
+    assert "copy-btn" not in again.text
+    assert "data-copy=" not in again.text
+    # 但"已生成"的状态标签还在
+    assert "已生成" in again.text
+
+
 # ---------- Task 13：采集页「待上报」与项目页摘要 ----------
 
 

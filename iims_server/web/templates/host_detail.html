@@ -126,7 +126,13 @@
   {% if agent_command %}
   <div class="alert warn">
     <p><strong>请立刻复制这行命令到主机上执行</strong>（刷新后不再显示；忘了就点「重新生成」）：</p>
-    <pre class="mono">{{ agent_command }}</pre>
+    {# 命令含 URL + 几十字符的 agent token，长度 100+；下面的 `.command-block` 走 `overflow-wrap:anywhere`
+       让长串在词内任意位置断行（不让 <pre> 撑出 .alert / .card）；复制按钮在右侧，
+       文案靠 `data-copy` 拿原文，避免 HTML 转义再还原的坑。 #}
+    <div class="command-block">
+      <button type="button" class="btn sm copy-btn" data-copy="{{ agent_command }}">复制命令</button>
+      <pre class="mono">{{ agent_command }}</pre>
+    </div>
   </div>
   {% endif %}
 
@@ -265,5 +271,62 @@
   <p class="muted">这个时间窗口内没有采集记录。</p>
   {% endif %}
 </section>
+{% endif %}
+
+{# 「复制命令」按钮：agent_token 卡片的明文命令只在这一个响应里出现一次，给用户一个比
+   手动框选省事的入口。优先 `navigator.clipboard`，HTTPS / 主流浏览器全支持；非安全上下文
+   （如裸 HTTP 部署）或老浏览器回退到临时 textarea + execCommand；两者都失败则按钮文案
+   短暂变"复制失败"，**绝不动 DOM 外的明文**（命令仍以原貌显示在 <pre> 里可手动框选）。
+   这里的 JS **不会**进预览 iframe —— iframe 沙箱不带 `allow-scripts`（AGENTS.md §3），预览时
+   按钮就是普通按钮，不影响"复制命令"这个文字的可读性。 #}
+{% if agent_command %}
+<script>
+(function () {
+  function fallbackCopy(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "absolute";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  }
+  function flash(btn, label) {
+    var prev = btn.dataset.label || btn.textContent;
+    btn.dataset.label = prev;
+    btn.textContent = label;
+    btn.disabled = true;
+    setTimeout(function () {
+      btn.textContent = prev;
+      btn.disabled = false;
+    }, 1600);
+  }
+  function copyText(btn, text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(
+        function () { flash(btn, "✓ 已复制"); },
+        function () {
+          if (fallbackCopy(text)) flash(btn, "✓ 已复制");
+          else flash(btn, "复制失败");
+        }
+      );
+      return;
+    }
+    if (fallbackCopy(text)) flash(btn, "✓ 已复制");
+    else flash(btn, "复制失败");
+  }
+  document.querySelectorAll(".copy-btn[data-copy]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var text = btn.getAttribute("data-copy") || "";
+      if (!text) { flash(btn, "复制失败"); return; }
+      copyText(btn, text);
+    });
+  });
+})();
+</script>
 {% endif %}
 {% endblock %}
