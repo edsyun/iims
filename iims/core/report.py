@@ -320,6 +320,31 @@ details.slow-sql > summary { cursor: pointer; color: #46505c; font-size: 13px; }
 .trend-list li { margin: 4px 0; font-size: 13.5px; color: #3a444f; }
 .trend-change { color: #b4232a; }
 .trend-no-change { font-size: 13.5px; color: #4b7d5f; }
+
+/* —— details/summary 样式（C） —— */
+.panel-summary {
+  cursor: pointer;
+  padding: 10px 14px;
+  margin: 24px 8px 8px;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: .5px;
+  color: #1b2430;
+  background: #faf8f3;
+  border: 1px solid #e4dfd4;
+  border-radius: 8px;
+  list-style: none;
+}
+.panel-summary::-webkit-details-marker { display: none; }
+details[open] > .panel-summary {
+  background: #f0f8f3;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+@media print {
+  details { display: block; }
+  details[open] > .panel-summary { background: transparent; }
+}
 """.strip()
 
 
@@ -584,7 +609,7 @@ def _host_section(hosts: dict) -> list[str]:
     数据形状见 ``iims_server/executor.collect_hosts_for_report``：主机是**已启用的全量**
     （停用主机不纳入巡检范围），没采到指标的台照实显示"未采集"。
     """
-    parts: list[str] = ["<h2>主机巡检</h2>"]
+    parts: list[str] = []
     rows = list(hosts.get("hosts") or [])
     note = (hosts.get("note") or "").strip()
     if note:
@@ -1044,6 +1069,46 @@ def _render_trend_section(trend_data: dict) -> str:
     return f'<div class="trend-section"><h3 class="trend-title">趋势对比（与最近一次巡检）</h3>{body}</div>'
 
 
+def _panel_should_open(panel_states: dict, panel_name: str) -> bool:
+    """某个板块是否有异常或预警——是则 details 自动展开。"""
+    s = panel_states.get(panel_name, {})
+    return bool(s.get("fail", 0)) or bool(s.get("warn", 0))
+
+
+def _panel_summary_badge(panel_states: dict, panel_name: str) -> str:
+    """板块的 summary 标识：返回显示文字（含图标）。
+
+    例如：'🔴 应用巡检详情 2 项异常' 或 '✅ 主机巡检详情'
+    """
+    s = panel_states.get(panel_name, {"ok": 0, "fail": 0, "warn": 0})
+    if s.get("fail", 0):
+        icon = "🔴"
+        desc = f" {s['fail']} 项异常"
+    elif s.get("warn", 0):
+        icon = "🟡"
+        desc = f" {s['warn']} 项预警"
+    else:
+        icon = "✅"
+        desc = ""
+    return f"{icon} {panel_name}详情{desc}"
+
+
+def _wrap_details(title: str, open_attr: bool, body_html: str) -> str:
+    """把板块内容包成 <details> 标签。
+
+    Args:
+        title: summary 显示文字（含图标）
+        open_attr: True 时加 open 属性
+        body_html: 板块 HTML 内容
+    """
+    open_attr_str = " open" if open_attr else ""
+    return (
+        f'<details{open_attr_str}>'
+        f'<summary class="panel-summary">{escape(title)}</summary>'
+        f"{body_html}</details>"
+    )
+
+
 def render_html(
     report: InspectionReport,
     db_report: DbInspectionReport | None = None,
@@ -1215,18 +1280,21 @@ def render_html(
     else:
         parts.append('<p class="section-empty">本次巡检无可展示的目标。</p>')
 
-    # —— 巡检明细（按系统分组，每组附汇总值） ——
-    parts.append("<h2>巡检明细</h2>")
+    # —— 应用巡检明细（按系统分组，包裹在 <details> 里） ——
+    panel_states = _overview_panel_state(report, db_report, hosts)
+    http_open = _panel_should_open(panel_states, "应用巡检")
+    http_title = _panel_summary_badge(panel_states, "应用巡检")
+    http_body_parts: list[str] = []
     if not grouped:
-        parts.append('<p class="section-empty">本次巡检无可展示的目标。</p>')
+        http_body_parts.append('<p class="section-empty">本次巡检无可展示的目标。</p>')
     for system, sys_checks in grouped:
         sys_total, sys_ok, sys_fail, sys_warn = _sys_counts(sys_checks)
-        parts.append(
+        http_body_parts.append(
             f'<h3 class="sys-title">{esc(system)}'
             f'<span class="sys-stats">共 {sys_total} 项 · 正常 {sys_ok} · '
             f"异常 {sys_fail} · 预警 {sys_warn}</span></h3>"
         )
-        parts.append(
+        http_body_parts.append(
             '<table class="grid"><thead><tr>'
             "<th>应用</th><th>URL</th><th>结论</th><th>状态码</th>"
             "<th>耗时(ms)</th><th>DNS</th><th>证书到期</th><th>说明</th>"
@@ -1240,15 +1308,19 @@ def render_html(
             dns = "正常" if check.dns_ok else "失败"
             cert = esc(check.cert_not_after) if check.cert_not_after else "-"
             note = "<br>".join(esc(m) for m in check.messages) or "-"
-            parts.append(f'<tr class="row-{cls}">')
-            parts.append(f"<td>{esc(app_of(check.target.name))}</td>")
-            parts.append(f'<td class="url">{esc(check.target.url)}</td>')
-            parts.append(f'<td><span class="badge badge-{cls}">{conclusion}</span></td>')
-            parts.append(
+            http_body_parts.append(f'<tr class="row-{cls}">')
+            http_body_parts.append(f"<td>{esc(app_of(check.target.name))}</td>")
+            http_body_parts.append(f'<td class="url">{esc(check.target.url)}</td>')
+            http_body_parts.append(
+                f'<td><span class="badge badge-{cls}">{conclusion}</span></td>'
+            )
+            http_body_parts.append(
                 f"<td>{status}</td><td>{elapsed}</td><td>{dns}</td><td>{cert}</td><td>{note}</td>"
             )
-            parts.append("</tr>")
-        parts.append("</tbody></table>")
+            http_body_parts.append("</tr>")
+        http_body_parts.append("</tbody></table>")
+
+    parts.append(_wrap_details(http_title, http_open, "".join(http_body_parts)))
 
     # —— 异常详情 ——
     parts.append("<h2>异常详情</h2>")
@@ -1289,12 +1361,12 @@ def render_html(
     else:
         parts.append('<p class="section-empty">无证书临期预警。</p>')
 
-    # —— 数据库巡检（可选分区：与 HTTP 部分独立汇总） ——
+    # —— 数据库巡检（可选分区：与 HTTP 部分独立汇总，包裹在 <details> 里） ——
     db_checks = db_report.checks if db_report is not None else []
     if db_checks:
         db_grouped = _db_group_by_system(db_checks)
-        parts.append("<h2>数据库巡检</h2>")
-        parts.append(
+        db_body_parts: list[str] = []
+        db_body_parts.append(
             '<table class="grid summary"><thead><tr>'
             "<th>系统</th><th>实例数</th><th>正常</th><th>异常</th><th>容量预警</th>"
             "</tr></thead><tbody>"
@@ -1307,36 +1379,36 @@ def render_html(
                 row_cls = "row-warn"
             else:
                 row_cls = "row-ok"
-            parts.append(
+            db_body_parts.append(
                 f'<tr class="{row_cls}"><td>{esc(system)}</td>'
                 f"<td>{sys_total}</td><td>{sys_ok}</td>"
                 f"<td>{sys_fail}</td><td>{sys_warn}</td></tr>"
             )
         if len(db_grouped) > 1:
             db_total, db_ok, db_fail, db_warn = _db_sys_counts(db_checks)
-            parts.append(
+            db_body_parts.append(
                 '<tr class="row-total"><td>合计</td>'
                 f"<td>{db_total}</td><td>{db_ok}</td>"
                 f"<td>{db_fail}</td><td>{db_warn}</td></tr>"
             )
-        parts.append("</tbody></table>")
+        db_body_parts.append("</tbody></table>")
         for system, sys_checks in db_grouped:
             sys_total, sys_ok, sys_fail, sys_warn = _db_sys_counts(sys_checks)
-            parts.append(
+            db_body_parts.append(
                 f'<h3 class="sys-title">{esc(system)}'
                 f'<span class="sys-stats">共 {sys_total} 实例 · 正常 {sys_ok} · '
                 f"异常 {sys_fail} · 容量预警 {sys_warn}</span></h3>"
             )
             # 明细 = 每实例一张卡片（指标网格自动铺排），不再是 7 列宽表：
             # 「关键指标」一栏要塞 8~12 个指标，挤成一段没结构的散文（见 _db_card 注释）。
-            parts.append(
+            db_body_parts.append(
                 '<div class="db-cards">'
                 + "".join(_db_card(check) for check in sys_checks)
                 + "</div>"
             )
 
         # 资源指标口径说明：避免把「数据库自带口径」误读成主机级指标
-        parts.append(
+        db_body_parts.append(
             '<p class="section-empty">资源指标说明：磁盘/内存/CPU 一律取数据库自带口径'
             "——Doris 来自 SHOW BACKENDS（BE 数据盘余量与 BE 进程内存，非整机）；"
             "Redis 的内存为 used_memory、CPU 为累计秒数（非占用率）；"
@@ -1348,8 +1420,8 @@ def render_html(
         if _db_has_slow_sql(db_checks) or _db_has_slow_sql_note(db_checks):
             from .slow_sql_view import build_slow_sql_view
 
-            parts.append("<h3>慢 SQL TopN</h3>")
-            parts.append(
+            db_body_parts.append("<h3>慢 SQL TopN</h3>")
+            db_body_parts.append(
                 '<p class="section-empty">数据源：MySQL 取 performance_schema 累计快照'
                 "（自实例启动以来）；Doris 取 __internal_schema.audit_log 近 "
                 f"{DB_DORIS_SLOW_SQL_LOOKBACK_DAYS} 天（需开启审计日志）。"
@@ -1369,13 +1441,13 @@ def render_html(
                         note = _slow_sql_unavailable_note(check)
                         if not note:
                             continue
-                        parts.append(
+                        db_body_parts.append(
                             f'<h4 class="sys-title">'
                             f"{esc(app_of(check.instance.name))}</h4>"
                         )
                         # 处置办法必须写在**报告里**：这类实例的 verdict 是 ok，
                         # 而 `_db_notes` 对 ok 实例不渲染 messages——只写 messages 等于没写。
-                        parts.append(
+                        db_body_parts.append(
                             f'<p class="section-empty">慢 SQL {esc(note)}。'
                             "处置（手工）：由 DBA 清理该表"
                             "（TRUNCATE performance_schema.events_statements_summary_by_digest）"
@@ -1387,18 +1459,27 @@ def render_html(
                         getattr(check.instance, "name", "")
                     ) or {}
                     view = build_slow_sql_view(entries, per_instance)
-                    parts.append(
+                    db_body_parts.append(
                         f'<h4 class="sys-title">'
                         f"{esc(app_of(check.instance.name))}</h4>"
                     )
-                    parts.append(_slow_sql_summary_bar(view["summary"]))
-                    parts.append(_slow_sql_table(view["top_n"]))
+                    db_body_parts.append(_slow_sql_summary_bar(view["summary"]))
+                    db_body_parts.append(_slow_sql_table(view["top_n"]))
                     if view["rest"]:
-                        parts.append(_slow_sql_rest_block(view["rest"]))
+                        db_body_parts.append(_slow_sql_rest_block(view["rest"]))
 
-    # —— 主机巡检（可选分区：与 HTTP / 数据库两块独立汇总） ——
+        db_open = _panel_should_open(panel_states, "数据库巡检")
+        db_title = _panel_summary_badge(panel_states, "数据库巡检")
+        parts.append(_wrap_details(db_title, db_open, "".join(db_body_parts)))
+
+    # —— 主机巡检（可选分区：与 HTTP / 数据库两块独立汇总，包裹在 <details> 里） ——
     if hosts:
-        parts.extend(_host_section(hosts))
+        host_body_parts = _host_section(hosts)
+        host_open = _panel_should_open(panel_states, "主机巡检")
+        host_title = _panel_summary_badge(panel_states, "主机巡检")
+        parts.append(
+            _wrap_details(host_title, host_open, "".join(host_body_parts))
+        )
 
     # —— 页脚 ——
     # 版本号**追加在末尾**：share.py 用两条子串正则从页脚抠"共 N 个目标…"与日期，
