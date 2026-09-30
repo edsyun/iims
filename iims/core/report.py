@@ -295,6 +295,23 @@ details.slow-sql > summary { cursor: pointer; color: #46505c; font-size: 13px; }
   }
   .overview-cards td.overview-td { margin-bottom: 12px; }
 }
+
+/* —— 健康评分徽章 —— */
+.health-score-row { width: 100%; border-collapse: collapse; margin: 14px 0 6px; }
+.health-badge-cell { width: 120px; padding: 0 16px 0 0; vertical-align: middle; }
+.health-badge {
+  width: 96px; height: 96px; border-radius: 50%;
+  display: flex; flex-direction: column; justify-content: center; align-items: center;
+  color: #fff;
+}
+.health-num { font-size: 36px; font-weight: 700; line-height: 1.1; font-family: "SF Mono", Menlo, Consolas, monospace; }
+.health-grade { font-size: 12px; letter-spacing: 1px; margin-top: 4px; }
+.health-summary-cell { vertical-align: middle; padding: 0; }
+.health-summary { font-size: 14px; color: #1c2530; line-height: 1.6; }
+@media (max-width: 720px) {
+  .health-score-row, .health-score-row tr, .health-score-row td { display: block; width: 100%; }
+  .health-badge-cell { margin-bottom: 12px; }
+}
 """.strip()
 
 
@@ -886,6 +903,72 @@ def _render_overview_cards(report, db_report, hosts) -> str:
     return f'<table class="overview-cards"><tr>{cells}</tr></table>'
 
 
+#: 健康评分的扣分权重：异常/失败按板块加权（spec §3.2）。
+#: 数据库每个异常扣 10 分（影响最大），主机每个异常扣 3 分（影响最小），应用居中。
+_HEALTH_WEIGHTS = {"应用巡检": 5, "数据库巡检": 10, "主机巡检": 3}
+
+
+def _compute_health_score(states: dict) -> int:
+    """根据各板块 ok/fail/warn 统计计算 0~100 健康评分。
+
+    公式：100 - sum(板块异常数 * 权重)；下限 0。
+    """
+    score = 100
+    for name, stats in states.items():
+        weight = _HEALTH_WEIGHTS.get(name, 5)
+        score -= stats["fail"] * weight
+    return max(0, score)
+
+
+def _health_grade(score: int) -> tuple[str, str]:
+    """评分等级→(等级名, 颜色)；spec §3.2：≥95 优秀/绿，80-94 良好/青，60-79 一般/黄，<60 较差/红。"""
+    if score >= 95:
+        return ("优秀", "#1f7a4d")
+    if score >= 80:
+        return ("良好", "#2f8f8f")
+    if score >= 60:
+        return ("一般", "#a8761b")
+    return ("较差", "#b4232a")
+
+
+def _health_summary(states: dict, total_targets: int) -> str:
+    """根据板块状态生成一句话总结（spec §3.2 风格）。"""
+    failed_panels = [name for name, s in states.items() if s["fail"] > 0]
+    warn_panels = [name for name, s in states.items() if s["warn"] > 0 and s["fail"] == 0]
+
+    if not failed_panels and not warn_panels:
+        return f"所有系统运行正常，本次巡检共检查 {total_targets} 个目标。"
+    if failed_panels:
+        names = "、".join(failed_panels)
+        return f"{names}存在异常，请及时处理。本次巡检共检查 {total_targets} 个目标。"
+    names = "、".join(warn_panels)
+    return f"{names}存在预警，建议关注。本次巡检共检查 {total_targets} 个目标。"
+
+
+def _render_health_score(report, db_report, hosts) -> str:
+    """健康评分徽章 + 一句话总结（spec §3.2）。"""
+    states = _overview_panel_state(report, db_report, hosts)
+    if not states:
+        return ""
+    total = (
+        (report.total() if report else 0)
+        + (len(db_report.checks) if db_report else 0)
+        + (len(hosts.get("hosts") or []) if hosts else 0)
+    )
+    score = _compute_health_score(states)
+    grade, color = _health_grade(score)
+    summary = _health_summary(states, total)
+    return f'''<table class="health-score-row"><tr>
+<td class="health-badge-cell">
+<div class="health-badge" style="background: {color};">
+<div class="health-num">{score}</div>
+<div class="health-grade">{escape(grade)}</div>
+</div>
+</td>
+<td class="health-summary-cell"><div class="health-summary">{escape(summary)}</div></td>
+</tr></table>'''
+
+
 def render_html(
     report: InspectionReport,
     db_report: DbInspectionReport | None = None,
@@ -958,6 +1041,11 @@ def render_html(
     overview_html = _render_overview_cards(report, db_report, hosts)
     if overview_html:
         parts.append(overview_html)
+
+    # —— 健康评分 + 一句话总结（spec §3.2）——
+    health_html = _render_health_score(report, db_report, hosts)
+    if health_html:
+        parts.append(health_html)
 
     parts.append('<div class="body">')
 

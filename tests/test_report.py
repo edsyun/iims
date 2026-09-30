@@ -863,3 +863,40 @@ def test_render_html_overview_cards_render_three_panels():
     # 数据库、主机都正常
     assert 'panel-db' in html
     assert 'panel-host' in html
+
+
+# ============ 健康评分 + 一句话总结（spec §3.2） ============
+
+def test_render_html_health_score_uses_weights_and_summary():
+    """健康评分加权：数据库异常每个扣 10 分，主机异常每个扣 3 分。"""
+    checks = [
+        _check("应用-故障", "fail", messages=["HTTP 500"]),
+    ]
+    db_check_fail = _db_check("故障库", "mysql", "fail",
+                              messages=["连接超时"], elapsed_ms=100)
+    db_report = _db_report([db_check_fail])
+    hosts = {
+        "hosts": [
+            {"ip": "10.0.0.1", "type": "应用服务器", "environment": "生产",
+             "summary": {"memory_usage": 30}},
+            {"ip": "10.0.0.2", "type": "应用服务器", "environment": "生产",
+             "summary": {"memory_usage": 30}},
+        ]
+    }
+    html = render_html(_report(checks), db_report=db_report, hosts=hosts)
+    # 100 - (1*5 应用) - (1*10 数据库) - (0*3 主机) = 85
+    assert "85" in html
+    assert "health-score" in html or "health-badge" in html
+    # 一句话总结应提到应用和数据库
+    assert "应用" in html
+    assert "数据库" in html
+
+
+def test_render_html_health_score_100_when_all_ok():
+    """全部正常时评分 100。"""
+    checks = [_check("应用-首页", "ok", http_status=200, elapsed_ms=42)]
+    db_check = _db_check("开发库", "mysql", "ok", version="8.0",
+                         metrics={"连接数": "10/1000"})
+    html = render_html(_report(checks), db_report=_db_report([db_check]))
+    assert "100" in html
+    assert "所有系统运行正常" in html
