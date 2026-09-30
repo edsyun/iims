@@ -189,6 +189,47 @@ def test_inspection_runs_get_raises_permission_for_missing_id(server_conn):
         raise AssertionError("不存在的 run_id 应该被 PermissionError 挡")
 
 
+def test_inspection_runs_recent_completed_returns_history_summary(
+    server_conn, server_project,
+):
+    """recent_completed_runs: 返回最近 N 次完成的轮次统计摘要（按 started_at DESC）。"""
+    from iims_server.dao import inspection_runs as runs_dao
+    from iims_server.dao.scope import all_scope
+
+    # 造 2 条 ok/fail 状态（用 SQL 直接覆盖 status）
+    run1 = runs_dao.create(
+        slug=server_project.slug, kind="http",
+        triggered_by=_seed_user(server_conn).username, conn=server_conn,
+    )
+    server_conn.execute(
+        "UPDATE inspection_run SET status='ok', finished_at=? WHERE id=?",
+        ("2026-09-28 10:00:00", run1),
+    )
+    run2 = runs_dao.create(
+        slug=server_project.slug, kind="http",
+        triggered_by=_seed_user(server_conn).username, conn=server_conn,
+    )
+    server_conn.execute(
+        "UPDATE inspection_run SET status='fail', finished_at=? WHERE id=?",
+        ("2026-09-29 10:00:00", run2),
+    )
+    server_conn.commit()
+
+    history = runs_dao.recent_completed_runs(
+        all_scope(), server_project.slug, limit=10, conn=server_conn,
+    )
+    assert len(history) == 2
+    # 倒序：run2 在前
+    assert history[0]["status"] == "fail"
+    assert history[1]["status"] == "ok"
+    # 检查每个 entry 的板块统计字段都存在
+    for entry in history:
+        assert "http_ok" in entry
+        assert "http_fail" in entry
+        assert "db_ok" in entry
+        assert "host_fail" in entry
+
+
 def test_inspection_runs_stuck_listing_and_mark_orphan(
     server_conn, server_project,
 ):

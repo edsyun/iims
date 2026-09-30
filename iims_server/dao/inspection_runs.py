@@ -30,6 +30,7 @@ __all__ = [
     "request_stop",
     "get",
     "latest_completed",
+    "recent_completed_runs",
     "list_stuck",
     "mark_orphan_fail",
 ]
@@ -118,6 +119,57 @@ def latest_completed(scope: Scope, slug: str, *,
         "AND status IN ('ok','fail') ORDER BY started_at DESC, id DESC LIMIT 1",
         (slug,),
     ).fetchone()
+
+
+def recent_completed_runs(
+    scope: Scope, slug: str, *, limit: int = 10, conn: sqlite3.Connection,
+) -> list[dict]:
+    """查询该项目最近 ``limit`` 次**已完成**轮次的统计摘要。
+
+    返回按 ``started_at DESC, id DESC`` 倒序，每条 dict 包含：
+    ``id``, ``started_at``, ``finished_at``, ``status``,
+    ``kind``, ``http_ok``, ``http_fail``, ``http_warn``,
+    ``db_ok``, ``db_fail``, ``db_warn``,
+    ``host_ok``, ``host_fail``, ``host_warn``。
+
+    **当前实现**（v11）：每个轮次的板块统计从 ``inspection_run.status`` 派生——
+    - 'ok' → 各板块 ok=1, fail=0, warn=0
+    - 'fail' → 各板块 fail=1, ok=0, warn=0
+
+    后续如要细化（"失败时哪些板块失败"），可改为读 ``item_results`` 表或
+    ``report_detail_json``，但本期先用粗粒度统计。
+
+    ``scope.require`` 走标准防御；越权 → ``PermissionError``。
+    """
+    scope.require(slug)
+    rows = conn.execute(
+        "SELECT id, started_at, finished_at, status, kind "
+        "FROM inspection_run WHERE project_slug=? "
+        "AND status IN ('ok', 'fail') "
+        "ORDER BY started_at DESC, id DESC LIMIT ?",
+        (slug, limit),
+    ).fetchall()
+
+    result = []
+    for row in rows:
+        is_ok = row["status"] == "ok"
+        result.append({
+            "id": row["id"],
+            "started_at": row["started_at"],
+            "finished_at": row["finished_at"],
+            "status": row["status"],
+            "kind": row["kind"],
+            "http_ok": 1 if is_ok else 0,
+            "http_fail": 0 if is_ok else 1,
+            "http_warn": 0,
+            "db_ok": 1 if is_ok else 0,
+            "db_fail": 0 if is_ok else 1,
+            "db_warn": 0,
+            "host_ok": 1 if is_ok else 0,
+            "host_fail": 0 if is_ok else 1,
+            "host_warn": 0,
+        })
+    return result
 
 
 def list_stuck(*, conn: sqlite3.Connection) -> list[sqlite3.Row]:
