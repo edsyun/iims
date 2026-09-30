@@ -228,6 +228,102 @@ def test_inspection_runs_recent_completed_returns_history_summary(
         assert "http_fail" in entry
         assert "db_ok" in entry
         assert "host_fail" in entry
+    # 这两行是**旧数据回退**（一条 item_result 都没写）：粗粒度映射仍要成立，
+    # 且 `*_total` 记 1——否则老轮次会变成"0 个目标、0 个失败"的假话。
+    assert history[0]["http_fail"] == 1 and history[0]["http_ok"] == 0
+    assert history[0]["http_total"] == 1
+    assert history[1]["http_ok"] == 1 and history[1]["http_fail"] == 0
+    assert history[1]["db_total"] == 1 and history[1]["host_total"] == 1
+
+
+def _result_row(kind, ordinal, name, verdict, *, detail=None):
+    """造一行 `item_result`（形状与执行器 `_result_row` 落库的一致）。"""
+    return {
+        "kind": kind, "ordinal": ordinal, "name": name, "system": "",
+        "verdict": verdict, "elapsed_ms": 1.0, "detail": detail or {},
+    }
+
+
+def test_recent_completed_runs_counts_real_item_results(server_conn, server_project):
+    """**回归**：板块计数取自 `item_result` 的真实裁决，不是 `status` 的粗粒度占位。
+
+    旧实现只看 ``inspection_run.status``，于是"2 ok + 1 fail + 1 证书预警"被压成
+    ``http_ok=1/http_fail=0/http_warn=0``，``*_total`` 更是压根没有——趋势区的
+    「新增/减少 N 个目标」只能拿 ``ok+fail+warn`` 求和，必错（warn 与 ok 重叠）。
+    """
+    from iims_server.dao import item_results as results_dao
+    from iims_server.dao import inspection_runs as runs_dao
+    from iims_server.dao.scope import all_scope
+
+    run_id = _seed_completed_run(server_conn, server_project.slug, status="ok")
+    results_dao.replace_for_run(
+        run_id,
+        [
+            _result_row("http", 0, "应用-首页", "ok"),
+            _result_row("http", 1, "应用-收银台", "fail"),
+            # 证书预警：verdict 仍是 ok，但 warning 为真 → 同时计入 ok 与 warn
+            _result_row("http", 2, "应用-接口", "ok", detail={"warning": True}),
+            _result_row("db", 0, "交易库", "ok"),
+            # 容量预警：verdict 仍是 ok，warnings 非空 → 同时计入 ok 与 warn
+            _result_row("db", 1, "分析库", "ok",
+                        detail={"warnings": ["BE 存活 2/3，低于预警线 100%"]}),
+            _result_row("db", 2, "报表库", "fail"),
+            # 主机是**单行快照**：逐台按 `host_verdict` 现算（UNKNOWN→fail、BAD→warn）。
+            # 形状按**真实落库**来：`store_run_results` 把 `collect_hosts_for_report()` 的
+            # 整份返回包进 `{"hosts": …}`，所以是嵌套的（`read_run_report` 也这么读）。
+            {"kind": "hosts", "ordinal": 0, "name": "", "system": "", "verdict": "ok",
+             "elapsed_ms": None,
+             "detail": {"hosts": {
+                 "hosts": [
+                     {"ip": "10.0.0.1", "summary": {"memory_usage": 30, "disk_usage": 10}},
+                     {"ip": "10.0.0.2"},                       # 没指标 → unknown → fail
+                     {"ip": "10.0.0.3", "summary": {"memory_usage": 86}},  # ≥80% → bad → warn
+                 ],
+                 "total": 3, "ok": 1, "warn": 1, "unseen": 1, "note": "",
+             }}},
+        ],
+        conn=server_conn,
+    )
+
+    entry = runs_dao.recent_completed_runs(
+        all_scope(), server_project.slug, limit=10, conn=server_conn,
+    )[0]
+    assert (entry["http_ok"], entry["http_fail"], entry["http_warn"],
+            entry["http_total"]) == (2, 1, 1, 3)
+    assert (entry["db_ok"], entry["db_fail"], entry["db_warn"],
+            entry["db_total"]) == (2, 1, 1, 3)
+    assert (entry["host_ok"], entry["host_fail"], entry["host_warn"],
+            entry["host_total"]) == (1, 1, 1, 3)
+
+
+def test_recent_completed_runs_host_snapshot_only_does_not_fall_back(
+    server_conn, server_project,
+):
+    """只有主机快照、没有 http/db 行时**不触发**粗粒度回退（三个板块各自独立）。
+
+    回退的判据是"这一轮**一行 item_result 都没有**"——有快照就说明逐项结论是可得的，
+    此时 http/db 照实给 0（那一轮确实没跑应用/数据库），不能凭空记成 1。
+
+    这里顺手钉住快照的**简化形状**（`hosts` 直接是列表）也被认：手工造行会这么写。
+    """
+    from iims_server.dao import item_results as results_dao
+    from iims_server.dao import inspection_runs as runs_dao
+    from iims_server.dao.scope import all_scope
+
+    run_id = _seed_completed_run(server_conn, server_project.slug, status="ok")
+    results_dao.replace_for_run(
+        run_id,
+        [{"kind": "hosts", "ordinal": 0, "name": "", "system": "", "verdict": "ok",
+          "elapsed_ms": None,
+          "detail": {"hosts": [{"ip": "10.0.0.1", "summary": {"memory_usage": 30}}]}}],
+        conn=server_conn,
+    )
+
+    entry = runs_dao.recent_completed_runs(
+        all_scope(), server_project.slug, limit=10, conn=server_conn,
+    )[0]
+    assert entry["http_total"] == 0 and entry["db_total"] == 0
+    assert entry["host_ok"] == 1 and entry["host_total"] == 1
 
 
 def test_inspection_runs_stuck_listing_and_mark_orphan(
@@ -1482,8 +1578,9 @@ def test_write_report_includes_trend_section_when_history_exists(
     html = (paths.data_dir() / rel).read_text(encoding="utf-8")
     assert '<div class="trend-section">' in html, "有历史却没渲染趋势对比区（接线断了？）"
     assert "趋势对比（与最近一次巡检）" in html
-    # 本次 0 个目标 vs 上次 1 个 → 至少一条"减少 N 个目标"
-    assert "减少 1 个目标" in html
+    # 本次 0 个目标 vs 上次 1 个（旧数据回退把 `*_total` 记为 1）→ 清单规模变了。
+    # 断言**整句**：规模变化必须报出前后数字，否则读的人不知道"减少"是相对谁。
+    assert "▼ 应用巡检减少 1 个目标（上次 1 → 本次 0）" in html
 
 
 def test_write_report_omits_trend_section_without_history(server_conn, server_project):
@@ -1495,6 +1592,56 @@ def test_write_report_omits_trend_section_without_history(server_conn, server_pr
     html = (paths.data_dir() / rel).read_text(encoding="utf-8")
     assert '<div class="trend-section">' not in html
     assert "趋势对比（与最近一次巡检）" not in html
+
+
+def test_trend_section_with_dao_history_never_invents_new_targets(server_conn, server_project):
+    """**回归**（实测缺陷）：历史由 DAO 现算时，绝不许凭空写出「新增 N 个目标」。
+
+    场景：本次是 2 个数据库实例（都正常、其中一个带容量预警），历史那轮也是**同样 2 个
+    实例、同一个预警**。粗粒度历史给的是 ``db_ok=1 / db_warn=0``，而"清单规模"若用
+    ``ok+fail+warn`` 求和 → 历史 1 vs 本次 3 → 报告写出「数据库巡检新增 2 个目标」——
+    根本没有新目标（预警与 ok 重叠，被数了两遍）。
+
+    这条用例走**真实 DAO + 真实渲染**，同时钉住两半：逐项真实计数（Part A）
+    与"比 ``*_total``"（Part B）。
+    """
+    from datetime import datetime
+
+    from iims.core.db_models import DbCheck, DbInspectionReport, DbInstance
+    from iims.core.report import render_html
+    from iims_server.dao import item_results as results_dao
+
+    history_run = _seed_completed_run(
+        server_conn, server_project.slug, status="ok",
+        started_at="2026-09-17T10:00:00+08:00",
+    )
+    results_dao.replace_for_run(
+        history_run,
+        [
+            _result_row("db", 0, "交易库", "ok"),
+            _result_row("db", 1, "分析库", "ok",
+                        detail={"warnings": ["BE 存活 2/3，低于预警线 100%"]}),
+        ],
+        conn=server_conn,
+    )
+
+    history = executor._trend_history_for_run(server_project.slug, server_conn)
+    assert history[0]["db_total"] == 2 and history[0]["db_warn"] == 1
+
+    now = datetime.now().astimezone()
+    db_report = DbInspectionReport(started_at=now, finished_at=now, checks=[
+        DbCheck(instance=DbInstance(name="交易库", kind="mysql", host="10.0.0.1", port=3306),
+                verdict="ok", elapsed_ms=1.0,
+                metrics={"连接数使用率": "48/2500（2%）"}),
+        DbCheck(instance=DbInstance(name="分析库", kind="doris", host="10.0.0.2", port=9030),
+                verdict="ok", elapsed_ms=1.0, metrics={"BE 节点": "2/3"},
+                warnings=["BE 存活 2/3，低于预警线 100%"]),
+    ])
+    html = render_html(_empty_report(), db_report=db_report, trend_history=history)
+    # 只截趋势对比区：页脚 / 健康总结里也有「个目标」，整页断言会假红。
+    section = html.split('<div class="trend-section">', 1)[1].split('<div class="body">', 1)[0]
+    assert "个目标" not in section, f"趋势区凭空写了目标数变化：{section}"
+    assert "数据库巡检新增" not in section and "数据库巡检减少" not in section
 
 
 # ==================== 主机巡检：项目页一键采集全部已启用主机（EDIT_PROJECT） ====================
@@ -1864,7 +2011,10 @@ def test_route_reports_trend_returns_history_json(server_client, server_app, rou
     assert data["history"][0]["status"] == "fail"
     assert data["history"][1]["id"] == ok_id
     assert data["history"][1]["status"] == "ok"
-    # 板块统计由 status 派生（DAO 文档说的粗粒度映射）
+    # 这两条是**旧数据回退**：raw SQL 造的轮次一条 item_result 都没有，只能按 status
+    # 粗粒度映射（`*_total` 记 1），不许变成"0 个目标、0 个失败"。
     assert data["history"][0]["http_fail"] == 1
     assert data["history"][0]["http_ok"] == 0
+    assert data["history"][0]["http_total"] == 1
     assert data["history"][1]["http_ok"] == 1
+    assert data["history"][1]["http_total"] == 1

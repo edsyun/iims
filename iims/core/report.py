@@ -885,18 +885,31 @@ def _overview_panel_state(report_section, db_section, host_section) -> dict:
 def _trend_current(report, db_report, hosts) -> dict:
     """趋势对比用的"本次"统计：字段名与历史条目一致（http_*/db_*/host_*）。
 
-    从 `_overview_panel_state` 派生——**绝不**另写一份板块计数逻辑，
+    ok/fail/warn 从 `_overview_panel_state` 派生——**绝不**另写一份板块计数逻辑，
     否则顶部概览卡片与趋势对比会对同一轮给出两个数字。
+
+    `*_total` 是**清单规模**，从各自的对象直数（`report.total()` /
+    `len(db_report.checks)` / `len(hosts["hosts"])`），**不是** ok+fail+warn：
+    http/db 的 `warn` 是"ok 之上的黄标"、与 `ok` **重叠**，求和会把 2 个实例算成 3 个
+    （趋势区于是凭空写出「数据库巡检新增 1 个目标」）。
     """
     states = _overview_panel_state(report, db_report, hosts)
     empty = {"ok": 0, "fail": 0, "warn": 0}
     app = states.get("应用巡检", empty)
     db = states.get("数据库巡检", empty)
     host = states.get("主机巡检", empty)
+    # 与 `_render_health_score` 的"目标数"同源：即使某个板块没进概览（没有数据），
+    # 这里也照实给 0，不靠"板块是否存在"来推断规模。
+    http_total = report.total() if report else 0
+    db_total = len(db_report.checks) if db_report else 0
+    host_total = len(hosts.get("hosts") or []) if hosts else 0
     return {
         "http_ok": app["ok"], "http_fail": app["fail"], "http_warn": app["warn"],
+        "http_total": http_total,
         "db_ok": db["ok"], "db_fail": db["fail"], "db_warn": db["warn"],
+        "db_total": db_total,
         "host_ok": host["ok"], "host_fail": host["fail"], "host_warn": host["warn"],
+        "host_total": host_total,
     }
 
 
@@ -1011,16 +1024,25 @@ def _render_health_score(report, db_report, hosts) -> str:
 </tr></table>'''
 
 
-#: 趋势对比中各板块对应"当前/历史"的字段映射（应用→http_*, 数据库→db_*, 主机→host_*）
+#: 趋势对比中各板块对应"当前/历史"的字段映射
+#: （应用→http_*, 数据库→db_*, 主机→host_*；第 4 项是**清单规模** `*_total`）。
 _TREND_PANEL_KEYS = (
-    ("应用巡检", ("http_ok", "http_fail", "http_warn")),
-    ("数据库巡检", ("db_ok", "db_fail", "db_warn")),
-    ("主机巡检", ("host_ok", "host_fail", "host_warn")),
+    ("应用巡检", ("http_ok", "http_fail", "http_warn", "http_total")),
+    ("数据库巡检", ("db_ok", "db_fail", "db_warn", "db_total")),
+    ("主机巡检", ("host_ok", "host_fail", "host_warn", "host_total")),
 )
 
 
 def _compute_trend_diff(current: dict, history: list) -> list[tuple[str, str, str]]:
     """计算本次 vs 历史最近一次的差异。
+
+    三条比较互相独立：
+
+    - 异常 / 预警条数：直接比 ok/fail/warn；
+    - **清单规模**：比 `*_total`（**绝不**比 ``ok+fail+warn``——http/db 的 warn 与 ok
+      重叠，求和会把"2 个实例里有 1 个带预警"算成 3，凭空写出"新增 1 个目标"）。
+      规模变了是**范围**变化（加了目标 / 删了目标），不是结论变差。
+      历史条目**没有** `*_total` 时不写这一行：拿不到"上次几个"就无从谈新增/减少。
 
     Returns: [(板块名, 变化描述, 颜色类), ...]
     """
@@ -1035,6 +1057,10 @@ def _compute_trend_diff(current: dict, history: list) -> list[tuple[str, str, st
         ok_prev = last.get(keys[0], 0)
         fail_prev = last.get(keys[1], 0)
         warn_prev = last.get(keys[2], 0)
+        # `.get(..., 0)` 是防御：老响应 / 手工拼的历史 dict 可能没有 `*_total`
+        # （真实历史由 DAO 的 `recent_completed_runs` 给，恒有这个键）。
+        total_now = current.get(keys[3], 0)
+        total_prev = last.get(keys[3], 0)
         parts = []
         if fail_now != fail_prev:
             if fail_now > fail_prev:
@@ -1046,13 +1072,13 @@ def _compute_trend_diff(current: dict, history: list) -> list[tuple[str, str, st
                 parts.append(f"▲ {panel}新增 {warn_now - warn_prev} 项预警（上次 {warn_prev} → 本次 {warn_now}）")
             else:
                 parts.append(f"▼ {panel}减少 {warn_prev - warn_now} 项预警（上次 {warn_prev} → 本次 {warn_now}）")
-        if (ok_now + fail_now + warn_now) != (ok_prev + fail_prev + warn_prev):
-            total_now = ok_now + fail_now + warn_now
-            total_prev = ok_prev + fail_prev + warn_prev
+        # 清单规模**两边都给得出**才敢下结论：历史缺 `*_total` 时"上次几个"是未知的，
+        # 把它当成 0 就会写出「上次 0 → 本次 4」这种凭空造出来的假话（正是这次要修的毛病）。
+        if keys[3] in current and keys[3] in last and total_now != total_prev:
             if total_now > total_prev:
-                parts.append(f"{panel}新增 {total_now - total_prev} 个目标")
+                parts.append(f"▲ {panel}新增 {total_now - total_prev} 个目标（上次 {total_prev} → 本次 {total_now}）")
             else:
-                parts.append(f"{panel}减少 {total_prev - total_now} 个目标")
+                parts.append(f"▼ {panel}减少 {total_prev - total_now} 个目标（上次 {total_prev} → 本次 {total_now}）")
         if parts:
             diffs.extend((panel, p, "trend-change") for p in parts)
     return diffs
@@ -1134,8 +1160,10 @@ def render_html(
     `None` 或某一条查询失败时该条退化为「首次出现」，不影响整份报告。
 
     ``trend_history`` 是最近几次**已完成**轮次的统计摘要（最新在最前，字段
-    ``http_*/db_*/host_*``）；非空时渲染趋势对比区。"本次"由 core 用 ``report`` /
-    ``db_report`` / ``hosts`` 现算（:func:`_trend_current`），**调用方只给历史**。
+    ``http_*/db_*/host_*`` 与清单规模 ``*_total``）；非空时渲染趋势对比区。"本次"由
+    core 用 ``report`` / ``db_report`` / ``hosts`` 现算（:func:`_trend_current`），
+    **调用方只给历史**。``*_total`` 比的是清单规模，别拿 ``ok+fail+warn`` 顶替
+    （warn 与 ok 重叠，会把 2 个实例算成 3 个）。
     """
     esc = escape
     total = report.total()

@@ -963,17 +963,20 @@ def test_render_html_trend_comparison_with_changes():
     """趋势对比：本次（core 现算）vs 最近一次巡检，显示变化箭头。"""
     checks = [_check("应用-首页", "fail", messages=["连接超时"])]  # 本次 1 项异常
     # 调用方**只给历史**；"本次"由 `_trend_current` 从上面的 report 现算：
-    # 应用 http_ok=0/http_fail=1，没有 DB 与主机 → 其余全 0。
+    # 应用 http_ok=0/http_fail=1/http_total=1，没有 DB 与主机 → 其余全 0。
+    # `http_total` 必须给：清单规模比的是它，缺了会退化成 0 而凭空写出"新增 1 个目标"。
     history = [
         {"started_at": "2026-09-29 14:30:00",
-         "http_ok": 1, "http_fail": 0, "http_warn": 0,
-         "db_ok": 0, "db_fail": 0, "db_warn": 0,
-         "host_ok": 0, "host_fail": 0, "host_warn": 0},
+         "http_ok": 1, "http_fail": 0, "http_warn": 0, "http_total": 1,
+         "db_ok": 0, "db_fail": 0, "db_warn": 0, "db_total": 0,
+         "host_ok": 0, "host_fail": 0, "host_warn": 0, "host_total": 0},
     ]
     html = render_html(_report(checks), trend_history=history)
     assert "trend-section" in html
     # ▲ 应用巡检新增 1 项异常（上次 0 → 本次 1）
     assert "▲ 应用巡检新增 1 项异常（上次 0 → 本次 1）" in html
+    # 目标数没变（都是 1）→ 不许出现"新增/减少 N 个目标"
+    assert "个目标" not in _trend_section(html)
 
 
 def test_render_html_trend_comparison_no_change():
@@ -981,12 +984,85 @@ def test_render_html_trend_comparison_no_change():
     checks = [_check("应用-首页", "ok", http_status=200, elapsed_ms=42)]
     history = [
         {"started_at": "2026-09-29 14:30:00",
-         "http_ok": 1, "http_fail": 0, "http_warn": 0,
+         "http_ok": 1, "http_fail": 0, "http_warn": 0, "http_total": 1,
+         "db_ok": 0, "db_fail": 0, "db_warn": 0, "db_total": 0,
+         "host_ok": 0, "host_fail": 0, "host_warn": 0, "host_total": 0},
+    ]
+    html = render_html(_report(checks), trend_history=history)
+    assert "trend-section" in html
+    assert "无变化" in html or "稳定" in html
+
+
+def _trend_section(html: str) -> str:
+    """只截出趋势对比区（页脚/健康总结里也有「个目标」，不能整页断言）。"""
+    tail = html.split('<div class="trend-section">', 1)[1]
+    return tail.split('<div class="body">', 1)[0]
+
+
+def test_render_html_trend_reports_scope_change_from_totals():
+    """清单规模真变了才写「新增/减少 N 个目标」，且要报出前后数字。
+
+    本次 2 个应用目标 vs 上次 1 个 → 范围变化。数字必须来自 `*_total`：
+    若拿 ``ok+fail+warn`` 求和，这里恰好也是 2 vs 1，看不出差别——所以同一场景下
+    再钉一遍"带预警的实例不参与规模计算"（见下面那条回归用例）。
+    """
+    checks = [_check("应用-首页", "ok"), _check("应用-详情", "ok")]
+    history = [
+        {"started_at": "2026-09-29 14:30:00",
+         "http_ok": 1, "http_fail": 0, "http_warn": 0, "http_total": 1,
+         "db_ok": 0, "db_fail": 0, "db_warn": 0, "db_total": 0,
+         "host_ok": 0, "host_fail": 0, "host_warn": 0, "host_total": 0},
+    ]
+    html = render_html(_report(checks), trend_history=history)
+    assert "▲ 应用巡检新增 1 个目标（上次 1 → 本次 2）" in html
+
+
+def test_render_html_trend_omits_target_line_without_history_total():
+    """历史条目没有 `*_total`（老响应 / 手工拼的 dict）→ **不写**目标数变化。
+
+    拿不到"上次几个"就把它当 0，会渲染出「上次 0 → 本次 2」这种凭空造出来的规模变化
+    ——那正是这次要修的假话。异常/预警的比较不受影响，照常输出。
+    """
+    checks = [_check("应用-首页", "fail", messages=["连接超时"])]
+    history = [
+        {"started_at": "2026-09-29 14:30:00",
+         "http_ok": 1, "http_fail": 0, "http_warn": 0,          # 没有 http_total
          "db_ok": 0, "db_fail": 0, "db_warn": 0,
          "host_ok": 0, "host_fail": 0, "host_warn": 0},
     ]
     html = render_html(_report(checks), trend_history=history)
+    section = _trend_section(html)
+    assert "个目标" not in section
+    # 异常条数照旧要比（这一条与规模无关，不能被一起吞掉）
+    assert "▲ 应用巡检新增 1 项异常（上次 0 → 本次 1）" in section
+
+
+def test_render_html_trend_no_false_target_change_when_warned_instance_is_old():
+    """回归：**预警与 ok 重叠**，清单规模不许用 ok+fail+warn 求和冒充。
+
+    场景来自实测缺陷（巡检报告 V2）：本次是 2 个数据库实例（都正常、其中一个有容量预警），
+    上一次也是**同样这 2 个实例、同一个预警**。求和口径会把历史算成 2、本次算成 3，
+    于是报告凭空写出「数据库巡检新增 1 个目标」——根本没有新目标。
+    """
+    db_report = _db_report([
+        _db_check("交易库", "mysql", "ok", metrics={"连接数使用率": "48/2500（2%）"}),
+        _db_check("分析库", "doris", "ok", metrics={"BE 节点": "2/3"},
+                  warnings=["BE 存活 2/3，低于预警线 100%"]),
+    ])
+    history = [
+        {"started_at": "2026-09-29 14:30:00",
+         "http_ok": 0, "http_fail": 0, "http_warn": 0, "http_total": 0,
+         # 上一次的真实结论：2 个实例、其中一个带预警（DAO 现在就是这么给的）
+         "db_ok": 2, "db_fail": 0, "db_warn": 1, "db_total": 2,
+         "host_ok": 0, "host_fail": 0, "host_warn": 0, "host_total": 0},
+    ]
+    html = render_html(_report([]), db_report=db_report, trend_history=history)
     assert "trend-section" in html
+    section = _trend_section(html)
+    # 清单规模 2 → 2 没变；异常 0 → 0；预警 1 → 1 → 整段应是"无变化"
+    assert "个目标" not in section
+    assert "数据库巡检新增" not in section
+    assert "数据库巡检减少" not in section
     assert "无变化" in html or "稳定" in html
 
 

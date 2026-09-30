@@ -16,11 +16,20 @@
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime, timedelta
 
+from iims.core.host_thresholds import (
+    KIND_BAD,
+    KIND_UNKNOWN,
+    KIND_WATCH,
+    host_verdict,
+)
+
 from .. import db
 from ..models import now_text
+from . import item_results as item_results_dao
 from .scope import Scope
 
 __all__ = [
@@ -127,17 +136,26 @@ def recent_completed_runs(
     """查询该项目最近 ``limit`` 次**已完成**轮次的统计摘要。
 
     返回按 ``started_at DESC, id DESC`` 倒序，每条 dict 包含：
-    ``id``, ``started_at``, ``finished_at``, ``status``,
-    ``kind``, ``http_ok``, ``http_fail``, ``http_warn``,
-    ``db_ok``, ``db_fail``, ``db_warn``,
-    ``host_ok``, ``host_fail``, ``host_warn``。
+    ``id``, ``started_at``, ``finished_at``, ``status``, ``kind`` 与三个板块的
+    ``{http,db,host}_{ok,fail,warn,total}``。
 
-    **当前实现**（v11）：每个轮次的板块统计从 ``inspection_run.status`` 派生——
-    - 'ok' → 各板块 ok=1, fail=0, warn=0
-    - 'fail' → 各板块 fail=1, ok=0, warn=0
+    统计口径（**逐项真实结果**，来自 ``item_result`` 表）：
 
-    后续如要细化（"失败时哪些板块失败"），可改为读 ``item_results`` 表或
-    ``report_detail_json``，但本期先用粗粒度统计。
+    - ``http_*``：每个 HTTP 检查项一行；``ok``/``fail`` 按 ``verdict`` 数；
+      ``warn`` 数的是 ``detail_json.warning`` 为真（证书预警）的行——**预警与
+      ``ok`` 重叠**，一个"正常但有证书预警"的项同时计入 ``http_ok`` 与 ``http_warn``；
+      ``http_total`` 是行数，**不是** ``ok+fail+warn``（求和会把同一个目标算两遍）。
+    - ``db_*``：与 http 同形，预警标志是 ``detail_json.warnings`` 非空（容量预警）。
+    - ``host_*``：``kind='hosts'`` 是**单行快照**，逐台主机的结论由
+      :func:`iims.core.host_thresholds.host_verdict` 现算后互斥分档
+      （UNKNOWN→fail、WATCH/BAD→warn、其余→ok），``host_total`` = 快照里的主机数。
+      **绝不另写一套阈值**——与报告顶部概览卡片同一口径。
+
+    **旧数据回退**（承重）：这一轮**一行 ``item_result`` 都没有**时（``item_result``
+    表建立之前的轮次，或测试里直接写 SQL 造的轮次），没有逐项结论可读，退回旧的
+    粗粒度映射——``status='ok'`` → 三个板块各 ``ok=1``，``'fail'`` → 各 ``fail=1``，
+    ``warn=0``，并把该板块的 ``*_total`` 记为 ``1``。这样老轮次仍是一条"有过一次巡检"
+    的事实，而不是"0 个目标、0 个失败"的假话。
 
     ``scope.require`` 走标准防御；越权 → ``PermissionError``。
     """
@@ -150,26 +168,136 @@ def recent_completed_runs(
         (slug, limit),
     ).fetchall()
 
+    run_ids = [row["id"] for row in rows]
+
+    # 哪些轮次**一行结果都没有**（旧数据 / 测试直接造的轮次）→ 走粗粒度回退。
+    # 单独一条小查询：只取 run_id，不把 item_result 的明细（可能很大）拉回来。
+    runs_with_rows: set[int] = set()
+    #: ``run_id -> {"http": 计数, "db": 计数}``；结果行按 (run_id, kind) 一次分组查回。
+    panel_stats: dict[int, dict[str, dict[str, int]]] = {}
+    if run_ids:
+        placeholders = ",".join("?" * len(run_ids))
+        runs_with_rows = {
+            int(r["run_id"])
+            for r in conn.execute(
+                f"SELECT DISTINCT run_id FROM item_result WHERE run_id IN ({placeholders})",
+                run_ids,
+            ).fetchall()
+        }
+        # 单条分组查询取回 http/db 逐项行（**避免 N+1**）；detail_json 在 Python 侧解析。
+        for item in conn.execute(
+            f"SELECT run_id, kind, verdict, detail_json FROM item_result "
+            f"WHERE run_id IN ({placeholders}) AND kind IN ('http', 'db')",
+            run_ids,
+        ).fetchall():
+            stats = panel_stats.setdefault(
+                int(item["run_id"]), {},
+            ).setdefault(item["kind"], {"ok": 0, "fail": 0, "warn": 0, "total": 0})
+            stats["total"] += 1
+            if item["verdict"] == "ok":
+                stats["ok"] += 1
+            elif item["verdict"] == "fail":
+                stats["fail"] += 1
+            if _item_warned(item["kind"], item["detail_json"]):
+                stats["warn"] += 1
+
     result = []
     for row in rows:
-        is_ok = row["status"] == "ok"
+        run_id = int(row["id"])
+        if run_id not in runs_with_rows:
+            # 旧数据回退：没有逐项结果可用，只能按整轮 status 粗粒度记一次（三个板块同款）。
+            is_ok = row["status"] == "ok"
+            coarse = {
+                "ok": 1 if is_ok else 0,
+                "fail": 0 if is_ok else 1,
+                "warn": 0,
+                "total": 1,
+            }
+            http = dict(coarse)
+            db = dict(coarse)
+            host = dict(coarse)
+        else:
+            http = panel_stats.get(run_id, {}).get(
+                "http", {"ok": 0, "fail": 0, "warn": 0, "total": 0},
+            )
+            db = panel_stats.get(run_id, {}).get(
+                "db", {"ok": 0, "fail": 0, "warn": 0, "total": 0},
+            )
+            host = _host_counts(run_id, conn)
         result.append({
-            "id": row["id"],
+            "id": run_id,
             "started_at": row["started_at"],
             "finished_at": row["finished_at"],
             "status": row["status"],
             "kind": row["kind"],
-            "http_ok": 1 if is_ok else 0,
-            "http_fail": 0 if is_ok else 1,
-            "http_warn": 0,
-            "db_ok": 1 if is_ok else 0,
-            "db_fail": 0 if is_ok else 1,
-            "db_warn": 0,
-            "host_ok": 1 if is_ok else 0,
-            "host_fail": 0 if is_ok else 1,
-            "host_warn": 0,
+            "http_ok": http["ok"],
+            "http_fail": http["fail"],
+            "http_warn": http["warn"],
+            "http_total": http["total"],
+            "db_ok": db["ok"],
+            "db_fail": db["fail"],
+            "db_warn": db["warn"],
+            "db_total": db["total"],
+            "host_ok": host["ok"],
+            "host_fail": host["fail"],
+            "host_warn": host["warn"],
+            "host_total": host["total"],
         })
     return result
+
+
+def _item_warned(kind: str, detail_json: str | None) -> bool:
+    """一行 ``item_result`` 是否带预警标志（http 看 ``warning``、db 看 ``warnings``）。
+
+    ``detail_json`` 读不懂时按"无预警"处理：坏一行不能把整张趋势表打成 500。
+    预警**不影响** ``ok``/``fail`` 的归属（容量预警不改变 verdict，AGENTS.md §4 第 1 条）。
+    """
+    try:
+        detail = json.loads(detail_json or "{}")
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(detail, dict):
+        return False
+    if kind == "http":
+        return bool(detail.get("warning"))
+    return bool(detail.get("warnings"))
+
+
+def _host_counts(run_id: int, conn: sqlite3.Connection) -> dict[str, int]:
+    """一轮的主机分档计数：读 ``kind='hosts'`` 快照，逐台走 ``host_verdict``。
+
+    分档与 ``iims/core/report.py::_overview_panel_state`` **逐字一致**
+    （UNKNOWN→fail、WATCH/BAD→warn、其余→ok），互斥不重叠。
+    这一轮有结果行、但没有主机快照（那一轮没采主机）→ 全 0：那是"真的没采"，
+    与"老数据什么都没有"（由调用方的粗粒度回退兜住）是两件事。
+    """
+    hosts = _host_rows(item_results_dao.snapshot_for_run(run_id, conn=conn))
+    ok = fail = warn = 0
+    for host in hosts:
+        kind = host_verdict((host or {}).get("summary")).kind
+        if kind == KIND_UNKNOWN:
+            fail += 1
+        elif kind in (KIND_WATCH, KIND_BAD):
+            warn += 1
+        else:
+            ok += 1
+    return {"ok": ok, "fail": fail, "warn": warn, "total": len(hosts)}
+
+
+def _host_rows(snapshot: dict | None) -> list[dict]:
+    """从主机快照里取出主机清单。
+
+    **真实落库形状是嵌套的**：`executor.store_run_results` 把
+    `collect_hosts_for_report()` 的**整份返回**（``{"hosts": [...], "total": …, "note": …}``）
+    包进 ``detail = {"hosts": <那份返回>}``，所以 JSON 是
+    ``{"hosts": {"hosts": [...], …}}``——`read_run_report` 与
+    `web.routes_projects.host_run_summary` 也是按 ``.get("hosts").get("hosts")`` 读的。
+    这里两种形状都认（``hosts`` 直接是列表的简化形状，测试里手工造行会这么写）。
+    """
+    value = (snapshot or {}).get("hosts")
+    if isinstance(value, dict):
+        value = value.get("hosts")
+    return value if isinstance(value, list) else []
 
 
 def list_stuck(*, conn: sqlite3.Connection) -> list[sqlite3.Row]:
