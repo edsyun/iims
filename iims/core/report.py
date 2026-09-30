@@ -798,11 +798,11 @@ def render_html(
     parts.append('<meta name="viewport" content="width=device-width, initial-scale=1">')
     if project_label:
         parts.append(
-            f"<title>IIMS 智能巡检管理系统报告 · {esc(project_label)} - "
+            f"<title>IIMS 智能巡检系统报告 · {esc(project_label)} - "
             f"{started_local:%Y-%m-%d}</title>"
         )
     else:
-        parts.append(f"<title>IIMS 智能巡检管理系统报告 - {started_local:%Y-%m-%d}</title>")
+        parts.append(f"<title>IIMS 智能巡检系统报告 - {started_local:%Y-%m-%d}</title>")
     parts.append(f"<style>{_HTML_STYLE}</style>")
     parts.append("</head>")
     parts.append("<body>")
@@ -819,7 +819,7 @@ def render_html(
     parts.append('<table class="mast-grid"><tr>')
     parts.append("<td>")
     parts.append('<div class="eyebrow">Daily HTTPS Inspection</div>')
-    parts.append("<h1>IIMS 智能巡检管理系统报告</h1>")
+    parts.append("<h1>IIMS 智能巡检系统报告</h1>")
     parts.append(
         f'<div class="mast-meta">{started_local:%Y-%m-%d} · 巡检开始 '
         f"{started_local:%H:%M:%S}</div>"

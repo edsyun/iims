@@ -58,7 +58,7 @@ def test_archived_report_list_and_download(logged_in_page):
         download.suggested_filename
     )
     text = download.path().read_text(encoding="utf-8")
-    assert "IIMS 智能巡检管理系统报告" in text
+    assert "IIMS 智能巡检系统报告" in text
 
 
 def test_archived_report_path_traversal_and_missing_file_are_404(logged_in_page):

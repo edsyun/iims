@@ -8,16 +8,16 @@
 用 Nuitka 生成桌面应用（macOS / Windows / Linux），**会自动带上 `assets/` 里的应用图标**：
 
 ```bash
-scripts/build_app.sh                              # macOS → dist/智能巡检管理系统.app
+scripts/build_app.sh                              # macOS → dist/智能巡检系统.app
 BUILD_TARGET=both scripts/build_app_linux.sh      # Linux → dist/iims + dist/iims-gui
-scripts\build_app_windows.bat                     # Windows → dist\智能巡检管理系统.exe（图形界面）
+scripts\build_app_windows.bat                     # Windows → dist\智能巡检系统.exe（图形界面）
 ```
 
 Windows 与 Linux 都支持 `BUILD_TARGET` 选择构建目标（如命令行版放进计划任务）：
 
 | 脚本 | `BUILD_TARGET` | 产物 |
 | --- | --- | --- |
-| `build_app_windows.bat` | `gui`（默认） | `dist\智能巡检管理系统.exe`（无控制台窗口） |
+| `build_app_windows.bat` | `gui`（默认） | `dist\智能巡检系统.exe`（无控制台窗口） |
 | | `cli` | `dist\iims.exe`（保留控制台，可放进计划任务） |
 | | `both` | 两者都产出 |
 | `build_app_linux.sh` | `cli`（默认）/ `gui` / `both` | `dist/iims` / `dist/iims-gui` |

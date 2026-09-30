@@ -302,7 +302,7 @@ def test_share_feishu_success(monkeypatch, tmp_path):
     )
     assert code == cli.EXIT_OK
     assert sent["url"] == "https://open.feishu.cn/hook/abc"
-    assert "【IIMS 智能巡检管理系统报告】" in sent["text"]
+    assert "【IIMS 智能巡检系统报告】" in sent["text"]
     assert "已分享到飞书群" in out.getvalue()
 
 

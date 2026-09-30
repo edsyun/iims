@@ -213,7 +213,7 @@ def _entry_label(entry: _Entry) -> str:
 
 
 def _format_summary(summary: _Summary) -> str:
-    lines: list[str] = [f"【IIMS 智能巡检管理系统报告】{summary.title}"]
+    lines: list[str] = [f"【IIMS 智能巡检系统报告】{summary.title}"]
     if summary.project:
         lines.append(f"所属项目：{summary.project}")
     lines.append("")

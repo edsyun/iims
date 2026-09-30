@@ -21,7 +21,7 @@
 
 ## 1. 这个仓库是什么
 
-**IIMS（Intelligent Inspection Management System / 智能巡检管理系统）**：连上 VPN 后一键巡检
+**IIMS（Intelligent Inspection Management System / 智能巡检系统）**：连上 VPN 后一键巡检
 HTTPS 应用与 MySQL / Redis / Doris 数据库，产出自包含 HTML 日报，可分享到飞书群或微信。
 
 | 形态 | 位置 | 说明 |

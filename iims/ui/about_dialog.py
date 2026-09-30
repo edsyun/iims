@@ -49,7 +49,7 @@ class AboutDialog(QDialog):
         self.setWindowTitle("关于 IIMS")
         self.setMinimumWidth(520)
 
-        title = QLabel("智能巡检管理系统")
+        title = QLabel("智能巡检系统")
         title.setProperty("role", "title")
         version = QLabel(f"版本 v{version_string()}")
         version.setProperty("role", "subtitle")
