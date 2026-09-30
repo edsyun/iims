@@ -121,23 +121,9 @@ main {
 
 /* —— 报头 —— */
 .masthead { background: #16202c; color: #f4f1e9; border-bottom: 3px solid #b8963e; padding: 26px 40px 24px; }
-.mast-grid { width: 100%; border-collapse: collapse; }
-.mast-grid td { border: 0; padding: 0; vertical-align: middle; }
-.mast-right { text-align: right; white-space: nowrap; }
-.eyebrow { color: #c2a15a; font-size: 11px; letter-spacing: 2.6px; text-transform: uppercase; margin-bottom: 9px; }
+.eyebrow { color: #b8963e; font-size: 11px; letter-spacing: 2.6px; text-transform: uppercase; margin-bottom: 9px; }
 .masthead h1 { margin: 0; color: #ffffff; font-size: 26px; font-weight: 700; letter-spacing: 1px; }
 .mast-meta { margin-top: 9px; color: #9fb0c0; font-size: 13px; font-family: "SF Mono", Menlo, Consolas, monospace; }
-.seal-box { display: inline-block; min-width: 96px; padding: 10px 18px; border: 1px solid #4a5563; border-radius: 8px; text-align: center; }
-/* 数字与标签都是 <span>（行内元素）：不显式 block 化就会并排成「4目标数」——
-   徽标要"数字在上、标签在下"，必须让它们各占一行。 */
-.seal-num { display: block; font-size: 24px; font-weight: 700; line-height: 1.1; font-family: "SF Mono", Menlo, Consolas, monospace; color: #ffffff; }
-.seal-label { display: block; margin-top: 3px; font-size: 12px; letter-spacing: 1px; color: #9fb0c0; }
-.seal-ok { border-color: #2f9e63; background: rgba(47,158,99,.12); }
-.seal-ok .seal-num { color: #62dd9b; }
-.seal-fail { border-color: #d04a44; background: rgba(208,74,68,.14); }
-.seal-fail .seal-num { color: #ff847c; }
-.seal-warn { border-color: #cda135; background: rgba(205,161,53,.14); }
-.seal-warn .seal-num { color: #f0c65c; }
 
 .body { padding: 26px 40px 40px; }
 
@@ -236,8 +222,6 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
   body { padding: 18px 0 40px; }
   main { border-radius: 0; border-left: 0; border-right: 0; }
   .masthead, .body { padding-left: 20px; padding-right: 20px; }
-  .mast-right { text-align: left; }
-  .seal-box { margin-top: 12px; }
   /* 窄屏把「标签 + 值」竖排成一组，免得两列组挤成一行**（仅浏览器生效，Qt 忽略） */
   .host-metrics, .host-metrics tbody, .host-metrics tr, .host-metrics th, .host-metrics td,
   .db-metrics, .db-metrics tbody, .db-metrics tr, .db-metrics th, .db-metrics td { display: block; width: auto; }
@@ -1194,30 +1178,15 @@ def render_html(
     parts.append("<main>")
 
     # —— 报头 ——
-    if fail_count:
-        seal_cls = "seal-fail"
-    elif warn_count:
-        seal_cls = "seal-warn"
-    else:
-        seal_cls = "seal-ok"
+    # 右上角的「目标数」徽标已去掉：V2 顶部三栏概览卡片分别给出应用/数据库/主机的结论，
+    # 一个笼统的"目标数"（既不含实例也不含主机，与三块的数字对不上）只会让人误读。
     parts.append('<section class="masthead">')
-    parts.append('<table class="mast-grid"><tr>')
-    parts.append("<td>")
     parts.append('<div class="eyebrow">Daily HTTPS Inspection</div>')
     parts.append("<h1>IIMS 智能巡检系统报告</h1>")
     parts.append(
         f'<div class="mast-meta">{started_local:%Y-%m-%d} · 巡检开始 '
         f"{started_local:%H:%M:%S}</div>"
     )
-    parts.append("</td>")
-    parts.append('<td class="mast-right">')
-    parts.append(
-        f'<span class="seal-box {seal_cls}">'
-        f'<span class="seal-num">{total}</span>'
-        f'<span class="seal-label">目标数</span></span>'
-    )
-    parts.append("</td>")
-    parts.append("</tr></table>")
     parts.append("</section>")
 
     # —— 顶部三栏概览卡片（报头下方、元信息上方，见 spec §3.1）——
