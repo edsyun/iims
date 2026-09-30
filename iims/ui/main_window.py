@@ -72,7 +72,7 @@ def _open_with_system(path: Path) -> None:
 
 
 class MainWindow(QMainWindow):
-    """智能巡检管理系统主界面（HTTPS 页签 + 数据库页签）。
+    """智能巡检系统主界面（HTTPS 页签 + 数据库页签）。
 
     project 为当前项目（v0.3）；为 None 时退回旧布局（单项目）行为。
     """
@@ -80,7 +80,7 @@ class MainWindow(QMainWindow):
     def __init__(self, parent=None, *, project=None) -> None:
         super().__init__(parent)
         self._project = project
-        self.setWindowTitle("智能巡检管理系统")
+        self.setWindowTitle("智能巡检系统")
         # 默认高度略放大：数据库页签需要在实例列表下方再容纳慢 SQL Top10 列表
         # （约 10 行 × 30px + 卡片留白），避免开箱即用时还要滚动才能看全
         self.resize(1080, 860)
@@ -141,7 +141,7 @@ class MainWindow(QMainWindow):
     def _update_project_header(self) -> None:
         """刷新页头的当前项目名、窗口标题与历史报告标题。"""
         name = self._project.name if self._project is not None else "未选择项目"
-        self.setWindowTitle(f"智能巡检管理系统 - {name}")
+        self.setWindowTitle(f"智能巡检系统 - {name}")
         self._project_label.setText(f"当前项目：{name}")
         self._history_title.setText(f"历史报告 · {name}")
 
@@ -174,7 +174,7 @@ class MainWindow(QMainWindow):
         self._stop_btn.setEnabled(False)
         self._stop_btn.clicked.connect(self._stop_inspection)
 
-        title = QLabel("智能巡检管理系统")
+        title = QLabel("智能巡检系统")
         title.setProperty("role", "title")
         self._subtitle = QLabel(f"一键巡检自动生成智能巡检报告 · v{version_string()}")
         self._subtitle.setProperty("role", "subtitle")

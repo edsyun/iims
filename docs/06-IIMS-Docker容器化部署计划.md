@@ -8,12 +8,12 @@ status: 进行中
 
 # IIMS Docker 容器化部署计划
 
-> 本次 AI 对话围绕「IIMS（智能巡检管理系统）服务器版本容器化部署」展开。  
+> 本次 AI 对话围绕「IIMS（智能巡检系统）服务器版本容器化部署」展开。  
 > 经过多轮迭代，最终确定采用 HTTP 80 端口、去除 nginx sidecar 的简化方案。
 
 ## 📋 项目背景
 
-**IIMS（Intelligent Inspection Management System / 智能巡检管理系统）**：连上 VPN 后一键巡检
+**IIMS（Intelligent Inspection Management System / 智能巡检系统）**：连上 VPN 后一键巡检
 HTTPS 应用与 MySQL / Redis / Doris 数据库，产出自包含 HTML 日报，可分享到飞书群或微信。
 
 ### 当前架构

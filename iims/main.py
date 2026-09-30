@@ -121,7 +121,7 @@ def _choose_project(retire_on_import: Sequence[str] = ()) -> projects.Project | 
 def main() -> int:
     """创建应用与主窗口并进入事件循环。"""
     app = QApplication(sys.argv)
-    app.setApplicationName("智能巡检管理系统")
+    app.setApplicationName("智能巡检系统")
     app.setOrganizationName("IIMS")
     theme.apply_theme(app)
     icons.apply_app_icon(app)

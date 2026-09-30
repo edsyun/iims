@@ -20,7 +20,7 @@ rem   BUILD_MODE    打包模式：onefile（默认，单文件 exe）/ standalo
 rem
 rem 产物（构建完成后位于 dist\）：
 rem   cli  ：dist\iims.exe                （命令行巡检，保留控制台，可放进计划任务）
-rem   gui  ：dist\智能巡检管理系统.exe     （图形界面，无控制台窗口）
+rem   gui  ：dist\智能巡检系统.exe     （图形界面，无控制台窗口）
 rem   both ：两者都产出
 rem   注意：Windows 默认构建 gui（双击即用），与 Linux 脚本默认 cli 不同。
 rem
@@ -41,7 +41,7 @@ chcp 65001 >nul
 pushd "%~dp0.."
 
 if "%PYTHON%"=="" set "PYTHON=python"
-set "APP_NAME=智能巡检管理系统"
+set "APP_NAME=智能巡检系统"
 set "CLI_NAME=iims"
 set "COMPANY_NAME=IIMS"
 
@@ -60,8 +60,8 @@ call "%BUILD_VARS%"
 echo 版本：%FULL_VERSION%（Windows 文件版本 %FILE_VERSION%）
 set "GUI_ENTRY=iims\main.py"
 set "CLI_ENTRY=iims\cli.py"
-set "GUI_DESC=智能巡检管理系统 - 快速检测 VPN 下的 HTTPS 应用可用性"
-set "CLI_DESC=智能巡检管理系统 - 命令行巡检（无图形环境）"
+set "GUI_DESC=智能巡检系统 - 快速检测 VPN 下的 HTTPS 应用可用性"
+set "CLI_DESC=智能巡检系统 - 命令行巡检（无图形环境）"
 
 set "TARGET=%BUILD_TARGET%"
 if "%TARGET%"=="" set "TARGET=gui"

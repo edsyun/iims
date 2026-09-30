@@ -111,7 +111,7 @@ def test_render_html_mixed_report():
     # 文档骨架与自包含（内联样式，无外部资源）
     assert html.startswith("<!DOCTYPE html>")
     assert '<html lang="zh-CN">' in html
-    assert "<title>IIMS 智能巡检管理系统报告" in html
+    assert "<title>IIMS 智能巡检系统报告" in html
     assert "<style>" in html and "<link" not in html
     # 报头计数：目标数 4
     assert '<td class="k">目标数</td><td class="v">4</td>' in html
@@ -246,7 +246,7 @@ def test_render_html_without_project_keeps_legacy_footer():
     report = _report(checks)
     local = report.started_at.astimezone()
     html = render_html(report)
-    assert f"<title>IIMS 智能巡检管理系统报告 - {local:%Y-%m-%d}</title>" in html
+    assert f"<title>IIMS 智能巡检系统报告 - {local:%Y-%m-%d}</title>" in html
     assert "所属项目" not in html
     assert f'<footer class="footer">巡检报告 · {local:%Y-%m-%d %H:%M} · ' in html
 
@@ -258,7 +258,7 @@ def test_render_html_with_project_marks_title_meta_and_footer():
     local = report.started_at.astimezone()
     html = _flat(render_html(report, project_name="中免海南"))
     assert (
-        f"<title>IIMS 智能巡检管理系统报告 · 中免海南 - {local:%Y-%m-%d}</title>" in html
+        f"<title>IIMS 智能巡检系统报告 · 中免海南 - {local:%Y-%m-%d}</title>" in html
     )
     assert '<td class="k">所属项目</td><td class="v">中免海南</td>' in html
     assert (

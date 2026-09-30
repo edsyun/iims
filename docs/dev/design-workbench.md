@@ -42,7 +42,7 @@
    {"data":[{"id":"page-*","title":"...","type":"page","version":1,"createdAt":"...",
              "canvasData":{"x":0,"y":0,"group":0},
              "devMetadata":{"htmlSrc":"docs/ui/*.html","interactions":[]}}],
-    "config":{"autoLayout":true,"deviceType":"desktop","projectName":"智能巡检管理系统"}}
+    "config":{"autoLayout":true,"deviceType":"desktop","projectName":"智能巡检系统"}}
    ```
 
 2. 重建 `runtime-orchestration-summary.json`（含 `project.resolvedLane`、`validationRunDiscipline`、

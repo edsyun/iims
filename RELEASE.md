@@ -2,7 +2,7 @@
 
 | 项目 | 说明 |
 | --- | --- |
-| 产品名称 | IIMS（Intelligent Inspection Management System）—— 智能巡检管理系统 |
+| 产品名称 | IIMS（Intelligent Inspection Management System）—— 智能巡检系统 |
 | 版本 | 见 `iims/__init__.py` 的 `__version__` |
 | Python 要求 | ≥ 3.11 |
 | 部署方式 | Docker Compose（单 service，公司 nginx 反代） |

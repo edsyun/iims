@@ -1,4 +1,4 @@
-# IIMS —— 智能巡检管理系统
+# IIMS —— 智能巡检系统
 
 Intelligent Inspection Management System（简称 IIMS）：连上 VPN 后**一键巡检**：46 个 HTTPS 应用 + MySQL / Redis / Doris
 数据库，自动生成一份自包含的 HTML 日报，并可分享到飞书群或微信。
@@ -228,9 +228,9 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py  # 界面离屏�
 用 Nuitka 生成桌面应用（macOS / Windows / Linux），**会自动带上 `assets/` 里的应用图标**：
 
 ```bash
-scripts/build_app.sh                              # macOS → dist/智能巡检管理系统.app
+scripts/build_app.sh                              # macOS → dist/智能巡检系统.app
 BUILD_TARGET=both scripts/build_app_linux.sh      # Linux → dist/iims + dist/iims-gui
-scripts\build_app_windows.bat                     # Windows → dist\智能巡检管理系统.exe
+scripts\build_app_windows.bat                     # Windows → dist\智能巡检系统.exe
 ```
 
 三平台构建目标（`BUILD_TARGET`）、`BUILD_MODE` 等可调项、应用图标与界面图标（**内联 SVG**，因为打包

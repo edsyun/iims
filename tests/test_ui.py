@@ -231,7 +231,7 @@ def test_target_dialog_edit_prefill(qapp):
 _SAMPLE_HTML = (
     "<!DOCTYPE html><html><head><meta charset='utf-8'>"
     "<style>h1{color:red}</style></head><body>"
-    "<h1>IIMS 智能巡检管理系统报告</h1><p>正常 7 项</p></body></html>"
+    "<h1>IIMS 智能巡检系统报告</h1><p>正常 7 项</p></body></html>"
 )
 
 
@@ -241,7 +241,7 @@ def test_report_preview_renders_html(qapp, tmp_path):
     dlg = ReportPreviewDialog(html)
     text = dlg.plain_text()
     # HTML 被渲染为富文本（标签被解析掉，文本内容保留）
-    assert "IIMS 智能巡检管理系统报告" in text
+    assert "IIMS 智能巡检系统报告" in text
     assert "正常 7 项" in text
     assert "<h1>" not in text
     assert dlg.path() == html

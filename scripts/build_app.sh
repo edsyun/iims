@@ -8,7 +8,7 @@ cd "$ROOT"
 # 打包解释器默认 .venv311（3.11，含 PySide6）；要改用 docs/dev/testing.md 里那个桌面端
 # `.venv`（3.14）就传 PYTHON=.venv/bin/python 覆盖（见 docs/dev/packaging.md §1）。
 PYTHON="${PYTHON:-.venv311/bin/python}"
-APP_NAME="智能巡检管理系统"
+APP_NAME="智能巡检系统"
 BUNDLE_ID="com.iims.inspection"
 
 # 版本号唯一来源：iims/__init__.py（规则 x.x.x.buildid）。

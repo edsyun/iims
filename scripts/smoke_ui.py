@@ -86,7 +86,7 @@ def main():
     # —— 1) 窗口构造（报告目录为空 → 占位“暂无报告”）——
     # 不传 project：走旧布局（未设活动项目），标题为「未选择项目」后缀
     win = MainWindow()
-    assert win.windowTitle() == "智能巡检管理系统 - 未选择项目"
+    assert win.windowTitle() == "智能巡检系统 - 未选择项目"
     # —— 版本号展示（v0.5）：页头副标题 + 状态栏常驻 + 帮助菜单 ——
     from iims import version_string
     assert f"v{version_string()}" in win._subtitle.text(), win._subtitle.text()
@@ -188,7 +188,7 @@ def main():
     assert html_written.exists(), f"HTML 报告应写入 {html_written}"
     html_text = html_written.read_text(encoding="utf-8")
     assert html_text.startswith("<!DOCTYPE html>")
-    assert "IIMS 智能巡检管理系统报告" in html_text
+    assert "IIMS 智能巡检系统报告" in html_text
     assert f"· IIMS v{version_string()}</footer>" in html_text, "报告页脚应带版本号"
 
     # 表格出现结果行：门户=正常 / API=异常（分组行占 0、2，目标行在 1、3）
@@ -219,7 +219,7 @@ def main():
     win._preview_btn.click()
     assert win._report_preview is not None, "点击「预览」应新建预览窗口"
     assert win._report_preview.path() == html_written
-    assert "IIMS 智能巡检管理系统报告" in win._report_preview.plain_text()
+    assert "IIMS 智能巡检系统报告" in win._report_preview.plain_text()
 
     # 双击历史项触发预览（复用同一实例）
     same = win._report_preview
@@ -253,7 +253,7 @@ def main():
     # 微信：把分享文案复制到剪贴板
     win._share_to_wechat(html_written)
     clip = QApplication.clipboard().text()
-    assert "IIMS 智能巡检管理系统报告" in clip, "微信分享应把文案复制到剪贴板"
+    assert "IIMS 智能巡检系统报告" in clip, "微信分享应把文案复制到剪贴板"
     assert "已复制到剪贴板" in win.statusBar().currentMessage()
 
     # 飞书：配置 webhook + mock 发送成功（真实 FeishuShareWorker(QThread) 跑一轮）
@@ -270,7 +270,7 @@ def main():
         time.sleep(0.01)
     assert win._share_worker is None, "分享线程应结束并清理"
     assert sent and sent[0][0].endswith("/fake"), "应把文案 POST 到配置的 webhook"
-    assert "IIMS 智能巡检管理系统报告" in sent[0][1]
+    assert "IIMS 智能巡检系统报告" in sent[0][1]
     assert "已分享到飞书群" in win.statusBar().currentMessage()
 
     # 飞书发送失败：mock 抛 ShareError → 弹窗提示（消息框已被拦截）
@@ -577,7 +577,7 @@ def main():
     )
     pwin = MainWindow(project=project)
     assert config.ACTIVE_PROJECT == "p-smoke"
-    assert pwin.windowTitle() == "智能巡检管理系统 - 冒烟项目"
+    assert pwin.windowTitle() == "智能巡检系统 - 冒烟项目"
     assert pwin._project_label.text() == "当前项目：冒烟项目"
     assert "冒烟项目" in pwin._history_title.text()
     assert pwin._table_model.rowCount() == 4, "项目目标应按系统分组展示"

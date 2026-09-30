@@ -69,7 +69,7 @@ def test_build_share_text_from_html(tmp_path):
     path = write_html_report(_report(_mixed_checks()), reports_dir=tmp_path)
     text = share.build_share_text(path)
 
-    assert f"【IIMS 智能巡检管理系统报告】{path.stem}" in text
+    assert f"【IIMS 智能巡检系统报告】{path.stem}" in text
     assert "结果汇总：目标 4 个，正常 3，异常 1，证书预警 1" in text
     assert "异常明细（1）：" in text
     assert "1. 失败站（https://fail.example.com）" in text
@@ -154,7 +154,7 @@ def test_build_share_text_title_and_file_carry_project_date(tmp_path):
     text = share.build_share_text(path)
 
     assert path.stem.startswith("中免海南_"), path.name
-    assert f"【IIMS 智能巡检管理系统报告】{path.stem}" in text
+    assert f"【IIMS 智能巡检系统报告】{path.stem}" in text
     assert f"完整报告：{path.name}" in text
 
 

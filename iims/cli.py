@@ -45,7 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
     """构造命令行参数解析器。"""
     parser = argparse.ArgumentParser(
         prog="iims",
-        description="智能巡检管理系统：命令行生成 HTML 报告（无需图形界面）。",
+        description="智能巡检系统：命令行生成 HTML 报告（无需图形界面）。",
     )
     parser.add_argument(
         "--version",
