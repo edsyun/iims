@@ -994,7 +994,10 @@ def test_render_html_trend_comparison_no_change():
 
 
 def _trend_section(html: str) -> str:
-    """只截出趋势对比区（页脚/健康总结里也有「个目标」，不能整页断言）。"""
+    """只截出趋势对比区（**健康总结**里也有「个目标」，不能整页断言）。
+
+    V2 起页脚已不再写「共 N 个目标」，所以全页里只剩健康总结与趋势区两处该串。
+    """
     tail = html.split('<div class="trend-section">', 1)[1]
     return tail.split('<div class="body">', 1)[0]
 
