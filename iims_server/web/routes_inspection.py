@@ -184,7 +184,9 @@ def project_reports_trend(
 
     - 权限：``VIEW_REPORTS``（与历史报告列表同口径）；
     - 404 当项目不在 scope 内；
-    - ``current`` 由执行器在生成报告时填（生成时手里有完整结果），路由层只填 ``history``。
+    - **``current`` 恒为空占位**：报告里的"本次"统计由 `core.report` 从它手里的
+      ``report`` / ``db_report`` / ``hosts`` 现算（`_trend_current`，唯一权威），
+      执行器只提供 ``history``；这个键保留只是不破坏已发布的响应形状。
     - **必须在** ``/reports/{filename}`` **之前注册**（FastAPI 按注册顺序匹配），
       否则 ``trend`` 会被当成 ``filename`` 走到下载路径。
     """

@@ -955,48 +955,39 @@ def test_render_html_health_score_100_when_all_ok():
 
 
 def test_render_html_trend_comparison_with_changes():
-    """趋势对比：本次 vs 最近一次巡检，显示变化箭头。"""
+    """趋势对比：本次（core 现算）vs 最近一次巡检，显示变化箭头。"""
     checks = [_check("应用-首页", "fail", messages=["连接超时"])]  # 本次 1 项异常
-    trend_data = {
-        "current": {"http_ok": 0, "http_fail": 1, "http_warn": 0,
-                    "db_ok": 1, "db_fail": 0, "db_warn": 0,
-                    "host_ok": 1, "host_fail": 0, "host_warn": 0},
-        "history": [
-            {"started_at": "2026-09-29 14:30:00",
-             "http_ok": 1, "http_fail": 0, "http_warn": 0,
-             "db_ok": 1, "db_fail": 0, "db_warn": 0,
-             "host_ok": 1, "host_fail": 0, "host_warn": 0},
-        ],
-    }
-    html = render_html(_report(checks), trend_data=trend_data)
-    # ▲ 应用巡检新增 1 项异常（上次 0 → 本次 1）
+    # 调用方**只给历史**；"本次"由 `_trend_current` 从上面的 report 现算：
+    # 应用 http_ok=0/http_fail=1，没有 DB 与主机 → 其余全 0。
+    history = [
+        {"started_at": "2026-09-29 14:30:00",
+         "http_ok": 1, "http_fail": 0, "http_warn": 0,
+         "db_ok": 0, "db_fail": 0, "db_warn": 0,
+         "host_ok": 0, "host_fail": 0, "host_warn": 0},
+    ]
+    html = render_html(_report(checks), trend_history=history)
     assert "trend-section" in html
-    assert "▲" in html or "新增" in html
-    assert "应用巡检" in html
+    # ▲ 应用巡检新增 1 项异常（上次 0 → 本次 1）
+    assert "▲ 应用巡检新增 1 项异常（上次 0 → 本次 1）" in html
 
 
 def test_render_html_trend_comparison_no_change():
     """趋势对比：无变化时显示稳定文字。"""
     checks = [_check("应用-首页", "ok", http_status=200, elapsed_ms=42)]
-    trend_data = {
-        "current": {"http_ok": 1, "http_fail": 0, "http_warn": 0,
-                    "db_ok": 0, "db_fail": 0, "db_warn": 0,
-                    "host_ok": 0, "host_fail": 0, "host_warn": 0},
-        "history": [
-            {"started_at": "2026-09-29 14:30:00",
-             "http_ok": 1, "http_fail": 0, "http_warn": 0,
-             "db_ok": 0, "db_fail": 0, "db_warn": 0,
-             "host_ok": 0, "host_fail": 0, "host_warn": 0},
-        ],
-    }
-    html = render_html(_report(checks), trend_data=trend_data)
+    history = [
+        {"started_at": "2026-09-29 14:30:00",
+         "http_ok": 1, "http_fail": 0, "http_warn": 0,
+         "db_ok": 0, "db_fail": 0, "db_warn": 0,
+         "host_ok": 0, "host_fail": 0, "host_warn": 0},
+    ]
+    html = render_html(_report(checks), trend_history=history)
     assert "trend-section" in html
     assert "无变化" in html or "稳定" in html
 
 
-def test_render_html_trend_comparison_omitted_when_no_trend_data():
-    """trend_data=None 时不渲染趋势对比区（向后兼容）。"""
-    html = render_html(_report([_check("应用-首页", "ok")]))
+def test_render_html_trend_comparison_omitted_when_no_trend_history():
+    """trend_history 缺省时不渲染趋势对比区（向后兼容）。"""
+    html = render_html(_report([_check("应用-首页", "ok")]), trend_history=None)
     # 找趋势区 DIV 元素（CSS 里的 .trend-section 类名总是存在，所以只看元素本体）
     assert '<div class="trend-section">' not in html
     assert "趋势对比（与最近一次巡检）" not in html

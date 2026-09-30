@@ -1354,6 +1354,96 @@ def test_http_and_db_reports_do_not_overwrite_each_other(
     assert len(files) >= 2, f"同一天的 HTTP/DB 报告应各留一份，实际只有 {files}"
 
 
+# ==================== 趋势对比数据接入（Task 7）：执行器把历史喂给报告 ====================
+#
+# 契约（与 plan 的偏差，刻意为之）：「本次」那半边由 `core.report` 用 `_overview_panel_state`
+# 现算，**执行器只提供历史列表** —— 两边各数一遍必然漂移（AGENTS.md §4 唯一权威）。
+
+
+def _seed_completed_run(
+    conn, slug: str, *, status: str = "ok",
+    started_at: str = "2026-09-18T10:00:00+08:00",
+) -> int:
+    """在给定连接里造一行**已完成**轮次（趋势对比的历史来源）。"""
+    run_id = runs_dao.create(
+        slug=slug, kind="http", triggered_by=_seed_user(conn).username, conn=conn,
+    )
+    conn.execute(
+        "UPDATE inspection_run SET status=?, started_at=?, finished_at=? WHERE id=?",
+        (status, started_at, started_at, run_id),
+    )
+    conn.commit()
+    return run_id
+
+
+def test_trend_history_excludes_current_run_on_rebuild(server_conn, server_project):
+    """重建报告时排除当前轮次（否则自己跟自己比 → 永远"无变化"）。"""
+    first = _seed_completed_run(
+        server_conn, server_project.slug, started_at="2026-09-17T10:00:00+08:00",
+    )
+    second = _seed_completed_run(
+        server_conn, server_project.slug, started_at="2026-09-18T10:00:00+08:00",
+    )
+
+    # 写盘路径：本轮此刻还是 running，天然不在历史里 → 两条都在（倒序，最新在前）
+    assert [
+        h["id"] for h in executor._trend_history_for_run(server_project.slug, server_conn)
+    ] == [second, first]
+
+    # 重建路径：当前轮已是终态、会被查出来，必须显式排除
+    rebuild = executor._trend_history_for_run(
+        server_project.slug, server_conn, exclude_run_id=second,
+    )
+    assert [h["id"] for h in rebuild] == [first]
+
+
+def test_trend_history_ignores_running_and_skipped(server_conn, server_project):
+    """未完成的轮次不是"上一次巡检"，不许进历史（否则对比对象是个半成品）。"""
+    done = _seed_completed_run(server_conn, server_project.slug)
+    running = runs_dao.create(
+        slug=server_project.slug, kind="http",
+        triggered_by=_seed_user(server_conn).username, conn=server_conn,
+    )
+    skipped = runs_dao.create(
+        slug=server_project.slug, kind="http",
+        triggered_by=_seed_user(server_conn).username, conn=server_conn,
+    )
+    runs_dao.mark_skipped(skipped, "已有轮次在跑", conn=server_conn)
+
+    history = executor._trend_history_for_run(server_project.slug, server_conn)
+    assert [h["id"] for h in history] == [done]
+    assert running not in [h["id"] for h in history]
+
+
+def test_write_report_includes_trend_section_when_history_exists(
+    server_conn, server_project,
+):
+    """写盘路径接到历史 → 报告里出现趋势对比区（Task 7 的接线）。"""
+    _seed_completed_run(
+        server_conn, server_project.slug, started_at="2026-09-17T10:00:00+08:00",
+    )
+    rel = executor._write_report(
+        _wrap("http", _empty_report()), server_project.slug, "演示项目", "http",
+        trend_history=executor._trend_history_for_run(server_project.slug, server_conn),
+    )
+    html = (paths.data_dir() / rel).read_text(encoding="utf-8")
+    assert '<div class="trend-section">' in html, "有历史却没渲染趋势对比区（接线断了？）"
+    assert "趋势对比（与最近一次巡检）" in html
+    # 本次 0 个目标 vs 上次 1 个 → 至少一条"减少 N 个目标"
+    assert "减少 1 个目标" in html
+
+
+def test_write_report_omits_trend_section_without_history(server_conn, server_project):
+    """全新项目（没有任何已完成轮次）→ 不渲染趋势对比区（与桌面端 / CLI 一致）。"""
+    rel = executor._write_report(
+        _wrap("http", _empty_report()), server_project.slug, "演示项目", "http",
+        trend_history=executor._trend_history_for_run(server_project.slug, server_conn),
+    )
+    html = (paths.data_dir() / rel).read_text(encoding="utf-8")
+    assert '<div class="trend-section">' not in html
+    assert "趋势对比（与最近一次巡检）" not in html
+
+
 # ==================== 主机巡检：项目页一键采集全部已启用主机（EDIT_PROJECT） ====================
 #
 # 形态（用户拍板）：点一下 = 对**全部已启用**主机采一轮 14 个 OS 指标（不能挑主机，挑主机去

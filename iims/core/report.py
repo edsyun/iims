@@ -891,6 +891,24 @@ def _overview_panel_state(report_section, db_section, host_section) -> dict:
     return states
 
 
+def _trend_current(report, db_report, hosts) -> dict:
+    """趋势对比用的"本次"统计：字段名与历史条目一致（http_*/db_*/host_*）。
+
+    从 `_overview_panel_state` 派生——**绝不**另写一份板块计数逻辑，
+    否则顶部概览卡片与趋势对比会对同一轮给出两个数字。
+    """
+    states = _overview_panel_state(report, db_report, hosts)
+    empty = {"ok": 0, "fail": 0, "warn": 0}
+    app = states.get("应用巡检", empty)
+    db = states.get("数据库巡检", empty)
+    host = states.get("主机巡检", empty)
+    return {
+        "http_ok": app["ok"], "http_fail": app["fail"], "http_warn": app["warn"],
+        "db_ok": db["ok"], "db_fail": db["fail"], "db_warn": db["warn"],
+        "host_ok": host["ok"], "host_fail": host["fail"], "host_warn": host["warn"],
+    }
+
+
 def _overview_card(panel_key: str, name: str, stats: dict) -> str:
     """单个板块的概览卡片 HTML。
 
@@ -1049,13 +1067,12 @@ def _compute_trend_diff(current: dict, history: list) -> list[tuple[str, str, st
     return diffs
 
 
-def _render_trend_section(trend_data: dict) -> str:
-    """趋势对比区：根据本次 vs 历史最近一次的差异生成 HTML。"""
-    if not trend_data:
+def _render_trend_section(trend_history: list | None, report, db_report, hosts) -> str:
+    """趋势对比区：本次（现算）vs 历史最近一次（`trend_history[0]`）。"""
+    if not trend_history:
         return ""
-    current = trend_data.get("current", {})
-    history = trend_data.get("history", [])
-    diffs = _compute_trend_diff(current, history)
+    current = _trend_current(report, db_report, hosts)
+    diffs = _compute_trend_diff(current, trend_history)
     if not diffs:
         body = '<div class="trend-no-change">所有板块与上次巡检结果一致，本次无变化。</div>'
     elif len(diffs) == 1 and diffs[0][1] == "无历史巡检数据":
@@ -1115,7 +1132,7 @@ def render_html(
     project_name: str = "",
     hosts: dict | None = None,
     slow_sql_trend: dict | None = None,
-    trend_data: dict | None = None,
+    trend_history: list | None = None,
 ) -> str:
     """把巡检结果渲染为自包含的中文 HTML（内联 CSS，可直接离线查看/发送）。
 
@@ -1124,6 +1141,10 @@ def render_html(
 
     ``slow_sql_trend`` 的形状：``{实例名: {sql_template: {"prev_max_ms": float}}}``；
     `None` 或某一条查询失败时该条退化为「首次出现」，不影响整份报告。
+
+    ``trend_history`` 是最近几次**已完成**轮次的统计摘要（最新在最前，字段
+    ``http_*/db_*/host_*``）；非空时渲染趋势对比区。"本次"由 core 用 ``report`` /
+    ``db_report`` / ``hosts`` 现算（:func:`_trend_current`），**调用方只给历史**。
     """
     esc = escape
     total = report.total()
@@ -1189,7 +1210,7 @@ def render_html(
         parts.append(health_html)
 
     # —— 趋势对比区（spec §3.3）——
-    trend_html = _render_trend_section(trend_data)
+    trend_html = _render_trend_section(trend_history, report, db_report, hosts)
     if trend_html:
         parts.append(trend_html)
 
@@ -1513,7 +1534,7 @@ def write_html_report(
     reports_dir: Path | str | None = None,
     project_name: str = "",
     hosts: dict | None = None,
-    trend_data: dict | None = None,
+    trend_history: list | None = None,
 ) -> Path:
     """把 HTML 报告写入 reports_dir（缺省 REPORTS_DIR）。
 
@@ -1526,7 +1547,9 @@ def write_html_report(
     项目化：由调用方传入该项目的报告目录（如 config.reports_dir()）与 project_name；
     report 模块本身不认识"项目"数据模型，只把它当作展示标签与文件名来源。
 
-    ``trend_data`` 为 ``None`` 时不渲染趋势对比区（向后兼容桌面端 / CLI）。
+    ``trend_history`` 是最近几次**已完成**轮次的统计摘要列表（最新的在最前），
+    只有它非空时才渲染趋势对比区（``None`` / 空列表 = 向后兼容桌面端 / CLI）——
+    "本次"的那一半由 :func:`_trend_current` 现算，调用方不必自己数。
     """
     if reports_dir is None:
         reports_dir = Path(REPORTS_DIR)
@@ -1539,7 +1562,7 @@ def write_html_report(
             report, db_report,
             project_name=project_name,
             hosts=hosts,
-            trend_data=trend_data,
+            trend_history=trend_history,
         ),
         encoding="utf-8",
     )
