@@ -485,8 +485,8 @@ def manage_agent_token(
     )
     base = _server_base_url(request)
     command = (
-        f"curl -fsSL {base}/api/agent/install.sh"
-        f" -H 'Authorization: Bearer {issued.token}' | sudo sh"
+        f"IIMS_AGENT_TOKEN={issued.token} "
+        f"curl -fsSL {base}/api/agent/install.sh | sudo sh"
     )
     return _host_detail_response(request, conn, scope, project, asset, agent_command=command)
 

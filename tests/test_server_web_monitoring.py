@@ -2969,16 +2969,16 @@ def test_generate_token_command_uses_https_and_omits_default_port(
         data={"action": "generate", "csrf_token": _csrf(server_client, slug)},
     )
     assert response.status_code == 200
-    m = _re.search(r'data-copy="(curl[^"]+)"', response.text)
+    m = _re.search(r'data-copy="([^"]+)"', response.text)
     assert m, "复制按钮里应包含完整命令"
     command = m.group(1)
     # scheme 必须是 https(由 X-Forwarded-Proto 决定,不是 ASGI scope 的 http)
-    assert command.startswith("curl -fsSL https://psp.tcc-cloud.com/"), command
+    assert "curl -fsSL https://psp.tcc-cloud.com/" in command, command
     # 443 是 https 默认端口,不应显式拼出
     assert ":443/" not in command, command
-    # 其它字段仍正确
+    # 其它字段仍正确；令牌改走 `IIMS_AGENT_TOKEN` 环境变量，不再出现在 `-H` 头中
     assert "/api/agent/install.sh" in command
-    assert "Authorization: Bearer iims_agent_" in command
+    assert "IIMS_AGENT_TOKEN=iims_agent_" in command
     assert command.endswith("| sudo sh")
 
     # 下面两条直接调 _server_base_url() 单元,不再发 HTTP(不必为「副断言」再造主机)

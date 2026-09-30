@@ -399,10 +399,11 @@ label.check:hover { color: var(--text-soft); }
 .alert p:last-child { margin-bottom: 0; }
 
 /* 命令块（host_detail.html 主机上报（Agent）卡片的明文命令）：
-   一行命令含 URL + 几十字符的 agent token 总长 100+，<pre> 默认不换行会把 .alert /
-   .card 撑出去；`overflow-wrap:anywhere` 让长串在词内任意位置断行，`min-width: 0` 是
-   flex 子项的常规解套（父级 .alert 是 flex，子项 min-width:auto 会拒绝收缩）。
-   复制按钮放在命令上方右上角，按钮宽度固定不会受命令长度影响。 */
+   令牌改走 `IIMS_AGENT_TOKEN` 环境变量，curl 不再需要 `-H` 头拼长串，
+   单行长度大幅缩短；`overflow-wrap:anywhere` 兜底处理超长 URL，
+   `min-width: 0` 是 flex 子项的常规解套（父级 .alert 是 flex，
+   子项 min-width:auto 会拒绝收缩）。复制按钮放在命令上方右上角，
+   按钮宽度固定不会受命令长度影响。 */
 .command-block {
   display: flex; flex-direction: column; gap: 6px;
   min-width: 0; width: 100%;

@@ -126,9 +126,9 @@
   {% if agent_command %}
   <div class="alert warn">
     <p><strong>请立刻复制这行命令到主机上执行</strong>（刷新后不再显示；忘了就点「重新生成」）：</p>
-    {# 命令含 URL + 几十字符的 agent token，长度 100+；下面的 `.command-block` 走 `overflow-wrap:anywhere`
-       让长串在词内任意位置断行（不让 <pre> 撑出 .alert / .card）；复制按钮在右侧，
-       文案靠 `data-copy` 拿原文，避免 HTML 转义再还原的坑。 #}
+    {# 命令拆成两行：token 走环境变量（`IIMS_AGENT_TOKEN`），curl 不再需要 `-H` 头，
+       每行都短得多；`.command-block` 的 flex 布局让两行自然堆叠，
+       `overflow-wrap: anywhere` 兜底处理超长 URL。 #}
     <div class="command-block">
       <button type="button" class="btn sm copy-btn" data-copy="{{ agent_command }}">复制命令</button>
       <pre class="mono">{{ agent_command }}</pre>
