@@ -91,16 +91,83 @@ def _server_base_url(request: Request) -> str:
     """服务端对外地址（拼安装命令与安装脚本用）。
 
     优先部署级 ``IIMS_BASE_URL`` （与飞书通知里的报告链接同一口径，
-    ``notify.BASE_URL_ENV``），否则用本次请求的 scheme+host——nginx 传了
-    ``X-Forwarded-Proto`` 时 uvicorn 会还原成 https。
+    ``notify.BASE_URL_ENV``），否则从本次请求拼。nginx 反代下：
+
+    - ``X-Forwarded-Proto`` 反映**对外**协议（http/https），而 ASGI scope 里的
+      ``scheme`` 只是「uvicorn 这次收到的连接协议」——nginx 用 https 接浏览器、
+      再以 http 转给 uvicorn，所以 **uvicorn 永远认为自己是 http**；真正可信
+      的是 nginx 设过来的 ``X-Forwarded-Proto``（部署手册要求）——优先用它。
+    - ``Host`` 头常带显式端口（如 ``Host: psp.tcc-cloud.com:443``），常见于
+      ``proxy_set_header Host $host:$server_port`` 模板；ASGI 的 ``server``
+      据此变成 ``(host, 443)``，starlette 据此渲染出 ``http://host:443/``——
+      既 scheme 错（应是 https）又显式带默认端口（443 是 https 默认），主机侧
+      curl 会按 staging 风格走，既不加密又指向非标准端口。
+
+    修法：scheme 走 ``X-Forwarded-Proto``；host 走 ``X-Forwarded-Host``（若设），
+    否则 ``Host`` 头，再否则 ``request.url.host``；显式端口只在非默认（非 80/443）
+    时才拼上去——443 是 https 默认端口，显式带就是错的。
 
     **必须加上 ``context_path``**（如 ``/iims``）：主机侧脚本通过该地址
     访问 ``/api/agent/*``，如果缺少前缀，nginx 反代下会 404。
     """
     configured = os.environ.get(notify.BASE_URL_ENV, "").strip()
-    base = (configured or str(request.base_url)).rstrip("/")
+    if configured:
+        base = configured.rstrip("/")
+    else:
+        scheme, host, port = _client_origin(request)
+        default_port = (scheme == "https" and port == 443) or (scheme == "http" and port == 80)
+        host_part = host if default_port or port is None else f"{host}:{port}"
+        base = f"{scheme}://{host_part}"
     context = (getattr(request.app.state, "context_path", "") or "").lstrip("/")
     return base + (("/" + context) if context else "")
+
+
+def _client_origin(request: Request) -> tuple[str, str, int | None]:
+    """从「nginx 反代头 + Host 头 + ASGI scope」拼出对外 scheme/host/port。
+
+    优先级：
+    1. ``X-Forwarded-Proto``（nginx 反代必设，与 ``docs/dev/docker-deploy.md`` 推荐配置一致）
+    2. ``X-Forwarded-Host``（若设，优先于 ``Host`` 头与 ASGI scope，避免端口污染）
+    3. ``Host`` 头（可能含 ``host:port``）
+    4. ``request.url.scheme/host/netloc`` 兜底
+
+    返回 ``(scheme, host, port)``——``port`` 是显式端口（去括号后）；如果是默认端口
+    或没显式端口，调用方会决定是否拼进 URL。
+    """
+    fwd_proto = (request.headers.get("x-forwarded-proto") or "").strip().lower()
+    scheme = fwd_proto if fwd_proto in ("http", "https") else request.url.scheme
+
+    fwd_host = (request.headers.get("x-forwarded-host") or "").strip()
+    if not fwd_host:
+        fwd_host = (request.headers.get("host") or "").strip() or request.url.netloc
+    host, port = _split_host_port(fwd_host)
+    return scheme, host, port
+
+
+def _split_host_port(host_str: str) -> tuple[str, int | None]:
+    """把 ``host_str`` 拆成 ``(host, port)``。
+
+    - ``example.com:8443`` → ``("example.com", 8443)``
+    - ``[::1]:8443``（IPv6）→ ``("[::1]", 8443)``
+    - ``example.com`` → ``("example.com", None)``
+    - ``example.com:abc``（端口非数字，按整体当作 host）→ ``("example.com:abc", None)``
+      ——错误格式宁可保留原文，不能悄悄把端口当数字吞掉。
+    """
+    if host_str.startswith("["):
+        bracket = host_str.find("]")
+        if bracket == -1:
+            return host_str, None
+        host = host_str[: bracket + 1]
+        tail = host_str[bracket + 1:]
+        if tail.startswith(":") and tail[1:].isdigit():
+            return host, int(tail[1:])
+        return host, None
+    if ":" in host_str:
+        host, tail = host_str.rsplit(":", 1)
+        if tail.isdigit():
+            return host, int(tail)
+        return host_str, None
+    return host_str, None
 
 
 @router.get("/install.sh")

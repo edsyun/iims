@@ -2940,6 +2940,81 @@ def test_agent_token_card_offers_copy_button_only_on_first_render(
     assert "已生成" in again.text
 
 
+def test_generate_token_command_uses_https_and_omits_default_port(
+    server_client, server_admin, world, login, monkeypatch
+):
+    """反代场景：nginx 用 https 接浏览器、http 转 uvicorn（最常见部署）。
+
+    老实现读 ``request.base_url``,uvicorn 永远当自己是 http,且 ``Host`` 头带
+    ``:443`` 时 ASGI scope 的 ``server`` 就是 ``(host, 443)``,于是 starlette
+    渲染出 ``http://host:443/``——既错 scheme 又带默认端口(主机侧 curl 会
+    按 staging 风格走,既不加密又指向非标准端口)。
+
+    修法:scheme 走 ``X-Forwarded-Proto``、显式端口在等于默认端口(80/443)
+    时被剥掉。**不依赖 ``IIMS_BASE_URL`` 环境变量**(很多现场只配线上,不开
+    发的同事压根碰不到)。
+    """
+    import re as _re
+    monkeypatch.delenv("IIMS_BASE_URL", raising=False)
+
+    _login(server_client, login)
+    slug = world["slug"]
+    # 模拟 nginx 用 $host:$server_port 转发(显式端口 443)+ 显式告诉 uvicorn 真实协议是 https
+    response = server_client.post(
+        f"/projects/{slug}/monitoring/hosts/{_IP}/agent-token",
+        headers={
+            "Host": "psp.tcc-cloud.com:443",
+            "X-Forwarded-Proto": "https",
+        },
+        data={"action": "generate", "csrf_token": _csrf(server_client, slug)},
+    )
+    assert response.status_code == 200
+    m = _re.search(r'data-copy="(curl[^"]+)"', response.text)
+    assert m, "复制按钮里应包含完整命令"
+    command = m.group(1)
+    # scheme 必须是 https(由 X-Forwarded-Proto 决定,不是 ASGI scope 的 http)
+    assert command.startswith("curl -fsSL https://psp.tcc-cloud.com/"), command
+    # 443 是 https 默认端口,不应显式拼出
+    assert ":443/" not in command, command
+    # 其它字段仍正确
+    assert "/api/agent/install.sh" in command
+    assert "Authorization: Bearer iims_agent_" in command
+    assert command.endswith("| sudo sh")
+
+    # 下面两条直接调 _server_base_url() 单元,不再发 HTTP(不必为「副断言」再造主机)
+    from starlette.applications import Starlette
+    from starlette.requests import Request
+
+    from iims_server.web.routes_agent import _server_base_url
+
+    def _req(headers: dict[str, str], scheme: str = "http", server=("host", 443)):
+        a = Starlette()
+        a.state.context_path = ""
+        scope = {
+            "type": "http", "method": "GET", "scheme": scheme, "server": server,
+            "path": "/", "query_string": b"",
+            "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+            "client": ("127.0.0.1", 1), "app": a,
+        }
+        return Request(scope)
+
+    # 没显式端口(`Host: localhost`):也没必要拼 443
+    base_dev = _server_base_url(_req({"Host": "localhost", "X-Forwarded-Proto": "https"}))
+    assert base_dev == "https://localhost", base_dev
+
+    # 自定义端口(8443)仍要带——它不是 https 默认端口
+    base_custom = _server_base_url(
+        _req({"Host": "psp.tcc-cloud.com:8443", "X-Forwarded-Proto": "https"})
+    )
+    assert base_custom == "https://psp.tcc-cloud.com:8443", base_custom
+
+    # HTTP + 80 默认端口,显式带 80 也要被剥掉
+    base_http80 = _server_base_url(
+        _req({"Host": "psp.tcc-cloud.com:80", "X-Forwarded-Proto": "http"})
+    )
+    assert base_http80 == "http://psp.tcc-cloud.com", base_http80
+
+
 # ---------- Task 13：采集页「待上报」与项目页摘要 ----------
 
 
