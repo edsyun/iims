@@ -1675,3 +1675,53 @@ def test_historical_reports_page_requires_view_reports(
 
     _login(server_client, "bob")
     assert server_client.get(f"/projects/{slug}/reports").status_code == 404
+
+
+def test_route_reports_trend_returns_history_json(server_client, server_app, route_world):
+    """GET /projects/{id}/reports/trend 返回最近 10 次巡检的 JSON 摘要。
+
+    响应形状：``{"current": {}, "history": [...]}``（``current`` 由执行器在生成报告时填，
+    路由层只负责把 ``history`` 查出来）。
+    """
+    from iims_server.dao import inspection_runs as runs_dao
+
+    slug = route_world["alpha_slug"]
+    _grant_project_admin_to(server_app, "alice", slug)
+    # 顺手塞两条「已完成」轮次，确保 ``history`` 不是空数组
+    # 第二条用 ``id DESC`` 排在前面（DAO 的 ORDER BY：``started_at DESC, id DESC``），
+    # 所以后插的 id 更大的那条返回在 ``history[0]``。
+    conn = db.connect(paths.db_file())
+    try:
+        ok_id = runs_dao.create(slug=slug, kind="http", triggered_by="alice", conn=conn)
+        fail_id = runs_dao.create(slug=slug, kind="http", triggered_by="alice", conn=conn)
+        conn.execute(
+            "UPDATE inspection_run SET status=?, "
+            "finished_at='2026-09-18T10:00:00+08:00' WHERE id=?",
+            ("ok", ok_id),
+        )
+        conn.execute(
+            "UPDATE inspection_run SET status=?, "
+            "finished_at='2026-09-18T11:00:00+08:00' WHERE id=?",
+            ("fail", fail_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    _login(server_client, "alice")
+    resp = server_client.get(f"/projects/{slug}/reports/trend")
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert "current" in data
+    assert "history" in data
+    assert isinstance(data["history"], list)
+    # 至少能拿出我们刚才塞的那两条（按 started_at DESC, id DESC 排序）
+    assert len(data["history"]) == 2
+    assert data["history"][0]["id"] == fail_id  # 后插的 fail_id 排在前
+    assert data["history"][0]["status"] == "fail"
+    assert data["history"][1]["id"] == ok_id
+    assert data["history"][1]["status"] == "ok"
+    # 板块统计由 status 派生（DAO 文档说的粗粒度映射）
+    assert data["history"][0]["http_fail"] == 1
+    assert data["history"][0]["http_ok"] == 0
+    assert data["history"][1]["http_ok"] == 1

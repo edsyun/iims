@@ -958,6 +958,13 @@ _PAGE_SCAN_EXCEPTIONS = {
         "拿不到 200、进不了那张要求逐页 200 的清单。包含性/扩展名/分隔符三道校验由"
         "`tests/test_server_db_tools.py` 的下载用例逐条钉住。"
     ),
+    "/projects/{p}/reports/trend": (
+        "趋势对比区只读 JSON：``{\"current\": {}, \"history\": [...]}``，前端 fetch 用。"
+        "``render`` 仅出现在 404 分支（与上面 ``db-tools/scripts`` 同款 AST 形状），"
+        "``secret_world`` 里塞的是空项目 ⇒ 走 404 分支、不会触发 200，"
+        "所以不能进 ``_PAGE_TEMPLATES``（那张表要求每条都得 200）。"
+        "行为由 tests/test_server_inspection.py::test_route_reports_trend_returns_history_json 覆盖。"
+    ),
 }
 
 
@@ -1023,6 +1030,7 @@ def test_page_scan_list_covers_every_rendering_get_route():
         _canonical_route("/login"),
         _canonical_route("/projects/{project_id}/db-tools/compare"),
         _canonical_route("/projects/{project_id}/db-tools/scripts/{filename}"),
+        _canonical_route("/projects/{project_id}/reports/trend"),
     }, (
         "豁免集合变了：新增/删除豁免必须同时改这条断言与它的理由（防止悄悄扩大豁免面）"
     )
@@ -1600,6 +1608,12 @@ _PAGES_EXCEPTIONS = {
         "历史报告**下载**不是页面：它只把磁盘文件当附件返回（`render` 只出现在 404 分支）。"
         "它的路径穿越防护由 tests/test_server_inspection.py::"
         "test_historical_report_download_refuses_escaping_paths 覆盖。"
+    ),
+    _canonical_route("/projects/{project_id}/reports/trend"): (
+        "趋势对比区只读 JSON：``{\"current\": {}, \"history\": [...]}``，前端 fetch 用。"
+        "``render`` 仅出现在 404 分支（与 ``_PAGES_EXCEPTIONS`` 里其他「下载/JSON 端点」同款："
+        "扫描器按闭包判定会把它算成「渲染路由」，但实际响应不是页面）。"
+        "行为由 tests/test_server_inspection.py::test_route_reports_trend_returns_history_json 覆盖。"
     ),
     _canonical_route("/projects/import/{token}"): (
         "导入预览页需要一个真实上传 token，无法静态渲染；"

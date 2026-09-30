@@ -171,6 +171,33 @@ def project_reports(
     )
 
 
+@router.get("/projects/{project_id}/reports/trend", dependencies=_REQUIRE_VIEW)
+def project_reports_trend(
+    request: Request,
+    project_id: str,
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """最近 N 次（默认 10）巡检统计摘要：供巡检报告 V2 趋势对比区使用。
+
+    返回 JSON：``{"current": {...板块统计...}, "history": [{...最近一次...}, ...]}``。
+
+    - 权限：``VIEW_REPORTS``（与历史报告列表同口径）；
+    - 404 当项目不在 scope 内；
+    - ``current`` 由执行器在生成报告时填（生成时手里有完整结果），路由层只填 ``history``。
+    - **必须在** ``/reports/{filename}`` **之前注册**（FastAPI 按注册顺序匹配），
+      否则 ``trend`` 会被当成 ``filename`` 走到下载路径。
+    """
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+    from ..dao import inspection_runs as runs_dao
+    history = runs_dao.recent_completed_runs(
+        scope, project.slug, limit=10, conn=conn,
+    )
+    return {"current": {}, "history": history}
+
+
 @router.get("/projects/{project_id}/reports/{filename}", dependencies=_REQUIRE_VIEW)
 def download_archived_report(
     request: Request,
