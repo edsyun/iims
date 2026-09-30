@@ -250,10 +250,14 @@ details.slow-sql { margin: 0; }
 details.slow-sql > summary { cursor: pointer; color: #46505c; font-size: 13px; }
 
 /* —— 顶部三栏概览卡片 —— */
-.overview-cards { width: 100%; border-collapse: collapse; margin: 20px 0 6px; }
-/* 首/末卡片的 12px 就是容器边缘留白（卡片不贴 main 边缘），中间两两间距 24px */
-.overview-cards td.overview-td { width: 33.33%; padding: 0 12px; vertical-align: top; }
+/* 间距用 `border-spacing`（不是 td 的 padding）：卡片样式落在 `<td>` 上，单元格本身
+   就是卡片，没法再靠 padding 做"卡片外"的间隙。左右各 -12px 的负边距把
+   border-spacing 多出来的 24px 抵回去，首/末卡片仍与正文缩进对齐。 */
+.overview-cards { width: 100%; border-collapse: separate; border-spacing: 24px 0; margin: 20px -12px 6px; }
+/* 三张卡片**等高**：同一 `<tr>` 里的 `<td>` 天然等高，卡片是 td 就自动齐平。
+   （试过把卡片放内层 div + `height:100%`：td 等高但 div 撑不满，实测无效。） */
 .overview-card {
+  vertical-align: top;
   border: 1px solid #e4dfd4; border-radius: 10px;
   background: #faf8f3; padding: 18px 20px;
 }
@@ -267,10 +271,13 @@ details.slow-sql > summary { cursor: pointer; color: #46505c; font-size: 13px; }
 .overview-num.warn { color: #a8761b; }
 .overview-label { margin-top: 2px; font-size: 12px; letter-spacing: 1px; color: #8b939c; }
 @media (max-width: 720px) {
-  .overview-cards, .overview-cards tr, .overview-cards td.overview-td {
+  /* 窄屏三栏竖排：表格布局让位给块级，卡片各自占满一行并留出上下间距
+     （`border-spacing` 在 display:block 后不再生效，改用 margin）。 */
+  .overview-cards, .overview-cards tbody, .overview-cards tr {
     display: block; width: 100%;
   }
-  .overview-cards td.overview-td { margin-bottom: 12px; }
+  .overview-cards { margin-left: 0; margin-right: 0; }
+  .overview-card { display: block; width: auto; margin-bottom: 12px; }
 }
 
 /* —— 健康评分徽章 —— */
@@ -917,8 +924,10 @@ def _overview_card(panel_key: str, name: str, stats: dict) -> str:
         accent = "#1f7a4d"
         severity_cls = "panel-ok"
     return (
-        f'<td class="overview-td">'
-        f'<div class="overview-card {panel_key} {severity_cls}" '
+        # 卡片就是 `<td>` 本身：同一 `<tr>` 里的单元格**天然等高**，三张卡因此自动齐平。
+        # 早先把卡片做成单元格里的 `<div>`、再给 div `height:100%` —— 实测无效
+        # （td 确实等高，但 div 撑不满），只有两行指标的数据库/主机卡会比三行的应用卡矮一截。
+        f'<td class="overview-card {panel_key} {severity_cls}" '
         f'style="border-top: 3px solid {accent};">'
         f'<div class="overview-name">{escape(name)}</div>'
         f'<div class="overview-num ok">{ok}</div>'
@@ -927,7 +936,7 @@ def _overview_card(panel_key: str, name: str, stats: dict) -> str:
            f'<div class="overview-label">异常</div>' if fail else "")
         + (f'<div class="overview-num warn">{warn}</div>'
            f'<div class="overview-label">预警</div>' if warn else "")
-        + "</div></td>"
+        + "</td>"
     )
 
 
