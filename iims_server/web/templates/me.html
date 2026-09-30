@@ -6,7 +6,7 @@
 {% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
 {% if user.must_change_password %}
-<div class="alert error">你正在使用初始密码，请先修改后再使用其它功能。</div>
+<div class="alert warn"><p>你正在使用初始密码，请先修改后再使用其它功能。</p></div>
 {% endif %}
 
 <section class="card">
@@ -15,8 +15,8 @@
     <tbody>
       <tr><th>用户名</th><td class="mono">{{ user.username }}</td></tr>
       <tr><th>显示名</th><td>{{ user.display_name or '—' }}</td></tr>
-      <tr><th>角色</th><td>{% if user.is_superadmin %}超级管理员{% else %}普通用户（按项目授权）{% endif %}</td></tr>
-      <tr><th>上次登录</th><td>{{ user.last_login_at or '—' }}</td></tr>
+      <tr><th>角色</th><td>{% if user.is_superadmin %}<span class="tag">超级管理员</span>{% else %}普通用户（按项目授权）{% endif %}</td></tr>
+      <tr><th>上次登录</th><td class="mono">{{ user.last_login_at or '—' }}</td></tr>
     </tbody>
   </table>
 </section>

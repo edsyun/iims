@@ -25,15 +25,16 @@
   <form method="post" action="{{ action }}" class="form grid-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="next_target" value="{{ next_target }}">
-    <label>
+    <label class="check" style="grid-column: 1 / -1;">
       <input type="checkbox" name="schedule_enabled" value="1" {% if schedule.enabled %}checked{% endif %}>
       {{ enable_label }}
     </label>
-    <label>
-      执行时刻
+    <label class="field"><span>执行时刻</span>
       <input type="time" name="schedule_time" value="{{ schedule.time }}" required>
     </label>
-    <button type="submit">保存</button>
+    <div style="grid-column: 1 / -1;">
+      <button type="submit" class="btn primary">保存</button>
+    </div>
   </form>
   {% else %}
   <p class="muted">你在该项目里的角色没有编辑权限。</p>

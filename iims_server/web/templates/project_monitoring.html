@@ -5,7 +5,13 @@
 <h1>主机监控</h1>
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
 {% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
-<p class="muted">项目：<a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a></p>
+<p class="page-context">
+  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
+  <span class="sep">/</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
+  <span class="sep">/</span>
+  <span>主机监控</span>
+</p>
 
 {% if row_errors %}
 <div class="alert error">
@@ -16,13 +22,16 @@
 </div>
 {% endif %}
 
-<section class="card">
-  <h2>概览</h2>
+<section class="card highlight">
+  <div class="card-header">
+    <h2>概览</h2>
+    {% if alerting %}<span class="status-pill status-warn">{{ alerting }} 台告警</span>{% else %}<span class="status-pill status-ok">全部正常</span>{% endif %}
+  </div>
   {# data-alerting 是给回归测试用的**显式**告警计数：它只数启用主机，与下面那行数字同源。 #}
   <ul class="stats" data-alerting="{{ alerting }}">
-    <li><span class="num">{{ total }}</span> 台主机</li>
-    <li><span class="num">{{ alerting }}</span> 台告警</li>
-    <li>上次采集：{{ last_collected }}</li>
+    <li><span class="num">{{ total }}</span><span class="label">台主机</span></li>
+    <li><span class="num">{{ alerting }}</span><span class="label">台告警</span></li>
+    <li><span class="num">—</span><span class="label">上次采集：{{ last_collected }}</span></li>
   </ul>
   <p class="muted">
     告警来自：内存使用率 ≥ 80%；或每台主机<b>全部分区</b>中超过<b>本机阈值</b>（&gt;1T 主机 85%、其余 80%）的分区；
@@ -30,9 +39,9 @@
   </p>
   {# 「对比全部主机」是**只读**页面（只需查看权限），所以放在 can_edit 之外：
      没有编辑权限的人同样该能看到"哪台最危险"。 #}
-  <p style="margin-top: 12px;">
-    <a class="btn" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/compare' }}">对比全部主机</a>
-  </p>
+  <div class="card-actions">
+    <a class="btn" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/compare' }}">对比全部主机 →</a>
+  </div>
 </section>
 
 {% call schedule_card('定时任务', (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/schedule', 'monitoring', schedule, can_edit, '启用每天定时任务', csrf_token) %}
@@ -50,17 +59,17 @@
      明文与密文都不在上下文里——这里只有文案与布尔。 #}
   <p>
     状态：
-    {% if credential.readable and credential.configured %}<span class="ok-text">已设置</span>
+    {% if credential.readable and credential.configured %}<span class="status-pill status-ok">已设置</span>
     {# 部分字段坏掉但采集仍能跑（`_record_view` 与采集端同判据）：不能打红字说"不可读"，
        但坏在哪必须说出来，否则就成了静默故障。 #}
     {% if credential.reason %}<span class="warn-text">（{{ credential.reason }}）</span>{% endif %}
-    {% elif not credential.configured %}<span class="muted">未设置</span>
-    {% else %}<span class="fail-text">{{ credential.label }}</span>
+    {% elif not credential.configured %}<span class="status-pill">未设置</span>
+    {% else %}<span class="status-pill status-fail">{{ credential.label }}</span>
     {% endif %}
     {% if credential.configured %}
     · 用户名 <span class="mono">{{ credential.username }}</span>
-    · 密码 {% if credential.has_password %}<span class="ok-text">有</span>{% else %}<span class="muted">无</span>{% endif %}
-    · 私钥路径 {% if credential.has_key_path %}<span class="ok-text">有</span>{% else %}<span class="muted">无</span>{% endif %}
+    · 密码 {% if credential.has_password %}<span class="status-pill status-ok">有</span>{% else %}<span class="status-pill">无</span>{% endif %}
+    · 私钥路径 {% if credential.has_key_path %}<span class="status-pill status-ok">有</span>{% else %}<span class="status-pill">无</span>{% endif %}
     {# 项目级端口（v8 起）：未设 / 旧库 → 0，模板 ``port or 22`` 落到 22。 #}
     · 端口 <span class="mono">{{ credential.port or 22 }}</span>
     {% endif %}
@@ -82,9 +91,11 @@
     <label class="field"><span>服务端私钥路径（留空 = 不修改）</span>
       <input type="password" name="key_path" value="" autocomplete="new-password"
              placeholder="例如 /home/iims/.ssh/id_ed25519"></label>
-    <label class="check"><input type="checkbox" name="clear_password" value="1"> 清空已保存的密码</label>
-    <label class="check"><input type="checkbox" name="clear_key_path" value="1"> 清空已保存的私钥路径</label>
-    <button type="submit" class="btn primary">保存凭据</button>
+    <label class="check" style="grid-column: 1 / -1;"><input type="checkbox" name="clear_password" value="1"> 清空已保存的密码</label>
+    <label class="check" style="grid-column: 1 / -1;"><input type="checkbox" name="clear_key_path" value="1"> 清空已保存的私钥路径</label>
+    <div style="grid-column: 1 / -1;">
+      <button type="submit" class="btn primary">保存凭据</button>
+    </div>
   </form>
   <p class="muted">
     密码与私钥路径加密后落库（AES-256-GCM，AAD 绑定项目），保存后**不再回显**。
@@ -97,7 +108,10 @@
 </section>
 
 <section class="card">
-  <h2>主机列表（{{ total }}）</h2>
+  <div class="card-header">
+    <h2>主机列表</h2>
+    {% if groups %}<span class="tag tag-muted">{{ total }} 台</span>{% endif %}
+  </div>
   {% if groups %}
   {# 分组行：``class="group-row"`` + ``data-group-row="1"`` 是**只读标记**——它只有一个
      colspan 的 <th scope="colgroup">，没有任何 input / 链接 / 按钮，所以结构上不可能被
@@ -110,7 +124,7 @@
         <th>类型</th>
         <th>采集方式</th>
         <th>状态</th>
-        <th>操作</th>
+        <th class="col-actions">操作</th>
       </tr>
     </thead>
     <tbody>
@@ -131,27 +145,27 @@
         </td>
         <td class="mono host-ip"><a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/' ~ row.ip }}">{{ row.ip }}</a>
           {# 本机凭据标记：仅当这台机器有**非空**的凭据覆盖时显示（`list_override_ips` 的语义）。 #}
-          {% if row.has_override %}<span class="tag">本机凭据</span>{% endif %}</td>
+          {% if row.has_override %}<span class="tag tag-ok">本机凭据</span>{% endif %}</td>
         <td>{{ row.type }}</td>
         <td class="host-method" data-collection-method="{{ row.collection_method }}">
           {# 「上报」才展开状态；SSH 行只标一个字，避免把"服务端会去连它"说成一件要关注的事。 #}
           {% if row.collection_method == 'agent' %}
             <span class="tag">上报</span>
-            {% if row.agent.pending %}<span class="warn-text">待上报</span>
-            {% elif not row.agent.last_report %}<span class="muted">从未上报</span>
-            {% elif row.agent.stale %}<span class="warn-text">已逾期未上报</span>
-            {% else %}<span class="muted">{{ row.agent.last_report | format_datetime }}</span>{% endif %}
+            {% if row.agent.pending %}<span class="status-pill status-warn">待上报</span>
+            {% elif not row.agent.last_report %}<span class="status-pill">从未上报</span>
+            {% elif row.agent.stale %}<span class="status-pill status-warn">已逾期未上报</span>
+            {% else %}<span class="muted mono">{{ row.agent.last_report | format_datetime }}</span>{% endif %}
           {% else %}
-            <span class="muted">SSH</span>
+            <span class="tag tag-muted">SSH</span>
           {% endif %}
         </td>
         <td class="host-status" data-status-kind="{{ row.status.kind }}">
           {# bad/warn/ok 各有配色；「已停用」与未知状态都落到默认分支的灰色（不必再写一支同款）。 #}
-          {% if row.status.kind == 'bad' %}<span class="fail-text">{{ row.status.label }}</span>
-          {% elif row.status.kind == 'warn' %}<span class="warn-text">{{ row.status.label }}</span>
-          {% elif row.status.kind == 'ok' %}<span class="ok-text">{{ row.status.label }}</span>
-          {% else %}<span class="muted">{{ row.status.label }}</span>{% endif %}
-          {% if row.status.detail %}<span class="muted mono">{{ row.status.detail }}</span>{% endif %}
+          {% if row.status.kind == 'bad' %}<span class="status-pill status-fail">{{ row.status.label }}</span>
+          {% elif row.status.kind == 'warn' %}<span class="status-pill status-warn">{{ row.status.label }}</span>
+          {% elif row.status.kind == 'ok' %}<span class="status-pill status-ok">{{ row.status.label }}</span>
+          {% else %}<span class="status-pill">{{ row.status.label }}</span>{% endif %}
+          {% if row.status.detail %}<span class="muted mono" style="margin-left: 6px;">{{ row.status.detail }}</span>{% endif %}
         </td>
         <td>
           {% if can_edit %}
@@ -187,11 +201,11 @@
        FastAPI 取列表的第一个 ⇒ 行为不可预测（可能点"启用"却删了机器）。 #}
   </form>
   {% if can_edit %}
-  <div class="actions" style="margin-top: 12px;">
+  <div class="card-actions">
     <button type="submit" form="batch-form" name="op" value="enable" class="btn">启用所选</button>
     <button type="submit" form="batch-form" name="op" value="disable" class="btn">停用所选</button>
     {# 确认文案**绝不插值**主机字段（存储型 XSS，见上面行内删除那条说明）。 #}
-    <button type="submit" form="batch-form" name="op" value="delete" class="btn"
+    <button type="submit" form="batch-form" name="op" value="delete" class="btn danger"
             onclick="return confirm('确定删除所选主机？它们的历史指标会一并删除，且不可恢复。');">删除所选</button>
   </div>
   <p class="muted">
@@ -203,12 +217,12 @@
   <p class="muted">还没有主机。可以手工新增，或用下面的 CSV 导入一次录入多台。</p>
   {% endif %}
   {% if can_edit %}
-  <p style="margin-top: 12px;">
-    <a class="btn primary" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/new' }}">新增主机</a>
+  <div class="card-actions">
+    <a class="btn primary" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/new' }}">+ 新增主机</a>
     <a class="btn" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/collect' }}">立即采集</a>
     <a class="btn primary" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/report/preview' }}" target="_blank" rel="noopener">预览报告</a>
     <a class="btn" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/report' }}">下载报告</a>
-  </p>
+  </div>
   {% endif %}
 </section>
 
@@ -220,7 +234,7 @@
     要导别的周，选一个<b>该周内</b>的日期即可（留空 = 上一个完整自然周）。
   </p>
   <form method="get" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/weekly-report' }}" class="actions">
-    <label class="field"><span>报告周期（留空 = 上一个完整自然周）</span>
+    <label class="field" style="margin: 0; min-width: 200px;"><span>报告周期（留空 = 上一个完整自然周）</span>
       <input type="date" name="week" value=""></label>
     <button type="submit" class="btn primary"
             formaction="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/weekly-report/preview' }}"

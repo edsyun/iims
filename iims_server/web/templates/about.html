@@ -3,9 +3,10 @@
 {% block content %}
 <h1>关于</h1>
 <section class="card">
-  <table class="table">
+  <h2>系统信息</h2>
+  <table class="table compact">
     <tbody>
-      <tr><th>版本</th><td class="mono">IIMS v{{ info.version }}</td></tr>
+      <tr><th>版本</th><td class="mono"><strong>IIMS v{{ info.version }}</strong></td></tr>
       <tr><th>构建时间</th><td class="mono">{{ info.build_time | format_datetime }}</td></tr>
       <tr><th>提交号</th><td class="mono">{{ info.revision }}</td></tr>
       <tr><th>Python</th><td class="mono">{{ info.python }}</td></tr>

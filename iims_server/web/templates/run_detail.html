@@ -2,22 +2,31 @@
 {% block title %}巡检轮次 #{{ run.id }} · IIMS 服务器版{% endblock %}
 {% block content %}
 <h1>巡检轮次 #{{ run.id }}</h1>
+<p class="page-context">
+  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
+  <span class="sep">/</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ run.project_slug }}">{{ run.project_slug }}</a>
+  <span class="sep">/</span>
+  <span>轮次 #{{ run.id }}</span>
+</p>
+
 <p class="muted">
-  项目：<span class="mono">{{ run.project_slug }}</span> ·
-  类型：{{ 'HTTP 巡检' if run.kind == 'http' else '数据库巡检' }} ·
-  发起人：<span class="mono">{{ run.triggered_by }}</span> ·
-  开始：<span class="mono">{{ run.started_at | format_datetime }}</span>
+  类型：{% if run.kind == 'http' %}<span class="tag">HTTP 巡检</span>{% else %}<span class="tag">数据库巡检</span>{% endif %}
+  · 发起人：<span class="mono">{{ run.triggered_by }}</span>
+  · 开始：<span class="mono">{{ run.started_at | format_datetime }}</span>
 </p>
 
 <section class="card">
-  <h2>状态</h2>
-  <p>
-    {% if run.status == 'running' %}<span class="warn-text">运行中</span>
-    {% elif run.status == 'ok' %}<span class="ok-text">正常</span>
-    {% elif run.status == 'fail' %}<span class="fail-text">异常</span>
-    {% elif run.status == 'stopped' %}<span class="muted">已停止</span>
-    {% else %}<span class="muted">已跳过</span>
+  <div class="card-header">
+    <h2>状态</h2>
+    {% if run.status == 'running' %}<span class="status-pill status-warn">运行中</span>
+    {% elif run.status == 'ok' %}<span class="status-pill status-ok">正常</span>
+    {% elif run.status == 'fail' %}<span class="status-pill status-fail">异常</span>
+    {% elif run.status == 'stopped' %}<span class="status-pill">已停止</span>
+    {% else %}<span class="status-pill">已跳过</span>
     {% endif %}
+  </div>
+  <p>
     <span id="progress-text" class="muted">（{{ run.progress_done }} / {{ run.progress_total }}）</span>
   </p>
 
@@ -33,10 +42,10 @@
 {% if run.report_path %}
 <section class="card">
   <h2>报告</h2>
-  <p>
+  <div class="card-actions" style="border-top: 0; padding-top: 0;">
     <a class="btn primary" href="{{ (context_path or '') + '/runs/' ~ run.id ~ '/report/preview' }}" target="_blank" rel="noopener">预览本轮报告</a>
     <a class="btn" href="{{ (context_path or '') + '/runs/' ~ run.id ~ '/report' }}">下载本轮报告（HTML）</a>
-  </p>
+  </div>
 </section>
 {% endif %}
 
@@ -46,7 +55,7 @@
   <form method="post" action="{{ (context_path or '') + '/runs/' ~ run.id ~ '/stop' }}"
         onsubmit="return confirm('确定停止本轮巡检？停止后不会落盘报告。');">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit" class="btn">停止本轮</button>
+    <button type="submit" class="btn danger">停止本轮</button>
   </form>
 </section>
 {% endif %}

@@ -1,25 +1,38 @@
 {% extends "base.html" %}
 {% block title %}主机 {{ asset.ip }} · {{ project.name }} · IIMS 服务器版{% endblock %}
 {% block content %}
-<h1 class="mono">主机 {{ asset.ip }}{% if not asset.enabled %} <span class="muted">已停用</span>{% endif %}</h1>
-{# 停用标记必须由**页面自己**渲染：收藏的/直接粘贴的 URL 不经过列表页，
+<h1 class="mono">主机 {{ asset.ip }}
+  {% if not asset.enabled %}<span class="tag tag-fail" style="vertical-align: middle; margin-left: 6px;">已停用</span>{% endif %}
+</h1>
+{# 停用标题必须由**页面自己**渲染：收藏的 / 直接粘贴的 URL 不经过列表页，
    这里不说真话，用户就只能靠点进采集页才发现"少了一台"（用列表页同款灰字）。 #}
-<p class="muted">项目：<a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
-  · <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">返回主机监控</a></p>
+<p class="page-context">
+  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
+  <span class="sep">/</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
+  <span class="sep">/</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">主机监控</a>
+  <span class="sep">/</span>
+  <span class="mono">{{ asset.ip }}</span>
+</p>
 
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
 
 <section class="card">
-  <h2>基本信息</h2>
-  <table class="table">
+  <div class="card-header">
+    <h2>基本信息</h2>
+    {% if asset.enabled %}<span class="status-pill status-ok">启用</span>
+    {% else %}<span class="status-pill status-fail">已停用</span>{% endif %}
+  </div>
+  <table class="table compact">
     <tbody>
       <tr><th>类型</th><td>{{ asset.type }}</td></tr>
-      <tr><th>环境</th><td>{{ asset.environment }}</td></tr>
+      <tr><th>环境</th><td><span class="tag tag-muted">{{ asset.environment }}</span></td></tr>
       <tr><th>备注</th><td>{{ asset.notes or '—' }}</td></tr>
-      <tr><th>项目内上次采集</th><td>{{ last_collected | format_datetime }}</td></tr>
+      <tr><th>项目内上次采集</th><td class="mono">{{ last_collected | format_datetime }}</td></tr>
     </tbody>
   </table>
-  <div class="actions" style="margin-top: 12px;">
+  <div class="card-actions">
     {% if asset.enabled %}
     <a class="btn primary" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/collect' }}">立即采集</a>
     {% else %}
@@ -34,7 +47,7 @@
           class="inline-form"
           onsubmit="return confirm('确定删除该主机？它的全部历史指标会一并删除，且不可恢复。');">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit" class="linklike danger">删除</button>
+      <button type="submit" class="btn danger">删除</button>
     </form>
     {% endif %}
   </div>
@@ -44,17 +57,17 @@
   <h2>SSH 凭据</h2>
   <p>
     生效来源：
-    {% if credential.source == 'override' %}<span class="ok-text">覆盖（本机）</span>
-    {% elif credential.source == 'project' %}<span class="muted">项目默认</span>
+    {% if credential.source == 'override' %}<span class="status-pill status-ok">覆盖（本机）</span>
+    {% elif credential.source == 'project' %}<span class="status-pill status-warn">项目默认</span>
     {# 项目默认也要渲染**生效 label**：不可读时必须与列表页一样说「密钥不可读」，不能只说"有"。 #}
-    · {% if credential.readable %}<span class="ok-text">{{ credential.label }}</span>{% else %}<span class="fail-text">{{ credential.label }}</span>{% endif %}
+    · {% if credential.readable %}<span class="status-pill status-ok">{{ credential.label }}</span>{% else %}<span class="status-pill status-fail">{{ credential.label }}</span>{% endif %}
     {# 部分字段坏掉但采集仍能跑：说清坏在哪，但不把整条判死（`_record_view` 的判据）。 #}
     {% if credential.readable and credential.reason %}<span class="warn-text">（{{ credential.reason }}）</span>{% endif %}
-    {% else %}<span class="fail-text">未设置</span>{% endif %}
+    {% else %}<span class="status-pill status-fail">未设置</span>{% endif %}
     {% if credential.source != 'none' %}
     · 用户名 <span class="mono">{{ credential.username }}</span>
-    · 密码 {% if credential.has_password %}<span class="ok-text">有</span>{% else %}<span class="muted">无</span>{% endif %}
-    · 私钥路径 {% if credential.has_key_path %}<span class="ok-text">有</span>{% else %}<span class="muted">无</span>{% endif %}
+    · 密码 {% if credential.has_password %}<span class="status-pill status-ok">有</span>{% else %}<span class="status-pill">无</span>{% endif %}
+    · 私钥路径 {% if credential.has_key_path %}<span class="status-pill status-ok">有</span>{% else %}<span class="status-pill">无</span>{% endif %}
     {# 端口：``port`` 是**生效端口**（覆盖生效时是本机端口，否则是项目级端口，v8 起可非 22）。 #}
     · 端口 <span class="mono">{{ credential.port or 22 }}</span>
     {% endif %}
@@ -79,9 +92,9 @@
       <input type="password" name="password" value="" autocomplete="new-password"></label>
     <label class="field"><span>服务端私钥路径（留空 = 不修改）</span>
       <input type="password" name="key_path" value="" autocomplete="new-password"></label>
-    <label class="check"><input type="checkbox" name="clear_password" value="1"> 清空本机覆盖里的密码</label>
-    <label class="check"><input type="checkbox" name="clear_key_path" value="1"> 清空本机覆盖里的私钥路径</label>
-    <div class="actions">
+    <label class="check" style="grid-column: 1 / -1;"><input type="checkbox" name="clear_password" value="1"> 清空本机覆盖里的密码</label>
+    <label class="check" style="grid-column: 1 / -1;"><input type="checkbox" name="clear_key_path" value="1"> 清空本机覆盖里的私钥路径</label>
+    <div class="actions" style="grid-column: 1 / -1;">
       <button type="submit" name="action" value="save" class="btn primary">保存本机覆盖</button>
       {# ⚠️ 确认文案绝不插值主机字段（存储型 XSS 面，同上方删除按钮的说明）。 #}
       <button type="submit" name="action" value="clear" class="btn"
@@ -96,14 +109,14 @@
   <h2>主机上报（Agent）</h2>
   {# 令牌明文只在「刚生成」的那一次响应里有（`agent_command` 非空）；本卡片此后只显示结构事实。 #}
   {% if agent.configured %}
-  <p>令牌：<span class="ok-text">已生成</span>
-    · 生成于 {{ agent.created_at | format_datetime }}
-    · 最近使用 {{ agent.used_at | format_datetime }}
+  <p>令牌：<span class="status-pill status-ok">已生成</span>
+    · 生成于 <span class="mono">{{ agent.created_at | format_datetime }}</span>
+    · 最近使用 <span class="mono">{{ agent.used_at | format_datetime }}</span>
     {% if agent.version %}· agent 版本 <span class="mono">{{ agent.version }}</span>{% endif %}</p>
-  <p class="muted">最近心跳 {{ agent.last_heartbeat | format_datetime }}
-    · 最近上报 {% if agent.last_report %}{{ agent.last_report | format_datetime }}{% else %}从未{% endif %}
+  <p class="muted">最近心跳 <span class="mono">{{ agent.last_heartbeat | format_datetime }}</span>
+    · 最近上报 {% if agent.last_report %}<span class="mono">{{ agent.last_report | format_datetime }}</span>{% else %}从未{% endif %}
     {% if agent.stale %}<span class="warn-text">（已逾期未上报）</span>{% endif %}</p>
-  {% if agent.pending %}<p class="warn-text">已下发采集请求，等待主机上报（最迟 1 分钟）。</p>{% endif %}
+  {% if agent.pending %}<div class="alert warn"><p>已下发采集请求，等待主机上报（最迟 1 分钟）。</p></div>{% endif %}
   {% if agent.last_error %}<div class="alert error">最近一次上报有问题：{{ agent.last_error }}</div>{% endif %}
   {% else %}
   <p class="muted">这台主机还没有上报令牌：生成后把安装命令拿到主机上执行，
@@ -111,7 +124,7 @@
   {% endif %}
 
   {% if agent_command %}
-  <div class="alert">
+  <div class="alert warn">
     <p><strong>请立刻复制这行命令到主机上执行</strong>（刷新后不再显示；忘了就点「重新生成」）：</p>
     <pre class="mono">{{ agent_command }}</pre>
   </div>
@@ -123,7 +136,7 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     {% if agent.configured %}
     <button type="submit" name="action" value="generate" class="btn">重新生成（会作废旧令牌）</button>
-    <button type="submit" name="action" value="revoke" class="btn">吊销令牌并切回 SSH</button>
+    <button type="submit" name="action" value="revoke" class="btn danger">吊销令牌并切回 SSH</button>
     {% else %}
     <button type="submit" name="action" value="generate" class="btn primary">生成上报令牌</button>
     {% endif %}
@@ -137,7 +150,7 @@
 <section class="card">
   <h2>当前指标</h2>
   {% if has_metrics %}
-  <table class="table">
+  <table class="table compact">
     <tbody>
       {# 13 行由采集清单派生（标签与顺序都在 `COLLECTION_COMMANDS` 里）。
          **拿不到的指标显示「—」**，不用 0 或假值冒充（AGENTS.md §4 第 3 条）。 #}
@@ -164,11 +177,13 @@
   {% if item.chart %}
   {# 内联 SVG 手画折线：不引任何第三方图表库（也不引外部资源，报告要能离线看）。
      缺值的点直接不参与画线，**不补 0**——否则"采集失败"看起来像"使用率 0%"。 #}
-  <svg viewBox="0 0 600 120" width="100%" height="120" role="img"
-       aria-label="{{ item.label }} 趋势（{{ item.chart.count }} 个数据点）">
-    <polyline fill="none" stroke="#2b6cb0" stroke-width="2"
-              points="{{ item.chart.points }}"></polyline>
-  </svg>
+  <div class="trend-chart">
+    <svg viewBox="0 0 600 120" width="100%" height="120" role="img"
+         aria-label="{{ item.label }} 趋势（{{ item.chart.count }} 个数据点）">
+      <polyline fill="none" stroke="#1d4ed8" stroke-width="2"
+                points="{{ item.chart.points }}"></polyline>
+    </svg>
+  </div>
   <p class="muted mono">最新 {{ item.chart.last }} · 最低 {{ item.chart.min }} · 最高 {{ item.chart.max }}
     · 共 {{ item.chart.count }} 个数据点</p>
   {% else %}
@@ -180,7 +195,7 @@
      只覆盖数值指标；文本指标不进这张表。起点为 0 时百分比无意义，只给绝对差。 #}
   <h3>较窗口起点</h3>
   {% if growth_rows %}
-  <table class="table" data-growth-table="1">
+  <table class="table compact" data-growth-table="1">
     <thead>
       <tr><th>指标</th><th>窗口起点</th><th>最新</th><th>绝对变化</th><th>变化率</th></tr>
     </thead>
@@ -215,7 +230,7 @@
 <section class="card">
   <h2>历史快照（{{ total_snapshots }} 次采集 · 第 {{ page }}/{{ pages }} 页）</h2>
   {% if snapshots %}
-  <table class="table">
+  <table class="table compact">
     <thead>
       <tr>
         <th>采集时间</th>
@@ -237,9 +252,9 @@
   </table>
   {% if pages > 1 %}
   <p class="pager">
-    {% if page > 1 %}<a href="?days={{ days }}&page={{ page - 1 }}">上一页</a>{% endif %}
+    {% if page > 1 %}<a href="?days={{ days }}&page={{ page - 1 }}">← 上一页</a>{% endif %}
     <span class="muted">第 {{ page }} / {{ pages }} 页</span>
-    {% if page < pages %}<a href="?days={{ days }}&page={{ page + 1 }}">下一页</a>{% endif %}
+    {% if page < pages %}<a href="?days={{ days }}&page={{ page + 1 }}">下一页 →</a>{% endif %}
   </p>
   {% endif %}
   <p class="muted">
