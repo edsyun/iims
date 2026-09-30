@@ -128,8 +128,10 @@ main {
 .masthead h1 { margin: 0; color: #ffffff; font-size: 26px; font-weight: 700; letter-spacing: 1px; }
 .mast-meta { margin-top: 9px; color: #9fb0c0; font-size: 13px; font-family: "SF Mono", Menlo, Consolas, monospace; }
 .seal-box { display: inline-block; min-width: 96px; padding: 10px 18px; border: 1px solid #4a5563; border-radius: 8px; text-align: center; }
-.seal-num { font-size: 24px; font-weight: 700; line-height: 1.1; font-family: "SF Mono", Menlo, Consolas, monospace; color: #ffffff; }
-.seal-label { margin-top: 3px; font-size: 12px; letter-spacing: 1px; color: #9fb0c0; }
+/* 数字与标签都是 <span>（行内元素）：不显式 block 化就会并排成「4目标数」——
+   徽标要"数字在上、标签在下"，必须让它们各占一行。 */
+.seal-num { display: block; font-size: 24px; font-weight: 700; line-height: 1.1; font-family: "SF Mono", Menlo, Consolas, monospace; color: #ffffff; }
+.seal-label { display: block; margin-top: 3px; font-size: 12px; letter-spacing: 1px; color: #9fb0c0; }
 .seal-ok { border-color: #2f9e63; background: rgba(47,158,99,.12); }
 .seal-ok .seal-num { color: #62dd9b; }
 .seal-fail { border-color: #d04a44; background: rgba(208,74,68,.14); }
