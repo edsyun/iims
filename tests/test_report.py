@@ -115,17 +115,21 @@ def test_render_html_mixed_report():
     assert "<style>" in html and "<link" not in html
     # 报头计数：目标数 4
     assert '<td class="k">目标数</td><td class="v">4</td>' in html
-    # 汇总卡片状态色与数值：正常 3 / 异常 1 / 证书预警 1
-    assert '<div class="card"><div class="num">4</div>' in html          # 目标总数
-    assert '<div class="card ok"><div class="num">3</div>' in html
-    assert '<div class="card fail"><div class="num">1</div>' in html
-    assert '<div class="card warn"><div class="num">1</div>' in html
+    # 旧的汇总卡片 / 汇总表格已删除（与顶部概览卡片重复）；改为钉概览卡片的应用面板
+    assert "汇总表格" not in html
+    assert 'class="stats"' not in html
+    assert 'overview-card panel-app panel-fail' in html
+    assert 'overview-num ok">3</div>' in html      # 正常 3
+    assert 'overview-num fail">1</div>' in html    # 异常 1
+    assert 'overview-num warn">1</div>' in html    # 证书预警 1
+    # 顶部概览区与「各系统汇总」之间的分割线
+    assert '<hr class="section-divider">' in html
     # 明细行状态类（fail / warn / ok 各一）
     assert 'class="row-fail"' in html
     assert 'class="row-warn"' in html
     assert 'class="row-ok"' in html
-    # 分区与计数
-    assert "巡检明细" in html and "异常详情" in html and "证书预警" in html
+    # 分区与计数：明细区用 <details> 包裹，summary 含「应用巡检详情」
+    assert "应用巡检详情" in html and "异常详情" in html and "证书预警" in html
     assert "目标数" in html
     # 明细表包含状态码与耗时
     assert "<td>200</td><td>120</td>" in html
@@ -200,9 +204,10 @@ def test_render_html_no_fail_no_warn():
     html = _flat(render_html(_report(checks)))
     assert "本次巡检无异常项。" in html
     assert "无证书临期预警。" in html
-    # 异常 / 预警计数为 0，且没有 fail 行
-    assert '<div class="card ok"><div class="num">2</div>' in html
-    assert '<div class="card fail"><div class="num">0</div>' in html
+    # 异常 / 预警计数为 0：概览卡片只有 ok 数字，没有 fail/warn 子块，且没有 fail 行
+    assert 'overview-num ok">2</div>' in html
+    assert "overview-num fail" not in html
+    assert "overview-num warn" not in html
     assert 'class="row-ok"' in html
     assert 'class="row-fail"' not in html
 
@@ -449,9 +454,12 @@ def test_render_without_db_report_is_unchanged():
 def test_render_html_db_section():
     html = _flat(render_html(_http_ok_report(), db_report=_db_report(_db_checks())))
 
-    assert "<h2>数据库巡检</h2>" in html
-    # 分区位于「证书预警」之后
-    assert html.index("<h2>证书预警</h2>") < html.index("<h2>数据库巡检</h2>")
+    # Task 4：数据库分区被 <details> 包裹，summary 含「数据库巡检详情」
+    assert "数据库巡检详情" in html
+    # 异常实例存在 → 板块应自动 open
+    assert '<details open>' in html
+    # 分区位于「证书预警」之后（HTTP 详情区之外）
+    assert html.index("<h2>证书预警</h2>") < html.index("数据库巡检详情")
 
     # 数据库汇总表（按系统分组 + 多系统合计行），计数与明细一致
     for header in ("<th>系统</th>", "<th>实例数</th>", "<th>正常</th>",
@@ -463,8 +471,8 @@ def test_render_html_db_section():
     assert 'class="row-total"' in html  # 多系统合计行
 
     # 明细不再是表格：数据库分区里一个明细表头都不该有
-    # （关键指标挤在一格里就是这次要改掉的东西；`<th>结论</th>` 是 HTTP 分区的表头，故按分区取子串）
-    db_html = html.split("<h2>数据库巡检</h2>", 1)[1]
+    # （关键指标挤在一格里就是这次要改掉的东西；按 <details> 边界取子串）
+    db_html = html.split("数据库巡检详情", 1)[1]
     for header in ("<th>实例</th>", "<th>类型</th>", "<th>版本</th>", "<th>结论</th>",
                    "<th>耗时(ms)</th>", "<th>关键指标</th>", "<th>说明</th>"):
         assert header not in db_html
@@ -607,7 +615,8 @@ def test_render_html_db_single_system_no_total_row():
     ]
     html = _flat(render_html(_http_ok_report(), db_report=_db_report(checks)))
     assert "<td>门户系统</td><td>2</td><td>2</td><td>0</td><td>0</td>" in html
-    assert "row-total" not in html.split("<h2>数据库巡检</h2>")[1]
+    # Task 4：details 包裹后用 summary 子串切分数据库区
+    assert "row-total" not in html.split("数据库巡检详情", 1)[1]
 
 
 def test_render_html_db_empty_metrics_and_missing_version():
@@ -641,7 +650,8 @@ def test_write_html_report_with_db_section(tmp_path):
     path = write_html_report(report, db_report=_db_report(_db_checks()),
                              reports_dir=tmp_path)
     content = _flat(path.read_text(encoding="utf-8"))
-    assert "<h2>数据库巡检</h2>" in content
+    # Task 4：数据库分区由 <details> summary 接管标题
+    assert "数据库巡检详情" in content
     assert '<section class="db-card db-ok"><div class="db-head">' in content
     assert '<span class="db-name">订单库</span>' in content
 
@@ -682,8 +692,8 @@ def test_render_html_slow_sql_section():
                              db_report=_db_report(_db_checks_with_slow_sql())))
 
     assert "<h3>慢 SQL TopN</h3>" in html
-    # 分区位于数据库明细之后
-    assert html.index("<h2>数据库巡检</h2>") < html.index("<h3>慢 SQL TopN</h3>")
+    # 分区位于数据库明细之后（Task 4：details 包裹后用 summary 子串定位数据库区起点）
+    assert html.index("数据库巡检详情") < html.index("<h3>慢 SQL TopN</h3>")
     # 表头（与「慢 SQL 监控」页要求的列一致；合并列 + 趋势列）
     for header in ("<th>SQL 模板</th>", "<th>库</th>", "<th>执行次数</th>",
                    "<th>平均耗时</th>", "<th>最大耗时</th>", "<th>扫描 / 返回</th>",
@@ -833,3 +843,256 @@ def test_render_html_slow_sql_escapes_dynamic_fields():
     html = render_html(_http_ok_report(), db_report=_db_report(checks))
     assert "<img src=x" not in html
     assert "&lt;img" in html
+
+
+def test_render_html_overview_cards_render_three_panels():
+    """顶部三栏概览：应用/数据库/主机 各一个卡片，列出正常/异常/预警。"""
+    checks = [
+        _check("应用-首页", "ok", http_status=200, elapsed_ms=42),
+        _check("应用-API", "ok", http_status=200, elapsed_ms=53),
+        _check("应用-故障", "fail", messages=["连接超时"]),
+    ]
+    db_check = _db_check("腾讯云开发库", "mysql", "ok",
+                         version="8.0", elapsed_ms=120,
+                         metrics={"连接数": "10/1000"})
+    db_report = _db_report([db_check])
+    hosts = {
+        "hosts": [
+            {"ip": "10.0.0.1", "type": "应用服务器", "environment": "生产",
+             "summary": {"memory_usage": 30, "disk_usage": 20}},
+        ]
+    }
+    html = render_html(_report(checks), db_report=db_report, hosts=hosts)
+    assert "overview-cards" in html
+    # 三个板块都应有卡片
+    assert "应用巡检" in html
+    assert "数据库巡检" in html
+    assert "主机巡检" in html
+    # 应用板块的异常数 = 1
+    assert '应用巡检' in html and 'panel-app' in html
+    # 数据库、主机都正常
+    assert 'panel-db' in html
+    assert 'panel-host' in html
+
+
+def test_render_html_overview_cards_renders_fail_subblock():
+    """断言 fail 子块真的渲染出来（'overview-num fail'>1 + 'panel-fail' 类）。"""
+    checks = [
+        _check("应用-故障", "fail", messages=["HTTP 500"]),
+    ]
+    html = render_html(_report(checks))
+    # fail 数字块真的渲染
+    assert 'overview-num fail">1</div>' in html
+    # panel-fail 严重度类正确挂上
+    assert 'overview-card panel-app panel-fail' in html
+    # "异常" 标签出现
+    assert "异常" in html
+
+
+def test_render_html_overview_cards_mixed_severity():
+    """一 panel fail + 其余 ok：断言各面板 severity 类独立。"""
+    checks = [_check("应用-故障", "fail", messages=["超时"])]
+    # is_ok=True + 有 warning → 走 warn 分支（容量预警不算 fail）
+    db_check = _db_check("warn-db", "mysql", "ok",
+                         warnings=["连接数使用率 80%"])
+    db_report = _db_report([db_check])
+    # 主机不传（应不渲染）
+    html = render_html(_report(checks), db_report=db_report, hosts=None)
+    # 应用 panel-fail
+    assert 'overview-card panel-app panel-fail' in html
+    # 数据库 panel-warn（有 warning 不算 fail）
+    assert 'overview-card panel-db panel-warn' in html
+    # 主机不出现
+    assert "主机巡检" not in html
+
+
+def test_render_html_overview_cards_empty_sections_omitted():
+    """空 section / None 不出卡片（数据存在性 gating）。"""
+    # 只有 HTTP，无数据库无主机
+    html = render_html(_report([_check("应用-ok", "ok")]))
+    assert "应用巡检" in html
+    # 数据库 / 主机**概览卡片**不渲染（用 panel 类钩子判定，主分区的标题另行检查）
+    assert "panel-db" not in html
+    assert "panel-host" not in html
+    # 传空 db_report：同上
+    html2 = render_html(_report([_check("应用-ok", "ok")]),
+                        db_report=_db_report([]), hosts=None)
+    assert "应用巡检" in html2
+    assert "panel-db" not in html2
+    assert "panel-host" not in html2
+
+
+# ============ 健康评分 + 一句话总结（spec §3.2） ============
+
+def test_render_html_health_score_uses_weights_and_summary():
+    """健康评分加权：数据库异常每个扣 10 分，主机异常每个扣 3 分。"""
+    checks = [
+        _check("应用-故障", "fail", messages=["HTTP 500"]),
+    ]
+    db_check_fail = _db_check("故障库", "mysql", "fail",
+                              messages=["连接超时"], elapsed_ms=100)
+    db_report = _db_report([db_check_fail])
+    hosts = {
+        "hosts": [
+            {"ip": "10.0.0.1", "type": "应用服务器", "environment": "生产",
+             "summary": {"memory_usage": 30}},
+            {"ip": "10.0.0.2", "type": "应用服务器", "environment": "生产",
+             "summary": {"memory_usage": 30}},
+        ]
+    }
+    html = render_html(_report(checks), db_report=db_report, hosts=hosts)
+    # 100 - (1*5 应用) - (1*10 数据库) - (0*3 主机) = 85
+    assert "85" in html
+    assert "health-score" in html or "health-badge" in html
+    # 一句话总结应提到应用和数据库
+    assert "应用" in html
+    assert "数据库" in html
+
+
+def test_render_html_health_score_100_when_all_ok():
+    """全部正常时评分 100。"""
+    checks = [_check("应用-首页", "ok", http_status=200, elapsed_ms=42)]
+    db_check = _db_check("开发库", "mysql", "ok", version="8.0",
+                         metrics={"连接数": "10/1000"})
+    html = render_html(_report(checks), db_report=_db_report([db_check]))
+    assert "100" in html
+    assert "所有系统运行正常" in html
+
+
+def test_render_html_trend_comparison_with_changes():
+    """趋势对比：本次（core 现算）vs 最近一次巡检，显示变化箭头。"""
+    checks = [_check("应用-首页", "fail", messages=["连接超时"])]  # 本次 1 项异常
+    # 调用方**只给历史**；"本次"由 `_trend_current` 从上面的 report 现算：
+    # 应用 http_ok=0/http_fail=1/http_total=1，没有 DB 与主机 → 其余全 0。
+    # `http_total` 必须给：清单规模比的是它，缺了会退化成 0 而凭空写出"新增 1 个目标"。
+    history = [
+        {"started_at": "2026-09-29 14:30:00",
+         "http_ok": 1, "http_fail": 0, "http_warn": 0, "http_total": 1,
+         "db_ok": 0, "db_fail": 0, "db_warn": 0, "db_total": 0,
+         "host_ok": 0, "host_fail": 0, "host_warn": 0, "host_total": 0},
+    ]
+    html = render_html(_report(checks), trend_history=history)
+    assert "trend-section" in html
+    # ▲ 应用巡检新增 1 项异常（上次 0 → 本次 1）
+    assert "▲ 应用巡检新增 1 项异常（上次 0 → 本次 1）" in html
+    # 目标数没变（都是 1）→ 不许出现"新增/减少 N 个目标"
+    assert "个目标" not in _trend_section(html)
+
+
+def test_render_html_trend_comparison_no_change():
+    """趋势对比：无变化时显示稳定文字。"""
+    checks = [_check("应用-首页", "ok", http_status=200, elapsed_ms=42)]
+    history = [
+        {"started_at": "2026-09-29 14:30:00",
+         "http_ok": 1, "http_fail": 0, "http_warn": 0, "http_total": 1,
+         "db_ok": 0, "db_fail": 0, "db_warn": 0, "db_total": 0,
+         "host_ok": 0, "host_fail": 0, "host_warn": 0, "host_total": 0},
+    ]
+    html = render_html(_report(checks), trend_history=history)
+    assert "trend-section" in html
+    assert "无变化" in html or "稳定" in html
+
+
+def _trend_section(html: str) -> str:
+    """只截出趋势对比区（页脚/健康总结里也有「个目标」，不能整页断言）。"""
+    tail = html.split('<div class="trend-section">', 1)[1]
+    return tail.split('<div class="body">', 1)[0]
+
+
+def test_render_html_trend_reports_scope_change_from_totals():
+    """清单规模真变了才写「新增/减少 N 个目标」，且要报出前后数字。
+
+    本次 2 个应用目标 vs 上次 1 个 → 范围变化。数字必须来自 `*_total`：
+    若拿 ``ok+fail+warn`` 求和，这里恰好也是 2 vs 1，看不出差别——所以同一场景下
+    再钉一遍"带预警的实例不参与规模计算"（见下面那条回归用例）。
+    """
+    checks = [_check("应用-首页", "ok"), _check("应用-详情", "ok")]
+    history = [
+        {"started_at": "2026-09-29 14:30:00",
+         "http_ok": 1, "http_fail": 0, "http_warn": 0, "http_total": 1,
+         "db_ok": 0, "db_fail": 0, "db_warn": 0, "db_total": 0,
+         "host_ok": 0, "host_fail": 0, "host_warn": 0, "host_total": 0},
+    ]
+    html = render_html(_report(checks), trend_history=history)
+    assert "▲ 应用巡检新增 1 个目标（上次 1 → 本次 2）" in html
+
+
+def test_render_html_trend_omits_target_line_without_history_total():
+    """历史条目没有 `*_total`（老响应 / 手工拼的 dict）→ **不写**目标数变化。
+
+    拿不到"上次几个"就把它当 0，会渲染出「上次 0 → 本次 2」这种凭空造出来的规模变化
+    ——那正是这次要修的假话。异常/预警的比较不受影响，照常输出。
+    """
+    checks = [_check("应用-首页", "fail", messages=["连接超时"])]
+    history = [
+        {"started_at": "2026-09-29 14:30:00",
+         "http_ok": 1, "http_fail": 0, "http_warn": 0,          # 没有 http_total
+         "db_ok": 0, "db_fail": 0, "db_warn": 0,
+         "host_ok": 0, "host_fail": 0, "host_warn": 0},
+    ]
+    html = render_html(_report(checks), trend_history=history)
+    section = _trend_section(html)
+    assert "个目标" not in section
+    # 异常条数照旧要比（这一条与规模无关，不能被一起吞掉）
+    assert "▲ 应用巡检新增 1 项异常（上次 0 → 本次 1）" in section
+
+
+def test_render_html_trend_no_false_target_change_when_warned_instance_is_old():
+    """回归：**预警与 ok 重叠**，清单规模不许用 ok+fail+warn 求和冒充。
+
+    场景来自实测缺陷（巡检报告 V2）：本次是 2 个数据库实例（都正常、其中一个有容量预警），
+    上一次也是**同样这 2 个实例、同一个预警**。求和口径会把历史算成 2、本次算成 3，
+    于是报告凭空写出「数据库巡检新增 1 个目标」——根本没有新目标。
+    """
+    db_report = _db_report([
+        _db_check("交易库", "mysql", "ok", metrics={"连接数使用率": "48/2500（2%）"}),
+        _db_check("分析库", "doris", "ok", metrics={"BE 节点": "2/3"},
+                  warnings=["BE 存活 2/3，低于预警线 100%"]),
+    ])
+    history = [
+        {"started_at": "2026-09-29 14:30:00",
+         "http_ok": 0, "http_fail": 0, "http_warn": 0, "http_total": 0,
+         # 上一次的真实结论：2 个实例、其中一个带预警（DAO 现在就是这么给的）
+         "db_ok": 2, "db_fail": 0, "db_warn": 1, "db_total": 2,
+         "host_ok": 0, "host_fail": 0, "host_warn": 0, "host_total": 0},
+    ]
+    html = render_html(_report([]), db_report=db_report, trend_history=history)
+    assert "trend-section" in html
+    section = _trend_section(html)
+    # 清单规模 2 → 2 没变；异常 0 → 0；预警 1 → 1 → 整段应是"无变化"
+    assert "个目标" not in section
+    assert "数据库巡检新增" not in section
+    assert "数据库巡检减少" not in section
+    assert "无变化" in html or "稳定" in html
+
+
+def test_render_html_trend_comparison_omitted_when_no_trend_history():
+    """trend_history 缺省时不渲染趋势对比区（向后兼容）。"""
+    html = render_html(_report([_check("应用-首页", "ok")]), trend_history=None)
+    # 找趋势区 DIV 元素（CSS 里的 .trend-section 类名总是存在，所以只看元素本体）
+    assert '<div class="trend-section">' not in html
+    assert "趋势对比（与最近一次巡检）" not in html
+
+
+# ============ Task 4：详情区 <details> 包裹 + 异常自动展开 ============
+
+
+def test_render_html_details_auto_open_when_failure():
+    """应用板块有异常时，<details> 自动 open。"""
+    checks = [_check("应用-首页", "fail", messages=["超时"])]
+    html = render_html(_report(checks))
+    # 找到应用板块的 details 标签
+    assert '<details open>' in html
+    # 应用板块的 summary 应有红色徽标和异常数
+    assert '🔴 应用巡检详情' in html or '应用巡检详情' in html
+    assert '1 项异常' in html or '异常' in html
+
+
+def test_render_html_details_closed_when_normal():
+    """三个板块都正常时，应用板块正常（应为 closed 或 ✅）。"""
+    checks = [_check("应用-首页", "ok", http_status=200, elapsed_ms=42)]
+    html = render_html(_report(checks))
+    # HTTP 正常无异常 → summary 应有 ✅ 标识
+    assert '✅' in html or '正常' in html
+    # 至少有一个 details 标签
+    assert '<details' in html

@@ -189,6 +189,143 @@ def test_inspection_runs_get_raises_permission_for_missing_id(server_conn):
         raise AssertionError("不存在的 run_id 应该被 PermissionError 挡")
 
 
+def test_inspection_runs_recent_completed_returns_history_summary(
+    server_conn, server_project,
+):
+    """recent_completed_runs: 返回最近 N 次完成的轮次统计摘要（按 started_at DESC）。"""
+    from iims_server.dao import inspection_runs as runs_dao
+    from iims_server.dao.scope import all_scope
+
+    # 造 2 条 ok/fail 状态（用 SQL 直接覆盖 status）
+    run1 = runs_dao.create(
+        slug=server_project.slug, kind="http",
+        triggered_by=_seed_user(server_conn).username, conn=server_conn,
+    )
+    server_conn.execute(
+        "UPDATE inspection_run SET status='ok', finished_at=? WHERE id=?",
+        ("2026-09-28 10:00:00", run1),
+    )
+    run2 = runs_dao.create(
+        slug=server_project.slug, kind="http",
+        triggered_by=_seed_user(server_conn).username, conn=server_conn,
+    )
+    server_conn.execute(
+        "UPDATE inspection_run SET status='fail', finished_at=? WHERE id=?",
+        ("2026-09-29 10:00:00", run2),
+    )
+    server_conn.commit()
+
+    history = runs_dao.recent_completed_runs(
+        all_scope(), server_project.slug, limit=10, conn=server_conn,
+    )
+    assert len(history) == 2
+    # 倒序：run2 在前
+    assert history[0]["status"] == "fail"
+    assert history[1]["status"] == "ok"
+    # 检查每个 entry 的板块统计字段都存在
+    for entry in history:
+        assert "http_ok" in entry
+        assert "http_fail" in entry
+        assert "db_ok" in entry
+        assert "host_fail" in entry
+    # 这两行是**旧数据回退**（一条 item_result 都没写）：粗粒度映射仍要成立，
+    # 且 `*_total` 记 1——否则老轮次会变成"0 个目标、0 个失败"的假话。
+    assert history[0]["http_fail"] == 1 and history[0]["http_ok"] == 0
+    assert history[0]["http_total"] == 1
+    assert history[1]["http_ok"] == 1 and history[1]["http_fail"] == 0
+    assert history[1]["db_total"] == 1 and history[1]["host_total"] == 1
+
+
+def _result_row(kind, ordinal, name, verdict, *, detail=None):
+    """造一行 `item_result`（形状与执行器 `_result_row` 落库的一致）。"""
+    return {
+        "kind": kind, "ordinal": ordinal, "name": name, "system": "",
+        "verdict": verdict, "elapsed_ms": 1.0, "detail": detail or {},
+    }
+
+
+def test_recent_completed_runs_counts_real_item_results(server_conn, server_project):
+    """**回归**：板块计数取自 `item_result` 的真实裁决，不是 `status` 的粗粒度占位。
+
+    旧实现只看 ``inspection_run.status``，于是"2 ok + 1 fail + 1 证书预警"被压成
+    ``http_ok=1/http_fail=0/http_warn=0``，``*_total`` 更是压根没有——趋势区的
+    「新增/减少 N 个目标」只能拿 ``ok+fail+warn`` 求和，必错（warn 与 ok 重叠）。
+    """
+    from iims_server.dao import item_results as results_dao
+    from iims_server.dao import inspection_runs as runs_dao
+    from iims_server.dao.scope import all_scope
+
+    run_id = _seed_completed_run(server_conn, server_project.slug, status="ok")
+    results_dao.replace_for_run(
+        run_id,
+        [
+            _result_row("http", 0, "应用-首页", "ok"),
+            _result_row("http", 1, "应用-收银台", "fail"),
+            # 证书预警：verdict 仍是 ok，但 warning 为真 → 同时计入 ok 与 warn
+            _result_row("http", 2, "应用-接口", "ok", detail={"warning": True}),
+            _result_row("db", 0, "交易库", "ok"),
+            # 容量预警：verdict 仍是 ok，warnings 非空 → 同时计入 ok 与 warn
+            _result_row("db", 1, "分析库", "ok",
+                        detail={"warnings": ["BE 存活 2/3，低于预警线 100%"]}),
+            _result_row("db", 2, "报表库", "fail"),
+            # 主机是**单行快照**：逐台按 `host_verdict` 现算（UNKNOWN→fail、BAD→warn）。
+            # 形状按**真实落库**来：`store_run_results` 把 `collect_hosts_for_report()` 的
+            # 整份返回包进 `{"hosts": …}`，所以是嵌套的（`read_run_report` 也这么读）。
+            {"kind": "hosts", "ordinal": 0, "name": "", "system": "", "verdict": "ok",
+             "elapsed_ms": None,
+             "detail": {"hosts": {
+                 "hosts": [
+                     {"ip": "10.0.0.1", "summary": {"memory_usage": 30, "disk_usage": 10}},
+                     {"ip": "10.0.0.2"},                       # 没指标 → unknown → fail
+                     {"ip": "10.0.0.3", "summary": {"memory_usage": 86}},  # ≥80% → bad → warn
+                 ],
+                 "total": 3, "ok": 1, "warn": 1, "unseen": 1, "note": "",
+             }}},
+        ],
+        conn=server_conn,
+    )
+
+    entry = runs_dao.recent_completed_runs(
+        all_scope(), server_project.slug, limit=10, conn=server_conn,
+    )[0]
+    assert (entry["http_ok"], entry["http_fail"], entry["http_warn"],
+            entry["http_total"]) == (2, 1, 1, 3)
+    assert (entry["db_ok"], entry["db_fail"], entry["db_warn"],
+            entry["db_total"]) == (2, 1, 1, 3)
+    assert (entry["host_ok"], entry["host_fail"], entry["host_warn"],
+            entry["host_total"]) == (1, 1, 1, 3)
+
+
+def test_recent_completed_runs_host_snapshot_only_does_not_fall_back(
+    server_conn, server_project,
+):
+    """只有主机快照、没有 http/db 行时**不触发**粗粒度回退（三个板块各自独立）。
+
+    回退的判据是"这一轮**一行 item_result 都没有**"——有快照就说明逐项结论是可得的，
+    此时 http/db 照实给 0（那一轮确实没跑应用/数据库），不能凭空记成 1。
+
+    这里顺手钉住快照的**简化形状**（`hosts` 直接是列表）也被认：手工造行会这么写。
+    """
+    from iims_server.dao import item_results as results_dao
+    from iims_server.dao import inspection_runs as runs_dao
+    from iims_server.dao.scope import all_scope
+
+    run_id = _seed_completed_run(server_conn, server_project.slug, status="ok")
+    results_dao.replace_for_run(
+        run_id,
+        [{"kind": "hosts", "ordinal": 0, "name": "", "system": "", "verdict": "ok",
+          "elapsed_ms": None,
+          "detail": {"hosts": [{"ip": "10.0.0.1", "summary": {"memory_usage": 30}}]}}],
+        conn=server_conn,
+    )
+
+    entry = runs_dao.recent_completed_runs(
+        all_scope(), server_project.slug, limit=10, conn=server_conn,
+    )[0]
+    assert entry["http_total"] == 0 and entry["db_total"] == 0
+    assert entry["host_ok"] == 1 and entry["host_total"] == 1
+
+
 def test_inspection_runs_stuck_listing_and_mark_orphan(
     server_conn, server_project,
 ):
@@ -1313,6 +1450,200 @@ def test_http_and_db_reports_do_not_overwrite_each_other(
     assert len(files) >= 2, f"同一天的 HTTP/DB 报告应各留一份，实际只有 {files}"
 
 
+# ==================== 趋势对比数据接入（Task 7）：执行器把历史喂给报告 ====================
+#
+# 契约（与 plan 的偏差，刻意为之）：「本次」那半边由 `core.report` 用 `_overview_panel_state`
+# 现算，**执行器只提供历史列表** —— 两边各数一遍必然漂移（AGENTS.md §4 唯一权威）。
+
+
+def _seed_completed_run(
+    conn, slug: str, *, status: str = "ok",
+    started_at: str = "2026-09-18T10:00:00+08:00",
+) -> int:
+    """在给定连接里造一行**已完成**轮次（趋势对比的历史来源）。"""
+    run_id = runs_dao.create(
+        slug=slug, kind="http", triggered_by=_seed_user(conn).username, conn=conn,
+    )
+    conn.execute(
+        "UPDATE inspection_run SET status=?, started_at=?, finished_at=? WHERE id=?",
+        (status, started_at, started_at, run_id),
+    )
+    conn.commit()
+    return run_id
+
+
+def test_trend_history_excludes_current_run_on_rebuild(server_conn, server_project):
+    """重建报告时排除当前轮次（否则自己跟自己比 → 永远"无变化"）。"""
+    first = _seed_completed_run(
+        server_conn, server_project.slug, started_at="2026-09-17T10:00:00+08:00",
+    )
+    second = _seed_completed_run(
+        server_conn, server_project.slug, started_at="2026-09-18T10:00:00+08:00",
+    )
+
+    # 写盘路径：本轮此刻还是 running，天然不在历史里 → 两条都在（倒序，最新在前）
+    assert [
+        h["id"] for h in executor._trend_history_for_run(server_project.slug, server_conn)
+    ] == [second, first]
+
+    # 重建路径：当前轮已是终态、会被查出来，必须显式排除
+    rebuild = executor._trend_history_for_run(
+        server_project.slug, server_conn, exclude_run_id=second,
+    )
+    assert [h["id"] for h in rebuild] == [first]
+
+
+def test_trend_history_before_drops_runs_newer_than_the_rebuilt_one(
+    server_conn, server_project,
+):
+    """重建**旧**轮次时，比它更新的轮次不许进历史。
+
+    不切 `before` 的话，「与最近一次巡检」标题下的对比对象会是一个**未来**的轮次
+    （重建路径上 `exclude_run_id` 只排得掉自己，排不掉排在后面的轮次）。
+    """
+    early = _seed_completed_run(
+        server_conn, server_project.slug, started_at="2026-09-17T10:00:00+08:00",
+    )
+    rebuilt = _seed_completed_run(
+        server_conn, server_project.slug, started_at="2026-09-18T10:00:00+08:00",
+    )
+    newer = _seed_completed_run(
+        server_conn, server_project.slug, started_at="2026-09-19T10:00:00+08:00",
+    )
+
+    # 缺 `before` = 要修的旧行为：更新的那一轮混了进来
+    without_before = executor._trend_history_for_run(
+        server_project.slug, server_conn, exclude_run_id=rebuilt,
+    )
+    assert [h["id"] for h in without_before] == [newer, early]
+
+    # 带上 `before`：只剩比本轮早的那一条（自己与更新的一起被切掉）
+    history = executor._trend_history_for_run(
+        server_project.slug, server_conn, exclude_run_id=rebuilt,
+        before="2026-09-18T10:00:00+08:00",
+    )
+    assert [h["id"] for h in history] == [early]
+
+
+def test_trend_history_before_skips_entries_without_started_at(
+    server_conn, server_project, monkeypatch,
+):
+    """拿不到 `started_at` 的条目一律丢弃（判断不了先后，不能当"上一次"）。"""
+    _seed_completed_run(
+        server_conn, server_project.slug, started_at="2026-09-17T10:00:00+08:00",
+    )
+    real = runs_dao.recent_completed_runs
+
+    def _with_broken_row(scope, slug, *, limit, conn):
+        rows = real(scope, slug, limit=limit, conn=conn)
+        return [{"id": 999, "started_at": None}, *rows]
+
+    monkeypatch.setattr(runs_dao, "recent_completed_runs", _with_broken_row)
+    history = executor._trend_history_for_run(
+        server_project.slug, server_conn, before="2026-09-18T10:00:00+08:00",
+    )
+    assert 999 not in [h["id"] for h in history]
+    assert len(history) == 1
+
+
+def test_trend_history_ignores_running_and_skipped(server_conn, server_project):
+    """未完成的轮次不是"上一次巡检"，不许进历史（否则对比对象是个半成品）。"""
+    done = _seed_completed_run(server_conn, server_project.slug)
+    running = runs_dao.create(
+        slug=server_project.slug, kind="http",
+        triggered_by=_seed_user(server_conn).username, conn=server_conn,
+    )
+    skipped = runs_dao.create(
+        slug=server_project.slug, kind="http",
+        triggered_by=_seed_user(server_conn).username, conn=server_conn,
+    )
+    runs_dao.mark_skipped(skipped, "已有轮次在跑", conn=server_conn)
+
+    history = executor._trend_history_for_run(server_project.slug, server_conn)
+    assert [h["id"] for h in history] == [done]
+    assert running not in [h["id"] for h in history]
+
+
+def test_write_report_includes_trend_section_when_history_exists(
+    server_conn, server_project,
+):
+    """写盘路径接到历史 → 报告里出现趋势对比区（Task 7 的接线）。"""
+    _seed_completed_run(
+        server_conn, server_project.slug, started_at="2026-09-17T10:00:00+08:00",
+    )
+    rel = executor._write_report(
+        _wrap("http", _empty_report()), server_project.slug, "演示项目", "http",
+        trend_history=executor._trend_history_for_run(server_project.slug, server_conn),
+    )
+    html = (paths.data_dir() / rel).read_text(encoding="utf-8")
+    assert '<div class="trend-section">' in html, "有历史却没渲染趋势对比区（接线断了？）"
+    assert "趋势对比（与最近一次巡检）" in html
+    # 本次 0 个目标 vs 上次 1 个（旧数据回退把 `*_total` 记为 1）→ 清单规模变了。
+    # 断言**整句**：规模变化必须报出前后数字，否则读的人不知道"减少"是相对谁。
+    assert "▼ 应用巡检减少 1 个目标（上次 1 → 本次 0）" in html
+
+
+def test_write_report_omits_trend_section_without_history(server_conn, server_project):
+    """全新项目（没有任何已完成轮次）→ 不渲染趋势对比区（与桌面端 / CLI 一致）。"""
+    rel = executor._write_report(
+        _wrap("http", _empty_report()), server_project.slug, "演示项目", "http",
+        trend_history=executor._trend_history_for_run(server_project.slug, server_conn),
+    )
+    html = (paths.data_dir() / rel).read_text(encoding="utf-8")
+    assert '<div class="trend-section">' not in html
+    assert "趋势对比（与最近一次巡检）" not in html
+
+
+def test_trend_section_with_dao_history_never_invents_new_targets(server_conn, server_project):
+    """**回归**（实测缺陷）：历史由 DAO 现算时，绝不许凭空写出「新增 N 个目标」。
+
+    场景：本次是 2 个数据库实例（都正常、其中一个带容量预警），历史那轮也是**同样 2 个
+    实例、同一个预警**。粗粒度历史给的是 ``db_ok=1 / db_warn=0``，而"清单规模"若用
+    ``ok+fail+warn`` 求和 → 历史 1 vs 本次 3 → 报告写出「数据库巡检新增 2 个目标」——
+    根本没有新目标（预警与 ok 重叠，被数了两遍）。
+
+    这条用例走**真实 DAO + 真实渲染**，同时钉住两半：逐项真实计数（Part A）
+    与"比 ``*_total``"（Part B）。
+    """
+    from datetime import datetime
+
+    from iims.core.db_models import DbCheck, DbInspectionReport, DbInstance
+    from iims.core.report import render_html
+    from iims_server.dao import item_results as results_dao
+
+    history_run = _seed_completed_run(
+        server_conn, server_project.slug, status="ok",
+        started_at="2026-09-17T10:00:00+08:00",
+    )
+    results_dao.replace_for_run(
+        history_run,
+        [
+            _result_row("db", 0, "交易库", "ok"),
+            _result_row("db", 1, "分析库", "ok",
+                        detail={"warnings": ["BE 存活 2/3，低于预警线 100%"]}),
+        ],
+        conn=server_conn,
+    )
+
+    history = executor._trend_history_for_run(server_project.slug, server_conn)
+    assert history[0]["db_total"] == 2 and history[0]["db_warn"] == 1
+
+    now = datetime.now().astimezone()
+    db_report = DbInspectionReport(started_at=now, finished_at=now, checks=[
+        DbCheck(instance=DbInstance(name="交易库", kind="mysql", host="10.0.0.1", port=3306),
+                verdict="ok", elapsed_ms=1.0,
+                metrics={"连接数使用率": "48/2500（2%）"}),
+        DbCheck(instance=DbInstance(name="分析库", kind="doris", host="10.0.0.2", port=9030),
+                verdict="ok", elapsed_ms=1.0, metrics={"BE 节点": "2/3"},
+                warnings=["BE 存活 2/3，低于预警线 100%"]),
+    ])
+    html = render_html(_empty_report(), db_report=db_report, trend_history=history)
+    # 只截趋势对比区：页脚 / 健康总结里也有「个目标」，整页断言会假红。
+    section = html.split('<div class="trend-section">', 1)[1].split('<div class="body">', 1)[0]
+    assert "个目标" not in section, f"趋势区凭空写了目标数变化：{section}"
+    assert "数据库巡检新增" not in section and "数据库巡检减少" not in section
+
+
 # ==================== 主机巡检：项目页一键采集全部已启用主机（EDIT_PROJECT） ====================
 #
 # 形态（用户拍板）：点一下 = 对**全部已启用**主机采一轮 14 个 OS 指标（不能挑主机，挑主机去
@@ -1634,3 +1965,56 @@ def test_historical_reports_page_requires_view_reports(
 
     _login(server_client, "bob")
     assert server_client.get(f"/projects/{slug}/reports").status_code == 404
+
+
+def test_route_reports_trend_returns_history_json(server_client, server_app, route_world):
+    """GET /projects/{id}/reports/trend 返回最近 10 次巡检的 JSON 摘要。
+
+    响应形状：``{"current": {}, "history": [...]}``（``current`` 由执行器在生成报告时填，
+    路由层只负责把 ``history`` 查出来）。
+    """
+    from iims_server.dao import inspection_runs as runs_dao
+
+    slug = route_world["alpha_slug"]
+    _grant_project_admin_to(server_app, "alice", slug)
+    # 顺手塞两条「已完成」轮次，确保 ``history`` 不是空数组
+    # 第二条用 ``id DESC`` 排在前面（DAO 的 ORDER BY：``started_at DESC, id DESC``），
+    # 所以后插的 id 更大的那条返回在 ``history[0]``。
+    conn = db.connect(paths.db_file())
+    try:
+        ok_id = runs_dao.create(slug=slug, kind="http", triggered_by="alice", conn=conn)
+        fail_id = runs_dao.create(slug=slug, kind="http", triggered_by="alice", conn=conn)
+        conn.execute(
+            "UPDATE inspection_run SET status=?, "
+            "finished_at='2026-09-18T10:00:00+08:00' WHERE id=?",
+            ("ok", ok_id),
+        )
+        conn.execute(
+            "UPDATE inspection_run SET status=?, "
+            "finished_at='2026-09-18T11:00:00+08:00' WHERE id=?",
+            ("fail", fail_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    _login(server_client, "alice")
+    resp = server_client.get(f"/projects/{slug}/reports/trend")
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert "current" in data
+    assert "history" in data
+    assert isinstance(data["history"], list)
+    # 至少能拿出我们刚才塞的那两条（按 started_at DESC, id DESC 排序）
+    assert len(data["history"]) == 2
+    assert data["history"][0]["id"] == fail_id  # 后插的 fail_id 排在前
+    assert data["history"][0]["status"] == "fail"
+    assert data["history"][1]["id"] == ok_id
+    assert data["history"][1]["status"] == "ok"
+    # 这两条是**旧数据回退**：raw SQL 造的轮次一条 item_result 都没有，只能按 status
+    # 粗粒度映射（`*_total` 记 1），不许变成"0 个目标、0 个失败"。
+    assert data["history"][0]["http_fail"] == 1
+    assert data["history"][0]["http_ok"] == 0
+    assert data["history"][0]["http_total"] == 1
+    assert data["history"][1]["http_ok"] == 1
+    assert data["history"][1]["http_total"] == 1

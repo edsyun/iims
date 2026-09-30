@@ -109,7 +109,7 @@ def _is_report_date(text: str) -> bool:
 _HTML_STYLE = """
 * { box-sizing: border-box; }
 body {
-  margin: 0; padding: 40px 18px 64px; background: #f1eee7; color: #1c2530;
+  margin: 0; padding: 40px 18px 64px; background: #f5f3ee; color: #1c2530;
   font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif;
   font-size: 14px; line-height: 1.6; -webkit-font-smoothing: antialiased;
 }
@@ -120,22 +120,10 @@ main {
 }
 
 /* —— 报头 —— */
-.masthead { background: #1b2430; color: #f4f1e9; border-bottom: 3px solid #c2a15a; padding: 26px 40px 24px; }
-.mast-grid { width: 100%; border-collapse: collapse; }
-.mast-grid td { border: 0; padding: 0; vertical-align: middle; }
-.mast-right { text-align: right; white-space: nowrap; }
-.eyebrow { color: #c2a15a; font-size: 11px; letter-spacing: 2.6px; text-transform: uppercase; margin-bottom: 9px; }
+.masthead { background: #16202c; color: #f4f1e9; border-bottom: 3px solid #b8963e; padding: 26px 40px 24px; }
+.eyebrow { color: #b8963e; font-size: 11px; letter-spacing: 2.6px; text-transform: uppercase; margin-bottom: 9px; }
 .masthead h1 { margin: 0; color: #ffffff; font-size: 26px; font-weight: 700; letter-spacing: 1px; }
 .mast-meta { margin-top: 9px; color: #9fb0c0; font-size: 13px; font-family: "SF Mono", Menlo, Consolas, monospace; }
-.seal-box { display: inline-block; min-width: 96px; padding: 10px 18px; border: 1px solid #4a5563; border-radius: 8px; text-align: center; }
-.seal-num { font-size: 24px; font-weight: 700; line-height: 1.1; font-family: "SF Mono", Menlo, Consolas, monospace; color: #ffffff; }
-.seal-label { margin-top: 3px; font-size: 12px; letter-spacing: 1px; color: #9fb0c0; }
-.seal-ok { border-color: #2f9e63; background: rgba(47,158,99,.12); }
-.seal-ok .seal-num { color: #62dd9b; }
-.seal-fail { border-color: #d04a44; background: rgba(208,74,68,.14); }
-.seal-fail .seal-num { color: #ff847c; }
-.seal-warn { border-color: #cda135; background: rgba(205,161,53,.14); }
-.seal-warn .seal-num { color: #f0c65c; }
 
 .body { padding: 26px 40px 40px; }
 
@@ -146,24 +134,14 @@ main {
 .meta td.v { color: #1c2530; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 13px; }
 .meta tr.stopped td { color: #8a6314; font-weight: 700; background: #fbf3df; }
 
-/* —— 统计卡片（表格布局，Qt 预览同样并排） —— */
-.stats { width: 100%; border-collapse: collapse; margin: 20px 0 6px; }
-.stats td { width: 25%; padding: 0 6px; border: 0; vertical-align: top; }
-.card { border: 1px solid #e4dfd4; border-top: 3px solid #cfc8b8; border-radius: 8px; background: #faf8f3; padding: 14px 16px; }
-.card .num { font-size: 28px; font-weight: 700; line-height: 1.15; color: #1c2530; font-family: "SF Mono", Menlo, Consolas, monospace; }
-.card .label { margin-top: 4px; font-size: 12px; letter-spacing: 1px; color: #8b939c; }
-.card.ok { border-top-color: #1f7a4d; background: #f0f8f3; }
-.card.ok .num { color: #1f7a4d; }
-.card.fail { border-top-color: #b4232a; background: #fcf0ef; }
-.card.fail .num { color: #b4232a; }
-.card.warn { border-top-color: #a8761b; background: #fdf6e6; }
-.card.warn .num { color: #a8761b; }
-
 /* —— 分区标题 —— */
-h2 { margin: 36px 0 14px; padding-left: 13px; border-left: 4px solid #1b2430; font-size: 17px; font-weight: 700; letter-spacing: 1px; color: #1c2530; }
+h2 { margin: 36px 0 14px; padding-left: 13px; border-left: 4px solid #1b2430; font-size: 18px; font-weight: 700; letter-spacing: 1px; color: #1c2530; }
+
+/* —— 分区之间的细分割线（顶部概览区与下文明细区之间） —— */
+.section-divider { border: none; height: 1px; background: #e0dbd0; margin: 24px 0; }
 
 /* —— 系统分组小标题（巡检明细按系统分组） —— */
-.sys-title { margin: 24px 0 10px; padding-left: 11px; border-left: 3px solid #c2a15a; font-size: 15px; font-weight: 700; letter-spacing: .5px; color: #1b2430; }
+.sys-title { margin: 24px 0 10px; padding-left: 11px; border-left: 3px solid #c2a15a; font-size: 16px; font-weight: 700; letter-spacing: .5px; color: #1b2430; }
 .sys-title .sys-stats { margin-left: 10px; font-size: 12px; font-weight: 600; color: #8b939c; letter-spacing: .5px; }
 
 /* —— 数据表格 —— */
@@ -198,7 +176,7 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
    就折行或独占整行，行高因此**有界**。 */
 .host-cards, .db-cards { margin: 0 0 6px; }
 .host-card, .db-card {
-  border: 1px solid #e4dfd4; border-left: 4px solid #cfc8b8; border-radius: 8px;
+  border: 1px solid #e4dfd4; border-left: 4px solid #cfc8b8; border-radius: 10px;
   background: #fdfcf9; padding: 12px 16px 8px; margin: 0 0 12px;
 }
 .host-card.host-ok, .db-card.db-ok { border-left-color: #1f7a4d; }
@@ -244,8 +222,6 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
   body { padding: 18px 0 40px; }
   main { border-radius: 0; border-left: 0; border-right: 0; }
   .masthead, .body { padding-left: 20px; padding-right: 20px; }
-  .mast-right { text-align: left; }
-  .seal-box { margin-top: 12px; }
   /* 窄屏把「标签 + 值」竖排成一组，免得两列组挤成一行**（仅浏览器生效，Qt 忽略） */
   .host-metrics, .host-metrics tbody, .host-metrics tr, .host-metrics th, .host-metrics td,
   .db-metrics, .db-metrics tbody, .db-metrics tr, .db-metrics th, .db-metrics td { display: block; width: auto; }
@@ -272,6 +248,87 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
 .slow-tier-fine   { color: #2f8f8f; }
 details.slow-sql { margin: 0; }
 details.slow-sql > summary { cursor: pointer; color: #46505c; font-size: 13px; }
+
+/* —— 顶部三栏概览卡片 —— */
+/* 间距用 `border-spacing`（不是 td 的 padding）：卡片样式落在 `<td>` 上，单元格本身
+   就是卡片，没法再靠 padding 做"卡片外"的间隙。左右各 -12px 的负边距把
+   border-spacing 多出来的 24px 抵回去，首/末卡片仍与正文缩进对齐。 */
+.overview-cards { width: 100%; border-collapse: separate; border-spacing: 24px 0; margin: 20px -12px 6px; }
+/* 三张卡片**等高**：同一 `<tr>` 里的 `<td>` 天然等高，卡片是 td 就自动齐平。
+   （试过把卡片放内层 div + `height:100%`：td 等高但 div 撑不满，实测无效。） */
+.overview-card {
+  vertical-align: top;
+  border: 1px solid #e4dfd4; border-radius: 10px;
+  background: #faf8f3; padding: 18px 20px;
+}
+.overview-card.panel-ok { border-top-color: #1f7a4d; }
+.overview-card.panel-warn { border-top-color: #a8761b; }
+.overview-card.panel-fail { border-top-color: #b4232a; background: #fcf0ef; }
+.overview-name { font-size: 13px; font-weight: 600; letter-spacing: 1px; color: #8b939c; margin-bottom: 10px; }
+.overview-num { font-size: 32px; font-weight: 700; line-height: 1.15; font-family: "SF Mono", Menlo, Consolas, monospace; }
+.overview-num.ok { color: #1f7a4d; }
+.overview-num.fail { color: #b4232a; }
+.overview-num.warn { color: #a8761b; }
+.overview-label { margin-top: 2px; font-size: 12px; letter-spacing: 1px; color: #8b939c; }
+@media (max-width: 720px) {
+  /* 窄屏三栏竖排：表格布局让位给块级，卡片各自占满一行并留出上下间距
+     （`border-spacing` 在 display:block 后不再生效，改用 margin）。 */
+  .overview-cards, .overview-cards tbody, .overview-cards tr {
+    display: block; width: 100%;
+  }
+  .overview-cards { margin-left: 0; margin-right: 0; }
+  .overview-card { display: block; width: auto; margin-bottom: 12px; }
+}
+
+/* —— 健康评分徽章 —— */
+.health-score-row { width: 100%; border-collapse: collapse; margin: 14px 0 6px; }
+.health-badge-cell { width: 120px; padding: 0 16px 0 0; vertical-align: middle; }
+.health-badge {
+  width: 96px; height: 96px; border-radius: 50%;
+  display: flex; flex-direction: column; justify-content: center; align-items: center;
+  color: #fff;
+}
+.health-num { font-size: 36px; font-weight: 700; line-height: 1.1; font-family: "SF Mono", Menlo, Consolas, monospace; }
+.health-grade { font-size: 12px; letter-spacing: 1px; margin-top: 4px; }
+.health-summary-cell { vertical-align: middle; padding: 0; }
+.health-summary { font-size: 14px; color: #1c2530; line-height: 1.6; }
+@media (max-width: 720px) {
+  .health-score-row, .health-score-row tr, .health-score-row td { display: block; width: 100%; }
+  .health-badge-cell { margin-bottom: 12px; }
+}
+/* —— 趋势对比区 —— */
+.trend-section { margin: 24px 0; padding: 14px 18px; background: #fcfaf6;
+  border: 1px solid #ece7dd; border-left: 4px solid #c2a15a; border-radius: 6px; }
+.trend-title { margin: 0 0 8px; font-size: 14.5px; color: #1c2530; font-weight: 700; }
+.trend-list { margin: 0; padding-left: 20px; }
+.trend-list li { margin: 4px 0; font-size: 13.5px; color: #3a444f; }
+.trend-change { color: #b4232a; }
+.trend-no-change { font-size: 13.5px; color: #4b7d5f; }
+
+/* —— details/summary 样式（C） —— */
+.panel-summary {
+  cursor: pointer;
+  padding: 10px 14px;
+  margin: 24px 8px 8px;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: .5px;
+  color: #1b2430;
+  background: #faf8f3;
+  border: 1px solid #e4dfd4;
+  border-radius: 8px;
+  list-style: none;
+}
+.panel-summary::-webkit-details-marker { display: none; }
+details[open] > .panel-summary {
+  background: #f0f8f3;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+@media print {
+  details { display: block; }
+  details[open] > .panel-summary { background: transparent; }
+}
 """.strip()
 
 
@@ -536,7 +593,7 @@ def _host_section(hosts: dict) -> list[str]:
     数据形状见 ``iims_server/executor.collect_hosts_for_report``：主机是**已启用的全量**
     （停用主机不纳入巡检范围），没采到指标的台照实显示"未采集"。
     """
-    parts: list[str] = ["<h2>主机巡检</h2>"]
+    parts: list[str] = []
     rows = list(hosts.get("hosts") or [])
     note = (hosts.get("note") or "").strip()
     if note:
@@ -767,12 +824,327 @@ def _slow_sql_rest_block(rows) -> str:
     )
 
 
+#: 顶部三栏概览卡片的展示顺序与语义类：(panel 钩子类, 中文标题)。
+_OVERVIEW_PANELS = (
+    ("panel-app", "应用巡检"),
+    ("panel-db", "数据库巡检"),
+    ("panel-host", "主机巡检"),
+)
+
+
+def _overview_panel_state(report_section, db_section, host_section) -> dict:
+    """统计三个板块各自的 ok/fail/warn 数。
+
+    Args:
+        report_section: InspectionReport 或 None
+        db_section: DbInspectionReport 或 None
+        host_section: 主机字典（含 'hosts'）或 None
+
+    Returns:
+        {板块名: {"ok": N, "fail": N, "warn": N}, ...}
+
+    只有「实际有数据」的板块才会进入概览——``db_section`` 没采集到任何实例、
+    ``host_section`` 里没有主机，都不出卡片（与「不渲染数据库分区」的口径一致）。
+    """
+    states = {}
+    if report_section is not None and report_section.checks:
+        states["应用巡检"] = {
+            "ok": report_section.ok_count(),
+            "fail": report_section.fail_count(),
+            "warn": report_section.warn_count(),
+        }
+    if db_section is not None and db_section.checks:
+        states["数据库巡检"] = {
+            "ok": db_section.ok_count(),
+            "fail": db_section.fail_count(),
+            "warn": db_section.warn_count(),
+        }
+    if host_section is not None:
+        rows = host_section.get("hosts") or []
+        if rows:
+            ok, fail, warn = 0, 0, 0
+            for host in rows:
+                kind = host_verdict(host.get("summary")).kind
+                if kind == KIND_UNKNOWN:
+                    fail += 1
+                elif kind in (KIND_WATCH, KIND_BAD):
+                    warn += 1
+                else:
+                    ok += 1
+            states["主机巡检"] = {"ok": ok, "fail": fail, "warn": warn}
+    return states
+
+
+def _trend_current(report, db_report, hosts) -> dict:
+    """趋势对比用的"本次"统计：字段名与历史条目一致（http_*/db_*/host_*）。
+
+    ok/fail/warn 从 `_overview_panel_state` 派生——**绝不**另写一份板块计数逻辑，
+    否则顶部概览卡片与趋势对比会对同一轮给出两个数字。
+
+    `*_total` 是**清单规模**，从各自的对象直数（`report.total()` /
+    `len(db_report.checks)` / `len(hosts["hosts"])`），**不是** ok+fail+warn：
+    http/db 的 `warn` 是"ok 之上的黄标"、与 `ok` **重叠**，求和会把 2 个实例算成 3 个
+    （趋势区于是凭空写出「数据库巡检新增 1 个目标」）。
+    """
+    states = _overview_panel_state(report, db_report, hosts)
+    empty = {"ok": 0, "fail": 0, "warn": 0}
+    app = states.get("应用巡检", empty)
+    db = states.get("数据库巡检", empty)
+    host = states.get("主机巡检", empty)
+    # 与 `_render_health_score` 的"目标数"同源：即使某个板块没进概览（没有数据），
+    # 这里也照实给 0，不靠"板块是否存在"来推断规模。
+    http_total = report.total() if report else 0
+    db_total = len(db_report.checks) if db_report else 0
+    host_total = len(hosts.get("hosts") or []) if hosts else 0
+    return {
+        "http_ok": app["ok"], "http_fail": app["fail"], "http_warn": app["warn"],
+        "http_total": http_total,
+        "db_ok": db["ok"], "db_fail": db["fail"], "db_warn": db["warn"],
+        "db_total": db_total,
+        "host_ok": host["ok"], "host_fail": host["fail"], "host_warn": host["warn"],
+        "host_total": host_total,
+    }
+
+
+def _overview_card(panel_key: str, name: str, stats: dict) -> str:
+    """单个板块的概览卡片 HTML。
+
+    配色按"最重的结论"决定：fail → 红色顶边；warn → 黄色；否则绿色。
+    ``panel_key`` 是该板块的语义类（``panel-app`` / ``panel-db`` / ``panel-host``），
+    供外层 CSS 钩子和断言使用。
+    """
+    ok, fail, warn = stats["ok"], stats["fail"], stats["warn"]
+    if fail:
+        accent = "#b4232a"
+        severity_cls = "panel-fail"
+    elif warn:
+        accent = "#a8761b"
+        severity_cls = "panel-warn"
+    else:
+        accent = "#1f7a4d"
+        severity_cls = "panel-ok"
+    return (
+        # 卡片就是 `<td>` 本身：同一 `<tr>` 里的单元格**天然等高**，三张卡因此自动齐平。
+        # 早先把卡片做成单元格里的 `<div>`、再给 div `height:100%` —— 实测无效
+        # （td 确实等高，但 div 撑不满），只有两行指标的数据库/主机卡会比三行的应用卡矮一截。
+        f'<td class="overview-card {panel_key} {severity_cls}" '
+        f'style="border-top: 3px solid {accent};">'
+        f'<div class="overview-name">{escape(name)}</div>'
+        f'<div class="overview-num ok">{ok}</div>'
+        f'<div class="overview-label">正常</div>'
+        + (f'<div class="overview-num fail">{fail}</div>'
+           f'<div class="overview-label">异常</div>' if fail else "")
+        + (f'<div class="overview-num warn">{warn}</div>'
+           f'<div class="overview-label">预警</div>' if warn else "")
+        + "</td>"
+    )
+
+
+def _render_overview_cards(report, db_report, hosts) -> str:
+    """顶部三栏概览卡片：应用/数据库/主机。"""
+    states = _overview_panel_state(report, db_report, hosts)
+    if not states:
+        return ""
+    cells = "".join(
+        _overview_card(panel_key, name, states[name])
+        for panel_key, name in _OVERVIEW_PANELS
+        if name in states
+    )
+    return f'<table class="overview-cards"><tr>{cells}</tr></table>'
+
+
+#: 健康评分的扣分权重：异常/失败按板块加权（spec §3.2）。
+#: 数据库每个异常扣 10 分（影响最大），主机每个异常扣 3 分（影响最小），应用居中。
+_HEALTH_WEIGHTS = {"应用巡检": 5, "数据库巡检": 10, "主机巡检": 3}
+
+
+def _compute_health_score(states: dict) -> int:
+    """根据各板块 ok/fail/warn 统计计算 0~100 健康评分。
+
+    公式：100 - sum(板块异常数 * 权重)；下限 0。
+    """
+    score = 100
+    for name, stats in states.items():
+        weight = _HEALTH_WEIGHTS.get(name, 5)
+        score -= stats["fail"] * weight
+    return max(0, score)
+
+
+def _health_grade(score: int) -> tuple[str, str]:
+    """评分等级→(等级名, 颜色)；spec §3.2：≥95 优秀/绿，80-94 良好/青，60-79 一般/黄，<60 较差/红。"""
+    if score >= 95:
+        return ("优秀", "#1f7a4d")
+    if score >= 80:
+        return ("良好", "#2f8f8f")
+    if score >= 60:
+        return ("一般", "#a8761b")
+    return ("较差", "#b4232a")
+
+
+def _health_summary(states: dict, total_targets: int) -> str:
+    """根据板块状态生成一句话总结（spec §3.2 风格）。"""
+    failed_panels = [name for name, s in states.items() if s["fail"] > 0]
+    warn_panels = [name for name, s in states.items() if s["warn"] > 0 and s["fail"] == 0]
+
+    if not failed_panels and not warn_panels:
+        return f"所有系统运行正常，本次巡检共检查 {total_targets} 个目标。"
+    if failed_panels:
+        names = "、".join(failed_panels)
+        return f"{names}存在异常，请及时处理。本次巡检共检查 {total_targets} 个目标。"
+    names = "、".join(warn_panels)
+    return f"{names}存在预警，建议关注。本次巡检共检查 {total_targets} 个目标。"
+
+
+def _render_health_score(report, db_report, hosts) -> str:
+    """健康评分徽章 + 一句话总结（spec §3.2）。"""
+    states = _overview_panel_state(report, db_report, hosts)
+    if not states:
+        return ""
+    total = (
+        (report.total() if report else 0)
+        + (len(db_report.checks) if db_report else 0)
+        + (len(hosts.get("hosts") or []) if hosts else 0)
+    )
+    score = _compute_health_score(states)
+    grade, color = _health_grade(score)
+    summary = _health_summary(states, total)
+    return f'''<table class="health-score-row"><tr>
+<td class="health-badge-cell">
+<div class="health-badge" style="background: {color};">
+<div class="health-num">{score}</div>
+<div class="health-grade">{escape(grade)}</div>
+</div>
+</td>
+<td class="health-summary-cell"><div class="health-summary">{escape(summary)}</div></td>
+</tr></table>'''
+
+
+#: 趋势对比中各板块对应"当前/历史"的字段映射
+#: （应用→http_*, 数据库→db_*, 主机→host_*；第 4 项是**清单规模** `*_total`）。
+_TREND_PANEL_KEYS = (
+    ("应用巡检", ("http_ok", "http_fail", "http_warn", "http_total")),
+    ("数据库巡检", ("db_ok", "db_fail", "db_warn", "db_total")),
+    ("主机巡检", ("host_ok", "host_fail", "host_warn", "host_total")),
+)
+
+
+def _compute_trend_diff(current: dict, history: list) -> list[tuple[str, str, str]]:
+    """计算本次 vs 历史最近一次的差异。
+
+    三条比较互相独立：
+
+    - 异常 / 预警条数：直接比 ok/fail/warn；
+    - **清单规模**：比 `*_total`（**绝不**比 ``ok+fail+warn``——http/db 的 warn 与 ok
+      重叠，求和会把"2 个实例里有 1 个带预警"算成 3，凭空写出"新增 1 个目标"）。
+      规模变了是**范围**变化（加了目标 / 删了目标），不是结论变差。
+      历史条目**没有** `*_total` 时不写这一行：拿不到"上次几个"就无从谈新增/减少。
+
+    Returns: [(板块名, 变化描述, 颜色类), ...]
+    """
+    if not history:
+        return [("无历史巡检数据", "history-missing", "muted")]
+    last = history[0]  # history 已按倒序，最新的在最前
+    diffs = []
+    for panel, keys in _TREND_PANEL_KEYS:
+        ok_now = current.get(keys[0], 0)
+        fail_now = current.get(keys[1], 0)
+        warn_now = current.get(keys[2], 0)
+        ok_prev = last.get(keys[0], 0)
+        fail_prev = last.get(keys[1], 0)
+        warn_prev = last.get(keys[2], 0)
+        # `.get(..., 0)` 是防御：老响应 / 手工拼的历史 dict 可能没有 `*_total`
+        # （真实历史由 DAO 的 `recent_completed_runs` 给，恒有这个键）。
+        total_now = current.get(keys[3], 0)
+        total_prev = last.get(keys[3], 0)
+        parts = []
+        if fail_now != fail_prev:
+            if fail_now > fail_prev:
+                parts.append(f"▲ {panel}新增 {fail_now - fail_prev} 项异常（上次 {fail_prev} → 本次 {fail_now}）")
+            else:
+                parts.append(f"▼ {panel}减少 {fail_prev - fail_now} 项异常（上次 {fail_prev} → 本次 {fail_now}）")
+        if warn_now != warn_prev:
+            if warn_now > warn_prev:
+                parts.append(f"▲ {panel}新增 {warn_now - warn_prev} 项预警（上次 {warn_prev} → 本次 {warn_now}）")
+            else:
+                parts.append(f"▼ {panel}减少 {warn_prev - warn_now} 项预警（上次 {warn_prev} → 本次 {warn_now}）")
+        # 清单规模**两边都给得出**才敢下结论：历史缺 `*_total` 时"上次几个"是未知的，
+        # 把它当成 0 就会写出「上次 0 → 本次 4」这种凭空造出来的假话（正是这次要修的毛病）。
+        if keys[3] in current and keys[3] in last and total_now != total_prev:
+            if total_now > total_prev:
+                parts.append(f"▲ {panel}新增 {total_now - total_prev} 个目标（上次 {total_prev} → 本次 {total_now}）")
+            else:
+                parts.append(f"▼ {panel}减少 {total_prev - total_now} 个目标（上次 {total_prev} → 本次 {total_now}）")
+        if parts:
+            diffs.extend((panel, p, "trend-change") for p in parts)
+    return diffs
+
+
+def _render_trend_section(trend_history: list | None, report, db_report, hosts) -> str:
+    """趋势对比区：本次（现算）vs 历史最近一次（`trend_history[0]`）。"""
+    if not trend_history:
+        return ""
+    current = _trend_current(report, db_report, hosts)
+    diffs = _compute_trend_diff(current, trend_history)
+    if not diffs:
+        body = '<div class="trend-no-change">所有板块与上次巡检结果一致，本次无变化。</div>'
+    elif len(diffs) == 1 and diffs[0][1] == "无历史巡检数据":
+        body = f'<div class="trend-no-change">{diffs[0][0]}，无法对比趋势。</div>'
+    else:
+        items = "".join(
+            f'<li class="{cls}">{escape(text)}</li>'
+            for _panel, text, cls in diffs
+        )
+        body = f'<ul class="trend-list">{items}</ul>'
+    return f'<div class="trend-section"><h3 class="trend-title">趋势对比（与最近一次巡检）</h3>{body}</div>'
+
+
+def _panel_should_open(panel_states: dict, panel_name: str) -> bool:
+    """某个板块是否有异常或预警——是则 details 自动展开。"""
+    s = panel_states.get(panel_name, {})
+    return bool(s.get("fail", 0)) or bool(s.get("warn", 0))
+
+
+def _panel_summary_badge(panel_states: dict, panel_name: str) -> str:
+    """板块的 summary 标识：返回显示文字（含图标）。
+
+    例如：'🔴 应用巡检详情 2 项异常' 或 '✅ 主机巡检详情'
+    """
+    s = panel_states.get(panel_name, {"ok": 0, "fail": 0, "warn": 0})
+    if s.get("fail", 0):
+        icon = "🔴"
+        desc = f" {s['fail']} 项异常"
+    elif s.get("warn", 0):
+        icon = "🟡"
+        desc = f" {s['warn']} 项预警"
+    else:
+        icon = "✅"
+        desc = ""
+    return f"{icon} {panel_name}详情{desc}"
+
+
+def _wrap_details(title: str, open_attr: bool, body_html: str) -> str:
+    """把板块内容包成 <details> 标签。
+
+    Args:
+        title: summary 显示文字（含图标）
+        open_attr: True 时加 open 属性
+        body_html: 板块 HTML 内容
+    """
+    open_attr_str = " open" if open_attr else ""
+    return (
+        f'<details{open_attr_str}>'
+        f'<summary class="panel-summary">{escape(title)}</summary>'
+        f"{body_html}</details>"
+    )
+
+
 def render_html(
     report: InspectionReport,
     db_report: DbInspectionReport | None = None,
     project_name: str = "",
     hosts: dict | None = None,
     slow_sql_trend: dict | None = None,
+    trend_history: list | None = None,
 ) -> str:
     """把巡检结果渲染为自包含的中文 HTML（内联 CSS，可直接离线查看/发送）。
 
@@ -781,6 +1153,12 @@ def render_html(
 
     ``slow_sql_trend`` 的形状：``{实例名: {sql_template: {"prev_max_ms": float}}}``；
     `None` 或某一条查询失败时该条退化为「首次出现」，不影响整份报告。
+
+    ``trend_history`` 是最近几次**已完成**轮次的统计摘要（最新在最前，字段
+    ``http_*/db_*/host_*`` 与清单规模 ``*_total``）；非空时渲染趋势对比区。"本次"由
+    core 用 ``report`` / ``db_report`` / ``hosts`` 现算（:func:`_trend_current`），
+    **调用方只给历史**。``*_total`` 比的是清单规模，别拿 ``ok+fail+warn`` 顶替
+    （warn 与 ok 重叠，会把 2 个实例算成 3 个）。
     """
     esc = escape
     total = report.total()
@@ -809,31 +1187,31 @@ def render_html(
     parts.append("<main>")
 
     # —— 报头 ——
-    if fail_count:
-        seal_cls = "seal-fail"
-    elif warn_count:
-        seal_cls = "seal-warn"
-    else:
-        seal_cls = "seal-ok"
+    # 右上角的「目标数」徽标已去掉：V2 顶部三栏概览卡片分别给出应用/数据库/主机的结论，
+    # 一个笼统的"目标数"（既不含实例也不含主机，与三块的数字对不上）只会让人误读。
     parts.append('<section class="masthead">')
-    parts.append('<table class="mast-grid"><tr>')
-    parts.append("<td>")
     parts.append('<div class="eyebrow">Daily HTTPS Inspection</div>')
     parts.append("<h1>IIMS 智能巡检系统报告</h1>")
     parts.append(
         f'<div class="mast-meta">{started_local:%Y-%m-%d} · 巡检开始 '
         f"{started_local:%H:%M:%S}</div>"
     )
-    parts.append("</td>")
-    parts.append('<td class="mast-right">')
-    parts.append(
-        f'<span class="seal-box {seal_cls}">'
-        f'<span class="seal-num">{total}</span>'
-        f'<span class="seal-label">目标数</span></span>'
-    )
-    parts.append("</td>")
-    parts.append("</tr></table>")
     parts.append("</section>")
+
+    # —— 顶部三栏概览卡片（报头下方、元信息上方，见 spec §3.1）——
+    overview_html = _render_overview_cards(report, db_report, hosts)
+    if overview_html:
+        parts.append(overview_html)
+
+    # —— 健康评分 + 一句话总结（spec §3.2）——
+    health_html = _render_health_score(report, db_report, hosts)
+    if health_html:
+        parts.append(health_html)
+
+    # —— 趋势对比区（spec §3.3）——
+    trend_html = _render_trend_section(trend_history, report, db_report, hosts)
+    if trend_html:
+        parts.append(trend_html)
 
     parts.append('<div class="body">')
 
@@ -864,33 +1242,12 @@ def render_html(
         )
     parts.append("</tbody></table>")
 
-    # —— 汇总卡片 ——
-    parts.append('<table class="stats"><tr>')
-    for label, num, cls in (
-        ("目标数", total, ""),
-        ("正常", ok_count, "ok"),
-        ("异常", fail_count, "fail"),
-        ("证书预警", warn_count, "warn"),
-    ):
-        card_cls = f"card {cls}".strip()
-        parts.append(
-            f'<td><div class="{card_cls}"><div class="num">{num}</div>'
-            f'<div class="label">{label}</div></div></td>'
-        )
-    parts.append("</tr></table>")
-
-    # —— 汇总表格 ——
-    parts.append("<h2>汇总表格</h2>")
-    parts.append(
-        '<table class="grid summary"><thead><tr><th>状态</th><th>数量</th></tr></thead><tbody>'
-    )
-    parts.append(f"<tr><td>正常</td><td>{ok_count}</td></tr>")
-    parts.append(f"<tr><td>异常</td><td>{fail_count}</td></tr>")
-    parts.append(f"<tr><td>证书预警</td><td>{warn_count}</td></tr>")
-    parts.append("</tbody></table>")
+    # 汇总卡片 + 汇总表格两块已删除：它们的数字与顶部三栏概览卡片重复，用户要"简洁"。
+    # 保留元信息表（所属项目/起止时间/目标数/巡检状态 不在别处）与「各系统汇总」（按系统拆分）。
 
     # —— 各系统汇总（按系统给出目标数/正常/异常/预警） ——
     grouped = _group_by_system(report.checks)
+    parts.append('<hr class="section-divider">')
     parts.append("<h2>各系统汇总</h2>")
     if grouped:
         parts.append(
@@ -922,18 +1279,21 @@ def render_html(
     else:
         parts.append('<p class="section-empty">本次巡检无可展示的目标。</p>')
 
-    # —— 巡检明细（按系统分组，每组附汇总值） ——
-    parts.append("<h2>巡检明细</h2>")
+    # —— 应用巡检明细（按系统分组，包裹在 <details> 里） ——
+    panel_states = _overview_panel_state(report, db_report, hosts)
+    http_open = _panel_should_open(panel_states, "应用巡检")
+    http_title = _panel_summary_badge(panel_states, "应用巡检")
+    http_body_parts: list[str] = []
     if not grouped:
-        parts.append('<p class="section-empty">本次巡检无可展示的目标。</p>')
+        http_body_parts.append('<p class="section-empty">本次巡检无可展示的目标。</p>')
     for system, sys_checks in grouped:
         sys_total, sys_ok, sys_fail, sys_warn = _sys_counts(sys_checks)
-        parts.append(
+        http_body_parts.append(
             f'<h3 class="sys-title">{esc(system)}'
             f'<span class="sys-stats">共 {sys_total} 项 · 正常 {sys_ok} · '
             f"异常 {sys_fail} · 预警 {sys_warn}</span></h3>"
         )
-        parts.append(
+        http_body_parts.append(
             '<table class="grid"><thead><tr>'
             "<th>应用</th><th>URL</th><th>结论</th><th>状态码</th>"
             "<th>耗时(ms)</th><th>DNS</th><th>证书到期</th><th>说明</th>"
@@ -947,15 +1307,19 @@ def render_html(
             dns = "正常" if check.dns_ok else "失败"
             cert = esc(check.cert_not_after) if check.cert_not_after else "-"
             note = "<br>".join(esc(m) for m in check.messages) or "-"
-            parts.append(f'<tr class="row-{cls}">')
-            parts.append(f"<td>{esc(app_of(check.target.name))}</td>")
-            parts.append(f'<td class="url">{esc(check.target.url)}</td>')
-            parts.append(f'<td><span class="badge badge-{cls}">{conclusion}</span></td>')
-            parts.append(
+            http_body_parts.append(f'<tr class="row-{cls}">')
+            http_body_parts.append(f"<td>{esc(app_of(check.target.name))}</td>")
+            http_body_parts.append(f'<td class="url">{esc(check.target.url)}</td>')
+            http_body_parts.append(
+                f'<td><span class="badge badge-{cls}">{conclusion}</span></td>'
+            )
+            http_body_parts.append(
                 f"<td>{status}</td><td>{elapsed}</td><td>{dns}</td><td>{cert}</td><td>{note}</td>"
             )
-            parts.append("</tr>")
-        parts.append("</tbody></table>")
+            http_body_parts.append("</tr>")
+        http_body_parts.append("</tbody></table>")
+
+    parts.append(_wrap_details(http_title, http_open, "".join(http_body_parts)))
 
     # —— 异常详情 ——
     parts.append("<h2>异常详情</h2>")
@@ -996,12 +1360,12 @@ def render_html(
     else:
         parts.append('<p class="section-empty">无证书临期预警。</p>')
 
-    # —— 数据库巡检（可选分区：与 HTTP 部分独立汇总） ——
+    # —— 数据库巡检（可选分区：与 HTTP 部分独立汇总，包裹在 <details> 里） ——
     db_checks = db_report.checks if db_report is not None else []
     if db_checks:
         db_grouped = _db_group_by_system(db_checks)
-        parts.append("<h2>数据库巡检</h2>")
-        parts.append(
+        db_body_parts: list[str] = []
+        db_body_parts.append(
             '<table class="grid summary"><thead><tr>'
             "<th>系统</th><th>实例数</th><th>正常</th><th>异常</th><th>容量预警</th>"
             "</tr></thead><tbody>"
@@ -1014,36 +1378,36 @@ def render_html(
                 row_cls = "row-warn"
             else:
                 row_cls = "row-ok"
-            parts.append(
+            db_body_parts.append(
                 f'<tr class="{row_cls}"><td>{esc(system)}</td>'
                 f"<td>{sys_total}</td><td>{sys_ok}</td>"
                 f"<td>{sys_fail}</td><td>{sys_warn}</td></tr>"
             )
         if len(db_grouped) > 1:
             db_total, db_ok, db_fail, db_warn = _db_sys_counts(db_checks)
-            parts.append(
+            db_body_parts.append(
                 '<tr class="row-total"><td>合计</td>'
                 f"<td>{db_total}</td><td>{db_ok}</td>"
                 f"<td>{db_fail}</td><td>{db_warn}</td></tr>"
             )
-        parts.append("</tbody></table>")
+        db_body_parts.append("</tbody></table>")
         for system, sys_checks in db_grouped:
             sys_total, sys_ok, sys_fail, sys_warn = _db_sys_counts(sys_checks)
-            parts.append(
+            db_body_parts.append(
                 f'<h3 class="sys-title">{esc(system)}'
                 f'<span class="sys-stats">共 {sys_total} 实例 · 正常 {sys_ok} · '
                 f"异常 {sys_fail} · 容量预警 {sys_warn}</span></h3>"
             )
             # 明细 = 每实例一张卡片（指标网格自动铺排），不再是 7 列宽表：
             # 「关键指标」一栏要塞 8~12 个指标，挤成一段没结构的散文（见 _db_card 注释）。
-            parts.append(
+            db_body_parts.append(
                 '<div class="db-cards">'
                 + "".join(_db_card(check) for check in sys_checks)
                 + "</div>"
             )
 
         # 资源指标口径说明：避免把「数据库自带口径」误读成主机级指标
-        parts.append(
+        db_body_parts.append(
             '<p class="section-empty">资源指标说明：磁盘/内存/CPU 一律取数据库自带口径'
             "——Doris 来自 SHOW BACKENDS（BE 数据盘余量与 BE 进程内存，非整机）；"
             "Redis 的内存为 used_memory、CPU 为累计秒数（非占用率）；"
@@ -1055,8 +1419,8 @@ def render_html(
         if _db_has_slow_sql(db_checks) or _db_has_slow_sql_note(db_checks):
             from .slow_sql_view import build_slow_sql_view
 
-            parts.append("<h3>慢 SQL TopN</h3>")
-            parts.append(
+            db_body_parts.append("<h3>慢 SQL TopN</h3>")
+            db_body_parts.append(
                 '<p class="section-empty">数据源：MySQL 取 performance_schema 累计快照'
                 "（自实例启动以来）；Doris 取 __internal_schema.audit_log 近 "
                 f"{DB_DORIS_SLOW_SQL_LOOKBACK_DAYS} 天（需开启审计日志）。"
@@ -1076,13 +1440,13 @@ def render_html(
                         note = _slow_sql_unavailable_note(check)
                         if not note:
                             continue
-                        parts.append(
+                        db_body_parts.append(
                             f'<h4 class="sys-title">'
                             f"{esc(app_of(check.instance.name))}</h4>"
                         )
                         # 处置办法必须写在**报告里**：这类实例的 verdict 是 ok，
                         # 而 `_db_notes` 对 ok 实例不渲染 messages——只写 messages 等于没写。
-                        parts.append(
+                        db_body_parts.append(
                             f'<p class="section-empty">慢 SQL {esc(note)}。'
                             "处置（手工）：由 DBA 清理该表"
                             "（TRUNCATE performance_schema.events_statements_summary_by_digest）"
@@ -1094,18 +1458,27 @@ def render_html(
                         getattr(check.instance, "name", "")
                     ) or {}
                     view = build_slow_sql_view(entries, per_instance)
-                    parts.append(
+                    db_body_parts.append(
                         f'<h4 class="sys-title">'
                         f"{esc(app_of(check.instance.name))}</h4>"
                     )
-                    parts.append(_slow_sql_summary_bar(view["summary"]))
-                    parts.append(_slow_sql_table(view["top_n"]))
+                    db_body_parts.append(_slow_sql_summary_bar(view["summary"]))
+                    db_body_parts.append(_slow_sql_table(view["top_n"]))
                     if view["rest"]:
-                        parts.append(_slow_sql_rest_block(view["rest"]))
+                        db_body_parts.append(_slow_sql_rest_block(view["rest"]))
 
-    # —— 主机巡检（可选分区：与 HTTP / 数据库两块独立汇总） ——
+        db_open = _panel_should_open(panel_states, "数据库巡检")
+        db_title = _panel_summary_badge(panel_states, "数据库巡检")
+        parts.append(_wrap_details(db_title, db_open, "".join(db_body_parts)))
+
+    # —— 主机巡检（可选分区：与 HTTP / 数据库两块独立汇总，包裹在 <details> 里） ——
     if hosts:
-        parts.extend(_host_section(hosts))
+        host_body_parts = _host_section(hosts)
+        host_open = _panel_should_open(panel_states, "主机巡检")
+        host_title = _panel_summary_badge(panel_states, "主机巡检")
+        parts.append(
+            _wrap_details(host_title, host_open, "".join(host_body_parts))
+        )
 
     # —— 页脚 ——
     # 版本号**追加在末尾**：share.py 用两条子串正则从页脚抠"共 N 个目标…"与日期，
@@ -1139,6 +1512,7 @@ def write_html_report(
     reports_dir: Path | str | None = None,
     project_name: str = "",
     hosts: dict | None = None,
+    trend_history: list | None = None,
 ) -> Path:
     """把 HTML 报告写入 reports_dir（缺省 REPORTS_DIR）。
 
@@ -1150,6 +1524,10 @@ def write_html_report(
 
     项目化：由调用方传入该项目的报告目录（如 config.reports_dir()）与 project_name；
     report 模块本身不认识"项目"数据模型，只把它当作展示标签与文件名来源。
+
+    ``trend_history`` 是最近几次**已完成**轮次的统计摘要列表（最新的在最前），
+    只有它非空时才渲染趋势对比区（``None`` / 空列表 = 向后兼容桌面端 / CLI）——
+    "本次"的那一半由 :func:`_trend_current` 现算，调用方不必自己数。
     """
     if reports_dir is None:
         reports_dir = Path(REPORTS_DIR)
@@ -1158,7 +1536,12 @@ def write_html_report(
     reports_dir.mkdir(parents=True, exist_ok=True)
     path = reports_dir / report_filename(report.started_at, project_name)
     path.write_text(
-        render_html(report, db_report, project_name=project_name, hosts=hosts),
+        render_html(
+            report, db_report,
+            project_name=project_name,
+            hosts=hosts,
+            trend_history=trend_history,
+        ),
         encoding="utf-8",
     )
     return path

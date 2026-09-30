@@ -251,6 +251,39 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
    容器内，长清单（分区 / 应用 / 未自启）在渲染层折成「前 5 项 + 等 N 项」、全文进 `title`，
    行高因此有界；卡片布局清单（`_HOST_CARD_ROWS` + `_HOST_CARD_WIDE`）必须与 `_HOST_COLUMNS`
    的 key 集合完全一致（有守卫用例）。
+   **报告顶部是「概览区」（V2，2026-09-30 重设计）**，顺序固定：
+   `报头 → 三栏概览卡片 → 加权健康评分 → 趋势对比 → 元信息表 → <hr class="section-divider"> → 各系统汇总 → 三个 <details> 详情区`。
+   - **三栏概览卡片**（`_overview_panel_state` / `_overview_card` / `_render_overview_cards`）：
+     应用/数据库/主机各一张，只出「有数据」的板块（无实例/无主机不出卡，这样
+     `hosts=None` 时输出与旧版逐字一致，`test_render_without_db_report_is_unchanged` 钉着）。
+     主机分档复用 `host_verdict`，**不许另写一份**。
+   - **加权健康评分**（`_HEALTH_WEIGHTS`）：`100 - Σ(板块异常数×权重)`，应用 5 / 数据库 10 /
+     主机 3，下限 0；分档 优秀≥95 / 良好≥80 / 一般≥60 / 较差<60。**只扣异常（fail）**，
+     预警不扣分（与 §4 第 1 条「容量预警不改变 verdict」同口径）。
+   - **趋势对比**：`render_html(..., trend_history=[...])`。**「本次」由 `core` 用
+     `_trend_current` 从 `_overview_panel_state` 现算**，调用方**只喂历史**——早先让执行器
+     算 `current` 会与板块计数各写一份、必然漂移（顶部卡片与趋势区对同一轮给出两个数字）。
+     `None`/空历史时整个分区不渲染（桌面端 / CLI 天然无此区）。
+   - **`*_total` 是承重字段**：清单里的「新增/减少 N 个目标」比的是 `*_total`，**绝不是**
+     `ok+fail+warn`——http/db 的 `warn` 是「ok 之上的黄色标记」（与 ok 重叠），求和会把
+     2 个实例算成 3 个，报告就会凭空写出「数据库巡检新增 1 个目标」（实测踩到）。
+   - **历史那一半由 DAO 数逐项真实结果**（`inspection_runs.recent_completed_runs`）：
+     http/db 按 `item_result.verdict` + `detail_json` 的预警标志（`warning` / `warnings`），
+     主机按 `kind='hosts'` 快照逐台走 `host_verdict`；http/db 用**一条**分组查询取回（不许 N+1）。
+     只有"这一轮**一行 `item_result` 都没有**"（`item_result` 表之前的老轮次、测试直接写 SQL 的轮次）
+     才退回 `status` 的粗粒度映射，并把该板块 `*_total` 记 1——否则老轮次会显示成"0 个目标、0 个失败"。
+   - 历史条目**缺 `*_total`**（老响应 / 手工拼的 dict）时**不写**「新增/减少 N 个目标」：
+     拿不到"上次几个"就无从比较，把缺值当 0 是同一类凭空造出来的假话（手工拼 historical 的
+     样例脚本就是这么被挡住的）。
+   - **两个 `trend_history` 过滤都是承重的**（`executor._trend_history_for_run`）：
+     `exclude_run_id` 用于**重建**路径（该轮已终态、会被查出来，不排除就"自己跟自己比"
+     → 永远「无变化」）；`before` 用于重建**旧**轮次（历史里可能混进更新的轮次，与
+     「与最近一次巡检」的标题矛盾）。
+   - **三个详情区用 `<details>`**（`_wrap_details` + `_panel_summary_badge`）：**有异常或预警
+     的自动 `open`，全正常的默认折叠**；summary 带 🔴/🟡/✅ + 条数。`<details>` 是 HTML5 原生
+     标签，**不需要 JS**（沙箱 iframe 预览不带 `allow-scripts`）；Qt 富文本忽略其语义、
+     内容照常全显示——正合"预览要看全"。打印时 `@media print` 强制展开。
+     板块 `<h2>` 标题**已由 summary 取代**，别再往详情区里补 `<h2>`。
    **数据库分区的明细也是卡片**（`.db-card`，与主机卡片并列选择器共用一段 CSS）：卡头给
    实例/类型/耗时/结论徽标，网格按 `check.metrics` **自动铺排**（短指标两两并排、长值独占整行）
    ——**不许硬编码指标清单**（`metrics` 是各 kind 自由拼的中文 key，写死清单会让新增指标

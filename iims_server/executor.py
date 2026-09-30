@@ -273,8 +273,11 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         # 主机采集失败**绝不**把整轮判成 fail —— 单向降级（AGENTS.md §4 第 2 条），
         # 失败的**原因**由 `collect_hosts_for_report` 写进 `note`，报告里如实说明。
         hosts = collect_hosts_for_report(slug, conn)
+        # 趋势对比的"历史"：本轮此刻还是 running，天然不在 `recent_completed_runs` 里，
+        # 所以**不需要**排除（排除逻辑只在重建路径上，见 `_trend_history_for_run`）。
         rel_path = _write_report(
             result, slug, _project_name(slug, conn), kind, hosts=hosts,
+            trend_history=_trend_history_for_run(slug, conn),
         )
         # 逐项结果落库 + 终态 **同一事务**：`/runs/<id>/report` 之后从 DB 重建（v1.0 §8.1），
         # 而"结果"与"终态"必须一起可见——分两次写会留下一个"status 已终态、结果还没到"
@@ -452,6 +455,7 @@ class _Progress:
 
 def _write_report(
     result, slug: str, project_name: str, kind: str, *, hosts: dict | None = None,
+    trend_history: list | None = None,
 ) -> str:
     """落盘自包含 HTML；返回库里的**相对路径**（数据目录搬家后链接仍有效）。
 
@@ -467,11 +471,14 @@ def _write_report(
        ``<项目名>_db_<日期>.html`` 能被历史列表认出，而 ``<项目名>_<日期>_db.html`` 认不出。
        不带后缀会让同一天的 HTTP 与 DB 两轮**互相覆盖**（文件名含项目名 + 日期，不含类型）：
        先跑 DB、再跑 HTTP，DB 的报告就变成了 HTTP 的那份。
+
+    ``trend_history`` 由 :func:`_trend_history_for_run` 提供；趋势对比区里"本次"那一半由
+    `core.report` 自己按 `report` / `db_report` / `hosts` 现算，这里**只传历史**。
     """
     if kind == "db":
         abs_path = core_report.write_html_report(
             result.run_report(), result.db, reports_dir=paths.reports_dir() / slug,
-            project_name=project_name, hosts=hosts,
+            project_name=project_name, hosts=hosts, trend_history=trend_history,
         )
         date = f"{result.run_report().started_at.astimezone():%Y-%m-%d}"
         # `db_` 后缀放在**日期之前**（见 docstring 第 2 条）。名字**显式拼**而不是切
@@ -485,9 +492,33 @@ def _write_report(
 
     abs_path = core_report.write_html_report(
         result.run_report(), result.db, reports_dir=paths.reports_dir() / slug,
-        project_name=project_name, hosts=hosts,
+        project_name=project_name, hosts=hosts, trend_history=trend_history,
     )
     return f"reports/{slug}/{abs_path.name}"
+
+
+def _trend_history_for_run(
+    slug: str, conn: sqlite3.Connection, *,
+    exclude_run_id: int | None = None, before: str | None = None,
+) -> list[dict]:
+    """本项目最近 10 次**已完成**轮次的统计摘要（供报告的趋势对比区）。
+
+    两个过滤都是承重的：
+    - `exclude_run_id`：**重建**路径上该轮已是终态、会被查出来，不排除就"自己跟自己比"
+      → 永远显示「无变化」；
+    - `before`：重建**旧**轮次时，历史里可能混进比它更新的轮次，与「与最近一次巡检」
+      的标题矛盾；按 `started_at` 上界切掉（ISO 文本同格式，字典序即时间序）。
+    """
+    history = runs_dao.recent_completed_runs(
+        internal_scope(), slug, limit=10, conn=conn,
+    )
+    if exclude_run_id is not None:
+        history = [h for h in history if h.get("id") != exclude_run_id]
+    if before is not None:
+        # 缺 `started_at` 的条目一律丢弃：拿不到时间就无法判断它是否早于本轮
+        # （宁可少一条历史，也不能让"未来的轮次"混进来当"上一次"）。
+        history = [h for h in history if h.get("started_at") and h["started_at"] <= before]
+    return history
 
 
 def collect_hosts_for_report(
@@ -777,6 +808,12 @@ def read_run_report(
         project_name=project_name,
         hosts=hosts,
         slow_sql_trend=slow_sql_trend,
+        # 重建的这一轮**已是终态**、会被查出来，必须排除，否则"自己跟自己比"→ 永远"无变化"；
+        # 同时按 `started_at` 切掉比它更新的轮次——否则「与最近一次巡检」会比到"未来"。
+        trend_history=_trend_history_for_run(
+            run["project_slug"], conn, exclude_run_id=run_id,
+            before=run["started_at"],
+        ),
     )
 
     base = core_report.report_filename(http_report.started_at, project_name)
