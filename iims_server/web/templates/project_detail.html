@@ -4,24 +4,37 @@
 {% from "_export_macro.html" import export_modal %}
 {% block title %}{{ project.name }} · IIMS 服务器版{% endblock %}
 {% block content %}
-<h1>{{ project.name }}</h1>
+<h1>{{ project.name }}
+  {% if project.enabled %}<span class="tag tag-ok" style="vertical-align: middle; margin-left: 6px;">已启用</span>
+  {% else %}<span class="tag tag-fail" style="vertical-align: middle; margin-left: 6px;">已停用</span>{% endif %}
+</h1>
+<p class="page-context">
+  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
+  <span class="sep">/</span>
+  <span class="mono">{{ project.slug }}</span>
+  <span class="sep">·</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/targets">HTTP 检查项</a>
+  <span class="sep">·</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/instances">数据库实例</a>
+  <span class="sep">·</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/monitoring">主机监控</a>
+  <span class="sep">·</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/reports">历史报告</a>
+</p>
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
 {% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
 
-<section class="card">
-  <h2>概览</h2>
+<section class="card highlight">
+  <div class="card-header">
+    <h2>概览</h2>
+    <span class="muted">{{ project.customer or '未指定客户' }}</span>
+  </div>
   <ul class="stats">
-    <li><span class="num">{{ targets }}</span> 个 HTTP 检查项</li>
-    <li><span class="num">{{ instances }}</span> 个数据库实例</li>
-    <li><span class="num">{{ hosts }}</span> 台主机</li>
-    <li>状态：{% if project.enabled %}<span class="ok-text">启用</span>{% else %}<span class="fail-text">停用</span>{% endif %}</li>
+    <li><span class="num">{{ targets }}</span><span class="label">个 HTTP 检查项</span></li>
+    <li><span class="num">{{ instances }}</span><span class="label">个数据库实例</span></li>
+    <li><span class="num">{{ hosts }}</span><span class="label">台主机</span></li>
+    <li><span class="num">{% if project.enabled %}●{% else %}●{% endif %}</span><span class="label">调度：{% if project.enabled %}<span class="ok-text">启用</span>{% else %}<span class="fail-text">停用</span>{% endif %}</span></li>
   </ul>
-  <p>
-    <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/targets">HTTP 检查项</a> ·
-    <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/instances">数据库实例</a> ·
-    <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/monitoring">主机监控</a> ·
-    <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/reports">历史报告</a>
-  </p>
 </section>
 
 {# S3 巡检：「一键巡检」卡片放最前（它是项目页的主操作，也是**全页唯一的巡检按钮**），
@@ -54,8 +67,8 @@
    唯一写动作是把它保存到本机报告目录，**不执行任何 DDL/DML**。 #}
 <div class="card">
   <h2>数据库结构对比</h2>
-  <p>选两个 MySQL 库比结构，生成变更脚本交给 DBA 执行（本工具只读，不执行变更）。</p>
-  <p><a class="button" href="{{ (context_path or '') + '/projects/' ~ project.slug }}/db-tools">打开结构对比</a></p>
+  <p class="muted">选两个 MySQL 库比结构，生成变更脚本交给 DBA 执行（本工具只读，不执行变更）。</p>
+  <p><a class="btn" href="{{ (context_path or '') + '/projects/' ~ project.slug }}/db-tools">打开结构对比 →</a></p>
 </div>
 
 <section class="card">
@@ -66,13 +79,15 @@
     <label class="field"><span>项目名称</span><input name="name" value="{{ project.name }}" required></label>
     <label class="field"><span>客户</span><input name="customer" value="{{ project.customer }}"></label>
     <label class="field"><span>备注</span><input name="note" value="{{ project.note }}"></label>
-    <label class="check"><input type="checkbox" name="enabled" value="1" {% if project.enabled %}checked{% endif %}> 启用（停用后调度不再运行，数据仍然可见）</label>
-    <button type="submit" class="btn primary">保存</button>
+    <label class="check" style="grid-column: 1 / -1;"><input type="checkbox" name="enabled" value="1" {% if project.enabled %}checked{% endif %}> 启用（停用后调度不再运行，数据仍然可见）</label>
+    <div style="grid-column: 1 / -1;">
+      <button type="submit" class="btn primary">保存</button>
+    </div>
   </form>
   {% else %}
   <p class="muted">你在该项目里的角色没有编辑权限。</p>
   {% endif %}
-  <table class="table">
+  <table class="table compact" style="margin-top: 12px;">
     <tbody>
       <tr><th>项目标识</th><td class="mono">{{ project.slug }}</td></tr>
       <tr><th>项目身份</th><td class="mono">{{ project.project_id }}</td></tr>
@@ -143,13 +158,14 @@
    把表单打烂）。要显示"删的是哪个项目"，用页面上其它 autoescape 的位置（本页 <h1> 已显示项目名），
    别放回 JS 字符串。 #}
 {% if can_manage %}
-<section class="card">
+<section class="card danger">
   <h2>危险操作</h2>
+  <p class="muted">删除项目是不可恢复操作，请确认后再继续。</p>
   <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug }}/delete"
         onsubmit="return confirm('确定删除该项目？该项目的检查项配置会一并删除。');">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="check"><input type="checkbox" name="delete_reports" value="1"> 同时删除该项目的报告（默认保留）</label>
-    <button type="submit" class="linklike danger">删除项目</button>
+    <button type="submit" class="btn danger">删除项目</button>
   </form>
 </section>
 {% endif %}

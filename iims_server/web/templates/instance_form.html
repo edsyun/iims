@@ -3,9 +3,14 @@
 {% block content %}
 <h1>{% if mode == 'create' %}新建数据库实例{% else %}编辑数据库实例{% endif %}</h1>
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
-<p class="muted">
-  项目：<a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a> ·
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/instances' }}">返回数据库实例列表</a>
+<p class="page-context">
+  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
+  <span class="sep">/</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
+  <span class="sep">/</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/instances' }}">数据库实例</a>
+  <span class="sep">/</span>
+  <span>{% if mode == 'create' %}新建{% else %}编辑{% endif %}</span>
 </p>
 
 <section class="card">
@@ -13,7 +18,7 @@
         action="{% if mode == 'create' %}{{ (context_path or '') + '/projects/' ~ project.slug ~ '/instances' }}{% else %}{{ (context_path or '') + '/projects/' ~ project.slug ~ '/instances/' ~ instance.id ~ '/edit' }}{% endif %}"
         class="form grid-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label class="field"><span>名称（建议「系统名-实例名」）</span>
+    <label class="field" style="grid-column: 1 / -1;"><span>名称（建议「系统名-实例名」）</span>
       <input name="name" value="{{ values.name }}" required>
     </label>
     <label class="field"><span>类型</span>
@@ -43,7 +48,7 @@
              placeholder="留空 = {% if mode == 'create' %}不设置{% else %}不修改{% endif %}；已保存的密码不会显示">
     </label>
     {% if mode == 'edit' %}
-    <label class="check"><input type="checkbox" name="clear_password" value="1"
+    <label class="check" style="grid-column: 1 / -1;"><input type="checkbox" name="clear_password" value="1"
            {% if values.clear_password %}checked{% endif %}> 清空密码（勾选后忽略上面的输入框，直接清空）</label>
     {% endif %}
     <label class="field"><span>数据库 / Redis 的 db index</span>
@@ -53,12 +58,14 @@
     <label class="field"><span>超时（秒）</span>
       <input name="timeout_seconds" value="{{ values.timeout_seconds }}" placeholder="留空 = 5">
     </label>
-    <label class="check"><input type="checkbox" name="enabled" value="1"
-           {% if values.enabled %}checked{% endif %}> 启用（停用后不参与巡检）</label>
-    <label class="field"><span>备注（可选）</span>
+    <label class="field" style="grid-column: 1 / -1;"><span>备注（可选）</span>
       <input name="note" value="{{ values.note }}">
     </label>
-    <button type="submit" class="btn primary">保存</button>
+    <label class="check" style="grid-column: 1 / -1;"><input type="checkbox" name="enabled" value="1"
+           {% if values.enabled %}checked{% endif %}> 启用（停用后不参与巡检）</label>
+    <div style="grid-column: 1 / -1;">
+      <button type="submit" class="btn primary">保存</button>
+    </div>
   </form>
   <p class="muted">
     名称以第一个「-」之前的部分作为系统名，列表与巡检报告都按它分组；没有分隔符时归入「未分组」。

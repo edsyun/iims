@@ -5,8 +5,20 @@
 {% block title %}慢 SQL 监控 · {{ project.name }}{% endblock %}
 
 {% block content %}
+<h1>慢 SQL 监控</h1>
+<p class="page-context">
+  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
+  <span class="sep">/</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
+  <span class="sep">/</span>
+  <span>慢 SQL 监控</span>
+</p>
+
 <div class="card">
-  <h2>慢 SQL 监控 · {{ project.name }}</h2>
+  <div class="card-header">
+    <h2>{{ project.name }} · 慢 SQL 概览</h2>
+    <span class="tag tag-muted">共 {{ view.total }} 条</span>
+  </div>
 
   <div class="toolbar">
     <label>数据库实例：

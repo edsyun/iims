@@ -4,10 +4,19 @@
 <h1>HTTP 检查项</h1>
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
 {% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
-<p class="muted">项目：<a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a></p>
+<p class="page-context">
+  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
+  <span class="sep">/</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
+  <span class="sep">/</span>
+  <span>HTTP 检查项</span>
+</p>
 
 <section class="card">
-  <h2>检查项（{{ total }}）</h2>
+  <div class="card-header">
+    <h2>检查项</h2>
+    {% if total %}<span class="tag tag-muted">{{ total }} 个</span>{% endif %}
+  </div>
   {% if groups %}
   {# 分组行：``class="group-row"`` + ``data-group-row="1"`` 是**只读标记**——它只有一个
      colspan 的 <th scope="colgroup">（里面是 .tag 分组名），没有任何 input / 链接 / 按钮，
@@ -22,7 +31,7 @@
         <th>超时</th>
         <th>跳过证书校验</th>
         <th>状态</th>
-        <th>操作</th>
+        <th class="col-actions">操作</th>
       </tr>
     </thead>
     <tbody>
@@ -45,8 +54,8 @@
         <td class="mono">{{ row.url }}</td>
         <td class="expected-status">{{ row.expected_label }}</td>
         <td class="mono">{{ row.timeout_label }} 秒</td>
-        <td>{% if row.skip_verify %}跳过{% else %}校验{% endif %}</td>
-        <td>{% if row.enabled %}<span class="ok-text">启用</span>{% else %}<span class="fail-text">停用</span>{% endif %}</td>
+        <td>{% if row.skip_verify %}<span class="warn-text">跳过</span>{% else %}<span class="muted">校验</span>{% endif %}</td>
+        <td>{% if row.enabled %}<span class="status-pill status-ok">启用</span>{% else %}<span class="status-pill status-fail">停用</span>{% endif %}</td>
         <td>
           {% if can_edit %}
           <div class="actions">
@@ -82,10 +91,10 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   </form>
   {% if can_edit %}
-  <div class="actions" style="margin-top: 12px;">
+  <div class="card-actions">
     <button type="submit" form="batch-form" name="op" value="enable" class="btn">启用所选</button>
     <button type="submit" form="batch-form" name="op" value="disable" class="btn">停用所选</button>
-    <button type="submit" form="batch-form" name="op" value="delete" class="btn"
+    <button type="submit" form="batch-form" name="op" value="delete" class="btn danger"
             onclick="return confirm('确定删除所选检查项？该操作不可恢复。');">删除所选</button>
   </div>
   {% endif %}
@@ -93,7 +102,9 @@
   <p class="muted">还没有检查项。</p>
   {% endif %}
   {% if can_edit %}
-  <p style="margin-top: 12px;"><a class="btn primary" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/targets/new' }}">新建检查项</a></p>
+  <div class="card-actions">
+    <a class="btn primary" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/targets/new' }}">+ 新建检查项</a>
+  </div>
   {% endif %}
 </section>
 {% endblock %}

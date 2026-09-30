@@ -6,20 +6,25 @@
    表单提交时拿到 `{"detail":"表单已过期，请刷新页面重试"}`（实测踩到）。 #}
 {% macro inspect_card(kind, label, part_note, latest, run_parts, can_run, csrf_token, context_path="") %}
 <section class="card">
-  <h2>{{ label }}</h2>
+  <div class="card-header">
+    <h2>{{ label }}</h2>
+    {% if latest %}
+      {% if latest.status == 'ok' %}<span class="status-pill status-ok">正常</span>
+      {% else %}<span class="status-pill status-fail">异常</span>{% endif %}
+    {% else %}
+      <span class="status-pill">未巡检</span>
+    {% endif %}
+  </div>
   <p class="muted">{{ part_note }}</p>
   {% if latest %}
   {# 三张卡片都指向**同一轮一键巡检**（一轮 = HTTP + 数据库 + 主机，一份合并报告）。
      `run_parts` 是那一轮各部分各有多少项 —— 0 说明这一轮没跑该部分（老轮次只跑了 HTTP）。 #}
   <p class="muted">
-    上次巡检：
-    {% if latest.status == 'ok' %}<span class="ok-text">正常</span>
-    {% else %}<span class="fail-text">异常</span>{% endif %}
-    · {{ latest.started_at | format_datetime }}
+    上次巡检：<span class="mono">{{ latest.started_at | format_datetime }}</span>
     · 本轮共 {{ run_parts.http + run_parts.db }} 项
     {% if run_parts[kind] == 0 %}<span class="muted">（本轮没有{{ label }}部分）</span>{% endif %}
     {% if latest.report_path %}
-    · <a href="{{ (context_path or '') + '/runs/' ~ latest.id ~ '/report/preview' }}" target="_blank" rel="noopener">查看报告</a>
+    · <a href="{{ (context_path or '') + '/runs/' ~ latest.id ~ '/report/preview' }}" target="_blank" rel="noopener">查看报告 →</a>
     {% endif %}
   </p>
   {% else %}
@@ -32,7 +37,7 @@
    产出**一份合并报告**（风格以 HTTP 报告为标准）。三张结果卡片只展示"上次"的结果，
    不再各带一个按钮——三个按钮提交的是同一个动作，摆在页面上只会让人以为要各点一次。 #}
 {% macro inspect_all_card(endpoint, can_run, csrf_token) %}
-<section class="card">
+<section class="card highlight">
   <h2>一键巡检</h2>
   <p class="muted">
     一次跑齐 <strong>HTTP 检查项 + 数据库实例 + 主机指标</strong>，产出一份合并报告
@@ -43,7 +48,7 @@
      温床（`test_no_template_interpolates_into_inline_js_strings` 形状守卫），二是"只读访客页面上
      不该出现任何 confirm"由 `test_server_web_projects.py` 的正向断言钉着——启动巡检是**可恢复的
      只读动作**，为它弹确认框得不偿失。 #}
-  <form method="post" action="{{ endpoint }}" class="actions">
+  <form method="post" action="{{ endpoint }}" class="card-actions" style="border-top: 0; padding-top: 0;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit" class="btn primary">一键巡检</button>
   </form>
@@ -63,31 +68,31 @@
     一并巡检项目下全部<strong>已启用</strong>主机的 14 个 OS 指标（停用的主机跳过），
     结果并进**同一份巡检报告**（见上面的「一键巡检」）。
   </p>
-  {% if can_collect %}
-  <p>
-    <a class="btn" href="{{ detail_href }}">采集详情 / 挑单台采集</a>
-  </p>
-  {% else %}
-  <p class="muted">你在该项目里的角色没有主机采集权限。</p>
-  {% endif %}
+  <div class="card-actions" style="border-top: 0; padding-top: 0;">
+    {% if can_collect %}
+    <a class="btn" href="{{ detail_href }}">采集详情 / 挑单台采集 →</a>
+    {% else %}
+    <p class="muted">你在该项目里的角色没有主机采集权限。</p>
+    {% endif %}
+  </div>
 
   {% if run %}
   <p class="muted">
-    上次巡检：{{ run.started_at | format_datetime }} ·
-    主机指标{% if summary.hosts %}成功 {{ summary.ok }} 台{% if summary.warn %} · 预警 {{ summary.warn }} 台{% endif %}{% if summary.never %} · 未采集 {{ summary.never }} 台{% endif %}{% else %}本轮未采集（没有已启用主机，或采集失败见报告）{% endif %}
+    上次巡检：<span class="mono">{{ run.started_at | format_datetime }}</span>
+    · 主机指标{% if summary.hosts %}· 成功 <span class="status-pill status-ok">{{ summary.ok }} 台</span>{% if summary.warn %} · 预警 <span class="status-pill status-warn">{{ summary.warn }} 台</span>{% endif %}{% if summary.never %} · 未采集 <span class="status-pill">{{ summary.never }} 台</span>{% endif %}{% else %}本轮未采集（没有已启用主机，或采集失败见报告）{% endif %}
   </p>
   {% elif summary.hosts %}
   <p class="muted">
-    上次采集：{{ summary.latest_at or '—' }} ·
-    成功 {{ summary.ok }} 台{% if summary.short %} · 未能采全 {{ summary.short }} 台{% endif %}
-    {% if summary.never %}· 还没采集过 {{ summary.never }} 台{% endif %}
+    上次采集：<span class="mono">{{ summary.latest_at or '—' }}</span>
+    · 成功 {{ summary.ok }} 台{% if summary.short %} · 未能采全 {{ summary.short }} 台{% endif %}
+    {% if summary.never %}· 还没采集过 <span class="status-pill">{{ summary.never }} 台</span>{% endif %}
   </p>
   {% else %}
   <p class="muted">该项目还没有已启用的主机。</p>
   {% endif %}
 
   {% if pending %}
-  <p class="warn-text">待上报 {{ pending }} 台：已下发采集请求，等主机下一次心跳（最迟 1 分钟）送回来。</p>
+  <div class="alert warn"><p>待上报 {{ pending }} 台：已下发采集请求，等主机下一次心跳（最迟 1 分钟）送回来。</p></div>
   {% endif %}
 </section>
 {% endmacro %}

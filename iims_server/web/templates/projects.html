@@ -11,7 +11,7 @@
 {% if 'manage_projects' in capabilities or 'edit_project' in capabilities %}
 <p class="actions">
   {% if 'manage_projects' in capabilities %}
-    <a class="btn" href="{{ (context_path or '') + '/projects/import' }}">导入配置包…</a>
+    <a class="btn primary" href="{{ (context_path or '') + '/projects/import' }}">导入配置包…</a>
   {% endif %}
   {% if 'edit_project' in capabilities %}
     <a class="btn" href="javascript:void(0)" data-export-open="batch-export-modal">批量导出配置包…</a>
@@ -29,7 +29,9 @@
     <label class="field"><span>客户（可选）</span><input name="customer"></label>
     <label class="field"><span>备注（可选）</span><input name="note"></label>
     <label class="field"><span>项目标识（可选，留空自动分配）</span><input name="slug" placeholder="如 p-0001"></label>
-    <button type="submit" class="btn primary">创建</button>
+    <div style="grid-column: 1 / -1;">
+      <button type="submit" class="btn primary">创建</button>
+    </div>
   </form>
   <p class="muted">
     项目标识（slug）是报告目录、项目授权与详情页 URL 的稳定标识，创建后不再改变；
@@ -39,7 +41,10 @@
 {% endif %}
 
 <section class="card">
-  <h2>项目（{{ projects | length }}）</h2>
+  <div class="card-header">
+    <h2>项目</h2>
+    {% if projects %}<span class="tag tag-muted">{{ projects | length }} 个</span>{% endif %}
+  </div>
   {% if projects %}
   <table class="table">
     <thead>
@@ -48,11 +53,11 @@
     <tbody>
       {% for row in projects %}
       <tr>
-        <td><a href="{{ (context_path or '') + '/projects/' ~ row.slug }}">{{ row.name }}</a></td>
+        <td><a href="{{ (context_path or '') + '/projects/' ~ row.slug }}"><strong>{{ row.name }}</strong></a></td>
         <td class="mono">{{ row.slug }}</td>
         <td>{{ row.customer or '—' }}</td>
-        <td>{{ row.role_label }}</td>
-        <td>{{ row.targets }} 个 HTTP / {{ row.instances }} 个数据库</td>
+        <td><span class="tag tag-muted">{{ row.role_label }}</span></td>
+        <td class="mono">{{ row.targets }} HTTP · {{ row.instances }} 数据库</td>
         {# 停用 = 调度不跑，不是"看不见"：仍在列表里，只标注状态 #}
         <td>{% if row.enabled %}<span class="ok-text">启用</span>{% else %}<span class="fail-text">停用</span>{% endif %}</td>
       </tr>

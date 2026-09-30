@@ -8,7 +8,7 @@
   超级管理员不需要授权（可见全部项目）。
 </p>
 
-<section class="card">
+<section class="card highlight">
   <h2>新增 / 改授</h2>
   <form method="post" action="{{ (context_path or '') + '/admin/grants' }}" class="form grid-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -31,23 +31,28 @@
         {% for code in roles %}<option value="{{ code }}">{{ role_labels.get(code, code) }}</option>{% endfor %}
       </select>
     </label>
-    <button type="submit" class="btn primary">保存授权</button>
+    <div style="grid-column: 1 / -1;">
+      <button type="submit" class="btn primary">保存授权</button>
+    </div>
   </form>
   <p class="muted">项目下拉列出全部项目（含已停用）；停用只影响巡检，不影响授权。</p>
 </section>
 
 <section class="card">
-  <h2>当前授权（{{ grants | length }}）</h2>
+  <div class="card-header">
+    <h2>当前授权</h2>
+    {% if grants %}<span class="tag tag-muted">{{ grants | length }} 条</span>{% endif %}
+  </div>
   {% if grants %}
   <table class="table">
-    <thead><tr><th>项目</th><th>用户</th><th>角色</th><th>操作</th></tr></thead>
+    <thead><tr><th>项目</th><th>用户</th><th>角色</th><th class="col-actions">操作</th></tr></thead>
     <tbody>
       {% for grant in grants %}
       <tr>
         <td class="mono">{{ grant.project_id }}</td>
         {# 显示用户名；裸 id 退到 title（排障用）。membership 有外键，理论上一定解析得到 #}
         <td class="mono" title="{{ grant.user_id }}">{{ names.get(grant.user_id, grant.user_id) }}</td>
-        <td>{{ role_labels.get(grant.role_code, grant.role_code) }}</td>
+        <td><span class="tag tag-muted">{{ role_labels.get(grant.role_code, grant.role_code) }}</span></td>
         <td>
           <form method="post" action="{{ (context_path or '') + '/admin/grants/' ~ grant.user_id ~ '/revoke' }}" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

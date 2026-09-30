@@ -26,22 +26,26 @@
 {% else %}
 {# ---------- 第 3 步：预览 + 选模式 + 二次确认 ---------- #}
 <section class="card">
-  <h2>导入预览</h2>
+  <div class="card-header">
+    <h2>导入预览</h2>
+    {% if plans %}<span class="tag tag-muted">{{ plans | length }} 个项目</span>{% endif %}
+  </div>
   <p class="muted">
-    上传件：<span class="mono">{{ meta.filename or '（未命名）' }}</span> ·
-    共 {{ plans | length }} 个项目
+    上传件：<span class="mono">{{ meta.filename or '（未命名）' }}</span>
     {%- if meta.skipped %} · 跳过 {{ meta.skipped }} 条非法项{% endif %}
   </p>
   {% if warnings %}
-  <ul class="warnings">
-    {% for text in warnings %}<li>{{ text }}</li>{% endfor %}
-  </ul>
+  <div class="alert warn">
+    <ul>
+      {% for text in warnings %}<li>{{ text }}</li>{% endfor %}
+    </ul>
+  </div>
   {% endif %}
   {# 整个预览表在**一个**表单里（表内只有 select，没有别的 form）⇒ 不产生嵌套表单；
      回归护栏：tests/test_server_web_nested_forms.py。 #}
   <form method="post" action="{{ (context_path or '') + '/projects/import/' ~ token }}" class="form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <table class="table">
+    <table class="table compact">
       <thead>
         <tr>
           <th>项目</th>
@@ -61,16 +65,20 @@
       <tbody>
         {% for row in plans %}
         <tr data-import-key="{{ row.key }}">
-          <td class="import-name">{{ row.name }}</td>
+          <td class="import-name"><strong>{{ row.name }}</strong></td>
           <td class="mono">{{ row.key }}</td>
           <td class="mono">{{ row.matched_slug or '—' }}</td>
           <td class="mono">{{ row.slug_to_use }}</td>
           <td class="mono">{{ row.targets }} / {{ row.instances }} / {{ row.hosts }}</td>
           <td>{{ row.added }} / {{ row.updated }} / {{ row.kept }}</td>
-          <td>{{ mode_labels.get(row.mode, row.mode) }}</td>
-          <td>{% if row.match_kind == 'id' %}身份一致{% elif row.match_kind == 'name' %}仅同名{% else %}未命中{% endif %}</td>
+          <td><span class="tag tag-muted">{{ mode_labels.get(row.mode, row.mode) }}</span></td>
+          <td>
+            {% if row.match_kind == 'id' %}<span class="tag tag-ok">身份一致</span>
+            {% elif row.match_kind == 'name' %}<span class="tag tag-warn">仅同名</span>
+            {% else %}<span class="tag tag-fail">未命中</span>{% endif %}
+          </td>
           <td class="password-cleared">
-            {% if row.passwords_cleared %}<span class="fail-text">{{ row.passwords_cleared }} 条</span>{% else %}—{% endif %}
+            {% if row.passwords_cleared %}<span class="warn-text">{{ row.passwords_cleared }} 条</span>{% else %}—{% endif %}
           </td>
           <td>
             {# name 用**稳定的项目身份**（包里的 project_id，缺失时退化成项目名）：提交时直接就是

@@ -7,17 +7,20 @@
   <link rel="stylesheet" href="{{ (context_path or '') + '/static/app.css' }}">
   {% block head_extra %}{% endblock %}
 </head>
-<body>
+<body class="{% block body_class %}{% endblock %}">
 <header class="topbar">
-  <a class="brand" href="{{ (context_path or '') + '/' }}">IIMS 服务器版</a>
+  <a class="brand" href="{{ (context_path or '') + '/' }}">
+    <span class="brand-mark" aria-hidden="true">IIMS</span>
+    <span>智能巡检管理系统</span>
+  </a>
   {% if user %}
-  <nav class="nav">
+  <nav class="nav" aria-label="主导航">
     <a href="{{ (context_path or '') + '/' }}" class="{% if active == 'home' %}active{% endif %}">我的项目</a>
     <a href="{{ (context_path or '') + '/projects' }}" class="{% if active == 'projects' %}active{% endif %}">项目</a>
-    {% if capabilities and 'manage_users' in capabilities %}<a href="{{ (context_path or '') + '/admin/users' }}">用户</a>{% endif %}
-    {% if capabilities and 'manage_grants' in capabilities %}<a href="{{ (context_path or '') + '/admin/grants' }}">项目授权</a>{% endif %}
-    {% if capabilities and 'manage_users' in capabilities %}<a href="{{ (context_path or '') + '/admin/audit' }}">审计</a>{% endif %}
-    <a href="{{ (context_path or '') + '/about' }}">关于</a>
+    {% if capabilities and 'manage_users' in capabilities %}<a href="{{ (context_path or '') + '/admin/users' }}" class="{% if active == 'admin_users' %}active{% endif %}">用户</a>{% endif %}
+    {% if capabilities and 'manage_grants' in capabilities %}<a href="{{ (context_path or '') + '/admin/grants' }}" class="{% if active == 'admin_grants' %}active{% endif %}">项目授权</a>{% endif %}
+    {% if capabilities and 'manage_users' in capabilities %}<a href="{{ (context_path or '') + '/admin/audit' }}" class="{% if active == 'admin_audit' %}active{% endif %}">审计</a>{% endif %}
+    <a href="{{ (context_path or '') + '/about' }}" class="{% if active == 'about' %}active{% endif %}">关于</a>
   </nav>
   <div class="whoami">
     <span class="who">{{ user.display_name or user.username }}</span>
@@ -34,6 +37,8 @@
 </main>
 <footer class="footer">
   <span>IIMS v{{ version }}</span>
+  <span class="footer-sep">·</span>
+  <span>智能巡检管理系统</span>
 </footer>
 </body>
 </html>
