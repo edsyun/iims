@@ -221,7 +221,7 @@ base64 字母表里没有引号/反斜杠/换行，塞进单引号对任何内�
 ### 5.1 安装（页面给的一行，运维拷到主机执行）
 
 ```
-curl -fsSL https://iims.example.com/api/agent/install.sh \
+curl -fsSL https://iims.example.com/iims/api/agent/install.sh \
   -H 'Authorization: Bearer iims_agent_xxx' | sudo sh
 ```
 

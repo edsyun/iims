@@ -93,9 +93,14 @@ def _server_base_url(request: Request) -> str:
     优先部署级 ``IIMS_BASE_URL`` （与飞书通知里的报告链接同一口径，
     ``notify.BASE_URL_ENV``），否则用本次请求的 scheme+host——nginx 传了
     ``X-Forwarded-Proto`` 时 uvicorn 会还原成 https。
+
+    **必须加上 ``context_path``**（如 ``/iims``）：主机侧脚本通过该地址
+    访问 ``/api/agent/*``，如果缺少前缀，nginx 反代下会 404。
     """
     configured = os.environ.get(notify.BASE_URL_ENV, "").strip()
-    return (configured or str(request.base_url)).rstrip("/")
+    base = configured or str(request.base_url)
+    context = getattr(request.app.state, "context_path", "") or ""
+    return (base + context).rstrip("/")
 
 
 @router.get("/install.sh")

@@ -459,9 +459,15 @@ open http://127.0.0.1:8642/iims/login          # 页面在 context path 下
 **安装（在主机详情页点「生成上报令牌」，把页面给出的那一行拷到主机上执行）**
 
 ```sh
-curl -fsSL https://iims.example.com/api/agent/install.sh \
+curl -fsSL https://iims.example.com/iims/api/agent/install.sh \
   -H 'Authorization: Bearer iims_agent_xxxxxxxx' | sudo sh
 ```
+
+> **注意**：如果部署时设置了 `IIMS_CONTEXT_PATH`（如 `/iims`），安装命令中必须包含该前缀。
+> 页面生成的安装命令会自动加上 context path；手工执行时请自行补上。
+
+> **常见错误**：用 `http://` 代替 `https://` 访问 443 端口会拿到 nginx 的 400 错误——
+> 443 是 HTTPS 端口，必须用 `https://` 协议。
 
 安装器会做四件事：写 `/etc/iims-agent/agent.conf`（**0600**，含对外地址与令牌）、
 写 `/usr/local/bin/iims-agent.sh`（0755）、装定时器（有 systemd 用 `iims-agent.timer` 每分钟触发，
@@ -499,7 +505,7 @@ curl -fsSL https://iims.example.com/api/agent/install.sh \
 
 ```sh
 read -rs IIMS_T && echo                     # 粘贴令牌（不回显、不进 history）
-sudo sh -c "curl -fsSL https://iims.example.com/api/agent/install.sh \
+sudo sh -c "curl -fsSL https://iims.example.com/iims/api/agent/install.sh \
   -H \"Authorization: Bearer $IIMS_T\" | sh" && unset IIMS_T
 ```
 
