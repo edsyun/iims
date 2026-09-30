@@ -865,6 +865,53 @@ def test_render_html_overview_cards_render_three_panels():
     assert 'panel-host' in html
 
 
+def test_render_html_overview_cards_renders_fail_subblock():
+    """断言 fail 子块真的渲染出来（'overview-num fail'>1 + 'panel-fail' 类）。"""
+    checks = [
+        _check("应用-故障", "fail", messages=["HTTP 500"]),
+    ]
+    html = render_html(_report(checks))
+    # fail 数字块真的渲染
+    assert 'overview-num fail">1</div>' in html
+    # panel-fail 严重度类正确挂上
+    assert 'overview-card panel-app panel-fail' in html
+    # "异常" 标签出现
+    assert "异常" in html
+
+
+def test_render_html_overview_cards_mixed_severity():
+    """一 panel fail + 其余 ok：断言各面板 severity 类独立。"""
+    checks = [_check("应用-故障", "fail", messages=["超时"])]
+    # is_ok=True + 有 warning → 走 warn 分支（容量预警不算 fail）
+    db_check = _db_check("warn-db", "mysql", "ok",
+                         warnings=["连接数使用率 80%"])
+    db_report = _db_report([db_check])
+    # 主机不传（应不渲染）
+    html = render_html(_report(checks), db_report=db_report, hosts=None)
+    # 应用 panel-fail
+    assert 'overview-card panel-app panel-fail' in html
+    # 数据库 panel-warn（有 warning 不算 fail）
+    assert 'overview-card panel-db panel-warn' in html
+    # 主机不出现
+    assert "主机巡检" not in html
+
+
+def test_render_html_overview_cards_empty_sections_omitted():
+    """空 section / None 不出卡片（数据存在性 gating）。"""
+    # 只有 HTTP，无数据库无主机
+    html = render_html(_report([_check("应用-ok", "ok")]))
+    assert "应用巡检" in html
+    # 数据库 / 主机**概览卡片**不渲染（用 panel 类钩子判定，主分区的标题另行检查）
+    assert "panel-db" not in html
+    assert "panel-host" not in html
+    # 传空 db_report：同上
+    html2 = render_html(_report([_check("应用-ok", "ok")]),
+                        db_report=_db_report([]), hosts=None)
+    assert "应用巡检" in html2
+    assert "panel-db" not in html2
+    assert "panel-host" not in html2
+
+
 # ============ 健康评分 + 一句话总结（spec §3.2） ============
 
 def test_render_html_health_score_uses_weights_and_summary():

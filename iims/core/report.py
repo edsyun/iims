@@ -807,7 +807,7 @@ def _slow_sql_rest_block(rows) -> str:
     )
 
 
-#: 顶部三栏概览卡片各板块的"有异常"判定函数（与 `verdict_class` 同款口径）。
+#: 顶部三栏概览卡片的展示顺序与语义类：(panel 钩子类, 中文标题)。
 _OVERVIEW_PANELS = (
     ("panel-app", "应用巡检"),
     ("panel-db", "数据库巡检"),
