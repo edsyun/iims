@@ -1,5 +1,5 @@
 # iims_server/web/routes_instances.py
-"""数据库实例页面：`/projects/{project_id}/instances`（列表 + 增改删 + 批量）。
+"""数据库巡检页面：`/projects/{project_id}/instances`（列表 + 增改删 + 批量）。
 
 **权限（Task 12 表，与 Task 11 同形）**
 
@@ -329,8 +329,8 @@ def _batch_message(batch: str, hits: str) -> str:
     except (TypeError, ValueError):
         return ""
     if count <= 0:
-        return f"{label} 0 个数据库实例（没有命中任何行）"
-    return f"{label} {count} 个数据库实例"
+        return f"{label} 0 个数据库巡检（没有命中任何行）"
+    return f"{label} {count} 个数据库巡检"
 
 
 def _list_page(

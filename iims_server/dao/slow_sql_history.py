@@ -171,7 +171,7 @@ def list_by_instance(
 
     Args:
         project_id: 项目 ID（slug）。
-        instance_id: 数据库实例 ID（uuid 字符串）。
+        instance_id: 数据库巡检 ID（uuid 字符串）。
         since: ISO 时间戳，只返回此时间之后的数据；默认最近 30 天。
         page: 页码（从 1 开始）。
         page_size: 每页条数。

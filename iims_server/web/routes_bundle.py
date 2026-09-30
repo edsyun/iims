@@ -611,7 +611,7 @@ async def apply_import(
         detail = {
             "filename": str(meta.get("filename") or ""),
             "contains_secrets": bool(result.contains_secrets),
-            # 条目数 = HTTP 检查项 + 数据库实例 + 主机资产，与 `BundleProject.item_count()`
+            # 条目数 = 应用巡检 + 数据库巡检 + 主机资产，与 `BundleProject.item_count()`
             # 同口径。不带主机清单的包 `plan.hosts` 天然是 0（host_assets 为空元组），
             # 所以这里不用再判"包有没有主机信息"。
             "items": sum(plan.targets + plan.instances + plan.hosts for plan in plans),
@@ -680,7 +680,7 @@ def imported_summary(params: Mapping[str, str], *, can_manage_projects: bool = F
     if count("merged"):
         parts.append(f"合并 {count('merged')} 个项目")
     if count("items"):
-        # 条目含主机资产，所以不再写"检查项"（那个词只覆盖 HTTP 检查项）；与
+        # 条目含主机资产，所以不再写"检查项"（那个词只覆盖 应用巡检）；与
         # `core.ImportReport.summary()` 的措辞保持一致。
         parts.append(f"共写入 {count('items')} 条配置项")
     if count("skipped"):

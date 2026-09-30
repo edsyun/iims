@@ -169,9 +169,9 @@ def create_app(
     # 检查项页面（`/projects/{project_id}/targets...`）：比 `/projects/{project_id}` 多一段，
     # 与它不冲突；放在 projects_router 之后只是保持"先项目后子资源"的阅读顺序。
     app.include_router(targets_router, prefix=prefix)
-    # 数据库实例页面（`/projects/{project_id}/instances...`）：同上，多一段、不冲突。
+    # 数据库巡检页面（`/projects/{project_id}/instances...`）：同上，多一段、不冲突。
     app.include_router(instances_router, prefix=prefix)
-    # 主机监控（`/projects/{project_id}/monitoring*`）：HTML 页面 + 项目作用域的只读 JSON API
+    # 主机巡检（`/projects/{project_id}/monitoring*`）：HTML 页面 + 项目作用域的只读 JSON API
     # （`.../monitoring/api/...`），比 `/projects/{project_id}` 多一段，不冲突。
     # **注册顺序 = 匹配优先级**：按 pages → forms → reports 顺序 include。
     # 静态段路由（如 `/hosts/new`）必须在动态段 `/hosts/{ip}` 之前，而所有静态段

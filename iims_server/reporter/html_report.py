@@ -1,4 +1,4 @@
-"""iims_server/reporter/html_report.py — 主机监控 HTML 报告生成器。
+"""iims_server/reporter/html_report.py — 主机巡检 HTML 报告生成器。
 
 生成自包含 HTML 报告（CSS 内联，无需外部资源），适配桌面和移动端浏览器。
 
@@ -53,7 +53,7 @@ def generate_monitoring_report(
     project_id: str,
     host_summaries: list[dict[str, Any]],
 ) -> str:
-    """生成主机监控 HTML 报告。
+    """生成主机巡检 HTML 报告。
 
     Args:
         project_id: 项目 slug。

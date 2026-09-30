@@ -1,4 +1,4 @@
-"""iims_server/dao/host_monitor.py — 主机监控 DAO：`host_assets` / `host_metrics` /
+"""iims_server/dao/host_monitor.py — 主机巡检 DAO：`host_assets` / `host_metrics` /
 `host_credential`（项目级默认）与 `host_credential_override`（主机级覆盖）。
 
 **scope 约束**：所有查询函数把 ``scope`` 放在第一个位置参数且不给默认值——

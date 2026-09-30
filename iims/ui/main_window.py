@@ -103,7 +103,7 @@ class MainWindow(QMainWindow):
 
         self._init_ui()
 
-        # 启动：按项目加载目标与数据库实例（与「切换项目」共用同一条路径）
+        # 启动：按项目加载目标与数据库巡检（与「切换项目」共用同一条路径）
         self._load_project(project)
 
     def _show_about(self) -> None:
@@ -375,7 +375,7 @@ class MainWindow(QMainWindow):
         return tab
 
     def _build_db_tab(self) -> QWidget:
-        """页签 2：数据库实例表格 + 实例管理按钮。"""
+        """页签 2：数据库巡检表格 + 实例管理按钮。"""
         self._db_add_btn = QPushButton("新增实例")
         self._db_add_btn.setIcon(icons.button_icon(self._db_add_btn, "plus"))
         self._db_add_btn.clicked.connect(self._add_db_instance)
@@ -625,7 +625,7 @@ class MainWindow(QMainWindow):
         return row
 
     def _update_db_action_state(self) -> None:
-        """按运行状态与选中行刷新数据库实例管理按钮的可用性与文字。"""
+        """按运行状态与选中行刷新数据库巡检管理按钮的可用性与文字。"""
         row = self._selected_db_row()
         # 选中行被清空/删除时（如 set_instances 重建模型），同步清掉慢 SQL 列表
         if row is None and hasattr(self, "_slow_sql_model"):
@@ -685,7 +685,7 @@ class MainWindow(QMainWindow):
         self._db_enabled = any(i.enabled for i in instances)
         if not enabled and not self._db_enabled:
             QMessageBox.information(
-                self, "提示", "请先新增并启用监控项或数据库实例"
+                self, "提示", "请先新增并启用监控项或数据库巡检"
             )
             return
 
@@ -924,7 +924,7 @@ class MainWindow(QMainWindow):
         self._table_model.set_targets(targets)
         self._persist_targets()
 
-    # ================= 数据库实例增删改 =================
+    # ================= 数据库巡检增删改 =================
     def _add_db_instance(self) -> None:
         if self._running:
             return
@@ -988,7 +988,7 @@ class MainWindow(QMainWindow):
         answer = QMessageBox.question(
             self,
             "删除确认",
-            f"确定删除数据库实例「{instance.name}」吗？",
+            f"确定删除数据库巡检「{instance.name}」吗？",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )

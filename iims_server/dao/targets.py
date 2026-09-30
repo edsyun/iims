@@ -1,5 +1,5 @@
 # iims_server/dao/targets.py
-"""HTTP 检查项 DAO：`http_target` 表（S2 计划 Task 6）。
+"""应用巡检 DAO：`http_target` 表（S2 计划 Task 6）。
 
 **权威**：检查项以 SQLite 表为唯一权威，服务端不写也不读每项目的 ``targets.json``
 （S2 计划 §0.2 第 9 条）。导入（Task 8）走本模块的 `replace_all` / `merge_by_name`

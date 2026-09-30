@@ -27,7 +27,7 @@
      逐项目的 slug/mode/计数；**口令与包内凭据绝不进审计**）；
    - ``target`` → 检查项 id；``batch_targets`` 没有单一对象 ⇒ 空串，明细在 ``detail``
      （``{"op": "enable|disable|delete", "hits": N}``），单个动作的 ``detail`` 只记字段名/名称；
-   - ``instance`` → 数据库实例 id；``batch_instances`` 没有单一对象 ⇒ 空串，明细在 ``detail``
+   - ``instance`` → 数据库巡检 id；``batch_instances`` 没有单一对象 ⇒ 空串，明细在 ``detail``
      （``{"op": ..., "hits": N}``）；单个动作的 ``detail`` **绝不放密码/密文**，只记名称、派生
      分组、改动的字段名与 ``password_changed: true/false``；
    - 其它类型 → 该对象自己的 id。
@@ -75,22 +75,22 @@ ACTION_LABELS: dict[str, str] = {
     "set_project_webhook": "设置飞书回调",
     # S4 第三篇：运维当场验证 webhook 是否可用（通知只在异常时才发，配错平时看不出来）。
     "test_webhook": "测试飞书通知",
-    # S2 Task 11：HTTP 检查项页面（`routes_targets.py`）的四个写动作。标签**各任务自带**
+    # S2 Task 11：应用巡检页面（`routes_targets.py`）的四个写动作。标签**各任务自带**
     # （Task 10/11/12/13 各自补自己的），Task 15 的 Step 1 只做"核对标签双向一致 + 记 detail 键"。
     "create_target": "新建检查项",
     "update_target": "修改检查项",
     "delete_target": "删除检查项",
     "batch_targets": "批量操作检查项",
-    # S2 Task 12：数据库实例页面（`routes_instances.py`）的四个写动作。`detail` **绝不放密码**
+    # S2 Task 12：数据库巡检页面（`routes_instances.py`）的四个写动作。`detail` **绝不放密码**
     # （明文与密文都不放），只记 `password_changed: true/false`、改动的字段名、op/hits。
-    "create_instance": "新建数据库实例",
-    "update_instance": "修改数据库实例",
-    "delete_instance": "删除数据库实例",
-    "batch_instances": "批量操作数据库实例",
+    "create_instance": "新建数据库巡检",
+    "update_instance": "修改数据库巡检",
+    "delete_instance": "删除数据库巡检",
+    "batch_instances": "批量操作数据库巡检",
     # S2 Task 13：导入页面（`routes_bundle.py`）。`detail` 只有文件名、contains_secrets 与逐项目的
     # slug/mode/计数，**口令与包内凭据一律不放**；它是多项目动作 ⇒ `object_id` / `project_id` 都是空串。
     "import_bundle": "导入配置包",
-    # S5：主机监控页面（`routes_monitoring.py`）。`detail` **绝不放 SSH 凭据**
+    # S5：主机巡检页面（`routes_monitoring.py`）。`detail` **绝不放 SSH 凭据**
     # （明文与密文都不放），只记 `password_changed` / `key_path_changed` 这类布尔与计数。
     "create_host": "新建主机",
     "update_host": "修改主机",

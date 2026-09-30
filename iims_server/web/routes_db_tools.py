@@ -88,7 +88,7 @@ def _connect_failure_reason(exc: BaseException, action: str) -> str:
     if "timeout" in name or "timed out" in text or "timeout" in text:
         return f"{action}失败：连接超时，请检查数据库地址、端口与网络是否可达"
     if "access denied" in text or "authentication" in text or "auth" in name:
-        return f"{action}失败：账号认证未通过，请在「数据库实例」页核对用户名与口令"
+        return f"{action}失败：账号认证未通过，请在「数据库巡检」页核对用户名与口令"
     if "refused" in name or "refused" in text:
         return f"{action}失败：连接被拒绝，请确认数据库已启动且端口正确"
     # `read_snapshot` 对"实例上看不到这个库"抛的是中文 ``LookupError``（消息含"看不到数据库"），
@@ -284,7 +284,7 @@ def db_tools_databases(
         return PlainTextResponse("项目不存在或无权访问", status_code=404)
     row = _mysql_row(scope, conn, project.slug, instance)
     if row is None:
-        return PlainTextResponse("数据库实例不存在或不属于本项目", status_code=404)
+        return PlainTextResponse("数据库巡检不存在或不属于本项目", status_code=404)
     databases, error = _load_databases({instance: row}, project.slug)
     if error:
         return JSONResponse({"ok": False, "databases": [], "reason": error})

@@ -251,7 +251,7 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
     conn = db.connect(paths.db_file())
     progress = _Progress(run_id, conn)
     try:
-        # **一键巡检 = 一次运行里跑齐三项**（用户口径）：HTTP 检查项、数据库实例、主机指标。
+        # **一键巡检 = 一次运行里跑齐三项**（用户口径）：应用巡检、数据库巡检、主机指标。
         # `kind` 只决定报告的"主视图"（合并报告里三块都在），不再决定"跑哪个引擎"。
         http_items = _load_items(slug, "http", conn)
         db_items = _load_items(slug, "db", conn)
@@ -349,7 +349,7 @@ def _load_items(slug: str, kind: str, conn: sqlite3.Connection) -> list:
     if master_key is None:
         raise RuntimeError(
             "密钥不可读（IIMS_SECRET_KEY_PATH 指向的密钥文件缺失或损坏），"
-            "无法解密数据库实例口令"
+            "无法解密数据库巡检口令"
         )
     return [
         as_core_instance(
@@ -375,7 +375,7 @@ def _run_core(
     **模块级函数**：测试用 ``monkeypatch.setattr(executor, "_run_core", ...)`` 注入假引擎，
     从而**绝不**连真实目标（AGENTS.md §2 第 2 条）。
 
-    一键巡检**一次跑两个引擎**（HTTP 检查项 + 数据库实例），主视图由 ``kind`` 决定；
+    一键巡检**一次跑两个引擎**（应用巡检 + 数据库巡检），主视图由 ``kind`` 决定；
     主机指标由 :func:`collect_hosts_for_report` 负责（不走 core 引擎）。
 
     ``progress`` 是 :class:`_Progress`（``None`` = 不报进度；多数测试桩不需要它）。
@@ -633,9 +633,9 @@ def store_run_results(
 ) -> None:
     """把一轮的逐项结果 + 那一轮的主机快照写进 `item_result`。
 
-    一行 = 一个检查项（HTTP 检查项 / 数据库实例）；``kind='hosts'`` 的单行放快照。
+    一行 = 一个检查项（应用巡检 / 数据库巡检）；``kind='hosts'`` 的单行放快照。
     ``detail`` 里**绝不放口令**：HTTP 用 `Target.to_dict()`（`core` 的 Target 不含凭据），
-    数据库实例用 `asdict(DbInstance)` 里的展示字段（core 的 DbInstance 有 password 字段，
+    数据库巡检用 `asdict(DbInstance)` 里的展示字段（core 的 DbInstance 有 password 字段，
     但执行器解密出来的明文**绝不写库**——见下面的字段白名单）。
     """
     rows: list[dict] = []
@@ -745,7 +745,7 @@ def _result_row(part_kind: str, check, index: int) -> dict:
 
 
 def _db_instance_detail(instance) -> dict:
-    """数据库实例的**展示字段**（白名单，绝不含口令）。
+    """数据库巡检的**展示字段**（白名单，绝不含口令）。
 
     ``id`` 是承重的：``dao/slow_sql_history.archive_entries()`` 靠它把慢 SQL
     挂到实例上，缺了它归档会**静默跳过所有行**（``slow_sql_history`` 永远为空）。

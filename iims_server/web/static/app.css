@@ -243,7 +243,7 @@ h3 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: var(--text-so
 /* 数据表"右侧操作列"固定宽度 */
 .table .col-actions { width: 1%; white-space: nowrap; }
 
-/* HTTP 检查项列表的分组行（S2 Task 11）：只显示、不可操作（与桌面端分组行同底色）。 */
+/* 应用巡检列表的分组行（S2 Task 11）：只显示、不可操作（与桌面端分组行同底色）。 */
 .table tr.group-row th { background: #E8EDF5; color: var(--text); font-weight: 600; }
 /* 分组行内的 tag 走 muted 配色：保持模板里仍是 `class="tag"`（结构契约）但视觉与数据行的彩色 tag 区分开 */
 .table tr.group-row .tag { background: #dde3ee; color: var(--text-soft); }

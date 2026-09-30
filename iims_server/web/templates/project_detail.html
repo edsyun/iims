@@ -13,11 +13,11 @@
   <span class="sep">/</span>
   <span class="mono">{{ project.slug }}</span>
   <span class="sep">·</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/targets">HTTP 检查项</a>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/targets">应用巡检</a>
   <span class="sep">·</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/instances">数据库实例</a>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/instances">数据库巡检</a>
   <span class="sep">·</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/monitoring">主机监控</a>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/monitoring">主机巡检</a>
   <span class="sep">·</span>
   <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/reports">历史报告</a>
 </p>
@@ -30,8 +30,8 @@
     <span class="muted">{{ project.customer or '未指定客户' }}</span>
   </div>
   <ul class="stats">
-    <li><span class="num">{{ targets }}</span><span class="label">个 HTTP 检查项</span></li>
-    <li><span class="num">{{ instances }}</span><span class="label">个数据库实例</span></li>
+    <li><span class="num">{{ targets }}</span><span class="label">个应用巡检</span></li>
+    <li><span class="num">{{ instances }}</span><span class="label">个数据库巡检</span></li>
     <li><span class="num">{{ hosts }}</span><span class="label">台主机</span></li>
     <li><span class="num">{% if project.enabled %}●{% else %}●{% endif %}</span><span class="label">调度：{% if project.enabled %}<span class="ok-text">启用</span>{% else %}<span class="fail-text">停用</span>{% endif %}</span></li>
   </ul>
@@ -41,11 +41,11 @@
    后面三张卡片只展示各部分的"上次"结果。全部保持**平级兄弟关系**（不嵌套 <form>，
    由 test_no_page_nests_forms 的长效扫描守着）。 #}
 {{ inspect_all_card((context_path or '') + '/projects/' ~ project.slug ~ '/inspect/http', can_run, csrf_token) }}
-{{ inspect_card('http', 'HTTP 巡检',
-                '对项目下全部 HTTP 检查项跑一轮巡检（停用的项跳过，但会出现在报告里）。',
+{{ inspect_card('http', '应用巡检',
+                '对项目下全部应用巡检项跑一轮巡检（停用的项跳过，但会出现在报告里）。',
                 latest_http_run, run_parts, can_run, csrf_token, context_path) }}
 {{ inspect_card('db', '数据库巡检',
-                '对项目下全部数据库实例跑一轮巡检（停用的实例跳过，但会出现在报告里）。',
+                '对项目下全部数据库巡检跑一轮巡检（停用的实例跳过，但会出现在报告里）。',
                 latest_db_run, run_parts, can_run, csrf_token, context_path) }}
 {# 主机巡检：数据源是 host_metrics（同步编排，没有轮次表）；采集由上面的「一键巡检」触发，
    这张卡片只负责展示最近一次的结果 + 「采集详情」入口（挑单台/看逐台明细）。 #}
@@ -137,7 +137,7 @@
 <section class="card">
   <h2>配置导出</h2>
   <p><a class="btn" href="javascript:void(0)" data-export-open="export-modal">导出配置包…</a></p>
-  <p class="muted">导出当前项目的 HTTP 检查项、数据库实例、主机资产与飞书 webhook，打包为加密配置文件（`.iims.json`），浏览器直接下载（不含 SSH 凭据）。</p>
+  <p class="muted">导出当前项目的应用巡检、数据库巡检、主机资产与飞书 webhook，打包为加密配置文件（`.iims.json`），浏览器直接下载（不含 SSH 凭据）。</p>
 </section>
 
 {# 导出模态框：markup 与 JS 都在 `_export_macro.html` 里（两页共用，避免修复只改一处）。
@@ -147,7 +147,7 @@
      (context_path or '') + '/projects/' ~ project.slug ~ '/export/bundle',
      '导出配置包',
      csrf_token,
-     summary='当前项目：' ~ project.name ~ '（' ~ targets ~ ' 个 HTTP 检查项 / ' ~ instances ~ ' 个数据库实例 / ' ~ hosts ~ ' 台主机）',
+     summary='当前项目：' ~ project.name ~ '（' ~ targets ~ ' 个应用巡检 / ' ~ instances ~ ' 个数据库巡检 / ' ~ hosts ~ ' 台主机）',
    ) }}
 {% endif %}
 

@@ -192,7 +192,7 @@ def _detail_page(
         project=project,
         targets=targets_dao.count_for_project(scope, conn, project.slug),
         instances=instances_dao.count_for_project(scope, conn, project.slug),
-        # 主机监控（S5）的入口计数：主机清单的唯一权威是 SQLite 的 host_assets
+        # 主机巡检（S5）的入口计数：主机清单的唯一权威是 SQLite 的 host_assets
         # （不读任何 hosts.json），所以这里与 targets/instances 同源。
         hosts=len(host_dao.list_assets(scope, conn, project.slug)),
         # 上报模式主机里"已下发、等主机回话"的台数（页面摘要上说出来，免得看成没采）
@@ -704,7 +704,7 @@ def _export_error(request: Request, message: str, *, fallback):
 
 
 def _export_item_count(scope: Scope, conn: sqlite3.Connection, slug: str) -> int:
-    """一个项目的导出条目数：HTTP 检查项 + 数据库实例 + 主机资产。
+    """一个项目的导出条目数：应用巡检 + 数据库巡检 + 主机资产。
 
     与 ``core_bundle.BundleProject.item_count()`` **同口径**（含主机）：审计里的
     ``item_count`` 必须和包自己的计数一致，否则"导出了多少条"在两处各说各话。
@@ -786,7 +786,7 @@ def export_project_bundle(
         detail={
             "include_secrets": include_secrets_flag,
             "project_count": 1,
-            # 条目数 = HTTP 检查项 + 数据库实例 + 主机资产，与包的 `item_count()` 同口径
+            # 条目数 = 应用巡检 + 数据库巡检 + 主机资产，与包的 `item_count()` 同口径
             "item_count": _export_item_count(scope, conn, project_id),
             # 与批量路由**同一个键集合**（单项目就是一个元素的列表）：同一个 action 的
             # detail 形状只在**一处**定义，审计键表守卫才有意义。

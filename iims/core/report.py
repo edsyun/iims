@@ -693,7 +693,7 @@ def _db_card_rows(metrics: dict) -> list[str]:
 
 
 def _db_card(check) -> str:
-    """一个数据库实例的卡片：卡头（实例 / 类型 / 耗时 / 结论徽标）+ 指标网格 + 说明。
+    """一个数据库巡检的卡片：卡头（实例 / 类型 / 耗时 / 结论徽标）+ 指标网格 + 说明。
 
     说明沿用 `_db_notes` 的既有口径（容量预警始终保留、异常时追加 messages），只是从
     一格里的 `<br>` 拼接改成逐条列表——多行文字挤在一格同样读不动。
@@ -1235,7 +1235,7 @@ def render_html(
         )
     else:
         parts.append('<tr><td class="k">巡检结束时间</td><td class="v">-</td></tr>')
-    # 「目标数」一行已去掉（与顶部三栏概览卡片重复，且只数 HTTP 检查项、与三块对不上；
+    # 「目标数」一行已去掉（与顶部三栏概览卡片重复，且只数 应用巡检、与三块对不上；
     # 分系统的目标数在下方「各系统汇总」里仍按系统给出，那里是有意义的）。
     if report.stopped:
         parts.append(
@@ -1485,9 +1485,9 @@ def render_html(
     # —— 页脚 ——
     # 版本号**追加在末尾**：share.py 用两条子串正则从页脚抠「正常/异常/预警」与日期，
     # 插在中间会破坏它们的假设（见 docs/2026-09-14-v0.5-version-display-planning.md §6）。
-    # V2 起**不再写「共 N 个目标」**：V2 报告里的"目标"已不止 HTTP 检查项（还有数据库实例
+    # V2 起**不再写「共 N 个目标」**：V2 报告里的"目标"已不止 应用巡检（还有数据库巡检
     # 与主机），页脚那个数只数 HTTP、与顶部三栏概览卡片对不上。share.py 改由
-    # 「正常 + 异常」反推总数（HTTP 检查项只有这两态：`total() == ok_count() + fail_count()`）。
+    # 「正常 + 异常」反推总数（应用巡检只有这两态：`total() == ok_count() + fail_count()`）。
     tail = (
         f"正常 {ok_count} · 异常 {fail_count} · 预警 {warn_count}"
         f" · IIMS v{esc(version_string())}"

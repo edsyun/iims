@@ -1,6 +1,6 @@
 """按「系统」分组的只读表格模型基类。
 
-HTTP 目标列表（ui/ui_models.py）与数据库实例列表（ui/db_models.py）的视图行结构
+HTTP 目标列表（ui/ui_models.py）与数据库巡检列表（ui/db_models.py）的视图行结构
 完全一致，因此把这段共用机制收敛到本模块，避免两份实现各自漂移：
 
 - 名称约定为「系统名-项目名」，以第一个 '-' 之前的部分作为系统名（core.models.system_of）；

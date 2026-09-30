@@ -1,7 +1,7 @@
 {% extends "base.html" %}
-{% block title %}数据库实例 · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block title %}数据库巡检 · {{ project.name }} · IIMS 服务器版{% endblock %}
 {% block content %}
-<h1>数据库实例</h1>
+<h1>数据库巡检</h1>
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
 {% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
 <p class="page-context">
@@ -9,12 +9,12 @@
   <span class="sep">/</span>
   <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
   <span class="sep">/</span>
-  <span>数据库实例</span>
+  <span>数据库巡检</span>
 </p>
 
 <section class="card">
   <div class="card-header">
-    <h2>数据库实例</h2>
+    <h2>数据库巡检</h2>
     {% if total %}<span class="tag tag-muted">{{ total }} 个</span>{% endif %}
   </div>
   {% if groups %}
@@ -70,7 +70,7 @@
                超管提权（读走 CSRF token 外发）。名称在同行第一列照常显示，可读性不丢。 #}
             <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/instances/' ~ row.id ~ '/delete' }}"
                   class="inline-form"
-                  onsubmit="return confirm('确定删除该数据库实例？该操作不可恢复。');">
+                  onsubmit="return confirm('确定删除该数据库巡检？该操作不可恢复。');">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <button type="submit" class="linklike danger">删除</button>
             </form>
@@ -100,15 +100,15 @@
     <button type="submit" form="batch-form" name="op" value="enable" class="btn">启用所选</button>
     <button type="submit" form="batch-form" name="op" value="disable" class="btn">停用所选</button>
     <button type="submit" form="batch-form" name="op" value="delete" class="btn danger"
-            onclick="return confirm('确定删除所选数据库实例？该操作不可恢复。');">删除所选</button>
+            onclick="return confirm('确定删除所选数据库巡检？该操作不可恢复。');">删除所选</button>
   </div>
   {% endif %}
   {% else %}
-  <p class="muted">还没有数据库实例。</p>
+  <p class="muted">还没有数据库巡检。</p>
   {% endif %}
   {% if can_edit %}
   <div class="card-actions">
-    <a class="btn primary" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/instances/new' }}">+ 新建数据库实例</a>
+    <a class="btn primary" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/instances/new' }}">+ 新建数据库巡检</a>
   </div>
   {% endif %}
 </section>

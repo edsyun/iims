@@ -446,7 +446,7 @@ def collect_all_hosts(
         if credentials is None:
             return host.ip, _failed_results(
                 host.ip, "未找到该主机的 SSH 凭据（主机级覆盖与项目级默认都没有）"
-                "：请在主机监控页配置本机覆盖或项目默认凭据"
+                "：请在主机巡检页配置本机覆盖或项目默认凭据"
             )
         return host.ip, collect_host_metrics(
             host,

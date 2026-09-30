@@ -1,4 +1,4 @@
-"""数据库实例新增/编辑对话框。
+"""数据库巡检新增/编辑对话框。
 
 静态校验复用 core.db_models.validate_instance；重名校验由调用方（MainWindow）
 负责传入 existing_others，本对话框不感知完整实例列表。
@@ -35,7 +35,7 @@ _KIND_TO_LABEL = {k: KIND_LABELS.get(k, k) for k in SUPPORTED_KINDS}
 
 
 class DbInstanceDialog(QDialog):
-    """新增（existing=None）或编辑（existing 非空）数据库实例。"""
+    """新增（existing=None）或编辑（existing 非空）数据库巡检。"""
 
     def __init__(
         self,
@@ -47,7 +47,7 @@ class DbInstanceDialog(QDialog):
         self._existing = existing
         # 重名校验的比较列表：编辑场景应传入「去掉自身」后的列表
         self._existing_others = list(existing_others or [])
-        self.setWindowTitle("编辑数据库实例" if existing is not None else "新增数据库实例")
+        self.setWindowTitle("编辑数据库巡检" if existing is not None else "新增数据库巡检")
         self.setMinimumWidth(560)
 
         # 记录上一次的 kind，用于「类型切换时自动填充默认端口」的判断

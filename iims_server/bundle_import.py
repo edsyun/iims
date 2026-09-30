@@ -62,7 +62,7 @@ class PlannedProject:
     """一个待导入项目的计划（预览与落库共用同一份计算，保证两边一致）。
 
     ``added/updated/kept/removed`` 是**表口径**的合并计数（按去重后的身份键算，与
-    ``core.project_bundle._merge_counts`` 同口径；HTTP 检查项与数据库实例按 ``name``、
+    ``core.project_bundle._merge_counts`` 同口径；应用巡检与数据库巡检按 ``name``、
     主机资产按 ``ip``，分组求和）：新增 / 覆盖 / 本地保留 / 整组替换时被删掉。
     ``targets`` / ``instances`` / ``hosts`` 是包内条数。
 
@@ -177,11 +177,11 @@ def _reject_duplicate_names(incoming: core_bundle.BundleProject) -> None:
     在**写任何东西之前**就翻成中文可操作错误，比落库到一半再回滚更干净。
 
     ``label`` 里的前导空格是刻意的（F6）：中文与拉丁字母之间要有空格，否则会输出
-    「多个同名HTTP 检查项」；「数据库实例」是纯中文，不加空格。
+    「多个同名应用巡检」；「数据库巡检」是纯中文，不加空格。
     """
     for label, items in (
-        (" HTTP 检查项", incoming.targets),
-        ("数据库实例", incoming.db_instances),
+        (" 应用巡检", incoming.targets),
+        ("数据库巡检", incoming.db_instances),
     ):
         seen: set[str] = set()
         for item in items:
@@ -196,7 +196,7 @@ def _reject_duplicate_names(incoming: core_bundle.BundleProject) -> None:
 def _key_counts(local: Sequence, incoming: Sequence, key) -> tuple[int, int, int]:
     """``(新增, 更新, 保留)``——按去重后的**键**集合算（与 core `_merge_counts` 同口径）。
 
-    ``key`` 把条目映射成身份：HTTP 检查项 / 数据库实例用 ``name``（各自的表有
+    ``key`` 把条目映射成身份：应用巡检 / 数据库巡检用 ``name``（各自的表有
     ``UNIQUE (project_id, name)``），主机资产用 ``ip``。主机**没有** ``name`` 字段，
     沿用按 name 的写法会把所有主机塌成同一个 ``""`` 键，计数退化成 0/1/0。
     """

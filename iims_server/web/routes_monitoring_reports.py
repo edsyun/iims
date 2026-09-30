@@ -315,7 +315,7 @@ def _report_filename(project_name: str, now: datetime | None = None) -> str:
     stamp = (now or datetime.now()).strftime("%Y%m%d")
     component = safe_name_component(project_name)
     prefix = f"{component}-" if component else ""
-    return f"主机监控-{prefix}{stamp}.html"
+    return f"主机巡检-{prefix}{stamp}.html"
 
 
 @router.get(
@@ -362,13 +362,13 @@ def export_report(
         heading = "全部主机已停用（未纳入报告）" if has_any else "暂无主机数据"
         response = HTMLResponse(
             "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
-            "<title>主机监控报告</title></head><body>"
+            "<title>主机巡检报告</title></head><body>"
             f"<h1>{heading}</h1>"
             # ⚠️ 这段是**手写 HTML**、不走模板，所以 `{{ context_path }}` 帮不上忙：
-            # 站内链接必须自己过 `deps.context_url`，否则部署在 `/iims` 下时这个「返回主机监控」
+            # 站内链接必须自己过 `deps.context_url`，否则部署在 `/iims` 下时这个「返回主机巡检」
             # 会打到 `/projects/...` —— 应用根路径之外，浏览器拿到 404。
             f"<p><a href=\"{deps.context_url(request, _monitoring_of(project_id))}\">"
-            "返回主机监控</a></p>"
+            "返回主机巡检</a></p>"
             "</body></html>"
         )
     else:
@@ -420,7 +420,7 @@ def preview_monitoring_report(
     conn: sqlite3.Connection = Depends(deps.get_conn),
     scope: Scope = Depends(deps.get_scope),
 ):
-    """主机监控报告的**管理端预览页**（外壳 + 沙箱 iframe）。"""
+    """主机巡检报告的**管理端预览页**（外壳 + 沙箱 iframe）。"""
     project = projects_dao.get(scope, conn, project_id)
     if project is None:
         return _not_found(request)
@@ -429,7 +429,7 @@ def preview_monitoring_report(
         request,
         "report_preview.html",
         active="projects",
-        title=f"报告预览 · 主机监控 · {project.name}",
+        title=f"报告预览 · 主机巡检 · {project.name}",
         meta=[
             ("项目", project.name),
             ("已启用主机", f"{len(hosts)} 台"),

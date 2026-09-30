@@ -3,7 +3,7 @@
 一个「项目」在数据上就是一组文件：
 
     <DATA_DIR>/projects/<slug>/targets.json        # HTTPS 巡检目标
-    <DATA_DIR>/projects/<slug>/db_instances.json   # 数据库实例
+    <DATA_DIR>/projects/<slug>/db_instances.json   # 数据库巡检
     <DATA_DIR>/projects/<slug>/share.json          # 分享配置
     <REPORTS_DIR>/<slug>/YYYY-MM-DD.html           # 该项目的报告
 
@@ -454,7 +454,7 @@ def retire_default_projects(slugs: Sequence[str]) -> list[str]:
 
 
 def count_project_items(slug: str) -> tuple[int, int]:
-    """统计项目的 (HTTPS 目标数, 数据库实例数)，用于界面展示；读不到时返回 (0, 0)。"""
+    """统计项目的 (HTTPS 目标数, 数据库巡检数)，用于界面展示；读不到时返回 (0, 0)。"""
     directory = project_dir(slug)
 
     def _count(filename: str) -> int:

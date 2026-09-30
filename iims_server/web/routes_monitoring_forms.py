@@ -755,7 +755,7 @@ def collect_all_hosts_now(
     if not ips:
         return RedirectResponse(
             f"/projects/{project_id}/monitoring/collect?error="
-            f"{quote('该项目没有已启用的主机：请先在主机监控页添加并启用主机')}",
+            f"{quote('该项目没有已启用的主机：请先在主机巡检页添加并启用主机')}",
             status_code=303,
         )
 

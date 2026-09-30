@@ -174,8 +174,8 @@ def _parse_html(raw: str, title: str, file_name: str) -> _Summary:
                 int(value) for value in counts.groups()
             )
         else:
-            # V2 起的页脚去掉了「共 N 个目标」（那个数只数 HTTP 检查项，与三栏概览对不上）。
-            # 总数**推得出来**：HTTP 检查项只有 ok/fail 两态，`total() == ok + fail`
+            # V2 起的页脚去掉了「共 N 个目标」（那个数只数 应用巡检，与三栏概览对不上）。
+            # 总数**推得出来**：应用巡检只有 ok/fail 两态，`total() == ok + fail`
             # （见 `iims.core.models.InspectionReport`），不必再在页脚里重复一遍。
             counts = re.search(
                 r"正常\s*(\d+)\s*·\s*异常\s*(\d+)\s*·\s*预警\s*(\d+)", footer_text

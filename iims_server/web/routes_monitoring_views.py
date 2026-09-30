@@ -1,4 +1,4 @@
-"""iims_server/web/routes_monitoring.py — 主机监控：页面 + JSON API。
+"""iims_server/web/routes_monitoring.py — 主机巡检：页面 + JSON API。
 
 **路径全部落在项目作用域下**（``/projects/{project_id}/monitoring…``）。这不是风格偏好：
 ``deps.require_project`` **只从** ``request.path_params["project_id"]`` 取项目 id
@@ -583,7 +583,7 @@ def _growth_rows(snapshots: list[tuple[str, dict[str, Any]]]) -> list[dict[str, 
 def schedule_view(scope: Scope, conn: sqlite3.Connection, project_id: str) -> dict[str, Any]:
     """「定时任务」卡片的上下文：配置 + 上次结果 + 下次预计（**不含任何密文**）。
 
-    主机监控页与项目页**共用**这一份计算（`routes_projects` 直接导入它）：
+    主机巡检页与项目页**共用**这一份计算（`routes_projects` 直接导入它）：
     两处显示的是同一份配置，各算一份迟早会出现"两页数字不一样"。
     """
     view = projects_dao.schedule_view(scope, conn, project_id)

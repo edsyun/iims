@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% from "_schedule_macro.html" import schedule_card %}
-{% block title %}主机监控 · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block title %}主机巡检 · {{ project.name }} · IIMS 服务器版{% endblock %}
 {% block content %}
-<h1>主机监控</h1>
+<h1>主机巡检</h1>
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
 {% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
 <p class="page-context">
@@ -10,7 +10,7 @@
   <span class="sep">/</span>
   <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
   <span class="sep">/</span>
-  <span>主机监控</span>
+  <span>主机巡检</span>
 </p>
 
 {% if row_errors %}

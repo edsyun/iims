@@ -51,7 +51,7 @@ def check_db_instance(
     now: datetime | None = None,
     _connect=None,
 ) -> DbCheck:
-    """对单个数据库实例执行巡检并给出判定。
+    """对单个数据库巡检执行巡检并给出判定。
 
     内部按 `instance.kind` 分派到 `_check_mysql` / `_check_redis` / `_check_doris`。
     连接成功即视为可用（verdict='ok'）；容量接近阈值写入 `warnings`，不改变 verdict。

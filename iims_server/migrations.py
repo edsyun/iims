@@ -173,7 +173,7 @@ CREATE INDEX IF NOT EXISTS idx_membership_project ON membership(project_id);
 """
 
 
-# 0003：主机监控（host_assets + host_metrics）
+# 0003：主机巡检（host_assets + host_metrics）
 _M0003_MONITORING = """\
 CREATE TABLE IF NOT EXISTS host_assets (
     scope        TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,

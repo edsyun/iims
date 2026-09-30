@@ -3,9 +3,9 @@
 包含：
 - worker.InspectionWorker / worker.DbInspectionWorker：巡检后台线程
 - ui_models.TargetTableModel：目标/结果表格模型
-- db_models.DbInstanceTableModel：数据库实例/结果表格模型
+- db_models.DbInstanceTableModel：数据库巡检/结果表格模型
 - target_dialog.TargetDialog：监控项新增/编辑对话框
-- db_instance_dialog.DbInstanceDialog：数据库实例新增/编辑对话框
+- db_instance_dialog.DbInstanceDialog：数据库巡检新增/编辑对话框
 - share_dialog.ShareDialog：分享设置（飞书机器人）对话框
 - project_picker.ProjectPickerDialog：项目选择/管理对话框（v0.3）
 - login_dialog.LoginDialog / SetPasswordDialog：登录与设置密码（v0.3）

@@ -110,7 +110,7 @@ def load_credentials(
     if resolved.credential is None:
         raise CredentialUnavailable(
             f"尚未配置 SSH 凭据（{ip} 没有主机级覆盖，项目也没有默认凭据）："
-            "请在主机监控页填写登录用户名与密码（或服务端私钥路径）"
+            "请在主机巡检页填写登录用户名与密码（或服务端私钥路径）"
         )
 
     record = resolved.credential

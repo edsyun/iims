@@ -437,7 +437,7 @@ class ProjectPickerDialog(QDialog):
             return
         targets, instances = projects.count_project_items(project.slug)
         parts = [f"目录：{projects.project_dir(project.slug)}",
-                 f"内容：{targets} 个 HTTPS 目标 · {instances} 个数据库实例"]
+                 f"内容：{targets} 个 HTTPS 目标 · {instances} 个数据库巡检"]
         if project.customer:
             parts.insert(0, f"客户：{project.customer}")
         if project.note:

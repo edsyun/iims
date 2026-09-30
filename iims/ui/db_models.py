@@ -1,7 +1,7 @@
-"""Qt 表格数据模型：按「系统」分组展示数据库实例列表与巡检结果。
+"""Qt 表格数据模型：按「系统」分组展示数据库巡检列表与巡检结果。
 
 分组视图行的通用机制（分组行插入、只读约束、结果刷新等）由
-ui.grouped_table_model.GroupedTableModel 提供，本模块只保留数据库实例特有的
+ui.grouped_table_model.GroupedTableModel 提供，本模块只保留数据库巡检特有的
 列定义与逐列渲染，以及「慢 SQL Top10」面板模型。
 
 安全约定：模型不暴露密码列——表格中任何一列都不显示 password。
@@ -54,7 +54,7 @@ _METRIC_EMPTY = "-"
 
 
 class DbInstanceTableModel(GroupedTableModel):
-    """数据库实例列表 + 巡检结果 表格模型（按系统分组）。
+    """数据库巡检列表 + 巡检结果 表格模型（按系统分组）。
 
     安全约定：模型不暴露密码列——表格中任何一列都不显示 password。
     """

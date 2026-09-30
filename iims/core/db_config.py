@@ -1,4 +1,4 @@
-"""数据库实例配置持久化：db_instances.json 的 JSON 存取。
+"""数据库巡检配置持久化：db_instances.json 的 JSON 存取。
 
 复用 core/config.py 的通用助手（backup_corrupt_file / read_json_list_with_status /
 write_json_atomic），因此与 targets.json、share.json 的行为一致：按 DATA_DIR 现值

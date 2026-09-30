@@ -11,7 +11,7 @@
   <span class="sep">/</span>
   <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
   <span class="sep">/</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">主机监控</a>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">主机巡检</a>
   <span class="sep">/</span>
   <span>采集</span>
 </p>
@@ -30,7 +30,7 @@
   </p>
   {% if not credential.configured or not credential.readable %}
   <p class="muted">
-    请先在<a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">主机监控页</a>配置可读的 SSH 凭据，
+    请先在<a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">主机巡检页</a>配置可读的 SSH 凭据，
     否则采集无法开始（这里不会带着空密码去连主机）。
   </p>
   {% endif %}
@@ -83,7 +83,7 @@
   {# 只列启用主机 ⇒ 少的那几台必须**说出来**，否则用户只会觉得"主机丢了" #}
   {% if skipped %}
   <p class="muted">{{ skipped }} 台已停用，已跳过（如需采集请先在
-    <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">主机监控</a>启用）。</p>
+    <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">主机巡检</a>启用）。</p>
   {% endif %}
   {% if rows %}
   <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/collect' }}" class="form">

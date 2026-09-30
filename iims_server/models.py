@@ -294,7 +294,7 @@ class Project:
 
 @dataclass(frozen=True)
 class HttpTarget:
-    """一条 HTTP 检查项（`http_target` 表一行）。
+    """一条 应用巡检（`http_target` 表一行）。
 
     ⚠️ ``project_id`` 存的是 **slug**（FK → ``project(slug)``），**不是**
     ``Project.project_id``（uuid4）——见文件内 S2 段落开头的说明。
@@ -338,7 +338,7 @@ class HttpTarget:
 
 @dataclass(frozen=True)
 class DbInstance:
-    """一个数据库实例（`db_instance` 表一行）；密码在库里**只存密文**。
+    """一个数据库巡检（`db_instance` 表一行）；密码在库里**只存密文**。
 
     ⚠️ ``project_id`` 与 ``HttpTarget.project_id`` 同义：存的是 **slug**（FK →
     ``project(slug)``），**不是** ``Project.project_id``（uuid4）——见文件内 S2 段落开头的说明。
@@ -412,7 +412,7 @@ def as_core_target(row: HttpTarget) -> core_models.Target:
 
 
 def as_core_instance(row: DbInstance, plaintext_password: str) -> core_db_models.DbInstance:
-    """把服务端读模型 + **已解密的明文口令**折算成 `core` 的数据库实例。
+    """把服务端读模型 + **已解密的明文口令**折算成 `core` 的数据库巡检。
 
     口令由调用方（Task 4 的 ``secretstore``）解密后传进来，本函数**不做**任何加解密——
     它是纯映射，保证 S3 执行器与桌面端拿到的是同一个 core 模型（``database`` 原样传：
@@ -441,7 +441,7 @@ def as_core_instance(row: DbInstance, plaintext_password: str) -> core_db_models
 
 @dataclass(frozen=True)
 class NewTarget:
-    """一条待写入的 HTTP 检查项——不含 id / 时间戳 / system：那三样由 DAO 生成或派生。"""
+    """一条待写入的 应用巡检——不含 id / 时间戳 / system：那三样由 DAO 生成或派生。"""
 
     name: str
     url: str
@@ -454,7 +454,7 @@ class NewTarget:
 
 @dataclass(frozen=True)
 class NewInstance:
-    """一条待写入的数据库实例；``password`` 是**明文**，只在内存里、落库前立即加密。"""
+    """一条待写入的数据库巡检；``password`` 是**明文**，只在内存里、落库前立即加密。"""
 
     name: str
     kind: str

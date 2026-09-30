@@ -23,7 +23,7 @@
   </div>
 
   <div class="toolbar">
-    <label>数据库实例：
+    <label>数据库巡检：
       <select id="instanceSelect" onchange="location.href=this.value">
         {% for inst in instances %}
         <option value="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/slow-sql/' ~ inst.id }}"

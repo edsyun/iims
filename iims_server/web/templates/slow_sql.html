@@ -21,7 +21,7 @@
   </div>
 
   <div class="toolbar">
-    <label>数据库实例：
+    <label>数据库巡检：
       <select id="instanceFilter" onchange="applyFilter()">
         <option value="all"{% if not selected_instance %} selected{% endif %}>全部</option>
         {% for inst in instances %}

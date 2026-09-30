@@ -30,7 +30,7 @@ KIND_LABELS: dict[str, str] = {"mysql": "MySQL", "redis": "Redis", "doris": "Dor
 
 @dataclass
 class DbInstance:
-    """一个待巡检的数据库实例。"""
+    """一个待巡检的数据库巡检。"""
 
     name: str  # 「系统名-实例名」，复用 system_of / app_of
     kind: str  # 'mysql' | 'redis' | 'doris'
@@ -149,7 +149,7 @@ class SlowSqlEntry:
 
 @dataclass
 class DbCheck:
-    """单个数据库实例的一次巡检结果。"""
+    """单个数据库巡检的一次巡检结果。"""
 
     instance: DbInstance
     verdict: str  # 取值 'ok' | 'fail'

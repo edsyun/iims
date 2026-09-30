@@ -1,5 +1,5 @@
 # iims_server/web/routes_targets.py
-"""HTTP 检查项页面：`/projects/{project_id}/targets`（列表 + 增改删 + 批量）。
+"""应用巡检页面：`/projects/{project_id}/targets`（列表 + 增改删 + 批量）。
 
 **权限（Task 11 表）**
 

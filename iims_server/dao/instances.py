@@ -1,7 +1,7 @@
 # iims_server/dao/instances.py
-"""数据库实例 DAO：`db_instance` 表（S2 计划 Task 7）。
+"""数据库巡检 DAO：`db_instance` 表（S2 计划 Task 7）。
 
-**权威**：数据库实例以 SQLite 表为唯一权威，服务端不写也不读每项目的
+**权威**：数据库巡检以 SQLite 表为唯一权威，服务端不写也不读每项目的
 ``db_instances.json``（S2 计划 §0.2 第 9 条）。导入（Task 8）走本模块的
 `replace_all` / `merge_by_name` **整组写入**，避免导入走 N 层事务。
 
@@ -86,11 +86,11 @@ __all__ = [
 
 
 class DuplicateNameError(Exception):
-    """同一项目里已有同名数据库实例（``UNIQUE (project_id, name)``）。"""
+    """同一项目里已有同名数据库巡检（``UNIQUE (project_id, name)``）。"""
 
 
 class InstanceNotFoundError(PermissionError):
-    """数据库实例不存在（或不在可见范围内）。
+    """数据库巡检不存在（或不在可见范围内）。
 
     刻意继承 ``PermissionError``：路由层已有"越权 → 404"的统一处理器，这样"不存在"与
     "无权"对外字节一致，没有存在性 oracle（与 ``projects.ProjectNotFoundError`` 同一决定）。
@@ -299,7 +299,7 @@ def _is_missing_project(exc: sqlite3.IntegrityError) -> bool:
 # ---------- 读 ----------
 
 def list_for_project(scope: Scope, conn: sqlite3.Connection, project_id: str) -> list[DbInstance]:
-    """项目的全部数据库实例，**`ORDER BY system, name`**（页面与报告的分组口径一致）。
+    """项目的全部数据库巡检，**`ORDER BY system, name`**（页面与报告的分组口径一致）。
 
     只返回 ``password_enc``（密文）；**没有**"顺便解密"的开关参数。
     """
@@ -320,7 +320,7 @@ def get(
 
 
 def count_for_project(scope: Scope, conn: sqlite3.Connection, project_id: str) -> int:
-    """项目的数据库实例条数（页头概览用）。"""
+    """项目的数据库巡检条数（页头概览用）。"""
     scope.require(project_id)
     row = conn.execute(
         "SELECT COUNT(*) AS n FROM db_instance WHERE project_id = ?", (project_id,)
@@ -348,7 +348,7 @@ def create(
     master_key: bytes,
     now: datetime | None = None,
 ) -> DbInstance:
-    """新增一条数据库实例；重名 → `DuplicateNameError`，字段不合法 → `ValidationError`。
+    """新增一条数据库巡检；重名 → `DuplicateNameError`，字段不合法 → `ValidationError`。
 
     ``password`` 是**明文**，只存在于本次调用的内存里：行 id 先算出来，再用它当 AAD 的
     ``record_id`` 加密。``password=""`` → 列也是 ``""``（"没有这个秘密"）。
@@ -377,14 +377,14 @@ def create(
         with db.transaction(conn):
             # 项目存在性检查**在事务内**：放事务外时并发删项目会让 INSERT 撞外键，
             # 页面拿到的是裸的 `FOREIGN KEY constraint failed`（500）而不是中文的
-            # `项目不存在：…`；收窄归因（F3）之前它还会被误报成"同名数据库实例已存在"。
+            # `项目不存在：…`；收窄归因（F3）之前它还会被误报成"同名数据库巡检已存在"。
             _require_project(conn, project_id)
             instance_id = _insert(conn, project_id, item, master_key, ts)
             row = _fetch(conn, project_id, instance_id)
     except sqlite3.IntegrityError as exc:
         # **收窄归因**：只翻译真的重名与外键失败，其余原样抛（评审 F3）。
         if _is_unique_violation(exc):
-            raise DuplicateNameError(f"同名数据库实例已存在：{name}") from exc
+            raise DuplicateNameError(f"同名数据库巡检已存在：{name}") from exc
         if _is_missing_project(exc):
             raise ProjectNotFoundError(f"项目不存在：{project_id}") from exc
         raise
@@ -410,7 +410,7 @@ def update(
     master_key: bytes,
     now: datetime | None = None,
 ) -> DbInstance:
-    """整体覆盖一条数据库实例（表单是"整行提交"）；``id`` 与 ``created_at`` 永不变。
+    """整体覆盖一条数据库巡检（表单是"整行提交"）；``id`` 与 ``created_at`` 永不变。
 
     **普通字段全是必填关键字、只有 ``password`` 可为 ``None``**（见偏差记录：计划代码块把普通
     字段也写成可选，那会让"整行提交"与"局部修改"两种语义混在同一个函数里，且校验无从下手）。
@@ -443,7 +443,7 @@ def update(
             # `_update_row` 写 0 行、随后的 `_fetch` 返回 None，`from_row(None)` 抛
             # `TypeError` → 500，而不是"不存在"的 404。
             if _fetch(conn, project_id, instance_id) is None:
-                raise InstanceNotFoundError(f"数据库实例不存在：{instance_id}")
+                raise InstanceNotFoundError(f"数据库巡检不存在：{instance_id}")
             # None = 不动密码列；"" 与密文都是要写的值（Task 7 的三条密码语义）
             password_enc = (
                 None if password is None else _encrypt(password, master_key, instance_id, project_id)
@@ -453,10 +453,10 @@ def update(
             if row is None:
                 # 同一事务 + BEGIN IMMEDIATE 的写锁下到不了这里；这是兜底，保证**任何**
                 # 情况下都是领域错误，而不是 from_row(None) 的 TypeError。
-                raise InstanceNotFoundError(f"数据库实例不存在：{instance_id}")
+                raise InstanceNotFoundError(f"数据库巡检不存在：{instance_id}")
     except sqlite3.IntegrityError as exc:
         if _is_unique_violation(exc):
-            raise DuplicateNameError(f"同名数据库实例已存在：{name}") from exc
+            raise DuplicateNameError(f"同名数据库巡检已存在：{name}") from exc
         raise
     return DbInstance.from_row(row)
 
@@ -534,7 +534,7 @@ def replace_all(
             seen: set[str] = set()
             for item in items:
                 if item.name in seen:
-                    raise DuplicateNameError(f"同名数据库实例已存在：{item.name}")
+                    raise DuplicateNameError(f"同名数据库巡检已存在：{item.name}")
                 seen.add(item.name)
                 _insert(conn, project_id, item, master_key, ts)
     except sqlite3.IntegrityError as exc:

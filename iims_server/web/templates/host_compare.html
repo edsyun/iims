@@ -7,7 +7,7 @@
   <span class="sep">/</span>
   <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
   <span class="sep">/</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">主机监控</a>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">主机巡检</a>
   <span class="sep">/</span>
   <span>对比</span>
 </p>
@@ -50,7 +50,7 @@
   </table>
   {% else %}
   <p class="muted">还没有启用主机（停用的主机不纳入对比）。请先在
-    <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">主机监控</a>里新增或启用主机。</p>
+    <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">主机巡检</a>里新增或启用主机。</p>
   {% endif %}
 </section>
 {% endblock %}

@@ -144,7 +144,7 @@ class BundleProject:
     hosts_known: bool = False
 
     def item_count(self) -> int:
-        """包内条目总数（HTTP 检查项 + 数据库实例 + 主机资产）。"""
+        """包内条目总数（应用巡检 + 数据库巡检 + 主机资产）。"""
         return len(self.targets) + len(self.db_instances) + len(self.host_assets)
 
 
@@ -205,7 +205,7 @@ class ImportReport:
         if self.merged:
             parts.append(f"合并 {len(self.merged)} 个项目")
         if self.items:
-            # 条目含主机资产（服务端导入会写），措辞不再用"检查项"（那个词只覆盖 HTTP 检查项）
+            # 条目含主机资产（服务端导入会写），措辞不再用"检查项"（那个词只覆盖 应用巡检）
             parts.append(f"共写入 {self.items} 条配置项")
         if self.skipped:
             parts.append(f"跳过 {self.skipped} 条非法项")
@@ -643,7 +643,7 @@ def read_bundle(path: Path | str, *, passphrase: str | None = None) -> Bundle:
         ):
             raise BundleFormatError(
                 f"单个项目的条目数超过上限 {MAX_ITEMS_PER_PROJECT}"
-                "（HTTP 检查项 + 数据库实例 + 主机资产各自计数）"
+                "（应用巡检 + 数据库巡检 + 主机资产各自计数）"
             )
         project, item_skipped = _parse_bundle_project(item)
         skipped += item_skipped

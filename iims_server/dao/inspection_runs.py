@@ -141,7 +141,7 @@ def recent_completed_runs(
 
     统计口径（**逐项真实结果**，来自 ``item_result`` 表）：
 
-    - ``http_*``：每个 HTTP 检查项一行；``ok``/``fail`` 按 ``verdict`` 数；
+    - ``http_*``：每个 应用巡检一行；``ok``/``fail`` 按 ``verdict`` 数；
       ``warn`` 数的是 ``detail_json.warning`` 为真（证书预警）的行——**预警与
       ``ok`` 重叠**，一个"正常但有证书预警"的项同时计入 ``http_ok`` 与 ``http_warn``；
       ``http_total`` 是行数，**不是** ``ok+fail+warn``（求和会把同一个目标算两遍）。
