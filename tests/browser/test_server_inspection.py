@@ -123,8 +123,9 @@ def test_run_report_downloads_as_merged_html(logged_in_page):
     assert "IIMS 智能巡检系统报告" in html
     assert "主机巡检" in html, "合并报告里没有主机分区"
     assert "本次巡检没有已启用的主机" in html, "空项目的主机分区应如实说明没有主机"
-    # 空项目没有 HTTP 检查项 ⇒ 报告里没有异常结论
-    assert "异常 0" in html or "汇总表格" in html
+    # 空项目没有 HTTP 检查项 ⇒ 报告里没有异常结论（页脚那句「… 异常 0 · 预警 0」算得出来；
+    # 旧的「汇总表格」已随 Task 8 删除，不能再当 fallback）
+    assert "异常 0" in html
 
 
 def test_status_endpoint_payload_shape(logged_in_page):

@@ -115,11 +115,15 @@ def test_render_html_mixed_report():
     assert "<style>" in html and "<link" not in html
     # 报头计数：目标数 4
     assert '<td class="k">目标数</td><td class="v">4</td>' in html
-    # 汇总卡片状态色与数值：正常 3 / 异常 1 / 证书预警 1
-    assert '<div class="card"><div class="num">4</div>' in html          # 目标总数
-    assert '<div class="card ok"><div class="num">3</div>' in html
-    assert '<div class="card fail"><div class="num">1</div>' in html
-    assert '<div class="card warn"><div class="num">1</div>' in html
+    # 旧的汇总卡片 / 汇总表格已删除（与顶部概览卡片重复）；改为钉概览卡片的应用面板
+    assert "汇总表格" not in html
+    assert 'class="stats"' not in html
+    assert 'overview-card panel-app panel-fail' in html
+    assert 'overview-num ok">3</div>' in html      # 正常 3
+    assert 'overview-num fail">1</div>' in html    # 异常 1
+    assert 'overview-num warn">1</div>' in html    # 证书预警 1
+    # 顶部概览区与「各系统汇总」之间的分割线
+    assert '<hr class="section-divider">' in html
     # 明细行状态类（fail / warn / ok 各一）
     assert 'class="row-fail"' in html
     assert 'class="row-warn"' in html
@@ -200,9 +204,10 @@ def test_render_html_no_fail_no_warn():
     html = _flat(render_html(_report(checks)))
     assert "本次巡检无异常项。" in html
     assert "无证书临期预警。" in html
-    # 异常 / 预警计数为 0，且没有 fail 行
-    assert '<div class="card ok"><div class="num">2</div>' in html
-    assert '<div class="card fail"><div class="num">0</div>' in html
+    # 异常 / 预警计数为 0：概览卡片只有 ok 数字，没有 fail/warn 子块，且没有 fail 行
+    assert 'overview-num ok">2</div>' in html
+    assert "overview-num fail" not in html
+    assert "overview-num warn" not in html
     assert 'class="row-ok"' in html
     assert 'class="row-fail"' not in html
 

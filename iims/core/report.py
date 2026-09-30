@@ -109,7 +109,7 @@ def _is_report_date(text: str) -> bool:
 _HTML_STYLE = """
 * { box-sizing: border-box; }
 body {
-  margin: 0; padding: 40px 18px 64px; background: #f1eee7; color: #1c2530;
+  margin: 0; padding: 40px 18px 64px; background: #f5f3ee; color: #1c2530;
   font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif;
   font-size: 14px; line-height: 1.6; -webkit-font-smoothing: antialiased;
 }
@@ -120,7 +120,7 @@ main {
 }
 
 /* —— 报头 —— */
-.masthead { background: #1b2430; color: #f4f1e9; border-bottom: 3px solid #c2a15a; padding: 26px 40px 24px; }
+.masthead { background: #16202c; color: #f4f1e9; border-bottom: 3px solid #b8963e; padding: 26px 40px 24px; }
 .mast-grid { width: 100%; border-collapse: collapse; }
 .mast-grid td { border: 0; padding: 0; vertical-align: middle; }
 .mast-right { text-align: right; white-space: nowrap; }
@@ -146,24 +146,14 @@ main {
 .meta td.v { color: #1c2530; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 13px; }
 .meta tr.stopped td { color: #8a6314; font-weight: 700; background: #fbf3df; }
 
-/* —— 统计卡片（表格布局，Qt 预览同样并排） —— */
-.stats { width: 100%; border-collapse: collapse; margin: 20px 0 6px; }
-.stats td { width: 25%; padding: 0 6px; border: 0; vertical-align: top; }
-.card { border: 1px solid #e4dfd4; border-top: 3px solid #cfc8b8; border-radius: 8px; background: #faf8f3; padding: 14px 16px; }
-.card .num { font-size: 28px; font-weight: 700; line-height: 1.15; color: #1c2530; font-family: "SF Mono", Menlo, Consolas, monospace; }
-.card .label { margin-top: 4px; font-size: 12px; letter-spacing: 1px; color: #8b939c; }
-.card.ok { border-top-color: #1f7a4d; background: #f0f8f3; }
-.card.ok .num { color: #1f7a4d; }
-.card.fail { border-top-color: #b4232a; background: #fcf0ef; }
-.card.fail .num { color: #b4232a; }
-.card.warn { border-top-color: #a8761b; background: #fdf6e6; }
-.card.warn .num { color: #a8761b; }
-
 /* —— 分区标题 —— */
-h2 { margin: 36px 0 14px; padding-left: 13px; border-left: 4px solid #1b2430; font-size: 17px; font-weight: 700; letter-spacing: 1px; color: #1c2530; }
+h2 { margin: 36px 0 14px; padding-left: 13px; border-left: 4px solid #1b2430; font-size: 18px; font-weight: 700; letter-spacing: 1px; color: #1c2530; }
+
+/* —— 分区之间的细分割线（顶部概览区与下文明细区之间） —— */
+.section-divider { border: none; height: 1px; background: #e0dbd0; margin: 24px 0; }
 
 /* —— 系统分组小标题（巡检明细按系统分组） —— */
-.sys-title { margin: 24px 0 10px; padding-left: 11px; border-left: 3px solid #c2a15a; font-size: 15px; font-weight: 700; letter-spacing: .5px; color: #1b2430; }
+.sys-title { margin: 24px 0 10px; padding-left: 11px; border-left: 3px solid #c2a15a; font-size: 16px; font-weight: 700; letter-spacing: .5px; color: #1b2430; }
 .sys-title .sys-stats { margin-left: 10px; font-size: 12px; font-weight: 600; color: #8b939c; letter-spacing: .5px; }
 
 /* —— 数据表格 —— */
@@ -198,7 +188,7 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
    就折行或独占整行，行高因此**有界**。 */
 .host-cards, .db-cards { margin: 0 0 6px; }
 .host-card, .db-card {
-  border: 1px solid #e4dfd4; border-left: 4px solid #cfc8b8; border-radius: 8px;
+  border: 1px solid #e4dfd4; border-left: 4px solid #cfc8b8; border-radius: 10px;
   background: #fdfcf9; padding: 12px 16px 8px; margin: 0 0 12px;
 }
 .host-card.host-ok, .db-card.db-ok { border-left-color: #1f7a4d; }
@@ -275,9 +265,10 @@ details.slow-sql > summary { cursor: pointer; color: #46505c; font-size: 13px; }
 
 /* —— 顶部三栏概览卡片 —— */
 .overview-cards { width: 100%; border-collapse: collapse; margin: 20px 0 6px; }
-.overview-cards td.overview-td { width: 33.33%; padding: 0 6px; vertical-align: top; }
+/* 首/末卡片的 12px 就是容器边缘留白（卡片不贴 main 边缘），中间两两间距 24px */
+.overview-cards td.overview-td { width: 33.33%; padding: 0 12px; vertical-align: top; }
 .overview-card {
-  border: 1px solid #e4dfd4; border-radius: 8px;
+  border: 1px solid #e4dfd4; border-radius: 10px;
   background: #faf8f3; padding: 18px 20px;
 }
 .overview-card.panel-ok { border-top-color: #1f7a4d; }
@@ -1243,33 +1234,12 @@ def render_html(
         )
     parts.append("</tbody></table>")
 
-    # —— 汇总卡片 ——
-    parts.append('<table class="stats"><tr>')
-    for label, num, cls in (
-        ("目标数", total, ""),
-        ("正常", ok_count, "ok"),
-        ("异常", fail_count, "fail"),
-        ("证书预警", warn_count, "warn"),
-    ):
-        card_cls = f"card {cls}".strip()
-        parts.append(
-            f'<td><div class="{card_cls}"><div class="num">{num}</div>'
-            f'<div class="label">{label}</div></div></td>'
-        )
-    parts.append("</tr></table>")
-
-    # —— 汇总表格 ——
-    parts.append("<h2>汇总表格</h2>")
-    parts.append(
-        '<table class="grid summary"><thead><tr><th>状态</th><th>数量</th></tr></thead><tbody>'
-    )
-    parts.append(f"<tr><td>正常</td><td>{ok_count}</td></tr>")
-    parts.append(f"<tr><td>异常</td><td>{fail_count}</td></tr>")
-    parts.append(f"<tr><td>证书预警</td><td>{warn_count}</td></tr>")
-    parts.append("</tbody></table>")
+    # 汇总卡片 + 汇总表格两块已删除：它们的数字与顶部三栏概览卡片重复，用户要"简洁"。
+    # 保留元信息表（所属项目/起止时间/目标数/巡检状态 不在别处）与「各系统汇总」（按系统拆分）。
 
     # —— 各系统汇总（按系统给出目标数/正常/异常/预警） ——
     grouped = _group_by_system(report.checks)
+    parts.append('<hr class="section-divider">')
     parts.append("<h2>各系统汇总</h2>")
     if grouped:
         parts.append(
