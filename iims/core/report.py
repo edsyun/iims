@@ -312,6 +312,14 @@ details.slow-sql > summary { cursor: pointer; color: #46505c; font-size: 13px; }
   .health-score-row, .health-score-row tr, .health-score-row td { display: block; width: 100%; }
   .health-badge-cell { margin-bottom: 12px; }
 }
+/* —— 趋势对比区 —— */
+.trend-section { margin: 24px 0; padding: 14px 18px; background: #fcfaf6;
+  border: 1px solid #ece7dd; border-left: 4px solid #c2a15a; border-radius: 6px; }
+.trend-title { margin: 0 0 8px; font-size: 14.5px; color: #1c2530; font-weight: 700; }
+.trend-list { margin: 0; padding-left: 20px; }
+.trend-list li { margin: 4px 0; font-size: 13.5px; color: #3a444f; }
+.trend-change { color: #b4232a; }
+.trend-no-change { font-size: 13.5px; color: #4b7d5f; }
 """.strip()
 
 
@@ -969,12 +977,80 @@ def _render_health_score(report, db_report, hosts) -> str:
 </tr></table>'''
 
 
+#: 趋势对比中各板块对应"当前/历史"的字段映射（应用→http_*, 数据库→db_*, 主机→host_*）
+_TREND_PANEL_KEYS = (
+    ("应用巡检", ("http_ok", "http_fail", "http_warn")),
+    ("数据库巡检", ("db_ok", "db_fail", "db_warn")),
+    ("主机巡检", ("host_ok", "host_fail", "host_warn")),
+)
+
+
+def _compute_trend_diff(current: dict, history: list) -> list[tuple[str, str, str]]:
+    """计算本次 vs 历史最近一次的差异。
+
+    Returns: [(板块名, 变化描述, 颜色类), ...]
+    """
+    if not history:
+        return [("无历史巡检数据", "history-missing", "muted")]
+    last = history[0]  # history 已按倒序，最新的在最前
+    diffs = []
+    for panel, keys in _TREND_PANEL_KEYS:
+        ok_now = current.get(keys[0], 0)
+        fail_now = current.get(keys[1], 0)
+        warn_now = current.get(keys[2], 0)
+        ok_prev = last.get(keys[0], 0)
+        fail_prev = last.get(keys[1], 0)
+        warn_prev = last.get(keys[2], 0)
+        parts = []
+        if fail_now != fail_prev:
+            if fail_now > fail_prev:
+                parts.append(f"▲ {panel}新增 {fail_now - fail_prev} 项异常（上次 {fail_prev} → 本次 {fail_now}）")
+            else:
+                parts.append(f"▼ {panel}减少 {fail_prev - fail_now} 项异常（上次 {fail_prev} → 本次 {fail_now}）")
+        if warn_now != warn_prev:
+            if warn_now > warn_prev:
+                parts.append(f"▲ {panel}新增 {warn_now - warn_prev} 项预警（上次 {warn_prev} → 本次 {warn_now}）")
+            else:
+                parts.append(f"▼ {panel}减少 {warn_prev - warn_now} 项预警（上次 {warn_prev} → 本次 {warn_now}）")
+        if (ok_now + fail_now + warn_now) != (ok_prev + fail_prev + warn_prev):
+            total_now = ok_now + fail_now + warn_now
+            total_prev = ok_prev + fail_prev + warn_prev
+            if total_now > total_prev:
+                parts.append(f"{panel}新增 {total_now - total_prev} 个目标")
+            else:
+                parts.append(f"{panel}减少 {total_prev - total_now} 个目标")
+        if parts:
+            diffs.extend((panel, p, "trend-change") for p in parts)
+    return diffs
+
+
+def _render_trend_section(trend_data: dict) -> str:
+    """趋势对比区：根据本次 vs 历史最近一次的差异生成 HTML。"""
+    if not trend_data:
+        return ""
+    current = trend_data.get("current", {})
+    history = trend_data.get("history", [])
+    diffs = _compute_trend_diff(current, history)
+    if not diffs:
+        body = '<div class="trend-no-change">所有板块与上次巡检结果一致，本次无变化。</div>'
+    elif len(diffs) == 1 and diffs[0][1] == "无历史巡检数据":
+        body = f'<div class="trend-no-change">{diffs[0][0]}，无法对比趋势。</div>'
+    else:
+        items = "".join(
+            f'<li class="{cls}">{escape(text)}</li>'
+            for _panel, text, cls in diffs
+        )
+        body = f'<ul class="trend-list">{items}</ul>'
+    return f'<div class="trend-section"><h3 class="trend-title">趋势对比（与最近一次巡检）</h3>{body}</div>'
+
+
 def render_html(
     report: InspectionReport,
     db_report: DbInspectionReport | None = None,
     project_name: str = "",
     hosts: dict | None = None,
     slow_sql_trend: dict | None = None,
+    trend_data: dict | None = None,
 ) -> str:
     """把巡检结果渲染为自包含的中文 HTML（内联 CSS，可直接离线查看/发送）。
 
@@ -1046,6 +1122,11 @@ def render_html(
     health_html = _render_health_score(report, db_report, hosts)
     if health_html:
         parts.append(health_html)
+
+    # —— 趋势对比区（spec §3.3）——
+    trend_html = _render_trend_section(trend_data)
+    if trend_html:
+        parts.append(trend_html)
 
     parts.append('<div class="body">')
 
@@ -1351,6 +1432,7 @@ def write_html_report(
     reports_dir: Path | str | None = None,
     project_name: str = "",
     hosts: dict | None = None,
+    trend_data: dict | None = None,
 ) -> Path:
     """把 HTML 报告写入 reports_dir（缺省 REPORTS_DIR）。
 
@@ -1362,6 +1444,8 @@ def write_html_report(
 
     项目化：由调用方传入该项目的报告目录（如 config.reports_dir()）与 project_name；
     report 模块本身不认识"项目"数据模型，只把它当作展示标签与文件名来源。
+
+    ``trend_data`` 为 ``None`` 时不渲染趋势对比区（向后兼容桌面端 / CLI）。
     """
     if reports_dir is None:
         reports_dir = Path(REPORTS_DIR)
@@ -1370,7 +1454,12 @@ def write_html_report(
     reports_dir.mkdir(parents=True, exist_ok=True)
     path = reports_dir / report_filename(report.started_at, project_name)
     path.write_text(
-        render_html(report, db_report, project_name=project_name, hosts=hosts),
+        render_html(
+            report, db_report,
+            project_name=project_name,
+            hosts=hosts,
+            trend_data=trend_data,
+        ),
         encoding="utf-8",
     )
     return path
