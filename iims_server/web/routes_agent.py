@@ -98,9 +98,9 @@ def _server_base_url(request: Request) -> str:
     访问 ``/api/agent/*``，如果缺少前缀，nginx 反代下会 404。
     """
     configured = os.environ.get(notify.BASE_URL_ENV, "").strip()
-    base = configured or str(request.base_url)
-    context = getattr(request.app.state, "context_path", "") or ""
-    return (base + context).rstrip("/")
+    base = (configured or str(request.base_url)).rstrip("/")
+    context = (getattr(request.app.state, "context_path", "") or "").lstrip("/")
+    return base + (("/" + context) if context else "")
 
 
 @router.get("/install.sh")
