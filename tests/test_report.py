@@ -113,8 +113,11 @@ def test_render_html_mixed_report():
     assert '<html lang="zh-CN">' in html
     assert "<title>IIMS 智能巡检系统报告" in html
     assert "<style>" in html and "<link" not in html
-    # 报头计数：目标数 4
-    assert '<td class="k">目标数</td><td class="v">4</td>' in html
+    # V2 起元信息表不再有「目标数」一行（与顶部三栏概览卡片重复，且只数 HTTP 检查项、
+    # 与三块对不上）。本用例没传项目名，故元信息表只剩起止时间两行。
+    assert '<td class="k">目标数</td>' not in html
+    assert '<td class="k">巡检开始时间</td>' in html
+    assert '<td class="k">巡检结束时间</td>' in html
     # 旧的汇总卡片 / 汇总表格已删除（与顶部概览卡片重复）；改为钉概览卡片的应用面板
     assert "汇总表格" not in html
     assert 'class="stats"' not in html
@@ -130,7 +133,8 @@ def test_render_html_mixed_report():
     assert 'class="row-ok"' in html
     # 分区与计数：明细区用 <details> 包裹，summary 含「应用巡检详情」
     assert "应用巡检详情" in html and "异常详情" in html and "证书预警" in html
-    assert "目标数" in html
+    # 「目标数」只在「各系统汇总」的表头里（分系统的目标数仍有意义），元信息表里已无
+    assert "<th>目标数</th>" in html
     # 明细表包含状态码与耗时
     assert "<td>200</td><td>120</td>" in html
     assert "<td>500</td><td>300</td>" in html
@@ -994,7 +998,10 @@ def test_render_html_trend_comparison_no_change():
 
 
 def _trend_section(html: str) -> str:
-    """只截出趋势对比区（页脚/健康总结里也有「个目标」，不能整页断言）。"""
+    """只截出趋势对比区（**健康总结**里也有「个目标」，不能整页断言）。
+
+    V2 起页脚已不再写「共 N 个目标」，所以全页里只剩健康总结与趋势区两处该串。
+    """
     tail = html.split('<div class="trend-section">', 1)[1]
     return tail.split('<div class="body">', 1)[0]
 

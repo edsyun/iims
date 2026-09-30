@@ -1638,7 +1638,7 @@ def test_trend_section_with_dao_history_never_invents_new_targets(server_conn, s
                 warnings=["BE 存活 2/3，低于预警线 100%"]),
     ])
     html = render_html(_empty_report(), db_report=db_report, trend_history=history)
-    # 只截趋势对比区：页脚 / 健康总结里也有「个目标」，整页断言会假红。
+    # 只截趋势对比区：健康总结里也有「个目标」，整页断言会假红（V2 起页脚已无此串）。
     section = html.split('<div class="trend-section">', 1)[1].split('<div class="body">', 1)[0]
     assert "个目标" not in section, f"趋势区凭空写了目标数变化：{section}"
     assert "数据库巡检新增" not in section and "数据库巡检减少" not in section

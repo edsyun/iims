@@ -163,6 +163,8 @@ def _parse_html(raw: str, title: str, file_name: str) -> _Summary:
     footer = re.search(r'<footer class="footer">(.*?)</footer>', raw, re.S)
     if footer:
         footer_text = _clean_fragment(footer.group(1))
+        # V2 之前的页脚：`共 N 个目标 · 正常 A · 异常 B · 预警 C`（历史报告仍在磁盘上，
+        # 分享它们时必须照样读得出来 ⇒ 老格式这条**不能删**）。
         counts = re.search(
             r"共\s*(\d+)\s*个目标\s*·\s*正常\s*(\d+)\s*·\s*异常\s*(\d+)\s*·\s*预警\s*(\d+)",
             footer_text,
@@ -171,6 +173,18 @@ def _parse_html(raw: str, title: str, file_name: str) -> _Summary:
             summary.total, summary.ok, summary.fail, summary.warn = (
                 int(value) for value in counts.groups()
             )
+        else:
+            # V2 起的页脚去掉了「共 N 个目标」（那个数只数 HTTP 检查项，与三栏概览对不上）。
+            # 总数**推得出来**：HTTP 检查项只有 ok/fail 两态，`total() == ok + fail`
+            # （见 `iims.core.models.InspectionReport`），不必再在页脚里重复一遍。
+            counts = re.search(
+                r"正常\s*(\d+)\s*·\s*异常\s*(\d+)\s*·\s*预警\s*(\d+)", footer_text
+            )
+            if counts:
+                ok, fail, warn = (int(value) for value in counts.groups())
+                summary.total, summary.ok, summary.fail, summary.warn = (
+                    ok + fail, ok, fail, warn,
+                )
         moment = re.search(r"·\s*(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})", footer_text)
         if moment and not summary.started:
             # 页脚里的时间戳是**开始时间**（渲染器写的是 started_local），所以：

@@ -109,6 +109,42 @@ def test_build_share_text_falls_back_to_footer_time(tmp_path):
     assert "巡检时间：2026-09-14 10:00" in share.build_share_text(path)
 
 
+def test_build_share_text_reads_v2_footer_without_target_count(tmp_path):
+    """V2 页脚不再写「共 N 个目标」，计数仍要读得出来（总数由正常 + 异常推出）。
+
+    为什么去掉：V2 报告里的"目标"已不止 HTTP 检查项（还有数据库实例与主机），
+    页脚那个数只数 HTTP，与顶部三栏概览卡片对不上。
+    """
+    path = write_html_report(
+        _report(_mixed_checks()), reports_dir=tmp_path, project_name="中免海南"
+    )
+    footer = path.read_text(encoding="utf-8").split('<footer class="footer">')[1]
+    assert "个目标" not in footer
+
+    # 3 正常 + 1 异常 = 4 个目标（HTTP 检查项只有 ok/fail 两态）
+    assert (
+        "结果汇总：目标 4 个，正常 3，异常 1，证书预警 1"
+        in share.build_share_text(path)
+    )
+
+
+def test_build_share_text_still_reads_legacy_footer_counts(tmp_path):
+    """V2 之前的页脚（带「共 N 个目标」）仍在磁盘上，**必须照样读得出来**。
+
+    历史报告不会因为渲染器升级而重写，总数只能取页脚里那个显式数字
+    （不能拿 正常 + 异常 去凑——老格式里两者可能对不上，那也该以页脚为准）。
+    """
+    path = tmp_path / "旧版.html"
+    path.write_text(
+        '<html><body><footer class="footer">巡检报告 · 甲项目 · 2026-09-14 10:00 · '
+        "共 7 个目标 · 正常 5 · 异常 2 · 预警 1 · IIMS v0.4.0.6</footer></body></html>",
+        encoding="utf-8",
+    )
+    text = share.build_share_text(path)
+    assert "结果汇总：目标 7 个，正常 5，异常 2，证书预警 1" in text
+    assert "巡检时间：2026-09-14 10:00" in text
+
+
 def test_build_share_text_no_fail_no_warn(tmp_path):
     checks = [
         _check("a", "ok", http_status=200, elapsed_ms=100.0),
