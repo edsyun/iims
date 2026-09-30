@@ -1161,7 +1161,8 @@ def render_html(
     （warn 与 ok 重叠，会把 2 个实例算成 3 个）。
     """
     esc = escape
-    total = report.total()
+    # 不再预先算 `total`：V2 撤掉了报头徽标、页脚「共 N 个目标」与元信息表「目标数」三处，
+    # 全篇唯一还需要"总数"的地方是趋势对比（由 `_trend_current` 自己按板块现算）。
     ok_count = report.ok_count()
     fail_count = report.fail_count()
     warn_count = report.warn_count()
@@ -1234,7 +1235,8 @@ def render_html(
         )
     else:
         parts.append('<tr><td class="k">巡检结束时间</td><td class="v">-</td></tr>')
-    parts.append(f'<tr><td class="k">目标数</td><td class="v">{total}</td></tr>')
+    # 「目标数」一行已去掉（与顶部三栏概览卡片重复，且只数 HTTP 检查项、与三块对不上；
+    # 分系统的目标数在下方「各系统汇总」里仍按系统给出，那里是有意义的）。
     if report.stopped:
         parts.append(
             '<tr class="stopped"><td class="k">巡检状态</td>'
@@ -1243,7 +1245,7 @@ def render_html(
     parts.append("</tbody></table>")
 
     # 汇总卡片 + 汇总表格两块已删除：它们的数字与顶部三栏概览卡片重复，用户要"简洁"。
-    # 保留元信息表（所属项目/起止时间/目标数/巡检状态 不在别处）与「各系统汇总」（按系统拆分）。
+    # 保留元信息表（所属项目/起止时间/巡检状态 不在别处）与「各系统汇总」（按系统拆分）。
 
     # —— 各系统汇总（按系统给出目标数/正常/异常/预警） ——
     grouped = _group_by_system(report.checks)
