@@ -484,11 +484,32 @@ def manage_agent_token(
         ip=deps.client_ip(request),
     )
     base = _server_base_url(request)
-    command = (
-        f"IIMS_AGENT_TOKEN={issued.token} "
-        f"curl -fsSL {base}/api/agent/install.sh | sudo sh"
+    # 令牌**只走** `Authorization` 请求头（设计 §4.3 与 `routes_agent` 的硬约定）：
+    # 进 URL 会写进 nginx access log；而 `VAR=x curl …` 那种"环境变量"写法只给**发起请求
+    # 那台机器**的 curl 进程设变量，根本不会随请求传到服务端——服务端读自己的环境变量与
+    # 客户端有没有令牌无关，实测就是稳定 401（踩过）。
+    #
+    # 命令本身很长（URL + 54 字符令牌），所以给页面**两套形态**：
+    # - `one_line`：复制按钮的源数据，**单行**，粘到单行输入框/文档里不会出岔子；
+    # - `display`：`<pre>` 里给人看的形态，按设计文档折成两行（行尾 `\` 续行，POSIX sh 合法，
+    #   两行一起粘进终端同样能跑），每行都短到不会撑破卡片。
+    one_line = (
+        f"curl -fsSL {base}/api/agent/install.sh"
+        f" -H 'Authorization: Bearer {issued.token}' | sudo sh"
     )
-    return _host_detail_response(request, conn, scope, project, asset, agent_command=command)
+    display = (
+        f"curl -fsSL {base}/api/agent/install.sh \\\n"
+        f"  -H 'Authorization: Bearer {issued.token}' | sudo sh"
+    )
+    return _host_detail_response(
+        request,
+        conn,
+        scope,
+        project,
+        asset,
+        agent_command=one_line,
+        agent_command_display=display,
+    )
 
 
 @router.post(

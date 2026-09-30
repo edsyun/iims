@@ -2907,7 +2907,9 @@ def test_agent_token_card_offers_copy_button_only_on_first_render(
     ——结构事实与明文同寿命（免得按钮成了"再点一次拿回明文"的口子）。
 
     命令本身仍以原貌出现在 `<pre>` 里供手动框选；按钮只省一次框选。
+    页面显示的形态**折成两行**（长串不撑破卡片），复制按钮拿的是**单行**原文。
     """
+    import html as _html
     import re
 
     _login(server_client, login)
@@ -2920,17 +2922,25 @@ def test_agent_token_card_offers_copy_button_only_on_first_render(
     # 复制按钮存在
     assert "copy-btn" in response.text
     assert "data-copy=" in response.text
-    # data-copy 属性里包含完整命令（这是给 JS 用的源数据；密码 `display:none` 那种做法不靠谱）
+    # data-copy 属性里是**单行**完整命令（给 JS 用的源数据；多行粘到单行输入框里会出岔子）
     m = re.search(r'data-copy="([^"]+)"', response.text)
     assert m, "复制按钮缺少 data-copy 属性"
-    copied = m.group(1)
+    copied = _html.unescape(m.group(1))
+    assert "\n" not in copied, copied
     assert "/api/agent/install.sh" in copied
+    assert "Authorization: Bearer iims_agent_" in copied
     assert "| sudo sh" in copied
     # 命令本身在 <pre> 里仍以原貌出现一次（不是只在 data-copy 里），用户能框选
     assert "<pre class=\"mono\">" in response.text
-    # 命令里含的换行/转义与原貌一致：data-copy 里的字符应能在页面文本里找到（HTML 转义后）
-    assert copied.replace("&amp;", "&").replace("&quot;", '"').replace("&lt;", "<").replace("&gt;", ">") \
-        in response.text.replace("&amp;", "&").replace("&quot;", '"').replace("&lt;", "<").replace("&gt;", ">")
+    # 页面显示的是**同一条命令的折行形态**：行尾 `\` 续行 + 次行缩进，单独能粘、一起也能粘
+    base = copied.split("curl -fsSL ")[1].split("/api/agent/install.sh")[0]
+    token = copied.split("Bearer ")[1].split("'")[0]
+    assert token.startswith("iims_agent_")
+    display = (
+        f"curl -fsSL {base}/api/agent/install.sh \\\n"
+        f"  -H 'Authorization: Bearer {token}' | sudo sh"
+    )
+    assert display in _html.unescape(response.text), "页面应显示折成两行的安装命令"
 
     # GET 详情页：明文已不可见，复制按钮与 data-copy 也跟着没
     again = server_client.get(f"/projects/{slug}/monitoring/hosts/{_IP}")
@@ -2954,7 +2964,9 @@ def test_generate_token_command_uses_https_and_omits_default_port(
     时被剥掉。**不依赖 ``IIMS_BASE_URL`` 环境变量**(很多现场只配线上,不开
     发的同事压根碰不到)。
     """
+    import html as _html
     import re as _re
+
     monkeypatch.delenv("IIMS_BASE_URL", raising=False)
 
     _login(server_client, login)
@@ -2969,17 +2981,19 @@ def test_generate_token_command_uses_https_and_omits_default_port(
         data={"action": "generate", "csrf_token": _csrf(server_client, slug)},
     )
     assert response.status_code == 200
-    m = _re.search(r'data-copy="([^"]+)"', response.text)
+    m = _re.search(r'data-copy="(curl[^"]+)"', response.text)
     assert m, "复制按钮里应包含完整命令"
-    command = m.group(1)
+    command = _html.unescape(m.group(1))
     # scheme 必须是 https(由 X-Forwarded-Proto 决定,不是 ASGI scope 的 http)
-    assert "curl -fsSL https://psp.tcc-cloud.com/" in command, command
+    assert command.startswith("curl -fsSL https://psp.tcc-cloud.com/"), command
     # 443 是 https 默认端口,不应显式拼出
     assert ":443/" not in command, command
-    # 其它字段仍正确；令牌改走 `IIMS_AGENT_TOKEN` 环境变量，不再出现在 `-H` 头中
+    # 其它字段仍正确；令牌**只走 Authorization 请求头**（不进 URL、不靠环境变量）
     assert "/api/agent/install.sh" in command
-    assert "IIMS_AGENT_TOKEN=iims_agent_" in command
+    assert "Authorization: Bearer iims_agent_" in command
     assert command.endswith("| sudo sh")
+    # 复制的是**单行**原文（折行只发生在页面显示层）
+    assert "\n" not in command
 
     # 下面两条直接调 _server_base_url() 单元,不再发 HTTP(不必为「副断言」再造主机)
     from starlette.applications import Starlette

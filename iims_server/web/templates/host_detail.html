@@ -124,14 +124,20 @@
   {% endif %}
 
   {% if agent_command %}
+  {# `.alert` 是**横向** flex（左侧那颗圆点），所以正文必须整体包在 `.alert-body` 里：
+     直接并列放 <p> 与 .command-block 会被当成两个 flex 子项**并排**，命令块被挤成窄列、
+     长串看着就像"撑出卡片"。 #}
   <div class="alert warn">
-    <p><strong>请立刻复制这行命令到主机上执行</strong>（刷新后不再显示；忘了就点「重新生成」）：</p>
-    {# 命令拆成两行：token 走环境变量（`IIMS_AGENT_TOKEN`），curl 不再需要 `-H` 头，
-       每行都短得多；`.command-block` 的 flex 布局让两行自然堆叠，
-       `overflow-wrap: anywhere` 兜底处理超长 URL。 #}
-    <div class="command-block">
-      <button type="button" class="btn sm copy-btn" data-copy="{{ agent_command }}">复制命令</button>
-      <pre class="mono">{{ agent_command }}</pre>
+    <div class="alert-body">
+      <p><strong>请立刻复制这行命令到主机上执行</strong>（刷新后不再显示；忘了就点「重新生成」）：</p>
+      {# 命令含 URL + 54 字符令牌，很长，所以**页面显示**的是折成两行的形态（行尾 `\` 续行，
+         POSIX sh 合法，两行一起粘进终端照样跑）；复制按钮的 `data-copy` 拿的是**单行**原文，
+         粘到单行输入框/文档里不会出岔子。`.command-block` 的 `overflow-wrap:anywhere`
+         兜底处理超长 URL。 #}
+      <div class="command-block">
+        <button type="button" class="btn sm copy-btn" data-copy="{{ agent_command }}">复制命令</button>
+        <pre class="mono">{{ agent_command_display or agent_command }}</pre>
+      </div>
     </div>
   </div>
   {% endif %}

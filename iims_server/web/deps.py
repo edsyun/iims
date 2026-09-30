@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import os
 import sqlite3
 from dataclasses import dataclass
 from typing import Iterator
@@ -345,15 +344,16 @@ class HostAgentAuth:
 def bearer_token(request: Request) -> str:
     """从 ``Authorization: Bearer <令牌>`` 取令牌；缺失或格式不对返回空串。
 
-    安装命令改为 ``IIMS_AGENT_TOKEN=... curl ...`` 后，curl 不带 ``Authorization``
-    头会被 401；因此**也检查** ``IIMS_AGENT_TOKEN`` 环境变量（仅 ``install.sh`` 路由
-    场景使用，心跳/上报路由不受影响——它们走 ``_body`` 解析，不走本函数）。
     单独抽出来是因为安装脚本路由要把**明文令牌原样回填**进脚本，而 ``require_host_agent``
     只返回身份、不带令牌——两处共用同一个解析，避免"两套头解析迟早漂移"。
+
+    ⚠️ **不要**在这里回退去读环境变量：``VAR=x curl …`` 只给**发起请求那台机器**的 curl
+    进程设了变量，它**不会随 HTTP 请求传到服务端**；服务端读自己的环境变量与"客户端有没有
+    带令牌"毫无关系（实测症状 = 安装命令稳定 401）。令牌**只走请求头**。
     """
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() != "bearer":
-        token = os.environ.get("IIMS_AGENT_TOKEN", "")
+        return ""
     return token.strip()
 
 

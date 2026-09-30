@@ -395,15 +395,20 @@ label.check:hover { color: var(--text-soft); }
 .alert.ok::before { background: var(--ok); }
 .alert.warn { background: var(--warn-soft); border-color: var(--warn-line); color: var(--warn); }
 .alert.warn::before { background: var(--warn); }
+/* 告警正文容器。`.alert` 是**横向** flex（左侧 ::before 圆点），所以一段告警里若有**多个**
+   元素（主机上报那段就是 `<p>说明</p>` + `.command-block`），必须整体包一层 `.alert-body`：
+   否则它们会被当成多个 flex 子项**并排**排开——命令块被挤成窄列，长命令看起来就像"撑出卡片"。
+   `min-width: 0` 是 flex 子项常规解套（默认 min-width:auto 会拒绝收缩到内容宽度以下）。 */
+.alert-body { flex: 1 1 auto; min-width: 0; }
 .alert p { margin: 0 0 6px; }
 .alert p:last-child { margin-bottom: 0; }
 
 /* 命令块（host_detail.html 主机上报（Agent）卡片的明文命令）：
-   令牌改走 `IIMS_AGENT_TOKEN` 环境变量，curl 不再需要 `-H` 头拼长串，
-   单行长度大幅缩短；`overflow-wrap:anywhere` 兜底处理超长 URL，
-   `min-width: 0` 是 flex 子项的常规解套（父级 .alert 是 flex，
-   子项 min-width:auto 会拒绝收缩）。复制按钮放在命令上方右上角，
-   按钮宽度固定不会受命令长度影响。 */
+   页面显示的是**折成两行**的形态（行尾 `\` 续行，见 routes_monitoring_forms 的说明），
+   每行都短；`overflow-wrap:anywhere` 兜底处理超长 URL 与超长令牌，
+   `overflow-x:auto` 是最后一道防线——万一某个浏览器不支持 `anywhere` 的断词，
+   长串也只会在块内横向滚动，**不会**把 .alert / .card 撑破。
+   复制按钮放在命令上方右上角，按钮宽度固定不会受命令长度影响。 */
 .command-block {
   display: flex; flex-direction: column; gap: 6px;
   min-width: 0; width: 100%;
@@ -415,6 +420,7 @@ label.check:hover { color: var(--text-soft); }
   overflow-wrap: anywhere;
   word-break: break-all;
   max-width: 100%;
+  overflow-x: auto;
 }
 .copy-btn[disabled] { opacity: .7; cursor: default; }
 

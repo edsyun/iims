@@ -78,6 +78,7 @@ def _host_detail_response(
     days: int = 7,
     page: int = 1,
     agent_command: str = "",
+    agent_command_display: str = "",
 ):
     """详情页上下文的**唯一**构造点：GET 与"凭据表单校验失败 200 重渲染"共用。
 
@@ -86,6 +87,8 @@ def _host_detail_response(
 
     ``agent_command`` 由**调用方**算好传进来（只有"刚生成令牌"那一次才有值）：
     在这里拼会让它变成"每次渲染都有的东西"，而明文令牌除了那一刻**无处可取**。
+    它与 ``agent_command_display`` 是**同一条命令的两种形态**：前者单行（复制按钮的源数据），
+    后者折行（`<pre>` 里给人看）。两者都为空的含义是"这次没有明文"，不是"折叠"。
     """
     snapshots = _snapshots(scope, conn, project.slug, asset.ip, days)
     pages = max(1, -(-len(snapshots) // HISTORY_PAGE_SIZE))
@@ -101,6 +104,7 @@ def _host_detail_response(
         project=project,
         agent=_agent_view(scope, conn, project.slug, asset.ip),
         agent_command=agent_command,
+        agent_command_display=agent_command_display,
         asset={
             "ip": asset.ip,
             "type": asset.type,

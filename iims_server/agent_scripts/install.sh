@@ -6,9 +6,7 @@
 set -eu
 
 SERVER='__IIMS_SERVER__'
-# 令牌可从请求头取（原有路径），也可从环境变量 `IIMS_AGENT_TOKEN` 覆盖。
-# 安装命令拆成两行后，token 走环境变量就不需要在 curl 的 `-H` 里拼长串了。
-TOKEN="${IIMS_AGENT_TOKEN:-'__IIMS_TOKEN__'}"
+TOKEN='__IIMS_TOKEN__'
 AGENT_B64='__IIMS_AGENT_B64__'
 CONF_DIR=/etc/iims-agent
 AGENT=/usr/local/bin/iims-agent.sh
