@@ -954,6 +954,11 @@ def render_html(
     parts.append("</tr></table>")
     parts.append("</section>")
 
+    # —— 顶部三栏概览卡片（报头下方、元信息上方，见 spec §3.1）——
+    overview_html = _render_overview_cards(report, db_report, hosts)
+    if overview_html:
+        parts.append(overview_html)
+
     parts.append('<div class="body">')
 
     # —— 元信息 ——
@@ -982,11 +987,6 @@ def render_html(
             "<td class=\"v\">已手动停止（仅完成部分目标）</td></tr>"
         )
     parts.append("</tbody></table>")
-
-    # —— 顶部三栏概览卡片 ——
-    overview_html = _render_overview_cards(report, db_report, hosts)
-    if overview_html:
-        parts.append(overview_html)
 
     # —— 汇总卡片 ——
     parts.append('<table class="stats"><tr>')
