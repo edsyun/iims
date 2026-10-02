@@ -408,6 +408,32 @@ git add -A && git commit -m "…" && git push               # 已设 upstream，
 
 ## 8. 文档
 
+### 8.1 目录结构与分类标准
+
+`docs/` 根目录**不存放顶层文档**，所有 Markdown 文档按类型归入子目录：
+
+| 子目录 | 分类标准 | 典型文件名特征 |
+|---|---|---|
+| [`docs/designs/`](docs/designs/) | **设计文档**：方案已定稿或已实现的实施设计规格，定义"做什么 + 为什么" | 文件名含 `-design.md`，标题为"设计（规格）" |
+| [`docs/plans/`](docs/plans/) | **规划 / 实施计划**：方案发散与取舍分析（头脑风暴稿），以及已落地的分阶段实施计划，定义"怎么做"的步骤与检查项 | 文件名含 `-planning.md` 或 `-plan.md`，标题为"规划"或"计划" |
+| [`docs/reference/`](docs/reference/) | **参考文档**：面向使用的命令参考、参数速查等工具性内容 | 如 `cli.md` |
+| [`docs/user-guide/`](docs/user-guide/) | **用户手册**：面向最终用户的操作指南（含配套截图、HTML 渲染版、CSS） | `user-manual.md` 及关联文件 |
+
+**已有子目录**（无需移动）：
+- `docs/dev/` — 开发约定（架构、测试、踩坑、运维等）
+- `docs/superpowers/plans/` 和 `specs/` — 功能迭代的设计与计划（按日期前缀命名）
+- `docs/req/` — 需求相关文档（模板、样例数据）
+- `docs/ui/` — UI 设计稿（静态 HTML）
+- `docs/exports/ddl/` — SQL 导出文件
+
+**新增文档的分类规则**：
+- 标题含"设计"或文件名含 `-design` → `docs/designs/`
+- 标题含"计划"/"规划"或文件名含 `-plan` / `-planning` → `docs/plans/`
+- 命令行参考、参数速查等工具文档 → `docs/reference/`
+- 面向用户的操作手册 → `docs/user-guide/`
+
+### 8.2 文档同步原则
+
 - **实现与文档必须同步**：新增指标 / 改变口径 / 改变边界时，更新设计文档对应小节
   （§6 采集指标、§7 阈值、§10 界面、§12 测试策略）。
 - 本文件保持精炼：细节写进顶部「子文档」表里的 `docs/dev/` 文档，本文只留约定与索引；
