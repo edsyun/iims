@@ -15,6 +15,7 @@
 | [`docs/dev/packaging.md`](docs/dev/packaging.md) | Nuitka 打包与三平台图标 |
 | [`docs/dev/design-workbench.md`](docs/dev/design-workbench.md) | `docs/ui/` 设计稿约定与工作台重建 |
 | [`docs/dev/prod-deploy.md`](docs/dev/prod-deploy.md) | **生产部署手册**（从拿到 Jenkins 构建产物到服务上线） |
+| [`docs/dev/report-layout.md`](docs/dev/report-layout.md) | 报告 HTML 布局（V2 概览区 / 卡片 / `<details>` / 预览沙箱） |
 | [`docs/designs/2026-09-11-database-metrics-monitoring-design.md`](docs/designs/2026-09-11-database-metrics-monitoring-design.md) | 指标口径、阈值、边界 |
 
 ---
@@ -115,70 +116,73 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 - `core`：纯 Python 巡检层，**服务端复用它的能力**；`ui`：PySide6 界面，**v1.0 起冻结**
   （约定见 [`docs/dev/desktop-ui.md`](docs/dev/desktop-ui.md)）；`iims_server/`：服务端，主动开发中。
 - **模块清单、各模块职责、路由注册顺序、五条跨切约定见
-  [`docs/dev/architecture.md`](docs/dev/architecture.md)**；其中一条最容易走错：**检查项以表为唯一权威**
-  （服务端**不写也不读**每项目的 `targets.json` / `db_instances.json`，SQLite 的 `http_target` /
-  `db_instance` 才是权威；**主机清单同理**——唯一权威是 `host_assets` 表，没有任何运行时读
-  `hosts.json` 的路径，14 个 OS 指标的清单唯一权威是 `collector.COLLECTION_COMMANDS`）。
-  `iims_server/scheduler.py` **已建**（S4 第一篇：按项目定时采集主机 OS 指标，见
-  `docs/superpowers/specs/2026-09-18-host-scheduled-collection-design.md`）；
-  **`executor.py` 已建**（S3：项目页「立即巡检」跑 HTTP / DB 巡检，复用 `iims/core` 引擎与
-  `core.report` 落盘，轮次表 `inspection_run`，routes 在 `web/routes_inspection.py`；见
-  `docs/superpowers/specs/2026-09-18-server-inspection-executor-design.md`。
-  **worker 自己开数据库连接**——`sqlite3.connect` 默认禁止跨线程，请求连接又在响应结束时关闭；
-  全局并发 1 的锁**只有 `start_run` 碰**，worker 再抢会死锁）；
-  **`notify.py` 已建**（S4 第三篇：轮次异常时推飞书）。三条口径：
-  **只报忧**（只推 `status='fail'`；正常/停止/跳过都不推）、**只推最新那一轮**
-  （同一串失败不刷屏）、**连续失败升级**（`ESCALATE_AFTER=3`，从该轮往前数连续 fail，
-  中间有 `ok`/`stopped`/`skipped` 就中断）。webhook 是项目级密文（AAD 绑 slug），
-  解密后只在内存用一次；**发送失败绝不影响巡检**（结论早已落库）。
-  它引用 `internal_scope()`（后台路径、没有"当前用户"），在 `test_server_scope.py` 的白名单里。
-  `IIMS_BASE_URL` 决定通知里的报告链接前缀（留空则用相对路径）。
-  监控页/项目页有「发送测试通知」按钮（`POST /projects/{id}/webhook/test`，`EDIT_PROJECT`）——
-  通知只在异常时才发，配错的 webhook 平时看不出来，所以要能当场验证。
-  **历史报告只读页**（S5 收尾）在 `routes_inspection.py`：
-  `GET /projects/{id}/reports` 列 `reports/<slug>/` 下**认得出日期**的报告
-  （`report_date_of()` 认 `<项目名>_<日期>.html` 与旧的 `<日期>.html`；每轮重建的
-  `..._run<id>.html` 不列——它挂在轮次详情页上），`GET /projects/{id}/reports/{filename}`
-  按文件名下载（**用户可控路径 ⇒ 一律走 `paths.contained_report_file()` 的包含性校验**）。
-  **`weekly_report.py` 已建**（周巡检报告 Excel 导出的**装配**层：窗口 = 上一个完整自然周，
-  内存/磁盘取窗口内**峰值**、其余指标取**最新**，只统计已启用主机；窗口内没采到的主机仍出行并
-  标「未采集/未知」）。渲染在 `iims_server/reporter/xlsx_weekly.py`（**纯渲染**，吃装配结果吐
-  bytes，不碰 DB）——模板是 `scripts/make_weekly_template.py` 由 `docs/req/零售终端平台巡检报告模板.xlsx`
-  清理出的**派生版**（每张动态表一行空样式样板行），随包分发（`package-data` 的
-  `iims_server.reporter`）。下载口 `GET /projects/{id}/monitoring/weekly-report`（`VIEW_REPORTS`，
-  `?week=YYYY-MM-DD` 选周，**按需生成不落盘**，写 `download_weekly_report` 审计但不记 IP 明细）。
-  **报告预览**：四类报告都能在管理端直接看 —— `GET /runs/{id}/report/preview`、
-  `/projects/{id}/reports/{filename}/preview`、`/projects/{id}/monitoring/report/preview`、
-  `/projects/{id}/monitoring/weekly-report/preview`（都是 `VIEW_REPORTS`；外壳 = 元信息 +
-  下载/返回 + **沙箱 iframe** 或 xlsx 转出的表格）。三个 HTML 内容路由加了 `?inline=1`
-  （`Content-Disposition: inline` + CSP `default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'` + `nosniff`），**下载路径不变**。
-  入口口径：**预览一律新窗口**（`target="_blank" rel="noopener"`；周报表单用 `formtarget`）、
-  **下载留在当前窗口**——卡片上那个「查看报告」也必须指预览，别再指回下载路由。
-  审计：预览写 `preview_report` / `preview_weekly_report`，与下载分列；**同一次浏览只留一条**
-  （三条 HTML 预览页由 iframe 那次 `?inline=1` 请求记，周报预览页自己记）。xlsx→表格的转换在
-  `iims_server/reporter/xlsx_preview.py`（纯函数，不碰 DB）。
-  **数据库结构对比工具**（只读，`iims_server/db_tools/` + `web/routes_db_tools.py`）：
-  选两个 MySQL 库比结构、生成变更脚本交给 DBA 执行。复用 `db_instance`（**不新建连接表**）、
-  **零新表零迁移**；读口径 `VIEW_REPORTS`、落盘 `POST + CSRF + EDIT_PROJECT`；
-  生成的 `.sql` 落 `reports/<slug>/`（`artifacts.py` 是唯一碰文件系统的模块）。
-  分工铁律：`snapshot.py` 唯一碰网络/驱动，`diff.py`/`sqlgen.py` 是纯函数，`models.py` 只是数据类。
-  **系统里没有任何修改外部库的代码路径**——发现"顺手让它执行"的改动一律视为 bug。
-  **主机主动上报（agent 通道）**：SSH 不到的主机由主机侧脚本每分钟心跳领指令、自己跑命令、
-  把**原始输出**回传，数据落进同一张 `host_metrics`、报告与页面零改动即生效。
-  模块：`agent_protocol.py`（线协议编解码，纯函数）、`agent_collect.py`（令牌/心跳/受理/下发编排）、
-  `dao/host_agent.py`（纯 SQL）、`web/routes_agent.py`（`/api/agent/*` 三条）、
-  `agent_scripts/`（`iims-agent.sh` + `install.sh`，随包分发）。
-  三条铁律：**按采集方式分流只在 `host_collect.dispatch_collection` 一处**；
-  **`/api/agent/*` 是全仓唯一不调 `check_csrf` 的写路由**（它没有 cookie 会话，
-  也**绝不**回退到 cookie——一旦回退，CSRF 面立刻回来）；**`COLLECTION_COMMANDS` 是指标清单的
-  唯一权威、`parse_metric_output` 是输出解析的唯一权威**（两条通道共用，谁都不许另写一份判定）。
+  [`docs/dev/architecture.md`](docs/dev/architecture.md)**。
+- **「表为唯一权威」原则**：服务端不写也不读每项目的 `targets.json` / `db_instances.json`，
+  SQLite 的 `http_target` / `db_instance` 才是权威；**主机清单同理**——唯一权威是 `host_assets` 表，
+  没有任何运行时读 `hosts.json` 的路径；14 个 OS 指标的清单唯一权威是
+  `collector.COLLECTION_COMMANDS`。这条最容易被新代理走错。
+
+### 服务端能力（S2-S7）
+
+每条都已有设计稿（`docs/superpowers/specs/`）与单元测试；这一段只列**当前代码里的事实**与
+**唯一入口**，理由/取舍看设计稿。
+
+| 能力 | 模块 / 入口 | 设计稿 |
+| --- | --- | --- |
+| **S2 项目 / 检查项 / 桌面端配置包导入** | `iims_server/bundle_import.py`（桌面端 → 服务端适配器）+ `web/routes_bundle.py` | `bundle-import-design.md` |
+| **S3 巡检执行器** | `iims_server/executor.py` + `web/routes_inspection.py`（轮次表 `inspection_run`） | `2026-09-18-server-inspection-executor-design.md` |
+| **S4 定时调度 + 飞书通知** | `iims_server/scheduler.py`（定时采集 + 一键巡检到点触发）+ `notify.py`（异常推送） | `2026-09-18-host-scheduled-collection-design.md` |
+| **S5 主机监控**（SSH + agent） | `iims_server/collector/ssh_collector.py` + `web/routes_monitoring.py` + `host_collect.py`（`COLLECTION_LOCK`） | host-monitoring 系列 |
+| **S5 历史报告 / 周报 Excel** | `web/routes_inspection.py`（按日报告）+ `iims_server/weekly_report.py`（装配）+ `iims_server/reporter/xlsx_weekly.py`（纯渲染，吐 bytes） | weekly-report-design |
+| **S6 数据库结构对比工具** | `iims_server/db_tools/`（`snapshot` 碰网络 / `diff` + `sqlgen` 纯函数 / `models` 数据类 / `artifacts` 唯一碰文件系统）+ `web/routes_db_tools.py` | db-tools-design |
+
+### 服务端三件容易踩错的事
+
+1. **`start_run` 抢全局锁，worker 自己开数据库连接**：SQLite 默认禁止跨线程、请求连接在响应
+   结束时关闭；全局并发 1 的锁**只有 `start_run` 碰**，worker 再抢会死锁。
+2. **`INTERNAL` 哨兵只许执行器 / 调度器（S3/S4）引用**：路由层不许碰，守卫
+   `tests/test_server_scope.py::test_internal_scope_only_referenced_by_allowed_files` 扫全部源码，
+   扫不到文件会响亮失败。
+3. **`/api/agent/*` 是全仓唯一不调 `check_csrf` 的写路由**：它没有 cookie 会话，**绝不**回退
+   到 cookie——一旦回退，CSRF 面立刻回来。
+
+### 通知（飞书）
+
+`notify.py` 三条口径：**只报忧**（只推 `status='fail'`；正常 / 停止 / 跳过都不推）、
+**只推最新那一轮**（同一串失败不刷屏）、**连续失败升级**（`ESCALATE_AFTER=3`，从该轮往前数连续
+fail，中间有 `ok`/`stopped`/`skipped` 就中断）。webhook 是项目级密文（AAD 绑 slug），
+解密后只在内存用一次；**发送失败绝不影响巡检**（结论早已落库）。
+`IIMS_BASE_URL` 决定通知里的报告链接前缀（留空则用相对路径）。
+监控页 / 项目页有「发送测试通知」按钮（`POST /projects/{id}/webhook/test`，`EDIT_PROJECT`）——
+通知只在异常时才发，配错的 webhook 平时看不出来，所以要能当场验证。
+
+### 报告与预览
+
+报告 HTML 布局（V2 概览区 / 卡片 / `<details>` / 沙箱预览 / 入口口径 / 审计写入）见
+[`docs/dev/report-layout.md`](docs/dev/report-layout.md)。摘要：本文件只放一个硬约束——
+**HTML 内容路由的 iframe 沙箱不带 `allow-scripts`** + CSP `default-src 'none'`，
+历史按日报告是磁盘上的任意 HTML（桌面端拷入 / 手工丢入），这是刻意的安全边界。
+
+### 主机主动上报（agent 通道）
+
+SSH 不到的主机由主机侧脚本每分钟心跳领指令、自己跑命令、把**原始输出**回传，数据落进同一张
+`host_metrics`、报告与页面零改动即生效。
+模块：`agent_protocol.py`（线协议编解码，纯函数）、`agent_collect.py`（令牌 / 心跳 / 受理 / 下发编排）、
+`dao/host_agent.py`（纯 SQL）、`web/routes_agent.py`（`/api/agent/*` 三条）、
+`agent_scripts/`（`iims-agent.sh` + `install.sh`，随包分发）。
+
+**分流**只在 `host_collect.dispatch_collection` 一处；SSH 拨走 `collect_hosts`，
+agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁），停用主机两边都不进。
+**`COLLECTION_COMMANDS` 是指标清单的唯一权威、`parse_metric_output` 是输出解析的唯一权威**
+（两条通道共用，谁都不许另写一份 float / 空输出判定）。
 
 ---
 
 ## 4. 数据与指标的不变量（改指标前必读）
 
 阈值定义与完整口径见[数据库巡检设计文档](docs/designs/2026-09-11-database-metrics-monitoring-design.md)
-（§6 采集指标 / §7 阈值）。这里只列**不许违反的**：
+（§6 采集指标 / §7 阈值）。本节只列**不许违反的**——任何"顺手引入新阈值 / 抹平口径差异 /
+把派生结论落库"的改动都是 bug。
 
 1. **容量预警不改变 `verdict`**：`warnings` 只是黄标，`verdict='ok'` + 有 `warnings` 仍是「正常」；
    只有连接失败 / FE 节点不存活才 `fail`。
@@ -189,138 +193,84 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 4. **阈值只在 `core/config.py` 定义，不做逐实例覆盖**（YAGNI）：`DB_CONN_WARN_RATIO` /
    `DB_MEM_WARN_RATIO` / `DB_BE_ALIVE_WARN_RATIO`。新增展示型指标**不要**顺手引入新阈值。
 5. **面向用户的文案一律中文**，且要可操作（如「未安装 PyMySQL 驱动，请先安装：pip install PyMySQL」）。
-6. **口径差异必须写进报告**，不要"抹平"：MySQL 慢 SQL 是 `performance_schema` 的**累计快照**
-   （按**平均耗时**降序）；Doris 是 `audit_log` 的**近 7 天窗口**（按**最慢一次**降序，且不提供平均耗时
-   与返回行数）。**MySQL 的 digest 表会满**（`performance_schema_digests_size` 用尽后新语句被折叠进
-   `DIGEST IS NULL` 那一行，明细查询按 `DIGEST_TEXT IS NOT NULL` 过滤正好把它滤掉）——
-   所以「0 条明细」**不等于**「没有慢 SQL」：只有「表在正常记录 + 没有折叠 + `Slow_queries` 计数器为 0」
-   才写「无」；只要计数器 > 0（**哪怕 `long_query_time` 读不到或为 0、本次用的是兜底阈值**）就必须写
-   「明细不可得（原因）」——报告里「慢SQL 无」与「慢查询计数 2616」并排出现是自相矛盾的（评审发现）。
-   「拿不到」的判定只有一处实现（`slow_sql_format.slow_sql_unavailable_note`，只认「明细不可得」前缀），
-   报告分区与桌面端面板都调它；**正常的「N 条（最慢 …）」不得被当成采集故障**（假阳性）。
-   不可得一律不得用 0/「无」冒充；处置（`TRUNCATE performance_schema.events_statements_summary_by_digest`
-   或调大 `performance_schema_digests_size`）必须写进**报告可见的文案**（ok 实例的 `messages` 不会渲染），
-   系统全程只读、绝不代改库。
-   资源指标一律是**数据库自带口径**（Doris 是 BE 数据盘余量与 BE 进程内存，**非整机**；
-   Redis 的 CPU 是累计秒数**非占用率**）。主机级 CPU/内存/磁盘采集（S5）**本期做**：**两种采集方式**
-   ——默认 **SSH**（服务端主动连，`iims_server/collector/ssh_collector.py`）、或 **agent 上报**
-   （主机侧脚本每分钟心跳领指令、自己跑命令、把原始输出回传；`web/routes_agent.py` +
-   `agent_collect.py` + `agent_scripts/`）。**分流只有 `host_collect.dispatch_collection` 一处**：
-   SSH 拨走 `collect_hosts`，agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁），
-   停用主机两边都不进。**上报数据与 SSH 同表同形状**（都进 `host_metrics`），
-   而**解析口径唯一**：两条通道都调 `collector.parse_metric_output`，
-   **谁都不许另写一份 float / 空输出判定**（另写一份必然与 SSH 通道漂移，
-   症状是"同一条命令两种结论"）。令牌**只存 sha256**（明文只在生成那一次响应里出现），
-   页面上的安装命令**刷新即不可再见**；`/api/agent/*` **不认 cookie 会话**、
-   是唯一不调 `check_csrf` 的写路由（它没有 CSRF 面，但**绝不**回退到 cookie）。
-   14 个 OS 指标全部每次采集（当前为手动触发），存入 SQLite 时序表
-   （`host_metrics`），报告格式为自包含 HTML（`iims_server/reporter/html_report.py`）。
-   主机指标自己的口径**必须照实写**：`cpu_usage` 来自 `top -bn1`，是**开机以来均值**而非瞬时值；
-   `inode_usage` 与 `disk_usage` **只覆盖根分区**（全分区 inode 没有采集）；
-   `over_80_partitions` 才是**全分区磁盘**。阈值的**唯一来源**是
-   **`iims/core/host_thresholds.py`**（内存 80%；磁盘 >1T 主机 85%、其余 80%；70% 起算警戒档）——
-   放 `core` 是因为 `core/report.py` 也要用它，而 `iims/core` 不许 import `iims_server`；
-   `collector/ssh_collector.py` 的 `HOST_DISK_WARN_PERCENT` 是它的**同名别名**（采集命令生成
-   `over_80_partitions` 用的仍是这个数字）。页面徽标、对比页红黄牌、HTML 报告与巡检报告的
-   主机分区**全部**走 `host_thresholds.host_verdict()`；**单指标**上色与该函数对指标的定级一致
-   （bad 级→红、watch 级→琥珀、其余→青）。**不要**在任何地方再写一套 80/85/70，
-   也**不要**把阈值加进 `core/config.py`。`over_80_partitions` 保持"按固定 80% 线挑出来的
-   分区清单"这个**原始事实**语义，分档只发生在结论层。
-   `autostart_missing`（未设开机自启）= **当前运行中、且 `systemctl is-enabled` 明确输出 `disabled`**
-   的服务；`static`/`indirect`/`generated`/`alias` **不算**（它们没有 `[Install]` 段，`enable` 不适用）。
-   该命令末尾的 `; true` 是承重的：`while read … done` 的退出码会让健康主机被判采集失败
-   （`tests/test_server_ssh_collector.py` 钉着）。
-   主机摘里**不再有** `over_threshold` 字段（早先由执行器落库的派生状态）：结论一律
-   **现算**，这样"落盘那份"与"从 DB 重建那份"不可能分叉。
-   主机的**启用/停用**是服务端事实（`host_assets.enabled`）：停用 = 不采集、不进报告、
-   不计入磁盘告警，但历史数据保留（采集端还会再挡一次，不靠"页面不勾"）。**项目页的「主机巡检」
-   卡片**（S3+）是"一键采集全部**已启用**主机"的入口（`POST /projects/{id}/monitoring/collect-all`，
-   权限与既有采集一致 = `EDIT_PROJECT`）：采完 303 回采集页看逐台明细；卡片摘要按
-   **已落库的事实**算——"成功 N 台" = 最近一次采集写下了全部 14 个指标的已启用主机
-   （`host_metrics` 只存成功的指标，所以**查不到"哪台失败了"**，失败明细只在采集页的返回值里）。
-   **巡检报告是三合一的**：项目页的「一键巡检」（`POST /projects/{id}/inspect/http`，全页唯一的巡检按钮）
-   一次跑齐 HTTP + 数据库 + 主机，产出一份合并报告。**这三项在同一个轮次里跑**：
-   `executor._run_core` 一次调用跑**两个引擎**（HTTP 检查项当 `items`、数据库实例当
-   `db_items`，关键字传参）并返回 `RunResults`（`http` / `db` 两份结果 + `fail_count` 合计），
-   主机指标另由 `collect_hosts_for_report` 采集。`inspection_run.kind` **只决定报告的"主视图"**，
-   不再决定"跑哪个引擎"——早先按 `kind` 只跑一个引擎，于是点一键巡检**根本不碰数据库实例**
-   （数据库卡片永远显示"还没有记录"）；主机分区**按主机类型分组 + 每台一张卡片**渲染
-   （顶部仍复用 `grid` 汇总表 + `badge` 结论；明细是卡片里的指标网格，14 个指标一个不少）。
-   **不要再改回 17 列宽表**：实测 1670px 宽而正文只有 960px、`main{overflow:hidden}` 会把
-   右半边（分区 / 未自启 / 应用）直接裁掉；多行清单还会把单行撑到 900px 以上。卡片把宽度锁在
-   容器内，长清单（分区 / 应用 / 未自启）在渲染层折成「前 5 项 + 等 N 项」、全文进 `title`，
-   行高因此有界；卡片布局清单（`_HOST_CARD_ROWS` + `_HOST_CARD_WIDE`）必须与 `_HOST_COLUMNS`
-   的 key 集合完全一致（有守卫用例）。
-   **报告顶部是「概览区」（V2，2026-09-30 重设计）**，顺序固定：
-   `报头 → 三栏概览卡片 → 加权健康评分 → 趋势对比 → 元信息表 → <hr class="section-divider"> → 各系统汇总 → 三个 <details> 详情区`。
-   - **三栏概览卡片**（`_overview_panel_state` / `_overview_card` / `_render_overview_cards`）：
-     应用/数据库/主机各一张，只出「有数据」的板块（无实例/无主机不出卡，这样
-     `hosts=None` 时输出与旧版逐字一致，`test_render_without_db_report_is_unchanged` 钉着）。
-     主机分档复用 `host_verdict`，**不许另写一份**。
-   - **加权健康评分**（`_HEALTH_WEIGHTS`）：`100 - Σ(板块异常数×权重)`，应用 5 / 数据库 10 /
-     主机 3，下限 0；分档 优秀≥95 / 良好≥80 / 一般≥60 / 较差<60。**只扣异常（fail）**，
-     预警不扣分（与 §4 第 1 条「容量预警不改变 verdict」同口径）。
-   - **趋势对比**：`render_html(..., trend_history=[...])`。**「本次」由 `core` 用
-     `_trend_current` 从 `_overview_panel_state` 现算**，调用方**只喂历史**——早先让执行器
-     算 `current` 会与板块计数各写一份、必然漂移（顶部卡片与趋势区对同一轮给出两个数字）。
-     `None`/空历史时整个分区不渲染（桌面端 / CLI 天然无此区）。
-   - **`*_total` 是承重字段**：清单里的「新增/减少 N 个目标」比的是 `*_total`，**绝不是**
-     `ok+fail+warn`——http/db 的 `warn` 是「ok 之上的黄色标记」（与 ok 重叠），求和会把
-     2 个实例算成 3 个，报告就会凭空写出「数据库巡检新增 1 个目标」（实测踩到）。
-   - **历史那一半由 DAO 数逐项真实结果**（`inspection_runs.recent_completed_runs`）：
-     http/db 按 `item_result.verdict` + `detail_json` 的预警标志（`warning` / `warnings`），
-     主机按 `kind='hosts'` 快照逐台走 `host_verdict`；http/db 用**一条**分组查询取回（不许 N+1）。
-     只有"这一轮**一行 `item_result` 都没有**"（`item_result` 表之前的老轮次、测试直接写 SQL 的轮次）
-     才退回 `status` 的粗粒度映射，并把该板块 `*_total` 记 1——否则老轮次会显示成"0 个目标、0 个失败"。
-   - 历史条目**缺 `*_total`**（老响应 / 手工拼的 dict）时**不写**「新增/减少 N 个目标」：
-     拿不到"上次几个"就无从比较，把缺值当 0 是同一类凭空造出来的假话（手工拼 historical 的
-     样例脚本就是这么被挡住的）。
-   - **两个 `trend_history` 过滤都是承重的**（`executor._trend_history_for_run`）：
-     `exclude_run_id` 用于**重建**路径（该轮已终态、会被查出来，不排除就"自己跟自己比"
-     → 永远「无变化」）；`before` 用于重建**旧**轮次（历史里可能混进更新的轮次，与
-     「与最近一次巡检」的标题矛盾）。
-   - **三个详情区用 `<details>`**（`_wrap_details` + `_panel_summary_badge`）：**有异常或预警
-     的自动 `open`，全正常的默认折叠**；summary 带 🔴/🟡/✅ + 条数。`<details>` 是 HTML5 原生
-     标签，**不需要 JS**（沙箱 iframe 预览不带 `allow-scripts`）；Qt 富文本忽略其语义、
-     内容照常全显示——正合"预览要看全"。打印时 `@media print` 强制展开。
-     板块 `<h2>` 标题**已由 summary 取代**，别再往详情区里补 `<h2>`。
-   **数据库分区的明细也是卡片**（`.db-card`，与主机卡片并列选择器共用一段 CSS）：卡头给
-   实例/类型/耗时/结论徽标，网格按 `check.metrics` **自动铺排**（短指标两两并排、长值独占整行）
-   ——**不许硬编码指标清单**（`metrics` 是各 kind 自由拼的中文 key，写死清单会让新增指标
-   从报告里静默消失；主机那份能写死是因为 `COLLECTION_COMMANDS` 是唯一权威清单）。
-   守卫用例：实例的每个 metric 都必须出现在报告里；`metrics["慢SQL"]` 只有以「明细不可得」
-   开头时才允许渲染成"采不到"的说明（正常值「N 条」被当成故障就是假阳性）。
-   主机采集失败（凭据坏 / SSH 不通）**单向降级**：整轮结论不受影响，报告里以一句
-   "主机指标未采集：<原因>"如实说明。渲染入口 `core.report.render_html(..., hosts=...)`，
-   数据由 `iims_server.executor.collect_hosts_for_report()` 组装（`hosts=None` 时输出与旧版逐字一致）。SSH 凭据是
-   **两级回退**（`host_credential` 项目默认 + `host_credential_override` 主机级稀疏覆盖，
-   覆盖的密文 AAD 绑 ip）；覆盖坏掉时**不回退**——那会以错误身份登录，比直接失败更糟。
-   SSH **端口**（v8 起）**两级都有**（`host_credential` 项目默认 + `host_credential_override`
-   主机级覆盖，两列 DDL 默认 22）：项目级是默认值，单台机器可在详情页覆盖——v7 只给主机级
-   加了 `port`，项目级当时**硬编码 22**，v8 补齐，于是"整个项目换端口"不必逐台配覆盖。
-   端口**不是秘密**：不加密、不进 AAD；范围 1-65535 由路由层校验，留空 = 保留现有值
-   （端口**永远有值**，没有"清空"语义）。
-   主机的**定时采集**是项目级事实（`project.schedule_enabled` / `schedule_time`）：
-   每天到点对**已启用**主机采一次，**服务器在预定时刻没运行就跳过那一次、不补跑**。
-   **同一个时刻也跑一轮「一键巡检」**（`scheduler.runs_due`：HTTP + DB + 主机，产出一份合并报告）：
-   两件事共用这一份"到点"配置，但 **last-run 各记各的**（`schedule_last_*` vs
-   `inspect_last_run_at` / `inspect_last_error`，v11 加）——共用一列会出现"巡检跑了导致
-   今天的采集被跳过"的串台。**配置入口有两个、同一份配置**：项目页的「**定时巡检**」卡片与
-   主机监控页的「定时任务」卡片（同一个写入端点 `POST /projects/{id}/monitoring/schedule`，
-   卡片 markup 抽在 `web/templates/_schedule_macro.html` 里共用；项目页表单带
-   `next_target=project` 决定保存后回跳，路由按**闭集**判断、绝不拼接用户输入）。
-   巡检是**全局并发 1**：执行器正忙时那一轮**跳过并记原因**
-   （留给明天，不排队），单项目失败不影响其它项目。
-   **定时轮次没有操作者**：`inspection_run.triggered_by` 存 NULL（v11 起该列可空）、审计
-   `user_id` / `ip` 留空并以 `detail.scheduled=True` 标记——这是"带 project_id 的审计行必须
-   凑齐 user_id + ip"那条口径的**唯一例外**（`tests/test_server_audit_secrets.py` 按 detail 标记放行）。
-   **刻意不种"系统用户"**：那会让 `iims-server init` 认为库里已有用户而跳过首个超管的创建。
-   手动采集与定时采集**共用一把 `host_collect.COLLECTION_LOCK`**（`host_metrics` 没有
-   唯一索引兜底，两路并发会灌重复行）；调度器**只允许单副本**（靠数据目录里的
-   `scheduler.lock` 挡，`--workers` 那层只管得住 uvicorn）。
-   报告**预览**对脚本做了硬限制（iframe `sandbox` 不带 `allow-scripts` + inline 响应的
-   `default-src 'none'`）：**历史按日报告是磁盘上的任意 HTML**（桌面端拷入/手工丢入），
-   这是刻意的安全边界 —— 依赖脚本或外链图片的旧报告在预览里会不完整，出口是"下载后本地打开"。
+6. **口径差异必须写进报告**，不要"抹平"。下面按"指标 → 阈值 → 主机"三组分述。
+
+### 4.1 数据库指标口径（MySQL / Redis / Doris）
+
+- MySQL 慢 SQL：`performance_schema` 的**累计快照**（按**平均耗时**降序）。
+- Doris 慢 SQL：`__internal_schema.audit_log` 的**近 7 天窗口**（按**最慢一次**降序，
+  且**不提供平均耗时与返回行数**）。
+- **`performance_schema_digests_size` 用尽**后新语句被折叠进 `DIGEST IS NULL`，
+  明细查询按 `DIGEST_TEXT IS NOT NULL` 过滤正好把它滤掉——所以「0 条明细」**不等于**「没有慢 SQL」。
+  只有「表在正常记录 + 没有折叠 + `Slow_queries` 计数器为 0」才写「无」；
+  计数器 > 0（**哪怕 `long_query_time` 读不到或为 0**）就必须写「明细不可得（原因）」——
+  报告里「慢SQL 无」与「慢查询计数 2616」并排出现是自相矛盾（评审发现）。
+  「拿不到」的判定只有一处实现（`slow_sql_format.slow_sql_unavailable_note`，只认「明细不可得」前缀），
+  报告分区与桌面端面板都调它；**正常的「N 条（最慢 …）」不得被当成采集故障**（假阳性）。
+  处置（`TRUNCATE …events_statements_summary_by_digest` 或调大 `performance_schema_digests_size`）
+  必须写进**报告可见的文案**（ok 实例的 `messages` 不会渲染）；系统全程只读、绝不代改库。
+- 资源指标一律是**数据库自带口径**（Doris = BE 数据盘余量 + BE 进程内存，**非整机**；
+  Redis CPU = 累计秒数，**非占用率**）。
+
+### 4.2 主机指标口径与阈值（SSH / agent 两条通道）
+
+- `cpu_usage` 来自 `top -bn1`，是**开机以来均值**而非瞬时值；
+  `inode_usage` 与 `disk_usage` **只覆盖根分区**；`over_80_partitions` 才是**全分区磁盘**。
+- 阈值**唯一来源**：`iims/core/host_thresholds.py`（内存 80%；磁盘 >1T 主机 85%、其余 80%；
+  70% 起算警戒档）。`collector/ssh_collector.py` 的 `HOST_DISK_WARN_PERCENT` 是它的**同名别名**。
+  页面徽标、对比页红黄牌、HTML 报告与巡检报告的主机分区**全部**走
+  `host_thresholds.host_verdict()`；**单指标**上色与该函数对指标的定级一致
+  （bad → 红 / watch → 琥珀 / 其余 → 青）。**不要**在任何地方再写一套 80/85/70，
+  也**不要**把阈值加进 `core/config.py`。
+- `autostart_missing` = **当前运行中、且 `systemctl is-enabled` 明确输出 `disabled`** 的服务；
+  `static` / `indirect` / `generated` / `alias` **不算**。命令末尾的 `; true` 是承重的
+  （`while read … done` 的退出码会让健康主机被判采集失败，`tests/test_server_ssh_collector.py` 钉着）。
+- **主机摘里不再有 `over_threshold` 字段**（早先由执行器落库的派生状态）：结论一律**现算**，
+  这样"落盘那份"与"从 DB 重建那份"不可能分叉。
+- **主机的启用 / 停用**是服务端事实（`host_assets.enabled`）：停用 = 不采集、不进报告、
+  不计入磁盘告警，但历史数据保留（采集端还会再挡一次，不靠"页面不勾"）。
+- **SSH 凭据两级回退**：`host_credential` 项目默认 + `host_credential_override` 主机级稀疏覆盖
+  （覆盖的密文 AAD 绑 ip）；覆盖坏掉时**不回退**——那会以错误身份登录，比直接失败更糟。
+- **SSH 端口（v8 起）两级都有**：项目级默认值 + 主机级覆盖（两列 DDL 默认 22）。
+  端口**不是秘密**：不加密、不进 AAD；范围 1-65535 由路由层校验，留空 = 保留现有值
+  （端口**永远有值**，没有"清空"语义）。
+
+### 4.3 采集通道与并发
+
+- **两条采集通道共用同一口径**：SSH（`iims_server/collector/ssh_collector.py`）和 agent 上报
+  （`web/routes_agent.py` + `agent_collect.py` + `agent_scripts/`）都进同一张 `host_metrics`、
+  都调 `collector.parse_metric_output`——**谁都不许另写一份 float / 空输出判定**
+  （另写一份必然与 SSH 通道漂移，症状是"同一条命令两种结论"）。
+- **采集方式分流只在 `host_collect.dispatch_collection` 一处**：SSH 拨走 `collect_hosts`，
+  agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁），停用主机两边都不进。
+- **手动 + 定时采集共用一把 `host_collect.COLLECTION_LOCK`**（`host_metrics` 没有唯一索引兜底，
+  两路并发会灌重复行）；调度器**只允许单副本**（靠数据目录里的 `scheduler.lock` 挡，
+  `--workers` 那层只管得住 uvicorn）。
+- agent 令牌**只存 sha256**（明文只在生成那一次响应里出现）；安装命令**刷新即不可再现**。
+  `/api/agent/*` 不认 cookie 会话、唯一不调 `check_csrf` 的写路由——**绝不**回退到 cookie。
+
+### 4.4 巡检与定时（项目级事实）
+
+- **巡检是三合一的**：项目页的「一键巡检」（`POST /projects/{id}/inspect/http`）一次跑齐
+  HTTP + 数据库 + 主机，产出一份合并报告。`executor._run_core` 一次调用跑**两个引擎**
+  （HTTP 检查项当 `items`、数据库实例当 `db_items`），主机指标另由 `collect_hosts_for_report` 采集。
+  `inspection_run.kind` **只决定报告的"主视图"**，不再决定"跑哪个引擎"——
+  早先按 `kind` 只跑一个引擎，于是点一键巡检**根本不碰数据库实例**。
+- **巡检是全局并发 1**：执行器正忙时那一轮**跳过并记原因**（留给明天，不排队），
+  单项目失败不影响其它项目。
+- **定时配置**是项目级事实（`project.schedule_enabled` / `schedule_time`）：
+  每天到点对**已启用**主机采一次，**服务器在预定时刻没运行就跳过那一次、不补跑**。
+  同一个时刻也跑一轮「一键巡检」（`scheduler.runs_due`：HTTP + DB + 主机）。
+  两件事共用一份"到点"配置，但 **last-run 各记各的**
+  （`schedule_last_*` vs `inspect_last_run_at` / `inspect_last_error`）——共用一列会出现
+  "巡检跑了导致今天的采集被跳过"的串台。配置入口有两个（项目页 + 主机监控页）、
+  同一个写入端点 `POST /projects/{id}/monitoring/schedule`，卡片 markup 共用
+  `web/templates/_schedule_macro.html`。
+- **定时轮次没有操作者**：`inspection_run.triggered_by` 存 NULL、审计 `user_id` / `ip` 留空
+  并以 `detail.scheduled=True` 标记——这是"带 project_id 的审计行必须凑齐 user_id + ip"的
+  **唯一例外**（`tests/test_server_audit_secrets.py` 按 detail 标记放行）。
+  **刻意不种"系统用户"**：那会让 `iims-server init` 认为库里已有用户而跳过首个超管的创建。
+
 7. **行结果可能是字典也可能是元组**（PyMySQL 普通 cursor 返回元组、DictCursor 返回字典）：
    按列名取值用 `db_checkers.cell`（按名优先，非字典行自动回退位置索引）/ `db_checkers.row_field`，**不要**用 `row[index]`；`_row_number` 是 core 内部名，服务端不要 import。
 
