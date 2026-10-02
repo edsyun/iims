@@ -1700,7 +1700,7 @@ def test_main_window_history_falls_back_to_newest_report(qapp, project_dirs):
     win.close()
 
 
-# ============ 项目配置包：导出/导入界面（v0.4）============
+# ============ 项目配置包：导出/导入界面（v1.0）============
 
 
 def _bundle_project(project_dirs, name, *, targets=("甲-1",), instance_password=""):
@@ -2042,7 +2042,7 @@ def test_picker_import_broken_file_warns(qapp, project_dirs, monkeypatch, tmp_pa
     dlg.close()
 
 
-# ============ 导入即替代默认初始化（v0.4）============
+# ============ 导入即替代默认初始化（v1.0）============
 
 
 def test_picker_import_replaces_auto_initialized_defaults(qapp, project_dirs, monkeypatch, tmp_path):

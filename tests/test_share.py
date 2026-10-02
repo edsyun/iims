@@ -103,7 +103,7 @@ def test_build_share_text_falls_back_to_footer_time(tmp_path):
     path = tmp_path / "手写.html"
     path.write_text(
         '<html><body><footer class="footer">巡检报告 · 甲项目 · 2026-09-14 10:00 · '
-        "共 1 个目标 · 正常 1 · 异常 0 · 预警 0 · IIMS v0.4.0.6</footer></body></html>",
+        "共 1 个目标 · 正常 1 · 异常 0 · 预警 0 · IIMS v1.0.0.6</footer></body></html>",
         encoding="utf-8",
     )
     assert "巡检时间：2026-09-14 10:00" in share.build_share_text(path)
@@ -137,7 +137,7 @@ def test_build_share_text_still_reads_legacy_footer_counts(tmp_path):
     path = tmp_path / "旧版.html"
     path.write_text(
         '<html><body><footer class="footer">巡检报告 · 甲项目 · 2026-09-14 10:00 · '
-        "共 7 个目标 · 正常 5 · 异常 2 · 预警 1 · IIMS v0.4.0.6</footer></body></html>",
+        "共 7 个目标 · 正常 5 · 异常 2 · 预警 1 · IIMS v1.0.0.6</footer></body></html>",
         encoding="utf-8",
     )
     text = share.build_share_text(path)

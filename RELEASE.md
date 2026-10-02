@@ -27,7 +27,7 @@
 ```bash
 # 1. 解压到服务器
 sudo mkdir -p /opt/iims
-sudo tar xzf iims-server-0.4.0.tar.gz -C /opt/iims/
+sudo tar xzf iims-server-1.0.0.tar.gz -C /opt/iims/
 
 # 2. 准备数据目录
 sudo mkdir -p /etc/iims /var/lib/iims

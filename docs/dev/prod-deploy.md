@@ -18,7 +18,7 @@
 | `iims/` | 核心巡检引擎（纯 Python，无 Qt） |
 | `iims_server/` | 服务端（FastAPI + SQLite + 模板） |
 
-**压缩包命名规范**：`iims-server-{版本号}.tar.gz`（如 `iims-server-0.4.0.tar.gz`）
+**压缩包命名规范**：`iims-server-{版本号}.tar.gz`（如 `iims-server-1.0.0.tar.gz`）
 
 ---
 
@@ -58,12 +58,12 @@ sudo chown -R $USER:$USER /etc/iims /var/lib/iims
 
 ```bash
 # 从构建机上传到目标服务器（替换实际路径）
-scp iims-server-0.4.0.tar.gz user@server:/tmp/
+scp iims-server-1.0.0.tar.gz user@server:/tmp/
 
 # 登录服务器后解压
 cd /opt
 sudo mkdir -p iims
-sudo tar xzf /tmp/iims-server-0.4.0.tar.gz -C /opt/iims/
+sudo tar xzf /tmp/iims-server-1.0.0.tar.gz -C /opt/iims/
 sudo chown -R $USER:$USER /opt/iims
 ```
 

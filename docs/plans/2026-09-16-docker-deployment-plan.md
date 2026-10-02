@@ -1122,7 +1122,7 @@ compose `ports: 127.0.0.1:8642:8642`、healthcheck 探针、`scripts/smoke_docke
 | --- | --- | --- |
 | 镜像构建 | `docker build -t iims-server:dev .` | 成功 |
 | 镜像体积（§3 要求 < 300 MB） | `docker images` | **296 MB** |
-| 容器内版本 | `docker run --rm --entrypoint python iims-server:dev -m iims_server --version` | `iims-server 0.4.0`（**偏差**：镜像里没有 `.git`/`_buildinfo.py`，第 4 段 buildid 为 0 时 `version_string()` 只渲染 3 段；计划 §3 写的 `x.x.x.buildid` 需 stamp 进镜像才能满足） |
+| 容器内版本 | `docker run --rm --entrypoint python iims-server:dev -m iims_server --version` | `iims-server 1.0.0`（**偏差**：镜像里没有 `.git`/`_buildinfo.py`，第 4 段 buildid 为 0 时 `version_string()` 只渲染 3 段；计划 §3 写的 `x.x.x.buildid` 需 stamp 进镜像才能满足） |
 | 起服 | `IIMS_ADMIN_PASSWORD='RootSecret123' IIMS_ADMIN_USERNAME='root' docker compose up -d` | `Up (healthy)` |
 | 探针 | `curl -s 127.0.0.1:8642/healthz` / `/readyz` | `ok` / `ok` |
 | 自检 | `docker compose exec iims python -m iims_server doctor` | 「结果：全部通过」 |

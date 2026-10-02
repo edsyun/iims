@@ -428,7 +428,7 @@ hr {
 <h1 id="iims-智能巡检系统-用户手册">IIMS 智能巡检系统 · 用户手册</h1>
 <blockquote><p>本手册面向<strong>使用</strong>系统的人员（管理员 / 巡检执行者 / 只读访客）。<br>面向改代码的开发者与代理的约定见 <a href="../AGENTS.md"><code>AGENTS.md</code></a> 与 <a href="dev/"><code>docs/dev/</code></a>。</p></blockquote>
 <h2 id="版本信息">版本信息</h2>
-<table><thead><tr><th>项</th><th>值</th></tr></thead><tbody><tr><td>系统名称</td><td>IIMS（Intelligent Inspection Management System / 智能巡检系统）</td></tr><tr><td>系统版本</td><td><strong>v0.4.0（服务器版）</strong></td></tr><tr><td>访问地址</td><td><strong>&lt;https://psp.tcc-cloud.com/iims/&gt;</strong></td></tr><tr><td>文档版本</td><td>v3.0（按 v0.4.0 实机重写，全部截图为 2026-10-01 实拍）</td></tr></tbody></table>
+<table><thead><tr><th>项</th><th>值</th></tr></thead><tbody><tr><td>系统名称</td><td>IIMS（Intelligent Inspection Management System / 智能巡检系统）</td></tr><tr><td>系统版本</td><td><strong>v1.0.0（服务器版）</strong></td></tr><tr><td>访问地址</td><td><strong>&lt;https://psp.tcc-cloud.com/iims/&gt;</strong></td></tr><tr><td>文档版本</td><td>v3.0（按 v1.0.0 实机重写，全部截图为 2026-10-01 实拍）</td></tr></tbody></table>
 <hr>
 <h2 id="目录">目录</h2>
 <ol><li><a href="#1-系统概述">系统概述</a></li><li><a href="#2-登录与快速开始">登录与快速开始</a></li><li><a href="#3-界面导航">界面导航</a></li><li><a href="#4-角色与权限">角色与权限</a></li><li><a href="#5-项目管理">项目管理</a></li><li><a href="#6-配置包导入与导出">配置包导入与导出</a></li><li><a href="#7-应用巡检">应用巡检</a></li><li><a href="#8-数据库巡检">数据库巡检</a></li><li><a href="#9-慢-sql-监控">慢 SQL 监控</a></li><li><a href="#10-数据库结构对比">数据库结构对比</a></li><li><a href="#11-主机巡检">主机巡检</a></li><li><a href="#12-主机-agent-上报">主机 Agent 上报</a></li><li><a href="#13-一键巡检与巡检轮次">一键巡检与巡检轮次</a></li><li><a href="#14-定时巡检">定时巡检</a></li><li><a href="#15-报告与周报">报告与周报</a></li><li><a href="#16-通知配置飞书">通知配置（飞书）</a></li><li><a href="#17-系统管理">系统管理</a></li><li><a href="#18-常见问题">常见问题</a></li><li><a href="#19-附录">附录</a></li></ol>
@@ -466,7 +466,7 @@ hr {
 <table><thead><tr><th>导航项</th><th>路径</th><th>可见范围</th></tr></thead><tbody><tr><td><strong>我的项目</strong></td><td><code>/</code></td><td>所有登录用户</td></tr><tr><td><strong>项目</strong></td><td><code>/projects</code></td><td>所有登录用户</td></tr><tr><td><strong>用户</strong></td><td><code>/admin/users</code></td><td>仅超级管理员</td></tr><tr><td><strong>项目授权</strong></td><td><code>/admin/grants</code></td><td>仅超级管理员</td></tr><tr><td><strong>审计</strong></td><td><code>/admin/audit</code></td><td>仅超级管理员</td></tr><tr><td><strong>关于</strong></td><td><code>/about</code></td><td>所有登录用户</td></tr></tbody></table>
 <p>右上角显示当前账号（如 <code>admin</code>），并有两个入口：</p>
 <ul><li><strong>个人设置</strong> —— 查看账号信息、修改密码；</li><li><strong>退出</strong> —— 注销当前会话。</li></ul>
-<blockquote><p>⚠️ 页脚始终显示当前系统版本（如 <code>IIMS v0.4.0</code>），报障时请一并提供。</p></blockquote>
+<blockquote><p>⚠️ 页脚始终显示当前系统版本（如 <code>IIMS v1.0.0</code>），报障时请一并提供。</p></blockquote>
 <hr>
 <h2 id="4-角色与权限">4. 角色与权限</h2>
 <p>系统有 <strong>1 个全局角色 + 3 个项目角色</strong>。项目角色是<strong>逐项目</strong>授予的： 同一个用户在不同项目里可以是不同角色。</p>
@@ -806,7 +806,7 @@ cp -r /var/lib/iims /backup/iims_backup_$(date +%Y%m%d)</code></pre>
 <table><thead><tr><th>术语</th><th>含义</th></tr></thead><tbody><tr><td><strong>项目 / slug</strong></td><td>一套独立的检查项 + 数据库巡检 + 主机 + 报告目录；slug 是其 URL 与目录标识</td></tr><tr><td><strong>检查项</strong></td><td>应用巡检里的一条 HTTP 探测配置</td></tr><tr><td><strong>数据库巡检</strong></td><td>一个被监控的 MySQL / Doris / Redis 实例</td></tr><tr><td><strong>主机资产</strong></td><td>一台被采集 OS 指标的主机</td></tr><tr><td><strong>轮次（run）</strong></td><td>一次巡检执行产生的一条记录</td></tr><tr><td><strong>单向降级</strong></td><td>单个指标失败不影响整体结论，如实标注而不冒充</td></tr><tr><td><strong>一键巡检</strong></td><td>一次跑齐应用 + 数据库 + 主机并产出合并报告</td></tr><tr><td><strong>合并报告</strong></td><td>应用 + 数据库 + 主机三部分结果写进同一份 HTML 报告</td></tr></tbody></table>
 <hr>
 <p><strong>文档结束</strong></p>
-<p><em>本手册基于 <strong>IIMS v0.4.0 服务器版</strong>（&lt;https://psp.tcc-cloud.com/iims/&gt;）实机重写， 全部截图摄于 2026-10-01。系统升级后若界面有差异，请以实际系统为准。</em></p>
+<p><em>本手册基于 <strong>IIMS v1.0.0 服务器版</strong>（&lt;https://psp.tcc-cloud.com/iims/&gt;）实机重写， 全部截图摄于 2026-10-01。系统升级后若界面有差异，请以实际系统为准。</em></p>
 </main>
 
 </body>

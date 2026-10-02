@@ -560,7 +560,7 @@ def test_make_slug_avoids_user_dir_in_reports_root(data_dirs):
     assert project.slug != "p-0001"
 
 
-# ============ 让位：导入配置包后移除本轮自动初始化的默认项目（v0.4）============
+# ============ 让位：导入配置包后移除本轮自动初始化的默认项目（v1.0）============
 
 def test_retire_default_projects_removes_config_and_registry(data_dirs):
     initialized = projects.initialize_projects()

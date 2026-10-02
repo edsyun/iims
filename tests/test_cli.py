@@ -529,7 +529,7 @@ def test_main_invalid_storage_dir_returns_error(tmp_path, storage_env):
     assert code == cli.EXIT_ERROR
 
 
-# ============ 项目配置包：导出 / 导入（v0.4） ============
+# ============ 项目配置包：导出 / 导入（v1.0） ============
 
 def _bundle_project(name, targets=(), password=""):
     """在当前数据目录里建一个项目（含检查项）。"""

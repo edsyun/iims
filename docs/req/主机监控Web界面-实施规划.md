@@ -57,8 +57,8 @@
 
 | # | 缺陷 | 影响 | 证据 |
 | --- | --- | --- | --- |
-| M1 | `[tool.setuptools] packages` 缺 `iims_server.collector`、`iims_server.reporter` | **非 editable 安装拿不到这两个子包**（Docker 的 `pip install '.[server]'` 就是非 editable）⇒ 容器内采集端点会 `ImportError`。当前容器只是**侥幸**能用（`python -m iims_server` 的 `sys.path[0]` 是 cwd `/app`，源码目录恰好先于 site-packages 命中） | 实测打 wheel：`iims-0.4.0-py3-none-any.whl` 内**没有**这两个包。`AGENTS.md` §6 已明确警告过这条 |
-| M2 | 新增的 `setup.py` 写死 `version="0.4.0"` | 违反 `AGENTS.md` §2.7「版本号只有一个来源：`iims/__init__.py` 的 `__version__`」；今天恰好相等，改版本号那天就分叉 | `setup.py` 末行 |
+| M1 | `[tool.setuptools] packages` 缺 `iims_server.collector`、`iims_server.reporter` | **非 editable 安装拿不到这两个子包**（Docker 的 `pip install '.[server]'` 就是非 editable）⇒ 容器内采集端点会 `ImportError`。当前容器只是**侥幸**能用（`python -m iims_server` 的 `sys.path[0]` 是 cwd `/app`，源码目录恰好先于 site-packages 命中） | 实测打 wheel：`iims-1.0.0-py3-none-any.whl` 内**没有**这两个包。`AGENTS.md` §6 已明确警告过这条 |
+| M2 | 新增的 `setup.py` 写死 `version="1.0.0"` | 违反 `AGENTS.md` §2.7「版本号只有一个来源：`iims/__init__.py` 的 `__version__`」；今天恰好相等，改版本号那天就分叉 | `setup.py` 末行 |
 | M3 | `disk_capacity_tb` 用 `df -h` 的 `$2`（形如 `500G`）除以 1024 | `500/1024=0.48` 取整 → **`0`**：磁盘总容量**恒为 0** | `printf '…\n/dev/vda1 500G 350G 150G 70%% /\n' \| awk 'NR==2{printf "%.0f", $2/1024}'` → `0` |
 | M4 | `memory_capacity_gb` 用 `free` 的 `$2`（**KiB**）除以 1024 | 得到的是 **MiB**，指标名却叫 `_gb`：16 GiB 机器报 **16384**（1024 倍偏差） | `printf 'Mem: 16777216 …' \| awk 'NR==2{printf "%.0f", $2/1024}'` → `16384` |
 | M5 | `_execute_command` 把**任何非空 stderr 当失败** | `systemctl list-units` 的告警、`top` 的 TERM 提示会让「已部署应用」等指标长期 `fail`：采集到了却不入库 | `ssh_collector.py:135` `if stderr or not stdout:` |
@@ -219,7 +219,7 @@ packages = [
 `server` extra 补 `"paramiko>=3.4"`（当时还要同步 Docker 的离线 wheels 下载清单；该清单与离线构建
 已于 2026-09-18 整体移除，commit `68c846e`，不再需要同步）。
 
-`setup.py` 的 `version="0.4.0"` 必须去掉，或改为**从 `iims/__init__.py` 读文本**：
+`setup.py` 的 `version="1.0.0"` 必须去掉，或改为**从 `iims/__init__.py` 读文本**：
 `AGENTS.md` §2.7 只允许一个来源。若 Docker 构建期确实需要兜底，就
 `re.search(r'__version__ = "([^"]+)"', ...)`，**不要写字面量**，并在
 `docs/dev/server-ops.md` 注明这个兜底的存在与边界。

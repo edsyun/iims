@@ -88,19 +88,19 @@ def test_git_failure_is_tolerated(monkeypatch):
 # ============ 版本比较：必须按数字，不能按字符串 ============
 
 def test_version_tuple_is_four_segments():
-    assert iims.version_tuple("0.4.0") == (0, 4, 0, 0)
-    assert iims.version_tuple("0.4.0.7") == (0, 4, 0, 7)
+    assert iims.version_tuple("1.0.0") == (1, 0, 0, 0)
+    assert iims.version_tuple("1.0.0.7") == (1, 0, 0, 7)
     assert iims.version_tuple("1.2.3.4.5") == (1, 2, 3, 4)      # 多余段忽略
 
 
 def test_version_tuple_tolerates_non_numeric():
-    assert iims.version_tuple("0.4.0.dev") == (0, 4, 0, 0)
+    assert iims.version_tuple("1.0.0.dev") == (1, 0, 0, 0)
     assert iims.version_tuple("") == (0, 0, 0, 0)
 
 
 def test_numeric_comparison_beats_string_comparison():
-    """字符串比较会得出 `0.4.0.10 < 0.4.0.9` 这种错误结论。"""
-    older, newer = "0.4.0.9", "0.4.0.10"
+    """字符串比较会得出 `1.0.0.10 < 1.0.0.9` 这种错误结论。"""
+    older, newer = "1.0.0.9", "1.0.0.10"
     assert older > newer                                        # 字符串比较（错误）
     assert iims.version_tuple(newer) > iims.version_tuple(older)  # 数字比较（正确）
 
