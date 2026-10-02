@@ -15,7 +15,7 @@
 | [`docs/dev/packaging.md`](docs/dev/packaging.md) | Nuitka 打包与三平台图标 |
 | [`docs/dev/design-workbench.md`](docs/dev/design-workbench.md) | `docs/ui/` 设计稿约定与工作台重建 |
 | [`docs/dev/prod-deploy.md`](docs/dev/prod-deploy.md) | **生产部署手册**（从拿到 Jenkins 构建产物到服务上线） |
-| [数据库巡检设计](docs/2026-09-11-database-metrics-monitoring-design.md) | 指标口径、阈值、边界 |
+| [`docs/designs/2026-09-11-database-metrics-monitoring-design.md`](docs/designs/2026-09-11-database-metrics-monitoring-design.md) | 指标口径、阈值、边界 |
 
 ---
 
@@ -34,7 +34,7 @@ HTTPS 应用与 MySQL / Redis / Doris 数据库，产出自包含 HTML 日报，
 v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一个报告目录）与**登录门槛**
 （本地密码哈希，不是加密边界；忘记可在数据目录删 `auth.json` 重置）。首次运行先选**数据存储目录**
 （`core/storage.py`），再由 `projects.initialize_projects()` **按系统拆成 3 个项目**（旧配置同样分发，
-**旧文件不删除**）。依据：[v0.3 实施设计](docs/2026-09-14-v0.3-implementation-design.md)。
+**旧文件不删除**）。依据：[v0.3 实施设计](docs/designs/2026-09-14-v0.3-implementation-design.md)。
 远程 `origin` = `https://git.tcc-cloud.com/tccpsp/psp-iims.git`，**日常提交在 `develop`**（见 §7）。
 
 ---
@@ -177,7 +177,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 
 ## 4. 数据与指标的不变量（改指标前必读）
 
-阈值定义与完整口径见[数据库巡检设计文档](docs/2026-09-11-database-metrics-monitoring-design.md)
+阈值定义与完整口径见[数据库巡检设计文档](docs/designs/2026-09-11-database-metrics-monitoring-design.md)
 （§6 采集指标 / §7 阈值）。这里只列**不许违反的**：
 
 1. **容量预警不改变 `verdict`**：`warnings` 只是黄标，`verdict='ok'` + 有 `warnings` 仍是「正常」；
