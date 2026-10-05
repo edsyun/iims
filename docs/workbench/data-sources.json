@@ -1,0 +1,28 @@
+{
+  "page": {
+    "title": "IIMS 智能巡检工作台",
+    "library_url": "https://www.workbuddy.cn/space/d/gjtKEnVBjmhVtVVPBW8fsT",
+    "node_id": "gjtKEnVBjmhVtVVPBW8fsT",
+    "space_id": "dyp1YJZsokQnVlgwLBMVPu",
+    "space_name": "我的资料",
+    "status": "草稿（未发布）"
+  },
+  "databases": [
+    { "key": "projects",  "title": "IIMS 项目台账",     "id": "3MgY79RHdIBeYaEnSdJQ7e" },
+    { "key": "targets",   "title": "IIMS 应用巡检项",   "id": "HxySRFTNB2PIIqoEq1sKsL" },
+    { "key": "instances", "title": "IIMS 数据库实例",   "id": "iNxHQSPZgBzULYXHkG3beD" },
+    { "key": "hosts",     "title": "IIMS 主机资产",     "id": "Lm87HxkmbSHqqd50v2EbaY" },
+    { "key": "reports",   "title": "IIMS 巡检报告归档", "id": "1wOlg9VuVPS7auUd6yTiJp" },
+    { "key": "todos",     "title": "IIMS 运维待办",     "id": "VF98K6vpz0NBPcs5vTIqyj" }
+  ],
+  "source_system": {
+    "url": "https://psp.tcc-cloud.com/iims",
+    "account": "admin",
+    "captured_at": "2026-10-05",
+    "scope": "10 个项目及其巡检对象、数据库实例、主机资产、历史报告"
+  },
+  "reference_design": {
+    "url": "https://www.workbuddy.cn/space/d/h7jjTmfehPVtKZZRRR1Xha",
+    "note": "护理信息项目管理工作台 —— 深蓝侧栏 + 卡片 + KPI + 纯 SVG 图表的设计语言来源"
+  }
+}
