@@ -175,7 +175,7 @@ def _message(row, *, streak: int, conn: sqlite3.Connection, base_url: str | None
         lines.append(f"⚠️ 连续 {streak} 次巡检异常，请尽快处理")
     lines.append(f"【IIMS 巡检异常】{name}")
     lines.append(f"结论：异常（{row['started_at']}）")
-    lines.append(f"应用巡检 {parts['http']} 项 · 数据库巡检 {parts['db']} 个", )
+    lines.append(f"HTTP 检查项 {parts['http']} · 数据库实例 {parts['db']}", )
     if hosts:
         lines.append(
             f"主机 {hosts.get('total', 0)} 台"

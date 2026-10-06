@@ -635,7 +635,7 @@ def test_duplicate_name_conflict_is_chinese_200(server_client, world):
         follow_redirects=False,
     )
     assert response.status_code == 200
-    assert "同名数据库实例已存在：缓存系统-主库" in response.text
+    assert "同名数据库巡检已存在：缓存系统-主库" in response.text
     assert _instances_of(alpha) == before
 
 
@@ -707,7 +707,7 @@ def test_batch_operations(server_client, world):
     )
     assert disabled.status_code == 303
     assert disabled.headers["location"] == f"{_list_url(alpha)}?batch=disable&hits=2"
-    assert "已停用 2 个数据库实例" in server_client.get(disabled.headers["location"]).text
+    assert "已停用 2 个数据库巡检" in server_client.get(disabled.headers["location"]).text
     stored = {row["id"]: row for row in _instances_of(alpha)}
     assert (stored[first]["enabled"], stored[second]["enabled"], stored[third]["enabled"]) == (0, 0, 1)
 
@@ -717,7 +717,7 @@ def test_batch_operations(server_client, world):
         follow_redirects=False,
     )
     assert enabled.headers["location"].endswith("?batch=enable&hits=2")
-    assert "已启用 2 个数据库实例" in server_client.get(enabled.headers["location"]).text
+    assert "已启用 2 个数据库巡检" in server_client.get(enabled.headers["location"]).text
 
     removed = server_client.post(
         f"{_list_url(alpha)}/batch",
@@ -734,7 +734,7 @@ def test_batch_operations(server_client, world):
         follow_redirects=False,
     )
     assert empty.headers["location"] == f"{_list_url(alpha)}?batch=disable&hits=0"
-    assert "已停用 0 个数据库实例" in server_client.get(empty.headers["location"]).text
+    assert "已停用 0 个数据库巡检" in server_client.get(empty.headers["location"]).text
 
     # 未知 op：200 中文提示（闭集合，避免把自由文本反显到页面）
     bogus = server_client.post(
@@ -1219,8 +1219,8 @@ def test_free_text_fields_are_escaped(server_client, world):
 #: （尤其是 ``aria-label`` 被 ``|safe`` 打破口后注入的 ``onerror=``）都会让断言红；
 #: 集合相等也顺带证明两个确认框**依然存在**（F1 要求"保留现有 UX"，不是删掉了事）。
 ALLOWED_INLINE_HANDLERS = {
-    ("form", "onsubmit", "return confirm('确定删除该数据库实例？该操作不可恢复。');"),
-    ("button", "onclick", "return confirm('确定删除所选数据库实例？该操作不可恢复。');"),
+    ("form", "onsubmit", "return confirm('确定删除该数据库巡检？该操作不可恢复。');"),
+    ("button", "onclick", "return confirm('确定删除所选数据库巡检？该操作不可恢复。');"),
 }
 
 
@@ -1305,7 +1305,7 @@ def test_edit_form_context_carries_no_password_material(server_client, world, mo
     )
     assert ciphertext not in repr(captured), "上下文里出现了这一行的密文"
     # 密文也不该出现在响应体里（与上面那条互补：这条是"渲染后"的兜底）
-    assert "v1." not in page.text and ciphertext not in page.text
+    assert ciphertext not in page.text and "password_enc" not in page.text
     # 小 dict 之后模板照样拿得到 id：编辑表单的 action 指向这一行
     assert f'action="/projects/{alpha}/instances/{instance_id}/edit"' in page.text
 

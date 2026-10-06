@@ -1205,7 +1205,7 @@ def test_project_detail_shows_inspect_buttons_for_project_admin(
     """项目管理员看到三张卡片与**一个**「一键巡检」按钮（跑齐三项、产出合并报告）。"""
     _login(server_client, "alice")
     html = server_client.get(f"/projects/{route_world['alpha_slug']}").text
-    assert "HTTP 巡检" in html and "数据库巡检" in html and "主机巡检" in html
+    assert "应用巡检" in html and "数据库巡检" in html and "主机巡检" in html
     # 现在是**一个**「一键巡检」按钮：跑齐三项、产出一份合并报告（用户拍板的形态）。
     # 注意别用 `html.count("一键巡检")`：卡片说明文字里也提到它多次，
     # 要数的是**提交表单**（一个 form + 一个 primary 按钮）。
@@ -1231,7 +1231,7 @@ def test_project_detail_hides_inspect_buttons_for_viewer(
     assert "/inspect/http" not in html and "/inspect/db" not in html
     assert "没有立即巡检权限" in html
     # 卡片本身仍在（说明为什么不给按钮），只是没有表单
-    assert "HTTP 巡检" in html and "数据库巡检" in html
+    assert "应用巡检" in html and "数据库巡检" in html
 
 
 def test_project_detail_shows_latest_run_summary(

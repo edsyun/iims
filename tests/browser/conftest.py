@@ -40,7 +40,7 @@ ADMIN_USERNAME = "root"
 ADMIN_PASSWORD = "RootSecret123"
 
 #: 项目页上的三张巡检卡片文案（用例与自检共用，避免多处硬编码漂移）。
-INSPECTION_CARDS = ("HTTP 巡检", "数据库巡检", "主机巡检")
+INSPECTION_CARDS = ("应用巡检", "数据库巡检", "主机巡检")
 
 #: 只在浏览器车道里建的**普通用户**（权限可见性用例用；绝不用于生产）。
 VIEWER_USERNAME = "browser-viewer"

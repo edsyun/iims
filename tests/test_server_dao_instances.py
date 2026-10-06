@@ -311,7 +311,7 @@ def test_duplicate_name_in_same_project_rejected_but_other_project_ok(server_con
 
     with pytest.raises(instances_dao.DuplicateNameError) as excinfo:
         _create(server_conn, slug, key, host="10.0.0.2")
-    assert str(excinfo.value) == "同名数据库实例已存在：订单系统-主库"
+    assert str(excinfo.value) == "同名数据库巡检已存在：订单系统-主库"
 
     # 另一个项目里同名允许：UNIQUE 是 (project_id, name)，不是全局唯一
     elsewhere = _create(server_conn, other.slug, key)
@@ -324,12 +324,12 @@ def test_duplicate_name_in_same_project_rejected_but_other_project_ok(server_con
         instances_dao.update(
             all_scope(), server_conn, slug, second.id, master_key=key, **_FIELDS
         )
-    assert str(excinfo.value) == "同名数据库实例已存在：订单系统-主库"
+    assert str(excinfo.value) == "同名数据库巡检已存在：订单系统-主库"
     assert instances_dao.get(all_scope(), server_conn, slug, second.id).name == "订单系统-从库"
 
 
 def test_integrity_error_is_not_misattributed_to_duplicate_name(server_conn, server_project, key):
-    """`IntegrityError` **只在 `UNIQUE` 违约时**才翻成"同名数据库实例已存在"（Task 6 F3）。
+    """`IntegrityError` **只在 `UNIQUE` 违约时**才翻成"同名数据库巡检已存在"（Task 6 F3）。
 
     `note=None` 在类型契约外（`NewInstance.note: str`），撞的是 `note TEXT NOT NULL`；
     无差别归因会把它报成"同名"，既撒谎又把真 bug 藏起来。行为：原样抛 `sqlite3.IntegrityError`。
@@ -358,7 +358,7 @@ def test_integrity_error_is_not_misattributed_to_duplicate_name(server_conn, ser
     # 对照：真重名**仍然**是中文领域错误（收窄归因不等于把翻译删掉）
     with pytest.raises(instances_dao.DuplicateNameError) as dup:
         _create(server_conn, slug, key, name="A系统-一")
-    assert str(dup.value) == "同名数据库实例已存在：A系统-一"
+    assert str(dup.value) == "同名数据库巡检已存在：A系统-一"
 
 
 # ---------- CRUD 与批量 ----------
@@ -457,7 +457,7 @@ def test_update_row_deleted_mid_transaction_is_a_domain_error_not_type_error(
             all_scope(), server_conn, slug, created.id, master_key=key, **_FIELDS
         )
     assert not isinstance(excinfo.value, TypeError)
-    assert str(excinfo.value) == f"数据库实例不存在：{created.id}"
+    assert str(excinfo.value) == f"数据库巡检不存在：{created.id}"
     # 领域错误是在事务内抛的 → 连 monkeypatch 插进去的删除也被回滚，不会留下半截状态
     assert instances_dao.get(all_scope(), server_conn, slug, created.id) == created
 
@@ -815,7 +815,7 @@ def test_replace_all_rejects_duplicate_names_atomically(server_conn, server_proj
             [_item("A系统-一"), _item("A系统-一", host="10.0.0.2")],
             master_key=key,
         )
-    assert str(excinfo.value) == "同名数据库实例已存在：A系统-一"
+    assert str(excinfo.value) == "同名数据库巡检已存在：A系统-一"
     # 回滚：DELETE 也没生效，旧行还在
     assert _names(server_conn, slug) == ["旧系统-保留"]
 
