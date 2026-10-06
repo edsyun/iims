@@ -839,6 +839,13 @@ details.slow-rest > summary { cursor: pointer; color: var(--muted); font-size: 1
 }
 .filters input[type="search"] { min-width: 200px; }
 
+/* 总览图表（服务端渲染的 inline SVG，工作台 .chart 同款）。
+   用 viewBox + width:100% 让它随卡片宽度缩放：**不引第三方图表库**——内网交付环境
+   不一定能出公网，CDN 一挂首页就白屏，而这几张图本来就是几条 rect / path 的事。
+   高度交给 viewBox 的宽高比（height:auto），窄屏才不会把柱压扁。 */
+.chart { display: block; width: 100%; height: auto; }
+.chart text { font-family: inherit; }
+
 /* 计数 / 排版小工具类（与工作台同名同义） */
 .cnt { margin-left: auto; font-size: 12px; color: var(--muted-2); }
 .cnt b { color: var(--navy); font-size: 14px; }

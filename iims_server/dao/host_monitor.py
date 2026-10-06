@@ -56,6 +56,8 @@ __all__ = [
     "list_metrics",
     "get_metrics_summary",
     "latest_collected_at",
+    "latest_usage",
+    "WATER_METRICS",
     "weekly_peaks",
     "weekly_latest",
     "get_credential",
@@ -791,6 +793,73 @@ def get_metrics_summary(
         row["metric"]: (row["value"] if row["value"] is not None else row["text_value"])
         for row in rows
     }
+
+
+#: 概览页「主机资源水位」要的两个指标（水位 = 容量类百分比，不含 CPU 这种瞬时值）。
+WATER_METRICS: tuple[str, ...] = ("disk_usage", "memory_usage")
+
+
+def latest_usage(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    metrics: Sequence[str] = WATER_METRICS,
+) -> list[dict]:
+    """可见项目里**每台启用主机**的最新水位——首页总览用，**一条 SQL**。
+
+    为什么单开一个：总览是跨项目的，若沿用 :func:`get_metrics_summary` 就要
+    「项目 × 主机」各查一次（N+1），项目一多首页会明显变慢。
+
+    返回 ``[{"slug", "ip", "disk_usage": float|None, "memory_usage": ...}, …]``，
+    按 ``(slug, ip)`` 升序（顺序稳定，页面与测试都对得上）。
+
+    - **只算启用主机**：停用 = 不纳入巡检范围（与采集/报告同口径），水位图里不该出现；
+    - **LEFT JOIN**：一台指标都没采到的主机**仍然出现**，对应指标为 ``None``——
+      首页要能看出"有这台机器但没采到"，而不是让它悄悄消失；
+    - 指标值只取 ``value``（数值列）：这两个指标都是数值型，文本列是给
+      ``system_type`` 那类用的，混进来会变成字符串百分比。
+    """
+    wanted = list(metrics)
+    if not wanted:
+        return []
+    visible = scope.visible_ids()
+    # 空集合 = 什么都看不到（新用户没授权）：不能拼 `IN ()`（语法错误），直接回空。
+    if visible is not None and not visible:
+        return []
+
+    placeholders = ",".join("?" * len(wanted))
+    params: list[object] = list(wanted)
+    scope_clause = ""
+    if visible is not None:
+        ids = list(visible)
+        scope_clause = " AND a.scope IN (%s)" % ",".join("?" * len(ids))
+        params.extend(ids)
+
+    rows = conn.execute(
+        f"""
+        SELECT slug, ip, metric, value FROM (
+            SELECT a.scope AS slug, a.ip AS ip, m.metric AS metric, m.value AS value,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY a.scope, a.ip, m.metric
+                       ORDER BY m.collected_at DESC, m.id DESC
+                   ) AS rn
+              FROM host_assets a
+              LEFT JOIN host_metrics m
+                     ON m.scope = a.scope AND m.ip = a.ip AND m.metric IN ({placeholders})
+             WHERE a.enabled = 1{scope_clause}
+        ) WHERE rn = 1
+        """,
+        params,
+    ).fetchall()
+
+    buckets: dict[tuple[str, str], dict] = {}
+    for row in rows:
+        item = buckets.setdefault(
+            (row["slug"], row["ip"]),
+            {"slug": row["slug"], "ip": row["ip"], **{name: None for name in wanted}},
+        )
+        if row["metric"] in item:  # LEFT JOIN 没匹配上时 metric 为 NULL
+            item[row["metric"]] = row["value"]
+    return [buckets[key] for key in sorted(buckets)]
 
 
 # ---------- 项目级 SSH 凭据 ----------

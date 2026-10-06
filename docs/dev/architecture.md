@@ -54,6 +54,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `deps.py` | 依赖注入：连接 / 当前用户 / `Scope` / 能力校验 / CSRF / `client_ip` |
 | `rendering.py` | Jinja2 装配 |
 | `routes_home.py` | `/`、`/me`、`/about` |
+| `overview.py` | 首页总览**只读装配**：KPI / 项目构成 / 结论分布 / 主机水位 / 报告趋势 / 需要关注 / 最近巡检动态。`build(scope, conn, …)` 是唯一入口——**它不是路由**，不碰 `Request`、不读 `request.state.roles`（角色显示由路由层自己拼，与 `routes_projects._project_row` 同款），可见性只认传进来的 `scope` |
 | `routes_auth.py` | `/login`、`/logout` |
 | `routes_admin.py` | `/admin/*`：用户 / 授权 / 审计 |
 | `routes_projects.py` | `/projects`：项目列表、详情、增改删、启停、webhook |

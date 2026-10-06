@@ -1,8 +1,12 @@
 # iims_server/web/routes_home.py
 """首页 + 个人设置（``/me`` 改密码）+ 关于页（``/about`` 版本与运维信息）。
 
-S1 的首页是**真实的"我的权限概览"**：我被授权了哪些项目、每个项目是什么角色；
-超管另加一行系统规模统计。S2 起这里会补上"今天跑过没有/失败项/下次调度"。
+首页是**巡检总览工作台**（设计语言与 ``docs/workbench/iims-workbench.html`` 同源）：KPI +
+项目构成 + 结论分布 + 主机水位 + 报告趋势 + 需要关注 + 我的项目。它在 S1 的"我的权限
+概览"之上长出来——**授权表那一块保留不动**（首页契约就是"我被授权了哪些项目"），只是
+把它从一张纯 slug 表升级成带巡检对象数与最近结论的项目台账。
+
+取数全在 :mod:`iims_server.web.overview`（只读装配），本模块只管权限与渲染。
 
 ``/me`` 是 ``must_change_password`` 那条链路的出口：``get_current_user`` 会把这类用户
 303 到这里，所以它**必须**能被走到，否则用户会被钉在"改不了密码"的循环里。
@@ -21,14 +25,15 @@ from iims.core import auth as core_auth
 from iims.core import secrets as core_secrets
 
 from .. import auth as server_auth
-from .. import db, paths, rbac
+from .. import db, paths
 from ..dao import audit as audit_dao
 from ..dao import memberships as grants
 from ..dao import sessions as sessions_dao
 from ..dao import settings as settings_dao
 from ..dao import users as users_dao
+from ..dao.scope import Scope
 from ..models import User
-from . import deps
+from . import deps, overview
 from .rendering import render
 
 __all__ = ["router"]
@@ -42,12 +47,14 @@ def index(
     user: User = Depends(deps.get_current_user),
     roles: dict[str, str] = Depends(deps.get_roles),
     capabilities=Depends(deps.get_capabilities),
+    scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
-    my_grants = [
-        {"project_id": project_id, "role_code": role, "role_label": rbac.ROLE_LABELS.get(role, role)}
-        for project_id, role in sorted(roles.items())
-    ]
+    """巡检总览：KPI / 图表 / 需要关注 / 我的项目，全部按 ``scope`` 过滤。
+
+    ``scope`` 是**新加**的依赖：总览要汇总"我可见的项目"，而可见性只有这一个来源
+    （AGENTS.md §2 第 9 条：路由层不许自己拼 project_id 列表）。
+    """
     summary = None
     if user.is_superadmin:
         summary = {
@@ -58,9 +65,9 @@ def index(
     return render(
         request,
         "index.html",
-        my_grants=my_grants,
-        summary=summary,
         active="home",
+        summary=summary,
+        **overview.build(scope, conn, roles=roles, is_superadmin=user.is_superadmin),
     )
 
 

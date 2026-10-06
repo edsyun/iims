@@ -1,43 +1,315 @@
 {% extends "base.html" %}
-{% block title %}我的项目 · IIMS 服务器版{% endblock %}
+{% block title %}巡检总览 · IIMS 服务器版{% endblock %}
 {% block content %}
-<h1>我的项目</h1>
+<h1>巡检总览</h1>
+<p class="muted">你可见范围内的项目、巡检对象、主机水位与最近产出，一屏掌握。</p>
 
-{% if user.is_superadmin %}
-<section class="card highlight">
-  <div class="card-header">
-    <h2>系统概览</h2>
-    <span class="tag">超级管理员</span>
+{% if projects %}
+{# ---------- KPI ---------- #}
+<div class="gauto">
+  {% for kpi in kpis %}
+  <div class="kpi {{ kpi.cls }}">
+    <div class="bg" aria-hidden="true">{{ kpi.icon }}</div>
+    <div class="t">{{ kpi.title }}</div>
+    <div class="v">{{ kpi.value }}<small> {{ kpi.unit }}</small></div>
+    <div class="d">{{ kpi.desc }}</div>
   </div>
-  <p class="muted">你是<strong>超级管理员</strong>：可见全部项目，并可管理用户与项目授权。</p>
-  <ul class="stats">
-    <li><span class="num">{{ summary.users }}</span><span class="label">个用户</span></li>
-    <li><span class="num">{{ summary.grants }}</span><span class="label">条项目授权</span></li>
-    <li><span class="num">{{ summary.audit }}</span><span class="label">条审计记录</span></li>
-  </ul>
+  {% endfor %}
+</div>
+{% else %}
+<div class="alert warn">
+  <p>你还没有被授权任何项目。请联系超级管理员在「项目授权」里为你分配。</p>
+</div>
+{% endif %}
+
+{% if watch %}
+{# ---------- 需要关注 ---------- #}
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">✦</div>
+    <h2>需要关注</h2>
+    <div class="hint">由最近一次巡检结果与主机水位派生，共 {{ watch | length }} 条</div>
+  </div>
+  <div class="card-b">
+    <div class="tbl-wrap">
+      <table class="table">
+        <thead>
+          <tr><th style="width:96px">类型</th><th style="width:180px">对象</th><th>说明</th><th style="width:70px">操作</th></tr>
+        </thead>
+        <tbody>
+          {% for item in watch[:12] %}
+          <tr>
+            <td class="nowrap"><span class="tag {{ 'tag-red' if item.level == 'fail' else 'tag-orange' }}">{{ item.kind }}</span></td>
+            <td>{{ item.object }}</td>
+            <td>{{ item.detail }}</td>
+            <td class="nowrap"><a href="{{ (context_path or '') + item.href }}">查看</a></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if watch | length > 12 %}
+    <div class="insight">仅列出前 12 条，其余 <b>{{ watch | length - 12 }}</b> 条请到对应项目页查看。</div>
+    {% endif %}
+  </div>
 </section>
 {% endif %}
 
-<section class="card">
-  <div class="card-header">
-    <h2>我被授权的项目</h2>
-    {% if my_grants %}<span class="tag tag-muted">{{ my_grants | length }} 个</span>{% endif %}
-  </div>
-  {% if my_grants %}
-  <table class="table">
-    <thead><tr><th>项目标识</th><th>我的角色</th></tr></thead>
-    <tbody>
-      {% for grant in my_grants %}
-      <tr><td class="mono">{{ grant.project_id }}</td><td>{{ grant.role_label }}</td></tr>
+{# ---------- 构成 / 结论 ---------- #}
+<div class="g21">
+  <section class="card plain">
+    <div class="card-h">
+      <div class="ci" aria-hidden="true">◈</div>
+      <h2>各项目巡检对象构成</h2>
+      <div class="hint">应用巡检项 / 数据库实例 / 主机资产</div>
+    </div>
+    <div class="card-b">
+      {% if mix %}
+      {% set bar_max = mix_max or 1 %}
+      {% set bar_w = 430 %}
+      <svg class="chart" viewBox="0 0 640 {{ mix | length * 26 + 12 }}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="各项目巡检对象构成">
+        {% for row in mix %}
+        {% set y = 6 + loop.index0 * 26 %}
+        {% set w1 = bar_w * row.targets / bar_max %}
+        {% set w2 = bar_w * row.instances / bar_max %}
+        {% set w3 = bar_w * row.hosts / bar_max %}
+        <text x="142" y="{{ y + 15 }}" text-anchor="end" font-size="11.5" fill="#5a6a80">{% if row.name | length > 12 %}{{ row.name[:12] }}…{% else %}{{ row.name }}{% endif %}</text>
+        {% if row.targets %}<rect x="150" y="{{ y }}" width="{{ w1 | round(1) }}" height="15" rx="3" fill="#2E75B6"><title>{{ row.name }}：应用巡检项 {{ row.targets }}</title></rect>{% endif %}
+        {% if row.instances %}<rect x="{{ (150 + w1) | round(1) }}" y="{{ y }}" width="{{ w2 | round(1) }}" height="15" rx="3" fill="#0F9B9B"><title>{{ row.name }}：数据库实例 {{ row.instances }}</title></rect>{% endif %}
+        {% if row.hosts %}<rect x="{{ (150 + w1 + w2) | round(1) }}" y="{{ y }}" width="{{ w3 | round(1) }}" height="15" rx="3" fill="#7B68A6"><title>{{ row.name }}：主机 {{ row.hosts }}</title></rect>{% endif %}
+        <text x="{{ (158 + w1 + w2 + w3) | round(1) }}" y="{{ y + 13 }}" font-size="11" font-weight="700" fill="#1F497D">{{ row.total }}</text>
+        {% endfor %}
+      </svg>
+      <div class="legend">
+        <span class="li"><i style="background:#2E75B6"></i>应用巡检项 <b>{{ totals.targets }}</b></span>
+        <span class="li"><i style="background:#0F9B9B"></i>数据库实例 <b>{{ totals.instances }}</b></span>
+        <span class="li"><i style="background:#7B68A6"></i>主机资产 <b>{{ totals.hosts }}</b></span>
+      </div>
+      {% else %}
+      <div class="empty"><span class="ei">◈</span>可见范围内还没有配置任何巡检对象</div>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="card plain">
+    <div class="card-h">
+      <div class="ci" aria-hidden="true">◎</div>
+      <h2>项目最近结论分布</h2>
+      <div class="hint">按各项目最近一次已完成轮次</div>
+    </div>
+    <div class="card-b">
+      {% if verdict.total %}
+      <svg class="chart" viewBox="0 0 220 220" preserveAspectRatio="xMidYMid meet" role="img" aria-label="项目最近结论分布">
+        {% for seg in donut %}
+        {% if seg.full %}
+        <circle cx="110" cy="110" r="{{ seg.r }}" fill="none" stroke="{{ seg.color }}" stroke-width="{{ seg.sw }}"><title>{{ seg.label }} {{ seg.count }}</title></circle>
+        {% else %}
+        <path d="{{ seg.d }}" fill="{{ seg.color }}"><title>{{ seg.label }} {{ seg.count }}</title></path>
+        {% endif %}
+        <text x="{{ seg.tx }}" y="{{ seg.ty }}" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">{{ seg.count }}</text>
+        {% endfor %}
+        <text x="110" y="108" text-anchor="middle" font-size="20" font-weight="800" fill="#1F497D">{{ verdict.total }}</text>
+        <text x="110" y="126" text-anchor="middle" font-size="11" fill="#8a99ad">个项目</text>
+      </svg>
+      <div class="legend">
+        {% for seg in donut %}
+        <span class="li"><i style="background:{{ seg.color }}"></i>{{ seg.label }} <b>{{ seg.count }}</b></span>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="empty"><span class="ei">◎</span>还没有可统计的项目</div>
+      {% endif %}
+    </div>
+  </section>
+</div>
+
+{# ---------- 主机水位 / 报告趋势 ---------- #}
+<div class="g2">
+  <section class="card plain">
+    <div class="card-h">
+      <div class="ci" aria-hidden="true">▦</div>
+      <h2>主机资源水位</h2>
+      <div class="hint">根分区磁盘 / 内存使用率（%），最多 {{ host_chart | length }} 台</div>
+    </div>
+    <div class="card-b">
+      {% if host_chart %}
+      {% set n = host_chart | length %}
+      {% set bw = 560 / n %}
+      <svg class="chart" viewBox="0 0 640 240" preserveAspectRatio="xMidYMid meet" role="img" aria-label="主机资源水位">
+        <line x1="40" y1="210" x2="600" y2="210" stroke="#e2e8f0"></line>
+        <line x1="40" y1="84" x2="600" y2="84" stroke="#f4e3c4" stroke-dasharray="4 3"></line>
+        <text x="34" y="88" text-anchor="end" font-size="10" fill="#8a99ad">70%</text>
+        <line x1="40" y1="66" x2="600" y2="66" stroke="#f0cfcd" stroke-dasharray="4 3"></line>
+        <text x="34" y="70" text-anchor="end" font-size="10" fill="#8a99ad">80%</text>
+        {% for host in host_chart %}
+        {% set x = 40 + loop.index0 * bw + bw * 0.16 %}
+        {% set bwi = bw * 0.28 %}
+        {% if host.disk_usage is not none %}
+        {% set dh = 180 * ([host.disk_usage, 100] | min) / 100 %}
+        <rect x="{{ x | round(1) }}" y="{{ (210 - dh) | round(1) }}" width="{{ bwi | round(1) }}" height="{{ dh | round(1) }}" rx="3" fill="{% if host.disk_usage >= 80 %}#C0504D{% elif host.disk_usage >= 70 %}#E08E31{% else %}#2E75B6{% endif %}"><title>{{ host.project }} {{ host.ip }} 磁盘 {{ host.disk_usage }}%</title></rect>
+        {% endif %}
+        {% if host.memory_usage is not none %}
+        {% set mh = 180 * ([host.memory_usage, 100] | min) / 100 %}
+        <rect x="{{ (x + bwi + 4) | round(1) }}" y="{{ (210 - mh) | round(1) }}" width="{{ bwi | round(1) }}" height="{{ mh | round(1) }}" rx="3" fill="{% if host.memory_usage >= 80 %}#C0504D{% elif host.memory_usage >= 70 %}#E08E31{% else %}#0F9B9B{% endif %}"><title>{{ host.project }} {{ host.ip }} 内存 {{ host.memory_usage }}%</title></rect>
+        {% endif %}
+        <text x="{{ (x + bwi + 2) | round(1) }}" y="226" text-anchor="middle" font-size="9.5" fill="#5a6a80">{{ host.ip[-8:] }}</text>
+        {% endfor %}
+      </svg>
+      <div class="legend">
+        <span class="li"><i style="background:#2E75B6"></i>根分区磁盘</span>
+        <span class="li"><i style="background:#0F9B9B"></i>内存</span>
+        <span class="li">虚线：70% 警戒档 / 80% 告警线</span>
+        {% if host_no_data %}<span class="li">另有 <b>{{ host_no_data }}</b> 台主机尚未采到指标</span>{% endif %}
+      </div>
+      {% elif host_no_data %}
+      <div class="empty"><span class="ei">▦</span>{{ host_no_data }} 台主机已登记，但还没有采到指标</div>
+      {% else %}
+      <div class="empty"><span class="ei">▦</span>可见范围内还没有启用中的主机</div>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="card plain">
+    <div class="card-h">
+      <div class="ci" aria-hidden="true">▩</div>
+      <h2>报告产出趋势（按日）</h2>
+      <div class="hint">历史报告归档份数</div>
+    </div>
+    <div class="card-b">
+      {% if report_days %}
+      {% set n = report_days | length %}
+      {% set bw = 560 / n %}
+      {% set vmax = report_max or 1 %}
+      {% set ns = namespace(points="") %}
+      {% for day in report_days %}
+      {% set cx = 40 + loop.index0 * bw + bw / 2 %}
+      {% set cy = 206 - 170 * day.count / vmax %}
+      {% set ns.points = ns.points ~ (cx | round(1)) ~ "," ~ (cy | round(1)) ~ " " %}
       {% endfor %}
-    </tbody>
-  </table>
-  {% elif user.is_superadmin %}
-  <p class="muted">超管不需要逐项目授权，可见全部项目。</p>
-  {% else %}
-  <div class="alert warn">
-    <p>你还没有被授权任何项目。请联系超级管理员在「项目授权」里为你分配。</p>
+      <svg class="chart" viewBox="0 0 640 240" preserveAspectRatio="xMidYMid meet" role="img" aria-label="报告产出趋势">
+        <line x1="40" y1="206" x2="600" y2="206" stroke="#e2e8f0"></line>
+        <polyline points="{{ ns.points }}" fill="none" stroke="#2E75B6" stroke-width="2"></polyline>
+        {% for day in report_days %}
+        {% set cx = 40 + loop.index0 * bw + bw / 2 %}
+        {% set cy = 206 - 170 * day.count / vmax %}
+        <circle cx="{{ cx | round(1) }}" cy="{{ cy | round(1) }}" r="4" fill="#1F497D"><title>{{ day.date }}：{{ day.count }} 份</title></circle>
+        <text x="{{ cx | round(1) }}" y="{{ (cy - 9) | round(1) }}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1F497D">{{ day.count }}</text>
+        <text x="{{ cx | round(1) }}" y="224" text-anchor="middle" font-size="9.5" fill="#5a6a80">{{ day.date[5:] }}</text>
+        {% endfor %}
+      </svg>
+      {% else %}
+      <div class="empty"><span class="ei">▩</span>还没有归档的历史报告</div>
+      {% endif %}
+    </div>
+  </section>
+</div>
+
+{% if recent_runs %}
+{# ---------- 最近巡检动态 ---------- #}
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">⏱</div>
+    <h2>最近巡检动态</h2>
+    <div class="hint">最近 {{ recent_runs | length }} 条已完成轮次（通过 / 总数）</div>
   </div>
-  {% endif %}
+  <div class="card-b">
+    <div class="tbl-wrap">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>项目</th><th class="nowrap">开始时间</th><th style="width:70px">结论</th>
+            <th style="width:80px">应用</th><th style="width:80px">数据库</th><th style="width:80px">主机</th>
+            <th style="width:70px">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for run in recent_runs %}
+          <tr>
+            <td>{{ run.project }}</td>
+            <td class="mono nowrap">{{ run.started_at | format_datetime }}</td>
+            <td><span class="tag {{ 'tag-green' if run.status == 'ok' else 'tag-red' }}">{{ '正常' if run.status == 'ok' else '异常' }}</span></td>
+            <td class="mono">{{ run.http }}</td>
+            <td class="mono">{{ run.db }}</td>
+            <td class="mono">{{ run.host }}</td>
+            <td class="nowrap"><a href="{{ (context_path or '') + '/runs/' ~ run.id }}">详情</a></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
 </section>
+{% endif %}
+
+{# ---------- 我的项目台账 ---------- #}
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">▣</div>
+    <h2>我的项目</h2>
+    <div class="hint">{% if projects %}{{ projects | length }} 个项目 · 我的角色与巡检对象{% else %}授权后这里会出现你的项目{% endif %}</div>
+  </div>
+  <div class="card-b">
+    {% if projects %}
+    <div class="tbl-wrap">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>项目</th><th class="nowrap">标识</th><th class="nowrap">我的角色</th>
+            <th style="width:80px">应用</th><th style="width:80px">数据库</th><th style="width:70px">主机</th>
+            <th style="width:70px">最近结论</th><th class="nowrap">上次巡检</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in projects %}
+          <tr>
+            <td class="target-name">{{ row.name }}{% if not row.enabled %} <span class="tag tag-gray">停用</span>{% endif %}</td>
+            <td class="mono nowrap">{{ row.slug }}</td>
+            <td class="nowrap">{{ row.role_label }}</td>
+            <td class="mono">{{ row.targets }}</td>
+            <td class="mono">{{ row.instances }}</td>
+            <td class="mono">{{ row.hosts }}</td>
+            <td>
+              {% if row.verdict == 'ok' %}<span class="tag tag-green">正常</span>
+              {% elif row.verdict == 'fail' %}<span class="tag tag-red">异常</span>
+              {% else %}<span class="tag tag-gray">未巡检</span>{% endif %}
+            </td>
+            <td class="nowrap">{{ (row.latest_at | format_datetime) if row.latest_at else '—' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="insight">
+      共 <b>{{ projects | length }}</b> 个项目：最近结论异常 <span class="em">{{ totals.fail }}</span> 个、
+      从未巡检 <span class="em">{{ totals.never }}</span> 个{% if totals.disabled %}、已停用 <b>{{ totals.disabled }}</b> 个{% endif %}。
+      单个项目的配置与巡检执行，请进项目详情页。
+    </div>
+    {% else %}
+    <div class="empty"><span class="ei">▣</span>暂无可见项目</div>
+    {% endif %}
+  </div>
+</section>
+
+{% if summary %}
+{# ---------- 系统概览（仅超管） ---------- #}
+<section class="card plain highlight">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">⚙</div>
+    <h2>系统概览</h2>
+    <div class="hint">你是<strong>超级管理员</strong>：可见全部项目，并可管理用户与项目授权</div>
+  </div>
+  <div class="card-b">
+    <ul class="stats">
+      <li><span class="num">{{ summary.users }}</span><span class="label">个用户</span></li>
+      <li><span class="num">{{ summary.grants }}</span><span class="label">条项目授权</span></li>
+      <li><span class="num">{{ summary.audit }}</span><span class="label">条审计记录</span></li>
+    </ul>
+  </div>
+</section>
+{% endif %}
+
+<div class="note-box">
+  <b>结论口径：</b>容量预警（证书临期、磁盘/内存达警戒档）<b>不改变</b>「正常」结论——只有连接失败、
+  状态码不符或 Doris BE 不存活才判异常；停用对象仍出现在报告里并标注跳过；拿不到的指标显示「—」，不用 0 冒充。
+</div>
 {% endblock %}
