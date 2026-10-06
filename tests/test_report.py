@@ -197,7 +197,6 @@ def test_render_html_escapes_dynamic_fields():
     # 报告尾部有内联脚本（复制按钮），所以不检查"无 script 标签"，
     # 而是检查用户可控内容被正确转义。
     assert "A&lt;script&gt;" in html
-    assert "A&lt;script&gt;" in html
     assert "&amp;" in html
     assert "&lt;img" in html
 
