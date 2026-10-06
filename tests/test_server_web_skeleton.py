@@ -100,6 +100,30 @@ def test_static_css_is_served(server_client):
     assert len(response.text) > 200
 
 
+def test_static_assets_are_no_cache_so_a_new_css_is_never_stale(server_client):
+    """静态资源必须 ``no-cache``：``StaticFiles`` 只发 ETag，**不发** Cache-Control。
+
+    没有这行时浏览器按启发式缓存（按 Last-Modified 距今时长打 10% 折算），
+    于是"服务端 CSS 已是新的、浏览器那份还是旧的"会持续命中——症状是**新模板配旧
+    样式**（2026-10-06 实际踩到：当天上午刚把 ``.kpi`` 组件层搬进 app.css，KPI 卡片
+    裸奔成一列纯文本，``h1`` 却是有样式的，因为 h1 的样式早就有了）。
+
+    ``no-cache`` ≠ ``no-store``：仍然走条件请求，内容没变回 304（省带宽）。
+    """
+    response = server_client.get("/static/app.css")
+    assert response.status_code == 200
+    assert "no-cache" in response.headers.get("cache-control", "")
+
+
+def test_no_cache_is_not_leaked_onto_dynamic_pages(server_client):
+    """反方向的护栏：``no-cache`` **只**加在静态挂载点上。
+
+    业务页面一个都不许带——它们是登录后的动态内容，误加会让每次导航都重拉全量 HTML。
+    """
+    for path in ("/login", "/healthz", "/readyz"):
+        assert "cache-control" not in server_client.get(path).headers, path
+
+
 def test_root_redirects_to_login_when_anonymous(server_client):
     response = server_client.get("/", follow_redirects=False)
     assert response.status_code == 303

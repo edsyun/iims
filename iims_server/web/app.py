@@ -52,6 +52,35 @@ STATIC_DIR = Path(__file__).parent / "static"
 _logger = logging.getLogger(__name__)
 
 
+class _StaticNoCacheMiddleware:
+    """给 ``{context_path}/static/*`` 的响应补 ``Cache-Control: no-cache, must-revalidate``。
+
+    **只作用于静态挂载点**，业务页面一个都不碰——那些是登录后的动态内容，让它们
+    no-cache 会让每次导航都重新拉全量 HTML（登录态页面本来也不该被缓存，见下方）。
+
+    刻意用纯 ASGI 的 ``BaseHTTPMiddleware`` 之外的写法太重，这里直接用
+    ``starlette.middleware.base`` 的裸 ASGI 形式：对**不碰静态的请求完全不介入**
+    （只读一个前缀字符串比较），不引入额外响应体拷贝。
+    """
+
+    def __init__(self, app, static_prefix: str) -> None:
+        self.app = app
+        self.static_prefix = static_prefix
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") != "http" or not scope.get("path", "").startswith(self.static_prefix):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message) -> None:
+            if message["type"] == "http.response.start":
+                headers = message.setdefault("headers", [])
+                headers.append((b"cache-control", b"no-cache, must-revalidate"))
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """启动期：数据对账 + 启动定时采集调度器。**两件事都是尽力而为**。
@@ -152,6 +181,16 @@ def create_app(
     # 静态文件挂载点跟着前缀走：根路径 = `/static`，`/iims` 部署 = `/iims/static`。
     static_mount = (context_path or "") + "/static"
     app.mount(static_mount, StaticFiles(directory=str(STATIC_DIR)), name="static")
+    # 静态资源一律 `no-cache`（**不是** `no-store`）：仍然走条件请求——浏览器每次都带
+    # `If-None-Match`，内容没变回 304（省带宽），变了就回 200 拿新文件。
+    #
+    # **为什么必须显式加**：`StaticFiles` 默认只发 `ETag` / `Last-Modified`，
+    # **不发 `Cache-Control`**。没有它时浏览器用启发式缓存（典型 heuristic：按
+    # `Last-Modified` 距今的时长打 10% 折算 freshness），于是"刚发版、服务端文件是新的、
+    # 浏览器那份是旧的"会持续命中——症状是**新模板配旧样式**：`.kpi` 卡片裸奔成一列
+    # 纯文本（2026-10-06 实际踩到：当天上午刚把 `.kpi` 组件层搬进 app.css）。
+    # `must-revalidate` 是给"即使新鲜期没到也要先问一次"的，这里正是这个诉求。
+    app.add_middleware(_StaticNoCacheMiddleware, static_prefix=static_mount + "/")
 
     # 所有业务路由通过 prefix 加上 context_path（空字符串时等价于无前缀）。
     # ⚠️ **注册顺序 = 匹配优先级**（Starlette 按注册顺序线性匹配第一条命中的路由）。
