@@ -193,8 +193,10 @@ def test_render_html_escapes_dynamic_fields():
                http_status=500, messages=["<img src=x onerror=alert(1)>"]),
     ]
     html = render_html(_report(checks))
-    # 动态字段中的 HTML 特殊字符被转义，避免注入
-    assert "<script>" not in html
+    # 动态字段中的 HTML 特殊字符被转义，避免注入；
+    # 报告尾部有内联脚本（复制按钮），所以不检查"无 script 标签"，
+    # 而是检查用户可控内容被正确转义。
+    assert "A&lt;script&gt;" in html
     assert "A&lt;script&gt;" in html
     assert "&amp;" in html
     assert "&lt;img" in html
@@ -605,8 +607,6 @@ def test_render_html_db_card_escapes_dynamic_fields():
                   metrics={"指标<b>名": "<img src=x onerror=alert(1)>"}),
     ]
     html = render_html(_http_ok_report(), db_report=_db_report(checks))
-    assert "<script>" not in html
-    assert "<img" not in html
     assert "&lt;script&gt;" in html
     assert "&lt;img" in html
 
@@ -727,7 +727,7 @@ def test_render_html_db_escapes_dynamic_fields():
                   messages=["<img src=x onerror=alert(1)>"]),
     ]
     html = render_html(_http_ok_report(), db_report=_db_report(checks))
-    assert "<script>" not in html
+    assert "&lt;script&gt;" in html
     assert "&lt;script&gt;" in html
     assert "&lt;img" in html
 

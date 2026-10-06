@@ -253,6 +253,17 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
 .slow-tier-fine   { color: #2f8f8f; }
 details.slow-sql { margin: 0; }
 details.slow-sql > summary { cursor: pointer; color: #46505c; font-size: 13px; }
+details.slow-sql > pre { margin: 4px 0 0; padding: 8px 10px; background: #f7f3ea;
+  border: 1px solid #ece7dd; border-radius: 4px; font-size: 12.5px; color: #26303b;
+  white-space: pre-wrap; word-break: break-all; max-height: 240px; overflow-y: auto; }
+details.slow-sql > .copy-btn {
+  float: right; margin-top: -24px; margin-right: 4px;
+  background: none; border: 1px solid #e4dfd4; border-radius: 4px;
+  cursor: pointer; font-size: 13px; padding: 2px 8px; color: #8b939c;
+  transition: color .15s, border-color .15s;
+}
+details.slow-sql > .copy-btn:hover { color: #1b2430; border-color: #c2a15a; }
+details.slow-sql > .copy-btn:disabled { opacity: .45; cursor: default; }
 
 /* —— 顶部三栏概览卡片 —— */
 /* 间距用 `border-spacing`（不是 td 的 padding）：卡片样式落在 `<td>` 上，单元格本身
@@ -843,7 +854,7 @@ def _slow_sql_summary_bar(summary) -> str:
 
 
 def _slow_sql_table(rows) -> str:
-    """慢 SQL 明细表：阶梯色 + 合并列 + SQL 全文进 title（离线报告无 JS）。"""
+    """慢 SQL 明细表：阶梯色 + 合并列 + SQL 全文进 title（离线报告含 JS 复制）。"""
     out = [
         '<table class="grid"><thead><tr>'
         "<th>SQL 模板</th><th>库</th><th>执行次数</th><th>平均耗时</th>"
@@ -855,7 +866,10 @@ def _slow_sql_table(rows) -> str:
         out.append(
             f'<td title="{escape(row["sql_full"])}">'
             f'<details class="slow-sql"><summary>{escape(row["sql_short"])}</summary>'
-            f'<pre>{escape(row["sql_full"])}</pre></details></td>'
+            f'<pre>{escape(row["sql_full"])}</pre>'
+            f'<button class="copy-btn" data-copy="{escape(row["sql_full"])}"'
+            f'title="复制 SQL 模板">📋</button>'
+            f'</details></td>'
         )
         out.append(f'<td>{escape(row["schema"])}</td>')
         out.append(f'<td>{escape(row["count_text"])}</td>')
@@ -1573,6 +1587,31 @@ def render_html(
 
     parts.append("</div>")
     parts.append("</main>")
+
+    # —— 离线报告：慢 SQL 表格的复制按钮（复用 copy-btn 模式）——
+    parts.append(
+        "<script>"
+        "function _copyFlash(b,l){"
+        "var p=b.dataset.label||b.textContent;b.dataset.label=p;"
+        "b.textContent=l;b.disabled=!0;setTimeout(function(){b.textContent=p;b.disabled=!1},1600)}"
+        "function _doCopy(b,t){"
+        "if(navigator.clipboard&&navigator.clipboard.writeText){"
+        "navigator.clipboard.writeText(t).then(function(){_copyFlash(b,'✓ 已复制')},"
+        "function(){if(_fb(t))_copyFlash(b,'✓ 已复制');else _copyFlash(b,'复制失败')});return}"
+        "if(_fb(t))_copyFlash(b,'✓ 已复制');else _copyFlash(b,'复制失败')}"
+        "function _fb(t){"
+        "try{var a=document.createElement('textarea');a.value=t;"
+        "a.style.cssText='position:fixed;left:-9999px';"
+        "document.body.appendChild(a);a.select();"
+        "var r=document.execCommand('copy');document.body.removeChild(a);"
+        "return r}catch(e){return!1}}"
+        "document.querySelectorAll('.copy-btn[data-copy]').forEach(function(b){"
+        "b.addEventListener('click',function(){var t=b.getAttribute('data-copy')||'';"
+        "if(!t){_copyFlash(b,'复制失败');return;}_doCopy(b,t)})"
+        "});"
+        "</script>"
+    )
+
     parts.append("</body>")
     parts.append("</html>")
     return "\n".join(parts)
