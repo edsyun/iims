@@ -324,6 +324,21 @@ h3 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: var(--text-so
 /* 紧凑表格（详情/对比/历史快照用——行多,垂直空间紧） */
 .table.compact th, .table.compact td { padding: 7px 10px; font-size: 13px; }
 
+/* 信息行表格（关于页/账号信息区：每行 th 都是"标签列"，不是真表头）。
+   默认 `.table th` 的深蓝底白字在这种语义下过暗（变成一长条色块），换成浅蓝底深字：
+   仍保留与品牌色一致，但视觉重量回归到"提示文案"的级别。 */
+.table.info-list th {
+  background: var(--brand-soft);
+  color: var(--navy);
+  border-bottom: 1px solid var(--brand-soft-2);
+  position: static;            /* 关掉 sticky：信息行不需要吸顶 */
+  font-weight: 600;
+}
+.table.info-list th,
+.table.info-list td { padding: 9px 14px; }
+.table.info-list tbody tr:nth-child(even) { background: transparent; }  /* 偶数行不再叠浅灰 */
+.table.info-list tbody tr:hover { background: var(--brand-soft); }
+
 /* 数据表"右侧操作列"固定宽度 */
 .table .col-actions { width: 1%; white-space: nowrap; }
 
