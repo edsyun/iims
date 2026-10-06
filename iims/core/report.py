@@ -167,6 +167,11 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
 .badge-ok { background: #e4f4ea; color: #1f7a4d; }
 .badge-fail { background: #fbe3e1; color: #b4232a; }
 .badge-warn { background: #fbf0d3; color: #8a6314; }
+/* 慢 SQL 单独徽标：与容量预警不同的色调（更偏橙红），让"有慢 SQL"这件事在卡头就被看见——
+   容量预警"容量"语义，慢 SQL 是"性能"语义，混在一起会让运维找不到问题入口。 */
+.badge-slow { background: #fce4dc; color: #a8321a; }
+/* 多个徽标并排：第二个开始要左间距，避免挤成一团 */
+.db-head .badge + .badge { margin-left: 6px; }
 
 /* —— 卡片（主机 / 数据库共用同一套骨架，选择器并列，不复制规则） ——
    主机卡片为什么不做宽表：14 个指标 + 主机/环境/结论共 17 列，实测 1670px，而正文只有
@@ -692,6 +697,22 @@ def _db_card_rows(metrics: dict) -> list[str]:
     return rows
 
 
+def _db_card_badges(check) -> str:
+    """实例卡头的徽标串。主徽标按 ``_db_row_class``（verdict + 容量预警），**额外追加**：
+    - 「慢 SQL」标签：有 ``slow_queries`` 且 verdict 不是 fail（fail 的实例按先确定原因落到
+      ``messages`` 里，且 fail 已经盖过一切，再加黄色会喧宾夺主）。
+    历史上主徽标会把「容量预警」与「慢 SQL」混在一起（fail > warn > ok 三选一），但这是两件
+    不同的事：容量预警偏运维，慢 SQL 偏性能——合并会让"有慢 SQL"的运维入口被吞掉。
+    """
+    cls = _db_row_class(check)
+    parts = [f'<span class="badge badge-{cls}">{_DB_CONCLUSION[cls]}</span>']
+    if cls != "fail" and check.has_slow_queries():
+        # 「N 条」比光写「慢 SQL」更有信息量（一眼看到体量），又不喧宾夺主
+        n = len(check.slow_queries)
+        parts.append(f'<span class="badge badge-slow">慢 SQL · {n} 条</span>')
+    return "".join(parts)
+
+
 def _db_card(check) -> str:
     """一个数据库巡检的卡片：卡头（实例 / 类型 / 耗时 / 结论徽标）+ 指标网格 + 说明。
 
@@ -721,7 +742,7 @@ def _db_card(check) -> str:
         f'<span class="db-kind">{escape(_db_kind_label(check.instance.kind))}</span>'
         f"{version}"
         f'<span class="db-elapsed">{elapsed}</span>'
-        f'<span class="badge badge-{cls}">{_DB_CONCLUSION[cls]}</span>'
+        f"{_db_card_badges(check)}"
         "</div>"
         f'<table class="db-metrics"><tbody>{grid}</tbody></table>'
         f"{notes_html}"

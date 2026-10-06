@@ -611,6 +611,63 @@ def test_render_html_db_card_escapes_dynamic_fields():
     assert "&lt;img" in html
 
 
+def test_render_html_db_card_adds_slow_sql_badge_alongside_capacity_warning():
+    """实例同时存在容量预警 + 慢 SQL → 卡头两个徽标并存（不互相覆盖）。
+
+    历史上徽标是 fail/warn/ok 三选一，结果"容量预警"徽标会**吞掉**"慢 SQL"信息——
+    容量是运维的事，慢 SQL 是另一回事，合并会让"有慢 SQL"的运维入口被吞掉。
+    """
+    checks = [_db_check(
+        "腾讯云开发库", "mysql", "ok",
+        warnings=["连接数使用率 43/2500（2%）"],
+        metrics={"版本": "8.0.30", "慢SQL": "3 条（最慢 18.4s）"},
+        slow_queries=[
+            SlowSqlEntry(sql_template="UPDATE t SET x=?", count=12,
+                         avg_ms=11000, max_ms=18400),
+            SlowSqlEntry(sql_template="SELECT * FROM a", count=8,
+                         avg_ms=5200, max_ms=9800),
+            SlowSqlEntry(sql_template="SELECT 1", count=5,
+                         avg_ms=3200, max_ms=5100),
+        ],
+    )]
+    html = _flat(render_html(_http_ok_report(), db_report=_db_report(checks)))
+
+    # 主徽标仍是「容量预警」—— 容量预警本身是真相，不动
+    assert '<span class="badge badge-warn">容量预警</span>' in html
+    # 慢 SQL 作为独立徽标追加（含条目数，一眼看到体量）
+    assert '<span class="badge badge-slow">慢 SQL · 3 条</span>' in html
+    # 两个徽标按从属顺序排（容量预警在前、慢 SQL 在后）
+    assert html.index("容量预警") < html.index("慢 SQL · 3 条")
+
+
+def test_render_html_db_card_no_slow_badge_when_verdict_is_fail():
+    """verdict=fail 时不再加「慢 SQL」徽标——失败原因已经在 messages 里，
+    再叠黄色徽标会让卡片头过载、转移对真正失败原因的注意力。
+    """
+    checks = [_db_check(
+        "门户系统-主库", "mysql", "fail",
+        messages=["连接失败：Connection refused"],
+        slow_queries=[
+            SlowSqlEntry(sql_template="SELECT 1", count=1, avg_ms=3000, max_ms=3000),
+        ],
+    )]
+    html = _flat(render_html(_http_ok_report(), db_report=_db_report(checks)))
+
+    assert '<span class="badge badge-fail">异常</span>' in html
+    assert '<span class="badge badge-slow"' not in html
+
+
+def test_render_html_db_card_no_slow_badge_when_no_slow_queries():
+    """纯正常 / 纯异常 实例仍只有 1 个徽标（保持原口径）。"""
+    checks = [_db_check("门户系统-主库", "mysql", "ok",
+                        metrics={"连接数": "10/100"})]
+    html = _flat(render_html(_http_ok_report(), db_report=_db_report(checks)))
+    assert '<span class="badge badge-ok">正常</span>' in html
+    assert '<span class="badge badge-slow"' not in html
+    # 整个报告的徽标数：HTTP 应用 1 + 数据库实例 1 = 2（按 base 确认页面其它地方没意外徽标）
+    assert html.count('<span class="badge ') == 2
+
+
 def test_render_html_db_single_system_no_total_row():
     """单系统时不追加合计行。"""
     checks = [
