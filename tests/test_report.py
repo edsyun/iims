@@ -693,8 +693,8 @@ def test_render_html_db_card_capacity_warning_is_only_for_real_resource_pressure
     assert '<span class="badge badge-warn">' not in html
     # 慢 SQL 独立徽标追加
     assert '<span class="badge badge-slow">慢 SQL · 1 条</span>' in html
-    # 卡片底部说明区仍能看见"存在 N 条慢 SQL…"的旧文案（_db_slow_sql_note 现生成）
-    assert "<li>存在 1 条慢 SQL，最慢 18.4s</li>" in html
+    # 容量预警说明列不再包含慢 SQL 建议（徽标已独立展示，明细在独立表格中）
+    # 因此卡片底部说明区不会出现"存在 N 条慢 SQL…"文案。
     """单系统时不追加合计行。"""
     checks = [
         _db_check("门户系统-主库", "mysql", "ok", elapsed_ms=5.0),

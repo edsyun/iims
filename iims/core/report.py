@@ -792,19 +792,15 @@ def _shorten(text: str, limit: int = 60) -> str:
 
 
 def _db_notes(check) -> list[str]:
-    """说明列内容：容量预警始终保留，异常时追加 messages，再补一条慢 SQL 提示。
+    """说明列内容：容量预警始终保留，异常时追加 messages。
 
-    慢 SQL 提示行**不在 warnings 里**：徽标口径被它污染过（容量预警吞掉慢 SQL），已迁移
-    到现生成函数 `_db_slow_sql_note`。这样：
-    - `has_warning()` 真实反映容量/资源紧张 → 徽标不再误判；
-    - 卡片底部的说明文本依旧有慢 SQL 那一条（_db_slow_sql_note 现生成）。
+    慢 SQL 提示**不混入容量预警说明列**：徽标已独立显示「慢 SQL · N 条」，
+    明细已在独立的慢 SQL 表格中展示，无需在容量预警说明中重复。
+    这样 `has_warning()` 真实反映容量/资源紧张，不会被慢 SQL 干扰。
     """
     notes = list(check.warnings)
     if not check.is_ok():
         notes.extend(check.messages)
-    slow_note = _db_slow_sql_note(check)
-    if slow_note:
-        notes.append(slow_note)
     return notes
 
 
