@@ -867,7 +867,7 @@ def _slow_sql_table(rows) -> str:
             f'<td title="{escape(row["sql_full"])}">'
             f'<details class="slow-sql"><summary>{escape(row["sql_short"])}</summary>'
             f'<pre>{escape(row["sql_full"])}</pre>'
-            f'<button class="copy-btn" data-copy="{escape(row["sql_full"])}"'
+            f'<button class="copy-btn" data-copy="{row["sql_full"]}"'
             f'title="复制 SQL 模板">📋</button>'
             f'</details></td>'
         )
