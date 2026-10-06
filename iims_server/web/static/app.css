@@ -606,6 +606,69 @@ body.login-bg h1::before {
 details.slow-rest { margin-top: 12px; }
 details.slow-rest > summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 4px 0; }
 
+{# 慢 SQL 表格：SQL 模板列的交互元素 #}
+.grid td.sql-cell {
+  position: relative;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 320px;
+  padding-right: 60px; {# 给按钮留出空间 #}
+}
+.grid td.sql-cell code {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+{# 展开/折叠三角箭头 #}
+.grid td.sql-cell .expand-btn {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  line-height: 16px;
+  text-align: center;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 10px;
+  margin-right: 4px;
+  vertical-align: middle;
+  user-select: none;
+  transition: color 0.15s;
+}
+.grid td.sql-cell .expand-btn:hover { color: var(--navy); }
+.grid td.sql-cell .expand-btn[title]::before { content: attr(title); display: none; }
+
+{# 复制按钮 #}
+.grid td.sql-cell .copy-btn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 5px;
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity 0.15s, border-color 0.15s;
+}
+.grid td.sql-cell:hover .copy-btn { opacity: 1; }
+.grid td.sql-cell .copy-btn:hover {
+  border-color: var(--navy-l);
+  color: var(--navy);
+}
+.grid td.sql-cell .copy-btn:disabled { opacity: 0.5; cursor: default; }
+
+{# 展开面板：完整 SQL 明细表 #}
+.slow-expand-container { margin: 8px 0; }
+.slow-detail-table th, .slow-detail-table td { font-size: 12px; padding: 6px 8px; }
+.slow-detail-table { border: 1px solid var(--line-soft); border-radius: var(--radius); }
+.slow-detail-table thead th { background: var(--navy-l); font-size: 12px; }
+
 /* 工具条（慢 SQL 页 / 其它带下拉的筛选条）：一行排列 + 分隔线 */
 .toolbar {
   display: flex; flex-wrap: wrap; gap: 16px;

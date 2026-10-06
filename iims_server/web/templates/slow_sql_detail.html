@@ -60,8 +60,12 @@
     </thead>
     <tbody>
       {% for row in view.top_n %}
-      <tr class="{{ ss.row_class(row.tier) }}">
-        <td title="{{ row.sql_full }}"><code>{{ row.sql_short }}</code></td>
+      <tr class="{{ ss.row_class(row.tier) }}" data-sql-digest="{{ row.sql_full }}">
+        <td class="sql-cell" title="{{ row.sql_full }}">
+          <span class="expand-btn" title="展开完整 SQL 明细">▸</span>
+          <code>{{ row.sql_short }}</code>
+          <button class="copy-btn" data-copy="{{ row.sql_full }}" title="复制 SQL 模板">📋</button>
+        </td>
         <td>{{ row.max_text }}</td>
         <td>{{ row.avg_text }}</td>
         <td>{{ row.count_text }}</td>
@@ -72,6 +76,9 @@
       {% endfor %}
     </tbody>
   </table>
+
+  {# 展开行容器：点击三角箭头后显示完整 SQL 明细列表 #}
+  <div class="slow-expand-container"></div>
 
   {% if view.rest %}
   <details class="slow-rest">
@@ -85,8 +92,12 @@
       </thead>
       <tbody>
         {% for row in view.rest %}
-        <tr class="{{ ss.row_class(row.tier) }}">
-          <td title="{{ row.sql_full }}"><code>{{ row.sql_short }}</code></td>
+        <tr class="{{ ss.row_class(row.tier) }}" data-sql-digest="{{ row.sql_full }}">
+          <td class="sql-cell" title="{{ row.sql_full }}">
+            <span class="expand-btn" title="展开完整 SQL 明细">▸</span>
+            <code>{{ row.sql_short }}</code>
+            <button class="copy-btn" data-copy="{{ row.sql_full }}" title="复制 SQL 模板">📋</button>
+          </td>
           <td>{{ row.max_text }}</td>
           <td>{{ row.avg_text }}</td>
           <td>{{ row.count_text }}</td>
@@ -98,6 +109,8 @@
       </tbody>
     </table>
   </details>
+  {# 展开行容器 #}
+  <div class="slow-expand-container"></div>
   {% endif %}
 
   {% if not view.total %}
@@ -115,5 +128,113 @@ function applyTimeRange(range) {
     window.location.search = params.toString();
   }
 }
+
+{# 「复制 SQL 模板」按钮 #}
+(function () {
+  function fallbackCopy(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "absolute";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  }
+  function flash(btn, label) {
+    var prev = btn.dataset.label || btn.textContent;
+    btn.dataset.label = prev;
+    btn.textContent = label;
+    btn.disabled = true;
+    setTimeout(function () {
+      btn.textContent = prev;
+      btn.disabled = false;
+    }, 1600);
+  }
+  function copyText(btn, text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(
+        function () { flash(btn, "✓ 已复制"); },
+        function () {
+          if (fallbackCopy(text)) flash(btn, "✓ 已复制");
+          else flash(btn, "复制失败");
+        }
+      );
+      return;
+    }
+    if (fallbackCopy(text)) flash(btn, "✓ 已复制");
+    else flash(btn, "复制失败");
+  }
+  document.querySelectorAll(".copy-btn[data-copy]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var text = btn.getAttribute("data-copy") || "";
+      if (!text) { flash(btn, "复制失败"); return; }
+      copyText(btn, text);
+    });
+  });
+
+  {# 展开/折叠三角箭头 #}
+  document.querySelectorAll(".expand-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var tr = this.closest("tr");
+      if (!tr) return;
+      var digest = tr.getAttribute("data-sql-digest") || "";
+      var container = document.querySelector(".slow-expand-container");
+      if (!container) return;
+
+      {# 如果已展开，则折叠 #}
+      if (container.dataset.activeDigest === digest) {
+        container.innerHTML = "";
+        container.dataset.activeDigest = "";
+        this.textContent = "▸";
+        return;
+      }
+
+      {# 折叠其他展开项 #}
+      container.innerHTML = "";
+      container.dataset.activeDigest = digest;
+
+      {# 更新所有三角箭头状态 #}
+      document.querySelectorAll(".expand-btn").forEach(function (b) {
+        b.textContent = "▸";
+      });
+      this.textContent = "▾";
+
+      var instanceId = "{{ selected_instance_id }}";
+      var since = new URLSearchParams(window.location.search).get('since') || '30d';
+      var url = "/projects/{{ project.slug }}/slow-sql/" + instanceId + ".json?since=" + since;
+      fetch(url).then(function (r) { return r.json(); }).then(function (data) {
+        var items = data.items || [];
+        if (!items.length) {
+          container.innerHTML = '<p class="section-empty">该 SQL 模板暂无明细数据。</p>';
+          return;
+        }
+        var html = '<table class="grid slow-detail-table">';
+        html += '<thead><tr>';
+        html += '<th>执行时间</th><th>平均耗时</th><th>最慢耗时</th>';
+        html += '<th>调用次数</th><th>扫描行数</th><th>返回行数</th>';
+        html += '<th>首次 → 最近</th>';
+        html += '</tr></thead><tbody>';
+        items.forEach(function (item) {
+          html += '<tr>';
+          html += '<td>' + (item.avg_ms != null ? (parseFloat(item.avg_ms).toFixed(1) + ' ms') : '-') + '</td>';
+          html += '<td>' + (item.max_ms != null ? (parseFloat(item.max_ms).toFixed(1) + ' ms') : '-') + '</td>';
+          html += '<td>' + (item.count != null ? item.count : '-') + '</td>';
+          html += '<td>' + (item.rows_examined != null ? item.rows_examined : '-') + '</td>';
+          html += '<td>' + (item.rows_sent != null ? item.rows_sent : '-') + '</td>';
+          html += '<td>' + (item.first_seen && item.last_seen ? (item.first_seen + ' → ' + item.last_seen) : '-') + '</td>';
+          html += '</tr>';
+        });
+        html += '</tbody></table>';
+        container.innerHTML = html;
+      }).catch(function () {
+        container.innerHTML = '<p class="section-empty">加载明细失败。</p>';
+      });
+    });
+  });
+})();
 </script>
 {% endblock %}
