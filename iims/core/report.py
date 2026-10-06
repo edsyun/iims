@@ -867,8 +867,7 @@ def _slow_sql_table(rows) -> str:
             f'<td title="{escape(row["sql_full"])}">'
             f'<details class="slow-sql"><summary>{escape(row["sql_short"])}</summary>'
             f'<pre>{escape(row["sql_full"])}</pre>'
-            f'<button class="copy-btn" data-copy="{row["sql_full"]}"'
-            f'title="复制 SQL 模板">📋</button>'
+            f'<button class="copy-btn" title="展开后手动选中复制">📋</button>'
             f'</details></td>'
         )
         out.append(f'<td>{escape(row["schema"])}</td>')
@@ -1587,32 +1586,6 @@ def render_html(
 
     parts.append("</div>")
     parts.append("</main>")
-
-    # —— 离线报告：慢 SQL 表格的复制按钮（复用 copy-btn 模式）——
-    parts.append(
-        "<script>"
-        "function _copyFlash(b,l){"
-        "var p=b.dataset.label||b.textContent;b.dataset.label=p;"
-        "b.textContent=l;b.disabled=!0;setTimeout(function(){b.textContent=p;b.disabled=!1},1600)}"
-        "function _doCopy(b,t){"
-        "if(navigator.clipboard&&navigator.clipboard.writeText){"
-        "navigator.clipboard.writeText(t).then(function(){_copyFlash(b,'✓ 已复制')},"
-        "function(){if(_fb(t))_copyFlash(b,'✓ 已复制');else _copyFlash(b,'复制失败')});return}"
-        "if(_fb(t))_copyFlash(b,'✓ 已复制');else _copyFlash(b,'复制失败')}"
-        "function _fb(t){"
-        "try{var a=document.createElement('textarea');a.value=t;"
-        "a.style.cssText='position:fixed;left:-9999px';"
-        "document.body.appendChild(a);a.select();"
-        "var r=document.execCommand('copy');document.body.removeChild(a);"
-        "return r}catch(e){return!1}}"
-        "document.querySelectorAll('.copy-btn[data-copy]').forEach(function(b){"
-        "b.addEventListener('click',function(e){"
-        "e.stopPropagation();"
-        "var t=b.getAttribute('data-copy')||'';"
-        "if(!t){_copyFlash(b,'复制失败');return;}_doCopy(b,t)})"
-        "});"
-        "</script>"
-    )
 
     parts.append("</body>")
     parts.append("</html>")
