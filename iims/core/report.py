@@ -750,11 +750,61 @@ def _db_card(check) -> str:
     )
 
 
+def _db_slow_sql_note(check) -> str:
+    """慢 SQL 提示行（仅当有明细时）。从 `slow_queries` 现生成，不再读 warnings。
+
+    历史上慢 SQL 描述是直接写进 ``warnings`` 的，结果会让 ``has_warning()=True`` → 徽标
+    显示「容量预警」（语义错配：慢 SQL 是性能问题，不是容量）。改由这里现生成，既保留卡片
+    底部的说明文本，又让"容量预警"徽标口径回到真正的资源紧张（连接数 / 内存 / BE 可用率）。
+    """
+    entries = getattr(check, "slow_queries", None) or []
+    if not entries:
+        return ""
+    worst = max(entries, key=lambda e: e.max_ms)
+    # 与原 warnings 文本格式保持一致（避免卡片底部的文案突变）：
+    # "存在 N 条慢 SQL，最慢 X 秒[，单次最多扫描 N 行][: 模板]"
+    worst_text = _format_seconds(worst.max_ms / 1000.0)
+    extra = f"，单次最多扫描 {worst.rows_examined} 行" if getattr(worst, "rows_examined", 0) else ""
+    detail = f":{_shorten(worst.sql_template)}" if getattr(worst, "sql_template", "") else ""
+    return f"存在 {len(entries)} 条慢 SQL，最慢 {worst_text}{extra}{detail}"
+
+
+def _format_seconds(seconds) -> str:
+    """`_db_slow_sql_note` 的辅助：紧凑格式化秒数（与 ``db_checkers._format_seconds`` 同源）。"""
+    value = float(seconds)
+    if value >= 1.0:
+        text = f"{value:.1f}"
+        if text.endswith(".0"):
+            text = text[:-2]
+        return f"{text}s"
+    milliseconds = value * 1000.0
+    if milliseconds >= 1.0:
+        return f"{milliseconds:.0f}ms"
+    return f"{value * 1e6:.0f}us"
+
+
+def _shorten(text: str, limit: int = 60) -> str:
+    """`_db_slow_sql_note` 的辅助：压缩空白 + 截断（与 ``db_checkers._shorten`` 同源）。"""
+    compact = " ".join(str(text).split())
+    if len(compact) <= limit:
+        return compact
+    return compact[: limit - 1] + "…"
+
+
 def _db_notes(check) -> list[str]:
-    """说明列内容：容量预警始终保留，异常时追加 messages。"""
+    """说明列内容：容量预警始终保留，异常时追加 messages，再补一条慢 SQL 提示。
+
+    慢 SQL 提示行**不在 warnings 里**：徽标口径被它污染过（容量预警吞掉慢 SQL），已迁移
+    到现生成函数 `_db_slow_sql_note`。这样：
+    - `has_warning()` 真实反映容量/资源紧张 → 徽标不再误判；
+    - 卡片底部的说明文本依旧有慢 SQL 那一条（_db_slow_sql_note 现生成）。
+    """
     notes = list(check.warnings)
     if not check.is_ok():
         notes.extend(check.messages)
+    slow_note = _db_slow_sql_note(check)
+    if slow_note:
+        notes.append(slow_note)
     return notes
 
 

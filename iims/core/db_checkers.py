@@ -468,11 +468,11 @@ def _collect_mysql_slow_queries(
     worst_text = _format_seconds(worst_ms / 1000.0) if worst_ms is not None else "未知"
     folded = _digest_folded_suffix(scan) if scan.saturated else ""
     metrics["慢SQL"] = f"{scan.count} 条（最慢 {worst_text}{folded}）"
-    detail = f"：{_shorten(worst.sql_template)}" if worst is not None else ""
-    extra = ""
-    if worst is not None and worst.rows_examined:
-        extra = f"，单次最多扫描 {worst.rows_examined} 行"
-    warnings.append(f"存在 {scan.count} 条慢 SQL，最慢 {worst_text}{extra}{detail}")
+    # 慢 SQL 是**性能**问题（不是容量/资源），不写进 `warnings`——后者专给「容量预警」
+    # 徽标与汇总口径用（连接数 / 内存 / BE 可用率）。慢 SQL 信息已经透过：
+    # 1) `metrics["慢SQL"]` 给卡片指标网格；
+    # 2) `slow_entries` 给报告底部 TopN；
+    # 3) `_db_card_badges` 新加的「慢 SQL · N 条」徽标给卡头视觉提示。
     slow_entries.extend(scan.entries)
 
 
@@ -762,9 +762,7 @@ def _collect_doris_slow_queries(
     metrics["慢SQL"] = (
         f"{len(entries)} 条（最慢 {worst_text} · 近 {DB_DORIS_SLOW_SQL_LOOKBACK_DAYS} 天）"
     )
-    extra = f"，单次最多扫描 {worst.rows_examined} 行" if worst.rows_examined else ""
-    detail = f"：{_shorten(worst.sql_template)}" if worst.sql_template else ""
-    warnings.append(f"存在 {len(entries)} 条慢 SQL，最慢 {worst_text}{extra}{detail}")
+    # 同 MySQL：慢 SQL 是性能问题，不写 warnings（容量预警徽标口径专用）——见 _collect_mysql_slow_queries 的注释。
     slow_entries.extend(entries)
 
 

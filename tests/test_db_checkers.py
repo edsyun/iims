@@ -789,6 +789,13 @@ def test_mysql_slow_counter_written_after_slow_sql_metric():
 
 
 def test_mysql_slow_sql_hits_warn_but_keep_ok():
+    """慢 SQL 是**性能**问题（不是容量），不写 ``warnings``（容量预警徽标口径专用）。
+
+    历史口径会把"存在 N 条慢 SQL…"写进 warnings，结果让 ``has_warning()=True`` →
+    徽标显示「容量预警」——语义错配。修后：metrics["慢SQL"] + slow_queries 已能完整
+    表达慢 SQL，``warnings`` 只给真正的容量/资源紧张（连接数 / 内存 / BE 可用率）。
+    卡片底部的"存在 N 条慢 SQL…"由 `_db_slow_sql_note` 现生成（不依赖 warnings）。
+    """
     handler = _slow_sql_handler(
         count=3,
         rows=[_slow_sql_row(
@@ -800,11 +807,9 @@ def test_mysql_slow_sql_hits_warn_but_keep_ok():
 
     assert check.is_ok()
     assert check.metrics["慢SQL"] == "3 条（最慢 4.2s）"
-    assert len(check.warnings) == 1
-    assert "3 条慢 SQL" in check.warnings[0]
-    assert "4.2s" in check.warnings[0]
-    assert "SELECT * FROM orders" in check.warnings[0]
-    # 详情模型：一行完整明细
+    # 关键改动：warnings 不再有慢 SQL 文案——徽标不再误判为「容量预警」
+    assert check.warnings == []
+    # 详情模型：一行完整明细（慢 SQL 信息仍在这里）
     assert check.has_slow_queries() is True
     assert len(check.slow_queries) == 1
 
@@ -830,7 +835,8 @@ def test_mysql_slow_sql_subsecond_uses_milliseconds():
     check = _run_slow_sql(handler)
 
     assert check.metrics["慢SQL"] == "1 条（最慢 350ms）"
-    assert "350ms" in check.warnings[0]
+    # 慢 SQL 不再写 warnings（容量预警口径专用），毫秒格式化只在 metrics 里
+    assert check.warnings == []
     # 平均耗时走毫秒显示：100ms
     assert check.slow_queries[0].avg_ms == 100.0
     assert check.slow_queries[0].max_ms == 350.0
@@ -942,8 +948,9 @@ def test_mysql_slow_sql_entry_skips_malformed_rows():
     check = _run_slow_sql(handler)
 
     assert [e.sql_template for e in check.slow_queries] == ["SELECT good"]
-    # 有汇总无最慢明细可读时，说明里不应出现模板
-    assert "存在 2 条慢 SQL" in check.warnings[0]
+    # 慢 SQL 不再写 warnings（容量预警口径专用）；malformed 时只剩一条 entry，
+    # 因此也不需要"最慢模板"出现在说明里——仅 metrics["慢SQL"] 仍带"最慢 2s"。
+    assert check.warnings == []
 
 
 def test_mysql_slow_sql_entry_tolerates_null_cells():
@@ -1428,6 +1435,7 @@ def test_doris_slow_sql_none_keeps_ok_without_warning():
 
 
 def test_doris_slow_sql_hits_warn_but_keep_ok():
+    """Doris 慢 SQL 同样不再写 warnings（容量预警口径专用），见 MySQL 同源说明。"""
     handler = _doris_handler(
         frontends=[_doris_fe()], backends=[_doris_be()],
         audit_rows=[_doris_audit_row()],
@@ -1436,11 +1444,7 @@ def test_doris_slow_sql_hits_warn_but_keep_ok():
 
     assert check.is_ok()
     assert check.metrics["慢SQL"] == "1 条（最慢 4.2s · 近 7 天）"
-    assert len(check.warnings) == 1
-    assert "1 条慢 SQL" in check.warnings[0]
-    assert "4.2s" in check.warnings[0]
-    assert "120000 行" in check.warnings[0]
-    assert "SELECT * FROM orders" in check.warnings[0]
+    assert check.warnings == []
 
 
 def test_doris_slow_sql_detail_fields():
@@ -1523,7 +1527,8 @@ def test_doris_slow_sql_multiple_entries_sorted_by_max():
     assert [e.sql_template for e in check.slow_queries] == [
         "SELECT slow_a", "SELECT slow_b",
     ]
-    assert "5s" in check.warnings[0]
+    # 慢 SQL 不再写 warnings（容量预警口径专用）；"5s" 在 metrics["慢SQL"] 里
+    assert check.warnings == []
 
 
 def test_doris_slow_sql_audit_disabled_keeps_ok():

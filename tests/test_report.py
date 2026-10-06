@@ -668,7 +668,33 @@ def test_render_html_db_card_no_slow_badge_when_no_slow_queries():
     assert html.count('<span class="badge ') == 2
 
 
-def test_render_html_db_single_system_no_total_row():
+def test_render_html_db_card_capacity_warning_is_only_for_real_resource_pressure():
+    """实例只有慢 SQL（**没有**容量/资源紧张）→ 主徽标是「正常」而不是「容量预警」。
+
+    历史上 ``db_checkers._collect_mysql_slow_queries`` 会无条件把 "存在 N 条慢 SQL…"
+    写进 ``warnings``，结果 ``has_warning()=True`` → 主徽标显示「容量预警」（语义错配：
+    慢 SQL 是性能问题，容量预警应该留给连接数 / 内存 / BE 可用率）。
+    修后：warnings 不再有这条文案；徽标回到正常；但卡片底部说明区仍由
+    ``_db_slow_sql_note`` 现生成那条说明，文本不变。
+    """
+    checks = [_db_check(
+        "门户系统-主库", "mysql", "ok",
+        warnings=[],   # 明确：没有容量预警
+        metrics={"版本": "8.0.36", "慢SQL": "3 条（最慢 18.4s）"},
+        slow_queries=[
+            SlowSqlEntry(sql_template="UPDATE t SET x=?", count=12,
+                         avg_ms=12000, max_ms=18400),
+        ],
+    )]
+    html = _flat(render_html(_http_ok_report(), db_report=_db_report(checks)))
+
+    # 关键：主徽标是「正常」（不是「容量预警」）
+    assert '<span class="badge badge-ok">正常</span>' in html
+    assert '<span class="badge badge-warn">' not in html
+    # 慢 SQL 独立徽标追加
+    assert '<span class="badge badge-slow">慢 SQL · 1 条</span>' in html
+    # 卡片底部说明区仍能看见"存在 N 条慢 SQL…"的旧文案（_db_slow_sql_note 现生成）
+    assert "<li>存在 1 条慢 SQL，最慢 18.4s</li>" in html
     """单系统时不追加合计行。"""
     checks = [
         _db_check("门户系统-主库", "mysql", "ok", elapsed_ms=5.0),
