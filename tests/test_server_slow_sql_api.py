@@ -199,6 +199,7 @@ class TestSlowSqlHtmlRendering:
     ):
         """项目级汇总页：分档 class + 趋势文本 + 汇总条都得渲染。"""
         import json as _json
+        from datetime import datetime, timedelta
 
         from iims_server.dao import projects as projects_dao
         from iims_server.dao.scope import all_scope
@@ -224,10 +225,17 @@ class TestSlowSqlHtmlRendering:
             note="",
             master_key=load_master_key(),
         )
+        # 用相对日期：DAO 默认只查最近 30 天，硬编码日期会随时间推移滑出窗口
+        recent_start = (datetime.now() - timedelta(days=2)).replace(
+            hour=10, minute=0, second=0
+        ).isoformat(timespec="seconds")
+        recent_end = (datetime.now() - timedelta(days=2)).replace(
+            hour=10, minute=0, second=5
+        ).isoformat(timespec="seconds")
         run_row = server_conn.execute(
             "INSERT INTO inspection_run(project_slug, kind, started_at, finished_at, status) "
-            "VALUES (?, 'db', '2026-09-27T10:00:00', '2026-09-27T10:00:05', 'ok')",
-            (project.slug,),
+            "VALUES (?, 'db', ?, ?, 'ok')",
+            (project.slug, recent_start, recent_end),
         )
         run_id = run_row.lastrowid
         detail = {
@@ -288,16 +296,31 @@ class TestSlowSqlHtmlRendering:
 
         inst_a, inst_b = _mk_instance("A库"), _mk_instance("B库")
 
-        # 两条 SQL：近期的（今天）与远期的（60 天前，用于验证 range=all）
+        # 两条 SQL：近期的（2 天前）与远期的（60 天前，用于验证 range=all）
+        # 用相对日期：DAO 默认只查最近 30 天，硬编码日期会随时间推移滑出窗口
+        from datetime import datetime, timedelta
+
+        recent_start = (datetime.now() - timedelta(days=2)).replace(
+            hour=10, minute=0, second=0
+        ).isoformat(timespec="seconds")
+        recent_end = (datetime.now() - timedelta(days=2)).replace(
+            hour=10, minute=0, second=5
+        ).isoformat(timespec="seconds")
+        old_start = (datetime.now() - timedelta(days=60)).replace(
+            hour=10, minute=0, second=0
+        ).isoformat(timespec="seconds")
+        old_end = (datetime.now() - timedelta(days=60)).replace(
+            hour=10, minute=0, second=5
+        ).isoformat(timespec="seconds")
         run_recent = server_conn.execute(
             "INSERT INTO inspection_run(project_slug, kind, started_at, finished_at, status) "
-            "VALUES (?, 'db', '2026-09-27T10:00:00', '2026-09-27T10:00:05', 'ok')",
-            (project.slug,),
+            "VALUES (?, 'db', ?, ?, 'ok')",
+            (project.slug, recent_start, recent_end),
         ).lastrowid
         run_old = server_conn.execute(
             "INSERT INTO inspection_run(project_slug, kind, started_at, finished_at, status) "
-            "VALUES (?, 'db', '2026-07-01T10:00:00', '2026-07-01T10:00:05', 'ok')",
-            (project.slug,),
+            "VALUES (?, 'db', ?, ?, 'ok')",
+            (project.slug, old_start, old_end),
         ).lastrowid
 
         def _add_result(run_id, inst, sql):
@@ -367,15 +390,21 @@ class TestSlowSqlHtmlRendering:
         )
         # 两个观测必须是**两轮**（各有自己的 run_id）：同一轮的重复行会被
         # `_merge_and_sort` 按 (run_id, instance_id, digest) 去重成一条。
+        # 用相对日期：DAO 默认只查最近 30 天，硬编码日期会随时间推移滑出窗口
+        recent_base = datetime.now() - timedelta(days=2)
+        old_start = recent_base.replace(hour=8, minute=0, second=0).isoformat(timespec="seconds")
+        old_end = recent_base.replace(hour=8, minute=0, second=5).isoformat(timespec="seconds")
+        new_start = recent_base.replace(hour=10, minute=0, second=0).isoformat(timespec="seconds")
+        new_end = recent_base.replace(hour=10, minute=0, second=5).isoformat(timespec="seconds")
         run_old = server_conn.execute(
             "INSERT INTO inspection_run(project_slug, kind, started_at, finished_at, status) "
-            "VALUES (?, 'db', '2026-09-27T08:00:00', '2026-09-27T08:00:05', 'ok')",
-            (project.slug,),
+            "VALUES (?, 'db', ?, ?, 'ok')",
+            (project.slug, old_start, old_end),
         ).lastrowid
         run_new = server_conn.execute(
             "INSERT INTO inspection_run(project_slug, kind, started_at, finished_at, status) "
-            "VALUES (?, 'db', '2026-09-27T10:00:00', '2026-09-27T10:00:05', 'ok')",
-            (project.slug,),
+            "VALUES (?, 'db', ?, ?, 'ok')",
+            (project.slug, new_start, new_end),
         ).lastrowid
 
         digest = "SELECT * FROM inc_tbl WHERE id = 1"
@@ -428,10 +457,17 @@ class TestSlowSqlHtmlRendering:
         long_sql = "SELECT " + ", ".join(f"col_{i}" for i in range(60)) + " FROM big_table"
         assert len(long_sql) > 200, "用例前提：这条 SQL 必须超过截断阈值"
 
+        # 用相对日期：DAO 默认只查最近 30 天，硬编码日期会随时间推移滑出窗口
+        recent_start = (datetime.now() - timedelta(days=2)).replace(
+            hour=10, minute=0, second=0
+        ).isoformat(timespec="seconds")
+        recent_end = (datetime.now() - timedelta(days=2)).replace(
+            hour=10, minute=0, second=5
+        ).isoformat(timespec="seconds")
         run_recent = server_conn.execute(
             "INSERT INTO inspection_run(project_slug, kind, started_at, finished_at, status) "
-            "VALUES (?, 'db', '2026-09-27T10:00:00', '2026-09-27T10:00:05', 'ok')",
-            (project.slug,),
+            "VALUES (?, 'db', ?, ?, 'ok')",
+            (project.slug, recent_start, recent_end),
         ).lastrowid
         # 上一轮：2 小时前（躲开 `_TREND_MIN_AGE_SECONDS=3600` 的"够旧"下界）
         prev_at = (datetime.now() - timedelta(hours=2)).isoformat(timespec="seconds")
@@ -475,6 +511,7 @@ class TestSlowSqlHtmlRendering:
     ):
         """单实例详情页：用 uuid 作 path 参数，必须 200 + 渲染 view。"""
         import json as _json
+        from datetime import datetime, timedelta
 
         from iims_server.dao import projects as projects_dao
         from iims_server.dao.scope import all_scope
@@ -499,10 +536,17 @@ class TestSlowSqlHtmlRendering:
             note="",
             master_key=load_master_key(),
         )
+        # 用相对日期：DAO 默认只查最近 30 天，硬编码日期会随时间推移滑出窗口
+        recent_start = (datetime.now() - timedelta(days=2)).replace(
+            hour=10, minute=0, second=0
+        ).isoformat(timespec="seconds")
+        recent_end = (datetime.now() - timedelta(days=2)).replace(
+            hour=10, minute=0, second=5
+        ).isoformat(timespec="seconds")
         run_row = server_conn.execute(
             "INSERT INTO inspection_run(project_slug, kind, started_at, finished_at, status) "
-            "VALUES (?, 'db', '2026-09-27T10:00:00', '2026-09-27T10:00:05', 'ok')",
-            (project.slug,),
+            "VALUES (?, 'db', ?, ?, 'ok')",
+            (project.slug, recent_start, recent_end),
         )
         run_id = run_row.lastrowid
         detail = {
