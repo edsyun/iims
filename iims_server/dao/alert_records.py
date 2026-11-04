@@ -21,11 +21,15 @@ from .scope import Scope
 __all__ = [
     "AlertRecord",
     "SUPPRESS_WINDOWS",
+    "ALERT_STATUSES",
     "create_record",
     "list_recent",
     "list_by_host",
+    "list_by_filter",
     "is_suppressed",
     "count_unsuppressed",
+    "update_status",
+    "batch_update_status",
 ]
 
 
@@ -47,6 +51,7 @@ class AlertRecord:
     notify_error: str
     suppressed: bool
     suppress_reason: str
+    status: str  # 'pending' | 'acknowledged' | 'resolved'
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "AlertRecord":
@@ -65,7 +70,12 @@ class AlertRecord:
             notify_error=row["notify_error"] or "",
             suppressed=bool(row["suppressed"]),
             suppress_reason=row["suppress_reason"] or "",
+            status=row.get("status") or "pending",
         )
+
+
+#: 告警状态：未处理 → 已确认 → 已处理
+ALERT_STATUSES: tuple[str, ...] = ("pending", "acknowledged", "resolved")
 
 
 #: 抑制时间窗口（小时）：可选 1h/6h/12h/24h，默认 12h
@@ -261,3 +271,184 @@ def count_unsuppressed(
         (project_id, cutoff),
     ).fetchone()
     return row["cnt"] if row else 0
+
+
+def list_by_filter(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    *,
+    level: str | None = None,
+    status: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[AlertRecord]:
+    """按条件筛选告警记录列表（支持分页）。
+
+    Args:
+        scope: 项目作用域。
+        conn: 数据库连接。
+        project_id: 项目 slug。
+        level: 告警级别筛选（'warning' | 'critical'）。
+        status: 告警状态筛选（'pending' | 'acknowledged' | 'resolved'）。
+        start_date: 开始日期（ISO8601）。
+        end_date: 结束日期（ISO8601）。
+        limit: 每页条数。
+        offset: 偏移量。
+
+    Returns:
+        按触发时间倒序排列的告警记录列表。
+    """
+    scope.require(project_id)
+
+    conditions = ["scope = ?"]
+    params: list[Any] = [project_id]
+
+    if level:
+        conditions.append("level = ?")
+        params.append(level)
+    if status:
+        conditions.append("status = ?")
+        params.append(status)
+    if start_date:
+        conditions.append("triggered_at >= ?")
+        params.append(start_date)
+    if end_date:
+        conditions.append("triggered_at < ?")
+        params.append(end_date)
+
+    where_clause = " AND ".join(conditions)
+    params.extend([limit, offset])
+
+    rows = conn.execute(
+        f"""SELECT * FROM alert_records
+            WHERE {where_clause}
+            ORDER BY triggered_at DESC, id DESC
+            LIMIT ? OFFSET ?""",
+        params,
+    ).fetchall()
+    return [AlertRecord.from_row(row) for row in rows]
+
+
+def count_by_filter(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    *,
+    level: str | None = None,
+    status: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> int:
+    """按条件统计告警记录数量。"""
+    scope.require(project_id)
+
+    conditions = ["scope = ?"]
+    params: list[Any] = [project_id]
+
+    if level:
+        conditions.append("level = ?")
+        params.append(level)
+    if status:
+        conditions.append("status = ?")
+        params.append(status)
+    if start_date:
+        conditions.append("triggered_at >= ?")
+        params.append(start_date)
+    if end_date:
+        conditions.append("triggered_at < ?")
+        params.append(end_date)
+
+    where_clause = " AND ".join(conditions)
+    row = conn.execute(
+        f"SELECT COUNT(*) as cnt FROM alert_records WHERE {where_clause}",
+        params,
+    ).fetchone()
+    return row["cnt"] if row else 0
+
+
+def update_status(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    alert_id: int,
+    status: str,
+) -> bool:
+    """更新单条告警状态。
+
+    Args:
+        scope: 项目作用域。
+        conn: 数据库连接。
+        project_id: 项目 slug。
+        alert_id: 告警 ID。
+        status: 新状态（'pending' | 'acknowledged' | 'resolved'）。
+
+    Returns:
+        是否更新成功。
+    """
+    scope.require(project_id)
+    if status not in ALERT_STATUSES:
+        raise ValueError(f"无效的告警状态：{status}")
+
+    with db.transaction(conn):
+        cursor = conn.execute(
+            """UPDATE alert_records
+               SET status = ?
+               WHERE id = ? AND scope = ?""",
+            (status, alert_id, project_id),
+        )
+    return cursor.rowcount > 0
+
+
+def batch_update_status(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    alert_ids: list[int],
+    status: str,
+) -> int:
+    """批量更新告警状态。
+
+    Args:
+        scope: 项目作用域。
+        conn: 数据库连接。
+        project_id: 项目 slug。
+        alert_ids: 告警 ID 列表。
+        status: 新状态。
+
+    Returns:
+        更新的记录数。
+    """
+    scope.require(project_id)
+    if status not in ALERT_STATUSES:
+        raise ValueError(f"无效的告警状态：{status}")
+    if not alert_ids:
+        return 0
+
+    placeholders = ",".join("?" for _ in alert_ids)
+    with db.transaction(conn):
+        cursor = conn.execute(
+            f"""UPDATE alert_records
+                SET status = ?
+                WHERE id IN ({placeholders}) AND scope = ?""",
+            (status, *alert_ids, project_id),
+        )
+    return cursor.rowcount
+
+
+def get_by_id(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    alert_id: int,
+) -> AlertRecord | None:
+    """按 ID 获取单条告警记录。"""
+    scope.require(project_id)
+    row = conn.execute(
+        """SELECT * FROM alert_records
+           WHERE id = ? AND scope = ?""",
+        (alert_id, project_id),
+    ).fetchone()
+    return AlertRecord.from_row(row) if row else None
