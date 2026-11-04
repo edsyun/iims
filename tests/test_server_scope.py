@@ -33,6 +33,11 @@ INTERNAL_ALLOWED = frozenset(
         "iims_server/dao/scope.py",
         # 主机上报通道鉴权依赖（Task 8）：引用 internal_scope() 作文档说明，实际使用 for_projects()。
         "iims_server/web/deps.py",
+        # 告警检测引擎（v1.1 主动告警）：巡检后由 executor 调用，按项目检查主机指标是否超阈值，
+        # 与执行器同属后台路径，无"当前用户"上下文。
+        "iims_server/alert_engine.py",
+        # 邮件通知（v1.1 主动告警）：由执行器/告警引擎调用发送邮件，与 notify.py 同属后台通知路径。
+        "iims_server/email_notify.py",
     }
 )
 
