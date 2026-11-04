@@ -37,6 +37,7 @@ from iims.core.models import InspectionReport
 from iims.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_verdict
 
 from . import db, host_collect, paths, secretstore
+from . import alert_engine
 from .dao import host_monitor as host_dao
 from .dao import item_results as results_dao
 from .dao import projects as projects_dao
@@ -273,6 +274,17 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         # 主机采集失败**绝不**把整轮判成 fail —— 单向降级（AGENTS.md §4 第 2 条），
         # 失败的**原因**由 `collect_hosts_for_report` 写进 `note`，报告里如实说明。
         hosts = collect_hosts_for_report(slug, conn)
+        # 告警检测：检查主机指标是否超阈值，触发告警记录与通知
+        try:
+            alert_result = alert_engine.process_alerts_for_run(conn, slug, run_id, hosts)
+            if alert_result["triggered"] > 0:
+                logger.info(
+                    "告警检测完成：项目=%s 检查=%d 触发=%d 通知=%d 抑制=%d",
+                    slug, alert_result["checked"], alert_result["triggered"],
+                    alert_result["notified"], alert_result["suppressed"]
+                )
+        except Exception:  # noqa: BLE001 —— 告警检测绝不拖垮巡检
+            logger.exception("告警检测失败（不影响巡检结果）")
         # 趋势对比的"历史"：本轮此刻还是 running，天然不在 `recent_completed_runs` 里，
         # 所以**不需要**排除（排除逻辑只在重建路径上，见 `_trend_history_for_run`）。
         rel_path = _write_report(
