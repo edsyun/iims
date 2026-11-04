@@ -948,6 +948,81 @@ td.host-ip { white-space: nowrap; }
 td.host-method, td.host-status, td.password-state, td.expected-status, td.password-cleared { white-space: nowrap; }
 td.password-state, td.password-cleared { color: var(--muted); }
 
+/* ============ 告警级别样式（A5：告警 UI 标识） ============ */
+/* 告警级别颜色变量 */
+:root {
+  --alert-warn: #d4a017;
+  --alert-warn-soft: #fef7e0;
+  --alert-warn-line: #f5e6b8;
+  --alert-warn-text: #7a5f1c;
+  --alert-critical: #c0392b;
+  --alert-critical-soft: #fde8e6;
+  --alert-critical-line: #f5c6c2;
+  --alert-critical-text: #8b2a23;
+}
+
+/* 告警徽标 */
+.alert-badge {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 10px; border-radius: 12px;
+  font-size: 12px; font-weight: 600; letter-spacing: 0.3px; white-space: nowrap;
+}
+.alert-badge::before {
+  content: ""; width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px;
+}
+.alert-badge.warning {
+  background: var(--alert-warn-soft); color: var(--alert-warn-text);
+  border: 1px solid var(--alert-warn-line);
+}
+.alert-badge.warning::before { background: var(--alert-warn); }
+.alert-badge.critical {
+  background: var(--alert-critical-soft); color: var(--alert-critical-text);
+  border: 1px solid var(--alert-critical-line);
+}
+.alert-badge.critical::before {
+  background: var(--alert-critical);
+  animation: alert-pulse 2s ease-in-out infinite;
+}
+@keyframes alert-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+
+/* 告警卡片 */
+.alert-card {
+  background: var(--panel); border: 1px solid var(--line);
+  border-left: 4px solid var(--muted); border-radius: var(--radius-lg);
+  padding: 14px 18px; margin-bottom: 12px; box-shadow: var(--shadow-1);
+}
+.alert-card.warning {
+  border-left-color: var(--alert-warn);
+  background: linear-gradient(90deg, var(--alert-warn-soft) 0%, var(--panel) 40%);
+}
+.alert-card.critical {
+  border-left-color: var(--alert-critical);
+  background: linear-gradient(90deg, var(--alert-critical-soft) 0%, var(--panel) 40%);
+}
+.alert-card .alert-head {
+  display: flex; align-items: center; gap: 10px; margin-bottom: 8px;
+}
+.alert-card .alert-title { font-size: 14px; font-weight: 700; color: var(--text); }
+.alert-card .alert-time {
+  margin-left: auto; font-size: 12px; color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.alert-card .alert-body { font-size: 13px; color: var(--text-soft); line-height: 1.6; }
+.alert-card .alert-meta {
+  display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px;
+  padding-top: 10px; border-top: 1px solid var(--line-soft);
+  font-size: 12px; color: var(--muted);
+}
+.alert-card .alert-meta dt { font-weight: 600; color: var(--text-soft); display: inline; }
+.alert-card .alert-meta dd { margin: 0 0 0 4px; display: inline; }
+.alert-card .alert-meta dd + dt { margin-left: 12px; }
+
+/* 告警表格行高亮 */
+.table tbody tr.alert-row-warning { background: var(--alert-warn-soft); }
+.table tbody tr.alert-row-warning:hover { background: #fdf0c8; }
+.table tbody tr.alert-row-critical { background: var(--alert-critical-soft); }
+.table tbody tr.alert-row-critical:hover { background: #fbd9d6; }
+
 /* ============ 响应式微调：≤720px 卡片/表格压缩 ============ */
 @media (max-width: 720px) {
   .topbar { padding: 10px 14px; gap: 10px; flex-wrap: wrap; }

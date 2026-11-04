@@ -30,6 +30,8 @@ __all__ = [
     "EmailNotifyOutcome",
     "send_alert_email",
     "send_smtp_test_email",
+    "send_threshold_alert_email",
+    "build_threshold_alert_html",
     "SMTP_RECORD_ID",
 ]
 
@@ -373,3 +375,249 @@ def _escape(text: str) -> str:
         .replace('"', "&quot;")
         .replace("'", "&#39;")
     )
+
+
+# ============ A6：阈值告警邮件模板 ============
+
+#: 告警级别配色（与 alert-ui-design.md 同源）
+ALERT_LEVEL_STYLES = {
+    "warning": {
+        "level_color": "#E08E31",
+        "level_name": "Warning",
+        "level_label": "预警",
+        "level_text_color": "#7a5f1c",
+        "level_bg_color": "#fef7e0",
+    },
+    "critical": {
+        "level_color": "#C0504D",
+        "level_name": "Critical",
+        "level_label": "严重",
+        "level_text_color": "#8b2a23",
+        "level_bg_color": "#fde8e6",
+    },
+}
+
+
+def build_threshold_alert_html(
+    *,
+    project_name: str,
+    level: str,
+    object_name: str,
+    metric_name: str,
+    current_value: str,
+    threshold_value: str,
+    trigger_time: str,
+    detail_url: str = "",
+    system_version: str = "",
+) -> str:
+    """构建阈值告警邮件的 HTML 正文（A6 邮件模板）。
+
+    Args:
+        project_name: 项目名称。
+        level: 告警级别（"warning" 或 "critical"）。
+        object_name: 告警对象（主机 IP / 实例名）。
+        metric_name: 告警指标中文名。
+        current_value: 当前值（带单位）。
+        threshold_value: 阈值（带单位）。
+        trigger_time: 触发时间。
+        detail_url: 详情页链接。
+        system_version: 系统版本号。
+
+    Returns:
+        完整的 HTML 邮件正文。
+    """
+    style = ALERT_LEVEL_STYLES.get(level, ALERT_LEVEL_STYLES["warning"])
+
+    detail_link = ""
+    if detail_url:
+        detail_link = f"""
+        <tr>
+          <td align="center" style="padding: 8px 32px 24px;">
+            <a href="{_escape(detail_url)}" style="display:inline-block; padding:10px 24px; background:#1F497D; color:#ffffff; text-decoration:none; border-radius:6px; font-size:14px; font-weight:600;">
+              查看详情
+            </a>
+          </td>
+        </tr>"""
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IIMS 告警通知</title>
+</head>
+<body style="margin:0; padding:0; background:#f4f6f8; font-family:Arial, Helvetica, sans-serif;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6f8;">
+    <tr>
+      <td align="center" style="padding:24px 16px;">
+        <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="background:#ffffff; border-radius:8px; overflow:hidden; box-shadow:0 2px 8px rgba(0,0,0,0.08);">
+          <tr>
+            <td height="4" style="background:{style['level_color']};"></td>
+          </tr>
+          <tr>
+            <td style="padding:24px 32px 16px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                <tr>
+                  <td>
+                    <p style="margin:0 0 4px; font-size:11px; letter-spacing:2px; text-transform:uppercase; color:#8a99ad;">IIMS 智能巡检系统</p>
+                    <h1 style="margin:0; font-size:20px; font-weight:700; color:#1a2434;">
+                      {_escape(style['level_label'])}告警
+                    </h1>
+                  </td>
+                  <td align="right" valign="top">
+                    <span style="display:inline-block; padding:4px 12px; border-radius:12px; font-size:12px; font-weight:600; color:{style['level_text_color']}; background:{style['level_bg_color']};">
+                      {_escape(style['level_name'])}
+                    </span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:0 32px;">
+              <hr style="border:none; border-top:1px solid #e2e8f0; margin:0;">
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:20px 32px;">
+              <p style="margin:0 0 16px; font-size:14px; color:#374151; line-height:1.6;">
+                <strong>{_escape(project_name)}</strong> 项目检测到指标异常，请及时处理。
+              </p>
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; overflow:hidden;">
+                <tr>
+                  <td style="padding:12px 16px; border-bottom:1px solid #e2e8f0;">
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                      <tr>
+                        <td style="font-size:12px; color:#5a6a80; width:100px;">告警对象</td>
+                        <td style="font-size:13px; color:#1a2434; font-weight:600;">{_escape(object_name)}</td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding:12px 16px; border-bottom:1px solid #e2e8f0;">
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                      <tr>
+                        <td style="font-size:12px; color:#5a6a80; width:100px;">告警指标</td>
+                        <td style="font-size:13px; color:#1a2434;">{_escape(metric_name)}</td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding:12px 16px; border-bottom:1px solid #e2e8f0;">
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                      <tr>
+                        <td style="font-size:12px; color:#5a6a80; width:100px;">当前值</td>
+                        <td style="font-size:13px; color:#c0392b; font-weight:700;">{_escape(current_value)}</td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding:12px 16px; border-bottom:1px solid #e2e8f0;">
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                      <tr>
+                        <td style="font-size:12px; color:#5a6a80; width:100px;">阈值</td>
+                        <td style="font-size:13px; color:#1a2434;">{_escape(threshold_value)}</td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding:12px 16px;">
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                      <tr>
+                        <td style="font-size:12px; color:#5a6a80; width:100px;">触发时间</td>
+                        <td style="font-size:13px; color:#1a2434; font-family:monospace;">{_escape(trigger_time)}</td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          {detail_link}
+          <tr>
+            <td style="padding:16px 32px; background:#f8fafc; border-top:1px solid #e2e8f0;">
+              <p style="margin:0; font-size:12px; color:#8a99ad; line-height:1.6;">
+                此邮件由 IIMS 智能巡检系统自动发送。如需修改告警规则，请前往项目设置 &rarr; 告警配置。
+                <br>
+                <span style="color:#5a6a80;">告警抑制：</span>同一问题 12 小时内仅通知一次。
+              </p>
+            </td>
+          </tr>
+        </table>
+        <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="margin-top:16px;">
+          <tr>
+            <td align="center" style="font-size:11px; color:#8a99ad;">
+              IIMS 智能巡检系统{_escape(' · ' + system_version if system_version else '')}
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>"""
+
+
+def send_threshold_alert_email(
+    slug: str,
+    *,
+    conn: sqlite3.Connection,
+    level: str,
+    object_name: str,
+    metric_name: str,
+    current_value: str,
+    threshold_value: str,
+    trigger_time: str,
+    detail_url: str = "",
+) -> EmailNotifyOutcome:
+    """发送阈值告警邮件（A6：主机/数据库指标超阈值时触发）。
+
+    Args:
+        slug: 项目 slug。
+        conn: 数据库连接。
+        level: 告警级别（"warning" 或 "critical"）。
+        object_name: 告警对象（主机 IP / 实例名）。
+        metric_name: 告警指标中文名。
+        current_value: 当前值。
+        threshold_value: 阈值。
+        trigger_time: 触发时间。
+        detail_url: 详情页链接。
+
+    Returns:
+        EmailNotifyOutcome：发送结果。
+    """
+    config, reason = load_smtp_config(slug, conn=conn)
+    if config is None:
+        return EmailNotifyOutcome(sent=False, reason=reason)
+
+    project = projects_dao.get(internal_scope(), conn, slug)
+    project_name = project.name if project else slug
+
+    from iims import version_string
+
+    html_body = build_threshold_alert_html(
+        project_name=project_name,
+        level=level,
+        object_name=object_name,
+        metric_name=metric_name,
+        current_value=current_value,
+        threshold_value=threshold_value,
+        trigger_time=trigger_time,
+        detail_url=detail_url,
+        system_version=version_string(),
+    )
+
+    style = ALERT_LEVEL_STYLES.get(level, ALERT_LEVEL_STYLES["warning"])
+    subject = f"【IIMS {style['level_label']}】{project_name} - {object_name} {metric_name}超阈值"
+
+    try:
+        _send_via_smtp(config, subject, html_body)
+    except Exception as exc:
+        _logger.exception("项目 %s 的阈值告警邮件发送失败", slug)
+        return EmailNotifyOutcome(sent=False, reason=f"SMTP 发送失败：{exc}")
+
+    return EmailNotifyOutcome(sent=True, reason=f"已发送 {level} 级别告警邮件")

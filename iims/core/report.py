@@ -28,6 +28,7 @@ from .slow_sql_format import (
     format_rows,
     slow_sql_unavailable_note,
 )
+from .trend_chart import render_trend_section as _render_trend_chart
 
 __all__ = [
     "render_html",
@@ -320,6 +321,20 @@ details.slow-sql > .copy-btn:disabled { opacity: .45; cursor: default; }
 .trend-list li { margin: 4px 0; font-size: 13.5px; color: #3a444f; }
 .trend-change { color: #b4232a; }
 .trend-no-change { font-size: 13.5px; color: #4b7d5f; }
+
+/* —— 趋势图（inline SVG，与首页 .chart 同源） —— */
+.trend-chart { display: block; width: 100%; height: auto; margin: 8px 0; }
+.trend-chart text { font-family: "SF Mono", Menlo, Consolas, monospace; }
+.trend-summary { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 13px; color: #4b5560; }
+.trend-arrow { font-weight: 700; font-size: 14px; }
+.trend-arrow.up { color: #b4232a; }
+.trend-arrow.down { color: #1f7a4d; }
+.trend-arrow.flat { color: #8a99ad; }
+.trend-delta { font-weight: 700; font-family: "SF Mono", Menlo, Consolas, monospace; }
+.trend-desc { color: #8a99ad; font-size: 12px; }
+.host-trends-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin: 16px 0; }
+.host-trend-item { background: #fdfcf9; border: 1px solid #ece7dd; border-radius: 8px; padding: 12px; }
+.host-trend-item .trend-title { font-size: 13px; margin: 0 0 6px; color: #1c2530; }
 
 /* —— details/summary 样式（C） —— */
 .panel-summary {
@@ -647,6 +662,83 @@ def _host_section(hosts: dict) -> list[str]:
         parts.append('<div class="host-cards">')
         parts.extend(_host_card(host, verdict) for host, verdict in members)
         parts.append("</div>")
+    return parts
+
+
+#: 主机趋势图展示的核心指标（与 `_HOST_COLUMNS` 的展示顺序一致，只取 3 个核心资源指标）。
+_HOST_TREND_METRICS: tuple[tuple[str, str, float | None, float | None], ...] = (
+    # (metric_key, 中文标签, 警戒阈值, 告警阈值)
+    ("cpu_usage", "CPU 使用率", 70.0, 85.0),
+    ("memory_usage", "内存使用率", 80.0, 90.0),
+    ("disk_usage", "磁盘使用率", 80.0, 90.0),
+)
+
+
+def _host_trends_section(host_trends: dict | None, hosts: dict) -> list[str]:
+    """主机趋势图分区：为每台主机渲染 3 个核心指标的 7 天趋势图。
+
+    Args:
+        host_trends: ``{ip: {metric: [{"date": ..., "value": ...}, ...], ...}, ...}``
+            由执行器从 ``list_metrics_daily()`` 取数后传入。None 或空则不渲染。
+        hosts: 当前轮次的主机数据（用于获取主机列表和类型）。
+
+    Returns:
+        HTML 片段列表。
+    """
+    if not host_trends:
+        return []
+
+    parts: list[str] = []
+    rows = list(hosts.get("hosts") or [])
+    if not rows:
+        return []
+
+    # 按主机类型分组（与 `_host_section` 同源）
+    groups: dict[str, list[dict]] = {}
+    for host in rows:
+        groups.setdefault(str(host.get("type") or "未知"), []).append(host)
+
+    parts.append('<h3 class="sys-title">主机趋势（近 7 天）</h3>')
+    parts.append('<p class="section-empty" style="font-size:12px;">'
+                 '折线 = 每日均值 · 虚线 = 历史均值 · 阈值带：黄 = 警戒 · 红 = 告警</p>')
+
+    for type_name, type_hosts in groups.items():
+        parts.append(f'<h4 class="sys-title" style="font-size:14px;">{escape(type_name)}</h4>')
+        parts.append('<div class="host-trends-grid">')
+
+        for host in type_hosts:
+            ip = host.get("ip", "")
+            trends = host_trends.get(ip)
+            if not trends:
+                continue
+
+            parts.append(f'<div class="host-trend-item">')
+            parts.append(f'<div class="trend-title">{escape(ip)}</div>')
+
+            for metric_key, metric_label, threshold_warn, threshold_fail in _HOST_TREND_METRICS:
+                metric_data = trends.get(metric_key)
+                if not metric_data:
+                    continue
+
+                # 从数据中计算均值（如果后端没传）
+                values = [d.get("value") for d in metric_data if d.get("value") is not None]
+                avg_value = sum(values) / len(values) if values else None
+
+                chart_html = _render_trend_chart(
+                    title=metric_label,
+                    data=metric_data,
+                    avg_value=avg_value,
+                    unit="%",
+                    threshold_warn=threshold_warn,
+                    threshold_fail=threshold_fail,
+                    show_summary=True,
+                )
+                parts.append(chart_html)
+
+            parts.append('</div>')
+
+        parts.append('</div>')
+
     return parts
 
 
@@ -1225,6 +1317,7 @@ def render_html(
     hosts: dict | None = None,
     slow_sql_trend: dict | None = None,
     trend_history: list | None = None,
+    host_trends: dict | None = None,
 ) -> str:
     """把巡检结果渲染为自包含的中文 HTML（内联 CSS，可直接离线查看/发送）。
 
@@ -1556,6 +1649,11 @@ def render_html(
     # —— 主机巡检（可选分区：与 HTTP / 数据库两块独立汇总，包裹在 <details> 里） ——
     if hosts:
         host_body_parts = _host_section(hosts)
+        # 主机趋势图（如果有历史数据）
+        trend_parts = _host_trends_section(host_trends, hosts)
+        if trend_parts:
+            host_body_parts.append('<hr class="section-divider">')
+            host_body_parts.extend(trend_parts)
         host_open = _panel_should_open(panel_states, "主机巡检")
         host_title = _panel_summary_badge(panel_states, "主机巡检")
         parts.append(
@@ -1599,6 +1697,7 @@ def write_html_report(
     project_name: str = "",
     hosts: dict | None = None,
     trend_history: list | None = None,
+    host_trends: dict | None = None,
 ) -> Path:
     """把 HTML 报告写入 reports_dir（缺省 REPORTS_DIR）。
 
@@ -1614,6 +1713,9 @@ def write_html_report(
     ``trend_history`` 是最近几次**已完成**轮次的统计摘要列表（最新的在最前），
     只有它非空时才渲染趋势对比区（``None`` / 空列表 = 向后兼容桌面端 / CLI）——
     "本次"的那一半由 :func:`_trend_current` 现算，调用方不必自己数。
+
+    ``host_trends`` 是主机指标时序数据（``{ip: {metric: [daily_points]}}``），
+    非空时在主机分区末尾渲染 7 天趋势图。
     """
     if reports_dir is None:
         reports_dir = Path(REPORTS_DIR)
@@ -1627,6 +1729,7 @@ def write_html_report(
             project_name=project_name,
             hosts=hosts,
             trend_history=trend_history,
+            host_trends=host_trends,
         ),
         encoding="utf-8",
     )
