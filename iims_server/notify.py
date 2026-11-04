@@ -1,5 +1,5 @@
 # iims_server/notify.py
-"""巡检通知（S4 第三篇）：轮次异常时推飞书，连续失败升级。
+"""巡检通知（S4 第三篇）：轮次异常时推飞书 + 发邮件，连续失败升级。
 
 **只报忧**：`status='fail'` 的轮次才推送——正常轮次每天一条会把群刷爆，而巡检的价值在于
 "有问题时叫人"。停止 / 跳过（用户主动、重入）也不推：那不是"巡检发现问题"。
@@ -11,7 +11,7 @@
 `ESCALATE_AFTER` 时在文案开头加一句"⚠️ 连续 N 次异常"——设计 §8.2 要的"连续 3 次失败升级"。
 
 **秘密边界**：webhook 是项目级密文（`project.feishu_webhook_enc`，AAD = slug），
-本模块解密后**只在内存里**用一次，绝不进日志、审计或页面。
+本模块解密后**只在内存里**用一次，绝不进日志、审计或页面。SMTP 密码同理。
 
 **失败方向**：发送失败（网络 / 机器人报错 / 密文解不开）**绝不影响巡检本身**——
 巡检的结论早已落库，通知只是尽力而为；原因由 :class:`NotifyOutcome` 如实带回。
@@ -22,11 +22,11 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from iims.core.share import ShareError, send_feishu_webhook
 
-from . import secretstore
+from . import email_notify, secretstore
 from .dao import inspection_runs as runs_dao
 from .dao import item_results as results_dao
 from .dao import projects as projects_dao
@@ -55,6 +55,10 @@ class NotifyOutcome:
     sent: bool
     reason: str = ""
     streak: int = 0
+    feishu_sent: bool = False
+    feishu_reason: str = ""
+    email_sent: bool = False
+    email_reason: str = ""
 
 
 def run_completed(
@@ -94,18 +98,55 @@ def _run_completed(run_id, *, conn, send, base_url) -> NotifyOutcome:
     if not _is_latest_completed(row["project_slug"], run_id, conn=conn):
         return NotifyOutcome(sent=False, reason="后面还有更新的轮次，这一条不再推送")
 
-    webhook, reason = _webhook_for(row["project_slug"], conn=conn)
-    if not webhook:
-        return NotifyOutcome(sent=False, reason=reason)
+    slug = row["project_slug"]
+    streak = _consecutive_failures(slug, run_id, conn=conn)
 
-    streak = _consecutive_failures(row["project_slug"], run_id, conn=conn)
-    text = _message(row, streak=streak, conn=conn, base_url=base_url)
-    sender = send or _send_feishu
-    try:
-        sender(webhook, text)
-    except (ShareError, Exception) as exc:  # noqa: BLE001 —— 发送失败也要如实返回
-        return NotifyOutcome(sent=False, reason=f"飞书发送失败：{exc}", streak=streak)
-    return NotifyOutcome(sent=True, reason="已推送", streak=streak)
+    # 飞书通知
+    feishu_sent = False
+    feishu_reason = ""
+    webhook, reason = _webhook_for(slug, conn=conn)
+    if webhook:
+        text = _message(row, streak=streak, conn=conn, base_url=base_url)
+        sender = send or _send_feishu
+        try:
+            sender(webhook, text)
+            feishu_sent = True
+            feishu_reason = "已推送"
+        except (ShareError, Exception) as exc:  # noqa: BLE001
+            feishu_reason = f"飞书发送失败：{exc}"
+    else:
+        feishu_reason = reason
+
+    # 邮件通知
+    email_sent = False
+    email_reason = ""
+    email_outcome = email_notify.send_alert_email(
+        slug, conn=conn, run_id=run_id, streak=streak, escalate_after=ESCALATE_AFTER
+    )
+    email_sent = email_outcome.sent
+    email_reason = email_outcome.reason
+
+    # 综合结果：任一渠道成功即算成功
+    any_sent = feishu_sent or email_sent
+    to_reasons = []
+    if feishu_sent:
+        to_reasons.append("飞书已推送")
+    elif feishu_reason:
+        to_reasons.append(f"飞书：{feishu_reason}")
+    if email_sent:
+        to_reasons.append("邮件已发送")
+    elif email_reason:
+        to_reasons.append(f"邮件：{email_reason}")
+
+    return NotifyOutcome(
+        sent=any_sent,
+        reason="；".join(to_reasons) if to_reasons else "无可用通知渠道",
+        streak=streak,
+        feishu_sent=feishu_sent,
+        feishu_reason=feishu_reason,
+        email_sent=email_sent,
+        email_reason=email_reason,
+    )
 
 
 def _webhook_for(slug: str, *, conn: sqlite3.Connection) -> tuple[str, str]:

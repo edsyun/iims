@@ -414,6 +414,53 @@ CREATE INDEX IF NOT EXISTS idx_ssh_digest   ON slow_sql_history(sql_digest);
 """
 
 
+# 0017：SMTP 邮件通知配置 + 告警规则表
+_M0017_SMTP_AND_ALERT_RULES = """\
+-- 项目级 SMTP 邮件通知配置（与 feishu_webhook_enc 同模式：密码加密存储）
+ALTER TABLE project ADD COLUMN smtp_host TEXT NOT NULL DEFAULT '';
+ALTER TABLE project ADD COLUMN smtp_port INTEGER NOT NULL DEFAULT 465;
+ALTER TABLE project ADD COLUMN smtp_user TEXT NOT NULL DEFAULT '';
+ALTER TABLE project ADD COLUMN smtp_password_enc TEXT NOT NULL DEFAULT '';
+ALTER TABLE project ADD COLUMN smtp_from TEXT NOT NULL DEFAULT '';
+ALTER TABLE project ADD COLUMN smtp_use_tls INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE project ADD COLUMN smtp_recipients TEXT NOT NULL DEFAULT '';
+
+-- 告警规则表：默认阈值 + 超级管理员自定义
+CREATE TABLE IF NOT EXISTS alert_rules (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope       TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    metric      TEXT NOT NULL,
+    threshold   REAL NOT NULL,
+    level       TEXT NOT NULL DEFAULT 'warning' CHECK(level IN ('warning', 'critical')),
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    UNIQUE(scope, metric)
+);
+CREATE INDEX IF NOT EXISTS idx_alert_rules_scope ON alert_rules(scope);
+
+-- 告警记录表：每次触发的告警历史
+CREATE TABLE IF NOT EXISTS alert_records (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope           TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    ip              TEXT NOT NULL,
+    metric          TEXT NOT NULL,
+    value           REAL NOT NULL,
+    threshold       REAL NOT NULL,
+    level           TEXT NOT NULL CHECK(level IN ('warning', 'critical')),
+    triggered_at    TEXT NOT NULL,
+    notified        INTEGER NOT NULL DEFAULT 0,
+    notified_at     TEXT,
+    notify_channel  TEXT NOT NULL DEFAULT '',
+    notify_error    TEXT NOT NULL DEFAULT '',
+    suppressed      INTEGER NOT NULL DEFAULT 0,
+    suppress_reason TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_alert_records_scope_time ON alert_records(scope, triggered_at DESC);
+CREATE INDEX IF NOT EXISTS idx_alert_records_scope_ip_metric ON alert_records(scope, ip, metric);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -452,6 +499,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         16,
         "slow_sql_instance_text",
         _wrap(16, "slow_sql_instance_text", _M0016_SLOW_SQL_INSTANCE_TEXT),
+    ),
+    Migration(
+        17,
+        "smtp_and_alert_rules",
+        _wrap(17, "smtp_and_alert_rules", _M0017_SMTP_AND_ALERT_RULES),
     ),
 )
 

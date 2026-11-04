@@ -295,6 +295,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "host_agent",
         # v15：慢 SQL 历史表（项目级 Top10 监控）
         "slow_sql_history",
+        # v17：告警规则与告警记录表（趋势基线 v1.1 + 主动告警 v1.1）
+        "alert_rules", "alert_records",
     }
     indexes = {
         row["name"]
@@ -314,6 +316,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "idx_host_agent_token",
         # v15：慢 SQL 历史表查询索引
         "idx_ssh_run", "idx_ssh_instance", "idx_ssh_digest",
+        # v17：告警规则与告警记录表索引
+        "idx_alert_rules_scope", "idx_alert_records_scope_time", "idx_alert_records_scope_ip_metric",
     }
     # 列集合比表集合更容易被漏掉：`ALTER TABLE … ADD COLUMN` 加列不改表集合，
     # 只钉表集合的话"v5 没加 enabled"会静默通过。

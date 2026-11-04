@@ -274,11 +274,26 @@ class Project:
     #: 不指望每个调用点都记得别打印整个对象。``""`` 表示"没有 webhook"。
     #: ⚠️ ``asdict()``/``astuple()`` 会带出密文/明文——别把对象整体序列化进日志或页面。
     feishu_webhook_enc: str = field(default="", repr=False)
+    # SMTP 邮件通知配置（v17 新增）
+    smtp_host: str = ""
+    smtp_port: int = 465
+    smtp_user: str = ""
+    smtp_password_enc: str = field(default="", repr=False)
+    smtp_from: str = ""
+    smtp_use_tls: bool = True
+    smtp_recipients: str = ""  # 逗号分隔的收件人列表
     created_at: str = ""
     updated_at: str = ""
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "Project":
+        # sqlite3.Row 不支持 get 方法，需要用 try/except 或 keys() 检查
+        def _get(key: str, default: Any = "") -> Any:
+            try:
+                return row[key]
+            except (KeyError, IndexError):
+                return default
+
         return cls(
             slug=row["slug"],
             project_id=row["project_id"],
@@ -287,6 +302,13 @@ class Project:
             note=row["note"] or "",
             enabled=bool(row["enabled"]),
             feishu_webhook_enc=row["feishu_webhook_enc"] or "",
+            smtp_host=_get("smtp_host") or "",
+            smtp_port=int(_get("smtp_port") or 465),
+            smtp_user=_get("smtp_user") or "",
+            smtp_password_enc=_get("smtp_password_enc") or "",
+            smtp_from=_get("smtp_from") or "",
+            smtp_use_tls=bool(_get("smtp_use_tls", 1)),
+            smtp_recipients=_get("smtp_recipients") or "",
             created_at=row["created_at"] or "",
             updated_at=row["updated_at"] or "",
         )

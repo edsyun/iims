@@ -47,6 +47,7 @@ from .scope import Scope
 
 __all__ = [
     "WEBHOOK_RECORD_ID",
+    "SMTP_RECORD_ID",
     "ProjectWriteError",
     "ProjectNotFoundError",
     "SecretKeyUnavailableError",
@@ -59,6 +60,8 @@ __all__ = [
     "delete",
     "set_webhook_enc",
     "webhook_enc",
+    "set_smtp_config",
+    "smtp_config",
     "SCHEDULE_TIME_RE",
     "list_schedules",
     "schedule_view",
@@ -69,6 +72,9 @@ __all__ = [
 #: 项目 webhook 密文的 AAD 记录标识（`core.secrets.record_aad("feishu_webhook", slug)`）。
 #: Task 10 页面解密（`secretstore.decrypt_or_reason(...)`）必须用**同一个**值。
 WEBHOOK_RECORD_ID = "feishu_webhook"
+
+#: 项目 SMTP 密码密文的 AAD 记录标识（与 webhook 同模式：AAD 绑 slug）。
+SMTP_RECORD_ID = "smtp_password"
 
 
 class ProjectWriteError(Exception):
@@ -620,3 +626,99 @@ def set_schedule_state(
             "schedule_last_failed=?, schedule_last_error=? WHERE slug=?",
             (now_text(now), int(ok), int(failed), _truncate_error(error), project_id),
         )
+
+
+# ---------- SMTP 邮件通知配置（v17） ----------
+
+
+def set_smtp_config(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    *,
+    host: str,
+    port: int = 465,
+    user: str = "",
+    password: str = "",
+    from_addr: str = "",
+    use_tls: bool = True,
+    recipients: str = "",
+    master_key: bytes | None = None,
+    now: datetime | None = None,
+) -> None:
+    """写项目的 SMTP 邮件通知配置。
+
+    密码加密存储（AAD 绑 slug），与 webhook 同模式。``password=""`` 表示清空密码；
+    ``password`` 为非空串时会加密后存储。
+
+    Args:
+        scope: 项目作用域。
+        conn: 数据库连接。
+        project_id: 项目 slug。
+        host: SMTP 服务器地址。
+        port: SMTP 端口（默认 465）。
+        user: SMTP 用户名。
+        password: SMTP 密码（明文，会被加密存储）；空串表示清空。
+        from_addr: 发件人地址；空串时默认使用 user。
+        use_tls: 是否启用 TLS/SSL。
+        recipients: 收件人列表（逗号分隔）。
+        master_key: 显式传入的密钥；None 时从环境变量读取。
+        now: 时间戳（测试用）。
+    """
+    scope.require(project_id)
+    if _fetch(conn, project_id) is None:
+        raise ProjectNotFoundError(f"项目不存在：{project_id}")
+
+    # 加密密码
+    if password:
+        key = secretstore.load_master_key() if master_key is None else master_key
+        if key is None:
+            raise SecretKeyUnavailableError(
+                "密钥不可读，无法加密 SMTP 密码（请检查 IIMS_SECRET_KEY_PATH 与密钥文件）"
+            )
+        password_enc = secretstore.encrypt_secret(
+            password, key, record_id=SMTP_RECORD_ID, project_id=project_id
+        )
+    else:
+        password_enc = ""
+
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE project SET smtp_host=?, smtp_port=?, smtp_user=?, "
+            "smtp_password_enc=?, smtp_from=?, smtp_use_tls=?, smtp_recipients=?, "
+            "updated_at=? WHERE slug=?",
+            (
+                host,
+                int(port),
+                user,
+                password_enc,
+                from_addr or user,
+                1 if use_tls else 0,
+                recipients,
+                now_text(now),
+                project_id,
+            ),
+        )
+
+
+def smtp_config(
+    scope: Scope, conn: sqlite3.Connection, project_id: str
+) -> dict[str, Any]:
+    """读取项目的 SMTP 配置（密码返回密文，由调用方解密）。
+
+    Returns:
+        包含 SMTP 配置字段的字典；项目不存在时抛 ProjectNotFoundError。
+    """
+    scope.require(project_id)
+    row = _fetch(conn, project_id)
+    if row is None:
+        raise ProjectNotFoundError(f"项目不存在：{project_id}")
+    return {
+        "host": row["smtp_host"] or "",
+        "port": int(row["smtp_port"] or 465),
+        "user": row["smtp_user"] or "",
+        "password_enc": row["smtp_password_enc"] or "",
+        "from_addr": row["smtp_from"] or "",
+        "use_tls": bool(row["smtp_use_tls"]),
+        "recipients": row["smtp_recipients"] or "",
+    }

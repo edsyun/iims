@@ -60,6 +60,8 @@ __all__ = [
     "WATER_METRICS",
     "weekly_peaks",
     "weekly_latest",
+    "list_metrics_daily",
+    "compute_metric_stats",
     "get_credential",
     "upsert_credential",
     "delete_credential",
@@ -1158,3 +1160,145 @@ def resolve_credential(
     ):
         return ResolvedCredential(credential=project_level, source="project")
     return ResolvedCredential(credential=None, source="none")
+
+
+# ---------- 时序聚合查询（v1.1 趋势基线） ----------
+
+
+def list_metrics_daily(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    ip: str,
+    metric: str,
+    *,
+    days: int = 7,
+    now: datetime | None = None,
+) -> list[dict]:
+    """按日聚合指标数据（趋势图用）。
+
+    每日取该指标的平均值，返回按日期升序排列的列表。
+
+    Args:
+        scope: 项目作用域。
+        conn: 数据库连接。
+        project_id: 项目 slug。
+        ip: 主机 IP。
+        metric: 指标名称（如 'cpu_usage'）。
+        days: 时间窗口（天数，默认 7）。
+        now: 参考时间（测试用）。
+
+    Returns:
+        [{"date": "2026-11-01", "value": 72.5, "count": 4}, ...]
+        value 是该日的平均值；count 是该日的采样点数。
+    """
+    scope.require(project_id)
+    reference = now or datetime.now()
+    cutoff = now_text(reference - timedelta(days=days))
+
+    # SQLite 的 date() 函数提取日期部分，按日分组求平均
+    rows = conn.execute(
+        """SELECT DATE(collected_at) as day, AVG(value) as avg_value, COUNT(*) as cnt
+           FROM host_metrics
+           WHERE scope = ? AND ip = ? AND metric = ?
+                 AND collected_at >= ? AND value IS NOT NULL
+           GROUP BY DATE(collected_at)
+           ORDER BY day ASC""",
+        (project_id, ip, metric, cutoff),
+    ).fetchall()
+
+    return [
+        {"date": row["day"], "value": round(row["avg_value"], 2) if row["avg_value"] else None, "count": row["cnt"]}
+        for row in rows
+    ]
+
+
+def compute_metric_stats(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    ip: str,
+    metric: str,
+    *,
+    days: int = 7,
+    now: datetime | None = None,
+) -> dict:
+    """计算指标在时间窗口内的统计值（均值、最大值、最小值、当前值）。
+
+    用于趋势基线展示：当前值 vs 历史均值，以及偏离度计算。
+
+    Args:
+        scope: 项目作用域。
+        conn: 数据库连接。
+        project_id: 项目 slug。
+        ip: 主机 IP。
+        metric: 指标名称。
+        days: 时间窗口（天数）。
+        now: 参考时间。
+
+    Returns:
+        {
+            "current": 75.6,      # 最新一条的值
+            "avg": 70.2,          # 窗口内平均值
+            "max": 85.3,          # 窗口内最大值
+            "min": 58.1,          # 窗口内最小值
+            "deviation": 7.7,     # 偏离度百分比：(current - avg) / avg * 100
+            "sample_count": 28,   # 采样点数
+        }
+        如果没有数据，所有值返回 None。
+    """
+    scope.require(project_id)
+    reference = now or datetime.now()
+    cutoff = now_text(reference - timedelta(days=days))
+
+    row = conn.execute(
+        """SELECT
+               AVG(value) as avg_val,
+               MAX(value) as max_val,
+               MIN(value) as min_val,
+               COUNT(*) as cnt
+           FROM host_metrics
+           WHERE scope = ? AND ip = ? AND metric = ?
+                 AND collected_at >= ? AND value IS NOT NULL""",
+        (project_id, ip, metric, cutoff),
+    ).fetchone()
+
+    if not row or row["cnt"] == 0:
+        return {
+            "current": None,
+            "avg": None,
+            "max": None,
+            "min": None,
+            "deviation": None,
+            "sample_count": 0,
+        }
+
+    avg_val = row["avg_val"]
+    max_val = row["max_val"]
+    min_val = row["min_val"]
+    count = row["cnt"]
+
+    # 获取最新一条的值作为 current
+    latest = conn.execute(
+        """SELECT value FROM host_metrics
+           WHERE scope = ? AND ip = ? AND metric = ? AND value IS NOT NULL
+           ORDER BY collected_at DESC, id DESC
+           LIMIT 1""",
+        (project_id, ip, metric),
+    ).fetchone()
+
+    current = latest["value"] if latest else None
+
+    # 计算偏离度
+    deviation = None
+    if current is not None and avg_val is not None and avg_val != 0:
+        deviation = round((current - avg_val) / avg_val * 100, 1)
+
+    return {
+        "current": round(current, 2) if current is not None else None,
+        "avg": round(avg_val, 2) if avg_val is not None else None,
+        "max": round(max_val, 2) if max_val is not None else None,
+        "min": round(min_val, 2) if min_val is not None else None,
+        "deviation": deviation,
+        "sample_count": count,
+    }
