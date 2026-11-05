@@ -366,20 +366,7 @@ def save_alert_rules(
         )
 
     # 全部校验通过，写库（单事务，六行一起）
-    # TODO: 等后端提供 set_rules 批量接口后改用：
-    # alert_rules.set_rules(scope, conn, project_id, parsed, enabled=True)
-    # 当前先用循环调用，后端合并后切换
-    for metric, levels in parsed.items():
-        for level, threshold in levels.items():
-            alert_rules.set_rule(
-                scope,
-                conn,
-                project_id,
-                metric,
-                threshold=threshold,
-                level=level,
-                enabled=True,
-            )
+    alert_rules.set_rules(scope, conn, project_id, parsed, enabled=True)
 
     # 写审计
     audit_dao.record(
