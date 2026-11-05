@@ -16,6 +16,7 @@ AGENTS.md §4.2），CPU / inode / 数据库指标没有页面级阈值定义，
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from datetime import datetime, timedelta
 from typing import Any
@@ -51,6 +52,7 @@ __all__ = ["router"]
 #: 项目作用域页面用得上（与 routes_slow_sql 同款）
 _REQUIRE_VIEW = [Depends(deps.require_project(rbac.Capability.VIEW_REPORTS))]
 _REQUIRE_RUN = [Depends(deps.require_project(rbac.Capability.RUN_INSPECTION))]
+_REQUIRE_EDIT = [Depends(deps.require_project(rbac.Capability.EDIT_PROJECT))]
 
 router = APIRouter()
 
@@ -437,3 +439,254 @@ def trend_page(
         range_value=range_value,
         charts=charts,
     )
+
+
+# ---------------------------------------------------------------------------
+# 告警规则设置页（v1.1.2）
+# ---------------------------------------------------------------------------
+
+#: 规则页展示的指标闭集合（只这三个；db_connections 引擎未检查，规格 §3 明确不展示）
+_RULE_METRICS = ("disk_usage", "memory_usage", "cpu_usage")
+
+#: 数值格式：0–100，允许 1 位小数（如 80、80.5、100.0）
+_THRESHOLD_RE = re.compile(r"^\d+(\.\d)?$")
+
+#: 恢复默认的 metric 闭集合
+_RESETTABLE_METRICS = frozenset(_RULE_METRICS)
+
+
+def _parse_threshold(raw: str) -> float | None:
+    """解析表单里的阈值字段；非法返回 None（不在这里报错，由调用方统一渲染错误）。"""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if not _THRESHOLD_RE.match(text):
+        return None
+    value = float(text)
+    if not 0 <= value <= 100:
+        return None
+    return value
+
+
+def _build_rules_view(
+    conn: sqlite3.Connection, scope: Scope, project_id: str
+) -> list[dict]:
+    """构造规则页的展示数据：每指标一行，含 warning/critical 生效值与来源标记。
+
+    生效值 = 自定义优先，否则默认（规格 §7.1）。来源标记 = "自定义" / "默认"。
+    """
+    custom_rules = alert_rules.list_rules(scope, conn, project_id)
+    # 按 (metric, level) 建索引，便于查找
+    custom_lookup: dict[tuple[str, str], float] = {}
+    for rule in custom_rules:
+        if rule.enabled:
+            custom_lookup[(rule.metric, rule.level)] = rule.threshold
+
+    rows = []
+    for metric in _RULE_METRICS:
+        defaults = alert_rules.DEFAULT_THRESHOLDS.get(metric, {})
+        warn_custom = (metric, "warning") in custom_lookup
+        crit_custom = (metric, "critical") in custom_lookup
+        rows.append(
+            {
+                "metric": metric,
+                "label": alert_rules.METRIC_LABELS.get(metric, metric),
+                "warn_value": custom_lookup.get(
+                    (metric, "warning"), defaults.get("warning", 0.0)
+                ),
+                "crit_value": custom_lookup.get(
+                    (metric, "critical"), defaults.get("critical", 0.0)
+                ),
+                "warn_source": "自定义" if warn_custom else "默认",
+                "crit_source": "自定义" if crit_custom else "默认",
+                "has_custom": warn_custom or crit_custom,
+            }
+        )
+    return rows
+
+
+@router.get("/projects/{project_id}/alerts/rules", dependencies=_REQUIRE_VIEW)
+def alert_rules_page(
+    request: Request,
+    project_id: str,
+    saved: str = Query(""),
+    reset: str = Query(""),
+    error: str = Query(""),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    scope: Scope = Depends(deps.get_scope),
+    user: User = Depends(deps.get_current_user),
+    capabilities: frozenset = Depends(deps.get_capabilities),
+) -> Any:
+    """告警规则设置页：展示三指标两档的生效值，EDIT_PROJECT 可编辑。"""
+    project = _load_project(scope, conn, project_id)
+    if not project:
+        response = render(request, "404.html")
+        response.status_code = 404
+        return response
+
+    rules_rows = _build_rules_view(conn, scope, project_id)
+
+    # 查询串标记 → 中文提示（POST-redirect-GET 模式，与 schedule 保存一致）
+    message = ""
+    if saved == "ok":
+        message = "告警阈值已保存，下一轮巡检生效"
+    elif reset == "ok":
+        message = "已恢复默认阈值"
+
+    return render(
+        request,
+        "alert_rules.html",
+        project=project,
+        rules_rows=rules_rows,
+        can_edit=rbac.Capability.EDIT_PROJECT in capabilities,
+        message=message,
+        error=error,
+        default_thresholds=alert_rules.DEFAULT_THRESHOLDS,
+        metric_labels=alert_rules.METRIC_LABELS,
+    )
+
+
+@router.post("/projects/{project_id}/alerts/rules", dependencies=_REQUIRE_EDIT)
+def save_alert_rules(
+    request: Request,
+    project_id: str,
+    csrf_token: str = Form(""),
+    warn_disk_usage: str = Form(""),
+    crit_disk_usage: str = Form(""),
+    warn_memory_usage: str = Form(""),
+    crit_memory_usage: str = Form(""),
+    warn_cpu_usage: str = Form(""),
+    crit_cpu_usage: str = Form(""),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    scope: Scope = Depends(deps.get_scope),
+    user: User = Depends(deps.get_current_user),
+) -> Any:
+    """保存告警规则：六个字段（三指标 × 两档）全部必填，校验通过后 UPSERT。"""
+    project = _load_project(scope, conn, project_id)
+    if not project:
+        response = render(request, "404.html")
+        response.status_code = 404
+        return response
+
+    deps.check_csrf(request, csrf_token)
+
+    # 按指标分组校验
+    form_values = {
+        "disk_usage": (warn_disk_usage, crit_disk_usage),
+        "memory_usage": (warn_memory_usage, crit_memory_usage),
+        "cpu_usage": (warn_cpu_usage, crit_cpu_usage),
+    }
+
+    parsed: dict[str, dict[str, float]] = {}
+    for metric, (warn_raw, crit_raw) in form_values.items():
+        warn_val = _parse_threshold(warn_raw)
+        crit_val = _parse_threshold(crit_raw)
+        if warn_val is None or crit_val is None:
+            # 回显错误：数值范围 0–100，允许 1 位小数
+            error_msg = quote(
+                f"{alert_rules.METRIC_LABELS.get(metric, metric)}："
+                f"阈值必须是 0–100 的数字，最多 1 位小数"
+            )
+            return RedirectResponse(
+                deps.context_url(
+                    request,
+                    f"/projects/{quote(project_id)}/alerts/rules?error={error_msg}",
+                ),
+                status_code=303,
+            )
+        if warn_val >= crit_val:
+            # warning 必须严格小于 critical
+            error_msg = quote(
+                f"{alert_rules.METRIC_LABELS.get(metric, metric)}："
+                f"警戒阈值必须小于严重阈值（{warn_val} ≥ {crit_val}）"
+            )
+            return RedirectResponse(
+                deps.context_url(
+                    request,
+                    f"/projects/{quote(project_id)}/alerts/rules?error={error_msg}",
+                ),
+                status_code=303,
+            )
+        parsed[metric] = {"warning": warn_val, "critical": crit_val}
+
+    # 全部校验通过，写库（每指标两行，共六行）
+    for metric, levels in parsed.items():
+        for level, threshold in levels.items():
+            alert_rules.set_rule(
+                scope,
+                conn,
+                project_id,
+                metric,
+                threshold=threshold,
+                level=level,
+                enabled=True,
+            )
+
+    # 写审计
+    audit_dao.record(
+        conn,
+        action="set_alert_rules",
+        user_id=user.id,
+        object_type="project",
+        object_id=project_id,
+        project_id=project_id,
+        detail=parsed,
+        ip=deps.client_ip(request),
+    )
+
+    return RedirectResponse(
+        deps.context_url(request, f"/projects/{quote(project_id)}/alerts/rules?saved=ok"),
+        status_code=303,
+    )
+
+
+@router.post("/projects/{project_id}/alerts/rules/reset", dependencies=_REQUIRE_EDIT)
+def reset_alert_rule(
+    request: Request,
+    project_id: str,
+    metric: str = Form(""),
+    csrf_token: str = Form(""),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    scope: Scope = Depends(deps.get_scope),
+    user: User = Depends(deps.get_current_user),
+) -> Any:
+    """恢复单个指标的默认阈值：删除该指标的两行自定义规则。"""
+    project = _load_project(scope, conn, project_id)
+    if not project:
+        response = render(request, "404.html")
+        response.status_code = 404
+        return response
+
+    deps.check_csrf(request, csrf_token)
+
+    # metric 闭集合校验
+    if metric not in _RESETTABLE_METRICS:
+        error_msg = quote(f"不支持的指标：{metric}")
+        return RedirectResponse(
+            deps.context_url(
+                request,
+                f"/projects/{quote(project_id)}/alerts/rules?error={error_msg}",
+            ),
+            status_code=303,
+        )
+
+    # 删除该指标的全部自定义行（两档一起）
+    alert_rules.delete_metric_rules(scope, conn, project_id, metric)
+
+    # 写审计
+    audit_dao.record(
+        conn,
+        action="reset_alert_rules",
+        user_id=user.id,
+        object_type="project",
+        object_id=project_id,
+        project_id=project_id,
+        detail={"metric": metric},
+        ip=deps.client_ip(request),
+    )
+
+    return RedirectResponse(
+        deps.context_url(request, f"/projects/{quote(project_id)}/alerts/rules?reset=ok"),
+        status_code=303,
+    )
+
