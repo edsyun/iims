@@ -330,3 +330,165 @@ class TestTrend:
         assert bad_dates.status_code == 400
         bad_metric = server_client.get(base, params={**ok_params, "metric_name": " , "})
         assert bad_metric.status_code == 400
+
+
+# ---------- G2 审计补漏：REST 端点必须写审计 ----------
+
+
+class TestAuditLogging:
+    """G2 验收标准：REST 端点的状态更新必须留审计。"""
+
+    def test_patch_success_writes_audit(self, server_client, login, world, server_admin):
+        """PATCH 成功 → 恰 1 条审计：action='alert_status'，detail 记 from/to。"""
+        admin_user, _ = server_admin
+        _login(server_client, login)
+        token = _csrf_token(server_client)
+        slug = world["slug"]
+        alert_id = world["alert_id"]
+
+        # 更新前审计数
+        conn = db.connect(paths.db_file())
+        before = conn.execute(
+            "SELECT COUNT(*) AS c FROM audit_log WHERE action = 'alert_status'"
+        ).fetchone()["c"]
+        conn.close()
+
+        resp = server_client.patch(
+            f"/api/projects/{slug}/alerts/{alert_id}/status",
+            json={"status": "acknowledged"},
+            headers={"X-CSRF-Token": token},
+        )
+        assert resp.status_code == 200
+
+        # 审计 +1
+        conn = db.connect(paths.db_file())
+        audit = conn.execute(
+            "SELECT * FROM audit_log WHERE action = 'alert_status' "
+            "ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        conn.close()
+
+        assert audit is not None
+        assert audit["action"] == "alert_status"
+        assert audit["object_type"] == "alert"
+        assert audit["object_id"] == str(alert_id)
+        assert audit["project_id"] == slug
+        assert audit["user_id"] == admin_user.id
+        assert audit["ip"]  # 非空
+        detail = json.loads(audit["detail_json"])
+        assert detail == {"from": "pending", "to": "acknowledged"}
+
+    def test_batch_success_writes_audit(self, server_client, login, world, server_admin):
+        """POST 批量成功 → 复用 'alerts_batch_status'，detail 与表单端点同形。"""
+        admin_user, _ = server_admin
+        conn = db.connect(paths.db_file())
+        second = records_dao.create_record(
+            all_scope(), conn, world["slug"], "10.0.0.2", "memory_usage",
+            value=91.0, threshold=90.0, level="critical", notified=True,
+        )
+        conn.close()
+
+        _login(server_client, login)
+        token = _csrf_token(server_client)
+        slug = world["slug"]
+        ids = [world["alert_id"], second]
+
+        resp = server_client.post(
+            f"/api/projects/{slug}/alerts/batch-update",
+            json={"alert_ids": ids, "status": "resolved"},
+            headers={"X-CSRF-Token": token},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["updated_count"] == 2
+
+        # 审计留痕
+        conn = db.connect(paths.db_file())
+        audit = conn.execute(
+            "SELECT * FROM audit_log WHERE action = 'alerts_batch_status' "
+            "ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        conn.close()
+
+        assert audit is not None
+        assert audit["object_type"] == "alert"
+        assert audit["object_id"] == ""  # 批量操作无单一对象
+        assert audit["project_id"] == slug
+        assert audit["user_id"] == admin_user.id
+        detail = json.loads(audit["detail_json"])
+        assert detail["target_status"] == "resolved"
+        assert detail["updated"] == 2
+        assert detail["ids"] == ids  # 截到前 50 个（这里只有 2 个）
+
+    def test_failure_paths_no_audit(self, server_client, login, world):
+        """400/404/CSRF 失败 → 不写审计。"""
+        _login(server_client, login)
+        token = _csrf_token(server_client)
+        slug = world["slug"]
+        alert_id = world["alert_id"]
+
+        # 400：无效状态
+        resp = server_client.patch(
+            f"/api/projects/{slug}/alerts/{alert_id}/status",
+            json={"status": "closed"},
+            headers={"X-CSRF-Token": token},
+        )
+        assert resp.status_code == 400
+
+        # 404：告警不存在
+        resp = server_client.patch(
+            f"/api/projects/{slug}/alerts/99999/status",
+            json={"status": "resolved"},
+            headers={"X-CSRF-Token": token},
+        )
+        assert resp.status_code == 404
+
+        # CSRF 失败
+        resp = server_client.patch(
+            f"/api/projects/{slug}/alerts/{alert_id}/status",
+            json={"status": "resolved"},
+            headers={"X-CSRF-Token": "bad-token"},
+        )
+        assert resp.status_code == 400
+
+        # 以上失败路径都不应写审计
+        conn = db.connect(paths.db_file())
+        audit = conn.execute(
+            "SELECT COUNT(*) AS c FROM audit_log WHERE action = 'alert_status'"
+        ).fetchone()["c"]
+        conn.close()
+        assert audit == 0  # 没有任何成功更新，所以审计为 0
+
+    def test_viewer_cannot_write_no_audit(self, server_client, login, world):
+        """viewer 调用 PATCH → 404（越权不泄露存在性），不写审计。"""
+        # 创建 viewer 用户
+        from iims.core import auth as core_auth
+        conn = db.connect(paths.db_file())
+        viewer_user = users_dao.create(
+            conn,
+            username="viewer",
+            password_record=core_auth.make_password_record("ViewerPass123"),
+            is_superadmin=False,
+        )
+        from iims_server.dao import memberships
+        memberships.grant(conn, user_id=viewer_user.id, project_id=world["slug"], role_code="viewer")
+        conn.close()
+
+        # 用 viewer 登录
+        login("viewer", "ViewerPass123")
+        token = _csrf_token(server_client)
+
+        resp = server_client.patch(
+            f"/api/projects/{world['slug']}/alerts/{world['alert_id']}/status",
+            json={"status": "resolved"},
+            headers={"X-CSRF-Token": token},
+        )
+        # viewer 没有 RUN_INSPECTION 能力 → 404（PermissionError → 统一 404）
+        assert resp.status_code == 404
+
+        # 不写审计
+        conn = db.connect(paths.db_file())
+        audit = conn.execute(
+            "SELECT COUNT(*) AS c FROM audit_log WHERE action = 'alert_status'"
+        ).fetchone()["c"]
+        conn.close()
+        assert audit == 0

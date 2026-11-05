@@ -149,6 +149,10 @@ ACTION_LABELS: dict[str, str] = {
     # `detail` 只放目标状态与计数（ids 截到前 50 个），带 `project_id`
     # ⇒ 必须同时有 `user_id` 与 `ip`。
     "alerts_batch_status": "批量更新告警状态",
+    # v1.1 G2 审计补漏（`routes_alerts.py::update_alert_status`）：单条告警状态更新。
+    # `detail` 记原状态与新状态（`{"from": ..., "to": ...}`），带 `project_id`
+    # ⇒ 必须同时有 `user_id` 与 `ip`。
+    "alert_status": "更新告警状态",
 }
 
 

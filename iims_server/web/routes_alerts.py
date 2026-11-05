@@ -27,8 +27,10 @@ from pydantic import BaseModel
 
 from .. import rbac
 from ..dao import alert_records as records_dao
+from ..dao import audit as audit_dao
 from ..dao import metric_timeseries as ts_dao
 from ..dao.scope import Scope
+from ..models import User
 from . import deps
 
 __all__ = ["router"]
@@ -159,6 +161,7 @@ def update_alert_status(
     project_id: str,
     alert_id: int,
     body: StatusBody,
+    user: User = Depends(deps.get_current_user),
     conn: sqlite3.Connection = Depends(deps.get_conn),
     scope: Scope = Depends(deps.get_scope),
 ) -> Any:
@@ -168,9 +171,22 @@ def update_alert_status(
     deps.check_csrf(request, _csrf_from(request, body))
 
     # 先确认存在性：不存在 404（而不是把"更新 0 行"伪装成成功）
-    if records_dao.get_by_id(scope, conn, project_id, alert_id) is None:
+    existing = records_dao.get_by_id(scope, conn, project_id, alert_id)
+    if existing is None:
         return _error(404, "NOT_FOUND", f"告警不存在：{alert_id}")
+    old_status = existing.status
     records_dao.update_status(scope, conn, project_id, alert_id, body.status)
+    # G2 审计补漏：单条状态更新必须写审计（action='alert_status'，detail 记 from/to）
+    audit_dao.record(
+        conn,
+        action="alert_status",
+        user_id=user.id,
+        object_type="alert",
+        object_id=str(alert_id),
+        project_id=project_id,
+        detail={"from": old_status, "to": body.status},
+        ip=deps.client_ip(request),
+    )
     return {"success": True, "alert_id": alert_id, "status": body.status}
 
 
@@ -179,6 +195,7 @@ def batch_update_alerts(
     request: Request,
     project_id: str,
     body: BatchBody,
+    user: User = Depends(deps.get_current_user),
     conn: sqlite3.Connection = Depends(deps.get_conn),
     scope: Scope = Depends(deps.get_scope),
 ) -> Any:
@@ -191,6 +208,21 @@ def batch_update_alerts(
 
     updated = records_dao.batch_update_status(
         scope, conn, project_id, body.alert_ids, body.status
+    )
+    # G2 审计补漏：批量更新复用现有 'alerts_batch_status' action，detail 与表单端点同形
+    audit_dao.record(
+        conn,
+        action="alerts_batch_status",
+        user_id=user.id,
+        object_type="alert",
+        object_id="",
+        project_id=project_id,
+        detail={
+            "target_status": body.status,
+            "updated": updated,
+            "ids": body.alert_ids[:50],
+        },
+        ip=deps.client_ip(request),
     )
     return {"success": True, "updated_count": updated}
 
