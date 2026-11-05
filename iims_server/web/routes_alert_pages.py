@@ -193,254 +193,6 @@ def alerts_page(
     )
 
 
-@router.get("/projects/{project_id}/alerts/{alert_id}", dependencies=_REQUIRE_VIEW)
-def alert_detail(
-    request: Request,
-    project_id: str,
-    alert_id: int,
-    conn: sqlite3.Connection = Depends(deps.get_conn),
-    scope: Scope = Depends(deps.get_scope),
-    user: User = Depends(deps.get_current_user),
-    capabilities: frozenset = Depends(deps.get_capabilities),
-) -> Any:
-    """告警详情页：展示单条告警的完整信息与状态流转操作。"""
-    project = _load_project(scope, conn, project_id)
-    if not project:
-        response = render(request, "404.html")
-        response.status_code = 404
-        return response
-
-    record = get_by_id(scope, conn, project_id, alert_id)
-    if record is None:
-        response = render(request, "404.html")
-        response.status_code = 404
-        return response
-
-    return render(
-        request,
-        "alert_detail.html",
-        project=project,
-        alert=record,
-        metric_labels=alert_rules.METRIC_LABELS,
-        can_manage=rbac.Capability.RUN_INSPECTION in capabilities,
-    )
-
-
-@router.post(
-    "/projects/{project_id}/alerts/batch-status", dependencies=_REQUIRE_RUN
-)
-def alerts_batch_status(
-    request: Request,
-    project_id: str,
-    alert_ids: list[int] = Form([]),
-    target_status: str = Form(""),
-    level: str = Query("all"),
-    status: str = Query("all"),
-    range_: str = Query("7d", alias="range"),
-    csrf_token: str = Form(""),
-    conn: sqlite3.Connection = Depends(deps.get_conn),
-    scope: Scope = Depends(deps.get_scope),
-    user: User = Depends(deps.get_current_user),
-) -> Any:
-    """批量更新告警状态（批量确认 / 批量已处理）。
-
-    目标状态是**闭集合**（只允许向前流转）；空选择或未知目标都回中文提示，
-    不猜默认值。成功后 303 回列表页并保留筛选参数。
-    """
-    project = _load_project(scope, conn, project_id)
-    if not project:
-        # 与 app._permission_error 同款：显式设状态码（render 的 **context
-        # 不会传给 TemplateResponse 的 status_code，只能这样）
-        response = render(request, "404.html")
-        response.status_code = 404
-        return response
-
-    if target_status not in _BATCH_TARGETS or not alert_ids:
-        flash = quote("请先勾选告警并选择目标状态")
-        return RedirectResponse(
-            deps.context_url(
-                request,
-                f"/projects/{quote(project_id)}/alerts"
-                f"?flash={flash}&level={quote(level)}&status={quote(status)}&range={quote(range_)}",
-            ),
-            status_code=303,
-        )
-
-    deps.check_csrf(request, csrf_token)
-    updated = batch_update_status(
-        scope, conn, project_id, alert_ids, target_status
-    )
-    audit_dao.record(
-        conn,
-        action="alerts_batch_status",
-        user_id=user.id,
-        object_type="alert",
-        object_id="",
-        project_id=project_id,
-        detail={
-            "target_status": target_status,
-            "updated": updated,
-            "ids": alert_ids[:50],
-        },
-        ip=deps.client_ip(request),
-    )
-
-    label = _STATUS_LABELS[target_status]
-    flash = quote(f"已把 {updated} 条告警标记为「{label}」")
-    return RedirectResponse(
-        deps.context_url(
-            request,
-            f"/projects/{quote(project_id)}/alerts"
-            f"?flash={flash}&level={quote(level)}&status={quote(status)}&range={quote(range_)}",
-        ),
-        status_code=303,
-    )
-
-
-@router.get("/projects/{project_id}/trend", dependencies=_REQUIRE_VIEW)
-def trend_page(
-    request: Request,
-    project_id: str,
-    # B9 spec 的参数名是 `scope`；函数内叫 scope_type，避免与行级 Scope 依赖同名
-    scope_type: str = Query("host", alias="scope"),
-    scope_id: str = Query(""),
-    metrics: str = Query(""),
-    range_: str = Query("7d", alias="range"),
-    granularity: str = Query("daily"),
-    conn: sqlite3.Connection = Depends(deps.get_conn),
-    scope: Scope = Depends(deps.get_scope),
-) -> Any:
-    """指标趋势页：选对象 + 多指标 + 时间窗口 + 粒度，逐指标渲染折线图。"""
-    project = _load_project(scope, conn, project_id)
-    if not project:
-        # 与 app._permission_error 同款：显式设状态码（render 的 **context
-        # 不会传给 TemplateResponse 的 status_code，只能这样）
-        response = render(request, "404.html")
-        response.status_code = 404
-        return response
-
-    scope_type_value = scope_type if scope_type in ("host", "db_instance") else "host"
-    allowed_metrics = _HOST_METRICS if scope_type_value == "host" else _DB_METRICS
-
-    # 对象清单：主机含停用（历史趋势仍可看）；DB 实例按现有 DAO 口径
-    if scope_type_value == "host":
-        objects = [
-            {"id": a.ip, "label": a.ip} for a in host_dao.list_assets(scope, conn, project_id)
-        ]
-    else:
-        objects = [
-            {"id": i.id, "label": i.name or i.id} for i in instances_dao.list_for_project(scope, conn, project_id)
-        ]
-
-    scope_id_value = next(
-        (o["id"] for o in objects if o["id"] == scope_id),
-        objects[0]["id"] if objects else "",
-    )
-
-    # 指标闭集合：只认 spec 清单里的名字，逗号分隔多选；未选/乱填时回默认三项
-    # （主机 = HOST_TREND_METRICS 的前三个核心资源指标；DB = 清单前三个）
-    requested = [m.strip() for m in metrics.split(",") if m.strip()]
-    selected_metrics = [m for m in requested if m in allowed_metrics]
-    if not selected_metrics:
-        defaults = (
-            [key for key, *_ in HOST_TREND_METRICS]
-            if scope_type_value == "host"
-            else list(_DB_METRICS)
-        )
-        selected_metrics = [
-            m for m in defaults if m in allowed_metrics
-        ][:3]
-
-    granularity_value = granularity if granularity in ("raw", "daily", "weekly") else "daily"
-    range_value = range_ if range_ in _RANGES else "7d"
-    days = _RANGES[range_value]
-    start_date = (datetime.now() - timedelta(days=days)).date().isoformat()
-    end_date = (datetime.now() + timedelta(days=1)).date().isoformat()
-
-    series: dict[str, list[dict]] = {}
-    aggregations: dict[str, dict] = {}
-    charts: list[dict] = []
-    if scope_id_value and selected_metrics:
-        raw_series = ts_dao.query_trend(
-            scope,
-            conn,
-            project_id,
-            scope_type=scope_type_value,
-            scope_id=scope_id_value,
-            metric_names=selected_metrics,
-            start_date=start_date,
-            end_date=end_date,
-            granularity=granularity_value,
-        )
-        raw_agg = ts_dao.query_trend_aggregation(
-            scope,
-            conn,
-            project_id,
-            scope_type=scope_type_value,
-            scope_id=scope_id_value,
-            metric_names=selected_metrics,
-            start_date=start_date,
-            end_date=end_date,
-        )
-        # 主机指标是百分比；DB 指标是计数（无单位，坐标轴按数值范围自适应）
-        unit = "%" if scope_type_value == "host" else ""
-        for name in selected_metrics:
-            points = raw_series.get(name) or []
-            agg = raw_agg.get(name)
-            # 窗口内完全无数据的指标不出图——给"空图"不如让空态文案引导用户
-            # 去跑一轮巡检（模板按 charts 为空走提示分支）
-            if not points:
-                continue
-            series[name] = [
-                {"date": p.timestamp, "value": round(p.value, 2)} for p in points
-            ]
-            aggregations[name] = (
-                {
-                    "avg": round(agg.avg, 2),
-                    "max": round(agg.max, 2),
-                    "min": round(agg.min, 2),
-                }
-                if agg
-                else None
-            )
-            warn, fail = _HOST_THRESHOLDS.get(name, (None, None))
-            data = [
-                {"date": p.timestamp, "value": p.value} for p in points
-            ]
-            geo = trend_chart.trend_line_geometry(
-                data,
-                avg_value=agg.avg if agg else None,
-                unit=unit,
-                threshold_warn=warn,
-                threshold_fail=fail,
-            )
-            charts.append(
-                {
-                    "metric": name,
-                    "label": _TREND_METRIC_LABELS.get(name, name),
-                    "svg": trend_chart.render_trend_svg(geo),
-                    "agg": aggregations[name],
-                    "count": len(points),
-                    "has_threshold_bands": warn is not None or fail is not None,
-                }
-            )
-
-    return render(
-        request,
-        "trend.html",
-        project=project,
-        objects=objects,
-        scope_type_value=scope_type_value,
-        scope_id_value=scope_id_value,
-        allowed_metrics=allowed_metrics,
-        metric_labels=_TREND_METRIC_LABELS,
-        selected_metrics=selected_metrics,
-        granularity_value=granularity_value,
-        range_value=range_value,
-        charts=charts,
-    )
-
-
 # ---------------------------------------------------------------------------
 # 告警规则设置页（v1.1.2）
 # ---------------------------------------------------------------------------
@@ -689,4 +441,253 @@ def reset_alert_rule(
         deps.context_url(request, f"/projects/{quote(project_id)}/alerts/rules?reset=ok"),
         status_code=303,
     )
+
+
+@router.get("/projects/{project_id}/alerts/{alert_id}", dependencies=_REQUIRE_VIEW)
+def alert_detail(
+    request: Request,
+    project_id: str,
+    alert_id: int,
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    scope: Scope = Depends(deps.get_scope),
+    user: User = Depends(deps.get_current_user),
+    capabilities: frozenset = Depends(deps.get_capabilities),
+) -> Any:
+    """告警详情页：展示单条告警的完整信息与状态流转操作。"""
+    project = _load_project(scope, conn, project_id)
+    if not project:
+        response = render(request, "404.html")
+        response.status_code = 404
+        return response
+
+    record = get_by_id(scope, conn, project_id, alert_id)
+    if record is None:
+        response = render(request, "404.html")
+        response.status_code = 404
+        return response
+
+    return render(
+        request,
+        "alert_detail.html",
+        project=project,
+        alert=record,
+        metric_labels=alert_rules.METRIC_LABELS,
+        can_manage=rbac.Capability.RUN_INSPECTION in capabilities,
+    )
+
+
+@router.post(
+    "/projects/{project_id}/alerts/batch-status", dependencies=_REQUIRE_RUN
+)
+def alerts_batch_status(
+    request: Request,
+    project_id: str,
+    alert_ids: list[int] = Form([]),
+    target_status: str = Form(""),
+    level: str = Query("all"),
+    status: str = Query("all"),
+    range_: str = Query("7d", alias="range"),
+    csrf_token: str = Form(""),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    scope: Scope = Depends(deps.get_scope),
+    user: User = Depends(deps.get_current_user),
+) -> Any:
+    """批量更新告警状态（批量确认 / 批量已处理）。
+
+    目标状态是**闭集合**（只允许向前流转）；空选择或未知目标都回中文提示，
+    不猜默认值。成功后 303 回列表页并保留筛选参数。
+    """
+    project = _load_project(scope, conn, project_id)
+    if not project:
+        # 与 app._permission_error 同款：显式设状态码（render 的 **context
+        # 不会传给 TemplateResponse 的 status_code，只能这样）
+        response = render(request, "404.html")
+        response.status_code = 404
+        return response
+
+    if target_status not in _BATCH_TARGETS or not alert_ids:
+        flash = quote("请先勾选告警并选择目标状态")
+        return RedirectResponse(
+            deps.context_url(
+                request,
+                f"/projects/{quote(project_id)}/alerts"
+                f"?flash={flash}&level={quote(level)}&status={quote(status)}&range={quote(range_)}",
+            ),
+            status_code=303,
+        )
+
+    deps.check_csrf(request, csrf_token)
+    updated = batch_update_status(
+        scope, conn, project_id, alert_ids, target_status
+    )
+    audit_dao.record(
+        conn,
+        action="alerts_batch_status",
+        user_id=user.id,
+        object_type="alert",
+        object_id="",
+        project_id=project_id,
+        detail={
+            "target_status": target_status,
+            "updated": updated,
+            "ids": alert_ids[:50],
+        },
+        ip=deps.client_ip(request),
+    )
+
+    label = _STATUS_LABELS[target_status]
+    flash = quote(f"已把 {updated} 条告警标记为「{label}」")
+    return RedirectResponse(
+        deps.context_url(
+            request,
+            f"/projects/{quote(project_id)}/alerts"
+            f"?flash={flash}&level={quote(level)}&status={quote(status)}&range={quote(range_)}",
+        ),
+        status_code=303,
+    )
+
+
+@router.get("/projects/{project_id}/trend", dependencies=_REQUIRE_VIEW)
+def trend_page(
+    request: Request,
+    project_id: str,
+    # B9 spec 的参数名是 `scope`；函数内叫 scope_type，避免与行级 Scope 依赖同名
+    scope_type: str = Query("host", alias="scope"),
+    scope_id: str = Query(""),
+    metrics: str = Query(""),
+    range_: str = Query("7d", alias="range"),
+    granularity: str = Query("daily"),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    scope: Scope = Depends(deps.get_scope),
+) -> Any:
+    """指标趋势页：选对象 + 多指标 + 时间窗口 + 粒度，逐指标渲染折线图。"""
+    project = _load_project(scope, conn, project_id)
+    if not project:
+        # 与 app._permission_error 同款：显式设状态码（render 的 **context
+        # 不会传给 TemplateResponse 的 status_code，只能这样）
+        response = render(request, "404.html")
+        response.status_code = 404
+        return response
+
+    scope_type_value = scope_type if scope_type in ("host", "db_instance") else "host"
+    allowed_metrics = _HOST_METRICS if scope_type_value == "host" else _DB_METRICS
+
+    # 对象清单：主机含停用（历史趋势仍可看）；DB 实例按现有 DAO 口径
+    if scope_type_value == "host":
+        objects = [
+            {"id": a.ip, "label": a.ip} for a in host_dao.list_assets(scope, conn, project_id)
+        ]
+    else:
+        objects = [
+            {"id": i.id, "label": i.name or i.id} for i in instances_dao.list_for_project(scope, conn, project_id)
+        ]
+
+    scope_id_value = next(
+        (o["id"] for o in objects if o["id"] == scope_id),
+        objects[0]["id"] if objects else "",
+    )
+
+    # 指标闭集合：只认 spec 清单里的名字，逗号分隔多选；未选/乱填时回默认三项
+    # （主机 = HOST_TREND_METRICS 的前三个核心资源指标；DB = 清单前三个）
+    requested = [m.strip() for m in metrics.split(",") if m.strip()]
+    selected_metrics = [m for m in requested if m in allowed_metrics]
+    if not selected_metrics:
+        defaults = (
+            [key for key, *_ in HOST_TREND_METRICS]
+            if scope_type_value == "host"
+            else list(_DB_METRICS)
+        )
+        selected_metrics = [
+            m for m in defaults if m in allowed_metrics
+        ][:3]
+
+    granularity_value = granularity if granularity in ("raw", "daily", "weekly") else "daily"
+    range_value = range_ if range_ in _RANGES else "7d"
+    days = _RANGES[range_value]
+    start_date = (datetime.now() - timedelta(days=days)).date().isoformat()
+    end_date = (datetime.now() + timedelta(days=1)).date().isoformat()
+
+    series: dict[str, list[dict]] = {}
+    aggregations: dict[str, dict] = {}
+    charts: list[dict] = []
+    if scope_id_value and selected_metrics:
+        raw_series = ts_dao.query_trend(
+            scope,
+            conn,
+            project_id,
+            scope_type=scope_type_value,
+            scope_id=scope_id_value,
+            metric_names=selected_metrics,
+            start_date=start_date,
+            end_date=end_date,
+            granularity=granularity_value,
+        )
+        raw_agg = ts_dao.query_trend_aggregation(
+            scope,
+            conn,
+            project_id,
+            scope_type=scope_type_value,
+            scope_id=scope_id_value,
+            metric_names=selected_metrics,
+            start_date=start_date,
+            end_date=end_date,
+        )
+        # 主机指标是百分比；DB 指标是计数（无单位，坐标轴按数值范围自适应）
+        unit = "%" if scope_type_value == "host" else ""
+        for name in selected_metrics:
+            points = raw_series.get(name) or []
+            agg = raw_agg.get(name)
+            # 窗口内完全无数据的指标不出图——给"空图"不如让空态文案引导用户
+            # 去跑一轮巡检（模板按 charts 为空走提示分支）
+            if not points:
+                continue
+            series[name] = [
+                {"date": p.timestamp, "value": round(p.value, 2)} for p in points
+            ]
+            aggregations[name] = (
+                {
+                    "avg": round(agg.avg, 2),
+                    "max": round(agg.max, 2),
+                    "min": round(agg.min, 2),
+                }
+                if agg
+                else None
+            )
+            warn, fail = _HOST_THRESHOLDS.get(name, (None, None))
+            data = [
+                {"date": p.timestamp, "value": p.value} for p in points
+            ]
+            geo = trend_chart.trend_line_geometry(
+                data,
+                avg_value=agg.avg if agg else None,
+                unit=unit,
+                threshold_warn=warn,
+                threshold_fail=fail,
+            )
+            charts.append(
+                {
+                    "metric": name,
+                    "label": _TREND_METRIC_LABELS.get(name, name),
+                    "svg": trend_chart.render_trend_svg(geo),
+                    "agg": aggregations[name],
+                    "count": len(points),
+                    "has_threshold_bands": warn is not None or fail is not None,
+                }
+            )
+
+    return render(
+        request,
+        "trend.html",
+        project=project,
+        objects=objects,
+        scope_type_value=scope_type_value,
+        scope_id_value=scope_id_value,
+        allowed_metrics=allowed_metrics,
+        metric_labels=_TREND_METRIC_LABELS,
+        selected_metrics=selected_metrics,
+        granularity_value=granularity_value,
+        range_value=range_value,
+        charts=charts,
+    )
+
 
