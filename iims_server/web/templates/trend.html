@@ -1,0 +1,106 @@
+{# iims_server/web/templates/trend.html #}
+{# 指标趋势分析页（v1.1 F1/F2）：对象 + 多指标 + 时间窗口 + 粒度，
+   逐指标渲染 inline SVG 折线图（复用 iims/core/trend_chart.py，与日报同源），
+   阈值带沿用 host_thresholds 口径（memory 80 / disk 70 警戒 + 80 告警）。 #}
+{% extends "base.html" %}
+
+{% block title %}趋势分析 · {{ project.name }}{% endblock %}
+
+{% block content %}
+<h1>趋势分析</h1>
+<p class="page-context">
+  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
+  <span class="sep">/</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
+  <span class="sep">/</span>
+  <span>趋势分析</span>
+  <span class="sep">·</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/alerts">告警管理</a>
+</p>
+
+<div class="card">
+  <div class="card-header">
+    <h2>查询条件</h2>
+  </div>
+
+  <div class="toolbar">
+    <label>对象类型：
+      <select id="scopeTypeFilter" onchange="applyFilter()">
+        <option value="host"{% if scope_type_value == 'host' %} selected{% endif %}>主机</option>
+        <option value="db_instance"{% if scope_type_value == 'db_instance' %} selected{% endif %}>数据库实例</option>
+      </select>
+    </label>
+    <label>对象：
+      <select id="scopeIdFilter" onchange="applyFilter()">
+        {% for o in objects %}
+        <option value="{{ o.id }}"{% if o.id == scope_id_value %} selected{% endif %}>{{ o.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>时间窗口：
+      <select id="rangeFilter" onchange="applyFilter()">
+        <option value="7d"{% if range_value == '7d' %} selected{% endif %}>最近 7 天</option>
+        <option value="30d"{% if range_value == '30d' %} selected{% endif %}>最近 30 天</option>
+      </select>
+    </label>
+    <label>粒度：
+      <select id="granularityFilter" onchange="applyFilter()">
+        <option value="daily"{% if granularity_value == 'daily' %} selected{% endif %}>按天</option>
+        <option value="raw"{% if granularity_value == 'raw' %} selected{% endif %}>原始采集点</option>
+        <option value="weekly"{% if granularity_value == 'weekly' %} selected{% endif %}>按周</option>
+      </select>
+    </label>
+  </div>
+  <div class="toolbar">
+    <span class="muted">指标（可多选）：</span>
+    {% for m in allowed_metrics %}
+    <label class="metric-check">
+      <input type="checkbox" class="metric-toggle" value="{{ m }}"
+             {%- if m in selected_metrics %} checked{% endif %} onchange="applyFilter()"> {{ metric_labels.get(m, m) }}
+    </label>
+    {% endfor %}
+  </div>
+
+  {% if not objects %}
+  <p class="section-empty">该项目还没有{{ '主机' if scope_type_value == 'host' else '数据库实例' }}，无法查询趋势。请先在对应页面添加对象。</p>
+  {% elif not charts %}
+  <p class="section-empty">所选时间窗口内没有采集到时序数据。时序数据由每轮巡检写入（v1.1 起），需要先跑一轮巡检或等待定时采集积累数据。</p>
+  {% endif %}
+
+  {% for c in charts %}
+  <div class="card trend-block">
+    <div class="card-header">
+      <h2>{{ c.label }}</h2>
+      <span class="tag tag-muted">{{ c.count }} 个数据点</span>
+    </div>
+    {{ c.svg | safe }}
+    {% if c.agg %}
+    <ul class="stats trend-agg">
+      <li><span class="num">{{ c.agg.avg }}</span><span class="label">均值</span></li>
+      <li><span class="num">{{ c.agg.max }}</span><span class="label">最高</span></li>
+      <li><span class="num">{{ c.agg.min }}</span><span class="label">最低</span></li>
+    </ul>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+
+<script>
+function applyFilter() {
+  const params = new URLSearchParams();
+  const type = document.getElementById('scopeTypeFilter').value;
+  const obj = document.getElementById('scopeIdFilter');
+  const range = document.getElementById('rangeFilter').value;
+  const granularity = document.getElementById('granularityFilter').value;
+  const metrics = Array.from(document.querySelectorAll('.metric-toggle'))
+    .filter(function (c) { return c.checked; })
+    .map(function (c) { return c.value; });
+  params.set('scope', type);
+  if (obj && obj.value) params.set('scope_id', obj.value);
+  params.set('range', range);
+  if (granularity !== 'daily') params.set('granularity', granularity);
+  if (metrics.length) params.set('metrics', metrics.join(','));
+  window.location.search = params.toString();
+}
+</script>
+{% endblock %}

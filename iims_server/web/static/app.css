@@ -1023,6 +1023,26 @@ td.password-state, td.password-cleared { color: var(--muted); }
 .table tbody tr.alert-row-critical { background: var(--alert-critical-soft); }
 .table tbody tr.alert-row-critical:hover { background: #fbd9d6; }
 
+/* ---- 告警管理页（v1.1）：批量操作栏 / 复选框列 ---- */
+.batch-bar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 0; margin: 6px 0 12px;
+  border-top: 1px dashed var(--line); border-bottom: 1px dashed var(--line);
+}
+.batch-bar .btn[disabled] { opacity: 0.45; cursor: not-allowed; }
+.grid .col-check { width: 36px; text-align: center; }
+.grid td.col-check input[type="checkbox"] { vertical-align: middle; }
+
+/* ---- 趋势分析页（v1.1）：指标多选 / 趋势卡片 / 聚合统计 ---- */
+.toolbar .metric-check {
+  display: inline-flex; align-items: center; gap: 5px;
+  margin-right: 14px; font-size: 13px; color: var(--text-soft);
+  cursor: pointer;
+}
+.trend-block { margin-top: 16px; }
+.trend-block .trend-chart { width: 100%; max-width: 640px; }
+.trend-agg { margin-top: 8px; max-width: 640px; }
+
 /* ============ 响应式微调：≤720px 卡片/表格压缩 ============ */
 @media (max-width: 720px) {
   .topbar { padding: 10px 14px; gap: 10px; flex-wrap: wrap; }

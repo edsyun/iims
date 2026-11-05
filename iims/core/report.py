@@ -36,6 +36,7 @@ __all__ = [
     "report_filename",
     "report_date_of",
     "safe_name_component",
+    "HOST_TREND_METRICS",
 ]
 
 #: 文件名里不能出现的字符（Windows 禁用集合 + 路径分隔符）
@@ -666,7 +667,9 @@ def _host_section(hosts: dict) -> list[str]:
 
 
 #: 主机趋势图展示的核心指标（与 `_HOST_COLUMNS` 的展示顺序一致，只取 3 个核心资源指标）。
-_HOST_TREND_METRICS: tuple[tuple[str, str, float | None, float | None], ...] = (
+#: **公开常量**：Web 端趋势分析页（routes_alerts）复用同一份清单——阈值带口径只此一处，
+#: 日报与页面不许各写一套（AGENTS.md §4.2「不要在任何地方再写一套阈值」）。
+HOST_TREND_METRICS: tuple[tuple[str, str, float | None, float | None], ...] = (
     # (metric_key, 中文标签, 警戒阈值, 告警阈值)
     ("cpu_usage", "CPU 使用率", 70.0, 85.0),
     ("memory_usage", "内存使用率", 80.0, 90.0),
@@ -715,7 +718,7 @@ def _host_trends_section(host_trends: dict | None, hosts: dict) -> list[str]:
             parts.append(f'<div class="host-trend-item">')
             parts.append(f'<div class="trend-title">{escape(ip)}</div>')
 
-            for metric_key, metric_label, threshold_warn, threshold_fail in _HOST_TREND_METRICS:
+            for metric_key, metric_label, threshold_warn, threshold_fail in HOST_TREND_METRICS:
                 metric_data = trends.get(metric_key)
                 if not metric_data:
                     continue

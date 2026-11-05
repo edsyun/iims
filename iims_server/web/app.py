@@ -27,6 +27,8 @@ from ..dao import users as users_dao
 from . import deps
 from .rendering import render
 from .routes_admin import router as admin_router
+from .routes_alert_pages import router as alert_pages_router
+from .routes_alerts import router as alerts_router
 from .routes_auth import router as auth_router
 from .routes_bundle import router as bundle_router
 from .routes_db_tools import router as db_tools_router
@@ -40,7 +42,6 @@ from .routes_projects import router as projects_router
 from .routes_targets import router as targets_router
 from .routes_agent import router as agent_router
 from .routes_slow_sql import router as slow_sql_router
-from .routes_alerts import router as alerts_router
 
 __all__ = ["create_app", "STATIC_DIR"]
 
@@ -236,6 +237,9 @@ def create_app(
     # 告警状态管理 + 趋势数据 API（v1.1 B8/B9）：`/api/projects/{project_id}/...`
     # 以 `/api` 开头，与 `/projects/{project_id}` 通配不冲突。
     app.include_router(alerts_router, prefix=prefix)
+    # 告警管理 + 指标趋势页面（v1.1 F1）：`/projects/{project_id}/alerts` 与
+    # `/projects/{project_id}/trend` 都比 `/projects/{project_id}` 多一段，不冲突。
+    app.include_router(alert_pages_router, prefix=prefix)
 
     # ---------- 异常 → 响应（集中一处，避免每个路由都写一遍） ----------
 
