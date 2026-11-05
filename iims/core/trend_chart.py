@@ -272,9 +272,13 @@ def render_trend_svg(geo: dict) -> str:
             f'<line x1="48" y1="{avg["y1"]:.1f}" x2="544" y2="{avg["y2"]:.1f}" '
             f'stroke="{COLOR_AVG}" stroke-width="1.5" stroke-dasharray="6 4"/>'
         )
+        # 均值标签：text-anchor=end 确保文字向左延伸、不溢出 viewBox 右缘；
+        # paint-order=stroke + 白色描边光晕，保证压在虚线上仍清晰可读
         parts.append(
-            f'<text x="548" y="{avg["y1"] + 4:.1f}" font-size="10" '
-            f'fill="{COLOR_AVG}" font-weight="600">{_escape(avg["label"])}</text>'
+            f'<text x="556" y="{avg["y1"] + 4:.1f}" text-anchor="end" font-size="10" '
+            f'fill="{COLOR_AVG}" font-weight="600" '
+            f'paint-order="stroke" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round">'
+            f'{_escape(avg["label"])}</text>'
         )
 
     # 折线
