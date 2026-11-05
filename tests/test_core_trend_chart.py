@@ -167,6 +167,18 @@ def test_mean_label_does_not_overlap_y_axis():
     assert x > 48, f"标签锚点 x={x} 不应太靠左"
 
 
+def test_mean_label_has_white_stroke_halo():
+    """均值标签带白色描边光晕，压在虚线上仍清晰可读。"""
+    data = _make_data(7, base=65.0)
+    geo = trend_line_geometry(data, avg_value=63.0, unit="%")
+    svg = render_trend_svg(geo)
+    attrs = _extract_mean_label_text_attrs(svg)
+    assert attrs.get("paint-order") == "stroke"
+    assert attrs.get("stroke") == "#FFFFFF"
+    assert attrs.get("stroke-width") == "3"
+    assert attrs.get("stroke-linejoin") == "round"
+
+
 # ── 样式保持不变 ─────────────────────────────────
 
 
