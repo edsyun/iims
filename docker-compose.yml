@@ -1,7 +1,7 @@
 services:
   iims:
     build: .
-    image: docker.tcc-cloud.com/psp/iims:1.0.0
+    image: docker.tcc-cloud.com/psp/iims:${IIMS_VERSION:-1.1.2}
     restart: unless-stopped
 
     environment:
