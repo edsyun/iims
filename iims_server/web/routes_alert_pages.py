@@ -48,9 +48,6 @@ from .rendering import render
 
 __all__ = ["router"]
 
-#: 指标中文名（与 alert_rules.METRIC_LABELS 同源，避免页面与邮件两套漂移）
-_METRIC_LABELS = alert_rules.METRIC_LABELS
-
 #: 项目作用域页面用得上（与 routes_slow_sql 同款）
 _REQUIRE_VIEW = [Depends(deps.require_project(rbac.Capability.VIEW_REPORTS))]
 _REQUIRE_RUN = [Depends(deps.require_project(rbac.Capability.RUN_INSPECTION))]
@@ -73,10 +70,11 @@ _BATCH_TARGETS = ("acknowledged", "resolved")
 _HOST_THRESHOLDS: dict[str, tuple[float | None, float | None]] = {
     key: (warn, fail) for key, _label, warn, fail in HOST_TREND_METRICS
 }
-_METRIC_LABELS: dict[str, str] = {
+#: 趋势页指标中文名（与告警页的 alert_rules.METRIC_LABELS 分开，两页需求集合不同）
+_TREND_METRIC_LABELS: dict[str, str] = {
     key: label for key, label, *_ in HOST_TREND_METRICS
 }
-_METRIC_LABELS.update(
+_TREND_METRIC_LABELS.update(
     {
         "inode_usage": "inode 使用率",
         "slow_sql_count": "慢 SQL 数量",
@@ -187,7 +185,7 @@ def alerts_page(
         range_value=range_value,
         status_counts=status_counts,
         status_labels=_STATUS_LABELS,
-        metric_labels=_METRIC_LABELS,
+        metric_labels=alert_rules.METRIC_LABELS,
         can_manage=rbac.Capability.RUN_INSPECTION in capabilities,
         flash=flash,
     )
@@ -221,7 +219,7 @@ def alert_detail(
         "alert_detail.html",
         project=project,
         alert=record,
-        metric_labels=_METRIC_LABELS,
+        metric_labels=alert_rules.METRIC_LABELS,
         can_manage=rbac.Capability.RUN_INSPECTION in capabilities,
     )
 
@@ -417,7 +415,7 @@ def trend_page(
             charts.append(
                 {
                     "metric": name,
-                    "label": _METRIC_LABELS.get(name, name),
+                    "label": _TREND_METRIC_LABELS.get(name, name),
                     "svg": trend_chart.render_trend_svg(geo),
                     "agg": aggregations[name],
                     "count": len(points),
@@ -432,7 +430,7 @@ def trend_page(
         scope_type_value=scope_type_value,
         scope_id_value=scope_id_value,
         allowed_metrics=allowed_metrics,
-        metric_labels=_METRIC_LABELS,
+        metric_labels=_TREND_METRIC_LABELS,
         selected_metrics=selected_metrics,
         granularity_value=granularity_value,
         range_value=range_value,
