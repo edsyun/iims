@@ -190,21 +190,31 @@ docker compose exec iims python -m iims_server doctor
 ### 5.2 备份（必须成对：数据 + 密钥）
 
 > **绝不能直接 `cp iims.db`**：WAL 模式下已提交的数据可能还在 `-wal` 里，
-> `cp` 主库文件会丢数据。正确做法是 SQLite 的 `VACUUM INTO`：
+> `cp` 主库文件会丢数据。正确做法是 SQLite 的 `VACUUM INTO`。
+>
+> ⚠️ **`VACUUM INTO` 的目标路径是容器内路径，不是宿主机路径**：`docker compose exec` 里的
+> Python 看到的是容器文件系统，宿主机的 `$BACKUP_DIR`（如 `/backup/iims/...`、`/tmp/iims-backup-...`）
+> 在容器里根本不存在 → 直接失败（`unable to open database file`）。所以必须**两步**：
+> 先在容器内快照到 `/tmp`，再 `docker compose cp` 拷到宿主机。
+> 早先文档把宿主机路径直接写进 `VACUUM INTO`，导致「备份目录里只有 reports 和 secret.key、
+> 没有 iims.db」的静默半备份（2026-11-06 v1.1.3 本地构建时真实发生）。
 
 ```bash
-# 创建备份目录
+# 创建备份目录（宿主机）
 BACKUP_DIR="/backup/iims/$(date +%Y-%m-%d)"
 mkdir -p "$BACKUP_DIR"
 
-# 数据备份（VACUUM INTO 一致性快照）
+# 数据备份第 1 步：容器内 VACUUM INTO 一致性快照（目标是容器内 /tmp）
 docker compose exec iims python -c "
-import sqlite3, os
-d = '$BACKUP_DIR'
-os.makedirs(d, exist_ok=True)
-sqlite3.connect('/var/lib/iims/iims.db').execute(f'VACUUM INTO \"{d}/iims.db\"')
-print('备份成功：' + d + '/iims.db')
+import sqlite3
+sqlite3.connect('/var/lib/iims/iims.db').execute('VACUUM INTO \"/tmp/iims-snapshot.db\"')
+print('容器内快照完成：/tmp/iims-snapshot.db')
 "
+
+# 数据备份第 2 步：拷回宿主机备份目录，并清掉容器内临时文件
+docker compose cp iims:/tmp/iims-snapshot.db "$BACKUP_DIR/iims.db"
+docker compose exec iims rm -f /tmp/iims-snapshot.db
+ls -l "$BACKUP_DIR/iims.db"          # 必须看到非 0 字节，否则备份没成功
 
 # 复制报告目录
 docker compose cp iims:/var/lib/iims/reports "$BACKUP_DIR/"
@@ -220,6 +230,13 @@ from iims.core import secrets as s
 print('密钥指纹：' + s.key_fingerprint(s.load_key(paths.secret_key_file())))
 "
 ```
+
+> **本地开发（bind mount）捷径**：`docker-compose.yml` 默认把
+> `${IIMS_DATA_HOST_DIR:-…}` 挂到 `/var/lib/iims`；本机 `.env` 里是 `./.devdata/data`。
+> 这种情况下可以直接快照到挂载目录，文件立刻出现在宿主机：
+> `docker compose exec iims python -c "import sqlite3; sqlite3.connect('/var/lib/iims/iims.db').execute('VACUUM INTO \"/var/lib/iims/backup-$(date +%Y%m%d-%H%M%S).db\"')"`。
+> **生产用命名卷或独立数据盘时不要这样干**（快照会混进数据目录、被下次备份再拷一遍），
+> 一律走上面的两步法。
 
 ### 5.3 升级
 

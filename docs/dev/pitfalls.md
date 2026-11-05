@@ -48,3 +48,13 @@
 - 手改 `runtime-orchestration-summary.json` → 校验报所有权错误，必须用脚本；
 - `--tool-ledger-json` 里 `todoWriteCalls` 不为 0 → 派发校验失败（页面代理本就禁用 todoWrite，填 0）；
 - 校验通过后又改文件 → 完成态失效，需重跑校验。
+
+## 6. 容器备份与部署（2026-11-06 v1.1.3 本地构建时真实发生）
+
+| 坑 | 后果 | 正确做法 |
+| --- | --- | --- |
+| `VACUUM INTO` 直接写宿主机备份目录路径（`docker compose exec` 里跑） | 容器里不存在该路径 → 快照失败，备份目录里只有 `reports/` 与 `secret.key`，**没有 `iims.db`**；回报时却写成"含 iims.db"，形成静默半备份 | 两步法：容器内快照到 `/tmp` → `docker compose cp` 拷回宿主机 → `ls -l` 确认非 0 字节（见 [prod-deploy.md](prod-deploy.md) §5.2） |
+| `scripts/smoke_docker.py` 硬编码 `BASE_URL = http://127.0.0.1:8642`（不认 context path） | `.env` 设了 `IIMS_CONTEXT_PATH=iims` 时 19 项断言全 404，看起来像服务坏了 | 让脚本从环境/`.env` 读 context path 拼前缀；健康探针仍走根路径（`/healthz`、`/readyz` 不跟前缀） |
+| 冒烟脚本用写死的 `root/RootSecret123` 登录已有历史账号的容器 | 认证失败被误读成回归 | 凭据从环境变量传入，脚本对"库里已有其它管理员"给出明确跳过/提示 |
+| 在协作群/工单里贴真实管理员口令 | 凭据进入聊天记录与日志，等于长期泄露 | 只在本地 `.env`/密钥文件里传递；一旦贴出立即轮换该口令 |
+
