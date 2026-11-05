@@ -37,6 +37,7 @@ from ..dao.alert_records import (
     ALERT_STATUSES,
     batch_update_status,
     count_by_filter,
+    get_by_id,
     list_by_filter,
 )
 from ..dao.scope import Scope
@@ -184,6 +185,38 @@ def alerts_page(
         status_labels=_STATUS_LABELS,
         can_manage=rbac.Capability.RUN_INSPECTION in capabilities,
         flash=flash,
+    )
+
+
+@router.get("/projects/{project_id}/alerts/{alert_id}", dependencies=_REQUIRE_VIEW)
+def alert_detail(
+    request: Request,
+    project_id: str,
+    alert_id: int,
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    scope: Scope = Depends(deps.get_scope),
+    user: User = Depends(deps.get_current_user),
+    capabilities: frozenset = Depends(deps.get_capabilities),
+) -> Any:
+    """告警详情页：展示单条告警的完整信息与状态流转操作。"""
+    project = _load_project(scope, conn, project_id)
+    if not project:
+        response = render(request, "404.html")
+        response.status_code = 404
+        return response
+
+    record = get_by_id(scope, conn, project_id, alert_id)
+    if record is None:
+        response = render(request, "404.html")
+        response.status_code = 404
+        return response
+
+    return render(
+        request,
+        "alert_detail.html",
+        project=project,
+        alert=record,
+        can_manage=rbac.Capability.RUN_INSPECTION in capabilities,
     )
 
 

@@ -46,6 +46,7 @@ pytest.importorskip("httpx")
 from iims.core import auth as core_auth  # noqa: E402
 from iims.core import project_bundle as core_bundle  # noqa: E402
 from iims_server import db, paths, rbac, secretstore  # noqa: E402
+from iims_server.dao import alert_records  # noqa: E402
 from iims_server.dao import audit as audit_dao  # noqa: E402
 from iims_server.dao import host_monitor as host_dao  # noqa: E402
 from iims_server.dao import instances as instances_dao  # noqa: E402
@@ -263,6 +264,13 @@ def secret_world(server_app):
             "report_path=? WHERE id=?",
             (f"reports/{project.slug}/{report_file.name}", run),
         )
+        # v1.1 告警管理：造一条告警记录，供告警详情页扫描用。
+        alert_id = alert_records.create_record(
+            all_scope(), conn, project.slug,
+            ip=SECRET_HOST_IP, metric="cpu_usage", value=92.5, threshold=85.0,
+            level="critical",
+            suppressed=False, notified=True, notify_channel="feishu",
+        )
     finally:
         conn.close()
     return {
@@ -273,6 +281,8 @@ def secret_world(server_app):
         "run_id": run,
         # S5：历史报告下载页要一个真实存在的文件名（就是上面那份报告）
         "report_filename": report_file.name,
+        # v1.1：告警详情页要一个真实存在的告警 ID
+        "alert_id": alert_id,
     }
 
 
@@ -939,6 +949,7 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     # 必须登记——第 4 条的"响应体不含秘密"扫描按这张表遍历，漏登记 = 给新页面留一个
     # 密文泄漏盲区。两页都是 VIEW_REPORTS 只读（告警的写动作是 POST，不在本表范围）。
     ("alerts_page", "/projects/{slug}/alerts"),
+    ("alert_detail", "/projects/{slug}/alerts/{alert_id}"),
     ("trend_page", "/projects/{slug}/trend"),
 )
 
@@ -985,6 +996,8 @@ def _all_get_pages(world: dict, import_token: str) -> list[tuple[str, str]]:
         "{run_id}": str(world["run_id"]),
         # S5 收尾：报告下载要一个**真实存在**的历史报告文件名（`secret_world` 会写一份）
         "{filename}": world["report_filename"],
+        # v1.1 告警管理：告警详情页要一个**真实存在**的告警 ID
+        "{alert_id}": str(world["alert_id"]),
     }
     pages = []
     for label, template in _PAGE_TEMPLATES:
@@ -1085,7 +1098,7 @@ def test_no_response_body_ever_contains_a_secret(
     # S3 起 +1（`run_detail`）、S5 收尾 +2（历史报告列表 + 下载）、周报 +1（下载 xlsx）、
     # 报告预览 +3（轮次 / 归档 / 监控）、周报预览 +1（xlsx→表格）、监控报告下载 +1、
     # 数据库结构对比页 +1（`db_tools_page`），都要过密文扫描。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 36, f"页面清单只有 {len(pages)} 条：{pages}"
+    assert len(pages) == len(_PAGE_TEMPLATES) == 37, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"
