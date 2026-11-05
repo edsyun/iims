@@ -330,38 +330,45 @@ def save_alert_rules(
     }
 
     parsed: dict[str, dict[str, float]] = {}
+    error_msg = ""
     for metric, (warn_raw, crit_raw) in form_values.items():
         warn_val = _parse_threshold(warn_raw)
         crit_val = _parse_threshold(crit_raw)
         if warn_val is None or crit_val is None:
             # 回显错误：数值范围 0–100，允许 1 位小数
-            error_msg = quote(
+            error_msg = (
                 f"{alert_rules.METRIC_LABELS.get(metric, metric)}："
                 f"阈值必须是 0–100 的数字，最多 1 位小数"
             )
-            return RedirectResponse(
-                deps.context_url(
-                    request,
-                    f"/projects/{quote(project_id)}/alerts/rules?error={error_msg}",
-                ),
-                status_code=303,
-            )
+            break
         if warn_val >= crit_val:
             # warning 必须严格小于 critical
-            error_msg = quote(
+            error_msg = (
                 f"{alert_rules.METRIC_LABELS.get(metric, metric)}："
                 f"警戒阈值必须小于严重阈值（{warn_val} ≥ {crit_val}）"
             )
-            return RedirectResponse(
-                deps.context_url(
-                    request,
-                    f"/projects/{quote(project_id)}/alerts/rules?error={error_msg}",
-                ),
-                status_code=303,
-            )
+            break
         parsed[metric] = {"warning": warn_val, "critical": crit_val}
 
-    # 全部校验通过，写库（每指标两行，共六行）
+    # 校验失败：返回 200 原地重渲染，回显用户输入
+    if error_msg:
+        rules_rows = _build_rules_view(conn, scope, project_id)
+        capabilities = deps.get_capabilities(request, user, deps.get_roles(request, user))
+        return render(
+            request,
+            "alert_rules.html",
+            project=project,
+            rules_rows=rules_rows,
+            can_edit=rbac.Capability.EDIT_PROJECT in capabilities,
+            error=error_msg,
+            form_values=form_values,
+            message="",
+        )
+
+    # 全部校验通过，写库（单事务，六行一起）
+    # TODO: 等后端提供 set_rules 批量接口后改用：
+    # alert_rules.set_rules(scope, conn, project_id, parsed, enabled=True)
+    # 当前先用循环调用，后端合并后切换
     for metric, levels in parsed.items():
         for level, threshold in levels.items():
             alert_rules.set_rule(
