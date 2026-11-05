@@ -277,7 +277,9 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
     不动表集合与索引集合；v9 加了 ``inspection_run`` 与索引 ``idx_inspection_run_project``
     （S3 巡检执行器）；v10 加了 ``item_result``；v11 只给 ``project`` 加两列巡检调度、
     不动表集合；v12 加 ``host_assets.collection_method`` 与 ``host_agent`` 表
-    及唯一索引 ``idx_host_agent_token``。
+    及唯一索引 ``idx_host_agent_token``；v17 加 ``alert_rules`` / ``alert_records``；
+    v18 加 ``metric_timeseries``（B1 时序指标）与 ``alert_records.status`` 列
+    及 ``idx_alert_records_status`` 索引（B8 告警状态）。
     """
     conn = _migrated(tmp_path)
     tables = {
@@ -297,6 +299,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "slow_sql_history",
         # v17：告警规则与告警记录表（趋势基线 v1.1 + 主动告警 v1.1）
         "alert_rules", "alert_records",
+        # v18：时序指标表（B1，趋势基线）
+        "metric_timeseries",
     }
     indexes = {
         row["name"]
@@ -318,6 +322,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "idx_ssh_run", "idx_ssh_instance", "idx_ssh_digest",
         # v17：告警规则与告警记录表索引
         "idx_alert_rules_scope", "idx_alert_records_scope_time", "idx_alert_records_scope_ip_metric",
+        # v18：metric_timeseries 查询与清理索引 + alert_records 状态筛选索引
+        "idx_metric_ts_query", "idx_metric_ts_cleanup", "idx_alert_records_status",
     }
     # 列集合比表集合更容易被漏掉：`ALTER TABLE … ADD COLUMN` 加列不改表集合，
     # 只钉表集合的话"v5 没加 enabled"会静默通过。

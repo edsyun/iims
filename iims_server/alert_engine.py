@@ -22,9 +22,10 @@ from typing import Sequence
 
 from .dao import alert_records as records_dao
 from .dao import alert_rules as rules_dao
-from .dao import host_monitor as host_dao
+from .dao import projects as projects_dao
 from .dao.scope import internal_scope
-from . import email_notify, notify
+from . import email_notify
+from .models import now_text
 
 __all__ = [
     "AlertTrigger",
@@ -162,28 +163,37 @@ def process_alerts_for_run(
                 all_triggers.append((trigger, False, suppress_reason))
                 continue
 
-            # 发送通知
+            # 发送通知（F-01/F-03 修复后的口径）：
+            # - **不调** `notify.run_completed`：那是轮次级通知的入口，执行器收尾的
+            #   `_notify` 已经统一负责一次；且此刻轮次还是 running，"只报忧"口径下
+            #   它必然提前返回——留着只是无效调用。
+            # - **不发**轮次级告警邮件（`send_alert_email`）：每 trigger 发一封近乎相同
+            #   的轮次级邮件 = 双重发送（F-01，测试 TC-T4-008 复现）。
+            # - 改为对**每个未被抑制的 trigger** 发一封 A6 阈值告警邮件
+            #   （`send_threshold_alert_email`，含指标/当前值/阈值明细）——
+            #   每个新问题一封专属邮件，12h 抑制控噪（F-03 接入模板）。
             notified = False
             notify_error = ""
             notify_channels = []
 
-            # 尝试飞书通知
-            feishu_outcome = notify.run_completed(run_id, conn=conn)
-            if feishu_outcome.feishu_sent:
-                notified = True
-                notify_channels.append("feishu")
-            elif feishu_outcome.feishu_reason:
-                notify_error = feishu_outcome.feishu_reason
-
-            # 尝试邮件通知
-            email_outcome = email_notify.send_alert_email(
-                project_id, conn=conn, run_id=run_id
+            project = projects_dao.get(internal_scope(), conn, project_id)
+            project_name = project.name if project else project_id
+            metric_label = rules_dao.METRIC_LABELS.get(trigger.metric, trigger.metric)
+            email_outcome = email_notify.send_threshold_alert_email(
+                project_id,
+                conn=conn,
+                level=trigger.level,
+                object_name=trigger.ip,
+                metric_name=metric_label,
+                current_value=f"{trigger.value:.1f}%",
+                threshold_value=f"{trigger.threshold:.1f}%",
+                trigger_time=now_text(),
             )
             if email_outcome.sent:
                 notified = True
                 notify_channels.append("email")
             elif email_outcome.reason:
-                notify_error = f"{notify_error}; {email_outcome.reason}" if notify_error else email_outcome.reason
+                notify_error = email_outcome.reason
 
             if notified:
                 result["notified"] += 1

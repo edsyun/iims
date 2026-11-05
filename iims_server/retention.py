@@ -1,0 +1,145 @@
+# iims_server/retention.py
+"""数据保留策略（B4）：按分级保留天数清理历史表，防止无限增长。
+
+分级保留（与 DevOps 商定的口径，`docs/designs/v1.1-api-spec.md`）：
+
+| 表 | 保留天数 | 理由 |
+|---|---|---|
+| `metric_timeseries` | 90 | 时序数据，量大，90 天满足趋势分析 |
+| `host_metrics` | 90 | 与 metric_timeseries 对齐 |
+| `slow_sql_history` | 90 | 慢 SQL 归档，90 天足够回溯 |
+| `alert_records` | 180 | 告警历史，审计需要更长保留 |
+| `inspection_run`（含 `item_result` 级联） | 180 | 巡检轮次记录，合规需求 |
+| `audit_log` | 365 | 审计日志，年度保留 |
+
+**清理时机**：每天凌晨 2:30（低峰期），`scheduler` 注册 cron job 调 :func:`run_retention_cleanup`。
+
+**批量删除**：每批 ``_BATCH_SIZE`` 行、逐批提交，避免 WAL 模式下大 DELETE 长锁阻塞读
+（DevOps 给出的批次 SQL 模式）。`item_result` 靠外键 ``ON DELETE CASCADE`` 随
+`inspection_run` 一起删，不需要单独清理。
+
+**审计**：每次清理写一条 `audit_log`（action=`cleanup_retention`，detail 记每张表删除行数）。
+定时任务没有操作者：`user_id` / `ip` 留空——与 `inspection_run.triggered_by` 同一例外口径
+（带 project_id 的行必须凑齐 user_id+ip 的规则**不适用**于 project_id 为空的行）。
+"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+from datetime import datetime, timedelta
+
+from . import db, paths
+from .dao import audit as audit_dao
+from .dao import metric_timeseries as ts_dao
+from .models import now_text
+
+__all__ = [
+    "RETENTION_DAYS",
+    "BATCH_SIZE",
+    "run_retention_cleanup",
+]
+
+logger = logging.getLogger(__name__)
+
+#: 各历史表的保留天数（分级口径，改这里就改全局）。
+RETENTION_DAYS: dict[str, int] = {
+    "metric_timeseries": 90,
+    "host_metrics": 90,
+    "slow_sql_history": 90,
+    "alert_records": 180,
+    "inspection_run": 180,
+    "audit_log": 365,
+}
+
+#: 每批删除行数：SQLite WAL 下大 DELETE 会阻塞读，分批提交让读能插进来。
+BATCH_SIZE = 1000
+
+
+def _batched_delete(
+    conn: sqlite3.Connection, sql: str, params: tuple, *, batch_size: int = BATCH_SIZE
+) -> int:
+    """按 ``DELETE … WHERE id IN (SELECT id … LIMIT ?)`` 模式分批删除，返回总删除行数。
+
+    ``sql`` 必须是 ``DELETE FROM <表> WHERE id IN (SELECT id FROM <表> <条件> LIMIT ?)``
+    的模板（含两个 ``?``：截止时间与批次大小）。子查询限定 ``id`` 使每批删除集合固定，
+    不会因为行被删掉而跳行。
+    """
+    total = 0
+    while True:
+        with db.transaction(conn):
+            cursor = conn.execute(sql, (*params, batch_size))
+            deleted = cursor.rowcount
+        total += deleted
+        if deleted < batch_size:
+            break
+    return total
+
+
+# 每张表的分批删除 SQL 模板（两个 ``?`` = 截止时间、批次大小）。
+# `inspection_run` 的 CASCADE 会带走 `item_result`（外键 ON DELETE CASCADE），
+# 所以这里只需要删轮次行本身。
+_TABLES: dict[str, str] = {
+    "metric_timeseries": (
+        "DELETE FROM metric_timeseries WHERE id IN "
+        "(SELECT id FROM metric_timeseries WHERE collected_at < ? LIMIT ?)"
+    ),
+    "host_metrics": (
+        "DELETE FROM host_metrics WHERE id IN "
+        "(SELECT id FROM host_metrics WHERE collected_at < ? LIMIT ?)"
+    ),
+    "slow_sql_history": (
+        "DELETE FROM slow_sql_history WHERE id IN "
+        "(SELECT id FROM slow_sql_history WHERE collected_at < ? LIMIT ?)"
+    ),
+    "alert_records": (
+        "DELETE FROM alert_records WHERE id IN "
+        "(SELECT id FROM alert_records WHERE triggered_at < ? LIMIT ?)"
+    ),
+    "inspection_run": (
+        "DELETE FROM inspection_run WHERE id IN "
+        "(SELECT id FROM inspection_run WHERE started_at < ? LIMIT ?)"
+    ),
+    "audit_log": (
+        "DELETE FROM audit_log WHERE id IN "
+        "(SELECT id FROM audit_log WHERE at < ? LIMIT ?)"
+    ),
+}
+
+
+def run_retention_cleanup(conn: sqlite3.Connection | None = None) -> dict[str, int]:
+    """执行一次全量保留清理，返回每张表的删除行数。
+
+    ``conn`` 为空时自己开一条连接（scheduler 调用形态），用完关掉。
+    全程 try/except 兜底：清理失败只记日志，**绝不让调度器停摆**（与 `_tick` 同一口径）。
+    """
+    own_conn = conn is None
+    if own_conn:
+        conn = db.connect(paths.db_file())
+    deleted: dict[str, int] = {}
+    try:
+        now = datetime.now()
+        for table, sql in _TABLES.items():
+            days = RETENTION_DAYS[table]
+            cutoff = now_text(now - timedelta(days=days))
+            try:
+                deleted[table] = _batched_delete(conn, sql, (cutoff,))
+                if deleted[table]:
+                    logger.info("保留清理：表=%s 截止=%s 删除=%d 行", table, cutoff, deleted[table])
+            except Exception:  # noqa: BLE001 —— 单表失败不拖垮其余表
+                logger.exception("保留清理失败：表=%s", table)
+                deleted[table] = -1  # -1 = 该表本轮失败（与 0 区分，审计可见）
+        # 清理本身也进审计（"清理时间、各表删除行数"）；没有操作者，user_id/ip 留空。
+        try:
+            audit_dao.record(
+                conn,
+                action="cleanup_retention",
+                object_type="retention",
+                detail={"deleted": deleted, "retention_days": dict(RETENTION_DAYS)},
+            )
+        except Exception:  # noqa: BLE001 —— 审计失败不影响清理结果
+            logger.exception("保留清理的审计写入失败（已忽略）")
+        return deleted
+    finally:
+        if own_conn:
+            conn.close()

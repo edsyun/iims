@@ -461,6 +461,31 @@ CREATE INDEX IF NOT EXISTS idx_alert_records_scope_ip_metric ON alert_records(sc
 """
 
 
+# 0018：时序指标表 + 告警状态字段
+_M0018_METRIC_TIMESERIES = """\
+-- 告警状态字段（B8 告警状态管理）
+ALTER TABLE alert_records ADD COLUMN status TEXT NOT NULL DEFAULT 'pending'
+    CHECK(status IN ('pending', 'acknowledged', 'resolved'));
+CREATE INDEX IF NOT EXISTS idx_alert_records_status ON alert_records(scope, status);
+
+-- 时序指标表：存储每次巡检采集的指标数据，用于趋势分析
+CREATE TABLE IF NOT EXISTS metric_timeseries (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id   TEXT    NOT NULL,
+    scope        TEXT    NOT NULL,           -- 'host' | 'db_instance'
+    scope_id     TEXT    NOT NULL,           -- 主机 IP 或数据库实例标识
+    metric_name  TEXT    NOT NULL,           -- 指标名（如 cpu_usage, slow_sql_count）
+    metric_value REAL    NOT NULL,           -- 指标值
+    collected_at TEXT    NOT NULL,           -- 采集时间（ISO8601）
+    created_at   TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_metric_ts_query
+    ON metric_timeseries(project_id, scope, scope_id, metric_name, collected_at);
+CREATE INDEX IF NOT EXISTS idx_metric_ts_cleanup
+    ON metric_timeseries(collected_at);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -504,6 +529,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         17,
         "smtp_and_alert_rules",
         _wrap(17, "smtp_and_alert_rules", _M0017_SMTP_AND_ALERT_RULES),
+    ),
+    Migration(
+        18,
+        "metric_timeseries",
+        _wrap(18, "metric_timeseries", _M0018_METRIC_TIMESERIES),
     ),
 )
 

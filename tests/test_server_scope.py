@@ -38,6 +38,10 @@ INTERNAL_ALLOWED = frozenset(
         "iims_server/alert_engine.py",
         # 邮件通知（v1.1 主动告警）：由执行器/告警引擎调用发送邮件，与 notify.py 同属后台通知路径。
         "iims_server/email_notify.py",
+        # 时序数据采集（v1.1 B3）：巡检 worker 内写入时序指标，后台路径，无"当前用户"上下文。
+        "iims_server/timeseries.py",
+        # 数据保留清理（v1.1 B4）：scheduler 每日触发的后台清理，无"当前用户"上下文。
+        "iims_server/retention.py",
     }
 )
 

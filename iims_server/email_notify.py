@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import smtplib
 import sqlite3
+import time
 from dataclasses import dataclass
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -33,12 +34,20 @@ __all__ = [
     "send_threshold_alert_email",
     "build_threshold_alert_html",
     "SMTP_RECORD_ID",
+    "SMTP_RETRY_ATTEMPTS",
+    "SMTP_RETRY_INTERVAL_SECONDS",
 ]
 
 _logger = logging.getLogger(__name__)
 
 #: SMTP 密码加密用的 record_id（与 feishu_webhook 同模式：AAD 绑 slug）
 SMTP_RECORD_ID = "smtp_password"
+
+#: 告警邮件失败后的重试次数（PRD R5：发送失败重试 3 次）。测试邮件**不重试**，
+#: 否则页面"发送测试通知"按钮在最坏情况下要挂 15 分钟才返回。
+SMTP_RETRY_ATTEMPTS = 3
+#: 两次重试之间的间隔秒数（PRD R5：间隔 5 分钟）。`time.sleep` 是测试的 monkeypatch 点。
+SMTP_RETRY_INTERVAL_SECONDS = 300
 
 
 @dataclass(frozen=True)
@@ -164,9 +173,9 @@ def send_alert_email(
         conn=conn,
     )
 
-    # 发送
+    # 发送（告警邮件按 PRD R5 重试：3 次、间隔 5 分钟）
     try:
-        _send_via_smtp(config, subject, html_body)
+        _send_via_smtp(config, subject, html_body, retries=SMTP_RETRY_ATTEMPTS)
     except Exception as exc:
         _logger.exception("项目 %s 的告警邮件发送失败", slug)
         return EmailNotifyOutcome(sent=False, reason=f"SMTP 发送失败：{exc}")
@@ -216,8 +225,15 @@ def _send_via_smtp(
     html_body: str,
     *,
     override_recipients: Sequence[str] | None = None,
+    retries: int = 0,
 ) -> None:
-    """通过 SMTP 发送邮件（内部实现）。"""
+    """通过 SMTP 发送邮件（内部实现）。
+
+    ``retries`` > 0 时按"失败后等 :data:`SMTP_RETRY_INTERVAL_SECONDS` 秒再试"重发至多
+    ``retries`` 次（PRD R5：告警邮件重试 3 次、间隔 5 分钟）。**每次失败都记日志**，
+    重试只针对发送类异常；收件人/内容组装错误不算发送失败、不重试。
+    ``sleep`` 通过模块级 ``time.sleep`` 调用——测试 monkeypatch ``time.sleep`` 即可。
+    """
     msg = MIMEMultipart("alternative")
     msg["Subject"] = subject
     msg["From"] = config.from_addr
@@ -225,24 +241,46 @@ def _send_via_smtp(
     msg["To"] = ", ".join(recipients)
     msg.attach(MIMEText(html_body, "html", "utf-8"))
 
-    if config.use_tls:
-        if config.port == 465:
-            server = smtplib.SMTP_SSL(config.host, config.port, timeout=30)
-        else:
-            server = smtplib.SMTP(config.host, config.port, timeout=30)
-            server.starttls()
-    else:
-        server = smtplib.SMTP(config.host, config.port, timeout=30)
-
-    try:
-        if config.user and config.password:
-            server.login(config.user, config.password)
-        server.sendmail(config.from_addr, recipients, msg.as_string())
-    finally:
+    attempts = 1 + max(0, retries)
+    last_exc: Exception | None = None
+    for attempt in range(1, attempts + 1):
         try:
-            server.quit()
-        except Exception:
-            pass
+            # 连接建立也在 try 内：connection refused / 握手超时同样属于"发送失败"，
+            # 必须参与重试（首版把构造放在 try 外，连接失败直接穿透、F-02 等于没修）。
+            if config.use_tls:
+                if config.port == 465:
+                    server = smtplib.SMTP_SSL(config.host, config.port, timeout=30)
+                else:
+                    server = smtplib.SMTP(config.host, config.port, timeout=30)
+                    server.starttls()
+            else:
+                server = smtplib.SMTP(config.host, config.port, timeout=30)
+
+            try:
+                if config.user and config.password:
+                    server.login(config.user, config.password)
+                server.sendmail(config.from_addr, recipients, msg.as_string())
+                if attempt > 1:
+                    _logger.info(
+                        "邮件发送成功（第 %d/%d 次尝试）：%s", attempt, attempts, subject
+                    )
+                return
+            finally:
+                try:
+                    server.quit()
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception as exc:  # noqa: BLE001 —— 发送失败按重试口径处理
+            last_exc = exc
+            _logger.warning(
+                "邮件发送失败（第 %d/%d 次尝试）：%s；原因：%s",
+                attempt, attempts, subject, exc,
+            )
+        if attempt < attempts:
+            time.sleep(SMTP_RETRY_INTERVAL_SECONDS)
+
+    assert last_exc is not None  # 循环至少跑一次且未 return，必然有异常
+    raise last_exc
 
 
 def _build_alert_email_content(
@@ -615,7 +653,7 @@ def send_threshold_alert_email(
     subject = f"【IIMS {style['level_label']}】{project_name} - {object_name} {metric_name}超阈值"
 
     try:
-        _send_via_smtp(config, subject, html_body)
+        _send_via_smtp(config, subject, html_body, retries=SMTP_RETRY_ATTEMPTS)
     except Exception as exc:
         _logger.exception("项目 %s 的阈值告警邮件发送失败", slug)
         return EmailNotifyOutcome(sent=False, reason=f"SMTP 发送失败：{exc}")
