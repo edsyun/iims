@@ -81,6 +81,66 @@ iims-server serve           # 起 uvicorn（单 worker；--host / --port / --log
   （真 uvicorn + 真 HTTP，全程临时目录）。`iims_server/smoke_app.py` 是**冒烟专用**入口
   （`cookie_secure=False`，且要求 `IIMS_SMOKE=1` 才允许导入），**不要**拿它当生产入口。
 
+## 4.1 SMTP 运维命令（v1.1.1 起）
+
+配置与测试项目的 SMTP 邮件通知（告警邮件发送）。
+
+```bash
+# 首次配置 SMTP（--host 必填，密码从环境变量读取）
+IIMS_SMTP_PASSWORD='…' iims-server smtp-set \
+    --project my-project \
+    --host smtp.example.com \
+    --port 465 \
+    --user noreply@example.com \
+    --from noreply@example.com \
+    --recipients admin@example.com,ops@example.com
+
+# 部分更新：只改收件人，其他字段沿用现有配置
+iims-server smtp-set --project my-project --recipients new-admin@example.com
+
+# 清空密码（保留其他配置，仅清除口令）—— 不需要再传 --host
+iims-server smtp-set --project my-project --clear-password
+
+# 禁用 TLS（少数老式 SMTP 服务器需要）
+iims-server smtp-set --project my-project --no-tls
+
+# 发送测试邮件（验证配置是否正确）
+iims-server smtp-test --project my-project
+
+# 指定测试收件人（不填则用项目配置的收件人）
+iims-server smtp-test --project my-project --to your-email@example.com
+
+# ✗ 错误示范：密码绝不能进 argv
+iims-server smtp-set --project my-project --host smtp.example.com --password 'secret'
+# argparse 会直接拒绝（退出码 2），因为 --password 参数**不存在**
+```
+
+**部分更新语义**：`smtp-set` 采用"未提供即保留"策略——未显式提供的参数沿用现有配置，
+而不是用 argparse 默认值覆盖。首次配置（项目尚无 SMTP 配置）时 `--host` 必填；
+已有配置时 `--host` 可省略（沿用现有值）。确实要清空某个字段时显式传空串
+（如 `--recipients ""`）。
+
+**口令规则**：SMTP 密码只从环境变量 `IIMS_SMTP_PASSWORD` 或终端交互 getpass 读取，
+**绝不接受命令行参数**——argv 在 `ps` 里对本机所有用户可见（与管理员密码同一条约束，
+AGENTS.md §2.6）。
+
+**参数说明**：
+
+| 参数 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `--project` | 是 | — | 项目 slug |
+| `--host` | 首次配置必填 | 沿用现有 | SMTP 服务器地址 |
+| `--port` | 否 | 沿用现有（首次 465） | SMTP 端口（1-65535；465=SSL，587=STARTTLS） |
+| `--user` | 否 | 沿用现有 | SMTP 用户名 |
+| `--from` | 否 | 沿用现有（缺省回退到 user） | 发件人地址 |
+| `--recipients` | 否 | 沿用现有 | 收件人列表（逗号分隔；显式传 `""` 清空） |
+| `--tls` / `--no-tls` | 否 | 沿用现有（首次 true） | 启用/禁用 TLS/SSL |
+| `--clear-password` | 否 | false | 清空密码（不提供新密码） |
+| `--to` | 否（smtp-test） | 项目配置 | 测试邮件收件人 |
+
+**审计**：CLI 无用户上下文，不写审计行（带 `project_id` 的审计行必须凑齐 `user_id`+`ip`，
+这是 AGENTS.md §4.4 的"定时轮次没有操作者"同款例外）。
+
 ## 5. nginx 反代契约（S6 落地，先记下）
 
 - 443 + 内网证书；`/static/` 由 nginx **直发**；反代 `127.0.0.1:{DEFAULT_LISTEN_PORT}`——

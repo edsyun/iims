@@ -34,6 +34,9 @@ __all__ = ["main"]
 #: 管理员初始密码的环境变量名（口令**唯一**的非交互来源）
 _ADMIN_PASSWORD_ENV = "IIMS_ADMIN_PASSWORD"
 
+#: SMTP 密码的环境变量名（口令**唯一**的非交互来源，与管理员密码同模式）
+_SMTP_PASSWORD_ENV = "IIMS_SMTP_PASSWORD"
+
 _USAGE = """用法：iims-server <命令>
 
 命令：
@@ -42,6 +45,8 @@ _USAGE = """用法：iims-server <命令>
   migrate       执行数据库迁移
   doctor        环境自检（Python、依赖、数据库、密钥、目录、时区）
   serve         启动 uvicorn 服务（**单 worker**，S4 调度器是进程内状态）
+  smtp-set      配置项目的 SMTP 邮件通知（密码走环境变量或交互，不进 argv）
+  smtp-test     发送 SMTP 配置测试邮件
 
 选项：
   -V, --version  打印版本并退出
@@ -52,7 +57,7 @@ _USAGE = """用法：iims-server <命令>
   1  环境/自检未通过（doctor 有 ✗、迁移被降级保护拒绝、口令缺失或不合规）
   2  用法错误（未知命令、未知参数、没给命令）
 
-管理员初始密码只从环境变量 IIMS_ADMIN_PASSWORD 或终端交互读取，
+口令规则：管理员密码与 SMTP 密码都只从环境变量或终端交互读取，
 **不接受命令行参数**（argv 在 ps 里对本机所有用户可见）。
 """
 
@@ -95,6 +100,32 @@ def _build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--log-level", default="info",
                        choices=("critical", "error", "warning", "info", "debug", "trace"),
                        help="uvicorn 日志级别（默认 info）")
+
+    # smtp-set：配置项目的 SMTP 邮件通知。**密码绝不进 argv**（同管理员密码规则）。
+    # 所有可选参数用 ``default=None`` 作哨兵：未显式提供时沿用现有配置（部分更新语义）。
+    smtp_set = sub.add_parser("smtp-set", add_help=False, help="配置项目 SMTP 邮件通知")
+    smtp_set.add_argument("--project", required=True, help="项目 slug")
+    smtp_set.add_argument("--host", default=None,
+                          help="SMTP 服务器地址（新项目必填；已有配置时留空沿用）")
+    smtp_set.add_argument("--port", type=int, default=None,
+                          help="SMTP 端口（留空沿用现有值；首次配置默认 465）")
+    smtp_set.add_argument("--user", default=None, help="SMTP 用户名（留空沿用）")
+    smtp_set.add_argument("--from", dest="from_addr", default=None,
+                          help="发件人地址（留空沿用；缺省回退到 user）")
+    smtp_set.add_argument("--recipients", default=None,
+                          help='收件人列表（逗号分隔；留空沿用；显式传 "" 清空）')
+    smtp_set.add_argument("--tls", dest="use_tls", action="store_true", default=None,
+                          help="启用 TLS/SSL（留空沿用）")
+    smtp_set.add_argument("--no-tls", dest="use_tls", action="store_false",
+                          help="禁用 TLS/SSL")
+    smtp_set.add_argument("--clear-password", action="store_true",
+                          help="清空密码（不提供新密码）")
+    # 刻意**不**加 --password：密码只从 IIMS_SMTP_PASSWORD 或交互 getpass 读取（argv 在 ps 里可见）
+
+    # smtp-test：发送 SMTP 配置测试邮件
+    smtp_test = sub.add_parser("smtp-test", add_help=False, help="发送 SMTP 测试邮件")
+    smtp_test.add_argument("--project", required=True, help="项目 slug")
+    smtp_test.add_argument("--to", dest="test_to", default="", help="测试收件人（逗号分隔；留空用项目配置）")
     return parser
 
 
@@ -121,6 +152,26 @@ def _read_admin_password() -> str:
             f"未提供管理员密码：请设置环境变量 {_ADMIN_PASSWORD_ENV}，或在终端里交互输入"
         )
     first = getpass.getpass("请输入管理员密码：")
+    second = getpass.getpass("请再次输入：")
+    if first != second:
+        raise SystemExit("两次输入的密码不一致")
+    return first
+
+
+def _read_smtp_password() -> str:
+    """SMTP 密码：环境变量优先，其次交互输入；**不接受命令行参数**。
+
+    与管理员密码同模式（AGENTS.md §2.6）：argv 在 ``ps`` 里对本机所有用户可见，
+    所以密码只能从 ``IIMS_SMTP_PASSWORD`` 或终端 getpass 读取。
+    """
+    from_env = os.environ.get(_SMTP_PASSWORD_ENV)
+    if from_env:
+        return from_env
+    if not sys.stdin.isatty():
+        raise SystemExit(
+            f"未提供 SMTP 密码：请设置环境变量 {_SMTP_PASSWORD_ENV}，或在终端里交互输入"
+        )
+    first = getpass.getpass("请输入 SMTP 密码：")
     second = getpass.getpass("请再次输入：")
     if first != second:
         raise SystemExit("两次输入的密码不一致")
@@ -422,12 +473,171 @@ def _cmd_serve(args) -> int:
     return 0
 
 
+def _cmd_smtp_set(args) -> int:
+    """配置项目的 SMTP 邮件通知（部分更新语义）。
+
+    **密码来源**：只从 ``IIMS_SMTP_PASSWORD`` 环境变量或终端交互 getpass 读取，
+    **绝不接受 ``--password`` 参数**（argparse 会直接拒绝该参数，退出码 2）。
+    这是 AGENTS.md §2.6 的同款约束：argv 在 ``ps`` 里对本机所有用户可见。
+
+    **部分更新**：未显式提供的参数沿用现有配置（argparse ``default=None`` 作哨兵）。
+    项目尚无 SMTP 配置时 ``--host`` 必填，否则退出码 1 + 中文可操作报错。
+    确实要清空某个字段时显式传空串（如 ``--recipients ""``）。
+
+    **作用域**：用 ``Scope(project_ids=frozenset({slug}))``，不用后台专用的不受限 scope
+    （``tests/test_server_scope.py`` 的扫描守卫只允许 executor/scheduler 等后台文件引用）。
+
+    **审计**：CLI 无用户上下文，不写审计行（带 project_id 的审计行必须凑齐 user_id+ip，
+    这是 AGENTS.md §4.4 的"定时轮次没有操作者"同款例外）。
+    """
+    from .dao import projects as projects_dao
+    from .dao.scope import Scope
+
+    slug = args.project
+    scope = Scope(project_ids=frozenset({slug}))
+
+    # 读取现有配置（用于部分更新）
+    conn = db.connect(paths.db_file())
+    try:
+        try:
+            existing = projects_dao.smtp_config(scope, conn, slug)
+        except projects_dao.ProjectNotFoundError:
+            print(f"项目不存在：{slug}", file=sys.stderr)
+            return 1
+        except PermissionError:
+            print(f"项目不存在：{slug}", file=sys.stderr)
+            return 1
+    finally:
+        conn.close()
+
+    has_existing = existing and existing.get("host")
+
+    # --host：新项目必填
+    host = args.host
+    if host is None:
+        if not has_existing:
+            print("首次配置必须提供 --host（SMTP 服务器地址）", file=sys.stderr)
+            return 1
+        host = existing["host"]
+
+    # --port：校验范围 1-65535
+    port = args.port
+    if port is None:
+        port = existing.get("port") if has_existing else 465
+    if not (1 <= port <= 65535):
+        print(f"--port 必须在 1-65535 范围内（收到 {port}）", file=sys.stderr)
+        return 1
+
+    # 其他字段：未提供则沿用现有值
+    user = args.user if args.user is not None else (existing.get("user") or "")
+    from_addr = args.from_addr if args.from_addr is not None else (existing.get("from_addr") or "")
+    recipients = args.recipients if args.recipients is not None else (existing.get("recipients") or "")
+    use_tls = args.use_tls if args.use_tls is not None else (existing.get("use_tls") if has_existing else True)
+
+    # 确保密钥存在（加密 SMTP 密码需要）
+    _ensure_key()
+
+    # 密码处理：
+    # - --clear-password：清空密码
+    # - 有现有密码且未提供新密码：保留现有密码（部分更新）
+    # - 否则：必须提供新密码
+    password = ""
+    preserve_password = False
+    has_existing_password = has_existing and existing.get("password_enc")
+
+    if args.clear_password:
+        password = ""
+    elif has_existing_password:
+        # 检查是否提供了新密码（环境变量）
+        from_env = os.environ.get(_SMTP_PASSWORD_ENV)
+        if from_env:
+            password = from_env
+        elif sys.stdin.isatty():
+            # 交互模式：询问是否保留现有密码还是输入新密码
+            print("现有密码已配置。按 Enter 保留现有密码，或输入新密码：")
+            new_password = getpass.getpass("新密码（留空保留现有）：")
+            if new_password:
+                second = getpass.getpass("请再次输入：")
+                if new_password != second:
+                    raise SystemExit("两次输入的密码不一致")
+                password = new_password
+            else:
+                preserve_password = True
+        else:
+            # 非交互且无环境变量：保留现有密码
+            preserve_password = True
+    else:
+        # 没有现有密码，必须提供新密码
+        password = _read_smtp_password()
+
+    # 写入配置
+    conn = db.connect(paths.db_file())
+    try:
+        projects_dao.set_smtp_config(
+            scope,
+            conn,
+            slug,
+            host=host,
+            port=port,
+            user=user,
+            password=password,
+            from_addr=from_addr or user,
+            use_tls=use_tls,
+            recipients=recipients,
+            preserve_password=preserve_password,
+        )
+    except projects_dao.ProjectNotFoundError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except Exception as exc:  # noqa: BLE001 - CLI 要把原因说出来
+        print(f"配置 SMTP 失败：{exc}", file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+
+    print(f"已配置项目 {slug} 的 SMTP 设置")
+    if args.clear_password:
+        print("（密码已清空）")
+    return 0
+
+
+def _cmd_smtp_test(args) -> int:
+    """发送 SMTP 配置测试邮件。
+
+    成功退出 0，失败退出 1 并输出中文原因。**全程不打印口令或密文**。
+    """
+    from . import email_notify
+
+    slug = args.project
+    # 解析测试收件人（如果有）
+    test_recipients = None
+    if args.test_to:
+        test_recipients = [r.strip() for r in args.test_to.split(",") if r.strip()]
+
+    conn = db.connect(paths.db_file())
+    try:
+        outcome = email_notify.send_smtp_test_email(
+            slug, conn=conn, test_recipients=test_recipients
+        )
+    finally:
+        conn.close()
+
+    if outcome.sent:
+        print(f"测试邮件已发送：{outcome.reason}")
+        return 0
+    else:
+        print(f"发送失败：{outcome.reason}", file=sys.stderr)
+        return 1
+
+
 _COMMANDS = {
     "init": _cmd_init,
     "init-admin": _cmd_init_admin,
     "migrate": _cmd_migrate,
     "doctor": _cmd_doctor,
     "serve": _cmd_serve,
+    "smtp-set": _cmd_smtp_set,
+    "smtp-test": _cmd_smtp_test,
 }
 
 
