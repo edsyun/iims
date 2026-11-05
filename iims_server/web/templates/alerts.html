@@ -62,13 +62,11 @@
   </div>
 
   {% if can_manage %}
-  <form method="post" class="batch-bar" id="batchForm"
-        action="{{ (context_path or '') + '/projects/' ~ project.slug }}/alerts/batch-status?level={{ level_value }}&status={{ status_value }}&range={{ range_value }}">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="batch-bar" id="batchBar">
     <span class="muted">已选 <b id="selectedCount">0</b> 条</span>
-    <button type="submit" name="target_status" value="acknowledged" class="btn" id="batchAck" disabled>批量确认</button>
-    <button type="submit" name="target_status" value="resolved" class="btn" id="batchResolve" disabled>批量标记已处理</button>
-  </form>
+    <button type="button" class="btn" id="batchAck" disabled onclick="batchUpdate('acknowledged')">批量确认</button>
+    <button type="button" class="btn" id="batchResolve" disabled onclick="batchUpdate('resolved')">批量标记已处理</button>
+  </div>
   {% endif %}
 
   <table class="grid" id="alertsTable">
@@ -82,7 +80,7 @@
     <tbody>
       {% for r in rows %}
       <tr class="{% if r.level == 'critical' %}alert-row-critical{% elif r.level == 'warning' %}alert-row-warning{% endif %}">
-        {% if can_manage %}<td class="col-check"><input type="checkbox" name="alert_ids" value="{{ r.id }}" class="row-check" form="batchForm" aria-label="选择告警 {{ r.id }}"></td>{% endif %}
+        {% if can_manage %}<td class="col-check"><input type="checkbox" value="{{ r.id }}" class="row-check" aria-label="选择告警 {{ r.id }}"></td>{% endif %}
         <td>{{ r.triggered_at | format_datetime }}</td>
         <td class="mono">{{ r.ip }}</td>
         <td>{{ r.metric }}</td>
@@ -132,8 +130,53 @@ function applyFilter() {
   window.location.search = params.toString();
 }
 
-{# 批量操作：全选/反选联动按钮可用性。checkbox 用 form="batchForm" 属性
-   关联批量表单（表格在 <form> 外，避免"页面不允许嵌套表单"的守卫约束）。 #}
+{# F3：批量操作改用 fetch 调 B8 REST API（/api/projects/{id}/alerts/batch-update），
+   请求带 X-CSRF-Token header（与 REST API 契约一致）。 #}
+function batchUpdate(targetStatus) {
+  const checks = document.querySelectorAll('.row-check:checked');
+  if (checks.length === 0) return;
+
+  const alertIds = Array.from(checks).map(c => parseInt(c.value, 10));
+  const csrfToken = {{ csrf_token | tojson }};
+  const projectId = {{ project.slug | tojson }};
+  const contextPath = {{ (context_path or '') | tojson }};
+  const apiUrl = contextPath + '/api/projects/' + projectId + '/alerts/batch-update';
+
+  fetch(apiUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': csrfToken,
+    },
+    body: JSON.stringify({
+      alert_ids: alertIds,
+      status: targetStatus,
+      csrf_token: csrfToken,
+    }),
+  })
+  .then(response => {
+    if (!response.ok) {
+      return response.json().then(err => {
+        throw new Error(err.message || '批量操作失败');
+      });
+    }
+    return response.json();
+  })
+  .then(data => {
+    if (data.success) {
+      // 刷新页面以显示最新状态
+      window.location.reload();
+    } else {
+      alert('批量操作失败：' + (data.message || '未知错误'));
+    }
+  })
+  .catch(error => {
+    console.error('批量操作错误:', error);
+    alert('批量操作失败：' + error.message);
+  });
+}
+
+{# 批量操作：全选/反选联动按钮可用性。 #}
 (function () {
   const checkAll = document.getElementById('checkAll');
   const countEl = document.getElementById('selectedCount');

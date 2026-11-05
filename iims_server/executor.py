@@ -819,6 +819,7 @@ def read_run_report(
         if db_rows
         else None
     )
+    host_trends = _build_host_trends(run["project_slug"], conn)
 
     html = core_report.render_html(
         http_report,
@@ -826,6 +827,7 @@ def read_run_report(
         project_name=project_name,
         hosts=hosts,
         slow_sql_trend=slow_sql_trend,
+        host_trends=host_trends,
         # 重建的这一轮**已是终态**、会被查出来，必须排除，否则"自己跟自己比"→ 永远"无变化"；
         # 同时按 `started_at` 切掉比它更新的轮次——否则「与最近一次巡检」会比到"未来"。
         trend_history=_trend_history_for_run(
@@ -911,6 +913,68 @@ def _build_slow_sql_trend(
             if found:
                 bucket[digest] = found
     return trend
+
+
+def _build_host_trends(
+    project_slug: str, conn: sqlite3.Connection, *, days: int = 7
+) -> dict[str, dict[str, list[dict]]] | None:
+    """为主机趋势图取近 N 天的日粒度数据。
+
+    Returns:
+        ``{ip: {metric: [{"date": "YYYY-MM-DD", "value": float}, ...]}}``；
+        没有主机或没有时序数据时返回 ``None``（调用方不传给 ``render_html``）。
+
+    阈值带由 ``core.report.HOST_TREND_METRICS`` 提供（单一来源，与趋势分析页共用）。
+    """
+    from datetime import timedelta
+
+    from .dao import host_monitor as assets_dao
+    from .dao import metric_timeseries as ts_dao
+    from .dao.scope import internal_scope
+
+    hosts = assets_dao.list_assets(internal_scope(), conn, project_slug)
+    if not hosts:
+        return None
+
+    end_date = datetime.now()
+    start_date = end_date - timedelta(days=days)
+    start_text = start_date.strftime("%Y-%m-%d")
+    end_text = end_date.strftime("%Y-%m-%d")
+
+    # 只取 HOST_TREND_METRICS 里的 3 个核心指标（与报告/趋势页一致）
+    metric_names = ["cpu_usage", "memory_usage", "disk_usage"]
+
+    trends: dict[str, dict[str, list[dict]]] = {}
+    for host in hosts:
+        ip = host.get("ip") or ""
+        if not ip:
+            continue
+        try:
+            data = ts_dao.query_trend(
+                internal_scope(),
+                conn,
+                project_slug,
+                scope_type="host",
+                scope_id=ip,
+                metric_names=metric_names,
+                start_date=start_text,
+                end_date=end_text,
+                granularity="daily",
+            )
+        except Exception:
+            # 单台主机查询失败不影响其他主机（单向降级，与 AGENTS.md §4 第 2 条一致）
+            continue
+
+        host_trends: dict[str, list[dict]] = {}
+        for metric, points in data.items():
+            if points:
+                host_trends[metric] = [
+                    {"date": pt.timestamp, "value": pt.value} for pt in points
+                ]
+        if host_trends:
+            trends[ip] = host_trends
+
+    return trends if trends else None
 
 
 def _db_report_from_rows(run: sqlite3.Row, rows: list[sqlite3.Row]):
