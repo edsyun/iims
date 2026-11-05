@@ -116,6 +116,11 @@ DETAIL_KEYS = {
                           "ignore", "counts", "notes", "statements"},
     "save_db_schema_script": {"filename", "source_db", "target_db", "counts", "statements"},
     "download_db_schema_script": {"filename"},
+    # v1.1.3 SMTP 邮件通知配置：`set_smtp_config` 记基础设施信息（host/port/use_tls）与
+    # 密码状态（password_state）+ 收件人数量；`test_smtp` 记发送结果与是否覆盖收件人。
+    # **绝不记**密码明文、密文或收件人地址明细（审计泄露 PII 硬边界）。
+    "set_smtp_config": {"state", "host", "port", "use_tls", "recipients_count", "password_state"},
+    "test_smtp": {"state", "recipients_count", "override"},
 }
 #: 这些动作的 ``detail`` 是**空对象**（没有可记的结构事实，或值本身就是硬边界）。
 EMPTY_DETAIL_ACTIONS = {
@@ -322,6 +327,42 @@ def _run_every_write(
         == 303
     )
     snapshots.append(_ciphertexts())     # webhook 密文已被持久化
+
+    # ---------- SMTP 邮件通知配置：保存 + 测试（set_smtp_config / test_smtp 审计） ----------
+    # monkeypatch 掉真实 SMTP 发送：测试绝不连真实网络（AGENTS §2.2）
+    import iims_server.email_notify as _email_mod
+    _orig_send_via_smtp = _email_mod._send_via_smtp
+    monkeypatch.setattr(
+        _email_mod, "_send_via_smtp",
+        lambda *a, **kw: None,  # 假发送：直接返回，不连真实 SMTP
+    )
+    assert (
+        client.post(
+            f"/projects/{slug}/smtp",
+            data={
+                "csrf_token": token,
+                "host": "smtp.audit.example.com",
+                "port": "465",
+                "user": f"alerts@audit.example.com",
+                "password": SECRET_1,
+                "from_addr": f"alerts@audit.example.com",
+                "use_tls": "1",
+                "recipients": f"admin@audit.example.com, {SECRET_1}@audit.example.com",
+            },
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    # 测试邮件（test_smtp 审计）
+    assert (
+        client.post(
+            f"/projects/{slug}/smtp/test",
+            data={"csrf_token": token, "test_recipients": "test@audit.example.com"},
+            follow_redirects=False,
+        ).status_code
+        == 200
+    )
+    monkeypatch.setattr(_email_mod, "_send_via_smtp", _orig_send_via_smtp)
 
     # ---------- 检查项：增 / 改 / 批量 / 删 ----------
     created_target = client.post(

@@ -141,6 +141,40 @@ AGENTS.md §2.6）。
 **审计**：CLI 无用户上下文，不写审计行（带 `project_id` 的审计行必须凑齐 `user_id`+`ip`，
 这是 AGENTS.md §4.4 的"定时轮次没有操作者"同款例外）。
 
+## 4.2 SMTP Web 页面配置入口（v1.1.3 起）
+
+同一份配置的第二个入口：项目详情页的「邮件通知（SMTP）」卡片
+（`iims_server/web/templates/project_detail.html`，在飞书 webhook 卡片下方）。
+路由在 `web/routes_projects.py`：`POST /projects/{id}/smtp`（保存 / 清空）与
+`POST /projects/{id}/smtp/test`（测试邮件），页面上下文由 `_smtp_context()` 装配。
+设计稿：`docs/superpowers/specs/2026-11-05-smtp-config-ui-design.md`。
+
+- **与 CLI 完全同源**：读写的都是迁移 17 那 7 个 `smtp_*` 列 + secretstore 密文
+  （AAD 绑项目 slug、`record_id="smtp_password"`）。页面存的值 `load_smtp_config()` 直接可用，
+  CLI 与页面可以交替使用，不存在第二份配置。
+- **权限**：查看状态与配置值 = `VIEW_REPORTS`（operator / viewer 看得到卡片，但看不到表单、
+  测试与清空按钮，密码除外）；保存 / 清空 / 测试 = `EDIT_PROJECT`；无能力或项目不可见 → 404
+  （与"不存在"字节一致）；缺 CSRF → 400。
+- **密码只写不读**：页面只显示「已设置 / 未设置」，密码框永远为空。留空提交 = 保留原密文
+  （`preserve_password=True`，不重新加密）；勾选「清空密码」才置空。页面、日志、审计三处
+  都不出现明文或密文。
+- **停用方式**（v1.1.3 **没有**启用/停用开关）：要么「清空配置」（7 字段全空、端口显式回 465、
+  TLS 显式回开），要么只清空收件人（保留服务器与账号，`load_smtp_config` 因收件人为空而跳过发信）。
+  P1 的 `smtp_enabled` 开关设计保留在设计稿 §7.2，本版本未实施。
+- **收件人规则单一实现源**：`iims_server/smtp_settings.py` 的 `normalize_recipients()` /
+  `validate_recipients()`——分隔符支持中英文逗号、中英文分号、换行，去重保序，上限 50 个、
+  单地址 ≤254 字符、拒绝 CRLF 与控制字符。CLI、页面保存路径、页面测试路径与装载端共用这一份，
+  谁都不许另写一套（另写必然漂移，症状是"保存能过、测试被拒"）。
+- **测试邮件**：用**已保存**的配置（改完表单要先保存再测），可临时覆盖收件人（覆盖值同样过
+  `validate_recipients`）；不重试、30 秒超时；失败经 `classify_smtp_error()` 归类成中文
+  （认证 / TLS 证书 / 连接 / 发件人拒绝 / 收件人拒绝，兜底只保留异常类型名），
+  **绝不把原始异常文本渲染到页面**；成功写审计，失败不写审计、不 500。
+- **审计**：`set_smtp_config`（标签「设置邮件通知」）detail =
+  `{state, host, port, use_tls, recipients_count, password_state}`；`test_smtp`（标签「测试邮件通知」）
+  detail = `{state, recipients_count, override}`。键集合由
+  `tests/test_server_audit_secrets.py::DETAIL_KEYS` **精确**守卫（多一个少一个都红）；
+  收件人地址明细、密码明文与密文一律不入审计。
+
 ## 5. nginx 反代契约（S6 落地，先记下）
 
 - 443 + 内网证书；`/static/` 由 nginx **直发**；反代 `127.0.0.1:{DEFAULT_LISTEN_PORT}`——

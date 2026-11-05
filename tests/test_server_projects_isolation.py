@@ -597,6 +597,9 @@ _EXPECTED_WRITE_PATHS = frozenset(
         "/projects/{project_id}/webhook",
         # S4 第三篇：发一条测试通知（验证 webhook 是否可用）
         "/projects/{project_id}/webhook/test",
+        # v1.1.3 SMTP 邮件通知配置：保存/清空 + 测试邮件
+        "/projects/{project_id}/smtp",
+        "/projects/{project_id}/smtp/test",
         "/projects/{project_id}/delete",
         # Task 1：项目级配置包导出（`routes_projects.py::export_project_bundle`）。
         # 只读项目自己的 SQLite 表构建 payload 并直接加密成响应体，不落盘；
@@ -690,6 +693,12 @@ def _form_for(path: str, world: dict) -> dict:
         "/projects/{project_id}": {"name": "入侵改名", "customer": "", "note": "", "enabled": "1"},
         "/projects/{project_id}/webhook": {"webhook": "https://open.feishu.cn/hook/evil"},
         "/projects/{project_id}/webhook/test": {},
+        "/projects/{project_id}/smtp": {
+            "host": "smtp.evil.example.com", "port": "465", "user": "evil@example.com",
+            "password": "evil", "from_addr": "evil@example.com", "use_tls": "1",
+            "recipients": "evil@example.com",
+        },
+        "/projects/{project_id}/smtp/test": {"test_recipients": "evil@example.com"},
         "/projects/{project_id}/delete": {"delete_reports": "1"},
         # Task 1：导出配置包（路由只关心 `passphrase` 是否非空、`include_secrets` 是否勾选），
         # 越权者提交一个"看起来会成功"的表单。
