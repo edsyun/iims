@@ -100,12 +100,14 @@
         <tr>
           <td><b>{{ row.label }}</b></td>
           <td>
-            <input type="text" name="warn_{{ row.metric }}" value="{{ row.warn_value }}"
+            {% set warn_val = (form_values[row.metric][0] if form_values and form_values[row.metric] else row.warn_value) %}
+            <input type="text" name="warn_{{ row.metric }}" value="{{ warn_val }}"
                    pattern="^\d+(\.\d)?$" title="0–100，最多 1 位小数" required
                    style="width: 80px;">
           </td>
           <td>
-            <input type="text" name="crit_{{ row.metric }}" value="{{ row.crit_value }}"
+            {% set crit_val = (form_values[row.metric][1] if form_values and form_values[row.metric] else row.crit_value) %}
+            <input type="text" name="crit_{{ row.metric }}" value="{{ crit_val }}"
                    pattern="^\d+(\.\d)?$" title="0–100，最多 1 位小数" required
                    style="width: 80px;">
           </td>
