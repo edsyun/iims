@@ -74,6 +74,9 @@
       <span class="tag tag-muted">{{ c.count }} 个数据点</span>
     </div>
     {{ c.svg | safe }}
+    {% if c.has_threshold_bands %}
+    <p class="trend-legend">折线 = 指标值 · 虚线 = 历史均值 · 阈值带：黄 = 警戒 · 红 = 告警</p>
+    {% endif %}
     {% if c.agg %}
     <ul class="stats trend-agg">
       <li><span class="num">{{ c.agg.avg }}</span><span class="label">均值</span></li>

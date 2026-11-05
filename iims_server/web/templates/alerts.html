@@ -130,6 +130,7 @@ function applyFilter() {
   window.location.search = params.toString();
 }
 
+{% if can_manage %}
 {# F3：批量操作改用 fetch 调 B8 REST API（/api/projects/{id}/alerts/batch-update），
    请求带 X-CSRF-Token header（与 REST API 契约一致）。 #}
 function batchUpdate(targetStatus) {
@@ -186,12 +187,12 @@ function batchUpdate(targetStatus) {
   ].filter(Boolean);
 
   function refresh() {
-    const checks = document.querySelectorAll('.row-check');
-    let n = 0;
-    checks.forEach(function (c) { if (c.checked) n += 1; });
-    if (countEl) countEl.textContent = String(n);
-    buttons.forEach(function (b) { b.disabled = n === 0; });
-  }
+  const checks = document.querySelectorAll('.row-check');
+  let n = 0;
+  checks.forEach(function (c) { if (c.checked) n += 1; });
+  if (countEl) countEl.textContent = String(n);
+  buttons.forEach(function (b) { b.disabled = n === 0; });
+}
 
   if (checkAll) {
     checkAll.addEventListener('change', function () {
@@ -205,5 +206,6 @@ function batchUpdate(targetStatus) {
     c.addEventListener('change', refresh);
   });
 })();
+{% endif %}
 </script>
 {% endblock %}
