@@ -1,8 +1,8 @@
 # iims_server/dao/alert_rules.py
 """告警规则 DAO：`alert_rules` 表的读写入口。
 
-**默认阈值**：磁盘 90%、CPU 85%、内存 90%、连接数 80%（与 PRD 一致）。
-超级管理员可自定义阈值，自定义值存储在 `alert_rules` 表中（按 scope + metric 唯一）。
+**默认阈值**：磁盘 70/90%、CPU 70/85%、内存 80/90%、连接数 60/80%（warning/critical）。
+自定义阈值存储在 `alert_rules` 表中（按 scope + metric + level 唯一）。
 
 **行级防线**：带 scope 的函数把 ``scope`` 放在**第一个位置参数且无默认值**（防线 1）。
 """
@@ -26,8 +26,8 @@ __all__ = [
     "get_rule",
     "set_rule",
     "delete_rule",
+    "delete_metric_rules",
     "get_threshold",
-    "init_default_rules",
 ]
 
 
@@ -58,8 +58,8 @@ class AlertRule:
         )
 
 
-#: 默认阈值（PRD 要求）：磁盘 90%、CPU 85%、内存 90%、连接数 80%
-#: 级别：warning（70% 起）和 critical（上述阈值）
+#: 默认阈值：磁盘 70/90%、内存 80/90%、CPU 70/85%、连接数 60/80%
+#: 级别：warning（警戒）和 critical（严重）
 DEFAULT_THRESHOLDS: dict[str, dict[str, float]] = {
     "disk_usage": {"warning": 70.0, "critical": 90.0},
     "memory_usage": {"warning": 80.0, "critical": 90.0},
@@ -81,24 +81,38 @@ def list_rules(
 ) -> list[AlertRule]:
     """列出项目的所有告警规则（含默认和自定义）。
 
-    返回按 metric 排序的规则列表。
+    返回按 metric + level 排序的规则列表。一个指标最多两行（warning + critical）。
     """
     scope.require(project_id)
     rows = conn.execute(
-        "SELECT * FROM alert_rules WHERE scope = ? ORDER BY metric",
+        "SELECT * FROM alert_rules WHERE scope = ? ORDER BY metric, level",
         (project_id,),
     ).fetchall()
     return [AlertRule.from_row(row) for row in rows]
 
 
 def get_rule(
-    scope: Scope, conn: sqlite3.Connection, project_id: str, metric: str
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    metric: str,
+    level: str,
 ) -> AlertRule | None:
-    """获取项目的指定指标告警规则；不存在时返回 None。"""
+    """获取项目的指定指标、指定档位告警规则；不存在时返回 None。
+
+    Args:
+        scope: 项目作用域。
+        conn: 数据库连接。
+        project_id: 项目 slug。
+        metric: 指标名称（如 'disk_usage'）。
+        level: 告警级别（'warning' | 'critical'）。
+    """
     scope.require(project_id)
+    if level not in ("warning", "critical"):
+        raise ValueError(f"告警级别必须是 warning 或 critical：{level}")
     row = conn.execute(
-        "SELECT * FROM alert_rules WHERE scope = ? AND metric = ?",
-        (project_id, metric),
+        "SELECT * FROM alert_rules WHERE scope = ? AND metric = ? AND level = ?",
+        (project_id, metric, level),
     ).fetchone()
     return AlertRule.from_row(row) if row else None
 
@@ -110,7 +124,7 @@ def set_rule(
     metric: str,
     *,
     threshold: float,
-    level: str = "critical",
+    level: str,
     enabled: bool = True,
     now: datetime | None = None,
 ) -> AlertRule:
@@ -122,7 +136,7 @@ def set_rule(
         project_id: 项目 slug。
         metric: 指标名称（如 'disk_usage'）。
         threshold: 阈值（百分比）。
-        level: 告警级别（'warning' | 'critical'）。
+        level: 告警级别（'warning' | 'critical'）。**必填**。
         enabled: 是否启用。
         now: 时间戳（测试用）。
 
@@ -140,27 +154,61 @@ def set_rule(
         conn.execute(
             """INSERT INTO alert_rules (scope, metric, threshold, level, enabled, created_at, updated_at)
                VALUES (?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(scope, metric) DO UPDATE SET
+               ON CONFLICT(scope, metric, level) DO UPDATE SET
                    threshold = excluded.threshold,
-                   level = excluded.level,
                    enabled = excluded.enabled,
                    updated_at = excluded.updated_at""",
             (project_id, metric, threshold, level, 1 if enabled else 0, ts, ts),
         )
 
-    rule = get_rule(scope, conn, project_id, metric)
+    rule = get_rule(scope, conn, project_id, metric, level)
     if rule is None:
-        raise RuntimeError(f"规则写入后读取失败：{project_id}/{metric}")
+        raise RuntimeError(f"规则写入后读取失败：{project_id}/{metric}/{level}")
     return rule
 
 
 def delete_rule(
-    scope: Scope, conn: sqlite3.Connection, project_id: str, metric: str
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    metric: str,
+    level: str,
 ) -> bool:
-    """删除自定义告警规则（恢复为默认阈值）。
+    """删除单档自定义告警规则（恢复为默认阈值）。
+
+    Args:
+        scope: 项目作用域。
+        conn: 数据库连接。
+        project_id: 项目 slug。
+        metric: 指标名称。
+        level: 告警级别（'warning' | 'critical'）。
 
     Returns:
         True 如果删除了规则，False 如果规则不存在。
+    """
+    scope.require(project_id)
+    if level not in ("warning", "critical"):
+        raise ValueError(f"告警级别必须是 warning 或 critical：{level}")
+    with db.transaction(conn):
+        cursor = conn.execute(
+            "DELETE FROM alert_rules WHERE scope = ? AND metric = ? AND level = ?",
+            (project_id, metric, level),
+        )
+    return cursor.rowcount > 0
+
+
+def delete_metric_rules(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    metric: str,
+) -> int:
+    """删除指定指标的全部自定义规则（两档一起删）。
+
+    用于「恢复默认」操作：删除后该指标的 warning 和 critical 都回落默认值。
+
+    Returns:
+        删除的行数（0、1 或 2）。
     """
     scope.require(project_id)
     with db.transaction(conn):
@@ -168,7 +216,7 @@ def delete_rule(
             "DELETE FROM alert_rules WHERE scope = ? AND metric = ?",
             (project_id, metric),
         )
-    return cursor.rowcount > 0
+    return cursor.rowcount
 
 
 def get_threshold(
@@ -191,43 +239,9 @@ def get_threshold(
         阈值（百分比）。
     """
     scope.require(project_id)
-    rule = get_rule(scope, conn, project_id, metric)
-    if rule is not None and rule.enabled and rule.level == level:
+    rule = get_rule(scope, conn, project_id, metric, level)
+    if rule is not None and rule.enabled:
         return rule.threshold
     # 使用默认值
     defaults = DEFAULT_THRESHOLDS.get(metric, {})
     return defaults.get(level, 80.0)
-
-
-def init_default_rules(
-    scope: Scope,
-    conn: sqlite3.Connection,
-    project_id: str,
-    *,
-    now: datetime | None = None,
-) -> int:
-    """为项目初始化默认告警规则（如果尚未存在）。
-
-    只在项目没有该指标的规则时才写入，不覆盖已有自定义规则。
-
-    Returns:
-        新写入的规则数量。
-    """
-    scope.require(project_id)
-    count = 0
-    for metric, levels in DEFAULT_THRESHOLDS.items():
-        existing = get_rule(scope, conn, project_id, metric)
-        if existing is None:
-            # 写入 critical 级别的默认阈值
-            set_rule(
-                scope,
-                conn,
-                project_id,
-                metric,
-                threshold=levels["critical"],
-                level="critical",
-                enabled=True,
-                now=now,
-            )
-            count += 1
-    return count
