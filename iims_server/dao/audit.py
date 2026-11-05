@@ -141,6 +141,10 @@ ACTION_LABELS: dict[str, str] = {
     # Task 1：项目级配置包导出（`routes_projects.py::export_project_bundle`）。
     # `detail` 只放 `include_secrets` 布尔 + 计数（项目/检查项/实例），**绝不放**口令与密文。
     "export_bundle": "导出配置包",
+    # B4 数据保留清理（`retention.py::run_retention_cleanup`）：定时任务没有操作者，
+    # `user_id` / `ip` 留空（与 `inspection_run.triggered_by=NULL` 同一例外口径）。
+    # `detail` 记每张表删除行数与保留天数，**不记任何业务数据内容**。
+    "cleanup_retention": "数据保留清理",
 }
 
 

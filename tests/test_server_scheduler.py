@@ -521,8 +521,16 @@ def test_start_registers_one_tick_job_and_stop_is_idempotent():
     assert scheduler.start() is True
     try:
         jobs = scheduler._scheduler.get_jobs()  # noqa: SLF001 —— 测试要看真实注册结果
-        # 恰好一个 job：`start()` 里若不小心 add_job 两次，这里立刻抓到
-        assert [job.id for job in jobs] == ["host-collect-tick"]
+        # 恰好两个 job（B4 起加了每日保留清理）：`start()` 里若不小心 add_job 重复，
+        # 这里立刻抓到——精确集合断言，新增 job 必须显式更新本条。
+        assert [job.id for job in jobs] == ["host-collect-tick", "retention-cleanup"]
+        cleanup_job = next(job for job in jobs if job.id == "retention-cleanup")
+        # 清理跑在每天 02:30 低峰期（devops 商定的口径）
+        trigger = cleanup_job.trigger
+        assert getattr(trigger, "fields", None) is not None
+        hour = next(f for f in trigger.fields if f.name == "hour")
+        minute = next(f for f in trigger.fields if f.name == "minute")
+        assert str(hour) == "2" and str(minute) == "30"
     finally:
         scheduler.stop()
         scheduler.stop()  # 幂等：第二次不许抛

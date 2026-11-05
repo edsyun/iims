@@ -38,6 +38,7 @@ from iims.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_v
 
 from . import db, host_collect, paths, secretstore
 from . import alert_engine
+from . import timeseries
 from .dao import host_monitor as host_dao
 from .dao import item_results as results_dao
 from .dao import projects as projects_dao
@@ -285,6 +286,11 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
                 )
         except Exception:  # noqa: BLE001 —— 告警检测绝不拖垮巡检
             logger.exception("告警检测失败（不影响巡检结果）")
+        # 时序数据写入（B3）：主机指标 + DB prometheus 指标进 `metric_timeseries`，
+        # 供趋势图查询。写入失败绝不拖垮巡检（函数内部已兜底）。
+        timeseries.collect_and_store_timeseries(
+            conn, slug, hosts=hosts, db_report=result.db
+        )
         # 趋势对比的"历史"：本轮此刻还是 running，天然不在 `recent_completed_runs` 里，
         # 所以**不需要**排除（排除逻辑只在重建路径上，见 `_trend_history_for_run`）。
         rel_path = _write_report(

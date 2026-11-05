@@ -463,6 +463,21 @@ def _tick() -> None:
         _logger.exception("定时巡检这一轮整体失败（下一轮会照常尝试）")
 
 
+def _retention_tick() -> None:
+    """数据保留清理（B4）的调度入口：每天 02:30 触发一次。
+
+    延迟导入 `retention`（它只在这里用，纯函数测试不依赖它）；清理本身幂等，
+    内部已按批次提交、失败只记日志（见 `retention.run_retention_cleanup`）。
+    """
+    try:
+        from . import retention
+
+        deleted = retention.run_retention_cleanup()
+        _logger.info("数据保留清理完成：%s", deleted)
+    except Exception:  # noqa: BLE001 —— 调度器必须活着，失败留给明天
+        _logger.exception("数据保留清理这一轮失败（明天会照常尝试）")
+
+
 def start(*, master_key: bytes | None = None) -> bool:
     """启动进程内调度器。抢不到文件锁（多副本）、本平台没有 `fcntl`
     （多副本防线不成立）、或启动**中途失败**（apscheduler 构造 / 注册 / `start()` 抛异常）
@@ -517,6 +532,19 @@ def start(*, master_key: bytes | None = None) -> bool:
             # 不做"补跑"——补跑会与窗口语义打架。
             max_instances=1,
             coalesce=True,
+        )
+        # 数据保留清理（B4）：每天凌晨 02:30（低峰期）跑一次分级清理。
+        # misfire_grace_time 给足余量：进程恰好在 02:30 重启时，醒来后 1 小时内补跑一次
+        # （清理幂等，重复跑无害；真正漏一天也没事，第二天会追上）。
+        instance.add_job(
+            _retention_tick,
+            "cron",
+            hour=2,
+            minute=30,
+            id="retention-cleanup",
+            misfire_grace_time=3600,
+            coalesce=True,
+            max_instances=1,
         )
         instance.start()
     except Exception:  # noqa: BLE001 —— 启动失败要如实返回 False，且必须还锁

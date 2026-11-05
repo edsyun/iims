@@ -1,0 +1,108 @@
+# iims_server/timeseries.py
+"""时序数据采集（B3）：把每次巡检的指标写入 `metric_timeseries` 表。
+
+**写入时机**：`executor._worker` 完成主机采集与告警检测之后、写报告之前。
+**写入失败绝不拖垮巡检**（单向降级，AGENTS.md §4 第 2 条）——调用点用 try/except 包住。
+
+**指标来源与口径**：
+- 主机（scope='host'）：`collect_hosts_for_report` 返回的每台主机 `summary`
+  （`host_dao.get_metrics_summary` 的形状，值可能是 float/str/None——只有 float 才写入）；
+- 数据库（scope='db_instance'）：`DbCheck.prometheus_metrics` 里**可解析为 float** 的键。
+  慢 SQL 是累计快照/窗口口径（MySQL 累计、Doris 近 7 天），**不拆进时序**——
+  趋势口径见 `docs/designs/v1.1-api-spec.md`，避免把两种不同口径的数字混进同一条曲线。
+"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+from datetime import datetime
+
+from iims.core.db_models import DbInspectionReport
+
+from . import db, paths
+from .dao import metric_timeseries as ts_dao
+from .dao.scope import internal_scope
+
+__all__ = ["collect_and_store_timeseries"]
+
+logger = logging.getLogger(__name__)
+
+#: 主机摘里值得进时序的指标白名单（数值型；`over_80_partitions` 等文本型不进）。
+#: 口径与 `host_thresholds` 对齐：CPU/内存/磁盘/inode 四个百分比指标。
+_HOST_METRICS: tuple[str, ...] = ("cpu_usage", "memory_usage", "disk_usage", "inode_usage")
+
+
+def _float_or_none(value: object) -> float | None:
+    """宽松解析数值：能转 float 就转，否则 None（空串/文本/None 都算拿不到）。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _host_records(hosts: dict | None) -> list[dict]:
+    """主机摘 → 时序记录（只取白名单里的数值型指标）。"""
+    if not hosts:
+        return []
+    records: list[dict] = []
+    for host in hosts.get("hosts", []):
+        summary = host.get("summary") or {}
+        for metric in _HOST_METRICS:
+            value = _float_or_none(summary.get(metric))
+            if value is not None:
+                records.append({
+                    "scope": "host",
+                    "scope_id": host["ip"],
+                    "metric_name": metric,
+                    "metric_value": value,
+                })
+    return records
+
+
+def _db_records(db_report: DbInspectionReport | None) -> list[dict]:
+    """DB 巡检结果 → 时序记录（prometheus_metrics 里可解析为 float 的键）。"""
+    if db_report is None:
+        return []
+    records: list[dict] = []
+    for check in db_report.checks:
+        prometheus = getattr(check, "prometheus_metrics", None) or {}
+        instance_name = check.instance.name
+        for metric_name, raw in prometheus.items():
+            value = _float_or_none(raw)
+            if value is not None:
+                records.append({
+                    "scope": "db_instance",
+                    "scope_id": instance_name,
+                    "metric_name": metric_name,
+                    "metric_value": value,
+                })
+    return records
+
+
+def collect_and_store_timeseries(
+    conn: sqlite3.Connection,
+    slug: str,
+    *,
+    hosts: dict | None,
+    db_report: DbInspectionReport | None,
+    collected_at: datetime | None = None,
+) -> int:
+    """把本轮巡检的指标写入 `metric_timeseries`，返回写入行数。
+
+    **绝不抛异常**：任何失败只记日志（调用点不再包一层 try/except 也安全）。
+    """
+    try:
+        records = _host_records(hosts) + _db_records(db_report)
+        if not records:
+            return 0
+        written = ts_dao.create_records(
+            internal_scope(), conn, slug, records, collected_at=collected_at
+        )
+        logger.info("时序数据写入完成：项目=%s 写入=%d 条", slug, written)
+        return written
+    except Exception:  # noqa: BLE001 —— 时序写入绝不拖垮巡检
+        logger.exception("时序数据写入失败（不影响巡检结果）：项目=%s", slug)
+        return 0

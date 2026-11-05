@@ -1,0 +1,281 @@
+# tests/test_server_timeseries_retention.py
+"""B3 时序采集写入（`iims_server/timeseries.py`）与 B4 保留清理（`iims_server/retention.py`）。
+
+约束（AGENTS.md §2）：不连真实数据库——用 conftest 的 `server_conn`（临时目录里的文件库）。
+时序写入绝不拖垮巡检（单向降级）与分级保留天数是本模块钉住的两个契约。
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timedelta
+
+import pytest
+
+pytest.importorskip("fastapi")
+
+from iims_server import db, retention, timeseries  # noqa: E402
+from iims_server.dao import metric_timeseries as ts_dao  # noqa: E402
+from iims_server.dao.scope import all_scope, internal_scope  # noqa: E402
+
+
+# ---------- B3：时序采集写入 ----------
+
+
+class TestHostRecords:
+    """主机摘 → 时序记录的过滤口径。"""
+
+    def test_numeric_metrics_are_collected(self):
+        hosts = {
+            "hosts": [
+                {
+                    "ip": "10.0.0.1",
+                    "type": "应用服务器",
+                    "summary": {
+                        "cpu_usage": 55.5,
+                        "memory_usage": 71.2,
+                        "disk_usage": 63.0,
+                        "inode_usage": 12.4,
+                    },
+                }
+            ]
+        }
+        records = timeseries._host_records(hosts)
+        assert len(records) == 4
+        assert {r["metric_name"] for r in records} == {
+            "cpu_usage", "memory_usage", "disk_usage", "inode_usage",
+        }
+        assert all(r["scope"] == "host" for r in records)
+        assert all(r["scope_id"] == "10.0.0.1" for r in records)
+
+    def test_none_and_text_values_are_dropped(self):
+        """拿不到的指标（None / 文本 / 空串）不输出该 key 的记录——不造假值。"""
+        hosts = {
+            "hosts": [
+                {
+                    "ip": "10.0.0.2",
+                    "summary": {
+                        "cpu_usage": None,
+                        "memory_usage": "n/a",
+                        "disk_usage": "",
+                        "over_80_partitions": "/dev/sda1 92%",
+                    },
+                }
+            ]
+        }
+        assert timeseries._host_records(hosts) == []
+
+    def test_numeric_strings_are_accepted(self):
+        """host_metrics 的 value 列可能是 REAL 也可能落成字符串数字：宽松解析。"""
+        hosts = {"hosts": [{"ip": "10.0.0.3", "summary": {"cpu_usage": "42.5"}}]}
+        records = timeseries._host_records(hosts)
+        assert len(records) == 1
+        assert records[0]["metric_value"] == 42.5
+
+    def test_empty_hosts(self):
+        assert timeseries._host_records(None) == []
+        assert timeseries._host_records({"hosts": []}) == []
+
+
+class TestDbRecords:
+    """DB prometheus 指标 → 时序记录。"""
+
+    def _make_report(self, prometheus: dict[str, str], instance_name: str = "订单库"):
+        from iims.core.db_models import DbCheck, DbInstance, DbInspectionReport
+
+        instance = DbInstance(
+            name=instance_name, kind="mysql",
+            host="127.0.0.1", port=3306, database="orders",
+            username="inspect", password="pw",
+        )
+        check = DbCheck(instance=instance, verdict="ok", prometheus_metrics=prometheus)
+        return DbInspectionReport(started_at=datetime.now(), checks=[check])
+
+    def test_numeric_prometheus_metrics_collected(self):
+        report = self._make_report({
+            "mysql_up": "1",
+            "mysql_global_status_threads_connected": "42",
+        })
+        records = timeseries._db_records(report)
+        assert len(records) == 2
+        assert all(r["scope"] == "db_instance" for r in records)
+        assert {r["scope_id"] for r in records} == {"订单库"}
+
+    def test_unparseable_values_dropped(self):
+        report = self._make_report({
+            "mysql_slave_status_seconds_behind_master": "NULL",
+            "mysql_up": "1",
+        })
+        records = timeseries._db_records(report)
+        assert len(records) == 1
+        assert records[0]["metric_name"] == "mysql_up"
+
+    def test_none_report(self):
+        assert timeseries._db_records(None) == []
+
+
+class TestCollectAndStore:
+    """collect_and_store_timeseries：落库 + 失败兜底。"""
+
+    def test_writes_both_sources(self, server_conn, server_project):
+        hosts = {"hosts": [{"ip": "10.0.0.1", "summary": {"cpu_usage": 33.3}}]}
+        from iims.core.db_models import DbCheck, DbInstance, DbInspectionReport
+
+        instance = DbInstance(
+            name="库A", kind="mysql", host="127.0.0.1", port=3306,
+            database="d", username="u", password="p",
+        )
+        report = DbInspectionReport(
+            started_at=datetime.now(),
+            checks=[DbCheck(instance=instance, verdict="ok", prometheus_metrics={"mysql_up": "1"})],
+        )
+        written = timeseries.collect_and_store_timeseries(
+            server_conn, server_project.slug, hosts=hosts, db_report=report
+        )
+        assert written == 2
+        rows = ts_dao.query_trend(
+            internal_scope(), server_conn, server_project.slug,
+            scope_type="host", scope_id="10.0.0.1",
+            metric_names=["cpu_usage"],
+            start_date="2000-01-01", end_date="2100-01-01",
+        )
+        assert rows["cpu_usage"][0].value == 33.3
+
+    def test_no_records_writes_nothing(self, server_conn, server_project):
+        assert timeseries.collect_and_store_timeseries(
+            server_conn, server_project.slug, hosts=None, db_report=None
+        ) == 0
+
+    def test_failure_never_raises(self, server_conn, server_project, monkeypatch):
+        """时序写入失败只吞掉（返回 0），绝不抛——巡检主流程不许被它拖垮。"""
+        def _boom(*args, **kwargs):
+            raise RuntimeError("模拟写入失败")
+        monkeypatch.setattr(ts_dao, "create_records", _boom)
+        hosts = {"hosts": [{"ip": "10.0.0.1", "summary": {"cpu_usage": 1.0}}]}
+        assert timeseries.collect_and_store_timeseries(
+            server_conn, server_project.slug, hosts=hosts, db_report=None
+        ) == 0
+
+
+# ---------- B4：保留清理 ----------
+
+
+def _insert_old_and_new(
+    conn: sqlite3.Connection,
+    table: str,
+    time_column: str,
+    *,
+    old_days: int,
+    new_days: int,
+) -> None:
+    """往表里插一老一新一共两行（时间偏移由调用方给）。"""
+    now = datetime.now()
+    old = (now - timedelta(days=old_days)).strftime("%Y-%m-%dT%H:%M:%S")
+    new = (now - timedelta(days=new_days)).strftime("%Y-%m-%dT%H:%M:%S")
+    if table == "metric_timeseries":
+        conn.execute(
+            "INSERT INTO metric_timeseries(project_id, scope, scope_id, metric_name,"
+            " metric_value, collected_at, created_at) VALUES ('p','host','1','cpu_usage',1,?,?)",
+            (old, old),
+        )
+        conn.execute(
+            "INSERT INTO metric_timeseries(project_id, scope, scope_id, metric_name,"
+            " metric_value, collected_at, created_at) VALUES ('p','host','1','cpu_usage',2,?,?)",
+            (new, new),
+        )
+    else:  # pragma: no cover - 其他表在具体用例里单独插
+        raise AssertionError(f"未支持的表：{table}")
+
+
+class TestRetentionCleanup:
+    """run_retention_cleanup：分级保留 + 分批删除 + 审计。"""
+
+    def test_metric_timeseries_90_days(self, server_conn):
+        with db.transaction(server_conn):
+            _insert_old_and_new(
+                server_conn, "metric_timeseries", "collected_at",
+                old_days=91, new_days=89,
+            )
+        deleted = retention.run_retention_cleanup(server_conn)
+        assert deleted["metric_timeseries"] == 1
+        count = server_conn.execute(
+            "SELECT COUNT(*) AS c FROM metric_timeseries"
+        ).fetchone()["c"]
+        assert count == 1
+
+    def test_all_tables_reported(self, server_conn):
+        """六张表都在结果里（没数据的表是 0，不是缺失）。"""
+        deleted = retention.run_retention_cleanup(server_conn)
+        assert set(deleted) == set(retention.RETENTION_DAYS)
+        assert all(v >= 0 for v in deleted.values())
+
+    def test_batching_stops_when_batch_smaller(self, server_conn):
+        """每批 1000 行：不足一批时删除一次就停（不会死循环）。"""
+        with db.transaction(server_conn):
+            for i in range(3):
+                old = (datetime.now() - timedelta(days=200)).strftime("%Y-%m-%dT%H:%M:%S")
+                server_conn.execute(
+                    "INSERT INTO metric_timeseries(project_id, scope, scope_id, metric_name,"
+                    " metric_value, collected_at, created_at)"
+                    " VALUES ('p','host',?,'cpu_usage',1,?,?)",
+                    (str(i), old, old),
+                )
+        deleted = retention.run_retention_cleanup(server_conn)
+        assert deleted["metric_timeseries"] == 3
+
+    def test_single_table_failure_does_not_stop_others(self, server_conn, monkeypatch):
+        """单表清理失败记 -1，其余表照常清理。"""
+        real_exec = retention._batched_delete
+
+        def _boom_on_host_metrics(conn, sql, params, **kwargs):
+            if "host_metrics" in sql:
+                raise RuntimeError("模拟 host_metrics 清理失败")
+            return real_exec(conn, sql, params, **kwargs)
+
+        monkeypatch.setattr(retention, "_batched_delete", _boom_on_host_metrics)
+        deleted = retention.run_retention_cleanup(server_conn)
+        assert deleted["host_metrics"] == -1
+        assert deleted["metric_timeseries"] >= 0
+
+    def test_audit_entry_written(self, server_conn):
+        retention.run_retention_cleanup(server_conn)
+        row = server_conn.execute(
+            "SELECT action, detail_json, user_id, ip FROM audit_log"
+            " WHERE action = 'cleanup_retention' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        assert row is not None
+        assert row["user_id"] == "" and row["ip"] == ""  # 定时任务没有操作者
+        detail = __import__("json").loads(row["detail_json"])
+        assert set(detail["deleted"]) == set(retention.RETENTION_DAYS)
+
+    def test_opens_own_connection_when_none(self, server_conn):
+        """scheduler 形态：conn=None 时自己开连接（paths.db_file()）。"""
+        deleted = retention.run_retention_cleanup(None)
+        assert set(deleted) == set(retention.RETENTION_DAYS)
+
+
+class TestInspectionRunCascade:
+    """inspection_run 清理级联带走 item_result（外键 ON DELETE CASCADE）。"""
+
+    def test_old_runs_and_items_deleted(self, server_conn, server_project):
+        now = datetime.now()
+        old = (now - timedelta(days=181)).strftime("%Y-%m-%dT%H:%M:%S")
+        new = (now - timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%S")
+        with db.transaction(server_conn):
+            for started, tag in ((old, "old"), (new, "new")):
+                cur = server_conn.execute(
+                    "INSERT INTO inspection_run(project_slug, kind, status, started_at,"
+                    " triggered_by) VALUES (?, 'http', 'ok', ?, NULL)",
+                    (server_project.slug, started),
+                )
+                run_id = cur.lastrowid
+                server_conn.execute(
+                    "INSERT INTO item_result(run_id, kind, ordinal, name) VALUES (?,?,0,?)",
+                    (run_id, "http", tag),
+                )
+        deleted = retention.run_retention_cleanup(server_conn)
+        assert deleted["inspection_run"] == 1
+        remaining = server_conn.execute(
+            "SELECT COUNT(*) AS c FROM item_result"
+        ).fetchone()["c"]
+        assert remaining == 1  # 新轮次的 item_result 保留

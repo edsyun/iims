@@ -240,11 +240,13 @@ def is_suppressed(
     scope.require(project_id)
     cutoff = now_text(datetime.now() - timedelta(hours=hours))
 
-    # 查找窗口内是否有未抑制的同类告警
+    # 查找窗口内是否有未抑制的同类告警。
+    # F-04：只认 **触达成功**（notified=1）的记录进入抑制——首次通知失败时用户 12h
+    # 无感知比重复通知更糟（产品口径"通知触达优先于抑制"，2026-11-05 裁决）。
     row = conn.execute(
         """SELECT id, triggered_at FROM alert_records
            WHERE scope = ? AND ip = ? AND metric = ? AND level = ?
-                 AND suppressed = 0 AND triggered_at >= ?
+                 AND suppressed = 0 AND notified = 1 AND triggered_at >= ?
            ORDER BY triggered_at DESC, id DESC
            LIMIT 1""",
         (project_id, ip, metric, level, cutoff),

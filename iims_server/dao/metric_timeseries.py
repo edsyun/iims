@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Mapping
 
 from .. import db
@@ -20,7 +20,7 @@ __all__ = [
     "MetricTimeseries",
     "create_records",
     "query_trend",
-    "cleanup_old_data",
+    "query_trend_aggregation",
 ]
 
 
@@ -247,41 +247,3 @@ def query_trend_aggregation(
         )
         for row in rows
     }
-
-
-def cleanup_old_data(
-    conn: sqlite3.Connection,
-    *,
-    retention_days: int = 90,
-    batch_size: int = 1000,
-) -> int:
-    """清理过期数据（按批次删除，避免长锁）。
-
-    Args:
-        conn: 数据库连接。
-        retention_days: 保留天数。
-        batch_size: 每批删除行数。
-
-    Returns:
-        删除的总行数。
-    """
-    cutoff = now_text(datetime.now() - timedelta(days=retention_days))
-    total_deleted = 0
-
-    while True:
-        with db.transaction(conn):
-            cursor = conn.execute(
-                """DELETE FROM metric_timeseries
-                   WHERE id IN (
-                       SELECT id FROM metric_timeseries
-                       WHERE collected_at < ?
-                       LIMIT ?
-                   )""",
-                (cutoff, batch_size),
-            )
-            deleted = cursor.rowcount
-        total_deleted += deleted
-        if deleted == 0:
-            break
-
-    return total_deleted

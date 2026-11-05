@@ -802,7 +802,7 @@ class TestMigrationV16:
         conn = db.connect(paths.db_file())
         try:
             db.migrate(conn)
-            assert SCHEMA_VERSION == 17, f"预期最高版本 17，实际 {SCHEMA_VERSION}"
+            assert SCHEMA_VERSION >= 17, f"预期至少 17（v16 修复生效），实际 {SCHEMA_VERSION}"
             rows = conn.execute(
                 "PRAGMA table_info(slow_sql_history)"
             ).fetchall()
