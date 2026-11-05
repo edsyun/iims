@@ -645,11 +645,13 @@ def set_smtp_config(
     recipients: str = "",
     master_key: bytes | None = None,
     now: datetime | None = None,
+    preserve_password: bool = False,
 ) -> None:
     """写项目的 SMTP 邮件通知配置。
 
     密码加密存储（AAD 绑 slug），与 webhook 同模式。``password=""`` 表示清空密码；
-    ``password`` 为非空串时会加密后存储。
+    ``password`` 为非空串时会加密后存储。``preserve_password=True`` 时保留现有密文
+    （用于部分更新场景，CLI 未提供新密码也不清空时）。
 
     Args:
         scope: 项目作用域。
@@ -664,13 +666,18 @@ def set_smtp_config(
         recipients: 收件人列表（逗号分隔）。
         master_key: 显式传入的密钥；None 时从环境变量读取。
         now: 时间戳（测试用）。
+        preserve_password: 保留现有密码密文（用于部分更新，优先级高于 password 参数）。
     """
     scope.require(project_id)
     if _fetch(conn, project_id) is None:
         raise ProjectNotFoundError(f"项目不存在：{project_id}")
 
-    # 加密密码
-    if password:
+    # 密码处理：preserve_password 优先，其次加密新密码，最后清空
+    if preserve_password:
+        # 保留现有密文（部分更新场景）
+        existing = _fetch(conn, project_id)
+        password_enc = existing["smtp_password_enc"] or ""
+    elif password:
         key = secretstore.load_master_key() if master_key is None else master_key
         if key is None:
             raise SecretKeyUnavailableError(

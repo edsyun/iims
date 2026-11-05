@@ -86,7 +86,7 @@ iims-server serve           # 起 uvicorn（单 worker；--host / --port / --log
 配置与测试项目的 SMTP 邮件通知（告警邮件发送）。
 
 ```bash
-# 配置 SMTP（密码从环境变量读取，脚本/流水线路径）
+# 首次配置 SMTP（--host 必填，密码从环境变量读取）
 IIMS_SMTP_PASSWORD='…' iims-server smtp-set \
     --project my-project \
     --host smtp.example.com \
@@ -95,15 +95,14 @@ IIMS_SMTP_PASSWORD='…' iims-server smtp-set \
     --from noreply@example.com \
     --recipients admin@example.com,ops@example.com
 
-# 配置 SMTP（密码从终端交互读取，手工运维路径）
-iims-server smtp-set --project my-project --host smtp.example.com --user noreply@example.com
-# 会提示输入两次密码（getpass，不回显）
+# 部分更新：只改收件人，其他字段沿用现有配置
+iims-server smtp-set --project my-project --recipients new-admin@example.com
 
-# 清空密码（保留其他配置，仅清除口令）
-iims-server smtp-set --project my-project --host smtp.example.com --clear-password
+# 清空密码（保留其他配置，仅清除口令）—— 不需要再传 --host
+iims-server smtp-set --project my-project --clear-password
 
 # 禁用 TLS（少数老式 SMTP 服务器需要）
-iims-server smtp-set --project my-project --host smtp.example.com --no-tls ...
+iims-server smtp-set --project my-project --no-tls
 
 # 发送测试邮件（验证配置是否正确）
 iims-server smtp-test --project my-project
@@ -116,6 +115,11 @@ iims-server smtp-set --project my-project --host smtp.example.com --password 'se
 # argparse 会直接拒绝（退出码 2），因为 --password 参数**不存在**
 ```
 
+**部分更新语义**：`smtp-set` 采用"未提供即保留"策略——未显式提供的参数沿用现有配置，
+而不是用 argparse 默认值覆盖。首次配置（项目尚无 SMTP 配置）时 `--host` 必填；
+已有配置时 `--host` 可省略（沿用现有值）。确实要清空某个字段时显式传空串
+（如 `--recipients ""`）。
+
 **口令规则**：SMTP 密码只从环境变量 `IIMS_SMTP_PASSWORD` 或终端交互 getpass 读取，
 **绝不接受命令行参数**——argv 在 `ps` 里对本机所有用户可见（与管理员密码同一条约束，
 AGENTS.md §2.6）。
@@ -125,12 +129,12 @@ AGENTS.md §2.6）。
 | 参数 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `--project` | 是 | — | 项目 slug |
-| `--host` | 是（smtp-set） | — | SMTP 服务器地址 |
-| `--port` | 否 | 465 | SMTP 端口（465=SSL，587=STARTTLS） |
-| `--user` | 否 | "" | SMTP 用户名 |
-| `--from` | 否 | 同 `--user` | 发件人地址 |
-| `--recipients` | 否 | "" | 收件人列表（逗号分隔） |
-| `--no-tls` | 否 | false | 禁用 TLS/SSL |
+| `--host` | 首次配置必填 | 沿用现有 | SMTP 服务器地址 |
+| `--port` | 否 | 沿用现有（首次 465） | SMTP 端口（1-65535；465=SSL，587=STARTTLS） |
+| `--user` | 否 | 沿用现有 | SMTP 用户名 |
+| `--from` | 否 | 沿用现有（缺省回退到 user） | 发件人地址 |
+| `--recipients` | 否 | 沿用现有 | 收件人列表（逗号分隔；显式传 `""` 清空） |
+| `--tls` / `--no-tls` | 否 | 沿用现有（首次 true） | 启用/禁用 TLS/SSL |
 | `--clear-password` | 否 | false | 清空密码（不提供新密码） |
 | `--to` | 否（smtp-test） | 项目配置 | 测试邮件收件人 |
 

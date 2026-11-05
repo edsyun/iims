@@ -334,3 +334,193 @@ class TestSmtpSetOutputSanitization:
         # 密文格式 v1.<base64> 不应该出现
         assert "v1." not in captured.out
         assert "v1." not in captured.err
+
+
+class TestSmtpSetPartialUpdate:
+    """smtp-set 部分更新语义测试（P0 阻塞项修复）。"""
+
+    def test_clear_password_preserves_other_fields(
+        self, initialized_db, monkeypatch, capsys
+    ):
+        """先全量配置，再只 --clear-password：断言 port/user/from/recipients/use_tls 不变。"""
+        # 第一步：全量配置
+        monkeypatch.setenv("IIMS_SMTP_PASSWORD", "InitialPassword")
+        exit_code = cli.main([
+            "smtp-set",
+            "--project", initialized_db,
+            "--host", "smtp.example.com",
+            "--port", "587",
+            "--user", "testuser@example.com",
+            "--from", "sender@example.com",
+            "--recipients", "a@example.com,b@example.com",
+            "--no-tls",
+        ])
+        assert exit_code == 0
+        capsys.readouterr()
+
+        # 第二步：只 --clear-password，其他参数都不传
+        exit_code = cli.main([
+            "smtp-set",
+            "--project", initialized_db,
+            "--clear-password",
+        ])
+        assert exit_code == 0
+
+        # 验证其他字段不变
+        conn = db.connect(paths.db_file())
+        try:
+            config = projects_dao.smtp_config(all_scope(), conn, initialized_db)
+            assert config["host"] == "smtp.example.com"
+            assert config["port"] == 587
+            assert config["user"] == "testuser@example.com"
+            assert config["from_addr"] == "sender@example.com"
+            assert config["recipients"] == "a@example.com,b@example.com"
+            assert config["use_tls"] is False  # --no-tls 保留
+            assert config["password_enc"] == ""  # 密码已清空
+        finally:
+            conn.close()
+
+    def test_change_recipients_preserves_password_and_others(
+        self, initialized_db, monkeypatch, capsys
+    ):
+        """只改 --recipients：断言密码密文、host、port 不变。"""
+        # 第一步：全量配置
+        monkeypatch.setenv("IIMS_SMTP_PASSWORD", "SecretPassword")
+        exit_code = cli.main([
+            "smtp-set",
+            "--project", initialized_db,
+            "--host", "smtp.example.com",
+            "--port", "465",
+            "--user", "testuser",
+            "--recipients", "old@example.com",
+        ])
+        assert exit_code == 0
+        capsys.readouterr()
+
+        # 记录原始密文
+        conn = db.connect(paths.db_file())
+        try:
+            original = projects_dao.smtp_config(all_scope(), conn, initialized_db)
+            original_password_enc = original["password_enc"]
+            assert original_password_enc != ""
+        finally:
+            conn.close()
+
+        # 第二步：只改 --recipients（不提供密码，沿用现有）
+        monkeypatch.delenv("IIMS_SMTP_PASSWORD", raising=False)
+        exit_code = cli.main([
+            "smtp-set",
+            "--project", initialized_db,
+            "--recipients", "new@example.com",
+        ])
+        assert exit_code == 0
+
+        # 验证密码密文和其他字段不变
+        conn = db.connect(paths.db_file())
+        try:
+            updated = projects_dao.smtp_config(all_scope(), conn, initialized_db)
+            assert updated["host"] == "smtp.example.com"
+            assert updated["port"] == 465
+            assert updated["recipients"] == "new@example.com"
+            assert updated["password_enc"] == original_password_enc  # 密码密文不变
+        finally:
+            conn.close()
+
+    def test_new_project_without_host_fails(
+        self, initialized_db, monkeypatch, capsys
+    ):
+        """新项目不传 --host：退出码非 0，错误信息为可操作中文。"""
+        # 创建另一个新项目（没有 SMTP 配置）
+        conn = db.connect(paths.db_file())
+        try:
+            projects_dao.create(
+                all_scope(), conn, name="新项目", slug="new-project", customer=""
+            )
+        finally:
+            conn.close()
+
+        exit_code = cli.main([
+            "smtp-set",
+            "--project", "new-project",
+            "--user", "testuser",
+            # 没有 --host
+        ])
+        assert exit_code == 1
+        captured = capsys.readouterr()
+        assert "--host" in captured.err
+        assert "首次配置" in captured.err or "必填" in captured.err
+
+    def test_port_range_validation(self, initialized_db, monkeypatch, capsys):
+        """--port 限定 1-65535。"""
+        monkeypatch.setenv("IIMS_SMTP_PASSWORD", "TestPassword")
+
+        # 端口过小
+        exit_code = cli.main([
+            "smtp-set",
+            "--project", initialized_db,
+            "--host", "smtp.example.com",
+            "--port", "0",
+        ])
+        assert exit_code == 1
+        captured = capsys.readouterr()
+        assert "1-65535" in captured.err or "port" in captured.err.lower()
+        capsys.readouterr()
+
+        # 端口过大
+        exit_code = cli.main([
+            "smtp-set",
+            "--project", initialized_db,
+            "--host", "smtp.example.com",
+            "--port", "70000",
+        ])
+        assert exit_code == 1
+        captured = capsys.readouterr()
+        assert "1-65535" in captured.err or "port" in captured.err.lower()
+        capsys.readouterr()
+
+        # 合法端口
+        exit_code = cli.main([
+            "smtp-set",
+            "--project", initialized_db,
+            "--host", "smtp.example.com",
+            "--port", "25",
+        ])
+        assert exit_code == 0
+
+        conn = db.connect(paths.db_file())
+        try:
+            config = projects_dao.smtp_config(all_scope(), conn, initialized_db)
+            assert config["port"] == 25
+        finally:
+            conn.close()
+
+    def test_existing_config_host_not_required(
+        self, initialized_db, monkeypatch, capsys
+    ):
+        """已有配置时 --host 不是必填（沿用现有值）。"""
+        # 先配置
+        monkeypatch.setenv("IIMS_SMTP_PASSWORD", "Password1")
+        cli.main([
+            "smtp-set",
+            "--project", initialized_db,
+            "--host", "smtp.example.com",
+            "--user", "testuser",
+        ])
+        capsys.readouterr()
+
+        # 再改 user，不传 --host
+        monkeypatch.setenv("IIMS_SMTP_PASSWORD", "Password2")
+        exit_code = cli.main([
+            "smtp-set",
+            "--project", initialized_db,
+            "--user", "newuser",
+        ])
+        assert exit_code == 0
+
+        conn = db.connect(paths.db_file())
+        try:
+            config = projects_dao.smtp_config(all_scope(), conn, initialized_db)
+            assert config["host"] == "smtp.example.com"  # 沿用
+            assert config["user"] == "newuser"
+        finally:
+            conn.close()
