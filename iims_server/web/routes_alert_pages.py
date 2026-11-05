@@ -419,6 +419,7 @@ def trend_page(
                     "svg": trend_chart.render_trend_svg(geo),
                     "agg": aggregations[name],
                     "count": len(points),
+                    "has_threshold_bands": warn is not None or fail is not None,
                 }
             )
 
