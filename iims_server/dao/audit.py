@@ -145,6 +145,10 @@ ACTION_LABELS: dict[str, str] = {
     # `user_id` / `ip` 留空（与 `inspection_run.triggered_by=NULL` 同一例外口径）。
     # `detail` 记每张表删除行数与保留天数，**不记任何业务数据内容**。
     "cleanup_retention": "数据保留清理",
+    # v1.1 告警管理（`routes_alerts.py::alerts_batch_status`）：批量确认 / 批量已处理。
+    # `detail` 只放目标状态与计数（ids 截到前 50 个），带 `project_id`
+    # ⇒ 必须同时有 `user_id` 与 `ip`。
+    "alerts_batch_status": "批量更新告警状态",
 }
 
 

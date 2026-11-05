@@ -19,6 +19,10 @@
   <span class="sep">·</span>
   <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/monitoring">主机巡检</a>
   <span class="sep">·</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/alerts">告警管理</a>
+  <span class="sep">·</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/trend">趋势分析</a>
+  <span class="sep">·</span>
   <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/reports">历史报告</a>
 </p>
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
