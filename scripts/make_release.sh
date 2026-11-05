@@ -82,6 +82,9 @@ echo ""
 echo "[3/3] 打包..."
 cd "$TMPDIR"
 tar czf "$RELEASE_PATH" \
+    --exclude='__pycache__' \
+    --exclude='*.pyc' \
+    --exclude='.DS_Store' \
     Dockerfile \
     docker-compose.yml \
     docker-entrypoint.sh \
