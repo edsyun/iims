@@ -106,8 +106,9 @@ class TestAlertsPage:
         assert "levelFilter" in html
         assert "statusFilter" in html
         assert "没有告警记录" in html
-        # 批量操作入口对能跑巡检的用户可见
-        assert "batchForm" in html
+        # 批量操作入口对能跑巡检的用户可见（F3：改用 batchBar + fetch 调 REST API）
+        assert "batchBar" in html
+        assert "batchUpdate" in html
 
     def test_page_rows_and_badges(self, server_client, server_admin, login):
         """灌数据 → 行渲染 + 级别徽标 + 状态 tag。"""

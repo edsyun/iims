@@ -293,9 +293,11 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         )
         # 趋势对比的"历史"：本轮此刻还是 running，天然不在 `recent_completed_runs` 里，
         # 所以**不需要**排除（排除逻辑只在重建路径上，见 `_trend_history_for_run`）。
+        host_trends = _build_host_trends(slug, conn)
         rel_path = _write_report(
             result, slug, _project_name(slug, conn), kind, hosts=hosts,
             trend_history=_trend_history_for_run(slug, conn),
+            host_trends=host_trends,
         )
         # 逐项结果落库 + 终态 **同一事务**：`/runs/<id>/report` 之后从 DB 重建（v1.0 §8.1），
         # 而"结果"与"终态"必须一起可见——分两次写会留下一个"status 已终态、结果还没到"
@@ -473,7 +475,7 @@ class _Progress:
 
 def _write_report(
     result, slug: str, project_name: str, kind: str, *, hosts: dict | None = None,
-    trend_history: list | None = None,
+    trend_history: list | None = None, host_trends: dict | None = None,
 ) -> str:
     """落盘自包含 HTML；返回库里的**相对路径**（数据目录搬家后链接仍有效）。
 
@@ -497,6 +499,7 @@ def _write_report(
         abs_path = core_report.write_html_report(
             result.run_report(), result.db, reports_dir=paths.reports_dir() / slug,
             project_name=project_name, hosts=hosts, trend_history=trend_history,
+            host_trends=host_trends,
         )
         date = f"{result.run_report().started_at.astimezone():%Y-%m-%d}"
         # `db_` 后缀放在**日期之前**（见 docstring 第 2 条）。名字**显式拼**而不是切
@@ -511,6 +514,7 @@ def _write_report(
     abs_path = core_report.write_html_report(
         result.run_report(), result.db, reports_dir=paths.reports_dir() / slug,
         project_name=project_name, hosts=hosts, trend_history=trend_history,
+        host_trends=host_trends,
     )
     return f"reports/{slug}/{abs_path.name}"
 
@@ -819,6 +823,7 @@ def read_run_report(
         if db_rows
         else None
     )
+    host_trends = _build_host_trends(run["project_slug"], conn)
 
     html = core_report.render_html(
         http_report,
@@ -826,6 +831,7 @@ def read_run_report(
         project_name=project_name,
         hosts=hosts,
         slow_sql_trend=slow_sql_trend,
+        host_trends=host_trends,
         # 重建的这一轮**已是终态**、会被查出来，必须排除，否则"自己跟自己比"→ 永远"无变化"；
         # 同时按 `started_at` 切掉比它更新的轮次——否则「与最近一次巡检」会比到"未来"。
         trend_history=_trend_history_for_run(
@@ -911,6 +917,68 @@ def _build_slow_sql_trend(
             if found:
                 bucket[digest] = found
     return trend
+
+
+def _build_host_trends(
+    project_slug: str, conn: sqlite3.Connection, *, days: int = 7
+) -> dict[str, dict[str, list[dict]]] | None:
+    """为主机趋势图取近 N 天的日粒度数据。
+
+    Returns:
+        ``{ip: {metric: [{"date": "YYYY-MM-DD", "value": float}, ...]}}``；
+        没有主机或没有时序数据时返回 ``None``（调用方不传给 ``render_html``）。
+
+    阈值带由 ``core.report.HOST_TREND_METRICS`` 提供（单一来源，与趋势分析页共用）。
+    """
+    from datetime import timedelta
+
+    from .dao import host_monitor as assets_dao
+    from .dao import metric_timeseries as ts_dao
+    from .dao.scope import internal_scope
+
+    hosts = assets_dao.list_assets(internal_scope(), conn, project_slug)
+    if not hosts:
+        return None
+
+    end_date = datetime.now()
+    start_date = end_date - timedelta(days=days)
+    start_text = start_date.strftime("%Y-%m-%d")
+    end_text = end_date.strftime("%Y-%m-%d")
+
+    # 只取 HOST_TREND_METRICS 里的 3 个核心指标（与报告/趋势页一致）
+    metric_names = ["cpu_usage", "memory_usage", "disk_usage"]
+
+    trends: dict[str, dict[str, list[dict]]] = {}
+    for host in hosts:
+        ip = host.ip
+        if not ip:
+            continue
+        try:
+            data = ts_dao.query_trend(
+                internal_scope(),
+                conn,
+                project_slug,
+                scope_type="host",
+                scope_id=ip,
+                metric_names=metric_names,
+                start_date=start_text,
+                end_date=end_text,
+                granularity="daily",
+            )
+        except Exception:
+            # 单台主机查询失败不影响其他主机（单向降级，与 AGENTS.md §4 第 2 条一致）
+            continue
+
+        host_trends: dict[str, list[dict]] = {}
+        for metric, points in data.items():
+            if points:
+                host_trends[metric] = [
+                    {"date": pt.timestamp, "value": pt.value} for pt in points
+                ]
+        if host_trends:
+            trends[ip] = host_trends
+
+    return trends if trends else None
 
 
 def _db_report_from_rows(run: sqlite3.Row, rows: list[sqlite3.Row]):
