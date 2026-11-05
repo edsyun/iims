@@ -16,6 +16,8 @@
   <span>告警管理</span>
   <span class="sep">·</span>
   <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/trend">趋势分析</a>
+  <span class="sep">·</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/alerts/rules">告警规则设置</a>
 </p>
 {% if flash %}<div class="alert ok">{{ flash }}</div>{% endif %}
 

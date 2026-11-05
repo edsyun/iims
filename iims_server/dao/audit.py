@@ -153,6 +153,11 @@ ACTION_LABELS: dict[str, str] = {
     # `detail` 记原状态与新状态（`{"from": ..., "to": ...}`），带 `project_id`
     # ⇒ 必须同时有 `user_id` 与 `ip`。
     "alert_status": "更新告警状态",
+    # v1.1.2 告警规则设置（`routes_alert_pages.py::set_alert_rules` / `reset_alert_rules`）：
+    # 项目级阈值配置保存与恢复默认。`detail` 记指标与阈值（`set_alert_rules`）或指标名
+    # （`reset_alert_rules`），带 `project_id` ⇒ 必须同时有 `user_id` 与 `ip`。
+    "set_alert_rules": "设置告警规则",
+    "reset_alert_rules": "恢复告警规则默认值",
 }
 
 

@@ -486,6 +486,35 @@ CREATE INDEX IF NOT EXISTS idx_metric_ts_cleanup
 """
 
 
+# 0019：alert_rules 唯一约束升级 —— 从 (scope, metric) 改为 (scope, metric, level)。
+#
+# 背景：v17 的约束让同一指标只能存一行（warning 或 critical 二选一），无法支持
+# 「两档都能自定义」的产品需求（v1.1.2 告警规则设置）。
+#
+# SQLite 不支持 ALTER 修改 UNIQUE 约束，只能重建表。迁移步骤：
+# 1. 建新表（约束改为三列唯一）；
+# 2. 复制旧数据（旧行保留其 level，另一档由代码回落默认值）；
+# 3. 删旧表、改名、重建索引；
+# 4. 全程单事务（_wrap 已包好），失败自动回滚。
+_M0019_ALERT_RULES_TWO_LEVELS = """\
+CREATE TABLE alert_rules_new (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope       TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    metric      TEXT NOT NULL,
+    threshold   REAL NOT NULL,
+    level       TEXT NOT NULL DEFAULT 'warning' CHECK(level IN ('warning', 'critical')),
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    UNIQUE(scope, metric, level)
+);
+INSERT INTO alert_rules_new SELECT * FROM alert_rules;
+DROP TABLE alert_rules;
+ALTER TABLE alert_rules_new RENAME TO alert_rules;
+CREATE INDEX IF NOT EXISTS idx_alert_rules_scope ON alert_rules(scope);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -534,6 +563,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         18,
         "metric_timeseries",
         _wrap(18, "metric_timeseries", _M0018_METRIC_TIMESERIES),
+    ),
+    Migration(
+        19,
+        "alert_rules_two_levels",
+        _wrap(19, "alert_rules_two_levels", _M0019_ALERT_RULES_TWO_LEVELS),
     ),
 )
 
