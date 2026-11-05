@@ -40,6 +40,7 @@ from .routes_projects import router as projects_router
 from .routes_targets import router as targets_router
 from .routes_agent import router as agent_router
 from .routes_slow_sql import router as slow_sql_router
+from .routes_alerts import router as alerts_router
 
 __all__ = ["create_app", "STATIC_DIR"]
 
@@ -232,6 +233,9 @@ def create_app(
     # 慢 SQL 监控（S+）：`/projects/{project_id}/slow-sql...` 比
     # `/projects/{project_id}` 多一段，不与任何通配冲突。
     app.include_router(slow_sql_router, prefix=prefix)
+    # 告警状态管理 + 趋势数据 API（v1.1 B8/B9）：`/api/projects/{project_id}/...`
+    # 以 `/api` 开头，与 `/projects/{project_id}` 通配不冲突。
+    app.include_router(alerts_router, prefix=prefix)
 
     # ---------- 异常 → 响应（集中一处，避免每个路由都写一遍） ----------
 

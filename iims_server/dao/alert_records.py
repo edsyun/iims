@@ -70,7 +70,8 @@ class AlertRecord:
             notify_error=row["notify_error"] or "",
             suppressed=bool(row["suppressed"]),
             suppress_reason=row["suppress_reason"] or "",
-            status=row.get("status") or "pending",
+            # v18 起该列必存在（DEFAULT 'pending'）；旧快照 dict 若缺 status 由 `or` 兜底。
+            status=(row["status"] if "status" in row.keys() else "") or "pending",
         )
 
 
