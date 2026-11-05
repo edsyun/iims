@@ -951,6 +951,10 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("alerts_page", "/projects/{slug}/alerts"),
     ("alert_detail", "/projects/{slug}/alerts/{alert_id}"),
     ("trend_page", "/projects/{slug}/trend"),
+    # v1.1.2 告警规则设置页（`routes_alert_pages.py`）：项目级配置页面。
+    # 必须登记——第 4 条的"响应体不含秘密"扫描按这张表遍历，漏登记 = 给新页面留一个
+    # 密文泄漏盲区。VIEW_REPORTS 只读（写动作是 POST，不在本表范围）。
+    ("alert_rules_page", "/projects/{slug}/alerts/rules"),
 )
 
 #: 第 4 条扫描清单**显式豁免**的页面（键是 :func:`_canonical_route` 后的路径）。
@@ -1098,7 +1102,7 @@ def test_no_response_body_ever_contains_a_secret(
     # S3 起 +1（`run_detail`）、S5 收尾 +2（历史报告列表 + 下载）、周报 +1（下载 xlsx）、
     # 报告预览 +3（轮次 / 归档 / 监控）、周报预览 +1（xlsx→表格）、监控报告下载 +1、
     # 数据库结构对比页 +1（`db_tools_page`），都要过密文扫描。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 37, f"页面清单只有 {len(pages)} 条：{pages}"
+    assert len(pages) == len(_PAGE_TEMPLATES) == 38, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"
