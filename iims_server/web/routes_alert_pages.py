@@ -28,6 +28,7 @@ from iims.core import trend_chart
 from iims.core.report import HOST_TREND_METRICS
 
 from .. import rbac
+from ..dao import alert_rules
 from ..dao import audit as audit_dao
 from ..dao import host_monitor as host_dao
 from ..dao import instances as instances_dao
@@ -37,6 +38,7 @@ from ..dao.alert_records import (
     ALERT_STATUSES,
     batch_update_status,
     count_by_filter,
+    get_by_id,
     list_by_filter,
 )
 from ..dao.scope import Scope
@@ -68,10 +70,11 @@ _BATCH_TARGETS = ("acknowledged", "resolved")
 _HOST_THRESHOLDS: dict[str, tuple[float | None, float | None]] = {
     key: (warn, fail) for key, _label, warn, fail in HOST_TREND_METRICS
 }
-_METRIC_LABELS: dict[str, str] = {
+#: 趋势页指标中文名（与告警页的 alert_rules.METRIC_LABELS 分开，两页需求集合不同）
+_TREND_METRIC_LABELS: dict[str, str] = {
     key: label for key, label, *_ in HOST_TREND_METRICS
 }
-_METRIC_LABELS.update(
+_TREND_METRIC_LABELS.update(
     {
         "inode_usage": "inode 使用率",
         "slow_sql_count": "慢 SQL 数量",
@@ -182,8 +185,42 @@ def alerts_page(
         range_value=range_value,
         status_counts=status_counts,
         status_labels=_STATUS_LABELS,
+        metric_labels=alert_rules.METRIC_LABELS,
         can_manage=rbac.Capability.RUN_INSPECTION in capabilities,
         flash=flash,
+    )
+
+
+@router.get("/projects/{project_id}/alerts/{alert_id}", dependencies=_REQUIRE_VIEW)
+def alert_detail(
+    request: Request,
+    project_id: str,
+    alert_id: int,
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    scope: Scope = Depends(deps.get_scope),
+    user: User = Depends(deps.get_current_user),
+    capabilities: frozenset = Depends(deps.get_capabilities),
+) -> Any:
+    """告警详情页：展示单条告警的完整信息与状态流转操作。"""
+    project = _load_project(scope, conn, project_id)
+    if not project:
+        response = render(request, "404.html")
+        response.status_code = 404
+        return response
+
+    record = get_by_id(scope, conn, project_id, alert_id)
+    if record is None:
+        response = render(request, "404.html")
+        response.status_code = 404
+        return response
+
+    return render(
+        request,
+        "alert_detail.html",
+        project=project,
+        alert=record,
+        metric_labels=alert_rules.METRIC_LABELS,
+        can_manage=rbac.Capability.RUN_INSPECTION in capabilities,
     )
 
 
@@ -378,7 +415,7 @@ def trend_page(
             charts.append(
                 {
                     "metric": name,
-                    "label": _METRIC_LABELS.get(name, name),
+                    "label": _TREND_METRIC_LABELS.get(name, name),
                     "svg": trend_chart.render_trend_svg(geo),
                     "agg": aggregations[name],
                     "count": len(points),
@@ -393,7 +430,7 @@ def trend_page(
         scope_type_value=scope_type_value,
         scope_id_value=scope_id_value,
         allowed_metrics=allowed_metrics,
-        metric_labels=_METRIC_LABELS,
+        metric_labels=_TREND_METRIC_LABELS,
         selected_metrics=selected_metrics,
         granularity_value=granularity_value,
         range_value=range_value,

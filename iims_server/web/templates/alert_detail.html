@@ -1,0 +1,140 @@
+{# iims_server/web/templates/alert_detail.html #}
+{# 告警详情页（v1.1 F4）：展示单条告警完整信息 + 状态流转操作。
+   viewer 只读（can_manage=False 时不渲染操作按钮）。 #}
+{% extends "base.html" %}
+
+{% block title %}告警详情 #{{ alert.id }} · {{ project.name }}{% endblock %}
+
+{% block content %}
+<h1>告警详情</h1>
+<p class="page-context">
+  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
+  <span class="sep">/</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
+  <span class="sep">/</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/alerts">告警管理</a>
+  <span class="sep">/</span>
+  <span>#{{ alert.id }}</span>
+</p>
+
+<div class="card">
+  <div class="card-header">
+    <h2>告警信息</h2>
+    <span class="alert-badge {{ alert.level }}">{{ '严重' if alert.level == 'critical' else '预警' }}</span>
+  </div>
+
+  <table class="grid detail-table">
+    <tbody>
+      <tr>
+        <td class="k">触发时间</td>
+        <td class="v">{{ alert.triggered_at | format_datetime }}</td>
+      </tr>
+      <tr>
+        <td class="k">监控对象</td>
+        <td class="v mono">{{ alert.ip }}</td>
+      </tr>
+      <tr>
+        <td class="k">指标</td>
+        <td class="v">{{ metric_labels.get(alert.metric, alert.metric) }}</td>
+      </tr>
+      <tr>
+        <td class="k">当前值 / 阈值</td>
+        <td class="v"><b>{{ alert.value | round(2) }}</b> / {{ alert.threshold | round(2) }}</td>
+      </tr>
+      <tr>
+        <td class="k">级别</td>
+        <td class="v">
+          <span class="alert-badge {{ alert.level }}">{{ '严重' if alert.level == 'critical' else '预警' }}</span>
+        </td>
+      </tr>
+      <tr>
+        <td class="k">状态</td>
+        <td class="v">
+          {% if alert.status == 'pending' %}<span class="tag tag-warn">未处理</span>
+          {% elif alert.status == 'acknowledged' %}<span class="tag tag-muted">已确认</span>
+          {% else %}<span class="tag tag-ok">已处理</span>{% endif %}
+        </td>
+      </tr>
+      <tr>
+        <td class="k">通知</td>
+        <td class="v">
+          {% if alert.suppressed %}<span class="tag tag-muted" title="{{ alert.suppress_reason }}">已抑制</span>
+          {% elif alert.notified %}<span class="tag tag-ok" title="{{ alert.notify_channel }}">已通知</span>
+          {% else %}<span class="tag tag-muted">未通知</span>{% endif %}
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+{% if can_manage %}
+<div class="card">
+  <div class="card-header">
+    <h2>状态流转</h2>
+  </div>
+  <div class="batch-bar" id="statusBar">
+    {% if alert.status == 'pending' %}
+    <button type="button" class="btn" onclick="updateStatus('acknowledged')">确认告警</button>
+    <button type="button" class="btn" onclick="updateStatus('resolved')">标记已处理</button>
+    {% elif alert.status == 'acknowledged' %}
+    <button type="button" class="btn" onclick="updateStatus('resolved')">标记已处理</button>
+    {% else %}
+    <p class="muted">该告警已处理完成，无需进一步操作。</p>
+    {% endif %}
+  </div>
+</div>
+
+<script>
+function updateStatus(newStatus) {
+  const alertId = {{ alert.id }};
+  const csrfToken = {{ csrf_token | tojson }};
+  const projectId = {{ project.slug | tojson }};
+  const contextPath = {{ (context_path or '') | tojson }};
+  const apiUrl = contextPath + '/api/projects/' + projectId + '/alerts/' + alertId + '/status';
+
+  fetch(apiUrl, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': csrfToken,
+    },
+    body: JSON.stringify({
+      status: newStatus,
+      csrf_token: csrfToken,
+    }),
+  })
+  .then(response => {
+    if (!response.ok) {
+      return response.json().then(err => {
+        throw new Error(err.message || '状态更新失败');
+      });
+    }
+    return response.json();
+  })
+  .then(data => {
+    if (data.success) {
+      window.location.reload();
+    } else {
+      alert('状态更新失败：' + (data.message || '未知错误'));
+    }
+  })
+  .catch(error => {
+    console.error('状态更新错误:', error);
+    alert('状态更新失败：' + error.message);
+  });
+}
+</script>
+{% endif %}
+
+<style>
+.detail-table .k {
+  width: 140px;
+  font-weight: 600;
+  color: var(--text-soft);
+  vertical-align: top;
+}
+.detail-table .v {
+  color: var(--text);
+}
+</style>
+{% endblock %}

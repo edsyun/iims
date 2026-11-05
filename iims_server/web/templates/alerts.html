@@ -81,9 +81,9 @@
       {% for r in rows %}
       <tr class="{% if r.level == 'critical' %}alert-row-critical{% elif r.level == 'warning' %}alert-row-warning{% endif %}">
         {% if can_manage %}<td class="col-check"><input type="checkbox" value="{{ r.id }}" class="row-check" aria-label="选择告警 {{ r.id }}"></td>{% endif %}
-        <td>{{ r.triggered_at | format_datetime }}</td>
+        <td><a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/alerts/{{ r.id }}">{{ r.triggered_at | format_datetime }}</a></td>
         <td class="mono">{{ r.ip }}</td>
-        <td>{{ r.metric }}</td>
+        <td>{{ metric_labels.get(r.metric, r.metric) }}</td>
         <td><b>{{ r.value | round(2) }}</b> / {{ r.threshold | round(2) }}</td>
         <td><span class="alert-badge {{ r.level }}">{{ '严重' if r.level == 'critical' else '预警' }}</span></td>
         <td>
