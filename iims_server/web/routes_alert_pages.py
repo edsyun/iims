@@ -28,6 +28,7 @@ from iims.core import trend_chart
 from iims.core.report import HOST_TREND_METRICS
 
 from .. import rbac
+from ..dao import alert_rules
 from ..dao import audit as audit_dao
 from ..dao import host_monitor as host_dao
 from ..dao import instances as instances_dao
@@ -46,6 +47,9 @@ from . import deps
 from .rendering import render
 
 __all__ = ["router"]
+
+#: 指标中文名（与 alert_rules.METRIC_LABELS 同源，避免页面与邮件两套漂移）
+_METRIC_LABELS = alert_rules.METRIC_LABELS
 
 #: 项目作用域页面用得上（与 routes_slow_sql 同款）
 _REQUIRE_VIEW = [Depends(deps.require_project(rbac.Capability.VIEW_REPORTS))]
@@ -183,6 +187,7 @@ def alerts_page(
         range_value=range_value,
         status_counts=status_counts,
         status_labels=_STATUS_LABELS,
+        metric_labels=_METRIC_LABELS,
         can_manage=rbac.Capability.RUN_INSPECTION in capabilities,
         flash=flash,
     )
@@ -216,6 +221,7 @@ def alert_detail(
         "alert_detail.html",
         project=project,
         alert=record,
+        metric_labels=_METRIC_LABELS,
         can_manage=rbac.Capability.RUN_INSPECTION in capabilities,
     )
 

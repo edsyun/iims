@@ -35,7 +35,7 @@
       </tr>
       <tr>
         <td class="k">指标</td>
-        <td class="v">{{ alert.metric }}</td>
+        <td class="v">{{ metric_labels.get(alert.metric, alert.metric) }}</td>
       </tr>
       <tr>
         <td class="k">当前值 / 阈值</td>
