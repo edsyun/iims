@@ -16,6 +16,7 @@ import pytest
 from iims_server.smtp_settings import (
     classify_smtp_error,
     normalize_recipients,
+    validate_recipients,
     validate_smtp_form,
 )
 
@@ -294,6 +295,46 @@ class TestValidateSmtpForm:
         assert "host" in errs
         assert "port" in errs
         assert "user" in errs
+
+
+# ---------- validate_recipients ----------
+
+
+class TestValidateRecipients:
+    """validate_recipients 是保存路径与测试路径的单一实现源。"""
+
+    def test_empty_string_passes(self):
+        assert validate_recipients("") == ""
+
+    def test_valid_recipients_pass(self):
+        assert validate_recipients("a@x.com, b@y.com") == ""
+
+    def test_invalid_email_rejected(self):
+        err = validate_recipients("not-an-email")
+        assert "不是合法邮箱" in err
+
+    def test_over_50_rejected(self):
+        addrs = ", ".join(f"u{i}@x.com" for i in range(51))
+        err = validate_recipients(addrs)
+        assert "最多 50 个" in err
+
+    def test_crlf_rejected(self):
+        err = validate_recipients("a@x.com\rb@y.com")
+        assert "非法字符" in err
+
+    def test_same_result_as_form_validation(self):
+        """同一非法输入，保存路径（validate_smtp_form）与独立调用（validate_recipients）结论一致。"""
+        bad_input = "not-an-email"
+        # 保存路径
+        form_errs = validate_smtp_form({"host": "h", "port": "465", "user": "u", "recipients": bad_input})
+        form_err = form_errs.get("recipients", "")
+        # 测试路径
+        direct_err = validate_recipients(bad_input)
+        # 结论一致（文案可能略有差异，但核心判定相同）
+        assert ("不是合法邮箱" in form_err) == ("不是合法邮箱" in direct_err)
+        assert ("非法字符" in form_err) == ("非法字符" in direct_err)
+        assert ("最多" in form_err) == ("最多" in direct_err)
+        assert ("过长" in form_err) == ("过长" in direct_err)
 
 
 # ---------- classify_smtp_error ----------

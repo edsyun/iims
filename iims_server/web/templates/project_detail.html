@@ -199,12 +199,19 @@
   <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug }}/smtp" class="form grid-form" id="smtp-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 
-    <label class="field"><span>SMTP 服务器 *</span>
+    <label class="field" style="grid-column: 1 / -1;"><span>SMTP 服务器 *</span>
       <input name="host" value="{{ smtp_values.host or '' }}" required maxlength="255" placeholder="smtp.example.com">
     </label>
     <label class="field"><span>端口 *</span>
       <input name="port" type="number" value="{{ smtp_values.port or 465 }}" required min="1" max="65535" style="width: 120px;">
     </label>
+    <label class="check" style="align-self: center;">
+      <input type="checkbox" name="use_tls" value="1" id="smtp-use-tls" {% if smtp_values.use_tls is not defined or smtp_values.use_tls %}checked{% endif %}> 使用 TLS/SSL
+    </label>
+    {# 明文 TLS 警告：未勾选时显示（设计稿 §5.7） #}
+    <div id="smtp-tls-warn" class="alert warn" style="grid-column: 1 / -1; margin: 0; {% if smtp_values.use_tls is not defined or smtp_values.use_tls %}display: none;{% endif %}">
+      未启用 TLS：凭据与邮件内容可能被窃听，仅建议在内网可信环境使用
+    </div>
     <label class="field"><span>用户名 *</span>
       <input name="user" value="{{ smtp_values.user or '' }}" required maxlength="255" placeholder="alerts@example.com">
     </label>
@@ -217,12 +224,11 @@
     <label class="field"><span>发件人（留空 = 同用户名）</span>
       <input name="from_addr" value="{{ smtp_values.from_addr or '' }}" maxlength="254" placeholder="alerts@example.com">
     </label>
-    <label class="check">
-      <input type="checkbox" name="use_tls" value="1" {% if smtp_values.use_tls is not defined or smtp_values.use_tls %}checked{% endif %}> 使用 TLS/SSL
-    </label>
-    <label class="field" style="grid-column: 1 / -1;"><span>收件人（逗号分隔，最多 50 个；留空 = 暂停邮件通知）</span>
-      <textarea name="recipients" rows="3" maxlength="13000" placeholder="a@example.com, b@example.com">{{ smtp_values.recipients or '' }}</textarea>
-    </label>
+    <div style="grid-column: 1 / -1;">
+      <label class="field" style="margin-bottom: 0;"><span>收件人（逗号分隔，最多 50 个；留空 = 暂停邮件通知）</span>
+        <textarea name="recipients" rows="3" maxlength="13000" placeholder="a@example.com, b@example.com">{{ smtp_values.recipients or '' }}</textarea>
+      </label>
+    </div>
 
     <div style="grid-column: 1 / -1;">
       <button type="submit" class="btn primary">保存</button>
@@ -246,9 +252,9 @@
   </div>
   {% endif %}
 
-  {# ── 清空配置（不可逆操作） ── #}
+  {# ── 清空配置（危险操作） ── #}
   <div style="margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line);">
-    <p class="muted" style="margin-bottom: 8px;"><b>注意</b>：清空后不再发送邮件，需重新填写全部配置。</p>
+    <p class="muted" style="margin-bottom: 8px;"><b>危险操作</b>：清空后不再发送邮件，需重新填写全部配置。</p>
     <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug }}/smtp"
           onsubmit="return confirm('确定清空本项目的邮件通知配置？清空后不再发送邮件。');" style="display: flex; align-items: center; gap: 8px;">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -257,7 +263,7 @@
     </form>
   </div>
 
-  {# ── 防抖 JS：测试按钮与清空按钮点击后立即 disabled，避免重复提交 ── #}
+  {# ── 防抖 JS：测试/清空按钮点击后立即 disabled；TLS 勾选框切换时显隐警告 ── #}
   <script>
   (function() {
     var testBtn = document.getElementById('smtp-test-btn');
@@ -272,6 +278,13 @@
       clearBtn.form.addEventListener('submit', function() {
         clearBtn.disabled = true;
         clearBtn.textContent = '清空中…';
+      });
+    }
+    var tlsCb = document.getElementById('smtp-use-tls');
+    var tlsWarn = document.getElementById('smtp-tls-warn');
+    if (tlsCb && tlsWarn) {
+      tlsCb.addEventListener('change', function() {
+        tlsWarn.style.display = tlsCb.checked ? 'none' : '';
       });
     }
   })();

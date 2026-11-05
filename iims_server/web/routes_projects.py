@@ -165,7 +165,7 @@ def _webhook_state(project: Project) -> tuple[bool, str]:
     return ok, ("" if ok else value_or_reason)
 
 
-def _smtp_context(project: Project) -> dict:
+def _smtp_context(project: Project, form_values: dict | None = None) -> dict:
     """SMTP 卡片的模板上下文（状态码 + 只读值 + 密码三态）。
 
     状态码按优先级判定（设计稿 §5.1）：
@@ -176,15 +176,28 @@ def _smtp_context(project: Project) -> dict:
     5. ``incomplete``：host 有值但 user 或 recipients 为空
     6. ``ready``：以上都不满足
 
+    ``form_values`` 非空时，用提交值覆盖 project 值（校验失败回显场景）。
     **绝不**把 ``password_enc`` 或解密后的密码传入模板。
     """
-    host = getattr(project, "smtp_host", "") or ""
-    user = getattr(project, "smtp_user", "") or ""
-    from_addr = getattr(project, "smtp_from", "") or ""
-    port = int(getattr(project, "smtp_port", 465) or 465)
-    use_tls = bool(getattr(project, "smtp_use_tls", 1))
-    recipients_raw = getattr(project, "smtp_recipients", "") or ""
+    # 优先使用表单提交值（校验失败回显），否则用数据库值
+    fv = form_values or {}
+    host = fv.get("host") if "host" in fv else (getattr(project, "smtp_host", "") or "")
+    user = fv.get("user") if "user" in fv else (getattr(project, "smtp_user", "") or "")
+    from_addr = fv.get("from_addr") if "from_addr" in fv else (getattr(project, "smtp_from", "") or "")
+    port_raw = fv.get("port") if "port" in fv else str(getattr(project, "smtp_port", 465) or 465)
+    use_tls = fv.get("use_tls") if "use_tls" in fv else bool(getattr(project, "smtp_use_tls", 1))
+    recipients_raw = fv.get("recipients") if "recipients" in fv else (getattr(project, "smtp_recipients", "") or "")
     password_enc = getattr(project, "smtp_password_enc", "") or ""
+
+    # 端口转 int（表单值是字符串）
+    try:
+        port = int(port_raw) if port_raw else 465
+    except (ValueError, TypeError):
+        port = 465
+
+    # use_tls 归一化为 bool（表单值是 "1" / ""）
+    if isinstance(use_tls, str):
+        use_tls = use_tls == "1"
 
     # 收件人规范化后拼接（设计稿 §8.1 硬要求：port 为 int，recipients 为 ", " 拼接串）
     from ..smtp_settings import normalize_recipients
@@ -197,7 +210,7 @@ def _smtp_context(project: Project) -> dict:
     # 密码三态
     password_set = bool(password_enc)
 
-    # 状态码判定（按优先级）
+    # 状态码判定（按优先级）- 校验失败回显时保持 unconfigured/incomplete 等状态
     if not host:
         state = "unconfigured"
         state_reason = "未配置（不会发送邮件）"
@@ -266,6 +279,7 @@ def _detail_page(
     *,
     error: str = "",
     message: str = "",
+    smtp_form_values: dict | None = None,
 ):
     """项目详情页；与列表页同理，是"校验失败 → 200 重渲染"的落点。
 
@@ -276,9 +290,11 @@ def _detail_page(
     今天两者等价（该能力只有超管有），但渲染门槛应与路由门槛、``base.html`` 的导航口径
     （``'manage_projects' in capabilities``）**同源**——写成 ``is_superadmin`` 就多出第三套
     判据，将来出现第二个能力持有者时会分叉（评审 F4）。
+
+    ``smtp_form_values`` 非空时，SMTP 卡片用提交值回显（校验失败场景），密码除外。
     """
     webhook_set, webhook_reason = _webhook_state(project)
-    smtp_ctx = _smtp_context(project)
+    smtp_ctx = _smtp_context(project, smtp_form_values)
     return render(
         request,
         "project_detail.html",
@@ -544,6 +560,7 @@ def project_detail(
     request: Request,
     project_id: str,
     schedule: str = "",
+    smtp: str = "",
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
@@ -552,6 +569,8 @@ def project_detail(
     ``?schedule=`` 是**保存定时巡检后的回跳标记**（`routes_monitoring.save_schedule`
     只写 `ok` / `bad` 两个字面量）。它是闭集：未知值什么提示都不显示，
     也**不回显**查询串里的内容。
+
+    ``?smtp=`` 是**保存/清空 SMTP 配置后的回跳标记**（只认 `saved` / `cleared`）。
     """
     project = projects_dao.get(scope, conn, project_id)
     if project is None:
@@ -562,6 +581,11 @@ def project_detail(
         message = "定时巡检配置已保存（同一时刻也会跑主机采集）"
     elif schedule == "bad":
         error = "时刻格式必须是 HH:MM（24 小时制），请重新填写，配置未保存"
+    # SMTP 回跳标记（闭集：只认 saved / cleared，未知值不提示、不回显）
+    if smtp == "saved":
+        message = "邮件通知配置已保存，下一轮巡检 / 下一条告警生效"
+    elif smtp == "cleared":
+        message = "邮件通知配置已清空，不再发送邮件"
     return _detail_page(request, conn, scope, project, error=error, message=message)
 
 
@@ -795,12 +819,19 @@ def set_smtp_config_route(
     form_values = {
         "host": host, "port": port, "user": user, "password": password,
         "from_addr": from_addr, "recipients": recipients,
+        "use_tls": "1" if _checked(use_tls) else "",
     }
     errors = validate_smtp_form(form_values)
     if errors:
-        # 取第一个错误作为页面提示
-        first_field = next(iter(errors))
-        return _detail_page(request, conn, scope, project, error=errors[first_field])
+        # 校验失败：回显用户输入（密码除外），列出所有字段错误
+        all_errors = "；".join(errors.values())
+        # 构造回显值（密码永远不回显）
+        echo_values = {k: v for k, v in form_values.items() if k != "password"}
+        return _detail_page(
+            request, conn, scope, project,
+            error=all_errors,
+            smtp_form_values=echo_values,
+        )
 
     # 密码处理逻辑
     existing_cfg = projects_dao.smtp_config(scope, conn, project_id)
@@ -886,7 +917,7 @@ def test_smtp(
     失败走 ``200 重渲染 + 中文归类原因``，不 500、不审计失败、不回显密码。
     """
     from .. import email_notify
-    from ..smtp_settings import classify_smtp_error, normalize_recipients
+    from ..smtp_settings import normalize_recipients, validate_recipients
 
     deps.check_csrf(request, csrf_token)
     project = projects_dao.get(scope, conn, project_id)
@@ -895,6 +926,15 @@ def test_smtp(
 
     # 解析测试收件人覆盖
     override_list = normalize_recipients(test_recipients) if test_recipients.strip() else None
+
+    # 校验测试收件人（如果有覆盖）—— 与保存路径共用 validate_recipients，单一实现源
+    if test_recipients.strip():
+        recipients_error = validate_recipients(test_recipients)
+        if recipients_error:
+            return _detail_page(
+                request, conn, scope, project,
+                error=f"测试收件人非法：{recipients_error}",
+            )
 
     outcome = email_notify.send_smtp_test_email(
         project.slug, conn=conn, test_recipients=override_list,
@@ -906,8 +946,8 @@ def test_smtp(
             action="test_smtp",
             user_id=user.id,
             object_type="project",
-            object_id=project.slug,
-            project_id=project.slug,
+            object_id=project_id,  # 统一用 project_id，与 webhook 路由同口径
+            project_id=project_id,
             detail={
                 "state": "ok",
                 "recipients_count": len(override_list) if override_list else len(normalize_recipients(
@@ -919,12 +959,11 @@ def test_smtp(
         )
         return _detail_page(request, conn, scope, project, message=outcome.reason)
     else:
-        # 失败：归类异常原因（outcome.reason 可能含原始异常，需要提取）
-        # send_smtp_test_email 返回的 reason 格式为 "SMTP 发送失败：<exc>" 或装载失败原因
-        reason = outcome.reason
-        # 如果是 SMTP 发送失败，尝试从 reason 中提取异常类型进行归类
-        # 否则直接使用 reason（装载失败的中文原因已经是用户友好的）
-        return _detail_page(request, conn, scope, project, error=reason)
+        # 失败：reason 已经由 classify_smtp_error 归类，加前缀后显示（§5.7 文案）
+        return _detail_page(
+            request, conn, scope, project,
+            error=f"测试邮件发送失败：{outcome.reason}",
+        )
 
 
 # ---------- 删除 ----------

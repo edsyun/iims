@@ -16,6 +16,7 @@ import ssl
 
 __all__ = [
     "normalize_recipients",
+    "validate_recipients",
     "validate_smtp_form",
     "classify_smtp_error",
 ]
@@ -57,6 +58,42 @@ def normalize_recipients(raw: str) -> list[str]:
             seen.add(addr)
             result.append(addr)
     return result
+
+
+def validate_recipients(raw: str) -> str:
+    """校验收件人字符串，返回中文错误或空串（空串 = 通过）。
+
+    校验规则（保存路径与测试路径共用同一实现，避免口径漂移）：
+    - 空串允许（语义 = 暂停通知 / 不覆盖）
+    - 最多 50 个地址
+    - 每个地址 ≤ 254 字符
+    - 每个地址不含 CR / LF / 控制字符
+    - 每个地址符合基础邮箱格式（local@domain）
+
+    >>> validate_recipients("")
+    ''
+    >>> validate_recipients("a@x.com, b@y.com")
+    ''
+    >>> validate_recipients("not-an-email")
+    '第 1 个收件人不是合法邮箱：not-an-email'
+    >>> validate_recipients("a@x.com\\rb@y.com")
+    '第 2 个收件人包含非法字符（换行或控制字符）'
+    """
+    if not raw or not raw.strip():
+        return ""
+    addrs = normalize_recipients(raw)
+    if not addrs:
+        return ""
+    if len(addrs) > 50:
+        return f"收件人最多 50 个（当前 {len(addrs)} 个）"
+    for i, addr in enumerate(addrs, 1):
+        if len(addr) > 254:
+            return f"第 {i} 个收件人地址过长（最多 254 字符）"
+        if _CRLF_CONTROL.search(addr):
+            return f"第 {i} 个收件人包含非法字符（换行或控制字符）"
+        if not _EMAIL_BASIC.match(addr):
+            return f"第 {i} 个收件人不是合法邮箱：{addr}"
+    return ""
 
 
 def validate_smtp_form(values: dict) -> dict[str, str]:
@@ -126,21 +163,9 @@ def validate_smtp_form(values: dict) -> dict[str, str]:
             errors["from_addr"] = "发件人必须是邮箱地址（如 alerts@example.com）"
 
     recipients_raw = values.get("recipients") or ""
-    addrs = normalize_recipients(recipients_raw)
-    if addrs:
-        if len(addrs) > 50:
-            errors["recipients"] = f"收件人最多 50 个（当前 {len(addrs)} 个）"
-        else:
-            for i, addr in enumerate(addrs, 1):
-                if len(addr) > 254:
-                    errors["recipients"] = f"第 {i} 个收件人地址过长（最多 254 字符）"
-                    break
-                if _CRLF_CONTROL.search(addr):
-                    errors["recipients"] = f"第 {i} 个收件人包含非法字符（换行或控制字符）"
-                    break
-                if not _EMAIL_BASIC.match(addr):
-                    errors["recipients"] = f"第 {i} 个收件人不是合法邮箱：{addr}"
-                    break
+    recipients_error = validate_recipients(recipients_raw)
+    if recipients_error:
+        errors["recipients"] = recipients_error
 
     return errors
 

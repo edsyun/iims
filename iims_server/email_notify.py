@@ -26,7 +26,7 @@ from .dao import inspection_runs as runs_dao
 from .dao import item_results as results_dao
 from .dao import projects as projects_dao
 from .dao.scope import internal_scope
-from .smtp_settings import normalize_recipients
+from .smtp_settings import classify_smtp_error, normalize_recipients
 
 __all__ = [
     "EmailNotifyOutcome",
@@ -222,9 +222,12 @@ def send_smtp_test_email(
         _send_via_smtp(config, subject, html_body, override_recipients=recipients)
     except Exception as exc:
         _logger.exception("项目 %s 的 SMTP 测试邮件发送失败", slug)
-        return EmailNotifyOutcome(sent=False, reason=f"SMTP 发送失败：{exc}")
+        # 用 classify_smtp_error 归类异常，避免原始异常文本泄露到页面
+        return EmailNotifyOutcome(sent=False, reason=classify_smtp_error(exc))
 
-    return EmailNotifyOutcome(sent=True, reason=f"测试邮件已发送到 {', '.join(recipients)}")
+    return EmailNotifyOutcome(
+        sent=True, reason=f"测试邮件已发送到 {len(recipients)} 个收件人，请查收"
+    )
 
 
 def _send_via_smtp(
