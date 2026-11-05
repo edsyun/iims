@@ -26,6 +26,7 @@ from .dao import inspection_runs as runs_dao
 from .dao import item_results as results_dao
 from .dao import projects as projects_dao
 from .dao.scope import internal_scope
+from .smtp_settings import normalize_recipients
 
 __all__ = [
     "EmailNotifyOutcome",
@@ -72,9 +73,14 @@ class EmailNotifyOutcome:
 
 
 def load_smtp_config(
-    slug: str, *, conn: sqlite3.Connection
+    slug: str, *, conn: sqlite3.Connection, require_recipients: bool = True,
 ) -> tuple[SmtpConfig | None, str]:
     """加载项目的 SMTP 配置（解密密码）。
+
+    Args:
+        slug: 项目 slug。
+        conn: 数据库连接。
+        require_recipients: 是否要求收件人非空。测试邮件覆盖收件人时传 False。
 
     Returns:
         (config, reason)：config 为 None 时 reason 说明原因。
@@ -96,12 +102,11 @@ def load_smtp_config(
     if not from_addr:
         from_addr = user  # 默认发件人 = 用户名
 
+    # 收件人：用 normalize_recipients 统一解析（支持中英文逗号、分号、换行）
     recipients_str = getattr(project, "smtp_recipients", "") or ""
-    if not recipients_str:
+    recipients = normalize_recipients(recipients_str)
+    if require_recipients and not recipients:
         return None, "项目未配置邮件收件人，跳过邮件通知"
-    recipients = [r.strip() for r in recipients_str.split(",") if r.strip()]
-    if not recipients:
-        return None, "项目邮件收件人列表为空，跳过邮件通知"
 
     # 解密密码
     password_enc = getattr(project, "smtp_password_enc", "") or ""
@@ -199,7 +204,10 @@ def send_smtp_test_email(
     Returns:
         EmailNotifyOutcome：发送结果。
     """
-    config, reason = load_smtp_config(slug, conn=conn)
+    # 有覆盖收件人时不要求已保存收件人非空
+    config, reason = load_smtp_config(
+        slug, conn=conn, require_recipients=not test_recipients,
+    )
     if config is None:
         return EmailNotifyOutcome(sent=False, reason=reason)
 

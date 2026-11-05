@@ -310,7 +310,10 @@ def test_project_admin_sees_no_delete_form_but_superadmin_does(
     assert alice_page.status_code == 200
     assert f'action="/projects/{world["alpha"]}/delete"' not in alice_page.text
     assert "危险操作" not in alice_page.text
-    assert _confirm_arguments(alice_page.text) == []
+    # 项目管理员不应看到删除项目的 confirm()；但 SMTP 清空配置的 confirm() 是安全的（静态文案，
+    # 不插值项目名），允许存在。只检查删除相关的 confirm 不存在即可。
+    delete_confirms = [arg for arg in _confirm_arguments(alice_page.text) if "删除" in arg or "delete" in arg.lower()]
+    assert delete_confirms == [], f"项目管理员不应看到删除相关的 confirm：{delete_confirms}"
 
     admin, password = server_admin
     login(admin.username, password)

@@ -158,6 +158,11 @@ ACTION_LABELS: dict[str, str] = {
     # （`reset_alert_rules`），带 `project_id` ⇒ 必须同时有 `user_id` 与 `ip`。
     "set_alert_rules": "设置告警规则",
     "reset_alert_rules": "恢复告警规则默认值",
+    # v1.1.3 SMTP 邮件通知配置（`routes_projects.py::set_smtp_config_route` / `test_smtp`）：
+    # 项目级 SMTP 保存/清空与测试邮件。`detail` 只记基础设施信息（host/port/use_tls）与
+    # 密码状态（password_state），**绝不记**密码明文、密文或收件人地址明细。
+    "set_smtp_config": "设置邮件通知",
+    "test_smtp": "测试邮件通知",
 }
 
 

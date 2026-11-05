@@ -137,6 +137,151 @@
   </p>
 </section>
 
+{# SMTP 邮件通知卡片：复用 webhook 的交互范式（状态行 + 密码只写不读 + 测试按钮）。
+   六态分支一次写齐（含 P1 disabled 预留，当前不可达）；模板按 smtp_state 状态码分支，
+   不按文案字符串判断（避免歧义）。密码明文与密文绝不进入模板上下文。
+   表单与测试/清空按钮均为顶层 form（不嵌套），由 test_no_page_nests_forms 守卫。
+   下方 set 语句为并行开发期的安全默认值；后端路由就绪后会覆盖这些变量。 #}
+{% set smtp_state = smtp_state | default('unconfigured') %}
+{% set smtp_state_reason = smtp_state_reason | default('') %}
+{% set smtp_values = smtp_values | default({'host': '', 'port': 465, 'user': '', 'from_addr': '', 'use_tls': true, 'recipients': '', 'enabled': true}) %}
+{% set smtp_password_set = smtp_password_set | default(false) %}
+{% set smtp_recipients_count = smtp_recipients_count | default(0) %}
+{% set smtp_effective_from = smtp_effective_from | default('') %}
+<section class="card">
+  <h2>邮件通知（SMTP）</h2>
+
+  {# ── 状态区（所有角色可见） ── #}
+  <p>
+    状态：
+    {% if smtp_state == 'unconfigured' %}
+      <span class="tag tag-fail">未配置</span>
+    {% elif smtp_state == 'key_unreadable' %}
+      <span class="tag tag-fail">密钥不可读</span>
+    {% elif smtp_state == 'decrypt_failed' %}
+      <span class="tag tag-fail">密文无法解密</span>
+    {% elif smtp_state == 'disabled' %}
+      <span class="tag tag-muted">已停用</span>
+    {% elif smtp_state == 'incomplete' %}
+      <span class="tag tag-warn">配置不完整</span>
+    {% elif smtp_state == 'ready' %}
+      <span class="tag tag-ok">已启用</span>
+    {% endif %}
+    {% if smtp_state_reason %}
+      <span class="muted" style="margin-left: 6px;">（{{ smtp_state_reason }}）</span>
+    {% endif %}
+  </p>
+
+  {# ── 只读摘要区（补充状态行，只在 ready / incomplete / disabled 时显示详情） ── #}
+  {% if smtp_state in ('ready', 'incomplete', 'disabled') %}
+  <table class="table info-list" style="margin-bottom: 12px;">
+    <tbody>
+      <tr><th>SMTP 服务器</th><td class="mono">{{ smtp_values.host or '—' }}</td></tr>
+      <tr><th>端口</th><td class="mono">{{ smtp_values.port }}</td></tr>
+      <tr><th>用户名</th><td class="mono">{{ smtp_values.user or '—' }}</td></tr>
+      <tr><th>密码</th><td>{% if smtp_password_set %}<span class="ok-text">已设置</span>{% else %}<span class="muted">未设置</span>{% endif %}</td></tr>
+      <tr><th>发件人</th><td class="mono">{{ smtp_effective_from or '—' }}</td></tr>
+      <tr><th>加密方式</th><td>{% if smtp_values.use_tls %}{% if smtp_values.port == 465 %}SSL（465）{% else %}STARTTLS（{{ smtp_values.port }}）{% endif %}{% else %}<span class="warn-text">明文（不推荐）</span>{% endif %}</td></tr>
+      <tr><th>收件人</th><td>{{ smtp_recipients_count }} 个</td></tr>
+    </tbody>
+  </table>
+  {% endif %}
+
+  {# ── 说明文案 ── #}
+  <p class="muted">
+    巡检异常与阈值告警会自动发送邮件；发送失败不影响巡检本身。
+    告警邮件失败会重试 3 次（间隔 5 分钟），测试邮件不重试。
+    密码保存后不再回显；密文以项目标识做 AAD 绑定入库。
+  </p>
+
+  {# ── 编辑表单（仅 can_edit） ── #}
+  {% if can_edit %}
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug }}/smtp" class="form grid-form" id="smtp-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+    <label class="field"><span>SMTP 服务器 *</span>
+      <input name="host" value="{{ smtp_values.host or '' }}" required maxlength="255" placeholder="smtp.example.com">
+    </label>
+    <label class="field"><span>端口 *</span>
+      <input name="port" type="number" value="{{ smtp_values.port or 465 }}" required min="1" max="65535" style="width: 120px;">
+    </label>
+    <label class="field"><span>用户名 *</span>
+      <input name="user" value="{{ smtp_values.user or '' }}" required maxlength="255" placeholder="alerts@example.com">
+    </label>
+    <label class="field"><span>密码{% if smtp_password_set %}（留空 = 不修改）{% endif %}</span>
+      <input name="password" type="password" autocomplete="new-password" maxlength="256" placeholder="留空则不修改">
+    </label>
+    <label class="check" style="grid-column: 1 / -1;">
+      <input type="checkbox" name="clear_password" value="1"> 清空密码（勾选后忽略上方密码输入）
+    </label>
+    <label class="field"><span>发件人（留空 = 同用户名）</span>
+      <input name="from_addr" value="{{ smtp_values.from_addr or '' }}" maxlength="254" placeholder="alerts@example.com">
+    </label>
+    <label class="check">
+      <input type="checkbox" name="use_tls" value="1" {% if smtp_values.use_tls is not defined or smtp_values.use_tls %}checked{% endif %}> 使用 TLS/SSL
+    </label>
+    <label class="field" style="grid-column: 1 / -1;"><span>收件人（逗号分隔，最多 50 个；留空 = 暂停邮件通知）</span>
+      <textarea name="recipients" rows="3" maxlength="13000" placeholder="a@example.com, b@example.com">{{ smtp_values.recipients or '' }}</textarea>
+    </label>
+
+    <div style="grid-column: 1 / -1;">
+      <button type="submit" class="btn primary">保存</button>
+    </div>
+  </form>
+
+  {# ── 测试邮件区 ── #}
+  {% if smtp_state in ('ready', 'incomplete') and smtp_values.host and smtp_values.user %}
+  <div style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line);">
+    <div class="alert warn" style="margin-bottom: 12px;">
+      测试邮件使用已保存的配置；修改后请先保存再测试。
+    </div>
+    <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug }}/smtp/test" class="form" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label class="field" style="margin: 0; flex: 1; min-width: 200px;">
+        <span>测试收件人（留空用已保存的收件人）</span>
+        <input name="test_recipients" maxlength="13000" placeholder="test@example.com">
+      </label>
+      <button type="submit" class="btn" id="smtp-test-btn" style="align-self: flex-end;">发送测试邮件</button>
+    </form>
+  </div>
+  {% endif %}
+
+  {# ── 清空配置（不可逆操作） ── #}
+  <div style="margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line);">
+    <p class="muted" style="margin-bottom: 8px;"><b>注意</b>：清空后不再发送邮件，需重新填写全部配置。</p>
+    <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug }}/smtp"
+          onsubmit="return confirm('确定清空本项目的邮件通知配置？清空后不再发送邮件。');" style="display: flex; align-items: center; gap: 8px;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="clear_smtp" value="1">
+      <button type="submit" class="btn danger" id="smtp-clear-btn">清空邮件通知配置</button>
+    </form>
+  </div>
+
+  {# ── 防抖 JS：测试按钮与清空按钮点击后立即 disabled，避免重复提交 ── #}
+  <script>
+  (function() {
+    var testBtn = document.getElementById('smtp-test-btn');
+    if (testBtn) {
+      testBtn.form.addEventListener('submit', function() {
+        testBtn.disabled = true;
+        testBtn.textContent = '发送中…';
+      });
+    }
+    var clearBtn = document.getElementById('smtp-clear-btn');
+    if (clearBtn) {
+      clearBtn.form.addEventListener('submit', function() {
+        clearBtn.disabled = true;
+        clearBtn.textContent = '清空中…';
+      });
+    }
+  })();
+  </script>
+  {% else %}
+  {# ── 只读态（viewer / operator） ── #}
+  <p class="muted" style="margin-top: 8px;">你在该项目里的角色没有编辑权限。</p>
+  {% endif %}
+</section>
+
 {% if can_edit %}
 <section class="card">
   <h2>配置导出</h2>
