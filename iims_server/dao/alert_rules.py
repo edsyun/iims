@@ -25,6 +25,7 @@ __all__ = [
     "list_rules",
     "get_rule",
     "set_rule",
+    "set_rules",
     "delete_rule",
     "delete_metric_rules",
     "get_threshold",
@@ -165,6 +166,62 @@ def set_rule(
     if rule is None:
         raise RuntimeError(f"规则写入后读取失败：{project_id}/{metric}/{level}")
     return rule
+
+
+def set_rules(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    rules: Mapping[str, Mapping[str, float]],
+    *,
+    enabled: bool = True,
+    now: datetime | None = None,
+) -> int:
+    """批量创建或更新告警规则（单事务 UPSERT）。
+
+    用于页面保存：六个阈值（三指标 × 两档）在同一事务内写入，任一行非法则整体回滚。
+
+    Args:
+        scope: 项目作用域。
+        conn: 数据库连接。
+        project_id: 项目 slug。
+        rules: 规则字典，形如 {"disk_usage": {"warning": 70.0, "critical": 90.0}, ...}。
+        enabled: 是否启用（默认 True）。
+        now: 时间戳（测试用）。
+
+    Returns:
+        写入的行数（通常为 6）。
+
+    Raises:
+        ValueError: 任一行 level 非法或阈值超出 0–100。
+    """
+    scope.require(project_id)
+    # 先校验全部，再写入（避免部分写入后发现非法）
+    for metric, levels in rules.items():
+        for level, threshold in levels.items():
+            if level not in ("warning", "critical"):
+                raise ValueError(f"告警级别必须是 warning 或 critical：{level}")
+            if not isinstance(threshold, (int, float)):
+                raise ValueError(f"阈值必须是数字：{threshold}")
+            if not 0 <= threshold <= 100:
+                raise ValueError(f"阈值必须在 0-100 之间：{threshold}")
+
+    ts = now_text(now)
+    count = 0
+    with db.transaction(conn):
+        for metric, levels in rules.items():
+            for level, threshold in levels.items():
+                conn.execute(
+                    """INSERT INTO alert_rules (scope, metric, threshold, level, enabled, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(scope, metric, level) DO UPDATE SET
+                           threshold = excluded.threshold,
+                           enabled = excluded.enabled,
+                           updated_at = excluded.updated_at""",
+                    (project_id, metric, float(threshold), level, 1 if enabled else 0, ts, ts),
+                )
+                count += 1
+    return count
 
 
 def delete_rule(

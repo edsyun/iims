@@ -290,6 +290,95 @@ class TestAlertRulesDAO:
         ) == 90.0
 
 
+# ---------- set_rules 批量写入用例 ----------
+
+
+class TestSetRulesBatch:
+    """set_rules：单事务批量 UPSERT，任一行非法则整体不落库。"""
+
+    def test_set_rules_writes_six_rows_in_one_transaction(self, server_conn, server_project):
+        """六行全写入（三指标 × 两档）。"""
+        rules = {
+            "disk_usage": {"warning": 75.0, "critical": 85.0},
+            "memory_usage": {"warning": 80.0, "critical": 90.0},
+            "cpu_usage": {"warning": 70.0, "critical": 85.0},
+        }
+        count = rules_dao.set_rules(
+            all_scope(), server_conn, server_project.slug, rules
+        )
+        assert count == 6
+
+        # 验证六行都写入
+        all_rules = rules_dao.list_rules(all_scope(), server_conn, server_project.slug)
+        assert len(all_rules) == 6
+
+        # 验证具体值
+        disk_warn = rules_dao.get_rule(
+            all_scope(), server_conn, server_project.slug, "disk_usage", "warning"
+        )
+        assert disk_warn.threshold == 75.0
+        disk_crit = rules_dao.get_rule(
+            all_scope(), server_conn, server_project.slug, "disk_usage", "critical"
+        )
+        assert disk_crit.threshold == 85.0
+
+    def test_set_rules_upsert_overwrites_existing(self, server_conn, server_project):
+        """重复调用 set_rules 会覆盖已有值（UPSERT 语义）。"""
+        rules = {"disk_usage": {"warning": 75.0, "critical": 85.0}}
+        rules_dao.set_rules(all_scope(), server_conn, server_project.slug, rules)
+
+        # 覆盖
+        rules2 = {"disk_usage": {"warning": 78.0, "critical": 88.0}}
+        count = rules_dao.set_rules(all_scope(), server_conn, server_project.slug, rules2)
+        assert count == 2
+
+        disk_warn = rules_dao.get_rule(
+            all_scope(), server_conn, server_project.slug, "disk_usage", "warning"
+        )
+        assert disk_warn.threshold == 78.0
+
+    def test_set_rules_invalid_level_raises_and_rolls_back(self, server_conn, server_project):
+        """level 非法时抛 ValueError，整体不落库。"""
+        # 先写入一条合法规则
+        rules_dao.set_rule(
+            all_scope(), server_conn, server_project.slug,
+            "disk_usage", threshold=80.0, level="critical",
+        )
+
+        # 尝试批量写入，其中一行 level 非法
+        rules = {
+            "disk_usage": {"warning": 75.0, "critical": 85.0},
+            "memory_usage": {"warning": 80.0, "bad_level": 90.0},  # 非法
+        }
+        with pytest.raises(ValueError, match="告警级别必须是"):
+            rules_dao.set_rules(all_scope(), server_conn, server_project.slug, rules)
+
+        # 验证：批量写入失败后，之前的合法规则仍在，但新规则一行都没写入
+        all_rules = rules_dao.list_rules(all_scope(), server_conn, server_project.slug)
+        assert len(all_rules) == 1  # 只有之前 set_rule 写入的那条
+        assert all_rules[0].metric == "disk_usage"
+        assert all_rules[0].level == "critical"
+
+    def test_set_rules_threshold_out_of_range_rolls_back(self, server_conn, server_project):
+        """阈值超出 0–100 时抛 ValueError，整体不落库。"""
+        rules = {
+            "disk_usage": {"warning": 75.0, "critical": 85.0},
+            "memory_usage": {"warning": 150.0, "critical": 90.0},  # 超出范围
+        }
+        with pytest.raises(ValueError, match="阈值必须在 0-100 之间"):
+            rules_dao.set_rules(all_scope(), server_conn, server_project.slug, rules)
+
+        # 验证：一行都没写入
+        all_rules = rules_dao.list_rules(all_scope(), server_conn, server_project.slug)
+        assert len(all_rules) == 0
+
+    def test_set_rules_non_numeric_threshold_raises(self, server_conn, server_project):
+        """阈值非数字时抛 ValueError。"""
+        rules = {"disk_usage": {"warning": "abc", "critical": 85.0}}
+        with pytest.raises(ValueError, match="阈值必须是数字"):
+            rules_dao.set_rules(all_scope(), server_conn, server_project.slug, rules)
+
+
 # ---------- AC6：告警引擎阈值联动 ----------
 
 
