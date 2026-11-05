@@ -293,9 +293,11 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         )
         # 趋势对比的"历史"：本轮此刻还是 running，天然不在 `recent_completed_runs` 里，
         # 所以**不需要**排除（排除逻辑只在重建路径上，见 `_trend_history_for_run`）。
+        host_trends = _build_host_trends(slug, conn)
         rel_path = _write_report(
             result, slug, _project_name(slug, conn), kind, hosts=hosts,
             trend_history=_trend_history_for_run(slug, conn),
+            host_trends=host_trends,
         )
         # 逐项结果落库 + 终态 **同一事务**：`/runs/<id>/report` 之后从 DB 重建（v1.0 §8.1），
         # 而"结果"与"终态"必须一起可见——分两次写会留下一个"status 已终态、结果还没到"
@@ -473,7 +475,7 @@ class _Progress:
 
 def _write_report(
     result, slug: str, project_name: str, kind: str, *, hosts: dict | None = None,
-    trend_history: list | None = None,
+    trend_history: list | None = None, host_trends: dict | None = None,
 ) -> str:
     """落盘自包含 HTML；返回库里的**相对路径**（数据目录搬家后链接仍有效）。
 
@@ -497,6 +499,7 @@ def _write_report(
         abs_path = core_report.write_html_report(
             result.run_report(), result.db, reports_dir=paths.reports_dir() / slug,
             project_name=project_name, hosts=hosts, trend_history=trend_history,
+            host_trends=host_trends,
         )
         date = f"{result.run_report().started_at.astimezone():%Y-%m-%d}"
         # `db_` 后缀放在**日期之前**（见 docstring 第 2 条）。名字**显式拼**而不是切
@@ -511,6 +514,7 @@ def _write_report(
     abs_path = core_report.write_html_report(
         result.run_report(), result.db, reports_dir=paths.reports_dir() / slug,
         project_name=project_name, hosts=hosts, trend_history=trend_history,
+        host_trends=host_trends,
     )
     return f"reports/{slug}/{abs_path.name}"
 
@@ -946,7 +950,7 @@ def _build_host_trends(
 
     trends: dict[str, dict[str, list[dict]]] = {}
     for host in hosts:
-        ip = host.get("ip") or ""
+        ip = host.ip
         if not ip:
             continue
         try:
