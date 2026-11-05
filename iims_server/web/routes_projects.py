@@ -223,10 +223,11 @@ def _smtp_context(project: Project, form_values: dict | None = None) -> dict:
             project_id=project.slug,
         )
         if not ok:
-            if "密钥" in reason:
+            # 等值比较模块常量，不用子串匹配（DECRYPT_FAILED 常量值也含「密钥」二字）
+            if reason == secretstore.KEY_UNREADABLE:
                 state = "key_unreadable"
                 state_reason = "密钥不可读（请检查 IIMS_SECRET_KEY_PATH 与密钥文件）"
-            else:
+            else:  # DECRYPT_FAILED（该分支 password_enc 非空，NOT_SET 不可达）
                 state = "decrypt_failed"
                 state_reason = "密文无法解密（请重新保存一次密码）"
         elif not user or not recipients_list:

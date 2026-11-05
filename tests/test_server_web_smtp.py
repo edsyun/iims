@@ -740,3 +740,274 @@ def test_from_addr_defaults_to_user(server_client, world):
     cfg = projects_dao.smtp_config(internal_scope(), conn, world["alpha"])
     conn.close()
     assert cfg["from_addr"] == "alerts@example.com"  # 等于 user
+
+
+# ---------- AC12: 303 跳转后页面渲染绿色提示 ----------
+
+
+def test_smtp_saved_renders_green_message(server_client, world):
+    """AC12：保存后 303 跳转到 ?smtp=saved，页面渲染绿色提示。"""
+    _login_as(server_client, "alice", PASSWORD)
+    csrf = _csrf(server_client, f"/projects/{world['alpha']}")
+    server_client.post(
+        f"/projects/{world['alpha']}/smtp",
+        data=_smtp_form_data(csrf_token=csrf, password=SMTP_PASSWORD),
+        follow_redirects=False,
+    )
+    # 跟随重定向访问页面
+    response = server_client.get(f"/projects/{world['alpha']}?smtp=saved")
+    assert response.status_code == 200
+    assert "邮件通知配置已保存" in response.text
+    assert "下一轮巡检" in response.text
+
+
+def test_smtp_cleared_renders_green_message(server_client, world):
+    """AC12：清空后 303 跳转到 ?smtp=cleared，页面渲染绿色提示。"""
+    _login_as(server_client, "alice", PASSWORD)
+    # 先保存配置
+    csrf = _csrf(server_client, f"/projects/{world['alpha']}")
+    server_client.post(
+        f"/projects/{world['alpha']}/smtp",
+        data=_smtp_form_data(csrf_token=csrf, password=SMTP_PASSWORD),
+        follow_redirects=False,
+    )
+    # 清空配置
+    csrf = _csrf(server_client, f"/projects/{world['alpha']}")
+    server_client.post(
+        f"/projects/{world['alpha']}/smtp",
+        data={"csrf_token": csrf, "clear_smtp": "1"},
+        follow_redirects=False,
+    )
+    # 跟随重定向访问页面
+    response = server_client.get(f"/projects/{world['alpha']}?smtp=cleared")
+    assert response.status_code == 200
+    assert "邮件通知配置已清空" in response.text
+    assert "不再发送邮件" in response.text
+
+
+def test_smtp_unknown_value_no_message(server_client, world):
+    """AC12：未知 ?smtp= 值不显示任何提示，不回显查询串内容。"""
+    _login_as(server_client, "alice", PASSWORD)
+    # 使用唯一探针串
+    probe = "zzz-probe-<>&'\""
+    response = server_client.get(f"/projects/{world['alpha']}?smtp=evil")
+    assert response.status_code == 200
+    assert "邮件通知配置已保存" not in response.text
+    assert "邮件通知配置已清空" not in response.text
+    assert "evil" not in response.text  # 不回显查询串
+    # XSS 尝试：断言探针串及其转义形式都不出现
+    response = server_client.get(f"/projects/{world['alpha']}?smtp={probe}")
+    assert response.status_code == 200
+    assert "邮件通知配置已保存" not in response.text
+    assert "邮件通知配置已清空" not in response.text
+    assert probe not in response.text  # 探针原样不出现
+    from markupsafe import escape
+    assert escape(probe) not in response.text  # 探针转义后也不出现
+
+
+# ---------- AC2: key_unreadable 与 decrypt_failed 状态 ----------
+
+
+def test_state_key_unreadable(server_client, world, monkeypatch):
+    """AC2：主密钥不可读时状态显示「密钥不可读」，不写库、不写审计。"""
+    _login_as(server_client, "alice", PASSWORD)
+    # 先保存带密码的配置
+    csrf = _csrf(server_client, f"/projects/{world['alpha']}")
+    server_client.post(
+        f"/projects/{world['alpha']}/smtp",
+        data=_smtp_form_data(csrf_token=csrf, password=SMTP_PASSWORD),
+        follow_redirects=False,
+    )
+    # monkeypatch 让 load_master_key 返回 None
+    from iims_server import secretstore
+
+    monkeypatch.setattr(secretstore, "load_master_key", lambda: None)
+    # 访问页面
+    response = server_client.get(f"/projects/{world['alpha']}")
+    assert response.status_code == 200
+    assert "密钥不可读" in response.text
+    # 不写库：DB 配置不变
+    conn = db.connect(paths.db_file())
+    cfg = projects_dao.smtp_config(internal_scope(), conn, world["alpha"])
+    conn.close()
+    assert cfg["password_enc"] != ""  # 密文仍在
+    # 不写审计：审计数量不变
+    conn = db.connect(paths.db_file())
+    audit_count = conn.execute(
+        "SELECT COUNT(*) FROM audit_log WHERE action='set_smtp_config'"
+    ).fetchone()[0]
+    conn.close()
+    assert audit_count == 1  # 只有首次保存的那条
+
+
+def test_state_decrypt_failed(server_client, world):
+    """AC2：密文损坏时状态显示「密文无法解密」，不写库、不写审计。"""
+    _login_as(server_client, "alice", PASSWORD)
+    # 先保存带密码的配置
+    csrf = _csrf(server_client, f"/projects/{world['alpha']}")
+    server_client.post(
+        f"/projects/{world['alpha']}/smtp",
+        data=_smtp_form_data(csrf_token=csrf, password=SMTP_PASSWORD),
+        follow_redirects=False,
+    )
+    # 直接写入损坏的密文
+    conn = db.connect(paths.db_file())
+    conn.execute(
+        "UPDATE project SET smtp_password_enc='corrupted_ciphertext' WHERE slug=?",
+        (world["alpha"],),
+    )
+    conn.commit()
+    conn.close()
+    # 访问页面
+    response = server_client.get(f"/projects/{world['alpha']}")
+    assert response.status_code == 200
+    assert "密文无法解密" in response.text
+    # 不写库：密文仍是损坏的值
+    conn = db.connect(paths.db_file())
+    cfg = projects_dao.smtp_config(internal_scope(), conn, world["alpha"])
+    conn.close()
+    assert cfg["password_enc"] == "corrupted_ciphertext"
+    # 不写审计
+    conn = db.connect(paths.db_file())
+    audit_count = conn.execute(
+        "SELECT COUNT(*) FROM audit_log WHERE action='set_smtp_config'"
+    ).fetchone()[0]
+    conn.close()
+    assert audit_count == 1
+
+
+# ---------- AC20: CRLF 注入全字段覆盖 ----------
+
+
+@pytest.mark.parametrize(
+    "field,bad_value,expected_error",
+    [
+        ("host", "smtp\r\n@example.com", "不能包含空白"),
+        ("host", "smtp\n@example.com", "不能包含空白"),
+        ("from_addr", "test\r\n@example.com", "换行或控制字符"),
+        ("from_addr", "test\n@example.com", "换行或控制字符"),
+    ],
+)
+def test_crlf_injection_host_and_from(server_client, world, field, bad_value, expected_error):
+    """AC20：host 与 from_addr 的 CRLF 注入被拒绝，200 + 中文错误，DB 不变，无审计。"""
+    _login_as(server_client, "alice", PASSWORD)
+    # 先保存一份合法配置
+    csrf = _csrf(server_client, f"/projects/{world['alpha']}")
+    server_client.post(
+        f"/projects/{world['alpha']}/smtp",
+        data=_smtp_form_data(csrf_token=csrf, password=SMTP_PASSWORD),
+        follow_redirects=False,
+    )
+    conn = db.connect(paths.db_file())
+    cfg_before = projects_dao.smtp_config(internal_scope(), conn, world["alpha"])
+    conn.close()
+
+    # 提交 CRLF 注入
+    csrf = _csrf(server_client, f"/projects/{world['alpha']}")
+    form_data = _smtp_form_data(csrf_token=csrf, password=SMTP_PASSWORD)
+    form_data[field] = bad_value
+    response = server_client.post(
+        f"/projects/{world['alpha']}/smtp",
+        data=form_data,
+        follow_redirects=False,
+    )
+    assert response.status_code == 200
+    assert expected_error in response.text
+
+    # DB 不变
+    conn = db.connect(paths.db_file())
+    cfg_after = projects_dao.smtp_config(internal_scope(), conn, world["alpha"])
+    conn.close()
+    assert cfg_before == cfg_after
+
+    # 无新审计
+    conn = db.connect(paths.db_file())
+    audit_count = conn.execute(
+        "SELECT COUNT(*) FROM audit_log WHERE action='set_smtp_config'"
+    ).fetchone()[0]
+    conn.close()
+    assert audit_count == 1
+
+
+# ---------- AC16: 同步 def + 30 秒超时 ----------
+
+
+def test_routes_are_synchronous(server_client, world):
+    """AC16：SMTP 路由是同步 def，走线程池，不阻塞事件循环。"""
+    import inspect
+    from iims_server.web import routes_projects
+
+    assert inspect.iscoroutinefunction(routes_projects.set_smtp_config_route) is False
+    assert inspect.iscoroutinefunction(routes_projects.test_smtp) is False
+
+
+def test_smtp_timeout_is_30_seconds(server_client, world, monkeypatch):
+    """AC16：SMTP 连接超时硬编码 30 秒。"""
+    _login_as(server_client, "alice", PASSWORD)
+    # 先保存配置
+    csrf = _csrf(server_client, f"/projects/{world['alpha']}")
+    server_client.post(
+        f"/projects/{world['alpha']}/smtp",
+        data=_smtp_form_data(csrf_token=csrf, password=SMTP_PASSWORD),
+        follow_redirects=False,
+    )
+    # monkeypatch 捕获 smtplib.SMTP 的 timeout 参数
+    import smtplib
+
+    captured_timeout = {}
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=None):
+            captured_timeout["timeout"] = timeout
+
+        def login(self, user, password):
+            pass
+
+        def sendmail(self, from_addr, to_addrs, msg):
+            pass
+
+        def quit(self):
+            pass
+
+    monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
+    monkeypatch.setattr(smtplib, "SMTP_SSL", FakeSMTP)
+
+    # 发送测试邮件
+    csrf = _csrf(server_client, f"/projects/{world['alpha']}")
+    server_client.post(
+        f"/projects/{world['alpha']}/smtp/test",
+        data={"csrf_token": csrf},
+        follow_redirects=False,
+    )
+    assert captured_timeout.get("timeout") == 30
+
+
+# ---------- AC18: password_state == "unset" ----------
+
+
+def test_password_state_unset(server_client, world):
+    """AC18：从未设过密码 + 本次留空 → password_state == "unset"，页面显示「未设置」。"""
+    _login_as(server_client, "alice", PASSWORD)
+    # 首次保存不带密码（匿名 SMTP 场景）
+    csrf = _csrf(server_client, f"/projects/{world['alpha']}")
+    server_client.post(
+        f"/projects/{world['alpha']}/smtp",
+        data=_smtp_form_data(csrf_token=csrf, password="", host="smtp.test.com", user="test@test.com"),
+        follow_redirects=False,
+    )
+    # 审计 password_state == "unset"
+    conn = db.connect(paths.db_file())
+    audit_rows = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT * FROM audit_log WHERE action='set_smtp_config' ORDER BY id DESC LIMIT 1"
+        ).fetchall()
+    ]
+    conn.close()
+    detail = json.loads(audit_rows[0]["detail_json"])
+    assert detail["password_state"] == "unset"
+    # 页面显示「未设置」：收紧断言，检查具体的 span 元素
+    response = server_client.get(f"/projects/{world['alpha']}")
+    assert response.status_code == 200
+    # 密码三态：未设置（检查具体的 HTML 元素）
+    assert '<span class="muted">未设置</span>' in response.text
