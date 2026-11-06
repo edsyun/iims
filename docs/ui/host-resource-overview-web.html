@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>主机资源监控一览表 · Web 版设计稿 · IIMS</title>
+<!--
+  设计稿：Web 主机监控页（project_monitoring.html）新增「主机资源监控一览表」区块。
+  · 视觉语言 100% 复用 iims_server/web/static/app.css（深蓝表头 / 白卡片 / 青橙红语义色）；
+  · 样式为本文件内联副本，只为「浏览器直接打开」自包含，实现时一律引用 app.css 的同名类；
+  · 无脚本、无外部资源。
+-->
+<style>
+/* ===== 以下为 app.css 的裁剪副本（变量与用到的组件），实现时不要复制，直接引用 app.css ===== */
+:root {
+  --navy: #1F497D; --navy-d: #163760; --navy-l: #2E75B6;
+  --green: #4E9A51; --orange: #E08E31; --cyan: #0F9B9B; --red: #C0504D; --purple: #7B68A6;
+  --bg: #eef2f7; --panel: #ffffff; --panel-2: #f6f9fd;
+  --text: #1a2434; --text-soft: #374151; --muted: #5a6a80; --muted-2: #8a99ad;
+  --line: #e2e8f0; --line-soft: #eef1f6;
+  --brand-soft: #eaf2fb; --brand-soft-2: #d3e4f6;
+  --ok: #2f7a33; --ok-soft: #eaf7ea; --ok-line: #cfe9d0;
+  --warn: #a8701a; --warn-soft: #fef4e3; --warn-line: #f7e2bf;
+  --fail: #b23b38; --fail-soft: #fdecea; --fail-line: #f6d3d1;
+  --radius-sm: 4px; --radius: 6px; --radius-lg: 10px;
+  --shadow-1: 0 1px 3px rgba(31,73,125,.06), 0 4px 16px rgba(31,73,125,.07);
+  --shadow-2: 0 4px 12px rgba(31,73,125,.12), 0 12px 32px rgba(31,73,125,.10);
+  --topbar-grad: linear-gradient(175deg, #20487a 0%, #1a3c66 55%, #132d4f 100%);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font-family: "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", -apple-system, "Noto Sans CJK SC", "Segoe UI", sans-serif;
+  font-size: 14px; line-height: 1.65; -webkit-font-smoothing: antialiased;
+}
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-thumb { background: #c3cede; border-radius: 5px; }
+::-webkit-scrollbar-thumb:hover { background: #a8b6cb; }
+::-webkit-scrollbar-track { background: transparent; }
+a { color: var(--navy-l); }
+a:hover { color: var(--navy-d); text-decoration: underline; }
+.topbar {
+  display: flex; align-items: center; gap: 18px; padding: 12px 24px;
+  background: var(--topbar-grad); border-bottom: 1px solid rgba(255,255,255,.10);
+  box-shadow: 0 1px 3px rgba(31,73,125,.10);
+  position: sticky; top: 0; z-index: 50; color: #dcebfa;
+}
+.brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; color: #fff; text-decoration: none; }
+.brand-mark {
+  display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px;
+  border-radius: 8px; background: #fff; color: var(--navy-d);
+  font-weight: 800; font-size: 13px; letter-spacing: -.5px; box-shadow: 0 2px 8px rgba(0,0,0,.18);
+}
+.nav { display: flex; gap: 4px; flex: 1; align-items: center; flex-wrap: wrap; }
+.nav a { color: #c8dcf2; text-decoration: none; padding: 6px 12px; border-radius: 7px; font-weight: 500; font-size: 13.5px; }
+.nav a:hover { background: rgba(255,255,255,.10); color: #fff; text-decoration: none; }
+.nav a.active { background: linear-gradient(90deg, #2E75B6, #3f88c9); color: #fff; font-weight: 600; box-shadow: 0 2px 8px rgba(0,0,0,.18); }
+.whoami { display: flex; align-items: center; gap: 12px; color: #c8dcf2; font-size: 13px; }
+.who { font-weight: 600; color: #fff; }
+.container { max-width: 1200px; margin: 24px auto; padding: 0 24px; }
+h1 { font-size: 22px; font-weight: 700; margin: 0 0 16px; letter-spacing: .2px; display: flex; align-items: center; gap: 10px; }
+h1::before { content: ""; width: 4px; height: 20px; background: var(--navy-l); border-radius: 2px; display: inline-block; }
+h2 { font-size: 15px; font-weight: 700; margin: 0 0 10px; color: var(--navy); display: flex; align-items: center; gap: 8px; letter-spacing: .2px; }
+.page-context {
+  color: var(--muted); font-size: 13px; margin: -10px 0 18px; padding: 8px 14px;
+  background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--navy-l);
+  border-radius: 0 8px 8px 0;
+}
+.page-context .sep { color: var(--line); padding: 0 6px; }
+.card {
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg);
+  padding: 16px 20px; margin-bottom: 16px; box-shadow: var(--shadow-1);
+}
+.card.highlight { border-color: var(--brand-soft-2); background: linear-gradient(180deg,#fff 0%,#fbfcff 100%); position: relative; }
+.card.highlight::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--navy-l); border-radius: var(--radius-lg) 0 0 var(--radius-lg); }
+.card-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: -2px 0 12px; padding-bottom: 10px; border-bottom: 1px solid var(--line-soft); }
+.card-header h2 { margin: 0; }
+.card-header .card-meta { color: var(--muted); font-size: 13px; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 14px; list-style: none; padding: 0; margin: 0; }
+.stats li { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; position: relative; overflow: hidden; }
+.stats li::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--navy-l); }
+.stats li:nth-child(2)::before { background: var(--green); }
+.stats li:nth-child(3)::before { background: var(--orange); }
+.stats .num { font-size: 24px; font-weight: 700; color: var(--navy); font-variant-numeric: tabular-nums; line-height: 1.15; }
+.stats .label { color: var(--muted); font-size: 12px; }
+.table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; background: var(--panel); }
+.table th, .table td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line-soft); vertical-align: middle; }
+.table th { background: var(--navy); color: #fff; font-weight: 600; font-size: 12.5px; letter-spacing: .2px; border-bottom: 1px solid var(--navy-d); position: sticky; top: 0; }
+.table tbody tr:nth-child(even) { background: #f8fafd; }
+.table tbody tr:hover { background: #eef5fc; }
+.table tbody tr:last-child td { border-bottom: 0; }
+.table.compact th, .table.compact td { padding: 7px 10px; font-size: 13px; }
+.tbl-wrap { overflow: auto; max-height: 660px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.muted { color: var(--muted); }
+.status-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 11px; border-radius: 999px;
+  font-size: 12.5px; font-weight: 600; background: #eef1f6; color: var(--text-soft); border: 1px solid #dde3ec;
+}
+.status-pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.status-pill.status-warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-line); }
+.status-pill.status-warn::before { background: var(--warn); }
+.footer { max-width: 1200px; margin: 24px auto; padding: 0 24px; color: var(--muted); font-size: 12px; display: flex; gap: 12px; }
+
+/* ===================================================================
+   新增：主机资源监控一览表（.ho-* 命名空间，12 列宽表）
+   上色 class（两版同名，配色各随本端色板）：
+     .cell-bad   告警  → 红底 + 红字（本端 --fail-soft / --fail）
+     .cell-watch 警戒  → 琥珀底 + 琥珀字（--warn-soft / --warn）
+     .cell-na    未采集 → 灰字（--muted-2）
+     .cell-none  无    → 灰字（--muted-2）
+   默认（ok）= 常规正文色，不加 class。
+   =================================================================== */
+.ho-table { min-width: 1378px; table-layout: fixed; }
+.ho-table col.c-type   { width: 96px; }
+.ho-table col.c-ip     { width: 124px; }
+.ho-table col.c-env    { width: 100px; }
+.ho-table col.c-sys    { width: 124px; }
+.ho-table col.c-apps   { width: 180px; }
+.ho-table col.c-cpu    { width: 72px; }
+.ho-table col.c-ram    { width: 84px; }
+.ho-table col.c-disk   { width: 84px; }
+.ho-table col.c-load   { width: 140px; }
+.ho-table col.c-mem    { width: 92px; }
+.ho-table col.c-duse   { width: 92px; }
+.ho-table col.c-parts  { width: 190px; }
+
+.ho-table th { vertical-align: bottom; white-space: normal; }
+.ho-table th .th-sub { display: block; font-weight: 400; font-size: 11px; letter-spacing: 0; color: rgba(255,255,255,.72); margin-top: 1px; }
+.ho-table td { vertical-align: top; }
+.ho-table .num, .ho-table th.num { text-align: right; }
+.ho-table .ctr, .ho-table th.ctr { text-align: center; }
+
+/* 首两列（类型 / IP）在横向滚动时固定，避免滚到右侧后认不出是哪台机器 */
+.ho-table th:first-child, .ho-table td:first-child { position: sticky; left: 0; }
+.ho-table th:nth-child(2), .ho-table td:nth-child(2) {
+  position: sticky; left: 96px;
+  box-shadow: 1px 0 0 var(--line-soft), 6px 0 8px -6px rgba(31,73,125,.28);
+}
+.ho-table thead th { z-index: 3; }
+.ho-table thead th:first-child, .ho-table thead th:nth-child(2) { z-index: 4; }
+.ho-table tbody td:first-child, .ho-table tbody td:nth-child(2) { z-index: 2; background: inherit; }
+
+.ho-ip a { font-weight: 600; text-decoration: none; }
+.ho-ip a:hover { text-decoration: underline; }
+.ho-env { color: var(--text-soft); }
+.ho-apps { margin: 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.55; color: var(--text-soft); }
+.ho-apps li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ho-more { display: block; margin-top: 2px; color: var(--muted-2); font-size: 11.5px; }
+.ho-part { font-size: 12px; line-height: 1.6; }
+.ho-part span { display: block; }
+.ho-load { font-size: 12.5px; white-space: nowrap; }
+
+/* 三档上色：soft 底色 + 深色文字；hover 时再深一档，保证告警格不被行 hover 冲掉 */
+.ho-table tbody td.cell-bad { background: var(--fail-soft); color: var(--fail); font-weight: 700; }
+.ho-table tbody td.cell-watch { background: var(--warn-soft); color: var(--warn); font-weight: 700; }
+.ho-table tbody td.cell-na { color: var(--muted-2); font-weight: 400; }
+.ho-table tbody td.cell-none { color: var(--muted-2); font-weight: 400; }
+.ho-table tbody tr:hover td.cell-bad { background: #fbdcd9; }
+.ho-table tbody tr:hover td.cell-watch { background: #fdedd2; }
+
+/* 图例 + 滚动提示 */
+.ho-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; margin: 0 0 10px; font-size: 12px; color: var(--muted); }
+.ho-legend .lg { display: inline-flex; align-items: center; gap: 6px; }
+.ho-legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.ho-legend .lg-bad { background: var(--fail-soft); border: 1px solid var(--fail-line); }
+.ho-legend .lg-watch { background: var(--warn-soft); border: 1px solid var(--warn-line); }
+.ho-legend .lg-na { background: #eef1f6; border: 1px solid #dde3ec; }
+.ho-legend .ho-hint { margin-left: auto; color: var(--muted-2); }
+
+/* 表底口径脚注 */
+.ho-foot { margin: 10px 0 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.8; color: var(--muted); border-top: 1px dashed var(--line); padding-top: 9px; }
+.ho-foot li { position: relative; padding-left: 12px; }
+.ho-foot li::before { content: "·"; position: absolute; left: 2px; color: var(--muted-2); }
+.ho-foot b { color: var(--text-soft); font-weight: 600; }
+
+/* 空态：表头保留，正文一行说明 */
+.ho-empty-cell { text-align: center; color: var(--muted); padding: 22px 12px; }
+
+@media (max-width: 720px) {
+  .topbar { padding: 10px 14px; gap: 10px; flex-wrap: wrap; }
+  .nav { order: 3; width: 100%; }
+  .container { padding: 0 14px; margin: 16px auto; }
+  .card { padding: 14px 16px; }
+  h1 { font-size: 19px; }
+  .ho-legend .ho-hint { display: none; }
+}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <a class="brand" href="#"><span class="brand-mark" aria-hidden="true">IIMS</span><span>智能巡检系统</span></a>
+  <nav class="nav" aria-label="主导航">
+    <a href="#">我的项目</a>
+    <a href="#">项目</a>
+    <a href="#">用户</a>
+    <a href="#">项目授权</a>
+    <a href="#">审计</a>
+    <a href="#">关于</a>
+  </nav>
+  <div class="whoami"><span class="who">zhangxc</span><a href="#">个人设置</a><a href="#">退出</a></div>
+</header>
+
+<main class="container">
+  <h1>主机巡检</h1>
+  <p class="page-context">
+    <a href="#">项目</a><span class="sep">/</span>
+    <a href="#">psp-iims</a><span class="sep">/</span>
+    <span>主机巡检</span>
+  </p>
+
+  <!-- 上下文示意：本区块插在「概览」之后、「主机列表」之前 -->
+  <section class="card highlight">
+    <div class="card-header">
+      <h2>概览</h2>
+      <span class="status-pill status-warn">2 台告警</span>
+    </div>
+    <ul class="stats">
+      <li><span class="num">5</span><span class="label">台主机</span></li>
+      <li><span class="num">2</span><span class="label">台告警</span></li>
+      <li><span class="num">—</span><span class="label">上次采集：2026-11-06 17:00</span></li>
+    </ul>
+  </section>
+
+  <!-- ===================== 新增区块 ===================== -->
+  <section class="card" id="host-resource-overview">
+    <div class="card-header">
+      <h2>主机资源监控一览表</h2>
+      <span class="card-meta">最近采集时间：<span class="mono">2026-11-06 17:00</span> · 5 台已启用</span>
+    </div>
+
+    <div class="ho-legend">
+      <span class="lg"><i class="lg-bad"></i>告警</span>
+      <span class="lg"><i class="lg-watch"></i>警戒</span>
+      <span class="lg"><i class="lg-na"></i>未采集 / 无</span>
+      <span class="ho-hint">← 表格可左右滚动，查看全部 12 列 →</span>
+    </div>
+
+    <div class="tbl-wrap">
+      <table class="table compact ho-table" aria-label="主机资源监控一览表">
+        <colgroup>
+          <col class="c-type"><col class="c-ip"><col class="c-env"><col class="c-sys">
+          <col class="c-apps"><col class="c-cpu"><col class="c-ram"><col class="c-disk">
+          <col class="c-load"><col class="c-mem"><col class="c-duse"><col class="c-parts">
+        </colgroup>
+        <thead>
+          <tr>
+            <th scope="col" data-col="type">类型</th>
+            <th scope="col" data-col="ip">IP</th>
+            <th scope="col" data-col="environment">环境</th>
+            <th scope="col" data-col="system_type">系统</th>
+            <th scope="col" data-col="deployed_apps">部署应用</th>
+            <th scope="col" class="num" data-col="cpu_cores">CPU(核)</th>
+            <th scope="col" class="num" data-col="memory_capacity_gb">RAM(GB)</th>
+            <th scope="col" class="num" data-col="disk_capacity_gb">DISK(GB)<span class="th-sub">根分区</span></th>
+            <th scope="col" class="ctr" data-col="cpu_loadavg">CPU 负载<span class="th-sub">1/5/15 分钟</span></th>
+            <th scope="col" class="num" data-col="memory_usage">内存使用率</th>
+            <th scope="col" class="num" data-col="disk_usage">磁盘使用率</th>
+            <th scope="col" data-col="over_80_partitions">使用率 &gt; 80% 的分区<span class="th-sub">采集线 80%</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <!-- ① 警戒档：内存 76%（70%~80%），磁盘 57% 正常，无超标分区；用户样例机 -->
+          <tr data-host-ip="10.190.2.83">
+            <td>数据库服务器</td>
+            <td class="ho-ip mono"><a href="/projects/psp-iims/monitoring/hosts/10.190.2.83" title="查看 10.190.2.83 的主机详情">10.190.2.83</a></td>
+            <td class="ho-env">三亚机房</td>
+            <td>Ubuntu 18.04.6 LTS</td>
+            <td>
+              <ul class="ho-apps">
+                <li>mysql.service</li>
+                <li>mysqld_exporter.service</li>
+                <li>node_exporter.service</li>
+              </ul>
+            </td>
+            <td class="num">24</td>
+            <td class="num">62</td>
+            <td class="num">2048</td>
+            <td class="ctr mono ho-load">0.64/0.97/0.96</td>
+            <td class="num cell-watch" title="内存使用率 76% · 警戒档（≥70% 且 &lt;80%）">76%</td>
+            <td class="num">57%</td>
+            <td class="cell-none"><span class="ho-part">无</span></td>
+          </tr>
+
+          <!-- ② 告警：内存 81% ≥80%；根分区 86% ≥85%（本机 2048GB &gt; 1TB）；分区清单两条 -->
+          <tr data-host-ip="10.190.2.84">
+            <td>数据库服务器</td>
+            <td class="ho-ip mono"><a href="/projects/psp-iims/monitoring/hosts/10.190.2.84" title="查看 10.190.2.84 的主机详情">10.190.2.84</a></td>
+            <td class="ho-env">三亚机房</td>
+            <td>Ubuntu 18.04.6 LTS</td>
+            <td><ul class="ho-apps"><li>mysql.service</li></ul></td>
+            <td class="num">24</td>
+            <td class="num">47</td>
+            <td class="num">2048</td>
+            <td class="ctr mono ho-load">0.78/0.87/0.87</td>
+            <td class="num cell-bad" title="内存使用率 81% · 告警（≥80%）">81%</td>
+            <td class="num cell-bad" title="根分区使用率 86% · 告警（本机 2048GB &gt; 1TB，告警线 85%）">86%</td>
+            <td class="cell-bad" title="分区使用率已达本机告警线：/ 86%、/data 88%">
+              <span class="ho-part"><span>/ 86%</span><span>/data 88%</span></span>
+            </td>
+          </tr>
+
+          <!-- ③ 小容量对照：500GB ≤ 1TB，磁盘告警线是 80%（不是 85%） -->
+          <tr data-host-ip="10.190.2.91">
+            <td>Redis 服务器</td>
+            <td class="ho-ip mono"><a href="/projects/psp-iims/monitoring/hosts/10.190.2.91" title="查看 10.190.2.91 的主机详情">10.190.2.91</a></td>
+            <td class="ho-env">北京亦庄</td>
+            <td>CentOS 7.9.2009</td>
+            <td>
+              <ul class="ho-apps">
+                <li>redis.service</li>
+                <li>redis-sentinel.service</li>
+              </ul>
+            </td>
+            <td class="num">8</td>
+            <td class="num">16</td>
+            <td class="num">500</td>
+            <td class="ctr mono ho-load">0.12/0.20/0.18</td>
+            <td class="num cell-bad" title="内存使用率 92% · 告警（≥80%）">92%</td>
+            <td class="num cell-bad" title="根分区使用率 88% · 告警（本机 500GB ≤ 1TB，告警线 80%）">88%</td>
+            <td class="cell-bad" title="分区使用率已达本机告警线：/data 91%">
+              <span class="ho-part"><span>/data 91%</span></span>
+            </td>
+          </tr>
+
+          <!-- ④ 正常 + 部分缺值：负载三档全缺 →「未采集」；磁盘 71% 落警戒档；应用清单折叠 -->
+          <tr data-host-ip="10.190.2.107">
+            <td>应用服务器</td>
+            <td class="ho-ip mono"><a href="/projects/psp-iims/monitoring/hosts/10.190.2.107" title="查看 10.190.2.107 的主机详情">10.190.2.107</a></td>
+            <td class="ho-env">北京亦庄</td>
+            <td>Ubuntu 22.04.3 LTS</td>
+            <td title="java.service&#10;nginx.service&#10;iims-agent.service&#10;telegraf.service&#10;docker.service&#10;sshd.service&#10;chronyd.service&#10;crond.service&#10;rsyslog.service&#10;postfix.service">
+              <ul class="ho-apps">
+                <li>java.service</li>
+                <li>nginx.service</li>
+                <li>iims-agent.service</li>
+                <li>telegraf.service</li>
+              </ul>
+              <span class="ho-more">等 10 项</span>
+            </td>
+            <td class="num">16</td>
+            <td class="num">32</td>
+            <td class="num">100</td>
+            <td class="ctr mono cell-na" title="本轮未采到负载（任一档缺失即视为未采集，不用 0 补齐）">未采集</td>
+            <td class="num">63%</td>
+            <td class="num cell-watch" title="根分区使用率 71% · 警戒档（≥70% 且 &lt;80%）">71%</td>
+            <td class="cell-none"><span class="ho-part">无</span></td>
+          </tr>
+
+          <!-- ⑤ 从未采集：资产字段有值，指标列整行「未采集」；分区列是「未采集」而不是「无」 -->
+          <tr data-host-ip="10.190.3.12">
+            <td>未知</td>
+            <td class="ho-ip mono"><a href="/projects/psp-iims/monitoring/hosts/10.190.3.12" title="查看 10.190.3.12 的主机详情">10.190.3.12</a></td>
+            <td class="ho-env">未知</td>
+            <td class="cell-na">未采集</td>
+            <td class="cell-na">未采集</td>
+            <td class="num cell-na">未采集</td>
+            <td class="num cell-na">未采集</td>
+            <td class="num cell-na">未采集</td>
+            <td class="ctr cell-na">未采集</td>
+            <td class="num cell-na">未采集</td>
+            <td class="num cell-na">未采集</td>
+            <td class="cell-na">未采集</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <ul class="ho-foot">
+      <li><b>DISK(GB)</b> 为根分区容量（<span class="mono">disk_capacity_tb × 1024</span>），不是整机磁盘总和。</li>
+      <li><b>使用率 &gt; 80% 的分区</b>是采集层固定 80% 线挑出的清单；结论层对根分区 &gt;1TB 的主机按 <b>85%</b> 判告警，两者不是同一层口径。</li>
+      <li><b>CPU 负载</b>为 1/5/15 分钟平均负载（<span class="mono">/proc/loadavg</span>），两位小数拼接；任一档缺失显示「未采集」。</li>
+      <li>内存 / 磁盘使用率的红黄档与 <span class="mono">host_thresholds.host_verdict()</span> 定级一致：内存 80% 告警，磁盘按本机容量 80% / 85%，70% 起警戒。</li>
+    </ul>
+  </section>
+
+  <!-- 空态示意（不是第二个真实卡片）：0 台已启用主机时表头保留、正文一行说明 -->
+  <section class="card muted">
+    <div class="card-header">
+      <h2>空态示意</h2>
+      <span class="card-meta">当前项目无已启用主机</span>
+    </div>
+    <div class="tbl-wrap">
+      <table class="table compact ho-table" aria-label="主机资源监控一览表（空态）">
+        <colgroup>
+          <col class="c-type"><col class="c-ip"><col class="c-env"><col class="c-sys">
+          <col class="c-apps"><col class="c-cpu"><col class="c-ram"><col class="c-disk">
+          <col class="c-load"><col class="c-mem"><col class="c-duse"><col class="c-parts">
+        </colgroup>
+        <thead>
+          <tr>
+            <th scope="col">类型</th><th scope="col">IP</th><th scope="col">环境</th><th scope="col">系统</th>
+            <th scope="col">部署应用</th><th scope="col" class="num">CPU(核)</th><th scope="col" class="num">RAM(GB)</th>
+            <th scope="col" class="num">DISK(GB)<span class="th-sub">根分区</span></th>
+            <th scope="col" class="ctr">CPU 负载<span class="th-sub">1/5/15 分钟</span></th>
+            <th scope="col" class="num">内存使用率</th><th scope="col" class="num">磁盘使用率</th>
+            <th scope="col">使用率 &gt; 80% 的分区<span class="th-sub">采集线 80%</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td class="ho-empty-cell" colspan="12">当前项目无已启用主机 · 在下方主机列表启用主机并完成一次采集后，这里会显示资源一览</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<footer class="footer"><span>IIMS v1.1.3</span><span>·</span><span>智能巡检系统</span></footer>
+</body>
+</html>

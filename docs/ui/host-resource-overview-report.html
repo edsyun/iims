@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>设计稿 · 主机资源监控一览表（HTML 巡检报告版）</title>
+<!--
+  设计稿：HTML 巡检报告里的「主机资源监控一览表」。
+  - 目标落地位置：iims/core/report.py 的 _host_section()，位于「主机巡检」<details> 面板内、
+    类型汇总表与主机卡片之前（区块自带 id="host-resource-overview"）。
+  - 纯静态：本文件不含任何 <script>，也不引外部资源（报告要能离线打开；
+    Web 端内容路由的 iframe 沙箱不带 allow-scripts）。
+  - 配色取自 report.py 的 _HTML_STYLE（暖米色 + 深墨 + 金棕），
+    上色 class 与 Web 版同名：.cell-bad / .cell-watch / .cell-na / .cell-none。
+-->
+<style>
+/* ===== 报告既有骨架（摘自 iims/core/report.py 的 _HTML_STYLE，设计稿内联一份） ===== */
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: 40px 18px 64px; background: #f5f3ee; color: #1c2530;
+  font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-size: 14px; line-height: 1.6; -webkit-font-smoothing: antialiased;
+}
+main {
+  max-width: 1040px; margin: 0 auto; background: #ffffff;
+  border: 1px solid #e4dfd4; border-radius: 10px; overflow: hidden;
+  box-shadow: 0 22px 48px -26px rgba(27,36,48,.45);
+}
+.masthead { background: #16202c; color: #f4f1e9; border-bottom: 3px solid #b8963e; padding: 26px 40px 24px; }
+.eyebrow { color: #b8963e; font-size: 11px; letter-spacing: 2.6px; text-transform: uppercase; margin-bottom: 9px; }
+.masthead h1 { margin: 0; color: #ffffff; font-size: 26px; font-weight: 700; letter-spacing: 1px; }
+.mast-meta { margin-top: 9px; color: #9fb0c0; font-size: 13px; font-family: "SF Mono", Menlo, Consolas, monospace; }
+.body { padding: 26px 40px 40px; }
+.meta { width: 100%; border-collapse: collapse; margin: 0 0 4px; }
+.meta td { padding: 8px 0; border-bottom: 1px dashed #e7e1d6; vertical-align: top; }
+.meta td.k { width: 110px; color: #8b939c; font-size: 13px; }
+.meta td.v { color: #1c2530; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 13px; }
+h2 { margin: 36px 0 14px; padding-left: 13px; border-left: 4px solid #1b2430; font-size: 18px; font-weight: 700; letter-spacing: 1px; color: #1c2530; }
+.sys-title { margin: 24px 0 10px; padding-left: 11px; border-left: 3px solid #c2a15a; font-size: 16px; font-weight: 700; letter-spacing: .5px; color: #1b2430; }
+.sys-title .sys-stats { margin-left: 10px; font-size: 12px; font-weight: 600; color: #8b939c; letter-spacing: .5px; }
+.grid { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.grid th {
+  background: #f7f3ea; color: #46505b; font-weight: 600; font-size: 12.5px; letter-spacing: .5px;
+  text-align: left; padding: 10px 12px; border-bottom: 2px solid #1b2430; white-space: nowrap;
+}
+.grid td { padding: 10px 12px; border-bottom: 1px solid #ece7dd; vertical-align: top; color: #26303b; }
+.grid tbody tr:nth-child(even) td { background: #fbf9f5; }
+.grid tbody tr.row-fail td { background: #fcf1f0; }
+.grid tbody tr.row-warn td { background: #fdf7e8; }
+.row-ok td:first-child { border-left: 4px solid #1f7a4d; }
+.row-fail td:first-child { border-left: 4px solid #b4232a; }
+.row-warn td:first-child { border-left: 4px solid #a8761b; }
+.grid tbody tr.row-total td { background: #f2efe7; font-weight: 700; color: #1b2430; border-top: 2px solid #1b2430; }
+.host-cards { margin: 0 0 6px; }
+.host-card {
+  border: 1px solid #e4dfd4; border-left: 4px solid #cfc8b8; border-radius: 10px;
+  background: #fdfcf9; padding: 12px 16px 8px; margin: 0 0 12px;
+}
+.host-card.host-warn { border-left-color: #a8761b; background: #fdfaf2; }
+.host-head { padding-bottom: 8px; margin-bottom: 6px; border-bottom: 1px solid #ece7dd; }
+.host-ip { margin-right: 12px; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 15px; font-weight: 700; color: #1b2430; }
+.host-env { margin-right: 10px; font-size: 12.5px; color: #8b939c; }
+.host-metrics { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.host-metrics th { width: 14%; padding: 5px 8px 5px 0; border: 0; text-align: left; vertical-align: top; font-size: 12.5px; font-weight: 600; letter-spacing: .5px; color: #8b939c; white-space: nowrap; }
+.host-metrics td { width: 36%; padding: 5px 14px 5px 0; border: 0; vertical-align: top; font-size: 13px; color: #26303b; word-break: break-word; }
+.host-metrics tr.hm-wide td { width: 86%; }
+.host-metrics tr.hm-wide th { white-space: normal; }
+.host-metrics .hm-empty { color: #b9c0c8; }
+.section-empty { margin: 10px 0; padding: 14px 18px; background: #f4f8f4; border: 1px dashed #cfe3d5; border-radius: 6px; color: #4b7d5f; }
+.footer { margin-top: 38px; padding-top: 16px; border-top: 1px solid #ece7dd; color: #9aa2ab; font-size: 12px; text-align: center; letter-spacing: .5px; }
+.panel-summary {
+  cursor: pointer; padding: 10px 14px; margin: 24px 8px 8px;
+  font-size: 15px; font-weight: 700; letter-spacing: .5px; color: #1b2430;
+  background: #faf8f3; border: 1px solid #e4dfd4; border-radius: 8px; list-style: none;
+}
+.panel-summary::-webkit-details-marker { display: none; }
+details[open] > .panel-summary { background: #f0f8f3; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
+
+/* ===== 新增：主机资源监控一览表（.ho-* 命名空间，与既有 .grid 不互相污染） ===== */
+.ho-block { margin: 6px 8px 22px; }
+.ho-title {
+  margin: 18px 0 4px; padding-left: 11px; border-left: 3px solid #c2a15a;
+  font-size: 16px; font-weight: 700; letter-spacing: .5px; color: #1b2430;
+}
+/* 锚点标：报告里区块自带 id，页内可直达；纯文字标，不依赖脚本 */
+.ho-title .ho-permalink {
+  margin-left: 8px; font-size: 12px; font-weight: 400; color: #b8963e;
+  text-decoration: none; letter-spacing: 0;
+}
+.ho-title .ho-meta { margin-left: 10px; font-size: 12px; font-weight: 600; color: #8b939c; letter-spacing: .5px; }
+.ho-hint { margin: 0 0 8px; color: #9aa2ab; font-size: 12px; letter-spacing: .5px; }
+
+/* 横向滚动容器：报告正文只有 960px，12 列合计 1378px，必须就地横滚而不是被 main 裁掉 */
+.ho-scroll {
+  overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch;
+  border: 1px solid #e4dfd4; border-radius: 8px; background: #ffffff;
+  scrollbar-width: thin;
+}
+.ho-scroll:focus-visible { outline: 2px solid #b8963e; outline-offset: 1px; }
+
+.ho-table {
+  width: 1378px; min-width: 1378px; table-layout: fixed;
+  border-collapse: collapse; font-size: 13px;
+}
+.ho-table thead th {
+  position: static;
+  background: #f7f3ea; color: #46505b;
+  font-weight: 600; font-size: 12.5px; letter-spacing: .5px;
+  text-align: left; vertical-align: bottom;
+  padding: 10px 10px; border-bottom: 2px solid #1b2430; white-space: nowrap;
+}
+/* 表头第二行小字：DISK(GB) 根分区 / CPU 负载 1-5-15 / 分区 采集线 */
+.ho-table thead th .ho-th-sub {
+  display: block; margin-top: 2px;
+  font-size: 11px; font-weight: 400; color: #8b939c; letter-spacing: 0;
+}
+.ho-table tbody td {
+  padding: 9px 10px; border-bottom: 1px solid #ece7dd;
+  vertical-align: top; color: #26303b; line-height: 1.5;
+}
+.ho-table tbody tr:nth-child(even) td { background: #fbf9f5; }
+
+/* 数值列右对齐、等宽；纯 IP / 数字读起来不需要换行 */
+.ho-table .num { text-align: right; }
+.ho-table .ctr { text-align: center; }
+.ho-table td.num, .ho-table td.ctr { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; }
+.ho-ip { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; font-weight: 700; color: #1b2430; }
+/* 多行清单：部署应用 / >80% 分区。行高随内容自然增长，不截断。 */
+.ho-list { font-size: 12px; line-height: 1.45; word-break: break-word; }
+.ho-list .more { color: #8b939c; }
+.ho-part { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12px; line-height: 1.45; white-space: nowrap; }
+.ho-part .pct { font-weight: 700; }
+
+/* 上色：与页面上同一套定级（iims/core/host_thresholds.py），只是报告用暖色底 */
+.ho-table tbody td.cell-bad { background: #fcf1f0; color: #b4232a; font-weight: 700; }
+.ho-table tbody td.cell-watch { background: #fdf7e8; color: #8a6314; font-weight: 700; }
+.ho-table tbody td.cell-na { color: #b9c0c8; font-weight: 400; }
+.ho-table tbody td.cell-none { color: #8b939c; font-weight: 400; }
+/* 行内导航线：与 .grid 的 row-fail/row-warn 左竖条同语言，方便一眼定位是哪一行 */
+.ho-table tbody tr.ho-row-bad td:first-child { border-left: 4px solid #b4232a; }
+.ho-table tbody tr.ho-row-watch td:first-child { border-left: 4px solid #a8761b; }
+
+/* 空态：保留表头结构，整行说明；不用假数据填空 */
+.ho-table td.ho-empty-cell {
+  padding: 22px 12px; text-align: center; color: #8b939c;
+  font-size: 13px; background: #fdfcf9;
+}
+
+/* 口径脚注：报告里必须写（口径差异要写进报告，不抹平） */
+.ho-foot {
+  margin: 10px 0 0; padding: 10px 12px 10px 30px;
+  border: 1px solid #ece7dd; border-left: 3px solid #c2a15a; border-radius: 6px;
+  background: #fcfaf6; color: #6b7480; font-size: 12px; line-height: 1.65;
+}
+.ho-foot li { margin: 2px 0; }
+.ho-foot b { color: #4b5560; }
+
+/* 窄屏：横滚容器仍可用，提示语隐藏（提示本身占高度） */
+@media (max-width: 720px) {
+  body { padding: 18px 0 40px; }
+  main { border-radius: 0; border-left: 0; border-right: 0; }
+  .masthead, .body { padding-left: 20px; padding-right: 20px; }
+  .ho-hint { display: none; }
+}
+
+/* 打印：横滚容器展开，宽表退化为紧凑自动布局（竖版会硬切列） */
+@media print {
+  @page { size: A4 landscape; margin: 10mm; }
+  body { background: #ffffff; padding: 0; }
+  main { max-width: none; border: 0; box-shadow: none; overflow: visible; }
+  h2 { break-after: avoid; }
+  details { display: block; }
+  details[open] > .panel-summary { background: transparent; }
+  .ho-hint { display: none; }
+  .ho-scroll { overflow: visible; border: 0; border-radius: 0; }
+  .ho-table { width: 100%; min-width: 0; table-layout: auto; font-size: 9.5px; }
+  .ho-table thead th { padding: 4px 5px; font-size: 9.5px; }
+  .ho-table tbody td { padding: 4px 5px; font-size: 9.5px; }
+  .ho-table thead th .ho-th-sub { font-size: 8.5px; }
+  .ho-table tbody { break-inside: auto; }
+  .ho-table tbody tr { break-inside: avoid; }
+  .ho-block { break-inside: auto; }
+}
+</style>
+</head>
+<body>
+<main>
+  <!-- 报头：报告既有结构 -->
+  <header class="masthead">
+    <div class="eyebrow">Inspection Report</div>
+    <h1>巡检报告</h1>
+    <div class="mast-meta">PSP · 三亚机房 · 2026-11-06 17:00</div>
+  </header>
+
+  <div class="body">
+    <table class="meta">
+      <tbody>
+        <tr><td class="k">项目</td><td class="v">psp-iims</td></tr>
+        <tr><td class="k">巡检开始</td><td class="v">2026-11-06 17:00:03</td></tr>
+        <tr><td class="k">耗时</td><td class="v">12.4s</td></tr>
+      </tbody>
+    </table>
+
+    <!-- 报告里各分区各自包在 <details> 中；此处只演示「主机巡检」这一块 -->
+    <details open>
+      <summary class="panel-summary">主机巡检 · 5 台 · 正常 3 · 异常 2 · 预警 0</summary>
+
+      <!-- ========== 新增区块：必须是主机卡片区之前的第一块内容 ==========
+           id 即锚点，报告内可 #host-resource-overview 直达；
+           本轮数据来自 executor.collect_hosts_for_report 的同一份 hosts，口径与下方卡片一致。 -->
+      <section class="ho-block" id="host-resource-overview">
+        <h3 class="ho-title">主机资源监控一览表
+          <a class="ho-permalink" href="#host-resource-overview" aria-label="主机资源监控一览表（锚点）">#</a>
+          <span class="ho-meta">本轮采集时间：2026-11-06 17:00 · 5 台已启用</span>
+        </h3>
+        <p class="ho-hint">← 表格可左右滚动，查看全部 12 列 →</p>
+
+        <div class="ho-scroll" role="region" aria-label="主机资源监控一览表（可左右滚动）" tabindex="0">
+          <table class="ho-table" aria-label="主机资源监控一览表">
+            <colgroup>
+              <col style="width:96px"><col style="width:124px"><col style="width:100px">
+              <col style="width:124px"><col style="width:180px"><col style="width:72px">
+              <col style="width:84px"><col style="width:84px"><col style="width:140px">
+              <col style="width:92px"><col style="width:92px"><col style="width:190px">
+            </colgroup>
+            <thead>
+              <tr>
+                <th scope="col" data-col="type">类型</th>
+                <th scope="col" data-col="ip">IP</th>
+                <th scope="col" data-col="environment">环境</th>
+                <th scope="col" data-col="system_type">系统</th>
+                <th scope="col" data-col="deployed_apps">部署应用</th>
+                <th scope="col" class="num" data-col="cpu_cores">CPU(核)</th>
+                <th scope="col" class="num" data-col="memory_capacity_gb">RAM(GB)</th>
+                <th scope="col" class="num" data-col="disk_capacity_gb">DISK(GB)<span class="ho-th-sub">根分区</span></th>
+                <th scope="col" class="ctr" data-col="cpu_loadavg">CPU 负载<span class="ho-th-sub">1/5/15 分钟</span></th>
+                <th scope="col" class="num" data-col="memory_usage">内存使用率</th>
+                <th scope="col" class="num" data-col="disk_usage">磁盘使用率</th>
+                <th scope="col" data-col="over_80_partitions">使用率 &gt; 80% 的分区<span class="ho-th-sub">采集线 80%</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              <!-- ① 正常：全部指标齐、无命中；warning 档内存 76%（70–80 之间）应为 watch，不是 bad -->
+              <tr class="ho-row-watch" data-host-ip="10.190.2.83">
+                <td>数据库服务器</td>
+                <td><span class="ho-ip">10.190.2.83</span></td>
+                <td>三亚机房</td>
+                <td>Ubuntu 18.04.6 LTS</td>
+                <td><div class="ho-list">mysql.service<br>mysqld_exporter.service<br>node_exporter.service</div></td>
+                <td class="num">24</td>
+                <td class="num">62</td>
+                <td class="num">2048</td>
+                <td class="ctr">0.64/0.97/0.96</td>
+                <td class="num cell-watch" title="内存 76%，落在警戒档 [70%, 80%)">76%</td>
+                <td class="num">57%</td>
+                <td class="cell-none">无</td>
+              </tr>
+
+              <!-- ② 告警：2048GB 根分区 > 1TB → 磁盘线 85%；mem 81% ≥ 80% 红，disk 86% ≥ 85% 红，分区 86/88 红 -->
+              <tr class="ho-row-bad" data-host-ip="10.190.2.84">
+                <td>数据库服务器</td>
+                <td><span class="ho-ip">10.190.2.84</span></td>
+                <td>三亚机房</td>
+                <td>Ubuntu 18.04.6 LTS</td>
+                <td><div class="ho-list">mysql.service</div></td>
+                <td class="num">24</td>
+                <td class="num">47</td>
+                <td class="num">2048</td>
+                <td class="ctr">0.78/0.87/0.87</td>
+                <td class="num cell-bad" title="内存 81% ≥ 80%（MEMORY_WARN_PERCENT）">81%</td>
+                <td class="num cell-bad" title="根分区 86% ≥ 85%（本机 >1TB 分档）">86%</td>
+                <td class="cell-bad">
+                  <div class="ho-part"><span>/</span> <span class="pct">86%</span></div>
+                  <div class="ho-part"><span>/data</span> <span class="pct">88%</span></div>
+                </td>
+              </tr>
+
+              <!-- ③ 告警：500GB ≤ 1TB → 磁盘线 80%；mem/disk/分区全红 -->
+              <tr class="ho-row-bad" data-host-ip="10.190.2.91">
+                <td>Redis 服务器</td>
+                <td><span class="ho-ip">10.190.2.91</span></td>
+                <td>北京亦庄</td>
+                <td>CentOS 7.9.2009</td>
+                <td><div class="ho-list">redis.service<br>redis-sentinel.service</div></td>
+                <td class="num">8</td>
+                <td class="num">16</td>
+                <td class="num">500</td>
+                <td class="ctr">0.12/0.20/0.18</td>
+                <td class="num cell-bad" title="内存 92% ≥ 80%">92%</td>
+                <td class="num cell-bad" title="根分区 88% ≥ 80%（500GB，未过 1TB）">88%</td>
+                <td class="cell-bad">
+                  <div class="ho-part"><span>/data</span> <span class="pct">91%</span></div>
+                </td>
+              </tr>
+
+              <!-- ④ 部分指标缺失：负载未采到（显示「未采集」而不是 0）；磁盘 71% 是 watch 不是 bad -->
+              <tr class="ho-row-watch" data-host-ip="10.190.2.107">
+                <td>应用服务器</td>
+                <td><span class="ho-ip">10.190.2.107</span></td>
+                <td>北京亦庄</td>
+                <td>Ubuntu 22.04.3 LTS</td>
+                <td>
+                  <div class="ho-list" title="gateway.service · auth.service · order.service · report.service · pay.service · notify.service · search.service · task.service · audit.service · scheduler.service · cache.service · mq-consumer.service · file.service · export.service">
+                    gateway.service<br>auth.service<br>order.service<br>report.service<br><span class="more">等 14 项</span>
+                  </div>
+                </td>
+                <td class="num">16</td>
+                <td class="num">32</td>
+                <td class="num">100</td>
+                <td class="ctr cell-na" title="本轮未采到 /proc/loadavg">未采集</td>
+                <td class="num">63%</td>
+                <td class="num cell-watch" title="根分区 71%，落在警戒档 [70%, 80%)">71%</td>
+                <td class="cell-none">无</td>
+              </tr>
+
+              <!-- ⑤ 整台未采集：所有指标列「未采集」，不代表"无"；手工字段缺失回落到「未知」 -->
+              <tr data-host-ip="10.190.3.12">
+                <td>未知</td>
+                <td><span class="ho-ip">10.190.3.12</span></td>
+                <td>未知</td>
+                <td class="cell-na">未采集</td>
+                <td class="cell-na">未采集</td>
+                <td class="num cell-na">未采集</td>
+                <td class="num cell-na">未采集</td>
+                <td class="num cell-na">未采集</td>
+                <td class="ctr cell-na">未采集</td>
+                <td class="num cell-na">未采集</td>
+                <td class="num cell-na">未采集</td>
+                <td class="cell-na">未采集</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- 报告版必须带脚注：口径差异写进报告，不靠人记得 -->
+        <ul class="ho-foot">
+          <li><b>DISK(GB)</b> 是<b>根分区</b>容量（`disk_capacity_tb × 1024`），不是整机全部磁盘之和。</li>
+          <li><b>使用率 &gt; 80% 的分区</b>是<b>采集层固定 80% 线</b>筛出的分区清单，与结论层的告警线<b>不同</b>：
+            根分区容量 &gt; 1TB 的主机，磁盘告警线是 <b>85%</b>，其余 80%；70% 起算警戒档。</li>
+          <li><b>CPU 负载</b>是 1 / 5 / 15 分钟平均负载（`/proc/loadavg`），缺失时显示「未采集」，不补 0。</li>
+          <li>三档配色与页面、主机卡片同源（`host_thresholds.host_verdict()`）：
+            红 = 告警（bad），琥珀 = 警戒（watch），灰 = 未采集 / 无。</li>
+        </ul>
+      </section>
+
+      <!-- 以下是既有内容，顺序不变：先类型汇总，再按类型分组的卡片 -->
+      <table class="grid summary">
+        <thead><tr><th>主机类型</th><th>台数</th><th>正常</th><th>异常</th><th>预警</th></tr></thead>
+        <tbody>
+          <tr class="row-fail"><td>数据库服务器</td><td>2</td><td>0</td><td>1</td><td>1</td></tr>
+          <tr class="row-fail"><td>Redis 服务器</td><td>1</td><td>0</td><td>1</td><td>0</td></tr>
+          <tr class="row-warn"><td>应用服务器</td><td>1</td><td>1</td><td>0</td><td>0</td></tr>
+          <tr class="row-ok"><td>未知</td><td>1</td><td>1</td><td>0</td><td>0</td></tr>
+          <tr class="row-total"><td>合计</td><td>5</td><td>3</td><td>2</td><td>0</td></tr>
+        </tbody>
+      </table>
+
+      <h3 class="sys-title">数据库服务器<span class="sys-stats">共 2 台 · 正常 0 · 异常 1 · 预警 1</span></h3>
+      <div class="host-cards">
+        <section class="host-card host-warn">
+          <div class="host-head">
+            <span class="host-ip">10.190.2.83</span>
+            <span class="host-env">三亚机房</span>
+            <span class="badge" style="background:#fbf0d3;color:#8a6314;">容量警戒</span>
+          </div>
+          <table class="host-metrics"><tbody>
+            <tr><th>内存使用率</th><td>76%</td><th>磁盘使用率</th><td>57%</td></tr>
+            <tr class="hm-wide"><th>部署应用</th><td>mysql.service / mysqld_exporter.service / node_exporter.service</td></tr>
+            <tr class="hm-wide"><th>&gt;80% 分区</th><td><span class="hm-empty">-</span></td></tr>
+          </tbody></table>
+        </section>
+      </div>
+    </details>
+
+    <!-- 空态示意：0 台已启用主机时，宽表保留表头 + 整行说明，结构不塌 -->
+    <details open>
+      <summary class="panel-summary">空态示意 · 0 台已启用主机</summary>
+      <section class="ho-block" id="host-resource-overview-empty">
+        <h3 class="ho-title">主机资源监控一览表<span class="ho-meta">本轮采集时间：— · 0 台已启用</span></h3>
+        <div class="ho-scroll" role="region" aria-label="主机资源监控一览表（空态）" tabindex="0">
+          <table class="ho-table" aria-label="主机资源监控一览表（空态）">
+            <colgroup>
+              <col style="width:96px"><col style="width:124px"><col style="width:100px">
+              <col style="width:124px"><col style="width:180px"><col style="width:72px">
+              <col style="width:84px"><col style="width:84px"><col style="width:140px">
+              <col style="width:92px"><col style="width:92px"><col style="width:190px">
+            </colgroup>
+            <thead>
+              <tr>
+                <th scope="col">类型</th><th scope="col">IP</th><th scope="col">环境</th>
+                <th scope="col">系统</th><th scope="col">部署应用</th><th scope="col" class="num">CPU(核)</th>
+                <th scope="col" class="num">RAM(GB)</th><th scope="col" class="num">DISK(GB)<span class="ho-th-sub">根分区</span></th>
+                <th scope="col" class="ctr">CPU 负载<span class="ho-th-sub">1/5/15 分钟</span></th>
+                <th scope="col" class="num">内存使用率</th><th scope="col" class="num">磁盘使用率</th>
+                <th scope="col">使用率 &gt; 80% 的分区<span class="ho-th-sub">采集线 80%</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td class="ho-empty-cell" colspan="12">当前项目无已启用主机 · 启用主机并完成一次采集后，这里会显示资源一览</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </details>
+
+    <footer class="footer">巡检报告 · psp-iims · 2026-11-06 17:00 · 正常 3 · 异常 2 · 预警 0 · IIMS v1.1.3</footer>
+  </div>
+</main>
+</body>
+</html>
