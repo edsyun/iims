@@ -1069,7 +1069,7 @@ td.password-state, td.password-cleared { color: var(--muted); }
   h1 { font-size: 19px; }
 }
 
-/* ============ 主机资源监控一览表（.ho-* 命名空间，9 列宽表） ============
+/* ============ 主机资源监控一览表（.ho-* 命名空间，7 列宽表） ============
  * 词汇与报告版（iims/core/report.py 主机分区）同名同义，色值各取本端色板：
  *   .cell-bad 告警 / .cell-watch 警戒 / .cell-na 未采集 / .cell-none 无
  *   （「未采集」与「无」是两个语义，绝不能混成一个 class）
