@@ -342,6 +342,10 @@ h3 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: var(--text-so
 
 /* 数据表"右侧操作列"固定宽度 */
 .table .col-actions { width: 1%; white-space: nowrap; }
+/* nowrap 写在 th 上不会继承到 td——列被挤窄时 td 里的行内链接被压成一字一行竖排
+   （主机列表实测行高被撑到 180px）。按"表头声明了 col-actions"给最后一列的 td 补齐；
+   不支持 :has() 的旧浏览器回退为现状（可换行），只影响这一列的排版。 */
+.table:has(thead th.col-actions) tbody td:last-child { white-space: nowrap; }
 
 /* 应用巡检列表的分组行（S2 Task 11）：只显示、不可操作（与桌面端分组行同底色）。 */
 .table tr.group-row { background: var(--navy-l); }
