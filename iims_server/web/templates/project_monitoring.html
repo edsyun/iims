@@ -44,11 +44,11 @@
   </div>
 </section>
 
-{# 主机资源监控一览表（12 列宽表）：数据与定级全部由路由装配好（host_overview 契约见
+{# 主机资源监控一览表（7 列宽表）：数据与定级全部由路由装配好（host_overview 契约见
    routes_monitoring_views._list_page）——模板零阈值、零格式化逻辑，避免第二套 80/70。
    上色 class 与报告版同名（.cell-bad/.cell-watch/.cell-na/.cell-none + 行级 .ho-row-*），
    定级唯一来源是 host_thresholds。`host_overview` 未传（路由未升级）时整块不渲染，
-   页面保持原状。测试钩子：th[data-col] / tr[data-host-ip] / .ho-empty-cell / aria-label。 #}
+   页面保持原状。测试钩子：th[data-col] / tr[data-ho-ip] / .ho-empty-cell / aria-label。 #}
 {% if host_overview %}
 <section class="card" id="host-resource-overview">
   <div class="card-header">
@@ -65,26 +65,21 @@
     <span class="lg"><i class="lg-bad"></i>告警</span>
     <span class="lg"><i class="lg-watch"></i>警戒</span>
     <span class="lg"><i class="lg-na"></i>未采集 / 无</span>
-    <span class="ho-hint">← 表格可左右滚动，查看全部 12 列 →</span>
+    <span class="ho-hint">← 表格可左右滚动，查看全部 7 列 →</span>
   </div>
 
   <div class="tbl-wrap">
     <table class="table compact ho-table" aria-label="主机资源监控一览表">
       <colgroup>
-        <col class="c-type"><col class="c-ip"><col class="c-env"><col class="c-sys">
-        <col class="c-apps"><col class="c-cpu"><col class="c-ram"><col class="c-disk">
-        <col class="c-load"><col class="c-mem"><col class="c-duse"><col class="c-parts">
+        <col class="c-ip"><col class="c-sys">
+        <col class="c-specs"><col class="c-load">
+        <col class="c-mem"><col class="c-duse"><col class="c-parts">
       </colgroup>
       <thead>
         <tr>
-          <th scope="col" data-col="type">类型</th>
           <th scope="col" data-col="ip">IP</th>
-          <th scope="col" data-col="environment">环境</th>
           <th scope="col" data-col="system_type">系统</th>
-          <th scope="col" data-col="deployed_apps">部署应用</th>
-          <th scope="col" class="num" data-col="cpu_cores">CPU(核)</th>
-          <th scope="col" class="num" data-col="memory_capacity_gb">RAM(GB)</th>
-          <th scope="col" class="num" data-col="disk_capacity_gb">DISK(GB)<span class="th-sub">根分区</span></th>
+          <th scope="col" class="num" data-col="specs">规格<span class="th-sub">CPU/RAM/根分区</span></th>
           <th scope="col" class="ctr" data-col="cpu_loadavg">CPU 负载<span class="th-sub">1/5/15 分钟</span></th>
           <th scope="col" class="num" data-col="memory_usage">内存使用率</th>
           <th scope="col" class="num" data-col="disk_usage">磁盘使用率</th>
@@ -98,34 +93,16 @@
            监控测试的行序/单行解析助手也按它取行）；一览表复用同名属性会把行数翻倍、
            单行解析取错行（合流联调实测复现，见 415e146 合并后的回归）。 #}
         <tr class="{{ row.row_cls }}" data-ho-ip="{{ row.ip }}">
-          <td>{{ row.type_text }}</td>
           <td class="ho-ip mono"><a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/' ~ row.ip }}" title="查看 {{ row.ip }} 的主机详情">{{ row.ip }}</a></td>
-          <td class="ho-env">{{ row.env_text }}</td>
           <td class="{{ row.system.cls }}">{{ row.system.text }}</td>
-          <td class="{{ row.apps.cls }}"{% if row.apps.full %} title="{{ row.apps.full }}"{% endif %}>
-            {% if row.apps.lines %}
-            <ul class="ho-apps">
-              {# 字段名用 lines 而不是 items：`apps.items` 会被 Jinja 解析成 dict.items() 方法（属性优先于下标） #}
-              {% for item in row.apps.lines %}<li>{{ item }}</li>{% endfor %}
-            </ul>
-            {% if row.apps.more_text %}<span class="ho-more">{{ row.apps.more_text }}</span>{% endif %}
-            {%- else %}{{ row.apps.text }}{% endif %}
-          </td>
-          <td class="num {{ row.cpu.cls }}"{% if row.cpu.title %} title="{{ row.cpu.title }}"{% endif %}>{{ row.cpu.text }}</td>
-          <td class="num {{ row.ram.cls }}"{% if row.ram.title %} title="{{ row.ram.title }}"{% endif %}>{{ row.ram.text }}</td>
-          <td class="num {{ row.disk_gb.cls }}"{% if row.disk_gb.title %} title="{{ row.disk_gb.title }}"{% endif %}>{{ row.disk_gb.text }}</td>
+          <td class="num {{ row.specs.cls }}">{{ row.specs.text }}</td>
           <td class="ctr mono ho-load {{ row.load.cls }}"{% if row.load.title %} title="{{ row.load.title }}"{% endif %}>{{ row.load.text }}</td>
           <td class="num {{ row.mem_use.cls }}"{% if row.mem_use.title %} title="{{ row.mem_use.title }}"{% endif %}>{{ row.mem_use.text }}</td>
           <td class="num {{ row.disk_use.cls }}"{% if row.disk_use.title %} title="{{ row.disk_use.title }}"{% endif %}>{{ row.disk_use.text }}</td>
-          <td class="{{ row.over80.cls }}"{% if row.over80.title %} title="{{ row.over80.title }}"{% endif %}>
-            {%- if row.over80.lines -%}
-            <span class="ho-part">{% for line in row.over80.lines %}<span>{{ line }}</span>{% endfor %}</span>
-            {%- elif row.over80.cls == 'cell-na' -%}{{ row.over80.text }}
-            {%- else -%}<span class="ho-part">{{ row.over80.text }}</span>{% endif %}
-          </td>
+          <td class="{{ row.over80.cls }}"{% if row.over80.title %} title="{{ row.over80.title }}"{% endif %}>{{ row.over80.compact_text or row.over80.text }}</td>
         </tr>
         {% else %}
-        <tr><td class="ho-empty-cell" colspan="12">当前项目无已启用主机 · 在下方主机列表启用主机并完成一次采集后，这里会显示资源一览</td></tr>
+        <tr><td class="ho-empty-cell" colspan="7">当前项目无已启用主机 · 在下方主机列表启用主机并完成一次采集后，这里会显示资源一览</td></tr>
         {% endfor %}
       </tbody>
     </table>

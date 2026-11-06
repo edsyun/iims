@@ -70,10 +70,32 @@ def _num_text(value: Any) -> str | None:
     return f"{value:g}"
 
 
-def _num_cell(value: Any) -> dict[str, Any]:
-    """纯数值单元格（CPU 核数 / RAM / DISK）：拿不到「未采集」，不上色。"""
-    text = _num_text(value)
-    return _cell(text) if text is not None else _na_cell()
+def _type_env_cell(type_: str, environment: str) -> dict[str, Any]:
+    """类型 + 环境合并单元格：``应用服务器 · 腾讯云``。"""
+    t = str(type_ or "").strip() or "未知"
+    e = str(environment or "").strip() or "未知"
+    return _cell(f"{t} · {e}")
+
+
+def _specs_cell(summary: Mapping[str, Any]) -> dict[str, Any]:
+    """规格合并单元格：CPU 核数 / RAM / 根分区容量 → ``8C/61.6G/295.2G``。
+
+    任一缺失整格「未采集」，不补 0；容量单位 GB（disk_capacity_tb × 1024）。
+    """
+    cpu = summary.get("cpu_cores")
+    ram = summary.get("memory_capacity_gb")
+    cap_tb = summary.get("disk_capacity_tb")
+    cpu_t = _num_text(cpu)
+    ram_t = _num_text(ram)
+    disk_gb = (
+        float(cap_tb) * 1024
+        if _num_text(cap_tb) is not None
+        else None
+    )
+    disk_t = _num_text(disk_gb)
+    if cpu_t is None or ram_t is None or disk_t is None:
+        return _na_cell("CPU / RAM / 磁盘容量任一未采集")
+    return _cell(f"{cpu_t}C/{ram_t}G/{disk_t}G")
 
 
 def _load_cell(summary: Mapping[str, Any]) -> dict[str, Any]:
@@ -117,54 +139,55 @@ def _usage_cell(kind: str, value: Any, capacity_tb: Any, label: str) -> dict[str
 
 
 def _apps_cell(summary: Mapping[str, Any]) -> dict[str, Any]:
-    """部署应用单元格：多行清单折行展示，超过 ``OVERVIEW_LIST_PREVIEW`` 项折「等 N 项」。
+    """部署应用单元格：单行紧凑展示 + tooltip 显示完整列表。
 
-    ``lines`` 非空时模板逐项渲染（``more_text`` 是折行提示成品文本）；空时渲染
-    ``text``（未采集 → ``cell-na``、采到但为空 → 「无」+ ``cell-none``）。
-    ``full`` 是清单全文（``td`` 的 ``title``，折叠不丢信息）。
+    ``compact_text`` 是单行成品文本（如 ``atd.service, auditd.service 等 26 项``），
+    模板直接渲染；``full`` 是清单全文（``td`` 的 ``title``，折叠不丢信息）。
+    空时渲染 ``text``（未采集 → ``cell-na``、采到但为空 → 「无」+ ``cell-none``）。
     """
     if "deployed_apps" not in summary:
-        return {"lines": [], "more_text": "", "full": "", **_na_cell()}
+        return {"compact_text": "", "full": "", **_na_cell()}
     items = [line.strip() for line in str(summary.get("deployed_apps") or "").splitlines() if line.strip()]
     if not items:
-        return {"lines": [], "more_text": "", "full": "", **_cell("无", CELL_NONE)}
+        return {"compact_text": "", "full": "", **_cell("无", CELL_NONE)}
     shown = items[:OVERVIEW_LIST_PREVIEW]
     more = len(items) - len(shown)
+    compact = ", ".join(shown) + (f" 等 {len(items)} 项" if more else "")
     return {
-        "lines": shown,
-        "more_text": f"等 {len(items)} 项" if more else "",
+        "compact_text": compact,
         "full": "\n".join(items),
         **_cell(""),
     }
 
 
 def _parts_cell(summary: Mapping[str, Any]) -> dict[str, Any]:
-    """>80% 分区单元格：解析走 ``parse_partition_lines``（唯一权威）。
+    """>80% 分区单元格：单行紧凑展示 + tooltip 逐分区写明定级依据。
 
     单元格上色取**全部分区里最重**的一档（与设计稿样例一致）；``title`` 逐分区写明
     定级依据。清单为空 = 采到了但没有命中 → 「无」（``cell-none``），不是「未采集」；
     整台未采集 → 「未采集」（``cell-na``），两者不许混。
+    ``compact_text`` 是单行成品文本（如 ``/data 85%, /log 82%``）。
     """
     if "over_80_partitions" not in summary:
-        return {"lines": [], **_na_cell()}
+        return {"compact_text": "", **_na_cell()}
     raw = str(summary.get("over_80_partitions") or "").strip()
     usages, malformed = parse_partition_lines(raw)
     if not usages:
         if raw or malformed:
             # 采到了但一行都读不懂：如实给「未采集」+ 原因，绝不冒充「无」
             return {
-                "lines": [],
+                "compact_text": "",
                 **_na_cell(f"分区清单无法解析（{malformed} 行）"),
             }
-        return {"lines": [], **_cell("无", CELL_NONE)}
+        return {"compact_text": "", **_cell("无", CELL_NONE)}
 
     capacity_tb = summary.get("disk_capacity_tb")
     line = disk_warn_percent(capacity_tb)
     worst = "cell-watch"
     reasons: list[str] = []
-    lines: list[str] = []
+    compact_parts: list[str] = []
     for usage in usages:
-        lines.append(f"{usage.partition} {usage.percent:g}%")
+        compact_parts.append(f"{usage.partition} {usage.percent:g}%")
         level = metric_level("partition", usage.percent, capacity_tb)
         if level == KIND_BAD:
             worst = "cell-bad"
@@ -174,7 +197,12 @@ def _parts_cell(summary: Mapping[str, Any]) -> dict[str, Any]:
             reasons.append(
                 f"分区 {usage.partition} {usage.percent:g}% · 警戒（介于采集线 80% 与本机告警线 {line:g}% 之间）"
             )
-    return {"lines": lines, "text": "", "cls": worst, "title": "；".join(reasons)}
+    return {
+        "compact_text": ", ".join(compact_parts),
+        "text": "",
+        "cls": worst,
+        "title": "；".join(reasons),
+    }
 
 
 def overview_row(
@@ -194,9 +222,9 @@ def overview_row(
             空/``None`` = 整台未采集，全部指标列「未采集」，不报错。
 
     Returns:
-        行字典：``ip / type_text / env_text / collected / row_cls`` + 9 个指标格
-        （``system`` / ``apps`` / ``cpu`` / ``ram`` / ``disk_gb`` / ``load`` /
-        ``mem_use`` / ``disk_use`` / ``over80``）。类型与 IP 两列由渲染层直接输出。
+        行字典：``ip / type_env / collected / row_cls`` + 6 个指标格
+        （``system`` / ``specs`` / ``apps`` / ``load`` /
+        ``mem_use`` / ``disk_use`` / ``over80``）。IP 列由渲染层直接输出。
     """
     summary = summary or {}
     capacity_tb = summary.get("disk_capacity_tb")
@@ -204,20 +232,13 @@ def overview_row(
 
     return {
         "ip": str(ip),
-        "type_text": str(type_ or "").strip() or "未知",
-        "env_text": str(environment or "").strip() or "未知",
+        "type_env": _type_env_cell(type_, environment),
         "collected": bool(summary),
         # 行级导航线与主机卡片同源（host_verdict 现算），一眼定位问题行
         "row_cls": _ROW_CLASS_BY_KIND.get(host_verdict(summary).kind, ""),
         "system": _cell(system_value) if system_value else _na_cell(),
+        "specs": _specs_cell(summary),
         "apps": _apps_cell(summary),
-        "cpu": _num_cell(summary.get("cpu_cores")),
-        "ram": _num_cell(summary.get("memory_capacity_gb")),
-        "disk_gb": _num_cell(
-            summary["disk_capacity_tb"] * 1024
-            if _num_text(summary.get("disk_capacity_tb")) is not None
-            else None
-        ),
         "load": _load_cell(summary),
         "mem_use": _usage_cell("memory", summary.get("memory_usage"), capacity_tb, "内存"),
         "disk_use": _usage_cell("disk", summary.get("disk_usage"), capacity_tb, "根分区"),
@@ -226,5 +247,5 @@ def overview_row(
 
 
 def sort_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """按 **类型 → IP** 排序（两处展示共用的同一条顺序，测试也对得上）。"""
-    return sorted(rows, key=lambda row: (row["type_text"], row["ip"]))
+    """按 **类型/环境 → IP** 排序（两处展示共用的同一条顺序，测试也对得上）。"""
+    return sorted(rows, key=lambda row: (row["type_env"]["text"], row["ip"]))

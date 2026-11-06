@@ -214,9 +214,9 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
 .host-metrics .hm-more { color: #8b939c; font-size: 12px; }
 .host-metrics .hm-empty, .db-metrics .dm-empty { color: #b9c0c8; }
 
-/* —— 主机资源监控一览表（12 列宽表，``_host_overview_block``）——
-   正文容器只有 960px，12 列合计 1378px：就地横滚（``.ho-scroll``）而不是被
-   main 裁掉；行装配与上色走 ``host_overview`` / ``host_thresholds.metric_level``，
+/* —— 主机资源监控一览表（9 列宽表，``_host_overview_block``）——
+   合并类型+环境、CPU+RAM+DISK 为规格，合计约 990px；
+   行装配与上色走 ``host_overview`` / ``host_thresholds.metric_level``，
    与监控页同一套 class（cell-bad / cell-watch / cell-na / cell-none）。 */
 .ho-block { margin: 6px 8px 22px; }
 .ho-title {
@@ -236,7 +236,7 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
 }
 .ho-scroll:focus-visible { outline: 2px solid #b8963e; outline-offset: 1px; }
 .ho-table {
-  width: 1378px; min-width: 1378px; table-layout: fixed;
+  width: 990px; min-width: 990px; table-layout: fixed;
   border-collapse: collapse; font-size: 13px;
 }
 .ho-table thead th {
@@ -258,10 +258,6 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
 .ho-table .ctr { text-align: center; }
 .ho-table td.num, .ho-table td.ctr { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; }
 .ho-ip { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; font-weight: 700; color: #1b2430; }
-.ho-list { font-size: 12px; line-height: 1.45; word-break: break-word; }
-.ho-list .more { color: #8b939c; }
-.ho-part { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12px; line-height: 1.45; white-space: nowrap; }
-.ho-part .pct { font-weight: 700; }
 .ho-table tbody td.cell-bad { background: #fcf1f0; color: #b4232a; font-weight: 700; }
 .ho-table tbody td.cell-watch { background: #fdf7e8; color: #8a6314; font-weight: 700; }
 .ho-table tbody td.cell-na { color: #b9c0c8; font-weight: 400; }
@@ -694,21 +690,15 @@ def _host_summary_row(
     )
 
 
-#: 一览表 12 列的固定列宽（与设计稿 ``docs/ui/host-resource-overview-report.html`` 一致，
-#: 合计 1378px——正文 960px 装不下，由 ``.ho-scroll`` 就地横滚）。
-_HOST_OVERVIEW_COL_WIDTHS = (96, 124, 100, 124, 180, 72, 84, 84, 140, 92, 92, 190)
+#: 一览表 7 列的固定列宽（CPU+RAM+DISK 合并为规格，合计约 804px）。
+_HOST_OVERVIEW_COL_WIDTHS = (130, 110, 110, 140, 92, 92, 130)
 
 #: 一览表表头： ``(data-col, 标签, 副标签, 对齐类)``。副标签把口径写在表头上
 #: （DISK=根分区、负载=1/5/15、分区=采集线 80%），不靠人记得。
 _HOST_OVERVIEW_HEAD = (
-    ("type", "类型", "", ""),
     ("ip", "IP", "", ""),
-    ("environment", "环境", "", ""),
     ("system_type", "系统", "", ""),
-    ("deployed_apps", "部署应用", "", ""),
-    ("cpu_cores", "CPU(核)", "", "num"),
-    ("memory_capacity_gb", "RAM(GB)", "", "num"),
-    ("disk_capacity_gb", "DISK(GB)", "根分区", "num"),
+    ("specs", "规格", "CPU/RAM/根分区", "num"),
     ("cpu_loadavg", "CPU 负载", "1/5/15 分钟", "ctr"),
     ("memory_usage", "内存使用率", "", "num"),
     ("disk_usage", "磁盘使用率", "", "num"),
@@ -737,32 +727,16 @@ def _host_overview_row_html(row: dict) -> str:
     """一览表的一行（``data-host-ip`` 是测试钩子；``row_cls`` 与卡片结论同源）。"""
     row_cls = f' class="{row["row_cls"]}"' if row["row_cls"] else ""
     cells: list[str] = [
-        f"<td>{escape(row['type_text'])}</td>",
         f'<td><span class="ho-ip">{escape(row["ip"])}</span></td>',
-        f"<td>{escape(row['env_text'])}</td>",
         _host_overview_td(row["system"]),
+        _host_overview_td(row["specs"], align="num"),
+        _host_overview_td(row["load"], align="ctr"),
+        _host_overview_td(row["mem_use"], align="num"),
+        _host_overview_td(row["disk_use"], align="num"),
     ]
-    apps = row["apps"]
-    if apps["lines"]:
-        list_html = "<br>".join(escape(item) for item in apps["lines"])
-        if apps["more_text"]:
-            list_html += f'<span class="more">{escape(apps["more_text"])}</span>'
-        cells.append(f'<td class="ho-list-cell"{_title_attr(apps["full"])}><div class="ho-list">{list_html}</div></td>')
-    else:
-        cells.append(_host_overview_td(apps))
-    cells.append(_host_overview_td(row["cpu"], align="num"))
-    cells.append(_host_overview_td(row["ram"], align="num"))
-    cells.append(_host_overview_td(row["disk_gb"], align="num"))
-    cells.append(_host_overview_td(row["load"], align="ctr"))
-    cells.append(_host_overview_td(row["mem_use"], align="num"))
-    cells.append(_host_overview_td(row["disk_use"], align="num"))
     parts = row["over80"]
-    if parts["lines"]:
-        part_html = "".join(
-            f'<div class="ho-part"><span>{escape(name)}</span> <span class="pct">{escape(pct)}</span></div>'
-            for name, pct in (line.rsplit(" ", 1) for line in parts["lines"])
-        )
-        cells.append(f'<td class="{parts["cls"]}"{_title_attr(parts["title"])}>{part_html}</td>')
+    if parts["compact_text"]:
+        cells.append(f'<td class="{parts["cls"]}"{_title_attr(parts["title"])}>{escape(parts["compact_text"])}</td>')
     else:
         cells.append(_host_overview_td(parts))
     return f'<tr{row_cls} data-host-ip="{escape(row["ip"], quote=True)}">{"".join(cells)}</tr>'
@@ -800,7 +774,7 @@ def _host_overview_block(rows: list[dict], collected_at: str = "") -> list[str]:
         '<h3 class="ho-title">主机资源监控一览表'
         '<a class="ho-permalink" href="#host-resource-overview" aria-label="主机资源监控一览表（锚点）">#</a>'
         f'<span class="ho-meta">{meta}</span></h3>',
-        '<p class="ho-hint">← 表格可左右滚动，查看全部 12 列 →</p>',
+        '<p class="ho-hint">← 表格可左右滚动，查看全部 7 列 →</p>',
         '<div class="ho-scroll" role="region" aria-label="主机资源监控一览表（可左右滚动）" tabindex="0">',
         '<table class="ho-table" aria-label="主机资源监控一览表">',
         f"<colgroup>{colgroup}</colgroup>",
@@ -809,7 +783,7 @@ def _host_overview_block(rows: list[dict], collected_at: str = "") -> list[str]:
     ]
     if not overview_rows:
         parts.append(
-            f'<tr><td class="ho-empty-cell" colspan="{OVERVIEW_COLUMN_COUNT}">'
+            f'<tr><td class="ho-empty-cell" colspan="7">'
             "当前项目无已启用主机 · 启用主机并完成一次采集后，这里会显示资源一览</td></tr>"
         )
     else:

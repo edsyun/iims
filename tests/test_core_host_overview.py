@@ -30,22 +30,20 @@ def _full_summary() -> dict:
     }
 
 
-def test_full_row_shapes_all_twelve_columns():
+def test_full_row_shapes_all_nine_columns():
     row = ho.overview_row(ip="10.190.2.83", type_="数据库服务器", environment="三亚机房", summary=_full_summary())
     assert row["ip"] == "10.190.2.83"
-    assert row["type_text"] == "数据库服务器" and row["env_text"] == "三亚机房"
+    assert row["type_env"]["text"] == "数据库服务器 · 三亚机房"
     assert row["collected"] is True
     assert row["row_cls"] == "ho-row-watch"  # 内存 76% 警戒档
     assert row["system"]["text"] == "Ubuntu 18.04.6 LTS"
-    assert row["apps"]["lines"] == ["mysql.service", "mysqld_exporter.service", "node_exporter.service"]
-    assert row["apps"]["more_text"] == ""
-    assert row["cpu"]["text"] == "24"
-    assert row["ram"]["text"] == "62"
-    assert row["disk_gb"]["text"] == "2048"  # 2.0 TB × 1024
+    assert row["specs"]["text"] == "24C/62G/2048G"
+    assert row["apps"]["compact_text"] == "mysql.service, mysqld_exporter.service, node_exporter.service"
+    assert row["apps"]["full"] == "mysql.service\nmysqld_exporter.service\nnode_exporter.service"
     assert row["load"]["text"] == "0.64/0.97/0.96"
     assert row["mem_use"]["text"] == "76%" and row["mem_use"]["cls"] == "cell-watch"
     assert row["disk_use"]["text"] == "57%" and row["disk_use"]["cls"] == ""
-    assert row["over80"]["text"] == "无" and row["over80"]["cls"] == "cell-none" and row["over80"]["lines"] == []
+    assert row["over80"]["text"] == "无" and row["over80"]["cls"] == "cell-none" and row["over80"]["compact_text"] == ""
 
 
 def test_watch_band_title_states_the_upper_bound_for_memory_not_the_disk_line():
@@ -80,25 +78,24 @@ def test_partial_host_shows_na_only_for_missing_cells():
     assert row["system"]["cls"] == "cell-na"
     assert row["mem_use"]["text"] == "40%" and row["mem_use"]["cls"] == ""
     assert row["load"]["cls"] == "cell-na"
-    assert row["cpu"]["cls"] == "cell-na"
+    assert row["specs"]["cls"] == "cell-na"
 
 
 def test_uncollected_host_is_all_na_with_unknown_fallbacks():
     row = ho.overview_row(ip="10.190.3.12", type_="", environment="", summary=None)
     assert row["collected"] is False
-    assert row["type_text"] == "未知" and row["env_text"] == "未知"
+    assert row["type_env"]["text"] == "未知 · 未知"
     assert row["row_cls"] == ""
-    for key in ("system", "apps", "cpu", "ram", "disk_gb", "load", "mem_use", "disk_use", "over80"):
+    for key in ("system", "specs", "apps", "load", "mem_use", "disk_use", "over80"):
         cell = row[key]
         assert cell["text"] == "未采集" and cell["cls"] == "cell-na", key
 
 
-def test_apps_cell_folds_after_four_items_and_keeps_full_text():
+def test_apps_cell_compact_text_and_keeps_full_text():
     services = "\n".join(f"svc{i}.service" for i in range(1, 7))
     summary = _full_summary() | {"deployed_apps": services}
     row = ho.overview_row(ip="i", type_="t", environment="e", summary=summary)
-    assert row["apps"]["lines"] == [f"svc{i}.service" for i in range(1, 5)]
-    assert row["apps"]["more_text"] == "等 6 项"
+    assert row["apps"]["compact_text"] == "svc1.service, svc2.service, svc3.service, svc4.service 等 6 项"
     assert row["apps"]["full"].splitlines()[-1] == "svc6.service"
 
 
@@ -108,12 +105,12 @@ def test_apps_empty_when_collected_is_none_class_not_na():
     assert row["apps"]["text"] == "无" and row["apps"]["cls"] == "cell-none"
 
 
-def test_parts_lines_and_worst_level_class():
+def test_parts_compact_text_and_worst_level_class():
     summary = _full_summary() | {
         "over_80_partitions": "/dev/sda1 197G 170G 27G 87% /\n/dev/vdb 40G 36G 2G 84% /data",
     }
     row = ho.overview_row(ip="i", type_="t", environment="e", summary=summary)
-    assert row["over80"]["lines"] == ["/dev/sda1 87%", "/dev/vdb 84%"]
+    assert row["over80"]["compact_text"] == "/dev/sda1 87%, /dev/vdb 84%"
     assert row["over80"]["cls"] == "cell-bad"          # 最重的分区定级
     assert "分区 /dev/sda1 87% ≥ 告警线 85%" in row["over80"]["title"]
     assert "警戒" in row["over80"]["title"]             # 84% 在 >1TB 主机是警戒提示
@@ -126,7 +123,7 @@ def test_parts_unparseable_is_na_not_none():
     assert row["over80"]["text"] == "未采集" and row["over80"]["cls"] == "cell-na"
 
 
-def test_sort_rows_is_type_then_ip():
+def test_sort_rows_is_type_env_then_ip():
     rows = [
         ho.overview_row(ip="10.0.0.2", type_="应用服务器", environment="e", summary=None),
         ho.overview_row(ip="10.0.0.9", type_="应用服务器", environment="e", summary=None),
