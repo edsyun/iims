@@ -93,7 +93,11 @@
       </thead>
       <tbody>
         {% for row in host_overview.rows %}
-        <tr class="{{ row.row_cls }}" data-host-ip="{{ row.ip }}">
+        {# 行标记用 data-ho-ip 而不是 data-host-ip：后者是**主机列表卡**的既有测试钩子
+           （test_list_page_forms_match_rows_plus_batch 按 `data-host-ip="` 数行数，
+           监控测试的行序/单行解析助手也按它取行）；一览表复用同名属性会把行数翻倍、
+           单行解析取错行（合流联调实测复现，见 415e146 合并后的回归）。 #}
+        <tr class="{{ row.row_cls }}" data-ho-ip="{{ row.ip }}">
           <td>{{ row.type_text }}</td>
           <td class="ho-ip mono"><a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/' ~ row.ip }}" title="查看 {{ row.ip }} 的主机详情">{{ row.ip }}</a></td>
           <td class="ho-env">{{ row.env_text }}</td>
