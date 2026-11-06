@@ -151,7 +151,13 @@ def _fill_summary(sheet, report) -> None:  # noqa: ANN001
 
 
 def _fill_details(sheet, report) -> None:  # noqa: ANN001
-    """「巡检详情」：一行一台，列序与模板一致（A..P，16 列）。0 台时给一行说明。"""
+    """「巡检详情」：一行一台，列序与模板一致（A..P，16 列）。0 台时给一行说明。
+
+    列序（D1 修正后）：A 序号 / B 类型 / C IP / D 环境 / E 系统 / F 部署应用
+                    / G CPU(核) / H RAM(GB) / I DISK(GB) / J CPU 负载
+                    / K 内存使用率 / L 磁盘使用率 / M >80%分区 / N 磁盘阈值
+                    / O 风险等级 / P 本周建议
+    """
     if report.hosts:
         rows = _fit_rows(sheet, sample_row=3, count=len(report.hosts))
     else:
@@ -169,18 +175,18 @@ def _fill_details(sheet, report) -> None:  # noqa: ANN001
         _put(sheet, row, 5, _detail_text(host["system_type"]))
         _put(sheet, row, 6, _detail_text(host["deployed_apps"]))
         _put(sheet, row, 7, _number_text(host["cpu_cores"]))
+        _put(sheet, row, 8, _number_text(host["memory_capacity_gb"], 1))
+        _put(sheet, row, 9, _number_text((host["disk_capacity_tb"] or 0) * 1024 if host["disk_capacity_tb"] else None))
         _put(
             sheet,
             row,
-            8,
+            10,
             _load_text(
                 host.get("cpu_loadavg"),
                 host.get("cpu_loadavg_5"),
                 host.get("cpu_loadavg_15"),
             ),
         )
-        _put(sheet, row, 9, _number_text(host["memory_capacity_gb"], 1))
-        _put(sheet, row, 10, _number_text((host["disk_capacity_tb"] or 0) * 1024 if host["disk_capacity_tb"] else None))
         _put(sheet, row, 11, _percent_text(host["memory_usage"]))
         _put(sheet, row, 12, _percent_text(host["disk_usage"]))
         _put(sheet, row, 13, _detail_text(host["over_80_partitions"]))

@@ -376,14 +376,15 @@ def test_render_weekly_workbook_fills_values_and_clones_the_sample_style(
 
     assert book.sheetnames == ["报告摘要", "巡检详情", "风险预判与建议", "本周处置跟踪"]
     detail = book["巡检详情"]
-    # 16 列新布局：A 序号 / B 类型 / C IP / D 环境 / E 系统 / F 部署应用 / G CPU(核)
-    #            / H CPU 负载 / I RAM / J DISK / K 内存使用率 / L 磁盘使用率
-    #            / M >80%分区 / N 磁盘阈值 / O 风险等级 / P 本周建议
+    # 16 列新布局（D1 修正后）：A 序号 / B 类型 / C IP / D 环境 / E 系统 / F 部署应用
+    #                       / G CPU(核) / H RAM / I DISK / J CPU 负载
+    #                       / K 内存使用率 / L 磁盘使用率 / M >80%分区
+    #                       / N 磁盘阈值 / O 风险等级 / P 本周建议
     assert detail["A3"].value == 1 and detail["C3"].value == _IP_A
     # 类型列（B）：_make_host 走 insert_metrics 自动补的资产行默认 type='未知'
     assert detail["B3"].value == "未知"
-    # CPU 负载列（H）：未采集 loadavg_5 / loadavg_15 ⇒ 整格给「未采集」
-    assert detail["H3"].value == "未采集"
+    # CPU 负载列（J）：未采集 loadavg_5 / loadavg_15 ⇒ 整格给「未采集」
+    assert detail["J3"].value == "未采集"
     # 「磁盘阈值」列（N）带百分号的**文本**（模板样板值就是 '85%'）
     assert detail["N3"].value == "80%" and detail["O3"].value == "高"
     assert detail["C4"].value == _IP_B and detail["N4"].value == "85%" and detail["O4"].value == "中"
