@@ -189,6 +189,9 @@
   {# 分组行：``class="group-row"`` + ``data-group-row="1"`` 是**只读标记**——它只有一个
      colspan 的 <th scope="colgroup">，没有任何 input / 链接 / 按钮，所以结构上不可能被
      批量选中（对齐桌面端"分组行不可选中"）。checkbox 只出现在数据行。 #}
+  {# .tbl-wrap 给窄屏一个内部横向滚动容器：这张表的 IP/操作列放不进 375px，
+     裸表会把整个页面撑出横向滚动条（一览表同款容器，见上方）。 #}
+  <div class="tbl-wrap">
   <table class="table">
     <thead>
       <tr>
@@ -263,7 +266,8 @@
       {% endfor %}
     </tbody>
   </table>
-  {# ⚠️ 批量表单与 <table> **平级**，绝不包住整张表：表格里每行都有自己的删除 <form>，
+  </div>
+  {# ⚠️ 批量表单与表格（.tbl-wrap）**平级**，绝不包住整张表：表格里每行都有自己的删除 <form>，
      外层再套一个就是**嵌套表单**，HTML5 的 form element pointer 规则会让**第一行**删除
      按钮的 form owner 变成批量表单（真 Chromium 实测：点第一行「删除」POST 到 /batch
      且不弹确认框）。回归护栏：tests/test_server_web_nested_forms.py::test_no_page_nests_forms。 #}
