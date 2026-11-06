@@ -170,7 +170,7 @@ a:hover { color: var(--navy-d); text-decoration: underline; }
 .who { font-weight: 600; color: #ffffff; }
 .whoami a { color: #c8dcf2; text-decoration: none; }
 .whoami a:hover { color: #ffffff; text-decoration: underline; }
-.inline-form { display: inline; margin: 0; }
+.inline-form { display: inline-flex; align-items: center; margin: 0; }
 .linklike {
   background: none; border: none; color: #c8dcf2;
   cursor: pointer; padding: 0; font: inherit; text-decoration: none;
@@ -343,13 +343,21 @@ h3 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: var(--text-so
 .table .col-actions { width: 1%; white-space: nowrap; }
 
 /* 应用巡检列表的分组行（S2 Task 11）：只显示、不可操作（与桌面端分组行同底色）。 */
+.table tr.group-row { background: var(--navy-l); }
 .table tr.group-row th {
-  background: var(--navy-l);
+  background: transparent;
   color: #ffffff; font-weight: 600;
   border-bottom-color: var(--navy-d);
 }
 /* 分组行内的 tag 走 muted 配色：保持模板里仍是 `class="tag"`（结构契约）但视觉与数据行的彩色 tag 区分开 */
 .table tr.group-row .tag { background: #dde3ee; color: var(--text-soft); }
+
+/* 数据库实例页：避免首条数据行被误判为"偶数行"而带上浅灰底。
+   当表里有 group-row 时，第一条数据行是 tbody 的第 2 个子元素（even），
+   会被 `.table tbody tr:nth-child(even)` 命中 → 浅灰底 #f8fafd。
+   这不是蓝色高亮，但会与预期"纯白首行"不一致；若用户把浅灰误认为"选中"，
+   需要显式排除 group-row 后的第一条数据行。 */
+.table tbody tr.group-row + tr { background: var(--panel); }
 
 /* ============ Status / badge / pill ============ */
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -467,8 +475,8 @@ label.check:hover { color: var(--text-soft); }
 .btn .btn-icon { width: 14px; height: 14px; }
 
 /* 链接式按钮行 */
-.actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-.actions .inline-form { display: inline-flex; gap: 6px; align-items: center; }
+.actions { display: flex; flex-wrap: nowrap; gap: 10px; align-items: center; }
+.actions .inline-form { display: inline-flex; gap: 6px; align-items: center; flex-shrink: 0; }
 .actions .btn { width: auto; }
 
 .inline-input {
