@@ -36,6 +36,7 @@ __all__ = [
     "HostVerdict",
     "PartitionUsage",
     "disk_warn_percent",
+    "metric_level",
     "parse_partition_lines",
     "host_verdict",
 ]
@@ -74,6 +75,50 @@ def disk_warn_percent(capacity_tb: Any) -> int:
     if capacity is not None and capacity > DISK_LARGE_CAPACITY_TB:
         return DISK_WARN_PERCENT_LARGE
     return DISK_WARN_PERCENT
+
+
+def metric_level(kind: str, value: Any, capacity_tb: Any = None) -> str:
+    """单指标定级：返回 ``KIND_BAD`` / ``KIND_WATCH`` / ``KIND_OK``。
+
+    一览表（监控页 / 巡检报告）的**单元格级**上色判据——与 :func:`host_verdict` 对同一
+    指标的定级完全一致（bad 红 / watch 琥珀 / 其余默认），**杜绝**页面表格、报告宽表、
+    主机卡片各写一套 80/70（AGENTS.md §4.2：不要在任何地方再写一套阈值）。
+
+    Args:
+        kind: ``"memory"`` / ``"disk"`` / ``"partition"``（闭集合，拼错直接 ValueError）。
+        value: 使用率百分比；``None`` / 非数返回 ``KIND_UNKNOWN``（调用方渲染「未采集」，
+            绝不当成正常）。
+        capacity_tb: 根分区容量（TB）。``disk`` / ``partition`` 按它分档告警线
+            （>1TB → 85，其余 80）；``memory`` 忽略该参数。
+
+    口径细节：``partition`` 的输入来自 ``over_80_partitions``——采集层固定 80% 线挑出的
+    清单（**全部 ≥80%**），所以 80~85% 的区间只会出现在 >1TB 主机（告警线 85）上，
+    定级为 watch 提示；≥ 本机告警线即 bad。
+    """
+    number = _number(value)
+    if number is None:
+        return KIND_UNKNOWN
+    if kind == "memory":
+        if number >= MEMORY_WARN_PERCENT:
+            return KIND_BAD
+        if number >= DISK_WATCH_PERCENT:
+            return KIND_WATCH
+        return KIND_OK
+    if kind == "disk":
+        line = disk_warn_percent(capacity_tb)
+        if number >= line:
+            return KIND_BAD
+        if number >= DISK_WATCH_PERCENT:
+            return KIND_WATCH
+        return KIND_OK
+    if kind == "partition":
+        line = disk_warn_percent(capacity_tb)
+        if number >= line:
+            return KIND_BAD
+        if number >= DISK_WARN_PERCENT:
+            return KIND_WATCH
+        return KIND_OK
+    raise ValueError(f"未知的指标类别: {kind}")
 
 
 #: 结论的四种取值（页面的红/黄/绿/灰牌由调用方映射到自己的词表）。
