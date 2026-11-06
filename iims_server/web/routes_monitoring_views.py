@@ -42,6 +42,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 
+from iims.core import host_overview
 from iims.core.host_thresholds import (
     DISK_WARN_PERCENT,
     DISK_WATCH_PERCENT,
@@ -664,8 +665,11 @@ def _list_page(
     agents = {state.ip: state for state in agent_dao.list_agents(scope, conn, project.slug)}
 
     rows: list[dict[str, Any]] = []
+    summaries: dict[str, dict[str, Any]] = {}
     for asset in assets:
         summary = host_dao.get_metrics_summary(scope, conn, project.slug, asset.ip)
+        # 一览表（12 列）与状态共用同一份 summary：同一台主机不查第二遍
+        summaries[asset.ip] = summary
         # 停用主机的健康状态没有意义：不评估、不计入告警（避免陈旧数据反复报警）
         status = (
             _host_status(summary)
@@ -695,12 +699,35 @@ def _list_page(
         for environment, items in itertools.groupby(rows, key=lambda row: row["environment"])
     ]
 
+    # —— 主机资源监控一览表（12 列宽表）：仅**已启用**主机，类型 → IP 排序。
+    # 行装配与巡检报告区块共用 `iims.core.host_overview`（文本/上色/缺值口径唯一）；
+    # 模板零阈值零格式化，`rows=[]` 时模板渲染空态说明行（表头保留）。
+    overview_rows = host_overview.sort_rows(
+        [
+            host_overview.overview_row(
+                ip=asset.ip,
+                type_=asset.type,
+                environment=asset.environment,
+                summary=summaries[asset.ip],
+            )
+            for asset in assets
+            if asset.enabled
+        ]
+    )
+    latest_dt = parse_text(host_dao.latest_collected_at(scope, conn, project.slug))
+    host_overview_ctx = {
+        "collected_at_text": f"{latest_dt:%Y-%m-%d %H:%M}" if latest_dt else None,
+        "enabled_count": len(overview_rows),
+        "rows": overview_rows,
+    }
+
     return render(
         request,
         "project_monitoring.html",
         active="projects",
         project=project,
         groups=groups,
+        host_overview=host_overview_ctx,
         total=len(rows),
         alerting=sum(
             1 for row in rows if row["enabled"] and row["status"]["kind"] == "bad"

@@ -155,3 +155,53 @@ def test_verdict_exposes_structured_hit_categories():
     assert only_disk.bad == ("disk",)
 
     assert ht.host_verdict(_summary()).bad == ()
+
+
+# ---------- metric_level：一览表单元格级定级（与 host_verdict 同口径） ----------
+
+
+def test_metric_level_memory_bands():
+    """内存：≥80 红、[70,80) 黄、<70 默认。"""
+    assert ht.metric_level("memory", 80.0) == ht.KIND_BAD
+    assert ht.metric_level("memory", 91.0) == ht.KIND_BAD
+    assert ht.metric_level("memory", 76.0) == ht.KIND_WATCH
+    assert ht.metric_level("memory", 70.0) == ht.KIND_WATCH
+    assert ht.metric_level("memory", 57.0) == ht.KIND_OK
+    assert ht.metric_level("memory", 0) == ht.KIND_OK
+
+
+def test_metric_level_disk_is_tiered_by_capacity():
+    """根分区：告警线按本机容量分档（>1T→85，其余 80）；警戒档从 70 起。"""
+    assert ht.metric_level("disk", 86.0, 2.0) == ht.KIND_BAD
+    assert ht.metric_level("disk", 84.0, 2.0) == ht.KIND_WATCH   # >1T 主机 80–85 是警戒
+    assert ht.metric_level("disk", 82.0, 2.0) == ht.KIND_WATCH
+    assert ht.metric_level("disk", 71.0, 2.0) == ht.KIND_WATCH
+    assert ht.metric_level("disk", 86.0, 0.5) == ht.KIND_BAD
+    assert ht.metric_level("disk", 82.0, 0.5) == ht.KIND_BAD     # ≤1T 主机 82 已过 80 线
+    assert ht.metric_level("disk", 76.0, 0.5) == ht.KIND_WATCH
+    assert ht.metric_level("disk", 76.0) == ht.KIND_WATCH        # 容量未知 → 80 线，76 仍警戒
+    assert ht.metric_level("disk", 57.0, 2.0) == ht.KIND_OK
+
+
+def test_metric_level_partition_watch_band_only_on_large_hosts():
+    """>80% 分区：≥ 本机告警线红；80–85%（只会出现在 >1TB 主机）琥珀提示。"""
+    assert ht.metric_level("partition", 87.0, 2.0) == ht.KIND_BAD
+    assert ht.metric_level("partition", 84.0, 2.0) == ht.KIND_WATCH
+    assert ht.metric_level("partition", 81.0, 0.5) == ht.KIND_BAD  # ≤1T 主机 81 已过 80 线
+
+
+def test_metric_level_missing_value_is_unknown_not_ok():
+    """拿不到值 → unknown（渲染「未采集」），**绝不当成正常**。"""
+    assert ht.metric_level("memory", None) == ht.KIND_UNKNOWN
+    assert ht.metric_level("disk", "", 2.0) == ht.KIND_UNKNOWN
+    assert ht.metric_level("memory", True) == ht.KIND_UNKNOWN     # bool 不是数
+
+
+def test_metric_level_rejects_unknown_kind():
+    """kind 是闭集合：拼错立刻 ValueError，不许静默绿。"""
+    import pytest
+
+    with pytest.raises(ValueError):
+        ht.metric_level("inode", 90.0)
+    with pytest.raises(ValueError):
+        ht.metric_level("Memory", 90.0)

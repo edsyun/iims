@@ -12,6 +12,7 @@ from iims import version_string
 
 from .config import DB_DORIS_SLOW_SQL_LOOKBACK_DAYS, REPORTS_DIR
 from .db_models import KIND_LABELS, DbInspectionReport
+from .host_overview import OVERVIEW_COLUMN_COUNT, overview_row, sort_rows
 from .host_thresholds import (
     KIND_BAD,
     KIND_UNKNOWN,
@@ -213,6 +214,72 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
 .host-metrics .hm-more { color: #8b939c; font-size: 12px; }
 .host-metrics .hm-empty, .db-metrics .dm-empty { color: #b9c0c8; }
 
+/* —— 主机资源监控一览表（12 列宽表，``_host_overview_block``）——
+   正文容器只有 960px，12 列合计 1378px：就地横滚（``.ho-scroll``）而不是被
+   main 裁掉；行装配与上色走 ``host_overview`` / ``host_thresholds.metric_level``，
+   与监控页同一套 class（cell-bad / cell-watch / cell-na / cell-none）。 */
+.ho-block { margin: 6px 8px 22px; }
+.ho-title {
+  margin: 18px 0 4px; padding-left: 11px; border-left: 3px solid #c2a15a;
+  font-size: 16px; font-weight: 700; letter-spacing: .5px; color: #1b2430;
+}
+.ho-title .ho-permalink {
+  margin-left: 8px; font-size: 12px; font-weight: 400; color: #b8963e;
+  text-decoration: none; letter-spacing: 0;
+}
+.ho-title .ho-meta { margin-left: 10px; font-size: 12px; font-weight: 600; color: #8b939c; letter-spacing: .5px; }
+.ho-hint { margin: 0 0 8px; color: #9aa2ab; font-size: 12px; letter-spacing: .5px; }
+.ho-scroll {
+  overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch;
+  border: 1px solid #e4dfd4; border-radius: 8px; background: #ffffff;
+  scrollbar-width: thin;
+}
+.ho-scroll:focus-visible { outline: 2px solid #b8963e; outline-offset: 1px; }
+.ho-table {
+  width: 1378px; min-width: 1378px; table-layout: fixed;
+  border-collapse: collapse; font-size: 13px;
+}
+.ho-table thead th {
+  position: static; background: #f7f3ea; color: #46505b;
+  font-weight: 600; font-size: 12.5px; letter-spacing: .5px;
+  text-align: left; vertical-align: bottom;
+  padding: 10px 10px; border-bottom: 2px solid #1b2430; white-space: nowrap;
+}
+.ho-table thead th .ho-th-sub {
+  display: block; margin-top: 2px;
+  font-size: 11px; font-weight: 400; color: #8b939c; letter-spacing: 0;
+}
+.ho-table tbody td {
+  padding: 9px 10px; border-bottom: 1px solid #ece7dd;
+  vertical-align: top; color: #26303b; line-height: 1.5;
+}
+.ho-table tbody tr:nth-child(even) td { background: #fbf9f5; }
+.ho-table .num { text-align: right; }
+.ho-table .ctr { text-align: center; }
+.ho-table td.num, .ho-table td.ctr { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; }
+.ho-ip { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; font-weight: 700; color: #1b2430; }
+.ho-list { font-size: 12px; line-height: 1.45; word-break: break-word; }
+.ho-list .more { color: #8b939c; }
+.ho-part { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12px; line-height: 1.45; white-space: nowrap; }
+.ho-part .pct { font-weight: 700; }
+.ho-table tbody td.cell-bad { background: #fcf1f0; color: #b4232a; font-weight: 700; }
+.ho-table tbody td.cell-watch { background: #fdf7e8; color: #8a6314; font-weight: 700; }
+.ho-table tbody td.cell-na { color: #b9c0c8; font-weight: 400; }
+.ho-table tbody td.cell-none { color: #8b939c; font-weight: 400; }
+.ho-table tbody tr.ho-row-bad td:first-child { border-left: 4px solid #b4232a; }
+.ho-table tbody tr.ho-row-watch td:first-child { border-left: 4px solid #a8761b; }
+.ho-table td.ho-empty-cell {
+  padding: 22px 12px; text-align: center; color: #8b939c;
+  font-size: 13px; background: #fdfcf9;
+}
+.ho-foot {
+  margin: 10px 0 0; padding: 10px 12px 10px 30px;
+  border: 1px solid #ece7dd; border-left: 3px solid #c2a15a; border-radius: 6px;
+  background: #fcfaf6; color: #6b7480; font-size: 12px; line-height: 1.65;
+}
+.ho-foot li { margin: 2px 0; }
+.ho-foot b { color: #4b5560; }
+
 /* —— 明细 / 空态 —— */
 .detail { margin: 10px 0; padding: 14px 18px; background: #fcfaf6; border: 1px solid #ece7dd; border-left: 4px solid #b4232a; border-radius: 6px; }
 .detail.warn-block { border-left-color: #a8761b; }
@@ -240,6 +307,15 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
   body { background: #ffffff; padding: 0; }
   main { max-width: none; border: 0; box-shadow: none; }
   h2 { break-after: avoid; }
+  /* 一览表打印：横滚容器展开、宽表退化成紧凑自动布局（竖版会硬切列） */
+  .ho-hint { display: none; }
+  .ho-scroll { overflow: visible; border: 0; border-radius: 0; }
+  .ho-table { width: 100%; min-width: 0; table-layout: auto; font-size: 9.5px; }
+  .ho-table thead th { padding: 4px 5px; font-size: 9.5px; }
+  .ho-table tbody td { padding: 4px 5px; font-size: 9.5px; }
+  .ho-table thead th .ho-th-sub { font-size: 8.5px; }
+  .ho-table tbody tr { break-inside: avoid; }
+  .ho-block { break-inside: auto; }
 }
 
 /* 慢 SQL 分档：青/黄/红（阈值唯一来源 iims/core/slow_sql_thresholds.py） */
@@ -618,7 +694,141 @@ def _host_summary_row(
     )
 
 
-def _host_section(hosts: dict) -> list[str]:
+#: 一览表 12 列的固定列宽（与设计稿 ``docs/ui/host-resource-overview-report.html`` 一致，
+#: 合计 1378px——正文 960px 装不下，由 ``.ho-scroll`` 就地横滚）。
+_HOST_OVERVIEW_COL_WIDTHS = (96, 124, 100, 124, 180, 72, 84, 84, 140, 92, 92, 190)
+
+#: 一览表表头： ``(data-col, 标签, 副标签, 对齐类)``。副标签把口径写在表头上
+#: （DISK=根分区、负载=1/5/15、分区=采集线 80%），不靠人记得。
+_HOST_OVERVIEW_HEAD = (
+    ("type", "类型", "", ""),
+    ("ip", "IP", "", ""),
+    ("environment", "环境", "", ""),
+    ("system_type", "系统", "", ""),
+    ("deployed_apps", "部署应用", "", ""),
+    ("cpu_cores", "CPU(核)", "", "num"),
+    ("memory_capacity_gb", "RAM(GB)", "", "num"),
+    ("disk_capacity_gb", "DISK(GB)", "根分区", "num"),
+    ("cpu_loadavg", "CPU 负载", "1/5/15 分钟", "ctr"),
+    ("memory_usage", "内存使用率", "", "num"),
+    ("disk_usage", "磁盘使用率", "", "num"),
+    ("over_80_partitions", "使用率 &gt; 80% 的分区", "采集线 80%", ""),
+)
+
+
+def _title_attr(title: str) -> str:
+    """非空 ``title`` → `` title="…"`` 片段（转义引号）；空串 → 空片段。"""
+    return f' title="{escape(title, quote=True)}"' if title else ""
+
+
+def _host_overview_td(cell: dict, *, align: str = "", title: str = "") -> str:
+    """一览表的一个 ``<td>``：对齐类 + 上色 class + 可选 ``title``。
+
+    ``cell`` 是 ``host_overview.overview_row`` 的单元格形状（``text/cls/title``）；
+    ``title`` 参数优先（列表格的 ``full`` / 分区的原因说明长在别处）。
+    """
+    classes = " ".join(part for part in (align, cell["cls"]) if part)
+    cls_attr = f' class="{classes}"' if classes else ""
+    tooltip = title or cell["title"]
+    return f"<td{cls_attr}{_title_attr(tooltip)}>{escape(cell['text'])}</td>"
+
+
+def _host_overview_row_html(row: dict) -> str:
+    """一览表的一行（``data-host-ip`` 是测试钩子；``row_cls`` 与卡片结论同源）。"""
+    row_cls = f' class="{row["row_cls"]}"' if row["row_cls"] else ""
+    cells: list[str] = [
+        f"<td>{escape(row['type_text'])}</td>",
+        f'<td><span class="ho-ip">{escape(row["ip"])}</span></td>',
+        f"<td>{escape(row['env_text'])}</td>",
+        _host_overview_td(row["system"]),
+    ]
+    apps = row["apps"]
+    if apps["lines"]:
+        list_html = "<br>".join(escape(item) for item in apps["lines"])
+        if apps["more_text"]:
+            list_html += f'<span class="more">{escape(apps["more_text"])}</span>'
+        cells.append(f'<td class="ho-list-cell"{_title_attr(apps["full"])}><div class="ho-list">{list_html}</div></td>')
+    else:
+        cells.append(_host_overview_td(apps))
+    cells.append(_host_overview_td(row["cpu"], align="num"))
+    cells.append(_host_overview_td(row["ram"], align="num"))
+    cells.append(_host_overview_td(row["disk_gb"], align="num"))
+    cells.append(_host_overview_td(row["load"], align="ctr"))
+    cells.append(_host_overview_td(row["mem_use"], align="num"))
+    cells.append(_host_overview_td(row["disk_use"], align="num"))
+    parts = row["over80"]
+    if parts["lines"]:
+        part_html = "".join(
+            f'<div class="ho-part"><span>{escape(name)}</span> <span class="pct">{escape(pct)}</span></div>'
+            for name, pct in (line.rsplit(" ", 1) for line in parts["lines"])
+        )
+        cells.append(f'<td class="{parts["cls"]}"{_title_attr(parts["title"])}>{part_html}</td>')
+    else:
+        cells.append(_host_overview_td(parts))
+    return f'<tr{row_cls} data-host-ip="{escape(row["ip"], quote=True)}">{"".join(cells)}</tr>'
+
+
+def _host_overview_block(rows: list[dict], collected_at: str = "") -> list[str]:
+    """「主机资源监控一览表」区块：``<details>`` 面板的**第一块**，类型汇总与卡片之前。
+
+    数据与卡片**同源**（同一份 ``hosts["hosts"]``），行装配与上色走
+    ``host_overview.overview_row`` / ``host_thresholds.metric_level``——监控页、周报、
+    报告三处口径一致，不另写一套 80/70。0 台已启用主机时空态行保表头，结构不塌。
+    """
+    overview_rows = sort_rows(
+        [
+            overview_row(
+                ip=str(host.get("ip") or ""),
+                type_=str(host.get("type") or ""),
+                environment=str(host.get("environment") or ""),
+                summary=host.get("summary"),
+            )
+            for host in rows
+        ]
+    )
+    meta_time = escape(collected_at) if collected_at else "—"
+    meta = f"本轮采集时间：{meta_time} · {len(rows)} 台已启用"
+    colgroup = "".join(f'<col style="width:{width}px">' for width in _HOST_OVERVIEW_COL_WIDTHS)
+    head_cells = []
+    for key, label, sub, align in _HOST_OVERVIEW_HEAD:
+        classes = [part for part in (align,) if part]
+        cls_attr = f' class="{classes[0]}"' if classes else ""
+        sub_html = f'<span class="ho-th-sub">{sub}</span>' if sub else ""
+        head_cells.append(f'<th scope="col" data-col="{key}"{cls_attr}>{label}{sub_html}</th>')
+    parts = [
+        '<section class="ho-block" id="host-resource-overview">',
+        '<h3 class="ho-title">主机资源监控一览表'
+        '<a class="ho-permalink" href="#host-resource-overview" aria-label="主机资源监控一览表（锚点）">#</a>'
+        f'<span class="ho-meta">{meta}</span></h3>',
+        '<p class="ho-hint">← 表格可左右滚动，查看全部 12 列 →</p>',
+        '<div class="ho-scroll" role="region" aria-label="主机资源监控一览表（可左右滚动）" tabindex="0">',
+        '<table class="ho-table" aria-label="主机资源监控一览表">',
+        f"<colgroup>{colgroup}</colgroup>",
+        f"<thead><tr>{''.join(head_cells)}</tr></thead>",
+        "<tbody>",
+    ]
+    if not overview_rows:
+        parts.append(
+            f'<tr><td class="ho-empty-cell" colspan="{OVERVIEW_COLUMN_COUNT}">'
+            "当前项目无已启用主机 · 启用主机并完成一次采集后，这里会显示资源一览</td></tr>"
+        )
+    else:
+        parts.extend(_host_overview_row_html(row) for row in overview_rows)
+    parts += [
+        "</tbody></table></div>",
+        '<ul class="ho-foot">'
+        "<li><b>DISK(GB)</b> 是<b>根分区</b>容量（disk_capacity_tb × 1024），不是整机全部磁盘之和。</li>"
+        "<li><b>使用率 &gt; 80% 的分区</b>是<b>采集层固定 80% 线</b>筛出的分区清单，与结论层的告警线<b>不同</b>："
+        "根分区容量 &gt; 1TB 的主机，磁盘告警线是 <b>85%</b>，其余 80%；70% 起算警戒档。</li>"
+        "<li><b>CPU 负载</b>是 1 / 5 / 15 分钟平均负载（/proc/loadavg），缺失时显示「未采集」，不补 0。</li>"
+        "<li>三档配色与页面、主机卡片同源（host_thresholds）：红 = 告警（bad），琥珀 = 警戒（watch），灰 = 未采集 / 无。</li>"
+        "</ul>",
+        "</section>",
+    ]
+    return parts
+
+
+def _host_section(hosts: dict, collected_at: str = "") -> list[str]:
     """报告的主机分区：**按主机类型分组** + 每台一张**卡片**（指标网格 + 徽标结论）。
 
     为什么不是宽表：14 个指标 + 主机/环境/结论共 17 列，实测 1670px 宽，而正文容器只有
@@ -627,14 +837,18 @@ def _host_section(hosts: dict) -> list[str]:
 
     数据形状见 ``iims_server/executor.collect_hosts_for_report``：主机是**已启用的全量**
     （停用主机不纳入巡检范围），没采到指标的台照实显示"未采集"。
+
+    ``collected_at`` 是本轮采集时间文本（"YYYY-MM-DD HH:MM"），只用于一览表的 meta 展示。
     """
     parts: list[str] = []
     rows = list(hosts.get("hosts") or [])
     note = (hosts.get("note") or "").strip()
     if note:
         parts.append(f'<p class="section-empty">{escape(note)}</p>')
+    # 一览表是面板的**第一块**（设计稿确认的位置）；0 台已启用主机时由它给出空态行
+    # （colspan=12 保表头），替代早年那句孤立的「没有已启用的主机」段落——避免两条空态并排。
+    parts.extend(_host_overview_block(rows, collected_at))
     if not rows:
-        parts.append('<p class="section-empty">本次巡检没有已启用的主机。</p>')
         return parts
 
     # 结论**只算一次**（`host_verdict` 是纯函数）：汇总表、卡片配色与卡片里的命中说明共用。
@@ -1654,7 +1868,7 @@ def render_html(
 
     # —— 主机巡检（可选分区：与 HTTP / 数据库两块独立汇总，包裹在 <details> 里） ——
     if hosts:
-        host_body_parts = _host_section(hosts)
+        host_body_parts = _host_section(hosts, collected_at=f"{started_local:%Y-%m-%d %H:%M}")
         # 主机趋势图（如果有历史数据）
         trend_parts = _host_trends_section(host_trends, hosts)
         if trend_parts:
