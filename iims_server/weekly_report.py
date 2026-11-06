@@ -86,7 +86,7 @@ def resolve_week(raw: str | None, *, now: datetime | None = None) -> WeeklyWindo
 _PEAK_METRICS = ("memory_usage", "disk_usage")
 
 #: 取**最新一次**的指标：文本/清单类没有"峰值"概念，容量类周内基本不变。
-#: 这里是**除 `_PEAK_METRICS` 之外的全部指标**（12 + 2 = 14，与
+#: 这里是**除 `_PEAK_METRICS` 之外的全部指标**（14 + 2 = 16，与
 #: `collector.COLLECTION_COMMANDS` 对齐）。为什么必须全取、而不是"只取判定要用的"：
 #: ``collected`` 判的是"窗口内这台机器到底有没有采到东西"，只盯容量那几个指标会把
 #: 「只采到 cpu_usage / inode_usage」的机器误报成**未采集**；而 `inode_usage` 本身还
@@ -103,6 +103,8 @@ _LATEST_METRICS = (
     "cpu_usage",
     "inode_usage",
     "cpu_loadavg",
+    "cpu_loadavg_5",
+    "cpu_loadavg_15",
     "partition_usage",
 )
 
@@ -231,6 +233,9 @@ def build_weekly_report(
                 "disk_capacity_tb": summary.get("disk_capacity_tb"),
                 "memory_usage": summary.get("memory_usage"),
                 "disk_usage": summary.get("disk_usage"),
+                "cpu_loadavg": summary.get("cpu_loadavg"),
+                "cpu_loadavg_5": summary.get("cpu_loadavg_5"),
+                "cpu_loadavg_15": summary.get("cpu_loadavg_15"),
                 "over_80_partitions": summary.get("over_80_partitions"),
                 "partition_count": len(usages),
                 "autostart_missing": summary.get("autostart_missing"),

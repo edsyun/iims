@@ -26,7 +26,7 @@ import pytest
 from iims_server.collector import ssh_collector as sc
 from iims_server.collector.ssh_collector import CollectCredentials
 
-#: 14 个指标的**期望名单**（顺序即采集顺序）。这张表是刻意的硬编码：
+#: 16 个指标的**期望名单**（顺序即采集顺序）。这张表是刻意的硬编码：
 #: 它让"顺手删/加一个指标"变成红灯，而不是悄悄改变报告口径。
 EXPECTED_METRICS = (
     "system_type",
@@ -41,6 +41,8 @@ EXPECTED_METRICS = (
     "disk_usage",
     "inode_usage",
     "cpu_loadavg",
+    "cpu_loadavg_5",
+    "cpu_loadavg_15",
     "partition_usage",
     "over_80_partitions",
 )
@@ -115,7 +117,7 @@ def _client_factory(client: _FakeSSHClient):
 
 
 def _default_responses(**overrides: str) -> dict[str, tuple[str, str, int]]:
-    """给 14 条命令都造一个"成功且有输出"的默认响应，再按指标名覆盖。"""
+    """给 16 条命令都造一个"成功且有输出"的默认响应，再按指标名覆盖。"""
     responses: dict[str, tuple[str, str, int]] = {}
     for spec in sc.COLLECTION_COMMANDS:
         responses[spec.command] = ("1" if spec.is_numeric else "ok", "", 0)
@@ -126,23 +128,23 @@ def _default_responses(**overrides: str) -> dict[str, tuple[str, str, int]]:
 
 # ---------- 清单 ----------
 
-def test_collection_specs_are_the_fourteen_documented_metrics():
+def test_collection_specs_are_the_sixteen_documented_metrics():
     assert tuple(s.name for s in sc.COLLECTION_COMMANDS) == EXPECTED_METRICS
-    assert len({s.name for s in sc.COLLECTION_COMMANDS}) == 14
+    assert len({s.name for s in sc.COLLECTION_COMMANDS}) == 16
 
 
 def test_every_spec_has_a_unique_chinese_label_and_a_command():
     """标签由**采集清单**提供，前端不再手抄第二份指标清单（规划 §0 的 F13）。"""
     labels = [s.label for s in sc.COLLECTION_COMMANDS]
     assert all(labels), "有指标没写中文标签"
-    assert len(set(labels)) == 14
+    assert len(set(labels)) == 16
     assert all(s.command.strip() for s in sc.COLLECTION_COMMANDS)
 
 
-def test_six_text_metrics_and_eight_numeric():
-    """6 个文本指标（系统/内核/已部署应用/未设开机自启/各分区使用率/超阈值分区）+ 8 个数值指标。
+def test_six_text_metrics_and_ten_numeric():
+    """6 个文本指标（系统/内核/已部署应用/未设开机自启/各分区使用率/超阈值分区）+ 10 个数值指标。
 
-    这个 6/8 的划分是**契约**：文本走 ``text_value``、数值走 ``value``，前端与报告都据此
+    这个 6/10 的划分是**契约**：文本走 ``text_value``、数值走 ``value``，前端与报告都据此
     分派（拿不到的指标显示「-」，绝不用 0 冒充）。
     """
     text = [s.name for s in sc.COLLECTION_COMMANDS if not s.is_numeric]
@@ -155,7 +157,7 @@ def test_six_text_metrics_and_eight_numeric():
         "partition_usage",
         "over_80_partitions",
     ]
-    assert len(numeric) == 8
+    assert len(numeric) == 10
 
 
 def test_only_the_generated_metrics_allow_empty_output():
@@ -205,6 +207,28 @@ def test_600_gib_disk_is_about_half_a_tb(monkeypatch):
     results = {r.metric: r for r in sc.collect_host_metrics(sc.HostInfo("10.0.0.1", "应用", "云"))}
 
     assert 0.4 < results["disk_capacity_tb"].value < 0.6
+
+
+def test_three_loadavg_metrics_parse_proc_loadavg_fields(monkeypatch):
+    """AC1：/proc/loadavg 的 $1/$2/$3 分别落到三个负载指标且数值正确（两位小数精度内）。"""
+    client = _FakeSSHClient(
+        _default_responses(
+            cpu_loadavg="0.64",
+            cpu_loadavg_5="0.97",
+            cpu_loadavg_15="0.96",
+        )
+    )
+    monkeypatch.setattr(sc, "_open_ssh_client", _client_factory(client))
+
+    results = {r.metric: r for r in sc.collect_host_metrics(sc.HostInfo("10.0.0.1", "db", "云"))}
+
+    assert results["cpu_loadavg"].value == pytest.approx(0.64)
+    assert results["cpu_loadavg_5"].value == pytest.approx(0.97)
+    assert results["cpu_loadavg_15"].value == pytest.approx(0.96)
+    # 命令分别取 /proc/loadavg 的不同字段
+    assert _command_of("cpu_loadavg").endswith("'{print $1}' /proc/loadavg")
+    assert _command_of("cpu_loadavg_5").endswith("'{print $2}' /proc/loadavg")
+    assert _command_of("cpu_loadavg_15").endswith("'{print $3}' /proc/loadavg")
 
 
 # ---------- 成败判定（M5）----------
@@ -284,7 +308,7 @@ def test_long_text_values_are_truncated(monkeypatch):
 
 # ---------- 连接层 ----------
 
-def test_connect_failure_marks_all_fourteen_metrics(monkeypatch):
+def test_connect_failure_marks_all_sixteen_metrics(monkeypatch):
     client = _FakeSSHClient(connect_error=OSError("Connection refused"))
     monkeypatch.setattr(sc, "_open_ssh_client", _client_factory(client))
 
@@ -505,7 +529,7 @@ def test_collect_all_hosts_propagates_credential_port(monkeypatch):
     assert opened[1].connect_kwargs.get("port") == 8022, "主机 2 用主机静态信息里的 8022"
 
 
-# ---------- 第 14 个指标：未设开机自启（运行中但 is-enabled=disabled）----------
+# ---------- 第 7 个指标：未设开机自启（运行中但 is-enabled=disabled）----------
 
 
 def test_autostart_command_is_posix_and_always_exits_zero():

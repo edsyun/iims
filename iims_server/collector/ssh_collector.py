@@ -1,11 +1,11 @@
 """iims_server/collector/ssh_collector.py — SSH 远程采集 OS 指标。
 
 通过 paramiko 远程执行 shell 命令，采集主机级运维指标（系统、内核、CPU/内存/磁盘
-容量与使用率、多分区检测等 14 个指标）。**全部每天动态采集**。
+容量与使用率、多分区检测等 16 个指标）。**全部每天动态采集**。
 
 设计上刻意收敛成三件事，改这块前先读：
 
-1. **`COLLECTION_COMMANDS` 是 14 个指标的唯一定义处**（名字 / 中文标签 / 命令 /
+1. **`COLLECTION_COMMANDS` 是 16 个指标的唯一定义处**（名字 / 中文标签 / 命令 /
    是否数值 / 换算系数 / 是否允许空）。前端与报告都从它派生，**不要**在模板里再手抄一份
    指标清单——两份清单必然漂移（规划 §0 的 F13）。
 2. **单位换算发生在 Python 里**（``MetricSpec.scale``），远端命令只负责吐出**原始数值**。
@@ -102,7 +102,7 @@ class MetricSpec:
     allow_empty: bool = False
 
 
-#: 14 个 OS 指标（顺序即采集顺序，也是页面/报告的展示顺序）。
+#: 16 个 OS 指标（顺序即采集顺序，也是页面/报告的展示顺序）。
 #:
 #: 容量类指标刻意让远端吐**字节**（``free -b`` / ``df -B1``），换算交给 Python——
 #: 这样"单位对不对"能在 pytest 里断言（见 tests/test_server_ssh_collector.py）。
@@ -197,6 +197,18 @@ COLLECTION_COMMANDS: tuple[MetricSpec, ...] = (
         name="cpu_loadavg",
         label="CPU 平均负载(1 分钟)",
         command="awk '{print $1}' /proc/loadavg",
+        is_numeric=True,
+    ),
+    MetricSpec(
+        name="cpu_loadavg_5",
+        label="CPU 平均负载(5 分钟)",
+        command="awk '{print $2}' /proc/loadavg",
+        is_numeric=True,
+    ),
+    MetricSpec(
+        name="cpu_loadavg_15",
+        label="CPU 平均负载(15 分钟)",
+        command="awk '{print $3}' /proc/loadavg",
         is_numeric=True,
     ),
     MetricSpec(
@@ -357,7 +369,7 @@ def collect_host_metrics(
     connect_timeout: int = COLLECT_CONNECT_TIMEOUT,
     command_timeout: int = COLLECT_COMMAND_TIMEOUT,
 ) -> list[MetricResult]:
-    """采集单个主机的全部 14 个 OS 指标（连一次，跑完 14 条命令）。
+    """采集单个主机的全部 16 个 OS 指标（连一次，跑完 16 条命令）。
 
     Args:
         host: 主机静态信息。
@@ -370,7 +382,7 @@ def collect_host_metrics(
         command_timeout: 单条命令超时（秒）。
 
     Returns:
-        **恰好 14 条**结果（顺序同 ``COLLECTION_COMMANDS``）；连接失败时全部带 ``error``。
+        **恰好 16 条**结果（顺序同 ``COLLECTION_COMMANDS``）；连接失败时全部带 ``error``。
     """
     results: list[MetricResult] = []
     client = _open_ssh_client()

@@ -95,7 +95,7 @@ def test_workbook_to_sheets_column_widths_are_percentages(server_conn, server_pr
     report = build_weekly_report(all_scope(), server_conn, server_project, window=window)
     detail = {s["name"]: s for s in workbook_to_sheets(render_weekly_workbook(report))}["巡检详情"]
 
-    assert len(detail["columns"]) == 14
+    assert len(detail["columns"]) == 16
     assert abs(sum(detail["columns"]) - 100) < 1.0, detail["columns"]
 
 

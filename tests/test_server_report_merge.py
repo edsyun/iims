@@ -147,7 +147,7 @@ def test_render_html_shows_host_section_grouped_by_type(host_db):
     assert html.count('<section class="host-card') == 1, "卡片数应等于主机数"
     assert "10.0.0.1" in html
     assert "应用服务器" in html, "没有按主机类型分组的小标题"
-    # 14 个采集指标的中文表头**一个都不能少**（布局清单与 `_HOST_COLUMNS` 的漂移另有守卫）
+    # 16 个采集指标的中文表头**一个都不能少**（布局清单与 `_HOST_COLUMNS` 的漂移另有守卫）
     for _name, label in _HOST_COLUMNS:
         assert label in html, f"主机卡片里少了「{label}」列"
     for label in ("CPU 使用率", "内存使用率", "磁盘使用率", "Inode", "各分区使用率", "已部署应用"):
@@ -286,7 +286,7 @@ def test_hosts_param_is_optional_and_backward_compatible(host_db):
 
 
 def _fake_collector(hosts, credentials_by_ip, **kwargs):
-    """假采集器：每台主机返回 14 条成功指标（**绝不连真 SSH**）。"""
+    """假采集器：每台主机返回 16 条成功指标（**绝不连真 SSH**）。"""
     from iims_server.collector.ssh_collector import COLLECTION_COMMANDS, MetricResult
 
     return {
