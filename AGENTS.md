@@ -119,7 +119,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
   [`docs/dev/architecture.md`](docs/dev/architecture.md)**。
 - **「表为唯一权威」原则**：服务端不写也不读每项目的 `targets.json` / `db_instances.json`，
   SQLite 的 `http_target` / `db_instance` 才是权威；**主机清单同理**——唯一权威是 `host_assets` 表，
-  没有任何运行时读 `hosts.json` 的路径；14 个 OS 指标的清单唯一权威是
+  没有任何运行时读 `hosts.json` 的路径；16 个 OS 指标的清单唯一权威是
   `collector.COLLECTION_COMMANDS`。这条最容易被新代理走错。
 
 ### 服务端能力（S2-S7）

@@ -151,7 +151,13 @@ def _fill_summary(sheet, report) -> None:  # noqa: ANN001
 
 
 def _fill_details(sheet, report) -> None:  # noqa: ANN001
-    """「巡检详情」：一行一台，列序与模板一致（A..N）。0 台时给一行说明。"""
+    """「巡检详情」：一行一台，列序与模板一致（A..P，16 列）。0 台时给一行说明。
+
+    列序（D1 修正后）：A 序号 / B 类型 / C IP / D 环境 / E 系统 / F 部署应用
+                    / G CPU(核) / H RAM(GB) / I DISK(GB) / J CPU 负载
+                    / K 内存使用率 / L 磁盘使用率 / M >80%分区 / N 磁盘阈值
+                    / O 风险等级 / P 本周建议
+    """
     if report.hosts:
         rows = _fit_rows(sheet, sample_row=3, count=len(report.hosts))
     else:
@@ -163,19 +169,30 @@ def _fill_details(sheet, report) -> None:  # noqa: ANN001
 
     for row, host in zip(rows, report.hosts):
         _put(sheet, row, 1, host["index"])
-        _put(sheet, row, 2, host["ip"])
-        _put(sheet, row, 3, host["environment"])
-        _put(sheet, row, 4, _detail_text(host["system_type"]))
-        _put(sheet, row, 5, _detail_text(host["deployed_apps"]))
-        _put(sheet, row, 6, _number_text(host["cpu_cores"]))
-        _put(sheet, row, 7, _number_text(host["memory_capacity_gb"], 1))
-        _put(sheet, row, 8, _number_text((host["disk_capacity_tb"] or 0) * 1024 if host["disk_capacity_tb"] else None))
-        _put(sheet, row, 9, _percent_text(host["memory_usage"]))
-        _put(sheet, row, 10, _percent_text(host["disk_usage"]))
-        _put(sheet, row, 11, _detail_text(host["over_80_partitions"]))
-        _put(sheet, row, 12, f"{host['disk_warn_percent']}%")
-        _put(sheet, row, 13, host["risk"])
-        _put(sheet, row, 14, host["suggestion"])
+        _put(sheet, row, 2, host["type"])
+        _put(sheet, row, 3, host["ip"])
+        _put(sheet, row, 4, host["environment"])
+        _put(sheet, row, 5, _detail_text(host["system_type"]))
+        _put(sheet, row, 6, _detail_text(host["deployed_apps"]))
+        _put(sheet, row, 7, _number_text(host["cpu_cores"]))
+        _put(sheet, row, 8, _number_text(host["memory_capacity_gb"], 1))
+        _put(sheet, row, 9, _number_text((host["disk_capacity_tb"] or 0) * 1024 if host["disk_capacity_tb"] else None))
+        _put(
+            sheet,
+            row,
+            10,
+            _load_text(
+                host.get("cpu_loadavg"),
+                host.get("cpu_loadavg_5"),
+                host.get("cpu_loadavg_15"),
+            ),
+        )
+        _put(sheet, row, 11, _percent_text(host["memory_usage"]))
+        _put(sheet, row, 12, _percent_text(host["disk_usage"]))
+        _put(sheet, row, 13, _detail_text(host["over_80_partitions"]))
+        _put(sheet, row, 14, f"{host['disk_warn_percent']}%")
+        _put(sheet, row, 15, host["risk"])
+        _put(sheet, row, 16, host["suggestion"])
 
 
 def _percent_text(value) -> str:  # noqa: ANN001
@@ -184,6 +201,19 @@ def _percent_text(value) -> str:  # noqa: ANN001
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return f"{value:g}%"
     return str(value)
+
+
+def _load_text(load_1, load_5, load_15) -> str:  # noqa: ANN001
+    """三档负载拼成 ``0.64/0.97/0.96``（两位小数）；任一缺失给「未采集」。
+
+    与 `_percent_text` 同口径：**不用 0 冒充**（AGENTS.md §4 第 3 条）。
+    """
+    if any(v is None or v == "" for v in (load_1, load_5, load_15)):
+        return "未采集"
+    try:
+        return f"{float(load_1):.2f}/{float(load_5):.2f}/{float(load_15):.2f}"
+    except (TypeError, ValueError):
+        return "未采集"
 
 
 def _fill_risks(sheet, report) -> None:  # noqa: ANN001

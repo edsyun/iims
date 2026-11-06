@@ -428,6 +428,8 @@ _HOST_COLUMNS: tuple[tuple[str, str], ...] = (
     ("disk_usage", "磁盘使用率(%)"),
     ("inode_usage", "Inode 使用率(%)"),
     ("cpu_loadavg", "平均负载"),
+    ("cpu_loadavg_5", "平均负载(5 分钟)"),
+    ("cpu_loadavg_15", "平均负载(15 分钟)"),
     ("partition_usage", "各分区使用率"),
     ("over_80_partitions", "超 80% 分区"),
     ("autostart_missing", "未设开机自启"),
@@ -444,6 +446,7 @@ _HOST_LABEL = {name: label for name, label in _HOST_COLUMNS}
 _HOST_CARD_ROWS: tuple[tuple[str, ...], ...] = (
     ("system_type", "kernel_version"),
     ("cpu_cores", "cpu_loadavg"),
+    ("cpu_loadavg_5", "cpu_loadavg_15"),
     ("memory_capacity_gb", "memory_usage"),
     ("disk_capacity_tb", "disk_usage"),
     ("cpu_usage", "inode_usage"),

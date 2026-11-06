@@ -110,7 +110,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `agent_collect.py` | 上报通道的**编排层**：令牌（生成/轮换/吊销/鉴权，**只存 sha256**）、心跳判定（闭集原因）、受理上报（复用 `parse_metric_output`）、下发待采请求 |
 | `agent_scripts/` | **主机侧**脚本，随包分发：`iims-agent.sh`（每分钟心跳 → 采集 → 回传，**令牌不进 argv / 不 export**）、`install.sh`（安装器模板，占位符由 `render_install_script` 替换）。新增子包必须同步 `pyproject.toml` 的 `packages` + `package-data` |
 | `host_csv.py` | 主机清单 CSV 的解析与**逐行**校验（纯函数；落库交给 `host_monitor.import_assets` 的单事务） |
-| `collector/ssh_collector.py` | paramiko SSH 采集 14 个 OS 指标；`COLLECTION_COMMANDS` 是**指标清单的唯一权威**，`parse_metric_output` 是**输出解析的唯一权威**（SSH 与主机上报**两条通道共用**——函数住在这个叫 *ssh* 的模块里，但它**不是** SSH 专属；谁都不许另写一份 float / 空输出判定） |
+| `collector/ssh_collector.py` | paramiko SSH 采集 16 个 OS 指标；`COLLECTION_COMMANDS` 是**指标清单的唯一权威**，`parse_metric_output` 是**输出解析的唯一权威**（SSH 与主机上报**两条通道共用**——函数住在这个叫 *ssh* 的模块里，但它**不是** SSH 专属；谁都不许另写一份 float / 空输出判定） |
 | `reporter/html_report.py` | 主机巡检报告（自包含 HTML，无外部资源） |
 | `reporter/xlsx_weekly.py` | 周报 xlsx **纯渲染**（吃装配结果吐 bytes，不碰 DB；模板缺失抛 `WeeklyReportUnavailable`） |
 | `db_tools/` | 数据库结构对比（**只读，不执行任何变更**）：`snapshot.py` 是唯一碰网络/驱动的模块（复用 `core.db_checkers`，`_connect` 注入）、`diff.py`/`sqlgen.py` 是纯函数（不碰网络/文件/SQLite）、`artifacts.py` 是唯一碰文件系统的模块（落 `reports/<slug>/`，路径按调用时取）、`models.py` 是快照/差异数据类（不对应任何表）。**零新表、零迁移** |
