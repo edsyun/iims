@@ -214,7 +214,7 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
 .host-metrics .hm-more { color: #8b939c; font-size: 12px; }
 .host-metrics .hm-empty, .db-metrics .dm-empty { color: #b9c0c8; }
 
-/* —— 主机资源监控一览表（9 列宽表，``_host_overview_block``）——
+/* —— 主机资源监控一览表（7 列宽表，``_host_overview_block``）——
    合并类型+环境、CPU+RAM+DISK 为规格，合计约 990px；
    行装配与上色走 ``host_overview`` / ``host_thresholds.metric_level``，
    与监控页同一套 class（cell-bad / cell-watch / cell-na / cell-none）。 */

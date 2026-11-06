@@ -146,7 +146,8 @@ a:hover { color: var(--navy-d); text-decoration: underline; }
   flex-wrap: wrap;
 }
 .nav a {
-  display: inline-flex; align-items: center;
+  /* 窄屏下 flex 收缩会把链接文字压成一字一行；整项不换行，换行只发生在项与项之间 */
+  display: inline-flex; align-items: center; white-space: nowrap;
   color: #c8dcf2; text-decoration: none;
   padding: 6px 12px; border-radius: 7px;
   font-weight: 500; font-size: 13.5px;
@@ -1064,25 +1065,20 @@ td.password-state, td.password-cleared { color: var(--muted); }
   h1 { font-size: 19px; }
 }
 
-/* ============ 主机资源监控一览表（.ho-* 命名空间，12 列宽表） ============
+/* ============ 主机资源监控一览表（.ho-* 命名空间，9 列宽表） ============
  * 词汇与报告版（iims/core/report.py 主机分区）同名同义，色值各取本端色板：
  *   .cell-bad 告警 / .cell-watch 警戒 / .cell-na 未采集 / .cell-none 无
  *   （「未采集」与「无」是两个语义，绝不能混成一个 class）
  *   .ho-row-bad / .ho-row-watch 行级导航线（与报告版同一词汇）
  * 定级唯一来源是 iims/core/host_thresholds.py：这里只有配色，没有任何阈值。 */
-.ho-table { min-width: 1378px; table-layout: fixed; }
-.ho-table col.c-type  { width: 96px; }
-.ho-table col.c-ip    { width: 124px; }
-.ho-table col.c-env   { width: 100px; }
-.ho-table col.c-sys   { width: 124px; }
-.ho-table col.c-apps  { width: 180px; }
-.ho-table col.c-cpu   { width: 72px; }
-.ho-table col.c-ram   { width: 84px; }
-.ho-table col.c-disk  { width: 84px; }
+.ho-table { min-width: 804px; table-layout: fixed; }
+.ho-table col.c-ip    { width: 130px; }
+.ho-table col.c-sys   { width: 110px; }
+.ho-table col.c-specs { width: 110px; }
 .ho-table col.c-load  { width: 140px; }
 .ho-table col.c-mem   { width: 92px; }
 .ho-table col.c-duse  { width: 92px; }
-.ho-table col.c-parts { width: 190px; }
+.ho-table col.c-parts { width: 130px; }
 
 .ho-table th { vertical-align: bottom; white-space: normal; }
 .ho-table th .th-sub { display: block; font-weight: 400; font-size: 11px; letter-spacing: 0; color: rgba(255, 255, 255, 0.72); margin-top: 1px; }
@@ -1090,25 +1086,14 @@ td.password-state, td.password-cleared { color: var(--muted); }
 .ho-table .num, .ho-table th.num { text-align: right; }
 .ho-table .ctr, .ho-table th.ctr { text-align: center; }
 
-/* 首两列（类型 / IP）横向滚动时固定：滚到右侧后仍认得出是哪台机器。
-   left 偏移 = c-type 列宽（96px），改列宽要同步这里。 */
+/* 首列（IP）横向滚动时固定：滚到右侧后仍认得出是哪台机器。 */
 .ho-table th:first-child, .ho-table td:first-child { position: sticky; left: 0; }
-.ho-table th:nth-child(2), .ho-table td:nth-child(2) {
-  position: sticky; left: 96px;
-  box-shadow: 1px 0 0 var(--line-soft), 6px 0 8px -6px rgba(31, 73, 125, 0.28);
-}
 .ho-table thead th { z-index: 3; }
-.ho-table thead th:first-child, .ho-table thead th:nth-child(2) { z-index: 4; }
-.ho-table tbody td:first-child, .ho-table tbody td:nth-child(2) { z-index: 2; background: inherit; }
+.ho-table thead th:first-child { z-index: 4; }
+.ho-table tbody td:first-child { z-index: 2; background: inherit; }
 
 .ho-ip a { font-weight: 600; text-decoration: none; }
 .ho-ip a:hover { text-decoration: underline; }
-.ho-env { color: var(--text-soft); }
-.ho-apps { margin: 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.55; color: var(--text-soft); }
-.ho-apps li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ho-more { display: block; margin-top: 2px; color: var(--muted-2); font-size: 11.5px; }
-.ho-part { font-size: 12px; line-height: 1.6; }
-.ho-part span { display: block; }
 .ho-load { font-size: 12.5px; white-space: nowrap; }
 
 /* 三档上色：soft 底色 + 深色文字；hover 再深一档，保证告警格不被行 hover 冲掉 */
