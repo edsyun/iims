@@ -1,8 +1,8 @@
 # iims/core/host_overview.py
-"""主机资源监控一览表（13 列宽表）的**行装配**：巡检报告与 Web 监控页共用一份实现。
+"""主机资源监控一览表（8 列宽表）的**行装配**：巡检报告与 Web 监控页共用一份实现。
 
 为什么在 core：报告（``iims/core/report.py``）与监控页（``iims_server``）要同一张
-13 列表，而 ``iims/core`` 绝不 import ``iims_server``（AGENTS.md §2 第 1 条）——装配放
+8 列表，而 ``iims/core`` 绝不 import ``iims_server``（AGENTS.md §2 第 1 条）——装配放
 这里，服务端单向引用。「每台主机怎么取数」各走各的（报告 = 当轮快照、监控页 = 最新
 采集），但「一行怎么摆、一格怎么上色、缺值怎么写」**只有这一份实现**。
 
@@ -236,9 +236,14 @@ def overview_row(
         notes: 主机备注（手工字段，上限 500 字），空回落「—」。
 
     Returns:
-        行字典：``ip / type_env / collected / row_cls`` + 7 个指标格
+        行字典：``ip / type_env / collected / row_cls`` + 8 个指标格
         （``system`` / ``specs`` / ``apps`` / ``load`` /
-        ``mem_use`` / ``disk_use`` / ``over80`` / ``notes``）。IP 列由渲染层直接输出。
+        ``mem_use`` / ``disk_use`` / ``over80`` / ``notes``）。
+        
+        渲染说明：当前 Web 模板与报告均渲染全部 8 列（IP + system + specs + load +
+        mem_use + disk_use + over80 + notes）。``type_env`` 与 ``apps`` 两个 cell
+        为保留输出（历史遗留，当前未被渲染层使用），但行装配仍返回它们以保持契约稳定。
+        IP 列由渲染层直接输出（不走 cell 形状）。
     """
     summary = summary or {}
     capacity_tb = summary.get("disk_capacity_tb")
