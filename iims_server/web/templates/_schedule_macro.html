@@ -1,8 +1,8 @@
 {# 定时任务的**唯一** markup：主机巡检页与项目页共用。
 
-   两页共用同一份配置（`schedule_enabled` / `schedule_time`），表单也 POST 到**同一个**
-   写入端点；`next_target` 只决定保存后回跳哪一页——路由那边按**闭集白名单**判断，
-   绝不把用户输入拼进 Location（否则就是开放重定向）。
+   两页共用同一份配置（`schedule_enabled` / `schedule_time` / `schedule_frequency`），
+   表单也 POST 到**同一个**写入端点；`next_target` 只决定保存后回跳哪一页——路由那边
+   按**闭集白名单**判断，绝不把用户输入拼进 Location（否则就是开放重定向）。
 
    说明段落由调用方用 `{% call %}` 传入（两页措辞不同，且里面要有 <b>）：
    宏**不能**把 intro 当字符串参数收——那会被 autoescape 成字面量 <b>。
@@ -29,13 +29,31 @@
       <input type="checkbox" name="schedule_enabled" value="1" {% if schedule.enabled %}checked{% endif %}>
       {{ enable_label }}
     </label>
-    <label class="field"><span>执行时刻</span>
-      <input type="time" name="schedule_time" value="{{ schedule.time }}" required>
+    <label class="field"><span>执行频率</span>
+      <select name="schedule_frequency" id="schedule-frequency-{{ title | replace(' ', '-') | lower }}">
+        <option value="daily" {% if schedule.frequency == 'daily' %}selected{% endif %}>每天一次</option>
+        <option value="hourly" {% if schedule.frequency == 'hourly' %}selected{% endif %}>每小时一次</option>
+      </select>
+    </label>
+    <label class="field" id="schedule-time-field-{{ title | replace(' ', '-') | lower }}"
+           style="{% if schedule.frequency == 'hourly' %}display:none;{% endif %}">
+      <span>执行时刻</span>
+      <input type="time" name="schedule_time" value="{{ schedule.time }}">
     </label>
     <div style="grid-column: 1 / -1;">
       <button type="submit" class="btn primary">保存</button>
     </div>
   </form>
+  <script>
+    (function() {
+      var sel = document.getElementById('schedule-frequency-{{ title | replace(' ', '-') | lower }}');
+      var field = document.getElementById('schedule-time-field-{{ title | replace(' ', '-') | lower }}');
+      if (!sel || !field) return;
+      sel.addEventListener('change', function() {
+        field.style.display = this.value === 'hourly' ? 'none' : '';
+      });
+    })();
+  </script>
   {% else %}
   <p class="muted">你在该项目里的角色没有编辑权限。</p>
   {% endif %}

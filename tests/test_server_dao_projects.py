@@ -793,6 +793,7 @@ def test_schedule_defaults_and_config_roundtrip(server_conn):
     assert view == {
         "enabled": False,
         "time": "02:00",
+        "frequency": "daily",
         "last_run_at": "",
         "last_ok": 0,
         "last_failed": 0,
@@ -807,6 +808,15 @@ def test_schedule_defaults_and_config_roundtrip(server_conn):
     view = projects_dao.schedule_view(all_scope(), server_conn, project.slug)
     assert view["enabled"] is True
     assert view["time"] == "03:15"
+    assert view["frequency"] == "daily"
+
+    # 测试 hourly 模式
+    projects_dao.set_schedule_config(
+        all_scope(), server_conn, project.slug, enabled=True, time="03:15", frequency="hourly"
+    )
+    view = projects_dao.schedule_view(all_scope(), server_conn, project.slug)
+    assert view["frequency"] == "hourly"
+    assert view["time"] == "03:15"  # hourly 模式保留原时刻
 
 
 @pytest.mark.parametrize("bad", _TIME_RE_CASES)
@@ -886,12 +896,13 @@ def test_list_schedules_respects_scope(server_conn):
     rows = projects_dao.list_schedules(all_scope(), server_conn)
     all_slugs = {row["slug"] for row in rows}
     assert {a.slug, b.slug} <= all_slugs
-    # 这一行是未来 `due_projects(rows, now)` 的数据接口：列集必须**恰好**是这四个
+    # 这一行是未来 `due_projects(rows, now)` 的数据接口：列集必须**恰好**是这些
     # （多一列少一列都会让调度器的读取口径漂移；按行取列名，不用位置索引）。
     assert set(rows[0].keys()) == {
         "slug",
         "schedule_enabled",
         "schedule_time",
+        "schedule_frequency",
         "schedule_last_run_at",
     }
 

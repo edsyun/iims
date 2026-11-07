@@ -903,16 +903,17 @@ def save_schedule(
     project_id: str,
     schedule_enabled: str = Form(""),
     schedule_time: str = Form(""),
+    schedule_frequency: str = Form("daily"),
     next_target: str = Form(""),
     csrf_token: str = Form(""),
     user: User = Depends(deps.get_current_user),
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
-    """保存"定时采集"的开关与时刻（``EDIT_PROJECT``，与 role 表里 project_admin
+    """保存"定时采集"的开关、时刻与频率（``EDIT_PROJECT``，与 role 表里 project_admin
     的"项目内的…调度…配置"一致）。
 
-    时刻在这里**先校验一次**（DAO 还会再挡一次）：非法值要给用户一行中文说明，
+    时刻与频率在这里**先校验一次**（DAO 还会再挡一次）：非法值要给用户一行中文说明，
     而不是把坏值写进库——坏值落库的表现是"开关开着但永远不跑"。
 
     ``next_target`` 决定**保存后回跳哪一页**（项目页的「定时巡检」卡片传 ``"project"``）：
@@ -929,6 +930,7 @@ def save_schedule(
     # （坏值绝不能落成"开关开着但永远不跑"）。
     enabled = (schedule_enabled or "").strip().lower() not in ("", "0", "false")
     time_text = (schedule_time or "").strip() or "02:00"
+    frequency_text = (schedule_frequency or "").strip() or "daily"
     if not projects_dao.SCHEDULE_TIME_RE.match(time_text):
         # DAO 的 `set_schedule_config` 同样校验（纵深防御）：路由这层先挡，是为了给用户
         # 中文说明并**不落库**，而不是让越界的坏值落库成"开着但永不触发"。
@@ -942,9 +944,16 @@ def save_schedule(
             request, conn, scope, project,
             error=f"时刻格式必须是 HH:MM（24 小时制）：{time_text}",
         )
+    if frequency_text not in projects_dao.SCHEDULE_FREQUENCY_VALUES:
+        if next_target == "project":
+            return _redirect(request, f"/projects/{project_id}?schedule=bad")
+        return _list_page(
+            request, conn, scope, project,
+            error=f"频率必须是 {sorted(projects_dao.SCHEDULE_FREQUENCY_VALUES)} 之一：{frequency_text}",
+        )
 
     projects_dao.set_schedule_config(
-        scope, conn, project_id, enabled=enabled, time=time_text
+        scope, conn, project_id, enabled=enabled, time=time_text, frequency=frequency_text
     )
     audit_dao.record(
         conn,
@@ -954,7 +963,7 @@ def save_schedule(
         object_id=project_id,
         project_id=project_id,
         # 只记结构事实，绝不放任何凭据
-        detail={"enabled": enabled, "time": time_text},
+        detail={"enabled": enabled, "time": time_text, "frequency": frequency_text},
         ip=deps.client_ip(request),
     )
     if next_target == "project":

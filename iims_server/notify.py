@@ -10,6 +10,11 @@
 **连续失败升级**：从该轮往前数连续的 `fail` 次数（`_consecutive_failures`），达到
 `ESCALATE_AFTER` 时在文案开头加一句"⚠️ 连续 N 次异常"——设计 §8.2 要的"连续 3 次失败升级"。
 
+**通知抑制窗口**：同一项目在 `SUPPRESS_WINDOW_HOURS` 小时内已有失败轮次且**通知实际发出**
+（`notified_at` 非空）时，抑制本轮通知。发送失败不据此抑制——否则持续故障 + 一次发送
+失败会导致长时间静默。被抑制的轮次**不打断**连续失败计数（抑制的是"发不发通知"，不是
+"连不连续"）。
+
 **秘密边界**：webhook 是项目级密文（`project.feishu_webhook_enc`，AAD = slug），
 本模块解密后**只在内存里**用一次，绝不进日志、审计或页面。SMTP 密码同理。
 
@@ -23,6 +28,7 @@ import logging
 import os
 import sqlite3
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 
 from iims.core.share import ShareError, send_feishu_webhook
 
@@ -31,13 +37,19 @@ from .dao import inspection_runs as runs_dao
 from .dao import item_results as results_dao
 from .dao import projects as projects_dao
 from .dao.scope import internal_scope
+from .models import now_text
 
-__all__ = ["ESCALATE_AFTER", "NotifyOutcome", "run_completed"]
+__all__ = ["ESCALATE_AFTER", "SUPPRESS_WINDOW_HOURS", "NotifyOutcome", "run_completed"]
 
 _logger = logging.getLogger(__name__)
 
 #: 连续失败到几次算"升级"（设计 §8.2）。
 ESCALATE_AFTER = 3
+
+#: 通知抑制窗口（小时）。同一项目在此窗口内已有失败轮次且通知实际发出时，抑制本轮通知。
+#: 与 alert_engine 的抑制窗口同口径（可配置常量），但时长更短（3h vs 12h），因为小时级
+#: 巡检需要更快感知恢复。上线后可调。
+SUPPRESS_WINDOW_HOURS = 3
 
 #: 部署级基础地址（`IIMS_BASE_URL`，如 `https://iims.example`）。**按调用时读环境变量**：
 #: 与 `paths.py` 的环境变量同一条约定（路径/地址不模块级固化）。留空 ⇒ 用相对路径，
@@ -59,6 +71,7 @@ class NotifyOutcome:
     feishu_reason: str = ""
     email_sent: bool = False
     email_reason: str = ""
+    suppressed: bool = False
 
 
 def run_completed(
@@ -101,6 +114,17 @@ def _run_completed(run_id, *, conn, send, base_url) -> NotifyOutcome:
     slug = row["project_slug"]
     streak = _consecutive_failures(slug, run_id, conn=conn)
 
+    # 抑制窗口检查：同一项目在窗口内已有失败轮次且通知实际发出时，抑制本轮通知。
+    # 发送失败（notified_at 为空）不据此抑制——否则持续故障 + 一次发送失败会导致长时间静默。
+    suppressed, suppress_reason = _is_suppressed(slug, conn=conn)
+    if suppressed:
+        return NotifyOutcome(
+            sent=False,
+            reason=suppress_reason,
+            streak=streak,
+            suppressed=True,
+        )
+
     # 飞书通知
     feishu_sent = False
     feishu_reason = ""
@@ -138,6 +162,10 @@ def _run_completed(run_id, *, conn, send, base_url) -> NotifyOutcome:
     elif email_reason:
         to_reasons.append(f"邮件：{email_reason}")
 
+    # 通知实际发出时记录 notified_at（用于抑制窗口判定）
+    if any_sent:
+        _mark_notified(run_id, conn=conn)
+
     return NotifyOutcome(
         sent=any_sent,
         reason="；".join(to_reasons) if to_reasons else "无可用通知渠道",
@@ -146,6 +174,7 @@ def _run_completed(run_id, *, conn, send, base_url) -> NotifyOutcome:
         feishu_reason=feishu_reason,
         email_sent=email_sent,
         email_reason=email_reason,
+        suppressed=False,
     )
 
 
@@ -182,6 +211,9 @@ def _consecutive_failures(slug: str, run_id: int, *, conn: sqlite3.Connection) -
     **按 `id` 倒序**而不是时间戳：同一秒内的顺序不确定（与 `audit.list_recent` 同一条理由）。
     只数 `ok` / `fail` 两种终态：`stopped` / `skipped` 既不算失败也不算"正常跑过"，
     直接**中断计数**（用户主动停止之后的失败，不该继承停止之前的连续次数）。
+
+    **被抑制的轮次不打断连续失败计数**：抑制的是"发不发通知"，不是"连不连续"。
+    这里的计数基于 `status`，与抑制逻辑无关。
     """
     rows = conn.execute(
         "SELECT id, status FROM inspection_run WHERE project_slug = ? AND id <= ? "
@@ -194,6 +226,40 @@ def _consecutive_failures(slug: str, run_id: int, *, conn: sqlite3.Connection) -
             break
         streak += 1
     return streak
+
+
+def _is_suppressed(slug: str, *, conn: sqlite3.Connection) -> tuple[bool, str]:
+    """检查该项目在抑制窗口内是否已有失败轮次且通知实际发出。
+
+    抑制条件：窗口内存在 `status='fail'` 且 `notified_at IS NOT NULL` 的轮次。
+    发送失败（`notified_at` 为空）不据此抑制——否则持续故障 + 一次发送失败会导致长时间静默。
+
+    Returns:
+        (is_suppressed, reason)：是否被抑制及原因。
+    """
+    cutoff = now_text(datetime.now() - timedelta(hours=SUPPRESS_WINDOW_HOURS))
+    row = conn.execute(
+        """SELECT id, notified_at FROM inspection_run
+           WHERE project_slug = ? AND status = 'fail' AND notified_at IS NOT NULL
+                 AND notified_at >= ?
+           ORDER BY notified_at DESC, id DESC
+           LIMIT 1""",
+        (slug, cutoff),
+    ).fetchone()
+    if row:
+        return True, f"窗口内已有失败轮次通知（#{row['id']}，{row['notified_at']}），抑制本轮"
+    return False, ""
+
+
+def _mark_notified(run_id: int, *, conn: sqlite3.Connection) -> None:
+    """记录该轮通知实际发出的时间（用于抑制窗口判定）。
+
+    只在通知**实际发出**（任一渠道成功）时调用；发送失败不调用。
+    """
+    conn.execute(
+        "UPDATE inspection_run SET notified_at = ? WHERE id = ?",
+        (now_text(), run_id),
+    )
 
 
 def _message(row, *, streak: int, conn: sqlite3.Connection, base_url: str | None) -> str:
