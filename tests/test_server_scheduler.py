@@ -41,11 +41,14 @@ def _now(hh: int, mm: int) -> datetime:
     return datetime(2026, 9, 18, hh, mm, 30, tzinfo=TZ)
 
 
-def _row(slug: str, time: str, *, enabled: int = 1, last: str = "") -> dict:
+def _row(
+    slug: str, time: str, *, enabled: int = 1, last: str = "", frequency: str = "daily"
+) -> dict:
     return {
         "slug": slug,
         "schedule_enabled": enabled,
         "schedule_time": time,
+        "schedule_frequency": frequency,
         "schedule_last_run_at": last,
     }
 
@@ -687,3 +690,91 @@ def test_run_due_does_not_count_pending_agent_hosts_as_failures(scheduled_db):
     run = next(r for r in results if r.project_id == slug)
     assert (run.ok, run.failed) == (0, 0)
     assert "已下发采集请求" in run.error
+
+
+# ---------- hourly 模式测试 ----------
+
+
+def test_due_projects_hourly_fires_at_top_of_hour():
+    """hourly 模式：整点触发（14:00 时刻，now=14:00 应到期）。"""
+    rows = [_row("p-a", "02:00", frequency="hourly")]
+    now = datetime(2026, 9, 18, 14, 0, 0, tzinfo=TZ)
+    assert scheduler.due_projects(rows, now) == ["p-a"]
+
+
+def test_due_projects_hourly_fires_within_grace_window():
+    """hourly 模式：GRACE 窗口内仍认账（14:08 时刻，fire_at=14:00 在窗口内）。"""
+    rows = [_row("p-a", "02:00", frequency="hourly")]
+    now = datetime(2026, 9, 18, 14, 8, 0, tzinfo=TZ)
+    assert scheduler.due_projects(rows, now) == ["p-a"]
+
+
+def test_due_projects_hourly_skips_after_grace():
+    """hourly 模式：超过 GRACE 窗口不触发（14:11 时刻，fire_at=14:00 已过期）。"""
+    rows = [_row("p-a", "02:00", frequency="hourly")]
+    now = datetime(2026, 9, 18, 14, 11, 0, tzinfo=TZ)
+    assert scheduler.due_projects(rows, now) == []
+
+
+def test_due_projects_hourly_skips_when_already_ran_this_hour():
+    """hourly 模式：同小时内已跑过则不再触发。"""
+    rows = [_row("p-a", "02:00", frequency="hourly", last="2026-09-18T14:00:30+08:00")]
+    now = datetime(2026, 9, 18, 14, 5, 0, tzinfo=TZ)
+    assert scheduler.due_projects(rows, now) == []
+
+
+def test_due_projects_hourly_runs_again_next_hour():
+    """hourly 模式：下一小时可以再次触发。"""
+    rows = [_row("p-a", "02:00", frequency="hourly", last="2026-09-18T14:00:30+08:00")]
+    now = datetime(2026, 9, 18, 15, 0, 0, tzinfo=TZ)
+    assert scheduler.due_projects(rows, now) == ["p-a"]
+
+
+def test_due_projects_hourly_does_not_catch_up_after_restart():
+    """hourly 模式：服务器迟到不补跑（14:30 启动，14:00 那轮已过期）。"""
+    rows = [_row("p-a", "02:00", frequency="hourly")]
+    now = datetime(2026, 9, 18, 14, 30, 0, tzinfo=TZ)
+    # fire_at=14:00, now-GRACE=14:20, 14:00 < 14:20 ⇒ 不在窗口内
+    assert scheduler.due_projects(rows, now) == []
+
+
+def test_due_projects_hourly_fires_if_within_grace_after_restart():
+    """hourly 模式：服务器迟到但在 GRACE 窗口内仍触发（14:08 启动，fire_at=14:00 在窗口内）。"""
+    rows = [_row("p-a", "02:00", frequency="hourly")]
+    now = datetime(2026, 9, 18, 14, 8, 0, tzinfo=TZ)
+    # fire_at=14:00, now-GRACE=13:58, 13:58 < 14:00 <= 14:08 ⇒ 在窗口内
+    assert scheduler.due_projects(rows, now) == ["p-a"]
+
+
+def test_next_run_at_hourly_returns_next_hour():
+    """hourly 模式：next_run_at 返回下一个整点。"""
+    now = datetime(2026, 9, 18, 14, 5, 30, tzinfo=TZ)
+    expected = datetime(2026, 9, 18, 15, 0, 0, tzinfo=TZ)
+    assert scheduler.next_run_at("02:00", now, frequency="hourly") == expected
+
+
+def test_next_run_at_hourly_at_exact_hour():
+    """hourly 模式：恰在整点时，next_run_at 返回下一个整点（不是当前）。"""
+    now = datetime(2026, 9, 18, 14, 0, 0, tzinfo=TZ)
+    expected = datetime(2026, 9, 18, 15, 0, 0, tzinfo=TZ)
+    assert scheduler.next_run_at("02:00", now, frequency="hourly") == expected
+
+
+def test_due_projects_daily_unchanged_with_frequency_field():
+    """daily 模式：新增 frequency 字段后行为不变（向后兼容）。"""
+    rows = [_row("p-a", "02:00", frequency="daily")]
+    assert scheduler.due_projects(rows, _now(2, 0)) == ["p-a"]
+    # last 为空时，项目仍被视为"今天没跑过"，所以 02:03 仍在窗口内且到期
+    assert scheduler.due_projects(rows, _now(2, 3)) == ["p-a"]
+    # 设置 last 为今天后，不再到期
+    rows_with_last = [_row("p-a", "02:00", frequency="daily", last="2026-09-18T02:00:30+08:00")]
+    assert scheduler.due_projects(rows_with_last, _now(2, 3)) == []
+
+
+def test_due_projects_ignores_invalid_frequency():
+    """非法 frequency 值回落到调用方传入的默认值（daily）。"""
+    rows = [{"slug": "p-a", "schedule_enabled": 1, "schedule_time": "02:00",
+             "schedule_frequency": "invalid", "schedule_last_run_at": ""}]
+    # 调用方传入 frequency="daily"（默认），非法值被忽略
+    assert scheduler.due_projects(rows, _now(2, 0)) == ["p-a"]
+

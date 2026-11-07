@@ -514,6 +514,24 @@ ALTER TABLE alert_rules_new RENAME TO alert_rules;
 CREATE INDEX IF NOT EXISTS idx_alert_rules_scope ON alert_rules(scope);
 """
 
+# 0020：调度频率扩展（每小时巡检改造）
+#
+# 为 project 表新增 schedule_frequency 列，支持 daily（默认）/ hourly 两种模式。
+# hourly 模式下调度器按整点触发（14:00/15:00/...），daily 模式保持原有行为。
+# 默认 'daily' 确保向后兼容：现有项目无需迁移数据即可保持每日一次的行为。
+_M0020_SCHEDULE_FREQUENCY = """\
+ALTER TABLE project ADD COLUMN schedule_frequency TEXT NOT NULL DEFAULT 'daily';
+"""
+
+# 0021：通知抑制支持（每小时巡检改造）
+#
+# 为 inspection_run 表新增 notified_at 列，记录该轮通知实际发出的时间。
+# 用于抑制窗口判定：同一项目在窗口内已有失败轮次且通知实际发出时，抑制本轮通知。
+# 若窗口内那轮通知发送失败（notified_at 为空），不应据此抑制本轮。
+_M0021_NOTIFY_SUPPRESSION = """\
+ALTER TABLE inspection_run ADD COLUMN notified_at TEXT;
+"""
+
 
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
@@ -568,6 +586,16 @@ MIGRATIONS: tuple[Migration, ...] = (
         19,
         "alert_rules_two_levels",
         _wrap(19, "alert_rules_two_levels", _M0019_ALERT_RULES_TWO_LEVELS),
+    ),
+    Migration(
+        20,
+        "schedule_frequency",
+        _wrap(20, "schedule_frequency", _M0020_SCHEDULE_FREQUENCY),
+    ),
+    Migration(
+        21,
+        "notify_suppression",
+        _wrap(21, "notify_suppression", _M0021_NOTIFY_SUPPRESSION),
     ),
 )
 

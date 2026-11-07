@@ -2535,6 +2535,7 @@ def test_schedule_post_rejects_bad_time(server_client, server_admin, world, logi
         assert projects_dao.schedule_view(all_scope(), conn, slug) == {
             "enabled": False,
             "time": "02:00",
+            "frequency": "daily",
             "last_run_at": "",
             "last_ok": 0,
             "last_failed": 0,

@@ -63,6 +63,7 @@ __all__ = [
     "set_smtp_config",
     "smtp_config",
     "SCHEDULE_TIME_RE",
+    "SCHEDULE_FREQUENCY_VALUES",
     "list_schedules",
     "schedule_view",
     "set_schedule_config",
@@ -475,6 +476,10 @@ def webhook_enc(scope: Scope, conn: sqlite3.Connection, project_id: str) -> str:
 #: 用 ``\Z`` 而不是 ``$``：``$`` 也匹配**结尾换行之前**，`"02:00\n"` 会被放进来。
 SCHEDULE_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d\Z")
 
+#: `schedule_frequency` 的合法值闭集：`daily`（每天一次，按 `schedule_time` 触发）/
+#: `hourly`（每小时整点触发）。**只在服务端定义一处**，路由层与 DAO 共用。
+SCHEDULE_FREQUENCY_VALUES = frozenset({"daily", "hourly"})
+
 #: `schedule_last_error` 的**保留**上限（不含省略号）。多主机失败时 `str(exc)` 可能很长，
 #: 不截断会把 project 行撑大，而这一列只是给页面显示一行。
 #: 超过上限时存 `text[:_MAX_ERROR_CHARS] + "…"`，**入库值最多 501 字（500 + 省略号）**；
@@ -490,14 +495,14 @@ def _truncate_error(text: str) -> str:
 
 
 def list_inspection_schedules(scope: Scope, conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    """定时**巡检**的到期判断用：``slug / schedule_enabled / schedule_time / inspect_last_run_at``。
+    """定时**巡检**的到期判断用：``slug / schedule_enabled / schedule_time / schedule_frequency / inspect_last_run_at``。
 
     与 :func:`list_schedules`（宿主采集）刻意分开：两者共用同一份"到点"配置，
     但 last-run 各记各的（共用会让"巡检跑了"把"今天的采集"顶掉）。
     """
     return list(
         conn.execute(
-            "SELECT slug, schedule_enabled, schedule_time, inspect_last_run_at "
+            "SELECT slug, schedule_enabled, schedule_time, schedule_frequency, inspect_last_run_at "
             "FROM project WHERE enabled = 1 ORDER BY slug"
         ).fetchall()
     )
@@ -539,7 +544,7 @@ def list_schedules(scope: Scope, conn: sqlite3.Connection) -> list[sqlite3.Row]:
     **空集合是"什么都看不到"，与 `None` 是两回事**——`Scope` 的 docstring 特意强调过这一点。
     """
     base = (
-        "SELECT slug, schedule_enabled, schedule_time, schedule_last_run_at "
+        "SELECT slug, schedule_enabled, schedule_time, schedule_frequency, schedule_last_run_at "
         "FROM project"
     )
     ids = scope.visible_ids()
@@ -566,6 +571,7 @@ def schedule_view(
     return {
         "enabled": bool(row["schedule_enabled"]),
         "time": row["schedule_time"] or "02:00",
+        "frequency": row["schedule_frequency"] or "daily",
         "last_run_at": row["schedule_last_run_at"] or "",
         "last_ok": int(row["schedule_last_ok"] or 0),
         "last_failed": int(row["schedule_last_failed"] or 0),
@@ -583,23 +589,33 @@ def set_schedule_config(
     *,
     enabled: bool,
     time: str,
+    frequency: str = "daily",
     now: datetime | None = None,
 ) -> None:
-    """写"定时采集"的开关与时刻（用户动作，路由层会记审计）。
+    """写"定时采集"的开关、时刻与频率（用户动作，路由层会记审计）。
 
     `time` 必须匹配 `SCHEDULE_TIME_RE`：**在 DAO 再挡一次**（路由层也挡），
     因为坏值一旦落库，表现是"开关开着但永远不跑"，最难查。
+
+    `frequency` 必须是 `SCHEDULE_FREQUENCY_VALUES` 中的值（`daily` / `hourly`）。
+    **hourly 模式下保留 schedule_time 原值**：用户从 hourly 切回 daily 时原时刻还在，
+    避免"改个频率把时刻丢了"。只有 daily 模式才真正更新 schedule_time。
     """
     scope.require(project_id)
+    if frequency not in SCHEDULE_FREQUENCY_VALUES:
+        raise ValueError(f"频率必须是 {sorted(SCHEDULE_FREQUENCY_VALUES)} 之一：{frequency!r}")
     if not SCHEDULE_TIME_RE.match(time or ""):
         raise ValueError(f"时刻格式必须是 HH:MM（24 小时制）：{time!r}")
-    if _fetch(conn, project_id) is None:
+    row = _fetch(conn, project_id)
+    if row is None:
         raise ProjectNotFoundError(f"项目不存在：{project_id}")
+    # hourly 模式保留原时刻，daily 模式用传入值
+    effective_time = time if frequency == "daily" else (row["schedule_time"] or "02:00")
     with db.transaction(conn):
         conn.execute(
-            "UPDATE project SET schedule_enabled=?, schedule_time=?, updated_at=? "
-            "WHERE slug=?",
-            (1 if enabled else 0, time, now_text(now), project_id),
+            "UPDATE project SET schedule_enabled=?, schedule_time=?, schedule_frequency=?, "
+            "updated_at=? WHERE slug=?",
+            (1 if enabled else 0, effective_time, frequency, now_text(now), project_id),
         )
 
 

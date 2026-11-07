@@ -64,24 +64,36 @@ def _hour_minute(text: str) -> tuple[int, int] | None:
 
 
 def due_projects(
-    rows: Iterable[Any], now: datetime, *, last_run_field: str = "schedule_last_run_at"
+    rows: Iterable[Any],
+    now: datetime,
+    *,
+    last_run_field: str = "schedule_last_run_at",
+    frequency: str = "daily",
 ) -> list[str]:
     """此刻该跑定时任务的项目 slug（**纯函数**：不碰库、不碰时钟）。
 
     三条同时成立才算到期：
 
     1. `schedule_enabled`；
-    2. `schedule_time` 落在 `(now - GRACE, now]` 内（`fire_at` 用**今天**的日期）；
-    3. `last_run_field` 那一列的日期 ≠ 今天（今天还没跑过）。
+    2. `fire_at` 落在 `(now - GRACE, now]` 内；
+    3. `last_run_field` 那一列的"判重前缀"与当前不匹配（本轮还没跑过）。
 
     ``last_run_field`` 让**宿主采集**与**一键巡检**共用这一份到期判断（时刻只有一份配置），
     但各查各的 last-run 列——共用一列会出现"巡检跑了导致今天的采集被跳过"这种串台。
 
-    第 2 条的窗口是**左开右闭**且 `fire_at` 只借今天的日期，所以"窗口"不会变成补跑：
-    服务器 09:00 才起来时 `fire_at` = 今天 02:00，早在 `now - GRACE` 之前 ⇒ 不跑。
+    ``frequency`` 决定 fire_at 与判重前缀的形态：
 
-    第 3 条用**字符串前缀**比日期，不做时区运算：`now_text()` 写回的 `last_run_at` 与本函数的
-    `now` 都是本地时间表示，前 10 个字符就是本地日期。
+    - ``'daily'``（默认）：`fire_at` = 今天 `schedule_time`，判重前缀 = 日期（前 10 字符）。
+      每天只跑一次，与历史行为一致。
+    - ``'hourly'``：`fire_at` = 当前小时的整点（如 14:00），判重前缀 = 日期+小时（前 13 字符）。
+      每小时跑一次，整点触发。
+
+    第 2 条的窗口是**左开右闭**，所以"窗口"不会变成补跑：
+    服务器 09:00 才起来时 daily 的 `fire_at` = 今天 02:00，早在 `now - GRACE` 之前 ⇒ 不跑；
+    hourly 的 `fire_at` = 今天 09:00，恰在窗口内 ⇒ 跑（这是预期行为：整点触发）。
+
+    第 3 条用**字符串前缀**比日期/小时，不做时区运算：`now_text()` 写回的 `last_run_at`
+    与本函数的 `now` 都是本地时间表示。
 
     返回值**排序**，让同一 tick 内的执行顺序稳定（便于测试与看日志）。
 
@@ -89,25 +101,56 @@ def due_projects(
     """
     window_start = now - GRACE
     today = now.date().isoformat()
+    # hourly 模式的判重前缀：日期 + "T" + 小时（如 "2026-11-07T14"）
+    current_hour_prefix = f"{today}T{now.hour:02d}"
     due: list[str] = []
     for row in rows:
         if not row["schedule_enabled"]:
             continue
-        parsed = _hour_minute(row["schedule_time"])
-        if parsed is None:
-            continue
-        fire_at = now.replace(hour=parsed[0], minute=parsed[1], second=0, microsecond=0)
+        # sqlite3.Row 没有 .get() 方法，用 try/except 处理可能缺失的字段
+        try:
+            row_frequency = row["schedule_frequency"] or "daily"
+        except (IndexError, KeyError):
+            row_frequency = "daily"
+        # 调用方传入的 frequency 参数是"全局默认"，行级字段是"项目级覆盖"；
+        # 行级优先（与 DAO 查询返回的字段一致）。
+        effective_frequency = row_frequency if row_frequency in ("daily", "hourly") else frequency
+        if effective_frequency == "hourly":
+            # hourly 模式：fire_at = 当前小时的整点
+            fire_at = now.replace(minute=0, second=0, microsecond=0)
+            # 判重前缀：日期+小时（同小时内跑过就不再跑）
+            dedup_prefix = current_hour_prefix
+            dedup_len = 13  # len("2026-11-07T14")
+        else:
+            # daily 模式：保持原有逻辑
+            parsed = _hour_minute(row["schedule_time"])
+            if parsed is None:
+                continue
+            fire_at = now.replace(hour=parsed[0], minute=parsed[1], second=0, microsecond=0)
+            dedup_prefix = today
+            dedup_len = 10  # len("2026-11-07")
         if not window_start < fire_at <= now:
             continue
         last_run_at = row[last_run_field] or ""
-        if last_run_at[:10] == today:
+        if last_run_at[:dedup_len] == dedup_prefix:
             continue
         due.append(row["slug"])
     return sorted(due)
 
 
-def next_run_at(schedule_time: str, now: datetime) -> datetime | None:
-    """下一次执行时刻（今天还没到就是今天，已过就是明天）；非法时刻返回 `None`。"""
+def next_run_at(
+    schedule_time: str, now: datetime, *, frequency: str = "daily"
+) -> datetime | None:
+    """下一次执行时刻。
+
+    - ``daily``：今天还没到就是今天，已过就是明天；非法时刻返回 `None`。
+    - ``hourly``：当前小时的整点已过就是下一个整点（如 14:05 → 15:00）。
+    """
+    if frequency == "hourly":
+        # hourly 模式：下一个整点
+        fire_at = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+        return fire_at
+    # daily 模式：保持原有逻辑
     parsed = _hour_minute(schedule_time)
     if parsed is None:
         return None

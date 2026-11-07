@@ -266,3 +266,101 @@ def test_executor_wires_notification_after_a_failed_run(world, monkeypatch):
     assert runs_dao.get(internal_scope(), run_id, conn=conn)["status"] == "fail"
     assert sent, "执行器收尾时没有触发通知"
     assert "门户-1" in sent[0] or "异常" in sent[0]
+
+
+# ---------- 通知抑制窗口测试 ----------
+
+
+def test_suppression_window_blocks_second_notification(world):
+    """抑制窗口：同一项目 3 小时内第二次失败通知被抑制。"""
+    conn, project, user = world
+    _set_webhook(conn, project.slug)
+    calls, send = _sent()
+
+    # 第一轮失败，通知发出
+    run1 = _seed_run(conn, project, user, status="fail")
+    outcome1 = notify.run_completed(run1, conn=conn, send=send)
+    assert outcome1.sent is True
+    assert outcome1.suppressed is False
+    assert len(calls) == 1
+
+    # 第二轮失败，通知被抑制（3 小时内已有通知）
+    run2 = _seed_run(conn, project, user, status="fail")
+    outcome2 = notify.run_completed(run2, conn=conn, send=send)
+    assert outcome2.sent is False
+    assert outcome2.suppressed is True
+    assert "窗口内已有失败轮次通知" in outcome2.reason
+    assert len(calls) == 1  # 没有新增
+
+
+def test_suppression_window_allows_after_expiry(world):
+    """抑制窗口过期后允许再次发送。"""
+    conn, project, user = world
+    _set_webhook(conn, project.slug)
+    calls, send = _sent()
+
+    # 第一轮失败，通知发出
+    run1 = _seed_run(conn, project, user, status="fail")
+    outcome1 = notify.run_completed(run1, conn=conn, send=send)
+    assert outcome1.sent is True
+
+    # 手动将 notified_at 改为 4 小时前（超出 3 小时窗口）
+    from iims_server.models import now_text
+    from datetime import timedelta
+    old_time = now_text(datetime.now() - timedelta(hours=4))
+    conn.execute("UPDATE inspection_run SET notified_at = ? WHERE id = ?", (old_time, run1))
+    conn.commit()
+
+    # 第二轮失败，通知可以发出（窗口已过期）
+    run2 = _seed_run(conn, project, user, status="fail")
+    outcome2 = notify.run_completed(run2, conn=conn, send=send)
+    assert outcome2.sent is True
+    assert outcome2.suppressed is False
+    assert len(calls) == 2
+
+
+def test_suppression_does_not_trigger_on_failed_notification(world):
+    """发送失败不触发抑制：窗口内那轮通知没发出去，本轮不应被抑制。"""
+    conn, project, user = world
+    _set_webhook(conn, project.slug)
+    calls, send = _sent()
+
+    # 第一轮失败，但发送失败（notified_at 不会被设置）
+    run1 = _seed_run(conn, project, user, status="fail")
+
+    def failing_send(url, text):
+        raise notify.ShareError("模拟发送失败")
+
+    outcome1 = notify.run_completed(run1, conn=conn, send=failing_send)
+    assert outcome1.sent is False
+    assert outcome1.feishu_sent is False
+
+    # 第二轮失败，通知可以发出（第一轮没成功发送，不触发抑制）
+    run2 = _seed_run(conn, project, user, status="fail")
+    outcome2 = notify.run_completed(run2, conn=conn, send=send)
+    assert outcome2.sent is True
+    assert outcome2.suppressed is False
+    assert len(calls) == 1
+
+
+def test_suppressed_run_does_not_break_consecutive_failure_count(world):
+    """被抑制的轮次不打断连续失败计数。"""
+    conn, project, user = world
+    _set_webhook(conn, project.slug)
+    calls, send = _sent()
+
+    # 连续 3 轮失败
+    run1 = _seed_run(conn, project, user, status="fail")
+    outcome1 = notify.run_completed(run1, conn=conn, send=send)
+    assert outcome1.streak == 1
+
+    run2 = _seed_run(conn, project, user, status="fail")
+    outcome2 = notify.run_completed(run2, conn=conn, send=send)
+    assert outcome2.suppressed is True
+    assert outcome2.streak == 2  # 被抑制但计数继续
+
+    run3 = _seed_run(conn, project, user, status="fail")
+    outcome3 = notify.run_completed(run3, conn=conn, send=send)
+    assert outcome3.suppressed is True
+    assert outcome3.streak == 3  # 被抑制但计数继续，达到升级阈值
+

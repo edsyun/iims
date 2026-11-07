@@ -593,7 +593,9 @@ def schedule_view(scope: Scope, conn: sqlite3.Connection, project_id: str) -> di
     # 统一回 `"—"`；原始值仍留在 `view["last_run_at"]`，测试与其它调用方照旧可用。
     view["last_run_relative"] = _relative_time(view["last_run_at"])
     view["next_run"] = (
-        scheduler.next_run_at(view["time"], datetime.now().astimezone())
+        scheduler.next_run_at(
+            view["time"], datetime.now().astimezone(), frequency=view["frequency"]
+        )
         if view["enabled"]
         else None
     )
