@@ -17,20 +17,22 @@
 | [`docs/dev/prod-deploy.md`](docs/dev/prod-deploy.md) | **生产部署手册**（从拿到 Jenkins 构建产物到服务上线） |
 | [`docs/dev/report-layout.md`](docs/dev/report-layout.md) | 报告 HTML 布局（V2 概览区 / 卡片 / `<details>` / 预览沙箱） |
 | [`docs/designs/2026-09-11-database-metrics-monitoring-design.md`](docs/designs/2026-09-11-database-metrics-monitoring-design.md) | 指标口径、阈值、边界 |
+| [`docs/designs/v1.1-api-spec.md`](docs/designs/v1.1-api-spec.md) | **v1.1 趋势 / 告警 REST 契约**、分级保留天数、告警通知口径 |
 
 ---
 
 ## 1. 这个仓库是什么
 
 **IIMS（Intelligent Inspection Management System / 智能巡检系统）**：连上 VPN 后一键巡检
-HTTPS 应用与 MySQL / Redis / Doris 数据库，产出自包含 HTML 日报，可分享到飞书群或微信。
+HTTPS 应用、MySQL / Redis / Doris 数据库与 Linux 主机，产出自包含 HTML 日报与 Excel 周报，
+可分享到飞书群或微信；服务端另有趋势分析、主动告警与邮件通知（v1.1 起）。
 
 | 形态 | 位置 | 说明 |
 | --- | --- | --- |
 | 桌面应用（**v1.0 起冻结**，只修 bug） | `iims/` | PySide6：登录 + 选项目 + 两个页签 + 链式「一键巡检」 |
 | 命令行 | `iims/cli.py` | 同一套 `core` 引擎，无图形环境可跑（服务器 / cron / CI）；**不校验登录密码**，用 `--project` 指定项目 |
-| 服务端（v1.0 起，**唯一主线**） | `iims_server/` | FastAPI + SQLite + 服务端渲染：多用户 / 4 角色 / 项目级隔离；**S2 起可在 Web 上配项目与检查项、导入桌面端配置包**，**S5 起可在 Web 上配主机与 SSH 凭据并手动采集 OS 指标**，巡检执行在 S3 |
-| 设计稿（静态 HTML） | `docs/ui/` | 3 个自包含视觉稿，浏览器直接打开即可看 |
+| 服务端（v1.0 起，**唯一主线**） | `iims_server/` | FastAPI + SQLite + 服务端渲染：多用户 / 4 角色 / 项目级隔离；**S2 起可在 Web 上配项目与检查项、导入桌面端配置包**，**S5 起可在 Web 上配主机与 SSH 凭据并手动采集 OS 指标**，巡检执行在 S3；**v1.1 起有指标时序 / 主动告警 / 趋势分析 / SMTP 邮件通知**，v1.1.2 起告警规则可按项目自定义，v1.1.3 起有 SMTP Web 配置页与主机资源监控一览表 |
+| 设计稿（静态 HTML） | `docs/ui/` | 5 个自包含视觉稿（含主机资源一览表 Web / 报告两版），浏览器直接打开即可看 |
 
 v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一个报告目录）与**登录门槛**
 （本地密码哈希，不是加密边界；忘记可在数据目录删 `auth.json` 重置）。首次运行先选**数据存储目录**
@@ -122,19 +124,25 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
   没有任何运行时读 `hosts.json` 的路径；16 个 OS 指标的清单唯一权威是
   `collector.COLLECTION_COMMANDS`。这条最容易被新代理走错。
 
-### 服务端能力（S2-S7）
+### 服务端能力（S2-S7 与 v1.1.x）
 
-每条都已有设计稿（`docs/superpowers/specs/`）与单元测试；这一段只列**当前代码里的事实**与
+每条都已有设计稿（`docs/superpowers/specs/` 或 `docs/designs/`）与单元测试；这一段只列**当前代码里的事实**与
 **唯一入口**，理由/取舍看设计稿。
 
 | 能力 | 模块 / 入口 | 设计稿 |
 | --- | --- | --- |
-| **S2 项目 / 检查项 / 桌面端配置包导入** | `iims_server/bundle_import.py`（桌面端 → 服务端适配器）+ `web/routes_bundle.py` | `bundle-import-design.md` |
+| **S2 项目 / 检查项 / 桌面端配置包导入** | `iims_server/bundle_import.py`（桌面端 → 服务端适配器）+ `web/routes_bundle.py`；导出走 `bundle_export.py`（从**表**读，不碰磁盘 JSON） | `bundle-import-design.md` / `2026-09-28-project-export-design.md` |
 | **S3 巡检执行器** | `iims_server/executor.py` + `web/routes_inspection.py`（轮次表 `inspection_run`） | `2026-09-18-server-inspection-executor-design.md` |
-| **S4 定时调度 + 飞书通知** | `iims_server/scheduler.py`（定时采集 + 一键巡检到点触发）+ `notify.py`（异常推送） | `2026-09-18-host-scheduled-collection-design.md` |
-| **S5 主机监控**（SSH + agent） | `iims_server/collector/ssh_collector.py` + `web/routes_monitoring.py` + `host_collect.py`（`COLLECTION_LOCK`） | host-monitoring 系列 |
+| **S4 定时调度 + 飞书/邮件通知** | `iims_server/scheduler.py`（定时采集 + 一键巡检到点触发 + 保留清理 cron）+ `notify.py`（轮次异常推飞书 + 发邮件） | `2026-09-18-host-scheduled-collection-design.md` |
+| **S5 主机监控**（SSH + agent） | `iims_server/collector/ssh_collector.py` + `web/routes_monitoring*.py`（页面 / 写操作 / 报告与 API 三分，见 `docs/dev/split-routes-monitoring.md`）+ `host_collect.py`（`COLLECTION_LOCK`）+ `host_csv.py`（CSV 导入纯函数校验） | host-monitoring 系列 |
 | **S5 历史报告 / 周报 Excel** | `web/routes_inspection.py`（按日报告）+ `iims_server/weekly_report.py`（装配）+ `iims_server/reporter/xlsx_weekly.py`（纯渲染，吐 bytes） | weekly-report-design |
 | **S6 数据库结构对比工具** | `iims_server/db_tools/`（`snapshot` 碰网络 / `diff` + `sqlgen` 纯函数 / `models` 数据类 / `artifacts` 唯一碰文件系统）+ `web/routes_db_tools.py` | db-tools-design |
+| **慢 SQL 监控页** | `web/routes_slow_sql.py`（项目级汇总 + 实例历史明细）+ `dao/slow_sql_history.py` + `core/slow_sql_view.py`（日报与 Web 唯一共享装配）+ `core/slow_sql_thresholds.py`（展示分档唯一来源）+ `core/db_metrics_history.py`（`Slow_queries` 跨轮差分基线） | `2026-09-27-server-slow-sql-design.md` / `2026-09-27-slow-sql-presentation-design.md` |
+| **首页总览** | `web/overview.py`（只读装配，服务端 inline SVG）+ `web/routes_home.py` | — |
+| **v1.1 趋势基线 + 主动告警** | `timeseries.py`（巡检后写 `metric_timeseries`）+ `alert_engine.py`（检测 / 抑制）+ `retention.py`（分级保留清理）+ `web/routes_alert_pages.py`（告警列表 / 详情 / 趋势页 / 规则设置页 `/alerts/rules`）+ `web/routes_alerts.py`（B8/B9 JSON API）+ `core/trend_chart.py`（日报内嵌趋势 SVG） | `docs/designs/v1.1-api-spec.md` |
+| **v1.1.1+ SMTP 邮件通知** | `email_notify.py`（发送）+ `smtp_settings.py`（纯函数校验/归类）+ `cli.py` 的 `smtp-set` / `smtp-test` + 项目页 SMTP 配置卡片（`routes_projects._smtp_context`） | `2026-11-05-smtp-config-ui-design.md` |
+| **v1.1.2 告警规则自定义** | `dao/alert_rules.py`（`DEFAULT_THRESHOLDS` + `set_rules` 批量接口，单事务写入）——告警页路由顺序 `/alerts/rules` 必须先于 `/alerts/{alert_id}` | `2026-11-05-alert-rule-settings-design.md` |
+| **v1.1.3 主机资源监控一览表** | `core/host_overview.py`（**行装配唯一实现**：报告区块与 Web 监控页共用，模板零阈值零格式化） | `docs/ui/host-resource-overview-{web,report}.html`（静态视觉稿） |
 
 ### 服务端三件容易踩错的事
 
@@ -146,15 +154,20 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 3. **`/api/agent/*` 是全仓唯一不调 `check_csrf` 的写路由**：它没有 cookie 会话，**绝不**回退
    到 cookie——一旦回退，CSRF 面立刻回来。
 
-### 通知（飞书）
+### 通知（飞书 + 邮件）
 
 `notify.py` 三条口径：**只报忧**（只推 `status='fail'`；正常 / 停止 / 跳过都不推）、
 **只推最新那一轮**（同一串失败不刷屏）、**连续失败升级**（`ESCALATE_AFTER=3`，从该轮往前数连续
-fail，中间有 `ok`/`stopped`/`skipped` 就中断）。webhook 是项目级密文（AAD 绑 slug），
+fail，中间有 `ok`/`stopped`/`skipped` 就中断）。飞书与 SMTP **双通道**，`email_notify.py`
+复用同一策略框架。webhook 与 SMTP 密码都是项目级密文（AAD 绑 slug），
 解密后只在内存用一次；**发送失败绝不影响巡检**（结论早已落库）。
 `IIMS_BASE_URL` 决定通知里的报告链接前缀（留空则用相对路径）。
-监控页 / 项目页有「发送测试通知」按钮（`POST /projects/{id}/webhook/test`，`EDIT_PROJECT`）——
-通知只在异常时才发，配错的 webhook 平时看不出来，所以要能当场验证。
+监控页 / 项目页有「发送测试通知」按钮（`POST /projects/{id}/webhook/test` 与
+`POST /projects/{id}/smtp/test`，均 `EDIT_PROJECT`）——
+通知只在异常时才发，配错的 webhook / SMTP 平时看不出来，所以要能当场验证；
+CLI 侧同款能力是 `iims-server smtp-set`（部分更新语义，密码走环境变量或交互、**不进 argv**）
+与 `smtp-test`。**主动告警（`alert_engine`）的通知只走邮件**，与轮次异常通知是两条独立链路；
+同一问题（scope+ip+metric+level）在抑制窗口（1h/6h/12h/24h，默认 12h）内只通知一次。
 
 ### 报告与预览
 
@@ -190,10 +203,16 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
    （用 `_guard(messages, "指标名", gather)` 包住每个指标）。
 3. **拿不到的指标不要输出该 key**，也不要用 `0` 或假值冒充；展示统一走 `slow_sql_format`
    （**0 = 不可得 → 显示「-」**）。
-4. **阈值只在 `core/config.py` 定义，不做逐实例覆盖**（YAGNI）：`DB_CONN_WARN_RATIO` /
-   `DB_MEM_WARN_RATIO` / `DB_BE_ALIVE_WARN_RATIO`。新增展示型指标**不要**顺手引入新阈值。
+4. **每类阈值只有一个来源，别处不许复刻**。数据库容量预警阈值只在 `core/config.py`
+   （`DB_CONN_WARN_RATIO` / `DB_MEM_WARN_RATIO` / `DB_BE_ALIVE_WARN_RATIO`，**不做逐实例覆盖**）；
+   主机展示定级只在 `core/host_thresholds.py`（§4.2）；慢 SQL 展示分档只在
+   `core/slow_sql_thresholds.py`（1s 黄 / 5s 红，青黄分界复用采集侧
+   `DB_SLOW_SQL_DEFAULT_SECONDS` 换算，**5s 是唯一新增数字**）；主动告警默认阈值只在
+   `dao/alert_rules.DEFAULT_THRESHOLDS`——**唯一刻意支持按项目自定义的一档**（v1.1.2 起
+   `alert_rules` 表覆盖默认值，页面走 `set_rules` 批量接口）。新增展示型指标**不要**顺手
+   引入新阈值；确需新增，必须登记进上述唯一来源并在本条挂上号。
 5. **面向用户的文案一律中文**，且要可操作（如「未安装 PyMySQL 驱动，请先安装：pip install PyMySQL」）。
-6. **口径差异必须写进报告**，不要"抹平"。下面按"指标 → 阈值 → 主机"三组分述。
+6. **口径差异必须写进报告**，不要"抹平"。下面按 §4.1-§4.5 分述（指标 → 阈值 → 主机 → 通道 → 巡检/定时 → 趋势/告警）。
 
 ### 4.1 数据库指标口径（MySQL / Redis / Doris）
 
@@ -271,6 +290,27 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
   **唯一例外**（`tests/test_server_audit_secrets.py` 按 detail 标记放行）。
   **刻意不种"系统用户"**：那会让 `iims-server init` 认为库里已有用户而跳过首个超管的创建。
 
+### 4.5 趋势时序与主动告警（v1.1，服务端事实）
+
+- **时序写入时机唯一**：`timeseries.collect_and_store_timeseries` 由 `executor._worker`
+  在主机采集与告警检测之后、写报告之前调用；**写入失败绝不拖垮巡检**（try/except 包住，
+  单向降级同 §4 第 2 条）。只有 **float** 值才写：主机指标取每台 `summary`、
+  数据库取 `DbCheck.prometheus_metrics` 里可解析为 float 的键。
+- **慢 SQL 不拆进时序**：它是累计快照 / 窗口口径（§4.1），与瞬时指标混进同一条曲线就是
+  口径混合（契约见 `docs/designs/v1.1-api-spec.md`）。
+- **告警与展示定级互补、不互替**：`host_thresholds.host_verdict()` 判主机整体结论
+  （报告 / 页面上色），`alert_engine` 按 `alert_rules`（默认 + 项目级自定义）判**单指标**
+  是否触发 warning / critical 并主动通知。检测范围与 `DEFAULT_THRESHOLDS` 对齐：
+  磁盘 / 内存 / CPU / 数据库连接数四项。
+- **告警状态流转**：`pending → acknowledged → resolved`；读走 `VIEW_REPORTS`、
+  写（含批量）走 `RUN_INSPECTION`，JSON API 契约锁定在 `v1.1-api-spec.md`
+  （错误格式 `{"error": {"code", "message"}}`，写路由全部 `check_csrf`）。
+- **分级保留清理**（`retention.py`）：`metric_timeseries` / `host_metrics` / `slow_sql_history`
+  90 天、`alert_records` / `inspection_run` 180 天、`audit_log` 365 天；每天凌晨 2:30 由
+  `scheduler` cron 触发，**每批 `_BATCH_SIZE` 行逐批提交**（WAL 下大 DELETE 会长锁阻塞读）；
+  `item_result` 靠外键级联随 `inspection_run` 删。清理审计行没有操作者——与定时轮次
+  同一例外口径（project_id 为空的行不要求 user_id + ip）。
+
 7. **行结果可能是字典也可能是元组**（PyMySQL 普通 cursor 返回元组、DictCursor 返回字典）：
    按列名取值用 `db_checkers.cell`（按名优先，非字典行自动回退位置索引）/ `db_checkers.row_field`，**不要**用 `row[index]`；`_row_number` 是 core 内部名，服务端不要 import。
 
@@ -320,6 +360,9 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py     # 界面离�
 # 周巡检报告（Excel）：装配 + 渲染 + 下载口（不连真 SSH；模板缺失时报中文错而不是 200）
 # 依赖：openpyxl（已在 [server] extra 里；模板随包分发，见 reporter/templates/）
 .venv311/bin/python -m pytest tests/test_server_weekly_report.py -q
+
+# v1.1 趋势 / 告警 / SMTP / 慢 SQL 监控 / 总览（全部离线，不发真邮件、不连真 SMTP）
+.venv311/bin/python -m pytest -q -k "alert or timeseries or retention or smtp or slow_sql or trend or overview"
 
 # Docker 容器化部署（v1.0 S6 起，详见 docs/dev/server-ops.md §7.8）
 # 依赖由 pip 从阿里云 PyPI 镜像**在线**装进 builder 阶段（构建机需能访问 mirrors.aliyun.com）；

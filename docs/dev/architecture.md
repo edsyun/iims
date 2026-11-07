@@ -31,7 +31,12 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `secrets` | 字段级加密（scrypt + AES-256-GCM，`record_aad()` 构造 AAD） |
 | `auth` | 登录密码 PBKDF2 哈希（含可注入的 `ITERATIONS`，供测试调低） |
 | `slow_sql_format` | 展示格式化：**0 = 不可得 → 「-」** |
+| `slow_sql_thresholds` | 慢 SQL 展示分档的**全站唯一来源**（青/黄分界 = `DB_SLOW_SQL_DEFAULT_SECONDS` 换算 1000ms；`5s` 是唯一新增数字）——日报与 Web 页共用，放 core 让服务端单向引用 |
+| `slow_sql_view` | 慢 SQL 展示模型：日报 HTML 与 Web 页**唯一共享**的装配层（纯函数；分档 / 趋势涨跌 / TopN 口径单源，markup 各端自理） |
+| `db_metrics_history` | `Slow_queries` 跨轮差分的 JSONL 基线读写（纯函数、显式 path）；**先 read_baseline 再 append_snapshot**，顺序反了增量恒为 0 |
 | `host_thresholds` | 主机容量阈值的**唯一来源**（内存 80%、磁盘按容量分档 85/80、70% 警戒档）与 `host_verdict()` 结论函数 |
+| `host_overview` | 主机资源监控一览表的**行装配唯一实现**（报告区块与 Web 监控页共用；单元格 `{text, cls, title}` 在这里算好，模板零阈值零格式化；「未采集」与「无」是两个不同 class） |
+| `trend_chart` | 日报趋势图 **inline SVG** 渲染（v1.1 趋势基线；纯 Python 坐标计算，不引第三方 JS） |
 
 版本号规则在包根 `iims/__init__.py`（`version_string()` / `version_tuple()`，见 AGENTS.md §2 第 7 条）。
 
@@ -51,17 +56,26 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | 模块 | 职责 |
 | --- | --- |
 | `app.py` | FastAPI 装配 + 横切关注点：会话解析、异常 → 303/404、静态、`/healthz`、`/readyz` |
+| `asgi.py` | 正式生产 ASGI 入口（uvicorn 加载的模块级 `app`；与 `smoke_app.py` 的守门口径互为对照） |
 | `deps.py` | 依赖注入：连接 / 当前用户 / `Scope` / 能力校验 / CSRF / `client_ip` |
 | `rendering.py` | Jinja2 装配 |
-| `routes_home.py` | `/`、`/me`、`/about` |
-| `overview.py` | 首页总览**只读装配**：KPI / 项目构成 / 结论分布 / 主机水位 / 报告趋势 / 需要关注 / 最近巡检动态。`build(scope, conn, …)` 是唯一入口——**它不是路由**，不碰 `Request`、不读 `request.state.roles`（角色显示由路由层自己拼，与 `routes_projects._project_row` 同款），可见性只认传进来的 `scope` |
-| `routes_auth.py` | `/login`、`/logout` |
-| `routes_admin.py` | `/admin/*`：用户 / 授权 / 审计 |
-| `routes_projects.py` | `/projects`：项目列表、详情、增改删、启停、webhook |
+| `filters.py` | Jinja2 全局过滤器（主机监控展示层格式化 4 个：`format_bytes` / `format_duration` / `verdict_for` / `worst_state`；阈值判定只引用 `core.host_thresholds`，不另写一套） |
+| `routes_home.py` | `/`、`/me`、`/about`；首页总览的权限与渲染（取数全在 `overview.py`） |
+| `overview.py` | 首页总览**只读装配**：KPI / 项目构成 / 结论分布 / 主机水位 / 报告趋势 / 需要关注 / 最近巡检动态。`build(scope, conn, …)` 是唯一入口——**它不是路由**，不碰 `Request`、不读 `request.state.roles`（角色显示由路由层自己拼，与 `routes_projects._project_row` 同款），可见性只认传进来的 `scope`。图表是**服务端渲染的 inline SVG**（不引第三方 JS、不发额外请求）；拿不到就显示「—」，绝不拿 0 冒充 |
+| `routes_auth.py` | `/login`、`/logout`（含历史 root-path cookie 清理，见 §4 第 5 条） |
+| `routes_admin.py` | `/admin/*`：用户 / 授权 / 审计（能力**逐条**挂路由：`MANAGE_USERS` / `MANAGE_GRANTS`） |
+| `routes_projects.py` | `/projects`：项目列表、详情、增改删、启停、webhook；**SMTP 配置卡片**（`_smtp_context`，v1.1.3 Web 配置入口）与 `webhook/test`、`smtp/test` 两个测试端点 |
 | `routes_targets.py` | `/projects/{project_id}/targets`：HTTP 检查项增改删 + 批量 |
 | `routes_instances.py` | `/projects/{project_id}/instances`：数据库实例增改删 + 批量 |
 | `routes_bundle.py` | `/projects/import*`：配置包上传 → 预览 → 按项目选模式落库 |
-| `routes_monitoring.py` | `/projects/{project_id}/monitoring*`：主机监控（列表 / 增改删 / 批量 / CSV 导入 / SSH 凭据 / 采集 / 详情 / 报告 / 多主机对比 `compare`）+ 同前缀的只读 JSON API |
+| `routes_inspection.py` | 巡检轮次（S3）：启动 / 停止 / 详情 / 状态轮询 / 报告下载 + 历史按日报告。`/runs/{run_id}` 路径里**没有** `project_id`——先 `get_run(run_id, scope)`（DAO 行级过滤）再按行里的 slug 判能力 |
+| `routes_monitoring.py` | 主机监控**页面处理**（列表 / 对比 / 新建主机；GET 渲染 + POST 重定向）。写操作在 `_forms`、报告与 API 在 `_reports`、视图装配在 `_views`——拆分缘由见 [`split-routes-monitoring.md`](split-routes-monitoring.md) |
+| `routes_monitoring_forms.py` | 主机监控**写操作**：增删改 / CSV 导入 / 凭据 / agent 令牌 / 采集触发 / 定时配置 |
+| `routes_monitoring_views.py` | 主机监控**视图装配**（含主机资源监控一览表：行装配调 `core.host_overview`，模板零阈值零格式化） |
+| `routes_monitoring_reports.py` | 主机监控**报告 + JSON API**：监控报告 / 周报表导出与预览、主机列表 / 详情 / 指标 API |
+| `routes_slow_sql.py` | 慢 SQL 监控（项目级汇总 + 单实例历史明细）：页面 + JSON API，全走 `VIEW_REPORTS`；装配调 `core.slow_sql_view` |
+| `routes_alert_pages.py` | 告警管理**页面**（v1.1 F1/F3）：列表（筛选 + 分页 + 批量状态流转）、详情、趋势页（多指标折线 7/30 天）、**告警规则设置页** `/alerts/rules`（v1.1.2；路由顺序必须先于 `/alerts/{alert_id}`）。阈值带只用 `core.host_thresholds` 既有常量 |
+| `routes_alerts.py` | 告警状态（B8）与趋势数据（B9）的 **JSON API**：读 `VIEW_REPORTS` / 写 `RUN_INSPECTION`；写路由全部 `check_csrf`（令牌 `X-CSRF-Token` 头优先）；错误格式锁定 `{"error": {code, message}}`（契约 `docs/designs/v1.1-api-spec.md`） |
 | `routes_db_tools.py` | `/projects/{project_id}/db-tools*`：数据库结构对比（页面 / 库下拉 JSON / 对比 = `VIEW_REPORTS`；保存与下载变更脚本 = `POST+CSRF+EDIT_PROJECT` / `VIEW_REPORTS`）。**只读**：没有任何修改被对比库的代码路径 |
 | `routes_agent.py` | `/api/agent/*`：主机上报通道的 HTTP 入口（3 条，见下）。鉴权是**逐台令牌**（`Authorization: Bearer`），**不认 cookie 会话**，是全仓唯一**不调 `check_csrf`** 的写路由 |
 
@@ -83,11 +97,15 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 
 ### `dao/`（**行级 scope 强制**，见 AGENTS.md §2 第 9 条）
 
+`alert_records`（告警记录 + 抑制判定 `is_suppressed`，抑制窗口 1h/6h/12h/24h、默认 12h）/
+`alert_rules`（告警规则：`DEFAULT_THRESHOLDS` 磁盘 70/90、内存 80/90、CPU 70/85、连接数 60/80，
+项目级自定义走 `set_rules` 批量接口单事务写入）/
 `audit` / `host_agent`（`host_agent`：上报令牌哈希 + 单槽待采请求 + 心跳/上报时刻；**唯一一个
 没有 `scope` 参数的函数是 `find_by_token_hash`**——鉴权时还没有项目身份，它按令牌哈希全局查一行）/
 `host_monitor`（`host_assets` / `host_metrics` / `host_credential` /
-`host_credential_override`）/ `instances` /
-`memberships` / `projects` / `scope`（`Scope` 本身）/ `sessions` / `settings` / `targets` / `users`。
+`host_credential_override`）/ `inspection_runs` / `instances` / `item_results` /
+`memberships` / `metric_timeseries`（v1.1 时序表）/ `projects` / `scope`（`Scope` 本身）/
+`sessions` / `settings` / `slow_sql_history`（慢 SQL 历史归档）/ `targets` / `users`。
 
 ⚠️ `host_assets` 的主键是 `(scope, ip)`，**没有 `id` 列**：写"取现有行"一律按这两列
 （`SELECT id FROM host_assets` 曾让两个写函数 100% 抛 `OperationalError`，见 pitfalls）。
@@ -115,8 +133,13 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `reporter/xlsx_weekly.py` | 周报 xlsx **纯渲染**（吃装配结果吐 bytes，不碰 DB；模板缺失抛 `WeeklyReportUnavailable`） |
 | `db_tools/` | 数据库结构对比（**只读，不执行任何变更**）：`snapshot.py` 是唯一碰网络/驱动的模块（复用 `core.db_checkers`，`_connect` 注入）、`diff.py`/`sqlgen.py` 是纯函数（不碰网络/文件/SQLite）、`artifacts.py` 是唯一碰文件系统的模块（落 `reports/<slug>/`，路径按调用时取）、`models.py` 是快照/差异数据类（不对应任何表）。**零新表、零迁移** |
 | `weekly_report.py` | 周巡检报告的**装配**（窗口 = 上一个完整自然周；内存/磁盘取峰值、其余取最新；只统计已启用主机） |
+| `alert_engine.py` | **告警检测引擎（v1.1）**：每轮巡检后按 `alert_rules`（默认 + 项目级自定义）检测磁盘 / 内存 / CPU / 连接数四项，生成 `alert_records` 并发邮件；与 `host_verdict()` 互补（一个管主动通知、一个管展示定级）。同一问题（scope+ip+metric+level）在抑制窗口内只通知一次 |
+| `timeseries.py` | **时序采集写入（B3）**：executor 完成主机采集与告警检测后、写报告前，把主机 summary 与 DB `prometheus_metrics` 中可解析为 float 的键写进 `metric_timeseries`；**写入失败绝不拖垮巡检**；慢 SQL 不拆进时序（口径见 `docs/designs/v1.1-api-spec.md`） |
+| `retention.py` | **分级保留清理（B4）**：时序 / 主机指标 / 慢 SQL 历史 90 天、告警 / 巡检轮次 180 天、审计 365 天；每天凌晨 2:30 由 scheduler cron 触发，每批逐批提交（WAL 防长锁）并写一条无操作者审计 |
+| `email_notify.py` | **SMTP 邮件通知**：复用飞书通知策略框架（只报忧 + 去重 + 连续失败升级）；SMTP 密码是项目级密文（AAD = slug），解密后只在内存用一次；发送失败绝不影响巡检 |
+| `smtp_settings.py` | SMTP 配置的**纯函数**工具（收件人解析 / 表单校验 / 异常归类）：页面路由、CLI 与 `email_notify` 装载端共用同一份实现，防止口径漂移 |
 | `scripts/make_weekly_template.py` | 把需求模板 `docs/req/零售终端平台巡检报告模板.xlsx` 清理成随包分发的**派生版**（一次性脚本，每张动态表只留一行空样式样板行） |
-| `scheduler.py` | S4 第一篇：按项目定时采集主机 OS 指标（进程内 apscheduler + 数据库驱动到期判断；单副本靠数据目录 `scheduler.lock`） |
+| `scheduler.py` | S4 第一篇：按项目定时采集主机 OS 指标（进程内 apscheduler + 数据库驱动到期判断；单副本靠数据目录 `scheduler.lock`）；另注册每天 2:30 的保留清理 cron（延迟导入 `retention`） |
 | `db.py` | SQLite 连接 + schema 版本 + 迁移驱动 |
 | `migrations.py` | 迁移清单，**只在末尾追加** |
 | `models.py` | 与表一一对应的 dataclass |
@@ -126,7 +149,8 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `cli.py` | `iims-server` 入口 |
 
 `iims_server/scheduler.py` / `executor.py` / `notify.py` **已建**（S3/S4：
-`executor.py` 跑一键巡检三合一、`notify.py` 轮次异常推飞书、`scheduler.py` 定时采集与定时巡检，
+`executor.py` 跑一键巡检三合一（并在采集后串起告警检测与时序写入，v1.1）、
+`notify.py` 轮次异常推飞书 + 发邮件、`scheduler.py` 定时采集与定时巡检，
 单副本靠数据目录 `scheduler.lock`；设计见 `docs/superpowers/specs/2026-09-18-host-scheduled-collection-design.md`
 与 `docs/superpowers/specs/2026-09-18-server-inspection-executor-design.md`）。
 **主机上报通道**由 `agent_protocol.py` / `agent_collect.py` / `dao/host_agent.py` /
