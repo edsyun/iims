@@ -597,6 +597,7 @@ def collect_hosts_for_report(
                 "ip": asset.ip,
                 "type": asset.type,
                 "environment": asset.environment,
+                "notes": asset.notes or "",
                 "summary": summary,
             }
         )

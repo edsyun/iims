@@ -30,8 +30,14 @@ def _full_summary() -> dict:
     }
 
 
-def test_full_row_shapes_all_nine_columns():
-    row = ho.overview_row(ip="10.190.2.83", type_="数据库服务器", environment="三亚机房", summary=_full_summary())
+def test_full_row_shapes_all_ten_columns():
+    row = ho.overview_row(
+        ip="10.190.2.83",
+        type_="数据库服务器",
+        environment="三亚机房",
+        summary=_full_summary(),
+        notes="测试备注信息",
+    )
     assert row["ip"] == "10.190.2.83"
     assert row["type_env"]["text"] == "数据库服务器 · 三亚机房"
     assert row["collected"] is True
@@ -44,6 +50,7 @@ def test_full_row_shapes_all_nine_columns():
     assert row["mem_use"]["text"] == "76%" and row["mem_use"]["cls"] == "cell-watch"
     assert row["disk_use"]["text"] == "57%" and row["disk_use"]["cls"] == ""
     assert row["over80"]["text"] == "无" and row["over80"]["cls"] == "cell-none" and row["over80"]["compact_text"] == ""
+    assert row["notes"]["text"] == "测试备注信息" and row["notes"]["cls"] == "" and row["notes"]["title"] == "测试备注信息"
 
 
 def test_watch_band_title_states_the_upper_bound_for_memory_not_the_disk_line():
@@ -132,3 +139,32 @@ def test_sort_rows_is_type_env_then_ip():
     ordered = ho.sort_rows(rows)
     # Python 默认字符串排序：应 (U+5E94) < 数 (U+6570)，所以"应用服务器"在前
     assert [row["ip"] for row in ordered] == ["10.0.0.2", "10.0.0.9", "10.0.0.1"]
+
+
+def test_notes_cell_empty_shows_dash():
+    """空备注显示「—」（cell-none），与 host_detail.html 现状一致。"""
+    row = ho.overview_row(ip="i", type_="t", environment="e", summary=None, notes="")
+    assert row["notes"]["text"] == "—"
+    assert row["notes"]["cls"] == "cell-none"
+    assert row["notes"]["title"] == ""
+
+
+def test_notes_cell_whitespace_only_shows_dash():
+    """纯空白备注去空白后为空，显示「—」。"""
+    row = ho.overview_row(ip="i", type_="t", environment="e", summary=None, notes="   \n  ")
+    assert row["notes"]["text"] == "—"
+    assert row["notes"]["cls"] == "cell-none"
+
+
+def test_notes_cell_long_text_truncates_in_template():
+    """长备注全文进 title（悬停可见），text 保留原文（截断由模板 CSS 控制）。"""
+    long_notes = "这是一段很长的备注信息，" * 20  # 约 240 字符
+    row = ho.overview_row(ip="i", type_="t", environment="e", summary=None, notes=long_notes)
+    assert row["notes"]["text"] == long_notes
+    assert row["notes"]["title"] == long_notes
+    assert row["notes"]["cls"] == ""
+
+
+def test_column_count_is_eight():
+    """OVERVIEW_COLUMN_COUNT 必须是 8（7 列指标 + 1 列备注）。"""
+    assert ho.OVERVIEW_COLUMN_COUNT == 8

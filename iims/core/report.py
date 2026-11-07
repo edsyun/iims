@@ -690,8 +690,8 @@ def _host_summary_row(
     )
 
 
-#: 一览表 7 列的固定列宽（CPU+RAM+DISK 合并为规格，合计约 804px）。
-_HOST_OVERVIEW_COL_WIDTHS = (130, 110, 110, 140, 92, 92, 130)
+#: 一览表 8 列的固定列宽（CPU+RAM+DISK 合并为规格，合计约 954px）。
+_HOST_OVERVIEW_COL_WIDTHS = (130, 110, 110, 140, 92, 92, 130, 150)
 
 #: 一览表表头： ``(data-col, 标签, 副标签, 对齐类)``。副标签把口径写在表头上
 #: （DISK=根分区、负载=1/5/15、分区=采集线 80%），不靠人记得。
@@ -703,6 +703,7 @@ _HOST_OVERVIEW_HEAD = (
     ("memory_usage", "内存使用率", "", "num"),
     ("disk_usage", "磁盘使用率", "", "num"),
     ("over_80_partitions", "使用率 &gt; 80% 的分区", "采集线 80%", ""),
+    ("notes", "备注", "", ""),
 )
 
 
@@ -739,6 +740,7 @@ def _host_overview_row_html(row: dict) -> str:
         cells.append(f'<td class="{parts["cls"]}"{_title_attr(parts["title"])}>{escape(parts["compact_text"])}</td>')
     else:
         cells.append(_host_overview_td(parts))
+    cells.append(_host_overview_td(row["notes"]))
     return f'<tr{row_cls} data-host-ip="{escape(row["ip"], quote=True)}">{"".join(cells)}</tr>'
 
 
@@ -756,6 +758,7 @@ def _host_overview_block(rows: list[dict], collected_at: str = "") -> list[str]:
                 type_=str(host.get("type") or ""),
                 environment=str(host.get("environment") or ""),
                 summary=host.get("summary"),
+                notes=str(host.get("notes") or ""),
             )
             for host in rows
         ]
@@ -774,7 +777,7 @@ def _host_overview_block(rows: list[dict], collected_at: str = "") -> list[str]:
         '<h3 class="ho-title">主机资源监控一览表'
         '<a class="ho-permalink" href="#host-resource-overview" aria-label="主机资源监控一览表（锚点）">#</a>'
         f'<span class="ho-meta">{meta}</span></h3>',
-        '<p class="ho-hint">← 表格可左右滚动，查看全部 7 列 →</p>',
+        '<p class="ho-hint">← 表格可左右滚动，查看全部 8 列 →</p>',
         '<div class="ho-scroll" role="region" aria-label="主机资源监控一览表（可左右滚动）" tabindex="0">',
         '<table class="ho-table" aria-label="主机资源监控一览表">',
         f"<colgroup>{colgroup}</colgroup>",
@@ -783,7 +786,7 @@ def _host_overview_block(rows: list[dict], collected_at: str = "") -> list[str]:
     ]
     if not overview_rows:
         parts.append(
-            f'<tr><td class="ho-empty-cell" colspan="7">'
+            f'<tr><td class="ho-empty-cell" colspan="8">'
             "当前项目无已启用主机 · 启用主机并完成一次采集后，这里会显示资源一览</td></tr>"
         )
     else:
@@ -820,7 +823,7 @@ def _host_section(hosts: dict, collected_at: str = "") -> list[str]:
     if note:
         parts.append(f'<p class="section-empty">{escape(note)}</p>')
     # 一览表是面板的**第一块**（设计稿确认的位置）；0 台已启用主机时由它给出空态行
-    # （colspan=12 保表头），替代早年那句孤立的「没有已启用的主机」段落——避免两条空态并排。
+    # （colspan=8 保表头），替代早年那句孤立的「没有已启用的主机」段落——避免两条空态并排。
     parts.extend(_host_overview_block(rows, collected_at))
     if not rows:
         return parts

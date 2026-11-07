@@ -1069,13 +1069,13 @@ td.password-state, td.password-cleared { color: var(--muted); }
   h1 { font-size: 19px; }
 }
 
-/* ============ 主机资源监控一览表（.ho-* 命名空间，7 列宽表） ============
+/* ============ 主机资源监控一览表（.ho-* 命名空间，8 列宽表） ============
  * 词汇与报告版（iims/core/report.py 主机分区）同名同义，色值各取本端色板：
  *   .cell-bad 告警 / .cell-watch 警戒 / .cell-na 未采集 / .cell-none 无
  *   （「未采集」与「无」是两个语义，绝不能混成一个 class）
  *   .ho-row-bad / .ho-row-watch 行级导航线（与报告版同一词汇）
  * 定级唯一来源是 iims/core/host_thresholds.py：这里只有配色，没有任何阈值。 */
-.ho-table { min-width: 804px; table-layout: fixed; }
+.ho-table { min-width: 954px; table-layout: fixed; }
 .ho-table col.c-ip    { width: 130px; }
 .ho-table col.c-sys   { width: 110px; }
 .ho-table col.c-specs { width: 110px; }
@@ -1083,6 +1083,7 @@ td.password-state, td.password-cleared { color: var(--muted); }
 .ho-table col.c-mem   { width: 92px; }
 .ho-table col.c-duse  { width: 92px; }
 .ho-table col.c-parts { width: 130px; }
+.ho-table col.c-notes { width: 150px; }
 
 .ho-table th { vertical-align: bottom; white-space: normal; }
 .ho-table th .th-sub { display: block; font-weight: 400; font-size: 11px; letter-spacing: 0; color: rgba(255, 255, 255, 0.72); margin-top: 1px; }
@@ -1099,6 +1100,12 @@ td.password-state, td.password-cleared { color: var(--muted); }
 .ho-ip a { font-weight: 600; text-decoration: none; }
 .ho-ip a:hover { text-decoration: underline; }
 .ho-load { font-size: 12.5px; white-space: nowrap; }
+.ho-notes {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* 三档上色：soft 底色 + 深色文字；hover 再深一档，保证告警格不被行 hover 冲掉 */
 .ho-table tbody td.cell-bad { background: var(--fail-soft); color: var(--fail); font-weight: 700; }

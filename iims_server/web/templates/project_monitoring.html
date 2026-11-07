@@ -65,7 +65,7 @@
     <span class="lg"><i class="lg-bad"></i>告警</span>
     <span class="lg"><i class="lg-watch"></i>警戒</span>
     <span class="lg"><i class="lg-na"></i>未采集 / 无</span>
-    <span class="ho-hint">← 表格可左右滚动，查看全部 7 列 →</span>
+    <span class="ho-hint">← 表格可左右滚动，查看全部 8 列 →</span>
   </div>
 
   <div class="tbl-wrap">
@@ -74,6 +74,7 @@
         <col class="c-ip"><col class="c-sys">
         <col class="c-specs"><col class="c-load">
         <col class="c-mem"><col class="c-duse"><col class="c-parts">
+        <col class="c-notes">
       </colgroup>
       <thead>
         <tr>
@@ -84,6 +85,7 @@
           <th scope="col" class="num" data-col="memory_usage">内存使用率</th>
           <th scope="col" class="num" data-col="disk_usage">磁盘使用率</th>
           <th scope="col" data-col="over_80_partitions">使用率 &gt; 80% 的分区<span class="th-sub">采集线 80%</span></th>
+          <th scope="col" data-col="notes">备注</th>
         </tr>
       </thead>
       <tbody>
@@ -100,9 +102,10 @@
           <td class="num {{ row.mem_use.cls }}"{% if row.mem_use.title %} title="{{ row.mem_use.title }}"{% endif %}>{{ row.mem_use.text }}</td>
           <td class="num {{ row.disk_use.cls }}"{% if row.disk_use.title %} title="{{ row.disk_use.title }}"{% endif %}>{{ row.disk_use.text }}</td>
           <td class="{{ row.over80.cls }}"{% if row.over80.title %} title="{{ row.over80.title }}"{% endif %}>{{ row.over80.compact_text or row.over80.text }}</td>
+          <td class="ho-notes{{ ' ' + row.notes.cls if row.notes.cls else '' }}"{% if row.notes.title %} title="{{ row.notes.title }}"{% endif %}>{{ row.notes.text }}</td>
         </tr>
         {% else %}
-        <tr><td class="ho-empty-cell" colspan="7">当前项目无已启用主机 · 在下方主机列表启用主机并完成一次采集后，这里会显示资源一览</td></tr>
+        <tr><td class="ho-empty-cell" colspan="8">当前项目无已启用主机 · 在下方主机列表启用主机并完成一次采集后，这里会显示资源一览</td></tr>
         {% endfor %}
       </tbody>
     </table>

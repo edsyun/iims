@@ -1,8 +1,8 @@
 # iims/core/host_overview.py
-"""主机资源监控一览表（12 列宽表）的**行装配**：巡检报告与 Web 监控页共用一份实现。
+"""主机资源监控一览表（13 列宽表）的**行装配**：巡检报告与 Web 监控页共用一份实现。
 
 为什么在 core：报告（``iims/core/report.py``）与监控页（``iims_server``）要同一张
-12 列表，而 ``iims/core`` 绝不 import ``iims_server``（AGENTS.md §2 第 1 条）——装配放
+13 列表，而 ``iims/core`` 绝不 import ``iims_server``（AGENTS.md §2 第 1 条）——装配放
 这里，服务端单向引用。「每台主机怎么取数」各走各的（报告 = 当轮快照、监控页 = 最新
 采集），但「一行怎么摆、一格怎么上色、缺值怎么写」**只有这一份实现**。
 
@@ -41,7 +41,7 @@ __all__ = [
 ]
 
 #: 一览表的列数（空态说明行的 ``colspan``）。
-OVERVIEW_COLUMN_COUNT = 12
+OVERVIEW_COLUMN_COUNT = 8
 #: 部署应用清单在单元格里最多展示几项，其余折「等 N 项」（全文进 ``full``，不丢信息）。
 OVERVIEW_LIST_PREVIEW = 4
 
@@ -205,12 +205,25 @@ def _parts_cell(summary: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _notes_cell(notes: str) -> dict[str, Any]:
+    """备注单元格：空值显示「—」（``cell-none``），非空显示去空白后的原文。
+
+    长文本单行截断由模板 CSS 控制（``text-overflow: ellipsis``），全文进 ``title``
+    悬停可见。与 host_detail.html 的空值口径一致（「—」，不用「未采集/无」语义）。
+    """
+    text = str(notes or "").strip()
+    if not text:
+        return _cell("—", CELL_NONE, "")
+    return _cell(text, "", text)
+
+
 def overview_row(
     *,
     ip: str,
     type_: str,
     environment: str,
     summary: Mapping[str, Any] | None,
+    notes: str = "",
 ) -> dict[str, Any]:
     """一台主机的一览表行（**展示数据**，不含 HTML——渲染层各自转义/拼标签）。
 
@@ -220,11 +233,12 @@ def overview_row(
         environment: 环境（手工字段），空回落「未知」。
         summary: ``host_dao.get_metrics_summary`` 形状的指标摘（``{metric: value}``）；
             空/``None`` = 整台未采集，全部指标列「未采集」，不报错。
+        notes: 主机备注（手工字段，上限 500 字），空回落「—」。
 
     Returns:
-        行字典：``ip / type_env / collected / row_cls`` + 6 个指标格
+        行字典：``ip / type_env / collected / row_cls`` + 7 个指标格
         （``system`` / ``specs`` / ``apps`` / ``load`` /
-        ``mem_use`` / ``disk_use`` / ``over80``）。IP 列由渲染层直接输出。
+        ``mem_use`` / ``disk_use`` / ``over80`` / ``notes``）。IP 列由渲染层直接输出。
     """
     summary = summary or {}
     capacity_tb = summary.get("disk_capacity_tb")
@@ -243,6 +257,7 @@ def overview_row(
         "mem_use": _usage_cell("memory", summary.get("memory_usage"), capacity_tb, "内存"),
         "disk_use": _usage_cell("disk", summary.get("disk_usage"), capacity_tb, "根分区"),
         "over80": _parts_cell(summary),
+        "notes": _notes_cell(notes),
     }
 
 

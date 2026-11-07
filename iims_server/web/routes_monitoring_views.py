@@ -699,7 +699,7 @@ def _list_page(
         for environment, items in itertools.groupby(rows, key=lambda row: row["environment"])
     ]
 
-    # —— 主机资源监控一览表（12 列宽表）：仅**已启用**主机，类型 → IP 排序。
+    # —— 主机资源监控一览表（8 列宽表）：仅**已启用**主机，类型 → IP 排序。
     # 行装配与巡检报告区块共用 `iims.core.host_overview`（文本/上色/缺值口径唯一）；
     # 模板零阈值零格式化，`rows=[]` 时模板渲染空态说明行（表头保留）。
     overview_rows = host_overview.sort_rows(
@@ -709,6 +709,7 @@ def _list_page(
                 type_=asset.type,
                 environment=asset.environment,
                 summary=summaries[asset.ip],
+                notes=asset.notes or "",
             )
             for asset in assets
             if asset.enabled
