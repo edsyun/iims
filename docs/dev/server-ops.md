@@ -76,7 +76,9 @@ iims-server serve           # 起 uvicorn（单 worker；--host / --port / --log
 - `init-admin` 绕过所有权限检查，所以"**仅当用户表为空**"是它的安全属性：
   一旦库里已有任何用户就必须拒绝，免得被用来偷偷种一个超管。
 - **起服**：`iims-server serve`（`--host` / `--port` / `--log-level`；`--workers` 只接受 `1`，
-  >1 由 argparse 直接拒绝，见 §6）。systemd 单元 / `install.sh` 仍属 S6，尚未提供。
+  >1 由 argparse 直接拒绝，见 §6）。`--log-level` 同时管 **uvicorn 与应用命名空间**两级日志
+  （六个值：critical/error/warning/info/debug/trace；默认取 `IIMS_LOG_LEVEL` 环境变量，缺省 `info`，
+  运行日志的完整口径见 §7.7.1）。systemd 单元 / `install.sh` 仍属 S6，尚未提供。
   端到端验证过的起服方式是冒烟脚本：`.venv311/bin/python scripts/smoke_server.py`
   （真 uvicorn + 真 HTTP，全程临时目录）。`iims_server/smoke_app.py` 是**冒烟专用**入口
   （`cookie_secure=False`，且要求 `IIMS_SMOKE=1` 才允许导入），**不要**拿它当生产入口。
@@ -310,6 +312,24 @@ docker compose ps                                      # 端口冲突？看是�
 docker compose exec iims grep -E 'IIMS_COOKIE_SECURE' /proc/1/environ  # 登录失败（cookie 没回传）？
 ```
 
+#### 7.7.1 运行日志（2026-11-08 起）
+
+应用日志（`iims_server.*` / `iims.*` 命名空间）经 `iims_server/logging_setup.py` 统一出站，
+格式：`时间 级别 [logger 名] 中文消息`。设计见
+[`docs/designs/2026-11-08-logging-design.md`](../designs/2026-11-08-logging-design.md)。
+
+- **容器部署**：走 stderr → Docker json-file（100m × 3 轮转，见 `docker-compose.yml`），
+  `docker compose logs` 直接看；**不设** `IIMS_LOG_FILE`（双写无益）。
+- **systemd / 裸机部署**：设 `IIMS_LOG_FILE=/var/lib/iims/logs/iims-server.log`（完整路径），
+  单文件 10MB × 5 个自动轮转；stderr 同时保留。
+- **级别**：默认 `info`。`IIMS_LOG_LEVEL` 环境变量或 `serve --log-level` 可调（后者压过前者）；
+  排障设 `debug`。非法值回退 `info` 并打一行中文警告。
+- **一条巡检的完整链路**（从日志还原）：`定时巡检已启动：run_id=…`（scheduler）→
+  `巡检轮次 #N 开始：项目=… 类型=…`（executor）→ 时序写入 / 告警检测 →
+  `巡检轮次 #N 完成：… 耗时=…`（executor）→ `通知已发出 / 通知被抑制`（notify）。
+- **红线**：密码、密钥、令牌、webhook/SMTP 密码**绝不进日志**；密钥只打指纹
+  （`iims_server/logging_setup.py` 模块 docstring 有完整清单，评审新增日志按它对）。
+
 ### 7.8 构建与启动（首装与日常）
 
 > 容器化部署构建的核心矛盾：**依赖下载慢、网络不稳定**（PyPI 超时是真实痛点）。
@@ -415,8 +435,9 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='NewPass!' iims \
   「立即采集」补。
 - **单副本**：调度器启动时抢 `<数据目录>/scheduler.lock`；抢不到就**不启动**（并打一行中文日志）。
   `docker compose` 起多副本时只会有一个真正在跑——**但别依赖它**，本就该只跑一个副本。
-- **怎么确认在跑**：`docker compose logs iims | grep 定时`；页面上「上次定时执行 / 上次定时巡检」
-  有时间就说明跑过。
+- **怎么确认在跑**：`docker compose logs iims | grep 定时`（2026-11-08 起 INFO 级日志已可见，
+  能看到「定时巡检已启动：run_id=…」「定时采集完成：…」与「巡检轮次 #N 完成」，见 §7.7.1）；
+  页面上「上次定时执行 / 上次定时巡检」有时间就说明跑过。
 
 #### 7.8.6 本地开发机（macOS / Windows）跑容器
 

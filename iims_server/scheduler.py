@@ -229,6 +229,13 @@ def run_due(
                 )
                 if result is not None:
                     results.append(result)
+        if results:
+            # 链路收口（2026-11-08 日志设计 §6）：定时采集本轮跑了什么、结果如何。
+            # 只在至少采了一个项目时打——绝大多数 tick 是空转，不值得一行日志。
+            _logger.info(
+                "定时采集完成：%d 个项目，主机成功 %d 失败 %d",
+                len(results), sum(r.ok for r in results), sum(r.failed for r in results),
+            )
         return results
     finally:
         conn.close()

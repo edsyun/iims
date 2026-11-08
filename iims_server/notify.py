@@ -93,10 +93,17 @@ def run_completed(
         :class:`NotifyOutcome`；**任何异常都在这里收敛**，绝不外抛。
     """
     try:
-        return _run_completed(run_id, conn=conn, send=send, base_url=base_url)
+        outcome = _run_completed(run_id, conn=conn, send=send, base_url=base_url)
     except Exception as exc:  # noqa: BLE001 —— 通知绝不拖垮巡检
         _logger.exception("轮次 #%s 的通知流程失败", run_id)
         return NotifyOutcome(sent=False, reason=f"通知流程出错：{exc}")
+    # 只挑值得看的打 INFO（2026-11-08 日志设计 §6）："正常轮次不推送"是每天的稳态、
+    # 打了刷屏；发出 / 被抑制这两种才是回答"通知发没发出去、为什么没发"的关键。
+    if outcome.sent:
+        _logger.info("轮次 #%s 通知已发出：%s", run_id, outcome.reason)
+    elif outcome.suppressed:
+        _logger.info("轮次 #%s 通知被抑制：%s", run_id, outcome.reason)
+    return outcome
 
 
 def _run_completed(run_id, *, conn, send, base_url) -> NotifyOutcome:

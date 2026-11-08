@@ -58,3 +58,13 @@
 | 冒烟脚本用写死的 `root/RootSecret123` 登录已有历史账号的容器 | 认证失败被误读成回归 | 凭据从环境变量传入，脚本对"库里已有其它管理员"给出明确跳过/提示 |
 | 在协作群/工单里贴真实管理员口令 | 凭据进入聊天记录与日志，等于长期泄露 | 只在本地 `.env`/密钥文件里传递；一旦贴出立即轮换该口令 |
 
+
+## 7. 服务端运行日志（2026-11-08 日志体系落地时定下的红线）
+
+| 坑 | 后果 | 正确做法 |
+| --- | --- | --- |
+| 在日志调用里内插密码 / 密钥 / 令牌 / cookie / webhook、SMTP 密码 | 凭据进 `docker compose logs`、轮转文件与终端记录，等于长期泄露 | **绝不**打这些值；密钥只打指纹（`core_secrets.key_fingerprint`）。评审新增日志调用按 `logging_setup.py` 模块 docstring 的红线清单对 |
+| 往 root logger 挂 handler / 调 `logging.basicConfig` | urllib3、requests 等三方 INFO 噪音全放出来，还会跟 pytest 日志夹具打架 | 只经 `logging_setup.configure()` 挂 `iims_server` / `iims` 两个命名空间（各 `propagate=False`）；测试里不配置 |
+| 在 `create_app()` 里顺手配置日志 | 测试大量创建 app，跟着配置产生噪音，破坏"未配置 = 静默"的接插件姿态 | 配置点只有 `cli.py` 的 `_cmd_serve`（生产唯一入口）；`asgi.py` 直跑保持静默 |
+| 日志里打"正常轮次不推送"这类稳态消息 | 每个项目每天（小时级巡检则每天 N 条）刷屏，把值得看的淹没 | INFO 只打发出 / 被抑制 / 失败；稳态静默（`notify.py` 的口径） |
+| 以为 `iims_server.*` 是 `iims` 的子命名空间 | 只给 `iims` 挂 handler 后服务端日志仍然静默（两个顶层包名**不同树**） | `LOG_ROOTS = ("iims_server", "iims")` 两处都要挂（同一份 handler 实例，不会双写） |
