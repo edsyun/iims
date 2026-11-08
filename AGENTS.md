@@ -315,10 +315,10 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
   （报告 / 页面上色），`alert_engine` 按 `alert_rules`（默认 + 项目级自定义）判**单指标**
   是否触发 warning / critical 并主动通知。检测范围与 `DEFAULT_THRESHOLDS` 对齐：
   主机磁盘 / 内存 / CPU 三项 + 数据库**主从延迟**一项（`db_replication_lag`，单位秒，
-  默认 60/300，v1.1.5 起；数据源 `DbCheck.prometheus_metrics`，对象标识 `host:port`，
+  默认 60/300，2026-11 起；数据源 `DbCheck.prometheus_metrics`，对象标识 `host:port`，
   复制线程断不走告警引擎——那已把整轮判 fail，归轮次异常通知链路）；
   `db_connections` 是存量档位，引擎未接入、规则页不展示。
-- **MySQL 主从探测语句按 `VERSION()` 分派**（v1.1.5 起）：MySQL ≥ 8.4 用
+- **MySQL 主从探测语句按 `VERSION()` 分派**（2026-11 起）：MySQL ≥ 8.4 用
   `SHOW REPLICA STATUS` + `Replica_*` 新列名（8.4 移除了旧语句与旧列名别名），
   MariaDB / 5.7 / 8.0.x / 解析失败一律旧语句旧列名；**prometheus key 保持旧名**
   （已进时序，改名断曲线）。8.4 默认禁用 `mysql_native_password`，连接报错含该插件名时
