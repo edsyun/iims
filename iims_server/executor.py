@@ -26,6 +26,7 @@ import logging
 import sqlite3
 import threading
 import json
+import time
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Callable
@@ -252,6 +253,10 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
     """
     conn = db.connect(paths.db_file())
     progress = _Progress(run_id, conn)
+    started = time.monotonic()
+    # 链路第一环（2026-11-08 日志设计 §6）：轮次的开始在日志里可见——此前只有失败才打，
+    # 正常轮次完全不可见，无法回答"这轮跑了多久"。
+    logger.info("巡检轮次 #%s 开始：项目=%s 类型=%s", run_id, slug, kind)
     try:
         # **一键巡检 = 一次运行里跑齐三项**（用户口径）：应用巡检、数据库巡检、主机指标。
         # `kind` 只决定报告的"主视图"（合并报告里三块都在），不再决定"跑哪个引擎"。
@@ -267,6 +272,7 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         )
         if stop_event.is_set():
             # 停止 = 用户主动放弃：**不落盘**（设计 D20：停止后不产生误导性报告）
+            logger.info("巡检轮次 #%s 已被用户停止（不落盘），耗时 %.0f 秒", run_id, time.monotonic() - started)
             _finish(run_id, "stopped", "", conn)
             return
         progress.finish()  # 收尾：把 done 推到最后（见方法说明）
@@ -305,6 +311,10 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         store_run_results(
             run_id, result, kind=kind, hosts=hosts, conn=conn,
             finish_status=verdict, report_path=rel_path,
+        )
+        logger.info(
+            "巡检轮次 #%s 完成：项目=%s 结论=%s 检查=%d 失败=%d 耗时=%.0f 秒",
+            run_id, slug, verdict, total_items, result.fail_count, time.monotonic() - started,
         )
         # 异步归档慢 SQL 到 slow_sql_history 表（独立线程，不阻塞巡检结果落库）
         _schedule_slow_sql_archive(run_id, slug)

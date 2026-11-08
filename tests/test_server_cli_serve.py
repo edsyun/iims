@@ -21,14 +21,17 @@ def _cli():
 
 
 def test_cli_serve_parses_and_defers_host_port_to_env(capsys):
-    """argparse 层：四个 flag 都在，且 host/port **保持 `None`**（回退交给取值函数）。"""
+    """argparse 层：四个 flag 都在，且 host/port/log_level **保持 `None`**（回退交给取值函数）。"""
     cli = _cli()
     parsed = cli._build_parser().parse_args(["serve"])
     assert parsed.command == "serve"
     assert parsed.host is None
     assert parsed.port is None
     assert parsed.workers == 1
-    assert parsed.log_level == "info"
+    # log_level 与 host/port 同一条分层规则（2026-11-08 日志设计）：argparse 默认 None，
+    # 没传就由 _serve_log_level 用 IIMS_LOG_LEVEL 兜底（没有环境变量时回 info）
+    assert parsed.log_level is None
+    assert cli._serve_log_level(parsed) == "info"
 
 
 def test_serve_host_and_port_fall_back_to_defaults(monkeypatch):

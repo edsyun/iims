@@ -97,9 +97,9 @@ def _build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--workers", default=1, type=int,
                        help="**必须为 1**；多 worker 违反 server-ops.md §6（SQLite 单写者 + "
                             "S4 进程内调度器）")
-    serve.add_argument("--log-level", default="info",
+    serve.add_argument("--log-level", default=None,
                        choices=("critical", "error", "warning", "info", "debug", "trace"),
-                       help="uvicorn 日志级别（默认 info）")
+                       help="日志级别（uvicorn 与应用命名空间共用；默认取 IIMS_LOG_LEVEL，缺省 info）")
 
     # smtp-set：配置项目的 SMTP 邮件通知。**密码绝不进 argv**（同管理员密码规则）。
     # 所有可选参数用 ``default=None`` 作哨兵：未显式提供时沿用现有配置（部分更新语义）。
@@ -430,6 +430,21 @@ def _serve_port(args) -> int:
     return int(os.environ.get("IIMS_LISTEN_PORT", str(DEFAULT_LISTEN_PORT)))
 
 
+def _serve_log_level(args) -> str:
+    """日志级别取值：``--log-level`` CLI 参数 > ``IIMS_LOG_LEVEL`` 环境变量 > ``info``。
+
+    返回 uvicorn 可接受的小写名（六个之一）——同一个值**同时**喂给 uvicorn 与
+    ``logging_setup.configure``（应用命名空间的级别与 uvicorn 自己的保持一致）；
+    CLI 参数经 argparse choices 已限定，环境变量非法时回退 ``info`` 并打中文警告。
+    """
+    cli_value = getattr(args, "log_level", None)
+    if cli_value:
+        return cli_value
+    from .logging_setup import normalize_level
+
+    return normalize_level(os.environ.get("IIMS_LOG_LEVEL", "info"))
+
+
 def _cmd_serve(args) -> int:
     """启动 uvicorn。
 
@@ -456,7 +471,15 @@ def _cmd_serve(args) -> int:
 
     host = _serve_host(args)
     port = _serve_port(args)
-    print(f"iims-server serve on http://{host}:{port}（workers=1, log-level={args.log_level}）")
+    log_level = _serve_log_level(args)
+    log_file = os.environ.get("IIMS_LOG_FILE", "").strip()
+    print(f"iims-server serve on http://{host}:{port}（workers=1, log-level={log_level}）")
+    # 应用命名空间（iims_server.* / iims.*）的运行日志：INFO 从这里开始可见（设计
+    # docs/designs/2026-11-08-logging-design.md）。容器部署走 stderr（json-file 已轮转），
+    # IIMS_LOG_FILE 是 systemd / 裸机部署的文件输出，未设置 = 不写文件。
+    from .logging_setup import configure as _configure_logging
+
+    _configure_logging(level=log_level, file_path=log_file or None)
     # reload=False：代码改动不热重载（生产路径）；生产改代码靠"重新构建镜像 + 重启"，
     # 而不是"改 .py 文件让 uvicorn 自动重启"。
     uvicorn.run(
@@ -464,7 +487,7 @@ def _cmd_serve(args) -> int:
         host=host,
         port=port,
         workers=1,           # 写死，**永远不**用 args.workers（已经被上面拒绝）
-        log_level=args.log_level,
+        log_level=log_level,
         access_log=True,
         reload=False,
     )
