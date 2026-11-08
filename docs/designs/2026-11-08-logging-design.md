@@ -84,8 +84,10 @@ iims-server serve（唯一生产入口，Docker ENTRYPOINT 即它）
 | `IIMS_LOG_LEVEL` | `info` | `iims_server` / `iims` 命名空间的输出级别（`serve` 的 `--log-level` 压过它，uvicorn 与应用共用一个值）；排障时设 `debug` |
 | `IIMS_LOG_FILE` | 未设置 | 完整日志文件路径；未设置 = 只走 stderr |
 
-- `docker-compose.yml` **不设** `IIMS_LOG_FILE`（stderr → json-file 已轮转，双写无益），
-  但透传 `IIMS_LOG_LEVEL`（默认值与今天等效）；systemd / 裸机部署在 env 里指到文件即可。
+- `docker-compose.yml` **设** `IIMS_LOG_FILE=/var/lib/iims/logs/iims-server.log`
+  （2026-11-08 用户决议：日志要落宿主机文件——数据卷把宿主机 `${IIMS_DATA_HOST_DIR}` 挂在
+  `/var/lib/iims`，宿主机直接看 `<数据目录>/logs/`；stderr 双写保留，`docker compose logs`
+  与 json-file 轮转照常），并透传 `IIMS_LOG_LEVEL`；systemd / 裸机部署同样在 env 里指到文件。
 
 ## 5. S1 基建：`iims_server/logging_setup.py`
 

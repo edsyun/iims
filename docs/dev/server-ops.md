@@ -318,8 +318,10 @@ docker compose exec iims grep -E 'IIMS_COOKIE_SECURE' /proc/1/environ  # 登录�
 格式：`时间 级别 [logger 名] 中文消息`。设计见
 [`docs/designs/2026-11-08-logging-design.md`](../designs/2026-11-08-logging-design.md)。
 
-- **容器部署**：走 stderr → Docker json-file（100m × 3 轮转，见 `docker-compose.yml`），
-  `docker compose logs` 直接看；**不设** `IIMS_LOG_FILE`（双写无益）。
+- **容器部署**：**双写**（compose 已设 `IIMS_LOG_FILE=/var/lib/iims/logs/iims-server.log`）——
+  文件经数据卷落在宿主机 `<数据目录>/logs/`（`iims-server.log` + `.1`~`.5`，应用内 10MB × 5
+  轮转），同时 stderr → Docker json-file（100m × 3，见 `docker-compose.yml`），
+  `docker compose logs` 照常可用。
 - **systemd / 裸机部署**：设 `IIMS_LOG_FILE=/var/lib/iims/logs/iims-server.log`（完整路径），
   单文件 10MB × 5 个自动轮转；stderr 同时保留。
 - **级别**：默认 `info`。`IIMS_LOG_LEVEL` 环境变量或 `serve --log-level` 可调（后者压过前者）；
