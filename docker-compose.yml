@@ -22,8 +22,12 @@ services:
       IIMS_ADMIN_USERNAME: ${IIMS_ADMIN_USERNAME:-admin}
       IIMS_AUTO_INIT: ${IIMS_AUTO_INIT:-1}
       # 运行日志级别（应用命名空间 + uvicorn 共用；默认 info）。
-      # 容器部署刻意不设 IIMS_LOG_FILE：stderr 已由上面的 json-file 轮转收走，双写无益。
       IIMS_LOG_LEVEL: ${IIMS_LOG_LEVEL-info}
+      # 运行日志落宿主机文件（2026-11-08 用户决议）：数据卷把宿主机 ${IIMS_DATA_HOST_DIR}
+      # 挂在 /var/lib/iims，所以日志直接出现在宿主机 <数据目录>/logs/ 下
+      # （应用内 10MB × 5 轮转，见 iims_server/logging_setup.py）。
+      # stderr 双写保留：docker compose logs 与 json-file（100m × 3）照常可用。
+      IIMS_LOG_FILE: /var/lib/iims/logs/iims-server.log
 
     # 宿主目录走变量，默认值 = 生产服务器上的路径（不写 `.env` 时行为与过去逐字一致）。
     # 为什么必须可覆盖：这些是**生产机**的绝对路径，换台机器（尤其 macOS 开发机）根本没有
