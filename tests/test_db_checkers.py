@@ -50,6 +50,21 @@ _FAKE_DESCRIPTIONS: dict[str, tuple[str, ...]] = {
         "Master_SSL_CA_Path", "Master_SSL_Cert", "Master_SSL_Cipher", "Master_SSL_Key",
         "Seconds_Behind_Master",
     ),
+    # Doris 三条 SHOW 的真实列型（列序按 3.x 文档/真机输出排布，布尔列故意排在
+    # Alive 前面——钉住「按列名定位、绝不按位置猜布尔」的生产路径）。
+    "show frontends": (
+        "Name", "Host", "EditLogPort", "HttpPort", "QueryPort", "Role", "IsMaster",
+        "ClusterId", "Join", "Alive", "ReplayedJournalId", "Version",
+    ),
+    "show backends": (
+        "BackendId", "Host", "SystemDecommission", "TabletNum", "DataUsedCapacity",
+        "TrashUsedCapacity", "AvailCapacity", "TotalCapacity", "UsedPct", "ErrMsg",
+        "Alive", "MemUsed", "CpuCores", "Version",
+    ),
+    "show proc '/statistic'": (
+        "DbId", "DbName", "TabletNum", "HealthyNum", "UnhealthyTabletNum",
+        "InconsistentTabletNum",
+    ),
 }
 
 
@@ -1195,12 +1210,15 @@ def _doris_fe(*, alive=True):
 
 
 def _doris_handler(frontends, backends, capacity=1073741824, capacity_error=None,
-                   audit="true", audit_rows=None, audit_error=None, seen=None):
+                   audit="true", audit_rows=None, audit_error=None, seen=None,
+                   statistic_rows=None, statistic_error=None):
     """构造 Doris（MySQL 协议）假处理器。
 
     audit 为 enable_audit_plugin 的字符串值（None 表示变量不存在/读不到）；
     audit_rows 为审计日志聚合结果行；audit_error 非空时让审计查询抛错；
-    seen 传入 list 时记录每条 (sql, params)，便于断言下推的参数。
+    statistic_rows 为 SHOW PROC '/statistic' 结果行（None → 空结果，指标静默跳过）；
+    statistic_error 非空时让该查询抛错（模拟权限不足等）；seen 传入 list 时
+    记录每条 (sql, params)，便于断言下推的参数。
     """
 
     def handler(sql, params):
@@ -1215,6 +1233,10 @@ def _doris_handler(frontends, backends, capacity=1073741824, capacity_error=None
             return frontends
         if "show backends" in s:
             return backends
+        if "show proc" in s:
+            if statistic_error is not None:
+                raise statistic_error
+            return list(statistic_rows or [])
         if "information_schema.tables" in s:
             if capacity_error is not None:
                 raise capacity_error
@@ -1359,7 +1381,7 @@ def test_doris_missing_resource_columns_are_tolerated():
 
     assert check.is_ok()
     assert check.metrics["BE 节点"] == "1/1"
-    for key in ("剩余磁盘", "磁盘使用率", "BE 内存", "CPU 核心"):
+    for key in ("剩余磁盘", "磁盘使用率", "BE 内存", "CPU 核心", "BE 回收站"):
         assert key not in check.metrics
 
 
@@ -1420,6 +1442,211 @@ def _run_doris(handler, **overrides):
     return check_db_instance(
         _inst(kind="doris", port=9030, **overrides), _connect=lambda instance: conn
     )
+
+
+# ---------- Doris 元组行生产路径（FE Master / 副本健康 / BE 回收站） ----------
+#
+# 真实 PyMySQL 默认 cursor 返回元组行，必须按 cursor.description 的列名定位。
+# 此前的字典行假设让资源指标在生产元组行下整组静默缺失，Alive 统计的布尔扫描
+# 兜底也会取错列（IsMaster/Join 排在 Alive 前面）——这组用例把生产路径钉住。
+
+
+def _doris_fe_tuple(*, alive=True, is_master=False):
+    """按 `show frontends` description 顺序的元组行（3.x：Master 行 Role 也是 FOLLOWER）。"""
+    return (
+        "fe1", "10.0.0.10", 9010, 8030, 9030, "FOLLOWER",
+        "true" if is_master else "false", 90001, "true",
+        "true" if alive else "false", 10086, "doris-2.1.7",
+    )
+
+
+def _doris_be_tuple(*, alive=True, avail=120 * 1024**3, used_pct=40,
+                    mem_used=8 * 1024**3, cpu_cores=16, trash=0):
+    """按 `show backends` description 顺序的元组行。"""
+    values = {
+        "BackendId": 10001, "Host": "10.0.0.11", "SystemDecommission": "false",
+        "TabletNum": 5000, "DataUsedCapacity": "80.000 GB", "TrashUsedCapacity": trash,
+        "AvailCapacity": avail, "TotalCapacity": 200 * 1024**3, "UsedPct": used_pct,
+        "ErrMsg": "", "Alive": "true" if alive else "false", "MemUsed": mem_used,
+        "CpuCores": cpu_cores, "Version": "doris-2.1.7",
+    }
+    order = _FAKE_DESCRIPTIONS["show backends"]
+    return tuple(values[name] for name in order)
+
+
+def _doris_stat_row(db_id, *, tablet=100, healthy=None, unhealthy=None):
+    """按 `show proc '/statistic'` description 顺序的元组行（ unhealthy=None 模拟老版本缺列）。"""
+    return (db_id, f"db{db_id}", tablet, healthy, unhealthy, 0)
+
+
+def _doris_stat_total(*, tablet=100, healthy=None, unhealthy=None):
+    """结果末尾的 Total 汇总行：DbId 为字符串，求和时必须排除。"""
+    return ("Total", "", tablet, healthy, unhealthy, 0)
+
+
+def test_doris_tuple_rows_parse_master_and_resources():
+    handler = _doris_handler(
+        frontends=[_doris_fe_tuple(is_master=True), _doris_fe_tuple()],
+        backends=[_doris_be_tuple(),
+                  _doris_be_tuple(avail=9 * 1024**3, trash=3 * 1024**3)],
+    )
+    check = _run_doris(handler)
+
+    assert check.is_ok()
+    assert check.metrics["FE 节点"] == "2/2"
+    assert check.metrics["FE Master"] == "10.0.0.10"
+    assert check.metrics["BE 节点"] == "2/2"
+    assert check.metrics["剩余磁盘"] == "9.0 GB（最紧张 / 2 台 BE）"
+    assert check.metrics["磁盘使用率"] == "40%（单盘最高）"
+    assert check.metrics["BE 内存"] == "8.0 GB"
+    assert check.metrics["BE 回收站"] == "3.0 GB"
+
+
+def test_doris_tuple_alive_counts_alive_column_not_first_boolean():
+    """元组行里 Alive 不是第一个布尔列（前面有 IsMaster/Join/SystemDecommission），
+    统计必须认 Alive 列本身——一台 Master 掉线 + 一台存活 BE 的组合若取错列即穿帮。"""
+    handler = _doris_handler(
+        frontends=[_doris_fe_tuple(is_master=True, alive=False), _doris_fe_tuple()],
+        backends=[_doris_be_tuple(), _doris_be_tuple(alive=False)],
+    )
+    check = _run_doris(handler)
+
+    assert not check.is_ok()
+    assert check.metrics["FE 节点"] == "1/2"
+    assert check.metrics["BE 节点"] == "1/2"
+
+
+def test_doris_master_missing_fails():
+    """0 个 Master（选主失败）是元数据硬故障 → fail，指标写「无」而不是 0。"""
+    handler = _doris_handler(
+        frontends=[_doris_fe_tuple(), _doris_fe_tuple()],
+        backends=[_doris_be_tuple()],
+    )
+    check = _run_doris(handler)
+
+    assert not check.is_ok()
+    assert check.metrics["FE Master"] == "无"
+    assert any("Master" in m for m in check.messages)
+
+
+def test_doris_two_masters_fails_and_role_column_recognized():
+    """多个 Master（脑裂）→ fail；Role 列直写 MASTER 的老版本列型也要认出。"""
+    order = _FAKE_DESCRIPTIONS["show frontends"]
+    values_a = {"Name": "fe1", "Host": "10.0.0.10", "EditLogPort": 9010,
+                "HttpPort": 8030, "QueryPort": 9030, "Role": "MASTER",
+                "IsMaster": "true", "ClusterId": 1, "Join": "true",
+                "Alive": "true", "ReplayedJournalId": 100, "Version": "v"}
+    values_b = {**values_a, "Name": "fe2", "Host": "10.0.0.11"}
+    handler = _doris_handler(
+        frontends=[tuple(values_a[n] for n in order),
+                   tuple(values_b[n] for n in order)],
+        backends=[_doris_be_tuple()],
+    )
+    check = _run_doris(handler)
+
+    assert not check.is_ok()
+    assert check.metrics["FE Master"] == "10.0.0.10、10.0.0.11"
+    assert any("Master" in m and "2 个" in m for m in check.messages)
+
+
+def test_doris_master_absent_columns_skipped_silently():
+    """FE 结果里没有 Role/IsMaster（无法判断）→ 静默跳过，不输出指标也不 fail。"""
+    handler = _doris_handler(
+        frontends=[_doris_fe(), _doris_fe()],
+        backends=[_doris_be()],
+    )
+    check = _run_doris(handler)
+
+    assert check.is_ok()
+    assert "FE Master" not in check.metrics
+    assert check.messages == []
+
+
+def test_doris_unhealthy_tablet_warning_keeps_ok():
+    """UnhealthyTabletNum 汇总 > 0 → 黄标，不改 verdict；Total 汇总行不重复计数。"""
+    rows = [
+        _doris_stat_row(10002, tablet=60, healthy=58, unhealthy=2),
+        _doris_stat_row(10003, tablet=40, healthy=40, unhealthy=0),
+        _doris_stat_total(tablet=100, healthy=98, unhealthy=2),
+    ]
+    handler = _doris_handler(
+        frontends=[_doris_fe_tuple(is_master=True)], backends=[_doris_be_tuple()],
+        statistic_rows=rows,
+    )
+    check = _run_doris(handler)
+
+    assert check.is_ok()
+    assert check.metrics["不健康 Tablet"] == "2（共 100）"
+    assert check.warnings == ["Doris 存在 2 个不健康 Tablet（副本缺失或补齐中），"
+                              "请结合 BE 存活状态检查对应库表的副本补齐进度"]
+
+
+def test_doris_unhealthy_derived_from_healthy_column():
+    """老版本列型：UnhealthyTabletNum 缺失（NULL）时用 TabletNum - HealthyNum 派生。"""
+    rows = [
+        _doris_stat_row(1, tablet=10, healthy=8),
+        _doris_stat_total(tablet=10, healthy=8),
+    ]
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()], statistic_rows=rows,
+    )
+    check = _run_doris(handler)
+
+    assert check.is_ok()
+    assert check.metrics["不健康 Tablet"] == "2（共 10）"
+
+
+def test_doris_statistic_without_health_columns_skipped():
+    """3.x 列型（只有 TableNum/ReplicaNum 等，无健康列）→ 指标不输出，不冒充 0。"""
+    rows = [
+        {"DbId": 10002, "DbName": "db1", "TableNum": 4, "PartitionNum": 12,
+         "IndexNum": 12, "TabletNum": 21, "ReplicaNum": 21},
+        {"DbId": "Total", "DbName": "", "TableNum": 4, "PartitionNum": 12,
+         "IndexNum": 12, "TabletNum": 21, "ReplicaNum": 21},
+    ]
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()], statistic_rows=rows,
+    )
+    check = _run_doris(handler)
+
+    assert check.is_ok()
+    assert "不健康 Tablet" not in check.metrics
+    assert check.warnings == []
+
+
+def test_doris_statistic_permission_denied_degrades():
+    """SHOW PROC 需要 ADMIN_PRIV：权限不足 → 只记 messages，不影响 verdict。"""
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        statistic_error=RuntimeError("denied"),
+    )
+    check = _run_doris(handler)
+
+    assert check.is_ok()
+    assert "不健康 Tablet" not in check.metrics
+    assert any("副本健康" in m for m in check.messages)
+
+
+def test_doris_trash_historical_spelling_recognized():
+    """回收站列历史拼写 TrashUsedCapCacity（老版本 SHOW BACKENDS）也要解析。"""
+    be = _doris_be()
+    be["TrashUsedCapCacity"] = 512 * 1024**2
+    handler = _doris_handler(frontends=[_doris_fe()], backends=[be])
+    check = _run_doris(handler)
+
+    assert check.is_ok()
+    assert check.metrics["BE 回收站"] == "512.0 MB"
+
+
+def test_doris_trash_zero_renders_zero_bytes():
+    """回收站为 0 是拿得到的正常值（区别于「列缺失不输出」），如实渲染。"""
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be_tuple(trash=0)],
+    )
+    check = _run_doris(handler)
+
+    assert check.is_ok()
+    assert check.metrics["BE 回收站"] == "0 B"
 
 
 def test_doris_slow_sql_none_keeps_ok_without_warning():

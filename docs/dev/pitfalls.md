@@ -6,7 +6,7 @@
 
 | 坑 | 后果 | 正确做法 |
 | --- | --- | --- |
-| 按位置索引读 `SHOW xxx` 结果（`row[index]`） | 遇到字典行静默算错（历史缺陷：`_alive_counts`） | 用 `db_checkers._row_field` / `_row_number` 按列名取值 |
+| 只按**字典行**写 `SHOW xxx` 解析（`row_field` / 按名直取），测试也全用字典行 | 真实 PyMySQL 默认 cursor 返回**元组行**，生产环境整组指标静默缺失（历史缺陷：Doris 资源指标与 `_alive_counts` 的布尔扫描兜底取错列） | 用 `db_checkers._column_value`（`cursor.description` 列名定位 + `cell()` 回退）；测试补**元组行 + 假 description** 的用例钉生产路径 |
 | 顶层 import `pymysql` / `redis` | 未装驱动时连 `import iims.core` 都失败 | 在 `_open_mysql` / `_open_redis` 函数内延迟导入 |
 | 直接跑 `pytest` / 改 `smoke_ui.py` 却不重定向数据目录 | 污染真实 `~/Documents/巡检报告` 与用户配置 | 重定向 `config.DATA_DIR` + `REPORTS_DIR` + `db_config.DATA_DIR`（+ `report.REPORTS_DIR`） |
 | 新增展示型指标时顺手加预警阈值 | 偏离设计文档 §7.2 的阈值集合 | 先确认；展示型指标不加阈值 |

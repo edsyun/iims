@@ -199,7 +199,9 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
 把派生结论落库"的改动都是 bug。
 
 1. **容量预警不改变 `verdict`**：`warnings` 只是黄标，`verdict='ok'` + 有 `warnings` 仍是「正常」；
-   只有连接失败 / FE 节点不存活才 `fail`。
+   只有连接失败 / FE 节点不存活 / FE Master 数量 ≠ 1（选主失败或脑裂，Doris）才 `fail`。
+   Doris SHOW 命令（FRONTENDS/BACKENDS/PROC）列解析统一走 `_column_value`
+   （`cursor.description` 列名定位，真实驱动返回元组行）；口径见数据库指标设计 §6.3。
 2. **单向降级**：单个指标查询失败只写 `messages` 并跳过该指标，**不影响可用性结论**
    （用 `_guard(messages, "指标名", gather)` 包住每个指标）。
 3. **拿不到的指标不要输出该 key**，也不要用 `0` 或假值冒充；展示统一走 `slow_sql_format`

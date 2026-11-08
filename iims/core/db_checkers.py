@@ -282,9 +282,9 @@ def _collect_mysql_slave(
         messages.append(f"存在 {len(rows)} 个复制通道，仅检查第一个")
     positions = _column_positions(cur)
     row = rows[0]
-    io_state = _slave_state(row, positions, "Slave_IO_Running")
-    sql_state = _slave_state(row, positions, "Slave_SQL_Running")
-    lag_raw = _slave_state(row, positions, "Seconds_Behind_Master")
+    io_state = _column_value(row, positions, "Slave_IO_Running")
+    sql_state = _column_value(row, positions, "Slave_SQL_Running")
+    lag_raw = _column_value(row, positions, "Seconds_Behind_Master")
     io_text = str(io_state).strip() if io_state is not None else ""
     sql_text = str(sql_state).strip() if sql_state is not None else ""
     lag = _to_int(lag_raw)
@@ -962,17 +962,27 @@ def _check_doris(
             version = _fetch_scalar(cur, "SELECT VERSION()")
             if version is not None:
                 metrics["版本"] = str(version)
-            frontends = _guard(messages, "FE 节点", lambda: _doris_nodes(cur, "SHOW FRONTENDS"))
-            backends = _guard(messages, "BE 节点", lambda: _doris_nodes(cur, "SHOW BACKENDS"))
+            fe_result = _guard(
+                messages, "FE 节点",
+                lambda: _fetch_rows_with_columns(cur, "SHOW FRONTENDS"),
+            )
+            be_result = _guard(
+                messages, "BE 节点",
+                lambda: _fetch_rows_with_columns(cur, "SHOW BACKENDS"),
+            )
             verdict = "ok"
-            if frontends is not None:
-                alive, total = frontends
+            if fe_result is not None:
+                fe_rows, fe_columns = fe_result
+                alive, total = _alive_counts(fe_rows, fe_columns)
                 metrics["FE 节点"] = f"{alive}/{total}"
                 if alive < total:
                     verdict = "fail"
                     messages.append(f"Doris FE 存在非 Alive 节点（Alive {alive}/{total}）")
-            if backends is not None:
-                alive, total = backends
+                if _doris_master_check(fe_rows, fe_columns, metrics, messages):
+                    verdict = "fail"
+            if be_result is not None:
+                be_rows, be_columns = be_result
+                alive, total = _alive_counts(be_rows, be_columns)
                 metrics["BE 节点"] = f"{alive}/{total}"
                 if total and alive / total < DB_BE_ALIVE_WARN_RATIO:
                     warnings.append(
@@ -980,7 +990,9 @@ def _check_doris(
                         f"（{alive / total * 100:.0f}%），低于阈值"
                     )
             _collect_capacity(cur, instance, metrics, messages)
-            _collect_doris_resources(cur, metrics, messages)
+            if be_result is not None:
+                _collect_doris_resources(be_rows, be_columns, metrics)
+            _collect_doris_tablet_health(cur, metrics, warnings, messages)
             _collect_doris_slow_queries(
                 cur, metrics, warnings, messages, slow_entries, now
             )
@@ -1000,43 +1012,103 @@ def _check_doris(
         conn.close()
 
 
-def _doris_nodes(cur, sql: str) -> tuple[int, int]:
+def _fetch_rows_with_columns(cur, sql: str) -> tuple[list, dict[str, int]]:
+    """取行并快照「列名 → 下标」表：`cur.description` 属于**最近一次** execute，
+    必须在执行后立即快照，否则会被后续语句覆盖。"""
     rows = _fetch_rows(cur, sql)
-    return _alive_counts(cur, rows)
+    return rows, _column_positions(cur)
 
 
-def _collect_doris_resources(cur, metrics, messages) -> None:
-    """采集 Doris BE 的磁盘与内存/CPU 指标（`SHOW BACKENDS`）。
+def _doris_master_check(fe_rows, columns, metrics, messages) -> bool:
+    """FE Master 唯一性：恰好一个 Master 属正常，0 个/多个都是元数据硬故障。
+
+    返回 True 表示异常（调用方据此把 verdict 置为 fail——元数据无主与 FE 非 Alive
+    同级，是比容量预警更硬的故障）。兼容两代 SHOW FRONTENDS 列型：新版本
+    `IsMaster` 列为 true，老版本/部分发行版 `Role` 列直接写 MASTER。整份结果里
+    两列都取不到时属「无法判断」——静默跳过，不输出指标也不影响 verdict
+    （拿不到的不冒充结论）。
+    """
+    masters: list[str] = []
+    determined = False
+    for row in fe_rows:
+        role = _column_value(row, columns, "Role")
+        is_master = _column_value(row, columns, "IsMaster")
+        if role is not None or is_master is not None:
+            determined = True
+        by_role = role is not None and str(role).strip().lower() == "master"
+        by_flag = (
+            is_master is not None
+            and str(is_master).strip().lower() in ("true", "1", "yes")
+        )
+        if by_role or by_flag:
+            host = _column_value(row, columns, "Host")
+            masters.append(str(host).strip() if host is not None else "未知主机")
+    if not determined:
+        return False
+    if len(masters) == 1:
+        metrics["FE Master"] = masters[0]
+        return False
+    if not masters:
+        metrics["FE Master"] = "无"
+        messages.append(
+            "Doris FE 无 Master 节点，元数据服务不可用，"
+            "请检查各 FE 进程状态与 BDBJE 复制日志"
+        )
+        return True
+    metrics["FE Master"] = "、".join(masters)
+    messages.append(
+        f"Doris FE 出现 {len(masters)} 个 Master 节点（{'、'.join(masters)}），"
+        "选主状态异常，请检查 FE 集群元数据（常见于脑裂或元数据故障）"
+    )
+    return True
+
+
+#: 回收站占用列的两代拼写：Apache Doris 文档正名为 TrashUsedCapacity，
+#: 老版本 SHOW BACKENDS 输出过 TrashUsedCapCacity 的历史拼写，一并兼容。
+_DORIS_TRASH_COLUMNS = ("TrashUsedCapacity", "TrashUsedCapCacity")
+
+
+#: 各版本 SHOW PROC '/statistic' 里「不健康 Tablet」的候选列名
+#: （该命令的列集随版本差异很大，取到哪个用哪个）。
+_DORIS_UNHEALTHY_COLUMNS = ("UnhealthyTabletNum", "UnhealthyNum")
+
+
+def _collect_doris_resources(be_rows, columns, metrics) -> None:
+    """从 SHOW BACKENDS 行采集 BE 资源指标（磁盘 / 内存 / CPU / 回收站）。
 
     这是三者中唯一能拿到**真实主机侧容量**的来源：
     - 剩余磁盘：取所有 BE 中最紧张的一台（`AvailCapacity` 最小值），并显示 BE 台数；
     - 磁盘使用率：取 `UsedPct` 最大值（注意口径是「所有磁盘中最高的那个盘」）；
     - 内存占用：取 `MemUsed` 最小值（最吃紧的 BE，按 bytes 展示）；
-    - CPU 核心数：取 `CpuCores` 最大值（静态配置，仅作上下文，不代表负载）。
+    - CPU 核心数：取 `CpuCores` 最大值（静态配置，仅作上下文，不代表负载）；
+    - 回收站：取最大值（最占盘的一台；回收站挤占数据盘配额，是磁盘"没满却写不进"
+      的常见根因）。
+
+    行按 `columns`（cursor.description 快照）解析：真实 PyMySQL 默认 cursor 返回
+    元组，`row_field` 取不到——此前按字典行解析的写法在生产元组行下整组静默失效，
+    故统一走 `_column_value`。老版本缺列时该指标不输出，不冒充 0。
 
     这些是**数据库自带指标**：磁盘是 BE 数据盘的剩余空间，内存/CPU 是 BE 进程的
     视角，不等于整台主机的 CPU 使用率——主机级资源需要 OS 侧采集（不在本设计内）。
     """
-    rows = _guard(messages, "BE 资源", lambda: _fetch_rows(cur, "SHOW BACKENDS"))
-    if not rows:
-        return
     avail_values: list[float] = []
     used_pct_values: list[float] = []
     mem_values: list[float] = []
     core_values: list[float] = []
-    for row in rows:
-        avail = _row_number(row, "AvailCapacity")
-        if avail is not None:
-            avail_values.append(avail)
-        used_pct = _row_number(row, "UsedPct")
-        if used_pct is not None:
-            used_pct_values.append(used_pct)
-        mem = _row_number(row, "MemUsed")
-        if mem is not None:
-            mem_values.append(mem)
-        cores = _row_number(row, "CpuCores")
-        if cores is not None:
-            core_values.append(cores)
+    trash_values: list[float] = []
+    for row in be_rows:
+        for name, bucket in (
+            ("AvailCapacity", avail_values),
+            ("UsedPct", used_pct_values),
+            ("MemUsed", mem_values),
+            ("CpuCores", core_values),
+        ):
+            value = _to_float(_column_value(row, columns, name))
+            if value is not None:
+                bucket.append(value)
+        trash = _doris_first_column(row, columns, _DORIS_TRASH_COLUMNS)
+        if trash is not None:
+            trash_values.append(trash)
 
     if avail_values:
         tightest = min(avail_values)
@@ -1050,42 +1122,94 @@ def _collect_doris_resources(cur, metrics, messages) -> None:
         metrics["BE 内存"] = _format_bytes(min(mem_values))
     if core_values:
         metrics["CPU 核心"] = f"{max(core_values):.0f}"
+    if trash_values:
+        metrics["BE 回收站"] = _format_bytes(max(trash_values))
 
 
-def _alive_counts(cur, rows) -> tuple[int, int]:
-    """统计节点 Alive 数：按列名定位，缺列时回退扫描布尔值。
+def _doris_first_column(row, columns, names: tuple[str, ...]) -> float | None:
+    """候选列名依次取数值：两代 SHOW 命令列名拼写不同，哪个认得用哪个。"""
+    for name in names:
+        value = _to_float(_column_value(row, columns, name))
+        if value is not None:
+            return value
+    return None
 
-    行可能是元组（默认 cursor）或字典（DictCursor）——PyMySQL 两种都可能返回，
-    故统一按列名解析，避免把字典的 len() 当成列数。
+
+def _collect_doris_tablet_health(cur, metrics, warnings, messages) -> None:
+    """采集副本健康（`SHOW PROC '/statistic'`，跨库汇总不健康 Tablet 数）。
+
+    需要 ADMIN_PRIV：权限不足/该路径不可用时走 _guard 单向降级，只记 messages，
+    不影响 verdict。「不健康数」按版本择路：有 UnhealthyTabletNum / UnhealthyNum
+    列就直接求和；只有老版 HealthyNum 列时用 TabletNum - HealthyNum 派生；
+    两列都没有（如 3.x 文档列型）→ 指标不输出，不冒充 0。> 0 是黄标（warnings），
+    不改变 verdict——副本补齐是瞬常态，长期不收敛才需要人工介入。
+    """
+    rows = _guard(
+        messages, "副本健康", lambda: _fetch_rows(cur, "SHOW PROC '/statistic'")
+    )
+    if not rows:
+        return
+    columns = _column_positions(cur)
+    tablet_total = _doris_stat_sum(rows, columns, "TabletNum")
+    if tablet_total is None:
+        return
+    unhealthy = _doris_stat_sum_any(rows, columns)
+    if unhealthy is None:
+        healthy = _doris_stat_sum(rows, columns, "HealthyNum")
+        if healthy is None:
+            return
+        unhealthy = max(tablet_total - healthy, 0)
+    metrics["不健康 Tablet"] = f"{unhealthy}（共 {tablet_total}）"
+    if unhealthy > 0:
+        warnings.append(
+            f"Doris 存在 {unhealthy} 个不健康 Tablet（副本缺失或补齐中），"
+            "请结合 BE 存活状态检查对应库表的副本补齐进度"
+        )
+
+
+def _doris_stat_sum(rows, columns, name: str) -> int | None:
+    """SHOW PROC '/statistic' 数值列跨库求和；列缺失或任一行不可解析时返回 None。
+
+    只累加 `DbId` 为整数的行——结果末尾的 Total 汇总行已是全量合计，再累加会翻倍。
+    """
+    total = 0
+    seen = False
+    for row in rows:
+        if _to_int(_column_value(row, columns, "DbId")) is None:
+            continue
+        value = _to_int(_column_value(row, columns, name))
+        if value is None:
+            return None
+        total += value
+        seen = True
+    return total if seen else None
+
+
+def _doris_stat_sum_any(rows, columns) -> int | None:
+    """候选列名逐一尝试跨库求和，哪个列在用哪个（版本兼容）。"""
+    for name in _DORIS_UNHEALTHY_COLUMNS:
+        total = _doris_stat_sum(rows, columns, name)
+        if total is not None:
+            return total
+    return None
+
+
+def _alive_counts(rows, columns) -> tuple[int, int]:
+    """统计节点 Alive 数：元组行按 description 定位、字典行按名直取（见 `_column_value`）。
+
+    行可能是元组（真实驱动默认 cursor）或字典（DictCursor）——PyMySQL 两种都可能返回。
+    旧版「扫描行里第一个布尔值」的兜底已删除：IsMaster / Join 等布尔列排在 Alive
+    前面时会取错列，把健康集群误判成 FE 大面积掉线。
     """
     alive = 0
     for row in rows:
-        value = row_field(row, "Alive")
-        if value is None:
-            value = next(
-                (
-                    cell
-                    for cell in _row_cells(row)
-                    if str(cell).strip().lower() in ("true", "false")
-                ),
-                None,
-            )
-        if str(value).strip().lower() in ("true", "1", "yes"):
+        value = _column_value(row, columns, "Alive")
+        if value is not None and str(value).strip().lower() in ("true", "1", "yes"):
             alive += 1
     return alive, len(rows)
 
 
 # ---------- 通用工具 ----------
-
-
-def _row_cells(row) -> list:
-    """把一行结果统一为值列表：字典取 values，其余（元组/列表）原样转 list。"""
-    if isinstance(row, dict):
-        return list(row.values())
-    try:
-        return list(row)
-    except TypeError:
-        return []
 
 
 def row_field(row, name: str):
@@ -1111,8 +1235,9 @@ def row_field(row, name: str):
 def _column_positions(cur) -> dict[str, int]:
     """从 cursor.description 建立「列名小写 → 下标」映射。
 
-    仅 `SHOW SLAVE STATUS` 这类**必须按列名取值**的查询需要它：默认 cursor 返回元组，
-    `row_field` 只认字典行、取不到值；拿到 description 里的下标后交给 `cell()`
+    所有「必须按列名取值」的 SHOW 命令（MySQL `SHOW SLAVE STATUS`、Doris
+    `SHOW FRONTENDS/BACKENDS/PROC`）都需要它：默认 cursor 返回元组，`row_field`
+    只认字典行、取不到值；拿到 description 里的下标后交给 `cell()`
     （名优先、非字典行回退下标）。
 
     description 缺失（部分假驱动 / 未执行过语句）时返回空 dict——元组行于是取不到值，
@@ -1129,8 +1254,8 @@ def _column_positions(cur) -> dict[str, int]:
     return positions
 
 
-def _slave_state(row, positions: dict[str, int], name: str):
-    """按列名取 SHOW SLAVE STATUS 的一列；取不到返回 None。
+def _column_value(row, positions: dict[str, int], name: str):
+    """按列名取一列的值；元组行按 description 定位、字典行按名直取，取不到返回 None。
 
     用「越界哨兵」串起 `cell()` 的既有语义：description 里没有该列时传 `len(row)`
     作为下标，`row[len(row)]` 必然 IndexError 被 `cell` 吞掉返回 None——
@@ -1156,11 +1281,6 @@ def cell(row, index: int, name: str):
         except (IndexError, KeyError, TypeError):
             return None
     return value
-
-
-def _row_number(row, name: str) -> float | None:
-    """按列名取数值；列不存在或不可解析时返回 None（用于「字段可选」的兼容）。"""
-    return _to_float(row_field(row, name))
 
 
 def _fetch_rows(cur, sql: str, params=None) -> list:

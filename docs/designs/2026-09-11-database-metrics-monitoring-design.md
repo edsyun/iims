@@ -211,16 +211,31 @@ def check_db_instance(
 | --- | --- | --- |
 | 可用性 / 版本 | `SELECT 1`、`VERSION()` | 连接成功即 `ok` |
 | FE 节点 | `SHOW FRONTENDS` | 展示 Alive 数 / 总数；存在非 Alive 节点 → `fail` 并在 messages 说明 |
+| FE Master | `SHOW FRONTENDS`：`Role` / `IsMaster` | 展示 Master 主机名；0 个（选主失败）或多个（脑裂）→ `fail`。兼容两代列型（`Role` 直写 MASTER / `IsMaster=true`）；整份结果两列都取不到 → 无法判断，静默跳过不影响 verdict |
 | BE 节点 | `SHOW BACKENDS` | 展示 Alive 数 / 总数；BE 可用率 < `DB_BE_ALIVE_WARN_RATIO`（0.8）→ 容量预警 |
 | 数据容量 | `information_schema` 汇总 | 与 MySQL 同法；若账号无 `information_schema` 权限导致查询失败，仅跳过该指标并写入 `messages`，不影响可用性结论 |
 | 剩余磁盘 | `SHOW BACKENDS`：`AvailCapacity` | 取所有 BE 中**最紧张**的一台；多台时标注 `/ N 台 BE`。BE 数据盘余量，非整机磁盘 |
 | 磁盘使用率 | `SHOW BACKENDS`：`UsedPct` | 取最大值（口径为「所有磁盘中最高的那个盘」），标注「单盘最高」 |
 | BE 内存 | `SHOW BACKENDS`：`MemUsed` | 取最小值（最吃紧的 BE 进程内存），按 bytes 展示 |
 | CPU 核心 | `SHOW BACKENDS`：`CpuCores` | 取最大值；静态配置，仅作上下文，**不代表负载** |
+| BE 回收站 | `SHOW BACKENDS`：`TrashUsedCapacity`（老版本拼写 `TrashUsedCapCacity` 一并兼容） | 取最大值（最占盘的一台）；展示型、无阈值。回收站挤占数据盘配额，是磁盘「没满却写不进」的常见根因 |
+| 不健康 Tablet | `SHOW PROC '/statistic'`（需 `ADMIN_PRIV`，权限不足走单向降级） | 跨库求和 `UnhealthyTabletNum` / `UnhealthyNum`（哪个在用哪个）；只有老版 `HealthyNum` 列时用 `TabletNum − HealthyNum` 派生；列集里没有任何健康列（如 3.x 文档列型）→ 不输出。求和只累加 `DbId` 为整数的行（排除末尾 Total 汇总行，否则翻倍）。> 0 → `warnings` 黄标（副本补齐是瞬常态），不改变 `verdict` |
 | 慢 SQL | `__internal_schema.audit_log` | 按 `sql_digest` 聚合近 `DB_DORIS_SLOW_SQL_LOOKBACK_DAYS`（7）天的慢查询，只统计成功状态（`EOF`/`OK`）的查询语句，按最慢耗时降序取 `DB_DORIS_SLOW_SQL_TOP_N` 条；命中为性能预警（`warnings`），不改变 `verdict` |
 
 Doris 通过 MySQL 协议访问（FE 查询端口默认 9030），因此复用 `PyMySQL` 驱动，
 不引入额外依赖。
+
+**Doris 的 fail 条件**（比容量预警更硬的元数据/可用性故障，共三类）：
+连接失败、FE 存在非 Alive 节点、FE Master 数量 ≠ 1。其余一切（BE 可用率、
+不健康 Tablet、慢 SQL）都只是黄标或展示，不改变 `verdict`。
+
+**SHOW 命令列解析的行型口径**（2026-11 一期修复）：真实 PyMySQL 默认 cursor 返回
+**元组行**，`row_field` / 按名直取对它一律取不到值——所有 Doris SHOW 命令
+（`SHOW FRONTENDS` / `SHOW BACKENDS` / `SHOW PROC`）与 MySQL `SHOW SLAVE STATUS`
+统一走「`cursor.description` 建「列名小写 → 下标」映射 + `cell()`（名优先、非字典行
+回退下标）」，实现只有 `_column_value` 一处。此前「扫描行里第一个布尔值」的 Alive
+兜底已删除：`IsMaster` / `Join` 等布尔列排在 `Alive` 前面时会取错列，把健康集群
+误判成 FE 大面积掉线。列缺失/无法判断时该指标不输出、不冒充 0（§6.3 各行同此口径）。
 
 **资源指标（CPU / 内存 / 磁盘）的来源与边界**：
 
@@ -489,6 +504,11 @@ failed    = Signal(str)
   `DbCheck.is_ok()/has_warning()`、报告计数。
 - `tests/test_db_checkers.py`：monkeypatch `pymysql.connect` / `redis.Redis`，覆盖
   每种 `kind` 的正常路径、容量预警路径、连接异常路径、驱动缺失路径。
+  Doris 另有**元组行**用例组（真实默认 cursor 形状 + 假 `cursor.description`）钉住
+  FE Master 唯一性（0/1/多 Master、Role 与 IsMaster 两代列型、列缺失静默跳过）、
+  不健康 Tablet（求和排除 Total 行、`HealthyNum` 派生、无健康列不输出、权限降级）、
+  BE 回收站（两代列拼写、0 渲染「0 B」、缺列不输出），以及 Alive 统计取 `Alive`
+  列本身而非行内第一个布尔值的回归。
 - `tests/test_db_config.py`：加载默认空列表、保存/读取往返、损坏文件备份回退。
 - `tests/test_db_engine.py`：并发结果顺序、进度回调、`should_stop` 协作式停止、
   单实例异常隔离。
