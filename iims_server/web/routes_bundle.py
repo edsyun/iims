@@ -101,7 +101,7 @@ _CHUNK_BYTES = 1024 * 1024
 #: 展示件的字段白名单（显式列出，将来 ``PlannedProject`` 加字段也不会"顺手"带出敏感值）。
 _PLAN_FIELDS = (
     "key", "name", "mode", "matched_slug", "added", "updated", "kept", "removed",
-    "targets", "instances", "slug_to_use", "slug_reused", "passwords_cleared", "match_kind",
+    "targets", "instances", "hosts", "slug_to_use", "slug_reused", "passwords_cleared", "match_kind",
 )
 
 _UPLOAD_SUFFIX = ".iims.json"
@@ -251,6 +251,7 @@ class PlannedRow:
     removed: int = 0
     targets: int = 0
     instances: int = 0
+    hosts: int = 0
     slug_to_use: str = ""
     slug_reused: bool = False
     passwords_cleared: int = 0
@@ -283,6 +284,7 @@ def _row_from(raw) -> PlannedRow:
         removed=_as_count(raw.get("removed")),
         targets=_as_count(raw.get("targets")),
         instances=_as_count(raw.get("instances")),
+        hosts=_as_count(raw.get("hosts")),
         slug_to_use=_as_text(raw.get("slug_to_use")),
         slug_reused=bool(raw.get("slug_reused")),
         passwords_cleared=_as_count(raw.get("passwords_cleared")),
