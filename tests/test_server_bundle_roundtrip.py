@@ -634,3 +634,88 @@ class TestOverwriteImportPreservesHostState:
             assert hashlib.sha256(b"10.0.0.42").hexdigest() in dumped
         finally:
             conn.close()
+
+
+# ---------- 上报令牌哈希随包迁移（v1.1.4）：端到端验收 ----------
+#
+# 完整故事：A 服务器上有一台装好 agent 的主机 → 导出配置包 → B 服务器（空主机表）导入
+# → 主机上**同一份** agent.conf（同一个明文令牌）直接心跳成功，零重装——
+# 这正是"批量导出配置包 + 迁移 agent 令牌"这条需求的验收标准。
+
+_RT_TOKEN_IP = "10.0.0.12"
+
+
+def _agent_heartbeat_body() -> str:
+    from iims_server import agent_protocol as proto
+
+    return (
+        "agent_version\t1\n"
+        f"hostname\t{proto.b64_encode('web-01'.encode())}\n"
+        "host_time\t2026-11-08T10:00:00+08:00\n"
+    )
+
+
+class TestAgentTokenMigration:
+    def test_token_hash_roundtrip_lets_installed_agent_heartbeat_without_reinstall(
+        self, roundtrip_world, server_app, tmp_path
+    ):
+        from iims_server import agent_collect, bundle_import
+
+        app, master_key = server_app
+        slug = roundtrip_world["proj_slug"]
+
+        # 0. A 服务器：装 agent = 生成令牌（明文只在这里拿到一次，主机侧 agent.conf 持有它）
+        conn = db.connect(paths.db_file())
+        try:
+            host_dao.upsert_asset(
+                all_scope(), conn, slug, ip=_RT_TOKEN_IP, type="linux",
+                environment="production", notes="", collection_method="ssh",
+            )
+            issued = agent_collect.generate_token(all_scope(), conn, slug, _RT_TOKEN_IP)
+        finally:
+            conn.close()
+
+        # 1. 导出配置包（HTTP 路由，与页面批量导出同一实现）
+        client = TestClient(app)
+        _login_as(client, "rt_alice")
+        resp = client.post(
+            f"/projects/{slug}/export/bundle",
+            data={"passphrase": PP, "include_secrets": "1",
+                  "csrf_token": _csrf(client, f"/projects/{slug}")},
+        )
+        assert resp.status_code == 200
+        bundle_path = tmp_path / "token_migration.iims.json"
+        bundle_path.write_text(resp.json()["data"], encoding="utf-8")
+
+        # 2. 包里是**哈希**不是明文；主机条目随包带出令牌状态
+        assert issued.token not in bundle_path.read_text(encoding="utf-8")
+        bundle = core_bundle.read_bundle(bundle_path, passphrase=PP)
+        entry = {h.ip: h for h in bundle.projects[0].host_assets}[_RT_TOKEN_IP]
+        assert entry.agent_token_hash == agent_collect.hash_token(issued.token)
+        assert entry.collection_method == "agent"
+
+        # 3. 模拟迁移到 B 服务器：主机表全新（主机 / 令牌 / 覆盖凭据 / 指标都没带走）
+        conn = db.connect(paths.db_file())
+        try:
+            conn.execute("DELETE FROM host_metrics")
+            conn.execute("DELETE FROM host_agent")
+            conn.execute("DELETE FROM host_credential_override")
+            conn.execute("DELETE FROM host_assets")
+            conn.commit()
+            report = bundle_import.apply(
+                bundle_path, passphrase=PP,
+                modes={core_bundle.bundle_key(bundle.projects[0]): "overwrite"},
+                scope=all_scope(), conn=conn, master_key=master_key, backup=False,
+            )
+            assert report.agent_tokens_restored == 1
+        finally:
+            conn.close()
+
+        # 4. **验收核心**：主机上 agent.conf 还是那个明文令牌 → 心跳直接 200，零重装
+        beat = client.post(
+            "/api/agent/heartbeat",
+            content=_agent_heartbeat_body(),
+            headers={"Authorization": f"Bearer {issued.token}"},
+        )
+        assert beat.status_code == 200, beat.text
+        assert "COLLECT\tno" in beat.text, "令牌有效、方式为 agent，只是没有待采请求"

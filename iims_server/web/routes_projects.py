@@ -1047,6 +1047,17 @@ def _export_item_count(scope: Scope, conn: sqlite3.Connection, slug: str) -> int
     )
 
 
+def _export_agent_token_count(scope: Scope, conn: sqlite3.Connection, slug: str) -> int:
+    """一个项目随包导出的上报令牌哈希个数（审计计数；哈希本身绝不进审计）。
+
+    与 ``bundle_export._host_to_dict`` 的口径一致：``token_hash`` 非空才算——
+    吊销后哈希为空串的行不占数。
+    """
+    return sum(
+        1 for row in agent_dao.list_agents(scope, conn, slug) if row.token_hash
+    )
+
+
 @router.post("/projects/{project_id}/export/bundle", dependencies=_REQUIRE_EDIT)
 def export_project_bundle(
     request: Request,
@@ -1119,6 +1130,8 @@ def export_project_bundle(
             "project_count": 1,
             # 条目数 = 应用巡检 + 数据库巡检 + 主机资产，与包的 `item_count()` 同口径
             "item_count": _export_item_count(scope, conn, project_id),
+            # 随包导出的上报令牌哈希个数（令牌哈希不受 include_secrets 控制）
+            "agent_tokens": _export_agent_token_count(scope, conn, project_id),
             # 与批量路由**同一个键集合**（单项目就是一个元素的列表）：同一个 action 的
             # detail 形状只在**一处**定义，审计键表守卫才有意义。
             "slugs": [project_id],
@@ -1260,6 +1273,10 @@ def export_multiple_bundles(
         _export_item_count(scope, conn, project.slug)
         for project in selected_projects
     )
+    total_agent_tokens = sum(
+        _export_agent_token_count(scope, conn, project.slug)
+        for project in selected_projects
+    )
     audit_dao.record(
         conn,
         action="export_bundle",
@@ -1271,6 +1288,7 @@ def export_multiple_bundles(
             "include_secrets": include_secrets_flag,
             "project_count": len(selected_projects),
             "item_count": total_items,
+            "agent_tokens": total_agent_tokens,
             "slugs": [p.slug for p in selected_projects],
         },
         ip=deps.client_ip(request),

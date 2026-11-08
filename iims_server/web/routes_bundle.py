@@ -102,6 +102,7 @@ _CHUNK_BYTES = 1024 * 1024
 _PLAN_FIELDS = (
     "key", "name", "mode", "matched_slug", "added", "updated", "kept", "removed",
     "targets", "instances", "hosts", "slug_to_use", "slug_reused", "passwords_cleared", "match_kind",
+    "agent_tokens",
 )
 
 _UPLOAD_SUFFIX = ".iims.json"
@@ -256,6 +257,7 @@ class PlannedRow:
     slug_reused: bool = False
     passwords_cleared: int = 0
     match_kind: str = ""
+    agent_tokens: int = 0
 
 
 def _as_text(value) -> str:
@@ -289,6 +291,7 @@ def _row_from(raw) -> PlannedRow:
         slug_reused=bool(raw.get("slug_reused")),
         passwords_cleared=_as_count(raw.get("passwords_cleared")),
         match_kind=_as_text(raw.get("match_kind")),
+        agent_tokens=_as_count(raw.get("agent_tokens")),
     )
 
 
@@ -400,6 +403,11 @@ def _warnings(plans, contains_secrets: bool) -> list[str]:
             )
         if plan.match_kind == "name":
             items.append(f"项目「{plan.name}」本地存在同名但身份不同的项目，将按合并处理")
+        if plan.agent_tokens > 0:
+            items.append(
+                f"项目「{plan.name}」包含 {plan.agent_tokens} 个主机上报令牌，"
+                "导入后已装 agent 无需重装"
+            )
     if not contains_secrets:
         items.append("该包不含密码，导入后需要手工补")
     return items
@@ -617,6 +625,8 @@ async def apply_import(
             # 同口径。不带主机清单的包 `plan.hosts` 天然是 0（host_assets 为空元组），
             # 所以这里不用再判"包有没有主机信息"。
             "items": sum(plan.targets + plan.instances + plan.hosts for plan in plans),
+            # 随包迁移的上报令牌哈希个数（包内容口径；只计数，哈希本身绝不进审计）。
+            "agent_tokens": sum(plan.agent_tokens for plan in plans),
             "skipped": int(result.skipped),
             "projects": [
                 {
@@ -650,6 +660,8 @@ async def apply_import(
         f"overwritten={len(report.overwritten)}",
         f"merged={len(report.merged)}",
         f"items={report.items}",
+        f"tokens={report.agent_tokens_restored}",
+        f"token_conflicts={report.agent_tokens_conflicts}",
         f"skipped={report.skipped}",
         f"backup={1 if report.backup_dir is not None else 0}",
     ]
@@ -685,6 +697,10 @@ def imported_summary(params: Mapping[str, str], *, can_manage_projects: bool = F
         # 条目含主机资产，所以不再写"检查项"（那个词只覆盖 应用巡检）；与
         # `core.ImportReport.summary()` 的措辞保持一致。
         parts.append(f"共写入 {count('items')} 条配置项")
+    if count("tokens"):
+        parts.append(f"迁移上报令牌 {count('tokens')} 个（已装 agent 无需重装）")
+    if count("token_conflicts"):
+        parts.append(f"{count('token_conflicts')} 个上报令牌因已被其他主机占用而跳过")
     if count("skipped"):
         parts.append(f"跳过 {count('skipped')} 条非法项")
     if params.get("backup") == "1":

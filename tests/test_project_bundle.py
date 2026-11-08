@@ -704,3 +704,111 @@ def test_seal_envelope_requires_passphrase(bundle_env):
     """空口令 ⇒ 中文 `BundleError`（与 `export_bundle` 同一条口径）。"""
     with pytest.raises(pb.BundleError):
         pb.seal_envelope({"projects": []}, "   ")
+
+
+# ---------- 上报令牌哈希随包迁移（v1.1.4） ----------
+#
+# `host_assets[*]` 新增两个可选键：`agent_token_hash`（64 位小写 hex）与
+# `agent_token_created_at`。**非空才写**（与实例 password 键省略约定一致）；
+# 键缺失/为空在导入端都表示"不动本地令牌"。
+
+_TOKEN_HASH = "a" * 64
+_BAD_HASHES = ["", "zzz", "a" * 63, "a" * 64 + "x", "0x" + "a" * 62]
+
+
+def test_host_asset_token_fields_roundtrip(bundle_env, tmp_path):
+    """带令牌哈希的主机条目：解析保留、to_dict 回写、创建时间随行。"""
+    from iims.core.models import HostAsset
+
+    asset = HostAsset(ip="10.0.0.10", agent_token_hash=_TOKEN_HASH,
+                      agent_token_created_at="2026-11-08T10:00:00+08:00")
+    assert asset.to_dict()["agent_token_hash"] == _TOKEN_HASH
+    assert asset.to_dict()["agent_token_created_at"] == "2026-11-08T10:00:00+08:00"
+
+    restored = HostAsset.from_dict(asset.to_dict())
+    assert restored.agent_token_hash == _TOKEN_HASH
+    assert restored.agent_token_created_at == "2026-11-08T10:00:00+08:00"
+
+
+def test_host_asset_without_token_omits_the_keys(bundle_env):
+    """没令牌 ⇒ to_dict **不写**这两个键（不是空串冒充）。"""
+    from iims.core.models import HostAsset
+
+    data = HostAsset(ip="10.0.0.10").to_dict()
+    assert "agent_token_hash" not in data
+    assert "agent_token_created_at" not in data
+
+
+def test_host_asset_sanitizes_malformed_token_hash(bundle_env):
+    """非法哈希（缺键/非 hex/长度不对）一律清洗成空串，**绝不丢主机**。
+
+    大写 hex 不算非法：清洗前统一小写化（服务端 ``hexdigest()`` 本来就是小写，
+    宽进严出只针对"形状"，不针对大小写）。
+    """
+    from iims.core.models import HostAsset
+
+    for bad in _BAD_HASHES:
+        asset = HostAsset.from_dict({"ip": "10.0.0.10", "agent_token_hash": bad})
+        assert asset.agent_token_hash == "", f"非法哈希 {bad!r} 应被清洗"
+        assert asset.ip == "10.0.0.10", "主机条目本身必须保留"
+
+    upper = HostAsset.from_dict({"ip": "10.0.0.10", "agent_token_hash": "A" * 64})
+    assert upper.agent_token_hash == "a" * 64, "大写 hex 规范化为小写"
+
+
+def test_host_asset_rejects_non_hex64_token_hash(bundle_env):
+    """形状守卫：非 64 位 hex 的垃圾值一律清洗成空串。"""
+    from iims.core.models import HostAsset
+
+    for bad in ["", "zzz", "a" * 63, "a" * 64 + "x", "0x" + "a" * 62, None, 12345]:
+        asset = HostAsset.from_dict({"ip": "10.0.0.10", "agent_token_hash": bad})
+        assert asset.agent_token_hash == ""
+
+
+def test_plaintext_bundle_with_token_hash_is_readable(bundle_env, tmp_path):
+    """手写明文包带令牌键：解析出哈希；加密封包后解回一致（AAD 不受影响）。"""
+    def _write(path, entry):
+        path.write_text(
+            json.dumps({
+                "format": pb.FORMAT, "format_version": pb.FORMAT_VERSION,
+                "encrypted": False, "contains_secrets": False, "projects": [entry],
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+    path = tmp_path / "tokens.iims.json"
+    _write(path, {
+        "project_id": "p-t", "name": "令牌项目", "targets": [], "db_instances": [],
+        "share": {},
+        "host_assets": [{
+            "ip": "10.0.0.10", "type": "linux", "environment": "production",
+            "enabled": True, "notes": "", "collection_method": "agent",
+            "agent_token_hash": _TOKEN_HASH,
+            "agent_token_created_at": "2026-11-08T10:00:00+08:00",
+        }],
+    })
+    bundle = pb.read_bundle(path)
+    entry = bundle.projects[0]
+    assert entry.hosts_known is True
+    assert [h.agent_token_hash for h in entry.host_assets] == [_TOKEN_HASH]
+
+    # 服务端 seal_envelope 出包 → read_bundle 解回：令牌字段原样保留
+    sealed = pb.seal_envelope({"app_version": "", "projects": [{
+        "project_id": "p-t", "name": "令牌项目", "targets": [], "db_instances": [],
+        "share": {}, "host_assets": [entry.host_assets[0].to_dict()],
+    }]}, PASSPHRASE)
+    sealed_path = tmp_path / "sealed.iims.json"
+    sealed_path.write_text(json.dumps(sealed, ensure_ascii=False), encoding="utf-8")
+    bundle2 = pb.read_bundle(sealed_path, passphrase=PASSPHRASE)
+    assert bundle2.projects[0].host_assets[0].agent_token_hash == _TOKEN_HASH
+
+
+def test_import_report_summary_mentions_tokens():
+    """ImportReport 摘要：令牌计数 >0 才显示；冲突单独成句。"""
+    report = pb.ImportReport(items=3, agent_tokens_restored=2, agent_tokens_conflicts=1)
+    text = report.summary()
+    assert "迁移上报令牌 2 个" in text
+    assert "1 个上报令牌因已被其他主机占用而跳过" in text
+
+    plain = pb.ImportReport(items=3)
+    assert "令牌" not in plain.summary()

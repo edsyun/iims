@@ -48,10 +48,12 @@ from iims import version_string
 from iims_server.models import DbInstance, HttpTarget, Project
 
 from . import secretstore
+from .dao import host_agent as agent_dao
 from .dao import host_monitor as host_dao
 from .dao import instances as instances_dao
 from .dao import projects as projects_dao
 from .dao import targets as targets_dao
+from .dao.host_agent import AgentState
 from .dao.host_monitor import AssetInfo
 from .dao.scope import Scope
 
@@ -130,13 +132,19 @@ def _share_dict(project: Project, master_key: bytes, *, include_secrets: bool) -
     return {"feishu_webhook": value}
 
 
-def _host_to_dict(row: AssetInfo) -> dict:
+def _host_to_dict(row: AssetInfo, agent: AgentState | None = None) -> dict:
     """``host_assets`` 表行 → core_bundle 期望的 dict。
 
     字段名与 ``core.models.HostAsset.to_dict()`` 一致；不含任何凭据（密码 / 私钥路径
     走 ``host_credential`` 表的密文，且 AAD 绑 ip——不能跨机器搬，所以导出不带）。
+
+    **上报令牌哈希随包迁移**（v1.1.4 起）：``agent`` 是该主机的 ``host_agent`` 行，
+    哈希非空才写 ``agent_token_hash`` / ``agent_token_created_at`` 两键（与
+    ``HostAsset.to_dict`` 的"非空才写"约定一致）。导出的是 **sha256 而非明文**——
+    服务端本来就不存明文；哈希是 192bit 高熵令牌的无盐摘要，不可逆，且包整体加密，
+    所以这两个键**不受 ``include_secrets`` 控制**、也不计入 ``contains_secrets``。
     """
-    return {
+    data = {
         "ip": row.ip,
         "type": row.type,
         "environment": row.environment,
@@ -144,6 +152,10 @@ def _host_to_dict(row: AssetInfo) -> dict:
         "notes": row.notes or "",
         "collection_method": row.collection_method,
     }
+    if agent is not None and agent.token_hash:
+        data["agent_token_hash"] = agent.token_hash
+        data["agent_token_created_at"] = agent.token_created_at
+    return data
 
 
 # ---------- 组装 payload ----------
@@ -182,6 +194,11 @@ def build_payload(
         # 主机资产：含**停用**的全部导出（与列表页口径一致，否则用户在另一台服务器上
         # 看不到被停用的那台；停用 = 不采集、不进报告，但仍属于项目资产清单）。
         host_rows = host_dao.list_assets(scope, conn, project.slug)
+        # 上报令牌哈希：ip → host_agent 行（``list_agents`` 天然不含无令牌的主机；
+        # 吊销后哈希为空串的行也会被 _host_to_dict 滤掉）。
+        agent_rows = {
+            row.ip: row for row in agent_dao.list_agents(scope, conn, project.slug)
+        }
         targets_list = [_target_to_dict(row) for row in target_rows]
 
         instances_list = []
@@ -201,7 +218,7 @@ def build_payload(
             "targets": targets_list,
             "db_instances": instances_list,
             "share": _share_dict(project, master_key, include_secrets=include_secrets),
-            "host_assets": [_host_to_dict(row) for row in host_rows],
+            "host_assets": [_host_to_dict(row, agent_rows.get(row.ip)) for row in host_rows],
         })
 
     # app_version 放加密 payload 里（与 ``core_bundle.build_payload`` 同款位置）：

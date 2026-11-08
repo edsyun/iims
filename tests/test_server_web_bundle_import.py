@@ -1143,3 +1143,68 @@ def test_backup_path_in_summary_is_visible_only_to_manage_projects(
     assert shown.status_code == 200, shown.text
     assert str(paths.data_dir() / "backups") in shown.text
 
+
+
+# ---------- 上报令牌哈希随包迁移（v1.1.4）：页面可见性与硬边界 ----------
+#
+# 预览页要**提示**"包里带了几个令牌"（用户得知道导入后 agent 免重装）；
+# 展示件 / 页面 / 审计里**只许出现计数**，哈希本身是凭据形态，一处都不许落。
+
+_TOKEN_WEB_HASH = "c" * 64
+TOKEN_HINT = "包含 1 个主机上报令牌"
+
+
+def _token_bundle(tmp_path: Path) -> Path:
+    """手写明文包：一台带令牌哈希的主机（与 test_server_bundle_import 同款构造）。"""
+    from tests.test_server_bundle_import import _plain_host, _plain_project, _write_plain_bundle
+
+    return _write_plain_bundle(tmp_path / "tok-web.json", [{
+        **_plain_project("令牌Web项目", project_id="id-tokw", source_slug="p-tokw"),
+        "host_assets": [_plain_host(
+            "10.0.0.60", token_hash=_TOKEN_WEB_HASH,
+            token_created_at="2026-11-01T09:00:00+08:00",
+        )],
+    }])
+
+
+def test_preview_page_mentions_agent_tokens_and_sidecar_has_no_hash(
+    server_client, server_admin, tmp_path
+):
+    bundle = _token_bundle(tmp_path)
+    _login_as(server_client, ADMIN, ADMIN_PASSWORD)
+    token = _token_of(_upload(server_client, bundle, passphrase=""))
+
+    body = server_client.get(f"/projects/import/{token}").text
+    assert TOKEN_HINT in body
+    assert "已装 agent 无需重装" in body
+    assert _TOKEN_WEB_HASH not in body, "令牌哈希绝不出现在预览页"
+
+    sidecar = (_uploads_dir() / f"{token}.preview.json").read_text(encoding="utf-8")
+    assert _TOKEN_WEB_HASH not in sidecar, "令牌哈希绝不能进展示件"
+    plans = json.loads(sidecar)["plans"]
+    assert plans[0]["agent_tokens"] == 1
+
+
+def test_apply_redirect_and_audit_carry_token_counts(server_client, server_admin, tmp_path):
+    bundle = _token_bundle(tmp_path)
+    _login_as(server_client, ADMIN, ADMIN_PASSWORD)
+    token = _token_of(_upload(server_client, bundle, passphrase=""))
+
+    response = server_client.post(
+        f"/projects/import/{token}",
+        data={"csrf_token": _csrf(server_client, f"/projects/import/{token}"),
+              "passphrase": "", "mode:id-tokw": "new"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303, response.text
+    assert "tokens=1" in response.headers["location"]
+
+    rows = _audit_rows("import_bundle")
+    detail = json.loads(rows[-1]["detail_json"])
+    assert detail["agent_tokens"] == 1
+    assert _TOKEN_WEB_HASH not in rows[-1]["detail_json"], "哈希绝不进审计"
+
+    summary = routes_bundle.imported_summary(
+        {"imported": "1", "created": "1", "items": "1", "tokens": "1"}
+    )
+    assert "迁移上报令牌 1 个" in summary

@@ -268,6 +268,14 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
   `--workers` 那层只管得住 uvicorn）。
 - agent 令牌**只存 sha256**（明文只在生成那一次响应里出现）；安装命令**刷新即不可再现**。
   `/api/agent/*` 不认 cookie 会话、唯一不调 `check_csrf` 的写路由——**绝不**回退到 cookie。
+- **令牌哈希随配置包迁移**（v1.1.4，`host_assets[*]` 的 `agent_token_hash` 两键，非空才写）：
+  导入端 `host_dao.restore_token` 还原哈希后，已装 agent（持原明文）在新服务器上直接心跳成功、
+  零重装——这是 SSH 凭据"不随包迁移"（密文 AAD 绑 ip）之外**唯一刻意开出的例外**
+  （哈希不可逆、不绑本机密钥）。导入语义：overwrite/new 以包为准（同哈希 no-op 保运行时痕迹）、
+  merge 只填空、键缺失/为空**绝不清空**本地令牌、哈希被别的 (scope, ip) 占用则跳过+计数不失败；
+  还原**不切** `collection_method`（方式由包内主机条目经 `replace_assets` 决定）。
+  哈希不受 `include_secrets` 控制、不计入 `contains_secrets`；预览/展示件/审计/日志只许出现计数。
+  口径见 [docs/designs/2026-11-08-agent-token-bundle-migration-design.md](docs/designs/2026-11-08-agent-token-bundle-migration-design.md)。
 
 ### 4.4 巡检与定时（项目级事实）
 

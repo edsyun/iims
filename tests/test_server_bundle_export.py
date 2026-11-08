@@ -20,7 +20,7 @@ import sqlite3
 import pytest
 
 from iims.core import project_bundle as core_bundle
-from iims_server import bundle_export, paths, secretstore
+from iims_server import agent_collect, bundle_export, paths, secretstore
 from iims_server.dao import instances as instances_dao
 from iims_server.dao import projects as projects_dao
 from iims_server.dao import targets as targets_dao
@@ -419,3 +419,98 @@ class TestWebHookRoundTrip:
             master_key=wrong_key, include_secrets=True,
         )
         assert payload["projects"][0]["share"] == {}
+
+
+# ============ 上报令牌哈希随包导出（v1.1.4）============
+#
+# 服务端只存 sha256，导出的也是 sha256（不可逆、不绑本机密钥）——已装 agent 持有原明文，
+# 导入端还原哈希后直接通过鉴权，零重装。哈希不受 include_secrets 控制，也不计入
+# contains_secrets（core `_payload_has_secrets` 只认 password / webhook）。
+
+_TEST_TOKEN_IP = "10.0.0.30"
+
+
+def _seed_agent_host(conn, slug, *, with_token=True, revoke=False):
+    """建一台主机并（可选）生成令牌；返回 ``TokenIssued``（含一次性明文）或 ``None``。"""
+    from iims_server import agent_collect
+    from iims_server.dao import host_monitor as host_dao
+
+    host_dao.upsert_asset(all_scope(), conn, slug, _TEST_TOKEN_IP, "linux", "production", "")
+    if not with_token:
+        return None
+    issued = agent_collect.generate_token(all_scope(), conn, slug, _TEST_TOKEN_IP)
+    if revoke:
+        agent_collect.revoke_token(all_scope(), conn, slug, _TEST_TOKEN_IP)
+        return None
+    return issued
+
+
+def _host_entry_of(payload: dict) -> dict:
+    return payload["projects"][0]["host_assets"][0]
+
+
+class TestAgentTokenExport:
+    def test_host_with_token_exports_hash_and_created_at(
+        self, server_conn, server_project, master_key
+    ):
+        from iims_server.dao import host_agent as agent_dao
+
+        issued = _seed_agent_host(server_conn, server_project.slug)
+        project = projects_dao.get(all_scope(), server_conn, server_project.slug)
+        payload = bundle_export.build_payload(
+            [project], server_conn, all_scope(), master_key=master_key
+        )
+
+        entry = _host_entry_of(payload)
+        state = agent_dao.get_agent(all_scope(), server_conn, server_project.slug, _TEST_TOKEN_IP)
+        assert entry["agent_token_hash"] == state.token_hash
+        assert entry["agent_token_hash"] == agent_collect.hash_token(issued.token)
+        assert entry["agent_token_created_at"] == state.token_created_at
+        # **明文绝不进包**（包里只有哈希；明文只活在 generate_token 那一次返回值里）
+        assert issued.token not in json.dumps(payload, ensure_ascii=False)
+
+    def test_host_without_token_omits_the_keys(self, server_conn, server_project, master_key):
+        _seed_agent_host(server_conn, server_project.slug, with_token=False)
+        project = projects_dao.get(all_scope(), server_conn, server_project.slug)
+        payload = bundle_export.build_payload(
+            [project], server_conn, all_scope(), master_key=master_key
+        )
+        entry = _host_entry_of(payload)
+        assert "agent_token_hash" not in entry
+        assert "agent_token_created_at" not in entry
+
+    def test_revoked_token_exports_no_keys(self, server_conn, server_project, master_key):
+        """吊销（哈希清空但行还在）⇒ 导出形态与"从未生成"一致：键缺席。"""
+        _seed_agent_host(server_conn, server_project.slug, with_token=True, revoke=True)
+        project = projects_dao.get(all_scope(), server_conn, server_project.slug)
+        payload = bundle_export.build_payload(
+            [project], server_conn, all_scope(), master_key=master_key
+        )
+        entry = _host_entry_of(payload)
+        assert "agent_token_hash" not in entry
+
+    def test_token_hash_exported_even_when_secrets_excluded(
+        self, server_conn, server_project, master_key
+    ):
+        """``include_secrets=False`` 只管 password / webhook；令牌哈希照常导出。"""
+        _seed_agent_host(server_conn, server_project.slug)
+        project = projects_dao.get(all_scope(), server_conn, server_project.slug)
+        payload = bundle_export.build_payload(
+            [project], server_conn, all_scope(), master_key=b"",
+            include_secrets=False,
+        )
+        entry = _host_entry_of(payload)
+        assert entry["agent_token_hash"]
+
+    def test_sealed_envelope_never_contains_the_plaintext_token(
+        self, server_conn, server_project, master_key
+    ):
+        issued = _seed_agent_host(server_conn, server_project.slug)
+        project = projects_dao.get(all_scope(), server_conn, server_project.slug)
+        payload = bundle_export.build_payload(
+            [project], server_conn, all_scope(), master_key=master_key
+        )
+        envelope = core_bundle.seal_envelope(payload, PP)
+        raw = json.dumps(envelope, ensure_ascii=False)
+        assert issued.token not in raw
+        assert issued.token.split("_", 1)[1] not in raw   # 随机主体部分也不在

@@ -31,6 +31,7 @@ __all__ = [
     "get_agent",
     "find_by_token_hash",
     "upsert_token",
+    "restore_token",
     "clear_token",
     "set_heartbeat",
     "set_request",
@@ -141,6 +142,65 @@ def upsert_token(
             " WHERE scope = ? AND ip = ?",
             (ts, project_id, ip),
         )
+
+
+def restore_token(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    ip: str,
+    *,
+    token_hash: str,
+    token_created_at: str = "",
+    overwrite: bool,
+    now: datetime | None = None,
+) -> str:
+    """配置包导入用的令牌哈希还原（**只写哈希，绝不切采集方式**）；返回写入结果。
+
+    返回值三态：
+
+    - ``"written"``：哈希已写入（新建或轮换）；
+    - ``"kept"``：没写——本地行已有**同一个**哈希（幂等重导，保留 ``token_used_at``
+      等运行时痕迹），或 ``overwrite=False``（merge）且本地已有非空令牌（merge 只填空、
+      绝不覆盖本地能用的令牌）；
+    - ``"conflict"``：该哈希已被**别的** ``(scope, ip)`` 占用（同一包导两次成了两个新项目
+      的边缘场景）。``idx_host_agent_token`` 是全表部分唯一索引，硬写会撞
+      ``IntegrityError`` 把整轮导入打挂，所以先查后写跳过它，由调用方计数并提示。
+
+    与 :func:`upsert_token` 的两处刻意差异：
+
+    1. **不动 ``collection_method``**——包内主机条目自带该字段，``host_dao.replace_assets``
+       已经按包写入；这里再切一次会出现两个权威。
+    2. **接受包里的 ``token_created_at``**（主机详情页"令牌创建于"的显示连续性）；
+       包里没有时回落到导入时刻。
+
+    本模块"只存 sha256"的约定不变：入参就是哈希，没有明文形态。
+    """
+    scope.require(project_id)
+    if not token_hash:
+        return "kept"
+    with db.transaction(conn):
+        owner = find_by_token_hash(conn, token_hash)
+        if owner is not None and (owner.scope, owner.ip) != (project_id, ip):
+            return "conflict"
+        existing = get_agent(scope, conn, project_id, ip)
+        if existing is not None and existing.token_hash == token_hash:
+            return "kept"          # 幂等重导：哈希没变就别碰行，保住 token_used_at 等痕迹
+        if existing is not None and existing.token_hash and not overwrite:
+            return "kept"          # merge 只填空：本地已有令牌（哪怕与包不同）一律保留
+        ts = _ts(now)
+        conn.execute(
+            "INSERT INTO host_agent (scope, ip, token_hash, token_created_at)"
+            " VALUES (?, ?, ?, ?)"
+            " ON CONFLICT(scope, ip) DO UPDATE SET"
+            "   token_hash = excluded.token_hash,"
+            "   token_created_at = excluded.token_created_at,"
+            "   token_used_at = '',"
+            "   agent_version = '',"
+            "   last_error = ''",
+            (project_id, ip, token_hash, token_created_at or ts),
+        )
+    return "written"
 
 
 def clear_token(scope: Scope, conn: sqlite3.Connection, project_id: str, ip: str) -> bool:

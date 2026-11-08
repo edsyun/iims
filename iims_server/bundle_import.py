@@ -45,6 +45,7 @@ from iims.core import project_bundle as core_bundle
 from iims.core import projects as core_projects
 
 from . import paths
+from .dao import host_agent as agent_dao
 from .dao import host_monitor as host_dao
 from .dao import instances as instances_dao
 from .dao import projects as projects_dao
@@ -95,6 +96,9 @@ class PlannedProject:
     slug_reused: bool
     passwords_cleared: int   # merge 会清掉的现有口令条数（见 docstring）
     match_kind: str          # "id" | "name" | ""（与 core `ImportPlan.match_kind` 同口径）
+    #: 包内带哈希的上报令牌个数（预览提示与审计用）。是**包内容**计数：merge 下本地已有
+    #: 令牌的不会真被覆盖，实际写入数以 ``ImportReport.agent_tokens_restored`` 为准。
+    agent_tokens: int = 0
 
 
 @dataclass(frozen=True)
@@ -215,6 +219,14 @@ def _ip_key(item) -> str:
     return getattr(item, "ip", "")
 
 
+def _agent_token_count(incoming: core_bundle.BundleProject) -> int:
+    """包内带哈希的上报令牌个数（预览提示与审计计数用）。
+
+    非法哈希已在 core 解析时清洗成空串，所以"非空"就是"可迁移"。
+    """
+    return sum(1 for asset in incoming.host_assets or () if asset.agent_token_hash)
+
+
 def _build_plan(
     bundle: core_bundle.Bundle,
     scope: Scope,
@@ -267,6 +279,7 @@ def _build_plan(
             total = len(incoming.targets) + len(incoming.db_instances)
             added, updated, kept, removed = total, 0, 0, 0
             passwords_cleared = 0
+            agent_tokens = _agent_token_count(incoming)
         else:
             matched_slug = slug = matched["slug"]
             if slug in claimed:
@@ -295,6 +308,7 @@ def _build_plan(
                 updated += group_updated
                 kept += group_kept
             removed = kept if mode == "overwrite" else 0
+            agent_tokens = _agent_token_count(incoming)
             # F1：merge 的"包内口令为空 + 本地同名行有密文"= 本次会清掉的口令条数。
             # 只看 `mode == "merge"`：overwrite 是整组替换（口令必然全换，另有备份与二次确认），
             # new 没有本地行。判据是**行级**的，所以 `contains_secrets=True` 也照样计入。
@@ -324,22 +338,28 @@ def _build_plan(
             slug_reused=bool(incoming.source_slug) and slug == incoming.source_slug,
             passwords_cleared=passwords_cleared,
             match_kind=match_kind,
+            agent_tokens=agent_tokens,
         ))
     return tuple(planned)
 
 
 def _without_secrets(bundle: core_bundle.Bundle) -> core_bundle.Bundle:
-    """去掉凭据的副本（同类型）：密码置空串、share 置空。
+    """去掉凭据的副本（同类型）：密码置空串、share 置空、上报令牌哈希置空。
 
     core 的 `Bundle` 里留着内存明文（`DbInstance.password` 是普通字段，`repr` 也会带出来），
     而预览结果要交给页面/日志，所以**不进预览**。真正的明文只在 `apply` 内部从
-    `read_bundle()` 到 DAO 加密之间存活。
+    `read_bundle()` 到 DAO 加密之间存活。令牌**哈希**虽不可逆，但它是"验证某个明文
+    是否正确"的凭据形态，同样按"预览结构里不放秘密"的硬边界清掉。
     """
     return replace(bundle, projects=tuple(
         replace(
             project,
             db_instances=tuple(replace(item, password="") for item in project.db_instances),
             share={},
+            host_assets=tuple(
+                replace(item, agent_token_hash="", agent_token_created_at="")
+                for item in project.host_assets
+            ),
         )
         for project in bundle.projects
     ))
@@ -485,8 +505,9 @@ def _write_hosts(
     incoming: core_bundle.BundleProject,
     *,
     merge: bool,
+    report: core_bundle.ImportReport,
 ) -> int:
-    """整组写入主机资产（**单事务**；包内不带主机清单时**什么都不做**）。
+    """整组写入主机资产 + 还原上报令牌（包内不带主机清单时**什么都不做**）。
 
     ``incoming.hosts_known is False`` ⇒ 导出端根本不管主机（桌面端 / CLI 的包只有
     ``targets``/``db_instances``/``share`` 三个键），此时**必须原样保留本地主机**：
@@ -497,10 +518,17 @@ def _write_hosts(
     只删**不在包内**的资产行，**不删指标**，也不动仍在的主机的覆盖凭据与 agent 令牌
     （细节见该 DAO 的 docstring）。
 
+    **上报令牌哈希随包迁移**：包内条目带非空 ``agent_token_hash`` 的，在资产行落定之后
+    逐台交给 ``agent_dao.restore_token`` 还原——overwrite / new 以包为准（本地哈希不同
+    = 轮换），merge 只填空。包内键缺失/为空的主机**绝不动本地令牌**（与上面"不动本地
+    主机"同一教条：包是配置事实的搬运工，不做吊销）。还原失败方向与计数写在
+    ``report.agent_tokens_restored`` / ``agent_tokens_conflicts``；conflict（哈希已被
+    别的项目的主机占用）只跳过不失败——导入不能因为一个边缘冲突整轮挂掉。
+
     凭据（host_credential / host_credential_override）本身**不随包导入**——它们是 SSH
     密码密文，跨机器搬运会触发 AAD 错配（``override_password_record_id(ip)`` 把
     record_id 绑到 ip），且本来就是机密的"哪台机器用哪个口令"的源真相——迁移时由
-    用户在新机器上重新配。
+    用户在新机器上重新配。令牌哈希是**无盐 sha256**（不可逆、不绑本机密钥），所以可以搬。
     """
     if not incoming.hosts_known:
         _logger.info(
@@ -518,7 +546,24 @@ def _write_hosts(
         )
         for asset in incoming.host_assets or ()
     ]
-    return host_dao.replace_assets(scope, conn, slug, rows, merge=merge)
+    written = host_dao.replace_assets(scope, conn, slug, rows, merge=merge)
+    for asset in incoming.host_assets or ():
+        if not asset.agent_token_hash:
+            continue
+        outcome = agent_dao.restore_token(
+            scope, conn, slug, asset.ip,
+            token_hash=asset.agent_token_hash,
+            token_created_at=asset.agent_token_created_at,
+            overwrite=not merge,
+        )
+        if outcome == "written":
+            report.agent_tokens_restored += 1
+        elif outcome == "conflict":
+            report.agent_tokens_conflicts += 1
+            _logger.warning(
+                "项目 %s 主机 %s 的上报令牌未迁移：该令牌哈希已被其他主机的行占用", slug, asset.ip
+            )
+    return written
 
 
 def _write_items(
@@ -646,7 +691,7 @@ def _apply_one(
                 scope, conn, slug, incoming, clear_when_empty=False, master_key=master_key,
             )
             _write_items(scope, conn, slug, incoming, merge=False, master_key=master_key)
-            _write_hosts(scope, conn, slug, incoming, merge=False)
+            _write_hosts(scope, conn, slug, incoming, merge=False, report=report)
         except Exception as exc:      # noqa: BLE001 —— 统一翻译 + 回滚
             _rollback_new_project(scope, conn, slug)
             translated = _translate(exc, incoming)
@@ -682,7 +727,7 @@ def _apply_one(
         )
         _write_hosts(
             scope, conn, slug, incoming,
-            merge=planned.mode == "merge",
+            merge=planned.mode == "merge", report=report,
         )
     except Exception as exc:      # noqa: BLE001 —— 统一翻译（已有备份，可人工恢复）
         translated = _translate(exc, incoming)

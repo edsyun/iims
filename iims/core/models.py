@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from urllib.parse import urlparse
@@ -23,6 +24,19 @@ __all__ = [
 # 目标名称约定「系统名-应用名」时的分隔符与兜底分组名
 _SEPARATOR = "-"
 _UNGROUPED = "未分组"
+
+#: agent 上报令牌哈希的合法形态（sha256 hex，64 位小写）；包里的非法值一律清洗成空串。
+_TOKEN_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _sanitize_token_hash(value) -> str:
+    """包里的令牌哈希只认 64 位小写 hex，其余（缺键/None/被改坏）一律当"没有令牌"。
+
+    刻意**不报错**：overwrite 导入时主机条目非法会被跳过，而"跳过"等于"不在包内"，
+    主机本身会被整组替换删掉——为一条改坏的哈希丢一台主机，方向反了。
+    """
+    text = str(value or "").strip().lower()
+    return text if _TOKEN_HASH_RE.match(text) else ""
 
 
 def system_of(name: str) -> str:
@@ -170,6 +184,11 @@ class HostAsset:
 
     用于配置包导出/导入：核心层不依赖服务端 SQLite 结构，仅承载可序列化字段。
     凭据（密码 / 私钥路径）由服务端适配器在导入时重新加密入库。
+
+    ``agent_token_hash`` 是主机 agent 上报令牌的 **sha256 hex**（64 位小写）——
+    服务端只存哈希不存明文，所以包里迁移的也只是哈希；导入端还原哈希后，持有原明文的
+    agent 在新服务器上直接通过鉴权，无需重装。两个令牌字段**非空才写**进 ``to_dict()``
+    （与实例 ``password`` 键省略约定一致），键缺失/为空在导入端都表示"不动本地令牌"。
     """
 
     ip: str
@@ -178,9 +197,11 @@ class HostAsset:
     enabled: bool = True
     notes: str = ""
     collection_method: str = "ssh"
+    agent_token_hash: str = ""
+    agent_token_created_at: str = ""
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "ip": self.ip,
             "type": self.type,
             "environment": self.environment,
@@ -188,6 +209,10 @@ class HostAsset:
             "notes": self.notes,
             "collection_method": self.collection_method,
         }
+        if self.agent_token_hash:
+            data["agent_token_hash"] = self.agent_token_hash
+            data["agent_token_created_at"] = self.agent_token_created_at
+        return data
 
     @classmethod
     def from_dict(cls, data: dict) -> "HostAsset":
@@ -198,6 +223,8 @@ class HostAsset:
             enabled=bool(data.get("enabled", True)),
             notes=str(data.get("notes") or ""),
             collection_method=str(data.get("collection_method") or "ssh").strip() or "ssh",
+            agent_token_hash=_sanitize_token_hash(data.get("agent_token_hash")),
+            agent_token_created_at=str(data.get("agent_token_created_at") or "").strip(),
         )
 
 

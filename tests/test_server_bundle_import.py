@@ -958,3 +958,224 @@ def _disk_snapshot(root: Path) -> dict:
             continue
         snapshot[str(path.relative_to(root))] = path.read_bytes()
     return snapshot
+
+
+# ============ 上报令牌哈希随包迁移（v1.1.4）============
+#
+# 语义（与 ``dao/host_agent.restore_token`` 一致）：
+#   overwrite / new → 以包为准（本地哈希不同 = 轮换；相同 = no-op 保住运行时痕迹）；
+#   merge           → 只填空，绝不覆盖本地已有令牌；
+#   包内键缺失/为空  → 绝不动本地令牌；
+#   哈希已被别的 (scope, ip) 占用 → 跳过 + 计数，导入不失败。
+
+_PLAIN_TOKEN_IP_A = "10.0.0.40"
+_PLAIN_TOKEN_IP_B = "10.0.0.41"
+
+
+def _plain_host(ip: str, *, token_hash: str = "", token_created_at: str = "",
+                collection_method: str = "agent", **overrides) -> dict:
+    entry = {
+        "ip": ip, "type": "linux", "environment": "production", "enabled": True,
+        "notes": "", "collection_method": collection_method,
+    }
+    if token_hash:
+        entry["agent_token_hash"] = token_hash
+        entry["agent_token_created_at"] = token_created_at
+    entry.update(overrides)
+    return entry
+
+
+def _plain_token(suffix: str) -> str:
+    """合成的"明文令牌"（形状像真令牌即可；authenticate 只看 sha256）。"""
+    return f"iims_agent_{suffix}{'x' * (43 - len(suffix))}"
+
+
+def _seed_local_host(conn, slug: str, ip: str, *, with_token=True):
+    """给本地项目建主机并（可选）生成令牌；返回 TokenIssued 或 None。"""
+    from iims_server import agent_collect
+    from iims_server.dao import host_monitor as host_dao
+
+    host_dao.upsert_asset(all_scope(), conn, slug, ip, "linux", "production", "")
+    if not with_token:
+        return None
+    return agent_collect.generate_token(all_scope(), conn, slug, ip)
+
+
+def _apply_plain(tmp_path, server_conn, master_key, name, hosts, *, project_id="",
+                 source_slug="", modes=None):
+    """手写明文包（带主机清单）并 apply；返回 ImportReport。"""
+    bundle_path = _write_plain_bundle(tmp_path / f"tok-{name}.json", [{
+        **_plain_project(name, project_id=project_id, source_slug=source_slug),
+        "host_assets": hosts,
+    }])
+    return bundle_import.apply(
+        bundle_path, passphrase=None, modes=modes or {}, scope=all_scope(),
+        conn=server_conn, master_key=master_key,
+    )
+
+
+def test_new_import_restores_agent_token_hash(tmp_path, server_conn, master_key):
+    from iims_server import agent_collect
+    from iims_server.dao import host_agent as agent_dao
+    from iims_server.dao import host_monitor as host_dao
+
+    plaintext = _plain_token("newimport")
+    token_hash = agent_collect.hash_token(plaintext)
+    report = _apply_plain(
+        tmp_path, server_conn, master_key, "令牌迁移项目",
+        [_plain_host(_PLAIN_TOKEN_IP_A, token_hash=token_hash,
+                     token_created_at="2026-11-01T09:00:00+08:00")],
+        source_slug="p-tok",
+    )
+    assert report.agent_tokens_restored == 1
+    assert report.agent_tokens_conflicts == 0
+    state = agent_dao.find_by_token_hash(server_conn, token_hash)
+    assert (state.scope, state.ip) == ("p-tok", _PLAIN_TOKEN_IP_A)
+    assert state.token_created_at == "2026-11-01T09:00:00+08:00"
+    # **验收核心**：持有原明文的 agent 在"新服务器"上直接通过鉴权——这就是免重装
+    identity = agent_collect.authenticate(server_conn, plaintext)
+    assert (identity.project_id, identity.ip) == ("p-tok", _PLAIN_TOKEN_IP_A)
+    # 采集方式仍由包内主机条目决定
+    asset = host_dao.get_asset(all_scope(), server_conn, "p-tok", _PLAIN_TOKEN_IP_A)
+    assert asset.collection_method == "agent"
+
+
+def test_overwrite_rotates_a_different_local_token(tmp_path, server_conn, server_project, master_key):
+    from iims_server import agent_collect
+
+    slug = server_project.slug
+    local = _seed_local_host(server_conn, slug, _PLAIN_TOKEN_IP_A)
+    incoming = _plain_token("incoming")
+    incoming_hash = agent_collect.hash_token(incoming)
+
+    report = _apply_plain(
+        tmp_path, server_conn, master_key, server_project.name,
+        [_plain_host(_PLAIN_TOKEN_IP_A, token_hash=incoming_hash)],
+        modes={server_project.name: "overwrite"},
+    )
+    assert report.agent_tokens_restored == 1
+    # 包为准：本地旧令牌立即失效，包里的令牌生效（轮换语义）
+    assert agent_collect.authenticate(server_conn, local.token) is None
+    assert agent_collect.authenticate(server_conn, incoming) is not None
+
+
+def test_overwrite_with_same_hash_is_noop_preserving_usage(
+    tmp_path, server_conn, server_project, master_key
+):
+    from datetime import datetime
+
+    from iims_server import agent_collect
+    from iims_server.dao import host_agent as agent_dao
+
+    slug = server_project.slug
+    issued = _seed_local_host(server_conn, slug, _PLAIN_TOKEN_IP_A)
+    agent_dao.set_heartbeat(
+        all_scope(), server_conn, slug, _PLAIN_TOKEN_IP_A,
+        agent_version="9.9", now=datetime(2026, 11, 8, 12, 0, 0),
+    )
+    token_hash = agent_collect.hash_token(issued.token)
+
+    report = _apply_plain(
+        tmp_path, server_conn, master_key, server_project.name,
+        [_plain_host(_PLAIN_TOKEN_IP_A, token_hash=token_hash)],
+        modes={server_project.name: "overwrite"},
+    )
+    assert report.agent_tokens_restored == 0, "同一个哈希不该算'写入'"
+    state = agent_dao.get_agent(all_scope(), server_conn, slug, _PLAIN_TOKEN_IP_A)
+    assert state.token_hash == token_hash
+    assert state.token_used_at, "幂等重导必须保住 token_used_at，不能清成空"
+    assert state.agent_version == "9.9"
+
+
+def test_merge_fills_missing_token_but_never_overwrites(
+    tmp_path, server_conn, server_project, master_key
+):
+    from iims_server import agent_collect
+    from iims_server.dao import host_agent as agent_dao
+
+    slug = server_project.slug
+    _seed_local_host(server_conn, slug, _PLAIN_TOKEN_IP_A, with_token=False)   # 主机 A：没令牌
+    local_b = _seed_local_host(server_conn, slug, _PLAIN_TOKEN_IP_B)           # 主机 B：有令牌
+
+    hash_a = agent_collect.hash_token(_plain_token("fillme"))
+    report = _apply_plain(
+        tmp_path, server_conn, master_key, server_project.name,
+        [
+            _plain_host(_PLAIN_TOKEN_IP_A, token_hash=hash_a),
+            _plain_host(_PLAIN_TOKEN_IP_B, token_hash=agent_collect.hash_token(_plain_token("other"))),
+        ],
+        modes={server_project.name: "merge"},
+    )
+    assert report.agent_tokens_restored == 1, "merge 只给没令牌的主机补"
+    # A：补上了
+    assert agent_dao.find_by_token_hash(server_conn, hash_a).ip == _PLAIN_TOKEN_IP_A
+    # B：本地令牌原样保留，包里的哈希没有写入
+    assert agent_collect.authenticate(server_conn, local_b.token) is not None
+    assert agent_dao.find_by_token_hash(
+        server_conn, agent_collect.hash_token(_plain_token("other"))
+    ) is None
+
+
+def test_legacy_host_entries_without_token_keys_leave_local_tokens(
+    tmp_path, server_conn, server_project, master_key
+):
+    """老格式包（主机条目无 agent_token_hash 键）⇒ 本地令牌一根汗毛都不动。"""
+    from iims_server import agent_collect
+
+    slug = server_project.slug
+    local = _seed_local_host(server_conn, slug, _PLAIN_TOKEN_IP_A)
+
+    report = _apply_plain(
+        tmp_path, server_conn, master_key, server_project.name,
+        # 源主机走 SSH、条目里没有任何令牌键（老版本服务端导出的形态）
+        [_plain_host(_PLAIN_TOKEN_IP_A, collection_method="ssh")],
+        modes={server_project.name: "overwrite"},
+    )
+    assert report.agent_tokens_restored == 0
+    assert agent_collect.authenticate(server_conn, local.token) is not None
+
+
+def test_token_conflict_with_other_host_is_skipped_not_fatal(
+    tmp_path, server_conn, server_project, master_key
+):
+    """同一包导两次成两个新项目：第二个撞唯一索引 ⇒ 跳过 + 计数，导入照常成功。"""
+    from iims_server import agent_collect
+    from iims_server.dao import host_agent as agent_dao
+    from iims_server.dao import host_monitor as host_dao
+
+    issued = _seed_local_host(server_conn, server_project.slug, _PLAIN_TOKEN_IP_A)
+    token_hash = agent_collect.hash_token(issued.token)
+
+    report = _apply_plain(
+        tmp_path, server_conn, master_key, "冲突项目",
+        [_plain_host("10.0.0.50", token_hash=token_hash)],
+        source_slug="p-conflict",
+    )
+    assert report.created, "导入本身必须成功"
+    assert report.agent_tokens_restored == 0
+    assert report.agent_tokens_conflicts == 1
+    # 哈希仍属于原 (scope, ip)；新项目的**资产行**在，只是没拿到令牌
+    owner = agent_dao.find_by_token_hash(server_conn, token_hash)
+    assert (owner.scope, owner.ip) == (server_project.slug, _PLAIN_TOKEN_IP_A)
+    assert host_dao.get_asset(all_scope(), server_conn, "p-conflict", "10.0.0.50") is not None
+
+
+def test_preview_counts_agent_tokens_and_strips_hashes(tmp_path, server_conn, master_key):
+    from iims_server import agent_collect
+
+    token_hash = agent_collect.hash_token(_plain_token("preview"))
+    bundle_path = _write_plain_bundle(tmp_path / "tok-preview.json", [{
+        **_plain_project("预览令牌项目"),
+        "host_assets": [
+            _plain_host(_PLAIN_TOKEN_IP_A, token_hash=token_hash),
+            _plain_host(_PLAIN_TOKEN_IP_B),                      # 没令牌
+        ],
+    }])
+    result = bundle_import.preview(
+        bundle_path, passphrase=None, scope=all_scope(), conn=server_conn
+    )
+    assert result.planned[0].agent_tokens == 1
+    assert result.planned[0].hosts == 2
+    # 预览副本（去凭据）里令牌哈希一律为空串——预览结构零秘密形态
+    hashes = {a.agent_token_hash for a in result.bundle.projects[0].host_assets}
+    assert hashes == {""}

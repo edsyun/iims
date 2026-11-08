@@ -194,6 +194,11 @@ class ImportReport:
     items: int = 0
     skipped: int = 0
     backup_dir: Path | None = None
+    #: 随包迁移的主机上报令牌哈希个数（只由服务端适配器累加；桌面端 / CLI 导入恒为 0——
+    #: core 导入不写主机，自然也不写令牌）。
+    agent_tokens_restored: int = 0
+    #: 因唯一索引冲突（同一哈希已属于别的 (scope, ip)）被跳过的令牌个数。
+    agent_tokens_conflicts: int = 0
 
     def summary(self) -> str:
         """中文摘要，UI 与 CLI 共用（数字要具体，别只说"成功"）。"""
@@ -207,6 +212,10 @@ class ImportReport:
         if self.items:
             # 条目含主机资产（服务端导入会写），措辞不再用"检查项"（那个词只覆盖 应用巡检）
             parts.append(f"共写入 {self.items} 条配置项")
+        if self.agent_tokens_restored:
+            parts.append(f"迁移上报令牌 {self.agent_tokens_restored} 个（已装 agent 无需重装）")
+        if self.agent_tokens_conflicts:
+            parts.append(f"{self.agent_tokens_conflicts} 个上报令牌因已被其他主机占用而跳过")
         if self.skipped:
             parts.append(f"跳过 {self.skipped} 条非法项")
         if self.backup_dir is not None:

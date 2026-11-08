@@ -93,12 +93,15 @@ DETAIL_KEYS = {
     "batch_instances": {"op", "hits"},
     "delete_project": {"name", "delete_reports"},
     # Task 13 的多项目动作：明细在 detail（文件名、是否含凭据、逐项目 mode 与计数），
-    # ``object_id`` / ``project_id`` 都是空串。
-    "import_bundle": {"filename", "contains_secrets", "items", "skipped", "projects"},
+    # ``object_id`` / ``project_id`` 都是空串。`agent_tokens` 是随包迁移的上报令牌哈希
+    # 个数（v1.1.4 起）——只计数，哈希本身绝不进审计。
+    "import_bundle": {"filename", "contains_secrets", "items", "agent_tokens", "skipped",
+                      "projects"},
     # 配置**导出**（单项目 / 批量共用同一个 action，detail 形状也**完全相同**）。
     # 口令绝不进 detail——这里只有"是否含凭据"与计数；`slugs` 取自 DB 返回的
     # Project.slug，**不是**用户提交的原始字符串（单项目就是一个元素的列表）。
-    "export_bundle": {"include_secrets", "project_count", "item_count", "slugs"},
+    "export_bundle": {"include_secrets", "project_count", "item_count", "agent_tokens",
+                      "slugs"},
     # 全局账户动作里有明细的两条。
     "create_user": {"username", "is_superadmin"},
     "delete_user": {"username"},
