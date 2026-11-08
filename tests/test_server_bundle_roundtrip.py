@@ -719,3 +719,102 @@ class TestAgentTokenMigration:
         )
         assert beat.status_code == 200, beat.text
         assert "COLLECT\tno" in beat.text, "令牌有效、方式为 agent，只是没有待采请求"
+
+
+class TestBatchExportThenWebImportTokenFlow:
+    """复刻真实迁移链路：**批量导出路由**（`POST /projects/export/bundle`）出包 →
+    **Web 四步导入**（上传 → 预览 → 落库）→ 主机上同一份明文令牌直接心跳成功。
+    每一环都走 HTTP 路由，与页面上的操作完全同构。"""
+
+    def test_batch_export_then_web_import_restores_token(
+        self, roundtrip_world, server_app, server_admin, tmp_path
+    ):
+        from iims_server import agent_collect, bundle_import
+
+        app, master_key = server_app
+        slug = roundtrip_world["proj_slug"]
+
+        # 0. 源服务器：装 agent（生成令牌 = 主机 agent.conf 里那份明文）
+        conn = db.connect(paths.db_file())
+        try:
+            host_dao.upsert_asset(
+                all_scope(), conn, slug, ip=_RT_TOKEN_IP, type="linux",
+                environment="production", notes="", collection_method="ssh",
+            )
+            issued = agent_collect.generate_token(all_scope(), conn, slug, _RT_TOKEN_IP)
+        finally:
+            conn.close()
+
+        # 1. 批量导出（超管走列表页那条 `POST /projects/export/bundle`）
+        client = TestClient(app)
+        _login_as_admin(client)
+        resp = client.post(
+            "/projects/export/bundle",
+            data={"slugs": slug, "passphrase": PP, "include_secrets": "1",
+                  "csrf_token": extract_csrf(client.get("/projects").text)},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["project_count"] == 1
+        bundle_path = tmp_path / "batch.iims.json"
+        bundle_path.write_text(body["data"], encoding="utf-8")
+
+        # 2. Web 导入第 1-2 步：上传 → 303 到预览
+        csrf = extract_csrf(client.get("/projects/import").text)
+        upload = client.post(
+            "/projects/import",
+            data={"csrf_token": csrf, "passphrase": PP},
+            files={"file": ("batch.iims.json", bundle_path.read_bytes(), "application/json")},
+            follow_redirects=False,
+        )
+        assert upload.status_code == 303, upload.text
+        import_token = upload.headers["location"].rsplit("/", 1)[-1]
+        preview_page = client.get(f"/projects/import/{import_token}")
+        assert preview_page.status_code == 200
+        assert "包含 1 个主机上报令牌" in preview_page.text
+
+        # 3. Web 导入第 3 步：落库。先把主机表清空（模拟 B 服务器的全新主机表——
+        #    本测试源与目标共用一个库，不清空就成了"同服务器重导"，令牌是幂等 no-op）
+        bundle = core_bundle.read_bundle(bundle_path, passphrase=PP)
+        bundle_key = core_bundle.bundle_key(bundle.projects[0])
+        conn = db.connect(paths.db_file())
+        try:
+            conn.execute("DELETE FROM host_metrics")
+            conn.execute("DELETE FROM host_agent")
+            conn.execute("DELETE FROM host_credential_override")
+            conn.execute("DELETE FROM host_assets")
+            conn.commit()
+        finally:
+            conn.close()
+        applied = client.post(
+            f"/projects/import/{import_token}",
+            data={"csrf_token": extract_csrf(client.get(f"/projects/import/{import_token}").text),
+                  "passphrase": PP, f"mode:{bundle_key}": "overwrite",
+                  "confirm": "1"},
+            follow_redirects=False,
+        )
+        assert applied.status_code == 303, applied.text
+        assert "tokens=1" in applied.headers["location"]
+
+        # 4. 验收：主机上 agent.conf 还是原明文 → 心跳 200，零重装
+        beat = client.post(
+            "/api/agent/heartbeat",
+            content=_agent_heartbeat_body(),
+            headers={"Authorization": f"Bearer {issued.token}"},
+        )
+        assert beat.status_code == 200, beat.text
+        assert "COLLECT\tno" in beat.text
+
+
+def _login_as_admin(client):
+    """超管登录（conftest `server_admin` 的固定凭据）。"""
+    from tests.conftest import extract_csrf as _csrf_of
+
+    token = _csrf_of(client.get("/login").text)
+    resp = client.post(
+        "/login",
+        data={"username": "root", "password": "RootSecret123", "csrf_token": token,
+              "next": "/"},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, resp.text
