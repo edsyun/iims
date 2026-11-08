@@ -50,6 +50,19 @@ _FAKE_DESCRIPTIONS: dict[str, tuple[str, ...]] = {
         "Master_SSL_CA_Path", "Master_SSL_Cert", "Master_SSL_Cipher", "Master_SSL_Key",
         "Seconds_Behind_Master",
     ),
+    # MySQL 8.4 的真实列型：旧语句与旧列名别名一并移除，只剩 Replica_* / Source_* 新名
+    "show replica status": (
+        "Replica_IO_State", "Source_Host", "Source_User", "Source_Port", "Connect_Retry",
+        "Source_Log_File", "Read_Source_Log_Pos", "Relay_Log_File", "Relay_Log_Pos",
+        "Relay_Source_Log_File", "Replica_IO_Running", "Replica_SQL_Running",
+        "Replicate_Do_DB", "Replicate_Ignore_DB", "Replicate_Do_Table",
+        "Replicate_Ignore_Table", "Replicate_Wild_Do_Table",
+        "Replicate_Wild_Ignore_Table", "Last_Errno", "Last_Error", "Skip_Counter",
+        "Exec_Source_Log_Pos", "Relay_Log_Space", "Until_Condition", "Until_Log_File",
+        "Until_Log_Pos", "Source_SSL_Allowed", "Source_SSL_CA_File",
+        "Source_SSL_CA_Path", "Source_SSL_Cert", "Source_SSL_Cipher", "Source_SSL_Key",
+        "Seconds_Behind_Source",
+    ),
     # Doris 三条 SHOW 的真实列型（列序按 3.x 文档/真机输出排布，布尔列故意排在
     # Alive 前面——钉住「按列名定位、绝不按位置猜布尔」的生产路径）。
     "show frontends": (
@@ -64,6 +77,11 @@ _FAKE_DESCRIPTIONS: dict[str, tuple[str, ...]] = {
     "show proc '/statistic'": (
         "DbId", "DbName", "TabletNum", "HealthyNum", "UnhealthyTabletNum",
         "InconsistentTabletNum",
+    ),
+    # 长事务清单查询只选了三列（列序与 db_checkers._collect_mysql_long_trx 的 SELECT 一致）；
+    # 用列别名当 key 精确匹配——同名表的两条查询（COUNT(*) / TIMESTAMPDIFF）不会互相误中
+    "trx_age_seconds": (
+        "trx_mysql_thread_id", "trx_id", "trx_age_seconds",
     ),
 }
 
@@ -131,6 +149,16 @@ def _mysql_handler(sql, params):
         return [("Uptime", "100000")]
     if "information_schema.tables" in s:
         return [(3435973837,)]
+    if "timestampdiff" in s:
+        # 长事务清单（超 DB_LONG_TRX_WARN_SECONDS 的事务）：默认无（先于 innodb_trx 判断，
+        # 该 SQL 同样含表名）
+        return []
+    if "innodb_trx" in s:
+        # 活动事务总数
+        return [(0,)]
+    if "trx_rseg_history_len" in s:
+        # 回滚段历史队列长度
+        return [(261,)]
     if "long_query_time" in s:
         return [("long_query_time", "1.000000")]
     if "performance_schema_digest_lost" in s:
@@ -585,6 +613,175 @@ def test_mysql_up_absent_on_connection_failure(monkeypatch):
 
     assert not check.is_ok()
     assert "mysql_up" not in check.prometheus_metrics
+
+
+# ---------- MySQL 8.4 复制探测与长事务（8.4 适配设计 §2/§3/§4） ----------
+
+
+def _replica_row(**overrides):
+    """按 SHOW REPLICA STATUS 的列顺序构造一行；未指定的列填空串。"""
+    columns = _FAKE_DESCRIPTIONS["show replica status"]
+    values = {name: "" for name in columns}
+    values.update(overrides)
+    return tuple(values[name] for name in columns)
+
+
+def _versioned_handler(version, replica_sql, row):
+    """按指定版本串与复制语句造 handler；row=None 表示未配置复制。"""
+
+    def handler(sql, params):
+        s = " ".join(str(sql).lower().split())
+        if "version()" in s:
+            return [(version,)]
+        if replica_sql in s:
+            return [] if row is None else [row]
+        return _mysql_handler(sql, params)
+
+    return handler
+
+
+def test_mysql84_uses_replica_statement_and_new_columns(monkeypatch):
+    """MySQL ≥ 8.4 走 SHOW REPLICA STATUS + Replica_* 新列名；prometheus key 保持旧名（时序连续）。"""
+    executed: list[str] = []
+
+    def handler(sql, params):
+        s = " ".join(str(sql).lower().split())
+        executed.append(s)
+        row = _replica_row(
+            Replica_IO_Running="Yes", Replica_SQL_Running="Yes", Seconds_Behind_Source=12
+        )
+        if "version()" in s:
+            return [("8.4.6",)]
+        if "show replica status" in s:
+            return [row]
+        return _mysql_handler(sql, params)
+
+    conn = _FakeMysqlConn(handler)
+    check = check_db_instance(_inst(kind="mysql"), _connect=lambda i: conn)
+
+    assert check.is_ok()
+    assert any(s.startswith("show replica status") for s in executed)
+    assert not any(s.startswith("show slave status") for s in executed)
+    assert check.metrics["主从IO线程"] == "Yes"
+    assert check.metrics["主从SQL线程"] == "Yes"
+    assert check.metrics["主从延迟"] == "12s"
+    assert check.prometheus_metrics["mysql_slave_status_seconds_behind_master"] == "12"
+    assert check.prometheus_metrics["mysql_slave_status_slave_io_running"] == "1"
+
+
+def test_mariadb_keeps_slave_statement(monkeypatch):
+    """MariaDB 没有 SHOW REPLICA STATUS，必须继续走旧语句旧列名。"""
+    row = _slave_row(
+        Slave_IO_Running="Yes", Slave_SQL_Running="Yes", Seconds_Behind_Master=3
+    )
+    conn = _FakeMysqlConn(_versioned_handler("11.4.3-MariaDB", "show slave status", row))
+    check = check_db_instance(_inst(kind="mysql"), _connect=lambda i: conn)
+
+    assert check.is_ok()
+    assert check.metrics["主从IO线程"] == "Yes"
+    assert check.metrics["主从延迟"] == "3s"
+
+
+def test_mysql84_lag_null_fails(monkeypatch):
+    """新列名下延迟 NULL 同样判 fail（判定语义与版本无关）。"""
+    row = _replica_row(
+        Replica_IO_Running="Yes", Replica_SQL_Running="Yes", Seconds_Behind_Source=None
+    )
+    conn = _FakeMysqlConn(_versioned_handler("8.4.6", "show replica status", row))
+    check = check_db_instance(_inst(kind="mysql"), _connect=lambda i: conn)
+
+    assert not check.is_ok()
+    assert any("主从延迟不可读" in m for m in check.messages)
+
+
+def test_mysql84_no_replication_noted(monkeypatch):
+    conn = _FakeMysqlConn(_versioned_handler("8.4.6", "show replica status", None))
+    check = check_db_instance(_inst(kind="mysql"), _connect=lambda i: conn)
+
+    assert check.is_ok()
+    assert "未配置主从复制" in check.messages
+
+
+def test_garbage_version_falls_back_to_slave_statement(monkeypatch):
+    """版本串解析失败回旧方言：最坏降级为一条 messages，不误判复制健康。"""
+    conn = _FakeMysqlConn(_versioned_handler("", "show slave status", None))
+    check = check_db_instance(_inst(kind="mysql"), _connect=lambda i: conn)
+
+    assert check.is_ok()
+    assert "未配置主从复制" in check.messages
+
+
+def test_mysql_native_password_error_gives_actionable_hint(monkeypatch):
+    """8.4 默认禁用 mysql_native_password：报错必须带可操作处置文案（设计 §3）。"""
+
+    def _connect(**kw):
+        raise Exception('(1524, "Plugin \'mysql_native_password\' is not loaded")')
+
+    _install_fake_pymysql(monkeypatch, _connect)
+    check = check_db_instance(_inst(kind="mysql"))
+
+    assert not check.is_ok()
+    assert any("认证插件不可用" in m for m in check.messages)
+    assert any("caching_sha2_password" in m for m in check.messages)
+
+
+def test_mysql_long_trx_warns_but_keeps_ok(monkeypatch):
+    """长事务是黄标：warnings 有内容、verdict 仍是 ok（对齐容量预警口径）。"""
+
+    def handler(sql, params):
+        s = " ".join(str(sql).lower().split())
+        if "timestampdiff" in s:
+            # 列序与 _FAKE_DESCRIPTIONS["trx_age_seconds"] 严格一致（线程号 / 事务号 / 年龄秒）
+            return [(3307, 12345, 400)]
+        if "innodb_trx" in s:
+            return [(3,)]
+        if "trx_rseg_history_len" in s:
+            return [(520,)]
+        return _mysql_handler(sql, params)
+
+    conn = _FakeMysqlConn(handler)
+    check = check_db_instance(_inst(kind="mysql"), _connect=lambda i: conn)
+
+    assert check.is_ok()
+    assert check.warnings and "长事务" in check.warnings[0]
+    assert check.metrics["长事务"] == "1 个（最老 6分40秒）"
+    assert check.metrics["回滚段历史队列"] == "520"
+    assert check.prometheus_metrics["mysql_innodb_trx_count"] == "3"
+    assert check.prometheus_metrics["mysql_long_trx_count"] == "1"
+    assert check.prometheus_metrics["mysql_long_trx_oldest_seconds"] == "400"
+    assert check.prometheus_metrics["mysql_trx_rseg_history_len"] == "520"
+
+
+def test_mysql_no_long_trx_shows_none(monkeypatch):
+    """查询成功且无命中才输出「无」（查证过的 0，不是冒充）。"""
+    conn = _FakeMysqlConn(_mysql_handler)
+    check = check_db_instance(_inst(kind="mysql"), _connect=lambda i: conn)
+
+    assert check.is_ok()
+    assert check.warnings == []
+    assert check.metrics["长事务"] == "无"
+    assert check.prometheus_metrics["mysql_long_trx_count"] == "0"
+    assert check.prometheus_metrics["mysql_trx_rseg_history_len"] == "261"
+
+
+def test_mysql_long_trx_failure_degrades_only_that_item(monkeypatch):
+    """长事务子查询失败只跳过该子项：总数 / 历史队列照常（单向降级）。"""
+
+    def handler(sql, params):
+        s = " ".join(str(sql).lower().split())
+        if "timestampdiff" in s:
+            raise RuntimeError("no privilege")
+        return _mysql_handler(sql, params)
+
+    conn = _FakeMysqlConn(handler)
+    check = check_db_instance(_inst(kind="mysql"), _connect=lambda i: conn)
+
+    assert check.is_ok()
+    assert any("长事务查询失败" in m for m in check.messages)
+    assert "长事务" not in check.metrics  # 拿不到不输出
+    assert "mysql_long_trx_count" not in check.prometheus_metrics
+    assert check.prometheus_metrics["mysql_innodb_trx_count"] == "0"
+    assert check.prometheus_metrics["mysql_trx_rseg_history_len"] == "261"
 
 
 # ---------- MySQL 慢 SQL（performance_schema） ----------

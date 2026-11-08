@@ -44,6 +44,7 @@ __all__ = [
     "DB_METRICS_LOOKBACK_SECONDS",
     "DB_METRICS_HISTORY_TAIL_LINES",
     "DB_SLOW_SQL_DEFAULT_SECONDS",
+    "DB_LONG_TRX_WARN_SECONDS",
     "DB_SLOW_SQL_TOP_N",
     "DB_DORIS_SLOW_SQL_LOOKBACK_DAYS",
     "DB_DORIS_SLOW_SQL_TOP_N",
@@ -137,6 +138,7 @@ DB_MEM_WARN_RATIO = 0.8             # Redis 内存使用率预警阈值
 DB_BE_ALIVE_WARN_RATIO = 0.8        # Doris BE 可用率预警阈值
 DB_SLOW_SQL_DEFAULT_SECONDS = 1.0   # 读不到实例 long_query_time 时的慢 SQL 兜底阈值
 DB_SLOW_SQL_TOP_N = 10              # 单实例最多采集的慢 SQL 明细条数（按平均耗时降序）
+DB_LONG_TRX_WARN_SECONDS = 300      # MySQL 长事务预警阈值（事务持续秒数，黄标不改 verdict）
 # Doris 无 long_query_time，慢 SQL 复用上面的兜底阈值；审计日志按天分区，默认只回看近期数据
 DB_DORIS_SLOW_SQL_LOOKBACK_DAYS = 7   # 查询 __internal_schema.audit_log 的回看天数
 DB_DORIS_SLOW_SQL_TOP_N = 10          # Doris 单实例最多采集的慢 SQL 明细条数

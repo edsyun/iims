@@ -1,5 +1,5 @@
 {# iims_server/web/templates/alert_rules.html #}
-{# 告警规则设置页（v1.1.2）：按项目配置 disk_usage / memory_usage / cpu_usage 的
+{# 告警规则设置页（v1.1.2）：按项目配置三个主机指标与主从延迟（db_replication_lag，秒）的
    warning / critical 两档阈值。viewer/operator 只读（can_edit=False 时不渲染表单）。 #}
 {% extends "base.html" %}
 
@@ -85,7 +85,7 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 
     <h3>编辑阈值</h3>
-    <p class="muted">数值范围 0–100，允许 1 位小数；警戒阈值必须小于严重阈值。</p>
+    <p class="muted">数值范围按指标不同（百分比 0–100，主从延迟为秒 0–86400），允许 1 位小数；警戒阈值必须小于严重阈值。</p>
 
     <table class="grid">
       <thead>
@@ -102,13 +102,13 @@
           <td>
             {% set warn_val = (form_values[row.metric][0] if form_values and form_values[row.metric] else row.warn_value) %}
             <input type="text" name="warn_{{ row.metric }}" value="{{ warn_val }}"
-                   pattern="^\d+(\.\d)?$" title="0–100，最多 1 位小数" required
+                   pattern="^\d+(\.\d)?$" title="{{ row.range_hint }}，最多 1 位小数" required
                    style="width: 80px;">
           </td>
           <td>
             {% set crit_val = (form_values[row.metric][1] if form_values and form_values[row.metric] else row.crit_value) %}
             <input type="text" name="crit_{{ row.metric }}" value="{{ crit_val }}"
-                   pattern="^\d+(\.\d)?$" title="0–100，最多 1 位小数" required
+                   pattern="^\d+(\.\d)?$" title="{{ row.range_hint }}，最多 1 位小数" required
                    style="width: 80px;">
           </td>
         </tr>

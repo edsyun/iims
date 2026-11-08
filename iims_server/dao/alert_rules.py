@@ -1,7 +1,8 @@
 # iims_server/dao/alert_rules.py
 """告警规则 DAO：`alert_rules` 表的读写入口。
 
-**默认阈值**：磁盘 70/90%、CPU 70/85%、内存 80/90%、连接数 60/80%（warning/critical）。
+**默认阈值**：磁盘 70/90%、CPU 70/85%、内存 80/90%、连接数 60/80%、
+主从延迟 60/300 秒（warning/critical）。
 自定义阈值存储在 `alert_rules` 表中（按 scope + metric + level 唯一）。
 
 **行级防线**：带 scope 的函数把 ``scope`` 放在**第一个位置参数且无默认值**（防线 1）。
@@ -29,6 +30,8 @@ __all__ = [
     "delete_rule",
     "delete_metric_rules",
     "get_threshold",
+    "max_threshold",
+    "METRIC_MAX_THRESHOLDS",
 ]
 
 
@@ -59,13 +62,14 @@ class AlertRule:
         )
 
 
-#: 默认阈值：磁盘 70/90%、内存 80/90%、CPU 70/85%、连接数 60/80%
+#: 默认阈值：磁盘 70/90%、内存 80/90%、CPU 70/85%、连接数 60/80%、主从延迟 60/300 秒
 #: 级别：warning（警戒）和 critical（严重）
 DEFAULT_THRESHOLDS: dict[str, dict[str, float]] = {
     "disk_usage": {"warning": 70.0, "critical": 90.0},
     "memory_usage": {"warning": 80.0, "critical": 90.0},
     "cpu_usage": {"warning": 70.0, "critical": 85.0},
     "db_connections": {"warning": 60.0, "critical": 80.0},
+    "db_replication_lag": {"warning": 60.0, "critical": 300.0},
 }
 
 #: 指标中文名（页面展示用）
@@ -74,7 +78,21 @@ METRIC_LABELS: dict[str, str] = {
     "memory_usage": "内存使用率",
     "cpu_usage": "CPU 使用率",
     "db_connections": "数据库连接数",
+    "db_replication_lag": "主从延迟（秒）",
 }
+
+#: 阈值上限按指标区分：百分比指标 0–100；主从延迟单位是**秒**（critical 默认 300），
+#: 上限放宽到一天——统一卡 0–100 会让秒数档位根本存不进去（8.4 适配设计 §5.2）
+METRIC_MAX_THRESHOLDS: dict[str, float] = {
+    "db_replication_lag": 86400.0,
+}
+
+_DEFAULT_MAX_THRESHOLD = 100.0
+
+
+def max_threshold(metric: str) -> float:
+    """该指标允许的阈值上限（百分比指标 100，秒数指标见 METRIC_MAX_THRESHOLDS）。"""
+    return METRIC_MAX_THRESHOLDS.get(metric, _DEFAULT_MAX_THRESHOLD)
 
 
 def list_rules(
@@ -147,8 +165,9 @@ def set_rule(
     scope.require(project_id)
     if level not in ("warning", "critical"):
         raise ValueError(f"告警级别必须是 warning 或 critical：{level}")
-    if not 0 <= threshold <= 100:
-        raise ValueError(f"阈值必须在 0-100 之间：{threshold}")
+    upper = max_threshold(metric)
+    if not 0 <= threshold <= upper:
+        raise ValueError(f"阈值必须在 0-{upper:g} 之间：{threshold}")
 
     ts = now_text(now)
     with db.transaction(conn):
@@ -179,7 +198,7 @@ def set_rules(
 ) -> int:
     """批量创建或更新告警规则（单事务 UPSERT）。
 
-    用于页面保存：六个阈值（三指标 × 两档）在同一事务内写入，任一行非法则整体回滚。
+    用于页面保存：八个阈值（四指标 × 两档）在同一事务内写入，任一行非法则整体回滚。
 
     Args:
         scope: 项目作用域。
@@ -190,21 +209,22 @@ def set_rules(
         now: 时间戳（测试用）。
 
     Returns:
-        写入的行数（通常为 6）。
+        写入的行数（通常为 8）。
 
     Raises:
-        ValueError: 任一行 level 非法或阈值超出 0–100。
+        ValueError: 任一行 level 非法或阈值超出该指标允许范围。
     """
     scope.require(project_id)
     # 先校验全部，再写入（避免部分写入后发现非法）
     for metric, levels in rules.items():
+        upper = max_threshold(metric)
         for level, threshold in levels.items():
             if level not in ("warning", "critical"):
                 raise ValueError(f"告警级别必须是 warning 或 critical：{level}")
             if not isinstance(threshold, (int, float)):
                 raise ValueError(f"阈值必须是数字：{threshold}")
-            if not 0 <= threshold <= 100:
-                raise ValueError(f"阈值必须在 0-100 之间：{threshold}")
+            if not 0 <= threshold <= upper:
+                raise ValueError(f"阈值必须在 0-{upper:g} 之间：{threshold}")
 
     ts = now_text(now)
     count = 0

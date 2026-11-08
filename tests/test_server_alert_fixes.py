@@ -179,6 +179,146 @@ class TestAlertEngineEmail:
         assert sent == []  # 抑制的告警不发邮件
 
 
+# ---------- 8.4 适配：DB 侧告警检测（主从延迟，设计 §5） ----------
+
+
+class TestDbReplicationLagAlerts:
+    """check_db_alerts / process_alerts_for_run 的 DB 检测通道。
+
+    数据源是 DbCheck.prometheus_metrics（与时序同源）；线程断不走这里
+    （已由轮次 verdict→轮次异常通知链路负责），只查延迟数值。
+    """
+
+    @staticmethod
+    def _db_report(*lags: float | None):
+        from datetime import datetime
+
+        from iims.core.db_models import DbCheck, DbInstance, DbInspectionReport
+
+        checks = []
+        for index, lag in enumerate(lags):
+            instance = DbInstance(
+                name=f"从库-{index}", kind="mysql",
+                host=f"10.0.0.{8 + index}", port=3306, timeout_seconds=5.0,
+            )
+            prometheus = {}
+            if lag is not None:
+                prometheus["mysql_slave_status_seconds_behind_master"] = str(lag)
+            checks.append(DbCheck(instance=instance, verdict="ok", prometheus_metrics=prometheus))
+        return DbInspectionReport(started_at=datetime.now(), checks=checks)
+
+    @staticmethod
+    def _capture_email(monkeypatch) -> list[dict]:
+        calls: list[dict] = []
+
+        def _fake(slug, *, conn, level, object_name, metric_name,
+                  current_value, threshold_value, trigger_time, **kw):
+            calls.append({
+                "level": level, "object": object_name, "metric": metric_name,
+                "value": current_value, "threshold": threshold_value,
+            })
+            return email_notify.EmailNotifyOutcome(sent=True, reason="已发送")
+
+        monkeypatch.setattr(email_notify, "send_threshold_alert_email", _fake)
+        return calls
+
+    def test_lag_warning_level_and_seconds_formatting(
+        self, server_conn, server_project, monkeypatch
+    ):
+        """120s 落 warning 档（60/300）；邮件数值是秒文案而非百分比。"""
+        calls = self._capture_email(monkeypatch)
+        result = alert_engine.process_alerts_for_run(
+            server_conn, server_project.slug, run_id=None,
+            hosts_data={"hosts": []}, db_report=self._db_report(120.0),
+        )
+        assert result["triggered"] == 1
+        assert result["notified"] == 1
+        assert calls[0]["level"] == "warning"
+        assert calls[0]["object"] == "10.0.0.8:3306"  # host:port——同主机多实例抑制键不互吞
+        assert calls[0]["metric"] == "主从延迟（秒）"
+        assert calls[0]["value"] == "120s"
+        assert calls[0]["threshold"] == "60s"
+        row = server_conn.execute(
+            "SELECT ip, metric, value, threshold, level FROM alert_records"
+        ).fetchone()
+        assert row["ip"] == "10.0.0.8:3306"
+        assert row["metric"] == "db_replication_lag"
+        assert row["level"] == "warning"
+
+    def test_lag_at_critical_threshold(self, server_conn, server_project, monkeypatch):
+        """300s ≥ critical 阈值 → 只报最高级别（一档一条）。"""
+        calls = self._capture_email(monkeypatch)
+        result = alert_engine.process_alerts_for_run(
+            server_conn, server_project.slug, run_id=None,
+            hosts_data={"hosts": []}, db_report=self._db_report(300.0),
+        )
+        assert result["triggered"] == 1
+        assert calls[0]["level"] == "critical"
+
+    def test_lag_below_threshold_no_trigger(self, server_conn, server_project, monkeypatch):
+        calls = self._capture_email(monkeypatch)
+        result = alert_engine.process_alerts_for_run(
+            server_conn, server_project.slug, run_id=None,
+            hosts_data={"hosts": []}, db_report=self._db_report(30.0),
+        )
+        assert result["triggered"] == 0
+        assert calls == []
+
+    def test_missing_metric_skipped_but_checked_counts(
+        self, server_conn, server_project, monkeypatch
+    ):
+        """拿不到的指标不检测；checked = 主机数 + DB 实例数。"""
+        calls = self._capture_email(monkeypatch)
+        result = alert_engine.process_alerts_for_run(
+            server_conn, server_project.slug, run_id=None,
+            hosts_data={"hosts": [{"ip": "10.0.0.1", "summary": {"disk_usage": 50.0}}]},
+            db_report=self._db_report(None),
+        )
+        assert result["triggered"] == 0
+        assert result["checked"] == 2  # 1 主机 + 1 DB 实例
+        assert calls == []
+
+    def test_lag_suppressed_within_window(self, server_conn, server_project, monkeypatch):
+        """窗口内已有触达成功的同类告警（同 scope+ip+metric+level）→ 抑制。"""
+        records_dao.create_record(
+            all_scope(), server_conn, server_project.slug,
+            "10.0.0.8:3306", "db_replication_lag",
+            value=120.0, threshold=60.0, level="warning",
+            notified=True, now=datetime.now() - timedelta(hours=1),
+        )
+        calls = self._capture_email(monkeypatch)
+        result = alert_engine.process_alerts_for_run(
+            server_conn, server_project.slug, run_id=None,
+            hosts_data={"hosts": []}, db_report=self._db_report(120.0),
+        )
+        assert result["suppressed"] == 1
+        assert calls == []
+
+    def test_other_host_same_metric_not_suppressed(
+        self, server_conn, server_project, monkeypatch
+    ):
+        """host:port 进抑制键：另一台实例的同档告警不吞。
+
+        三实例报告：10.0.0.8（命中窗口被抑制）、10.0.0.9（无指标跳过）、
+        10.0.0.10（新对象，正常触发发邮件）。
+        """
+        records_dao.create_record(
+            all_scope(), server_conn, server_project.slug,
+            "10.0.0.8:3306", "db_replication_lag",
+            value=120.0, threshold=60.0, level="warning",
+            notified=True, now=datetime.now() - timedelta(hours=1),
+        )
+        calls = self._capture_email(monkeypatch)
+        result = alert_engine.process_alerts_for_run(
+            server_conn, server_project.slug, run_id=None,
+            hosts_data={"hosts": []}, db_report=self._db_report(120.0, None, 150.0),
+        )
+        assert result["triggered"] == 2      # 10.0.0.8 与 10.0.0.10 各触发一次
+        assert result["suppressed"] == 1     # 只有同 host:port 的那条被吞
+        assert len(calls) == 1
+        assert calls[0]["object"] == "10.0.0.10:3306"
+
+
 # ---------- F-02：告警邮件重试 ----------
 
 

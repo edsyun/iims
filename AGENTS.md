@@ -207,12 +207,14 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
 3. **拿不到的指标不要输出该 key**，也不要用 `0` 或假值冒充；展示统一走 `slow_sql_format`
    （**0 = 不可得 → 显示「-」**）。
 4. **每类阈值只有一个来源，别处不许复刻**。数据库容量预警阈值只在 `core/config.py`
-   （`DB_CONN_WARN_RATIO` / `DB_MEM_WARN_RATIO` / `DB_BE_ALIVE_WARN_RATIO`，**不做逐实例覆盖**）；
+   （`DB_CONN_WARN_RATIO` / `DB_MEM_WARN_RATIO` / `DB_BE_ALIVE_WARN_RATIO` /
+   `DB_LONG_TRX_WARN_SECONDS`（MySQL 长事务，300s 黄标），**不做逐实例覆盖**）；
    主机展示定级只在 `core/host_thresholds.py`（§4.2）；慢 SQL 展示分档只在
    `core/slow_sql_thresholds.py`（1s 黄 / 5s 红，青黄分界复用采集侧
    `DB_SLOW_SQL_DEFAULT_SECONDS` 换算，**5s 是唯一新增数字**）；主动告警默认阈值只在
    `dao/alert_rules.DEFAULT_THRESHOLDS`——**唯一刻意支持按项目自定义的一档**（v1.1.2 起
-   `alert_rules` 表覆盖默认值，页面走 `set_rules` 批量接口）。新增展示型指标**不要**顺手
+   `alert_rules` 表覆盖默认值，页面走 `set_rules` 批量接口；`db_replication_lag` 是秒数
+   指标，阈值上限按指标放宽到 86400，其余百分比指标仍 0–100）。新增展示型指标**不要**顺手
    引入新阈值；确需新增，必须登记进上述唯一来源并在本条挂上号。
 5. **面向用户的文案一律中文**，且要可操作（如「未安装 PyMySQL 驱动，请先安装：pip install PyMySQL」）。
 6. **口径差异必须写进报告**，不要"抹平"。下面按 §4.1-§4.5 分述（指标 → 阈值 → 主机 → 通道 → 巡检/定时 → 趋势/告警）。
@@ -312,7 +314,15 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
 - **告警与展示定级互补、不互替**：`host_thresholds.host_verdict()` 判主机整体结论
   （报告 / 页面上色），`alert_engine` 按 `alert_rules`（默认 + 项目级自定义）判**单指标**
   是否触发 warning / critical 并主动通知。检测范围与 `DEFAULT_THRESHOLDS` 对齐：
-  磁盘 / 内存 / CPU / 数据库连接数四项。
+  主机磁盘 / 内存 / CPU 三项 + 数据库**主从延迟**一项（`db_replication_lag`，单位秒，
+  默认 60/300，v1.1.5 起；数据源 `DbCheck.prometheus_metrics`，对象标识 `host:port`，
+  复制线程断不走告警引擎——那已把整轮判 fail，归轮次异常通知链路）；
+  `db_connections` 是存量档位，引擎未接入、规则页不展示。
+- **MySQL 主从探测语句按 `VERSION()` 分派**（v1.1.5 起）：MySQL ≥ 8.4 用
+  `SHOW REPLICA STATUS` + `Replica_*` 新列名（8.4 移除了旧语句与旧列名别名），
+  MariaDB / 5.7 / 8.0.x / 解析失败一律旧语句旧列名；**prometheus key 保持旧名**
+  （已进时序，改名断曲线）。8.4 默认禁用 `mysql_native_password`，连接报错含该插件名时
+  `db_checkers._describe_error` 输出可操作处置文案。
 - **告警状态流转**：`pending → acknowledged → resolved`；读走 `VIEW_REPORTS`、
   写（含批量）走 `RUN_INSPECTION`，JSON API 契约锁定在 `v1.1-api-spec.md`
   （错误格式 `{"error": {"code", "message"}}`，写路由全部 `check_csrf`）。

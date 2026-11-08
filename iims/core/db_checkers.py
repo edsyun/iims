@@ -23,6 +23,7 @@ from .config import (
     DB_CONN_WARN_RATIO,
     DB_DORIS_SLOW_SQL_LOOKBACK_DAYS,
     DB_DORIS_SLOW_SQL_TOP_N,
+    DB_LONG_TRX_WARN_SECONDS,
     DB_MEM_WARN_RATIO,
     DB_SLOW_SQL_DEFAULT_SECONDS,
     DB_SLOW_SQL_TOP_N,
@@ -172,6 +173,7 @@ def _check_mysql(
             _collect_mysql_buffer_pool(cur, metrics, messages)
             _collect_mysql_uptime(cur, metrics, messages)
             _collect_capacity(cur, instance, metrics, messages)
+            _collect_mysql_long_trx(cur, metrics, prometheus, warnings, messages)
             # 慢查询计数器**先采**（「明细到底有没有」要用它当证据），但**后写**：
             # 「慢SQL → 慢查询计数 → 慢查询5分钟增量」的展示顺序不能变（既有报告/用例钉着）。
             slow_counter_metrics: dict[str, str] = {}
@@ -183,7 +185,9 @@ def _check_mysql(
                 slow_counter=slow_counter,
             )
             metrics.update(slow_counter_metrics)
-            slave_failure = _collect_mysql_slave(cur, metrics, prometheus, messages)
+            slave_failure = _collect_mysql_slave(
+                cur, version, metrics, prometheus, messages
+            )
         finally:
             cur.close()
         if slave_failure:
@@ -261,8 +265,49 @@ def _collect_mysql_uptime(cur, metrics, messages) -> None:
     metrics["运行时长"] = _format_duration(uptime)
 
 
+#: 主从状态探测的两种方言（MySQL 8.4 起移除旧语句与旧列名别名，见 8.4 适配设计 §2.1）
+_REPLICA_PROBE_OLD = ("SHOW SLAVE STATUS", ("Slave_IO_Running", "Slave_SQL_Running", "Seconds_Behind_Master"))
+_REPLICA_PROBE_NEW = ("SHOW REPLICA STATUS", ("Replica_IO_Running", "Replica_SQL_Running", "Seconds_Behind_Source"))
+
+
+def _mysql_version_numbers(version: str | None) -> tuple[int, ...] | None:
+    """取 VERSION() 串开头的数字段（如 '8.4.6' → (8, 4, 6)）；取不到返回 None。
+
+    后缀（'-log'、'11.4.3-MariaDB'）在首个非数字处截断，比较时只看已取到的段。
+    """
+    if not version:
+        return None
+    parts: list[int] = []
+    for piece in str(version).strip().split("."):
+        digits = ""
+        for ch in piece:
+            if ch.isdigit():
+                digits += ch
+            else:
+                break
+        if not digits:
+            break
+        parts.append(int(digits))
+    return tuple(parts) or None
+
+
+def _replica_probe_style(version: str | None) -> tuple[str, tuple[str, str, str]]:
+    """按 VERSION() 选主从探测方言：MySQL ≥ 8.4 用新语句新列名，其余一律旧方言。
+
+    MariaDB 没有 `SHOW REPLICA STATUS`、8.0 兼容两条语句——两者都走旧语句，
+    行为零变化；版本串解析失败也回旧方言，最坏情况是 8.4 上降级为一条
+    messages（单向降级），不会误判复制健康。
+    """
+    text = str(version or "").lower()
+    if "mariadb" not in text:
+        numbers = _mysql_version_numbers(text)
+        if numbers is not None and numbers >= (8, 4):
+            return _REPLICA_PROBE_NEW
+    return _REPLICA_PROBE_OLD
+
+
 def _collect_mysql_slave(
-    cur, metrics: dict[str, str], prometheus: dict[str, str], messages: list[str]
+    cur, version, metrics: dict[str, str], prometheus: dict[str, str], messages: list[str]
 ) -> str | None:
     """采集主从复制三项；返回「应使 verdict=fail 的中文原因」，无问题返回 None。
 
@@ -270,8 +315,13 @@ def _collect_mysql_slave(
     （NULL）同样视为异常。未配置复制（空结果集）不是故障——不输出任何主从指标，
     只在 messages 记一句说明（与 Doris「审计日志未开启」的降级写法一致），
     不影响 verdict。
+
+    语句与列名按 `version` 分派（8.4 适配设计 §2.1）：MySQL ≥ 8.4 用
+    `SHOW REPLICA STATUS` + Replica_* 新列名；prometheus key **保持旧名**——
+    它们已进时序，改名会让趋势曲线断档。
     """
-    rows = _guard(messages, "主从状态", lambda: _fetch_rows(cur, "SHOW SLAVE STATUS"))
+    statement, (io_col, sql_col, lag_col) = _replica_probe_style(version)
+    rows = _guard(messages, "主从状态", lambda: _fetch_rows(cur, statement))
     if rows is None:
         return None
     if not rows:
@@ -282,9 +332,9 @@ def _collect_mysql_slave(
         messages.append(f"存在 {len(rows)} 个复制通道，仅检查第一个")
     positions = _column_positions(cur)
     row = rows[0]
-    io_state = _column_value(row, positions, "Slave_IO_Running")
-    sql_state = _column_value(row, positions, "Slave_SQL_Running")
-    lag_raw = _column_value(row, positions, "Seconds_Behind_Master")
+    io_state = _column_value(row, positions, io_col)
+    sql_state = _column_value(row, positions, sql_col)
+    lag_raw = _column_value(row, positions, lag_col)
     io_text = str(io_state).strip() if io_state is not None else ""
     sql_text = str(sql_state).strip() if sql_state is not None else ""
     lag = _to_int(lag_raw)
@@ -311,6 +361,66 @@ def _collect_mysql_slave(
     if lag is None:
         return "主从延迟不可读（疑似配置异常）"
     return None
+
+
+def _collect_mysql_long_trx(
+    cur, metrics: dict[str, str], prometheus: dict[str, str],
+    warnings: list[str], messages: list[str],
+) -> None:
+    """采集长事务与回滚段历史队列（8.4 适配设计 §4）：黄标，不改 verdict。
+
+    时长由服务端 `TIMESTAMPDIFF` 计算（避免客户端时钟漂移）；超阈值事务清单一次
+    查询取回（服务端过滤，不在客户端全量拉事务）。三条子查询各自降级：任一失败
+    只记 messages 跳过该子项，互不影响。
+    """
+    total = _guard(
+        messages, "活动事务数",
+        lambda: _to_int(_fetch_scalar(cur, "SELECT COUNT(*) FROM information_schema.innodb_trx")),
+    )
+    if total is not None:
+        prometheus["mysql_innodb_trx_count"] = str(total)
+
+    def gather():
+        sql = (
+            "SELECT trx_mysql_thread_id, trx_id, "
+            "TIMESTAMPDIFF(SECOND, trx_started, NOW()) AS trx_age_seconds "
+            "FROM information_schema.innodb_trx "
+            "WHERE trx_started < NOW() - INTERVAL %s SECOND"
+        )
+        rows = _fetch_rows(cur, sql, DB_LONG_TRX_WARN_SECONDS)
+        positions = _column_positions(cur)
+        longs: list[tuple[int, object]] = []
+        for row in rows:
+            age = _to_int(_column_value(row, positions, "trx_age_seconds"))
+            if age is not None:
+                longs.append((age, _column_value(row, positions, "trx_mysql_thread_id")))
+        return longs
+
+    longs = _guard(messages, "长事务", gather)
+    if longs is not None:
+        prometheus["mysql_long_trx_count"] = str(len(longs))
+        if longs:
+            oldest, thread_id = max(longs, key=lambda item: item[0])
+            prometheus["mysql_long_trx_oldest_seconds"] = str(oldest)
+            metrics["长事务"] = f"{len(longs)} 个（最老 {_format_duration(oldest)}）"
+            warnings.append(
+                f"存在 {len(longs)} 个长事务（超过 {DB_LONG_TRX_WARN_SECONDS} 秒）："
+                f"最老已持续 {_format_duration(oldest)}，事务线程 {thread_id}"
+            )
+        else:
+            metrics["长事务"] = "无"
+
+    history = _guard(
+        messages, "历史队列长度",
+        lambda: _to_int(_fetch_scalar(
+            cur,
+            "SELECT `COUNT` FROM information_schema.innodb_metrics "
+            "WHERE NAME = 'trx_rseg_history_len'",
+        )),
+    )
+    if history is not None:
+        metrics["回滚段历史队列"] = str(history)
+        prometheus["mysql_trx_rseg_history_len"] = str(history)
 
 
 def _collect_capacity(cur, instance: DbInstance, metrics, messages) -> None:
@@ -1320,6 +1430,16 @@ def _describe_error(exc: BaseException) -> str:
     """把驱动异常转成面向用户的中文说明。"""
     name = type(exc).__name__.lower()
     text = str(exc).lower()
+    if "mysql_native_password" in text:
+        # MySQL 8.4 起默认禁用该插件，老账号升级后连接失败是最高频故障（设计 §3）；
+        # 文案要可操作：给出账号迁移与临时启用两条处置路径
+        return (
+            f"认证插件不可用：{exc}\n"
+            "实例可能已禁用 mysql_native_password 认证插件（MySQL 8.4 起默认关闭）。\n"
+            "处置：把巡检账号改为 caching_sha2_password"
+            "（ALTER USER … IDENTIFIED WITH caching_sha2_password BY '…'），"
+            "或在实例配置 mysql_native_password=ON 临时启用。"
+        )
     if "timeout" in name or "timed out" in text or "timeout" in text:
         return f"连接超时：{exc}"
     if "access denied" in text or "authentication" in text or "auth" in name:

@@ -155,3 +155,130 @@ class TestAlertRulesPermissions:
 
         resp = server_client.get(f"/projects/{slug}/alerts/rules")
         assert resp.status_code == 404
+
+
+class TestAlertRulesReplicationLagMetric:
+    """主从延迟档位（db_replication_lag，单位**秒**）：展示、保存、校验、恢复默认。
+
+    8.4 适配设计 §5.2：四指标 × 两档；秒数指标的值域放宽到 0–86400（统一卡 0–100
+    会让 critical 默认值 300 根本存不进去）。
+    """
+
+    @staticmethod
+    def _post_rules(server_client, slug, csrf_token, **overrides):
+        data = {
+            "csrf_token": csrf_token,
+            "warn_disk_usage": "70", "crit_disk_usage": "90",
+            "warn_memory_usage": "80", "crit_memory_usage": "90",
+            "warn_cpu_usage": "70", "crit_cpu_usage": "85",
+            "warn_db_replication_lag": "60", "crit_db_replication_lag": "300",
+        }
+        data.update(overrides)
+        return server_client.post(
+            f"/projects/{slug}/alerts/rules", data=data, follow_redirects=False
+        )
+
+    def test_default_display_includes_lag_row(
+        self, server_client, server_admin, login
+    ):
+        slug = _create_project()
+        login("root", "RootSecret123")
+
+        resp = server_client.get(f"/projects/{slug}/alerts/rules")
+        html = resp.text
+        assert "主从延迟（秒）" in html
+        assert "60.0" in html    # 默认 warning
+        assert "300.0" in html   # 默认 critical
+        assert "0–86400" in html  # 秒数指标的范围提示
+        assert 'name="warn_db_replication_lag"' in html
+        assert 'name="crit_db_replication_lag"' in html
+
+    def test_save_lag_thresholds(self, server_client, server_admin, login):
+        slug = _create_project()
+        login("root", "RootSecret123")
+        csrf = _extract_csrf(server_client.get(f"/projects/{slug}/alerts/rules").text)
+
+        resp = self._post_rules(
+            server_client, slug, csrf,
+            warn_db_replication_lag="120", crit_db_replication_lag="600",
+        )
+        assert resp.status_code == 303
+        assert "saved=ok" in resp.headers["location"]
+
+        conn = db.connect(paths.db_file())
+        rows = conn.execute(
+            "SELECT threshold, level FROM alert_rules "
+            "WHERE scope = ? AND metric = 'db_replication_lag' ORDER BY level",
+            (slug,),
+        ).fetchall()
+        conn.close()
+        assert [(r["threshold"], r["level"]) for r in rows] == [
+            (600.0, "critical"), (120.0, "warning"),
+        ]
+
+    def test_warn_must_be_below_crit(self, server_client, server_admin, login):
+        slug = _create_project()
+        login("root", "RootSecret123")
+        csrf = _extract_csrf(server_client.get(f"/projects/{slug}/alerts/rules").text)
+
+        resp = self._post_rules(
+            server_client, slug, csrf,
+            warn_db_replication_lag="300", crit_db_replication_lag="60",
+        )
+        assert resp.status_code == 200
+        assert "必须小于" in resp.text
+
+    def test_out_of_range_rejected_with_metric_range(
+        self, server_client, server_admin, login
+    ):
+        """秒数指标的上限是 86400：错误文案带各指标实际上限，不再硬编码 0–100。"""
+        slug = _create_project()
+        login("root", "RootSecret123")
+        csrf = _extract_csrf(server_client.get(f"/projects/{slug}/alerts/rules").text)
+
+        resp = self._post_rules(
+            server_client, slug, csrf, crit_db_replication_lag="100000",
+        )
+        assert resp.status_code == 200
+        assert "0–86400" in resp.text
+
+    def test_percentage_metric_still_capped_at_100(
+        self, server_client, server_admin, login
+    ):
+        slug = _create_project()
+        login("root", "RootSecret123")
+        csrf = _extract_csrf(server_client.get(f"/projects/{slug}/alerts/rules").text)
+
+        resp = self._post_rules(
+            server_client, slug, csrf, crit_disk_usage="150",
+        )
+        assert resp.status_code == 200
+        assert "0–100" in resp.text
+
+    def test_reset_restores_lag_defaults(self, server_client, server_admin, login):
+        slug = _create_project()
+        login("root", "RootSecret123")
+        csrf = _extract_csrf(server_client.get(f"/projects/{slug}/alerts/rules").text)
+
+        resp = self._post_rules(
+            server_client, slug, csrf,
+            warn_db_replication_lag="120", crit_db_replication_lag="600",
+        )
+        assert resp.status_code == 303
+
+        reset_resp = server_client.post(
+            f"/projects/{slug}/alerts/rules/reset",
+            data={"csrf_token": csrf, "metric": "db_replication_lag"},
+            follow_redirects=False,
+        )
+        assert reset_resp.status_code == 303
+        assert "reset=ok" in reset_resp.headers["location"]
+
+        conn = db.connect(paths.db_file())
+        count = conn.execute(
+            "SELECT COUNT(*) FROM alert_rules "
+            "WHERE scope = ? AND metric = 'db_replication_lag'",
+            (slug,),
+        ).fetchone()[0]
+        conn.close()
+        assert count == 0

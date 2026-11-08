@@ -197,17 +197,18 @@ def alerts_page(
 # 告警规则设置页（v1.1.2）
 # ---------------------------------------------------------------------------
 
-#: 规则页展示的指标闭集合（只这三个；db_connections 引擎未检查，规格 §3 明确不展示）
-_RULE_METRICS = ("disk_usage", "memory_usage", "cpu_usage")
+#: 规则页展示的指标闭集合（= 引擎实际检测的指标；db_connections 引擎未接入，规格 §3 明确不展示。
+#: db_replication_lag 是 8.4 适配设计 §5 新接入的 DB 档位，单位是秒）
+_RULE_METRICS = ("disk_usage", "memory_usage", "cpu_usage", "db_replication_lag")
 
-#: 数值格式：0–100，允许 1 位小数（如 80、80.5、100.0）
+#: 数值格式：允许 1 位小数（如 80、80.5、300.0）；范围按指标上限（alert_rules.max_threshold）
 _THRESHOLD_RE = re.compile(r"^\d+(\.\d)?$")
 
 #: 恢复默认的 metric 闭集合
 _RESETTABLE_METRICS = frozenset(_RULE_METRICS)
 
 
-def _parse_threshold(raw: str) -> float | None:
+def _parse_threshold(raw: str, maximum: float = 100.0) -> float | None:
     """解析表单里的阈值字段；非法返回 None（不在这里报错，由调用方统一渲染错误）。"""
     text = (raw or "").strip()
     if not text:
@@ -215,7 +216,7 @@ def _parse_threshold(raw: str) -> float | None:
     if not _THRESHOLD_RE.match(text):
         return None
     value = float(text)
-    if not 0 <= value <= 100:
+    if not 0 <= value <= maximum:
         return None
     return value
 
@@ -239,6 +240,7 @@ def _build_rules_view(
         defaults = alert_rules.DEFAULT_THRESHOLDS.get(metric, {})
         warn_custom = (metric, "warning") in custom_lookup
         crit_custom = (metric, "critical") in custom_lookup
+        upper = alert_rules.max_threshold(metric)
         rows.append(
             {
                 "metric": metric,
@@ -252,6 +254,8 @@ def _build_rules_view(
                 "warn_source": "自定义" if warn_custom else "默认",
                 "crit_source": "自定义" if crit_custom else "默认",
                 "has_custom": warn_custom or crit_custom,
+                # 输入框 title / 校验文案共用：百分比指标 0–100，秒数指标到一天
+                "range_hint": f"0–{upper:g}" if upper != 100.0 else "0–100",
             }
         )
     return rows
@@ -309,11 +313,13 @@ def save_alert_rules(
     crit_memory_usage: str = Form(""),
     warn_cpu_usage: str = Form(""),
     crit_cpu_usage: str = Form(""),
+    warn_db_replication_lag: str = Form(""),
+    crit_db_replication_lag: str = Form(""),
     conn: sqlite3.Connection = Depends(deps.get_conn),
     scope: Scope = Depends(deps.get_scope),
     user: User = Depends(deps.get_current_user),
 ) -> Any:
-    """保存告警规则：六个字段（三指标 × 两档）全部必填，校验通过后 UPSERT。"""
+    """保存告警规则：八个字段（四指标 × 两档）全部必填，校验通过后 UPSERT。"""
     project = _load_project(scope, conn, project_id)
     if not project:
         response = render(request, "404.html")
@@ -327,18 +333,20 @@ def save_alert_rules(
         "disk_usage": (warn_disk_usage, crit_disk_usage),
         "memory_usage": (warn_memory_usage, crit_memory_usage),
         "cpu_usage": (warn_cpu_usage, crit_cpu_usage),
+        "db_replication_lag": (warn_db_replication_lag, crit_db_replication_lag),
     }
 
     parsed: dict[str, dict[str, float]] = {}
     error_msg = ""
     for metric, (warn_raw, crit_raw) in form_values.items():
-        warn_val = _parse_threshold(warn_raw)
-        crit_val = _parse_threshold(crit_raw)
+        upper = alert_rules.max_threshold(metric)
+        warn_val = _parse_threshold(warn_raw, upper)
+        crit_val = _parse_threshold(crit_raw, upper)
         if warn_val is None or crit_val is None:
-            # 回显错误：数值范围 0–100，允许 1 位小数
+            # 回显错误：数值范围按指标上限（秒数指标到一天），允许 1 位小数
             error_msg = (
                 f"{alert_rules.METRIC_LABELS.get(metric, metric)}："
-                f"阈值必须是 0–100 的数字，最多 1 位小数"
+                f"阈值必须是 0–{upper:g} 的数字，最多 1 位小数"
             )
             break
         if warn_val >= crit_val:
@@ -365,7 +373,7 @@ def save_alert_rules(
             message="",
         )
 
-    # 全部校验通过，写库（单事务，六行一起）
+    # 全部校验通过，写库（单事务，八行一起）
     alert_rules.set_rules(scope, conn, project_id, parsed, enabled=True)
 
     # 写审计

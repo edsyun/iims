@@ -281,9 +281,11 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         # 主机采集失败**绝不**把整轮判成 fail —— 单向降级（AGENTS.md §4 第 2 条），
         # 失败的**原因**由 `collect_hosts_for_report` 写进 `note`，报告里如实说明。
         hosts = collect_hosts_for_report(slug, conn)
-        # 告警检测：检查主机指标是否超阈值，触发告警记录与通知
+        # 告警检测：检查主机 / DB 指标是否超阈值，触发告警记录与通知
         try:
-            alert_result = alert_engine.process_alerts_for_run(conn, slug, run_id, hosts)
+            alert_result = alert_engine.process_alerts_for_run(
+                conn, slug, run_id, hosts, db_report=result.db
+            )
             if alert_result["triggered"] > 0:
                 logger.info(
                     "告警检测完成：项目=%s 检查=%d 触发=%d 通知=%d 抑制=%d",

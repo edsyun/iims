@@ -169,9 +169,18 @@ def check_db_instance(
 | 数据容量 | `information_schema.TABLES` 汇总 `DATA_LENGTH + INDEX_LENGTH` | 指定 `database` 时仅统计该库；未指定时汇总当前可见库 |
 | 缓冲池占用 | `Innodb_buffer_pool_pages_data` / `Innodb_buffer_pool_pages_total` | 实例**内部**内存占用率（MySQL 侧唯一可得的内存指标），非主机内存 |
 | 存活 | `SELECT 1` 成功即 1（`prometheus_metrics["mysql_up"]`） | 连接失败时不输出该 key |
-| 主从 IO 线程 | `SHOW SLAVE STATUS` → `Slave_IO_Running` | 非 `Yes` → `fail`；未配置复制则不输出 |
-| 主从 SQL 线程 | 同上 → `Slave_SQL_Running` | 非 `Yes` → `fail`；未配置复制则不输出 |
-| 主从延迟 | 同上 → `Seconds_Behind_Master` | 原值展示（本次不设阈值）；`NULL` 且两线程均 `Yes` → `fail` |
+| 主从 IO 线程 | 复制状态探测（语句按版本分派，见下）→ `Slave_IO_Running` / `Replica_IO_Running` | 非 `Yes` → `fail`；未配置复制则不输出 |
+| 主从 SQL 线程 | 同上 → `Slave_SQL_Running` / `Replica_SQL_Running` | 非 `Yes` → `fail`；未配置复制则不输出 |
+| 主从延迟 | 同上 → `Seconds_Behind_Master` / `Seconds_Behind_Source` | 原值展示；`NULL` 且两线程均 `Yes` → `fail`。**主动告警**走 `alert_engine` 的 `db_replication_lag` 档（默认 60/300 秒，[8.4 适配设计](2026-11-08-mysql-84-inspection-upgrade-design.md) §5） |
+| 长事务 | `information_schema.innodb_trx`（`TIMESTAMPDIFF` 服务端算时长） | 持续 ≥ `DB_LONG_TRX_WARN_SECONDS`（300s）→ 黄标（不改 verdict）；无 PROCESS 权限时只见自身事务（假阴性可能，见 8.4 适配设计 §4.3） |
+| 回滚段历史队列 | `innodb_metrics` 的 `trx_rseg_history_len` | 只展示不定级（purge 滞后信号） |
+| 认证插件失败文案 | 连接异常文本含 `mysql_native_password` | 输出可操作处置文案（8.4 起默认禁用该插件），不引入新指标 |
+
+**主从探测语句按 `VERSION()` 分派**（8.4 适配设计 §2.1）：MySQL ≥ 8.4 用
+`SHOW REPLICA STATUS` + `Replica_*`/`Seconds_Behind_Source` 新列名（8.4 已移除旧语句
+与旧列名别名）；MariaDB / 5.7 / 8.0.x / 解析失败一律 `SHOW SLAVE STATUS` 旧列名。
+**prometheus key 保持旧名**（`mysql_slave_status_seconds_behind_master` 等）——已进
+时序，改名会让趋势曲线断档。
 | 连接数（原子） | `SHOW GLOBAL STATUS` → `Threads_connected` | 与「连接数使用率」同源一次查询 |
 | 最大连接数（原子） | `SHOW GLOBAL VARIABLES` → `max_connections` | 同上 |
 | 慢查询计数 | `SHOW GLOBAL STATUS` → `Slow_queries`（自启动累计值） | 与上面的「慢 SQL」来源不同：这是计数器，不是 digest 明细 |
@@ -330,6 +339,7 @@ DB_DEFAULT_CONCURRENCY = 4
 DB_CONN_WARN_RATIO = 0.8        # MySQL 连接数使用率预警阈值
 DB_MEM_WARN_RATIO = 0.8         # Redis 内存使用率预警阈值
 DB_BE_ALIVE_WARN_RATIO = 0.8    # Doris BE 可用率预警阈值
+DB_LONG_TRX_WARN_SECONDS = 300  # MySQL 长事务预警阈值（事务持续秒数，黄标不改 verdict）
 DB_DEFAULT_PORTS = {"mysql": 3306, "redis": 6379, "doris": 9030}
 ```
 
