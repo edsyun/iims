@@ -270,10 +270,14 @@ _REPLICA_PROBE_OLD = ("SHOW SLAVE STATUS", ("Slave_IO_Running", "Slave_SQL_Runni
 _REPLICA_PROBE_NEW = ("SHOW REPLICA STATUS", ("Replica_IO_Running", "Replica_SQL_Running", "Seconds_Behind_Source"))
 
 
-def _mysql_version_numbers(version: str | None) -> tuple[int, ...] | None:
+def mysql_version_numbers(version: str | None) -> tuple[int, ...] | None:
     """取 VERSION() 串开头的数字段（如 '8.4.6' → (8, 4, 6)）；取不到返回 None。
 
     后缀（'-log'、'11.4.3-MariaDB'）在首个非数字处截断，比较时只看已取到的段。
+
+    **公开**（2026-11-08 Flink CDC 巡检设计 §5.2）：binlog 保留窗口检查也要按
+    VERSION() 选语句（≥ 8.4 用 ``SHOW BINARY LOG STATUS``，其余旧语句）——
+    版本判断只有这一份实现，服务端采集器复用它，不许另写。
     """
     if not version:
         return None
@@ -300,7 +304,7 @@ def _replica_probe_style(version: str | None) -> tuple[str, tuple[str, str, str]
     """
     text = str(version or "").lower()
     if "mariadb" not in text:
-        numbers = _mysql_version_numbers(text)
+        numbers = mysql_version_numbers(text)
         if numbers is not None and numbers >= (8, 4):
             return _REPLICA_PROBE_NEW
     return _REPLICA_PROBE_OLD

@@ -48,6 +48,7 @@ from iims.core import project_bundle as core_bundle  # noqa: E402
 from iims_server import db, paths, rbac, secretstore  # noqa: E402
 from iims_server.dao import alert_records  # noqa: E402
 from iims_server.dao import audit as audit_dao  # noqa: E402
+from iims_server.dao import flink_links as flink_dao  # noqa: E402
 from iims_server.dao import host_monitor as host_dao  # noqa: E402
 from iims_server.dao import instances as instances_dao  # noqa: E402
 from iims_server.dao import inspection_runs as runs_dao  # noqa: E402
@@ -271,6 +272,14 @@ def secret_world(server_app):
             level="critical",
             suppressed=False, notified=True, notify_channel="feishu",
         )
+        # Flink CDC 链路管理：造一条链路，供链路编辑页扫描用。
+        flink_link = flink_dao.create_link(
+            all_scope(), conn, project.slug,
+            name="密文链路",
+            rest_urls="http://flink-jm:8081",
+            cluster="test-cluster",
+            job_name="test-job",
+        )
     finally:
         conn.close()
     return {
@@ -283,6 +292,8 @@ def secret_world(server_app):
         "report_filename": report_file.name,
         # v1.1：告警详情页要一个真实存在的告警 ID
         "alert_id": alert_id,
+        # Flink CDC：链路编辑页要一个真实存在的链路 ID
+        "link_id": flink_link.id,
     }
 
 
@@ -964,6 +975,12 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     # 必须登记——第 4 条的"响应体不含秘密"扫描按这张表遍历，漏登记 = 给新页面留一个
     # 密文泄漏盲区。VIEW_REPORTS 只读（写动作是 POST，不在本表范围）。
     ("alert_rules_page", "/projects/{slug}/alerts/rules"),
+    # Flink CDC 链路管理（`routes_flink.py`）：列表页 + 新建表单 + 编辑表单。
+    # 必须登记——第 4 条的"响应体不含秘密"扫描按这张表遍历，漏登记 = 给新页面留一个
+    # 密文泄漏盲区。VIEW_REPORTS 只读（写动作是 POST，不在本表范围）。
+    ("flink_list", "/projects/{slug}/flink"),
+    ("flink_new", "/projects/{slug}/flink/new"),
+    ("flink_edit", "/projects/{slug}/flink/{link_id}/edit"),
 )
 
 #: 第 4 条扫描清单**显式豁免**的页面（键是 :func:`_canonical_route` 后的路径）。
@@ -994,6 +1011,10 @@ _PAGE_SCAN_EXCEPTIONS = {
         "所以不能进 ``_PAGE_TEMPLATES``（那张表要求每条都得 200）。"
         "行为由 tests/test_server_inspection.py::test_route_reports_trend_returns_history_json 覆盖。"
     ),
+    "/projects/{p}/flink/api/links": (
+        "Flink 链路列表 JSON API：返回 ``{\"links\": [...]}``，前端 fetch 用。"
+        "不渲染 HTML 模板，不进 ``_PAGE_TEMPLATES``。"
+    ),
 }
 
 
@@ -1011,6 +1032,8 @@ def _all_get_pages(world: dict, import_token: str) -> list[tuple[str, str]]:
         "{filename}": world["report_filename"],
         # v1.1 告警管理：告警详情页要一个**真实存在**的告警 ID
         "{alert_id}": str(world["alert_id"]),
+        # Flink CDC 链路管理：链路编辑页要一个**真实存在**的链路 ID
+        "{link_id}": str(world["link_id"]),
     }
     pages = []
     for label, template in _PAGE_TEMPLATES:
@@ -1062,6 +1085,7 @@ def test_page_scan_list_covers_every_rendering_get_route():
         _canonical_route("/projects/{project_id}/db-tools/compare"),
         _canonical_route("/projects/{project_id}/db-tools/scripts/{filename}"),
         _canonical_route("/projects/{project_id}/reports/trend"),
+        _canonical_route("/projects/{project_id}/flink/api/links"),
     }, (
         "豁免集合变了：新增/删除豁免必须同时改这条断言与它的理由（防止悄悄扩大豁免面）"
     )
@@ -1110,8 +1134,9 @@ def test_no_response_body_ever_contains_a_secret(
     # 非空跑护栏：清单实测 32 条（派生 35 条 − 豁免的 /login + 两条 db-tools 例外），探针两路都非空。
     # S3 起 +1（`run_detail`）、S5 收尾 +2（历史报告列表 + 下载）、周报 +1（下载 xlsx）、
     # 报告预览 +3（轮次 / 归档 / 监控）、周报预览 +1（xlsx→表格）、监控报告下载 +1、
-    # 数据库结构对比页 +1（`db_tools_page`），都要过密文扫描。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 38, f"页面清单只有 {len(pages)} 条：{pages}"
+    # 数据库结构对比页 +1（`db_tools_page`），Flink CDC 链路管理 +3（列表 / 新建 / 编辑），
+    # 都要过密文扫描。
+    assert len(pages) == len(_PAGE_TEMPLATES) == 41, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"

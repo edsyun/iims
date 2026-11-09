@@ -163,6 +163,13 @@ ACTION_LABELS: dict[str, str] = {
     # 密码状态（password_state），**绝不记**密码明文、密文或收件人地址明细。
     "set_smtp_config": "设置邮件通知",
     "test_smtp": "测试邮件通知",
+    # Flink CDC 链路管理（`routes_flink.py`）：增删改查 + 启停 + 凭据。
+    # `detail` 只记链路名称与布尔状态，**绝不记**凭据明文或密文。
+    "create_flink_link": "新建 Flink 链路",
+    "update_flink_link": "修改 Flink 链路",
+    "delete_flink_link": "删除 Flink 链路",
+    "toggle_flink_link": "切换 Flink 链路启停",
+    "save_flink_credential": "保存 Flink 链路凭据",
 }
 
 

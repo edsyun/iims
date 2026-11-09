@@ -39,6 +39,7 @@ from iims.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_v
 
 from . import db, host_collect, paths, secretstore
 from . import alert_engine
+from . import flink_collect
 from . import timeseries
 from .dao import host_monitor as host_dao
 from .dao import item_results as results_dao
@@ -276,15 +277,43 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
             _finish(run_id, "stopped", "", conn)
             return
         progress.finish()  # 收尾：把 done 推到最后（见方法说明）
-        verdict = "ok" if result.fail_count == 0 else "fail"
         # 一次巡检 = HTTP/DB + **主机**：主机采一份最新的并进同一份报告（用户拍板的"一键巡检"）。
         # 主机采集失败**绝不**把整轮判成 fail —— 单向降级（AGENTS.md §4 第 2 条），
         # 失败的**原因**由 `collect_hosts_for_report` 写进 `note`，报告里如实说明。
         hosts = collect_hosts_for_report(slug, conn)
-        # 告警检测：检查主机 / DB 指标是否超阈值，触发告警记录与通知
+        # Flink CDC 链路（2026-11-08 Flink 巡检设计，车道 a）：**轮次车道是唯一判级点**——
+        # dispatch(run_id=…) 会判级并落 `flink_check`；采集/判级失败**绝不**拖垮巡检
+        # （单向降级），原因进报告说明。flink 链路的 `verdict='fail'` 计入整轮结论，
+        # 走既有的轮次异常通知（飞书 + 邮件），不新增通知链路。
+        flink_results: list[tuple] = []
+        flink_fails = 0
+        flink_note = ""
+        try:
+            flink_outcomes = flink_collect.dispatch(
+                internal_scope(), conn, slug, run_id=run_id,
+            )
+            flink_results = [
+                (outcome.link_name, outcome.check, outcome.raw)
+                for outcome in flink_outcomes if outcome.raw is not None
+            ]
+            flink_fails = sum(
+                1 for outcome in flink_outcomes if outcome.verdict == "fail"
+            )
+            failed_links = [
+                outcome.link_name for outcome in flink_outcomes
+                if outcome.error and not outcome.ok
+            ]
+            if failed_links:
+                flink_note = f"Flink 链路未完成采集：{'、'.join(failed_links)}"
+        except Exception:  # noqa: BLE001 —— Flink 采集绝不拖垮巡检
+            logger.exception("Flink 链路采集失败（不影响巡检结果）")
+            flink_note = "Flink 链路采集过程出错（本轮跳过，不影响其它巡检项）"
+        verdict = "ok" if result.fail_count + flink_fails == 0 else "fail"
+        # 告警检测：检查主机 / DB / Flink 指标是否超阈值，触发告警记录与通知
         try:
             alert_result = alert_engine.process_alerts_for_run(
-                conn, slug, run_id, hosts, db_report=result.db
+                conn, slug, run_id, hosts, db_report=result.db,
+                flink_results=flink_results,
             )
             if alert_result["triggered"] > 0:
                 logger.info(
@@ -294,10 +323,10 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
                 )
         except Exception:  # noqa: BLE001 —— 告警检测绝不拖垮巡检
             logger.exception("告警检测失败（不影响巡检结果）")
-        # 时序数据写入（B3）：主机指标 + DB prometheus 指标进 `metric_timeseries`，
-        # 供趋势图查询。写入失败绝不拖垮巡检（函数内部已兜底）。
+        # 时序数据写入（B3）：主机指标 + DB prometheus 指标 + Flink 裸指标进
+        # `metric_timeseries`，供趋势图查询。写入失败绝不拖垮巡检（函数内部已兜底）。
         timeseries.collect_and_store_timeseries(
-            conn, slug, hosts=hosts, db_report=result.db
+            conn, slug, hosts=hosts, db_report=result.db, flink_results=flink_results,
         )
         # 趋势对比的"历史"：本轮此刻还是 running，天然不在 `recent_completed_runs` 里，
         # 所以**不需要**排除（排除逻辑只在重建路径上，见 `_trend_history_for_run`）。
@@ -305,7 +334,8 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         rel_path = _write_report(
             result, slug, _project_name(slug, conn), kind, hosts=hosts,
             trend_history=_trend_history_for_run(slug, conn),
-            host_trends=host_trends,
+            host_trends=host_trends, flink_results=flink_results,
+            flink_note=flink_note,
         )
         # 逐项结果落库 + 终态 **同一事务**：`/runs/<id>/report` 之后从 DB 重建（v1.0 §8.1），
         # 而"结果"与"终态"必须一起可见——分两次写会留下一个"status 已终态、结果还没到"
@@ -488,6 +518,7 @@ class _Progress:
 def _write_report(
     result, slug: str, project_name: str, kind: str, *, hosts: dict | None = None,
     trend_history: list | None = None, host_trends: dict | None = None,
+    flink_results: list | None = None, flink_note: str = "",
 ) -> str:
     """落盘自包含 HTML；返回库里的**相对路径**（数据目录搬家后链接仍有效）。
 
@@ -511,7 +542,9 @@ def _write_report(
         abs_path = core_report.write_html_report(
             result.run_report(), result.db, reports_dir=paths.reports_dir() / slug,
             project_name=project_name, hosts=hosts, trend_history=trend_history,
-            host_trends=host_trends,
+            host_trends=host_trends, flink_report=_flink_report_payload(
+                flink_results, flink_note,
+            ),
         )
         date = f"{result.run_report().started_at.astimezone():%Y-%m-%d}"
         # `db_` 后缀放在**日期之前**（见 docstring 第 2 条）。名字**显式拼**而不是切
@@ -526,9 +559,54 @@ def _write_report(
     abs_path = core_report.write_html_report(
         result.run_report(), result.db, reports_dir=paths.reports_dir() / slug,
         project_name=project_name, hosts=hosts, trend_history=trend_history,
-        host_trends=host_trends,
+        host_trends=host_trends, flink_report=_flink_report_payload(
+            flink_results, flink_note,
+        ),
     )
     return f"reports/{slug}/{abs_path.name}"
+
+
+def _flink_report_payload(
+    flink_results: list | None, flink_note: str = "",
+) -> dict | None:
+    """把本轮回次的 Flink 结果装配成 `core.report` 的 ``flink_report`` 载荷。
+
+    形状（与 `dao.flink_links.list_checks_for_run` 的重建路径同构）::
+
+        {"links": [{name, verdict, severity, metrics, warnings, alerts,
+                    fail_reasons, messages, actions, elapsed_ms}, …],
+         "note": str, "total"/"fail"/"attention"/"warning": int}
+
+    没有链路也没有 note 时返回 ``None``——**没登记链路的项目，报告与旧版逐字节一致**
+    （计划 DoD 第 2 条）。
+    """
+    links: list[dict] = []
+    for link_name, check, raw in flink_results or []:
+        links.append({
+            "name": link_name,
+            "verdict": check.verdict,
+            "severity": check.severity,
+            "metrics": dict(check.metrics),
+            "warnings": list(check.warnings),
+            "alerts": list(check.alerts),
+            "fail_reasons": list(check.fail_reasons),
+            "messages": list(check.messages),
+            "actions": list(check.actions),
+            "elapsed_ms": getattr(raw, "elapsed_ms", 0.0),
+        })
+    if not links and not flink_note:
+        return None
+    return {
+        "links": links,
+        "note": flink_note,
+        "total": len(links),
+        "fail": sum(1 for link in links if link["verdict"] == "fail"),
+        "attention": sum(
+            1 for link in links
+            if link["severity"] == "critical" and link["verdict"] == "ok"
+        ),
+        "warning": sum(1 for link in links if link["severity"] == "warning"),
+    }
 
 
 def _trend_history_for_run(

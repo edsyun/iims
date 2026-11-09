@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Any, Mapping
 
 from .. import db
+from ..flink_verdict import DEFAULT_FLINK_THRESHOLDS as _FLINK_THRESHOLDS
 from ..models import now_text
 from .scope import Scope
 
@@ -70,6 +71,18 @@ DEFAULT_THRESHOLDS: dict[str, dict[str, float]] = {
     "cpu_usage": {"warning": 70.0, "critical": 85.0},
     "db_connections": {"warning": 60.0, "critical": 80.0},
     "db_replication_lag": {"warning": 60.0, "critical": 300.0},
+    # ---- Flink CDC 链路（2026-11-08 Flink 巡检设计 §6.2 / 实施计划 §0.1 第 4 条）----
+    # 默认值从展示定级的唯一来源**派生**（两处默认值刻意相同），主动告警侧允许按项目
+    # 覆盖；覆盖后**报告卡片颜色不跟着变**（展示定级固定，方案 §12.3 第 11 项拍板）。
+    # 只登记「纯阈值」指标：重启预算（fixed-delay 终身不回血）与 checkpoint 0 容忍是
+    # 条件判据，由 flink_verdict 判、走 verdict.alerts → 告警引擎直发 critical，
+    # 在这里做无方向比较会得出与卡片相反的结论（计划 §0.1 第 4 条）。
+    "flink_lag_seconds": dict(_FLINK_THRESHOLDS["flink_lag_seconds"]),
+    # 余量是**越小越糟**（lower-is-worse，方向处理在 alert_engine）
+    "flink_binlog_days_left": dict(_FLINK_THRESHOLDS["flink_binlog_days_left"]),
+    "flink_backpressure_ms_per_sec": dict(_FLINK_THRESHOLDS["flink_backpressure"]),
+    "flink_gc_time_ms_per_sec": dict(_FLINK_THRESHOLDS["flink_gc_time_ms_per_sec"]),
+    "flink_shared_storage_used_pct": dict(_FLINK_THRESHOLDS["flink_shared_storage_used_pct"]),
 }
 
 #: 指标中文名（页面展示用）
@@ -79,12 +92,24 @@ METRIC_LABELS: dict[str, str] = {
     "cpu_usage": "CPU 使用率",
     "db_connections": "数据库连接数",
     "db_replication_lag": "主从延迟（秒）",
+    "flink_lag_seconds": "Flink 消费延迟（秒）",
+    "flink_binlog_days_left": "Flink binlog 余量（天，低于阈值告警）",
+    "flink_backpressure_ms_per_sec": "Flink 反压时长（ms/s）",
+    "flink_gc_time_ms_per_sec": "Flink TM GC 耗时（ms/s）",
+    "flink_shared_storage_used_pct": "Flink 共享存储水位（%）",
 }
 
 #: 阈值上限按指标区分：百分比指标 0–100；主从延迟单位是**秒**（critical 默认 300），
 #: 上限放宽到一天——统一卡 0–100 会让秒数档位根本存不进去（8.4 适配设计 §5.2）
 METRIC_MAX_THRESHOLDS: dict[str, float] = {
     "db_replication_lag": 86400.0,
+    # Flink 指标单位各异（秒 / 天 / ms/s），逐项登记上限，不许吃默认 100
+    #（8.4 适配踩过同一个坑：默认上限会把合理档位卡死）
+    "flink_lag_seconds": 86400.0,
+    "flink_binlog_days_left": 30.0,
+    "flink_backpressure_ms_per_sec": 1000.0,
+    "flink_gc_time_ms_per_sec": 1000.0,
+    "flink_shared_storage_used_pct": 100.0,
 }
 
 _DEFAULT_MAX_THRESHOLD = 100.0

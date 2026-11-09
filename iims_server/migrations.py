@@ -533,6 +533,95 @@ ALTER TABLE inspection_run ADD COLUMN notified_at TEXT;
 """
 
 
+# 0022：Flink CDC 数据同步链路巡检（车道 a，见 docs/designs/2026-11-08-flink-cdc-implementation-plan.md §0.1）
+#
+# 六张表的分工：
+# - `flink_link`：链路配置（表为唯一权威，不写项目 JSON）；`rest_urls` 逗号分隔**多地址**
+#   （现场两台 JM，每轮全部探测，单台不通判红——HA 冗余已失）；`job_name` 是承重的
+#   （session cluster 多作业共存，靠它从 /jobs/overview 里挑出本链路）。
+# - `flink_link_credential`：可选的反向代理 Basic Auth（现场 REST 无认证，留空即不带
+#   Authorization 头）；密码走 secretstore，AAD record_id 绑 link_id。
+# - `flink_check`：**只由巡检轮次写**（车道 a：定时车道一行都不写），因此
+#   `run_id NOT NULL`、`verdict` 是 IIMS 二值 ok/fail；卡片三色由 `severity` 单独承载。
+# - `flink_metrics`：定时车道的裸指标快照（numeric_metrics() 的 JSON），**不含任何
+#   结论字段**（无 verdict / severity / warnings / alerts——test_flink_lane_split 钉住）。
+# - `zk_metrics`：每台 ZK 的 srvr/mntr 裸值（P0 保证 Z1/Z2 字段），`node_id` 存
+#   `host:port`——ZK 端点的唯一权威是 `flink_link.zk_endpoints`（表为唯一权威，
+#   不再单建 zk_node 清单表形成第二权威）。
+_M0022_FLINK_CDC = """\
+CREATE TABLE IF NOT EXISTS flink_link (
+    scope                  TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    id                     TEXT NOT NULL,
+    name                   TEXT NOT NULL,
+    rest_urls              TEXT NOT NULL DEFAULT '',
+    cluster                TEXT NOT NULL DEFAULT '',
+    job_name               TEXT NOT NULL DEFAULT '',
+    zk_endpoints           TEXT NOT NULL DEFAULT '',
+    source_kind            TEXT NOT NULL DEFAULT 'mysql',
+    target_kind            TEXT NOT NULL DEFAULT 'doris',
+    db_instance_id         TEXT NOT NULL DEFAULT '',
+    schema_change_behavior TEXT NOT NULL DEFAULT '',
+    consistency_tables     TEXT NOT NULL DEFAULT '[]',
+    shared_storage         TEXT NOT NULL DEFAULT '',
+    enabled                INTEGER NOT NULL DEFAULT 1,
+    created_at             TEXT NOT NULL,
+    updated_at             TEXT NOT NULL,
+    PRIMARY KEY (scope, id),
+    UNIQUE (scope, name)
+);
+CREATE INDEX IF NOT EXISTS idx_flink_link_scope ON flink_link(scope);
+
+CREATE TABLE IF NOT EXISTS flink_link_credential (
+    scope            TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    link_id          TEXT NOT NULL,
+    auth_user        TEXT NOT NULL DEFAULT '',
+    auth_password_enc TEXT NOT NULL DEFAULT '',
+    updated_at       TEXT NOT NULL,
+    PRIMARY KEY (scope, link_id),
+    FOREIGN KEY (scope, link_id) REFERENCES flink_link(scope, id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS flink_check (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope              TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    link_id            TEXT NOT NULL,
+    run_id             INTEGER NOT NULL,
+    collected_at       TEXT NOT NULL,
+    verdict            TEXT NOT NULL CHECK(verdict IN ('ok','fail')),
+    severity           TEXT NOT NULL CHECK(severity IN ('ok','warning','critical')),
+    metrics_json       TEXT NOT NULL DEFAULT '{}',
+    warnings_json      TEXT NOT NULL DEFAULT '[]',
+    alerts_json        TEXT NOT NULL DEFAULT '[]',
+    fail_reasons_json  TEXT NOT NULL DEFAULT '[]',
+    messages_json      TEXT NOT NULL DEFAULT '[]',
+    actions_json       TEXT NOT NULL DEFAULT '[]',
+    state_json         TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_flink_check_query
+    ON flink_check(scope, link_id, collected_at);
+
+CREATE TABLE IF NOT EXISTS flink_metrics (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope        TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    link_id      TEXT NOT NULL,
+    collected_at TEXT NOT NULL,
+    metrics_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_flink_metrics_query
+    ON flink_metrics(scope, link_id, collected_at);
+
+CREATE TABLE IF NOT EXISTS zk_metrics (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope        TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    node_id      TEXT NOT NULL,
+    collected_at TEXT NOT NULL,
+    metrics_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_zk_metrics_query
+    ON zk_metrics(scope, node_id, collected_at);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -597,6 +686,7 @@ MIGRATIONS: tuple[Migration, ...] = (
         "notify_suppression",
         _wrap(21, "notify_suppression", _M0021_NOTIFY_SUPPRESSION),
     ),
+    Migration(22, "flink_cdc", _wrap(22, "flink_cdc", _M0022_FLINK_CDC)),
 )
 
 

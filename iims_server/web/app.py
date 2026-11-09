@@ -42,6 +42,7 @@ from .routes_projects import router as projects_router
 from .routes_targets import router as targets_router
 from .routes_agent import router as agent_router
 from .routes_slow_sql import router as slow_sql_router
+from .routes_flink import router as flink_router
 
 __all__ = ["create_app", "STATIC_DIR"]
 
@@ -221,6 +222,9 @@ def create_app(
     app.include_router(monitoring_pages_router, prefix=prefix)
     app.include_router(monitoring_forms_router, prefix=prefix)
     app.include_router(monitoring_reports_router, prefix=prefix)
+    # Flink CDC 链路管理（`/projects/{project_id}/flink...`）：比 `/projects/{project_id}`
+    # 多一段，不冲突。插在 monitoring 三段之后、alerts 之前。
+    app.include_router(flink_router, prefix=prefix)
     # 巡检轮次（S3）：`/projects/{project_id}/inspect/*` 与 `/runs/*`。前者比
     # `/projects/{project_id}` 多一段、不冲突；后者是完全独立的前缀。放在最后只为保持
     # "先页面后轮次"的阅读顺序。

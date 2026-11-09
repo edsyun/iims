@@ -144,6 +144,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | **v1.1.1+ SMTP 邮件通知** | `email_notify.py`（发送）+ `smtp_settings.py`（纯函数校验/归类）+ `cli.py` 的 `smtp-set` / `smtp-test` + 项目页 SMTP 配置卡片（`routes_projects._smtp_context`） | `2026-11-05-smtp-config-ui-design.md` |
 | **v1.1.2 告警规则自定义** | `dao/alert_rules.py`（`DEFAULT_THRESHOLDS` + `set_rules` 批量接口，单事务写入）——告警页路由顺序 `/alerts/rules` 必须先于 `/alerts/{alert_id}` | `2026-11-05-alert-rule-settings-design.md` |
 | **v1.1.3 主机资源监控一览表** | `core/host_overview.py`（**行装配唯一实现**：报告区块与 Web 监控页共用，模板零阈值零格式化） | `docs/ui/host-resource-overview-{web,report}.html`（静态视觉稿） |
+| **v1.1.4 Flink CDC 巡检** | `flink_verdict.py`（纯函数判定层：IIMS 二值 verdict + 卡片三色 + 四类抑制）+ `flink_collect.py`（编排层：凭据 → 采集 → 判定 → 落库；`FLINK_COLLECT_LOCK`）+ `collector/flink_collector.py`（纯 HTTP 采集）+ `collector/flink_client.py`（REST 客户端）+ `collector/zk_collector.py`（ZK 探测）+ `dao/flink_links.py`（链路 CRUD + `flink_check` / `flink_metrics` / `zk_metrics` 读写）+ `web/routes_flink.py`（页面 / 写操作 / API 三段）+ `core/report.py` 的 `flink_report` 可选参数（数据同步巡检分区）| `docs/designs/2026-11-08-flink-cdc-monitoring-design.md` / `docs/designs/2026-11-08-flink-cdc-implementation-plan.md` |
 
 ### 服务端三件容易踩错的事
 

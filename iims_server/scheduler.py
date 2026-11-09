@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, Callable, Iterable
 
-from iims_server import db, executor, host_collect, paths
+from iims_server import db, executor, flink_collect, host_collect, paths
 from iims_server.dao import host_monitor as host_dao
 from iims_server.dao import projects as projects_dao
 from iims_server.dao.scope import internal_scope
@@ -407,6 +407,20 @@ def _run_one(
             # `schedule_last_run_at` 因此没落库 ⇒ 后续 tick 在既有的 10 分钟窗口内还会重试
             # 该项目，窗口一关就等到明天——重试次数有界，不会死循环，也不会刷状态。
             _logger.exception("定时采集：写回采集状态失败（%s）", project_id)
+        # Flink CDC 定时车道（车道 a）：只写裸指标（flink_metrics / zk_metrics / metric_timeseries），
+        # 不调 verdict()、不写 flink_check、不发通知。非阻塞抢锁、抢不到跳过且不写 last-run
+        # （没有 Flink 专属 last-run 字段，此处"不写"指不阻塞主机采集的 last-run 写入）。
+        # 边界由 tests/test_flink_lane_split.py 钉住。
+        try:
+            flink_collect.dispatch(
+                scope, conn, project_id,
+                run_id=None,  # 定时车道：不判级
+                master_key=master_key,
+                now=now,
+                blocking=False,  # 非阻塞：抢不到跳过
+            )
+        except Exception:  # noqa: BLE001 —— Flink 采集失败不影响主机采集结果
+            _logger.exception("定时采集：Flink 链路采集失败（%s，已忽略）", project_id)
         return ScheduleRun(project_id, ok, failed, error)
     finally:
         host_collect.COLLECTION_LOCK.release()

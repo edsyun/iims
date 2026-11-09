@@ -10,6 +10,9 @@
 - 数据库（scope='db_instance'）：`DbCheck.prometheus_metrics` 里**可解析为 float** 的键。
   慢 SQL 是累计快照/窗口口径（MySQL 累计、Doris 近 7 天），**不拆进时序**——
   趋势口径见 `docs/designs/v1.1-api-spec.md`，避免把两种不同口径的数字混进同一条曲线。
+- Flink 链路（scope='flink_link'，2026-11-08 Flink 巡检设计 §8 / 实施计划 §0 第 2 条）：
+  `FlinkRaw.numeric` 白名单里的裸值，**指标名不加前缀**（scope 已经表达了归属）；
+  `tm_id_set_hash` 这类哈希/时间戳键不进（没有趋势意义）。
 """
 
 from __future__ import annotations
@@ -31,6 +34,16 @@ logger = logging.getLogger(__name__)
 #: 主机摘里值得进时序的指标白名单（数值型；`over_80_partitions` 等文本型不进）。
 #: 口径与 `host_thresholds` 对齐：CPU/内存/磁盘/inode 四个百分比指标。
 _HOST_METRICS: tuple[str, ...] = ("cpu_usage", "memory_usage", "disk_usage", "inode_usage")
+
+#: Flink 裸指标里值得画曲线的白名单（计划 §0 第 2 条：指标名保持裸名）。
+#: 排除 `tm_id_set_hash`（哈希）/ `collected_ts`（时间戳）/ 各布尔事件键——没有趋势意义。
+_FLINK_METRICS: tuple[str, ...] = (
+    "lag_seconds", "binlog_days_left", "backpressure_ms_per_sec",
+    "gc_time_ms_per_sec", "shared_storage_used_pct", "restarts_total",
+    "checkpoint_failed_recent", "checkpoint_duration_ratio",
+    "num_records_in_errors", "snapshot_progress",
+    "source_in_per_sec", "sink_out_per_sec", "job_running",
+)
 
 
 def _float_or_none(value: object) -> float | None:
@@ -82,12 +95,42 @@ def _db_records(db_report: DbInspectionReport | None) -> list[dict]:
     return records
 
 
+def _flink_records(flink_results: list | None) -> list[dict]:
+    """Flink 轮次结果 → 时序记录（``(链路 id, 裸指标白名单)``；车道 a：只记数据）。
+
+    ``flink_results`` 是 executor 传的 ``(link_name, check, raw)`` 列表；
+    ``raw`` 缺席（定时车道不会走到这里，采集失败的链路也没有 raw）自然跳过。
+    """
+    records: list[dict] = []
+    for _link_name, _check, raw in flink_results or []:
+        numeric = getattr(raw, "numeric", None) or {}
+        scope_id = getattr(raw, "link_id", "") or ""
+        if not scope_id:
+            continue
+        for metric in _FLINK_METRICS:
+            value = numeric.get(metric)
+            if isinstance(value, bool):
+                continue
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                continue
+            records.append({
+                "scope": "flink_link",
+                "scope_id": scope_id,
+                "metric_name": metric,
+                "metric_value": value,
+            })
+    return records
+
+
 def collect_and_store_timeseries(
     conn: sqlite3.Connection,
     slug: str,
     *,
     hosts: dict | None,
     db_report: DbInspectionReport | None,
+    flink_results: list | None = None,
     collected_at: datetime | None = None,
 ) -> int:
     """把本轮巡检的指标写入 `metric_timeseries`，返回写入行数。
@@ -95,7 +138,7 @@ def collect_and_store_timeseries(
     **绝不抛异常**：任何失败只记日志（调用点不再包一层 try/except 也安全）。
     """
     try:
-        records = _host_records(hosts) + _db_records(db_report)
+        records = _host_records(hosts) + _db_records(db_report) + _flink_records(flink_results)
         if not records:
             return 0
         written = ts_dao.create_records(

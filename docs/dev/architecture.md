@@ -78,6 +78,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `routes_alerts.py` | 告警状态（B8）与趋势数据（B9）的 **JSON API**：读 `VIEW_REPORTS` / 写 `RUN_INSPECTION`；写路由全部 `check_csrf`（令牌 `X-CSRF-Token` 头优先）；错误格式锁定 `{"error": {code, message}}`（契约 `docs/designs/v1.1-api-spec.md`） |
 | `routes_db_tools.py` | `/projects/{project_id}/db-tools*`：数据库结构对比（页面 / 库下拉 JSON / 对比 = `VIEW_REPORTS`；保存与下载变更脚本 = `POST+CSRF+EDIT_PROJECT` / `VIEW_REPORTS`）。**只读**：没有任何修改被对比库的代码路径 |
 | `routes_agent.py` | `/api/agent/*`：主机上报通道的 HTTP 入口（3 条，见下）。鉴权是**逐台令牌**（`Authorization: Bearer`），**不认 cookie 会话**，是全仓唯一**不调 `check_csrf`** 的写路由 |
+| `routes_flink.py` | Flink CDC 链路管理（v1.1.4）：列表页 / 新建 / 编辑 / 删除 / 启停 / 凭据保存 + JSON API。三段路由（页面 / 写操作 / API）合在一文件（规模较小）。全部写路由 `check_csrf`；凭据**绝不回显**（只显"已设置/未设置"二态） |
 
 模板与本地 CSS 同目录（`web/templates/`、`web/static/`）。
 
@@ -100,7 +101,8 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 `alert_records`（告警记录 + 抑制判定 `is_suppressed`，抑制窗口 1h/6h/12h/24h、默认 12h）/
 `alert_rules`（告警规则：`DEFAULT_THRESHOLDS` 磁盘 70/90、内存 80/90、CPU 70/85、连接数 60/80，
 项目级自定义走 `set_rules` 批量接口单事务写入）/
-`audit` / `host_agent`（`host_agent`：上报令牌哈希 + 单槽待采请求 + 心跳/上报时刻；**唯一一个
+`audit` / `flink_links`（Flink CDC 链路配置 + `flink_check` 巡检结论 + `flink_metrics` / `zk_metrics` 定时车道裸指标；车道 a 边界由 `tests/test_flink_lane_split.py` 钉住）/
+`host_agent`（`host_agent`：上报令牌哈希 + 单槽待采请求 + 心跳/上报时刻；**唯一一个
 没有 `scope` 参数的函数是 `find_by_token_hash`**——鉴权时还没有项目身份，它按令牌哈希全局查一行）/
 `host_monitor`（`host_assets` / `host_metrics` / `host_credential` /
 `host_credential_override`）/ `inspection_runs` / `instances` / `item_results` /
@@ -129,6 +131,12 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `agent_scripts/` | **主机侧**脚本，随包分发：`iims-agent.sh`（每分钟心跳 → 采集 → 回传，**令牌不进 argv / 不 export**）、`install.sh`（安装器模板，占位符由 `render_install_script` 替换）。新增子包必须同步 `pyproject.toml` 的 `packages` + `package-data` |
 | `host_csv.py` | 主机清单 CSV 的解析与**逐行**校验（纯函数；落库交给 `host_monitor.import_assets` 的单事务） |
 | `collector/ssh_collector.py` | paramiko SSH 采集 16 个 OS 指标；`COLLECTION_COMMANDS` 是**指标清单的唯一权威**，`parse_metric_output` 是**输出解析的唯一权威**（SSH 与主机上报**两条通道共用**——函数住在这个叫 *ssh* 的模块里，但它**不是** SSH 专属；谁都不许另写一份 float / 空输出判定） |
+| `collector/flink_collector.py` | Flink CDC 链路**纯 HTTP 采集**（`check_link(link, creds, _client=None, _sql=None) → FlinkRaw`）：REST 六端点 + binlog 四连查 + ZK srvr；不碰 DB、不碰日志凭据。测试注入假 `_client` / `_sql`（AGENTS.md §2 第 2 条） |
+| `collector/flink_client.py` | Flink REST API 客户端（`FlinkClient`）：`/overview`、`/jobs/{id}/checkpoints`、`/jobs/{id}/exceptions`、vertices metrics 等端点的 HTTP 调用封装 |
+| `collector/zk_collector.py` | ZooKeeper 探测（`check_quorum(endpoints) → ZkQuorumResult`）：`srvr` / `mntr` 命令解析，3 台 ZK 清单级巡检 |
+| `flink_collect.py` | Flink 链路采集**编排层**（车道 a 的唯一落库口）：凭据装载 → 共享存储探针 → 跨轮派生 → 采集 → 判定 → 落库。`FLINK_COLLECT_LOCK` 与主机采集锁**刻意不共用**；`run_id=None` = 定时车道（只写裸指标），`run_id` 给了 = 巡检轮次（判级 + 写 `flink_check`）。**不许**引用 `internal_scope()`（scope 由 executor / scheduler 传入） |
+| `flink_verdict.py` | Flink 链路**纯函数判定层**：IIMS 二值 verdict（`ok`/`fail`）+ 卡片三色（`ok`/`warning`/`critical`）+ 四类误报抑制 + 处置文案。零 I/O（可整组单测）。`numeric_metrics(raw)` 是定时车道的唯一出口（裸值副本，不含任何结论字段） |
+| `dao/flink_links.py` | Flink 链路 CRUD + `flink_check` 读写 + `flink_metrics` / `zk_metrics` 裸指标落库。所有按项目函数 `scope` 首位无默认（守卫 `tests/test_server_memberships.py` 自动扫描）。密文走 `secretstore`，AAD 绑 `link_id` |
 | `reporter/html_report.py` | 主机巡检报告（自包含 HTML，无外部资源） |
 | `reporter/xlsx_weekly.py` | 周报 xlsx **纯渲染**（吃装配结果吐 bytes，不碰 DB；模板缺失抛 `WeeklyReportUnavailable`） |
 | `db_tools/` | 数据库结构对比（**只读，不执行任何变更**）：`snapshot.py` 是唯一碰网络/驱动的模块（复用 `core.db_checkers`，`_connect` 注入）、`diff.py`/`sqlgen.py` 是纯函数（不碰网络/文件/SQLite）、`artifacts.py` 是唯一碰文件系统的模块（落 `reports/<slug>/`，路径按调用时取）、`models.py` 是快照/差异数据类（不对应任何表）。**零新表、零迁移** |

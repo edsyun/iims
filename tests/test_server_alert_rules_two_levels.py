@@ -70,8 +70,8 @@ class TestMigration19:
         assert row["threshold"] == 85.0
         assert row["level"] == "critical"
 
-        # 升级到最新版本（v21，包含 schedule_frequency 和 notified_at 迁移）
-        assert db.migrate(conn) == 21
+        # 升级到最新版本（随 MIGRATIONS 追加自动前进，不硬编码版本号）
+        assert db.migrate(conn) == db.SCHEMA_VERSION
 
         # 验证旧数据保留
         row = conn.execute(
@@ -97,8 +97,8 @@ class TestMigration19:
         )
         conn.commit()
 
-        # 升级到最新版本（v21，包含 schedule_frequency 和 notified_at 迁移）
-        assert db.migrate(conn) == 21
+        # 升级到最新版本（随 MIGRATIONS 追加自动前进，不硬编码版本号）
+        assert db.migrate(conn) == db.SCHEMA_VERSION
 
         # 现在可以写入 warning 档
         conn.execute(

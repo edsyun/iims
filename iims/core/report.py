@@ -1050,6 +1050,119 @@ def _db_card(check) -> str:
     )
 
 
+# ---------------------------------------------------------------------------
+# 数据同步巡检（Flink CDC 链路）分区：2026-11-08 设计 §7。
+# 刻意复用 `.db-card` 骨架与配色（不新增 flex/grid，保持 Qt 富文本预览兼容）；
+# 指标网格直接走 `_db_card_rows` 的自动铺排（短指标两两并排、长值独占整行）——
+# 卡片上的指标清单是**动态**的（本轮命中几项画几项），新增检查项不会从报告里静默消失。
+# ---------------------------------------------------------------------------
+
+#: 链路卡片的结论文案。红色预警（severity=critical 且 verdict=ok）显示「需关注」
+#: 而非「异常」——可用但在恶化，与 `fail` 徽标必须可区分（设计 §6.1）。
+_FLINK_CONCLUSIONS = {
+    "fail": "异常",
+    "critical": "需关注",
+    "warning": "预警",
+    "ok": "正常",
+}
+
+
+def _flink_row_class(link: dict) -> str:
+    """链路卡片的三色 class（复用 `.db-card` 的 db-ok / db-warn / db-fail）。"""
+    if link.get("verdict") == "fail":
+        return "fail"
+    if link.get("severity") in ("critical", "warning"):
+        return "warn"
+    return "ok"
+
+
+def _flink_card(link: dict) -> str:
+    """一条链路的卡片：卡头（名称 / 采集耗时 / 结论徽标）+ 指标网格 + 说明与处置。"""
+    cls = _flink_row_class(link)
+    if link.get("verdict") == "fail":
+        conclusion = _FLINK_CONCLUSIONS["fail"]
+    else:
+        conclusion = _FLINK_CONCLUSIONS.get(str(link.get("severity") or "ok"), "正常")
+    n_items = len(link.get("metrics") or {})  # 本轮实际命中的检查项数（动态，不写死）
+    elapsed = link.get("elapsed_ms")
+    elapsed_text = (
+        f"{elapsed / 1000:.1f} s"
+        if isinstance(elapsed, (int, float)) and elapsed > 0
+        else "-"
+    )
+    grid = "".join(_db_card_rows(link.get("metrics")))
+
+    notes: list[str] = []
+    for text in link.get("fail_reasons") or []:
+        notes.append(f"【异常】{text}")
+    for text in link.get("alerts") or []:
+        notes.append(f"【需关注】{text}")
+    for text in link.get("warnings") or []:
+        notes.append(f"【预警】{text}")
+    for text in link.get("messages") or []:
+        if text not in notes:
+            notes.append(text)
+    notes_html = (
+        f'<ul class="db-notes">{"".join(f"<li>{escape(n)}</li>" for n in notes)}</ul>'
+        if notes
+        else ""
+    )
+    # 红灯必须带**可执行**的处置建议（设计 §7）：fail 或需关注时 actions 必非空
+    actions = link.get("actions") or []
+    actions_html = (
+        '<ul class="db-notes">'
+        + "".join(f"<li><strong>处置：</strong>{escape(a)}</li>" for a in actions)
+        + "</ul>"
+        if actions
+        else ""
+    )
+    return (
+        f'<section class="db-card db-{cls}">'
+        '<div class="db-head">'
+        f'<span class="db-name">{escape(str(link.get("name") or ""))}</span>'
+        f'<span class="db-kind">数据同步链路</span>'
+        f'<span class="db-elapsed">{escape(elapsed_text)} · {n_items} 项检查</span>'
+        f'<span class="badge badge-{cls}">{escape(conclusion)}</span>'
+        "</div>"
+        f'<table class="db-metrics"><tbody>{grid}</tbody></table>'
+        f"{notes_html}"
+        f"{actions_html}"
+        "</section>"
+    )
+
+
+def _flink_section(flink_report: dict) -> str:
+    """「数据同步巡检」整个分区（<details> 包裹；有 fail 时自动展开）。"""
+    links = flink_report.get("links") or []
+    body: list[str] = []
+    note = str(flink_report.get("note") or "").strip()
+    if note:
+        body.append(f'<p class="section-empty">{escape(note)}</p>')
+    if links:
+        fail_n = sum(1 for link in links if link.get("verdict") == "fail")
+        attention_n = sum(
+            1 for link in links
+            if link.get("severity") == "critical" and link.get("verdict") != "fail"
+        )
+        warn_n = sum(
+            1 for link in links
+            if link.get("severity") == "warning" and link.get("verdict") != "fail"
+        )
+        body.append('<div class="db-cards">')
+        body.extend(_flink_card(link) for link in links)
+        body.append("</div>")
+        summary = (
+            f"数据同步巡检详情 共 {len(links)} 条链路"
+            + (f" · {fail_n} 条异常" if fail_n else "")
+            + (f" · {attention_n} 条需关注" if attention_n else "")
+            + (f" · {warn_n} 条预警" if warn_n else "")
+        )
+        icon = "🔴" if fail_n else ("🟡" if attention_n or warn_n else "✅")
+        return _wrap_details(f"{icon} {summary}", bool(fail_n or attention_n), "".join(body))
+    # 只有 note（链路采集编排层失败）也要出声，不许静默消失
+    return _wrap_details("🟡 数据同步巡检详情（本轮未采集到链路）", False, "".join(body))
+
+
 def _db_slow_sql_note(check) -> str:
     """慢 SQL 提示行（仅当有明细时）。从 `slow_queries` 现生成，不再读 warnings。
 
@@ -1515,6 +1628,8 @@ def render_html(
     slow_sql_trend: dict | None = None,
     trend_history: list | None = None,
     host_trends: dict | None = None,
+    *,
+    flink_report: dict | None = None,
 ) -> str:
     """把巡检结果渲染为自包含的中文 HTML（内联 CSS，可直接离线查看/发送）。
 
@@ -1529,6 +1644,10 @@ def render_html(
     core 用 ``report`` / ``db_report`` / ``hosts`` 现算（:func:`_trend_current`），
     **调用方只给历史**。``*_total`` 比的是清单规模，别拿 ``ok+fail+warn`` 顶替
     （warn 与 ok 重叠，会把 2 个实例算成 3 个）。
+
+    ``flink_report`` 是数据同步巡检分区（Flink CDC 链路卡片，2026-11-08 设计 §7）；
+    ``None`` / 空（没登记链路的项目）时**整个分区不出现**——输出与旧版逐字节一致
+    （keyword-only：桌面端既有的位置调用不受影响）。
     """
     esc = escape
     # 不再预先算 `total`：V2 撤掉了报头徽标、页脚「共 N 个目标」与元信息表「目标数」三处，
@@ -1857,6 +1976,17 @@ def render_html(
             _wrap_details(host_title, host_open, "".join(host_body_parts))
         )
 
+    # —— 数据同步巡检（可选分区：Flink CDC 链路卡片，2026-11-08 设计 §7）——
+    # 只统计本分区、不并入 HTTP 总览（口径与 DB 分区一致）；没链路时整个分区不出现。
+    # 空 dict / 空 links + 空 note 都视为「没登记链路的项目」，不渲染分区
+    # （DoD 第 2 条：没有登记链路的项目，报告与旧版逐字节一致）。
+    _flink_links = (flink_report or {}).get("links") or []
+    _flink_note = str((flink_report or {}).get("note") or "").strip()
+    if _flink_links or _flink_note:
+        parts.append('<hr class="section-divider">')
+        parts.append("<h2>数据同步巡检</h2>")
+        parts.append(_flink_section(flink_report))
+
     # —— 页脚 ——
     # 版本号**追加在末尾**：share.py 用两条子串正则从页脚抠「正常/异常/预警」与日期，
     # 插在中间会破坏它们的假设（见 docs/2026-09-14-v0.5-version-display-planning.md §6）。
@@ -1895,6 +2025,7 @@ def write_html_report(
     hosts: dict | None = None,
     trend_history: list | None = None,
     host_trends: dict | None = None,
+    flink_report: dict | None = None,
 ) -> Path:
     """把 HTML 报告写入 reports_dir（缺省 REPORTS_DIR）。
 
@@ -1927,6 +2058,7 @@ def write_html_report(
             hosts=hosts,
             trend_history=trend_history,
             host_trends=host_trends,
+            flink_report=flink_report,
         ),
         encoding="utf-8",
     )

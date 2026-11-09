@@ -301,6 +301,9 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "alert_rules", "alert_records",
         # v18：时序指标表（B1，趋势基线）
         "metric_timeseries",
+        # v22：Flink CDC 数据同步链路巡检（车道 a：check 只由轮次写、metrics 只装裸值；
+        # ZK 端点唯一权威是 flink_link.zk_endpoints，不单建 zk_node）
+        "flink_link", "flink_link_credential", "flink_check", "flink_metrics", "zk_metrics",
     }
     indexes = {
         row["name"]
@@ -324,6 +327,9 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "idx_alert_rules_scope", "idx_alert_records_scope_time", "idx_alert_records_scope_ip_metric",
         # v18：metric_timeseries 查询与清理索引 + alert_records 状态筛选索引
         "idx_metric_ts_query", "idx_metric_ts_cleanup", "idx_alert_records_status",
+        # v22：Flink 链路 / 轮次结论 / 裸指标 / ZK 裸指标的查询索引
+        "idx_flink_link_scope", "idx_flink_check_query", "idx_flink_metrics_query",
+        "idx_zk_metrics_query",
     }
     # 列集合比表集合更容易被漏掉：`ALTER TABLE … ADD COLUMN` 加列不改表集合，
     # 只钉表集合的话"v5 没加 enabled"会静默通过。
