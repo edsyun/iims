@@ -18,8 +18,10 @@
   `dataDir` 确认且未配 `dataLogDir`（事务日志同盘）；flink-conf 与 §5.0 的 REST 推断一致，
   补 `high-availability.jobmanager.port: 6123` 与 `parallelism.default: 2`；
   `tolerable-failed-checkpoints` / 外部化保留确未配置（#14 / #25 判据成立）；
-  同日补**全链路 15 台主机清单**（ZK 3 + MySQL 4 + Flink 2 + Doris FE 3 + BE 3，全 Ubuntu 24.04，
-  **dfr-zk1 与 MySQL 混部**）与**目标端 Doris 坐实**（3 FE + 3 BE）——见 §5.0、§12.2、§12.3
+  同日补**全环境 29 台主机资产表**（链路相关 15 台：ZK 3 + MySQL 4 + Flink 2 + Doris FE 3 + BE 3；
+  周边 14 台：nginx / K8s / nacos / RocketMQ / Redis / 构建 / 文件服务；全 Ubuntu 24.04，
+  **dfr-zk1 四合一混部 ZK + MySQL + 镜像仓库 + 备份服务**，系统盘/数据盘分盘、多 vSphere 集群），
+  **目标端 Doris 坐实**（3 FE + 3 BE）——见 §5.0、§12.2、§12.3
 - 适用范围：MySQL → Doris / StarRocks / MySQL，**Standalone Session Cluster**
   （2026-11-08 现场确认，原稿写的 Kubernetes / YARN 不成立）
 - 集群版本（2026-11-08 现场确认）：
@@ -82,8 +84,9 @@ Flink CDC 承载的是**数据链路**，不是业务接口。它的失效形态
 - 不做实时大屏与秒级告警（巡检粒度 1–5 分钟，不做流式监控替代品）；
 - 不做数据修复工具（只判定、不代改数据，处置动作一律人工执行）；
 - **不做 ZooKeeper 的深度调优与主机层巡检**：ZK 主机的磁盘 / CPU / 进程 / 端口走现有
-  `host_assets` 主机巡检（**全链路 15 台主机都登记进去**，清单见 §5.0——ZK 3 + MySQL 4 +
-  Flink 2 + Doris FE 3 + BE 3；注意 dfr-zk1 与 MySQL 混部），本方案只判 §4.3 的 quorum 与协议层指标；
+  `host_assets` 主机巡检（**链路相关 15 台必须登记**，清单见 §5.0——ZK 3 + MySQL 4 +
+  Flink 2 + Doris FE 3 + BE 3；注意 **dfr-zk1 四合一混部**：ZK + MySQL + 镜像仓库 + 备份服务），
+  本方案只判 §4.3 的 quorum 与协议层指标；周边 14 台（nginx / K8s / 中间件）建议随整体巡检覆盖，不强制；
 - 不覆盖 Kafka / Paimon / Hudi 等中间环节的深度巡检（只在链路拓扑里作为一跳展示）。
 
 ## 3. 核心判断：四类失效模式
@@ -180,7 +183,7 @@ leader JM ⇒ 所有作业停摆且无法恢复，而 Flink 侧的现象只是�
 | Z3 | 延迟与积压 | `mntr` → `zk_avg_latency` / `zk_max_latency` / `zk_outstanding_requests` | avg > 100 ms 或 max > 1 000 ms → 黄；`outstanding_requests` 持续 > 10 → 红 |
 | Z4 | 连接 / watch / 临时节点 | `zk_num_alive_connections`、`zk_watch_count`、`zk_ephemerals_count` | 与基线比突增或突降 → 黄。**`ephemerals_count` 变化直接反映 Flink JM 掉线重连**，是 HA 抖动的先行指标 |
 | Z5 | znode 数量与数据量 | `zk_znode_count`、`zk_approximate_data_size` | 日增长 > 20% → 黄（HA 元数据堆积，通常是作业反复重启留下的垃圾 znode） |
-| Z6 | 快照 / 事务日志 / 磁盘 | `dataDir` 所在盘水位，`version-2` 目录大小，`autopurge.purgeInterval` 取值（2026-11-09 生产 zoo.cfg：**已开 =1h**、snapRetainCount=3，`dataDir=/home/cdf-sa/zookeeper/data`，**未配 dataLogDir → 事务日志与快照同盘**，只看这一块） | 盘 > 80% → 红；`purgeInterval=0`（默认不清理）→ 黄并提示开启——**现场已开，该黄档不触发；判据保留防配置漂移与其余集群**。**三台盘容量不一致（zk1 1000G / zk2、zk3 300G，2026-11-09 确认），水位一律按百分比判，禁止比绝对值**。磁盘涨满会让 ZK 掉出 quorum，连锁打死 Flink HA |
+| Z6 | 快照 / 事务日志 / 磁盘 | `dataDir` 所在盘水位，`version-2` 目录大小，`autopurge.purgeInterval` 取值（2026-11-09 生产 zoo.cfg：**已开 =1h**、snapRetainCount=3，`dataDir=/home/cdf-sa/zookeeper/data`，**未配 dataLogDir → 事务日志与快照同盘**，只看这一块）。**盘归属待确认**：资产表是系统盘 100G + 数据盘分盘口径，`/home` 挂在哪块盘决定 Z6 看哪块（zk1 数据盘 1000G 给了镜像仓库与备份，ZK 若在系统盘 100G 上则空间紧得多） | 盘 > 80% → 红；`purgeInterval=0`（默认不清理）→ 黄并提示开启——**现场已开，该黄档不触发；判据保留防配置漂移与其余集群**。**各台盘容量不一（zk1 1000G 数据盘 / zk2、zk3 300G），水位一律按百分比判，禁止比绝对值**。磁盘涨满会让 ZK 掉出 quorum，连锁打死 Flink HA |
 | Z7 | ZK JVM（**精确堆不可采，按近似组合判**） | §5.5 三条路径（AdminServer / 4lw / Prometheus provider）暴露的都是 ServerMetrics（`zookeeper_*`），**不含 JVM 堆与 GC**——精确堆只在 JMX（默认仅本地），不默认开（评审改）。近似组合：① ZK 进程 RSS 趋势（走既有主机巡检，ZK 主机已要求登记 `host_assets`）；② heap dump 目录新文件（现场配了 `HeapDumpOnOutOfMemoryError`）；③ `mntr` 的 `zk_open_file_descriptor_count` 突增 | heap dump 目录新增文件 → **红**（现场配了 `-XX:OnOutOfMemoryError=kill -9 %p`，**OOM 即进程被杀、该节点立刻掉出 quorum**）；RSS 逼近 `-Xmx1000m` 上限或 fd 数突增 → 黄 |
 | Z8 | 版本一致性 | `mntr` 的 `zk_version` vs `lib/zookeeper-*.jar` 版本 | 不一致 → 黄（§5.0 的 `target/classes` 疑点：跑的代码可能不是 lib 里的 3.9.6） |
 
@@ -202,7 +205,7 @@ leader JM ⇒ 所有作业停摆且无法恢复，而 Flink 侧的现象只是�
 | 项 | 现场值 | 对本方案的影响 |
 | --- | --- | --- |
 | 集群拓扑 | **dfr-flink1 = `10.178.8.132`、dfr-flink2 = `10.178.8.133`**，两台**各跑 1 个 JM + 1 个 TM**（`/jobmanager/environment` 的日志文件名、`/taskmanagers` 的 TM 地址）；ZK 三台 = `10.178.8.125/126/127:2181`（`high-availability.zookeeper.quorum`） | `rest_url` 填两台、`zk_endpoints` 填三台 IP。**hostname ↔ IP 映射已确认（2026-11-09）**：dfr-zk1/2/3 = `.125/.126/.127`，报告节点名可直接用 |
-| **全链路主机清单**（2026-11-09 用户提供，15 台） | ZK：dfr-zk1 `.125`（8C16G **1000G**，**混部 ZooKeeper + MySQL**）、dfr-zk2 `.126` / dfr-zk3 `.127`（8C16G 300G）；源端 MySQL：dfr-db1/2/3 `.128/.129/.130`（32C64G 1000G）、dfr-db4 `.131`（8C16G 1000G，仅 mysql-client，用途待确认——疑似跳板/备份机）；Flink：dfr-flink1/2 `.132/.133`（8C16G **300G**，Flink + Flink CDC）；目标端 Doris：dfr-doris1/2/3 `.134/.135/.136`（8C16G 300G，FE）、dfr-doris4/5/6 `.137/.138/.139`（8C32G 500G，BE），全部 Ubuntu 24.04 | ① **dfr-zk1 与 MySQL 混部**：MySQL 的 IO/CPU 压力直接传导 ZK（quorum 延迟、磁盘争抢），Z3 延迟异常时先查同机 MySQL（§12.1 第 6 条）；它也是 zk1 独有 1000G 盘的原因。② **目标端是 Doris 坐实**（3 FE + 3 BE，§12.3 第 4 项）——FE 走既有数据库巡检、BE 资源指标（数据盘余量/内存）是 Doris 巡检既有项，Flink 侧不重复判。③ 15 台全部登记 `host_assets`（§2 / §8），盘容量三档（1000/500/300G）不一致，一切水位按百分比 |
+| **全链路主机清单**（2026-11-09 用户提供，链路相关 15 台，全环境 29 台） | **链路 15 台**：ZK——dfr-zk1 `.125`（8C16G，系统盘 100G + 数据盘 1000G，**四合一混部：ZooKeeper + MySQL + 私有镜像仓库 + 数据备份服务**）、dfr-zk2 `.126` / dfr-zk3 `.127`（8C16G，100G + 300G）；源端 MySQL——dfr-db1/2/3 `.128/.129/.130`（32C64G，100G + 900G，mysql 集群）、dfr-db4 `.131`（8C16G，100G + 1000G，**mysql-client，坐实 = 备份服务器**）；Flink——dfr-flink1/2 `.132/.133`（8C16G，100G + 200G）；Doris——FE dfr-doris1/2/3 `.134/.135/.136`（8C16G，100G + 200G）、BE dfr-doris4/5/6 `.137/.138/.139`（8C32G，100G + 900G）。**周边 14 台**（不在本方案范围）：nginx×2（keepalived）、k8s-master×2、k8s-worker×8（其中 3 台跑 nacos / RocketMQ / Redis）、构建服务器、openresty 文件服务。全部 Ubuntu 24.04，虚拟化层为多 vSphere 集群（详见用户资产表：ESXi 宿主与存储池逐台可查） | ① **dfr-zk1 四合一**：ZK 与 MySQL + 镜像仓库 + 备份服务抢 IO/CPU/磁盘——Z3 延迟与 Z6 盘水位异常时，第一怀疑对象是同机其它三个应用（§12.1 第 6 条、§9.3 决策树）；它独有 1000G 盘正因承载镜像仓库与备份。② **db4 = 备份服务器坐实**（原「用途待确认」关闭）。③ **分盘口径**：所有节点系统盘 100G 独立、数据盘另挂——IIMS `disk_usage` 只看根分区（= 系统盘），数据盘须靠 `over_80_partitions`（仅 `/dev/` 本地盘）或 §4.2 #23 类 SSH 专项；**ZK `dataDir` 在系统盘还是数据盘待确认**（决定 Z6 水位看哪块）。④ **虚拟化层隔离良好但 IIMS 看不见 ESXi**：三台 ZK 分属三个 vSphere 集群三台宿主、flink1/2 也分属两集群两宿主（反亲和到位）；但 **flink1 与一台 k8s-worker 同宿主**（`10.190.2.215`）——宿主层噪声邻居风险 IIMS 主机巡检无法覆盖，仅作运维上下文。⑤ 29 台建议全部登记 `host_assets`（链路 15 台是本方案前置，周边 14 台随整体巡检覆盖）；盘容量多档不一，一切水位按百分比 |
 | 部署模式 | **Standalone Session Cluster**（`StandaloneSessionClusterEntrypoint`） | 原稿的 K8s / YARN 假设作废；**没有 `OOMKilled` 这类容器状态**（#20 代替） |
 | **HA** | **已启用**：`high-availability: zookeeper`，`zookeeper.path.root: /flink-ha`，`high-availability.storageDir: file:///mnt/pos-update/flink-shared/ha-storage`，`high-availability.jobmanager.port: 6123`（2026-11-09 flink-conf.yaml 确认，此前 REST 推断与此一致） | §12.3 原第 6 项有答案了。**哪台是当前 leader 从 REST 看不出来**：两台的 `/overview` 返回同一份集群视图（standby 也能答），所以采集不依赖知道 leader 是谁 |
 | **共享存储** | HA 元数据、checkpoint、savepoint **同在一个挂载点**：`file:///mnt/pos-update/flink-shared/{ha-storage,checkpoints,savepoints}` | `file://` 跨两台能 HA，前提是这个路径在两台上是**同一个网络文件系统**（目录名 `flink-shared` 像是 NFS，**待确认**）。它是整个集群新的单点，见 #23 与 §12.1 第 9 条 |
@@ -564,7 +567,7 @@ ZK 3.9.6 的指标有三个入口，**优先级从高到低**，前一条取不�
 | 层 | 落点 | 说明 |
 | --- | --- | --- |
 | 配置 | 新表 `flink_link`（`project_id` / `name` / **`rest_url`（多地址，逗号分隔）** / `cluster` / **`job_name`** / **`zk_endpoints`（可选，`host:port` 列表）** / `source_kind` / `target_kind` / `consistency_tables` / `schema_change_behavior` / `enabled`）+ 可选代理凭据走 `secretstore` | 与 `host_assets` 同款「表为唯一权威」，不写项目 JSON。**`job_name` 是承重的**：session cluster 上多作业共存，靠它从 `/jobs/overview` 里挑出本链路（§5.1）。现场 `rest_url` = `http://10.178.8.132:8081,http://10.178.8.133:8081`（两台都跑 JM，REST 看到的是同一份集群视图；每轮**两个都探测**，单个不通即 #21 红），`zk_endpoints` = `10.178.8.125:2181,10.178.8.126:2181,10.178.8.127:2181`。**不解析集群上的 YAML / SQL / conf 文件**（会随发布漂移）：`schema_change_behavior`、抽样表清单等在 Web 页面录入，录入即权威 |
-| 采集 | `iims_server/collector/flink_collector.py` + `zk_collector.py` | 纯 HTTP / socket；`check_link(link, _client=None)`、`check_quorum(endpoints, _client=None)` 注入假客户端，测试不连真集群。**全链路 15 台主机全部登记进 `host_assets`**（§5.0 清单；主机层故障会带走整个集群，只巡检 REST 会漏——尤其 dfr-zk1 与 MySQL 混部） |
+| 采集 | `iims_server/collector/flink_collector.py` + `zk_collector.py` | 纯 HTTP / socket；`check_link(link, _client=None)`、`check_quorum(endpoints, _client=None)` 注入假客户端，测试不连真集群。**链路 15 台主机必须登记进 `host_assets`**（§5.0 清单；主机层故障会带走整个集群，只巡检 REST 会漏——尤其 dfr-zk1 四合一混部）；周边 14 台随整体覆盖 |
 | 调度 | **两条车道（§6.0，评审改）**：定时采集（scheduler，1 min 轻量：状态/延迟/checkpoint/ZK quorum → 只写 `flink_metrics`/`zk_metrics` 与时序，**不判级不通知**）；巡检轮次（executor）跑全量检查（§4.2 + §4.3，含一致性）→ 卡片与三色判定 | 复用 `COLLECTION_LOCK`，**单 worker**；同一 Flink 集群与同一 ZK 集群**每轮各采一次**，结论分发给引用它们的链路（§5.4 / §5.5）；方案 b（定时车道加检测点）若被 §12.3 第 10 项采纳，再补轻量检测点与双发抑制 |
 | 存储 | `flink_metrics`（链路明细）+ `zk_metrics`（quorum 明细，按 `zk_endpoints` 去重存一份）+ `metric_timeseries`（趋势，前缀 `flink_` / `zk_`） | 保留期沿用分级策略；ZK 的 `ephemerals_count` / `znode_count` 必须进时序，它们是 HA 抖动的先行指标（§4.3 Z4/Z5） |
 | 页面 | `routes_monitoring_flink.py`（页面 / 写操作 / API 三分，遵守 [split-routes-monitoring](../dev/split-routes-monitoring.md)） | 链路列表 + 单链路指标 + 历史趋势 |
@@ -609,8 +612,9 @@ REST 打不开 / 作业全不见
 ├─ **先查 ZK quorum**（3 台逐台 `srvr`，看 leader 数与可连通数）
 │  ├─ leader ≠ 1 或只连得上 ≤1 台 → 根因在 ZK：Flink 选不出 leader JM，作业全停
 │  │     → 先修 ZK（进程 / 磁盘 / 网络），**别急着重启 Flink**；ZK 恢复后 JM 会自动选主
-│  │     → 若异常的是 dfr-zk1（.125）：它与 MySQL 混部（§5.0 主机清单）——先看同机 MySQL
-│  │       的 IO/CPU/磁盘（主机巡检证据），ZK 延迟/盘涨多半是被拖累的
+│  │     → 若异常的是 dfr-zk1（.125）：它四合一混部 ZK + MySQL + 镜像仓库 + 备份服务
+│  │       （§5.0 主机清单）——先看同机三个应用的 IO/CPU/磁盘（主机巡检证据：
+│  │       MySQL 写入 / 镜像仓库推送 / 备份任务高峰都会拖累 ZK）
 │  │     → 若 ZK 数据目录被清过或 myid 变了，HA 元数据丢失，作业需手工重新提交
 │  └─ quorum 正常 → 往下看 Flink 侧
 └─ Flink 侧：
@@ -735,9 +739,12 @@ REST 打不开 / 作业全不见
      漂移；磁盘水位仍是每日必看（事务日志与快照同盘，见 §4.3 Z6）；
    - ZK `-Xmx1000m` 且 `OnOutOfMemoryError=kill -9 %p` ⇒ **堆一满进程直接被杀**，
      znode 数量失控（Z5）与堆 OOM（Z7）是同一条因果链的两端；
-   - **dfr-zk1（.125）与 MySQL 混部**（2026-11-09 主机清单）：同机 MySQL 的 IO/CPU/磁盘压力
-     会直接拖累 ZK——quorum 延迟（Z3）异常、dataDir 盘（1000G，zk1 独有）异常时，
-     **第一怀疑对象是同机 MySQL 而不是 ZK 自身**；§9.3 决策树已加对应分支。
+   - **dfr-zk1（.125）四合一混部**（2026-11-09 资产表：ZooKeeper + MySQL + 私有镜像仓库 +
+     数据备份服务）：同机三个应用的 IO/CPU/磁盘压力都会直接拖累 ZK——quorum 延迟（Z3）异常、
+     盘水位（Z6）异常时，**第一怀疑对象是同机 MySQL / 镜像仓库推送 / 备份任务，而不是 ZK 自身**；
+     它独有 1000G 数据盘正是为承载镜像仓库与备份。§9.3 决策树已加对应分支。
+     虚拟化层隔离到位（三台 ZK 分属三个 vSphere 集群三台宿主），但**宿主内的应用混部
+     IIMS 与 vSphere 都不会自动兜底**，Z3/Z6 是仅有的观察窗。
 7. **RocksDB 本地工作目录在 `/tmp`**（§5.0）：未配 `io.tmp.dirs` / `state.backend.rocksdb.localdir`，
    RocksDB 的 SST 工作文件与 Web 上传的 jar 都落在根分区的 `/tmp`。两个后果：
    根分区被 state 撑满时现有主机巡检的 `disk_usage` 会先报（这条已覆盖）；
@@ -803,7 +810,7 @@ REST 打不开 / 作业全不见
 | CDC 版本 | 3.6.0 / 3.7.0 两个包，用哪个待确认 | **3.7.0**（2026-11-09 用户确认：生产环境取高版本） | 文档头、§4.2 #7、§6.1、§12.3 第 2 项 |
 | zoo.cfg | 未提（按默认值推断） | **已拿到生产配置**：`autopurge.purgeInterval=1`（已开清理）、`dataDir=/home/cdf-sa/zookeeper/data`（未配 `dataLogDir`，事务日志同盘）、未配 4lw 白名单（默认只 `srvr` 坐实）、未配 `metricsProvider.className`（Prometheus 路径排除）、未配 `admin.enableServer`（默认开）、`server.1/2/3` = `.125/.126/.127` | §4.3 Z6、§5.0、§5.5、§12.1 第 6 条、§12.3 第 8 项 |
 | flink-conf.yaml | 按 REST `/jobmanager/config` 推断 | **已拿到生产配置，与推断一致**（HA / RocksDB 增量 / checkpoint 5min/10min / fixed-delay 3 次 / 堆 dump 路径）；新增 `high-availability.jobmanager.port: 6123`、`parallelism.default: 2`、`rest.address: 0.0.0.0`；`tolerable-failed-checkpoints` 与外部化保留确未配置（#14 一次失败即红、#25 判黄成立） | §5.0、§4.2 #14/#25、§6.2 |
-| 全链路主机 | 未提 | **15 台清单确认（2026-11-09）**：ZK 3（**zk1 与 MySQL 混部**）+ MySQL 4（db4 仅 mysql-client）+ Flink 2 + Doris FE 3 + BE 3，全 Ubuntu 24.04；盘容量三档（1000/500/300G） | §2、§5.0、§8、§9.3、§12.1 第 6 条 |
+| 全链路主机 | 未提 | **29 台全环境资产表确认（2026-11-09）**：链路 15 台——ZK 3（**zk1 四合一：ZK + MySQL + 私有镜像仓库 + 数据备份服务**）+ MySQL 4（**db4 = 备份服务器坐实**）+ Flink 2 + Doris FE 3 + BE 3；周边 14 台（nginx×2 keepalived、k8s-master×2、worker×8 含 nacos/RocketMQ/Redis×3、构建×1、文件服务×1）。系统盘 100G 独立 + 数据盘 200–1000G 分盘；多 vSphere 集群（三台 ZK 分属三集群三宿主，flink1/2 两集群两宿主；flink1 与一台 k8s-worker 同宿主 `10.190.2.215`） | §2、§5.0、§8、§9.3、§12.1 第 6 条、§12.3 第 8 项 |
 | 目标端 | 「是否统一 Doris」待确认 | **Doris 坐实**（3 FE `.134-.136` + 3 BE `.137-.139`，主机清单）——剩余仅 CRC32/CONCAT_WS 可用性验证（P0 空跑）与 FE/BE 是否已入 IIMS 数据库巡检 | §12.3 第 4 项 |
 
 ### 12.3 待确认（实现前需评审拍板）
@@ -863,9 +870,12 @@ REST 打不开 / 作业全不见
    `4lw.commands.whitelist` 未配（默认只 `srvr` **坐实**）、未配 `metricsProvider.className`
    （**Prometheus 路径排除**）、`autopurge.purgeInterval=1`（已开）、`dataDir` 确认且无独立
    `dataLogDir`（事务日志同盘）、`admin.enableServer` 未配（默认开）、`server.1/2/3` 地址确认。
-   **剩余仅需 P0 实测两件事**：① `curl http://<zk>:8080/commands/srvr` 可达性（默认开但防火墙
+   **剩余 P0 实测三件事**：① `curl http://<zk>:8080/commands/srvr` 可达性（默认开但防火墙
    未知）；② `/commands/mntr` 是否也受 4lw 白名单限制（我没核实，实测即知——受限的话 Z3–Z5
-   只能走 4lw 白名单变更流程，P0 就只有 Z1/Z2 + AdminServer 的 `srvr`）。
+   只能走 4lw 白名单变更流程，P0 就只有 Z1/Z2 + AdminServer 的 `srvr`）；
+   ③ **`df /home/cdf-sa/zookeeper/data` 看盘归属**（资产表是系统盘 100G + 数据盘分盘口径，
+   dataDir 在系统盘还是数据盘决定 Z6 水位看哪块；zk1 的 1000G 数据盘已给镜像仓库与备份，
+   若 ZK 落在系统盘 100G 上空间余量差得多）。
 9. **重启策略与 checkpoint 容忍度是不是刻意选的**：`fixed-delay` 3 次（终身）+ `tolerable-failed-checkpoints = 0`
    + 不保留 checkpoint，三者叠加就是 §12.1 第 10 条那条静默死亡链。如果是有意为之（例如宁可停下也不要反复重放），
    巡检保持现口径即可；如果只是沿用了旧模板，建议走变更评估 §12.1 第 10 条的三项调整。
