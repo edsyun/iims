@@ -11,14 +11,22 @@
   同日**评审修订**：新增 §6.0「车道与检测点」（fail 通知在 1 分钟定时车道上原本不存在——
   `alert_engine` 只有 executor 一个调用点）、§6.2 阈值来源声明（展示定级 vs 主动告警两处、
   不许复刻）、Z7 精确堆不可采改近似组合（§4.3）、#10 补作业停止态余量公式、#19 `ErrorURL`
-  对 Stream Load 不成立改 sink 栈口径、slot 黄档改组合条件、§12.3 新增第 10/11 项待拍板
+  对 Stream Load 不成立改 sink 栈口径、slot 黄档改组合条件、§12.3 新增第 10/11 项待拍板；
+  **2026-11-09 拿到生产 `zoo.cfg` 与 `flink-conf.yaml`**：CDC 版本定为 **3.7.0**（生产取高版本）；
+  ZK `autopurge.purgeInterval=1`（**已开清理**，原「默认 0」风险在现场不成立）、4lw 白名单未配置
+  （**默认只 `srvr` 坐实**）、未配 `metricsProvider.className`（Prometheus 路径**排除**）、
+  `dataDir` 确认且未配 `dataLogDir`（事务日志同盘）；flink-conf 与 §5.0 的 REST 推断一致，
+  补 `high-availability.jobmanager.port: 6123` 与 `parallelism.default: 2`；
+  `tolerable-failed-checkpoints` / 外部化保留确未配置（#14 / #25 判据成立）；
+  同日补**全链路 15 台主机清单**（ZK 3 + MySQL 4 + Flink 2 + Doris FE 3 + BE 3，全 Ubuntu 24.04，
+  **dfr-zk1 与 MySQL 混部**）与**目标端 Doris 坐实**（3 FE + 3 BE）——见 §5.0、§12.2、§12.3
 - 适用范围：MySQL → Doris / StarRocks / MySQL，**Standalone Session Cluster**
   （2026-11-08 现场确认，原稿写的 Kubernetes / YARN 不成立）
 - 集群版本（2026-11-08 现场确认）：
   - **Flink 1.20.5**（`flink --version`，Commit ID `0980485`，Scala 2.12），**JDK 11**；
-  - **CDC 版本：主机上有 `flink-cdc-3.6.0-1.20-bin.tar.gz` 与 `flink-cdc-3.7.0-1.20-bin.tar.gz`
-    两个包，实际部署用哪一个待确认**（§12.3 第 2 项）。两者都 ≥ 3.4、都支持 Flink 1.20，
-    所以 §4.2 #7 的全量阶段指标可用，不需要 §6.1 的降级路径；3.7.0 要求的 JDK 11+ 与现场一致。
+  - **CDC 版本：3.7.0**（2026-11-09 用户确认：生产环境取高版本；主机上 3.6.0 / 3.7.0 两个
+    tar 包并存）。≥ 3.4、支持 Flink 1.20，§4.2 #7 的全量阶段指标可用，不需要 §6.1 的降级路径；
+    JDK 11+ 要求与现场一致。
 - **部署形态待定：CDC Pipeline（YAML + `flink-cdc.sh`）还是 Flink SQL 作业**——
   那两个 tar 是 pipeline 发行包，但 JM / TM 的 classpath 里**没有** `flink-cdc-dist-*.jar`
   （CDC 的 jar 随作业提交进 usrlib，从进程命令行看不出来），而 lib 里放着
@@ -74,7 +82,8 @@ Flink CDC 承载的是**数据链路**，不是业务接口。它的失效形态
 - 不做实时大屏与秒级告警（巡检粒度 1–5 分钟，不做流式监控替代品）；
 - 不做数据修复工具（只判定、不代改数据，处置动作一律人工执行）；
 - **不做 ZooKeeper 的深度调优与主机层巡检**：ZK 主机的磁盘 / CPU / 进程 / 端口走现有
-  `host_assets` 主机巡检（3 台 ZK 主机登记进去即可），本方案只判 §4.3 的 quorum 与协议层指标；
+  `host_assets` 主机巡检（**全链路 15 台主机都登记进去**，清单见 §5.0——ZK 3 + MySQL 4 +
+  Flink 2 + Doris FE 3 + BE 3；注意 dfr-zk1 与 MySQL 混部），本方案只判 §4.3 的 quorum 与协议层指标；
 - 不覆盖 Kafka / Paimon / Hudi 等中间环节的深度巡检（只在链路拓扑里作为一跳展示）。
 
 ## 3. 核心判断：四类失效模式
@@ -122,7 +131,7 @@ JM leader 反复切换（HA 抖动期间 REST 地址跟着漂）、TM slot 耗�
 | 4 | 上次失败根因 | `/jobs/{jid}/exceptions` | 有未清空异常 → 随状态判级，异常类名进 message | L0 |
 | 5 | 消费延迟 | source 算子指标 `currentFetchEventTimeLag` / `currentEmitEventTimeLag`（ms） | 黄 ≥ 60 000；**红 ≥ 600 000** | L1 |
 | 6 | 延迟变化率 | 同 #5 的近 15 min 序列 | 单调上升且斜率 > 30 s/min → 黄（**不等绝对阈值**） | L1 |
-| 7 | 全量阶段进度 | source 指标 `isSnapshotting` / `numSnapshotSplitsFinished` / `numSnapshotSplitsRemaining`（CDC 3.4+ 才有，**现场 3.6/3.7 满足**；pipeline MySQL source 的指标清单与此同款；按表分组 `namespace.schema.table`，REST 下名字带分组前缀，按后缀匹配后跨表求和） | 10 min 内 Finished 不增且 Remaining > 0 → **红**（卡死）；阶段中 lag 不参与判级 | L1 |
+| 7 | 全量阶段进度 | source 指标 `isSnapshotting` / `numSnapshotSplitsFinished` / `numSnapshotSplitsRemaining`（CDC 3.4+ 才有，**现场 3.7.0 满足**；pipeline MySQL source 的指标清单与此同款；按表分组 `namespace.schema.table`，REST 下名字带分组前缀，按后缀匹配后跨表求和） | 10 min 内 Finished 不增且 Remaining > 0 → **红**（卡死）；阶段中 lag 不参与判级 | L1 |
 | 8 | ~~Binlog 时效~~（已删） | 原定 Debezium `MilliSecondsBehindSource`：它是 Debezium JMX 指标，**不在 Flink CDC 官方指标清单里、REST 拿不到** | 时效统一以 #5 为准，不另设一项 | — |
 | 9 | 位点已丢（事后） | `/jobs/{jid}/exceptions` 根异常文案含 `no longer available on the server`（Debezium 原文，实现前按目标版本复核） | 命中 → **红（数据缺口，不可自愈）** | L1 |
 | 10 | 位点丢失风险（事前） | **作业 RUNNING 时**：余量 = 源库 binlog 保留窗口 − #5 消费延迟；**作业非 RUNNING 时**（评审补——这恰是最高危期，而此时 lag 拿不到、原公式输出空）：保守余量 = 保留窗口 −（now − 最近一次 completed checkpoint 时间）；保留窗口取 `binlog_expire_logs_seconds`（8.0+）/ `expire_logs_days`（5.7） | 余量 < 24h → 黄；< 6h → 红（作业一停就丢位点） | L1 |
@@ -171,7 +180,7 @@ leader JM ⇒ 所有作业停摆且无法恢复，而 Flink 侧的现象只是�
 | Z3 | 延迟与积压 | `mntr` → `zk_avg_latency` / `zk_max_latency` / `zk_outstanding_requests` | avg > 100 ms 或 max > 1 000 ms → 黄；`outstanding_requests` 持续 > 10 → 红 |
 | Z4 | 连接 / watch / 临时节点 | `zk_num_alive_connections`、`zk_watch_count`、`zk_ephemerals_count` | 与基线比突增或突降 → 黄。**`ephemerals_count` 变化直接反映 Flink JM 掉线重连**，是 HA 抖动的先行指标 |
 | Z5 | znode 数量与数据量 | `zk_znode_count`、`zk_approximate_data_size` | 日增长 > 20% → 黄（HA 元数据堆积，通常是作业反复重启留下的垃圾 znode） |
-| Z6 | 快照 / 事务日志 / 磁盘 | `dataDir`、`dataLogDir` 所在盘水位，`version-2` 目录大小，`autopurge.purgeInterval` 取值 | 盘 > 80% → 红；**`purgeInterval=0`（ZK 默认值，即不清理）→ 黄并提示开启**——磁盘涨满会让 ZK 掉出 quorum，连锁打死 Flink HA |
+| Z6 | 快照 / 事务日志 / 磁盘 | `dataDir` 所在盘水位，`version-2` 目录大小，`autopurge.purgeInterval` 取值（2026-11-09 生产 zoo.cfg：**已开 =1h**、snapRetainCount=3，`dataDir=/home/cdf-sa/zookeeper/data`，**未配 dataLogDir → 事务日志与快照同盘**，只看这一块） | 盘 > 80% → 红；`purgeInterval=0`（默认不清理）→ 黄并提示开启——**现场已开，该黄档不触发；判据保留防配置漂移与其余集群**。**三台盘容量不一致（zk1 1000G / zk2、zk3 300G，2026-11-09 确认），水位一律按百分比判，禁止比绝对值**。磁盘涨满会让 ZK 掉出 quorum，连锁打死 Flink HA |
 | Z7 | ZK JVM（**精确堆不可采，按近似组合判**） | §5.5 三条路径（AdminServer / 4lw / Prometheus provider）暴露的都是 ServerMetrics（`zookeeper_*`），**不含 JVM 堆与 GC**——精确堆只在 JMX（默认仅本地），不默认开（评审改）。近似组合：① ZK 进程 RSS 趋势（走既有主机巡检，ZK 主机已要求登记 `host_assets`）；② heap dump 目录新文件（现场配了 `HeapDumpOnOutOfMemoryError`）；③ `mntr` 的 `zk_open_file_descriptor_count` 突增 | heap dump 目录新增文件 → **红**（现场配了 `-XX:OnOutOfMemoryError=kill -9 %p`，**OOM 即进程被杀、该节点立刻掉出 quorum**）；RSS 逼近 `-Xmx1000m` 上限或 fd 数突增 → 黄 |
 | Z8 | 版本一致性 | `mntr` 的 `zk_version` vs `lib/zookeeper-*.jar` 版本 | 不一致 → 黄（§5.0 的 `target/classes` 疑点：跑的代码可能不是 lib 里的 3.9.6） |
 
@@ -192,9 +201,10 @@ leader JM ⇒ 所有作业停摆且无法恢复，而 Flink 侧的现象只是�
 
 | 项 | 现场值 | 对本方案的影响 |
 | --- | --- | --- |
-| 集群拓扑 | **dfr-flink1 = `10.178.8.132`、dfr-flink2 = `10.178.8.133`**，两台**各跑 1 个 JM + 1 个 TM**（`/jobmanager/environment` 的日志文件名、`/taskmanagers` 的 TM 地址）；ZK 三台 = `10.178.8.125/126/127:2181`（`high-availability.zookeeper.quorum`） | `rest_url` 填两台、`zk_endpoints` 填三台 IP；`dfr-zk1..3` 与三个 IP 的对应关系待确认（不影响采集，只影响报告里的节点名） |
+| 集群拓扑 | **dfr-flink1 = `10.178.8.132`、dfr-flink2 = `10.178.8.133`**，两台**各跑 1 个 JM + 1 个 TM**（`/jobmanager/environment` 的日志文件名、`/taskmanagers` 的 TM 地址）；ZK 三台 = `10.178.8.125/126/127:2181`（`high-availability.zookeeper.quorum`） | `rest_url` 填两台、`zk_endpoints` 填三台 IP。**hostname ↔ IP 映射已确认（2026-11-09）**：dfr-zk1/2/3 = `.125/.126/.127`，报告节点名可直接用 |
+| **全链路主机清单**（2026-11-09 用户提供，15 台） | ZK：dfr-zk1 `.125`（8C16G **1000G**，**混部 ZooKeeper + MySQL**）、dfr-zk2 `.126` / dfr-zk3 `.127`（8C16G 300G）；源端 MySQL：dfr-db1/2/3 `.128/.129/.130`（32C64G 1000G）、dfr-db4 `.131`（8C16G 1000G，仅 mysql-client，用途待确认——疑似跳板/备份机）；Flink：dfr-flink1/2 `.132/.133`（8C16G **300G**，Flink + Flink CDC）；目标端 Doris：dfr-doris1/2/3 `.134/.135/.136`（8C16G 300G，FE）、dfr-doris4/5/6 `.137/.138/.139`（8C32G 500G，BE），全部 Ubuntu 24.04 | ① **dfr-zk1 与 MySQL 混部**：MySQL 的 IO/CPU 压力直接传导 ZK（quorum 延迟、磁盘争抢），Z3 延迟异常时先查同机 MySQL（§12.1 第 6 条）；它也是 zk1 独有 1000G 盘的原因。② **目标端是 Doris 坐实**（3 FE + 3 BE，§12.3 第 4 项）——FE 走既有数据库巡检、BE 资源指标（数据盘余量/内存）是 Doris 巡检既有项，Flink 侧不重复判。③ 15 台全部登记 `host_assets`（§2 / §8），盘容量三档（1000/500/300G）不一致，一切水位按百分比 |
 | 部署模式 | **Standalone Session Cluster**（`StandaloneSessionClusterEntrypoint`） | 原稿的 K8s / YARN 假设作废；**没有 `OOMKilled` 这类容器状态**（#20 代替） |
-| **HA** | **已启用**：`high-availability: zookeeper`，`zookeeper.path.root: /flink-ha`，`high-availability.storageDir: file:///mnt/pos-update/flink-shared/ha-storage` | §12.3 原第 6 项有答案了。**哪台是当前 leader 从 REST 看不出来**：两台的 `/overview` 返回同一份集群视图（standby 也能答），所以采集不依赖知道 leader 是谁 |
+| **HA** | **已启用**：`high-availability: zookeeper`，`zookeeper.path.root: /flink-ha`，`high-availability.storageDir: file:///mnt/pos-update/flink-shared/ha-storage`，`high-availability.jobmanager.port: 6123`（2026-11-09 flink-conf.yaml 确认，此前 REST 推断与此一致） | §12.3 原第 6 项有答案了。**哪台是当前 leader 从 REST 看不出来**：两台的 `/overview` 返回同一份集群视图（standby 也能答），所以采集不依赖知道 leader 是谁 |
 | **共享存储** | HA 元数据、checkpoint、savepoint **同在一个挂载点**：`file:///mnt/pos-update/flink-shared/{ha-storage,checkpoints,savepoints}` | `file://` 跨两台能 HA，前提是这个路径在两台上是**同一个网络文件系统**（目录名 `flink-shared` 像是 NFS，**待确认**）。它是整个集群新的单点，见 #23 与 §12.1 第 9 条 |
 | **State backend** | **`state.backend: rocksdb`**，`state.backend.incremental: true`，`state.backend.rocksdb.memory.managed: true` | **上一版「lib 没有 rocksdb jar ⇒ 堆内 HashMap」的推断撤回**：RocksDB 是默认发行版自带的（官方「State Backends」页原文：RocksDB is part of the default Flink distribution），不需要往 lib 放 jar。managed memory 1.34 GiB 归 RocksDB 用，不是闲置。注意现场用的是旧键 `state.backend`（1.20 文档用 `state.backend.type`，默认 `hashmap`）——旧键是否仍被读入，作业跑起来后看 `/jobs/{jid}/checkpoints/config` 的 `state_backend` 字段一眼即可确认 |
 | Checkpoint | `interval 5min` / `timeout 10min` / `min-pause 1min` / `max-concurrent 1`；**未配** `tolerable-failed-checkpoints`（官方默认 **0**：一次 checkpoint 失败即 failover）；**未配** `execution.checkpointing.externalized-checkpoint-retention`（官方默认 `NO_EXTERNALIZED_CHECKPOINTS`） | #14 / #15 的阈值按这组值落地；**0 容忍 + 下一行的重启策略**是一条会让作业静默死掉的链，见 §12.1 第 10 条。保留策略为默认值时 checkpoint「only used to resume a job from failures」，作业进入 `FAILED` / 被取消后**自动删除**（源码 `CheckpointProperties.CHECKPOINT_NEVER_RETAINED`：Delete on failure / cancellation 均为 true）——预算用尽那一刻连重新提交的起点也没了。作业代码可能单独开启，作业跑起来后看 #25 |
@@ -203,13 +213,14 @@ leader JM ⇒ 所有作业停摆且无法恢复，而 Flink 侧的现象只是�
 | REST 与 Web 提交 | `rest.bind-address: 0.0.0.0`、无认证、`/config` 的 `features.web-submit = true` / `web-cancel = true` | 能连 8081 的任何人都能**上传 jar 执行任意代码**、取消作业。官方说明 `web.submit.enable=false` **只隐藏 UI 入口，REST 照样接受提交**——真正的收口是网络 ACL / 反向代理。#24 判黄提示；IIMS 采集器**只许 `GET`**（§5.4） |
 | REST 地址 | 两台都能访问，返回一致 | `rest_url` 填两台、每轮都探（不是「第一个通了就不管另一个」）：一台不通 = HA 冗余已失，判红（#21） |
 | Flink home / JDK | `/home/cdf-sa/flink/apps/flink-1.20.5`；OpenJDK 11.0.32.1（Eclipse Adoptium），G1 GC | GC 指标名按 G1 落地：`Status.JVM.GarbageCollector.G1_Old_Generation.Count` 等（#18，当晚实测存在） |
-| 主机硬件 | 每台 8 核、物理内存 15.1 GiB（`/taskmanagers` 的 `hardware`） | 每台 JM 4 GiB + TM 4 GiB（两者 `memory.process.size` 都是 4096m）= 8 GiB，余量约 7 GiB 给 OS 与 RocksDB 之外的开销 |
+| 主机硬件 | 每台 8 核、物理内存 15.1 GiB（`/taskmanagers` 的 `hardware`）；磁盘 300G（2026-11-09 主机清单） | 每台 JM 4 GiB + TM 4 GiB（两者 `memory.process.size` 都是 4096m）= 8 GiB，余量约 7 GiB 给 OS 与 RocksDB 之外的开销 |
+| 默认并行度 | `parallelism.default: 2`（2026-11-09 flink-conf.yaml 确认） | slot sharing（默认开）下一条并行度 2 的链路单作业约占 2 slot——12 slot 的池子能容纳约 6 条这样的链路；slot 判级（#21 / §6.2）按此预算理解 |
 | JM 内存 | heap ≈ **3.2 GiB**（`-Xms = -Xmx`）；当晚**零作业**时 heap used：`.132` 43%、`.133` **66%** | G1 下瞬时 heap 使用率是锯齿形的：**空载的 standby 也能到 66%**，按「堆 > 85%」判级会天天误报。#18 改判 Old GC 次数增量与 GC 耗时 |
 | TM 内存 | task heap 1.43 GiB + framework heap 128 MiB、**managed 1.34 GiB（给 RocksDB）**、network 343 MiB；**6 slots / 6 cores，两台共 12 slots**；当晚零作业时 heap used 47% | RocksDB 的 state 在堆外（受 managed memory 约束），TM 堆压力主要来自 sink 缓冲与大事务，而 RocksDB 原生内存失控的表现是**进程被内核 OOM killer 杀掉、不留 heap dump**（#20） |
 | OOM 诊断 | `env.java.opts.all` 里 `-XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/home/cdf-sa/flink/logs` | 只能抓 Java 堆 OOM；内核杀进程靠 TM id 变化识别（#20） |
 | 本地临时目录 | 未配 `io.tmp.dirs` / `state.backend.rocksdb.localdir` | Standalone 下 `io.tmp.dirs` 默认 `java.io.tmpdir`（官方配置页），即 **`/tmp`**；RocksDB 未配 localdir 时落在 TM 临时目录（按 Flink 惯例，**未在 1.20 文档里查到原文**）⇒ RocksDB 工作文件与上传的 jar（`web.tmpdir: /tmp/flink-web-…`）都在根分区：根分区水位由现有主机巡检 `disk_usage` 覆盖；**`/tmp` 会不会被 `systemd-tmpfiles` 定期清理待确认**（被清掉会让长跑作业恢复失败） |
 | lib 清单 | `flink-cep` / `connector-files` / `csv` / `json` / `scala_2.12` / `table-*` / `log4j×5` / **`mysql-connector-java-8.0.30`** / `flink-dist` | **没有** `flink-metrics-prometheus`（当晚 `/jobmanager/config` 也没有任何 `metrics.reporter` 键）⇒ P0 必须走 REST；**没有** CDC / Doris jar ⇒ 随作业提交，形态与版本从进程看不出来 |
-| ZooKeeper | **3.9.6**，`-Xmx1000m`，`-XX:OnOutOfMemoryError=kill -9 %p`，classpath 有 `zookeeper-prometheus-metrics-3.9.6.jar` 与 jetty 9.4.58（AdminServer），混入 `target/classes` 源码构建目录 | ZK 是 HA 的命脉，**必须单独巡检**（§4.3 / §5.5）；堆一满进程直接被杀、掉出 quorum |
+| ZooKeeper | **3.9.6**，`-Xmx1000m`，`-XX:OnOutOfMemoryError=kill -9 %p`，classpath 有 `zookeeper-prometheus-metrics-3.9.6.jar` 与 jetty 9.4.58（AdminServer），混入 `target/classes` 源码构建目录；**2026-11-09 生产 zoo.cfg**：`autopurge.snapRetainCount=3`、`autopurge.purgeInterval=1`（**清理已开**）、`dataDir=/home/cdf-sa/zookeeper/data`（未配 `dataLogDir` → 事务日志同盘）、`server.1/2/3` 与三台 IP 对上、未配 `4lw.commands.whitelist`（**默认只 `srvr` 坐实**）、未配 `metricsProvider.className`（**Prometheus 路径排除**）、未配 `admin.enableServer`（默认开 8080） | ZK 是 HA 的命脉，**必须单独巡检**（§4.3 / §5.5）；堆一满进程直接被杀、掉出 quorum。autopurge 已开 ⇒ §4.3 Z6 的「未开清理」黄档现场不触发（判据保留防漂移）；4lw 只放行 `srvr` ⇒ Z3–Z5 开箱确实取不到，ZK 采集路径以 AdminServer 为首选（§5.5） |
 | 其它 JVM 参数 | `-XX:MaxMetaspaceSize` 出现两次（256m 来自内存模型、1024m 来自 `env.java.opts.all`），后者生效 | 无害；`env.java.opts.all` 是拼接点，改配置时别再加重复项 |
 
 **一个只有当晚才看得到的采集陷阱：REST 指标首读是陈旧的。**
@@ -378,8 +389,9 @@ ZK 3.9.6 的指标有三个入口，**优先级从高到低**，前一条取不�
 
 1. **AdminServer（HTTP JSON，首选）**：`GET http://<zk-host>:8080/commands/srvr`、
    `/commands/mntr`、`/commands/ruok`（默认端口 8080，可用 `admin.serverPort` 改）。
-   现场 ZK 的 classpath 里有 jetty 9.4.58 ⇒ AdminServer 大概率已启用，
-   除非 `zoo.cfg` 里写了 `admin.enableServer=false`（**待确认**）。
+   现场 ZK 的 classpath 里有 jetty 9.4.58 ⇒ AdminServer 大概率已启用；**2026-11-09 生产
+   zoo.cfg 未配 `admin.enableServer`（默认开）**——静态配置层面没有禁用，剩下只是 8080
+   可达性与防火墙，P0 curl 一次即知。
    返回 JSON，解析比 4lw 文本稳。
    > AdminServer 的 `/commands/mntr` 是否也受 `4lw.commands.whitelist` 限制，**我没核实**，
    > P0 实测时两条路径都试一次，按实测结果定采集顺序。
@@ -387,9 +399,9 @@ ZK 3.9.6 的指标有三个入口，**优先级从高到低**，前一条取不�
    **默认白名单只有 `srvr`**（官方 `4lw.commands.whitelist` 默认值），要用 `mntr` 得在 `zoo.cfg` 加
    `4lw.commands.whitelist=srvr,mntr,ruok,stat,cons`——这是**集群配置变更，要走运维流程**，
    没批下来之前 Z3–Z5 就是「不可得」，不能假装能采。
-3. **Prometheus（可选）**：现场 lib 里有 `zookeeper-prometheus-metrics-3.9.6.jar`，
-   但**是否启用取决于 `zoo.cfg` 里有没有配 `metricsProvider.className`**（启用后默认 7000 端口 `/metrics`）——
-   **待确认**。启用了就最省事，指标名稳定、不用解析文本。
+3. **Prometheus（2026-11-09 已排除）**：现场 lib 里虽有 `zookeeper-prometheus-metrics-3.9.6.jar`，
+   但生产 zoo.cfg **未配 `metricsProvider.className`**（配了才有 7000 端口 `/metrics`）——
+   **这条路现场不可用**，jar 在 lib 里只是随包分发。除非将来改 zoo.cfg 启用（集群变更，走流程）。
 
 采集约束：
 
@@ -411,7 +423,7 @@ ZK 3.9.6 的指标有三个入口，**优先级从高到低**，前一条取不�
 「轮次异常通知」——原稿这两处**互相打架**：1 分钟车道里链路 `fail` 了，既没有
 `inspection_run` 可挂、`alert_engine` 也不会看它，最核心的 fail 通知在主车道上不存在。
 
-**建议方案 a（默认采纳，待评审确认）**：
+**方案 a（2026-11-09 评审拍板采纳）**：
 
 | 车道 | 跑什么 | 判级 | 通知 |
 | --- | --- | --- | --- |
@@ -428,6 +440,18 @@ ZK 3.9.6 的指标有三个入口，**优先级从高到低**，前一条取不�
 - §3 四类失效模式的**判定发生地**：A/B/C 三类在巡检轮次判（卡片 + 告警引擎）；D 类
   （集群/ZK 不可达）两条车道都能「发现」（轮次判级、定时车道只是数据断流——断流本身
   可作为巡检侧 `messages` 的旁证，不单独判级）。
+
+**落地约束（拍板后补充，实现必须钉住）**：
+
+- 定时车道**不得**写 `flink_check`、不得调用 `flink_verdict.verdict()`、不得构造
+  `alert_records`；它只写 `flink_metrics` / `zk_metrics` / `metric_timeseries`。
+  `flink_check` 是轮次车道独有的产物，`run_id` 不设可空。
+- 判定层给定时车道的唯一出口是 `numeric_metrics()`（裸值副本，不含结论字段）；
+  `FlinkCheck` 只由轮次车道构造，因此 `verdict` 收敛为 IIMS 的 `ok` / `fail` 两值，
+  卡片三色由 `severity` 单独承载，`alerts` 承载「红色预警」、`warnings` 承载黄标。
+- `tests/test_flink_lane_split.py`（T9）必须断言：定时车道落库记录里没有
+  `verdict` / `severity` / `warnings` / `alerts` 任何字段，且轮次车道的 `fail` 项
+  才会触发轮次异常通知。方案 b 的「两车道同触发只通知一次」测试**不需要**。
 
 ### 6.1 判定规则
 
@@ -455,7 +479,7 @@ ZK 3.9.6 的指标有三个入口，**优先级从高到低**，前一条取不�
 | 场景 | 现象 | 抑制规则 |
 | --- | --- | --- |
 | **重启宽限** | 作业 `RESTARTING`，1 分钟内自愈 | `RESTARTING` 且 `numRestarts` 刚 +1 → 30 min 宽限窗内记黄不记红，窗口结束仍非 RUNNING 转红。**宽限只作用于作业状态，不豁免 #3 的预算判级**：fixed-delay 下这次重启已经永久用掉一次额度，自愈了也要报「剩 N/3」 |
-| **全量阶段** | 全量快照时 lag 天然巨大 | `isSnapshotting=1` → lag 类（#5/#6）**不参与判级**，改看 #7 进度是否推进。现场 CDC 3.6/3.7 有此指标，不需要降级；**若将来接入 < 3.4 的集群**，判不出阶段时 lag 红档降为黄，`messages` 注明「无法判定是否处于全量阶段（需 Flink CDC 3.4+）」 |
+| **全量阶段** | 全量快照时 lag 天然巨大 | `isSnapshotting=1` → lag 类（#5/#6）**不参与判级**，改看 #7 进度是否推进。现场 CDC 3.7.0 有此指标，不需要降级；**若将来接入 < 3.4 的集群**，判不出阶段时 lag 红档降为黄，`messages` 注明「无法判定是否处于全量阶段（需 Flink CDC 3.4+）」 |
 | **Checkpoint 进行中** | 采到 `IN_PROGRESS` 计入失败 | 只统计 `COMPLETED` / `FAILED` 终态，`IN_PROGRESS` 不计入分母 |
 | **比对窗口** | 高峰期两侧差几十行；checkpoint 变慢时 2PC 未提交的数据在目标端不可见 | 比对窗口按 §5.3 由 `interval` + 最近 checkpoint 耗时推出（下限 10 min）；仍不一致时先自动复核一次（间隔 2 min 重查），两次都不一致才判红 |
 
@@ -494,7 +518,7 @@ ZK 3.9.6 的指标有三个入口，**优先级从高到低**，前一条取不�
 | ZK quorum | 单节点连不上（Z2） | leader ≠ 1 或多数派丢失（Z1）→ 直接 `fail` |
 | ZK 延迟 | `zk_avg_latency` > 100 ms 或 `zk_max_latency` > 1 000 ms | `zk_outstanding_requests` 持续 > 10 |
 | ZK JVM（现场 `-Xmx1000m`，精确堆不可采，见 Z7 近似组合） | RSS 逼近堆上限或 fd 数突增（`zk_open_file_descriptor_count`） | heap dump 目录新增文件 = 已发生 OOM（会被 `kill -9`，节点掉出 quorum） |
-| ZK 数据盘 | `autopurge.purgeInterval=0`（默认未开清理） | 盘水位 > 80% |
+| ZK 数据盘（现场 `dataDir=/home/cdf-sa/zookeeper/data`，未配 `dataLogDir`：事务日志同盘；三台盘容量不一 1000G/300G/300G，**按百分比判**） | `autopurge.purgeInterval=0`（**现场已开 =1h，不触发**；判据保留防漂移） | 盘水位 > 80% |
 
 上表是**展示定级的默认值**（固定）；主动告警侧同样以这组数字为 `DEFAULT_THRESHOLDS` 的
 初值，走 `alert_rules` 项目级覆盖——两侧各自的唯一来源见本节开头的声明表。
@@ -540,7 +564,7 @@ ZK 3.9.6 的指标有三个入口，**优先级从高到低**，前一条取不�
 | 层 | 落点 | 说明 |
 | --- | --- | --- |
 | 配置 | 新表 `flink_link`（`project_id` / `name` / **`rest_url`（多地址，逗号分隔）** / `cluster` / **`job_name`** / **`zk_endpoints`（可选，`host:port` 列表）** / `source_kind` / `target_kind` / `consistency_tables` / `schema_change_behavior` / `enabled`）+ 可选代理凭据走 `secretstore` | 与 `host_assets` 同款「表为唯一权威」，不写项目 JSON。**`job_name` 是承重的**：session cluster 上多作业共存，靠它从 `/jobs/overview` 里挑出本链路（§5.1）。现场 `rest_url` = `http://10.178.8.132:8081,http://10.178.8.133:8081`（两台都跑 JM，REST 看到的是同一份集群视图；每轮**两个都探测**，单个不通即 #21 红），`zk_endpoints` = `10.178.8.125:2181,10.178.8.126:2181,10.178.8.127:2181`。**不解析集群上的 YAML / SQL / conf 文件**（会随发布漂移）：`schema_change_behavior`、抽样表清单等在 Web 页面录入，录入即权威 |
-| 采集 | `iims_server/collector/flink_collector.py` + `zk_collector.py` | 纯 HTTP / socket；`check_link(link, _client=None)`、`check_quorum(endpoints, _client=None)` 注入假客户端，测试不连真集群。**2 台 Flink + 3 台 ZK 主机全部登记进 `host_assets`**（§5.0：主机层故障会带走整个集群，只巡检 REST 会漏） |
+| 采集 | `iims_server/collector/flink_collector.py` + `zk_collector.py` | 纯 HTTP / socket；`check_link(link, _client=None)`、`check_quorum(endpoints, _client=None)` 注入假客户端，测试不连真集群。**全链路 15 台主机全部登记进 `host_assets`**（§5.0 清单；主机层故障会带走整个集群，只巡检 REST 会漏——尤其 dfr-zk1 与 MySQL 混部） |
 | 调度 | **两条车道（§6.0，评审改）**：定时采集（scheduler，1 min 轻量：状态/延迟/checkpoint/ZK quorum → 只写 `flink_metrics`/`zk_metrics` 与时序，**不判级不通知**）；巡检轮次（executor）跑全量检查（§4.2 + §4.3，含一致性）→ 卡片与三色判定 | 复用 `COLLECTION_LOCK`，**单 worker**；同一 Flink 集群与同一 ZK 集群**每轮各采一次**，结论分发给引用它们的链路（§5.4 / §5.5）；方案 b（定时车道加检测点）若被 §12.3 第 10 项采纳，再补轻量检测点与双发抑制 |
 | 存储 | `flink_metrics`（链路明细）+ `zk_metrics`（quorum 明细，按 `zk_endpoints` 去重存一份）+ `metric_timeseries`（趋势，前缀 `flink_` / `zk_`） | 保留期沿用分级策略；ZK 的 `ephemerals_count` / `znode_count` 必须进时序，它们是 HA 抖动的先行指标（§4.3 Z4/Z5） |
 | 页面 | `routes_monitoring_flink.py`（页面 / 写操作 / API 三分，遵守 [split-routes-monitoring](../dev/split-routes-monitoring.md)） | 链路列表 + 单链路指标 + 历史趋势 |
@@ -585,6 +609,8 @@ REST 打不开 / 作业全不见
 ├─ **先查 ZK quorum**（3 台逐台 `srvr`，看 leader 数与可连通数）
 │  ├─ leader ≠ 1 或只连得上 ≤1 台 → 根因在 ZK：Flink 选不出 leader JM，作业全停
 │  │     → 先修 ZK（进程 / 磁盘 / 网络），**别急着重启 Flink**；ZK 恢复后 JM 会自动选主
+│  │     → 若异常的是 dfr-zk1（.125）：它与 MySQL 混部（§5.0 主机清单）——先看同机 MySQL
+│  │       的 IO/CPU/磁盘（主机巡检证据），ZK 延迟/盘涨多半是被拖累的
 │  │     → 若 ZK 数据目录被清过或 myid 变了，HA 元数据丢失，作业需手工重新提交
 │  └─ quorum 正常 → 往下看 Flink 侧
 └─ Flink 侧：
@@ -701,12 +727,17 @@ REST 打不开 / 作业全不见
    缓解：`rest_url` 填两个地址、**每轮都探**（一台不通判红，#21）；2 台 Flink + 3 台 ZK 主机全部纳入
    `host_assets`；§9.3 的「REST 打不开」分支**先查 ZK quorum 再查 Flink**；共享存储见第 9 条。
 6. **ZK 是 HA 的单点集群，而它自己的默认配置对巡检不友好**：
-   - `4lw.commands.whitelist` **默认只放行 `srvr`**，`mntr` / `ruok` 默认被禁 ⇒ Z3–Z5 开箱取不到，
+   - `4lw.commands.whitelist` **默认只放行 `srvr`**（2026-11-09 生产 zoo.cfg 未配该项，默认坐实），
+     `mntr` / `ruok` 默认被禁 ⇒ Z3–Z5 开箱取不到，
      要么走 AdminServer（默认 8080，`/commands/mntr`），要么申请改 `zoo.cfg`（集群变更，走流程）；
-   - `autopurge.purgeInterval` **默认 0（不清理）** ⇒ 快照与事务日志会一直涨，
-     ZK 数据盘涨满会让节点掉出 quorum，进而打死 Flink HA。Z6 必须每天看盘水位；
+   - ~~`autopurge.purgeInterval` 默认 0（不清理）~~ **2026-11-09 生产 zoo.cfg 已开（=1h、
+     snapRetainCount=3）**——该风险在现场不成立，Z6 的「未开清理」黄档不触发、判据保留防配置
+     漂移；磁盘水位仍是每日必看（事务日志与快照同盘，见 §4.3 Z6）；
    - ZK `-Xmx1000m` 且 `OnOutOfMemoryError=kill -9 %p` ⇒ **堆一满进程直接被杀**，
-     znode 数量失控（Z5）与堆 OOM（Z7）是同一条因果链的两端。
+     znode 数量失控（Z5）与堆 OOM（Z7）是同一条因果链的两端；
+   - **dfr-zk1（.125）与 MySQL 混部**（2026-11-09 主机清单）：同机 MySQL 的 IO/CPU/磁盘压力
+     会直接拖累 ZK——quorum 延迟（Z3）异常、dataDir 盘（1000G，zk1 独有）异常时，
+     **第一怀疑对象是同机 MySQL 而不是 ZK 自身**；§9.3 决策树已加对应分支。
 7. **RocksDB 本地工作目录在 `/tmp`**（§5.0）：未配 `io.tmp.dirs` / `state.backend.rocksdb.localdir`，
    RocksDB 的 SST 工作文件与 Web 上传的 jar 都落在根分区的 `/tmp`。两个后果：
    根分区被 state 撑满时现有主机巡检的 `disk_usage` 会先报（这条已覆盖）；
@@ -769,14 +800,19 @@ REST 打不开 / 作业全不见
 | 作业现状 | 默认集群上有在跑的链路 | 2026-11-08 当晚 `jobs-running = 0`、12 slot 全空、`jobs-cancelled = 3` 但 `/jobs` 为空 | §5.0、§11 P0 前置条件、§12.3 第 7 项 |
 | 集群版本 | 未写明 | `flink --version` = **1.20.5**（Commit `0980485`，Scala 2.12）+ **JDK 11**（`/home/cdf-sa/flink/apps/jdk11`）；主机上有 `flink-cdc-3.6.0-1.20` 与 `flink-cdc-3.7.0-1.20` 两个 pipeline 发行包，均 ≥ 3.4 → 全量指标可用（现场 + 官方兼容表） | 文档头、§4.2 #7、§5.0 |
 | 部署形态 | 按 SQL 作业写（`SET 'pipeline.operator-chaining'` + uid），上一版又改成 pipeline | **仍未定**：tar 包是 pipeline 发行包，但 JM/TM classpath 里没有 `flink-cdc-dist`，而 lib 里有 `mysql-connector-java-8.0.30`（更像 SQL 作业的 JDBC 依赖）；CDC 的 jar 随作业提交进 usrlib，从进程命令行看不出。已把 #12b 标为「仅 pipeline 形态适用」，#12 的收窄两种形态都成立 | 文档头、§4.2 #12/#12b、§5.1、§12.3 第 2 项 |
+| CDC 版本 | 3.6.0 / 3.7.0 两个包，用哪个待确认 | **3.7.0**（2026-11-09 用户确认：生产环境取高版本） | 文档头、§4.2 #7、§6.1、§12.3 第 2 项 |
+| zoo.cfg | 未提（按默认值推断） | **已拿到生产配置**：`autopurge.purgeInterval=1`（已开清理）、`dataDir=/home/cdf-sa/zookeeper/data`（未配 `dataLogDir`，事务日志同盘）、未配 4lw 白名单（默认只 `srvr` 坐实）、未配 `metricsProvider.className`（Prometheus 路径排除）、未配 `admin.enableServer`（默认开）、`server.1/2/3` = `.125/.126/.127` | §4.3 Z6、§5.0、§5.5、§12.1 第 6 条、§12.3 第 8 项 |
+| flink-conf.yaml | 按 REST `/jobmanager/config` 推断 | **已拿到生产配置，与推断一致**（HA / RocksDB 增量 / checkpoint 5min/10min / fixed-delay 3 次 / 堆 dump 路径）；新增 `high-availability.jobmanager.port: 6123`、`parallelism.default: 2`、`rest.address: 0.0.0.0`；`tolerable-failed-checkpoints` 与外部化保留确未配置（#14 一次失败即红、#25 判黄成立） | §5.0、§4.2 #14/#25、§6.2 |
+| 全链路主机 | 未提 | **15 台清单确认（2026-11-09）**：ZK 3（**zk1 与 MySQL 混部**）+ MySQL 4（db4 仅 mysql-client）+ Flink 2 + Doris FE 3 + BE 3，全 Ubuntu 24.04；盘容量三档（1000/500/300G） | §2、§5.0、§8、§9.3、§12.1 第 6 条 |
+| 目标端 | 「是否统一 Doris」待确认 | **Doris 坐实**（3 FE `.134-.136` + 3 BE `.137-.139`，主机清单）——剩余仅 CRC32/CONCAT_WS 可用性验证（P0 空跑）与 FE/BE 是否已入 IIMS 数据库巡检 | §12.3 第 4 项 |
 
 ### 12.3 待确认（实现前需评审拍板）
 
 1. **结论映射**：红灯是否按 §6.1 拆成「`fail`」与「红色预警」两档？这决定哪些问题会进飞书群。
    建议采纳 §6.1 的表；如果团队希望所有红灯都进群，就要接受轮次异常的噪声上升，
    并重新评估 `ESCALATE_AFTER=3` 是否还合适。
-2. **部署形态（pipeline 还是 SQL）与 CDC 版本**——这一项能顺带把 §5.1 的算子名常量表定下来，
-   建议在 P0 开工前一次跑完：
+2. **部署形态（pipeline 还是 SQL）**（CDC 版本**已定 3.7.0**，2026-11-09 用户确认取高版本）——
+   这一项能顺带把 §5.1 的算子名常量表定下来，建议在 P0 开工前一次跑完：
 
    ```bash
    FH=/home/cdf-sa/flink/apps/flink-1.20.5
@@ -800,19 +836,19 @@ REST 打不开 / 作业全不见
    grep -E '4lw|autopurge|admin\.|metricsProvider|dataDir|dataLogDir|^server\.' /home/cdf-sa/zookeeper/conf/zoo.cfg
    ```
 
-   版本本身（3.6.0 还是 3.7.0）不再是阻塞项：两者都 ≥ 3.4、都支持 Flink 1.20，
-   §4.2 的指标口径与全量阶段判定都不受影响，只影响 bugfix 与 sink 特性。
+   版本已定 3.7.0（≥ 3.4、支持 Flink 1.20），§4.2 的指标口径与全量阶段判定不受影响。
    但**形态会影响 #12b 是否适用**，`vertices` 的实测结果会直接决定采集器怎么匹配算子。
 3. **位点丢失异常文案**：`no longer available on the server` 取自 Debezium 原文，
    需在线上实际版本的源码或一次演练中复核，否则 #9 会静默失效。
-4. **目标端类型与版本**：是否统一 Doris？若含 StarRocks，`SHOW LOAD` 的 `ErrorURL` 字段
-   是否纳入巡检需确认版本差异（**注意 #19 已改口径**：Flink Connector 走 Stream Load 时
-   `ErrorURL` 事后查不到，仅 StarRocks `SHOW LOAD` 路径适用）；Doris 侧还要确认是不是
-   FE/BE 都已被 IIMS 的数据库巡检覆盖（覆盖了就别在 Flink 侧重复判一遍 Doris 健康）。
-   **（评审补）比对函数可用性 P0 必须空跑验证**：目标端执行
-   `SELECT COUNT(*), SUM(CRC32(CONCAT_WS('#', 1, 'x')))`——Doris / StarRocks 若无同名同参的
-   `CRC32` / `CONCAT_WS`，§5.3 的 `sig` 比对整个不成立，需退化为双列 `COUNT` +
-   主键区间 `MIN/MAX` 比对。
+4. **目标端**：~~是否统一 Doris~~ → **Doris 坐实**（2026-11-09 主机清单：3 FE `.134-.136` +
+   3 BE `.137-.139`），StarRocks 不在生产拓扑里。剩余两件：
+   ① Doris FE 是否已作为 db_instance 登记进 IIMS 数据库巡检（覆盖了就别在 Flink 侧重复判
+   Doris 健康——BE 资源指标是 Doris 巡检既有项）；
+   ② **比对函数可用性 P0 必须空跑验证**：目标端执行
+   `SELECT COUNT(*), SUM(CRC32(CONCAT_WS('#', 1, 'x')))`——若无同名同参的 `CRC32` /
+   `CONCAT_WS`，§5.3 的 `sig` 比对整个不成立，需退化为双列 `COUNT` + 主键区间
+   `MIN/MAX` 比对。（#19 已改口径：Stream Load 的写入错误走作业 exceptions 的 sink 栈，
+   `SHOW LOAD` / `ErrorURL` 一路径不再依赖。）
 5. **两台 Flink 的角色分配与 IP**：**已解决**（REST，§5.0）——dfr-flink1 = `10.178.8.132`、
    dfr-flink2 = `10.178.8.133`，各跑 1 JM + 1 TM。剩下的只有「当前 leader 是哪台」，
    不影响采集（两台都探），只影响值班排障时先看哪台的日志（命令见第 2 项）。
@@ -823,20 +859,23 @@ REST 打不开 / 作业全不见
    `jobs-cancelled = 3`）——链路是还没上线、迁到别的集群了，还是那 3 个被取消的就是原来的链路？
    上线后每条链路的作业名是什么？`flink_link.job_name` 要逐条填对，否则会多出一类「找不到作业」的假故障；
    而没有运行作业，P0 的算子名常量表也定不下来（§11）。
-8. **ZK 采集路径与 `zoo.cfg`**：`admin.enableServer` 是否开着（默认开、8080）、
-   `4lw.commands.whitelist` 实际值（默认只 `srvr`）、有没有配 `metricsProvider.className`
-   （配了就有 7000 端口的 Prometheus）、`autopurge.purgeInterval` 是否仍为默认 0、
-   `dataDir` / `dataLogDir` 在哪块盘、`server.1/2/3` 的三台地址与 `myid`。
-   **这一项决定 §4.3 的 Z3–Z8 能不能采**：只放行 `srvr` 时，P0 就只能做 Z1/Z2。
-   另外确认 `/commands/mntr` 是否也受白名单限制（我没核实，实测即知）。
+8. **ZK 采集路径**：~~`zoo.cfg` 静态部分~~ → **2026-11-09 已拿到生产 zoo.cfg，全部回答**：
+   `4lw.commands.whitelist` 未配（默认只 `srvr` **坐实**）、未配 `metricsProvider.className`
+   （**Prometheus 路径排除**）、`autopurge.purgeInterval=1`（已开）、`dataDir` 确认且无独立
+   `dataLogDir`（事务日志同盘）、`admin.enableServer` 未配（默认开）、`server.1/2/3` 地址确认。
+   **剩余仅需 P0 实测两件事**：① `curl http://<zk>:8080/commands/srvr` 可达性（默认开但防火墙
+   未知）；② `/commands/mntr` 是否也受 4lw 白名单限制（我没核实，实测即知——受限的话 Z3–Z5
+   只能走 4lw 白名单变更流程，P0 就只有 Z1/Z2 + AdminServer 的 `srvr`）。
 9. **重启策略与 checkpoint 容忍度是不是刻意选的**：`fixed-delay` 3 次（终身）+ `tolerable-failed-checkpoints = 0`
    + 不保留 checkpoint，三者叠加就是 §12.1 第 10 条那条静默死亡链。如果是有意为之（例如宁可停下也不要反复重放），
    巡检保持现口径即可；如果只是沿用了旧模板，建议走变更评估 §12.1 第 10 条的三项调整。
    **这一项的答案不改变巡检判据**（#3 / #14 / #25 都按实际配置读），只决定报告里的处置建议怎么写。
-10. **车道与检测点方案（评审新增，§6.0）**：方案 a（巡检轮次判级 + 定时车道只记数据，红色预警时效 = 巡检周期）
-    还是方案 b（定时采集车道加轻量检测点，靠 `alert_records` 抑制窗口防双发）？
-    建议采纳 a——机制零新增、双发零风险；b 的动机只是「1 分钟时效」，与 §2 非目标（不做秒级监控）有张力。
-    **这个决定影响 §6.1 映射表的落地位置，实现前必须拍板。**
-11. **卡片颜色是否随项目告警配置漂移（评审新增，§6.2 声明表）**：本稿定为**不漂移**（展示定级用固定基线，
-    主动告警用 `alert_rules` 覆盖值，两处默认值刻意相同）——若团队希望「报告颜色也跟着项目阈值走」，
-    §6.2 的来源声明要反过来，且实现上卡片渲染需读 `alert_rules`。属产品决策，随第 10 项一起拍。
+10. **车道与检测点方案（评审新增，§6.0）**：~~方案 a 还是方案 b~~
+    → **2026-11-09 拍板：采纳方案 a**（巡检轮次判级 + 定时车道只记数据，红色预警时效 =
+    巡检周期；分钟级实时告警归外部 Prometheus）。机制零新增、双发零风险。
+    §6.1 映射表因此**全部落在轮次车道**；落地约束已补进 §6.0。
+11. **卡片颜色是否随项目告警配置漂移（评审新增，§6.2 声明表）**
+    → **2026-11-09 拍板：不漂移**，按本稿原案执行——展示定级用固定基线
+    （`flink_verdict.DEFAULT_FLINK_THRESHOLDS`，`verdict()` 不收 `thresholds` 参数），
+    主动告警用 `alert_rules` 项目级覆盖值，两处默认值刻意相同、存储位置两处不许复刻。
+    卡片渲染**不读** `alert_rules`。
