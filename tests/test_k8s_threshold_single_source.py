@@ -1,0 +1,166 @@
+# tests/test_k8s_threshold_single_source.py
+"""单一字面量来源扫描守卫（管理员 B9 裁决：基线白名单式，首跑不得因存量变红）。
+
+**守的是什么**：同一个 `k8s_*` / `flink_*` 指标的**默认告警阈值表**
+（`{metric: {"warning"|"critical": 数字}}` 形态）在全仓生产源码里只允许有一处字面量
+来源——各判定层模块（`k8s_verdict.py` / `flink_verdict.py`）。`dao/alert_rules.py`
+的登记必须是**派生**（`dict(_…_THRESHOLDS[...])` 是 Call 不是 Dict），否则"同一数字
+写两遍"的漂移通道就开了（D-3 裁决的机制化，反向加强版）。
+
+**为什么不是宽松的行级 metric+数字扫描**：那会把两类**合法**形态误判成重复——
+`METRIC_MAX_THRESHOLDS` 的第二张登记表（值域上限，设计上就住在 alert_rules，且
+`k8s_node_pods_pct` 的上限恰好等于 critical 默认 100），以及 tests 里作为断言基线
+的夹具字面量。默认阈值的"唯一来源"用 AST 的**表形态**判定才语义精确。
+
+**基线白名单机制**（B9 原话的三点落地）：
+1. 只允许列**已确认的存量**重复项（当前扫描结果：Flink 在表形态语义下本就干净，
+   基线为空）；
+2. 基线外不得新增——任何新重复直接红；
+3. 基线条目数是**可观测项**（钉死等值断言），后续清理发生时这里必须同步变小，
+   白名单不许变成永久藏污处。
+Flink 字面量清理与 `read_run_report()` 缺 `flink_report` 的存量缺陷已合并成独立
+待办呈 zhangxc（seq=118），本期不夹带修——所以基线**必须**保持为空来钉住"没有新增"。
+"""
+
+from __future__ import annotations
+
+import ast
+import pathlib
+
+import pytest
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+SCAN_DIRS = ("iims", "iims_server")
+PREFIXES = ("k8s_", "flink_")
+LEVELS = ("warning", "critical")
+
+#: 已确认的存量重复基线，元素 = `"<指标名>"`。只允许 flink_ 前缀（K8s 是本期新代码，
+#: 零容忍）；清理完成后条目必须同步删除（见模块说明第 3 点）。
+KNOWN_DUPLICATE_BASELINE: frozenset[str] = frozenset()
+
+#: 每个前缀唯一的合法字面量来源文件（相对仓库根的 POSIX 路径）。
+CANONICAL_SOURCE = {
+    "k8s_": "iims_server/k8s_verdict.py",
+    "flink_": "iims_server/flink_verdict.py",
+}
+
+
+def _iter_source_files():
+    for base in SCAN_DIRS:
+        for path in (REPO_ROOT / base).rglob("*.py"):
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            if "/.venv" not in rel and "site-packages" not in rel:
+                yield rel, path
+
+
+def _threshold_table_entries(tree: ast.Module):
+    """AST 里所有 `{metric: {"warning"|"critical": 数字}}` 形态的**字面量**条目。
+
+    `dict(_X[...])` 这类派生写法是 `ast.Call`，天然不会被算成字面量来源。
+    """
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Dict):
+            continue
+        for key, value in zip(node.keys, node.values):
+            if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
+                continue
+            metric = key.value
+            if not metric.startswith(PREFIXES) or not isinstance(value, ast.Dict):
+                continue
+            level_numbers = [
+                lk.value for lk, lv in zip(value.keys, value.values)
+                if isinstance(lk, ast.Constant) and lk.value in LEVELS
+                and isinstance(lv, ast.Constant) and isinstance(lv.value, (int, float))
+                and not isinstance(lv.value, bool)
+            ]
+            if level_numbers:
+                yield metric
+
+
+def _scan() -> dict[str, set[str]]:
+    found: dict[str, set[str]] = {}
+    for rel, path in _iter_source_files():
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except SyntaxError:          # 非本守卫关心的语法问题：跳过而不是炸守卫
+            continue
+        for metric in _threshold_table_entries(tree):
+            found.setdefault(metric, set()).add(rel)
+    return found
+
+
+def test_every_managed_metric_has_exactly_one_literal_source():
+    found = _scan()
+    assert found, "扫描器一个受管指标都没抓到——是守卫坏了，不是代码好了"
+    for metric, files in sorted(found.items()):
+        assert len(files) == 1, (
+            f"{metric} 的默认阈值字面量出现在 {sorted(files)} 两处——"
+            "第二处必须改成派生登记（dict(_…_THRESHOLDS[...])）"
+        )
+        canonical = CANONICAL_SOURCE[metric[: metric.index("_") + 1]]
+        assert files == {canonical}, (
+            f"{metric} 的字面量来源应在 {canonical}，实际在 {sorted(files)}"
+        )
+
+
+def test_baseline_whitelist_only_hides_flink_legacy_and_is_observable():
+    found = _scan()
+    duplicates = {metric for metric, files in found.items() if len(files) > 1}
+    new_violations = duplicates - KNOWN_DUPLICATE_BASELINE
+    assert not new_violations, f"基线外新增重复字面量来源：{sorted(new_violations)}"
+    for metric in KNOWN_DUPLICATE_BASELINE:
+        assert metric.startswith("flink_"), f"基线只允许 Flink 存量项：{metric}"
+    # 可观测项：基线大小变了（无论增减）都必须被看见。当前 Flink 在表形态语义下
+    # 本就干净（测试工程师宽松行扫描报的"重复"是 max 上限表与 tests 夹具字面量，
+    # 不是默认阈值重写），所以基线为空；哪天有人复刻默认值，前一条断言先红。
+    assert len(KNOWN_DUPLICATE_BASELINE) == 0, (
+        "基线内容与本用例断言不符：新增要按 B9 流程审批，清理掉要同步删条目"
+    )
+
+
+def test_alert_rules_defaults_are_derived_not_recopied():
+    """`dao/alert_rules.DEFAULT_THRESHOLDS` 的 k8s_/flink_ 条目必须与判定层等值。"""
+    from iims_server import flink_verdict, k8s_verdict
+    from iims_server.dao import alert_rules
+
+    for metric, levels in alert_rules.DEFAULT_THRESHOLDS.items():
+        if metric.startswith("k8s_"):
+            source = k8s_verdict.DEFAULT_K8S_THRESHOLDS
+        elif metric.startswith("flink_"):
+            source = flink_verdict.DEFAULT_FLINK_THRESHOLDS
+        else:
+            continue
+        src_key = "flink_backpressure" if metric == "flink_backpressure_ms_per_sec" else metric
+        assert levels == source[src_key], f"{metric} 登记值与判定层唯一来源不一致"
+
+
+def test_alert_rules_max_thresholds_registered_for_every_managed_metric():
+    """每个受管告警指标都要显式登记值域（8.4 适配踩过"默认 100 卡死合法档位"）。"""
+    from iims_server.dao import alert_rules
+
+    for metric in alert_rules.DEFAULT_THRESHOLDS:
+        if metric.startswith(("k8s_", "flink_")):
+            upper = alert_rules.max_threshold(metric)
+            for threshold in alert_rules.DEFAULT_THRESHOLDS[metric].values():
+                assert 0 <= threshold <= upper, f"{metric} 默认值 {threshold} 超出值域 {upper}"
+    # 语义钉死：超配率/工作空间汇总 1000、卷水位 100、重启计数 10000、Pending 86400
+    assert alert_rules.max_threshold("k8s_node_limits_mem_pct") == 1000.0
+    assert alert_rules.max_threshold("k8s_workspace_limits_pct") == 1000.0
+    assert alert_rules.max_threshold("k8s_pvc_used_pct") == 100.0
+    assert alert_rules.max_threshold("k8s_container_restarts_24h") == 10000.0
+    assert alert_rules.max_threshold("k8s_pending_seconds") == 86400.0
+
+
+def test_workspace_limits_has_no_warning_level():
+    """产品定稿"只设红线"：warning 档一旦被人'顺手补上'，展示与告警就会分叉。"""
+    from iims_server.k8s_verdict import DEFAULT_K8S_THRESHOLDS
+
+    assert "warning" not in DEFAULT_K8S_THRESHOLDS["k8s_workspace_limits_pct"]
+
+
+@pytest.mark.parametrize("metric", ["k8s_node_limits_mem_pct", "k8s_pvc_used_pct"])
+def test_k8s_metric_labels_registered(metric):
+    from iims_server.dao import alert_rules
+
+    assert metric in alert_rules.METRIC_LABELS
+    assert alert_rules.METRIC_LABELS[metric].startswith("K8s")

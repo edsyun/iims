@@ -2,7 +2,9 @@
 """告警规则 DAO：`alert_rules` 表的读写入口。
 
 **默认阈值**：磁盘 70/90%、CPU 70/85%、内存 80/90%、连接数 60/80%、
-主从延迟 60/300 秒（warning/critical）。
+主从延迟 60/300 秒（warning/critical）；Flink / K8s 指标一律从各自判定层
+（`flink_verdict` / `k8s_verdict`）**派生登记，不写字面量**（单一来源守卫：
+`tests/test_k8s_threshold_single_source.py`）。
 自定义阈值存储在 `alert_rules` 表中（按 scope + metric + level 唯一）。
 
 **行级防线**：带 scope 的函数把 ``scope`` 放在**第一个位置参数且无默认值**（防线 1）。
@@ -17,6 +19,7 @@ from typing import Any, Mapping
 
 from .. import db
 from ..flink_verdict import DEFAULT_FLINK_THRESHOLDS as _FLINK_THRESHOLDS
+from ..k8s_verdict import DEFAULT_K8S_THRESHOLDS as _K8S_THRESHOLDS
 from ..models import now_text
 from .scope import Scope
 
@@ -83,6 +86,18 @@ DEFAULT_THRESHOLDS: dict[str, dict[str, float]] = {
     "flink_backpressure_ms_per_sec": dict(_FLINK_THRESHOLDS["flink_backpressure"]),
     "flink_gc_time_ms_per_sec": dict(_FLINK_THRESHOLDS["flink_gc_time_ms_per_sec"]),
     "flink_shared_storage_used_pct": dict(_FLINK_THRESHOLDS["flink_shared_storage_used_pct"]),
+    # ---- K8s 集群巡检（后端设计 §4.2，S1 契约；同样只派生、不复刻字面量）----
+    # 展示定级唯一来源是 k8s_verdict.DEFAULT_K8S_THRESHOLDS，这里派生登记，
+    # 让"同一数字写两遍"没有落脚点（守卫见 tests/test_k8s_threshold_single_source.py）。
+    # k8s_workspace_limits_pct 刻意只有 critical（红线）、无 warning 档——照派生原样带过，
+    # 告警引擎接入时不得替它补黄档（get_threshold 缺档会兜底 80.0，那不是任何人的决定）。
+    "k8s_node_limits_mem_pct": dict(_K8S_THRESHOLDS["k8s_node_limits_mem_pct"]),
+    "k8s_node_limits_cpu_pct": dict(_K8S_THRESHOLDS["k8s_node_limits_cpu_pct"]),
+    "k8s_node_pods_pct": dict(_K8S_THRESHOLDS["k8s_node_pods_pct"]),
+    "k8s_workspace_limits_pct": dict(_K8S_THRESHOLDS["k8s_workspace_limits_pct"]),
+    "k8s_container_restarts_24h": dict(_K8S_THRESHOLDS["k8s_container_restarts_24h"]),
+    "k8s_pending_seconds": dict(_K8S_THRESHOLDS["k8s_pending_seconds"]),
+    "k8s_pvc_used_pct": dict(_K8S_THRESHOLDS["k8s_pvc_used_pct"]),
 }
 
 #: 指标中文名（页面展示用）
@@ -97,6 +112,14 @@ METRIC_LABELS: dict[str, str] = {
     "flink_backpressure_ms_per_sec": "Flink 反压时长（ms/s）",
     "flink_gc_time_ms_per_sec": "Flink TM GC 耗时（ms/s）",
     "flink_shared_storage_used_pct": "Flink 共享存储水位（%）",
+    # ---- K8s 集群巡检（单位各异，中文名把口径写全，规则页不再需要额外 tooltip）----
+    "k8s_node_limits_mem_pct": "K8s 节点内存超配率（承诺量/可分配量，%）",
+    "k8s_node_limits_cpu_pct": "K8s 节点 CPU 超配率（承诺量/可分配量，%）",
+    "k8s_node_pods_pct": "K8s 节点容器组数量占比（%）",
+    "k8s_workspace_limits_pct": "K8s 工作空间 limits 汇总占比（%，仅红线档）",
+    "k8s_container_restarts_24h": "K8s 容器重启次数（24h 窗口增量）",
+    "k8s_pending_seconds": "K8s Pod Pending 时长（秒，工程默认值无现网校准）",
+    "k8s_pvc_used_pct": "K8s PVC 实际用量水位（实际用量/卷容量，%）",
 }
 
 #: 阈值上限按指标区分：百分比指标 0–100；主从延迟单位是**秒**（critical 默认 300），
@@ -110,6 +133,16 @@ METRIC_MAX_THRESHOLDS: dict[str, float] = {
     "flink_backpressure_ms_per_sec": 1000.0,
     "flink_gc_time_ms_per_sec": 1000.0,
     "flink_shared_storage_used_pct": 100.0,
+    # ---- K8s（§4.2：S1 就落，别留到联调；否则超配率 202% 这类合法档位会在规则页被静默挡掉）----
+    # "超过 100% 的百分比"（超配率/工作空间汇总，承诺量可 > 可分配量）与
+    # "用量百分比"（容器组占比、卷水位天然 ≤100）是两种语义，值域分开登记，不统一放开。
+    "k8s_node_limits_mem_pct": 1000.0,   # 实测 202%
+    "k8s_node_limits_cpu_pct": 1000.0,   # 实测 217–242%
+    "k8s_workspace_limits_pct": 1000.0,  # 同超配率语义
+    "k8s_node_pods_pct": 100.0,          # 用量百分比：分母 capacity.pods，天然 ≤100
+    "k8s_pvc_used_pct": 100.0,           # 实际用量/卷容量：天然 ≤100
+    "k8s_container_restarts_24h": 10000.0,  # 计数型（24h 窗口增量），非百分比
+    "k8s_pending_seconds": 86400.0,      # 秒数指标，同 db_replication_lag 先例放宽到一天
 }
 
 _DEFAULT_MAX_THRESHOLD = 100.0
