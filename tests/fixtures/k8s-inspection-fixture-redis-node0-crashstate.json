@@ -1,0 +1,130 @@
+{
+ "collected_at_utc": "2026-11-10T03:05Z 组装；语义时点 2026-11-09T15:00:00Z（崩溃态）",
+ "kind": "crash-state snapshot (hybrid)",
+ "_source_matrix": {
+  "pod_object_shape": "现测结构合成（K8s API 无历史对象快照——崩溃当时的完整 Pod 对象**取不到**，此处为同对象现结构+历史实测数值）",
+  "restartCount.redis": "Prometheus 历史点实测 kube_pod_container_status_restarts_total{container=redis} @2026-11-09T15:00Z = 1412（留档 1421 为更晚时刻，同向一致）",
+  "state.waiting.reason": "Prometheus 历史点实测 kube_pod_container_status_waiting_reason{reason=CrashLoopBackOff}=1 @同刻",
+  "ready.redis / ready.sentinel": "Prometheus 历史点实测 =0 / =1 @同刻",
+  "lastState.terminated": "取不到（历史终止原因/exitCode 未留存），按 §4 不输出该 key",
+  "metadata.creationTimestamp": "取不到（旧对象已被重建），保留现值仅为结构占位，断言不应引用"
+ },
+ "pod": {
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+   "name": "redis-node-0",
+   "namespace": "redis",
+   "uid": "7f5647fb-5a9f-41d0-bc10-dcd167e3372b",
+   "labels": {
+    "app.kubernetes.io/component": "node",
+    "app.kubernetes.io/instance": "redis",
+    "app.kubernetes.io/managed-by": "Helm",
+    "app.kubernetes.io/name": "redis",
+    "app.kubernetes.io/version": "8.10.1",
+    "controller-revision-hash": "redis-node-8489774b4f",
+    "helm.sh/chart": "redis-28.0.12",
+    "statefulset.kubernetes.io/pod-name": "redis-node-0"
+   },
+   "creationTimestamp": "2026-11-10T02:34:07Z"
+  },
+  "spec": {
+   "nodeName": "dfr-08",
+   "restartPolicy": "Always",
+   "containers": [
+    {
+     "name": "redis",
+     "image": "docker.tcc-cloud.com/bitnami/redis:8.2.1-debian-12-r0",
+     "resources": {
+      "limits": {
+       "cpu": "150m",
+       "ephemeral-storage": "2Gi",
+       "memory": "192Mi"
+      },
+      "requests": {
+       "cpu": "100m",
+       "ephemeral-storage": "50Mi",
+       "memory": "128Mi"
+      }
+     },
+     "env_keys": [
+      "POD_NAME",
+      "BITNAMI_DEBUG",
+      "REDIS_MASTER_PORT_NUMBER",
+      "ALLOW_EMPTY_PASSWORD",
+      "OPENSSL_FIPS",
+      "REDIS_PASSWORD_FILE",
+      "REDIS_MASTER_PASSWORD_FILE",
+      "REDIS_TLS_ENABLED",
+      "REDIS_PORT",
+      "REDIS_SENTINEL_TLS_ENABLED",
+      "REDIS_SENTINEL_PORT",
+      "REDIS_DATA_DIR"
+     ],
+     "env_values_redacted": true
+    },
+    {
+     "name": "sentinel",
+     "image": "docker.tcc-cloud.com/bitnami/redis-sentinel:8.2.1-debian-12-r0",
+     "resources": {
+      "limits": {
+       "cpu": "150m",
+       "ephemeral-storage": "2Gi",
+       "memory": "192Mi"
+      },
+      "requests": {
+       "cpu": "100m",
+       "ephemeral-storage": "50Mi",
+       "memory": "128Mi"
+      }
+     },
+     "env_keys": [
+      "POD_NAME",
+      "BITNAMI_DEBUG",
+      "REDIS_PASSWORD_FILE",
+      "OPENSSL_FIPS",
+      "REDIS_SENTINEL_TLS_ENABLED",
+      "REDIS_SENTINEL_PORT"
+     ],
+     "env_values_redacted": true
+    }
+   ]
+  },
+  "status": {
+   "phase": "Running",
+   "startTime": "2026-11-10T02:34:07Z",
+   "podIP": "<IP-masked>",
+   "hostIP": "<IP-masked>",
+   "containerStatuses": [
+    {
+     "name": "redis",
+     "restartCount": 1412,
+     "ready": false,
+     "image": "docker.tcc-cloud.com/bitnami/redis:8.2.1-debian-12-r0",
+     "state": {
+      "waiting": {
+       "reason": "CrashLoopBackOff"
+      }
+     }
+    },
+    {
+     "name": "sentinel",
+     "restartCount": 0,
+     "ready": true,
+     "image": "docker.tcc-cloud.com/bitnami/redis-sentinel:8.2.1-debian-12-r0",
+     "state": {
+      "running": {}
+     },
+     "lastState": {}
+    }
+   ]
+  }
+ },
+ "prometheus_measurements_at_this_timepoint": {
+  "query_time": "2026-11-09T15:00:00Z",
+  "kube_pod_container_status_restarts_total_redis": "1412",
+  "kube_pod_container_status_waiting_reason_CrashLoopBackOff_redis": "1",
+  "kube_pod_container_status_ready_redis": "0",
+  "kube_pod_container_status_ready_sentinel": "1"
+ }
+}
