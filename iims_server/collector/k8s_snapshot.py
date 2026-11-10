@@ -24,9 +24,11 @@ list；扇出到 14 个命名空间会把 20 次变 200 次并破坏"同一快�
 例外按设计表走**命名空间 + labelSelector**（DevOps verbatim 实测形态），只对
 "入口清单 ∪ Ingress 后端"逐服务取**全部分片**——10a 的聚合契约由采集层凑齐。
 
-**首期拉取集**：只拉判定层现在就消费的资源；`batch/policy/autoscaling/storage`
-等组的**路径已在常量表登记、能力已在探测表覆盖**，清单拉取随 S2 展示项接入——
-没有消费者的取数就是无主数据（解析即脱敏的前提是"挑出来的字段有人判"）。
+**首期拉取集**：判定层现在消费的全部资源（apps 三形态、ingresses、L4 治理七组
+`LIGHT_GROUPS`——消费者唯一是 `k8s_verdict._governance`，只统计不判级；
+ingressclasses 供 K19c 现况行）；`storageclasses` 仍**只登记路径 + 能力探测**，
+没有消费者就不取——没有消费者的取数就是无主数据（§11-N11 双向约束：这既不
+成为提前取数的理由，也不成为删项的理由）。
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ from ..k8s_models import (
     EndpointSliceInfo,
     EventInfo,
     IngressInfo,
+    LightObjectInfo,
     NamespaceInfo,
     NodeInfo,
     PodInfo,
@@ -94,6 +97,16 @@ WORKLOAD_KINDS: dict[str, str] = {
     "statefulsets": "StatefulSet",
     "daemonsets": "DaemonSet",
 }
+
+#: L4 治理汇总三项（K25/K28 汇总提示 + K27 数字）与 K26/K19c 现况行的清单组——
+#: 消费方唯一在 `k8s_verdict._governance`（只统计不判级），解析形态统一走
+#: `LightObjectInfo`（只留标识）。§11-N11 的 7 条路径全在这里，`storageclasses`
+#: 仍只登记 + 探测（K22 的消费者是 PV，不需要它）。
+LIGHT_GROUPS: tuple[str, ...] = (
+    "resourcequotas", "limitranges",
+    "horizontalpodautoscalers", "poddisruptionbudgets",
+    "jobs", "cronjobs", "ingressclasses",
+)
 
 #: EndpointSlice 按命名空间 + labelSelector 取该 Service 的**全部分片**（设计 §3.4 表）。
 ENDPOINTSILICE_NS_PATH = "/apis/discovery.k8s.io/v1/namespaces/{ns}/endpointslices"
@@ -266,6 +279,13 @@ def build_snapshot(
     rows = fetch_group("ingresses")
     ingresses = () if rows is None else tuple(IngressInfo.from_api(r) for r in rows)
 
+    # ---- 2b) L4 治理清单组（K25/K28 消费者 + K26 预登记；失败只记 gaps）--------
+    extras: dict[str, tuple] = {"ingresses": ingresses}
+    for key in LIGHT_GROUPS:
+        rows = fetch_group(key)
+        if rows is not None:
+            extras[key] = tuple(LightObjectInfo.from_api(r) for r in rows)
+
     # ---- 3) endpointslices：A15 先行，未放行只记 gaps，绝不回退判 F ------------
     slices: list[EndpointSliceInfo] = []
     want = {(ns, name) for ns, name, _ws in (split_entry_ident(e) for e in entry_ids)}
@@ -289,6 +309,6 @@ def build_snapshot(
         cluster_id=cluster_id,
         nodes=nodes, pods=pods, workloads=tuple(workloads), services=services,
         endpoint_slices=tuple(slices), events=events, pvs=pvs, pvcs=pvcs,
-        namespaces=namespaces, extras={"ingresses": ingresses}, gaps=gaps,
+        namespaces=namespaces, extras=extras, gaps=gaps,
         flags=frozenset(flags), elapsed_ms=round((clock() - start) * 1000.0, 1),
     )

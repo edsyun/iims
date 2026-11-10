@@ -56,6 +56,14 @@ HEALTHY = {
     "/apis/apps/v1/statefulsets": list_payload([]),
     "/apis/apps/v1/daemonsets": list_payload([]),
     "/apis/networking.k8s.io/v1/ingresses": list_payload([]),  # F10：现网 Ingress 0 条
+    # L4 治理七组（§11-N11 路径；现网事实：rq/lr/hpa/pdb/jobs/cronjobs 全 0 个）
+    "/api/v1/resourcequotas": list_payload([]),
+    "/api/v1/limitranges": list_payload([]),
+    "/apis/autoscaling/v2/horizontalpodautoscalers": list_payload([]),
+    "/apis/policy/v1/poddisruptionbudgets": list_payload([]),
+    "/apis/batch/v1/jobs": list_payload([]),
+    "/apis/batch/v1/cronjobs": list_payload([]),
+    "/apis/networking.k8s.io/v1/ingressclasses": list_payload([]),
 }
 
 
@@ -91,6 +99,9 @@ def test_healthy_snapshot_fills_all_fields(monkeypatch):
     assert [p.name for p in raw.pods] == ["gw-1"]
     assert [s.name for s in raw.services] == ["gateway"]
     assert raw.extras["ingresses"] == ()
+    # L4 七组全部**给了键**（空 = 事实 0 个，不是缺数；verdict 治理项因此可判"全 0"）
+    for key in snap.LIGHT_GROUPS:
+        assert raw.extras[key] == (), key
     # 空集合是"事实 0 个"：元组为空但**不进 gaps**（F14/抑制规则 8）
     assert raw.events == () and raw.pvs == () and raw.pvcs == ()
     assert len(raw.workloads) == 1 and raw.workloads[0].kind == "Deployment"
@@ -99,6 +110,23 @@ def test_healthy_snapshot_fills_all_fields(monkeypatch):
     sel = fake.params_for("/apis/discovery.k8s.io/v1/namespaces/dfr/endpointslices")
     assert sel["labelSelector"] == "kubernetes.io/service-name=gateway"
     assert sel["limit"] == 500
+
+
+def test_light_group_parsed_into_extras_with_namespace(monkeypatch):
+    fake = healthy_server()
+    fake.routes["/api/v1/resourcequotas"] = list_payload([
+        {"metadata": {"name": "rq-main", "namespace": "dfr"}}])
+    raw = build(fake, monkeypatch)
+    (item,) = raw.extras["resourcequotas"]
+    assert (item.namespace, item.name) == ("dfr", "rq-main")
+
+
+def test_light_group_absent_group_records_gap_not_zero(monkeypatch):
+    fake = healthy_server()
+    fake.fail_with("/apis/policy/v1/poddisruptionbudgets", 404)
+    raw = build(fake, monkeypatch)
+    assert "policy/v1" in raw.gaps["poddisruptionbudgets"]
+    assert "poddisruptionbudgets" not in raw.extras   # 未注册 ≠ 0 个：键都不给
 
 
 def test_events_pulled_with_warning_selector_only(monkeypatch):

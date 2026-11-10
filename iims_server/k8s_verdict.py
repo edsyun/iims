@@ -1,10 +1,12 @@
 # iims_server/k8s_verdict.py
 """K8s 巡检判定层（**零 I/O 纯函数**；设计稿 §4）。
 
-**本版是 S1 契约骨架**（2026-11-10 后端设计 §12 S1 行）：数据类、阈值/fail 键常量、
-唯一推导入口 `derive_status()`、K17 取数判据 `_serving_backends()` 已完整实现；
-`verdict()` 的 26 项判定规则体**不在这一版填**——按 §4.4「抑制规则 → 实现位置 →
-点名用例」表在 S1b 填充，测试工程师现在就可以对着本文件的签名与 §4.4 表写用例。
+P0 判据项的**唯一登记表是 `K_ITEM_PHASE`**（K 码 → 批次归属：`S1b 已实现` /
+`S2 装配`——标 S2 是"归属"不是"未做"，验收落点在 S2 报告/Web 装配出口）。
+"26 项"这类计数话一律引用这张表，模块文档、测试头、报告都不许各写数字
+（数字有两处写法就必然漂移）。本文件的签名与常量就是全部对外契约：
+`derive_status()` 是唯一推导入口，`verdict()` 是规则体总入口，阈值字面量只住
+本模块（守卫 `tests/test_k8s_threshold_single_source.py` 全仓扫表形态）。
 
 三条钉死的结构约束（都来自管理员裁决，改动前先读 §4.6 / D-12）：
 
@@ -46,6 +48,9 @@ __all__ = [
     "DEFAULT_K8S_THRESHOLDS",
     "K8S_FAIL_KEYS",
     "ITEM_LABELS",
+    "K_ITEM_PHASE",
+    "PHASE_S1B",
+    "PHASE_S2",
     "ADDRESS_TYPE_FAMILY",
     "K8sRaw",
     "K8sScopeConfig",
@@ -202,6 +207,38 @@ ITEM_LABELS: dict[str, str] = {
     "pvc_pending": "PVC 未绑定",                       # K21
     "pvc_usage": "存储卷用量水位",                     # K23
     "pv_residual": "PV 残留待回收",                    # K24
+}
+
+
+# ---------------------------------------------------------------------------
+# P0 项 → 批次归属 唯一登记表（产品 §8.2 计数落点；docstring/测试头/报告一律引用本表）
+# ---------------------------------------------------------------------------
+
+PHASE_S1B = "S1b 已实现"
+#: **标 S2 是"归属"不是"未做"**（v4.9 拍板）：L4 三项 + K7 的验收落点本来就在
+#: S2 的报告/Web 装配出口——判定层对 L4 三项**只统计、只出汇总提示、不出判级键**
+#: （D1：L4 只进报告不判级；ITEM_LABELS 不含这三键是正确形态，不是缺口）。
+#: 装配出口断言由测试在 S2 钉（红绿灯在报告/Web 出口，不等待判定层键）。
+PHASE_S2 = "S2 装配"
+
+#: 26 个 P0 项逐行登记（L0 全部 7 项 + L1 的 K8–K14 + L2 入口面 + L3 事件存储 +
+#: L4 治理三项）。K7 的"展示版本与实际版本错配"验收落点在报告装配（版本探针载荷
+#: → 报告行），按归属登记，同样不是缺口。
+K_ITEM_PHASE: dict[str, str] = {
+    # L0（7）
+    "K1": PHASE_S1B, "K2": PHASE_S1B, "K3": PHASE_S1B, "K4": PHASE_S1B,
+    "K5": PHASE_S1B, "K6": PHASE_S1B,
+    "K7": PHASE_S2,
+    # L1（7）
+    "K8": PHASE_S1B, "K9": PHASE_S1B, "K10": PHASE_S1B, "K11": PHASE_S1B,
+    "K12": PHASE_S1B, "K13": PHASE_S1B, "K14": PHASE_S1B,
+    # L2 入口面（5）
+    "K17": PHASE_S1B, "K18": PHASE_S1B, "K19": PHASE_S1B, "K19b": PHASE_S1B,
+    "K19c": PHASE_S1B,
+    # L3 事件与存储（4）
+    "K20": PHASE_S1B, "K21": PHASE_S1B, "K22": PHASE_S1B, "K23": PHASE_S1B,
+    # L4 治理汇总（3，§11-N10/N11：统计与汇总提示在本层，判级键**刻意不出**）
+    "K25": PHASE_S2, "K27": PHASE_S2, "K28": PHASE_S2,
 }
 
 # ---------------------------------------------------------------------------
@@ -541,6 +578,7 @@ def verdict(
     _services(cfg, raw, slices_by_svc, hits, notes, add)
     _events(cfg, raw, hits, notes, metrics, ts, add)
     _storage(cfg, raw, hits, notes, metrics, add)
+    _governance(cfg, raw, live, notes, metrics)
 
     return _finalize(raw, cfg, hits, notes, metrics, actions, pending_manual,
                      state, ts, keys)
@@ -971,7 +1009,16 @@ def _services(cfg, raw, slices_by_svc, hits, notes, add) -> None:
 def _ingress_backends(cfg, raw, slices_by_svc, notes, add) -> None:
     ingresses = raw.extras.get("ingresses", ())
     if not ingresses and not raw.gaps.get("ingresses"):
-        notes.append("Ingress 0 条：入口走 NodePort，本项仅统计不判级（空集合 ≠ 故障）")
+        # 产品 §8.2 禁令：Ingress 0 条不出红灯、不把空集合当"通过"；
+        # "入口走 NodePort"是**现网观察不是永久因果**——只有范围内确有 NodePort
+        # Service 时才允许这么指认，否则用中性措辞（"未发现 Ingress 异常"同型反面）。
+        nodeport_in_scope = any(
+            svc.node_ports and _in_scope(cfg, svc.namespace) for svc in raw.services)
+        if nodeport_in_scope:
+            notes.append("Ingress 0 条：范围内存在 NodePort Service，入口按 NodePort 看待"
+                         "——本项仅统计不判级（空集合 ≠ 故障）")
+        else:
+            notes.append("Ingress 0 条：本项仅统计不判级（空集合 ≠ 故障，入口形态不指认）")
     for ing in ingresses:
         if not isinstance(ing, IngressInfo) or not _in_scope(cfg, ing.namespace):
             continue
@@ -1075,6 +1122,107 @@ def _pvc_key(cfg, v) -> str:
 
 def _gi(nbytes: float | None) -> str:
     return f"{nbytes / 1024**3:.1f} Gi" if nbytes else "未知"
+
+
+# ---------------------------------------------------------------------------
+# L4 治理汇总三项（K25 / K27 / K28；§11-N10/N11 装配——统计与汇总提示在此，
+# 判级键与红绿灯归属 S2 报告/Web 装配出口）
+# ---------------------------------------------------------------------------
+
+#: 每项最多列名数——"汇总一条提示，不逐项目刷屏"的机械保证（超出只报计数）。
+_GOVERN_LIST_CAP = 5
+
+#: 哨兵：清单组既不在 extras 也不在 gaps = **本批未采集**（手工构造的旧输入），
+#: 静默不判。真实采集层恒满足"给键或记 gap"二选一（§11-N10 装配时定的契约），
+#: 第三种形态不是"0 个"也不是"取不到"，不许出任何结论或噪音。
+_NOT_COLLECTED = object()
+
+
+def _governance(cfg, raw, live, notes, metrics) -> None:
+    """L4 三项**只统计、只出汇总提示**：一条 messages + 两行 metrics，判级键刻意不出。
+
+    （v4.9 归属口径：红绿灯落 S2 报告/Web 装配出口，用例断言装配输出、
+    不等判定层键；"没有消费者的取数"是双向约束——既不提前取数，也不删项。）
+    """
+    workspaces = {cfg.workspace_of[ns] for ns in cfg.in_scope if cfg.workspace_of.get(ns)}
+    unlabeled = [ns for ns in cfg.in_scope if not cfg.workspace_of.get(ns)]
+    if unlabeled:
+        notes.append(f"{len(unlabeled)} 个范围内命名空间未标记工作空间"
+                     "（不进项目汇总分母，不猜归属）")
+
+    def group_items(key: str) -> list | None | object:
+        """可读清单 → 对象列表（空 = 事实 0 个）；gap → None（不判并记原因）；
+        键与 gap 都缺 → `_NOT_COLLECTED`（本批未采集，静默不判）。"""
+        if raw.gaps.get(key):
+            return None
+        if key not in raw.extras:
+            return _NOT_COLLECTED
+        return list(raw.extras[key])
+
+    def workspaces_with(*item_lists: list) -> set[str]:
+        have: set[str] = set()
+        for items in item_lists:
+            for it in items:
+                ws = cfg.workspace_of.get(it.namespace, "")
+                if ws and it.namespace in cfg.in_scope:
+                    have.add(ws)
+        return have
+
+    # —— K27：每项目容器组数量 + QoS 分布（口径标注：范围/运行态，L312 Be 断言）——
+    pods_by_ws: dict[str, int] = {}
+    qos: dict[str, int] = {}
+    for p in live:
+        if not _in_scope(cfg, p.namespace):
+            continue
+        ws = cfg.workspace_of.get(p.namespace, "未标记工作空间")
+        pods_by_ws[ws] = pods_by_ws.get(ws, 0) + 1
+        qos[p.qos_class or "Unknown"] = qos.get(p.qos_class or "Unknown", 0) + 1
+    metrics["pods_by_workspace"] = "每项目容器组数量（范围/运行态）：" + (
+        "、".join(f"{ws} {n}" for ws, n in sorted(pods_by_ws.items(), key=lambda x: -x[1]))
+        or "范围内 0 个") + f"；合计 {sum(pods_by_ws.values())}"
+    metrics["qos_distribution"] = "QoS 分布（范围/运行态）：" + (
+        "、".join(f"{k} {n}" for k, n in sorted(qos.items(), key=lambda x: -x[1])) or "无")
+
+    # —— K25：ResourceQuota / LimitRange 缺失（5 项目全 0 也只出**一条汇总提示**，
+    #    不判级、不出键——红绿灯归属 S2 装配出口，这里只把事实摆进 messages）——
+    rq, lr = group_items("resourcequotas"), group_items("limitranges")
+    if _NOT_COLLECTED in (rq, lr):
+        pass                                        # 本批未采集：静默不判
+    elif rq is None or lr is None:
+        notes.append("K25 本轮不可得（quota 清单取不到）：未配置 ≠ 没配，不统计")
+    elif workspaces:
+        missing = sorted(workspaces - workspaces_with(rq, lr))
+        if missing:
+            listed = "、".join(missing[:_GOVERN_LIST_CAP]) + \
+                   ("…" if len(missing) > _GOVERN_LIST_CAP else "")
+            notes.append(f"{len(missing)}/{len(workspaces)} 个项目未配置 "
+                         f"ResourceQuota / LimitRange：{listed}（汇总一条提示，不逐项目刷屏）")
+
+    # —— K28：HPA / PDB / Ingress 三者全无（项目网关项按 §0 第 7 条首期不做）——
+    hpa, pdb, ing = (group_items("horizontalpodautoscalers"),
+                     group_items("poddisruptionbudgets"), group_items("ingresses"))
+    if _NOT_COLLECTED in (hpa, pdb, ing):
+        pass
+    elif hpa is None or pdb is None or ing is None:
+        notes.append("K28 本轮不可得（HPA/PDB/Ingress 清单有缺）：缺数 ≠ 0，不统计")
+    elif workspaces:
+        missing = sorted(workspaces - workspaces_with(hpa, pdb, ing))
+        if missing:
+            listed = "、".join(missing[:_GOVERN_LIST_CAP]) + \
+                   ("…" if len(missing) > _GOVERN_LIST_CAP else "")
+            notes.append(f"{len(missing)}/{len(workspaces)} 个项目 HPA / PDB / Ingress "
+                         f"全未配置：{listed}（汇总一条提示，不逐项目刷屏）")
+
+    # —— K26 预登记数据 + K19c 的入口控制器现况行：只计数、写成本轮所见 ——
+    jobs, cjs = group_items("jobs"), group_items("cronjobs")
+    if isinstance(jobs, list) and isinstance(cjs, list):
+        metrics["jobs_overview"] = (
+            f"Jobs {len(jobs)} / CronJobs {len(cjs)}（范围计数，K26 预登记不判级）")
+    cls = group_items("ingressclasses")
+    if isinstance(cls, list):
+        metrics["ingressclass_overview"] = (
+            f"IngressClass {len(cls)} 个（本轮所见，非永久结论；"
+            f"0 个与 Ingress 0 条互证入口当前走 NodePort）")
 
 
 def _finalize(raw, cfg, hits, notes, metrics, actions, pending_manual, state, ts, keys) -> K8sCheck:

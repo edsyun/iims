@@ -1,5 +1,6 @@
 # tests/test_k8s_verdict_rules.py
-"""S1b 判定规则体单测：26 项判定的 happy/error/edge + 11 条抑制逐条对号。
+"""判定规则体单测：项清单与批次阶段以 `v.K_ITEM_PHASE` 唯一登记表为准
+（happy/error/edge + 11 条抑制逐条对号；本文件不再自写"26 项"这类计数）。
 
 全部离线零 I/O（产品 A3）：直接构造 `K8sRaw`/`K8sScopeConfig` dataclass，
 假 HTTP 覆盖不到的抑制规则**只有靠这一层才能钉死**——这正是判定层必须
@@ -20,6 +21,7 @@ from iims_server.k8s_models import (
     EndpointSliceInfo,
     EventInfo,
     IngressInfo,
+    LightObjectInfo,
     NodeInfo,
     PodInfo,
     PvcInfo,
@@ -552,3 +554,92 @@ def test_numeric_metrics_only_judging_caliber_and_never_grades():
     assert m["k8s:n1:limits_mem_pct"] == 46.9                       # 节点全量口径（判级那条）
     assert m["k8s:pods:total"] == 2.0 and m["k8s:nodes:total"] == 1.0
     assert not any("verdict" in k or "severity" in k for k in m)     # 绝不判级
+
+
+# ---- S2 前置装配：K_ITEM_PHASE 登记表 + L4 三项统计形态（§11-N10/N11）----------
+# v4.9 归属口径：判定层对 K25/K27/K28 **只统计、只出汇总提示、不出判级键**；
+# 红绿灯与用例断言归 S2 报告/Web 装配出口。这里钉的是"形态正确"，不是"键已就位"。
+
+GOV_CFG = dict(in_scope=frozenset({"p1", "p2", "p3", "p4", "p5"}),
+               workspace_of={f"p{i}": f"ws{i}" for i in range(1, 6)})
+GOV_KEYS = ("ingresses", "resourcequotas", "limitranges", "horizontalpodautoscalers",
+            "poddisruptionbudgets", "jobs", "cronjobs", "ingressclasses")
+
+
+def gov_extras(**overrides) -> dict:
+    """五项目"治理清单全采集、全 0"的 extras 形态（真实快照成功即给键）。"""
+    extras = {k: () for k in GOV_KEYS}
+    extras.update(overrides)
+    return extras
+
+
+def test_item_phase_registry_is_single_source_of_count():
+    assert len(v.K_ITEM_PHASE) == 26                       # P0 计数只从登记表派生
+    assert set(v.K_ITEM_PHASE.values()) == {v.PHASE_S1B, v.PHASE_S2}
+    assert {k for k, p in v.K_ITEM_PHASE.items() if p == v.PHASE_S2} ==         {"K7", "K25", "K27", "K28"}                        # 标 S2 是归属，不是未做
+    # **负向钉**：L4 三项没有判定键——谁"顺手"加键就是偏离 D1（只进报告不判级）
+    assert "quota_absence" not in v.ITEM_LABELS
+    assert "governance_absence" not in v.ITEM_LABELS
+
+
+def test_frozen_five_projects_all_zero_emits_exactly_one_summary_each():
+    """产品 §8.2 L321 场景的判定层半边：各**一条**汇总提示，零判级键、零红灯。"""
+    ck = v.verdict(v.K8sRaw(cluster_id="c", extras=gov_extras()),
+                   cfg=v.K8sScopeConfig(**GOV_CFG), now=NOW)
+    q = [m for m in ck.messages if "ResourceQuota / LimitRange" in m]
+    g = [m for m in ck.messages if "HPA / PDB / Ingress" in m]
+    assert len(q) == 1 and len(g) == 1                    # **一条**，不是 5 条
+    assert "5/5" in q[0] and "5/5" in g[0]
+    assert not keys(ck, "quota_absence") and not keys(ck, "governance_absence")
+    assert ck.verdict == "ok"                             # 统计形态不碰红绿灯
+    assert "未发现 Ingress 异常" not in " ".join(ck.messages)   # 空集合当通过：禁
+
+
+def test_k27_project_summary_and_qos_carry_caliber_labels():
+    raw = v.K8sRaw(cluster_id="c", extras=gov_extras(
+        resourcequotas=(LightObjectInfo(namespace="p1", name="q1"),)),
+        pods=(pod(ns="p1", name="a"), pod(ns="p2", name="b"), pod(ns="p2", name="c")))
+    ck = v.verdict(raw, cfg=v.K8sScopeConfig(**GOV_CFG), now=NOW)
+    assert "（范围/运行态）" in ck.metrics["pods_by_workspace"]
+    assert "ws2 2" in ck.metrics["pods_by_workspace"] and "合计 3" in ck.metrics["pods_by_workspace"]
+    assert "Burstable 3" in ck.metrics["qos_distribution"]
+    q = [m for m in ck.messages if "ResourceQuota / LimitRange" in m]
+    assert len(q) == 1 and "4/5" in q[0]                  # 已配置的项目不进缺失列表
+    assert "ws1" not in q[0].split("：")[1]
+
+
+def test_governance_skips_when_lists_unavailable_not_as_zero():
+    """gap（取不到）≠ 空清单（0 个）≠ 未采集（无键）：三种输入三种行为。"""
+    ck = v.verdict(v.K8sRaw(cluster_id="c", extras=gov_extras(),
+                            gaps={"resourcequotas": "未授权（403）"}),
+                   cfg=v.K8sScopeConfig(**GOV_CFG), now=NOW)
+    assert not any("ResourceQuota / LimitRange" in m and "未配置" in m for m in ck.messages)
+    assert any("K25 本轮不可得" in m for m in ck.messages)
+    assert any("HPA / PDB / Ingress" in m for m in ck.messages)   # 其余组仍照常统计
+    ck2 = v.verdict(v.K8sRaw(cluster_id="c", extras={}),   # 本批未采集：静默不判不刷屏
+                    cfg=v.K8sScopeConfig(**GOV_CFG), now=NOW)
+    assert not any("K25" in m or "K28" in m or "ResourceQuota" in m for m in ck2.messages)
+
+
+def test_jobs_and_ingressclass_counts_are_this_round_observation():
+    ck = v.verdict(v.K8sRaw(cluster_id="c", extras=gov_extras(
+        jobs=tuple(LightObjectInfo("p1", f"j{i}") for i in range(3)))),
+        cfg=v.K8sScopeConfig(**GOV_CFG), now=NOW)
+    assert ck.metrics["jobs_overview"] == "Jobs 3 / CronJobs 0（范围计数，K26 预登记不判级）"
+    assert "本轮所见" in ck.metrics["ingressclass_overview"]      # 措辞口径：不固化因果
+    assert not keys(ck, "jobs_overview")
+
+
+def test_k19c_nodeport_claim_is_conditional_on_evidence():
+    """"入口走 NodePort"只在范围内确有 NodePort Service 时指认，否则中性措辞。"""
+    with_np = v.verdict(v.K8sRaw(cluster_id="c", extras=gov_extras(),
+                                 services=(svc(name="gw", node_ports=(30080,)),)),
+                        cfg=cfg(), now=NOW)
+    assert any("范围内存在 NodePort Service" in m for m in with_np.messages)
+    neutral = v.verdict(v.K8sRaw(cluster_id="c", extras=gov_extras(),
+                                 services=(svc(name="api", type_="ClusterIP",
+                                               node_ports=()),)),
+                        cfg=cfg(), now=NOW)
+    notes = [m for m in neutral.messages if "Ingress 0 条" in m]
+    assert notes and "NodePort" not in notes[0]            # 不指认、不编因果
+    assert "空集合 ≠ 故障" in notes[0]

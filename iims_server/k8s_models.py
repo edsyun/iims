@@ -45,6 +45,7 @@ __all__ = [
     "PvcInfo",
     "StorageClassInfo",
     "IngressInfo",
+    "LightObjectInfo",
     "resource_names",
     "label_values",
 ]
@@ -787,6 +788,25 @@ class IngressInfo:
             name=str(meta.get("name", "")),
             backend_services=tuple(dict.fromkeys(names)),
         )
+
+
+@dataclass(frozen=True)
+class LightObjectInfo:
+    """治理类清单对象（quota/limitrange/hpa/pdb/job/cronjob）的**最小形态**：只留标识。
+
+    K25/K28 只判"该范围内有没有"——spec 细节（配额硬顶、PDB 布尔、job 完成状态）
+    一个都不进内存（解析即脱敏的同一纪律）。名字带命名空间是因为归属由它派生，
+    集群级对象（如 PV 形态的资源）ns 为空串。
+    """
+
+    namespace: str
+    name: str
+
+    @classmethod
+    def from_api(cls, obj: Mapping[str, Any]) -> "LightObjectInfo":
+        meta = _meta(obj)
+        return cls(namespace=str(meta.get("namespace", "")),
+                   name=str(meta.get("name", "")))
 
 
 def resource_names(items: Any) -> tuple[str, ...]:
