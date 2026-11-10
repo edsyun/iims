@@ -17,7 +17,6 @@ from typing import Any, Mapping
 
 from .. import db
 from ..flink_verdict import DEFAULT_FLINK_THRESHOLDS as _FLINK_THRESHOLDS
-from ..k8s_verdict import ALERT_METRIC as _K8S_ALERT_METRIC
 from ..models import now_text
 from .scope import Scope
 
@@ -88,11 +87,6 @@ DEFAULT_THRESHOLDS: dict[str, dict[str, float]] = {
     "flink_backpressure_ms_per_sec": dict(_FLINK_THRESHOLDS["flink_backpressure"]),
     "flink_gc_time_ms_per_sec": dict(_FLINK_THRESHOLDS["flink_gc_time_ms_per_sec"]),
     "flink_shared_storage_used_pct": dict(_FLINK_THRESHOLDS["flink_shared_storage_used_pct"]),
-    # ---- K8s 集群（2026-11-10 K8s 巡检设计 §5.1）----
-    # **只登记这一条**：集群级 fail 的判据以 `k8s_verdict` 为唯一来源，**不按 G1–G4
-    # 各复刻一套阈值**（Flink 设计 §6.2 已写明「展示定级 vs 主动告警两处不许复刻」）。
-    # 值是布尔语义（1 = 异常），阈值不参与比较，只为页面/邮件有统一的标签与档位。
-    _K8S_ALERT_METRIC: {"warning": 1.0, "critical": 1.0},
 }
 
 #: 指标中文名（页面展示用）
@@ -108,7 +102,6 @@ METRIC_LABELS: dict[str, str] = {
     "flink_backpressure_ms_per_sec": "Flink 反压时长（ms/s）",
     "flink_gc_time_ms_per_sec": "Flink TM GC 耗时（ms/s）",
     "flink_shared_storage_used_pct": "Flink 共享存储水位（%）",
-    _K8S_ALERT_METRIC: "K8s 集群异常（布尔）",
 }
 
 #: 阈值上限按指标区分：百分比指标 0–100；主从延迟单位是**秒**（critical 默认 300），
@@ -124,8 +117,6 @@ METRIC_MAX_THRESHOLDS: dict[str, float] = {
     "flink_backpressure_ms_per_sec": 1000.0,
     "flink_gc_time_ms_per_sec": 1000.0,
     "flink_shared_storage_used_pct": 100.0,
-    # K8s 集群异常是布尔档位（1 = 异常），上限 1
-    _K8S_ALERT_METRIC: 1.0,
 }
 
 _DEFAULT_MAX_THRESHOLD = 100.0

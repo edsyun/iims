@@ -52,7 +52,6 @@ from iims_server.dao import flink_links as flink_dao  # noqa: E402
 from iims_server.dao import host_monitor as host_dao  # noqa: E402
 from iims_server.dao import instances as instances_dao  # noqa: E402
 from iims_server.dao import inspection_runs as runs_dao  # noqa: E402
-from iims_server.dao import k8s_clusters as k8s_dao  # noqa: E402
 from iims_server.dao import memberships as grants  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao import targets as targets_dao  # noqa: E402
@@ -115,8 +114,6 @@ BUNDLE_PROJECT_ID = "id-isolation-bundle"
 SECRET_SSH_PW = "FAKE-Ssh-Pa55w0rd-51c7ab3e9d024f68"
 #: 主机监控夹具里的主机 IP。
 SECRET_HOST_IP = "10.0.0.7"
-#: K8s 集群的只读 SA token：同样只许"已配置/未配置"，明文与密文都不许进任何响应体。
-SECRET_K8S_TOKEN = "FAKE-K8s-Sa-Token-9f2c7ab64d10e583"
 
 #: 整库快照覆盖的表（刻意**不含** ``session``：每个请求都会滑动过期刷新它）。
 #: 主机监控三张表必须纳入：越权守卫要能直接"看见"监控写路由真正改的表，否则
@@ -283,20 +280,6 @@ def secret_world(server_app):
             cluster="test-cluster",
             job_name="test-job",
         )
-        # K8s 集群巡检：造一条集群 + 一条 SA token 密文，供列表页/编辑页扫描用。
-        # **启用为假**是常态（测试连接成功前不可启用），页面照样要渲染三态文案。
-        k8s_cluster = k8s_dao.create_cluster(
-            all_scope(), conn, project.slug,
-            name="密文集群",
-            api_server="https://10.0.0.9:6443",
-            namespaces="ns-a,ns-b",
-            kubesphere_url="https://ks.example.com:30880",
-            note="扫描用",
-        )
-        k8s_cred = k8s_dao.upsert_credential(
-            all_scope(), conn, project.slug, k8s_cluster.id,
-            token=SECRET_K8S_TOKEN, master_key=secretstore.load_master_key(),
-        )
     finally:
         conn.close()
     return {
@@ -311,9 +294,6 @@ def secret_world(server_app):
         "alert_id": alert_id,
         # Flink CDC：链路编辑页要一个真实存在的链路 ID
         "link_id": flink_link.id,
-        # K8s 集群：编辑页要一个真实存在的集群 ID；token 密文供第 4 条密文探针
-        "cluster_id": k8s_cluster.id,
-        "k8s_token_cipher": k8s_cred.token_enc,
     }
 
 
@@ -1006,13 +986,6 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("flink_detail", "/projects/{slug}/flink/{link_id}"),
     ("flink_new", "/projects/{slug}/flink/new"),
     ("flink_edit", "/projects/{slug}/flink/{link_id}/edit"),
-    # K8s 集群巡检（`routes_k8s.py`）：列表页 + 新建表单 + 编辑表单。
-    # 必须登记——第 4 条的"响应体不含秘密"扫描按这张表遍历，漏登记 = 给新页面留一个
-    # 密文泄漏盲区。SA token 只许以「已配置 / 未配置」出现，明文与密文都不许进响应体
-    # （编辑页**不含** token 输入框值，轮换走独立表单的 `type="password" value=""`）。
-    ("k8s_list", "/projects/{slug}/k8s"),
-    ("k8s_new", "/projects/{slug}/k8s/new"),
-    ("k8s_edit", "/projects/{slug}/k8s/{cluster_id}/edit"),
 )
 
 #: 第 4 条扫描清单**显式豁免**的页面（键是 :func:`_canonical_route` 后的路径）。
@@ -1066,8 +1039,6 @@ def _all_get_pages(world: dict, import_token: str) -> list[tuple[str, str]]:
         "{alert_id}": str(world["alert_id"]),
         # Flink CDC 链路管理：链路编辑页要一个**真实存在**的链路 ID
         "{link_id}": str(world["link_id"]),
-        # K8s 集群巡检：编辑页要一个**真实存在**的集群 ID
-        "{cluster_id}": str(world["cluster_id"]),
     }
     pages = []
     for label, template in _PAGE_TEMPLATES:
@@ -1153,15 +1124,11 @@ def test_no_response_body_ever_contains_a_secret(
     # 且两者都是**真扫描输入**（下面都并进 ``secrets``），不是只断言不用。
     assert override_ciphertext, "库里没有主机级覆盖密文：第 4 条的覆盖密文扫描会退化成空跑"
     assert key_path_ciphertext, "库里没有 key_path 密文：第 4 条的 key_path 密文扫描会退化成空跑"
-    # K8s 的 SA token 密文同理：夹具写不出密文就等于这一路没被扫到。
-    assert secret_world["k8s_token_cipher"], "夹具没写出 K8s SA token 密文"
     secrets = [
         SECRET_PW,
         SECRET_WEBHOOK,
         BUNDLE_PW,
         SECRET_SSH_PW,
-        SECRET_K8S_TOKEN,
-        secret_world["k8s_token_cipher"],
         *password_ciphertext,
         *webhook_ciphertext,
         # key_path 密文此前只断言、没并进来，等于"断言说扫了、实际没扫"——并进来才名副其实。
@@ -1173,9 +1140,8 @@ def test_no_response_body_ever_contains_a_secret(
     # S3 起 +1（`run_detail`）、S5 收尾 +2（历史报告列表 + 下载）、周报 +1（下载 xlsx）、
     # 报告预览 +3（轮次 / 归档 / 监控）、周报预览 +1（xlsx→表格）、监控报告下载 +1、
     # 数据库结构对比页 +1（`db_tools_page`），Flink CDC 链路管理 +4（列表 / 详情 / 新建 / 编辑），
-    # K8s 集群巡检 +3（列表 / 新建 / 编辑），
     # 都要过密文扫描（详情页展示链路配置与巡检结论，同样不许带出任何凭据密文）。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 46, f"页面清单只有 {len(pages)} 条：{pages}"
+    assert len(pages) == len(_PAGE_TEMPLATES) == 43, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"

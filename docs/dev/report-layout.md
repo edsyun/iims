@@ -23,8 +23,8 @@
 ### 概览卡片
 
 - 模块：`core.report._overview_panel_state` / `_overview_card` / `_render_overview_cards`。
-- 面板：应用 / 数据库 / 主机 / **K8s 集群**；**只出「有数据」的板块**（无实例/无主机不出卡），
-  这样 `hosts=None` / `k8s_report=None` 时输出与旧版逐字一致——`tests/test_server_report.py::
+- 面板：应用 / 数据库 / 主机；**只出「有数据」的板块**（无实例/无主机不出卡），
+  这样 `hosts=None` 时输出与旧版逐字一致——`tests/test_server_report.py::
   test_render_without_db_report_is_unchanged` 钉着。
 - 主机分档**必须复用 `host_thresholds.host_verdict()`**，不许另写一份。
 - 改卡片结构前**先看 `test_render_overview_cards_*` 用例**，那是事实快照。
@@ -34,10 +34,6 @@
 `core.report._HEALTH_WEIGHTS`：`100 - Σ(板块异常数×权重)`，应用 5 / 数据库 10 / 主机 3，
 下限 0；分档 优秀 ≥ 95 / 良好 ≥ 80 / 一般 ≥ 60 / 较差 < 60。
 **只扣异常（fail）**，预警不扣分——与 `AGENTS.md §4` 第 1 条同口径。
-
-**K8s 集群权重显式写 0**（`"K8s 集群": 0`）而不是省略：`_HEALTH_WEIGHTS.get(name, 5)`
-的缺省值是 5，漏写会让每个异常集群白扣 5 分。一期 K8s 只做两态展示 + 一条布尔告警，
-健康分口径尚未与主机/数据库对齐，所以不参与评分（`docs/designs/2026-11-10-k8s-cluster-inspection-design.md` §3）。
 
 ### 趋势对比
 
@@ -91,22 +87,10 @@
 
 - 模块：`_wrap_details` + `_panel_summary_badge`。
 - 有异常或预警的**自动 `open`**；全正常的**默认折叠**；summary 带 🔴/🟡/✅ + 条数。
-- **一条例外：K8s 分区只在有 `fail` 时自动展开**（`_k8s_section`）。G5（事件/配额）
-  一期只提示不判红，若"有黄标就弹开"，值班会因几条 Warning 事件习惯性忽略整个分区。
 - **`<details>` 是 HTML5 原生标签，不需要 JS**（沙箱 iframe 预览不带 `allow-scripts`）；
   Qt 富文本忽略其语义、内容照常全显示——正合"预览要看全"。
 - 打印时 `@media print` 强制展开。
 - 板块 `<h2>` 标题**已由 summary 取代**，别再往详情区里补 `<h2>`。
-
-### K8s 集群卡片
-
-- 模块：`_k8s_section` / `_k8s_card` / `_k8s_group_rows` / `_k8s_findings_html`。
-- 卡头：集群名 / `K8s <版本>` / 结论徽标（两态：异常 / 正常；G5 黄标时显示「需关注」）/
-  KubeSphere 控制台链接（**配了才出现**）。
-- 五组结论用 `<th>` + `<td>` 两列网格，**不新造 CSS 类**（报告样式是内联定稿的）；
-  G5 那行注明「只提示、不计分」。
-- findings 沿用「前 5 项 + 等 N 项、全文进 `title`」——K8s 的 findings 长度随集群状态变化，
-  全量铺开会把日报撑成几十屏。
 
 ---
 

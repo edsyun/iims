@@ -79,7 +79,6 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `routes_db_tools.py` | `/projects/{project_id}/db-tools*`：数据库结构对比（页面 / 库下拉 JSON / 对比 = `VIEW_REPORTS`；保存与下载变更脚本 = `POST+CSRF+EDIT_PROJECT` / `VIEW_REPORTS`）。**只读**：没有任何修改被对比库的代码路径 |
 | `routes_agent.py` | `/api/agent/*`：主机上报通道的 HTTP 入口（3 条，见下）。鉴权是**逐台令牌**（`Authorization: Bearer`），**不认 cookie 会话**，是全仓唯一**不调 `check_csrf`** 的写路由 |
 | `routes_flink.py` | Flink CDC 链路管理（v1.1.4）：列表页 / **单链路详情页** / 新建 / 编辑 / 删除 / 启停 / 凭据保存 + JSON API。三段路由（页面 / 写操作 / API）合在一文件（规模较小）。详情页把两条车道分开读：`flink_check`（轮次判级 + 告警 + 处置）与 `flink_metrics`（定时裸数值，页面不自行判级）；历史趋势走 `/trend?scope=flink_link`，不另起一套。全部写路由 `check_csrf`；凭据**绝不回显**（只显"已设置/未设置"二态） |
-| `routes_k8s.py` | K8s 集群管理（v1.1.5）：列表 / 新建 / 编辑 + 测试连接 / 更换 Token / 删除。**凭据只写不回显**（`type=password value=""`，列表页只有「已配置 / 未配置」）；**不提供跳过 TLS 校验**（地址必须 `https://`，DAO 层也拦）；**启用门槛**：`last_test_ok` 为假时禁止启用，新建一律先停用；轮换 token 后把 `last_test_ok` 重置为假（旧测试结论不再成立）。删除收在编辑页「危险区」，集群内 SA 需人工吊销 |
 
 模板与本地 CSS 同目录（`web/templates/`、`web/static/`）。
 
@@ -93,8 +92,6 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 3. `routes_flink` **内部**：`/flink/new` 必须写在 `/flink/{link_id}`（详情页）**之前**，
    否则 `new` 会被当成链路 id（由 `tests/test_flink_pages.py` 的 HTTP 用例钉住）。
    冒烟脚本里有一条专门 GET `/monitoring/hosts/new` 的检查守着它。
-4. `routes_k8s` **内部**：`/k8s/new` 必须写在 `/k8s/{cluster_id}/edit` **之前**（同上，
-   静态段先于动态段；两段路径本不会混，但保持同一阅读规则）。
 
 **监控路径必须在项目作用域下**：`deps.require_project` **只从** `request.path_params["project_id"]`
 取项目 id（见 `deps.py` 的说明），路径里没有这个占位符的路由**每个请求都是 500**——
@@ -107,9 +104,6 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 `alert_rules`（告警规则：`DEFAULT_THRESHOLDS` 磁盘 70/90、内存 80/90、CPU 70/85、连接数 60/80，
 项目级自定义走 `set_rules` 批量接口单事务写入）/
 `audit` / `flink_links`（Flink CDC 链路配置 + `flink_check` 巡检结论 + `flink_metrics` / `zk_metrics` 定时车道裸指标；车道 a 边界由 `tests/test_flink_lane_split.py` 钉住）/
-`k8s_clusters`（K8s 集群配置 + SA token 密文 + `k8s_check` 轮次结论；**没有定时车道**，
-`insert_check` 的 `run_id` 无默认；`state_json` 存跨轮升级用的机器键
-`pvc_pending:<ns>/<name>`，不存 finding 文案）/
 `host_agent`（`host_agent`：上报令牌哈希 + 单槽待采请求 + 心跳/上报时刻；**唯一一个
 没有 `scope` 参数的函数是 `find_by_token_hash`**——鉴权时还没有项目身份，它按令牌哈希全局查一行）/
 `host_monitor`（`host_assets` / `host_metrics` / `host_credential` /
@@ -144,11 +138,6 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `collector/zk_collector.py` | ZooKeeper 探测（`check_quorum(endpoints) → ZkQuorumResult`）：`srvr` / `mntr` 命令解析，3 台 ZK 清单级巡检 |
 | `flink_collect.py` | Flink 链路采集**编排层**（车道 a 的唯一落库口）：凭据装载 → 共享存储探针 → 跨轮派生 → 采集 → 判定 → 落库。`FLINK_COLLECT_LOCK` 与主机采集锁**刻意不共用**；`run_id=None` = 定时车道（只写裸指标），`run_id` 给了 = 巡检轮次（判级 + 写 `flink_check`）。**不许**引用 `internal_scope()`（scope 由 executor / scheduler 传入） |
 | `flink_verdict.py` | Flink 链路**纯函数判定层**：IIMS 二值 verdict（`ok`/`fail`）+ 卡片三色（`ok`/`warning`/`critical`）+ 四类误报抑制 + 处置文案。零 I/O（可整组单测）。`numeric_metrics(raw)` 是定时车道的唯一出口（裸值副本，不含任何结论字段） |
-| `collector/k8s_client.py` | kube-apiserver 只读客户端（**只暴露 `get()`**）：强制 `https://`、CA PEM 落临时文件交给 `verify=`、**没有跳过 TLS 校验的开关**；401/403/TLS 给可行动的中文文案，连接错误只重试一次 |
-| `collector/k8s_collector.py` | K8s 集群**纯采集**（`check_cluster(cluster, *, token, _client=None) → K8sRaw`）：G1–G5 五组端点、`limit` + `metadata.continue` 分页到 `list_limit` 即停并记截断说明、**G1 失败短路**（其余组一个请求都不发）。测试注入假 `_client` |
-| `k8s_collect.py` | K8s 采集**编排层**（唯一落库口）：SA token 解密（AAD 绑 `cluster_id`，解不开就带中文原因失败，**绝不匿名继续**）→ PVC 跨轮升级 → 判级 → 写 `k8s_check`。`K8S_COLLECT_LOCK` 与主机锁刻意不共用；**一期没有定时车道**（`run_id` 必填） |
-| `k8s_verdict.py` | K8s **纯函数判定层**：两态 verdict（`ok`/`fail`）+ 五组结论 `groups`（**由 findings 派生**，采集器不许自带第二份权威）+ G5 强制降级 warn + `ALERT_METRIC`。零 I/O |
-| `dao/k8s_clusters.py` | K8s 集群 CRUD + SA token 三态（`None` 保持 / `""` 清空 / 其它加密）+ `record_test` 三态 + `k8s_check` 读写与 `latest_state()`。所有按项目函数 `scope` 首位无默认；密文 AAD 绑 `cluster_id` |
 | `dao/flink_links.py` | Flink 链路 CRUD + `flink_check` 读写 + `flink_metrics` / `zk_metrics` 裸指标落库；详情页只读查询 `list_check_records()`（带时间/轮次）与 `latest_metric_snapshot()`（最新裸值）。所有按项目函数 `scope` 首位无默认（守卫 `tests/test_server_memberships.py` 自动扫描）。密文走 `secretstore`，AAD 绑 `link_id` |
 | `reporter/html_report.py` | 主机巡检报告（自包含 HTML，无外部资源） |
 | `reporter/xlsx_weekly.py` | 周报 xlsx **纯渲染**（吃装配结果吐 bytes，不碰 DB；模板缺失抛 `WeeklyReportUnavailable`） |

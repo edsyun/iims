@@ -170,13 +170,6 @@ ACTION_LABELS: dict[str, str] = {
     "delete_flink_link": "删除 Flink 链路",
     "toggle_flink_link": "切换 Flink 链路启停",
     "save_flink_credential": "保存 Flink 链路凭据",
-    # K8s 集群管理（`routes_k8s.py`）：增删改 + 测试连接 + 轮换 SA token。
-    # `detail` 只记集群名与布尔/版本，**绝不记** token 明文或密文（本文件红线）。
-    "create_k8s_cluster": "新建 K8s 集群",
-    "update_k8s_cluster": "修改 K8s 集群",
-    "delete_k8s_cluster": "删除 K8s 集群",
-    "test_k8s_cluster": "测试 K8s 集群连接",
-    "rotate_k8s_token": "更换 K8s SA Token",
 }
 
 

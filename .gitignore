@@ -46,3 +46,12 @@ docs/ui/screenshots/*.png
 
 # 历史遗留的一次性备份，已被含 AOCI 认知段的现版 AGENTS.md 取代，别再入库。
 AGENTS.md.backup.*
+
+# 本地 AI 工具 / 冒烟产物，永不入库（2026-11-11：曾随快照提交误入库，已从历史清除）
+/.tmp/
+/.qoder/
+/.qoder-collab-runtime/
+/.workbuddy-ai/
+/.zcode/
+/pw_shots/
+/pw_test.py

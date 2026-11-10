@@ -280,9 +280,6 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
     及唯一索引 ``idx_host_agent_token``；v17 加 ``alert_rules`` / ``alert_records``；
     v18 加 ``metric_timeseries``（B1 时序指标）与 ``alert_records.status`` 列
     及 ``idx_alert_records_status`` 索引（B8 告警状态）。
-    v23 加 ``k8s_cluster`` / ``k8s_cluster_credential`` / ``k8s_check`` 三表，并把
-    ``inspection_run.kind`` 的 CHECK 放宽到 ``('http','db','k8s')``、
-    ``item_result.kind`` 放宽到 ``('http','db','hosts','k8s')``（表重建，列序不变）。
     """
     conn = _migrated(tmp_path)
     tables = {
@@ -307,9 +304,6 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         # v22：Flink CDC 数据同步链路巡检（车道 a：check 只由轮次写、metrics 只装裸值；
         # ZK 端点唯一权威是 flink_link.zk_endpoints，不单建 zk_node）
         "flink_link", "flink_link_credential", "flink_check", "flink_metrics", "zk_metrics",
-        # v23：K8s 集群巡检（配置 / SA token 密文 / 轮次结论）。**不建** metrics 表：
-        # 指标是采集器当轮算出的结论快照，只进 k8s_check.metrics_json，没有时序查询需求。
-        "k8s_cluster", "k8s_cluster_credential", "k8s_check",
     }
     indexes = {
         row["name"]
@@ -336,8 +330,6 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         # v22：Flink 链路 / 轮次结论 / 裸指标 / ZK 裸指标的查询索引
         "idx_flink_link_scope", "idx_flink_check_query", "idx_flink_metrics_query",
         "idx_zk_metrics_query",
-        # v23：K8s 集群列表与「某集群的最近 N 轮结论」两个查询索引
-        "idx_k8s_cluster_scope", "idx_k8s_check_query",
     }
     # 列集合比表集合更容易被漏掉：`ALTER TABLE … ADD COLUMN` 加列不改表集合，
     # 只钉表集合的话"v5 没加 enabled"会静默通过。

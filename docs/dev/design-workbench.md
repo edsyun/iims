@@ -4,7 +4,7 @@
 
 ## 1. 现状
 
-`docs/ui/` 下是 **7 个自包含 HTML** 视觉稿：
+`docs/ui/` 下是 **5 个自包含 HTML** 视觉稿：
 
 | 文件 | 内容 |
 | --- | --- |
@@ -13,12 +13,9 @@
 | `docs/ui/database-slow-sql.html` | 慢 SQL 监控（Top10） |
 | `docs/ui/host-resource-overview-web.html` | 主机资源监控一览表（Web 版） |
 | `docs/ui/host-resource-overview-report.html` | 主机资源监控一览表（报告版） |
-| `docs/ui/k8s-cluster-config.html` | K8s 集群巡检配置页（列表 / 表单 / 测试连接四态 / 凭据边界） |
-| `docs/ui/k8s-cluster-report.html` | K8s 集群巡检报告版块（概览卡 / `<details>` / 单集群卡片） |
 
-> 11 月这批（主机资源两版、K8s 两版）改用**内联 app.css 变量与组件副本 + 无脚本无外链**的写法，
+> 11 月这批（主机资源两版）改用**内联 app.css 变量与组件副本 + 无脚本无外链**的写法，
 > 不再引 Tailwind CDN / Lucide —— 浏览器直接打开即可看，与 §2 的「复制 head」原则一致但更轻。
-> 设计依据见 [`docs/designs/2026-11-10-k8s-cluster-inspection-design.md`](../designs/2026-11-10-k8s-cluster-inspection-design.md) §5 / §5.1。
 
 它们是**自包含**的（Tailwind CDN + Lucide + 内联 `theme-vars`），用浏览器直接打开即可看，
 不依赖根目录任何 CSS，也不需要任何构建。
