@@ -54,6 +54,7 @@ __all__ = [
     "derive_status",
     "fail_keys_fingerprint",
     "numeric_metrics",
+    "split_entry_ident",
     "verdict",
 ]
 
@@ -153,7 +154,7 @@ DEFAULT_K8S_THRESHOLDS: dict[str, dict[str, float]] = {
 #: K1 的两个键必须分开：凭据过期 ≠ 集群宕机（抑制规则 7），文案也不同。
 #: 项数口径注意：产品说"fail 6 项"指检查项（K1 占两个键），键集合是 7。
 K8S_FAIL_KEYS: frozenset[str] = frozenset({
-    "cluster_unreachable",       # K1 不可达（`/api/v1/nodes?limit=1` 探针也不通）
+    "cluster_unreachable",       # K1 不可达（nodes `limit=1` 存活探针也不通，路径见采集层常量表）
     "credential_invalid",        # K1 凭据无效/权限不足（401/403）
     "node_not_ready",            # K2
     "workload_ready_zero",       # K8
@@ -872,7 +873,7 @@ def _entry_services(cfg, raw, slices_by_svc, svc_index, hits, notes, metrics,
         return
     entry_ports: set[int] = set()
     for entry_id in cfg.entry_services:
-        ns, name, _ws = _split_ident(entry_id)
+        ns, name, _ws = split_entry_ident(entry_id)
         svc = svc_index.get((ns, name))
         if svc is None:
             add("entry_service_unevaluated", "warning",
@@ -931,8 +932,12 @@ def _confusable_nodeports(cfg, raw, slices_by_svc, svc_index, entry_ports, add) 
                 "核对集群外 nginx/keepalived 上游是否仍指向本端口")
 
 
-def _split_ident(entry_id: str) -> tuple[str, str, str]:
-    """三段式 `工作空间/命名空间/名称` → (命名空间, 名称)（工作空间仅展示）。"""
+def split_entry_ident(entry_id: str) -> tuple[str, str, str]:
+    """三段式 `工作空间/命名空间/名称` → (命名空间, 名称, 工作空间)。
+
+    标识格式的**唯一解析处**：判定层与采集层（endpointslices 的 labelSelector
+    取数清单）都调它，别处再 split("/") 就是第二份口径。工作空间段仅展示。
+    """
     parts = entry_id.split("/")
     if len(parts) >= 3:
         return parts[-2], parts[-1], parts[0]

@@ -236,7 +236,7 @@ def _init_containers(pod_spec: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 
 @dataclass(frozen=True)
 class NodeInfo:
-    """``/api/v1/nodes`` 一行 → K2/K3/K4/K5/K6 的判据输入。"""
+    """core nodes 清单一行 → K2/K3/K4/K5/K6 的判据输入。"""
 
     name: str
     ready: str                                       # Condition 原值："True"/"False"/"Unknown"
