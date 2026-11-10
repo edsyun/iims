@@ -170,12 +170,31 @@ def test_alert_rules_max_thresholds_registered_for_every_managed_metric():
             upper = alert_rules.max_threshold(metric)
             for threshold in alert_rules.DEFAULT_THRESHOLDS[metric].values():
                 assert 0 <= threshold <= upper, f"{metric} 默认值 {threshold} 超出值域 {upper}"
-    # 语义钉死：超配率/工作空间汇总 1000、卷水位 100、重启计数 10000、Pending 86400
-    assert alert_rules.max_threshold("k8s_node_limits_mem_pct") == 1000.0
-    assert alert_rules.max_threshold("k8s_workspace_limits_pct") == 1000.0
-    assert alert_rules.max_threshold("k8s_pvc_used_pct") == 100.0
-    assert alert_rules.max_threshold("k8s_container_restarts_24h") == 10000.0
-    assert alert_rules.max_threshold("k8s_pending_seconds") == 86400.0
+    # 整字典等值断言（测试 D25 的一般化，管理员 seq=371 裁决）：逐键 spot assert 这个
+    # **形态本身就是漏钉的成因**——清单可以静默少一员，上面的循环也只核"默认值落在
+    # 登记区间内"，管不住登记值本身。期望表逐键写出 K8s 7 键 + db_replication_lag +
+    # Flink 5 键，与被测字典 `==`：少键、多键、改值，全都当场红。
+    # **值域按语义分组、不按名字里的 `pct` 分组**（测试 D25 的出处）：
+    # - 超配率/工作空间汇总（承诺量可 > 可分配量，实测 202%/217–242%）→ 1000；
+    # - 用量百分比（容器组占比、卷水位天然 ≤100）→ 100——虽然同叫 `_pct`，语义相反；
+    # - 计数型（24h 重启窗口增量）→ 10000；
+    # - 秒数指标（同 db_replication_lag 先例放宽到一天）→ 86400；
+    # - binlog 剩余天数 → 30；ms/s 比率 → 1000。
+    assert alert_rules.METRIC_MAX_THRESHOLDS == {
+        "db_replication_lag": 86400.0,
+        "flink_lag_seconds": 86400.0,
+        "flink_binlog_days_left": 30.0,
+        "flink_backpressure_ms_per_sec": 1000.0,
+        "flink_gc_time_ms_per_sec": 1000.0,
+        "flink_shared_storage_used_pct": 100.0,
+        "k8s_node_limits_mem_pct": 1000.0,
+        "k8s_node_limits_cpu_pct": 1000.0,
+        "k8s_workspace_limits_pct": 1000.0,
+        "k8s_node_pods_pct": 100.0,
+        "k8s_pvc_used_pct": 100.0,
+        "k8s_container_restarts_24h": 10000.0,
+        "k8s_pending_seconds": 86400.0,
+    }, "值域登记表漂移：新增/删除/改值都必须是有意识的同步（测试 TH-04/05 的另一面）"
 
 
 def test_workspace_limits_has_no_warning_level():
