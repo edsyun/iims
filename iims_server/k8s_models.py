@@ -44,6 +44,7 @@ __all__ = [
     "PvInfo",
     "PvcInfo",
     "StorageClassInfo",
+    "IngressInfo",
     "resource_names",
     "label_values",
 ]
@@ -305,12 +306,16 @@ class PodInfo:
     waiting_reasons: tuple[str, ...]                 # CrashLoopBackOff / ImagePullBackOff …
     terminated_reasons: tuple[str, ...]              # OOMKilled / Error …
     terminated_exit_codes: tuple[int, ...]           # 137 与 OOMKilled 同档但不同文案
-    started_at: float | None                         # K13 的 Pending 时限基准
+    started_at: float | None                         # 仅已进入 Running 的 Pod 有；**不是 K13 的基准**
+    created_at: float | None                         # K13 Pending 时限基准：metadata.creationTimestamp
     has_readiness_probe: bool
     has_liveness_probe: bool
     has_startup_probe: bool
     host_network: bool
     pinned_node_labels: tuple[str, ...] = ()         # K12：hostname 硬绑定用 nodeSelector/affinity 判
+    has_pod_anti_affinity: bool = False              # K12：spec.affinity.podAntiAffinity（required/preferred 任一）
+    has_topology_spread: bool = False                # K12：spec.topologySpreadConstraints 非空
+    mounted_pvc_names: tuple[str, ...] = ()          # K23 覆盖度：spec.volumes[].persistentVolumeClaim.claimName
 
     @classmethod
     def from_api(cls, obj: Mapping[str, Any]) -> "PodInfo":
@@ -382,7 +387,56 @@ class PodInfo:
             has_startup_probe=any(isinstance(c.get("startupProbe"), Mapping) for c in containers),
             host_network=bool(spec.get("hostNetwork", False)),
             pinned_node_labels=_pinned_nodes(spec),
+            created_at=parse_api_time(meta.get("creationTimestamp")),
+            has_pod_anti_affinity=_has_pod_anti_affinity(spec),
+            has_topology_spread=_has_topology_spread(spec),
+            mounted_pvc_names=_mounted_pvc_names(spec),
         )
+
+
+def _has_pod_anti_affinity(pod_spec: Mapping[str, Any]) -> bool:
+    """K12：`spec.affinity.podAntiAffinity` 里 required 或 preferred 任一非空即算"有反亲和"。
+
+    只判**存在性**——判据"无强制反亲和但已分散 → Y"由判定层结合分布事实决定，
+    这里不做 required/preferred 的二次拆分（首期文案用不上，拆了反而锁死口径）。
+    """
+    affinity = pod_spec.get("affinity")
+    if not isinstance(affinity, Mapping):
+        return False
+    anti = affinity.get("podAntiAffinity")
+    if not isinstance(anti, Mapping):
+        return False
+    for key in ("requiredDuringSchedulingIgnoredDuringExecution",
+                "preferredDuringSchedulingIgnoredDuringExecution"):
+        items = anti.get(key)
+        if isinstance(items, Sequence) and not isinstance(items, (str, bytes)) and items:
+            return True
+    return False
+
+
+def _has_topology_spread(pod_spec: Mapping[str, Any]) -> bool:
+    """K12：`spec.topologySpreadConstraints` 非空。"""
+    tsc = pod_spec.get("topologySpreadConstraints")
+    return isinstance(tsc, Sequence) and not isinstance(tsc, (str, bytes)) and len(tsc) > 0
+
+
+def _mounted_pvc_names(pod_spec: Mapping[str, Any]) -> tuple[str, ...]:
+    """K23 覆盖度判定的输入：Pod 声明挂载的 PVC 名集合（`spec.volumes[].persistentVolumeClaim.claimName`）。
+
+    **只认这个来源**——"未挂载的卷 kubelet 不导出 stats 属正常"这条规则要靠它把
+    "无 stats 且未挂载（正常）"与"无 stats 但已挂载（记缺数）"分开；没有它，K23 会
+    把未挂载的卷当成缺数误报。
+    """
+    volumes = pod_spec.get("volumes")
+    out: list[str] = []
+    if isinstance(volumes, Sequence) and not isinstance(volumes, (str, bytes)):
+        for vol in volumes:
+            if not isinstance(vol, Mapping):
+                continue
+            claim = vol.get("persistentVolumeClaim")
+            if isinstance(claim, Mapping) and claim.get("claimName"):
+                out.append(str(claim["claimName"]))
+    return tuple(dict.fromkeys(out))
 
 
 def _pinned_nodes(pod_spec: Mapping[str, Any]) -> tuple[str, ...]:
@@ -533,7 +587,7 @@ class EndpointSliceInfo:
     namespace: str
     name: str
     service_name: str                                # label kubernetes.io/service-name
-    address_type: str                                # "IP" / "Hostname"
+    address_type: str                                # verbatim 定稿：现网 31/31 为 "IPv4"（v1beta1 才是 "IP"）；判族只看这里，不看 endpoint 级 hostname
     endpoints: tuple[EndpointInfo, ...] = ()
 
     @classmethod
@@ -689,6 +743,50 @@ class StorageClassInfo:
     @classmethod
     def from_api(cls, obj: Mapping[str, Any]) -> "StorageClassInfo":
         return cls(name=str(_meta(obj).get("name", "")), provisioner=str(obj.get("provisioner", "")))
+
+
+@dataclass(frozen=True)
+class IngressInfo:
+    """K19c 唯一判级例外的输入：Ingress 条数 > 0 时其 backend 指向的 Service 名集合。
+
+    只留后端服务名（同命名空间内匹配），**不留 host/path/TLS**——首期判据只有
+    "配了入口却没后端"这一条，TLS/到期/路由有效性是后期（产品 K19c 行）。
+    """
+
+    namespace: str
+    name: str
+    backend_services: tuple[str, ...] = ()
+
+    @classmethod
+    def from_api(cls, obj: Mapping[str, Any]) -> "IngressInfo":
+        meta = _meta(obj)
+        spec = _spec(obj)
+        names: list[str] = []
+
+        def _collect(service_ref: Any) -> None:
+            if isinstance(service_ref, Mapping) and service_ref.get("name"):
+                names.append(str(service_ref["name"]))
+
+        default_backend = spec.get("defaultBackend")
+        if isinstance(default_backend, Mapping):
+            _collect(default_backend.get("service"))
+        for rule in spec.get("rules") or []:
+            if not isinstance(rule, Mapping):
+                continue
+            http = rule.get("http")
+            if not isinstance(http, Mapping):
+                continue
+            for path in http.get("paths") or []:
+                if not isinstance(path, Mapping):
+                    continue
+                backend = path.get("backend")
+                if isinstance(backend, Mapping):
+                    _collect(backend.get("service"))
+        return cls(
+            namespace=str(meta.get("namespace", "")),
+            name=str(meta.get("name", "")),
+            backend_services=tuple(dict.fromkeys(names)),
+        )
 
 
 def resource_names(items: Any) -> tuple[str, ...]:

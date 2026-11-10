@@ -1,0 +1,567 @@
+{
+ "_provenance": {
+  "kind": "synthetic-only",
+  "_synthetic": true,
+  "why": "D3（terminating=true）与 D4（有切片有 endpoint、键齐全、聚合后 serving 全 0）两种形态 03:40Z 全量重采实测各 0 例——按纪律明说取不到，降级结构合成；字段形态（键集合/端口/targetRef 结构）全部照抄实测对象",
+  "do_not_use_for": "addressType/键缺失形态的断言——那些用 verbatim 文件",
+  "masking_fix_20261110T0352Z": "D11 整改：合成块 addresses 照抄实测对象时漏跑脱敏，6 处裸 Pod 网段地址已由统一守卫（shared/fixture_mask_guard.py）替换为 <IP-masked>；自此合成件与 verbatim 件同过一条写出前关卡",
+  "N5_structural_fix_20261110T0411Z": "N5 整改（样本保真，非脱敏）：① zero-svc 两分片原本一片带 headless 标签一片不带——真实 apiserver 由父 Service 传播标签到全部切片，不可能产出该形态；已统一为**都不带**，并同步去掉其端点的 hostname 字段（hostname 是 headless 特征，非 headless 服务分片带它同样是真实 apiserver 不产的形态）。zero-svc 本意保持不变：有端点(4)、聚合 serving=0、非 terminating → 驱动 TC-K17 F 分支二当轮 F。② headless 豁免形态改由**独立服务 <synthetic>-hs-svc** 覆盖：两个分片标签一致（都带 headless），端点 healthy 带 hostname。该组覆盖的断言：豁免判定只认配套 Service 的 spec.clusterIP is None，**切片标签本身不构成豁免依据**——实现若错读标签，hs-svc 会被错误跳过而漏判（用例应断言 hs-svc 仍进入 K17/K18 计数路径）。注意 hs-svc 端点全 healthy，它本身不驱动 F；F 仍由 zero-svc 驱动，两组互不污染。"
+ },
+ "apiVersion": "discovery.k8s.io/v1",
+ "kind": "EndpointSliceList",
+ "metadata": {},
+ "items": [
+  {
+   "metadata": {
+    "name": "<synthetic>-term-1",
+    "generateName": "nacos-cs-",
+    "namespace": "dfr",
+    "uid": "8754cb73-d69b-48e2-9e0e-29cd403dbc5e",
+    "resourceVersion": "14245120",
+    "generation": 144,
+    "creationTimestamp": "2026-10-01T14:32:19Z",
+    "labels": {
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "<synthetic>-svc"
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-11-10T03:34:25Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "nacos-cs",
+      "uid": "f5b8cb01-84aa-49f9-a5aa-e585564cb7fc",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ],
+    "managedFields": [
+     {
+      "manager": "kube-controller-manager",
+      "operation": "Update",
+      "apiVersion": "discovery.k8s.io/v1",
+      "time": "2026-11-10T03:34:25Z",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:addressType": {},
+       "f:endpoints": {},
+       "f:metadata": {
+        "f:annotations": {
+         ".": {},
+         "f:endpoints.kubernetes.io/last-change-trigger-time": {}
+        },
+        "f:generateName": {},
+        "f:labels": {
+         ".": {},
+         "f:endpointslice.kubernetes.io/managed-by": {},
+         "f:kubernetes.io/service-name": {}
+        },
+        "f:ownerReferences": {
+         ".": {},
+         "k:{\"uid\":\"f5b8cb01-84aa-49f9-a5aa-e585564cb7fc\"}": {}
+        }
+       },
+       "f:ports": {}
+      }
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": false,
+      "serving": false,
+      "terminating": true
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "nacos",
+      "name": "nacos-2",
+      "uid": "a9c447eb-ec02-49a1-a0e9-18479a5d6163"
+     },
+     "nodeName": "dfr-09"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": false,
+      "serving": false,
+      "terminating": true
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "nacos",
+      "name": "nacos-1",
+      "uid": "a5af878b-c3e6-417d-831b-f8d7265a37f2"
+     },
+     "nodeName": "dfr-08"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": false,
+      "serving": false,
+      "terminating": true
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "nacos",
+      "name": "nacos-0",
+      "uid": "ac719fa4-5f99-4fcb-a8b2-b857d3397caf"
+     },
+     "nodeName": "dfr-10"
+    }
+   ],
+   "ports": [
+    {
+     "name": "old-raft-rpc",
+     "protocol": "TCP",
+     "port": 7848
+    },
+    {
+     "name": "raft-rpc",
+     "protocol": "TCP",
+     "port": 9849
+    },
+    {
+     "name": "console",
+     "protocol": "TCP",
+     "port": 8080
+    },
+    {
+     "name": "client-rpc",
+     "protocol": "TCP",
+     "port": 9848
+    },
+    {
+     "name": "http",
+     "protocol": "TCP",
+     "port": 8848
+    },
+    {
+     "name": "mcp",
+     "protocol": "TCP",
+     "port": 9080
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "<synthetic>-zero-1",
+    "generateName": "nacos-hs-",
+    "namespace": "dfr",
+    "uid": "91125c4d-7104-447a-a401-80a8b48076e0",
+    "resourceVersion": "14245119",
+    "generation": 144,
+    "creationTimestamp": "2026-10-01T14:32:19Z",
+    "labels": {
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "<synthetic>-zero-svc"
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-11-10T03:34:25Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "nacos-hs",
+      "uid": "2a33bb62-22b1-4a4a-91e7-5f81090d45bb",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ],
+    "managedFields": [
+     {
+      "manager": "kube-controller-manager",
+      "operation": "Update",
+      "apiVersion": "discovery.k8s.io/v1",
+      "time": "2026-11-10T03:34:25Z",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:addressType": {},
+       "f:endpoints": {},
+       "f:metadata": {
+        "f:annotations": {
+         ".": {},
+         "f:endpoints.kubernetes.io/last-change-trigger-time": {}
+        },
+        "f:generateName": {},
+        "f:labels": {
+         ".": {},
+         "f:endpointslice.kubernetes.io/managed-by": {},
+         "f:kubernetes.io/service-name": {},
+         "f:service.kubernetes.io/headless": {}
+        },
+        "f:ownerReferences": {
+         ".": {},
+         "k:{\"uid\":\"2a33bb62-22b1-4a4a-91e7-5f81090d45bb\"}": {}
+        }
+       },
+       "f:ports": {}
+      }
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": false,
+      "serving": false,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "nacos",
+      "name": "nacos-2",
+      "uid": "a9c447eb-ec02-49a1-a0e9-18479a5d6163"
+     },
+     "nodeName": "dfr-09"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": false,
+      "serving": false,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "nacos",
+      "name": "nacos-1",
+      "uid": "a5af878b-c3e6-417d-831b-f8d7265a37f2"
+     },
+     "nodeName": "dfr-08"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": false,
+      "serving": false,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "nacos",
+      "name": "nacos-0",
+      "uid": "ac719fa4-5f99-4fcb-a8b2-b857d3397caf"
+     },
+     "nodeName": "dfr-10"
+    }
+   ],
+   "ports": [
+    {
+     "name": "old-raft-rpc",
+     "protocol": "TCP",
+     "port": 7848
+    },
+    {
+     "name": "raft-rpc",
+     "protocol": "TCP",
+     "port": 9849
+    },
+    {
+     "name": "console",
+     "protocol": "TCP",
+     "port": 8080
+    },
+    {
+     "name": "client-rpc",
+     "protocol": "TCP",
+     "port": 9848
+    },
+    {
+     "name": "http",
+     "protocol": "TCP",
+     "port": 8848
+    },
+    {
+     "name": "mcp",
+     "protocol": "TCP",
+     "port": 9080
+    }
+   ]
+  },
+  {
+   "apiVersion": "discovery.k8s.io/v1",
+   "kind": "EndpointSlice",
+   "metadata": {
+    "name": "<synthetic>-zero-2",
+    "namespace": "dfr",
+    "labels": {
+     "kubernetes.io/service-name": "<synthetic>-zero-svc",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io"
+    }
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": false,
+      "serving": false,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr",
+      "name": "<synthetic>-pod-b"
+     }
+    }
+   ],
+   "ports": [
+    {
+     "name": "http",
+     "port": 8080,
+     "protocol": "TCP"
+    }
+   ],
+   "_synthetic": true
+  },
+  {
+   "metadata": {
+    "name": "<synthetic>-hs-1",
+    "generateName": "nacos-hs-",
+    "namespace": "dfr",
+    "uid": "91125c4d-7104-447a-a401-80a8b48076e0",
+    "resourceVersion": "14245119",
+    "generation": 144,
+    "creationTimestamp": "2026-10-01T14:32:19Z",
+    "labels": {
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "<synthetic>-hs-svc",
+     "service.kubernetes.io/headless": ""
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-11-10T03:34:25Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "nacos-hs",
+      "uid": "2a33bb62-22b1-4a4a-91e7-5f81090d45bb",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ],
+    "managedFields": [
+     {
+      "manager": "kube-controller-manager",
+      "operation": "Update",
+      "apiVersion": "discovery.k8s.io/v1",
+      "time": "2026-11-10T03:34:25Z",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:addressType": {},
+       "f:endpoints": {},
+       "f:metadata": {
+        "f:annotations": {
+         ".": {},
+         "f:endpoints.kubernetes.io/last-change-trigger-time": {}
+        },
+        "f:generateName": {},
+        "f:labels": {
+         ".": {},
+         "f:endpointslice.kubernetes.io/managed-by": {},
+         "f:kubernetes.io/service-name": {},
+         "f:service.kubernetes.io/headless": {}
+        },
+        "f:ownerReferences": {
+         ".": {},
+         "k:{\"uid\":\"2a33bb62-22b1-4a4a-91e7-5f81090d45bb\"}": {}
+        }
+       },
+       "f:ports": {}
+      }
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "hostname": "<synthetic>-pod-a",
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr",
+      "name": "<synthetic>-pod-a"
+     }
+    }
+   ],
+   "ports": [
+    {
+     "name": "old-raft-rpc",
+     "protocol": "TCP",
+     "port": 7848
+    },
+    {
+     "name": "raft-rpc",
+     "protocol": "TCP",
+     "port": 9849
+    },
+    {
+     "name": "console",
+     "protocol": "TCP",
+     "port": 8080
+    },
+    {
+     "name": "client-rpc",
+     "protocol": "TCP",
+     "port": 9848
+    },
+    {
+     "name": "http",
+     "protocol": "TCP",
+     "port": 8848
+    },
+    {
+     "name": "mcp",
+     "protocol": "TCP",
+     "port": 9080
+    }
+   ],
+   "_synthetic": true
+  },
+  {
+   "metadata": {
+    "name": "<synthetic>-hs-2",
+    "generateName": "nacos-hs-",
+    "namespace": "dfr",
+    "uid": "91125c4d-7104-447a-a401-80a8b48076e0",
+    "resourceVersion": "14245119",
+    "generation": 144,
+    "creationTimestamp": "2026-10-01T14:32:19Z",
+    "labels": {
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "<synthetic>-hs-svc",
+     "service.kubernetes.io/headless": ""
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-11-10T03:34:25Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "nacos-hs",
+      "uid": "2a33bb62-22b1-4a4a-91e7-5f81090d45bb",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ],
+    "managedFields": [
+     {
+      "manager": "kube-controller-manager",
+      "operation": "Update",
+      "apiVersion": "discovery.k8s.io/v1",
+      "time": "2026-11-10T03:34:25Z",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:addressType": {},
+       "f:endpoints": {},
+       "f:metadata": {
+        "f:annotations": {
+         ".": {},
+         "f:endpoints.kubernetes.io/last-change-trigger-time": {}
+        },
+        "f:generateName": {},
+        "f:labels": {
+         ".": {},
+         "f:endpointslice.kubernetes.io/managed-by": {},
+         "f:kubernetes.io/service-name": {},
+         "f:service.kubernetes.io/headless": {}
+        },
+        "f:ownerReferences": {
+         ".": {},
+         "k:{\"uid\":\"2a33bb62-22b1-4a4a-91e7-5f81090d45bb\"}": {}
+        }
+       },
+       "f:ports": {}
+      }
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "hostname": "<synthetic>-pod-b",
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr",
+      "name": "<synthetic>-pod-b"
+     }
+    }
+   ],
+   "ports": [
+    {
+     "name": "old-raft-rpc",
+     "protocol": "TCP",
+     "port": 7848
+    },
+    {
+     "name": "raft-rpc",
+     "protocol": "TCP",
+     "port": 9849
+    },
+    {
+     "name": "console",
+     "protocol": "TCP",
+     "port": 8080
+    },
+    {
+     "name": "client-rpc",
+     "protocol": "TCP",
+     "port": 9848
+    },
+    {
+     "name": "http",
+     "protocol": "TCP",
+     "port": 8848
+    },
+    {
+     "name": "mcp",
+     "protocol": "TCP",
+     "port": 9080
+    }
+   ],
+   "_synthetic": true
+  }
+ ],
+ "_usage": "F 分支二（有端点聚合 serving=0）→ 用 <synthetic>-zero-svc 两片；D3 terminating → 用 <synthetic>-term-1；headless 标签一致性/『标签≠豁免依据』→ 用 <synthetic>-hs-svc 两片（须配套合成 Service spec.clusterIP=None 才有完整豁免断言，配套 Service 对象不在本切片文件内，测试如需由 fixture 组装层给出）"
+}

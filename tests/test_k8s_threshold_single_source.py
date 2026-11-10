@@ -20,12 +20,22 @@
    白名单不许变成永久藏污处。
 Flink 字面量清理与 `read_run_report()` 缺 `flink_report` 的存量缺陷已合并成独立
 待办呈 zhangxc（seq=118），本期不夹带修——所以基线**必须**保持为空来钉住"没有新增"。
+
+**本守卫已知不覆盖的逃逸面（管理员 seq=160 要求明写，别让人以为它拦一切）**：
+* 元组/列表形态的阈值表（`{"k8s_x": (85.0, 100.0)}`）；
+* 模块常量间接引用（`MEM_W = 85.0` 后在表里用变量）；
+* level 键改拼写（`{"warn": …}`）——那已经不是本表形态，但也躲过扫描；
+* 运行时动态拼 key。
+它是**回归网**（挡住"顺手复制一份表"这一类最常见漂移），不是形式化证明；
+判定正确性靠 `test_k8s_verdict_contract.py` / `test_k8s_verdict_rules.py` 的用例。
 """
 
 from __future__ import annotations
 
 import ast
 import pathlib
+import shutil
+import sys
 
 import pytest
 
@@ -116,6 +126,23 @@ def test_baseline_whitelist_only_hides_flink_legacy_and_is_observable():
     assert len(KNOWN_DUPLICATE_BASELINE) == 0, (
         "基线内容与本用例断言不符：新增要按 B9 流程审批，清理掉要同步删条目"
     )
+
+
+def test_scanner_itself_detects_a_duplicate_table(tmp_path, monkeypatch):
+    """守卫必须**有牙**（B9 附加条件 1）：喂一张合成重复表，扫描器必须点名。
+
+    探针写在 tmp_path 副本里，不碰源码树——否则探针本身污染工作区。
+    这防的是守卫自身因表形态判断被重构而静默失效（扫描器哑掉比基线红更危险）。
+    """
+    pkg = tmp_path / "iims_server"
+    pkg.mkdir(parents=True)
+    (tmp_path / "iims").mkdir()
+    shutil.copy(REPO_ROOT / "iims_server" / "k8s_verdict.py", pkg / "k8s_verdict.py")
+    (pkg / "dup_probe.py").write_text(
+        'X = {"k8s_node_pods_pct": {"warning": 90.0, "critical": 100.0}}\n', encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
+    found = _scan()
+    assert len(found["k8s_node_pods_pct"]) == 2, "扫描器对重复表哑掉了——守卫本身坏了"
 
 
 def test_alert_rules_defaults_are_derived_not_recopied():
