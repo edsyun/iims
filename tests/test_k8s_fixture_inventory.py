@@ -56,6 +56,8 @@ def _scan_targets() -> set[str]:
 
 
 def test_required_frozen_files_present_and_tracked():
+    # D26 空集防线（seq=401 裁）：missing/untracked 由清单遍历算出，删空清单=双双假绿
+    assert REQUIRED_FROZEN, "必需冻结件清单为空本身就是红灯（清单被删空 ≠ 覆盖完成）"
     missing = sorted(name for name in REQUIRED_FROZEN if not (FIXTURES / name).is_file())
     tracked = set(
         subprocess.run(["git", "ls-files", "tests/fixtures"], cwd=REPO_ROOT,
