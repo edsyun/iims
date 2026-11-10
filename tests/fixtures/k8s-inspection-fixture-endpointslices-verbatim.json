@@ -1,0 +1,2861 @@
+{
+ "_provenance": {
+  "source": "GET <CONSOLE_NODEPORT_URL>/apis/discovery.k8s.io/v1/endpointslices（全量 31 切片，与 limit=20 两次采集交叉一致）@2026-11-10T03:40Z，KubeSphere v3.4.1 / K8s v1.25.16，凭据为现控制台账号（SA token 验证待 apply 后）",
+  "fidelity": "verbatim：list item 的键集合原样保留，实测 item 顶层键只有 [\"metadata\", \"addressType\", \"endpoints\", \"ports\"]——**item 上不存在 apiVersion/kind 键（TypeMeta 由顶层 List 对象 discovery.k8s.io/v1/EndpointSliceList 承载，这是 apiserver 真实行为，不是采集丢失）**。本文件不新增、不删除、不置空任何字段。",
+  "redlines_applied": [
+   "IP 字串→<IP-masked>（含 endpoints[].addresses）",
+   "metadata.managedFields 整键剔除",
+   "podIP/hostIP 键（本对象类型不存在此键，规则登记备查）"
+  ],
+  "addressType_distribution_original_values": {
+   "IPv4": 31
+  },
+  "addressType_upstream_evidence": "k8s.io/api discovery/v1/types.go 常量：AddressTypeIP AddressType = \"IPv4\"；AddressTypeHostname = \"Hostname\"；AddressTypeFQDN = \"FQDN\"（v1beta1 时代 IP 常量值为 \"IP\"，v1 GA 起为 \"IPv4\"）。现网 31/31 切片原样返回 \"IPv4\"，与 v1 常量一致。可复核动作：kubectl get endpointslices -o yaml 任取一片的 addressType 行。",
+  "hostname_slices": "**现网取不到**：31 切片 addressType 全为 IPv4，无 Hostname 片、无 FQDN 片（headless 服务 nacos-hs/redis-headless 的切片同样是 IPv4+hostname 字段——`hostname` 是 endpoint 级字段，与 `addressType: Hostname` 是两回事，测试与判据勿混）。K17/K18 的 Hostname 排除项因此**不能由现网样本证明**，只能由上游语义支撑——建议保留过滤但按裁决第 2 条：未知取值→未评估记原因，而不是静默过滤。",
+  "endpoints_null": "**实测确认是真 null**：键存在且值=null 的切片恰好 2 个——dfr/adm-svc-2xg9l（adm-svc）与 dfr/gateway-svc-7lssn（gateway-svc），即产品基线的两个悬空 NodePort。'endpoints 键缺失'为 0 例。K17 F 分支一（null=无后端声明）有真实样本。",
+  "d2_gateway_svc": "已含于本文件 items（gateway-svc-7lssn 整对象原样），F×2 齐",
+  "d3_terminating_true": "**现网取不到**：全 31 切片所有 endpoint 的 conditions.terminating 均为 false（0 例 true）。真实 terminating 形态只能在滚动窗口内抓到——测试要求的 D3 按纪律降级：结构合成见文件二 synthetic 块（形态照实测对象逐字段）。",
+  "d4_serving_zero_measured": "**现网真实存在 2 例（比测试假设的更典型）**：default/kubernetes（2 endpoint，ready 键存在=true 但 **conditions 无 serving/terminating 键**）与 kube-system/kubelet（10 endpoint，同样缺 serving 键）。注意：这两例是『缺键』不是『serving=false』——按 serving 计数得 0、按 ready 计数得 2/10，**它们证明的是裁决『缺 serving 键回退 ready』那条，而不是 K17 的 F 分支二**。『serving 显式=false 且 ready=false 且键齐全』的真实例=0；nacos-cs 上一版我标了全 false，本轮重采其 endpoint 实为 ready=true/serving=true（状态随 03:00Z 后的重建漂移）——**因此 K17 F 分支二（有 endpoint、聚合后 serving 全为 0）现网真实样本取不到，照纪律给结构合成（文件二 _synthetic 块，形态照实测对象）**",
+  "drift_warning": "上一版（03:12Z）与本版（03:40Z）之间 nacos 切片状态已发生漂移（当时 nacos-cs 1 endpoint 全 false、nacos-hs 1 endpoint ready=true/serving=false，本轮全部恢复 true/true）——现网样本有时效，fixture 以本版为准；旧两版 normalized 文件（k17.json/k17-forms.json）请测试停止引用（其 apiVersion/kind 置空缺陷+漂移），文件头已加弃用横幅。",
+  "collection_note": "全程只读 GET；本地原始响应与凭据缓存用毕即删"
+ },
+ "apiVersion": "discovery.k8s.io/v1",
+ "kind": "EndpointSliceList",
+ "metadata": {
+  "resourceVersion": "14246486"
+ },
+ "items": [
+  {
+   "metadata": {
+    "name": "kubernetes",
+    "namespace": "default",
+    "uid": "532a79c2-9382-4551-8267-0dd9112b7bcf",
+    "resourceVersion": "12304670",
+    "generation": 10,
+    "creationTimestamp": "2026-09-30T08:39:49Z",
+    "labels": {
+     "kubernetes.io/service-name": "kubernetes"
+    }
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true
+     }
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true
+     }
+    }
+   ],
+   "ports": [
+    {
+     "name": "https",
+     "protocol": "TCP",
+     "port": 6443
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "adm-svc-2jr25",
+    "generateName": "adm-svc-",
+    "namespace": "dfr-yc",
+    "uid": "32e92a9c-27ca-4b3e-ab64-a6c7b8079041",
+    "resourceVersion": "12122486",
+    "generation": 35,
+    "creationTimestamp": "2026-10-13T09:09:04Z",
+    "labels": {
+     "app": "adm-svc",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "adm-svc"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "adm-svc",
+      "uid": "541bbab1-0be5-4ba9-a675-e592932a7df9",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr-yc",
+      "name": "dfr-adm-f5bc95745-j6cw7",
+      "uid": "6344c4be-f719-4bfa-a860-c50d90cd4a4c"
+     },
+     "nodeName": "dfr-04"
+    }
+   ],
+   "ports": [
+    {
+     "name": "http-80",
+     "protocol": "TCP",
+     "port": 80
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "gateway-svc-jzbhl",
+    "generateName": "gateway-svc-",
+    "namespace": "dfr-yc",
+    "uid": "71f05309-9183-40eb-8e72-e1fbb5fb4531",
+    "resourceVersion": "12305637",
+    "generation": 451,
+    "creationTimestamp": "2026-10-13T09:08:19Z",
+    "labels": {
+     "app": "gateway-svc",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "gateway-svc"
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-11-04T14:40:38Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "gateway-svc",
+      "uid": "32f27914-c077-44ae-936b-489b49be69b2",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr-yc",
+      "name": "dfr-gateway-7c86d9456b-2n4pp",
+      "uid": "21e5d80d-8ea6-4bb3-9edd-6510a0bf694e"
+     },
+     "nodeName": "dfr-04"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr-yc",
+      "name": "dfr-gateway-7c86d9456b-2w7gw",
+      "uid": "21e56141-eb0d-42dc-9cc3-68f563e11f4b"
+     },
+     "nodeName": "dfr-07"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr-yc",
+      "name": "dfr-gateway-7c86d9456b-6nmv2",
+      "uid": "962c43ba-d93a-417a-8d7a-b7d7c8fc7cff"
+     },
+     "nodeName": "dfr-03"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr-yc",
+      "name": "dfr-gateway-7c86d9456b-rxhxt",
+      "uid": "cfc0f0e3-7e5a-4836-86e6-c9dbd27f870c"
+     },
+     "nodeName": "dfr-05"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr-yc",
+      "name": "dfr-gateway-7c86d9456b-gz6l5",
+      "uid": "d88d8020-ea40-4f63-a370-bb7c86c19ec0"
+     },
+     "nodeName": "dfr-06"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr-yc",
+      "name": "dfr-gateway-7c86d9456b-8pskb",
+      "uid": "407e7cbe-1c30-4c7c-94c0-166f8edb8cf9"
+     },
+     "nodeName": "dfr-07"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr-yc",
+      "name": "dfr-gateway-7c86d9456b-kl45k",
+      "uid": "05e6200a-896c-46d3-a81b-4b453b544658"
+     },
+     "nodeName": "dfr-03"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr-yc",
+      "name": "dfr-gateway-7c86d9456b-h68gh",
+      "uid": "53282428-17ea-45e3-90d9-001dabdd0502"
+     },
+     "nodeName": "dfr-04"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr-yc",
+      "name": "dfr-gateway-7c86d9456b-f8bpg",
+      "uid": "06dd7b63-ec5e-41c8-8961-32637f777af1"
+     },
+     "nodeName": "dfr-05"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr-yc",
+      "name": "dfr-gateway-7c86d9456b-x5xf8",
+      "uid": "f6bdd6d4-9b6a-4e07-b9e9-18414dbdccb4"
+     },
+     "nodeName": "dfr-06"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr-yc",
+      "name": "dfr-gateway-7c86d9456b-w4gvv",
+      "uid": "c339c923-8774-4787-8c54-dab5ab034d6e"
+     },
+     "nodeName": "dfr-07"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr-yc",
+      "name": "dfr-gateway-7c86d9456b-s52gm",
+      "uid": "a87bf614-0c59-4f06-9dad-8ba6b6132f93"
+     },
+     "nodeName": "dfr-04"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr-yc",
+      "name": "dfr-gateway-7c86d9456b-q8kzm",
+      "uid": "ed48a430-dff4-44bf-969a-a37d476d4121"
+     },
+     "nodeName": "dfr-05"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr-yc",
+      "name": "dfr-gateway-7c86d9456b-lqkwd",
+      "uid": "13022adb-1fc8-4e00-b152-2d80b6e0e40d"
+     },
+     "nodeName": "dfr-03"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr-yc",
+      "name": "dfr-gateway-7c86d9456b-nq484",
+      "uid": "ff7a35d1-b36c-4dfb-8a53-a9ef3c72617d"
+     },
+     "nodeName": "dfr-06"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr-yc",
+      "name": "dfr-gateway-7c86d9456b-d9cdx",
+      "uid": "0873bb7b-886c-4d97-bef4-97c770009504"
+     },
+     "nodeName": "dfr-05"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr-yc",
+      "name": "dfr-gateway-7c86d9456b-h5q6j",
+      "uid": "992487d9-3e95-4bb2-b561-9a11cef7a7e9"
+     },
+     "nodeName": "dfr-03"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr-yc",
+      "name": "dfr-gateway-7c86d9456b-ncjrt",
+      "uid": "d60238c3-f339-4c91-952c-6e26bdbdb16b"
+     },
+     "nodeName": "dfr-04"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr-yc",
+      "name": "dfr-gateway-7c86d9456b-qm6c5",
+      "uid": "de193210-3339-4584-a8cc-fc7eaaf05576"
+     },
+     "nodeName": "dfr-06"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "dfr-yc",
+      "name": "dfr-gateway-7c86d9456b-sttdt",
+      "uid": "5092034f-4fc5-42df-8ee5-9341b6753145"
+     },
+     "nodeName": "dfr-07"
+    }
+   ],
+   "ports": [
+    {
+     "name": "http-8080",
+     "protocol": "TCP",
+     "port": 8080
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "adm-svc-2xg9l",
+    "generateName": "adm-svc-",
+    "namespace": "dfr",
+    "uid": "82dffd51-9ff2-432e-97c5-61530c2ac96b",
+    "resourceVersion": "8116033",
+    "generation": 19,
+    "creationTimestamp": "2026-10-12T10:11:47Z",
+    "labels": {
+     "app": "adm-svc",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "adm-svc"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "adm-svc",
+      "uid": "d401dd0f-69b5-41b7-a209-9678f1b4bf8a",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": null,
+   "ports": null
+  },
+  {
+   "metadata": {
+    "name": "gateway-svc-7lssn",
+    "generateName": "gateway-svc-",
+    "namespace": "dfr",
+    "uid": "7b23eb3f-3f25-4192-8c08-3a25d79c1a2f",
+    "resourceVersion": "8115741",
+    "generation": 30,
+    "creationTimestamp": "2026-10-12T10:11:24Z",
+    "labels": {
+     "app": "gateway-svc",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "gateway-svc"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "gateway-svc",
+      "uid": "775f4e43-643f-424c-a681-051db930b6b4",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": null,
+   "ports": null
+  },
+  {
+   "metadata": {
+    "name": "coredns-6dp5j",
+    "generateName": "coredns-",
+    "namespace": "kube-system",
+    "uid": "2adfb408-1c89-4cc8-8f05-3141774f18be",
+    "resourceVersion": "1118",
+    "generation": 5,
+    "creationTimestamp": "2026-09-30T08:40:03Z",
+    "labels": {
+     "addonmanager.kubernetes.io/mode": "Reconcile",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "k8s-app": "kube-dns",
+     "kubernetes.io/cluster-service": "true",
+     "kubernetes.io/name": "CoreDNS",
+     "kubernetes.io/service-name": "coredns"
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-09-30T08:40:55Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "coredns",
+      "uid": "b76decb5-6e09-41c8-a1e0-027fd0b1671e",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kube-system",
+      "name": "coredns-78c8d46476-qnfsl",
+      "uid": "23e39434-703a-4059-8ef6-4dbc09f01f94"
+     },
+     "nodeName": "dfr-02"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kube-system",
+      "name": "coredns-78c8d46476-xqr4q",
+      "uid": "2f2a1095-3865-4483-a308-323ac80b54e4"
+     },
+     "nodeName": "dfr-02"
+    }
+   ],
+   "ports": [
+    {
+     "name": "metrics",
+     "protocol": "TCP",
+     "port": 9153
+    },
+    {
+     "name": "dns",
+     "protocol": "UDP",
+     "port": 53
+    },
+    {
+     "name": "dns-tcp",
+     "protocol": "TCP",
+     "port": 53
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "kube-controller-manager-svc-cjwt8",
+    "generateName": "kube-controller-manager-svc-",
+    "namespace": "kube-system",
+    "uid": "e7674b18-b7ee-4848-a46e-460bb1360cb0",
+    "resourceVersion": "3083189",
+    "generation": 3,
+    "creationTimestamp": "2026-09-30T09:50:26Z",
+    "labels": {
+     "app.kubernetes.io/name": "kube-controller-manager",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "kube-controller-manager-svc",
+     "service.kubernetes.io/headless": ""
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-10-09T06:47:11Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "kube-controller-manager-svc",
+      "uid": "8b166742-33fe-4374-94b1-22e5e67c9860",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kube-system",
+      "name": "kube-controller-manager-dfr-02",
+      "uid": "70d3fa8a-ae38-42fc-bf06-a9a65f9544fa"
+     },
+     "nodeName": "dfr-02"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kube-system",
+      "name": "kube-controller-manager-dfr-01",
+      "uid": "cf704f2e-2509-4ebf-a56d-debc17de1a89"
+     },
+     "nodeName": "dfr-01"
+    }
+   ],
+   "ports": [
+    {
+     "name": "https-metrics",
+     "protocol": "TCP",
+     "port": 10257
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "kube-scheduler-svc-94lwr",
+    "generateName": "kube-scheduler-svc-",
+    "namespace": "kube-system",
+    "uid": "d220c4f6-7284-4efc-bdd4-9d21312bcaa0",
+    "resourceVersion": "3083176",
+    "generation": 3,
+    "creationTimestamp": "2026-09-30T09:50:26Z",
+    "labels": {
+     "app.kubernetes.io/name": "kube-scheduler",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "kube-scheduler-svc",
+     "service.kubernetes.io/headless": ""
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-10-09T06:47:08Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "kube-scheduler-svc",
+      "uid": "e48fcc5a-2ea5-403a-8d3f-75a295fbba2a",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kube-system",
+      "name": "kube-scheduler-dfr-02",
+      "uid": "bdf83598-210c-4a6f-bccb-106c4430a92b"
+     },
+     "nodeName": "dfr-02"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kube-system",
+      "name": "kube-scheduler-dfr-01",
+      "uid": "080a6868-9d58-46d4-8cf4-6265ac806bd8"
+     },
+     "nodeName": "dfr-01"
+    }
+   ],
+   "ports": [
+    {
+     "name": "https-metrics",
+     "protocol": "TCP",
+     "port": 10259
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "kubelet-8j9j4",
+    "generateName": "kubelet-",
+    "namespace": "kube-system",
+    "uid": "06cb920d-1599-4373-a9a9-e5e6385b882e",
+    "resourceVersion": "8936",
+    "generation": 1,
+    "creationTimestamp": "2026-09-30T09:50:53Z",
+    "labels": {
+     "app.kubernetes.io/managed-by": "prometheus-operator",
+     "app.kubernetes.io/name": "kubelet",
+     "endpointslice.kubernetes.io/managed-by": "endpointslicemirroring-controller.k8s.io",
+     "k8s-app": "kubelet",
+     "kubernetes.io/service-name": "kubelet"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Endpoints",
+      "name": "kubelet",
+      "uid": "0c534155-62b1-4ce1-8bd9-dcb3ef72265f",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true
+     },
+     "targetRef": {
+      "kind": "Node",
+      "name": "dfr-04",
+      "uid": "a373a7fb-a7b0-4976-b75f-790e730c0bad"
+     }
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true
+     },
+     "targetRef": {
+      "kind": "Node",
+      "name": "dfr-07",
+      "uid": "c7c3f099-9876-488f-b083-75610e4654ad"
+     }
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true
+     },
+     "targetRef": {
+      "kind": "Node",
+      "name": "dfr-01",
+      "uid": "9a66a6c1-422b-4996-aaba-057ddcc707f4"
+     }
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true
+     },
+     "targetRef": {
+      "kind": "Node",
+      "name": "dfr-06",
+      "uid": "4fce30f0-bada-47e6-b5b8-94fa2ab898a5"
+     }
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true
+     },
+     "targetRef": {
+      "kind": "Node",
+      "name": "dfr-08",
+      "uid": "c1eb885c-e4c3-4da9-9cab-8bed3fe75385"
+     }
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true
+     },
+     "targetRef": {
+      "kind": "Node",
+      "name": "dfr-09",
+      "uid": "2c7cffa6-1f98-40ec-947f-4093315e820f"
+     }
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true
+     },
+     "targetRef": {
+      "kind": "Node",
+      "name": "dfr-02",
+      "uid": "952fbc80-f3a9-4374-829c-99613068771b"
+     }
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true
+     },
+     "targetRef": {
+      "kind": "Node",
+      "name": "dfr-05",
+      "uid": "16f66be6-2223-400d-82e3-ffdf4e5851d8"
+     }
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true
+     },
+     "targetRef": {
+      "kind": "Node",
+      "name": "dfr-03",
+      "uid": "cbab3a6b-a945-4080-9c45-8175c9220523"
+     }
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true
+     },
+     "targetRef": {
+      "kind": "Node",
+      "name": "dfr-10",
+      "uid": "f1c9d440-025b-4f30-85e7-6573d1b0dbc1"
+     }
+    }
+   ],
+   "ports": [
+    {
+     "name": "http-metrics",
+     "protocol": "TCP",
+     "port": 10255
+    },
+    {
+     "name": "https-metrics",
+     "protocol": "TCP",
+     "port": 10250
+    },
+    {
+     "name": "cadvisor",
+     "protocol": "TCP",
+     "port": 4194
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "default-http-backend-sq2lg",
+    "generateName": "default-http-backend-",
+    "namespace": "kubesphere-controls-system",
+    "uid": "12983d91-6437-4a43-93d9-a1bcdc01be79",
+    "resourceVersion": "8219",
+    "generation": 2,
+    "creationTimestamp": "2026-09-30T09:48:49Z",
+    "labels": {
+     "app": "kubesphere",
+     "app.kubernetes.io/managed-by": "Helm",
+     "component": "kubesphere-router",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "default-http-backend"
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-09-30T09:49:03Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "default-http-backend",
+      "uid": "4ef7f217-0ec4-40a6-a7b5-66fdb796c928",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-controls-system",
+      "name": "default-http-backend-5d5c44d77f-btf6j",
+      "uid": "e18641bb-fb4c-451d-8f2a-963f1eec5c32"
+     },
+     "nodeName": "dfr-04"
+    }
+   ],
+   "ports": [
+    {
+     "name": "",
+     "protocol": "TCP",
+     "port": 8080
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "alertmanager-main-z2b5s",
+    "generateName": "alertmanager-main-",
+    "namespace": "kubesphere-monitoring-system",
+    "uid": "e313b3de-6e1a-4283-8d24-dce2c64f5f06",
+    "resourceVersion": "5574921",
+    "generation": 11,
+    "creationTimestamp": "2026-09-30T09:50:28Z",
+    "labels": {
+     "app.kubernetes.io/component": "alert-router",
+     "app.kubernetes.io/instance": "main",
+     "app.kubernetes.io/name": "alertmanager",
+     "app.kubernetes.io/part-of": "kube-prometheus",
+     "app.kubernetes.io/version": "0.23.0",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "alertmanager-main"
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-10-16T08:40:07Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "alertmanager-main",
+      "uid": "744b8869-af34-4faa-8e1e-bb6070d3db98",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "alertmanager-main-1",
+      "uid": "f4f870b7-ed4e-47df-8999-546a718d79ca"
+     },
+     "nodeName": "dfr-04"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "alertmanager-main-2",
+      "uid": "b16c1432-814e-45e3-b64c-5e24c4d998bb"
+     },
+     "nodeName": "dfr-05"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "alertmanager-main-0",
+      "uid": "8e2338f9-75ed-4ef8-b791-1e2096c6fcaa"
+     },
+     "nodeName": "dfr-06"
+    }
+   ],
+   "ports": [
+    {
+     "name": "reloader-web",
+     "protocol": "TCP",
+     "port": 8080
+    },
+    {
+     "name": "web",
+     "protocol": "TCP",
+     "port": 9093
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "alertmanager-operated-m9626",
+    "generateName": "alertmanager-operated-",
+    "namespace": "kubesphere-monitoring-system",
+    "uid": "d4600fea-cd46-47be-9c9c-67ecb2eaefac",
+    "resourceVersion": "5574924",
+    "generation": 11,
+    "creationTimestamp": "2026-09-30T09:50:53Z",
+    "labels": {
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "alertmanager-operated",
+     "operated-alertmanager": "true",
+     "service.kubernetes.io/headless": ""
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-10-16T08:40:07Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "alertmanager-operated",
+      "uid": "84c1a64d-399a-45ee-b1db-6d197c56f311",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "hostname": "alertmanager-main-1",
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "alertmanager-main-1",
+      "uid": "f4f870b7-ed4e-47df-8999-546a718d79ca"
+     },
+     "nodeName": "dfr-04"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "hostname": "alertmanager-main-2",
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "alertmanager-main-2",
+      "uid": "b16c1432-814e-45e3-b64c-5e24c4d998bb"
+     },
+     "nodeName": "dfr-05"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "hostname": "alertmanager-main-0",
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "alertmanager-main-0",
+      "uid": "8e2338f9-75ed-4ef8-b791-1e2096c6fcaa"
+     },
+     "nodeName": "dfr-06"
+    }
+   ],
+   "ports": [
+    {
+     "name": "udp-mesh",
+     "protocol": "UDP",
+     "port": 9094
+    },
+    {
+     "name": "web",
+     "protocol": "TCP",
+     "port": 9093
+    },
+    {
+     "name": "tcp-mesh",
+     "protocol": "TCP",
+     "port": 9094
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "kube-state-metrics-7bzqz",
+    "generateName": "kube-state-metrics-",
+    "namespace": "kubesphere-monitoring-system",
+    "uid": "28551081-9fc9-4402-953f-1683ab2dfa00",
+    "resourceVersion": "8904",
+    "generation": 2,
+    "creationTimestamp": "2026-09-30T09:50:23Z",
+    "labels": {
+     "app.kubernetes.io/component": "exporter",
+     "app.kubernetes.io/name": "kube-state-metrics",
+     "app.kubernetes.io/part-of": "kube-prometheus",
+     "app.kubernetes.io/version": "2.6.0",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "kube-state-metrics",
+     "service.kubernetes.io/headless": ""
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-09-30T09:50:50Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "kube-state-metrics",
+      "uid": "e81a1113-232f-4a9c-9b7e-26931b79a3e9",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "kube-state-metrics-55469cc85c-jhctg",
+      "uid": "d2cf5e52-e1bf-4a74-a3c9-90a6fe461cd3"
+     },
+     "nodeName": "dfr-03"
+    }
+   ],
+   "ports": [
+    {
+     "name": "https-main",
+     "protocol": "TCP",
+     "port": 8443
+    },
+    {
+     "name": "https-self",
+     "protocol": "TCP",
+     "port": 9443
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "node-exporter-qwkmc",
+    "generateName": "node-exporter-",
+    "namespace": "kubesphere-monitoring-system",
+    "uid": "ac17642c-83f7-4468-8d6b-7befd50eb401",
+    "resourceVersion": "5574613",
+    "generation": 20,
+    "creationTimestamp": "2026-09-30T09:50:22Z",
+    "labels": {
+     "app.kubernetes.io/component": "exporter",
+     "app.kubernetes.io/name": "node-exporter",
+     "app.kubernetes.io/part-of": "kube-prometheus",
+     "app.kubernetes.io/version": "1.3.1",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "node-exporter",
+     "service.kubernetes.io/headless": ""
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-10-16T08:39:29Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "node-exporter",
+      "uid": "cd2a02b6-95ed-44f4-9a25-c7dcc26877de",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "node-exporter-5sz8z",
+      "uid": "07fa8e5c-2227-4a35-83fe-1bd83ad37e25"
+     },
+     "nodeName": "dfr-02"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "node-exporter-r9nxc",
+      "uid": "5638b403-f26a-437a-bc5c-f13fe71eb15a"
+     },
+     "nodeName": "dfr-04"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "node-exporter-qxnrp",
+      "uid": "a0fdbbd0-7456-4558-87b5-f85697e2f672"
+     },
+     "nodeName": "dfr-08"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "node-exporter-r9rc4",
+      "uid": "89c75e9f-5a1c-410e-8cf0-f7e529ce3947"
+     },
+     "nodeName": "dfr-01"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "node-exporter-djggs",
+      "uid": "8cf045a6-6ad0-492b-bd32-850911a3b510"
+     },
+     "nodeName": "dfr-06"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "node-exporter-rssmg",
+      "uid": "dcb5e081-7275-4723-8d77-a51b95dbf64a"
+     },
+     "nodeName": "dfr-05"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "node-exporter-q4vmj",
+      "uid": "7521e8e9-4582-4ba8-840d-020c7cd759ea"
+     },
+     "nodeName": "dfr-10"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "node-exporter-snxnv",
+      "uid": "4ad84b93-4c0a-418a-b897-044e12db4777"
+     },
+     "nodeName": "dfr-09"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "node-exporter-xv8vm",
+      "uid": "4f4e1a46-db27-4620-9aab-e37fb2498b56"
+     },
+     "nodeName": "dfr-03"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "node-exporter-x5bnk",
+      "uid": "57e950cb-b5c9-413a-bd33-64bb43b9a83a"
+     },
+     "nodeName": "dfr-07"
+    }
+   ],
+   "ports": [
+    {
+     "name": "https",
+     "protocol": "TCP",
+     "port": 9100
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "notification-manager-controller-metrics-sh44f",
+    "generateName": "notification-manager-controller-metrics-",
+    "namespace": "kubesphere-monitoring-system",
+    "uid": "79a31ac5-e94e-4084-a52b-5a02491c0909",
+    "resourceVersion": "9863529",
+    "generation": 4,
+    "creationTimestamp": "2026-09-30T09:50:57Z",
+    "labels": {
+     "app.kubernetes.io/managed-by": "Helm",
+     "control-plane": "controller-manager",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "notification-manager-controller-metrics"
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-10-28T15:24:57Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "notification-manager-controller-metrics",
+      "uid": "86507b64-bd59-42e2-8b9b-b0c594818b40",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "notification-manager-operator-64664df675-wf574",
+      "uid": "a8c372c2-e04d-43a6-9510-10a22326ac4d"
+     },
+     "nodeName": "dfr-03"
+    }
+   ],
+   "ports": [
+    {
+     "name": "https",
+     "protocol": "TCP",
+     "port": 8443
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "notification-manager-svc-964tl",
+    "generateName": "notification-manager-svc-",
+    "namespace": "kubesphere-monitoring-system",
+    "uid": "a2e80da8-f4f6-41ba-a352-08d6ab257494",
+    "resourceVersion": "5575008",
+    "generation": 6,
+    "creationTimestamp": "2026-09-30T09:51:06Z",
+    "labels": {
+     "app": "notification-manager",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "notification-manager-svc",
+     "notification-manager": "notification-manager"
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-10-16T08:40:14Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "notification-manager-svc",
+      "uid": "75745ef0-e402-4e07-92ba-e060155c2ccc",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "notification-manager-deployment-5c4555bc74-kp2sf",
+      "uid": "932eb5b2-7ccf-40f3-ae75-065a2a33776a"
+     },
+     "nodeName": "dfr-04"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "notification-manager-deployment-5c4555bc74-tjdgg",
+      "uid": "83888dbb-44ce-4796-938a-66ab6acfafa5"
+     },
+     "nodeName": "dfr-06"
+    }
+   ],
+   "ports": [
+    {
+     "name": "webhook",
+     "protocol": "TCP",
+     "port": 19093
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "notification-manager-webhook-nm45r",
+    "generateName": "notification-manager-webhook-",
+    "namespace": "kubesphere-monitoring-system",
+    "uid": "4f169449-2052-4bbf-8925-62b748d82050",
+    "resourceVersion": "9863528",
+    "generation": 4,
+    "creationTimestamp": "2026-09-30T09:50:57Z",
+    "labels": {
+     "app.kubernetes.io/managed-by": "Helm",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "notification-manager-webhook"
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-10-28T15:24:57Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "notification-manager-webhook",
+      "uid": "e157d409-3243-48ab-8dbb-6f2cafa91ccf",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "notification-manager-operator-64664df675-wf574",
+      "uid": "a8c372c2-e04d-43a6-9510-10a22326ac4d"
+     },
+     "nodeName": "dfr-03"
+    }
+   ],
+   "ports": [
+    {
+     "name": "",
+     "protocol": "TCP",
+     "port": 9443
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "prometheus-k8s-2z7k9",
+    "generateName": "prometheus-k8s-",
+    "namespace": "kubesphere-monitoring-system",
+    "uid": "38017662-5a42-408b-85e7-0b441698ba56",
+    "resourceVersion": "10016",
+    "generation": 5,
+    "creationTimestamp": "2026-09-30T09:50:24Z",
+    "labels": {
+     "app.kubernetes.io/component": "prometheus",
+     "app.kubernetes.io/instance": "k8s",
+     "app.kubernetes.io/name": "prometheus",
+     "app.kubernetes.io/part-of": "kube-prometheus",
+     "app.kubernetes.io/version": "2.39.1",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "prometheus-k8s"
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-09-30T09:53:53Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "prometheus-k8s",
+      "uid": "19afc1a9-c653-42fc-9556-7ef3cf922bb7",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "prometheus-k8s-0",
+      "uid": "34a9b379-c220-481a-acdd-f9d0c0ecaf25"
+     },
+     "nodeName": "dfr-09"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "prometheus-k8s-1",
+      "uid": "d6ad1831-ff48-4078-b0a2-52e03d9f94fd"
+     },
+     "nodeName": "dfr-08"
+    }
+   ],
+   "ports": [
+    {
+     "name": "reloader-web",
+     "protocol": "TCP",
+     "port": 8080
+    },
+    {
+     "name": "web",
+     "protocol": "TCP",
+     "port": 9090
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "prometheus-operated-nh9dg",
+    "generateName": "prometheus-operated-",
+    "namespace": "kubesphere-monitoring-system",
+    "uid": "f21867ab-0a5f-4e1f-8605-20a2688344a9",
+    "resourceVersion": "10017",
+    "generation": 5,
+    "creationTimestamp": "2026-09-30T09:50:55Z",
+    "labels": {
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "prometheus-operated",
+     "operated-prometheus": "true",
+     "service.kubernetes.io/headless": ""
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-09-30T09:53:53Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "prometheus-operated",
+      "uid": "9dc3dec2-f214-45e7-b7fb-6d1d83c011f0",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "hostname": "prometheus-k8s-0",
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "prometheus-k8s-0",
+      "uid": "34a9b379-c220-481a-acdd-f9d0c0ecaf25"
+     },
+     "nodeName": "dfr-09"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "hostname": "prometheus-k8s-1",
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "prometheus-k8s-1",
+      "uid": "d6ad1831-ff48-4078-b0a2-52e03d9f94fd"
+     },
+     "nodeName": "dfr-08"
+    }
+   ],
+   "ports": [
+    {
+     "name": "web",
+     "protocol": "TCP",
+     "port": 9090
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "prometheus-operator-wvjdf",
+    "generateName": "prometheus-operator-",
+    "namespace": "kubesphere-monitoring-system",
+    "uid": "f55a21fd-174b-412e-b1b7-4d506693617b",
+    "resourceVersion": "8920",
+    "generation": 2,
+    "creationTimestamp": "2026-09-30T09:50:21Z",
+    "labels": {
+     "app.kubernetes.io/component": "controller",
+     "app.kubernetes.io/name": "prometheus-operator",
+     "app.kubernetes.io/part-of": "kube-prometheus",
+     "app.kubernetes.io/version": "0.55.1",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "prometheus-operator",
+     "service.kubernetes.io/headless": ""
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-09-30T09:50:51Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "prometheus-operator",
+      "uid": "1654e961-7142-4740-a03d-a6974df6eb17",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-monitoring-system",
+      "name": "prometheus-operator-6bd484db88-sn697",
+      "uid": "85801489-4c42-4bcf-b701-973456f352a4"
+     },
+     "nodeName": "dfr-10"
+    }
+   ],
+   "ports": [
+    {
+     "name": "https",
+     "protocol": "TCP",
+     "port": 8443
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "ks-apiserver-jpbv8",
+    "generateName": "ks-apiserver-",
+    "namespace": "kubesphere-system",
+    "uid": "49b114b7-2fba-4b97-a98e-7d8d93a5dc28",
+    "resourceVersion": "10745",
+    "generation": 2,
+    "creationTimestamp": "2026-09-30T09:48:49Z",
+    "labels": {
+     "app": "ks-apiserver",
+     "app.kubernetes.io/managed-by": "Helm",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "ks-apiserver",
+     "tier": "backend",
+     "version": "v3.3.2"
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-09-30T09:55:08Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "ks-apiserver",
+      "uid": "24bf51a1-c8a2-4aa4-9b1b-54386cc4158f",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-system",
+      "name": "ks-apiserver-5448d558bb-q6rnq",
+      "uid": "2be3203a-b202-4b08-b925-c48d00f429a6"
+     },
+     "nodeName": "dfr-05"
+    }
+   ],
+   "ports": [
+    {
+     "name": "",
+     "protocol": "TCP",
+     "port": 9090
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "ks-console-pvx2t",
+    "generateName": "ks-console-",
+    "namespace": "kubesphere-system",
+    "uid": "8db520db-10c0-4a74-8050-87c3a2ed3bfe",
+    "resourceVersion": "8478",
+    "generation": 2,
+    "creationTimestamp": "2026-09-30T09:48:49Z",
+    "labels": {
+     "app": "ks-console",
+     "app.kubernetes.io/managed-by": "Helm",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "ks-console",
+     "tier": "frontend",
+     "version": "v3.3.2"
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-09-30T09:50:13Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "ks-console",
+      "uid": "95326bac-cf87-4ab5-90d8-1692aca3f4b8",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-system",
+      "name": "ks-console-7c7897645-687cs",
+      "uid": "0c5e4513-fcc3-490a-939c-012f67d56923"
+     },
+     "nodeName": "dfr-05"
+    }
+   ],
+   "ports": [
+    {
+     "name": "nginx",
+     "protocol": "TCP",
+     "port": 8000
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "ks-controller-manager-x44n7",
+    "generateName": "ks-controller-manager-",
+    "namespace": "kubesphere-system",
+    "uid": "890648ff-b033-4891-a3af-e4992ad8a982",
+    "resourceVersion": "10228",
+    "generation": 2,
+    "creationTimestamp": "2026-09-30T09:48:49Z",
+    "labels": {
+     "app": "ks-controller-manager",
+     "app.kubernetes.io/managed-by": "Helm",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "ks-controller-manager",
+     "tier": "backend",
+     "version": "v3.3.2"
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-09-30T09:54:35Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "ks-controller-manager",
+      "uid": "22ead040-ca73-42a7-ab16-cdf887772217",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "kubesphere-system",
+      "name": "ks-controller-manager-6c4654b4b8-zxcs6",
+      "uid": "abdfac9e-1827-466a-972f-0c2013dcc347"
+     },
+     "nodeName": "dfr-04"
+    }
+   ],
+   "ports": [
+    {
+     "name": "",
+     "protocol": "TCP",
+     "port": 8443
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "nacos-cs-dtj92",
+    "generateName": "nacos-cs-",
+    "namespace": "nacos",
+    "uid": "8754cb73-d69b-48e2-9e0e-29cd403dbc5e",
+    "resourceVersion": "14245120",
+    "generation": 144,
+    "creationTimestamp": "2026-10-01T14:32:19Z",
+    "labels": {
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "nacos-cs"
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-11-10T03:34:25Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "nacos-cs",
+      "uid": "f5b8cb01-84aa-49f9-a5aa-e585564cb7fc",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "nacos",
+      "name": "nacos-2",
+      "uid": "a9c447eb-ec02-49a1-a0e9-18479a5d6163"
+     },
+     "nodeName": "dfr-09"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "nacos",
+      "name": "nacos-1",
+      "uid": "a5af878b-c3e6-417d-831b-f8d7265a37f2"
+     },
+     "nodeName": "dfr-08"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "nacos",
+      "name": "nacos-0",
+      "uid": "ac719fa4-5f99-4fcb-a8b2-b857d3397caf"
+     },
+     "nodeName": "dfr-10"
+    }
+   ],
+   "ports": [
+    {
+     "name": "old-raft-rpc",
+     "protocol": "TCP",
+     "port": 7848
+    },
+    {
+     "name": "raft-rpc",
+     "protocol": "TCP",
+     "port": 9849
+    },
+    {
+     "name": "console",
+     "protocol": "TCP",
+     "port": 8080
+    },
+    {
+     "name": "client-rpc",
+     "protocol": "TCP",
+     "port": 9848
+    },
+    {
+     "name": "http",
+     "protocol": "TCP",
+     "port": 8848
+    },
+    {
+     "name": "mcp",
+     "protocol": "TCP",
+     "port": 9080
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "nacos-hs-vkrgt",
+    "generateName": "nacos-hs-",
+    "namespace": "nacos",
+    "uid": "91125c4d-7104-447a-a401-80a8b48076e0",
+    "resourceVersion": "14245119",
+    "generation": 144,
+    "creationTimestamp": "2026-10-01T14:32:19Z",
+    "labels": {
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "kubernetes.io/service-name": "nacos-hs",
+     "service.kubernetes.io/headless": ""
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-11-10T03:34:25Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "nacos-hs",
+      "uid": "2a33bb62-22b1-4a4a-91e7-5f81090d45bb",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "hostname": "nacos-2",
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "nacos",
+      "name": "nacos-2",
+      "uid": "a9c447eb-ec02-49a1-a0e9-18479a5d6163"
+     },
+     "nodeName": "dfr-09"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "hostname": "nacos-1",
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "nacos",
+      "name": "nacos-1",
+      "uid": "a5af878b-c3e6-417d-831b-f8d7265a37f2"
+     },
+     "nodeName": "dfr-08"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "hostname": "nacos-0",
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "nacos",
+      "name": "nacos-0",
+      "uid": "ac719fa4-5f99-4fcb-a8b2-b857d3397caf"
+     },
+     "nodeName": "dfr-10"
+    }
+   ],
+   "ports": [
+    {
+     "name": "old-raft-rpc",
+     "protocol": "TCP",
+     "port": 7848
+    },
+    {
+     "name": "raft-rpc",
+     "protocol": "TCP",
+     "port": 9849
+    },
+    {
+     "name": "console",
+     "protocol": "TCP",
+     "port": 8080
+    },
+    {
+     "name": "client-rpc",
+     "protocol": "TCP",
+     "port": 9848
+    },
+    {
+     "name": "http",
+     "protocol": "TCP",
+     "port": 8848
+    },
+    {
+     "name": "mcp",
+     "protocol": "TCP",
+     "port": 9080
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "redis-headless-9jp9s",
+    "generateName": "redis-headless-",
+    "namespace": "redis",
+    "uid": "02d99ca8-37da-4ef0-a2ad-c150e861d9f4",
+    "resourceVersion": "14229573",
+    "generation": 77,
+    "creationTimestamp": "2026-10-01T16:34:45Z",
+    "labels": {
+     "app.kubernetes.io/instance": "redis",
+     "app.kubernetes.io/managed-by": "Helm",
+     "app.kubernetes.io/name": "redis",
+     "app.kubernetes.io/version": "8.10.1",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "helm.sh/chart": "redis-28.0.12",
+     "kubernetes.io/service-name": "redis-headless",
+     "service.kubernetes.io/headless": ""
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-11-10T02:34:31Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "redis-headless",
+      "uid": "2a4f673d-f537-428d-be2e-f83322f95320",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "hostname": "redis-node-2",
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "redis",
+      "name": "redis-node-2",
+      "uid": "081a4a39-b203-4c74-b360-6c0a3ebf4030"
+     },
+     "nodeName": "dfr-10"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "hostname": "redis-node-1",
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "redis",
+      "name": "redis-node-1",
+      "uid": "1d407ce0-3510-4816-8547-82e83a2c3f1c"
+     },
+     "nodeName": "dfr-09"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "hostname": "redis-node-0",
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "redis",
+      "name": "redis-node-0",
+      "uid": "7f5647fb-5a9f-41d0-bc10-dcd167e3372b"
+     },
+     "nodeName": "dfr-08"
+    }
+   ],
+   "ports": [
+    {
+     "name": "tcp-sentinel",
+     "protocol": "TCP",
+     "port": 26379
+    },
+    {
+     "name": "tcp-redis",
+     "protocol": "TCP",
+     "port": 6379
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "redis-zfvrk",
+    "generateName": "redis-",
+    "namespace": "redis",
+    "uid": "7eb92d1f-fbac-422d-9f1e-1f538cb498ad",
+    "resourceVersion": "14229572",
+    "generation": 77,
+    "creationTimestamp": "2026-10-01T16:34:45Z",
+    "labels": {
+     "app.kubernetes.io/component": "node",
+     "app.kubernetes.io/instance": "redis",
+     "app.kubernetes.io/managed-by": "Helm",
+     "app.kubernetes.io/name": "redis",
+     "app.kubernetes.io/version": "8.10.1",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "helm.sh/chart": "redis-28.0.12",
+     "kubernetes.io/service-name": "redis"
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-11-10T02:34:31Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "redis",
+      "uid": "b7e89d09-4c4b-4dd8-b966-2a47f361ccb9",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "redis",
+      "name": "redis-node-2",
+      "uid": "081a4a39-b203-4c74-b360-6c0a3ebf4030"
+     },
+     "nodeName": "dfr-10"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "redis",
+      "name": "redis-node-1",
+      "uid": "1d407ce0-3510-4816-8547-82e83a2c3f1c"
+     },
+     "nodeName": "dfr-09"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "redis",
+      "name": "redis-node-0",
+      "uid": "7f5647fb-5a9f-41d0-bc10-dcd167e3372b"
+     },
+     "nodeName": "dfr-08"
+    }
+   ],
+   "ports": [
+    {
+     "name": "tcp-sentinel",
+     "protocol": "TCP",
+     "port": 26379
+    },
+    {
+     "name": "tcp-redis",
+     "protocol": "TCP",
+     "port": 6379
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "rocketmq-dashboard-hpzm2",
+    "generateName": "rocketmq-dashboard-",
+    "namespace": "rocketmq",
+    "uid": "dbc6f05b-f0cd-48be-af77-87a6a656f630",
+    "resourceVersion": "441921",
+    "generation": 3,
+    "creationTimestamp": "2026-10-01T15:43:21Z",
+    "labels": {
+     "app.kubernetes.io/instance": "rocketmq",
+     "app.kubernetes.io/managed-by": "Helm",
+     "app.kubernetes.io/name": "rocketmq",
+     "app.kubernetes.io/version": "5.4.0",
+     "component": "dashboard",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "helm.sh/chart": "rocketmq-12.6.0",
+     "kubernetes.io/service-name": "rocketmq-dashboard"
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-10-01T15:47:11Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "rocketmq-dashboard",
+      "uid": "31a6b0d7-369b-4d4c-83ce-18e8edf3374b",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "rocketmq",
+      "name": "rocketmq-dashboard-58ccb6d7bc-xb4nq",
+      "uid": "46b0fc6f-ef77-43d2-b43b-8ff798a1fa48"
+     },
+     "nodeName": "dfr-10"
+    }
+   ],
+   "ports": [
+    {
+     "name": "http",
+     "protocol": "TCP",
+     "port": 8082
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "rocketmq-nameserver-fmwfv",
+    "generateName": "rocketmq-nameserver-",
+    "namespace": "rocketmq",
+    "uid": "70ab55aa-b3f7-4aa1-9dbe-0cfb48a463ff",
+    "resourceVersion": "14231828",
+    "generation": 21,
+    "creationTimestamp": "2026-10-01T15:43:21Z",
+    "labels": {
+     "app.kubernetes.io/instance": "rocketmq",
+     "app.kubernetes.io/managed-by": "Helm",
+     "app.kubernetes.io/name": "rocketmq",
+     "app.kubernetes.io/version": "5.4.0",
+     "component": "nameserver",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "helm.sh/chart": "rocketmq-12.6.0",
+     "kubernetes.io/service-name": "rocketmq-nameserver"
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-11-10T02:42:28Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "rocketmq-nameserver",
+      "uid": "427e7559-065c-4feb-89b8-b31b4d6133b0",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "rocketmq",
+      "name": "rocketmq-nameserver-2",
+      "uid": "8573f83c-d140-493b-ab79-c3302e39b5da"
+     },
+     "nodeName": "dfr-08"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "rocketmq",
+      "name": "rocketmq-nameserver-1",
+      "uid": "63e0801c-7936-499b-87d1-0fb3c0380512"
+     },
+     "nodeName": "dfr-09"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "rocketmq",
+      "name": "rocketmq-nameserver-0",
+      "uid": "ea990528-852f-4ce5-bed3-9025807c10cd"
+     },
+     "nodeName": "dfr-10"
+    }
+   ],
+   "ports": [
+    {
+     "name": "",
+     "protocol": "TCP",
+     "port": 9876
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "rocketmq-nameserver-headless-cjptq",
+    "generateName": "rocketmq-nameserver-headless-",
+    "namespace": "rocketmq",
+    "uid": "345eb1b4-a087-4965-91b4-cad6cb2f978c",
+    "resourceVersion": "14231827",
+    "generation": 21,
+    "creationTimestamp": "2026-10-01T15:43:21Z",
+    "labels": {
+     "app.kubernetes.io/instance": "rocketmq",
+     "app.kubernetes.io/managed-by": "Helm",
+     "app.kubernetes.io/name": "rocketmq",
+     "app.kubernetes.io/version": "5.4.0",
+     "component": "nameserver",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "helm.sh/chart": "rocketmq-12.6.0",
+     "kubernetes.io/service-name": "rocketmq-nameserver-headless",
+     "service.kubernetes.io/headless": ""
+    },
+    "annotations": {
+     "endpoints.kubernetes.io/last-change-trigger-time": "2026-11-10T02:42:28Z"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "rocketmq-nameserver-headless",
+      "uid": "d6a3f852-6bd6-455a-8628-67db777ab846",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "hostname": "rocketmq-nameserver-2",
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "rocketmq",
+      "name": "rocketmq-nameserver-2",
+      "uid": "8573f83c-d140-493b-ab79-c3302e39b5da"
+     },
+     "nodeName": "dfr-08"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "hostname": "rocketmq-nameserver-1",
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "rocketmq",
+      "name": "rocketmq-nameserver-1",
+      "uid": "63e0801c-7936-499b-87d1-0fb3c0380512"
+     },
+     "nodeName": "dfr-09"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "hostname": "rocketmq-nameserver-0",
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "rocketmq",
+      "name": "rocketmq-nameserver-0",
+      "uid": "ea990528-852f-4ce5-bed3-9025807c10cd"
+     },
+     "nodeName": "dfr-10"
+    }
+   ],
+   "ports": [
+    {
+     "name": "",
+     "protocol": "TCP",
+     "port": 9876
+    }
+   ]
+  },
+  {
+   "metadata": {
+    "name": "rocketmq-proxy-gtjzq",
+    "generateName": "rocketmq-proxy-",
+    "namespace": "rocketmq",
+    "uid": "a286f2fd-8ba2-4dcd-bf8f-23e13ad8533c",
+    "resourceVersion": "14232391",
+    "generation": 15,
+    "creationTimestamp": "2026-10-01T15:43:21Z",
+    "labels": {
+     "app.kubernetes.io/instance": "rocketmq",
+     "app.kubernetes.io/managed-by": "Helm",
+     "app.kubernetes.io/name": "rocketmq",
+     "app.kubernetes.io/version": "5.4.0",
+     "component": "proxy",
+     "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io",
+     "helm.sh/chart": "rocketmq-12.6.0",
+     "kubernetes.io/service-name": "rocketmq-proxy"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "name": "rocketmq-proxy",
+      "uid": "e2a73d21-4c59-4486-91cc-3eef3f3843aa",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ]
+   },
+   "addressType": "IPv4",
+   "endpoints": [
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "rocketmq",
+      "name": "rocketmq-proxy-84878c56d-94dhv",
+      "uid": "75dfe75b-bc20-4297-81e6-5c77869ad090"
+     },
+     "nodeName": "dfr-08"
+    },
+    {
+     "addresses": [
+      "<IP-masked>"
+     ],
+     "conditions": {
+      "ready": true,
+      "serving": true,
+      "terminating": false
+     },
+     "targetRef": {
+      "kind": "Pod",
+      "namespace": "rocketmq",
+      "name": "rocketmq-proxy-84878c56d-qdwqn",
+      "uid": "6ef0c334-d134-4aa7-b679-7a5ca31203a0"
+     },
+     "nodeName": "dfr-10"
+    }
+   ],
+   "ports": [
+    {
+     "name": "main",
+     "protocol": "TCP",
+     "port": 8080
+    },
+    {
+     "name": "grpc",
+     "protocol": "TCP",
+     "port": 8081
+    }
+   ]
+  }
+ ]
+}

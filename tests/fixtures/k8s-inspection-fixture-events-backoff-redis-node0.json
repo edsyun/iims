@@ -1,0 +1,77 @@
+{
+ "collected_at_utc": "2026-11-10T03:07Z 组装",
+ "kind": "events-backoff (hybrid: measured shape + synthetic instance)",
+ "_provenance": {
+  "redis-node-0 崩溃当时的 BackOff 事件": "**取不到**——11-10 02:34Z 重建后旧事件对象已出窗（实测当前全集群 reason=BackOff 仅 2 条：nacos-2 / rocketmq-proxy，均非 redis）",
+  "event_object_shape": "取自 2026-11-10T03:0xZ 实测的同款 BackOff 事件（脱敏后逐字段），非凭空构造",
+  "数值 36862/1421 的出处": "docs/reference 11-09/11-10 留档；Prometheus 历史点另证 restartCount=1412@15:00Z",
+  "_synthetic": true
+ },
+ "events": [
+  {
+   "apiVersion": "v1",
+   "kind": "Event",
+   "metadata": {
+    "name": "<synthetic>-redis-node0-backoff-1",
+    "namespace": "redis"
+   },
+   "involvedObject": {
+    "kind": "Pod",
+    "namespace": "redis",
+    "name": "redis-node-0"
+   },
+   "reason": "BackOff",
+   "type": "Warning",
+   "count": 36862,
+   "firstTimestamp": "2026-11-09T00:00:00Z",
+   "lastTimestamp": "2026-11-09T23:59:59Z",
+   "message": "Back-off restarting failed container",
+   "source": {
+    "component": "kubelet",
+    "host": "dfr-08"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "Event",
+   "metadata": {
+    "name": "<synthetic>-redis-node0-backoffwindow-current",
+    "namespace": "redis"
+   },
+   "involvedObject": {
+    "kind": "Pod",
+    "namespace": "redis",
+    "name": "redis-node-0"
+   },
+   "reason": "BackOff",
+   "type": "Warning",
+   "count": 3,
+   "firstTimestamp": "2026-11-10T02:40:00Z",
+   "lastTimestamp": "2026-11-10T02:44:00Z",
+   "message": "Back-off restarting failed container",
+   "source": {
+    "component": "kubelet",
+    "host": "dfr-08"
+   },
+   "_note": "重建后短暂余波示意（合成），给『事件 count 只按窗口增量』用例做跨窗对照"
+  }
+ ],
+ "measured_reference_events_in_window": [
+  {
+   "reason": "BackOff",
+   "object": "nacos/nacos-2",
+   "count": 15,
+   "first": "2026-11-10T02:57:00Z",
+   "last": "2026-11-10T03:00:38Z",
+   "shape": "measured"
+  },
+  {
+   "reason": "BackOff",
+   "object": "rocketmq/rocketmq-proxy-84878c56d-94dhv",
+   "count": 3,
+   "first": "2026-11-10T02:42:00Z",
+   "last": "2026-11-10T02:42:39Z",
+   "shape": "measured"
+  }
+ ]
+}

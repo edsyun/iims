@@ -1,0 +1,23 @@
+{
+  "snapshot_kind": "k8s-inspection-p0-items",
+  "items_from": {
+    "version": "v4.9",
+    "sha256": "881be63239413a397333b38ab2128455347fe4d185f17a1edfc50c1cbe7e3835"
+  },
+  "verified_against": {
+    "version": "v5.1",
+    "sha256": "0737a56ba82747e3349dc9bf225cfdb32e5adbf154249692534202cabeea5c0b",
+    "items_changed": false,
+    "date": "2026-11-10"
+  },
+  "extraction": "产品稿 §5 清单表逐行数出：`grep '^| K' <产品稿> | grep P0` 取每行首个 K 码（不写绝对行号，行号随改版漂移）；总数只从本文件派生，代码与测试不写具体数字（§11-N13/N14）。形态警告（§11-N15）：K23 行的判级列是粗体 `**P0**`——`grep P0` 命中不受影响，但任何按 `| P0` 前缀匹配或要求单元格恰等于 `P0` 的管道会**静默漏掉 K23**，核对必须用含粗体的宽松匹配并断言 items 含 K23。",
+  "reextract": "两字段流程契约（§11-N14/N15）：清单内容变化时 items_from 与 verified_against 一起前进并重置 items；仅逐项核对无变化时也要提交一次 verified_against 更新（items_changed=false）——'无需重抽的轮次也要前进 verified_against'，过期状态句比缺状态句更害人。逐项核对方法：对新版跑同一条 grep 管道，与 items 比集合。",
+  "note": "锚点谱系：items 内容逐行抽自 881be632（v4.9），此后 v5.0/v5.1 两轮逐项核对均无变化；e14a12a9（v5.0）是中间核对锚，已被管理员 §11-N15 广播（唯一锚点=v5.1/0737a56b）取代，不再作为任何在案状态引用。",
+  "items": [
+    "K1", "K2", "K3", "K4", "K5", "K6", "K7",
+    "K8", "K9", "K10", "K11", "K12", "K13", "K14",
+    "K17", "K18", "K19", "K19b", "K19c",
+    "K20", "K21", "K22", "K23",
+    "K25", "K27", "K28"
+  ]
+}
