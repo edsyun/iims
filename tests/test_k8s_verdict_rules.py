@@ -1,6 +1,6 @@
 # tests/test_k8s_verdict_rules.py
 """判定规则体单测：项清单与批次阶段以 `v.K_ITEM_PHASE` 唯一登记表为准
-（happy/error/edge + 11 条抑制逐条对号；本文件不再自写"26 项"这类计数）。
+（happy/error/edge + 11 条抑制逐条对号；本文件不自写项数，一律引用登记表/快照）。
 
 全部离线零 I/O（产品 A3）：直接构造 `K8sRaw`/`K8sScopeConfig` dataclass，
 假 HTTP 覆盖不到的抑制规则**只有靠这一层才能钉死**——这正是判定层必须
@@ -13,7 +13,9 @@ K17 缺 `terminating` 键的定档按 v4.7 实现（归态①）——该断言�
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
+from pathlib import Path
 
 from iims_server import k8s_verdict as v
 from iims_server.k8s_models import (
@@ -573,8 +575,13 @@ def gov_extras(**overrides) -> dict:
     return extras
 
 
-def test_item_phase_registry_is_single_source_of_count():
-    assert len(v.K_ITEM_PHASE) == 26                       # P0 计数只从登记表派生
+def test_item_phase_registry_matches_product_snapshot():
+    """P0 键集比对**带出处的需求快照**（§11-N13）——"实现登记表 vs 需求冻结件"，
+    不是两份摘录互相抄；"26"的字面量只存在于快照文件一处。"""
+    snapshot = json.loads(
+        (Path(__file__).parent / "fixtures" / "k8s-inspection-p0-items.json")
+        .read_text(encoding="utf-8"))
+    assert set(v.K_ITEM_PHASE) == set(snapshot["items"])   # 少一项/多一项都当场红
     assert set(v.K_ITEM_PHASE.values()) == {v.PHASE_S1B, v.PHASE_S2}
     assert {k for k, p in v.K_ITEM_PHASE.items() if p == v.PHASE_S2} ==         {"K7", "K25", "K27", "K28"}                        # 标 S2 是归属，不是未做
     # **负向钉**：L4 三项没有判定键——谁"顺手"加键就是偏离 D1（只进报告不判级）

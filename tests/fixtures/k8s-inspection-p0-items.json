@@ -1,0 +1,15 @@
+{
+  "snapshot_kind": "k8s-inspection-p0-items",
+  "source": "shared/k8s-inspection-scope-and-acceptance-2026-11-10.md（产品稿 v4.9，381 行 / 127,985 B）",
+  "source_sha256": "881be63239413a397333b38ab2128455347fe4d185f17a1edfc50c1cbe7e3835",
+  "extracted_at": "2026-11-10T13:45:00+08:00",
+  "extraction": "§5 清单表逐行数出：`grep '^| K' <产品稿> | grep P0` 取每行首个 K 码，共 26 行；总数只从本文件派生，代码与测试不写具体数字（§11-N13：登记表自己少一项时，必须由这份带出处的需求快照让它红）。",
+  "reextract": "改版流程：对产品稿新版重跑同一条 grep 管道 → 更新 source / source_sha256 / extracted_at / items → 判定层 K_ITEM_PHASE 与 TC-DOC-07 若键集不符即失败，逐行裁决差异是归属调整还是漏登记。",
+  "items": [
+    "K1", "K2", "K3", "K4", "K5", "K6", "K7",
+    "K8", "K9", "K10", "K11", "K12", "K13", "K14",
+    "K17", "K18", "K19", "K19b", "K19c",
+    "K20", "K21", "K22", "K23",
+    "K25", "K27", "K28"
+  ]
+}

@@ -40,6 +40,7 @@ REQUIRED_FROZEN: frozenset[str] = frozenset({
     "k8s-inspection-fixture-redis-node0-postrebuild.json",
     "k8s-inspection-fixture-events-backoff-redis-node0.json",
     "k8s-inspection-fixture-manifest.md",
+    "k8s-inspection-p0-items.json",
 })
 
 #: 与 K8s 巡检无关但合法在库的既有测试件——**显式列出**，不走通配豁免。
