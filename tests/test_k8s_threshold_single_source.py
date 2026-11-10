@@ -197,6 +197,32 @@ def test_alert_rules_max_thresholds_registered_for_every_managed_metric():
     }, "值域登记表漂移：新增/删除/改值都必须是有意识的同步（测试 TH-04/05 的另一面）"
 
 
+def test_every_managed_metric_has_a_registered_value_range():
+    """`TC-TH-07` 键集包含守卫（管理员 seq=387 裁）：**必须 ⊆，不许写成两集合 `==`**。
+
+    实测：登记表比受管键集多出**唯一一键 `db_replication_lag`**（它的默认值不靠前缀
+    派生登记）——写 `==` 上线当天就红，且红的是正确行为。
+
+    本文件三条守卫各管一头，**谁都不许并进谁**（测试 seq=385 红线）：
+    - 区间循环核「默认值落在登记区间内」；
+    - 整字典等值核「登记表自身有没有被改」；
+    - 本条 ⊆ 核「**谁该进表却没进**」。
+    本条防的精确场景：将来新加一个**超配语义**指标（承诺量可 > 可分配量、合法档位
+    >100），但其默认档位 ≤100——前两条都不会红（登记表没被改、默认值也没越界），
+    它会**静默继承兜底 100.0**，用户在规则页填 150 被拒且没有任何测试变红。
+    这正是 8.4 适配「默认 100 卡死合法档位」那族后门的重演路径。
+    """
+    from iims_server.dao import alert_rules
+
+    managed = {m for m in alert_rules.DEFAULT_THRESHOLDS if m.startswith(PREFIXES)}
+    assert managed, "受管键集为空——是前缀常量或登记表坏了，不是代码好了"
+    missing = managed - set(alert_rules.METRIC_MAX_THRESHOLDS)
+    assert not missing, (
+        f"受管指标未登记值域、将静默吃兜底上限 100.0：{sorted(missing)}"
+        "（超配/秒数/计数语义的合法档位会被规则页静默挡掉）"
+    )
+
+
 def test_workspace_limits_has_no_warning_level():
     """产品定稿"只设红线"：warning 档一旦被人'顺手补上'，展示与告警就会分叉。"""
     from iims_server.k8s_verdict import DEFAULT_K8S_THRESHOLDS
