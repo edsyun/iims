@@ -609,7 +609,8 @@ def test_phase_s2_membership_is_frozen_at_four_by_product():
 
 
 def test_frozen_five_projects_all_zero_emits_exactly_one_summary_each():
-    """产品 §8.2 L321 场景的判定层半边：各**一条**汇总提示，零判级键、零红灯。"""
+    """产品稿 §8.2「五项目治理清单全 0」场景行（按行内容定位，不写裸行号，D20③）
+    的判定层半边：各**一条**汇总提示，零判级键、零红灯。"""
     ck = v.verdict(v.K8sRaw(cluster_id="c", extras=gov_extras()),
                    cfg=v.K8sScopeConfig(**GOV_CFG), now=NOW)
     q = [m for m in ck.messages if "ResourceQuota / LimitRange" in m]

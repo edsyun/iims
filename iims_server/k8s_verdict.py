@@ -1170,7 +1170,8 @@ def _governance(cfg, raw, live, notes, metrics) -> None:
                     have.add(ws)
         return have
 
-    # —— K27：每项目容器组数量 + QoS 分布（口径标注：范围/运行态，L312 Be 断言）——
+    # —— K27：每项目容器组数量 + QoS 分布（口径标注：范围/运行态，产品稿 K27 行的
+    # 口径断言按行内容定位——裸行号会随改版漂移，D20③）——
     pods_by_ws: dict[str, int] = {}
     qos: dict[str, int] = {}
     for p in live:
