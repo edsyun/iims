@@ -17,6 +17,7 @@ from typing import Any, Mapping
 
 from .. import db
 from ..flink_verdict import DEFAULT_FLINK_THRESHOLDS as _FLINK_THRESHOLDS
+from ..k8s_verdict import ALERT_METRIC as _K8S_ALERT_METRIC
 from ..models import now_text
 from .scope import Scope
 
@@ -71,6 +72,10 @@ DEFAULT_THRESHOLDS: dict[str, dict[str, float]] = {
     "cpu_usage": {"warning": 70.0, "critical": 85.0},
     "db_connections": {"warning": 60.0, "critical": 80.0},
     "db_replication_lag": {"warning": 60.0, "critical": 300.0},
+    # 慢 SQL 条数（2026-11-10 接入，AGENTS.md §4.4 已挂号）。值是「本轮 TopN
+    # 明细条数」，受 core/config.py 的 DB_SLOW_SQL_TOP_N=10 约束，故 critical
+    # 取 10 = 明细打满；这是**唯一**支持按项目自定义的慢 SQL 告警档位。
+    "slow_sql_count": {"warning": 5.0, "critical": 10.0},
     # ---- Flink CDC 链路（2026-11-08 Flink 巡检设计 §6.2 / 实施计划 §0.1 第 4 条）----
     # 默认值从展示定级的唯一来源**派生**（两处默认值刻意相同），主动告警侧允许按项目
     # 覆盖；覆盖后**报告卡片颜色不跟着变**（展示定级固定，方案 §12.3 第 11 项拍板）。
@@ -83,6 +88,11 @@ DEFAULT_THRESHOLDS: dict[str, dict[str, float]] = {
     "flink_backpressure_ms_per_sec": dict(_FLINK_THRESHOLDS["flink_backpressure"]),
     "flink_gc_time_ms_per_sec": dict(_FLINK_THRESHOLDS["flink_gc_time_ms_per_sec"]),
     "flink_shared_storage_used_pct": dict(_FLINK_THRESHOLDS["flink_shared_storage_used_pct"]),
+    # ---- K8s 集群（2026-11-10 K8s 巡检设计 §5.1）----
+    # **只登记这一条**：集群级 fail 的判据以 `k8s_verdict` 为唯一来源，**不按 G1–G4
+    # 各复刻一套阈值**（Flink 设计 §6.2 已写明「展示定级 vs 主动告警两处不许复刻」）。
+    # 值是布尔语义（1 = 异常），阈值不参与比较，只为页面/邮件有统一的标签与档位。
+    _K8S_ALERT_METRIC: {"warning": 1.0, "critical": 1.0},
 }
 
 #: 指标中文名（页面展示用）
@@ -92,17 +102,21 @@ METRIC_LABELS: dict[str, str] = {
     "cpu_usage": "CPU 使用率",
     "db_connections": "数据库连接数",
     "db_replication_lag": "主从延迟（秒）",
+    "slow_sql_count": "慢 SQL 条数（本轮明细）",
     "flink_lag_seconds": "Flink 消费延迟（秒）",
     "flink_binlog_days_left": "Flink binlog 余量（天，低于阈值告警）",
     "flink_backpressure_ms_per_sec": "Flink 反压时长（ms/s）",
     "flink_gc_time_ms_per_sec": "Flink TM GC 耗时（ms/s）",
     "flink_shared_storage_used_pct": "Flink 共享存储水位（%）",
+    _K8S_ALERT_METRIC: "K8s 集群异常（布尔）",
 }
 
 #: 阈值上限按指标区分：百分比指标 0–100；主从延迟单位是**秒**（critical 默认 300），
 #: 上限放宽到一天——统一卡 0–100 会让秒数档位根本存不进去（8.4 适配设计 §5.2）
 METRIC_MAX_THRESHOLDS: dict[str, float] = {
     "db_replication_lag": 86400.0,
+    # 慢 SQL 条数上限与采集侧 DB_SLOW_SQL_TOP_N 对齐，防止规则页配出永远触发不了的档位
+    "slow_sql_count": 100.0,
     # Flink 指标单位各异（秒 / 天 / ms/s），逐项登记上限，不许吃默认 100
     #（8.4 适配踩过同一个坑：默认上限会把合理档位卡死）
     "flink_lag_seconds": 86400.0,
@@ -110,6 +124,8 @@ METRIC_MAX_THRESHOLDS: dict[str, float] = {
     "flink_backpressure_ms_per_sec": 1000.0,
     "flink_gc_time_ms_per_sec": 1000.0,
     "flink_shared_storage_used_pct": 100.0,
+    # K8s 集群异常是布尔档位（1 = 异常），上限 1
+    _K8S_ALERT_METRIC: 1.0,
 }
 
 _DEFAULT_MAX_THRESHOLD = 100.0

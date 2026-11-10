@@ -919,6 +919,8 @@ class TestTrendForDigest:
 
         assert trend is not None
         assert trend["prev_max_ms"] == 12300.0
+        # 跨轮突增判定的数据源：上一轮的 count 必须随趋势一并返回
+        assert trend["prev_count"] == 567
         conn.close()
 
     def test_unknown_digest_returns_none(self):

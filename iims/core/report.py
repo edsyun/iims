@@ -1163,6 +1163,148 @@ def _flink_section(flink_report: dict) -> str:
     return _wrap_details("🟡 数据同步巡检详情（本轮未采集到链路）", False, "".join(body))
 
 
+#: 五组结论的图标（两态 + 黄标 + 未采集）。G5 永远只可能是 🟡。
+_K8S_GROUP_ICONS = {"ok": "✅", "fail": "🔴", "warn": "🟡", "skip": "⚪"}
+
+#: 五组的中文名。**与 `iims_server/k8s_verdict.GROUP_LABELS` 同源**——core 不 import
+#: 服务端包（分层边界），所以这里只复制一份展示名；改口径要两处一起改（报告与
+#: 判定文案不一致时，值班会以为是两回事）。
+_K8S_GROUP_LABELS = {
+    "G1": "集群可达", "G2": "节点", "G3": "工作负载", "G4": "存储与服务",
+    "G5": "事件与配额",
+}
+
+
+def _k8s_row_class(cluster: dict) -> str:
+    """集群卡片的三色 class（复用 `.db-card` 的 db-ok / db-warn / db-fail）。"""
+    if cluster.get("verdict") == "fail":
+        return "fail"
+    if any(status == "warn" for status in (cluster.get("groups") or {}).values()):
+        return "warn"
+    return "ok"
+
+
+def _k8s_group_rows(groups: dict) -> str:
+    """五组结论 → 两列网格（G1/G2、G3/G4 各一行，G5 单独一行并注明不计分）。
+
+    单元格用 ``<th>`` + ``<td>``（与数据库卡片的标签/取值结构一致），不新造 CSS 类——
+    报告的样式是内联定稿的，新增类名等于新增一段没人维护的样式。
+    """
+    def pair(group_id: str, suffix: str = "") -> str:
+        status = str(groups.get(group_id) or "skip")
+        icon = _K8S_GROUP_ICONS.get(status, "⚪")
+        label = _K8S_GROUP_LABELS.get(group_id, group_id)
+        return f"<th>{group_id} {escape(label)}{suffix}</th><td>{icon}</td>"
+
+    return (
+        f"<tr>{pair('G1')}{pair('G2')}</tr>"
+        f"<tr>{pair('G3')}{pair('G4')}</tr>"
+        f'<tr>{pair("G5", "（只提示、不计分）")}<td colspan="2"></td></tr>'
+    )
+
+
+def _k8s_findings_html(cluster: dict) -> str:
+    """findings 列表：只列 fail/warn，**前 5 项 + 等 N 项**，全文进 ``title``。
+
+    行高有界是既定做法（主机分区清单、Flink 卡片同款）：K8s 的 findings 长度
+    取决于集群状态，全量铺开会把一份日报撑成几十屏。
+    """
+    entries: list[tuple[str, str]] = []
+    for text in cluster.get("fail_reasons") or []:
+        entries.append(("fail", str(text)))
+    for text in cluster.get("warnings") or []:
+        entries.append(("warn", str(text)))
+    if not entries:
+        return ""
+    shown = entries[:5]
+    rest = len(entries) - len(shown)
+    items = []
+    for level, text in shown:
+        prefix = "【异常】" if level == "fail" else "【提示】"
+        items.append(
+            f'<li title="{_title_attr(text)}">{escape(prefix + text)}</li>'
+        )
+    if rest > 0:
+        full = "；".join(text for _level, text in entries)
+        items.append(
+            f'<li title="{_title_attr(full)}">等 {rest} 项（悬停看全文）</li>'
+        )
+    return f'<ul class="db-notes">{"".join(items)}</ul>'
+
+
+def _k8s_card(cluster: dict) -> str:
+    """一个集群的卡片：卡头（名称 / 版本 / 结论徽标）+ 五组网格 + findings + 处置。"""
+    cls = _k8s_row_class(cluster)
+    conclusion = "异常" if cluster.get("verdict") == "fail" else (
+        "需关注" if cls == "warn" else "正常"
+    )
+    version = str(cluster.get("version") or "-")
+    metrics = cluster.get("metrics") or {}
+    # 卡头只放最要害的两项（节点 Ready 数 / 异常工作负载数），其余走下面一行
+    head_bits = [f"{escape(str(key))} {escape(str(value))}"
+                 for key, value in metrics.items()]
+    head_line = (
+        f'<div class="db-notes" style="margin-top:6px;">{" · ".join(head_bits)}</div>'
+        if head_bits else ""
+    )
+    actions = cluster.get("actions") or []
+    actions_html = (
+        '<ul class="db-notes">'
+        + "".join(f"<li><strong>处置：</strong>{escape(str(a))}</li>" for a in actions)
+        + "</ul>"
+        if actions else ""
+    )
+    url = str(cluster.get("kubesphere_url") or "").strip()
+    console = (
+        f'<a href="{escape(url)}" target="_blank" rel="noopener noreferrer"'
+        ' style="margin-left:auto;font-size:12px;">KubeSphere 控制台 ↗</a>'
+        if url else ""
+    )
+    return (
+        f'<section class="db-card db-{cls}">'
+        '<div class="db-head">'
+        f'<span class="db-name">{escape(str(cluster.get("name") or ""))}</span>'
+        f'<span class="db-kind">K8s {escape(version)}</span>'
+        f'<span class="badge badge-{cls}">{escape(conclusion)}</span>'
+        f"{console}"
+        "</div>"
+        f"{head_line}"
+        f'<table class="db-metrics"><tbody>{_k8s_group_rows(cluster.get("groups") or {})}'
+        "</tbody></table>"
+        f"{_k8s_findings_html(cluster)}"
+        f"{actions_html}"
+        "</section>"
+    )
+
+
+def _k8s_section(k8s_report: dict) -> str:
+    """「K8s 集群巡检」整个分区（<details> 包裹；有 fail 时自动展开）。
+
+    **G5 黄标不自动展开**：Warning 事件噪声大（设计文档 §3 明确「先观察一轮」），
+    每轮因为几条事件就把分区弹开，值班会习惯性地忽略整个分区。
+    """
+    clusters = k8s_report.get("clusters") or []
+    note = str(k8s_report.get("note") or "").strip()
+    body: list[str] = []
+    if note:
+        body.append(f'<p class="section-empty">{escape(note)}</p>')
+    if clusters:
+        fail_n = sum(1 for c in clusters if c.get("verdict") == "fail")
+        warn_n = sum(1 for c in clusters if _k8s_row_class(c) == "warn")
+        body.append('<div class="db-cards">')
+        body.extend(_k8s_card(cluster) for cluster in clusters)
+        body.append("</div>")
+        summary = (
+            f"K8s 集群巡检详情 共 {len(clusters)} 个集群"
+            + (f" · {fail_n} 个异常" if fail_n else "")
+            + (f" · {warn_n} 个预警" if warn_n else "")
+        )
+        icon = "🔴" if fail_n else ("🟡" if warn_n else "✅")
+        return _wrap_details(f"{icon} {summary}", bool(fail_n), "".join(body))
+    # 只有 note（编排层失败 / 全部集群未完成采集）也要出声，不许静默消失
+    return _wrap_details("🟡 K8s 集群巡检详情（本轮未采到集群结论）", False, "".join(body))
+
+
 def _db_slow_sql_note(check) -> str:
     """慢 SQL 提示行（仅当有明细时）。从 `slow_queries` 现生成，不再读 warnings。
 
@@ -1285,16 +1427,28 @@ def _slow_sql_table(rows) -> str:
 
 
 def _slow_sql_trend_text(trend) -> str:
-    """趋势三态：▲ 上升 N% / ▼ 下降 N% / · 首次出现（无历史）。"""
+    """趋势三态：▲ 上升 N% / ▼ 下降 N% / · 首次出现（无历史）。
+
+    跨轮次数突增（``spike``，判定在 ``slow_sql_view``，逻辑单源）只在此追加说明文案——
+    与 ``status`` 独立：status 是「耗时」涨跌，spike 是「次数」突增，两者可同时出现。
+    """
     status = trend.get("status")
     if status == "new":
-        return "· 首次出现"
-    delta = trend.get("delta_pct")
-    if status == "up":
-        return f"▲ 上升 {delta:.0f}%"
-    if status == "down":
-        return f"▼ 下降 {abs(delta):.0f}%"
-    return "· 持平"
+        text = "· 首次出现"
+    else:
+        delta = trend.get("delta_pct")
+        if status == "up":
+            text = f"▲ 上升 {delta:.0f}%"
+        elif status == "down":
+            text = f"▼ 下降 {abs(delta):.0f}%"
+        else:
+            text = "· 持平"
+    if trend.get("spike"):
+        text += (
+            f"；⚠ 次数突增（上轮 {trend.get('prev_count')} → "
+            f"本轮 {trend.get('count')} 条）"
+        )
+    return text
 
 
 def _slow_sql_rest_block(rows) -> str:
@@ -1307,14 +1461,16 @@ def _slow_sql_rest_block(rows) -> str:
 
 
 #: 顶部三栏概览卡片的展示顺序与语义类：(panel 钩子类, 中文标题)。
+#: K8s 集群是**可选第四格**：只有本轮真采到集群结论才出现（与「不渲染空分区」同口径）。
 _OVERVIEW_PANELS = (
     ("panel-app", "应用巡检"),
     ("panel-db", "数据库巡检"),
     ("panel-host", "主机巡检"),
+    ("panel-k8s", "K8s 集群"),
 )
 
 
-def _overview_panel_state(report_section, db_section, host_section) -> dict:
+def _overview_panel_state(report_section, db_section, host_section, k8s_section=None) -> dict:
     """统计三个板块各自的 ok/fail/warn 数。
 
     Args:
@@ -1354,6 +1510,22 @@ def _overview_panel_state(report_section, db_section, host_section) -> dict:
                 else:
                     ok += 1
             states["主机巡检"] = {"ok": ok, "fail": fail, "warn": warn}
+    if k8s_section is not None:
+        clusters = k8s_section.get("clusters") or []
+        if clusters:
+            ok = fail = warn = 0
+            for cluster in clusters:
+                if cluster.get("verdict") == "fail":
+                    fail += 1
+                elif any(
+                    status == "warn" for status in (cluster.get("groups") or {}).values()
+                ):
+                    # 只有黄标（典型是 G5 事件/配额）的集群算「预警」，不是「异常」——
+                    # 与 `k8s_verdict` 的两态口径一致（§3 定级映射）。
+                    warn += 1
+                else:
+                    ok += 1
+            states["K8s 集群"] = {"ok": ok, "fail": fail, "warn": warn}
     return states
 
 
@@ -1422,9 +1594,9 @@ def _overview_card(panel_key: str, name: str, stats: dict) -> str:
     )
 
 
-def _render_overview_cards(report, db_report, hosts) -> str:
-    """顶部三栏概览卡片：应用/数据库/主机。"""
-    states = _overview_panel_state(report, db_report, hosts)
+def _render_overview_cards(report, db_report, hosts, k8s_report=None) -> str:
+    """顶部概览卡片：应用/数据库/主机（有 K8s 集群结论时多一格）。"""
+    states = _overview_panel_state(report, db_report, hosts, k8s_report)
     if not states:
         return ""
     cells = "".join(
@@ -1437,7 +1609,10 @@ def _render_overview_cards(report, db_report, hosts) -> str:
 
 #: 健康评分的扣分权重：异常/失败按板块加权（spec §3.2）。
 #: 数据库每个异常扣 10 分（影响最大），主机每个异常扣 3 分（影响最小），应用居中。
-_HEALTH_WEIGHTS = {"应用巡检": 5, "数据库巡检": 10, "主机巡检": 3}
+#: **K8s 集群一期权重 0（不计分）**：设计文档 §3 定级映射——新板块先观察数据质量，
+#: 明确给权重会让同一份报告的分数解释口径悄悄变化。`get(name, 5)` 的兜底会误扣 5 分，
+#: 所以必须显式登记 0，不能"不写"。
+_HEALTH_WEIGHTS = {"应用巡检": 5, "数据库巡检": 10, "主机巡检": 3, "K8s 集群": 0}
 
 
 def _compute_health_score(states: dict) -> int:
@@ -1630,6 +1805,7 @@ def render_html(
     host_trends: dict | None = None,
     *,
     flink_report: dict | None = None,
+    k8s_report: dict | None = None,
 ) -> str:
     """把巡检结果渲染为自包含的中文 HTML（内联 CSS，可直接离线查看/发送）。
 
@@ -1648,6 +1824,10 @@ def render_html(
     ``flink_report`` 是数据同步巡检分区（Flink CDC 链路卡片，2026-11-08 设计 §7）；
     ``None`` / 空（没登记链路的项目）时**整个分区不出现**——输出与旧版逐字节一致
     （keyword-only：桌面端既有的位置调用不受影响）。
+
+    ``k8s_report`` 是「K8s 集群」分区（2026-11-10 K8s 巡检设计 §5）：``None`` / 空
+    （没登记集群的项目）时概览不多一格、分区不出现——输出与旧版逐字节一致。
+    单个集群的结论是**两态**（``ok`` / ``fail``）+ 五组结论；G5 的黄标只提示不计分。
     """
     esc = escape
     # 不再预先算 `total`：V2 撤掉了报头徽标、页脚「共 N 个目标」与元信息表「目标数」三处，
@@ -1689,7 +1869,7 @@ def render_html(
     parts.append("</section>")
 
     # —— 顶部三栏概览卡片（报头下方、元信息上方，见 spec §3.1）——
-    overview_html = _render_overview_cards(report, db_report, hosts)
+    overview_html = _render_overview_cards(report, db_report, hosts, k8s_report)
     if overview_html:
         parts.append(overview_html)
 
@@ -1771,7 +1951,7 @@ def render_html(
         parts.append('<p class="section-empty">本次巡检无可展示的目标。</p>')
 
     # —— 应用巡检明细（按系统分组，包裹在 <details> 里） ——
-    panel_states = _overview_panel_state(report, db_report, hosts)
+    panel_states = _overview_panel_state(report, db_report, hosts, k8s_report)
     http_open = _panel_should_open(panel_states, "应用巡检")
     http_title = _panel_summary_badge(panel_states, "应用巡检")
     http_body_parts: list[str] = []
@@ -1987,6 +2167,16 @@ def render_html(
         parts.append("<h2>数据同步巡检</h2>")
         parts.append(_flink_section(flink_report))
 
+    # —— K8s 集群巡检（可选分区：2026-11-10 设计 §5）——
+    # 与 Flink 分区同口径：只统计本分区、不并入 HTTP 总览；没集群结论时整个分区不出现
+    # （`k8s_report=None` 时报告与旧版逐字节一致，快照守卫钉着）。
+    _k8s_clusters = (k8s_report or {}).get("clusters") or []
+    _k8s_note = str((k8s_report or {}).get("note") or "").strip()
+    if _k8s_clusters or _k8s_note:
+        parts.append('<hr class="section-divider">')
+        parts.append("<h2>K8s 集群巡检</h2>")
+        parts.append(_k8s_section(k8s_report))
+
     # —— 页脚 ——
     # 版本号**追加在末尾**：share.py 用两条子串正则从页脚抠「正常/异常/预警」与日期，
     # 插在中间会破坏它们的假设（见 docs/2026-09-14-v0.5-version-display-planning.md §6）。
@@ -2026,6 +2216,7 @@ def write_html_report(
     trend_history: list | None = None,
     host_trends: dict | None = None,
     flink_report: dict | None = None,
+    k8s_report: dict | None = None,
 ) -> Path:
     """把 HTML 报告写入 reports_dir（缺省 REPORTS_DIR）。
 
@@ -2059,6 +2250,7 @@ def write_html_report(
             trend_history=trend_history,
             host_trends=host_trends,
             flink_report=flink_report,
+            k8s_report=k8s_report,
         ),
         encoding="utf-8",
     )

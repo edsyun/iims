@@ -40,9 +40,11 @@ from iims.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_v
 from . import db, host_collect, paths, secretstore
 from . import alert_engine
 from . import flink_collect
+from . import k8s_collect
 from . import timeseries
 from .dao import host_monitor as host_dao
 from .dao import item_results as results_dao
+from .dao import k8s_clusters as k8s_dao
 from .dao import projects as projects_dao
 from .dao import audit as audit_dao
 from .dao import inspection_runs as runs_dao
@@ -138,7 +140,8 @@ def start_run(
 
     Args:
         slug: 项目 slug。
-        kind: ``'http'`` 或 ``'db'``。
+        kind: ``'http'`` / ``'db'`` / ``'k8s'``（后者只为「K8s 集群」主视图预留；
+            一键巡检仍一次跑齐应用 + 数据库 + 主机 + K8s，见 `_worker`）。
         user: 触发者 ``User``（或直接给 username 字符串——DAO 级测试就这么用）；
             这里取 ``getattr(user, "username", user)`` 写 ``triggered_by``。
         conn: 路由注入的每请求连接（同步路径专用）。
@@ -147,8 +150,8 @@ def start_run(
             定时轮次**没有操作者**（`user=None`），审计里以 ``detail.scheduled=True`` 标记，
             这是"带 project_id 就必须凑齐 user_id + ip"那条口径的唯一例外。
     """
-    if kind not in ("http", "db"):
-        raise ValueError(f"kind 必须是 'http' 或 'db'，收到 {kind!r}")
+    if kind not in ("http", "db", "k8s"):
+        raise ValueError(f"kind 必须是 'http' / 'db' / 'k8s'，收到 {kind!r}")
     username = getattr(user, "username", user)
 
     run_id = runs_dao.create(slug=slug, kind=kind, triggered_by=username, conn=conn)
@@ -308,12 +311,49 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         except Exception:  # noqa: BLE001 —— Flink 采集绝不拖垮巡检
             logger.exception("Flink 链路采集失败（不影响巡检结果）")
             flink_note = "Flink 链路采集过程出错（本轮跳过，不影响其它巡检项）"
-        verdict = "ok" if result.fail_count + flink_fails == 0 else "fail"
-        # 告警检测：检查主机 / DB / Flink 指标是否超阈值，触发告警记录与通知
+        # K8s 集群（2026-11-10 K8s 巡检设计 §4）：与 Flink 同一形态——可选分区，
+        # 集群级 fail 计入整轮结论并走既有轮次异常通知；采集失败**绝不**拖垮巡检
+        # （单向降级），原因进报告说明。凭据坏掉按 fail 计（那是"巡不了"不是"健康"）。
+        k8s_results: list[tuple] = []
+        k8s_fails = 0
+        k8s_note = ""
+        k8s_urls: dict[str, str] = {}
+        try:
+            k8s_urls = {
+                cluster.name: cluster.kubesphere_url
+                for cluster in k8s_dao.list_clusters(internal_scope(), conn, slug)
+            }
+            k8s_outcomes = k8s_collect.dispatch(
+                internal_scope(), conn, slug, run_id=run_id,
+            )
+            k8s_results = [
+                (
+                    outcome.cluster_name,
+                    outcome.check,
+                    outcome.raw,
+                    # 报告里的「KubeSphere 控制台」链接：**配了才显示**（§5.1）
+                    k8s_urls.get(outcome.cluster_name, ""),
+                )
+                for outcome in k8s_outcomes if outcome.check is not None
+            ]
+            k8s_fails = sum(
+                1 for outcome in k8s_outcomes if outcome.verdict == "fail"
+            )
+            failed_clusters = [
+                outcome.cluster_name for outcome in k8s_outcomes
+                if outcome.error and not outcome.ok
+            ]
+            if failed_clusters:
+                k8s_note = f"K8s 集群未完成采集：{'、'.join(failed_clusters)}"
+        except Exception:  # noqa: BLE001 —— K8s 采集绝不拖垮巡检
+            logger.exception("K8s 集群采集失败（不影响巡检结果）")
+            k8s_note = "K8s 集群采集过程出错（本轮跳过，不影响其它巡检项）"
+        verdict = "ok" if result.fail_count + flink_fails + k8s_fails == 0 else "fail"
+        # 告警检测：检查主机 / DB / Flink / K8s 指标是否超阈值，触发告警记录与通知
         try:
             alert_result = alert_engine.process_alerts_for_run(
                 conn, slug, run_id, hosts, db_report=result.db,
-                flink_results=flink_results,
+                flink_results=flink_results, k8s_results=k8s_results,
             )
             if alert_result["triggered"] > 0:
                 logger.info(
@@ -335,7 +375,7 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
             result, slug, _project_name(slug, conn), kind, hosts=hosts,
             trend_history=_trend_history_for_run(slug, conn),
             host_trends=host_trends, flink_results=flink_results,
-            flink_note=flink_note,
+            flink_note=flink_note, k8s_results=k8s_results, k8s_note=k8s_note,
         )
         # 逐项结果落库 + 终态 **同一事务**：`/runs/<id>/report` 之后从 DB 重建（v1.0 §8.1），
         # 而"结果"与"终态"必须一起可见——分两次写会留下一个"status 已终态、结果还没到"
@@ -343,6 +383,7 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         store_run_results(
             run_id, result, kind=kind, hosts=hosts, conn=conn,
             finish_status=verdict, report_path=rel_path,
+            k8s_results=k8s_results,
         )
         logger.info(
             "巡检轮次 #%s 完成：项目=%s 结论=%s 检查=%d 失败=%d 耗时=%.0f 秒",
@@ -519,6 +560,7 @@ def _write_report(
     result, slug: str, project_name: str, kind: str, *, hosts: dict | None = None,
     trend_history: list | None = None, host_trends: dict | None = None,
     flink_results: list | None = None, flink_note: str = "",
+    k8s_results: list | None = None, k8s_note: str = "",
 ) -> str:
     """落盘自包含 HTML；返回库里的**相对路径**（数据目录搬家后链接仍有效）。
 
@@ -544,7 +586,7 @@ def _write_report(
             project_name=project_name, hosts=hosts, trend_history=trend_history,
             host_trends=host_trends, flink_report=_flink_report_payload(
                 flink_results, flink_note,
-            ),
+            ), k8s_report=_k8s_report_payload(k8s_results, k8s_note),
         )
         date = f"{result.run_report().started_at.astimezone():%Y-%m-%d}"
         # `db_` 后缀放在**日期之前**（见 docstring 第 2 条）。名字**显式拼**而不是切
@@ -561,7 +603,7 @@ def _write_report(
         project_name=project_name, hosts=hosts, trend_history=trend_history,
         host_trends=host_trends, flink_report=_flink_report_payload(
             flink_results, flink_note,
-        ),
+        ), k8s_report=_k8s_report_payload(k8s_results, k8s_note),
     )
     return f"reports/{slug}/{abs_path.name}"
 
@@ -606,6 +648,54 @@ def _flink_report_payload(
             if link["severity"] == "critical" and link["verdict"] == "ok"
         ),
         "warning": sum(1 for link in links if link["severity"] == "warning"),
+    }
+
+
+def _k8s_report_payload(
+    k8s_results: list | None, k8s_note: str = "",
+) -> dict | None:
+    """把本轮回次的 K8s 结果装配成 `core.report` 的 ``k8s_report`` 载荷。
+
+    形状（与 `dao.k8s_clusters.checks_for_run` 的重建路径同构）::
+
+        {"clusters": [{name, verdict, version, metrics, groups, findings,
+                       warnings, fail_reasons, messages, actions,
+                       elapsed_ms, kubesphere_url}, …],
+         "note": str, "total"/"fail"/"warn": int}
+
+    ``k8s_results`` 的元素是 ``(集群名, K8sCheck, K8sRaw, KubeSphere 控制台链接)``。
+    没有集群也没有 note 时返回 ``None``——**没登记集群的项目，报告与旧版逐字节一致**
+    （设计文档 §5 的硬约束：`test_render_without_db_report_is_unchanged` 是事实快照守卫）。
+    """
+    clusters: list[dict] = []
+    for cluster_name, check, raw, kubesphere_url in k8s_results or []:
+        clusters.append({
+            "name": cluster_name,
+            "verdict": check.verdict,
+            "version": check.version or getattr(raw, "version", "") or "",
+            "metrics": dict(check.metrics),
+            "groups": dict(check.groups),
+            "findings": [dict(f) for f in check.findings],
+            "warnings": list(check.warnings),
+            "fail_reasons": list(check.fail_reasons),
+            "messages": list(check.messages),
+            "actions": list(check.actions),
+            "elapsed_ms": getattr(raw, "elapsed_ms", 0.0),
+            "kubesphere_url": kubesphere_url or "",
+        })
+    if not clusters and not k8s_note:
+        return None
+    return {
+        "clusters": clusters,
+        "note": k8s_note,
+        "total": len(clusters),
+        "fail": sum(1 for c in clusters if c["verdict"] == "fail"),
+        "warn": sum(
+            1 for c in clusters
+            if c["verdict"] != "fail" and any(
+                status == "warn" for status in (c["groups"] or {}).values()
+            )
+        ),
     }
 
 
@@ -743,13 +833,14 @@ def store_run_results(
     conn: sqlite3.Connection,
     finish_status: str | None = None,
     report_path: str | None = None,
+    k8s_results: list | None = None,
 ) -> None:
     """把一轮的逐项结果 + 那一轮的主机快照写进 `item_result`。
 
-    一行 = 一个检查项（应用巡检 / 数据库巡检）；``kind='hosts'`` 的单行放快照。
-    ``detail`` 里**绝不放口令**：HTTP 用 `Target.to_dict()`（`core` 的 Target 不含凭据），
-    数据库巡检用 `asdict(DbInstance)` 里的展示字段（core 的 DbInstance 有 password 字段，
-    但执行器解密出来的明文**绝不写库**——见下面的字段白名单）。
+    一行 = 一个检查项（应用巡检 / 数据库巡检 / 每个 K8s 集群）；``kind='hosts'``
+    的单行放快照。``detail`` 里**绝不放口令**：HTTP 用 `Target.to_dict()`（`core`
+    的 Target 不含凭据），数据库巡检用 `asdict(DbInstance)` 里的展示字段，
+    K8s 只放结论（**token 绝不进 detail / 报告 / 日志**）。
     """
     rows: list[dict] = []
     # 一键巡检把两部分的逐项结果都落库（主视图在前，另一部分随后）——顺序只影响展示，
@@ -760,6 +851,23 @@ def store_run_results(
     for part_kind, part_report in parts:
         for index, check in enumerate(getattr(part_report, "checks", []) or []):
             rows.append(_result_row(part_kind, check, index))
+    # K8s 集群：每个集群一行（kind='k8s'，0023 迁移放宽了 CHECK），detail 只放结论
+    for index, (cluster_name, check, _raw, kubesphere_url) in enumerate(k8s_results or []):
+        rows.append({
+            "kind": "k8s",
+            "ordinal": index,
+            "name": cluster_name,
+            "system": "K8s",
+            "verdict": check.verdict,
+            "elapsed_ms": None,
+            "detail": {
+                "version": check.version,
+                "groups": dict(check.groups),
+                "findings": [dict(f) for f in check.findings],
+                "actions": list(check.actions),
+                "kubesphere_url": kubesphere_url or "",
+            },
+        })
     rows.append(
         {
             "kind": results_dao.HOSTS_KIND,
@@ -923,6 +1031,9 @@ def read_run_report(
         hosts=hosts,
         slow_sql_trend=slow_sql_trend,
         host_trends=host_trends,
+        # K8s 分区在重建路径里**从 `k8s_check` 还原**（不像 Flink 分区那样在重建时丢失）：
+        # 那张表带 run_id，重放成本很低，历史报告翻回来看不到集群结论反而更像 bug。
+        k8s_report=_k8s_report_from_db(run["project_slug"], run_id, conn),
         # 重建的这一轮**已是终态**、会被查出来，必须排除，否则"自己跟自己比"→ 永远"无变化"；
         # 同时按 `started_at` 切掉比它更新的轮次——否则「与最近一次巡检」会比到"未来"。
         trend_history=_trend_history_for_run(
@@ -934,6 +1045,27 @@ def read_run_report(
     base = core_report.report_filename(http_report.started_at, project_name)
     filename = f"{base[:-len('.html')]}_run{run_id}.html"
     return html, filename
+
+
+def _k8s_report_from_db(
+    project_slug: str, run_id: int, conn: sqlite3.Connection,
+) -> dict | None:
+    """从 `k8s_check` 还原某一轮的 K8s 报告载荷（重建路径专用）。
+
+    任何失败都返回 ``None``（重建报告绝不该因为一个分区挂掉而整体失败）；
+    集群已删除的结论由 DAO 跳过，不凭空造无名集群。
+    """
+    try:
+        pairs = k8s_dao.checks_for_run(internal_scope(), conn, project_slug, run_id)
+    except Exception:  # noqa: BLE001 —— 单向降级：分区缺失好过整份报告 500
+        logger.exception("K8s 分区重建失败（run=%s）", run_id)
+        return None
+    if not pairs:
+        return None
+    return _k8s_report_payload(
+        [(cluster.name, check, None, cluster.kubesphere_url) for cluster, check in pairs],
+        "",
+    )
 
 
 def _http_report_from_rows(run: sqlite3.Row, rows: list[sqlite3.Row]):

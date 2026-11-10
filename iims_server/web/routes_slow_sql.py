@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from .. import rbac
 from ..dao import projects as projects_dao
@@ -172,6 +172,57 @@ def slow_sql_json(
 
     return list_by_project(
         project_id, since=since, page=page, page_size=page_size, conn=conn
+    )
+
+
+@router.get("/projects/{project_id}/slow-sql/report", dependencies=_REQUIRE_VIEW)
+def slow_sql_special_report(
+    request: Request,
+    project_id: str,
+    range_: str = Query("30d", alias="range", description="7d / 30d / all"),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    scope: Scope = Depends(deps.get_scope),
+) -> Any:
+    """导出项目级慢 SQL 专项报告（自包含 HTML，可离线打开 / 转发）。
+
+    **注册顺序承重**：本路由必须排在 ``/slow-sql/{instance_id}`` 之前，
+    否则 ``report`` 会被当成实例 UUID 吞掉并落到 404。
+    """
+    from ..dao.slow_sql_history import list_by_project
+    from ..reporter.slow_sql_special import render_special_report
+
+    projects = projects_dao.list_visible(scope, conn=conn)
+    project = next((p for p in projects if p.slug == project_id), None)
+    if not project:
+        return render(request, "404.html", status=404)
+
+    # 与汇总页同一套闭集判断；绝不把用户输入拼进 SQL（DAO 只接 since 时间戳）
+    range_value = range_ if range_ in ("7d", "30d", "all") else "30d"
+    if range_value == "all":
+        since, label = "1970-01-01T00:00:00", "全部"
+    else:
+        days = 7 if range_value == "7d" else 30
+        since = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+        label = f"最近 {days} 天"
+
+    # 导出要全量：先取 total 再按 total 取一页，避免 JSON API 的 page_size<=200 限制
+    head = list_by_project(project_id, since=since, page=1, page_size=1, conn=conn)
+    total = head["total"]
+    items = head["items"] if total <= 1 else list_by_project(
+        project_id, since=since, page=1, page_size=total, conn=conn
+    )["items"]
+
+    html = render_special_report(
+        project_name=project.name,
+        project_slug=project.slug,
+        items=items,
+        range_label=label,
+    )
+    filename = f"slow-sql-{project.slug}-{datetime.now():%Y%m%d}.html"
+    return Response(
+        content=html,
+        media_type="text/html; charset=utf-8",
+        headers={"Content-Disposition": f'inline; filename="{filename}"'},
     )
 
 

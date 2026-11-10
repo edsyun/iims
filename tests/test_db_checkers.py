@@ -1408,14 +1408,14 @@ def _doris_fe(*, alive=True):
 
 def _doris_handler(frontends, backends, capacity=1073741824, capacity_error=None,
                    audit="true", audit_rows=None, audit_error=None, seen=None,
-                   statistic_rows=None, statistic_error=None):
+                   statistic_rows=None, statistic_error=None, day_rows=None):
     """构造 Doris（MySQL 协议）假处理器。
 
     audit 为 enable_audit_plugin 的字符串值（None 表示变量不存在/读不到）；
     audit_rows 为审计日志聚合结果行；audit_error 非空时让审计查询抛错；
     statistic_rows 为 SHOW PROC '/statistic' 结果行（None → 空结果，指标静默跳过）；
     statistic_error 非空时让该查询抛错（模拟权限不足等）；seen 传入 list 时
-    记录每条 (sql, params)，便于断言下推的参数。
+    记录每条 (sql, params)，便于断言下推的参数；day_rows 为按天分布查询的结果行。
     """
 
     def handler(sql, params):
@@ -1440,6 +1440,8 @@ def _doris_handler(frontends, backends, capacity=1073741824, capacity_error=None
             return [(capacity,)]
         if "enable_audit_plugin" in s:
             return [] if audit is None else [("enable_audit_plugin", audit)]
+        if "group by date(time)" in s and "__internal_schema.audit_log" in s:
+            return list(day_rows or [])
         if "__internal_schema.audit_log" in s:
             if audit_error is not None:
                 raise audit_error
@@ -1629,9 +1631,25 @@ def _doris_audit_row(
     scan_rows=120000,
     first="2026-09-12 08:30:00",
     last="2026-09-13 09:00:00",
+    enhanced=None,
 ):
-    """构造一行 Doris 审计日志聚合结果（列顺序与生产查询一致）。"""
-    return (digest, db, template, count, max_ms, scan_rows, first, last)
+    """构造一行 Doris 审计日志聚合结果（前 8 列与历史查询一致）。
+
+    ``enhanced`` 给 dict 时追加末尾 6 列（avg_ms / return_rows / client_ip /
+    cpu_ms / peak_mem / scan_bytes），模拟新版本审计表；不给时保持 8 列，
+    用来钉住「老版本 / 假驱动短行」的降级兼容。
+    """
+    row = (digest, db, template, count, max_ms, scan_rows, first, last)
+    if enhanced is None:
+        return row
+    return row + (
+        enhanced.get("avg_ms", 0),
+        enhanced.get("return_rows", 0),
+        enhanced.get("client_ip", ""),
+        enhanced.get("cpu_ms", 0),
+        enhanced.get("peak_mem", 0),
+        enhanced.get("scan_bytes", 0),
+    )
 
 
 def _run_doris(handler, **overrides):
@@ -1956,15 +1974,24 @@ def test_doris_slow_sql_multiple_entries_sorted_by_max():
 
 
 def test_doris_slow_sql_audit_disabled_keeps_ok():
-    """审计日志未开启（Doris 默认）：跳过指标、给出可操作的提示，不影响结论。"""
+    """审计日志未开启：显式预警「明细不可得」，不静默跳过、不影响结论。
+
+    旧行为是不写 metrics 让慢 SQL 分区整段消失，读者会误以为「没有慢 SQL」。
+    """
     handler = _doris_handler(
         frontends=[_doris_fe()], backends=[_doris_be()], audit="false",
     )
     check = _run_doris(handler)
 
+    from iims.core.slow_sql_format import slow_sql_unavailable_note
+
     assert check.is_ok()
-    assert "慢SQL" not in check.metrics
+    assert slow_sql_unavailable_note(check.metrics.get("慢SQL")), (
+        "报告必须显式说明明细不可得"
+    )
+    assert "审计日志未开启" in check.metrics["慢SQL"]
     assert check.slow_queries == []
+    assert check.warnings == [], "不得污染容量预警徽标口径"
     assert any("审计日志未开启" in m for m in check.messages)
     assert any("enable_audit_plugin" in m for m in check.messages)
 
@@ -1984,16 +2011,21 @@ def test_doris_slow_sql_audit_variable_missing_still_queries():
 
 
 def test_doris_slow_sql_permission_denied_keeps_ok():
-    """审计表不存在/无权限：只记 messages 并跳过该指标。"""
+    """审计表不存在/无权限：记 messages，并同样显式说明「明细不可得」。"""
     handler = _doris_handler(
         frontends=[_doris_fe()], backends=[_doris_be()],
         audit_error=RuntimeError("Table not found: audit_log"),
     )
     check = _run_doris(handler)
 
+    from iims.core.slow_sql_format import slow_sql_unavailable_note
+
     assert check.is_ok()
-    assert "慢SQL" not in check.metrics
+    assert slow_sql_unavailable_note(check.metrics.get("慢SQL")), (
+        "查询失败也必须说明明细不可得，不能让分区整段消失"
+    )
     assert check.slow_queries == []
+    assert check.warnings == []
     assert any("慢 SQL" in m and "查询失败" in m for m in check.messages)
 
 
@@ -2056,6 +2088,163 @@ def test_doris_slow_sql_zero_top_n_skips_query():
     assert not [
         s for (s, _p) in seen if "__internal_schema.audit_log" in s.lower()
     ], "TOP_N=0 时不应查询审计日志"
+
+
+def test_doris_slow_sql_query_fixes_digest_fallback_same_row_and_internal_filter():
+    """生产实测：sql_digest 171/171 全空 → 171 条慢查询被压成 2 组，
+    MAX(stmt) 又把连接池校验语句配着 4865ms 一起报出。
+
+    三处修复必须体现在 SQL 里：digest 空串退到 sql_hash、模板取组内最慢那一行、
+    排除 Doris FE 内部列统计采集（is_internal=1）。
+    """
+    seen: list = []
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        audit_rows=[_doris_audit_row()], seen=seen,
+    )
+    _run_doris(handler)
+
+    sql = [s for (s, _p) in seen if "__internal_schema.audit_log" in s.lower()][0].lower()
+    assert "coalesce(nullif(sql_digest, ''), sql_hash)" in sql, "digest 为空时退到 sql_hash"
+    assert "max_by(stmt, query_time)" in sql, "模板须取自最慢那一行，不能用 MAX(stmt)"
+    assert "is_internal = 0" in sql, "排除 FE 内部统计采集"
+    assert "group by coalesce(nullif(sql_digest, ''), sql_hash), db" in sql, (
+        "分组键须与 SELECT 一致，不能退化成按 db 分组"
+    )
+
+
+def test_doris_slow_sql_enhanced_columns_fill_metrics():
+    """新版本审计表的增强维度：平均耗时 / 返回行数 / 客户端 / CPU / 内存 / 扫描字节。
+
+    实测这几列填充率分别为 162/171（return_rows）、139/171（client_ip）、
+    168/171（cpu）、170/171（peak_memory），旧代码把它们一律当「不可得」。
+    """
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        audit_rows=[_doris_audit_row(
+            "f8acd602deb36e5bd0b0c322cdb27181",
+            db="dfrhn_db",
+            template="SELECT COUNT(*) FROM LOG_RECORD WHERE CONTENT LIKE '%N100796%'",
+            count=1, max_ms=4865, scan_rows=2127569,
+            enhanced={
+                "avg_ms": 4865.0,
+                "return_rows": 1,
+                "client_ip": "10.196.104.34:58709",
+                "cpu_ms": 38210,
+                "peak_mem": 256 * 1024**2,
+                "scan_bytes": 8 * 1024**3,
+            },
+        )],
+    )
+    check = _run_doris(handler)
+    entry = check.slow_queries[0]
+
+    assert entry.avg_ms == 4865.0
+    assert entry.rows_sent == 1
+    assert entry.max_ms == 4865.0
+    assert entry.sources["类型"] == "Doris"
+    assert entry.sources["客户端"] == "10.196.104.34:58709"
+    assert entry.sources["CPU 累计"] == "38210 ms"
+    assert entry.sources["内存峰值"] == "256.0 MB"
+    assert entry.sources["扫描字节"] == "8.0 GB"
+
+
+def test_doris_slow_sql_short_row_degrades_enhanced_fields():
+    """老版本审计表 / 假驱动只返回前 8 列：增强维度按「不可得」降级。"""
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        audit_rows=[_doris_audit_row()],
+    )
+    entry = _run_doris(handler).slow_queries[0]
+
+    assert entry.avg_ms == 0.0
+    assert entry.rows_sent == 0
+    assert entry.sources == {"类型": "Doris", "来源": "__internal_schema.audit_log"}
+
+
+def test_doris_slow_sql_zero_enhanced_cells_do_not_write_fake_sources():
+    """增强列存在但全为 0 / 空：不许写出「0 ms」「0 B」这类假值。"""
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        audit_rows=[_doris_audit_row(enhanced={})],
+    )
+    entry = _run_doris(handler).slow_queries[0]
+
+    assert entry.avg_ms == 0.0
+    assert entry.rows_sent == 0
+    assert not any(
+        k in entry.sources for k in ("客户端", "CPU 累计", "内存峰值", "扫描字节")
+    )
+
+
+def test_doris_slow_sql_partial_enhanced_row_does_not_crash():
+    """只返回部分增强列（如刚好 9 列）时按固定下标取，不得越界。"""
+    row = _doris_audit_row()[:8] + (1500.0,)
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()], audit_rows=[row],
+    )
+    entry = _run_doris(handler).slow_queries[0]
+
+    assert entry.avg_ms == 1500.0
+    assert entry.rows_sent == 0
+
+
+def test_doris_spike_note_detects_surge():
+    """生产实测形状：11-09 业务慢查询 129 次，此前 4 天日均 2.5 次。"""
+    from iims.core.db_checkers import _doris_spike_note
+
+    rows = [
+        ("2026-11-03", 3), ("2026-11-04", 4), ("2026-11-05", 1),
+        ("2026-11-06", 2), ("2026-11-09", 129),
+    ]
+    note = _doris_spike_note(rows)
+
+    assert "11-09" in note
+    assert "129 次" in note
+    assert "倍" in note
+
+
+def test_doris_spike_note_ignores_bad_rows_and_small_samples():
+    """慢 SQL 明细行（首列是摘要）与低次数小样本都不该判成突增。"""
+    from iims.core.db_checkers import _doris_spike_note
+
+    assert _doris_spike_note([_doris_audit_row()]) == ""
+    assert _doris_spike_note([("2026-11-03", 1), ("2026-11-04", 4)]) == ""
+    assert _doris_spike_note([]) == ""
+    assert _doris_spike_note([("2026-11-04", 10)]) == ""
+
+
+def test_doris_slow_sql_spike_writes_metric_and_message():
+    """按天查询返回突增序列：写展示指标 + messages，不改 verdict / warnings。"""
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        audit_rows=[_doris_audit_row()],
+        day_rows=[
+            ("2026-11-03", 3), ("2026-11-04", 4),
+            ("2026-11-05", 1), ("2026-11-09", 129),
+        ],
+    )
+    check = _run_doris(handler)
+
+    assert check.is_ok()
+    assert "慢SQL突增" in check.metrics
+    assert "129 次" in check.metrics["慢SQL突增"]
+    assert check.warnings == []
+    assert any("按天突增" in m for m in check.messages)
+    assert len(check.slow_queries) == 1, "突增检测不得影响主明细"
+
+
+def test_doris_slow_sql_flat_series_has_no_spike_metric():
+    """平稳序列不写突增指标，避免日报天天挂一条无用提示。"""
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        audit_rows=[_doris_audit_row()],
+        day_rows=[("2026-11-03", 3), ("2026-11-04", 3), ("2026-11-05", 3)],
+    )
+    check = _run_doris(handler)
+
+    assert check.is_ok()
+    assert "慢SQL突增" not in check.metrics
 
 
 # ---------- 其他 ----------

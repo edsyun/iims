@@ -39,6 +39,7 @@ from .dao import alert_rules as rules_dao
 from .dao import projects as projects_dao
 from .dao.scope import internal_scope
 from . import email_notify
+from .k8s_verdict import ALERT_METRIC as K8S_ALERT_METRIC
 from .models import now_text
 
 __all__ = [
@@ -46,6 +47,7 @@ __all__ = [
     "check_host_alerts",
     "check_db_alerts",
     "check_flink_alerts",
+    "check_k8s_alerts",
     "process_alerts_for_run",
 ]
 
@@ -126,9 +128,30 @@ _DB_METRIC_SOURCES: dict[str, str] = {
     "db_replication_lag": "mysql_slave_status_seconds_behind_master",
 }
 
+#: 慢 SQL 类指标：**不走** `prometheus_metrics`，值从 `DbCheck.slow_queries` 现算。
+#: MySQL（performance_schema）与 Doris（audit_log）产出的是同一种 `SlowSqlEntry`，
+#: 在这里派生才能让两种库共用一条告警规则，也免去在两处采集器各写一遍指标。
+#: 值是「本轮 TopN 明细条数」，受 `DB_SLOW_SQL_TOP_N` 约束；critical 默认 10
+#: 正好等于该上限，语义是「明细打满」——不要把它当成真实的慢 SQL 总数。
+_SLOW_SQL_METRICS: tuple[str, ...] = ("slow_sql_count",)
+
+
+def _slow_sql_metric_values(check) -> dict[str, float]:
+    """从巡检明细派生慢 SQL 指标；没有明细的实例返回空 dict（不检测）。"""
+    entries = getattr(check, "slow_queries", None) or []
+    return {_SLOW_SQL_METRICS[0]: float(len(entries))} if entries else {}
+
 
 def _format_alert_value(metric: str, value: float) -> str:
-    """邮件数值文案：延迟/主从按秒（``120s``），百分比按 ``92.5%``，Flink 其余带单位。"""
+    """邮件数值文案：延迟/主从按秒（``120s``），慢 SQL 按条，百分比按 ``92.5%``。
+
+    K8s 集群异常是**布尔**档位：1 = 异常、0 = 正常，没有"数值"可言，
+    所以直接写「异常」，不把 1 渲染成 ``1.0%``（那会让收件人以为是使用率）。
+    """
+    if metric == K8S_ALERT_METRIC:
+        return "异常"
+    if metric in _SLOW_SQL_METRICS:
+        return f"{value:g} 条"
     if metric == "db_replication_lag" or metric == "flink_lag_seconds":
         return f"{value:g}s"
     if metric == "flink_binlog_days_left":
@@ -247,6 +270,70 @@ def check_flink_alerts(
     return triggers
 
 
+def check_k8s_alerts(
+    scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    k8s_results: Sequence,
+) -> list[AlertTrigger]:
+    """检查一轮巡检的 K8s 集群结论是否触发告警（设计文档 §5.1：**只一条 metric**）。
+
+    Args:
+        k8s_results: ``(cluster_name, check, raw[, kubesphere_url])`` 元组列表——
+            ``check`` 是 `k8s_verdict.K8sCheck`；**只由巡检轮次构造**（一期没有定时车道）。
+
+    Returns:
+        触发的告警列表（``AlertTrigger.ip`` = 集群名；``metric`` = ``k8s_cluster_fail``）。
+
+    **为什么不复刻 G1–G4 阈值**：判据（哪些 finding 算 fail）的唯一来源是
+    `k8s_verdict`；在这里按「节点 NotReady 数」之类再配一套阈值，会出现「卡片是红、
+    告警不响」或反过来的漂移。所以这里只做一件事：``verdict='fail'`` → 一条 critical。
+    抑制窗口（scope+集群名+metric+level）与邮件通道直接复用既有实现。
+    """
+    triggers: list[AlertTrigger] = []
+    for entry in k8s_results or []:
+        cluster_name = entry[0]
+        check = entry[1]
+        if getattr(check, "verdict", "ok") != "fail":
+            continue
+        triggers.append(AlertTrigger(
+            ip=cluster_name, metric=K8S_ALERT_METRIC,
+            value=1.0, threshold=1.0, level="critical",
+        ))
+    return triggers
+
+
+def _threshold_triggers(
+    scope, conn: sqlite3.Connection, project_id: str,
+    object_id: str, values: dict[str, float],
+) -> list[AlertTrigger]:
+    """``metric → 数值`` 统一判 critical / warning（同一指标只报最高级别）。
+
+    从 ``check_db_alerts`` 抽出来的原因：慢 SQL 与 prometheus 两类数据源共用
+    同一套阈值读取与抑制对象标识，分开写两份必然漂移。
+    """
+    triggers: list[AlertTrigger] = []
+    for metric, value in values.items():
+        critical_threshold = rules_dao.get_threshold(
+            scope, conn, project_id, metric, level="critical"
+        )
+        if value >= critical_threshold:
+            triggers.append(AlertTrigger(
+                ip=object_id, metric=metric, value=value,
+                threshold=critical_threshold, level="critical",
+            ))
+            continue
+        warning_threshold = rules_dao.get_threshold(
+            scope, conn, project_id, metric, level="warning"
+        )
+        if value >= warning_threshold:
+            triggers.append(AlertTrigger(
+                ip=object_id, metric=metric, value=value,
+                threshold=warning_threshold, level="warning",
+            ))
+    return triggers
+
+
 def check_db_alerts(
     scope,
     conn: sqlite3.Connection,
@@ -255,52 +342,37 @@ def check_db_alerts(
 ) -> list[AlertTrigger]:
     """检查一轮 DB 巡检结果是否触发告警（8.4 适配设计 §5.1）。
 
-    数据源是 `DbCheck.prometheus_metrics`（与时序写入同源，**可解析为 float 才有效**）；
-    巡检失败的实例没有 prometheus 指标，自然跳过（拿不到不检测）。
-    对象标识（`AlertTrigger.ip`）用 ``host:port``——同主机多实例的抑制键
-    （scope+ip+metric+level）不会互相吞掉。
+    两类数据源：
+    - `DbCheck.prometheus_metrics`（`_DB_METRIC_SOURCES` 映射，与时序写入同源，
+      **可解析为 float 才有效**）；
+    - `DbCheck.slow_queries`（`_SLOW_SQL_METRICS`，从明细现算，MySQL / Doris 通用）。
+
+    巡检失败的实例没有 prometheus 指标、也不会有慢 SQL 明细，自然跳过
+    （拿不到不检测）。对象标识（`AlertTrigger.ip`）用 ``host:port``——同主机
+    多实例的抑制键（scope+ip+metric+level）不会互相吞掉。
     """
     triggers: list[AlertTrigger] = []
     for check in getattr(db_report, "checks", None) or []:
         instance = getattr(check, "instance", None)
-        prometheus = getattr(check, "prometheus_metrics", None) or {}
         if instance is None:
             continue
+        prometheus = getattr(check, "prometheus_metrics", None) or {}
         object_id = f"{instance.host}:{instance.port}"
+
+        values: dict[str, float] = {}
         for metric, source_key in _DB_METRIC_SOURCES.items():
             raw = prometheus.get(source_key)
             if raw is None:
                 continue
             try:
-                value = float(raw)
+                values[metric] = float(raw)
             except (TypeError, ValueError):
                 continue
+        values.update(_slow_sql_metric_values(check))
 
-            # 检查 critical 级别（同一指标只报最高级别）
-            critical_threshold = rules_dao.get_threshold(
-                scope, conn, project_id, metric, level="critical"
-            )
-            if value >= critical_threshold:
-                triggers.append(AlertTrigger(
-                    ip=object_id,
-                    metric=metric,
-                    value=value,
-                    threshold=critical_threshold,
-                    level="critical",
-                ))
-                continue
-
-            warning_threshold = rules_dao.get_threshold(
-                scope, conn, project_id, metric, level="warning"
-            )
-            if value >= warning_threshold:
-                triggers.append(AlertTrigger(
-                    ip=object_id,
-                    metric=metric,
-                    value=value,
-                    threshold=warning_threshold,
-                    level="warning",
-                ))
+        triggers.extend(
+            _threshold_triggers(scope, conn, project_id, object_id, values)
+        )
     return triggers
 
 
@@ -311,6 +383,7 @@ def process_alerts_for_run(
     hosts_data: dict,
     db_report=None,
     flink_results: Sequence | None = None,
+    k8s_results: Sequence | None = None,
 ) -> dict:
     """处理一轮巡检的告警：检查阈值、记录告警、发送通知。
 
@@ -323,18 +396,21 @@ def process_alerts_for_run(
             检测与主机共用同一条「抑制判定 → 通知 → 落库」流水线（8.4 适配设计 §5.1）。
         flink_results: Flink 链路的 ``(link_name, check, raw)`` 列表（可选；
             见 :func:`check_flink_alerts`）——**只由巡检轮次传入**（车道 a）。
+        k8s_results: K8s 集群的 ``(cluster_name, check, raw[, url])`` 列表（可选；
+            见 :func:`check_k8s_alerts`）——同样只由巡检轮次传入。
 
     Returns:
         {"checked": int, "triggered": int, "notified": int, "suppressed": int}
-        其中 checked = 主机数 + DB 实例数 + Flink 链路数（检测对象总数）。
+        其中 checked = 主机数 + DB 实例数 + Flink 链路数 + K8s 集群数（检测对象总数）。
     """
     scope = internal_scope()
     hosts = hosts_data.get("hosts", [])
     db_checks = list(getattr(db_report, "checks", None) or [])
     flink_results = list(flink_results or [])
+    k8s_results = list(k8s_results or [])
 
     result = {
-        "checked": len(hosts) + len(db_checks) + len(flink_results),
+        "checked": len(hosts) + len(db_checks) + len(flink_results) + len(k8s_results),
         "triggered": 0,
         "notified": 0,
         "suppressed": 0,
@@ -351,6 +427,7 @@ def process_alerts_for_run(
         triggers.extend(check_host_alerts(scope, conn, project_id, host_summary))
     triggers.extend(check_db_alerts(scope, conn, project_id, db_report))
     triggers.extend(check_flink_alerts(scope, conn, project_id, flink_results))
+    triggers.extend(check_k8s_alerts(scope, conn, project_id, k8s_results))
 
     for trigger in triggers:
         result["triggered"] += 1

@@ -552,8 +552,8 @@ open http://127.0.0.1:8642/iims/login          # 页面在 context path 下
 
 ### 8.4 数据量与清理
 
-- 每次采集每台主机写 **14 行** `host_metrics`（一天一次 → 一年约 5.1 万行/台，SQLite 毫无压力；
-  指标个数派生自 `COLLECTION_COMMANDS`，别在这里手写死数字）。
+- 每次采集每台主机写 **16 行** `host_metrics`（一行一个指标，个数派生自 `COLLECTION_COMMANDS`，
+  一天一次 → 一年约 5.8 万行/台，SQLite 毫无压力；别在这里手写死数字）。
 - 查询走 `idx_metrics_scope_ip_time (scope, ip, collected_at)`，详情页默认只看最近 7 天。
 - **删主机时它的全部历史指标会一并删除**（`delete_asset` 在同一事务里做的；两张表之间
   **没有**外键，别指望 CASCADE）。批量删除前页面会确认。

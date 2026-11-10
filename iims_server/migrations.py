@@ -622,6 +622,118 @@ CREATE INDEX IF NOT EXISTS idx_zk_metrics_query
 """
 
 
+# 0023：K8s 集群巡检（方案见 docs/designs/2026-11-10-k8s-cluster-inspection-design.md §4）
+#
+# 三张表的分工（与 Flink 的 0022 同构，但**没有定时车道**——一期 K8s 只在巡检轮次采集，
+# 不做分钟级裸指标快照，G5 事件/配额按 §3 只观察不计分）：
+# - `k8s_cluster`：集群配置（表为唯一权威，不落项目 JSON）。`api_server` 必须 https://；
+#   `ca_cert` 存 PEM **明文**（CA 是公开资料不是秘密，同 SSH port 不加密的口径）；
+#   `namespaces` 逗号分隔（空 = 全部命名空间）；`last_test_*` 三列是「测试连接」的结果
+#   留痕——启用门槛（未测试通过不许启用）由路由层执行，这里只存事实。
+# - `k8s_cluster_credential`：SA token 只存密文（secretstore，AAD record_id 绑 cluster_id，
+#   搬运到别的集群会响亮解密失败）；**绝不回显**，轮换走「更换 Token」独立入口。
+# - `k8s_check`：**只由巡检轮次写**（`run_id NOT NULL`，与 flink_check 同一口径）；
+#   `groups_json` 是 G1–G5 五组结论（ok/fail/warn/skip），findings 是变长明细列表。
+#
+# 另外放宽两处 kind CHECK（方案 §4 第 1 条 ★）：`item_result.kind` 加 'k8s'
+# （每集群一行落 `item_result`），`inspection_run.kind` 同步放宽；SQLite 改不了 CHECK
+# 只能重建表。重建顺序刻意**先父表后子表**（与 0011 同款：DROP 父表时子表行还在，
+# 隐式 DELETE 的 FK 校验该顺序已被 0011 验证过）；`inspection_run_v23` 的列序必须与
+# 0021 补列后的现表完全一致（notified_at 在最后），否则 INSERT SELECT * 会错位。
+_M0023_K8S_CLUSTER = """\
+CREATE TABLE IF NOT EXISTS k8s_cluster (
+    scope             TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    id                TEXT NOT NULL,
+    name              TEXT NOT NULL,
+    api_server        TEXT NOT NULL,
+    ca_cert           TEXT NOT NULL DEFAULT '',
+    namespaces        TEXT NOT NULL DEFAULT '',
+    timeout_seconds   REAL NOT NULL DEFAULT 10.0,
+    list_limit        INTEGER NOT NULL DEFAULT 500,
+    kubesphere_url    TEXT NOT NULL DEFAULT '',
+    enabled           INTEGER NOT NULL DEFAULT 0,
+    last_test_ok      INTEGER NOT NULL DEFAULT 0,
+    last_test_at      TEXT NOT NULL DEFAULT '',
+    last_test_message TEXT NOT NULL DEFAULT '',
+    version           TEXT NOT NULL DEFAULT '',
+    node_count        INTEGER NOT NULL DEFAULT 0,
+    note              TEXT NOT NULL DEFAULT '',
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL,
+    PRIMARY KEY (scope, id),
+    UNIQUE (scope, name)
+);
+CREATE INDEX IF NOT EXISTS idx_k8s_cluster_scope ON k8s_cluster(scope);
+
+CREATE TABLE IF NOT EXISTS k8s_cluster_credential (
+    scope            TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    cluster_id       TEXT NOT NULL,
+    token_enc        TEXT NOT NULL DEFAULT '',
+    token_updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (scope, cluster_id),
+    FOREIGN KEY (scope, cluster_id) REFERENCES k8s_cluster(scope, id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS k8s_check (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope             TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    cluster_id        TEXT NOT NULL,
+    run_id            INTEGER NOT NULL,
+    collected_at      TEXT NOT NULL,
+    verdict           TEXT NOT NULL CHECK(verdict IN ('ok','fail')),
+    metrics_json      TEXT NOT NULL DEFAULT '{}',
+    groups_json       TEXT NOT NULL DEFAULT '{}',
+    findings_json     TEXT NOT NULL DEFAULT '[]',
+    warnings_json     TEXT NOT NULL DEFAULT '[]',
+    fail_reasons_json TEXT NOT NULL DEFAULT '[]',
+    messages_json     TEXT NOT NULL DEFAULT '[]',
+    actions_json      TEXT NOT NULL DEFAULT '[]',
+    state_json        TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_k8s_check_query
+    ON k8s_check(scope, cluster_id, collected_at);
+
+CREATE TABLE inspection_run_v23 (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_slug    TEXT    NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    kind            TEXT    NOT NULL CHECK(kind IN ('http','db','k8s')),
+    triggered_by    TEXT    REFERENCES user(username) ON DELETE RESTRICT,
+    started_at      TEXT    NOT NULL,
+    finished_at     TEXT,
+    status          TEXT    NOT NULL CHECK(status IN (
+        'running','ok','fail','stopped','skipped'
+    )),
+    progress_done   INTEGER NOT NULL DEFAULT 0,
+    progress_total  INTEGER NOT NULL DEFAULT 0,
+    stop_requested  INTEGER NOT NULL DEFAULT 0,
+    report_path     TEXT,
+    skip_reason     TEXT,
+    notified_at     TEXT
+);
+INSERT INTO inspection_run_v23 SELECT * FROM inspection_run;
+DROP TABLE inspection_run;
+ALTER TABLE inspection_run_v23 RENAME TO inspection_run;
+CREATE INDEX IF NOT EXISTS idx_inspection_run_project
+    ON inspection_run(project_slug, started_at DESC);
+
+CREATE TABLE item_result_v23 (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id      INTEGER NOT NULL REFERENCES inspection_run(id) ON DELETE CASCADE,
+    kind        TEXT    NOT NULL CHECK(kind IN ('http','db','hosts','k8s')),
+    ordinal     INTEGER NOT NULL DEFAULT 0,
+    name        TEXT    NOT NULL DEFAULT '',
+    system      TEXT    NOT NULL DEFAULT '',
+    verdict     TEXT    NOT NULL DEFAULT '',
+    elapsed_ms  REAL,
+    detail_json TEXT    NOT NULL DEFAULT '{}'
+);
+INSERT INTO item_result_v23 SELECT * FROM item_result;
+DROP TABLE item_result;
+ALTER TABLE item_result_v23 RENAME TO item_result;
+CREATE INDEX IF NOT EXISTS idx_item_result_run ON item_result(run_id, ordinal);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -687,6 +799,7 @@ MIGRATIONS: tuple[Migration, ...] = (
         _wrap(21, "notify_suppression", _M0021_NOTIFY_SUPPRESSION),
     ),
     Migration(22, "flink_cdc", _wrap(22, "flink_cdc", _M0022_FLINK_CDC)),
+    Migration(23, "k8s_cluster", _wrap(23, "k8s_cluster", _M0023_K8S_CLUSTER)),
 )
 
 

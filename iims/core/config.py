@@ -142,6 +142,15 @@ DB_LONG_TRX_WARN_SECONDS = 300      # MySQL 长事务预警阈值（事务持续
 # Doris 无 long_query_time，慢 SQL 复用上面的兜底阈值；审计日志按天分区，默认只回看近期数据
 DB_DORIS_SLOW_SQL_LOOKBACK_DAYS = 7   # 查询 __internal_schema.audit_log 的回看天数
 DB_DORIS_SLOW_SQL_TOP_N = 10          # Doris 单实例最多采集的慢 SQL 明细条数
+# Doris 慢 SQL 按天突增提示（AGENTS.md §4.4 已挂号）：只写展示指标与 messages，
+# 不改 verdict、不写 warnings（容量预警口径专用）。两个数字都只在检测函数里引用。
+DB_DORIS_SLOW_SQL_SPIKE_RATIO = 3.0      # 最近一日次数 / 之前各日均值 的触发倍数
+DB_DORIS_SLOW_SQL_SPIKE_MIN_COUNT = 5    # 触发突增提示的最小单日次数（滤掉小样本噪声）
+# 慢 SQL 跨轮突增提示（AGENTS.md §4.4 已挂号，2026-11-10）：按「本轮 vs 上一轮同 digest
+# 次数」判定，数据源 slow_sql_history，判定实现在 core/slow_sql_view.py（纯函数）。
+# 与上面 Doris 的按天口径语义不同（按天分区 vs 轮次间对比），不通用、不横比。
+DB_SLOW_SQL_SPIKE_RATIO = 3.0            # 本轮次数 / 上轮次数 的触发倍数（起步值，待评审）
+DB_SLOW_SQL_SPIKE_MIN_DELTA = 5          # 触发突增提示的最小绝对增量（条，滤掉小样本噪声）
 DB_DEFAULT_PORTS: dict[str, int] = {"mysql": 3306, "redis": 6379, "doris": 9030}
 
 

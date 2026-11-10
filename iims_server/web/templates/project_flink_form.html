@@ -14,137 +14,98 @@
 </p>
 
 {% set fv = form_values or {} %}
-<form method="post"
-      action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/flink/links' ~ ('/' ~ link.id ~ '/update' if link else '/new') }}">
-  <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+<section class="card">
+  <form method="post"
+        action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/flink/links' ~ ('/' ~ link.id ~ '/update' if link else '/new') }}"
+        class="form grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
 
-  <section class="card">
-    <h2>基本信息</h2>
-    <table class="form-table">
-      <tr>
-        <th><label for="name">链路名称</label></th>
-        <td><input type="text" id="name" name="name" value="{{ fv.get('name', '') }}" required
-                   placeholder="例如：订单库→Doris"></td>
-      </tr>
-      <tr>
-        <th><label for="rest_urls">REST 地址</label></th>
-        <td><input type="text" id="rest_urls" name="rest_urls" value="{{ fv.get('rest_urls', '') }}" required
-                   placeholder="http://host1:8081,http://host2:8081（多台逗号分隔）"></td>
-      </tr>
-      <tr>
-        <th><label for="cluster">集群名称</label></th>
-        <td><input type="text" id="cluster" name="cluster" value="{{ fv.get('cluster', '') }}"
-                   placeholder="可选，便于按集群汇总"></td>
-      </tr>
-      <tr>
-        <th><label for="job_name">作业名</label></th>
-        <td><input type="text" id="job_name" name="job_name" value="{{ fv.get('job_name', '') }}"
-                   placeholder="留空 = 按链路名称在 /jobs/overview 里匹配"></td>
-      </tr>
-      <tr>
-        <th><label for="zk_endpoints">ZK 端点</label></th>
-        <td><input type="text" id="zk_endpoints" name="zk_endpoints" value="{{ fv.get('zk_endpoints', '') }}"
-                   placeholder="zk1:2181,zk2:2181,zk3:2181（可选）"></td>
-      </tr>
-    </table>
-  </section>
+    <label class="field" style="grid-column: 1 / -1;"><span>链路名称</span>
+      <input name="name" value="{{ fv.get('name', '') }}" required placeholder="例如：订单库→Doris">
+    </label>
+    <label class="field" style="grid-column: 1 / -1;"><span>REST 地址（多台逗号分隔）</span>
+      <input name="rest_urls" value="{{ fv.get('rest_urls', '') }}" required
+             placeholder="http://host1:8081,http://host2:8081">
+    </label>
+    <label class="field"><span>集群名称</span>
+      <input name="cluster" value="{{ fv.get('cluster', '') }}" placeholder="可选，便于按集群汇总">
+    </label>
+    <label class="field"><span>作业名</span>
+      <input name="job_name" value="{{ fv.get('job_name', '') }}" placeholder="留空 = 按链路名称匹配">
+    </label>
+    <label class="field" style="grid-column: 1 / -1;"><span>ZK 端点（可选）</span>
+      <input name="zk_endpoints" value="{{ fv.get('zk_endpoints', '') }}"
+             placeholder="zk1:2181,zk2:2181,zk3:2181">
+    </label>
 
-  <section class="card">
-    <h2>源库与目标</h2>
-    <table class="form-table">
-      <tr>
-        <th><label for="source_kind">源库类型</label></th>
-        <td>
-          <select id="source_kind" name="source_kind">
-            {% for kind in ['mysql', 'mariadb', 'postgresql', 'oracle'] %}
-            <option value="{{ kind }}" {{ 'selected' if fv.get('source_kind') == kind else '' }}>{{ kind }}</option>
-            {% endfor %}
-          </select>
-        </td>
-      </tr>
-      <tr>
-        <th><label for="target_kind">目标类型</label></th>
-        <td>
-          <select id="target_kind" name="target_kind">
-            {% for kind in ['doris', 'starrocks', 'clickhouse', 'kafka'] %}
-            <option value="{{ kind }}" {{ 'selected' if fv.get('target_kind') == kind else '' }}>{{ kind }}</option>
-            {% endfor %}
-          </select>
-        </td>
-      </tr>
-      <tr>
-        <th><label for="db_instance_id">关联源库实例</label></th>
-        <td><input type="text" id="db_instance_id" name="db_instance_id" value="{{ fv.get('db_instance_id', '') }}"
-                   placeholder="可选，关联已登记的数据库实例（用于 binlog 位点校验）"></td>
-      </tr>
-      <tr>
-        <th><label for="schema_change_behavior">DDL 变更策略</label></th>
-        <td>
-          <select id="schema_change_behavior" name="schema_change_behavior">
-            <option value="" {{ 'selected' if not fv.get('schema_change_behavior') else '' }}>（未录入）</option>
-            {% for behavior in ['lenient', 'exception', 'evolve', 'try_evolve', 'ignore'] %}
-            <option value="{{ behavior }}" {{ 'selected' if fv.get('schema_change_behavior') == behavior else '' }}>{{ behavior }}</option>
-            {% endfor %}
-          </select>
-        </td>
-      </tr>
-      <tr>
-        <th><label for="shared_storage">共享存储路径</label></th>
-        <td><input type="text" id="shared_storage" name="shared_storage" value="{{ fv.get('shared_storage', '') }}"
-                   placeholder="可选，两台 JM 的共享存储挂载路径（用于假 HA 探测）"></td>
-      </tr>
-    </table>
-  </section>
+    <label class="field"><span>源库类型</span>
+      <select name="source_kind">
+        {% for kind in ['mysql', 'mariadb', 'postgresql', 'oracle'] %}
+        <option value="{{ kind }}" {{ 'selected' if fv.get('source_kind') == kind else '' }}>{{ kind }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="field"><span>目标类型</span>
+      <select name="target_kind">
+        {% for kind in ['doris', 'starrocks', 'clickhouse', 'kafka'] %}
+        <option value="{{ kind }}" {{ 'selected' if fv.get('target_kind') == kind else '' }}>{{ kind }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="field"><span>DDL 变更策略</span>
+      <select name="schema_change_behavior">
+        <option value="" {{ 'selected' if not fv.get('schema_change_behavior') else '' }}>（未录入）</option>
+        {% for behavior in ['lenient', 'exception', 'evolve', 'try_evolve', 'ignore'] %}
+        <option value="{{ behavior }}" {{ 'selected' if fv.get('schema_change_behavior') == behavior else '' }}>{{ behavior }}</option>
+        {% endfor %}
+      </select>
+    </label>
 
-  <section class="card">
-    <h2>状态</h2>
-    <table class="form-table">
-      <tr>
-        <th>启用</th>
-        <td>
-          <label>
-            <input type="checkbox" name="enabled" {{ 'checked' if fv.get('enabled', True) else '' }}>
-            启用后参与定时采集与每日巡检
-          </label>
-        </td>
-      </tr>
-    </table>
-  </section>
+    <label class="field"><span>关联源库实例（可选）</span>
+      <input name="db_instance_id" value="{{ fv.get('db_instance_id', '') }}"
+             placeholder="已登记的数据库实例名">
+    </label>
+    <label class="field"><span>共享存储路径（可选）</span>
+      <input name="shared_storage" value="{{ fv.get('shared_storage', '') }}"
+             placeholder="两台 JobManager 的共享挂载路径">
+    </label>
 
-  <div class="form-actions">
-    <button type="submit" class="btn btn-primary">{{ '保存修改' if link else '创建链路' }}</button>
-    <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/flink' }}" class="btn">取消</a>
-  </div>
-</form>
+    <label class="check" style="grid-column: 1 / -1;">
+      <input type="checkbox" name="enabled" {{ 'checked' if fv.get('enabled', True) else '' }}>
+      启用（启用后参与定时采集与每日巡检）
+    </label>
+
+    <div class="actions" style="grid-column: 1 / -1;">
+      <button type="submit" class="btn primary">{{ '保存修改' if link else '创建链路' }}</button>
+      <a class="btn" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/flink' }}">取消</a>
+    </div>
+  </form>
+  <p class="muted">
+    作业名留空时按链路名称在 Flink REST 的 /jobs/overview 里匹配；关联源库实例用于 binlog 位点校验；
+    共享存储路径用于假 HA 探测。验证失败时本页会原样保留你填过的内容，改完再提交即可。
+  </p>
+</section>
 
 {% if link %}
 <section class="card">
   <h2>反向代理凭据</h2>
   <p class="muted">当前状态：{{ credential_label or '未设置' }}</p>
   <form method="post"
-        action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/flink/links/' ~ link.id ~ '/credential' }}">
+        action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/flink/links/' ~ link.id ~ '/credential' }}"
+        class="form grid-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
-    <table class="form-table">
-      <tr>
-        <th><label for="auth_user">用户名</label></th>
-        <td><input type="text" id="auth_user" name="auth_user" value="" placeholder="代理 Basic Auth 用户名（可选）"></td>
-      </tr>
-      <tr>
-        <th><label for="auth_password">密码</label></th>
-        <td><input type="password" id="auth_password" name="auth_password" value="" placeholder="留空 = 不修改"></td>
-      </tr>
-      <tr>
-        <th>清空密码</th>
-        <td>
-          <label>
-            <input type="checkbox" name="clear_password" value="on">
-            勾选后无论密码框填了什么，都会清空凭据
-          </label>
-        </td>
-      </tr>
-    </table>
-    <div class="form-actions">
-      <button type="submit" class="btn">保存凭据</button>
+    <label class="field"><span>用户名</span>
+      <input name="auth_user" value="" placeholder="代理 Basic Auth 用户名（可选）">
+    </label>
+    <label class="field"><span>密码</span>
+      <input type="password" name="auth_password" value="" placeholder="留空 = 不修改">
+    </label>
+    <label class="check" style="grid-column: 1 / -1;">
+      <input type="checkbox" name="clear_password" value="on">
+      清空密码（勾选后无论密码框填了什么，都会清空凭据）
+    </label>
+    <div class="actions" style="grid-column: 1 / -1;">
+      <button type="submit" class="btn primary">保存凭据</button>
     </div>
   </form>
 </section>

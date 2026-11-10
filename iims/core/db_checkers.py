@@ -15,13 +15,15 @@ from __future__ import annotations
 
 import re
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import NamedTuple
 
 from .config import (
     DB_BE_ALIVE_WARN_RATIO,
     DB_CONN_WARN_RATIO,
     DB_DORIS_SLOW_SQL_LOOKBACK_DAYS,
+    DB_DORIS_SLOW_SQL_SPIKE_MIN_COUNT,
+    DB_DORIS_SLOW_SQL_SPIKE_RATIO,
     DB_DORIS_SLOW_SQL_TOP_N,
     DB_LONG_TRX_WARN_SECONDS,
     DB_MEM_WARN_RATIO,
@@ -30,6 +32,7 @@ from .config import (
 )
 from . import config, db_metrics_history
 from .db_models import DbCheck, DbInstance, SlowSqlEntry
+from .slow_sql_format import SLOW_SQL_UNAVAILABLE_PREFIX
 
 __all__ = [
     "check_db_instance",
@@ -805,9 +808,11 @@ def _to_datetime(value) -> datetime | None:
 
 # ---------- Doris 慢 SQL（__internal_schema.audit_log） ----------
 
-#: 审计日志聚合列顺序（与 _doris_slow_sql_entry 的解包顺序严格一致）
+#: 审计日志聚合列顺序（与 _doris_slow_sql_entry 的解包顺序严格一致）。
+#: 前 8 列是历史最小集合；末尾 6 列是新增的可选增强维度，老版本审计表或假驱动
+#: 只返回前 8 列时按「不可得」降级——不拿 0 冒充真实值（AGENTS.md §4.3）。
 _DORIS_AUDIT_COLUMNS = (
-    "sql_digest",
+    "group_key",
     "db",
     "sql_template",
     "exec_count",
@@ -815,7 +820,14 @@ _DORIS_AUDIT_COLUMNS = (
     "total_scan_rows",
     "first_time",
     "last_time",
+    "avg_query_time_ms",
+    "total_return_rows",
+    "client_ip",
+    "total_cpu_time_ms",
+    "peak_memory_bytes",
+    "total_scan_bytes",
 )
+_DORIS_AUDIT_MIN_COLUMNS = 8
 
 #: Doris 审计日志仅记录「执行成功」的查询：EOF/OK 为成功，ERR 为失败
 _DORIS_OK_STATES = ("EOF", "OK")
@@ -830,23 +842,29 @@ def _collect_doris_slow_queries(
     （2.1 起提供，按天分区、默认保留 30 天）才是官方的慢查询排查数据源。本函数：
 
     - 阈值取 `DB_SLOW_SQL_DEFAULT_SECONDS`，回看窗口取 `DB_DORIS_SLOW_SQL_LOOKBACK_DAYS`；
-    - 按 `sql_digest` 聚合，使口径与 MySQL 侧一致（一条模板一行，含执行次数/最慢耗时）；
-    - 只统计成功状态的查询（`state` 为 EOF/OK），失败语句不应算作慢查询；
-    - 按最慢耗时降序取前 `DB_DORIS_SLOW_SQL_TOP_N` 条。
+    - 按 `sql_digest` 聚合，digest 为空时退到 `sql_hash`（生产实测 digest 可全为空串）；
+      模板用 `MAX_BY(stmt, query_time)` 取自组内最慢那一行，避免与耗时错配；
+    - 只统计成功状态的查询（`state` 为 EOF/OK），并排除 `is_internal=1` 的
+      Doris 内部统计采集（它是 FE 维护任务，不是业务慢 SQL，会稳定占掉 TopN）；
+    - 按最慢耗时降序取前 `DB_DORIS_SLOW_SQL_TOP_N` 条；
+    - 顺带采集平均耗时、返回行数、客户端 IP、CPU / 内存 / 扫描字节等维度，
+      新版本审计表才有这些列，缺失时按「不可得」降级。
 
-    审计日志未开启（`enable_audit_plugin=false`，Doris 默认关闭）时：只记 messages
-    并跳过该指标，**不影响可用性结论**；表不存在或无权限同样走这条降级路径。
+    审计日志未开启、表不存在或无权限时：写 `metrics["慢SQL"]` 的「明细不可得」文案，
+    让报告慢 SQL 分区**显式说明原因**（而不是整段消失被误读成「没有慢 SQL」），
+    同时记 messages；**不影响可用性结论、不写 warnings**（容量预警徽标口径专用）。
     """
+
+    # TOP_N<=0 是「配置主动关闭」，不是「明细不可得」——直接返回，既不查库也不写指标。
+    if DB_DORIS_SLOW_SQL_TOP_N <= 0:
+        return
 
     def gather():
         # 审计日志默认关闭；显式读到 false 时直接跳过，避免无谓的失败查询
         if _doris_audit_disabled(cur):
-            messages.append(
-                "慢 SQL 跳过：Doris 审计日志未开启"
-                "（需 set global enable_audit_plugin = true）"
-            )
-            return None
-        if DB_DORIS_SLOW_SQL_TOP_N <= 0:
+            reason = "Doris 审计日志未开启（需 set global enable_audit_plugin = true）"
+            metrics["慢SQL"] = f"{SLOW_SQL_UNAVAILABLE_PREFIX}：{reason}"
+            messages.append(f"慢 SQL 跳过：{reason}")
             return None
         threshold_ms = DB_SLOW_SQL_DEFAULT_SECONDS * 1000.0
         cutoff = (now or datetime.now()) - timedelta(
@@ -864,6 +882,11 @@ def _collect_doris_slow_queries(
 
     rows = _guard(messages, "慢 SQL", gather)
     if rows is None:
+        # 查询失败同样走「明细不可得」；审计日志关闭那条已写好，不重复覆盖。
+        if not metrics.get("慢SQL"):
+            metrics["慢SQL"] = (
+                f"{SLOW_SQL_UNAVAILABLE_PREFIX}：审计日志查询失败，详见巡检提示"
+            )
         return
     entries = [
         entry for entry in (_doris_slow_sql_entry(row) for row in rows) if entry is not None
@@ -878,6 +901,16 @@ def _collect_doris_slow_queries(
     )
     # 同 MySQL：慢 SQL 是性能问题，不写 warnings（容量预警徽标口径专用）——见 _collect_mysql_slow_queries 的注释。
     slow_entries.extend(entries)
+    _collect_doris_slow_sql_spike(
+        cur,
+        metrics,
+        messages,
+        (
+            DB_SLOW_SQL_DEFAULT_SECONDS * 1000.0,
+            ((now or datetime.now()) - timedelta(days=DB_DORIS_SLOW_SQL_LOOKBACK_DAYS))
+            .strftime("%Y-%m-%d %H:%M:%S"),
+        ),
+    )
 
 
 def _doris_audit_disabled(cur) -> bool:
@@ -891,29 +924,119 @@ def _doris_audit_disabled(cur) -> bool:
     return str(rows[0][1]).strip().lower() in ("false", "0", "off")
 
 
-#: Doris 慢 SQL 聚合（占位符依次为：阈值毫秒、窗口起点、条数上限）
+#: Doris 慢 SQL 聚合（占位符依次为：阈值毫秒、窗口起点、条数上限）。
+#:
+#: 三处承重修复（2026-11-10 腾讯云生产实测，依据见
+#: ``docs/designs/2026-11-10-doris-slow-sql-inspection-assessment.md``）：
+#: 1. 分组键 ``COALESCE(NULLIF(sql_digest, ''), sql_hash)``：实测该环境 audit_log 的
+#:    ``sql_digest`` 171/171 全为空串，原 ``GROUP BY sql_digest, db`` 退化为按 db 分组，
+#:    171 条慢查询被压成 2 行。digest 缺失时退到 ``sql_hash``（原文哈希）粒度，
+#:    此时 ``count`` 是「同一原文命中次数」而非模板次数——拿不到模板就不冒充模板聚合。
+#: 2. ``MAX_BY(stmt, query_time)``：原 ``MAX(stmt)`` 与 ``MAX(query_time)`` 是两个独立
+#:    聚合，不保证同一行；实测把连接池校验语句 ``select @@session.transaction_read_only``
+#:    配着 4865ms 一起报出。MAX_BY 保证模板取自组内最慢那一行。
+#: 3. ``is_internal = 0``：Doris FE 的列统计采集（``__internal_schema``）会稳定产生
+#:    5~6s 的内部慢查询，不是业务 SQL，不该占 TopN。
+#:
+#: 已知限制：digest 缺失退到 ``sql_hash`` 后，分组是「SQL 原文」而非模板，因此
+#: ``count`` 多为 1，且模板含字面量会让 ``slow_sql_history`` 的趋势键随参数漂移。
+#: 这是「拿不到模板就不冒充模板」的代价——准确性优先于趋势连续性。彻底解决需要
+#: 在归档侧引入稳定的 digest 列，属独立改动，不塞进本次采集层修复。
+#:
+#: 末尾 6 列是可选增强维度；``_doris_slow_sql_entry`` 对只返回前 8 列的行保持兼容。
 _DORIS_SLOW_SQL_SQL = (
-    "SELECT sql_digest, db, MAX(stmt) AS sql_template, COUNT(*) AS exec_count, "
+    "SELECT COALESCE(NULLIF(sql_digest, ''), sql_hash) AS group_key, db, "
+    "MAX_BY(stmt, query_time) AS sql_template, COUNT(*) AS exec_count, "
     "MAX(query_time) AS max_query_time_ms, SUM(scan_rows) AS total_scan_rows, "
-    "MIN(time) AS first_time, MAX(time) AS last_time "
+    "MIN(time) AS first_time, MAX(time) AS last_time, "
+    "AVG(query_time) AS avg_query_time_ms, SUM(return_rows) AS total_return_rows, "
+    "MAX(client_ip) AS client_ip, SUM(cpu_time_ms) AS total_cpu_time_ms, "
+    "MAX(peak_memory_bytes) AS peak_memory_bytes, SUM(scan_bytes) AS total_scan_bytes "
     "FROM __internal_schema.audit_log "
-    "WHERE is_query = 1 AND state IN ('EOF', 'OK') "
+    "WHERE is_query = 1 AND state IN ('EOF', 'OK') AND is_internal = 0 "
     "AND query_time >= %s AND time >= %s "
-    "GROUP BY sql_digest, db "
+    "GROUP BY COALESCE(NULLIF(sql_digest, ''), sql_hash), db "
     "ORDER BY max_query_time_ms DESC"
 )
+
+
+#: 慢 SQL 按天分布（占位符：阈值毫秒、窗口起点）。过滤条件与主查询**逐字一致**
+#: （含 is_internal=0），否则「按天次数」和「TopN 明细」会来自两个不同的总体。
+_DORIS_SLOW_SQL_BY_DAY_SQL = (
+    "SELECT DATE(time) AS day, COUNT(*) AS exec_count "
+    "FROM __internal_schema.audit_log "
+    "WHERE is_query = 1 AND state IN ('EOF', 'OK') AND is_internal = 0 "
+    "AND query_time >= %s AND time >= %s "
+    "GROUP BY DATE(time) ORDER BY day"
+)
+
+
+def _collect_doris_slow_sql_spike(cur, metrics, messages, params) -> None:
+    """按天聚合慢 SQL 次数，最近一日显著高于此前日均时写展示指标 + messages。
+
+    这是**额外一次**审计表扫描，用独立 `_guard` 包住：失败只影响突增提示，
+    不影响已采到的慢 SQL 明细与可用性结论。阈值常量只在 `config.py` 定义。
+    """
+    rows = _guard(
+        messages, "慢 SQL 按天分布",
+        lambda: _fetch_rows(cur, _DORIS_SLOW_SQL_BY_DAY_SQL, params),
+    )
+    note = _doris_spike_note(rows)
+    if note:
+        metrics["慢SQL突增"] = note
+        messages.append(f"慢 SQL 按天突增：{note}")
+
+
+def _doris_spike_note(rows) -> str:
+    """纯函数：按天行数 → 突增提示；数据不足或行型不符时返回空串。
+
+    只认「第一列能解析成日期、第二列能解析成非负数」的行。假驱动返回的
+    慢 SQL 明细行（8 / 14 列，首列是摘要字符串）会被整行忽略，历史用例不受影响。
+    """
+    series: list[tuple[date, int]] = []
+    for row in rows or []:
+        if not row or len(row) < 2:
+            continue
+        try:
+            day = date.fromisoformat(str(row[0])[:10])
+        except (ValueError, TypeError):
+            continue
+        count = _to_int(row[1])
+        if count is None or count < 0:
+            continue
+        series.append((day, count))
+    if len(series) < 2:
+        return ""
+    series.sort(key=lambda item: item[0])
+    latest_day, latest_count = series[-1]
+    baseline = [count for _day, count in series[:-1]]
+    mean = sum(baseline) / len(baseline)
+    if (
+        latest_count < DB_DORIS_SLOW_SQL_SPIKE_MIN_COUNT
+        or mean <= 0
+        or latest_count < mean * DB_DORIS_SLOW_SQL_SPIKE_RATIO
+    ):
+        return ""
+    return (
+        f"{latest_day.strftime('%m-%d')} 出现 {latest_count} 次，"
+        f"为此前 {len(baseline)} 天日均 {mean:.1f} 次的 "
+        f"{latest_count / mean:.1f} 倍"
+    )
 
 
 def _doris_slow_sql_entry(row) -> SlowSqlEntry | None:
     """把一行 Doris 审计日志聚合结果转为 SlowSqlEntry；列数不足时返回 None。
 
-    Doris 审计日志不记录返回行数，`rows_sent` 保持 0（报告以「-」展示）；
-    平均耗时也不可得（只有最慢耗时），故 `avg_ms` 保持 0、`count` 为窗口内执行次数。
+    前 8 列是最小必需集合。末尾 6 列为可选增强维度（新版本审计表才有），缺失时
+    ``avg_ms`` / ``rows_sent`` 保持 0（报告以「-」展示）、资源维度不写进 ``sources``。
+
+    ``count`` 语义随分组键变化：``sql_digest`` 有值时是模板执行次数；digest 全空、
+    退到 ``sql_hash`` 时是同一 SQL 原文的命中次数。
     """
-    if not row or len(row) < len(_DORIS_AUDIT_COLUMNS):
+    if not row or len(row) < _DORIS_AUDIT_MIN_COLUMNS:
         return None
     (
-        sql_digest,
+        group_key,
         schema_name,
         sql_template,
         exec_count,
@@ -921,16 +1044,40 @@ def _doris_slow_sql_entry(row) -> SlowSqlEntry | None:
         total_scan_rows,
         first_time,
         last_time,
-    ) = row[: len(_DORIS_AUDIT_COLUMNS)]
+    ) = row[:_DORIS_AUDIT_MIN_COLUMNS]
+
+    # 可选增强列按固定下标取；越界 / 空值一律按「不可得」降级
+    def extra(index):
+        return row[index] if len(row) > index else None
+
+    avg_ms = round(_to_float(extra(8)) or 0.0, 1)
+    rows_sent = _to_int(extra(9)) or 0
+    client_ip = str(extra(10) or "").strip()
+    cpu_ms = _to_int(extra(11)) or 0
+    peak_mem = _to_int(extra(12)) or 0
+    scan_bytes = _to_int(extra(13)) or 0
+
+    sources = {"类型": "Doris", "来源": "__internal_schema.audit_log"}
+    if client_ip:
+        sources["客户端"] = client_ip
+    if cpu_ms > 0:
+        sources["CPU 累计"] = f"{cpu_ms} ms"
+    if peak_mem > 0:
+        sources["内存峰值"] = _format_bytes(peak_mem)
+    if scan_bytes > 0:
+        sources["扫描字节"] = _format_bytes(scan_bytes)
+
     return SlowSqlEntry(
-        sql_template=_shorten(sql_template or sql_digest or "", limit=200),
+        sql_template=_shorten(sql_template or group_key or "", limit=200),
         schema=str(schema_name or ""),
         count=_to_int(exec_count) or 0,
+        avg_ms=avg_ms,
         max_ms=round(_to_float(max_query_time_ms) or 0.0, 1),
         rows_examined=_to_int(total_scan_rows) or 0,
+        rows_sent=rows_sent,
         first_seen=_to_datetime(first_time),
         last_seen=_to_datetime(last_time),
-        sources={"类型": "Doris", "来源": "__internal_schema.audit_log"},
+        sources=sources,
     )
 
 

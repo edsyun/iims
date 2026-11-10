@@ -54,9 +54,13 @@ __all__ = [
     "insert_check",
     "latest_check",
     "list_checks",
+    "list_check_records",
+    "latest_metric_snapshot",
     "insert_flink_metrics",
     "insert_zk_metrics",
     "distinct_zk_endpoint_sets",
+    "FlinkCheckRecord",
+    "MetricSnapshot",
 ]
 
 
@@ -179,6 +183,30 @@ class LinkCredential:
             auth_password_enc=row["auth_password_enc"] or "",
             updated_at=row["updated_at"],
         )
+
+
+@dataclass(frozen=True)
+class FlinkCheckRecord:
+    """一条 `flink_check` 行 + 展示要用的时间/轮次元数据。
+
+    `list_checks()` 只还原 `FlinkCheck`（给判级层当 prior 用，**不带时间**）；
+    链路详情页要按轮次浏览，所以另给一份带 `collected_at` / `run_id` 的读模型。
+    """
+
+    id: int
+    run_id: int
+    collected_at: str
+    verdict: str
+    severity: str
+    check: FlinkCheck
+
+
+@dataclass(frozen=True)
+class MetricSnapshot:
+    """定时车道的一条裸指标快照（**不含任何结论字段**，车道 a 边界）。"""
+
+    collected_at: str
+    metrics: dict[str, float]
 
 
 # ---------- 内部助手 ----------
@@ -529,7 +557,7 @@ def list_checks(
     scope: Scope, conn: sqlite3.Connection, project_id: str, link_id: str, *,
     limit: int = 20,
 ) -> list[FlinkCheck]:
-    """该链路最近 N 条轮次结论（**最新在前**；链路详情页用）。"""
+    """该链路最近 N 条轮次结论（**最新在前**；判级层取 prior 用，不带时间）。"""
     scope.require(project_id)
     rows = conn.execute(
         "SELECT * FROM flink_check WHERE scope = ? AND link_id = ?"
@@ -537,6 +565,34 @@ def list_checks(
         (project_id, link_id, int(limit)),
     ).fetchall()
     return [_check_from_row(row) for row in rows]
+
+
+def list_check_records(
+    scope: Scope, conn: sqlite3.Connection, project_id: str, link_id: str, *,
+    limit: int = 20,
+) -> list[FlinkCheckRecord]:
+    """该链路最近 N 条轮次结论（**最新在前**，带时间/轮次，链路详情页用）。
+
+    与 `list_checks` 共用 `_check_from_row` 与同一套排序（``collected_at DESC, id DESC``：
+    `now_text` 只到秒，同秒两轮必须按 id 破序），不新写一份还原逻辑。
+    """
+    scope.require(project_id)
+    rows = conn.execute(
+        "SELECT * FROM flink_check WHERE scope = ? AND link_id = ?"
+        " ORDER BY collected_at DESC, id DESC LIMIT ?",
+        (project_id, link_id, int(limit)),
+    ).fetchall()
+    return [
+        FlinkCheckRecord(
+            id=int(row["id"]),
+            run_id=int(row["run_id"]),
+            collected_at=row["collected_at"],
+            verdict=row["verdict"],
+            severity=row["severity"],
+            check=_check_from_row(row),
+        )
+        for row in rows
+    ]
 
 
 # ---------- 定时车道裸指标（flink_metrics / zk_metrics） ----------
@@ -565,6 +621,36 @@ def insert_flink_metrics(
             (project_id, link_id, ts, json.dumps(numeric, ensure_ascii=False)),
         )
     return int(cursor.lastrowid or 0)
+
+
+def latest_metric_snapshot(
+    scope: Scope, conn: sqlite3.Connection, project_id: str, link_id: str
+) -> MetricSnapshot | None:
+    """该链路**最近一次定时采集**的裸指标（没有定时数据时返回 ``None``）。
+
+    只读 `flink_metrics`——轮次结论在 `flink_check`，两条车道不混。并列破序同
+    `latest_check`（``collected_at DESC, id DESC``）。坏 JSON / 非数值键一律跳过，
+    页面拿不到值就是「没采到」，绝不把 ``0`` 冒充正常值。
+    """
+    scope.require(project_id)
+    row = conn.execute(
+        "SELECT collected_at, metrics_json FROM flink_metrics"
+        " WHERE scope = ? AND link_id = ?"
+        " ORDER BY collected_at DESC, id DESC LIMIT 1",
+        (project_id, link_id),
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        raw = json.loads(row["metrics_json"] or "{}")
+    except ValueError:
+        raw = {}
+    numeric = {
+        str(key): float(value)
+        for key, value in (raw.items() if isinstance(raw, dict) else [])
+        if isinstance(value, (int, float)) and not isinstance(value, bool)
+    }
+    return MetricSnapshot(collected_at=row["collected_at"], metrics=numeric)
 
 
 def insert_zk_metrics(

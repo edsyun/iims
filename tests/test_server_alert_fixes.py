@@ -319,6 +319,124 @@ class TestDbReplicationLagAlerts:
         assert calls[0]["object"] == "10.0.0.10:3306"
 
 
+class TestSlowSqlCountAlerts:
+    """慢 SQL 接入告警引擎（2026-11-10）。
+
+    值从 `DbCheck.slow_queries` 现算，MySQL / Doris 共用一条规则；
+    最隐蔽的坑是漏登记 `DEFAULT_THRESHOLDS` 会让 `get_threshold` 静默返回 80.0。
+    """
+
+    @staticmethod
+    def _report(*counts: int, kinds: tuple[str, ...] = ()):
+        from datetime import datetime
+
+        from iims.core.db_models import (
+            DbCheck, DbInstance, DbInspectionReport, SlowSqlEntry,
+        )
+
+        checks = []
+        for index, count in enumerate(counts):
+            kind = kinds[index] if kinds else "doris"
+            instance = DbInstance(
+                name=f"DB-{index}", kind=kind,
+                host=f"10.196.104.{10 + index}", port=9030 if kind == "doris" else 3306,
+                timeout_seconds=5.0,
+            )
+            entries = [
+                SlowSqlEntry(sql_template=f"SELECT slow_{i}", max_ms=4200.0 + i)
+                for i in range(count)
+            ]
+            checks.append(
+                DbCheck(instance=instance, verdict="ok", slow_queries=entries)
+            )
+        return DbInspectionReport(started_at=datetime.now(), checks=checks)
+
+    @staticmethod
+    def _capture_email(monkeypatch) -> list[dict]:
+        calls: list[dict] = []
+
+        def _fake(slug, *, conn, level, object_name, metric_name,
+                  current_value, threshold_value, trigger_time, **kw):
+            calls.append({
+                "level": level, "object": object_name, "metric": metric_name,
+                "value": current_value, "threshold": threshold_value,
+            })
+            return email_notify.EmailNotifyOutcome(sent=True, reason="已发送")
+
+        monkeypatch.setattr(email_notify, "send_threshold_alert_email", _fake)
+        return calls
+
+    def test_default_thresholds_are_registered_not_silent_80(self, server_conn,
+                                                              server_project):
+        """漏登记会让 get_threshold 静默回落 80.0 → 慢 SQL 永不告警。"""
+        from iims_server.dao import alert_rules
+
+        scope = all_scope()
+        assert alert_rules.get_threshold(
+            scope, server_conn, server_project.slug, "slow_sql_count", "warning"
+        ) == 5.0
+        assert alert_rules.get_threshold(
+            scope, server_conn, server_project.slug, "slow_sql_count", "critical"
+        ) == 10.0
+        assert alert_rules.METRIC_LABELS["slow_sql_count"]
+        assert "slow_sql_count" in alert_rules.METRIC_MAX_THRESHOLDS
+
+    def test_six_entries_trigger_warning_with_count_unit(
+        self, server_conn, server_project, monkeypatch
+    ):
+        calls = self._capture_email(monkeypatch)
+        result = alert_engine.process_alerts_for_run(
+            server_conn, server_project.slug, run_id=None,
+            hosts_data={"hosts": []}, db_report=self._report(6),
+        )
+        assert result["triggered"] == 1
+        assert calls[0]["level"] == "warning"
+        assert calls[0]["metric"] == "慢 SQL 条数（本轮明细）"
+        assert calls[0]["value"] == "6 条"
+        assert calls[0]["threshold"] == "5 条"
+
+    def test_ten_entries_trigger_critical(self, server_conn, server_project,
+                                          monkeypatch):
+        calls = self._capture_email(monkeypatch)
+        alert_engine.process_alerts_for_run(
+            server_conn, server_project.slug, run_id=None,
+            hosts_data={"hosts": []}, db_report=self._report(10),
+        )
+        assert calls[0]["level"] == "critical"
+        assert calls[0]["threshold"] == "10 条"
+
+    def test_below_threshold_and_empty_entries_do_not_trigger(
+        self, server_conn, server_project, monkeypatch
+    ):
+        calls = self._capture_email(monkeypatch)
+        result = alert_engine.process_alerts_for_run(
+            server_conn, server_project.slug, run_id=None,
+            hosts_data={"hosts": []}, db_report=self._report(2, 0),
+        )
+        assert result["triggered"] == 0
+        assert calls == []
+
+    def test_mysql_and_doris_share_one_rule(self, server_conn, server_project,
+                                            monkeypatch):
+        """两种库都产出 SlowSqlEntry，不应只覆盖 Doris。"""
+        calls = self._capture_email(monkeypatch)
+        result = alert_engine.process_alerts_for_run(
+            server_conn, server_project.slug, run_id=None,
+            hosts_data={"hosts": []},
+            db_report=self._report(6, 6, kinds=("mysql", "doris")),
+        )
+        assert result["triggered"] == 2
+        assert {c["object"] for c in calls} == {
+            "10.196.104.10:3306", "10.196.104.11:9030"
+        }
+
+    def test_rule_page_exposes_slow_sql_count(self):
+        """规则页闭集合必须包含新指标，否则用户无法按项目自定义阈值。"""
+        from iims_server.web.routes_alert_pages import _RULE_METRICS
+
+        assert "slow_sql_count" in _RULE_METRICS
+
+
 # ---------- F-02：告警邮件重试 ----------
 
 

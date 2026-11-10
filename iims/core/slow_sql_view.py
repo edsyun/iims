@@ -15,7 +15,11 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Iterable, Mapping
 
-from .config import DB_SLOW_SQL_TOP_N
+from .config import (
+    DB_SLOW_SQL_SPIKE_MIN_DELTA,
+    DB_SLOW_SQL_SPIKE_RATIO,
+    DB_SLOW_SQL_TOP_N,
+)
 from .slow_sql_format import (
     UNKNOWN_TEXT,
     format_count,
@@ -55,19 +59,36 @@ def _trend_key(entry) -> str:
 
 
 def _trend_of(entry, trend_map: Mapping[str, Any] | None) -> dict[str, Any]:
-    """趋势：与上轮同 digest 的 max_ms 比涨跌。
+    """趋势：与上轮同 digest 的 max_ms 比涨跌，并做跨轮次数突增判定。
 
     无历史 / 上轮值不可用 → ``new``；``prev_max_ms <= 0`` 视为不可比（不许拿 0 当分母）。
+
+    跨轮突增（2026-11-10 起）：本轮 ``count`` 相对上轮 ``prev_count`` 达到
+    ``DB_SLOW_SQL_SPIKE_RATIO`` 倍**且**绝对增量 ≥ ``DB_SLOW_SQL_SPIKE_MIN_DELTA`` 条时
+    置 ``spike=True``——只影响两端展示文案（日报 / Web 趋势列各加一段突增说明），
+    不改 verdict、不写 warnings（对齐 AGENTS §4.1「突增只写展示指标与 messages」）。
+    与 Doris 的按天口径（``DB_DORIS_SLOW_SQL_SPIKE_*``）语义不同：那是审计日志按天分区
+    算「最近一日 vs 此前日均」，这里是轮次间对比，二者不通用、不横比。
     """
+    count = int(entry.count or 0)
+    empty = {
+        "status": "new",
+        "delta_pct": None,
+        "prev_max_ms": None,
+        "prev_count": None,
+        "count": count,
+        "spike": False,
+    }
     if not trend_map:
-        return {"status": "new", "delta_pct": None, "prev_max_ms": None}
-    prev = (trend_map.get(_trend_key(entry)) or {}).get("prev_max_ms")
+        return empty
+    bucket = trend_map.get(_trend_key(entry)) or {}
+    prev = bucket.get("prev_max_ms")
     try:
         prev_value = float(prev) if prev is not None else 0.0
     except (TypeError, ValueError):
         prev_value = 0.0
     if prev_value <= 0:
-        return {"status": "new", "delta_pct": None, "prev_max_ms": None}
+        return empty
 
     current = float(entry.max_ms or 0.0)
     delta = (current - prev_value) / prev_value * 100.0
@@ -77,7 +98,26 @@ def _trend_of(entry, trend_map: Mapping[str, Any] | None) -> dict[str, Any]:
         status = "down"
     else:
         status = "same"
-    return {"status": status, "delta_pct": delta, "prev_max_ms": prev_value}
+
+    prev_count = bucket.get("prev_count")
+    try:
+        prev_count = int(prev_count) if prev_count is not None else 0
+    except (TypeError, ValueError):
+        prev_count = 0
+    spike = bool(
+        prev_count > 0
+        and count > prev_count
+        and count >= prev_count * DB_SLOW_SQL_SPIKE_RATIO
+        and count - prev_count >= DB_SLOW_SQL_SPIKE_MIN_DELTA
+    )
+    return {
+        "status": status,
+        "delta_pct": delta,
+        "prev_max_ms": prev_value,
+        "prev_count": prev_count if prev_count > 0 else None,
+        "count": count,
+        "spike": spike,
+    }
 
 
 def _merged_rows_text(entry) -> str:
@@ -149,7 +189,8 @@ def build_slow_sql_view(
 
     Args:
         entries: ``SlowSqlEntry`` 可迭代对象（可带 ``instance_id`` / ``instance_name`` 属性）。
-        trend_map: ``{sql_template: {"prev_max_ms": float}}``；缺省则趋势一律 ``new``。
+        trend_map: ``{sql_template: {"prev_max_ms": float, "prev_count": int}}``；
+            ``prev_count`` 缺省则不判跨轮突增；整表缺省则趋势一律 ``new``。
         top_n: 展开条数上限；默认**复用采集常量** ``DB_SLOW_SQL_TOP_N``（=10），不引入新数字。
 
     Returns:

@@ -12,6 +12,9 @@
    `row_class(tier)` 的 tier 词表来自 `iims/core/slow_sql_thresholds.py`（全站唯一来源），
    `slow-<tier>` 的样式在 `iims_server/web/static/app.css`（缺了就是"有类名没效果"，
    守卫见 `tests/test_server_slow_sql_api.py::TestSlowSqlCssContract`）。 #}
+{# 跨轮次数突增（spike）的判定在 `iims/core/slow_sql_view.py`（逻辑单源），这里只追加文案；
+   措辞与日报 `report.py::_slow_sql_trend_text` 不同（沿用「两端文案各写各的」先例）。
+   spike 与 status 独立：status 是「耗时」涨跌，spike 是「次数」突增，两者可同时出现。 #}
 {% macro trend_cell(trend) -%}
 {% if trend.status == 'new' %}· 首次出现
 {%- elif trend.status == 'up' %}▲ {{ trend.delta_pct | round(0) | int }}%
@@ -19,6 +22,7 @@
 {%- elif trend.status == 'same' %}· 持平 (0%)
 {%- else %}· 首次出现
 {%- endif %}
+{%- if trend.spike %}；⚠ 次数突增（上轮 {{ trend.prev_count }} → 本轮 {{ trend.count }} 条）{% endif %}
 {%- endmacro %}
 
 {% macro row_class(tier) -%}slow-{{ tier }}{%- endmacro %}

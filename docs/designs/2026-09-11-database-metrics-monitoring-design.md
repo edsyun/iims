@@ -185,6 +185,7 @@ def check_db_instance(
 | 最大连接数（原子） | `SHOW GLOBAL VARIABLES` → `max_connections` | 同上 |
 | 慢查询计数 | `SHOW GLOBAL STATUS` → `Slow_queries`（自启动累计值） | 与上面的「慢 SQL」来源不同：这是计数器，不是 digest 明细 |
 | 慢查询近 5 分钟增量 | 本轮计数 − 快照基线（见下方「跨轮差分快照」） | 无基线/计数回落则不输出 |
+| 慢 SQL 跨轮突增提示（2026-11-10 起） | 本轮 digest `count` vs 上一轮（数据源 `slow_sql_history`）；≥3 倍且增量 ≥5 条才触发（`config.DB_SLOW_SQL_SPIKE_*`，AGENTS §4.4 挂号） | 判定唯一实现在 `core/slow_sql_view`（与耗时涨跌独立）；只写展示文案，不改 verdict、不写 warnings。与 Doris 按天口径（`DB_DORIS_SLOW_SQL_SPIKE_*`）不通用、不横比 |
 
 **跨轮差分快照（仅 MySQL 慢查询增量使用）**
 

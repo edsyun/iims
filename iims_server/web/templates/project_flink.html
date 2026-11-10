@@ -46,6 +46,7 @@
           {% endif %}
         </td>
         <td class="col-actions">
+          <a class="btn btn-small" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/flink/' ~ row.id }}">详情</a>
           {% if can_edit %}
           <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/flink/links/' ~ row.id ~ '/toggle' }}" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">

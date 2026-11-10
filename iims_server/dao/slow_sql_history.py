@@ -547,10 +547,11 @@ def trend_for_digest(
     min_age_seconds: int = 0,
     conn: sqlite3.Connection,
 ) -> dict[str, Any] | None:
-    """指定 digest 在指定实例上的**上一轮** ``max_ms``。
+    """指定 digest 在指定实例上的**上一轮** ``max_ms`` 与 ``count``。
 
     取窗口内**最近一次不等于 ``exclude_run_id``** 的那条记录（``collected_at`` 倒序）。
     查不到 → ``None``（调用方降级为「首次出现」，绝不报错）。
+    ``prev_count`` 供跨轮次数突增判定（``core/slow_sql_view``，AGENTS §4.4 挂号）。
 
     排除"本轮自己"有**两条**互不替代的通道，选哪条取决于调用方知不知道本轮是谁：
 
@@ -579,7 +580,7 @@ def trend_for_digest(
     cutoff = (now - timedelta(days=days)).isoformat()
     params: list[Any] = [project_id, instance_id, sql_digest, cutoff]
     sql = (
-        "SELECT max_ms, collected_at FROM slow_sql_history "
+        'SELECT max_ms, "count" AS prev_cnt, collected_at FROM slow_sql_history '
         "WHERE project_id = ? AND instance_id = ? AND sql_digest = ? "
         "AND collected_at >= ?"
     )
@@ -600,5 +601,6 @@ def trend_for_digest(
         return None
     return {
         "prev_max_ms": float(row["max_ms"] or 0.0),
+        "prev_count": int(row["prev_cnt"] or 0),
         "prev_collected_at": row["collected_at"],
     }

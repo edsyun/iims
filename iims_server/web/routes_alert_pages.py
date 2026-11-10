@@ -10,8 +10,12 @@ RBAC：查看走 ``VIEW_REPORTS``（与慢 SQL 监控一致）；状态更新是
 页面按服务端渲染惯例直接调 DAO——**不重复实现一套筛选语义**（列级过滤只在 DAO 层，
 AGENTS.md §2 第 9 条）。
 
+趋势页的第三种对象是 **Flink CDC 链路**（``scope=flink_link``）：巡检轮次已经把裸指标
+写进 `metric_timeseries`（`timeseries.py`），所以这里只加一种对象类型与指标清单，
+**不另起一套趋势页**。指标白名单与中文标签的唯一来源是 `timeseries` 模块的公开常量。
+
 趋势图的阈值带只用 ``iims/core/host_thresholds.py`` 的既有常量（阈值唯一来源，
-AGENTS.md §4.2），CPU / inode / 数据库指标没有页面级阈值定义，不画带。
+AGENTS.md §4.2），CPU / inode / 数据库 / Flink 指标没有页面级阈值定义，不画带。
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from iims.core.report import HOST_TREND_METRICS
 from .. import rbac
 from ..dao import alert_rules
 from ..dao import audit as audit_dao
+from ..dao import flink_links as flink_dao
 from ..dao import host_monitor as host_dao
 from ..dao import instances as instances_dao
 from ..dao import metric_timeseries as ts_dao
@@ -44,6 +49,7 @@ from ..dao.alert_records import (
 )
 from ..dao.scope import Scope
 from ..models import User
+from ..timeseries import FLINK_METRIC_LABELS, FLINK_TIMESERIES_METRICS
 from . import deps
 from .rendering import render
 
@@ -83,10 +89,30 @@ _TREND_METRIC_LABELS.update(
         "connections": "连接数",
     }
 )
+# Flink 裸指标标签同样只此一份（与写入时序的白名单同源）。
+_TREND_METRIC_LABELS.update(FLINK_METRIC_LABELS)
 
-#: 趋势页各 scope 的指标清单（与 B9 spec 的"支持的指标名"一一对应）
+#: 趋势页各 scope 的指标清单（与 B9 spec 的"支持的指标名"一一对应；Flink 走时序模块白名单）
 _HOST_METRICS = ("cpu_usage", "memory_usage", "disk_usage", "inode_usage")
 _DB_METRICS = ("slow_sql_count", "connections", "memory_usage", "disk_usage")
+_SCOPE_METRICS: dict[str, tuple[str, ...]] = {
+    "host": _HOST_METRICS,
+    "db_instance": _DB_METRICS,
+    "flink_link": FLINK_TIMESERIES_METRICS,
+}
+#: Flink 默认勾三个最能一眼看出链路健康度的指标（延迟 / checkpoint / 重启）。
+_FLINK_DEFAULT_METRICS = ("lag_seconds", "checkpoint_failed_recent", "restarts_total")
+_SCOPE_LABELS = {
+    "host": "主机",
+    "db_instance": "数据库实例",
+    "flink_link": "Flink CDC 链路",
+}
+#: 未勾选指标时的默认三项（按对象类型分派，闭集合内取值）。
+_DEFAULT_METRICS: dict[str, list[str]] = {
+    "host": [key for key, *_ in HOST_TREND_METRICS],
+    "db_instance": list(_DB_METRICS),
+    "flink_link": list(_FLINK_DEFAULT_METRICS),
+}
 
 _STATUS_LABELS = {
     "pending": "未处理",
@@ -198,8 +224,12 @@ def alerts_page(
 # ---------------------------------------------------------------------------
 
 #: 规则页展示的指标闭集合（= 引擎实际检测的指标；db_connections 引擎未接入，规格 §3 明确不展示。
-#: db_replication_lag 是 8.4 适配设计 §5 新接入的 DB 档位，单位是秒）
-_RULE_METRICS = ("disk_usage", "memory_usage", "cpu_usage", "db_replication_lag")
+#: db_replication_lag 是 8.4 适配设计 §5 新接入的 DB 档位，单位是秒；
+#: slow_sql_count 是 2026-11-10 接入的慢 SQL 条数档位，单位「条」）
+_RULE_METRICS = (
+    "disk_usage", "memory_usage", "cpu_usage",
+    "db_replication_lag", "slow_sql_count",
+)
 
 #: 数值格式：允许 1 位小数（如 80、80.5、300.0）；范围按指标上限（alert_rules.max_threshold）
 _THRESHOLD_RE = re.compile(r"^\d+(\.\d)?$")
@@ -571,17 +601,22 @@ def trend_page(
         response.status_code = 404
         return response
 
-    scope_type_value = scope_type if scope_type in ("host", "db_instance") else "host"
-    allowed_metrics = _HOST_METRICS if scope_type_value == "host" else _DB_METRICS
+    scope_type_value = scope_type if scope_type in _SCOPE_METRICS else "host"
+    allowed_metrics = list(_SCOPE_METRICS[scope_type_value])
 
-    # 对象清单：主机含停用（历史趋势仍可看）；DB 实例按现有 DAO 口径
+    # 对象清单：主机 / Flink 链路含停用（历史趋势仍可看）；DB 实例按现有 DAO 口径
     if scope_type_value == "host":
         objects = [
             {"id": a.ip, "label": a.ip} for a in host_dao.list_assets(scope, conn, project_id)
         ]
-    else:
+    elif scope_type_value == "db_instance":
         objects = [
             {"id": i.id, "label": i.name or i.id} for i in instances_dao.list_for_project(scope, conn, project_id)
+        ]
+    else:
+        objects = [
+            {"id": l.id, "label": l.name or l.id}
+            for l in flink_dao.list_links(scope, conn, project_id)
         ]
 
     scope_id_value = next(
@@ -594,13 +629,8 @@ def trend_page(
     requested = [m.strip() for m in metrics.split(",") if m.strip()]
     selected_metrics = [m for m in requested if m in allowed_metrics]
     if not selected_metrics:
-        defaults = (
-            [key for key, *_ in HOST_TREND_METRICS]
-            if scope_type_value == "host"
-            else list(_DB_METRICS)
-        )
         selected_metrics = [
-            m for m in defaults if m in allowed_metrics
+            m for m in _DEFAULT_METRICS[scope_type_value] if m in allowed_metrics
         ][:3]
 
     granularity_value = granularity if granularity in ("raw", "daily", "weekly") else "daily"
@@ -655,7 +685,12 @@ def trend_page(
                 if agg
                 else None
             )
-            warn, fail = _HOST_THRESHOLDS.get(name, (None, None))
+            # 阈值带只画主机资源指标；DB / Flink 指标没有页面级阈值定义
+            # （即便将来指标名撞车，也不该把主机百分比阈值套到链路指标上）。
+            warn, fail = (
+                _HOST_THRESHOLDS.get(name, (None, None))
+                if scope_type_value == "host" else (None, None)
+            )
             data = [
                 {"date": p.timestamp, "value": p.value} for p in points
             ]
@@ -687,6 +722,7 @@ def trend_page(
         allowed_metrics=allowed_metrics,
         metric_labels=_TREND_METRIC_LABELS,
         selected_metrics=selected_metrics,
+        object_label=_SCOPE_LABELS[scope_type_value],
         granularity_value=granularity_value,
         range_value=range_value,
         charts=charts,

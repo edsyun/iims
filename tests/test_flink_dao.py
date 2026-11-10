@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -278,3 +279,75 @@ def test_zk_metrics_insert(server_project, server_conn):
         "SELECT * FROM zk_metrics WHERE scope = ?", (slug,)
     ).fetchone()
     assert row["node_id"] == "10.178.8.125:2181"
+
+
+# ---- 单链路详情页的只读查询（页面层只消费这两个函数） --------------------------
+
+
+def test_list_check_records_keeps_time_and_run_id(server_project, server_conn):
+    """详情页按轮次浏览：带 collected_at / run_id，最新在前，且行级过滤不放松。"""
+    slug = server_project.slug
+    link = _make_link(server_conn, slug)
+    older = datetime.now().astimezone() - timedelta(days=1)
+    for run_id, verdict in ((7, "ok"), (8, "fail")):
+        dao.insert_check(
+            all_scope(), server_conn, slug, link.id,
+            run_id=run_id,
+            check=FlinkCheck(
+                verdict=verdict,
+                severity="ok" if verdict == "ok" else "critical",
+                metrics={"消费延迟": "12 s"},
+                fail_reasons=["作业已停止"] if verdict == "fail" else [],
+            ),
+            now=older if run_id == 7 else None,
+        )
+
+    records = dao.list_check_records(all_scope(), server_conn, slug, link.id)
+    assert [r.run_id for r in records] == [8, 7]
+    assert records[0].verdict == "fail"
+    assert records[0].check.fail_reasons == ["作业已停止"]
+    assert records[0].collected_at > records[1].collected_at
+    assert dao.list_check_records(all_scope(), server_conn, slug, link.id, limit=1)[0].run_id == 8
+
+    with pytest.raises(PermissionError):
+        dao.list_check_records(for_projects(["other"]), server_conn, slug, link.id)
+    with pytest.raises(TypeError):
+        dao.list_check_records(server_conn, slug, link.id)  # type: ignore[call-arg]
+
+
+def test_latest_metric_snapshot_is_latest_and_numeric_only(server_project, server_conn):
+    """定时车道裸指标：取最新一条；坏 JSON / 非数值键绝不冒充 0。"""
+    slug = server_project.slug
+    link = _make_link(server_conn, slug)
+    assert dao.latest_metric_snapshot(all_scope(), server_conn, slug, link.id) is None
+
+    older = datetime.now().astimezone() - timedelta(days=1)
+    dao.insert_flink_metrics(
+        all_scope(), server_conn, slug, link.id, {"lag_seconds": 3.0}, now=older
+    )
+    dao.insert_flink_metrics(
+        all_scope(), server_conn, slug, link.id,
+        {"lag_seconds": 9.5, "job_running": 1.0},
+    )
+    snapshot = dao.latest_metric_snapshot(all_scope(), server_conn, slug, link.id)
+    assert snapshot is not None
+    assert snapshot.metrics == {"lag_seconds": 9.5, "job_running": 1.0}
+
+    # 历史脏数据：字符串 / 布尔 / 坏 JSON 都不该显示成 0 或让页面 500
+    server_conn.execute(
+        "UPDATE flink_metrics SET collected_at = ?, metrics_json = ?"
+        " WHERE scope = ? AND link_id = ?",
+        (
+            (datetime.now().astimezone() + timedelta(days=1)).isoformat(),
+            '{"lag_seconds": "n/a", "job_running": true, "extra": 2}',
+            slug, link.id,
+        ),
+    )
+    dirty = dao.latest_metric_snapshot(all_scope(), server_conn, slug, link.id)
+    assert dirty is not None
+    assert dirty.metrics == {"extra": 2.0}
+
+    with pytest.raises(PermissionError):
+        dao.latest_metric_snapshot(for_projects(["other"]), server_conn, slug, link.id)
+    with pytest.raises(TypeError):
+        dao.latest_metric_snapshot(server_conn, slug, link.id)  # type: ignore[call-arg]

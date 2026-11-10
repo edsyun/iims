@@ -27,7 +27,11 @@ from . import db, paths
 from .dao import metric_timeseries as ts_dao
 from .dao.scope import internal_scope
 
-__all__ = ["collect_and_store_timeseries"]
+__all__ = [
+    "collect_and_store_timeseries",
+    "FLINK_TIMESERIES_METRICS",
+    "FLINK_METRIC_LABELS",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +48,27 @@ _FLINK_METRICS: tuple[str, ...] = (
     "num_records_in_errors", "snapshot_progress",
     "source_in_per_sec", "sink_out_per_sec", "job_running",
 )
+
+#: 公开别名：趋势页 / 链路详情页的指标闭集合**只认这一份**，不在页面里再抄一遍白名单。
+FLINK_TIMESERIES_METRICS: tuple[str, ...] = _FLINK_METRICS
+
+#: 时序裸指标的中文标签。措辞与 `flink_verdict.ITEM_LABELS` 对齐；没进检查项的
+#: 指标（重启累计 / 吞吐 / 快照进度等）在这里补齐，页面不许自己另写一份映射。
+FLINK_METRIC_LABELS: dict[str, str] = {
+    "lag_seconds": "消费延迟（秒）",
+    "binlog_days_left": "Binlog 剩余余量（天）",
+    "backpressure_ms_per_sec": "反压时长占比（ms/s）",
+    "gc_time_ms_per_sec": "TM GC 耗时（ms/s）",
+    "shared_storage_used_pct": "共享存储水位（%）",
+    "restarts_total": "累计重启次数",
+    "checkpoint_failed_recent": "近 10 次 checkpoint 失败数",
+    "checkpoint_duration_ratio": "Checkpoint 耗时/超时",
+    "num_records_in_errors": "记录处理错误数",
+    "snapshot_progress": "全量快照进度（%）",
+    "source_in_per_sec": "源端输入（条/秒）",
+    "sink_out_per_sec": "目标端输出（条/秒）",
+    "job_running": "作业运行中（1/0）",
+}
 
 
 def _float_or_none(value: object) -> float | None:

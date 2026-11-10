@@ -14,6 +14,10 @@
   <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
   <span class="sep">/</span>
   <span>趋势分析</span>
+  {% if scope_type_value == 'flink_link' %}
+  <span class="sep">·</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/flink">数据同步</a>
+  {% endif %}
   <span class="sep">·</span>
   <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/alerts">告警管理</a>
 </p>
@@ -28,6 +32,7 @@
       <select id="scopeTypeFilter" onchange="applyFilter()">
         <option value="host"{% if scope_type_value == 'host' %} selected{% endif %}>主机</option>
         <option value="db_instance"{% if scope_type_value == 'db_instance' %} selected{% endif %}>数据库实例</option>
+        <option value="flink_link"{% if scope_type_value == 'flink_link' %} selected{% endif %}>Flink CDC 链路</option>
       </select>
     </label>
     <label>对象：
@@ -62,7 +67,7 @@
   </div>
 
   {% if not objects %}
-  <p class="section-empty">该项目还没有{{ '主机' if scope_type_value == 'host' else '数据库实例' }}，无法查询趋势。请先在对应页面添加对象。</p>
+  <p class="section-empty">该项目还没有{{ object_label }}，无法查询趋势。请先在对应页面添加对象。</p>
   {% elif not charts %}
   <p class="section-empty">所选时间窗口内没有采集到时序数据。时序数据由每轮巡检写入（v1.1 起），需要先跑一轮巡检或等待定时采集积累数据。</p>
   {% endif %}
@@ -99,7 +104,9 @@ function applyFilter() {
     .filter(function (c) { return c.checked; })
     .map(function (c) { return c.value; });
   params.set('scope', type);
-  if (obj && obj.value) params.set('scope_id', obj.value);
+  // 切换对象类型时，选中的 scope_id 属于另一类对象，别带过去（路由会回退到新类型的第一个）。
+  const currentType = new URLSearchParams(window.location.search).get('scope') || 'host';
+  if (obj && obj.value && currentType === type) params.set('scope_id', obj.value);
   params.set('range', range);
   if (granularity !== 'daily') params.set('granularity', granularity);
   if (metrics.length) params.set('metrics', metrics.join(','));

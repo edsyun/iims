@@ -33,7 +33,7 @@ HTTPS 应用、MySQL / Redis / Doris 数据库与 Linux 主机，产出自包含
 | 桌面应用（**v1.0 起冻结**，只修 bug） | `iims/` | PySide6：登录 + 选项目 + 两个页签 + 链式「一键巡检」 |
 | 命令行 | `iims/cli.py` | 同一套 `core` 引擎，无图形环境可跑（服务器 / cron / CI）；**不校验登录密码**，用 `--project` 指定项目 |
 | 服务端（v1.0 起，**唯一主线**） | `iims_server/` | FastAPI + SQLite + 服务端渲染：多用户 / 4 角色 / 项目级隔离；**S2 起可在 Web 上配项目与检查项、导入桌面端配置包**，**S5 起可在 Web 上配主机与 SSH 凭据并手动采集 OS 指标**，巡检执行在 S3；**v1.1 起有指标时序 / 主动告警 / 趋势分析 / SMTP 邮件通知**，v1.1.2 起告警规则可按项目自定义，v1.1.3 起有 SMTP Web 配置页与主机资源监控一览表 |
-| 设计稿（静态 HTML） | `docs/ui/` | 5 个自包含视觉稿（含主机资源一览表 Web / 报告两版），浏览器直接打开即可看 |
+| 设计稿（静态 HTML） | `docs/ui/` | 7 个自包含视觉稿（含主机资源一览表 Web / 报告两版、K8s 集群巡检配置页 / 报告版块），浏览器直接打开即可看 |
 
 v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一个报告目录）与**登录门槛**
 （本地密码哈希，不是加密边界；忘记可在数据目录删 `auth.json` 重置）。首次运行先选**数据存储目录**
@@ -217,14 +217,28 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
    `alert_rules` 表覆盖默认值，页面走 `set_rules` 批量接口；`db_replication_lag` 是秒数
    指标，阈值上限按指标放宽到 86400，其余百分比指标仍 0–100）。新增展示型指标**不要**顺手
    引入新阈值；确需新增，必须登记进上述唯一来源并在本条挂上号。
+   已挂号：慢 SQL **跨轮突增**（2026-11-10）——`DB_SLOW_SQL_SPIKE_RATIO`（×3）与
+   `DB_SLOW_SQL_SPIKE_MIN_DELTA`（≥5 条）只在 `core/config.py`，判定实现在
+   `core/slow_sql_view.py`（本轮 vs 上轮同 digest 次数，数据源 `slow_sql_history`，
+   只写展示文案，不改 verdict、不写 warnings）；与 Doris 按天口径
+   （`DB_DORIS_SLOW_SQL_SPIKE_*`）语义不同，不通用、不横比。
 5. **面向用户的文案一律中文**，且要可操作（如「未安装 PyMySQL 驱动，请先安装：pip install PyMySQL」）。
 6. **口径差异必须写进报告**，不要"抹平"。下面按 §4.1-§4.5 分述（指标 → 阈值 → 主机 → 通道 → 巡检/定时 → 趋势/告警）。
 
 ### 4.1 数据库指标口径（MySQL / Redis / Doris）
 
 - MySQL 慢 SQL：`performance_schema` 的**累计快照**（按**平均耗时**降序）。
-- Doris 慢 SQL：`__internal_schema.audit_log` 的**近 7 天窗口**（按**最慢一次**降序，
-  且**不提供平均耗时与返回行数**）。
+- Doris 慢 SQL：`__internal_schema.audit_log` 的**近 7 天窗口**（按**最慢一次**降序）。
+  分组键是 `COALESCE(NULLIF(sql_digest,''), sql_hash)`——生产实测 `sql_digest` 可全为空串，
+  此时退到「SQL 原文」粒度（**不是模板**，故 `count` 多为 1、趋势键会随参数漂移，
+  见 [评估稿](docs/designs/2026-11-10-doris-slow-sql-inspection-assessment.md) §9.3）；
+  模板用 `MAX_BY(stmt, query_time)` 取自组内最慢那一行，`is_internal=0` 排除 FE 列统计采集。
+  **新版本审计表提供**平均耗时 / 返回行数 / 客户端 IP / CPU / 内存峰值 / 扫描字节，
+  缺列时按「不可得」降级（旧版本文「Doris 不提供平均耗时与返回行数」已作废）。
+  审计日志关闭或查询失败必须写 `metrics["慢SQL"] = "明细不可得：原因"`，
+  走既有报告通道**显式说明**，不许让慢 SQL 分区整段消失。
+  另有「慢SQL突增」按天分布提示（阈值见 §4.4），只写展示指标与 messages，
+  不改 verdict、不写 `warnings`（容量预警徽标口径专用）。
 - **`performance_schema_digests_size` 用尽**后新语句被折叠进 `DIGEST IS NULL`，
   明细查询按 `DIGEST_TEXT IS NOT NULL` 过滤正好把它滤掉——所以「0 条明细」**不等于**「没有慢 SQL」。
   只有「表在正常记录 + 没有折叠 + `Slow_queries` 计数器为 0」才写「无」；
@@ -310,8 +324,9 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
   在主机采集与告警检测之后、写报告之前调用；**写入失败绝不拖垮巡检**（try/except 包住，
   单向降级同 §4 第 2 条）。只有 **float** 值才写：主机指标取每台 `summary`、
   数据库取 `DbCheck.prometheus_metrics` 里可解析为 float 的键。
-- **慢 SQL 不拆进时序**：它是累计快照 / 窗口口径（§4.1），与瞬时指标混进同一条曲线就是
-  口径混合（契约见 `docs/designs/v1.1-api-spec.md`）。
+- **慢 SQL 明细不拆进时序**：明细/分档是累计快照 / 窗口口径（§4.1），与瞬时指标混进同一条曲线就是
+  口径混合（契约见 `docs/designs/v1.1-api-spec.md`）；**派生 float 量（条数类，如
+  `slow_sql_count`）不受此限**，照常适用上一条「只有 float 才写」规则。
 - **告警与展示定级互补、不互替**：`host_thresholds.host_verdict()` 判主机整体结论
   （报告 / 页面上色），`alert_engine` 按 `alert_rules`（默认 + 项目级自定义）判**单指标**
   是否触发 warning / critical 并主动通知。检测范围与 `DEFAULT_THRESHOLDS` 对齐：

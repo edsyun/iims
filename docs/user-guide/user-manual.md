@@ -50,7 +50,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 | **数据库巡检** | MySQL / Doris / Redis 的可用性与容量：连接数、内存、命中率、慢 SQL、BE 节点存活等 |
 | **慢 SQL 监控** | 按项目 / 实例查看慢查询历史与趋势 |
 | **数据库结构对比** | 选两个 MySQL 库比结构、生成变更脚本交 DBA 执行（**全程只读**） |
-| **主机巡检** | 采集主机 14 项 OS 指标（CPU / 内存 / 磁盘 / inode / 负载 / 进程 / 自启服务等） |
+| **主机巡检** | 采集主机 16 项 OS 指标（系统 / 内核 / CPU / 内存 / 磁盘 / inode / 负载 / 分区 / 运行服务与自启核查等） |
 | **主机 Agent 上报** | SSH 不可达的主机由主机侧脚本主动回传数据 |
 | **一键巡检** | 一次跑齐「应用 + 数据库 + 主机」，产出一份合并报告 |
 | **定时巡检** | 每天到点自动跑一轮巡检 + 一轮主机采集 |
@@ -477,7 +477,8 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 ## 11. 主机巡检
 
-采集 Linux 主机的 14 项 OS 指标，支持 SSH 主动采集与 Agent 上报两种方式。
+采集 Linux 主机的 16 项 OS 指标（清单唯一权威：`iims_server/collector/ssh_collector.py` 的
+`COLLECTION_COMMANDS`），支持 SSH 主动采集与 Agent 上报两种方式（两条通道共用同一清单）。
 
 ### 11.1 主机巡检页
 
@@ -614,20 +615,29 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 - **首行表头、`#` 注释行与空行会被跳过**；
 - 同一 IP 已存在时**更新**它（不新建重复主机）。
 
-### 11.8 采集指标（14 项）
+### 11.8 采集指标（16 项）
+
+> 清单唯一权威是 `iims_server/collector/ssh_collector.py` 的 `COLLECTION_COMMANDS`，
+> 本表只是转述；顺序即采集顺序，也是页面 / 报告的展示顺序。
+> 旧版手册里的 `net_bytes_in/out` / `open_files` / `processes_*` / `services_enabled`
+> 等指标**不存在**，以本表为准。
 
 | # | 指标 | 数据来源 | 口径说明 |
 | --- | --- | --- | --- |
-| 1 | `cpu_usage` | `top -bn1` | **开机以来均值**，不是瞬时值 |
-| 2 | `mem_usage` | 内存信息 | 内存使用百分比 |
-| 3 | `disk_usage` | 磁盘信息 | **仅根分区**使用率 |
-| 4 | `inode_usage` | inode 信息 | **仅根分区** |
-| 5 | `over_80_partitions` | 磁盘分区 | **全分区**中超 80% 的清单（原始事实） |
-| 6–8 | `load_avg_1m/5m/15m` | 负载信息 | 1 / 5 / 15 分钟平均负载 |
-| 9–10 | `net_bytes_in/out` | 网络信息 | 网络入站 / 出站流量 |
-| 11 | `open_files` | 文件描述符 | 打开文件数 |
-| 12–13 | `processes_total/running` | 进程信息 | 总进程数 / 运行中进程数 |
-| 14 | `services_enabled` | systemctl | 开机自启服务列表 |
+| 1 | `system_type` | `/etc/os-release` | 操作系统（PRETTY_NAME） |
+| 2 | `kernel_version` | `uname -r` | 内核版本 |
+| 3 | `cpu_cores` | `nproc` | CPU 核数 |
+| 4 | `memory_capacity_gb` | `free -b` | 内存容量（远端吐字节，本地换算 GB） |
+| 5 | `disk_capacity_tb` | `df -B1 /` | 磁盘容量（**仅根分区**，本地换算 TB） |
+| 6 | `deployed_apps` | `systemctl list-units --state=running` | 运行中服务清单 |
+| 7 | `autostart_missing` | `systemctl is-enabled` | 运行中但**明确** disabled 的服务；`static`/`indirect`/`generated`/`alias` 不算 |
+| 8 | `cpu_usage` | `top -bn1` | **开机以来均值**，不是瞬时值 |
+| 9 | `memory_usage` | `free` | 内存使用百分比 |
+| 10 | `disk_usage` | `df -h /` | **仅根分区**使用率 |
+| 11 | `inode_usage` | `df -i /` | **仅根分区** |
+| 12–14 | `cpu_loadavg` / `_5` / `_15` | `/proc/loadavg` | 1 / 5 / 15 分钟平均负载 |
+| 15 | `partition_usage` | `df -BG` | **全分区**使用率清单（原始事实） |
+| 16 | `over_80_partitions` | `df -h` | 全分区中超阈值（80%）的清单（原始事实） |
 
 ### 11.9 阈值
 

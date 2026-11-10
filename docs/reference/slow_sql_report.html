@@ -1,0 +1,737 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>生产环境慢SQL分析报告 - 2026-11-10</title>
+<style>
+:root {
+  --bg: #f5f7fa;
+  --card-bg: #ffffff;
+  --text: #1a1a2e;
+  --text-muted: #6b7280;
+  --border: #e2e8f0;
+  --red: #dc2626;
+  --red-bg: #fef2f2;
+  --orange: #ea580c;
+  --orange-bg: #fff7ed;
+  --yellow: #ca8a04;
+  --yellow-bg: #fefce8;
+  --green: #16a34a;
+  --green-bg: #f0fdf4;
+  --blue: #2563eb;
+  --blue-bg: #eff6ff;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.6;
+  padding: 20px;
+}
+.container { max-width: 1200px; margin: 0 auto; }
+
+/* Header */
+.header {
+  background: linear-gradient(135deg, #1e3a5f 0%, #2563eb 100%);
+  color: white;
+  padding: 30px 40px;
+  border-radius: 12px;
+  margin-bottom: 24px;
+}
+.header h1 { font-size: 24px; font-weight: 700; margin-bottom: 8px; }
+.header .meta { font-size: 13px; opacity: 0.85; }
+.header .meta span { margin-right: 20px; }
+
+/* Summary Cards */
+.summary-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 16px;
+  margin-bottom: 24px;
+}
+.summary-card {
+  background: var(--card-bg);
+  border-radius: 10px;
+  padding: 20px;
+  border: 1px solid var(--border);
+  text-align: center;
+}
+.summary-card .value { font-size: 28px; font-weight: 700; color: var(--blue); }
+.summary-card .label { font-size: 13px; color: var(--text-muted); margin-top: 4px; }
+.summary-card.danger .value { color: var(--red); }
+.summary-card.warning .value { color: var(--orange); }
+
+/* Section */
+.section {
+  background: var(--card-bg);
+  border-radius: 10px;
+  padding: 24px;
+  margin-bottom: 24px;
+  border: 1px solid var(--border);
+}
+.section h2 {
+  font-size: 18px;
+  font-weight: 700;
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+  border-bottom: 2px solid var(--border);
+}
+.section h2 .badge {
+  display: inline-block;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  margin-left: 8px;
+  font-weight: 400;
+  vertical-align: middle;
+}
+.badge-critical { background: var(--red-bg); color: var(--red); }
+.badge-high { background: var(--orange-bg); color: var(--orange); }
+.badge-medium { background: var(--yellow-bg); color: var(--yellow); }
+.badge-low { background: var(--green-bg); color: var(--green); }
+
+/* Table */
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+table th {
+  background: #f8fafc;
+  padding: 10px 12px;
+  text-align: left;
+  font-weight: 600;
+  color: var(--text-muted);
+  border-bottom: 2px solid var(--border);
+  white-space: nowrap;
+}
+table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+table tr:hover { background: #f8fafc; }
+.sql-text {
+  font-family: "SF Mono", Monaco, Consolas, monospace;
+  font-size: 12px;
+  max-width: 400px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  background: #f8fafc;
+  padding: 6px 8px;
+  border-radius: 4px;
+}
+.metric { text-align: right; white-space: nowrap; }
+.metric-high { color: var(--red); font-weight: 600; }
+.metric-mid { color: var(--orange); font-weight: 600; }
+
+/* Issue Card */
+.issue-card {
+  border-left: 4px solid;
+  padding: 16px 20px;
+  margin-bottom: 16px;
+  border-radius: 0 8px 8px 0;
+  background: #f8fafc;
+}
+.issue-card.critical { border-color: var(--red); background: var(--red-bg); }
+.issue-card.high { border-color: var(--orange); background: var(--orange-bg); }
+.issue-card.medium { border-color: var(--yellow); background: var(--yellow-bg); }
+.issue-card .title { font-size: 15px; font-weight: 700; margin-bottom: 8px; }
+.issue-card .desc { font-size: 13px; color: var(--text); margin-bottom: 8px; }
+.issue-card .suggestion {
+  font-size: 13px;
+  background: rgba(255,255,255,0.7);
+  padding: 8px 12px;
+  border-radius: 6px;
+  margin-top: 8px;
+}
+.issue-card .suggestion strong { color: var(--blue); }
+
+/* Bar Chart */
+.bar-chart { margin: 10px 0; }
+.bar-row { display: flex; align-items: center; margin-bottom: 8px; }
+.bar-label { width: 160px; font-size: 12px; text-align: right; padding-right: 12px; flex-shrink: 0; }
+.bar-track { flex: 1; height: 22px; background: #f1f5f9; border-radius: 4px; overflow: hidden; position: relative; }
+.bar-fill { height: 100%; border-radius: 4px; display: flex; align-items: center; padding-left: 8px; color: white; font-size: 11px; font-weight: 600; }
+.bar-fill.red { background: var(--red); }
+.bar-fill.orange { background: var(--orange); }
+.bar-fill.yellow { background: var(--yellow); }
+.bar-fill.blue { background: var(--blue); }
+.bar-fill.green { background: var(--green); }
+
+/* Details */
+details { margin-bottom: 8px; }
+details summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 8px 0;
+  color: var(--blue);
+}
+details[open] summary { color: var(--text); }
+
+/* Footer */
+.footer {
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 20px 0;
+}
+
+/* Tag */
+.tag {
+  display: inline-block;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  margin-right: 4px;
+}
+.tag-fullscan { background: var(--red-bg); color: var(--red); }
+.tag-noindex { background: var(--orange-bg); color: var(--orange); }
+.tag-tmp { background: var(--yellow-bg); color: var(--yellow); }
+</style>
+</head>
+<body>
+<div class="container">
+
+<!-- Header -->
+<div class="header">
+  <h1>生产环境慢SQL分析报告</h1>
+  <div class="meta">
+    <span>数据库: jump-db.cdf-hn.com:5525 (腾讯云 TDSQL-C MySQL 8.0.30)</span>
+    <span>采集时间: 2026-11-10 13:45</span>
+    <span>数据来源: performance_schema.events_statements_summary_by_digest</span>
+  </div>
+</div>
+
+<!-- Summary -->
+<div class="summary-grid">
+  <div class="summary-card danger">
+    <div class="value">114.5s</div>
+    <div class="label">累计慢SQL总耗时</div>
+  </div>
+  <div class="summary-card danger">
+    <div class="value">22,744</div>
+    <div class="label">慢SQL总执行次数</div>
+  </div>
+  <div class="summary-card warning">
+    <div class="value">3,570万</div>
+    <div class="label">累计扫描行数</div>
+  </div>
+  <div class="summary-card">
+    <div class="value">280</div>
+    <div class="label">不同SQL模板数</div>
+  </div>
+</div>
+
+<!-- 慢日志配置 -->
+<div class="section">
+  <h2>慢查询日志配置</h2>
+  <table>
+    <tr><th>配置项</th><th>值</th><th>说明</th></tr>
+    <tr><td>slow_query_log</td><td>ON</td><td>慢查询日志已开启</td></tr>
+    <tr><td>long_query_time</td><td>1.000000s</td><td>阈值 1 秒</td></tr>
+    <tr><td>log_output</td><td>FILE</td><td>输出到文件（TDSQL-C 托管，无法直接读取）</td></tr>
+    <tr><td>log_queries_not_using_indexes</td><td>OFF</td><td><strong style="color:var(--orange)">未开启！建议开启以捕获全表扫描SQL</strong></td></tr>
+    <tr><td>performance_schema</td><td>ON</td><td>已开启，本次分析数据来源</td></tr>
+    <tr><td>audit_cdb_full_audit</td><td>ON</td><td>腾讯云审计插件全量审计已开启</td></tr>
+  </table>
+</div>
+
+<!-- 关键发现 -->
+<div class="section">
+  <h2>关键发现 <span class="badge badge-critical">P0 紧急</span></h2>
+
+  <div class="issue-card critical">
+    <div class="title">P0-1: SHOW VARIABLES LIKE ? 被执行 152,627 次，累计耗时 741 秒</div>
+    <div class="desc">
+      样本SQL: <code>show variables like '%audit%'</code><br>
+      首次出现: 2026-08-25，最近执行: 2026-11-10 13:48（仍在持续）<br>
+      <strong>根因：</strong>腾讯云 TDSQL-C 审计插件 (audit_cdb) 内部反复查询审计配置变量，
+      每次执行扫描约 2,272 行 system 变量表。单次平均 4.86ms，但因执行频率极高（平均每天约 1,500 次），
+      累计扫描 3,460 万行，占总慢SQL耗时的 <strong>98.4%</strong>。<br>
+      <span class="tag tag-fullscan">全表扫描</span>
+      <span class="tag tag-noindex">无索引</span>
+    </div>
+    <div class="suggestion">
+      <strong>优化建议：</strong>这是 TDSQL-C 平台层行为，非业务SQL。
+      ① 联系腾讯云技术支持确认审计插件版本是否存在已知性能问题；
+      ② 评估是否可通过调整 <code>audit_cdb_audit_mode</code> 从 sync 改为 async 降低开销；
+      ③ 若审计需求不强烈，可考虑关闭 <code>audit_cdb_full_audit</code> 或缩小审计范围。
+    </div>
+  </div>
+
+  <div class="issue-card high">
+    <div class="title">P1-1: dfr_job.batch_job_execute_record 全表扫描 67,710 行（248ms）</div>
+    <div class="desc">
+      样本SQL: <code>SELECT * FROM batch_job_execute_record WHERE JOB_ID IN (2115482655720943617,2115482449159860226) ORDER BY CREATE_TIME DESC LIMIT 10</code><br>
+      表行数: 165,205 行。该表仅有主键索引 (PRIMARY KEY: ID)，<strong>JOB_ID 列无索引</strong>，
+      导致 WHERE JOB_ID IN(...) 触发全表扫描。ORDER BY CREATE_TIME 也无索引支撑排序。
+      <span class="tag tag-fullscan">全表扫描</span>
+      <span class="tag tag-noindex">无索引</span>
+    </div>
+    <div class="suggestion">
+      <strong>优化建议：</strong>
+      <pre>ALTER TABLE dfr_job.batch_job_execute_record ADD INDEX idx_job_id_create_time (JOB_ID, CREATE_TIME);</pre>
+      该复合索引可同时覆盖 WHERE JOB_ID IN(...) 过滤和 ORDER BY CREATE_TIME DESC 排序，
+      预计扫描行数从 67,710 降至个位数，耗时从 248ms 降至 &lt;5ms。
+    </div>
+  </div>
+
+  <div class="issue-card high">
+    <div class="title">P1-2: dfrhn_product_prod.S_MALL_PRODUCT 全表扫描 60 万行（100ms）</div>
+    <div class="desc">
+      样本SQL: <code>SELECT MALL_ID,COUNT(*) AS CNT FROM S_MALL_PRODUCT GROUP BY MALL_ID ORDER BY MALL_ID LIMIT 30</code><br>
+      表行数: 546,069 行。虽有索引 INX_MALL_ID_PRODUCT_ID_STATUS(MALL_ID, PRODUCT_ID, MALL_PRODUCT_STATUS)，
+      但 GROUP BY MALL_ID + COUNT(*) 需要扫描所有 MALL_ID 分组，
+      因 LIMIT 30 在没有 WHERE 过滤的情况下仍需全索引扫描。
+      <span class="tag tag-fullscan">全表扫描</span>
+    </div>
+    <div class="suggestion">
+      <strong>优化建议：</strong>
+      ① 该SQL本质是统计各商场商品数，如果商场数量有限（MALL_ID 基数低），考虑在应用层缓存结果；
+      ② 若商场数量多，考虑使用 <code>SELECT MALL_ID, COUNT(*) ... GROUP BY MALL_ID</code> 配合覆盖索引优化；
+      ③ dfr_product 库中相同SQL仅扫描 64,882 行（57ms），说明 dfrhn_product_prod 数据量更大（60万 vs 10万），需关注数据增长趋势。
+    </div>
+  </div>
+
+  <div class="issue-card high">
+    <div class="title">P1-3: dfr_pos_3.cash_remittance_record_item 全表扫描（73ms）</div>
+    <div class="desc">
+      样本SQL: <code>SELECT * FROM dfr_pos_3.cash_remittance_record_item LIMIT 0,1000</code><br>
+      表行数: 868 行。虽然表很小，但 <code>SELECT *</code> + <code>LIMIT 0,1000</code> 无 WHERE 条件，
+      触发了全表扫描且 <code>SUM_NO_INDEX_USED=1</code>。
+      <span class="tag tag-fullscan">全表扫描</span>
+      <span class="tag tag-noindex">无索引</span>
+    </div>
+    <div class="suggestion">
+      <strong>优化建议：</strong>
+      ① 这看起来是管理工具或数据探索类查询，非业务高频SQL；
+      ② 建议在应用层加 WHERE 条件过滤，避免 SELECT *；
+      ③ 当前表仅 868 行影响不大，但表增长后会成为问题。
+    </div>
+  </div>
+
+  <div class="issue-card medium">
+    <div class="title">P2-1: information_schema.COLUMNS 查询反复全表扫描（多库，总计 ~400ms）</div>
+    <div class="desc">
+      样本SQL: <code>SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? ORDER BY TABLE_SCHEMA, TABLE_NAME</code><br>
+      在 dfr_marketing (3次/130ms)、dfr_member (2次/123ms)、dfr_pos_3 (2次/112ms)、dfr_pos_4 (2次/23ms) 等多个库中重复执行。
+      每次扫描 8,000~12,000 行，且创建临时表。
+      <span class="tag tag-fullscan">全表扫描</span>
+      <span class="tag tag-tmp">临时表</span>
+    </div>
+    <div class="suggestion">
+      <strong>优化建议：</strong>
+      ① 这类 information_schema 元数据查询通常来自数据库管理工具（如 Navicat、DBeaver）；
+      ② 建议在工具侧缓存元数据，减少重复查询；
+      ③ MySQL 8.0 的 information_schema 查询已优化为走数据字典，但仍有一定开销。
+    </div>
+  </div>
+
+  <div class="issue-card medium">
+    <div class="title">P2-2: dfr_security 全表扫描问题集中（166ms / 155次）</div>
+    <div class="desc">
+      dfr_security 库虽然数据量小，但 SQL 执行频繁（155次），且 61 次未使用索引、136 次全表扫描。
+      典型问题：<code>SELECT * FROM se_resource_component</code>（无 WHERE）、<code>SELECT * FROM se_resource</code>（无 WHERE）、
+      <code>SHOW STATUS</code>（18次/19ms）、<code>SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? UNION ...</code>（4次/19ms）。
+      <span class="tag tag-fullscan">全表扫描</span>
+      <span class="tag tag-noindex">无索引</span>
+    </div>
+    <div class="suggestion">
+      <strong>优化建议：</strong>
+      ① <code>se_resource_component</code> 和 <code>se_resource</code> 表仅 993/880 行，全表扫描影响可控但应避免 SELECT *；
+      ② SHOW STATUS / SHOW TABLE STATUS 等管理命令来自外部工具，建议减少连接频率；
+      ③ UNION 查询 information_schema.TABLES 每次触发 4 次全表扫描（8 次 full_scan / 4 次执行），应合并为单查询。
+    </div>
+  </div>
+
+  <div class="issue-card medium">
+    <div class="title">P2-3: dfr_product.S_SKU_STOCK 索引冗余严重（19 个索引）</div>
+    <div class="desc">
+      S_SKU_STOCK 表仅有 67,475 行数据，但存在 <strong>19 个索引</strong>。
+      多个索引的前缀列相同 (MALL_ID)，且存在大量功能重叠的复合索引：
+      idx_mall_sku_store / idx_mall_sku / idx_mall_brand / idx_mall_store / IDX_MALL_STORE_ID / IDX_MALL_PS_CODE / idx_stock_mall_store / idx_stock_store_sku 等。
+      索引过多会严重拖慢写入性能（每次 INSERT/UPDATE/DELETE 需维护 19 棵 B+ 树）。
+    </div>
+    <div class="suggestion">
+      <strong>优化建议：</strong>
+      ① 审查并合并冗余索引，建议保留：PRIMARY(ID)、idx_mall_sku_store(MALL_ID, PRODUCT_SKU_ID, STORE_ID)、idx_stock_store_sku(STORE_ID, PRODUCT_SKU_ID)；
+      ② 删除 idx_mall_sku (被 idx_mall_sku_store 覆盖)、idx_mall_store (被 IDX_MALL_STORE_ID 覆盖) 等；
+      ③ 预计可从 19 个索引精简到 5-6 个，大幅提升写入吞吐量。
+    </div>
+  </div>
+</div>
+
+<!-- 按Schema汇总 -->
+<div class="section">
+  <h2>按数据库汇总（按总耗时排序）</h2>
+  <div class="bar-chart">
+    <div class="bar-row">
+      <div class="bar-label">mysql (审计)</div>
+      <div class="bar-track"><div class="bar-fill red" style="width:98.4%">112,660ms / 22,197次</div></div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-label">dfr_job</div>
+      <div class="bar-track"><div class="bar-fill orange" style="width:0.24%">275ms / 41次</div></div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-label">dfr_pos_3</div>
+      <div class="bar-track"><div class="bar-fill orange" style="width:0.23%">263ms / 35次</div></div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-label">dfr_product</div>
+      <div class="bar-track"><div class="bar-fill orange" style="width:0.21%">239ms / 61次</div></div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-label">dfr_marketing</div>
+      <div class="bar-track"><div class="bar-fill orange" style="width:0.20%">223ms / 34次</div></div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-label">dfr_member</div>
+      <div class="bar-track"><div class="bar-fill yellow" style="width:0.15%">167ms / 11次</div></div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-label">dfr_security</div>
+      <div class="bar-track"><div class="bar-fill yellow" style="width:0.15%">166ms / 155次</div></div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-label">dfrhn_product_prod</div>
+      <div class="bar-track"><div class="bar-fill yellow" style="width:0.09%">105ms / 8次</div></div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-label">其余 15 个库</div>
+      <div class="bar-track"><div class="bar-fill blue" style="width:0.25%">287ms / 202次</div></div>
+    </div>
+  </div>
+  <p style="font-size:12px; color:var(--text-muted); margin-top:8px;">
+    注：mysql 库的 112.7 秒几乎全部来自 TDSQL-C 审计插件的 SHOW VARIABLES LIKE '%audit%' 语句，非业务SQL。
+  </p>
+</div>
+
+<!-- Top 30 慢SQL明细 -->
+<div class="section">
+  <h2>Top 30 慢SQL明细（按平均耗时排序）</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>数据库</th>
+        <th>SQL模板</th>
+        <th class="metric">执行次数</th>
+        <th class="metric">平均(ms)</th>
+        <th class="metric">最大(ms)</th>
+        <th class="metric">总耗时(ms)</th>
+        <th class="metric">平均扫描行</th>
+        <th class="metric">全表扫描</th>
+        <th class="metric">临时表</th>
+        <th>标签</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>1</td><td>dfr_job</td>
+        <td class="sql-text">SELECT * FROM batch_job_execute_record WHERE JOB_ID IN (...) ORDER BY CREATE_TIME DESC LIMIT ?</td>
+        <td class="metric">1</td><td class="metric metric-high">248.75</td><td class="metric metric-high">248.75</td><td class="metric">248.75</td><td class="metric metric-high">67,710</td><td class="metric">1</td><td class="metric">0</td>
+        <td><span class="tag tag-fullscan">全表扫描</span><span class="tag tag-noindex">无索引</span></td>
+      </tr>
+      <tr>
+        <td>2</td><td>dfrhn_product_prod</td>
+        <td class="sql-text">SELECT MALL_ID, COUNT(*) AS CNT FROM S_MALL_PRODUCT GROUP BY MALL_ID ORDER BY MALL_ID LIMIT ?</td>
+        <td class="metric">1</td><td class="metric metric-high">100.16</td><td class="metric metric-high">100.16</td><td class="metric">100.16</td><td class="metric metric-high">600,000</td><td class="metric">1</td><td class="metric">0</td>
+        <td><span class="tag tag-fullscan">全表扫描</span></td>
+      </tr>
+      <tr>
+        <td>3</td><td>dfr_pos_3</td>
+        <td class="sql-text">SELECT * FROM dfr_pos_3.cash_remittance_record_item LIMIT ?, ...</td>
+        <td class="metric">1</td><td class="metric metric-mid">73.09</td><td class="metric metric-mid">73.09</td><td class="metric">73.09</td><td class="metric">779</td><td class="metric">1</td><td class="metric">0</td>
+        <td><span class="tag tag-fullscan">全表扫描</span><span class="tag tag-noindex">无索引</span></td>
+      </tr>
+      <tr>
+        <td>4</td><td>dfr_member</td>
+        <td class="sql-text">SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? ORDER BY ...</td>
+        <td class="metric">2</td><td class="metric metric-mid">61.52</td><td class="metric metric-mid">108.68</td><td class="metric">123.03</td><td class="metric">12,268</td><td class="metric">2</td><td class="metric">2</td>
+        <td><span class="tag tag-fullscan">全表扫描</span><span class="tag tag-tmp">临时表</span></td>
+      </tr>
+      <tr>
+        <td>5</td><td>dfr_product</td>
+        <td class="sql-text">SELECT MALL_ID, COUNT(*) AS CNT FROM S_MALL_PRODUCT GROUP BY MALL_ID ORDER BY MALL_ID LIMIT ?</td>
+        <td class="metric">1</td><td class="metric metric-mid">57.24</td><td class="metric metric-mid">57.24</td><td class="metric">57.24</td><td class="metric metric-high">64,882</td><td class="metric">1</td><td class="metric">0</td>
+        <td><span class="tag tag-fullscan">全表扫描</span></td>
+      </tr>
+      <tr>
+        <td>6</td><td>dfr_pos_3</td>
+        <td class="sql-text">SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? ORDER BY ...</td>
+        <td class="metric">2</td><td class="metric">56.21</td><td class="metric metric-mid">100.33</td><td class="metric">112.42</td><td class="metric">9,926</td><td class="metric">2</td><td class="metric">2</td>
+        <td><span class="tag tag-fullscan">全表扫描</span><span class="tag tag-tmp">临时表</span></td>
+      </tr>
+      <tr>
+        <td>7</td><td>dfr_product</td>
+        <td class="sql-text">SELECT COUNT(*) AS TOTAL, SUM(CASE WHEN STOCK_NUM > ? THEN ? ELSE ? END) AS POSITIVE_CNT, COUNT(DISTINCTROW STORE_ID) AS STORES FROM S_SKU_STOCK WHERE MALL_ID = ?</td>
+        <td class="metric">1</td><td class="metric">54.84</td><td class="metric">54.84</td><td class="metric">54.84</td><td class="metric">582</td><td class="metric">0</td><td class="metric">1</td>
+        <td><span class="tag tag-tmp">临时表</span></td>
+      </tr>
+      <tr>
+        <td>8</td><td>dfr_marketing</td>
+        <td class="sql-text">SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? ORDER BY ...</td>
+        <td class="metric">3</td><td class="metric">43.50</td><td class="metric metric-mid">101.72</td><td class="metric">130.50</td><td class="metric">11,905</td><td class="metric">3</td><td class="metric">3</td>
+        <td><span class="tag tag-fullscan">全表扫描</span><span class="tag tag-tmp">临时表</span></td>
+      </tr>
+      <tr>
+        <td>9</td><td>dfr_product</td>
+        <td class="sql-text">SELECT COUNT(DISTINCTROW sku.ID) AS SKUS_NORMAL FROM S_MALL_PRODUCT mp JOIN S_PRODUCT_SKU sku ON sku.PRODUCT_ID = mp.PRODUCT_ID WHERE mp.MALL_ID = ? AND mp.MALL_PRODUCT_STATUS = ?</td>
+        <td class="metric">1</td><td class="metric">30.81</td><td class="metric">30.81</td><td class="metric">30.81</td><td class="metric">70</td><td class="metric">0</td><td class="metric">1</td>
+        <td><span class="tag tag-tmp">临时表</span></td>
+      </tr>
+      <tr>
+        <td>10</td><td>dfr_product</td>
+        <td class="sql-text">SELECT ID, PRODUCT_ID, CODE, BARCODE, NAME FROM S_PRODUCT_SKU WHERE PRODUCT_ID IN (...)</td>
+        <td class="metric">1</td><td class="metric">19.09</td><td class="metric">19.09</td><td class="metric">19.09</td><td class="metric">7</td><td class="metric">0</td><td class="metric">0</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>11</td><td>dfr_member</td>
+        <td class="sql-text">SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? UNION SELECT COUNT(*) FROM information_schema ...</td>
+        <td class="metric">2</td><td class="metric">13.95</td><td class="metric">14.82</td><td class="metric">27.90</td><td class="metric">9,833</td><td class="metric">8</td><td class="metric">2</td>
+        <td><span class="tag tag-fullscan">全表扫描</span><span class="tag tag-noindex">无索引</span></td>
+      </tr>
+      <tr>
+        <td>12</td><td>dfr_marketing</td>
+        <td class="sql-text">SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? UNION SELECT COUNT(*) FROM information_schema ...</td>
+        <td class="metric">3</td><td class="metric">13.46</td><td class="metric">14.44</td><td class="metric">40.38</td><td class="metric">9,531</td><td class="metric">12</td><td class="metric">3</td>
+        <td><span class="tag tag-fullscan">全表扫描</span><span class="tag tag-noindex">无索引</span></td>
+      </tr>
+      <tr>
+        <td>13</td><td>dfrhn_base_prod</td>
+        <td class="sql-text">SELECT MALL_ID, COUNT(*) AS CNT FROM BASE_STORE GROUP BY MALL_ID ORDER BY MALL_ID LIMIT ?</td>
+        <td class="metric">1</td><td class="metric">11.73</td><td class="metric">11.73</td><td class="metric">11.73</td><td class="metric">20,000</td><td class="metric">1</td><td class="metric">0</td>
+        <td><span class="tag tag-fullscan">全表扫描</span></td>
+      </tr>
+      <tr>
+        <td>14</td><td>dfr_pos_4</td>
+        <td class="sql-text">SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? UNION ...</td>
+        <td class="metric">2</td><td class="metric">11.51</td><td class="metric">11.61</td><td class="metric">23.01</td><td class="metric">7,369</td><td class="metric">8</td><td class="metric">2</td>
+        <td><span class="tag tag-fullscan">全表扫描</span><span class="tag tag-noindex">无索引</span></td>
+      </tr>
+      <tr>
+        <td>15</td><td>dfr_pos_4</td>
+        <td class="sql-text">SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? ...</td>
+        <td class="metric">2</td><td class="metric">11.46</td><td class="metric">11.85</td><td class="metric">22.93</td><td class="metric">9,285</td><td class="metric">2</td><td class="metric">2</td>
+        <td><span class="tag tag-fullscan">全表扫描</span><span class="tag tag-tmp">临时表</span></td>
+      </tr>
+      <tr>
+        <td>16</td><td>dfr_pos_0</td>
+        <td class="sql-text">SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? ...</td>
+        <td class="metric">1</td><td class="metric">11.41</td><td class="metric">11.41</td><td class="metric">11.41</td><td class="metric">9,542</td><td class="metric">1</td><td class="metric">1</td>
+        <td><span class="tag tag-fullscan">全表扫描</span></td>
+      </tr>
+      <tr>
+        <td>17</td><td>dfr_pos_3</td>
+        <td class="sql-text">SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? UNION ...</td>
+        <td class="metric">2</td><td class="metric">11.33</td><td class="metric">11.44</td><td class="metric">22.66</td><td class="metric">7,857</td><td class="metric">8</td><td class="metric">2</td>
+        <td><span class="tag tag-fullscan">全表扫描</span><span class="tag tag-noindex">无索引</span></td>
+      </tr>
+      <tr>
+        <td>18</td><td>dfr_pos_0</td>
+        <td class="sql-text">SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? UNION ...</td>
+        <td class="metric">1</td><td class="metric">10.75</td><td class="metric">10.75</td><td class="metric">10.75</td><td class="metric">7,564</td><td class="metric">4</td><td class="metric">1</td>
+        <td><span class="tag tag-fullscan">全表扫描</span><span class="tag tag-noindex">无索引</span></td>
+      </tr>
+      <tr>
+        <td>19</td><td>dfr_pos_2</td>
+        <td class="sql-text">SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? ...</td>
+        <td class="metric">1</td><td class="metric">10.61</td><td class="metric">10.61</td><td class="metric">10.61</td><td class="metric">8,446</td><td class="metric">1</td><td class="metric">1</td>
+        <td><span class="tag tag-fullscan">全表扫描</span></td>
+      </tr>
+      <tr>
+        <td>20</td><td>dfr_product</td>
+        <td class="sql-text">SELECT COUNT(*) AS ROWS_TOTAL, SUM(CASE WHEN STOCK_NUM > ? ...) FROM S_SKU_STOCK ...</td>
+        <td class="metric">1</td><td class="metric">10.34</td><td class="metric">10.34</td><td class="metric">10.34</td><td class="metric">39</td><td class="metric">0</td><td class="metric">1</td>
+        <td><span class="tag tag-tmp">临时表</span></td>
+      </tr>
+      <tr>
+        <td>21</td><td>mysql</td>
+        <td class="sql-text">SHOW TABLE STATUS</td>
+        <td class="metric">4</td><td class="metric">10.29</td><td class="metric metric-mid">33.47</td><td class="metric">41.14</td><td class="metric">274</td><td class="metric">4</td><td class="metric">0</td>
+        <td><span class="tag tag-fullscan">全表扫描</span></td>
+      </tr>
+      <tr>
+        <td>22</td><td>dfr_pos_2</td>
+        <td class="sql-text">SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? UNION ...</td>
+        <td class="metric">1</td><td class="metric">10.17</td><td class="metric">10.17</td><td class="metric">10.17</td><td class="metric">6,722</td><td class="metric">4</td><td class="metric">1</td>
+        <td><span class="tag tag-fullscan">全表扫描</span><span class="tag tag-noindex">无索引</span></td>
+      </tr>
+      <tr>
+        <td>23</td><td>dfr_pos_1</td>
+        <td class="sql-text">SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? ...</td>
+        <td class="metric">1</td><td class="metric">10.13</td><td class="metric">10.13</td><td class="metric">10.13</td><td class="metric">8,446</td><td class="metric">1</td><td class="metric">1</td>
+        <td><span class="tag tag-fullscan">全表扫描</span></td>
+      </tr>
+      <tr>
+        <td>24</td><td>dfr_pos_1</td>
+        <td class="sql-text">SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? UNION ...</td>
+        <td class="metric">1</td><td class="metric">9.61</td><td class="metric">9.61</td><td class="metric">9.61</td><td class="metric">6,722</td><td class="metric">4</td><td class="metric">1</td>
+        <td><span class="tag tag-fullscan">全表扫描</span><span class="tag tag-noindex">无索引</span></td>
+      </tr>
+      <tr>
+        <td>25</td><td>dfr_product</td>
+        <td class="sql-text">SELECT COUNT(DISTINCTROW sku.PRODUCT_ID) AS PRODUCTS, COUNT(*) AS ROWS_STOCK FROM S_SKU_STOCK st JOIN ...</td>
+        <td class="metric">1</td><td class="metric">8.71</td><td class="metric">8.71</td><td class="metric">8.71</td><td class="metric">30</td><td class="metric">0</td><td class="metric">1</td>
+        <td><span class="tag tag-tmp">临时表</span></td>
+      </tr>
+      <tr>
+        <td>26</td><td>dfr_product</td>
+        <td class="sql-text">SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? ...</td>
+        <td class="metric">1</td><td class="metric">8.60</td><td class="metric">8.60</td><td class="metric">8.60</td><td class="metric">6,835</td><td class="metric">1</td><td class="metric">1</td>
+        <td><span class="tag tag-fullscan">全表扫描</span></td>
+      </tr>
+      <tr>
+        <td>27</td><td>dfr_product</td>
+        <td class="sql-text">SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? UNION ...</td>
+        <td class="metric">1</td><td class="metric">8.37</td><td class="metric">8.37</td><td class="metric">8.37</td><td class="metric">5,452</td><td class="metric">4</td><td class="metric">1</td>
+        <td><span class="tag tag-fullscan">全表扫描</span><span class="tag tag-noindex">无索引</span></td>
+      </tr>
+      <tr>
+        <td>28</td><td>dfr_product</td>
+        <td class="sql-text">SELECT ID, CODE, NAME, ART_NO, BARCODE, STATUS FROM S_PRODUCT WHERE ART_NO = ? OR CODE = ? LIMIT ?</td>
+        <td class="metric">1</td><td class="metric">7.42</td><td class="metric">7.42</td><td class="metric">7.42</td><td class="metric">0</td><td class="metric">0</td><td class="metric">0</td>
+        <td>-</td>
+      </tr>
+      <tr>
+        <td>29</td><td>dfr_security</td>
+        <td class="sql-text">SELECT * FROM se_resource_component</td>
+        <td class="metric">1</td><td class="metric">7.04</td><td class="metric">7.04</td><td class="metric">7.04</td><td class="metric">880</td><td class="metric">1</td><td class="metric">0</td>
+        <td><span class="tag tag-fullscan">全表扫描</span><span class="tag tag-noindex">无索引</span></td>
+      </tr>
+      <tr>
+        <td>30</td><td>information_schema</td>
+        <td class="sql-text">SHOW SCHEMAS</td>
+        <td class="metric">1</td><td class="metric">7.03</td><td class="metric">7.03</td><td class="metric">7.03</td><td class="metric">278</td><td class="metric">1</td><td class="metric">0</td>
+        <td><span class="tag tag-fullscan">全表扫描</span></td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<!-- 优化建议汇总 -->
+<div class="section">
+  <h2>优化建议汇总</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>优先级</th>
+        <th>问题</th>
+        <th>建议操作</th>
+        <th>预期收益</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><span class="badge badge-critical">P0</span></td>
+        <td>审计插件高频查询 SHOW VARIABLES</td>
+        <td>联系腾讯云技术支持；评估 audit_cdb_audit_mode 改 async；考虑缩小审计范围</td>
+        <td>消除 98.4% 的慢SQL耗时</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-high">P1</span></td>
+        <td>batch_job_execute_record 缺 JOB_ID 索引</td>
+        <td><code>ALTER TABLE dfr_job.batch_job_execute_record ADD INDEX idx_job_id_create_time (JOB_ID, CREATE_TIME);</code></td>
+        <td>扫描行数 67K→个位数，耗时 249ms→&lt;5ms</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-high">P1</span></td>
+        <td>S_MALL_PRODUCT GROUP BY 全表扫描</td>
+        <td>应用层缓存统计结果；定期预计算</td>
+        <td>消除 60 万行扫描</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-high">P1</span></td>
+        <td>SELECT * 无 WHERE 全表扫描</td>
+        <td>业务SQL加 WHERE 条件；避免 SELECT *</td>
+        <td>消除不必要的全表扫描</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-medium">P2</span></td>
+        <td>information_schema 元数据查询重复执行</td>
+        <td>管理工具侧缓存元数据；减少连接频率</td>
+        <td>减少 ~400ms 累计耗时</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-medium">P2</span></td>
+        <td>dfr_security 全表扫描密集</td>
+        <td>SELECT * 改为按需列；UNION 查询合并</td>
+        <td>减少 136 次全表扫描</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-medium">P2</span></td>
+        <td>S_SKU_STOCK 索引冗余（19个）</td>
+        <td>审查合并冗余索引，精简到 5-6 个</td>
+        <td>大幅提升写入吞吐量</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-low">P3</span></td>
+        <td>log_queries_not_using_indexes 未开启</td>
+        <td><code>SET GLOBAL log_queries_not_using_indexes = ON;</code></td>
+        <td>捕获更多未走索引的SQL</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<!-- 关键表索引详情 -->
+<div class="section">
+  <h2>关键表索引现状</h2>
+  <details>
+    <summary>dfr_job.batch_job_execute_record（165,205 行）— 仅主键索引，JOB_ID 缺索引</summary>
+    <table>
+      <tr><th>索引名</th><th>列</th><th>类型</th><th>说明</th></tr>
+      <tr><td>PRIMARY</td><td>ID</td><td>BTREE</td><td>主键</td></tr>
+      <tr><td colspan="4" style="color:var(--red);"><strong>JOB_ID、CREATE_TIME 均无索引 — WHERE JOB_ID IN(...) 和 ORDER BY CREATE_TIME 均走全表扫描</strong></td></tr>
+    </table>
+  </details>
+  <details>
+    <summary>dfrhn_product_prod.S_MALL_PRODUCT（546,069 行）— 有索引但 GROUP BY 仍需全扫</summary>
+    <table>
+      <tr><th>索引名</th><th>列</th><th>类型</th><th>说明</th></tr>
+      <tr><td>PRIMARY</td><td>ID</td><td>BTREE</td><td>主键</td></tr>
+      <tr><td>INX_PRODUCT_ID</td><td>PRODUCT_ID</td><td>BTREE</td><td>单列索引</td></tr>
+      <tr><td>INX_MALL_ID_PRODUCT_ID_STATUS</td><td>MALL_ID, PRODUCT_ID, MALL_PRODUCT_STATUS</td><td>BTREE</td><td>三列复合索引</td></tr>
+    </table>
+  </details>
+  <details>
+    <summary>dfr_product.S_SKU_STOCK（67,475 行）— 19 个索引，严重冗余</summary>
+    <table>
+      <tr><th>索引名</th><th>列</th><th>类型</th><th>冗余标记</th></tr>
+      <tr><td>PRIMARY</td><td>ID</td><td>BTREE</td><td>-</td></tr>
+      <tr><td>idx_mall_sku_store</td><td>MALL_ID, PRODUCT_SKU_ID, STORE_ID</td><td>BTREE (UNIQUE)</td><td>保留（最全覆盖）</td></tr>
+      <tr><td>s_sku_stock_PRODUCT_SKU_ID_IDX</td><td>PRODUCT_SKU_ID</td><td>BTREE</td><td style="color:var(--orange);">可删（被 idx_mall_sku_store 第2列覆盖）</td></tr>
+      <tr><td>s_sku_stock_PRODUCT_SKU_CODE_IDX</td><td>PRODUCT_SKU_CODE</td><td>BTREE</td><td>评估</td></tr>
+      <tr><td>idx_mall_store</td><td>MALL_ID, STORE_CODE</td><td>BTREE</td><td style="color:var(--orange);">可删（与 IDX_MALL_STORE_ID 功能重叠）</td></tr>
+      <tr><td>idx_mall_brand</td><td>MALL_ID, BRAND_CODE</td><td>BTREE</td><td>评估</td></tr>
+      <tr><td>IDX_MALL_STORE_ID</td><td>MALL_ID, STORE_ID</td><td>BTREE</td><td style="color:var(--orange);">可删（被 idx_mall_sku_store 覆盖）</td></tr>
+      <tr><td>IDX_MALL_PS_CODE</td><td>MALL_ID, PRODUCT_SKU_CODE</td><td>BTREE</td><td>评估</td></tr>
+      <tr><td>idx_stock_mall_store</td><td>MALL_ID, STORE_ID</td><td>BTREE</td><td style="color:var(--red);">重复（与 IDX_MALL_STORE_ID 完全相同）</td></tr>
+      <tr><td>idx_mall_sku</td><td>MALL_ID, PRODUCT_SKU_ID</td><td>BTREE</td><td style="color:var(--red);">重复（被 idx_mall_sku_store 前2列覆盖）</td></tr>
+      <tr><td>idx_stock_store_sku</td><td>STORE_ID, PRODUCT_SKU_ID</td><td>BTREE</td><td>保留（不同前缀）</td></tr>
+    </table>
+  </details>
+  <details>
+    <summary>dfr_security.se_resource_component（993 行）— 仅主键索引</summary>
+    <table>
+      <tr><th>索引名</th><th>列</th><th>类型</th></tr>
+      <tr><td>PRIMARY</td><td>ID</td><td>BTREE</td></tr>
+    </table>
+    <p style="font-size:12px; color:var(--text-muted); margin-top:8px;">表小，影响可控，但 SELECT * FROM se_resource_component 仍应加 WHERE 条件。</p>
+  </details>
+</div>
+
+<div class="footer">
+  报告生成时间: 2026-11-10 13:45 | 数据来源: performance_schema.events_statements_summary_by_digest (自 FIRST_SEEN 起累计)
+</div>
+
+</div>
+</body>
+</html>

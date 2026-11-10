@@ -1,0 +1,812 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Doris 慢 SQL 分析报告 - 生产环境</title>
+<style>
+  :root {
+    --bg: #f8fafc;
+    --fg: #0f172a;
+    --card: #ffffff;
+    --card-fg: #0f172a;
+    --muted: #f1f5f9;
+    --muted-fg: #64748b;
+    --border: #e2e8f0;
+    --primary: #2563eb;
+    --primary-fg: #ffffff;
+    --success: #16a34a;
+    --success-bg: #dcfce7;
+    --warning: #d97706;
+    --warning-bg: #fef3c7;
+    --error: #dc2626;
+    --error-bg: #fee2e2;
+    --info: #2563eb;
+    --info-bg: #dbeafe;
+    --code-bg: #f1f5f9;
+    --code-fg: #334155;
+    --radius: 8px;
+    --radius-sm: 4px;
+    --radius-lg: 12px;
+    --font-sans: 'Inter', -apple-system, 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', 'Fira Code', 'SF Mono', Consolas, monospace;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    font-family: var(--font-sans);
+    background: var(--bg);
+    color: var(--fg);
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-size: 14px;
+  }
+
+  .container { max-width: 1100px; margin: 0 auto; padding: 24px 20px 60px; }
+
+  /* 报头 */
+  .report-header {
+    background: var(--card);
+    border-radius: var(--radius-lg);
+    box-shadow: 0 1px 2px rgba(15,23,42,.05), 0 1px 1px rgba(15,23,42,.03);
+    padding: 28px 32px;
+    margin-bottom: 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .report-header h1 {
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+  .report-header .subtitle {
+    color: var(--muted-fg);
+    font-size: 13px;
+    margin-top: 4px;
+  }
+  .report-header .header-right {
+    text-align: right;
+    font-size: 12px;
+    color: var(--muted-fg);
+    line-height: 1.8;
+  }
+  .header-right .label { color: var(--muted-fg); }
+  .header-right .value { color: var(--fg); font-weight: 500; }
+
+  /* 概览卡片 */
+  .overview-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 16px;
+    margin-bottom: 20px;
+  }
+  @media (max-width: 800px) { .overview-grid { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 500px) { .overview-grid { grid-template-columns: 1fr; } }
+
+  .overview-card {
+    background: var(--card);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border);
+    padding: 20px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .overview-card .label {
+    font-size: 12px;
+    color: var(--muted-fg);
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .overview-card .value {
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.2;
+  }
+  .overview-card .desc { font-size: 12px; color: var(--muted-fg); }
+  .overview-card .value.danger { color: var(--error); }
+  .overview-card .value.warning { color: var(--warning); }
+  .overview-card .value.info { color: var(--info); }
+  .overview-card .value.success { color: var(--success); }
+
+  /* 徽标 */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 9999px;
+    padding: 2px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+    line-height: 1.5;
+  }
+  .badge-danger { background: var(--error-bg); color: var(--error); }
+  .badge-warning { background: var(--warning-bg); color: var(--warning); }
+  .badge-success { background: var(--success-bg); color: var(--success); }
+  .badge-info { background: var(--info-bg); color: var(--info); }
+  .badge-muted { background: var(--muted); color: var(--muted-fg); }
+
+  /* 区块标题 */
+  .section-title {
+    font-size: 16px;
+    font-weight: 700;
+    margin: 28px 0 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .section-title .icon {
+    width: 20px; height: 20px;
+    border-radius: 4px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 11px;
+    flex-shrink: 0;
+  }
+
+  .section-divider {
+    border: none;
+    border-top: 1px solid var(--border);
+    margin: 24px 0;
+  }
+
+  /* 表格 */
+  .card {
+    background: var(--card);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border);
+    overflow: hidden;
+    margin-bottom: 16px;
+  }
+  .card-header {
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .card-header h3 {
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  table { width: 100%; border-collapse: collapse; }
+  thead th {
+    background: var(--muted);
+    color: var(--muted-fg);
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    text-align: left;
+    padding: 10px 16px;
+    white-space: nowrap;
+    border-bottom: 1px solid var(--border);
+  }
+  tbody td {
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--border);
+    font-size: 13px;
+    vertical-align: top;
+  }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: var(--muted); }
+  .td-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .td-mono { font-family: var(--font-mono); font-size: 12px; }
+  .td-center { text-align: center; }
+
+  /* 慢 SQL 详情块 */
+  .sql-detail {
+    background: var(--card);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border);
+    margin-bottom: 16px;
+    overflow: hidden;
+  }
+  .sql-detail-header {
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .sql-detail-header .title {
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .sql-detail-header .meta {
+    font-size: 12px;
+    color: var(--muted-fg);
+    margin-left: auto;
+  }
+  .sql-detail-body { padding: 20px; }
+
+  .metric-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  @media (max-width: 700px) { .metric-grid { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 400px) { .metric-grid { grid-template-columns: 1fr; } }
+
+  .metric-item {
+    background: var(--muted);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+  }
+  .metric-item .label { font-size: 11px; color: var(--muted-fg); font-weight: 500; }
+  .metric-item .value {
+    font-size: 18px;
+    font-weight: 700;
+    margin-top: 2px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sql-code {
+    background: var(--code-bg);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--code-fg);
+    line-height: 1.7;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    word-break: break-all;
+    border: 1px solid var(--border);
+  }
+
+  .analysis-box {
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    border-radius: var(--radius);
+    padding: 14px 16px;
+    margin-top: 14px;
+    font-size: 13px;
+    line-height: 1.7;
+    color: #78350f;
+  }
+  .analysis-box.danger { background: var(--error-bg); border-color: #fca5a5; color: #991b1b; }
+  .analysis-box.info { background: var(--info-bg); border-color: #93c5fd; color: #1e3a5f; }
+  .analysis-box.success { background: var(--success-bg); border-color: #86efac; color: #14532d; }
+  .analysis-box strong { font-weight: 700; }
+
+  /* 按天分布柱状图 */
+  .bar-chart { display: flex; flex-direction: column; gap: 10px; padding: 20px; }
+  .bar-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 12px;
+  }
+  .bar-row .day {
+    width: 70px;
+    text-align: right;
+    color: var(--muted-fg);
+    font-weight: 500;
+    flex-shrink: 0;
+  }
+  .bar-track {
+    flex: 1;
+    height: 24px;
+    background: var(--muted);
+    border-radius: 4px;
+    overflow: hidden;
+    position: relative;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 4px;
+    transition: width 0.3s ease;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding-right: 8px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #fff;
+    white-space: nowrap;
+  }
+  .bar-fill.bar-danger { background: var(--error); }
+  .bar-fill.bar-warning { background: var(--warning); }
+  .bar-fill.bar-info { background: var(--info); }
+  .bar-fill.bar-muted { background: var(--muted-fg); }
+
+  /* 建议表 */
+  .recommendation-card {
+    background: var(--card);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border);
+    margin-bottom: 16px;
+    overflow: hidden;
+  }
+  .rec-item {
+    display: flex;
+    gap: 14px;
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--border);
+    align-items: flex-start;
+  }
+  .rec-item:last-child { border-bottom: none; }
+  .rec-priority {
+    flex-shrink: 0;
+    width: 48px;
+    height: 24px;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 700;
+    color: #fff;
+  }
+  .rec-priority.p0 { background: var(--error); }
+  .rec-priority.p1 { background: var(--warning); }
+  .rec-priority.p2 { background: var(--info); }
+  .rec-priority.p3 { background: var(--muted-fg); }
+  .rec-content { flex: 1; }
+  .rec-content .title { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+  .rec-content .desc { font-size: 13px; color: var(--muted-fg); line-height: 1.7; }
+
+  /* 元信息 */
+  .meta-table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .meta-table td {
+    padding: 8px 16px;
+    font-size: 13px;
+    border-bottom: 1px solid var(--border);
+  }
+  .meta-table td:first-child {
+    width: 160px;
+    color: var(--muted-fg);
+    font-weight: 500;
+  }
+  .meta-table td:last-child {
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+
+  /* 摘要行 */
+  .summary-bar {
+    background: var(--card);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border);
+    padding: 16px 20px;
+    margin-bottom: 20px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+    font-size: 13px;
+  }
+  .summary-bar .item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .summary-bar .item .label { color: var(--muted-fg); }
+  .summary-bar .item .value { font-weight: 600; }
+  .summary-bar .sep { width: 1px; height: 20px; background: var(--border); }
+
+  footer {
+    text-align: center;
+    font-size: 12px;
+    color: var(--muted-fg);
+    padding: 20px 0;
+    margin-top: 24px;
+  }
+</style>
+</head>
+<body>
+<div class="container">
+
+  <!-- 报头 -->
+  <div class="report-header">
+    <div>
+      <h1>Doris 慢 SQL 分析报告</h1>
+      <div class="subtitle">腾讯云 Doris 生产环境 | 数据源：__internal_schema.audit_log</div>
+    </div>
+    <div class="header-right">
+      <div><span class="label">实例：</span><span class="value">10.196.104.10:9030</span></div>
+      <div><span class="label">数据库：</span><span class="value">dfrhn_db</span></div>
+      <div><span class="label">用户：</span><span class="value">u_dfrhn</span></div>
+      <div><span class="label">生成时间：</span><span class="value">2026-11-10 14:02</span></div>
+    </div>
+  </div>
+
+  <!-- 概览卡片 -->
+  <div class="overview-grid">
+    <div class="overview-card">
+      <div class="label">慢 SQL 模板数</div>
+      <div class="value danger">2</div>
+      <div class="desc">近 7 天，按 sql_digest 聚合</div>
+    </div>
+    <div class="overview-card">
+      <div class="label">总执行次数</div>
+      <div class="value warning">171</div>
+      <div class="desc">阈值 &ge; 1000ms 的成功查询</div>
+    </div>
+    <div class="overview-card">
+      <div class="label">最慢耗时</div>
+      <div class="value danger">6.17<span style="font-size:16px;font-weight:500;">s</span></div>
+      <div class="desc">#1 __internal_schema 列统计采集</div>
+    </div>
+    <div class="overview-card">
+      <div class="label">最大扫描行数</div>
+      <div class="value danger">57.2<span style="font-size:16px;font-weight:500;">亿</span></div>
+      <div class="desc">#2 dfrhn_db LOG_RECORD 模糊搜索</div>
+    </div>
+  </div>
+
+  <!-- 摘要行 -->
+  <div class="summary-bar">
+    <div class="item"><span class="label">审计日志：</span><span class="value">已开启</span><span class="badge badge-success">enable_audit_plugin=true</span></div>
+    <div class="sep"></div>
+    <div class="item"><span class="label">回看窗口：</span><span class="value">7 天</span></div>
+    <div class="sep"></div>
+    <div class="item"><span class="label">阈值：</span><span class="value">&ge; 1000ms</span></div>
+    <div class="sep"></div>
+    <div class="item"><span class="label">采集方式：</span><span class="value">Top 10</span></div>
+    <div class="sep"></div>
+    <div class="item"><span class="label">风险等级：</span><span class="badge badge-danger">中高</span></div>
+  </div>
+
+  <hr class="section-divider">
+
+  <!-- 慢 SQL 总览表 -->
+  <div class="section-title">
+    <span class="icon" style="background:var(--error-bg);color:var(--error);">!</span>
+    慢 SQL 模板总览（按最慢耗时降序）
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <h3>Top 2 慢 SQL 模板</h3>
+      <span class="badge badge-muted">近 7 天 · query_time &ge; 1000ms · state IN (EOF, OK)</span>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:40px;">#</th>
+          <th>DB</th>
+          <th class="td-num">最慢耗时</th>
+          <th class="td-num">执行次数</th>
+          <th class="td-num">总扫描行数</th>
+          <th>首次执行</th>
+          <th>末次执行</th>
+          <th>来源</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="td-center"><strong>1</strong></td>
+          <td><span class="td-mono">__internal_schema</span></td>
+          <td class="td-num"><span class="badge badge-danger">6174 ms</span></td>
+          <td class="td-num">32</td>
+          <td class="td-num">92,067,558</td>
+          <td class="td-mono">2026-11-03 15:13</td>
+          <td class="td-mono">2026-11-10 09:14</td>
+          <td><span class="badge badge-info">Doris 内部</span></td>
+        </tr>
+        <tr>
+          <td class="td-center"><strong>2</strong></td>
+          <td><span class="td-mono">dfrhn_db</span></td>
+          <td class="td-num"><span class="badge badge-danger">4865 ms</span></td>
+          <td class="td-num">139</td>
+          <td class="td-num">5,722,761,046</td>
+          <td class="td-mono">2026-11-03 14:33</td>
+          <td class="td-mono">2026-11-09 15:03</td>
+          <td><span class="badge badge-warning">业务查询</span></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- 按天分布 -->
+  <div class="section-title">
+    <span class="icon" style="background:var(--info-bg);color:var(--info);">~</span>
+    按天分布（最慢耗时）
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <h3>各日最慢耗时与执行次数</h3>
+    </div>
+    <div class="bar-chart">
+      <!-- 最大值 6174ms 作为 100% 基准 -->
+      <div class="bar-row">
+        <div class="day">11-03</div>
+        <div class="bar-track"><div class="bar-fill bar-info" style="width:59.6%;">3680ms · 14次</div></div>
+      </div>
+      <div class="bar-row">
+        <div class="day">11-04</div>
+        <div class="bar-track"><div class="bar-fill bar-warning" style="width:99.4%;">6148ms · 7次</div></div>
+      </div>
+      <div class="bar-row">
+        <div class="day">11-05</div>
+        <div class="bar-track"><div class="bar-fill bar-warning" style="width:99.8%;">6162ms · 4次</div></div>
+      </div>
+      <div class="bar-row">
+        <div class="day">11-06</div>
+        <div class="bar-track"><div class="bar-fill bar-danger" style="width:100%;">6174ms · 5次</div></div>
+      </div>
+      <div class="bar-row">
+        <div class="day">11-07</div>
+        <div class="bar-track"><div class="bar-fill bar-warning" style="width:99.3%;">6128ms · 3次</div></div>
+      </div>
+      <div class="bar-row">
+        <div class="day">11-08</div>
+        <div class="bar-track"><div class="bar-fill bar-warning" style="width:99.6%;">6150ms · 3次</div></div>
+      </div>
+      <div class="bar-row">
+        <div class="day">11-09</div>
+        <div class="bar-track"><div class="bar-fill bar-warning" style="width:99.7%;">6154ms · 132次</div></div>
+      </div>
+      <div class="bar-row">
+        <div class="day">11-10</div>
+        <div class="bar-track"><div class="bar-fill bar-warning" style="width:99.5%;">6145ms · 3次</div></div>
+      </div>
+    </div>
+    <div style="padding:0 20px 16px;font-size:12px;color:var(--muted-fg);">
+      注：11-09 执行次数突增至 132 次（129 次来自 dfrhn_db 业务查询），需重点关注。
+    </div>
+  </div>
+
+  <!-- 按天分布明细表 -->
+  <div class="card">
+    <div class="card-header">
+      <h3>按天 × DB 明细</h3>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>日期</th>
+          <th>DB</th>
+          <th class="td-num">执行次数</th>
+          <th class="td-num">最慢(ms)</th>
+          <th class="td-num">平均(ms)</th>
+          <th class="td-num">扫描行数</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td class="td-mono">2026-11-10</td><td><span class="td-mono">__internal_schema</span></td><td class="td-num">3</td><td class="td-num">6,145</td><td class="td-num">5,233</td><td class="td-num">13,171,431</td></tr>
+        <tr><td class="td-mono">2026-11-09</td><td><span class="td-mono">__internal_schema</span></td><td class="td-num">3</td><td class="td-num">6,154</td><td class="td-num">4,610</td><td class="td-num">13,155,199</td></tr>
+        <tr style="background:#fef2f2;"><td class="td-mono">2026-11-09</td><td><span class="td-mono">dfrhn_db</span></td><td class="td-num"><strong>129</strong></td><td class="td-num">2,648</td><td class="td-num">1,295</td><td class="td-num"><strong>5,708,932,215</strong></td></tr>
+        <tr><td class="td-mono">2026-11-08</td><td><span class="td-mono">__internal_schema</span></td><td class="td-num">3</td><td class="td-num">6,150</td><td class="td-num">4,604</td><td class="td-num">13,143,229</td></tr>
+        <tr><td class="td-mono">2026-11-07</td><td><span class="td-mono">__internal_schema</span></td><td class="td-num">3</td><td class="td-num">6,128</td><td class="td-num">4,198</td><td class="td-num">13,164,519</td></tr>
+        <tr><td class="td-mono">2026-11-06</td><td><span class="td-mono">__internal_schema</span></td><td class="td-num">3</td><td class="td-num"><strong>6,174</strong></td><td class="td-num">4,890</td><td class="td-num">13,144,455</td></tr>
+        <tr><td class="td-mono">2026-11-06</td><td><span class="td-mono">dfrhn_db</span></td><td class="td-num">2</td><td class="td-num">1,421</td><td class="td-num">1,284</td><td class="td-num">1,904,820</td></tr>
+        <tr><td class="td-mono">2026-11-05</td><td><span class="td-mono">__internal_schema</span></td><td class="td-num">3</td><td class="td-num">6,162</td><td class="td-num">5,245</td><td class="td-num">13,162,941</td></tr>
+        <tr><td class="td-mono">2026-11-05</td><td><span class="td-mono">dfrhn_db</span></td><td class="td-num">1</td><td class="td-num">2,129</td><td class="td-num">2,129</td><td class="td-num">1,703</td></tr>
+        <tr><td class="td-mono">2026-11-04</td><td><span class="td-mono">__internal_schema</span></td><td class="td-num">3</td><td class="td-num">6,148</td><td class="td-num">4,415</td><td class="td-num">13,121,208</td></tr>
+        <tr><td class="td-mono">2026-11-04</td><td><span class="td-mono">dfrhn_db</span></td><td class="td-num">4</td><td class="td-num"><strong>4,865</strong></td><td class="td-num">2,396</td><td class="td-num">7,972,335</td></tr>
+        <tr><td class="td-mono">2026-11-03</td><td><span class="td-mono">__internal_schema</span></td><td class="td-num">11</td><td class="td-num">3,680</td><td class="td-num">1,506</td><td class="td-num">4,576</td></tr>
+        <tr><td class="td-mono">2026-11-03</td><td><span class="td-mono">dfrhn_db</span></td><td class="td-num">3</td><td class="td-num">3,414</td><td class="td-num">2,137</td><td class="td-num">3,949,973</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <hr class="section-divider">
+
+  <!-- 慢 SQL #1 详情 -->
+  <div class="section-title">
+    <span class="icon" style="background:var(--info-bg);color:var(--info);">i</span>
+    慢 SQL 模板明细
+  </div>
+
+  <!-- #1 -->
+  <div class="sql-detail">
+    <div class="sql-detail-header">
+      <span class="badge badge-info">#1</span>
+      <span class="title">Doris 内部列统计信息采集</span>
+      <span class="badge badge-muted">__internal_schema</span>
+      <span class="badge badge-danger">最慢 6174ms</span>
+      <span class="meta">32 次执行 | 11-03 ~ 11-10</span>
+    </div>
+    <div class="sql-detail-body">
+      <div class="metric-grid">
+        <div class="metric-item">
+          <div class="label">最慢耗时</div>
+          <div class="value" style="color:var(--error);">6,174<span style="font-size:12px;">ms</span></div>
+        </div>
+        <div class="metric-item">
+          <div class="label">执行次数</div>
+          <div class="value">32</div>
+        </div>
+        <div class="metric-item">
+          <div class="label">总扫描行数</div>
+          <div class="value">9,207万</div>
+        </div>
+        <div class="metric-item">
+          <div class="label">日均执行</div>
+          <div class="value">~4.6次</div>
+        </div>
+      </div>
+
+      <div style="font-size:13px;font-weight:600;margin-bottom:8px;">SQL 模板（聚合后）：</div>
+      <div class="sql-code">SELECT id, catalog_id, db_id, tbl_id, idx_id, col_id, part_id
+FROM __internal_schema.column_statistics
+ORDER BY update_time LIMIT 10000 OFFSET 0</div>
+
+      <div style="font-size:13px;font-weight:600;margin:14px 0 8px;">实际执行（统计采集语句示例，11-06 09:09，6174ms）：</div>
+      <div class="sql-code">SELECT CONCAT('1787650846161', '-', '-1', '-', 'DATA') AS `id`, 0 AS `catalog_id`,
+  1787646040583 AS `db_id`, 1787650846161 AS `tbl_id`, -1 AS `idx_id`, 'DATA' AS `col_id`,
+  NULL AS `part_id`, 11128554 AS `row_count`,
+  SUM(...) as `ndv`, IFNULL(...) as `null_count`,
+  SUBSTRING(CAST('...' AS STRING), 1, 1024) AS `min`,
+  SUBSTRING(CAST('...' AS STRING), 1, 1024) AS `max`,
+  SUM(`column_length`) * 2.6532 AS `data_size`, NOW()
+FROM (
+  SELECT t0.`colValue` AS `column_key`, COUNT(1) AS `count`, SUM(`len`) AS `column_length`
+  FROM (
+    SELECT xxhash_64(SUBSTRING(CAST(`DATA` AS STRING), 1, 1024)) AS `colValue`,
+           LENGTH(`DATA`) AS `len`
+    FROM `internal`.`dfrhn_db`.`data_audit_record`
+    TABLET(1787650846183, 1787650846185, 1787650846187, 1787650846189)
+    LIMIT 4194304
+  ) AS `t0`
+  GROUP BY `t0`.`colValue`
+) AS `t1`</div>
+
+      <div class="analysis-box info">
+        <strong>归因分析：</strong>Doris FE 自动发起的列统计信息采集任务，非业务 SQL。每天凌晨/早晨固定执行 3 次（09:07~09:14），
+        11-03 有 11 次（疑似集群重启后批量补采）。对 <code>data_audit_record</code>（约 1100 万行）和
+        <code>log_record</code>（约 7100 万行）做 <code>xxhash_64</code> + <code>GROUP BY</code> 聚合，
+        每次扫描约 440 万行（<code>LIMIT 4194304</code>），计算量大但可控。<br>
+        <strong>影响评估：低风险</strong>——Doris 内部维护任务，执行时间 5~6 秒在合理范围，不影响业务响应。
+      </div>
+    </div>
+  </div>
+
+  <!-- #2 -->
+  <div class="sql-detail">
+    <div class="sql-detail-header">
+      <span class="badge badge-warning">#2</span>
+      <span class="title">业务侧 LOG_RECORD 全表模糊搜索</span>
+      <span class="badge badge-muted">dfrhn_db</span>
+      <span class="badge badge-danger">最慢 4865ms</span>
+      <span class="meta">139 次执行 | 11-03 ~ 11-09 | 扫描 57.2 亿行</span>
+    </div>
+    <div class="sql-detail-body">
+      <div class="metric-grid">
+        <div class="metric-item">
+          <div class="label">最慢耗时</div>
+          <div class="value" style="color:var(--error);">4,865<span style="font-size:12px;">ms</span></div>
+        </div>
+        <div class="metric-item">
+          <div class="label">执行次数</div>
+          <div class="value" style="color:var(--error);">139</div>
+        </div>
+        <div class="metric-item">
+          <div class="label">总扫描行数</div>
+          <div class="value" style="color:var(--error);">57.2<span style="font-size:12px;">亿</span></div>
+        </div>
+        <div class="metric-item">
+          <div class="label">11-09 突增</div>
+          <div class="value" style="color:var(--error);">129次</div>
+        </div>
+      </div>
+
+      <div style="font-size:13px;font-weight:600;margin-bottom:8px;">SQL 模板（audit_log 聚合后）：</div>
+      <div class="sql-code">select @@session.transaction_read_only</div>
+
+      <div style="font-size:13px;font-weight:600;margin:14px 0 8px;">实际慢查询（最慢一次，11-04 17:19，4865ms，client: 10.196.104.34:58709）：</div>
+      <div class="sql-code">SELECT COUNT(*) AS total FROM LOG_RECORD
+WHERE (GEN_DAY = 20261104
+  AND GEN_TIME >= '2026-11-04 00:00:00'
+  AND GEN_TIME <= '2026-11-04 17:19:27.645'
+  AND CONTENT LIKE '%N100796%')
+AND TENANT_ID = 1</div>
+
+      <div class="analysis-box danger">
+        <strong>归因分析：</strong><code>select @@session.transaction_read_only</code> 是 JDBC 连接池（如 HikariCP）的连接校验 SQL，
+        本身应 &lt;1ms。但审计日志按 <code>sql_digest</code> 聚合后，把它和实际慢查询混在了一起——
+        <strong>真正的慢查询是 LOG_RECORD 表的 <code>CONTENT LIKE '%N100796%'</code> 模糊搜索</strong>。<br><br>
+        <strong>慢的根因：</strong><code>CONTENT LIKE '%关键词%'</code> 做了<strong>全表模糊扫描</strong>，
+        无法走前缀索引。11-09 当天扫描了 <strong>57 亿行</strong>（5,708,932,215），大量消耗 BE 的 CPU 和 IO 资源。<br><br>
+        <strong>执行高峰：</strong>11-09 出现 129 次突增，说明当天有高频的业务查询打到了这张表，需排查是否有新增日志检索功能或批量调用。<br><br>
+        <strong>影响评估：中高风险</strong>——57 亿行扫描量会严重影响集群整体性能，可能导致其他查询响应时间恶化。
+      </div>
+    </div>
+  </div>
+
+  <hr class="section-divider">
+
+  <!-- 优化建议 -->
+  <div class="section-title">
+    <span class="icon" style="background:var(--success-bg);color:var(--success);">&check;</span>
+    优化建议
+  </div>
+
+  <div class="recommendation-card">
+    <div class="rec-item">
+      <div class="rec-priority p0">P0</div>
+      <div class="rec-content">
+        <div class="title">LOG_RECORD 表 CONTENT 列建倒排索引，替代 LIKE 模糊搜索</div>
+        <div class="desc">
+          <code>CONTENT LIKE '%xxx%'</code> 无法走索引导致全表扫描（单次 57 亿行）。建议：<br>
+          1. 在 <code>CONTENT</code> 列上创建 Doris <strong>倒排索引（INVERTED INDEX）</strong>（2.0+ 支持），建分词索引后用 <code>MATCH_ANY</code> / <code>MATCH_ALL</code> 替代 <code>LIKE</code><br>
+          2. 短期方案：缩小 <code>GEN_DAY</code> 分区裁剪范围（已做）+ 限制时间窗口<br>
+          3. 长期方案：如日志检索是核心需求，考虑迁移到 ES 或使用 Doris 的 <code>MATCH</code> 语法
+        </div>
+      </div>
+    </div>
+    <div class="rec-item">
+      <div class="rec-priority p1">P1</div>
+      <div class="rec-content">
+        <div class="title">排查 11-09 慢查询 129 次突增</div>
+        <div class="desc">
+          11-09 当天 dfrhn_db 慢查询从日常 1~4 次突增至 129 次，需排查：<br>
+          1. 是否有新增的日志查询业务上线<br>
+          2. 是否有批量调用或定时任务高频查询 LOG_RECORD<br>
+          3. 对应客户端 IP <code>10.196.104.34</code> 的应用是否异常<br>
+          4. 限制并发查询数，避免单表打满 BE 资源
+        </div>
+      </div>
+    </div>
+    <div class="rec-item">
+      <div class="rec-priority p2">P2</div>
+      <div class="rec-content">
+        <div class="title">Doris 内部统计采集 5~6s（正常维护开销）</div>
+        <div class="desc">
+          <code>__internal_schema</code> 的列统计采集是 Doris 自动维护任务，每天固定执行 3 次，5~6 秒在合理范围，<strong>无需干预</strong>。<br>
+          如需降低影响可调整 <code>enable_column_level_statistics</code> 的采集频率，或在统计采集时排除大表 <code>log_record</code>。
+        </div>
+      </div>
+    </div>
+    <div class="rec-item">
+      <div class="rec-priority p3">P3</div>
+      <div class="rec-content">
+        <div class="title">优化 JDBC 连接池校验 SQL</div>
+        <div class="desc">
+          <code>select @@session.transaction_read_only</code> 作为连接池校验 SQL 出现在慢查询中，说明连接获取阶段可能有延迟。<br>
+          建议将 <code>connectionTestQuery</code> 改用更轻量的 <code>SELECT 1</code>，或开启 <code>validateAfterInactivity</code> 减少校验频率。
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <hr class="section-divider">
+
+  <!-- 元信息 -->
+  <div class="section-title">
+    <span class="icon" style="background:var(--muted);color:var(--muted-fg);">i</span>
+    元信息
+  </div>
+
+  <div class="card">
+    <table class="meta-table">
+      <tr><td>实例地址</td><td>10.196.104.10:9030</td></tr>
+      <tr><td>数据库</td><td>dfrhn_db</td></tr>
+      <tr><td>查询用户</td><td>u_dfrhn</td></tr>
+      <tr><td>数据源</td><td>__internal_schema.audit_log</td></tr>
+      <tr><td>审计日志状态</td><td>enable_audit_plugin = true</td></tr>
+      <tr><td>慢 SQL 阈值</td><td>query_time &ge; 1000ms</td></tr>
+      <tr><td>回看窗口</td><td>近 7 天 (2026-11-03 ~ 2026-11-10)</td></tr>
+      <tr><td>状态过滤</td><td>is_query = 1 AND state IN ('EOF', 'OK')</td></tr>
+      <tr><td>聚合维度</td><td>sql_digest, db</td></tr>
+      <tr><td>采集上限</td><td>Top 10 (ORDER BY max_query_time_ms DESC)</td></tr>
+      <tr><td>报告生成时间</td><td>2026-11-10 14:02 CST</td></tr>
+      <tr><td>凭据来源</td><td>.env (PROD_DORIS_URL_TENCENT / PROD_DORIS_USER_TENCENT / PROD_DORIS_PASSWORD_TENCENT)</td></tr>
+    </table>
+  </div>
+
+  <footer>
+    IIMS Doris 慢 SQL 分析报告 | 自动生成 | 2026-11-10
+  </footer>
+
+</div>
+</body>
+</html>

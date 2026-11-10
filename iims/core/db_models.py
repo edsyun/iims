@@ -120,11 +120,13 @@ class SlowSqlEntry:
     数据来源按数据库类型不同，两者都是**只读快照**，不做跨次差分：
     - MySQL：`performance_schema.events_statements_summary_by_digest` 的累计快照
       （自实例启动以来），因此 `count/avg_ms/rows_*` 是累计值，`first_seen` 有值；
-    - Doris：`__internal_schema.audit_log` 在查询窗口内按 `sql_digest` 聚合，
-      因此 `count/avg_ms/rows_*` 是**窗口内**的值，`first_seen/last_seen` 表示
-      窗口内的首次/最近一次执行。
+    - Doris：`__internal_schema.audit_log` 在查询窗口内按 `sql_digest` 聚合
+      （digest 为空时退到 `sql_hash`），因此 `count/avg_ms/rows_*` 是**窗口内**的值，
+      `first_seen/last_seen` 表示窗口内的首次/最近一次执行。
 
-    Doris 侧审计日志不记录返回行数，故 `rows_sent` 保持 0（报告中以「-」展示）；
+    Doris 审计表的 `avg_query_time_ms` / `return_rows` 等列只有新版本才有，采集侧
+    拿不到时 `avg_ms` / `rows_sent` 保持 0（报告以「-」展示）。客户端 IP、CPU 累计、
+    内存峰值、扫描字节等增强维度放在 `sources` 里，同样按「不可得则不写」处理。
     数据源可用 `sources` 中的「类型」判断。
 
     计时统一由采集侧换算为**毫秒**，便于直接展示。

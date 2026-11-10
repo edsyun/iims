@@ -107,6 +107,27 @@ def test_trend_first_appearance_without_history():
     assert "· 首次出现" in html
 
 
+def test_trend_spike_note():
+    """跨轮次数突增：趋势列在涨跌文案后追加「次数突增」说明（判定在 slow_sql_view）。
+
+    夹具本轮 count=10、上轮 prev_count=2：×5（≥3）且 Δ8（≥5）→ 突增。
+    """
+    html = render_html(
+        _report(),
+        DbInspectionReport(started_at=datetime(2026, 9, 27, 10, 0), checks=[_db_check(8000.0)]),
+        slow_sql_trend={
+            "订单系统-订单库": {
+                "SELECT * FROM orders WHERE id = 1": {
+                    "prev_max_ms": 4000.0,
+                    "prev_count": 2,
+                },
+            }
+        },
+    )
+    assert "次数突增" in html
+    assert "上轮 2" in html and "本轮 10 条" in html
+
+
 def test_trend_up_down_with_history():
     """传入 ``slow_sql_trend`` 时，趋势列展示 ▲ / ▼。"""
     html = render_html(

@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>K8s 集群巡检 · 配置页设计稿 · IIMS</title>
+<!--
+  设计稿：K8s 集群巡检配置页（web/routes_k8s*.py 新增，方案见
+  docs/designs/2026-11-10-k8s-cluster-inspection-design.md §5.1）。
+  · add-first 派生自 host-resource-overview-web.html：同一 shell / 头部 / 容器宽度 / 色板；
+  · 视觉语言 100% 复用 iims_server/web/static/app.css（深蓝表头 / 白卡片 / 青橙红语义色）；
+  · 样式为本文件内联副本，只为「浏览器直接打开」自包含，实现时一律引用 app.css 的同名类；
+  · 无脚本、无外部资源。语义 token 同 host-resource-overview-web.html 的 :root。
+  关键口径（与设计文档一致，实现时不要改）：
+  · SA Token 只写不回显；不提供「跳过 TLS 校验」开关；
+  · 「测试连接」只读打 /version + 带 limit 的 list nodes；成功前不允许启用；
+  · 告警只登记 k8s_cluster_fail 一条，判据唯一来源是采集器（不复刻阈值）。
+-->
+<style>
+/* ===== 以下为 app.css 的裁剪副本（变量与 shell 组件），实现时不要复制，直接引用 app.css ===== */
+:root {
+  --navy: #1F497D; --navy-d: #163760; --navy-l: #2E75B6;
+  --green: #4E9A51; --orange: #E08E31; --cyan: #0F9B9B; --red: #C0504D; --purple: #7B68A6;
+  --bg: #eef2f7; --panel: #ffffff; --panel-2: #f6f9fd;
+  --text: #1a2434; --text-soft: #374151; --muted: #5a6a80; --muted-2: #8a99ad;
+  --line: #e2e8f0; --line-soft: #eef1f6;
+  --brand-soft: #eaf2fb; --brand-soft-2: #d3e4f6;
+  --ok: #2f7a33; --ok-soft: #eaf7ea; --ok-line: #cfe9d0;
+  --warn: #a8701a; --warn-soft: #fef4e3; --warn-line: #f7e2bf;
+  --fail: #b23b38; --fail-soft: #fdecea; --fail-line: #f6d3d1;
+  --radius-sm: 4px; --radius: 6px; --radius-lg: 10px;
+  --shadow-1: 0 1px 3px rgba(31,73,125,.06), 0 4px 16px rgba(31,73,125,.07);
+  --shadow-2: 0 4px 12px rgba(31,73,125,.12), 0 12px 32px rgba(31,73,125,.10);
+  --topbar-grad: linear-gradient(175deg, #20487a 0%, #1a3c66 55%, #132d4f 100%);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font-family: "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", -apple-system, "Noto Sans CJK SC", "Segoe UI", sans-serif;
+  font-size: 14px; line-height: 1.65; -webkit-font-smoothing: antialiased;
+}
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-thumb { background: #c3cede; border-radius: 5px; }
+::-webkit-scrollbar-thumb:hover { background: #a8b6cb; }
+::-webkit-scrollbar-track { background: transparent; }
+a { color: var(--navy-l); }
+a:hover { color: var(--navy-d); text-decoration: underline; }
+.topbar {
+  display: flex; align-items: center; gap: 18px; padding: 12px 24px;
+  background: var(--topbar-grad); border-bottom: 1px solid rgba(255,255,255,.10);
+  box-shadow: 0 1px 3px rgba(31,73,125,.10);
+  position: sticky; top: 0; z-index: 50; color: #dcebfa;
+}
+.brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; color: #fff; text-decoration: none; }
+.brand-mark {
+  display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px;
+  border-radius: 8px; background: #fff; color: var(--navy-d);
+  font-weight: 800; font-size: 13px; letter-spacing: -.5px; box-shadow: 0 2px 8px rgba(0,0,0,.18);
+}
+.nav { display: flex; gap: 4px; flex: 1; align-items: center; flex-wrap: wrap; }
+.nav a { color: #c8dcf2; text-decoration: none; padding: 6px 12px; border-radius: 7px; font-weight: 500; font-size: 13.5px; }
+.nav a:hover { background: rgba(255,255,255,.10); color: #fff; text-decoration: none; }
+.nav a.active { background: linear-gradient(90deg, #2E75B6, #3f88c9); color: #fff; font-weight: 600; box-shadow: 0 2px 8px rgba(0,0,0,.18); }
+.whoami { display: flex; align-items: center; gap: 12px; color: #c8dcf2; font-size: 13px; }
+.who { font-weight: 600; color: #fff; }
+.container { max-width: 1200px; margin: 24px auto; padding: 0 24px; }
+h1 { font-size: 22px; font-weight: 700; margin: 0 0 16px; letter-spacing: .2px; display: flex; align-items: center; gap: 10px; }
+h1::before { content: ""; width: 4px; height: 20px; background: var(--navy-l); border-radius: 2px; display: inline-block; }
+h2 { font-size: 15px; font-weight: 700; margin: 0 0 10px; color: var(--navy); display: flex; align-items: center; gap: 8px; letter-spacing: .2px; }
+.page-context {
+  color: var(--muted); font-size: 13px; margin: -10px 0 18px; padding: 8px 14px;
+  background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--navy-l);
+  border-radius: 0 8px 8px 0;
+}
+.page-context .sep { color: var(--line); padding: 0 6px; }
+.card {
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg);
+  padding: 16px 20px; margin-bottom: 16px; box-shadow: var(--shadow-1);
+}
+.card.highlight { border-color: var(--brand-soft-2); background: linear-gradient(180deg,#fff 0%,#fbfcff 100%); position: relative; }
+.card.highlight::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--navy-l); border-radius: var(--radius-lg) 0 0 var(--radius-lg); }
+.card-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: -2px 0 12px; padding-bottom: 10px; border-bottom: 1px solid var(--line-soft); }
+.card-header h2 { margin: 0; }
+.card-header .card-meta { color: var(--muted); font-size: 13px; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 14px; list-style: none; padding: 0; margin: 0; }
+.stats li { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; position: relative; overflow: hidden; }
+.stats li::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--navy-l); }
+.stats li:nth-child(2)::before { background: var(--green); }
+.stats li:nth-child(3)::before { background: var(--orange); }
+.stats .num { font-size: 24px; font-weight: 700; color: var(--navy); font-variant-numeric: tabular-nums; line-height: 1.15; }
+.stats .label { color: var(--muted); font-size: 12px; }
+.table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; background: var(--panel); }
+.table th, .table td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line-soft); vertical-align: middle; }
+.table th { background: var(--navy); color: #fff; font-weight: 600; font-size: 12.5px; letter-spacing: .2px; border-bottom: 1px solid var(--navy-d); position: sticky; top: 0; }
+.table tbody tr:nth-child(even) { background: #f8fafd; }
+.table tbody tr:hover { background: #eef5fc; }
+.table tbody tr:last-child td { border-bottom: 0; }
+.table.compact th, .table.compact td { padding: 7px 10px; font-size: 13px; }
+.tbl-wrap { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.muted { color: var(--muted); }
+.status-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 11px; border-radius: 999px;
+  font-size: 12.5px; font-weight: 600; background: #eef1f6; color: var(--text-soft); border: 1px solid #dde3ec;
+}
+.status-pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.status-pill.status-warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-line); }
+.status-pill.status-warn::before { background: var(--warn); }
+.footer { max-width: 1200px; margin: 24px auto; padding: 0 24px; color: var(--muted); font-size: 12px; display: flex; gap: 12px; }
+
+/* ===================================================================
+   新增：K8s 集群巡检配置页（.kc-* 命名空间）
+   只新增本页需要的组件；配色一律取 :root 语义 token，不引入新色值。
+   =================================================================== */
+
+/* 概览/状态徽标：在 status-pill 基础上补 ok / fail 两档（沿用语义色） */
+.status-pill.kc-ok { background: var(--ok-soft); color: var(--ok); border-color: var(--ok-line); }
+.status-pill.kc-ok::before { background: var(--ok); }
+.status-pill.kc-fail { background: var(--fail-soft); color: var(--fail); border-color: var(--fail-line); }
+.status-pill.kc-fail::before { background: var(--fail); }
+
+/* 按钮 */
+.kc-btn {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: var(--radius);
+  font-size: 13px; font-weight: 600; border: 1px solid var(--line); background: var(--panel);
+  color: var(--text-soft); cursor: pointer; text-decoration: none; white-space: nowrap;
+}
+.kc-btn:hover { border-color: var(--brand-soft-2); background: var(--brand-soft); color: var(--navy); text-decoration: none; }
+.kc-btn.kc-primary { background: var(--navy-l); border-color: var(--navy-l); color: #fff; }
+.kc-btn.kc-primary:hover { background: var(--navy); border-color: var(--navy); color: #fff; }
+.kc-btn.kc-danger { color: var(--fail); }
+.kc-btn.kc-danger:hover { background: var(--fail-soft); border-color: var(--fail-line); color: var(--fail); }
+.kc-btn.kc-disabled { opacity: .45; cursor: not-allowed; pointer-events: none; }
+.kc-btn-sm { padding: 3px 9px; font-size: 12px; font-weight: 500; }
+
+/* 表单 */
+.kc-form { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 20px; }
+.kc-form .kc-full { grid-column: 1 / -1; }
+.kc-field label { display: block; font-size: 13px; font-weight: 600; color: var(--text-soft); margin-bottom: 5px; }
+.kc-field label .req { color: var(--fail); margin-left: 2px; }
+.kc-field label .opt { color: var(--muted-2); font-weight: 400; font-size: 12px; margin-left: 4px; }
+.kc-input, .kc-select {
+  width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--radius);
+  font-size: 13.5px; font-family: inherit; color: var(--text); background: var(--panel);
+}
+.kc-input:focus, .kc-select:focus { outline: none; border-color: var(--navy-l); box-shadow: 0 0 0 3px rgba(46,117,182,.14); }
+.kc-input.kc-error { border-color: var(--fail); }
+.kc-input::placeholder { color: var(--muted-2); }
+.kc-hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.kc-hint b { color: var(--text-soft); font-weight: 600; }
+.kc-field-err { font-size: 12px; color: var(--fail); margin-top: 4px; }
+.kc-token-wrap { position: relative; }
+.kc-token-mask {
+  position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+  font-size: 11.5px; color: var(--muted-2); background: var(--panel-2);
+  border: 1px solid var(--line-soft); border-radius: 999px; padding: 1px 8px;
+}
+
+/* 命名空间多选 chips */
+.kc-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.kc-chip {
+  display: inline-flex; align-items: center; gap: 5px; padding: 3px 11px; border-radius: 999px;
+  font-size: 12.5px; font-weight: 500; border: 1px solid var(--line); background: var(--panel-2); color: var(--text-soft);
+}
+.kc-chip.kc-on { background: var(--brand-soft); border-color: var(--brand-soft-2); color: var(--navy); font-weight: 600; }
+.kc-chip .x { color: var(--muted-2); font-size: 12px; }
+
+/* 开关 */
+.kc-switch { display: inline-flex; align-items: center; gap: 9px; cursor: default; }
+.kc-switch i {
+  width: 34px; height: 19px; border-radius: 999px; background: var(--line); position: relative; display: inline-block; font-style: normal;
+}
+.kc-switch i::after {
+  content: ""; position: absolute; left: 2px; top: 2px; width: 15px; height: 15px; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 3px rgba(31,73,125,.3);
+}
+.kc-switch.kc-on i { background: var(--green); }
+.kc-switch.kc-on i::after { left: auto; right: 2px; }
+.kc-switch span { font-size: 13px; color: var(--text-soft); }
+
+/* 信息条：说明性 / 警示性 */
+.kc-info {
+  display: flex; gap: 9px; align-items: flex-start; padding: 9px 13px; border-radius: var(--radius);
+  font-size: 12.5px; line-height: 1.7; background: var(--brand-soft); border: 1px solid var(--brand-soft-2);
+  color: var(--text-soft); margin-top: 4px;
+}
+.kc-info .ic { font-weight: 800; color: var(--navy-l); flex: none; }
+.kc-info.kc-warnbox { background: var(--warn-soft); border-color: var(--warn-line); }
+.kc-info.kc-warnbox .ic { color: var(--warn); }
+.kc-info b { color: var(--text); font-weight: 600; }
+
+/* 测试连接三态小卡 */
+.kc-test-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+.kc-test {
+  border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 12px 14px; background: var(--panel-2);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.kc-test .kc-test-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.kc-test .kc-test-title { font-size: 12.5px; font-weight: 700; color: var(--muted); letter-spacing: .3px; }
+.kc-test .mono { font-size: 12.5px; }
+.kc-test p { margin: 0; font-size: 12.5px; line-height: 1.7; color: var(--text-soft); }
+
+/* 危险区（编辑页底部）：与表单动作分隔，删除只在这里出现 */
+.kc-danger-zone {
+  display: flex; align-items: center; gap: 16px; justify-content: space-between;
+  margin-top: 18px; padding: 12px 16px; border-radius: var(--radius);
+  background: var(--fail-soft); border: 1px solid var(--fail-line);
+}
+.kc-danger-zone b { color: var(--fail); font-size: 13px; }
+.kc-danger-zone p { margin: 2px 0 0; font-size: 12.5px; line-height: 1.7; color: var(--text-soft); }
+.kc-danger-zone p b { color: var(--text); font-size: inherit; }
+.kc-danger-zone .kc-btn { flex: none; }
+
+/* 安全边界 / 口径脚注 */
+.kc-foot { margin: 10px 0 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.85; color: var(--muted); border-top: 1px dashed var(--line); padding-top: 9px; }
+.kc-foot li { position: relative; padding-left: 12px; }
+.kc-foot li::before { content: "·"; position: absolute; left: 2px; color: var(--muted-2); }
+.kc-foot b { color: var(--text-soft); font-weight: 600; }
+
+/* 列表操作列 */
+.kc-ops { display: flex; gap: 6px; flex-wrap: nowrap; }
+.kc-empty-cell { text-align: center; color: var(--muted); padding: 22px 12px; }
+
+/* 集群列表：列多且含徽标/按钮，统一 nowrap + 最小宽度（超出由 .tbl-wrap 横向滚动） */
+.kc-table { min-width: 1100px; }
+.kc-table th, .kc-table td { white-space: nowrap; }
+.kc-table td:nth-child(4) { white-space: normal; min-width: 140px; }
+.kc-table td:nth-child(7) { white-space: normal; line-height: 1.5; font-size: 12.5px; }
+
+@media (max-width: 720px) {
+  .topbar { padding: 10px 14px; gap: 10px; flex-wrap: wrap; }
+  .nav { order: 3; width: 100%; }
+  .container { padding: 0 14px; margin: 16px auto; }
+  .card { padding: 14px 16px; }
+  h1 { font-size: 19px; }
+  .kc-form { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <a class="brand" href="#"><span class="brand-mark" aria-hidden="true">IIMS</span><span>智能巡检系统</span></a>
+  <nav class="nav" aria-label="主导航">
+    <a href="#">我的项目</a>
+    <a href="#">项目</a>
+    <a href="#">用户</a>
+    <a href="#">项目授权</a>
+    <a href="#">审计</a>
+    <a href="#">关于</a>
+  </nav>
+  <div class="whoami"><span class="who">zhangxc</span><a href="#">个人设置</a><a href="#">退出</a></div>
+</header>
+
+<main class="container">
+  <h1>K8s 集群巡检</h1>
+  <p class="page-context">
+    <a href="#">项目</a><span class="sep">/</span>
+    <a href="#">psp-iims</a><span class="sep">/</span>
+    <span>K8s 集群巡检</span>
+  </p>
+
+  <section class="card highlight">
+    <div class="card-header">
+      <h2>概览</h2>
+      <span class="status-pill status-warn">1 个测试未通过</span>
+    </div>
+    <ul class="stats">
+      <li><span class="num">3</span><span class="label">个集群</span></li>
+      <li><span class="num">1</span><span class="label">个已启用</span></li>
+      <li><span class="num">—</span><span class="label">最近测试：2026-11-10 09:30</span></li>
+    </ul>
+  </section>
+
+  <!-- ===================== 集群列表 ===================== -->
+  <section class="card" id="k8s-cluster-list">
+    <div class="card-header">
+      <h2>集群列表</h2>
+      <span class="card-meta">一个集群 = 一条记录 · 项目级隔离　<a class="kc-btn kc-btn-sm kc-primary" href="#k8s-cluster-form">＋ 新建集群</a></span>
+    </div>
+
+    <div class="tbl-wrap">
+      <table class="table compact kc-table" aria-label="K8s 集群列表">
+        <thead>
+          <tr>
+            <th scope="col">集群名称</th>
+            <th scope="col">apiserver 地址</th>
+            <th scope="col">K8s 版本</th>
+            <th scope="col">命名空间范围</th>
+            <th scope="col">超时 / list 上限</th>
+            <th scope="col">状态</th>
+            <th scope="col">最近测试</th>
+            <th scope="col">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <!-- ① 已启用：测试连接通过后才能启用；版本来自测试连接回显，不是手工填写 -->
+          <tr>
+            <td><b>prod-ks</b></td>
+            <td class="mono">https://10.190.2.21:6443</td>
+            <td class="mono">v1.24.17</td>
+            <td>全部命名空间</td>
+            <td class="mono">10s / 500</td>
+            <td><span class="status-pill kc-ok">已启用</span></td>
+            <td class="mono muted">2026-11-10 09:30<br><span style="color:var(--muted-2)">412ms</span></td>
+            <td>
+              <span class="kc-ops">
+                <a class="kc-btn kc-btn-sm" href="#k8s-cluster-form">编辑</a>
+                <a class="kc-btn kc-btn-sm" href="#k8s-security">更换 Token</a>
+                <a class="kc-btn kc-btn-sm" href="#k8s-test">测试连接</a>
+              </span>
+            </td>
+          </tr>
+          <!-- ② 未启用：从未测试连接；「启用」不可点 -->
+          <tr>
+            <td><b>dev-ks</b></td>
+            <td class="mono">https://10.190.3.21:6443</td>
+            <td class="mono muted">—</td>
+            <td>ns-sandbox、ns-tools</td>
+            <td class="mono">10s / 500</td>
+            <td><span class="status-pill">未启用</span></td>
+            <td class="mono muted">—</td>
+            <td>
+              <span class="kc-ops">
+                <a class="kc-btn kc-btn-sm" href="#k8s-cluster-form">编辑</a>
+                <a class="kc-btn kc-btn-sm" href="#k8s-security">更换 Token</a>
+                <a class="kc-btn kc-btn-sm kc-primary" href="#k8s-test">测试连接</a>
+              </span>
+            </td>
+          </tr>
+          <!-- ③ 测试未通过：401 → token 失效，提示走「更换 Token」；版本不回填 -->
+          <tr>
+            <td><b>staging-ks</b></td>
+            <td class="mono">https://10.190.4.21:6443</td>
+            <td class="mono muted">—</td>
+            <td>全部命名空间</td>
+            <td class="mono">10s / 500</td>
+            <td><span class="status-pill kc-fail">测试未通过</span></td>
+            <td class="mono muted">2026-11-09 15:02<br><span style="color:var(--fail)">401</span></td>
+            <td>
+              <span class="kc-ops">
+                <a class="kc-btn kc-btn-sm" href="#k8s-cluster-form">编辑</a>
+                <a class="kc-btn kc-btn-sm kc-primary" href="#k8s-security">更换 Token</a>
+                <a class="kc-btn kc-btn-sm" href="#k8s-test">测试连接</a>
+              </span>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <ul class="kc-foot">
+      <li><b>K8s 版本</b>来自「测试连接」对 <span class="mono">/version</span> 的回显，不支持手工填写——避免界面上的版本和真实集群对不上。</li>
+      <li><b>「更换 Token」是独立入口</b>：轮换只改凭据、不动其它字段，轮换时间写审计；建议周期 90 天。</li>
+      <li><b>删除不在列表行上</b>——收在编辑页底部的「危险区」，避免误点；只删 IIMS 侧记录，集群内的只读 ServiceAccount 需人工吊销。</li>
+    </ul>
+  </section>
+
+  <!-- ===================== 新建 / 编辑表单 ===================== -->
+  <section class="card" id="k8s-cluster-form">
+    <div class="card-header">
+      <h2>新建集群</h2>
+      <span class="card-meta">字段口径见设计文档 §5.1</span>
+    </div>
+
+    <form class="kc-form" aria-label="K8s 集群配置表单">
+      <div class="kc-field">
+        <label for="kc-name">集群名称<span class="req">*</span></label>
+        <input class="kc-input" id="kc-name" type="text" value="prod-ks" placeholder="如 prod-ks">
+        <p class="kc-hint">项目内唯一，只作显示名，不参与鉴权。</p>
+      </div>
+
+      <div class="kc-field">
+        <label for="kc-apiserver">apiserver 地址<span class="req">*</span></label>
+        <input class="kc-input" id="kc-apiserver" type="text" value="https://10.190.2.21:6443" placeholder="https://host:6443">
+        <p class="kc-hint">必须 <b>https://</b>，不接受 http://。这是 kube-apiserver，不是 KubeSphere 控制台的 30880。</p>
+      </div>
+
+      <div class="kc-field kc-full">
+        <label for="kc-ca">CA 证书<span class="opt">PEM，自签集群必填</span></label>
+        <textarea class="kc-input" id="kc-ca" rows="4" placeholder="-----BEGIN CERTIFICATE-----&#10;…&#10;-----END CERTIFICATE-----"></textarea>
+        <p class="kc-hint">留空则使用系统信任链。自签集群必须把集群 CA 一并配到这里，<b>不支持关闭证书校验</b>。</p>
+      </div>
+
+      <div class="kc-field kc-full">
+        <label for="kc-token">SA Token<span class="req">*</span><span class="opt">只读 ServiceAccount 的 Bearer token</span></label>
+        <div class="kc-token-wrap">
+          <input class="kc-input mono" id="kc-token" type="password" value="eyJhbGciOiJSUzI1NiIsImtpZCI6IjEyMzQ1Njc4OTAifQ.eyJrdWJlcm5ldGVzLmlv…" placeholder="eyJhbGciOiJSUzI1NiIs…">
+          <span class="kc-token-mask">已配置 · 不可见</span>
+        </div>
+        <p class="kc-hint"><b>只写不回显</b>：编辑时显示「已配置，留空保持不变」。保存即经 <span class="mono">secretstore</span> 加密（AES-256-GCM），绝不进日志 / 报告 / 导出包。</p>
+      </div>
+
+      <div class="kc-field kc-full">
+        <label>命名空间范围<span class="opt">默认全部；大集群用来收敛 list 规模</span></label>
+        <div class="kc-chips">
+          <span class="kc-chip kc-on">全部命名空间</span>
+          <span class="kc-chip">ns-pay <span class="x">×</span></span>
+          <span class="kc-chip">ns-gateway <span class="x">×</span></span>
+          <span class="kc-chip">ns-mq <span class="x">×</span></span>
+          <span class="kc-chip">＋ 添加命名空间</span>
+        </div>
+        <p class="kc-hint">选定后，G2–G4 只 <span class="mono">list</span> 所选命名空间；不给「排除系统命名空间」这类隐含规则，所见即所配。</p>
+      </div>
+
+      <div class="kc-field">
+        <label for="kc-timeout">采集超时<span class="opt">秒</span></label>
+        <input class="kc-input" id="kc-timeout" type="text" value="10">
+        <p class="kc-hint">单次 HTTP 请求超时；整套采集还有总超时兜底。</p>
+      </div>
+
+      <div class="kc-field">
+        <label for="kc-limit">单次 list 上限<span class="opt">条</span></label>
+        <input class="kc-input" id="kc-limit" type="text" value="500">
+        <p class="kc-hint">配合 <span class="mono">limit</span> 分页拉取，防止把巡检做成压测。</p>
+      </div>
+
+      <div class="kc-field kc-full">
+        <label>启用</label>
+        <span class="kc-switch kc-on"><i></i><span>已启用</span></span>
+        <p class="kc-hint">测试连接成功前<b>不可启用</b>；未启用的集群不参与巡检轮次与定时采集。编辑已启用的集群时此开关为开。</p>
+      </div>
+
+      <div class="kc-field kc-full">
+        <label for="kc-note">备注<span class="opt">选填</span></label>
+        <input class="kc-input" id="kc-note" type="text" placeholder="如：生产集群，平台侧联系人 xxx">
+      </div>
+
+      <div class="kc-full kc-info">
+        <span class="ic">i</span>
+        <span>本表单<b>不提供「跳过 TLS 校验」开关</b>——这是刻意的安全边界。若 apiserver 证书 SAN 不覆盖访问地址，请改用正确地址，或把集群 CA 配到上方「CA 证书」，而不是关闭校验。</span>
+      </div>
+
+      <div class="kc-field kc-full" style="display:flex; gap:10px; justify-content:flex-end; margin-top:2px;">
+        <a class="kc-btn" href="#k8s-test">测试连接</a>
+        <a class="kc-btn kc-primary" href="#k8s-cluster-list">保存</a>
+        <a class="kc-btn" href="#k8s-cluster-list">取消</a>
+      </div>
+    </form>
+
+    <!-- 危险区：删除不挂在列表行上，避免误点；只删 IIMS 侧记录，集群内 SA 需人工吊销 -->
+    <div class="kc-danger-zone">
+      <div>
+        <b>删除此集群</b>
+        <p>只删除 IIMS 侧的配置与采集记录，<b>不会删除集群内的只读 ServiceAccount</b>，需到集群人工吊销。历史巡检结果按保留策略清理。</p>
+      </div>
+      <a class="kc-btn kc-danger" href="#k8s-security">删除集群</a>
+    </div>
+  </section>
+
+  <!-- ===================== 测试连接 · 结果态示意 ===================== -->
+  <section class="card" id="k8s-test">
+    <div class="card-header">
+      <h2>测试连接 · 四种结果态</h2>
+      <span class="card-meta">只读：GET /version + 带 limit 的 list nodes</span>
+    </div>
+
+    <div class="kc-test-grid">
+      <!-- ① 成功：回显版本 / 节点数 / 耗时；「启用」解锁 -->
+      <div class="kc-test">
+        <div class="kc-test-head">
+          <span class="kc-test-title">成功</span>
+          <span class="status-pill kc-ok">通过</span>
+        </div>
+        <p class="mono">K8s v1.24.17 · 6 节点 · 412ms</p>
+        <p>「启用」开关解锁。版本号回填到列表页，不手工维护。</p>
+      </div>
+      <!-- ② 连不上：VPN / 端口 -->
+      <div class="kc-test">
+        <div class="kc-test-head">
+          <span class="kc-test-title">连接失败</span>
+          <span class="status-pill kc-fail">超时</span>
+        </div>
+        <p class="mono">connect timeout · https://10.190.2.21:6443</p>
+        <p>请确认 VPN 已连接、防火墙已放行 <b>6443</b>。注意这是 kube-apiserver，不是 KubeSphere 控制台 30880。</p>
+      </div>
+      <!-- ③ TLS 失败：SAN / CA -->
+      <div class="kc-test">
+        <div class="kc-test-head">
+          <span class="kc-test-title">证书校验失败</span>
+          <span class="status-pill kc-fail">TLS</span>
+        </div>
+        <p class="mono">certificate is valid for 10.96.0.1, not 10.190.2.21</p>
+        <p>apiserver 证书 SAN 不覆盖访问地址：改用证书内的地址，或把集群 CA 配到「CA 证书」。不支持关闭校验。</p>
+      </div>
+      <!-- ④ 401 / 403：可行动的错误提示 -->
+      <div class="kc-test">
+        <div class="kc-test-head">
+          <span class="kc-test-title">鉴权失败</span>
+          <span class="status-pill kc-fail">401 / 403</span>
+        </div>
+        <p class="mono">401 Unauthorized · 403 Forbidden</p>
+        <p><b>401</b>：token 失效或已过期 → 走「更换 Token」。<b>403</b>：RBAC 未绑定 → 按设计文档 §2.1 的 ClusterRoleBinding YAML 核对绑定。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 凭据与安全边界 ===================== -->
+  <section class="card" id="k8s-security">
+    <div class="card-header">
+      <h2>凭据与安全边界</h2>
+      <span class="card-meta">与 AGENTS.md §2、设计文档 §7 一致</span>
+    </div>
+
+    <ul class="kc-foot" style="border-top:0; padding-top:0;">
+      <li><b>存储</b>：SA Token 保存即经 <span class="mono">secretstore</span> 加密（AES-256-GCM，AAD 绑行），数据库与备份里均为密文。</li>
+      <li><b>不出现</b>：列表页 / 编辑页 / 运行日志 / 巡检报告 / 导出配置包中一律不出现 token 明文（「凭据绝不进日志」红线）。</li>
+      <li><b>权限</b>：巡检账号为只读 ServiceAccount，仅 <span class="mono">get / list</span>；明确不授予 <span class="mono">secrets</span>、<span class="mono">configmaps</span>、<span class="mono">pods/log</span>、<span class="mono">pods/exec</span> 与任何写动词。</li>
+      <li><b>轮换</b>：「更换 Token」独立入口，只改凭据不动其它字段，时间写审计；建议周期 90 天。</li>
+      <li><b>吊销</b>：删除集群只删 IIMS 侧记录；集群内 ServiceAccount 需人工吊销，删除时页面提醒。</li>
+      <li><b>验收判据</b>：平台侧按设计文档 §2.1 自检——用巡检 token 读 kube-system secrets 应返回 <b>403</b>。</li>
+    </ul>
+  </section>
+
+  <!-- ===================== 告警口径 ===================== -->
+  <section class="card" id="k8s-alert">
+    <div class="card-header">
+      <h2>告警口径</h2>
+      <span class="card-meta">判据唯一来源 = 采集器，不在告警规则里复刻阈值</span>
+    </div>
+    <div class="kc-info">
+      <span class="ic">i</span>
+      <span>本项目在告警规则页只登记一条 <b><span class="mono">k8s_cluster_fail</span></b>：采集器判出集群级 fail（G1–G4 任一命中）即进现有抑制窗口并推送飞书 / 邮件。
+      G1–G4 各组<b>不在 <span class="mono">alert_rules</span> 里另设阈值</b>——同一件事出现两处口径必然漂移（对齐设计文档 §3 / §5.1 与 Flink 设计 §6.2）。
+      G5 事件与配额只做报告内黄色提示，<b>不告警</b>。</span>
+    </div>
+  </section>
+
+  <!-- 空态示意 -->
+  <section class="card muted">
+    <div class="card-header">
+      <h2>空态示意</h2>
+      <span class="card-meta">当前项目未配置集群</span>
+    </div>
+    <div class="tbl-wrap">
+      <table class="table compact kc-table" aria-label="K8s 集群列表（空态）">
+        <thead>
+          <tr>
+            <th scope="col">集群名称</th><th scope="col">apiserver 地址</th><th scope="col">K8s 版本</th>
+            <th scope="col">命名空间范围</th><th scope="col">状态</th><th scope="col">最近测试</th><th scope="col">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td class="kc-empty-cell" colspan="7">当前项目未配置集群 · 点击「新建集群」，或先按设计文档 §2.1 在集群内创建只读 ServiceAccount</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<footer class="footer"><span>IIMS v1.1.3</span><span>·</span><span>智能巡检系统</span><span>·</span><span>K8s 集群巡检 · 配置页设计稿（docs/ui）</span></footer>
+</body>
+</html>

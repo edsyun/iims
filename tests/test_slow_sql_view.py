@@ -87,6 +87,53 @@ def test_summary_counts_by_tier():
     assert summary["total_count"] == 40        # 4 × 10
 
 
+def test_spike_requires_ratio_and_min_delta():
+    """跨轮突增：涨幅 ≥ R 倍**且**绝对增量 ≥ M 条才置 spike（AGENTS §4.4 挂号数字）。
+
+    A：上轮 2 → 本轮 20（×10，Δ18）→ 突增；B：3 → 9（×3 达标、Δ6 达标）→ 突增（边界含等号）；
+    C：2 → 6（×3 达标但 Δ4 < 5）→ 不算；D：2 → 4（倍数不足）→ 不算；
+    E：上轮次数缺失 → 不判定（没有可信上轮就不冒充）。
+    """
+    entries = [
+        _entry(sql_template="A", count=20),
+        _entry(sql_template="B", count=9),
+        _entry(sql_template="C", count=6),
+        _entry(sql_template="D", count=4),
+        _entry(sql_template="E", count=10),
+    ]
+    trend_map = {
+        "A": {"prev_max_ms": 8000.0, "prev_count": 2},
+        "B": {"prev_max_ms": 8000.0, "prev_count": 3},
+        "C": {"prev_max_ms": 8000.0, "prev_count": 2},
+        "D": {"prev_max_ms": 8000.0, "prev_count": 2},
+        "E": {"prev_max_ms": 8000.0},
+    }
+    view = build_slow_sql_view(entries, trend_map)
+    by_sql = {r["sql_short"]: r["trend"] for r in view["top_n"]}
+    assert by_sql["A"]["spike"] is True and by_sql["A"]["prev_count"] == 2
+    assert by_sql["B"]["spike"] is True
+    assert by_sql["C"]["spike"] is False
+    assert by_sql["D"]["spike"] is False
+    assert by_sql["E"]["spike"] is False and by_sql["E"]["prev_count"] is None
+
+
+def test_spike_absent_without_trend_map():
+    """无 trend_map：突增恒 False，形状字段齐全（count 带上供文案引用）。"""
+    trend = build_slow_sql_view([_entry()])["top_n"][0]["trend"]
+    assert trend["spike"] is False
+    assert trend["prev_count"] is None
+    assert trend["count"] == 10
+
+
+def test_spike_and_status_are_independent():
+    """spike 是「次数」突增，status 是「耗时」涨跌——耗时下降也照样可以突增。"""
+    entries = [_entry(sql_template="A", count=20, max_ms=2000.0)]
+    trend_map = {"A": {"prev_max_ms": 8000.0, "prev_count": 2}}
+    trend = build_slow_sql_view(entries, trend_map)["top_n"][0]["trend"]
+    assert trend["status"] == "down"
+    assert trend["spike"] is True
+
+
 def test_trend_up_down_new_same():
     entries = [
         _entry(sql_template="A"),
