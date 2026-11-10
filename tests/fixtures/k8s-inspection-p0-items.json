@@ -1,10 +1,18 @@
 {
   "snapshot_kind": "k8s-inspection-p0-items",
-  "source": "shared/k8s-inspection-scope-and-acceptance-2026-11-10.md（产品稿 v4.9，381 行 / 127,985 B）",
-  "source_sha256": "881be63239413a397333b38ab2128455347fe4d185f17a1edfc50c1cbe7e3835",
-  "extracted_at": "2026-11-10T13:45:00+08:00",
-  "extraction": "§5 清单表逐行数出：`grep '^| K' <产品稿> | grep P0` 取每行首个 K 码，共 26 行；总数只从本文件派生，代码与测试不写具体数字（§11-N13：登记表自己少一项时，必须由这份带出处的需求快照让它红）。",
-  "reextract": "改版流程：对产品稿新版重跑同一条 grep 管道 → 更新 source / source_sha256 / extracted_at / items → 判定层 K_ITEM_PHASE 与 TC-DOC-07 若键集不符即失败，逐行裁决差异是归属调整还是漏登记。",
+  "items_from": {
+    "version": "v4.9",
+    "sha256": "881be63239413a397333b38ab2128455347fe4d185f17a1edfc50c1cbe7e3835"
+  },
+  "verified_against": {
+    "version": "v5.0",
+    "sha256": "e14a12a9868143372d7ee6936f94f0470f9b49c9ec33c21991adf1f5b0143d85",
+    "items_changed": false,
+    "date": "2026-11-10"
+  },
+  "extraction": "产品稿 §5 清单表逐行数出：`grep '^| K' <产品稿> | grep P0` 取每行首个 K 码（不写绝对行号，行号随改版漂移）；总数只从本文件派生，代码与测试不写具体数字（§11-N13/N14）。",
+  "reextract": "两字段流程契约（§11-N14）：清单内容变化时 items_from 与 verified_against 一起前进并重置 items；仅逐项核对无变化时只提交 verified_against 更新（items_changed=false）——'无需重抽'也要在仓库里留字节，过期状态句比缺状态句更害人。逐项核对方法：对新版跑同一条 grep 管道，与 items 比集合。",
+  "note": "v5.1 在案观察（2026-11-10）：shared 现件已是 v5.1（sha256 0737a56ba82747e3349dc9bf225cfdb32e5adbf154249692534202cabeea5c0b），本快照已对 v5.1 一并逐行核对——items_changed=false；verified_against 按管理员发版轮指令停留在 v5.0，是否由管理员下一轮前进至 v5.1 归他裁决，后端不代登。",
   "items": [
     "K1", "K2", "K3", "K4", "K5", "K6", "K7",
     "K8", "K9", "K10", "K11", "K12", "K13", "K14",

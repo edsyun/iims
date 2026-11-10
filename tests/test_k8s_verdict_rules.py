@@ -575,18 +575,31 @@ def gov_extras(**overrides) -> dict:
     return extras
 
 
-def test_item_phase_registry_matches_product_snapshot():
-    """P0 键集比对**带出处的需求快照**（§11-N13）——"实现登记表 vs 需求冻结件"，
-    不是两份摘录互相抄；"26"的字面量只存在于快照文件一处。"""
-    snapshot = json.loads(
+def _p0_snapshot() -> dict:
+    return json.loads(
         (Path(__file__).parent / "fixtures" / "k8s-inspection-p0-items.json")
         .read_text(encoding="utf-8"))
+
+
+def test_item_phase_registry_matches_product_snapshot():
+    """P0 键集比对**带出处的需求快照**（§11-N13/N14）——"实现登记表 vs 需求冻结件"，
+    不是两份摘录互相抄；"26"的字面量只存在于快照文件一处。出处按两字段读：
+    `items_from`=清单抽取自的版本，`verified_against`=最后逐项核对至的版本。"""
+    snapshot = _p0_snapshot()
     assert set(v.K_ITEM_PHASE) == set(snapshot["items"])   # 少一项/多一项都当场红
     assert set(v.K_ITEM_PHASE.values()) == {v.PHASE_S1B, v.PHASE_S2}
-    assert {k for k, p in v.K_ITEM_PHASE.items() if p == v.PHASE_S2} ==         {"K7", "K25", "K27", "K28"}                        # 标 S2 是归属，不是未做
+    assert snapshot["items_from"]["sha256"] and snapshot["verified_against"]["sha256"]
     # **负向钉**：L4 三项没有判定键——谁"顺手"加键就是偏离 D1（只进报告不判级）
     assert "quota_absence" not in v.ITEM_LABELS
     assert "governance_absence" not in v.ITEM_LABELS
+
+
+def test_phase_s2_membership_is_frozen_at_four_by_product():
+    """v5.0 起产品写死 `PHASE_S2` 集为 {K7, K25, K27, K28}（"4 项"而非"3 项"）——
+    谁改动归属，登记表与这条断言两边同时红（快照 items 保证成员，本条保证归属）。"""
+    assert {k for k, p in v.K_ITEM_PHASE.items() if p == v.PHASE_S2} == \
+        {"K7", "K25", "K27", "K28"}
+    assert _p0_snapshot()["verified_against"]["version"] == "v5.0"   # K7 并册的那一版
 
 
 def test_frozen_five_projects_all_zero_emits_exactly_one_summary_each():
