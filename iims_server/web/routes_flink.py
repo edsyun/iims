@@ -103,6 +103,23 @@ def _conclusion(verdict: str, severity: str) -> tuple[str, str]:
     return "正常", "tag-ok"
 
 
+def _link_form_values(link) -> dict:
+    """链路行 → 表单回显 dict（编辑页与凭据保存失败的原地重渲染共用同一份）。"""
+    return {
+        "name": link.name,
+        "rest_urls": link.rest_urls,
+        "cluster": link.cluster,
+        "job_name": link.job_name,
+        "zk_endpoints": link.zk_endpoints,
+        "source_kind": link.source_kind,
+        "target_kind": link.target_kind,
+        "db_instance_id": link.db_instance_id,
+        "schema_change_behavior": link.schema_change_behavior,
+        "shared_storage": link.shared_storage,
+        "enabled": link.enabled,
+    }
+
+
 # ---------------------------------------------------------------------------
 # 第一节：页面路由（GET + POST→303）
 # ---------------------------------------------------------------------------
@@ -248,19 +265,7 @@ def flink_edit_page(
         request, "project_flink_form.html",
         project=project,
         link=link,
-        form_values={
-            "name": link.name,
-            "rest_urls": link.rest_urls,
-            "cluster": link.cluster,
-            "job_name": link.job_name,
-            "zk_endpoints": link.zk_endpoints,
-            "source_kind": link.source_kind,
-            "target_kind": link.target_kind,
-            "db_instance_id": link.db_instance_id,
-            "schema_change_behavior": link.schema_change_behavior,
-            "shared_storage": link.shared_storage,
-            "enabled": link.enabled,
-        },
+        form_values=_link_form_values(link),
         credential_label=_credential_label(scope, conn, project_id, link_id),
         can_edit=True,
         error="",
@@ -563,10 +568,16 @@ def flink_save_credential(
         )
     except Exception as exc:  # noqa: BLE001
         _logger.warning("保存链路凭据失败（%s）：%s", link_id, exc)
-        return RedirectResponse(
-            deps.context_url(request, f"/projects/{project_id}/flink/{link_id}/edit")
-            + "?error=凭据保存失败",
-            status_code=303,
+        # 失败原地重渲染（与上方 create/update 失败同款），错误带 DAO 的可操作原因
+        # （如密钥不可读的处置指引）——不能重定向 ?error=：编辑页从不读它，参数是死的
+        return render(
+            request, "project_flink_form.html",
+            project=project,
+            link=existing,
+            form_values=_link_form_values(existing),
+            credential_label=_credential_label(scope, conn, project_id, link_id),
+            can_edit=True,
+            error=str(exc) or "凭据保存失败",
         )
     audit_dao.record(
         conn, user_id=user.id, ip=deps.client_ip(request),

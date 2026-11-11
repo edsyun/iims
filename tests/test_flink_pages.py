@@ -254,3 +254,37 @@ def test_trend_flink_without_series_shows_empty_state(env):
     )
     assert page.status_code == 200
     assert "所选时间窗口内没有采集到时序数据" in page.text
+
+
+def test_credential_save_failure_renders_error_inline(env, monkeypatch):
+    """保存凭据失败必须可见：原地重渲染编辑页并带 DAO 的可操作中文原因。
+
+    此前失败走 303 重定向 ``?error=``，而编辑页从不读该参数——失败与成功在
+    用户眼里一模一样（与 routes_rocketmq 同款缺陷，一起修的）。
+    """
+    from iims_server.dao.projects import SecretKeyUnavailableError
+
+    client, project, link = env
+    token = extract_csrf(
+        client.get(f"/projects/{project.slug}/flink/{link.id}/edit").text
+    )
+
+    def _boom(*args, **kwargs):
+        raise SecretKeyUnavailableError(
+            "密钥不可读，无法加密链路凭据（请检查 IIMS_SECRET_KEY_PATH 与密钥文件）"
+        )
+
+    monkeypatch.setattr(flink_dao, "upsert_credential", _boom)
+    response = client.post(
+        f"/projects/{project.slug}/flink/links/{link.id}/credential",
+        data={
+            "auth_user": "",
+            "auth_password": "flink-secret-pass",
+            "clear_password": "",
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 200
+    assert "密钥不可读" in response.text
+    assert "flink-secret-pass" not in response.text  # 失败回显同样不落明文

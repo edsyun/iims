@@ -575,6 +575,30 @@ def list_checks(
     return [_check_from_row(row) for row in rows]
 
 
+def list_checks_for_run(
+    scope: Scope, conn: sqlite3.Connection, project_id: str, *,
+    run_id: int,
+) -> list[tuple[str, MqCheck]]:
+    """某一轮次写入的全部集群结论，``[(集群名, check), …]``（按写入顺序）。
+
+    报告重建路径专用（``executor.read_run_report``）：``rocketmq_check.run_id`` 无外键
+    （刻意的，0023 注释），清理轮次不会带走它们，所以按 run_id 查是唯一入口。
+    集群名 LEFT JOIN `rocketmq_cluster` 现取——集群在该轮之后被删掉时回落
+    ``cluster_id``（名字没了但结论还得展示）；排序按 ``ck.id`` 即写入顺序，与当轮
+    装配的 `executor._rocketmq_report_payload` 顺序一致。
+    """
+    scope.require(project_id)
+    rows = conn.execute(
+        "SELECT COALESCE(c.name, ck.cluster_id) AS cluster_name, ck.*"
+        " FROM rocketmq_check ck"
+        " LEFT JOIN rocketmq_cluster c ON c.scope = ck.scope AND c.id = ck.cluster_id"
+        " WHERE ck.scope = ? AND ck.run_id = ?"
+        " ORDER BY ck.id",
+        (project_id, int(run_id)),
+    ).fetchall()
+    return [(row["cluster_name"], _check_from_row(row)) for row in rows]
+
+
 # ---------- 定时车道裸指标（rocketmq_metrics） ----------
 
 def insert_metrics(

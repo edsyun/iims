@@ -342,11 +342,15 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
 - **告警状态流转**：`pending → acknowledged → resolved`；读走 `VIEW_REPORTS`、
   写（含批量）走 `RUN_INSPECTION`，JSON API 契约锁定在 `v1.1-api-spec.md`
   （错误格式 `{"error": {"code", "message"}}`，写路由全部 `check_csrf`）。
-- **分级保留清理**（`retention.py`）：`metric_timeseries` / `host_metrics` / `slow_sql_history`
+- **分级保留清理**（`retention.py`）：`metric_timeseries` / `host_metrics` / `slow_sql_history` /
+  `flink_check` / `flink_metrics` / `zk_metrics` / `rocketmq_check` / `rocketmq_metrics`
   90 天、`alert_records` / `inspection_run` 180 天、`audit_log` 365 天；每天凌晨 2:30 由
   `scheduler` cron 触发，**每批 `_BATCH_SIZE` 行逐批提交**（WAL 下大 DELETE 会长锁阻塞读）；
-  `item_result` 靠外键级联随 `inspection_run` 删。清理审计行没有操作者——与定时轮次
-  同一例外口径（project_id 为空的行不要求 user_id + ip）。
+  `item_result` 靠外键级联随 `inspection_run` 删。**`flink_check` / `rocketmq_check` 的
+  `run_id` 刻意无外键**（轮次清理不级联带走它们），所以必须单独登记进 `retention._TABLES`——
+  新增"每次巡检写一行"的追加型表时同理，漏登记就是只增不减。90 天后旧轮次的**重建**报告
+  不再含这两类分区（与 `slow_sql_history` 同款取舍），磁盘按日文件不受影响。清理审计行没有
+  操作者——与定时轮次同一例外口径（project_id 为空的行不要求 user_id + ip）。
 
 7. **行结果可能是字典也可能是元组**（PyMySQL 普通 cursor 返回元组、DictCursor 返回字典）：
    按列名取值用 `db_checkers.cell`（按名优先，非字典行自动回退位置索引）/ `db_checkers.row_field`，**不要**用 `row[index]`；`_row_number` 是 core 内部名，服务端不要 import。

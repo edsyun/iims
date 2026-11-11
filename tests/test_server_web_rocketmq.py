@@ -144,6 +144,41 @@ def test_credential_save_and_label(admin_client, mq_slug):
     assert cred.dashboard_user == "ops-dashboard"
 
 
+def test_credential_save_failure_renders_error_inline(admin_client, mq_slug, monkeypatch):
+    """保存失败必须可见：原地重渲染编辑页并带 DAO 的可操作中文原因。
+
+    此前失败走 303 重定向 ``?error=``，而编辑页从不读该参数——失败与成功在
+    用户眼里一模一样（密钥不可读这种最需要指引的场景被静默吞掉）。
+    """
+    from iims_server.dao.projects import SecretKeyUnavailableError
+
+    _create_cluster(admin_client, mq_slug, name="失败集群")
+    cluster_id = _first_cluster_id(admin_client, mq_slug)
+    token = _extract_csrf(
+        admin_client.get(f"/projects/{mq_slug}/rocketmq/{cluster_id}/edit").text
+    )
+
+    def _boom(*args, **kwargs):
+        raise SecretKeyUnavailableError(
+            "密钥不可读，无法加密集群凭据（请检查 IIMS_SECRET_KEY_PATH 与密钥文件）"
+        )
+
+    monkeypatch.setattr(rocketmq_dao, "upsert_credential", _boom)
+    response = admin_client.post(
+        f"/projects/{mq_slug}/rocketmq/clusters/{cluster_id}/credential",
+        data={
+            "dashboard_user": "",
+            "ks_token": "ks-secret-token",
+            "dashboard_password": "",
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 200
+    assert "密钥不可读" in response.text
+    assert "ks-secret-token" not in response.text  # 失败回显同样不落明文
+
+
 def test_toggle_and_delete(admin_client, mq_slug):
     _create_cluster(admin_client, mq_slug, name="启停集群")
     cluster_id = _first_cluster_id(admin_client, mq_slug)

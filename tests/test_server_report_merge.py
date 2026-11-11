@@ -1201,3 +1201,85 @@ def test_host_columns_match_the_collection_inventory():
 
     assert {name for name, _label in _HOST_COLUMNS} == {s.name for s in COLLECTION_COMMANDS}
 
+
+
+def test_rebuild_includes_flink_and_rocketmq_sections(host_db):
+    """重建报告必须含 Flink 与 RocketMQ 分区（2026-11-11 修复 seq=118 的重建缺陷）。
+
+    修复前 `read_run_report()` 不传 `flink_report` / `rocketmq_report`，而轮次页的
+    下载/预览**优先走重建**——这两个分区只在磁盘那份按日文件里有，主消费入口反而看不到。
+    耗时与分发级 note 未持久化（重建显示「-」/ 缺失），本用例只钉分区与卡片内容出现。
+    """
+    from iims_server import executor
+    from iims_server.dao import flink_links as flink_dao
+    from iims_server.dao import item_results as results_dao
+    from iims_server.dao import rocketmq_clusters as rocketmq_dao
+    from iims_server.flink_verdict import FlinkCheck
+    from iims_server.rocketmq_verdict import MqCheck
+
+    conn, project = host_db
+    slug = project.slug
+    user = _seed_user(conn)
+    run_id = _runs_table().create(
+        slug=slug, kind="http", triggered_by=user.username, conn=conn,
+    )
+
+    # 一条 item_result 行：没有行 read_run_report 直接返回 None（回落磁盘），到不了分区
+    results_dao.replace_for_run(run_id, [
+        {"kind": "http", "ordinal": 1, "name": "首页", "system": "演示",
+         "verdict": "ok", "elapsed_ms": 12.0, "detail": {}},
+    ], conn=conn)
+
+    link = flink_dao.create_link(
+        all_scope(), conn, slug, name="重建链路",
+        rest_urls="http://10.0.0.8:8081", cluster="生产集群",
+        job_name="orders", zk_endpoints="10.0.0.9:2181",
+        shared_storage="/mnt/flink-shared",
+    )
+    flink_dao.insert_check(
+        all_scope(), conn, slug, link.id, run_id=run_id,
+        check=FlinkCheck(
+            verdict="ok", severity="warning",
+            metrics={"消费延迟": "128 s"},
+            warnings=["延迟接近警戒线"], alerts=[], fail_reasons=[],
+            messages=["本轮采集完整"], actions=[],
+        ),
+    )
+    cluster = rocketmq_dao.create_cluster(
+        all_scope(), conn, slug, name="重建集群",
+        ks_api_url="http://ks.example:30880",
+    )
+    rocketmq_dao.insert_check(
+        all_scope(), conn, slug, cluster.id, run_id=run_id,
+        check=MqCheck(verdict="fail", severity="critical"),
+    )
+
+    html, filename = executor.read_run_report(run_id, conn=conn)
+    assert filename.endswith(f"_run{run_id}.html")
+    # 两个分区都在，且名字取自配置行现值（集群/链路后来改名/删掉也不影响本轮重建）
+    assert "数据同步巡检详情 共 1 条链路" in html
+    assert "RocketMQ 巡检详情 共 1 个集群" in html
+    assert "重建链路" in html
+    assert "重建集群" in html
+    # 判级结论跟行走
+    assert "延迟接近警戒线" in html
+
+
+def test_rebuild_without_check_rows_has_no_new_sections(host_db):
+    """该轮没采 Flink/RocketMQ（老轮次 / 未登记）→ 分区整体不出现，与旧版输出一致。"""
+    from iims_server import executor
+    from iims_server.dao import item_results as results_dao
+
+    conn, project = host_db
+    user = _seed_user(conn)
+    run_id = _runs_table().create(
+        slug=project.slug, kind="http", triggered_by=user.username, conn=conn,
+    )
+    results_dao.replace_for_run(run_id, [
+        {"kind": "http", "ordinal": 1, "name": "首页", "system": "演示",
+         "verdict": "ok", "elapsed_ms": 12.0, "detail": {}},
+    ], conn=conn)
+
+    html, _ = executor.read_run_report(run_id, conn=conn)
+    assert "数据同步巡检详情" not in html
+    assert "RocketMQ 巡检详情" not in html

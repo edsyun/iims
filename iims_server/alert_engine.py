@@ -236,10 +236,12 @@ def check_rocketmq_alerts(
                 continue
             value = float(value)
             produced.add(source_key)
-            critical_threshold = rules_dao.get_threshold(
+            # 单档指标（rocketmq_nodeport_unreachable 只有 warning，设计 A3）缺档
+            # 整档跳过——get_threshold 的 80.0 兜底不是任何人的决定
+            critical_threshold = rules_dao.get_threshold_or_none(
                 scope, conn, project_id, metric, level="critical"
             )
-            hit_critical = (
+            hit_critical = critical_threshold is not None and (
                 value <= critical_threshold
                 if metric in _ROCKETMQ_LOWER_IS_WORSE
                 else value >= critical_threshold
@@ -250,10 +252,10 @@ def check_rocketmq_alerts(
                     threshold=critical_threshold, level="critical",
                 ))
                 continue
-            warning_threshold = rules_dao.get_threshold(
+            warning_threshold = rules_dao.get_threshold_or_none(
                 scope, conn, project_id, metric, level="warning"
             )
-            hit_warning = (
+            hit_warning = warning_threshold is not None and (
                 value <= warning_threshold
                 if metric in _ROCKETMQ_LOWER_IS_WORSE
                 else value >= warning_threshold
@@ -321,10 +323,12 @@ def check_flink_alerts(
                 continue  # 全量阶段 lag 天然巨大，判了就是假红灯（§6.1 误报抑制）
             value = float(value)
             produced.add(source_key)
-            critical_threshold = rules_dao.get_threshold(
+            # 与 RocketMQ 分支同口径：缺档整档跳过（get_threshold_or_none），
+            # 不靠 get_threshold 的 80.0 兜底——未来 K8s 单档指标接进来也照这个形状
+            critical_threshold = rules_dao.get_threshold_or_none(
                 scope, conn, project_id, metric, level="critical"
             )
-            hit_critical = (
+            hit_critical = critical_threshold is not None and (
                 value <= critical_threshold
                 if metric in _FLINK_LOWER_IS_WORSE
                 else value >= critical_threshold
@@ -335,10 +339,10 @@ def check_flink_alerts(
                     threshold=critical_threshold, level="critical",
                 ))
                 continue
-            warning_threshold = rules_dao.get_threshold(
+            warning_threshold = rules_dao.get_threshold_or_none(
                 scope, conn, project_id, metric, level="warning"
             )
-            hit_warning = (
+            hit_warning = warning_threshold is not None and (
                 value <= warning_threshold
                 if metric in _FLINK_LOWER_IS_WORSE
                 else value >= warning_threshold

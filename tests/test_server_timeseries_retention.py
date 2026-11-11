@@ -204,10 +204,43 @@ class TestRetentionCleanup:
         assert count == 1
 
     def test_all_tables_reported(self, server_conn):
-        """六张表都在结果里（没数据的表是 0，不是缺失）。"""
+        """十一张表都在结果里（没数据的表是 0，不是缺失）。"""
         deleted = retention.run_retention_cleanup(server_conn)
         assert set(deleted) == set(retention.RETENTION_DAYS)
         assert all(v >= 0 for v in deleted.values())
+
+    def test_rocketmq_tables_are_cleaned(self, server_conn, server_project):
+        """rocketmq_check / rocketmq_metrics 是追加型且无 run 外键——漏登记就只增不减。
+
+        （flink_check / flink_metrics / zk_metrics 有同款缺口，2026-11-11 一起补的；
+        这里钉 RocketMQ 一对作代表，键集完整性由 test_all_tables_reported 钉住。）
+        """
+        from iims_server.rocketmq_verdict import MqCheck
+        from iims_server.dao import rocketmq_clusters as rocketmq_dao
+
+        slug = server_project.slug
+        cluster = rocketmq_dao.create_cluster(
+            all_scope(), server_conn, slug, name="保留集群",
+            ks_api_url="http://ks.example:30880",
+        )
+        old = datetime.now() - timedelta(days=91)
+        rocketmq_dao.insert_check(
+            all_scope(), server_conn, slug, cluster.id, run_id=1,
+            check=MqCheck(verdict="ok", severity="ok"),
+            now=old,
+        )
+        rocketmq_dao.insert_metrics(
+            all_scope(), server_conn, slug, cluster.id, {"cpu_usage": 1.0}, now=old,
+        )
+
+        deleted = retention.run_retention_cleanup(server_conn)
+        assert deleted["rocketmq_check"] == 1
+        assert deleted["rocketmq_metrics"] == 1
+        for table in ("rocketmq_check", "rocketmq_metrics"):
+            count = server_conn.execute(
+                f"SELECT COUNT(*) AS c FROM {table}"
+            ).fetchone()["c"]
+            assert count == 0
 
     def test_batching_stops_when_batch_smaller(self, server_conn):
         """每批 1000 行：不足一批时删除一次就停（不会死循环）。"""

@@ -112,6 +112,23 @@ def _names_text(json_text: str) -> str:
     return ", ".join(str(item) for item in value) if isinstance(value, list) else ""
 
 
+def _cluster_form_values(cluster) -> dict:
+    """集群行 → 表单回显 dict（编辑页与凭据保存失败的原地重渲染共用同一份）。"""
+    return {
+        "name": cluster.name,
+        "ks_api_url": cluster.ks_api_url,
+        "dashboard_url": cluster.dashboard_url,
+        "nodeport_endpoints": cluster.nodeport_endpoints,
+        "namespace": cluster.namespace,
+        "pv_paths_text": _pv_paths_text(cluster),
+        "expected_broker_groups": cluster.expected_broker_groups,
+        "core_topics": _names_text(cluster.core_topics),
+        "core_consumer_groups": _names_text(cluster.core_consumer_groups),
+        "r20_business_impact": cluster.r20_business_impact,
+        "enabled": cluster.enabled,
+    }
+
+
 # ---------------------------------------------------------------------------
 # 第一节：页面路由（GET + POST→303）
 # ---------------------------------------------------------------------------
@@ -192,19 +209,7 @@ def rocketmq_edit_page(
         request, "project_rocketmq_form.html",
         project=project,
         cluster=cluster,
-        form_values={
-            "name": cluster.name,
-            "ks_api_url": cluster.ks_api_url,
-            "dashboard_url": cluster.dashboard_url,
-            "nodeport_endpoints": cluster.nodeport_endpoints,
-            "namespace": cluster.namespace,
-            "pv_paths_text": _pv_paths_text(cluster),
-            "expected_broker_groups": cluster.expected_broker_groups,
-            "core_topics": _names_text(cluster.core_topics),
-            "core_consumer_groups": _names_text(cluster.core_consumer_groups),
-            "r20_business_impact": cluster.r20_business_impact,
-            "enabled": cluster.enabled,
-        },
+        form_values=_cluster_form_values(cluster),
         credential_label=_credential_label(scope, conn, project_id, cluster_id),
         can_edit=True,
         error="",
@@ -499,10 +504,16 @@ def rocketmq_save_credential(
         )
     except Exception as exc:  # noqa: BLE001
         _logger.warning("保存集群凭据失败（%s）：%s", cluster_id, exc)
-        return RedirectResponse(
-            deps.context_url(request, f"/projects/{project_id}/rocketmq/{cluster_id}/edit")
-            + "?error=凭据保存失败",
-            status_code=303,
+        # 失败原地重渲染（与上方 create/update 失败同款），错误带 DAO 的可操作原因
+        # （如密钥不可读的处置指引）——不能重定向 ?error=：编辑页从不读它，参数是死的
+        return render(
+            request, "project_rocketmq_form.html",
+            project=project,
+            cluster=existing,
+            form_values=_cluster_form_values(existing),
+            credential_label=_credential_label(scope, conn, project_id, cluster_id),
+            can_edit=True,
+            error=str(exc) or "凭据保存失败",
         )
     audit_dao.record(
         conn, user_id=user.id, ip=deps.client_ip(request),

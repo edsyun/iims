@@ -287,3 +287,28 @@ def test_error_classification_closure():
     assert classify("返回的不是 JSON") == 4.0
     assert classify("连接失败：ConnectionError") == 1.0
     assert classify("乱七八糟") == 1.0
+
+
+def test_client_401_403_real_messages_classify_into_2_and_5(monkeypatch):
+    """客户端 401/403 的真实报文必须归进错误分类的 2 / 5 两档。
+
+    坏 token（401）与权限不足（403）的处置方向不同（换 token vs 申请授权）——
+    客户端分文案、分类器分档，两头任何一头合并都会让其中一档不可达。
+    """
+    from iims_server.collector.rocketmq_client import KubeSphereClient
+
+    class _Resp:
+        def __init__(self, code: int) -> None:
+            self.status_code = code
+
+        def json(self):  # pragma: no cover - 401/403 分支不会走到这里
+            return {}
+
+    client = KubeSphereClient("http://ks.example:30880", token="token-x")
+    for code, expected in ((401, 2.0), (403, 5.0)):
+        monkeypatch.setattr("requests.get", lambda *a, **k: _Resp(code))
+        with pytest.raises(RocketMQUnreachableError) as exc_info:
+            client.get("/api/v1/namespaces/ns/pods")
+        reason = str(exc_info.value)
+        assert str(code) in reason  # 状态码本身要在文案里可见
+        assert rocketmq_collect._classify_error(reason) == expected

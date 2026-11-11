@@ -44,6 +44,8 @@ from . import rocketmq_collect
 from . import timeseries
 from .dao import host_monitor as host_dao
 from .dao import item_results as results_dao
+from .dao import flink_links as flink_dao
+from .dao import rocketmq_clusters as rocketmq_dao
 from .dao import projects as projects_dao
 from .dao import audit as audit_dao
 from .dao import inspection_runs as runs_dao
@@ -607,6 +609,22 @@ def _write_report(
     return f"reports/{slug}/{abs_path.name}"
 
 
+def _rocketmq_cluster_item(cluster_name: str, check, elapsed_ms: float) -> dict:
+    """单个集群的报告卡片字段表（与 `_flink_link_item` 同形，键名表见 `_payload_totals`）。"""
+    return {
+        "name": cluster_name,
+        "verdict": check.verdict,
+        "severity": check.severity,
+        "metrics": dict(check.metrics),
+        "warnings": list(check.warnings),
+        "alerts": list(check.alerts),
+        "fail_reasons": list(check.fail_reasons),
+        "messages": list(check.messages),
+        "actions": list(check.actions),
+        "elapsed_ms": elapsed_ms,
+    }
+
+
 def _rocketmq_report_payload(
     rocketmq_results: list | None, rocketmq_note: str = "",
 ) -> dict | None:
@@ -621,32 +639,56 @@ def _rocketmq_report_payload(
     没有集群也没有 note 时返回 ``None``——**没登记集群的项目，报告与旧版逐字节一致**
     （设计 §9 P0 DoD 第 ⑥ 条）。
     """
-    clusters: list[dict] = []
-    for cluster_name, check, raw in rocketmq_results or []:
-        clusters.append({
-            "name": cluster_name,
-            "verdict": check.verdict,
-            "severity": check.severity,
-            "metrics": dict(check.metrics),
-            "warnings": list(check.warnings),
-            "alerts": list(check.alerts),
-            "fail_reasons": list(check.fail_reasons),
-            "messages": list(check.messages),
-            "actions": list(check.actions),
-            "elapsed_ms": getattr(raw, "elapsed_ms", 0.0),
-        })
+    clusters = [
+        _rocketmq_cluster_item(cluster_name, check, getattr(raw, "elapsed_ms", 0.0))
+        for cluster_name, check, raw in rocketmq_results or []
+    ]
     if not clusters and not rocketmq_note:
         return None
+    return {"clusters": clusters, "note": rocketmq_note, **_payload_totals(clusters)}
+
+
+def _rocketmq_report_payload_from_run(
+    scope: Scope, conn: sqlite3.Connection, project_slug: str, *, run_id: int,
+) -> dict | None:
+    """从 `rocketmq_check` 行重建某一轮的 ``rocketmq_report`` 载荷（`read_run_report` 用）。
+
+    与当轮装配的差异同 `_flink_report_payload_from_run`：``elapsed_ms`` → 0.0、
+    ``rocketmq_note`` 不带（都是未持久化的运行期字段）。没有行时返回 ``None``。
+    """
+    pairs = rocketmq_dao.list_checks_for_run(scope, conn, project_slug, run_id=run_id)
+    clusters = [_rocketmq_cluster_item(name, check, 0.0) for name, check in pairs]
+    if not clusters:
+        return None
+    return {"clusters": clusters, "note": "", **_payload_totals(clusters)}
+
+
+def _payload_totals(items: list[dict]) -> dict:
+    """分区载荷的计数尾（flink 与 rocketmq 两个家族同形：total/fail/attention/warning）。"""
     return {
-        "clusters": clusters,
-        "note": rocketmq_note,
-        "total": len(clusters),
-        "fail": sum(1 for item in clusters if item["verdict"] == "fail"),
+        "total": len(items),
+        "fail": sum(1 for item in items if item["verdict"] == "fail"),
         "attention": sum(
-            1 for item in clusters
+            1 for item in items
             if item["severity"] == "critical" and item["verdict"] == "ok"
         ),
-        "warning": sum(1 for item in clusters if item["severity"] == "warning"),
+        "warning": sum(1 for item in items if item["severity"] == "warning"),
+    }
+
+
+def _flink_link_item(link_name: str, check, elapsed_ms: float) -> dict:
+    """单条链路的报告卡片字段表（当轮装配与 DB 重建共用同一份，绝不各写一份）。"""
+    return {
+        "name": link_name,
+        "verdict": check.verdict,
+        "severity": check.severity,
+        "metrics": dict(check.metrics),
+        "warnings": list(check.warnings),
+        "alerts": list(check.alerts),
+        "fail_reasons": list(check.fail_reasons),
+        "messages": list(check.messages),
+        "actions": list(check.actions),
+        "elapsed_ms": elapsed_ms,
     }
 
 
@@ -655,7 +697,7 @@ def _flink_report_payload(
 ) -> dict | None:
     """把本轮回次的 Flink 结果装配成 `core.report` 的 ``flink_report`` 载荷。
 
-    形状（与 `dao.flink_links.list_checks_for_run` 的重建路径同构）::
+    形状（与 `_flink_report_payload_from_run` 的重建路径同构）::
 
         {"links": [{name, verdict, severity, metrics, warnings, alerts,
                     fail_reasons, messages, actions, elapsed_ms}, …],
@@ -664,33 +706,30 @@ def _flink_report_payload(
     没有链路也没有 note 时返回 ``None``——**没登记链路的项目，报告与旧版逐字节一致**
     （计划 DoD 第 2 条）。
     """
-    links: list[dict] = []
-    for link_name, check, raw in flink_results or []:
-        links.append({
-            "name": link_name,
-            "verdict": check.verdict,
-            "severity": check.severity,
-            "metrics": dict(check.metrics),
-            "warnings": list(check.warnings),
-            "alerts": list(check.alerts),
-            "fail_reasons": list(check.fail_reasons),
-            "messages": list(check.messages),
-            "actions": list(check.actions),
-            "elapsed_ms": getattr(raw, "elapsed_ms", 0.0),
-        })
+    links = [
+        _flink_link_item(link_name, check, getattr(raw, "elapsed_ms", 0.0))
+        for link_name, check, raw in flink_results or []
+    ]
     if not links and not flink_note:
         return None
-    return {
-        "links": links,
-        "note": flink_note,
-        "total": len(links),
-        "fail": sum(1 for link in links if link["verdict"] == "fail"),
-        "attention": sum(
-            1 for link in links
-            if link["severity"] == "critical" and link["verdict"] == "ok"
-        ),
-        "warning": sum(1 for link in links if link["severity"] == "warning"),
-    }
+    return {"links": links, "note": flink_note, **_payload_totals(links)}
+
+
+def _flink_report_payload_from_run(
+    scope: Scope, conn: sqlite3.Connection, project_slug: str, *, run_id: int,
+) -> dict | None:
+    """从 `flink_check` 行重建某一轮的 ``flink_report`` 载荷（`read_run_report` 用）。
+
+    与当轮装配（`_flink_report_payload`）的差异只有两处，都是**未持久化**的运行期
+    字段：``elapsed_ms`` → 0.0（卡片对 ≤0 显示「-」，不冒充真值）；分发级失败说明
+    ``flink_note`` → 不带（没落库）。没有行时返回 ``None``——该轮没采 Flink（老轮次
+    / 未登记链路），分区整体不出现，与当轮「空项目」同形。
+    """
+    pairs = flink_dao.list_checks_for_run(scope, conn, project_slug, run_id=run_id)
+    links = [_flink_link_item(name, check, 0.0) for name, check in pairs]
+    if not links:
+        return None
+    return {"links": links, "note": "", **_payload_totals(links)}
 
 
 def _trend_history_for_run(
@@ -972,6 +1011,11 @@ def read_run_report(
 ) -> tuple[str, str] | None:
     """**从 DB 重建**某一轮的报告 HTML；没有逐项结果时返回 ``None``（调用方回落到磁盘文件）。
 
+    重建覆盖 HTTP / DB / 主机 / 慢SQL / 趋势**以及 Flink 与 RocketMQ 分区**
+    （按 ``run_id`` 从 `flink_check` / `rocketmq_check` 现取）。两个运行期字段未持久化，
+    重建轮与磁盘那份在这两处有已知差异：采集耗时显示「-」、分发级失败说明（note）
+    不出现——note-only 的轮次（分发层整段失败）重建后没有该分区，磁盘文件仍是权威。
+
     Returns:
         ``(html, filename)``；文件名带轮次号（``…_run12_…``）——重建出的内容是**那一轮**的，
         与磁盘上按日覆盖的那份不是同一个东西，名字必须能区分开。
@@ -1011,6 +1055,15 @@ def read_run_report(
         trend_history=_trend_history_for_run(
             run["project_slug"], conn, exclude_run_id=run_id,
             before=run["started_at"],
+        ),
+        # 数据同步 / 消息队列分区同样按 run_id 从 DB 重建（Flink 存量缺陷 seq=118 的
+        # 修复）：该轮没采就返回 None、分区整体不出现。耗时与分发级 note 未持久化，
+        # 重建轮显示「-」/ 缺失——见 `_*_report_payload_from_run` 的 docstring。
+        flink_report=_flink_report_payload_from_run(
+            internal_scope(), conn, run["project_slug"], run_id=run_id,
+        ),
+        rocketmq_report=_rocketmq_report_payload_from_run(
+            internal_scope(), conn, run["project_slug"], run_id=run_id,
         ),
     )
 

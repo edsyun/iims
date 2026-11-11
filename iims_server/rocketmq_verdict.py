@@ -118,13 +118,16 @@ class MqCheck:
 # ---------------------------------------------------------------------------
 
 #: metric → {warning, critical}。``warning_only`` 的规则只取 warning 档。
-#: R20 入口可达性默认只判黄（设计 A3：Q9 未确认业务入口前不判红），红档由
-#: ``r20_business_impact`` 事件键承载，不走这里的 critical 档。
+#: R20 入口可达性**只有黄档**（设计 A3：Q9 未确认业务入口前不判红）——红档由
+#: ``r20_business_impact`` 事件键承载，业务影响确认是人的判断，不设数值档。
+#: 这张表同时是告警侧默认值的派生来源，所以**不能留 critical 档给告警绕过**：
+#: 引擎读档走 `alert_rules.get_threshold_or_none`，缺档跳过，不许靠
+#: `get_threshold` 的 80.0 兜底假装这档存在。
 DEFAULT_ROCKETMQ_THRESHOLDS: dict[str, dict[str, float]] = {
     "rocketmq_pod_restarts_delta": {"warning": 1.0, "critical": 2.0},
     "rocketmq_warning_events_1h": {"warning": 1.0, "critical": 5.0},
     "rocketmq_pv_partition_used_pct": {"warning": 80.0, "critical": 90.0},
-    "rocketmq_nodeport_unreachable": {"warning": 1.0, "critical": 2.0},
+    "rocketmq_nodeport_unreachable": {"warning": 1.0},
     "rocketmq_broker_heap_ratio": {"warning": 0.8, "critical": 0.95},
 }
 
@@ -451,7 +454,8 @@ def verdict(
             f"Warning 事件已连续 {int(streak + 1.0)} 轮未消除（本轮 {_fmt(events_1h)} 条）",
             "同一批事件按持续性故障处理：逐条核对対象与根因，不再当抖动")
     elif events_1h is not None and events_1h > 0:
-        # 连续性不足时只走 _RULES 的黄档；此处避免双发，直接跳过阈值表
+        # 连续性不足时落到第 10 段的阈值黄档；连续红档已在此判过，
+        # 第 10 段对 warning_events_1h 跳过（见下方 _RULES 循环），避免双发
         pass
 
     # ---- 5) R4 拓扑（动态重算，不缓存；无自动切主写明人工介入） ----------------
@@ -527,6 +531,11 @@ def verdict(
                 "pod_restarts_delta", 0.0
             ) > 0:
                 continue  # 连续增长已按 critical 判过（第 3 段），不再发同现象的黄
+        if rule.key == "warning_events_1h" and (
+            events_1h is not None and events_1h > 0
+            and prior is not None and streak + 1.0 >= WARNING_EVENT_STREAK_ROUNDS
+        ):
+            continue  # 与第 4 段红档同条件：红已判过，不再补同现象的黄
         value = _get(raw, rule.key)
         if value is None:
             continue

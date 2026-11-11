@@ -410,3 +410,23 @@ def get_threshold(
     # 使用默认值
     defaults = DEFAULT_THRESHOLDS.get(metric, {})
     return defaults.get(level, 80.0)
+
+
+def get_threshold_or_none(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    metric: str,
+    level: str,
+) -> float | None:
+    """同 `get_threshold`，但「项目没覆盖且默认没登记」该档时返回 ``None``。
+
+    `get_threshold` 缺档兜底 80.0——对单档指标（``k8s_workspace_limits_pct`` 只有
+    critical、``rocketmq_nodeport_unreachable`` 只有 warning，见各 verdict 阈值表）
+    那是「不是任何人的决定」的数；引擎比较前用它确认这档真的登记过
+    （项目显式写行也算决定），没登记就整档跳过。
+    """
+    rule = get_rule(scope, conn, project_id, metric, level)
+    if rule is not None and rule.enabled:
+        return rule.threshold
+    return DEFAULT_THRESHOLDS.get(metric, {}).get(level)

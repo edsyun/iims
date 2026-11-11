@@ -234,10 +234,12 @@ def test_restart_delta_with_prior_is_warning_then_growing_is_fail():
 
 
 def test_warning_event_streak_requires_three_rounds():
-    """Warning 事件单轮黄、连续 3 轮红（设计 R3）。"""
+    """Warning 事件单轮黄、连续 3 轮红（设计 R3）；红档轮不再补同现象的黄。"""
     first = _check(_healthy(warning_events_1h=2.0))
     assert first.verdict == "ok"
     assert first.state["warning_event_streak"] == 1.0
+    # 连续性不足的单轮：走阈值黄档
+    assert "warning_events_1h" in first.warning_keys
 
     second = verdict(_healthy(warning_events_1h=2.0), prior=first, now=NOW)
     assert second.verdict == "ok"
@@ -246,6 +248,8 @@ def test_warning_event_streak_requires_three_rounds():
     third = verdict(_healthy(warning_events_1h=2.0), prior=second, now=NOW)
     assert third.verdict == "fail"
     assert any("连续" in text for text in third.fail_reasons)
+    # 红档已在第 4 段判过，同一现象不再从阈值表补一档黄（避免双发）
+    assert "warning_events_1h" not in third.warning_keys
 
     # 事件消失后 streak 清零
     recovered = verdict(_healthy(), prior=third, now=NOW)

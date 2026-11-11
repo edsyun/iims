@@ -48,6 +48,22 @@ def test_project_override_changes_threshold(server_conn, server_project):
     assert triggers[0].level == "critical"
 
 
+def test_nodeport_unreachable_has_no_critical_tier(server_conn, server_project):
+    """R20 只有黄档（设计 A3：业务影响未确认不判红），critical 档不存在。
+
+    2 个 NodePort 不可达也只能发 warning 邮件——红档走 ``r20_business_impact``
+    事件直发（人的判断，不设数值档）；缺档整档跳过，不许靠 get_threshold 的
+    80.0 兜底把 warning 升成 critical。
+    """
+    triggers = alert_engine.check_rocketmq_alerts(
+        all_scope(), server_conn, server_project.slug,
+        [("rocketmq-helm", _check(), _raw(nodeport_unreachable=2.0))],
+    )
+    assert [(t.metric, t.level) for t in triggers] == [
+        ("rocketmq_nodeport_unreachable", "warning"),
+    ]
+
+
 def test_fail_check_is_skipped_entirely(server_conn, server_project):
     """已判 fail 的集群不再进告警引擎（轮次异常通知负责，双发是噪声）。"""
     triggers = alert_engine.check_rocketmq_alerts(
@@ -90,6 +106,11 @@ def test_registered_in_default_thresholds_and_labels():
     # 默认值派生自展示定级（一处字面量、一处引用）
     assert rules_dao.DEFAULT_THRESHOLDS["rocketmq_pv_partition_used_pct"] == {
         "warning": 80.0, "critical": 90.0,
+    }
+    # R20 单档登记本身要钉住：一旦有人顺手补回 critical 档，
+    # 告警邮件就会绕过设计 A3（业务影响未确认不判红）——test_nodeport_unreachable_has_no_critical_tier 钉行为，这里钉源头
+    assert rules_dao.DEFAULT_THRESHOLDS["rocketmq_nodeport_unreachable"] == {
+        "warning": 1.0,
     }
 
 

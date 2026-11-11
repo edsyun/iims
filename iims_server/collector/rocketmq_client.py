@@ -8,8 +8,8 @@
 其余口径（设计 §5 车道 A / §附A 已核实的端点）：
 
 - **认证**：``token`` 是 KubeSphere 只读账号的 Bearer token；``None``/空 = 不带
-  Authorization 头（浏览器 cookie 不构成服务端凭据，设计 A2）。401/403 一律按
-  「凭据不可用或权限不足」报中文原因，绝不重试。
+  Authorization 头（浏览器 cookie 不构成服务端凭据，设计 A2）。401 按「凭据不可用」、
+  403 按「权限不足」分开报中文原因（错误分类闭环 §6.1 依赖这两句区分 2 / 5），绝不重试。
 - **超时与重试**：单地址 5 s，连接类失败重试 1 次（GET 幂等）；仍失败抛
   `RocketMQUnreachableError`（``str`` 是可直接展示的中文原因）。
 - **端点**：namespace 级资源走 ``/api/v1`` 与 ``/apis/apps/v1``（KubeSphere 3.4.1 网关
@@ -99,10 +99,18 @@ class KubeSphereClient:
                     time.sleep(0.2)
                     continue
                 raise RocketMQUnreachableError(f"{self._base} {last_reason}") from exc
-            if response.status_code in (401, 403):
+            if response.status_code == 401:
+                # 401 与 403 分开说：_classify_error 把「凭据/认证」归 lane_a_error=2
+                # （认证失败）、「权限不足/403」归 5——合并文案会让坏 token 被引导去
+                # 申请权限，方向给错
                 raise RocketMQUnreachableError(
-                    f"{self._base}{path} 返回 {response.status_code}："
-                    "KubeSphere 凭据不可用或权限不足（申请 namespace 级只读授权）"
+                    f"{self._base}{path} 返回 401：KubeSphere 凭据不可用"
+                    "（token 过期或已失效？重新生成后在集群页重新保存）"
+                )
+            if response.status_code == 403:
+                raise RocketMQUnreachableError(
+                    f"{self._base}{path} 返回 403：KubeSphere 权限不足"
+                    "（申请 namespace 级只读授权）"
                 )
             if response.status_code >= 400:
                 raise RocketMQUnreachableError(

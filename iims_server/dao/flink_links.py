@@ -595,6 +595,30 @@ def list_check_records(
     ]
 
 
+def list_checks_for_run(
+    scope: Scope, conn: sqlite3.Connection, project_id: str, *,
+    run_id: int,
+) -> list[tuple[str, FlinkCheck]]:
+    """某一轮次写入的全部链路结论，``[(链路名, check), …]``（按写入顺序）。
+
+    报告重建路径专用（``executor.read_run_report``）：``flink_check.run_id`` 无外键
+    （刻意的，0022 注释），清理轮次不会带走它们，所以按 run_id 查是唯一入口。
+    链路名 LEFT JOIN `flink_link` 现取——链路在该轮之后被删掉时回落 ``link_id``
+    （名字没了但结论还得展示）；排序按 ``ck.id`` 即写入顺序，与当轮装配的
+    `executor._flink_report_payload` 顺序一致。
+    """
+    scope.require(project_id)
+    rows = conn.execute(
+        "SELECT COALESCE(l.name, ck.link_id) AS link_name, ck.*"
+        " FROM flink_check ck"
+        " LEFT JOIN flink_link l ON l.scope = ck.scope AND l.id = ck.link_id"
+        " WHERE ck.scope = ? AND ck.run_id = ?"
+        " ORDER BY ck.id",
+        (project_id, int(run_id)),
+    ).fetchall()
+    return [(row["link_name"], _check_from_row(row)) for row in rows]
+
+
 # ---------- 定时车道裸指标（flink_metrics / zk_metrics） ----------
 
 def insert_flink_metrics(
