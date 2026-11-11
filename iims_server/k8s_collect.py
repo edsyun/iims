@@ -41,13 +41,19 @@ from typing import Any, Callable, Iterable
 
 from .collector import k8s_prom as prom_mod
 from .collector import k8s_snapshot as snapshot_mod
-from .collector.k8s_auth import K8sCredentialUnavailable
+from .collector.k8s_auth import (
+    K8sCredentialUnavailable,
+    K8sTokenProvider,
+    load_token_file,
+)
 from .collector.k8s_client import (
     K8sApiAbsentError,
     K8sClient,
     K8sCredentialError,
     K8sUnreachableError,
 )
+from . import secretstore
+from .dao.scope import Scope
 from .k8s_verdict import K8sCheck, K8sRaw, K8sScopeConfig, numeric_metrics, verdict
 
 __all__ = [
@@ -56,6 +62,7 @@ __all__ = [
     "K8sCollectOutcome",
     "collect_cluster",
     "collect_all",
+    "dispatch",
 ]
 
 logger = logging.getLogger(__name__)
@@ -263,3 +270,230 @@ def collect_all(
         return outcomes
     finally:
         K8S_COLLECT_LOCK.release()
+
+
+# ---------------------------------------------------------------------------
+# S2 落库编排：读表构造 spec + 落库（两车道的统一调用点，与 rocketmq_collect.dispatch
+# 同构）。本节**只追加**：上方 S1c 的失败语义（探测顺序 / 标志 / 映射表）一行未动。
+# ---------------------------------------------------------------------------
+
+_LANE_ERROR_CREDENTIAL = 2.0   # 凭据缺失/解不开（§6.1 错误分类同款数值）
+_LANE_ERROR_UNREACHABLE = 1.0  # 连接失败/编排异常（认不出的兜底归 1）
+
+
+def _cluster_provider(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    cluster,
+    master_key: bytes | None,
+):
+    """装配认证 provider：①密文入库（主通道）→ ③挂载目录 token 文件（兜底）。
+
+    两级都不给（未配置且无 token_file_path）抛 `K8sCredentialUnavailable`——
+    **绝不**退化成匿名继续（k8s 只读通道匿名即凭据缺失，collect_cluster 也会挡，
+    这里先挡是为了让"没配凭据"与"凭据失效"在落库前就有中文原因）。
+    明文只在内存实参里存活，不进日志、不进报告。
+    """
+    from .dao import k8s_clusters as k8s_dao  # 函数内延迟导入：dao 依赖保持单向（dao 不 import 本模块）
+
+    record = k8s_dao.get_credential(scope, conn, project_id, cluster.id)
+    enc = record.token_enc if record is not None else ""
+    if enc:
+        key = secretstore.load_master_key() if master_key is None else master_key
+        ok, value = secretstore.decrypt_or_reason(
+            enc, key, record_id=cluster.id, project_id=project_id
+        )
+        if not ok or not value:
+            raise K8sCredentialUnavailable(
+                f"K8s token 不可用（集群 {cluster.name}）：{value or '密文为空'}；"
+                "请重新保存一次凭据"
+            )
+        return K8sTokenProvider(value)
+    if cluster.token_file_path:
+        # 兜底通道③：权限位过宽 / 文件缺失由 load_token_file 给中文原因。
+        return K8sTokenProvider(load_token_file(cluster.token_file_path))
+    raise K8sCredentialUnavailable(
+        f"K8s token 未配置（集群 {cluster.name}）：请在集群页保存只读 SA token"
+        "（或在配置里登记挂载目录 token 文件路径）"
+    )
+
+
+def _lane_fail(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    cluster,
+    *,
+    run_id: int | None,
+    cfg: K8sScopeConfig,
+    fail_keys: frozenset[str],
+    flag: str,
+    error_code: float,
+    reason: str,
+    now: datetime | None,
+) -> K8sCollectOutcome:
+    """采集前失败的统一出口（凭据/编排层，一个请求都没发出去）。
+
+    定时车道只写 ``lane_a_ok=0`` + 错误分类（业务 key 绝不写）；轮次车道据此合成
+    带 ``flag`` 的 raw 并判级落 `k8s_check`——「定时车道不判级」不等于「定时车道
+    可以丢掉失败」，轮次读到必出结论（K1 两形态：凭据失效 ≠ 集群宕机）。
+    """
+    from .dao import k8s_clusters as k8s_dao  # 同 _cluster_provider：延迟导入保持单向
+
+    lane_numeric: dict[str, float] = {"lane_a_ok": 0.0, "lane_a_error": error_code}
+    k8s_dao.insert_metrics(scope, conn, project_id, cluster.id, lane_numeric, now=now)
+    if run_id is None:
+        return K8sCollectOutcome(
+            cluster_id=cluster.id, cluster_name=cluster.name,
+            ok=False, error=reason,
+        )
+    synthetic = _flagged_raw(cluster.id, flag, reason, 0.0)
+    check = verdict(synthetic, cfg=cfg, fail_keys=fail_keys)
+    k8s_dao.insert_check(
+        scope, conn, project_id, cluster.id, run_id=run_id, check=check,
+        fail_keys=fail_keys, now=now,
+    )
+    return K8sCollectOutcome(
+        cluster_id=cluster.id, cluster_name=cluster.name,
+        ok=False, error=reason,
+        raw=synthetic, check=check,
+    )
+
+
+def dispatch(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    *,
+    run_id: int | None = None,
+    master_key: bytes | None = None,
+    now: datetime | None = None,
+    blocking: bool = True,
+    collector: Callable[..., K8sRaw] | None = None,
+    prom_round: Callable[..., tuple[dict, str]] | None = None,
+) -> list[K8sCollectOutcome]:
+    """采本项目**启用的**全部集群并按车道落库；抢不到锁时（``blocking=False``）返回空列表。
+
+    车道分派（与 `rocketmq_collect.dispatch` 同构）：
+
+    - ``run_id=None`` = 定时车道：只写 `k8s_metrics` 裸指标（含 lane_* 健康位），
+      **绝不**写 `k8s_check`、绝不发通知；
+    - ``run_id`` 给了 = 巡检轮次：判级（`collect_cluster` 内调 `verdict`）并写
+      `k8s_check`（只落 hits + 口径指纹，结论现算口径见 dao 模块说明）。
+
+    Args:
+        collector / prom_round: 测试注入点（AGENTS.md §2 第 2 条：测试绝不连真实集群）。
+    """
+    from .dao import k8s_clusters as k8s_dao  # 延迟导入保持单向（dao 不 import 本模块）
+
+    scope.require(project_id)
+    if not blocking and not K8S_COLLECT_LOCK.acquire(blocking=False):
+        logger.info("K8s 定时采集：上一轮仍在运行，本轮跳过（%s）", project_id)
+        return []
+    if blocking:
+        K8S_COLLECT_LOCK.acquire()
+    try:
+        clusters = k8s_dao.list_clusters(scope, conn, project_id, only_enabled=True)
+        if not clusters:
+            return []
+        outcomes: list[K8sCollectOutcome] = []
+        for cluster in clusters:
+            fail_keys = k8s_dao.fail_keys_for(scope, conn, project_id, cluster)
+            cfg = k8s_dao.scope_config_for(scope, conn, project_id, cluster)
+            try:
+                provider = _cluster_provider(scope, conn, project_id, cluster, master_key)
+            except K8sCredentialUnavailable as exc:
+                outcomes.append(_lane_fail(
+                    scope, conn, project_id, cluster,
+                    run_id=run_id, cfg=cfg, fail_keys=fail_keys,
+                    flag="credential_invalid",
+                    error_code=_LANE_ERROR_CREDENTIAL, reason=str(exc), now=now,
+                ))
+                continue
+            except Exception as exc:  # noqa: BLE001 —— provider 装配保险丝
+                logger.exception("集群 %s 凭据装配失败", cluster.name)
+                outcomes.append(_lane_fail(
+                    scope, conn, project_id, cluster,
+                    run_id=run_id, cfg=cfg, fail_keys=fail_keys,
+                    flag="cluster_unreachable",
+                    error_code=_LANE_ERROR_UNREACHABLE, reason=f"凭据装配失败：{exc}",
+                    now=now,
+                ))
+                continue
+
+            # prior 取**最后一轮**（跨轮状态链：K17 摘流 streak 的输入），先于采集取——
+            # 本轮写库之后 `latest_check_row` 就是本轮自己了。
+            prior_row = k8s_dao.latest_check_row(scope, conn, project_id, cluster.id)
+            prior = prior_row.check if prior_row is not None else None
+            spec = K8sClusterSpec(
+                cluster_id=cluster.id,
+                name=cluster.name,
+                base_url=cluster.base_url,
+                scope=cfg,
+                auth_mode=cluster.auth_mode,
+                monitoring_namespace=cluster.monitoring_namespace,
+                prometheus_service=cluster.prometheus_service,
+                prometheus_port=cluster.prometheus_port,
+                deadline_seconds=cluster.deadline_or_none(),
+            )
+            try:
+                outcome = collect_cluster(
+                    spec,
+                    provider=provider,
+                    prior=prior,
+                    now=now,
+                    snapshotter=collector or snapshot_mod.build_snapshot,
+                    prom_round=prom_round or prom_mod.run_prom_round,
+                    fail_keys=fail_keys,
+                )
+            except Exception as exc:  # noqa: BLE001 —— 单集群失败不影响其它集群
+                logger.exception("集群 %s 的采集编排失败", cluster.name)
+                outcomes.append(_lane_fail(
+                    scope, conn, project_id, cluster,
+                    run_id=run_id, cfg=cfg, fail_keys=fail_keys,
+                    flag="cluster_unreachable",
+                    error_code=_LANE_ERROR_UNREACHABLE, reason=f"编排失败：{exc}",
+                    now=now,
+                ))
+                continue
+
+            # 裸指标口径（对齐 rocketmq_collect §6.1）：采集**真的跑过**（flags 空，
+            # 哪怕有 gaps）才写业务 key；探测类早退（不可达/凭据失效的 flagged raw）
+            # 只写 lane 失败位——把 nodes=0 写进快照会冒充"集群 0 节点"的事实。
+            flags = outcome.raw.flags if outcome.raw is not None else frozenset({"orchestration"})
+            if not flags:
+                numeric = dict(outcome.metrics) if outcome.metrics else numeric_metrics(outcome.raw)
+                numeric["lane_a_ok"] = 1.0
+                numeric["lane_a_error"] = 0.0
+            else:
+                numeric = {
+                    "lane_a_ok": 0.0,
+                    "lane_a_error": (
+                        _LANE_ERROR_CREDENTIAL if "credential_invalid" in flags
+                        else _LANE_ERROR_UNREACHABLE
+                    ),
+                }
+            if run_id is None:
+                # —— 定时车道：只写裸指标，**绝不**写 check 表（车道 a 硬边界） ——
+                numeric["collected_ts"] = _ts_float(now)
+                k8s_dao.insert_metrics(scope, conn, project_id, cluster.id, numeric, now=now)
+                outcomes.append(K8sCollectOutcome(
+                    cluster_id=outcome.cluster_id, cluster_name=outcome.cluster_name,
+                    ok=outcome.ok, error=outcome.error,
+                    raw=outcome.raw, check=outcome.check,
+                ))
+            else:
+                # —— 巡检轮次：判级已在 collect_cluster 内完成，落 `k8s_check` ——
+                k8s_dao.insert_check(
+                    scope, conn, project_id, cluster.id,
+                    run_id=run_id, check=outcome.check, fail_keys=fail_keys, now=now,
+                )
+                outcomes.append(outcome)
+        return outcomes
+    finally:
+        K8S_COLLECT_LOCK.release()
+
+
+def _ts_float(now: datetime | None) -> float:
+    return (now or datetime.now().astimezone()).timestamp()

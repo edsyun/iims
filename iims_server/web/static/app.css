@@ -435,6 +435,8 @@ h3 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: var(--text-so
   outline: none; border-color: var(--navy-l); box-shadow: var(--shadow-focus);
 }
 .field textarea { min-height: 90px; resize: vertical; }
+/* 字段级帮助文本：紧跟输入框下方的灰色说明（K8s / RocketMQ 表单引入） */
+.field > p { margin: 4px 0 0; font-size: 12.5px; line-height: 1.6; }
 .check { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
 .check input { width: 16px; height: 16px; margin: 0; accent-color: var(--navy-l); }
 
@@ -1075,10 +1077,11 @@ td.password-state, td.password-cleared { color: var(--muted); }
  *   （「未采集」与「无」是两个语义，绝不能混成一个 class）
  *   .ho-row-bad / .ho-row-watch 行级导航线（与报告版同一词汇）
  * 定级唯一来源是 iims/core/host_thresholds.py：这里只有配色，没有任何阈值。 */
-.ho-table { min-width: 954px; table-layout: fixed; }
+.ho-table { min-width: 944px; table-layout: fixed; }
 .ho-table col.c-ip    { width: 130px; }
 .ho-table col.c-sys   { width: 110px; }
-.ho-table col.c-specs { width: 110px; }
+/* 100px：规格单元格已压缩成 8C/61/96（无 G、容量取整）；再窄一行放不下 */
+.ho-table col.c-specs { width: 100px; }
 .ho-table col.c-load  { width: 140px; }
 .ho-table col.c-mem   { width: 92px; }
 .ho-table col.c-duse  { width: 92px; }
@@ -1086,7 +1089,7 @@ td.password-state, td.password-cleared { color: var(--muted); }
 .ho-table col.c-notes { width: 150px; }
 
 .ho-table th { vertical-align: bottom; white-space: normal; }
-.ho-table th .th-sub { display: block; font-weight: 400; font-size: 11px; letter-spacing: 0; color: rgba(255, 255, 255, 0.72); margin-top: 1px; }
+.ho-table th .th-sub { display: block; font-weight: 400; font-size: 11px; letter-spacing: 0; color: rgba(255, 255, 255, 0.72); margin-top: 1px; word-break: keep-all; }
 .ho-table td { vertical-align: top; }
 .ho-table .num, .ho-table th.num { text-align: right; }
 .ho-table .ctr, .ho-table th.ctr { text-align: center; }

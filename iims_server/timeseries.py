@@ -16,6 +16,10 @@
     - RocketMQ 集群（scope='rocketmq_cluster'，2026-11-09 设计 §6 存储行）：
       `MqRaw.numeric` 白名单里的裸值，指标名保持裸名；`lane_*` 健康位、
       `collected_ts` 等非趋势键不进。
+    - K8s 集群（scope='k8s_cluster'，0024 / k8s_verdict 表契约）：`K8sRaw` 经
+      `k8s_verdict.numeric_metrics()` 的**集群级**四个键。逐节点键
+      （``k8s:<节点名>:limits_mem_pct`` 等）含节点名、无法进固定的趋势白名单，
+      且节点级曲线在集群粒度的趋势页没有读者——留在 `k8s_metrics` 快照与卡片里。
     """
 
 from __future__ import annotations
@@ -29,11 +33,14 @@ from iims.core.db_models import DbInspectionReport
 from . import db, paths
 from .dao import metric_timeseries as ts_dao
 from .dao.scope import internal_scope
+from .k8s_verdict import numeric_metrics
 
 __all__ = [
     "collect_and_store_timeseries",
     "FLINK_TIMESERIES_METRICS",
     "FLINK_METRIC_LABELS",
+    "ROCKETMQ_TIMESERIES_METRICS",
+    "K8S_TIMESERIES_METRICS",
 ]
 
 logger = logging.getLogger(__name__)
@@ -81,6 +88,43 @@ _ROCKETMQ_METRICS: tuple[str, ...] = (
     "broker_group_same_node", "ns_pod_ready_count", "nodeport_unreachable",
     "pv_partition_used_pct", "pv_partition_hosts_missing", "broker_heap_ratio",
 )
+
+#: 公开别名：趋势页的指标闭集合**只认这一份**（与 Flink 的公开别名同一理由）。
+ROCKETMQ_TIMESERIES_METRICS: tuple[str, ...] = _ROCKETMQ_METRICS
+
+#: RocketMQ 裸指标的中文标签（趋势页唯一标签来源，页面不许自己另写一份映射）。
+ROCKETMQ_METRIC_LABELS: dict[str, str] = {
+    "pod_not_ready": "Pod 未就绪数",
+    "pod_restarts_total_max": "Pod 重启累计最大值",
+    "pod_restarts_delta": "Pod 重启增量（跨轮）",
+    "warning_events_1h": "近 1h Warning 事件数",
+    "broker_group_total": "Broker 分组数",
+    "broker_group_incomplete_count": "Broker 组内配对残缺数",
+    "broker_group_same_node": "Broker 主备同节点组数",
+    "ns_pod_ready_count": "NameServer Pod 就绪数",
+    "nodeport_unreachable": "NodePort 不可达数",
+    "pv_partition_used_pct": "PV 分区使用率（%）",
+    "pv_partition_hosts_missing": "PV 宿主机缺指标数",
+    "broker_heap_ratio": "Broker 堆/Xmx 比",
+}
+
+#: K8s 集群级趋势白名单：`k8s_verdict.numeric_metrics()` 的四个固定键。
+#: 逐节点键（``k8s:<节点名>:…``）含节点名，不进固定白名单（见模块 docstring）。
+_K8S_METRICS: tuple[str, ...] = (
+    "k8s:nodes:total", "k8s:nodes:not_ready",
+    "k8s:pods:total", "k8s:pods:unscheduled_pending",
+)
+
+#: 公开别名：趋势页的指标闭集合**只认这一份**。
+K8S_TIMESERIES_METRICS: tuple[str, ...] = _K8S_METRICS
+
+#: K8s 裸指标的中文标签（趋势页唯一标签来源）。
+K8S_METRIC_LABELS: dict[str, str] = {
+    "k8s:nodes:total": "节点总数",
+    "k8s:nodes:not_ready": "未就绪节点数",
+    "k8s:pods:total": "容器组总数",
+    "k8s:pods:unscheduled_pending": "未调度 Pending 容器组数",
+}
 
 
 def _float_or_none(value: object) -> float | None:
@@ -190,6 +234,43 @@ def _rocketmq_records(rocketmq_results: list | None) -> list[dict]:
     return records
 
 
+def _k8s_records(k8s_results: list | None) -> list[dict]:
+    """K8s 轮次结果 → 时序记录（``(集群 id, 集群级白名单)``；车道 a：只记数据）。
+
+    ``k8s_results`` 是 executor 传的 ``(cluster_name, check, raw)`` 列表；
+    ``raw`` 缺席（采集失败的集群没有 raw）自然跳过。`K8sRaw` 没有 ``numeric``
+    字段（不同于 Flink/RocketMQ），集群级裸值由 `k8s_verdict.numeric_metrics`
+    从快照现算。
+    """
+    records: list[dict] = []
+    for _cluster_name, _check, raw in k8s_results or []:
+        if raw is None:
+            continue
+        if getattr(raw, "flags", None):
+            # 探测类早退（不可达/凭据失效）：快照没跑成，numeric_metrics 的 0 计数
+            # 会冒充"集群 0 节点"的事实——趋势里一条都不写（A13③ 同口径）。
+            continue
+        numeric = numeric_metrics(raw)
+        scope_id = getattr(raw, "cluster_id", "") or ""
+        if not scope_id:
+            continue
+        for metric in _K8S_METRICS:
+            value = numeric.get(metric)
+            if isinstance(value, bool):
+                continue
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                continue
+            records.append({
+                "scope": "k8s_cluster",
+                "scope_id": scope_id,
+                "metric_name": metric,
+                "metric_value": value,
+            })
+    return records
+
+
 def collect_and_store_timeseries(
     conn: sqlite3.Connection,
     slug: str,
@@ -198,6 +279,7 @@ def collect_and_store_timeseries(
     db_report: DbInspectionReport | None,
     flink_results: list | None = None,
     rocketmq_results: list | None = None,
+    k8s_results: list | None = None,
     collected_at: datetime | None = None,
 ) -> int:
     """把本轮巡检的指标写入 `metric_timeseries`，返回写入行数。
@@ -208,6 +290,7 @@ def collect_and_store_timeseries(
         records = (
             _host_records(hosts) + _db_records(db_report)
             + _flink_records(flink_results) + _rocketmq_records(rocketmq_results)
+            + _k8s_records(k8s_results)
         )
         if not records:
             return 0

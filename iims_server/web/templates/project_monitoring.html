@@ -97,7 +97,7 @@
         <tr class="{{ row.row_cls }}" data-ho-ip="{{ row.ip }}">
           <td class="ho-ip mono"><a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/' ~ row.ip }}" title="查看 {{ row.ip }} 的主机详情">{{ row.ip }}</a></td>
           <td class="{{ row.system.cls }}">{{ row.system.text }}</td>
-          <td class="num {{ row.specs.cls }}">{{ row.specs.text }}</td>
+          <td class="num {{ row.specs.cls }}"{% if row.specs.title %} title="{{ row.specs.title }}"{% endif %}>{{ row.specs.text }}</td>
           <td class="ctr mono ho-load {{ row.load.cls }}"{% if row.load.title %} title="{{ row.load.title }}"{% endif %}>{{ row.load.text }}</td>
           <td class="num {{ row.mem_use.cls }}"{% if row.mem_use.title %} title="{{ row.mem_use.title }}"{% endif %}>{{ row.mem_use.text }}</td>
           <td class="num {{ row.disk_use.cls }}"{% if row.disk_use.title %} title="{{ row.disk_use.title }}"{% endif %}>{{ row.disk_use.text }}</td>
@@ -112,7 +112,7 @@
   </div>
 
   <ul class="ho-foot">
-    <li><b>DISK(GB)</b> 为根分区容量（<span class="mono">disk_capacity_tb × 1024</span>），不是整机磁盘总和。</li>
+    <li><b>规格</b>列三段依次是 <b>CPU 核数 / 内存容量 / 根分区容量</b>，容量单位为 GB、已四舍五入取整并省略 G（悬停看精确值）；根分区容量 = <span class="mono">disk_capacity_tb × 1024</span>，不是整机磁盘总和。</li>
     <li><b>使用率 &gt; 80% 的分区</b>是采集层固定 80% 线挑出的清单；结论层对根分区 &gt;1TB 的主机按 <b>85%</b> 判告警，两者不是同一层口径。</li>
     <li><b>CPU 负载</b>为 1/5/15 分钟平均负载（<span class="mono">/proc/loadavg</span>），两位小数拼接；任一档缺失显示「未采集」。</li>
     <li>内存 / 磁盘使用率的红黄档与 <span class="mono">host_thresholds.host_verdict()</span> 定级一致：内存 80% 告警，磁盘按本机容量 80% / 85%，70% 起警戒。</li>

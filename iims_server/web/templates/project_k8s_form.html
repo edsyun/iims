@@ -1,0 +1,155 @@
+{% extends "base.html" %}
+{% block title %}{{ '编辑' if cluster else '新增' }}K8s 集群 · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>{{ '编辑集群' if cluster else '新增集群' }}</h1>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+<p class="page-context">
+  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
+  <span class="sep">/</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
+  <span class="sep">/</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/k8s' }}">K8s 集群</a>
+  <span class="sep">/</span>
+  <span>{{ '编辑' if cluster else '新增' }}</span>
+</p>
+
+{% set fv = form_values or {} %}
+{% set fk = fv.get('fail_keys') or [] %}
+<form method="post"
+      action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/k8s/clusters' ~ ('/' ~ cluster.id ~ '/update' if cluster else '/new') }}"
+      class="form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+
+  <section class="card">
+    <div class="card-header"><h2>基本信息</h2></div>
+    <div class="grid-form">
+      <label class="field" style="grid-column: 1 / -1;"><span>集群名称</span>
+        <input type="text" id="name" name="name" value="{{ fv.get('name', '') }}" required
+               placeholder="例如：prod-k8s">
+      </label>
+      <label class="field" style="grid-column: 1 / -1;"><span>API 地址</span>
+        <input type="text" id="base_url" name="base_url" value="{{ fv.get('base_url', '') }}" required
+               placeholder="KubeSphere 网关或 apiserver，例如 https://10.178.8.113:30880（只读凭据另存）">
+      </label>
+      <div class="field" style="grid-column: 1 / -1;"><span>认证通道</span>
+        <p><span class="tag tag-muted">静态 token（static_token）</span></p>
+        <p class="muted">首期只有通道 B：只读 ServiceAccount token（登录态通道未启用）。token 在下方「凭据」区保存。</p>
+      </div>
+      <label class="field" style="grid-column: 1 / -1;"><span>token 文件路径（兜底）</span>
+        <input type="text" id="token_file_path" name="token_file_path"
+               value="{{ fv.get('token_file_path', '') }}"
+               placeholder="留空 = 不用文件通道；填写则要求文件权限 600">
+        <p class="muted">兜底通道③：token 文件挂载在服务器本机时的路径（属主可读之外无权限位才收）。已存密文 token 时优先用密文。</p>
+      </label>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-header"><h2>T2 监控代理（Prometheus）</h2></div>
+    <div class="grid-form">
+      <label class="field"><span>监控命名空间</span>
+        <input type="text" id="monitoring_namespace" name="monitoring_namespace"
+               value="{{ fv.get('monitoring_namespace', 'kubesphere-monitoring-system') }}"
+               placeholder="默认 kubesphere-monitoring-system">
+      </label>
+      <label class="field"><span>代理 Service</span>
+        <input type="text" id="prometheus_service" name="prometheus_service"
+               value="{{ fv.get('prometheus_service', 'prometheus-k8s') }}"
+               placeholder="默认 prometheus-k8s">
+      </label>
+      <label class="field"><span>代理端口</span>
+        <input type="number" id="prometheus_port" name="prometheus_port"
+               value="{{ fv.get('prometheus_port', 9090) }}" min="1" max="65535">
+      </label>
+      <label class="field"><span>快照截止（秒）</span>
+        <input type="number" id="deadline_seconds" name="deadline_seconds" step="1" min="0"
+               value="{{ fv.get('deadline_seconds', 60) }}"
+               placeholder="0 = 不限制；超时会停在本轮已完成部分，绝不拖垮整轮巡检">
+      </label>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-header"><h2>范围与人工事实</h2></div>
+    <div class="grid-form">
+      <label class="field" style="grid-column: 1 / -1;"><span>命名空间白名单</span>
+        <textarea id="in_scope_text" name="in_scope_text" rows="4"
+                  placeholder="每行一个命名空间；留空 = 全集群范围（平台级车道）">{{ fv.get('in_scope_text', '') }}</textarea>
+        <p class="muted">范围外的对象不进判定（最小披露）：明细、命中项与指标都只覆盖白名单内。</p>
+      </label>
+      <label class="field" style="grid-column: 1 / -1;"><span>「预期为 0」白名单</span>
+        <textarea id="expect_empty_text" name="expect_empty_text" rows="4"
+                  placeholder="每行一条三段式标识：工作空间/命名空间/名称&#10;两段式（命名空间/名称）也可以">{{ fv.get('expect_empty_text', '') }}</textarea>
+        <p class="muted">计划内为 0 的对象登记在这里（如定时清理的 Job），否则「副本缩容到 0」会按异常预警。</p>
+      </label>
+      <label class="field" style="grid-column: 1 / -1;"><span>对外入口清单</span>
+        <textarea id="entry_services_text" name="entry_services_text" rows="4"
+                  placeholder="每行一条三段式标识：工作空间/命名空间/名称">{{ fv.get('entry_services_text', '') }}</textarea>
+        <p class="muted">K17「对外入口无后端」判据的人工事实：不登记就只能把所有 NodePort 空后端一起冤枉判红；同时这里是快照 endpointslices 的取数清单。</p>
+      </label>
+      <label class="field"><span>期望 master 台数</span>
+        <input type="number" id="expected_master_count" name="expected_master_count" min="0"
+               value="{{ fv.get('expected_master_count') if fv.get('expected_master_count') is not none else '' }}"
+               placeholder="留空 = 不做台数比对（K3 基线，配置事实不是阈值）">
+      </label>
+      <label class="field"><span>期望 worker 台数</span>
+        <input type="number" id="expected_worker_count" name="expected_worker_count" min="0"
+               value="{{ fv.get('expected_worker_count') if fv.get('expected_worker_count') is not none else '' }}"
+               placeholder="留空 = 不做台数比对">
+      </label>
+      <label class="field"><span>事件窗口（秒）</span>
+        <input type="number" id="event_window_seconds" name="event_window_seconds" step="1" min="1"
+               value="{{ fv.get('event_window_seconds', 86400) }}"
+               placeholder="默认 86400（24 小时）：Warning 事件按这个窗口算增量">
+      </label>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-header"><h2>判定口径</h2></div>
+    <div class="grid-form">
+      <div class="field" style="grid-column: 1 / -1;"><span>判 fail 的检查项</span>
+        {% for opt in fail_keys_options %}
+        <label class="check">
+          <input type="checkbox" name="fail_keys" value="{{ opt.key }}" {{ 'checked' if opt.key in fk else '' }}>
+          {{ opt.label }}<span class="mono muted">（{{ opt.key }}）</span>
+        </label>
+        {% endfor %}
+        <p class="muted">勾选项命中红档时整轮判「异常」（并触发轮次异常通知）；不勾的命中项只影响卡片颜色与预警。全部不勾 = 按默认口径。</p>
+      </div>
+      <label class="check" style="grid-column: 1 / -1;">
+        <input type="checkbox" name="enabled" {{ 'checked' if fv.get('enabled', True) else '' }}>
+        启用（启用后参与定时采集与每日巡检）
+      </label>
+    </div>
+  </section>
+
+  <div class="actions">
+    <button type="submit" class="btn primary">{{ '保存修改' if cluster else '创建集群' }}</button>
+    <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/k8s' }}" class="btn">取消</a>
+  </div>
+</form>
+
+{% if cluster %}
+<section class="card">
+  <div class="card-header"><h2>凭据（只读 SA token）</h2></div>
+  <p class="muted">当前状态：{{ credential_label or '未设置' }}</p>
+  <form method="post"
+        action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/k8s/clusters/' ~ cluster.id ~ '/credential' }}"
+        class="form grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+    <label class="field"><span>SA token</span>
+      <input type="password" id="token" name="token" value=""
+             placeholder="留空 = 不修改（只读 ServiceAccount 的 Bearer token，密文入库）">
+    </label>
+    <label class="check" style="grid-column: 1 / -1;">
+      <input type="checkbox" name="clear_secrets" value="on">
+      清空凭据（勾选后无论上面填了什么，token 都会被清空）
+    </label>
+    <div class="actions" style="grid-column: 1 / -1;">
+      <button type="submit" class="btn primary">保存凭据</button>
+    </div>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

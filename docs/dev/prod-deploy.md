@@ -299,7 +299,7 @@ docker compose down -v               # ⚠️ 删卷（清掉 iims.db + secret.k
 
 | 变量 | 默认值 | 用途 |
 | --- | --- | --- |
-| `IIMS_VERSION` | `1.1.3` | `docker-compose.yml` 中镜像 tag，格式 `${IIMS_VERSION:-1.1.3}`；升级时改 `.env` 或命令行 `IIMS_VERSION=x.y.z docker compose up -d` 拉新镜像 |
+| `IIMS_VERSION` | `1.1.4` | `docker-compose.yml` 中镜像 tag，格式 `${IIMS_VERSION:-1.1.4}`；升级时改 `.env` 或命令行 `IIMS_VERSION=x.y.z docker compose up -d` 拉新镜像 |
 | `IIMS_ADMIN_PASSWORD` | — | 首次启动建超管的口令（**只在库里还没有用户时用**） |
 | `IIMS_ADMIN_USERNAME` | `admin` | 首个超管用户名 |
 | `IIMS_AUTO_INIT` | `1` | `1` = 首次启动自动 init；之后改 `0` 避免每次重启重跑 |

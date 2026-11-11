@@ -25,6 +25,17 @@
     PV 水位与堆占比（`warning_only` 封顶黄，不进上面的阈值比较）等条件判据；
   - **已判 `fail` 的集群整体跳过**：轮次异常通知已负责。
   - 对象标识（`AlertTrigger.ip`）是**集群名**，抑制键不互吞。
+- K8s 集群（0024 迁移 / k8s_verdict 表契约，与上面两族同构）：
+  - **纯阈值指标**（`k8s_*` 已在 `alert_rules` 派生登记，项目级可覆盖）：节点内存/CPU
+    超配率与容器组占比——从 `numeric_metrics()` 的逐节点键取**全集群最大值**（判定层
+    的节点全量口径，K4/K5）。工作空间汇总 / 24h 重启 / Pending 时长 / PVC 水位四项的
+    数值只活在判定层内部（prom 快照 / Pod 现算），这里**不重复实现第二份口径**——
+    它们的现象由下面直发通道覆盖（`k8s_workspace_limits_pct` 只登记了红线档，缺档
+    整档跳过是引擎的既有约定，不是这里新增的豁免）；
+  - **verdict 直发**（`K8sCheck.alert_keys` / `warning_keys`）：不可达/凭据失效以外的
+    条件判据（副本基线、入口后端、Pending 超时、PVC 丢失/水位等）——阈值比较已在
+    `k8s_verdict` 做过，这里只做「落记录 + 抑制窗口 + 发邮件」；
+  - **已判 `fail` 的集群整体跳过**：轮次异常通知已负责。
 
 **告警级别**：
 - warning：指标超过警戒阈值（如磁盘 70%）
@@ -55,6 +66,7 @@ __all__ = [
     "check_db_alerts",
     "check_flink_alerts",
     "check_rocketmq_alerts",
+    "check_k8s_alerts",
     "process_alerts_for_run",
 ]
 
@@ -201,15 +213,17 @@ _ROCKETMQ_METRIC_SOURCES: dict[str, str] = {
 _ROCKETMQ_LOWER_IS_WORSE: frozenset[str] = frozenset()
 
 
-def _flink_item_label(metric: str) -> str:
-    """告警对象的中文名：规则页标签 → Flink/RocketMQ 检查项标签 → 原样 key。"""
+def _family_item_label(metric: str) -> str:
+    """告警对象的中文名：规则页标签 → Flink/RocketMQ/K8s 检查项标签 → 原样 key。"""
     from .flink_verdict import ITEM_LABELS as FLINK_LABELS
+    from .k8s_verdict import ITEM_LABELS as K8S_LABELS
     from .rocketmq_verdict import ITEM_LABELS as ROCKETMQ_LABELS
 
     return (
         rules_dao.METRIC_LABELS.get(metric)
         or FLINK_LABELS.get(metric)
         or ROCKETMQ_LABELS.get(metric)
+        or K8S_LABELS.get(metric)
         or metric
     )
 
@@ -302,6 +316,103 @@ def check_rocketmq_alerts(
             triggers.append(AlertTrigger(
                 ip=cluster_name, metric=key,
                 value=_event_value(numeric, key),
+                threshold=0.0, level="warning",
+            ))
+    return triggers
+
+
+#: K8s 告警指标（`alert_rules` 侧）← `numeric_metrics()` 逐节点键的**后缀**。
+#: 数值 = 全集群最大值（判定层 K4/K5 的节点全量口径：任一节点超限都该有人被通知）。
+#: 工作空间汇总 / 24h 重启 / Pending / PVC 水位不在这里派生（口径只在判定层，
+# 见模块 docstring 的 K8s 小节）。
+_K8S_THRESHOLD_SOURCES: dict[str, str] = {
+    "k8s_node_limits_mem_pct": ":limits_mem_pct",
+    "k8s_node_limits_cpu_pct": ":limits_cpu_pct",
+    "k8s_node_pods_pct": ":pods_pct",
+}
+
+
+def _k8s_threshold_values(raw) -> dict[str, float]:
+    """`K8sRaw` → 三个节点级阈值指标的取值（逐节点键取最大值；缺键不造 0）。"""
+    from .k8s_verdict import numeric_metrics as k8s_numeric
+
+    numeric = k8s_numeric(raw)
+    values: dict[str, float] = {}
+    for metric, suffix in _K8S_THRESHOLD_SOURCES.items():
+        candidates = [
+            float(v) for k, v in numeric.items()
+            if k.endswith(suffix) and not isinstance(v, bool)
+        ]
+        if candidates:
+            values[metric] = max(candidates)
+    return values
+
+
+def check_k8s_alerts(
+    scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    k8s_results: Sequence,
+) -> list[AlertTrigger]:
+    """检查一轮巡检的 K8s 集群结果是否触发告警（0024 / k8s_verdict 表契约）。
+
+    Args:
+        k8s_results: ``(cluster_name, check, raw)`` 三元组列表——``check`` 是
+            `k8s_verdict.K8sCheck`（轮次车道判定结果），``raw`` 是 `K8sRaw`
+            （探测类早退的 flagged raw 没有快照，阈值检测自然跳过）。
+            **只由巡检轮次构造**（车道 a）。
+
+    Returns:
+        触发的告警列表（``AlertTrigger.ip`` = 集群名）。
+    """
+    triggers: list[AlertTrigger] = []
+    for cluster_name, check, raw in k8s_results or []:
+        if getattr(check, "verdict", "ok") == "fail":
+            # 已判 fail 的不再进告警引擎（轮次异常通知负责，双发是噪声）
+            continue
+        produced: set[str] = set()
+
+        # ---- (a) 纯阈值指标：走 alert_rules（项目级可覆盖），与卡片颜色解耦 ----
+        values = _k8s_threshold_values(raw) if raw is not None else {}
+        for metric, value in values.items():
+            produced.add(metric)
+            # 与 Flink/RocketMQ 分支同口径：缺档整档跳过（get_threshold_or_none），
+            # 不靠 get_threshold 的 80.0 兜底——k8s_workspace_limits_pct 只有红线档，
+            # 接进来也照这个形状
+            critical_threshold = rules_dao.get_threshold_or_none(
+                scope, conn, project_id, metric, level="critical"
+            )
+            if critical_threshold is not None and value >= critical_threshold:
+                triggers.append(AlertTrigger(
+                    ip=cluster_name, metric=metric, value=value,
+                    threshold=critical_threshold, level="critical",
+                ))
+                continue
+            warning_threshold = rules_dao.get_threshold_or_none(
+                scope, conn, project_id, metric, level="warning"
+            )
+            if warning_threshold is not None and value >= warning_threshold:
+                triggers.append(AlertTrigger(
+                    ip=cluster_name, metric=metric, value=value,
+                    threshold=warning_threshold, level="warning",
+                ))
+
+        # ---- (b) verdict 的红色预警 / 黄标：条件判据直发（阈值比较已在 verdict 做过）----
+        # 指标名是检查项 key（k8s_verdict.ITEM_LABELS），与 (a) 的 `k8s_*` 命名空间不同；
+        # 载荷值恒为事件语义占位 1.0（`K8sRaw` 没有 numeric 字典，检查项键与
+        # numeric_metrics 的 `k8s:…` 键也不是同一命名空间，无可取的真实值）。
+        for key, text in zip(getattr(check, "alert_keys", []), getattr(check, "alerts", [])):
+            triggers.append(AlertTrigger(
+                ip=cluster_name, metric=key,
+                value=1.0,
+                threshold=0.0, level="critical",
+            ))
+        for key, text in zip(
+            getattr(check, "warning_keys", []), getattr(check, "warnings", []),
+        ):
+            triggers.append(AlertTrigger(
+                ip=cluster_name, metric=key,
+                value=1.0,
                 threshold=0.0, level="warning",
             ))
     return triggers
@@ -475,6 +586,7 @@ def process_alerts_for_run(
     db_report=None,
     flink_results: Sequence | None = None,
     rocketmq_results: Sequence | None = None,
+    k8s_results: Sequence | None = None,
 ) -> dict:
     """处理一轮巡检的告警：检查阈值、记录告警、发送通知。
 
@@ -489,19 +601,25 @@ def process_alerts_for_run(
             见 :func:`check_flink_alerts`）——**只由巡检轮次传入**（车道 a）。
         rocketmq_results: RocketMQ 集群的 ``(cluster_name, check, raw)`` 列表
             （可选；见 :func:`check_rocketmq_alerts`）——**只由巡检轮次传入**（车道 a）。
+        k8s_results: K8s 集群的 ``(cluster_name, check, raw)`` 列表（可选；
+            见 :func:`check_k8s_alerts`）——**只由巡检轮次传入**（车道 a）。
 
     Returns:
         {"checked": int, "triggered": int, "notified": int, "suppressed": int}
-        其中 checked = 主机数 + DB 实例数 + Flink 链路数 + RocketMQ 集群数。
+        其中 checked = 主机数 + DB 实例数 + Flink 链路数 + RocketMQ 集群数 + K8s 集群数。
     """
     scope = internal_scope()
     hosts = hosts_data.get("hosts", [])
     db_checks = list(getattr(db_report, "checks", None) or [])
     flink_results = list(flink_results or [])
     rocketmq_results = list(rocketmq_results or [])
+    k8s_results = list(k8s_results or [])
 
     result = {
-        "checked": len(hosts) + len(db_checks) + len(flink_results) + len(rocketmq_results),
+        "checked": (
+            len(hosts) + len(db_checks) + len(flink_results)
+            + len(rocketmq_results) + len(k8s_results)
+        ),
         "triggered": 0,
         "notified": 0,
         "suppressed": 0,
@@ -519,6 +637,7 @@ def process_alerts_for_run(
     triggers.extend(check_db_alerts(scope, conn, project_id, db_report))
     triggers.extend(check_flink_alerts(scope, conn, project_id, flink_results))
     triggers.extend(check_rocketmq_alerts(scope, conn, project_id, rocketmq_results))
+    triggers.extend(check_k8s_alerts(scope, conn, project_id, k8s_results))
 
     for trigger in triggers:
         result["triggered"] += 1
@@ -562,7 +681,7 @@ def process_alerts_for_run(
 
         project = projects_dao.get(internal_scope(), conn, project_id)
         project_name = project.name if project else project_id
-        metric_label = _flink_item_label(trigger.metric)
+        metric_label = _family_item_label(trigger.metric)
         email_outcome = email_notify.send_threshold_alert_email(
             project_id,
             conn=conn,

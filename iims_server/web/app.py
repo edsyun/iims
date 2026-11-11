@@ -44,6 +44,7 @@ from .routes_agent import router as agent_router
 from .routes_slow_sql import router as slow_sql_router
 from .routes_flink import router as flink_router
 from .routes_rocketmq import router as rocketmq_router
+from .routes_k8s import router as k8s_router
 
 __all__ = ["create_app", "STATIC_DIR"]
 
@@ -229,6 +230,9 @@ def create_app(
     # RocketMQ 集群管理（`/projects/{project_id}/rocketmq...`，2026-11-09 设计 §6）：
     # 比 `/projects/{project_id}` 多一段，不冲突。插在 flink 之后、alerts 之前。
     app.include_router(rocketmq_router, prefix=prefix)
+    # K8s 集群管理（`/projects/{project_id}/k8s...`，0024 迁移 / k8s_verdict 表契约）：
+    # 比 `/projects/{project_id}` 多一段，不冲突。插在 rocketmq 之后、alerts 之前。
+    app.include_router(k8s_router, prefix=prefix)
     # 巡检轮次（S3）：`/projects/{project_id}/inspect/*` 与 `/runs/*`。前者比
     # `/projects/{project_id}` 多一段、不冲突；后者是完全独立的前缀。放在最后只为保持
     # "先页面后轮次"的阅读顺序。

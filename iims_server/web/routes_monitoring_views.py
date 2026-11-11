@@ -670,7 +670,7 @@ def _list_page(
     summaries: dict[str, dict[str, Any]] = {}
     for asset in assets:
         summary = host_dao.get_metrics_summary(scope, conn, project.slug, asset.ip)
-        # 一览表（12 列）与状态共用同一份 summary：同一台主机不查第二遍
+        # 一览表（8 列）与状态共用同一份 summary：同一台主机不查第二遍
         summaries[asset.ip] = summary
         # 停用主机的健康状态没有意义：不评估、不计入告警（避免陈旧数据反复报警）
         status = (

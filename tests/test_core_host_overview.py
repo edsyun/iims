@@ -6,6 +6,8 @@
 - 缺值「未采集」（``cell-na``）与采到但空「无」（``cell-none``）是两个 class，不许混；
 - 上色与 ``host_thresholds`` 同口径（>1TB 主机磁盘线 85%、警戒档 70 起）；
 - 负载三档拼接 ``0.64/0.97/0.96``，任一缺失整格「未采集」，不补 0；
+- 规格三段 ``24C/62/2048``：省空间所以不带 G、容量四舍五入取整，精确值留在
+  ``title``（悬停可见，信息不丢）；缺任一段整格「未采集」，不输出残句；
 - 整台未采集整行「未采集」，手工字段回落「未知」，不报错。
 """
 
@@ -43,7 +45,8 @@ def test_full_row_shapes_all_ten_columns():
     assert row["collected"] is True
     assert row["row_cls"] == "ho-row-watch"  # 内存 76% 警戒档
     assert row["system"]["text"] == "Ubuntu 18.04.6 LTS"
-    assert row["specs"]["text"] == "24C/62G/2048G"
+    assert row["specs"]["text"] == "24C/62/2048"
+    assert row["specs"]["title"] == "CPU 24 核 · 内存 62 GB · 根分区 2048 GB"
     assert row["apps"]["compact_text"] == "mysql.service, mysqld_exporter.service, node_exporter.service"
     assert row["apps"]["full"] == "mysql.service\nmysqld_exporter.service\nnode_exporter.service"
     assert row["load"]["text"] == "0.64/0.97/0.96"
@@ -51,6 +54,44 @@ def test_full_row_shapes_all_ten_columns():
     assert row["disk_use"]["text"] == "57%" and row["disk_use"]["cls"] == ""
     assert row["over80"]["text"] == "无" and row["over80"]["cls"] == "cell-none" and row["over80"]["compact_text"] == ""
     assert row["notes"]["text"] == "测试备注信息" and row["notes"]["cls"] == "" and row["notes"]["title"] == "测试备注信息"
+
+
+def test_specs_cell_drops_g_and_rounds_but_keeps_exact_values_in_title():
+    """压缩口径：``8C/15.112G/96.275G`` → ``8C/15/96``（无 G、取整）。
+
+    省的是横向空间，不是信息：精确值仍在 ``title`` 里（悬停可见）。
+    """
+    summary = _full_summary() | {
+        "cpu_cores": 8,
+        "memory_capacity_gb": 15.112,
+        "disk_capacity_tb": 96.275 / 1024,
+    }
+    row = ho.overview_row(ip="i", type_="t", environment="e", summary=summary)
+    assert row["specs"]["text"] == "8C/15/96"
+    assert "G" not in row["specs"]["text"]
+    assert "15.112 GB" in row["specs"]["title"]
+    assert "96.275 GB" in row["specs"]["title"]
+
+
+def test_specs_cell_rounds_half_up_not_truncates():
+    """60.7916 取整是 61（四舍五入），不是截断成 60。"""
+    row = ho.overview_row(
+        ip="i",
+        type_="t",
+        environment="e",
+        summary=_full_summary() | {"memory_capacity_gb": 60.7916},
+    )
+    assert row["specs"]["text"] == "24C/61/2048"
+
+
+def test_specs_cell_missing_any_segment_is_na_not_a_partial_string():
+    """三段缺任一段 → 整格「未采集」，绝不输出 ``24C//2048`` 这种残句。"""
+    for missing in ("cpu_cores", "memory_capacity_gb", "disk_capacity_tb"):
+        summary = _full_summary()
+        del summary[missing]
+        row = ho.overview_row(ip="i", type_="t", environment="e", summary=summary)
+        assert row["specs"]["text"] == "未采集", missing
+        assert row["specs"]["cls"] == "cell-na", missing
 
 
 def test_watch_band_title_states_the_upper_bound_for_memory_not_the_disk_line():

@@ -177,6 +177,13 @@ ACTION_LABELS: dict[str, str] = {
     "delete_rocketmq_cluster": "删除 RocketMQ 集群",
     "toggle_rocketmq_cluster": "切换 RocketMQ 集群启停",
     "save_rocketmq_credential": "保存 RocketMQ 集群凭据",
+    # K8s 集群管理（`routes_k8s.py`）：增删改 + 启停 + 凭据。
+    # `detail` 只记集群名称与布尔状态，**绝不记**凭据明文或密文。
+    "create_k8s_cluster": "新建 K8s 集群",
+    "update_k8s_cluster": "修改 K8s 集群",
+    "delete_k8s_cluster": "删除 K8s 集群",
+    "toggle_k8s_cluster": "切换 K8s 集群启停",
+    "save_k8s_credential": "保存 K8s 集群凭据",
 }
 
 

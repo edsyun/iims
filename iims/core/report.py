@@ -214,8 +214,8 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
 .host-metrics .hm-more { color: #8b939c; font-size: 12px; }
 .host-metrics .hm-empty, .db-metrics .dm-empty { color: #b9c0c8; }
 
-/* —— 主机资源监控一览表（7 列宽表，``_host_overview_block``）——
-   合并类型+环境、CPU+RAM+DISK 为规格，合计约 990px；
+/* —— 主机资源监控一览表（8 列宽表，``_host_overview_block``）——
+   合并类型+环境、CPU+RAM+DISK 为规格，合计约 944px（与 _HOST_OVERVIEW_COL_WIDTHS 等宽）；
    行装配与上色走 ``host_overview`` / ``host_thresholds.metric_level``，
    与监控页同一套 class（cell-bad / cell-watch / cell-na / cell-none）。 */
 .ho-block { margin: 6px 8px 22px; }
@@ -236,7 +236,7 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
 }
 .ho-scroll:focus-visible { outline: 2px solid #b8963e; outline-offset: 1px; }
 .ho-table {
-  width: 990px; min-width: 990px; table-layout: fixed;
+  width: 944px; min-width: 944px; table-layout: fixed;
   border-collapse: collapse; font-size: 13px;
 }
 .ho-table thead th {
@@ -248,6 +248,10 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
 .ho-table thead th .ho-th-sub {
   display: block; margin-top: 2px;
   font-size: 11px; font-weight: 400; color: #8b939c; letter-spacing: 0;
+  /* 只在 / 处换行：「根分区」不许被拆成「根」+「分区」 */
+  word-break: keep-all;
+  /* 规格列收窄后副标签会超宽：允许换行，别顶到邻列 */
+  white-space: normal;
 }
 .ho-table tbody td {
   padding: 9px 10px; border-bottom: 1px solid #ece7dd;
@@ -690,11 +694,12 @@ def _host_summary_row(
     )
 
 
-#: 一览表 8 列的固定列宽（CPU+RAM+DISK 合并为规格，合计约 954px）。
-_HOST_OVERVIEW_COL_WIDTHS = (130, 110, 110, 140, 92, 92, 130, 150)
+#: 一览表 8 列的固定列宽（CPU+RAM+DISK 合并为规格，合计约 944px）。
+#: 规格列 100px：单元格已压缩成 ``8C/61/96``（无 G、容量取整），再窄一行放不下。
+_HOST_OVERVIEW_COL_WIDTHS = (130, 110, 100, 140, 92, 92, 130, 150)
 
 #: 一览表表头： ``(data-col, 标签, 副标签, 对齐类)``。副标签把口径写在表头上
-#: （DISK=根分区、负载=1/5/15、分区=采集线 80%），不靠人记得。
+#: （规格三段=CPU/RAM/根分区、负载=1/5/15、分区=采集线 80%），不靠人记得。
 _HOST_OVERVIEW_HEAD = (
     ("ip", "IP", "", ""),
     ("system_type", "系统", "", ""),
@@ -794,7 +799,9 @@ def _host_overview_block(rows: list[dict], collected_at: str = "") -> list[str]:
     parts += [
         "</tbody></table></div>",
         '<ul class="ho-foot">'
-        "<li><b>DISK(GB)</b> 是<b>根分区</b>容量（disk_capacity_tb × 1024），不是整机全部磁盘之和。</li>"
+        "<li><b>规格</b>列三段依次是 <b>CPU 核数 / 内存容量 / 根分区容量</b>，容量单位为 GB、"
+        "已四舍五入取整并省略 G（悬停可看原始精确值）；根分区容量 = disk_capacity_tb × 1024，"
+        "不是整机全部磁盘之和。</li>"
         "<li><b>使用率 &gt; 80% 的分区</b>是<b>采集层固定 80% 线</b>筛出的分区清单，与结论层的告警线<b>不同</b>："
         "根分区容量 &gt; 1TB 的主机，磁盘告警线是 <b>85%</b>，其余 80%；70% 起算警戒档。</li>"
         "<li><b>CPU 负载</b>是 1 / 5 / 15 分钟平均负载（/proc/loadavg），缺失时显示「未采集」，不补 0。</li>"
@@ -1272,6 +1279,109 @@ def _rocketmq_section(rocketmq_report: dict) -> str:
         return _wrap_details(f"{icon} {summary}", bool(fail_n or attention_n), "".join(body))
     # 只有 note（集群采集编排层失败）也要出声，不许静默消失
     return _wrap_details("🟡 RocketMQ 巡检详情（本轮未采集到集群）", False, "".join(body))
+
+
+# ---------------------------------------------------------------------------
+# K8s 集群巡检分区：0024 迁移 / k8s_verdict 表契约（S2 Web 层）。
+# 刻意复用 `_rocketmq_section` 的分区结构与 `.db-card` 骨架（零新增 CSS）；
+# 与 RocketMQ 的唯一差异是 K19b「待人工确认」**独立成区块**（k8s_verdict K8sCheck
+# 的字段约定：报告与 Web 都不许把它塞进处置建议小字）。
+# ---------------------------------------------------------------------------
+
+def _k8s_card(cluster: dict) -> str:
+    """一个 K8s 集群的卡片：卡头 + 指标网格 + 说明 + 待人工确认 + 处置。"""
+    cls = _mq_row_class(cluster)
+    if cluster.get("verdict") == "fail":
+        conclusion = _ROCKETMQ_CONCLUSIONS["fail"]
+    else:
+        conclusion = _ROCKETMQ_CONCLUSIONS.get(str(cluster.get("severity") or "ok"), "正常")
+    n_items = len(cluster.get("metrics") or {})  # 本轮实际命中的检查项数（动态，不写死）
+    elapsed = cluster.get("elapsed_ms")
+    elapsed_text = (
+        f"{elapsed / 1000:.1f} s"
+        if isinstance(elapsed, (int, float)) and elapsed > 0
+        else "-"
+    )
+    grid = "".join(_db_card_rows(cluster.get("metrics")))
+
+    notes: list[str] = []
+    for text in cluster.get("fail_reasons") or []:
+        notes.append(f"【异常】{text}")
+    for text in cluster.get("alerts") or []:
+        notes.append(f"【需关注】{text}")
+    for text in cluster.get("warnings") or []:
+        notes.append(f"【预警】{text}")
+    for text in cluster.get("messages") or []:
+        if text not in notes:
+            notes.append(text)
+    notes_html = (
+        f'<ul class="db-notes">{"".join(f"<li>{escape(n)}</li>" for n in notes)}</ul>'
+        if notes
+        else ""
+    )
+    # K19b 待人工确认：首期唯一无法机器闭环的环节，独立成区块（D-13）。
+    pending_manual: list[str] = cluster.get("pending_manual") or []
+    pending_html = (
+        '<ul class="db-notes">'
+        + "".join(f"<li><strong>待人工确认：</strong>{escape(t)}</li>" for t in pending_manual)
+        + "</ul>"
+        if pending_manual
+        else ""
+    )
+    actions = cluster.get("actions") or []
+    actions_html = (
+        '<ul class="db-notes">'
+        + "".join(f"<li><strong>处置：</strong>{escape(a)}</li>" for a in actions)
+        + "</ul>"
+        if actions
+        else ""
+    )
+    return (
+        f'<section class="db-card db-{cls}">'
+        '<div class="db-head">'
+        f'<span class="db-name">{escape(str(cluster.get("name") or ""))}</span>'
+        f'<span class="db-kind">K8s 集群</span>'
+        f'<span class="db-elapsed">{escape(elapsed_text)} · {n_items} 项检查</span>'
+        f'<span class="badge badge-{cls}">{escape(conclusion)}</span>'
+        "</div>"
+        f'<table class="db-metrics"><tbody>{grid}</tbody></table>'
+        f"{notes_html}"
+        f"{pending_html}"
+        f"{actions_html}"
+        "</section>"
+    )
+
+
+def _k8s_section(k8s_report: dict) -> str:
+    """「K8s 集群巡检」整个分区（<details> 包裹；有 fail 时自动展开）。"""
+    clusters = k8s_report.get("clusters") or []
+    body: list[str] = []
+    note = str(k8s_report.get("note") or "").strip()
+    if note:
+        body.append(f'<p class="section-empty">{escape(note)}</p>')
+    if clusters:
+        fail_n = sum(1 for item in clusters if item.get("verdict") == "fail")
+        attention_n = sum(
+            1 for item in clusters
+            if item.get("severity") == "critical" and item.get("verdict") != "fail"
+        )
+        warn_n = sum(
+            1 for item in clusters
+            if item.get("severity") == "warning" and item.get("verdict") != "fail"
+        )
+        body.append('<div class="db-cards">')
+        body.extend(_k8s_card(item) for item in clusters)
+        body.append("</div>")
+        summary = (
+            f"K8s 集群巡检详情 共 {len(clusters)} 个集群"
+            + (f" · {fail_n} 个异常" if fail_n else "")
+            + (f" · {attention_n} 个需关注" if attention_n else "")
+            + (f" · {warn_n} 个预警" if warn_n else "")
+        )
+        icon = "🔴" if fail_n else ("🟡" if attention_n or warn_n else "✅")
+        return _wrap_details(f"{icon} {summary}", bool(fail_n or attention_n), "".join(body))
+    # 只有 note（集群采集编排层失败）也要出声，不许静默消失
+    return _wrap_details("🟡 K8s 集群巡检详情（本轮未采集到集群）", False, "".join(body))
 
 
 def _db_slow_sql_note(check) -> str:
@@ -1754,6 +1864,7 @@ def render_html(
     *,
     flink_report: dict | None = None,
     rocketmq_report: dict | None = None,
+    k8s_report: dict | None = None,
 ) -> str:
     """把巡检结果渲染为自包含的中文 HTML（内联 CSS，可直接离线查看/发送）。
 
@@ -1775,6 +1886,9 @@ def render_html(
 
     ``rocketmq_report`` 是 RocketMQ 巡检分区（消息队列集群卡片，2026-11-09 设计 §8）；
     同样 keyword-only、空时整个分区不出现（设计 §9 P0 DoD 第 ⑥ 条：逐字节一致）。
+
+    ``k8s_report`` 是 K8s 集群巡检分区（K8s 集群卡片，0024 迁移）；同样 keyword-only、
+    空时整个分区不出现。
     """
     esc = escape
     # 不再预先算 `total`：V2 撤掉了报头徽标、页脚「共 N 个目标」与元信息表「目标数」三处，
@@ -2124,6 +2238,16 @@ def render_html(
         parts.append("<h2>RocketMQ 巡检</h2>")
         parts.append(_rocketmq_section(rocketmq_report))
 
+    # —— K8s 集群巡检（可选分区：K8s 集群卡片，0024 / k8s_verdict 表契约）——
+    # 只统计本分区、不并入 HTTP 总览（口径与 Flink/RocketMQ 分区一致）；
+    # 没集群时整个分区不出现（没有登记集群的项目，报告与旧版逐字节一致）。
+    _k8s_clusters = (k8s_report or {}).get("clusters") or []
+    _k8s_note = str((k8s_report or {}).get("note") or "").strip()
+    if _k8s_clusters or _k8s_note:
+        parts.append('<hr class="section-divider">')
+        parts.append("<h2>K8s 集群巡检</h2>")
+        parts.append(_k8s_section(k8s_report))
+
     # —— 页脚 ——
     # 版本号**追加在末尾**：share.py 用两条子串正则从页脚抠「正常/异常/预警」与日期，
     # 插在中间会破坏它们的假设（见 docs/2026-09-14-v0.5-version-display-planning.md §6）。
@@ -2164,6 +2288,7 @@ def write_html_report(
     host_trends: dict | None = None,
     flink_report: dict | None = None,
     rocketmq_report: dict | None = None,
+    k8s_report: dict | None = None,
 ) -> Path:
     """把 HTML 报告写入 reports_dir（缺省 REPORTS_DIR）。
 
@@ -2198,6 +2323,7 @@ def write_html_report(
             host_trends=host_trends,
             flink_report=flink_report,
             rocketmq_report=rocketmq_report,
+            k8s_report=k8s_report,
         ),
         encoding="utf-8",
     )

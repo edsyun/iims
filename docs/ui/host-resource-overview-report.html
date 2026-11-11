@@ -91,7 +91,7 @@ details[open] > .panel-summary { background: #f0f8f3; border-bottom-left-radius:
 .ho-title .ho-meta { margin-left: 10px; font-size: 12px; font-weight: 600; color: #8b939c; letter-spacing: .5px; }
 .ho-hint { margin: 0 0 8px; color: #9aa2ab; font-size: 12px; letter-spacing: .5px; }
 
-/* 横向滚动容器：报告正文只有 960px，12 列合计 1378px，必须就地横滚而不是被 main 裁掉 */
+/* 横向滚动容器：报告正文只有 960px，10 列合计 1238px，必须就地横滚而不是被 main 裁掉 */
 .ho-scroll {
   overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch;
   border: 1px solid #e4dfd4; border-radius: 8px; background: #ffffff;
@@ -100,7 +100,7 @@ details[open] > .panel-summary { background: #f0f8f3; border-bottom-left-radius:
 .ho-scroll:focus-visible { outline: 2px solid #b8963e; outline-offset: 1px; }
 
 .ho-table {
-  width: 1378px; min-width: 1378px; table-layout: fixed;
+  width: 1238px; min-width: 1238px; table-layout: fixed;
   border-collapse: collapse; font-size: 13px;
 }
 .ho-table thead th {
@@ -110,10 +110,14 @@ details[open] > .panel-summary { background: #f0f8f3; border-bottom-left-radius:
   text-align: left; vertical-align: bottom;
   padding: 10px 10px; border-bottom: 2px solid #1b2430; white-space: nowrap;
 }
-/* 表头第二行小字：DISK(GB) 根分区 / CPU 负载 1-5-15 / 分区 采集线 */
+/* 表头第二行小字：规格 CPU/RAM/根分区 / CPU 负载 1-5-15 / 分区 采集线 */
 .ho-table thead th .ho-th-sub {
   display: block; margin-top: 2px;
   font-size: 11px; font-weight: 400; color: #8b939c; letter-spacing: 0;
+  /* 只在 / 处换行：「根分区」不许被拆成「根」+「分区」 */
+  word-break: keep-all;
+  /* 规格列收窄后副标签仍可能超宽：允许换行，别顶到邻列 */
+  white-space: normal;
 }
 .ho-table tbody td {
   padding: 9px 10px; border-bottom: 1px solid #ece7dd;
@@ -214,15 +218,15 @@ details[open] > .panel-summary { background: #f0f8f3; border-bottom-left-radius:
           <a class="ho-permalink" href="#host-resource-overview" aria-label="主机资源监控一览表（锚点）">#</a>
           <span class="ho-meta">本轮采集时间：2026-11-06 17:00 · 5 台已启用</span>
         </h3>
-        <p class="ho-hint">← 表格可左右滚动，查看全部 12 列 →</p>
+        <p class="ho-hint">← 表格可左右滚动，查看全部 10 列 →</p>
 
         <div class="ho-scroll" role="region" aria-label="主机资源监控一览表（可左右滚动）" tabindex="0">
           <table class="ho-table" aria-label="主机资源监控一览表">
             <colgroup>
               <col style="width:96px"><col style="width:124px"><col style="width:100px">
-              <col style="width:124px"><col style="width:180px"><col style="width:72px">
-              <col style="width:84px"><col style="width:84px"><col style="width:140px">
-              <col style="width:92px"><col style="width:92px"><col style="width:190px">
+              <col style="width:124px"><col style="width:180px"><col style="width:100px">
+              <col style="width:140px"><col style="width:92px"><col style="width:92px">
+              <col style="width:190px">
             </colgroup>
             <thead>
               <tr>
@@ -231,9 +235,7 @@ details[open] > .panel-summary { background: #f0f8f3; border-bottom-left-radius:
                 <th scope="col" data-col="environment">环境</th>
                 <th scope="col" data-col="system_type">系统</th>
                 <th scope="col" data-col="deployed_apps">部署应用</th>
-                <th scope="col" class="num" data-col="cpu_cores">CPU(核)</th>
-                <th scope="col" class="num" data-col="memory_capacity_gb">RAM(GB)</th>
-                <th scope="col" class="num" data-col="disk_capacity_gb">DISK(GB)<span class="ho-th-sub">根分区</span></th>
+                <th scope="col" class="num" data-col="specs">规格<span class="ho-th-sub">CPU/RAM/根分区</span></th>
                 <th scope="col" class="ctr" data-col="cpu_loadavg">CPU 负载<span class="ho-th-sub">1/5/15 分钟</span></th>
                 <th scope="col" class="num" data-col="memory_usage">内存使用率</th>
                 <th scope="col" class="num" data-col="disk_usage">磁盘使用率</th>
@@ -248,9 +250,7 @@ details[open] > .panel-summary { background: #f0f8f3; border-bottom-left-radius:
                 <td>三亚机房</td>
                 <td>Ubuntu 18.04.6 LTS</td>
                 <td><div class="ho-list">mysql.service<br>mysqld_exporter.service<br>node_exporter.service</div></td>
-                <td class="num">24</td>
-                <td class="num">62</td>
-                <td class="num">2048</td>
+                <td class="num" title="CPU 24 核 · 内存 62 GB · 根分区 2048 GB">24C/62/2048</td>
                 <td class="ctr">0.64/0.97/0.96</td>
                 <td class="num cell-watch" title="内存 76%，落在警戒档 [70%, 80%)">76%</td>
                 <td class="num">57%</td>
@@ -264,9 +264,7 @@ details[open] > .panel-summary { background: #f0f8f3; border-bottom-left-radius:
                 <td>三亚机房</td>
                 <td>Ubuntu 18.04.6 LTS</td>
                 <td><div class="ho-list">mysql.service</div></td>
-                <td class="num">24</td>
-                <td class="num">47</td>
-                <td class="num">2048</td>
+                <td class="num" title="CPU 24 核 · 内存 47 GB · 根分区 2048 GB">24C/47/2048</td>
                 <td class="ctr">0.78/0.87/0.87</td>
                 <td class="num cell-bad" title="内存 81% ≥ 80%（MEMORY_WARN_PERCENT）">81%</td>
                 <td class="num cell-bad" title="根分区 86% ≥ 85%（本机 >1TB 分档）">86%</td>
@@ -283,9 +281,7 @@ details[open] > .panel-summary { background: #f0f8f3; border-bottom-left-radius:
                 <td>北京亦庄</td>
                 <td>CentOS 7.9.2009</td>
                 <td><div class="ho-list">redis.service<br>redis-sentinel.service</div></td>
-                <td class="num">8</td>
-                <td class="num">16</td>
-                <td class="num">500</td>
+                <td class="num" title="CPU 8 核 · 内存 16 GB · 根分区 500 GB">8C/16/500</td>
                 <td class="ctr">0.12/0.20/0.18</td>
                 <td class="num cell-bad" title="内存 92% ≥ 80%">92%</td>
                 <td class="num cell-bad" title="根分区 88% ≥ 80%（500GB，未过 1TB）">88%</td>
@@ -305,9 +301,7 @@ details[open] > .panel-summary { background: #f0f8f3; border-bottom-left-radius:
                     gateway.service<br>auth.service<br>order.service<br>report.service<br><span class="more">等 14 项</span>
                   </div>
                 </td>
-                <td class="num">16</td>
-                <td class="num">32</td>
-                <td class="num">100</td>
+                <td class="num" title="CPU 16 核 · 内存 32 GB · 根分区 100 GB">16C/32/100</td>
                 <td class="ctr cell-na" title="本轮未采到 /proc/loadavg">未采集</td>
                 <td class="num">63%</td>
                 <td class="num cell-watch" title="根分区 71%，落在警戒档 [70%, 80%)">71%</td>
@@ -322,8 +316,6 @@ details[open] > .panel-summary { background: #f0f8f3; border-bottom-left-radius:
                 <td class="cell-na">未采集</td>
                 <td class="cell-na">未采集</td>
                 <td class="num cell-na">未采集</td>
-                <td class="num cell-na">未采集</td>
-                <td class="num cell-na">未采集</td>
                 <td class="ctr cell-na">未采集</td>
                 <td class="num cell-na">未采集</td>
                 <td class="num cell-na">未采集</td>
@@ -335,7 +327,7 @@ details[open] > .panel-summary { background: #f0f8f3; border-bottom-left-radius:
 
         <!-- 报告版必须带脚注：口径差异写进报告，不靠人记得 -->
         <ul class="ho-foot">
-          <li><b>DISK(GB)</b> 是<b>根分区</b>容量（`disk_capacity_tb × 1024`），不是整机全部磁盘之和。</li>
+          <li><b>规格</b>列三段依次是 <b>CPU 核数 / 内存容量 / 根分区容量</b>，容量单位为 GB、已四舍五入取整并省略 G（悬停看精确值）；根分区容量 = `disk_capacity_tb × 1024`，不是整机全部磁盘之和。</li>
           <li><b>使用率 &gt; 80% 的分区</b>是<b>采集层固定 80% 线</b>筛出的分区清单，与结论层的告警线<b>不同</b>：
             根分区容量 &gt; 1TB 的主机，磁盘告警线是 <b>85%</b>，其余 80%；70% 起算警戒档。</li>
           <li><b>CPU 负载</b>是 1 / 5 / 15 分钟平均负载（`/proc/loadavg`），缺失时显示「未采集」，不补 0。</li>
@@ -382,22 +374,22 @@ details[open] > .panel-summary { background: #f0f8f3; border-bottom-left-radius:
           <table class="ho-table" aria-label="主机资源监控一览表（空态）">
             <colgroup>
               <col style="width:96px"><col style="width:124px"><col style="width:100px">
-              <col style="width:124px"><col style="width:180px"><col style="width:72px">
-              <col style="width:84px"><col style="width:84px"><col style="width:140px">
-              <col style="width:92px"><col style="width:92px"><col style="width:190px">
+              <col style="width:124px"><col style="width:180px"><col style="width:100px">
+              <col style="width:140px"><col style="width:92px"><col style="width:92px">
+              <col style="width:190px">
             </colgroup>
             <thead>
               <tr>
                 <th scope="col">类型</th><th scope="col">IP</th><th scope="col">环境</th>
-                <th scope="col">系统</th><th scope="col">部署应用</th><th scope="col" class="num">CPU(核)</th>
-                <th scope="col" class="num">RAM(GB)</th><th scope="col" class="num">DISK(GB)<span class="ho-th-sub">根分区</span></th>
+                <th scope="col">系统</th><th scope="col">部署应用</th>
+                <th scope="col" class="num">规格<span class="ho-th-sub">CPU/RAM/根分区</span></th>
                 <th scope="col" class="ctr">CPU 负载<span class="ho-th-sub">1/5/15 分钟</span></th>
                 <th scope="col" class="num">内存使用率</th><th scope="col" class="num">磁盘使用率</th>
                 <th scope="col">使用率 &gt; 80% 的分区<span class="ho-th-sub">采集线 80%</span></th>
               </tr>
             </thead>
             <tbody>
-              <tr><td class="ho-empty-cell" colspan="12">当前项目无已启用主机 · 启用主机并完成一次采集后，这里会显示资源一览</td></tr>
+              <tr><td class="ho-empty-cell" colspan="10">当前项目无已启用主机 · 启用主机并完成一次采集后，这里会显示资源一览</td></tr>
             </tbody>
           </table>
         </div>

@@ -18,6 +18,14 @@
   <span class="sep">·</span>
   <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/flink">数据同步</a>
   {% endif %}
+  {% if scope_type_value == 'rocketmq_cluster' %}
+  <span class="sep">·</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/rocketmq">消息队列</a>
+  {% endif %}
+  {% if scope_type_value == 'k8s_cluster' %}
+  <span class="sep">·</span>
+  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/k8s">K8s 集群</a>
+  {% endif %}
   <span class="sep">·</span>
   <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/alerts">告警管理</a>
 </p>
@@ -33,6 +41,8 @@
         <option value="host"{% if scope_type_value == 'host' %} selected{% endif %}>主机</option>
         <option value="db_instance"{% if scope_type_value == 'db_instance' %} selected{% endif %}>数据库实例</option>
         <option value="flink_link"{% if scope_type_value == 'flink_link' %} selected{% endif %}>Flink CDC 链路</option>
+        <option value="rocketmq_cluster"{% if scope_type_value == 'rocketmq_cluster' %} selected{% endif %}>RocketMQ 集群</option>
+        <option value="k8s_cluster"{% if scope_type_value == 'k8s_cluster' %} selected{% endif %}>K8s 集群</option>
       </select>
     </label>
     <label>对象：

@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, Callable, Iterable
 
-from iims_server import db, executor, flink_collect, host_collect, paths, rocketmq_collect
+from iims_server import db, executor, flink_collect, host_collect, k8s_collect, paths, rocketmq_collect
 from iims_server.dao import host_monitor as host_dao
 from iims_server.dao import projects as projects_dao
 from iims_server.dao.scope import internal_scope
@@ -410,13 +410,14 @@ def _run_one(
     finally:
         host_collect.COLLECTION_LOCK.release()
 
-    # Flink / RocketMQ 定时车道（车道 a）在 COLLECTION_LOCK **之外**跑（2026-11-11 移出）：
-    # 只写裸指标（flink_metrics / zk_metrics / rocketmq_metrics / metric_timeseries），
-    # 不调 verdict()、不写 check 表、不发通知；各有独立锁（*_COLLECT_LOCK，非阻塞），
-    # 抢不到跳过且不写 last-run。此前攥着主机采集的全局锁做 KubeSphere/NodePort
-    # 网络探测，会把**所有项目**的主机定时/手动采集堵在锁上——与 `rocketmq_collect`
-    # 独立成锁的分工理由相抵。车道边界由 tests/test_flink_lane_split.py 与
-    # tests/test_rocketmq_collect.py 钉住。
+    # Flink / RocketMQ / K8s 定时车道（车道 a）在 COLLECTION_LOCK **之外**跑（2026-11-11 移出）：
+    # 只写裸指标（flink_metrics / zk_metrics / rocketmq_metrics / k8s_metrics /
+    # metric_timeseries），不调 verdict()、不写 check 表、不发通知；
+    # 各有独立锁（*_COLLECT_LOCK，非阻塞），抢不到跳过且不写 last-run。
+    # 此前攥着主机采集的全局锁做 KubeSphere/NodePort 网络探测，会把**所有项目**的
+    # 主机定时/手动采集堵在锁上——与 `rocketmq_collect` 独立成锁的分工理由相抵。
+    # 车道边界由 tests/test_flink_lane_split.py、tests/test_rocketmq_collect.py 与
+    # tests/test_k8s_lane_split.py 钉住。
     try:
         flink_collect.dispatch(
             scope, conn, project_id,
@@ -437,6 +438,16 @@ def _run_one(
         )
     except Exception:  # noqa: BLE001 —— RocketMQ 采集失败不影响主机采集结果
         _logger.exception("定时采集：RocketMQ 集群采集失败（%s，已忽略）", project_id)
+    try:
+        k8s_collect.dispatch(
+            scope, conn, project_id,
+            run_id=None,  # 定时车道：不判级
+            master_key=master_key,
+            now=now,
+            blocking=False,  # 非阻塞：抢不到跳过
+        )
+    except Exception:  # noqa: BLE001 —— K8s 采集失败不影响主机采集结果
+        _logger.exception("定时采集：K8s 集群采集失败（%s，已忽略）", project_id)
     return ScheduleRun(project_id, ok, failed, error)
 
 

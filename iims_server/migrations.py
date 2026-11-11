@@ -701,6 +701,112 @@ CREATE INDEX IF NOT EXISTS idx_rocketmq_metrics_query
 """
 
 
+# 0024：K8s 集群巡检 S2 Web 层（S1 核心引擎见 merge 8898861c；表契约来自
+# `k8s_verdict.K8sScopeConfig` docstring——"全部来自 k8s_cluster / k8s_expect_empty /
+# k8s_entry_service 表，不来自代码"）。
+#
+# 六张表的分工（与 rocketmq/flink 同构）：
+# - `k8s_cluster`：集群连接与范围配置（表为唯一权威）。`in_scope_json` 是命名空间白名单
+#   （空 = 全集群范围，平台级车道）；`fail_keys_json` 是 fail 口径的**项目级覆盖**
+#   （`k8s_verdict.K8S_FAIL_KEYS` 的闭集子集，空 = 默认口径）；`token_file_path` 是
+#   挂载目录 token 文件的兜底通道③（k8s_auth.load_token_file，权限位 600 才收）。
+# - `k8s_expect_empty` / `k8s_entry_service`：人工事实白名单（「预期为 0」/ 对外入口），
+#   行式存储、元素 = 三段式标识 `工作空间/命名空间/名称`（判定层 `split_entry_ident`
+#   的输入形态）；判定层把抑制规则 1 / K17 建立在它们之上。
+# - `k8s_cluster_credential`：只读 SA token（密文，AAD record_id 绑 cluster_id）。
+# - `k8s_check`：**只由巡检轮次写**（车道 a），`run_id NOT NULL`、对 run 无外键
+#   （轮次清理不级联带走，必须登记进 retention）。**刻意没有 verdict / severity 列**
+#   （k8s_verdict 模块约束 1：档位与 verdict 一律现算、不入库）——表里只存
+#   `hits_json` + `fail_keys_fingerprint`（§4.8：采集那一刻的口径指纹），读取方
+#   用 `k8s_verdict.derive_status()` 重建结论、比对指纹出"口径已变更"标注。
+# - `k8s_metrics`：定时车道的裸指标快照（numeric_metrics() + lane_* 健康位），
+#   **不含任何结论字段**（车道 a 边界，与 rocketmq_metrics 同款）。
+_M0024_K8S = """\
+CREATE TABLE IF NOT EXISTS k8s_cluster (
+    scope                 TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    id                    TEXT NOT NULL,
+    name                  TEXT NOT NULL,
+    base_url              TEXT NOT NULL DEFAULT '',
+    auth_mode             TEXT NOT NULL DEFAULT 'static_token',
+    monitoring_namespace  TEXT NOT NULL DEFAULT 'kubesphere-monitoring-system',
+    prometheus_service    TEXT NOT NULL DEFAULT 'prometheus-k8s',
+    prometheus_port       INTEGER NOT NULL DEFAULT 9090,
+    deadline_seconds      REAL NOT NULL DEFAULT 60.0,
+    expected_master_count INTEGER,
+    expected_worker_count INTEGER,
+    event_window_seconds  REAL NOT NULL DEFAULT 86400.0,
+    fail_keys_json        TEXT NOT NULL DEFAULT '[]',
+    in_scope_json         TEXT NOT NULL DEFAULT '[]',
+    token_file_path       TEXT NOT NULL DEFAULT '',
+    enabled               INTEGER NOT NULL DEFAULT 1,
+    created_at            TEXT NOT NULL,
+    updated_at            TEXT NOT NULL,
+    PRIMARY KEY (scope, id),
+    UNIQUE (scope, name)
+);
+CREATE INDEX IF NOT EXISTS idx_k8s_cluster_scope ON k8s_cluster(scope);
+
+CREATE TABLE IF NOT EXISTS k8s_expect_empty (
+    scope      TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    cluster_id TEXT NOT NULL,
+    ident      TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (scope, cluster_id, ident),
+    FOREIGN KEY (scope, cluster_id) REFERENCES k8s_cluster(scope, id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS k8s_entry_service (
+    scope      TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    cluster_id TEXT NOT NULL,
+    ident      TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (scope, cluster_id, ident),
+    FOREIGN KEY (scope, cluster_id) REFERENCES k8s_cluster(scope, id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS k8s_cluster_credential (
+    scope      TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    cluster_id TEXT NOT NULL,
+    token_enc  TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (scope, cluster_id),
+    FOREIGN KEY (scope, cluster_id) REFERENCES k8s_cluster(scope, id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS k8s_check (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope                   TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    cluster_id              TEXT NOT NULL,
+    run_id                  INTEGER NOT NULL,
+    collected_at            TEXT NOT NULL,
+    hits_json               TEXT NOT NULL DEFAULT '[]',
+    fail_keys_fingerprint   TEXT NOT NULL DEFAULT '',
+    metrics_json            TEXT NOT NULL DEFAULT '{}',
+    warnings_json           TEXT NOT NULL DEFAULT '[]',
+    alerts_json             TEXT NOT NULL DEFAULT '[]',
+    messages_json           TEXT NOT NULL DEFAULT '[]',
+    actions_json            TEXT NOT NULL DEFAULT '[]',
+    fail_reasons_json       TEXT NOT NULL DEFAULT '[]',
+    pending_manual_json     TEXT NOT NULL DEFAULT '[]',
+    state_json              TEXT NOT NULL DEFAULT '{}',
+    alert_keys_json         TEXT NOT NULL DEFAULT '[]',
+    warning_keys_json       TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS idx_k8s_check_query
+    ON k8s_check(scope, cluster_id, collected_at);
+
+CREATE TABLE IF NOT EXISTS k8s_metrics (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope        TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    cluster_id   TEXT NOT NULL,
+    collected_at TEXT NOT NULL,
+    metrics_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_k8s_metrics_query
+    ON k8s_metrics(scope, cluster_id, collected_at);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -771,6 +877,7 @@ MIGRATIONS: tuple[Migration, ...] = (
         "rocketmq_inspection",
         _wrap(23, "rocketmq_inspection", _M0023_ROCKETMQ),
     ),
+    Migration(24, "k8s_inspection", _wrap(24, "k8s_inspection", _M0024_K8S)),
 )
 
 

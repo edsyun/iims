@@ -38,8 +38,10 @@ from ..dao import audit as audit_dao
 from ..dao import flink_links as flink_dao
 from ..dao import host_monitor as host_dao
 from ..dao import instances as instances_dao
+from ..dao import k8s_clusters as k8s_dao
 from ..dao import metric_timeseries as ts_dao
 from ..dao import projects as projects_dao
+from ..dao import rocketmq_clusters as rocketmq_dao
 from ..dao.alert_records import (
     ALERT_STATUSES,
     batch_update_status,
@@ -49,7 +51,14 @@ from ..dao.alert_records import (
 )
 from ..dao.scope import Scope
 from ..models import User
-from ..timeseries import FLINK_METRIC_LABELS, FLINK_TIMESERIES_METRICS
+from ..timeseries import (
+    FLINK_METRIC_LABELS,
+    FLINK_TIMESERIES_METRICS,
+    K8S_METRIC_LABELS,
+    K8S_TIMESERIES_METRICS,
+    ROCKETMQ_METRIC_LABELS,
+    ROCKETMQ_TIMESERIES_METRICS,
+)
 from . import deps
 from .rendering import render
 
@@ -89,29 +98,47 @@ _TREND_METRIC_LABELS.update(
         "connections": "连接数",
     }
 )
-# Flink 裸指标标签同样只此一份（与写入时序的白名单同源）。
+# Flink 裸指标标签同样只此一份（与写入时序的白名单同源）；
+# RocketMQ / K8s 标签同源（timeseries 模块），趋势页不另写映射。
 _TREND_METRIC_LABELS.update(FLINK_METRIC_LABELS)
+_TREND_METRIC_LABELS.update(ROCKETMQ_METRIC_LABELS)
+_TREND_METRIC_LABELS.update(K8S_METRIC_LABELS)
 
-#: 趋势页各 scope 的指标清单（与 B9 spec 的"支持的指标名"一一对应；Flink 走时序模块白名单）
+#: 趋势页各 scope 的指标清单（与 B9 spec 的"支持的指标名"一一对应；
+#: Flink / RocketMQ / K8s 走时序模块白名单）
 _HOST_METRICS = ("cpu_usage", "memory_usage", "disk_usage", "inode_usage")
 _DB_METRICS = ("slow_sql_count", "connections", "memory_usage", "disk_usage")
 _SCOPE_METRICS: dict[str, tuple[str, ...]] = {
     "host": _HOST_METRICS,
     "db_instance": _DB_METRICS,
     "flink_link": FLINK_TIMESERIES_METRICS,
+    "rocketmq_cluster": ROCKETMQ_TIMESERIES_METRICS,
+    "k8s_cluster": K8S_TIMESERIES_METRICS,
 }
 #: Flink 默认勾三个最能一眼看出链路健康度的指标（延迟 / checkpoint / 重启）。
 _FLINK_DEFAULT_METRICS = ("lag_seconds", "checkpoint_failed_recent", "restarts_total")
+#: RocketMQ 默认三项（重启增量 / 近 1h 事件 / NodePort 不可达）。
+_ROCKETMQ_DEFAULT_METRICS = (
+    "pod_restarts_delta", "warning_events_1h", "nodeport_unreachable",
+)
+#: K8s 默认三项（未就绪节点 / 未调度 Pending / 节点总数）。
+_K8S_DEFAULT_METRICS = (
+    "k8s:nodes:not_ready", "k8s:pods:unscheduled_pending", "k8s:nodes:total",
+)
 _SCOPE_LABELS = {
     "host": "主机",
     "db_instance": "数据库实例",
     "flink_link": "Flink CDC 链路",
+    "rocketmq_cluster": "RocketMQ 集群",
+    "k8s_cluster": "K8s 集群",
 }
 #: 未勾选指标时的默认三项（按对象类型分派，闭集合内取值）。
 _DEFAULT_METRICS: dict[str, list[str]] = {
     "host": [key for key, *_ in HOST_TREND_METRICS],
     "db_instance": list(_DB_METRICS),
     "flink_link": list(_FLINK_DEFAULT_METRICS),
+    "rocketmq_cluster": list(_ROCKETMQ_DEFAULT_METRICS),
+    "k8s_cluster": list(_K8S_DEFAULT_METRICS),
 }
 
 _STATUS_LABELS = {
@@ -604,7 +631,7 @@ def trend_page(
     scope_type_value = scope_type if scope_type in _SCOPE_METRICS else "host"
     allowed_metrics = list(_SCOPE_METRICS[scope_type_value])
 
-    # 对象清单：主机 / Flink 链路含停用（历史趋势仍可看）；DB 实例按现有 DAO 口径
+    # 对象清单：主机 / Flink / RocketMQ / K8s 含停用（历史趋势仍可看）；DB 实例按现有 DAO 口径
     if scope_type_value == "host":
         objects = [
             {"id": a.ip, "label": a.ip} for a in host_dao.list_assets(scope, conn, project_id)
@@ -612,6 +639,16 @@ def trend_page(
     elif scope_type_value == "db_instance":
         objects = [
             {"id": i.id, "label": i.name or i.id} for i in instances_dao.list_for_project(scope, conn, project_id)
+        ]
+    elif scope_type_value == "rocketmq_cluster":
+        objects = [
+            {"id": c.id, "label": c.name or c.id}
+            for c in rocketmq_dao.list_clusters(scope, conn, project_id)
+        ]
+    elif scope_type_value == "k8s_cluster":
+        objects = [
+            {"id": c.id, "label": c.name or c.id}
+            for c in k8s_dao.list_clusters(scope, conn, project_id)
         ]
     else:
         objects = [

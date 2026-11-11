@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Mapping
 
 from .host_thresholds import (
@@ -77,25 +78,48 @@ def _type_env_cell(type_: str, environment: str) -> dict[str, Any]:
     return _cell(f"{t} · {e}")
 
 
-def _specs_cell(summary: Mapping[str, Any]) -> dict[str, Any]:
-    """规格合并单元格：CPU 核数 / RAM / 根分区容量 → ``8C/61.6G/295.2G``。
+def _capacity_text(value: Any) -> str | None:
+    """容量（GB）→ **取整后的纯数字**文本；拿不到 / 非数 → ``None``。
 
-    任一缺失整格「未采集」，不补 0；容量单位 GB（disk_capacity_tb × 1024）。
+    规格列为了省横向空间不再逐段写 ``G``：单位与口径写在表头/脚注，单元格只留
+    数字，并四舍五入到整数（``60.7916`` → ``61``）。精确值进 ``title`` 悬停，
+    信息不丢。
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not math.isfinite(number):
+        return None
+    return f"{math.floor(number + 0.5):d}"
+
+
+def _specs_cell(summary: Mapping[str, Any]) -> dict[str, Any]:
+    """规格合并单元格：CPU 核数 / RAM / 根分区容量 → ``8C/15/96``。
+
+    三段结构保留，但**不带 G 单位、容量四舍五入取整**（省空间的唯一手段：
+    ``8C/60.7916G/96.275G`` → ``8C/61/96``）。单位与「哪段是什么」写在表头副
+    标签 + 脚注；精确值放 ``title``，不因压缩展示而丢信息。
+    任一缺失整格「未采集」，不补 0；根分区容量 = disk_capacity_tb × 1024。
     """
     cpu = summary.get("cpu_cores")
     ram = summary.get("memory_capacity_gb")
     cap_tb = summary.get("disk_capacity_tb")
     cpu_t = _num_text(cpu)
-    ram_t = _num_text(ram)
+    ram_t = _capacity_text(ram)
+    ram_full = _num_text(ram)
     disk_gb = (
         float(cap_tb) * 1024
         if _num_text(cap_tb) is not None
         else None
     )
-    disk_t = _num_text(disk_gb)
+    disk_t = _capacity_text(disk_gb)
+    disk_full = _num_text(disk_gb)
     if cpu_t is None or ram_t is None or disk_t is None:
         return _na_cell("CPU / RAM / 磁盘容量任一未采集")
-    return _cell(f"{cpu_t}C/{ram_t}G/{disk_t}G")
+    return _cell(
+        f"{cpu_t}C/{ram_t}/{disk_t}",
+        title=f"CPU {cpu_t} 核 · 内存 {ram_full} GB · 根分区 {disk_full} GB",
+    )
 
 
 def _load_cell(summary: Mapping[str, Any]) -> dict[str, Any]:

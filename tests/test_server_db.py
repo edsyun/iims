@@ -306,6 +306,10 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "flink_link", "flink_link_credential", "flink_check", "flink_metrics", "zk_metrics",
         # v23：RocketMQ 集群巡检（集群配置 + 凭据密文 + 轮次结论 + 定时裸指标）
         "rocketmq_cluster", "rocketmq_cluster_credential", "rocketmq_check", "rocketmq_metrics",
+        # v24：K8s 集群巡检（集群连接与范围配置 + 两份人工事实白名单 + 凭据密文
+        # + 轮次命中集[无 verdict 列，结论现算] + 定时裸指标）
+        "k8s_cluster", "k8s_expect_empty", "k8s_entry_service",
+        "k8s_cluster_credential", "k8s_check", "k8s_metrics",
     }
     indexes = {
         row["name"]
@@ -335,6 +339,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         # v23：RocketMQ 集群 / 轮次结论 / 裸指标的查询索引
         "idx_rocketmq_cluster_scope", "idx_rocketmq_check_query",
         "idx_rocketmq_metrics_query",
+        # v24：K8s 集群 / 轮次命中集 / 裸指标的查询索引
+        "idx_k8s_cluster_scope", "idx_k8s_check_query", "idx_k8s_metrics_query",
     }
     # 列集合比表集合更容易被漏掉：`ALTER TABLE … ADD COLUMN` 加列不改表集合，
     # 只钉表集合的话"v5 没加 enabled"会静默通过。

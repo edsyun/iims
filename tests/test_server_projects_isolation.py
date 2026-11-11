@@ -52,6 +52,7 @@ from iims_server.dao import flink_links as flink_dao  # noqa: E402
 from iims_server.dao import host_monitor as host_dao  # noqa: E402
 from iims_server.dao import instances as instances_dao  # noqa: E402
 from iims_server.dao import inspection_runs as runs_dao  # noqa: E402
+from iims_server.dao import k8s_clusters as k8s_dao  # noqa: E402
 from iims_server.dao import memberships as grants  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao import rocketmq_clusters as rocketmq_dao  # noqa: E402
@@ -297,6 +298,19 @@ def secret_world(server_app):
             dashboard_password=None,
             master_key=secretstore.load_master_key(),
         )
+        # K8s 集群管理：造一个集群 + 密文凭据行，供集群编辑页扫描用（0024 / k8s 表契约）。
+        # 与 RocketMQ 同一理由：第 4 条的"响应体不含秘密"扫描必须探到 SA token 的密文。
+        k8s_cluster = k8s_dao.create_cluster(
+            all_scope(), conn, project.slug,
+            name="密文K8s集群",
+            base_url="https://ks.example:30880",
+            in_scope_json='["ns-a", "ns-b"]',
+        )
+        k8s_dao.upsert_credential(
+            all_scope(), conn, project.slug, k8s_cluster.id,
+            token=SECRET_PW,
+            master_key=secretstore.load_master_key(),
+        )
     finally:
         conn.close()
     return {
@@ -313,6 +327,8 @@ def secret_world(server_app):
         "link_id": flink_link.id,
         # RocketMQ：集群编辑页要一个真实存在的集群 ID
         "cluster_id": rocketmq_cluster.id,
+        # K8s：集群编辑页要一个真实存在的集群 ID
+        "k8s_cluster_id": k8s_cluster.id,
     }
 
 
@@ -1011,6 +1027,12 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("rocketmq_list", "/projects/{slug}/rocketmq"),
     ("rocketmq_new", "/projects/{slug}/rocketmq/new"),
     ("rocketmq_edit", "/projects/{slug}/rocketmq/{cluster_id}/edit"),
+    # K8s 集群管理（`routes_k8s.py`）：列表页 + 新建表单 + 编辑表单。
+    # 必须登记——第 4 条的"响应体不含秘密"扫描按这张表遍历，漏登记 = 给新页面留一个
+    # 密文泄漏盲区（K8s 凭据是只读 SA token）。VIEW_REPORTS 只读（写动作是 POST）。
+    ("k8s_list", "/projects/{slug}/k8s"),
+    ("k8s_new", "/projects/{slug}/k8s/new"),
+    ("k8s_edit", "/projects/{slug}/k8s/{k8s_cluster_id}/edit"),
 )
 
 #: 第 4 条扫描清单**显式豁免**的页面（键是 :func:`_canonical_route` 后的路径）。
@@ -1049,6 +1071,10 @@ _PAGE_SCAN_EXCEPTIONS = {
         "RocketMQ 集群列表 JSON API：返回 ``{\"clusters\": [...]}``，前端 fetch 用。"
         "不渲染 HTML 模板，不进 ``_PAGE_TEMPLATES``。"
     ),
+    "/projects/{p}/k8s/api/clusters": (
+        "K8s 集群列表 JSON API：返回 ``{\"clusters\": [...]}``，前端 fetch 用。"
+        "不渲染 HTML 模板，不进 ``_PAGE_TEMPLATES``。"
+    ),
 }
 
 
@@ -1070,6 +1096,8 @@ def _all_get_pages(world: dict, import_token: str) -> list[tuple[str, str]]:
         "{link_id}": str(world["link_id"]),
         # RocketMQ 集群管理：集群编辑页要一个**真实存在**的集群 ID
         "{cluster_id}": str(world["cluster_id"]),
+        # K8s 集群管理：集群编辑页要一个**真实存在**的集群 ID
+        "{k8s_cluster_id}": str(world["k8s_cluster_id"]),
     }
     pages = []
     for label, template in _PAGE_TEMPLATES:
@@ -1123,6 +1151,7 @@ def test_page_scan_list_covers_every_rendering_get_route():
         _canonical_route("/projects/{project_id}/reports/trend"),
         _canonical_route("/projects/{project_id}/flink/api/links"),
         _canonical_route("/projects/{project_id}/rocketmq/api/clusters"),
+        _canonical_route("/projects/{project_id}/k8s/api/clusters"),
     }, (
         "豁免集合变了：新增/删除豁免必须同时改这条断言与它的理由（防止悄悄扩大豁免面）"
     )
@@ -1172,9 +1201,9 @@ def test_no_response_body_ever_contains_a_secret(
     # S3 起 +1（`run_detail`）、S5 收尾 +2（历史报告列表 + 下载）、周报 +1（下载 xlsx）、
     # 报告预览 +3（轮次 / 归档 / 监控）、周报预览 +1（xlsx→表格）、监控报告下载 +1、
     # 数据库结构对比页 +1（`db_tools_page`），Flink CDC 链路管理 +4（列表 / 详情 / 新建 / 编辑），
-    # RocketMQ 集群管理 +3（列表 / 新建 / 编辑），
-    # 都要过密文扫描（详情页展示链路配置与巡检结论，同样不许带出任何凭据密文）。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 46, f"页面清单只有 {len(pages)} 条：{pages}"
+    # RocketMQ 集群管理 +3（列表 / 新建 / 编辑），K8s 集群管理 +3（列表 / 新建 / 编辑），
+    # 都要过密文扫描（详情页展示集群配置，同样不许带出任何凭据密文）。
+    assert len(pages) == len(_PAGE_TEMPLATES) == 49, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"

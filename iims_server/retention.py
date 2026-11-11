@@ -10,13 +10,14 @@
 | `slow_sql_history` | 90 | 慢 SQL 归档，90 天足够回溯 |
 | `flink_check` / `flink_metrics` / `zk_metrics` | 90 | Flink 轮次结论与裸指标快照（追加型，v22 起漏登记过——2026-11-11 补上） |
 | `rocketmq_check` / `rocketmq_metrics` | 90 | RocketMQ 轮次结论与裸指标快照（同上，0023 起登记） |
+| `k8s_check` / `k8s_metrics` | 90 | K8s 轮次命中集与裸指标快照（同上，0024 起登记） |
 | `alert_records` | 180 | 告警历史，审计需要更长保留 |
 | `inspection_run`（含 `item_result` 级联） | 180 | 巡检轮次记录，合规需求 |
 | `audit_log` | 365 | 审计日志，年度保留 |
 
-> `flink_check` / `rocketmq_check` 虽带 `run_id` 但**没有外键**（各 migration 注释），180 天的
-> 轮次清理不会级联带走它们，必须单独登记；90 天后旧轮次的**重建**报告不再含这两类分区
-> （与 `slow_sql_history` 同款取舍），磁盘按日文件不受影响。
+> `flink_check` / `rocketmq_check` / `k8s_check` 虽带 `run_id` 但**没有外键**（各 migration
+> 注释），180 天的轮次清理不会级联带走它们，必须单独登记；90 天后旧轮次的**重建**报告
+> 不再含这三类分区（与 `slow_sql_history` 同款取舍），磁盘按日文件不受影响。
 
 **清理时机**：每天凌晨 2:30（低峰期），`scheduler` 注册 cron job 调 :func:`run_retention_cleanup`。
 
@@ -58,6 +59,8 @@ RETENTION_DAYS: dict[str, int] = {
     "zk_metrics": 90,
     "rocketmq_check": 90,
     "rocketmq_metrics": 90,
+    "k8s_check": 90,
+    "k8s_metrics": 90,
     "alert_records": 180,
     "inspection_run": 180,
     "audit_log": 365,
@@ -122,6 +125,14 @@ _TABLES: dict[str, str] = {
     "rocketmq_metrics": (
         "DELETE FROM rocketmq_metrics WHERE id IN "
         "(SELECT id FROM rocketmq_metrics WHERE collected_at < ? LIMIT ?)"
+    ),
+    "k8s_check": (
+        "DELETE FROM k8s_check WHERE id IN "
+        "(SELECT id FROM k8s_check WHERE collected_at < ? LIMIT ?)"
+    ),
+    "k8s_metrics": (
+        "DELETE FROM k8s_metrics WHERE id IN "
+        "(SELECT id FROM k8s_metrics WHERE collected_at < ? LIMIT ?)"
     ),
     "alert_records": (
         "DELETE FROM alert_records WHERE id IN "

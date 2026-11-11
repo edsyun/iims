@@ -15,138 +15,112 @@
 
 {% set fv = form_values or {} %}
 <form method="post"
-      action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/rocketmq/clusters' ~ ('/' ~ cluster.id ~ '/update' if cluster else '/new') }}">
+      action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/rocketmq/clusters' ~ ('/' ~ cluster.id ~ '/update' if cluster else '/new') }}"
+      class="form">
   <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
 
   <section class="card">
-    <h2>基本信息</h2>
-    <table class="form-table">
-      <tr>
-        <th><label for="name">集群名称</label></th>
-        <td><input type="text" id="name" name="name" value="{{ fv.get('name', '') }}" required
-                   placeholder="例如：rocketmq-helm"></td>
-      </tr>
-      <tr>
-        <th><label for="ks_api_url">KubeSphere API 地址</label></th>
-        <td><input type="text" id="ks_api_url" name="ks_api_url" value="{{ fv.get('ks_api_url', '') }}" required
-                   placeholder="http://10.178.8.113:30880（只读凭据另存）"></td>
-      </tr>
-      <tr>
-        <th><label for="namespace">namespace</label></th>
-        <td><input type="text" id="namespace" name="namespace" value="{{ fv.get('namespace', 'rocketmq') }}"
-                   placeholder="默认 rocketmq"></td>
-      </tr>
-      <tr>
-        <th><label for="dashboard_url">Dashboard 地址</label></th>
-        <td><input type="text" id="dashboard_url" name="dashboard_url" value="{{ fv.get('dashboard_url', '') }}"
-                   placeholder="http://10.178.8.113:31028（可选，HTTP 探测用）"></td>
-      </tr>
-      <tr>
-        <th><label for="nodeport_endpoints">NodePort 端点</label></th>
-        <td><input type="text" id="nodeport_endpoints" name="nodeport_endpoints" value="{{ fv.get('nodeport_endpoints', '') }}"
-                   placeholder="10.178.8.113:31028,10.178.8.113:31871,10.178.8.113:30945,10.178.8.113:31337"></td>
-      </tr>
-    </table>
+    <div class="card-header"><h2>基本信息</h2></div>
+    <div class="grid-form">
+      <label class="field" style="grid-column: 1 / -1;"><span>集群名称</span>
+        <input type="text" id="name" name="name" value="{{ fv.get('name', '') }}" required
+               placeholder="例如：rocketmq-helm">
+      </label>
+      <label class="field" style="grid-column: 1 / -1;"><span>KubeSphere API 地址</span>
+        <input type="text" id="ks_api_url" name="ks_api_url" value="{{ fv.get('ks_api_url', '') }}" required
+               placeholder="http://10.178.8.113:30880（只读凭据另存）">
+      </label>
+      <label class="field"><span>namespace</span>
+        <input type="text" id="namespace" name="namespace" value="{{ fv.get('namespace', 'rocketmq') }}"
+               placeholder="默认 rocketmq">
+      </label>
+      <label class="field"><span>Dashboard 地址</span>
+        <input type="text" id="dashboard_url" name="dashboard_url" value="{{ fv.get('dashboard_url', '') }}"
+               placeholder="http://10.178.8.113:31028（可选，HTTP 探测用）">
+      </label>
+      <label class="field" style="grid-column: 1 / -1;"><span>NodePort 端点</span>
+        <input type="text" id="nodeport_endpoints" name="nodeport_endpoints" value="{{ fv.get('nodeport_endpoints', '') }}"
+               placeholder="10.178.8.113:31028,10.178.8.113:31871,10.178.8.113:30945,10.178.8.113:31337">
+      </label>
+    </div>
   </section>
 
   <section class="card">
-    <h2>存储与拓扑预期</h2>
-    <table class="form-table">
-      <tr>
-        <th><label for="pv_paths_text">PV 路径清单</label></th>
-        <td>
-          <textarea id="pv_paths_text" name="pv_paths_text" rows="6"
-                    placeholder="每行一条：宿主机|PV路径[|fs]&#10;例如：dfr-08|/home/cdf-sa/rocketmq/local-pv-1|dir&#10;第三列 fs=独立文件系统 / dir=目录型（来自人工取证，留空按目录型口径）">{{ fv.get('pv_paths_text', '') }}</textarea>
-          <p class="muted">宿主机需已在主机监控登记为 agent 方式（SSH 凭据不可得，设计 §6.2）。</p>
-        </td>
-      </tr>
-      <tr>
-        <th><label for="expected_broker_groups">预期 broker 分组数</label></th>
-        <td><input type="number" id="expected_broker_groups" name="expected_broker_groups"
-                   value="{{ fv.get('expected_broker_groups', 0) }}" min="0"
-                   placeholder="0 = 未录入（不做组数比对，只查组内配对）"></td>
-      </tr>
-    </table>
+    <div class="card-header"><h2>存储与拓扑预期</h2></div>
+    <div class="grid-form">
+      <label class="field" style="grid-column: 1 / -1;"><span>PV 路径清单</span>
+        <textarea id="pv_paths_text" name="pv_paths_text" rows="6"
+                  placeholder="每行一条：宿主机|PV路径[|fs]&#10;例如：dfr-08|/home/cdf-sa/rocketmq/local-pv-1|dir&#10;第三列 fs=独立文件系统 / dir=目录型（来自人工取证，留空按目录型口径）">{{ fv.get('pv_paths_text', '') }}</textarea>
+        <p class="muted">宿主机需已在主机监控登记为 agent 方式（SSH 凭据不可得，设计 §6.2）。</p>
+      </label>
+      <label class="field"><span>预期 broker 分组数</span>
+        <input type="number" id="expected_broker_groups" name="expected_broker_groups"
+               value="{{ fv.get('expected_broker_groups', 0) }}" min="0"
+               placeholder="0 = 未录入（不做组数比对，只查组内配对）">
+      </label>
+    </div>
   </section>
 
   <section class="card">
-    <h2>业务基线（P1 消息面巡检用，本期只存不用）</h2>
-    <table class="form-table">
-      <tr>
-        <th><label for="core_topics">核心 Topic</label></th>
-        <td><input type="text" id="core_topics" name="core_topics" value="{{ fv.get('core_topics', '') }}"
-                   placeholder="逗号分隔，例如：order-topic,pay-topic"></td>
-      </tr>
-      <tr>
-        <th><label for="core_consumer_groups">核心消费组</label></th>
-        <td><input type="text" id="core_consumer_groups" name="core_consumer_groups" value="{{ fv.get('core_consumer_groups', '') }}"
-                   placeholder="逗号分隔，例如：order-group,pay-group"></td>
-      </tr>
-    </table>
+    <div class="card-header"><h2>业务基线（P1 消息面巡检用，本期只存不用）</h2></div>
+    <div class="grid-form">
+      <label class="field"><span>核心 Topic</span>
+        <input type="text" id="core_topics" name="core_topics" value="{{ fv.get('core_topics', '') }}"
+               placeholder="逗号分隔，例如：order-topic,pay-topic">
+      </label>
+      <label class="field"><span>核心消费组</span>
+        <input type="text" id="core_consumer_groups" name="core_consumer_groups" value="{{ fv.get('core_consumer_groups', '') }}"
+               placeholder="逗号分隔，例如：order-group,pay-group">
+      </label>
+    </div>
   </section>
 
   <section class="card">
-    <h2>判定口径</h2>
-    <table class="form-table">
-      <tr>
-        <th><label for="r20_business_impact">业务入口口径</label></th>
-        <td>
-          <label>
-            <input type="checkbox" name="r20_business_impact" {{ 'checked' if fv.get('r20_business_impact') else '' }}>
-            确认业务客户端经 NodePort 接入（Q9 拍板后勾选；勾选后入口不可达判红，否则只判黄）
-          </label>
-        </td>
-      </tr>
-      <tr>
-        <th>启用</th>
-        <td>
-          <label>
-            <input type="checkbox" name="enabled" {{ 'checked' if fv.get('enabled', True) else '' }}>
-            启用后参与定时采集与每日巡检
-          </label>
-        </td>
-      </tr>
-    </table>
+    <div class="card-header"><h2>判定口径</h2></div>
+    <div class="grid-form">
+      <label class="check" style="grid-column: 1 / -1;">
+        <input type="checkbox" name="r20_business_impact" {{ 'checked' if fv.get('r20_business_impact') else '' }}>
+        确认业务客户端经 NodePort 接入（Q9 拍板后勾选；勾选后入口不可达判红，否则只判黄）
+      </label>
+      <label class="check" style="grid-column: 1 / -1;">
+        <input type="checkbox" name="enabled" {{ 'checked' if fv.get('enabled', True) else '' }}>
+        启用（启用后参与定时采集与每日巡检）
+      </label>
+    </div>
   </section>
 
-  <div class="form-actions">
-    <button type="submit" class="btn btn-primary">{{ '保存修改' if cluster else '创建集群' }}</button>
+  <div class="actions">
+    <button type="submit" class="btn primary">{{ '保存修改' if cluster else '创建集群' }}</button>
     <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/rocketmq' }}" class="btn">取消</a>
   </div>
 </form>
 
 {% if cluster %}
 <section class="card">
-  <h2>凭据（KubeSphere / Dashboard）</h2>
+  <div class="card-header"><h2>凭据（KubeSphere / Dashboard）</h2></div>
   <p class="muted">当前状态：{{ credential_label or '未设置' }}</p>
   <form method="post"
-        action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/rocketmq/clusters/' ~ cluster.id ~ '/credential' }}">
+        action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/rocketmq/clusters/' ~ cluster.id ~ '/credential' }}"
+        class="form grid-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
-    <table class="form-table">
-      <tr>
-        <th><label for="dashboard_user">Dashboard 用户名</label></th>
-        <td><input type="text" id="dashboard_user" name="dashboard_user" value="" placeholder="专用账号（服务端无只读角色，靠客户端白名单）"></td>
-      </tr>
-      <tr>
-        <th><label for="ks_token">KubeSphere token</label></th>
-        <td><input type="password" id="ks_token" name="ks_token" value="" placeholder="留空 = 不修改（只读账号的 Bearer token）"></td>
-      </tr>
-      <tr>
-        <th><label for="dashboard_password">Dashboard 密码</label></th>
-        <td><input type="password" id="dashboard_password" name="dashboard_password" value="" placeholder="留空 = 不修改（P1 的 B1 数据源用）"></td>
-      </tr>
-      <tr>
-        <th>清空凭据</th>
-        <td>
-          <label>
-            <input type="checkbox" name="clear_secrets" value="on">
-            勾选后无论下面填了什么，token 与密码都会被清空
-          </label>
-        </td>
-      </tr>
-    </table>
-    <div class="form-actions">
-      <button type="submit" class="btn">保存凭据</button>
+    <label class="field"><span>Dashboard 用户名</span>
+      <input type="text" id="dashboard_user" name="dashboard_user" value=""
+             placeholder="专用账号（服务端无只读角色，靠客户端白名单）">
+    </label>
+    <label class="field"><span>KubeSphere token</span>
+      <input type="password" id="ks_token" name="ks_token" value=""
+             placeholder="留空 = 不修改（只读账号的 Bearer token）">
+    </label>
+    <label class="field"><span>Dashboard 密码</span>
+      <input type="password" id="dashboard_password" name="dashboard_password" value=""
+             placeholder="留空 = 不修改（P1 的 B1 数据源用）">
+    </label>
+    <label class="check" style="grid-column: 1 / -1;">
+      <input type="checkbox" name="clear_secrets" value="on">
+      清空凭据（勾选后无论下面填了什么，token 与密码都会被清空）
+    </label>
+    <div class="actions" style="grid-column: 1 / -1;">
+      <button type="submit" class="btn primary">保存凭据</button>
     </div>
   </form>
 </section>

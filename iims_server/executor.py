@@ -41,17 +41,20 @@ from . import db, host_collect, paths, secretstore
 from . import alert_engine
 from . import flink_collect
 from . import rocketmq_collect
+from . import k8s_collect
 from . import timeseries
 from .dao import host_monitor as host_dao
 from .dao import item_results as results_dao
 from .dao import flink_links as flink_dao
 from .dao import rocketmq_clusters as rocketmq_dao
+from .dao import k8s_clusters as k8s_dao
 from .dao import projects as projects_dao
 from .dao import audit as audit_dao
 from .dao import inspection_runs as runs_dao
 from .dao import instances as instances_dao
 from .dao import targets as targets_dao
 from .dao.scope import Scope, internal_scope
+from .k8s_verdict import fail_keys_fingerprint
 from .models import as_core_instance, as_core_target
 
 __all__ = [
@@ -338,16 +341,44 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         except Exception:  # noqa: BLE001 —— RocketMQ 采集绝不拖垮巡检
             logger.exception("RocketMQ 集群采集失败（不影响巡检结果）")
             rocketmq_note = "RocketMQ 集群采集过程出错（本轮跳过，不影响其它巡检项）"
+        # K8s 集群（0024 / k8s_verdict 表契约，车道 a）：与 Flink/RocketMQ 同构——
+        # 轮次车道是唯一判级点；采集/判级失败绝不拖垮巡检（单向降级）；
+        # verdict='fail' 计入整轮结论，走既有的轮次异常通知，不新增通知链路。
+        k8s_results: list[tuple] = []
+        k8s_fails = 0
+        k8s_note = ""
+        try:
+            k8s_outcomes = k8s_collect.dispatch(
+                internal_scope(), conn, slug, run_id=run_id,
+            )
+            k8s_results = [
+                (outcome.cluster_name, outcome.check, outcome.raw)
+                for outcome in k8s_outcomes if outcome.raw is not None
+            ]
+            k8s_fails = sum(
+                1 for outcome in k8s_outcomes if outcome.check is not None
+                and outcome.check.verdict == "fail"
+            )
+            failed_clusters = [
+                outcome.cluster_name for outcome in k8s_outcomes
+                if outcome.error and not outcome.ok
+            ]
+            if failed_clusters:
+                k8s_note = f"K8s 集群未完成采集：{'、'.join(failed_clusters)}"
+        except Exception:  # noqa: BLE001 —— K8s 采集绝不拖垮巡检
+            logger.exception("K8s 集群采集失败（不影响巡检结果）")
+            k8s_note = "K8s 集群采集过程出错（本轮跳过，不影响其它巡检项）"
         verdict = (
             "ok"
-            if result.fail_count + flink_fails + rocketmq_fails == 0
+            if result.fail_count + flink_fails + rocketmq_fails + k8s_fails == 0
             else "fail"
         )
-        # 告警检测：检查主机 / DB / Flink / RocketMQ 指标是否超阈值，触发告警记录与通知
+        # 告警检测：检查主机 / DB / Flink / RocketMQ / K8s 指标是否超阈值，触发告警记录与通知
         try:
             alert_result = alert_engine.process_alerts_for_run(
                 conn, slug, run_id, hosts, db_report=result.db,
                 flink_results=flink_results, rocketmq_results=rocketmq_results,
+                k8s_results=k8s_results,
             )
             if alert_result["triggered"] > 0:
                 logger.info(
@@ -357,11 +388,12 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
                 )
         except Exception:  # noqa: BLE001 —— 告警检测绝不拖垮巡检
             logger.exception("告警检测失败（不影响巡检结果）")
-        # 时序数据写入（B3）：主机指标 + DB prometheus 指标 + Flink / RocketMQ 裸指标进
-        # `metric_timeseries`，供趋势图查询。写入失败绝不拖垮巡检（函数内部已兜底）。
+        # 时序数据写入（B3）：主机指标 + DB prometheus 指标 + Flink / RocketMQ / K8s
+        # 裸指标进 `metric_timeseries`，供趋势图查询。写入失败绝不拖垮巡检（函数内部已兜底）。
         timeseries.collect_and_store_timeseries(
             conn, slug, hosts=hosts, db_report=result.db,
             flink_results=flink_results, rocketmq_results=rocketmq_results,
+            k8s_results=k8s_results,
         )
         # 趋势对比的"历史"：本轮此刻还是 running，天然不在 `recent_completed_runs` 里，
         # 所以**不需要**排除（排除逻辑只在重建路径上，见 `_trend_history_for_run`）。
@@ -371,7 +403,8 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
             trend_history=_trend_history_for_run(slug, conn),
             host_trends=host_trends, flink_results=flink_results,
             flink_note=flink_note, rocketmq_results=rocketmq_results,
-            rocketmq_note=rocketmq_note,
+            rocketmq_note=rocketmq_note, k8s_results=k8s_results,
+            k8s_note=k8s_note,
         )
         # 逐项结果落库 + 终态 **同一事务**：`/runs/<id>/report` 之后从 DB 重建（v1.0 §8.1），
         # 而"结果"与"终态"必须一起可见——分两次写会留下一个"status 已终态、结果还没到"
@@ -556,6 +589,7 @@ def _write_report(
     trend_history: list | None = None, host_trends: dict | None = None,
     flink_results: list | None = None, flink_note: str = "",
     rocketmq_results: list | None = None, rocketmq_note: str = "",
+    k8s_results: list | None = None, k8s_note: str = "",
 ) -> str:
     """落盘自包含 HTML；返回库里的**相对路径**（数据目录搬家后链接仍有效）。
 
@@ -585,6 +619,9 @@ def _write_report(
             rocketmq_report=_rocketmq_report_payload(
                 rocketmq_results, rocketmq_note,
             ),
+            k8s_report=_k8s_report_payload(
+                k8s_results, k8s_note,
+            ),
         )
         date = f"{result.run_report().started_at.astimezone():%Y-%m-%d}"
         # `db_` 后缀放在**日期之前**（见 docstring 第 2 条）。名字**显式拼**而不是切
@@ -604,6 +641,9 @@ def _write_report(
         ),
         rocketmq_report=_rocketmq_report_payload(
             rocketmq_results, rocketmq_note,
+        ),
+        k8s_report=_k8s_report_payload(
+            k8s_results, k8s_note,
         ),
     )
     return f"reports/{slug}/{abs_path.name}"
@@ -660,6 +700,81 @@ def _rocketmq_report_payload_from_run(
     clusters = [_rocketmq_cluster_item(name, check, 0.0) for name, check in pairs]
     if not clusters:
         return None
+    return {"clusters": clusters, "note": "", **_payload_totals(clusters)}
+
+
+def _k8s_cluster_item(cluster_name: str, check, elapsed_ms: float) -> dict:
+    """单个 K8s 集群的报告卡片字段表（与 `_rocketmq_cluster_item` 同形，多 `pending_manual`）。"""
+    return {
+        "name": cluster_name,
+        "verdict": check.verdict,
+        "severity": check.severity,
+        "metrics": dict(check.metrics),
+        "warnings": list(check.warnings),
+        "alerts": list(check.alerts),
+        "fail_reasons": list(check.fail_reasons),
+        "messages": list(check.messages),
+        "actions": list(check.actions),
+        "pending_manual": list(getattr(check, "pending_manual", []) or []),
+        "elapsed_ms": elapsed_ms,
+    }
+
+
+def _k8s_report_payload(k8s_results: list | None, k8s_note: str = "") -> dict | None:
+    """把本轮回次的 K8s 结果装配成 `core.report` 的 ``k8s_report`` 载荷。
+
+    形状（与 `_rocketmq_report_payload` 同构，键名换成 ``clusters``）::
+
+        {"clusters": [{name, verdict, severity, metrics, warnings, alerts,
+                       fail_reasons, messages, actions, pending_manual, elapsed_ms}, …],
+         "note": str, "total"/"fail"/"attention"/"warning": int}
+
+    没有集群也没有 note 时返回 ``None``——**没登记集群的项目，报告与旧版逐字节一致**。
+    """
+    clusters = [
+        _k8s_cluster_item(cluster_name, check, getattr(raw, "elapsed_ms", 0.0))
+        for cluster_name, check, raw in k8s_results or []
+    ]
+    if not clusters and not k8s_note:
+        return None
+    return {"clusters": clusters, "note": k8s_note, **_payload_totals(clusters)}
+
+
+def _k8s_report_payload_from_run(
+    scope: Scope, conn: sqlite3.Connection, project_slug: str, *, run_id: int,
+) -> dict | None:
+    """从 `k8s_check` 行重建某一轮的 ``k8s_report`` 载荷（`read_run_report` 用）。
+
+    与当轮装配的差异同 `_rocketmq_report_payload_from_run`：``elapsed_ms`` → 0.0、
+    ``k8s_note`` 不带（都是未持久化的运行期字段）。没有行时返回 ``None``。
+
+    结论按 `k8s_verdict` 模块约束 1 **现算**（`derive_status(hits, fail_keys=集群当前
+    口径)`，DAO 已做）；采集那一刻的口径指纹不一致（fail 口径后来改过）时在 messages
+    里加「口径已变更」标注（§4.8 验收判据 1）。集群已被删除的行不标注——另一侧指纹
+    无从取，拿默认口径硬比会伪造差异。
+    """
+    pairs = k8s_dao.list_check_rows_for_run(scope, conn, project_slug, run_id=run_id)
+    if not pairs:
+        return None
+    clusters_by_id = {
+        cluster.id: cluster
+        for cluster in k8s_dao.list_clusters(scope, conn, project_slug)
+    }
+    clusters: list[dict] = []
+    for name, row in pairs:
+        item = _k8s_cluster_item(name, row.check, 0.0)
+        if row.fingerprint:
+            cluster = clusters_by_id.get(row.cluster_id)
+            if cluster is not None:
+                current_fp = fail_keys_fingerprint(
+                    k8s_dao.fail_keys_for(scope, conn, project_slug, cluster)
+                )
+                if current_fp != row.fingerprint:
+                    item["messages"] = list(item["messages"]) + [
+                        "fail 口径在本轮采集后变更过：以上结论按当前口径重述"
+                        f"（采集时指纹 {row.fingerprint}，当前 {current_fp}）"
+                    ]
+        clusters.append(item)
     return {"clusters": clusters, "note": "", **_payload_totals(clusters)}
 
 
@@ -1011,10 +1126,10 @@ def read_run_report(
 ) -> tuple[str, str] | None:
     """**从 DB 重建**某一轮的报告 HTML；没有逐项结果时返回 ``None``（调用方回落到磁盘文件）。
 
-    重建覆盖 HTTP / DB / 主机 / 慢SQL / 趋势**以及 Flink 与 RocketMQ 分区**
-    （按 ``run_id`` 从 `flink_check` / `rocketmq_check` 现取）。两个运行期字段未持久化，
-    重建轮与磁盘那份在这两处有已知差异：采集耗时显示「-」、分发级失败说明（note）
-    不出现——note-only 的轮次（分发层整段失败）重建后没有该分区，磁盘文件仍是权威。
+    重建覆盖 HTTP / DB / 主机 / 慢SQL / 趋势**以及 Flink / RocketMQ / K8s 分区**
+    （按 ``run_id`` 从 `flink_check` / `rocketmq_check` / `k8s_check` 现取）。运行期字段
+    未持久化，重建轮与磁盘那份在这两处有已知差异：采集耗时显示「-」、分发级失败说明
+    （note）不出现——note-only 的轮次（分发层整段失败）重建后没有该分区，磁盘文件仍是权威。
 
     Returns:
         ``(html, filename)``；文件名带轮次号（``…_run12_…``）——重建出的内容是**那一轮**的，
@@ -1063,6 +1178,9 @@ def read_run_report(
             internal_scope(), conn, run["project_slug"], run_id=run_id,
         ),
         rocketmq_report=_rocketmq_report_payload_from_run(
+            internal_scope(), conn, run["project_slug"], run_id=run_id,
+        ),
+        k8s_report=_k8s_report_payload_from_run(
             internal_scope(), conn, run["project_slug"], run_id=run_id,
         ),
     )

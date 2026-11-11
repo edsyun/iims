@@ -141,12 +141,12 @@ def test_registered_in_default_thresholds_and_labels():
 
 def test_object_label_resolution():
     """告警对象中文名：规则页标签优先，回落 RocketMQ 检查项标签，再回落原样 key。"""
-    assert alert_engine._flink_item_label("rocketmq_warning_events_1h") == (
+    assert alert_engine._family_item_label("rocketmq_warning_events_1h") == (
         "RocketMQ 近 1h Warning 事件数"
     )
     # warning_only 指标走机器键（无前缀），从判定层 ITEM_LABELS 回落
-    assert alert_engine._flink_item_label("pv_partition_used_pct") == "PV 底层分区水位"
-    assert alert_engine._flink_item_label("node_label_missing") == (
+    assert alert_engine._family_item_label("pv_partition_used_pct") == "PV 底层分区水位"
+    assert alert_engine._family_item_label("node_label_missing") == (
         "nodeSelector 依赖的节点 label 已丢失（会直接 Pending）"
     )
-    assert alert_engine._flink_item_label("unknown_key") == "unknown_key"
+    assert alert_engine._family_item_label("unknown_key") == "unknown_key"
