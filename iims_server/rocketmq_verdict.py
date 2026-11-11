@@ -247,6 +247,9 @@ _EVENTS: tuple[_Event, ...] = (
     _Event("no_liveness_probe", "workload 无 livenessProbe（基线项）",
            "基线如此：死锁/假死不会自愈，依赖巡检发现；整改走 Helm（IIMS 只报告不代改）",
            level="warning"),
+    _Event("no_readiness_probe", "workload 无 readinessProbe（基线项）",
+           "比「只探 TCP」更糟：没有就绪探针，容器一启动就算 Ready，故障实例会直接接流量；"
+           "整改走 Helm（IIMS 只报告不代改）", level="warning"),
     _Event("readiness_tcp_only", "readiness 只探 TCP（基线项，约 60s 盲区）",
            "基线如此：端口通不代表服务健康；整改走 Helm（IIMS 只报告不代改）", level="warning"),
     _Event("no_quota", "namespace 未设资源配额（基线项）",
@@ -545,7 +548,7 @@ def verdict(
         th = DEFAULT_ROCKETMQ_THRESHOLDS[rule.metric]
         add(rule.key, level, rule.label,
             f"{rule.label} {_fmt(value)}，{'低于' if rule.lower_is_worse else '超过'}"
-            f"{level} 阈值 {_fmt(float(th['critical'] if level == 'critical' else th['warning']))}",
+            f" {level} 阈值 {_fmt(float(th['critical'] if level == 'critical' else th['warning']))}",
             rule.action if level == "critical" else "")
 
     # ---- 11) 事件型检查项 -----------------------------------------------------

@@ -18,32 +18,51 @@ def _check(**kwargs) -> MqCheck:
 
 
 def test_threshold_metrics_trigger_from_alert_rules(server_conn, server_project):
-    """纯阈值：pv 水位 85 → warning（默认档 80/90）；95 → critical。"""
-    raw = _raw(pv_partition_used_pct=85.0)
+    """纯阈值：Warning 事件 2 → warning（默认档 1/5）；6 → critical。"""
     triggers = alert_engine.check_rocketmq_alerts(
         all_scope(), server_conn, server_project.slug,
-        [("rocketmq-helm", _check(), raw)],
+        [("rocketmq-helm", _check(), _raw(warning_events_1h=2.0))],
     )
     assert [(t.metric, t.level) for t in triggers] == [
-        ("rocketmq_pv_partition_used_pct", "warning"),
+        ("rocketmq_warning_events_1h", "warning"),
     ]
 
     hot = alert_engine.check_rocketmq_alerts(
         all_scope(), server_conn, server_project.slug,
-        [("rocketmq-helm", _check(), _raw(pv_partition_used_pct=95.0))],
+        [("rocketmq-helm", _check(), _raw(warning_events_1h=6.0))],
     )
     assert hot[0].level == "critical"
+
+
+def test_warning_only_metrics_direct_fire_as_warning(server_conn, server_project):
+    """warning_only 双指标不进阈值比较（照 Flink checkpoint_duration_ratio 先例）。
+
+    PV 水位 95（判定层 critical 档以上的数）也只能发 warning 邮件——黄档由
+    verdict.warning_keys 直发，卡片黄、邮件黄，不分叉；critical 邮件只会由
+    阈值表里的「纯阈值」指标与 alert_keys 红档产生。
+    """
+    check = _check(
+        warning_keys=["pv_partition_used_pct"],
+        warnings=["PV 底层分区水位 95，超过 warning 阈值 80"],
+    )
+    triggers = alert_engine.check_rocketmq_alerts(
+        all_scope(), server_conn, server_project.slug,
+        [("rocketmq-helm", check, _raw(pv_partition_used_pct=95.0))],
+    )
+    assert [(t.metric, t.level) for t in triggers] == [
+        ("pv_partition_used_pct", "warning"),
+    ]
 
 
 def test_project_override_changes_threshold(server_conn, server_project):
     """项目级覆盖 alert_rules 后，触发档位随之变化（告警侧允许覆盖的口径）。"""
     rules_dao.set_rule(
         all_scope(), server_conn, server_project.slug,
-        metric="rocketmq_pv_partition_used_pct", level="critical", threshold=60.0,
+        metric="rocketmq_warning_events_1h", level="critical", threshold=3.0,
     )
     triggers = alert_engine.check_rocketmq_alerts(
         all_scope(), server_conn, server_project.slug,
-        [("rocketmq-helm", _check(), _raw(pv_partition_used_pct=85.0))],
+        [("rocketmq-helm", _check(), _raw(warning_events_1h=4.0))],
     )
     assert triggers[0].level == "critical"
 
@@ -94,18 +113,24 @@ def test_missing_numeric_key_is_not_triggered(server_conn, server_project):
 
 
 def test_registered_in_default_thresholds_and_labels():
-    """alert_rules 的派生登记：默认值与展示定级同源、上限与中文标签齐全。"""
+    """alert_rules 的派生登记：默认值与展示定级同源、上限与中文标签齐全。
+
+    warning_only 双指标（PV 水位 / 堆占比）刻意**不在**登记表里——登记进来
+    就会按 critical 发邮件、与卡片黄档分叉（照 Flink checkpoint_duration_ratio 先例）。
+    """
     for metric in (
         "rocketmq_pod_restarts_delta", "rocketmq_warning_events_1h",
-        "rocketmq_pv_partition_used_pct", "rocketmq_nodeport_unreachable",
-        "rocketmq_broker_heap_ratio",
+        "rocketmq_nodeport_unreachable",
     ):
         assert metric in rules_dao.DEFAULT_THRESHOLDS
         assert metric in rules_dao.METRIC_LABELS
         assert metric in rules_dao.METRIC_MAX_THRESHOLDS
+    for excluded in ("rocketmq_pv_partition_used_pct", "rocketmq_broker_heap_ratio"):
+        assert excluded not in rules_dao.DEFAULT_THRESHOLDS
+        assert excluded not in alert_engine._ROCKETMQ_METRIC_SOURCES
     # 默认值派生自展示定级（一处字面量、一处引用）
-    assert rules_dao.DEFAULT_THRESHOLDS["rocketmq_pv_partition_used_pct"] == {
-        "warning": 80.0, "critical": 90.0,
+    assert rules_dao.DEFAULT_THRESHOLDS["rocketmq_warning_events_1h"] == {
+        "warning": 1.0, "critical": 5.0,
     }
     # R20 单档登记本身要钉住：一旦有人顺手补回 critical 档，
     # 告警邮件就会绕过设计 A3（业务影响未确认不判红）——test_nodeport_unreachable_has_no_critical_tier 钉行为，这里钉源头
@@ -116,9 +141,11 @@ def test_registered_in_default_thresholds_and_labels():
 
 def test_object_label_resolution():
     """告警对象中文名：规则页标签优先，回落 RocketMQ 检查项标签，再回落原样 key。"""
-    assert alert_engine._flink_item_label("rocketmq_pv_partition_used_pct") == (
-        "RocketMQ PV 底层分区水位（%）"
+    assert alert_engine._flink_item_label("rocketmq_warning_events_1h") == (
+        "RocketMQ 近 1h Warning 事件数"
     )
+    # warning_only 指标走机器键（无前缀），从判定层 ITEM_LABELS 回落
+    assert alert_engine._flink_item_label("pv_partition_used_pct") == "PV 底层分区水位"
     assert alert_engine._flink_item_label("node_label_missing") == (
         "nodeSelector 依赖的节点 label 已丢失（会直接 Pending）"
     )

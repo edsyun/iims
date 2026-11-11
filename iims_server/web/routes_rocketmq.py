@@ -59,8 +59,7 @@ router = APIRouter()
 
 def _not_found(request: Request):
     """项目不存在或越权：统一 404（不泄露存在性）。"""
-    from .rendering import render as _render
-    response = _render(request, "404.html")
+    response = render(request, "404.html")
     response.status_code = 404
     return response
 
@@ -74,9 +73,14 @@ def _can_edit(request: Request) -> bool:
 def _credential_label(
     scope: Scope, conn: sqlite3.Connection, project_id: str, cluster_id: str,
 ) -> str:
-    """凭据三态文案（已设置 / 未设置）——绝不回显密文或明文。"""
+    """凭据三态文案（已设置 / 未设置）——绝不回显密文或明文。
+
+    本表有两个密文字段（KubeSphere token + Dashboard 密码），**任一**非空即
+    「已设置」：只配 Dashboard 密码（token 留空）的集群不是"未设置"
+    （判断条件是从 flink 单密文字段原样拷来的，语义已随本表修正）。
+    """
     cred = rocketmq_dao.get_credential(scope, conn, project_id, cluster_id)
-    if cred is None or not cred.ks_token_enc:
+    if cred is None or (not cred.ks_token_enc and not cred.dashboard_password_enc):
         return "未设置"
     return "已设置"
 
@@ -244,6 +248,27 @@ def _validated_form_fields(values: dict) -> dict:
     }
 
 
+def _format_error(form_values: dict) -> str:
+    """配置字段的**格式**校验，返回中文错误文案或空串（DAO 只拆分不校验——那是
+    路由层的责任，见 `rocketmq_clusters.parse_endpoint_list` 的模块说明）。
+
+    填错的端点/URL 要到巡检轮次才暴露成"整集群不可达"假红灯，在这里拦下并
+    走既有表单回显通道（`create` / `update` 失败分支原样重渲染）。
+    """
+    for key, label in (("ks_api_url", "KubeSphere API 地址"), ("dashboard_url", "Dashboard 地址")):
+        url = form_values.get(key) or ""
+        if url and not url.lower().startswith(("http://", "https://")):
+            return f"{label}必须以 http:// 或 https:// 开头，当前为：{url}"
+    for endpoint in rocketmq_dao.parse_endpoint_list(form_values.get("nodeport_endpoints") or ""):
+        host, _, port = endpoint.rpartition(":")
+        if not host or not port.isdigit() or not 1 <= int(port) <= 65535:
+            return (
+                "NodePort 端点必须是 host:port（端口 1-65535），当前为："
+                f"{endpoint}（多项用逗号/分号/竖线分隔）"
+            )
+    return ""
+
+
 @router.post("/projects/{project_id}/rocketmq/clusters/new", dependencies=_REQUIRE_EDIT)
 def rocketmq_create_cluster(
     request: Request,
@@ -288,6 +313,13 @@ def rocketmq_create_cluster(
             request, "project_rocketmq_form.html",
             project=project, cluster=None, form_values=form_values,
             can_edit=True, error="KubeSphere API 地址不能为空",
+        )
+    format_error = _format_error(form_values)
+    if format_error:
+        return render(
+            request, "project_rocketmq_form.html",
+            project=project, cluster=None, form_values=form_values,
+            can_edit=True, error=format_error,
         )
     try:
         cluster = rocketmq_dao.create_cluster(
@@ -363,6 +395,13 @@ def rocketmq_update_cluster(
             request, "project_rocketmq_form.html",
             project=project, cluster=existing, form_values=form_values,
             can_edit=True, error="KubeSphere API 地址不能为空",
+        )
+    format_error = _format_error(form_values)
+    if format_error:
+        return render(
+            request, "project_rocketmq_form.html",
+            project=project, cluster=existing, form_values=form_values,
+            can_edit=True, error=format_error,
         )
     try:
         rocketmq_dao.update_cluster(

@@ -145,6 +145,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | **v1.1.2 告警规则自定义** | `dao/alert_rules.py`（`DEFAULT_THRESHOLDS` + `set_rules` 批量接口，单事务写入）——告警页路由顺序 `/alerts/rules` 必须先于 `/alerts/{alert_id}` | `2026-11-05-alert-rule-settings-design.md` |
 | **v1.1.3 主机资源监控一览表** | `core/host_overview.py`（**行装配唯一实现**：报告区块与 Web 监控页共用，模板零阈值零格式化） | `docs/ui/host-resource-overview-{web,report}.html`（静态视觉稿） |
 | **v1.1.4 Flink CDC 巡检** | `flink_verdict.py`（纯函数判定层：IIMS 二值 verdict + 卡片三色 + 四类抑制）+ `flink_collect.py`（编排层：凭据 → 采集 → 判定 → 落库；`FLINK_COLLECT_LOCK`）+ `collector/flink_collector.py`（纯 HTTP 采集）+ `collector/flink_client.py`（REST 客户端）+ `collector/zk_collector.py`（ZK 探测）+ `dao/flink_links.py`（链路 CRUD + `flink_check` / `flink_metrics` / `zk_metrics` 读写）+ `web/routes_flink.py`（页面 / 写操作 / API 三段）+ `core/report.py` 的 `flink_report` 可选参数（数据同步巡检分区）| `docs/designs/2026-11-08-flink-cdc-monitoring-design.md` / `docs/designs/2026-11-08-flink-cdc-implementation-plan.md` |
+| **v1.1.5 RocketMQ 巡检** | `rocketmq_verdict.py`（纯函数判定层，与 flink 同构；R20 只有黄档——§4 第 4 条挂号）+ `rocketmq_collect.py`（编排层：凭据 → 跨轮派生 → 采集 → 错误分类 → 判定 → 落库；`ROCKETMQ_COLLECT_LOCK`）+ `collector/rocketmq_collector.py`（纯 HTTP 采集）+ `collector/rocketmq_client.py`（KubeSphere 客户端，**GET-only 有源码守卫**）+ `dao/rocketmq_clusters.py`（集群 CRUD + `rocketmq_check` / `rocketmq_metrics` 读写 + `list_checks_for_run`）+ `web/routes_rocketmq.py`（页面 / 写操作 / API 三段）+ `core/report.py` 的 `rocketmq_report` 可选参数（消息队列巡检分区）；报告重建路径同样接入两分区（`executor._*_report_payload_from_run`） | `docs/designs/2026-11-09-rocketmq-inspection-design.md` |
 
 ### 服务端三件容易踩错的事
 
@@ -217,6 +218,15 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
    `alert_rules` 表覆盖默认值，页面走 `set_rules` 批量接口；`db_replication_lag` 是秒数
    指标，阈值上限按指标放宽到 86400，其余百分比指标仍 0–100）。新增展示型指标**不要**顺手
    引入新阈值；确需新增，必须登记进上述唯一来源并在本条挂上号。
+   已挂号：**RocketMQ 展示定级**（2026-11-11 并入）——唯一来源
+   `rocketmq_verdict.DEFAULT_ROCKETMQ_THRESHOLDS`（固定、不可按项目覆盖），告警侧只
+   **派生登记「纯阈值」指标**（`rocketmq_pod_restarts_delta` / `rocketmq_warning_events_1h` /
+   `rocketmq_nodeport_unreachable`）；三类刻意例外：R20 只有 warning 档（设计 A3：业务
+   影响未确认不判红，红档走 `r20_business_impact` 事件直发）、`pv_partition_used_pct` /
+   `broker_heap_ratio` 是 `warning_only` 封顶黄（黄档走 `verdict.warning_keys` 直发）——
+   三者都不进引擎的阈值比较，登记进 `alert_rules` 就会按 critical 发邮件、与卡片分叉
+   （照 Flink `checkpoint_duration_ratio` 先例）；引擎读档走
+   `alert_rules.get_threshold_or_none`，缺档整档跳过、绝不靠 80.0 兜底。
    已挂号：慢 SQL **跨轮突增**（2026-11-10）——`DB_SLOW_SQL_SPIKE_RATIO`（×3）与
    `DB_SLOW_SQL_SPIKE_MIN_DELTA`（≥5 条）只在 `core/config.py`，判定实现在
    `core/slow_sql_view.py`（本轮 vs 上轮同 digest 次数，数据源 `slow_sql_history`，

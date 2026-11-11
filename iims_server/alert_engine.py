@@ -17,6 +17,14 @@
     TM OOM 信号、单台 JM 不可达、ZK 节点掉线等条件判据——阈值比较在 `flink_verdict`
     做过了，这里只做「落记录 + 抑制窗口 + 发邮件」，阈值取 0（事件语义）。
   - **已判 `fail` 的链路整体跳过**：轮次异常通知（飞书 + 邮件）已负责，双发是噪声。
+- RocketMQ 集群（2026-11-09 RocketMQ 巡检设计 §6，2026-11-11 并入）：
+  - **纯阈值指标**（`rocketmq_*` 已登记 `alert_rules`，项目级可覆盖）：Pod 当日重启
+    增量 / 近 1h Warning 事件数 / NodePort 不可达数——NodePort **只有 warning 档**
+    （设计 A3：业务影响未确认不判红），红档由 `r20_business_impact` 事件直发；
+  - **verdict 直发**（`MqCheck.alert_keys` / `warning_keys`）：拓扑残缺、broker 角色非法、
+    PV 水位与堆占比（`warning_only` 封顶黄，不进上面的阈值比较）等条件判据；
+  - **已判 `fail` 的集群整体跳过**：轮次异常通知已负责。
+  - 对象标识（`AlertTrigger.ip`）是**集群名**，抑制键不互吞。
 
 **告警级别**：
 - warning：指标超过警戒阈值（如磁盘 70%）
@@ -178,14 +186,15 @@ _FLINK_LOWER_IS_WORSE: frozenset[str] = frozenset({"flink_binlog_days_left"})
 
 
 #: RocketMQ 裸指标 key（`MqRaw.numeric`）→ 告警规则 metric 名（`alert_rules` 侧）。
-#: 只列「纯阈值」指标——条件判据（副本基线 / 拓扑残缺 / brokerRole 非法等）走
-#: verdict 的红色预警直发，见 `check_rocketmq_alerts`。
+#: 只列「纯阈值」指标——``pv_partition_used_pct`` / ``broker_heap_ratio`` 在判定层是
+#: ``warning_only``（卡片封顶黄），照 Flink checkpoint_duration_ratio 先例**不进**
+#: 阈值比较（双档登记会按 critical 发邮件、与卡片分叉），黄档由 part (b) 的
+#: ``warning_keys`` 直发；条件判据（副本基线 / 拓扑残缺 / brokerRole 非法等）同走直发，
+#: 见 `check_rocketmq_alerts`。
 _ROCKETMQ_METRIC_SOURCES: dict[str, str] = {
     "rocketmq_pod_restarts_delta": "pod_restarts_delta",
     "rocketmq_warning_events_1h": "warning_events_1h",
-    "rocketmq_pv_partition_used_pct": "pv_partition_used_pct",
     "rocketmq_nodeport_unreachable": "nodeport_unreachable",
-    "rocketmq_broker_heap_ratio": "broker_heap_ratio",
 }
 
 #: **越小越糟**的 RocketMQ 指标（P0 全部是越大越糟，留空集保方向处理的形状）。
@@ -203,6 +212,16 @@ def _flink_item_label(metric: str) -> str:
         or ROCKETMQ_LABELS.get(metric)
         or metric
     )
+
+
+def _event_value(numeric: dict, key: str) -> float:
+    """直发事件的载荷值：真实 0.0 保真，缺 key 才落 1.0（事件语义占位）。
+
+    `float(numeric.get(key, 1.0) or 1.0)` 的写法会把真实 0.0 伪造成 1.0
+    （`0.0 or 1.0` 落到后者），`alert_records` 里记错值——flink/rocketmq 四处同改。
+    """
+    value = numeric.get(key)
+    return 1.0 if value is None else float(value)
 
 
 def check_rocketmq_alerts(
@@ -272,7 +291,7 @@ def check_rocketmq_alerts(
                 continue  # (a) 已按项目规则处理过同一现象，不再双发
             triggers.append(AlertTrigger(
                 ip=cluster_name, metric=key,
-                value=float(numeric.get(key, 1.0) or 1.0),
+                value=_event_value(numeric, key),
                 threshold=0.0, level="critical",
             ))
         for key, text in zip(
@@ -282,7 +301,7 @@ def check_rocketmq_alerts(
                 continue
             triggers.append(AlertTrigger(
                 ip=cluster_name, metric=key,
-                value=float(numeric.get(key, 1.0) or 1.0),
+                value=_event_value(numeric, key),
                 threshold=0.0, level="warning",
             ))
     return triggers
@@ -359,7 +378,7 @@ def check_flink_alerts(
                 continue  # (a) 已按项目规则处理过同一现象，不再双发
             triggers.append(AlertTrigger(
                 ip=link_name, metric=key,
-                value=float(numeric.get(key, 1.0) or 1.0),
+                value=_event_value(numeric, key),
                 threshold=0.0, level="critical",
             ))
         for key, text in zip(
@@ -369,7 +388,7 @@ def check_flink_alerts(
                 continue
             triggers.append(AlertTrigger(
                 ip=link_name, metric=key,
-                value=float(numeric.get(key, 1.0) or 1.0),
+                value=_event_value(numeric, key),
                 threshold=0.0, level="warning",
             ))
     return triggers

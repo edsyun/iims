@@ -42,7 +42,7 @@ import pytest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCAN_DIRS = ("iims", "iims_server")
-PREFIXES = ("k8s_", "flink_")
+PREFIXES = ("k8s_", "flink_", "rocketmq_")
 LEVELS = ("warning", "critical")
 
 #: 已确认的存量重复基线，元素 = `"<指标名>"`。只允许 flink_ 前缀（K8s 是本期新代码，
@@ -53,6 +53,7 @@ KNOWN_DUPLICATE_BASELINE: frozenset[str] = frozenset()
 CANONICAL_SOURCE = {
     "k8s_": "iims_server/k8s_verdict.py",
     "flink_": "iims_server/flink_verdict.py",
+    "rocketmq_": "iims_server/rocketmq_verdict.py",
 }
 
 
@@ -147,8 +148,8 @@ def test_scanner_itself_detects_a_duplicate_table(tmp_path, monkeypatch):
 
 
 def test_alert_rules_defaults_are_derived_not_recopied():
-    """`dao/alert_rules.DEFAULT_THRESHOLDS` 的 k8s_/flink_ 条目必须与判定层等值。"""
-    from iims_server import flink_verdict, k8s_verdict
+    """`dao/alert_rules.DEFAULT_THRESHOLDS` 的受管前缀条目必须与判定层等值。"""
+    from iims_server import flink_verdict, k8s_verdict, rocketmq_verdict
     from iims_server.dao import alert_rules
 
     for metric, levels in alert_rules.DEFAULT_THRESHOLDS.items():
@@ -156,6 +157,8 @@ def test_alert_rules_defaults_are_derived_not_recopied():
             source = k8s_verdict.DEFAULT_K8S_THRESHOLDS
         elif metric.startswith("flink_"):
             source = flink_verdict.DEFAULT_FLINK_THRESHOLDS
+        elif metric.startswith("rocketmq_"):
+            source = rocketmq_verdict.DEFAULT_ROCKETMQ_THRESHOLDS
         else:
             continue
         src_key = "flink_backpressure" if metric == "flink_backpressure_ms_per_sec" else metric
@@ -197,13 +200,13 @@ def test_alert_rules_max_thresholds_registered_for_every_managed_metric():
         "k8s_pvc_used_pct": 100.0,
         "k8s_container_restarts_24h": 10000.0,
         "k8s_pending_seconds": 86400.0,
-        # RocketMQ 集群（2026-11-09 设计 §4.1 / §6）：次数 / 事件数 / % / 个数 / 比值，
+        # RocketMQ 集群（2026-11-09 设计 §4.1 / §6）：次数 / 事件数 / 个数，
         # 单位各异逐项登记，不许吃默认 100。与 alert_rules 的登记表 == 对齐。
+        # （pv_partition_used_pct / broker_heap_ratio 是 warning_only，不进告警侧，
+        # 也就没有值域登记——见 alert_engine._ROCKETMQ_METRIC_SOURCES 的注释。）
         "rocketmq_pod_restarts_delta": 100.0,
         "rocketmq_warning_events_1h": 1000.0,
-        "rocketmq_pv_partition_used_pct": 100.0,
         "rocketmq_nodeport_unreachable": 10.0,
-        "rocketmq_broker_heap_ratio": 1.0,
     }, "值域登记表漂移：新增/删除/改值都必须是有意识的同步（测试 TH-04/05 的另一面）"
 
 

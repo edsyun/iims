@@ -919,10 +919,10 @@ def test_outsider_and_nonexistent_project_responses_are_byte_identical(
 
 #: 第 4 条要遍历的页面：``(label, 路由模板)``。**模板**里用 ``{slug}`` / ``{target_id}`` /
 #: ``{instance_id}`` / ``{token}`` 占位，真实 URL 由 :func:`_all_get_pages` 填（URL 需要
-#: 真实 slug/id/token，无法全自动生成）。**共 43 条**：home 3 + admin 3 + bundle 2 +
-#: projects 2 + targets 3 + instances 3 + 主机监控 8（含报告下载）+ S3 巡检轮次 1 +
-#: S5 历史报告 2 + 报告预览 4 + 工具/慢 SQL/告警/趋势/Flink 等只读页，逐项见下方分组注释
-#: （``/login`` 走下面的豁免表，见那里理由）。
+#: 真实 slug/id/token，无法全自动生成）。**共 46 条**（末尾集合断言钉总数）：home 3 +
+#: admin 3 + bundle 2 + projects 2 + targets 3 + instances 3 + 主机监控 8（含报告下载）+
+#: S3 巡检轮次 1 + S5 历史报告 2 + 报告预览 4 + 工具/慢 SQL/告警/趋势/Flink/RocketMQ
+#: 等只读页，逐项见下方分组注释（``/login`` 走下面的豁免表，见那里理由）。
 #: 这张表**不是**唯一防线：:func:`test_page_scan_list_covers_every_rendering_get_route`
 #: 会从 ``routes_*.py`` 派生真实的页面 GET 路由集合并与它双向比对。
 _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (

@@ -257,6 +257,25 @@ def test_node_label_missing_is_counted():
     assert raw.numeric["pv_partition_used_pct"] == 50.0
 
 
+def test_no_readiness_probe_is_not_counted_as_tcp_only():
+    """"无 readinessProbe"与"只探 TCP"是两种盲区，分开计数。
+
+    此前 `not probe` 会被并进 tcp_readiness——对完全没探针的 workload 是事实性
+    错报（无探针的盲区是"启动即 Ready"，不只是探测间隔）。
+    """
+    routes = _healthy_routes()
+    sts = routes["/apis/apps/v1/namespaces/rocketmq/statefulsets"]["items"]
+    deps = routes["/apis/apps/v1/namespaces/rocketmq/deployments"]["items"]
+    del sts[0]["spec"]["template"]["spec"]["containers"][0]["readinessProbe"]  # 无探针
+    deps[0]["spec"]["template"]["spec"]["containers"][0]["readinessProbe"] = {
+        "httpGet": {"path": "/health", "port": 8081},
+    }
+    raw = _run(routes)
+    assert raw.numeric["no_readiness_probe"] == 1.0
+    # 其余 3 个仍是仅 TCP（默认素材），换 httpGet 的那个两种都不算
+    assert raw.numeric["readiness_tcp_only"] == 3.0
+
+
 def test_pv_partition_missing_host_is_not_zero():
     """取不到 ≠ 0：缺指标的主机进 missing 计数，绝不把水位当 0。"""
     raw = _run(host_disk={"dfr-08": 30.0})

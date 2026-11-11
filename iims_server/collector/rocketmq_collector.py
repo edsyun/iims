@@ -82,13 +82,19 @@ def _items(payload: Any) -> list[dict]:
 
 
 def _parse_k8s_time(text: Any) -> datetime | None:
-    """RFC3339（``2026-11-09T13:24:07Z``）→ aware datetime；解析失败返回 None。"""
+    """RFC3339（``2026-11-09T13:24:07Z``）→ aware datetime；解析失败返回 None。
+
+    带时区后缀解析**成功**但结果 naive 的字段（老版本/非标来源可能省略 Z）按 UTC
+    兜底：`fromisoformat` 不报错但 naive 与 aware 比较 TypeError，沿 `collect_cluster`
+    的 except 变成"整集群不可达"假红灯——比宽口径糟得多。
+    """
     if not isinstance(text, str) or not text:
         return None
     try:
-        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
         return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
 def _pod_ready(pod: dict) -> bool:
@@ -321,6 +327,7 @@ def check_cluster(
         metrics["堆/limit 比"] = f"{baseline['broker_heap_ratio']:g}"
     for key, label in (
         ("no_liveness_probe", "无 livenessProbe"),
+        ("no_readiness_probe", "无 readinessProbe"),
         ("readiness_tcp_only", "readiness 仅 TCP"),
         ("soft_antiaffinity_baseline", "软反亲和"),
         ("no_quota", "无配额"),
@@ -458,6 +465,7 @@ def _config_baseline(
     """R5/R17/R18 基线计数。configmaps 为 ``None``（读取失败）时相关项不出 key。"""
     out: dict[str, float] = {}
     no_liveness = 0
+    no_readiness = 0
     tcp_readiness = 0
     soft_antiaffinity = 0
     burstable = 0
@@ -472,10 +480,16 @@ def _config_baseline(
             continue
         if all(not container.get("livenessProbe") for container in containers):
             no_liveness += 1
-        for probe in (container.get("readinessProbe") or {} for container in containers):
-            if not probe or (probe.get("tcpSocket") is not None and not probe.get("httpGet")):
-                tcp_readiness += 1
-                break
+        # 「无 readinessProbe」与「只探 TCP」是两种不同的盲区，分开计数（此前 `not probe`
+        # 会被并进 tcp_readiness，对完全没探针的 workload 是事实性错报——无探针的
+        # 盲区是"启动即 Ready"，不只是 60s 探测间隔）
+        if all(not container.get("readinessProbe") for container in containers):
+            no_readiness += 1
+        elif any(
+            probe.get("tcpSocket") is not None and not probe.get("httpGet")
+            for probe in (c.get("readinessProbe") or {} for c in containers) if probe
+        ):
+            tcp_readiness += 1
         affinity = (spec.get("affinity") or {}).get("podAntiAffinity") or {}
         if affinity.get("preferredDuringSchedulingIgnoredDuringExecution") and not affinity.get(
             "requiredDuringSchedulingIgnoredDuringExecution"
@@ -511,6 +525,7 @@ def _config_baseline(
 
     counts: dict[str, float] = {
         "no_liveness_probe": float(no_liveness),
+        "no_readiness_probe": float(no_readiness),
         "readiness_tcp_only": float(tcp_readiness),
         "soft_antiaffinity_baseline": float(soft_antiaffinity),
         "burstable_qos": float(burstable),

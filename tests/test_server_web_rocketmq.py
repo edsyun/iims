@@ -179,6 +179,70 @@ def test_credential_save_failure_renders_error_inline(admin_client, mq_slug, mon
     assert "ks-secret-token" not in response.text  # 失败回显同样不落明文
 
 
+def test_format_error_blocks_bad_endpoint_and_url(admin_client, mq_slug):
+    """端点/URL 格式校验在表单层拦截（DAO 只拆分，路由层负责校验）。
+
+    填错的 host:port / 缺 scheme 的 URL 不再等到巡检轮次才暴露成
+    "整集群不可达"假红灯，当场回显中文错误。
+    """
+    page = admin_client.get(f"/projects/{mq_slug}/rocketmq/new")
+    token = _extract_csrf(page.text)
+    base = {
+        "name": "坏输入集群", "dashboard_url": "", "namespace": "rocketmq",
+        "csrf_token": token,
+    }
+    bad_endpoint = admin_client.post(
+        f"/projects/{mq_slug}/rocketmq/clusters/new",
+        data={**base, "ks_api_url": "http://ks.example:30880",
+              "nodeport_endpoints": "10.178.8.113"},  # 缺端口
+        follow_redirects=False,
+    )
+    assert bad_endpoint.status_code == 200
+    assert "NodePort 端点必须是 host:port" in bad_endpoint.text
+
+    bad_url = admin_client.post(
+        f"/projects/{mq_slug}/rocketmq/clusters/new",
+        data={**base, "ks_api_url": "ks.example:30880",  # 缺 scheme
+              "nodeport_endpoints": ""},
+        follow_redirects=False,
+    )
+    assert bad_url.status_code == 200
+    assert "KubeSphere API 地址必须以 http://" in bad_url.text
+
+    # 越界端口同样拦
+    bad_port = admin_client.post(
+        f"/projects/{mq_slug}/rocketmq/clusters/new",
+        data={**base, "ks_api_url": "http://ks.example:30880",
+              "nodeport_endpoints": "10.178.8.113:70000"},
+        follow_redirects=False,
+    )
+    assert bad_port.status_code == 200
+    assert "NodePort 端点必须是 host:port" in bad_port.text
+
+
+def test_credential_label_counts_dashboard_only_as_set(admin_client, mq_slug):
+    """只配 Dashboard 密码（token 留空）的集群不是「未设置」：任一密文非空即已设置。"""
+    _create_cluster(admin_client, mq_slug, name="仅Dashboard集群")
+    cluster_id = _first_cluster_id(admin_client, mq_slug)
+    token = _extract_csrf(
+        admin_client.get(f"/projects/{mq_slug}/rocketmq/{cluster_id}/edit").text
+    )
+    response = admin_client.post(
+        f"/projects/{mq_slug}/rocketmq/clusters/{cluster_id}/credential",
+        data={
+            "dashboard_user": "ops",
+            "ks_token": "",
+            "dashboard_password": "dash-pass-1",
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    listing = admin_client.get(f"/projects/{mq_slug}/rocketmq")
+    assert "已设置" in listing.text
+    assert "dash-pass-1" not in listing.text  # 明文绝不回显
+
+
 def test_toggle_and_delete(admin_client, mq_slug):
     _create_cluster(admin_client, mq_slug, name="启停集群")
     cluster_id = _first_cluster_id(admin_client, mq_slug)
