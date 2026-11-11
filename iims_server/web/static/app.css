@@ -1,26 +1,28 @@
-/* IIMS 服务器版样式（手写版，2026-10-05 重构）。
+/* IIMS 服务器版样式（手写版；2026-11-11 布局改版：顶栏 → 左侧栏 + 全宽 fluid）。
  *
- * 设计语言对齐 docs/workbench/iims-workbench.html（IIMS 智能巡检工作台）：
+ * 设计语言源自 docs/workbench/iims-workbench.html（IIMS 智能巡检工作台）：
  *   - **深蓝主色**（navy / blue / cyan）+ **青/橙/红/绿/紫 语义色板**与工作台同源
- *   - **顶栏** 用深蓝渐变 + 浅色白卡片分层,带 sticky
+ *   - **布局（2026-11-11 起）**：深蓝左侧栏（.sidebar，登录后才渲染）+ 全宽 fluid 内容区
+ *     （.container 不再有 1200px 上限），对齐 Grafana / KubeSphere 的后台骨架；
+ *     ≤900px 侧栏收成图标栏，≤720px 折回顶部横向导航条
  *   - **卡片** 加 .card-header / .card-body 结构,头部左侧三色条
  *   - **KPI 数字条** 沿用 .stats,但每条加左侧色条(同 workbench .kpi::before)
- *   - **侧栏风** 通过 topbar 表现;不强行加左侧导航(避免动 base.html 模板)
  *   - **组件层**(.kpi / .pill / .card-h / .card-b / .insight / .sec-title / .note-box /
  *     .tbl-wrap / .mini-bar / .busy / .cnt / .filters / .legend / .g2~.g12)与工作台
  *     **同名同源**,见文件末尾「工作台组件层」一节——新页面直接复用这些类名即可
  *
  * 约束（规格 D5）：**不用 npm、不引公网 CDN**——本文件离线直发。
- * S6 出离线包前会用 Tailwind standalone CLI 重新生成本文件（属 S6 的构建任务），
  * 类名刻意保持与 Tailwind 习惯一致,便于届时平滑替换。
  * 图标一律内联 SVG（见模板）,不引图标字体。
  *
  * 设计原则：
- *   1. **零破坏**——所有原类名（.card / .table / .btn / .alert / .stats / .tag / .ok-text /
- *      .fail-text / .warn-text / .slow-* / .modal-* / .status-pill / .dot ...）行为与配色
- *      不变,新视觉只作"叠加"。
+ *   1. **零破坏**——原类名（.card / .table / .btn / .alert / .stats / .tag / .ok-text /
+ *      .fail-text / .warn-text / .slow-* / .modal-* / .status-pill / .dot ...）只改实现、
+ *      不改名不删名；测试与 browser 车道钉死的结构（page-context / KPI 的 t-v /
+ *      ok-text / tag / mono / form grid-form / span.num / div.alert.error）一律不动。
  *   2. **单一权威**——慢 SQL 分档与"过线"的阈值见 `core/slow_sql_thresholds.py` 与
- *      `core/host_thresholds.py`；这里只引用、不另写一套。配色与工作台 .kpi 同源(改一处要改两处)。
+ *      `core/host_thresholds.py`；这里只引用、不另写一套。
+ *      组件层配色与工作台 .kpi 同源(改一处要改两处)。
  *   3. **离线可用**——不引外部字体、不引图标字体、不引外部资源；纯 CSS。
  */
 
@@ -118,57 +120,84 @@ body {
 a { color: var(--navy-l); }
 a:hover { color: var(--navy-d); text-decoration: underline; }
 
-/* ============ Topbar（深蓝渐变,贴齐工作台侧栏调性） ============ */
-.topbar {
-  display: flex; align-items: center; gap: 18px;
-  padding: 12px 24px;
-  background: var(--topbar-grad);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.10);
-  box-shadow: 0 1px 3px rgba(31, 73, 125, 0.10);
-  position: sticky; top: 0; z-index: 50;
-  color: #dcebfa;
+/* ============ Layout：左侧栏 + 全宽内容区（2026-11-11 布局改版） ============
+ * 骨架（base.html）：.layout(flex) > .sidebar(深蓝导航,登录后才渲染) + .main(内容列)。
+ * 内容区**全宽 fluid**：不再有 1200px 上限——宽表格页的横向空间全部还给表格，
+ * 横向溢出兜底交给各页自己的 .tbl-wrap 容器；.main 上的 min-width:0 是承重的
+ * （没有它 flex 子项拒绝收缩，宽表格会把整层布局撑破）。 */
+.layout { display: flex; min-height: 100vh; align-items: stretch; }
+
+/* ---- 左侧栏：深蓝渐变（延续原顶栏配色），sticky 占满视口高、自身可滚 ---- */
+.sidebar {
+  flex: 0 0 220px; width: 220px;
+  display: flex; flex-direction: column;
+  background: linear-gradient(180deg, #20487a 0%, #1a3c66 60%, #132d4f 100%);
+  color: #c8dcf2;
+  position: sticky; top: 0; height: 100vh; overflow-y: auto;
+  z-index: 50;
 }
 .brand {
-  display: inline-flex; align-items: center; gap: 10px;
+  display: flex; align-items: center; gap: 10px;
+  padding: 18px 16px 14px;
   font-weight: 700; font-size: 15px; letter-spacing: 0.3px;
   color: #ffffff; text-decoration: none;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 .brand:hover { color: #ffffff; text-decoration: none; opacity: .92; }
 .brand-mark {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 30px; height: 30px; border-radius: 8px;
+  width: 30px; height: 30px; flex: 0 0 30px; border-radius: 8px;
   background: #ffffff; color: var(--navy-d);
   font-weight: 800; font-size: 13px; letter-spacing: -0.5px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
 }
+.brand-text { white-space: nowrap; }
+
+/* 导航：纵向列表（图标 + 文字）；active = 渐变高亮底 + 左侧白亮条 */
 .nav {
-  display: flex; gap: 4px; flex: 1; align-items: center;
-  flex-wrap: wrap;
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 10px; flex: 1;
 }
 .nav a {
-  /* 窄屏下 flex 收缩会把链接文字压成一字一行；整项不换行，换行只发生在项与项之间 */
-  display: inline-flex; align-items: center; white-space: nowrap;
+  display: flex; align-items: center; gap: 10px;
   color: #c8dcf2; text-decoration: none;
-  padding: 6px 12px; border-radius: 7px;
-  font-weight: 500; font-size: 13.5px;
+  padding: 8px 12px; border-radius: 7px;
+  font-weight: 500; font-size: 13.5px; white-space: nowrap;
   transition: background-color .15s ease, color .15s ease;
+  position: relative;
+}
+.nav-ic {
+  width: 16px; height: 16px; flex: 0 0 16px;
+  fill: none; stroke: currentColor; stroke-width: 1.5;
+  stroke-linecap: round; stroke-linejoin: round;
+  opacity: .9;
 }
 .nav a:hover { background: rgba(255, 255, 255, 0.10); color: #ffffff; text-decoration: none; }
 .nav a.active {
   background: linear-gradient(90deg, #2E75B6, #3f88c9);
   color: #ffffff; font-weight: 600;
-  position: relative;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
 }
-.nav a.active::after {
-  content: ""; position: absolute; left: 12px; right: 12px; bottom: -10px; height: 2px;
-  background: var(--navy-l); border-radius: 1px;
+.nav a.active::before {
+  content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px;
+  background: #ffffff; border-radius: 2px; opacity: .85;
+}
+
+/* 侧栏底部：当前用户 + 个人设置 + 退出 */
+.sidebar-foot {
+  margin-top: auto;
+  padding: 12px 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 .whoami {
-  display: flex; align-items: center; gap: 12px;
+  display: flex; align-items: center; gap: 10px;
   color: #c8dcf2; font-size: 13px;
+  flex-wrap: wrap;
 }
-.who { font-weight: 600; color: #ffffff; }
+.who {
+  font-weight: 600; color: #ffffff;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+}
 .whoami a { color: #c8dcf2; text-decoration: none; }
 .whoami a:hover { color: #ffffff; text-decoration: underline; }
 .inline-form { display: inline-flex; align-items: center; margin: 0; }
@@ -180,9 +209,14 @@ a:hover { color: var(--navy-d); text-decoration: underline; }
 .linklike.danger { color: #f0a8a6; }
 .linklike.danger:hover { color: #ffd5d3; }
 
-/* ============ Layout ============ */
+/* ---- 内容列：全宽 fluid；短页面时 footer 钉在视口底 ---- */
+.main {
+  flex: 1 1 auto; min-width: 0;
+  display: flex; flex-direction: column;
+}
 .container {
-  max-width: 1200px; margin: 24px auto; padding: 0 24px;
+  flex: 1 1 auto;
+  padding: 24px 28px 8px;
 }
 h1 {
   font-size: 22px; font-weight: 700; margin: 0 0 16px;
@@ -451,6 +485,8 @@ label.check:hover { color: var(--text-soft); }
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 14px; align-items: end;
+  /* 全宽 fluid 下表单行不能无限拉长（输入框 400px+ 不可读），给栅格一个可读行宽上限 */
+  max-width: 1080px;
 }
 
 /* ============ Buttons ============ */
@@ -544,9 +580,9 @@ label.check:hover { color: var(--text-soft); }
 }
 .copy-btn[disabled] { opacity: .7; cursor: default; }
 
-/* ============ Footer ============ */
+/* ============ Footer（与 .container 同一全宽节奏，随内容列贴底） ============ */
 .footer {
-  max-width: 1200px; margin: 24px auto; padding: 0 24px;
+  padding: 14px 28px 20px;
   color: var(--muted); font-size: 12px;
   display: flex; gap: 12px; align-items: center;
 }
@@ -621,14 +657,14 @@ body.login-bg h1::before {
 details.slow-rest { margin-top: 12px; }
 details.slow-rest > summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 4px 0; }
 
-{# 慢 SQL 表格：SQL 模板列的交互元素 #}
+/* 慢 SQL 表格：SQL 模板列的交互元素 */
 .grid td.sql-cell {
   position: relative;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 320px;
-  padding-right: 60px; {# 给按钮留出空间 #}
+  padding-right: 60px; /* 给复制按钮留出空间 */
 }
 .grid td.sql-cell code {
   display: block;
@@ -637,7 +673,7 @@ details.slow-rest > summary { cursor: pointer; color: var(--muted); font-size: 1
   white-space: nowrap;
 }
 
-{# 展开/折叠三角箭头 #}
+/* 展开/折叠三角箭头 */
 .grid td.sql-cell .expand-btn {
   display: inline-block;
   width: 16px;
@@ -655,7 +691,7 @@ details.slow-rest > summary { cursor: pointer; color: var(--muted); font-size: 1
 .grid td.sql-cell .expand-btn:hover { color: var(--navy); }
 .grid td.sql-cell .expand-btn[title]::before { content: attr(title); display: none; }
 
-{# 复制按钮 #}
+/* 复制按钮 */
 .grid td.sql-cell .copy-btn {
   position: absolute;
   right: 4px;
@@ -678,7 +714,7 @@ details.slow-rest > summary { cursor: pointer; color: var(--muted); font-size: 1
 }
 .grid td.sql-cell .copy-btn:disabled { opacity: 0.5; cursor: default; }
 
-{# 展开面板：完整 SQL 明细表 #}
+/* 展开面板：完整 SQL 明细表 */
 .slow-expand-container { margin: 8px 0; }
 .slow-detail-table th, .slow-detail-table td { font-size: 12px; padding: 6px 8px; }
 .slow-detail-table { border: 1px solid var(--line-soft); border-radius: var(--radius); }
@@ -842,9 +878,8 @@ details.slow-rest > summary { cursor: pointer; color: var(--muted); font-size: 1
 .pill.warn { color: var(--warn); background: var(--warn-soft); border-color: var(--warn-line); }
 .pill.err { color: var(--fail); background: var(--fail-soft); border-color: var(--fail-line); }
 .pill.muted { color: var(--muted); background: #eef1f6; border-color: #dde3ec; }
-/* 深蓝顶栏内的胶囊要反白，否则蓝底蓝字看不见 */
-.topbar .pill { background: rgba(255, 255, 255, .14); border-color: rgba(255, 255, 255, .22); color: #e8f1fb; }
-.topbar .pill.g { background: rgba(120, 200, 130, .18); border-color: rgba(150, 220, 160, .35); color: #c8ecc9; }
+/* （2026-11-11 布局改版）深蓝顶栏已移除，导航进左侧栏；胶囊只出现在浅色内容区，
+   原先「蓝底反白」的 .topbar .pill 覆盖随之删除——pill 本体（浅色底）就是全部形态。 */
 
 /* 结论条（工作台 .insight 同款）：卡片底部的"一句话结论"，左侧 3px 蓝条 + 极淡渐变 */
 .insight {
@@ -935,8 +970,10 @@ details.slow-rest > summary { cursor: pointer; color: var(--muted); font-size: 1
 /* 总览图表（服务端渲染的 inline SVG，工作台 .chart 同款）。
    用 viewBox + width:100% 让它随卡片宽度缩放：**不引第三方图表库**——内网交付环境
    不一定能出公网，CDN 一挂首页就白屏，而这几张图本来就是几条 rect / path 的事。
-   高度交给 viewBox 的宽高比（height:auto），窄屏才不会把柱压扁。 */
-.chart { display: block; width: 100%; height: auto; }
+   高度交给 viewBox 的宽高比（height:auto），窄屏才不会把柱压扁。
+   全宽 fluid 后卡片可以是 1600px+，SVG 无上限等比放大会把环形图撑成巨幅——
+   给一个可读宽度上限并居中（超大屏上图表保持原始视觉重量，多余空间还给留白）。 */
+.chart { display: block; width: 100%; height: auto; max-width: 640px; margin: 0 auto; }
 .chart text { font-family: inherit; }
 
 /* 计数 / 排版小工具类（与工作台同名同义） */
@@ -1032,11 +1069,11 @@ td.password-state, td.password-cleared { color: var(--muted); }
 .alert-card .alert-meta dd { margin: 0 0 0 4px; display: inline; }
 .alert-card .alert-meta dd + dt { margin-left: 12px; }
 
-/* 告警表格行高亮 */
-.table tbody tr.alert-row-warning { background: var(--alert-warn-soft); }
-.table tbody tr.alert-row-warning:hover { background: #fdf0c8; }
-.table tbody tr.alert-row-critical { background: var(--alert-critical-soft); }
-.table tbody tr.alert-row-critical:hover { background: #fbd9d6; }
+/* 告警表格行高亮（alerts.html 用的是 .grid 而非 .table，两个命名空间都要覆盖） */
+.table tbody tr.alert-row-warning, .grid tbody tr.alert-row-warning { background: var(--alert-warn-soft); }
+.table tbody tr.alert-row-warning:hover, .grid tbody tr.alert-row-warning:hover { background: #fdf0c8; }
+.table tbody tr.alert-row-critical, .grid tbody tr.alert-row-critical { background: var(--alert-critical-soft); }
+.table tbody tr.alert-row-critical:hover, .grid tbody tr.alert-row-critical:hover { background: #fbd9d6; }
 
 /* ---- 告警管理页（v1.1）：批量操作栏 / 复选框列 ---- */
 .batch-bar {
@@ -1055,15 +1092,43 @@ td.password-state, td.password-cleared { color: var(--muted); }
   cursor: pointer;
 }
 .trend-block { margin-top: 16px; }
-.trend-block .trend-chart { width: 100%; max-width: 640px; }
-.trend-agg { margin-top: 8px; max-width: 640px; }
-.trend-legend { margin-top: 8px; max-width: 640px; font-size: 12px; color: var(--muted); }
+/* 全宽 fluid 后 640px 太拘谨；SVG 有 viewBox，随宽度无损缩放 */
+.trend-block .trend-chart { width: 100%; max-width: 900px; }
+.trend-agg { margin-top: 8px; max-width: 900px; }
+.trend-legend { margin-top: 8px; max-width: 900px; font-size: 12px; color: var(--muted); }
 
-/* ============ 响应式微调：≤720px 卡片/表格压缩 ============ */
+/* ============ 响应式：侧栏三级降级 + 内容压缩 ============
+ * ≥901px   深蓝侧栏 220px（图标 + 文字）
+ * ≤900px   收成 60px 图标栏（.nav-label 隐藏，只留图标/首字）
+ * ≤720px   图标栏折回顶部横向导航条（宽屏侧栏在手机上太占地）；内容压缩
+ * 三档全靠 CSS，无 JS。 */
+@media (max-width: 900px) {
+  .sidebar { flex-basis: 60px; width: 60px; }
+  .brand { justify-content: center; padding: 14px 6px 12px; }
+  .brand-text { display: none; }
+  .nav { padding: 8px 6px; }
+  .nav a { justify-content: center; padding: 10px 0; gap: 0; }
+  .nav a.active::before { top: 4px; bottom: 4px; }
+  .nav-label { display: none; }
+  .sidebar-foot { padding: 12px 6px; display: flex; justify-content: center; }
+  .whoami { flex-direction: column; gap: 8px; }
+  .who { max-width: 48px; }
+}
 @media (max-width: 720px) {
-  .topbar { padding: 10px 14px; gap: 10px; flex-wrap: wrap; }
-  .nav { order: 3; width: 100%; }
-  .container { padding: 0 14px; margin: 16px auto; }
+  .layout { flex-direction: column; }
+  .sidebar {
+    position: static; height: auto; overflow: visible;
+    flex: none; width: 100%;
+    flex-direction: row; align-items: center; flex-wrap: wrap;
+  }
+  .brand { border-bottom: 0; padding: 10px 14px; }
+  .nav { flex-direction: row; flex-wrap: wrap; padding: 6px 8px; gap: 2px; }
+  .nav-label { display: inline; }           /* 横向条放得下文字，恢复显示 */
+  .nav a { padding: 6px 10px; gap: 6px; }
+  .sidebar-foot { margin: 0 8px 0 auto; padding: 0 8px 0 0; border-top: 0; }
+  .whoami { flex-direction: row; }
+  .container { padding: 16px 14px 6px; }
+  .footer { padding: 8px 14px 16px; }
   .card { padding: 14px 16px; }
   .grid-form { grid-template-columns: 1fr; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -18,6 +18,7 @@
     {% if total %}<span class="tag tag-muted">{{ total }} 条</span>{% endif %}
   </div>
   {% if links %}
+  <div class="tbl-wrap">
   <table class="table compact">
     <thead>
       <tr>
@@ -64,6 +65,7 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
   {% else %}
   <p class="muted">当前项目尚未登记任何 Flink CDC 链路。</p>
   {% endif %}

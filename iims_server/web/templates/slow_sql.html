@@ -45,6 +45,7 @@
     共 {{ view.total }} 条 · 最慢 <b>{{ view.summary.worst_ms | format_millis }}</b>
   </p>
 
+  <div class="tbl-wrap">
   <table class="grid">
     <thead>
       <tr>
@@ -68,6 +69,7 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
 
   {# 展开行容器 #}
   <div class="slow-expand-container"></div>

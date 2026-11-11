@@ -44,6 +44,7 @@
     {% if grants %}<span class="tag tag-muted">{{ grants | length }} 条</span>{% endif %}
   </div>
   {% if grants %}
+  <div class="tbl-wrap">
   <table class="table">
     <thead><tr><th>项目</th><th>用户</th><th>角色</th><th class="col-actions">操作</th></tr></thead>
     <tbody>
@@ -64,6 +65,7 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
   {% else %}
   <p class="muted">还没有任何授权。</p>
   {% endif %}

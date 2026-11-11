@@ -18,6 +18,7 @@
     {% if total %}<span class="tag tag-muted">{{ total }} 个</span>{% endif %}
   </div>
   {% if clusters %}
+  <div class="tbl-wrap">
   <table class="table compact">
     <thead>
       <tr>
@@ -65,6 +66,7 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
   {% else %}
   <p class="muted">当前项目尚未登记任何 K8s 集群。</p>
   {% endif %}

@@ -146,9 +146,13 @@ def free_port() -> int:
 def _slug_of(html: str, name: str) -> str:
     """从 ``/projects`` 列表页解析出指定项目的 slug（``<a href="/projects/{slug}">{name}</a>``）。
 
+    项目名在模板里包了 ``<strong>``，两个标签都按可选匹配，避免模板微调再次失配。
     找不到返回空串：调用点的 ``check`` 如实报 ✗，而不是让冒烟脚本自己崩掉。
     """
-    match = re.search(rf'href="/projects/([^"/]+)"[^>]*>{re.escape(name)}</a>', html)
+    match = re.search(
+        rf'href="/projects/([^"/]+)"[^>]*>(?:<strong>)?{re.escape(name)}(?:</strong>)?</a>',
+        html,
+    )
     return match.group(1) if match else ""
 
 
@@ -368,7 +372,8 @@ def _http_checks(base: str, tmp_path: Path) -> None:
     detail_page = session.get(f"{base}/projects/{project_slug}", allow_redirects=False, timeout=5)
     check(
         "GET /projects/{slug} 200 且页面上有检查项入口",
-        detail_page.status_code == 200 and "HTTP 检查项" in detail_page.text,
+        # 入口条链接在车道改名后叫「应用巡检」（targets 页），不是早期的「HTTP 检查项」
+        detail_page.status_code == 200 and "应用巡检" in detail_page.text,
         f"HTTP {detail_page.status_code}",
     )
     # 数据库结构对比页（只读）：冒烟只验"页面能打开"，**绝不触发真实连库**
@@ -464,7 +469,8 @@ def _http_checks(base: str, tmp_path: Path) -> None:
     monitoring_page = session.get(monitoring_url, allow_redirects=False, timeout=5)
     check(
         "主机监控列表页 200",
-        monitoring_page.status_code == 200 and "主机监控" in monitoring_page.text,
+        # 页面 h1 在 v1.1.x 车道改名后是「主机巡检」
+        monitoring_page.status_code == 200 and "主机巡检" in monitoring_page.text,
         f"HTTP {monitoring_page.status_code}",
     )
     monitoring_token = _csrf_from(monitoring_page.text)
@@ -879,7 +885,8 @@ def _http_checks(base: str, tmp_path: Path) -> None:
     fresh_page = session.get(f"{base}/projects/{project_slug}", timeout=5)
     check(
         "项目页有「一键巡检」+ 三张结果卡片（HTTP / 数据库 / 主机）",
-        all(k in fresh_page.text for k in ("一键巡检", "HTTP 巡检", "数据库巡检", "主机巡检"))
+        # 三张卡片的标题沿用车道名：应用巡检 / 数据库巡检 / 主机巡检
+        all(k in fresh_page.text for k in ("一键巡检", "应用巡检", "数据库巡检", "主机巡检"))
         and f"/projects/{project_slug}/monitoring/collect" in fresh_page.text,
         "卡片或采集详情入口缺失",
     )

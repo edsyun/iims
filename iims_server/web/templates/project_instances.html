@@ -21,6 +21,7 @@
   {# 分组行：``class="group-row"`` + ``data-group-row="1"`` 是**只读标记**——它只有一个
      colspan 的 <th scope="colgroup">（里面是 .tag 分组名），没有任何 input / 链接 / 按钮，
      所以结构上不可能被批量选中（对齐桌面端"分组行不可选中"）。checkbox 只出现在数据行。 #}
+  <div class="tbl-wrap">
   <table class="table compact">
     <thead>
       <tr>
@@ -82,6 +83,7 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
   {# ⚠️ 批量表单**只放 CSRF 隐藏域**，且与 <table> **平级**——绝不包住整张表。表格里每一行
      都有自己的删除 <form>，外层再套一个 <form> 就是**嵌套表单**：HTML5 解析器的
      "form element pointer" 规则遇到内层 <form> 起始标签就忽略它（parse error），随后

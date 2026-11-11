@@ -25,6 +25,7 @@
     「磁盘使用率」与「Inode 使用率」都<b>只看根分区</b>。
   </p>
   {% if rows %}
+  <div class="tbl-wrap">
   <table class="table compact">
     <thead>
       <tr>
@@ -48,6 +49,7 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
   {% else %}
   <p class="muted">还没有启用主机（停用的主机不纳入对比）。请先在
     <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">主机巡检</a>里新增或启用主机。</p>

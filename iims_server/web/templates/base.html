@@ -10,37 +10,63 @@
   {% block head_extra %}{% endblock %}
 </head>
 <body class="{% block body_class %}{% endblock %}">
-<header class="topbar">
-  <a class="brand" href="{{ (context_path or '') + '/' }}">
-    <span class="brand-mark" aria-hidden="true">IIMS</span>
-    <span>智能巡检系统</span>
-  </a>
+{# 全站骨架：左侧栏（深蓝，登录后才渲染）+ 右侧内容区（全宽 fluid）。
+   login 等未登录页面 user 为 None，整块 sidebar 不渲染，.main 独占全宽。 #}
+<div class="layout">
   {% if user %}
-  <nav class="nav" aria-label="主导航">
-    <a href="{{ (context_path or '') + '/' }}" class="{% if active == 'home' %}active{% endif %}">我的项目</a>
-    <a href="{{ (context_path or '') + '/projects' }}" class="{% if active == 'projects' %}active{% endif %}">项目</a>
-    {% if capabilities and 'manage_users' in capabilities %}<a href="{{ (context_path or '') + '/admin/users' }}" class="{% if active == 'admin_users' %}active{% endif %}">用户</a>{% endif %}
-    {% if capabilities and 'manage_grants' in capabilities %}<a href="{{ (context_path or '') + '/admin/grants' }}" class="{% if active == 'admin_grants' %}active{% endif %}">项目授权</a>{% endif %}
-    {% if capabilities and 'manage_users' in capabilities %}<a href="{{ (context_path or '') + '/admin/audit' }}" class="{% if active == 'admin_audit' %}active{% endif %}">审计</a>{% endif %}
-    <a href="{{ (context_path or '') + '/about' }}" class="{% if active == 'about' %}active{% endif %}">关于</a>
-  </nav>
-  <div class="whoami">
-    <span class="who">{{ user.display_name or user.username }}</span>
-    <a href="{{ (context_path or '') + '/me' }}">个人设置</a>
-    <form method="post" action="{{ (context_path or '') + '/logout' }}" class="inline-form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
-      <button type="submit" class="linklike">退出</button>
-    </form>
-  </div>
+  <aside class="sidebar">
+    <a class="brand" href="{{ (context_path or '') + '/' }}">
+      <span class="brand-mark" aria-hidden="true">IIMS</span>
+      <span class="brand-text">智能巡检系统</span>
+    </a>
+    <nav class="nav" aria-label="主导航">
+      <a href="{{ (context_path or '') + '/' }}" class="{% if active == 'home' %}active{% endif %}">
+        <svg class="nav-ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8.2 8 3l5.5 5.2"/><path d="M4.2 7.6V13h7.6V7.6"/></svg>
+        <span class="nav-label">我的项目</span>
+      </a>
+      <a href="{{ (context_path or '') + '/projects' }}" class="{% if active == 'projects' %}active{% endif %}">
+        <svg class="nav-ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.9l1.5 2h4.6A1.5 1.5 0 0 1 14 6.5v5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/></svg>
+        <span class="nav-label">项目</span>
+      </a>
+      {% if capabilities and 'manage_users' in capabilities %}<a href="{{ (context_path or '') + '/admin/users' }}" class="{% if active == 'admin_users' %}active{% endif %}">
+        <svg class="nav-ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.4" r="2.5"/><path d="M3 13.4c.6-2.5 2.6-3.4 5-3.4s4.4.9 5 3.4"/></svg>
+        <span class="nav-label">用户</span>
+      </a>{% endif %}
+      {% if capabilities and 'manage_grants' in capabilities %}<a href="{{ (context_path or '') + '/admin/grants' }}" class="{% if active == 'admin_grants' %}active{% endif %}">
+        <svg class="nav-ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="5.5" cy="10.5" r="2.6"/><path d="M7.5 8.5 13.5 2.5M10.8 4.4l1.9 1.9"/></svg>
+        <span class="nav-label">项目授权</span>
+      </a>{% endif %}
+      {% if capabilities and 'manage_users' in capabilities %}<a href="{{ (context_path or '') + '/admin/audit' }}" class="{% if active == 'admin_audit' %}active{% endif %}">
+        <svg class="nav-ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="2.5" width="10" height="11" rx="1.5"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3"/></svg>
+        <span class="nav-label">审计</span>
+      </a>{% endif %}
+      <a href="{{ (context_path or '') + '/about' }}" class="{% if active == 'about' %}active{% endif %}">
+        <svg class="nav-ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 7.4V11"/><path d="M8 5.1v.1"/></svg>
+        <span class="nav-label">关于</span>
+      </a>
+    </nav>
+    <div class="sidebar-foot">
+      <div class="whoami">
+        <span class="who" title="{{ user.username }}">{{ user.display_name or user.username }}</span>
+        <a href="{{ (context_path or '') + '/me' }}"><span class="nav-label">个人设置</span></a>
+        <form method="post" action="{{ (context_path or '') + '/logout' }}" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+          <button type="submit" class="linklike"><span class="nav-label">退出</span></button>
+        </form>
+      </div>
+    </div>
+  </aside>
   {% endif %}
-</header>
-<main class="container">
-  {% block content %}{% endblock %}
-</main>
-<footer class="footer">
-  <span>IIMS v{{ version }}</span>
-  <span class="footer-sep">·</span>
-  <span>智能巡检系统</span>
-</footer>
+  <div class="main">
+    <main class="container">
+      {% block content %}{% endblock %}
+    </main>
+    <footer class="footer">
+      <span>IIMS v{{ version }}</span>
+      <span class="footer-sep">·</span>
+      <span>智能巡检系统</span>
+    </footer>
+  </div>
+</div>
 </body>
 </html>

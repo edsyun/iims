@@ -185,6 +185,7 @@ function reloadDatabases(select) {
     {% if scripts %}<span class="tag tag-muted">{{ scripts | length }} 个</span>{% endif %}
   </div>
   {% if scripts %}
+  <div class="tbl-wrap">
   <table class="table compact">
     <thead>
       <tr><th>文件名</th><th>大小</th><th class="col-actions">操作</th></tr>
@@ -199,6 +200,7 @@ function reloadDatabases(select) {
       {% endfor %}
     </tbody>
   </table>
+  </div>
   {% else %}
   <p class="muted">还没有保存过变更脚本。</p>
   {% endif %}

@@ -46,6 +46,7 @@
     {% if projects %}<span class="tag tag-muted">{{ projects | length }} 个</span>{% endif %}
   </div>
   {% if projects %}
+  <div class="tbl-wrap">
   <table class="table">
     <thead>
       <tr><th>项目名</th><th>项目标识</th><th>客户</th><th>我的角色</th><th>检查项数</th><th>状态</th></tr>
@@ -64,6 +65,7 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
   {% else %}
   <p class="muted">你还没有可见的项目。请联系超级管理员新建项目并在「项目授权」里为你分配角色。</p>
   {% endif %}

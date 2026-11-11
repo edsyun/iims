@@ -6,6 +6,7 @@
 
 <section class="card">
   {% if entries %}
+  <div class="tbl-wrap">
   <table class="table">
     <thead>
       <tr><th>时间</th><th>操作</th><th>操作者</th><th>对象</th><th>项目</th><th>来源 IP</th></tr>
@@ -24,6 +25,7 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
   <nav class="pager">
     {% if offset > 0 %}
     <a href="{{ (context_path or '') + '/admin/audit?offset=' ~ [offset - limit, 0] | max }}">← 上一页</a>

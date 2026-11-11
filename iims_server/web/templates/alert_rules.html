@@ -31,6 +31,7 @@
     巡检报告与趋势图使用另一套固定阈值带，本页不改变它们。
   </p>
 
+  <div class="tbl-wrap">
   <table class="grid">
     <thead>
       <tr>
@@ -79,6 +80,7 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
 
   {% if can_edit %}
   <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug + '/alerts/rules' }}" style="margin-top: 1.5em;">

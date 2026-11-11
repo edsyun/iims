@@ -21,6 +21,7 @@
     想看**某一轮**的原始结果请到那一轮的详情页预览或下载（每轮的报告单独留存、不会被覆盖）。
   </p>
   {% if reports %}
+  <div class="tbl-wrap">
   <table class="table">
     <thead>
       <tr><th>日期</th><th>文件</th><th>大小</th><th class="col-actions">操作</th></tr>
@@ -39,6 +40,7 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
   {% else %}
   <p class="muted">该项目还没有按日归档的历史报告。</p>
   {% endif %}
