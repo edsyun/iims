@@ -288,3 +288,33 @@ def test_credential_save_failure_renders_error_inline(env, monkeypatch):
     assert response.status_code == 200
     assert "密钥不可读" in response.text
     assert "flink-secret-pass" not in response.text  # 失败回显同样不落明文
+
+
+def test_format_error_blocks_bad_rest_url_and_zk_endpoint(env):
+    """REST 地址 / ZK 端点的格式校验在表单层拦截（DAO 只拆分，路由层负责校验）。
+
+    与 `routes_rocketmq._format_error` 同款：填错的地址不再等到巡检轮次才
+    暴露成"链路不可达"假红灯，当场回显中文错误。
+    """
+    client, project, _ = env
+    token = extract_csrf(client.get(f"/projects/{project.slug}/flink/new").text)
+    base = {
+        "csrf_token": token, "name": "坏输入链路",
+        "cluster": "", "job_name": "", "shared_storage": "", "enabled": "on",
+    }
+    bad_url = client.post(
+        f"/projects/{project.slug}/flink/links/new",
+        data={**base, "rest_urls": "10.0.0.8:8081", "zk_endpoints": ""},
+        follow_redirects=False,
+    )
+    assert bad_url.status_code == 200
+    assert "REST 地址必须以 http://" in bad_url.text
+
+    bad_zk = client.post(
+        f"/projects/{project.slug}/flink/links/new",
+        data={**base, "rest_urls": "http://10.0.0.8:8081",
+              "zk_endpoints": "10.0.0.9"},  # 缺端口
+        follow_redirects=False,
+    )
+    assert bad_zk.status_code == 200
+    assert "ZK 端点必须是 host:port" in bad_zk.text

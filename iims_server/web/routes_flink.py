@@ -120,6 +120,26 @@ def _link_form_values(link) -> dict:
     }
 
 
+def _format_error(form_values: dict) -> str:
+    """REST 地址 / ZK 端点的**格式**校验，返回中文错误文案或空串（沿袭
+    `routes_rocketmq._format_error` 的口径——DAO 只拆分不校验，那是路由层的责任）。
+
+    填错的地址要到巡检轮次才暴露成"链路不可达"假红灯，在这里拦下并走既有表单
+    回显通道；拆分直接复用 `flink_links.parse_endpoints`，校验与解析不吃两套分隔符。
+    """
+    for url in flink_dao.parse_endpoints(form_values.get("rest_urls") or ""):
+        if not url.lower().startswith(("http://", "https://")):
+            return f"REST 地址必须以 http:// 或 https:// 开头，当前为：{url}（多项用逗号/分号分隔）"
+    for endpoint in flink_dao.parse_endpoints(form_values.get("zk_endpoints") or ""):
+        host, _, port = endpoint.rpartition(":")
+        if not host or not port.isdigit() or not 1 <= int(port) <= 65535:
+            return (
+                "ZK 端点必须是 host:port（端口 1-65535），当前为："
+                f"{endpoint}（多项用逗号/分号分隔）"
+            )
+    return ""
+
+
 # ---------------------------------------------------------------------------
 # 第一节：页面路由（GET + POST→303）
 # ---------------------------------------------------------------------------
@@ -341,6 +361,13 @@ def flink_create_link(
             project=project, link=None, form_values=form_values,
             can_edit=True, error="REST 地址不能为空",
         )
+    format_error = _format_error(form_values)
+    if format_error:
+        return render(
+            request, "project_flink_form.html",
+            project=project, link=None, form_values=form_values,
+            can_edit=True, error=format_error,
+        )
     try:
         link = flink_dao.create_link(
             scope, conn, project_id,
@@ -425,6 +452,13 @@ def flink_update_link(
             request, "project_flink_form.html",
             project=project, link=existing, form_values=form_values,
             can_edit=True, error="REST 地址不能为空",
+        )
+    format_error = _format_error(form_values)
+    if format_error:
+        return render(
+            request, "project_flink_form.html",
+            project=project, link=existing, form_values=form_values,
+            can_edit=True, error=format_error,
         )
     try:
         flink_dao.update_link(

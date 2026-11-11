@@ -243,6 +243,47 @@ def test_credential_label_counts_dashboard_only_as_set(admin_client, mq_slug):
     assert "dash-pass-1" not in listing.text  # 明文绝不回显
 
 
+def test_update_cluster_persists_via_http(admin_client, mq_slug):
+    """HTTP 编辑保存必须可用：此前 update_cluster 缺必填键（broker_groups/pv_hosts
+    表单不带、路由也没从现值带回）→ 每次保存都是 TypeError 500——无 update 测试，
+    漏到审计流程走查才炸出来。"""
+    _create_cluster(admin_client, mq_slug, name="待编辑集群")
+    cluster_id = _first_cluster_id(admin_client, mq_slug)
+    token = _extract_csrf(
+        admin_client.get(f"/projects/{mq_slug}/rocketmq/{cluster_id}/edit").text
+    )
+    response = admin_client.post(
+        f"/projects/{mq_slug}/rocketmq/clusters/{cluster_id}/update",
+        data={
+            "name": "已编辑集群",
+            "ks_api_url": "http://ks.example:30880",
+            "dashboard_url": "http://ks.example:31028",
+            "nodeport_endpoints": "10.178.8.113:31028",
+            "namespace": "rocketmq",
+            "pv_paths_text": "dfr-08|/home/cdf-sa/rocketmq/local-pv-1|dir",
+            "expected_broker_groups": "3",
+            "core_topics": "order-topic",
+            "core_consumer_groups": "order-group",
+            "r20_business_impact": "on",
+            "enabled": "on",
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303, response.text
+
+    page = admin_client.get(f"/projects/{mq_slug}/rocketmq")
+    assert "已编辑集群" in page.text
+    conn = db.connect(paths.db_file())
+    cluster = rocketmq_dao.get_cluster(all_scope(), conn, mq_slug, cluster_id)
+    conn.close()
+    # 表单不编辑的字段（拓扑基线 / PV 宿主机）从现值原样保留
+    assert cluster.broker_groups == "{}"
+    assert cluster.pv_hosts == "[]"
+    assert cluster.pv_path_rows()[0]["host"] == "dfr-08"
+    assert cluster.r20_business_impact is True
+
+
 def test_toggle_and_delete(admin_client, mq_slug):
     _create_cluster(admin_client, mq_slug, name="启停集群")
     cluster_id = _first_cluster_id(admin_client, mq_slug)

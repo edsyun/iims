@@ -124,6 +124,21 @@ DETAIL_KEYS = {
     # **绝不记**密码明文、密文或收件人地址明细（审计泄露 PII 硬边界）。
     "set_smtp_config": {"state", "host", "port", "use_tls", "recipients_count", "password_state"},
     "test_smtp": {"state", "recipients_count", "override"},
+    # v1.1.4 Flink CDC 链路 / v1.1.5 RocketMQ 集群（`routes_flink` / `routes_rocketmq`）：
+    # detail 只装名字与布尔；凭据动作的 `*_changed` 是**布尔**（三态语义的落库事实），
+    # 密文与明文绝不进 detail。这两个家族（连同 SMTP 两动作）此前漏登记在本表——
+    # 合并时的系统性漏项，与 retention._TABLES 同款；2026-11-11 补齐，且
+    # `_run_every_write` 必须真的走一遍这十条路由（见流程里对应段落）。
+    "create_flink_link": {"name"},
+    "update_flink_link": {"name"},
+    "delete_flink_link": {"name"},
+    "toggle_flink_link": {"enabled"},
+    "save_flink_credential": {"password_changed"},
+    "create_rocketmq_cluster": {"name"},
+    "update_rocketmq_cluster": {"name"},
+    "delete_rocketmq_cluster": {"name"},
+    "toggle_rocketmq_cluster": {"enabled"},
+    "save_rocketmq_credential": {"ks_token_changed", "password_changed"},
 }
 #: 这些动作的 ``detail`` 是**空对象**（没有可记的结构事实，或值本身就是硬边界）。
 EMPTY_DETAIL_ACTIONS = {
@@ -176,6 +191,18 @@ def _ciphertexts() -> tuple[list[str], list[str]]:
                 "SELECT password_enc FROM db_instance WHERE password_enc <> ''"
             ).fetchall()
         ]
+        # Flink / RocketMQ 链路凭据密文（v1.1.4 / v1.1.5）并进口令清单：审计 detail
+        # 同样绝不允许出现它们的密文——并进同一支清点，"哪一支为空掩盖另一支"的
+        # 空跑护栏对它们同样成立。
+        for sql in (
+            "SELECT auth_password_enc AS enc FROM flink_link_credential"
+            " WHERE auth_password_enc <> ''",
+            "SELECT ks_token_enc AS enc FROM rocketmq_cluster_credential"
+            " WHERE ks_token_enc <> ''",
+            "SELECT dashboard_password_enc AS enc FROM rocketmq_cluster_credential"
+            " WHERE dashboard_password_enc <> ''",
+        ):
+            password_enc.extend(row["enc"] for row in conn.execute(sql).fetchall())
         webhook_enc = [
             row["feishu_webhook_enc"]
             for row in conn.execute(
@@ -278,7 +305,8 @@ def _seed_audit_row(
 def _run_every_write(
     client, world, bundle: Path, monkeypatch
 ) -> list[tuple[list[str], list[str]]]:
-    """把 S2 的全部写路径走一遍（项目 / 检查项 / 实例 / webhook / 批量 / 导入 / 账户）。
+    """把 S2 起的全部写路径走一遍（项目 / 检查项 / 实例 / webhook / 批量 / 导入 /
+    Flink 链路 / RocketMQ 集群 / 账户）。
 
     返回**流程中途**采集的密文快照列表（实例被删之前、webhook 写入之后、导入落库之后都在内）。
 
@@ -579,6 +607,126 @@ def _run_every_write(
     )
     assert batch_exported.status_code == 200, batch_exported.text
 
+    # ---------- Flink CDC 链路（v1.1.4 五动作）+ RocketMQ 集群（v1.1.5 五动作） ----------
+    # detail 只装名字与布尔；凭据动作带 SECRET_1/SECRET_2 走一遍真实加密落库，
+    # 密文快照跟着采——这两个家族的 audit 行此前没被本流程覆盖（DETAIL_KEYS 漏
+    # 登记是合并时的系统性漏项，与 retention._TABLES 同款），补上后全表密文扫描
+    # 才真正盯住它们的口令密文。
+    flink_form = {
+        "csrf_token": token,
+        "name": "审计链路",
+        "rest_urls": "http://10.0.0.8:8081",
+        "cluster": "审计集群",
+        "job_name": "audit-job",
+        "zk_endpoints": "10.0.0.9:2181",
+        "shared_storage": "/mnt/audit-flink",
+        "enabled": "on",
+    }
+    assert (
+        client.post(
+            f"/projects/{slug}/flink/links/new",
+            data=flink_form, follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    link_id = _id_by_name("flink_link", "审计链路")
+    flink_form["name"] = "审计链路（改名）"
+    assert (
+        client.post(
+            f"/projects/{slug}/flink/links/{link_id}/update",
+            data=flink_form, follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert (
+        client.post(
+            f"/projects/{slug}/flink/links/{link_id}/toggle",
+            data={"csrf_token": token}, follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert (
+        client.post(
+            f"/projects/{slug}/flink/links/{link_id}/credential",
+            data={
+                "csrf_token": token,
+                "auth_user": "audit-proxy",
+                "auth_password": SECRET_1,
+                "clear_password": "",
+            },
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    snapshots.append(_ciphertexts())     # Flink 凭据密文已被持久化
+    assert (
+        client.post(
+            f"/projects/{slug}/flink/links/{link_id}/delete",
+            data={"csrf_token": token}, follow_redirects=False,
+        ).status_code
+        == 303
+    )
+
+    mq_form = {
+        "csrf_token": token,
+        "name": "审计集群",
+        "ks_api_url": "http://ks.audit.example:30880",
+        "dashboard_url": "",
+        "nodeport_endpoints": "10.0.0.8:31028",
+        "namespace": "rocketmq",
+        "pv_paths_text": "",
+        "expected_broker_groups": "0",
+        "core_topics": "",
+        "core_consumer_groups": "",
+        "r20_business_impact": "",
+        "enabled": "on",
+    }
+    assert (
+        client.post(
+            f"/projects/{slug}/rocketmq/clusters/new",
+            data=mq_form, follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    cluster_id = _id_by_name("rocketmq_cluster", "审计集群")
+    mq_form["name"] = "审计集群（改名）"
+    assert (
+        client.post(
+            f"/projects/{slug}/rocketmq/clusters/{cluster_id}/update",
+            data=mq_form, follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert (
+        client.post(
+            f"/projects/{slug}/rocketmq/clusters/{cluster_id}/toggle",
+            data={"csrf_token": token}, follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert (
+        client.post(
+            f"/projects/{slug}/rocketmq/clusters/{cluster_id}/credential",
+            data={
+                "csrf_token": token,
+                "dashboard_user": "audit-dashboard",
+                "ks_token": SECRET_1,
+                "dashboard_password": SECRET_2,
+                "clear_secrets": "",
+            },
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    snapshots.append(_ciphertexts())     # RocketMQ 两支密文已被持久化
+    assert (
+        client.post(
+            f"/projects/{slug}/rocketmq/clusters/{cluster_id}/delete",
+            data={"csrf_token": token}, follow_redirects=False,
+        ).status_code
+        == 303
+    )
+
     # ---------- 账户：新建用户 + 停用/启用/重置密码/删除 + 失败登录 ----------
     assert (
         client.post(
@@ -724,6 +872,18 @@ def _first_id(table: str) -> str:
     conn = db.connect(paths.db_file())
     try:
         return str(conn.execute(f"SELECT id FROM {table} ORDER BY id LIMIT 1").fetchone()["id"])
+    finally:
+        conn.close()
+
+
+def _id_by_name(table: str, name: str) -> str:
+    """按名字取 id（flink_link / rocketmq_cluster 的 id 是 uuid，`_first_id` 的
+    `ORDER BY id` 取字典序第一个，同名多行时会拿错——这里按创建时用的唯一名字定位）。"""
+    conn = db.connect(paths.db_file())
+    try:
+        return str(conn.execute(
+            f"SELECT id FROM {table} WHERE name = ? ORDER BY id LIMIT 1", (name,)
+        ).fetchone()["id"])
     finally:
         conn.close()
 

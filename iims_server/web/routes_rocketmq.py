@@ -406,6 +406,12 @@ def rocketmq_update_cluster(
     try:
         rocketmq_dao.update_cluster(
             scope, conn, project_id, cluster_id,
+            # `broker_groups` / `pv_hosts` 表单不编辑（拓扑基线 / PV 宿主机走各自的
+            # 配置入口），但 update_cluster 是**整行更新**、这两个键必填——从现值原样
+            # 带回，否则每次保存配置都是 TypeError 500（此前无 HTTP update 测试，漏到
+            # 审计流程走查才炸出来）
+            broker_groups=existing.broker_groups,
+            pv_hosts=existing.pv_hosts,
             **{k: v for k, v in form_values.items() if k != "pv_paths_text"},
         )
     except ValueError as exc:
