@@ -46,6 +46,7 @@ __all__ = [
     "check_host_alerts",
     "check_db_alerts",
     "check_flink_alerts",
+    "check_rocketmq_alerts",
     "process_alerts_for_run",
 ]
 
@@ -128,14 +129,18 @@ _DB_METRIC_SOURCES: dict[str, str] = {
 
 
 def _format_alert_value(metric: str, value: float) -> str:
-    """邮件数值文案：延迟/主从按秒（``120s``），百分比按 ``92.5%``，Flink 其余带单位。"""
+    """邮件数值文案：延迟/主从按秒（``120s``），百分比按 ``92.5%``，Flink/RocketMQ 其余带单位。"""
     if metric == "db_replication_lag" or metric == "flink_lag_seconds":
         return f"{value:g}s"
     if metric == "flink_binlog_days_left":
         return f"{value:.1f} 天"
     if metric in ("flink_backpressure_ms_per_sec", "flink_gc_time_ms_per_sec"):
         return f"{value:g} ms/s"
-    if metric.startswith("flink_"):
+    if metric in ("rocketmq_pv_partition_used_pct",):
+        return f"{value:.1f}%"
+    if metric == "rocketmq_broker_heap_ratio":
+        return f"{value:.2f}"
+    if metric.startswith("flink_") or metric.startswith("rocketmq_"):
         return f"{value:g}"
     return f"{value:.1f}%"
 
@@ -155,11 +160,113 @@ _FLINK_METRIC_SOURCES: dict[str, str] = {
 _FLINK_LOWER_IS_WORSE: frozenset[str] = frozenset({"flink_binlog_days_left"})
 
 
-def _flink_item_label(metric: str) -> str:
-    """告警对象的中文名：规则页标签 → verdict 检查项标签 → 原样 key。"""
-    from .flink_verdict import ITEM_LABELS
+#: RocketMQ 裸指标 key（`MqRaw.numeric`）→ 告警规则 metric 名（`alert_rules` 侧）。
+#: 只列「纯阈值」指标——条件判据（副本基线 / 拓扑残缺 / brokerRole 非法等）走
+#: verdict 的红色预警直发，见 `check_rocketmq_alerts`。
+_ROCKETMQ_METRIC_SOURCES: dict[str, str] = {
+    "rocketmq_pod_restarts_delta": "pod_restarts_delta",
+    "rocketmq_warning_events_1h": "warning_events_1h",
+    "rocketmq_pv_partition_used_pct": "pv_partition_used_pct",
+    "rocketmq_nodeport_unreachable": "nodeport_unreachable",
+    "rocketmq_broker_heap_ratio": "broker_heap_ratio",
+}
 
-    return rules_dao.METRIC_LABELS.get(metric) or ITEM_LABELS.get(metric, metric)
+#: **越小越糟**的 RocketMQ 指标（P0 全部是越大越糟，留空集保方向处理的形状）。
+_ROCKETMQ_LOWER_IS_WORSE: frozenset[str] = frozenset()
+
+
+def _flink_item_label(metric: str) -> str:
+    """告警对象的中文名：规则页标签 → Flink/RocketMQ 检查项标签 → 原样 key。"""
+    from .flink_verdict import ITEM_LABELS as FLINK_LABELS
+    from .rocketmq_verdict import ITEM_LABELS as ROCKETMQ_LABELS
+
+    return (
+        rules_dao.METRIC_LABELS.get(metric)
+        or FLINK_LABELS.get(metric)
+        or ROCKETMQ_LABELS.get(metric)
+        or metric
+    )
+
+
+def check_rocketmq_alerts(
+    scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    rocketmq_results: Sequence,
+) -> list[AlertTrigger]:
+    """检查一轮巡检的 RocketMQ 集群结果是否触发告警（2026-11-09 设计 §6 告警行）。
+
+    Args:
+        rocketmq_results: ``(cluster_name, check, raw)`` 三元组列表——``check`` 是
+            `rocketmq_verdict.MqCheck`（轮次车道判定结果），``raw`` 是带 ``numeric``
+            的裸指标（``None`` 时跳过阈值检测）。**只由巡检轮次构造**（车道 a）。
+
+    Returns:
+        触发的告警列表（``AlertTrigger.ip`` = 集群名）。
+    """
+    triggers: list[AlertTrigger] = []
+    for cluster_name, check, raw in rocketmq_results or []:
+        if getattr(check, "verdict", "ok") == "fail":
+            # 已判 fail 的不再进告警引擎（轮次异常通知负责，双发是噪声）
+            continue
+        produced: set[str] = set()
+
+        # ---- (a) 纯阈值指标：走 alert_rules（项目级可覆盖），与卡片颜色解耦 ----
+        numeric = getattr(raw, "numeric", None) or {}
+        for metric, source_key in _ROCKETMQ_METRIC_SOURCES.items():
+            value = numeric.get(source_key)
+            if value is None or isinstance(value, bool):
+                continue
+            value = float(value)
+            produced.add(source_key)
+            critical_threshold = rules_dao.get_threshold(
+                scope, conn, project_id, metric, level="critical"
+            )
+            hit_critical = (
+                value <= critical_threshold
+                if metric in _ROCKETMQ_LOWER_IS_WORSE
+                else value >= critical_threshold
+            )
+            if hit_critical:
+                triggers.append(AlertTrigger(
+                    ip=cluster_name, metric=metric, value=value,
+                    threshold=critical_threshold, level="critical",
+                ))
+                continue
+            warning_threshold = rules_dao.get_threshold(
+                scope, conn, project_id, metric, level="warning"
+            )
+            hit_warning = (
+                value <= warning_threshold
+                if metric in _ROCKETMQ_LOWER_IS_WORSE
+                else value >= warning_threshold
+            )
+            if hit_warning:
+                triggers.append(AlertTrigger(
+                    ip=cluster_name, metric=metric, value=value,
+                    threshold=warning_threshold, level="warning",
+                ))
+
+        # ---- (b) verdict 的红色预警 / 黄标：条件判据直发（阈值比较已在 verdict 做过）----
+        for key, text in zip(getattr(check, "alert_keys", []), getattr(check, "alerts", [])):
+            if key in produced:
+                continue  # (a) 已按项目规则处理过同一现象，不再双发
+            triggers.append(AlertTrigger(
+                ip=cluster_name, metric=key,
+                value=float(numeric.get(key, 1.0) or 1.0),
+                threshold=0.0, level="critical",
+            ))
+        for key, text in zip(
+            getattr(check, "warning_keys", []), getattr(check, "warnings", []),
+        ):
+            if key in produced:
+                continue
+            triggers.append(AlertTrigger(
+                ip=cluster_name, metric=key,
+                value=float(numeric.get(key, 1.0) or 1.0),
+                threshold=0.0, level="warning",
+            ))
+    return triggers
 
 
 def check_flink_alerts(
@@ -311,6 +418,7 @@ def process_alerts_for_run(
     hosts_data: dict,
     db_report=None,
     flink_results: Sequence | None = None,
+    rocketmq_results: Sequence | None = None,
 ) -> dict:
     """处理一轮巡检的告警：检查阈值、记录告警、发送通知。
 
@@ -323,18 +431,21 @@ def process_alerts_for_run(
             检测与主机共用同一条「抑制判定 → 通知 → 落库」流水线（8.4 适配设计 §5.1）。
         flink_results: Flink 链路的 ``(link_name, check, raw)`` 列表（可选；
             见 :func:`check_flink_alerts`）——**只由巡检轮次传入**（车道 a）。
+        rocketmq_results: RocketMQ 集群的 ``(cluster_name, check, raw)`` 列表
+            （可选；见 :func:`check_rocketmq_alerts`）——**只由巡检轮次传入**（车道 a）。
 
     Returns:
         {"checked": int, "triggered": int, "notified": int, "suppressed": int}
-        其中 checked = 主机数 + DB 实例数 + Flink 链路数（检测对象总数）。
+        其中 checked = 主机数 + DB 实例数 + Flink 链路数 + RocketMQ 集群数。
     """
     scope = internal_scope()
     hosts = hosts_data.get("hosts", [])
     db_checks = list(getattr(db_report, "checks", None) or [])
     flink_results = list(flink_results or [])
+    rocketmq_results = list(rocketmq_results or [])
 
     result = {
-        "checked": len(hosts) + len(db_checks) + len(flink_results),
+        "checked": len(hosts) + len(db_checks) + len(flink_results) + len(rocketmq_results),
         "triggered": 0,
         "notified": 0,
         "suppressed": 0,
@@ -351,6 +462,7 @@ def process_alerts_for_run(
         triggers.extend(check_host_alerts(scope, conn, project_id, host_summary))
     triggers.extend(check_db_alerts(scope, conn, project_id, db_report))
     triggers.extend(check_flink_alerts(scope, conn, project_id, flink_results))
+    triggers.extend(check_rocketmq_alerts(scope, conn, project_id, rocketmq_results))
 
     for trigger in triggers:
         result["triggered"] += 1

@@ -622,6 +622,85 @@ CREATE INDEX IF NOT EXISTS idx_zk_metrics_query
 """
 
 
+# 0023：RocketMQ 运维巡检 P0（A 面，见 docs/designs/2026-11-09-rocketmq-inspection-design.md §6）
+#
+# 四张表的分工（与 flink_cdc 同构）：
+# - `rocketmq_cluster`：集群配置（表为唯一权威，不写项目 JSON）。一个项目登记 1 个集群；
+#   `pv_paths` 存 `host→路径` 对（含 store/logs 子目录与独立 FS 判定结果，人工取证登记）；
+#   `broker_groups` **只存预期形状**（组数与组内 master+slave 配对）——Pod 名与节点每轮
+#   现算（设计 J8：拓扑不缓存）；`pv_hosts` 要求已装 agent 且 collection_method='agent'。
+# - `rocketmq_cluster_credential`：KubeSphere 只读 token + Dashboard 专用账号（P1 的 B1 用，
+#   P0 只存不用）；走 secretstore，AAD record_id 绑 cluster_id。
+# - `rocketmq_check`：**只由巡检轮次写**（车道 a：定时车道一行都不写），`run_id NOT NULL`、
+#   `verdict` 是 IIMS 二值 ok/fail；卡片三色由 `severity` 单独承载。
+# - `rocketmq_metrics`：定时车道的裸指标快照（numeric_metrics() 的 JSON + lane_* 健康位），
+#   **不含任何结论字段**（test_rocketmq_collect 钉住）。
+_M0023_ROCKETMQ = """\
+CREATE TABLE IF NOT EXISTS rocketmq_cluster (
+    scope              TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    id                 TEXT NOT NULL,
+    name               TEXT NOT NULL,
+    ks_api_url         TEXT NOT NULL DEFAULT '',
+    dashboard_url      TEXT NOT NULL DEFAULT '',
+    nodeport_endpoints TEXT NOT NULL DEFAULT '',
+    namespace          TEXT NOT NULL DEFAULT 'rocketmq',
+    pv_paths           TEXT NOT NULL DEFAULT '[]',
+    broker_groups      TEXT NOT NULL DEFAULT '{}',
+    pv_hosts           TEXT NOT NULL DEFAULT '[]',
+    core_topics        TEXT NOT NULL DEFAULT '[]',
+    core_consumer_groups TEXT NOT NULL DEFAULT '[]',
+    expected_broker_groups INTEGER NOT NULL DEFAULT 0,
+    r20_business_impact INTEGER NOT NULL DEFAULT 0,
+    enabled            INTEGER NOT NULL DEFAULT 1,
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL,
+    PRIMARY KEY (scope, id),
+    UNIQUE (scope, name)
+);
+CREATE INDEX IF NOT EXISTS idx_rocketmq_cluster_scope ON rocketmq_cluster(scope);
+
+CREATE TABLE IF NOT EXISTS rocketmq_cluster_credential (
+    scope                 TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    cluster_id            TEXT NOT NULL,
+    dashboard_user        TEXT NOT NULL DEFAULT '',
+    ks_token_enc          TEXT NOT NULL DEFAULT '',
+    dashboard_password_enc TEXT NOT NULL DEFAULT '',
+    updated_at            TEXT NOT NULL,
+    PRIMARY KEY (scope, cluster_id),
+    FOREIGN KEY (scope, cluster_id) REFERENCES rocketmq_cluster(scope, id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS rocketmq_check (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope              TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    cluster_id         TEXT NOT NULL,
+    run_id             INTEGER NOT NULL,
+    collected_at       TEXT NOT NULL,
+    verdict            TEXT NOT NULL CHECK(verdict IN ('ok','fail')),
+    severity           TEXT NOT NULL CHECK(severity IN ('ok','warning','critical')),
+    metrics_json       TEXT NOT NULL DEFAULT '{}',
+    warnings_json      TEXT NOT NULL DEFAULT '[]',
+    alerts_json        TEXT NOT NULL DEFAULT '[]',
+    fail_reasons_json  TEXT NOT NULL DEFAULT '[]',
+    messages_json      TEXT NOT NULL DEFAULT '[]',
+    actions_json       TEXT NOT NULL DEFAULT '[]',
+    state_json         TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_rocketmq_check_query
+    ON rocketmq_check(scope, cluster_id, collected_at);
+
+CREATE TABLE IF NOT EXISTS rocketmq_metrics (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope        TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    cluster_id   TEXT NOT NULL,
+    collected_at TEXT NOT NULL,
+    metrics_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_rocketmq_metrics_query
+    ON rocketmq_metrics(scope, cluster_id, collected_at);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -687,6 +766,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         _wrap(21, "notify_suppression", _M0021_NOTIFY_SUPPRESSION),
     ),
     Migration(22, "flink_cdc", _wrap(22, "flink_cdc", _M0022_FLINK_CDC)),
+    Migration(
+        23,
+        "rocketmq_inspection",
+        _wrap(23, "rocketmq_inspection", _M0023_ROCKETMQ),
+    ),
 )
 
 

@@ -54,6 +54,7 @@ from iims_server.dao import instances as instances_dao  # noqa: E402
 from iims_server.dao import inspection_runs as runs_dao  # noqa: E402
 from iims_server.dao import memberships as grants  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
+from iims_server.dao import rocketmq_clusters as rocketmq_dao  # noqa: E402
 from iims_server.dao import targets as targets_dao  # noqa: E402
 from iims_server.dao import users as users_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
@@ -280,6 +281,22 @@ def secret_world(server_app):
             cluster="test-cluster",
             job_name="test-job",
         )
+        # RocketMQ 集群管理：造一个集群，供集群编辑页扫描用（2026-11-09 设计 §6）。
+        # 凭据一并落一条密文行——第 4 条的"响应体不含秘密"扫描必须探到它的密文。
+        rocketmq_cluster = rocketmq_dao.create_cluster(
+            all_scope(), conn, project.slug,
+            name="密文集群",
+            ks_api_url="http://ks.example:30880",
+            dashboard_url="http://ks.example:31028",
+            pv_paths='[{"host":"dfr-08","path":"/home/cdf-sa/rocketmq/local-pv-1","fs":"dir"}]',
+        )
+        rocketmq_dao.upsert_credential(
+            all_scope(), conn, project.slug, rocketmq_cluster.id,
+            dashboard_user="ops-dashboard",
+            ks_token=SECRET_PW,
+            dashboard_password=None,
+            master_key=secretstore.load_master_key(),
+        )
     finally:
         conn.close()
     return {
@@ -294,6 +311,8 @@ def secret_world(server_app):
         "alert_id": alert_id,
         # Flink CDC：链路编辑页要一个真实存在的链路 ID
         "link_id": flink_link.id,
+        # RocketMQ：集群编辑页要一个真实存在的集群 ID
+        "cluster_id": rocketmq_cluster.id,
     }
 
 
@@ -981,6 +1000,12 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("flink_list", "/projects/{slug}/flink"),
     ("flink_new", "/projects/{slug}/flink/new"),
     ("flink_edit", "/projects/{slug}/flink/{link_id}/edit"),
+    # RocketMQ 集群管理（`routes_rocketmq.py`）：列表页 + 新建表单 + 编辑表单。
+    # 必须登记——第 4 条的"响应体不含秘密"扫描按这张表遍历，漏登记 = 给新页面留一个
+    # 密文泄漏盲区。VIEW_REPORTS 只读（写动作是 POST，不在本表范围）。
+    ("rocketmq_list", "/projects/{slug}/rocketmq"),
+    ("rocketmq_new", "/projects/{slug}/rocketmq/new"),
+    ("rocketmq_edit", "/projects/{slug}/rocketmq/{cluster_id}/edit"),
 )
 
 #: 第 4 条扫描清单**显式豁免**的页面（键是 :func:`_canonical_route` 后的路径）。
@@ -1015,6 +1040,10 @@ _PAGE_SCAN_EXCEPTIONS = {
         "Flink 链路列表 JSON API：返回 ``{\"links\": [...]}``，前端 fetch 用。"
         "不渲染 HTML 模板，不进 ``_PAGE_TEMPLATES``。"
     ),
+    "/projects/{p}/rocketmq/api/clusters": (
+        "RocketMQ 集群列表 JSON API：返回 ``{\"clusters\": [...]}``，前端 fetch 用。"
+        "不渲染 HTML 模板，不进 ``_PAGE_TEMPLATES``。"
+    ),
 }
 
 
@@ -1034,6 +1063,8 @@ def _all_get_pages(world: dict, import_token: str) -> list[tuple[str, str]]:
         "{alert_id}": str(world["alert_id"]),
         # Flink CDC 链路管理：链路编辑页要一个**真实存在**的链路 ID
         "{link_id}": str(world["link_id"]),
+        # RocketMQ 集群管理：集群编辑页要一个**真实存在**的集群 ID
+        "{cluster_id}": str(world["cluster_id"]),
     }
     pages = []
     for label, template in _PAGE_TEMPLATES:
@@ -1086,6 +1117,7 @@ def test_page_scan_list_covers_every_rendering_get_route():
         _canonical_route("/projects/{project_id}/db-tools/scripts/{filename}"),
         _canonical_route("/projects/{project_id}/reports/trend"),
         _canonical_route("/projects/{project_id}/flink/api/links"),
+        _canonical_route("/projects/{project_id}/rocketmq/api/clusters"),
     }, (
         "豁免集合变了：新增/删除豁免必须同时改这条断言与它的理由（防止悄悄扩大豁免面）"
     )

@@ -18,6 +18,7 @@ from typing import Any, Mapping
 from .. import db
 from ..flink_verdict import DEFAULT_FLINK_THRESHOLDS as _FLINK_THRESHOLDS
 from ..models import now_text
+from ..rocketmq_verdict import DEFAULT_ROCKETMQ_THRESHOLDS as _ROCKETMQ_THRESHOLDS
 from .scope import Scope
 
 __all__ = [
@@ -83,6 +84,16 @@ DEFAULT_THRESHOLDS: dict[str, dict[str, float]] = {
     "flink_backpressure_ms_per_sec": dict(_FLINK_THRESHOLDS["flink_backpressure"]),
     "flink_gc_time_ms_per_sec": dict(_FLINK_THRESHOLDS["flink_gc_time_ms_per_sec"]),
     "flink_shared_storage_used_pct": dict(_FLINK_THRESHOLDS["flink_shared_storage_used_pct"]),
+    # ---- RocketMQ 集群（2026-11-09 RocketMQ 巡检设计 §4.1 / §6 告警行）----
+    # 默认值从展示定级的唯一来源（rocketmq_verdict.DEFAULT_ROCKETMQ_THRESHOLDS）
+    # **派生**（两处默认值刻意相同、字面量只写一份），主动告警侧允许按项目覆盖；
+    # 只登记「纯阈值」指标：副本基线 / 拓扑残缺 / brokerRole 非法等条件判据由
+    # rocketmq_verdict 判、走 verdict.alerts → 告警引擎直发 critical。
+    "rocketmq_pod_restarts_delta": dict(_ROCKETMQ_THRESHOLDS["rocketmq_pod_restarts_delta"]),
+    "rocketmq_warning_events_1h": dict(_ROCKETMQ_THRESHOLDS["rocketmq_warning_events_1h"]),
+    "rocketmq_pv_partition_used_pct": dict(_ROCKETMQ_THRESHOLDS["rocketmq_pv_partition_used_pct"]),
+    "rocketmq_nodeport_unreachable": dict(_ROCKETMQ_THRESHOLDS["rocketmq_nodeport_unreachable"]),
+    "rocketmq_broker_heap_ratio": dict(_ROCKETMQ_THRESHOLDS["rocketmq_broker_heap_ratio"]),
 }
 
 #: 指标中文名（页面展示用）
@@ -97,6 +108,11 @@ METRIC_LABELS: dict[str, str] = {
     "flink_backpressure_ms_per_sec": "Flink 反压时长（ms/s）",
     "flink_gc_time_ms_per_sec": "Flink TM GC 耗时（ms/s）",
     "flink_shared_storage_used_pct": "Flink 共享存储水位（%）",
+    "rocketmq_pod_restarts_delta": "RocketMQ Pod 当日重启增量",
+    "rocketmq_warning_events_1h": "RocketMQ 近 1h Warning 事件数",
+    "rocketmq_pv_partition_used_pct": "RocketMQ PV 底层分区水位（%）",
+    "rocketmq_nodeport_unreachable": "RocketMQ NodePort 不可达数",
+    "rocketmq_broker_heap_ratio": "RocketMQ Broker 堆/limit 比",
 }
 
 #: 阈值上限按指标区分：百分比指标 0–100；主从延迟单位是**秒**（critical 默认 300），
@@ -110,6 +126,13 @@ METRIC_MAX_THRESHOLDS: dict[str, float] = {
     "flink_backpressure_ms_per_sec": 1000.0,
     "flink_gc_time_ms_per_sec": 1000.0,
     "flink_shared_storage_used_pct": 100.0,
+    # RocketMQ 指标单位各异（次数 / 事件数 / % / 个数 / 比值），逐项登记上限，
+    # 不许吃默认 100（flink 先例：默认上限会把合理档位卡死）
+    "rocketmq_pod_restarts_delta": 100.0,
+    "rocketmq_warning_events_1h": 1000.0,
+    "rocketmq_pv_partition_used_pct": 100.0,
+    "rocketmq_nodeport_unreachable": 10.0,
+    "rocketmq_broker_heap_ratio": 1.0,
 }
 
 _DEFAULT_MAX_THRESHOLD = 100.0

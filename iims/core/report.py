@@ -1163,6 +1163,117 @@ def _flink_section(flink_report: dict) -> str:
     return _wrap_details("🟡 数据同步巡检详情（本轮未采集到链路）", False, "".join(body))
 
 
+# ---------------------------------------------------------------------------
+# RocketMQ 巡检分区：2026-11-09 设计 §8。
+# 刻意复用 `.db-card` 骨架 / `_db_card_rows` 自动铺排与 `_flink_section` 的分区结构
+# （零新增 CSS，保持 Qt 富文本预览兼容）；卡片上的指标清单是**动态**的
+# （本轮命中几项画几项），新增检查项不会从报告里静默消失。
+# ---------------------------------------------------------------------------
+
+_ROCKETMQ_CONCLUSIONS = {
+    "fail": "异常",
+    "critical": "需关注",
+    "warning": "预警",
+    "ok": "正常",
+}
+
+
+def _mq_row_class(cluster: dict) -> str:
+    """集群卡片的三色 class（复用 `.db-card` 的 db-ok / db-warn / db-fail）。"""
+    if cluster.get("verdict") == "fail":
+        return "fail"
+    if cluster.get("severity") in ("critical", "warning"):
+        return "warn"
+    return "ok"
+
+
+def _mq_card(cluster: dict) -> str:
+    """一个集群的卡片：卡头（名称 / 采集耗时 / 结论徽标）+ 指标网格 + 说明与处置。"""
+    cls = _mq_row_class(cluster)
+    if cluster.get("verdict") == "fail":
+        conclusion = _ROCKETMQ_CONCLUSIONS["fail"]
+    else:
+        conclusion = _ROCKETMQ_CONCLUSIONS.get(str(cluster.get("severity") or "ok"), "正常")
+    n_items = len(cluster.get("metrics") or {})  # 本轮实际命中的检查项数（动态，不写死）
+    elapsed = cluster.get("elapsed_ms")
+    elapsed_text = (
+        f"{elapsed / 1000:.1f} s"
+        if isinstance(elapsed, (int, float)) and elapsed > 0
+        else "-"
+    )
+    grid = "".join(_db_card_rows(cluster.get("metrics")))
+
+    notes: list[str] = []
+    for text in cluster.get("fail_reasons") or []:
+        notes.append(f"【异常】{text}")
+    for text in cluster.get("alerts") or []:
+        notes.append(f"【需关注】{text}")
+    for text in cluster.get("warnings") or []:
+        notes.append(f"【预警】{text}")
+    for text in cluster.get("messages") or []:
+        if text not in notes:
+            notes.append(text)
+    notes_html = (
+        f'<ul class="db-notes">{"".join(f"<li>{escape(n)}</li>" for n in notes)}</ul>'
+        if notes
+        else ""
+    )
+    # 红灯必须带**可执行**的处置建议（设计 §8 值班红线）：fail 或需关注时 actions 必非空
+    actions = cluster.get("actions") or []
+    actions_html = (
+        '<ul class="db-notes">'
+        + "".join(f"<li><strong>处置：</strong>{escape(a)}</li>" for a in actions)
+        + "</ul>"
+        if actions
+        else ""
+    )
+    return (
+        f'<section class="db-card db-{cls}">'
+        '<div class="db-head">'
+        f'<span class="db-name">{escape(str(cluster.get("name") or ""))}</span>'
+        f'<span class="db-kind">消息队列集群</span>'
+        f'<span class="db-elapsed">{escape(elapsed_text)} · {n_items} 项检查</span>'
+        f'<span class="badge badge-{cls}">{escape(conclusion)}</span>'
+        "</div>"
+        f'<table class="db-metrics"><tbody>{grid}</tbody></table>'
+        f"{notes_html}"
+        f"{actions_html}"
+        "</section>"
+    )
+
+
+def _rocketmq_section(rocketmq_report: dict) -> str:
+    """「RocketMQ 巡检」整个分区（<details> 包裹；有 fail 时自动展开）。"""
+    clusters = rocketmq_report.get("clusters") or []
+    body: list[str] = []
+    note = str(rocketmq_report.get("note") or "").strip()
+    if note:
+        body.append(f'<p class="section-empty">{escape(note)}</p>')
+    if clusters:
+        fail_n = sum(1 for item in clusters if item.get("verdict") == "fail")
+        attention_n = sum(
+            1 for item in clusters
+            if item.get("severity") == "critical" and item.get("verdict") != "fail"
+        )
+        warn_n = sum(
+            1 for item in clusters
+            if item.get("severity") == "warning" and item.get("verdict") != "fail"
+        )
+        body.append('<div class="db-cards">')
+        body.extend(_mq_card(item) for item in clusters)
+        body.append("</div>")
+        summary = (
+            f"RocketMQ 巡检详情 共 {len(clusters)} 个集群"
+            + (f" · {fail_n} 个异常" if fail_n else "")
+            + (f" · {attention_n} 个需关注" if attention_n else "")
+            + (f" · {warn_n} 个预警" if warn_n else "")
+        )
+        icon = "🔴" if fail_n else ("🟡" if attention_n or warn_n else "✅")
+        return _wrap_details(f"{icon} {summary}", bool(fail_n or attention_n), "".join(body))
+    # 只有 note（集群采集编排层失败）也要出声，不许静默消失
+    return _wrap_details("🟡 RocketMQ 巡检详情（本轮未采集到集群）", False, "".join(body))
+
+
 def _db_slow_sql_note(check) -> str:
     """慢 SQL 提示行（仅当有明细时）。从 `slow_queries` 现生成，不再读 warnings。
 
@@ -1630,6 +1741,7 @@ def render_html(
     host_trends: dict | None = None,
     *,
     flink_report: dict | None = None,
+    rocketmq_report: dict | None = None,
 ) -> str:
     """把巡检结果渲染为自包含的中文 HTML（内联 CSS，可直接离线查看/发送）。
 
@@ -1648,6 +1760,9 @@ def render_html(
     ``flink_report`` 是数据同步巡检分区（Flink CDC 链路卡片，2026-11-08 设计 §7）；
     ``None`` / 空（没登记链路的项目）时**整个分区不出现**——输出与旧版逐字节一致
     （keyword-only：桌面端既有的位置调用不受影响）。
+
+    ``rocketmq_report`` 是 RocketMQ 巡检分区（消息队列集群卡片，2026-11-09 设计 §8）；
+    同样 keyword-only、空时整个分区不出现（设计 §9 P0 DoD 第 ⑥ 条：逐字节一致）。
     """
     esc = escape
     # 不再预先算 `total`：V2 撤掉了报头徽标、页脚「共 N 个目标」与元信息表「目标数」三处，
@@ -1987,6 +2102,16 @@ def render_html(
         parts.append("<h2>数据同步巡检</h2>")
         parts.append(_flink_section(flink_report))
 
+    # —— RocketMQ 巡检（可选分区：消息队列集群卡片，2026-11-09 设计 §8）——
+    # 只统计本分区、不并入 HTTP 总览（口径与 Flink 分区一致）；没集群时整个分区不出现
+    # （设计 §9 P0 DoD 第 ⑥ 条：没有登记集群的项目，报告与旧版逐字节一致）。
+    _mq_clusters = (rocketmq_report or {}).get("clusters") or []
+    _mq_note = str((rocketmq_report or {}).get("note") or "").strip()
+    if _mq_clusters or _mq_note:
+        parts.append('<hr class="section-divider">')
+        parts.append("<h2>RocketMQ 巡检</h2>")
+        parts.append(_rocketmq_section(rocketmq_report))
+
     # —— 页脚 ——
     # 版本号**追加在末尾**：share.py 用两条子串正则从页脚抠「正常/异常/预警」与日期，
     # 插在中间会破坏它们的假设（见 docs/2026-09-14-v0.5-version-display-planning.md §6）。
@@ -2026,6 +2151,7 @@ def write_html_report(
     trend_history: list | None = None,
     host_trends: dict | None = None,
     flink_report: dict | None = None,
+    rocketmq_report: dict | None = None,
 ) -> Path:
     """把 HTML 报告写入 reports_dir（缺省 REPORTS_DIR）。
 
@@ -2059,6 +2185,7 @@ def write_html_report(
             trend_history=trend_history,
             host_trends=host_trends,
             flink_report=flink_report,
+            rocketmq_report=rocketmq_report,
         ),
         encoding="utf-8",
     )

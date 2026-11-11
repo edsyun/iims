@@ -40,6 +40,7 @@ from iims.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_v
 from . import db, host_collect, paths, secretstore
 from . import alert_engine
 from . import flink_collect
+from . import rocketmq_collect
 from . import timeseries
 from .dao import host_monitor as host_dao
 from .dao import item_results as results_dao
@@ -308,12 +309,42 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         except Exception:  # noqa: BLE001 —— Flink 采集绝不拖垮巡检
             logger.exception("Flink 链路采集失败（不影响巡检结果）")
             flink_note = "Flink 链路采集过程出错（本轮跳过，不影响其它巡检项）"
-        verdict = "ok" if result.fail_count + flink_fails == 0 else "fail"
-        # 告警检测：检查主机 / DB / Flink 指标是否超阈值，触发告警记录与通知
+        # RocketMQ 集群（2026-11-09 RocketMQ 巡检设计，车道 a）：与 Flink 同构——
+        # 轮次车道是唯一判级点；采集/判级失败绝不拖垮巡检（单向降级）；
+        # verdict='fail' 计入整轮结论，走既有的轮次异常通知，不新增通知链路。
+        rocketmq_results: list[tuple] = []
+        rocketmq_fails = 0
+        rocketmq_note = ""
+        try:
+            rocketmq_outcomes = rocketmq_collect.dispatch(
+                internal_scope(), conn, slug, run_id=run_id,
+            )
+            rocketmq_results = [
+                (outcome.cluster_name, outcome.check, outcome.raw)
+                for outcome in rocketmq_outcomes if outcome.raw is not None
+            ]
+            rocketmq_fails = sum(
+                1 for outcome in rocketmq_outcomes if outcome.verdict == "fail"
+            )
+            failed_clusters = [
+                outcome.cluster_name for outcome in rocketmq_outcomes
+                if outcome.error and not outcome.ok
+            ]
+            if failed_clusters:
+                rocketmq_note = f"RocketMQ 集群未完成采集：{'、'.join(failed_clusters)}"
+        except Exception:  # noqa: BLE001 —— RocketMQ 采集绝不拖垮巡检
+            logger.exception("RocketMQ 集群采集失败（不影响巡检结果）")
+            rocketmq_note = "RocketMQ 集群采集过程出错（本轮跳过，不影响其它巡检项）"
+        verdict = (
+            "ok"
+            if result.fail_count + flink_fails + rocketmq_fails == 0
+            else "fail"
+        )
+        # 告警检测：检查主机 / DB / Flink / RocketMQ 指标是否超阈值，触发告警记录与通知
         try:
             alert_result = alert_engine.process_alerts_for_run(
                 conn, slug, run_id, hosts, db_report=result.db,
-                flink_results=flink_results,
+                flink_results=flink_results, rocketmq_results=rocketmq_results,
             )
             if alert_result["triggered"] > 0:
                 logger.info(
@@ -323,10 +354,11 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
                 )
         except Exception:  # noqa: BLE001 —— 告警检测绝不拖垮巡检
             logger.exception("告警检测失败（不影响巡检结果）")
-        # 时序数据写入（B3）：主机指标 + DB prometheus 指标 + Flink 裸指标进
+        # 时序数据写入（B3）：主机指标 + DB prometheus 指标 + Flink / RocketMQ 裸指标进
         # `metric_timeseries`，供趋势图查询。写入失败绝不拖垮巡检（函数内部已兜底）。
         timeseries.collect_and_store_timeseries(
-            conn, slug, hosts=hosts, db_report=result.db, flink_results=flink_results,
+            conn, slug, hosts=hosts, db_report=result.db,
+            flink_results=flink_results, rocketmq_results=rocketmq_results,
         )
         # 趋势对比的"历史"：本轮此刻还是 running，天然不在 `recent_completed_runs` 里，
         # 所以**不需要**排除（排除逻辑只在重建路径上，见 `_trend_history_for_run`）。
@@ -335,7 +367,8 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
             result, slug, _project_name(slug, conn), kind, hosts=hosts,
             trend_history=_trend_history_for_run(slug, conn),
             host_trends=host_trends, flink_results=flink_results,
-            flink_note=flink_note,
+            flink_note=flink_note, rocketmq_results=rocketmq_results,
+            rocketmq_note=rocketmq_note,
         )
         # 逐项结果落库 + 终态 **同一事务**：`/runs/<id>/report` 之后从 DB 重建（v1.0 §8.1），
         # 而"结果"与"终态"必须一起可见——分两次写会留下一个"status 已终态、结果还没到"
@@ -519,6 +552,7 @@ def _write_report(
     result, slug: str, project_name: str, kind: str, *, hosts: dict | None = None,
     trend_history: list | None = None, host_trends: dict | None = None,
     flink_results: list | None = None, flink_note: str = "",
+    rocketmq_results: list | None = None, rocketmq_note: str = "",
 ) -> str:
     """落盘自包含 HTML；返回库里的**相对路径**（数据目录搬家后链接仍有效）。
 
@@ -545,6 +579,9 @@ def _write_report(
             host_trends=host_trends, flink_report=_flink_report_payload(
                 flink_results, flink_note,
             ),
+            rocketmq_report=_rocketmq_report_payload(
+                rocketmq_results, rocketmq_note,
+            ),
         )
         date = f"{result.run_report().started_at.astimezone():%Y-%m-%d}"
         # `db_` 后缀放在**日期之前**（见 docstring 第 2 条）。名字**显式拼**而不是切
@@ -562,8 +599,54 @@ def _write_report(
         host_trends=host_trends, flink_report=_flink_report_payload(
             flink_results, flink_note,
         ),
+        rocketmq_report=_rocketmq_report_payload(
+            rocketmq_results, rocketmq_note,
+        ),
     )
     return f"reports/{slug}/{abs_path.name}"
+
+
+def _rocketmq_report_payload(
+    rocketmq_results: list | None, rocketmq_note: str = "",
+) -> dict | None:
+    """把本轮回次的 RocketMQ 结果装配成 `core.report` 的 ``rocketmq_report`` 载荷。
+
+    形状（与 `_flink_report_payload` 同构，键名换成 ``clusters``）::
+
+        {"clusters": [{name, verdict, severity, metrics, warnings, alerts,
+                       fail_reasons, messages, actions, elapsed_ms}, …],
+         "note": str, "total"/"fail"/"attention"/"warning": int}
+
+    没有集群也没有 note 时返回 ``None``——**没登记集群的项目，报告与旧版逐字节一致**
+    （设计 §9 P0 DoD 第 ⑥ 条）。
+    """
+    clusters: list[dict] = []
+    for cluster_name, check, raw in rocketmq_results or []:
+        clusters.append({
+            "name": cluster_name,
+            "verdict": check.verdict,
+            "severity": check.severity,
+            "metrics": dict(check.metrics),
+            "warnings": list(check.warnings),
+            "alerts": list(check.alerts),
+            "fail_reasons": list(check.fail_reasons),
+            "messages": list(check.messages),
+            "actions": list(check.actions),
+            "elapsed_ms": getattr(raw, "elapsed_ms", 0.0),
+        })
+    if not clusters and not rocketmq_note:
+        return None
+    return {
+        "clusters": clusters,
+        "note": rocketmq_note,
+        "total": len(clusters),
+        "fail": sum(1 for item in clusters if item["verdict"] == "fail"),
+        "attention": sum(
+            1 for item in clusters
+            if item["severity"] == "critical" and item["verdict"] == "ok"
+        ),
+        "warning": sum(1 for item in clusters if item["severity"] == "warning"),
+    }
 
 
 def _flink_report_payload(

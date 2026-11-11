@@ -43,6 +43,7 @@ from .routes_targets import router as targets_router
 from .routes_agent import router as agent_router
 from .routes_slow_sql import router as slow_sql_router
 from .routes_flink import router as flink_router
+from .routes_rocketmq import router as rocketmq_router
 
 __all__ = ["create_app", "STATIC_DIR"]
 
@@ -225,6 +226,9 @@ def create_app(
     # Flink CDC 链路管理（`/projects/{project_id}/flink...`）：比 `/projects/{project_id}`
     # 多一段，不冲突。插在 monitoring 三段之后、alerts 之前。
     app.include_router(flink_router, prefix=prefix)
+    # RocketMQ 集群管理（`/projects/{project_id}/rocketmq...`，2026-11-09 设计 §6）：
+    # 比 `/projects/{project_id}` 多一段，不冲突。插在 flink 之后、alerts 之前。
+    app.include_router(rocketmq_router, prefix=prefix)
     # 巡检轮次（S3）：`/projects/{project_id}/inspect/*` 与 `/runs/*`。前者比
     # `/projects/{project_id}` 多一段、不冲突；后者是完全独立的前缀。放在最后只为保持
     # "先页面后轮次"的阅读顺序。
