@@ -1,19 +1,22 @@
 # iims_server/timeseries.py
 """时序数据采集（B3）：把每次巡检的指标写入 `metric_timeseries` 表。
 
-**写入时机**：`executor._worker` 完成主机采集与告警检测之后、写报告之前。
-**写入失败绝不拖垮巡检**（单向降级，AGENTS.md §4 第 2 条）——调用点用 try/except 包住。
+    **写入时机**：`executor._worker` 完成主机采集与告警检测之后、写报告之前。
+    **写入失败绝不拖垮巡检**（单向降级，AGENTS.md §4 第 2 条）——调用点用 try/except 包住。
 
-**指标来源与口径**：
-- 主机（scope='host'）：`collect_hosts_for_report` 返回的每台主机 `summary`
-  （`host_dao.get_metrics_summary` 的形状，值可能是 float/str/None——只有 float 才写入）；
-- 数据库（scope='db_instance'）：`DbCheck.prometheus_metrics` 里**可解析为 float** 的键。
-  慢 SQL 是累计快照/窗口口径（MySQL 累计、Doris 近 7 天），**不拆进时序**——
-  趋势口径见 `docs/designs/v1.1-api-spec.md`，避免把两种不同口径的数字混进同一条曲线。
-- Flink 链路（scope='flink_link'，2026-11-08 Flink 巡检设计 §8 / 实施计划 §0 第 2 条）：
-  `FlinkRaw.numeric` 白名单里的裸值，**指标名不加前缀**（scope 已经表达了归属）；
-  `tm_id_set_hash` 这类哈希/时间戳键不进（没有趋势意义）。
-"""
+    **指标来源与口径**：
+    - 主机（scope='host'）：`collect_hosts_for_report` 返回的每台主机 `summary`
+      （`host_dao.get_metrics_summary` 的形状，值可能是 float/str/None——只有 float 才写入）；
+    - 数据库（scope='db_instance'）：`DbCheck.prometheus_metrics` 里**可解析为 float** 的键。
+      慢 SQL 是累计快照/窗口口径（MySQL 累计、Doris 近 7 天），**不拆进时序**——
+      趋势口径见 `docs/designs/v1.1-api-spec.md`，避免把两种不同口径的数字混进同一条曲线。
+    - Flink 链路（scope='flink_link'，2026-11-08 Flink 巡检设计 §8 / 实施计划 §0 第 2 条）：
+      `FlinkRaw.numeric` 白名单里的裸值，**指标名不加前缀**（scope 已经表达了归属）；
+      `tm_id_set_hash` 这类哈希/时间戳键不进（没有趋势意义）。
+    - RocketMQ 集群（scope='rocketmq_cluster'，2026-11-09 设计 §6 存储行）：
+      `MqRaw.numeric` 白名单里的裸值，指标名保持裸名；`lane_*` 健康位、
+      `collected_ts` 等非趋势键不进。
+    """
 
 from __future__ import annotations
 
@@ -69,6 +72,15 @@ FLINK_METRIC_LABELS: dict[str, str] = {
     "sink_out_per_sec": "目标端输出（条/秒）",
     "job_running": "作业运行中（1/0）",
 }
+
+#: RocketMQ 裸指标里值得画曲线的白名单（2026-11-09 设计 §6 存储行：指标名保持裸名）。
+#: 排除 `lane_*`（健康位）/ `collected_ts`（时间戳）/ `r20_business_impact` 等布尔配置键。
+_ROCKETMQ_METRICS: tuple[str, ...] = (
+    "pod_not_ready", "pod_restarts_total_max", "pod_restarts_delta",
+    "warning_events_1h", "broker_group_total", "broker_group_incomplete_count",
+    "broker_group_same_node", "ns_pod_ready_count", "nodeport_unreachable",
+    "pv_partition_used_pct", "pv_partition_hosts_missing", "broker_heap_ratio",
+)
 
 
 def _float_or_none(value: object) -> float | None:
@@ -149,6 +161,35 @@ def _flink_records(flink_results: list | None) -> list[dict]:
     return records
 
 
+def _rocketmq_records(rocketmq_results: list | None) -> list[dict]:
+    """RocketMQ 轮次结果 → 时序记录（``(集群 id, 裸指标白名单)``；车道 a：只记数据）。
+
+    ``rocketmq_results`` 是 executor 传的 ``(cluster_name, check, raw)`` 列表；
+    ``raw`` 缺席（采集失败的集群没有 raw）自然跳过。
+    """
+    records: list[dict] = []
+    for _cluster_name, _check, raw in rocketmq_results or []:
+        numeric = getattr(raw, "numeric", None) or {}
+        scope_id = getattr(raw, "cluster_id", "") or ""
+        if not scope_id:
+            continue
+        for metric in _ROCKETMQ_METRICS:
+            value = numeric.get(metric)
+            if isinstance(value, bool):
+                continue
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                continue
+            records.append({
+                "scope": "rocketmq_cluster",
+                "scope_id": scope_id,
+                "metric_name": metric,
+                "metric_value": value,
+            })
+    return records
+
+
 def collect_and_store_timeseries(
     conn: sqlite3.Connection,
     slug: str,
@@ -156,6 +197,7 @@ def collect_and_store_timeseries(
     hosts: dict | None,
     db_report: DbInspectionReport | None,
     flink_results: list | None = None,
+    rocketmq_results: list | None = None,
     collected_at: datetime | None = None,
 ) -> int:
     """把本轮巡检的指标写入 `metric_timeseries`，返回写入行数。
@@ -163,7 +205,10 @@ def collect_and_store_timeseries(
     **绝不抛异常**：任何失败只记日志（调用点不再包一层 try/except 也安全）。
     """
     try:
-        records = _host_records(hosts) + _db_records(db_report) + _flink_records(flink_results)
+        records = (
+            _host_records(hosts) + _db_records(db_report)
+            + _flink_records(flink_results) + _rocketmq_records(rocketmq_results)
+        )
         if not records:
             return 0
         written = ts_dao.create_records(

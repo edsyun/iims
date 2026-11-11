@@ -21,6 +21,7 @@ from .. import db
 from ..flink_verdict import DEFAULT_FLINK_THRESHOLDS as _FLINK_THRESHOLDS
 from ..k8s_verdict import DEFAULT_K8S_THRESHOLDS as _K8S_THRESHOLDS
 from ..models import now_text
+from ..rocketmq_verdict import DEFAULT_ROCKETMQ_THRESHOLDS as _ROCKETMQ_THRESHOLDS
 from .scope import Scope
 
 __all__ = [
@@ -102,6 +103,16 @@ DEFAULT_THRESHOLDS: dict[str, dict[str, float]] = {
     "k8s_container_restarts_24h": dict(_K8S_THRESHOLDS["k8s_container_restarts_24h"]),
     "k8s_pending_seconds": dict(_K8S_THRESHOLDS["k8s_pending_seconds"]),
     "k8s_pvc_used_pct": dict(_K8S_THRESHOLDS["k8s_pvc_used_pct"]),
+    # ---- RocketMQ 集群（2026-11-09 RocketMQ 巡检设计 §4.1 / §6 告警行）----
+    # 默认值从展示定级的唯一来源（rocketmq_verdict.DEFAULT_ROCKETMQ_THRESHOLDS）
+    # **派生**（两处默认值刻意相同、字面量只写一份），主动告警侧允许按项目覆盖；
+    # 只登记「纯阈值」指标：副本基线 / 拓扑残缺 / brokerRole 非法等条件判据由
+    # rocketmq_verdict 判、走 verdict.alerts → 告警引擎直发 critical。
+    "rocketmq_pod_restarts_delta": dict(_ROCKETMQ_THRESHOLDS["rocketmq_pod_restarts_delta"]),
+    "rocketmq_warning_events_1h": dict(_ROCKETMQ_THRESHOLDS["rocketmq_warning_events_1h"]),
+    "rocketmq_pv_partition_used_pct": dict(_ROCKETMQ_THRESHOLDS["rocketmq_pv_partition_used_pct"]),
+    "rocketmq_nodeport_unreachable": dict(_ROCKETMQ_THRESHOLDS["rocketmq_nodeport_unreachable"]),
+    "rocketmq_broker_heap_ratio": dict(_ROCKETMQ_THRESHOLDS["rocketmq_broker_heap_ratio"]),
 }
 
 #: 指标中文名（页面展示用）
@@ -125,6 +136,11 @@ METRIC_LABELS: dict[str, str] = {
     "k8s_container_restarts_24h": "K8s 容器重启次数（24h 窗口增量）",
     "k8s_pending_seconds": "K8s Pod Pending 时长（秒，工程默认值无现网校准）",
     "k8s_pvc_used_pct": "K8s PVC 实际用量水位（实际用量/卷容量，%）",
+    "rocketmq_pod_restarts_delta": "RocketMQ Pod 当日重启增量",
+    "rocketmq_warning_events_1h": "RocketMQ 近 1h Warning 事件数",
+    "rocketmq_pv_partition_used_pct": "RocketMQ PV 底层分区水位（%）",
+    "rocketmq_nodeport_unreachable": "RocketMQ NodePort 不可达数",
+    "rocketmq_broker_heap_ratio": "RocketMQ Broker 堆/limit 比",
 }
 
 #: 阈值上限按指标区分：百分比指标 0–100；主从延迟单位是**秒**（critical 默认 300），
@@ -150,6 +166,13 @@ METRIC_MAX_THRESHOLDS: dict[str, float] = {
     "k8s_pvc_used_pct": 100.0,           # 实际用量/卷容量：天然 ≤100
     "k8s_container_restarts_24h": 10000.0,  # 计数型（24h 窗口增量），非百分比
     "k8s_pending_seconds": 86400.0,      # 秒数指标，同 db_replication_lag 先例放宽到一天
+    # RocketMQ 指标单位各异（次数 / 事件数 / % / 个数 / 比值），逐项登记上限，
+    # 不许吃默认 100（flink 先例：默认上限会把合理档位卡死）
+    "rocketmq_pod_restarts_delta": 100.0,
+    "rocketmq_warning_events_1h": 1000.0,
+    "rocketmq_pv_partition_used_pct": 100.0,
+    "rocketmq_nodeport_unreachable": 10.0,
+    "rocketmq_broker_heap_ratio": 1.0,
 }
 
 _DEFAULT_MAX_THRESHOLD = 100.0

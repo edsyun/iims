@@ -173,7 +173,8 @@ def test_alert_rules_max_thresholds_registered_for_every_managed_metric():
     # 整字典等值断言（测试 D25 的一般化，管理员 seq=371 裁决）：逐键 spot assert 这个
     # **形态本身就是漏钉的成因**——清单可以静默少一员，上面的循环也只核"默认值落在
     # 登记区间内"，管不住登记值本身。期望表逐键写出 K8s 7 键 + db_replication_lag +
-    # Flink 5 键，与被测字典 `==`：少键、多键、改值，全都当场红。
+    # slow_sql_count + Flink 5 键 + RocketMQ 5 键，与被测字典 `==`：少键、多键、改值，
+    # 全都当场红。
     # **值域按语义分组、不按名字里的 `pct` 分组**（测试 D25 的出处）：
     # - 超配率/工作空间汇总（承诺量可 > 可分配量，实测 202%/217–242%）→ 1000；
     # - 用量百分比（容器组占比、卷水位天然 ≤100）→ 100——虽然同叫 `_pct`，语义相反；
@@ -195,6 +196,13 @@ def test_alert_rules_max_thresholds_registered_for_every_managed_metric():
         "k8s_pvc_used_pct": 100.0,
         "k8s_container_restarts_24h": 10000.0,
         "k8s_pending_seconds": 86400.0,
+        # RocketMQ 集群（2026-11-09 设计 §4.1 / §6）：次数 / 事件数 / % / 个数 / 比值，
+        # 单位各异逐项登记，不许吃默认 100。与 alert_rules 的登记表 == 对齐。
+        "rocketmq_pod_restarts_delta": 100.0,
+        "rocketmq_warning_events_1h": 1000.0,
+        "rocketmq_pv_partition_used_pct": 100.0,
+        "rocketmq_nodeport_unreachable": 10.0,
+        "rocketmq_broker_heap_ratio": 1.0,
     }, "值域登记表漂移：新增/删除/改值都必须是有意识的同步（测试 TH-04/05 的另一面）"
 
 

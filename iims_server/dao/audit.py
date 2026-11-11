@@ -170,6 +170,13 @@ ACTION_LABELS: dict[str, str] = {
     "delete_flink_link": "删除 Flink 链路",
     "toggle_flink_link": "切换 Flink 链路启停",
     "save_flink_credential": "保存 Flink 链路凭据",
+    # RocketMQ 集群管理（`routes_rocketmq.py`）：增删改查 + 启停 + 凭据。
+    # `detail` 只记集群名称与布尔状态，**绝不记**凭据明文或密文。
+    "create_rocketmq_cluster": "新建 RocketMQ 集群",
+    "update_rocketmq_cluster": "修改 RocketMQ 集群",
+    "delete_rocketmq_cluster": "删除 RocketMQ 集群",
+    "toggle_rocketmq_cluster": "切换 RocketMQ 集群启停",
+    "save_rocketmq_credential": "保存 RocketMQ 集群凭据",
 }
 
 

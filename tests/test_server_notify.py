@@ -264,6 +264,13 @@ def test_executor_wires_notification_after_a_failed_run(world, monkeypatch):
             break
         time.sleep(0.02)
     assert runs_dao.get(internal_scope(), run_id, conn=conn)["status"] == "fail"
+    # `_worker` 刻意把通知放在终态提交之后（executor 注释：先让结论可见再尽力推送），
+    # 所以 status 变 fail 与通知到达之间有真实的线程窗口；轮询等待、超时才失败。
+    # 这里只修等待时机，**不放宽断言**——通知必须真的发出。
+    for _ in range(300):
+        if sent:
+            break
+        time.sleep(0.02)
     assert sent, "执行器收尾时没有触发通知"
     assert "门户-1" in sent[0] or "异常" in sent[0]
 
