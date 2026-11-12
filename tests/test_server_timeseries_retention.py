@@ -214,6 +214,47 @@ class TestRetentionCleanup:
         assert set(deleted) == set(retention.RETENTION_DAYS)
         assert all(v >= 0 for v in deleted.values())
 
+    def test_every_run_id_table_is_registered(self, server_conn):
+        """带 ``run_id`` 列的表必须登记进 ``retention._TABLES``——漏登记就是只增不减。
+
+        ``flink_check`` / ``rocketmq_check`` / ``k8s_check`` 的 ``run_id`` 刻意**无外键**
+        （轮次清理不级联带走它们，AGENTS.md §4.5），所以必须逐表登记；本用例从
+        ``sqlite_master`` 现扫，新增"每轮写一行"的追加型表时漏登记即红，不靠人眼。
+        """
+        tables = {
+            row["name"]
+            for row in server_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        with_run_id: set[str] = set()
+        for table in tables:
+            if table.startswith("sqlite_"):  # sqlite_sequence 等内部表
+                continue
+            cols = {
+                r["name"]
+                for r in server_conn.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+            if "run_id" in cols:
+                with_run_id.add(table)
+
+        assert with_run_id, "一张带 run_id 的表都没扫到——schema 变了，先修扫描"
+        # item_result 是唯一豁免：run_id 带外键级联，随 inspection_run 一起删（AGENTS.md §4.5）
+        exempt = {"item_result"}
+        unregistered = with_run_id - set(retention._TABLES) - exempt
+        assert not unregistered, (
+            f"以下表带 run_id 列但未登记进 retention._TABLES（90/180 天后只增不减）："
+            f"{sorted(unregistered)}；新豁免条目必须注释级联依据"
+        )
+        # 两个注册表必须同键：只写 RETENTION_DAYS 没写 _TABLES 的 DELETE 语句（或反之），
+        # 清理照样有缺口——红测验证过，删 _TABLES 条目本用例必须红。
+        missing_delete = set(retention.RETENTION_DAYS) - set(retention._TABLES)
+        missing_days = set(retention._TABLES) - set(retention.RETENTION_DAYS)
+        assert not missing_delete and not missing_days, (
+            f"RETENTION_DAYS 与 _TABLES 键集不一致："
+            f"缺 DELETE 语句 {sorted(missing_delete)}，缺天数 {sorted(missing_days)}"
+        )
+
     def test_rocketmq_tables_are_cleaned(self, server_conn, server_project):
         """rocketmq_check / rocketmq_metrics 是追加型且无 run 外键——漏登记就只增不减。
 
