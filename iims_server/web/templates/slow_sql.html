@@ -97,7 +97,7 @@
   {% endif %}
 
   {% if not view.total %}
-  <p class="section-empty">最近窗口内没有采集到慢 SQL。</p>
+  <p class="section-empty">最近窗口内没有采集到慢 SQL——可能是实例确实健康；若刚接入采集，需等下一轮巡检落库后再看。</p>
   {% endif %}
 </div>
 
@@ -193,7 +193,7 @@ function applyFilter() {
       fetch(url).then(function (r) { return r.json(); }).then(function (data) {
         var items = data.items || [];
         if (!items.length) {
-          container.innerHTML = '<p class="section-empty">该 SQL 模板暂无明细数据。</p>';
+          container.innerHTML = '<p class="section-empty">该 SQL 模板暂无明细数据——若刚调整过 performance_schema 或审计日志，需等下一轮巡检后再看。</p>';
           return;
         }
         var html = '<table class="grid slow-detail-table">';
@@ -215,7 +215,7 @@ function applyFilter() {
         html += '</tbody></table>';
         container.innerHTML = html;
       }).catch(function () {
-        container.innerHTML = '<p class="section-empty">加载明细失败。</p>';
+        container.innerHTML = '<p class="section-empty">加载明细失败——请稍后重试；若持续失败，先确认该实例的巡检采集是否正常。</p>';
       });
     });
   });
