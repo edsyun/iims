@@ -37,3 +37,20 @@ def test_site_login_cta_carries_context_path(server_client):
     assert 'href="/login"' in resp.text
     # 带 /iims 前缀的部署形态由 tests/test_server_web_asgi.py 的整链用例覆盖，
     # 这里钉的是"模板经 {{ context_path }} 拼接"这个实现口径。
+
+
+def test_site_cmdb_card_links_to_console(server_client):
+    """CMDB 资产管理卡片是四张能力卡里**唯一接真实路由**的入口（台账已上线）。
+
+    2026-11-12 用户反馈「CMDB 资产管理没有入口」：卡片此前挂着 `#metrics` 纯锚点，
+    产品页看得见进不去。入口指向 ``/projects``（项目列表）而非某个项目的台账页——
+    CMDB 是项目作用域路由，而 /site 免登录且**零 DB 查询**（密文扫描豁免的立论基础，
+    不能为取"第一个项目"破坏它）：匿名 → /projects 撞登录墙；已登录 → 项目列表
+    二级导航「资产台账」。其余三卡仍是 `#metrics` 页内锚点（营销类目无落地页）。
+    """
+    resp = server_client.get("/site")
+    assert resp.status_code == 200
+    assert 'href="/projects"' in resp.text
+    # 位置约束：链接挂在「CMDB 资产管理」卡片上，且整页恰好一条（其余三卡仍是锚点）。
+    assert resp.text.index("CMDB 资产管理") < resp.text.index('href="/projects"')
+    assert resp.text.count('class="more" href="/projects"') == 1
