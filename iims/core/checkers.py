@@ -24,7 +24,7 @@ except ImportError:  # pragma: no cover - 依赖异常时降级为不抑制
     InsecureRequestWarning = None
 
 from .config import CERT_WARN_DAYS, DEFAULT_TIMEOUT_SECONDS
-from .models import Target, TargetCheck
+from .models import ANY_HTTP_STATUS, Target, TargetCheck
 
 __all__ = [
     "resolve_dns",
@@ -284,8 +284,19 @@ def check_target(
             http_status=http_status, elapsed_ms=elapsed_ms, messages=messages,
         )
 
-    # 3) 状态码判定：未指定 expected_status 时要求 2xx，否则要求精确匹配
-    if target.expected_status is None:
+    # 3) 状态码判定，三种口径：
+    #    - ANY_HTTP_STATUS(0)：链路通，2xx/3xx/4xx/5xx 只要拿到响应就算 ok
+    #    - None：期望任意 2xx
+    #    - 100~599：精确匹配这一个码
+    # 注意 bool 必须排除：False == 0，不排除会被误当成链路模式。
+    link_mode = (
+        target.expected_status == ANY_HTTP_STATUS
+        and not isinstance(target.expected_status, bool)
+    )
+    if link_mode:
+        status_ok = http_status is not None
+        expected_desc = "任意响应（链路通）"
+    elif target.expected_status is None:
         status_ok = http_status is not None and 200 <= http_status < 300
         expected_desc = "2xx"
     else:
@@ -295,10 +306,16 @@ def check_target(
         verdict = "fail"
         messages.append(f"状态码不符合预期：实际 {http_status}，预期 {expected_desc}")
 
-    # 4) 响应耗时阈值：毫秒超过 timeout_seconds*1000 视为异常
+    # 4) 响应耗时阈值：毫秒超过 timeout_seconds*1000 视为异常。
+    #    链路通口径只看「有没有响应」，慢响应仍算通，仅留提示。
     if elapsed_ms is not None and elapsed_ms > target.timeout_seconds * 1000:
-        verdict = "fail"
-        messages.append(f"响应超时（超过 {target.timeout_seconds}s）")
+        if link_mode:
+            messages.append(
+                f"响应耗时超阈值（超过 {target.timeout_seconds}s，链路通口径仅提示）"
+            )
+        else:
+            verdict = "fail"
+            messages.append(f"响应超时（超过 {target.timeout_seconds}s）")
 
     # 5) 证书检查：过期判 fail；临期（未过期且 <= 阈值）在 ok 时置 warning
     try:
@@ -311,16 +328,23 @@ def check_target(
         cert_not_after = expires_utc.astimezone().strftime("%Y-%m-%d %H:%M")
         if days_left < 0:
             cert_expired = True
-            verdict = "fail"
-            messages.append(f"证书已于 {cert_not_after} 过期")
+            if link_mode:
+                # 链路通口径下证书问题只留提示，不改变 ok
+                messages.append(f"证书已于 {cert_not_after} 过期（链路通口径仅提示）")
+            else:
+                verdict = "fail"
+                messages.append(f"证书已于 {cert_not_after} 过期")
         elif days_left <= CERT_WARN_DAYS and verdict == "ok":
             warning = True
             messages.append(f"证书将于 {cert_not_after} 到期（剩余 {int(days_left)} 天）")
     except Exception as exc:
-        # HTTP 成功但证书获取/解析失败：
-        # - skip_verify=True 时（内网/自签名场景）仅记录消息，不改变 ok
+        # HTTP 成功但证书获取/解析失败（http:// 地址必然走到这里）：
+        # - 链路通口径：只记录消息
+        # - skip_verify=True 且拿到 2xx（内网/自签名场景）时仅记录消息，不改变 ok
         # - 否则兜底判 fail
-        if target.skip_verify and http_status is not None and 200 <= http_status < 300:
+        if link_mode:
+            messages.append(f"证书检查失败（链路通口径仅提示）：{exc}")
+        elif target.skip_verify and http_status is not None and 200 <= http_status < 300:
             messages.append(f"证书检查失败（已跳过链校验）：{exc}")
         else:
             verdict = "fail"

@@ -17,8 +17,10 @@
     <label class="field" style="grid-column: 1 / -1;"><span>URL</span>
       <input name="url" value="{{ values.url }}" required>
     </label>
-    <label class="field"><span>期望状态码（留空表示期望任意 2xx）</span>
-      <input name="expected_status" value="{{ values.expected_status }}" placeholder="如 200；留空 = 任意 2xx">
+    <label class="field"><span>期望状态码 / 判定口径</span>
+      <input name="expected_status" value="{{ values.expected_status }}"
+             placeholder="留空 = 任意 2xx；填 any = 链路通；或填 100~599 精确匹配">
+      <small class="hint">填 <code>any</code>（或 链路通 / 0）时，只要对端返回 2xx / 3xx / 4xx / 5xx 任意响应就算链路通；只有连接失败、超时、DNS / TLS 异常才判异常。</small>
     </label>
     <label class="field"><span>超时（秒）</span>
       <input name="timeout_seconds" value="{{ values.timeout_seconds }}" placeholder="留空 = 5">

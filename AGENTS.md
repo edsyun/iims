@@ -124,6 +124,14 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
   SQLite 的 `http_target` / `db_instance` 才是权威；**主机清单同理**——唯一权威是 `host_assets` 表，
   没有任何运行时读 `hosts.json` 的路径；16 个 OS 指标的清单唯一权威是
   `collector.COLLECTION_COMMANDS`。这条最容易被新代理走错。
+- **应用巡检的三种判定口径**：`http_target.expected_status` 只有三种合法值——`NULL` = 期望任意
+  2xx、`ANY_HTTP_STATUS(0)`（定义在 `iims/core/models.py`）= **链路通口径**（只要对端返回
+  2xx/3xx/4xx/5xx 任意 HTTP 响应即 `ok`，只有 DNS / 连接 / TLS / 读超时拿不到状态码才 `fail`）、
+  100~599 的整数 = 精确匹配。**0 是约定值不是脏数据**，别用 `or 0` / `int(x or 0)` 收敛；
+  链路模式下证书过期、取不到证书、响应超阈值都只记 `messages`、不改 `verdict`。
+  表单填 `any` / `链路通` 或批量接口 `op=link_on` / `link_off` 可切换；`link_off` 只把
+  链路模式的行回落成「任意 2xx」，不保留切换前的精确码。选 0 而非新增一列，是为了
+  **生产升级不需要数据库迁移**、配置包格式不用改。
 
 ### 服务端能力（S2-S7 与 v1.1.x）
 

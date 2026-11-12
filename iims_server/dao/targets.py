@@ -61,6 +61,7 @@ __all__ = [
     "update",
     "delete",
     "set_enabled_many",
+    "set_link_mode_many",
     "delete_many",
     "replace_all",
     "merge_by_name",
@@ -342,6 +343,39 @@ def set_enabled_many(
             f" WHERE project_id=? AND id IN ({placeholders})",
             (int(bool(enabled)), now_text(), project_id, *values),
         )
+    return cursor.rowcount
+
+
+def set_link_mode_many(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    target_ids: Sequence[str],
+    link_mode: bool,
+) -> int:
+    """批量切换判定口径，返回命中的行数；空 id 列表返回 0。
+
+    ``link_mode=True`` → ``expected_status=ANY_HTTP_STATUS(0)``，任意 HTTP 响应即链路通；
+    ``False`` → 只把当前处于链路模式的行改回 ``NULL``（期望任意 2xx），
+    精确匹配其它状态码的行不受影响。切回不保留「切之前」的精确码，见部署说明。
+    """
+    scope.require(project_id)
+    if not target_ids:
+        return 0
+    placeholders, values = _in_clause(target_ids)
+    with db.transaction(conn):
+        if link_mode:
+            cursor = conn.execute(
+                f"UPDATE http_target SET expected_status=?, updated_at=?"
+                f" WHERE project_id=? AND id IN ({placeholders})",
+                (core_models.ANY_HTTP_STATUS, now_text(), project_id, *values),
+            )
+        else:
+            cursor = conn.execute(
+                f"UPDATE http_target SET expected_status=NULL, updated_at=?"
+                f" WHERE project_id=? AND expected_status=? AND id IN ({placeholders})",
+                (now_text(), project_id, core_models.ANY_HTTP_STATUS, *values),
+            )
     return cursor.rowcount
 
 

@@ -19,11 +19,19 @@ __all__ = [
     "validate_host_asset",
     "system_of",
     "app_of",
+    "ANY_HTTP_STATUS",
 ]
 
 # 目标名称约定「系统名-应用名」时的分隔符与兜底分组名
 _SEPARATOR = "-"
 _UNGROUPED = "未分组"
+
+#: ``expected_status`` 的第三种取值：只要对端返回了 HTTP 状态码（2xx/3xx/4xx/5xx）就算
+#: 链路通，判定的是「网络可达」而不是「服务可用」。0 不是合法 HTTP 状态码，不会与
+#: 100~599 的精确匹配混淆；``None`` 仍然表示「期望任意 2xx」。
+#: 放在 ``expected_status`` 里而不是新增一列，是为了不改表结构、不改配置包格式，
+#: 生产升级时无需数据库迁移。
+ANY_HTTP_STATUS = 0
 
 #: agent 上报令牌哈希的合法形态（sha256 hex，64 位小写）；包里的非法值一律清洗成空串。
 _TOKEN_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -102,8 +110,9 @@ class Target:
 def validate_target(name: str, url: str, expected_status: int | None, timeout_seconds) -> list[str]:
     """校验目标字段，返回错误信息列表（空列表表示通过）。
 
-    规则：name 非空；url 必须可解析且 scheme 为 https、带主机名；
-    expected_status 若给出必须是 100~599 的整数；timeout_seconds 必须 > 0。
+    规则：name 非空；url 必须可解析且 scheme 为 http/https、带主机名；
+    expected_status 允许 None（任意 2xx）、ANY_HTTP_STATUS（任意响应即链路通）
+    或 100~599 的整数（精确匹配）；timeout_seconds 必须 > 0。
     """
     errors: list[str] = []
     if not name or not str(name).strip():
@@ -119,11 +128,10 @@ def validate_target(name: str, url: str, expected_status: int | None, timeout_se
     elif not parsed.netloc:
         errors.append("URL 缺少主机名")
     if expected_status is not None:
-        if (
-            isinstance(expected_status, bool)
-            or not isinstance(expected_status, int)
-            or not (100 <= expected_status <= 599)
-        ):
+        # bool 要先挡掉：False == ANY_HTTP_STATUS(0)，不挡会被误当成链路模式。
+        if isinstance(expected_status, bool) or not isinstance(expected_status, int):
+            errors.append("期望状态码必须是 100~599 的整数")
+        elif expected_status != ANY_HTTP_STATUS and not (100 <= expected_status <= 599):
             errors.append("期望状态码必须是 100~599 的整数")
     if (
         isinstance(timeout_seconds, bool)

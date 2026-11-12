@@ -40,6 +40,8 @@ import sqlite3
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
 
+from iims.core import models as core_models
+
 from .. import rbac
 from ..dao import audit as audit_dao
 from ..dao import projects as projects_dao
@@ -49,7 +51,7 @@ from ..models import HttpTarget, NewTarget, Project, User
 from . import deps
 from .rendering import render
 
-__all__ = ["router", "ANY_STATUS_LABEL", "DEFAULT_TIMEOUT_SECONDS"]
+__all__ = ["router", "ANY_STATUS_LABEL", "LINK_MODE_LABEL", "DEFAULT_TIMEOUT_SECONDS"]
 
 router = APIRouter()
 
@@ -61,10 +63,16 @@ _REQUIRE_EDIT = [Depends(deps.require_project(rbac.Capability.EDIT_PROJECT))]
 #: ``expected_status is None``（= 期望任意 2xx，``core/checkers`` 的口径）在列表里的**固定文案**。
 #: 页面与测试共用这一个常量，改文案时只改这里。
 ANY_STATUS_LABEL = "任意 2xx"
+#: ``expected_status == ANY_HTTP_STATUS``（链路通口径）在列表里的固定文案。
+LINK_MODE_LABEL = "任意响应（链路通）"
 #: 超时留空的兜底，与 ``core.models.Target.timeout_seconds`` 的默认一致。
 DEFAULT_TIMEOUT_SECONDS = 5.0
 #: 批量操作 ``op`` → 页面提示动词。**闭集合**：不在表里的 op 一律 200 中文报错。
-_BATCH_ACTIONS = {"enable": "已启用", "disable": "已停用", "delete": "已删除"}
+#: link_on / link_off 的提示文案在 ``_batch_message`` 里单独成句，这里只做闭集合准入。
+_BATCH_ACTIONS = {
+    "enable": "已启用", "disable": "已停用", "delete": "已删除",
+    "link_on": "已切换", "link_off": "已切换",
+}
 
 
 # ---------- 公共小件（与 routes_projects 同形） ----------
@@ -115,13 +123,17 @@ def _can_edit(request: Request, project_id: str) -> bool:
 def _parse_expected_status(raw: str) -> tuple[int | None, str]:
     """``expected_status`` 表单值：**留空 = None**（期望任意 2xx）；非数字 → 中文错误。
 
-    非数字不能让 ``int()`` 的 ``ValueError`` 冒到页面（500）；也不行把 ``"200"`` 这种字符串
+    非数字不能让     ``int()`` 的 ``ValueError`` 冒到页面（500）；也不行把 ``"200"`` 这种字符串
     直接交给 ``core.validate_target``——它会因为"不是 int"报错。所以在这里收敛成
     ``int | None``，失败时给出与 core **逐字相同**的中文提示。
+
+    另接受 ``any`` / ``link`` / ``链路通`` → ``ANY_HTTP_STATUS``（0，任意响应即链路通）。
     """
     text = (raw or "").strip()
     if text == "":
         return None, ""
+    if text.lower() in ("any", "link", "链路通"):
+        return core_models.ANY_HTTP_STATUS, ""
     try:
         return int(text), ""
     except ValueError:
@@ -168,6 +180,15 @@ def _fields_from_form(raw: dict) -> tuple[NewTarget | None, str]:
     )
 
 
+def _expected_form_value(expected_status: int | None) -> str:
+    """把库里的判定口径回填成表单字符串：NULL→空（任意 2xx）、0→``any``、其余→原码。"""
+    if expected_status is None:
+        return ""
+    if expected_status == core_models.ANY_HTTP_STATUS:
+        return "any"
+    return str(expected_status)
+
+
 def _form_values(raw: dict | None, target: HttpTarget | None) -> dict:
     """表单回填值。三种来源的优先级：用户刚提交的原值 > 现有行 > 新建默认值。
 
@@ -189,9 +210,7 @@ def _form_values(raw: dict | None, target: HttpTarget | None) -> dict:
         return {
             "name": target.name,
             "url": target.url,
-            "expected_status": (
-                "" if target.expected_status is None else str(target.expected_status)
-            ),
+            "expected_status": _expected_form_value(target.expected_status),
             "timeout_seconds": f"{target.timeout_seconds:g}",
             "skip_verify": target.skip_verify,
             "enabled": target.enabled,
@@ -219,7 +238,9 @@ def _row(target: HttpTarget) -> dict:
         "system": target.system,
         "url": target.url,
         "expected_label": (
-            ANY_STATUS_LABEL if target.expected_status is None else str(target.expected_status)
+            ANY_STATUS_LABEL if target.expected_status is None
+            else LINK_MODE_LABEL if target.expected_status == core_models.ANY_HTTP_STATUS
+            else str(target.expected_status)
         ),
         "timeout_label": f"{target.timeout_seconds:g}",
         "skip_verify": target.skip_verify,
@@ -237,7 +258,12 @@ def _batch_message(batch: str, hits: str) -> str:
     except (TypeError, ValueError):
         return ""
     if count <= 0:
+        if batch in ("link_on", "link_off"):
+            return "没有命中任何行（判定口径未变）"
         return f"{label} 0 条检查项（没有命中任何行）"
+    if batch in ("link_on", "link_off"):
+        verb = "切为链路通口径" if batch == "link_on" else "切回 2xx 口径"
+        return f"已将 {count} 条检查项{verb}"
     return f"{label} {count} 条检查项"
 
 
@@ -567,6 +593,10 @@ def batch_targets(
     ids = [value for value in target_id if value]
     if op == "delete":
         hits = targets_dao.delete_many(scope, conn, project_id, ids)
+    elif op in ("link_on", "link_off"):
+        hits = targets_dao.set_link_mode_many(
+            scope, conn, project_id, ids, link_mode=(op == "link_on")
+        )
     else:
         hits = targets_dao.set_enabled_many(
             scope, conn, project_id, ids, enabled=(op == "enable")

@@ -308,6 +308,9 @@ _SCOPED_CALLS = {
     "set_enabled_many": lambda scope, conn, slug: targets_dao.set_enabled_many(
         scope, conn, slug, ["t-1"], False
     ),
+    "set_link_mode_many": lambda scope, conn, slug: targets_dao.set_link_mode_many(
+        scope, conn, slug, ["t-1"], True
+    ),
     "delete_many": lambda scope, conn, slug: targets_dao.delete_many(scope, conn, slug, ["t-1"]),
     "replace_all": lambda scope, conn, slug: targets_dao.replace_all(scope, conn, slug, []),
     "merge_by_name": lambda scope, conn, slug: targets_dao.merge_by_name(scope, conn, slug, []),
