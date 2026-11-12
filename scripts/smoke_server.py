@@ -143,6 +143,65 @@ def free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def _agent_report_once(session, base: str, token: str) -> None:
+    """模拟一台 agent 主机完成「心跳 → 领指令 → 本地执行 → 回传」整条循环。
+
+    2026-11-12 起一键巡检对 agent 主机有**报告等待窗口**（executor.
+    AGENT_REPORT_WAIT_SECONDS，上限 90s）：被下发的主机必须把本轮数据报上来，
+    轮次才会出报告。冒烟里没有真 agent——由冒烟机自己扮演：命令在冒烟机本地
+    执行（全部是读 /proc 的只读命令），结果按线协议回传。放在每轮一键巡检
+    启动之后调用；最多等 10s 拿待采指令（worker 先跑 HTTP/DB 再下发）。
+    """
+    from iims_server.agent_protocol import b64_encode  # noqa: PLC0415
+    from iims_server.collector.ssh_collector import COLLECTION_COMMANDS  # noqa: PLC0415
+
+    deadline = time.monotonic() + 10
+    heartbeat = None
+    while time.monotonic() < deadline:
+        heartbeat = session.post(
+            f"{base}/api/agent/heartbeat",
+            data=f"agent_version\t1\nhostname\t{b64_encode(b'smoke')}\n",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "text/plain; charset=utf-8",
+            },
+            timeout=5,
+        )
+        if heartbeat.status_code == 200 and "COLLECT\tyes" in heartbeat.text:
+            break
+        time.sleep(0.5)
+    if heartbeat is None or "COLLECT\tyes" not in heartbeat.text:
+        raise AssertionError(
+            f"agent 心跳 10s 内没拿到待采指令：{_one_line(heartbeat.text if heartbeat else '')}"
+        )
+    request_id = next(
+        (
+            line.split("\t")[1]
+            for line in heartbeat.text.splitlines()
+            if line.startswith("REQUEST_ID\t")
+        ),
+        "",
+    )
+    # 每个指标都回一个"退出码 0 + stdout=1"的结果：验证的是**协议往返与落库**，
+    # 不是解析口径（解析由 pytest 的 `test_server_agent_collect` 全覆盖）。
+    report_body = f"REQUEST_ID\t{request_id}\nAGENT_VERSION\t1\n" + "".join(
+        f"RESULT\t{spec.name}\t0\t{b64_encode(b'1')}\t\n"
+        for spec in COLLECTION_COMMANDS
+    )
+    reported = session.post(
+        f"{base}/api/agent/metrics",
+        data=report_body,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "text/plain; charset=utf-8",
+        },
+        timeout=5,
+    )
+    assert reported.status_code == 200 and "SAVED" in reported.text, (
+        f"agent 回传失败：{_one_line(reported.text)}"
+    )
+
+
 def _slug_of(html: str, name: str) -> str:
     """从 ``/projects`` 列表页解析出指定项目的 slug（``<a href="/projects/{slug}">{name}</a>``）。
 
@@ -768,6 +827,9 @@ def _http_checks(base: str, tmp_path: Path) -> None:
         started.status_code == 303 and run_id.isdigit(),
         f"HTTP {started.status_code}；location={started.headers.get('location')!r}",
     )
+    # 2026-11-12 起一键巡检对 agent 主机有报告等待窗口——冒烟机扮演 agent，
+    # 在轮次启动后立刻回传本轮数据（否则冒烟主机（回环、无真 agent）会等满 90s）。
+    _agent_report_once(session, base, agent_token)
     finished = None
     # 最多 ~10s：一键巡检会连带跑主机采集（`.invalid` 解析立刻失败，但别赌 3s）
     for _ in range(200):
@@ -833,6 +895,7 @@ def _http_checks(base: str, tmp_path: Path) -> None:
         second_start.status_code == 303 and second_run != run_id,
         f"HTTP {second_start.status_code}；run={second_run!r}",
     )
+    _agent_report_once(session, base, agent_token)
     for _ in range(200):
         if session.get(f"{base}/runs/{second_run}/status.json", timeout=5).json()[
             "status"

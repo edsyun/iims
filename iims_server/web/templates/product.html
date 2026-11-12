@@ -2,7 +2,8 @@
    母本：docs/ui/ops-platform-home.html（自包含设计稿）；本模板与其逐字同源，仅做功能性适配：
    ① 站内链接经 {{ context_path }} 接真实路由（登录 / CTA / logo）；
    ② 版本徽标走 Jinja 全局 {{ version }}（唯一来源 iims/__init__.py）；
-   ③ 页脚标注「指标与案例为产品示意」（客户与数据为示意内容，经用户确认保留）。
+   ③ 页脚只保留版权与版本（备案号/示意标注已按用户要求移除；客户墙与案例区
+      同日屏蔽——母本保留原节，需要时拷回）。
    独立整页：不继承 base.html（无控制台侧栏），自带深浅主题切换
    （localStorage 键 iims-theme 与控制台共享同一份偏好）。 #}
 <!DOCTYPE html>
@@ -496,7 +497,7 @@ footer { border-top: 1px solid var(--line); padding: 56px 0 32px; background: va
   <div class="hero-bg" aria-hidden="true"></div>
   <div class="container grid12">
     <div class="hero-copy">
-      <span class="overline"><span class="led ok" aria-hidden="true"></span>全链路实时可观测 · v2.6 正式发布</span>
+      <span class="overline"><span class="led ok" aria-hidden="true"></span>全链路实时可观测</span>
       <h1>让每一次故障<br><span class="grad">都无所遁形</span></h1>
       <p class="sub">
         从拨测探活、数据库巡检到主机与中间件指标，IIMS 把巡检、告警、趋势与自动化处置
@@ -760,12 +761,6 @@ footer { border-top: 1px solid var(--line); padding: 56px 0 32px; background: va
     </div>
     <div class="foot-bottom">
       <span>© 2026 IIMS · 智能运维平台</span>
-      <span class="sep">·</span>
-      <span>页面中的指标与案例为产品示意</span>
-      <span class="sep">·</span>
-      <span>京ICP备2026000001号-1</span>
-      <span class="sep">·</span>
-      <span>京公网安备 11010002000001号</span>
       <span style="margin-left:auto" class="mono">IIMS v{{ version }} · 智能巡检系统</span>
     </div>
   </div>

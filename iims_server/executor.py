@@ -43,6 +43,7 @@ from . import flink_collect
 from . import rocketmq_collect
 from . import k8s_collect
 from . import timeseries
+from .dao import host_agent as agent_dao
 from .dao import host_monitor as host_dao
 from .dao import item_results as results_dao
 from .dao import flink_links as flink_dao
@@ -79,6 +80,18 @@ logger = logging.getLogger(__name__)
 #: `host_collect.COLLECTION_LOCK` **分开**：主机采集不该被一轮巡检长时间堵住，反之亦然
 #: （两者写的是不同的表，没有互斥需求）。
 INSPECTION_LOCK = threading.Lock()
+
+#: agent 上报主机的**报告等待窗口**（秒）：agent 心跳周期 60s（agent_collect.
+#: AGENT_HEARTBEAT_SECONDS）+ 采集执行与回传余量。worker 在主机下发完成后
+#: 轮询等待这些主机把本轮数据报上来，等到了再读 `host_metrics` 生成报告——
+#: 否则报告里的 agent 主机参数是空的或旧的（2026-11-12 用户反馈）。
+#:
+#: ⚠️ 影响面（已接受的取舍）：等待发生在 worker 内、`INSPECTION_LOCK` 全程持有——
+#: 等待期间其它项目的一键巡检会被判忙跳过、定时巡检会记 error 留给明天，
+#: 即"其它巡检最多被推迟 90s"。纯 SSH / 无主机项目不进等待分支，零影响。
+AGENT_REPORT_WAIT_SECONDS: float = 90.0
+#: 轮询间隔：待采槽 `host_agent.request_id` 被回传清空即视为该主机已上报。
+_AGENT_REPORT_POLL_SECONDS: float = 2.0
 
 #: 保护下面两个模块级变量的**元数据锁**（与 `INSPECTION_LOCK` 是两码事）。
 _META_LOCK = threading.Lock()
@@ -287,7 +300,9 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         # 一次巡检 = HTTP/DB + **主机**：主机采一份最新的并进同一份报告（用户拍板的"一键巡检"）。
         # 主机采集失败**绝不**把整轮判成 fail —— 单向降级（AGENTS.md §4 第 2 条），
         # 失败的**原因**由 `collect_hosts_for_report` 写进 `note`，报告里如实说明。
-        hosts = collect_hosts_for_report(slug, conn)
+        hosts = collect_hosts_for_report(
+            slug, conn, should_stop=lambda: stop_event.is_set()
+        )
         # Flink CDC 链路（2026-11-08 Flink 巡检设计，车道 a）：**轮次车道是唯一判级点**——
         # dispatch(run_id=…) 会判级并落 `flink_check`；采集/判级失败**绝不**拖垮巡检
         # （单向降级），原因进报告说明。flink 链路的 `verdict='fail'` 计入整轮结论，
@@ -871,11 +886,25 @@ def _trend_history_for_run(
     return history
 
 
+def _pending_timeout_note(note: str, wait_seconds: float, outstanding: set[str]) -> str:
+    """agent 主机等待超时的降级文案：逐台写明，数据回退为最近一次采集。"""
+    prefix = f"{note}；" if note else ""
+    ips = "、".join(sorted(outstanding))
+    return prefix + (
+        f"其中 {len(outstanding)} 台为上报模式，等待 {wait_seconds:.0f} 秒后仍未上报"
+        f"（{ips}），以下为其最近一次采集数据"
+    )
+
+
 def collect_hosts_for_report(
     slug: str,
     conn: sqlite3.Connection,
     *,
     collect: "Callable[..., host_collect.DispatchResult] | None" = None,
+    wait_seconds: float | None = None,
+    poll_seconds: float | None = None,
+    _sleep: "Callable[[float], None]" = time.sleep,
+    should_stop: "Callable[[], bool] | None" = None,
 ) -> dict:
     """本项目**已启用**主机的最新指标摘 → 报告的主机分区数据。
 
@@ -889,7 +918,18 @@ def collect_hosts_for_report(
     ``collect`` 是采集实现，**默认在调用时才取**（``host_collect.collect_hosts``）——
     写成函数默认值会在 ``def`` 时绑死，测试 monkeypatch ``collect_all_hosts`` 就不生效
     （与 `host_collect.collect_hosts` 同样的理由）。
+
+    **agent 上报主机的等待**（2026-11-12）：dispatch 只给 agent 主机写下待采指令，
+    数据要等主机心跳回传（≤1 分钟）。有被下发的主机（``pending``）时，本函数轮询
+    待采槽 ``host_agent.request_id`` 是否已清空（回传完成即清空，TTL 内必然有效），
+    全部清空提前结束、超时（``wait_seconds``）则逐台降级写明；等待期间用户点停止
+    （``should_stop``）也会立即中断等待、照常走完流程。纯 SSH / 无主机项目
+    ``pending`` 为空，完全不进等待分支。``wait_seconds``/``poll_seconds`` 传
+    ``None`` 时取模块常量（**运行时取**，测试 monkeypatch 常量即生效——写成
+    签名默认值会在 ``def`` 时绑死）。
     """
+    wait = AGENT_REPORT_WAIT_SECONDS if wait_seconds is None else wait_seconds
+    poll = _AGENT_REPORT_POLL_SECONDS if poll_seconds is None else poll_seconds
     assets = host_dao.list_assets(internal_scope(), conn, slug, only_enabled=True)
     note = ""
     pending: list[str] = []
@@ -909,13 +949,31 @@ def collect_hosts_for_report(
             logger.exception("巡检期间的主机采集失败")
             note = f"主机指标未采集（采集过程出错）：{exc}"
     if pending:
-        # 上报模式的主机这一轮**不可能**当场有数据：如实说明，而不是假装采过
-        # （AGENTS.md §4 单向降级：整轮结论不受影响，报告里讲真话）
-        note = f"{note}；" if note else ""
-        note += (
-            f"其中 {len(pending)} 台为上报模式，已下发采集请求（等待主机上报）："
-            "本轮报告不含它们的最新数据"
-        )
+        # agent 上报主机：等它们把本轮数据报回来（待采槽 request_id 被清空）再读
+        # host_metrics，报告里的参数才是"本轮"的。超时则如实降级（AGENTS.md §4：
+        # 拿不到不造假、口径差异写进报告）；等待占用 INSPECTION_LOCK 的影响面
+        # 见模块常量 AGENT_REPORT_WAIT_SECONDS 的注释。
+        deadline = time.monotonic() + wait
+        while True:
+            outstanding = {
+                s.ip
+                for s in agent_dao.list_pending(internal_scope(), conn, slug)
+                if s.ip in set(pending)
+            }
+            if not outstanding:
+                prefix = f"{note}；" if note else ""
+                note = prefix + (
+                    f"其中 {len(pending)} 台为上报模式，已在本轮等待窗口内上报，"
+                    "数据为各自主机的最新采集值"
+                )
+                break
+            if should_stop is not None and should_stop():
+                note = _pending_timeout_note(note, wait, outstanding)
+                break
+            if time.monotonic() >= deadline:
+                note = _pending_timeout_note(note, wait, outstanding)
+                break
+            _sleep(poll)
 
     hosts = []
     for asset in assets:
