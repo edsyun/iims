@@ -245,7 +245,9 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
    86400）；`k8s_workspace_limits_pct` **只有 critical 档**，引擎读它的 warning 档必须
    走 `get_threshold_or_none` 缺档跳过、绝不吃 80.0 兜底。K 码判据表 `K_ITEM_PHASE`、
    fail 键集合 `K8S_FAIL_KEYS` 同样只住 `k8s_verdict.py`（P0 项数话一律引用表，
-   不许各处写数字）。
+   不许各处写数字）。**引擎全部读档统一走 `get_threshold_or_none`**（2026-11-13 起，
+   含主机三指标与 `_threshold_triggers` 共用路径）；`dao.get_threshold`（80.0 兜底）
+   已无调用方，仅保留兼容导出。
    已挂号：慢 SQL **跨轮突增**（2026-11-10）——`DB_SLOW_SQL_SPIKE_RATIO`（×3）与
    `DB_SLOW_SQL_SPIKE_MIN_DELTA`（≥5 条）只在 `core/config.py`，判定实现在
    `core/slow_sql_view.py`（本轮 vs 上轮同 digest 次数，数据源 `slow_sql_history`，

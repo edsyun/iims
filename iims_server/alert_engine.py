@@ -112,11 +112,12 @@ def check_host_alerts(
         if value is None or not isinstance(value, (int, float)):
             continue
 
-        # 检查 critical 级别
-        critical_threshold = rules_dao.get_threshold(
+        # 检查 critical 级别——缺档整档跳过：get_threshold 的 80.0 兜底不是任何人的决定，
+        # 与下方 RocketMQ / K8s 分支同一语义（AGENTS.md §4 第 4 条）
+        critical_threshold = rules_dao.get_threshold_or_none(
             scope, conn, project_id, metric, level="critical"
         )
-        if value >= critical_threshold:
+        if critical_threshold is not None and value >= critical_threshold:
             triggers.append(AlertTrigger(
                 ip=ip,
                 metric=metric,
@@ -127,10 +128,10 @@ def check_host_alerts(
             continue  # 同一指标只报最高级别
 
         # 检查 warning 级别
-        warning_threshold = rules_dao.get_threshold(
+        warning_threshold = rules_dao.get_threshold_or_none(
             scope, conn, project_id, metric, level="warning"
         )
-        if value >= warning_threshold:
+        if warning_threshold is not None and value >= warning_threshold:
             triggers.append(AlertTrigger(
                 ip=ip,
                 metric=metric,
@@ -513,22 +514,25 @@ def _threshold_triggers(
 
     从 ``check_db_alerts`` 抽出来的原因：慢 SQL 与 prometheus 两类数据源共用
     同一套阈值读取与抑制对象标识，分开写两份必然漂移。
+
+    读档统一走 ``get_threshold_or_none``：缺档整档跳过——80.0 兜底不是任何人的
+    决定，与 RocketMQ / K8s 分支同一语义（AGENTS.md §4 第 4 条）。
     """
     triggers: list[AlertTrigger] = []
     for metric, value in values.items():
-        critical_threshold = rules_dao.get_threshold(
+        critical_threshold = rules_dao.get_threshold_or_none(
             scope, conn, project_id, metric, level="critical"
         )
-        if value >= critical_threshold:
+        if critical_threshold is not None and value >= critical_threshold:
             triggers.append(AlertTrigger(
                 ip=object_id, metric=metric, value=value,
                 threshold=critical_threshold, level="critical",
             ))
             continue
-        warning_threshold = rules_dao.get_threshold(
+        warning_threshold = rules_dao.get_threshold_or_none(
             scope, conn, project_id, metric, level="warning"
         )
-        if value >= warning_threshold:
+        if warning_threshold is not None and value >= warning_threshold:
             triggers.append(AlertTrigger(
                 ip=object_id, metric=metric, value=value,
                 threshold=warning_threshold, level="warning",
