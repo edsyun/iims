@@ -997,7 +997,6 @@ body.login-bg h1 { display: block; }
   0%, 100% { box-shadow: 0 0 0 0 rgba(251, 191, 36, 0); }
   50% { box-shadow: 0 0 0 5px rgba(251, 191, 36, 0.16); }
 }
-.login-version { color: #7e90a6; font-size: 12px; margin: 26px 0 0; }
 
 /* ---- 右：玻璃拟态登录卡 ---- */
 .login-panel { display: flex; justify-content: flex-end; }
