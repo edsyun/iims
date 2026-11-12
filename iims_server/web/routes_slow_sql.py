@@ -85,9 +85,9 @@ def slow_sql_page(
             selected_instance = instance
 
     if selected_instance:
-        data = list_by_instance(project_id, selected_instance, since=since, conn=conn)
+        data = list_by_instance(scope, project_id, selected_instance, since=since, conn=conn)
     else:
-        data = list_by_project(project_id, since=since, conn=conn)
+        data = list_by_project(scope, project_id, since=since, conn=conn)
 
     # 趋势：键是 sql_digest。无状态 GET 不知道本轮 run_id，靠时间下限躲开"刷新即看"。
     trend_map: dict[str, dict] = {}
@@ -97,6 +97,7 @@ def slow_sql_page(
         if not digest or not item_instance or digest in trend_map:
             continue
         found = trend_for_digest(
+            scope,
             digest,
             project_id,
             item_instance,
@@ -171,7 +172,7 @@ def slow_sql_json(
     from ..dao.slow_sql_history import list_by_project
 
     return list_by_project(
-        project_id, since=since, page=page, page_size=page_size, conn=conn
+        scope, project_id, since=since, page=page, page_size=page_size, conn=conn
     )
 
 
@@ -206,10 +207,10 @@ def slow_sql_special_report(
         label = f"最近 {days} 天"
 
     # 导出要全量：先取 total 再按 total 取一页，避免 JSON API 的 page_size<=200 限制
-    head = list_by_project(project_id, since=since, page=1, page_size=1, conn=conn)
+    head = list_by_project(scope, project_id, since=since, page=1, page_size=1, conn=conn)
     total = head["total"]
     items = head["items"] if total <= 1 else list_by_project(
-        project_id, since=since, page=1, page_size=total, conn=conn
+        scope, project_id, since=since, page=1, page_size=total, conn=conn
     )["items"]
 
     html = render_special_report(
@@ -253,7 +254,7 @@ def slow_sql_detail_page(
     # 获取实例列表（用于侧边栏选择器）
     instances = instances_dao.list_for_project(scope, conn, project_id)
 
-    data = list_by_instance(project_id, instance_id, conn=conn)
+    data = list_by_instance(scope, project_id, instance_id, conn=conn)
 
     # 单实例趋势：键是 sql_template
     trend_map: dict[str, dict] = {}
@@ -262,6 +263,7 @@ def slow_sql_detail_page(
         if not digest or digest in trend_map:
             continue
         found = trend_for_digest(
+            scope,
             digest,
             project_id,
             instance_id,

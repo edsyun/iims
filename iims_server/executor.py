@@ -1289,11 +1289,10 @@ def _build_slow_sql_trend(
     from .dao.scope import internal_scope
     from .dao.slow_sql_history import trend_for_digest
 
+    scope = internal_scope()
     names = {
         inst.id: inst.name
-        for inst in instances_dao.list_for_project(
-            internal_scope(), conn, project_slug
-        )
+        for inst in instances_dao.list_for_project(scope, conn, project_slug)
     }
     trend: dict[str, dict] = {}
     for row in results_dao.list_for_run(run_id, conn=conn):
@@ -1311,6 +1310,7 @@ def _build_slow_sql_trend(
             if not digest or digest in bucket:
                 continue
             found = trend_for_digest(
+                scope,
                 digest,
                 project_slug,
                 instance_id,

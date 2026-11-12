@@ -10,6 +10,9 @@
 - 近期（30 天内）：从 `item_result.detail_json` 实时提取
 - 远期（30 天前）：从 `slow_sql_history` 表查询
 - 两者合并去重（按 `run_id + sql_digest`），按 `max_ms` 降序
+
+scope 约定与其它 DAO 同款（防线 1）：按项目取数的查询函数 `scope` 第一位、无默认值，
+漏传即 ``TypeError``（`tests/test_server_memberships.py` 自动扫描本模块）。
 """
 
 from __future__ import annotations
@@ -18,6 +21,8 @@ import json
 import sqlite3
 from datetime import datetime, timedelta
 from typing import Any
+
+from .scope import Scope
 
 __all__ = [
     "archive_entries",
@@ -104,6 +109,7 @@ def archive_entries(
 
 
 def list_by_project(
+    scope: Scope,
     project_id: str,
     since: str | None = None,
     page: int = 1,
@@ -116,6 +122,7 @@ def list_by_project(
     按 `run_id + sql_digest` 去重，取最大 `max_ms` 作为排序依据。
 
     Args:
+        scope: 项目作用域（本模块纳入防线 1 扫描）。
         project_id: 项目 ID（slug）。
         since: ISO 时间戳，只返回此时间之后的数据；默认最近 30 天。
         page: 页码（从 1 开始）。
@@ -125,6 +132,7 @@ def list_by_project(
     Returns:
         ``{"total", "page", "page_size", "items"}``。
     """
+    scope.require(project_id)
     close = conn is None
     if close:
         import iims_server.db as db_mod
@@ -157,6 +165,7 @@ def list_by_project(
 
 
 def list_by_instance(
+    scope: Scope,
     project_id: str,
     instance_id: str,
     since: str | None = None,
@@ -170,6 +179,7 @@ def list_by_instance(
     回退到从 ``item_result.detail_json`` 实时提取。
 
     Args:
+        scope: 项目作用域（本模块纳入防线 1 扫描）。
         project_id: 项目 ID（slug）。
         instance_id: 数据库巡检 ID（uuid 字符串）。
         since: ISO 时间戳，只返回此时间之后的数据；默认最近 30 天。
@@ -180,6 +190,7 @@ def list_by_instance(
     Returns:
         ``{"total", "page", "page_size", "items"}``。
     """
+    scope.require(project_id)
     close = conn is None
     if close:
         import iims_server.db as db_mod
@@ -538,6 +549,7 @@ def _aggregate_by_digest(
 
 
 def trend_for_digest(
+    scope: Scope,
     sql_digest: str,
     project_id: str,
     instance_id: str,
@@ -567,6 +579,7 @@ def trend_for_digest(
     报告趋势退化成「首次出现」。经验值属于调用方（见 ``routes_slow_sql``）。
 
     Args:
+        scope: 项目作用域（本模块纳入防线 1 扫描）。
         sql_digest: 已归一的 SQL 模板（= ``slow_sql_history.sql_digest``）。
         project_id: 项目 slug。
         instance_id: 实例 uuid 字符串。
@@ -576,6 +589,7 @@ def trend_for_digest(
             ``0``（默认）表示不设下界。仅当调用方**不知道本轮 run_id** 时才该传正数。
         conn: SQLite 连接。
     """
+    scope.require(project_id)
     now = datetime.now()
     cutoff = (now - timedelta(days=days)).isoformat()
     params: list[Any] = [project_id, instance_id, sql_digest, cutoff]

@@ -15,6 +15,8 @@ import pytest
 
 pytest.importorskip("fastapi")
 
+from iims_server.dao.scope import all_scope
+
 
 def _create_test_db() -> sqlite3.Connection:
     """创建一个包含完整 schema 的测试数据库。"""
@@ -245,10 +247,10 @@ class TestArchiveEntries:
             "UPDATE inspection_run SET finished_at = NULL WHERE id = ?", (run_id,)
         )
 
-        assert list_by_project(project_slug, conn=conn)["total"] >= 1, (
+        assert list_by_project(all_scope(), project_slug, conn=conn)["total"] >= 1, (
             "finished_at 为 NULL 不该让整轮从汇总页消失"
         )
-        assert list_by_instance(project_slug, instance_id, conn=conn)["total"] >= 1, (
+        assert list_by_instance(all_scope(), project_slug, instance_id, conn=conn)["total"] >= 1, (
             "finished_at 为 NULL 不该让整轮从详情页消失"
         )
         conn.close()
@@ -307,7 +309,7 @@ class TestListByProjectAggregation:
         )
         archive_entries(run_id, project_slug, conn=conn)
 
-        result = list_by_project(project_slug, conn=conn)
+        result = list_by_project(all_scope(), project_slug, conn=conn)
         digests = [it["sql_digest"] for it in result["items"]]
         assert len(digests) == len(set(digests)), "同一 digest 不许出现多行"
         assert len(result["items"]) == 2, f"应剩 2 条不同 SQL，实际 {len(result['items'])}"
@@ -320,7 +322,7 @@ class TestListByProjectAggregation:
         project_slug, instance_id, run_id = _insert_test_data(conn)
         archive_entries(run_id, project_slug, conn=conn)
 
-        item = list_by_project(project_slug, conn=conn)["items"][0]
+        item = list_by_project(all_scope(), project_slug, conn=conn)["items"][0]
         for key in (
             "window_count",
             "window_rows_examined",
@@ -376,7 +378,7 @@ class TestListByProjectAggregation:
         )
         archive_entries(run_id, project_slug, conn=conn)
 
-        items = list_by_project(project_slug, conn=conn)["items"]
+        items = list_by_project(all_scope(), project_slug, conn=conn)["items"]
         orders = [it for it in items if "orders" in it["sql_digest"]]
         assert len(orders) == 1
         # 第一次归档 max_ms=12300.0，第二次 99999.0；聚合必须取 MAX
@@ -399,7 +401,7 @@ class TestListByProject:
 
         archive_entries(run_id, project_slug, conn=conn)
 
-        result = list_by_project(project_slug, conn=conn)
+        result = list_by_project(all_scope(), project_slug, conn=conn)
 
         assert "total" in result
         assert "items" in result
@@ -417,7 +419,7 @@ class TestListByProject:
 
         archive_entries(run_id, project_slug, conn=conn)
 
-        result = list_by_project(project_slug, page=1, page_size=1, conn=conn)
+        result = list_by_project(all_scope(), project_slug, page=1, page_size=1, conn=conn)
 
         assert result["page_size"] == 1
         assert len(result["items"]) <= 1
@@ -438,7 +440,7 @@ class TestListByInstance:
 
         archive_entries(run_id, project_slug, conn=conn)
 
-        result = list_by_instance(project_slug, instance_id, conn=conn)
+        result = list_by_instance(all_scope(), project_slug, instance_id, conn=conn)
 
         assert "items" in result
         for item in result["items"]:
@@ -453,7 +455,7 @@ class TestListByInstance:
         project_slug, instance_id, run_id = _insert_test_data(conn)
 
         # 不调用 archive_entries，直接查询
-        result = list_by_instance(project_slug, instance_id, conn=conn)
+        result = list_by_instance(all_scope(), project_slug, instance_id, conn=conn)
 
         # 应该从 item_result 提取到数据
         assert result["total"] >= 2
@@ -499,7 +501,7 @@ class TestListByInstance:
         )
         archive_entries(run2, project_slug, conn=conn)
 
-        result = list_by_instance(project_slug, instance_id, conn=conn)
+        result = list_by_instance(all_scope(), project_slug, instance_id, conn=conn)
         digests = [it["sql_digest"] for it in result["items"]]
         # 关键：同一 digest 不应出现多行（聚合必须生效）
         assert len(digests) == len(set(digests)), (
@@ -915,7 +917,7 @@ class TestTrendForDigest:
         archive_entries(run_id, project_slug, conn=conn)
 
         digest = "SELECT * FROM orders WHERE id = 12345 AND status = 'pending'"
-        trend = trend_for_digest(digest, project_slug, instance_id, conn=conn)
+        trend = trend_for_digest(all_scope(), digest, project_slug, instance_id, conn=conn)
 
         assert trend is not None
         assert trend["prev_max_ms"] == 12300.0
@@ -930,8 +932,7 @@ class TestTrendForDigest:
         project_slug, instance_id, _ = _insert_test_data(conn)
 
         assert (
-            trend_for_digest(
-                "SELECT 1", project_slug, instance_id, conn=conn
+            trend_for_digest(all_scope(), "SELECT 1", project_slug, instance_id, conn=conn
             )
             is None
         )
@@ -946,8 +947,7 @@ class TestTrendForDigest:
         archive_entries(run_id, project_slug, conn=conn)
 
         digest = "SELECT * FROM orders WHERE id = 12345 AND status = 'pending'"
-        trend = trend_for_digest(
-            digest, project_slug, instance_id, conn=conn, exclude_run_id=run_id
+        trend = trend_for_digest(all_scope(), digest, project_slug, instance_id, conn=conn, exclude_run_id=run_id
         )
 
         assert trend is None
@@ -988,8 +988,7 @@ class TestTrendForDigest:
 
         digest = "SELECT * FROM orders WHERE id = 12345 AND status = 'pending'"
         # 报告路径的调用形状：只传 exclude_run_id，min_age_seconds 走默认
-        trend = trend_for_digest(
-            digest, project_slug, instance_id, exclude_run_id=run_now, conn=conn
+        trend = trend_for_digest(all_scope(), digest, project_slug, instance_id, exclude_run_id=run_now, conn=conn
         )
 
         assert trend is not None, (
@@ -1014,8 +1013,7 @@ class TestTrendForDigest:
         archive_entries(run_id, project_slug, conn=conn)
 
         digest = "SELECT * FROM orders WHERE id = 12345 AND status = 'pending'"
-        trend = trend_for_digest(
-            digest, project_slug, instance_id, conn=conn, min_age_seconds=3600
+        trend = trend_for_digest(all_scope(), digest, project_slug, instance_id, conn=conn, min_age_seconds=3600
         )
         assert trend is None, (
             "显式传 min_age_seconds=3600 时应排除刚归档的本轮记录，"
@@ -1023,8 +1021,7 @@ class TestTrendForDigest:
         )
 
         # 显式传 0 → 不排除，能拿到
-        trend = trend_for_digest(
-            digest, project_slug, instance_id, conn=conn, min_age_seconds=0
+        trend = trend_for_digest(all_scope(), digest, project_slug, instance_id, conn=conn, min_age_seconds=0
         )
         assert trend is not None
         assert trend["prev_max_ms"] == 12300.0

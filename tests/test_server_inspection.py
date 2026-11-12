@@ -634,10 +634,11 @@ def test_slow_sql_archive_chain_end_to_end(
 
     # 地基最后一环：归档出来的行必须能在页面的数据源里查到
     from iims_server.dao.slow_sql_history import list_by_instance, list_by_project
+    from iims_server.dao.scope import all_scope
 
-    assert list_by_project(server_project.slug, conn=server_conn)["total"] >= 1
+    assert list_by_project(all_scope(), server_project.slug, conn=server_conn)["total"] >= 1
     assert (
-        list_by_instance(server_project.slug, instance_id, conn=server_conn)["total"]
+        list_by_instance(all_scope(), server_project.slug, instance_id, conn=server_conn)["total"]
         >= 1
     )
     # item_result 里那条 db 行也必须带 id（否则归档会 continue 跳过）
