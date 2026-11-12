@@ -1,9 +1,15 @@
 {# IIMS 产品站点页（免登录 /site，2026-11-12 上线）。
-   母本：docs/ui/ops-platform-home.html（自包含设计稿）；本模板与其逐字同源，仅做功能性适配：
-   ① 站内链接经 {{ context_path }} 接真实路由（登录 / CTA / logo / CMDB 台账卡片）；
+   母本：docs/ui/ops-platform-home.html（自包含设计稿）；上线时做功能性适配，
+   同日文案重构：整页口径对齐仓库真实能力（AGENTS.md §3 能力表），逐处删改理由见正文注释：
+   ① 站内链接经 {{ context_path }} 接真实路由（登录 / CTA / logo / 五张能力卡）；
    ② 版本徽标走 Jinja 全局 {{ version }}（唯一来源 iims/__init__.py）；
-   ③ 页脚只保留版权与版本（备案号/示意标注已按用户要求移除；客户墙与案例区
-      同日屏蔽——母本保留原节，需要时拷回）。
+   ③ 能力卡按真实模块重组为六张——六类巡检对象 / 告警与趋势 / 慢 SQL 与报告 /
+      CMDB 资产台账 / 多角色协作 / 运维友好；五张有控制台落点的卡接 /projects
+      （项目作用域登录墙先例），运维友好卡无对应页面、不挂 more；
+   ④ 删除营销残留：hero「自动化处置 / 5 分钟接入」、卡内「秒级采集 / 失败自动重试 /
+      资产即代码」、metrics 示意数字区（与客户墙同性质）、导航「文档 / 价格」、
+      页脚资源/公司/法务三列死锚（母本保留原节，需要时拷回）；
+   ⑤ 页脚收敛为品牌区 + 产品链接 + 版权与版本。
    独立整页：不继承 base.html（无控制台侧栏），自带深浅主题切换
    （localStorage 键 iims-theme 与控制台共享同一份偏好）。 #}
 <!DOCTYPE html>
@@ -12,7 +18,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>IIMS · 智能运维平台 — 让每一次故障都无所遁形</title>
-<meta name="description" content="面向软件系统运维平台的现代化控制台首页设计稿：实时监控告警、日志分析、自动化运维与 CMDB 资产管理。">
+{# meta 描述原是母本设计稿口径（「实时监控告警/日志分析/自动化运维」营销分类 + 「设计稿」自称），
+   换成可核对的真实能力清单（AGENTS §3）。 #}
+<meta name="description" content="IIMS 智能巡检系统：对应用、数据库、主机、Flink、RocketMQ 与 K8s 集群做定时与一键巡检，提供阈值告警、趋势分析、慢 SQL 分析、日报周报与 CMDB 资产台账。">
 <style>
 /* ============================================================
    IIMS 运维平台首页设计稿（自包含单文件，2026-11-12）
@@ -268,7 +276,9 @@ section { padding: var(--section-y) 0; }
 .sec-head p { color: var(--muted); margin: 0; font-size: 15px; }
 
 /* ============ 核心能力卡片区 ============ */
-.caps { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--gap); }
+/* 能力卡按真实模块重组为六张（3 列 × 2 行）——原四卡是母本营销分类，
+   K8s 巡检 / 周报 / 多角色没露出，见正文卡片处注释。 */
+.caps { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--gap); }
 .cap {
   background: var(--surface); border: 1px solid var(--line);
   border-radius: var(--radius); padding: 22px 20px 18px;
@@ -300,31 +310,10 @@ section { padding: var(--section-y) 0; }
 .mini-bar { height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; margin-top: 6px; }
 .mini-bar i { display: block; height: 100%; width: 0; background: var(--accent-grad); border-radius: 3px; transition: width 1s ease .2s; }
 
-/* ============ 数据指标区（深色横幅带） ============ */
-.metrics-band { position: relative; }
-[data-theme="light"] .metrics-band { background: var(--bg-soft); }
-.metrics {
-  background:
-    radial-gradient(600px 240px at 12% 0%, var(--glow-1), transparent 60%),
-    radial-gradient(600px 240px at 88% 100%, var(--glow-2), transparent 60%),
-    var(--surface-strong);
-  border: 1px solid var(--line); border-radius: 18px;
-  padding: 40px 36px 32px;
-  display: grid; grid-template-columns: repeat(4, 1fr); gap: 28px;
-  box-shadow: var(--shadow-1);
-}
-.metric { display: grid; gap: 6px; justify-items: start; }
-.metric .num {
-  font-family: var(--mono); font-size: clamp(28px, 3vw, 38px);
-  font-weight: 800; letter-spacing: -.5px; line-height: 1.1;
-  font-variant-numeric: tabular-nums;
-}
-.metric .num small { font-size: .55em; font-weight: 600; color: var(--muted); margin-left: 2px; }
-.metric .lbl { color: var(--muted); font-size: 13px; }
-.metric svg { margin-top: 2px; width: 116px; height: 34px; }
-.metric .delta { font-family: var(--mono); font-size: 11.5px; display: inline-flex; align-items: center; gap: 5px; }
-.delta.up { color: var(--ok); } .delta.down { color: var(--accent-2); }
-.metric hr { width: 100%; border: 0; border-top: 1px dashed var(--line); margin: 2px 0 0; }
+/* 数据指标区样式（.metrics-band/.metrics/.metric）2026-11-12 随文案重构删除：
+   示意数字横幅与已屏蔽的客户墙同性质，上线页不展示——每句对外文案必须能在
+   代码里找到出处（数字细节见正文 metrics 区处的 Jinja 注释，不进响应体）。
+   母本 docs/ui/ops-platform-home.html 保留原节，需要时拷回。 */
 
 /* 信任背书区（客户墙/案例）已随上线屏蔽（2026-11-12），样式一并移除；
    母本 docs/ui/ops-platform-home.html 保留原节可拷回。 */
@@ -345,7 +334,9 @@ section { padding: var(--section-y) 0; }
 
 /* ============ 页脚 ============ */
 footer { border-top: 1px solid var(--line); padding: 56px 0 32px; background: var(--bg-soft); }
-.foot-grid { display: grid; grid-template-columns: 1.4fr repeat(4, 1fr); gap: 32px; }
+/* 页脚从「品牌 + 四列」收敛为「品牌 + 一列产品链接」：原资源/公司/法务三列
+   全是 #footer 死锚（逐条理由见正文页脚处的 Jinja 注释，不进响应体）。 */
+.foot-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 32px; }
 .foot-brand p { color: var(--muted); font-size: 13px; max-width: 26em; margin: 12px 0 0; }
 .foot-col h4 { margin: 0 0 12px; font-size: 13px; color: var(--text); }
 .foot-col ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; }
@@ -366,9 +357,7 @@ footer { border-top: 1px solid var(--line); padding: 56px 0 32px; background: va
 /* ============ 响应式 ============ */
 @media (max-width: 1080px) {
   .caps { grid-template-columns: repeat(2, 1fr); }
-  .metrics { grid-template-columns: repeat(2, 1fr); }
-  .foot-grid { grid-template-columns: repeat(2, 1fr); }
-  .foot-brand { grid-column: 1 / -1; }
+  .foot-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 900px) {
   :root { --section-y: 64px; }
@@ -376,7 +365,7 @@ footer { border-top: 1px solid var(--line); padding: 56px 0 32px; background: va
   .nav-menu { display: none; }
 }
 @media (max-width: 640px) {
-  .caps, .metrics { grid-template-columns: 1fr; }
+  .caps { grid-template-columns: 1fr; }
   .cta-band .btn { margin-left: 0; }
 }
 
@@ -402,9 +391,9 @@ footer { border-top: 1px solid var(--line); padding: 56px 0 32px; background: va
       <b>IIMS</b><small>智能运维平台</small>
     </a>
     <nav class="nav-menu" aria-label="主导航">
-      <a href="#capabilities">产品</a>
-      <a href="#footer">文档</a>
-      <a href="#footer">价格</a>
+      {# 原「文档 / 价格」两条是 #footer 死锚：在线文档无真实路由，价格对内网私有化工具
+         是虚构概念——死锚只留真实锚点（2026-11-12 文案重构）。 #}
+      <a href="#capabilities">产品能力</a>
     </nav>
     <div class="nav-actions">
       <button class="icon-btn" id="themeToggle" type="button" aria-label="切换深色 / 浅色主题">
@@ -422,16 +411,23 @@ footer { border-top: 1px solid var(--line); padding: 56px 0 32px; background: va
   <div class="hero-bg" aria-hidden="true"></div>
   <div class="container grid12">
     <div class="hero-copy">
-      <span class="overline"><span class="led ok" aria-hidden="true"></span>全链路实时可观测</span>
+      {# overline 原为「全链路实时可观测」——采集是 daily/hourly 定时 + 手动一键（scheduler.py），
+         不是秒级实时监控；改成六类巡检对象的枚举（权威口径：_project_nav_macro.html 10 入口）。 #}
+      <span class="overline"><span class="led ok" aria-hidden="true"></span>应用 · 数据库 · 主机 · 数据同步 · 消息队列 · K8s 集群</span>
       <h1>让每一次故障<br><span class="grad">都无所遁形</span></h1>
+      {# 副标题删掉「自动化处置」与「处置更稳」——没有自动处置能力（用户三轮修剪结论）；
+         六类对象 / 一键巡检 / 阈值告警 / 趋势 / 慢 SQL / 台账均见 AGENTS §3。 #}
       <p class="sub">
-        从拨测探活、数据库巡检到主机与中间件指标，IIMS 把巡检、告警、趋势与自动化处置
-        收敛到同一个控制台——故障发现更快、定位更准、处置更稳。
+        对 HTTPS 应用、MySQL / Redis / Doris 数据库、Linux 主机与 Flink / RocketMQ / K8s
+        集群做定时与一键巡检；阈值告警、趋势分析、慢 SQL 分析与资产台账收敛在同一个控制台，
+        异常早发现、定位有据可查。
       </p>
       <div class="hero-cta">
         <a class="btn primary" href="{{ context_path }}/login">进入控制台</a>
       </div>
-      <p class="hero-note"><b>5 分钟</b>完成接入 · 支持私有化部署</p>
+      {# 「5 分钟完成接入」无出处删除；三条均有出处：Docker 单容器（AGENTS §6）、
+         内网离线可用（无第三方 CDN / SaaS 依赖）、报告可分享到飞书群或微信（AGENTS §1）。 #}
+      <p class="hero-note">单容器私有化部署 · 内网离线可用 · 日报周报可分享到飞书 / 微信</p>
     </div>
   </div>
 </section>
@@ -441,105 +437,96 @@ footer { border-top: 1px solid var(--line); padding: 56px 0 32px; background: va
   <div class="container">
     <div class="sec-head reveal">
       <div class="eyebrow">CORE CAPABILITIES</div>
-      <h2>一个控制台，覆盖运维全链路</h2>
-      <p>把监控、告警、日志、自动化与资产纳入同一张图，减少工具切换带来的信息损耗。</p>
+      {# 原标题「覆盖运维全链路」与正文「监控/日志/自动化纳入同一张图」是母本营销框架；
+         改为可从 AGENTS §3 能力表逐字核对的说法。 #}
+      <h2>一个控制台，六类巡检对象</h2>
+      <p>一键巡检一次跑齐六类对象，告警、趋势、报告与资产台账在同一控制台内衔接。</p>
     </div>
     <div class="caps">
+      {# 卡片按真实模块重组（原四卡「实时监控告警/日志分析/自动化运维/CMDB」是母本营销分类，
+         K8s 巡检、周报 Excel、DB 对比工具、多角色协作完全没露出）。出处：
+         六类对象 = _project_nav_macro.html 权威 10 入口；daily/hourly 与「忙时跳过并记原因」
+         = scheduler.py + AGENTS §4.4（不排队不重试，所以绝不写「失败自动重试」）；
+         阈值/抑制窗口/邮件 = alert_engine + notify 口径；慢 SQL 两口径与 1s/5s 分档 =
+         §4.1 + slow_sql_thresholds；保留 90/180/365 = retention.py；四角色中文名 =
+         rbac.py ROLE_LABELS。demo 区只写定性事实，不放示意数字。 #}
       <article class="cap reveal">
         <span class="cap-ic" aria-hidden="true">
-          <svg viewBox="0 0 16 16"><path d="M1 8h3l2-5 4 10 2-5h3"/></svg>
+          <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14.5 14.5"/></svg>
         </span>
-        <h3>实时监控告警</h3>
-        <p>秒级指标采集与阈值引擎，抑制窗口防打扰；warning / critical 分级通知，邮件与 IM 双通道。</p>
-        <div class="cap-demo" aria-hidden="true">
-          <span class="led warn"></span> cpu_usage 74.1% / 阈值 70%
-          <div class="mini-bar"><i data-w="74%"></i></div>
-        </div>
-        <a class="more" href="#metrics">了解更多 →</a>
+        <h3>六类对象一键巡检</h3>
+        <p>HTTPS 应用、MySQL / Redis / Doris 数据库、Linux 主机（SSH 与 agent 双通道）、Flink、RocketMQ、K8s 集群一次跑齐，产出一份合并日报；daily / hourly 定时到点自动跑，执行器忙时该轮跳过并记录原因。</p>
+        <div class="cap-demo" aria-hidden="true">$ 一键巡检 · HTTP + 数据库 + 主机<br>✓ 一份自包含 HTML 日报</div>
+        <a class="more" href="{{ context_path }}/projects">了解更多 →</a>
       </article>
 
       <article class="cap reveal d1">
         <span class="cap-ic" aria-hidden="true">
-          <svg viewBox="0 0 16 16"><rect x="3" y="1.5" width="10" height="13" rx="1.5"/><path d="M5.5 5h5M5.5 8h5M5.5 11h3"/></svg>
+          <svg viewBox="0 0 16 16"><path d="M1 8h3l2-5 4 10 2-5h3"/></svg>
         </span>
-        <h3>日志分析</h3>
-        <p>慢 SQL 明细分档（1s 黄 / 5s 红）、按 digest 聚合趋势；跨轮突增自动识别并写出口径说明。</p>
-        <div class="cap-demo" aria-hidden="true">SELECT … · 6.2s · <b style="color:var(--crit)">SEVERE</b><br>扫描 1.2M 行 / 返回 84 行</div>
-        <a class="more" href="#metrics">了解更多 →</a>
+        <h3>告警与趋势</h3>
+        <p>阈值支持按项目自定义，warning / critical 分级；同一问题在抑制窗口内只通知一次，主动告警走邮件。指标写入时序库，趋势页与日报内嵌趋势图回看变化。</p>
+        <div class="cap-demo" aria-hidden="true">
+          <span class="led warn"></span> 内存使用 83% / 阈值 80%
+          <div class="mini-bar"><i data-w="83%"></i></div>
+        </div>
+        <a class="more" href="{{ context_path }}/projects">了解更多 →</a>
       </article>
 
       <article class="cap reveal d2">
         <span class="cap-ic" aria-hidden="true">
-          <svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M4 6l2.5 2L4 10M8.5 10h3.5"/></svg>
+          <svg viewBox="0 0 16 16"><rect x="3" y="1.5" width="10" height="13" rx="1.5"/><path d="M5.5 5h5M5.5 8h5M5.5 11h3"/></svg>
         </span>
-        <h3>自动化运维</h3>
-        <p>定时巡检、一键巡检与失败自动重试；分级保留策略自动清理时序与审计，磁盘只增不减成为历史。</p>
-        <div class="cap-demo" aria-hidden="true">$ iims inspect --all<br>✓ 32 项目 · 3.4s · 结论 31 正常 / 1 异常</div>
-        <a class="more" href="#metrics">了解更多 →</a>
+        <h3>慢 SQL 与报告</h3>
+        <p>MySQL 取 performance_schema 累计快照、Doris 取近 7 天审计日志，1s 黄 / 5s 红分档、跨轮突增自动提示；巡检产出自包含 HTML 日报与 Excel 周报，另有数据库结构对比工具。</p>
+        <div class="cap-demo" aria-hidden="true">SELECT … · 6.2s · <b style="color:var(--crit)">严重（阈值 5s）</b><br>日报 HTML · 周报 Excel</div>
+        <a class="more" href="{{ context_path }}/projects">了解更多 →</a>
       </article>
 
       <article class="cap reveal d3">
         <span class="cap-ic" aria-hidden="true">
           <svg viewBox="0 0 16 16"><path d="M8 1.5 14.5 5 8 8.5 1.5 5z"/><path d="M1.5 8 8 11.5 14.5 8"/><path d="M1.5 11 8 14.5 14.5 11"/></svg>
         </span>
-        <h3>CMDB 资产管理</h3>
-        <p>HTTP / 数据库 / 主机 / Flink / RocketMQ / K8s 全部纳管，配置包加密导入导出，资产即代码。</p>
-        <div class="cap-demo" aria-hidden="true">资产总览 · 1,286 台主机<br>实例 214 · 链路 36 · 集群 12</div>
-        {# 台账已上线（0025 迁移）：这张卡是四张能力卡里**唯一接真实路由**的——
+        <h3>CMDB 资产台账</h3>
+        <p>应用、数据库、主机、Flink、RocketMQ、K8s 六类资产统一入账：只记环境、负责人、重要性等业务元数据与关系，对巡检对象弱引用、零侵入，变更全程留审计日志。</p>
+        <div class="cap-demo" aria-hidden="true">弱引用 · 零侵入 · 变更留痕</div>
+        {# 台账已上线（0025 迁移）：这张卡接真实路由——
            /site 保持零 DB 查询纯静态（台账是项目作用域路由、需要登录态，这里只给入口不取数）：
            匿名点击 → /projects 撞登录墙 303 /login；已登录 → 项目列表选项目进「资产台账」。
-           守卫：tests/test_server_web_site.py::test_site_cmdb_card_links_to_console。 #}
+           2026-11-12 起共五张有控制台落点的卡统一挂 /projects（登录墙先例），
+           守卫：tests/test_server_web_site.py::test_site_capability_cards_link_to_console。 #}
         <a class="more" href="{{ context_path }}/projects">了解更多 →</a>
+      </article>
+
+      <article class="cap reveal">
+        <span class="cap-ic" aria-hidden="true">
+          <svg viewBox="0 0 16 16"><circle cx="5.5" cy="5.5" r="2.5"/><path d="M1.5 13.5c.5-2.8 2.1-4.5 4-4.5s3.5 1.7 4 4.5"/><circle cx="11.5" cy="6" r="2"/><path d="M11 9.5c1.8.3 3.2 1.9 3.6 4"/></svg>
+        </span>
+        <h3>多角色协作</h3>
+        <p>超级管理员、项目管理员、巡检执行者、只读访客四种角色，数据按项目隔离；谁看到什么由角色决定，写操作全部留审计日志。</p>
+        <div class="cap-demo" aria-hidden="true">4 种角色 · 项目级隔离 · 操作留痕</div>
+        <a class="more" href="{{ context_path }}/projects">了解更多 →</a>
+      </article>
+
+      <article class="cap reveal d1">
+        <span class="cap-ic" aria-hidden="true">
+          <svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M4 6l2.5 2L4 10M8.5 10h3.5"/></svg>
+        </span>
+        <h3>运维友好</h3>
+        <p>Docker 单容器上线；时序、告警、轮次与审计按 90 / 180 / 365 天分级保留、每日凌晨自动清理；不依赖外网服务；桌面端配置包可加密导出导入（scrypt + AES-256-GCM）。</p>
+        <div class="cap-demo" aria-hidden="true">$ docker compose up -d --build<br>✓ 保留 90 / 180 / 365 天自动清理</div>
+        {# 「运维友好」讲的是部署与保留策略，控制台内没有对应页面（/about 需登录、
+            也只是版本运维信息）——不挂 more，避免链接落空；
+            守卫钉整页恰好五条 /projects。 #}
       </article>
     </div>
   </div>
 </section>
 
-<!-- ================= 数据指标 ================= -->
-<section id="metrics" class="metrics-band">
-  <div class="container">
-    <div class="sec-head reveal">
-      <div class="eyebrow">PROVEN RESULTS</div>
-      <h2>被生产环境验证的数字</h2>
-      <p>来自 2026 年度客户环境的运行统计。</p>
-    </div>
-    <div class="metrics reveal">
-      <div class="metric">
-        <span class="num" data-count-to="99.99" data-decimals="2">0<small>%</small></span>
-        <span class="lbl">核心服务可用性</span>
-        <svg viewBox="0 0 116 34" aria-hidden="true">
-          <polyline fill="none" stroke="#34d399" stroke-width="2" points="0,24 16,22 32,25 48,18 64,20 80,14 96,16 116,9"/>
-        </svg>
-        <span class="delta up">▲ 较上年 +0.3pct</span>
-      </div>
-      <div class="metric">
-        <span class="num" data-count-to="60">0<small>%</small></span>
-        <span class="lbl">MTTR 平均降低</span>
-        <svg viewBox="0 0 116 34" aria-hidden="true">
-          <polyline fill="none" stroke="#22d3ee" stroke-width="2" points="0,10 16,14 32,12 48,18 64,16 80,22 96,24 116,28"/>
-        </svg>
-        <span class="delta down">▼ 平均定位时间 42→17min</span>
-      </div>
-      <div class="metric">
-        <span class="num" data-count-to="12860" data-thousand>0<small>台</small></span>
-        <span class="lbl">在管主机与实例</span>
-        <svg viewBox="0 0 116 34" aria-hidden="true">
-          <polyline fill="none" stroke="#3b82f6" stroke-width="2" points="0,28 16,26 32,24 48,22 64,18 80,16 96,12 116,8"/>
-        </svg>
-        <span class="delta up">▲ 本季度 +18%</span>
-      </div>
-      <div class="metric">
-        <span class="num" data-count-to="240" data-thousand>0<small>万+</small></span>
-        <span class="lbl">日均事件处理</span>
-        <svg viewBox="0 0 116 34" aria-hidden="true">
-          <polyline fill="none" stroke="#a78bfa" stroke-width="2" points="0,20 16,16 32,22 48,14 64,18 80,12 96,15 116,10"/>
-        </svg>
-        <hr>
-        <span class="delta up">▲ 告警噪音下降 47%</span>
-      </div>
-    </div>
-  </div>
-</section>
+<!-- ================= 数据指标区（2026-11-12 随文案重构删除：「被生产环境验证的数字」
+   横幅为示意内容，与已屏蔽的客户墙同性质，上线页不展示——虚构数字连注释都不进响应体，
+   逐条见 tests/test_server_web_site.py 的文案守卫；母本 docs/ui/ops-platform-home.html
+   保留原节，需要时从那里拷回） ================= -->
 <!-- ================= 信任背书（2026-11-12 屏蔽：客户墙与案例为示意内容，上线页不展示；
    母本 docs/ui/ops-platform-home.html 保留原节，需要时从那里拷回） ================= -->
 
@@ -567,40 +554,19 @@ footer { border-top: 1px solid var(--line); padding: 56px 0 32px; background: va
           </span>
           <b>IIMS</b><small>智能运维平台</small>
         </a>
-        <p>让每一次故障都无所遁形。实时可观测、分级告警与自动化巡检，为关键业务保驾护航。</p>
+        {# 品牌语原为「实时可观测、分级告警与自动化巡检，为关键业务保驾护航」——
+           「实时可观测」夸大（采集是定时 + 手动），后半句营销空话，改写为能力枚举。 #}
+        <p>面向内网的智能巡检系统：六类对象定时与一键巡检、阈值告警、趋势分析与资产台账，一个控制台完成。</p>
       </div>
+      {# 原资源 / 公司 / 法务三列 14 条全是 #footer 死锚（文档中心 / API 参考 / 更新日志 /
+         开发者社区均无在线落点，「招贤纳士 / 联系销售 / 服务条款 / 隐私政策」对内网巡检工具
+         是虚构概念）——整列删除，只留页内锚点与真实路由。 #}
       <nav class="foot-col" aria-label="产品链接">
         <h4>产品</h4>
         <ul>
-          <li><a href="#capabilities">实时监控告警</a></li>
-          <li><a href="#capabilities">日志分析</a></li>
-          <li><a href="#capabilities">自动化运维</a></li>
-          <li><a href="#capabilities">CMDB 资产</a></li>
-        </ul>
-      </nav>
-      <nav class="foot-col" aria-label="资源链接">
-        <h4>资源</h4>
-        <ul>
-          <li><a href="#footer">文档中心</a></li>
-          <li><a href="#footer">API 参考</a></li>
-          <li><a href="#footer">更新日志</a></li>
-          <li><a href="#footer">开发者社区</a></li>
-        </ul>
-      </nav>
-      <nav class="foot-col" aria-label="公司链接">
-        <h4>公司</h4>
-        <ul>
-          <li><a href="#footer">关于我们</a></li>
-          <li><a href="#footer">招贤纳士</a></li>
-          <li><a href="#footer">联系销售</a></li>
-        </ul>
-      </nav>
-      <nav class="foot-col" aria-label="法务链接">
-        <h4>法务</h4>
-        <ul>
-          <li><a href="#footer">服务条款</a></li>
-          <li><a href="#footer">隐私政策</a></li>
-          <li><a href="#footer">安全合规</a></li>
+          <li><a href="#capabilities">能力总览</a></li>
+          <li><a href="{{ context_path }}/login">进入控制台</a></li>
+          <li><a href="{{ context_path }}/about">版本与运维信息</a></li>
         </ul>
       </nav>
     </div>
@@ -613,8 +579,10 @@ footer { border-top: 1px solid var(--line); padding: 56px 0 32px; background: va
 
 <script>
 /* ============================================================
-   轻量交互：主题切换 / 导航滚动态 / 滚动淡入 / 数字滚动 / 能力卡进度条
+   轻量交互：主题切换 / 导航滚动态 / 滚动淡入 / 能力卡进度条
    全部原生 JS，无依赖；prefers-reduced-motion 时相关动效被 CSS 关闭。
+   （数字滚动随 metrics 示意数字区一并删除：小整数滚动是噱头，
+    且整页已无 data-count-to 元素。）
    ============================================================ */
 (function () {
   "use strict";
@@ -648,45 +616,6 @@ footer { border-top: 1px solid var(--line); padding: 56px 0 32px; background: va
       });
     }, { threshold: 0.08, rootMargin: "0px 0px -32px 0px" });
     revealEls.forEach(function (el) { io.observe(el); });
-  }
-
-  /* ---- 数字滚动：data-count-to（data-decimals 小数位 / data-thousand 千分位） ---- */
-  function easeOut(t) { return 1 - Math.pow(1 - t, 3); }
-  function runCount(el) {
-    var target = parseFloat(el.dataset.countTo || "0");
-    var decimals = parseInt(el.dataset.decimals || "0", 10);
-    var thousand = el.hasAttribute("data-thousand");
-    var suffixNode = el.querySelector("small");          // 单位节点不动，只滚数字
-    var dur = 1100, t0 = null;
-    function fmt(v) {
-      var s = v.toFixed(decimals);
-      if (thousand) {
-        var parts = s.split(".");
-        parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-        s = parts.join(".");
-      }
-      return s;
-    }
-    function frame(ts) {
-      if (t0 === null) t0 = ts;
-      var p = Math.min((ts - t0) / dur, 1);
-      el.firstChild.nodeValue = fmt(target * easeOut(p));
-      if (p < 1) requestAnimationFrame(frame);
-      else el.firstChild.nodeValue = fmt(target);
-    }
-    if (reduced) { el.firstChild.nodeValue = fmt(target); return; }
-    requestAnimationFrame(frame);
-  }
-  var countEls = document.querySelectorAll("[data-count-to]");
-  if (!("IntersectionObserver" in window)) {
-    countEls.forEach(runCount);
-  } else {
-    var io2 = new IntersectionObserver(function (entries) {
-      entries.forEach(function (en) {
-        if (en.isIntersecting) { runCount(en.target); io2.unobserve(en.target); }
-      });
-    }, { threshold: 0.6 });
-    countEls.forEach(function (el) { io2.observe(el); });
   }
 
   /* ---- 能力卡内的迷你进度条：进入视口后填充到 data-w ---- */
