@@ -1,0 +1,43 @@
+{# 项目级二级导航（2026-11-12）：全项目子页面共用的页首导航，单一来源。
+   结构 = 轻量面包屑（项目 / {name}）+ 9 个功能 tab（当前页高亮，深层页归属一级入口）。
+   ⚠️ 宏体内**不能**直接读全局上下文（同 _export_macro/_schedule_macro 的告诫）——
+   slug / name / context_path / current_path 全部由调用方显式传入；
+   current_path 传 request.url.path（render() 经 Starlette 注入 request）。
+
+   入口清单是**权威 9 入口**（与 tests/test_server_web_project_entries.py 的
+   _CAPABILITY_PATHS 一一对应）：targets / instances / monitoring / flink /
+   rocketmq / k8s / alerts / trend / reports。慢 SQL、db-tools、轮次详情等
+   刻意不进 tab 条（各自从详情页按钮/链接进入），这些页面无 active tab。
+   9 个入口全部 VIEW_REPORTS（viewer 不断链），与现状一致、模板层不过滤能力。 #}
+
+{% macro project_nav(slug, name, context_path, current_path) %}
+{# active 判定：剥掉 context_path + /projects/{slug} 前缀，取剩余路径首段。
+   用 startswith + 切片，不用 replace 全局替换（slug 短时可能误伤后段）。 #}
+{% set base = (context_path or '') + '/projects/' ~ slug %}
+{% set cur = current_path | default('') %}
+{% set rest = cur[base | length:] if cur.startswith(base) else '' %}
+{% set segs = rest.split('/') | reject('equalto', '') | list %}
+{% set first = segs[0] if segs else '' %}
+<p class="page-context">
+  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
+  <span class="sep">/</span>
+  <a href="{{ base }}">{{ name }}</a>
+</p>
+<nav class="project-nav" aria-label="项目功能导航">
+  {%- set entries = [
+    ('targets', '应用巡检'),
+    ('instances', '数据库巡检'),
+    ('monitoring', '主机巡检'),
+    ('flink', '数据同步'),
+    ('rocketmq', '消息队列'),
+    ('k8s', 'K8s 集群'),
+    ('alerts', '告警管理'),
+    ('trend', '趋势分析'),
+    ('reports', '历史报告'),
+  ] -%}
+  {%- for path, label in entries -%}
+  {# 非 active 项**不输出** class 属性（连空格都不留）：测试按 `href">文字` 相邻形态断言 #}
+  <a href="{{ base }}/{{ path }}"{% if first == path %} class="active" aria-current="page"{% endif %}>{{ label }}</a>
+  {%- endfor -%}
+</nav>
+{% endmacro %}

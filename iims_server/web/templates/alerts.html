@@ -3,22 +3,15 @@
    级别徽标复用 A5 的 .alert-badge（warning 黄 / critical 红），
    行高亮复用 .alert-row-warning / .alert-row-critical。 #}
 {% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
 
 {% block title %}告警管理 · {{ project.name }}{% endblock %}
 
 {% block content %}
 <h1>告警管理</h1>
-<p class="page-context">
-  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
-  <span class="sep">/</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
-  <span class="sep">/</span>
-  <span>告警管理</span>
-  <span class="sep">·</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/trend">趋势分析</a>
-  <span class="sep">·</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/alerts/rules">告警规则设置</a>
-</p>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
+{# 告警规则设置不在 9 个权威入口（tab 条）里，保留为本页专属入口。 #}
+<p class="page-context">相关：<a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/alerts/rules">告警规则设置</a></p>
 {% if flash %}<div class="alert ok">{{ flash }}</div>{% endif %}
 
 <section class="card highlight">

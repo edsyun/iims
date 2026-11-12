@@ -1,17 +1,10 @@
 {% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
 {% block title %}{% if mode == 'create' %}新增主机{% else %}编辑主机{% endif %} · {{ project.name }} · IIMS 服务器版{% endblock %}
 {% block content %}
 <h1>{% if mode == 'create' %}新增主机{% else %}编辑主机{% endif %}</h1>
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
-<p class="page-context">
-  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
-  <span class="sep">/</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
-  <span class="sep">/</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">主机巡检</a>
-  <span class="sep">/</span>
-  <span>{% if mode == 'create' %}新增{% else %}编辑{% endif %}</span>
-</p>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
 
 <section class="card">
   <form method="post"

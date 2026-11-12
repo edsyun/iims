@@ -34,8 +34,12 @@ _CAPABILITY_PATHS = (
     "reports",     # 历史报告
 )
 
-_CONTEXT_BLOCK_RE = re.compile(
-    r'<p class="page-context">(?P<body>.*?)</p>', re.S
+# 2026-11-12 起入口条从项目详情页的 page-context 迁到常驻二级导航
+# `_project_nav_macro.html`（每个项目子页面都渲染 <nav class="project-nav">，
+# 9 个权威入口不变）。守卫语义不降级：仍钉「渲染产物里 9 个路径每个有 tab、
+# tab 里每个 href 可达」，只是块锚点换成 project-nav。
+_NAV_BLOCK_RE = re.compile(
+    r'<nav class="project-nav"[^>]*>(?P<body>.*?)</nav>', re.S
 )
 _HREF_RE = re.compile(r'href="(?P<href>[^"]+)"')
 
@@ -59,9 +63,9 @@ def admin_client(server_client, login, server_admin):
 
 
 def _entry_hrefs(html: str, prefix: str) -> list[str]:
-    """取 `page-context` 入口条里的链接，并过滤成"本项目下的子页面"。"""
-    match = _CONTEXT_BLOCK_RE.search(html)
-    assert match, "项目详情页没有 page-context 入口条"
+    """取 `project-nav` 二级导航里的链接，并过滤成"本项目下的子页面"。"""
+    match = _NAV_BLOCK_RE.search(html)
+    assert match, "页面没有 project-nav 二级导航入口条"
     return [
         href[len(prefix):]
         for href in _HREF_RE.findall(match.group("body"))

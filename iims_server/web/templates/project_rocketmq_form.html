@@ -1,17 +1,10 @@
 {% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
 {% block title %}{{ '编辑' if cluster else '新增' }}集群 · {{ project.name }} · IIMS 服务器版{% endblock %}
 {% block content %}
 <h1>{{ '编辑集群' if cluster else '新增集群' }}</h1>
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
-<p class="page-context">
-  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
-  <span class="sep">/</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
-  <span class="sep">/</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/rocketmq' }}">RocketMQ</a>
-  <span class="sep">/</span>
-  <span>{{ '编辑' if cluster else '新增' }}</span>
-</p>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
 
 {% set fv = form_values or {} %}
 <form method="post"

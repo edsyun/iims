@@ -1,15 +1,10 @@
 {% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
 {% block content %}
 <h1>结构对比 · {{ project.name }}</h1>
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
 
-<p class="page-context">
-  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
-  <span class="sep">/</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
-  <span class="sep">/</span>
-  <span>数据库结构对比</span>
-</p>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
 
 {# ---------- 区块 1：选库 + 开关 + 开始对比 ---------- #}
 <section class="card">

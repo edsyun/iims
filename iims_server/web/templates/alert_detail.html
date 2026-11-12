@@ -2,20 +2,13 @@
 {# 告警详情页（v1.1 F4）：展示单条告警完整信息 + 状态流转操作。
    viewer 只读（can_manage=False 时不渲染操作按钮）。 #}
 {% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
 
 {% block title %}告警详情 #{{ alert.id }} · {{ project.name }}{% endblock %}
 
 {% block content %}
 <h1>告警详情</h1>
-<p class="page-context">
-  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
-  <span class="sep">/</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
-  <span class="sep">/</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/alerts">告警管理</a>
-  <span class="sep">/</span>
-  <span>#{{ alert.id }}</span>
-</p>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
 
 <div class="card">
   <div class="card-header">

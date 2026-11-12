@@ -324,8 +324,14 @@ def render_trend_svg(geo: dict, palette: dict | None = None) -> str:
         # 均值标签：text-anchor=end 确保文字向左延伸、不溢出 viewBox 右缘；
         # paint-order=stroke + 页底色描边光晕，保证压在虚线上仍清晰可读。
         # halo 用 attribute（两套调板都是 hex），其余颜色走 style 以支持 var()。
+        # 末位数据点若与标签同高（数据贴近均值是常态），标签下移避开点位——
+        # 2026-11-12 实测「均值 44.9%」压在最后一个点上（见用户截图反馈）。
+        label_y = avg["y1"] + 4
+        pts = geo.get("points") or []
+        if pts and abs(pts[-1]["cy"] - avg["y1"]) < 14:
+            label_y = avg["y1"] + 16
         parts.append(
-            f'<text x="556" y="{avg["y1"] + 4:.1f}" text-anchor="end" font-size="10" '
+            f'<text x="556" y="{label_y:.1f}" text-anchor="end" font-size="10" '
             f'style="fill:{p["avg"]}" font-weight="600" '
             f'paint-order="stroke" stroke="{p["halo"]}" stroke-width="3" stroke-linejoin="round">'
             f'{_escape(avg["label"])}</text>'

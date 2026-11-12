@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
 {% block title %}主机 {{ asset.ip }} · {{ project.name }} · IIMS 服务器版{% endblock %}
 {% block content %}
 <h1 class="mono">主机 {{ asset.ip }}
@@ -6,15 +7,7 @@
 </h1>
 {# 停用标题必须由**页面自己**渲染：收藏的 / 直接粘贴的 URL 不经过列表页，
    这里不说真话，用户就只能靠点进采集页才发现"少了一台"（用列表页同款灰字）。 #}
-<p class="page-context">
-  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
-  <span class="sep">/</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
-  <span class="sep">/</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">主机巡检</a>
-  <span class="sep">/</span>
-  <span class="mono">{{ asset.ip }}</span>
-</p>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
 
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
 

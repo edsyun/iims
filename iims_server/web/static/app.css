@@ -531,9 +531,41 @@ h3 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: var(--text-so
    去掉色块卡片，只留渐变左条 + 弱化文字（对齐登录页的克制语言） */
 .page-context {
   color: var(--muted); font-size: 13px;
-  margin: -6px 0 18px;
+  margin: -6px 0 0;
   padding: 2px 14px;
   border-left: 3px solid var(--link);
+}
+
+/* ============ 项目级二级导航（2026-11-12）：/_project_nav_macro.html 输出 ============
+ * 全项目子页面常驻的横向 tab 条；active 复用侧栏语言（--sb-active-* 胶囊），
+ * 深浅主题走既有变量自动适配。窄屏横向滚动不折行。 */
+.project-nav {
+  display: flex; align-items: center; gap: 2px;
+  margin: 10px 0 18px;
+  padding: 2px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  box-shadow: var(--shadow-1);
+}
+.project-nav a {
+  display: inline-flex; align-items: center; white-space: nowrap;
+  color: var(--muted); text-decoration: none;
+  padding: 6px 13px; border-radius: 8px;
+  font-weight: 500; font-size: 13px;
+  transition: background-color .15s ease, color .15s ease;
+  flex: 0 0 auto;
+}
+.project-nav a:hover { background: var(--sb-hover-bg); color: var(--text); text-decoration: none; }
+.project-nav a.active {
+  background: var(--sb-active-bg);
+  color: var(--sb-active-color);
+  font-weight: 600;
+  box-shadow: var(--sb-active-shadow);
+}
+@media (max-width: 720px) {
+  .project-nav { margin: 8px 0 14px; }
 }
 .page-context a { color: var(--navy-l); text-decoration: none; }
 .page-context a:hover { color: var(--navy-d); text-decoration: underline; }
@@ -1515,10 +1547,12 @@ td.password-state, td.password-cleared { color: var(--muted); }
   cursor: pointer;
 }
 .trend-block { margin-top: 16px; }
-/* 全宽 fluid 后 640px 太拘谨；SVG 有 viewBox，随宽度无损缩放 */
-.trend-block .trend-chart { width: 100%; max-width: 900px; }
-.trend-agg { margin-top: 8px; max-width: 900px; }
-.trend-legend { margin-top: 8px; max-width: 900px; font-size: 12px; color: var(--muted); }
+/* SVG viewBox 是 560×180，内部字号 9.5–10px 是**坐标单位**——容器一放大文字跟着变大
+   （900px 时 ≈1.6 倍，轴标签视觉 16px，与 12px 图例失调）。640px ≈1.14 倍，
+   轴文字视觉 ≈11px，与图例协调。 */
+.trend-block .trend-chart { width: 100%; max-width: 640px; }
+.trend-agg { margin-top: 8px; max-width: 640px; }
+.trend-legend { margin-top: 8px; max-width: 640px; font-size: 12px; color: var(--muted); }
 
 /* ============ 响应式：侧栏三级降级 + 内容压缩 ============
  * ≥901px   深蓝侧栏 220px（图标 + 文字）

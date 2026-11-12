@@ -1,16 +1,9 @@
 {% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
 {% block title %}主机对比 · {{ project.name }} · IIMS 服务器版{% endblock %}
 {% block content %}
 <h1>主机对比</h1>
-<p class="page-context">
-  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
-  <span class="sep">/</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
-  <span class="sep">/</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">主机巡检</a>
-  <span class="sep">/</span>
-  <span>对比</span>
-</p>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
 
 {# 纯只读页：**没有任何 <form>**（也不该有）。列表页的批量/删除表单不在这儿。 #}
 

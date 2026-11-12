@@ -1,14 +1,9 @@
 {% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
 {% block title %}巡检轮次 #{{ run.id }} · IIMS 服务器版{% endblock %}
 {% block content %}
 <h1>巡检轮次 #{{ run.id }}</h1>
-<p class="page-context">
-  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
-  <span class="sep">/</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ run.project_slug }}">{{ run.project_slug }}</a>
-  <span class="sep">/</span>
-  <span>轮次 #{{ run.id }}</span>
-</p>
+{{ project_nav(slug=run.project_slug, name=run.project_slug, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
 
 <p class="muted">
   类型：{% if run.kind == 'http' %}<span class="tag">HTTP 巡检</span>{% else %}<span class="tag">数据库巡检</span>{% endif %}

@@ -3,32 +3,13 @@
    逐指标渲染 inline SVG 折线图（复用 iims/core/trend_chart.py，与日报同源），
    阈值带沿用 host_thresholds 口径（memory 80 / disk 70 警戒 + 80 告警）。 #}
 {% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
 
 {% block title %}趋势分析 · {{ project.name }}{% endblock %}
 
 {% block content %}
 <h1>趋势分析</h1>
-<p class="page-context">
-  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
-  <span class="sep">/</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
-  <span class="sep">/</span>
-  <span>趋势分析</span>
-  {% if scope_type_value == 'flink_link' %}
-  <span class="sep">·</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/flink">数据同步</a>
-  {% endif %}
-  {% if scope_type_value == 'rocketmq_cluster' %}
-  <span class="sep">·</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/rocketmq">消息队列</a>
-  {% endif %}
-  {% if scope_type_value == 'k8s_cluster' %}
-  <span class="sep">·</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/k8s">K8s 集群</a>
-  {% endif %}
-  <span class="sep">·</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/alerts">告警管理</a>
-</p>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
 
 <div class="card">
   <div class="card-header">

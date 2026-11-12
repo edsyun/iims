@@ -1,20 +1,13 @@
 {# iims_server/web/templates/slow_sql_detail.html #}
 {% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
 {% import "_slow_sql_macro.html" as ss %}
 
 {% block title %}慢 SQL 监控 · {{ project.name }} · 实例详情{% endblock %}
 
 {% block content %}
 <h1>慢 SQL 实例详情</h1>
-<p class="page-context">
-  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
-  <span class="sep">/</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
-  <span class="sep">/</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/slow-sql' }}">慢 SQL 监控</a>
-  <span class="sep">/</span>
-  <span>实例详情</span>
-</p>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
 
 <div class="card">
   <div class="card-header">

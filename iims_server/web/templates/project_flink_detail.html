@@ -3,20 +3,13 @@
    两条车道严格分开读：flink_check 带判级/告警/处置，flink_metrics 只有裸数值；
    页面绝不拿裸值自己判级（阈值口径唯一来源在 flink_verdict，日报同源）。 #}
 {% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
 {% block title %}{{ link.name }} · 数据同步 · {{ project.name }} · IIMS 服务器版{% endblock %}
 {% block content %}
 <h1>{{ link.name }}
   {% if not link.enabled %}<span class="tag tag-muted" style="vertical-align: middle; margin-left: 6px;">已停用</span>{% endif %}
 </h1>
-<p class="page-context">
-  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
-  <span class="sep">/</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}">{{ project.name }}</a>
-  <span class="sep">/</span>
-  <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/flink' }}">数据同步</a>
-  <span class="sep">/</span>
-  <span>{{ link.name }}</span>
-</p>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
 
 <section class="card">
   <div class="card-header">
