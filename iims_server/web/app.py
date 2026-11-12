@@ -45,6 +45,7 @@ from .routes_slow_sql import router as slow_sql_router
 from .routes_flink import router as flink_router
 from .routes_rocketmq import router as rocketmq_router
 from .routes_k8s import router as k8s_router
+from .routes_cmdb import router as cmdb_router
 
 __all__ = ["create_app", "STATIC_DIR"]
 
@@ -233,6 +234,10 @@ def create_app(
     # K8s 集群管理（`/projects/{project_id}/k8s...`，0024 迁移 / k8s_verdict 表契约）：
     # 比 `/projects/{project_id}` 多一段，不冲突。插在 rocketmq 之后、alerts 之前。
     app.include_router(k8s_router, prefix=prefix)
+    # CMDB 资产台账（`/projects/{project_id}/cmdb...`，0025 迁移 / 设计 §4）：
+    # 比 `/projects/{project_id}` 多一段，不冲突。插在 k8s 之后、alerts 之前；
+    # 模块内静态段（/cmdb/sync、/cmdb/relations*）先于动态段（/cmdb/assets/{asset_id}*）。
+    app.include_router(cmdb_router, prefix=prefix)
     # 巡检轮次（S3）：`/projects/{project_id}/inspect/*` 与 `/runs/*`。前者比
     # `/projects/{project_id}` 多一段、不冲突；后者是完全独立的前缀。放在最后只为保持
     # "先页面后轮次"的阅读顺序。

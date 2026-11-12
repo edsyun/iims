@@ -139,6 +139,15 @@ DETAIL_KEYS = {
     "delete_rocketmq_cluster": {"name"},
     "toggle_rocketmq_cluster": {"enabled"},
     "save_rocketmq_credential": {"ks_token_changed", "password_changed"},
+    # CMDB 资产台账（`routes_cmdb.py`，2026-11-12 设计 §2.4）：同步只记计数与逐类型计数；
+    # 改元数据只记**改动字段名**（`changed`，update_target/update_instance 同款）；
+    # 关系只记三元组；删行记类型与键。**绝不记**元数据原文（owner/note 可能含敏感描述）。
+    # `_run_every_write` 里真的要走一遍这五条路由（见流程里 CMDB 段）。
+    "sync_cmdb": {"created", "by_type"},
+    "update_cmdb_asset": {"changed"},
+    "delete_cmdb_asset": {"asset_type", "asset_key"},
+    "create_cmdb_relation": {"from", "to", "kind"},
+    "delete_cmdb_relation": {"from", "to", "kind"},
 }
 #: 这些动作的 ``detail`` 是**空对象**（没有可记的结构事实，或值本身就是硬边界）。
 EMPTY_DETAIL_ACTIONS = {
@@ -727,6 +736,107 @@ def _run_every_write(
         == 303
     )
 
+    # ---------- CMDB 资产台账（routes_cmdb，2026-11-12 设计 §2.4）----------
+    # 前文的检查项/实例早已删掉（直接同步会拿 0 行、后面没键可走），所以先补一条
+    # 检查项 + 一条实例当源资产；这两个 create 的审计键与既有 DETAIL_KEYS 行完全同形
+    # （多几行不影响 `seen` 的并集比对）。随后：同步补缺 → 建关系 → 改元数据 →
+    # 删关系 → 删台账行，五条 CMDB 审计动作各落一行。
+    assert (
+        client.post(
+            f"/projects/{slug}/targets",
+            data={
+                "csrf_token": token,
+                "name": "台账源-审计",
+                "url": "https://cmdb-audit.example.com/health",
+                "expected_status": "200",
+                "timeout_seconds": "5",
+                "skip_verify": "1",
+                "enabled": "1",
+                "note": "",
+            },
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert (
+        client.post(
+            f"/projects/{slug}/instances",
+            data={
+                "csrf_token": token,
+                "name": "台账源库-审计",
+                "kind": "mysql",
+                "host": "10.0.0.31",
+                "port": "",
+                "username": "root",
+                "password": "",
+                "database": "",
+                "timeout_seconds": "",
+                "enabled": "1",
+                "note": "",
+            },
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert (
+        client.post(
+            f"/projects/{slug}/cmdb/sync",
+            data={"csrf_token": token}, follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    target_asset = _cmdb_asset_id(slug, "http_target")
+    instance_asset = _cmdb_asset_id(slug, "db_instance")
+    assert (
+        client.post(
+            f"/projects/{slug}/cmdb/relations",
+            data={
+                "csrf_token": token,
+                "from_id": target_asset,
+                "to_id": instance_asset,
+                "rel_kind": "depends_on",
+                "note": "",
+            },
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert (
+        client.post(
+            f"/projects/{slug}/cmdb/assets/{target_asset}/update",
+            data={
+                "csrf_token": token,
+                "environment": "audit-生产",
+                "owner": "audit-owner",
+                "department": "audit-dept",
+                "criticality": "high",
+                "note": "",
+            },
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert (
+        client.post(
+            f"/projects/{slug}/cmdb/relations/delete",
+            data={
+                "csrf_token": token,
+                "from_id": target_asset,
+                "to_id": instance_asset,
+                "rel_kind": "depends_on",
+            },
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert (
+        client.post(
+            f"/projects/{slug}/cmdb/assets/{target_asset}/delete",
+            data={"csrf_token": token}, follow_redirects=False,
+        ).status_code
+        == 303
+    )
+
     # ---------- 账户：新建用户 + 停用/启用/重置密码/删除 + 失败登录 ----------
     assert (
         client.post(
@@ -883,6 +993,19 @@ def _id_by_name(table: str, name: str) -> str:
     try:
         return str(conn.execute(
             f"SELECT id FROM {table} WHERE name = ? ORDER BY id LIMIT 1", (name,)
+        ).fetchone()["id"])
+    finally:
+        conn.close()
+
+
+def _cmdb_asset_id(project_slug: str, asset_type: str) -> str:
+    """按类型取台账行 id（`cmdb_asset` 没有 name 列，`_id_by_name` 用不上）。"""
+    conn = db.connect(paths.db_file())
+    try:
+        return str(conn.execute(
+            "SELECT id FROM cmdb_asset WHERE scope = ? AND asset_type = ?"
+            " ORDER BY id LIMIT 1",
+            (project_slug, asset_type),
         ).fetchone()["id"])
     finally:
         conn.close()

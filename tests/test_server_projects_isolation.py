@@ -53,6 +53,7 @@ from iims_server.dao import host_monitor as host_dao  # noqa: E402
 from iims_server.dao import instances as instances_dao  # noqa: E402
 from iims_server.dao import inspection_runs as runs_dao  # noqa: E402
 from iims_server.dao import k8s_clusters as k8s_dao  # noqa: E402
+from iims_server.dao import cmdb as cmdb_dao  # noqa: E402
 from iims_server.dao import memberships as grants  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao import rocketmq_clusters as rocketmq_dao  # noqa: E402
@@ -311,6 +312,13 @@ def secret_world(server_app):
             token=SECRET_PW,
             master_key=secretstore.load_master_key(),
         )
+        # CMDB 资产台账（`routes_cmdb.py`，0025）：造一行台账供详情/编辑页扫描用。
+        # 台账只装业务元数据（环境/负责人/重要性/备注），页面**不回显**任何凭据——
+        # 元数据值刻意用普通文案，密文扫描对它没有悬念。
+        cmdb_asset = cmdb_dao.create_asset(
+            all_scope(), conn, project.slug,
+            asset_type="host", asset_key="10.0.0.8", environment="生产",
+        )
     finally:
         conn.close()
     return {
@@ -329,6 +337,8 @@ def secret_world(server_app):
         "cluster_id": rocketmq_cluster.id,
         # K8s：集群编辑页要一个真实存在的集群 ID
         "k8s_cluster_id": k8s_cluster.id,
+        # CMDB：台账详情/编辑页要一个真实存在的台账行 ID
+        "cmdb_asset_id": cmdb_asset.id,
     }
 
 
@@ -1033,6 +1043,12 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("k8s_list", "/projects/{slug}/k8s"),
     ("k8s_new", "/projects/{slug}/k8s/new"),
     ("k8s_edit", "/projects/{slug}/k8s/{k8s_cluster_id}/edit"),
+    # CMDB 资产台账（`routes_cmdb.py`，0025）：列表页 + 详情页 + 编辑表单。
+    # 台账只装业务元数据（环境/负责人/部门/重要性/备注），页面**不回显**任何凭据；
+    # VIEW_REPORTS 只读（写动作是 POST）。
+    ("cmdb_list", "/projects/{slug}/cmdb"),
+    ("cmdb_detail", "/projects/{slug}/cmdb/assets/{cmdb_asset_id}"),
+    ("cmdb_edit", "/projects/{slug}/cmdb/assets/{cmdb_asset_id}/edit"),
 )
 
 #: 第 4 条扫描清单**显式豁免**的页面（键是 :func:`_canonical_route` 后的路径）。
@@ -1081,6 +1097,11 @@ _PAGE_SCAN_EXCEPTIONS = {
         "K8s 集群列表 JSON API：返回 ``{\"clusters\": [...]}``，前端 fetch 用。"
         "不渲染 HTML 模板，不进 ``_PAGE_TEMPLATES``。"
     ),
+    "/projects/{p}/cmdb/api/assets": (
+        "CMDB 台账列表 JSON API：返回 ``{\"assets\": [...]}``，前端/后续拓扑消费用。"
+        "不渲染 HTML 模板，不进 ``_PAGE_TEMPLATES``（其行为由"
+        " ``tests/test_server_web_cmdb.py::test_json_api_shape_and_filter`` 钉住）。"
+    ),
 }
 
 
@@ -1104,6 +1125,8 @@ def _all_get_pages(world: dict, import_token: str) -> list[tuple[str, str]]:
         "{cluster_id}": str(world["cluster_id"]),
         # K8s 集群管理：集群编辑页要一个**真实存在**的集群 ID
         "{k8s_cluster_id}": str(world["k8s_cluster_id"]),
+        # CMDB 资产台账：详情/编辑页要一个**真实存在**的台账行 ID
+        "{cmdb_asset_id}": str(world["cmdb_asset_id"]),
     }
     pages = []
     for label, template in _PAGE_TEMPLATES:
@@ -1159,6 +1182,7 @@ def test_page_scan_list_covers_every_rendering_get_route():
         _canonical_route("/projects/{project_id}/flink/api/links"),
         _canonical_route("/projects/{project_id}/rocketmq/api/clusters"),
         _canonical_route("/projects/{project_id}/k8s/api/clusters"),
+        _canonical_route("/projects/{project_id}/cmdb/api/assets"),
     }, (
         "豁免集合变了：新增/删除豁免必须同时改这条断言与它的理由（防止悄悄扩大豁免面）"
     )
@@ -1209,8 +1233,9 @@ def test_no_response_body_ever_contains_a_secret(
     # 报告预览 +3（轮次 / 归档 / 监控）、周报预览 +1（xlsx→表格）、监控报告下载 +1、
     # 数据库结构对比页 +1（`db_tools_page`），Flink CDC 链路管理 +4（列表 / 详情 / 新建 / 编辑），
     # RocketMQ 集群管理 +3（列表 / 新建 / 编辑），K8s 集群管理 +3（列表 / 新建 / 编辑），
+    # CMDB 资产台账 +3（列表 / 详情 / 编辑），
     # 都要过密文扫描（详情页展示集群配置，同样不许带出任何凭据密文）。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 49, f"页面清单只有 {len(pages)} 条：{pages}"
+    assert len(pages) == len(_PAGE_TEMPLATES) == 52, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"

@@ -279,7 +279,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
     不动表集合；v12 加 ``host_assets.collection_method`` 与 ``host_agent`` 表
     及唯一索引 ``idx_host_agent_token``；v17 加 ``alert_rules`` / ``alert_records``；
     v18 加 ``metric_timeseries``（B1 时序指标）与 ``alert_records.status`` 列
-    及 ``idx_alert_records_status`` 索引（B8 告警状态）。
+    及 ``idx_alert_records_status`` 索引（B8 告警状态）；v25 加 ``cmdb_asset`` /
+    ``cmdb_relation``（CMDB 资产台账，引用层：元数据 + 关系，弱引用六类源资产）。
     """
     conn = _migrated(tmp_path)
     tables = {
@@ -310,6 +311,9 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         # + 轮次命中集[无 verdict 列，结论现算] + 定时裸指标）
         "k8s_cluster", "k8s_expect_empty", "k8s_entry_service",
         "k8s_cluster_credential", "k8s_check", "k8s_metrics",
+        # v25：CMDB 资产台账（定位 A 纯引用层：台账只存业务元数据 + 关系，
+        # 弱引用六类源资产；名称与结论现算不落库）
+        "cmdb_asset", "cmdb_relation",
     }
     indexes = {
         row["name"]
@@ -341,6 +345,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "idx_rocketmq_metrics_query",
         # v24：K8s 集群 / 轮次命中集 / 裸指标的查询索引
         "idx_k8s_cluster_scope", "idx_k8s_check_query", "idx_k8s_metrics_query",
+        # v25：CMDB 台账行 scope 索引 + 关系反向（入边）查询索引
+        "idx_cmdb_asset_scope", "idx_cmdb_relation_to",
     }
     # 列集合比表集合更容易被漏掉：`ALTER TABLE … ADD COLUMN` 加列不改表集合，
     # 只钉表集合的话"v5 没加 enabled"会静默通过。
@@ -393,6 +399,28 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
     assert "WHERE token_hash <> ''" in index_sql, (
         "idx_host_agent_token 必须带部分谓词（否则多行空串令牌会互相冲突）"
     )
+
+    # v25：CMDB 两张表的**列契约**（`ALTER TABLE` 加列不改表集合，列集合单独钉；
+    # 台账对源资产是弱引用，`asset_key` 的语义分型由 cmdb_ledger 注册表负责，这里只钉形状）。
+    cmdb_columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(cmdb_asset)")
+    }
+    assert cmdb_columns == {
+        "scope", "id", "asset_type", "asset_key",
+        "environment", "owner", "department", "criticality", "note",
+        "created_at", "updated_at",
+    }
+    criticality_column = next(
+        row for row in conn.execute("PRAGMA table_info(cmdb_asset)")
+        if row["name"] == "criticality"
+    )
+    assert (criticality_column["notnull"], criticality_column["dflt_value"]) == (1, "'normal'")
+    relation_columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(cmdb_relation)")
+    }
+    assert relation_columns == {
+        "scope", "from_id", "to_id", "rel_kind", "note", "created_at",
+    }
 
     # 行为探测（断言写约束真的生效，而不是只看 DDL 文本）：
     # 两台"还没生成令牌"的主机（token_hash 都是空串）必须能共存；

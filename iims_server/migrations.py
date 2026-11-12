@@ -807,6 +807,57 @@ CREATE INDEX IF NOT EXISTS idx_k8s_metrics_query
 """
 
 
+# 0025：CMDB 资产台账（定位 A：纯引用层，见
+# `docs/designs/2026-11-12-cmdb-asset-management-design.md` §3）。
+#
+# 两张表的分工：
+# - `cmdb_asset`：台账行 = 六类巡检资产的业务元数据（环境/负责人/部门/重要性/备注）+
+#   关系载体。`(scope, asset_type, asset_key)` 唯一——同一源资产至多一行台账。
+#   **弱引用**：`asset_key` 对 `host` 存 ip（`host_assets` 是 `(scope, ip)` 自然键、没有
+#   id 列），对其余五类存源表 `id`——分派只许 `cmdb_ledger.ASSET_TYPES` 一处实现。
+#   **名称与一切结论现算不落库**（AGENTS.md §4.2「结论一律现算」同一纪律）：装配层读
+#   六表左连解析，台账行不存资产名称，杜绝第二权威。
+# - `cmdb_relation`：列表级有向关系（部署在 / 连接 / 依赖三种闭集），from/to 都用
+#   **复合外键** `(scope, id)` 引用台账行——台账内部强一致（删行级联清关系）；对
+#   **源表**才是弱引用（源资产删除后台账行悬空，现算标记 + 显式清理，同步绝不自动删）。
+# - 两张表都不是「每次巡检写一行」的追加型表，**不登记** `retention._TABLES`（与
+#   `host_assets` 同一理由）；变更历史复用 `audit_log`（365 天保留，已登记）。
+_M0025_CMDB = """\
+CREATE TABLE IF NOT EXISTS cmdb_asset (
+    scope       TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    id          TEXT NOT NULL,
+    asset_type  TEXT NOT NULL CHECK(asset_type IN (
+                    'http_target', 'db_instance', 'host',
+                    'flink_link', 'rocketmq_cluster', 'k8s_cluster')),
+    asset_key   TEXT NOT NULL,
+    environment TEXT NOT NULL DEFAULT '',
+    owner       TEXT NOT NULL DEFAULT '',
+    department  TEXT NOT NULL DEFAULT '',
+    criticality TEXT NOT NULL DEFAULT 'normal'
+                CHECK(criticality IN ('low', 'normal', 'high', 'critical')),
+    note        TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (scope, id),
+    UNIQUE (scope, asset_type, asset_key)
+);
+CREATE INDEX IF NOT EXISTS idx_cmdb_asset_scope ON cmdb_asset(scope);
+
+CREATE TABLE IF NOT EXISTS cmdb_relation (
+    scope      TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    from_id    TEXT NOT NULL,
+    to_id      TEXT NOT NULL,
+    rel_kind   TEXT NOT NULL CHECK(rel_kind IN ('deployed_on', 'connects_to', 'depends_on')),
+    note       TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (scope, from_id, to_id, rel_kind),
+    FOREIGN KEY (scope, from_id) REFERENCES cmdb_asset(scope, id) ON DELETE CASCADE,
+    FOREIGN KEY (scope, to_id)   REFERENCES cmdb_asset(scope, id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_cmdb_relation_to ON cmdb_relation(scope, to_id);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -878,6 +929,7 @@ MIGRATIONS: tuple[Migration, ...] = (
         _wrap(23, "rocketmq_inspection", _M0023_ROCKETMQ),
     ),
     Migration(24, "k8s_inspection", _wrap(24, "k8s_inspection", _M0024_K8S)),
+    Migration(25, "cmdb", _wrap(25, "cmdb", _M0025_CMDB)),
 )
 
 

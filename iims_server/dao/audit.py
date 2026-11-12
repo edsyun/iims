@@ -184,6 +184,16 @@ ACTION_LABELS: dict[str, str] = {
     "delete_k8s_cluster": "删除 K8s 集群",
     "toggle_k8s_cluster": "切换 K8s 集群启停",
     "save_k8s_credential": "保存 K8s 集群凭据",
+    # CMDB 资产台账（`routes_cmdb.py`，2026-11-12 设计 §2.4）：同步 / 改元数据 / 删行 /
+    # 关系增删。`detail` 只记计数、改动字段名与关系三元组，**绝不记**台账备注原文以外的
+    # 业务内容——备注可能含敏感描述，但它是台账自己的字段、不是凭据；detail 里**不放**
+    # note（键表契约见 `tests/test_server_audit_secrets.py` 的 DETAIL_KEYS）。
+    # `sync_cmdb` 是多对象动作：object_type="cmdb"、object_id 空串（import_bundle 同款口径）。
+    "sync_cmdb": "同步资产台账",
+    "update_cmdb_asset": "修改台账资产",
+    "delete_cmdb_asset": "删除台账资产",
+    "create_cmdb_relation": "新增资产关系",
+    "delete_cmdb_relation": "删除资产关系",
 }
 
 

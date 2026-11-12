@@ -1,0 +1,147 @@
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{% block title %}资产台账 · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>资产台账</h1>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
+
+<section class="card">
+  <div class="card-header">
+    <h2>纳管资产</h2>
+    {% if total %}<span class="tag tag-muted">共 {{ total }} 项</span>{% endif %}
+    {% if shown != total %}<span class="tag tag-muted">筛出 {{ shown }} 项</span>{% endif %}
+  </div>
+
+  {% if unmanaged_count and can_edit %}
+  <div class="alert error">有 {{ unmanaged_count }} 项巡检配置资产尚未纳管，点「从巡检配置同步」补齐（只新增，不动已填信息）。</div>
+  {% elif unmanaged_count %}
+  <div class="alert error">有 {{ unmanaged_count }} 项巡检配置资产尚未纳管（请项目管理员同步）。</div>
+  {% endif %}
+
+  {% if can_edit %}
+  <div class="card-actions">
+    <form method="post"
+          action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/cmdb/sync' }}"
+          class="inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+      <button type="submit" class="btn">从巡检配置同步</button>
+    </form>
+  </div>
+  {% endif %}
+
+  <form method="get"
+          action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/cmdb' }}"
+          class="grid-form">
+    <label class="field"><span>类型</span>
+      <select name="type">
+        <option value="">全部</option>
+        {% for opt in type_options %}
+        <option value="{{ opt.value }}" {{ 'selected' if filters.get('asset_type') == opt.value else '' }}>{{ opt.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="field"><span>环境（包含匹配）</span>
+      <input type="text" name="environment" value="{{ filters.get('environment', '') }}" placeholder="例如：生产">
+    </label>
+    <label class="field"><span>重要性</span>
+      <select name="criticality">
+        <option value="">全部</option>
+        {% for opt in criticality_options %}
+        <option value="{{ opt.value }}" {{ 'selected' if filters.get('criticality') == opt.value else '' }}>{{ opt.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="field"><span>关键词（名称 / 源键 / 负责人）</span>
+      <input type="text" name="q" value="{{ filters.get('q', '') }}">
+    </label>
+    <div class="field"><span>&nbsp;</span>
+      <button type="submit" class="btn btn-small">筛选</button>
+    </div>
+  </form>
+
+  {% if rows %}
+  <div class="tbl-wrap">
+  <table class="table compact">
+    <thead>
+      <tr>
+        <th>名称</th>
+        <th>类型</th>
+        <th>源键</th>
+        <th>环境</th>
+        <th>负责人</th>
+        <th>重要性</th>
+        <th>关系</th>
+        <th>源状态</th>
+        <th class="col-actions">操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr data-asset-id="{{ row.id }}" class="{{ 'row-disabled' if not row.source_exists }}">
+        <td class="link-name">
+          <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/cmdb/assets/' ~ row.id }}">{{ row.name }}</a>
+          {% if row.source_exists %}
+          <a class="muted" href="{{ (context_path or '') + row.source_href }}" title="打开源配置页">↗</a>
+          {% endif %}
+        </td>
+        <td>{{ row.type_label }}</td>
+        <td class="mono">{{ row.asset_key }}</td>
+        <td>{{ row.environment or '—' }}</td>
+        <td>{{ row.owner or '—' }}</td>
+        <td>
+          <span class="tag {{ 'tag-muted' if row.criticality == 'low' else ('tag-ok' if row.criticality == 'normal' else ('tag-warn' if row.criticality == 'high' else 'tag-fail')) }}">{{ row.criticality_label }}</span>
+        </td>
+        <td>{{ row.out_relations + row.in_relations }} 条</td>
+        <td>
+          {% if row.source_exists %}
+            {% if row.enabled %}
+            <span class="tag tag-ok">正常</span>
+            {% else %}
+            <span class="tag tag-muted">源已停用</span>
+            {% endif %}
+          {% else %}
+          <span class="tag tag-fail">源已删除</span>
+          {% endif %}
+        </td>
+        <td class="col-actions">
+          <a class="btn btn-small" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/cmdb/assets/' ~ row.id }}">详情</a>
+          {% if can_edit and not row.source_exists %}
+          <form method="post"
+                action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/cmdb/assets/' ~ row.id ~ '/delete' }}"
+                class="inline-form"
+                data-confirm-delete="该资产的巡检配置已删除，确认清理这条台账吗？（已填元数据与关系一并删除）">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+            <button type="submit" class="linklike danger">清理</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">台账还没有纳管任何资产{% if total %}（当前筛选无匹配，共 {{ total }} 项）{% endif %}。</p>
+  {% if not total and can_edit %}
+  <p class="muted">点「从巡检配置同步」可把应用 / 数据库 / 主机 / Flink / RocketMQ / K8s 六类巡检配置一键纳管。</p>
+  {% endif %}
+  {% endif %}
+
+  <p class="muted">
+    台账只记业务元数据（环境 / 负责人 / 部门 / 重要性）与资产关系；巡检配置仍在各自模块的页面维护，
+    台账对它们只读。同步幂等，随时可重复执行。
+  </p>
+</section>
+
+<script>
+document.querySelectorAll('[data-confirm-delete]').forEach(function(form) {
+  form.addEventListener('submit', function(e) {
+    if (!confirm(form.dataset.confirmDelete)) {
+      e.preventDefault();
+    }
+  });
+});
+</script>
+{% endblock %}

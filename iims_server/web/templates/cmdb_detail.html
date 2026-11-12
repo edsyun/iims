@@ -1,0 +1,183 @@
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{% block title %}{{ asset.name }} · 资产台账 · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>资产详情</h1>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
+
+<section class="card">
+  <div class="card-header">
+    <h2>{{ asset.name }}</h2>
+    <span class="tag tag-muted">{{ asset.type_label }}</span>
+    {% if asset.source_exists %}
+      {% if asset.enabled %}
+      <span class="tag tag-ok">巡检配置正常</span>
+      {% else %}
+      <span class="tag tag-muted">巡检配置已停用</span>
+      {% endif %}
+    {% else %}
+    <span class="tag tag-fail">源已删除</span>
+    {% endif %}
+  </div>
+  <div class="grid-form">
+    <div class="field"><span>源键</span><p class="mono">{{ asset.asset_key }}</p></div>
+    <div class="field"><span>巡检配置页</span>
+      {% if asset.source_exists %}
+      <p><a href="{{ (context_path or '') + asset.source_href }}">打开源配置页 ↗</a></p>
+      {% else %}
+      <p class="muted">—（源已删除，只剩台账）</p>
+      {% endif %}
+    </div>
+    <div class="field"><span>最近更新</span><p>{{ asset.updated_at | format_datetime }}</p></div>
+  </div>
+  {% if not asset.source_exists and can_edit %}
+  <div class="card-actions">
+    <form method="post"
+          action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/cmdb/assets/' ~ asset.id ~ '/delete' }}"
+          class="inline-form"
+          data-confirm-delete="源资产的巡检配置已被删除，确认清理这条台账吗？（已填元数据与关系一并删除）">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+      <button type="submit" class="btn danger">清理台账行</button>
+    </form>
+  </div>
+  {% endif %}
+  <p class="muted">台账对巡检配置只读：配置仍在各模块页面维护；删除台账行不影响任何巡检配置。</p>
+</section>
+
+<section class="card">
+  <div class="card-header">
+    <h2>元数据</h2>
+    {% if can_edit %}
+    <a class="btn btn-small" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/cmdb/assets/' ~ asset.id ~ '/edit' }}">编辑</a>
+    {% endif %}
+  </div>
+  <div class="grid-form">
+    <div class="field"><span>环境</span><p>{{ asset.environment or '—' }}</p></div>
+    <div class="field"><span>负责人</span><p>{{ asset.owner or '—' }}</p></div>
+    <div class="field"><span>部门</span><p>{{ asset.department or '—' }}</p></div>
+    <div class="field"><span>重要性</span>
+      <p><span class="tag {{ 'tag-muted' if asset.criticality == 'low' else ('tag-ok' if asset.criticality == 'normal' else ('tag-warn' if asset.criticality == 'high' else 'tag-fail')) }}">{{ asset.criticality_label }}</span></p>
+    </div>
+    <div class="field" style="grid-column: 1 / -1;"><span>备注</span><p>{{ asset.note or '—' }}</p></div>
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-header">
+    <h2>资产关系</h2>
+    {% set rel_total = (out_relations | length) + (in_relations | length) %}
+    {% if rel_total %}<span class="tag tag-muted">{{ rel_total }} 条</span>{% endif %}
+  </div>
+
+  {% if rel_total %}
+  <div class="tbl-wrap">
+  <table class="table compact">
+    <thead>
+      <tr><th>方向</th><th>关系</th><th>对端</th><th>备注</th><th class="col-actions">操作</th></tr>
+    </thead>
+    <tbody>
+      {% for rel in out_relations %}
+      <tr>
+        <td>出</td>
+        <td>{{ rel.rel_label }} →</td>
+        <td>
+          {% if rel.other_exists %}
+          <a href="{{ (context_path or '') + rel.other_detail_href }}">{{ rel.other_label }}</a>
+          {% else %}
+          <span class="muted">{{ rel.other_label }}（已不在台账）</span>
+          {% endif %}
+        </td>
+        <td>{{ rel.note or '—' }}</td>
+        <td class="col-actions">
+          {% if can_edit %}
+          <form method="post"
+                action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/cmdb/relations/delete?back=' ~ asset.id }}"
+                class="inline-form"
+                data-confirm-delete="确认删除这条关系？">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+            <input type="hidden" name="from_id" value="{{ rel.from_id }}">
+            <input type="hidden" name="to_id" value="{{ rel.to_id }}">
+            <input type="hidden" name="rel_kind" value="{{ rel.rel_kind }}">
+            <button type="submit" class="linklike danger">删除</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+      {% for rel in in_relations %}
+      <tr>
+        <td>入</td>
+        <td>← {{ rel.rel_label }}</td>
+        <td>
+          {% if rel.other_exists %}
+          <a href="{{ (context_path or '') + rel.other_detail_href }}">{{ rel.other_label }}</a>
+          {% else %}
+          <span class="muted">{{ rel.other_label }}（已不在台账）</span>
+          {% endif %}
+        </td>
+        <td>{{ rel.note or '—' }}</td>
+        <td class="col-actions">
+          {% if can_edit %}
+          <form method="post"
+                action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/cmdb/relations/delete?back=' ~ asset.id }}"
+                class="inline-form"
+                data-confirm-delete="确认删除这条关系？">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+            <input type="hidden" name="from_id" value="{{ rel.from_id }}">
+            <input type="hidden" name="to_id" value="{{ rel.to_id }}">
+            <input type="hidden" name="rel_kind" value="{{ rel.rel_kind }}">
+            <button type="submit" class="linklike danger">删除</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">还没有任何关系。用下方表单登记「部署在 / 连接 / 依赖」（例如：应用 部署在 主机、应用 连接 数据库）。</p>
+  {% endif %}
+
+  {% if can_edit and candidates %}
+  <form method="post"
+        action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/cmdb/relations' }}"
+        class="form grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+    <input type="hidden" name="from_id" value="{{ asset.id }}">
+    <label class="field"><span>关系</span>
+      <select name="rel_kind">
+        {% for opt in rel_kind_options %}
+        <option value="{{ opt.kind }}">{{ opt.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="field"><span>对端资产</span>
+      <select name="to_id">
+        {% for opt in candidates %}
+        <option value="{{ opt.id }}">{{ opt.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="field"><span>备注</span>
+      <input type="text" name="note" value="" placeholder="可留空">
+    </label>
+    <div class="field"><span>&nbsp;</span>
+      <button type="submit" class="btn btn-small">新增关系</button>
+    </div>
+  </form>
+  {% endif %}
+</section>
+
+<script>
+document.querySelectorAll('[data-confirm-delete]').forEach(function(form) {
+  form.addEventListener('submit', function(e) {
+    if (!confirm(form.dataset.confirmDelete)) {
+      e.preventDefault();
+    }
+  });
+});
+</script>
+{% endblock %}
