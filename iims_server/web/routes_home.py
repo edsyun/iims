@@ -199,6 +199,20 @@ def change_password(
     return response
 
 
+# ---------- 产品站点页：/site（免登录） ----------
+
+
+@router.get("/site")
+def product_site(request: Request):
+    """产品站点页（**免登录**，匿名可看——页面是纯静态文案，无任何敏感数据）。
+
+    模板 ``product.html`` 是独立整页（不继承 base.html、无控制台侧栏），
+    母本为设计稿 ``docs/ui/ops-platform-home.html``；版本号走 Jinja 全局
+    ``{{ version }}``，站内链接经 ``{{ context_path }}`` 拼接（登录 / 控制台入口）。
+    """
+    return render(request, "product.html")
+
+
 # ---------- 关于：/about ----------
 
 

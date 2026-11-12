@@ -1038,6 +1038,12 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
 #: 第 4 条扫描清单**显式豁免**的页面（键是 :func:`_canonical_route` 后的路径）。
 #: 新增豁免必须在这里登记并写理由——这就是"豁免也要过机械护栏"的意思。
 _PAGE_SCAN_EXCEPTIONS = {
+    "/site": (
+        "产品站点页（2026-11-12）：**免登录**的纯静态文案页（母本 docs/ui/ops-platform-home.html），"
+        "无项目/检查项上下文，密文扫描对它没有意义——与 /login 同属匿名面。"
+        "**显式登记**；页面契约（匿名 200 / 版本号 / 登录 CTA 拼 context_path）由"
+        " ``tests/test_server_web_site.py`` 专门钉住。"
+    ),
     "/login": (
         "登录页是**登录前**的匿名面，页面上没有任何项目/检查项上下文，口令与 webhook 密文"
         "都到不了它的模板（``login.html`` 只渲染 next / 用户名 / 错误文案）；它属 S1 的"
@@ -1145,6 +1151,7 @@ def test_page_scan_list_covers_every_rendering_get_route():
         f"豁免表里有源码中不存在的路由：{sorted(set(_PAGE_SCAN_EXCEPTIONS) - canonical_derived)}"
     )
     assert set(_PAGE_SCAN_EXCEPTIONS) == {
+        _canonical_route("/site"),
         _canonical_route("/login"),
         _canonical_route("/projects/{project_id}/db-tools/compare"),
         _canonical_route("/projects/{project_id}/db-tools/scripts/{filename}"),
