@@ -26,7 +26,10 @@ __all__ = [
     "format_deviation",
 ]
 
-# 配色（与 overview.py / app.css 同源）
+# 配色（2026-11-12 主题化）：COLOR_* 是**几何层**沿用的历史常量（阈值带 fill 与
+# 趋势箭头色烧进 trend_line_geometry 的返回值）；渲染层实际取 PALETTE_*。
+# 服务端趋势页传 PALETTE_DARK（色值为 app.css 的 CSS 变量引用串，跟随主题切换）；
+# 日报（iims/core/report.py）不传参数走 PALETTE_LIGHT，与历史渲染逐字节一致。
 COLOR_LINE = "#2E75B6"  # 品牌蓝
 COLOR_FILL = "rgba(46,117,182,0.08)"  # 品牌蓝 8% 透明
 COLOR_AVG = "#E08E31"  # 对比橙
@@ -38,6 +41,37 @@ COLOR_WARN = "rgba(224,142,49,0.08)"  # 警戒黄
 COLOR_FAIL = "rgba(192,80,77,0.08)"  # 告警红
 COLOR_GRID = "#e8e8e8"
 COLOR_LABEL = "#5a6a80"
+
+PALETTE_LIGHT = {
+    "line": COLOR_LINE,
+    "fill": COLOR_FILL,
+    "avg": COLOR_AVG,
+    "point": COLOR_POINT,
+    "up": COLOR_UP,
+    "down": COLOR_DOWN,
+    "flat": COLOR_FLAT,
+    "warn_band": COLOR_WARN,
+    "fail_band": COLOR_FAIL,
+    "grid": COLOR_GRID,
+    "label": COLOR_LABEL,
+    "halo": "#FFFFFF",  # 均值标签描边光晕（压在虚线上仍可读）
+}
+
+PALETTE_DARK = {
+    # CSS 变量串只允许出现在 style="…" 里（SVG 属性不解析 var()），渲染层统一走 style 属性
+    "line": "var(--chart-line)",
+    "fill": "var(--chart-fill)",
+    "avg": "var(--chart-warnline)",
+    "point": "var(--chart-point)",
+    "up": "var(--chart-up)",
+    "down": "var(--chart-down)",
+    "flat": "var(--chart-flat)",
+    "warn_band": "var(--chart-warn-band)",
+    "fail_band": "var(--chart-crit-band)",
+    "grid": "var(--chart-grid)",
+    "label": "var(--chart-label)",
+    "halo": "#0b1220",  # 深色页底色，光晕用页底色而不是变量（保持 attribute 形态）
+}
 
 
 def trend_line_geometry(
@@ -240,10 +274,21 @@ def _compute_trend(
     return {"arrow": arrow, "text": text, "color": color, "deviation": deviation}
 
 
-def render_trend_svg(geo: dict) -> str:
-    """把 trend_line_geometry() 的返回值渲染成 SVG HTML 字符串。"""
+def render_trend_svg(geo: dict, palette: dict | None = None) -> str:
+    """把 trend_line_geometry() 的返回值渲染成 SVG HTML 字符串。
+
+    Args:
+        geo: ``trend_line_geometry()`` 的返回值。
+        palette: 配色档；``None`` = 浅色（日报口径），服务端趋势页传
+            ``PALETTE_DARK`` 让图随主题变色。颜色一律走 ``style`` 属性——
+            SVG 的 fill/stroke **属性**不解析 ``var()``，style 属性两种值都合法。
+    """
+    p = PALETTE_LIGHT if palette is None else palette
     if geo.get("empty"):
-        return '<svg class="trend-chart" viewBox="0 0 560 180"><text x="280" y="90" text-anchor="middle" fill="#8a99ad">暂无趋势数据</text></svg>'
+        return (
+            '<svg class="trend-chart" viewBox="0 0 560 180">'
+            f'<text x="280" y="90" text-anchor="middle" style="fill:{p["label"]}">暂无趋势数据</text></svg>'
+        )
 
     parts = [f'<svg class="trend-chart" viewBox="{geo["viewBox"]}" preserveAspectRatio="xMidYMid meet">']
 
@@ -251,61 +296,66 @@ def render_trend_svg(geo: dict) -> str:
     for line in geo["y_lines"]:
         parts.append(
             f'<line x1="48" y1="{line["y"]:.1f}" x2="544" y2="{line["y"]:.1f}" '
-            f'stroke="{COLOR_GRID}" stroke-width="0.5"/>'
+            f'style="stroke:{p["grid"]}" stroke-width="0.5"/>'
         )
 
-    # 阈值警戒带
+    # 阈值警戒带（几何层的 band["fill"] 是历史遗留的浅色 hex，渲染时按 class 取调板档）
+    band_fill = {
+        "threshold-fail": p["fail_band"],
+        "threshold-warn": p["warn_band"],
+    }
     for band in geo["threshold_bands"]:
         parts.append(
             f'<rect x="48" y="{band["y"]:.1f}" width="496" height="{band["height"]:.1f}" '
-            f'fill="{band["fill"]}"/>'
+            f'style="fill:{band_fill.get(band.get("class"), p["fail_band"])}"/>'
         )
 
     # 填充区域
     if geo["area_path"]:
-        parts.append(f'<path d="{geo["area_path"]}" fill="{COLOR_FILL}"/>')
+        parts.append(f'<path d="{geo["area_path"]}" style="fill:{p["fill"]}"/>')
 
     # 均值线
     if geo["avg_line"]:
         avg = geo["avg_line"]
         parts.append(
             f'<line x1="48" y1="{avg["y1"]:.1f}" x2="544" y2="{avg["y2"]:.1f}" '
-            f'stroke="{COLOR_AVG}" stroke-width="1.5" stroke-dasharray="6 4"/>'
+            f'style="stroke:{p["avg"]}" stroke-width="1.5" stroke-dasharray="6 4"/>'
         )
         # 均值标签：text-anchor=end 确保文字向左延伸、不溢出 viewBox 右缘；
-        # paint-order=stroke + 白色描边光晕，保证压在虚线上仍清晰可读
+        # paint-order=stroke + 页底色描边光晕，保证压在虚线上仍清晰可读。
+        # halo 用 attribute（两套调板都是 hex），其余颜色走 style 以支持 var()。
         parts.append(
             f'<text x="556" y="{avg["y1"] + 4:.1f}" text-anchor="end" font-size="10" '
-            f'fill="{COLOR_AVG}" font-weight="600" '
-            f'paint-order="stroke" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round">'
+            f'style="fill:{p["avg"]}" font-weight="600" '
+            f'paint-order="stroke" stroke="{p["halo"]}" stroke-width="3" stroke-linejoin="round">'
             f'{_escape(avg["label"])}</text>'
         )
 
     # 折线
     parts.append(
         f'<polyline points="{geo["polyline"]}" fill="none" '
-        f'stroke="{COLOR_LINE}" stroke-width="2" stroke-linejoin="round"/>'
+        f'style="stroke:{p["line"]}" stroke-width="2" stroke-linejoin="round"/>'
     )
 
     # 数据点
     for pt in geo["points"]:
         parts.append(
             f'<circle cx="{pt["cx"]:.1f}" cy="{pt["cy"]:.1f}" r="3.5" '
-            f'fill="{COLOR_POINT}"><title>{_escape(pt["title"])}</title></circle>'
+            f'style="fill:{p["point"]}"><title>{_escape(pt["title"])}</title></circle>'
         )
 
     # X 轴标签
     for label in geo["x_labels"]:
         parts.append(
             f'<text x="{label["x"]:.1f}" y="168" text-anchor="middle" '
-            f'font-size="9.5" fill="{COLOR_LABEL}">{_escape(label["text"])}</text>'
+            f'font-size="9.5" style="fill:{p["label"]}">{_escape(label["text"])}</text>'
         )
 
     # Y 轴标签
     for label in geo["y_labels"]:
         parts.append(
             f'<text x="42" y="{label["y"] + 4:.1f}" text-anchor="end" '
-            f'font-size="10" fill="{COLOR_LABEL}">{_escape(label["text"])}</text>'
+            f'font-size="10" style="fill:{p["label"]}">{_escape(label["text"])}</text>'
         )
 
     parts.append("</svg>")
@@ -321,6 +371,7 @@ def render_trend_section(
     threshold_warn: float | None = None,
     threshold_fail: float | None = None,
     show_summary: bool = True,
+    palette: dict | None = None,
 ) -> str:
     """完整的趋势图分区 HTML（标题 + SVG + 图例 + 趋势说明）。
 
@@ -332,6 +383,7 @@ def render_trend_section(
         threshold_warn: 警戒阈值。
         threshold_fail: 告警阈值。
         show_summary: 是否显示趋势摘要。
+        palette: 配色档（``None`` = 浅色日报口径；服务端趋势页传 ``PALETTE_DARK``）。
 
     Returns:
         完整的 HTML 字符串。
@@ -344,7 +396,7 @@ def render_trend_section(
         threshold_fail=threshold_fail,
     )
 
-    svg = render_trend_svg(geo)
+    svg = render_trend_svg(geo, palette)
 
     parts = [
         f'<div class="trend-section">',
@@ -356,11 +408,15 @@ def render_trend_section(
         trend = geo.get("trend", {})
         arrow = trend.get("arrow", "·")
         text = trend.get("text", "-")
-        color = trend.get("color", COLOR_FLAT)
         deviation = trend.get("deviation")
 
         if deviation is not None:
             arrow_class = "up" if deviation > 2 else ("down" if deviation < -2 else "flat")
+            if palette is not None:
+                # 深色调板：几何层烧进去的 hex 换成主题变量（偏离度文字也要跟随）
+                color = palette[arrow_class]
+            else:
+                color = trend.get("color", COLOR_FLAT)
             parts.append(
                 f'<div class="trend-summary">'
                 f'<span class="trend-arrow {arrow_class}">{arrow}</span>'

@@ -192,7 +192,7 @@
   <div class="trend-chart">
     <svg viewBox="0 0 600 120" width="100%" height="120" role="img"
          aria-label="{{ item.label }} 趋势（{{ item.chart.count }} 个数据点）">
-      <polyline fill="none" stroke="#1d4ed8" stroke-width="2"
+      <polyline fill="none" style="stroke:var(--chart-line)" stroke-width="2"
                 points="{{ item.chart.points }}"></polyline>
     </svg>
   </div>

@@ -2,22 +2,62 @@
 {% block title %}登录 · IIMS 服务器版{% endblock %}
 {% block body_class %}login-bg{% endblock %}
 {% block content %}
-<div class="login-card card">
-  <h1>欢迎回来</h1>
-  <p class="login-tagline muted">请使用管理员分配给你的账号登录智能巡检系统。</p>
-  {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
-  <form method="post" action="{{ (context_path or '') + '/login' }}" class="form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <input type="hidden" name="next" value="{{ next }}">
-    <label class="field">
-      <span>用户名</span>
-      <input name="username" value="{{ username }}" autocomplete="username" autofocus required>
-    </label>
-    <label class="field">
-      <span>密码</span>
-      <input name="password" type="password" autocomplete="current-password" required>
-    </label>
-    <button type="submit" class="btn primary">登 录</button>
-  </form>
+{# 登录页（2026-11-12 重设计）：左右分栏品牌页，视觉基准 docs/ui/ops-platform-home.html。
+   恒定深色品牌时刻（不随 data-theme 切换，登录页没有主题切换钮）。
+   表单契约零改动：字段名 / CSRF / next / autocomplete / 错误条结构都是
+   smoke 与 browser 车道钉死的。 #}
+<div class="login-shell">
+  {# 左 7 列：品牌区 #}
+  <section class="login-brand" aria-label="产品介绍">
+    <span class="login-logo">
+      <span class="login-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>
+      </span>
+      <b>IIMS</b><small>智能运维平台</small>
+    </span>
+    <h1 class="login-title">让每一次故障<br><span class="login-grad">都无所遁形</span></h1>
+    <p class="login-sub">巡检、告警、趋势与自动化处置收敛到同一个控制台——故障发现更快、定位更准、处置更稳。</p>
+    <ul class="login-feats">
+      <li>
+        <span class="login-feat-ic" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M1 8h3l2-5 4 10 2-5h3"/></svg></span>
+        <span class="login-feat-txt"><b>实时监控告警</b><span>秒级指标采集，warning / critical 分级通知</span></span>
+        <span class="login-led" aria-hidden="true"></span>
+      </li>
+      <li>
+        <span class="login-feat-ic" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M13.7 8A5.7 5.7 0 1 1 12.2 3.9"/><path d="M12.2 1.6v2.5h2.5"/></svg></span>
+        <span class="login-feat-txt"><b>自动化巡检</b><span>一键巡检 + 定时调度，报告自动归档</span></span>
+        <span class="login-led" aria-hidden="true"></span>
+      </li>
+      <li>
+        <span class="login-feat-ic" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M8 2a4 4 0 0 0-4 4v3l-1.3 2.6h10.6L12 9V6a4 4 0 0 0-4-4z"/><path d="M6.7 13.6a1.4 1.4 0 0 0 2.6 0"/></svg></span>
+        <span class="login-feat-txt"><b>主动告警引擎</b><span>阈值越线即邮件触达，抑制窗口防打扰</span></span>
+        <span class="login-led login-led-warn" aria-hidden="true"></span>
+      </li>
+    </ul>
+    <p class="login-version mono">IIMS v{{ version }} · 智能巡检系统</p>
+  </section>
+
+  {# 右 5 列：玻璃拟态登录卡 #}
+  <section class="login-panel">
+    <div class="login-card">
+      <h2>欢迎回来</h2>
+      <p class="login-tagline">请使用管理员分配给你的账号登录智能巡检系统。</p>
+      {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+      <form method="post" action="{{ (context_path or '') + '/login' }}" class="form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="next" value="{{ next }}">
+        <label class="field">
+          <span>用户名</span>
+          <input name="username" value="{{ username }}" autocomplete="username" autofocus required>
+        </label>
+        <label class="field">
+          <span>密码</span>
+          <input name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <button type="submit" class="btn primary login-submit">登 录</button>
+      </form>
+      <p class="login-help">遇到问题请联系系统管理员。</p>
+    </div>
+  </section>
 </div>
 {% endblock %}

@@ -73,17 +73,17 @@
         {% set w1 = bar_w * row.targets / bar_max %}
         {% set w2 = bar_w * row.instances / bar_max %}
         {% set w3 = bar_w * row.hosts / bar_max %}
-        <text x="142" y="{{ y + 15 }}" text-anchor="end" font-size="11.5" fill="#5a6a80">{% if row.name | length > 12 %}{{ row.name[:12] }}…{% else %}{{ row.name }}{% endif %}</text>
-        {% if row.targets %}<rect x="150" y="{{ y }}" width="{{ w1 | round(1) }}" height="15" rx="3" fill="#2E75B6"><title>{{ row.name }}：应用巡检项 {{ row.targets }}</title></rect>{% endif %}
-        {% if row.instances %}<rect x="{{ (150 + w1) | round(1) }}" y="{{ y }}" width="{{ w2 | round(1) }}" height="15" rx="3" fill="#0F9B9B"><title>{{ row.name }}：数据库实例 {{ row.instances }}</title></rect>{% endif %}
-        {% if row.hosts %}<rect x="{{ (150 + w1 + w2) | round(1) }}" y="{{ y }}" width="{{ w3 | round(1) }}" height="15" rx="3" fill="#7B68A6"><title>{{ row.name }}：主机 {{ row.hosts }}</title></rect>{% endif %}
-        <text x="{{ (158 + w1 + w2 + w3) | round(1) }}" y="{{ y + 13 }}" font-size="11" font-weight="700" fill="#1F497D">{{ row.total }}</text>
+        <text x="142" y="{{ y + 15 }}" text-anchor="end" font-size="11.5" style="fill:var(--chart-label)">{% if row.name | length > 12 %}{{ row.name[:12] }}…{% else %}{{ row.name }}{% endif %}</text>
+        {% if row.targets %}<rect x="150" y="{{ y }}" width="{{ w1 | round(1) }}" height="15" rx="3" style="fill:var(--chart-1)"><title>{{ row.name }}：应用巡检项 {{ row.targets }}</title></rect>{% endif %}
+        {% if row.instances %}<rect x="{{ (150 + w1) | round(1) }}" y="{{ y }}" width="{{ w2 | round(1) }}" height="15" rx="3" style="fill:var(--chart-2)"><title>{{ row.name }}：数据库实例 {{ row.instances }}</title></rect>{% endif %}
+        {% if row.hosts %}<rect x="{{ (150 + w1 + w2) | round(1) }}" y="{{ y }}" width="{{ w3 | round(1) }}" height="15" rx="3" style="fill:var(--chart-3)"><title>{{ row.name }}：主机 {{ row.hosts }}</title></rect>{% endif %}
+        <text x="{{ (158 + w1 + w2 + w3) | round(1) }}" y="{{ y + 13 }}" font-size="11" font-weight="700" style="fill:var(--chart-point)">{{ row.total }}</text>
         {% endfor %}
       </svg>
       <div class="legend">
-        <span class="li"><i style="background:#2E75B6"></i>应用巡检项 <b>{{ totals.targets }}</b></span>
-        <span class="li"><i style="background:#0F9B9B"></i>数据库实例 <b>{{ totals.instances }}</b></span>
-        <span class="li"><i style="background:#7B68A6"></i>主机资产 <b>{{ totals.hosts }}</b></span>
+        <span class="li"><i style="background:var(--chart-1)"></i>应用巡检项 <b>{{ totals.targets }}</b></span>
+        <span class="li"><i style="background:var(--chart-2)"></i>数据库实例 <b>{{ totals.instances }}</b></span>
+        <span class="li"><i style="background:var(--chart-3)"></i>主机资产 <b>{{ totals.hosts }}</b></span>
       </div>
       {% else %}
       <div class="empty"><span class="ei">◈</span>可见范围内还没有配置任何巡检对象</div>
@@ -102,14 +102,14 @@
       <svg class="chart" viewBox="0 0 220 220" preserveAspectRatio="xMidYMid meet" role="img" aria-label="项目最近结论分布">
         {% for seg in donut %}
         {% if seg.full %}
-        <circle cx="110" cy="110" r="{{ seg.r }}" fill="none" stroke="{{ seg.color }}" stroke-width="{{ seg.sw }}"><title>{{ seg.label }} {{ seg.count }}</title></circle>
+        <circle cx="110" cy="110" r="{{ seg.r }}" fill="none" style="stroke:{{ seg.color }}" stroke-width="{{ seg.sw }}"><title>{{ seg.label }} {{ seg.count }}</title></circle>
         {% else %}
-        <path d="{{ seg.d }}" fill="{{ seg.color }}"><title>{{ seg.label }} {{ seg.count }}</title></path>
+        <path d="{{ seg.d }}" style="fill:{{ seg.color }}"><title>{{ seg.label }} {{ seg.count }}</title></path>
         {% endif %}
-        <text x="{{ seg.tx }}" y="{{ seg.ty }}" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">{{ seg.count }}</text>
+        <text x="{{ seg.tx }}" y="{{ seg.ty }}" text-anchor="middle" font-size="12" font-weight="700" style="fill:var(--donut-num)">{{ seg.count }}</text>
         {% endfor %}
-        <text x="110" y="108" text-anchor="middle" font-size="20" font-weight="800" fill="#1F497D">{{ verdict.total }}</text>
-        <text x="110" y="126" text-anchor="middle" font-size="11" fill="#8a99ad">个项目</text>
+        <text x="110" y="108" text-anchor="middle" font-size="20" font-weight="800" style="fill:var(--chart-point)">{{ verdict.total }}</text>
+        <text x="110" y="126" text-anchor="middle" font-size="11" style="fill:var(--muted-2)">个项目</text>
       </svg>
       <div class="legend">
         {% for seg in donut %}
@@ -136,28 +136,28 @@
       {% set n = host_chart | length %}
       {% set bw = 560 / n %}
       <svg class="chart" viewBox="0 0 640 240" preserveAspectRatio="xMidYMid meet" role="img" aria-label="主机资源水位">
-        <line x1="40" y1="210" x2="600" y2="210" stroke="#e2e8f0"></line>
-        <line x1="40" y1="84" x2="600" y2="84" stroke="#f4e3c4" stroke-dasharray="4 3"></line>
-        <text x="34" y="88" text-anchor="end" font-size="10" fill="#8a99ad">70%</text>
-        <line x1="40" y1="66" x2="600" y2="66" stroke="#f0cfcd" stroke-dasharray="4 3"></line>
-        <text x="34" y="70" text-anchor="end" font-size="10" fill="#8a99ad">80%</text>
+        <line x1="40" y1="210" x2="600" y2="210" style="stroke:var(--chart-axis)"></line>
+        <line x1="40" y1="84" x2="600" y2="84" style="stroke:var(--chart-warn-soft-line)" stroke-dasharray="4 3"></line>
+        <text x="34" y="88" text-anchor="end" font-size="10" style="fill:var(--muted-2)">70%</text>
+        <line x1="40" y1="66" x2="600" y2="66" style="stroke:var(--chart-crit-soft-line)" stroke-dasharray="4 3"></line>
+        <text x="34" y="70" text-anchor="end" font-size="10" style="fill:var(--muted-2)">80%</text>
         {% for host in host_chart %}
         {% set x = 40 + loop.index0 * bw + bw * 0.16 %}
         {% set bwi = bw * 0.28 %}
         {% if host.disk_usage is not none %}
         {% set dh = 180 * ([host.disk_usage, 100] | min) / 100 %}
-        <rect x="{{ x | round(1) }}" y="{{ (210 - dh) | round(1) }}" width="{{ bwi | round(1) }}" height="{{ dh | round(1) }}" rx="3" fill="{% if host.disk_usage >= 80 %}#C0504D{% elif host.disk_usage >= 70 %}#E08E31{% else %}#2E75B6{% endif %}"><title>{{ host.project }} {{ host.ip }} 磁盘 {{ host.disk_usage }}%</title></rect>
+        <rect x="{{ x | round(1) }}" y="{{ (210 - dh) | round(1) }}" width="{{ bwi | round(1) }}" height="{{ dh | round(1) }}" rx="3" style="fill:{% if host.disk_usage >= 80 %}var(--chart-critline){% elif host.disk_usage >= 70 %}var(--chart-warnline){% else %}var(--chart-1){% endif %}"><title>{{ host.project }} {{ host.ip }} 磁盘 {{ host.disk_usage }}%</title></rect>
         {% endif %}
         {% if host.memory_usage is not none %}
         {% set mh = 180 * ([host.memory_usage, 100] | min) / 100 %}
-        <rect x="{{ (x + bwi + 4) | round(1) }}" y="{{ (210 - mh) | round(1) }}" width="{{ bwi | round(1) }}" height="{{ mh | round(1) }}" rx="3" fill="{% if host.memory_usage >= 80 %}#C0504D{% elif host.memory_usage >= 70 %}#E08E31{% else %}#0F9B9B{% endif %}"><title>{{ host.project }} {{ host.ip }} 内存 {{ host.memory_usage }}%</title></rect>
+        <rect x="{{ (x + bwi + 4) | round(1) }}" y="{{ (210 - mh) | round(1) }}" width="{{ bwi | round(1) }}" height="{{ mh | round(1) }}" rx="3" style="fill:{% if host.memory_usage >= 80 %}var(--chart-critline){% elif host.memory_usage >= 70 %}var(--chart-warnline){% else %}var(--chart-2){% endif %}"><title>{{ host.project }} {{ host.ip }} 内存 {{ host.memory_usage }}%</title></rect>
         {% endif %}
-        <text x="{{ (x + bwi + 2) | round(1) }}" y="226" text-anchor="middle" font-size="9.5" fill="#5a6a80">{{ host.ip[-8:] }}</text>
+        <text x="{{ (x + bwi + 2) | round(1) }}" y="226" text-anchor="middle" font-size="9.5" style="fill:var(--muted-2)">{{ host.ip[-8:] }}</text>
         {% endfor %}
       </svg>
       <div class="legend">
-        <span class="li"><i style="background:#2E75B6"></i>根分区磁盘</span>
-        <span class="li"><i style="background:#0F9B9B"></i>内存</span>
+        <span class="li"><i style="background:var(--chart-1)"></i>根分区磁盘</span>
+        <span class="li"><i style="background:var(--chart-2)"></i>内存</span>
         <span class="li">虚线：70% 警戒档 / 80% 告警线</span>
         {% if host_no_data %}<span class="li">另有 <b>{{ host_no_data }}</b> 台主机尚未采到指标</span>{% endif %}
       </div>
@@ -187,14 +187,14 @@
       {% set ns.points = ns.points ~ (cx | round(1)) ~ "," ~ (cy | round(1)) ~ " " %}
       {% endfor %}
       <svg class="chart" viewBox="0 0 640 240" preserveAspectRatio="xMidYMid meet" role="img" aria-label="报告产出趋势">
-        <line x1="40" y1="206" x2="600" y2="206" stroke="#e2e8f0"></line>
-        <polyline points="{{ ns.points }}" fill="none" stroke="#2E75B6" stroke-width="2"></polyline>
+        <line x1="40" y1="206" x2="600" y2="206" style="stroke:var(--chart-axis)"></line>
+        <polyline points="{{ ns.points }}" fill="none" style="stroke:var(--chart-1)" stroke-width="2"></polyline>
         {% for day in report_days %}
         {% set cx = 40 + loop.index0 * bw + bw / 2 %}
         {% set cy = 206 - 170 * day.count / vmax %}
-        <circle cx="{{ cx | round(1) }}" cy="{{ cy | round(1) }}" r="4" fill="#1F497D"><title>{{ day.date }}：{{ day.count }} 份</title></circle>
-        <text x="{{ cx | round(1) }}" y="{{ (cy - 9) | round(1) }}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1F497D">{{ day.count }}</text>
-        <text x="{{ cx | round(1) }}" y="224" text-anchor="middle" font-size="9.5" fill="#5a6a80">{{ day.date[5:] }}</text>
+        <circle cx="{{ cx | round(1) }}" cy="{{ cy | round(1) }}" r="4" style="fill:var(--chart-point)"><title>{{ day.date }}：{{ day.count }} 份</title></circle>
+        <text x="{{ cx | round(1) }}" y="{{ (cy - 9) | round(1) }}" text-anchor="middle" font-size="10.5" font-weight="700" style="fill:var(--chart-point)">{{ day.count }}</text>
+        <text x="{{ cx | round(1) }}" y="224" text-anchor="middle" font-size="9.5" style="fill:var(--muted-2)">{{ day.date[5:] }}</text>
         {% endfor %}
       </svg>
       {% else %}

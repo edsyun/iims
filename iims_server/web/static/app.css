@@ -1,18 +1,17 @@
-/* IIMS 服务器版样式（手写版；2026-11-11 布局改版：顶栏 → 左侧栏 + 全宽 fluid）。
+/* IIMS 服务器版样式（手写版；2026-11-11 布局改版左侧栏 + fluid；2026-11-12 双主题化）。
  *
- * 设计语言源自 docs/workbench/iims-workbench.html（IIMS 智能巡检工作台）：
- *   - **深蓝主色**（navy / blue / cyan）+ **青/橙/红/绿/紫 语义色板**与工作台同源
- *   - **布局（2026-11-11 起）**：深蓝左侧栏（.sidebar，登录后才渲染）+ 全宽 fluid 内容区
- *     （.container 不再有 1200px 上限），对齐 Grafana / KubeSphere 的后台骨架；
- *     ≤900px 侧栏收成图标栏，≤720px 折回顶部横向导航条
- *   - **卡片** 加 .card-header / .card-body 结构,头部左侧三色条
- *   - **KPI 数字条** 沿用 .stats,但每条加左侧色条(同 workbench .kpi::before)
- *   - **组件层**(.kpi / .pill / .card-h / .card-b / .insight / .sec-title / .note-box /
- *     .tbl-wrap / .mini-bar / .busy / .cnt / .filters / .legend / .g2~.g12)与工作台
- *     **同名同源**,见文件末尾「工作台组件层」一节——新页面直接复用这些类名即可
+ * 设计语言基准：docs/ui/ops-platform-home.html（浅色默认 + 深色可选，见 :root
+ * 设计令牌区注释）。历史演进：
+ *   - 布局（2026-11-11）：深蓝左侧栏（.sidebar，登录后才渲染）+ 全宽 fluid 内容区
+ *     （.container 无 1200px 上限）；≤900px 侧栏收成图标栏，≤720px 折回顶部横向导航条
+ *   - 主题（2026-11-12）：:root 浅色令牌 + [data-theme="dark"] 深色覆盖；
+ *     切换入口在 base.html 侧栏底部（localStorage 持久化，防 FOUC 脚本在 <head>）
+ *   - navy 面板色板（表头/主按钮）为两主题通用的品牌锚；语义色 ok/warn/fail
+ *     结构不变，色值按主题分档（深色档提亮保 AA）
+ *   - 侧栏（2026-11-12 二次设计）：随主题两套——深色=登录页同源深黑+辉光+微网格，
+ *     浅色=白底细边框+渐变点缀；全部走 --sb-* 变量组（见 :root 注释）
  *
  * 约束（规格 D5）：**不用 npm、不引公网 CDN**——本文件离线直发。
- * 类名刻意保持与 Tailwind 习惯一致,便于届时平滑替换。
  * 图标一律内联 SVG（见模板）,不引图标字体。
  *
  * 设计原则：
@@ -21,13 +20,24 @@
  *      不改名不删名；测试与 browser 车道钉死的结构（page-context / KPI 的 t-v /
  *      ok-text / tag / mono / form grid-form / span.num / div.alert.error）一律不动。
  *   2. **单一权威**——慢 SQL 分档与"过线"的阈值见 `core/slow_sql_thresholds.py` 与
- *      `core/host_thresholds.py`；这里只引用、不另写一套。
- *      组件层配色与工作台 .kpi 同源(改一处要改两处)。
+ *      `core/host_thresholds.py`；这里只引用、不另写一套。慢 SQL 分档**色值**历史上
+ *      与离线日报同源（改一处要改两处）；主题化后服务端走变量分档，日报保持浅色 hex。
  *   3. **离线可用**——不引外部字体、不引图标字体、不引外部资源；纯 CSS。
  */
 
 :root {
-  /* === 工作台同源色板（与 iims-workbench.html 的 :root 一致,改了要同步） === */
+  /* ============================================================
+   * 设计令牌（2026-11-12 双主题化）：
+   *   - 基准设计稿：docs/ui/ops-platform-home.html（浅色默认 + 深色可选）
+   *   - `:root` = 浅色令牌；`[data-theme="dark"]`（base.html 切换按钮写入）
+   *     覆盖为深色科技风。历史「与 iims-workbench.html 同源」的 navy 面板色
+   *     保留为品牌锚（表头/侧栏/主按钮），语义色结构 ok/warn/fail 不变。
+   *   - ⚠️ 慢 SQL 分档色（--slow-*）历史上与离线日报（iims/core/report.py
+   *     内联浅色样式）同源；主题化后服务端两套色值各自成档，日报仍保持
+   *     浅色 hex 不变——分档**阈值**唯一来源仍是 core/slow_sql_thresholds.py。
+   * ============================================================ */
+
+  /* === 品牌面板色板（navy 系：表头底 / 主按钮 / 侧栏同源，两主题通用） === */
   --navy: #1F497D;
   --navy-d: #163760;
   --navy-l: #2E75B6;
@@ -40,28 +50,53 @@
   --green: #4E9A51;
   --gold: #C9A227;
 
-  /* === 中性色（与色板协调） === */
-  --bg: #eef2f7;
-  --bg-grad-1: #e7eef8;
+  /* === 中性面板与文字（浅色） === */
+  --bg: #f6f8fb;
+  --bg-grad-1: #eef2f8;
   --panel: #ffffff;
-  --panel-2: #f6f9fd;
-  --text: #1a2434;
-  --text-soft: #374151;
-  --muted: #5a6a80;
-  --muted-2: #8a99ad;
-  --line: #e2e8f0;
+  --panel-2: #f2f6fb;
+  --text: #0e1726;
+  --text-soft: #27354a;
+  --muted: #5c6b80;
+  --muted-2: #8593a6;
+  --line: #e3e9f1;
   --line-soft: #eef1f6;
   --line-2: #e7ecf3;
 
-  /* === 品牌（与工作台 navy 同源） === */
+  /* === 品牌（文字档 / 链接档 / 面板档分离：深色主题只动文字档与链接档） === */
   --brand: var(--navy);
   --brand-l: var(--navy-l);
   --brand-d: var(--navy-d);
   --brand-soft: #eaf2fb;
   --brand-soft-2: #d3e4f6;
   --brand-hover: var(--navy-d);
+  --brand-text: var(--navy);   /* h2 / KPI 大数字 / insight 强调等品牌文字 */
+  --link: var(--navy-l);       /* 正文链接与可交互强调 */
 
-  /* === 语义色（与原 ok / warn / fail 对齐,采用工作台同源配色） === */
+  /* === 表格表头（底 / 文字 / 底边，浅色沿用深蓝表头） === */
+  --th-bg: var(--navy);
+  --th-text: #ffffff;
+  --th-border: var(--navy-d);
+  --th-soft-bg: var(--navy-l);  /* 次级表头（慢 SQL 明细表） */
+
+  /* === 表格行 / 输入域 / 控件底色 === */
+  --zebra: #f8fafd;
+  --row-hover: #eef5fc;
+  --field-bg: #ffffff;
+  --field-border: #d5dee9;
+  --btn-border: #d5dee9;
+  --bar-track: #eef1f6;         /* mini-bar / progress 底槽 */
+  --bar-fill: var(--navy-l);    /* mini-bar / progress 填充 */
+  --busy-track: #cfdcea;
+  --scrollbar: #c3cede;
+  --scrollbar-hover: #a8b6cb;
+  --backdrop: rgba(15, 23, 42, 0.5);
+  --pill-neutral-bg: #eef1f6;
+  --pill-neutral-border: #dde3ec;
+  --card-hl-bg: linear-gradient(180deg, #ffffff 0%, #fbfcff 100%);
+  --insight-bg: linear-gradient(90deg, #f4f8fd, #fafcfe);
+
+  /* === 语义色（浅色：文字档深、底色档浅，保证 AA） === */
   --ok: #2f7a33;
   --ok-soft: #eaf7ea;
   --ok-line: #cfe9d0;
@@ -71,11 +106,86 @@
   --fail: #b23b38;
   --fail-soft: #fdecea;
   --fail-line: #f6d3d1;
+  --alert-error-text: #963533;
+  --alert-ok-text: #2f6b33;
+  --alert-warn-text: #7a5f1c;
+  --alert-row-warn-hover: #fdf0c8;
+  --alert-row-crit-hover: #fbd9d6;
 
-  /* === 慢 SQL 分档（与工作台配色同源；改这里要改两处:这里 + workbench CSS） === */
+  /* === 告警徽标（alert-badge，浅色档；原第二个 :root 并入此处，见 1235 行注释） === */
+  --alert-warn: #d4a017;
+  --alert-warn-soft: #fef7e0;
+  --alert-warn-line: #f5e6b8;
+  --alert-critical: #c0392b;
+  --alert-critical-soft: #fde8e6;
+  --alert-critical-line: #f5c6c2;
+  --alert-critical-text: #8b2a23;
+
+  /* === tag 彩色档（cyan / purple：底 / 文字 / 边，浅色） === */
+  --tag-cyan-bg: #e5f6f6;
+  --tag-cyan-fg: #0b7d7d;
+  --tag-cyan-bd: #c7ebeb;
+  --tag-purple-bg: #f4f0f8;
+  --tag-purple-fg: #6b5a91;
+  --tag-purple-bd: #e3daf0;
+
+  /* === 慢 SQL 分档（浅色；阈值唯一来源仍是 core/slow_sql_thresholds.py） === */
   --slow-fine: #0b7d7d;
   --slow-notice: #a8761b;
   --slow-severe: #b03a2e;
+  --slow-notice-bg: #fdf7e8;
+  --slow-severe-bg: #fcf1f0;
+
+  /* === note-box（金色提醒，浅色） === */
+  --note-bg: #fffdf5;
+  --note-line: #f0e3c0;
+  --note-text: #6b5a25;
+  --note-text-strong: #8a6d1f;
+
+  /* === ho-table 单元格 hover 加深档 === */
+  --ho-bad-hover: #fbdcd9;
+  --ho-watch-hover: #fdedd2;
+
+  /* === 主按钮：设计稿电光蓝→青渐变（两主题各自的对比度档） === */
+  --accent-grad: linear-gradient(135deg, #1d6fd8, #0891b2);
+
+  /* === 侧栏（--sb-*：浅色主题=白底细边框 + 品牌渐变点缀） === */
+  --sb-bg: #ffffff;
+  --sb-text: #27354a;
+  --sb-text-strong: #0e1726;
+  --sb-muted: #5c6b80;
+  --sb-line: #e3e9f1;
+  --sb-border: #e3e9f1;
+  --sb-hover-bg: #f2f6fb;
+  --sb-glow: rgba(59, 130, 246, 0.06);
+  --sb-grid: rgba(31, 73, 125, 0.045);
+  --sb-active-bg: var(--brand-soft);
+  --sb-active-color: var(--brand-text);
+  --sb-active-shadow: none;
+  --sb-indicator: linear-gradient(180deg, #3b82f6, #22d3ee);
+  --sb-danger: var(--fail);
+  --sb-mark-shadow: 0 4px 14px rgba(59, 130, 246, 0.30);
+
+  /* === 图表色板（index 直绘 SVG / trend 页 Python 渲染共用） === */
+  --chart-1: #2E75B6;   /* 应用巡检 / 折线主色 */
+  --chart-2: #0F9B9B;   /* 数据库实例 / 内存 */
+  --chart-3: #7B68A6;   /* 主机资产 */
+  --chart-line: #2E75B6;
+  --chart-fill: rgba(46, 117, 182, 0.10);
+  --chart-point: #1F497D;
+  --chart-grid: #e8e8e8;
+  --chart-axis: #e2e8f0;
+  --chart-label: var(--muted);
+  --chart-warnline: #E08E31;
+  --chart-critline: #C0504D;
+  --chart-warn-band: rgba(224, 142, 49, 0.08);
+  --chart-crit-band: rgba(192, 80, 77, 0.08);
+  --chart-up: #b4232a;    /* 趋势偏离度：上升（红=恶化告警语义） */
+  --chart-down: #1f7a4d;  /* 下降（绿） */
+  --chart-flat: var(--muted-2);
+  --chart-warn-soft-line: #f4e3c4;   /* 水位图 70% 警戒虚线（浅） */
+  --chart-crit-soft-line: #f0cfcd;   /* 水位图 80% 告警虚线（浅） */
+  --donut-num: #ffffff;              /* 环形图分段数字（压在色块上） */
 
   /* === 阴影 / 圆角 / 节奏 === */
   --radius-sm: 4px;
@@ -91,9 +201,153 @@
   --gap-4: 16px;
   --gap-5: 20px;
   --gap-6: 24px;
+}
 
-  /* === 顶栏（深蓝渐变） === */
-  --topbar-grad: linear-gradient(175deg, #20487a 0%, #1a3c66 55%, #132d4f 100%);
+/* ============================================================
+   深色主题（base.html 的切换按钮把 data-theme="dark" 写到 <html>）。
+   覆盖「面板 / 文字 / 链接 / 语义 / 侧栏」档位；navy 面板色板（表头/主按钮底）
+   保持不动。侧栏走 --sb-*：深色套与登录页同源（深黑底 + 辉光 + 微网格）。
+   对比度基线：正文 #e8eef7 / 弱化 #9fb0c3 在 #0b1220 上均 ≥ 7:1。
+   ============================================================ */
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #0b1220;
+  --bg-grad-1: #0d1524;
+  --panel: #131d31;
+  --panel-2: #0f1828;
+  --text: #e8eef7;
+  --text-soft: #c3cede;
+  --muted: #9fb0c3;
+  --muted-2: #7e90a6;
+  --line: rgba(255, 255, 255, 0.09);
+  --line-soft: rgba(255, 255, 255, 0.06);
+  --line-2: rgba(255, 255, 255, 0.08);
+
+  --brand-soft: rgba(59, 130, 246, 0.14);
+  --brand-soft-2: rgba(59, 130, 246, 0.30);
+  --brand-hover: #8db8e8;
+  --brand-text: #8db8e8;
+  --link: #5da2e8;
+
+  --th-bg: #1b2a44;
+  --th-text: #dbe7f6;
+  --th-border: rgba(255, 255, 255, 0.14);
+  --th-soft-bg: #223450;
+
+  --zebra: rgba(255, 255, 255, 0.035);
+  --row-hover: rgba(59, 130, 246, 0.10);
+  --field-bg: #0f1828;
+  --field-border: rgba(255, 255, 255, 0.16);
+  --btn-border: rgba(255, 255, 255, 0.16);
+  --bar-track: rgba(255, 255, 255, 0.10);
+  --bar-fill: #5da2e8;
+  --busy-track: rgba(255, 255, 255, 0.18);
+  --scrollbar: #2a3a55;
+  --scrollbar-hover: #3a4d70;
+  --backdrop: rgba(2, 8, 20, 0.62);
+  --pill-neutral-bg: rgba(255, 255, 255, 0.07);
+  --pill-neutral-border: rgba(255, 255, 255, 0.16);
+  --card-hl-bg: linear-gradient(180deg, rgba(59, 130, 246, 0.07), rgba(59, 130, 246, 0.01));
+  --insight-bg: linear-gradient(90deg, rgba(59, 130, 246, 0.09), rgba(59, 130, 246, 0.02));
+
+  /* 语义色：文字档提亮到深底 AA 以上，底色档换半透明 */
+  --ok: #4ade80;
+  --ok-soft: rgba(52, 211, 153, 0.12);
+  --ok-line: rgba(52, 211, 153, 0.32);
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.12);
+  --warn-line: rgba(251, 191, 36, 0.32);
+  --fail: #f87171;
+  --fail-soft: rgba(248, 113, 113, 0.12);
+  --fail-line: rgba(248, 113, 113, 0.32);
+  --alert-error-text: #f3b0ac;
+  --alert-ok-text: #7fd88a;
+  --alert-warn-text: #e3c578;
+  --alert-row-warn-hover: rgba(251, 191, 36, 0.18);
+  --alert-row-crit-hover: rgba(248, 113, 113, 0.20);
+
+  /* 告警徽标（alert-badge）档位同步提亮 */
+  --alert-warn: #fbbf24;
+  --alert-warn-soft: rgba(251, 191, 36, 0.12);
+  --alert-warn-line: rgba(251, 191, 36, 0.32);
+  --alert-warn-text: #e3c578;
+  --alert-critical: #f87171;
+  --alert-critical-soft: rgba(248, 113, 113, 0.12);
+  --alert-critical-line: rgba(248, 113, 113, 0.32);
+  --alert-critical-text: #f3b0ac;
+
+  /* tag 彩色档（深色：半透明底 + 亮文字） */
+  --tag-cyan-bg: rgba(34, 211, 238, 0.12);
+  --tag-cyan-fg: #2dd4bf;
+  --tag-cyan-bd: rgba(34, 211, 238, 0.32);
+  --tag-purple-bg: rgba(167, 139, 250, 0.12);
+  --tag-purple-fg: #b9a7f5;
+  --tag-purple-bd: rgba(167, 139, 250, 0.32);
+
+  --slow-fine: #2dd4bf;
+  --slow-notice: #fbbf24;
+  --slow-severe: #f87171;
+  --slow-notice-bg: rgba(251, 191, 36, 0.10);
+  --slow-severe-bg: rgba(248, 113, 113, 0.10);
+
+  --note-bg: rgba(201, 162, 39, 0.08);
+  --note-line: rgba(201, 162, 39, 0.30);
+  --note-text: #d8c26a;
+  --note-text-strong: #e6d489;
+
+  --ho-bad-hover: rgba(248, 113, 113, 0.22);
+  --ho-watch-hover: rgba(251, 191, 36, 0.20);
+
+  --accent-grad: linear-gradient(135deg, #3b82f6, #22d3ee);
+
+  --chart-1: #5da2e8;
+  --chart-2: #22d3ee;
+  --chart-3: #a78bfa;
+  --chart-line: #4da3ff;
+  --chart-fill: rgba(59, 130, 246, 0.16);
+  --chart-point: #7bb1ef;
+  --chart-grid: rgba(255, 255, 255, 0.09);
+  --chart-axis: rgba(255, 255, 255, 0.14);
+  --chart-warnline: #f59e0b;
+  --chart-critline: #f87171;
+  --chart-warn-band: rgba(245, 158, 11, 0.10);
+  --chart-crit-band: rgba(248, 113, 113, 0.10);
+  --chart-up: #f87171;
+  --chart-down: #34d399;
+  --chart-warn-soft-line: rgba(245, 158, 11, 0.45);
+  --chart-crit-soft-line: rgba(248, 113, 113, 0.45);
+  --donut-num: #0b1220;
+
+  /* 彩色装饰档同步提亮（图例色块 / mini-bar 变体 / kpi 色条） */
+  --green: #4ade80;
+  --orange: #f59e0b;
+  --red: #f87171;
+  --cyan: #22d3ee;
+  --teal: #2dd4bf;
+  --purple: #a78bfa;
+  --gold: #d4b04a;
+
+  --shadow-1: 0 1px 3px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(2, 8, 20, 0.5);
+  --shadow-2: 0 4px 12px rgba(2, 8, 20, 0.45), 0 24px 64px rgba(2, 8, 20, 0.55);
+  --shadow-focus: 0 0 0 3px rgba(77, 163, 255, 0.30);
+
+  /* === 侧栏（--sb-*：深色主题=与登录页同源的深黑底 + 顶部辉光 + 微网格） === */
+  --sb-bg: linear-gradient(180deg, #0d1526 0%, #0b1220 58%, #0a0f1a 100%);
+  --sb-text: #c3cede;
+  --sb-text-strong: #ffffff;
+  --sb-muted: #9fb0c3;
+  --sb-line: rgba(255, 255, 255, 0.09);
+  --sb-border: rgba(255, 255, 255, 0.09);
+  --sb-hover-bg: rgba(255, 255, 255, 0.08);
+  --sb-glow: rgba(59, 130, 246, 0.16);
+  --sb-grid: rgba(255, 255, 255, 0.04);
+  --sb-active-bg: linear-gradient(90deg, #3b82f6, #22d3ee);
+  --sb-active-color: #ffffff;
+  --sb-active-shadow: 0 2px 12px rgba(59, 130, 246, 0.35);
+  --sb-indicator: rgba(255, 255, 255, 0.85);
+  --sb-danger: #f0a8a6;
+  --sb-mark-shadow: 0 4px 14px rgba(59, 130, 246, 0.35);
 }
 
 * { box-sizing: border-box; }
@@ -110,15 +364,15 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* 滚动条(沿用工作台风格,浅蓝灰) */
+/* 滚动条（跟随主题） */
 ::-webkit-scrollbar { width: 9px; height: 9px; }
-::-webkit-scrollbar-thumb { background: #c3cede; border-radius: 5px; }
-::-webkit-scrollbar-thumb:hover { background: #a8b6cb; }
+::-webkit-scrollbar-thumb { background: var(--scrollbar); border-radius: 5px; }
+::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-hover); }
 ::-webkit-scrollbar-track { background: transparent; }
 
 /* 让链接在长文本中也保持可见性（默认 <a> 继承 .text,本规则只补色） */
-a { color: var(--navy-l); }
-a:hover { color: var(--navy-d); text-decoration: underline; }
+a { color: var(--link); }
+a:hover { color: var(--brand-hover); text-decoration: underline; }
 
 /* ============ Layout：左侧栏 + 全宽内容区（2026-11-11 布局改版） ============
  * 骨架（base.html）：.layout(flex) > .sidebar(深蓝导航,登录后才渲染) + .main(内容列)。
@@ -127,40 +381,62 @@ a:hover { color: var(--navy-d); text-decoration: underline; }
  * （没有它 flex 子项拒绝收缩，宽表格会把整层布局撑破）。 */
 .layout { display: flex; min-height: 100vh; align-items: stretch; }
 
-/* ---- 左侧栏：深蓝渐变（延续原顶栏配色），sticky 占满视口高、自身可滚 ---- */
+/* ---- 左侧栏（2026-11-12 随主题两套设计，基准登录页语言） ----
+ * 深色：与登录页同源——深黑底 + 顶部电光蓝辉光 + 微网格纹理；
+ * 浅色：白底 + 细边框分隔 + 品牌渐变点缀。全部走 --sb-* 变量。 */
 .sidebar {
   flex: 0 0 220px; width: 220px;
   display: flex; flex-direction: column;
-  background: linear-gradient(180deg, #20487a 0%, #1a3c66 60%, #132d4f 100%);
-  color: #c8dcf2;
+  background: var(--sb-bg);
+  color: var(--sb-text);
+  border-right: 1px solid var(--sb-border);
   position: sticky; top: 0; height: 100vh; overflow-y: auto;
   z-index: 50;
 }
+/* 顶部辉光 + 工程网格纹理（radial mask 向下渐隐，只铺上 42% 高度） */
+.sidebar::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background:
+    radial-gradient(300px 170px at 26% 0%, var(--sb-glow), transparent 70%),
+    linear-gradient(var(--sb-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--sb-grid) 1px, transparent 1px);
+  background-size: auto, 40px 40px, 40px 40px;
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, transparent 42%);
+  mask-image: linear-gradient(180deg, #000 0%, transparent 42%);
+}
+.brand, .nav, .sidebar-foot { position: relative; z-index: 1; }
 .brand {
   display: flex; align-items: center; gap: 10px;
   padding: 18px 16px 14px;
   font-weight: 700; font-size: 15px; letter-spacing: 0.3px;
-  color: #ffffff; text-decoration: none;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--sb-text-strong); text-decoration: none;
+  border-bottom: 1px solid var(--sb-line);
 }
-.brand:hover { color: #ffffff; text-decoration: none; opacity: .92; }
+.brand:hover { color: var(--sb-text-strong); text-decoration: none; opacity: .92; }
 .brand-mark {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 30px; height: 30px; flex: 0 0 30px; border-radius: 8px;
-  background: #ffffff; color: var(--navy-d);
-  font-weight: 800; font-size: 13px; letter-spacing: -0.5px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+  width: 30px; height: 30px; flex: 0 0 30px; border-radius: 9px;
+  /* 与登录页 .login-mark 同款：电光蓝→青渐变 + 脉搏线图标 */
+  background: linear-gradient(135deg, #3b82f6, #22d3ee);
+  color: #ffffff;
+  box-shadow: var(--sb-mark-shadow);
 }
-.brand-text { white-space: nowrap; }
+.brand-mark svg { width: 17px; height: 17px; }
+.brand-text { white-space: nowrap; line-height: 1.25; }
+.brand-text b { display: block; font-size: 14px; color: var(--sb-text-strong); }
+.brand-text small {
+  display: block; font-size: 11px; font-weight: 500;
+  color: var(--sb-muted); letter-spacing: 0.2px;
+}
 
-/* 导航：纵向列表（图标 + 文字）；active = 渐变高亮底 + 左侧白亮条 */
+/* 导航：纵向列表（图标 + 文字）；active = 主题各自的强调胶囊 + 指示条 */
 .nav {
   display: flex; flex-direction: column; gap: 2px;
   padding: 10px; flex: 1;
 }
 .nav a {
   display: flex; align-items: center; gap: 10px;
-  color: #c8dcf2; text-decoration: none;
+  color: var(--sb-text); text-decoration: none;
   padding: 8px 12px; border-radius: 7px;
   font-weight: 500; font-size: 13.5px; white-space: nowrap;
   transition: background-color .15s ease, color .15s ease;
@@ -172,42 +448,56 @@ a:hover { color: var(--navy-d); text-decoration: underline; }
   stroke-linecap: round; stroke-linejoin: round;
   opacity: .9;
 }
-.nav a:hover { background: rgba(255, 255, 255, 0.10); color: #ffffff; text-decoration: none; }
+.nav a:hover { background: var(--sb-hover-bg); color: var(--sb-text-strong); text-decoration: none; }
 .nav a.active {
-  background: linear-gradient(90deg, #2E75B6, #3f88c9);
-  color: #ffffff; font-weight: 600;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+  background: var(--sb-active-bg);
+  color: var(--sb-active-color); font-weight: 600;
+  box-shadow: var(--sb-active-shadow);
 }
 .nav a.active::before {
   content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px;
-  background: #ffffff; border-radius: 2px; opacity: .85;
+  background: var(--sb-indicator); border-radius: 2px; opacity: .9;
 }
 
-/* 侧栏底部：当前用户 + 个人设置 + 退出 */
+/* 侧栏底部：当前用户 + 个人设置 + 主题切换 + 退出 */
 .sidebar-foot {
   margin-top: auto;
   padding: 12px 16px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-top: 1px solid var(--sb-line);
 }
 .whoami {
   display: flex; align-items: center; gap: 10px;
-  color: #c8dcf2; font-size: 13px;
+  color: var(--sb-text); font-size: 13px;
   flex-wrap: wrap;
 }
 .who {
-  font-weight: 600; color: #ffffff;
+  font-weight: 600; color: var(--sb-text-strong);
   max-width: 100%; overflow: hidden; text-overflow: ellipsis;
 }
-.whoami a { color: #c8dcf2; text-decoration: none; }
-.whoami a:hover { color: #ffffff; text-decoration: underline; }
+.whoami a { color: var(--sb-text); text-decoration: none; }
+.whoami a:hover { color: var(--sb-text-strong); text-decoration: underline; }
+/* 主题切换按钮（侧栏内，随 --sb-* 变量走两套主题） */
+.theme-toggle {
+  width: 28px; height: 28px; flex: 0 0 28px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--sb-line); border-radius: 8px;
+  background: transparent; color: var(--sb-text);
+  cursor: pointer; padding: 0;
+  transition: background-color .15s ease, color .15s ease, border-color .15s ease;
+}
+.theme-toggle:hover { background: var(--sb-hover-bg); color: var(--sb-text-strong); border-color: var(--sb-text-muted, var(--sb-line)); }
+.theme-toggle .ti { width: 15px; height: 15px; }
+/* 浅色主题显示月亮（点击切去深色），深色显示太阳 */
+[data-theme="dark"] .theme-toggle .ti-moon { display: none; }
+html:not([data-theme="dark"]) .theme-toggle .ti-sun { display: none; }
 .inline-form { display: inline-flex; align-items: center; margin: 0; }
 .linklike {
-  background: none; border: none; color: #c8dcf2;
+  background: none; border: none; color: var(--sb-text);
   cursor: pointer; padding: 0; font: inherit; text-decoration: none;
 }
-.linklike:hover { color: #ffffff; text-decoration: underline; }
-.linklike.danger { color: #f0a8a6; }
-.linklike.danger:hover { color: #ffd5d3; }
+.linklike:hover { color: var(--sb-text-strong); text-decoration: underline; }
+.linklike.danger { color: var(--sb-danger); }
+.linklike.danger:hover { color: var(--sb-text-strong); }
 
 /* ---- 内容列：全宽 fluid；短页面时 footer 钉在视口底 ---- */
 .main {
@@ -225,25 +515,25 @@ h1 {
 }
 h1::before {
   content: ""; width: 4px; height: 20px;
-  background: var(--navy-l); border-radius: 2px; display: inline-block;
+  /* 品牌渐变竖条（与登录页/侧栏 mark 同一强调语言） */
+  background: linear-gradient(180deg, #3b82f6, #22d3ee);
+  border-radius: 2px; display: inline-block;
 }
 h2 {
   font-size: 15px; font-weight: 700; margin: 0 0 10px;
-  color: var(--navy);
+  color: var(--brand-text);
   display: flex; align-items: center; gap: 8px;
   letter-spacing: 0.2px;
 }
 h3 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: var(--text-soft); }
 
-/* 页面级"面包屑"链接块（项目名 + 返回上级链接） */
+/* 页面级"面包屑"链接块（项目名 + 返回上级链接）——2026-11-12 轻量化：
+   去掉色块卡片，只留渐变左条 + 弱化文字（对齐登录页的克制语言） */
 .page-context {
   color: var(--muted); font-size: 13px;
-  margin: -10px 0 18px;
-  padding: 8px 14px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--navy-l);
-  border-radius: 0 8px 8px 0;
+  margin: -6px 0 18px;
+  padding: 2px 14px;
+  border-left: 3px solid var(--link);
 }
 .page-context a { color: var(--navy-l); text-decoration: none; }
 .page-context a:hover { color: var(--navy-d); text-decoration: underline; }
@@ -257,13 +547,13 @@ h3 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: var(--text-so
   padding: 16px 20px;
   margin-bottom: 16px;
   box-shadow: var(--shadow-1);
-  transition: box-shadow .18s ease, transform .18s ease;
+  transition: box-shadow .18s ease, transform .18s ease, border-color .18s ease;
 }
-.card:hover { box-shadow: var(--shadow-2); }
+.card:hover { box-shadow: var(--shadow-2); border-color: var(--brand-soft-2); }
 .card.muted { background: var(--panel-2); }
 .card.highlight {
   border-color: var(--brand-soft-2);
-  background: linear-gradient(180deg, #ffffff 0%, #fbfcff 100%);
+  background: var(--card-hl-bg);
   position: relative;
 }
 .card.highlight::before {
@@ -324,7 +614,7 @@ h3 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: var(--text-so
 .stats li:nth-child(6)::before { background: var(--red); }
 .stats li:hover { transform: translateY(-2px); box-shadow: var(--shadow-2); }
 .stats .num {
-  font-size: 24px; font-weight: 700; color: var(--navy);
+  font-size: 24px; font-weight: 700; color: var(--brand-text);
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.2px;
   line-height: 1.15;
@@ -343,16 +633,16 @@ h3 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: var(--text-so
   vertical-align: middle;
 }
 .table th {
-  /* 与工作台 table.tbl th 一致:深蓝底 + 白字 */
-  background: var(--navy);
-  color: #ffffff;
+  /* 深蓝底 + 白字（浅色）；深色主题换深面板底（见 --th-* 变量） */
+  background: var(--th-bg);
+  color: var(--th-text);
   font-weight: 600; font-size: 12.5px;
   letter-spacing: 0.2px;
-  border-bottom: 1px solid var(--navy-d);
+  border-bottom: 1px solid var(--th-border);
   position: sticky; top: 0;
 }
-.table tbody tr:nth-child(even) { background: #f8fafd; }
-.table tbody tr:hover { background: #eef5fc; }
+.table tbody tr:nth-child(even) { background: var(--zebra); }
+.table tbody tr:hover { background: var(--row-hover); }
 .table tbody tr:last-child td { border-bottom: 0; }
 .table pre { margin: 0; white-space: pre-wrap; }
 
@@ -364,7 +654,7 @@ h3 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: var(--text-so
    仍保留与品牌色一致，但视觉重量回归到"提示文案"的级别。 */
 .table.info-list th {
   background: var(--brand-soft);
-  color: var(--navy);
+  color: var(--brand-text);
   border-bottom: 1px solid var(--brand-soft-2);
   position: static;            /* 关掉 sticky：信息行不需要吸顶 */
   font-weight: 600;
@@ -419,15 +709,15 @@ h3 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: var(--text-so
 .tag.tag-ok { background: var(--ok-soft); color: var(--ok); border-color: var(--ok-line); }
 .tag.tag-warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-line); }
 .tag.tag-fail { background: var(--fail-soft); color: var(--fail); border-color: var(--fail-line); }
-.tag.tag-muted { background: #eef1f6; color: var(--muted); border-color: #dde3ec; }
+.tag.tag-muted { background: var(--pill-neutral-bg); color: var(--muted); border-color: var(--pill-neutral-border); }
 
 /* 状态 pill（用于主机状态 / 巡检结果）：比 .tag 稍大、带左侧色点 */
 .status-pill {
   display: inline-flex; align-items: center; gap: 6px;
   padding: 3px 11px; border-radius: 999px;
   font-size: 12.5px; font-weight: 600;
-  background: #eef1f6; color: var(--text-soft);
-  border: 1px solid #dde3ec;
+  background: var(--pill-neutral-bg); color: var(--text-soft);
+  border: 1px solid var(--pill-neutral-border);
 }
 .status-pill::before {
   content: ""; width: 8px; height: 8px; border-radius: 50%;
@@ -448,9 +738,7 @@ h3 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: var(--text-so
 .dot.dot-muted { background: var(--muted); }
 
 /* ============ Forms ============ */
-.login-card { max-width: 420px; margin: 64px auto; padding: 28px 28px 24px; }
-.login-card h1 { margin-bottom: 4px; }
-.login-card .login-tagline { color: var(--muted); margin: 0 0 20px; }
+/* 登录卡样式在下方「Login 页面」专节（2026-11-12 重设计为左右分栏品牌页） */
 
 .form { display: block; }
 .field { display: block; margin-bottom: 14px; }
@@ -461,12 +749,12 @@ h3 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: var(--text-so
 }
 .field input, .field textarea, .field select {
   width: 100%; padding: 9px 12px; font: inherit;
-  border: 1px solid #d5dee9; border-radius: 7px;
-  background: #fff;
+  border: 1px solid var(--field-border); border-radius: 7px;
+  background: var(--field-bg);
   transition: border-color .15s ease, box-shadow .15s ease;
 }
 .field input:focus, .field textarea:focus, .field select:focus {
-  outline: none; border-color: var(--navy-l); box-shadow: var(--shadow-focus);
+  outline: none; border-color: var(--link); box-shadow: var(--shadow-focus);
 }
 .field textarea { min-height: 90px; resize: vertical; }
 /* 字段级帮助文本：紧跟输入框下方的灰色说明（K8s / RocketMQ 表单引入） */
@@ -494,25 +782,32 @@ label.check:hover { color: var(--text-soft); }
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   padding: 7px 14px; font: inherit; font-weight: 500;
   cursor: pointer;
-  border: 1px solid #d5dee9; border-radius: 7px;
-  background: #fff; color: var(--text);
+  border: 1px solid var(--btn-border); border-radius: 7px;
+  background: var(--field-bg); color: var(--text);
   text-decoration: none;
   transition: background-color .15s ease, border-color .15s ease, color .15s ease, box-shadow .15s ease;
 }
-.btn:hover { border-color: var(--navy-l); color: var(--navy-l); background: var(--brand-soft); }
+.btn:hover { border-color: var(--link); color: var(--link); background: var(--brand-soft); }
 .btn:active { transform: translateY(1px); }
 .btn:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
 .btn.primary {
-  background: var(--navy); border-color: var(--navy); color: #fff;
+  /* 设计稿电光蓝→青渐变主按钮（--accent-grad 按主题分对比度档） */
+  background: var(--accent-grad); border-color: transparent; color: #fff;
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(31, 73, 125, 0.18);
+  box-shadow: 0 2px 12px var(--brand-soft-2);
 }
-.btn.primary:hover { background: var(--navy-d); border-color: var(--navy-d); color: #fff; }
+.btn.primary:hover {
+  background: var(--accent-grad); border-color: transparent; color: #fff;
+  filter: saturate(1.15) brightness(1.06);
+}
 .btn.danger {
   background: var(--fail); border-color: var(--fail); color: #fff;
 }
 .btn.danger:hover { background: #9a3331; border-color: #9a3331; color: #fff; }
-.btn.ghost { background: transparent; border-color: transparent; color: var(--navy-l); }
+/* 深色主题下 --fail 提亮为文字档，白字不够对比 → 按钮底换回深红面板档 */
+[data-theme="dark"] .btn.danger { background: #c0392b; border-color: #c0392b; }
+[data-theme="dark"] .btn.danger:hover { background: #a53330; border-color: #a53330; }
+.btn.ghost { background: transparent; border-color: transparent; color: var(--link); }
 .btn.ghost:hover { background: var(--brand-soft); border-color: transparent; }
 .btn.sm { padding: 4px 10px; font-size: 13px; border-radius: var(--radius-sm); }
 .btn .btn-icon { width: 14px; height: 14px; }
@@ -528,7 +823,7 @@ label.check:hover { color: var(--text-soft); }
   width: 140px;
   transition: border-color .15s ease, box-shadow .15s ease;
 }
-.inline-input:focus { outline: none; border-color: var(--navy-l); box-shadow: var(--shadow-focus); }
+.inline-input:focus { outline: none; border-color: var(--link); box-shadow: var(--shadow-focus); }
 
 /* ============ Alerts（沿用工作台 banner 三色,左侧色点 + 软底色） ============ */
 .alert {
@@ -545,11 +840,11 @@ label.check:hover { color: var(--text-soft); }
   margin-top: 9px; border-radius: 50%;
   background: var(--muted);
 }
-.alert.error { background: var(--fail-soft); border-color: var(--fail-line); color: #963533; }
+.alert.error { background: var(--fail-soft); border-color: var(--fail-line); color: var(--alert-error-text); }
 .alert.error::before { background: var(--fail); }
-.alert.ok { background: var(--ok-soft); border-color: var(--ok-line); color: #2f6b33; }
+.alert.ok { background: var(--ok-soft); border-color: var(--ok-line); color: var(--alert-ok-text); }
 .alert.ok::before { background: var(--ok); }
-.alert.warn { background: var(--warn-soft); border-color: var(--warn-line); color: #7a5f1c; }
+.alert.warn { background: var(--warn-soft); border-color: var(--warn-line); color: var(--alert-warn-text); }
 .alert.warn::before { background: var(--warn); }
 /* 告警正文容器。`.alert` 是**横向** flex（左侧 ::before 圆点）,所以一段告警里若有**多个**
    元素（主机上报那段就是 `<p>说明</p>` + `.command-block`）,必须整体包一层 `.alert-body`:
@@ -590,38 +885,175 @@ label.check:hover { color: var(--text-soft); }
 
 /* ============ Progress ============ */
 .progress {
-  background: #e5e7eb; border-radius: 999px;
+  background: var(--bar-track); border-radius: 999px;
   height: 8px; overflow: hidden; margin: 8px 0;
   border: 1px solid var(--line-soft);
 }
-.progress .bar { background: var(--navy-l); height: 100%; transition: width .3s ease; }
+.progress .bar { background: var(--bar-fill); height: 100%; transition: width .3s ease; }
 
 /* ============ Pager ============ */
 .pager { display: flex; gap: 16px; margin-top: 14px; align-items: center; }
 .pager a { color: var(--navy-l); text-decoration: none; }
 .pager a:hover { text-decoration: underline; }
 
-/* ============ Login 页面：深蓝渐变背景 + 浮起卡片（贴齐工作台调性） ============ */
+/* ============ Login 页面（2026-11-12 重设计：左右分栏品牌页，基准 ops-platform-home） ============
+ * 登录是品牌时刻：**恒定深色**，不随 data-theme 切换（登录页没有主题切换钮），
+ * 因此本节全部用固定深色字面量、不用主题变量——浅色主题下进登录页也是深色，属预期。
+ * 表单契约（字段名 / CSRF / next / autocomplete / 错误条结构）零改动，
+ * smoke 与 browser 车道钉死了这些选择器。 */
 body.login-bg {
-  /* 与 workbench .sidebar 同款渐变,微调角度让其更"页" */
-  background: linear-gradient(160deg, #20487a 0%, #1a3c66 55%, #132d4f 100%);
-  background-attachment: fixed;
+  background:
+    radial-gradient(720px 380px at 16% 6%, rgba(59, 130, 246, 0.16), transparent 62%),
+    radial-gradient(640px 340px at 88% 86%, rgba(34, 211, 238, 0.10), transparent 64%),
+    linear-gradient(165deg, #0d1526 0%, #0b1220 58%, #090e18 100%);
   min-height: 100vh;
 }
+/* 工程网格背景（radial mask 渐隐，只铺上半屏气质） */
+body.login-bg::before {
+  content: ""; position: fixed; inset: 0; pointer-events: none;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.045) 1px, transparent 1px);
+  background-size: 44px 44px;
+  -webkit-mask-image: radial-gradient(1100px 620px at 30% 12%, #000 30%, transparent 78%);
+  mask-image: radial-gradient(1100px 620px at 30% 12%, #000 30%, transparent 78%);
+}
+/* 深色页上的 footer 弱化（浅色令牌在深底上会发灰） */
+body.login-bg .footer { color: #7e90a6; }
+body.login-bg .footer .footer-sep { color: rgba(255, 255, 255, 0.14); }
+
+.login-shell {
+  max-width: 1160px; margin: 0 auto;
+  min-height: calc(100vh - 220px);
+  display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  gap: 56px; align-items: center;
+  padding: 40px 0 32px;
+  position: relative; /* 罩在网格层之上 */
+}
+
+/* ---- 左：品牌区 ---- */
+.login-brand { color: #e8eef7; }
+.login-logo {
+  display: inline-flex; align-items: center; gap: 10px;
+  font-weight: 700; font-size: 15px; color: #ffffff; letter-spacing: .3px;
+}
+.login-mark {
+  width: 32px; height: 32px; border-radius: 9px;
+  background: linear-gradient(135deg, #3b82f6, #22d3ee);
+  display: inline-flex; align-items: center; justify-content: center;
+  color: #ffffff; box-shadow: 0 4px 18px rgba(59, 130, 246, 0.35);
+}
+.login-mark svg { width: 18px; height: 18px; }
+.login-logo small { color: #9fb0c3; font-weight: 500; font-size: 12.5px; margin-left: 2px; }
+.login-title {
+  margin: 26px 0 12px;
+  font-size: clamp(32px, 3.6vw, 50px);
+  line-height: 1.2; font-weight: 800; letter-spacing: -0.5px; color: #ffffff;
+  /* 全局 h1::before 有品牌竖条，品牌大标题不需要 */
+}
+body.login-bg h1::before { display: none; }
+body.login-bg h1 { display: block; }
+.login-grad {
+  background: linear-gradient(120deg, #4da3ff, #22d3ee);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.login-sub { color: #9fb0c3; font-size: 15px; max-width: 30em; margin: 0; }
+.login-feats {
+  list-style: none; margin: 30px 0 0; padding: 0;
+  display: grid; gap: 12px; max-width: 460px;
+}
+.login-feats li {
+  display: flex; align-items: center; gap: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 12px; padding: 11px 14px;
+  transition: border-color .18s ease, background-color .18s ease;
+}
+.login-feats li:hover { border-color: rgba(77, 163, 255, 0.4); background: rgba(255, 255, 255, 0.06); }
+.login-feat-ic {
+  width: 34px; height: 34px; flex: 0 0 34px; border-radius: 10px;
+  background: rgba(59, 130, 246, 0.14); color: #4da3ff;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.login-feat-ic svg {
+  width: 17px; height: 17px;
+  fill: none; stroke: currentColor; stroke-width: 1.6;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.login-feat-txt { min-width: 0; }
+.login-feat-txt b { display: block; font-size: 13.5px; color: #e8eef7; font-weight: 600; }
+.login-feat-txt span { display: block; font-size: 12px; color: #9fb0c3; margin-top: 1px; }
+.login-led {
+  width: 8px; height: 8px; flex: 0 0 8px; margin-left: auto;
+  border-radius: 50%; background: #34d399;
+  animation: login-breathe 2.6s ease-in-out infinite;
+}
+.login-led-warn { background: #fbbf24; animation-name: login-breathe-warn; }
+@keyframes login-breathe {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+  50% { box-shadow: 0 0 0 5px rgba(52, 211, 153, 0.16); }
+}
+@keyframes login-breathe-warn {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(251, 191, 36, 0); }
+  50% { box-shadow: 0 0 0 5px rgba(251, 191, 36, 0.16); }
+}
+.login-version { color: #7e90a6; font-size: 12px; margin: 26px 0 0; }
+
+/* ---- 右：玻璃拟态登录卡 ---- */
+.login-panel { display: flex; justify-content: flex-end; }
 .login-card {
-  /* 浮起在深蓝背景上的白色卡片,带柔和阴影 */
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.28);
+  width: 100%; max-width: 420px;
+  background: rgba(17, 27, 46, 0.72);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 14px;
-  padding: 32px 32px 28px;
+  border-radius: 16px;
+  padding: 32px 30px 26px;
+  box-shadow: 0 24px 64px rgba(2, 8, 20, 0.55);
 }
-body.login-bg h1 {
-  color: var(--navy);
+.login-card h2 { margin: 0 0 6px; font-size: 22px; font-weight: 700; color: #ffffff; }
+.login-tagline { color: #9fb0c3; font-size: 13px; margin: 0 0 22px; }
+/* 卡内表单固定深色（此处浅色主题变量不适用） */
+.login-card .field > span { color: #9fb0c3; }
+.login-card .field input {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #e8eef7;
 }
-body.login-bg h1::before {
-  background: var(--navy-l);
+.login-card .field input:focus {
+  outline: none; border-color: #4da3ff;
+  box-shadow: 0 0 0 3px rgba(77, 163, 255, 0.22);
 }
-.login-card .btn.primary { font-weight: 600; letter-spacing: 1px; }
+.login-card .btn.primary {
+  width: 100%; margin-top: 6px; padding: 11px 16px;
+  font-weight: 600; letter-spacing: 2px;
+  background: linear-gradient(135deg, #3b82f6, #22d3ee);
+  border-color: transparent;
+  box-shadow: 0 6px 22px rgba(59, 130, 246, 0.30);
+}
+.login-card .btn.primary:hover {
+  background: linear-gradient(135deg, #3b82f6, #22d3ee);
+  border-color: transparent; color: #fff;
+  filter: saturate(1.15) brightness(1.06);
+}
+/* 错误条在深卡里用深色档（:root 里的语义色是浅色档） */
+.login-card .alert.error {
+  background: rgba(248, 113, 113, 0.12);
+  border-color: rgba(248, 113, 113, 0.32);
+  color: #f3b0ac;
+}
+.login-help { color: #7e90a6; font-size: 12px; text-align: center; margin: 18px 0 0; }
+
+/* 响应式：≤900px 单列（品牌区在上、登录卡居中）；≤640px 收起特性行聚焦登录 */
+@media (max-width: 900px) {
+  .login-shell { grid-template-columns: 1fr; gap: 28px; min-height: 0; padding-top: 24px; }
+  .login-panel { justify-content: center; }
+  .login-title br { display: none; }
+}
+@media (max-width: 640px) {
+  .login-feats { display: none; }
+  .login-card { padding: 26px 22px 22px; }
+}
 
 /* ============ 慢 SQL 监控（slow_sql.html / slow_sql_detail.html）。
    ⚠️ 这些类名是**展示契约**：模板经 `_slow_sql_macro.row_class(tier)` 产出 `slow-<tier>`,
@@ -635,17 +1067,17 @@ body.login-bg h1::before {
 .grid { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .grid th, .grid td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line-soft); }
 .grid th {
-  /* 与 .table th 一致:深蓝底白字 */
-  background: var(--navy); color: #ffffff; font-weight: 600;
+  /* 与 .table th 一致（--th-* 变量随主题） */
+  background: var(--th-bg); color: var(--th-text); font-weight: 600;
   font-size: 12.5px; letter-spacing: 0.2px;
-  border-bottom: 1px solid var(--navy-d);
+  border-bottom: 1px solid var(--th-border);
 }
 .grid code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
 
 .grid tbody tr.slow-fine td:first-child { border-left: 4px solid var(--slow-fine); }
-.grid tbody tr.slow-notice td { background: #fdf7e8; }
+.grid tbody tr.slow-notice td { background: var(--slow-notice-bg); }
 .grid tbody tr.slow-notice td:first-child { border-left: 4px solid var(--slow-notice); }
-.grid tbody tr.slow-severe td { background: #fcf1f0; }
+.grid tbody tr.slow-severe td { background: var(--slow-severe-bg); }
 .grid tbody tr.slow-severe td:first-child { border-left: 4px solid var(--slow-severe); }
 
 .slow-summary { margin: 8px 0 12px; font-size: 13.5px; color: var(--muted); }
@@ -718,7 +1150,7 @@ details.slow-rest > summary { cursor: pointer; color: var(--muted); font-size: 1
 .slow-expand-container { margin: 8px 0; }
 .slow-detail-table th, .slow-detail-table td { font-size: 12px; padding: 6px 8px; }
 .slow-detail-table { border: 1px solid var(--line-soft); border-radius: var(--radius); }
-.slow-detail-table thead th { background: var(--navy-l); font-size: 12px; }
+.slow-detail-table thead th { background: var(--th-soft-bg); font-size: 12px; }
 
 /* 工具条（慢 SQL 页 / 其它带下拉的筛选条）：一行排列 + 分隔线 */
 .toolbar {
@@ -737,10 +1169,10 @@ details.slow-rest > summary { cursor: pointer; color: var(--muted); font-size: 1
 }
 .toolbar select {
   padding: 6px 10px; font: inherit;
-  border: 1px solid #d5dee9; border-radius: 7px;
-  background: #fff;
+  border: 1px solid var(--field-border); border-radius: 7px;
+  background: var(--field-bg);
 }
-.toolbar select:focus { outline: none; border-color: var(--navy-l); box-shadow: var(--shadow-focus); }
+.toolbar select:focus { outline: none; border-color: var(--link); box-shadow: var(--shadow-focus); }
 
 /* "暂无数据 / 失败" 占位段落 */
 .section-empty {
@@ -763,13 +1195,13 @@ details.slow-rest > summary { cursor: pointer; color: var(--muted); font-size: 1
 
 /* ============ 导出配置包模态框（唯一样式来源:templates/_export_macro.html） ============ */
 .modal { position: fixed; inset: 0; z-index: 1000; }
-.modal-backdrop { position: absolute; inset: 0; background: rgba(15, 23, 42, 0.5); backdrop-filter: blur(2px); }
+.modal-backdrop { position: absolute; inset: 0; background: var(--backdrop); backdrop-filter: blur(2px); }
 .modal-content {
   position: relative; margin: 8vh auto; padding: 24px; width: 520px; max-width: 92vw;
   /* 长项目清单不能把口令框与提交按钮顶出视口：整层可滚 + 清单自己也有上限 */
   max-height: 84vh; overflow: auto;
-  background: var(--panel, #fff); border-radius: 14px;
-  box-shadow: 0 16px 48px rgba(15, 23, 42, 0.30);
+  background: var(--panel); border-radius: 14px;
+  box-shadow: var(--shadow-2);
   border: 1px solid var(--line);
 }
 .modal-content h2 { margin-top: 0; }
@@ -838,7 +1270,7 @@ details.slow-rest > summary { cursor: pointer; color: var(--muted); font-size: 1
 .kpi.c6::before { background: var(--red); }
 .kpi .t { font-size: 11.5px; color: var(--muted-2); margin-bottom: 7px; }
 .kpi .v {
-  font-size: 26px; font-weight: 700; color: var(--navy);
+  font-size: 26px; font-weight: 700; color: var(--brand-text);
   line-height: 1.1; font-variant-numeric: tabular-nums;
 }
 .kpi .v small { font-size: 12.5px; font-weight: 600; color: var(--muted); margin-left: 2px; }
@@ -877,41 +1309,41 @@ details.slow-rest > summary { cursor: pointer; color: var(--muted); font-size: 1
 .pill.g { color: var(--ok); background: var(--ok-soft); border-color: var(--ok-line); }
 .pill.warn { color: var(--warn); background: var(--warn-soft); border-color: var(--warn-line); }
 .pill.err { color: var(--fail); background: var(--fail-soft); border-color: var(--fail-line); }
-.pill.muted { color: var(--muted); background: #eef1f6; border-color: #dde3ec; }
+.pill.muted { color: var(--muted); background: var(--pill-neutral-bg); border-color: var(--pill-neutral-border); }
 /* （2026-11-11 布局改版）深蓝顶栏已移除，导航进左侧栏；胶囊只出现在浅色内容区，
    原先「蓝底反白」的 .topbar .pill 覆盖随之删除——pill 本体（浅色底）就是全部形态。 */
 
 /* 结论条（工作台 .insight 同款）：卡片底部的"一句话结论"，左侧 3px 蓝条 + 极淡渐变 */
 .insight {
-  background: linear-gradient(90deg, #f4f8fd, #fafcfe);
-  border-left: 3px solid var(--navy-l);
+  background: var(--insight-bg);
+  border-left: 3px solid var(--link);
   border-radius: 0 7px 7px 0;
   padding: 9px 13px; margin-top: 12px;
   font-size: 12.5px; color: var(--muted); line-height: 1.75;
 }
-.insight b { color: var(--navy); font-weight: 700; }
+.insight b { color: var(--brand-text); font-weight: 700; }
 .insight .em { color: var(--orange); font-weight: 700; }
 .insight .ok { color: var(--green); font-weight: 700; }
 
 /* 小节标题（工作台 .sec-title 同款）。服务端 h1 已有竖条，h2 没有——
    需要"带竖条的小标题"时用 .sec-title，不要去改 h2（h2 还用在 .card-header 里）。 */
 .sec-title {
-  font-size: 14px; font-weight: 700; color: var(--navy);
+  font-size: 14px; font-weight: 700; color: var(--brand-text);
   margin: 4px 0 12px;
   display: flex; align-items: center; gap: 8px;
 }
 .sec-title::before {
   content: ""; width: 3px; height: 14px; flex: 0 0 3px;
-  background: var(--navy-l); border-radius: 2px;
+  background: var(--link); border-radius: 2px;
 }
 
 /* 提醒框（工作台 .note-box 同款）：金色左侧条，用于"口径说明/注意事项" */
 .note-box {
-  background: #fffdf5; border: 1px solid #f0e3c0; border-left: 3px solid var(--gold);
+  background: var(--note-bg); border: 1px solid var(--note-line); border-left: 3px solid var(--gold);
   border-radius: 0 8px 8px 0; padding: 11px 14px; margin: 12px 0;
-  font-size: 12.5px; color: #6b5a25; line-height: 1.8;
+  font-size: 12.5px; color: var(--note-text); line-height: 1.8;
 }
-.note-box b { color: #8a6d1f; }
+.note-box b { color: var(--note-text-strong); }
 
 /* 表格容器（工作台 .tbl-wrap 同款）：给裸表格套圆角边框 + 内部滚动。
    里面的 .table th 是 sticky，行多时表头吸顶——只在 .tbl-wrap 里才生效（有滚动容器）。 */
@@ -924,10 +1356,10 @@ details.slow-rest > summary { cursor: pointer; color: var(--muted); font-size: 1
 /* 迷你水位条（工作台 .mini-bar 同款）：表格里的磁盘/内存百分比条 */
 .mini-bar {
   display: block; height: 6px; min-width: 52px;
-  background: #eef1f6; border-radius: 3px; overflow: hidden;
+  background: var(--bar-track); border-radius: 3px; overflow: hidden;
 }
 .mini-bar > i, .mini-bar > span {
-  display: block; height: 100%; border-radius: 3px; background: var(--navy-l);
+  display: block; height: 100%; border-radius: 3px; background: var(--bar-fill);
 }
 .mini-bar.warn > i, .mini-bar.warn > span { background: var(--orange); }
 .mini-bar.fail > i, .mini-bar.fail > span { background: var(--red); }
@@ -935,7 +1367,7 @@ details.slow-rest > summary { cursor: pointer; color: var(--muted); font-size: 1
 /* 加载中转圈（工作台 .busy 同款） */
 .busy {
   display: inline-block; width: 12px; height: 12px;
-  border: 2px solid #cfdcea; border-top-color: var(--navy-l);
+  border: 2px solid var(--busy-track); border-top-color: var(--bar-fill);
   border-radius: 50%; vertical-align: -2px; margin-right: 6px;
   animation: iims-spin .7s linear infinite;
 }
@@ -960,10 +1392,10 @@ details.slow-rest > summary { cursor: pointer; color: var(--muted); font-size: 1
 .filters label { font-size: 12px; color: var(--muted-2); }
 .filters select, .filters input {
   font: inherit; font-size: 13px; padding: 6px 10px;
-  border: 1px solid #d5dee9; border-radius: 7px; background: #fff; color: var(--text);
+  border: 1px solid var(--field-border); border-radius: 7px; background: var(--field-bg); color: var(--text);
 }
 .filters select:focus, .filters input:focus {
-  outline: none; border-color: var(--navy-l); box-shadow: var(--shadow-focus);
+  outline: none; border-color: var(--link); box-shadow: var(--shadow-focus);
 }
 .filters input[type="search"] { min-width: 200px; }
 
@@ -978,20 +1410,20 @@ details.slow-rest > summary { cursor: pointer; color: var(--muted); font-size: 1
 
 /* 计数 / 排版小工具类（与工作台同名同义） */
 .cnt { margin-left: auto; font-size: 12px; color: var(--muted-2); }
-.cnt b { color: var(--navy); font-size: 14px; }
+.cnt b { color: var(--brand-text); font-size: 14px; }
 .nowrap { white-space: nowrap; }
 .rowflex { display: flex; align-items: center; gap: 8px; }
 .right { margin-left: auto; }
 
 /* tag 补色：服务端原本只有 ok/warn/fail/muted 四档，工作台还有 cyan/purple/orange 等语义色，
    报告与巡检结论里要用（如"上报"=cyan、"容量风险"=purple）。配色与工作台 .tag.* 逐一同源。 */
-.tag.tag-navy { background: var(--brand-soft); color: var(--navy); border-color: var(--brand-soft-2); }
-.tag.tag-cyan { background: #e5f6f6; color: #0b7d7d; border-color: #c7ebeb; }
-.tag.tag-purple { background: #f4f0f8; color: #6b5a91; border-color: #e3daf0; }
+.tag.tag-navy { background: var(--brand-soft); color: var(--brand-text); border-color: var(--brand-soft-2); }
+.tag.tag-cyan { background: var(--tag-cyan-bg); color: var(--tag-cyan-fg); border-color: var(--tag-cyan-bd); }
+.tag.tag-purple { background: var(--tag-purple-bg); color: var(--tag-purple-fg); border-color: var(--tag-purple-bd); }
 .tag.tag-orange { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-line); }
 .tag.tag-red { background: var(--fail-soft); color: var(--fail); border-color: var(--fail-line); }
 .tag.tag-green { background: var(--ok-soft); color: var(--ok); border-color: var(--ok-line); }
-.tag.tag-gray { background: #eef1f6; color: var(--muted); border-color: #dde3ec; }
+.tag.tag-gray { background: var(--pill-neutral-bg); color: var(--muted); border-color: var(--pill-neutral-border); }
 
 /* 表格里的语义列：模板已经挂了这些类（多为数据/测试选择器用），
    这里只补"该有的视觉"——名称列加重、状态列不折行，避免长值把表格撑散。 */
@@ -1000,18 +1432,10 @@ td.host-ip { white-space: nowrap; }
 td.host-method, td.host-status, td.password-state, td.expected-status, td.password-cleared { white-space: nowrap; }
 td.password-state, td.password-cleared { color: var(--muted); }
 
-/* ============ 告警级别样式（A5：告警 UI 标识） ============ */
-/* 告警级别颜色变量 */
-:root {
-  --alert-warn: #d4a017;
-  --alert-warn-soft: #fef7e0;
-  --alert-warn-line: #f5e6b8;
-  --alert-warn-text: #7a5f1c;
-  --alert-critical: #c0392b;
-  --alert-critical-soft: #fde8e6;
-  --alert-critical-line: #f5c6c2;
-  --alert-critical-text: #8b2a23;
-}
+/* ============ 告警级别样式（A5：告警 UI 标识） ============
+ * 徽标色值已并入顶部 :root（浅色档）与 [data-theme="dark"]（深色档）——
+ * 这里**不再**留第二个 :root：同特异性的变量按源码顺序后者覆盖，
+ * 曾把深色块的档位盖回浅色值（深色告警行变浅黄底，2026-11-12 实测踩到）。 */
 
 /* 告警徽标 */
 .alert-badge {
@@ -1071,9 +1495,9 @@ td.password-state, td.password-cleared { color: var(--muted); }
 
 /* 告警表格行高亮（alerts.html 用的是 .grid 而非 .table，两个命名空间都要覆盖） */
 .table tbody tr.alert-row-warning, .grid tbody tr.alert-row-warning { background: var(--alert-warn-soft); }
-.table tbody tr.alert-row-warning:hover, .grid tbody tr.alert-row-warning:hover { background: #fdf0c8; }
+.table tbody tr.alert-row-warning:hover, .grid tbody tr.alert-row-warning:hover { background: var(--alert-row-warn-hover); }
 .table tbody tr.alert-row-critical, .grid tbody tr.alert-row-critical { background: var(--alert-critical-soft); }
-.table tbody tr.alert-row-critical:hover, .grid tbody tr.alert-row-critical:hover { background: #fbd9d6; }
+.table tbody tr.alert-row-critical:hover, .grid tbody tr.alert-row-critical:hover { background: var(--alert-row-crit-hover); }
 
 /* ---- 告警管理页（v1.1）：批量操作栏 / 复选框列 ---- */
 .batch-bar {
@@ -1180,8 +1604,8 @@ td.password-state, td.password-cleared { color: var(--muted); }
 .ho-table tbody td.cell-watch { background: var(--warn-soft); color: var(--warn); font-weight: 700; }
 .ho-table tbody td.cell-na { color: var(--muted-2); font-weight: 400; }
 .ho-table tbody td.cell-none { color: var(--muted-2); font-weight: 400; }
-.ho-table tbody tr:hover td.cell-bad { background: #fbdcd9; }
-.ho-table tbody tr:hover td.cell-watch { background: #fdedd2; }
+.ho-table tbody tr:hover td.cell-bad { background: var(--ho-bad-hover); }
+.ho-table tbody tr:hover td.cell-watch { background: var(--ho-watch-hover); }
 
 /* 行级导航线（与报告版同一词汇）：左缘 4px 色条，结论现算自 host_verdict()；整台未采集无线 */
 .ho-table tbody tr.ho-row-bad td:first-child { border-left: 4px solid var(--fail); }
@@ -1193,7 +1617,7 @@ td.password-state, td.password-cleared { color: var(--muted); }
 .ho-legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
 .ho-legend .lg-bad { background: var(--fail-soft); border: 1px solid var(--fail-line); }
 .ho-legend .lg-watch { background: var(--warn-soft); border: 1px solid var(--warn-line); }
-.ho-legend .lg-na { background: #eef1f6; border: 1px solid #dde3ec; }
+.ho-legend .lg-na { background: var(--pill-neutral-bg); border: 1px solid var(--pill-neutral-border); }
 .ho-legend .ho-hint { margin-left: auto; color: var(--muted-2); }
 
 /* 表底口径脚注 */
@@ -1207,4 +1631,12 @@ td.password-state, td.password-cleared { color: var(--muted); }
 
 @media (max-width: 720px) {
   .ho-legend .ho-hint { display: none; }
+}
+
+/* ============ 可访问性：减少动效（busy 转圈 / 告警呼吸灯 / 高亮徽标脉冲 / 登录状态灯） ============ */
+@media (prefers-reduced-motion: reduce) {
+  .busy { animation: none; }
+  .alert-badge.critical::before { animation: none; }
+  .login-led, .login-led-warn { animation: none; }
+  * { scroll-behavior: auto; }
 }

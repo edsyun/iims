@@ -271,8 +271,9 @@ def test_home_renders_charts_as_inline_svg(world, login, server_client):
     page = server_client.get("/").text
     for label in ("各项目巡检对象构成", "项目最近结论分布", "主机资源水位", "报告产出趋势"):
         assert f'aria-label="{label}"' in page, f"缺少图表：{label}"
-    # 主机水位取到真值（91% 内存 → 告警色红）
-    assert "10.1.0.1" in page and "#C0504D" in page
+    # 主机水位取到真值（91% 内存 → 告警档红）。色值 2026-11-12 起走主题变量
+    # （style="fill:var(--chart-critline)"），不再断言字面 hex。
+    assert "10.1.0.1" in page and "var(--chart-critline)" in page
 
 
 def test_home_watch_lists_failed_project_and_over_threshold_host(world, login, server_client):

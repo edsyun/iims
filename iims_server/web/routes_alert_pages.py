@@ -742,7 +742,9 @@ def trend_page(
                 {
                     "metric": name,
                     "label": _TREND_METRIC_LABELS.get(name, name),
-                    "svg": trend_chart.render_trend_svg(geo),
+                    # 深色调板（色值为 CSS 变量引用串）：SVG 随主题切换变色；
+                    # 日报走默认浅色调板，不受影响。
+                    "svg": trend_chart.render_trend_svg(geo, palette=trend_chart.PALETTE_DARK),
                     "agg": aggregations[name],
                     "count": len(points),
                     "has_threshold_bands": warn is not None or fail is not None,

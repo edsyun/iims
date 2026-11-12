@@ -39,11 +39,14 @@ VERDICT_OK = "ok"
 VERDICT_FAIL = "fail"
 VERDICT_NONE = "none"
 
-#: 环形图三档的中文标签与配色（与工作台 ``.tag.v-*`` / ``C`` 色谱同源）。
+#: 环形图三档的中文标签与配色。色值是 **CSS 变量引用串**（2026-11-12 主题化）：
+#: 模板里既用于图例 ``style="background:{{ seg.color }}"``，也用于 SVG
+#: ``style="fill/stroke:{{ seg.color }}"``（HTML 内联 SVG 支持 CSS 变量，
+#: 因此深浅主题下环形图自动跟随；勿把这里的值当 hex 用在 SVG 属性上）。
 VERDICT_STYLES: tuple[tuple[str, str, str], ...] = (
-    (VERDICT_OK, "正常", "#4E9A51"),
-    (VERDICT_FAIL, "异常", "#C0504D"),
-    (VERDICT_NONE, "未巡检", "#8a99ad"),
+    (VERDICT_OK, "正常", "var(--ok)"),
+    (VERDICT_FAIL, "异常", "var(--fail)"),
+    (VERDICT_NONE, "未巡检", "var(--muted-2)"),
 )
 
 #: 主机水位图取最近 N 台（按告警程度排序后截断）：项目多、主机多时图会挤成一团黑柱。

@@ -1039,6 +1039,18 @@ ALLOWED_INLINE_HANDLERS = {
 }
 
 
+def _assert_only_theme_script(html: str) -> None:
+    """整页只允许 base.html 的两段**第一方**主题脚本（都不含用户插值）。
+
+    2026-11-12 起 base.html 有 ``<head>`` 防 FOUC 脚本 + 尾部切换器各一段。
+    XSS 守卫语义不变：任何被注入的 ``<script``（用户 payload 走了 ``|safe``、
+    模板新加第三段脚本……）都会让计数 >2 而变红。
+    """
+    assert html.count("<script") == 2, f"页面 <script 数量异常（疑似注入）：{html.count('<script')}"
+    assert html.count('try{if(localStorage.getItem("iims-theme")') == 1, "缺少 head 防FOUC 主题脚本"
+    assert html.count("/* 主题切换") == 1, "缺少尾部主题切换脚本"
+
+
 @pytest.mark.parametrize(
     "payload,escaped",
     [
@@ -1064,8 +1076,8 @@ def test_list_name_column_and_aria_label_are_autoescaped(server_client, world, p
 
     # 正向：payload 真的渲染了，且是**转义后**的形态（不是被静默丢掉，那样断言语义就空了）
     assert escaped in page.text, f"名称列没出现转义后的 payload：{escaped!r}"
-    # 反向：整页没有可执行形态（裸 <script / 裸 <img）
-    assert "<script" not in page.text, "名称列出现可执行的 <script>"
+    # 反向：整页除第一方主题脚本外没有可执行形态（裸 <script / 裸 <img）
+    _assert_only_theme_script(page.text)
     assert "<img" not in page.text, "名称列出现可执行的 <img>"
     # 属性位置：真标签上的内联事件处理器只允许模板那两个固定 confirm
     handlers = inline_event_handlers(page.text)
