@@ -93,6 +93,9 @@ _TREND_METRIC_LABELS: dict[str, str] = {
 }
 _TREND_METRIC_LABELS.update(
     {
+        "cpu_loadavg": "CPU 负载（1 分钟）",
+        "cpu_loadavg_5": "CPU 负载（5 分钟）",
+        "cpu_loadavg_15": "CPU 负载（15 分钟）",
         "inode_usage": "inode 使用率",
         "slow_sql_count": "慢 SQL 数量",
         "connections": "连接数",
@@ -105,8 +108,13 @@ _TREND_METRIC_LABELS.update(ROCKETMQ_METRIC_LABELS)
 _TREND_METRIC_LABELS.update(K8S_METRIC_LABELS)
 
 #: 趋势页各 scope 的指标清单（与 B9 spec 的"支持的指标名"一一对应；
-#: Flink / RocketMQ / K8s 走时序模块白名单）
-_HOST_METRICS = ("cpu_usage", "memory_usage", "disk_usage", "inode_usage")
+#: Flink / RocketMQ / K8s 走时序模块白名单）。
+#: 主机 scope（2026-11-12）：cpu_usage 下线（口径是「开机以来均值」，趋势意义弱），
+#: 换成负载三键 cpu_loadavg/_5/_15（无量纲负载值，见 timeseries._HOST_METRICS）。
+_HOST_METRICS = (
+    "cpu_loadavg", "cpu_loadavg_5", "cpu_loadavg_15",
+    "memory_usage", "disk_usage", "inode_usage",
+)
 _DB_METRICS = ("slow_sql_count", "connections", "memory_usage", "disk_usage")
 _SCOPE_METRICS: dict[str, tuple[str, ...]] = {
     "host": _HOST_METRICS,
@@ -132,10 +140,17 @@ _SCOPE_LABELS = {
     "rocketmq_cluster": "RocketMQ 集群",
     "k8s_cluster": "K8s 集群",
 }
-#: 未勾选指标时的默认三项（按对象类型分派，闭集合内取值）。
+#: 未勾选指标时的默认项（按对象类型分派，闭集合内取值）。
+#: 主机默认勾负载三键 + 内存/磁盘共五项（cpu_usage 已下线，inode 保持手动勾选）；
+#: DB 维持历史默认（清单前三个核心指标），其余 scope 各三项——
+#: 2026-11-12 起去掉全局 [:3] 截断，默认项条数由各清单自定。
+_DB_DEFAULT_METRICS = ("slow_sql_count", "connections", "memory_usage")
 _DEFAULT_METRICS: dict[str, list[str]] = {
-    "host": [key for key, *_ in HOST_TREND_METRICS],
-    "db_instance": list(_DB_METRICS),
+    "host": [
+        "cpu_loadavg", "cpu_loadavg_5", "cpu_loadavg_15",
+        "memory_usage", "disk_usage",
+    ],
+    "db_instance": list(_DB_DEFAULT_METRICS),
     "flink_link": list(_FLINK_DEFAULT_METRICS),
     "rocketmq_cluster": list(_ROCKETMQ_DEFAULT_METRICS),
     "k8s_cluster": list(_K8S_DEFAULT_METRICS),
@@ -661,14 +676,14 @@ def trend_page(
         objects[0]["id"] if objects else "",
     )
 
-    # 指标闭集合：只认 spec 清单里的名字，逗号分隔多选；未选/乱填时回默认三项
-    # （主机 = HOST_TREND_METRICS 的前三个核心资源指标；DB = 清单前三个）
+    # 指标闭集合：只认 spec 清单里的名字，逗号分隔多选；未选/乱填时回默认集
+    # （主机 = 负载三键 + 内存/磁盘 共五项；DB = 前三个核心指标；Flink/RocketMQ/K8s 各三项）
     requested = [m.strip() for m in metrics.split(",") if m.strip()]
     selected_metrics = [m for m in requested if m in allowed_metrics]
     if not selected_metrics:
         selected_metrics = [
             m for m in _DEFAULT_METRICS[scope_type_value] if m in allowed_metrics
-        ][:3]
+        ]
 
     granularity_value = granularity if granularity in ("raw", "daily", "weekly") else "daily"
     range_value = range_ if range_ in _RANGES else "7d"
@@ -701,8 +716,9 @@ def trend_page(
             start_date=start_date,
             end_date=end_date,
         )
-        # 主机指标是百分比；DB 指标是计数（无单位，坐标轴按数值范围自适应）
-        unit = "%" if scope_type_value == "host" else ""
+        # 主机百分比指标（内存/磁盘/inode）带 %；负载三键是无量纲负载值；
+        # DB 指标是计数（无单位，坐标轴按数值范围自适应）
+        _HOST_PERCENT_METRICS = ("memory_usage", "disk_usage", "inode_usage")
         for name in selected_metrics:
             points = raw_series.get(name) or []
             agg = raw_agg.get(name)
@@ -734,7 +750,7 @@ def trend_page(
             geo = trend_chart.trend_line_geometry(
                 data,
                 avg_value=agg.avg if agg else None,
-                unit=unit,
+                unit="%" if name in _HOST_PERCENT_METRICS else "",
                 threshold_warn=warn,
                 threshold_fail=fail,
             )

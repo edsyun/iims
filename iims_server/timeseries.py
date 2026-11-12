@@ -46,8 +46,13 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 #: 主机摘里值得进时序的指标白名单（数值型；`over_80_partitions` 等文本型不进）。
-#: 口径与 `host_thresholds` 对齐：CPU/内存/磁盘/inode 四个百分比指标。
-_HOST_METRICS: tuple[str, ...] = ("cpu_usage", "memory_usage", "disk_usage", "inode_usage")
+#: 百分比四键（cpu_usage 的口径是「开机以来均值」）+ 负载三键（/proc/loadavg，
+#: 无量纲负载值非百分比；2026-11-12 起进时序供趋势页画「CPU 负载」曲线，
+#: cpu_usage 本身保留写入（历史连续），只是趋势页不再展示。
+_HOST_METRICS: tuple[str, ...] = (
+    "cpu_usage", "memory_usage", "disk_usage", "inode_usage",
+    "cpu_loadavg", "cpu_loadavg_5", "cpu_loadavg_15",
+)
 
 #: Flink 裸指标里值得画曲线的白名单（计划 §0 第 2 条：指标名保持裸名）。
 #: 排除 `tm_id_set_hash`（哈希）/ `collected_ts`（时间戳）/ 各布尔事件键——没有趋势意义。

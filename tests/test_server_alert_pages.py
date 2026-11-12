@@ -300,7 +300,7 @@ class TestTrendPage:
         )
         conn.commit()
         conn.close()
-        _seed_metric_points(slug, metric="cpu_usage")
+        _seed_metric_points(slug, metric="cpu_loadavg")
         _seed_metric_points(slug, metric="memory_usage")
 
         login("root", "RootSecret123")
@@ -308,7 +308,9 @@ class TestTrendPage:
         html = resp.text
         assert resp.status_code == 200
         assert "trend-chart" in html
-        assert "CPU 使用率" in html
+        # 2026-11-12 起主机趋势：cpu_usage 下线，负载三键上线
+        assert "CPU 负载（1 分钟）" in html
+        assert "CPU 使用率" not in html
         assert "内存使用率" in html
         # 聚合统计（均值/最高/最低）
         assert "均值" in html
@@ -344,14 +346,15 @@ class TestTrendPage:
         )
         conn.commit()
         conn.close()
-        _seed_metric_points(slug, metric="cpu_usage")
+        _seed_metric_points(slug, metric="cpu_loadavg")
 
         login("root", "RootSecret123")
         resp = server_client.get(
             f"/projects/{slug}/trend?scope=host&scope_id=127.0.0.1&metrics=evil,not_a_metric"
         )
         assert resp.status_code == 200
-        assert "CPU 使用率" in resp.text
+        # 默认勾选含负载三键（cpu_usage 已下线）；乱填的指标名不出现
+        assert "CPU 负载（1 分钟）" in resp.text
         assert "not_a_metric" not in resp.text
 
     def test_unknown_project_404(self, server_client, server_admin, login):

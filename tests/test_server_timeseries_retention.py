@@ -36,14 +36,19 @@ class TestHostRecords:
                         "memory_usage": 71.2,
                         "disk_usage": 63.0,
                         "inode_usage": 12.4,
+                        "cpu_loadavg": 0.64,
+                        "cpu_loadavg_5": 0.87,
+                        "cpu_loadavg_15": 0.96,
                     },
                 }
             ]
         }
         records = timeseries._host_records(hosts)
-        assert len(records) == 4
+        # 2026-11-12 起白名单扩到七键：百分比四键 + 负载三键（趋势页画负载曲线）
+        assert len(records) == 7
         assert {r["metric_name"] for r in records} == {
             "cpu_usage", "memory_usage", "disk_usage", "inode_usage",
+            "cpu_loadavg", "cpu_loadavg_5", "cpu_loadavg_15",
         }
         assert all(r["scope"] == "host" for r in records)
         assert all(r["scope_id"] == "10.0.0.1" for r in records)
