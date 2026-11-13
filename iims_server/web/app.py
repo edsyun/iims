@@ -38,6 +38,7 @@ from .routes_instances import router as instances_router
 from .routes_monitoring import router as monitoring_pages_router
 from .routes_monitoring_forms import router as monitoring_forms_router
 from .routes_monitoring_reports import router as monitoring_reports_router
+from .routes_ops_todo import router as ops_todo_router
 from .routes_projects import router as projects_router
 from .routes_targets import router as targets_router
 from .routes_agent import router as agent_router
@@ -271,6 +272,9 @@ def create_app(
     # 告警管理 + 指标趋势页面（v1.1 F1）：`/projects/{project_id}/alerts` 与
     # `/projects/{project_id}/trend` 都比 `/projects/{project_id}` 多一段，不冲突。
     app.include_router(alert_pages_router, prefix=prefix)
+    # 运维待办页面（迁移 0029）：`/projects/{project_id}/todos` 与行内 claim/resolve
+    # POST，同样多一段不冲突。
+    app.include_router(ops_todo_router, prefix=prefix)
 
     # ---------- 异常 → 响应（集中一处，避免每个路由都写一遍） ----------
 

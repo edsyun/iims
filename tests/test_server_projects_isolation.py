@@ -70,6 +70,7 @@ from iims_server.web import (  # noqa: E402
     routes_monitoring,
     routes_monitoring_forms,
     routes_monitoring_reports,
+    routes_ops_todo,
     routes_projects,
     routes_targets,
 )
@@ -515,6 +516,8 @@ _S2_ROUTERS = (
     routes_monitoring_forms,
     routes_monitoring_reports,
     routes_inspection,
+    # 运维待办（迁移 0029）：认领 / 关闭两条写路由进越权扫描（_form_for 已配表单）。
+    routes_ops_todo,
 )
 
 
@@ -693,6 +696,9 @@ _EXPECTED_WRITE_PATHS = frozenset(
         "/projects/{project_id}/monitoring/schedule",
         # 周报定时邮件（迁移 0026）：保存发送计划（星期 / 时刻 / 开关）。
         "/projects/{project_id}/weekly-report/schedule",
+        # 运维待办闭环（迁移 0029）：认领 / 关闭（两条都是单条操作，无批量）。
+        "/projects/{project_id}/todos/{todo_id}/claim",
+        "/projects/{project_id}/todos/{todo_id}/resolve",
         # S3 巡检执行器：启动 HTTP / 启动 DB / 停止轮次。
         "/projects/{project_id}/inspect/http",
         "/projects/{project_id}/inspect/db",
@@ -823,6 +829,11 @@ def _form_for(path: str, world: dict) -> dict:
         # 周报定时邮件：越权者提交一个"看起来会成功"的启用表单。
         "/projects/{project_id}/weekly-report/schedule": {
             "weekly_enabled": "1", "weekly_day": "1", "weekly_time": "08:00",
+        },
+        # 运维待办：认领（无字段）/ 关闭（附处置说明）。
+        "/projects/{project_id}/todos/{todo_id}/claim": {},
+        "/projects/{project_id}/todos/{todo_id}/resolve": {
+            "resolve_note": "已现场处理并恢复",
         },
         # S3：越权者提交一个"看起来会成功"的巡检启动/停止表单（csrf 由用例从 /me 取）。
         "/projects/{project_id}/inspect/http": {},
@@ -1025,6 +1036,9 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     # 密文泄漏盲区。两页都是 VIEW_REPORTS 只读（告警的写动作是 POST，不在本表范围）。
     ("alerts_page", "/projects/{slug}/alerts"),
     ("alert_detail", "/projects/{slug}/alerts/{alert_id}"),
+    # 运维待办列表页（迁移 0029，`routes_ops_todo.py`）：VIEW_REPORTS 只读
+    # （认领/关闭是 POST，不在本表范围）。必须登记——密文扫描按这张表遍历。
+    ("todos_page", "/projects/{slug}/todos"),
     ("trend_page", "/projects/{slug}/trend"),
     # v1.1.2 告警规则设置页（`routes_alert_pages.py`）：项目级配置页面。
     # 必须登记——第 4 条的"响应体不含秘密"扫描按这张表遍历，漏登记 = 给新页面留一个
@@ -1252,8 +1266,9 @@ def test_no_response_body_ever_contains_a_secret(
     # RocketMQ 集群管理 +3（列表 / 新建 / 编辑），K8s 集群管理 +3（列表 / 新建 / 编辑），
     # CMDB 资产台账 +3（列表 / 详情 / 编辑），日志监控 +1（`logs`，首屏不查 Doris），
     # 慢 SQL 实时审计 +1（`slow_sql_audit`，首屏同样不查 Doris），
+    # 运维待办 +1（`todos_page`，迁移 0029），
     # 都要过密文扫描（详情页展示集群配置，同样不许带出任何凭据密文）。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 54, f"页面清单只有 {len(pages)} 条：{pages}"
+    assert len(pages) == len(_PAGE_TEMPLATES) == 55, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"

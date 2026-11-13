@@ -81,6 +81,8 @@ PAGES = [
     ("monitoring_collect", "/projects/{pid}/monitoring/collect"),
     # S3 巡检轮次详情页：宿主是「停止」表单（`running` 时才渲染），必须被嵌套扫描覆盖。
     ("run_detail", "/runs/{rid}"),
+    # 运维待办列表页（迁移 0029）：每行一个认领/关闭表单——行内多表单正是本守卫的靶子。
+    ("todos_page", "/projects/{pid}/todos"),
     # S5 收尾：历史报告页（纯只读，没有表单；登记它是为了"新页面必须过扫描"这条纪律）。
     ("project_reports", "/projects/{pid}/reports"),
 ]

@@ -908,6 +908,41 @@ CREATE TABLE IF NOT EXISTS system_health (
 );
 """
 
+# 0029：运维待办闭环（2026-11-13 设计 §4）。巡检 fail 对象自动生成工作项（同对象
+# 至多一行未结 = 部分唯一索引），人工认领/关闭闭环。`last_run_id` **刻意无外键**：
+# 轮次 180 天清理后待办仍在（反链 404 可接受），与 flink_check / slow_sql_history
+# 同款取舍——因此**必须**单独登记 `retention._TABLES`？不：待办不是「每次巡检追加」，
+# 同键未结行只更新不追加，量有上界（对象数 × 轮次），不登记、由人工闭环消化。
+_M0029_OPS_TODO = """\
+CREATE TABLE IF NOT EXISTS ops_todo (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id    TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    source_kind   TEXT NOT NULL CHECK(source_kind IN (
+                      'http_target','db_instance','flink_link',
+                      'rocketmq_cluster','k8s_cluster')),
+    source_key    TEXT NOT NULL,
+    title         TEXT NOT NULL,
+    detail        TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'pending'
+                  CHECK(status IN ('pending','acknowledged','resolved')),
+    claimed_by    TEXT NOT NULL DEFAULT '',
+    claimed_at    TEXT NOT NULL DEFAULT '',
+    resolved_by   TEXT NOT NULL DEFAULT '',
+    resolved_at   TEXT NOT NULL DEFAULT '',
+    resolve_note  TEXT NOT NULL DEFAULT '',
+    first_run_id  INTEGER,
+    last_run_id   INTEGER,
+    first_seen_at TEXT NOT NULL DEFAULT '',
+    last_seen_at  TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ops_todo_project
+    ON ops_todo(project_id, status, updated_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ops_todo_open
+    ON ops_todo(project_id, source_kind, source_key) WHERE status != 'resolved';
+"""
+
 
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
@@ -991,6 +1026,9 @@ MIGRATIONS: tuple[Migration, ...] = (
     ),
     Migration(
         28, "system_health", _wrap(28, "system_health", _M0028_SYSTEM_HEALTH)
+    ),
+    Migration(
+        29, "ops_todo", _wrap(29, "ops_todo", _M0029_OPS_TODO)
     ),
 )
 

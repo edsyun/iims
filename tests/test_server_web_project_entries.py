@@ -32,14 +32,16 @@ _CAPABILITY_PATHS = (
     "k8s",         # K8s 集群
     "cmdb",        # 资产台账（CMDB）
     "alerts",      # 告警管理
+    "todos",       # 运维待办（2026-11-13 迁移 0029，第 12 个入口）
     "trend",       # 趋势分析
     "reports",     # 历史报告
 )
 
 # 2026-11-12 起入口条从项目详情页的 page-context 迁到常驻二级导航
 # `_project_nav_macro.html`（每个项目子页面都渲染 <nav class="project-nav">，
-# 权威入口数不变——2026-11-13 日志监控接入后为 11 个）。守卫语义不降级：
-# 仍钉「渲染产物里全部路径每个有 tab、tab 里每个 href 可达」，只是块锚点换成 project-nav。
+# 权威入口数不变——2026-11-13 日志监控接入后为 11 个，运维待办并入后 12 个）。
+# 守卫语义不降级：仍钉「渲染产物里全部路径每个有 tab、tab 里每个 href 可达」，
+# 只是块锚点换成 project-nav。
 _NAV_BLOCK_RE = re.compile(
     r'<nav class="project-nav"[^>]*>(?P<body>.*?)</nav>', re.S
 )

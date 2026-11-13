@@ -161,6 +161,12 @@ ACTION_LABELS: dict[str, str] = {
     # （`reset_alert_rules`），带 `project_id` ⇒ 必须同时有 `user_id` 与 `ip`。
     "set_alert_rules": "设置告警规则",
     "reset_alert_rules": "恢复告警规则默认值",
+    # 运维待办闭环（迁移 0029，`routes_ops_todo.py`）：认领 / 关闭。`detail` 只记
+    # todo_id（`resolve` 另记 note_chars，说明文本本体不进审计——它是处置记录，
+    # 已完整落在 ops_todo.resolve_note 里），带 `project_id` ⇒ 必须同时有
+    # `user_id` 与 `ip`。
+    "claim_ops_todo": "认领运维待办",
+    "resolve_ops_todo": "关闭运维待办",
     # v1.1.3 SMTP 邮件通知配置（`routes_projects.py::set_smtp_config_route` / `test_smtp`）：
     # 项目级 SMTP 保存/清空与测试邮件。`detail` 只记基础设施信息（host/port/use_tls）与
     # 密码状态（password_state），**绝不记**密码明文、密文或收件人地址明细。

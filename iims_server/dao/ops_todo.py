@@ -1,0 +1,241 @@
+# iims_server/dao/ops_todo.py
+"""运维待办 DAO（迁移 0029，2026-11-13 设计）：巡检 fail 对象自动生成工作项，
+人工认领 / 关闭闭环。
+
+状态机：``pending → acknowledged → resolved``（只向前流转；同对象关闭后再 fail
+= 新一轮问题，插入**新** pending 行，历史行保留）。同对象**至多一行未结**由
+部分唯一索引 ``idx_ops_todo_open`` 承重（并发兜底，代码只做"查了没有"的快路径）。
+
+`sync_from_run` 是 executor 挂钩的批量封装（收集本轮 fail 清单 → 逐键 upsert），
+与纯 SQL 函数同居一文件：逻辑很薄（一个循环 + 两个分支），独立模块是仪式感。
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime
+
+from iims.core.db_models import DbInspectionReport
+
+from .. import db
+from ..models import now_text
+from .scope import Scope
+
+__all__ = [
+    "SOURCE_KIND_LABELS",
+    "TODO_STATUSES",
+    "claim",
+    "counts",
+    "get",
+    "list_todos",
+    "resolve",
+    "sync_from_run",
+]
+
+#: 来源分型的中文标签（列表页「来源」列唯一来源）。
+SOURCE_KIND_LABELS: dict[str, str] = {
+    "http_target": "HTTP 目标",
+    "db_instance": "数据库实例",
+    "flink_link": "Flink 链路",
+    "rocketmq_cluster": "RocketMQ 集群",
+    "k8s_cluster": "K8s 集群",
+}
+
+#: 状态闭集合（与 `alert_records` 同款三态；CHECK 约束已在表上）。
+TODO_STATUSES: tuple[str, ...] = ("pending", "acknowledged", "resolved")
+
+
+# ---------- 自动生成（executor 挂钩） -----------------------------------------------
+
+
+def sync_from_run(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    run_id: int,
+    *,
+    http_checks=None,
+    db_report: DbInspectionReport | None = None,
+    flink_results=None,
+    rocketmq_results=None,
+    k8s_results=None,
+    now: datetime | None = None,
+) -> int:
+    """把本轮各分区的 fail 对象 upsert 成待办，返回涉及的对象数。
+
+    各分区对象标识与 fail 判定（executor.py 的既有口径，这里不造第二份）：
+    HTTP=`target.name` + `TargetCheck.verdict`；DB=`instance.name` + `DbCheck.verdict`；
+    Flink/RocketMQ/K8s=链路名/集群名 + `check.verdict`。host **不进**（采集失败不计入
+    整轮 verdict，单向降级——与整轮口径一致，设计 §3）。每键独立事务：一行失败不该
+    丢掉其余行；异常向上抛给 executor 的挂钩兜底（照 timeseries 的调用侧分工）。
+    """
+    scope.require(project_id)
+    fail_items: list[tuple[str, str, str]] = []
+    for check in getattr(http_checks, "checks", None) or []:
+        if getattr(check, "verdict", None) == "fail":
+            messages = getattr(check, "messages", None) or []
+            fail_items.append((
+                "http_target", check.target.name,
+                str(messages[0]) if messages else "",
+            ))
+    for check in getattr(db_report, "checks", None) or []:
+        if getattr(check, "verdict", None) == "fail":
+            messages = getattr(check, "messages", None) or []
+            fail_items.append((
+                "db_instance", check.instance.name,
+                str(messages[0]) if messages else "",
+            ))
+    for link_name, check, _raw in flink_results or []:
+        if getattr(check, "verdict", None) == "fail":
+            fail_items.append(("flink_link", str(link_name), ""))
+    for cluster_name, check, _raw in rocketmq_results or []:
+        if getattr(check, "verdict", None) == "fail":
+            fail_items.append(("rocketmq_cluster", str(cluster_name), ""))
+    for cluster_name, check, _raw in k8s_results or []:
+        if getattr(check, "verdict", None) == "fail":
+            fail_items.append(("k8s_cluster", str(cluster_name), ""))
+
+    for kind, key, detail in fail_items:
+        _upsert_one(
+            scope, conn, project_id, kind, key, detail, run_id=run_id, now=now
+        )
+    return len(fail_items)
+
+
+def _upsert_one(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    kind: str,
+    key: str,
+    detail: str,
+    *,
+    run_id: int,
+    now: datetime | None,
+) -> None:
+    """同键未结行 → 只更新 detail/last_*（认领人不动）；无 → 插新 pending 行。
+
+    并发兜底是部分唯一索引：两个 worker 同刻插同键时后者 IntegrityError 上抛
+    （executor 挂钩捕获整批记日志——单 worker + 全局并发 1 下不会发生，纵深而已）。
+    """
+    scope.require(project_id)
+    ts = now_text(now)
+    with db.transaction(conn):
+        open_row = conn.execute(
+            "SELECT id FROM ops_todo"
+            " WHERE project_id = ? AND source_kind = ? AND source_key = ?"
+            " AND status != 'resolved'",
+            (project_id, kind, key),
+        ).fetchone()
+        if open_row is not None:
+            conn.execute(
+                "UPDATE ops_todo SET detail = ?, last_run_id = ?, last_seen_at = ?,"
+                " updated_at = ? WHERE id = ?",
+                (detail, run_id, ts, ts, open_row["id"]),
+            )
+            return
+        conn.execute(
+            "INSERT INTO ops_todo (project_id, source_kind, source_key, title, detail,"
+            " status, first_run_id, last_run_id, first_seen_at, last_seen_at,"
+            " created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)",
+            (project_id, kind, key, f"{key} 巡检异常", detail,
+             run_id, run_id, ts, ts, ts, ts),
+        )
+
+
+# ---------- 状态流转（人工闭环） ----------------------------------------------------
+
+
+def get(scope: Scope, conn: sqlite3.Connection, project_id: str, todo_id: int):
+    """单条待办；不存在 / 不属于该项目返回 None（越权 404 口径由路由处理）。"""
+    scope.require(project_id)
+    return conn.execute(
+        "SELECT * FROM ops_todo WHERE id = ? AND project_id = ?",
+        (todo_id, project_id),
+    ).fetchone()
+
+
+def list_todos(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    *,
+    status: str | None = None,
+    page: int = 1,
+    page_size: int = 20,
+) -> tuple[list[sqlite3.Row], int]:
+    """分页列表；`status=None` = 全部（闭集合校验由路由层做）。最新更新在前。"""
+    scope.require(project_id)
+    where = "WHERE project_id = ?"
+    params: list[object] = [project_id]
+    if status is not None:
+        where += " AND status = ?"
+        params.append(status)
+    total = conn.execute(
+        f"SELECT COUNT(*) AS c FROM ops_todo {where}", params
+    ).fetchone()["c"]
+    rows = conn.execute(
+        f"SELECT * FROM ops_todo {where}"
+        " ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
+        [*params, page_size, (max(1, page) - 1) * page_size],
+    ).fetchall()
+    return list(rows), total
+
+
+def counts(scope: Scope, conn: sqlite3.Connection, project_id: str) -> dict[str, int]:
+    """三档计数（页面顶部计数条）。"""
+    scope.require(project_id)
+    rows = conn.execute(
+        "SELECT status, COUNT(*) AS c FROM ops_todo WHERE project_id = ? GROUP BY status",
+        (project_id,),
+    ).fetchall()
+    base = {status: 0 for status in TODO_STATUSES}
+    for row in rows:
+        base[row["status"]] = row["c"]
+    return base
+
+
+def claim(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    todo_id: int,
+    *,
+    user_id: str,
+    now: datetime | None = None,
+) -> bool:
+    """pending → acknowledged；行不在 pending（已被认领/关闭）时 no-op 返回 False。"""
+    scope.require(project_id)
+    ts = now_text(now)
+    with db.transaction(conn):
+        cursor = conn.execute(
+            "UPDATE ops_todo SET status = 'acknowledged', claimed_by = ?, claimed_at = ?,"
+            " updated_at = ?"
+            " WHERE id = ? AND project_id = ? AND status = 'pending'",
+            (user_id, ts, ts, todo_id, project_id),
+        )
+    return cursor.rowcount > 0
+
+
+def resolve(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    todo_id: int,
+    *,
+    user_id: str,
+    note: str = "",
+    now: datetime | None = None,
+) -> bool:
+    """pending/acknowledged → resolved（附处置说明）；已 resolved 时 no-op 返回 False。"""
+    scope.require(project_id)
+    ts = now_text(now)
+    with db.transaction(conn):
+        cursor = conn.execute(
+            "UPDATE ops_todo SET status = 'resolved', resolved_by = ?, resolved_at = ?,"
+            " resolve_note = ?, updated_at = ?"
+            " WHERE id = ? AND project_id = ? AND status != 'resolved'",
+            (user_id, ts, note, ts, todo_id, project_id),
+        )
+    return cursor.rowcount > 0

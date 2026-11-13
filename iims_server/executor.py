@@ -46,6 +46,7 @@ from . import timeseries
 from .dao import host_agent as agent_dao
 from .dao import host_monitor as host_dao
 from .dao import item_results as results_dao
+from .dao import ops_todo
 from .dao import flink_links as flink_dao
 from .dao import rocketmq_clusters as rocketmq_dao
 from .dao import k8s_clusters as k8s_dao
@@ -438,6 +439,17 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         )
         # 异步归档慢 SQL 到 slow_sql_history 表（独立线程，不阻塞巡检结果落库）
         _schedule_slow_sql_archive(run_id, slug)
+        # 运维待办自动生成（迁移 0029，设计 §5）：fail 对象 upsert 成工作项（同对象
+        # 未结行唯一）。单向降级照 timeseries 先例——待办生成失败绝不拖垮巡检。
+        try:
+            ops_todo.sync_from_run(
+                internal_scope(), conn, slug, run_id,
+                http_checks=result.http, db_report=result.db,
+                flink_results=flink_results, rocketmq_results=rocketmq_results,
+                k8s_results=k8s_results,
+            )
+        except Exception:  # noqa: BLE001 —— 单向降级
+            logger.exception("运维待办生成失败（不影响巡检结果）：项目=%s 轮次=%s", slug, run_id)
         # 通知放在**终态提交之后**：先让结论可见，再尽力推送（推不出去也不能影响巡检）。
         _notify(run_id, conn)
     except Exception:  # noqa: BLE001 —— worker 绝不把异常抛出线程之外

@@ -1,0 +1,123 @@
+{# iims_server/web/templates/todos.html #}
+{# 运维待办列表页（迁移 0029）：计数条 + 状态筛选 + 表格 + 行内认领/关闭。
+   模式与 alerts.html 同构；行内每个操作是**独立顶层 form**（嵌套会被
+   nested-forms 守卫抓到）；csrf_token 由 render 上下文直取。 #}
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+
+{% block title %}运维待办 · {{ project.name }}{% endblock %}
+
+{% block content %}
+<h1>运维待办</h1>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
+{% if flash %}<div class="alert ok">{{ flash }}</div>{% endif %}
+
+<section class="card highlight">
+  <div class="card-header">
+    <h2>待办概览</h2>
+    <span class="tag tag-muted">全部 {{ counts.pending + counts.acknowledged + counts.resolved }} 项</span>
+  </div>
+  <ul class="stats">
+    <li><span class="num">{{ counts.pending }}</span><span class="label">未处理</span></li>
+    <li><span class="num">{{ counts.acknowledged }}</span><span class="label">已确认</span></li>
+    <li><span class="num">{{ counts.resolved }}</span><span class="label">已处理</span></li>
+  </ul>
+  <p class="muted">巡检发现异常（HTTP / 数据库 / Flink / RocketMQ / K8s）会自动生成待办；
+  认领后处理，关闭时请写明处置说明——这段文字是闭环的可追溯凭证。</p>
+</section>
+
+<div class="card">
+  <div class="card-header">
+    <h2>待办列表</h2>
+    <span class="tag tag-muted">当前筛选 {{ total }} 项</span>
+  </div>
+
+  <div class="toolbar">
+    <form method="get" action="" class="inline-form">
+      <label>状态：
+        <select name="status" onchange="this.form.submit()">
+          <option value="all"{% if status == 'all' %} selected{% endif %}>全部</option>
+          {% for s, label in status_labels.items() %}
+          <option value="{{ s }}"{% if status == s %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </form>
+  </div>
+
+  {% if rows %}
+  <div class="tbl-wrap">
+  <table class="table compact">
+    <thead>
+      <tr>
+        <th>状态</th>
+        <th>来源</th>
+        <th>对象</th>
+        <th>摘要</th>
+        <th>首次发现</th>
+        <th>最近异常</th>
+        <th>报告</th>
+        {% if can_manage %}<th class="col-actions">操作</th>{% endif %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td><span class="tag {% if row.status == 'pending' %}tag-warn{% elif row.status == 'resolved' %}tag-muted{% endif %}">{{ status_labels[row.status] }}</span></td>
+        <td>{{ kind_labels.get(row.source_kind, row.source_kind) }}</td>
+        <td class="mono">{{ row.source_key }}</td>
+        <td>
+          {{ row.title }}{% if row.detail %}<br><span class="muted">{{ row.detail }}</span>{% endif %}
+          {% if row.status == 'acknowledged' and row.claimed_by %}<br><span class="muted">认领人：{{ row.claimed_by }}</span>{% endif %}
+          {% if row.status == 'resolved' %}<br><span class="muted">处置：{{ row.resolve_note }}</span>{% endif %}
+        </td>
+        <td class="mono">{{ row.first_seen_at }}</td>
+        <td class="mono">{{ row.last_seen_at }}</td>
+        <td>
+          {% if row.last_run_id %}
+          <a href="{{ (context_path or '') + '/runs/' ~ row.last_run_id ~ '/report/preview' }}" target="_blank">当轮报告</a>
+          {% else %}-{% endif %}
+        </td>
+        {% if can_manage %}
+        <td class="col-actions">
+          {% if row.status == 'pending' %}
+          <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/todos/' ~ row.id ~ '/claim' }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="status" value="{{ status }}">
+            <button type="submit" class="btn small">认领</button>
+          </form>
+          {% elif row.status != 'resolved' %}
+          <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/todos/' ~ row.id ~ '/resolve' }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="status" value="{{ status }}">
+            <input type="text" name="resolve_note" placeholder="处置说明（必填）" required>
+            <button type="submit" class="btn small primary">关闭</button>
+          </form>
+          {% else %}
+          <span class="muted">已闭环</span>
+          {% endif %}
+        </td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="section-empty">当前筛选下没有待办。巡检发现异常时会自动出现在这里。</p>
+  {% endif %}
+
+  {% if total > page_size %}
+  <div class="toolbar">
+    {% set pages = ((total + page_size - 1) / page_size) | round(0, 'ceil') | int %}
+    {% if page > 1 %}
+    <a href="?status={{ status }}&page={{ page - 1 }}">上一页</a>
+    {% endif %}
+    <span class="muted">第 {{ page }} / {{ pages }} 页</span>
+    {% if page < pages %}
+    <a href="?status={{ status }}&page={{ page + 1 }}">下一页</a>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

@@ -319,6 +319,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "log_error_snapshot",
         # v28：服务端自监控 KV 状态表（每检查项一行 upsert，非追加型不进 retention）
         "system_health",
+        # v29：运维待办（巡检 fail 对象自动生成工作项，人工认领/关闭闭环）
+        "ops_todo",
     }
     indexes = {
         row["name"]
@@ -354,6 +356,9 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
             "idx_cmdb_asset_scope", "idx_cmdb_relation_to",
             # v26：日志错误快照——(project, day) 首屏查询 + (run, instance, day) 幂等 upsert
             "idx_log_snap_proj_day", "idx_log_snap_run",
+            # v29：运维待办——(project, status, updated_at) 列表查询 +
+            # (project, kind, key) WHERE status != 'resolved' 部分唯一（同对象至多一行未结）
+            "idx_ops_todo_project", "idx_ops_todo_open",
         }
     # 列集合比表集合更容易被漏掉：`ALTER TABLE … ADD COLUMN` 加列不改表集合，
     # 只钉表集合的话"v5 没加 enabled"会静默通过。
