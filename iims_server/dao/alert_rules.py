@@ -2,7 +2,9 @@
 """告警规则 DAO：`alert_rules` 表的读写入口。
 
 **默认阈值**：磁盘 70/90%、CPU 70/85%、内存 80/90%、连接数 60/80%、
-主从延迟 60/300 秒（warning/critical）；Flink / K8s / RocketMQ 指标一律从各自
+主从延迟 60/300 秒（warning/critical）；证书剩余天数 `cert_days_left` 的 critical
+档从 `iims.core.config.CERT_WARN_DAYS` **派生**（报告黄标线与告警红线共用同一个 7）；
+Flink / K8s / RocketMQ 指标一律从各自
 判定层（`flink_verdict` / `k8s_verdict` / `rocketmq_verdict`）**派生登记，
 不写字面量**（单一来源守卫：`tests/test_k8s_threshold_single_source.py`）。
 自定义阈值存储在 `alert_rules` 表中（按 scope + metric + level 唯一）。
@@ -16,6 +18,8 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Mapping
+
+from iims.core.config import CERT_WARN_DAYS
 
 from .. import db
 from ..flink_verdict import DEFAULT_FLINK_THRESHOLDS as _FLINK_THRESHOLDS
@@ -114,6 +118,13 @@ DEFAULT_THRESHOLDS: dict[str, dict[str, float]] = {
     "rocketmq_pod_restarts_delta": dict(_ROCKETMQ_THRESHOLDS["rocketmq_pod_restarts_delta"]),
     "rocketmq_warning_events_1h": dict(_ROCKETMQ_THRESHOLDS["rocketmq_warning_events_1h"]),
     "rocketmq_nodeport_unreachable": dict(_ROCKETMQ_THRESHOLDS["rocketmq_nodeport_unreachable"]),
+    # ---- HTTPS 证书剩余天数（2026-11-13 证书告警设计 §4；AGENTS §4 第 4 条已挂号）----
+    # warning 30 天是本档唯一新数字；critical **派生**自 core/config.py 的
+    # CERT_WARN_DAYS——报告黄标线与告警红线共用同一个 7（等值守卫：
+    # tests/test_cert_alerts.py，写死字面量会在改 CERT_WARN_DAYS 时变红）。
+    # 方向 lower-is-worse（value <= threshold 触发），引擎侧走 get_threshold_or_none
+    # 缺档整档跳过——80.0 兜底在 lower-is-worse 下等于「80 天内全部 critical」。
+    "cert_days_left": {"warning": 30.0, "critical": float(CERT_WARN_DAYS)},
 }
 
 #: 指标中文名（页面展示用）
@@ -140,6 +151,7 @@ METRIC_LABELS: dict[str, str] = {
     "rocketmq_pod_restarts_delta": "RocketMQ Pod 当日重启增量",
     "rocketmq_warning_events_1h": "RocketMQ 近 1h Warning 事件数",
     "rocketmq_nodeport_unreachable": "RocketMQ NodePort 不可达数",
+    "cert_days_left": "证书剩余天数（天，低于阈值告警）",
 }
 
 #: 阈值上限按指标区分：百分比指标 0–100；主从延迟单位是**秒**（critical 默认 300），
@@ -170,6 +182,8 @@ METRIC_MAX_THRESHOLDS: dict[str, float] = {
     "rocketmq_pod_restarts_delta": 100.0,
     "rocketmq_warning_events_1h": 1000.0,
     "rocketmq_nodeport_unreachable": 10.0,
+    # 证书剩余天数（天）：上限 10 年——天数档位不许吃默认 100（flink 先例）
+    "cert_days_left": 3650.0,
 }
 
 _DEFAULT_MAX_THRESHOLD = 100.0

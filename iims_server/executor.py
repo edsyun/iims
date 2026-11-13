@@ -388,12 +388,14 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
             if result.fail_count + flink_fails + rocketmq_fails + k8s_fails == 0
             else "fail"
         )
-        # 告警检测：检查主机 / DB / Flink / RocketMQ / K8s 指标是否超阈值，触发告警记录与通知
+        # 告警检测：检查主机 / DB / Flink / RocketMQ / K8s 指标与 HTTP 证书剩余天数
+        # 是否超阈值，触发告警记录与通知
         try:
             alert_result = alert_engine.process_alerts_for_run(
                 conn, slug, run_id, hosts, db_report=result.db,
                 flink_results=flink_results, rocketmq_results=rocketmq_results,
                 k8s_results=k8s_results,
+                http_results=(result.http.checks if result.http is not None else None),
             )
             if alert_result["triggered"] > 0:
                 logger.info(
@@ -404,11 +406,13 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         except Exception:  # noqa: BLE001 —— 告警检测绝不拖垮巡检
             logger.exception("告警检测失败（不影响巡检结果）")
         # 时序数据写入（B3）：主机指标 + DB prometheus 指标 + Flink / RocketMQ / K8s
-        # 裸指标进 `metric_timeseries`，供趋势图查询。写入失败绝不拖垮巡检（函数内部已兜底）。
+        # 裸指标 + HTTP 证书剩余天数进 `metric_timeseries`，供趋势图查询。
+        # 写入失败绝不拖垮巡检（函数内部已兜底）。
         timeseries.collect_and_store_timeseries(
             conn, slug, hosts=hosts, db_report=result.db,
             flink_results=flink_results, rocketmq_results=rocketmq_results,
             k8s_results=k8s_results,
+            http_results=(result.http.checks if result.http is not None else None),
         )
         # 趋势对比的"历史"：本轮此刻还是 running，天然不在 `recent_completed_runs` 里，
         # 所以**不需要**排除（排除逻辑只在重建路径上，见 `_trend_history_for_run`）。

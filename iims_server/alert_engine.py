@@ -36,6 +36,15 @@
     条件判据（副本基线、入口后端、Pending 超时、PVC 丢失/水位等）——阈值比较已在
     `k8s_verdict` 做过，这里只做「落记录 + 抑制窗口 + 发邮件」；
   - **已判 `fail` 的集群整体跳过**：轮次异常通知已负责。
+- HTTP 证书剩余天数（2026-11-13 证书告警设计，v1.2 起）：
+  - 唯一指标 `cert_days_left`（数据源 `TargetCheck.cert_days_left`，checkers 第 5 步
+    无条件采集——verify=False 与链路通模式都填充），**lower-is-worse**：
+    `value <= threshold` 触发；缺档整档跳过（`get_threshold_or_none`——80.0 兜底在
+    lower-is-worse 下等于「80 天内全部 critical」，不是任何人的决定）；
+  - **外科式跳过**：仅跳「证书过期 ∧ verdict=fail」（非链路模式下过期必然置 fail，
+    该现象已由轮次异常通知负责，双发是 F-01）；其余 fail 目标（如 HTTP 500）的
+    证书照常检测——故障与临期是两个现象；
+  - 对象标识（`AlertTrigger.ip`）是**目标名**（`Target.name`，项目内唯一）。
 
 **告警级别**：
 - warning：指标超过警戒阈值（如磁盘 70%）
@@ -67,6 +76,7 @@ __all__ = [
     "check_flink_alerts",
     "check_rocketmq_alerts",
     "check_k8s_alerts",
+    "check_http_cert_alerts",
     "process_alerts_for_run",
 ]
 
@@ -163,13 +173,17 @@ def _slow_sql_metric_values(check) -> dict[str, float]:
 
 
 def _format_alert_value(metric: str, value: float) -> str:
-    """邮件数值文案：延迟/主从按秒（``120s``），慢 SQL 按条，百分比按 ``92.5%``，
-    Flink/RocketMQ 其余带单位。
+    """邮件数值文案：延迟/主从按秒（``120s``），慢 SQL 按条，天数按 ``20.0 天``，
+    百分比按 ``92.5%``，Flink/RocketMQ 其余带单位。
     """
     if metric in _SLOW_SQL_METRICS:
         return f"{value:g} 条"
     if metric == "db_replication_lag" or metric == "flink_lag_seconds":
         return f"{value:g}s"
+    if metric == "cert_days_left":
+        if value < 0:
+            return f"已过期 {-value:.0f} 天"
+        return f"{value:.1f} 天"
     if metric == "flink_binlog_days_left":
         return f"{value:.1f} 天"
     if metric in ("flink_backpressure_ms_per_sec", "flink_gc_time_ms_per_sec"):
@@ -582,6 +596,61 @@ def check_db_alerts(
     return triggers
 
 
+def check_http_cert_alerts(
+    scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    http_results: Sequence,
+) -> list[AlertTrigger]:
+    """检查一轮 HTTP 巡检的证书剩余天数是否触发告警（证书告警设计 §5）。
+
+    Args:
+        http_results: `TargetCheck` 列表（`InspectionReport.checks`，core 引擎产物）。
+
+    Returns:
+        触发的告警列表（``AlertTrigger.ip`` = 目标名）。
+    """
+    triggers: list[AlertTrigger] = []
+    for item in http_results or []:
+        if (
+            getattr(item, "verdict", "ok") == "fail"
+            and bool(getattr(item, "cert_expired", False))
+        ):
+            # 非链路模式下证书过期必然置 fail：该现象已由轮次异常通知负责，
+            # 再发阈值邮件就是同一现象双发（F-01）。其余 fail 目标（HTTP 500 等）
+            # 的证书照常检测——故障与临期是两个现象（外科式跳过，评审 R1）。
+            continue
+        target = getattr(item, "target", None)
+        raw = getattr(item, "cert_days_left", None)
+        if target is None or raw is None or isinstance(raw, bool):
+            continue  # 证书取不到不检测（拿不到的指标不冒充，AGENTS §4 第 3 条）
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            continue
+        # lower-is-worse：剩余天数越少越糟。缺档整档跳过（get_threshold_or_none），
+        # 绝不靠 get_threshold 的 80.0 兜底——那在 lower-is-worse 下等于
+        # 「80 天内全部 critical」（与 Flink/RocketMQ/K8s 分支同一约定）。
+        critical_threshold = rules_dao.get_threshold_or_none(
+            scope, conn, project_id, "cert_days_left", level="critical"
+        )
+        if critical_threshold is not None and value <= critical_threshold:
+            triggers.append(AlertTrigger(
+                ip=target.name, metric="cert_days_left", value=value,
+                threshold=critical_threshold, level="critical",
+            ))
+            continue
+        warning_threshold = rules_dao.get_threshold_or_none(
+            scope, conn, project_id, "cert_days_left", level="warning"
+        )
+        if warning_threshold is not None and value <= warning_threshold:
+            triggers.append(AlertTrigger(
+                ip=target.name, metric="cert_days_left", value=value,
+                threshold=warning_threshold, level="warning",
+            ))
+    return triggers
+
+
 def process_alerts_for_run(
     conn: sqlite3.Connection,
     project_id: str,
@@ -591,6 +660,7 @@ def process_alerts_for_run(
     flink_results: Sequence | None = None,
     rocketmq_results: Sequence | None = None,
     k8s_results: Sequence | None = None,
+    http_results: Sequence | None = None,
 ) -> dict:
     """处理一轮巡检的告警：检查阈值、记录告警、发送通知。
 
@@ -607,10 +677,13 @@ def process_alerts_for_run(
             （可选；见 :func:`check_rocketmq_alerts`）——**只由巡检轮次传入**（车道 a）。
         k8s_results: K8s 集群的 ``(cluster_name, check, raw)`` 列表（可选；
             见 :func:`check_k8s_alerts`）——**只由巡检轮次传入**（车道 a）。
+        http_results: HTTP 检查项的 `TargetCheck` 列表（可选；
+            见 :func:`check_http_cert_alerts`）——**只由巡检轮次传入**。
 
     Returns:
         {"checked": int, "triggered": int, "notified": int, "suppressed": int}
-        其中 checked = 主机数 + DB 实例数 + Flink 链路数 + RocketMQ 集群数 + K8s 集群数。
+        其中 checked = 主机数 + DB 实例数 + Flink 链路数 + RocketMQ 集群数
+        + K8s 集群数 + HTTP 目标数。
     """
     scope = internal_scope()
     hosts = hosts_data.get("hosts", [])
@@ -618,11 +691,12 @@ def process_alerts_for_run(
     flink_results = list(flink_results or [])
     rocketmq_results = list(rocketmq_results or [])
     k8s_results = list(k8s_results or [])
+    http_results = list(http_results or [])
 
     result = {
         "checked": (
             len(hosts) + len(db_checks) + len(flink_results)
-            + len(rocketmq_results) + len(k8s_results)
+            + len(rocketmq_results) + len(k8s_results) + len(http_results)
         ),
         "triggered": 0,
         "notified": 0,
@@ -642,6 +716,7 @@ def process_alerts_for_run(
     triggers.extend(check_flink_alerts(scope, conn, project_id, flink_results))
     triggers.extend(check_rocketmq_alerts(scope, conn, project_id, rocketmq_results))
     triggers.extend(check_k8s_alerts(scope, conn, project_id, k8s_results))
+    triggers.extend(check_http_cert_alerts(scope, conn, project_id, http_results))
 
     for trigger in triggers:
         result["triggered"] += 1

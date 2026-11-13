@@ -253,6 +253,15 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
    `core/slow_sql_view.py`（本轮 vs 上轮同 digest 次数，数据源 `slow_sql_history`，
    只写展示文案，不改 verdict、不写 warnings）；与 Doris 按天口径
    （`DB_DORIS_SLOW_SQL_SPIKE_*`）语义不同，不通用、不横比。
+   已挂号：**HTTPS 证书剩余天数**（2026-11-13）——唯一来源
+   `dao/alert_rules.DEFAULT_THRESHOLDS` 的 `cert_days_left`（warning 30 是新数字；
+   critical 派生 `core/config.py` 的 `CERT_WARN_DAYS`，报告黄标线与告警红线共用
+   同一个 7，等值守卫 `tests/test_cert_alerts.py`）。lower-is-worse
+   （`value <= threshold`）走 `get_threshold_or_none` 缺档跳过；数据源是内存
+   `TargetCheck.cert_days_left`（不读 item_result）；非链路模式「过期 ∧ verdict=fail」
+   的目标跳过（轮次异常通知负责该现象），其余 fail 目标照常检测；时序
+   scope=`http_target`、scope_id=目标名。设计：
+   `docs/designs/2026-11-13-cert-expiry-alerting-design.md`。
 5. **面向用户的文案一律中文**，且要可操作（如「未安装 PyMySQL 驱动，请先安装：pip install PyMySQL」）。
 6. **口径差异必须写进报告**，不要"抹平"。下面按 §4.1-§4.5 分述（指标 → 阈值 → 主机 → 通道 → 巡检/定时 → 趋势/告警）。
 
@@ -364,6 +373,9 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
   主机磁盘 / 内存 / CPU 三项 + 数据库**主从延迟**一项（`db_replication_lag`，单位秒，
   默认 60/300，2026-11 起；数据源 `DbCheck.prometheus_metrics`，对象标识 `host:port`，
   复制线程断不走告警引擎——那已把整轮判 fail，归轮次异常通知链路）；
+  + HTTPS **证书剩余天数**一项（`cert_days_left`，warning 30 / critical 派生
+  `CERT_WARN_DAYS`，lower-is-worse，2026-11 起；数据源内存 `TargetCheck`，对象标识
+  目标名；「过期 ∧ verdict=fail」跳过——轮次异常已负责）；
   `db_connections` 是存量档位，引擎未接入、规则页不展示。
 - **MySQL 主从探测语句按 `VERSION()` 分派**（2026-11 起）：MySQL ≥ 8.4 用
   `SHOW REPLICA STATUS` + `Replica_*` 新列名（8.4 移除了旧语句与旧列名别名），

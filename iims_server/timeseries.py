@@ -20,6 +20,11 @@
       `k8s_verdict.numeric_metrics()` 的**集群级**四个键。逐节点键
       （``k8s:<节点名>:limits_mem_pct`` 等）含节点名、无法进固定的趋势白名单，
       且节点级曲线在集群粒度的趋势页没有读者——留在 `k8s_metrics` 快照与卡片里。
+    - HTTP 目标（scope='http_target'，2026-11-13 证书告警设计 §5）：每条检查项的
+      `TargetCheck.cert_days_left`（checkers 第 5 步无条件采集；证书取不到的目标不写）。
+      scope_id 是目标名（`UNIQUE(project_id, name)`，与 db_instance 用实例名同一取舍）。
+      **scope 全集的权威注释即本 docstring**——已应用的迁移 SQL（0018 行内注释只列了
+      前两个 scope）不回改，避免对账风险。
     """
 
 from __future__ import annotations
@@ -276,6 +281,31 @@ def _k8s_records(k8s_results: list | None) -> list[dict]:
     return records
 
 
+def _http_records(http_results: list | None) -> list[dict]:
+    """HTTP 检查项 → 时序记录（``cert_days_left``，scope='http_target'）。
+
+    证书取不到（None）的目标不写——「拿不到的指标不要输出该 key」。
+    过期（负值）照写：时序只记数据事实，不做告警式跳过（那是 alert_engine 的分工）。
+    """
+    records: list[dict] = []
+    for item in http_results or []:
+        raw = getattr(item, "cert_days_left", None)
+        target = getattr(item, "target", None)
+        if raw is None or isinstance(raw, bool) or target is None:
+            continue
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            continue
+        records.append({
+            "scope": "http_target",
+            "scope_id": target.name,
+            "metric_name": "cert_days_left",
+            "metric_value": value,
+        })
+    return records
+
+
 def collect_and_store_timeseries(
     conn: sqlite3.Connection,
     slug: str,
@@ -285,6 +315,7 @@ def collect_and_store_timeseries(
     flink_results: list | None = None,
     rocketmq_results: list | None = None,
     k8s_results: list | None = None,
+    http_results: list | None = None,
     collected_at: datetime | None = None,
 ) -> int:
     """把本轮巡检的指标写入 `metric_timeseries`，返回写入行数。
@@ -295,7 +326,7 @@ def collect_and_store_timeseries(
         records = (
             _host_records(hosts) + _db_records(db_report)
             + _flink_records(flink_results) + _rocketmq_records(rocketmq_results)
-            + _k8s_records(k8s_results)
+            + _k8s_records(k8s_results) + _http_records(http_results)
         )
         if not records:
             return 0

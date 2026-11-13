@@ -119,6 +119,38 @@ class TestDbRecords:
         assert timeseries._db_records(None) == []
 
 
+class TestHttpRecords:
+    """HTTP 检查项 cert_days_left → 时序记录（scope='http_target'，2026-11-13 证书告警设计）。"""
+
+    def _check(self, days_left, *, verdict="ok", expired=False, name="门户"):
+        from iims.core.models import Target, TargetCheck
+
+        return TargetCheck(
+            target=Target(name=name, url="https://portal.example.com"),
+            verdict=verdict,
+            cert_days_left=days_left,
+            cert_expired=expired,
+        )
+
+    def test_cert_days_collected(self):
+        records = timeseries._http_records([self._check(12.0)])
+        assert len(records) == 1
+        assert records[0]["scope"] == "http_target"
+        assert records[0]["scope_id"] == "门户"
+        assert records[0]["metric_name"] == "cert_days_left"
+        assert records[0]["metric_value"] == 12.0
+
+    def test_negative_value_still_recorded(self):
+        """过期（负值）照写：时序记数据事实，告警式跳过是 alert_engine 的分工。"""
+        records = timeseries._http_records([self._check(-2.0, verdict="fail", expired=True)])
+        assert len(records) == 1
+        assert records[0]["metric_value"] == -2.0
+
+    def test_none_dropped(self):
+        assert timeseries._http_records([self._check(None)]) == []
+        assert timeseries._http_records(None) == []
+
+
 class TestCollectAndStore:
     """collect_and_store_timeseries：落库 + 失败兜底。"""
 

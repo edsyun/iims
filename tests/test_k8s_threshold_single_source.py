@@ -207,6 +207,9 @@ def test_alert_rules_max_thresholds_registered_for_every_managed_metric():
         "rocketmq_pod_restarts_delta": 100.0,
         "rocketmq_warning_events_1h": 1000.0,
         "rocketmq_nodeport_unreachable": 10.0,
+        # HTTPS 证书剩余天数（2026-11-13 证书告警设计）：天数档位，上限 10 年
+        # ——不许吃默认 100（flink_binlog_days_left 同款理由）。
+        "cert_days_left": 3650.0,
     }, "值域登记表漂移：新增/删除/改值都必须是有意识的同步（测试 TH-04/05 的另一面）"
 
 
