@@ -206,6 +206,29 @@ class TestRunSelfCheck:
         row = self_check.get_state(server_conn, key)
         assert row["value_text"] == "" and row["value_at"] == ""
 
+    def test_recovered_cleared_while_another_still_failing(
+        self, server_conn, server_project, monkeypatch
+    ):
+        """混合场景：别的异常仍在时，已恢复的键同样要清空（抑制记录保留）。
+
+        "有 finding 就整表不清"会让恢复的项目一直挂着旧摘要——状态表语义是
+        「当前未恢复」，不是「历史上失败过」。
+        """
+        self._configure_collect_fail(server_conn, server_project)
+        self_check.set_state(server_conn, "retention_error", "WAL 下大 DELETE 长锁")
+        monkeypatch.setenv(self_check.WEBHOOK_ENV, WEBHOOK)
+        recorder = _Recorder()
+        assert self_check.run_self_check(send=recorder)["findings"] == 2
+
+        projects_dao.set_schedule_state(
+            all_scope(), server_conn, server_project.slug, ok=3, failed=0, error="",
+        )
+        assert self_check.run_self_check(send=recorder)["findings"] == 1
+        recovered = self_check.get_state(server_conn, f"collect_fail:{server_project.slug}")
+        assert recovered["value_text"] == "" and recovered["value_at"] == ""
+        assert recovered["notified_at"]
+        assert "WAL" in self_check.get_state(server_conn, "retention_error")["value_text"]
+
 
 # ---------- AC4：_retention_tick 写状态 ---------------------------------------------
 

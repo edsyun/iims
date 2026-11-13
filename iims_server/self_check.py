@@ -232,13 +232,18 @@ def _record_finding(
         )
 
 
-def _clear_recovered(conn: sqlite3.Connection) -> None:
-    """本轮 findings 不再包含的键 = 异常已恢复：清 value（保留 notified_at 抑制记录）。"""
+def _clear_recovered(conn: sqlite3.Connection, active_keys: set[str]) -> None:
+    """本轮 findings 不再包含的键 = 异常已恢复：清 value（保留 notified_at 抑制记录）。
+
+    必须**排除本轮键**而不是"有 finding 就整表不清"：混合场景（A 仍失败、B 已恢复）
+    下后者会让 B 一直挂着旧摘要，状态表就不再是「当前未恢复」。
+    """
+    keys = tuple(sorted(active_keys))
+    sql = "UPDATE system_health SET value_text = '', value_at = '' WHERE value_text != ''"
+    if keys:
+        sql += f" AND key NOT IN ({','.join('?' * len(keys))})"
     with db.transaction(conn):
-        conn.execute(
-            "UPDATE system_health SET value_text = '', value_at = ''"
-            " WHERE value_text != ''"
-        )
+        conn.execute(sql, keys)
 
 
 def run_self_check(
@@ -274,8 +279,7 @@ def run_self_check(
             if sent:
                 notified += 1
             _record_finding(conn, finding, notified=sent, now=moment)
-        if not findings:
-            _clear_recovered(conn)
+        _clear_recovered(conn, {f.key for f in findings})
         if findings:
             _logger.info(
                 "自检完成：%d 项异常，通知 %d，抑制 %d（webhook %s）",
