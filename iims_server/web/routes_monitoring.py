@@ -68,6 +68,7 @@ def monitoring_page(
     added: str = "",
     updated: str = "",
     schedule: str = "",
+    weekly: str = "",
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
@@ -83,6 +84,8 @@ def monitoring_page(
         message = f"导入完成：新增 {added or '0'} 台，更新 {updated or '0'} 台"
     elif schedule == "ok":
         message = "定时采集配置已保存"
+    elif weekly == "ok":
+        message = "周报邮件计划已保存（到点自动发送，失败原因见下方卡片）"
 
     return _list_page(request, conn, scope, project, message=message)
 

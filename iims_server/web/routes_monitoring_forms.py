@@ -969,3 +969,62 @@ def save_schedule(
     if next_target == "project":
         return _redirect(request, f"/projects/{project_id}?schedule=ok")
     return _redirect(request, f"/projects/{project_id}/monitoring?schedule=ok")
+
+
+@router.post("/projects/{project_id}/weekly-report/schedule", dependencies=_REQUIRE_EDIT)
+def save_weekly_report_schedule(
+    request: Request,
+    project_id: str,
+    weekly_enabled: str = Form(""),
+    weekly_day: str = Form("1"),
+    weekly_time: str = Form("08:00"),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """保存「周报定时邮件」的开关、星期与时刻（``EDIT_PROJECT``；周报定时邮件设计 §5）。
+
+    与 `save_schedule` 同一防御次序：路由层先校验（坏值给一行中文说明、**不落库**），
+    DAO `set_weekly_report_config` 再挡一次。收件人**复用**项目 SMTP 配置的收件人
+    （刻意不设第二份收件人字段——两份清单必然漂移，设计 §3 ADR）。
+    ``weekly_day`` 收 str 再手工解析：FastAPI 对 int 型 Form 参数的解析失败会直接 422，
+    而这里要的是浏览器能看懂的中文错误页。
+    """
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    enabled = (weekly_enabled or "").strip().lower() not in ("", "0", "false")
+    time_text = (weekly_time or "").strip() or "08:00"
+    if not projects_dao.SCHEDULE_TIME_RE.match(time_text):
+        return _list_page(
+            request, conn, scope, project,
+            error=f"时刻格式必须是 HH:MM（24 小时制）：{time_text}",
+        )
+    try:
+        day = int(weekly_day)
+    except (TypeError, ValueError):
+        day = 0  # 落进下面的闭集合校验，统一出中文错误
+    if day not in projects_dao.WEEKLY_DAY_VALUES:
+        return _list_page(
+            request, conn, scope, project,
+            error=f"星期必须是 1-7（1=周一..7=周日）：{weekly_day!r}",
+        )
+
+    projects_dao.set_weekly_report_config(
+        scope, conn, project_id, enabled=enabled, day=day, time=time_text
+    )
+    audit_dao.record(
+        conn,
+        action="set_weekly_report_schedule",
+        user_id=user.id,
+        object_type="project",
+        object_id=project_id,
+        project_id=project_id,
+        # 只记结构事实，绝不放任何凭据/收件人
+        detail={"enabled": enabled, "day": day, "time": time_text},
+        ip=deps.client_ip(request),
+    )
+    return _redirect(request, f"/projects/{project_id}/monitoring?weekly=ok")

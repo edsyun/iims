@@ -318,6 +318,42 @@
             formaction="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/weekly-report' }}"
             formtarget="_self">下载 Excel</button>
   </form>
+  {# 周报定时邮件（迁移 0026）：收件人复用上方 SMTP 配置的收件人；失败不重试，
+     原因显示在下面的「上次自动发送」行。⚠️ 顶层表单（嵌套会被 nested-forms 守卫抓到）。 #}
+  {% if can_edit %}
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/weekly-report/schedule' }}" class="actions" style="margin-top: 10px;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="check">
+      <input type="checkbox" name="weekly_enabled" value="1" {% if weekly.enabled %}checked{% endif %}>
+      到点自动邮件发送周报
+    </label>
+    <label class="field"><span>发送日</span>
+      <select name="weekly_day">
+        <option value="1" {% if weekly.day == 1 %}selected{% endif %}>周一</option>
+        <option value="2" {% if weekly.day == 2 %}selected{% endif %}>周二</option>
+        <option value="3" {% if weekly.day == 3 %}selected{% endif %}>周三</option>
+        <option value="4" {% if weekly.day == 4 %}selected{% endif %}>周四</option>
+        <option value="5" {% if weekly.day == 5 %}selected{% endif %}>周五</option>
+        <option value="6" {% if weekly.day == 6 %}selected{% endif %}>周六</option>
+        <option value="7" {% if weekly.day == 7 %}selected{% endif %}>周日</option>
+      </select>
+    </label>
+    <label class="field"><span>发送时刻</span>
+      <input type="time" name="weekly_time" value="{{ weekly.time }}">
+    </label>
+    <button type="submit" class="btn">保存计划</button>
+  </form>
+  {% else %}
+  <p class="muted">你在该项目里的角色没有编辑权限。</p>
+  {% endif %}
+  <p class="muted">
+    上次自动发送：
+    {% if weekly.last_run_at %}
+      {{ weekly.last_run_at | format_datetime }}
+      {% if weekly.last_error %}<br>失败原因：{{ weekly.last_error }}{% endif %}
+    {% else %}还没发过{% endif %}
+    （发送日默认覆盖上一个完整自然周；错过窗口不补发）
+  </p>
 </section>
 
 {% if can_edit %}

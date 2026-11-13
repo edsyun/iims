@@ -17,6 +17,7 @@ import smtplib
 import sqlite3
 import time
 from dataclasses import dataclass
+from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from typing import Sequence
@@ -33,6 +34,7 @@ __all__ = [
     "send_alert_email",
     "send_smtp_test_email",
     "send_threshold_alert_email",
+    "send_weekly_report_email",
     "build_threshold_alert_html",
     "SMTP_RECORD_ID",
     "SMTP_RETRY_ATTEMPTS",
@@ -237,6 +239,7 @@ def _send_via_smtp(
     *,
     override_recipients: Sequence[str] | None = None,
     retries: int = 0,
+    attachment: tuple[str, bytes] | None = None,
 ) -> None:
     """通过 SMTP 发送邮件（内部实现）。
 
@@ -244,13 +247,30 @@ def _send_via_smtp(
     ``retries`` 次（PRD R5：告警邮件重试 3 次、间隔 5 分钟）。**每次失败都记日志**，
     重试只针对发送类异常；收件人/内容组装错误不算发送失败、不重试。
     ``sleep`` 通过模块级 ``time.sleep`` 调用——测试 monkeypatch ``time.sleep`` 即可。
+
+    ``attachment`` 是 ``(文件名, 字节)``：给了就外层包一层 ``multipart/mixed``
+    （alternative 正文 + application 附件，文件名走 RFC 2231 编码支持中文）——
+    **不给时消息结构与历史逐字节同形**（告警/测试邮件不受影响）。
     """
-    msg = MIMEMultipart("alternative")
+    # 先建**正文部件**（alternative），有附件再套一层 mixed 外壳——headers 必须挂在
+    # 最终的外层消息上（挂在内层会让发出的邮件没有 Subject/From/To）。
+    body = MIMEMultipart("alternative")
+    body.attach(MIMEText(html_body, "html", "utf-8"))
+    if attachment is not None:
+        filename, blob = attachment
+        msg: MIMEMultipart = MIMEMultipart("mixed")
+        msg.attach(body)
+        part = MIMEApplication(blob)
+        part.add_header(
+            "Content-Disposition", "attachment", filename=("utf-8", "", filename)
+        )
+        msg.attach(part)
+    else:
+        msg = body
     msg["Subject"] = subject
     msg["From"] = config.from_addr
     recipients = list(override_recipients) if override_recipients else config.recipients
     msg["To"] = ", ".join(recipients)
-    msg.attach(MIMEText(html_body, "html", "utf-8"))
 
     attempts = 1 + max(0, retries)
     last_exc: Exception | None = None
@@ -670,3 +690,44 @@ def send_threshold_alert_email(
         return EmailNotifyOutcome(sent=False, reason=f"SMTP 发送失败：{exc}")
 
     return EmailNotifyOutcome(sent=True, reason=f"已发送 {level} 级别告警邮件")
+
+
+def send_weekly_report_email(
+    slug: str,
+    *,
+    conn: sqlite3.Connection,
+    filename: str,
+    content: bytes,
+    window_label: str,
+) -> EmailNotifyOutcome:
+    """发送周报订阅邮件（带 Excel 附件；周报定时邮件设计 §5）。
+
+    与告警邮件的三点不同（D2 口径）：
+    - **不重试**（`retries=0`）：订阅类邮件失败一周可接受，错误记录在
+      `project.weekly_report_last_error`，下周再试；
+    - 收件人 = 项目 SMTP 配置的收件人（**同一份清单**，刻意不设第二份收件人字段）；
+    - 失败返回 outcome、**绝不抛出**——调用方（调度 tick）全兜底。
+    """
+    config, reason = load_smtp_config(slug, conn=conn)
+    if config is None:
+        return EmailNotifyOutcome(sent=False, reason=reason)
+
+    project = projects_dao.get(internal_scope(), conn, slug)
+    project_name = project.name if project else slug
+    subject = f"【IIMS 周报】{project_name} · {window_label}"
+    html_body = (
+        f"<h2>IIMS 周巡检报告</h2>"
+        f"<p><strong>项目：</strong>{_escape(project_name)}</p>"
+        f"<p><strong>报告周期：</strong>{_escape(window_label)}</p>"
+        f"<p>周报 Excel 见附件；也可在监控页「周巡检报告」卡片随时预览或下载。</p>"
+        f"<p style='color:#666;font-size:12px;margin-top:20px;'>"
+        f"此邮件由 IIMS 智能巡检系统自动发送，请勿直接回复。</p>"
+    )
+
+    try:
+        _send_via_smtp(config, subject, html_body, attachment=(filename, content))
+    except Exception as exc:
+        _logger.exception("项目 %s 的周报邮件发送失败", slug)
+        return EmailNotifyOutcome(sent=False, reason=f"SMTP 发送失败：{exc}")
+
+    return EmailNotifyOutcome(sent=True, reason="周报邮件已发送")

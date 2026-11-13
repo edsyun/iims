@@ -740,6 +740,7 @@ def _list_page(
         ),
         credential=_credential_view(scope, conn, project.slug),
         schedule=schedule_view(scope, conn, project.slug),
+        weekly=projects_dao.weekly_report_view(scope, conn, project.slug),
         host_types=HOST_TYPES,
         host_environments=HOST_ENVIRONMENTS,
         can_edit=_can_edit(request, project.slug),

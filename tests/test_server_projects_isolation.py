@@ -691,6 +691,8 @@ _EXPECTED_WRITE_PATHS = frozenset(
         # S3+：项目页「主机巡检」的一键采集（全部已启用主机）。
         "/projects/{project_id}/monitoring/collect-all",
         "/projects/{project_id}/monitoring/schedule",
+        # 周报定时邮件（迁移 0026）：保存发送计划（星期 / 时刻 / 开关）。
+        "/projects/{project_id}/weekly-report/schedule",
         # S3 巡检执行器：启动 HTTP / 启动 DB / 停止轮次。
         "/projects/{project_id}/inspect/http",
         "/projects/{project_id}/inspect/db",
@@ -817,6 +819,10 @@ def _form_for(path: str, world: dict) -> dict:
         # S4 定时采集：越权者提交一个"看起来会成功"的启用表单。
         "/projects/{project_id}/monitoring/schedule": {
             "schedule_enabled": "1", "schedule_time": "03:15",
+        },
+        # 周报定时邮件：越权者提交一个"看起来会成功"的启用表单。
+        "/projects/{project_id}/weekly-report/schedule": {
+            "weekly_enabled": "1", "weekly_day": "1", "weekly_time": "08:00",
         },
         # S3：越权者提交一个"看起来会成功"的巡检启动/停止表单（csrf 由用例从 /me 取）。
         "/projects/{project_id}/inspect/http": {},

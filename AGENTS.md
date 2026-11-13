@@ -358,6 +358,14 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
   "巡检跑了导致今天的采集被跳过"的串台。配置入口有两个（项目页 + 主机监控页）、
   同一个写入端点 `POST /projects/{id}/monitoring/schedule`，卡片 markup 共用
   `web/templates/_schedule_macro.html`。
+  **周报定时邮件是第三份独立调度**（迁移 0026，2026-11-13 起）：`weekly_report_*` 五列
+  （enabled / day=ISO weekday / time / last_run_at / last_error），配置入口在监控页
+  「周巡检报告」卡片（`POST /projects/{id}/weekly-report/schedule`，写入端点在
+  `routes_monitoring_forms`）。装配与渲染复用 `weekly_report` / `xlsx_weekly` 纯函数；
+  收件人**复用 SMTP 配置的收件人**（刻意不设第二份清单）；窗口 = 上一个完整自然周；
+  **失败只记 `weekly_report_last_error` 不重试**（订阅类不适用「只报忧」，但
+  「发送失败绝不影响巡检」照旧——tick 全兜底）；错过窗口不补发。
+  设计：`docs/designs/2026-11-13-weekly-report-email-design.md`。
 - **定时轮次没有操作者**：`inspection_run.triggered_by` 存 NULL、审计 `user_id` / `ip` 留空
   并以 `detail.scheduled=True` 标记——这是"带 project_id 的审计行必须凑齐 user_id + ip"的
   **唯一例外**（`tests/test_server_audit_secrets.py` 按 detail 标记放行）。

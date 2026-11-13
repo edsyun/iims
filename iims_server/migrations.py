@@ -858,6 +858,19 @@ CREATE INDEX IF NOT EXISTS idx_cmdb_relation_to ON cmdb_relation(scope, to_id);
 """
 
 
+# 0026：周报定时邮件（2026-11-13 设计 §4）。project 表第三组调度配置——
+# last-run 刻意独立成列（AGENTS §4.4：共用一列会串台，采集/巡检/周报互不覆盖）。
+# `weekly_report_day` 用 ISO weekday（1=周一..7=周日），不用 cron 的 0-6（0/7 双义是
+# 经典误配源）。纯 ALTER，无数据回填；project 非追加型表，不登记 `retention._TABLES`。
+_M0026_WEEKLY_REPORT_EMAIL = """\
+ALTER TABLE project ADD COLUMN weekly_report_enabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE project ADD COLUMN weekly_report_day INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE project ADD COLUMN weekly_report_time TEXT NOT NULL DEFAULT '08:00';
+ALTER TABLE project ADD COLUMN weekly_report_last_run_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE project ADD COLUMN weekly_report_last_error TEXT NOT NULL DEFAULT '';
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -930,6 +943,11 @@ MIGRATIONS: tuple[Migration, ...] = (
     ),
     Migration(24, "k8s_inspection", _wrap(24, "k8s_inspection", _M0024_K8S)),
     Migration(25, "cmdb", _wrap(25, "cmdb", _M0025_CMDB)),
+    Migration(
+        26,
+        "weekly_report_email",
+        _wrap(26, "weekly_report_email", _M0026_WEEKLY_REPORT_EMAIL),
+    ),
 )
 
 

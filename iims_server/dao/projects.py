@@ -64,10 +64,15 @@ __all__ = [
     "smtp_config",
     "SCHEDULE_TIME_RE",
     "SCHEDULE_FREQUENCY_VALUES",
+    "WEEKLY_DAY_VALUES",
+    "WEEKLY_DAY_LABELS",
     "list_schedules",
-    "schedule_view",
+    "list_weekly_report_schedules",
+    "weekly_report_view",
     "set_schedule_config",
     "set_schedule_state",
+    "set_weekly_report_config",
+    "set_weekly_report_state",
 ]
 
 #: 项目 webhook 密文的 AAD 记录标识（`core.secrets.record_aad("feishu_webhook", slug)`）。
@@ -642,6 +647,110 @@ def set_schedule_state(
             "schedule_last_failed=?, schedule_last_error=? WHERE slug=?",
             (now_text(now), int(ok), int(failed), _truncate_error(error), project_id),
         )
+
+
+# ---------- 周报定时邮件（迁移 0026，2026-11-13 设计） ----------
+
+#: `weekly_report_day` 的合法值闭集：**ISO weekday**（1=周一..7=周日）。
+#: 不用 cron 的 0-6——0/7 双义是经典误配源；页面标签是唯一中文映射，别处不得再写一份。
+WEEKLY_DAY_VALUES = frozenset({1, 2, 3, 4, 5, 6, 7})
+WEEKLY_DAY_LABELS: dict[int, str] = {
+    1: "周一", 2: "周二", 3: "周三", 4: "周四", 5: "周五", 6: "周六", 7: "周日",
+}
+
+
+def set_weekly_report_config(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    *,
+    enabled: bool,
+    day: int,
+    time: str,
+    now: datetime | None = None,
+) -> None:
+    """写「周报定时邮件」的开关、星期与时刻（用户动作，路由层会记审计）。
+
+    `day` 必须 ∈ `WEEKLY_DAY_VALUES`（ISO weekday），`time` 匹配 `SCHEDULE_TIME_RE`
+    （与定时采集共用同一份时刻格式）——坏值在 DAO 再挡一次（路由层也挡）：
+    坏值落库的表现是"开关开着但永远不跑"，最难查。
+    """
+    scope.require(project_id)
+    if day not in WEEKLY_DAY_VALUES:
+        raise ValueError(f"星期必须是 1-7（1=周一..7=周日）：{day!r}")
+    if not SCHEDULE_TIME_RE.match(time or ""):
+        raise ValueError(f"时刻格式必须是 HH:MM（24 小时制）：{time!r}")
+    if _fetch(conn, project_id) is None:
+        raise ProjectNotFoundError(f"项目不存在：{project_id}")
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE project SET weekly_report_enabled=?, weekly_report_day=?, "
+            "weekly_report_time=?, updated_at=? WHERE slug=?",
+            (1 if enabled else 0, int(day), time, now_text(now), project_id),
+        )
+
+
+def list_weekly_report_schedules(scope: Scope, conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """周报**定时邮件**的候选行（调度器用）：项目启用 ∧ 周报启用的行，`ORDER BY slug`。
+
+    与 `list_schedules` / `list_inspection_schedules` 刻意三分：三份调度配置共用
+    "到点"思路，但 last-run 各记各的（AGENTS §4.4）。
+    """
+    base = (
+        "SELECT slug, weekly_report_day, weekly_report_time, weekly_report_last_run_at "
+        "FROM project WHERE enabled = 1 AND weekly_report_enabled = 1"
+    )
+    ids = scope.visible_ids()
+    if ids is None:
+        return list(conn.execute(base + " ORDER BY slug").fetchall())
+    if not ids:
+        return []
+    marks = ",".join("?" * len(ids))
+    return list(
+        conn.execute(
+            f"{base} AND slug IN ({marks}) ORDER BY slug", tuple(sorted(ids))
+        ).fetchall()
+    )
+
+
+def set_weekly_report_state(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    *,
+    error: str = "",
+    now: datetime | None = None,
+) -> None:
+    """调度器写回**上一次周报发送**的结果（`INTERNAL` scope 调用，不记审计）。
+
+    与 `set_schedule_state` 同一存在性口径：项目在两轮之间被删掉时静默 no-op、绝不抛。
+    `run_at` 在**尝试后总是写入**（含失败），`error` 只在失败时非空（D2：失败不重试，
+    下周再试；原因在监控页可见）。
+    """
+    scope.require(project_id)
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE project SET weekly_report_last_run_at=?, "
+            "weekly_report_last_error=? WHERE slug=?",
+            (now_text(now), _truncate_error(error), project_id),
+        )
+
+
+def weekly_report_view(scope: Scope, conn: sqlite3.Connection, project_id: str) -> dict[str, Any]:
+    """周报定时邮件配置 + 上次发送结果的视图（监控页用）。**绝不返回任何密文**。"""
+    scope.require(project_id)
+    row = _fetch(conn, project_id)
+    if row is None:
+        raise ProjectNotFoundError(f"项目不存在：{project_id}")
+    day = int(row["weekly_report_day"] or 1)
+    return {
+        "enabled": bool(row["weekly_report_enabled"]),
+        "day": day,
+        "day_label": WEEKLY_DAY_LABELS.get(day, str(day)),
+        "time": row["weekly_report_time"] or "08:00",
+        "last_run_at": row["weekly_report_last_run_at"] or "",
+        "last_error": row["weekly_report_last_error"] or "",
+    }
 
 
 # ---------- SMTP 邮件通知配置（v17） ----------

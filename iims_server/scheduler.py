@@ -21,21 +21,36 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, Callable, Iterable
 
-from iims_server import db, executor, flink_collect, host_collect, k8s_collect, paths, rocketmq_collect
+from iims.core.report import safe_name_component
+from iims_server import (
+    db,
+    email_notify,
+    executor,
+    flink_collect,
+    host_collect,
+    k8s_collect,
+    paths,
+    rocketmq_collect,
+    weekly_report,
+)
 from iims_server.dao import host_monitor as host_dao
 from iims_server.dao import projects as projects_dao
 from iims_server.dao.scope import internal_scope
+from iims_server.reporter import xlsx_weekly
 
 __all__ = [
     "GRACE",
     "ScheduledInspection",
     "TICK_SECONDS",
     "ScheduleRun",
+    "WeeklyReportRun",
     "due_projects",
+    "due_weekly_reports",
     "is_running",
     "runs_due",
     "next_run_at",
     "run_due",
+    "run_weekly_reports",
     "start",
     "stop",
 ]
@@ -235,6 +250,129 @@ def run_due(
             _logger.info(
                 "定时采集完成：%d 个项目，主机成功 %d 失败 %d",
                 len(results), sum(r.ok for r in results), sum(r.failed for r in results),
+            )
+        return results
+    finally:
+        conn.close()
+
+
+# ---------- 周报定时邮件（迁移 0026，2026-11-13 设计 §5） ----------
+
+
+@dataclass(frozen=True)
+class WeeklyReportRun:
+    """一轮周报定时发送的结果（`sent=False` 时 `error` 写明中文原因）。"""
+
+    slug: str
+    sent: bool
+    error: str = ""
+
+
+def due_weekly_reports(
+    rows: Iterable[Any],
+    now: datetime,
+    *,
+    grace: timedelta = GRACE,
+) -> list[str]:
+    """到期的周报定时邮件项目 slug 列表（**纯函数**，不碰库不碰时钟）。
+
+    三道闸（与 :func:`due_projects` 同一骨架，配置与 last-run 独立）：
+    ① `weekly_report_day`（ISO weekday）对上今天；② `now` 落在
+    ``(scheduled, scheduled + grace]`` 窗口（窗口基于**今天**的到点时刻，晚起必然
+    在窗口外 → "不补跑"在结构上成立）；③ `weekly_report_last_run_at` 的**日期部分
+    != 今天**（同日判重：窗口内多个 tick 只发一封；发送失败也写了 run_at，本周
+    不再重试——D2 口径，错误在监控页可见，下周再试）。
+    """
+    due: list[str] = []
+    weekday = now.isoweekday()
+    today = now.date().isoformat()
+    for row in rows:
+        try:
+            day = int(row["weekly_report_day"])
+        except (TypeError, ValueError):
+            continue  # 坏配置按"这个项目跳过"（DAO 已挡，这里是纵深防御）
+        if day != weekday:
+            continue
+        hm = _hour_minute(row["weekly_report_time"])
+        if hm is None:
+            continue
+        scheduled = now.replace(hour=hm[0], minute=hm[1], second=0, microsecond=0)
+        if not (scheduled < now <= scheduled + grace):
+            continue
+        if (row["weekly_report_last_run_at"] or "")[:10] == today:
+            continue
+        due.append(row["slug"])
+    return due
+
+
+def _send_one_weekly(
+    scope,
+    conn,
+    slug: str,
+    *,
+    moment: datetime,
+    send: Callable[..., Any] | None,
+) -> WeeklyReportRun:
+    """生成并发送一个项目的周报；**本函数自己吞掉所有 `Exception`**。
+
+    单项目隔离的理由与 `_run_one` 相同：装配/渲染/发送都会失败，异常逃出去会中止
+    整轮循环，**后面所有到期项目一个都不发**。状态在尝试后**总是写回**（成功也写
+    `run_at`，失败写 `error`）——这是"同日判重"的依据，写状态失败只记日志。
+    """
+    error = ""
+    try:
+        project = projects_dao.get(scope, conn, slug)
+        if project is None:
+            raise RuntimeError("项目不存在")
+        window = weekly_report.resolve_week(None, now=moment)
+        report = weekly_report.build_weekly_report(scope, conn, project, window=window)
+        content = xlsx_weekly.render_weekly_workbook(report)
+        label = safe_name_component(project.name) or slug
+        filename = f"{label}_weekly_{window.monday.isoformat()}.xlsx"
+        sender = send or email_notify.send_weekly_report_email
+        outcome = sender(
+            slug, conn=conn, filename=filename, content=content,
+            window_label=window.label,
+        )
+        if not outcome.sent:
+            error = outcome.reason or "周报邮件发送失败"
+    except Exception as exc:  # noqa: BLE001 —— 单项目失败不许让整轮挂掉
+        _logger.exception("项目 %s 的周报生成/发送失败（其它项目继续）", slug)
+        error = f"周报生成/发送失败：{exc}"
+    try:
+        projects_dao.set_weekly_report_state(scope, conn, slug, error=error, now=moment)
+    except Exception:  # noqa: BLE001 —— 状态写不进只记日志（同 set_schedule_state 口径）
+        _logger.exception("项目 %s 的周报 last-run 写回失败", slug)
+    return WeeklyReportRun(slug=slug, sent=not error, error=error)
+
+
+def run_weekly_reports(
+    now: datetime | None = None,
+    *,
+    conn_factory: Callable[[Path], Any] = db.connect,
+    send: Callable[..., Any] | None = None,
+) -> list[WeeklyReportRun]:
+    """跑一轮"到期的"周报定时邮件，返回每个已处理项目的结果。
+
+    与宿主采集（:func:`run_due`）/ 一键巡检（:func:`runs_due`）共用"每分钟 tick +
+    数据库到期判断"骨架，但**配置与 last-run 完全独立**（迁移 0026 第三组列）。
+    `send` / `now` / `conn_factory` 供测试注入，生产路径全走默认值
+    （SMTP 密码由 `email_notify.load_smtp_config` 自取密钥，本层不经手 master_key）。
+    """
+    scope = internal_scope()
+    moment = _moment(now)
+    conn = conn_factory(paths.db_file())
+    results: list[WeeklyReportRun] = []
+    try:
+        rows = projects_dao.list_weekly_report_schedules(scope, conn)
+        for slug in due_weekly_reports(rows, moment):
+            results.append(
+                _send_one_weekly(scope, conn, slug, moment=moment, send=send)
+            )
+        if results:
+            _logger.info(
+                "周报定时发送完成：%d 个项目，成功 %d",
+                len(results), sum(1 for r in results if r.sent),
             )
         return results
     finally:
@@ -567,6 +705,19 @@ def _retention_tick() -> None:
         _logger.exception("数据保留清理这一轮失败（明天会照常尝试）")
 
 
+def _weekly_report_tick() -> None:
+    """周报定时邮件（迁移 0026）的调度入口：每分钟 tick，到期才真发。
+
+    整体 try/except 与 `_tick` 同款。残余风险说明：若发送成功之后、状态写回之前
+    整体崩溃（进程被杀），同日判重会失效、下一 tick 可能重发一封——与其它 tick 的
+    "至少一次"语义一致，周报是订阅类，重复一封可接受。
+    """
+    try:
+        run_weekly_reports()
+    except Exception:  # noqa: BLE001 —— 调度器必须活着
+        _logger.exception("周报定时发送这一轮整体失败（同日判重挡重复，下周窗口兜底）")
+
+
 def start(*, master_key: bytes | None = None) -> bool:
     """启动进程内调度器。抢不到文件锁（多副本）、本平台没有 `fcntl`
     （多副本防线不成立）、或启动**中途失败**（apscheduler 构造 / 注册 / `start()` 抛异常）
@@ -634,6 +785,17 @@ def start(*, master_key: bytes | None = None) -> bool:
             misfire_grace_time=3600,
             coalesce=True,
             max_instances=1,
+        )
+        # 周报定时邮件（迁移 0026）：与 host-collect-tick 同为 60s tick——到期判断
+        # 全在 `due_weekly_reports` 纯函数（同日判重挡重复发送），tick 白跑只是一次
+        # 轻量 SELECT。单独注册（不并进 `_tick`）：失败互不牵连，id 稳定便于排查。
+        instance.add_job(
+            _weekly_report_tick,
+            "interval",
+            seconds=TICK_SECONDS,
+            id="weekly-report-tick",
+            max_instances=1,
+            coalesce=True,
         )
         instance.start()
     except Exception:  # noqa: BLE001 —— 启动失败要如实返回 False，且必须还锁
