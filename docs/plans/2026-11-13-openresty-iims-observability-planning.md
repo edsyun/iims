@@ -79,6 +79,8 @@
 > ⑥ **V5 / D7 / A3 关闭**：用户口述 `.111` / `.112` 的 OpenResty 已统一切换为 `cdf-sa` 用户
 > → 两台 `create 0644 cdf-sa cdf-sa` 口径一致，D7 的决策已落地，A3（worker = nobody）彻底证伪。
 > **注意：D0（备机 `/iims` 挂错域名）没有随这次变更确认修复，仍独立开放、仍是最高优先级。**
+>   **【第 7 批 F48 更正 · 夜批 1 留痕】D0 已由用户口述「已解决」，降为「口述已修、待验收」（见 ⑩ / §6 D0 / §8），
+>   不再是最高优先级阻塞；本行为第 5 批当时判断，保留不改。**
 > ⑦ **V10 完成，D1 坐实成立**：`.123` = `app11-prod-pos-sanya`，`ens192` = `10.178.8.123/24`；
 > `0.0.0.0:8642` 由 **`docker-proxy`** 监听，容器内是 `python -m iims_server serve --workers 1`；
 > `curl 127.0.0.1:8642/` 返回 **404**（服务在监听、根路径无路由）。
@@ -286,6 +288,7 @@
     ① 配置证实它**不读 nginx 日志**（F34/F35）→ P0-a 轮转、P1 JSON 格式、R1 权限收紧
     都**不受影响**；② F32 的非特权用户只对 `/var/log/audit/audit.log` 有意义，与 `logs/*.log` 无关；
     ③ 仅剩 **P2 路径 D 真正新增 filelog 时**才需要重新对齐 `file_storage` offset 与 HUP reload（F33）。
+    **【第 7 批 F47 更正 · 夜批 1 留痕】P2 路径 D 已否决、R2 全数作废，本条不再有适用场景（§8 R2）。**
     **V9 不再是 P0-a / P1 的硬前置**，见 §2.2 / §4.1 / §8。
 17. **【风险 R4 / 第 5 批部分缓解】两台入口都有 Collector**：配置的 `resource_detection`
     已启用 `detectors: [env, system]` + `hostname_sources: ["os"]` → **主机维度 `host.name` 已具备**；
@@ -361,6 +364,9 @@
 | **F53** | **【第 10 批 / `.123`】`cd /data/work/iims/data/logs/ && ls` → 仅 `iims-server.log` 一个文件；`du -sh` → `868K .`** → **应用文件日志确实在落盘，R8 的第 ③ 种可能（目录为空 / `IIMS_LOG_FILE` 从未成功）被排除**；也印证 F50 的「无子目录、平铺」与 F45 的 `RotatingFileHandler` 单文件形态。**868 K ≪ 10 MB，尚未触发过轮转**，与 F50「目录 `mtime` 停在 11-08 16:19」完全自洽（未轮转就不改父目录 `mtime`）。⚠️ **仍未取到的是**：文件**属主/权限**与**最后写入时间**——`ls` 未带 `-l`，而「有 868 K」只能证明**曾经写过**，不能证明**此刻仍在写** | 用户第 10 批 `ls` + `du -sh` 输出（21:19） |
 | **F54** | **【第 10/11 批 / `.111` `ip addr show`，已取证】网络接口只有两块：`lo` + `ens192`。`ens192` = `BROADCAST,MULTICAST,UP,LOWER_UP`、`mtu 1500`、`qdisc mq`、MAC `00:50:56:85:4a:74`（VMware OUI）；地址两个：**主 `10.178.8.111/24`** + **`10.178.8.110/24 secondary proto 0x12 label nginx:vip`**（均 `valid_lft forever`）；IPv6 **只有链路本地 `fe80::…`，无全局地址**。**无 bond / 无 VLAN 子接口 / 无 tun/tap / 无第二块网卡** | 用户第 11 批 `ip addr show`（21:23） |
 | **F55** | **【第 11 批 / `.112` `ip addr show`，已取证】`ens192` 单网卡、`mtu 1500`、MAC `00:50:56:85:e4:76`；仅 `10.178.8.112/24`，**没有 `.110`**；IPv6 同样只有链路本地**。→ **VIP 归属第二次独立取证：`.111` = MASTER 持 VIP，`.112` = BACKUP 无 VIP**（与 F20/F29 一致），且两台**网卡型号、MTU、子网掩码完全同构**，唯 MAC 不同 | 用户第 11 批 `ip addr show`（21:23） |
+| **F56** | **【第 12 批补遗 / 仓库内离线比对】部署契约与现场 compose 相反**：`docs/dev/server-ops.md:286-287` 要求 compose `ports` **显式 `127.0.0.1:8642:8642` 仅回环暴露**（「公司 nginx 必须与 iims 同机部署」）；现场 F44 实测为 **`ports: "0.0.0.0:8642:8642"` 全网卡发布**。→ 现场违背部署文档的安全基线：是 D1（回环信任前提失效）的**文档级佐证**、R9（直连通路存在）的**配置级佐证**；D5 台账更正时须一并核对 server-ops.md §7 与现场 compose 的差异。来源：仓库内文件比对（可离线复算，非现场取证） | 仓库 `docs/dev/server-ops.md:286-287` × F44（23:16 比对，HEAD `b25f1fe5`） |
+| **F57** | **【第 12 批补遗 / §3.7.8 ⑤ 仓库侧排查】D8 恢复输入②「人工消费者排查」的仓库半边完成**：仓库内全部 `.py` / `.sh` / `.yml` / `.yaml` 对 `access.log` / `combined` 的引用扫描 **0 命中**（排除 `docs/plans/` 自身）→ **仓库内无依赖旧日志路径/格式的脚本**。⚠️ 生产机侧 ①–④（cron / `tail -f` 常驻 / awk 列号 / logrotate 双份规则）仍需人工在两台执行，D8 第 2 项**不能**仅凭本条勾销。来源：§3.7.8 ⑤ 原命令在本仓库执行 | 仓库根目录 `grep -rn --include='*.py' --include='*.sh' --include='*.yml' --include='*.yaml' -E 'access\.log\|combined' . \| grep -v '^\./docs/plans/'`（23:14，HEAD `b25f1fe5`，0 行输出） |
+| **F58** | **【第 12 批补遗二 / 仓库内考古 · 实现缺陷，只登记不夜间修改】CI 端口门禁自 2026-09-29 起必然失败**：`.github/workflows/server.yml`「端口绑定门禁」硬性 `grep '127.0.0.1:8642:8642' docker-compose.yml \|\| exit 1`（`5e264f0d` 引入，对应**单机部署契约**），而根目录 `docker-compose.yml` 的 ports 在 **`84cc0501`（2026-09-29，提交名「fix: 修改镜像地址」）定型为 `0.0.0.0:8642:8642`**（中途曾为腾讯云 SLB 改 `8642:8642`，被删注释含「2026-09-16 用户决议：公司公网已有 nginx」；同提交把命名卷改为宿主机目录——与现场 F44 完全一致）→ 门禁 grep 必无命中、该 CI 步骤必红。**根源 = 单机契约（nginx 与应用同机 + 仅回环）未随跨机部署现实（`.111/.112` → `.123:8642`）更新**。**对 D1 修复单的范围影响**：P0-b 不能只改 `client_ip()` 白名单——CI 门禁、compose 绑定、server-ops.md §7 三方必须一起对齐跨机现实（绑内网地址 + 白名单收口，或显式 `0.0.0.0` + 门禁同步改写），否则 CI 永红、或改回回环即切断入口链路 | 仓库 `.github/workflows/server.yml:98-101` × `docker-compose.yml:47-48` × `git show 84cc0501`（23:24，HEAD `b25f1fe5`） |
 
 ---
 
@@ -1016,6 +1022,7 @@ grep -rn --include='*.py' --include='*.sh' --include='*.yml' --include='*.yaml' 
   届时要对齐 `file_storage` offset / `start_at`、为 nginx 日志单独开 pipeline 与 stream
   （现有 `logs` pipeline 是 audit 专用、`logs/os_warn` 是 journald 分流，勿混写），
   并遵守 F33 的 HUP reload 口径（改配置单独排低峰窗口、勿用 `systemctl reload` 顺带触发）。
+  **【第 7 批 F47 更正 · 夜批 1 留痕】P2 路径 D 已否决、R2 的 P2 分支作废，本段不再有适用场景（§8 R2）。**
 - **这份配置可以在 P0-a 就整份上线**：清单里 `iims_*.log` 此时还不存在，`missingok` 会跳过，
   等 P1 生成文件后自动纳管，**不需要二次改 logrotate**。
   **第 5 批后前提已从「V5 + V9a/b/c 全通过」收缩为：D0 已排期/修复 + 两台 `create 0644 cdf-sa cdf-sa`
@@ -1223,6 +1230,9 @@ IIMS 从来不负责「把日志采集进仓」。把 nginx access log 送进 Do
 
 - `docs/plans/2026-11-13-v1.2-roadmap-planning.md` §4 把「自研 Prometheus/Zabbix 替代品」列为
   **不建议清单**，依据是 `iims/core/db_models.py:168` 已留对接位——**对接而非自研**。
+  **【第 12 批补遗更正】对接位实际在 `iims/core/db_models.py:189-193`**（`prometheus_metrics` 字段 +
+  注释「供后续监控/Prometheus 对接」）；`:168` 为写稿时的引用偏差（该文件在取证基线与本轮 HEAD 间零变更，
+  168 行一直是 `log_record` 统计字段），结论不变、仅行号更正。
   B 的本质是自建「日志解析 → 指标时序 → 阈值告警」链路，正是被否决的形态。
 - IIMS 的告警引擎只吃内存对象、不读 `item_result`（F13），新增一路 nginx 数据源要改
   `alert_engine` 入参、抑制语义与通知链路，改动面远超「配个日志」。
@@ -1376,18 +1386,21 @@ V11 命令见 §2.2。**D1 修复与本次 nginx 日志改造解耦，单独提�
 | B | 与 P1 一起上。变更面变大，回滚时容易把轮转一起撤掉；不推荐 |
 | C | 暂不动。单文件继续增长、历史含查询串日志无限留存；可接受但不推荐 |
 
-**P0-a 的前置（第 5 批大幅收缩，原 ① ② 已作废）**：
+**P0-a 的前置（第 5 批大幅收缩，原 ① ② 已作废；⚠️ 本清单是第 5 批口径，夜批 1 留痕见下）**：
 ① **D0 已排期或修复**（唯一硬前置：备机 `/iims` 归属未修时，不应在同一窗口叠加变更）；
 ② 两台 `create 0644 cdf-sa cdf-sa` 口径已由 F39 确认一致，**补一条 `ps -o user=,group=` 原始输出作留痕**（非阻塞）；
 ③ 两台 `ls -l logs/*.log` 确认属主、`id cdf-sa` 确认账户存在；
 ④ 首次轮转选业务低峰、先 `logrotate -d` 干跑。
 **V9（Collector 配置）与 V5（运行用户）均已关闭，不再是前置**；
 V6 剩余项、V11/V12、D1 修复 **可以**排在 P0-a 之后。
+**【第 7 批 F48/F46 更正 · 夜批 1 留痕】D0 已口述解决、降为验收项，不再是 P0-a 的「唯一硬前置」
+（当前唯一硬前置是 V11 对 D1/P0-b，对 P0-a 仅余低峰窗口与属主留痕）；V12 已由 F46 关闭、不再是待办。本清单保留第 5 批原文不改。**
 
 **出口判据**：首次 `logrotate -f` 后 994 M 文件被归档、新 `access.log` 持续写入、
 `ls -l` 属主正确（§4.2）、其它 server 日志行为无变化。
 **不再需要「采集端无重复/断读」这一项**——F34 已证实现有 Collector 不读 nginx 日志；
-仅当 P2 新增 filelog 后才重新纳入。
+仅当 P2 新增 filelog 后才重新纳入。**【第 7 批 F47 更正 · 夜批 1 留痕】P2 的 filelog 分支已随路径 D 否决而作废，
+「重新纳入」不再有任何触发条件（§8 R2）；本句保留第 5 批原文不改。**
 
 ### D7 主备 `user` 指令不一致 —— **✅ 第 5 批已关闭（决策已落地）**
 
@@ -1608,14 +1621,14 @@ V6 剩余项、V11/V12、D1 修复 **可以**排在 P0-a 之后。
 | 编号 | 类型 | 内容 | 状态 / 推荐 |
 | --- | --- | --- | --- |
 | **D0** | **口述已修、待验收（第 7 批 F48）** | 备机 `/iims` 挂在 posstore server，VIP 漂移即故障（F28） | **用户明确口述「D0 已解决」** → 从「最高优先级阻塞」降为**验收项**，不再阻塞 P0-a / P1 / D8 准备。**口述 ≠ 验收输出**：仍须补 `--resolve ...:10.178.8.112` 与两台 `diff -u`；在此之前 R3 不算完全关闭。保留第 5 批「F39 未涉及此项」的履历 |
-| **D1** | **已核实缺陷 / 待拍板修复方案** | `client_ip()` 跨机失效（V10 / F43 / F44 坐实：`0.0.0.0:8642` = docker-proxy 全网卡发布，无本机反代） | **B 是唯一路径**（可信代理白名单）；**方案 A 第 7 批 F46 彻底否决**（`.123` 本机 OpenResty 无用、无反代可借）。先做 **V11** 取容器内实际对端 IP——F43/F44/F45 都不能代替它；单独提单，优先级高于 P1 |
+| **D1** | **已核实缺陷 / 待拍板修复方案** | `client_ip()` 跨机失效（V10 / F43 / F44 坐实：`0.0.0.0:8642` = docker-proxy 全网卡发布，无本机反代） | **B 是唯一路径**（可信代理白名单）；**方案 A 第 7 批 F46 彻底否决**（`.123` 本机 OpenResty 无用、无反代可借）。先做 **V11** 取容器内实际对端 IP——F43/F44/F45 都不能代替它；单独提单，优先级高于 P1。**【第 12 批补遗二】修复单范围须扩：按 F58，CI 端口门禁 / compose 绑定 / server-ops.md §7 三方需随白名单方案一并统一到跨机现实** |
 | D2 | 待拍板 | JSON vs 分隔文本 | JSON；**第 6 批细化**：D8-A 下升级为「全局一套 `edge_json`」而非只在 `/iims` 用 JSON（§3.7.3） |
 | D3 | 待拍板 | 是否接 IIMS 时序/告警 | 首期不接 |
 | D4 | 待拍板 | 100m vs 24m 口径 | 保持 100m，改文档 |
-| D5 | 待拍板 | 台账更正 | 单开一次文档更正：补 openresty 版本、**`.123` 实为 `app11-prod-pos-sanya` 上的 Docker 化 IIMS 服务**（非构建服务器）、两台 `user` 已统一 `cdf-sa`、主备 `/iims` 归属差异（D0 修复后更新） |
+| D5 | 待拍板 | 台账更正 | 单开一次文档更正：补 openresty 版本、**`.123` 实为 `app11-prod-pos-sanya` 上的 Docker 化 IIMS 服务**（非构建服务器）、两台 `user` 已统一 `cdf-sa`、主备 `/iims` 归属差异（D0 修复后更新）。**【第 12 批补遗】须一并核对 server-ops.md §7 部署契约与现场 compose 的差异（F56：契约 `127.0.0.1:8642:8642` 仅回环，现场 `0.0.0.0:8642:8642` 全网卡）** |
 | D6 | 待拍板 | 轮转是否独立上线 | 第 5 批口径：A 独立上线整份 logrotate，可立即拍板。**第 6 批补充**：若 D8 选 A，则轮转与格式**合并为上线前一次基线配置**（§3.7.4），本卡随之合并；D8 未拍板前维持 A |
 | ~~D7~~ | ~~待拍板~~ → **✅ 已关闭** | 主备 `user` 指令不一致（F27） | **第 5 批用户口述已统一为 `cdf-sa`（F39）**，决策已落地；本规划未改 `user` 指令，保留履历 |
-| **D8** | **待拍板（第 6 批新增）** | 生产未上线，是否在上线前一次性定日志基线（路径 + 全局格式 + 轮转） | **推荐 A**：整套入口未上生产 → 全局 `edge_json` + `/data/openresty/logs/access.jsonl` + 合并一次上线（§3.7）。**拍板前须确认 F42 口径（A13）、排查依赖 combined 的人工脚本**；**D0 已由 F48 口述解决，不再是硬阻塞，但仍待 `--resolve` / `diff -u` 验收**；若仅 IIMS 未上线走 B（§3.7.7） |
+| **D8** | **待拍板（第 6 批新增）** | 生产未上线，是否在上线前一次性定日志基线（路径 + 全局格式 + 轮转） | **推荐 A**：整套入口未上生产 → 全局 `edge_json` + `/data/openresty/logs/access.jsonl` + 合并一次上线（§3.7）。**拍板前须确认 F42 口径（A13）、排查依赖 combined 的人工脚本**——**【第 12 批补遗】该排查的仓库半边已由 F57 勾（仓库内 0 命中）；生产机侧 ①–④ 仍待人工两台执行**；**D0 已由 F48 口述解决，不再是硬阻塞，但仍待 `--resolve` / `diff -u` 验收**；若仅 IIMS 未上线走 B（§3.7.7） |
 | ~~A1~~ | ~~假设~~ | 日志目录在 100 G 系统盘 | ✅ **已关闭**：F18 = 97 G 根分区 / 83 G 可用 / 11% |
 | A2 | 假设 | IIMS 平均 5 QPS / 单行 500 B | ⚠️ **被 F23 大幅下修**：整机实测约 1.4–2.1 QPS、34 MB/天；容量预算已按实测重写（§4.3） |
 | ~~A3~~ | ~~假设~~ | worker 用户 `nobody` | ✅ **已关闭 / 证伪**：F17 + **F39 两台统一 `cdf-sa`**；`create 0644 cdf-sa cdf-sa` 定稿 |
@@ -1651,8 +1664,8 @@ V6 剩余项、V11/V12、D1 修复 **可以**排在 P0-a 之后。
 | `error_log` 上下文与级别、`debug` 需 `--with-debug`、商业订阅 `json` 参数、`pid` 默认值、`user` 默认值 | https://nginx.org/en/docs/ngx_core_module.html |
 | USR1 / `-s reopen`、HUP reload 语义、轮转后文件属主 | https://nginx.org/en/docs/control.html#logs |
 | logrotate `create mode owner group` 语法（正文允许省略属性、语法行仅列 2/3 参数）/ `maxsize` / `su` 语义 | 现场 `man 8 logrotate`（logrotate 3.22.0）；现场 `sudo logrotate --version`（F19）。已核对：https://man7.org/linux/man-pages/man8/logrotate.8.html |
-| OTel Collector 配置结构（`receivers` / `processors` / `exporters` / `extensions`）——P2 新增 filelog 时对照 | https://opentelemetry.io/docs/collector/configuration/ |
-| OTel Collector Contrib `filelog` receiver（`include` / `storage` / `start_at` / fingerprint）——P2 路径 D 必读 | https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/receiver/filelogreceiver |
+| OTel Collector 配置结构（`receivers` / `processors` / `exporters` / `extensions`）——P2 新增 filelog 时对照（⚠️ 第 7 批 F47 后路径 D 否决，本行仅作 D9 立项时的技术参考） | https://opentelemetry.io/docs/collector/configuration/ |
+| OTel Collector Contrib `filelog` receiver（`include` / `storage` / `start_at` / fingerprint）——P2 路径 D 必读（⚠️ 同上，路径 D 已否决，仅作 D9 立项参考） | https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/receiver/filelogreceiver |
 | OTel Collector 的 SIGHUP 处理：`signal.Notify(..., syscall.SIGHUP)` → `reloadConfiguration` 关闭并重建整个 Service（F33，**版本相关**，v0.130.0 线已确认） | https://github.com/open-telemetry/opentelemetry-collector/blob/main/otelcol/collector.go ；https://github.com/open-telemetry/opentelemetry-collector/pull/6000 ；https://github.com/open-telemetry/opentelemetry-collector/pull/13432 |
 | OpenResty 1.31.1.1 版本基线（nginx 1.31.1 / OpenSSL 3.5.6） | https://openresty.org/cn/ann-1031001001.html |
 | Compose `.env` 语法：`#` 开头的行是注释；**未加引号值的行内注释必须以空格开头**（`VAR=VAL# not a comment` → 值为 `VAL# not a comment`）——V14 的判定依据，第 9 批据此关闭 | https://docs.docker.com/compose/environment-variables/env-file/ |
