@@ -1,0 +1,332 @@
+{# iims_server/web/templates/logs.html
+   日志监控（项目级）：概览 / 错误趋势 / 原因 Top / 失败 API / 明细。
+
+   三条硬约束写在这里，改模板前先读一遍：
+   1. **没有 JS 图表库**：全站离线直发、不引 CDN（内网部署拉不到 CDN 会白屏）。
+      趋势图是纯 CSS 堆叠柱，高度由 `log_view.build_hourly` 算好，模板只填 style。
+   2. **「拿不到」不显示 0**：`payload.summary` 为 None 时 KPI 显示「—」，不是 0。
+      状态由 `payload.state` 决定，模板里每个分支都要写清楚"为什么没数据"。
+   3. 所有站内链接 = `context_path + base_path`；查询串用路由给的 `base_query`（已编码）。 #}
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+
+{% block title %}日志监控 · {{ project.name }}{% endblock %}
+
+{% block head_extra %}
+{# 自动刷新只在一个前提下开启：已经载入过数据（live=1）。否则每 30 秒刷新一次首屏，
+   等于绕过"首屏不查库"那条红线。 #}
+{% if auto and live %}<meta http-equiv="refresh" content="{{ auto }}">{% endif %}
+{% endblock %}
+
+{% block content %}
+{% set base = (context_path or '') + base_path %}
+{% set qs = ('?' + base_query) if base_query else '?' %}
+{% set keep = (base + qs + 'live=1') %}
+
+<h1>日志监控</h1>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
+
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">⌕</div>
+    <h2>筛选</h2>
+    <div class="hint">
+      数据源 Doris · <code>dfrhn_db.log_record</code> · 分区日 <b>{{ day_value }}</b>
+      {% if payload.summary %}· 查询 {{ payload.elapsed_ms }}ms{% if payload.cached %}（命中缓存）{% endif %}{% endif %}
+    </div>
+  </div>
+  <div class="card-b tight">
+    <form method="get" action="{{ base }}" class="toolbar log-toolbar">
+      <input type="hidden" name="live" value="1">
+      <label>Doris 实例
+        <select name="instance">
+          {% for inst in instances %}
+          <option value="{{ inst.id }}"{% if inst.id == selected_instance %} selected{% endif %}>{{ inst.name }}（{{ inst.host }}）</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>日期
+        <select name="day">
+          {% for opt in day_options %}
+          <option value="{{ opt.value }}"{% if opt.selected %} selected{% endif %}>{{ opt.label }}{% if opt.suffix %} · {{ opt.suffix }}{% endif %}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>级别
+        <select name="level">
+          {% for item in levels %}
+          <option value="{{ item }}"{% if item == level %} selected{% endif %}>{{ item }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>租户
+        <input type="number" name="tenant" value="{{ tenant }}" min="1" max="999999" step="1" class="log-num">
+      </label>
+      <label>关键词
+        <input type="search" name="keyword" value="{{ keyword }}" maxlength="60" placeholder="如 mallId / 电子价签">
+      </label>
+      <label>自动刷新
+        <select name="auto">
+          <option value=""{% if not auto %} selected{% endif %}>不刷新</option>
+          <option value="30"{% if auto == '30' %} selected{% endif %}>30 秒</option>
+          <option value="60"{% if auto == '60' %} selected{% endif %}>60 秒</option>
+        </select>
+      </label>
+      <button class="btn primary" type="submit">查询</button>
+      {% if not live %}<a class="btn" href="{{ keep }}">载入实时数据</a>{% endif %}
+    </form>
+    <p class="log-hint muted">
+      首屏读巡检快照（随巡检轮次落库），点「查询」/「载入实时数据」才发 Doris 请求。
+      关键词走倒排索引但按分词「任一命中」，会有误召回；要精确短语请整句输入。
+    </p>
+  </div>
+</section>
+
+{# ---------- 状态条：五个状态各自说清楚"为什么没有数字" ---------- #}
+{% if payload.state == 'no_instance' %}
+<div class="alert warn">
+  <p>{{ payload.reason }}</p>
+  <p><a href="{{ (context_path or '') + '/projects/' + project.slug + '/instances' }}">前往「数据库巡检」添加实例 →</a></p>
+</div>
+{% elif payload.state == 'not_loaded' %}
+<div class="alert warn">
+  <p>{{ payload.reason }}</p>
+  <p><a class="btn" href="{{ keep }}">载入实时数据</a></p>
+</div>
+{% elif payload.state == 'busy' %}
+<div class="alert warn">
+  <p>{{ payload.reason }}</p>
+  <p class="muted">连接池已满（并发上限 4）。这<b>不是</b>数据为空——稍等两秒重新查询即可。</p>
+</div>
+{% elif payload.state == 'failed' %}
+<div class="alert error">
+  <p>{{ payload.reason }}</p>
+  <p class="muted">数据暂不可用，页面不显示 0 以免被误读成"今天很健康"。</p>
+</div>
+{% endif %}
+
+{# ---------- KPI ---------- #}
+{% set s = payload.summary %}
+<div class="gauto">
+  <div class="kpi c1">
+    <div class="t">日志总数</div>
+    <div class="v">{{ (s.total | num) if s else '—' }}</div>
+    <div class="d">{{ day_value }}</div>
+  </div>
+  <div class="kpi c6">
+    <div class="t">错误数（ERROR）</div>
+    <div class="v">{{ (s.error_cnt | num) if s else '—' }}</div>
+    <div class="d">主口径，WARN 不计入</div>
+  </div>
+  <div class="kpi c3">
+    <div class="t">错误率</div>
+    <div class="v">{{ (s.rate) if s else '—' }}</div>
+    <div class="d">错误数 / 全部日志</div>
+  </div>
+  <div class="kpi c2">
+    <div class="t">警告数（WARN）</div>
+    <div class="v">{{ (s.warn_cnt | num) if s else '—' }}</div>
+    <div class="d">次级指标，单列</div>
+  </div>
+  <div class="kpi c4">
+    <div class="t">受影响应用</div>
+    <div class="v">{{ (s.error_sources | num) if s else '—' }}</div>
+    <div class="d">当天出过 ERROR 的 SOURCE 数</div>
+  </div>
+</div>
+
+{# ---------- 快照来源说明：首屏数据是巡检快照，不是实时查询 ---------- #}
+{% if payload.source == 'snapshot' %}
+<div class="alert ok">
+  <p>以上数字来自<b>巡检快照</b>（{{ payload.instances }} 个 Doris 实例，采集于 <b>{{ payload.collected_at }}</b>）。
+     趋势 / 失败 API / 明细只在实时通道有——点「载入实时数据」直接查 Doris。</p>
+</div>
+{% endif %}
+
+{# ---------- 局部降级：概览成功但某一块失败 ---------- #}
+{% for warning in payload.warnings %}
+<div class="alert warn"><p>{{ warning }}</p></div>
+{% endfor %}
+
+{% if payload.state == 'empty' %}
+<section class="card plain">
+  <div class="card-h"><div class="ci" aria-hidden="true">∅</div><h2>当天没有日志</h2></div>
+  <div class="card-b">
+    <p class="section-empty">分区 <b>{{ day_value }}</b> 在 <code>log_record</code> 里是 0 条（查询成功，不是故障）。</p>
+    {% set recent = payload.recent %}
+    {% if recent and recent.has_other_data %}
+    <p class="muted">
+      近 7 天共 <b>{{ recent.other_total | num }}</b> 条，
+      最多的是 {{ recent.best.date }}（{{ recent.best.total | num }} 条）。
+      <a href="{{ base }}{{ qs }}day={{ recent.best.date }}&level={{ level }}&tenant={{ tenant }}&live=1">切到那天 →</a>
+    </p>
+    {% elif recent %}
+    <p class="muted">近 7 天也没有数据——请确认采集链路（应用是否在写这张表），或换一个日期。</p>
+    {% else %}
+    <p class="muted">连"近 7 天"的统计也没拿到，无法判断是空数据还是查询失败，请稍后重试。</p>
+    {% endif %}
+  </div>
+</section>
+{% endif %}
+
+{% if payload.state == 'ok' %}
+{% set hourly = payload.hourly %}
+
+{# ---------- 错误趋势（纯 CSS 堆叠柱）——快照通道没有小时数据，整块隐藏 ---------- #}
+{% if payload.source != 'snapshot' %}
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">◔</div>
+    <h2>错误趋势 · 按小时 × 应用</h2>
+    <div class="hint">
+      {% if hourly.has_data %}
+      峰值 <b>{{ hourly.peak_label }}</b> · {{ hourly.peak_total | num }} 条 · 合计 {{ hourly.total | num }}
+      {% else %}
+      当前级别当天没有记录
+      {% endif %}
+    </div>
+  </div>
+  <div class="card-b">
+    {% if hourly.has_data %}
+    <div class="log-chart">
+      <div class="log-axis"><span>{{ hourly.max_total | num }}</span><span>0</span></div>
+      <div class="log-cols">
+        {% for col in hourly.hours %}
+        <div class="log-col" title="{{ col.label }}:00 · {{ col.total }} 条">
+          <div class="log-stack" style="height: {{ col.height }}%">
+            {% for seg in col.segments %}
+            <div class="log-seg lg-{{ seg.index }}" style="height: {{ (seg.height * 100 / col.height) | round(1) }}%"
+                 title="{{ seg.name }} · {{ seg.cnt }} 条"></div>
+            {% endfor %}
+          </div>
+          <span class="log-tick">{{ col.label }}</span>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="log-legend">
+      {% for item in hourly.legend %}
+      <span class="log-legend-item"><i class="log-swatch lg-{{ item.index }}"></i>{{ item.name }}</span>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="section-empty">级别 <b>{{ level }}</b> 当天没有记录（概览里的总数包含全部级别，两者不矛盾）。</p>
+    {% endif %}
+  </div>
+</section>
+{% endif %}
+
+{# ---------- 原因 Top / 失败 API ---------- #}
+<div class="g21">
+  <section class="card plain">
+    <div class="card-h">
+      <div class="ci" aria-hidden="true">⌗</div>
+      <h2>错误原因 Top {{ payload.reasons | length }}</h2>
+      <div class="hint">UUID→&lt;UUID&gt;、数字→&lt;N&gt; 归一化后分组</div>
+    </div>
+    <div class="card-b tight">
+      {% if payload.reasons %}
+      <div class="tbl-wrap">
+        <table class="table">
+          <thead>
+            <tr><th>原因模板</th><th class="log-col-num">次数</th><th class="log-col-num">占比</th><th>应用</th><th>最近</th></tr>
+          </thead>
+          <tbody>
+            {% for item in payload.reasons %}
+            <tr>
+              <td>
+                <code class="log-reason">{{ item.reason }}</code>
+                {% if item.noise %}<span class="tag tag-muted" title="「查不到」类业务空结果，不是故障；仅打标签、不减计数">业务噪音</span>{% endif %}
+              </td>
+              <td class="log-col-num">{{ item.cnt | num }}</td>
+              <td class="log-col-num">{{ item.share_text }}</td>
+              <td class="nowrap">{{ item.source or '—' }}</td>
+              <td class="nowrap muted">{{ item.last_seen or '—' }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p class="section-empty">没有可归类的错误原因（该级别当天无记录，或原因查询失败）。</p>
+      {% endif %}
+    </div>
+  </section>
+
+  {% if payload.source != 'snapshot' %}
+  <section class="card plain">
+    <div class="card-h">
+      <div class="ci" aria-hidden="true">↗</div>
+      <h2>失败 API Top {{ payload.apis | length }}</h2>
+      <div class="hint">仅统计 <code>Call API failure</code> 格式</div>
+    </div>
+    <div class="card-b tight">
+      {% if payload.apis %}
+      <div class="tbl-wrap">
+        <table class="table">
+          <thead><tr><th>路径</th><th class="log-col-num">次数</th></tr></thead>
+          <tbody>
+            {% for item in payload.apis %}
+            <tr>
+              <td><code class="log-api">{{ item.api }}</code></td>
+              <td class="log-col-num">{{ item.cnt | num }}<br><span class="muted">{{ item.share_text }}</span></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p class="section-empty">没有匹配 <code>Call API failure[...]</code> 的错误。</p>
+      {% endif %}
+    </div>
+  </section>
+  {% endif %}
+</div>
+
+{# ---------- 明细（快照通道没有明细，整块隐藏） ---------- #}
+{% if payload.source != 'snapshot' %}
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">≡</div>
+    <h2>错误明细</h2>
+    <div class="hint">
+      {{ payload.detail | length }} 条 · keyset 翻页（不用 OFFSET，实时写入下不会重复/漏行）
+      {% if keyword %}· 关键词 <b>{{ keyword }}</b>{% endif %}
+    </div>
+  </div>
+  <div class="card-b tight">
+    {% if payload.detail %}
+    <div class="tbl-wrap">
+      <table class="table log-detail">
+        <thead><tr><th class="log-col-time">时间</th><th class="log-col-src">应用 / Logger</th><th>摘要（已脱敏，点开看全文）</th></tr></thead>
+        <tbody>
+          {% for item in payload.detail %}
+          <tr>
+            <td class="nowrap">{{ item.time }}</td>
+            <td class="log-col-src"><b>{{ item.source or '—' }}</b><br><span class="muted log-logger">{{ item.logger }}</span></td>
+            <td>
+              <details class="log-item">
+                <summary><code>{{ item.content | truncate(160, true, '…') }}</code></summary>
+                <pre class="log-pre">{{ item.content }}</pre>
+                {% if item.exception %}<pre class="log-pre log-exc">{{ item.exception }}</pre>{% endif %}
+                <p class="muted log-meta">requestId: {{ item.request_id or '—' }} · id: {{ item.id }}</p>
+              </details>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if payload.cursor %}
+    <p class="log-more">
+      <a class="btn" href="{{ keep }}&after_time={{ payload.cursor.after_time | urlencode }}&after_id={{ payload.cursor.after_id }}">下一页 →</a>
+    </p>
+    {% endif %}
+    {% else %}
+    <p class="section-empty">没有明细（可能刚好翻过了最后一页，或明细查询失败——看上方提示）。</p>
+    {% endif %}
+  </div>
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}

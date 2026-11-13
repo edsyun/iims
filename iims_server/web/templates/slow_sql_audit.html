@@ -1,0 +1,269 @@
+{# iims_server/web/templates/slow_sql_audit.html
+   慢 SQL 实时审计（项目级）：直接查 Doris `__internal_schema.audit_log`。
+
+   与「历史采集」页的关系见 routes_slow_sql.py 顶部表格：那个读 SQLite 的巡检落库，
+   这个读 Doris 的审计日志；**两者不是同一份数据**，所以页面上必须说清楚是哪一种口径。
+
+   三条硬约束（与 logs.html 同源）：
+   1. **首屏不查库**：`state=not_loaded` 时不发任何查询，点「载入实时数据」才发。
+   2. **「拿不到」不显示 0**：`audit_off / failed / busy` 一律「—」，
+      只有 `empty`（查询成功且确实 0 条）才显示 0。
+   3. 无 JS 图表库 / 无 CDN：趋势图是纯 CSS 柱子，高度由 `slow_audit_view.build_trend` 算好。 #}
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+
+{% block title %}慢 SQL 实时审计 · {{ project.name }}{% endblock %}
+
+{% block content %}
+{% set base = (context_path or '') + base_path %}
+{% set keep = (context_path or '') + keep_url %}
+{% set hist = (context_path or '') + '/projects/' + project.slug + '/slow-sql' %}
+
+<h1>慢 SQL 监控</h1>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
+
+<nav class="subnav" aria-label="慢 SQL 数据口径">
+  <a href="{{ hist }}">历史采集</a>
+  <a href="{{ base }}" aria-current="page">实时审计</a>
+  <span class="sn-hint">
+    数据源 <code>__internal_schema.audit_log</code> ·
+    窗口 {{ window.label }}（{{ window.from_time }} 起）· 阈值 {{ min_ms }}ms
+    {% if payload.summary %}· 查询 {{ payload.elapsed_ms }}ms{% if payload.cached %}（命中缓存）{% endif %}{% endif %}
+  </span>
+</nav>
+
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">⌕</div>
+    <h2>筛选</h2>
+    <div class="hint">审计日志只有 Doris 有；阈值与窗口都进 SQL 参数，不接受任意值</div>
+  </div>
+  <div class="card-b tight">
+    <form method="get" action="{{ base }}" class="toolbar log-toolbar">
+      <input type="hidden" name="live" value="1">
+      <label>Doris 实例
+        <select name="instance">
+          {% for inst in instances %}
+          <option value="{{ inst.id }}"{% if inst.id == selected_instance %} selected{% endif %}>{{ inst.name }}（{{ inst.host }}）</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>窗口
+        <select name="range">
+          {% for opt in range_options %}
+          <option value="{{ opt.value }}"{% if opt.selected %} selected{% endif %}>{{ opt.label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>慢 SQL 阈值
+        <input type="number" name="min_ms" value="{{ min_ms }}" min="100" max="60000" step="100" class="log-num"> ms
+      </label>
+      <button class="btn primary" type="submit">查询</button>
+      {% if not live %}<a class="btn" href="{{ keep }}">载入实时数据</a>{% endif %}
+    </form>
+    <p class="log-hint muted">
+      窗口按<b>自然日</b>对齐（今天 / 近 7 天 / 近 30 天），这样缓存才能命中；
+      已排除 FE 内部任务（<code>is_internal = 0</code>），否则列统计任务会稳定霸榜。
+      <code>sql_digest</code> 在生产实测全为空串，所以模板分组用 <code>COALESCE(sql_digest, sql_hash)</code>。
+    </p>
+  </div>
+</section>
+
+{# ---------- 状态条：每种"没有数字"的原因都要说清楚 ---------- #}
+{% if payload.state == 'no_instance' %}
+<div class="alert warn">
+  <p>{{ payload.reason }}</p>
+  <p><a href="{{ (context_path or '') + '/projects/' + project.slug + '/instances' }}">前往「数据库巡检」添加 Doris 实例 →</a></p>
+</div>
+{% elif payload.state == 'not_loaded' %}
+<div class="alert warn">
+  <p>{{ payload.reason }}</p>
+  <p><a class="btn" href="{{ keep }}">载入实时数据</a></p>
+</div>
+{% elif payload.state == 'audit_off' %}
+<div class="alert error">
+  <p>{{ payload.reason }}</p>
+  <p class="muted">页面因此不显示任何数字——「审计没开」与「没有慢 SQL」是两件完全不同的事。</p>
+</div>
+{% elif payload.state == 'busy' %}
+<div class="alert warn">
+  <p>{{ payload.reason }}</p>
+  <p class="muted">连接池已满（并发上限 4）。这<b>不是</b>数据为空——稍等两秒重新查询即可。</p>
+</div>
+{% elif payload.state == 'failed' %}
+<div class="alert error">
+  <p>{{ payload.reason }}</p>
+  <p class="muted">数据暂不可用，页面不显示 0 以免被误读成"没有慢 SQL"。</p>
+</div>
+{% endif %}
+
+{# ---------- KPI：`summary` 为 None（拿不到）时一律「—」 ---------- #}
+{% set s = payload.summary %}
+<div class="gauto">
+  <div class="kpi c6">
+    <div class="t">慢 SQL 条数</div>
+    <div class="v">{{ (s.total | num) if s else '—' }}</div>
+    <div class="d">query_time ≥ {{ min_ms }}ms</div>
+  </div>
+  <div class="kpi c3">
+    <div class="t">最慢单条</div>
+    <div class="v">{{ (s.max_ms | format_millis) if s else '—' }}</div>
+    <div class="d">窗口内最大值</div>
+  </div>
+  <div class="kpi c2">
+    <div class="t">平均耗时</div>
+    <div class="v">{{ (s.avg_ms | format_millis) if s else '—' }}</div>
+    <div class="d">仅过阈值的语句</div>
+  </div>
+  <div class="kpi c4">
+    <div class="t">扫描行数</div>
+    <div class="v">{{ s.scan_text if s else '—' }}</div>
+    <div class="d">SUM(scan_rows)</div>
+  </div>
+  <div class="kpi c1">
+    <div class="t">涉及库 / 客户端</div>
+    <div class="v">{{ ((s.dbs | num) ~ ' / ' ~ (s.clients | num)) if s else '—' }}</div>
+    <div class="d">去重计数</div>
+  </div>
+</div>
+
+{# ---------- 局部降级：概览成功但某一块失败 ---------- #}
+{% for warning in payload.warnings %}
+<div class="alert warn"><p>{{ warning }}</p></div>
+{% endfor %}
+
+{% if payload.state == 'empty' %}
+<section class="card plain">
+  <div class="card-h"><div class="ci" aria-hidden="true">∅</div><h2>窗口内没有慢 SQL</h2></div>
+  <div class="card-b">
+    <p class="section-empty">
+      {{ window.label }}（{{ window.from_time }} 起）没有 <code>query_time ≥ {{ min_ms }}ms</code> 的语句
+      —— 查询是成功的，这个 0 是真值。
+    </p>
+    <p class="muted">
+      可能是确实健康，也可能是阈值偏高：把阈值调到 500ms，或把窗口放宽到近 7 天再看。
+      另请注意本页读的是 Doris <b>审计日志</b>，与「历史采集」页（巡检落库）口径不同，两个数字不必一致。
+    </p>
+  </div>
+</section>
+{% endif %}
+
+{% if payload.state == 'ok' %}
+{% set trend = payload.trend %}
+
+{# ---------- 按天分布（纯 CSS 柱） ---------- #}
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">◔</div>
+    <h2>慢 SQL 按天分布</h2>
+    <div class="hint">
+      {% if trend.total %}
+      峰值 <b>{{ trend.peak_day }}</b> · {{ trend.peak | num }} 条 · 合计 {{ trend.total | num }}
+      {% else %}
+      这一块没拿到数据（其余区块不受影响）
+      {% endif %}
+    </div>
+  </div>
+  <div class="card-b">
+    {% if trend.total %}
+    <div class="log-chart">
+      <div class="log-axis"><span>{{ trend.peak | num }}</span><span>0</span></div>
+      <div class="log-cols">
+        {% for bar in trend.bars %}
+        <div class="log-col" title="{{ bar.day }} · {{ bar.count }} 条">
+          <div class="log-stack" style="height: {{ bar.height }}%">
+            {% if bar.count %}<div class="log-seg lg-1" style="height: 100%" title="{{ bar.count }} 条"></div>{% endif %}
+          </div>
+          <span class="log-tick">{{ bar.label }}</span>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% else %}
+    <p class="section-empty">按天分布没取到——概览与明细可能仍然可用，看上面的局部降级提示。</p>
+    {% endif %}
+  </div>
+</section>
+
+{# ---------- 模板 Top ---------- #}
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">≡</div>
+    <h2>最慢的 SQL 模板</h2>
+    <div class="hint">按最慢单次排序 · 前 {{ payload.top | length }} 条</div>
+  </div>
+  <div class="card-b">
+    {% if payload.top %}
+    <div class="tbl-wrap">
+    <table class="grid">
+      <thead>
+        <tr>
+          <th>SQL 模板</th><th>执行次数</th><th>占比</th><th>最慢</th>
+          <th>平均</th><th>扫描行数</th><th>客户端</th><th>首次 → 最近</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in payload.top %}
+        <tr>
+          <td class="audit-sql"><code>{{ row.template_short }}</code>{% if row.template | length > row.template_short | length %}…{% endif %}</td>
+          <td class="log-col-num">{{ row.exec_count | num }}</td>
+          <td class="log-col-num">{{ row.share_text }}</td>
+          <td class="log-col-num">{{ row.max_ms | format_millis }}</td>
+          <td class="log-col-num">{{ row.avg_ms | format_millis }}</td>
+          <td class="log-col-num">{{ row.scan_text }}</td>
+          <td class="log-col-src">{{ row.client_ip or '—' }}</td>
+          <td class="log-col-time">{{ row.first_seen }} → {{ row.last_seen }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% else %}
+    <p class="section-empty">模板 Top 没取到（概览是成功的）——看上面的局部降级提示。</p>
+    {% endif %}
+  </div>
+</section>
+
+{# ---------- 明细 ---------- #}
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">☰</div>
+    <h2>慢 SQL 明细</h2>
+    <div class="hint">按时间倒序 · 语句已脱敏（引号包裹的口令同样打码）· 单页最多 200 条</div>
+  </div>
+  <div class="card-b">
+    {% if payload.detail %}
+    <div class="tbl-wrap">
+    <table class="grid">
+      <thead>
+        <tr><th>时间</th><th>耗时</th><th>库</th><th>用户</th><th>客户端</th><th>语句</th></tr>
+      </thead>
+      <tbody>
+        {% for row in payload.detail %}
+        <tr>
+          <td class="log-col-time">{{ row.time }}</td>
+          <td class="log-col-num">{{ row.query_ms | format_millis }}</td>
+          <td>{{ row.db or '—' }}</td>
+          <td>{{ row.user or '—' }}</td>
+          <td class="log-col-src">{{ row.client_ip or '—' }}</td>
+          <td class="audit-sql audit-detail-sql"><code>{{ row.stmt }}</code></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% if next_url %}
+    <p class="log-more">
+      <a class="btn" href="{{ (context_path or '') + next_url }}">下一页 →</a>
+      <span class="muted">（游标翻页：以本页最后一行的 <code>time</code> 为界，同一毫秒可能重复、不会漏）</span>
+    </p>
+    {% else %}
+    <p class="log-more muted">已经到最后一页。</p>
+    {% endif %}
+    {% else %}
+    <p class="section-empty">明细没取到（概览是成功的）——看上面的局部降级提示。</p>
+    {% endif %}
+  </div>
+</section>
+{% endif %}
+{% endblock %}

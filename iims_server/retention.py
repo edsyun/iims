@@ -61,6 +61,9 @@ RETENTION_DAYS: dict[str, int] = {
     "rocketmq_metrics": 90,
     "k8s_check": 90,
     "k8s_metrics": 90,
+    # 日志错误快照（0026，2026-11-13）：90 天足够日志趋势回溯；与 slow_sql_history 同款取舍。
+    # run_id 的外键是 ON DELETE CASCADE，但 180 天的轮次清理不会级联带走 90 天的它，必须单独登记。
+    "log_error_snapshot": 90,
     "alert_records": 180,
     "inspection_run": 180,
     "audit_log": 365,
@@ -133,6 +136,10 @@ _TABLES: dict[str, str] = {
     "k8s_metrics": (
         "DELETE FROM k8s_metrics WHERE id IN "
         "(SELECT id FROM k8s_metrics WHERE collected_at < ? LIMIT ?)"
+    ),
+    "log_error_snapshot": (
+        "DELETE FROM log_error_snapshot WHERE id IN "
+        "(SELECT id FROM log_error_snapshot WHERE collected_at < ? LIMIT ?)"
     ),
     "alert_records": (
         "DELETE FROM alert_records WHERE id IN "

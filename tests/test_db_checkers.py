@@ -20,6 +20,19 @@ from iims.core.db_checkers import check_db_instance
 from iims.core.db_models import DbInstance
 
 
+@pytest.fixture(autouse=True)
+def _no_log_snapshot(monkeypatch):
+    """默认关闭日志错误快照采集（2026-11-13 新增的 Doris 采集项）。
+
+    本文件既有 250+ 用例的假连接只认识慢 SQL 那套语句，快照采集的两条
+    `log_record` SQL 会让它们以「未预期的 SQL」炸掉；逐个改不现实也没必要——
+    快照与这些用例断言的行为无关。相关新用例用 ``monkeypatch.setattr(config,
+    "DB_LOG_ERROR_ENABLED", True)`` 自行打开。
+    """
+    from iims.core import config as cfg
+    monkeypatch.setattr(cfg, "DB_LOG_ERROR_ENABLED", False)
+
+
 def _inst(**overrides) -> DbInstance:
     data = dict(
         name="门户系统-主库",
@@ -1408,7 +1421,9 @@ def _doris_fe(*, alive=True):
 
 def _doris_handler(frontends, backends, capacity=1073741824, capacity_error=None,
                    audit="true", audit_rows=None, audit_error=None, seen=None,
-                   statistic_rows=None, statistic_error=None, day_rows=None):
+                   statistic_rows=None, statistic_error=None, day_rows=None,
+                   log_summary_rows=None, log_summary_error=None,
+                   log_reason_rows=None, log_reason_error=None):
     """构造 Doris（MySQL 协议）假处理器。
 
     audit 为 enable_audit_plugin 的字符串值（None 表示变量不存在/读不到）；
@@ -1416,6 +1431,8 @@ def _doris_handler(frontends, backends, capacity=1073741824, capacity_error=None
     statistic_rows 为 SHOW PROC '/statistic' 结果行（None → 空结果，指标静默跳过）；
     statistic_error 非空时让该查询抛错（模拟权限不足等）；seen 传入 list 时
     记录每条 (sql, params)，便于断言下推的参数；day_rows 为按天分布查询的结果行。
+    log_summary_rows / log_reason_rows 为日志错误快照的两条 `log_record` 查询的
+    结果行（字典行）；对应 `log_*_error` 非空时让该查询抛错。
     """
 
     def handler(sql, params):
@@ -1446,6 +1463,16 @@ def _doris_handler(frontends, backends, capacity=1073741824, capacity_error=None
             if audit_error is not None:
                 raise audit_error
             return list(audit_rows or [])
+        # 日志错误快照（2026-11-13）：原因 SQL 含 REGEXP_REPLACE，概览 SQL 含 COUNT(*)；
+        # 原因分支必须在前（它也有 COUNT(*)，按"没有 REGEXP_REPLACE"区分会撞）。
+        if "log_record" in s and "regexp_replace" in s:
+            if log_reason_error is not None:
+                raise log_reason_error
+            return list(log_reason_rows or [])
+        if "log_record" in s and "count(*)" in s:
+            if log_summary_error is not None:
+                raise log_summary_error
+            return list(log_summary_rows or [])
         raise AssertionError(f"未预期的 SQL: {sql}")
 
     return handler
@@ -2350,3 +2377,126 @@ def test_open_mysql_connection_raises_chinese_error_without_driver(monkeypatch):
     monkeypatch.setitem(sys.modules, "pymysql", None)   # None ⇒ import 时抛 ImportError
     with pytest.raises(db_checkers.DbDriverMissingError, match="未安装 PyMySQL 驱动"):
         db_checkers.open_mysql_connection(_inst(kind="mysql"))
+
+
+# ---------- Doris 日志错误快照采集（2026-11-13） ----------
+#
+# 本节用例逐个用 monkeypatch 打开 `config.DB_LOG_ERROR_ENABLED`——模块级 autouse
+# fixture 把它默认关掉（见文件头），既有 250+ 用例不受影响。
+
+
+def _log_error_enabled(monkeypatch):
+    from iims.core import config as cfg
+    monkeypatch.setattr(cfg, "DB_LOG_ERROR_ENABLED", True)
+
+
+def _log_summary_row(total=827876, error=784, warn=43, sources=46):
+    return {"total": total, "error_cnt": error, "warn_cnt": warn, "error_sources": sources}
+
+
+def test_doris_log_error_snapshot_ok_path(monkeypatch):
+    """概览 + 原因都成功 → LogErrorEntry 入 DbCheck.log_errors，指标一句话汇总。"""
+    _log_error_enabled(monkeypatch)
+    handler = _doris_handler(
+        frontends=[_doris_fe()],
+        backends=[_doris_be()],
+        log_summary_rows=[_log_summary_row()],
+        log_reason_rows=[
+            {"reason": "Call API failure: <UUID> timeout", "cnt": 300,
+             "first_seen": "2026-11-13 01:02:03", "last_seen": "2026-11-13 09:00:00",
+             "sample_source": "com.a.b"},
+        ],
+    )
+    conn = _FakeMysqlConn(handler)
+    _install_fake_pymysql(monkeypatch, lambda **kw: conn)
+
+    check = check_db_instance(_inst(kind="doris", port=9030))
+
+    assert check.is_ok()
+    assert check.messages == []            # 采集失败才写 messages；成功一条都不该有
+    assert len(check.log_errors) == 1
+    entry = check.log_errors[0]
+    assert entry.gen_day == datetime.now().strftime("%Y%m%d")
+    assert entry.total_count == 827876 and entry.error_count == 784
+    assert entry.warn_count == 43 and entry.affected_apps == 46
+    assert entry.error_rate is not None and entry.error_rate > 0
+    assert len(entry.reasons) == 1
+    assert entry.reasons[0]["reason"].startswith("Call API failure")
+    assert "ERROR 784 / WARN 43" in check.metrics["日志错误"]
+
+
+def test_doris_log_error_reasons_fail_keeps_entry(monkeypatch):
+    """部分失败：原因查询炸 → 条目照产（reasons 空）、messages 有具体原因。
+
+    「概览成功、原因失败」不该让整个快照消失——KPI 还有用。"""
+    _log_error_enabled(monkeypatch)
+    handler = _doris_handler(
+        frontends=[_doris_fe()],
+        backends=[_doris_be()],
+        log_summary_rows=[_log_summary_row()],
+        log_reason_error=RuntimeError("Could not compile regexp pattern"),
+    )
+    conn = _FakeMysqlConn(handler)
+    _install_fake_pymysql(monkeypatch, lambda **kw: conn)
+
+    check = check_db_instance(_inst(kind="doris", port=9030))
+
+    assert check.is_ok()                    # 采集失败不影响巡检结论
+    assert len(check.log_errors) == 1
+    assert check.log_errors[0].reasons == []
+    assert check.log_errors[0].error_count == 784
+    assert any("日志错误原因查询失败" in m for m in check.messages)
+    assert "原因明细不可得" in check.metrics["日志错误"]
+
+
+def test_doris_log_error_summary_fail_no_entry(monkeypatch):
+    """概览失败 → 无条目、无指标，只有 messages；不影响 verdict。"""
+    _log_error_enabled(monkeypatch)
+    handler = _doris_handler(
+        frontends=[_doris_fe()],
+        backends=[_doris_be()],
+        log_summary_error=RuntimeError("connection reset"),
+    )
+    conn = _FakeMysqlConn(handler)
+    _install_fake_pymysql(monkeypatch, lambda **kw: conn)
+
+    check = check_db_instance(_inst(kind="doris", port=9030))
+
+    assert check.is_ok()
+    assert check.log_errors == []
+    assert "日志错误" not in check.metrics
+    assert any("日志错误概览查询失败" in m for m in check.messages)
+
+
+def test_doris_log_error_disabled_by_default(monkeypatch):
+    """配置关闭（本文件的默认态）→ 不查库、不写指标、不写消息。"""
+    handler = _doris_handler(
+        frontends=[_doris_fe()],
+        backends=[_doris_be()],
+    )
+    conn = _FakeMysqlConn(handler)
+    _install_fake_pymysql(monkeypatch, lambda **kw: conn)
+
+    check = check_db_instance(_inst(kind="doris", port=9030))
+
+    assert check.log_errors == []
+    assert "日志错误" not in check.metrics
+    assert check.messages == []
+
+
+def test_doris_log_error_summary_zero_rows_is_not_zero(monkeypatch):
+    """聚合 SQL 意外返回零行 → 按不可得处理（messages），绝不冒充 0。"""
+    _log_error_enabled(monkeypatch)
+    handler = _doris_handler(
+        frontends=[_doris_fe()],
+        backends=[_doris_be()],
+        log_summary_rows=[],                 # 无 GROUP BY 的聚合不该零行，真遇到就是异常
+    )
+    conn = _FakeMysqlConn(handler)
+    _install_fake_pymysql(monkeypatch, lambda **kw: conn)
+
+    check = check_db_instance(_inst(kind="doris", port=9030))
+
+    assert check.log_errors == []
+    assert "日志错误" not in check.metrics
+    assert any("零行" in m for m in check.messages)

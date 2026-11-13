@@ -870,6 +870,32 @@ ALTER TABLE project ADD COLUMN weekly_report_last_run_at TEXT NOT NULL DEFAULT '
 ALTER TABLE project ADD COLUMN weekly_report_last_error TEXT NOT NULL DEFAULT '';
 """
 
+# 0027：日志监控快照（2026-11-13，log-monitor 提示词 §3.1；合入 develop 时
+# 由 26 重编号为 27——26 已被 weekly_report_email 占用，且编号不得复用）
+# 每轮巡检每个 Doris 实例的当天日志错误摘要；趋势/告警/首屏快照的唯一数据源。
+# NULL = 不可得，0 = 确实是 0（页面与告警按三态解释，不许用 0 冒充不可得）。
+_M0027_LOG_MONITOR = """\
+CREATE TABLE IF NOT EXISTS log_error_snapshot (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id        INTEGER NOT NULL REFERENCES inspection_run(id) ON DELETE CASCADE,
+    project_slug  TEXT    NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    instance_uuid TEXT    NOT NULL,
+    gen_day       TEXT    NOT NULL,           -- 'YYYYMMDD'，对应 log_record.GEN_DAY
+    tenant_id     INTEGER NOT NULL,
+    total_count   INTEGER,                    -- NULL = 不可得，不是 0
+    error_count   INTEGER,
+    warn_count    INTEGER,
+    error_rate    REAL,
+    affected_apps INTEGER,
+    reason_json   TEXT,                       -- [{"reason","count","first_seen","last_seen","sample_source"}]
+    collected_at  TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_log_snap_proj_day
+    ON log_error_snapshot(project_slug, gen_day);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_log_snap_run
+    ON log_error_snapshot(run_id, instance_uuid, gen_day);
+"""
+
 
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
@@ -947,6 +973,9 @@ MIGRATIONS: tuple[Migration, ...] = (
         26,
         "weekly_report_email",
         _wrap(26, "weekly_report_email", _M0026_WEEKLY_REPORT_EMAIL),
+    ),
+    Migration(
+        27, "log_monitor", _wrap(27, "log_monitor", _M0027_LOG_MONITOR)
     ),
 )
 

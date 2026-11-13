@@ -25,6 +25,7 @@ from iims_server.dao.scope import all_scope
 _CAPABILITY_PATHS = (
     "targets",     # 应用巡检
     "instances",   # 数据库巡检
+    "logs",        # 日志监控（2026-11-13 新增，第 11 个入口）
     "monitoring",  # 主机巡检
     "flink",       # 数据同步（Flink CDC）
     "rocketmq",    # 消息队列（RocketMQ）
@@ -37,7 +38,7 @@ _CAPABILITY_PATHS = (
 
 # 2026-11-12 起入口条从项目详情页的 page-context 迁到常驻二级导航
 # `_project_nav_macro.html`（每个项目子页面都渲染 <nav class="project-nav">，
-# 权威入口数不变——2026-11-12 CMDB 台账接入后为 10 个）。守卫语义不降级：
+# 权威入口数不变——2026-11-13 日志监控接入后为 11 个）。守卫语义不降级：
 # 仍钉「渲染产物里全部路径每个有 tab、tab 里每个 href 可达」，只是块锚点换成 project-nav。
 _NAV_BLOCK_RE = re.compile(
     r'<nav class="project-nav"[^>]*>(?P<body>.*?)</nav>', re.S

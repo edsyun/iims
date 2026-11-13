@@ -1131,6 +1131,10 @@ def _result_row(part_kind: str, check, index: int) -> dict:
             "warnings": list(check.warnings or []),
             "messages": list(check.messages or []),
             "slow_queries": [asdict(entry) for entry in (check.slow_queries or [])],
+            # 日志错误快照（2026-11-13，仅 Doris 实例非空）：随 item_result 落库，
+            # 由归档线程转写 log_error_snapshot。空列表 = 没采（MySQL/Redis）或采集失败，
+            # 两种情况在这层不可区分也不必区分——条目内部的三态字段负责语义。
+            "log_errors": [asdict(entry) for entry in (getattr(check, "log_errors", None) or [])],
         }
     else:
         item = check.target
@@ -1446,7 +1450,7 @@ def _project_name(slug: str, conn: sqlite3.Connection) -> str:
 
 
 def _archive_slow_sql(run_id: int, project_slug: str) -> None:
-    """从 item_result 提取慢 SQL 明细，写入 `slow_sql_history`。
+    """从 item_result 提取派生数据，写入 `slow_sql_history` 与 `log_error_snapshot`。
 
     以独立线程调用（fire-and-forget），不阻塞巡检结果落库。
     **失败不抛**（不影响巡检结果和报告生成），但会**记一条 warning**：
@@ -1476,6 +1480,19 @@ def _archive_slow_sql(run_id: int, project_slug: str) -> None:
             "慢 SQL 归档失败（不影响本轮结论）：run_id=%s project=%s",
             run_id, project_slug, exc_info=True,
         )
+    # 日志错误快照（2026-11-13）：**独立的 try**。与慢 SQL 归档共用一个连接但
+    # 失败互不牵连——慢 SQL 归档炸了不该连累日志快照，反之亦然。
+    try:
+        from .dao.log_snapshot import archive_log_errors
+
+        archived = archive_log_errors(run_id, project_slug, conn=conn)
+        if archived:
+            logger.info("日志错误快照归档完成：run_id=%s project=%s 条目=%d", run_id, project_slug, archived)
+    except Exception:  # noqa: BLE001 — 归档失败不影响巡检结果
+        logger.warning(
+            "日志错误快照归档失败（不影响本轮结论）：run_id=%s project=%s",
+            run_id, project_slug, exc_info=True,
+        )
     finally:
         if conn is not None:
             conn.close()
@@ -1487,7 +1504,7 @@ def _schedule_slow_sql_archive(run_id: int, project_slug: str) -> None:
         target=_archive_slow_sql,
         args=(run_id, project_slug),
         daemon=True,
-        name="slow-sql-archive",
+        name="inspection-archive",
     ).start()
 
 

@@ -48,6 +48,10 @@ __all__ = [
     "DB_SLOW_SQL_TOP_N",
     "DB_DORIS_SLOW_SQL_LOOKBACK_DAYS",
     "DB_DORIS_SLOW_SQL_TOP_N",
+    "DB_LOG_ERROR_ENABLED",
+    "DB_LOG_ERROR_LOOKBACK_DAYS",
+    "DB_LOG_ERROR_REASON_TOP_N",
+    "DB_LOG_ERROR_TENANT_ID",
     "DB_DEFAULT_PORTS",
     "DEFAULT_SHARE_CONFIG",
     "default_targets",
@@ -151,6 +155,19 @@ DB_DORIS_SLOW_SQL_SPIKE_MIN_COUNT = 5    # 触发突增提示的最小单日次�
 # 与上面 Doris 的按天口径语义不同（按天分区 vs 轮次间对比），不通用、不横比。
 DB_SLOW_SQL_SPIKE_RATIO = 3.0            # 本轮次数 / 上轮次数 的触发倍数（起步值，待评审）
 DB_SLOW_SQL_SPIKE_MIN_DELTA = 5          # 触发突增提示的最小绝对增量（条，滤掉小样本噪声）
+
+# 日志错误快照（log_error_snapshot，随巡检轮次落库；2026-11-13）。采集口径必须与
+# 日志监控页的实时通道**逐字一致**（同一条 SQL 文本、同一个租户默认值），否则
+# 页面上"快照说 3 个、实时说 652 个"会被当成 bug 报上来——而且用户没错。
+DB_LOG_ERROR_ENABLED = (
+    os.environ.get("IIMS_LOG_ERROR_ENABLED", "1").strip().lower()
+    not in ("0", "false", "no", "off")
+)  # 关闭时不查库不写指标
+DB_LOG_ERROR_LOOKBACK_DAYS = 1        # 只采当天（GEN_DAY = 当天），跨多天显式加大
+DB_LOG_ERROR_REASON_TOP_N = 20        # 原因模板条数（归一化后按次数降序）
+# 租户默认值单源：日志页 `routes_logs.DEFAULT_TENANT_ID` 也引用这里，别处不要再写 1。
+DB_LOG_ERROR_TENANT_ID = max(1, int(os.environ.get("IIMS_LOG_TENANT_ID", "1")))
+
 DB_DEFAULT_PORTS: dict[str, int] = {"mysql": 3306, "redis": 6379, "doris": 9030}
 
 

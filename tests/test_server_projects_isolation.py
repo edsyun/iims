@@ -951,10 +951,10 @@ def test_outsider_and_nonexistent_project_responses_are_byte_identical(
 
 #: 第 4 条要遍历的页面：``(label, 路由模板)``。**模板**里用 ``{slug}`` / ``{target_id}`` /
 #: ``{instance_id}`` / ``{token}`` 占位，真实 URL 由 :func:`_all_get_pages` 填（URL 需要
-#: 真实 slug/id/token，无法全自动生成）。**共 46 条**（末尾集合断言钉总数）：home 3 +
+#: 真实 slug/id/token，无法全自动生成）。**共 53 条**（末尾计数断言钉总数）：home 3 +
 #: admin 3 + bundle 2 + projects 2 + targets 3 + instances 3 + 主机监控 8（含报告下载）+
-#: S3 巡检轮次 1 + S5 历史报告 2 + 报告预览 4 + 工具/慢 SQL/告警/趋势/Flink/RocketMQ
-#: 等只读页，逐项见下方分组注释（``/login`` 走下面的豁免表，见那里理由）。
+#: S3 巡检轮次 1 + S5 历史报告 2 + 报告预览 4 + 工具/慢 SQL/告警/趋势/Flink/RocketMQ/
+#: K8s/CMDB/日志监控 等只读页，逐项见下方分组注释（``/login`` 走下面的豁免表，见那里理由）。
 #: 这张表**不是**唯一防线：:func:`test_page_scan_list_covers_every_rendering_get_route`
 #: 会从 ``routes_*.py`` 派生真实的页面 GET 路由集合并与它双向比对。
 _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
@@ -1055,6 +1055,17 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("cmdb_list", "/projects/{slug}/cmdb"),
     ("cmdb_detail", "/projects/{slug}/cmdb/assets/{cmdb_asset_id}"),
     ("cmdb_edit", "/projects/{slug}/cmdb/assets/{cmdb_asset_id}/edit"),
+    # 日志监控（`routes_logs.py`，2026-11-13）：项目级只读页，VIEW_REPORTS。
+    # 必须登记——第 4 条的"响应体不含秘密"扫描按这张表遍历，漏登记 = 给新页面留一个
+    # 密文泄漏盲区（Doris 口令虽只活在 `_core_instance` 里，页面与 JSON 都不下发，
+    # 但这条护栏的意义就是不让"我确认过没泄漏"这类口头保证替代机械检查）。
+    # 它**不需要**真实 Doris：本例走首屏路径（无 `live=1`）⇒ `state=not_loaded`，
+    # 一条查询都不发，也不建连（AGENTS §2 第 2 条要求测试绝不连真库）。
+    ("logs", "/projects/{slug}/logs"),
+    # 慢 SQL 实时审计（`routes_slow_sql.py`，2026-11-13）：项目级只读页，VIEW_REPORTS。
+    # 同样必须登记（理由同上）：首屏不带 `live=1` ⇒ `state=not_loaded`，不建连、不发查询。
+    # 注意路由顺序：`audit` 必须排在 `/slow-sql/{instance_id}` 之前，否则被当 UUID 吞掉。
+    ("slow_sql_audit", "/projects/{slug}/slow-sql/audit"),
 )
 
 #: 第 4 条扫描清单**显式豁免**的页面（键是 :func:`_canonical_route` 后的路径）。
@@ -1239,9 +1250,10 @@ def test_no_response_body_ever_contains_a_secret(
     # 报告预览 +3（轮次 / 归档 / 监控）、周报预览 +1（xlsx→表格）、监控报告下载 +1、
     # 数据库结构对比页 +1（`db_tools_page`），Flink CDC 链路管理 +4（列表 / 详情 / 新建 / 编辑），
     # RocketMQ 集群管理 +3（列表 / 新建 / 编辑），K8s 集群管理 +3（列表 / 新建 / 编辑），
-    # CMDB 资产台账 +3（列表 / 详情 / 编辑），
+    # CMDB 资产台账 +3（列表 / 详情 / 编辑），日志监控 +1（`logs`，首屏不查 Doris），
+    # 慢 SQL 实时审计 +1（`slow_sql_audit`，首屏同样不查 Doris），
     # 都要过密文扫描（详情页展示集群配置，同样不许带出任何凭据密文）。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 52, f"页面清单只有 {len(pages)} 条：{pages}"
+    assert len(pages) == len(_PAGE_TEMPLATES) == 54, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"

@@ -59,6 +59,23 @@ templates.env.filters["format_millis"] = format_millis
 _register_host_filters(templates.env)
 
 
+def _format_count(value: Any) -> str:
+    """计数展示：千分位；**`None` → 「—」**（不是 0）。
+
+    日志页一天 82 万条，`823855` 和 `823,855` 的差别是"要不要数位数"；
+    而"查询失败"与"确实是 0 条"必须看得出区别（AGENTS.md §4.3），所以 `None` 走「—」。
+    """
+    if value is None or value == "":
+        return "—"
+    try:
+        return f"{int(value):,}"
+    except (TypeError, ValueError):
+        return "—"
+
+
+templates.env.filters["num"] = _format_count
+
+
 def render(request: Request, name: str, **context: Any):
     """渲染模板：自动补上 user / csrf_token / capabilities（调用方显式传的优先）。
 

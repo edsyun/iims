@@ -150,6 +150,29 @@ class SlowSqlEntry:
 
 
 @dataclass
+class LogErrorEntry:
+    """一个 Doris 实例当天日志错误的采集快照（`log_error_snapshot` 的行来源）。
+
+    **NULL 与 0 的语义分界**（AGENTS §4.3 同款要求）：`total_count` 等字段为 `None`
+    表示"取不到"（如审计相关查询失败），为 `0` 表示"确实是 0"——页面与告警都按
+    三态解释，不许用 0 冒充不可得。
+
+    `reasons` 是已归一化的原因模板列表（UUID→`<UUID>`、数字→`<N>`），**不存原始正文**
+    （正文可能含客户手机号/令牌，且归一化模板才是"同类错误"的分组键）。归一化与
+    实时通道共用同一条 SQL 文本（`iims/core/log_view.REASON_TOP_SQL`），口径单源。
+    """
+
+    gen_day: str                      # 'YYYYMMDD'，对应 log_record.GEN_DAY
+    tenant_id: int = 0
+    total_count: int | None = None
+    error_count: int | None = None
+    warn_count: int | None = None
+    error_rate: float | None = None   # error_count/total_count；任一为 None 时为 None
+    affected_apps: int | None = None
+    reasons: list[dict] = field(default_factory=list)  # [{"reason","count","first_seen","last_seen","sample_source"}]
+
+
+@dataclass
 class DbCheck:
     """单个数据库巡检的一次巡检结果。"""
 
@@ -168,6 +191,10 @@ class DbCheck:
     # 本字段只作另存，供后续监控/Prometheus 对接；**不参与展示、不影响 verdict**。
     # 放在最后是有意的：不改变 dataclass 既有字段的位置顺序。
     prometheus_metrics: dict[str, str] = field(default_factory=dict)
+    # 当天日志错误快照（仅 Doris 实例采集，2026-11-13）。与 slow_queries 同一模式：
+    # 随 item_result.detail_json 落库 → 归档线程写 log_error_snapshot。
+    # 采集失败/主动关闭时为空列表——"没采"与"采到 0"由 LogErrorEntry 内部字段区分。
+    log_errors: list[LogErrorEntry] = field(default_factory=list)
 
     def is_ok(self) -> bool:
         """verdict == 'ok' 即视为正常。"""

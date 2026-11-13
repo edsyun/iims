@@ -1746,3 +1746,124 @@ td.password-state, td.password-cleared { color: var(--muted); }
   .login-led, .login-led-warn { animation: none; }
   * { scroll-behavior: auto; }
 }
+
+/* ============ 日志监控页（.log-* 命名空间，2026-11-13） ============
+ * 趋势图是**纯 CSS 堆叠柱**：高度全部由 iims/core/log_view.py 算好（百分比），
+ * 模板只写 style="height: X%"，这里不含任何数据逻辑。不引图表库的理由见
+ * 该页模板头注释（内网拉不到 CDN 会白屏）。
+ * 配色只用主题变量（--navy-l / --orange / --cyan / --purple / --muted-2），
+ * 因此浅色与深色两套主题都自动成立，不需要 [data-theme="dark"] 覆盖。 */
+/* 筛选条嵌在卡片体里：去掉 `.toolbar` 自带的面板底/边框/阴影，避免"卡片里套卡片" */
+.log-toolbar {
+  flex-wrap: wrap; row-gap: 8px;
+  padding: 0; margin-bottom: 0;
+  background: transparent; border: 0; box-shadow: none;
+}
+.log-toolbar input[type="search"],
+.log-toolbar input[type="number"] {
+  padding: 6px 10px; font: inherit;
+  border: 1px solid var(--field-border); border-radius: 7px;
+  background: var(--field-bg); color: var(--text);
+}
+.log-toolbar input[type="search"]:focus,
+.log-toolbar input[type="number"]:focus {
+  outline: none; border-color: var(--link); box-shadow: var(--shadow-focus);
+}
+.log-toolbar input[type="search"] { min-width: 190px; }
+.log-toolbar input.log-num { width: 92px; }
+.log-hint { margin: 8px 0 0; font-size: 12px; line-height: 1.7; color: var(--muted); }
+
+/* 图表：左轴两档数字（max / 0）+ 24 根柱 */
+.log-chart { display: flex; gap: 10px; height: 200px; }
+.log-axis {
+  display: flex; flex-direction: column; justify-content: space-between;
+  min-width: 46px; text-align: right; font-size: 11px;
+  color: var(--muted-2); font-variant-numeric: tabular-nums; padding-bottom: 18px;
+}
+.log-cols {
+  flex: 1; display: flex; align-items: flex-end; gap: 3px;
+  border-bottom: 1px solid var(--line); padding-bottom: 0;
+}
+.log-col {
+  flex: 1; position: relative; height: 100%;
+  display: flex; flex-direction: column; justify-content: flex-end;
+  padding-bottom: 18px;            /* 给底部刻度留位，避免柱高按 100% 溢出容器 */
+}
+.log-stack {
+  width: 100%; max-width: 26px; margin: 0 auto;
+  display: flex; flex-direction: column-reverse;   /* 首段画在最底部 */
+  border-radius: 3px 3px 0 0; overflow: hidden;
+}
+.log-seg { width: 100%; flex: 0 0 auto; min-height: 1px; }
+.log-tick {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  text-align: center; font-size: 10px; line-height: 14px;
+  color: var(--muted-2); font-variant-numeric: tabular-nums;
+}
+/* 5 档配色：第 5 档留给「其他」，用中性色表示"剩下的一堆" */
+.lg-1 { background: var(--navy-l); }
+.lg-2 { background: var(--orange); }
+.lg-3 { background: var(--cyan); }
+.lg-4 { background: var(--purple); }
+.lg-5 { background: var(--muted-2); }
+.log-seg:hover { filter: brightness(1.12); }
+
+.log-legend { display: flex; flex-wrap: wrap; gap: 16px; margin: 10px 0 0; font-size: 12px; color: var(--muted); }
+.log-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.log-swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+
+/* 表格列宽 / 数字列右对齐 */
+.log-col-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.log-col-time { width: 152px; }
+.log-col-src { width: 190px; }
+.log-reason { font-size: 12px; word-break: break-all; }
+.log-api { font-size: 12.5px; word-break: break-all; }
+.log-logger { font-size: 11px; word-break: break-all; }
+
+/* 明细行：折叠摘要 + 展开全文（脱敏后的文本） */
+.log-item summary { cursor: pointer; color: var(--text-soft); }
+.log-item summary::-webkit-details-marker { color: var(--muted-2); }
+.log-item[open] summary { margin-bottom: 6px; }
+.log-pre {
+  margin: 0 0 6px; padding: 9px 11px; max-height: 260px; overflow: auto;
+  background: var(--panel-2); border: 1px solid var(--line-soft); border-radius: var(--radius-sm);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-all;
+  color: var(--text-soft);
+}
+.log-pre.log-exc { border-left: 3px solid var(--fail); }
+.log-meta { margin: 0; font-size: 11px; }
+.log-more { margin: 12px 0 0; }
+
+@media (max-width: 900px) {
+  /* 24 个刻度在窄屏会连成一片：隔一个显示一个仍能读出时段 */
+  .log-col:nth-child(even) .log-tick { display: none; }
+  .log-chart { height: 170px; }
+}
+
+/* ============================================================
+ * 子页签（2026-11-13）：同一能力的多条通道，如慢 SQL 的
+ * 「历史采集（/slow-sql）」与「实时审计（/slow-sql/audit）」。
+ *
+ * 为什么不复用导航、为什么不塞进 .toolbar：
+ *   - 项目导航（_project_nav_macro）是**能力级**入口，两个页签是**同一能力下的两种口径**，
+ *     放进去会让"慢 SQL 监控"变成两个 tab，用户分不清哪个是"那个页面"；
+ *   - .toolbar 是筛选器的容器（表单控件），把页签混进去会被读成"筛选条件"。
+ * 全部走主题变量，深色自动成立。
+ * ============================================================ */
+.subnav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 14px; }
+.subnav a {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 7px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--panel); color: var(--text-soft);
+  font-size: 13px; font-weight: 600; text-decoration: none;
+}
+.subnav a:hover { border-color: var(--brand-l); color: var(--brand-text); }
+.subnav a[aria-current="page"] {
+  background: var(--brand-soft); border-color: var(--brand-soft-2); color: var(--brand-text);
+}
+.subnav .sn-hint { margin-left: auto; font-size: 12px; font-weight: 400; color: var(--muted); }
+
+/* 慢 SQL 实时审计页：语句单元格（长 SQL 换行、等宽） */
+.audit-sql { font-size: 12px; word-break: break-all; white-space: pre-wrap; line-height: 1.55; }
+.audit-detail-sql { max-height: 120px; overflow: auto; }
