@@ -299,7 +299,7 @@ docker compose down -v               # ⚠️ 删卷（清掉 iims.db + secret.k
 
 | 变量 | 默认值 | 用途 |
 | --- | --- | --- |
-| `IIMS_VERSION` | `1.1.4` | `docker-compose.yml` 中镜像 tag，格式 `${IIMS_VERSION:-1.1.4}`；升级时改 `.env` 或命令行 `IIMS_VERSION=x.y.z docker compose up -d` 拉新镜像 |
+| `IIMS_VERSION` | `1.2.0` | `docker-compose.yml` 中镜像 tag，格式 `${IIMS_VERSION:-1.2.0}`；升级时改 `.env` 或命令行 `IIMS_VERSION=x.y.z docker compose up -d` 拉新镜像 |
 | `IIMS_ADMIN_PASSWORD` | — | 首次启动建超管的口令（**只在库里还没有用户时用**） |
 | `IIMS_ADMIN_USERNAME` | `admin` | 首个超管用户名 |
 | `IIMS_AUTO_INIT` | `1` | `1` = 首次启动自动 init；之后改 `0` 避免每次重启重跑 |
@@ -308,6 +308,12 @@ docker compose down -v               # ⚠️ 删卷（清掉 iims.db + secret.k
 | `IIMS_SECRET_KEY_PATH` | `/etc/iims/secret.key` | 密钥文件路径 |
 | `IIMS_CONTEXT_PATH` | ``（空 = 根路径）` | 应用 context path，设为 `/iims` 后所有路由前缀、静态文件挂载点自动加上 `/iims` |
 | `TZ` | `Asia/Shanghai` | 容器时区 |
+
+> **镜像 tag 与源码版本的关系**：应用版本号唯一来源是 `iims/__init__.py` 的 `__version__`
+> （`AGENTS.md` §2 第 7 条），`/about`、`/site` 徽标、报告页脚、配置包信封与打包产物都从它派生。
+> `IIMS_VERSION` 只是**镜像 tag**，随发版一起 bump，不是第二处版本来源。升级前先确认
+> Jenkins 已产出对应 tag 的镜像；镜像尚未产出时，在 `.env` 里显式写
+> `IIMS_VERSION=<已发布的 tag>`，否则 `docker compose up -d` 会去拉一个不存在的镜像。
 
 ---
 

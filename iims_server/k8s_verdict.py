@@ -220,7 +220,8 @@ PHASE_S1B = "S1b 已实现"
 #: **标 S2 是"归属"不是"未做"**（v4.9 拍板）：L4 三项 + K7 的验收落点本来就在
 #: S2 的报告/Web 装配出口——判定层对 L4 三项**只统计、只出汇总提示、不出判级键**
 #: （D1：L4 只进报告不判级；ITEM_LABELS 不含这三键是正确形态，不是缺口）。
-#: 装配出口断言由测试在 S2 钉（红绿灯在报告/Web 出口，不等待判定层键）。
+#: 装配出口断言**已入测试套件**（2026-11-13，`tests/test_report_k8s.py`）：报告出口与
+#: 轮次报告重建（Web 预览）出口各一组，红绿灯用绿灯基线差分钉住，不等待判定层键。
 PHASE_S2 = "S2 装配"
 
 #: P0 项逐行登记（分层与 §5 表一致；**行数与键集的比对交给需求快照**，本表不写项数）。
@@ -1144,7 +1145,8 @@ def _governance(cfg, raw, live, notes, metrics) -> None:
     """L4 三项**只统计、只出汇总提示**：一条 messages + 两行 metrics，判级键刻意不出。
 
     （v4.9 归属口径：红绿灯落 S2 报告/Web 装配出口，用例断言装配输出、
-    不等判定层键；"没有消费者的取数"是双向约束——既不提前取数，也不删项。）
+    不等判定层键；守卫见 `tests/test_report_k8s.py` 的 L4 绿灯基线差分。
+    "没有消费者的取数"是双向约束——既不提前取数，也不删项。）
     """
     workspaces = {cfg.workspace_of[ns] for ns in cfg.in_scope if cfg.workspace_of.get(ns)}
     unlabeled = [ns for ns in cfg.in_scope if not cfg.workspace_of.get(ns)]

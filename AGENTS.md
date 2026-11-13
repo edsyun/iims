@@ -11,6 +11,7 @@
 | [`docs/dev/pitfalls.md`](docs/dev/pitfalls.md) | 易踩的坑全表（都真实发生过） |
 | [`docs/dev/server-ops.md`](docs/dev/server-ops.md) | 服务端运维（目录布局、密钥、备份、导入临时目录、nginx、Docker） |
 | [`docs/dev/v1.0-acceptance-checklist.md`](docs/dev/v1.0-acceptance-checklist.md) | **v1.0 S6/S7 真机验收清单**（部署验收 + 连续一周定时巡检的每日检查与出口判据） |
+| [`docs/dev/v1.1-incremental-acceptance-checklist.md`](docs/dev/v1.1-incremental-acceptance-checklist.md) | **v1.1 起新能力增量真机验收清单**（主动告警 / SMTP / 时序 / K8s / CMDB / 证书；叠加在 v1.0 之上，真机执行尚未开始） |
 | [`docs/dev/desktop-ui.md`](docs/dev/desktop-ui.md) | 桌面端（`iims/ui`）约定 = §5 全文 |
 | [`docs/dev/packaging.md`](docs/dev/packaging.md) | Nuitka 打包与三平台图标 |
 | [`docs/dev/design-workbench.md`](docs/dev/design-workbench.md) | `docs/ui/` 设计稿约定与工作台重建 |
@@ -19,6 +20,10 @@
 | [`docs/designs/2026-09-11-database-metrics-monitoring-design.md`](docs/designs/2026-09-11-database-metrics-monitoring-design.md) | 指标口径、阈值、边界 |
 | [`docs/designs/v1.1-api-spec.md`](docs/designs/v1.1-api-spec.md) | **v1.1 趋势 / 告警 REST 契约**、分级保留天数、告警通知口径 |
 | [`docs/designs/2026-11-08-logging-design.md`](docs/designs/2026-11-08-logging-design.md) | 服务端运行日志：命名空间配置（`logging_setup`，**配置点只在 `_cmd_serve`**）、级别/文件环境变量、埋点口径与「凭据绝不进日志」红线 |
+| [`docs/designs/2026-11-12-k8s-cluster-inspection-design.md`](docs/designs/2026-11-12-k8s-cluster-inspection-design.md) | K8s 集群巡检设计规格（实现后回写）：两车道 / GET-only / 结论现算 / 0024 六表 / P0 冻结快照 / S2 装配出口 |
+| [`docs/designs/2026-11-12-cmdb-asset-management-design.md`](docs/designs/2026-11-12-cmdb-asset-management-design.md) | CMDB 资产台账（0025 迁移）设计规格 |
+| [`docs/designs/2026-11-13-cert-expiry-alerting-design.md`](docs/designs/2026-11-13-cert-expiry-alerting-design.md) | HTTPS 证书剩余天数接入主动告警与时序：30/7 阈值、外科式跳过、`http_target` 时序 scope |
+| [`docs/plans/2026-11-13-v1.2-roadmap-planning.md`](docs/plans/2026-11-13-v1.2-roadmap-planning.md) | v1.2+ 路线图规划稿：事实底座 / 强化与新功能提案 / 三档路线 / 决策点 D1-D5（**待拍板**） |
 
 ---
 

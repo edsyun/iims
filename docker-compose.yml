@@ -1,7 +1,7 @@
 services:
   iims:
     build: .
-    image: docker.tcc-cloud.com/psp/iims:${IIMS_VERSION:-1.1.4}
+    image: docker.tcc-cloud.com/psp/iims:${IIMS_VERSION:-1.2.0}
     restart: unless-stopped
     logging:
       driver: json-file

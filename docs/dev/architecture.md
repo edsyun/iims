@@ -18,7 +18,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `checkers` | HTTP、DNS、证书三类检查；`system_of()` 推导「系统名」 |
 | `engine` | HTTP 巡检编排：分批 10 + 批间休眠 1s |
 | `inspection_runner` | HTTP 与 DB **共用**的并发编排：分批、协作式停止、进度、顺序汇总 |
-| `report` | 自包含 HTML 报告（**唯一报告格式**）；`report_filename()` / `report_date_of()` / `safe_name_component()` |
+| `report` | 自包含 HTML 报告（**唯一报告格式**）；`report_filename()` / `report_date_of()` / `safe_name_component()`；`render_html()` 的 keyword-only 可选分区 `flink_report` / `rocketmq_report` / `k8s_report`（`_k8s_card` / `_k8s_section`，K19b「待人工确认」独立成区块），不传时输出逐字节不变；K8s 分区与 K7/K25/K27/K28 的 S2 装配出口守卫在 `tests/test_report_k8s.py` |
 | `share` | 分享文案 + 飞书 webhook |
 | `db_models` | 数据库实例模型；`SUPPORTED_KINDS` / `KIND_LABELS` |
 | `db_checkers` | 按 `kind` 分派；`check_db_instance(instance, _connect=…)` 是可注入假连接的入口 |
@@ -80,6 +80,8 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `routes_agent.py` | `/api/agent/*`：主机上报通道的 HTTP 入口（3 条，见下）。鉴权是**逐台令牌**（`Authorization: Bearer`），**不认 cookie 会话**，是全仓唯一**不调 `check_csrf`** 的写路由 |
 | `routes_flink.py` | Flink CDC 链路管理（v1.1.4）：列表页 / **单链路详情页** / 新建 / 编辑 / 删除 / 启停 / 凭据保存 + JSON API。三段路由（页面 / 写操作 / API）合在一文件（规模较小）。详情页把两条车道分开读：`flink_check`（轮次判级 + 告警 + 处置）与 `flink_metrics`（定时裸数值，页面不自行判级）；历史趋势走 `/trend?scope=flink_link`，不另起一套。全部写路由 `check_csrf`；凭据**绝不回显**（只显"已设置/未设置"二态） |
 | `routes_rocketmq.py` | RocketMQ 集群管理（v1.1.5）：与 `routes_flink` 同构的页面 / 写操作 / API 三段（无集群详情页，列表 + 编辑两页）。表单层的**格式校验**（端点 `host:port` 1-65535、URL `http(s)://` 前缀）在这里做——DAO 只拆分不校验；凭据保存失败**原地重渲染**并带 DAO 的可操作中文原因（不重定向 `?error=`）；凭据两个密文字段（KubeSphere token + Dashboard 密码）**任一非空**即显「已设置」。全部写路由 `check_csrf`，密文**绝不回显** |
+| `routes_k8s.py` | K8s 集群管理（0024 迁移 / `k8s_verdict` 表契约）：列表 / 新建 / 编辑 / 增删改 / 启停 / 凭据保存 + `/k8s/api/clusters` JSON API，三段同文件（与 `routes_flink` 同构）。列表页只装配**配置**（不做判级）；巡检结论在报告分区与轮次重建路径现算。三段式标识（预期为 0 / 对外入口）与 fail_keys 白名单的格式校验在表单层、DAO 只拆分；集群凭据密文只显「已设置/未设置」二态。全部写路由 `check_csrf` |
+| `routes_cmdb.py` | CMDB 资产台账（0025 迁移）：与 `routes_k8s` 同构的三段路由（页面 / 写操作 / API 注释分节）。同步 / 关系 / 资产详情；静态段 `/cmdb/sync`、`/cmdb/relations*` 先于动态段 `/cmdb/assets/{asset_id}*` |
 
 模板与本地 CSS 同目录（`web/templates/`、`web/static/`）。
 
@@ -93,6 +95,10 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 3. `routes_flink` **内部**：`/flink/new` 必须写在 `/flink/{link_id}`（详情页）**之前**，
    否则 `new` 会被当成链路 id（由 `tests/test_flink_pages.py` 的 HTTP 用例钉住）。
    冒烟脚本里有一条专门 GET `/monitoring/hosts/new` 的检查守着它。
+4. `app.py` 里 `k8s_router` / `cmdb_router` 依次插在 `rocketmq_router` **之后**、
+   `alerts` **之前**（`app.py:234-242`）：路径都比 `/projects/{project_id}` 多一段，
+   不与通配冲突，顺序只为阅读一致；`routes_cmdb` **内部**的静态段 `/cmdb/sync`、
+   `/cmdb/relations*` 必须先于 `/cmdb/assets/{asset_id}*`（同第 2、3 条的理由）。
 
 **监控路径必须在项目作用域下**：`deps.require_project` **只从** `request.path_params["project_id"]`
 取项目 id（见 `deps.py` 的说明），路径里没有这个占位符的路由**每个请求都是 500**——
@@ -106,6 +112,8 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 项目级自定义走 `set_rules` 批量接口单事务写入）/
 `audit` / `flink_links`（Flink CDC 链路配置 + `flink_check` 巡检结论 + `flink_metrics` / `zk_metrics` 定时车道裸指标；车道 a 边界由 `tests/test_flink_lane_split.py` 钉住）/
 `rocketmq_clusters`（RocketMQ 集群配置 + `rocketmq_check` 轮次结论 + `rocketmq_metrics` 定时车道裸指标；车道 a 边界由 `tests/test_rocketmq_collect.py` 钉住；`list_checks_for_run` 供报告重建按轮次现取）/
+`k8s_clusters`（0024 六表：`k8s_cluster` / `k8s_expect_empty` / `k8s_entry_service` / `k8s_cluster_credential` 配置与白名单，`k8s_check` **只存命中集、无 verdict 列** / `k8s_metrics` 只装裸值；`list_check_rows_for_run` 供报告重建按轮次现取，结论一律走 `k8s_verdict.derive_status()` 现算）/
+`cmdb`（0025 迁移：资产台账与关系；按项目函数 `scope` 首位无默认）/
 `host_agent`（`host_agent`：上报令牌哈希 + 单槽待采请求 + 心跳/上报时刻；**唯一一个
 没有 `scope` 参数的函数是 `find_by_token_hash`**——鉴权时还没有项目身份，它按令牌哈希全局查一行）/
 `host_monitor`（`host_assets` / `host_metrics` / `host_credential` /
@@ -146,13 +154,22 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `rocketmq_collect.py` | RocketMQ 集群采集**编排层**（车道 a 的唯一落库口，与 `flink_collect` 同构）：凭据装载 → 跨轮派生（重启增量 / Warning 事件连击）→ 采集 → 错误分类（lane_a_error 数值化 1-5）→ 判定 → 落库。`ROCKETMQ_COLLECT_LOCK` 与主机采集锁**刻意不共用**；`run_id=None` = 定时车道（只写裸指标），`run_id` 给了 = 巡检轮次（判级 + 写 `rocketmq_check`）。**不许**引用 `internal_scope()`（scope 由 executor / scheduler 传入） |
 | `rocketmq_verdict.py` | RocketMQ 集群**纯函数判定层**（与 `flink_verdict` 同构）：IIMS 二值 verdict + 卡片三色 + 处置文案，零 I/O。R20 入口可达性**只有黄档**（设计 A3：业务影响未确认不判红，红档由 `r20_business_impact` 事件承载）；`DEFAULT_ROCKETMQ_THRESHOLDS` 是展示定级的唯一来源（告警侧派生登记，`warning_only` 双指标不进引擎阈值比较） |
 | `dao/rocketmq_clusters.py` | RocketMQ 集群 CRUD + `rocketmq_check` / `rocketmq_metrics` 读写 + `list_checks_for_run`（报告重建按轮次现取）。所有按项目函数 `scope` 首位无默认（守卫自动扫描）。密文走 `secretstore`，AAD 绑 `cluster_id`；`parse_endpoint_list` / `parse_pv_paths` 只拆分不校验（格式校验是路由层的事） |
+| `collector/k8s_client.py` | K8s **GET-only** HTTP 客户端（可注册方法集合由 `tests/test_k8s_client_readonly.py` 守卫）；单请求 10s 超时、`LIST_PAGE_LIMIT` 500，连接类失败重试只在这里收口 |
+| `collector/k8s_snapshot.py` | T1 清单快照：K8s URL 常量**唯一宿主**（`CORE_LIST_RESOURCES` / `GROUPED_LIST_PATHS` / `VERSION_PROBE_PATHS` / `PROM_PROXY_PATH`）、8 组能力探测（A15 三态 → `gaps`）；全仓扫 `/apis/` 字面量的守卫落点 |
+| `collector/k8s_prom.py` | T2 apiserver 服务代理查集群内 Prometheus：3 条固定 PromQL + 唯一代理路径 |
+| `collector/k8s_auth.py` | 认证 provider：token 只进 Authorization 头，**不进 argv / 日志 / 报告**；console 用户名口令通道首期显式拒绝（刻意不做） |
+| `k8s_models.py` | 清单 JSON → 判据字段的**纯解析**（解析即脱敏，范围外明细压根不进输出）；`EFFECTIVE_RESOURCE_SPEC_VERSION` 在这里 |
+| `k8s_verdict.py` | **零 I/O 纯函数判定层**：档位与 verdict 一律现算、不入库；`DEFAULT_K8S_THRESHOLDS` 是展示定级唯一来源，`K8S_FAIL_KEYS` / `ITEM_LABELS` / `K_ITEM_PHASE` 各住此处，`derive_status()` 是历史重建唯一入口、`fail_keys_fingerprint()` 是口径变更护栏。**K7 / K25 / K27 / K28 标 `PHASE_S2` 是批次归属不是未做**，验收落点在报告 / Web 装配出口 |
+| `k8s_collect.py` | K8s 采集编排层（车道 a 唯一落库口）：凭据 → 采集 → 判定 → 落库；`K8S_COLLECT_LOCK` **刻意不与** `COLLECTION_LOCK` / `FLINK_COLLECT_LOCK` 共用；`run_id=None` 只写 `k8s_metrics`，给了才判级写 `k8s_check`。**不许**引用 `internal_scope()` |
+| `dao/k8s_clusters.py` | 0024 六表 CRUD + `list_check_rows_for_run` / `fail_keys_for`；`k8s_check.run_id` **刻意无外键**（轮次清理不带走结论，单独登记进 `retention._TABLES`）。所有按项目函数 `scope` 首位无默认，凭据密文 AAD 绑 `cluster_id` |
+| `dao/cmdb.py` | CMDB 资产台账与关系（0025 迁移），scope 首位无默认 |
 | `reporter/html_report.py` | 主机巡检报告（自包含 HTML，无外部资源） |
 | `reporter/xlsx_weekly.py` | 周报 xlsx **纯渲染**（吃装配结果吐 bytes，不碰 DB；模板缺失抛 `WeeklyReportUnavailable`） |
 | `db_tools/` | 数据库结构对比（**只读，不执行任何变更**）：`snapshot.py` 是唯一碰网络/驱动的模块（复用 `core.db_checkers`，`_connect` 注入）、`diff.py`/`sqlgen.py` 是纯函数（不碰网络/文件/SQLite）、`artifacts.py` 是唯一碰文件系统的模块（落 `reports/<slug>/`，路径按调用时取）、`models.py` 是快照/差异数据类（不对应任何表）。**零新表、零迁移** |
 | `weekly_report.py` | 周巡检报告的**装配**（窗口 = 上一个完整自然周；内存/磁盘取峰值、其余取最新；只统计已启用主机） |
-| `alert_engine.py` | **告警检测引擎（v1.1）**：每轮巡检后按 `alert_rules`（默认 + 项目级自定义）检测主机磁盘 / 内存 / CPU + 数据库主从延迟 + Flink / RocketMQ 的「纯阈值」指标，条件判据（verdict 的 alert_keys / warning_keys）直发，生成 `alert_records` 并发邮件；与 `host_verdict()` / 各 verdict 展示定级互补（一个管主动通知、一个管展示）。同一问题（scope+ip+metric+level）在抑制窗口内只通知一次；**缺档整档跳过**（`get_threshold_or_none`，单档指标不靠 80.0 兜底） |
-| `timeseries.py` | **时序采集写入（B3）**：executor 完成主机采集与告警检测后、写报告前，把主机 summary 与 DB `prometheus_metrics` 中可解析为 float 的键写进 `metric_timeseries`；**写入失败绝不拖垮巡检**；慢 SQL 不拆进时序（口径见 `docs/designs/v1.1-api-spec.md`） |
-| `retention.py` | **分级保留清理（B4）**：时序 / 主机指标 / 慢 SQL 历史 90 天、告警 / 巡检轮次 180 天、审计 365 天；每天凌晨 2:30 由 scheduler cron 触发，每批逐批提交（WAL 防长锁）并写一条无操作者审计 |
+| `alert_engine.py` | **告警检测引擎（v1.1）**：每轮巡检后按 `alert_rules`（默认 + 项目级自定义）检测主机磁盘 / 内存 / CPU + 数据库主从延迟 + Flink / RocketMQ / K8s 的「纯阈值」指标 + HTTPS **证书剩余天数**（`cert_days_left`，数据源是内存 `TargetCheck` 而非 `item_result`；warning 30 / critical 派生 `CERT_WARN_DAYS`，lower-is-worse；「证书过期 ∧ verdict=fail」外科式跳过，其余 fail 目标照常检测）；条件判据（verdict 的 alert_keys / warning_keys）直发，生成 `alert_records` 并发邮件；与 `host_verdict()` / 各 verdict 展示定级互补（一个管主动通知、一个管展示）。同一问题（scope+ip+metric+level）在抑制窗口内只通知一次；**缺档整档跳过**（`get_threshold_or_none`，单档指标不靠 80.0 兜底） |
+| `timeseries.py` | **时序采集写入（B3）**：executor 完成采集与告警检测后、写报告前，把主机 summary / DB `prometheus_metrics` / Flink·RocketMQ·K8s 裸值白名单 / HTTP `cert_days_left` 中可解析为 float 的键写进 `metric_timeseries`；**写入失败绝不拖垮巡检**；慢 SQL 不拆进时序（口径见 `docs/designs/v1.1-api-spec.md`）。**scope 全集的权威注释是本模块 docstring**（`host` / `db_instance` / `flink_link` / `rocketmq_cluster` / `k8s_cluster` / `http_target`），已应用的 0018 迁移 SQL 行内注释不回改；`http_target` 本期只写数据、不进趋势页白名单 |
+| `retention.py` | **分级保留清理（B4）**：`metric_timeseries` / `host_metrics` / `slow_sql_history` / `flink_*` / `zk_metrics` / `rocketmq_*` / `k8s_check` / `k8s_metrics` 90 天、`alert_records` / `inspection_run` 180 天、`audit_log` 365 天；每天凌晨 2:30 由 scheduler cron 触发，每批逐批提交（WAL 防长锁）并写一条无操作者审计。**新增「每轮写一行」的追加型表必须进 `_TABLES`**，漏登记就是只增不减 |
 | `email_notify.py` | **SMTP 邮件通知**：复用飞书通知策略框架（只报忧 + 去重 + 连续失败升级）；SMTP 密码是项目级密文（AAD = slug），解密后只在内存用一次；发送失败绝不影响巡检 |
 | `smtp_settings.py` | SMTP 配置的**纯函数**工具（收件人解析 / 表单校验 / 异常归类）：页面路由、CLI 与 `email_notify` 装载端共用同一份实现，防止口径漂移 |
 | `scripts/make_weekly_template.py` | 把需求模板 `docs/req/零售终端平台巡检报告模板.xlsx` 清理成随包分发的**派生版**（一次性脚本，每张动态表只留一行空样式样板行） |

@@ -1,6 +1,6 @@
 # HTTPS 证书到期接入主动告警与时序 设计（规格）
 
-- 状态：设计稿（待实现）
+- 状态：**已实现**（2026-11-13 合入提交 `28919e51`；本稿保留为口径规格，实现清单见文末「实施记录」）
 - 版本：v1.2 候选
 - 日期：2026-11-13
 - 来源：[v1.2 路线图规划](../plans/2026-11-13-v1.2-roadmap-planning.md) 近期档第一条
@@ -178,3 +178,28 @@
 | R2 | 默认阈值（D5） | **warning 30 / critical ≤7（派生 `CERT_WARN_DAYS`）** | 7 天是行动线（报告刚变黄就该动手续期），与报告黄标线同源不漂移；项目可经 `set_rules` 覆盖 |
 | R3 | 负值天数邮件文案 | 「已过期 N 天」替代 "-3.0 天" | `_format_alert_value` 分支 |
 | R4 | `result.http` 空守卫 | 调用点带 None 守卫 | 测试假引擎可能不填 http 字段 |
+
+---
+
+## 15. 实施记录（2026-11-13）
+
+合入提交 `28919e51`（`develop`，仅本地提交，未 push）：9 个文件、+570 / -8，
+按 §5 改动清单逐项落地：
+
+| # | 文件 | 实际改动 |
+| --- | --- | --- |
+| 1 | `iims_server/alert_engine.py` | `check_http_cert_alerts()` + `process_alerts_for_run(http_results=…)`；`_format_alert_value` 加「N 天 / 已过期 N 天」分支 |
+| 2 | `iims_server/executor.py` | 告警与时序两个调用点各加 `http_results=`（带 `result.http is None` 守卫） |
+| 3 | `iims_server/timeseries.py` | `_http_records()` + `collect_and_store_timeseries(http_results=…)`；模块 docstring 补 scope 全集权威注释 |
+| 4 | `iims_server/dao/alert_rules.py` | `DEFAULT_THRESHOLDS` 两档（critical 派生 `config.CERT_WARN_DAYS`）、`METRIC_LABELS`、`METRIC_MAX_THRESHOLDS` 各一条 |
+| 5 | `email_notify.py` / `migrations.py` | **零改动**（与 §5 预计一致） |
+
+测试：`tests/test_cert_alerts.py`（新建 211 行，AC1-AC7 / AC9 / AC10 + 阈值单一来源等值守卫）、
+`tests/test_server_timeseries_retention.py`（`http_target` scope，AC8）、
+`tests/test_k8s_threshold_single_source.py`（阈值登记表口径守卫扩展）。全量离线 `pytest -q` 通过。
+
+§11 文档同步的落地情况：`AGENTS.md` §4 第 4 条与 §4.5 告警检测范围已由合入提交挂号；
+`timeseries` 模块 docstring 已补全为 scope 全集的权威注释，0018 已应用迁移 SQL 未回改；
+`docs/designs/v1.1-api-spec.md` 的 B9 契约经核对**未改口径**——该接口的 `scope` 合法值仍是
+`host` / `db_instance`，本次只补了「B9 入参集合 ≠ 时序表 scope 全集」的边界说明，
+`http_target` 按 §3 非目标只写数据、不进趋势页与本接口。
