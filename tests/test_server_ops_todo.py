@@ -17,7 +17,13 @@ pytest.importorskip("fastapi")
 
 from iims.core.db_models import DbCheck, DbInstance, DbInspectionReport  # noqa: E402
 from iims.core.models import InspectionReport, Target, TargetCheck  # noqa: E402
-from iims_server import db, executor, paths  # noqa: E402
+from iims_server import (  # noqa: E402
+    db,
+    email_notify,
+    executor,
+    ops_todo_notify,
+    paths,
+)
 from iims_server.dao import audit as audit_dao  # noqa: E402
 from iims_server.dao import ops_todo as todos_dao  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
@@ -94,13 +100,13 @@ class TestSyncFromRun:
         flink = [("订单链路", type("C", (), {"verdict": "fail"})(), None)]
         rocketmq = [("消息集群", type("C", (), {"verdict": "fail"})(), None)]
         k8s = [("生产集群", type("C", (), {"verdict": "fail"})(), None)]
-        count = todos_dao.sync_from_run(
+        count, created = todos_dao.sync_from_run(
             all_scope(), server_conn, server_project.slug, 1,
             http_checks=_ok_report([_fail_check("门户")]),
             db_report=db_report,
             flink_results=flink, rocketmq_results=rocketmq, k8s_results=k8s,
         )
-        assert count == 5
+        assert count == 5 and len(created) == 5
         rows, _ = todos_dao.list_todos(all_scope(), server_conn, server_project.slug)
         assert {r["source_kind"] for r in rows} == set(todos_dao.SOURCE_KIND_LABELS)
         assert "连不上" in next(r for r in rows if r["source_kind"] == "db_instance")["detail"]
@@ -109,7 +115,7 @@ class TestSyncFromRun:
         assert todos_dao.sync_from_run(
             all_scope(), server_conn, server_project.slug, 1,
             http_checks=_ok_report(),
-        ) == 0
+        ) == (0, [])
 
     def test_partial_unique_index_blocks_duplicate_open_rows(self, server_conn, server_project):
         """并发兜底：同键两条未结行被部分唯一索引拒绝（AC2）。"""
@@ -323,7 +329,7 @@ class TestTodosWeb:
             ]
         finally:
             conn.close()
-        assert actions == ["claim_ops_todo", "resolve_ops_todo"]
+        assert actions == ["ops_todo_generated", "claim_ops_todo", "resolve_ops_todo"]
 
     def test_resolve_requires_note(self, server_client, server_admin, login):
         slug = _create_project()
@@ -381,3 +387,192 @@ class TestTodosWeb:
         )
         assert resp.status_code == 200
         assert "状态已变化" in resp.text
+
+
+# ---------- 增量（2026-11-13）：自动关闭 + 双通道通知 + 跨行抑制 ----------------------
+
+
+def _ok_report_for(name: str) -> InspectionReport:
+    return _ok_report([
+        TargetCheck(
+            target=Target(name=name, url=f"https://{name}.example.com"),
+            verdict="ok",
+        )
+    ])
+
+
+class TestAutoClose:
+    def test_ok_auto_closes_open_row_with_audit(self, server_conn, server_project):
+        """本轮 ok → 同键未结行自动 resolved（note=「巡检已恢复」、resolved_by 空）
+        + 审计 ops_todo_auto_closed（scheduled 放行标记，AC1）。"""
+        todos_dao.sync_from_run(
+            all_scope(), server_conn, server_project.slug, 1,
+            http_checks=_ok_report([_fail_check("门户")]),
+        )
+        count, _ = todos_dao.sync_from_run(
+            all_scope(), server_conn, server_project.slug, 2,
+            http_checks=_ok_report_for("门户"),
+        )
+        assert count == 0
+        row = todos_dao.get(all_scope(), server_conn, server_project.slug, 1)
+        assert row["status"] == "resolved"
+        assert row["resolve_note"] == "巡检已恢复" and row["resolved_by"] == ""
+        audits = [
+            r["action"] for r in server_conn.execute(
+                "SELECT action FROM audit_log WHERE project_id = ? ORDER BY id",
+                (server_project.slug,),
+            ).fetchall()
+        ]
+        assert audits == ["ops_todo_generated", "ops_todo_auto_closed"]
+
+    def test_already_resolved_row_untouched(self, server_conn, server_project):
+        """人工关闭的行（note 已写）不被自动关闭覆盖（已 resolved 不动，AC1）。"""
+        todos_dao.sync_from_run(
+            all_scope(), server_conn, server_project.slug, 1,
+            http_checks=_ok_report([_fail_check("门户")]),
+        )
+        todos_dao.resolve(
+            all_scope(), server_conn, server_project.slug, 1,
+            user_id="u1", note="人工处置",
+        )
+        todos_dao.sync_from_run(
+            all_scope(), server_conn, server_project.slug, 2,
+            http_checks=_ok_report_for("门户"),
+        )
+        row = todos_dao.get(all_scope(), server_conn, server_project.slug, 1)
+        assert row["resolve_note"] == "人工处置"
+
+    def test_missing_key_untouched(self, server_conn, server_project):
+        """本轮未出现的键不动（禁用/删除 ≠ 恢复，AC2）。"""
+        todos_dao.sync_from_run(
+            all_scope(), server_conn, server_project.slug, 1,
+            http_checks=_ok_report([_fail_check("门户")]),
+        )
+        # 第二轮清单里根本没有"门户"（checks 空）
+        todos_dao.sync_from_run(
+            all_scope(), server_conn, server_project.slug, 2,
+            http_checks=_ok_report(),
+        )
+        row = todos_dao.get(all_scope(), server_conn, server_project.slug, 1)
+        assert row["status"] == "pending"
+
+
+class TestNotifyNewTodos:
+    def _configure_channels(self, server_conn, server_project):
+        """配 webhook + SMTP：假 send 只替换**发送实现**，解密/配置读取走真路径
+        （通道全被"未配置"跳过的话，sent=False、notified 永远是 0）。"""
+        from iims.core import secrets as core_secrets
+        from iims_server import secretstore
+
+        core_secrets.write_key(paths.secret_key_file(), core_secrets.generate_key())
+        key = secretstore.load_master_key()
+        projects_dao.set_webhook_enc(
+            all_scope(), server_conn, server_project.slug,
+            "https://open.feishu.cn/hook/todo-test", master_key=key,
+        )
+        projects_dao.set_smtp_config(
+            all_scope(), server_conn, server_project.slug,
+            host="smtp.example.com", port=465, user="u",
+            password="p", from_addr="u@example.com", use_tls=True,
+            recipients="ops@example.com",
+        )
+
+    def _run_sync(self, server_conn, server_project, report, run_id):
+        return todos_dao.sync_from_run(
+            all_scope(), server_conn, server_project.slug, run_id,
+            http_checks=report,
+        )
+
+    def test_insert_notifies_aggregated(self, server_conn, server_project):
+        """insert 事件 → 聚合成一条双通道通知（假 send 捕获文案与对象，AC3）。"""
+        self._configure_channels(server_conn, server_project)
+        report = _ok_report([_fail_check("门户", "超时"), _fail_check("接口", "500")])
+        _, created = self._run_sync(server_conn, server_project, report, 1)
+        assert len(created) == 2
+
+        feishu_calls: list[str] = []
+        email_calls: list[str] = []
+        result = ops_todo_notify.notify_new_todos(
+            server_conn, server_project.slug, "演示项目", created, run_id=1,
+            base_url="",
+            send_feishu=lambda url, text: feishu_calls.append(text),
+            send_email=lambda config, subject, html: email_notify.EmailNotifyOutcome(
+                sent=True),
+        )
+        assert result["candidates"] == 2 and result["notified"] == 2 and result["sent"]
+        assert len(feishu_calls) == 1  # 聚合一条，不逐行刷屏
+        assert "门户" in feishu_calls[0] and "接口" in feishu_calls[0]
+        assert "【运维待办】" in feishu_calls[0]
+        rows, _ = todos_dao.list_todos(all_scope(), server_conn, server_project.slug)
+        assert all(r["notified_at"] for r in rows)
+
+    def test_update_open_row_never_notifies(self, server_conn, server_project):
+        """更新未结行绝不通知（不刷屏的第一道闸，AC3）。"""
+        self._configure_channels(server_conn, server_project)
+        _, created = self._run_sync(
+            server_conn, server_project,
+            _ok_report([_fail_check("门户")]), 1,
+        )
+        feishu_calls: list[str] = []
+        result = ops_todo_notify.notify_new_todos(
+            server_conn, server_project.slug, "演示项目", created, run_id=1, base_url="",
+            send_feishu=lambda url, text: feishu_calls.append(text),
+        )
+        assert result["notified"] == 1
+        # 第二轮同对象仍 fail：更新分支 → created 为空 → 零通知
+        _, created2 = self._run_sync(
+            server_conn, server_project,
+            _ok_report([_fail_check("门户", "仍然超时")]), 2,
+        )
+        assert created2 == []
+        result2 = ops_todo_notify.notify_new_todos(
+            server_conn, server_project.slug, "演示项目", created2, run_id=2, base_url="",
+            send_feishu=lambda url, text: feishu_calls.append(text),
+        )
+        assert result2["candidates"] == 0 and len(feishu_calls) == 1
+
+    def test_suppression_inherited_across_autoclose(self, server_conn, server_project):
+        """AC4：fail → 自动关 → 12h 内再 fail 新行 → 继承 notified_at 不再通知。"""
+        from datetime import timedelta
+
+        self._configure_channels(server_conn, server_project)
+        now = datetime.now().astimezone()
+        # 第一轮 fail + 通知
+        _, created = self._run_sync(
+            server_conn, server_project, _ok_report([_fail_check("门户")]), 1,
+        )
+        ops_todo_notify.notify_new_todos(
+            server_conn, server_project.slug, "演示项目", created, run_id=1,
+            now=now, base_url="",
+            send_feishu=lambda url, text: None,
+            send_email=lambda config, subject, html: email_notify.EmailNotifyOutcome(
+                sent=True),
+        )
+        # 第二轮 ok → 自动关闭
+        self._run_sync(
+            server_conn, server_project, _ok_report_for("门户"), 2,
+        )
+        # 第三轮（12h 内）再 fail：新行继承 notified_at → 通知候选被抑制
+        _, created3 = self._run_sync(
+            server_conn, server_project,
+            _ok_report([_fail_check("门户")]), 3,
+        )
+        assert len(created3) == 1
+        assert created3[0]["notified_at"], "新行必须继承同键上一行的 notified_at"
+        feishu_calls: list[str] = []
+        result = ops_todo_notify.notify_new_todos(
+            server_conn, server_project.slug, "演示项目", created3, run_id=3,
+            now=now + timedelta(hours=1), base_url="",
+            send_feishu=lambda url, text: feishu_calls.append(text),
+        )
+        assert result["suppressed"] == 1 and result["notified"] == 0
+        assert feishu_calls == []
+        # 12h 后：抑制窗口出窗，照常通知
+        result4 = ops_todo_notify.notify_new_todos(
+            server_conn, server_project.slug, "演示项目", created3, run_id=4,
+            now=now + timedelta(hours=13), base_url="",
+            send_feishu=lambda url, text: feishu_calls.append(text),
+            send_email=lambda config, subject, html: email_notify.EmailNotifyOutcome(
+                sent=True),
+        )
+        assert result4["notified"] == 1 and len(feishu_calls) == 1

@@ -943,6 +943,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_ops_todo_open
     ON ops_todo(project_id, source_kind, source_key) WHERE status != 'resolved';
 """
 
+# 0030：运维待办通知（2026-11-13 增量设计 §3.2）。`notified_at` 是 12h **跨行继承**
+# 抑制的依据：新行插入时继承同键上一行的值（flappy 的 fail→ok→fail 只响一次）；
+# 双通道任一成功才写（F-04 同款），通道明细只进日志不上列。
+_M0030_OPS_TODO_NOTIFY = """\
+ALTER TABLE ops_todo ADD COLUMN notified_at TEXT NOT NULL DEFAULT '';
+"""
+
 
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
@@ -1029,6 +1036,9 @@ MIGRATIONS: tuple[Migration, ...] = (
     ),
     Migration(
         29, "ops_todo", _wrap(29, "ops_todo", _M0029_OPS_TODO)
+    ),
+    Migration(
+        30, "ops_todo_notify", _wrap(30, "ops_todo_notify", _M0030_OPS_TODO_NOTIFY)
     ),
 )
 

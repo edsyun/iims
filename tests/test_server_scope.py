@@ -42,6 +42,9 @@ INTERNAL_ALLOWED = frozenset(
         "iims_server/timeseries.py",
         # 数据保留清理（v1.1 B4）：scheduler 每日触发的后台清理，无"当前用户"上下文。
         "iims_server/retention.py",
+        # 项目级双通道通知公共层（2026-11-13 运维待办增量）：executor 挂钩路径调用，
+        # 读项目 webhook/SMTP 配置，无"当前用户"上下文。
+        "iims_server/project_notify.py",
     }
 )
 

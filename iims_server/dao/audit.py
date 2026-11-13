@@ -167,6 +167,11 @@ ACTION_LABELS: dict[str, str] = {
     # `user_id` 与 `ip`。
     "claim_ops_todo": "认领运维待办",
     "resolve_ops_todo": "关闭运维待办",
+    # 运维待办的**自动**动作（增量设计 §6，executor 挂钩）：新建行 / 恢复自动关闭。
+    # 与定时轮次同一例外口径：`user_id` / `ip` 留空、`detail.scheduled=True` 放行
+    # （绝不伪造系统用户）；键集已登记 `test_server_audit_secrets.py::DETAIL_KEYS`。
+    "ops_todo_generated": "自动生成运维待办",
+    "ops_todo_auto_closed": "巡检恢复自动关闭待办",
     # v1.1.3 SMTP 邮件通知配置（`routes_projects.py::set_smtp_config_route` / `test_smtp`）：
     # 项目级 SMTP 保存/清空与测试邮件。`detail` 只记基础设施信息（host/port/use_tls）与
     # 密码状态（password_state），**绝不记**密码明文、密文或收件人地址明细。

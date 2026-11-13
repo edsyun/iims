@@ -439,15 +439,21 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         )
         # 异步归档慢 SQL 到 slow_sql_history 表（独立线程，不阻塞巡检结果落库）
         _schedule_slow_sql_archive(run_id, slug)
-        # 运维待办自动生成（迁移 0029，设计 §5）：fail 对象 upsert 成工作项（同对象
-        # 未结行唯一）。单向降级照 timeseries 先例——待办生成失败绝不拖垮巡检。
+        # 运维待办 reconcile（迁移 0029/0030，增量设计 §4）：fail upsert + ok 自动关闭
+        # + 新行双通道通知，三步全兜底——待办失败绝不拖垮巡检（单向降级照 timeseries 先例）。
         try:
-            ops_todo.sync_from_run(
+            _total_fail, created_rows = ops_todo.sync_from_run(
                 internal_scope(), conn, slug, run_id,
                 http_checks=result.http, db_report=result.db,
                 flink_results=flink_results, rocketmq_results=rocketmq_results,
                 k8s_results=k8s_results,
             )
+            if created_rows:
+                from . import ops_todo_notify
+
+                ops_todo_notify.notify_new_todos(
+                    conn, slug, _project_name(slug, conn), created_rows, run_id=run_id,
+                )
         except Exception:  # noqa: BLE001 —— 单向降级
             logger.exception("运维待办生成失败（不影响巡检结果）：项目=%s 轮次=%s", slug, run_id)
         # 通知放在**终态提交之后**：先让结论可见，再尽力推送（推不出去也不能影响巡检）。

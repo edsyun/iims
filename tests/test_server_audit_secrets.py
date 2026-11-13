@@ -134,6 +134,10 @@ DETAIL_KEYS = {
     "delete_flink_link": {"name"},
     "toggle_flink_link": {"enabled"},
     "save_flink_credential": {"password_changed"},
+    # 运维待办的**自动**动作（迁移 0029/0030，executor 挂钩；不经路由——
+    # 行由 tests/test_server_ops_todo.py 造，`scheduled: True` 是定时轮次同款放行标记）。
+    "ops_todo_generated": {"todo_id", "run_id", "source_kind", "source_key", "scheduled"},
+    "ops_todo_auto_closed": {"todo_id", "run_id", "scheduled"},
     "create_rocketmq_cluster": {"name"},
     "update_rocketmq_cluster": {"name"},
     "delete_rocketmq_cluster": {"name"},
@@ -911,6 +915,26 @@ def _run_every_write(
         user_id="",
         ip="",
         detail={"kind": "http", "triggered_by": "", "scheduled": True},
+    )
+
+    # ---------- 运维待办的自动动作（迁移 0029/0030，executor 挂钩）----------
+    # 同一例外分支的另外两个动作：generated（新行）/ auto_closed（本轮 ok 恢复）。
+    # 真实流程在 tests/test_server_ops_todo.py 覆盖；这里补行让键表可核对
+    # （`scheduled: True` 是放行标记，见 DETAIL_KEYS 注释）。
+    _seed_audit_row(
+        action="ops_todo_generated",
+        project_id=slug,
+        user_id="",
+        ip="",
+        detail={"todo_id": 1, "run_id": 1, "source_kind": "http_target",
+                "source_key": "10.0.0.9", "scheduled": True},
+    )
+    _seed_audit_row(
+        action="ops_todo_auto_closed",
+        project_id=slug,
+        user_id="",
+        ip="",
+        detail={"todo_id": 1, "run_id": 2, "scheduled": True},
     )
 
     # ---------- S3：启动一轮 HTTP 巡检（假引擎，不连真目标）+ 下载报告 ----------

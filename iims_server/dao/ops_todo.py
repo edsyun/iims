@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from datetime import datetime
 
@@ -19,7 +20,10 @@ from iims.core.db_models import DbInspectionReport
 
 from .. import db
 from ..models import now_text
+from . import audit as audit_dao
 from .scope import Scope
+
+_logger = logging.getLogger(__name__)
 
 __all__ = [
     "SOURCE_KIND_LABELS",
@@ -60,10 +64,13 @@ def sync_from_run(
     rocketmq_results=None,
     k8s_results=None,
     now: datetime | None = None,
-) -> int:
-    """把本轮各分区的 fail 对象 upsert 成待办，返回涉及的对象数。
+) -> tuple[int, list[dict]]:
+    """把本轮各分区的 fail / ok 对象 reconcile 成待办（增量设计 §2/§4）。
 
-    各分区对象标识与 fail 判定（executor.py 的既有口径，这里不造第二份）：
+    返回 ``(fail 总数, 新插行清单)``——`created_rows` 是通知候选（dict 含
+    ``id / source_kind / kind_label / source_key / detail / notified_at``）。
+
+    各分区对象标识与 verdict 判定（executor.py 的既有口径，这里不造第二份）：
     HTTP=`target.name` + `TargetCheck.verdict`；DB=`instance.name` + `DbCheck.verdict`；
     Flink/RocketMQ/K8s=链路名/集群名 + `check.verdict`。host **不进**（采集失败不计入
     整轮 verdict，单向降级——与整轮口径一致，设计 §3）。每键独立事务：一行失败不该
@@ -71,35 +78,56 @@ def sync_from_run(
     """
     scope.require(project_id)
     fail_items: list[tuple[str, str, str]] = []
+    ok_items: list[tuple[str, str]] = []
     for check in getattr(http_checks, "checks", None) or []:
-        if getattr(check, "verdict", None) == "fail":
-            messages = getattr(check, "messages", None) or []
+        verdict = getattr(check, "verdict", None)
+        messages = getattr(check, "messages", None) or []
+        if verdict == "fail":
             fail_items.append((
                 "http_target", check.target.name,
                 str(messages[0]) if messages else "",
             ))
+        elif verdict == "ok":
+            ok_items.append(("http_target", check.target.name))
     for check in getattr(db_report, "checks", None) or []:
-        if getattr(check, "verdict", None) == "fail":
-            messages = getattr(check, "messages", None) or []
+        verdict = getattr(check, "verdict", None)
+        messages = getattr(check, "messages", None) or []
+        if verdict == "fail":
             fail_items.append((
                 "db_instance", check.instance.name,
                 str(messages[0]) if messages else "",
             ))
+        elif verdict == "ok":
+            ok_items.append(("db_instance", check.instance.name))
     for link_name, check, _raw in flink_results or []:
-        if getattr(check, "verdict", None) == "fail":
+        verdict = getattr(check, "verdict", None)
+        if verdict == "fail":
             fail_items.append(("flink_link", str(link_name), ""))
+        elif verdict == "ok":
+            ok_items.append(("flink_link", str(link_name)))
     for cluster_name, check, _raw in rocketmq_results or []:
-        if getattr(check, "verdict", None) == "fail":
+        verdict = getattr(check, "verdict", None)
+        if verdict == "fail":
             fail_items.append(("rocketmq_cluster", str(cluster_name), ""))
+        elif verdict == "ok":
+            ok_items.append(("rocketmq_cluster", str(cluster_name)))
     for cluster_name, check, _raw in k8s_results or []:
-        if getattr(check, "verdict", None) == "fail":
+        verdict = getattr(check, "verdict", None)
+        if verdict == "fail":
             fail_items.append(("k8s_cluster", str(cluster_name), ""))
+        elif verdict == "ok":
+            ok_items.append(("k8s_cluster", str(cluster_name)))
 
+    created_rows: list[dict] = []
     for kind, key, detail in fail_items:
-        _upsert_one(
+        row = _upsert_one(
             scope, conn, project_id, kind, key, detail, run_id=run_id, now=now
         )
-    return len(fail_items)
+        if row is not None:
+            created_rows.append(row)
+    for kind, key in ok_items:
+        _auto_close_one(scope, conn, project_id, kind, key, run_id=run_id, now=now)
+    return len(fail_items), created_rows
 
 
 def _upsert_one(
@@ -112,11 +140,16 @@ def _upsert_one(
     *,
     run_id: int,
     now: datetime | None,
-) -> None:
-    """同键未结行 → 只更新 detail/last_*（认领人不动）；无 → 插新 pending 行。
+) -> dict | None:
+    """同键未结行 → 只更新 detail/last_*（认领人不动，返回 None 不通知）；
+    无 → 插新 pending 行（返回行 dict 作通知候选，含**继承来的** notified_at）。
 
     并发兜底是部分唯一索引：两个 worker 同刻插同键时后者 IntegrityError 上抛
     （executor 挂钩捕获整批记日志——单 worker + 全局并发 1 下不会发生，纵深而已）。
+
+    生成审计（`ops_todo_generated`，定时轮次例外口径：user/ip 空 + scheduled 标记）
+    写在事务**外**（`audit_dao.record` 自带事务不可嵌套），失败只记日志——审计缺失
+    不回滚已生成的待办。
     """
     scope.require(project_id)
     ts = now_text(now)
@@ -133,15 +166,95 @@ def _upsert_one(
                 " updated_at = ? WHERE id = ?",
                 (detail, run_id, ts, ts, open_row["id"]),
             )
-            return
-        conn.execute(
+            return None
+        # 继承同键上一行（任意状态，最新优先）的 notified_at：跨行抑制的依据
+        # （增量设计 §3.1——flappy 的 fail→ok→fail 只响一次）。
+        prior = conn.execute(
+            "SELECT notified_at FROM ops_todo"
+            " WHERE project_id = ? AND source_kind = ? AND source_key = ?"
+            " ORDER BY updated_at DESC, id DESC LIMIT 1",
+            (project_id, kind, key),
+        ).fetchone()
+        inherited_notified_at = prior["notified_at"] if prior is not None else ""
+        cursor = conn.execute(
             "INSERT INTO ops_todo (project_id, source_kind, source_key, title, detail,"
             " status, first_run_id, last_run_id, first_seen_at, last_seen_at,"
-            " created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)",
+            " created_at, updated_at, notified_at)"
+            " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)",
             (project_id, kind, key, f"{key} 巡检异常", detail,
-             run_id, run_id, ts, ts, ts, ts),
+             run_id, run_id, ts, ts, ts, ts, inherited_notified_at),
         )
+        todo_id = cursor.lastrowid
+    try:
+        audit_dao.record(
+            conn,
+            action="ops_todo_generated",
+            object_type="ops_todo",
+            object_id=str(todo_id),
+            project_id=project_id,
+            detail={"todo_id": todo_id, "run_id": run_id,
+                    "source_kind": kind, "source_key": key, "scheduled": True},
+        )
+    except Exception:  # noqa: BLE001 —— 审计失败不影响已生成的待办
+        _logger.exception("ops_todo_generated 审计写入失败（todo=%s）", todo_id)
+    return {
+        "id": todo_id,
+        "source_kind": kind,
+        "kind_label": SOURCE_KIND_LABELS.get(kind, kind),
+        "source_key": key,
+        "detail": detail,
+        "notified_at": inherited_notified_at,
+    }
+
+
+def _auto_close_one(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    kind: str,
+    key: str,
+    *,
+    run_id: int,
+    now: datetime | None,
+) -> bool:
+    """本轮 ok → 同键未结行自动关闭（增量设计 §2）。已 resolved / 无行 → False。
+
+    `resolved_by` 留空 = 系统动作（页面可辨识）；`resolve_note` 固定文案。
+    审计（`ops_todo_auto_closed`）同 `_upsert_one`：事务外 + 失败只记日志。
+    """
+    scope.require(project_id)
+    ts = now_text(now)
+    todo_id: int | None = None
+    with db.transaction(conn):
+        cursor = conn.execute(
+            "UPDATE ops_todo SET status = 'resolved', resolved_by = '',"
+            " resolved_at = ?, resolve_note = '巡检已恢复', updated_at = ?"
+            " WHERE project_id = ? AND source_kind = ? AND source_key = ?"
+            " AND status != 'resolved'",
+            (ts, ts, project_id, kind, key),
+        )
+        if cursor.rowcount > 0:
+            row = conn.execute(
+                "SELECT id FROM ops_todo"
+                " WHERE project_id = ? AND source_kind = ? AND source_key = ?"
+                " AND status = 'resolved' ORDER BY id DESC LIMIT 1",
+                (project_id, kind, key),
+            ).fetchone()
+            todo_id = row["id"] if row is not None else None
+    if todo_id is None:
+        return False
+    try:
+        audit_dao.record(
+            conn,
+            action="ops_todo_auto_closed",
+            object_type="ops_todo",
+            object_id=str(todo_id),
+            project_id=project_id,
+            detail={"todo_id": todo_id, "run_id": run_id, "scheduled": True},
+        )
+    except Exception:  # noqa: BLE001 —— 审计失败不影响已关闭的待办
+        _logger.exception("ops_todo_auto_closed 审计写入失败（todo=%s）", todo_id)
+    return True
 
 
 # ---------- 状态流转（人工闭环） ----------------------------------------------------

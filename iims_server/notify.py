@@ -188,22 +188,13 @@ def _run_completed(run_id, *, conn, send, base_url) -> NotifyOutcome:
 def _webhook_for(slug: str, *, conn: sqlite3.Connection) -> tuple[str, str]:
     """取项目级 webhook 明文（解密失败/未配置都返回 ``("", 中文原因)``）。
 
-    AAD 是 ``(固定哨兵串, slug)``——与 `projects.set_webhook_enc` 写入时一致；
-    刻意**不**把密文、密钥或异常原文带进返回值，`reason` 只说明"哪一步不行"。
+    实现已上移为 `project_notify.decrypt_webhook` 公开 API（运维待办通知共用同一份
+    解密与中文 reason 口径）；本模块只保留薄调用——**策略逻辑（只报忧 / 升级 /
+    抑制 / 只推最新轮）一行不动**。
     """
-    enc = projects_dao.webhook_enc(internal_scope(), conn, slug)
-    if not enc:
-        return "", "项目未配置飞书 webhook，跳过通知"
-    key = secretstore.load_master_key()
-    if key is None:
-        return "", "密钥不可读（IIMS_SECRET_KEY_PATH），无法解密 webhook，跳过通知"
-    try:
-        return secretstore.decrypt_secret(
-            enc, key, record_id=projects_dao.WEBHOOK_RECORD_ID, project_id=slug
-        ), ""
-    except Exception:  # noqa: BLE001 —— 解不开就是"不可用"，别把密文带出去
-        _logger.warning("项目 %s 的 webhook 密文解不开（重新保存一次即可）", slug)
-        return "", "webhook 密文无法解密（请重新保存一次），跳过通知"
+    from . import project_notify
+
+    return project_notify.decrypt_webhook(slug, conn=conn)
 
 
 def _is_latest_completed(slug: str, run_id: int, *, conn: sqlite3.Connection) -> bool:

@@ -35,6 +35,7 @@ __all__ = [
     "send_smtp_test_email",
     "send_threshold_alert_email",
     "send_weekly_report_email",
+    "send_plain_notice",
     "build_threshold_alert_html",
     "SMTP_RECORD_ID",
     "SMTP_RETRY_ATTEMPTS",
@@ -690,6 +691,25 @@ def send_threshold_alert_email(
         return EmailNotifyOutcome(sent=False, reason=f"SMTP 发送失败：{exc}")
 
     return EmailNotifyOutcome(sent=True, reason=f"已发送 {level} 级别告警邮件")
+
+
+def send_plain_notice(
+    config: SmtpConfig,
+    subject: str,
+    html_body: str,
+) -> EmailNotifyOutcome:
+    """用已解密的 SMTP 配置发一封**通用通知邮件**（运维待办增量设计 §3.3）。
+
+    与 `send_alert_email` / `send_threshold_alert_email` 的区别：不组装告警专属格式、
+    **不重试**（唤起型旁路消息，失败原因由调用方记录）。异常收敛为 outcome，
+    绝不外抛——`project_notify.send_project_notice` 的 SMTP 通道就是它。
+    """
+    try:
+        _send_via_smtp(config, subject, html_body)
+    except Exception as exc:  # noqa: BLE001
+        _logger.exception("通用通知邮件发送失败：%s", subject)
+        return EmailNotifyOutcome(sent=False, reason=f"SMTP 发送失败：{exc}")
+    return EmailNotifyOutcome(sent=True, reason="已发送")
 
 
 def send_weekly_report_email(
