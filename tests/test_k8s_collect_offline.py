@@ -19,7 +19,8 @@ from iims_server.collector.k8s_auth import K8sCredentialUnavailable, K8sTokenPro
 from tests.support.k8s_fake_apiserver import FakeApiserver, list_payload
 from tests.test_k8s_snapshot_offline import HEALTHY, NOW, SLICE
 
-from iims_server.k8s_verdict import K8sScopeConfig
+from iims_server.k8s_models import NodeInfo
+from iims_server.k8s_verdict import K8sCheck, K8sScopeConfig, K8sRaw
 
 TOKEN = "t0k3n-sup3r-s3cr3t"
 PROXY = "/api/v1/namespaces/kubesphere-monitoring-system/services/" \
@@ -78,6 +79,45 @@ def test_happy_round_produces_raw_check_metrics(monkeypatch):
     assert any(k.startswith("k8s:master-1:") for k in outcome.metrics)
     assert set(outcome.raw.prom) == {"k8s_container_restarts_24h",
                                      "k8s_pvc_used_bytes", "k8s_pvc_capacity_bytes"}
+
+
+# ---- K7 装配出口：版本探针载荷 → 报告行（S2 收尾断言，设计稿附录 A）-----------
+
+def test_version_probe_payload_reaches_report_row(monkeypatch):
+    """快乐轮：端点 gitVersion 进 check.metrics["组件版本"]（此前取后即弃）。"""
+    outcome = collect(full_cluster(), monkeypatch)
+    row = outcome.check.metrics.get("组件版本", "")
+    assert "端点 v1.25.16" in row
+
+
+def test_early_unreachable_round_has_no_version_row(monkeypatch):
+    """版本探针失败的早退轮：没有版本行，也不冒充值。"""
+    fake = full_cluster()
+    fake.fail_connect("/kapis/version", times=99)
+    outcome = collect(fake, monkeypatch)
+    assert "组件版本" not in outcome.check.metrics
+
+
+def test_version_row_unit_endpoint_plus_kubelet_and_frozen_check():
+    """直接单测 `_with_version_row`：端点 + kubelet 两段齐全；K8sCheck 是 frozen——
+    原 check 不得被就地改动（replace 语义）。"""
+    node = NodeInfo(name="m1", ready="True", memory_pressure="False",
+                    disk_pressure="False", pid_pressure="False", unschedulable=False,
+                    master=True, allocatable_cpu=8.0, allocatable_memory=1.0,
+                    capacity_pods=110, kubelet_version="v1.25.16")
+    ck = K8sCheck(verdict="ok")
+    out = kc_collect._with_version_row(ck, {"gitVersion": "v1.25.16"},
+                                       K8sRaw(cluster_id="c", nodes=(node,)))
+    assert "端点 v1.25.16" in out.metrics["组件版本"]
+    assert "kubelet v1.25.16" in out.metrics["组件版本"]
+    assert "组件版本" not in ck.metrics
+
+
+def test_version_row_omitted_when_nothing_obtained():
+    """载荷与 kubelet 都拿不到 → 不写空行（拿不到的指标不冒充，AGENTS §4 第 3 条）。"""
+    out = kc_collect._with_version_row(K8sCheck(verdict="ok"), {},
+                                       K8sRaw(cluster_id="c"))
+    assert "组件版本" not in out.metrics
 
 
 # ---- §5 失败映射表逐行 --------------------------------------------------------

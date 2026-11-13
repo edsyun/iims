@@ -663,7 +663,7 @@ AGENTS.md §2 第 2 条：测试绝不连真实集群。手段是 fake client、
 | 用户侧新增集群指南 | 已实现 | `docs/user-guide/k8s-add-cluster-guide.md`（含 v1.25.16 RBAC 附录） |
 | **本文（设计回写）** | **本次交付** | 把上述实现规格化 |
 | `architecture.md` / `AGENTS.md` 索引与保留列表同步 | **已完成（2026-11-13）** | §9.1 四项全部落地：`architecture.md` 补 `routes_k8s` / `routes_cmdb`、`dao/k8s_clusters`、8 个 K8s 顶层模块、路由注册顺序第 4 条；`AGENTS.md` §3 能力索引 / §4 阈值挂号 / §4.5 保留清单由前序提交补齐 |
-| K7 / K25 / K27 / K28 的 S2 装配出口验收断言 | **已入测试套件（2026-11-13）** | `tests/test_report_k8s.py`（14 用例）：报告出口 + 轮次报告重建（Web 预览取数）出口；K7 钉「版本探针载荷 → 报告指标行」的装配通路并同步守卫 `K_ITEM_PHASE["K7"] is PHASE_S2`，K25/K27/K28 用**绿灯基线差分**钉住「汇总提示可见、红绿灯不变」 |
+| K7 / K25 / K27 / K28 的 S2 装配出口验收断言 | **已入测试套件 + K7 已实装（2026-11-13）** | 断言：`tests/test_report_k8s.py`（14 用例）：报告出口 + 轮次报告重建（Web 预览取数）出口，K25/K27/K28 用**绿灯基线差分**钉住「汇总提示可见、红绿灯不变」，K7 钉装配通路并同步守卫 `K_ITEM_PHASE["K7"] is PHASE_S2`。K7 **实装**：`k8s_collect._with_version_row` 把版本探针载荷注进 `check.metrics["组件版本"]`（此前 `probe_version` 取后即弃；落库走 `metrics_json` 两路不分叉），采集半边由 `tests/test_k8s_collect_offline.py` 钉住——「真采集注入行」（collect 层）与「装配通路」（test_report_k8s）构成完整链路 |
 | `AGENTS.md` 顶部子文档表增补本文链接 | **已完成（2026-11-13）** | 同时补入 CMDB / 证书告警设计稿、v1.2 路线图与增量真机验收清单 |
 
 > 版本号只从 `iims/__init__.py` 的 `__version__` 派生（AGENTS.md §2 第 7 条），
@@ -724,6 +724,10 @@ AGENTS.md §2 第 2 条：测试绝不连真实集群。手段是 fake client、
 
 **修订记录**
 
+- 2026-11-13（v1.1）：S2 装配出口收尾——K7 版本探针载荷**实装**进报告行
+  （`k8s_collect._with_version_row`，此前 `probe_version` 取后即弃；采集半边
+  `tests/test_k8s_collect_offline.py`），出口断言由 `tests/test_report_k8s.py`
+  承载。§10 表格同步。
 - 2026-11-12（v1.0）：基于当前代码实现做设计回写。范围含架构、采集（T1/T2 + A15）、
   判定（阈值 / fail 口径 / 现算 / K17 两态）、数据模型、服务端集成、Web 与凭据安全、
   报告 / 告警 / 时序 / 保留、测试策略、已知边界与文档同步待办。

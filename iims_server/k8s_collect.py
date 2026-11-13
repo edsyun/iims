@@ -158,8 +158,10 @@ def collect_cluster(
         return outcome(ok=False, error=f"端点配置不合法：{exc}")
 
     # ---- 1) 免认证版本探针：先把"不可达"从所有结论里摘出去 --------------------
+    # 载荷保留给 K7 装配出口（版本探针载荷 → 报告行，设计稿附录 A）——此前的实现
+    # 取后即弃，版本号从未进过报告。
     try:
-        snapshot_mod.probe_version(client)
+        version_payload = dict(snapshot_mod.probe_version(client) or {})
     except K8sUnreachableError as exc:
         raw = _flagged_raw(spec.cluster_id, "cluster_unreachable", str(exc),
                            (clock() - start) * 1000.0)
@@ -231,7 +233,39 @@ def collect_cluster(
     raw = dataclasses.replace(raw, prom=prom, gaps=gaps)
 
     check = verdict(raw, cfg=spec.scope, prior=prior, now=now, fail_keys=fail_keys)
-    return outcome(ok=True, raw=raw, check=check, metrics=numeric_metrics(raw))
+    return outcome(ok=True, raw=raw, check=_with_version_row(check, version_payload, raw),
+                   metrics=numeric_metrics(raw))
+
+
+#: K7 版本行里 kubelet 去重版本的展示上限（`_GOVERN_LIST_CAP` 同思路：汇总不刷屏）
+_VERSION_KUBELET_CAP = 5
+
+
+def _with_version_row(check: K8sCheck, payload: dict, raw: K8sRaw) -> K8sCheck:
+    """K7 装配出口（设计稿附录 A：**版本探针载荷 → 报告行**）。
+
+    K7 在 `K_ITEM_PHASE` 归 `PHASE_S2` 的语义是"装配"不是"判级"：只把端点版本
+    （``gitVersion``）与节点 kubelet 版本集合**摆进** ``check.metrics``（"组件版本"
+    一行），不出任何 fail / 告警键。落库与重建都走 ``metrics_json``
+    （`dao/k8s_clusters` 的 ``insert_check`` / ``_check_from_row``），"落盘那份"
+    与"从 DB 重建那份"不分叉。拿不到的部分不写（AGENTS §4 第 3 条）；
+    载荷与 kubelet 版本都缺 → 原样返回，不写空行。
+    """
+    parts: list[str] = []
+    endpoint = str((payload or {}).get("gitVersion") or "").strip()
+    if endpoint:
+        parts.append(f"端点 {endpoint}")
+    kubelets = sorted({
+        node.kubelet_version for node in (raw.nodes or ())
+        if getattr(node, "kubelet_version", "")
+    })
+    if kubelets:
+        shown = "、".join(kubelets[:_VERSION_KUBELET_CAP])
+        more = "…" if len(kubelets) > _VERSION_KUBELET_CAP else ""
+        parts.append(f"kubelet {shown}{more}")
+    if not parts:
+        return check
+    return dataclasses.replace(check, metrics={**check.metrics, "组件版本": "；".join(parts)})
 
 
 def collect_all(
