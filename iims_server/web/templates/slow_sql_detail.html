@@ -9,6 +9,13 @@
 <h1>慢 SQL 实例详情</h1>
 {{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
 
+{# 与 slow_sql.html 同一套页签：明细页也属于「历史采集」这条口径。 #}
+<nav class="subnav" aria-label="慢 SQL 数据口径">
+  <a href="{{ (context_path or '') + '/projects/' + project.slug + '/slow-sql' }}" aria-current="page">历史采集</a>
+  <a href="{{ (context_path or '') + '/projects/' + project.slug + '/slow-sql/audit' }}">实时审计</a>
+  <span class="sn-hint">本页读巡检落库（SQLite）· 单实例历史明细</span>
+</nav>
+
 <div class="card">
   <div class="card-header">
     <h2>{{ project.name }} · 慢 SQL 实例详情</h2>

@@ -33,6 +33,8 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `slow_sql_format` | 展示格式化：**0 = 不可得 → 「-」** |
 | `slow_sql_thresholds` | 慢 SQL 展示分档的**全站唯一来源**（青/黄分界 = `DB_SLOW_SQL_DEFAULT_SECONDS` 换算 1000ms；`5s` 是唯一新增数字）——日报与 Web 页共用，放 core 让服务端单向引用 |
 | `slow_sql_view` | 慢 SQL 展示模型：日报 HTML 与 Web 页**唯一共享**的装配层（纯函数；分档 / 趋势涨跌 / TopN 口径单源，markup 各端自理） |
+| `log_view` | 日志监控展示装配（纯函数、无 IO）：分区日解析与夹紧（`[今天-30, 今天]`）、错误率、24 小时堆叠序列（Top 4 应用 + 其他）、原因 Top（占比按当日错误总数）、失败 API、"业务噪音"**打标签不减计数**、正文脱敏（手机号 / 身份证 / 口令键值 / Bearer / **引号包裹的口令字面量**）、keyset 游标。输出**全部 JSON 安全**（`datetime` 折成文本），页面与 JSON 接口共用同一份数据。还承载**快照与实时通道的口径单源 SQL**（`LOG_SUMMARY_SQL` / `LOG_REASONS_TOP_SQL`，2026-11-13）：`log_query` 注册它们走 guard/缓存，巡检采集器直接用同一文本——改口径只能改这里 |
+| `slow_audit_view` | 慢 SQL 实时审计展示装配（纯函数）：窗口 today/7d/30d 自然日对齐、阈值夹紧（100~60000ms）、Top 归一（占比分母=当日总数）、趋势补零、`time` 游标（**微秒保留**，截秒会丢同秒其余行）；语句脱敏复用 `log_view.mask_sensitive` |
 | `db_metrics_history` | `Slow_queries` 跨轮差分的 JSONL 基线读写（纯函数、显式 path）；**先 read_baseline 再 append_snapshot**，顺序反了增量恒为 0 |
 | `host_thresholds` | 主机容量阈值的**唯一来源**（内存 80%、磁盘按容量分档 85/80、70% 警戒档）与 `host_verdict()` 结论函数 |
 | `host_overview` | 主机资源监控一览表的**行装配唯一实现**（报告区块与 Web 监控页共用；单元格 `{text, cls, title}` 在这里算好，模板零阈值零格式化；「未采集」与「无」是两个不同 class） |
@@ -73,7 +75,8 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `routes_monitoring_forms.py` | 主机监控**写操作**：增删改 / CSV 导入 / 凭据 / agent 令牌 / 采集触发 / 定时配置 |
 | `routes_monitoring_views.py` | 主机监控**视图装配**（含主机资源监控一览表：行装配调 `core.host_overview`，模板零阈值零格式化） |
 | `routes_monitoring_reports.py` | 主机监控**报告 + JSON API**：监控报告 / 周报表导出与预览、主机列表 / 详情 / 指标 API |
-| `routes_slow_sql.py` | 慢 SQL 监控（项目级汇总 + 单实例历史明细）：页面 + JSON API，全走 `VIEW_REPORTS`；装配调 `core.slow_sql_view` |
+| `routes_slow_sql.py` | 慢 SQL 监控（项目级汇总 + 单实例历史明细 + **实时审计** `/slow-sql/audit` + `/audit.json`，2026-11-13）：页面 + JSON API，全走 `VIEW_REPORTS`；历史装配调 `core.slow_sql_view`，实时审计调 `core.slow_audit_view` + `log_query`（Doris `__internal_schema.audit_log`）。两通道不合并的理由与页签样式见模块 docstring。**路由顺序承重**：`audit` / `audit.json` 必须排在 `/slow-sql/{instance_id}` 之前，否则 `audit` 被当实例 UUID 吞掉。404 必须显式置 `response.status_code`（`render()` 不收 status 参数） |
+| `routes_logs.py` | 日志监控（项目级，`/projects/{project_id}/logs` + `/logs/live`）：页面 + JSON，全走 `VIEW_REPORTS`；装配调 `core.log_view`。**首屏走快照通道**（读 `log_error_snapshot`，一次 Doris 查询都不发；快照按"默认租户 + ERROR"口径采集，筛选不符时退回 `not_loaded`），点「载入实时数据」才查 Doris——单 worker 下把生产查询塞进首屏会拖慢全站；状态机 `no_instance / not_loaded / busy / failed / empty / ok` **各自文案**，"拿不到"一律不显示 0 |
 | `routes_alert_pages.py` | 告警管理**页面**（v1.1 F1/F3）：列表（筛选 + 分页 + 批量状态流转）、详情、趋势页（多指标折线 7/30 天）、**告警规则设置页** `/alerts/rules`（v1.1.2；路由顺序必须先于 `/alerts/{alert_id}`）。趋势页三种对象：主机 / 数据库实例 / **Flink CDC 链路**（`scope=flink_link`，指标白名单与中文标签只认 `timeseries.FLINK_TIMESERIES_METRICS` / `FLINK_METRIC_LABELS`）。阈值带只对主机指标生效，只用 `core.host_thresholds` 既有常量 |
 | `routes_alerts.py` | 告警状态（B8）与趋势数据（B9）的 **JSON API**：读 `VIEW_REPORTS` / 写 `RUN_INSPECTION`；写路由全部 `check_csrf`（令牌 `X-CSRF-Token` 头优先）；错误格式锁定 `{"error": {code, message}}`（契约 `docs/designs/v1.1-api-spec.md`） |
 | `routes_db_tools.py` | `/projects/{project_id}/db-tools*`：数据库结构对比（页面 / 库下拉 JSON / 对比 = `VIEW_REPORTS`；保存与下载变更脚本 = `POST+CSRF+EDIT_PROJECT` / `VIEW_REPORTS`）。**只读**：没有任何修改被对比库的代码路径 |
@@ -93,6 +96,13 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 3. `routes_flink` **内部**：`/flink/new` 必须写在 `/flink/{link_id}`（详情页）**之前**，
    否则 `new` 会被当成链路 id（由 `tests/test_flink_pages.py` 的 HTTP 用例钉住）。
    冒烟脚本里有一条专门 GET `/monitoring/hosts/new` 的检查守着它。
+4. `routes_logs` **内部**：`/logs/live`（静态段）目前与 `/logs` 同级、不冲突；但只要将来
+   加"单条日志详情"`/logs/{log_id}`，`live` 必须写在它**之前**，否则 JSON 接口会被当成
+   `log_id=live` 吞掉（与第 3 条同一个坑）。
+5. `routes_slow_sql` **内部**：`/slow-sql/audit` 与 `/slow-sql/audit.json`（静态段）必须
+   写在 `/slow-sql/{instance_id}` **之前**，否则 `audit` 会被当成实例 UUID 吞掉（UUID
+   校验不过 → 404）。由 `tests/test_server_routes_slow_sql_audit.py::test_audit_route_is_not_swallowed_by_instance_detail`
+   钉住（2026-11-13，与第 3 条同一个坑的第二次出现）。
 
 **监控路径必须在项目作用域下**：`deps.require_project` **只从** `request.path_params["project_id"]`
 取项目 id（见 `deps.py` 的说明），路径里没有这个占位符的路由**每个请求都是 500**——
@@ -127,6 +137,10 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | --- | --- |
 | `coreenv.py` | 装配期把 `core` 的路径全局绑到服务端数据目录（`core` 默认值面向桌面端，不绑会写进运维的家目录） |
 | `secretstore.py` | 口令与 webhook 的**密文存取**；复用 `core.secrets`，AAD 里的项目身份一律 slug |
+| `doris_pool.py` | **Doris 只读查询的连接池**（日志分析 / 慢 SQL 实时审计共用）。零第三方依赖、不 import 驱动（factory 由调用方给）。实测建连 243ms、复用查询 65ms，池化省 79.9%；`run()` 已内建"断连换连接重试一次"。按 key `host:port/user/database` 分池，**key 不含密码**。进程退出调 `close_all()`。评估见 `docs/designs/2026-11-13-log-query-cache-pool-assessment.md` |
+| `log_query.py` | **日志 / 慢 SQL 的白名单查询层**：SQL 只在这里注册（`LOG_QUERIES` / `SLOW_QUERIES`），调用方只给参数。`guard()` 强制"单条只读 + `log_record` 必带 `GEN_DAY`"，导入时即校验。结果分 `ok/empty/busy/unavailable` 四态——**空结果与失败必须能区分**。TTL 缓存：聚合 30s / 慢 SQL 300s，**明细与失败不缓存**，key 含数据源防串。任何异常都不上抛，统一折成 `QueryOutcome`。概览/原因两条 SQL 的正文来自 `core.log_view`（口径单源：巡检采集器用同一文本） |
+| `web/doris_target.py` | **Doris 实例选择与解密的共享层**（`routes_logs` 与 `routes_slow_sql` 共用，2026-11-13 从 `routes_logs` 提取）：`doris_instances`（只取已启用 Doris）、`pick_instance`（没选中就退第一个，不 404）、`core_instance`（解密 + 把过小的 `timeout_seconds` 抬到 `query_timeout + 2`，否则 socket 超时先于 Doris 1105 触发、超时被误判成断连）。`_instance_options` 投影**不含 `password_enc`** |
+| `dao/log_snapshot.py` | **`log_error_snapshot` DAO**（迁移 0026，2026-11-13）：`archive_log_errors`（`ON CONFLICT DO UPDATE` 幂等，从 `item_result.detail_json["log_errors"]` 转写）、`latest_for_day`（每实例 `MAX(id)`，首屏快照通道用）、`daily_series`（按天聚合，日错误率**用和重算**而非各行平均——与实时通道口径一致）。NULL 三态贯穿读写：全 NULL 聚合仍是 None，不塌缩成 0 |
 | `bundle_import.py` | 配置包导入适配器：表口径落库 + 预览 + 备份（见 AGENTS.md §2 第 6 条）。主机资产走 `host_dao.replace_assets`（单事务、**不删指标**）；包里没有主机清单信息时**不动**本地主机（见 `core.project_bundle` 的 `hosts_known`） |
 | `bundle_export.py` | 配置包**导出**适配器：从**表**（不是磁盘 JSON）读 HTTP 检查项 / 数据库实例 / 主机资产 / webhook，组装成 `core.project_bundle.seal_envelope()` 吃的 payload。与 `bundle_import.py` 互为反方向，同样把"表是唯一权威"贯穿到导出端 |
 | `host_collect.py` | 主机采集编排：装载/解密项目级 SSH 凭据 → 并发采集 → 落库 → 每台主机的结构化结果。**`dispatch_collection` 是全仓唯一的"按采集方式分流"入口**（SSH 拨走 `collect_hosts`、agent 拨只写待采槽），手动 / 定时 / 巡检三个调用点都走它 |

@@ -314,6 +314,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         # v25：CMDB 资产台账（定位 A 纯引用层：台账只存业务元数据 + 关系，
         # 弱引用六类源资产；名称与结论现算不落库）
         "cmdb_asset", "cmdb_relation",
+        # v26：日志错误快照（随巡检轮次落库；趋势/告警/首屏快照的唯一数据源）
+        "log_error_snapshot",
     }
     indexes = {
         row["name"]
@@ -345,9 +347,11 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "idx_rocketmq_metrics_query",
         # v24：K8s 集群 / 轮次命中集 / 裸指标的查询索引
         "idx_k8s_cluster_scope", "idx_k8s_check_query", "idx_k8s_metrics_query",
-        # v25：CMDB 台账行 scope 索引 + 关系反向（入边）查询索引
-        "idx_cmdb_asset_scope", "idx_cmdb_relation_to",
-    }
+            # v25：CMDB 台账行 scope 索引 + 关系反向（入边）查询索引
+            "idx_cmdb_asset_scope", "idx_cmdb_relation_to",
+            # v26：日志错误快照——(project, day) 首屏查询 + (run, instance, day) 幂等 upsert
+            "idx_log_snap_proj_day", "idx_log_snap_run",
+        }
     # 列集合比表集合更容易被漏掉：`ALTER TABLE … ADD COLUMN` 加列不改表集合，
     # 只钉表集合的话"v5 没加 enabled"会静默通过。
     host_columns = {

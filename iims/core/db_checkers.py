@@ -30,8 +30,8 @@ from .config import (
     DB_SLOW_SQL_DEFAULT_SECONDS,
     DB_SLOW_SQL_TOP_N,
 )
-from . import config, db_metrics_history
-from .db_models import DbCheck, DbInstance, SlowSqlEntry
+from . import config, db_metrics_history, log_view
+from .db_models import DbCheck, DbInstance, LogErrorEntry, SlowSqlEntry
 from .slow_sql_format import SLOW_SQL_UNAVAILABLE_PREFIX
 
 __all__ = [
@@ -913,6 +913,124 @@ def _collect_doris_slow_queries(
     )
 
 
+def _collect_doris_log_errors(
+    cur, metrics, messages, entries: list, now: datetime | None = None
+) -> None:
+    """采集当天 `log_record` 错误摘要 → `LogErrorEntry`（`log_error_snapshot` 的行来源）。
+
+    与日志监控页实时通道的**口径单源**：概览与原因归一化用的是
+    `log_view.LOG_SUMMARY_SQL` / `log_view.LOG_REASONS_TOP_SQL` 同一条文本
+    （`log_query` 注册的也是它们），租户默认值同 `DB_LOG_ERROR_TENANT_ID`。
+    这样"快照与实时的错误数一致"是结构保证，不是巧合。
+
+    失败语义：任何一步失败只写 messages、不产生条目（不影响 verdict、不写 warnings
+    ——与慢 SQL 采集同一口径）。部分成功（概览成功、原因失败）也产出条目，
+    `reasons` 留空并在 messages 说明——"取不到"不能让整个快照消失。
+    """
+    if not config.DB_LOG_ERROR_ENABLED or config.DB_LOG_ERROR_REASON_TOP_N <= 0:
+        # 配置主动关闭：不查库、不写指标、不写消息（与 TOP_N<=0 的慢 SQL 语义一致）。
+        return
+
+    gen_day = int((now or datetime.now()).strftime("%Y%m%d"))
+    tenant_id = config.DB_LOG_ERROR_TENANT_ID
+
+    # `_fetch_rows_with_columns` 不收参数，而本采集器的 SQL 全是命名占位符；
+    # 包一个「带参执行 + 列下标快照」，语义与它逐字一致（description 属于最近一次 execute）。
+    def _exec_named(sql: str, params: dict):
+        cur.execute(sql, params)
+        rows = cur.fetchall()
+        return rows, _column_positions(cur)
+
+    try:
+        rows, positions = _exec_named(
+            log_view.LOG_SUMMARY_SQL, {"gen_day": gen_day, "tenant_id": tenant_id}
+        )
+    except Exception as exc:  # noqa: BLE001 —— 同 _guard：失败只记 messages
+        messages.append(f"日志错误概览查询失败：{exc}")
+        return
+    summary = (
+        {
+            name: _column_value(rows[0], positions, name)
+            for name in ("total", "error_cnt", "warn_cnt", "error_sources")
+        }
+        if rows
+        else None
+    )
+    if summary is None:
+        # 查询成功但零行：对聚合 SQL 不该发生（无 GROUP BY 必回一行），
+        # 真遇到说明表结构异常——按「不可得」处理，不冒充 0。
+        messages.append("日志错误概览无返回行（聚合 SQL 零行异常），本轮跳过日志快照")
+        return
+
+    total = summary["total"]
+    error_cnt = summary["error_cnt"]
+    warn_cnt = summary["warn_cnt"]
+    error_sources = summary["error_sources"]
+    # 0/0 → None（率不可得）；正常 0 总数也是真 0，此时 error_rate 为 None 但 total=0。
+    rate = log_view.error_rate(error_cnt, total)
+
+    try:
+        reason_rows, reason_positions = _exec_named(
+            log_view.LOG_REASONS_TOP_SQL,
+            {
+                "gen_day": gen_day,
+                "tenant_id": tenant_id,
+                "level": log_view.DEFAULT_LEVEL,
+                "limit": int(config.DB_LOG_ERROR_REASON_TOP_N),
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 —— 部分失败：条目照产，原因留空
+        messages.append(f"日志错误原因查询失败：{exc}")
+        reason_rows, reason_positions = None, None
+
+    reasons = (
+        [
+            {
+                "reason": str(_column_value(row, reason_positions, "reason") or ""),
+                "count": log_view.as_int(_column_value(row, reason_positions, "cnt"), 0),
+                "first_seen": log_view._sql_time(
+                    _column_value(row, reason_positions, "first_seen")
+                ),
+                "last_seen": log_view._sql_time(
+                    _column_value(row, reason_positions, "last_seen")
+                ),
+                "sample_source": str(
+                    _column_value(row, reason_positions, "sample_source") or ""
+                ),
+            }
+            for row in (reason_rows or [])
+        ]
+        if reason_rows is not None
+        else []
+    )
+
+    entry = LogErrorEntry(
+        gen_day=str(gen_day),
+        tenant_id=tenant_id,
+        total_count=log_view.as_int(total, 0) if total is not None else None,
+        error_count=log_view.as_int(error_cnt, 0) if error_cnt is not None else None,
+        warn_count=log_view.as_int(warn_cnt, 0) if warn_cnt is not None else None,
+        error_rate=rate,
+        affected_apps=log_view.as_int(error_sources, 0)
+        if error_sources is not None
+        else None,
+        reasons=reasons,
+    )
+    entries.append(entry)
+
+    # 展示指标：与「慢SQL」同风格的一句话。任何计数为 None 都按「—」展示——
+    # SUM 在零行表上回 NULL 的场景下，「拿不到」不许冒充 0。
+    err_text = "—" if entry.error_count is None else str(entry.error_count)
+    warn_text = "—" if entry.warn_count is None else str(entry.warn_count)
+    total_text = "—" if entry.total_count is None else str(entry.total_count)
+    metrics["日志错误"] = (
+        f"ERROR {err_text} / WARN {warn_text}（共 {total_text} 条，"
+        f"{log_view.format_rate(rate)}）"
+    )
+    if reason_rows is None:
+        metrics["日志错误"] += "；原因明细不可得"
+
+
 def _doris_audit_disabled(cur) -> bool:
     """审计日志是否被显式关闭；读不到该变量（老版本/无权限）时按未关闭处理。"""
     try:
@@ -1220,6 +1338,7 @@ def _check_doris(
             warnings: list[str] = []
             messages: list[str] = []
             slow_entries: list[SlowSqlEntry] = []
+            log_entries: list[LogErrorEntry] = []
             version = _fetch_scalar(cur, "SELECT VERSION()")
             if version is not None:
                 metrics["版本"] = str(version)
@@ -1257,6 +1376,9 @@ def _check_doris(
             _collect_doris_slow_queries(
                 cur, metrics, warnings, messages, slow_entries, now
             )
+            # 日志错误快照（2026-11-13）：与慢 SQL 同位（都在 Doris 分支末尾）、
+            # 同语义（失败只写 messages，不影响 verdict）。
+            _collect_doris_log_errors(cur, metrics, messages, log_entries, now)
         finally:
             cur.close()
         return DbCheck(
@@ -1268,6 +1390,7 @@ def _check_doris(
             warnings=warnings,
             messages=messages,
             slow_queries=slow_entries,
+            log_errors=log_entries,
         )
     finally:
         conn.close()

@@ -42,6 +42,7 @@ from .routes_projects import router as projects_router
 from .routes_targets import router as targets_router
 from .routes_agent import router as agent_router
 from .routes_slow_sql import router as slow_sql_router
+from .routes_logs import router as logs_router
 from .routes_flink import router as flink_router
 from .routes_rocketmq import router as rocketmq_router
 from .routes_k8s import router as k8s_router
@@ -140,6 +141,15 @@ async def lifespan(app: FastAPI):
         # 只在"本 app 起的"时候停，理由见函数开头 already_running 的说明。
         if not already_running:
             scheduler.stop()
+        # Doris 连接池：进程退出前收干净，不在生产 FE 上留"我们自己忘了关"的会话。
+        # 与调度器不同，池是**进程级**的单例注册表且没有"谁起的"概念——关掉只是让下次
+        # 请求重新建连（代价 243ms），所以这里无条件关，不需要 already_running 那套判断。
+        try:
+            from .. import log_query
+
+            log_query.shutdown()
+        except Exception as exc:  # noqa: BLE001 —— 退出路径绝不因为收尾失败而抛
+            _logger.warning("关闭 Doris 连接池时出错（不影响退出）：%s", exc)
 
 
 def create_app(
@@ -251,6 +261,10 @@ def create_app(
     # 慢 SQL 监控（S+）：`/projects/{project_id}/slow-sql...` 比
     # `/projects/{project_id}` 多一段，不与任何通配冲突。
     app.include_router(slow_sql_router, prefix=prefix)
+    # 日志监控（2026-11-13）：`/projects/{project_id}/logs` 与 `.../logs/live`。
+    # 同样比 `/projects/{project_id}` 多一段、不与通配冲突；内部 `logs/live` 是静态段、
+    # 目前也没有 `{log_id}` 动态段，所以模块内顺序无坑（将来加单条详情页要把静态段写前面）。
+    app.include_router(logs_router, prefix=prefix)
     # 告警状态管理 + 趋势数据 API（v1.1 B8/B9）：`/api/projects/{project_id}/...`
     # 以 `/api` 开头，与 `/projects/{project_id}` 通配不冲突。
     app.include_router(alerts_router, prefix=prefix)
