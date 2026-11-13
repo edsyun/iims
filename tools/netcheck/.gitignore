@@ -1,0 +1,11 @@
+# 本目录的构建产物
+/dist/
+/netcheck
+/netcheck.exe
+*.exe
+
+# 运行产物（报告默认写在 exe 同级目录）
+netcheck-*.html
+netcheck-*.csv
+netcheck-*.json
+netcheck-*.txt

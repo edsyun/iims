@@ -1,0 +1,13 @@
+﻿name,group,host,port,scheme,path,expect,sni,host_header,enabled
+posstore-offline,应用,posstore-offline.cdf-hn.com,443,https,/adm/,2xx,,,1
+possvc-offline,应用,possvc-offline.cdf-hn.com,443,https,/adm/,2xx,,,1
+posstore,应用,posstore.cdf-hn.com,443,https,/pos/adm/,2xx,,,1
+possvc,应用,possvc.cdf-hn.com,443,https,/pos/adm/,2xx,,,1
+backend-110,后端,10.178.8.110,443,tls,,,,,1
+backend-24,后端,10.196.104.24,443,tls,,,,,1
+update-cos,文件,pos-update-txyprod-cos.cdf-hn.com,443,https,/,any,,,1
+file-124,文件,10.178.8.124,80,http,/,any,,,1
+file-141,文件,10.178.8.141,80,http,/,any,,,1
+file-142,文件,10.178.8.142,80,http,/,any,,,1
+file-47,文件,10.181.8.47,80,http,/,any,,,1
+file-48,文件,10.181.8.48,80,http,/,any,,,1
