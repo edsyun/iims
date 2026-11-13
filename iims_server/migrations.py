@@ -896,6 +896,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_log_snap_run
     ON log_error_snapshot(run_id, instance_uuid, gen_day);
 """
 
+# 0028：服务端自监控（2026-11-13 设计 §5）。每检查项**一行 upsert** 的 KV 状态表：
+# `notified_at` 是 12h 抑制窗口的依据（发送失败不写——持续故障不该静默）。
+# 非追加型、不登记 `retention._TABLES`（状态表不是历史表，与 cmdb_asset 同一理由）。
+_M0028_SYSTEM_HEALTH = """\
+CREATE TABLE IF NOT EXISTS system_health (
+    key         TEXT PRIMARY KEY,
+    value_text  TEXT NOT NULL DEFAULT '',
+    value_at    TEXT NOT NULL DEFAULT '',
+    notified_at TEXT NOT NULL DEFAULT ''
+);
+"""
+
 
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
@@ -976,6 +988,9 @@ MIGRATIONS: tuple[Migration, ...] = (
     ),
     Migration(
         27, "log_monitor", _wrap(27, "log_monitor", _M0027_LOG_MONITOR)
+    ),
+    Migration(
+        28, "system_health", _wrap(28, "system_health", _M0028_SYSTEM_HEALTH)
     ),
 )
 

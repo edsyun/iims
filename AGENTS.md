@@ -366,6 +366,17 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
   **失败只记 `weekly_report_last_error` 不重试**（订阅类不适用「只报忧」，但
   「发送失败绝不影响巡检」照旧——tick 全兜底）；错过窗口不补发。
   设计：`docs/designs/2026-11-13-weekly-report-email-design.md`。
+- **服务端自监控**（迁移 0028，2026-11-13 起）：`self_check.py` 每 5 分钟把「库里已有、
+  只在页面被动可见」的系统异常（采集失败 / 巡检未成功 / 周报发送失败 / 保留清理失败 /
+  告警邮件投递失败）推一条飞书消息——通道是**环境变量 `IIMS_SELF_NOTIFY_WEBHOOK`**
+  （D1 拍板：webhook/SMTP 密文都是项目级 AAD 语义，全局凭据存储 v1.3 单独设计；
+  未配置时降级为纯落库）。`system_health` 表每检查项一行 upsert（**非追加型，不登记
+  `retention._TABLES`**），value_text 语义 =「当前未恢复的异常」（恢复即清空，
+  `notified_at` 抑制记录保留）；per key 12h 抑制、**发送失败不写 notified_at**
+  （F-04 同款）。**不走 Scope 体系**（系统级全表只读，非 §2.9 的项目作用域查询）。
+  结构性盲区如实声明：APScheduler 线程整体死亡时自检 job 同样不跑——调度器活性
+  监督是进程外看门狗的事（CLI `iims-server self-check` 退出码 0/1 供脚本当门禁）。
+  设计：`docs/designs/2026-11-13-server-self-monitoring-design.md`。
 - **定时轮次没有操作者**：`inspection_run.triggered_by` 存 NULL、审计 `user_id` / `ip` 留空
   并以 `detail.scheduled=True` 标记——这是"带 project_id 的审计行必须凑齐 user_id + ip"的
   **唯一例外**（`tests/test_server_audit_secrets.py` 按 detail 标记放行）。

@@ -23,6 +23,7 @@ import importlib
 import os
 import sys
 import warnings
+from datetime import datetime
 
 from iims import version_string
 
@@ -47,6 +48,7 @@ _USAGE = """用法：iims-server <命令>
   serve         启动 uvicorn 服务（**单 worker**，S4 调度器是进程内状态）
   smtp-set      配置项目的 SMTP 邮件通知（密码走环境变量或交互，不进 argv）
   smtp-test     发送 SMTP 配置测试邮件
+  self-check    服务端自检：打印当前异常检查项（退出码 0 健康 / 1 有异常）
 
 选项：
   -V, --version  打印版本并退出
@@ -126,6 +128,16 @@ def _build_parser() -> argparse.ArgumentParser:
     smtp_test = sub.add_parser("smtp-test", add_help=False, help="发送 SMTP 测试邮件")
     smtp_test.add_argument("--project", required=True, help="项目 slug")
     smtp_test.add_argument("--to", dest="test_to", default="", help="测试收件人（逗号分隔；留空用项目配置）")
+
+    # self-check：服务端自检（2026-11-13 自监控设计）。只读 findings + 打印；
+    # --notify 向 IIMS_SELF_NOTIFY_WEBHOOK 发一条测试消息（验证通道，不影响检查结果）。
+    self_check_cmd = sub.add_parser(
+        "self-check", add_help=False, help="服务端自检：打印当前异常检查项"
+    )
+    self_check_cmd.add_argument(
+        "--notify", action="store_true",
+        help="向 IIMS_SELF_NOTIFY_WEBHOOK 发一条测试消息（验证通道）",
+    )
     return parser
 
 
@@ -653,6 +665,45 @@ def _cmd_smtp_test(args) -> int:
         return 1
 
 
+def _cmd_self_check(args) -> int:
+    """服务端自检（2026-11-13 自监控设计 §5）：打印当前异常检查项。
+
+    只读检查（不写库、不通知，与调度器里的 `run_self_check` 分工：CLI 是**观察面**，
+    调度器才是**推送面**）。`--notify` 单独验证 webhook 通道。退出码 0 健康 / 1 有异常
+    （部署脚本与进程外看门狗可以拿它当门禁——这正是设计 §3"调度器死了自检不自知"
+    盲区的外部补救口子）。
+    """
+    from . import self_check
+
+    conn = db.connect(paths.db_file())
+    try:
+        findings = self_check.collect_findings(conn, datetime.now().astimezone())
+    finally:
+        conn.close()
+
+    if not findings:
+        print("全部检查项正常")
+    else:
+        print(f"{len(findings)} 项异常：")
+        for finding in findings:
+            print(f"  - [{finding.key}] {finding.message}")
+
+    if args.notify:
+        webhook = os.environ.get(self_check.WEBHOOK_ENV, "").strip()
+        if not webhook:
+            print(f"未配置 {self_check.WEBHOOK_ENV}，跳过测试消息", file=sys.stderr)
+            return 1
+        from .self_check import _send_feishu  # 同一发送实现（测试即真通道）
+
+        try:
+            _send_feishu(webhook, "[IIMS 自检] 测试消息（来自 iims-server self-check --notify）")
+        except Exception as exc:  # noqa: BLE001
+            print(f"测试消息发送失败：{exc}", file=sys.stderr)
+            return 1
+        print("测试消息已发送")
+    return 1 if findings else 0
+
+
 _COMMANDS = {
     "init": _cmd_init,
     "init-admin": _cmd_init_admin,
@@ -661,6 +712,7 @@ _COMMANDS = {
     "serve": _cmd_serve,
     "smtp-set": _cmd_smtp_set,
     "smtp-test": _cmd_smtp_test,
+    "self-check": _cmd_self_check,
 }
 
 

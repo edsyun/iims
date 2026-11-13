@@ -31,6 +31,7 @@ from iims_server import (
     k8s_collect,
     paths,
     rocketmq_collect,
+    self_check,
     weekly_report,
 )
 from iims_server.dao import host_monitor as host_dao
@@ -695,14 +696,41 @@ def _retention_tick() -> None:
 
     延迟导入 `retention`（它只在这里用，纯函数测试不依赖它）；清理本身幂等，
     内部已按批次提交、失败只记日志（见 `retention.run_retention_cleanup`）。
+    失败/成功同时写 `system_health['retention_error']`（自监控设计 §6 C4）：
+    失败留在库上由自检推送，成功清空——状态语义是「当前未恢复的异常」。
     """
     try:
         from . import retention
 
         deleted = retention.run_retention_cleanup()
         _logger.info("数据保留清理完成：%s", deleted)
-    except Exception:  # noqa: BLE001 —— 调度器必须活着，失败留给明天
+        conn = db.connect(paths.db_file())
+        try:
+            self_check.set_state(conn, "retention_error", "")
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 —— 调度器必须活着，失败留给明天
         _logger.exception("数据保留清理这一轮失败（明天会照常尝试）")
+        try:
+            conn = db.connect(paths.db_file())
+            try:
+                self_check.set_state(conn, "retention_error", str(exc)[:300])
+            finally:
+                conn.close()
+        except Exception:  # noqa: BLE001 —— 状态写不进只记日志
+            _logger.exception("retention_error 状态写回失败")
+
+
+def _self_check_tick() -> None:
+    """服务端自监控（迁移 0028）的调度入口：每 5 分钟检查一次，异常推系统 webhook。
+
+    整体 try/except 与 `_tick` 同款（`run_self_check` 内部已兜底，这里再包一层
+    是防"连接都开不了"这类早期失败逃出去）。
+    """
+    try:
+        self_check.run_self_check()
+    except Exception:  # noqa: BLE001 —— 调度器必须活着
+        _logger.exception("服务端自检这一轮整体失败（下一轮会照常尝试）")
 
 
 def _weekly_report_tick() -> None:
@@ -794,6 +822,16 @@ def start(*, master_key: bytes | None = None) -> bool:
             "interval",
             seconds=TICK_SECONDS,
             id="weekly-report-tick",
+            max_instances=1,
+            coalesce=True,
+        )
+        # 服务端自监控（迁移 0028）：每 5 分钟一轮轻量 SELECT，异常推系统 webhook
+        # （未配置则纯落库）。结构性边界见 self_check 模块 docstring §3。
+        instance.add_job(
+            _self_check_tick,
+            "interval",
+            seconds=self_check.SELF_CHECK_TICK_SECONDS,
+            id="self-check-tick",
             max_instances=1,
             coalesce=True,
         )

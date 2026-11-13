@@ -314,8 +314,11 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         # v25：CMDB 资产台账（定位 A 纯引用层：台账只存业务元数据 + 关系，
         # 弱引用六类源资产；名称与结论现算不落库）
         "cmdb_asset", "cmdb_relation",
-        # v26：日志错误快照（随巡检轮次落库；趋势/告警/首屏快照的唯一数据源）
+        # v27：日志错误快照（随巡检轮次落库；趋势/告警/首屏快照的唯一数据源；
+        # 合入 develop 时从 26 重编号为 27——26 已被 weekly_report_email 占用）
         "log_error_snapshot",
+        # v28：服务端自监控 KV 状态表（每检查项一行 upsert，非追加型不进 retention）
+        "system_health",
     }
     indexes = {
         row["name"]

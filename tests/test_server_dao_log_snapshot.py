@@ -84,11 +84,15 @@ def _entry(
 
 
 def test_migration_27_is_idempotent(server_conn):
-    """迁移从头跑到 27 幂等：对已迁移的库再跑一遍 `migrate()` 不报错、版本不变。
+    """迁移幂等：对已迁移到最新版的库再跑一遍 `migrate()` 不报错、版本不变。
 
-    （合入 develop 时由 26 重编号为 27：26 已被 weekly_report_email 占用）
+    版本比对接 `migrations.SCHEMA_VERSION`（钉死字面量会在下一个迁移合入时无意义地红——
+    本条钉的是"幂等"不是"停在 27"；27 的来历：合入 develop 时从 26 重编号，
+    26 已被 weekly_report_email 占用）。
     """
-    assert db.migrate(server_conn) == 27
+    from iims_server.migrations import SCHEMA_VERSION
+
+    assert db.migrate(server_conn) == SCHEMA_VERSION
     names = {
         row["name"]
         for row in server_conn.execute(
