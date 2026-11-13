@@ -6,7 +6,7 @@
 CSRF 400、JSON API、悬空标记与显式清理、审计行凑齐 user_id + ip。
 
 全部离线：不连真实目标；HTTP 走 TestClient，造数走 DAO（表为唯一权威）。
-入口可达性由 `tests/test_server_web_project_entries.py`（权威 10 入口）守护，
+入口可达性由 `tests/test_server_web_project_entries.py`（`_CAPABILITY_PATHS` 权威清单）守护，
 本模块不重复。
 """
 

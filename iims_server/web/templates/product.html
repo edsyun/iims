@@ -412,7 +412,9 @@ footer { border-top: 1px solid var(--line); padding: 56px 0 32px; background: va
   <div class="container grid12">
     <div class="hero-copy">
       {# overline 原为「全链路实时可观测」——采集是 daily/hourly 定时 + 手动一键（scheduler.py），
-         不是秒级实时监控；改成六类巡检对象的枚举（权威口径：_project_nav_macro.html 10 入口）。 #}
+         不是秒级实时监控；改成六类巡检对象的枚举（权威口径：_project_nav_macro.html 的
+         targets / instances / monitoring / flink / rocketmq / k8s 六个巡检入口；
+         导航总入口数含台账/告警/待办/趋势/报告，与"六类对象"不是一回事，别拿总数当出处）。 #}
       <span class="overline"><span class="led ok" aria-hidden="true"></span>应用 · 数据库 · 主机 · 数据同步 · 消息队列 · K8s 集群</span>
       <h1>让每一次故障<br><span class="grad">都无所遁形</span></h1>
       {# 副标题删掉「自动化处置」与「处置更稳」——没有自动处置能力（用户三轮修剪结论）；
@@ -445,7 +447,8 @@ footer { border-top: 1px solid var(--line); padding: 56px 0 32px; background: va
     <div class="caps">
       {# 卡片按真实模块重组（原四卡「实时监控告警/日志分析/自动化运维/CMDB」是母本营销分类，
          K8s 巡检、周报 Excel、DB 对比工具、多角色协作完全没露出）。出处：
-         六类对象 = _project_nav_macro.html 权威 10 入口；daily/hourly 与「忙时跳过并记原因」
+         六类对象 = _project_nav_macro.html 的六个巡检入口（targets / instances /
+         monitoring / flink / rocketmq / k8s）；daily/hourly 与「忙时跳过并记原因」
          = scheduler.py + AGENTS §4.4（不排队不重试，所以绝不写「失败自动重试」）；
          阈值/抑制窗口/邮件 = alert_engine + notify 口径；慢 SQL 两口径与 1s/5s 分档 =
          §4.1 + slow_sql_thresholds；保留 90/180/365 = retention.py；四角色中文名 =
