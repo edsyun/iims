@@ -522,3 +522,162 @@ def recent_hint(rows: Iterable[Mapping[str, Any]], *, gen_day: Any) -> dict[str,
         "best": best,
         "has_other_data": bool(candidates),
     }
+
+
+# ---------------------------------------------------------------- nginx 入口看板
+#
+# 2026-11-14 新增：`ngx_access_log`（OpenResty 入口访问日志，Doris `dfrhn_db`）的展示装配。
+# 数据链路与口径见 docs/plans/2026-11-14-openresty-access-dashboard-planning.md：
+# 表里每一个数字都是**「仅经入口流量」**——直连 `:8642` 的流量不经过入口机，不在表里（R9）。
+# 「用户」= IP 级访客：日志刻意不记 Cookie / 任何请求头（凭据红线），日志里没有登录用户身份。
+
+#: 入口看板允许回看的分区日上限（与 MAX_LOOKBACK_DAYS 同值、独立常量：
+#: 两张表的分区保留期各自独立，将来一个改 14 天另一个不必跟着动）。
+NGX_LOOKBACK_DAYS = 30
+
+
+def last_upstream_segment(value: Any) -> str | None:
+    """`upstream_*` 多值字符串取「最后一个有效段」，返回文本（数值列再走
+    :func:`last_upstream_number`）。
+
+    官方语义（ngx_http_upstream_module#variables）：**组内重试用逗号分隔、跨组内部
+    重定向用 ` : `（空格包围冒号）分隔**，如
+    ``192.168.1.1:80, 192.168.1.2:80, unix:/tmp/sock : 192.168.10.1:80, 192.168.10.2:80``。
+    所以不能整串按冒号拆——`host:port` 里的冒号是地址的一部分；但**组分隔的冒号两侧
+    必有空格**，用 ``" : "`` 拆组是安全的。最后一组的最后一个非空段 = 最后一次实际
+    响应的来源/状态/耗时。
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text or text == "-":
+        return None
+    tail = text.split(" : ")[-1]
+    for part in reversed([p.strip() for p in tail.split(",")]):
+        if part and part != "-":
+            return part
+    return None
+
+
+def last_upstream_number(value: Any) -> float | None:
+    """:func:`last_upstream_segment` 的数值版；解析失败返回 None（"不可得"≠ 0）。"""
+    segment = last_upstream_segment(value)
+    if segment is None:
+        return None
+    try:
+        return float(segment)
+    except ValueError:
+        return None
+
+
+def mask_ip(value: Any) -> str:
+    """展示层 IP 打码（D13 的保守默认）：IPv4 保留前两段，其余整体打码。
+
+    明细 IP 在 Doris 里原样保存（审计比对需要），**页面**一律出打码形态；
+    规则将来若被 D13 拍板改写，只改这一个函数。
+    """
+    text = str(value or "").strip()
+    if not text:
+        return "-"
+    parts = text.split(".")
+    if len(parts) == 4 and all(p.isdigit() for p in parts):
+        return f"{parts[0]}.{parts[1]}.*.*"
+    if ":" in text:
+        return text.split(":")[0] + ":…"
+    return "*"
+
+
+def _round_or_none(value: Any, digits: int = 3) -> float | None:
+    """转 float 并四舍五入；不可得（None/非数值）返回 None——"不可得"≠ 0。"""
+    try:
+        if value is None:
+            return None
+        return round(float(value), digits)
+    except (TypeError, ValueError):
+        return None
+
+
+def build_ngx_summary(row: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """概览卡：PV / UV / 5xx / 重试请求 / 出口流量 / 平均端到端耗时。
+
+    UV 的可信度依赖「链路有无 SNAT」（日志规划稿 V8）——**V8 未关闭前页面必须
+    显示「待口径确认」**，本函数只负责把数值装出来，口径标注由模板固定给出。
+    """
+    if row is None:
+        return None
+    return {
+        "pv": as_int(row.get("pv"), 0),
+        "uv": as_int(row.get("uv"), 0),
+        "err_cnt": as_int(row.get("err_cnt"), 0),
+        "retry_cnt": as_int(row.get("retry_cnt"), 0),
+        "bytes_out": as_int(row.get("bytes_out"), 0),
+        "avg_request_time": _round_or_none(row.get("avg_rt")),
+    }
+
+
+def build_ngx_hourly(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """按小时 PV + 5xx 曲线（`DATE_FORMAT(time,'%H')` 分桶），补齐 0–23 空桶。"""
+    seen: dict[str, dict[str, int]] = {}
+    for row in rows:
+        hour = str(row.get("hour_bucket") or "").strip()
+        if not hour:
+            continue
+        seen[hour] = {
+            "pv": as_int(row.get("pv"), 0),
+            "err_cnt": as_int(row.get("err_cnt"), 0),
+        }
+    return [
+        {
+            "hour": f"{hour:0>2}",
+            "pv": seen.get(hour, {}).get("pv", 0),
+            "err_cnt": seen.get(hour, {}).get("err_cnt", 0),
+        }
+        for hour in (f"{h:0>2}" for h in range(24))
+    ]
+
+
+def build_ngx_routes(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """路由 / server 分布（`route` 由 map 从 $uri 推导，iims / other）。"""
+    out = []
+    for row in rows:
+        pv = as_int(row.get("pv"), 0)
+        err = as_int(row.get("err_cnt"), 0)
+        out.append({
+            "route": str(row.get("route") or "-"),
+            "server": str(row.get("server") or "-"),
+            "pv": pv,
+            "err_cnt": err,
+            "err_rate": format_rate(error_rate(err, pv)),
+        })
+    return out
+
+
+def build_ngx_top_uris(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """接口 Top N：访问量 + P95 端到端耗时 + 5xx 计数。"""
+    out = []
+    for row in rows:
+        out.append({
+            "uri": str(row.get("uri") or "-"),
+            "cnt": as_int(row.get("cnt"), 0),
+            "p95": _round_or_none(row.get("p95")),
+            "err_cnt": as_int(row.get("err_cnt"), 0),
+        })
+    return out
+
+
+def build_ngx_status(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """状态码分布（按次数降序，SQL 已 LIMIT）。"""
+    return [
+        {"status": as_int(row.get("status"), 0), "cnt": as_int(row.get("cnt"), 0)}
+        for row in rows
+    ]
+
+
+def build_ngx_peak(row: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """当日峰值分钟（事后口径——不冒充实时并发，实时并发待 D12 拍板补 stub_status）。"""
+    if row is None:
+        return None
+    bucket = str(row.get("minute_bucket") or "").strip()
+    if not bucket:
+        return None
+    return {"minute": bucket, "cnt": as_int(row.get("cnt"), 0)}

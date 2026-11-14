@@ -44,6 +44,7 @@ from .routes_targets import router as targets_router
 from .routes_agent import router as agent_router
 from .routes_slow_sql import router as slow_sql_router
 from .routes_logs import router as logs_router
+from .routes_ngx import router as ngx_router
 from .routes_flink import router as flink_router
 from .routes_rocketmq import router as rocketmq_router
 from .routes_k8s import router as k8s_router
@@ -266,6 +267,10 @@ def create_app(
     # 同样比 `/projects/{project_id}` 多一段、不与通配冲突；内部 `logs/live` 是静态段、
     # 目前也没有 `{log_id}` 动态段，所以模块内顺序无坑（将来加单条详情页要把静态段写前面）。
     app.include_router(logs_router, prefix=prefix)
+    # 入口看板（2026-11-14）：`/projects/{project_id}/ngx` 与 `.../ngx/live`。
+    # 同为项目级 Doris 只读页（OpenResty 访问日志 → dfrhn_db.ngx_access_log），
+    # 比 `/projects/{project_id}` 多一段、不与通配冲突；`ngx/live` 静态段同上。
+    app.include_router(ngx_router, prefix=prefix)
     # 告警状态管理 + 趋势数据 API（v1.1 B8/B9）：`/api/projects/{project_id}/...`
     # 以 `/api` 开头，与 `/projects/{project_id}` 通配不冲突。
     app.include_router(alerts_router, prefix=prefix)

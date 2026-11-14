@@ -1,14 +1,14 @@
 {# 项目级二级导航（2026-11-12）：全项目子页面共用的页首导航，单一来源。
-   结构 = 轻量面包屑（项目 / {name}）+ 12 个功能 tab（当前页高亮，深层页归属一级入口）。
+   结构 = 轻量面包屑（项目 / {name}）+ 13 个功能 tab（当前页高亮，深层页归属一级入口）。
    ⚠️ 宏体内**不能**直接读全局上下文（同 _export_macro/_schedule_macro 的告诫）——
    slug / name / context_path / current_path 全部由调用方显式传入；
    current_path 传 request.url.path（render() 经 Starlette 注入 request）。
 
-   入口清单是**权威 12 入口**（与 tests/test_server_web_project_entries.py 的
-   _CAPABILITY_PATHS 一一对应）：targets / instances / logs / monitoring / flink /
+   入口清单是**权威 13 入口**（与 tests/test_server_web_project_entries.py 的
+   _CAPABILITY_PATHS 一一对应）：targets / instances / logs / ngx / monitoring / flink /
    rocketmq / k8s / cmdb / alerts / todos / trend / reports。慢 SQL、db-tools、轮次详情等
    刻意不进 tab 条（各自从详情页按钮/链接进入），这些页面无 active tab。
-   12 个入口全部 VIEW_REPORTS（viewer 不断链），与现状一致、模板层不过滤能力。
+   13 个入口全部 VIEW_REPORTS（viewer 不断链），与现状一致、模板层不过滤能力。
 
    2026-11-13 新增 `logs`（日志监控），插在 instances 之后：它和"数据库巡检"是同一个
    Doris 库的两面（一边看结构/连接，一边看日志），放一起符合使用动线。
@@ -16,6 +16,11 @@
 
    2026-11-13 新增 `todos`（运维待办，迁移 0029），插在 alerts 之后：告警是"指标越限"、
    待办是"巡检 fail 对象"，两者相邻便于从告警页跳过去认领。
+
+   2026-11-14 新增 `ngx`（入口看板），插在 logs 之后：同一个 Doris 库的另一面——
+   logs 看业务应用日志（dfrhn_db.log_record），ngx 看 OpenResty 入口访问日志
+   （dfrhn_db.ngx_access_log，用户访问统计/接口性能/并发监控）。相邻符合"从业务日志
+   追到入口链路"的排障动线。
    ⚠️ 加入口要**三处同步**：下面的 entries、本注释的清单与计数、_CAPABILITY_PATHS。
    只改 entries 与守卫测试会让本注释的计数悄悄过期（页面文案与文档都拿它当出处）。 #}
 
@@ -37,6 +42,7 @@
     ('targets', '应用巡检'),
     ('instances', '数据库巡检'),
     ('logs', '日志监控'),
+    ('ngx', '入口看板'),
     ('monitoring', '主机巡检'),
     ('flink', '数据同步'),
     ('rocketmq', '消息队列'),

@@ -1,0 +1,185 @@
+{# iims_server/web/templates/ngx.html
+   入口看板（项目级）：用户访问统计 / 接口性能 / 并发监控，数据源 Doris `dfrhn_db.ngx_access_log`
+   （OpenResty 入口 access.jsonl → Vector Doris Sink → 本页只读）。
+
+   硬约束（改模板前先读）：
+   1. **没有 JS 图表库**：全站离线直发。小时柱是纯 CSS（对齐 logs.html 的 log-chart 体系）。
+   2. **「拿不到」不显示 0**：`payload.summary` 为 None 时 KPI 显示「—」。
+   3. **口径脚注不可删**：本页每个数字都是「仅经入口流量」——直连 :8642 的流量不在表里（R9）；
+      「用户」= IP 级访客（日志无登录身份）；UV 口径依赖 V8（链路有无 SNAT，未关闭前标「待口径确认」）；
+      并发卡片是事后口径，不冒充实时并发（实时待 D12 拍板补 stub_status）。
+   4. 所有站内链接 = `context_path + base_path`（路由已给 base_path）。 #}
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+
+{% block title %}入口看板 · {{ project.name }}{% endblock %}
+
+{% block content %}
+{% set base = (context_path or '') + base_path %}
+
+<h1>入口看板</h1>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
+
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">⌕</div>
+    <h2>筛选</h2>
+    <div class="hint">
+      数据源 Doris · <code>dfrhn_db.ngx_access_log</code> · 分区日 <b>{{ day_value }}</b>
+      · 口径：<b>仅经入口流量</b>（直连 :8642 不在表内）
+      {% if payload.summary %}· 查询 {{ payload.elapsed_ms }}ms{% if payload.cached %}（命中缓存）{% endif %}{% endif %}
+    </div>
+  </div>
+  <div class="card-b tight">
+    <form method="get" action="{{ base }}" class="toolbar">
+      <input type="hidden" name="live" value="1">
+      <label>Doris 实例
+        <select name="instance">
+          {% for inst in instances %}
+          <option value="{{ inst.id }}"{% if inst.id == selected_instance %} selected{% endif %}>{{ inst.name }}（{{ inst.host }}）</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>日期
+        <select name="day">
+          {% for opt in day_options %}
+          <option value="{{ opt.value }}"{% if opt.selected %} selected{% endif %}>{{ opt.label }}{% if opt.suffix %} · {{ opt.suffix }}{% endif %}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button type="submit">载入看板数据</button>
+    </form>
+    <p class="muted">「用户」= IP 级访客（入口日志不记 Cookie / 请求头，没有登录用户身份）；
+    明细 IP 只在库内，页面一律打码。</p>
+  </div>
+</section>
+
+{% if payload.state == 'no_instance' %}
+<div class="alert warn"><p>{{ payload.reason }}</p></div>
+{% elif payload.state == 'not_loaded' %}
+<div class="alert ok"><p>{{ payload.reason }}</p></div>
+{% elif payload.state == 'empty' %}
+<div class="alert ok"><p>当日没有经入口的请求（数据未入仓或当日无流量）。</p></div>
+{% elif payload.state == 'busy' %}
+<div class="alert warn"><p>{{ payload.reason }}</p>
+  <p class="muted">这<b>不是</b>数据为空——稍等两秒重新查询即可。</p></div>
+{% elif payload.state == 'failed' %}
+<div class="alert error"><p>{{ payload.reason }}</p>
+  <p class="muted">数据暂不可用，页面不显示 0 以免被误读成"今天很健康"。</p></div>
+{% endif %}
+
+{# ---------- 局部降级：概览成功但某一块失败 ---------- #}
+{% for warning in payload.warnings %}
+<div class="alert warn"><p>{{ warning }}</p></div>
+{% endfor %}
+
+{% set s = payload.summary %}
+{# ---------- ① 用户访问统计 ---------- #}
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">①</div>
+    <h2>用户访问统计</h2>
+    <div class="hint">仅经入口流量 · IP 级访客口径</div>
+  </div>
+  <div class="card-b">
+    <div class="gauto">
+      <div class="kpi c1"><div class="t">PV（请求数）</div>
+        <div class="v">{{ (s.pv | num) if s else '—' }}</div><div class="d">{{ day_value }}</div></div>
+      <div class="kpi c6"><div class="t">UV（独立 IP）</div>
+        <div class="v">{{ (s.uv | num) if s else '—' }}</div>
+        <div class="d">⚠️ 口径待确认：依赖「链路有无 SNAT」（V8 未关闭）</div></div>
+      <div class="kpi c3"><div class="t">5xx 计数</div>
+        <div class="v">{{ (s.err_cnt | num) if s else '—' }}</div><div class="d">仅经入口流量</div></div>
+      <div class="kpi c4"><div class="t">重试请求数</div>
+        <div class="v">{{ (s.retry_cnt | num) if s else '—' }}</div><div class="d">upstream_addr 含逗号 = 发生过重试</div></div>
+      <div class="kpi c2"><div class="t">出口流量</div>
+        <div class="v">{{ ((s.bytes_out / 1048576) | round(1) ~ ' MB') if s and s.bytes_out is not none else '—' }}</div>
+        <div class="d">bytes_sent 合计</div></div>
+      <div class="kpi c5"><div class="t">平均端到端耗时</div>
+        <div class="v">{{ (s.avg_request_time ~ ' s') if s and s.avg_request_time is not none else '—' }}</div>
+        <div class="d">AVG(request_time)</div></div>
+    </div>
+    {% if payload.hourly %}
+    {# 小时柱：单段（PV 一色），最高柱满高 #}
+    {% set max_pv = payload.hourly | map(attribute='pv') | max %}
+    <div class="log-chart">
+      <div class="log-axis"><span>{{ max_pv | num }}</span><span>0</span></div>
+      <div class="log-cols">
+        {% for col in payload.hourly %}
+        <div class="log-col" title="{{ col.hour }}:00 · PV {{ col.pv }} · 5xx {{ col.err_cnt }}">
+          <div class="log-stack" style="height: {{ (col.pv * 100 / max_pv) | round(1) if max_pv else 0 }}%"></div>
+          <span class="log-tick">{{ col.hour }}</span>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+    {% if payload.routes %}
+    <table>
+      <thead><tr><th>route</th><th>server</th><th>PV</th><th>5xx</th><th>5xx 率</th></tr></thead>
+      <tbody>
+        {% for item in payload.routes %}
+        <tr><td>{{ item.route }}</td><td>{{ item.server }}</td>
+            <td>{{ item.pv | num }}</td><td>{{ item.err_cnt | num }}</td><td>{{ item.err_rate }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </div>
+</section>
+
+{# ---------- ② 接口性能 ---------- #}
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">②</div>
+    <h2>接口性能</h2>
+    <div class="hint">P95 = percentile_approx(request_time, 0.95) · 仅经入口流量</div>
+  </div>
+  <div class="card-b">
+    {% if payload.top_uris %}
+    <table>
+      <thead><tr><th>uri</th><th>请求次数</th><th>P95 耗时 (s)</th><th>5xx</th></tr></thead>
+      <tbody>
+        {% for item in payload.top_uris %}
+        <tr><td><code>{{ item.uri }}</code></td><td>{{ item.cnt | num }}</td>
+            <td>{{ item.p95 if item.p95 is not none else '—' }}</td>
+            <td>{{ item.err_cnt | num }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="section-empty">接口维度当日无数据。</p>
+    {% endif %}
+    {% if payload.status_dist %}
+    <p class="muted">状态码分布：
+      {% for item in payload.status_dist %}<b>{{ item.status }}</b> × {{ item.cnt | num }}{% if not loop.last %} · {% endif %}{% endfor %}
+    </p>
+    {% endif %}
+    <p class="muted">上游多值字段（重试 / 跨组）在库内原样保存，页面暂不展示逐值分解；
+    取「最后有效值」的口径单源在 <code>iims/core/log_view.last_upstream_segment</code>。</p>
+  </div>
+</section>
+
+{# ---------- ③ 并发监控（事后口径） ---------- #}
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">③</div>
+    <h2>并发监控</h2>
+    <div class="hint">事后口径（日志分桶）· 不冒充实时并发 · 仅经入口流量</div>
+  </div>
+  <div class="card-b">
+    <div class="gauto">
+      <div class="kpi c1"><div class="t">当日峰值分钟</div>
+        <div class="v">{{ payload.peak.minute if payload.peak else '—' }}</div>
+        <div class="d">{{ (payload.peak.cnt | num ~ ' 请求/分钟') if payload.peak else '当日无数据' }}</div></div>
+      <div class="kpi c6"><div class="t">平均每分钟请求</div>
+        <div class="v">{{ ((s.pv / 1440) | round(1) | num) if s else '—' }}</div>
+        <div class="d">PV / 1440（全日均摊，非峰值）</div></div>
+    </div>
+    <p class="muted">实时并发（Active / Reading / Writing / Waiting）需要入口机 <code>stub_status</code>
+    （回环 8088，日志规划稿 P2），是否接入待 D12 拍板——在接入前，本页不提供实时并发数字。</p>
+    <p class="muted">主备两台日志按 <code>time</code> 拼接（<code>node</code> 列）；VIP 漂移瞬间的
+    秒级缺口 ≠ 没流量（免费 ARP 黑洞，日志规划稿 §7.2）。</p>
+  </div>
+</section>
+{% endblock %}
