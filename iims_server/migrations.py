@@ -950,6 +950,25 @@ _M0030_OPS_TODO_NOTIFY = """\
 ALTER TABLE ops_todo ADD COLUMN notified_at TEXT NOT NULL DEFAULT '';
 """
 
+# 0031：OpenAPI Token（2026-11-14 设计 §4）。用户自有的机器凭据（只读 B8/B9）：
+# **只存 sha256**（照 host_agent 先例，明文只在创建响应出现一次）；
+# `token_prefix`（明文前 12 字符）供 /me 列表辨识，非机密；`revoked_at` 非空 = 已吊销
+# （保留行供历史展示）；`last_used_at` 是使用痕迹。owner 失去某项目 VIEW_REPORTS
+# ⇒ 令牌对该项目随之失效（能力/范围经 rbac 从 owner 派生，不落库）。
+_M0031_API_TOKEN = """\
+CREATE TABLE IF NOT EXISTS api_token (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    name         TEXT NOT NULL DEFAULT '',
+    token_hash   TEXT NOT NULL UNIQUE,
+    token_prefix TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    last_used_at TEXT NOT NULL DEFAULT '',
+    revoked_at   TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_api_token_user ON api_token(user_id, revoked_at);
+"""
+
 
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
@@ -1039,6 +1058,9 @@ MIGRATIONS: tuple[Migration, ...] = (
     ),
     Migration(
         30, "ops_todo_notify", _wrap(30, "ops_todo_notify", _M0030_OPS_TODO_NOTIFY)
+    ),
+    Migration(
+        31, "api_token", _wrap(31, "api_token", _M0031_API_TOKEN)
     ),
 )
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import platform
 import sqlite3
+from typing import Any
 
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
@@ -26,6 +27,7 @@ from iims.core import secrets as core_secrets
 
 from .. import auth as server_auth
 from .. import db, paths
+from ..dao import api_tokens
 from ..dao import audit as audit_dao
 from ..dao import memberships as grants
 from ..dao import sessions as sessions_dao
@@ -80,19 +82,23 @@ def me_page(
     user: User = Depends(deps.get_current_user),
     capabilities=Depends(deps.get_capabilities),
     changed: int = 0,
-):
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+) -> Any:
     """个人设置页（改密码的唯一入口，也是 ``must_change_password`` 的出口）。
 
     ``changed`` 是改密成功后重定向带回来的展示标记（``/me?changed=1``）：它**不带任何状态**，
     刷新后重看一遍「密码已更新。」不构成误导，也无从借它触发第二次改密。声明成 ``int``
     顺带把非数字值挡在路由外（422），页面里不会出现调用方给的字符串。
     """
+    tokens = api_tokens.list_for_user(conn, user.id)
     return render(
         request,
         "me.html",
         user=user,
         capabilities=capabilities,
         active="me",
+        tokens=tokens,
+        new_token="",
         message="密码已更新。" if changed else "",
         error="",
     )
@@ -197,6 +203,107 @@ def change_password(
         path=request.app.state.context_path or "/",
     )
     return response
+
+
+# ---------- API Token（迁移 0031，2026-11-14 设计 §6）：/me 自助管理 ----------
+
+
+def _me_with_token_error(request, user, conn, message: str):
+    """令牌操作失败：原地重渲染 /me（**200**，与改密码表单校验同一口径）。"""
+    tokens = api_tokens.list_for_user(conn, user.id)
+    return render(
+        request,
+        "me.html",
+        user=user,
+        capabilities=request.state.capabilities,
+        active="me",
+        tokens=tokens,
+        new_token="",
+        message="",
+        error=message,
+    )
+
+
+@router.post("/me/tokens")
+def create_api_token(
+    request: Request,
+    name: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """创建 API Token：明文**只在本响应渲染一次**（设计 D-c）。
+
+    名称必填（空 = 200 重渲染提示，与改密码表单同口径）；上限校验在 DAO
+    （`TokenLimitError` 中文报错）。审计只记名称与**前缀**——明文与哈希绝不落审计。
+    """
+    deps.check_csrf(request, csrf_token)
+    name = (name or "").strip()
+    if not name:
+        return _me_with_token_error(request, user, conn, "用途名称不能为空")
+    try:
+        issued = api_tokens.issue(conn, user.id, name)
+    except api_tokens.TokenLimitError as exc:
+        return _me_with_token_error(request, user, conn, str(exc))
+    audit_dao.record(
+        conn,
+        action="api_token_created",
+        user_id=user.id,
+        object_type="api_token",
+        object_id=str(issued["id"]),
+        detail={"name": name, "prefix": issued["prefix"]},
+        ip=deps.client_ip(request),
+    )
+    tokens = api_tokens.list_for_user(conn, user.id)
+    return render(
+        request,
+        "me.html",
+        user=user,
+        capabilities=request.state.capabilities,
+        active="me",
+        tokens=tokens,
+        new_token=issued["token"],
+        message="",
+        error="",
+    )
+
+
+@router.post("/me/tokens/{token_id}/revoke")
+def revoke_api_token(
+    request: Request,
+    token_id: int,
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """吊销自己的 API Token（属主校验在 DAO；非属主 / 已吊销 → no-op 提示）。"""
+    deps.check_csrf(request, csrf_token)
+    revoked = api_tokens.revoke(conn, user.id, token_id)
+    if revoked:
+        audit_dao.record(
+            conn,
+            action="api_token_revoked",
+            user_id=user.id,
+            object_type="api_token",
+            object_id=str(token_id),
+            detail={"token_id": token_id},
+            ip=deps.client_ip(request),
+        )
+        message, error = "令牌已吊销。", ""
+    else:
+        message, error = "", "令牌不存在、不属于你或已吊销。"
+    tokens = api_tokens.list_for_user(conn, user.id)
+    return render(
+        request,
+        "me.html",
+        user=user,
+        capabilities=request.state.capabilities,
+        active="me",
+        tokens=tokens,
+        new_token="",
+        message=message,
+        error=error,
+    )
 
 
 # ---------- 产品站点页：/site（免登录） ----------

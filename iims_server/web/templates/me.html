@@ -35,4 +35,54 @@
     <button type="submit" class="btn primary">保存</button>
   </form>
 </section>
+
+{# API Token（迁移 0031）：只读机器凭据，能力跟随本人角色；明文只在创建响应出现一次。 #}
+<section class="card">
+  <h2>API Token</h2>
+  <p class="muted">供外部系统 / 大屏以 <span class="mono">Authorization: Bearer &lt;token&gt;</span>
+  调用只读 JSON API（告警列表 / 趋势数据）。令牌的权限跟随<b>你的</b>项目授权；
+  吊销即刻失效。明文只在创建时显示一次，请立即保存。</p>
+  {% if new_token %}
+  <div class="alert warn">
+    <p><strong>新令牌已创建（只显示这一次）：</strong></p>
+    <p class="mono" style="word-break: break-all;">{{ new_token }}</p>
+  </div>
+  {% endif %}
+  <form method="post" action="{{ (context_path or '') + '/me/tokens' }}" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field" style="min-width: 220px;"><span>用途名称（如：大屏、Grafana）</span>
+      <input name="name" maxlength="60" required></label>
+    <button type="submit" class="btn primary">创建 Token</button>
+  </form>
+  {% if tokens %}
+  <div class="tbl-wrap">
+  <table class="table compact">
+    <thead>
+      <tr><th>名称</th><th>令牌</th><th>创建于</th><th>最近使用</th><th>状态</th><th class="col-actions">操作</th></tr>
+    </thead>
+    <tbody>
+      {% for t in tokens %}
+      <tr>
+        <td>{{ t.name or '—' }}</td>
+        <td class="mono">{{ t.token_prefix }}…</td>
+        <td class="mono">{{ t.created_at }}</td>
+        <td class="mono">{{ t.last_used_at or '从未使用' }}</td>
+        <td>{% if t.revoked_at %}<span class="tag tag-muted">已吊销</span>{% else %}<span class="tag">有效</span>{% endif %}</td>
+        <td class="col-actions">
+          {% if not t.revoked_at %}
+          <form method="post" action="{{ (context_path or '') + '/me/tokens/' ~ t.id ~ '/revoke' }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn small">吊销</button>
+          </form>
+          {% else %}<span class="muted">—</span>{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">还没有 API Token。</p>
+  {% endif %}
+</section>
 {% endblock %}

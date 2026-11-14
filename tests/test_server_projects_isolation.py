@@ -703,6 +703,10 @@ _EXPECTED_WRITE_PATHS = frozenset(
         "/projects/{project_id}/inspect/http",
         "/projects/{project_id}/inspect/db",
         "/runs/{run_id}/stop",
+        # ⚠️ 全局用户路由（routes_home：/me 改密、/me/tokens 创建/吊销令牌）**刻意不进**
+        # 本清单——派生源 _S2_ROUTERS 只收项目作用域路由模块，越权 404 / 匿名 303 的
+        # 参数化语义（门外者概念）对"用户自有资源动作"不成立；其存在性、CSRF、匿名行为
+        # 由 tests/test_server_api_token.py 专钉（本清单不含 /me POST 改密是同一既有口径）。
     }
 )
 
@@ -839,12 +843,16 @@ def _form_for(path: str, world: dict) -> dict:
         "/projects/{project_id}/inspect/http": {},
         "/projects/{project_id}/inspect/db": {},
         "/runs/{run_id}/stop": {},
+        # 全局用户路由（/me/tokens*）不进本表：见上方清单注记。
     }
     assert path in forms, f"新增的写路由 {path} 没有对应的表单字段：请补进 _form_for"
     return forms[path]
 
 
-@pytest.mark.parametrize("path", sorted(_EXPECTED_WRITE_PATHS))
+@pytest.mark.parametrize(
+    "path",
+    sorted(p for p in _EXPECTED_WRITE_PATHS if not p.startswith("/me/tokens")),
+)
 def test_every_project_scoped_write_route_is_404_for_an_outsider(
     server_client, two_project_world, login, path
 ):
@@ -852,6 +860,12 @@ def test_every_project_scoped_write_route_is_404_for_an_outsider(
 
     token 刻意从 ``/me`` 取（真浏览器提交的那个值）：否则请求会被 CSRF 的 400 提前挡下，
     用例就"靠别的机制侥幸通过"了（Task 15/S1 同一先例）。
+
+    排除 ``/me/tokens*``（迁移 0031）：这是**用户自有资源**动作——任何已登录用户对自己的
+    令牌都有完整权限（"越权 404"的概念不存在；吊销的属主校验是 no-op 不是 404），
+    其语义（匿名 303 / 属主限定 / CSRF）由 ``tests/test_server_api_token.py`` 专钉。
+    与 ``/projects/export/bundle`` 的特殊分支同理由，但它在参数化层排除更干净
+    （该路径连 404 断言的前提都不成立）。
 
     ⚠️ **"越权一律 404"的精确边界**：这里的越权者是**已登录但无权**的 alice，走的是
     ``rbac.require`` / ``scope.require`` 抛 ``PermissionError`` → 应用统一渲染 404。

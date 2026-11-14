@@ -131,6 +131,89 @@ def get_current_user(
     return user
 
 
+def get_principal(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+    master_key: bytes = Depends(get_master_key),
+) -> User:
+    """JSON API 的**双认证** principal（2026-11-14 OpenAPI Token 设计 §5）。
+
+    - ``Authorization: Bearer <token>`` 头**在场** → 只走令牌路径（`api_tokens.authenticate`；
+      无效/吊销 = `NotAuthenticated`，**绝不回落 cookie**——头在场即切换凭据体系）；
+      成功后照会话路径做属主启用校验并 `touch` 使用痕迹；
+    - 头**不在场** → 原 cookie 路径（`get_current_user`，浏览器行为零变化）。
+
+    两条路径都会把 ``roles`` / ``capabilities`` 缓存进 ``request.state``（下游
+    `get_roles` / `get_capabilities` 的缓存读取自动复用，membership 每请求仍只查一次）。
+    """
+    auth_header = (request.headers.get("Authorization") or "").strip()
+    if auth_header.lower().startswith("bearer "):
+        from ..dao import api_tokens
+
+        plaintext = auth_header[len("Bearer "):].strip()
+        token_row = api_tokens.authenticate(conn, plaintext)
+        if token_row is None:
+            raise NotAuthenticated("API Token 无效或已吊销")
+        user = request.app.state.get_user(conn, token_row["user_id"])
+        if user is None or not user.enabled:
+            raise NotAuthenticated("账号不可用")
+        api_tokens.touch(conn, token_row["id"])
+        roles = grants.roles_of(conn, user.id)
+        request.state.user = user
+        request.state.roles = roles
+        request.state.capabilities = rbac.capabilities_for(user, roles=roles)
+        request.state.auth_via = "api_token"
+        return user
+    return get_current_user(request, conn=conn, master_key=master_key)
+
+
+def get_principal_roles(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+    principal: User = Depends(get_principal),
+) -> dict[str, str]:
+    """principal 的 ``{project_id: role_code}``（优先读 `get_principal` 的缓存）。"""
+    cached = getattr(request.state, "roles", None)
+    if cached is None:
+        cached = grants.roles_of(conn, principal.id)
+        request.state.roles = cached
+    return cached
+
+
+def get_principal_scope(
+    principal: User = Depends(get_principal),
+    roles: dict[str, str] = Depends(get_principal_roles),
+) -> Scope:
+    """principal 的行级可见范围（与 `get_scope` 同源：`rbac.scope_for_user`）。"""
+    return rbac.scope_for_user(principal, roles)
+
+
+def require_principal_project(capability: rbac.Capability):
+    """`require_project` 的 **principal 版**（OpenAPI Token 设计 §5）。
+
+    语义逐项镜像 `require_project`：路径参数必须叫 ``project_id``、能力 + scope
+    双校验、越权一律 ``PermissionError``（→ 统一 404）；差异只在用户来源是
+    `get_principal`（Bearer 或 cookie 双认证）——只接到 JSON **GET** 路由上；
+    **写路由不得使用**（令牌是只读凭据，写请求仍走 cookie + CSRF）。
+    """
+
+    def _check(
+        request: Request,
+        principal: User = Depends(get_principal),
+        roles: dict[str, str] = Depends(get_principal_roles),
+        scope: Scope = Depends(get_principal_scope),
+    ) -> None:
+        project_id = request.path_params.get("project_id")
+        if not project_id:
+            raise RuntimeError(
+                "路由路径参数必须命名为 project_id（require_principal_project 只从路径取它）"
+            )
+        rbac.require(principal, capability, project_id=project_id, roles=roles)
+        scope.require(project_id)
+
+    return _check
+
+
 def get_roles(
     request: Request,
     user: User = Depends(get_current_user),

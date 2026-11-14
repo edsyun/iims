@@ -106,6 +106,10 @@ DETAIL_KEYS = {
     "create_user": {"username", "is_superadmin"},
     "delete_user": {"username"},
     "login_failed": {"reason"},
+    # OpenAPI Token（迁移 0031，/me 自助）：全局动作、project_id 为空。`detail` 只记
+    # 名称与前缀——明文与哈希绝不落审计（前 12 字符前缀非机密，是列表辨识用的设计字段）。
+    "api_token_created": {"name", "prefix"},
+    "api_token_revoked": {"token_id"},
     # S3 巡检执行器：启动一轮与下载报告。两条都带 project_id ⇒ 必须同时有 user_id 与 ip。
     # 定时触发的那一轮另带 `scheduled: True`，所以键集不同（见下面手工补的那条）。
     "start_manual_inspection": {"kind", "triggered_by", "scheduled"},
@@ -935,6 +939,22 @@ def _run_every_write(
         user_id="",
         ip="",
         detail={"todo_id": 1, "run_id": 2, "scheduled": True},
+    )
+
+    # ---------- OpenAPI Token（迁移 0031，全局动作）----------
+    # 真实流程在 tests/test_server_api_token.py 覆盖；这里补行让键表可核对
+    # （全局动作 project_id 为空；detail 只记名称/前缀，明文与哈希不落盘）。
+    _seed_audit_row(
+        action="api_token_created",
+        project_id="",
+        user_id="",
+        detail={"name": "看板", "prefix": "iims_api_x"},
+    )
+    _seed_audit_row(
+        action="api_token_revoked",
+        project_id="",
+        user_id="",
+        detail={"token_id": 1},
     )
 
     # ---------- S3：启动一轮 HTTP 巡检（假引擎，不连真目标）+ 下载报告 ----------

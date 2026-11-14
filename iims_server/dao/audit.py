@@ -167,6 +167,11 @@ ACTION_LABELS: dict[str, str] = {
     # `user_id` 与 `ip`。
     "claim_ops_todo": "认领运维待办",
     "resolve_ops_todo": "关闭运维待办",
+    # OpenAPI Token（迁移 0031，`routes_home.py` /me 自助管理）：创建 / 吊销。
+    # `detail` 只记名称与**前缀**（明文与哈希绝不落审计）；全局动作、project_id 为空，
+    # 不要求 user_id + ip（但实现带 user_id——是谁的令牌）。
+    "api_token_created": "创建 API Token",
+    "api_token_revoked": "吊销 API Token",
     # 运维待办的**自动**动作（增量设计 §6，executor 挂钩）：新建行 / 恢复自动关闭。
     # 与定时轮次同一例外口径：`user_id` / `ip` 留空、`detail.scheduled=True` 放行
     # （绝不伪造系统用户）；键集已登记 `test_server_audit_secrets.py::DETAIL_KEYS`。

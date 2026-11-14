@@ -39,6 +39,11 @@ router = APIRouter()
 
 _REQUIRE_VIEW = [Depends(deps.require_project(rbac.Capability.VIEW_REPORTS))]
 _REQUIRE_OPERATE = [Depends(deps.require_project(rbac.Capability.RUN_INSPECTION))]
+# OpenAPI Token（2026-11-14 设计 §5）：**GET 读路由**接 principal 双认证（Bearer 或 cookie）；
+# 下面的 PATCH / POST **写路由保持 cookie + CSRF 一字不动**——令牌是只读凭据。
+_REQUIRE_PRINCIPAL_VIEW = [
+    Depends(deps.require_principal_project(rbac.Capability.VIEW_REPORTS))
+]
 
 #: 合法查询参数集合（超出即 400，不是静默忽略——拼错参数名不该被当成"没筛选"）
 _LEVELS = ("warning", "critical")
@@ -109,7 +114,7 @@ class BatchBody(BaseModel):
 # ---------- B8：告警列表 / 详情 / 状态管理 ----------
 
 
-@router.get("/api/projects/{project_id}/alerts", dependencies=_REQUIRE_VIEW)
+@router.get("/api/projects/{project_id}/alerts", dependencies=_REQUIRE_PRINCIPAL_VIEW)
 def list_alerts(
     project_id: str,
     level: str | None = Query(None),
@@ -119,9 +124,12 @@ def list_alerts(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     conn: sqlite3.Connection = Depends(deps.get_conn),
-    scope: Scope = Depends(deps.get_scope),
+    scope: Scope = Depends(deps.get_principal_scope),
 ) -> Any:
-    """告警列表（筛选：level / status / 时间范围；分页）。"""
+    """告警列表（筛选：level / status / 时间范围；分页）。
+
+    认证：cookie 会话（浏览器）或 ``Authorization: Bearer``（机器凭据，2026-11-14
+    OpenAPI Token 设计 §5）——两条 principal 路径派生的 scope 同源。"""
     if level is not None and level not in _LEVELS:
         return _error(400, "INVALID_PARAMETER", f"level 必须是 {'/'.join(_LEVELS)} 之一")
     if status is not None and status not in _STATUSES:
@@ -139,12 +147,12 @@ def list_alerts(
     return {"data": [_record_json(r) for r in records], "total": total, "limit": limit, "offset": offset}
 
 
-@router.get("/api/projects/{project_id}/alerts/{alert_id}", dependencies=_REQUIRE_VIEW)
+@router.get("/api/projects/{project_id}/alerts/{alert_id}", dependencies=_REQUIRE_PRINCIPAL_VIEW)
 def get_alert(
     project_id: str,
     alert_id: int,
     conn: sqlite3.Connection = Depends(deps.get_conn),
-    scope: Scope = Depends(deps.get_scope),
+    scope: Scope = Depends(deps.get_principal_scope),
 ) -> Any:
     """告警详情。"""
     record = records_dao.get_by_id(scope, conn, project_id, alert_id)
@@ -230,7 +238,7 @@ def batch_update_alerts(
 # ---------- B9：趋势数据（多指标 + 粒度） ----------
 
 
-@router.get("/api/projects/{project_id}/metrics/trend", dependencies=_REQUIRE_VIEW)
+@router.get("/api/projects/{project_id}/metrics/trend", dependencies=_REQUIRE_PRINCIPAL_VIEW)
 def metrics_trend(
     project_id: str,
     scope_type: str = Query(..., alias="scope", description="host | db_instance"),
@@ -240,7 +248,7 @@ def metrics_trend(
     end_date: str = Query(..., description="ISO8601 上界（不含）"),
     granularity: str = Query("raw"),
     conn: sqlite3.Connection = Depends(deps.get_conn),
-    scope: Scope = Depends(deps.get_scope),
+    scope: Scope = Depends(deps.get_principal_scope),
 ) -> Any:
     """按时间窗口查询时序数据（支持一次拉多指标，前端叠加渲染）。
 

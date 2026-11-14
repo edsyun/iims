@@ -321,6 +321,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "system_health",
         # v29：运维待办（巡检 fail 对象自动生成工作项，人工认领/关闭闭环）
         "ops_todo",
+        # v31：OpenAPI Token（用户自有的只读机器凭据，只存 sha256）
+        "api_token",
     }
     indexes = {
         row["name"]
@@ -359,6 +361,9 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
             # v29：运维待办——(project, status, updated_at) 列表查询 +
             # (project, kind, key) WHERE status != 'resolved' 部分唯一（同对象至多一行未结）
             "idx_ops_todo_project", "idx_ops_todo_open",
+            # v31：OpenAPI Token——(user, revoked) 列表查询（token_hash 的 UNIQUE 是
+            # sqlite_autoindex，不在本扫描范围）
+            "idx_api_token_user",
         }
     # 列集合比表集合更容易被漏掉：`ALTER TABLE … ADD COLUMN` 加列不改表集合，
     # 只钉表集合的话"v5 没加 enabled"会静默通过。
