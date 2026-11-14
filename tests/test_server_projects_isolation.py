@@ -1094,6 +1094,9 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     # 同样必须登记（理由同上）：首屏不带 `live=1` ⇒ `state=not_loaded`，不建连、不发查询。
     # 注意路由顺序：`audit` 必须排在 `/slow-sql/{instance_id}` 之前，否则被当 UUID 吞掉。
     ("slow_sql_audit", "/projects/{slug}/slow-sql/audit"),
+    # OpenResty 入口看板（`routes_ngx.py`）：VIEW_REPORTS 只读 + 首屏不查库
+    # （五状态机，`state=not_loaded` 同上）；口径脚注"仅经入口流量"在模板写死。
+    ("ngx_page", "/projects/{slug}/ngx"),
 )
 
 #: 第 4 条扫描清单**显式豁免**的页面（键是 :func:`_canonical_route` 后的路径）。
@@ -1282,7 +1285,7 @@ def test_no_response_body_ever_contains_a_secret(
     # 慢 SQL 实时审计 +1（`slow_sql_audit`，首屏同样不查 Doris），
     # 运维待办 +1（`todos_page`，迁移 0029），
     # 都要过密文扫描（详情页展示集群配置，同样不许带出任何凭据密文）。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 55, f"页面清单只有 {len(pages)} 条：{pages}"
+    assert len(pages) == len(_PAGE_TEMPLATES) == 56, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"
