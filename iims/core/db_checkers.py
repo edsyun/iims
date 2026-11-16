@@ -36,6 +36,8 @@ from .slow_sql_format import SLOW_SQL_UNAVAILABLE_PREFIX
 
 __all__ = [
     "check_db_instance",
+    "check_db_connectivity",
+    "DbConnectivityResult",
     "DbDriverMissingError",
     "cell",
     "open_mysql_connection",
@@ -92,6 +94,104 @@ def check_db_instance(
             elapsed_ms=_elapsed_ms(start),
             messages=[_describe_error(exc)],
         )
+
+
+# ---------- 轻量连通性探测（Web 表单的「测试连通性」按钮） ----------
+
+
+class DbConnectivityResult(NamedTuple):
+    """单次连通性探测的结果（轻量：只连不采，不带任何巡检指标）。
+
+    ``version`` 只在成功且驱动报告了版本时非空；失败路径 ``messages`` 至少一条中文。
+    """
+
+    verdict: str  # 'ok' | 'fail'
+    elapsed_ms: float
+    version: str
+    messages: list[str]
+
+
+def check_db_connectivity(instance: DbInstance, *, _connect=None) -> DbConnectivityResult:
+    """对单个数据库实例做一次「只连不采」的即时探测（Web 表单测试按钮专用）。
+
+    与 ``check_db_instance`` 的区别：连接成功 + 一条最小握手（MySQL/Doris
+    ``SELECT VERSION()``、Redis ``PING``）即判 ok，**不跑**任何容量 / 慢 SQL
+    指标查询——表单按钮要的是秒级反馈。连接与错误描述复用同一份实现
+    （``open_mysql_connection`` / ``_open_redis`` / ``_describe_error``），绝不另写一套。
+
+    ``_connect`` 注入参数与 ``check_db_instance`` 同义：离线测试的连接工厂
+    （``callable(instance) -> connection``）。
+    """
+    start = time.perf_counter()
+    try:
+        if instance.kind == "redis":
+            return _connectivity_redis(instance, start, _connect)
+        if instance.kind in ("mysql", "doris"):
+            return _connectivity_mysql(instance, start, _connect)
+        return DbConnectivityResult(
+            verdict="fail",
+            elapsed_ms=_elapsed_ms(start),
+            version="",
+            messages=[f"不支持的数据库类型：{instance.kind}"],
+        )
+    except DbDriverMissingError as exc:
+        return DbConnectivityResult(
+            verdict="fail",
+            elapsed_ms=_elapsed_ms(start),
+            version="",
+            messages=[str(exc)],
+        )
+    except Exception as exc:  # noqa: BLE001 - 兜底：任何异常都转为可读中文
+        return DbConnectivityResult(
+            verdict="fail",
+            elapsed_ms=_elapsed_ms(start),
+            version="",
+            messages=[_describe_error(exc)],
+        )
+
+
+def _connectivity_mysql(
+    instance: DbInstance, start: float, _connect
+) -> DbConnectivityResult:
+    """MySQL / Doris 连通性：建连 + ``SELECT VERSION()``（一条语句同时证明连通与拿版本）。"""
+    conn = open_mysql_connection(instance, _connect)
+    try:
+        cur = conn.cursor()
+        try:
+            version = str(_fetch_scalar(cur, "SELECT VERSION()") or "")
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+    return DbConnectivityResult(
+        verdict="ok", elapsed_ms=_elapsed_ms(start), version=version, messages=[]
+    )
+
+
+def _connectivity_redis(
+    instance: DbInstance, start: float, _connect
+) -> DbConnectivityResult:
+    """Redis 连通性：建连 + ``PING``；版本号 best-effort（拿不到不影响结论）。"""
+    client = _open_redis(instance, _connect)
+    try:
+        if not _is_pong(client.ping()):
+            return DbConnectivityResult(
+                verdict="fail",
+                elapsed_ms=_elapsed_ms(start),
+                version="",
+                messages=["PING 未返回 PONG，实例不可用"],
+            )
+        version = ""
+        try:
+            info = client.info() or {}
+            version = str(info.get("redis_version") or "")
+        except Exception:  # noqa: BLE001 - 版本拿不到不算失败（PING 已证明连通）
+            pass
+        return DbConnectivityResult(
+            verdict="ok", elapsed_ms=_elapsed_ms(start), version=version, messages=[]
+        )
+    finally:
+        client.close()
 
 
 # ---------- 连接（延迟导入驱动） ----------

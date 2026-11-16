@@ -673,10 +673,14 @@ _EXPECTED_WRITE_PATHS = frozenset(
         "/projects/{project_id}/targets/{target_id}/edit",
         "/projects/{project_id}/targets/{target_id}/delete",
         "/projects/{project_id}/targets/batch",
+        # 检查项「测试连通性」（2026-11-16）：按表单内容即时探测一次，不落库、不记审计。
+        "/projects/{project_id}/targets/test",
         "/projects/{project_id}/instances",
         "/projects/{project_id}/instances/{instance_id}/edit",
         "/projects/{project_id}/instances/{instance_id}/delete",
         "/projects/{project_id}/instances/batch",
+        # 数据库实例「测试连通性」（2026-11-16）：只连不采的轻量探测，同上不落库。
+        "/projects/{project_id}/instances/test",
         "/projects/import",
         "/projects/import/{token}",
         # S5 主机监控：9 条写路由。
@@ -790,6 +794,13 @@ def _form_for(path: str, world: dict) -> dict:
         },
         "/projects/{project_id}/targets/{target_id}/delete": {},
         "/projects/{project_id}/targets/batch": {"op": "delete", "target_id": [target_id]},
+        # 检查项「测试连通性」：越权者提交一个"看起来会成功"的探测表单（应当 404，
+        # 且探测不落盘、不记审计 ⇒ 副作用快照天然干净）。
+        "/projects/{project_id}/targets/test": {
+            "target_id": "", "name": "入侵-连通", "url": "https://evil.example/",
+            "expected_status": "200", "timeout_seconds": "5", "skip_verify": "1",
+            "enabled": "1", "note": "",
+        },
         "/projects/{project_id}/instances": {
             "name": "入侵-缓存", "kind": "redis", "host": "10.0.0.9", "port": "",
             "username": "root", "password": "evil-pw", "database": "", "timeout_seconds": "",
@@ -802,6 +813,12 @@ def _form_for(path: str, world: dict) -> dict:
         },
         "/projects/{project_id}/instances/{instance_id}/delete": {},
         "/projects/{project_id}/instances/batch": {"op": "delete", "instance_id": [instance_id]},
+        # 数据库实例「测试连通性」：同上，越权 404 + 零副作用。
+        "/projects/{project_id}/instances/test": {
+            "instance_id": "", "name": "入侵-连通", "kind": "mysql", "host": "10.0.0.9",
+            "port": "", "username": "root", "password": "evil-pw", "database": "",
+            "timeout_seconds": "5", "enabled": "1", "note": "",
+        },
         "/projects/import": {},
         "/projects/import/{token}": {"passphrase": "evil-passphrase"},
         # S5 主机监控。

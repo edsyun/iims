@@ -16,7 +16,7 @@ from iims.core.config import (
     DB_SLOW_SQL_DEFAULT_SECONDS,
     DB_SLOW_SQL_TOP_N,
 )
-from iims.core.db_checkers import check_db_instance
+from iims.core.db_checkers import check_db_connectivity, check_db_instance
 from iims.core.db_models import DbInstance
 
 
@@ -2500,3 +2500,93 @@ def test_doris_log_error_summary_zero_rows_is_not_zero(monkeypatch):
     assert check.log_errors == []
     assert "日志错误" not in check.metrics
     assert any("零行" in m for m in check.messages)
+
+
+# ---------- check_db_connectivity（Web 表单「测试连通性」，只连不采） ----------
+
+
+def test_connectivity_mysql_ok():
+    """MySQL 连通性：建连 + SELECT VERSION() 即 ok；不跑任何巡检指标、连接已关闭。"""
+    conn = _FakeMysqlConn(_mysql_handler)
+    result = check_db_connectivity(_inst(kind="mysql"), _connect=lambda instance: conn)
+
+    assert result.verdict == "ok"
+    assert result.version == "8.0.36"
+    assert result.messages == []
+    assert result.elapsed_ms is not None and result.elapsed_ms >= 0
+    assert conn.closed is True
+
+
+def test_connectivity_doris_ok():
+    """Doris 复用 MySQL 协议路径（与 open_mysql_connection 同一份实现）。"""
+    conn = _FakeMysqlConn(_mysql_handler)
+    result = check_db_connectivity(
+        _inst(kind="doris", port=9030), _connect=lambda instance: conn
+    )
+
+    assert result.verdict == "ok"
+    assert result.version == "8.0.36"
+    assert conn.closed is True
+
+
+def test_connectivity_redis_ok_and_closed():
+    """Redis 连通性：PING 返回 PONG 即 ok，版本 best-effort；客户端已关闭。"""
+    client = _FakeRedis(_REDIS_INFO)
+    result = check_db_connectivity(_inst(kind="redis"), _connect=lambda instance: client)
+
+    assert result.verdict == "ok"
+    assert result.version == "7.2.4"
+    assert result.messages == []
+    assert client.closed is True
+
+
+def test_connectivity_redis_ping_false_fails():
+    """PING 未返回 PONG → fail（与巡检同一句中文）。"""
+    client = _FakeRedis(_REDIS_INFO, ping=False)
+    result = check_db_connectivity(_inst(kind="redis"), _connect=lambda instance: client)
+
+    assert result.verdict == "fail"
+    assert any("PING" in m for m in result.messages)
+    assert client.closed is True
+
+
+def test_connectivity_redis_info_failure_still_ok():
+    """info() 拿不到版本不影响结论——PING 已证明连通（best-effort）。"""
+    client = _FakeRedis(_REDIS_INFO)
+
+    def _boom():
+        raise RuntimeError("info boom")
+
+    client.info = _boom
+    result = check_db_connectivity(_inst(kind="redis"), _connect=lambda instance: client)
+
+    assert result.verdict == "ok"
+    assert result.version == ""
+
+
+def test_connectivity_connection_error_is_chinese_fail():
+    """连接异常 → 中文 fail（与巡检共用 _describe_error 描述链，绝不 500）。"""
+    def boom(instance):
+        raise ConnectionRefusedError(61, "Connection refused")
+
+    result = check_db_connectivity(_inst(kind="mysql"), _connect=boom)
+
+    assert result.verdict == "fail"
+    assert result.messages and result.version == ""
+
+
+def test_connectivity_mysql_driver_missing(monkeypatch):
+    """驱动未装 → 沿用 DbDriverMissingError 的可操作安装文案。"""
+    monkeypatch.setitem(sys.modules, "pymysql", None)
+    result = check_db_connectivity(_inst(kind="mysql"))
+
+    assert result.verdict == "fail"
+    assert any("PyMySQL" in m for m in result.messages)
+
+
+def test_connectivity_unknown_kind_fails():
+    """未知类型 → 中文 fail（不碰网络）。"""
+    result = check_db_connectivity(_inst(kind="pg", port=5432))
+
+    assert result.verdict == "fail"
+    assert any("不支持的数据库类型" in m for m in result.messages)

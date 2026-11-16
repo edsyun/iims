@@ -57,6 +57,7 @@ POST_ROUTES = [
     ("instance_edit", "/projects/{pid}/instances/{iid}/edit"),
     ("instance_delete", "/projects/{pid}/instances/{iid}/delete"),
     ("instance_batch", "/projects/{pid}/instances/batch"),
+    ("instance_test", "/projects/{pid}/instances/test"),
 ]
 
 
@@ -1196,14 +1197,17 @@ def test_edit_does_not_change_id(server_client, world):
     assert after["password_enc"] == before["password_enc"]
 
 
-def _assert_only_theme_script(html: str) -> None:
-    """整页只允许 base.html 的两段**第一方**主题脚本（都不含用户插值）。
+def _assert_only_theme_script(html: str, *, extra_scripts: int = 0) -> None:
+    """整页只允许 base.html 的两段**第一方**主题脚本 + 页面自带的固定第一方脚本。
 
-    2026-11-12 起 base.html 有 ``<head>`` 防 FOUC 脚本 + 尾部切换器各一段。
-    XSS 守卫语义不变：任何被注入的 ``<script``（用户 payload 走了 ``|safe``、
-    模板新加第三段脚本……）都会让计数 >2 而变红。
+    2026-11-12 起 base.html 有 ``<head>`` 防 FOUC 脚本 + 尾部切换器各一段；
+    2026-11-16 起表单页（``instance_form.html``）自带一段固定防抖脚本（``extra_scripts=1``，
+    零 Jinja 插值）。XSS 守卫语义不变：任何被注入的 ``<script``（用户 payload 走了
+    ``|safe``、模板新加脚本……）都会让计数超出预期而变红。
     """
-    assert html.count("<script") == 2, f"页面 <script 数量异常（疑似注入）：{html.count('<script')}"
+    assert html.count("<script") == 2 + extra_scripts, (
+        f"页面 <script 数量异常（疑似注入）：{html.count('<script')}"
+    )
     assert html.count('try{if(localStorage.getItem("iims-theme")') == 1, "缺少 head 防FOUC 主题脚本"
     assert html.count("/* 主题切换") == 1, "缺少尾部主题切换脚本"
 
@@ -1222,7 +1226,7 @@ def test_free_text_fields_are_escaped(server_client, world):
     assert row["name"] == "转义系统-基线"
     # 「备注」不显示在列表上（无泄露面）；编辑表单里也必须转义
     form = server_client.get(f"{_list_url(alpha)}/{instance_id}/edit")
-    _assert_only_theme_script(form.text)
+    _assert_only_theme_script(form.text, extra_scripts=1)  # 表单页自带固定防抖脚本
     assert "&#39;" in form.text or "&#34;" in form.text
 
 
@@ -1329,3 +1333,291 @@ def test_project_detail_links_to_instances(server_client, world):
     detail = server_client.get(f"/projects/{alpha}")
     assert detail.status_code == 200
     assert f'href="/projects/{alpha}/instances"' in detail.text
+
+
+# ---------- 连通性测试（POST .../instances/test，不落库、不记审计） ----------
+
+
+def _stub_connectivity(result):
+    """构造一个替代 ``core_db_checkers.check_db_connectivity`` 的桩（记录调用 + 固定返回）。"""
+    def probe(instance, **kwargs):
+        probe.captured = {"instance": instance, "kwargs": kwargs}
+        return result
+
+    probe.captured = {}
+    return probe
+
+
+def test_instance_test_success_banner_and_no_writes(server_client, world, monkeypatch):
+    """成功横幅带版本号；探测按**表单**值（端口留空 = 类型默认）；不落库、无审计。"""
+    from iims.core import db_checkers as core_db_checkers
+    from iims_server.web import routes_instances as mod
+
+    alpha = world["alpha"]
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+    audit_before = _audit_actions()
+
+    stub = _stub_connectivity(
+        core_db_checkers.DbConnectivityResult(
+            verdict="ok", elapsed_ms=45.0, version="8.0.36", messages=[],
+        )
+    )
+    monkeypatch.setattr(mod.core_db_checkers, "check_db_connectivity", stub)
+
+    response = server_client.post(
+        f"{_list_url(alpha)}/test",
+        data={"csrf_token": token, "instance_id": "", **_form()},
+    )
+    assert response.status_code == 200
+    assert "连通性测试成功" in response.text
+    assert "服务器版本 8.0.36" in response.text
+    assert "耗时 45 ms" in response.text
+    # 探测按表单值：host 来自表单、端口留空 = 类型默认 3306
+    probe_instance = stub.captured["instance"]
+    assert probe_instance.host == "10.0.0.5"
+    assert probe_instance.port == 3306
+    assert probe_instance.kind == "mysql"
+    # 不落库、无审计
+    assert _instances_of(alpha) == []
+    assert _audit_actions() == audit_before
+    # 表单页自带固定防抖脚本（XSS 计数守卫，见 _assert_only_theme_script）
+    _assert_only_theme_script(response.text, extra_scripts=1)
+
+
+def test_instance_test_failure_banner_shows_core_messages(server_client, world, monkeypatch):
+    """失败横幅直接上屏 core 的中文 messages；同样不落库。"""
+    from iims.core import db_checkers as core_db_checkers
+    from iims_server.web import routes_instances as mod
+
+    alpha = world["alpha"]
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+
+    stub = _stub_connectivity(
+        core_db_checkers.DbConnectivityResult(
+            verdict="fail", elapsed_ms=12.0, version="",
+            messages=["连接被拒绝：Connection refused"],
+        )
+    )
+    monkeypatch.setattr(mod.core_db_checkers, "check_db_connectivity", stub)
+
+    response = server_client.post(
+        f"{_list_url(alpha)}/test",
+        data={"csrf_token": token, "instance_id": "", **_form()},
+    )
+    assert response.status_code == 200
+    assert "连通性测试失败" in response.text
+    assert "连接被拒绝：Connection refused" in response.text
+    assert _instances_of(alpha) == []
+
+
+def test_instance_test_edit_empty_password_uses_saved(server_client, world, monkeypatch):
+    """编辑页密码留空 = 用**已保存**的口令测试（解密 AAD = (行 id, slug)）；行零变化。"""
+    from iims.core import db_checkers as core_db_checkers
+    from iims_server.web import routes_instances as mod
+
+    alpha = world["alpha"]
+    instance_id = _make_instance(alpha, "编辑留空-用已存密码", password="SavedPass123")
+    before = _instance_row(alpha, instance_id)
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+
+    stub = _stub_connectivity(
+        core_db_checkers.DbConnectivityResult(
+            verdict="ok", elapsed_ms=30.0, version="8.0.36", messages=[],
+        )
+    )
+    monkeypatch.setattr(mod.core_db_checkers, "check_db_connectivity", stub)
+
+    response = server_client.post(
+        f"{_list_url(alpha)}/test",
+        data={
+            "csrf_token": token, "instance_id": instance_id,
+            **_form(name="编辑留空-用已存密码", host="10.9.9.9"),
+        },
+    )
+    assert response.status_code == 200
+    assert "连通性测试成功" in response.text
+    assert stub.captured["instance"].password == "SavedPass123"
+    assert stub.captured["instance"].host == "10.9.9.9"  # 其余字段同样按表单值
+    # 行零变化
+    assert _instance_row(alpha, instance_id) == before
+
+
+def test_instance_test_edit_new_password_uses_input(server_client, world, monkeypatch):
+    """编辑页密码框非空 = 按**输入值**测（不落库）；清空勾选 = 不带口令测。"""
+    from iims.core import db_checkers as core_db_checkers
+    from iims_server.web import routes_instances as mod
+
+    alpha = world["alpha"]
+    instance_id = _make_instance(alpha, "编辑改密-按输入测", password="SavedPass123")
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+
+    stub = _stub_connectivity(
+        core_db_checkers.DbConnectivityResult(
+            verdict="ok", elapsed_ms=30.0, version="", messages=[],
+        )
+    )
+    monkeypatch.setattr(mod.core_db_checkers, "check_db_connectivity", stub)
+
+    with_new = server_client.post(
+        f"{_list_url(alpha)}/test",
+        data={
+            "csrf_token": token, "instance_id": instance_id,
+            **_form(name="编辑改密-按输入测", password="NewPass456"),
+        },
+    )
+    assert with_new.status_code == 200
+    assert stub.captured["instance"].password == "NewPass456"
+    # 行里的密文没动（测试不落库）
+    assert _decrypt(alpha, _instance_row(alpha, instance_id)) == "SavedPass123"
+
+    cleared = server_client.post(
+        f"{_list_url(alpha)}/test",
+        data={
+            "csrf_token": token, "instance_id": instance_id,
+            **_form(name="编辑改密-按输入测", password="NewPass456", clear_password="1"),
+        },
+    )
+    assert cleared.status_code == 200
+    assert stub.captured["instance"].password == ""  # 显式清空优先：不带口令测
+
+
+def test_instance_test_edit_saved_password_not_set_proceeds_empty(server_client, world, monkeypatch):
+    """行里本就没存口令 + 编辑留空 = 按"不带口令"测（与保存后的实际状态一致），不报错。"""
+    from iims.core import db_checkers as core_db_checkers
+    from iims_server.web import routes_instances as mod
+
+    alpha = world["alpha"]
+    instance_id = _make_instance(alpha, "从未设密-空着测")  # password 默认 ""
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+
+    stub = _stub_connectivity(
+        core_db_checkers.DbConnectivityResult(
+            verdict="ok", elapsed_ms=20.0, version="", messages=[],
+        )
+    )
+    monkeypatch.setattr(mod.core_db_checkers, "check_db_connectivity", stub)
+
+    response = server_client.post(
+        f"{_list_url(alpha)}/test",
+        data={
+            "csrf_token": token, "instance_id": instance_id,
+            **_form(name="从未设密-空着测"),
+        },
+    )
+    assert response.status_code == 200
+    assert "连通性测试成功" in response.text
+    assert stub.captured["instance"].password == ""
+
+
+def test_instance_test_edit_saved_password_unreadable_shows_error(server_client, world, monkeypatch):
+    """密钥不可读 + 编辑留空 → 200 中文报错，提示先输入密码；**不发起探测**。"""
+    from iims_server.web import routes_instances as mod
+
+    alpha = world["alpha"]
+    instance_id = _make_instance(alpha, "密钥坏-留空测", password="SavedPass123")
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("密码不可读时不应发起探测")
+
+    monkeypatch.setattr(mod.core_db_checkers, "check_db_connectivity", unexpected)
+    monkeypatch.setattr(mod.secretstore, "load_master_key", lambda: None)
+
+    response = server_client.post(
+        f"{_list_url(alpha)}/test",
+        data={
+            "csrf_token": token, "instance_id": instance_id,
+            **_form(name="密钥坏-留空测"),
+        },
+    )
+    assert response.status_code == 200
+    assert "已保存的密码不可读" in response.text
+    assert PASSWORD_UNREADABLE_LABEL in response.text
+
+
+def test_instance_test_create_password_uses_input(server_client, world, monkeypatch):
+    """新建页密码框非空 = 按输入值测（口令不回填、不落库）。"""
+    from iims.core import db_checkers as core_db_checkers
+    from iims_server.web import routes_instances as mod
+
+    alpha = world["alpha"]
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+
+    stub = _stub_connectivity(
+        core_db_checkers.DbConnectivityResult(
+            verdict="ok", elapsed_ms=25.0, version="7.2.4", messages=[],
+        )
+    )
+    monkeypatch.setattr(mod.core_db_checkers, "check_db_connectivity", stub)
+
+    response = server_client.post(
+        f"{_list_url(alpha)}/test",
+        data={"csrf_token": token, "instance_id": "", **_form(password="TypedPass789")},
+    )
+    assert response.status_code == 200
+    assert stub.captured["instance"].password == "TypedPass789"
+    # 口令不回填
+    assert 'name="password" value=""' in response.text
+    assert "TypedPass789" not in response.text
+
+
+def test_instance_test_empty_host_shows_error(server_client, world, monkeypatch):
+    """主机为空 → 200 中文错误，不发起探测。"""
+    from iims_server.web import routes_instances as mod
+
+    alpha = world["alpha"]
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("主机为空时不应发起探测")
+
+    monkeypatch.setattr(mod.core_db_checkers, "check_db_connectivity", unexpected)
+    response = server_client.post(
+        f"{_list_url(alpha)}/test",
+        data={"csrf_token": token, "instance_id": "", **_form(host="")},
+    )
+    assert response.status_code == 200
+    assert "主机不能为空" in response.text
+
+
+def test_instance_test_port_out_of_range_shows_error(server_client, world, monkeypatch):
+    """端口越界（99999）→ 200 中文错误（与 core 校验同一句文案），不发起探测。"""
+    from iims_server.web import routes_instances as mod
+
+    alpha = world["alpha"]
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("端口越界时不应发起探测")
+
+    monkeypatch.setattr(mod.core_db_checkers, "check_db_connectivity", unexpected)
+    response = server_client.post(
+        f"{_list_url(alpha)}/test",
+        data={"csrf_token": token, "instance_id": "", **_form(port="99999")},
+    )
+    assert response.status_code == 200
+    assert "端口必须是 1~65535 的整数" in response.text
+
+
+def test_instance_test_unknown_instance_id_is_404(server_client, world):
+    """``instance_id`` 不存在 → 与既有口径一致的 404 页。"""
+    alpha = world["alpha"]
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+    response = server_client.post(
+        f"{_list_url(alpha)}/test",
+        data={
+            "csrf_token": token, "instance_id": "no-such-instance",
+            **_form(),
+        },
+    )
+    assert response.status_code == 404

@@ -8,6 +8,7 @@ import http.server
 import socket
 import ssl
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -376,3 +377,43 @@ def test_check_self_signed_without_skip_verify_fails():
         httpd.shutdown()
         httpd.server_close()
     assert not check.is_ok()
+
+
+# ---------- check_target 的重试次数（Web「测试连通性」的免重试模式） ----------
+
+
+def test_check_target_max_attempts_1_probes_once(monkeypatch):
+    """max_attempts=1（Web 表单「测试连通性」口径）：probe 只调一次、不留重试痕迹。
+
+    重试 3 次最坏 3×超时 + 10 秒等待，交互按钮等不起；失败原因当场给一次就够。
+    """
+    monkeypatch.setattr(time, "sleep", lambda _s: None)  # 兜底：绝不真等
+    calls: list[str] = []
+
+    def _probe(url, timeout, verify=True):
+        calls.append(url)
+        raise requests.exceptions.ConnectionError("connection refused")
+
+    check = checkers.check_target(
+        _target(), _dns=_dns_ok, _probe=_probe, _cert=_cert_ok, max_attempts=1
+    )
+    assert len(calls) == 1
+    assert check.verdict == "fail"
+    joined = "".join(check.messages)
+    assert "3 次尝试" not in joined
+    assert "5 秒后重试" not in joined
+    assert "connection refused" in joined
+
+
+def test_check_target_default_retries_three_times(monkeypatch):
+    """默认口径不变（巡检轮次）：失败重试 3 次、汇总消息带「（3 次尝试均失败）」。"""
+    monkeypatch.setattr(time, "sleep", lambda _s: None)  # 只验次数，不真等 10 秒
+    calls: list[str] = []
+
+    def _probe(url, timeout, verify=True):
+        calls.append(url)
+        raise requests.exceptions.ConnectionError("connection refused")
+
+    check = checkers.check_target(_target(), _dns=_dns_ok, _probe=_probe, _cert=_cert_ok)
+    assert len(calls) == 3
+    assert "（3 次尝试均失败）" in check.messages[-1]

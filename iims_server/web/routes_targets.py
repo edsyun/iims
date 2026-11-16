@@ -40,6 +40,7 @@ import sqlite3
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
 
+from iims.core import checkers as core_checkers
 from iims.core import models as core_models
 
 from .. import rbac
@@ -308,8 +309,13 @@ def _form_page(
     target: HttpTarget | None = None,
     raw: dict | None = None,
     error: str = "",
+    test: dict | None = None,
 ):
-    """新建 / 编辑共用 ``target_form.html``（``mode`` 决定标题与提交地址）。"""
+    """新建 / 编辑共用 ``target_form.html``（``mode`` 决定标题与提交地址）。
+
+    ``test`` 是「测试连通性」按钮的结果横幅数据（``_describe_target_test`` 的返回值）；
+    只影响本次渲染，不落库。
+    """
     return render(
         request,
         "target_form.html",
@@ -319,6 +325,7 @@ def _form_page(
         target=target,
         values=_form_values(raw, target),
         error=error,
+        test=test,
     )
 
 
@@ -426,6 +433,121 @@ def create_target(
         ip=deps.client_ip(request),
     )
     return _redirect(request, _targets_of(project_id))
+
+
+# ---------- 连通性测试（不落库、不记审计） ----------
+
+
+def _describe_target_test(check: core_models.TargetCheck) -> dict:
+    """``TargetCheck`` → 模板横幅数据 ``{"ok", "title", "lines"}``。
+
+    成功行拼装关键事实（状态码 / 耗时 / DNS / 证书有效期）；失败时 core 的
+    ``messages`` 已是中文，原样上屏。判定口径**全部**来自 ``core_checkers.check_target``
+    （与巡检轮次同一份实现），本函数只做展示拼装。
+    """
+    if check.verdict == "ok":
+        lines: list[str] = []
+        if check.http_status is not None:
+            elapsed = (
+                f"，耗时 {check.elapsed_ms:.0f} ms"
+                if check.elapsed_ms is not None else ""
+            )
+            lines.append(f"HTTP 状态码 {check.http_status}{elapsed}")
+        if check.dns_ips:
+            lines.append("DNS 解析成功：" + "、".join(check.dns_ips))
+        if check.cert_not_after:
+            left = (
+                f"（剩余 {int(check.cert_days_left)} 天）"
+                if check.cert_days_left is not None else ""
+            )
+            lines.append(f"证书有效期至 {check.cert_not_after}{left}")
+        return {"ok": True, "title": "连通性测试成功", "lines": lines or ["目标可达"]}
+    return {
+        "ok": False,
+        "title": "连通性测试失败",
+        "lines": list(check.messages) or ["原因未知"],
+    }
+
+
+@router.post("/projects/{project_id}/targets/test", dependencies=_REQUIRE_EDIT)
+def test_target(
+    request: Request,
+    project_id: str,
+    target_id: str = Form(""),
+    name: str = Form(""),
+    url: str = Form(""),
+    expected_status: str = Form(""),
+    timeout_seconds: str = Form(""),
+    skip_verify: str = Form(""),
+    enabled: str = Form(""),
+    note: str = Form(""),
+    csrf_token: str = Form(""),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """按**当前表单内容**做一次真实探测（``EDIT_PROJECT``）：不落库、不记审计。
+
+    新建页与编辑页共用（表单的隐藏 ``target_id`` 非空 = 编辑页）。行只用来确认
+    "这一行确实存在且属于本项目"（不存在 → 与既有口径一致 404），**不会被读取回填**——
+    探测永远按表单输入的值来，保证"测的就是将要保存的"。
+
+    反馈方向与 webhook/smtp 测试一致：结果（无论成败）都 **200 原地重渲染表单页**
+    + 结果横幅 + 回填，不 303、不 500。判定口径是 ``check_target(max_attempts=1)``
+    （巡检是 3 次重试 + 5s 间隔，交互按钮等不起）。
+    """
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    record: HttpTarget | None = None
+    if target_id:
+        record = targets_dao.get(scope, conn, project_id, target_id)
+        if record is None:
+            return _not_found(request)
+    mode = "edit" if record is not None else "create"
+
+    raw = {
+        "name": name,
+        "url": url,
+        "expected_status": expected_status,
+        "timeout_seconds": timeout_seconds,
+        "skip_verify": skip_verify,
+        "enabled": enabled,
+        "note": note,
+    }
+    item, error = _fields_from_form(raw)
+    if error:
+        return _form_page(request, project, mode=mode, target=record, raw=raw, error=error)
+    assert item is not None  # error 为空时 item 一定存在（_fields_from_form 的契约）
+
+    # 只拦「会让探测本身出 500 / 无意义」的两条（文案与 core 校验逐字一致）；
+    # 名称不拦——测试不落库，URL scheme 等业务规则由 check_target 自身的中文消息兜底。
+    if not item.url:
+        return _form_page(
+            request, project, mode=mode, target=record, raw=raw,
+            error="URL 不能为空，请填写以 http:// 或 https:// 开头的完整地址",
+        )
+    if item.timeout_seconds <= 0:
+        return _form_page(
+            request, project, mode=mode, target=record, raw=raw,
+            error="超时时间必须大于 0 秒",
+        )
+
+    probe = core_models.Target(
+        name=item.name or "连通性测试",
+        url=item.url,
+        expected_status=item.expected_status,
+        timeout_seconds=item.timeout_seconds,
+        skip_verify=item.skip_verify,
+        enabled=item.enabled,
+        note=item.note,
+    )
+    check = core_checkers.check_target(probe, max_attempts=1)
+    return _form_page(
+        request, project, mode=mode, target=record, raw=raw,
+        test=_describe_target_test(check),
+    )
 
 
 # ---------- 编辑 ----------

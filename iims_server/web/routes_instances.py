@@ -56,7 +56,9 @@ import sqlite3
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
 
+from iims.core import db_checkers as core_db_checkers
 from iims.core import db_models as core_db_models
+from iims.core.config import DB_DEFAULT_PORTS
 
 from .. import rbac, secretstore
 from ..dao import audit as audit_dao
@@ -374,6 +376,7 @@ def _form_page(
     record: DbInstance | None = None,
     raw: dict | None = None,
     error: str = "",
+    test: dict | None = None,
 ):
     """新建 / 编辑共用 ``instance_form.html``（``mode`` 决定标题与提交地址）。
 
@@ -381,6 +384,9 @@ def _form_page(
     走属性失败后的取值回退）。**绝不**把 ``DbInstance`` 本体递进模板上下文——它带
     ``password_enc``，一旦哪天模板顺手渲染一个新字段，密文就漏到响应体里（模块 docstring
     第 1 条"密文从不进模板上下文"因此对列表页与表单页**同时**成立）。
+
+    ``test`` 是「测试连通性」按钮的结果横幅数据（``_describe_instance_test`` 的返回值）；
+    只影响本次渲染，不落库。
     """
     kinds = [(kind, core_db_models.KIND_LABELS.get(kind, kind)) for kind in core_db_models.SUPPORTED_KINDS]
     return render(
@@ -394,6 +400,7 @@ def _form_page(
         kinds=kinds,
         kind_values=[kind for kind, _ in kinds],
         error=error,
+        test=test,
     )
 
 
@@ -531,6 +538,151 @@ def create_instance(
         ip=deps.client_ip(request),
     )
     return _redirect(request, _instances_of(project_id))
+
+
+# ---------- 连通性测试（不落库、不记审计） ----------
+
+
+def _describe_instance_test(result: core_db_checkers.DbConnectivityResult) -> dict:
+    """``DbConnectivityResult`` → 模板横幅数据 ``{"ok", "title", "lines"}``。
+
+    成功行带服务器版本（可得时）与耗时；失败时 core 的 ``messages`` 已是中文，原样上屏。
+    判定口径**全部**来自 ``core_db_checkers.check_db_connectivity``（只连不采的轻量探测，
+    与巡检共用同一份连接 / 错误描述实现），本函数只做展示拼装。
+    """
+    if result.verdict == "ok":
+        line = f"连接成功，耗时 {result.elapsed_ms:.0f} ms"
+        if result.version:
+            line = f"连接成功，服务器版本 {result.version}，耗时 {result.elapsed_ms:.0f} ms"
+        return {"ok": True, "title": "连通性测试成功", "lines": [line]}
+    return {
+        "ok": False,
+        "title": "连通性测试失败",
+        "lines": list(result.messages) or ["原因未知"],
+    }
+
+
+@router.post("/projects/{project_id}/instances/test", dependencies=_REQUIRE_EDIT)
+def test_instance(
+    request: Request,
+    project_id: str,
+    instance_id: str = Form(""),
+    name: str = Form(""),
+    kind: str = Form(""),
+    host: str = Form(""),
+    port: str = Form(""),
+    username: str = Form(""),
+    password: str = Form(""),
+    clear_password: str = Form(""),
+    database: str = Form(""),
+    timeout_seconds: str = Form(""),
+    enabled: str = Form(""),
+    note: str = Form(""),
+    csrf_token: str = Form(""),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """按**当前表单内容**做一次真实连库（``EDIT_PROJECT``）：不落库、不记审计。
+
+    新建页与编辑页共用（表单的隐藏 ``instance_id`` 非空 = 编辑页）。行只用来确认
+    "这一行确实存在且属于本项目"（不存在 → 与既有口径一致 404），配置**不会被读取回填**——
+    探测永远按表单输入的值来，保证"测的就是将要保存的"。
+
+    **测试用口令的取值**（与 ``_password_from_form`` 的三态语义对齐，绝不 strip）：
+    - 勾「清空密码」或输入框非空 → 按输入值测（**不落库**）；
+    - 输入框空 + 编辑 → 解密**已保存**的口令来测（AAD = ``(行 id, slug)``）；
+      「未设置」就按不带口令测（与保存后的实际状态一致）；密钥不可读 / 解不开则
+      200 中文报错，提示先在表单里输入口令；
+    - 输入框空 + 新建 → 不带口令测。
+
+    反馈方向与 webhook/smtp 测试一致：结果（无论成败）都 **200 原地重渲染表单页**
+    + 结果横幅 + 回填（口令不回填），不 303、不 500。
+    """
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+
+    record: DbInstance | None = None
+    if instance_id:
+        record = instances_dao.get(scope, conn, project_id, instance_id)
+        if record is None:
+            return _not_found(request)
+    mode = "edit" if record is not None else "create"
+
+    raw = _raw_from_form(
+        name=name, kind=kind, host=host, port=port, username=username,
+        password=password, database=database, timeout_seconds=timeout_seconds,
+        enabled=enabled, note=note,
+        # 新建路径没有这个复选框；恒 "" 只为让下游输入形状一致（create_instance 同款）
+        clear_password=clear_password,
+    )
+    fields, error = _fields_from_form(raw)
+    if error:
+        return _form_page(request, project, mode=mode, record=record, raw=raw, error=error)
+    assert fields is not None  # error 为空时 fields 一定存在（_fields_from_form 的契约）
+
+    # 测试用口令：输入框原值优先；编辑留空 = 用已保存的（解密；未设置 = 不带口令测）
+    password_value = _password_from_form(raw, mode=mode)
+    if mode == "edit" and password_value is None:
+        ok, plaintext_or_reason = secretstore.decrypt_or_reason(
+            record.password_enc,
+            secretstore.load_master_key(),
+            record_id=record.id,
+            project_id=project.slug,
+        )
+        if ok:
+            password_value = plaintext_or_reason
+        elif plaintext_or_reason == secretstore.NOT_SET:
+            # 行里本就没存口令：按"不带口令"测（与保存后的实际连接状态一致）
+            password_value = ""
+        else:
+            reason_label = _PASSWORD_REASON_LABELS.get(plaintext_or_reason, plaintext_or_reason)
+            return _form_page(
+                request, project, mode=mode, record=record, raw=raw,
+                error=f"已保存的密码不可读（{reason_label}），"
+                      "请在表单里输入密码后再测试，或检查 IIMS_SECRET_KEY_PATH",
+            )
+
+    # 只拦「会让探测本身出 500 / 无意义」的三条（文案与 core 校验逐字一致）；
+    # 名称 / 类型不在拦截之列——测试不落库，类型不支持由 check_db_connectivity 给中文结论。
+    if not fields["host"]:
+        return _form_page(
+            request, project, mode=mode, record=record, raw=raw,
+            error="主机不能为空",
+        )
+    port_value = (
+        fields["port"] if fields["port"] is not None
+        else DB_DEFAULT_PORTS.get(fields["kind"], 0)
+    )
+    if not 1 <= port_value <= 65535:
+        return _form_page(
+            request, project, mode=mode, record=record, raw=raw,
+            error="端口必须是 1~65535 的整数",
+        )
+    if fields["timeout_seconds"] <= 0:
+        return _form_page(
+            request, project, mode=mode, record=record, raw=raw,
+            error="超时时间必须大于 0 秒",
+        )
+
+    probe = core_db_models.DbInstance(
+        name=fields["name"] or "连通性测试",
+        kind=fields["kind"],
+        host=fields["host"],
+        port=port_value,
+        username=fields["username"],
+        password=password_value or "",
+        database=fields["database"],
+        timeout_seconds=fields["timeout_seconds"],
+        enabled=fields["enabled"],
+        note=fields["note"],
+    )
+    result = core_db_checkers.check_db_connectivity(probe)
+    return _form_page(
+        request, project, mode=mode, record=record, raw=raw,
+        test=_describe_instance_test(result),
+    )
 
 
 # ---------- 编辑 ----------

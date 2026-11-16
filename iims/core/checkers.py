@@ -193,6 +193,7 @@ def check_target(
     _dns=resolve_dns,
     _probe=https_probe,
     _cert=fetch_certificate,
+    max_attempts: int = 3,
 ) -> TargetCheck:
     """对单个目标执行完整巡检并给出判定。
 
@@ -202,8 +203,11 @@ def check_target(
 
     为应对网络抖动，HTTP 探测采用重试机制：
     - 成功 1 次即判定成功
-    - 连续失败 3 次才判定为异常
-    - 每次失败后等待 5 秒再重试，最多尝试 3 次
+    - 连续失败 ``max_attempts`` 次（默认 3）才判定为异常
+    - 每次失败后等待 5 秒再重试
+
+    ``max_attempts=1`` 用于交互式的即时连通性测试（Web 表单的「测试连通性」按钮）：
+    重试 3 次最坏要 3×超时 + 10 秒等待，按钮场景等不起，失败原因当场给一次就够。
 
     注入参数 _dns / _probe / _cert 便于离线测试替换网络相关实现；
     `now` 为当前 UTC 时刻，测试可注入确定值。
@@ -251,8 +255,7 @@ def check_target(
     # 2) HTTP 探测（带重试机制，应对网络抖动）
     verify = not target.skip_verify
     
-    # 最多尝试 3 次，每次失败后等待 5 秒
-    max_attempts = 3
+    # 最多尝试 max_attempts 次（默认 3），每次失败后等待 5 秒
     attempt = 0
     last_error = None
     
@@ -276,9 +279,10 @@ def check_target(
             messages.append(f"第 {attempt} 次尝试失败：{last_error}，5 秒后重试...")
             _time.sleep(5)
     
-    # 如果所有尝试都失败
+    # 如果所有尝试都失败（单次尝试不带「N 次尝试均失败」的后缀）
     if last_error is not None:
-        messages.append(f"接口异常（{max_attempts} 次尝试均失败）：{last_error}")
+        suffix = "" if max_attempts <= 1 else f"（{max_attempts} 次尝试均失败）"
+        messages.append(f"接口异常{suffix}：{last_error}")
         return TargetCheck(
             target=target, verdict="fail", dns_ok=True, dns_ips=dns_ips,
             http_status=http_status, elapsed_ms=elapsed_ms, messages=messages,

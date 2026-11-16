@@ -44,6 +44,7 @@ POST_ROUTES = [
     ("target_edit", "/projects/{pid}/targets/{tid}/edit"),
     ("target_delete", "/projects/{pid}/targets/{tid}/delete"),
     ("target_batch", "/projects/{pid}/targets/batch"),
+    ("target_test", "/projects/{pid}/targets/test"),
 ]
 
 
@@ -1039,14 +1040,17 @@ ALLOWED_INLINE_HANDLERS = {
 }
 
 
-def _assert_only_theme_script(html: str) -> None:
-    """整页只允许 base.html 的两段**第一方**主题脚本（都不含用户插值）。
+def _assert_only_theme_script(html: str, *, extra_scripts: int = 0) -> None:
+    """整页只允许 base.html 的两段**第一方**主题脚本 + 页面自带的固定第一方脚本。
 
-    2026-11-12 起 base.html 有 ``<head>`` 防 FOUC 脚本 + 尾部切换器各一段。
-    XSS 守卫语义不变：任何被注入的 ``<script``（用户 payload 走了 ``|safe``、
-    模板新加第三段脚本……）都会让计数 >2 而变红。
+    2026-11-12 起 base.html 有 ``<head>`` 防 FOUC 脚本 + 尾部切换器各一段；
+    2026-11-16 起表单页（``target_form.html``）自带一段固定防抖脚本（``extra_scripts=1``，
+    零 Jinja 插值）。XSS 守卫语义不变：任何被注入的 ``<script``（用户 payload 走了
+    ``|safe``、模板新加脚本……）都会让计数超出预期而变红。
     """
-    assert html.count("<script") == 2, f"页面 <script 数量异常（疑似注入）：{html.count('<script')}"
+    assert html.count("<script") == 2 + extra_scripts, (
+        f"页面 <script 数量异常（疑似注入）：{html.count('<script')}"
+    )
     assert html.count('try{if(localStorage.getItem("iims-theme")') == 1, "缺少 head 防FOUC 主题脚本"
     assert html.count("/* 主题切换") == 1, "缺少尾部主题切换脚本"
 
@@ -1101,3 +1105,194 @@ def test_project_detail_links_to_targets(server_client, world):
     detail = server_client.get(f"/projects/{alpha}")
     assert detail.status_code == 200
     assert f'href="/projects/{alpha}/targets"' in detail.text
+
+
+# ---------- 11. 连通性测试（POST .../targets/test，不落库、不记审计） ----------
+
+
+def _stub_check(result):
+    """构造一个替代 ``core_checkers.check_target`` 的桩（记录调用 + 固定返回）。"""
+    def check(target, **kwargs):
+        check.captured = {"target": target, "kwargs": kwargs}
+        check_target_result = result
+        return check_target_result
+
+    check.captured = {}
+    return check
+
+
+def test_target_test_success_banner_and_no_writes(server_client, world, monkeypatch):
+    """成功横幅按表单值探测（免重试口径）；**不落库、无审计**。"""
+    from iims_server.web import routes_targets as mod
+
+    alpha = world["alpha"]
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+    audit_before = _audit_actions()
+
+    stub = _stub_check(
+        core_models.TargetCheck(
+            target=core_models.Target(name="x", url="https://probe.example.com/"),
+            verdict="ok", http_status=200, elapsed_ms=123.0,
+            dns_ok=True, dns_ips=["93.184.216.34"],
+            cert_not_after="2027-01-01 08:00", cert_days_left=365.0,
+            messages=[],
+        )
+    )
+    monkeypatch.setattr(mod.core_checkers, "check_target", stub)
+
+    response = server_client.post(
+        f"{_list_url(alpha)}/test",
+        data={
+            "csrf_token": token,
+            "target_id": "",
+            "name": "门户系统-连通",
+            "url": "https://probe.example.com/health",
+            "expected_status": "",
+            "timeout_seconds": "5",
+            "skip_verify": "1",
+            "enabled": "1",
+            "note": "",
+        },
+    )
+    assert response.status_code == 200
+    assert "连通性测试成功" in response.text
+    assert "HTTP 状态码 200" in response.text
+    assert "耗时 123 ms" in response.text
+    assert "证书有效期至 2027-01-01 08:00" in response.text
+    # 探测按**表单**值（不是库里的行），且是免重试口径
+    assert stub.captured["target"].url == "https://probe.example.com/health"
+    assert stub.captured["kwargs"] == {"max_attempts": 1}
+    # 不落库、无审计
+    assert _rows_of(alpha) == []
+    assert _audit_actions() == audit_before
+
+
+def test_target_test_failure_banner_shows_core_messages(server_client, world, monkeypatch):
+    """失败横幅直接上屏 core 的中文 messages；同样不落库。"""
+    from iims_server.web import routes_targets as mod
+
+    alpha = world["alpha"]
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+
+    stub = _stub_check(
+        core_models.TargetCheck(
+            target=core_models.Target(name="x", url="https://probe.example.com/"),
+            verdict="fail", messages=["DNS 解析失败：NXDOMAIN"],
+        )
+    )
+    monkeypatch.setattr(mod.core_checkers, "check_target", stub)
+
+    response = server_client.post(
+        f"{_list_url(alpha)}/test",
+        data={
+            "csrf_token": token, "target_id": "", "name": "门户系统-连通",
+            "url": "https://probe.example.com/", "expected_status": "",
+            "timeout_seconds": "5", "skip_verify": "1", "enabled": "1", "note": "",
+        },
+    )
+    assert response.status_code == 200
+    assert "连通性测试失败" in response.text
+    assert "DNS 解析失败：NXDOMAIN" in response.text
+    assert _rows_of(alpha) == []
+
+
+def test_target_test_empty_url_shows_error_not_probe(server_client, world, monkeypatch):
+    """URL 为空 → 200 中文错误，**不发起探测**（避免无意义的网络调用）。"""
+    from iims_server.web import routes_targets as mod
+
+    alpha = world["alpha"]
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("URL 为空时不应发起探测")
+
+    monkeypatch.setattr(mod.core_checkers, "check_target", unexpected)
+    response = server_client.post(
+        f"{_list_url(alpha)}/test",
+        data={
+            "csrf_token": token, "target_id": "", "name": "门户系统-连通",
+            "url": "", "expected_status": "", "timeout_seconds": "5",
+            "skip_verify": "1", "enabled": "1", "note": "",
+        },
+    )
+    assert response.status_code == 200
+    assert "URL 不能为空" in response.text
+
+
+def test_target_test_bad_timeout_shows_form_error(server_client, world, monkeypatch):
+    """timeout_seconds 非数字 → 200 表单校验错误（与保存路径同一句文案）。"""
+    from iims_server.web import routes_targets as mod
+
+    alpha = world["alpha"]
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("超时非法时不应发起探测")
+
+    monkeypatch.setattr(mod.core_checkers, "check_target", unexpected)
+    response = server_client.post(
+        f"{_list_url(alpha)}/test",
+        data={
+            "csrf_token": token, "target_id": "", "name": "门户系统-连通",
+            "url": "https://probe.example.com/", "expected_status": "",
+            "timeout_seconds": "abc", "skip_verify": "1", "enabled": "1", "note": "",
+        },
+    )
+    assert response.status_code == 200
+    assert "超时时间必须大于 0 秒" in response.text
+    # 回填用户输入
+    assert 'value="abc"' in response.text
+
+
+def test_target_test_edit_page_roundtrip_keeps_action(server_client, world, monkeypatch):
+    """编辑页测试：带 ``target_id``；重渲染后表单 action 仍指向该行的 ``/edit``。"""
+    from iims_server.web import routes_targets as mod
+
+    alpha = world["alpha"]
+    target_id = _make_target(alpha, "编辑回填-连通", url="https://before.example.com/")
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+
+    stub = _stub_check(
+        core_models.TargetCheck(
+            target=core_models.Target(name="x", url="https://probe.example.com/"),
+            verdict="ok", http_status=204, elapsed_ms=10.0,
+        )
+    )
+    monkeypatch.setattr(mod.core_checkers, "check_target", stub)
+
+    response = server_client.post(
+        f"{_list_url(alpha)}/test",
+        data={
+            "csrf_token": token, "target_id": target_id, "name": "编辑回填-连通",
+            "url": "https://changed.example.com/", "expected_status": "",
+            "timeout_seconds": "5", "skip_verify": "1", "enabled": "1", "note": "",
+        },
+    )
+    assert response.status_code == 200
+    assert "连通性测试成功" in response.text
+    assert f'action="/projects/{alpha}/targets/{target_id}/edit"' in response.text
+    # 行本身零变化（目标行仍是原 URL）
+    assert _row_of(alpha, target_id)["url"] == "https://before.example.com/"
+    # 探测按表单新输入的 URL
+    assert stub.captured["target"].url == "https://changed.example.com/"
+
+
+def test_target_test_unknown_target_id_is_404(server_client, world):
+    """``target_id`` 不存在 → 与既有口径一致的 404 页。"""
+    alpha = world["alpha"]
+    _login_as(server_client, "alice")
+    token = _csrf(server_client)
+    response = server_client.post(
+        f"{_list_url(alpha)}/test",
+        data={
+            "csrf_token": token, "target_id": "no-such-target", "name": "x",
+            "url": "https://probe.example.com/", "expected_status": "",
+            "timeout_seconds": "5", "skip_verify": "1", "enabled": "1", "note": "",
+        },
+    )
+    assert response.status_code == 404

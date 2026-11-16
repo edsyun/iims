@@ -58,3 +58,4 @@ AGENTS.md.backup.*
 
 # pytest 临时产物（报告 json / 截图 png），一次性调试目录
 /.pytest-tmp/
+/backup/
