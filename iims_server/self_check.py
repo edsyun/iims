@@ -106,11 +106,12 @@ def collect_findings(conn: sqlite3.Connection, now: datetime) -> list[SelfCheckF
     """
     findings: list[SelfCheckFinding] = []
 
-    # —— C1/C2/C3：project 表三组调度状态（采集 / 巡检 / 周报）——
+    # —— C1/C2/C3/C6：project 表四组调度状态（采集 / 巡检 / 周报 / 接口跑批）——
     rows = conn.execute(
         "SELECT slug, name, schedule_enabled, schedule_last_ok, schedule_last_error,"
         " schedule_last_run_at, inspect_last_error, inspect_last_run_at,"
-        " weekly_report_last_error, weekly_report_last_run_at"
+        " weekly_report_last_error, weekly_report_last_run_at,"
+        " api_daily_last_error, api_daily_last_run_at"
         " FROM project WHERE enabled = 1 ORDER BY slug"
     ).fetchall()
     for row in rows:
@@ -144,6 +145,16 @@ def collect_findings(conn: sqlite3.Connection, now: datetime) -> list[SelfCheckF
                 f"「{name}」上一次周报邮件发送失败：{row['weekly_report_last_error']}"
                 "——见监控页「周巡检报告」卡片（SMTP 配置或收件人）",
             ))
+        # C6 接口调用跑批失败（迁移 0032）：每天 03:10 一轮，失败不重试（次日再试），
+        # 窗口与采集/巡检同款 25h——失败后 24h 内的次日尝试会覆盖或清空该列。
+        if row["api_daily_last_error"] and _within(
+            row["api_daily_last_run_at"], now, COLLECT_FAIL_WINDOW
+        ):
+            findings.append(SelfCheckFinding(
+                f"api_daily_fail:{row['slug']}",
+                f"「{name}」上一次接口调用聚合未成功：{row['api_daily_last_error']}"
+                "——见「接口调用分析」页（可手动补算）",
+            ))
 
     # —— C4：保留清理失败（_retention_tick 写入，成功清空）——
     retention = get_state(conn, "retention_error")
@@ -151,6 +162,16 @@ def collect_findings(conn: sqlite3.Connection, now: datetime) -> list[SelfCheckF
         findings.append(SelfCheckFinding(
             "retention_error",
             f"数据保留清理上一轮失败：{retention['value_text']}——见运行日志与监控页",
+        ))
+
+    # —— C7：接口调用跑批整轮失败（_api_call_stats_tick 写入，成功清空）——
+    # 与 C6 的分工：C6 是单项目失败（项目列还写得进），C7 是整轮崩了（连项目状态
+    # 都没机会写）——两个口径互补，不要合并。
+    api_daily = get_state(conn, "api_daily_error")
+    if api_daily and api_daily["value_text"]:
+        findings.append(SelfCheckFinding(
+            "api_daily_error",
+            f"接口调用跑批上一轮整体失败：{api_daily['value_text']}——见运行日志与监控页",
         ))
 
     # —— C5：告警邮件投递失败（近 24h 计数；SMTP 配置失效的被动观测面）——

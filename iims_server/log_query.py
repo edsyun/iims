@@ -288,6 +288,50 @@ ORDER BY cnt DESC
 LIMIT 1
 """
 
+# —— 接口调用分析（2026-11-17）：log_record 的 Call API 行聚合，夜间跑批入库用（不缓存）。
+#    口径与正则已用生产 GEN_DAY=20261116 全天数据验证（docs/plans/2026-11-17-api-call-stats-prompt.md）。
+#    日志模板：[--<trace>--]-Call API:[<路径>]-[<方法>]-[{参数JSON}]-[<N>ms]-[{响应JSON}]
+#    （LOGGER_CLASS=cn.marmot.common.log.LogAspect，全 INFO 级）。
+#    接口路径 / 耗时 / 响应码都没有独立列，全部从 CONTENT 正则提取；正则必须 raw string +
+#    双反斜杠（SQL 字面量再解一层，同 _LOG_APIS_SQL 的说明），LIKE 的 % 要写 %%（pymysql 整句
+#    % 格式化）。err 口径：响应码**锚定在 ms 段之后**（]\\-[Nms]-[{"code":"…"}）——不锚会吃到
+#    参数 JSON 里的业务 code（生产实测会误吃 8.7 万行）；「响应码不可得」的行不计入 err。
+#    **刻意不按 api != '' 过滤**：空路径行（`Call API:[]`，业务侧切面未记录）的
+#    REGEXP_EXTRACT 无匹配 → 返回空串 → 天然聚成 api='' 组照存——它是数据质量事实，
+#    看板拿它做「未记录路径」汇总提示；排名在页面侧过滤（rank_rows），不在查询侧丢数据。
+_API_CALL_STATS_SQL = r"""
+SELECT REGEXP_EXTRACT(CONTENT, 'Call API:\\[([^\\]]+)\\]', 1) AS api,
+       SOURCE,
+       COUNT(*) AS cnt,
+       ROUND(AVG(CAST(REGEXP_EXTRACT(CONTENT, '\\]\\-\\[(\\d+)ms\\]\\-\\[', 1) AS DOUBLE)), 1) AS avg_ms,
+       ROUND(percentile_approx(CAST(REGEXP_EXTRACT(CONTENT, '\\]\\-\\[(\\d+)ms\\]\\-\\[', 1) AS DOUBLE), 0.95), 1) AS p95_ms,
+       SUM(IF(REGEXP_EXTRACT(CONTENT, '\\]\\-\\[(\\d+)ms\\]\\-\\[\\{\"code\":\"([^\"]+)\"', 2) != ''
+                AND REGEXP_EXTRACT(CONTENT, '\\]\\-\\[(\\d+)ms\\]\\-\\[\\{\"code\":\"([^\"]+)\"', 2) != 'ok',
+              1, 0)) AS err_cnt
+FROM log_record
+WHERE GEN_DAY = %(gen_day)s AND TENANT_ID = %(tenant_id)s
+  AND CONTENT LIKE '%%-Call API:%%'
+GROUP BY api, SOURCE
+ORDER BY cnt DESC
+LIMIT %(max_rows)s
+"""
+
+#: 调用失败是**独立模板**（无 ms 段、无响应 JSON）：`-Call API failure:[<路径>]-…`。
+#: 它与 err 口径互补（实测 prop/getByCode 失败 631 次只走这条模板、响应码提取不到；
+#: hxInvoice/qrcode 失败 530 次只走响应码 0001）——两类信号都不丢，页面分别展示。
+_API_FAILURE_STATS_SQL = r"""
+SELECT REGEXP_EXTRACT(CONTENT, 'Call API failure:\\[([^\\]]+)\\]', 1) AS api,
+       SOURCE,
+       COUNT(*) AS cnt
+FROM log_record
+WHERE GEN_DAY = %(gen_day)s AND TENANT_ID = %(tenant_id)s
+  AND CONTENT LIKE '%%-Call API failure:%%'
+  AND REGEXP_EXTRACT(CONTENT, 'Call API failure:\\[([^\\]]+)\\]', 1) != ''
+GROUP BY api, SOURCE
+ORDER BY cnt DESC
+LIMIT %(max_rows)s
+"""
+
 _AUDIT_FROM = """
 FROM __internal_schema.audit_log
 WHERE is_query = 1 AND state IN ('EOF', 'OK') AND is_internal = 0
@@ -444,6 +488,20 @@ LOG_QUERIES: dict[str, Query] = {
             _NGX_PEAK_SQL,
             ttl=LOG_CACHE_TTL,
             description="入口看板当日峰值分钟（事后口径）",
+        ),
+        # —— 接口调用分析（2026-11-17）：log_record 的 Call API 行聚合，夜间跑批入库用——
+        #    ttl=0：结果是**写库的中间产物**不是页面展示，缓存只会让手动补算拿到旧值。
+        Query(
+            "api.call_stats",
+            _API_CALL_STATS_SQL,
+            ttl=0.0,
+            description="接口调用聚合：路径×服务 的调用量 / 平均耗时 / P95 / 错误数（跑批入库用）",
+        ),
+        Query(
+            "api.failure_stats",
+            _API_FAILURE_STATS_SQL,
+            ttl=0.0,
+            description="调用失败聚合：Call API failure 模板行按 路径×服务 计数（跑批入库用）",
         ),
     )
 }

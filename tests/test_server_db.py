@@ -323,6 +323,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "ops_todo",
         # v31：OpenAPI Token（用户自有的只读机器凭据，只存 sha256）
         "api_token",
+        # v32：接口调用分析聚合表（夜间跑批写入；api='' 的"未记录路径"组刻意保留）
+        "log_api_daily",
     }
     indexes = {
         row["name"]
@@ -358,6 +360,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
             "idx_cmdb_asset_scope", "idx_cmdb_relation_to",
             # v26：日志错误快照——(project, day) 首屏查询 + (run, instance, day) 幂等 upsert
             "idx_log_snap_proj_day", "idx_log_snap_run",
+            # v32：接口调用分析聚合表的按日查询索引
+            "idx_log_api_daily_day",
             # v29：运维待办——(project, status, updated_at) 列表查询 +
             # (project, kind, key) WHERE status != 'resolved' 部分唯一（同对象至多一行未结）
             "idx_ops_todo_project", "idx_ops_todo_open",

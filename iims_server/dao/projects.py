@@ -753,6 +753,71 @@ def weekly_report_view(scope: Scope, conn: sqlite3.Connection, project_id: str) 
     }
 
 
+# ---------- 接口调用分析跑批（迁移 0032，2026-11-17） ----------
+
+
+def list_api_daily_candidates(scope: Scope, conn: sqlite3.Connection) -> list[str]:
+    """接口调用**跑批**的候选项目 slug（调度器用，`INTERNAL` scope 调用）。
+
+    候选 = 项目启用 ∧ 有至少一台**已启用**的 Doris 实例——数据在
+    `dfrhn_db.log_record`，没有 Doris 实例的项目不是候选（也不写 last_error，
+    否则纯巡检项目会每天被记一条"失败"噪音）。与 `list_weekly_report_schedules`
+    刻意分开：第四组调度，last-run 各记各的（AGENTS §4.4）。
+    """
+    base = (
+        "SELECT DISTINCT p.slug AS slug FROM project p"
+        " JOIN db_instance i ON i.project_id = p.slug AND i.kind = 'doris'"
+        " AND i.enabled = 1"
+        " WHERE p.enabled = 1"
+    )
+    ids = scope.visible_ids()
+    if ids is None:
+        return [str(row["slug"]) for row in conn.execute(base + " ORDER BY p.slug")]
+    if not ids:
+        return []
+    marks = ",".join("?" * len(ids))
+    return [
+        str(row["slug"])
+        for row in conn.execute(
+            f"{base} AND p.slug IN ({marks}) ORDER BY p.slug", tuple(sorted(ids))
+        )
+    ]
+
+
+def set_api_daily_state(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    *,
+    error: str = "",
+    now: datetime | None = None,
+) -> None:
+    """写回**上一次接口调用跑批**的结果（调度器 / 手动补算共用，不记审计）。
+
+    与 `set_weekly_report_state` 同一口径：`run_at` 在**尝试后总是写入**（含失败），
+    `error` 只在失败时非空；项目在两轮之间被删掉时静默 no-op、绝不抛。
+    """
+    scope.require(project_id)
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE project SET api_daily_last_run_at=?, api_daily_last_error=?"
+            " WHERE slug=?",
+            (now_text(now), _truncate_error(error), project_id),
+        )
+
+
+def api_daily_state_view(scope: Scope, conn: sqlite3.Connection, project_id: str) -> dict[str, str]:
+    """上次接口调用跑批结果的视图（看板页用）：空 error = 上次尝试成功。"""
+    scope.require(project_id)
+    row = _fetch(conn, project_id)
+    if row is None:
+        raise ProjectNotFoundError(f"项目不存在：{project_id}")
+    return {
+        "last_run_at": row["api_daily_last_run_at"] or "",
+        "last_error": row["api_daily_last_error"] or "",
+    }
+
+
 # ---------- SMTP 邮件通知配置（v17） ----------
 
 

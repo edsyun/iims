@@ -733,6 +733,39 @@ def _self_check_tick() -> None:
         _logger.exception("服务端自检这一轮整体失败（下一轮会照常尝试）")
 
 
+def _api_call_stats_tick() -> None:
+    """接口调用分析（迁移 0032）的调度入口：每天 03:10 聚合上一天的 Call API 行。
+
+    兜底分两层（与 `_retention_tick` 同款骨架）：跑批内部**逐项目隔离**——单项目
+    失败写它自己的 `api_daily_last_error`（自监控 C6 读它），不影响其它项目；
+    整轮崩溃（连库都开不了之类）才写全局 `system_health['api_daily_error']`，
+    成功清空——状态语义是「当前未恢复的异常」。
+    """
+    try:
+        from . import api_call_stats
+
+        results = api_call_stats.run_daily()
+        failed = [r["slug"] for r in results if r["error"]]
+        _logger.info(
+            "接口调用跑批完成：%d 个项目，失败 %d", len(results), len(failed)
+        )
+        conn = db.connect(paths.db_file())
+        try:
+            self_check.set_state(conn, "api_daily_error", "")
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 —— 调度器必须活着，失败留给明天
+        _logger.exception("接口调用跑批这一轮失败（明天会照常尝试）")
+        try:
+            conn = db.connect(paths.db_file())
+            try:
+                self_check.set_state(conn, "api_daily_error", str(exc)[:300])
+            finally:
+                conn.close()
+        except Exception:  # noqa: BLE001 —— 状态写不进只记日志
+            _logger.exception("api_daily_error 状态写回失败")
+
+
 def _weekly_report_tick() -> None:
     """周报定时邮件（迁移 0026）的调度入口：每分钟 tick，到期才真发。
 
@@ -810,6 +843,19 @@ def start(*, master_key: bytes | None = None) -> bool:
             hour=2,
             minute=30,
             id="retention-cleanup",
+            misfire_grace_time=3600,
+            coalesce=True,
+            max_instances=1,
+        )
+        # 接口调用分析（迁移 0032）：每天凌晨 03:10 聚合**上一天**的 Call API 行——
+        # 低峰期且错开 02:30 的保留清理（同宿主 SQLite，两个 cron 不重叠）。跑批幂等
+        # （先删后写），misfire 1 小时内补跑一次无害；错过不补跑，手动补算兜底。
+        instance.add_job(
+            _api_call_stats_tick,
+            "cron",
+            hour=3,
+            minute=10,
+            id="api-call-stats-tick",
             misfire_grace_time=3600,
             coalesce=True,
             max_instances=1,

@@ -156,6 +156,9 @@ DETAIL_KEYS = {
     "delete_cmdb_asset": {"asset_type", "asset_key"},
     "create_cmdb_relation": {"from", "to", "kind"},
     "delete_cmdb_relation": {"from", "to", "kind"},
+    # 接口调用分析（`routes_api_stats.py`，迁移 0032）：手动补算只记日期与写入行数；
+    # 调度跑批不走审计（与周报/保留清理同款，无操作者）。
+    "recompute_api_stats": {"gen_day", "rows"},
 }
 #: 这些动作的 ``detail`` 是**空对象**（没有可记的结构事实，或值本身就是硬边界）。
 EMPTY_DETAIL_ACTIONS = {
@@ -841,6 +844,24 @@ def _run_every_write(
         client.post(
             f"/projects/{slug}/cmdb/assets/{target_asset}/delete",
             data={"csrf_token": token}, follow_redirects=False,
+        ).status_code
+        == 303
+    )
+
+    # ---------- 接口调用分析（routes_api_stats，迁移 0032）----------
+    # 手动补算：Doris 侧用 monkeypatch 换成固定结果（绝不连真库），路由本体照走——
+    # 审计行 detail 只装 gen_day 与 rows（键表核对依赖它真的落一行）。
+    from iims_server import api_call_stats as _api_call_stats
+
+    monkeypatch.setattr(
+        _api_call_stats, "collect_and_store",
+        lambda scope, conn, slug_, *, gen_day, **kwargs: (3, ""),
+    )
+    assert (
+        client.post(
+            f"/projects/{slug}/api-stats/recompute",
+            data={"csrf_token": token, "day": "2026-11-16"},
+            follow_redirects=False,
         ).status_code
         == 303
     )

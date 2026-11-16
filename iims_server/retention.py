@@ -64,6 +64,9 @@ RETENTION_DAYS: dict[str, int] = {
     # 日志错误快照（0026，2026-11-13）：90 天足够日志趋势回溯；与 slow_sql_history 同款取舍。
     # run_id 的外键是 ON DELETE CASCADE，但 180 天的轮次清理不会级联带走 90 天的它，必须单独登记。
     "log_error_snapshot": 90,
+    # 接口调用分析聚合表（0032，2026-11-17）：每天每个 (source, api) 一行的追加型表，
+    # 没有任何外键，漏登记就是只增不减；90 天与其它日志类聚合同档。
+    "log_api_daily": 90,
     "alert_records": 180,
     "inspection_run": 180,
     "audit_log": 365,
@@ -140,6 +143,10 @@ _TABLES: dict[str, str] = {
     "log_error_snapshot": (
         "DELETE FROM log_error_snapshot WHERE id IN "
         "(SELECT id FROM log_error_snapshot WHERE collected_at < ? LIMIT ?)"
+    ),
+    "log_api_daily": (
+        "DELETE FROM log_api_daily WHERE id IN "
+        "(SELECT id FROM log_api_daily WHERE created_at < ? LIMIT ?)"
     ),
     "alert_records": (
         "DELETE FROM alert_records WHERE id IN "

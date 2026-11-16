@@ -45,6 +45,10 @@ INTERNAL_ALLOWED = frozenset(
         # 项目级双通道通知公共层（2026-11-13 运维待办增量）：executor 挂钩路径调用，
         # 读项目 webhook/SMTP 配置，无"当前用户"上下文。
         "iims_server/project_notify.py",
+        # 接口调用分析跑批（迁移 0032）：scheduler 每天 03:10 的 cron 调用，无"当前用户"
+        # 上下文；手动补算走路由层的请求 scope（collect_and_store 收 scope 参数），
+        # 只有 run_daily（调度入口）自取 internal_scope。
+        "iims_server/api_call_stats.py",
     }
 )
 

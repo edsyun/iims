@@ -49,6 +49,7 @@ from .routes_flink import router as flink_router
 from .routes_rocketmq import router as rocketmq_router
 from .routes_k8s import router as k8s_router
 from .routes_cmdb import router as cmdb_router
+from .routes_api_stats import router as api_stats_router
 
 __all__ = ["create_app", "STATIC_DIR"]
 
@@ -280,6 +281,9 @@ def create_app(
     # 运维待办页面（迁移 0029）：`/projects/{project_id}/todos` 与行内 claim/resolve
     # POST，同样多一段不冲突。
     app.include_router(ops_todo_router, prefix=prefix)
+    # 接口调用分析（迁移 0032）：`/projects/{project_id}/api-stats` 与 `.../api-stats/recompute`。
+    # 只读夜间跑批写入的 SQLite 聚合表（首屏零 Doris），多一段不冲突。
+    app.include_router(api_stats_router, prefix=prefix)
 
     # ---------- 异常 → 响应（集中一处，避免每个路由都写一遍） ----------
 

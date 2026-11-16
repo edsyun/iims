@@ -969,6 +969,35 @@ CREATE TABLE IF NOT EXISTS api_token (
 CREATE INDEX IF NOT EXISTS idx_api_token_user ON api_token(user_id, revoked_at);
 """
 
+# 0032：接口调用分析（2026-11-17，口径已用生产 GEN_DAY=20261116 全天数据验证，
+# 见 docs/plans/2026-11-17-api-call-stats-prompt.md）。
+# `log_api_daily` 是夜间跑批的**聚合结果表**：每个 (scope, gen_day, instance, source, api) 一行，
+# 看板只读这张表、首屏零 Doris 查询；`api = ''` 刻意保留——业务侧 LogAspect 未记录路径的
+# 调用占 40%+，聚合成"未记录路径"组由页面单独呈现（不进排名）。
+# avg_ms / p95_ms 可空：拿不到耗时的组（failure-only）不给 key，不用 0 冒充（AGENTS §4 第 3 条）。
+# 追加型表：必须登记 retention.RETENTION_DAYS / _TABLES（90 天），漏登记就是只增不减。
+# project 表的 last-run 刻意独立成列（AGENTS §4.4：与采集/巡检/周报互不覆盖）。
+_M0032_API_CALL_STATS = """\
+CREATE TABLE IF NOT EXISTS log_api_daily (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope       TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    gen_day     INTEGER NOT NULL,
+    instance_id TEXT NOT NULL DEFAULT '',
+    source      TEXT NOT NULL DEFAULT '',
+    api         TEXT NOT NULL DEFAULT '',
+    call_cnt    INTEGER NOT NULL DEFAULT 0,
+    avg_ms      REAL,
+    p95_ms      REAL,
+    err_cnt     INTEGER NOT NULL DEFAULT 0,
+    failure_cnt INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL,
+    UNIQUE (scope, gen_day, instance_id, source, api)
+);
+CREATE INDEX IF NOT EXISTS idx_log_api_daily_day ON log_api_daily(scope, gen_day);
+ALTER TABLE project ADD COLUMN api_daily_last_run_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE project ADD COLUMN api_daily_last_error TEXT NOT NULL DEFAULT '';
+"""
+
 
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
@@ -1061,6 +1090,9 @@ MIGRATIONS: tuple[Migration, ...] = (
     ),
     Migration(
         31, "api_token", _wrap(31, "api_token", _M0031_API_TOKEN)
+    ),
+    Migration(
+        32, "api_call_stats", _wrap(32, "api_call_stats", _M0032_API_CALL_STATS)
     ),
 )
 

@@ -209,6 +209,8 @@ ACTION_LABELS: dict[str, str] = {
     # note（键表契约见 `tests/test_server_audit_secrets.py` 的 DETAIL_KEYS）。
     # `sync_cmdb` 是多对象动作：object_type="cmdb"、object_id 空串（import_bundle 同款口径）。
     "sync_cmdb": "同步资产台账",
+    # 接口调用分析（迁移 0032）：手动补算一天的聚合结果（object_id = gen_day）。
+    "recompute_api_stats": "补算接口调用统计",
     "update_cmdb_asset": "修改台账资产",
     "delete_cmdb_asset": "删除台账资产",
     "create_cmdb_relation": "新增资产关系",
