@@ -5,19 +5,19 @@
 # 用法:
 #   # 通过环境变量提供凭据（推荐，避免硬编码）:
 #   DOCKER_USERNAME=jenkins DOCKER_PASSWORD='Fts-123456' \
-#       ./scripts/build_and_push.sh 1.0.0-Beta
+#       ./scripts/build_and_push.sh 1.1.5
 #
 #   # 指定标签:
 #   DOCKER_USERNAME=jenkins DOCKER_PASSWORD='Fts-123456' \
-#       ./scripts/build_and_push.sh 1.0.0-Beta
+#       ./scripts/build_and_push.sh 1.1.5
 #
 #   # 只构建，不推送:
 #   DOCKER_USERNAME=jenkins DOCKER_PASSWORD='Fts-123456' \
-#       ./scripts/build_and_push.sh 1.0.0-Beta --no-push
+#       ./scripts/build_and_push.sh 1.1.5 --no-push
 #
 #   # 远程构建（在目标服务器上构建，避免跨架构问题）:
 #   REMOTE_HOST=10.0.0.1 DOCKER_USERNAME=jenkins DOCKER_PASSWORD='Fts-123456' \
-#       ./scripts/build_and_push.sh 1.0.0-Beta
+#       ./scripts/build_and_push.sh 1.1.5
 # =============================================================================
 
 set -euo pipefail
@@ -27,7 +27,7 @@ REGISTRY="docker.tcc-cloud.com"
 NAMESPACE="psp"
 IMAGE_NAME="psp-iims"
 # 默认标签（可从命令行覆盖）
-IMAGE_TAG="${1:-1.0.0-Beta}"
+IMAGE_TAG="${1:-1.1.5}"
 FULL_IMAGE="${REGISTRY}/${NAMESPACE}/${IMAGE_NAME}:${IMAGE_TAG}"
 
 # 仓库根目录（脚本所在目录的上一级）
