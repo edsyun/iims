@@ -164,7 +164,7 @@ tr.expanded{background:#f8fbff}
     <div class="brand">
       <span class="dot"></span>
       <span>日志与慢 SQL 分析看板
-        <small>dfrhn_db · log_record / audit_log · 只读</small>
+        <small>dfr_db · log_record / audit_log · 只读</small>
       </span>
     </div>
     <div class="topbar-right">
@@ -293,7 +293,7 @@ tr.expanded{background:#f8fbff}
         <div class="kpi accent-error"><div class="label">最慢耗时</div><div class="value num">2.65<span style="font-size:14px">s</span></div><div class="delta">11-09 14:42</div></div>
         <div class="kpi"><div class="label">平均耗时</div><div class="value num">1.30<span style="font-size:14px">s</span></div><div class="delta">全部成功查询</div></div>
         <div class="kpi"><div class="label">扫描行数</div><div class="value num small">57.1<span style="font-size:13px">亿</span></div><div class="delta">SUM(scan_rows)</div></div>
-        <div class="kpi"><div class="label">涉及库</div><div class="value num">1</div><div class="delta">dfrhn_db</div></div>
+        <div class="kpi"><div class="label">涉及库</div><div class="value num">1</div><div class="delta">dfr_db</div></div>
         <div class="kpi"><div class="label">客户端 IP</div><div class="value num">1</div><div class="delta">10.x.x.x</div></div>
       </div>
 
@@ -483,7 +483,7 @@ const MOCK = (() => {
   const slowDetails = slowTemplates.concat(slowTemplates).map((t, i) => ({
     time: '2026-11-09 ' + ['14:42:29','15:03:40','14:46:40','14:48:02','15:11:19','15:22:08','14:51:33','15:07:41',
                            '14:55:12','15:15:56','14:58:20','15:19:03'][i],
-    user: 'u_dfrhn', ip: '10.x.x.x:18143', db: 'dfrhn_db',
+    user: 'u_dfrhn', ip: '10.x.x.x:18143', db: 'dfr_db',
     ms: t.max - (i % 4) * 37, rows: t.rows - (i % 3) * 10240,
     stmt: t.stmt, digest: ''
   }));

@@ -526,7 +526,7 @@ def recent_hint(rows: Iterable[Mapping[str, Any]], *, gen_day: Any) -> dict[str,
 
 # ---------------------------------------------------------------- nginx 入口看板
 #
-# 2026-11-14 新增：`ngx_access_log`（OpenResty 入口访问日志，Doris `dfrhn_db`）的展示装配。
+# 2026-11-14 新增：`ngx_access_log`（OpenResty 入口访问日志，Doris `dfr_db`）的展示装配。
 # 数据链路与口径见 docs/plans/2026-11-14-openresty-access-dashboard-planning.md：
 # 表里每一个数字都是**「仅经入口流量」**——直连 `:8642` 的流量不经过入口机，不在表里（R9）。
 # 「用户」= IP 级访客：日志刻意不记 Cookie / 任何请求头（凭据红线），日志里没有登录用户身份。

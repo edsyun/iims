@@ -58,7 +58,7 @@ def doris_instance(server_app, project):
             port=9030,
             username="reader",
             password="S3cret-Pass",
-            database="dfrhn_db",
+            database="dfr_db",
             timeout_seconds=10,
             enabled=True,
             note="",
@@ -96,7 +96,7 @@ def _ok_payload(window):
                 [
                     {
                         "group_key": "hash-1",
-                        "db": "dfrhn_db",
+                        "db": "dfr_db",
                         "sql_template": "select * from log_record where content like %s",
                         "exec_count": 129,
                         "max_ms": 2648,
@@ -117,7 +117,7 @@ def _ok_payload(window):
                     {
                         "time": datetime(2026, 11, 9, 1, 2, 3),
                         "query_time": 2648,
-                        "db": "dfrhn_db",
+                        "db": "dfr_db",
                         "user": "root",
                         "client_ip": "10.196.104.34",
                         "stmt_brief": "select * from t where password='hunter2hunter2'",

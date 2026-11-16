@@ -18,8 +18,8 @@
    待办是"巡检 fail 对象"，两者相邻便于从告警页跳过去认领。
 
    2026-11-14 新增 `ngx`（入口看板），插在 logs 之后：同一个 Doris 库的另一面——
-   logs 看业务应用日志（dfrhn_db.log_record），ngx 看 OpenResty 入口访问日志
-   （dfrhn_db.ngx_access_log，用户访问统计/接口性能/并发监控）。相邻符合"从业务日志
+   logs 看业务应用日志（dfr_db.log_record），ngx 看 OpenResty 入口访问日志
+   （dfr_db.log_ngx_access，用户访问统计/接口性能/并发监控）。相邻符合"从业务日志
    追到入口链路"的排障动线。
    ⚠️ 加入口要**三处同步**：下面的 entries、本注释的清单与计数、_CAPABILITY_PATHS。
    只改 entries 与守卫测试会让本注释的计数悄悄过期（页面文案与文档都拿它当出处）。 #}

@@ -2150,7 +2150,7 @@ def test_doris_slow_sql_enhanced_columns_fill_metrics():
         frontends=[_doris_fe()], backends=[_doris_be()],
         audit_rows=[_doris_audit_row(
             "f8acd602deb36e5bd0b0c322cdb27181",
-            db="dfrhn_db",
+            db="dfr_db",
             template="SELECT COUNT(*) FROM LOG_RECORD WHERE CONTENT LIKE '%N100796%'",
             count=1, max_ms=4865, scan_rows=2127569,
             enhanced={

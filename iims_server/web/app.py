@@ -268,7 +268,7 @@ def create_app(
     # 目前也没有 `{log_id}` 动态段，所以模块内顺序无坑（将来加单条详情页要把静态段写前面）。
     app.include_router(logs_router, prefix=prefix)
     # 入口看板（2026-11-14）：`/projects/{project_id}/ngx` 与 `.../ngx/live`。
-    # 同为项目级 Doris 只读页（OpenResty 访问日志 → dfrhn_db.ngx_access_log），
+    # 同为项目级 Doris 只读页（OpenResty 访问日志 → dfr_db.log_ngx_access），
     # 比 `/projects/{project_id}` 多一段、不与通配冲突；`ngx/live` 静态段同上。
     app.include_router(ngx_router, prefix=prefix)
     # 告警状态管理 + 趋势数据 API（v1.1 B8/B9）：`/api/projects/{project_id}/...`

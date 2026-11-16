@@ -219,7 +219,7 @@ LIMIT %(limit)s
 
 # ---------------------------------------------------------------- nginx 入口看板
 #
-# 2026-11-14 新增：`ngx_access_log`（OpenResty 入口访问日志，动态分区表，列见
+# 2026-11-14 新增：`log_ngx_access`（OpenResty 入口访问日志，动态分区表，列见
 # docs/plans/2026-11-14-openresty-access-dashboard-planning.md §4）。
 # 三条硬口径，与 core.log_view 的 ngx 装配段一致：
 # 1. 每条查询都带 `gen_day = %(gen_day)s`（单分区裁剪，guard 的 gen_day_required 默认开）；
@@ -235,7 +235,7 @@ SELECT COUNT(*) AS pv,
        SUM(IF(upstream_addr LIKE '%%,%%', 1, 0)) AS retry_cnt,
        SUM(bytes_sent) AS bytes_out,
        AVG(request_time) AS avg_rt
-FROM ngx_access_log
+FROM log_ngx_access
 WHERE gen_day = %(gen_day)s
 """
 
@@ -243,7 +243,7 @@ _NGX_HOURLY_SQL = """
 SELECT DATE_FORMAT(time, '%H') AS hour_bucket,
        COUNT(*) AS pv,
        SUM(IF(status >= 500, 1, 0)) AS err_cnt
-FROM ngx_access_log
+FROM log_ngx_access
 WHERE gen_day = %(gen_day)s
 GROUP BY hour_bucket
 ORDER BY hour_bucket
@@ -252,7 +252,7 @@ ORDER BY hour_bucket
 _NGX_ROUTES_SQL = """
 SELECT route, server, COUNT(*) AS pv,
        SUM(IF(status >= 500, 1, 0)) AS err_cnt
-FROM ngx_access_log
+FROM log_ngx_access
 WHERE gen_day = %(gen_day)s
 GROUP BY route, server
 ORDER BY pv DESC
@@ -262,7 +262,7 @@ _NGX_TOP_URIS_SQL = """
 SELECT uri, COUNT(*) AS cnt,
        percentile_approx(request_time, 0.95) AS p95,
        SUM(IF(status >= 500, 1, 0)) AS err_cnt
-FROM ngx_access_log
+FROM log_ngx_access
 WHERE gen_day = %(gen_day)s
 GROUP BY uri
 ORDER BY cnt DESC
@@ -271,7 +271,7 @@ LIMIT %(limit)s
 
 _NGX_STATUS_SQL = """
 SELECT status, COUNT(*) AS cnt
-FROM ngx_access_log
+FROM log_ngx_access
 WHERE gen_day = %(gen_day)s
 GROUP BY status
 ORDER BY cnt DESC
@@ -281,7 +281,7 @@ LIMIT 20
 #: 当日峰值分钟（事后口径）。分钟粒度 1440 组对聚合无害（约十几万行/天，F23/规划稿 §3.3）。
 _NGX_PEAK_SQL = """
 SELECT DATE_FORMAT(time, '%H:%i') AS minute_bucket, COUNT(*) AS cnt
-FROM ngx_access_log
+FROM log_ngx_access
 WHERE gen_day = %(gen_day)s
 GROUP BY minute_bucket
 ORDER BY cnt DESC
@@ -408,7 +408,7 @@ LOG_QUERIES: dict[str, Query] = {
             ttl=60.0,
             description="近 N 天按天分布（空态提示用）",
         ),
-        # —— nginx 入口看板（2026-11-14）：表 ngx_access_log，口径见 planning §2/§4 ——
+        # —— nginx 入口看板（2026-11-14）：表 log_ngx_access，口径见 planning §2/§4 ——
         Query(
             "ngx.summary",
             _NGX_SUMMARY_SQL,

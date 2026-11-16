@@ -57,7 +57,7 @@ def doris_instance(server_app, project):
             port=9030,
             username="reader",
             password="S3cret-Pass",
-            database="dfrhn_db",
+            database="dfr_db",
             timeout_seconds=10,
             enabled=True,
             note="",
