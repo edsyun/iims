@@ -1,29 +1,36 @@
 # tests/test_server_routes_ngx.py
 """入口看板（`routes_ngx`）的 HTTP 用例。
 
-**硬约束：不连真库**。所有用例要么走"默认不查 Doris"的分支，要么用 monkeypatch 把
-`routes_ngx.collect` 换成固定载荷——TestClient 里出现任何真实连接都是回归信号
-（与 test_server_routes_logs.py 同一条纪律）。
+**硬约束：不连真库、不碰真共享目录**。所有用例要么走"默认不取数"的分支，要么用
+monkeypatch 把 `routes_ngx.collect` / `collect_lite` 换成固定载荷；lite 数据源的
+目录用 `tmp_path` 造、env 指过去（与 test_server_ngx_lite_source.py 同款纪律）
+——TestClient 里出现任何真实连接 / 真实共享目录都是回归信号。
 
-钉住的六件事：
+钉住的七件事：
 
-1. **首屏不查库**：`GET /ngx` 一次 `collect` 都不能调（单 worker 下查生产库会拖慢全站）；
+1. **首屏不取数**：`GET /ngx` 既不查 Doris（collect 不调）也不扫描共享目录
+   （collect_lite 不调）——单 worker 下重 I/O 只应由用户触发；
 2. **状态可区分**：无实例 / 未载入 / 空 / 正常，文案各自不同，"拿不到"不显示 0；
 3. **口径脚注在场**：「仅经入口流量」「IP 级访客」「事后口径」三句必须出现在页面上
-   ——它们是 R9 / 凭据红线 / D12 的页面级执行；
+   ——它们是 R9 / 凭据红线 / D12 的页面级执行；lite 态另有「保留 14 天」「样本精确分位」；
 4. **导航有入口且可达**：`ngx` 是第 12 个 tab（`test_server_web_project_entries` 另有守卫）；
 5. **凭据不外泄**：`password_enc` 与解密口令都不进 HTML；
-6. **live JSON**：项目不存在 → 404 纯文本；成功态键齐全。
+6. **live JSON**：项目不存在 → 404 纯文本；成功态键齐全；
+7. **双数据源（D-L2）**：默认自动回退（有 Doris 用 Doris，否则共享目录可用 → lite）；
+   手切 lite 但 env 未配置 → failed 态、**不静默回落**；chip 只在 lite 可用时给切换链接。
 """
 
 from __future__ import annotations
+
+import json
+from datetime import date, timedelta
 
 import pytest
 
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
-from iims_server import db, paths
+from iims_server import db, ngx_lite_source, paths
 from iims_server.dao import instances as instances_dao
 from iims_server.dao import projects as projects_dao
 from iims_server.dao.scope import all_scope
@@ -58,7 +65,7 @@ def doris_instance(server_app, project):
             port=9030,
             username="reader",
             password="S3cret-Pass",
-            database="dfrhn_db",
+            database="dfr_db",
             timeout_seconds=10,
             enabled=True,
             note="",
@@ -194,8 +201,150 @@ def test_live_json_shape(admin_client, project, doris_instance, monkeypatch):
     resp = admin_client.get(f"/projects/{project.slug}/ngx/live")
     assert resp.status_code == 200
     body = resp.json()
-    for key in ("state", "summary", "hourly", "routes", "top_uris", "status_dist", "peak"):
+    for key in ("state", "summary", "hourly", "routes", "top_uris", "status_dist", "peak", "source"):
         assert key in body
     assert body["state"] == "ok"
     assert body["project"] == project.slug
     assert body["summary"]["pv"] == 823855
+    assert body["source"] == "doris"
+
+
+# ---------------------------------------------------------------- lite 数据源
+
+
+def _lite_line(**overrides) -> str:
+    """一行 edge_json（字段形态取自现场样例 access.jsonl）。"""
+    base = {
+        "time": "2026-11-15T10:00:00+08:00",
+        "route": "other",
+        "server": "possvc-offline.cdf-hn.com",
+        "remote_addr": "10.178.98.8",
+        "uri": "/adm/",
+        "status": 200,
+        "bytes_sent": 1392,
+        "request_time": 0.002,
+        "upstream_addr": "10.178.8.115:18000",
+    }
+    base.update(overrides)
+    return json.dumps(base, ensure_ascii=False)
+
+
+@pytest.fixture
+def lite_env(tmp_path, monkeypatch):
+    """共享日志目录（tmp_path 造）：web01 节点含今天两行 + 昨天一行（日过滤口径）。"""
+    root = tmp_path / "ngx-share"
+    node = root / "web01"
+    node.mkdir(parents=True)
+    today = date.today()
+    lines = [
+        _lite_line(time=f"{today.isoformat()}T10:00:01+08:00", uri="/adm/",
+                   status=304, request_time=0.002, remote_addr="10.1.1.1"),
+        _lite_line(time=f"{today.isoformat()}T10:00:02+08:00",
+                   uri="/security/imageCaptcha/get", status=200, request_time=0.021,
+                   remote_addr="10.1.1.2"),
+        _lite_line(time=f"{(today - timedelta(days=1)).isoformat()}T10:00:03+08:00",
+                   uri="/adm/", status=500, request_time=1.0, remote_addr="10.1.1.1"),
+    ]
+    (node / "access.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    monkeypatch.setenv(ngx_lite_source.ENV_LITE_DIR, str(root))
+    ngx_lite_source.reset_cache()
+    yield root
+    ngx_lite_source.reset_cache()
+
+
+def test_lite_page_renders(admin_client, project, lite_env):
+    """source=lite + live=1：chip / lite 脚注 / P95 提示在场，实例下拉隐藏，数字来自扫描。"""
+    resp = admin_client.get(f"/projects/{project.slug}/ngx?source=lite&live=1")
+    assert resp.status_code == 200
+    assert "共享目录直读" in resp.text
+    assert "保留 14 天" in resp.text          # lite 脚注（logrotate 窗口）
+    assert "P95 = 样本内精确分位" in resp.text  # lite 的 p95 口径提示
+    assert "Doris 实例" not in resp.text       # lite 态隐藏实例下拉
+    assert "切换到" in resp.text               # chip 里有切回 Doris 的链接
+    # 三句口径脚注照常在场（两版同一套红线）
+    assert "仅经入口流量" in resp.text
+    assert "IP 级访客" in resp.text
+    assert "不冒充实时并发" in resp.text
+    # 状态码分布来自真实扫描（304 × 1、200 × 1；昨天的 500 被日过滤掉）
+    assert "304" in resp.text
+    assert ">500<" not in resp.text
+
+
+def test_lite_json_shape(admin_client, project, lite_env):
+    """live JSON：lite 路径同样键齐全，source / instance / gen_day 定位字段正确。"""
+    resp = admin_client.get(f"/projects/{project.slug}/ngx/live?source=lite")
+    assert resp.status_code == 200
+    body = resp.json()
+    for key in ("state", "summary", "hourly", "routes", "top_uris", "status_dist", "peak"):
+        assert key in body
+    assert body["state"] == "ok"
+    assert body["source"] == "lite"
+    assert body["instance"] == ""
+    assert body["summary"]["pv"] == 2      # 今天的两行（昨天的被日过滤）
+    assert body["summary"]["uv"] == 2
+    assert body["peak"]["minute"] == "10:00"
+    assert body["hourly"][10]["pv"] == 2
+
+
+def test_first_screen_never_scans(admin_client, project, lite_env, monkeypatch):
+    """首屏（无 live=1）一次 collect_lite 都不能调——与"首屏不查 Doris"同一条红线。"""
+    calls = []
+    monkeypatch.setattr(routes_ngx, "collect_lite", lambda *a, **k: calls.append(1))
+    resp = admin_client.get(f"/projects/{project.slug}/ngx?source=lite")
+    assert resp.status_code == 200
+    assert calls == []
+    assert "尚未载入" in resp.text
+    assert "扫描共享日志目录" in resp.text  # lite 版的 not_loaded 文案
+
+
+def test_auto_default_falls_back_to_lite(admin_client, project, lite_env):
+    """D-L2 自动回退：无 Doris 实例 + 共享目录可用 → 默认走 lite（不再显示 no_instance）。"""
+    resp = admin_client.get(f"/projects/{project.slug}/ngx")
+    assert resp.status_code == 200
+    assert "扫描共享日志目录" in resp.text
+    assert "还没有启用的 Doris 实例" not in resp.text
+
+
+def test_auto_default_prefers_doris(admin_client, project, doris_instance, lite_env):
+    """D-L2 自动回退：两源都可用 → 默认 Doris，chip 提供 lite 切换链接。"""
+    resp = admin_client.get(f"/projects/{project.slug}/ngx")
+    assert resp.status_code == 200
+    assert "查 Doris" in resp.text           # Doris 版的 not_loaded 文案
+    assert "切换到" in resp.text             # chip 提供 lite 切换链接
+
+
+def test_manual_lite_without_env_fails(admin_client, project, monkeypatch):
+    """手切 lite 但 env 未配置 → failed 态中文文案，**不静默回落 Doris**。"""
+    monkeypatch.delenv(ngx_lite_source.ENV_LITE_DIR, raising=False)
+    resp = admin_client.get(f"/projects/{project.slug}/ngx?source=lite&live=1")
+    assert resp.status_code == 200
+    assert "未配置" in resp.text
+    assert "IIMS_NGX_LITE_DIR" in resp.text
+
+
+def test_lite_empty_day_reports_rotation(admin_client, project, lite_env):
+    """请求日期超出共享目录内容（文件起始日晚于它）→ 空态说明"已轮转清理"，不冒充 0。"""
+    old_day = (date.today() - timedelta(days=10)).isoformat()
+    resp = admin_client.get(f"/projects/{project.slug}/ngx?source=lite&live=1&day={old_day}")
+    assert resp.status_code == 200
+    assert "轮转清理" in resp.text
+
+
+def test_lite_bad_lines_surface_as_warning(admin_client, project, lite_env):
+    """坏行只折进 warnings（"解析失败 N 行已跳过"），不影响其余数字。"""
+    node = lite_env / "web01" / "access.jsonl"
+    node.write_text(node.read_text(encoding="utf-8") + "not-json\n", encoding="utf-8")
+    ngx_lite_source.reset_cache()
+    resp = admin_client.get(f"/projects/{project.slug}/ngx?source=lite&live=1")
+    assert resp.status_code == 200
+    assert "解析失败 1 行已跳过" in resp.text
+
+
+def test_lite_failed_state_copy(admin_client, project, lite_env):
+    """扫描失败（gzip 损坏）→ failed 态文案可读，KPI 是「—」不是 0。"""
+    (lite_env / "web01" / "access.jsonl.1.gz").write_bytes(b"\x1f\x8bcorrupt")
+    ngx_lite_source.reset_cache()
+    resp = admin_client.get(f"/projects/{project.slug}/ngx?source=lite&live=1")
+    assert resp.status_code == 200
+    assert "日志文件不可读" in resp.text
+    assert "数据暂不可用" in resp.text

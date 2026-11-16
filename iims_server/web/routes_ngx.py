@@ -6,9 +6,16 @@
 ```
 .111/.112 /data/openresty/logs/access.jsonl（edge_json，日志规划稿 §3.7）
   → Vector Doris Sink（入口机独立进程，部署见规划稿 §3.2）
-  → Doris dfrhn_db.ngx_access_log（动态分区，规划稿 §4）
+  → Doris dfr_db.log_ngx_access（动态分区，规划稿 §4）
   → 本页只读（log_query 白名单 ngx.*）
 ```
+
+**lite 数据源（source=lite）**：同一批 edge_json 日志经只读共享目录落到 IIMS 宿主机
+（env `IIMS_NGX_LITE_DIR`，每台入口机一个子目录），扫描式聚合、零状态——
+分层与口径见 docs/designs/2026-11-15-ngx-lite-dashboard-design.md，
+实现在 `iims/core/ngx_lite.py`（纯函数）+ `iims_server/ngx_lite_source.py`（I/O+缓存）。
+lite 聚合行与 Doris SQL **逐键一致**，共用同一套 `log_view.build_ngx_*` 装配与模板；
+唯一刻意口径差异是 p95（lite=样本精确分位，Doris=percentile_approx），写进 lite 脚注。
 
 **每张卡片的脚注都是「仅经入口流量」**：直连 `:8642` 的流量不经过入口机，不在表里
 （R9；日志规划稿 F52/F58）——本页数字不能拿来解释全站指标。
@@ -21,17 +28,17 @@
 Doris **连接凭据是项目级资源**（`db_instance` 表挂 `project_id=slug`，慢 SQL 审计页
 查的 `__internal_schema.audit_log` 同样是集群级数据、同样走项目实例）——本页沿用
 `doris_target` 共享层挑实例/解密，**不新增第二条凭据通道**。入口日志的「全局」属性
-体现在数据内容上（`dfrhn_db.ngx_access_log` 无项目列）；因此本页的 Doris 查询函数
+体现在数据内容上（`dfr_db.log_ngx_access` 无项目列）；因此本页的 Doris 查询函数
 **不取 project `scope` 参数**——这不是违反 AGENTS §2.9：该条约束的是**项目作用域
-查询**，`dfrhn_db.ngx_access_log` 没有项目维度，无可作用域。sqlite 侧的项目/实例
+查询**，`dfr_db.log_ngx_access` 没有项目维度，无可作用域。sqlite 侧的项目/实例
 查询照常带 `scope`（AGENTS §2.9 照常满足）。
 
 ## 页面形态（与 routes_logs 同款，踩过的坑不再踩）
 
-- `workers=1` 写死：**首屏不查 Doris**，点「载入」= `?live=1` 才真正发查询；
+- `workers=1` 写死：**首屏不查 Doris、也不扫描共享目录**，点「载入」= `?live=1` 才真正取数；
 - 五状态各自文案（`no_instance / not_loaded / busy / failed / empty / ok`），
   **"拿不到"一律不显示 0**；
-- 页面不接受任何 SQL：参数只有实例 / 日期（`parse_gen_day` 夹紧）/ live，
+- 页面不接受任何 SQL：参数只有实例 / 日期（`parse_gen_day` 夹紧）/ live / source（受限枚举），
   SQL 全部来自 `log_query` 白名单 + DB-API 占位符；
 - 口令只在 `_core_instance` 解一次、只活在连接池生命周期：不进模板、不进日志、
   不进 URL、不进 JSON。
@@ -41,6 +48,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -48,7 +56,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 from iims.core import log_view
 
-from .. import log_query, rbac
+from .. import log_query, ngx_lite_source, rbac
 from ..dao import projects as projects_dao
 from ..dao.scope import Scope
 from ..models import DbInstance
@@ -89,7 +97,11 @@ def _not_found(request: Request):
 
 
 def _empty_payload(state: str, reason: str = "", *, elapsed_ms: int = 0) -> dict[str, Any]:
-    """统一形状的空载荷——形状必须与成功时**逐键一致**（Jinja2 对缺键静默渲染空）。"""
+    """统一形状的空载荷——形状必须与成功时**逐键一致**（Jinja2 对缺键静默渲染空）。
+
+    `source` 在这里只是占位：页面 / JSON 端点解析出数据源后统一回填
+    （collect 系列只负责各自分支的取数，不决定"本次请求选的是哪个源"）。
+    """
     return {
         "state": state,
         "reason": reason,
@@ -102,6 +114,7 @@ def _empty_payload(state: str, reason: str = "", *, elapsed_ms: int = 0) -> dict
         "peak": None,
         "elapsed_ms": elapsed_ms,
         "cached": False,
+        "source": "",
     }
 
 
@@ -178,6 +191,86 @@ def collect(
         ),
         "elapsed_ms": elapsed,
         "cached": cached,
+        "source": "doris",
+    }
+
+
+# ---------------------------------------------------------------- lite 数据源
+
+#: lite 数据源的状态枚举（设计稿 §2：与 Doris 共用五状态，busy 是连接池专属、lite 不会出）。
+SOURCE_DORIS = "doris"
+SOURCE_LITE = "lite"
+
+
+def _resolve_source(source: str, *, has_doris: bool, lite_ok: bool) -> str:
+    """解析数据源（设计稿 D-L2）：显式参数优先，空 = 自动（有 Doris 用 Doris，否则回退 lite）。
+
+    手工指定 lite 但共享目录未配置 → 仍返回 lite——路由层给出
+    「env 未配置」的 failed 态文案，**不静默回落**（掩盖配置错误比报错更糟）；
+    手工指定未知值 → 当作自动。都没有 → 走 Doris 分支的 no_instance 原文案。
+    """
+    wanted = (source or "").strip().lower()
+    if wanted == SOURCE_LITE:
+        return SOURCE_LITE
+    if wanted == SOURCE_DORIS:
+        return SOURCE_DORIS
+    if has_doris:
+        return SOURCE_DORIS
+    if lite_ok:
+        return SOURCE_LITE
+    return SOURCE_DORIS
+
+
+def collect_lite(day: date, *, top_limit: int) -> dict[str, Any]:
+    """lite 数据源取一屏数据：扫描共享目录 → finalize 行集 → 同一套 `build_ngx_*` 装配。
+
+    与 Doris collect 同纪律：**任何异常都折成状态，不抛**——NFS 断连 / gzip 损坏 /
+    目录未配置都是页面的 failed 态中文文案，路由层不 500。查询顺序同 Doris 路径：
+    概览先行，pv==0 走空态（不再装配其余区块）；行级坏行计数折进 warnings。
+    """
+    try:
+        scan = ngx_lite_source.scan_day(day)
+    except ngx_lite_source.LiteSourceError as exc:
+        return _empty_payload(STATE_FAILED, str(exc))
+    except Exception as exc:  # noqa: BLE001 —— 未预期异常也不能 500
+        _logger.warning("入口看板 lite：扫描共享目录失败：%s", exc)
+        return _empty_payload(STATE_FAILED, "共享日志目录扫描失败，请稍后重试")
+
+    stats = log_view.build_ngx_summary(
+        scan.rows["summary"][0] if scan.rows.get("summary") else None
+    )
+    if stats is None or stats["pv"] == 0:
+        payload = _empty_payload(STATE_EMPTY, elapsed_ms=scan.elapsed_ms)
+        payload["summary"] = stats
+        if scan.files_scanned == 0:
+            payload["reason"] = (
+                "共享目录里没有该日期的日志文件（logrotate 保留 14 天，可能已轮转清理）。"
+            )
+        else:
+            payload["reason"] = "共享目录里有该日期的日志，但当天没有经入口的请求。"
+        return payload
+
+    warnings: list[str] = []
+    if scan.parsed_errors:
+        warnings.append(f"解析失败 {scan.parsed_errors} 行已跳过（坏行不冒充数据）")
+
+    return {
+        "state": STATE_OK,
+        "reason": "",
+        "warnings": warnings,
+        "summary": stats,
+        "hourly": log_view.build_ngx_hourly(scan.rows.get("hourly") or ()),
+        "routes": log_view.build_ngx_routes(scan.rows.get("routes") or ()),
+        "status_dist": log_view.build_ngx_status(scan.rows.get("status") or ()),
+        "top_uris": log_view.build_ngx_top_uris(
+            (scan.rows.get("top_uris") or ())[:top_limit]
+        ),
+        "peak": log_view.build_ngx_peak(
+            scan.rows["peak"][0] if scan.rows.get("peak") else None
+        ),
+        "elapsed_ms": scan.elapsed_ms,
+        "cached": scan.cached,
+        "source": SOURCE_LITE,
     }
 
 
@@ -190,14 +283,16 @@ def ngx_page(
     project_id: str,
     instance: str = Query("", description="Doris 实例 id（留空 = 第一个已启用实例）"),
     day: str = Query("", description="YYYY-MM-DD（留空 = 今天；越界自动夹紧）"),
-    live: str = Query("", description="=1 时真正查询 Doris；首屏不查"),
+    live: str = Query("", description="=1 时真正取数；首屏不查库、不扫描"),
+    source: str = Query("", description="数据源：doris / lite（空 = 自动回退）"),
     conn: sqlite3.Connection = Depends(deps.get_conn),
     scope: Scope = Depends(deps.get_scope),
 ) -> Any:
     """入口看板页面。
 
-    与日志页同款纪律：筛选参数都是受限标量（实例 id / 分区日），没有任何 SQL 片段；
-    日期被 `parse_gen_day` 夹紧到 `[今天-30, 今天]`，"手改 URL 扫历史分区"这条路不存在。
+    与日志页同款纪律：筛选参数都是受限标量（实例 id / 分区日 / 数据源枚举），
+    没有任何 SQL 片段；日期被 `parse_gen_day` 夹紧到 `[今天-30, 今天]`，
+    "手改 URL 扫历史分区"这条路不存在。
     """
     project = projects_dao.get(scope, conn, project_id)
     if project is None:
@@ -207,8 +302,22 @@ def ngx_page(
     selected = _pick_instance(rows, instance)
     gen_day = log_view.parse_gen_day(day or None)
     loaded = live == "1"
+    lite_ok = ngx_lite_source.available()
+    resolved = _resolve_source(source, has_doris=selected is not None, lite_ok=lite_ok)
 
-    if selected is None:
+    if resolved == SOURCE_LITE:
+        if not loaded:
+            payload = _empty_payload(
+                STATE_NOT_LOADED,
+                "尚未载入。点「载入看板数据」按当前日期扫描共享日志目录"
+                "（单进程下重 I/O 只应由用户触发）。",
+            )
+        else:
+            payload = collect_lite(
+                date.fromisoformat(log_view.gen_day_to_date(gen_day)),
+                top_limit=TOP_URIS,
+            )
+    elif selected is None:
         payload = _empty_payload(
             STATE_NO_INSTANCE,
             "本项目还没有启用的 Doris 实例——入口日志表在 Doris 上，"
@@ -222,6 +331,7 @@ def ngx_page(
         )
     else:
         payload = collect(project, selected, gen_day=gen_day)
+    payload["source"] = resolved
 
     return render(
         request,
@@ -233,6 +343,8 @@ def ngx_page(
         day_options=log_view.date_options(selected=day or None),
         live=loaded,
         payload=payload,
+        source=resolved,
+        lite_available=lite_ok,
         base_path=f"/projects/{project.slug}/ngx",
     )
 
@@ -245,6 +357,7 @@ def ngx_live(
     project_id: str,
     instance: str = Query(""),
     day: str = Query(""),
+    source: str = Query(""),
     conn: sqlite3.Connection = Depends(deps.get_conn),
     scope: Scope = Depends(deps.get_scope),
 ) -> Any:
@@ -259,13 +372,22 @@ def ngx_live(
 
     rows = _doris_instances(scope, conn, project.slug)
     selected = _pick_instance(rows, instance)
-    if selected is None:
+    gen_day = log_view.parse_gen_day(day or None)
+    resolved = _resolve_source(
+        source, has_doris=selected is not None, lite_ok=ngx_lite_source.available()
+    )
+    if resolved == SOURCE_LITE:
+        payload = collect_lite(
+            date.fromisoformat(log_view.gen_day_to_date(gen_day)), top_limit=TOP_URIS
+        )
+    elif selected is None:
         payload = _empty_payload(STATE_NO_INSTANCE, "本项目还没有启用的 Doris 实例")
     else:
-        payload = collect(project, selected, gen_day=log_view.parse_gen_day(day or None))
+        payload = collect(project, selected, gen_day=gen_day)
+    payload["source"] = resolved
     return JSONResponse({
         **payload,
         "project": project.slug,
         "instance": selected.id if selected else "",
-        "gen_day": log_view.parse_gen_day(day or None),
+        "gen_day": gen_day,
     })

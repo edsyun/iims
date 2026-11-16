@@ -230,13 +230,15 @@ uvicorn **只能单 worker**，因为：
 | `IIMS_ADMIN_PASSWORD` | — | 首次 init 的管理员口令（**从环境变量或 TTY 取，不进 compose 文件**） |
 | `IIMS_AUTO_INIT` | `"1"` | 首次启动自动 init；之后改 `"0"` 避免每次重启重跑 |
 | `TZ` | `Asia/Shanghai` | 容器时区 |
+| `IIMS_NGX_LITE_DIR` | `/app/log`（compose 默认，`${IIMS_NGX_LITE_DIR-/app/log}`） | 入口看板 lite 数据源：共享日志目录在**容器内**的挂载点（compose 以 `:ro` 挂入）。`.env` 写 `IIMS_NGX_LITE_DIR=`（空）= 关闭 lite 源；目录缺失 = lite 不可用，看板页走失败态、**绝不显示 0** |
 
-宿主机侧的（只影响 compose 怎么挂盘，**不进容器**）：`.env` 里的这两个键——
+宿主机侧的（只影响 compose 怎么挂盘，**不进容器**）：`.env` 里的这三个键——
 
 | 变量 | 默认值 | 用途 |
 | --- | --- | --- |
 | `IIMS_DATA_HOST_DIR` | `/mnt/disk1/work/psp/iims/iims-data` | 挂到容器 `/var/lib/iims` 的**宿主**目录 |
 | `IIMS_SECRET_HOST_DIR` | `/mnt/disk1/work/psp/iims/iims-secret` | 挂到容器 `/etc/iims` 的**宿主**目录 |
+| `APP_LOG_DIR` | `/mnt/disk1/work/psp/iims/app-log` | 入口机共享日志目录挂到容器 `/app/log`（`:ro`）的**宿主**目录。约定子目录 = 节点：每台入口机一个子目录 `web01/`、`web02/`（各含 `access.jsonl` 及其轮转件；app11 实际挂载点以现场为准） |
 
 > ⚠️ `.env` 只对 compose 文件里写成 `${…}` 的键生效。往 `.env` 里加一个 compose 没引用的键
 > （或 compose 里硬编码了字面量）**不会报错，也完全没作用**——"改了没反应"最难查。
@@ -455,9 +457,10 @@ The path /mnt/disk1/work/psp/iims/iims-secret is not shared from the host ...
 在 `.env`（已 gitignore）里把宿主目录指到仓库内即可，compose 会自动用相对路径解析：
 
 ```bash
-# .env —— 本地开发追加这两行
+# .env —— 本地开发追加这三行（lite 本地目录随便造几个 jsonl 行即可；不设 = lite 不可用）
 IIMS_DATA_HOST_DIR=./.devdata/data
 IIMS_SECRET_HOST_DIR=./.devdata/secret
+APP_LOG_DIR=./.devdata/openresty
 ```
 
 ```bash

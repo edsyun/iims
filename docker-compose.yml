@@ -1,7 +1,7 @@
 services:
   iims:
     build: .
-    image: docker.tcc-cloud.com/psp/iims:${IIMS_VERSION:-1.2.0}
+    image: docker.tcc-cloud.com/psp/iims:${IIMS_VERSION:-1.1.4}
     restart: unless-stopped
     logging:
       driver: json-file
@@ -18,8 +18,8 @@ services:
       IIMS_CONTEXT_PATH: ${IIMS_CONTEXT_PATH-/iims}
       TZ: Asia/Shanghai
       IIMS_COOKIE_SECURE: "0"
-      IIMS_ADMIN_PASSWORD: ${IIMS_ADMIN_PASSWORD:-Fts#20260929}
-      IIMS_ADMIN_USERNAME: ${IIMS_ADMIN_USERNAME:-admin}
+      IIMS_ADMIN_PASSWORD: ${IIMS_ADMIN_PASSWORD:-}
+      IIMS_ADMIN_USERNAME: ${IIMS_ADMIN_USERNAME:-}
       IIMS_AUTO_INIT: ${IIMS_AUTO_INIT:-1}
       # 运行日志级别（应用命名空间 + uvicorn 共用；默认 info）。
       IIMS_LOG_LEVEL: ${IIMS_LOG_LEVEL-info}
@@ -28,15 +28,20 @@ services:
       # （应用内 10MB × 5 轮转，见 iims_server/logging_setup.py）。
       # stderr 双写保留：docker compose logs 与 json-file（100m × 3）照常可用。
       IIMS_LOG_FILE: /var/lib/iims/logs/iims-server.log
-
-    # 宿主目录走变量，默认值 = 生产服务器上的路径（不写 `.env` 时行为与过去逐字一致）。
-    # 为什么必须可覆盖：这些是**生产机**的绝对路径，换台机器（尤其 macOS 开发机）根本没有
-    # `/mnt/disk1`，Docker Desktop 会直接拒绝启动容器（mounts denied: not shared from the host）。
-    # 本地开发在 `.env` 里指到仓库内的目录即可，见 docs/dev/server-ops.md §7.2。
+      # 入口看板 lite 数据源（docs/designs/2026-11-15-ngx-lite-dashboard-design.md §3）：
+      # 指向 nginx 共享日志根（APP_LOG_DIR 挂载点），其下 web01/ web02/ 为两台入口机的
+      # access.jsonl（edge_json）。`-`（不带冒号）同 IIMS_CONTEXT_PATH 先例：.env 里显式写
+      # IIMS_NGX_LITE_DIR=（空）= 关闭 lite 源，不写才取默认 /app/log。
+      IIMS_NGX_LITE_DIR: ${IIMS_NGX_LITE_DIR-/app/log}
+      # 宿主目录走变量，默认值 = 生产服务器上的路径（不写 `.env` 时行为与过去逐字一致）。
+      # 为什么必须可覆盖：这些是**生产机**的绝对路径，换台机器（尤其 macOS 开发机）根本没有
+      # `/mnt/disk1`，Docker Desktop 会直接拒绝启动容器（mounts denied: not shared from the host）。
+      # 本地开发在 `.env` 里指到仓库内的目录即可，见 docs/dev/server-ops.md §7.2。
     volumes:
       - ${IIMS_DATA_HOST_DIR:-/mnt/disk1/work/psp/iims/iims-data}:/var/lib/iims
       - ${IIMS_SECRET_HOST_DIR:-/mnt/disk1/work/psp/iims/iims-secret}:/etc/iims
-
+      # `:ro` 是 lite 数据源的只读纪律（设计稿 §8）：IIMS 对入口日志只读，绝不写共享目录。
+      - ${APP_LOG_DIR:-/mnt/disk1/work/psp/iims/app-log}:/app/log:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys;r=urllib.request.urlopen('http://127.0.0.1:8642/healthz',timeout=2);sys.exit(0 if r.status==200 else 1)"]
       interval: 10s
@@ -46,3 +51,4 @@ services:
 
     ports:
       - "0.0.0.0:8642:8642"
+
