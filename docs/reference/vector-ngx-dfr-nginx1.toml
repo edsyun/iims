@@ -1,0 +1,40 @@
+# OpenResty 入口访问日志 → Doris（dfr_db.log_ngx_access）
+# 链路：ngx_access → parse_json → enrich → doris；运行用户 cdf-sa；凭据走环境变量 VECTOR_DORIS_PASSWORD。
+# 口径：表内全部为「仅经入口流量」（R9）。手册：docs/dev/ngx-vector-doris.md §5.1
+
+data_dir = "/var/lib/vector-ngx"                       # checkpoint 持久化（轮转后水位凭它续读）
+
+[sources.ngx_access]
+type = "file"
+include = ["/data/openresty/logs/access.jsonl"]        # 只匹配主文件，不含 .1 等轮转件
+read_from = "beginning"                                # 首次启动从文件头读；不想补历史改 "end"
+fingerprint.strategy = "checksum"
+
+[transforms.parse_json]                                # 0.61.0 的 file source 不做 JSON 解码，每行进 .message
+type = "remap"
+inputs = ["ngx_access"]
+source = '''
+. = parse_json!(.message)
+'''
+
+[transforms.enrich]
+type = "remap"
+inputs = ["parse_json"]
+source = '''
+.node = "dfr-nginx1"
+.gen_day = format_timestamp!(parse_timestamp!(.time, "%Y-%m-%dT%H:%M:%S%z"), "%Y%m%d")
+'''
+
+[sinks.doris]
+type = "doris"
+inputs = ["enrich"]
+endpoints = ["http://10.178.8.134:30080", "http://10.178.8.135:30080", "http://10.178.8.136:30080"]
+database = "dfr_db"
+table = "log_ngx_access"
+label_prefix = "ngxlog"                                # 防重 label：{prefix}_{db}_{table}_{ts}_{uuid}
+encoding.codec = "json"
+batch.max_events = 1000
+batch.timeout_secs = 15
+auth.strategy = "basic"
+auth.user = "ngx_writer"
+auth.password = "${VECTOR_DORIS_PASSWORD}"             # 环境变量注入（/etc/vector-ngx/env），绝不写进本文件

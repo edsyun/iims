@@ -20,10 +20,10 @@
 1. **数据流定稿（D10 口头拍板）**：
    `.111/.112` 的 `/data/openresty/logs/access.jsonl`（`edge_json`，日志规划稿 §3.7）
    → **Vector Doris Sink**（两台各一个独立进程，Stream Load 直推，label 防重）
-   → **Doris 表 `dfrhn_db.ngx_access_log`**（按天动态分区，对齐 `log_record` 先例）
+   → **Doris 表 `dfr_db.log_ngx_access`**（按天动态分区，对齐 `log_record` 先例）
    → **IIMS 只读看板页**（复用日志页「首屏不查库」模式，SQL 白名单）。
 2. **口径红线（不可谈判）**：看板**每一个指标**的脚注都注明
-   **「仅经入口流量 · 数据源 `ngx_access_log` · 节点 = 主备两台分别展示」**。
+   **「仅经入口流量 · 数据源 `log_ngx_access` · 节点 = 主备两台分别展示」**。
    依据：直连 `:8642` 通路存在（F52「直连 HTTP 必须」+ F58 compose `0.0.0.0:8642:8642`），
    直连流量不经过入口 → 入口日志不是 IIMS 全量（R9）。
 3. **三类需求的覆盖与缺口**：访问统计 / 接口性能 / **事后**并发（QPS 分桶）由本链路完整覆盖；
@@ -98,9 +98,14 @@
 | --- | --- |
 | 链路选型 | **A：Doris 管道**（2026-11-14 口头选定；B/C/D/E 备选与排除理由见提示词 §4 对比表） |
 | 管道形态 | **① Vector Doris Sink**（同日口头选定；Filebeat 插件排除为主选——社区外部插件维护链劣势；Kafka+Routine Load 待 D9 有眉目；Stream Load 脚本为 D12 接受分钟级批次时的回退路径） |
+| 管道形态（**2026-11-15 改定**） | **② Filebeat Doris 插件**（apache/doris 官方 extension 二进制，直推 Stream Load；查证修正：原生 Filebeat 无 http output，「零插件直连」不存在，三路线对比见[采集手册 §0](../dev/ngx-filebeat-doris.md)；原排除理由针对「社区外部插件」，查证后为 Doris 官方 extension，但 beats 7.17.5 钉版代价保留；Vector 手册转备选存档） |
 | 定稿程序 | 两次均为口头拍板——本稿 §6 汇总后随规划评审一并复确认 |
 
 ### 3.2 Vector 部署设计【草案】
+
+> **实施手册已单列**：[docs/dev/ngx-vector-doris.md](../dev/ngx-vector-doris.md)
+> （前置核对、Doris 侧账号、安装、配置全文、凭据/防火墙、启动验证、轮转专项验收、
+> 回滚与故障表——部署时以手册为准，本节保留设计依据）。
 
 ```toml
 # /etc/vector-ngx/vector.toml —— .111 与 .112 各一份，仅 node 字段不同
@@ -124,8 +129,8 @@ source = '''
 type = "doris"
 inputs = ["enrich"]
 endpoints = ["http://<doris-fe-host>:8030"]      # FE HTTP；生产地址按 D14 细则提供
-database = "dfrhn_db"
-table = "ngx_access_log"
+database = "dfr_db"
+table = "log_ngx_access"
 label_prefix = "ngxlog"                           # 防重 label：{prefix}_{db}_{table}_{ts}_{uuid}
 encoding.codec = "json"
 batch.max_events = 1000
@@ -146,7 +151,7 @@ auth.password = "${VECTOR_DORIS_PASSWORD}"        # 环境变量注入，systemd
 - **beta 状态复核**：doris sink 在 vector.dev 官方文档内为 beta（需 Doris ≥ 1.0），
   at-least-once + label 防重——实施前按部署时点 Vector 版本复核状态与已知 issue。
 - **凭据面（D14 强制项，2026-11-14 随拍板升级）**：Doris 凭据落在两台入口机（公网边缘）→
-  ① 专用账号 `ngx_writer` 仅对 `ngx_access_log` INSERT；② 凭据经 systemd `EnvironmentFile`（0600）
+  ① 专用账号 `ngx_writer` 仅对 `log_ngx_access` INSERT；② 凭据经 systemd `EnvironmentFile`（0600）
   注入，不进 vector.toml、不进任何产物；③ Doris FE 8030 在入口机 ufw（已 active，F26）上
   仅对 FE 地址放行；④ Doris 侧网络面确认 FE 对入口机 IP 可达（数据平台配合项）。
 
@@ -161,9 +166,9 @@ combined 34 MB/天（F23 实测）；`edge_json` 单行约 400–550 B → **约
 ## 4. Doris 表设计（第 3 批成果）【草案，字段对齐 edge_json】
 
 ```sql
-CREATE DATABASE IF NOT EXISTS dfrhn_db;   -- 已存在（log_record 同库），仅示意
+CREATE DATABASE IF NOT EXISTS dfr_db;   -- 已存在（log_record 同库），仅示意
 
-CREATE TABLE dfrhn_db.ngx_access_log (
+CREATE TABLE dfr_db.log_ngx_access (
     time          DATETIME     NOT NULL,          -- $time_iso8601
     gen_day       VARCHAR(8)   NOT NULL,          -- 'YYYYMMDD'，分区键（对齐 log_record.GEN_DAY 先例）
     node          VARCHAR(16),                    -- dfr-nginx1 / dfr-nginx2（Vector enrich 注入）
@@ -196,7 +201,7 @@ DISTRIBUTED BY HASH(node) BUCKETS 1                -- 小体量 1 bucket 足够
 PROPERTIES (
     "dynamic_partition.enable" = "true",
     "dynamic_partition.time_unit" = "DAY",
-    "dynamic_partition.start" = "-30",             -- 保留 30 天（D11 拍板，可改 -90）
+    "dynamic_partition.start" = "-90",             -- 保留 30 天（D11 拍板，可改 -90）
     "dynamic_partition.end" = "3",
     "dynamic_partition.prefix" = "p",
     "replication_num" = "2"                        -- 按集群默认，数据平台确认
@@ -282,12 +287,12 @@ V8（UV 口径）、V11/R9（直连面量化）、V6（体量精确化）。
 
 | 期 | 内容 | 估工 | 出口判据 |
 | --- | --- | --- | --- |
-| P看-0 | **Doris 表创建 + Vector 两台部署 + 数据流验证**（需变更窗口 + 数据平台配额 + D14 凭据落地） | S~M | `ngx_access_log` 有两台数据且 `node` 正确；`logrotate -f` 后 Vector 水位不重不漏（专项验收）；Doris 侧 label 无重复拒绝告警；入口机 ufw 仅新放行 FE 8030 |
+| P看-0 | **Doris 表创建 + Vector 两台部署 + 数据流验证**（需变更窗口 + 数据平台配额 + D14 凭据落地） | S~M | `log_ngx_access` 有两台数据且 `node` 正确；`logrotate -f` 后 Vector 水位不重不漏（专项验收）；Doris 侧 label 无重复拒绝告警；入口机 ufw 仅新放行 FE 8030 |
 | P看-1 | **IIMS 只读看板页**（§5 三区块 + 口径脚注 + SQL 白名单）+ 离线测试全绿 | S~M | 页面三类卡片可出数；脚注齐全；单测覆盖多值取值 / `gen_day` / 打码；不连真实 Doris 的测试通过（AGENTS §2.2） |
 | P看-2（可选） | stub_status 实时并发卡（D12 拍板后）+ 本地快照表（§5.3） | S | 实时卡两台分列、不相加；快照表已登记 `retention._TABLES` |
 
 **上线前置清单**：① D8 已上线（`edge_json` 落盘，§3.7.5 验收通过）；② A13/D0 已关闭；
-③ 数据平台确认 `dfrhn_db` 配额与 `replication_num`；④ D11/D12/D13 拍板；⑤ D14 凭据落地；
+③ 数据平台确认 `dfr_db` 配额与 `replication_num`；④ D11/D12/D13 拍板；⑤ D14 凭据落地；
 ⑥ 变更窗口（两台装 Vector + 建表）。
 
 ---

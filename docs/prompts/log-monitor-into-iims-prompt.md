@@ -210,7 +210,7 @@ def build_log_view(snapshot_rows, live_rows=None) -> dict     # 两条通道共�
 | --- | --- | --- |
 | 时间过滤 | **必须** `GEN_DAY = YYYYMMDD`（RANGE 分区 34→1） | **没有** `GEN_DAY`，只能 `time >= ... AND time < ...` |
 | 分区 | 按天，约 34 个 | 按天，默认保留 30 天 |
-| 库 | `dfrhn_db` | `__internal_schema` |
+| 库 | `dfr_db` | `__internal_schema` |
 | 固定过滤 | `TENANT_ID = ?` | `is_query=1 AND state IN ('EOF','OK') AND is_internal=0` |
 
 **通用铁律**：
@@ -441,7 +441,7 @@ docs/designs/2026-11-13-log-query-cache-pool-assessment.md   # ✅ 建连/池化
 
 ---
 
-## 附录 A · 生产实测基线（2026-11-13，`dfrhn_db`）
+## 附录 A · 生产实测基线（2026-11-13，`dfr_db`）
 
 可直接作为 mock 与验收对照：
 

@@ -319,7 +319,7 @@
 | F8  | `client_max_body_size 100m`（文档契约 24m）                                                                                                                                                     | 现场 `nginx.conf`；`docs/dev/server-ops.md:189-191`、`:267`、`:285`                                                                              |
 | F9  | `client_ip()` 只信任回环对端 XFF，取最右非空条目                                                                                                                                                         | `iims_server/web/deps.py:283-320`；`docs/dev/server-ops.md:184-188`、`:286-287`                                                               |
 | F10 | 应用运行日志：`logging_setup` 只配 `iims` / `iims_server` 两棵树，接线点唯一在 `_cmd_serve`；凭据绝不进日志；**刻意不做 request-id 中间件**                                                                                  | `docs/designs/2026-11-08-logging-design.md:51-62`、`:113-118`、`:142-150`、§2 非目标 2                                                            |
-| F11 | IIMS 已有「日志错误」能力，但数据源是 **Doris 里的业务应用日志表** `dfrhn_db.log_record`，IIMS 只是只读消费者                                                                                                              | `iims_server/web/routes_logs.py:1-35`；`iims_server/dao/log_snapshot.py:1-19`；`docs/designs/2026-11-13-log-query-cache-pool-assessment.md:4` |
+| F11 | IIMS 已有「日志错误」能力，但数据源是 **Doris 里的业务应用日志表** `dfr_db.log_record`，IIMS 只是只读消费者                                                                                                              | `iims_server/web/routes_logs.py:1-35`；`iims_server/dao/log_snapshot.py:1-19`；`docs/designs/2026-11-13-log-query-cache-pool-assessment.md:4` |
 | F12 | 时序 scope 全集的权威是 `timeseries.py` 的 docstring；`metric_timeseries` 保留 90 天；新增追加型表必须登记 `retention._TABLES`                                                                                    | `iims_server/timeseries.py` 模块 docstring；`iims_server/retention.py` `RETENTION_DAYS` / `_TABLES`；`docs/dev/architecture.md` 模块清单            |
 | F13 | 主动告警只吃内存对象，不读 `item_result`；默认阈值唯一来源是 `dao/alert_rules.DEFAULT_THRESHOLDS`                                                                                                                | `docs/plans/2026-11-13-v1.2-roadmap-planning.md` F1；`iims_server/dao/alert_rules.py` `DEFAULT_THRESHOLDS`；`AGENTS.md` §4.4                  |
 | F14 | 红线：不自研 Prometheus/Zabbix 替代品（对接而非自研）；单 worker；表为唯一权威；§2.9 scope 第一参数无默认值                                                                                                                  | `docs/plans/2026-11-13-v1.2-roadmap-planning.md` §4；`AGENTS.md` §2.9                                                                        |
@@ -888,6 +888,10 @@ error_log /data/openresty/logs/iims_error.log warn;
 
 #### 3.7.5 目录准备与验收（两台，顺序先备后主）
 
+> **实施手册已单列**：[docs/dev/ngx-edge-json-rollout.md](../dev/ngx-edge-json-rollout.md)
+> （按 2026-11-14 现场 `nginx.conf` 定制的逐行改动、`/iims` 归属核对项、消费者排查、
+> 先备后主顺序、回滚与降级路径 B——窗口操作以手册为准，本节保留设计依据与验收判据）。
+
 ```bash
 sudo install -d -o cdf-sa -g cdf-sa -m 0755 /data/openresty/logs
 sudo mkdir -p /usr/local/openresty/nginx/conf/conf.d          # F16：当前无该目录
@@ -1206,7 +1210,7 @@ metrics/logs 后端（**不是 Doris，也不进 IIMS**）。此前 A10 的担�
 | ~~**D. 对接已有 OTel Collector**（第 5 批曾下调为 S）~~ | ~~新增 `filelog` receiver + 独立 pipeline~~ | — | ❌ **第 7 批 F47 否决：组件属其它团队、项目组不可使用**。技术上可行 ≠ 组织上可用；不得改它的配置、不得借它的 exporter。**集中日志改归 D9（外部阻塞，暂不建卡）** |
 
 关于 C 的重要澄清：IIMS **已有**日志监控页（`routes_logs.py`）、`log_error_snapshot`（0026，90 天保留）、
-`DB_LOG_ERROR_*` 单源配置（F11），但那是**只读查询业务应用已写入 Doris 的 `dfrhn_db.log_record`**。
+`DB_LOG_ERROR_*` 单源配置（F11），但那是**只读查询业务应用已写入 Doris 的 `dfr_db.log_record`**。
 IIMS 从来不负责「把日志采集进仓」。把 nginx access log 送进 Doris 是数据管道的工作，
 不能因为「IIMS 有日志页」就低估 C 的成本。
 
