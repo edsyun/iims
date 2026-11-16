@@ -1,11 +1,12 @@
-# netcheck — 联通性检测工具（Win7 x64 / macOS）
+# netcheck — 联通性检测工具（Win7 x64 / x86 / macOS）
 
 面向 **Windows 7 SP1 x64** 与 **macOS** 的**单文件命令行工具**：一键检测 POS 相关域名 / IP 的
 DNS、TCP、TLS 与 HTTP 连通性，顺带体检本机 TLS 1.2 能力，产出自包含 HTML 报告、CSV、JSON
 与可一键复制的纯文本结论。
 
 - 单文件、无安装、无依赖、不需管理员、不写系统目录、不上传数据：
-  Windows 用 `netcheck.exe`，macOS 用 `netcheck-macos`（通用二进制，Intel / Apple Silicon 都能跑）。
+  Windows 用 `netcheck.exe`（x64）或 `netcheck-windows-386.exe`（32 位系统），
+  macOS 用 `netcheck-macos`（通用二进制，Intel / Apple Silicon 都能跑）。
 - 只读：**绝不修改注册表、系统设置或目标服务**；注册表只读、HTTP 只发一次 GET。
 - 面向现场：先连 VPN，再双击 / 执行，30 秒内拿到可贴进工单 / 群聊的结论。
 
@@ -198,6 +199,7 @@ GO=/path/to/go1.20/bin/go ./build.sh darwin     # 只出 macOS 产物
 | 文件 | 平台 |
 | --- | --- |
 | `dist/netcheck.exe` | Windows 7 SP1 x64 |
+| `dist/netcheck-windows-386.exe` | Windows 7 SP1 x86（32 位） |
 | `dist/netcheck-darwin-arm64` | macOS Apple Silicon |
 | `dist/netcheck-darwin-amd64` | macOS Intel |
 | `dist/netcheck-macos` | 通用二进制（lipo 合并 + ad-hoc 签名） |
@@ -209,6 +211,7 @@ GO=/path/to/go1.20/bin/go ./build.sh darwin     # 只出 macOS 产物
 
 ```bash
 objdump -p dist/netcheck.exe | grep -i subsystem   # 应为 6.1 / Windows CUI
+file dist/netcheck-windows-386.exe                 # PE32 executable (console) Intel 80386
 file dist/netcheck-macos                           # Mach-O universal binary (x86_64 arm64)
 ./dist/netcheck-macos --version
 ```
@@ -246,8 +249,12 @@ go test ./...
 
 ## 10. 已知限制
 
-- 支持范围：Windows 7 SP1 x64 与 macOS（Intel / Apple Silicon）。32 位 Win7、WinXP、Linux 不在支持范围
-  （Linux 源码可编译，但本机 TLS 体检与系统栈实测不适用）。
+- 支持范围：Windows 7 SP1（x64 用 `netcheck.exe`，**32 位用 `netcheck-windows-386.exe`**）与
+  macOS（Intel / Apple Silicon）。WinXP、Linux 不在支持范围（Linux 源码可编译，但本机 TLS 体检
+  与系统栈实测不适用）。
+- 32 位 exe 请只用于 32 位系统：在 64 位 Windows 上运行时，本机 TLS 体检读注册表拿到的是
+  WOW64 重定向视图（`HKLM\SOFTWARE` 之下），三档结论可能失真；连接性检测（DNS/TCP/TLS/HTTP）
+  不受影响。64 位系统请用 x64 版。
 - Go 的 TLS 栈与系统栈不同：连接性结论代表"网络与目标服务是否可达"，
   浏览器能否打开还要看本机 TLS 1.2 与加密套件（用 `--local-tls` / `--system-tls-probe` 交叉验证）。
 - 证书问题默认记 `WARN`，不会把"链路通但证书不受信"误判为断链；需要严格口径用 `--cert-strict`。

@@ -36,15 +36,23 @@ require_go120() {
     esac
 }
 
-build_windows() {
-    require_go120
+# GOARCH=amd64 → dist/netcheck.exe（x64，历史分发名不变）；GOARCH=386 → dist/netcheck-windows-386.exe（32 位 Win7）。
+# Go 的 windows/386 产物同为纯静态 PE，Win7 SP1 x86 可直接运行。
+build_windows_arch() {
+    local arch="$1" out="$2"
     # 不使用 UPX：压缩后的 exe 常被杀软误报。
-    GOOS=windows GOARCH=amd64 CGO_ENABLED=0 "$GO_BIN" build \
+    GOOS=windows GOARCH="$arch" CGO_ENABLED=0 "$GO_BIN" build \
         -trimpath -buildvcs=false \
         -ldflags "-s -w -X main.version=${VERSION}" \
-        -o dist/netcheck.exe .
-    sha256 dist/netcheck.exe
-    echo "完成：dist/netcheck.exe（v${VERSION}，Win7 x64）"
+        -o "dist/${out}" .
+    sha256 "dist/${out}"
+    echo "完成：dist/${out}（v${VERSION}，Win7 ${arch}）"
+}
+
+build_windows() {
+    require_go120
+    build_windows_arch amd64 netcheck.exe
+    build_windows_arch 386 netcheck-windows-386.exe
 }
 
 build_darwin() {
