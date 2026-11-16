@@ -54,7 +54,7 @@ Win7 上 Go 1.20 的证书链校验走 CryptoAPI，macOS 上走系统 Keychain �
 | `strict` | FAIL | 要求"干净的可访问页面"时使用 |
 | 具体状态码（如 `401`） | 精确匹配 | 等于该码 PASS，否则 FAIL |
 
-## 3. 内置目标（12 条）
+## 3. 内置目标（10 条）
 
 | 名称 | 分组 | 地址 | 口径 |
 | --- | --- | --- | --- |
@@ -62,14 +62,15 @@ Win7 上 Go 1.20 的证书链校验走 CryptoAPI，macOS 上走系统 Keychain �
 | possvc-offline | 应用 | https://possvc-offline.cdf-hn.com/adm/ | 2xx |
 | posstore | 应用 | https://posstore.cdf-hn.com/pos/adm/ | 2xx |
 | possvc | 应用 | https://possvc.cdf-hn.com/pos/adm/ | 2xx |
-| backend-110 | 后端 | 10.178.8.110:443 | 仅 TLS（telnet） |
-| backend-24 | 后端 | 10.196.104.24:443 | 仅 TLS（telnet） |
-| update-cos | 文件 | https://pos-update-txyprod-cos.cdf-hn.com/ | 链路通 |
-| file-124 / 141 / 142 | 文件 | 10.178.8.124/141/142:80 | 链路通 |
-| file-47 / 48 | 文件 | 10.181.8.47/48:80 | 链路通 |
+| update-cos | 文件 | pos-update-txyprod-cos.cdf-hn.com:443 | 仅 TLS（telnet） |
+| pos-file | 文件 | pos-file.cdf-hn.com:443 | 仅 TLS（telnet） |
+| pos-file1 | 文件 | https://pos-file1.cdf-hn.com/123.txt | 2xx（文件可下载） |
+| pos-file2 / 3 / 4 | 文件 | pos-file2/3/4.cdf-hn.com:443 | 仅 TLS（telnet） |
 
-原始清单里的 4 个浏览器地址与 4 个 telnet 443 域名是同一批主机，已合并为 4 条应用目标（同时检测
-`/adm/` 与 `/pos/adm/` 页面），因此去重后是 12 条而不是 16 条。
+原始清单共 15 个地址（10 个 telnet 443 + 5 个浏览器地址）：4 个应用域名的 telnet 与 `/adm/`
+页面是同一批主机，合并为 4 条应用目标；pos-file1 的 telnet 与 `/123.txt` 合并为 1 条 https 目标；
+其余 5 个纯 telnet 地址（update-cos、pos-file、pos-file2/3/4）按「仅 TLS」检测——去重后 10 条，
+而不是 15 条。
 
 ## 4. 用法
 
@@ -84,7 +85,7 @@ xattr -d com.apple.quarantine netcheck-macos   # 提示“无法验证开发者�
 ```
 
 ```text
-netcheck-macos                       内置 12 条目标完整检测
+netcheck-macos                       内置 10 条目标完整检测
 netcheck-macos --local-tls           只体检本机 TLS 1.2
 netcheck-macos --targets my.csv      自定义清单（全量替换内置）
 netcheck-macos --open-browser        额外用 Safari 打开 4 个应用后台页面
@@ -222,8 +223,9 @@ go test ./...
 
 ### Win7 x64
 
-1. 未连 VPN 运行一次：4 个应用域名应 `FAIL`（DNS 失败），说明检测生效而非假通过。
-2. 连上 VPN 再运行：应用与文件服务器应 `PASS` 或带证书 `WARN`；后端 VIP 应 TLS 握手成功。
+1. 未连 VPN 运行一次：应用与文件域名应 `FAIL`（DNS 失败），说明检测生效而非假通过。
+2. 连上 VPN 再运行：应用与文件服务器应 `PASS` 或带证书 `WARN`；仅 TLS 目标
+   （update-cos / pos-file / pos-file2-4）应 TLS 握手成功，`pos-file1` 的 `/123.txt` 应返回 2xx。
 3. 控制台中文、颜色正常，无乱码（UTF-16 直写控制台，不依赖代码页）。
 4. 结束后按 `C`，粘贴到记事本：中文、换行、结论完整。
 5. 双击 HTML 报告：IE11 能打开、表格正常、点「复制全部结果」能复制。

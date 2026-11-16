@@ -97,10 +97,14 @@ func TestRenderLocalTLS(t *testing.T) {
 
 func TestRenderConsoleTableFits80Columns(t *testing.T) {
 	var results []Result
+	enabled := 0
 	for _, tg := range builtinTargets() {
 		results = append(results, Result{Target: tg, Verdict: VerdictPass, Elapsed: 123 * time.Millisecond})
+		if tg.Enabled {
+			enabled++
+		}
 	}
-	out := stripColorMarks(renderConsole(ReportMeta{Version: "1.0.0"}, "内置清单", 12, 12, testOptions(), results, nil, nil, false))
+	out := stripColorMarks(renderConsole(ReportMeta{Version: "1.0.0"}, "内置清单", len(results), enabled, testOptions(), results, nil, nil, false))
 	inTable := false
 	for _, line := range strings.Split(out, "\n") {
 		if strings.HasPrefix(line, "#  ") {

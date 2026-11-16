@@ -10,21 +10,21 @@ import (
 )
 
 // builtinTargets 是编译进 exe 的默认清单，与 targets.sample.csv 保持一致。
-// 按原始巡检清单去重后共 12 条：4 个应用入口、2 个后端 VIP、6 个文件服务器地址。
+// 按现场清单（10 个 telnet 443 + 5 个浏览器地址）去重后共 10 条：
+// 4 个应用域名 telnet 与 /adm/ 页面是同一批主机，合并为 https 目标；
+// pos-file1 的 telnet 与 /123.txt 同主机，合并为一条 https 目标；其余 5 个纯 telnet 走仅 TLS。
 func builtinTargets() []Target {
 	return []Target{
 		{Name: "posstore-offline", Group: "应用", Host: "posstore-offline.cdf-hn.com", Port: 443, Scheme: "https", Path: "/adm/", Expect: "2xx", Enabled: true},
 		{Name: "possvc-offline", Group: "应用", Host: "possvc-offline.cdf-hn.com", Port: 443, Scheme: "https", Path: "/adm/", Expect: "2xx", Enabled: true},
 		{Name: "posstore", Group: "应用", Host: "posstore.cdf-hn.com", Port: 443, Scheme: "https", Path: "/pos/adm/", Expect: "2xx", Enabled: true},
 		{Name: "possvc", Group: "应用", Host: "possvc.cdf-hn.com", Port: 443, Scheme: "https", Path: "/pos/adm/", Expect: "2xx", Enabled: true},
-		{Name: "backend-110", Group: "后端", Host: "10.178.8.110", Port: 443, Scheme: "tls", Enabled: true},
-		{Name: "backend-24", Group: "后端", Host: "10.196.104.24", Port: 443, Scheme: "tls", Enabled: true},
-		{Name: "update-cos", Group: "文件", Host: "pos-update-txyprod-cos.cdf-hn.com", Port: 443, Scheme: "https", Path: "/", Expect: "any", Enabled: true},
-		{Name: "file-124", Group: "文件", Host: "10.178.8.124", Port: 80, Scheme: "http", Path: "/", Expect: "any", Enabled: true},
-		{Name: "file-141", Group: "文件", Host: "10.178.8.141", Port: 80, Scheme: "http", Path: "/", Expect: "any", Enabled: true},
-		{Name: "file-142", Group: "文件", Host: "10.178.8.142", Port: 80, Scheme: "http", Path: "/", Expect: "any", Enabled: true},
-		{Name: "file-47", Group: "文件", Host: "10.181.8.47", Port: 80, Scheme: "http", Path: "/", Expect: "any", Enabled: true},
-		{Name: "file-48", Group: "文件", Host: "10.181.8.48", Port: 80, Scheme: "http", Path: "/", Expect: "any", Enabled: true},
+		{Name: "update-cos", Group: "文件", Host: "pos-update-txyprod-cos.cdf-hn.com", Port: 443, Scheme: "tls", Enabled: true},
+		{Name: "pos-file", Group: "文件", Host: "pos-file.cdf-hn.com", Port: 443, Scheme: "tls", Enabled: true},
+		{Name: "pos-file1", Group: "文件", Host: "pos-file1.cdf-hn.com", Port: 443, Scheme: "https", Path: "/123.txt", Expect: "2xx", Enabled: true},
+		{Name: "pos-file2", Group: "文件", Host: "pos-file2.cdf-hn.com", Port: 443, Scheme: "tls", Enabled: true},
+		{Name: "pos-file3", Group: "文件", Host: "pos-file3.cdf-hn.com", Port: 443, Scheme: "tls", Enabled: true},
+		{Name: "pos-file4", Group: "文件", Host: "pos-file4.cdf-hn.com", Port: 443, Scheme: "tls", Enabled: true},
 	}
 }
 

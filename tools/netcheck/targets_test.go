@@ -9,8 +9,8 @@ import (
 
 func TestBuiltinTargetsShape(t *testing.T) {
 	targets := builtinTargets()
-	if len(targets) != 12 {
-		t.Fatalf("内置目标应为 12 条（去重后），实际 %d 条", len(targets))
+	if len(targets) != 10 {
+		t.Fatalf("内置目标应为 10 条（去重后），实际 %d 条", len(targets))
 	}
 	groups := map[string]int{}
 	names := map[string]bool{}
@@ -31,7 +31,7 @@ func TestBuiltinTargetsShape(t *testing.T) {
 			t.Errorf("tls 目标不应带 path/expect：%+v", cp)
 		}
 	}
-	want := map[string]int{"应用": 4, "后端": 2, "文件": 6}
+	want := map[string]int{"应用": 4, "文件": 6}
 	for g, n := range want {
 		if groups[g] != n {
 			t.Errorf("分组 %s 应为 %d 条，实际 %d 条", g, n, groups[g])
@@ -89,7 +89,7 @@ func TestLoadTargetsMissingFallsBackToBuiltin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("非显式缺失不应报错：%v", err)
 	}
-	if len(targets) != 12 || source != "内置清单" {
+	if len(targets) != 10 || source != "内置清单" {
 		t.Fatalf("应回退内置清单，实际 %d 条 / %s", len(targets), source)
 	}
 }
