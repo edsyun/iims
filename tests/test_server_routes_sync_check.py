@@ -349,7 +349,7 @@ def test_run_manual_success(admin_client, project, mysql_instance, monkeypatch):
     def _fake(scope, conn_, slug, pair_, *, day, trigger_kind, **kwargs):
         seen["trigger"] = trigger_kind
         seen["day"] = day
-        return {"run_id": 1, "status": "ok", "table_total": 2,
+        return {"run_id": 1, "day": day, "status": "ok", "table_total": 2,
                 "table_fail": 0, "table_warn": 0, "error": ""}
 
     monkeypatch.setattr(sync_check, "check_pair", _fake)

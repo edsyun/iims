@@ -942,7 +942,7 @@ def _run_every_write(
     monkeypatch.setattr(
         _sync_check, "check_pair",
         lambda scope_, conn_, project_id_, pair_, *, day, trigger_kind, **kwargs: {
-            "run_id": 1, "status": "ok", "table_total": 2, "table_fail": 0,
+            "run_id": 1, "day": day, "status": "ok", "table_total": 2, "table_fail": 0,
             "table_warn": 0, "error": "",
         },
     )

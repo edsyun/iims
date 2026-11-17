@@ -424,14 +424,11 @@ def run_check(
     pair = sync_dao.get_pair(scope, conn, project_id, pair_id)
     if pair is None:
         return _not_found(request)
-    from datetime import datetime
-
-    moment = datetime.now()
-    day = sync_check.yesterday_int(moment)
     try:
-        summary = sync_check.check_pair(
-            scope, conn, project_id, pair,
-            day=day, trigger_kind="manual", now=moment,
+        # 手动入口统一走 run_pair_manual（trigger=manual、目标日=昨天、不发通知都在它里面）；
+        # 审计的 day 从 summary 取（与真实写进 run 行的 day 同源）。
+        summary = sync_check.run_pair_manual(
+            scope, conn, project_id, pair_id,
             only_table=(table or "").strip(), full_checksum=full == "1",
         )
     except Exception as exc:  # noqa: BLE001 —— 失败折成中文 flash，绝不 500
@@ -454,7 +451,7 @@ def run_check(
         project_id=project_id,
         object_type="sync_pair",
         object_id=pair_id,
-        detail={"pair": pair.name, "day": day, "table": (table or "").strip()},
+        detail={"pair": pair.name, "day": summary["day"], "table": (table or "").strip()},
     )
     return _redirect(request, project_id, flash, pair=pair_id)
 

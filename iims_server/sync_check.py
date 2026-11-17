@@ -453,8 +453,8 @@ def _check_one_table(
     # C1 全表行数
     if cfg.get("row_count"):
         try:
-            src_rows = _to_int(_fetchall(source_conn, f"SELECT COUNT(*) AS cnt FROM {quote_ident(table)}")[0][0])
-            tgt_rows = _to_int(_fetchall(target_conn, f"SELECT COUNT(*) AS cnt FROM {quote_ident(table)}")[0][0])
+            src_rows = _to_int(cell(_fetchall(source_conn, f"SELECT COUNT(*) AS cnt FROM {quote_ident(table)}")[0], 0, "cnt"))
+            tgt_rows = _to_int(cell(_fetchall(target_conn, f"SELECT COUNT(*) AS cnt FROM {quote_ident(table)}")[0], 0, "cnt"))
             if src_rows is None or tgt_rows is None:
                 raise ValueError("COUNT 结果不可解析")
             result["source_rows"], result["target_rows"] = src_rows, tgt_rows
@@ -470,8 +470,8 @@ def _check_one_table(
     # C2 水位差（延迟信号）
     if watermark:
         try:
-            src_wm = _fetchall(source_conn, f"SELECT MAX({quote_ident(watermark)}) AS wm FROM {quote_ident(table)}")[0][0]
-            tgt_wm = _fetchall(target_conn, f"SELECT MAX({quote_ident(watermark)}) AS wm FROM {quote_ident(table)}")[0][0]
+            src_wm = cell(_fetchall(source_conn, f"SELECT MAX({quote_ident(watermark)}) AS wm FROM {quote_ident(table)}")[0], 0, "wm")
+            tgt_wm = cell(_fetchall(target_conn, f"SELECT MAX({quote_ident(watermark)}) AS wm FROM {quote_ident(table)}")[0], 0, "wm")
             result["source_watermark"] = _fmt_watermark(src_wm)
             result["target_watermark"] = _fmt_watermark(tgt_wm)
             if src_wm is not None or tgt_wm is not None:
@@ -548,7 +548,7 @@ def check_pair(
         scope, conn, project_id,
         pair_id=pair.id, pair_name=pair.name, day=int(day), trigger_kind=trigger_kind, now=now,
     )
-    summary = {"run_id": run_id, "status": "error", "table_total": 0,
+    summary = {"run_id": run_id, "day": int(day), "status": "error", "table_total": 0,
                "table_fail": 0, "table_warn": 0, "error": ""}
 
     tables = [t for t in pair.tables if t.get("enabled", True)]
