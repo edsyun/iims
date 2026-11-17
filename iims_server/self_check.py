@@ -106,12 +106,13 @@ def collect_findings(conn: sqlite3.Connection, now: datetime) -> list[SelfCheckF
     """
     findings: list[SelfCheckFinding] = []
 
-    # —— C1/C2/C3/C6：project 表四组调度状态（采集 / 巡检 / 周报 / 接口跑批）——
+    # —— C1/C2/C3/C6/C8：project 表五组调度状态（采集 / 巡检 / 周报 / 接口跑批 / 数据对账）——
     rows = conn.execute(
         "SELECT slug, name, schedule_enabled, schedule_last_ok, schedule_last_error,"
         " schedule_last_run_at, inspect_last_error, inspect_last_run_at,"
         " weekly_report_last_error, weekly_report_last_run_at,"
-        " api_daily_last_error, api_daily_last_run_at"
+        " api_daily_last_error, api_daily_last_run_at,"
+        " sync_check_last_error, sync_check_last_run_at"
         " FROM project WHERE enabled = 1 ORDER BY slug"
     ).fetchall()
     for row in rows:
@@ -155,6 +156,17 @@ def collect_findings(conn: sqlite3.Connection, now: datetime) -> list[SelfCheckF
                 f"「{name}」上一次接口调用聚合未成功：{row['api_daily_last_error']}"
                 "——见「接口调用分析」页（可手动补算）",
             ))
+        # C8 数据对账跑批失败（迁移 0033）：列里只记「执行失败」（链路连不上/密钥不可
+        # 读等无法对账）——「发现差异」（fail）是 finding 不是执行失败，走只报忧通知与
+        # 对账页，不进这列。窗口同款 25h：次日到点的尝试会覆盖或清空。
+        if row["sync_check_last_error"] and _within(
+            row["sync_check_last_run_at"], now, COLLECT_FAIL_WINDOW
+        ):
+            findings.append(SelfCheckFinding(
+                f"sync_check_fail:{row['slug']}",
+                f"「{name}」上一次数据对账未成功：{row['sync_check_last_error']}"
+                "——见「数据对账」页（链路配置或目标端可达性）",
+            ))
 
     # —— C4：保留清理失败（_retention_tick 写入，成功清空）——
     retention = get_state(conn, "retention_error")
@@ -172,6 +184,15 @@ def collect_findings(conn: sqlite3.Connection, now: datetime) -> list[SelfCheckF
         findings.append(SelfCheckFinding(
             "api_daily_error",
             f"接口调用跑批上一轮整体失败：{api_daily['value_text']}——见运行日志与监控页",
+        ))
+
+    # —— C9：数据对账跑批整轮失败（_sync_check_tick 写入，成功清空）——
+    # 与 C8 的分工同 C6/C7：C9 = 整轮崩了（连库都开不了之类），互补不合并。
+    sync_check_error = get_state(conn, "sync_check_error")
+    if sync_check_error and sync_check_error["value_text"]:
+        findings.append(SelfCheckFinding(
+            "sync_check_error",
+            f"数据对账跑批上一轮整体失败：{sync_check_error['value_text']}——见运行日志与监控页",
         ))
 
     # —— C5：告警邮件投递失败（近 24h 计数；SMTP 配置失效的被动观测面）——

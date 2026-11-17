@@ -45,6 +45,9 @@ __all__ = [
     "DB_METRICS_HISTORY_TAIL_LINES",
     "DB_SLOW_SQL_DEFAULT_SECONDS",
     "DB_LONG_TRX_WARN_SECONDS",
+    "SYNC_CHECK_LAG_GRACE_SECONDS",
+    "SYNC_CHECK_WATERMARK_LAG_WARN_SECONDS",
+    "SYNC_CHECK_QUERY_TIMEOUT_SECONDS",
     "DB_SLOW_SQL_TOP_N",
     "DB_DORIS_SLOW_SQL_LOOKBACK_DAYS",
     "DB_DORIS_SLOW_SQL_TOP_N",
@@ -155,6 +158,13 @@ DB_DORIS_SLOW_SQL_SPIKE_MIN_COUNT = 5    # 触发突增提示的最小单日次�
 # 与上面 Doris 的按天口径语义不同（按天分区 vs 轮次间对比），不通用、不横比。
 DB_SLOW_SQL_SPIKE_RATIO = 3.0            # 本轮次数 / 上轮次数 的触发倍数（起步值，待评审）
 DB_SLOW_SQL_SPIKE_MIN_DELTA = 5          # 触发突增提示的最小绝对增量（条，滤掉小样本噪声）
+
+# 数据同步对账（MySQL → TDSQL-C，迁移 0033；2026-11-18）。AGENTS.md §4 第 4 条挂号：
+# 对账阈值唯一来源，别处不许复刻；首版不进 alert_rules、不接告警引擎（对账是每日一次
+# 性结论，发现差异直接走只报忧通知，与告警引擎的连续指标检测模式不同构）。
+SYNC_CHECK_LAG_GRACE_SECONDS = 300           # 对账窗口两端各内缩的缓冲（秒）：尾部 5 分钟残余并入下一轮窗口
+SYNC_CHECK_WATERMARK_LAG_WARN_SECONDS = 600  # 源/目标水位差 warning 档（秒）；负值（目标超前 = 口径异常）同样 warning
+SYNC_CHECK_QUERY_TIMEOUT_SECONDS = 300.0     # 对账查询超时（秒）：COUNT/校验和可能扫大表，远超巡检默认 5s
 
 # 日志错误快照（log_error_snapshot，随巡检轮次落库；2026-11-13）。采集口径必须与
 # 日志监控页的实时通道**逐字一致**（同一条 SQL 文本、同一个租户默认值），否则

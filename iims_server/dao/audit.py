@@ -211,6 +211,14 @@ ACTION_LABELS: dict[str, str] = {
     "sync_cmdb": "同步资产台账",
     # 接口调用分析（迁移 0032）：手动补算一天的聚合结果（object_id = gen_day）。
     "recompute_api_stats": "补算接口调用统计",
+    # 数据同步对账（`routes_sync_check.py`，迁移 0033）：链路三动作 + 探测 + 手动对账 +
+    # 调度配置。detail 只记名称/布尔/计数，**绝不记**目标库口令明文或密文。
+    "create_sync_pair": "新建同步链路",
+    "update_sync_pair": "修改同步链路",
+    "delete_sync_pair": "删除同步链路",
+    "probe_sync_tables": "探测对账源表清单",
+    "run_sync_check": "手动执行数据对账",
+    "set_sync_check_schedule": "配置数据对账调度",
     "update_cmdb_asset": "修改台账资产",
     "delete_cmdb_asset": "删除台账资产",
     "create_cmdb_relation": "新增资产关系",

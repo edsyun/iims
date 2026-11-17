@@ -779,6 +779,40 @@ def _weekly_report_tick() -> None:
         _logger.exception("周报定时发送这一轮整体失败（同日判重挡重复，下周窗口兜底）")
 
 
+def _sync_check_tick() -> None:
+    """数据同步对账（迁移 0033）的调度入口：每分钟 tick，到期才真跑。
+
+    与周报 tick 同为 60s 轮询——到期判断全在 `sync_check.due_sync_checks` 纯函数
+    （项目级时刻，同日判重），tick 白跑只是一次轻量 SELECT。兜底分两层
+    （与 `_api_call_stats_tick` 同款骨架）：跑批内部逐项目隔离（链路级失败折成
+    run error + 项目列 `sync_check_last_error`，自监控 C8 读它）；整轮崩溃才写全局
+    `system_health['sync_check_error']`（C9），成功清空。
+    """
+    try:
+        from . import sync_check
+
+        results = sync_check.run_due_sync_checks()
+        failed = [r["slug"] for r in results if r["error"]]
+        _logger.info(
+            "数据对账跑批完成：%d 个项目到期，执行失败 %d", len(results), len(failed)
+        )
+        conn = db.connect(paths.db_file())
+        try:
+            self_check.set_state(conn, "sync_check_error", "")
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 —— 调度器必须活着，失败留给下一轮 tick
+        _logger.exception("数据对账跑批这一轮失败（下一轮会照常尝试）")
+        try:
+            conn = db.connect(paths.db_file())
+            try:
+                self_check.set_state(conn, "sync_check_error", str(exc)[:300])
+            finally:
+                conn.close()
+        except Exception:  # noqa: BLE001 —— 状态写不进只记日志
+            _logger.exception("sync_check_error 状态写回失败")
+
+
 def start(*, master_key: bytes | None = None) -> bool:
     """启动进程内调度器。抢不到文件锁（多副本）、本平台没有 `fcntl`
     （多副本防线不成立）、或启动**中途失败**（apscheduler 构造 / 注册 / `start()` 抛异常）
@@ -868,6 +902,17 @@ def start(*, master_key: bytes | None = None) -> bool:
             "interval",
             seconds=TICK_SECONDS,
             id="weekly-report-tick",
+            max_instances=1,
+            coalesce=True,
+        )
+        # 数据同步对账（迁移 0033）：同为 60s tick + `due_sync_checks` 纯函数到期判断
+        # （项目级时刻默认 03:30，错开 02:30 保留清理 / 03:10 接口跑批——对账是重查询，
+        # 同刻叠跑会加倍数据库压力）。单独注册：失败与其它 tick 互不牵连。
+        instance.add_job(
+            _sync_check_tick,
+            "interval",
+            seconds=TICK_SECONDS,
+            id="sync-check-tick",
             max_instances=1,
             coalesce=True,
         )

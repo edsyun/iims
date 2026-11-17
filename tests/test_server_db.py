@@ -325,6 +325,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "api_token",
         # v32：接口调用分析聚合表（夜间跑批写入；api='' 的"未记录路径"组刻意保留）
         "log_api_daily",
+        # v33：数据同步对账——链路配置（非追加型）+ 对账轮次与表级明细（追加型，进 retention）
+        "sync_pair", "sync_check_run", "sync_check_table_result",
     }
     indexes = {
         row["name"]
@@ -362,6 +364,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
             "idx_log_snap_proj_day", "idx_log_snap_run",
             # v32：接口调用分析聚合表的按日查询索引
             "idx_log_api_daily_day",
+            # v33：数据同步对账——链路 (scope, enabled) 候选查询 + 轮次/明细的 scope/run 查询
+            "idx_sync_pair_scope", "idx_sync_check_run_scope", "idx_sync_check_table_run",
             # v29：运维待办——(project, status, updated_at) 列表查询 +
             # (project, kind, key) WHERE status != 'resolved' 部分唯一（同对象至多一行未结）
             "idx_ops_todo_project", "idx_ops_todo_open",

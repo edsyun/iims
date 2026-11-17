@@ -1,7 +1,7 @@
 # iims_server/api_call_stats.py
 """接口调用分析（迁移 0032）：夜间跑批聚合 Doris 应用日志的 Call API 行 + 看板装配。
 
-## 数据链路与口径（docs/plans/2026-11-17-api-call-stats-prompt.md，生产已验证）
+## 数据链路与口径（docs/prompts/2026-11-17-api-call-stats-prompt.md，生产已验证）
 
 ```
 Doris dfrhn_db.log_record（LOGGER_CLASS=cn.marmot.common.log.LogAspect 的 Call API 行）

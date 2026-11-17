@@ -159,6 +159,17 @@ DETAIL_KEYS = {
     # 接口调用分析（`routes_api_stats.py`，迁移 0032）：手动补算只记日期与写入行数；
     # 调度跑批不走审计（与周报/保留清理同款，无操作者）。
     "recompute_api_stats": {"gen_day", "rows"},
+    # 数据同步对账（`routes_sync_check.py`，迁移 0033）：链路三动作只记名称与
+    # `password_changed` 布尔（密文与明文绝不进 detail，flink 同款）；
+    # 探测记实例名/库名/计数；手动对账记链路名、目标日与表名（表名为用户可控串，
+    # 进 detail 就必须过本模块的全表扫描——`_run_every_write` 里真的要走一遍）；
+    # 调度配置记开关与时刻。**绝不记**口令明文/密文、探测到的表清单原文（可能很长）。
+    "create_sync_pair": {"name"},
+    "update_sync_pair": {"name", "password_changed"},
+    "delete_sync_pair": {"name"},
+    "probe_sync_tables": {"instance", "database", "count"},
+    "run_sync_check": {"pair", "day", "table"},
+    "set_sync_check_schedule": {"state", "time"},
 }
 #: 这些动作的 ``detail`` 是**空对象**（没有可记的结构事实，或值本身就是硬边界）。
 EMPTY_DETAIL_ACTIONS = {
@@ -861,6 +872,100 @@ def _run_every_write(
         client.post(
             f"/projects/{slug}/api-stats/recompute",
             data={"csrf_token": token, "day": "2026-11-16"},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+
+    # ---------- 数据同步对账（routes_sync_check，迁移 0033）----------
+    # 源实例用 DAO 造（口令 = SECRET_1，密文只入库、不进审计）；探测与对账的连库点
+    # 全部 monkeypatch（绝不连真库），路由本体照走——键表核对依赖这些动作真的落审计行。
+    # 链路三动作覆盖 create / update（password_changed 两态）/ delete；对账覆盖手动触发。
+    from iims_server import secretstore as _secretstore
+    from iims_server import sync_check as _sync_check
+    from iims_server.dao import instances as _instances_dao
+
+    _conn = db.connect(paths.db_file())
+    try:
+        _src = _instances_dao.create(
+            all_scope(), _conn, slug, name="对账源实例", kind="mysql", host="10.0.0.31",
+            port=3306, username="reader", password=SECRET_1, database="appdb",
+            timeout_seconds=5, enabled=True, note="",
+            master_key=_secretstore.load_master_key(),
+        )
+    finally:
+        _conn.close()
+
+    monkeypatch.setattr(_sync_check, "probe_table_names", lambda core: ["t_orders", "t_users"])
+    assert (
+        client.post(
+            f"/projects/{slug}/sync-check/probe",
+            data={"csrf_token": token, "source_instance": _src.id, "source_database": "appdb"},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+
+    _tables_text = "t_orders,updated_at,1,1\nt_users,,1,0"
+    assert (
+        client.post(
+            f"/projects/{slug}/sync-check/pairs",
+            data={"csrf_token": token, "name": "主从对账", "source_instance": _src.id,
+                  "source_database": "appdb", "target_host": "10.0.0.32",
+                  "target_port": "3306", "target_user": "ro", "target_password": SECRET_2,
+                  "target_database": "appdb", "tables": _tables_text, "enabled": "1"},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    _conn = db.connect(paths.db_file())
+    try:
+        _pair_id = _conn.execute(
+            "SELECT id FROM sync_pair WHERE scope=? AND name=?", (slug, "主从对账")
+        ).fetchone()["id"]
+    finally:
+        _conn.close()
+    # 更新：口令留空 = 不修改（password_changed=False 分支）
+    assert (
+        client.post(
+            f"/projects/{slug}/sync-check/pairs",
+            data={"csrf_token": token, "pair_id": _pair_id, "name": "主从对账(改名)",
+                  "source_instance": _src.id, "source_database": "appdb",
+                  "target_host": "10.0.0.32", "target_port": "3306", "target_user": "ro",
+                  "target_password": "", "target_database": "appdb",
+                  "tables": _tables_text, "enabled": "1"},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+
+    monkeypatch.setattr(
+        _sync_check, "check_pair",
+        lambda scope_, conn_, project_id_, pair_, *, day, trigger_kind, **kwargs: {
+            "run_id": 1, "status": "ok", "table_total": 2, "table_fail": 0,
+            "table_warn": 0, "error": "",
+        },
+    )
+    assert (
+        client.post(
+            f"/projects/{slug}/sync-check/run",
+            data={"csrf_token": token, "pair_id": _pair_id},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert (
+        client.post(
+            f"/projects/{slug}/sync-check/schedule",
+            data={"csrf_token": token, "enabled": "1", "time": "03:30"},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert (
+        client.post(
+            f"/projects/{slug}/sync-check/pairs/delete",
+            data={"csrf_token": token, "pair_id": _pair_id},
             follow_redirects=False,
         ).status_code
         == 303

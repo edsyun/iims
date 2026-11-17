@@ -1,15 +1,16 @@
 {# 项目级二级导航（2026-11-12）：全项目子页面共用的页首导航，单一来源。
-   结构 = 轻量面包屑（项目 / {name}）+ 14 个功能 tab（当前页高亮，深层页归属一级入口）。
+   结构 = 轻量面包屑（项目 / {name}）+ 15 个功能 tab（当前页高亮，深层页归属一级入口）。
    ⚠️ 宏体内**不能**直接读全局上下文（同 _export_macro/_schedule_macro 的告诫）——
    slug / name / context_path / current_path 全部由调用方显式传入；
    current_path 传 request.url.path（render() 经 Starlette 注入 request）。
 
-   入口清单是**权威 14 入口**（与 tests/test_server_web_project_entries.py 的
+   入口清单是**权威 15 入口**（与 tests/test_server_web_project_entries.py 的
    _CAPABILITY_PATHS 一一对应）：targets / instances / logs / ngx / api-stats /
-   monitoring / flink / rocketmq / k8s / cmdb / alerts / todos / trend / reports。
+   sync-check / monitoring / flink / rocketmq / k8s / cmdb / alerts / todos /
+   trend / reports。
    慢 SQL、db-tools、轮次详情等刻意不进 tab 条（各自从详情页按钮/链接进入），
    这些页面无 active tab。
-   14 个入口全部 VIEW_REPORTS（viewer 不断链），与现状一致、模板层不过滤能力。
+   15 个入口全部 VIEW_REPORTS（viewer 不断链），与现状一致、模板层不过滤能力。
 
    2026-11-13 新增 `logs`（日志监控），插在 instances 之后：它和"数据库巡检"是同一个
    Doris 库的两面（一边看结构/连接，一边看日志），放一起符合使用动线。
@@ -26,6 +27,10 @@
    2026-11-17 新增 `api-stats`（接口调用分析，迁移 0032），插在 ngx 之后：与 ngx 同为
    "接口维度"视图——ngx 看入口网关流量，api-stats 看服务间 Call API 调用（夜间跑批
    聚合 dfrhn_db.log_record）。相邻符合"从入口追到服务间调用"的排障动线。
+
+   2026-11-18 新增 `sync-check`（数据对账，迁移 0033），插在 api-stats 之后：与
+   api-stats 同为"夜间跑批 + 每日看板"形态（对账 MySQL→TDSQL-C 同步链路），且同样
+   首屏只读 SQLite、写操作集中在「立即对账」。相邻符合"跑批类看板聚在一起"的动线。
    ⚠️ 加入口要**三处同步**：下面的 entries、本注释的清单与计数、_CAPABILITY_PATHS。
    只改 entries 与守卫测试会让本注释的计数悄悄过期（页面文案与文档都拿它当出处）。 #}
 
@@ -49,6 +54,7 @@
     ('logs', '日志监控'),
     ('ngx', '入口看板'),
     ('api-stats', '接口调用分析'),
+    ('sync-check', '数据对账'),
     ('monitoring', '主机巡检'),
     ('flink', '数据同步'),
     ('rocketmq', '消息队列'),

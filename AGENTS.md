@@ -164,7 +164,8 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | **运维待办闭环**（2026-11-13） | `dao/ops_todo.py`（`ops_todo` 表 0029/0030 读写 + `sync_from_run` 批量封装）+ `web/routes_ops_todo.py`（列表 / 认领 / 关闭）+ 二级导航「运维待办」入口；executor 在 `store_run_results` 之后挂 `sync_from_run` + 新行通知（**单向降级**，stopped/skipped 轮不挂）；同对象**至多一行未结**（部分唯一索引 `idx_ops_todo_open`），resolved 后再 fail = 新一轮问题插新行；**本轮 ok 的对象自动关闭**未结行（`resolve_note='巡检已恢复'`、resolved_by 空 = 系统动作；**本轮未出现的键不动**——禁用 ≠ 恢复）；主机**不进**待办（与整轮 verdict 口径一致）；`last_run_id` 刻意无外键（轮次清理后反链 404 可接受）；读 `VIEW_REPORTS` / 写（认领/关闭）`RUN_INSPECTION`（与告警状态流转同权限），关闭必填处置说明、双开页面 stale 认领回 flash 不报错；**新行双通道通知**（飞书 + SMTP，聚合一条，`project_notify.send_project_notice` 公共层 + `ops_todo_notify` 编排；只报忧——自动关闭不通知；12h 抑制**跨行继承**：新行继承同键上一行 `notified_at`，flappy 的 fail→ok→fail 只响一次；通知失败不重试）；自动动作审计 `ops_todo_generated` / `ops_todo_auto_closed`（定时轮次同款 `scheduled=True` 放行，`DETAIL_KEYS` 已登记）；工作台「需要关注」保持派生只读（两处互补） | `docs/designs/2026-11-13-ops-todo-closure-design.md` + `2026-11-13-ops-todo-notify-autoclose-design.md` |
 | **OpenAPI Token**（2026-11-14） | `dao/api_tokens.py`（`api_token` 表 0031，**只存 sha256** 照 host_agent 先例，明文只在创建响应出现一次）+ `deps.get_principal` 三件套（Bearer/cookie **双认证**：`Authorization` 头**在场即切换**凭据体系，无效令牌**绝不回落 cookie**；roles/capabilities 走 request.state 缓存）+ `/me` 自助创建/吊销（上限 5 条未吊销）；**只挂 B8/B9 的 3 条 GET 读路由**——写路由（PATCH/POST）保持 cookie + CSRF，令牌**在结构上**发不出写请求；能力 = 属主 rbac/scope 派生（owner 失权令牌即失效）；`last_used_at` 使用痕迹；审计 `api_token_created` / `api_token_revoked`（全局动作，detail 只记名称与**前缀**，明文/哈希不落）；认证失败与 cookie-less 同形态（303 登录页，契约零变化）；`/api/agent/*` 不混通道（自有令牌体系）；**写路由清单刻意不含 /me/tokens\***（全局用户路由不进项目作用域越权扫描——/me POST 改密同一既有口径，语义在 `tests/test_server_api_token.py` 专钉） | `docs/designs/2026-11-14-openapi-token-design.md`；认证契约在 `v1.1-api-spec.md` 认证节 |
 | **OpenResty 入口看板**（2026-11-14） | Doris 主链路：`log_query.py` 白名单 `ngx.*` 六条聚合 + `web/routes_ngx.py`（页面 / JSON，**无写操作段**）+ `core/log_view.py` 的 ngx 装配段（`last_upstream_segment` / `mask_ip` 口径单源）；**lite 数据源**（2026-11-15，无 Doris 兜底 + 两版互核）：`core/ngx_lite.py`（纯函数，**聚合行与 `ngx.*` SQL 逐键一致**，对齐测试钉住）+ `ngx_lite_source.py`（env `IIMS_NGX_LITE_DIR` 共享目录**扫描式零状态**聚合 + 常驻 daemon 线程隔离 NFS hang + TTL 缓存复用 `LOG_CACHE_TTL`、失败不缓存）+ 同页 `?source=lite\|doris` 自动回退（D-L2：有 Doris 用 Doris）+ 手切；每张卡脚注「仅经入口流量」（R9）、lite 脚注写明保留 14 天与 p95 精确分位口径差异；首屏不查库**也不扫描** | `docs/designs/2026-11-15-ngx-lite-dashboard-design.md` / `docs/plans/2026-11-14-openresty-access-dashboard-planning.md` |
-| **接口调用分析看板**（2026-11-17） | 夜间跑批聚合 Doris `dfrhn_db.log_record` 的 Call API 行：`api_call_stats.py`（编排 + `merge_stats`/`day_summary`/`rank_rows` 纯函数）+ `log_query.py` 白名单 `api.call_stats` / `api.failure_stats`（正则已用生产 20261116 全天验证；**raw string 双反斜杠**、LIKE 的 `%` 写 `%%`、LIMIT 参数刻意叫 `max_rows` 避开 `_norm_params` 的 DETAIL_LIMIT 夹紧）+ `dao/log_api_daily.py`（`replace_day` 先删后写幂等，`api=''` 的空路径组刻意照存）+ `web/routes_api_stats.py`（页面 / 写操作两段，**首屏零 Doris**）+ 二级导航「接口调用分析」（第 14 入口）+ scheduler cron `api-call-stats-tick`（03:10 聚合上一天，错开 2:30 清理）+ self_check C6（项目列 `api_daily_last_error`，25h 窗口）/ C7（整轮失败全局键）；迁移 0032；**三类数据质量口径进页面脚注**：空路径 40%+ 不进排名、err/failure 两类失败信号互补不合并（响应码锚定 ms 段之后，不锚会误吃参数 JSON 的业务 code）、p95 为近似分位；**首版无阈值不定级不接告警**（§4 第 4 条挂号原则：将来加分档必须先登记唯一来源） | `docs/designs/2026-11-17-api-call-stats-design.md` / `docs/plans/2026-11-17-api-call-stats-prompt.md` |
+| **接口调用分析看板**（2026-11-17） | 夜间跑批聚合 Doris `dfrhn_db.log_record` 的 Call API 行：`api_call_stats.py`（编排 + `merge_stats`/`day_summary`/`rank_rows` 纯函数）+ `log_query.py` 白名单 `api.call_stats` / `api.failure_stats`（正则已用生产 20261116 全天验证；**raw string 双反斜杠**、LIKE 的 `%` 写 `%%`、LIMIT 参数刻意叫 `max_rows` 避开 `_norm_params` 的 DETAIL_LIMIT 夹紧）+ `dao/log_api_daily.py`（`replace_day` 先删后写幂等，`api=''` 的空路径组刻意照存）+ `web/routes_api_stats.py`（页面 / 写操作两段，**首屏零 Doris**）+ 二级导航「接口调用分析」（第 14 入口）+ scheduler cron `api-call-stats-tick`（03:10 聚合上一天，错开 2:30 清理）+ self_check C6（项目列 `api_daily_last_error`，25h 窗口）/ C7（整轮失败全局键）；迁移 0032；**三类数据质量口径进页面脚注**：空路径 40%+ 不进排名、err/failure 两类失败信号互补不合并（响应码锚定 ms 段之后，不锚会误吃参数 JSON 的业务 code）、p95 为近似分位；**首版无阈值不定级不接告警**（§4 第 4 条挂号原则：将来加分档必须先登记唯一来源） | `docs/designs/2026-11-17-api-call-stats-design.md` / `docs/prompts/2026-11-17-api-call-stats-prompt.md` |
+| **数据同步对账**（2026-11-18） | MySQL → 腾讯云 TDSQL-C（DTS 链路）的每日库侧对账：`sync_check.py`（编排 + `reconcile_window`/`checksum_sql`/`table_verdict` 纯函数）+ `dao/sync_check.py`（`sync_pair` uuid 主键链路 CRUD + run/明细，**scope 第一参数**）+ `web/routes_sync_check.py`（页面/写操作两段，**首屏零源/目标库**，投影掉密文）+ 二级导航「数据对账」（第 15 入口）+ scheduler `sync-check-tick`（60s tick + `due_sync_checks` 纯函数，项目级时刻默认 03:30）+ self_check C8（`sync_check_fail:{slug}`）/ C9（全局键）；迁移 0033；**四条承重口径**：窗口是滚动 24h 两端内缩缓冲（连续不重不漏，`test_window_is_contiguous_without_gap_or_overlap` 钉住）、校验和 `BIT_XOR(CRC32(CONCAT_WS(...)))` 行序无关 + NULL 哨兵 `CONCAT(CHAR(1),'N')` + 浮点列排除、**DTS 不是 MySQL 原生复制**（`SHOW REPLICA STATUS` 看不到，延迟只看水位差；`db_replication_lag` 口径不适用）、**全程只读**（SELECT-only + 表名列名白名单 `quote_ident`）；阈值唯一来源 `core/config.py` 的 `SYNC_CHECK_*`（§4 第 4 条已挂号）；对账不进巡检轮次/报告、不接告警引擎；`sync_pair.source_instance_id` 与 `sync_check_run.pair_id` 刻意无外键（删实例/链路不静默带走配置与历史，`pair_name` 冗余列保可追溯）；追加型两表已登记 retention 两处 | `docs/designs/2026-11-18-dts-reconciliation-design.md` / `docs/prompts/2026-11-18-dts-reconciliation-prompt.md` |
 
 ### 服务端三件容易踩错的事
 
@@ -271,6 +272,12 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
    的目标跳过（轮次异常通知负责该现象），其余 fail 目标照常检测；时序
    scope=`http_target`、scope_id=目标名。设计：
    `docs/designs/2026-11-13-cert-expiry-alerting-design.md`。
+   已挂号：**数据同步对账**（2026-11-18，迁移 0033）——唯一来源 `core/config.py` 的
+   `SYNC_CHECK_LAG_GRACE_SECONDS`（300，窗口两端内缩缓冲）/ `SYNC_CHECK_WATERMARK_LAG_WARN_SECONDS`
+   （600，水位差 warning 档；负值同档）/ `SYNC_CHECK_QUERY_TIMEOUT_SECONDS`（300，对账查询超时）；
+   首版不进 `alert_rules`、不接告警引擎（对账是每日一次性结论，差异走只报忧通知）；
+   阈值与 verdict 判定唯一实现 `sync_check.table_verdict`，别处不许复刻。
+   设计：`docs/designs/2026-11-18-dts-reconciliation-design.md`。
 5. **面向用户的文案一律中文**，且要可操作（如「未安装 PyMySQL 驱动，请先安装：pip install PyMySQL」）。
 6. **口径差异必须写进报告**，不要"抹平"。下面按 §4.1-§4.5 分述（指标 → 阈值 → 主机 → 通道 → 巡检/定时 → 趋势/告警）。
 
@@ -370,6 +377,9 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
   **失败只记 `weekly_report_last_error` 不重试**（订阅类不适用「只报忧」，但
   「发送失败绝不影响巡检」照旧——tick 全兜底）；错过窗口不补发。
   设计：`docs/designs/2026-11-13-weekly-report-email-design.md`。
+  此后还有**第四份**（接口调用聚合，0032，全局 cron 03:10，`api_daily_last_*`）与
+  **第五份**（数据同步对账，0033，项目级时刻默认 03:30，`sync_check_last_*`）——
+  同一原则：各记各的 last-run、错过不补跑、失败不重试、`self_check` 各有项目级+全局键。
 - **服务端自监控**（迁移 0028，2026-11-13 起）：`self_check.py` 每 5 分钟把「库里已有、
   只在页面被动可见」的系统异常（采集失败 / 巡检未成功 / 周报发送失败 / 保留清理失败 /
   告警邮件投递失败）推一条飞书消息——通道是**环境变量 `IIMS_SELF_NOTIFY_WEBHOOK`**
@@ -415,7 +425,8 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
   （错误格式 `{"error": {"code", "message"}}`，写路由全部 `check_csrf`）。
 - **分级保留清理**（`retention.py`）：`metric_timeseries` / `host_metrics` / `slow_sql_history` /
   `flink_check` / `flink_metrics` / `zk_metrics` / `rocketmq_check` / `rocketmq_metrics` /
-  `k8s_check` / `k8s_metrics`
+  `k8s_check` / `k8s_metrics` / `log_error_snapshot` / `log_api_daily`（0032）/
+  `sync_check_run` / `sync_check_table_result`（0033）
   90 天、`alert_records` / `inspection_run` 180 天、`audit_log` 365 天；每天凌晨 2:30 由
   `scheduler` cron 触发，**每批 `_BATCH_SIZE` 行逐批提交**（WAL 下大 DELETE 会长锁阻塞读）；
   `item_result` 靠外键级联随 `inspection_run` 删。**`flink_check` / `rocketmq_check` 的
@@ -522,6 +533,7 @@ git add -A && git commit -m "…" && git push               # 已设 upstream，
 |---|---|---|
 | [`docs/designs/`](docs/designs/) | **设计文档**：方案已定稿或已实现的实施设计规格，定义"做什么 + 为什么" | 文件名含 `-design.md`，标题为"设计（规格）" |
 | [`docs/plans/`](docs/plans/) | **规划 / 实施计划**：方案发散与取舍分析（头脑风暴稿），以及已落地的分阶段实施计划，定义"怎么做"的步骤与检查项 | 文件名含 `-planning.md` 或 `-plan.md`，标题为"规划"或"计划" |
+| [`docs/prompts/`](docs/prompts/) | **提示词（prompt）**：供 AI 代理 / 专家 / 自动化复用的提示词文本，**生成的 prompt 默认保存在此目录** | 文件名含 `-prompt.md` |
 | [`docs/reference/`](docs/reference/) | **参考文档**：面向使用的命令参考、参数速查等工具性内容 | 如 `cli.md` |
 | [`docs/user-guide/`](docs/user-guide/) | **用户手册**：面向最终用户的操作指南（含配套截图、HTML 渲染版、CSS） | `user-manual.md` 及关联文件 |
 
@@ -535,6 +547,7 @@ git add -A && git commit -m "…" && git push               # 已设 upstream，
 **新增文档的分类规则**：
 - 标题含"设计"或文件名含 `-design` → `docs/designs/`
 - 标题含"计划"/"规划"或文件名含 `-plan` / `-planning` → `docs/plans/`
+- **生成的 prompt（提示词）→ `docs/prompts/`**（默认保存位置；即使内容涉及规划，prompt 本体也归入此处，被引用方仍留在各自目录）
 - 命令行参考、参数速查等工具文档 → `docs/reference/`
 - 面向用户的操作手册 → `docs/user-guide/`
 

@@ -970,7 +970,7 @@ CREATE INDEX IF NOT EXISTS idx_api_token_user ON api_token(user_id, revoked_at);
 """
 
 # 0032：接口调用分析（2026-11-17，口径已用生产 GEN_DAY=20261116 全天数据验证，
-# 见 docs/plans/2026-11-17-api-call-stats-prompt.md）。
+# 见 docs/prompts/2026-11-17-api-call-stats-prompt.md）。
 # `log_api_daily` 是夜间跑批的**聚合结果表**：每个 (scope, gen_day, instance, source, api) 一行，
 # 看板只读这张表、首屏零 Doris 查询；`api = ''` 刻意保留——业务侧 LogAspect 未记录路径的
 # 调用占 40%+，聚合成"未记录路径"组由页面单独呈现（不进排名）。
@@ -996,6 +996,83 @@ CREATE TABLE IF NOT EXISTS log_api_daily (
 CREATE INDEX IF NOT EXISTS idx_log_api_daily_day ON log_api_daily(scope, gen_day);
 ALTER TABLE project ADD COLUMN api_daily_last_run_at TEXT NOT NULL DEFAULT '';
 ALTER TABLE project ADD COLUMN api_daily_last_error TEXT NOT NULL DEFAULT '';
+"""
+
+
+# 0033：数据同步对账（2026-11-18，docs/prompts/2026-11-18-dts-reconciliation-prompt.md）。
+# MySQL 8.4 → 腾讯云 TDSQL-C（DTS 链路）的每日库侧对账：链路配置 + 对账轮次 + 表级明细。
+# - `sync_pair`：非追加型配置表；id 用 uuid hex（AAD 的 record_id 必须在加密前确定，
+#   与 db_instance 同款，不能用 AUTOINCREMENT）；`source_instance_id` **刻意无外键**——
+#   删实例不该静默带走链路配置（断链在跑批时以中文 error 暴露），与 ops_todo.last_run_id 同款取舍。
+# - `sync_check_run` / `sync_check_table_result`：追加型，**必须登记 retention 两处**（90 天）；
+#   `pair_id` 同样刻意无外键（链路删除后历史轮次仍可追溯，run 上冗余 pair_name）。
+# - `sync_check_trigger` 列名避开 SQLite 关键字 TRIGGER。
+# - project 表第四组调度列（AGENTS §4.4：采集/巡检/周报/接口跑批/对账 last-run 各记各的）。
+_M0033_SYNC_RECONCILIATION = """\
+CREATE TABLE IF NOT EXISTS sync_pair (
+    id                  TEXT PRIMARY KEY,
+    scope               TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    name                TEXT NOT NULL,
+    source_instance_id  TEXT NOT NULL,
+    source_database     TEXT NOT NULL DEFAULT '',
+    target_host         TEXT NOT NULL DEFAULT '',
+    target_port         INTEGER NOT NULL DEFAULT 3306,
+    target_user         TEXT NOT NULL DEFAULT '',
+    target_password_enc TEXT NOT NULL DEFAULT '',
+    target_database     TEXT NOT NULL DEFAULT '',
+    tables_json         TEXT NOT NULL DEFAULT '[]',
+    enabled             INTEGER NOT NULL DEFAULT 1,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL,
+    UNIQUE (scope, name)
+);
+CREATE INDEX IF NOT EXISTS idx_sync_pair_scope ON sync_pair(scope, enabled);
+CREATE TABLE IF NOT EXISTS sync_check_run (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope         TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    pair_id       TEXT NOT NULL,
+    pair_name     TEXT NOT NULL DEFAULT '',
+    day           INTEGER NOT NULL,   -- 对账目标日 YYYYMMDD（与 log_api_daily.gen_day 同口径）
+    sync_check_trigger TEXT NOT NULL DEFAULT 'scheduled'
+                  CHECK(sync_check_trigger IN ('scheduled','manual')),
+    started_at    TEXT NOT NULL,
+    finished_at   TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'running'
+                  CHECK(status IN ('ok','fail','error','running')),
+    table_total   INTEGER NOT NULL DEFAULT 0,
+    table_fail    INTEGER NOT NULL DEFAULT 0,
+    table_warn    INTEGER NOT NULL DEFAULT 0,
+    error         TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sync_check_run_scope ON sync_check_run(scope, id);
+CREATE TABLE IF NOT EXISTS sync_check_table_result (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope                 TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    run_id                INTEGER NOT NULL,
+    table_name            TEXT NOT NULL,
+    source_rows           INTEGER,
+    target_rows           INTEGER,
+    row_diff              INTEGER,
+    source_window_rows    INTEGER,
+    target_window_rows    INTEGER,
+    source_checksum       TEXT NOT NULL DEFAULT '',
+    target_checksum       TEXT NOT NULL DEFAULT '',
+    checksum_match        INTEGER,
+    source_watermark      TEXT NOT NULL DEFAULT '',
+    target_watermark      TEXT NOT NULL DEFAULT '',
+    watermark_lag_seconds INTEGER,
+    excluded_columns      TEXT NOT NULL DEFAULT '',
+    verdict               TEXT NOT NULL DEFAULT 'unknown'
+                          CHECK(verdict IN ('ok','warning','fail','unknown')),
+    message               TEXT NOT NULL DEFAULT '',
+    created_at            TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sync_check_table_run ON sync_check_table_result(run_id);
+ALTER TABLE project ADD COLUMN sync_check_enabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE project ADD COLUMN sync_check_time TEXT NOT NULL DEFAULT '03:30';
+ALTER TABLE project ADD COLUMN sync_check_last_run_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE project ADD COLUMN sync_check_last_error TEXT NOT NULL DEFAULT '';
 """
 
 
@@ -1093,6 +1170,9 @@ MIGRATIONS: tuple[Migration, ...] = (
     ),
     Migration(
         32, "api_call_stats", _wrap(32, "api_call_stats", _M0032_API_CALL_STATS)
+    ),
+    Migration(
+        33, "sync_reconciliation", _wrap(33, "sync_reconciliation", _M0033_SYNC_RECONCILIATION)
     ),
 )
 

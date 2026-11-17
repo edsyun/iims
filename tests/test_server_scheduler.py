@@ -524,13 +524,13 @@ def test_start_registers_one_tick_job_and_stop_is_idempotent():
     assert scheduler.start() is True
     try:
         jobs = scheduler._scheduler.get_jobs()  # noqa: SLF001 —— 测试要看真实注册结果
-        # 恰好五个 job（B4 保留清理、0026 周报 tick、0028 自检 tick、0032 接口跑批）：
-        # `start()` 里若不小心 add_job 重复，这里立刻抓到——精确集合断言，
-        # 新增 job 必须显式更新本条。get_jobs() 按**下次触发时间**排序（interval
-        # 立即触发排 cron 前面），所以按集合+计数比对，不钉注册顺序。
+        # 恰好六个 job（B4 保留清理、0026 周报 tick、0028 自检 tick、0032 接口跑批、
+        # 0033 数据对账 tick）：`start()` 里若不小心 add_job 重复，这里立刻抓到——
+        # 精确集合断言，新增 job 必须显式更新本条。get_jobs() 按**下次触发时间**排序
+        # （interval 立即触发排 cron 前面），所以按集合+计数比对，不钉注册顺序。
         assert sorted(job.id for job in jobs) == sorted([
             "host-collect-tick", "retention-cleanup", "weekly-report-tick",
-            "self-check-tick", "api-call-stats-tick",
+            "self-check-tick", "api-call-stats-tick", "sync-check-tick",
         ])
         cleanup_job = next(job for job in jobs if job.id == "retention-cleanup")
         # 清理跑在每天 02:30 低峰期（devops 商定的口径）

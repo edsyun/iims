@@ -67,6 +67,10 @@ RETENTION_DAYS: dict[str, int] = {
     # 接口调用分析聚合表（0032，2026-11-17）：每天每个 (source, api) 一行的追加型表，
     # 没有任何外键，漏登记就是只增不减；90 天与其它日志类聚合同档。
     "log_api_daily": 90,
+    # 数据同步对账（0033，2026-11-18）：对账轮次与表级明细都是追加型，run 与明细的
+    # pair_id 刻意无外键（链路删除后历史可追溯），必须两处都单独登记；90 天与巡检类数据同档。
+    "sync_check_run": 90,
+    "sync_check_table_result": 90,
     "alert_records": 180,
     "inspection_run": 180,
     "audit_log": 365,
@@ -147,6 +151,14 @@ _TABLES: dict[str, str] = {
     "log_api_daily": (
         "DELETE FROM log_api_daily WHERE id IN "
         "(SELECT id FROM log_api_daily WHERE created_at < ? LIMIT ?)"
+    ),
+    "sync_check_run": (
+        "DELETE FROM sync_check_run WHERE id IN "
+        "(SELECT id FROM sync_check_run WHERE started_at < ? LIMIT ?)"
+    ),
+    "sync_check_table_result": (
+        "DELETE FROM sync_check_table_result WHERE id IN "
+        "(SELECT id FROM sync_check_table_result WHERE created_at < ? LIMIT ?)"
     ),
     "alert_records": (
         "DELETE FROM alert_records WHERE id IN "

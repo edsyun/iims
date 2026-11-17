@@ -49,6 +49,10 @@ INTERNAL_ALLOWED = frozenset(
         # 上下文；手动补算走路由层的请求 scope（collect_and_store 收 scope 参数），
         # 只有 run_daily（调度入口）自取 internal_scope。
         "iims_server/api_call_stats.py",
+        # 数据同步对账跑批（迁移 0033）：scheduler 60s tick 到点调用，无"当前用户"上下文；
+        # 手动对账走路由层的请求 scope（check_pair / run_pair_manual 收 scope 参数），
+        # 只有 run_due_sync_checks（调度入口）自取 internal_scope。
+        "iims_server/sync_check.py",
     }
 )
 
