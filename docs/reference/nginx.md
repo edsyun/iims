@@ -236,6 +236,97 @@ ss -s
    上游 `keepalive_timeout 60s` 必须 ≤ 后端 19000/19001 服务自身的 idle 超时，否则 nginx 会复用到
    对端已关闭的连接（upstream prematurely closed，靠 `proxy_next_upstream_tries 3` 兜底但会放大错误率）。
 
+---
+
+## 2026-11-18 EOF 报错修复（`queryFlightByMallId`，possvc）
+
+**现象**：POS 调 `https://possvc-offline.cdf-hn.com/member/posApi/itinerary/queryFlightByMallId`
+在约 795ms 后抛 `Received an unexpected EOF or 0 bytes from the transport stream.`（.NET `HttpClient`
+在响应读完前连接被对端关闭）。请求经 possvc 443 的 `location /` → `us_dfr_api`（8 台 19000），与 `/iims`/D0 无关。
+
+**根因已确认（2026-11-18 19:53，现场 `error.log` 取证）**：**`proxy_temp` 目录权限错误**。
+证据：当天 `error.log` 有 **58 条** `open() "/usr/local/openresty/nginx/proxy_temp/..." failed (13: Permission denied) while reading upstream`，
+其中 20+ 条明确是 `POST /member/posApi/itinerary/queryFlightByMallId`；客户端两次 EOF 与服务端记录时间吻合：
+
+| 客户端 EOF 时刻 | 服务端 error.log（同一事件） |
+| --- | --- |
+| 18:34:34.959 | `18:34:35 ... proxy_temp/3/01/0000000013 ... Permission denied`，`upstream: 10.178.8.121:19000` |
+| 19:33:36.833 | `19:33:10–13` 连续 4 条（重试链），`19:33:37 ... proxy_temp/7/00/0000000007 ... Permission denied`，`upstream: 10.178.8.119:19000` |
+
+**为什么只有大响应报错、小响应正常**：nginx 的响应缓冲分两级——先在内存 `proxy_buffers`（默认
+8 × 4k/8k ≈ 32–64KB）中处理；响应体一旦超过这个阈值，超出部分必须写入 `proxy_temp` 的临时文件。
+小响应（登录、签名、状态查询等）全程在内存完成，从不触碰磁盘，因此权限缺陷不暴露；
+`queryFlightByMallId` 返回整个航班/门店列表，超出阈值触发落盘，才撞上权限错误。
+这也解释了故障的"间歇性"：取决于该次查询返回的数据量是否越过阈值。
+
+**落盘路径的铁证**：统计当天 error.log 全部落盘记录——成功的 13 次**全部**在 `proxy_temp/1/` 子树
+（编号 `0000000001`/`0000000011`/`0000000021`），失败的 56 次**全部**在 `proxy_temp/0/`、`2/`–`9/`
+（编号 `0000000002`…`0000000020`）。nginx 的 `proxy_temp_path` 采用两级哈希目录，
+文件编号末位决定一级子目录；每个 worker 的第一个大响应恰好落到编号 `…01` → `1/` 可写而成功，
+后续落到 `…02`…`…20` → 其他子目录不可写而失败。**这说明必须递归修复全部子目录，只修根目录或只修 `1/` 无效**。
+
+因果链：航班列表响应体超过 `proxy_buffer` 单块容量 → nginx 需缓冲到临时文件 → worker 用户（`cdf-sa`，
+见 `nginx.conf` 首行 `user cdf-sa;`）对 `/usr/local/openresty/nginx/proxy_temp/` 除 `1/` 外的子目录无写权限 → `open()` 失败 →
+nginx 无法完成响应转发、断开客户端连接 → .NET `HttpClient` 读到 EOF。
+首行 `00:02:07 [emerg] chown("/mnt/.../access.jsonl", 1000) failed (1: Operation not permitted)` 进一步佐证权限体系混乱。
+
+**这就解释了为什么改 buffering 策略无效**：只要响应需要落盘，权限不对就必然断流； buffering on/off 只改变是否需要临时文件。
+
+**现场真正的修复（两台，先备后主）**：
+
+```bash
+# 1. 核对 worker 用户与 proxy_temp 目录属主/权限
+ps -eo user,comm | grep -i nginx | head        # 期望 cdf-sa
+ls -ld /usr/local/openresty/nginx/proxy_temp   # 期望 cdf-sa:cdf-sa，且 worker 可写
+
+# 2. 修正属主（root 执行）
+sudo chown -R cdf-sa:cdf-sa /usr/local/openresty/nginx/proxy_temp
+sudo chmod  750 /usr/local/openresty/nginx/proxy_temp
+
+# 3. 验证 worker 可写（sudo -u 模拟 worker 用户）——必须测子目录，不能只测根目录
+for d in 0 1 2 3 4 5 6 7 8 9; do
+  sudo -u cdf-sa touch /usr/local/openresty/nginx/proxy_temp/$d/00/.write_test 2>/dev/null \
+    && sudo rm -f /usr/local/openresty/nginx/proxy_temp/$d/00/.write_test \
+    && echo "$d/ WRITABLE" || echo "$d/ FAILED"
+done
+
+# 4. reload（权限改动本身无需 reload，但确认配置无异常）
+sudo openresty -t && sudo openresty -s reload
+
+# 5. 验收：复测 queryFlightByMallId 后确认不再新增 Permission denied
+tail -f /data/openresty/logs/error.log | grep 'proxy_temp'
+```
+
+**本地两份参考配置仍然保留上述改动**（重试/超时/buffering 显式化是有价值的兜底），但**不能替代权限修复**。两份配置中已加入 proxy_temp 硬前置条件注释。
+
+**已改参考配置**（本地两份，待同步上线）：
+
+| 文件 | 改动 |
+| --- | --- |
+| `nginx1.conf` | possvc 两个 `location /`（80 + 443）加 `proxy_buffering on;`（覆盖全局 off）+ `proxy_next_upstream`/`tries 3` 与 4 项超时（原本已有，仅补缓冲）；`us_dfr_api` 加 keepalive_timeout 与后端 idle 对齐的风险注释 |
+| `nginx.conf`（优化版） | possvc `location /` 补齐 `proxy_next_upstream`/`tries 3`/`proxy_buffering on`/4 项超时（原缺全部重试与超时保护）；`access_log` flush `10s → 1s` 与本文口径统一；`us_dfr_api` 加同类注释 |
+
+**刻意不改**（需现场确认，避免盲调）：
+- 上游 `keepalive_timeout 60s` 数值：须先核对后端 19000 的 idle timeout，若后端更短再下调。
+- TLS `ssl_session_ticket_key`：possvc server 当前注释状态；启用前须确认 key 文件存在且多 worker 一致。
+- 未对任何接口加 `non_idempotent`：POST 默认不重试是安全设计，仅对确认无副作用的查询接口才考虑。
+
+**现场落地（两台，先备后主）**：
+
+```bash
+# 1. 备份
+sudo cp /usr/local/openresty/nginx/conf/nginx.conf /data/nginx.conf.$(date +%Y%m%d%H%M).bak
+# 2. 同步 nginx1.conf 中 possvc 两个 location / 的 proxy_buffering on 与重试/超时段
+# 3. 校验（本机无 openresty 二进制，必须在现场执行）
+sudo openresty -t && sudo openresty -s reload
+# 4. 取证复核：按时间窗捞该请求，确认 status/upstream_status/响应链
+grep '2026-11-18T18:34:3' /data/openresty/logs/access.jsonl | grep queryFlightByMallId | python3 -m json.tool
+```
+
+**验收**：改后同类请求不再出现客户端 EOF；若上游仍断流，应观测到 nginx 返回 502 且
+`error.log` 记 `upstream prematurely closed`，届时按 keepalive_timeout 风险注释继续下调。
+
+
 
 
 
