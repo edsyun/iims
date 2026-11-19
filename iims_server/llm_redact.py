@@ -19,10 +19,16 @@
 
 from __future__ import annotations
 
+import re
+
 __all__ = [
     "PROFILES",
     "redact",
 ]
+
+#: IPv4 值级清洗模式（``public`` 档叶子字符串）；端口/版本号（三段点分）不误伤。
+_IP_PATTERN = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+_IP_REPL = "「IP已隐去」"
 
 #: 脱敏档位闭集合（``llm_gateway`` 读 env 后按它收敛，未知值回落 ``public``）。
 PROFILES: tuple[str, ...] = ("public", "internal")
@@ -101,6 +107,11 @@ def _walk(value, profile: str, aliases: dict[str, str], counters: dict[str, int]
         return out
     if isinstance(value, list):
         return [_walk(item, profile, aliases, counters) for item in value]
+    if profile == "public" and isinstance(value, str):
+        # 值级兜底：metrics 等结构化事实的**值**里也可能携带地址（如 Doris FE 指标值
+        # "10.0.0.1:9010"）——键名不在代称名单里就漏了 public 档「对象一律代称化」的
+        # 承诺。叶子字符串统一做 IPv4 清洗（评审 2026-11-19 发现并修复）。
+        return _IP_PATTERN.sub(_IP_REPL, value)
     return value
 
 

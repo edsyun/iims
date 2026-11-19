@@ -92,6 +92,28 @@ def test_denylist_matches_substring_case_insensitive():
         assert redacted == {"keep_me": 1}
 
 
+def test_public_scrubs_ipv4_in_leaf_string_values():
+    """值级兜底（评审 2026-11-19）：metrics 值里藏地址也出不了网；版本号/端口不误伤。"""
+    ctx = {
+        "metrics": {
+            "主FE": "10.0.0.1:9010",
+            "版本": "8.4.6",           # 三段点分，不是 IPv4
+            "内核": "5.15.0-88-generic",  # 三段，不匹配
+        },
+        "counts": {"fail": 2},
+        "note_text": "联系 192.168.1.1 处理",
+    }
+    redacted, _ = redact(ctx, profile="public")
+    assert redacted["metrics"]["主FE"] == "「IP已隐去」:9010"
+    assert redacted["metrics"]["版本"] == "8.4.6"
+    assert redacted["metrics"]["内核"] == "5.15.0-88-generic"
+    assert "192.168." not in str(redacted)
+    assert "10.0.0." not in str(redacted)
+    # internal 档保留原值（内网数据不出网）
+    internal_redacted, _ = redact(ctx, profile="internal")
+    assert internal_redacted["metrics"]["主FE"] == "10.0.0.1:9010"
+
+
 def test_input_not_mutated_and_unknown_profile_falls_back_public():
     ctx = _context()
     snapshot = str(ctx)
