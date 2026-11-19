@@ -6,7 +6,7 @@ services:
     logging:
       driver: json-file
       options: { max-size: "100m", max-file: "3" }
-    mem_limit: 4g
+    mem_limit: 2g
     cpus: 2
     environment:
       IIMS_DATA_DIR: /var/lib/iims
