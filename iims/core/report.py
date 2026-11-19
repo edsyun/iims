@@ -1485,7 +1485,7 @@ def _slow_sql_table(rows) -> str:
     """慢 SQL 明细表：阶梯色 + 合并列 + SQL 全文进 title（离线报告含 JS 复制）。"""
     out = [
         '<table class="grid"><thead><tr>'
-        "<th>SQL 模板</th><th>库</th><th>执行次数</th><th>平均耗时</th>"
+        "<th>SQL 模板</th><th>归因</th><th>库</th><th>执行次数</th><th>平均耗时</th>"
         "<th>最大耗时</th><th>扫描 / 返回</th><th>首次 → 最近</th><th>趋势</th>"
         "</tr></thead><tbody>"
     ]
@@ -1498,6 +1498,8 @@ def _slow_sql_table(rows) -> str:
             f'<button class="copy-btn" title="展开后手动选中复制">📋</button>'
             f'</details></td>'
         )
+        attr_text = "、".join(row.get("attributions") or []) or "-"
+        out.append(f'<td title="{escape(attr_text)}">{escape(attr_text)}</td>')
         out.append(f'<td>{escape(row["schema"])}</td>')
         out.append(f'<td>{escape(row["count_text"])}</td>')
         out.append(f'<td>{escape(row["avg_text"])}</td>')

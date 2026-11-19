@@ -156,6 +156,24 @@ def _merged_seen_text(entry) -> str:
     return f"{first}{_SEEN_ARROW}{last}"
 
 
+def _attribute_of(entry) -> list[str]:
+    """把 SlowSqlEntry 的归因证据字段喂给规则化归因模块；结构化无关，失败不抛。"""
+    from .slow_sql_attribution import attribute_entry
+
+    return attribute_entry(
+        {
+            "sql_template": getattr(entry, "sql_template", "") or "",
+            "rows_examined": getattr(entry, "rows_examined", 0),
+            "rows_sent": getattr(entry, "rows_sent", 0),
+            "no_index_used": getattr(entry, "no_index_used", None),
+            "no_good_index_used": getattr(entry, "no_good_index_used", None),
+            "select_scan": getattr(entry, "select_scan", None),
+            "sort_rows": getattr(entry, "sort_rows", None),
+            "tmp_disk_tables": getattr(entry, "tmp_disk_tables", None),
+        }
+    )
+
+
 def _to_row(entry, trend_map: Mapping[str, Any] | None) -> dict[str, Any]:
     """一条 ``SlowSqlEntry`` → 展示行（数值与格式化文本都给，两端各取所需）。
 
@@ -176,6 +194,8 @@ def _to_row(entry, trend_map: Mapping[str, Any] | None) -> dict[str, Any]:
         "rows_text": _merged_rows_text(entry),
         "seen_text": _merged_seen_text(entry),
         "trend": _trend_of(entry, trend_map),
+        # 归因（2026-11-19）：从 SlowSqlEntry 的字段取，缺字段按不可得降级
+        "attributions": _attribute_of(entry),
     }
 
 

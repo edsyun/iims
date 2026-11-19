@@ -329,6 +329,9 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "sync_pair", "sync_check_run", "sync_check_table_result",
         # v34：AI 解读缓存（S1 轮次摘要 / S2 告警与待办解读；追加型，进 retention）
         "ai_interpretation",
+        # v35：AI 慢 SQL 优化建议（追加型，幂等键 scope+digest+input_hash，进 retention；
+        # rebase 重编号：原 0034 与 ai_interpretation 撞号，让位顺延为 0035）
+        "ai_slow_sql_advice",
     }
     indexes = {
         row["name"]
@@ -368,6 +371,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
             "idx_log_api_daily_day",
             # v33：数据同步对账——链路 (scope, enabled) 候选查询 + 轮次/明细的 scope/run 查询
             "idx_sync_pair_scope", "idx_sync_check_run_scope", "idx_sync_check_table_run",
+            # v34：AI 建议——(scope, digest) 下钻 + 按时间清理
+            "idx_ai_advice_scope_digest", "idx_ai_advice_created",
             # v29：运维待办——(project, status, updated_at) 列表查询 +
             # (project, kind, key) WHERE status != 'resolved' 部分唯一（同对象至多一行未结）
             "idx_ops_todo_project", "idx_ops_todo_open",

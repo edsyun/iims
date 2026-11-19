@@ -248,6 +248,41 @@ def slow_sql_special_report(
     )
 
 
+# ---------------------------------------------------------------- AI 建议（2026-11-19）
+
+
+@router.get("/projects/{project_id}/slow-sql/ai-status", dependencies=_REQUIRE_VIEW)
+def slow_sql_ai_status() -> dict[str, Any]:
+    """AI 建议的配置状态（不含任何凭据）——供诊断 / 页面提示。"""
+    from ..llm import ai_advice_status
+
+    return ai_advice_status()
+
+
+@router.get("/projects/{project_id}/slow-sql/ai-advice", dependencies=_REQUIRE_VIEW)
+def slow_sql_ai_advice(
+    project_id: str,
+    digest: str = Query("", description="按 sql_digest 过滤；空则返回全部"),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+) -> dict[str, Any]:
+    """读取已生成的 AI 建议（只读 GET；未配置 / 无数据均返回空列表，不报错）。"""
+    from ..dao import ai_advice as advice_dao
+
+    if digest:
+        items = advice_dao.list_for_project(project_id, digest, conn=conn)
+    else:
+        # 最近一轮有建议就返回该轮；否则空。避免无 digest 时拉全表。
+        items = []
+        row = conn.execute(
+            "SELECT run_id FROM ai_slow_sql_advice WHERE scope = ? "
+            "ORDER BY id DESC LIMIT 1",
+            (project_id,),
+        ).fetchone()
+        if row is not None:
+            items = advice_dao.list_for_run(project_id, row["run_id"], conn=conn)
+    return {"items": items, "count": len(items)}
+
+
 # ---------------------------------------------------------------- 实时审计
 
 #: 与日志页同一套状态词。**「拿不到」绝不显示 0**——审计没开、连不上、真没数据，

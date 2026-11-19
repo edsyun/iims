@@ -143,6 +143,14 @@ class SlowSqlEntry:
     first_seen: datetime | None = None   # 首次出现
     last_seen: datetime | None = None    # 最近一次出现（Doris 窗口内有值）
     sources: dict[str, str] = field(default_factory=dict)  # 采集来源说明（如 {"类型": "MySQL"})
+    # —— 归因证据字段（2026-11-19，追加在末尾以保持既有字段位置顺序不变）——
+    # MySQL 来自 performance_schema.events_statements_summary_by_digest 的 SUM_* 累计计数；
+    # Doris 审计表无对应口径 → 保持 None（报告显示「-」，归因模块据此不输出相关标签）。
+    no_index_used: int | None = None       # SUM_NO_INDEX_USED：未使用索引的执行次数
+    no_good_index_used: int | None = None  # SUM_NO_GOOD_INDEX_USED：索引选择不佳的次数
+    select_scan: int | None = None         # SUM_SELECT_SCAN：全表扫描次数
+    sort_rows: int | None = None           # SUM_SORT_ROWS：排序行数
+    tmp_disk_tables: int | None = None     # SUM_CREATED_TMP_DISK_TABLES：磁盘临时表次数
 
     def source_label(self) -> str:
         """采集来源的可读说明；无来源信息时返回空串。"""

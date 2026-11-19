@@ -52,6 +52,9 @@ __all__ = [
     "DB_DORIS_SLOW_SQL_LOOKBACK_DAYS",
     "DB_DORIS_SLOW_SQL_TOP_N",
     "DB_TABLE_STATS_TOP_N",
+    "SLOW_SQL_SCAN_SENT_RATIO",
+    "SLOW_SQL_PERSIST_ROUNDS",
+    "SLOW_SQL_ATTRIBUTION_TOP_N",
     "DB_LOG_ERROR_ENABLED",
     "DB_LOG_ERROR_LOOKBACK_DAYS",
     "DB_LOG_ERROR_REASON_TOP_N",
@@ -164,6 +167,11 @@ DB_DORIS_SLOW_SQL_SPIKE_MIN_COUNT = 5    # 触发突增提示的最小单日次�
 # 与上面 Doris 的按天口径语义不同（按天分区 vs 轮次间对比），不通用、不横比。
 DB_SLOW_SQL_SPIKE_RATIO = 3.0            # 本轮次数 / 上轮次数 的触发倍数（起步值，待评审）
 DB_SLOW_SQL_SPIKE_MIN_DELTA = 5          # 触发突增提示的最小绝对增量（条，滤掉小样本噪声）
+# 慢 SQL 深度分析专题（2026-11-19，AGENTS.md §4 第 4 条挂号）：归因判据的唯一来源。
+# 均为展示型判据——不改 verdict、不写 warnings、不进 alert_rules；只供归因与报告使用。
+SLOW_SQL_SCAN_SENT_RATIO = 100           # 「高扫描返回比」标签阈值：扫描行 / 返回行 ≥ 该值
+SLOW_SQL_PERSIST_ROUNDS = 3              # 「持续」标签阈值：同 digest 在 ≥N 轮归档中出现
+SLOW_SQL_ATTRIBUTION_TOP_N = 20          # 归因分布/优化建议在报告中展示的模板条数（展示条数非阈值）
 
 # 数据同步对账（MySQL → TDSQL-C，迁移 0033；2026-11-18）。AGENTS.md §4 第 4 条挂号：
 # 对账阈值唯一来源，别处不许复刻；首版不进 alert_rules、不接告警引擎（对账是每日一次

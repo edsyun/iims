@@ -657,6 +657,13 @@ _SLOW_SQL_COLUMNS = (
     "SUM_ROWS_EXAMINED",
     "SUM_ROWS_SENT",
     "FIRST_SEEN",
+    # —— 归因证据（2026-11-19）——
+    # 这些列只在「新增采集」时请求；老测试 / 老库列数不足时 _slow_sql_entry 按缺省 None 处理。
+    "SUM_NO_INDEX_USED",
+    "SUM_NO_GOOD_INDEX_USED",
+    "SUM_SELECT_SCAN",
+    "SUM_SORT_ROWS",
+    "SUM_CREATED_TMP_DISK_TABLES",
 )
 
 
@@ -949,9 +956,13 @@ def _slow_sql_entry(row) -> SlowSqlEntry | None:
     """把一行 performance_schema 结果转为 SlowSqlEntry；列数不足时返回 None。
 
     计时列单位为皮秒，统一换算为毫秒（保留 1 位小数，避免报告里出现长浮点串）。
+
+    归因证据列（末尾 5 个）允许缺失：老测试假行 / 老版本库只返回核心 8 列时，
+    按「不可得」降级为 None，而不是失败——核心计数不受影响（单向降级）。
     """
-    if not row or len(row) < len(_SLOW_SQL_COLUMNS):
+    if not row or len(row) < 8:
         return None
+    base_cols = 8  # _SLOW_SQL_COLUMNS 的前 8 列是所有版本都有的核心列
     (
         digest_text,
         schema_name,
@@ -961,7 +972,10 @@ def _slow_sql_entry(row) -> SlowSqlEntry | None:
         rows_examined,
         rows_sent,
         first_seen,
-    ) = row[: len(_SLOW_SQL_COLUMNS)]
+    ) = row[:base_cols]
+    evidence = list(row[base_cols : len(_SLOW_SQL_COLUMNS)])
+    # 不足 5 个证据列时用 None 补齐；None 保持「不可得」，不写 0（AGENTS §4 第 3 条）
+    evidence += [None] * (len(_SLOW_SQL_COLUMNS) - base_cols - len(evidence))
     return SlowSqlEntry(
         # 查询已过滤 NULL，但此处仍按空串兜底，避免出现字面量 "None"
         sql_template=_shorten(digest_text or "", limit=200),
@@ -972,6 +986,11 @@ def _slow_sql_entry(row) -> SlowSqlEntry | None:
         rows_examined=_to_int(rows_examined) or 0,
         rows_sent=_to_int(rows_sent) or 0,
         first_seen=_to_datetime(first_seen),
+        no_index_used=_to_int(evidence[0]),
+        no_good_index_used=_to_int(evidence[1]),
+        select_scan=_to_int(evidence[2]),
+        sort_rows=_to_int(evidence[3]),
+        tmp_disk_tables=_to_int(evidence[4]),
     )
 
 

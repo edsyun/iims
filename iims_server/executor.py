@@ -454,6 +454,8 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         )
         # 异步归档慢 SQL 到 slow_sql_history 表（独立线程，不阻塞巡检结果落库）
         _schedule_slow_sql_archive(run_id, slug)
+        # AI 慢 SQL 优化建议（C 形态，独立线程；默认关闭，配置开启才出网；失败不影响结论）
+        _schedule_ai_advice(run_id, slug)
         # 运维待办 reconcile（迁移 0029/0030，增量设计 §4）：fail upsert + ok 自动关闭
         # + 新行双通道通知，三步全兜底——待办失败绝不拖垮巡检（单向降级照 timeseries 先例）。
         try:
@@ -1587,6 +1589,52 @@ def _schedule_slow_sql_archive(run_id: int, project_slug: str) -> None:
         args=(run_id, project_slug),
         daemon=True,
         name="inspection-archive",
+    ).start()
+
+
+# —— AI 慢 SQL 优化建议（C 形态，2026-11-19）——
+#
+# 巡检后自动生成 = 每轮出网，默认关闭（IIMS_AI_ADVICE_ENABLED=0）。
+# 与慢 SQL 归档同款：独立 daemon 线程、自开连接、吞异常、不碰 verdict / INSPECTION_LOCK。
+# 生成逻辑全在 iims_server/llm/（core 不依赖 LLM / HTTP，AGENTS §2）。
+
+
+def _generate_ai_advice(run_id: int, project_slug: str) -> None:
+    """后台线程体：生成 AI 建议；失败只记日志，不影响本轮结论。"""
+    from .llm.generator import generate_for_run
+
+    conn = None
+    try:
+        conn = db.connect(paths.db_file())
+        conn.row_factory = sqlite3.Row
+        outcome = generate_for_run(run_id, project_slug, conn=conn)
+        if outcome.reason or outcome.failed:
+            logger.warning(
+                "AI 建议生成未完成（不影响本轮结论）：run_id=%s project=%s 结果=%s",
+                run_id, project_slug, outcome.as_dict(),
+            )
+        elif outcome.generated or outcome.cached:
+            logger.info(
+                "AI 建议生成完成：run_id=%s project=%s 新增=%d 命中缓存=%d",
+                run_id, project_slug, outcome.generated, outcome.cached,
+            )
+    except Exception:  # noqa: BLE001 — 单向降级，绝不外抛守护线程
+        logger.warning(
+            "AI 建议生成失败（不影响本轮结论）：run_id=%s project=%s",
+            run_id, project_slug, exc_info=True,
+        )
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _schedule_ai_advice(run_id: int, project_slug: str) -> None:
+    """以独立线程启动 AI 建议生成（fire-and-forget，默认配置关闭时线程内直接跳过）。"""
+    threading.Thread(
+        target=_generate_ai_advice,
+        args=(run_id, project_slug),
+        daemon=True,
+        name="inspection-ai-advice",
     ).start()
 
 

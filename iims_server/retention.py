@@ -75,6 +75,9 @@ RETENTION_DAYS: dict[str, int] = {
     # ref_key 对 run_summary 刻意无外键，必须两处登记；90 天与巡检类数据同档
     # （90 天后旧轮次的重建报告不再含 AI 摘要区块，与 flink/rocketmq 分区同款取舍）。
     "ai_interpretation": 90,
+    # AI 慢 SQL 优化建议结果（0035，2026-11-19）：追加型，带 (digest,input_hash) 幂等键
+    # （rebase 重编号：原 0034 与 ai_interpretation 撞号，让位顺延为 0035。）
+    "ai_slow_sql_advice": 90,
     "alert_records": 180,
     "inspection_run": 180,
     "audit_log": 365,
@@ -167,6 +170,10 @@ _TABLES: dict[str, str] = {
     "ai_interpretation": (
         "DELETE FROM ai_interpretation WHERE id IN "
         "(SELECT id FROM ai_interpretation WHERE created_at < ? LIMIT ?)"
+    ),
+    "ai_slow_sql_advice": (
+        "DELETE FROM ai_slow_sql_advice WHERE id IN "
+        "(SELECT id FROM ai_slow_sql_advice WHERE created_at < ? LIMIT ?)"
     ),
     "alert_records": (
         "DELETE FROM alert_records WHERE id IN "

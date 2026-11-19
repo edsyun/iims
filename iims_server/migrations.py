@@ -1099,6 +1099,31 @@ CREATE INDEX IF NOT EXISTS idx_ai_interpretation_key
     ON ai_interpretation(scope, kind, ref_key, id);
 """
 
+# 0035：AI 慢 SQL 优化建议（2026-11-19，docs/prompts/2026-11-19-slow-sql-analysis-topic-prompt.md）。
+# - `ai_slow_sql_advice`：追加型结果表，**必须登记 retention 两处**（90 天）。
+# - 幂等键 (sql_digest, input_hash)：同一 SQL 的 DDL / 统计变了 → input_hash 变 → 重算。
+# - 不存任何凭据；model / prompt_version 仅留痕；JSON 正文是已校验的建议结构。
+# （rebase 重编号：原 0034 与 ai_interpretation 撞号，2026-11-19 让位顺延为 0035。）
+_M0035_AI_SLOW_SQL_ADVICE = """\
+CREATE TABLE IF NOT EXISTS ai_slow_sql_advice (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope          TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    run_id         INTEGER NOT NULL REFERENCES inspection_run(id),
+    instance_id    TEXT NOT NULL DEFAULT '',
+    sql_digest     TEXT NOT NULL,
+    input_hash     TEXT NOT NULL,
+    model          TEXT NOT NULL DEFAULT '',
+    prompt_version TEXT NOT NULL DEFAULT '',
+    advice_json    TEXT NOT NULL DEFAULT '[]',
+    status         TEXT NOT NULL DEFAULT 'ok',
+    reason         TEXT NOT NULL DEFAULT '',
+    created_at     TEXT NOT NULL,
+    UNIQUE (scope, sql_digest, input_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_ai_advice_scope_digest ON ai_slow_sql_advice(scope, sql_digest);
+CREATE INDEX IF NOT EXISTS idx_ai_advice_created ON ai_slow_sql_advice(created_at);
+"""
+
 
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
@@ -1200,6 +1225,9 @@ MIGRATIONS: tuple[Migration, ...] = (
     ),
     Migration(
         34, "ai_interpretation", _wrap(34, "ai_interpretation", _M0034_AI_INTERPRETATION)
+    ),
+    Migration(
+        35, "ai_slow_sql_advice", _wrap(35, "ai_slow_sql_advice", _M0035_AI_SLOW_SQL_ADVICE)
     ),
 )
 

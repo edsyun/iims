@@ -291,6 +291,12 @@ def _recent_entries(
                     "first_seen": entry.get("first_seen"),
                     "last_seen": entry.get("last_seen"),
                     "collected_at": collected_at,
+                    # 归因证据（2026-11-19）：从 detail_json 透传；老轮次无这些键 → None（不可得）
+                    "no_index_used": entry.get("no_index_used"),
+                    "no_good_index_used": entry.get("no_good_index_used"),
+                    "select_scan": entry.get("select_scan"),
+                    "sort_rows": entry.get("sort_rows"),
+                    "tmp_disk_tables": entry.get("tmp_disk_tables"),
                 })
     return entries
 

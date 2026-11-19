@@ -1,0 +1,325 @@
+[
+  {
+    "digest": "tpl_01",
+    "attribution": ["全表扫描（疑似，待 EXPLAIN 确认）", "缺覆盖索引（疑似）"],
+    "evidence": [
+      "SELECT * FROM dfr_product.s_product LIMIT 0,1000；扫描 1000 / 返回 1000",
+      "max_ms=441131.7（约 441 秒），为本次样本最慢；count=1，偶发单次尖峰",
+      "no_index_used / select_scan / sort_rows / tmp_disk_tables 均不可得，无法确证扫描类型"
+    ],
+    "suggestions": [
+      {
+        "category": "SQL 改写",
+        "action": "避免 SELECT *：只取业务实际需要的列；若确有分页，改用基于主键的游标分页（WHERE id > ? ORDER BY id LIMIT 1000），避免 LIMIT 0,1000 的偏移语义。",
+        "expected_gain": "减少回表与传输列宽，配合覆盖索引可显著降低单次耗时",
+        "risk": "需确认调用方确实不需要全部列；改动需同步应用代码",
+        "verify": "EXPLAIN FORMAT=JSON SELECT <具体列> FROM dfr_product.s_product WHERE id > 0 ORDER BY id LIMIT 1000;"
+      },
+      {
+        "category": "索引",
+        "action": "疑似：若该查询高频且固定取列，评估建立覆盖索引（如 (id, 常用列...)）；因 DDL/索引不可得，是否命中需 EXPLAIN 确认后再定。",
+        "expected_gain": "命中覆盖索引可避免回表",
+        "risk": "索引有写入放大与存储成本，需结合写负载评估；不可仅凭本样本建索引",
+        "verify": "SHOW INDEX FROM dfr_product.s_product; 再 EXPLAIN FORMAT=JSON 看 type/key/Extra 是否 Using index"
+      }
+    ],
+    "disclaimer": "基于只读快照推断，实施前请评估；系统未执行任何变更。样本 count=1，单次 441 秒更可能与锁等待/IO 抖动/实例负载相关，所有归因为疑似，须结合 EXPLAIN 与当时的实例状态确认。"
+  },
+  {
+    "digest": "tpl_02",
+    "attribution": ["全表扫描", "无 LIMIT", "高扫描返回比（写操作，返回行为 0 属正常）"],
+    "evidence": [
+      "insert into member_bak select * from member；扫描 1000000 / 返回 0",
+      "max_ms=70302.9；INSERT ... SELECT 为数据搬运，返回 0 行是预期行为，不应据此判为异常",
+      "count=1，疑似一次性备份/归档动作"
+    ],
+    "suggestions": [
+      {
+        "category": "业务侧",
+        "action": "确认这是运维备份还是业务触发；若为周期性归档，放入低峰窗口并分批执行（如按主键范围 LIMIT 分批循环），避免长事务与主从延迟。",
+        "expected_gain": "降低对在线库的 IO/锁冲击，缩短单事务时长",
+        "risk": "分批需保证数据一致性边界，备份表需考虑唯一键冲突",
+        "verify": "与运维/业务确认任务来源；检查 slow_sql_history 是否周期性出现同形态 INSERT ... _bak"
+      },
+      {
+        "category": "表结构 / 分区",
+        "action": "若 _bak 表用于归档，评估用分区交换（EXCHANGE PARTITION）或 PT-archiver 类工具替代整表 INSERT ... SELECT。",
+        "expected_gain": "元数据级归档，避免大量 redo/binlog 与行拷贝",
+        "risk": "需原表具备合适的分区键，改造成本较高",
+        "verify": "SHOW CREATE TABLE member; 确认现有分区与索引结构后再评估"
+      }
+    ],
+    "disclaimer": "基于只读快照推断，实施前请评估；系统未执行任何变更。该语句为数据搬运类 DML，「高扫描返回比」是口径误判，实际返回 0 属正常。"
+  },
+  {
+    "digest": "tpl_03",
+    "attribution": ["全表扫描", "无 LIMIT"],
+    "evidence": [
+      "SELECT ID, NAME, PRODUCT_ID FROM dfr_product.s_product_sku；扫描 4023940 / 返回 4023940",
+      "max_ms=59114.9；扫描约等于全表行数且全部返回，推断为全表结果集拉取",
+      "count=1；无 WHERE、无 LIMIT"
+    ],
+    "suggestions": [
+      {
+        "category": "业务侧",
+        "action": "确认是否应全量拉取 400 万行；若是导出/初始化场景，改为离线从库执行，或增加分页/增量条件（按更新时间或主键游标）。",
+        "expected_gain": "避免单次拉取数百万行导致的网络传输与内存压力",
+        "risk": "增量条件需业务确认水位字段与一致性要求",
+        "verify": "EXPLAIN FORMAT=JSON 确认 type=ALL；与调用方确认用途与是否可加过滤条件"
+      },
+      {
+        "category": "SQL 改写",
+        "action": "若必须分批，使用主键游标分批：WHERE id > ? ORDER BY id LIMIT N，避免深 OFFSET。",
+        "expected_gain": "每批小结果集，降低单次耗时与锁占用",
+        "risk": "需应用层维护游标状态",
+        "verify": "对比分批前后每批 rows_examined 与耗时"
+      }
+    ],
+    "disclaimer": "基于只读快照推断，实施前请评估；系统未执行任何变更。扫描=返回≈402 万，全量拉取特征明确，但是否合理需结合业务用途判断。"
+  },
+  {
+    "digest": "tpl_04",
+    "attribution": ["全表扫描", "无 LIMIT"],
+    "evidence": [
+      "SELECT ID, BRAND_ID FROM dfr_product.s_product；扫描 4027988 / 返回 4027988",
+      "max_ms=46894.3；扫描≈返回≈全表行数，全表结果集拉取",
+      "与 tpl_05（同表取 CATEGORY_ID）形态一致，疑似同一批量任务的两个字段投影"
+    ],
+    "suggestions": [
+      {
+        "category": "SQL 改写",
+        "action": "疑似与 tpl_05 为同一任务：合并为单条 SELECT ID, BRAND_ID, CATEGORY_ID，一次扫描取齐两列，避免重复全表扫描。",
+        "expected_gain": "把两次全表扫描合并为一次，理论减半该类负载",
+        "risk": "需确认两条查询的业务时序一致性要求",
+        "verify": "核对 tpl_04 / tpl_05 的调用时间与调用方；合并后 EXPLAIN 确认为一次扫描"
+      },
+      {
+        "category": "业务侧",
+        "action": "同 tpl_03：确认全量拉取必要性，迁至离线从库或加增量条件。",
+        "expected_gain": "释放主库资源",
+        "risk": "需业务确认",
+        "verify": "EXPLAIN FORMAT=JSON 确认 type=ALL"
+      }
+    ],
+    "disclaimer": "基于只读快照推断，实施前请评估；系统未执行任何变更。与 tpl_05 的合并建议基于 SQL 形态推断，须与调用方确认。"
+  },
+  {
+    "digest": "tpl_05",
+    "attribution": ["全表扫描", "无 LIMIT"],
+    "evidence": [
+      "SELECT ID, CATEGORY_ID FROM dfr_product.s_product；扫描 4027988 / 返回 4027988",
+      "max_ms=42991.6；扫描≈返回≈全表行数",
+      "与 tpl_04（同表取 BRAND_ID）形态一致"
+    ],
+    "suggestions": [
+      {
+        "category": "SQL 改写",
+        "action": "与 tpl_04 合并为单条 SELECT ID, BRAND_ID, CATEGORY_ID；或按主键游标分批。",
+        "expected_gain": "减少一次全表扫描",
+        "risk": "需确认调用方与时序",
+        "verify": "EXPLAIN FORMAT=JSON 对比合并前后扫描行数"
+      }
+    ],
+    "disclaimer": "基于只读快照推断，实施前请评估；系统未执行任何变更。"
+  },
+  {
+    "digest": "tpl_06",
+    "attribution": ["高扫描返回比（DELETE 场景口径误判）", "疑似锁等待（待确认）"],
+    "evidence": [
+      "DELETE FROM __tencentdb__.route WHERE 1=1 limit 10000；扫描 394 / 返回 0",
+      "max_ms=19307.8；DELETE 返回 0 属正常，扫描 394 却耗时 19 秒，耗时与扫描量不匹配",
+      "WHERE 1=1 为恒真条件，实际删除由 LIMIT 10000 约束"
+    ],
+    "suggestions": [
+      {
+        "category": "配置 / 架构",
+        "action": "疑似：19 秒删除 394 行，耗时异常，建议排查当时是否存在锁等待、binlog 刷盘抖动或实例负载；先只读检查，不做配置变更。",
+        "expected_gain": "定位真实瓶颈后再决定是否调整",
+        "risk": "不可凭单次样本调整数据库参数",
+        "verify": "查 sys.innodb_lock_waits / information_schema.innodb_trx 的历史（若未采集则用当时时段的监控曲线）"
+      },
+      {
+        "category": "SQL 改写",
+        "action": "确认系统表清理的必要性；若需清理，按主键范围分批删除替代 WHERE 1=1，减小单次锁范围。",
+        "expected_gain": "降低长事务与锁竞争风险",
+        "risk": "涉及系统内部表，须由对应运维负责人评估，禁止自行变更",
+        "verify": "SHOW CREATE TABLE __tencentdb__.route 确认主键后再评估分批条件"
+      }
+    ],
+    "disclaimer": "基于只读快照推断，实施前请评估；系统未执行任何变更。该语句指向系统内部库，任何操作须由对应负责人执行。"
+  },
+  {
+    "digest": "tpl_07",
+    "attribution": ["全表扫描", "无 LIMIT", "高扫描返回比（写操作口径误判）"],
+    "evidence": [
+      "INSERT INTO discount_rule_item_bak SELECT * FROM discount_rule_item；扫描 1200000 / 返回 0",
+      "max_ms=17034.7；数据搬运类 DML，返回 0 属正常",
+      "count=1"
+    ],
+    "suggestions": [
+      {
+        "category": "业务侧",
+        "action": "归档类操作移到低峰并分批，避免长事务；确认 _bak 表保留周期与清理策略。",
+        "expected_gain": "降低对在线库的冲击",
+        "risk": "分批需保证一致性",
+        "verify": "检查该 SQL 是否周期性出现"
+      }
+    ],
+    "disclaimer": "基于只读快照推断，实施前请评估；系统未执行任何变更。"
+  },
+  {
+    "digest": "tpl_08",
+    "attribution": ["全表扫描", "无 LIMIT", "高扫描返回比（写操作口径误判）"],
+    "evidence": [
+      "insert into discount_bak SELECT * FROM discount；扫描 400000 / 返回 0",
+      "max_ms=16536.6；数据搬运类 DML"
+    ],
+    "suggestions": [
+      {
+        "category": "业务侧",
+        "action": "与 tpl_07 / tpl_12 等 _bak 系列统一处理：低峰分批归档，确认是否为同一运维任务批量触发。",
+        "expected_gain": "集中治理，减少重复全表拷贝",
+        "risk": "需确认各 _bak 表的业务归属",
+        "verify": "按时间聚合 slow_sql_history 中所有 INSERT ... _bak 语句，确认是否同一批次"
+      }
+    ],
+    "disclaimer": "基于只读快照推断，实施前请评估；系统未执行任何变更。"
+  },
+  {
+    "digest": "tpl_09",
+    "attribution": ["高扫描返回比", "疑似缺索引（待 EXPLAIN 确认）", "疑似排序落盘（待确认）"],
+    "evidence": [
+      "SELECT ID, CODE, BARCODE, ... FROM S_PRODUCT WHERE (BARCODE LIKE '4894374770197%' AND PACKAGE_PRODUCT = 0) AND TENANT_ID = 1 ORDER BY ID DESC LIMIT 10",
+      "扫描 4055671 / 返回 1；max_ms=12712.4",
+      "BARCODE 为前缀匹配（% 在末尾），理论上可用 B-tree 索引；但扫描≈全表，疑似无任何可用索引或索引失效",
+      "sort_rows / tmp_disk_tables 不可得，排序是否落盘无法确证"
+    ],
+    "suggestions": [
+      {
+        "category": "索引",
+        "action": "疑似：评估联合索引 (TENANT_ID, PACKAGE_PRODUCT, BARCODE)（等值列在前、范围列在后），覆盖该 WHERE 条件；如排序成为瓶颈，评估 (TENANT_ID, PACKAGE_PRODUCT, BARCODE, ID)。先 EXPLAIN 确认再建，禁止仅凭本样本直接加索引。",
+        "expected_gain": "扫描行有望从约 405 万降到实际匹配行数，耗时数量级下降",
+        "risk": "索引有写入放大与存储成本；需确认 TENANT_ID 选择性（单租户占比过高则收益有限）",
+        "verify": "SHOW INDEX FROM S_PRODUCT 看 Cardinality；EXPLAIN FORMAT=JSON 看 type/key/rows/filtered；建索引后对比 rows 与耗时"
+      },
+      {
+        "category": "SQL 改写",
+        "action": "确认 SELECT 的 20 个列是否都是必需；减少投影列宽，配合覆盖索引减少回表。",
+        "expected_gain": "降低回表与网络传输开销",
+        "risk": "需确认前端/调用方字段依赖",
+        "verify": "EXPLAIN 看 Extra 是否 Using index / Using filesort"
+      }
+    ],
+    "disclaimer": "基于只读快照推断，实施前请评估；系统未执行任何变更。索引建议为疑似，DDL 与执行计划不可得，须先 EXPLAIN 与 SHOW INDEX 确认。"
+  },
+  {
+    "digest": "tpl_10",
+    "attribution": ["高扫描返回比", "疑似缺索引（待 EXPLAIN 确认）"],
+    "evidence": [
+      "SELECT COUNT(*) AS total FROM S_PRODUCT WHERE (BARCODE LIKE '4894374770197%' AND PACKAGE_PRODUCT = 0) AND TENANT_ID = 1",
+      "扫描 4055671 / 返回 1；max_ms=9783.3",
+      "与 tpl_09 的 WHERE 条件完全相同，仅投影不同（COUNT(*)）——印证该条件组合无有效索引"
+    ],
+    "suggestions": [
+      {
+        "category": "索引",
+        "action": "同 tpl_09：评估联合索引 (TENANT_ID, PACKAGE_PRODUCT, BARCODE)；两条 SQL 共用同一索引，建一次可同时受益。",
+        "expected_gain": "COUNT 扫描行数大幅下降",
+        "risk": "同 tpl_09，需确认列选择性与写入成本",
+        "verify": "与 tpl_09 一并 EXPLAIN 验证；比较 key 是否命中新索引"
+      }
+    ],
+    "disclaimer": "基于只读快照推断，实施前请评估；系统未执行任何变更。与 tpl_09 条件一致，索引建议为疑似。"
+  },
+  {
+    "digest": "tpl_11",
+    "attribution": ["高扫描返回比", "疑似缺索引（待 EXPLAIN 确认）"],
+    "evidence": [
+      "SELECT COUNT(*) AS total FROM S_PRODUCT WHERE (PACKAGE_PRODUCT = 0) AND TENANT_ID = 1",
+      "扫描 4055671 / 返回 1；max_ms=9635.8",
+      "仅两个等值条件却仍扫描约 405 万行，强烈提示 (TENANT_ID, PACKAGE_PRODUCT) 无有效索引"
+    ],
+    "suggestions": [
+      {
+        "category": "索引",
+        "action": "疑似：优先评估联合索引 (TENANT_ID, PACKAGE_PRODUCT)；若 TENANT_ID 选择性过低，评估 (PACKAGE_PRODUCT, TENANT_ID) 或加入更多区分列。这三个 S_PRODUCT 查询（tpl_09/10/11）应统一设计一套索引，避免重复建设。",
+        "expected_gain": "两个等值条件命中索引后 COUNT 可走索引扫描",
+        "risk": "低选择性列建索引收益有限，须先看 Cardinality",
+        "verify": "SHOW INDEX FROM S_PRODUCT; EXPLAIN FORMAT=JSON 看 key/rows；用 COUNT(DISTINCT TENANT_ID) 评估选择性"
+      }
+    ],
+    "disclaimer": "基于只读快照推断，实施前请评估；系统未执行任何变更。索引建议为疑似，须先确认列基数。"
+  },
+  {
+    "digest": "tpl_12",
+    "attribution": ["全表扫描", "无 LIMIT", "高扫描返回比（写操作口径误判）"],
+    "evidence": [
+      "insert into discount_document_mall_bak SELECT * FROM discount_document_mall；扫描 400000 / 返回 0",
+      "max_ms=5370.4；数据搬运类 DML"
+    ],
+    "suggestions": [
+      {
+        "category": "业务侧",
+        "action": "同 _bak 系列：低峰分批归档，确认保留周期。",
+        "expected_gain": "减少在线库 IO 冲击",
+        "risk": "需确认业务归属",
+        "verify": "按时间聚合确认是否与其他 _bak 同批触发"
+      }
+    ],
+    "disclaimer": "基于只读快照推断，实施前请评估；系统未执行任何变更。"
+  },
+  {
+    "digest": "tpl_13",
+    "attribution": ["全表扫描", "无 LIMIT", "高扫描返回比（写操作口径误判）"],
+    "evidence": [
+      "INSERT INTO bonus_buy_rule_item_product_bak SELECT * FROM bonus_buy_rule_item_product；扫描 180000 / 返回 0",
+      "max_ms=3531.0；与 tpl_15 为同表同形态（仅大小写差异）"
+    ],
+    "suggestions": [
+      {
+        "category": "业务侧",
+        "action": "tpl_13 与 tpl_15 疑似同一备份任务的两条语句，确认是否重复执行；合并或去重。",
+        "expected_gain": "消除重复归档",
+        "risk": "需确认是否确为重复（时间窗口不同则可能是两次任务）",
+        "verify": "对比 tpl_13 / tpl_15 的 first_seen/last_seen 与执行次数"
+      }
+    ],
+    "disclaimer": "基于只读快照推断，实施前请评估；系统未执行任何变更。重复判断为疑似。"
+  },
+  {
+    "digest": "tpl_14",
+    "attribution": ["全表扫描", "无 LIMIT", "高扫描返回比（写操作口径误判）"],
+    "evidence": [
+      "INSERT INTO package_document_bak SELECT * FROM package_document；扫描 60000 / 返回 0",
+      "max_ms=3485.5；数据搬运类 DML"
+    ],
+    "suggestions": [
+      {
+        "category": "业务侧",
+        "action": "同 _bak 系列：低峰分批归档，确认保留周期。",
+        "expected_gain": "减少在线库 IO 冲击",
+        "risk": "需确认业务归属",
+        "verify": "按时间聚合确认是否与其他 _bak 同批触发"
+      }
+    ],
+    "disclaimer": "基于只读快照推断，实施前请评估；系统未执行任何变更。"
+  },
+  {
+    "digest": "tpl_15",
+    "attribution": ["全表扫描", "无 LIMIT", "高扫描返回比（写操作口径误判）"],
+    "evidence": [
+      "INSERT INTO bonus_buy_rule_item_product_bak select * from bonus_buy_rule_item_product；扫描 180000 / 返回 0",
+      "max_ms=3171.6；与 tpl_13 同表同形态（仅大小写差异），疑似同一任务重复"
+    ],
+    "suggestions": [
+      {
+        "category": "业务侧",
+        "action": "与 tpl_13 去重；若为同一任务的两个批次，确认时间窗口不重叠。",
+        "expected_gain": "消除重复归档",
+        "risk": "需确认是否确为重复",
+        "verify": "对比 first_seen/last_seen"
+      }
+    ],
+    "disclaimer": "基于只读快照推断，实施前请评估；系统未执行任何变更。重复判断为疑似。"
+  }
+]
