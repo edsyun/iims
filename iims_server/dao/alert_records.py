@@ -25,6 +25,7 @@ __all__ = [
     "create_record",
     "list_recent",
     "list_by_host",
+    "list_same_key",
     "list_by_filter",
     "is_suppressed",
     "count_unsuppressed",
@@ -211,6 +212,35 @@ def list_by_host(
            LIMIT ?""",
         (project_id, ip, cutoff, limit),
     ).fetchall()
+    return [AlertRecord.from_row(row) for row in rows]
+
+
+def list_same_key(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    *,
+    ip: str,
+    metric: str,
+    exclude_id: int | None = None,
+    limit: int = 5,
+) -> list[AlertRecord]:
+    """同一对象同一指标的告警历史（AI 解读上下文用，`ai_advisor` 消费）。
+
+    与 `is_suppressed` 的区别：那是抑制判定的内部查询（只认触达成功的行、返回
+    bool），这里面向解读上下文——不限 level、可排除当前行、最新在前。
+    """
+    scope.require(project_id)
+    sql = (
+        "SELECT * FROM alert_records WHERE scope = ? AND ip = ? AND metric = ?"
+    )
+    params: list[object] = [project_id, ip, metric]
+    if exclude_id is not None:
+        sql += " AND id != ?"
+        params.append(exclude_id)
+    sql += " ORDER BY triggered_at DESC, id DESC LIMIT ?"
+    params.append(limit)
+    rows = conn.execute(sql, params).fetchall()
     return [AlertRecord.from_row(row) for row in rows]
 
 

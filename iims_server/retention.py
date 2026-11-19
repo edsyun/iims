@@ -71,6 +71,10 @@ RETENTION_DAYS: dict[str, int] = {
     # pair_id 刻意无外键（链路删除后历史可追溯），必须两处都单独登记；90 天与巡检类数据同档。
     "sync_check_run": 90,
     "sync_check_table_result": 90,
+    # AI 解读缓存（0034，2026-11-19）：S1 轮次摘要 / S2 告警与待办解读的追加型缓存表，
+    # ref_key 对 run_summary 刻意无外键，必须两处登记；90 天与巡检类数据同档
+    # （90 天后旧轮次的重建报告不再含 AI 摘要区块，与 flink/rocketmq 分区同款取舍）。
+    "ai_interpretation": 90,
     "alert_records": 180,
     "inspection_run": 180,
     "audit_log": 365,
@@ -159,6 +163,10 @@ _TABLES: dict[str, str] = {
     "sync_check_table_result": (
         "DELETE FROM sync_check_table_result WHERE id IN "
         "(SELECT id FROM sync_check_table_result WHERE created_at < ? LIMIT ?)"
+    ),
+    "ai_interpretation": (
+        "DELETE FROM ai_interpretation WHERE id IN "
+        "(SELECT id FROM ai_interpretation WHERE created_at < ? LIMIT ?)"
     ),
     "alert_records": (
         "DELETE FROM alert_records WHERE id IN "

@@ -1877,6 +1877,69 @@ def _render_trend_section(trend_history: list | None, report, db_report, hosts) 
     return f'<div class="trend-section"><h3 class="trend-title">趋势对比（与最近一次巡检）</h3>{body}</div>'
 
 
+# ---------------------------------------------------------------------------
+# 「AI 摘要」区块（2026-11-19 规划稿 S1）：大模型生成的管理层摘要，keyword-only
+# ``ai_summary`` 参数，照 flink/k8s 分区的「None 则整段不出现」模式——未启用 AI
+# 的项目输出与旧版**逐字节一致**。AI 是解读层：区块只展示文本与不可得原因，
+# 绝不携带任何判定口径（verdict / 阈值仍由 core 现算，规划稿 §5 不建议清单第 2 条）。
+# ---------------------------------------------------------------------------
+
+#: 区块样式独立成常量、拼在 `_HTML_STYLE` 之后：避免往巨型样式字符串里插段。
+_AI_SUMMARY_STYLE = (
+    ".ai-summary{border:1px solid #d9d2f0;border-left:4px solid #7c5cd6;"
+    "border-radius:8px;padding:12px 18px;margin:16px 0;background:#faf8ff;}"
+    ".ai-summary-head{display:flex;align-items:center;gap:10px;margin:2px 0 8px;}"
+    ".ai-summary-head h2{margin:0;font-size:16px;color:#4c3a99;}"
+    ".ai-badge{font-size:12px;color:#5b43b8;border:1px solid #c9bdf0;"
+    "border-radius:10px;padding:1px 9px;white-space:nowrap;}"
+    ".ai-summary p{margin:4px 0;line-height:1.7;}"
+    ".ai-summary-note{color:#8a8598;font-size:12px;margin-top:8px;}"
+    ".ai-summary-unavailable{color:#8a8598;}"
+)
+
+
+def _render_ai_summary(ai_summary: dict | None) -> str:
+    """「AI 摘要」区块 HTML；``None`` / 空载荷返回空串（整段不出现）。
+
+    ``ai_summary`` 形状（`iims_server.ai_advisor` 装配，重建路径从缓存行还原）::
+
+        {"status": "ok"|"unavailable", "content": str, "reason": str,
+         "model": str, "generated_at": str}
+
+    - ``status='ok'`` → 正文逐行成段；
+    - ``status='unavailable'`` → 「AI 解读不可得：原因」（配置了模型但调用失败时的
+      如实降级，规划稿 §4.5；"拿不到的不造假" 同款口径）；
+    - 拿不到 status/content/reason 任一有效值 → 空串（整段消失，绝不渲染空壳）。
+    """
+    if not ai_summary:
+        return ""
+    status = str(ai_summary.get("status") or "")
+    content = str(ai_summary.get("content") or "").strip()
+    reason = str(ai_summary.get("reason") or "").strip()
+    if status == "ok" and content:
+        body = "".join(
+            f"<p>{escape(line.strip())}</p>"
+            for line in content.splitlines()
+            if line.strip()
+        )
+    elif reason:
+        body = f'<p class="ai-summary-unavailable">AI 解读不可得：{escape(reason)}</p>'
+    else:
+        return ""
+    model = str(ai_summary.get("model") or "").strip()
+    model_note = f" · {escape(model)}" if model else ""
+    return (
+        '<section class="ai-summary">'
+        '<div class="ai-summary-head"><h2>AI 摘要</h2>'
+        f'<span class="ai-badge">AI 生成{model_note}</span>'
+        "</div>"
+        f"{body}"
+        '<p class="ai-summary-note">以上内容由大模型根据本轮巡检数据自动生成，'
+        "仅供参考；结论与口径以本报告数据为准。</p>"
+        "</section>"
+    )
+
+
 def _panel_should_open(panel_states: dict, panel_name: str) -> bool:
     """某个板块是否有异常或预警——是则 details 自动展开。"""
     s = panel_states.get(panel_name, {})
@@ -1929,6 +1992,7 @@ def render_html(
     flink_report: dict | None = None,
     rocketmq_report: dict | None = None,
     k8s_report: dict | None = None,
+    ai_summary: dict | None = None,
 ) -> str:
     """把巡检结果渲染为自包含的中文 HTML（内联 CSS，可直接离线查看/发送）。
 
@@ -1953,6 +2017,9 @@ def render_html(
 
     ``k8s_report`` 是 K8s 集群巡检分区（K8s 集群卡片，0024 迁移）；同样 keyword-only、
     空时整个分区不出现。
+
+    ``ai_summary`` 是「AI 摘要」区块载荷（2026-11-19 规划稿 S1，形状见
+    `_render_ai_summary`）；``None`` = 未启用 AI，区块整段不出现、与旧版逐字节一致。
     """
     esc = escape
     # 不再预先算 `total`：V2 撤掉了报头徽标、页脚「共 N 个目标」与元信息表「目标数」三处，
@@ -1976,7 +2043,10 @@ def render_html(
         )
     else:
         parts.append(f"<title>IIMS 智能巡检系统报告 - {started_local:%Y-%m-%d}</title>")
-    parts.append(f"<style>{_HTML_STYLE}</style>")
+    # 样式随区块**条件拼接**：未启用 AI 的项目连 .ai-summary 样式都不进内联 CSS——
+    # 否则输出与旧版不再逐字节一致（flink P0 DoD ⑥ 同款守卫）。
+    ai_html = _render_ai_summary(ai_summary)
+    parts.append(f"<style>{_HTML_STYLE}{_AI_SUMMARY_STYLE if ai_html else ''}</style>")
     parts.append("</head>")
     parts.append("<body>")
     parts.append("<main>")
@@ -2002,6 +2072,11 @@ def render_html(
     health_html = _render_health_score(report, db_report, hosts)
     if health_html:
         parts.append(health_html)
+
+    # —— AI 摘要（S1，2026-11-19 规划稿）：None = 未启用 AI，整段不出现——
+    # 与旧版输出逐字节一致（keyword-only 参数，桌面端既有位置调用不受影响）。
+    if ai_html:
+        parts.append(ai_html)
 
     # —— 趋势对比区（spec §3.3）——
     trend_html = _render_trend_section(trend_history, report, db_report, hosts)
@@ -2380,6 +2455,7 @@ def write_html_report(
     flink_report: dict | None = None,
     rocketmq_report: dict | None = None,
     k8s_report: dict | None = None,
+    ai_summary: dict | None = None,
 ) -> Path:
     """把 HTML 报告写入 reports_dir（缺省 REPORTS_DIR）。
 
@@ -2415,6 +2491,7 @@ def write_html_report(
             flink_report=flink_report,
             rocketmq_report=rocketmq_report,
             k8s_report=k8s_report,
+            ai_summary=ai_summary,
         ),
         encoding="utf-8",
     )

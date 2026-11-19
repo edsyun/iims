@@ -53,6 +53,10 @@ INTERNAL_ALLOWED = frozenset(
         # 手动对账走路由层的请求 scope（check_pair / run_pair_manual 收 scope 参数），
         # 只有 run_due_sync_checks（调度入口）自取 internal_scope。
         "iims_server/sync_check.py",
+        # AI 解读编排层（2026-11-19 规划稿 S1）：generate_run_summary 由 executor worker
+        # 在轮次收尾调用（无"当前用户"上下文，后台路径）——自取 internal_scope 写缓存行；
+        # S2 的 interpret_alert / interpret_todo 收路由层请求 scope，不碰哨兵。
+        "iims_server/ai_advisor.py",
     }
 )
 

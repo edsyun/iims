@@ -38,11 +38,13 @@ from iims.core.models import InspectionReport
 from iims.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_verdict
 
 from . import db, host_collect, paths, secretstore
+from . import ai_advisor
 from . import alert_engine
 from . import flink_collect
 from . import rocketmq_collect
 from . import k8s_collect
 from . import timeseries
+from .dao import ai_interpretation as ai_dao
 from .dao import host_agent as agent_dao
 from .dao import host_monitor as host_dao
 from .dao import item_results as results_dao
@@ -417,11 +419,24 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         )
         # 趋势对比的"历史"：本轮此刻还是 running，天然不在 `recent_completed_runs` 里，
         # 所以**不需要**排除（排除逻辑只在重建路径上，见 `_trend_history_for_run`）。
+        trend_history = _trend_history_for_run(slug, conn)
         host_trends = _build_host_trends(slug, conn)
+        # AI 摘要（2026-11-19 规划稿 S1，D5 修正为 worker 同步生成）：在报告写盘**之前**
+        # 生成并烘进自包含 HTML——重建路径 `/runs/<id>/report` 从缓存行还原同一区块。
+        # 未配置（IIMS_LLM_BASE_URL 空）→ 返回 None、区块整段不出现、零网络零耗时；
+        # 配置了但失败 → unavailable 载荷（报告如实展示「AI 解读不可得：原因」）。
+        # 耗时面上限 = gateway 超时（默认 30s），期间 INSPECTION_LOCK 持有——与
+        # AGENT_REPORT_WAIT_SECONDS 同款已接受取舍；ai_advisor 内部全兜底（单向降级）。
+        ai_summary = ai_advisor.generate_run_summary(
+            slug, run_id, result=result, hosts=hosts,
+            flink_results=flink_results, rocketmq_results=rocketmq_results,
+            k8s_results=k8s_results, trend_history=trend_history, conn=conn,
+        )
         rel_path = _write_report(
             result, slug, _project_name(slug, conn), kind, hosts=hosts,
-            trend_history=_trend_history_for_run(slug, conn),
-            host_trends=host_trends, flink_results=flink_results,
+            trend_history=trend_history,
+            host_trends=host_trends, ai_summary=ai_summary,
+            flink_results=flink_results,
             flink_note=flink_note, rocketmq_results=rocketmq_results,
             rocketmq_note=rocketmq_note, k8s_results=k8s_results,
             k8s_note=k8s_note,
@@ -624,6 +639,7 @@ class _Progress:
 def _write_report(
     result, slug: str, project_name: str, kind: str, *, hosts: dict | None = None,
     trend_history: list | None = None, host_trends: dict | None = None,
+    ai_summary: dict | None = None,
     flink_results: list | None = None, flink_note: str = "",
     rocketmq_results: list | None = None, rocketmq_note: str = "",
     k8s_results: list | None = None, k8s_note: str = "",
@@ -650,7 +666,8 @@ def _write_report(
         abs_path = core_report.write_html_report(
             result.run_report(), result.db, reports_dir=paths.reports_dir() / slug,
             project_name=project_name, hosts=hosts, trend_history=trend_history,
-            host_trends=host_trends, flink_report=_flink_report_payload(
+            host_trends=host_trends, ai_summary=ai_summary,
+            flink_report=_flink_report_payload(
                 flink_results, flink_note,
             ),
             rocketmq_report=_rocketmq_report_payload(
@@ -673,7 +690,8 @@ def _write_report(
     abs_path = core_report.write_html_report(
         result.run_report(), result.db, reports_dir=paths.reports_dir() / slug,
         project_name=project_name, hosts=hosts, trend_history=trend_history,
-        host_trends=host_trends, flink_report=_flink_report_payload(
+        host_trends=host_trends, ai_summary=ai_summary,
+        flink_report=_flink_report_payload(
             flink_results, flink_note,
         ),
         rocketmq_report=_rocketmq_report_payload(
@@ -1217,7 +1235,8 @@ def read_run_report(
     """**从 DB 重建**某一轮的报告 HTML；没有逐项结果时返回 ``None``（调用方回落到磁盘文件）。
 
     重建覆盖 HTTP / DB / 主机 / 慢SQL / 趋势**以及 Flink / RocketMQ / K8s 分区**
-    （按 ``run_id`` 从 `flink_check` / `rocketmq_check` / `k8s_check` 现取）。运行期字段
+    （按 ``run_id`` 从 `flink_check` / `rocketmq_check` / `k8s_check` 现取）**与 AI 摘要
+    区块**（从 `ai_interpretation` 缓存行还原，0034）。运行期字段
     未持久化，重建轮与磁盘那份在这两处有已知差异：采集耗时显示「-」、分发级失败说明
     （note）不出现——note-only 的轮次（分发层整段失败）重建后没有该分区，磁盘文件仍是权威。
 
@@ -1273,11 +1292,37 @@ def read_run_report(
         k8s_report=_k8s_report_payload_from_run(
             internal_scope(), conn, run["project_slug"], run_id=run_id,
         ),
+        # AI 摘要从缓存行还原（当轮由 worker 写入）：没有行（未启用 AI 的老轮次 /
+        # 保留清理过期）→ None、区块整体不出现，与磁盘那份同形。
+        ai_summary=_ai_summary_payload_from_run(conn, run["project_slug"], run_id),
     )
 
     base = core_report.report_filename(http_report.started_at, project_name)
     filename = f"{base[:-len('.html')]}_run{run_id}.html"
     return html, filename
+
+
+def _ai_summary_payload_from_run(
+    conn: sqlite3.Connection, project_slug: str, run_id: int,
+) -> dict | None:
+    """从缓存行还原某轮的 AI 摘要载荷（``read_run_report`` 用）；没有行返回 ``None``。
+
+    当轮 worker 已把摘要（或 unavailable 原因）写进 `ai_interpretation`，重建视图
+    与磁盘那份因此同形；90 天保留清理过期后行消失 → 区块整体不出现（与
+    flink/rocketmq 分区的重建取舍一致）。
+    """
+    row = ai_dao.latest_for_run(
+        internal_scope(), conn, project_slug, run_id=run_id
+    )
+    if row is None:
+        return None
+    return {
+        "status": row["status"],
+        "content": row["content"],
+        "reason": row["reason"],
+        "model": row["model"],
+        "generated_at": row["created_at"],
+    }
 
 
 def _http_report_from_rows(run: sqlite3.Row, rows: list[sqlite3.Row]):

@@ -60,6 +60,18 @@
   </table>
 </div>
 
+<div class="card" id="aiCard">
+  <div class="card-header">
+    <h2>AI 解读</h2>
+    <span class="tag tag-muted">AI 生成 · 仅供参考</span>
+  </div>
+  <div class="batch-bar">
+    <button type="button" class="btn" id="aiBtn">生成 AI 解读</button>
+    <span class="muted" id="aiStatus">未配置大模型接口时会提示原因；生成约需数十秒，结果 24 小时内缓存复用。</span>
+  </div>
+  <div id="aiResult" hidden></div>
+</div>
+
 {% if can_manage %}
 <div class="card">
   <div class="card-header">
@@ -129,5 +141,62 @@ function updateStatus(newStatus) {
 .detail-table .v {
   color: var(--text);
 }
+#aiResult p { margin: 6px 0; line-height: 1.7; }
 </style>
+
+{# AI 解读（2026-11-19 规划稿 S2）：触发权限 VIEW_REPORTS（与页面一致，viewer 也可用），
+   fetch JSON + X-CSRF-Token 头（上方 updateStatus 同款通路）；结果就地渲染，
+   失败/未配置折成「AI 解读不可得：原因」，绝不满屏报错。 #}
+<script>
+(function () {
+  const btn = document.getElementById('aiBtn');
+  const status = document.getElementById('aiStatus');
+  const result = document.getElementById('aiResult');
+  const contextPath = {{ (context_path or '') | tojson }};
+  const url = contextPath + '/projects/' + {{ project.slug | tojson }} + '/ai/interpret';
+  const csrfToken = {{ csrf_token | tojson }};
+  let loading = false;
+
+  function escapeHtml(text) {
+    return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function render(payload) {
+    result.hidden = false;
+    if (payload.ok && payload.status === 'ok' && payload.content) {
+      result.innerHTML = payload.content.split(/\n+/).filter(s => s.trim())
+        .map(s => '<p>' + escapeHtml(s) + '</p>').join('');
+      if (payload.cached) {
+        status.textContent = '（24h 内缓存结果，生成于 ' + escapeHtml(payload.generated_at || '') + '）';
+      }
+      return;
+    }
+    result.innerHTML = '<p class="muted">AI 解读不可得：'
+      + escapeHtml((payload && payload.reason) || '未知原因') + '</p>';
+  }
+
+  btn.addEventListener('click', function () {
+    if (loading) return;
+    loading = true;
+    btn.disabled = true;
+    status.textContent = '生成中，约需数十秒…';
+    fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+      body: JSON.stringify({ kind: 'alert', ref_id: {{ alert.id }} }),
+    })
+    .then(response => response.json())
+    .then(data => render(data))
+    .catch(() => {
+      result.hidden = false;
+      result.innerHTML = '<p class="muted">AI 解读请求失败，请稍后重试。</p>';
+    })
+    .finally(() => {
+      loading = false;
+      btn.disabled = false;
+      if (!status.textContent.includes('缓存')) status.textContent = '';
+    });
+  });
+})();
+</script>
 {% endblock %}

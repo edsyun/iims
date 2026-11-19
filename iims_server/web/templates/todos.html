@@ -70,6 +70,10 @@
           {{ row.title }}{% if row.detail %}<br><span class="muted">{{ row.detail }}</span>{% endif %}
           {% if row.status == 'acknowledged' and row.claimed_by %}<br><span class="muted">认领人：{{ row.claimed_by }}</span>{% endif %}
           {% if row.status == 'resolved' %}<br><span class="muted">处置：{{ row.resolve_note }}</span>{% endif %}
+          <details class="todo-ai" data-kind="ops_todo" data-ref-id="{{ row.id }}">
+            <summary>AI 解读</summary>
+            <div class="ai-result muted">展开后自动生成（约需数十秒，24 小时内结果缓存复用）。</div>
+          </details>
         </td>
         <td class="mono">{{ row.first_seen_at }}</td>
         <td class="mono">{{ row.last_seen_at }}</td>
@@ -120,4 +124,52 @@
   </div>
   {% endif %}
 </div>
+
+<style>
+.todo-ai { margin-top: 6px; }
+.todo-ai summary { cursor: pointer; font-size: 12px; color: var(--text-soft); }
+.todo-ai .ai-result p { margin: 4px 0; line-height: 1.6; }
+</style>
+
+{# AI 解读（2026-11-19 规划稿 S2）：待办无详情页，列表行内 <details> 懒加载展开
+   （slow_sql_detail 的 fetch→innerHTML 模式）；首次展开才请求，24h 同键缓存。 #}
+<script>
+(function () {
+  const contextPath = {{ (context_path or '') | tojson }};
+  const csrfToken = {{ csrf_token | tojson }};
+  const url = contextPath + '/projects/' + {{ project.slug | tojson }} + '/ai/interpret';
+
+  function escapeHtml(text) {
+    return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function render(container, payload) {
+    if (payload.ok && payload.status === 'ok' && payload.content) {
+      container.innerHTML = payload.content.split(/\n+/).filter(s => s.trim())
+        .map(s => '<p>' + escapeHtml(s) + '</p>').join('');
+      return;
+    }
+    container.innerHTML = '<p class="muted">AI 解读不可得：'
+      + escapeHtml((payload && payload.reason) || '未知原因') + '</p>';
+  }
+
+  document.querySelectorAll('details.todo-ai').forEach(function (box) {
+    box.addEventListener('toggle', function () {
+      if (!box.open || box.dataset.loaded) return;
+      box.dataset.loaded = '1';
+      const target = box.querySelector('.ai-result');
+      fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ kind: 'ops_todo', ref_id: Number(box.dataset.refId) }),
+      })
+      .then(response => response.json())
+      .then(data => render(target, data))
+      .catch(() => {
+        target.innerHTML = '<p class="muted">AI 解读请求失败，请稍后重试。</p>';
+      });
+    });
+  });
+})();
+</script>
 {% endblock %}

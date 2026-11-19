@@ -1075,6 +1075,30 @@ ALTER TABLE project ADD COLUMN sync_check_last_run_at TEXT NOT NULL DEFAULT '';
 ALTER TABLE project ADD COLUMN sync_check_last_error TEXT NOT NULL DEFAULT '';
 """
 
+# 0034：AI 解读缓存（2026-11-19，docs/plans/2026-11-18-llm-aiops-planning.md §4 / 设计稿）。
+# 大模型解读层的三类产物落一行缓存（S1 轮次摘要 / S2 告警与待办解读），只进**展示层**：
+# AI 绝不写回 verdict / warnings / 告警 / 待办任何判定字段（规划稿 §5 不建议清单第 2 条）。
+# - 追加型（同键每次生成都插新行，读侧取最新一行），**必须登记 retention 两处**（90 天，
+#   与巡检类数据同档）；`ref_key` 对 run_summary 是 `run:<id>`、刻意无外键——与
+#   ops_todo.last_run_id 同款取舍（轮次清理后反链 404 可接受，历史摘要行随之过期）。
+# - 上下文与产物都经 llm_redact 脱敏后才落库；status='unavailable' 的行是失败原因的
+#   如实留痕（报告/页面按「AI 解读不可得：原因」展示），不是假数据。
+_M0034_AI_INTERPRETATION = """\
+CREATE TABLE IF NOT EXISTS ai_interpretation (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope      TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    kind       TEXT NOT NULL CHECK(kind IN ('run_summary','alert','ops_todo')),
+    ref_key    TEXT NOT NULL,
+    status     TEXT NOT NULL CHECK(status IN ('ok','unavailable')),
+    content    TEXT NOT NULL DEFAULT '',
+    reason     TEXT NOT NULL DEFAULT '',
+    model      TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_interpretation_key
+    ON ai_interpretation(scope, kind, ref_key, id);
+"""
+
 
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
@@ -1173,6 +1197,9 @@ MIGRATIONS: tuple[Migration, ...] = (
     ),
     Migration(
         33, "sync_reconciliation", _wrap(33, "sync_reconciliation", _M0033_SYNC_RECONCILIATION)
+    ),
+    Migration(
+        34, "ai_interpretation", _wrap(34, "ai_interpretation", _M0034_AI_INTERPRETATION)
     ),
 )
 

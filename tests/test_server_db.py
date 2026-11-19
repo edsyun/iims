@@ -327,6 +327,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "log_api_daily",
         # v33：数据同步对账——链路配置（非追加型）+ 对账轮次与表级明细（追加型，进 retention）
         "sync_pair", "sync_check_run", "sync_check_table_result",
+        # v34：AI 解读缓存（S1 轮次摘要 / S2 告警与待办解读；追加型，进 retention）
+        "ai_interpretation",
     }
     indexes = {
         row["name"]
@@ -372,6 +374,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
             # v31：OpenAPI Token——(user, revoked) 列表查询（token_hash 的 UNIQUE 是
             # sqlite_autoindex，不在本扫描范围）
             "idx_api_token_user",
+            # v34：AI 解读缓存——(scope, kind, ref_key, id) 最新一行查询
+            "idx_ai_interpretation_key",
         }
     # 列集合比表集合更容易被漏掉：`ALTER TABLE … ADD COLUMN` 加列不改表集合，
     # 只钉表集合的话"v5 没加 enabled"会静默通过。

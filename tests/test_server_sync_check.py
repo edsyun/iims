@@ -783,7 +783,10 @@ def test_retention_registration():
 
 
 def test_migration_0033_present():
+    """0033 在迁移表里且**只能向后追加**（仓库规则：只在末尾追加，不许插队/改历史）。"""
     from iims_server import migrations
 
-    assert migrations.SCHEMA_VERSION == 33
-    assert migrations.MIGRATIONS[-1].name == "sync_reconciliation"
+    assert migrations.SCHEMA_VERSION == migrations.MIGRATIONS[-1].version
+    assert migrations.SCHEMA_VERSION >= 33
+    names = {m.version: m.name for m in migrations.MIGRATIONS}
+    assert names[33] == "sync_reconciliation"

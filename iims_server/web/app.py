@@ -27,6 +27,7 @@ from ..dao import users as users_dao
 from . import deps
 from .rendering import render
 from .routes_admin import router as admin_router
+from .routes_ai import router as ai_router
 from .routes_alert_pages import router as alert_pages_router
 from .routes_alerts import router as alerts_router
 from .routes_auth import router as auth_router
@@ -292,6 +293,9 @@ def create_app(
     # 数据库表空间一览（只读，2026-11-19 设计 §10）：`/projects/{project_id}/table-stats`
     # 比 `/projects/{project_id}` 多一段、不冲突，注册顺序无关紧要。
     app.include_router(table_stats_router, prefix=prefix)
+    # AI 解读（2026-11-19 规划稿 S2）：`/projects/{project_id}/ai/interpret` 唯一端点，
+    # 比 `/projects/{project_id}` 多一段、不与通配冲突；读缓存 + 调 gateway，VIEW_REPORTS。
+    app.include_router(ai_router, prefix=prefix)
 
     # ---------- 异常 → 响应（集中一处，避免每个路由都写一遍） ----------
 

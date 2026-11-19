@@ -31,6 +31,7 @@ __all__ = [
     "claim",
     "counts",
     "get",
+    "list_same_key",
     "list_todos",
     "resolve",
     "sync_from_run",
@@ -267,6 +268,35 @@ def get(scope: Scope, conn: sqlite3.Connection, project_id: str, todo_id: int):
         "SELECT * FROM ops_todo WHERE id = ? AND project_id = ?",
         (todo_id, project_id),
     ).fetchone()
+
+
+def list_same_key(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    *,
+    source_kind: str,
+    source_key: str,
+    exclude_id: int | None = None,
+    limit: int = 5,
+) -> list[sqlite3.Row]:
+    """同键待办历史（AI 解读上下文用，`ai_advisor` 消费；最新更新在前）。
+
+    resolved 行的 ``resolve_note``（人工处置说明）是「这个问题当时怎么处理的」的
+    直接语料——SQL 形态与 `_upsert_one` 的同键查询同源，不另造第二份口径。
+    """
+    scope.require(project_id)
+    sql = (
+        "SELECT * FROM ops_todo"
+        " WHERE project_id = ? AND source_kind = ? AND source_key = ?"
+    )
+    params: list[object] = [project_id, source_kind, source_key]
+    if exclude_id is not None:
+        sql += " AND id != ?"
+        params.append(exclude_id)
+    sql += " ORDER BY updated_at DESC, id DESC LIMIT ?"
+    params.append(limit)
+    return list(conn.execute(sql, params).fetchall())
 
 
 def list_todos(
