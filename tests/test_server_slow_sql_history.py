@@ -1064,3 +1064,67 @@ def test_db_detail_json_without_prometheus_metrics_is_backward_compatible():
         [{"detail_json": json.dumps(detail), "verdict": "ok", "elapsed_ms": 1.0}],
     )
     assert rebuilt.checks[0].prometheus_metrics == {}
+
+
+def test_db_detail_json_round_trips_table_stats():
+    """db 行的 detail_json 必须带上 table_stats / table_stats_total，且能重建回 DbCheck。"""
+    from iims.core.db_models import DbCheck, DbInstance, TableStatEntry
+    from iims_server.executor import _db_report_from_rows, _result_row
+
+    instance = DbInstance(name="门户系统-主库", kind="mysql", host="10.0.0.1", port=3306)
+    check = DbCheck(
+        instance=instance,
+        verdict="ok",
+        metrics={"表统计": "2 张表 · 约 450 行 · 数据 3.5 GB + 索引 30.0 MB · 共 3.5 GB"},
+        table_stats=[
+            TableStatEntry(
+                table_name="t_orders", table_rows=300,
+                data_bytes=2 * 1024**3, index_bytes=20 * 1024**2, data_free_bytes=0,
+            ),
+            TableStatEntry(
+                table_name="t_logs", table_rows=None,
+                data_bytes=512 * 1024**2, index_bytes=0,
+            ),
+        ],
+        table_stats_total=25,
+    )
+    row = _result_row("db", check, 0)
+    assert row["detail"]["table_stats_total"] == 25
+    assert len(row["detail"]["table_stats"]) == 2
+
+    rebuilt = _db_report_from_rows(
+        {"started_at": "2026-11-19 10:00:00", "finished_at": None},
+        [{"detail_json": json.dumps(row["detail"], ensure_ascii=False),
+          "verdict": "ok", "elapsed_ms": 12.0}],
+    )
+    rebuilt_check = rebuilt.checks[0]
+    assert rebuilt_check.table_stats == check.table_stats  # None 与 0 语义原样往返
+    assert rebuilt_check.table_stats_total == 25
+
+
+def test_db_detail_json_with_bad_table_stats_does_not_crash():
+    """detail_json 是磁盘上的任意形状（历史行/手改数据）→ 重建绝不能 500。
+
+    非 dict 项与未知键直接忽略；值类型坏的原样带入（渲染层负责降级为「-」）；
+    table_stats_total 非 int（含 bool）按未采集处理。
+    """
+    from iims_server.executor import _db_report_from_rows
+
+    detail = {
+        "instance": {"name": "A-主库", "kind": "mysql", "host": "h", "port": 3306},
+        "table_stats": [
+            "not-a-dict",
+            {"bogus_key": 1},                             # 未知键 → 空条目
+            {"table_name": "t1", "table_rows": "oops"},   # 值类型坏 → 原样带入
+            {"table_name": "t2", "data_bytes": 1024},
+        ],
+        "table_stats_total": "not-an-int",
+    }
+    rebuilt = _db_report_from_rows(
+        {"started_at": "2026-11-19 10:00:00", "finished_at": None},
+        [{"detail_json": json.dumps(detail), "verdict": "ok", "elapsed_ms": 1.0}],
+    )
+    check = rebuilt.checks[0]
+    assert [e.table_name for e in check.table_stats] == ["", "t1", "t2"]
+    assert check.table_stats[1].table_rows == "oops"
+    assert check.table_stats_total is None

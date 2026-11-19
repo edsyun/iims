@@ -51,6 +51,7 @@ from .routes_k8s import router as k8s_router
 from .routes_cmdb import router as cmdb_router
 from .routes_api_stats import router as api_stats_router
 from .routes_sync_check import router as sync_check_router
+from .routes_table_stats import router as table_stats_router
 
 __all__ = ["create_app", "STATIC_DIR"]
 
@@ -288,6 +289,9 @@ def create_app(
     # 数据同步对账（迁移 0033）：`/projects/{project_id}/sync-check` 与链路/探测/对账/
     # 调度四个写端点。只读夜间跑批写入的 SQLite 结果表（首屏零源/目标库），多一段不冲突。
     app.include_router(sync_check_router, prefix=prefix)
+    # 数据库表空间一览（只读，2026-11-19 设计 §10）：`/projects/{project_id}/table-stats`
+    # 比 `/projects/{project_id}` 多一段、不冲突，注册顺序无关紧要。
+    app.include_router(table_stats_router, prefix=prefix)
 
     # ---------- 异常 → 响应（集中一处，避免每个路由都写一遍） ----------
 

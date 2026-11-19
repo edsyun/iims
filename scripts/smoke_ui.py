@@ -400,8 +400,10 @@ def main():
     assert "数据库巡检" in html_text, "报告应含「数据库巡检」分区"
     assert "数据库系统" in html_text, "报告应含数据库实例所在系统"
     assert "内存使用率" in html_text, "报告应含容量预警说明"
-    # 顶部总览仍只统计 HTTP（口径约束：2 个目标，不含 2 个数据库实例）
-    assert "共 2 个目标" in html_text, "总览应只统计 HTTP 目标"
+    # V2 健康评分的一句话总结统计**全部板块**目标（2 HTTP + 2 数据库 = 4）；
+    # 旧 V1 的「共 N 个目标」页脚已随 V2 报告改版撤掉（report.py「不再写共 N 个目标」
+    # 口径注释），冒烟断言随行更新——这不是口径回退，是脚本钉了过时文案（2026-11-19）。
+    assert "共检查 4 个目标" in html_text, "总览一句话总结应统计全部板块目标（HTTP + DB）"
 
     # 数据库表格出现结果（分组行 0 + 实例行 1、2）
     get_db = lambda r, c: win._db_model.data(win._db_model.index(r, c))  # noqa: E731

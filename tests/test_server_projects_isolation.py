@@ -1119,6 +1119,11 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     # 空态/无数据都有中文文案；口径脚注在模板写死。
     ("api_stats_page", "/projects/{slug}/api-stats"),
     ("sync_check_page", "/projects/{slug}/sync-check"),
+    # 数据库表空间一览（`routes_table_stats.py`，2026-11-19）：VIEW_REPORTS 只读，
+    # 数据来自 item_result 快照——首屏**零真库**（只查 SQLite，绝不连 MySQL/Doris）。
+    # 必须登记——第 4 条的"响应体不含秘密"扫描按这张表遍历，漏登记 = 给新页面留一个
+    # 密文泄漏盲区（页面只渲染表名与数值，`detail_json` 里的 instance 密文位不进载荷）。
+    ("table_stats_page", "/projects/{slug}/table-stats"),
 )
 
 #: 第 4 条扫描清单**显式豁免**的页面（键是 :func:`_canonical_route` 后的路径）。
@@ -1306,8 +1311,9 @@ def test_no_response_body_ever_contains_a_secret(
     # CMDB 资产台账 +3（列表 / 详情 / 编辑），日志监控 +1（`logs`，首屏不查 Doris），
     # 慢 SQL 实时审计 +1（`slow_sql_audit`，首屏同样不查 Doris），
     # 运维待办 +1（`todos_page`，迁移 0029），接口调用分析 +1（`api_stats_page`，迁移 0032），数据对账 +1（`sync_check_page`，迁移 0033），
+    # 表空间一览 +1（`table_stats_page`，2026-11-19，首屏零真库），
     # 都要过密文扫描（详情页展示集群配置，同样不许带出任何凭据密文）。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 58, f"页面清单只有 {len(pages)} 条：{pages}"
+    assert len(pages) == len(_PAGE_TEMPLATES) == 59, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"

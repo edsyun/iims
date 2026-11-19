@@ -1153,6 +1153,12 @@ def _result_row(part_kind: str, check, index: int) -> dict:
             # 由归档线程转写 log_error_snapshot。空列表 = 没采（MySQL/Redis）或采集失败，
             # 两种情况在这层不可区分也不必区分——条目内部的三态字段负责语义。
             "log_errors": [asdict(entry) for entry in (getattr(check, "log_errors", None) or [])],
+            # 表空间统计（2026-11-19）：TopN 明细 + 表总数（含 TopN 外）随 item_result
+            # 落库，供历史轮次重建报告；刻意不建独立历史表（随 inspection_run 保留 180 天）。
+            "table_stats": [
+                asdict(entry) for entry in (getattr(check, "table_stats", None) or [])
+            ],
+            "table_stats_total": getattr(check, "table_stats_total", None),
         }
     else:
         item = check.target
@@ -1412,7 +1418,14 @@ def _build_host_trends(
 
 def _db_report_from_rows(run: sqlite3.Row, rows: list[sqlite3.Row]):
     """把 `item_result` 的 DB 行还原成 `DbInspectionReport`。"""
-    from iims.core.db_models import DbCheck, DbInspectionReport, DbInstance, SlowSqlEntry
+    from iims.core.db_models import (
+        DbCheck,
+        DbInspectionReport,
+        DbInstance,
+        SlowSqlEntry,
+        table_stats_from_detail,
+        table_stats_total_from_detail,
+    )
 
     checks = []
     for row in rows:
@@ -1433,6 +1446,12 @@ def _db_report_from_rows(run: sqlite3.Row, rows: list[sqlite3.Row]):
                 slow_queries=[
                     SlowSqlEntry(**entry) for entry in (detail.get("slow_queries") or [])
                 ],
+                # 表空间统计还原（2026-11-19）：坏形状守卫单源在
+                # `db_models.table_stats_from_detail`（Web 一览页共用同一份实现）。
+                table_stats=table_stats_from_detail(detail.get("table_stats")),
+                table_stats_total=table_stats_total_from_detail(
+                    detail.get("table_stats_total")
+                ),
             )
         )
     return DbInspectionReport(

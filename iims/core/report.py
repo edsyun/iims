@@ -22,6 +22,11 @@ from .host_thresholds import (
     parse_partition_lines,
 )
 from .models import InspectionReport, app_of, system_of
+from .table_stats_format import (
+    format_mb as _format_mb,
+    format_table_rows as _table_rows_text,
+    total_bytes as _total_bytes,
+)
 from .slow_sql_format import (
     format_count,
     format_first_seen,
@@ -1539,6 +1544,65 @@ def _slow_sql_rest_block(rows) -> str:
     )
 
 
+# ---------------------------------------------------------------------------
+# 表空间明细（2026-11-19）：汇总行已随 metrics 进实例卡片网格（自动铺排，零改动），
+# 这里只渲染表级 TopN——与慢 SQL 区块同构（分组 <h4> + 表格 + CSS-only 折叠块），
+# 复用 .grid / .slow-sql 既有 CSS，零新增样式。
+# ---------------------------------------------------------------------------
+
+
+def _db_has_table_stats(checks) -> bool:
+    """本轮是否存在可展示的表空间明细（采集侧已按 TopN 截断，此处不再切分）。"""
+    return any(getattr(check, "table_stats", None) for check in checks)
+
+
+def _table_stats_table(entries) -> str:
+    """表空间明细表：列集**动态**——本实例有任一表的碎片空间（DATA_FREE）才渲染
+    碎片列（Doris 无此口径 → 五列）；按总占用降序由采集侧 SQL 保证，这里不再排序。
+    值 → 文本单源 `iims/core/table_stats_format`（与 Web 一览页共用，不许另写一份）。"""
+    show_free = any(entry.data_free_bytes is not None for entry in entries)
+    out = [
+        '<table class="grid"><thead><tr>'
+        "<th>表名</th><th>记录数(估算)</th><th>数据空间(MB)</th><th>索引空间(MB)</th>"
+        "<th>总空间(MB)</th>"
+    ]
+    if show_free:
+        out.append("<th>碎片空间(MB)</th>")
+    out.append("</tr></thead><tbody>")
+    for entry in entries:
+        cells = [
+            f"<td>{escape(entry.table_name)}</td>",
+            f"<td>{_table_rows_text(entry.table_rows)}</td>",
+            f"<td>{_format_mb(entry.data_bytes)}</td>",
+            f"<td>{_format_mb(entry.index_bytes)}</td>",
+            f"<td>{_format_mb(_total_bytes(entry.data_bytes, entry.index_bytes))}</td>",
+        ]
+        if show_free:
+            cells.append(f"<td>{_format_mb(entry.data_free_bytes)}</td>")
+        out.append("<tr>" + "".join(cells) + "</tr>")
+    out.append("</tbody></table>")
+    return "".join(out)
+
+
+def _table_stats_rest_block(check) -> str:
+    """TopN 之外的表：CSS-only 折叠块（采集侧只存 TopN，这里给条数不给明细——
+    余下均为更小的表，逐张列出没有信息量）。``table_stats_total`` 缺失或坏形状
+    时不渲染。"""
+    total = getattr(check, "table_stats_total", None)
+    if not isinstance(total, int) or isinstance(total, bool):
+        return ""
+    rest = total - len(check.table_stats)
+    if rest <= 0:
+        return ""
+    return (
+        '<details class="slow-sql"><summary>还有 '
+        f"{rest} 张未列出（点击展开）</summary>"
+        '<p class="section-empty">表级明细只展示总占用最大的前 '
+        f"{len(check.table_stats)} 张；其余 {rest} 张的占用已计入实例卡片"
+        "「表统计」的汇总值，均为更小的表。</p></details>"
+    )
+
+
 #: 顶部三栏概览卡片的展示顺序与语义类：(panel 钩子类, 中文标题)。
 _OVERVIEW_PANELS = (
     ("panel-app", "应用巡检"),
@@ -2144,7 +2208,10 @@ def render_html(
             "——Doris 来自 SHOW BACKENDS（BE 数据盘余量与 BE 进程内存，非整机）；"
             "Redis 的内存为 used_memory、CPU 为累计秒数（非占用率）；"
             "MySQL 只能给出缓冲池占用率。主机级 CPU/内存/磁盘需 OS 侧采集，"
-            "本报告不提供；未列出的指标即表示该数据库拿不到。</p>"
+            "本报告不提供；未列出的指标即表示该数据库拿不到。"
+            "表空间统计的记录数为存储引擎<strong>估算值</strong>（information_schema"
+            " 统计含缓存延迟，可能与真实行数有偏差），表级总占用与「数据容量」同口径"
+            "（DATA_LENGTH + INDEX_LENGTH）。</p>"
         )
 
         # —— 慢 SQL TopN 明细（按实例分块；有明细或**明细不可得**时都要渲染） ——
@@ -2198,6 +2265,30 @@ def render_html(
                     db_body_parts.append(_slow_sql_table(view["top_n"]))
                     if view["rest"]:
                         db_body_parts.append(_slow_sql_rest_block(view["rest"]))
+
+        # —— 表空间明细（2026-11-19）：汇总已随 metrics 进实例卡片，此处渲染表级 TopN。
+        # 失败实例的「明细不可得」说明已在卡片指标网格可见（ok 实例不渲染 messages），
+        # 故本区只对有明细的实例出块——「分区不静默消失」由卡片汇总行承担。
+        if _db_has_table_stats(db_checks):
+            db_body_parts.append("<h3>表空间明细</h3>")
+            db_body_parts.append(
+                '<p class="section-empty">数据源：information_schema.TABLES'
+                "（仅 BASE TABLE，视图不参与统计），按总占用（数据 + 索引）降序；"
+                "「-」表示拿不到，不冒充 0。</p>"
+            )
+            for system, sys_checks in db_grouped:
+                for check in sys_checks:
+                    entries = getattr(check, "table_stats", None) or []
+                    if not entries:
+                        continue
+                    db_body_parts.append(
+                        f'<h4 class="sys-title">'
+                        f"{esc(app_of(check.instance.name))}</h4>"
+                    )
+                    db_body_parts.append(_table_stats_table(entries))
+                    rest = _table_stats_rest_block(check)
+                    if rest:
+                        db_body_parts.append(rest)
 
         db_open = _panel_should_open(panel_states, "数据库巡检")
         db_title = _panel_summary_badge(panel_states, "数据库巡检")

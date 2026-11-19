@@ -23,28 +23,29 @@ from iims_server.dao.scope import all_scope
 
 #: 项目详情页必须给出入口的能力子页面（相对项目路径的尾段）。
 _CAPABILITY_PATHS = (
-    "targets",     # 应用巡检
-    "instances",   # 数据库巡检
-    "logs",        # 日志监控（2026-11-13 新增，第 11 个入口）
-    "ngx",         # 入口看板（2026-11-14 新增，第 12 个入口：OpenResty 访问日志统计）
-    "api-stats",   # 接口调用分析（2026-11-17 迁移 0032，第 14 个入口：夜间跑批聚合排名）
-    "sync-check",  # 数据对账（2026-11-18 迁移 0033，第 15 个入口：MySQL→TDSQL-C 同步链路对账）
-    "monitoring",  # 主机巡检
-    "flink",       # 数据同步（Flink CDC）
-    "rocketmq",    # 消息队列（RocketMQ）
-    "k8s",         # K8s 集群
-    "cmdb",        # 资产台账（CMDB）
-    "alerts",      # 告警管理
-    "todos",       # 运维待办（2026-11-13 迁移 0029，第 13 个入口）
-    "trend",       # 趋势分析
-    "reports",     # 历史报告
+    "targets",      # 应用巡检
+    "instances",    # 数据库巡检
+    "table-stats",  # 表空间一览（2026-11-19，第 16 个入口：最近一轮巡检的表级明细）
+    "logs",         # 日志监控（2026-11-13 新增，第 11 个入口）
+    "ngx",          # 入口看板（2026-11-14 新增，第 12 个入口：OpenResty 访问日志统计）
+    "api-stats",    # 接口调用分析（2026-11-17 迁移 0032，第 14 个入口：夜间跑批聚合排名）
+    "sync-check",   # 数据对账（2026-11-18 迁移 0033，第 15 个入口：MySQL→TDSQL-C 同步链路对账）
+    "monitoring",   # 主机巡检
+    "flink",        # 数据同步（Flink CDC）
+    "rocketmq",     # 消息队列（RocketMQ）
+    "k8s",          # K8s 集群
+    "cmdb",         # 资产台账（CMDB）
+    "alerts",       # 告警管理
+    "todos",        # 运维待办（2026-11-13 迁移 0029，第 13 个入口）
+    "trend",        # 趋势分析
+    "reports",      # 历史报告
 )
 
 # 2026-11-12 起入口条从项目详情页的 page-context 迁到常驻二级导航
 # `_project_nav_macro.html`（每个项目子页面都渲染 <nav class="project-nav">，
 # 权威入口数不变——2026-11-13 日志监控接入后为 11 个，运维待办并入后 12 个，
 # 2026-11-14 入口看板接入后 13 个，2026-11-17 接口调用分析接入后 14 个，
-# 2026-11-18 数据对账接入后 15 个）。
+# 2026-11-18 数据对账接入后 15 个，2026-11-19 表空间一览接入后 16 个）。
 # 守卫语义不降级：仍钉「渲染产物里全部路径每个有 tab、tab 里每个 href 可达」，
 # 只是块锚点换成 project-nav。
 _NAV_BLOCK_RE = re.compile(

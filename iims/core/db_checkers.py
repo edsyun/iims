@@ -29,9 +29,10 @@ from .config import (
     DB_MEM_WARN_RATIO,
     DB_SLOW_SQL_DEFAULT_SECONDS,
     DB_SLOW_SQL_TOP_N,
+    DB_TABLE_STATS_TOP_N,
 )
 from . import config, db_metrics_history, log_view
-from .db_models import DbCheck, DbInstance, LogErrorEntry, SlowSqlEntry
+from .db_models import DbCheck, DbInstance, LogErrorEntry, SlowSqlEntry, TableStatEntry
 from .slow_sql_format import SLOW_SQL_UNAVAILABLE_PREFIX
 
 __all__ = [
@@ -276,6 +277,11 @@ def _check_mysql(
             _collect_mysql_buffer_pool(cur, metrics, messages)
             _collect_mysql_uptime(cur, metrics, messages)
             _collect_capacity(cur, instance, metrics, messages)
+            # 表空间统计（2026-11-19）：紧随数据容量之后——metrics 是保序 dict，
+            # 「表统计」排「数据容量」后即报告展示顺序（两个容量口径相邻可对照）。
+            table_stats, table_stats_total = _collect_table_stats(
+                cur, instance, metrics, messages, _TABLE_STATS_SQL_MYSQL
+            )
             _collect_mysql_long_trx(cur, metrics, prometheus, warnings, messages)
             # 慢查询计数器**先采**（「明细到底有没有」要用它当证据），但**后写**：
             # 「慢SQL → 慢查询计数 → 慢查询5分钟增量」的展示顺序不能变（既有报告/用例钉着）。
@@ -305,6 +311,8 @@ def _check_mysql(
             warnings=warnings,
             messages=messages,
             slow_queries=slow_entries,
+            table_stats=table_stats,
+            table_stats_total=table_stats_total,
         )
     finally:
         conn.close()
@@ -548,6 +556,92 @@ def _collect_capacity(cur, instance: DbInstance, metrics, messages) -> None:
     if total is None:
         return
     metrics["数据容量"] = _format_bytes(total)
+
+
+# —— 表记录数与存储空间统计（2026-11-19，随巡检一并采集） ——
+#: 表级明细 SQL（**原始字节**，不在 SQL 里 ROUND——PyMySQL 对 ROUND 返回 Decimal，
+#: Python 统一换算 MB 避免两套单位分叉；`TABLE_TYPE = 'BASE TABLE'` 过滤视图——
+#: 视图的长度/行数列是 NULL，不进统计，db_tools/snapshot.py 先例）。
+#: Doris 无 DATA_FREE 碎片空间口径，两份常量分开定义、不抹平。
+_TABLE_STATS_SQL_MYSQL = (
+    "SELECT TABLE_NAME, TABLE_ROWS, DATA_LENGTH, INDEX_LENGTH, DATA_FREE"
+    " FROM information_schema.TABLES"
+    " WHERE TABLE_TYPE = 'BASE TABLE'"
+)
+_TABLE_STATS_SQL_DORIS = (
+    "SELECT TABLE_NAME, TABLE_ROWS, DATA_LENGTH, INDEX_LENGTH"
+    " FROM information_schema.TABLES"
+    " WHERE TABLE_TYPE = 'BASE TABLE'"
+)
+#: 明细排序尾巴：按总占用降序（需求方口径），表名兜底保证稳定排序可测。
+_TABLE_STATS_ORDER_TAIL = " ORDER BY (DATA_LENGTH + INDEX_LENGTH) DESC, TABLE_NAME"
+
+
+def _table_stat_entry(row) -> TableStatEntry:
+    """一行 information_schema 结果 → TableStatEntry（None 保持 None，绝不 0 冒充）。
+
+    列序由 `_TABLE_STATS_SQL_*` 决定，位置解包与 SQL 常量严格一致
+    （`_SLOW_SQL_COLUMNS` 同款约定）；Doris 缺 DATA_FREE 列时保持 None。
+    """
+    return TableStatEntry(
+        table_name=str(row[0] or ""),
+        table_rows=_to_int(row[1]),
+        data_bytes=_to_int(row[2]),
+        index_bytes=_to_int(row[3]),
+        data_free_bytes=_to_int(row[4]) if len(row) > 4 else None,
+    )
+
+
+def _collect_table_stats(
+    cur, instance: DbInstance, metrics, messages, sql: str
+) -> tuple[list[TableStatEntry], int | None]:
+    """表记录数与存储空间统计：两个维度一次往返（只读，随巡检一并采集）。
+
+    - 维度一（汇总）：所配库的表数 / 估算行数 / 数据+索引空间 → ``metrics["表统计"]``；
+    - 维度二（明细）：表级行按总占用降序取 TopN（``DB_TABLE_STATS_TOP_N``）→ 返回值，
+      由调用方挂到 ``DbCheck.table_stats``（与 slow_queries 同模式）。
+
+    范围与 `_collect_capacity` 完全同 WHERE 分支（``instance.database`` 为空则不筛
+    schema）；汇总在 Python 内对明细行求和——一次往返，且汇总与明细口径恒一致
+    （对 GROUP BY 再发一条会二次扫 information_schema，还会与 TopN 截断后脱节）。
+
+    失败走单向降级：messages 记录原因（与 `_guard` 同文案）**并**写 metrics 显式说明
+    ——`_db_notes` 对 ok 实例不渲染 messages，只写 messages 等于报告里看不见
+    （慢 SQL「明细不可得」评审同款教训）；verdict 与其余指标不受影响。
+
+    返回 ``(TopN 明细, 表总数)``；查询失败返回 ``([], None)``（未采集），
+    确实无表返回 ``([], 0)``（真实测量值）。
+    """
+    try:
+        if instance.database:
+            rows = _fetch_rows(
+                cur, sql + " AND TABLE_SCHEMA=%s" + _TABLE_STATS_ORDER_TAIL,
+                instance.database,
+            )
+        else:
+            rows = _fetch_rows(cur, sql + _TABLE_STATS_ORDER_TAIL)
+    except Exception as exc:  # noqa: BLE001 - 单项失败不影响可用性（_guard 同款）
+        messages.append(f"表统计查询失败：{exc}")
+        metrics["表统计"] = f"明细不可得：{exc}"
+        return [], None
+
+    entries = [_table_stat_entry(row) for row in rows if row and row[0] is not None]
+    if not entries:
+        metrics["表统计"] = "无表"
+        return [], 0
+
+    # 汇总（维度一）：记录数 None 按 0 计入求和（本就是估算值）；全部 None 则行数写「-」
+    row_counts = [e.table_rows for e in entries if e.table_rows is not None]
+    rows_text = f"约 {sum(row_counts):,} 行" if row_counts else "行数 -"
+    data_sum = sum(e.data_bytes or 0 for e in entries)
+    index_sum = sum(e.index_bytes or 0 for e in entries)
+    metrics["表统计"] = (
+        f"{len(entries)} 张表 · {rows_text}"
+        f" · 数据 {_format_bytes(data_sum)} + 索引 {_format_bytes(index_sum)}"
+        f" · 共 {_format_bytes(data_sum + index_sum)}"
+    )
+    top_n = entries[:DB_TABLE_STATS_TOP_N] if DB_TABLE_STATS_TOP_N > 0 else []
+    return top_n, len(entries)
 
 
 #: performance_schema 计时器单位为皮秒
@@ -1470,6 +1564,11 @@ def _check_doris(
                         f"（{alive / total * 100:.0f}%），低于阈值"
                     )
             _collect_capacity(cur, instance, metrics, messages)
+            # 表空间统计（2026-11-19）：与 MySQL 同款（Doris SQL 无 DATA_FREE 列），
+            # 紧随数据容量——展示顺序与 MySQL 分支对齐。
+            table_stats, table_stats_total = _collect_table_stats(
+                cur, instance, metrics, messages, _TABLE_STATS_SQL_DORIS
+            )
             if be_result is not None:
                 _collect_doris_resources(be_rows, be_columns, metrics)
             _collect_doris_tablet_health(cur, metrics, warnings, messages)
@@ -1491,6 +1590,8 @@ def _check_doris(
             messages=messages,
             slow_queries=slow_entries,
             log_errors=log_entries,
+            table_stats=table_stats,
+            table_stats_total=table_stats_total,
         )
     finally:
         conn.close()

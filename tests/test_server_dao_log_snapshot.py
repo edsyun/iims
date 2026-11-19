@@ -20,7 +20,7 @@ from iims_server.dao.scope import all_scope, for_projects
 # ---------------------------------------------------------------- 造数
 
 
-def _seed_run(conn, slug: str, run_id: int = 7):
+def _seed_run(conn, slug: str, run_id: int = 7, day: str = "2026-11-13"):
     conn.execute(
         "INSERT INTO user(username, password_json, created_at)"
         " VALUES ('admin', '{}', '2026-11-13T00:00:00')"
@@ -29,7 +29,7 @@ def _seed_run(conn, slug: str, run_id: int = 7):
         "INSERT INTO inspection_run(id, project_slug, kind, triggered_by,"
         " started_at, finished_at, status)"
         f" VALUES ({run_id}, ?, 'db', 'admin',"
-        " '2026-11-13T10:00:00', '2026-11-13T10:01:00', 'ok')",
+        f" '{day}T10:00:00', '{day}T10:01:00', 'ok')",
         (slug,),
     )
 
@@ -221,19 +221,28 @@ def test_scope_line_denies_other_project(server_conn, server_project):
 
 def test_daily_series_sums_latest_per_instance(server_conn, server_project):
     """两天 × 两实例：每天 = 该日各实例最新一轮之和，新日期在前。"""
+    from datetime import date, timedelta
+
+    # 两天取「昨天 / 前天」**相对今天**播种：daily_series(days=7) 的窗口随今天滑动，
+    # 硬编码日期会在跨天后滑出窗口（2026-11-19 真实发生过：11-12 正好滑出 7 天窗）。
+    day1 = (date.today() - timedelta(days=1)).strftime("%Y-%m-%d")
+    day2 = (date.today() - timedelta(days=2)).strftime("%Y-%m-%d")
+    gen_day1 = day1.replace("-", "")
+    gen_day2 = day2.replace("-", "")
+
     conn = server_conn
-    _seed_run(conn, server_project.slug, run_id=7)
-    _seed_run2(conn, server_project.slug, run_id=8, day="2026-11-12")
-    _seed_item(conn, 7, 1, "inst-1", [_entry(gen_day="20261113", total=300, error=30)])
-    _seed_item(conn, 7, 2, "inst-2", [_entry(gen_day="20261113", total=500, error=70)])
-    _seed_item(conn, 8, 1, "inst-1", [_entry(gen_day="20261112", total=200, error=10)])
+    _seed_run(conn, server_project.slug, run_id=7, day=day1)
+    _seed_run2(conn, server_project.slug, run_id=8, day=day2)
+    _seed_item(conn, 7, 1, "inst-1", [_entry(gen_day=gen_day1, total=300, error=30)])
+    _seed_item(conn, 7, 2, "inst-2", [_entry(gen_day=gen_day1, total=500, error=70)])
+    _seed_item(conn, 8, 1, "inst-1", [_entry(gen_day=gen_day2, total=200, error=10)])
     log_snapshot.archive_log_errors(7, server_project.slug, conn)
     log_snapshot.archive_log_errors(8, server_project.slug, conn)
 
     series = log_snapshot.daily_series(
         all_scope(), server_project.slug, days=7, conn=conn
     )
-    assert [row["gen_day"] for row in series] == ["20261113", "20261112"]
+    assert [row["gen_day"] for row in series] == [gen_day1, gen_day2]
     assert series[0]["total_count"] == 800
     assert series[0]["error_count"] == 100
     # 日错误率用聚合后的和重算（不是各行 rate 平均）——与实时通道同口径

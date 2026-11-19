@@ -51,6 +51,7 @@ __all__ = [
     "DB_SLOW_SQL_TOP_N",
     "DB_DORIS_SLOW_SQL_LOOKBACK_DAYS",
     "DB_DORIS_SLOW_SQL_TOP_N",
+    "DB_TABLE_STATS_TOP_N",
     "DB_LOG_ERROR_ENABLED",
     "DB_LOG_ERROR_LOOKBACK_DAYS",
     "DB_LOG_ERROR_REASON_TOP_N",
@@ -149,6 +150,11 @@ DB_LONG_TRX_WARN_SECONDS = 300      # MySQL 长事务预警阈值（事务持续
 # Doris 无 long_query_time，慢 SQL 复用上面的兜底阈值；审计日志按天分区，默认只回看近期数据
 DB_DORIS_SLOW_SQL_LOOKBACK_DAYS = 7   # 查询 __internal_schema.audit_log 的回看天数
 DB_DORIS_SLOW_SQL_TOP_N = 10          # Doris 单实例最多采集的慢 SQL 明细条数
+# 表记录数与存储空间统计（2026-11-19，随巡检一并采集）：表级明细 TopN 条数。
+# 这是**展示条数不是阈值**——不进 alert_rules、不接告警引擎、不写 warnings
+# （AGENTS.md §4 第 4 条展示型指标原则）；统计范围与 _collect_capacity 完全同
+# WHERE 分支（实例所配 database），记录数为存储引擎估算值。
+DB_TABLE_STATS_TOP_N = 20             # 单实例最多采集展示的表数量（按总占用降序）
 # Doris 慢 SQL 按天突增提示（AGENTS.md §4.4 已挂号）：只写展示指标与 messages，
 # 不改 verdict、不写 warnings（容量预警口径专用）。两个数字都只在检测函数里引用。
 DB_DORIS_SLOW_SQL_SPIKE_RATIO = 3.0      # 最近一日次数 / 之前各日均值 的触发倍数

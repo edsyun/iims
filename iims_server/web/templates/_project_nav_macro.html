@@ -1,16 +1,20 @@
 {# 项目级二级导航（2026-11-12）：全项目子页面共用的页首导航，单一来源。
-   结构 = 轻量面包屑（项目 / {name}）+ 15 个功能 tab（当前页高亮，深层页归属一级入口）。
+   结构 = 轻量面包屑（项目 / {name}）+ 16 个功能 tab（当前页高亮，深层页归属一级入口）。
    ⚠️ 宏体内**不能**直接读全局上下文（同 _export_macro/_schedule_macro 的告诫）——
    slug / name / context_path / current_path 全部由调用方显式传入；
    current_path 传 request.url.path（render() 经 Starlette 注入 request）。
 
-   入口清单是**权威 15 入口**（与 tests/test_server_web_project_entries.py 的
-   _CAPABILITY_PATHS 一一对应）：targets / instances / logs / ngx / api-stats /
-   sync-check / monitoring / flink / rocketmq / k8s / cmdb / alerts / todos /
-   trend / reports。
+   入口清单是**权威 16 入口**（与 tests/test_server_web_project_entries.py 的
+   _CAPABILITY_PATHS 一一对应）：targets / instances / table-stats / logs / ngx /
+   api-stats / sync-check / monitoring / flink / rocketmq / k8s / cmdb / alerts /
+   todos / trend / reports。
    慢 SQL、db-tools、轮次详情等刻意不进 tab 条（各自从详情页按钮/链接进入），
    这些页面无 active tab。
-   15 个入口全部 VIEW_REPORTS（viewer 不断链），与现状一致、模板层不过滤能力。
+   16 个入口全部 VIEW_REPORTS（viewer 不断链），与现状一致、模板层不过滤能力。
+
+   2026-11-19 新增 `table-stats`（表空间一览，第 16 入口），插在 instances 之后：
+   它是「数据库巡检」最近一轮的表级明细视图（读 item_result 快照、首屏零真库），
+   与实例配置页相邻符合"配完实例 → 看表空间"的使用动线。
 
    2026-11-13 新增 `logs`（日志监控），插在 instances 之后：它和"数据库巡检"是同一个
    Doris 库的两面（一边看结构/连接，一边看日志），放一起符合使用动线。
@@ -51,6 +55,7 @@
   {%- set entries = [
     ('targets', '应用巡检'),
     ('instances', '数据库巡检'),
+    ('table-stats', '表空间一览'),
     ('logs', '日志监控'),
     ('ngx', '入口看板'),
     ('api-stats', '接口调用分析'),

@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import datetime
 
 from .config import DB_DEFAULT_PORTS
@@ -173,6 +173,48 @@ class LogErrorEntry:
 
 
 @dataclass
+class TableStatEntry:
+    """一张表的记录数与存储空间快照（information_schema.TABLES，只读估算口径）。
+
+    字段存**原始字节**（不在 SQL 里 ROUND——PyMySQL 对 ROUND 返回 Decimal，
+    Python 统一换算 MB，避免两套单位换算分叉）；MB / 可读格式由渲染层换算。
+
+    **None 与 0 的语义分界**（AGENTS §4.3 / LogErrorEntry 同款）：字段为 None 表示
+    "取不到"（引擎不提供 / 列为 NULL，如 Doris 的估算列），为 0 表示"确实是 0"
+    ——展示层按 None → 「-」渲染，绝不 0 冒充。`data_free_bytes` 仅 MySQL 采集
+    （Doris 无碎片空间口径），两份 SQL 常量分开定义、不抹平。
+    """
+
+    table_name: str = ""
+    table_rows: int | None = None       # 引擎估算行数（TABLE_ROWS）
+    data_bytes: int | None = None       # 数据空间（DATA_LENGTH，字节）
+    index_bytes: int | None = None      # 索引空间（INDEX_LENGTH，字节）
+    data_free_bytes: int | None = None  # 碎片空间（DATA_FREE）；Doris 恒 None
+
+
+def table_stats_from_detail(raw) -> list[TableStatEntry]:
+    """detail_json 的 ``table_stats`` → 明细列表（坏形状不 500）。
+
+    detail_json 是磁盘上的任意形状（历史轮次行 / 手改数据）：非 dict 项与未知键
+    直接忽略——未知键进 dataclass 会 TypeError，重建报告页 / Web 一览页绝不能
+    因为一个坏行 500。executor 还原与 Web 页共用这一份实现，谁都不许另写一份。
+    """
+    known = {f.name for f in fields(TableStatEntry)}
+    entries: list[TableStatEntry] = []
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+        entries.append(TableStatEntry(**{k: item[k] for k in known if k in item}))
+    return entries
+
+
+def table_stats_total_from_detail(value) -> int | None:
+    """detail_json 的 ``table_stats_total`` 守卫：非 int（含 bool——
+    ``isinstance(True, int)`` 为真）一律按未采集处理。"""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+@dataclass
 class DbCheck:
     """单个数据库巡检的一次巡检结果。"""
 
@@ -195,6 +237,13 @@ class DbCheck:
     # 随 item_result.detail_json 落库 → 归档线程写 log_error_snapshot。
     # 采集失败/主动关闭时为空列表——"没采"与"采到 0"由 LogErrorEntry 内部字段区分。
     log_errors: list[LogErrorEntry] = field(default_factory=list)
+    # 表空间统计（2026-11-19）：与 slow_queries 同模式——汇总一行进 metrics["表统计"]，
+    # 明细挂本字段；随 item_result.detail_json 落库 → 报告重建可还原（不建独立历史表）。
+    # 只存 TopN（DB_TABLE_STATS_TOP_N，按总占用降序）；`table_stats_total` 是统计到的
+    # 表总数（含 TopN 外），供报告折叠块「还有 N 张」。未采集/失败时为空列表 + None
+    # ——「没采」与「采到 0 张表」由 metrics["表统计"] 区分（「明细不可得：…」 vs 「无表」）。
+    table_stats: list[TableStatEntry] = field(default_factory=list)
+    table_stats_total: int | None = None
 
     def is_ok(self) -> bool:
         """verdict == 'ok' 即视为正常。"""

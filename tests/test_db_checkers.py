@@ -15,6 +15,7 @@ from iims.core.config import (
     DB_DORIS_SLOW_SQL_TOP_N,
     DB_SLOW_SQL_DEFAULT_SECONDS,
     DB_SLOW_SQL_TOP_N,
+    DB_TABLE_STATS_TOP_N,
 )
 from iims.core.db_checkers import check_db_connectivity, check_db_instance
 from iims.core.db_models import DbInstance
@@ -160,6 +161,12 @@ def _mysql_handler(sql, params):
         return [("Innodb_buffer_pool_pages_total", "1000")]
     if s.startswith("show global status like 'uptime'") or "uptime" in s:
         return [("Uptime", "100000")]
+    if "table_rows" in s:
+        # 表统计明细查询（2026-11-19）：既有用例默认「无表」——该采集项与它们的
+        # 断言行为无关（同 DB_LOG_ERROR_ENABLED 的 autouse 处理思路）；表统计专属
+        # 用例用 _table_stats_handler 覆盖这一支。分支必须在 information_schema.tables
+        # 之前：表统计 SQL 同样包含该表名，会先撞上容量查询的兜底行。
+        return []
     if "information_schema.tables" in s:
         return [(3435973837,)]
     if "timestampdiff" in s:
@@ -1451,6 +1458,11 @@ def _doris_handler(frontends, backends, capacity=1073741824, capacity_error=None
             if statistic_error is not None:
                 raise statistic_error
             return list(statistic_rows or [])
+        if "table_rows" in s:
+            # 表统计明细查询（2026-11-19）：既有 Doris 用例默认「无表」；专属用例
+            # 覆盖这一支。必须在 information_schema.tables 之前——表统计 SQL 同样
+            # 含该表名，撞上容量查询的 1 元组兜底行会在解包时 IndexError。
+            return []
         if "information_schema.tables" in s:
             if capacity_error is not None:
                 raise capacity_error
@@ -2590,3 +2602,156 @@ def test_connectivity_unknown_kind_fails():
 
     assert result.verdict == "fail"
     assert any("不支持的数据库类型" in m for m in result.messages)
+
+
+# ---------- 表记录数与存储空间统计（2026-11-19） ----------
+
+
+def _table_stats_handler(rows):
+    """表统计明细查询返回给定行（其余语句走共享 handler）。
+
+    行形状 = (TABLE_NAME, TABLE_ROWS, DATA_LENGTH, INDEX_LENGTH[, DATA_FREE])，
+    与 ``_TABLE_STATS_SQL_*`` 的列序严格一致；Doris 用例传 4 列行（无碎片列）。
+    """
+
+    def handler(sql, params):
+        s = " ".join(str(sql).lower().split())
+        if "table_rows" in s:
+            return list(rows)
+        return _mysql_handler(sql, params)
+
+    return handler
+
+
+def _run_table_stats(handler, **overrides):
+    conn = _FakeMysqlConn(handler)
+    return check_db_instance(_inst(**overrides), _connect=lambda instance: conn)
+
+
+def test_mysql_table_stats_ok_path():
+    """全可得：汇总四数字正确；碎片 0 是真实测量值，行数/碎片 NULL 保持 None。"""
+    rows = [
+        ("t_orders", 300, 2 * 1024**3, 20 * 1024**2, 0),
+        ("t_users", 150, 1024**3, 10 * 1024**2, 4 * 1024**2),
+        ("t_logs", None, 512 * 1024**2, 0, None),  # 行数与碎片都取不到
+    ]
+    check = _run_table_stats(_table_stats_handler(rows), kind="mysql")
+
+    assert check.is_ok()
+    assert check.metrics["表统计"] == (
+        "3 张表 · 约 450 行 · 数据 3.5 GB + 索引 30.0 MB · 共 3.5 GB"
+    )
+    assert check.table_stats_total == 3
+    assert len(check.table_stats) == 3
+    orders = check.table_stats[0]
+    assert orders.table_name == "t_orders"
+    assert orders.table_rows == 300
+    assert orders.data_bytes == 2 * 1024**3
+    assert orders.index_bytes == 20 * 1024**2
+    assert orders.data_free_bytes == 0  # 0 是真实测量值，不得写成 None
+    logs = check.table_stats[2]
+    assert logs.table_rows is None      # NULL 保持 None，绝不 0 冒充（AGENTS §4.3）
+    assert logs.data_free_bytes is None
+
+
+def test_mysql_table_stats_metrics_key_follows_capacity():
+    """「表统计」紧跟「数据容量」——保序 dict 的展示顺序钉住（提示词挂点口径）。"""
+    check = _run_table_stats(_table_stats_handler([("t1", 1, 1024, 0, 0)]), kind="mysql")
+
+    keys = list(check.metrics)
+    assert keys[keys.index("数据容量") + 1] == "表统计"
+
+
+def test_mysql_table_stats_topn_sliced_by_total_desc():
+    """TopN 截断：表总数 25 > TopN(20) → 明细 20 条、总数字段仍记 25。"""
+    rows = [
+        (f"t{i:02d}", 100 + i, (100 - i) * 1024**2, 0, 0)  # 数据空间递减 → 顺序稳定
+        for i in range(25)
+    ]
+    check = _run_table_stats(_table_stats_handler(rows), kind="mysql")
+
+    assert DB_TABLE_STATS_TOP_N == 20  # 提示词 D3 拍板值
+    assert check.table_stats_total == 25
+    assert len(check.table_stats) == DB_TABLE_STATS_TOP_N
+    assert check.table_stats[0].table_name == "t00"  # 最大者在前（SQL 降序保证）
+
+
+def test_mysql_table_stats_query_failure_degrades():
+    """查询失败 → 单向降级：messages 记原因、metrics 显式「明细不可得」、verdict ok。"""
+
+    def handler(sql, params):
+        s = " ".join(str(sql).lower().split())
+        if "table_rows" in s:
+            raise RuntimeError("commands out of sync")
+        return _mysql_handler(sql, params)
+
+    check = _run_table_stats(handler, kind="mysql")
+
+    assert check.is_ok()
+    assert check.metrics["表统计"].startswith("明细不可得")
+    assert any(m.startswith("表统计查询失败：") for m in check.messages)
+    assert check.table_stats == []
+    assert check.table_stats_total is None
+    # 其余指标不受影响（单向降级，AGENTS §4 第 2 条）
+    assert check.metrics["数据容量"] == "3.2 GB"
+
+
+def test_mysql_table_stats_no_base_table_is_zero():
+    """查询成功但无 BASE TABLE → 「无表」；total=0 是真实测量值（≠未采集 None）。"""
+    check = _run_table_stats(_table_stats_handler([]), kind="mysql")
+
+    assert check.metrics["表统计"] == "无表"
+    assert check.table_stats == []
+    assert check.table_stats_total == 0
+
+
+def test_mysql_table_stats_pushes_schema_param():
+    """实例配置 database → 与 _collect_capacity 同 WHERE 分支下推 schema 参数。"""
+    seen: list = []
+
+    def handler(sql, params):
+        seen.append((str(sql), params))
+        return _table_stats_handler([("t1", 1, 1024, 0, 0)])(sql, params)
+
+    check = _run_table_stats(handler, kind="mysql", database="orders_db")
+
+    assert check.metrics["表统计"].startswith("1 张表")
+    stat_sqls = [s for (s, p) in seen if "table_rows" in s.lower()]
+    assert len(stat_sqls) == 1
+    assert "AND TABLE_SCHEMA=%s" in stat_sqls[0]
+    upper = stat_sqls[0].upper()
+    assert upper.index("TABLE_SCHEMA") < upper.index("ORDER BY")
+
+
+def test_mysql_table_stats_all_rows_unknown_rows_text():
+    """全部行 TABLE_ROWS 为 NULL → 汇总行数写「-」，绝不 0 冒充。"""
+    rows = [("t1", None, 1024, 0, 0), ("t2", None, 1024, 0, 0)]
+    check = _run_table_stats(_table_stats_handler(rows), kind="mysql")
+
+    assert check.metrics["表统计"] == "2 张表 · 行数 - · 数据 2.0 KB + 索引 0 B · 共 2.0 KB"
+
+
+def test_doris_table_stats_no_free_column(monkeypatch):
+    """Doris：SQL 无 DATA_FREE 列（4 列行）→ 碎片恒 None，汇总与 MySQL 同款。"""
+    rows = [
+        ("t_visit", 2048, 3 * 1024**3, 100 * 1024**2),
+        ("t_bill", None, 1024**3, 50 * 1024**2),
+    ]
+
+    def handler(sql, params):
+        s = " ".join(str(sql).lower().split())
+        if "table_rows" in s:
+            return list(rows)
+        return _doris_handler(frontends=[_doris_fe()], backends=[_doris_be()])(sql, params)
+
+    conn = _FakeMysqlConn(handler)
+    _install_fake_pymysql(monkeypatch, lambda **kw: conn)
+    check = check_db_instance(_inst(kind="doris", port=9030))
+
+    assert check.is_ok()
+    assert check.metrics["表统计"] == (
+        "2 张表 · 约 2,048 行 · 数据 4.0 GB + 索引 150.0 MB · 共 4.1 GB"
+    )
+    assert check.table_stats_total == 2
+    assert all(entry.data_free_bytes is None for entry in check.table_stats)
+    assert check.table_stats[0].table_name == "t_visit"

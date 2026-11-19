@@ -1,0 +1,97 @@
+{# iims_server/web/templates/table_stats.html
+   数据库表空间一览（项目级，只读）：最近一轮巡检的表记录数与存储空间明细。
+   数据 = item_result(kind='db') 的 detail_json 快照——首屏零真库（不连 MySQL/Doris）；
+   与日报「表空间明细」区同源同口径：还原单源 db_models、值→文本单源 table_stats_format。
+
+   硬约束（改模板前先读）：
+   1. **「拿不到」不显示 0**：明细单元格是格式化层给的「-」文本；汇总行缺失显示「—」；
+   2. **口径脚注不可删**（页面契约，测试逐字钉住）：记录数为存储引擎估算值
+      （含缓存延迟）/ 表级总占用与「数据容量」同口径 / 明细只存 TopN（余量给条数）；
+   3. verdict 徽标只走既有 .pill 档位（g / err），不发明新样式；
+   4. 站内链接 = `context_path + base_path`。 #}
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+
+{% block title %}表空间一览 · {{ project.name }}{% endblock %}
+
+{% block content %}
+{% set base = (context_path or '') + base_path %}
+
+<h1>表空间一览</h1>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
+
+{% if payload.state != 'ok' %}
+<div class="alert warn">
+  <p>{{ payload.reason }}</p>
+</div>
+{% else %}
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">▤</div>
+    <h2>最近一轮巡检</h2>
+    <div class="hint">轮次 #{{ payload.run_id }} · 采集于 {{ payload.collected_at | format_datetime }}
+      · {{ payload.instances | length }} 个数据库实例 · 快照只读，本页不触发任何真库查询</div>
+  </div>
+  <div class="card-b tight">
+    <p class="muted">数据源：巡检时一并采集的 <code>information_schema.TABLES</code> 快照
+      （仅 BASE TABLE，视图不参与统计），按总占用（数据 + 索引）降序展示。</p>
+  </div>
+</section>
+
+{% for inst in payload.instances %}
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">⛁</div>
+    <h2>{{ inst.name }}</h2>
+    <div class="hint">{{ inst.system }} · {{ inst.kind_label }}
+      {% if inst.verdict == 'ok' %}<span class="pill g">正常</span>
+      {% else %}<span class="pill err">异常</span>{% endif %}</div>
+  </div>
+  <div class="card-b">
+    {% if inst.summary %}
+    <p><b>{{ inst.summary }}</b></p>
+    {% else %}
+    <p class="section-empty">本轮未采集到表统计汇总。</p>
+    {% endif %}
+    {% if inst.tables %}
+    <div class="tbl-wrap">
+      <table class="compact">
+        <thead><tr>
+          <th>表名</th><th>记录数(估算)</th><th>数据空间(MB)</th><th>索引空间(MB)</th><th>总空间(MB)</th>
+          {% if inst.has_free %}<th>碎片空间(MB)</th>{% endif %}
+        </tr></thead>
+        <tbody>
+          {% for t in inst.tables %}
+          <tr>
+            <td>{{ t.name }}</td>
+            <td>{{ t.rows_text }}</td>
+            <td>{{ t.data_mb }}</td>
+            <td>{{ t.index_mb }}</td>
+            <td>{{ t.total_mb }}</td>
+            {% if inst.has_free %}<td>{{ t.free_mb }}</td>{% endif %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if inst.rest > 0 %}
+    <p class="muted">还有 {{ inst.rest }} 张未列出：明细只展示总占用最大的前 {{ inst.tables | length }} 张，
+      其余占用已计入上方汇总值（均为更小的表）。</p>
+    {% endif %}
+    {% elif inst.summary and inst.summary.startswith('明细不可得') %}
+    {# 失败说明必须出声：与日报同款——「明细不可得」在卡片汇总里可见，分区不静默消失 #}
+    <p class="section-empty">表级明细不可得（原因见上方汇总行）。</p>
+    {% endif %}
+  </div>
+</section>
+{% endfor %}
+
+<div class="alert ok">
+  <p class="muted">口径说明：记录数为存储引擎<strong>估算值</strong>（information_schema
+    统计含缓存延迟，可能与真实行数有偏差）；表级总占用与「数据容量」同口径
+    （DATA_LENGTH + INDEX_LENGTH）；「-」表示拿不到，不冒充 0；
+    明细只存总占用最大的前 {{ top_n }} 张（TopN 口径）。</p>
+</div>
+{% endif %}
+
+{% endblock %}
