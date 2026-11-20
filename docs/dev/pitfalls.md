@@ -16,6 +16,7 @@
 | 为「缩短安装命令」把 agent 令牌从 `-H` 头改走环境变量（`IIMS_AGENT_TOKEN=x curl …`） | `VAR=x cmd` 只给**执行 curl 那台机器**的进程设变量，**不会随 HTTP 请求发到服务端**；服务端读自己的环境变量与客户端带没带令牌无关 ⇒ 安装命令稳定 401（真实踩过，白改两轮） | 令牌**只走** `Authorization: Bearer` 头（进 URL 会写进 nginx access log）。嫌命令长就在**显示层**折行：`<pre>` 里给行尾 `\` 续行的两行形态，复制按钮的 `data-copy` 仍拿单行原文（见 `routes_monitoring_forms.manage_agent_token`） |
 | 把多个元素直接塞进 `.alert` | `.alert` 是**横向** flex（左侧一颗 `::before` 圆点），多个子元素会**并排**——主机上报那段 `<p>说明</p>` + `.command-block` 就是这么被挤成窄列的，长命令看着像"撑破卡片" | 正文整体包一层 `.alert-body`（`flex:1 1 auto; min-width:0`）让它们纵向堆叠；布局改完用浏览器量 `scrollWidth > clientWidth` 验证，别只看截图 |
 | 审计写 `audit_dao.record(..., scope=project_id)` | `record()` 的参数名是 **`project_id`**，`scope=` 会直接 `TypeError` ⇒ 该写路由 500（`routes_flink.py` 五处 POST 曾长期带着这个错，因为审计标签守卫只做 AST 静态扫描、跑不到运行期） | 审计统一写 `project_id=project_id`；新增写路由务必在 TestClient 里真点一次，别只靠源码守卫 |
+| 「近 N 天」滚动窗口的测试用**硬编码日期**播种（`gen_day="20261113"`、`day="2026-11-13"`） | 写的那几天全绿，窗口下沿滑过播种日那天起永远红：聚合序列为空、`series[0]` 直接 IndexError（`test_server_dao_log_snapshot.py` 2026-11-19、11-20 连续两天真实发生，各红一批） | 相对 `date.today()` 播种（昨天 / 前天，见同文件已修用例）；同型测试（时序、趋势、保留清理）新增时先看播种日期是不是写死的 |
 
 ## 2. 设计稿（`docs/ui/`）
 

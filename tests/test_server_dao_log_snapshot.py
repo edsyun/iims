@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date, timedelta
 
 import pytest
 
@@ -221,10 +222,8 @@ def test_scope_line_denies_other_project(server_conn, server_project):
 
 def test_daily_series_sums_latest_per_instance(server_conn, server_project):
     """两天 × 两实例：每天 = 该日各实例最新一轮之和，新日期在前。"""
-    from datetime import date, timedelta
-
     # 两天取「昨天 / 前天」**相对今天**播种：daily_series(days=7) 的窗口随今天滑动，
-    # 硬编码日期会在跨天后滑出窗口（2026-11-19 真实发生过：11-12 正好滑出 7 天窗）。
+    # 硬编码日期会在跨天后滑出窗口（2026-11-19、2026-11-20 两次真实发生过）。
     day1 = (date.today() - timedelta(days=1)).strftime("%Y-%m-%d")
     day2 = (date.today() - timedelta(days=2)).strftime("%Y-%m-%d")
     gen_day1 = day1.replace("-", "")
@@ -252,11 +251,15 @@ def test_daily_series_sums_latest_per_instance(server_conn, server_project):
 
 def test_daily_series_null_instance_is_skipped_not_zero(server_conn, server_project):
     """某实例当天计数字段全 NULL：SUM 跳过它；有值的实例仍给出和——部分可得 > 全部不可得。"""
+    # 播种在「昨天」：硬编码日期（2026-11-13）在 2026-11-20 滑出 7 天窗，series 因此为空。
+    day = (date.today() - timedelta(days=1)).strftime("%Y-%m-%d")
+    gen_day = day.replace("-", "")
+
     conn = server_conn
-    _seed_run(conn, server_project.slug)
-    _seed_item(conn, 7, 1, "inst-1", [_entry(total=300, error=30)])
-    _seed_item(conn, 7, 2, "inst-2", [_entry(total=None, error=None, rate=None, apps=None,
-                                             reasons=[])])
+    _seed_run(conn, server_project.slug, day=day)
+    _seed_item(conn, 7, 1, "inst-1", [_entry(gen_day=gen_day, total=300, error=30)])
+    _seed_item(conn, 7, 2, "inst-2", [_entry(gen_day=gen_day, total=None, error=None,
+                                             rate=None, apps=None, reasons=[])])
     log_snapshot.archive_log_errors(7, server_project.slug, conn)
 
     series = log_snapshot.daily_series(
@@ -268,10 +271,14 @@ def test_daily_series_null_instance_is_skipped_not_zero(server_conn, server_proj
 
 def test_daily_series_all_null_stays_none(server_conn, server_project):
     """所有实例都取不到：聚合值是 None（不是 0）——三态在聚合层也不塌缩。"""
+    # 同上：相对今天播种，别让硬编码日期滑出 7 天窗。
+    day = (date.today() - timedelta(days=1)).strftime("%Y-%m-%d")
+    gen_day = day.replace("-", "")
+
     conn = server_conn
-    _seed_run(conn, server_project.slug)
-    _seed_item(conn, 7, 1, "inst-1", [_entry(total=None, error=None, rate=None, apps=None,
-                                             reasons=[])])
+    _seed_run(conn, server_project.slug, day=day)
+    _seed_item(conn, 7, 1, "inst-1", [_entry(gen_day=gen_day, total=None, error=None,
+                                             rate=None, apps=None, reasons=[])])
     log_snapshot.archive_log_errors(7, server_project.slug, conn)
 
     series = log_snapshot.daily_series(
