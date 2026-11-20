@@ -1759,6 +1759,8 @@ td.password-state, td.password-cleared { color: var(--muted); }
   padding: 0; margin-bottom: 0;
   background: transparent; border: 0; box-shadow: none;
 }
+/* 入口看板的筛选条用的是通用 `.toolbar`（无 log- 前缀），time 输入同样走这套字段样式 */
+.toolbar input[type="time"],
 .log-toolbar input[type="search"],
 .log-toolbar input[type="number"],
 .log-toolbar input[type="time"] {
@@ -1766,6 +1768,7 @@ td.password-state, td.password-cleared { color: var(--muted); }
   border: 1px solid var(--field-border); border-radius: 7px;
   background: var(--field-bg); color: var(--text);
 }
+.toolbar input[type="time"]:focus,
 .log-toolbar input[type="search"]:focus,
 .log-toolbar input[type="number"]:focus,
 .log-toolbar input[type="time"]:focus {

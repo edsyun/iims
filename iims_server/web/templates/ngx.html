@@ -44,8 +44,8 @@
   </div>
   <div class="card-b tight">
     <p class="muted">数据源：<b>{% if source == 'lite' %}共享目录直读（lite）{% else %}Doris{% endif %}</b>
-    {%- if source == 'lite' %} · 切换到 <a href="{{ base }}?source=doris&day={{ day_value }}&live=1">Doris</a>
-    {%- elif lite_available %} · 切换到 <a href="{{ base }}?source=lite&day={{ day_value }}&live=1">共享目录直读（lite）</a>{% endif %}</p>
+    {%- if source == 'lite' %} · 切换到 <a href="{{ base }}?source=doris&day={{ day_value }}&from_time={{ from_time }}&to_time={{ to_time }}&live=1">Doris</a>
+    {%- elif lite_available %} · 切换到 <a href="{{ base }}?source=lite&day={{ day_value }}&from_time={{ from_time }}&to_time={{ to_time }}&live=1">共享目录直读（lite）</a>{% endif %}</p>
     <form method="get" action="{{ base }}" class="toolbar">
       <input type="hidden" name="live" value="1">
       <input type="hidden" name="source" value="{{ source }}">
@@ -65,8 +65,15 @@
           {% endfor %}
         </select>
       </label>
+      <label>时间从
+        <input type="time" name="from_time" value="{{ from_time }}">
+      </label>
+      <label>到
+        <input type="time" name="to_time" value="{{ to_time }}">
+      </label>
       <button type="submit">载入看板数据</button>
     </form>
+    <p class="muted">时间留空 = 查全天；时间段与日期一起生效（仍锁定单个分区日，不扫历史）。</p>
     <p class="muted">「用户」= IP 级访客（入口日志不记 Cookie / 请求头，没有登录用户身份）；
     明细 IP 只在库内 / 日志内，页面一律打码。</p>
   </div>
@@ -193,8 +200,8 @@
         <div class="v">{{ payload.peak.minute if payload.peak else '—' }}</div>
         <div class="d">{{ (payload.peak.cnt | num ~ ' 请求/分钟') if payload.peak else '当日无数据' }}</div></div>
       <div class="kpi c6"><div class="t">平均每分钟请求</div>
-        <div class="v">{{ ((s.pv / 1440) | round(1) | num) if s else '—' }}</div>
-        <div class="d">PV / 1440（全日均摊，非峰值）</div></div>
+        <div class="v">{{ ((s.pv / window_minutes) | round(1) | num) if s else '—' }}</div>
+        <div class="d">PV / {{ window_minutes }} 分钟{% if window_minutes == 1440 %}（全日均摊）{% else %}（筛选窗口均摊）{% endif %}，非峰值</div></div>
     </div>
     <p class="muted">实时并发（Active / Reading / Writing / Waiting）需要入口机 <code>stub_status</code>
     （回环 8088，日志规划稿 P2），是否接入待 D12 拍板——在接入前，本页不提供实时并发数字。</p>

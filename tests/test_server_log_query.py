@@ -589,3 +589,32 @@ def test_pool_for_reuses_single_pool_per_instance(monkeypatch):
 
     assert log_query.pool_for(instance) is log_query.pool_for(instance)
     assert len(doris_pool.pool_stats()) == 1
+
+
+# ---------------------------------------------------------------- 入口看板时间段（2026-11-20）
+
+def test_ngx_queries_carry_time_filter_and_gen_day():
+    """入口看板六条查询的时间段静态过滤段：参数恒在、条件恒有，且不丢分区条件。"""
+    for name in (
+        "ngx.summary", "ngx.hourly", "ngx.routes", "ngx.top_uris", "ngx.status", "ngx.peak",
+    ):
+        sql = log_query.get_query(name).sql
+        assert "time >= %(from_time)s" in sql, f"{name} 缺时间段过滤段"
+        assert "time < %(to_time)s" in sql, f"{name} 缺时间段上界"
+        assert "GEN_DAY" in sql.upper(), f"{name} 丢了分区条件"
+
+
+def test_all_whitelisted_queries_survive_mogrify():
+    """pymysql 带参执行会对整句做 % 格式化：字面量 % 必须写成 %%，否则运行期炸。
+
+    实锤（2026-11-20）：ngx.hourly / ngx.peak 的 DATE_FORMAT '%H' 让 Doris 路径的
+    小时曲线 / 峰值分钟自上线起静默失败（fetch 把 ValueError 折成"暂不可用"）。
+    把每条白名单 SQL 的占位符填上哑值模拟 mogrify——任何漏转义的 % 都在这里炸；
+    转义过的 %% 格式化后必须还原成单 %（那才是给 Doris 的合法 SQL）。
+    """
+    import re
+
+    for query in (*log_query.LOG_QUERIES.values(), *log_query.SLOW_QUERIES.values()):
+        dummy = {name: "1" for name in re.findall(r"%\((\w+)\)s", query.sql)}
+        formatted = query.sql % dummy  # 不抛即通过
+        assert "%%" not in formatted

@@ -348,3 +348,97 @@ def test_lite_failed_state_copy(admin_client, project, lite_env):
     assert resp.status_code == 200
     assert "日志文件不可读" in resp.text
     assert "数据暂不可用" in resp.text
+
+
+# ---------------------------------------------------------------- 日内时间段筛选（2026-11-20）
+
+def _patch_doris_pipeline(monkeypatch, calls):
+    """让 Doris 分支离线跑通：假实例 + 假池 + 捕获参数的假 fetch（同 routes_logs 测试）。"""
+    from iims_server.log_query import QueryOutcome
+
+    def _fetch(name, *, pool, params):
+        calls.append((name, dict(params)))
+        if name == "ngx.summary":
+            return QueryOutcome(
+                "ok",
+                rows=({
+                    "pv": 10, "uv": 3, "err_cnt": 1,
+                    "retry_cnt": 0, "bytes_out": 100, "avg_rt": 0.1,
+                },),
+            )
+        return QueryOutcome("empty")
+
+    monkeypatch.setattr(routes_ngx, "_core_instance", lambda row, slug: (object(), ""))
+    monkeypatch.setattr(routes_ngx.log_query, "pool_for", lambda core, **kw: object())
+    monkeypatch.setattr(routes_ngx.log_query, "fetch", _fetch)
+
+
+def test_time_bounds_reach_every_doris_query(admin_client, project, doris_instance, monkeypatch):
+    calls: list[tuple[str, dict]] = []
+    _patch_doris_pipeline(monkeypatch, calls)
+    resp = admin_client.get(
+        f"/projects/{project.slug}/ngx?live=1&from_time=08:00&to_time=12:30"
+    )
+    assert resp.status_code == 200
+    assert calls, "live=1 应触发 Doris 查询"
+    day = log_view.gen_day_to_date(log_view.parse_gen_day(None))
+    for name, params in calls:
+        assert params["from_time"] == f"{day} 08:00:00", f"{name} 缺时间段下界"
+        assert params["to_time"] == f"{day} 12:31:00", f"{name} 缺时间段上界（分钟粒度含整分）"
+
+
+def test_invalid_time_falls_back_to_full_day(admin_client, project, doris_instance, monkeypatch):
+    calls: list[tuple[str, dict]] = []
+    _patch_doris_pipeline(monkeypatch, calls)
+    admin_client.get(f"/projects/{project.slug}/ngx?live=1&from_time=99:99")
+    day = log_view.gen_day_to_date(log_view.parse_gen_day(None))
+    next_day = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    summary = next(params for name, params in calls if name == "ngx.summary")
+    assert summary["from_time"] == f"{day} 00:00:00"
+    assert summary["to_time"] == f"{next_day} 00:00:00"
+
+
+def test_page_renders_time_inputs_and_window_denominator(
+    admin_client, project, doris_instance, monkeypatch
+):
+    """模板渲染 time 输入；「平均每分钟请求」分母 = 窗口分钟（08:00→12:31 = 271）。"""
+    monkeypatch.setattr(routes_ngx, "collect", lambda *a, **k: _ok_payload())
+    resp = admin_client.get(
+        f"/projects/{project.slug}/ngx?live=1&from_time=08:00&to_time=12:30"
+    )
+    assert 'name="from_time" value="08:00"' in resp.text
+    assert 'name="to_time" value="12:30"' in resp.text
+    assert "PV / 271 分钟（筛选窗口均摊）" in resp.text
+    full = admin_client.get(f"/projects/{project.slug}/ngx?live=1")
+    assert "PV / 1440 分钟（全日均摊）" in full.text
+
+
+def test_live_json_carries_time_bounds(admin_client, project, doris_instance, monkeypatch):
+    monkeypatch.setattr(routes_ngx, "collect", lambda *a, **k: _ok_payload())
+    body = admin_client.get(
+        f"/projects/{project.slug}/ngx/live?from_time=08:00&to_time=12:30"
+    ).json()
+    assert body["window_minutes"] == 271
+    assert body["from_time"].endswith(" 08:00:00")
+    assert body["to_time"].endswith(" 12:31:00")
+
+
+def test_lite_path_passes_bounds_to_scan(admin_client, project, lite_env):
+    """lite 分支把时间段透传给 scan_day：窗外行不进聚合（不走 SQL，语义与 Doris 一致）。"""
+    today = date.today()
+    node = lite_env / "web01"
+    node.mkdir(exist_ok=True)
+    lines = [
+        _lite_line(time=f"{today.isoformat()}T08:00:00+08:00", uri="/in"),
+        _lite_line(time=f"{today.isoformat()}T20:00:00+08:00", uri="/out"),
+    ]
+    (node / "access.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    body = admin_client.get(
+        f"/projects/{project.slug}/ngx/live?source=lite&from_time=08:00&to_time=09:00"
+    ).json()
+    assert body["state"] == "ok"
+    assert body["summary"]["pv"] == 1
+    assert body["top_uris"][0]["uri"] == "/in"
+    # 「到 09:00」按分钟粒度含整个 09:00 分钟 → 边界 09:01:00，窗口 = 61 分钟
+    assert body["window_minutes"] == 61

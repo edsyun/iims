@@ -183,13 +183,23 @@ def select_files(node_dir: Path, day: date) -> list[Path]:
 # ---------------------------------------------------------------- 扫描
 
 
-def _scan_file(path: Path, agg: ngx_lite.DayAgg, day_iso: str) -> int:
+def _scan_file(
+    path: Path,
+    agg: ngx_lite.DayAgg,
+    day_iso: str,
+    bounds_iso: tuple[str, str] | None = None,
+) -> int:
     """扫一个文件喂聚合器，返回坏行计数。文件级损坏抛 OSError 系（调用方折成失败态）。
 
     首个非空行决定模式：`time` 是第一字段 → **前缀快速通道**（非目标日的行不做
     JSON 解析）；断言失败（格式漂移）→ 该文件退化为逐行全解析——前缀优化失效时
     正确性不受影响（设计稿 §4.2）。前缀通道里不以 `{"time":"` 开头的行不解析也不
     计坏行（无法区分"另一天的正常行"与"坏行"，解析它们就失去了快速通道的意义）。
+
+    `bounds_iso`（可选）= 日内时间段过滤（2026-11-20，与 Doris `time >= ? AND time < ?`
+    同语义）：完整 ISO 时间戳文本对（"YYYY-MM-DDTHH:MM:SS"），行原串可直接做字典序
+    比较——edge_json 的 `+08:00` 后缀只影响同前缀行（更长串更大），首秒含、上界秒不含，
+    与 datetime 比较逐秒一致。前缀快速通道不受影响：日级前缀先筛，时间段过滤在解析后。
     """
     parsed_errors = 0
     prefix = '{"time":"' + day_iso + "T"
@@ -204,7 +214,7 @@ def _scan_file(path: Path, agg: ngx_lite.DayAgg, day_iso: str) -> int:
             row = ngx_lite.parse_line(first_line)
             if row is None:
                 parsed_errors += 1
-            elif row["day"] == day_iso:
+            elif row["day"] == day_iso and _in_bounds(row["time"], bounds_iso):
                 agg.feed(row)
         if prefix_mode:
             for line in handle:
@@ -213,7 +223,7 @@ def _scan_file(path: Path, agg: ngx_lite.DayAgg, day_iso: str) -> int:
                 row = ngx_lite.parse_line(line)
                 if row is None:
                     parsed_errors += 1
-                else:
+                elif _in_bounds(row["time"], bounds_iso):
                     agg.feed(row)
         else:
             for line in handle:
@@ -222,12 +232,23 @@ def _scan_file(path: Path, agg: ngx_lite.DayAgg, day_iso: str) -> int:
                     if line.strip():
                         parsed_errors += 1
                     continue
-                if row["day"] == day_iso:
+                if row["day"] == day_iso and _in_bounds(row["time"], bounds_iso):
                     agg.feed(row)
     return parsed_errors
 
 
-def _scan_uncached(day: date) -> tuple[dict[str, list[dict[str, Any]]], int, int]:
+def _in_bounds(time_text: str, bounds_iso: tuple[str, str] | None) -> bool:
+    """行时间是否落在日内时间段里（左闭右开；bounds 未给 = 不过滤）。
+
+    ISO 串字典序 = 时间序（同日同格式行），与 Doris 侧 datetime 比较逐秒一致：
+    首秒（`>=`）含、上界秒（`<`）不含；"12:31:00+08:00" > "12:31:00" 恰好实现上界排除。
+    """
+    return bounds_iso is None or bounds_iso[0] <= time_text < bounds_iso[1]
+
+
+def _scan_uncached(
+    day: date, bounds_iso: tuple[str, str] | None
+) -> tuple[dict[str, list[dict[str, Any]]], int, int]:
     """一趟扫完所有节点的目标日文件（在常驻 daemon 线程里跑）。"""
     root = base_dir()
     if root is None:
@@ -245,7 +266,7 @@ def _scan_uncached(day: date) -> tuple[dict[str, list[dict[str, Any]]], int, int
         for path in select_files(node, day):
             files_scanned += 1
             try:
-                parsed_errors += _scan_file(path, agg, day_iso)
+                parsed_errors += _scan_file(path, agg, day_iso, bounds_iso)
             except LiteSourceError:
                 raise
             except FileNotFoundError:
@@ -276,17 +297,19 @@ def _ensure_scan_thread() -> None:
 
 def _scan_worker_loop() -> None:
     while True:
-        day, done = _scan_queue.get()
+        day, bounds_iso, done = _scan_queue.get()
         try:
-            done.put(_scan_uncached(day))
+            done.put(_scan_uncached(day, bounds_iso))
         except BaseException as exc:  # noqa: BLE001 —— 结果通道必须收到，否则调用方只能等超时
             done.put(exc)
 
 
-def _submit_scan(day: date, timeout: float) -> tuple[dict[str, list[dict[str, Any]]], int, int]:
+def _submit_scan(
+    day: date, bounds_iso: tuple[str, str] | None, timeout: float
+) -> tuple[dict[str, list[dict[str, Any]]], int, int]:
     done: queue.Queue = queue.Queue(maxsize=1)
     _ensure_scan_thread()
-    _scan_queue.put((day, done))
+    _scan_queue.put((day, bounds_iso, done))
     try:
         result = done.get(timeout=timeout)
     except queue.Empty as exc:
@@ -301,8 +324,9 @@ def _submit_scan(day: date, timeout: float) -> tuple[dict[str, list[dict[str, An
 # ---------------------------------------------------------------- TTL 缓存
 
 
-#: day（ISO 文本）→ (写入时刻, 行集载荷)。key 空间被 `parse_gen_day` 的 30 天夹紧天然封顶。
-_cache: dict[str, tuple[float, tuple[dict[str, list[dict[str, Any]]], int, int]]] = {}
+#: (day, bounds) → (写入时刻, 行集载荷)。day 被 `parse_gen_day` 的 30 天夹紧封顶、
+#: bounds 是用户日内筛选（有限组合），key 空间有界。
+_cache: dict[tuple[str, str, str], tuple[float, tuple[dict[str, list[dict[str, Any]]], int, int]]] = {}
 
 
 def reset_cache() -> None:
@@ -324,23 +348,40 @@ def _make_scan(
     )
 
 
-def scan_day(day: date, *, now: float | None = None) -> LiteScan:
+def _bounds_to_iso(bounds: tuple[str, str] | None) -> tuple[str, str] | None:
+    """`day_time_bounds` 的 "YYYY-MM-DD HH:MM:SS" 对 → ISO（空格换 T），供行原串比较。"""
+    if bounds is None:
+        return None
+    return bounds[0].replace(" ", "T", 1), bounds[1].replace(" ", "T", 1)
+
+
+def scan_day(
+    day: date,
+    *,
+    bounds: tuple[str, str] | None = None,
+    now: float | None = None,
+) -> LiteScan:
     """扫描共享目录里目标日的全部节点日志，返回 finalize 行集（带 TTL 缓存）。
 
+    - `bounds`（可选）= 日内时间段（`log_view.day_time_bounds` 的 "YYYY-MM-DD HH:MM:SS"
+      对，含全天默认边界）；None = 不过滤（旧行为）。过滤语义与 Doris SQL 逐秒一致，
+      见 `_in_bounds`；
     - TTL 复用 `log_query.LOG_CACHE_TTL`（env `IIMS_LOG_CACHE_TTL`），不新增第二个 env；
+      缓存 key 含 bounds——不同筛选不串缓存，同一天的全天默认边界天然共享一条；
     - 命中缓存的请求 `elapsed_ms=0`、`cached=True`（没发生扫描，不冒充扫描耗时）；
     - 失败一律抛 `LiteSourceError` 子类（路由层折成 failed 态文案），**失败不缓存**；
     - 行级坏行不失败——计入 `parsed_errors`，由 collect 折进 warnings。
     """
     day_iso = day.isoformat()
+    key = (day_iso, bounds[0], bounds[1]) if bounds else (day_iso, "", "")
     now_ts = time.time() if now is None else float(now)
     ttl = max(0.0, float(log_query.LOG_CACHE_TTL))
-    cached_entry = _cache.get(day_iso)
+    cached_entry = _cache.get(key)
     if cached_entry is not None and now_ts - cached_entry[0] < ttl:
         return _make_scan(cached_entry[1], elapsed_ms=0, cached=True)
 
     started = time.perf_counter()
-    payload = _submit_scan(day, SCAN_TIMEOUT_SECONDS)
+    payload = _submit_scan(day, _bounds_to_iso(bounds), SCAN_TIMEOUT_SECONDS)
     elapsed_ms = int((time.perf_counter() - started) * 1000)
-    _cache[day_iso] = (now_ts, payload)
+    _cache[key] = (now_ts, payload)
     return _make_scan(payload, elapsed_ms=elapsed_ms, cached=False)

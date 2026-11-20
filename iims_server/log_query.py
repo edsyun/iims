@@ -269,11 +269,18 @@ LIMIT %(limit)s
 # 2026-11-14 新增：`log_ngx_access`（OpenResty 入口访问日志，动态分区表，列见
 # docs/plans/2026-11-14-openresty-access-dashboard-planning.md §4）。
 # 三条硬口径，与 core.log_view 的 ngx 装配段一致：
-# 1. 每条查询都带 `gen_day = %(gen_day)s`（单分区裁剪，guard 的 gen_day_required 默认开）；
+# 1. 每条查询都带 `gen_day = %(gen_day)s`（单分区裁剪，guard 的 gen_day_required 默认开）
+#    + 时间段静态过滤段 `_NGX_TIME_FILTER_SQL`（2026-11-20，参数恒在、默认全天边界）；
 # 2. 表里是**「仅经入口流量」**——直连 :8642 不经过入口机（R9），页面脚注固定写明；
 # 3. `upstream_*` 多值串**原样入仓、SQL 不拆**——取最后有效值统一在 core.log_view
 #    （`last_upstream_segment`，组内逗号/跨组 " : " 的官方语义），保持"一份原始事实、
 #    多种消费口径"。
+
+# —— 入口看板时间段静态过滤段（2026-11-20）——
+# 与日志页 `_LOG_PAGE_FILTER_SQL` 同款思路：参数恒在、条件恒有，不按筛选是否设置拆查询。
+# `from_time/to_time` 由 routes_ngx 用 `log_view.day_time_bounds` 算好，默认"当天
+# 00:00:00 / 次日 00:00:00"的全天边界（左闭右开），gen_day 等值的分区裁剪不受影响。
+_NGX_TIME_FILTER_SQL = "\n  AND time >= %(from_time)s AND time < %(to_time)s"
 
 _NGX_SUMMARY_SQL = """
 SELECT COUNT(*) AS pv,
@@ -283,24 +290,30 @@ SELECT COUNT(*) AS pv,
        SUM(bytes_sent) AS bytes_out,
        AVG(request_time) AS avg_rt
 FROM log_ngx_access
-WHERE gen_day = %(gen_day)s
-"""
+WHERE gen_day = %(gen_day)s""" + _NGX_TIME_FILTER_SQL
 
-_NGX_HOURLY_SQL = """
-SELECT DATE_FORMAT(time, '%H') AS hour_bucket,
+# 注意：DATE_FORMAT 的格式串里的 % 必须写成 %%——pymysql 会对整条语句做一次 % 格式化，
+# 单 % 会抛 `ValueError: unsupported format character`（2026-11-20 实锤：'%H' 让
+# 小时曲线 / 峰值分钟在 Doris 路径静默失败了一个星期，fetch 把异常折成"暂不可用"）。
+_NGX_HOURLY_SQL = (
+    """
+SELECT DATE_FORMAT(time, '%%H') AS hour_bucket,
        COUNT(*) AS pv,
        SUM(IF(status >= 500, 1, 0)) AS err_cnt
 FROM log_ngx_access
-WHERE gen_day = %(gen_day)s
+WHERE gen_day = %(gen_day)s"""
+    + _NGX_TIME_FILTER_SQL
+    + """
 GROUP BY hour_bucket
 ORDER BY hour_bucket
 """
+)
 
 _NGX_ROUTES_SQL = """
 SELECT route, server, COUNT(*) AS pv,
        SUM(IF(status >= 500, 1, 0)) AS err_cnt
 FROM log_ngx_access
-WHERE gen_day = %(gen_day)s
+WHERE gen_day = %(gen_day)s""" + _NGX_TIME_FILTER_SQL + """
 GROUP BY route, server
 ORDER BY pv DESC
 """
@@ -310,7 +323,7 @@ SELECT uri, COUNT(*) AS cnt,
        percentile_approx(request_time, 0.95) AS p95,
        SUM(IF(status >= 500, 1, 0)) AS err_cnt
 FROM log_ngx_access
-WHERE gen_day = %(gen_day)s
+WHERE gen_day = %(gen_day)s""" + _NGX_TIME_FILTER_SQL + """
 GROUP BY uri
 ORDER BY cnt DESC
 LIMIT %(limit)s
@@ -319,21 +332,25 @@ LIMIT %(limit)s
 _NGX_STATUS_SQL = """
 SELECT status, COUNT(*) AS cnt
 FROM log_ngx_access
-WHERE gen_day = %(gen_day)s
+WHERE gen_day = %(gen_day)s""" + _NGX_TIME_FILTER_SQL + """
 GROUP BY status
 ORDER BY cnt DESC
 LIMIT 20
 """
 
 #: 当日峰值分钟（事后口径）。分钟粒度 1440 组对聚合无害（约十几万行/天，F23/规划稿 §3.3）。
-_NGX_PEAK_SQL = """
-SELECT DATE_FORMAT(time, '%H:%i') AS minute_bucket, COUNT(*) AS cnt
+_NGX_PEAK_SQL = (
+    """
+SELECT DATE_FORMAT(time, '%%H:%%i') AS minute_bucket, COUNT(*) AS cnt
 FROM log_ngx_access
-WHERE gen_day = %(gen_day)s
+WHERE gen_day = %(gen_day)s"""
+    + _NGX_TIME_FILTER_SQL
+    + """
 GROUP BY minute_bucket
 ORDER BY cnt DESC
 LIMIT 1
 """
+)
 
 # —— 接口调用分析（2026-11-17）：log_record 的 Call API 行聚合，夜间跑批入库用（不缓存）。
 #    口径与正则已用生产 GEN_DAY=20261116 全天数据验证（docs/prompts/2026-11-17-api-call-stats-prompt.md）。

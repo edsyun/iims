@@ -269,7 +269,7 @@ def test_gzip_corrupt_raises_failed(lite_root):
 def test_scan_timeout(monkeypatch, lite_root):
     """扫描超墙钟上限 → LiteScanTimeout（NFS hang 兜底）；daemon 线程滞留不拖死调用方。"""
     (lite_root / "web01").mkdir()
-    monkeypatch.setattr(ngx_lite_source, "_scan_uncached", lambda day: time.sleep(0.3))
+    monkeypatch.setattr(ngx_lite_source, "_scan_uncached", lambda day, bounds: time.sleep(0.3))
     monkeypatch.setattr(ngx_lite_source, "SCAN_TIMEOUT_SECONDS", 0.05)
     with pytest.raises(ngx_lite_source.LiteScanTimeout, match="读取超时"):
         ngx_lite_source.scan_day(_relative_day(0))
@@ -311,3 +311,59 @@ def test_failure_is_not_cached(lite_root, monkeypatch):
     scan = ngx_lite_source.scan_day(today, now=1001.0)
     assert scan.cached is False  # 没被"失败"污染
     assert scan.rows["summary"][0]["pv"] == 1
+
+
+# ---------------------------------------------------------------- 日内时间段过滤（2026-11-20）
+
+def test_scan_day_time_bounds_filter_rows(lite_root):
+    """时间段过滤与 Doris SQL 逐秒一致：首秒（>=）含、上界秒（<）不含；峰值分钟随窗口走。"""
+    day = _relative_day(0)
+    node = lite_root / "web01"
+    node.mkdir()
+    lines = [
+        _line(time=f"{day.isoformat()}T08:00:00+08:00", uri="/in"),    # 首秒：含
+        _line(time=f"{day.isoformat()}T08:30:15+08:00", uri="/in"),    # 窗内
+        _line(time=f"{day.isoformat()}T08:30:20+08:00", uri="/in"),    # 窗内：让 08:30 不与 08:00 平局
+        _line(time=f"{day.isoformat()}T12:31:00+08:00", uri="/out"),   # 上界秒：不含
+        _line(time=f"{day.isoformat()}T20:00:00+08:00", uri="/out"),   # 窗外
+        _line(time=f"{(day - timedelta(days=1)).isoformat()}T09:00:00+08:00", uri="/yesterday"),
+    ]
+    _seed(node / "access.jsonl", lines)
+    bounds = (f"{day.isoformat()} 08:00:00", f"{day.isoformat()} 12:31:00")
+    scan = ngx_lite_source.scan_day(day, bounds=bounds)
+    assert scan.rows["summary"][0]["pv"] == 3
+    assert {row["uri"] for row in scan.rows["top_uris"]} == {"/in"}
+    assert scan.rows["peak"][0]["minute_bucket"] == "08:30"
+
+    # 全天默认边界：五行全含（昨天的行仍按日过滤排除）
+    full = (
+        f"{day.isoformat()} 00:00:00",
+        f"{(day + timedelta(days=1)).isoformat()} 00:00:00",
+    )
+    scan_full = ngx_lite_source.scan_day(day, bounds=full)
+    assert scan_full.rows["summary"][0]["pv"] == 5
+
+
+def test_scan_day_bounds_cache_keyed_separately(lite_root):
+    """不同时间段的扫描各自缓存不串数；同一 bounds 第二次命中（cached=True）。"""
+    day = _relative_day(0)
+    node = lite_root / "web01"
+    node.mkdir()
+    _seed(
+        node / "access.jsonl",
+        [
+            _line(time=f"{day.isoformat()}T08:00:00+08:00", uri="/morning"),
+            _line(time=f"{day.isoformat()}T20:00:00+08:00", uri="/evening"),
+        ],
+    )
+    morning = (f"{day.isoformat()} 00:00:00", f"{day.isoformat()} 12:00:00")
+    evening = (f"{day.isoformat()} 12:00:00", f"{(day + timedelta(days=1)).isoformat()} 00:00:00")
+
+    first = ngx_lite_source.scan_day(day, bounds=morning)
+    assert first.cached is False
+    assert {row["uri"] for row in first.rows["top_uris"]} == {"/morning"}
+
+    assert ngx_lite_source.scan_day(day, bounds=morning).cached is True
+    other = ngx_lite_source.scan_day(day, bounds=evening)
+    assert other.cached is False
+    assert {row["uri"] for row in other.rows["top_uris"]} == {"/evening"}

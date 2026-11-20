@@ -18,6 +18,7 @@
 | 审计写 `audit_dao.record(..., scope=project_id)` | `record()` 的参数名是 **`project_id`**，`scope=` 会直接 `TypeError` ⇒ 该写路由 500（`routes_flink.py` 五处 POST 曾长期带着这个错，因为审计标签守卫只做 AST 静态扫描、跑不到运行期） | 审计统一写 `project_id=project_id`；新增写路由务必在 TestClient 里真点一次，别只靠源码守卫 |
 | 「近 N 天」滚动窗口的测试用**硬编码日期**播种（`gen_day="20261113"`、`day="2026-11-13"`） | 写的那几天全绿，窗口下沿滑过播种日那天起永远红：聚合序列为空、`series[0]` 直接 IndexError（`test_server_dao_log_snapshot.py` 2026-11-19、11-20 连续两天真实发生，各红一批） | 相对 `date.today()` 播种（昨天 / 前天，见同文件已修用例）；同型测试（时序、趋势、保留清理）新增时先看播种日期是不是写死的 |
 | 模板里拼链接：`{% set keep = base + qs + 'live=1' %}`——`qs` 以参数值结尾时**少了 `&`** | 拼出 `tenant=1live=1`，FastAPI 整型解析 422；「下一页」「载入实时数据」从上线起就点不开（2026-11-13 上线、11-20 用户点下一页才暴露——大家一直用「查询」表单按钮，链接型入口无人踩过） | 追加参数统一先算 `{% set glue = ('&' if base_query else '') %}`；或学 `routes_slow_sql` 在**路由侧** `urlencode({**filters, 'live': '1'})` 一次拼完。测试要点开渲染出的 href（`html.unescape` 还原 `&amp;` 后真 GET 一次），只 grep 页面文本抓不到这种错 |
+| SQL 里的字面量 `%`（如 `DATE_FORMAT(time, '%H')`）没写成 `%%` | pymysql 带参执行对整句做一次 `%` 格式化，单 `%` 抛 `ValueError: unsupported format character`；`log_query.fetch` 把一切异常折成「数据暂不可用」⇒ **故障被降级成一条页面 warning，静默运行**（ngx.hourly / ngx.peak 的小时曲线 / 峰值分钟 2026-11-14 上线起就空着，11-20 加时间筛选时才实锤） | 字面量 `%` 一律 `%%`（`api.call_stats` 的 LIKE 同规）；`tests/test_server_log_query.py::test_all_whitelisted_queries_survive_mogrify` 把每条白名单 SQL 按占位符填哑值模拟 mogrify，漏转义直接红 |
 
 ## 2. 设计稿（`docs/ui/`）
 

@@ -48,7 +48,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -80,6 +80,35 @@ _logger = logging.getLogger(__name__)
 
 #: 接口 Top N 的行数（SQL 白名单里的 LIMIT 参数）。
 TOP_URIS = 10
+#: 时间段筛选值的截断长度（"HH:MM[:SS]" 很短；拦的只是手改 URL 塞超长串）。
+TIME_TEXT_MAX_CHARS = 12
+
+
+def _time_texts(from_time: str, to_time: str) -> tuple[str, str]:
+    """用户带来的时间段文本：`parse_hhmm` 合法才保留，非法一律当「没填」——
+    与 routes_logs 同款纪律，不把脏值送进 SQL 参数 / lite 过滤器。"""
+    return (
+        (from_time or "").strip()[:TIME_TEXT_MAX_CHARS]
+        if log_view.parse_hhmm(from_time)
+        else "",
+        (to_time or "").strip()[:TIME_TEXT_MAX_CHARS]
+        if log_view.parse_hhmm(to_time)
+        else "",
+    )
+
+
+def _window_minutes(bounds: tuple[str, str]) -> int:
+    """筛选窗口的分钟数（「平均每分钟请求」的分母）：全天 = 1440。
+
+    `day_time_bounds` 保证 from < to（非法回退全天），这里只做防御性兜底。
+    """
+    fmt = "%Y-%m-%d %H:%M:%S"
+    try:
+        delta = datetime.strptime(bounds[1], fmt) - datetime.strptime(bounds[0], fmt)
+        minutes = int(delta.total_seconds() // 60)
+    except ValueError:
+        return 1440
+    return minutes if minutes > 0 else 1440
 
 STATE_NOT_LOADED = "not_loaded"
 STATE_NO_INSTANCE = "no_instance"
@@ -123,11 +152,15 @@ def collect(
     row: DbInstance,
     *,
     gen_day: int,
+    bounds: tuple[str, str],
 ) -> dict[str, Any]:
     """取一屏数据。**任何异常都折成状态，不抛**——Doris 抖动不会让路由层 500。
 
     查询顺序：概览最先（它决定"要不要查其余五条"）→ 小时曲线 / 路由分布 /
     状态码分布 / 接口 Top N / 峰值分钟。单条失败不整页失败，折进 warnings。
+
+    `bounds` = 日内时间段（`log_view.day_time_bounds` 产物，默认全天边界），
+    六条查询的静态过滤段 `_NGX_TIME_FILTER_SQL` 参数恒在。
     """
     core, reason = _core_instance(row, project.slug)
     if core is None:
@@ -141,7 +174,12 @@ def collect(
 
     elapsed = 0
     cached = True
-    params = {"gen_day": gen_day, "limit": TOP_URIS}
+    params = {
+        "gen_day": gen_day,
+        "limit": TOP_URIS,
+        "from_time": bounds[0],
+        "to_time": bounds[1],
+    }
 
     summary = log_query.fetch("ngx.summary", pool=pool, params=params)
     elapsed += summary.elapsed_ms
@@ -221,15 +259,18 @@ def _resolve_source(source: str, *, has_doris: bool, lite_ok: bool) -> str:
     return SOURCE_DORIS
 
 
-def collect_lite(day: date, *, top_limit: int) -> dict[str, Any]:
+def collect_lite(
+    day: date, *, top_limit: int, bounds: tuple[str, str] | None = None
+) -> dict[str, Any]:
     """lite 数据源取一屏数据：扫描共享目录 → finalize 行集 → 同一套 `build_ngx_*` 装配。
 
     与 Doris collect 同纪律：**任何异常都折成状态，不抛**——NFS 断连 / gzip 损坏 /
     目录未配置都是页面的 failed 态中文文案，路由层不 500。查询顺序同 Doris 路径：
     概览先行，pv==0 走空态（不再装配其余区块）；行级坏行计数折进 warnings。
+    `bounds` 透传给 `scan_day`（日内时间段过滤，语义与 Doris SQL 逐秒一致）。
     """
     try:
-        scan = ngx_lite_source.scan_day(day)
+        scan = ngx_lite_source.scan_day(day, bounds=bounds)
     except ngx_lite_source.LiteSourceError as exc:
         return _empty_payload(STATE_FAILED, str(exc))
     except Exception as exc:  # noqa: BLE001 —— 未预期异常也不能 500
@@ -283,6 +324,8 @@ def ngx_page(
     project_id: str,
     instance: str = Query("", description="Doris 实例 id（留空 = 第一个已启用实例）"),
     day: str = Query("", description="YYYY-MM-DD（留空 = 今天；越界自动夹紧）"),
+    from_time: str = Query("", description="日内起始 HH:MM[:SS]（留空 = 当天 00:00:00）"),
+    to_time: str = Query("", description="日内结束 HH:MM[:SS]（留空 = 次日 00:00:00）"),
     live: str = Query("", description="=1 时真正取数；首屏不查库、不扫描"),
     source: str = Query("", description="数据源：doris / lite（空 = 自动回退）"),
     conn: sqlite3.Connection = Depends(deps.get_conn),
@@ -290,7 +333,7 @@ def ngx_page(
 ) -> Any:
     """入口看板页面。
 
-    与日志页同款纪律：筛选参数都是受限标量（实例 id / 分区日 / 数据源枚举），
+    与日志页同款纪律：筛选参数都是受限标量（实例 id / 分区日 / 时间段 / 数据源枚举），
     没有任何 SQL 片段；日期被 `parse_gen_day` 夹紧到 `[今天-30, 今天]`，
     "手改 URL 扫历史分区"这条路不存在。
     """
@@ -301,6 +344,8 @@ def ngx_page(
     rows = _doris_instances(scope, conn, project.slug)
     selected = _pick_instance(rows, instance)
     gen_day = log_view.parse_gen_day(day or None)
+    from_value, to_value = _time_texts(from_time, to_time)
+    bounds = log_view.day_time_bounds(gen_day, from_value, to_value)
     loaded = live == "1"
     lite_ok = ngx_lite_source.available()
     resolved = _resolve_source(source, has_doris=selected is not None, lite_ok=lite_ok)
@@ -309,13 +354,14 @@ def ngx_page(
         if not loaded:
             payload = _empty_payload(
                 STATE_NOT_LOADED,
-                "尚未载入。点「载入看板数据」按当前日期扫描共享日志目录"
+                "尚未载入。点「载入看板数据」按当前筛选扫描共享日志目录"
                 "（单进程下重 I/O 只应由用户触发）。",
             )
         else:
             payload = collect_lite(
                 date.fromisoformat(log_view.gen_day_to_date(gen_day)),
                 top_limit=TOP_URIS,
+                bounds=bounds,
             )
     elif selected is None:
         payload = _empty_payload(
@@ -326,11 +372,11 @@ def ngx_page(
     elif not loaded:
         payload = _empty_payload(
             STATE_NOT_LOADED,
-            "尚未载入。点「载入看板数据」按当前日期直接查 Doris"
+            "尚未载入。点「载入看板数据」按当前筛选直接查 Doris"
             "（单进程下实时查询只应由用户触发）。",
         )
     else:
-        payload = collect(project, selected, gen_day=gen_day)
+        payload = collect(project, selected, gen_day=gen_day, bounds=bounds)
     payload["source"] = resolved
 
     return render(
@@ -341,6 +387,9 @@ def ngx_page(
         selected_instance=selected.id if selected else "",
         day_value=log_view.gen_day_to_date(gen_day),
         day_options=log_view.date_options(selected=day or None),
+        from_time=from_value,
+        to_time=to_value,
+        window_minutes=_window_minutes(bounds),
         live=loaded,
         payload=payload,
         source=resolved,
@@ -357,6 +406,8 @@ def ngx_live(
     project_id: str,
     instance: str = Query(""),
     day: str = Query(""),
+    from_time: str = Query(""),
+    to_time: str = Query(""),
     source: str = Query(""),
     conn: sqlite3.Connection = Depends(deps.get_conn),
     scope: Scope = Depends(deps.get_scope),
@@ -373,21 +424,28 @@ def ngx_live(
     rows = _doris_instances(scope, conn, project.slug)
     selected = _pick_instance(rows, instance)
     gen_day = log_view.parse_gen_day(day or None)
+    from_value, to_value = _time_texts(from_time, to_time)
+    bounds = log_view.day_time_bounds(gen_day, from_value, to_value)
     resolved = _resolve_source(
         source, has_doris=selected is not None, lite_ok=ngx_lite_source.available()
     )
     if resolved == SOURCE_LITE:
         payload = collect_lite(
-            date.fromisoformat(log_view.gen_day_to_date(gen_day)), top_limit=TOP_URIS
+            date.fromisoformat(log_view.gen_day_to_date(gen_day)),
+            top_limit=TOP_URIS,
+            bounds=bounds,
         )
     elif selected is None:
         payload = _empty_payload(STATE_NO_INSTANCE, "本项目还没有启用的 Doris 实例")
     else:
-        payload = collect(project, selected, gen_day=gen_day)
+        payload = collect(project, selected, gen_day=gen_day, bounds=bounds)
     payload["source"] = resolved
     return JSONResponse({
         **payload,
         "project": project.slug,
         "instance": selected.id if selected else "",
         "gen_day": gen_day,
+        "from_time": bounds[0],
+        "to_time": bounds[1],
+        "window_minutes": _window_minutes(bounds),
     })
