@@ -536,11 +536,12 @@ h3 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: var(--text-so
   border-left: 3px solid var(--link);
 }
 
-/* ============ 项目级二级导航（2026-11-12）：/_project_nav_macro.html 输出 ============
- * 全项目子页面常驻的横向 tab 条；active 复用侧栏语言（--sb-active-* 胶囊），
- * 深浅主题走既有变量自动适配。窄屏横向滚动不折行。 */
+/* ============ 项目级二级导航（2026-11-20 两行分组）：/_project_nav_macro.html 输出 ============
+ * 组行（4 组名链接，当前组高亮，点组名落该组第一个入口）+ 当前组 tab 行；
+ * 四组 tab 行全部渲染、非展开组 hidden（守卫测试要从 nav 块里数齐 16 个 href）。
+ * active 复用侧栏语言（--sb-active-* 胶囊），深浅主题走既有变量自动适配。
+ * 设计与归属理由：docs/designs/2026-11-20-project-nav-grouping-design.md */
 .project-nav {
-  display: flex; align-items: center; gap: 2px;
   margin: 10px 0 18px;
   padding: 2px;
   background: var(--panel);
@@ -549,7 +550,33 @@ h3 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: var(--text-so
   overflow-x: auto;
   box-shadow: var(--shadow-1);
 }
-.project-nav a {
+/* 组行：分组语境常驻可见 */
+.project-nav .nav-groups {
+  display: flex; align-items: center; gap: 2px;
+  padding: 2px 2px 6px;
+  border-bottom: 1px solid var(--line);
+}
+.project-nav .nav-groups a {
+  display: inline-flex; align-items: center; white-space: nowrap;
+  color: var(--muted); text-decoration: none;
+  padding: 5px 12px; border-radius: 8px;
+  font-weight: 600; font-size: 13px;
+  transition: background-color .15s ease, color .15s ease;
+  flex: 0 0 auto;
+}
+.project-nav .nav-groups a:hover { background: var(--sb-hover-bg); color: var(--text); text-decoration: none; }
+.project-nav .nav-groups a.active {
+  background: var(--sb-active-bg);
+  color: var(--sb-active-color);
+  box-shadow: var(--sb-active-shadow);
+}
+/* tab 行：只展开当前组；⚠️ display:flex 会压过 UA 的 [hidden]{display:none}，必须显式补回 */
+.project-nav .nav-tabs {
+  display: flex; align-items: center; gap: 2px;
+  padding: 4px 2px 2px;
+}
+.project-nav .nav-tabs[hidden] { display: none; }
+.project-nav .nav-tabs a {
   display: inline-flex; align-items: center; white-space: nowrap;
   color: var(--muted); text-decoration: none;
   padding: 6px 13px; border-radius: 8px;
@@ -557,8 +584,8 @@ h3 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: var(--text-so
   transition: background-color .15s ease, color .15s ease;
   flex: 0 0 auto;
 }
-.project-nav a:hover { background: var(--sb-hover-bg); color: var(--text); text-decoration: none; }
-.project-nav a.active {
+.project-nav .nav-tabs a:hover { background: var(--sb-hover-bg); color: var(--text); text-decoration: none; }
+.project-nav .nav-tabs a.active {
   background: var(--sb-active-bg);
   color: var(--sb-active-color);
   font-weight: 600;

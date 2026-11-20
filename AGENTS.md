@@ -23,6 +23,7 @@
 | [`docs/designs/2026-11-12-k8s-cluster-inspection-design.md`](docs/designs/2026-11-12-k8s-cluster-inspection-design.md) | K8s 集群巡检设计规格（实现后回写）：两车道 / GET-only / 结论现算 / 0024 六表 / P0 冻结快照 / S2 装配出口 |
 | [`docs/designs/2026-11-12-cmdb-asset-management-design.md`](docs/designs/2026-11-12-cmdb-asset-management-design.md) | CMDB 资产台账（0025 迁移）设计规格 |
 | [`docs/designs/2026-11-13-cert-expiry-alerting-design.md`](docs/designs/2026-11-13-cert-expiry-alerting-design.md) | HTTPS 证书剩余天数接入主动告警与时序：30/7 阈值、外科式跳过、`http_target` 时序 scope |
+| [`docs/designs/2026-11-20-project-nav-grouping-design.md`](docs/designs/2026-11-20-project-nav-grouping-design.md) | **项目二级导航两行分组**（4 组 16 入口）：归属权威表、**新入口先归组再落位**、非当前组 tab 行 `hidden` 但必须渲染（守卫从 nav 块数 href）、零 JS |
 | [`docs/plans/2026-11-18-llm-aiops-planning.md`](docs/plans/2026-11-18-llm-aiops-planning.md) | 大模型接入 + 运维知识库调研规划稿：商业/开源调研 / S1-S7 场景评估 / D1-D9 决策点（D1 已拍板立项） |
 | [`docs/designs/2026-11-19-llm-aiops-gateway-design.md`](docs/designs/2026-11-19-llm-aiops-gateway-design.md) | 大模型 AI 解读设计规格（近期档已实现）：gateway / 两档脱敏 / 0034 缓存 / S1 烘进报告 / S2 页面点按 |
 | [`docs/plans/2026-11-13-v1.2-roadmap-planning.md`](docs/plans/2026-11-13-v1.2-roadmap-planning.md) | v1.2+ 路线图规划稿：事实底座 / 强化与新功能提案 / 三档路线 / 决策点 D1-D5（**待拍板**） |
