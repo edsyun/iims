@@ -434,13 +434,32 @@ def list_results(scope: Scope, conn: sqlite3.Connection, project_id: str, run_id
     )
 
 
-def list_recent_runs(scope: Scope, conn: sqlite3.Connection, project_id: str, *, limit: int = 30) -> list[sqlite3.Row]:
-    """最近的轮次（跨链路，新→旧；链路删除后行仍在，pair_name 冗余列保证可读）。"""
+def list_recent_runs(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    *,
+    limit: int = 30,
+    day: int | None = None,
+) -> list[sqlite3.Row]:
+    """最近的轮次（跨链路，新→旧；链路删除后行仍在，pair_name 冗余列保证可读）。
+
+    ``day``（可选）= 按**对账目标日**（YYYYMMDD）过滤——页面按日期筛选查看时用；
+    None = 不过滤。目标日是跑批写入的业务日期（对账哪天的数据），比 started_at
+    更符合"看那天的对账"的语义。
+    """
     scope.require(project_id)
+    if day is None:
+        return list(
+            conn.execute(
+                "SELECT * FROM sync_check_run WHERE scope=? ORDER BY id DESC LIMIT ?",
+                (project_id, int(limit)),
+            ).fetchall()
+        )
     return list(
         conn.execute(
-            "SELECT * FROM sync_check_run WHERE scope=? ORDER BY id DESC LIMIT ?",
-            (project_id, int(limit)),
+            "SELECT * FROM sync_check_run WHERE scope=? AND day=? ORDER BY id DESC LIMIT ?",
+            (project_id, int(day), int(limit)),
         ).fetchall()
     )
 

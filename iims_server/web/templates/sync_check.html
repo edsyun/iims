@@ -252,9 +252,17 @@
   <div class="card-h">
     <div class="ci" aria-hidden="true">②</div>
     <h2>最近轮次</h2>
-    <div class="hint">跨链路最近 20 轮 · 点「明细」查看该轮表级结果</div>
+    <div class="hint">{% if history_day %}对账目标日 = <b>{{ history_day }}</b> 的轮次{% else %}跨链路最近 20 轮{% endif %} · 点「明细」查看该轮表级结果</div>
   </div>
   <div class="card-b">
+    {# 按对账目标日筛选（day 列 = 对账哪天的数据）；「明细」链接携带 day，翻看单轮时列表保持筛选 #}
+    <form method="get" action="{{ base }}" class="toolbar">
+      <label>对账目标日
+        <input type="date" name="day" value="{{ history_day }}">
+      </label>
+      <button type="submit">筛选</button>
+      {% if history_day %}<a class="btn" href="{{ base }}">全部</a>{% endif %}
+    </form>
     {% if latest_runs %}
     <div class="tbl-wrap">
       <table class="table compact">
@@ -273,12 +281,14 @@
               {% else %}<span class="pill muted">进行中</span>{% endif %}
             </td>
             <td>{{ item.table_fail }}/{{ item.table_warn }}/{{ item.table_total }}</td>
-            <td><a href="{{ base }}?run={{ item.id }}">明细</a></td>
+            <td><a href="{{ base }}?run={{ item.id }}{% if history_day %}&day={{ history_day }}{% endif %}">明细</a></td>
           </tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
+    {% elif history_day %}
+    <p class="section-empty">该日期没有对账轮次——换一天，或点「全部」看最近 20 轮。</p>
     {% else %}
     <p class="section-empty">还没有任何对账轮次。</p>
     {% endif %}

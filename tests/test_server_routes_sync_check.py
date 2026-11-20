@@ -465,3 +465,48 @@ def test_viewer_can_read_but_cannot_write(viewer_client, project, mysql_instance
 def test_project_missing_is_404(admin_client):
     resp = admin_client.get("/projects/no-such/sync-check")
     assert resp.status_code == 404
+
+
+# ---------------------------------------------------------------- 轮次历史按日期筛选（2026-11-20）
+
+def _seed_run_on_day(slug: str, day: int, pair_name: str) -> int:
+    """造一轮最小对账轮次（指定目标日与链路名；历史列表只需要 run 行本身）。"""
+    conn = db.connect(paths.db_file())
+    try:
+        run_id = sync_dao.insert_run(
+            all_scope(), conn, slug, pair_id=f"pair-{day}-{pair_name}",
+            pair_name=pair_name, day=day, trigger_kind="scheduled",
+        )
+        sync_dao.finish_run(
+            all_scope(), conn, slug, run_id, status="ok", table_total=1,
+        )
+        return run_id
+    finally:
+        conn.close()
+
+
+def test_history_day_filter_shows_only_that_day(admin_client, project, mysql_instance):
+    """按对账目标日筛选：列表只出那天的轮次，「明细」链接携带 day 保持筛选。"""
+    run_a = _seed_run_on_day(project.slug, 20261118, "链路A")
+    run_b = _seed_run_on_day(project.slug, 20261119, "链路B")
+    resp = admin_client.get(f"/projects/{project.slug}/sync-check?day=2026-11-18")
+    assert resp.status_code == 200
+    assert f"?run={run_a}&day=2026-11-18" in resp.text   # 目标日的轮次在列表且链接带筛选
+    assert f"?run={run_b}" not in resp.text              # 别的日子的轮次不出现
+    assert "对账目标日 = <b>2026-11-18</b>" in resp.text
+
+
+def test_history_day_invalid_falls_back_to_all(admin_client, project, mysql_instance):
+    """非法日期当「没筛」：不 500、不静默变成别的日子，输入框回落为空。"""
+    run_a = _seed_run_on_day(project.slug, 20261118, "链路A")
+    run_b = _seed_run_on_day(project.slug, 20261119, "链路B")
+    resp = admin_client.get(f"/projects/{project.slug}/sync-check?day=not-a-date")
+    assert resp.status_code == 200
+    assert f"?run={run_a}" in resp.text and f"?run={run_b}" in resp.text
+    assert 'name="day" value=""' in resp.text
+
+
+def test_history_day_without_match_says_so(admin_client, project, mysql_instance):
+    _seed_run_on_day(project.slug, 20261118, "链路A")
+    resp = admin_client.get(f"/projects/{project.slug}/sync-check?day=2026-11-01")
+    assert "该日期没有对账轮次" in resp.text

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from datetime import datetime
 from typing import Any
 from urllib.parse import quote
 
@@ -113,6 +114,20 @@ def _mysql_instance_options(scope: Scope, conn: sqlite3.Connection, slug: str) -
 # 第一节：页面路由（GET）——只读 SQLite
 # ---------------------------------------------------------------------------
 
+def _history_day(value: str) -> int:
+    """查询串的日期 → YYYYMMDD（对账目标日）；非法回 0 = 不过滤。
+
+    日期来自 URL，坏值不该 500 也不该静默变成别的日子；这里**严格**按
+    YYYY-MM-DD 解析，与 `parse_gen_day` 的"夹紧"口径不同——对账历史是本地
+    结果表（保留 90 天），没有分区代价，解析不了就当"没筛"。
+    """
+    try:
+        parsed = datetime.strptime((value or "").strip(), "%Y-%m-%d")
+    except ValueError:
+        return 0
+    return parsed.year * 10000 + parsed.month * 100 + parsed.day
+
+
 @router.get("/projects/{project_id}/sync-check", dependencies=_REQUIRE_VIEW)
 def sync_check_page(
     request: Request,
@@ -120,6 +135,7 @@ def sync_check_page(
     pair: str = Query("", description="选中链路（最近一轮 + 编辑表单预填）"),
     edit: str = Query("", description="进入编辑态的链路 id"),
     run: str = Query("", description="查看指定轮次的明细"),
+    day: str = Query("", description="轮次历史按对账目标日筛选（YYYY-MM-DD，空 = 全部）"),
     flash: str = Query(""),
     conn: sqlite3.Connection = Depends(deps.get_conn),
     scope: Scope = Depends(deps.get_scope),
@@ -166,7 +182,15 @@ def sync_check_page(
             "tables": _tables_text(item.tables),
         }
 
-    latest_runs = [dict(row) for row in sync_dao.list_recent_runs(scope, conn, project.slug, limit=20)]
+    # 轮次历史按对账目标日筛选（day 参数只影响下方列表；上方 current_run 明细不受它影响）。
+    history_day = _history_day(day)
+    history_day_text = day.strip() if history_day else ""
+    latest_runs = [
+        dict(row)
+        for row in sync_dao.list_recent_runs(
+            scope, conn, project.slug, limit=20, day=history_day or None
+        )
+    ]
 
     return render(
         request,
@@ -185,6 +209,7 @@ def sync_check_page(
         current_pair_name=current_run["pair_name"] if current_run is not None else "",
         results=results,
         latest_runs=latest_runs,
+        history_day=history_day_text,
         can_edit=_can_edit(request),
     )
 
