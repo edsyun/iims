@@ -661,3 +661,64 @@ def test_invalid_time_inputs_render_empty(admin_client, project, doris_instance,
     resp = admin_client.get(f"/projects/{project.slug}/logs?live=1&from_time=99:99&to_time=abc")
     assert 'name="from_time" value=""' in resp.text
     assert 'name="to_time" value=""' in resp.text
+
+
+# ---------------------------------------------------------------- 页内链接的分隔符（2026-11-20 真实踩坑）
+
+def _extract_href(page_text: str, label: str) -> str:
+    """从渲染出的 HTML 里抽链接并解码（Jinja 属性转义把 & 写成 &amp;，浏览器会解码，
+    测试里也要 unescape 还原才是真实点击发出的 URL）。"""
+    import html
+    import re
+
+    match = re.search(r'href="([^"]*)">' + label, page_text)
+    assert match, f"页面上应有「{label}」链接"
+    return html.unescape(match.group(1))
+
+
+def test_next_page_link_is_parseable(admin_client, project, doris_instance, monkeypatch):
+    """「下一页」链接 = keep + 游标：base_query 非空时追加参数必须带 &。
+
+    曾因少分隔符拼出 `tenant=1live=1`，FastAPI 整型解析直接 422——点下一页就报错。
+    """
+    payload = _ok_payload()  # 自带 cursor → 渲染「下一页」
+    monkeypatch.setattr(routes_logs, "collect", lambda *a, **k: payload)
+    page = admin_client.get(f"/projects/{project.slug}/logs?live=1")
+    assert "tenant=1live=1" not in page.text
+    href = _extract_href(page.text, "下一页")
+    assert "live=1" in href and "after_time=" in href
+    resp = admin_client.get(href)
+    assert resp.status_code == 200                     # 游标可解析，不 422
+
+
+def test_load_live_button_href_is_parseable(admin_client, project, doris_instance, monkeypatch):
+    """「载入实时数据」按钮的 href 要能直接打开（上线起它就拼出 tenant=1live=1，422）。"""
+    monkeypatch.setattr(routes_logs, "collect", lambda *a, **k: _ok_payload())
+    first = admin_client.get(f"/projects/{project.slug}/logs")
+    href = _extract_href(first.text, "载入实时数据")
+    assert href.endswith("live=1")
+    loaded = admin_client.get(href)
+    assert loaded.status_code == 200
+    assert "823,855" in loaded.text                    # live=1 生效（collect 已 mock 成功载荷）
+
+
+def test_switch_day_link_is_parseable(admin_client, project, doris_instance, monkeypatch):
+    """空态「切到那天」链接不能把 tenant 和 day 拼进同一个参数。"""
+    payload = routes_logs._empty_payload(routes_logs.STATE_EMPTY)
+    payload["summary"] = {
+        "total": 0, "error_cnt": 0, "warn_cnt": 0, "error_sources": 0, "rate": "0.00%",
+    }
+    payload["recent"] = {
+        "days": [], "other_total": 132, "other_days": 3,
+        "best": {
+            "gen_day": 20261119, "date": "2026-11-19",
+            "total": 100, "error_cnt": 90, "current": False,
+        },
+        "has_other_data": True,
+    }
+    monkeypatch.setattr(routes_logs, "collect", lambda *a, **k: payload)
+    page = admin_client.get(f"/projects/{project.slug}/logs?live=1")
+    href = _extract_href(page.text, "切到那天")
+    assert "day=2026-11-19" in href
+    resp = admin_client.get(href)
+    assert resp.status_code == 200                     # tenant/day 均可解析，不 422

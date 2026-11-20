@@ -21,7 +21,11 @@
 {% block content %}
 {% set base = (context_path or '') + base_path %}
 {% set qs = ('?' + base_query) if base_query else '?' %}
-{% set keep = (base + qs + 'live=1') %}
+{# base_query 非空时，后续追加参数（live=1 / 游标 / 切日）必须带 &。
+   少了这个分隔符会拼出 `tenant=1live=1`，FastAPI 整型解析直接 422——
+   「下一页」「载入实时数据」从上线起就坏着（2026-11-20 用户点下一页才暴露）。 #}
+{% set glue = ('&' if base_query else '') %}
+{% set keep = (base + qs + glue + 'live=1') %}
 
 <h1>日志监控</h1>
 {{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
@@ -173,7 +177,9 @@
     <p class="muted">
       近 7 天共 <b>{{ recent.other_total | num }}</b> 条，
       最多的是 {{ recent.best.date }}（{{ recent.best.total | num }} 条）。
-      <a href="{{ base }}{{ qs }}day={{ recent.best.date }}&level={{ level }}&tenant={{ tenant }}&live=1">切到那天 →</a>
+      {# day 靠「同名参数取最后一个」覆盖 qs 里的当天（Starlette .get 取后值）；
+         level/tenant/筛选沿用 qs，不重复拼——重复拼正是分隔符 bug 的温床 #}
+      <a href="{{ base }}{{ qs }}{{ glue }}day={{ recent.best.date }}&live=1">切到那天 →</a>
     </p>
     {% elif recent %}
     <p class="muted">近 7 天也没有数据——请确认采集链路（应用是否在写这张表），或换一个日期。</p>
