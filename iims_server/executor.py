@@ -1155,6 +1155,25 @@ def _run_finished_at(result) -> str | None:
     return _iso(getattr(result.run_report(), "finished_at", None))
 
 
+def _slow_query_detail(entry) -> dict:
+    """`SlowSqlEntry` → **JSON 安全** dict（落库形状）。
+
+    `first_seen` / `last_seen` 在模型层是 `datetime`（真实驱动的 FIRST_SEEN 列
+    就返回 datetime），而 `json.dumps` 不认 datetime——漏转换会让
+    `store_run_results` 整个事务失败、item_result 一行都不落（2026-11-20 事故：
+    含 FIRST_SEEN 的实例每轮巡检全炸，表空间 / 慢 SQL / 日报全空态）。
+    落库统一 ISO 文本：读侧（`slow_sql_view._as_datetime` /
+    `slow_sql_special._day_of` / `slow_sql_history` 归档）都按
+    「datetime 或 ISO 文本」双形态归一；桌面端直连模型不走磁盘，不受影响。
+    """
+    data = asdict(entry)
+    for key in ("first_seen", "last_seen"):
+        value = data.get(key)
+        if isinstance(value, datetime):
+            data[key] = value.isoformat()
+    return data
+
+
 def _result_row(part_kind: str, check, index: int) -> dict:
     """把一个检查项折成 `item_result` 的一行（HTTP / DB 两种形状）。"""
     if part_kind == "db":
@@ -1168,7 +1187,9 @@ def _result_row(part_kind: str, check, index: int) -> dict:
             ),
             "warnings": list(check.warnings or []),
             "messages": list(check.messages or []),
-            "slow_queries": [asdict(entry) for entry in (check.slow_queries or [])],
+            "slow_queries": [
+                _slow_query_detail(entry) for entry in (check.slow_queries or [])
+            ],
             # 日志错误快照（2026-11-13，仅 Doris 实例非空）：随 item_result 落库，
             # 由归档线程转写 log_error_snapshot。空列表 = 没采（MySQL/Redis）或采集失败，
             # 两种情况在这层不可区分也不必区分——条目内部的三态字段负责语义。

@@ -70,3 +70,11 @@
 | 在 `create_app()` 里顺手配置日志 | 测试大量创建 app，跟着配置产生噪音，破坏"未配置 = 静默"的接插件姿态 | 配置点只有 `cli.py` 的 `_cmd_serve`（生产唯一入口）；`asgi.py` 直跑保持静默 |
 | 日志里打"正常轮次不推送"这类稳态消息 | 每个项目每天（小时级巡检则每天 N 条）刷屏，把值得看的淹没 | INFO 只打发出 / 被抑制 / 失败；稳态静默（`notify.py` 的口径） |
 | 以为 `iims_server.*` 是 `iims` 的子命名空间 | 只给 `iims` 挂 handler 后服务端日志仍然静默（两个顶层包名**不同树**） | `LOG_ROOTS = ("iims_server", "iims")` 两处都要挂（同一份 handler 实例，不会双写） |
+
+## 8. 巡检落库的 JSON 序列化边界（2026-11-20 真实发生）
+
+| 坑 | 后果 | 正确做法 |
+| --- | --- | --- |
+| 把带 `datetime` 的对象直接 `asdict()` 进 `item_result.detail_json`（`SlowSqlEntry.first_seen` / `last_seen`，真实驱动 FIRST_SEEN 列返回 datetime） | `json.dumps` 抛 `TypeError` → `store_run_results` 整个事务失败 → item_result 一行不落、轮次标 fail、报告不生成；表空间 / 慢 SQL / 日报全空态（本地实例 11-04 起每轮必炸） | 落库边界统一转 ISO 文本（`executor._slow_query_detail`）；读侧 `_as_datetime` 本就按「datetime 或 ISO 文本」双形态归一。**给落库形状新增字段时先问一句：json.dumps 认不认** |
+| 测试替身的 `SlowSqlEntry` 不传 `first_seen`（默认 None） | 测试全绿、生产每轮必炸——None 恰好绕开了 datetime 分支 | 回归用例要覆盖**真实驱动的返回形状**（datetime），不是只覆盖 dataclass 默认值（`test_slow_sql_datetime_first_seen_survives_store`） |
+| 只看巡检总览的「应用/数据库/主机 0/1」判断轮次正常 | 那是"一行结果都没有"时的**粗粒度回退**，显示 0/1 与真实逐项结果无关 | 诊断先查 `logs/iims-server.log` 的 executor Traceback 与 `item_result` 行数，别信面板兜底数字 |

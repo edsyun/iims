@@ -648,6 +648,114 @@ def test_slow_sql_archive_chain_end_to_end(
     assert db_rows, "本轮必须有一条 db 结果行"
 
 
+def test_slow_sql_datetime_first_seen_survives_store(
+    server_conn, server_project, tmp_path, monkeypatch
+):
+    """慢 SQL `first_seen` / `last_seen` 是 datetime 时落库**不能**炸（2026-11-20 事故回归）。
+
+    真实驱动（PyMySQL）返回的 FIRST_SEEN 列就是 `datetime`，而 `json.dumps` 不认
+    datetime——事故版 `_result_row` 直接 `asdict(entry)` 落库，`store_run_results`
+    整个事务失败 → item_result 一行不落、轮次标 fail、表空间 / 慢 SQL / 日报全空态。
+    旧端到端用例的 `SlowSqlEntry` 恰好没传 first_seen（默认 None），所以测试全绿、
+    生产每轮必炸——本用例专门补上带 datetime 的形状。
+    """
+    import json
+    import time as _time
+    from datetime import datetime
+
+    from iims.core.db_models import (
+        DbCheck,
+        DbInstance,
+        DbInspectionReport,
+        SlowSqlEntry,
+    )
+    from iims.core.models import InspectionReport, TargetCheck
+    from iims_server.dao import item_results as results_dao
+    from iims_server.models import now_text
+
+    tester = _seed_user(server_conn)
+
+    instance_id = "d" * 32
+    ts = now_text()
+    server_conn.execute(
+        "INSERT INTO db_instance(id, project_id, name, kind, host, port, username, "
+        "password_enc, database, timeout_seconds, enabled, note, created_at, updated_at) "
+        "VALUES (?, ?, ?, 'mysql', '10.0.0.2', 3306, 'u', '', 'orders_db', 5.0, 1, '', ?, ?)",
+        (instance_id, server_project.slug, "时间形状库", ts, ts),
+    )
+    server_conn.commit()
+
+    seen_at = datetime(2026, 11, 20, 10, 30, 0)
+
+    def _fake_run_core(kind, items, should_stop, **kw):
+        from iims_server.executor import RunResults
+
+        now = datetime.now().astimezone()
+        inst = DbInstance(
+            name="时间形状库", kind="mysql", host="10.0.0.2", port=3306,
+            username="u", database="orders_db", timeout_seconds=5.0,
+            enabled=True, note="",
+        )
+        inst.id = instance_id
+        check = DbCheck(
+            instance=inst,
+            verdict="ok",
+            elapsed_ms=9.0,
+            slow_queries=[
+                SlowSqlEntry(
+                    sql_template="SELECT 1",
+                    schema="orders_db",
+                    count=1,
+                    avg_ms=100.0,
+                    max_ms=100.0,
+                    rows_examined=1,
+                    rows_sent=1,
+                    first_seen=seen_at,
+                    last_seen=seen_at,
+                )
+            ],
+        )
+        http = InspectionReport(
+            started_at=now, finished_at=now,
+            checks=[TargetCheck(target=item, verdict="ok") for item in items],
+        )
+        db = DbInspectionReport(started_at=now, finished_at=now, checks=[check])
+        return RunResults(kind=kind, http=http, db=db)
+
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [_FakeTarget()])
+    monkeypatch.setattr(executor, "_run_core", _fake_run_core)
+
+    run_id = executor.start_run(server_project.slug, "db", tester, conn=server_conn)
+    row = _wait_status(run_id, server_conn)
+    assert row["status"] == "ok", (
+        "落库失败会把整轮标 fail（事故版症状），修复后必须正常收尾"
+    )
+
+    db_rows = [
+        r for r in results_dao.list_for_run(run_id, conn=server_conn) if r["kind"] == "db"
+    ]
+    assert db_rows, "本轮必须有一条 db 结果行"
+    detail = json.loads(db_rows[0]["detail_json"])
+    entry = (detail.get("slow_queries") or [])[0]
+    # 落库形状 = ISO 文本（读侧 slow_sql_view._as_datetime 按 fromisoformat 归一）
+    assert isinstance(entry["first_seen"], str), "落库的 first_seen 必须是文本（JSON 安全）"
+    assert datetime.fromisoformat(entry["first_seen"]) == seen_at
+    assert datetime.fromisoformat(entry["last_seen"]) == seen_at
+
+    # 归档线程读的就是这份 detail_json——同样必须活着并拿到时间列
+    deadline = _time.monotonic() + 5.0
+    archived = None
+    while _time.monotonic() < deadline:
+        archived = server_conn.execute(
+            "SELECT first_seen FROM slow_sql_history WHERE run_id = ?", (run_id,)
+        ).fetchone()
+        if archived is not None:
+            break
+        _time.sleep(0.05)
+    assert archived is not None, "归档必须真的写进 slow_sql_history"
+    assert datetime.fromisoformat(archived["first_seen"]) == seen_at
+
+
 def test_executor_run_with_no_items_still_writes_report(
     server_conn, server_project, tmp_path, monkeypatch
 ):
