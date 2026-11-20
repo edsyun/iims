@@ -140,12 +140,12 @@
     </div>
     {% endif %}
     {% if payload.routes %}
-    <table>
-      <thead><tr><th>route</th><th>server</th><th>PV</th><th>5xx</th><th>5xx 率</th></tr></thead>
+    <table class="table compact">
+      <thead><tr><th>route</th><th>server</th><th class="num">PV</th><th class="num">5xx</th><th class="num">5xx 率</th></tr></thead>
       <tbody>
         {% for item in payload.routes %}
         <tr><td>{{ item.route }}</td><td>{{ item.server }}</td>
-            <td>{{ item.pv | num }}</td><td>{{ item.err_cnt | num }}</td><td>{{ item.err_rate }}</td></tr>
+            <td class="num">{{ item.pv | num }}</td><td class="num">{{ item.err_cnt | num }}</td><td class="num">{{ item.err_rate }}</td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -164,13 +164,13 @@
   </div>
   <div class="card-b">
     {% if payload.top_uris %}
-    <table>
-      <thead><tr><th>uri</th><th>请求次数</th><th>P95 耗时 (s)</th><th>5xx</th></tr></thead>
+    <table class="table compact">
+      <thead><tr><th>uri</th><th class="num">请求次数</th><th class="num">P95 耗时 (s)</th><th class="num">5xx</th></tr></thead>
       <tbody>
         {% for item in payload.top_uris %}
-        <tr><td><code>{{ item.uri }}</code></td><td>{{ item.cnt | num }}</td>
-            <td>{{ item.p95 if item.p95 is not none else '—' }}</td>
-            <td>{{ item.err_cnt | num }}</td></tr>
+        <tr><td><code>{{ item.uri }}</code></td><td class="num">{{ item.cnt | num }}</td>
+            <td class="num">{{ item.p95 if item.p95 is not none else '—' }}</td>
+            <td class="num">{{ item.err_cnt | num }}</td></tr>
         {% endfor %}
       </tbody>
     </table>

@@ -681,6 +681,11 @@ h3 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: var(--text-so
 /* 紧凑表格（详情/对比/历史快照用——行多,垂直空间紧） */
 .table.compact th, .table.compact td { padding: 7px 10px; font-size: 13px; }
 
+/* 数字列（th/td 加 .num）：右对齐 + 不折行，方便按数量级纵向对比
+   （先例 .ho-table .num 同款语义）。注意模板里给 td 加 class 会改变
+   `<td>…` 序列的形状——逐字断言单元格的测试要成对改。 */
+.table th.num, .table td.num { text-align: right; white-space: nowrap; }
+
 /* 信息行表格（关于页/账号信息区：每行 th 都是"标签列"，不是真表头）。
    默认 `.table th` 的深蓝底白字在这种语义下过暗（变成一长条色块），换成浅蓝底深字：
    仍保留与品牌色一致，但视觉重量回归到"提示文案"的级别。 */

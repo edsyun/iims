@@ -30,11 +30,11 @@
     <div class="ci" aria-hidden="true">▤</div>
     <h2>最近一轮巡检</h2>
     <div class="hint">轮次 #{{ payload.run_id }} · 采集于 {{ payload.collected_at | format_datetime }}
-      · {{ payload.instances | length }} 个数据库实例 · 快照只读，本页不触发任何真库查询</div>
+      · {{ payload.instances | length }} 个数据库实例 · 只读快照，打开本页不会连接任何数据库</div>
   </div>
   <div class="card-b tight">
-    <p class="muted">数据源：巡检时一并采集的 <code>information_schema.TABLES</code> 快照
-      （仅 BASE TABLE，视图不参与统计），按总占用（数据 + 索引）降序展示。</p>
+    <p class="muted">数据源：最近一轮巡检一并采集的 <code>information_schema.TABLES</code> 快照，
+      仅统计 BASE TABLE（视图不参与），按总占用（数据 + 索引）从大到小排列。</p>
   </div>
 </section>
 
@@ -55,20 +55,20 @@
     {% endif %}
     {% if inst.tables %}
     <div class="tbl-wrap">
-      <table class="compact">
+      <table class="table compact">
         <thead><tr>
-          <th>表名</th><th>记录数(估算)</th><th>数据空间(MB)</th><th>索引空间(MB)</th><th>总空间(MB)</th>
-          {% if inst.has_free %}<th>碎片空间(MB)</th>{% endif %}
+          <th>表名</th><th class="num">记录数(估算)</th><th class="num">数据空间(MB)</th><th class="num">索引空间(MB)</th><th class="num">总空间(MB)</th>
+          {% if inst.has_free %}<th class="num">碎片空间(MB)</th>{% endif %}
         </tr></thead>
         <tbody>
           {% for t in inst.tables %}
           <tr>
             <td>{{ t.name }}</td>
-            <td>{{ t.rows_text }}</td>
-            <td>{{ t.data_mb }}</td>
-            <td>{{ t.index_mb }}</td>
-            <td>{{ t.total_mb }}</td>
-            {% if inst.has_free %}<td>{{ t.free_mb }}</td>{% endif %}
+            <td class="num">{{ t.rows_text }}</td>
+            <td class="num">{{ t.data_mb }}</td>
+            <td class="num">{{ t.index_mb }}</td>
+            <td class="num">{{ t.total_mb }}</td>
+            {% if inst.has_free %}<td class="num">{{ t.free_mb }}</td>{% endif %}
           </tr>
           {% endfor %}
         </tbody>
@@ -89,8 +89,8 @@
 <div class="alert ok">
   <p class="muted">口径说明：记录数为存储引擎<strong>估算值</strong>（information_schema
     统计含缓存延迟，可能与真实行数有偏差）；表级总占用与「数据容量」同口径
-    （DATA_LENGTH + INDEX_LENGTH）；「-」表示拿不到，不冒充 0；
-    明细只存总占用最大的前 {{ top_n }} 张（TopN 口径）。</p>
+    （DATA_LENGTH + INDEX_LENGTH）；「-」表示该项拿不到，不以 0 冒充；
+    明细仅展示总占用最大的前 {{ top_n }} 张，其余表已计入各实例汇总（TopN 口径）。</p>
 </div>
 {% endif %}
 

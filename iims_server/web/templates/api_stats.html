@@ -122,19 +122,19 @@
   <div class="card-b">
     {% if rows %}
     <div class="tbl-wrap">
-      <table class="compact">
-        <thead><tr><th>#</th><th>接口路径</th><th>服务</th><th>调用次数</th><th>平均耗时 (ms)</th><th>P95 (ms)</th><th>错误次数</th><th>失败次数</th></tr></thead>
+      <table class="table compact">
+        <thead><tr><th class="num">#</th><th>接口路径</th><th>服务</th><th class="num">调用次数</th><th class="num">平均耗时 (ms)</th><th class="num">P95 (ms)</th><th class="num">错误次数</th><th class="num">失败次数</th></tr></thead>
         <tbody>
           {% for item in rows %}
           <tr>
-            <td>{{ loop.index }}</td>
+            <td class="num">{{ loop.index }}</td>
             <td><code>{{ item.api }}</code></td>
             <td>{{ item.source or '—' }}</td>
-            <td>{{ item.call_cnt | num }}</td>
-            <td>{{ item.avg_ms if item.avg_ms is not none else '—' }}</td>
-            <td>{{ item.p95_ms if item.p95_ms is not none else '—' }}</td>
-            <td>{{ item.err_cnt | num }}{% if item.call_cnt and item.err_cnt %}（{{ ((item.err_cnt * 100 / item.call_cnt) | round(1) ~ '%') }}）{% endif %}</td>
-            <td>{{ item.failure_cnt | num }}</td>
+            <td class="num">{{ item.call_cnt | num }}</td>
+            <td class="num">{{ item.avg_ms if item.avg_ms is not none else '—' }}</td>
+            <td class="num">{{ item.p95_ms if item.p95_ms is not none else '—' }}</td>
+            <td class="num">{{ item.err_cnt | num }}{% if item.call_cnt and item.err_cnt %}（{{ ((item.err_cnt * 100 / item.call_cnt) | round(1) ~ '%') }}）{% endif %}</td>
+            <td class="num">{{ item.failure_cnt | num }}</td>
           </tr>
           {% endfor %}
         </tbody>

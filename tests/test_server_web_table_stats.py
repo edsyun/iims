@@ -92,10 +92,13 @@ def test_page_renders_latest_run_snapshot(admin_client, server_conn, server_proj
     assert "订单系统-主库" in text
     assert "2 张表 · 约 450 行 · 数据 2.5 GB + 索引 20.0 MB · 共 2.5 GB" in text
     # 表级行：None → 「-」；0 是真实测量值 → "0.00"；总占用 = 数据 + 索引
-    assert "<td>t_orders</td><td>300</td><td>2048.00</td><td>20.00</td><td>2068.00</td>" in text
-    assert "<td>t_logs</td><td>-</td><td>512.00</td><td>0.00</td><td>512.00</td><td>-</td>" in text
+    # （数字列 td 带 class="num"——右对齐样式钩子，与 app.css 的 .table td.num 成对）
+    assert ('<td>t_orders</td><td class="num">300</td><td class="num">2048.00</td>'
+            '<td class="num">20.00</td><td class="num">2068.00</td>') in text
+    assert ('<td>t_logs</td><td class="num">-</td><td class="num">512.00</td>'
+            '<td class="num">0.00</td><td class="num">512.00</td><td class="num">-</td>') in text
     # 有任一 DATA_FREE 才渲染碎片列（动态列集）
-    assert text.count("<th>碎片空间(MB)</th>") == 1
+    assert text.count('<th class="num">碎片空间(MB)</th>') == 1
     # TopN 余量给条数不给明细（total=5 > 明细 2）
     assert "还有 3 张未列出" in text
     # 口径脚注逐字（与日报同句）
@@ -148,7 +151,8 @@ def test_page_bad_shape_detail_renders_dash(admin_client, server_conn, server_pr
 
     page = admin_client.get(f"/projects/{server_project.slug}/table-stats")
     assert page.status_code == 200
-    assert "<td>t1</td><td>-</td><td>-</td><td>-</td><td>-</td>" in _compact(page.text)
+    assert ('<td>t1</td><td class="num">-</td><td class="num">-</td>'
+            '<td class="num">-</td><td class="num">-</td>') in _compact(page.text)
     assert "张未列出" not in page.text  # total 非 int → 无余量提示
 
 
