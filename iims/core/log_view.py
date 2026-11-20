@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any, Iterable, Mapping, Sequence
 
 __all__ = [
@@ -30,6 +30,8 @@ __all__ = [
     "today_gen_day",
     "parse_gen_day",
     "parse_day_text",
+    "parse_hhmm",
+    "day_time_bounds",
     "gen_day_to_date",
     "date_options",
     "error_rate",
@@ -177,6 +179,56 @@ def gen_day_to_date(gen_day: Any) -> str:
         return date(year, month, day).isoformat()
     except ValueError:
         return ""
+
+
+def parse_hhmm(value: Any) -> time | None:
+    """`HH:MM` / `HH:MM:SS` → `datetime.time`；非法返回 None。
+
+    时间段筛选的输入来自 `<input type="time">`（分钟粒度）或手改 URL，两者都要容忍：
+    解析不了就当「没填」，绝不把脏值送进 SQL 参数（与 `parse_gen_day` 同一哲学）。
+    """
+    text = str(value or "").strip()
+    for fmt in ("%H:%M", "%H:%M:%S"):
+        try:
+            return datetime.strptime(text, fmt).time()
+        except ValueError:
+            continue
+    return None
+
+
+def day_time_bounds(gen_day: Any, from_text: Any, to_text: Any) -> tuple[str, str]:
+    """日内时间段 → `(from_time, to_time)` 两个 `YYYY-MM-DD HH:MM:SS` 文本。
+
+    SQL 侧是 `GEN_TIME >= %(from_time)s AND GEN_TIME < %(to_time)s` 的**左闭右开**语义：
+
+    - 默认全天：from = 当天 00:00:00、to = 次日 00:00:00（`<` 语义覆盖当天最后一毫秒）；
+    - 「到 12:30」按**分钟粒度**含整个 12:30 这一分钟（边界 +60s）；用户显式写了秒
+      （`12:30:45`）则只 +1s——输入粒度决定边界步长，别让"到 12:30"漏掉 12:30:30 的日志；
+    - `from >= to` 视为误填，回退全天——宁可多查不少查，不给出"0 条"的假象；
+    - 「到 23:59」+60s 自然落到次日零点，与默认上界重合，不需要特判。
+
+    `gen_day` 已由 `parse_gen_day` 夹紧为合法分区日；防一手 `gen_day_to_date` 解析失败
+    （防御性回退今天），保证返回值永远能安全进 SQL 参数。
+    """
+    day_text = gen_day_to_date(gen_day) or date.today().isoformat()
+    day_date = date.fromisoformat(day_text)
+    next_text = (day_date + timedelta(days=1)).isoformat()
+    from_bound = f"{day_text} 00:00:00"
+    to_bound = f"{next_text} 00:00:00"
+
+    from_time = parse_hhmm(from_text)
+    if from_time is not None:
+        from_bound = f"{day_text} {from_time.strftime('%H:%M:%S')}"
+    to_time = parse_hhmm(to_text)
+    if to_time is not None:
+        # "HH:MM"（5 字符）按分钟粒度 +60s；"HH:MM:SS" 按秒粒度 +1s。
+        step = 1 if len(str(to_text or "").strip()) > 5 else 60
+        to_dt = datetime.combine(day_date, to_time) + timedelta(seconds=step)
+        to_bound = to_dt.strftime("%Y-%m-%d %H:%M:%S")
+
+    if from_bound >= to_bound:
+        return f"{day_text} 00:00:00", f"{next_text} 00:00:00"
+    return from_bound, to_bound
 
 
 def date_options(

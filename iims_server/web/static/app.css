@@ -1760,13 +1760,15 @@ td.password-state, td.password-cleared { color: var(--muted); }
   background: transparent; border: 0; box-shadow: none;
 }
 .log-toolbar input[type="search"],
-.log-toolbar input[type="number"] {
+.log-toolbar input[type="number"],
+.log-toolbar input[type="time"] {
   padding: 6px 10px; font: inherit;
   border: 1px solid var(--field-border); border-radius: 7px;
   background: var(--field-bg); color: var(--text);
 }
 .log-toolbar input[type="search"]:focus,
-.log-toolbar input[type="number"]:focus {
+.log-toolbar input[type="number"]:focus,
+.log-toolbar input[type="time"]:focus {
   outline: none; border-color: var(--link); box-shadow: var(--shadow-focus);
 }
 .log-toolbar input[type="search"] { min-width: 190px; }

@@ -137,6 +137,31 @@ def test_log_queries_carry_gen_day():
         assert "GEN_DAY" in query.sql.upper()
 
 
+def test_page_log_queries_carry_static_filter_segment():
+    """页面查询的静态过滤段（应用 / 日内时间段）：参数恒在、条件恒有，不按筛选拆成对查询。
+
+    快照采集器跑的是 `log_view` 共享原文（不带这些参数），两边口径靠"文本派生、原文不动"
+    保持一致——这里顺带钉住共享文本没有被误改。
+    """
+    for name in ("log.summary", "log.hourly", "log.reasons", "log.apis", "log.detail", "log.search"):
+        sql = log_query.get_query(name).sql
+        assert "%(source)s" in sql, f"{name} 缺应用过滤段"
+        assert "GEN_TIME >= %(from_time)s" in sql and "GEN_TIME < %(to_time)s" in sql, f"{name} 缺时间段过滤段"
+    # 近 7 天提示是跨天查询：只带应用、不带日内时间
+    recent = log_query.get_query("log.recent").sql
+    assert "%(source)s" in recent
+    assert "GEN_TIME" not in recent
+    # log.sources 是应用下拉的数据源：不带应用/级别过滤，筛选生效后仍列全部应用
+    sources = log_query.get_query("log.sources").sql
+    assert "%(source)s" not in sources
+    assert "LOG_LEVEL" not in sources
+
+
+def test_log_sources_is_cacheable():
+    """log.sources 走 30s TTL（同一屏并发拉多条，与聚合查询同一档）。"""
+    assert log_query.get_query("log.sources").cacheable
+
+
 def test_slow_queries_read_audit_log_without_gen_day():
     """`audit_log` 没有 GEN_DAY 这一列，强行要求会写出报错 SQL。"""
     for name, query in log_query.SLOW_QUERIES.items():

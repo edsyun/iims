@@ -522,3 +522,142 @@ def test_snapshot_with_unavailable_counts_says_not_loaded(
     assert resp.status_code == 200
     assert "以上数字来自" not in resp.text
     assert "摘要不可得" in resp.text
+
+
+# ---------------------------------------------------------------- 应用 / 日内时间段筛选（2026-11-20）
+
+def _patch_collect_pipeline(monkeypatch, calls, *, summary_total=10):
+    """让 `collect()` 离线跑通：假实例解密 + 假池 + 捕获参数的假 fetch。
+
+    与 HTTP 层 monkeypatch `collect` 不同：这一组用例要验证的是 collect **内部**
+    把筛选值送进每条 SQL 参数的管道，所以沉到 fetch 这一层截。
+    `summary_total=0` 时走空态分支（补查 `log.recent`）。
+    """
+    from iims_server.log_query import QueryOutcome
+
+    def _fetch(name, *, pool, params):
+        calls.append((name, dict(params)))
+        if name == "log.summary":
+            return QueryOutcome(
+                "ok",
+                rows=({
+                    "total": summary_total, "error_cnt": 4, "warn_cnt": 1, "error_sources": 2,
+                },),
+                columns=("total", "error_cnt", "warn_cnt", "error_sources"),
+            )
+        if name == "log.sources":
+            return QueryOutcome(
+                "ok",
+                rows=({"source": "dfr-pos", "cnt": 3}, {"source": "dfr-member", "cnt": 1}),
+                columns=("source", "cnt"),
+            )
+        return QueryOutcome("empty")
+
+    monkeypatch.setattr(routes_logs, "_core_instance", lambda row, slug: (object(), ""))
+    monkeypatch.setattr(routes_logs.log_query, "pool_for", lambda core, **kw: object())
+    monkeypatch.setattr(routes_logs.log_query, "fetch", _fetch)
+
+
+def test_source_filter_flows_into_every_page_query(project, doris_instance, monkeypatch):
+    """应用筛选进所有页面查询的参数；log.sources 是下拉数据源，刻意不带（列全部应用）。"""
+    calls: list[tuple[str, dict]] = []
+    _patch_collect_pipeline(monkeypatch, calls)
+    payload = routes_logs.collect(
+        project, doris_instance,
+        gen_day=20261120, level="ERROR", tenant_id=1, source="dfr-pos",
+    )
+    by_name: dict[str, list[dict]] = {}
+    for name, params in calls:
+        by_name.setdefault(name, []).append(params)
+    for name in ("log.summary", "log.hourly", "log.reasons", "log.apis", "log.detail"):
+        assert by_name[name][0]["source"] == "dfr-pos", f"{name} 缺 source 参数"
+    assert "source" not in by_name["log.sources"][0]
+    assert payload["sources"] == [
+        {"source": "dfr-pos", "cnt": 3},
+        {"source": "dfr-member", "cnt": 1},
+    ]
+
+
+def test_source_filter_flows_into_recent_hint_query(project, doris_instance, monkeypatch):
+    """空态分支补查的「近 7 天」也按该应用口径（"该应用近 7 天有 N 条"）。"""
+    calls: list[tuple[str, dict]] = []
+    _patch_collect_pipeline(monkeypatch, calls, summary_total=0)
+    payload = routes_logs.collect(
+        project, doris_instance,
+        gen_day=20261120, level="ERROR", tenant_id=1, source="dfr-pos",
+    )
+    assert payload["state"] == "empty"
+    recent = next(params for name, params in calls if name == "log.recent")
+    assert recent["source"] == "dfr-pos"
+    # 空态也带应用候选，用户能换个应用再查
+    assert payload["sources"][0]["source"] == "dfr-pos"
+
+
+def test_time_range_bounds_reach_sql_params(project, doris_instance, monkeypatch):
+    """时间段换算成当天完整时间进参数；「到 12:30」分钟粒度含整个 12:30（to=12:31:00）。"""
+    calls: list[tuple[str, dict]] = []
+    _patch_collect_pipeline(monkeypatch, calls)
+    routes_logs.collect(
+        project, doris_instance,
+        gen_day=20261120, level="ERROR", tenant_id=1,
+        from_time="08:00", to_time="12:30",
+    )
+    summary = next(params for name, params in calls if name == "log.summary")
+    assert summary["from_time"] == "2026-11-20 08:00:00"
+    assert summary["to_time"] == "2026-11-20 12:31:00"
+
+
+def test_invalid_time_falls_back_to_full_day(project, doris_instance, monkeypatch):
+    """非法时间段当"没填"：回退全天边界，不把脏值送进 SQL 参数。"""
+    calls: list[tuple[str, dict]] = []
+    _patch_collect_pipeline(monkeypatch, calls)
+    routes_logs.collect(
+        project, doris_instance,
+        gen_day=20261120, level="ERROR", tenant_id=1, from_time="99:99",
+    )
+    summary = next(params for name, params in calls if name == "log.summary")
+    assert summary["from_time"] == "2026-11-20 00:00:00"
+    assert summary["to_time"] == "2026-11-21 00:00:00"
+
+
+def test_first_paint_skips_snapshot_on_source_or_time_filter(
+    admin_client, project, doris_instance, monkeypatch
+):
+    """快照按「默认租户 + ERROR + 全天 + 全部应用」采集：设了应用/时间段不给快照数字。"""
+    monkeypatch.setattr(
+        routes_logs, "collect", lambda *a, **k: (_ for _ in ()).throw(AssertionError("首屏不查库"))
+    )
+    _seed_snapshot(project.slug)
+    for query in ("source=dfr-pos", "from_time=08:00", "to_time=12:30"):
+        resp = admin_client.get(f"/projects/{project.slug}/logs?{query}")
+        assert resp.status_code == 200
+        assert "以上数字来自" not in resp.text
+        assert "载入实时数据" in resp.text
+
+
+def test_page_renders_source_dropdown_and_keeps_filters(
+    admin_client, project, doris_instance, monkeypatch
+):
+    """应用下拉渲染候选与选中态；分页/切日链接（base_query）要保留筛选。"""
+    payload = _ok_payload()
+    payload["sources"] = [{"source": "dfr-pos", "cnt": 3}, {"source": "dfr-member", "cnt": 1}]
+    monkeypatch.setattr(routes_logs, "collect", lambda *a, **k: payload)
+    resp = admin_client.get(
+        f"/projects/{project.slug}/logs?live=1&source=dfr-pos&from_time=08:00&to_time=12:30"
+    )
+    assert resp.status_code == 200
+    assert 'name="source"' in resp.text
+    assert '<option value="dfr-pos" selected>' in resp.text
+    assert "dfr-pos（3）" in resp.text
+    assert 'name="from_time" value="08:00"' in resp.text
+    assert 'name="to_time" value="12:30"' in resp.text
+    assert "source=dfr-pos" in resp.text
+    assert "from_time=08%3A00" in resp.text
+
+
+def test_invalid_time_inputs_render_empty(admin_client, project, doris_instance, monkeypatch):
+    """URL 里塞非法时间段：输入框回落为空（= 查全天），不 500、不回显脏值。"""
+    monkeypatch.setattr(routes_logs, "collect", lambda *a, **k: _ok_payload())
+    resp = admin_client.get(f"/projects/{project.slug}/logs?live=1&from_time=99:99&to_time=abc")
+    assert 'name="from_time" value=""' in resp.text
+    assert 'name="to_time" value=""' in resp.text

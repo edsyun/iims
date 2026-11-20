@@ -17,6 +17,11 @@
 3. **不拼字符串**：参数一律走 DB-API 占位符 ``%(name)s``。注意 SQL 里若有字面量 `%`
    （如 `LIKE '%x%'`）必须写成 `%%`——pymysql 会对整条语句做一次 `%` 格式化。
 
+页面筛选（应用 / 日内时间段）走 `_LOG_PAGE_FILTER_SQL` **静态过滤段**：参数恒在、条件恒有，
+不按筛选是否设置拆成成对查询（keyword 因为要保 MATCH 倒排索引才单开 `log.search`，
+普通谓词没这个问题）。`log.summary` / `log.reasons` 与快照采集共享 `log_view` 原文，
+页面变体在注册时派生——共享文本不改，采集器不传新参数。
+
 ## 缓存：缓存什么、不缓存什么
 
 | 类别 | TTL | 理由 |
@@ -145,19 +150,44 @@ class Query:
 #: 单份 `\s` 被折叠成 ``s``，于是 `System` 变成 `Sy tem`——**这条错得更隐蔽**，
 #: 原因模板看起来仍然像模像样，只是全被悄悄改写了。
 
-_LOG_SUMMARY_SQL = log_view.LOG_SUMMARY_SQL
+# —— 页面筛选的静态过滤段（应用 SOURCE / 日内时间段，2026-11-20）——
+# 白名单铁律是"条件要么恒有、要么恒无"，所以这里**参数恒在、条件恒有**，不成对翻倍查询：
+# - source 传空串时 `'' = ''` 常量折叠为真 = 不筛选（SOURCE 等值是普通谓词，
+#   不像 MATCH_ANY 那样必须写成静态才能走倒排索引——keyword 为此单开了 log.search）；
+# - from_time/to_time 由 `routes_logs.collect` 用 `log_view.day_time_bounds` 算好，
+#   默认"当天 00:00:00 / 次日 00:00:00"的全天边界（左闭右开），GEN_DAY 等值的分区裁剪不受影响。
+_LOG_PAGE_FILTER_SQL = """
+  AND (%(source)s = '' OR SOURCE = %(source)s)
+  AND GEN_TIME >= %(from_time)s AND GEN_TIME < %(to_time)s"""
+#: 近 7 天空态提示是**跨天**查询，只带应用、不带日内时间（口径是"该应用近 7 天有 N 条"）。
+_LOG_PAGE_SOURCE_FILTER_SQL = """
+  AND (%(source)s = '' OR SOURCE = %(source)s)"""
+
+#: 概览与快照采集共享 `log_view.LOG_SUMMARY_SQL` 原文（口径单源，采集器不传新参数）；
+#: 页面变体在注册时追加过滤段——共享文本不变，两边的 KPI 口径仍出自同一条 SELECT。
+_LOG_SUMMARY_SQL = log_view.LOG_SUMMARY_SQL + _LOG_PAGE_FILTER_SQL
+
+#: 原因 Top 的共享文本以 `LIMIT` 结尾，过滤段只能插在 `GROUP BY reason` 之前；
+#: 锚点是我们自己维护的常量文本，导入期下方校验 + `guard()` 双重兜底。
+_LOG_REASONS_SQL = log_view.LOG_REASONS_TOP_SQL.replace(
+    "GROUP BY reason", _LOG_PAGE_FILTER_SQL + "\nGROUP BY reason"
+)
+if "%(source)s" not in _LOG_REASONS_SQL or "GEN_TIME" not in _LOG_REASONS_SQL:
+    # 锚点没命中 → 过滤段静默丢失 → 筛选不生效。宁可启动时炸，不让页面悄悄查错数据。
+    raise UnsafeSqlError("log.reasons：共享 SQL 形状变化，过滤段插入锚点失效")
 
 _LOG_HOURLY_SQL = """
 SELECT HOUR(GEN_TIME) AS hour_no, SOURCE, COUNT(*) AS cnt
 FROM log_record
 WHERE GEN_DAY = %(gen_day)s AND TENANT_ID = %(tenant_id)s AND LOG_LEVEL = %(level)s
+""" + _LOG_PAGE_FILTER_SQL + """
 GROUP BY hour_no, SOURCE
 ORDER BY hour_no, cnt DESC
 """
 
 #: 归一化模板：UUID → `<UUID>`、数字 → `<N>`、连续空白压成一个空格。
 #: 正文来自 `log_view.LOG_REASONS_TOP_SQL`（口径单源：巡检采集器用的是同一条文本）。
-_LOG_REASONS_SQL = log_view.LOG_REASONS_TOP_SQL
+#: 页面用的这份在共享文本上插入了应用/时间段过滤段（见上方 `_LOG_REASONS_SQL`）。
 
 #: 先用倒排索引 `MATCH_PHRASE 'Call API failure'` 把候选压到"真的含这个前缀"的行，
 #: 再跑正则取路径。不做这步会把 5 万条 ERROR 全送进正则，且结果里混进一堆空字符串。
@@ -166,6 +196,7 @@ SELECT REGEXP_EXTRACT(CONTENT, 'Call API failure:\\[([^\\]]+)\\]', 1) AS api, CO
 FROM log_record
 WHERE GEN_DAY = %(gen_day)s AND TENANT_ID = %(tenant_id)s AND LOG_LEVEL = %(level)s
   AND CONTENT MATCH_PHRASE 'Call API failure'
+""" + _LOG_PAGE_FILTER_SQL + """
 GROUP BY api
 ORDER BY cnt DESC
 LIMIT %(limit)s
@@ -180,6 +211,7 @@ SELECT ID, GEN_TIME, SOURCE, LOGGER_CLASS,
        REQUEST_ID
 FROM log_record
 WHERE GEN_DAY = %(gen_day)s AND TENANT_ID = %(tenant_id)s AND LOG_LEVEL = %(level)s
+""" + _LOG_PAGE_FILTER_SQL + """
   AND (GEN_TIME < %(cursor_time)s OR (GEN_TIME = %(cursor_time)s AND ID < %(cursor_id)s))
 ORDER BY GEN_TIME DESC, ID DESC
 LIMIT %(limit)s
@@ -199,19 +231,34 @@ SELECT ID, GEN_TIME, SOURCE, LOGGER_CLASS,
 FROM log_record
 WHERE GEN_DAY = %(gen_day)s AND TENANT_ID = %(tenant_id)s AND LOG_LEVEL = %(level)s
   AND CONTENT MATCH_ANY %(keyword)s
+""" + _LOG_PAGE_FILTER_SQL + """
   AND (GEN_TIME < %(cursor_time)s OR (GEN_TIME = %(cursor_time)s AND ID < %(cursor_id)s))
 ORDER BY GEN_TIME DESC, ID DESC
+LIMIT %(limit)s
+"""
+
+#: 应用（SOURCE）分布——**应用筛选下拉的唯一数据源**。刻意不带 level / source 过滤：
+#: 下拉要稳定列出当天全部应用，筛选生效后用户仍能换选别的应用（带过滤会把下拉缩成
+#: "只剩当前选中项"）；当天 0 条时自然是空列表，与空态语义一致。
+_LOG_SOURCES_SQL = """
+SELECT SOURCE AS source, COUNT(*) AS cnt
+FROM log_record
+WHERE GEN_DAY = %(gen_day)s AND TENANT_ID = %(tenant_id)s
+GROUP BY source
+ORDER BY cnt DESC
 LIMIT %(limit)s
 """
 
 #: 近 N 天按天分布——**只为空态服务**（"当天 0 条"时告诉用户"近 7 天有 132 条可切"）。
 #: 实测带 `GEN_DAY >= .. AND GEN_DAY <= ..` 时分区裁剪成 `partitions=8/34`、115ms，
 #: 不会退化成全表。用范围而不是 `IN (...)`：天数可配，拼 `IN` 就要拼字符串。
+#: 只带应用谓词不带日内时间：跨天分布的口径是"该应用近 7 天有 N 条"。
 _LOG_RECENT_SQL = """
 SELECT GEN_DAY AS gen_day, COUNT(*) AS total,
        SUM(IF(LOG_LEVEL = 'ERROR', 1, 0)) AS error_cnt
 FROM log_record
 WHERE GEN_DAY >= %(from_day)s AND GEN_DAY <= %(to_day)s AND TENANT_ID = %(tenant_id)s
+""" + _LOG_PAGE_SOURCE_FILTER_SQL + """
 GROUP BY gen_day
 ORDER BY gen_day DESC
 LIMIT %(limit)s
@@ -450,7 +497,13 @@ LOG_QUERIES: dict[str, Query] = {
             "log.recent",
             _LOG_RECENT_SQL,
             ttl=60.0,
-            description="近 N 天按天分布（空态提示用）",
+            description="近 N 天按天分布（空态提示用，只带应用过滤）",
+        ),
+        Query(
+            "log.sources",
+            _LOG_SOURCES_SQL,
+            ttl=LOG_CACHE_TTL,
+            description="应用（SOURCE）分布：应用筛选下拉的数据源（不带级别/应用过滤）",
         ),
         # —— nginx 入口看板（2026-11-14）：表 log_ngx_access，口径见 planning §2/§4 ——
         Query(

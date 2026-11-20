@@ -53,6 +53,60 @@ def test_date_options_puts_today_first_and_marks_selection():
     assert [item["selected"] for item in options] == [False, True, False]
 
 
+# ---------------------------------------------------------------- 日内时间段
+
+
+def test_parse_hhmm_accepts_minute_and_second_forms():
+    assert log_view.parse_hhmm("08:00").strftime("%H:%M:%S") == "08:00:00"
+    assert log_view.parse_hhmm("8:05").strftime("%H:%M:%S") == "08:05:00"
+    assert log_view.parse_hhmm("12:30:45").strftime("%H:%M:%S") == "12:30:45"
+
+
+@pytest.mark.parametrize("bad", ["", None, "25:00", "08:99", "08点30", "not-a-time", "2026-11-13"])
+def test_parse_hhmm_rejects_garbage(bad):
+    assert log_view.parse_hhmm(bad) is None
+
+
+def test_day_time_bounds_defaults_to_full_day():
+    """不填时间段 = 查全天：from=当天零点，to=次日零点（SQL 左闭右开）。"""
+    assert log_view.day_time_bounds(20261113, "", "") == (
+        "2026-11-13 00:00:00",
+        "2026-11-14 00:00:00",
+    )
+
+
+def test_day_time_bounds_minute_input_includes_the_whole_minute():
+    """「到 12:30」含整个 12:30 分钟：to 边界 +60s → 12:31:00。"""
+    assert log_view.day_time_bounds(20261113, "08:00", "12:30") == (
+        "2026-11-13 08:00:00",
+        "2026-11-13 12:31:00",
+    )
+
+
+def test_day_time_bounds_second_input_steps_one_second():
+    """显式写了秒：粒度是秒，边界只 +1s。"""
+    assert log_view.day_time_bounds(20261113, "", "12:30:45") == (
+        "2026-11-13 00:00:00",
+        "2026-11-13 12:30:46",
+    )
+
+
+def test_day_time_bounds_end_of_day_wraps_to_next_day():
+    """「到 23:59」+60s 自然落到次日零点，与默认上界重合。"""
+    assert log_view.day_time_bounds(20261113, "", "23:59") == (
+        "2026-11-13 00:00:00",
+        "2026-11-14 00:00:00",
+    )
+
+
+def test_day_time_bounds_reversed_range_falls_back_to_full_day():
+    """from > to 是误填：回退全天，宁可多查不少查，不给出"0 条"假象。"""
+    assert log_view.day_time_bounds(20261113, "12:00", "08:00") == (
+        "2026-11-13 00:00:00",
+        "2026-11-14 00:00:00",
+    )
+
+
 # ---------------------------------------------------------------- 比率
 
 

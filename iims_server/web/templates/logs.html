@@ -52,10 +52,24 @@
           {% endfor %}
         </select>
       </label>
+      <label>时间从
+        <input type="time" name="from_time" value="{{ from_time }}">
+      </label>
+      <label>到
+        <input type="time" name="to_time" value="{{ to_time }}">
+      </label>
       <label>级别
         <select name="level">
           {% for item in levels %}
           <option value="{{ item }}"{% if item == level %} selected{% endif %}>{{ item }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>应用
+        <select name="source">
+          <option value="">全部应用</option>
+          {% for item in sources %}
+          <option value="{{ item.source }}"{% if item.source == source %} selected{% endif %}>{{ item.source }}（{{ item.cnt }}）</option>
           {% endfor %}
         </select>
       </label>
@@ -76,7 +90,8 @@
       {% if not live %}<a class="btn" href="{{ keep }}">载入实时数据</a>{% endif %}
     </form>
     <p class="log-hint muted">
-      首屏读巡检快照（随巡检轮次落库），点「查询」/「载入实时数据」才发 Doris 请求。
+      首屏读巡检快照（随巡检轮次落库），点「查询」/「载入实时数据」才发 Doris 请求；
+      载入后应用下拉才有候选（来自当天应用分布）。时间段留空 = 查全天。
       关键词走倒排索引但按分词「任一命中」，会有误召回；要精确短语请整句输入。
     </p>
   </div>
@@ -286,14 +301,16 @@
 {# ---------- 明细（快照通道没有明细，整块隐藏） ---------- #}
 {% if payload.source != 'snapshot' %}
 <section class="card plain">
-  <div class="card-h">
-    <div class="ci" aria-hidden="true">≡</div>
-    <h2>错误明细</h2>
-    <div class="hint">
-      {{ payload.detail | length }} 条 · keyset 翻页（不用 OFFSET，实时写入下不会重复/漏行）
-      {% if keyword %}· 关键词 <b>{{ keyword }}</b>{% endif %}
+    <div class="card-h">
+      <div class="ci" aria-hidden="true">≡</div>
+      <h2>错误明细</h2>
+      <div class="hint">
+        {{ payload.detail | length }} 条 · keyset 翻页（不用 OFFSET，实时写入下不会重复/漏行）
+        {% if source %}· 应用 <b>{{ source }}</b>{% endif %}
+        {% if from_time or to_time %}· 时间 {{ from_time or '00:00' }} ~ {{ to_time or '24:00' }}{% endif %}
+        {% if keyword %}· 关键词 <b>{{ keyword }}</b>{% endif %}
+      </div>
     </div>
-  </div>
   <div class="card-b tight">
     {% if payload.detail %}
     <div class="tbl-wrap">

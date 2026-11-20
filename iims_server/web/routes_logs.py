@@ -27,8 +27,8 @@
 ## 权限与安全
 
 - 全部路由挂 `VIEW_REPORTS`（viewer 不断链，与慢 SQL 页一致）；
-- 页面**不接受任何 SQL**：过滤条件只有日期 / 级别 / 租户 / 关键词，SQL 全部来自
-  `log_query` 的白名单 + DB-API 占位符；
+- 页面**不接受任何 SQL**：过滤条件只有日期 / 日内时间段 / 级别 / 租户 / 应用 / 关键词，
+  SQL 全部来自 `log_query` 的白名单 + DB-API 占位符；
 - 口令只在 `_core_instance` 里解一次，只活在该实例对象的生命周期里：不进模板上下文、
   不进日志、不进 URL（池的 key 是 `host:port/user/db`，**不含口令**）；
 - 正文与异常在 `iims/core/log_view.py` 里脱敏后才进模板。
@@ -80,6 +80,11 @@ DEFAULT_TENANT_ID = config.DB_LOG_ERROR_TENANT_ID
 DETAIL_LIMIT = 50
 #: 原因 / 失败 API 各取 Top N。
 TOP_N = 10
+#: 应用（SOURCE）下拉的候选上限。真实项目当天出错的应用是个位数，50 已经远超需要；
+#: 超出部分不展示（下拉是筛选辅助，不是完整清单）。
+SOURCES_LIMIT = 50
+#: 应用筛选值的截断长度（SOURCE 是应用名，短文本；拦的只是手改 URL 塞超长串）。
+SOURCE_MAX_CHARS = 100
 #: 明细正文出库截断长度（`LEFT(content, N)`），与缓存层无关、每次查询都生效。
 BRIEF_CHARS = 400
 
@@ -130,6 +135,7 @@ def _empty_payload(state: str, reason: str = "", *, elapsed_ms: int = 0) -> dict
         "hourly": log_view.build_hourly(()),
         "reasons": [],
         "apis": [],
+        "sources": [],
         "detail": [],
         "recent": None,
         "cursor": None,
@@ -180,14 +186,21 @@ def collect(
     level: str,
     tenant_id: int,
     keyword: str = "",
+    source: str = "",
+    from_time: str = "",
+    to_time: str = "",
     after_time: str = "",
     after_id: str = "",
     limit: int = DETAIL_LIMIT,
 ) -> dict[str, Any]:
     """取一屏数据。**任何异常都折成状态，不抛**——路由层因此不会因为 Doris 抖动而 500。
 
-    查询顺序：概览 → 趋势 / 原因 / 失败 API → 明细 →（空态时）近 7 天分布。
+    查询顺序：概览 → 应用分布 → 趋势 / 原因 / 失败 API → 明细 →（空态时）近 7 天分布。
     概览必须最先：它决定"要不要查明细"（当天一条日志都没有时，明细查询纯属浪费）。
+
+    应用 / 日内时间段两个筛选走 `log_query` 的**静态过滤段**：参数恒在、条件恒有——
+    时间段由 `log_view.day_time_bounds` 换成全天边界（`from_time/to_time` 缺省值），
+    应用空串在 SQL 里常量折叠为真，两条路径都不需要第二份 SQL。
     """
     core, reason = _core_instance(row, project.slug)
     if core is None:
@@ -201,7 +214,14 @@ def collect(
 
     elapsed = 0
     cached = True
-    base = {"gen_day": gen_day, "tenant_id": tenant_id}
+    bound_from, bound_to = log_view.day_time_bounds(gen_day, from_time, to_time)
+    base = {
+        "gen_day": gen_day,
+        "tenant_id": tenant_id,
+        "source": source,
+        "from_time": bound_from,
+        "to_time": bound_to,
+    }
 
     summary = log_query.fetch("log.summary", pool=pool, params=base)
     elapsed += summary.elapsed_ms
@@ -213,6 +233,26 @@ def collect(
 
     stats = _summary_of(summary)
 
+    # 应用（SOURCE）分布：应用筛选下拉的数据源。刻意不带 level / source 过滤——
+    # 筛选生效后下拉仍要稳定列出当天全部应用，用户才能换选别的。
+    # 它是筛选辅助不是内容分区：查询失败只让下拉少候选，不上 warnings（明细有降级提示兜底）。
+    sources = log_query.fetch(
+        "log.sources",
+        pool=pool,
+        params={"gen_day": gen_day, "tenant_id": tenant_id, "limit": SOURCES_LIMIT},
+    )
+    elapsed += sources.elapsed_ms
+    cached = cached and sources.cached
+    source_rows = (
+        [
+            {"source": str(item.get("source") or "").strip(), "cnt": log_view.as_int(item.get("cnt"), 0)}
+            for item in sources.rows
+            if str(item.get("source") or "").strip()
+        ]
+        if sources.ok
+        else []
+    )
+
     # 空态：查"近 N 天"只为给一句可操作的提示（实测 115ms、8/34 分区）。
     if stats["total"] == 0:
         today = date(gen_day // 10000, gen_day % 10000 // 100, gen_day % 100)
@@ -223,12 +263,14 @@ def collect(
                 "from_day": log_view.today_gen_day(today - timedelta(days=log_view.RECENT_DAYS - 1)),
                 "to_day": gen_day,
                 "tenant_id": tenant_id,
+                "source": source,
                 "limit": log_view.RECENT_DAYS,
             },
         )
         elapsed += recent.elapsed_ms
         payload = _empty_payload(STATE_EMPTY, elapsed_ms=elapsed)
         payload["summary"] = stats
+        payload["sources"] = source_rows
         payload["recent"] = (
             log_view.recent_hint(recent.rows, gen_day=gen_day) if recent.ok else None
         )
@@ -277,6 +319,7 @@ def collect(
             reasons.rows if reasons.ok else (), total=stats["error_cnt"]
         ),
         "apis": log_view.build_apis(apis.rows if apis.ok else (), total=stats["error_cnt"]),
+        "sources": source_rows,
         "detail": log_view.build_detail(detail.rows if detail.ok else ()),
         "recent": None,
         "cursor": log_view.next_cursor(detail.rows) if detail.ok else None,
@@ -354,6 +397,7 @@ def _snapshot_payload(
         "reasons": log_view.build_reasons(reason_rows, total=error_cnt),
         # 快照通道没有 API / 明细 / 游标——模板按 source 隐藏这三块，提示走实时。
         "apis": [],
+        "sources": [],
         "detail": [],
         "recent": None,
         "cursor": None,
@@ -375,6 +419,9 @@ def logs_page(
     day: str = Query("", description="YYYY-MM-DD（留空 = 今天；越界自动夹紧）"),
     level: str = Query(log_view.DEFAULT_LEVEL, description="ERROR / WARN"),
     tenant: int = Query(DEFAULT_TENANT_ID, description="租户 id"),
+    source: str = Query("", description="应用 SOURCE（留空 = 全部应用；候选来自 log.sources）"),
+    from_time: str = Query("", description="日内起始 HH:MM[:SS]（留空 = 当天 00:00:00）"),
+    to_time: str = Query("", description="日内结束 HH:MM[:SS]（留空 = 次日 00:00:00）"),
     keyword: str = Query("", description="关键词（走倒排索引，空 = 不过滤）"),
     live: str = Query("", description="=1 时真正查询 Doris；首屏不查"),
     auto: str = Query("", description="自动刷新秒数 30 / 60（仅 live=1 时生效）"),
@@ -385,9 +432,10 @@ def logs_page(
 ) -> Any:
     """日志监控页面。
 
-    所有筛选项都是**枚举或受限标量**（日期 → 分区日整数、level → 闭集、tenant/limit → int），
-    没有任何一个是 SQL 片段；日期越界会被 `log_view.parse_gen_day` 夹到
-    `[今天-30, 今天]`，所以"手改 URL 扫 34 个分区"这条路不存在。
+    所有筛选项都是**枚举或受限标量**（日期 → 分区日整数、level → 闭集、tenant/limit → int、
+    时间段 → `parse_hhmm` 合法才保留、source → 截断的普通文本），没有任何一个是 SQL 片段；
+    日期越界会被 `log_view.parse_gen_day` 夹到 `[今天-30, 今天]`，所以"手改 URL 扫 34 个
+    分区"这条路不存在。
     """
     project = projects_dao.get(scope, conn, project_id)
     if project is None:
@@ -399,6 +447,10 @@ def logs_page(
     level_value = level if level in log_view.LEVELS else log_view.DEFAULT_LEVEL
     tenant_value = tenant if tenant > 0 else DEFAULT_TENANT_ID
     keyword_value = (keyword or "").strip()[:60]
+    source_value = (source or "").strip()[:SOURCE_MAX_CHARS]
+    # 时间段只接受 parse_hhmm 能解析的形态，非法一律当"没填"（回退全天边界，不报错）。
+    from_time_value = (from_time or "").strip() if log_view.parse_hhmm(from_time) else ""
+    to_time_value = (to_time or "").strip() if log_view.parse_hhmm(to_time) else ""
     loaded = live == "1"
     auto_value = auto if auto in ("30", "60") else ""
 
@@ -409,12 +461,15 @@ def logs_page(
         )
     elif not loaded:
         # 首屏快照通道（2026-11-13）：默认读本轮巡检落库的 `log_error_snapshot`，
-        # 一条 Doris 查询都不发。**口径门**：快照按"默认租户 + ERROR 原因"采集，
-        # 用户把租户/级别筛成别的值时快照对不上口径，退回 not_loaded——
+        # 一条 Doris 查询都不发。**口径门**：快照按"默认租户 + ERROR 原因 + 全天 + 全部应用"
+        # 采集，用户把任一条件筛成别的值时快照对不上口径，退回 not_loaded——
         # 宁可让用户点一次按钮，也不给错口径的数字。
         snapshot_usable = (
             tenant_value == config.DB_LOG_ERROR_TENANT_ID
             and level_value == log_view.DEFAULT_LEVEL
+            and not source_value
+            and not from_time_value
+            and not to_time_value
         )
         payload = None
         if snapshot_usable:
@@ -434,6 +489,9 @@ def logs_page(
             level=level_value,
             tenant_id=tenant_value,
             keyword=keyword_value,
+            source=source_value,
+            from_time=from_time_value,
+            to_time=to_time_value,
             after_time=after_time,
             after_id=after_id,
         )
@@ -450,6 +508,10 @@ def logs_page(
         levels=log_view.LEVELS,
         tenant=tenant_value,
         keyword=keyword_value,
+        source=source_value,
+        from_time=from_time_value,
+        to_time=to_time_value,
+        sources=payload["sources"],
         live=loaded,
         auto=auto_value,
         payload=payload,
@@ -462,17 +524,36 @@ def logs_page(
             level=level_value,
             tenant=tenant_value,
             keyword=keyword_value,
+            source=source_value,
+            from_time=from_time_value,
+            to_time=to_time_value,
         ),
     )
 
 
-def _base_query(*, instance: str, day: str, level: str, tenant: int, keyword: str) -> str:
+def _base_query(
+    *,
+    instance: str,
+    day: str,
+    level: str,
+    tenant: int,
+    keyword: str,
+    source: str = "",
+    from_time: str = "",
+    to_time: str = "",
+) -> str:
     """筛选条件的查询串（不含 `live` / `auto` / 游标——那三个由链接各自追加）。"""
     from urllib.parse import urlencode
 
     params = {"instance": instance, "day": day, "level": level, "tenant": str(tenant)}
     if keyword:
         params["keyword"] = keyword
+    if source:
+        params["source"] = source
+    if from_time:
+        params["from_time"] = from_time
+    if to_time:
+        params["to_time"] = to_time
     return urlencode({key: value for key, value in params.items() if value})
 
 
@@ -488,6 +569,9 @@ def logs_live(
     day: str = Query(""),
     level: str = Query(log_view.DEFAULT_LEVEL),
     tenant: int = Query(DEFAULT_TENANT_ID),
+    source: str = Query(""),
+    from_time: str = Query(""),
+    to_time: str = Query(""),
     keyword: str = Query(""),
     after_time: str = Query(""),
     after_id: str = Query(""),
@@ -519,6 +603,9 @@ def logs_live(
             level=level if level in log_view.LEVELS else log_view.DEFAULT_LEVEL,
             tenant_id=tenant if tenant > 0 else DEFAULT_TENANT_ID,
             keyword=(keyword or "").strip()[:60],
+            source=(source or "").strip()[:SOURCE_MAX_CHARS],
+            from_time=(from_time or "").strip() if log_view.parse_hhmm(from_time) else "",
+            to_time=(to_time or "").strip() if log_view.parse_hhmm(to_time) else "",
             after_time=after_time,
             after_id=after_id,
         )
