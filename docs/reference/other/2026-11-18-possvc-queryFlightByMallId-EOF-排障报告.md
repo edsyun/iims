@@ -3,7 +3,7 @@
 > **报告日期**：2026-11-18
 > **影响范围**：生产 POS 终端，域名 `possvc-offline.cdf-hn.com`
 > **结论级别**：根因已确认（基于现场 `error.log` 取证）
-> **关联文档**：[nginx.md](nginx.md) · [nginx1.conf](nginx1.conf) · [nginx.conf](nginx.conf)
+> **关联文档**：[nginx.md](../openresty/nginx.md) · [nginx1.conf](../openresty/nginx1.conf) · [nginx.conf](../openresty/nginx.conf)
 
 ---
 
@@ -57,7 +57,7 @@ possvc-offline.cdf-hn.com:443   server_name = possvc-offline.cdf-hn.com
 us_dfr_api: 10.178.8.115–122 : 19000（8 台后端）
 ```
 
-**该请求不经过 `/iims`**，与 [nginx.md](nginx.md) 记录的 D0 缺陷（`/iims` 在主机/备机归属不一致）无关。
+**该请求不经过 `/iims`**，与 [nginx.md](../openresty/nginx.md) 记录的 D0 缺陷（`/iims` 在主机/备机归属不一致）无关。
 
 ### 3.2 初始假设（已被证据推翻）
 
@@ -164,9 +164,9 @@ tail -f /data/openresty/logs/error.log | grep 'proxy_temp'
 
 | 文件 | 改动 |
 | --- | --- |
-| [nginx1.conf](nginx1.conf) | possvc 两个 `location /`（80 + 443）加 `proxy_buffering on`（覆盖全局 off）；`us_dfr_api` 加 `keepalive_timeout` 与后端 idle 对齐的风险注释；注释中写明 proxy_temp 硬前置条件 |
-| [nginx.conf](nginx.conf) | possvc `location /` 补齐 `proxy_next_upstream`/`tries 3`/`proxy_buffering on`/4 项超时（原缺全部重试与超时保护）；`access_log` flush `10s → 1s` 与文档口径统一；同类风险注释 |
-| [nginx.md](nginx.md) | 追加「2026-11-18 EOF 报错修复」章节：根因、证据表、大小响应解释、落盘统计、现场修复与验收命令 |
+| [nginx1.conf](../openresty/nginx1.conf) | possvc 两个 `location /`（80 + 443）加 `proxy_buffering on`（覆盖全局 off）；`us_dfr_api` 加 `keepalive_timeout` 与后端 idle 对齐的风险注释；注释中写明 proxy_temp 硬前置条件 |
+| [nginx.conf](../openresty/nginx.conf) | possvc `location /` 补齐 `proxy_next_upstream`/`tries 3`/`proxy_buffering on`/4 项超时（原缺全部重试与超时保护）；`access_log` flush `10s → 1s` 与文档口径统一；同类风险注释 |
+| [nginx.md](../openresty/nginx.md) | 追加「2026-11-18 EOF 报错修复」章节：根因、证据表、大小响应解释、落盘统计、现场修复与验收命令 |
 
 **这些改动是兜底与显式化，不能替代权限修复**：只要响应需要落盘，权限不对就必然断流；
 buffering on/off 只改变是否需要临时文件。
@@ -177,7 +177,7 @@ buffering on/off 只改变是否需要临时文件。
 
 1. **`iims_queue_start` 未初始化**：`error.log` 14:06–14:09 多条
    `using uninitialized "iims_queue_start" variable while logging request`，
-   来自 possvc / posstore 两个 server。对应 [nginx.md](nginx.md) 改动④要求的 server 级
+   来自 possvc / posstore 两个 server。对应 [nginx.md](../openresty/nginx.md) 改动④要求的 server 级
    `set $iims_queue_start "-";` 兜底未落全，`edge_json` 日志的 `queue_start` 字段会缺失。
    按该文档改动④补齐即可。
 

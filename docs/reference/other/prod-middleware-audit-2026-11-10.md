@@ -4,7 +4,7 @@
 - **检查对象**：KubeSphere `prod` 工作空间下的 `nacos`、`redis`、`rocketmq` 三个项目（共 18 个 Pod / 21 个容器）
 - **环境**：KubeSphere v3.3.2 / Kubernetes v1.25.16；中间件集中在 dfr-08 / 09 / 10 三台 8C32G worker
 - **方式**：只读调用 KubeSphere / Kubernetes REST API（工作负载、Pod、Service、ConfigMap、PVC/PV、NetworkPolicy、事件、容器日志）；**未对生产环境做任何变更**，登录凭据取自仓库 `.env` 且不进入文档，口令值一律不复述
-- **关联文档**：[prod 工作空间全景检查报告](./prod-workspace-config-audit-2026-11-09.md)、[生产环境部署清单](./production-inventory.md)
+- **关联文档**：[prod 工作空间全景检查报告](prod-workspace-config-audit-2026-11-09.md)、[生产环境部署清单](production-inventory.md)
 - **立项背景**：《生产环境部署清单》§2 明确「nacos / RocketMQ / Redis 深度巡检另行立项」，本文即该专项的首次落地
 - **对上一份报告的更正**：全景报告 §3.1 把 Redis 判定为「`redis-node-0` 单节点崩溃，根因为 dfr-08 本地 PV 目录权限」。本轮深挖发现**权限问题至少波及 2 个节点**（`redis-node-1` 的 AOF 重写也在持续报 `Permission denied`），且**主库早在 10-23 就已切换到 `redis-node-2`**，静态 Sentinel 配置与实际拓扑已不一致 17 天。风险等级应上调。
 
@@ -27,7 +27,7 @@
 > 1. **这三个中间件当前是压测与未来生产共用的同一套实例**。Nacos 仅按命名空间隔离配置（`ns-dfrhn-prod` / `ns-dfryc-prod`），底层仍是同一集群、同一个外置 MySQL；Redis 两个项目都指向同一 Sentinel 地址；RocketMQ 无 ACL、Topic 未见隔离。压测的配置变更、缓存、消息都会落到未来的生产实例上。
 > 2. **11-04 的集群级内存事件很可能是压测诱发的**：`dfr-yc` 74 个 Pod、260.7 Gi 内存 limits 与三个中间件 146.6 Gi 挤在同一批节点上，当天 14:37–14:41 UTC 业务与中间件接连 exit 137。这条把 §6「排查 dfr-08 的 OOM」的重点从「偶发故障」改为「**压测容量规划必须限制在独立资源池**」。
 >
-> 积极的一面：现在没有线上流量，重建 PV、改 Sentinel 配置、做 failover 演练、补配额与探针都无需申请停服窗口，是修复成本最低的时点。Go / No-Go 判定见 [prod 上线前阻断项清单](./prod-go-live-checklist-2026-11-10.md)。
+> 积极的一面：现在没有线上流量，重建 PV、改 Sentinel 配置、做 failover 演练、补配额与探针都无需申请停服窗口，是修复成本最低的时点。Go / No-Go 判定见 [prod 上线前阻断项清单](prod-go-live-checklist-2026-11-10.md)。
 
 ---
 

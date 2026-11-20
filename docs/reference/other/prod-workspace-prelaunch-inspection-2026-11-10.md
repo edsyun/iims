@@ -5,7 +5,7 @@
 - **检查对象**：`prod` 工作空间下 **4 个项目**：`nacos` / `redis` / `rocketmq` / `dfr`
 - **范围排除**：`dfr-yc` 为压测环境，按本次要求**不做内部检查**，上线前将停用；本文只登记其仍在运行这一事实，并把「停用 + 数据隔离」列为上线前置条件
 - **方式**：只读调用 KubeSphere / Kubernetes REST API（工作空间、命名空间、工作负载、Pod/事件、Service、ConfigMap/Secret、PVC/PV、NetworkPolicy、RBAC、配额、HPA/PDB、节点、容器日志）；**未对生产环境执行任何变更**；口令值一律不复述、不落盘
-- **关联文档**：[11-09 全景报告](./prod-workspace-config-audit-2026-11-09.md) · [中间件专项](./prod-middleware-audit-2026-11-10.md) · [dfr / dfr-yc 专项](./prod-dfr-audit-2026-11-10.md) · [上线前阻断项清单](./prod-go-live-checklist-2026-11-10.md)
+- **关联文档**：[11-09 全景报告](prod-workspace-config-audit-2026-11-09.md) · [中间件专项](prod-middleware-audit-2026-11-10.md) · [dfr / dfr-yc 专项](prod-dfr-audit-2026-11-10.md) · [上线前阻断项清单](prod-go-live-checklist-2026-11-10.md)
 
 ---
 
@@ -220,7 +220,7 @@
 | P0-1 | `redis` | 今晨把数据容器内存上限压到 `192Mi`，与 8 Gi PVC + AOF 场景明显不匹配；readiness 探针仍持续超时 | resources `128Mi/192Mi`；`Unhealthy` 事件最后 12:23:45 | 恢复与数据量匹配的 limits + `maxmemory`；连续 30 min 无 readiness 超时；压测下无 OOMKilled |
 | P0-2 | `dfr` | 17/18 服务单节点 hostname 硬绑定，`dfr-log`/`dfr-oss` 零探针，无 HPA/PDB/配额；启用即单点 | 18 个 Deployment 的 `nodeSelector`、探针矩阵 | 改为标签选择器 + 强反亲和/拓扑分布；关键服务 ≥2 副本；全部服务有 liveness/readiness；配 PDB 与 ResourceQuota |
 | P0-3 | 三个中间件 | 降配后 dfr-08/dfr-10 内存 limits 仍达可分配量 100%/107%，CPU limits 154%；无节点故障余量 | 28.4/30.4 Gi vs 28.3 Gi；35 核 vs 22.8 核 | limits/可分配量 ≤ 80%（或完成容量压测证明无风险）；配 ResourceQuota 限定各项目总量 |
-| P0-4 | 前置条件（不属本次检查） | `dfr-yc` 压测项目仍在 `prod` 工作空间运行，74 Pod / 260.7 Gi limits，与生产共用数据面；若与 `dfr` 同时存在，内存 limits 达 416.7 Gi > 371.3 Gi | 命名空间清单 + Pod 统计；[历史数据隔离结论](./prod-go-live-checklist-2026-11-10.md) | `dfr-yc` 副本归零/命名空间清理、18001/19001 释放；生产库压测数据盘点与清理留档；压测迁出 `prod` |
+| P0-4 | 前置条件（不属本次检查） | `dfr-yc` 压测项目仍在 `prod` 工作空间运行，74 Pod / 260.7 Gi limits，与生产共用数据面；若与 `dfr` 同时存在，内存 limits 达 416.7 Gi > 371.3 Gi | 命名空间清单 + Pod 统计；[历史数据隔离结论](prod-go-live-checklist-2026-11-10.md) | `dfr-yc` 副本归零/命名空间清理、18001/19001 释放；生产库压测数据盘点与清理留档；压测迁出 `prod` |
 
 ### P1 — 上线前必须收敛
 
@@ -266,7 +266,7 @@
 
 - **只读**：全部为 GET 接口（登录除外），未创建/修改/删除任何集群资源，未触发重启、扩缩容或巡检任务。
 - **凭据**：登录口令取自仓库 `.env`，未写入本文档；ConfigMap / Secret 只列键名，敏感值一律脱敏（`<REDACTED>`）。
-- **排除项**：`dfr-yc` 按本次要求**不做内部检查**，仅在清单中登记其存在与运行状态，并作为上线前置条件列出；其历史数据隔离结论沿用 [上线前阻断项清单](./prod-go-live-checklist-2026-11-10.md)，本文未重新核验。
+- **排除项**：`dfr-yc` 按本次要求**不做内部检查**，仅在清单中登记其存在与运行状态，并作为上线前置条件列出；其历史数据隔离结论沿用 [上线前阻断项清单](prod-go-live-checklist-2026-11-10.md)，本文未重新核验。
 - **数据时效**：事件接口有 TTL，本报告只覆盖采集时可见的近期事件；历史累计重启数来自 Pod `containerStatuses.restartCount`，Pod 今晨重建后会归零，因此「重启 0」不代表"从未异常"。
 - **未能验证**：实时资源用量（metrics 接口 404）、告警规则全量（接口返回空）、应用侧连通性与业务功能（只读检查不发起业务调用）。容量结论基于**声明的 requests/limits**，需以监控实测复核。
 - **对比基线**：11-09 23:45 的采集快照用于识别变化，不代表中间每一次变更都有记录；今晨变更的精确时间由 Pod `creationTimestamp` 与工作负载 `generation` 推断（10:32–11:32 GMT+8）。

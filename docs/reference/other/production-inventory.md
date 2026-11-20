@@ -4,7 +4,7 @@
 - 范围：dfr 环境**全量 29 台**虚拟机——链路相关 15 台（ZooKeeper / MySQL / Flink / Doris）+
   周边 14 台（nginx / K8s / 中间件 / 构建 / 文件服务）
 - 用途：IIMS 巡检对象登记依据（`host_assets`）与运维排障速查
-- 关联文档：[Flink CDC 巡检设计](../designs/2026-11-08-flink-cdc-monitoring-design.md)（§5.0 现场事实、
+- 关联文档：[Flink CDC 巡检设计](../../designs/2026-11-08-flink-cdc-monitoring-design.md)（§5.0 现场事实、
   §4.3 ZK 巡检项）；运维约束与指标口径以该设计稿为准，本文件只记**静态资产事实**
 - 维护约定：节点增减 / 规格变更 / 用途变更时**先改本文件再动环境**，变更记录见文末
 

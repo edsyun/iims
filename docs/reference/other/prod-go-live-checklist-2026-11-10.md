@@ -3,7 +3,7 @@
 - **编制时间**：2026-11-10（GMT+8）
 - **触发**：业务方确认 **`dfr-yc` 是压测环境，项目生产尚未启用**
 - **适用范围**：KubeSphere `prod` 工作空间下 5 个项目（`nacos` / `redis` / `rocketmq` / `dfr` / `dfr-yc`），KubeSphere v3.3.2 / K8s v1.25.16，10 节点 / 8 worker，worker 可分配 371.3 Gi / 60.8 核
-- **依据**：[全景报告](./prod-workspace-config-audit-2026-11-09.md)（11-09）、[中间件专项](./prod-middleware-audit-2026-11-10.md)、[dfr / dfr-yc 专项](./prod-dfr-audit-2026-11-10.md)；三份报告均已按本次确认做了结论校准
+- **依据**：[全景报告](prod-workspace-config-audit-2026-11-09.md)（11-09）、[中间件专项](prod-middleware-audit-2026-11-10.md)、[dfr / dfr-yc 专项](prod-dfr-audit-2026-11-10.md)；三份报告均已按本次确认做了结论校准
 - **方式**：全部结论来自只读接口巡检，**未对生产环境执行任何变更**；文档不含任何凭据与口令值
 
 ---
@@ -159,9 +159,9 @@ HPA 参数精调、多集群容灾、成本与节点规格优化、细粒度 Top
 
 | 文档 | 作用 | 本次校准 |
 | --- | --- | --- |
-| [prod 工作空间全景报告](./prod-workspace-config-audit-2026-11-09.md) | 5 个项目全景、P0/P1/P2 问题清单与证据 | §1 加校准块；§3.2 / §3.3 / §7 / §8 标注 |
-| [中间件专项](./prod-middleware-audit-2026-11-10.md) | Nacos / Redis / RocketMQ 深度配置、日志、PVC→PV 链路 | §1 加校准块；§6 / §7 补充共用与容量判断 |
-| [dfr / dfr-yc 专项](./prod-dfr-audit-2026-11-10.md) | 双轨时间线、JVM 核算、OOM 证据、共用库证据 | §1 / §2 / §3.1 / §3.2 / §7 / §8 标注 |
+| [prod 工作空间全景报告](prod-workspace-config-audit-2026-11-09.md) | 5 个项目全景、P0/P1/P2 问题清单与证据 | §1 加校准块；§3.2 / §3.3 / §7 / §8 标注 |
+| [中间件专项](prod-middleware-audit-2026-11-10.md) | Nacos / Redis / RocketMQ 深度配置、日志、PVC→PV 链路 | §1 加校准块；§6 / §7 补充共用与容量判断 |
+| [dfr / dfr-yc 专项](prod-dfr-audit-2026-11-10.md) | 双轨时间线、JVM 核算、OOM 证据、共用库证据 | §1 / §2 / §3.1 / §3.2 / §7 / §8 标注 |
 | **本文档** | 按「上线前阻断 / 建议 / 延后」重排 + 验收标准 + Go/No-Go 签字单 | 首版 |
 
 > 三份原始报告保留巡检时的原始判断，校准内容以「【2026-11-10 校准】」块追加，便于追溯。全部文档均为只读巡检结论，**不含任何登录凭据，未对生产环境执行变更**。

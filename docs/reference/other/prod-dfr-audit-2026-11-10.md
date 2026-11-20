@@ -4,7 +4,7 @@
 - **口径澄清**：KubeSphere 里 **`prod` 是工作空间**，`dfr` 与 `dfr-yc` 是它下面的两个**项目（命名空间）**。两者是同名 18 个服务、共用同一组生产数据库，分开看会漏掉关键问题，因此按「dfr 业务项目组」一起检查
 - **检查对象**：`dfr`（18 Deployment / **0 Pod**）、`dfr-yc`（18 Deployment / **74 Pod**）、各自的 Service、ConfigMap、Secret、ReplicaSet 历史、Pod 状态与事件
 - **方式**：只读调用 KubeSphere / Kubernetes REST API（含 `/apis/apps/v1/.../replicasets` 发布历史）；**未对生产环境做任何变更**；口令值一律不复述、不写入文档
-- **关联文档**：[prod 工作空间全景报告](./prod-workspace-config-audit-2026-11-09.md)、[中间件专项报告](./prod-middleware-audit-2026-11-10.md)、[生产环境部署清单](./production-inventory.md)
+- **关联文档**：[prod 工作空间全景报告](prod-workspace-config-audit-2026-11-09.md)、[中间件专项报告](prod-middleware-audit-2026-11-10.md)、[生产环境部署清单](production-inventory.md)
 
 ---
 
@@ -29,7 +29,7 @@
 > - §3.2 由「疑似风险」**确认为明确的环境隔离缺口**，且是本次确认后最严重的一条：压测自 10-13 起持续近一个月直写生产 MySQL / Doris / 日志，还共用同一套 Nacos / Redis / RocketMQ 与生产图片目录。**启用生产前必须做数据盘点与清库**，否则是带着压测数据上线。
 > - `-pt` / `profiles=test` / `1.0.0-Beta` / `dfr-api-test` 在「压测环境」这一身份下**不再算配置错误**，但压测项目放在 `prod` 工作空间、与生产共用数据面，仍是根因级问题。
 >
-> 全部问题已按「上线前阻断 / 上线前建议 / 可延后」重排，见 [prod 上线前阻断项清单](./prod-go-live-checklist-2026-11-10.md)。
+> 全部问题已按「上线前阻断 / 上线前建议 / 可延后」重排，见 [prod 上线前阻断项清单](prod-go-live-checklist-2026-11-10.md)。
 
 ---
 

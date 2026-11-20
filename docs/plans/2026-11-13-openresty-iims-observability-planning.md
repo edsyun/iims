@@ -42,7 +42,7 @@
   已建议现场轮换/确认 `.env` 覆盖（§8 R5 / R6）。**第 8 批**只记录 `.env` 里的**目录路径与版本号**，
   未读取任何口令类键值，也未打开 `/data/work/iims/secret` 下的密钥文件。
 - 关联：[v1.2 路线图规划稿](2026-11-13-v1.2-roadmap-planning.md)、[服务端运维要点](../dev/server-ops.md)、  
-  [日志体系设计](../designs/2026-11-08-logging-design.md)、[生产环境部署清单](../reference/production-inventory.md)
+  [日志体系设计](../designs/2026-11-08-logging-design.md)、[生产环境部署清单](../reference/other/production-inventory.md)
 
 > 本文用四个标签区分结论性质：**【已核实】**＝有现场输出或代码行号；**【建议】**＝本次给出的方案；  
 > **【待拍板】**＝需决策才能实施；**【假设】**＝未经现场确认、不作为实施依据。
