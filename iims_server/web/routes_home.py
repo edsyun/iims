@@ -1,15 +1,15 @@
 # iims_server/web/routes_home.py
-"""首页 + 个人设置（``/me`` 改密码）+ 关于页（``/about`` 版本与运维信息）。
+"""首页（门户工作台）+ 个人设置（``/me`` 改密码与偏好）+ 关于页（``/about``）。
 
-首页是**巡检总览工作台**（设计语言与 ``docs/workbench/iims-workbench.html`` 同源）：KPI +
-项目构成 + 结论分布 + 主机水位 + 报告趋势 + 需要关注 + 我的项目。它在 S1 的"我的权限
-概览"之上长出来——**授权表那一块保留不动**（首页契约就是"我被授权了哪些项目"），只是
-把它从一张纯 slug 表升级成带巡检对象数与最近结论的项目台账。
-
-取数全在 :mod:`iims_server.web.overview`（只读装配），本模块只管权限与渲染。
+首页是**门户式工作台**：上半屏（问候区 / 行动三卡「待办 · 告警 · 系统消息」/
+默认项目工作区或项目平铺）取数在 :mod:`iims_server.web.portal`；下半屏全局总览
+（KPI / 图表 / 需要关注 / 项目台账，S1 授权表契约保留不动）取数在
+:mod:`iims_server.web.overview`——两份上下文在 ``index`` 合并，项目台账行由
+overview 传给 portal 复用，项目表一个请求只查一次。
 
 ``/me`` 是 ``must_change_password`` 那条链路的出口：``get_current_user`` 会把这类用户
 303 到这里，所以它**必须**能被走到，否则用户会被钉在"改不了密码"的循环里。
+``POST /me/default-project``（迁移 0036）是首页默认项目偏好的唯一写入点。
 """
 
 from __future__ import annotations
@@ -30,12 +30,13 @@ from .. import db, paths
 from ..dao import api_tokens
 from ..dao import audit as audit_dao
 from ..dao import memberships as grants
+from ..dao import projects as projects_dao
 from ..dao import sessions as sessions_dao
 from ..dao import settings as settings_dao
 from ..dao import users as users_dao
 from ..dao.scope import Scope
 from ..models import User
-from . import deps, overview
+from . import deps, overview, portal
 from .rendering import render
 
 __all__ = ["router"]
@@ -51,11 +52,14 @@ def index(
     capabilities=Depends(deps.get_capabilities),
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
+    pref_error: int = 0,
 ):
-    """巡检总览：KPI / 图表 / 需要关注 / 我的项目，全部按 ``scope`` 过滤。
+    """门户工作台：行动三卡 + 默认项目工作区（或平铺）+ 全局总览，全按 ``scope`` 过滤。
 
     ``scope`` 是**新加**的依赖：总览要汇总"我可见的项目"，而可见性只有这一个来源
     （AGENTS.md §2 第 9 条：路由层不许自己拼 project_id 列表）。
+    ``pref_error`` 是设默认项目失败后重定向带回来的展示标记（``/?pref_error=1``），
+    与 ``/me?changed=1`` 同款口径：不带任何状态，刷新后重看一遍不构成误导。
     """
     summary = None
     if user.is_superadmin:
@@ -64,13 +68,55 @@ def index(
             "grants": len(grants.list_all(conn)),
             "audit": audit_dao.count(conn),
         }
+    overview_ctx = overview.build(
+        scope, conn, roles=roles, is_superadmin=user.is_superadmin
+    )
     return render(
         request,
         "index.html",
         active="home",
         summary=summary,
-        **overview.build(scope, conn, roles=roles, is_superadmin=user.is_superadmin),
+        pref_error=bool(pref_error),
+        **overview_ctx,
+        **portal.build(scope, conn, user, project_rows=overview_ctx["projects"]),
     )
+
+
+# ---------- 首页默认项目（迁移 0036）：/me 自助偏好 ----------
+
+
+@router.post("/me/default-project")
+def set_default_project(
+    request: Request,
+    project: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """设置 / 清除首页默认项目——用户**自己的偏好**，登录即可、不需要任何能力。
+
+    与 ``/me`` POST 改密码同一既有口径：全局用户路由不进项目作用域越权扫描
+    （语义钉在 ``tests/test_server_home_portal.py``）。**不写审计**：个人偏好、
+    非状态变更、非安全动作（与 AI 解读缓存「纯缓存写入非状态变更不写审计」同款取舍）。
+
+    校验三关：空串 = 清除回平铺；否则项目必须**存在 ∧ 在我 scope 内 ∧ 启用**
+    （停用项目不许设为默认——门户聚焦区对停用项目没有可看的东西，且停用是
+    服务端事实）。失败 303 回 ``/?pref_error=1``（展示标记，不带状态）；
+    成功 303 回 ``/``。首页每次 GET 都会重新校验该偏好，授权随时被撤也安全。
+    """
+    deps.check_csrf(request, csrf_token)
+    slug = (project or "").strip()
+    if slug:
+        usable = any(
+            p.slug == slug and p.enabled for p in projects_dao.list_visible(scope, conn)
+        )
+        if not usable:
+            return RedirectResponse(
+                deps.context_url(request, "/?pref_error=1"), status_code=303
+            )
+    users_dao.set_default_project(conn, user.id, slug)
+    return RedirectResponse(deps.context_url(request, "/"), status_code=303)
 
 
 # ---------- 个人设置：/me ----------

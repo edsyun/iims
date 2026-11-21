@@ -30,7 +30,10 @@ __all__ = [
     "TODO_STATUSES",
     "claim",
     "counts",
+    "counts_across",
     "get",
+    "list_open",
+    "list_open_across",
     "list_same_key",
     "list_todos",
     "resolve",
@@ -382,3 +385,85 @@ def resolve(
             (user_id, ts, note, ts, todo_id, project_id),
         )
     return cursor.rowcount > 0
+
+
+# ---------- 首页门户聚合（2026-11-21，只读） ---------------------------------------
+
+
+def list_open(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    *,
+    limit: int = 5,
+) -> list[sqlite3.Row]:
+    """单项目未结待办（pending + acknowledged），最新更新在前。
+
+    与 `list_todos` 的差异：那个按 status **等值**过滤（页面三档筛选），这里的
+    "未结"是一个**否定**条件（`status != 'resolved'`）——门户默认项目工作区只关心
+    还没关掉的事。
+    """
+    scope.require(project_id)
+    return list(
+        conn.execute(
+            "SELECT * FROM ops_todo"
+            " WHERE project_id = ? AND status != 'resolved'"
+            " ORDER BY updated_at DESC, id DESC LIMIT ?",
+            (project_id, limit),
+        ).fetchall()
+    )
+
+
+def list_open_across(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    *,
+    limit: int = 8,
+) -> list[sqlite3.Row]:
+    """跨可见项目的未结待办（门户首页聚合，最新更新在前）。
+
+    受限 scope 用 ``IN (…)`` 过滤；**不受限（超管）时不加 WHERE**——超管 scope
+    没有 id 列表可拼，逐项目循环反而把一条查询放大成 N 条。空集合 scope 回空
+    （"什么都看不到"是合法语义）。
+    """
+    where = "status != 'resolved'"
+    params: list[object] = []
+    ids = scope.visible_ids()
+    if ids is not None:
+        if not ids:
+            return []
+        where += f" AND project_id IN ({','.join('?' for _ in ids)})"
+        params.extend(sorted(ids))
+    params.append(limit)
+    return list(
+        conn.execute(
+            f"SELECT * FROM ops_todo WHERE {where}"
+            " ORDER BY updated_at DESC, id DESC LIMIT ?",
+            params,
+        ).fetchall()
+    )
+
+
+def counts_across(scope: Scope, conn: sqlite3.Connection) -> dict[str, dict[str, int]]:
+    """跨可见项目的未结计数：``{project_id: {pending: n, acknowledged: n}}``。
+
+    平铺模式的项目卡直接按 slug 取数，一条 GROUP BY 出全部口径。
+    """
+    where = "status != 'resolved'"
+    params: list[object] = []
+    ids = scope.visible_ids()
+    if ids is not None:
+        if not ids:
+            return {}
+        where += f" AND project_id IN ({','.join('?' for _ in ids)})"
+        params.extend(sorted(ids))
+    rows = conn.execute(
+        f"SELECT project_id, status, COUNT(*) AS c FROM ops_todo"
+        f" WHERE {where} GROUP BY project_id, status",
+        params,
+    ).fetchall()
+    out: dict[str, dict[str, int]] = {}
+    for row in rows:
+        buckets = out.setdefault(row["project_id"], {"pending": 0, "acknowledged": 0})
+        buckets[row["status"]] = row["c"]
+    return out

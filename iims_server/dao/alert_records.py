@@ -27,6 +27,8 @@ __all__ = [
     "list_by_host",
     "list_same_key",
     "list_by_filter",
+    "list_open_across",
+    "counts_open_across",
     "is_suppressed",
     "count_unsuppressed",
     "update_status",
@@ -485,3 +487,63 @@ def get_by_id(
         (alert_id, project_id),
     ).fetchone()
     return AlertRecord.from_row(row) if row else None
+
+
+# ---------- 首页门户聚合（2026-11-21，只读） ---------------------------------------
+
+
+def list_open_across(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    *,
+    limit: int = 8,
+) -> list[AlertRecord]:
+    """跨可见项目的**未处理**（pending）告警，门户首页聚合（触发时间倒序）。
+
+    受限 scope 用 ``IN (…)`` 过滤；**不受限（超管）时不加 WHERE**（超管 scope 没有
+    id 列表可拼）。注意本表的项目列名是 **scope**（历史命名，不是 project_id）。
+    """
+    where = "status = 'pending'"
+    params: list[Any] = []
+    ids = scope.visible_ids()
+    if ids is not None:
+        if not ids:
+            return []
+        where += f" AND scope IN ({','.join('?' for _ in ids)})"
+        params.extend(sorted(ids))
+    params.append(limit)
+    rows = conn.execute(
+        f"SELECT * FROM alert_records WHERE {where}"
+        " ORDER BY triggered_at DESC, id DESC LIMIT ?",
+        params,
+    ).fetchall()
+    return [AlertRecord.from_row(row) for row in rows]
+
+
+def counts_open_across(
+    scope: Scope,
+    conn: sqlite3.Connection,
+) -> dict[str, dict[str, int]]:
+    """跨可见项目的未处理告警计数：``{project_id: {critical: n, warning: n}}``。
+
+    平铺模式的项目卡按 slug 取数；只统计 pending（acknowledged/resolved 不再需要
+    被门户提醒）。
+    """
+    where = "status = 'pending'"
+    params: list[Any] = []
+    ids = scope.visible_ids()
+    if ids is not None:
+        if not ids:
+            return {}
+        where += f" AND scope IN ({','.join('?' for _ in ids)})"
+        params.extend(sorted(ids))
+    rows = conn.execute(
+        f"SELECT scope, level, COUNT(*) AS c FROM alert_records"
+        f" WHERE {where} GROUP BY scope, level",
+        params,
+    ).fetchall()
+    out: dict[str, dict[str, int]] = {}
+    for row in rows:
+        buckets = out.setdefault(row["scope"], {"critical": 0, "warning": 0})
+        buckets[row["level"]] = row["c"]
+    return out

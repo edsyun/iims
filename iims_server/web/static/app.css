@@ -1906,3 +1906,48 @@ td.password-state, td.password-cleared { color: var(--muted); }
 /* 慢 SQL 实时审计页：语句单元格（长 SQL 换行、等宽） */
 .audit-sql { font-size: 12px; word-break: break-all; white-space: pre-wrap; line-height: 1.55; }
 .audit-detail-sql { max-height: 120px; overflow: auto; }
+
+/* ============================================================
+ * 首页门户（2026-11-21）：行动三卡 + 默认项目工作区/平铺 + 全局总览折叠。
+ * 只加类不破旧：全部走主题变量，深浅主题自动成立；零 JS（折叠用 <details>）。
+ * ============================================================ */
+.portal-cards .card-h { position: relative; }
+.portal-badge {
+  position: absolute; right: 14px; top: 16px;
+  min-width: 26px; height: 22px; line-height: 22px;
+  padding: 0 8px; border-radius: 11px;
+  background: var(--muted-2); color: #fff;
+  font-size: 12px; font-weight: 700; text-align: center;
+}
+.portal-badge.badge-red { background: var(--red); }
+.portal-badge.badge-orange { background: var(--orange); }
+.portal-items { list-style: none; margin: 0; padding: 0; }
+.portal-items li {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  padding: 6px 0; border-bottom: 1px dashed var(--line);
+  font-size: 13px;
+}
+.portal-items li:last-child { border-bottom: none; }
+.portal-items .portal-proj { margin-left: auto; color: var(--muted-2); font-size: 11.5px; }
+.portal-items.portal-msg li { font-size: 12.5px; line-height: 1.5; }
+.portal-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; }
+.portal-actions .inline-form { margin: 0; }
+.portal-focus .card-h { flex-wrap: wrap; }
+.portal-focus-grid { margin-top: 10px; }
+.portal-focus-grid .sec-title { margin-top: 0; }
+.portal-runs td { padding: 5px 8px; }
+.portal-pcard .card-h { flex-wrap: wrap; gap: 8px; }
+.portal-pcard .card-b p { margin: 4px 0; font-size: 13px; }
+.portal-pcard .portal-actions { margin-left: 0; margin-top: 8px; }
+details.fold { margin-top: 18px; }
+details.fold > summary {
+  cursor: pointer; font-size: 14px; font-weight: 700; color: var(--muted);
+  padding: 10px 14px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  list-style: none;
+}
+details.fold > summary:hover { color: var(--text-soft); border-color: var(--brand-l); }
+details.fold > summary::-webkit-details-marker { display: none; }
+details.fold > summary::before { content: "▸ "; }
+details.fold[open] > summary::before { content: "▾ "; }
+details.fold > .fold-body { margin-top: 14px; }

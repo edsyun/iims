@@ -1125,6 +1125,15 @@ CREATE INDEX IF NOT EXISTS idx_ai_advice_created ON ai_slow_sql_advice(created_a
 """
 
 
+# 0036：首页门户化（2026-11-21，docs/prompts/2026-11-21-home-portal-prompt.md）。
+# - user 表加 default_project 列：首页默认项目偏好（slug，空串 = 平铺视图）。
+# - 刻意不设外键：这是"上次的选择"不是权威引用——项目被删/失权/停用时首页每次
+#   GET 重新校验并静默回退平铺（fail-closed），列里留着旧值可随时改回来。
+_M0036_USER_DEFAULT_PROJECT = """\
+ALTER TABLE user ADD COLUMN default_project TEXT NOT NULL DEFAULT '';
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -1228,6 +1237,11 @@ MIGRATIONS: tuple[Migration, ...] = (
     ),
     Migration(
         35, "ai_slow_sql_advice", _wrap(35, "ai_slow_sql_advice", _M0035_AI_SLOW_SQL_ADVICE)
+    ),
+    Migration(
+        36,
+        "user_default_project",
+        _wrap(36, "user_default_project", _M0036_USER_DEFAULT_PROJECT),
     ),
 )
 

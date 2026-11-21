@@ -109,6 +109,9 @@ class User:
     locked_until: str | None = None
     last_login_at: str | None = None
     created_at: str = ""
+    #: 首页默认项目偏好（slug，空串 = 平铺视图）。只是"上次的选择"不是权威引用：
+    #: 项目被删/失权/停用时首页每次 GET 重新校验并回退平铺（迁移 0036）。
+    default_project: str = ""
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "User":
@@ -137,6 +140,12 @@ class User:
             locked_until=row["locked_until"],
             last_login_at=row["last_login_at"],
             created_at=row["created_at"] or "",
+            # 0036 前的旧快照 dict 可能没有这一列：防御式读取（与 alert_records 的
+            # status 列同款口径），缺列即默认空串 = 平铺视图。
+            default_project=(
+                row["default_project"] if "default_project" in row.keys() else ""
+            )
+            or "",
         )
 
     def is_locked(self, now: datetime | None = None) -> bool:

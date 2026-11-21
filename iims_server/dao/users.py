@@ -27,6 +27,7 @@ __all__ = [
     "list_all",
     "count",
     "set_enabled",
+    "set_default_project",
     "set_password",
     "register_failure",
     "register_success",
@@ -165,6 +166,20 @@ def register_success(
             "WHERE id = ?",
             (now_text(now), user_id),
         )
+
+
+def set_default_project(conn: sqlite3.Connection, user_id: str, slug: str) -> bool:
+    """写入用户的首页默认项目偏好（迁移 0036）；**空串 = 清除**回平铺视图。
+
+    刻意不在这里校验 slug 是否存在/有权：那是路由层的职责（授权随时会变，
+    校验口径属于请求），DAO 只管"把上次的选择写下来"——首页每次 GET 都会
+    重新校验，失权即静默回退平铺，列里留着旧值无害。
+    """
+    with db.transaction(conn):
+        cursor = conn.execute(
+            "UPDATE user SET default_project = ? WHERE id = ?", (slug, user_id)
+        )
+    return cursor.rowcount > 0
 
 
 def delete(conn: sqlite3.Connection, user_id: str) -> bool:

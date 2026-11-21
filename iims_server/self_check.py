@@ -45,6 +45,7 @@ __all__ = [
     "SelfCheckFinding",
     "collect_findings",
     "get_state",
+    "list_active",
     "record_result",
     "run_self_check",
     "set_state",
@@ -236,6 +237,27 @@ def set_state(
             " value_at = excluded.value_at",
             (key, value_text, now_text(now)),
         )
+
+
+def list_active(conn: sqlite3.Connection) -> list[dict]:
+    """当前未恢复的系统异常行（门户首页「系统消息」卡数据源；**纯读**）。
+
+    返回 ``{"key", "message", "at"}`` dict 列表，``value_at`` 倒序。与
+    `collect_findings` 的分工：那是**检查项实现**（从各表现算），这个只读
+    ``system_health`` 里已落库的状态——自检 tick 每 5 分钟维护一次，门户页读它
+    不重复扫全库。键口径（哪些键带项目 slug、哪些是全局键）见
+    :func:`collect_findings`；**消费方必须按其过滤 scope**（门户红线 R3：
+    项目级键按 slug 判可见性，全局键只给超管）。
+    """
+    rows = conn.execute(
+        "SELECT key, value_text, value_at FROM system_health"
+        " WHERE value_text != ''"
+        " ORDER BY value_at DESC, key"
+    ).fetchall()
+    return [
+        {"key": row["key"], "message": row["value_text"], "at": row["value_at"] or ""}
+        for row in rows
+    ]
 
 
 def _notified_recently(conn: sqlite3.Connection, key: str, now: datetime) -> bool:

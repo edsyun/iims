@@ -1,8 +1,226 @@
 {% extends "base.html" %}
-{% block title %}巡检总览 · IIMS 服务器版{% endblock %}
+{% block title %}工作台 · IIMS 服务器版{% endblock %}
 {% block content %}
-<h1>巡检总览</h1>
-<p class="muted">你可见范围内的项目、巡检对象、主机水位与最近产出，一屏掌握。</p>
+{# ---------- 问候区 / 个人入口 ---------- #}
+<h1>{{ greeting }}，{{ user.display_name or user.username }}</h1>
+<p class="muted">登录于 {{ (user.last_login_at | format_datetime) if user.last_login_at else '—' }}
+  ｜ <a href="{{ (context_path or '') + '/me' }}">个人设置</a>
+  · <a href="{{ (context_path or '') + '/about' }}">关于 IIMS</a></p>
+
+{% if pref_error %}
+<div class="alert warn"><p>默认项目设置失败：项目不存在、已停用或你没有权限，已保持原状。</p></div>
+{% endif %}
+{% if pref_fallback %}
+<div class="alert warn"><p>你设置的默认项目已不可用（被删除、停用或授权被撤），已切换到项目平铺视图。</p></div>
+{% endif %}
+
+{% if not projects %}
+<div class="alert warn">
+  <p>你还没有被授权任何项目。请联系超级管理员在「项目授权」里为你分配。</p>
+</div>
+{% endif %}
+
+{# ---------- 行动三卡：待办 / 告警 / 系统消息（跨可见项目聚合） ---------- #}
+<div class="g3 portal-cards">
+  <section class="card plain">
+    <div class="card-h">
+      <div class="ci" aria-hidden="true">✓</div>
+      <h2>待办</h2>
+      <div class="hint">巡检异常对象自动生成</div>
+      <span class="portal-badge{% if todo_box.total %} badge-red{% endif %}">{{ todo_box.total }}</span>
+    </div>
+    <div class="card-b">
+      {% if todo_box.rows %}
+      <ul class="portal-items">
+        {% for item in todo_box.rows %}
+        <li>
+          <a href="{{ (context_path or '') + item.href }}">{{ item.key }}</a>
+          <span class="tag tag-gray">{{ item.kind }}</span>
+          <span class="tag {{ 'tag-orange' if item.status == 'pending' else 'tag-gray' }}">{{ '未处理' if item.status == 'pending' else '已确认' }}</span>
+          <small class="portal-proj">{{ item.project }}</small>
+        </li>
+        {% endfor %}
+      </ul>
+      <div class="insight">共 <b>{{ todo_box.total }}</b> 条未结{% if todo_box.total > (todo_box.rows | length) %}，仅列前 {{ todo_box.rows | length }} 条{% endif %}；认领与关闭请进各项目待办页。</div>
+      {% else %}
+      <div class="empty"><span class="ei">✓</span>没有未结的运维待办</div>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="card plain">
+    <div class="card-h">
+      <div class="ci" aria-hidden="true">⚠</div>
+      <h2>告警</h2>
+      <div class="hint">阈值触发、未处理</div>
+      <span class="portal-badge{% if alert_box.critical %} badge-red{% elif alert_box.warning %} badge-orange{% endif %}">{{ alert_box.critical + alert_box.warning }}</span>
+    </div>
+    <div class="card-b">
+      {% if alert_box.rows %}
+      <ul class="portal-items">
+        {% for item in alert_box.rows %}
+        <li>
+          <a href="{{ (context_path or '') + item.href }}">{{ item.ip }}</a>
+          <span class="tag {{ 'tag-red' if item.level == 'critical' else 'tag-orange' }}">{{ item.metric_label }}</span>
+          <small class="mono">{{ item.value | round(2) }} / {{ item.threshold | round(2) }}</small>
+          <small class="portal-proj">{{ item.project }}</small>
+        </li>
+        {% endfor %}
+      </ul>
+      <div class="insight">Critical <b>{{ alert_box.critical }}</b> · Warning <b>{{ alert_box.warning }}</b>{% if (alert_box.critical + alert_box.warning) > (alert_box.rows | length) %}，仅列前 {{ alert_box.rows | length }} 条{% endif %}；确认与处理请进各项目告警页。</div>
+      {% else %}
+      <div class="empty"><span class="ei">⚠</span>没有未处理的告警</div>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="card plain">
+    <div class="card-h">
+      <div class="ci" aria-hidden="true">✦</div>
+      <h2>系统消息</h2>
+      <div class="hint">服务端自检 · 每 5 分钟刷新</div>
+      <span class="portal-badge{% if message_box.total %} badge-orange{% endif %}">{{ message_box.total }}</span>
+    </div>
+    <div class="card-b">
+      {% if message_box.rows %}
+      <ul class="portal-items">
+        {% for item in message_box.rows %}
+        <li class="portal-msg">
+          {% if item.href %}<a href="{{ (context_path or '') + item.href }}">{{ item.message }}</a>{% else %}<span>{{ item.message }}</span>{% endif %}
+          <small class="portal-proj">{{ item.at | format_datetime }}</small>
+        </li>
+        {% endfor %}
+      </ul>
+      <div class="insight">共 <b>{{ message_box.total }}</b> 条未恢复的系统异常{% if message_box.total > (message_box.rows | length) %}，仅列前 {{ message_box.rows | length }} 条{% endif %}；仅展示与你可见范围相关的内容。</div>
+      {% else %}
+      <div class="empty"><span class="ei">✦</span>系统运行正常，没有未恢复的异常</div>
+      {% endif %}
+    </div>
+  </section>
+</div>
+
+{% if focus %}
+{# ---------- 默认项目工作区（聚焦模式） ---------- #}
+<section class="card plain portal-focus">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">▣</div>
+    <h2>{{ focus.name }}</h2>
+    <div class="hint">默认项目 · 最近结论
+      {% if focus.verdict == 'ok' %}<span class="tag tag-green">正常</span>
+      {% elif focus.verdict == 'fail' %}<span class="tag tag-red">异常</span>
+      {% else %}<span class="tag tag-gray">未巡检</span>{% endif %}
+    </div>
+    <div class="portal-actions">
+      <a class="btn" href="{{ (context_path or '') + '/projects/' ~ focus.slug }}">进入项目页</a>
+      {% if capabilities and 'run_inspection' in capabilities %}
+      <form method="post" action="{{ (context_path or '') + '/projects/' ~ focus.slug ~ '/inspect/http' }}" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+        <button type="submit" class="btn primary">立即巡检</button>
+      </form>
+      {% endif %}
+      <form method="post" action="{{ (context_path or '') + '/me/default-project' }}" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+        <input type="hidden" name="project" value="">
+        <button type="submit" class="btn">清除默认</button>
+      </form>
+    </div>
+  </div>
+  <div class="card-b">
+    <ul class="stats">
+      <li><span class="num">{{ focus.targets }}</span><span class="label">应用巡检项</span></li>
+      <li><span class="num">{{ focus.instances }}</span><span class="label">数据库实例</span></li>
+      <li><span class="num">{{ focus.hosts }}</span><span class="label">主机资产</span></li>
+      <li><span class="num">{{ focus.todo_open }}</span><span class="label">未结待办</span></li>
+      <li><span class="num">{{ focus.alert_critical + focus.alert_warning }}</span><span class="label">未处理告警</span></li>
+    </ul>
+    <div class="g3 portal-focus-grid">
+      <div>
+        <h3 class="sec-title">未结待办</h3>
+        {% if focus.todos %}
+        <ul class="portal-items">
+          {% for item in focus.todos %}
+          <li>
+            <a href="{{ (context_path or '') + item.href }}">{{ item.key }}</a>
+            <span class="tag tag-gray">{{ item.kind }}</span>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="muted">没有未结待办。</p>
+        {% endif %}
+      </div>
+      <div>
+        <h3 class="sec-title">未处理告警</h3>
+        {% if focus.alerts %}
+        <ul class="portal-items">
+          {% for item in focus.alerts %}
+          <li>
+            <a href="{{ (context_path or '') + item.href }}">{{ item.ip }}</a>
+            <span class="tag {{ 'tag-red' if item.level == 'critical' else 'tag-orange' }}">{{ item.metric_label }}</span>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="muted">没有未处理告警。</p>
+        {% endif %}
+      </div>
+      <div>
+        <h3 class="sec-title">最近轮次</h3>
+        {% if focus.runs %}
+        <table class="table portal-runs">
+          <tbody>
+            {% for run in focus.runs %}
+            <tr>
+              <td class="nowrap"><a href="{{ (context_path or '') + '/runs/' ~ run.id }}">{{ run.started_at | format_datetime }}</a></td>
+              <td><span class="tag {{ 'tag-green' if run.status == 'ok' else 'tag-red' }}">{{ '正常' if run.status == 'ok' else '异常' }}</span></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+        <p class="muted">还没有已完成的巡检轮次。</p>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</section>
+
+{% elif projects %}
+{# ---------- 项目平铺（平铺模式：异常项目在前） ---------- #}
+<div class="gauto portal-projects">
+  {% for card in project_cards %}
+  <section class="card plain portal-pcard{% if card.verdict == 'fail' %} highlight{% endif %}">
+    <div class="card-h">
+      <h2>{{ card.name }}{% if not card.enabled %} <span class="tag tag-gray">停用</span>{% endif %}</h2>
+      {% if card.verdict == 'ok' %}<span class="tag tag-green">正常</span>
+      {% elif card.verdict == 'fail' %}<span class="tag tag-red">异常</span>
+      {% else %}<span class="tag tag-gray">未巡检</span>{% endif %}
+    </div>
+    <div class="card-b">
+      <p class="muted">{{ card.role_label }} · 应用 <b>{{ card.targets }}</b> · 数据库 <b>{{ card.instances }}</b> · 主机 <b>{{ card.hosts }}</b></p>
+      <p>待办 <b>{{ card.todo_open }}</b>
+        ｜ 告警 <span class="tag {{ 'tag-red' if card.alert_critical else 'tag-gray' }}">{{ card.alert_critical }}</span>
+        <span class="tag {{ 'tag-orange' if card.alert_warning else 'tag-gray' }}">{{ card.alert_warning }}</span></p>
+      <p class="muted">上次巡检：{{ (card.latest_at | format_datetime) if card.latest_at else '—' }}</p>
+      <div class="portal-actions">
+        {% if card.known %}<a class="btn" href="{{ (context_path or '') + '/projects/' ~ card.slug }}">进入</a>{% endif %}
+        {% if card.known and card.enabled %}
+        <form method="post" action="{{ (context_path or '') + '/me/default-project' }}" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+          <input type="hidden" name="project" value="{{ card.slug }}">
+          <button type="submit" class="btn">设为默认</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+  </section>
+  {% endfor %}
+</div>
+{% endif %}
+
+<details class="fold"{% if not focus %} open{% endif %}>
+  <summary>全局总览（KPI · 图表 · 需要关注 · 项目台账）</summary>
+  <div class="fold-body">
 
 {% if projects %}
 {# ---------- KPI ---------- #}
@@ -15,10 +233,6 @@
     <div class="d">{{ kpi.desc }}</div>
   </div>
   {% endfor %}
-</div>
-{% else %}
-<div class="alert warn">
-  <p>你还没有被授权任何项目。请联系超级管理员在「项目授权」里为你分配。</p>
 </div>
 {% endif %}
 
@@ -312,4 +526,7 @@
   <b>结论口径：</b>容量预警（证书临期、磁盘/内存达警戒档）<b>不改变</b>「正常」结论——只有连接失败、
   状态码不符或 Doris BE 不存活才判异常；停用对象仍出现在报告里并标注跳过；拿不到的指标显示「—」，不用 0 冒充。
 </div>
+
+  </div>
+</details>
 {% endblock %}
