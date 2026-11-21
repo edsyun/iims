@@ -13,7 +13,7 @@
    - 监控看板（4）：logs 日志监控 / ngx 入口看板 / api-stats 接口调用分析 /
      sync-check 数据对账——只读看板（三个 Doris 视图 + DTS 每日对账结论）；
    - 资产容量（2）：table-stats 表空间一览 / cmdb 资产台账——弱引用只读的资产视角；
-   - 运营闭环（4）：alerts 告警管理 / todos 运维待办 / trend 趋势分析 / reports 历史报告。
+   - 运营闭环（4）：alerts 告警管理 / todos 运维待办 / trend 趋势分析 / reports 巡检历史。
    慢 SQL、db-tools、轮次详情等刻意不进 tab 条（各自从详情页按钮/链接进入）。
    16 个入口全部 VIEW_REPORTS（viewer 不断链），与现状一致、模板层不过滤能力。
 
@@ -69,7 +69,7 @@
       ('alerts', '告警管理'),
       ('todos', '运维待办'),
       ('trend', '趋势分析'),
-      ('reports', '历史报告'),
+      ('reports', '巡检历史'),
     ]),
   ] -%}
   {%- for group_name, group_entries in groups -%}

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from iims.core.host_thresholds import (
     KIND_BAD,
@@ -40,6 +40,7 @@ __all__ = [
     "get",
     "latest_completed",
     "recent_completed_runs",
+    "list_history_runs",
     "list_stuck",
     "mark_orphan_fail",
 ]
@@ -298,6 +299,43 @@ def _host_rows(snapshot: dict | None) -> list[dict]:
     if isinstance(value, dict):
         value = value.get("hosts")
     return value if isinstance(value, list) else []
+
+
+def list_history_runs(
+    scope: Scope, slug: str, *, day: str | None = None, limit: int = 50,
+    conn: sqlite3.Connection,
+) -> list[sqlite3.Row]:
+    """巡检历史页用：该项目的巡检轮次（**全部状态**，含 running / stopped / skipped）。
+
+    与 :func:`recent_completed_runs` 的差别：那个只取已完成（ok/fail）且带逐项统计，
+    是"最近动态"口径；历史页要的是**留痕**——被跳过 / 被停止的轮次也是历史，
+    所以这里不过滤状态、也不做统计，调用方自己渲染。
+
+    ``day``（``YYYY-MM-DD`` 本地日期）给定时按**左闭右开窗口**过滤：
+    ``started_at >= '{day}T00:00:00' AND started_at < '{次日}T00:00:00'``。
+    ``started_at`` 是 ``now_text()`` 的本地 ISO 文本（秒精度、带同一时区偏移），
+    同偏移下字符串字典序 = 时间序（与 :func:`list_stuck`、``host_monitor.weekly_peaks``
+    的文本窗口同一口径），且能吃到 ``(project_slug, started_at DESC)`` 索引的范围扫描。
+
+    **排序必须带 ``id DESC`` 破并列**：``started_at`` 只到秒，同秒两轮会任意返回
+    （见 :func:`latest_completed` 的实测踩坑注释）。
+
+    ``scope.require`` 走标准防御；越权 → ``PermissionError``。
+    """
+    scope.require(slug)
+    if day is None:
+        return list(conn.execute(
+            "SELECT * FROM inspection_run WHERE project_slug=? "
+            "ORDER BY started_at DESC, id DESC LIMIT ?",
+            (slug, limit),
+        ).fetchall())
+    next_day = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    return list(conn.execute(
+        "SELECT * FROM inspection_run WHERE project_slug=? "
+        "AND started_at >= ? AND started_at < ? "
+        "ORDER BY started_at DESC, id DESC LIMIT ?",
+        (slug, f"{day}T00:00:00", f"{next_day}T00:00:00", limit),
+    ).fetchall())
 
 
 def list_stuck(*, conn: sqlite3.Connection) -> list[sqlite3.Row]:

@@ -1996,7 +1996,8 @@ def test_historical_reports_page_lists_dated_reports(
     _login(server_client, "alice")
     resp = server_client.get(f"/projects/{slug}/reports")
     assert resp.status_code == 200, resp.text
-    assert "历史报告" in resp.text
+    # 2026-11-21 起页面升级为「巡检历史」（按日归档报告是其中的第二节）
+    assert "巡检历史" in resp.text
     for name in ("甲项目_2026-09-17.html", "2026-09-16.html", "甲项目_db_2026-09-15.html"):
         assert name in resp.text, f"列表里少了 {name}"
     assert "随手放的说明.html" not in resp.text, "认不出日期的文件不该列进历史报告"
@@ -2074,6 +2075,136 @@ def test_historical_reports_page_requires_view_reports(
 
     _login(server_client, "bob")
     assert server_client.get(f"/projects/{slug}/reports").status_code == 404
+
+
+# ==================== 巡检历史页：轮次表 + 按日筛选（2026-11-21） ====================
+#
+# 「历史报告」页升级为「巡检历史」：巡检轮次表（全部状态）+ 按日归档报告，共用 ?day= 筛选。
+
+
+def _seed_history_run(slug: str, *, status: str, started_at: str) -> int:
+    """在 **server_app 的库**里造一行指定日期的轮次（巡检历史页用例的数据底座）。
+
+    路由用例连的是 ``server_app`` 夹具那套库（与 DAO 用例的 ``server_conn`` 不是同一个），
+    所以这里单独开连接；``_seed_completed_run`` 的触发者 user 走 ``INSERT OR IGNORE``，
+    在这个库上同样幂等。
+    """
+    conn = db.connect(paths.db_file())
+    try:
+        return _seed_completed_run(conn, slug, status=status, started_at=started_at)
+    finally:
+        conn.close()
+
+
+def test_inspection_runs_list_history_runs_all_statuses_and_day_window(
+    server_conn, server_project,
+):
+    """``list_history_runs``：全部状态 + ``day`` 的左闭右开窗口。
+
+    两条轮次跨午夜（23:59:59 / 次日 00:00:01）——窗口端点差一秒都不行；
+    倒序按 ``started_at DESC, id DESC``（与 ``latest_completed`` 同款破并列口径）。
+    """
+    ok_id = _seed_completed_run(
+        server_conn, server_project.slug, status="ok",
+        started_at="2026-11-18T23:59:59+08:00",
+    )
+    skip_id = _seed_completed_run(
+        server_conn, server_project.slug, status="skipped",
+        started_at="2026-11-19T00:00:01+08:00",
+    )
+
+    all_runs = runs_dao.list_history_runs(
+        all_scope(), server_project.slug, conn=server_conn,
+    )
+    ids = [row["id"] for row in all_runs]
+    assert ok_id in ids and skip_id in ids, "skipped 轮也是历史，不能被滤掉"
+    assert ids.index(skip_id) < ids.index(ok_id), "倒序：晚开始的在前"
+
+    assert [row["id"] for row in runs_dao.list_history_runs(
+        all_scope(), server_project.slug, day="2026-11-18", conn=server_conn,
+    )] == [ok_id]
+    assert [row["id"] for row in runs_dao.list_history_runs(
+        all_scope(), server_project.slug, day="2026-11-19", conn=server_conn,
+    )] == [skip_id]
+
+
+def test_history_page_lists_runs_of_all_statuses(server_client, server_app, route_world):
+    """巡检历史页的轮次表列**全部状态**的轮次（被跳过的也是历史，不能只看 ok/fail）。
+
+    对照：首页「最近巡检动态」与趋势接口走 ``recent_completed_runs``（只取 ok/fail）；
+    历史页走 ``list_history_runs``，两个口径刻意不同。ok 轮给「报告」链接、
+    skipped 轮只给「详情」——下载口对 skipped 本来就是 404，不给死链。
+    """
+    slug = route_world["alpha_slug"]
+    ok_id = _seed_history_run(slug, status="ok", started_at="2026-11-18T08:00:00+08:00")
+    skipped_id = _seed_history_run(
+        slug, status="skipped", started_at="2026-11-19T09:00:00+08:00",
+    )
+    _grant_project_admin_to(server_app, "alice", slug)
+    _login(server_client, "alice")
+
+    resp = server_client.get(f"/projects/{slug}/reports")
+    assert resp.status_code == 200, resp.text
+    assert "巡检轮次" in resp.text
+    # 两轮都在且倒序（晚开始的在前）；href 带引号断言，避免 run id 互为前缀时误命中
+    assert resp.text.index(f'href="/runs/{skipped_id}"') < resp.text.index(
+        f'href="/runs/{ok_id}"'
+    )
+    assert "已跳过" in resp.text
+    assert f"/runs/{ok_id}/report/preview" in resp.text
+    assert f"/runs/{skipped_id}/report/preview" not in resp.text
+
+
+def test_history_page_day_filter_shows_only_that_day(server_client, server_app, route_world):
+    """``?day=YYYY-MM-DD`` 只看那天：轮次与归档报告**同时**被筛，输入框回填选中日期。"""
+    slug = route_world["alpha_slug"]
+    ok_id = _seed_history_run(slug, status="ok", started_at="2026-11-18T08:00:00+08:00")
+    skipped_id = _seed_history_run(
+        slug, status="skipped", started_at="2026-11-19T09:00:00+08:00",
+    )
+    _archived_report(slug, "甲项目_2026-11-18.html")
+    _archived_report(slug, "甲项目_2026-11-19.html")
+    _grant_project_admin_to(server_app, "alice", slug)
+    _login(server_client, "alice")
+
+    resp = server_client.get(f"/projects/{slug}/reports?day=2026-11-18")
+    assert resp.status_code == 200, resp.text
+    assert f'href="/runs/{ok_id}"' in resp.text
+    assert f'href="/runs/{skipped_id}"' not in resp.text, "别天的轮次不该出现"
+    assert "甲项目_2026-11-18.html" in resp.text
+    assert "甲项目_2026-11-19.html" not in resp.text, "别天的归档报告不该出现"
+    assert 'name="day" value="2026-11-18"' in resp.text, "输入框应回填筛选日期"
+
+
+def test_history_day_invalid_falls_back_to_all(server_client, server_app, route_world):
+    """``?day=`` 坏值不 500、也不静默变成别的日子——当"没筛"，输入框回落空。"""
+    slug = route_world["alpha_slug"]
+    ok_id = _seed_history_run(slug, status="ok", started_at="2026-11-18T08:00:00+08:00")
+    skipped_id = _seed_history_run(
+        slug, status="skipped", started_at="2026-11-19T09:00:00+08:00",
+    )
+    _grant_project_admin_to(server_app, "alice", slug)
+    _login(server_client, "alice")
+
+    resp = server_client.get(f"/projects/{slug}/reports?day=not-a-date")
+    assert resp.status_code == 200, resp.text
+    assert f'href="/runs/{ok_id}"' in resp.text
+    assert f'href="/runs/{skipped_id}"' in resp.text
+    assert 'name="day" value=""' in resp.text
+
+
+def test_history_day_without_match_says_so(server_client, server_app, route_world):
+    """筛了但没有那天的数据 → 中文空态（不是空白表、不是 500）。"""
+    slug = route_world["alpha_slug"]
+    _seed_history_run(slug, status="ok", started_at="2026-11-18T08:00:00+08:00")
+    _archived_report(slug, "甲项目_2026-11-18.html")
+    _grant_project_admin_to(server_app, "alice", slug)
+    _login(server_client, "alice")
+
+    resp = server_client.get(f"/projects/{slug}/reports?day=2026-11-01")
+    assert resp.status_code == 200, resp.text
+    assert "该日期没有巡检轮次" in resp.text
+    assert "该日期没有按日归档的报告" in resp.text
 
 
 def test_route_reports_trend_returns_history_json(server_client, server_app, route_world):

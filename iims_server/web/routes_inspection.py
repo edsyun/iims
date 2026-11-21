@@ -15,6 +15,7 @@ CSRF：三个 POST 都走 ``deps.check_csrf``（项目里每条写路由都这�
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, Query, Request
@@ -22,6 +23,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse,
 
 from .. import executor, paths, rbac
 from ..dao import audit as audit_dao
+from ..dao import inspection_runs as runs_dao
 from ..dao import projects as projects_dao
 from ..dao.scope import Scope
 from ..models import User
@@ -108,7 +110,20 @@ def stop_run(
     )
 
 
-# ---------- 历史报告（只读） ----------
+# ---------- 巡检历史（只读） ----------
+
+
+def _history_day_text(value: str) -> str:
+    """查询串的日期 → ``YYYY-MM-DD``；非法回空串 = 不过滤。
+
+    日期来自 URL，坏值不该 500 也不该静默变成别的日子；这里**严格**按
+    ``YYYY-MM-DD`` 解析，与 ``routes_sync_check._history_day`` 的口径一致——
+    巡检历史是本地表 + 本地报告目录，解析不了就当"没筛"。
+    """
+    try:
+        return datetime.strptime((value or "").strip(), "%Y-%m-%d").strftime("%Y-%m-%d")
+    except ValueError:
+        return ""
 
 
 def list_archived_reports(slug: str) -> list[dict]:
@@ -151,23 +166,36 @@ def list_archived_reports(slug: str) -> list[dict]:
 def project_reports(
     request: Request,
     project_id: str,
+    day: str = Query("", description="按日筛选巡检历史（YYYY-MM-DD，空 = 最近）"),
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
-    """项目的**历史报告**列表（只读）。
+    """项目的**巡检历史**页（只读）：巡检轮次 + 按日归档报告，共用 ``?day=`` 筛选。
 
-    为什么需要：桌面端迁移过来的历史报告是按 ``reports/<slug>/`` 整目录拷的（v1.0 §10），
-    没有这个页面它们在服务端**看不见**——只能去服务器上翻目录。
+    - **巡检轮次**：``runs_dao.list_history_runs``（全部状态，含被跳过 / 被停止的轮次——
+      它们也是历史）；未筛选时显示最近 50 轮。
+    - **按日归档报告**：桌面端迁移过来的历史报告按 ``reports/<slug>/`` 整目录拷的
+      （v1.0 §10），没有这块它们在服务端**看不见**——只能去服务器上翻目录。
+    - 日期坏值（解析不了）→ 当"没筛"，页面照常 200。
     """
     project = projects_dao.get(scope, conn, project_id)
     if project is None:
         return _not_found(request)
+    history_day = _history_day_text(day)
+    reports = list_archived_reports(project.slug)
+    if history_day:
+        # 归档文件按文件名日期等值过滤（`list_archived_reports` 是列目录的唯一入口，不另写一份）。
+        reports = [item for item in reports if item["date"] == history_day]
     return render(
         request,
         "project_reports.html",
         active="projects",
         project=project,
-        reports=list_archived_reports(project.slug),
+        runs=[dict(row) for row in runs_dao.list_history_runs(
+            scope, project.slug, day=history_day or None, conn=conn,
+        )],
+        reports=reports,
+        history_day=history_day,
     )
 
 
@@ -193,7 +221,6 @@ def project_reports_trend(
     project = projects_dao.get(scope, conn, project_id)
     if project is None:
         return _not_found(request)
-    from ..dao import inspection_runs as runs_dao
     history = runs_dao.recent_completed_runs(
         scope, project.slug, limit=10, conn=conn,
     )

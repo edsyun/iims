@@ -1,19 +1,81 @@
 {% extends "base.html" %}
 {% from "_project_nav_macro.html" import project_nav %}
-{% block title %}历史报告 · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block title %}巡检历史 · {{ project.name }} · IIMS 服务器版{% endblock %}
 {% block content %}
-<h1>历史报告</h1>
+<h1>巡检历史</h1>
 {{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
+
+{# 按日筛选：下面两节（轮次 + 归档报告）共用同一个 ?day=；日期坏值在路由层已收成"没筛"。
+   表单形态与 sync_check.html 的轮次筛选同款（type=date + 筛选 + 「全部」清除链接）。 #}
+{% set reports_url = (context_path or '') + '/projects/' ~ project.slug ~ '/reports' %}
+<form method="get" action="{{ reports_url }}" class="toolbar">
+  <label>日期
+    <input type="date" name="day" value="{{ history_day }}">
+  </label>
+  <button type="submit">筛选</button>
+  {% if history_day %}<a class="btn" href="{{ reports_url }}">全部</a>{% endif %}
+</form>
 
 <section class="card">
   <div class="card-header">
-    <h2>按日归档的报告</h2>
+    <h2>巡检轮次</h2>
+    {% if runs %}<span class="tag tag-muted">{{ runs | length }} 轮</span>{% endif %}
+  </div>
+  <p class="muted">
+    项目的每一轮巡检（含运行中 / 已停止 / 已跳过）。每轮的报告**单独留存**、
+    当天重跑也不会互相覆盖；按日合并的那份归档报告在下面第二节。
+    {% if not history_day %}未选日期时显示最近 50 轮，选日期可看更早的某一天。{% endif %}
+  </p>
+  {% if runs %}
+  <div class="tbl-wrap">
+  <table class="table">
+    <thead>
+      <tr><th>开始时间</th><th>类型</th><th>状态</th><th>发起人</th><th class="col-actions">操作</th></tr>
+    </thead>
+    <tbody>
+      {% for run in runs %}
+      <tr>
+        <td class="mono">{{ run.started_at | format_datetime }}</td>
+        <td>{% if run.kind == 'http' %}<span class="tag">HTTP 巡检</span>{% else %}<span class="tag">数据库巡检</span>{% endif %}</td>
+        {# 五态徽标与轮次详情页（run_detail.html）逐字同款 #}
+        <td>{% if run.status == 'running' %}<span class="status-pill status-warn">运行中</span>
+            {% elif run.status == 'ok' %}<span class="status-pill status-ok">正常</span>
+            {% elif run.status == 'fail' %}<span class="status-pill status-fail">异常</span>
+            {% elif run.status == 'stopped' %}<span class="status-pill">已停止</span>
+            {% else %}<span class="status-pill">已跳过</span>
+            {% endif %}
+        </td>
+        {# 定时轮次没有操作者（triggered_by 为 NULL，§4.4），显示「定时」 #}
+        <td class="muted">{{ run.triggered_by or '定时' }}</td>
+        <td class="actions">
+          <a href="{{ (context_path or '') + '/runs/' ~ run.id }}">详情</a>
+          {# 报告链接只给 ok/fail：下载口是"先从 DB 重建、再回落磁盘"，
+             skipped / running 拿不出报告（stopped 同理），不给死链 #}
+          {% if run.status in ('ok', 'fail') %}
+          · <a href="{{ (context_path or '') + '/runs/' ~ run.id ~ '/report/preview' }}" target="_blank" rel="noopener">报告</a>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% elif history_day %}
+  <p class="muted">该日期没有巡检轮次——换一天，或点「全部」看最近 50 轮。</p>
+  {% else %}
+  <p class="muted">该项目还没有巡检轮次。</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-header">
+    <h2>按日归档报告</h2>
     {% if reports %}<span class="tag tag-muted">{{ reports | length }} 份</span>{% endif %}
   </div>
   <p class="muted">
-    这里只列**认得出日期**的报告（桌面端迁移过来的历史报告就是这种命名，整目录拷进
-    <span class="mono">reports/{{ project.slug }}/</span> 即可）。每天一份、当天重跑会覆盖；
-    想看**某一轮**的原始结果请到那一轮的详情页预览或下载（每轮的报告单独留存、不会被覆盖）。
+    每天一份的合并报告（桌面端迁移过来的历史报告就是这种命名，整目录拷进
+    <span class="mono">reports/{{ project.slug }}/</span> 即可）：每天重跑会覆盖当天这份文件；
+    想看某一轮的原始结果请到上面轮次表里的「报告」。
   </p>
   {% if reports %}
   <div class="tbl-wrap">
@@ -36,6 +98,8 @@
     </tbody>
   </table>
   </div>
+  {% elif history_day %}
+  <p class="muted">该日期没有按日归档的报告（当天没跑巡检，或只有轮次记录没有落盘文件）。</p>
   {% else %}
   <p class="muted">该项目还没有按日归档的历史报告。</p>
   {% endif %}

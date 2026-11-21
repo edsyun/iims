@@ -1,5 +1,5 @@
 # tests/browser/test_server_reports.py
-"""P1：历史报告只读页（列表 + 下载 + 路径穿越被挡）。
+"""P1：巡检历史页（原「历史报告」，2026-11-21 升级：轮次表 + 按日报告 + ?day= 筛选）。
 
 钉住的都是**当前实现的事实**：
 
@@ -44,8 +44,8 @@ def test_archived_report_list_and_download(logged_in_page):
 
     logged_in_page.goto(f"/projects/{slug}/reports")
     content = logged_in_page.content()
-    assert "历史报告" in content
-    assert "按日归档的报告" in content
+    assert "巡检历史" in content
+    assert "按日归档报告" in content
     # 每轮重建的那份**不该**被列成历史报告（它挂在 /runs/{id} 上）
     assert f"_run{run_id}" not in content, "每轮重建的报告不该出现在历史列表里"
 
