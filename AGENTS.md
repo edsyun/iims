@@ -527,12 +527,16 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='YourPass' iims \
 ## 7. 版本控制（分支与提交约定）
 
 **日常开发与提交一律在 `develop`**（该分支同时是远程默认分支）；`master` 是历史遗留不要动，`main` 已删除。
+本仓库有**两个远端**：`origin` = 公司 GitLab（权威，PR/CI 在这）；`forgejo` = 本机 Forgejo 备份镜像
+（`http://127.0.0.1:3001/zhangxc/psp-iims.git`，Mac 本机 Docker，仅部分机器配置了它——没有该远端的
+克隆不受影响，`git push`/`git pull` 行为不变）。**双仓齐推用 repo 别名 `git pushboth`**
+（先 `forgejo` 后 `origin`，`&&` 串联：forgejo 失败不会推 GitLab）；拉取始终走 `origin`。
 
 ```bash
-git switch develop && git pull --rebase origin develop   # 开工前先同步
+git switch develop && git pull --rebase origin develop   # 开工前先同步（拉取只走 origin）
 # …改动…
 .venv/bin/python -m pytest -q                            # 提交前至少跑一遍离线校验（见 §6）
-git add -A && git commit -m "…" && git push               # 已设 upstream，直接推 origin/develop
+git add -A && git commit -m "…" && git pushboth           # 双仓齐推；只推 origin 用 git push
 ```
 
 - `.gitignore` 已忽略 `dist/`、`build/`、`.venv/`、`__pycache__/`、`*.py[cod]`、`.pytest_cache/`、
