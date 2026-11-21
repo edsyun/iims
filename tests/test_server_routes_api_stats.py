@@ -167,6 +167,22 @@ def test_source_filter_and_sort(admin_client, project):
     assert "/public/jobExecuteRecord/updateStatus" not in resp.text
 
 
+def test_default_sort_is_p95(admin_client, project):
+    """不带 sort 参数 = 默认按 P95 倒序：提示行写明档位、下拉选中 P95。"""
+    _seed(project.slug)
+    resp = admin_client.get(f"/projects/{project.slug}/api-stats?day=2026-11-16")
+    assert resp.status_code == 200
+    assert "按 P95 耗时倒序" in resp.text
+    assert '<option value="p95" selected>' in resp.text
+    # 表序：P95 最高的接口在前（updateStatus 140ms > hxInvoice 32ms）
+    assert resp.text.index("/public/jobExecuteRecord/updateStatus") < resp.text.index(
+        "/posApi/hxInvoice/qrcode"
+    )
+    # 坏 sort 回落默认档 P95（不是 cnt）
+    resp2 = admin_client.get(f"/projects/{project.slug}/api-stats?day=2026-11-16&sort=bogus")
+    assert "按 P95 耗时倒序" in resp2.text
+
+
 # ---------------------------------------------------------------- 手动补算（写操作）
 
 

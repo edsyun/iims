@@ -53,12 +53,12 @@ _REQUIRE_EDIT = [Depends(deps.require_project(rbac.Capability.EDIT_PROJECT))]
 
 router = APIRouter()
 
-#: 排序键闭集（查询串受限枚举，坏值回落频次）。
-_SORT_KEYS = ("cnt", "avg_ms")
+#: 排序键闭集（查询串受限枚举，坏值回落默认档 P95；下拉按此顺序渲染）。
+_SORT_KEYS = ("p95", "avg_ms", "cnt")
 #: Top N 闭集。
 _TOP_VALUES = (20, 50, 100)
 
-_SORT_LABELS = {"cnt": "按调用次数", "avg_ms": "按平均耗时"}
+_SORT_LABELS = {"p95": "按 P95 耗时", "avg_ms": "按平均耗时", "cnt": "按调用次数"}
 
 
 def _not_found(request: Request):
@@ -88,7 +88,7 @@ def api_stats_page(
     project_id: str,
     day: str = Query("", description="YYYY-MM-DD（留空 = 最近一个已聚合日）"),
     source: str = Query("", description="服务筛选（留空 = 全部服务）"),
-    sort: str = Query("cnt", description="cnt=按调用次数 / avg_ms=按平均耗时"),
+    sort: str = Query("p95", description="p95=按 P95 耗时（默认）/ avg_ms=按平均耗时 / cnt=按调用次数"),
     top: int = Query(20, description="Top N（20/50/100）"),
     flash: str = Query(""),
     conn: sqlite3.Connection = Depends(deps.get_conn),
@@ -106,7 +106,7 @@ def api_stats_page(
     else:
         gen_day = days[0] if days else log_view.parse_gen_day(None)
     if sort not in _SORT_KEYS:
-        sort = "cnt"
+        sort = "p95"
     if top not in _TOP_VALUES:
         top = 20
 

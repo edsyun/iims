@@ -222,14 +222,31 @@ def test_rank_rows_filters_and_sorts():
     )
     # 空路径组永不进排名
     assert all(r["api"] for r in api_call_stats.rank_rows(rows, top=10))
+    # 默认档 = P95 倒序：/b 调用量最高但 P95 最低，默认不再按频次霸榜
+    assert [r["api"] for r in api_call_stats.rank_rows(rows, top=10)] == ["/a", "/b"]
     assert [r["api"] for r in api_call_stats.rank_rows(rows, sort="cnt", top=2)] == ["/b", "/a"]
     # 按平均耗时**倒序**（慢接口优先）：/a 50ms 排在 /b 2ms 前面
     assert [r["api"] for r in api_call_stats.rank_rows(rows, sort="avg_ms", top=10)][0] == "/a"
     # 服务筛选
     assert [r["api"] for r in api_call_stats.rank_rows(rows, source="s1", top=10)] == ["/a"]
-    # 坏 sort 回落 cnt；坏 top 回落 1
-    assert api_call_stats.rank_rows(rows, sort="bogus", top=0)[0]["api"] == "/b"
+    # 坏 sort 回落默认档 p95；坏 top 回落 1
+    assert api_call_stats.rank_rows(rows, sort="bogus", top=0)[0]["api"] == "/a"
     assert len(api_call_stats.rank_rows(rows, sort="cnt", top=0)) == 1
+
+
+def test_rank_rows_p95_none_last():
+    """P95 拿不到的组排最后、不冒充 0：高频但无耗时数据的行不霸榜。"""
+    rows = [
+        {"api": "/slow", "source": "s1", "call_cnt": 1, "avg_ms": 1.0,
+         "p95_ms": 900.0, "err_cnt": 0, "failure_cnt": 0},
+        {"api": "/hot", "source": "s1", "call_cnt": 999, "avg_ms": 2.0,
+         "p95_ms": 5.0, "err_cnt": 0, "failure_cnt": 0},
+        {"api": "/nometric", "source": "s1", "call_cnt": 500, "avg_ms": None,
+         "p95_ms": None, "err_cnt": 0, "failure_cnt": 0},
+    ]
+    assert [r["api"] for r in api_call_stats.rank_rows(rows, top=10)] == [
+        "/slow", "/hot", "/nometric"
+    ]
 
 
 # ---------------------------------------------------------------- 5-7. DAO / 跑批编排

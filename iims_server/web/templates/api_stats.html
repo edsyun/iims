@@ -115,7 +115,7 @@
     <div class="ci" aria-hidden="true">②</div>
     <h2>接口调用排名</h2>
     <div class="hint">
-      排名只排有路径接口 · {{ '按调用次数' if sort == 'cnt' else '按平均耗时' }}倒序 · Top {{ top }}
+      排名只排有路径接口 · {{ sort_labels[sort] }}倒序 · Top {{ top }}
       {% if selected_source %} · 服务 {{ selected_source }}{% else %} · 全部服务{% endif %}
     </div>
   </div>

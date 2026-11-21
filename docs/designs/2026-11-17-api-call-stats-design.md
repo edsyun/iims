@@ -56,10 +56,10 @@ Doris dfrhn_db.log_record
 | 部件 | 位置 | 要点 |
 | --- | --- | --- |
 | 白名单 SQL | `iims_server/log_query.py` | `api.call_stats` / `api.failure_stats`；`LIMIT %(max_rows)s` **刻意不叫 `limit`**（`_norm_params` 会把 `limit` 夹到 DETAIL_LIMIT=200，截断聚合结果） |
-| 编排 + 纯函数 | `iims_server/api_call_stats.py` | `merge_stats` / `day_summary`（加权平均，None 不冒充 0）/ `rank_rows`（空路径过滤 + 耗时倒序慢接口优先）/ `collect_and_store`（状态列尝试后总是写回）/ `run_daily`（逐项目隔离） |
+| 编排 + 纯函数 | `iims_server/api_call_stats.py` | `merge_stats` / `day_summary`（加权平均，None 不冒充 0）/ `rank_rows`（空路径过滤；默认 **P95 倒序**慢接口优先，可切平均耗时 / 调用次数，耗时拿不到的组排最后）/ `collect_and_store`（状态列尝试后总是写回）/ `run_daily`（逐项目隔离） |
 | DAO | `iims_server/dao/log_api_daily.py` | `replace_day` 先删后写单事务（DELETE 范围带 instance_id）；scope 第一参数无默认值 |
 | 调度 | `iims_server/scheduler.py` | cron `api-call-stats-tick` 每天 03:10 聚合上一天，错开 02:30 保留清理；misfire 1h 内补跑（幂等无害），错过不补跑；整轮崩溃写 `system_health['api_daily_error']` |
-| 看板 | `iims_server/web/routes_api_stats.py` + `templates/api_stats.html` | 页面（GET）/ 写操作（POST recompute）两段；日期默认最近已聚合日；服务筛选 / 排序 / Top N 均闭集；手动补算 `EDIT_PROJECT` + CSRF + 审计 `recompute_api_stats`（detail 只装 gen_day/rows） |
+| 看板 | `iims_server/web/routes_api_stats.py` + `templates/api_stats.html` | 页面（GET）/ 写操作（POST recompute）两段；日期默认最近已聚合日；服务筛选 / 排序（默认按 P95 倒序）/ Top N 均闭集；手动补算 `EDIT_PROJECT` + CSRF + 审计 `recompute_api_stats`（detail 只装 gen_day/rows） |
 | 自监控 | `iims_server/self_check.py` | C6 `api_daily_fail:{slug}`（项目列，25h 窗口）+ C7 `api_daily_error`（整轮失败全局键）；12h 抑制与 webhook 通道复用既有机制 |
 | 保留清理 | `iims_server/retention.py` | `log_api_daily` 90 天（追加型表必须登记，时间列 `created_at`） |
 

@@ -157,22 +157,24 @@ def day_summary(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
 
 
 def rank_rows(
-    rows: Iterable[Mapping[str, Any]], *, source: str = "", sort: str = "cnt", top: int = 20
+    rows: Iterable[Mapping[str, Any]], *, source: str = "", sort: str = "p95", top: int = 20
 ) -> list[dict[str, Any]]:
     """排名视图（纯函数）：只排**有路径**接口；`source` 空 = 全部服务；
-    `sort` ∈ {cnt, avg_ms}（坏值回落 cnt）；`top` 切片。耗时拿不到的组排最后。"""
-    if sort not in ("cnt", "avg_ms"):
-        sort = "cnt"
+    `sort` ∈ {p95, avg_ms, cnt}（坏值回落 p95，默认档）；`top` 切片。
+    耗时拿不到的组排最后（None 不冒充 0）。"""
+    if sort not in ("p95", "avg_ms", "cnt"):
+        sort = "p95"
     picked = [
         dict(r)
         for r in rows
         if r.get("api") and (not source or str(r.get("source")) == source)
     ]
-    if sort == "avg_ms":
+    if sort in ("avg_ms", "p95"):
+        field = "p95_ms" if sort == "p95" else "avg_ms"
         picked.sort(
             key=lambda r: (
-                r.get("avg_ms") is None,
-                -(float(r["avg_ms"]) if r.get("avg_ms") is not None else 0.0),
+                r.get(field) is None,
+                -(float(r[field]) if r.get(field) is not None else 0.0),
                 -_to_int(r.get("call_cnt")),
             )
         )
