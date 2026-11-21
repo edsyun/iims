@@ -4,8 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}IIMS 服务器版{% endblock %}</title>
-  {# 主题防 FOUC：必须在样式表之前执行——默认浅色（不挂属性），持久化了深色才挂 data-theme。 #}
-  <script>try{if(localStorage.getItem("iims-theme")==="dark")document.documentElement.dataset.theme="dark"}catch(e){}</script>
+  {# 主题 / 侧栏收缩防 FOUC：必须在样式表之前执行——默认浅色全宽侧栏（不挂属性），
+     持久化了深色或收缩态才挂 data-theme / data-sb。 #}
+  <script>try{if(localStorage.getItem("iims-theme")==="dark")document.documentElement.dataset.theme="dark";if(localStorage.getItem("iims-sidebar")==="collapsed")document.documentElement.dataset.sb="collapsed"}catch(e){}</script>
   <link rel="stylesheet" href="{{ (context_path or '') + '/static/app.css' }}">
   {# 内联 SVG favicon：避免每次 /favicon.ico 404。深蓝底白字 IIMS。 #}
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%231F497D'/><text x='16' y='22' text-anchor='middle' font-family='-apple-system,sans-serif' font-weight='700' font-size='14' fill='%23ffffff'>II</text></svg>">
@@ -17,12 +18,17 @@
 <div class="layout">
   {% if user %}
   <aside class="sidebar">
-    <a class="brand" href="{{ (context_path or '') + '/' }}">
-      <span class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>
-      </span>
-      <span class="brand-text"><b>IIMS</b><small>智能巡检系统</small></span>
-    </a>
+    <div class="brand-row">
+      <a class="brand" href="{{ (context_path or '') + '/' }}">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>
+        </span>
+        <span class="brand-text"><b>IIMS</b><small>智能巡检系统</small></span>
+      </a>
+      <button type="button" class="sb-toggle" aria-label="收起 / 展开侧栏" title="收起 / 展开侧栏">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg>
+      </button>
+    </div>
     <nav class="nav" aria-label="主导航">
       <a href="{{ (context_path or '') + '/' }}" class="{% if active == 'home' %}active{% endif %}">
         <svg class="nav-ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8.2 8 3l5.5 5.2"/><path d="M4.2 7.6V13h7.6V7.6"/></svg>
@@ -90,6 +96,19 @@
     if (dark) delete root.dataset.theme;
     else root.dataset.theme = "dark";
     try { localStorage.setItem("iims-theme", dark ? "light" : "dark"); } catch (e) {}
+  });
+})();
+/* 侧栏收缩：220px ↔ 60px 图标栏两态翻转并持久化（与主题切换同一先例，
+   样式挂 <html data-sb="collapsed">，恢复由 <head> 防 FOUC 脚本提前完成）。 */
+(function () {
+  var btn = document.querySelector(".sb-toggle");
+  if (!btn) return;
+  btn.addEventListener("click", function () {
+    var root = document.documentElement;
+    var collapsed = root.dataset.sb === "collapsed";
+    if (collapsed) delete root.dataset.sb;
+    else root.dataset.sb = "collapsed";
+    try { localStorage.setItem("iims-sidebar", collapsed ? "expanded" : "collapsed"); } catch (e) {}
   });
 })();
 </script>

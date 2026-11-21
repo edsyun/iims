@@ -20,7 +20,10 @@
 </div>
 {% endif %}
 
-{# ---------- 行动三卡：待办 / 告警 / 系统消息（跨可见项目聚合） ---------- #}
+{# ---------- 行动三卡：待办 / 告警 / 系统消息（跨可见项目聚合）。
+   2026-11-21 二次调整：卡片结构还原，只给明细列表加默认高度上限
+   （.portal-cards .card-b .portal-items 定高滚动，见 app.css 门户段）。
+   短暂尝试过折叠条形态，评审后保留卡片原样。 ---------- #}
 <div class="g3 portal-cards">
   <section class="card plain">
     <div class="card-h">
