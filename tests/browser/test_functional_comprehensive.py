@@ -1,330 +1,214 @@
-"""IIMS 系统功能测试（浏览器车道）- 使用 Playwright + Ego Lite 浏览器
+# tests/browser/test_functional_comprehensive.py
+"""IIMS 系统功能测试（浏览器车道）— 通用页面渲染与交互烟测。
 
-测试范围：
-1. 登录功能（正常/异常）
-2. 首页概览
-3. 项目管理（创建/查看/编辑/删除）
-4. HTTP 巡检功能
-5. 数据库巡检功能
-6. 主机监控功能
-7. 报告查看与下载
-8. 用户管理
-9. 系统设置
+覆盖登录、首页、项目、巡检卡片、监控、报告、管理页、系统设置、CSRF/会话。
 
-⚠️ 本文件走浏览器车道的隔离 ``live_server``（conftest 定义的临时数据目录），
-   使用 ``root / RootSecret123`` 测试账号，**绝不**连接真实实例。
+**历史遗留清理说明**：本文件 20 条用例原先用 ``try/except`` + ``print`` 吞异常／假绿
+（页面 404、文案不符都算"通过"）。现已逐条改成**真实断言**，复用车道里已验证的
+常量与文案（``ADMIN_*`` / ``INSPECTION_CARDS`` / ``UNIFIED_ERROR``），断言取整行文本、
+数元素用选择器——与 ``docs/dev/browser-testing.md`` 的口径一致。
 
-测试账号来自 ``tests/browser/conftest.py::ADMIN_USERNAME`` / ``ADMIN_PASSWORD``。
+走 conftest 的隔离 ``live_server``（临时数据目录 + 真 uvicorn 子进程 + 真 Chromium）。
+**绝不连真实目标**：只建空项目、只打开页面看渲染，不提交任何采集／巡检到真实实例。
 """
 
+from __future__ import annotations
+
 import pytest
-import time
-from pathlib import Path
+
+from tests.browser.conftest import ADMIN_PASSWORD, ADMIN_USERNAME, INSPECTION_CARDS
+from tests.browser.test_server_login import UNIFIED_ERROR
+from tests.browser.test_server_projects import create_project, unique
 
 pytestmark = pytest.mark.browser
 
 
 class TestLoginFunctionality:
-    """测试登录功能（使用隔离测试账号）"""
+    """登录页渲染与登录成败（未登录的 ``page`` fixture）。"""
 
     def test_login_page_renders(self, page):
-        """测试登录页面正常渲染"""
-        page.goto("/login")
-        content = page.content()
-        assert "登录" in content or "Login" in content.lower(), "登录页面应包含登录相关文本"
-        assert page.locator('input[name="username"]').is_visible(), "用户名输入框应可见"
-        assert page.locator('input[name="password"]').is_visible(), "密码输入框应可见"
-        print("✓ 登录页面渲染正常")
+        """登录页：200 + 用户名/密码框可见 + CSRF 隐藏域非空。"""
+        resp = page.goto("/login")
+        assert resp.status == 200
+        assert page.locator('input[name="username"]').is_visible()
+        assert page.locator('input[name="password"]').is_visible()
+        assert page.locator('input[name="csrf_token"]').input_value(), "登录页 CSRF 隐藏域不该为空"
 
     def test_login_with_valid_credentials(self, page):
-        """测试使用有效凭据登录（隔离环境中的 root 账号）"""
+        """有效凭据 → 落到首页（"系统概览"），不是停在登录页。"""
         page.goto("/login")
-
-        # 填写登录表单（使用 conftest 定义的测试账号）
-        page.fill('input[name="username"]', "root")
-        page.fill('input[name="password"]', "RootSecret123")
+        page.fill('input[name="username"]', ADMIN_USERNAME)
+        page.fill('input[name="password"]', ADMIN_PASSWORD)
         page.click('button[type="submit"]')
-
-        # 等待重定向到首页
-        page.wait_for_url("**/", timeout=10000)
-
-        content = page.content()
-        assert "我的项目" in content or "系统概览" in content, "登录成功后应跳转到首页"
-        print("✓ 有效凭据登录成功")
+        page.wait_for_load_state("networkidle")
+        assert "系统概览" in page.content(), "有效凭据没有落到首页"
 
     def test_login_with_invalid_password(self, page):
-        """测试使用错误密码登录（隔离环境中的 root 账号）"""
+        """错误密码 → 统一错误文案（不再靠 try/except 兜底）。"""
         page.goto("/login")
-        page.fill('input[name="username"]', "root")
+        page.fill('input[name="username"]', ADMIN_USERNAME)
         page.fill('input[name="password"]', "wrong_password")
         page.click('button[type="submit"]')
-
-        # 等待错误消息出现
-        try:
-            alert = page.locator("div.alert.error")
-            alert.wait_for(timeout=5000)
-            error_text = alert.text_content()
-            assert "错误" in error_text or "error" in error_text.lower(), "应显示错误消息"
-            print("✓ 错误密码登录被正确拒绝")
-        except:
-            # 如果没有错误消息，检查是否仍在登录页
-            assert "/login" in page.url, "无效凭据应停留在登录页"
-            print("✓ 错误密码登录被正确拒绝（停留在登录页）")
+        alert = page.locator("div.alert.error")
+        alert.wait_for(timeout=5000)
+        assert UNIFIED_ERROR in alert.text_content()
 
     def test_login_with_nonexistent_user(self, page):
-        """测试不存在的用户（隔离环境）"""
+        """不存在的用户 → 与错误密码同款统一文案（不泄露用户是否存在）。"""
         page.goto("/login")
         page.fill('input[name="username"]', "nonexistent_user")
         page.fill('input[name="password"]', "any_password")
         page.click('button[type="submit"]')
-
-        # 应显示统一错误消息（安全设计）
-        try:
-            alert = page.locator("div.alert.error")
-            alert.wait_for(timeout=5000)
-            print("✓ 不存在用户的登录被正确拒绝")
-        except:
-            assert "/login" in page.url, "不存在用户应停留在登录页"
-            print("✓ 不存在用户的登录被正确拒绝（停留在登录页）")
+        alert = page.locator("div.alert.error")
+        alert.wait_for(timeout=5000)
+        assert UNIFIED_ERROR in alert.text_content()
 
 
 class TestHomePage:
-    """测试首页功能"""
+    """已登录首页渲染。"""
 
     def test_homepage_loads(self, logged_in_page):
-        """测试首页正常加载"""
-        page = logged_in_page
-        page.goto("/")
-        content = page.content()
-
-        assert "我的项目" in content or "系统概览" in content, "首页应包含项目或概览信息"
-        print("✓ 首页加载正常")
+        """首页 200 且渲染「系统概览」。"""
+        resp = logged_in_page.goto("/")
+        assert resp.status == 200
+        assert "系统概览" in logged_in_page.content()
 
     def test_homepage_user_info(self, logged_in_page):
-        """测试首页显示用户信息（root 是超管）"""
-        page = logged_in_page
-        content = page.content()
-
-        # 应显示当前用户信息或超级管理员标识
-        assert "root" in content or "超级管理员" in content, "首页应显示用户信息或管理员标识"
-        print("✓ 首页显示用户信息")
+        """首页显示当前登录用户（超管 root）。"""
+        logged_in_page.goto("/")
+        assert ADMIN_USERNAME in logged_in_page.content(), "首页没显示当前用户名"
 
 
 class TestProjectManagement:
-    """测试项目管理功能（隔离环境）"""
+    """项目列表与建项目（空项目，不配任何检查项）。"""
 
     def test_projects_page_loads(self, logged_in_page):
-        """测试项目列表页加载"""
-        page = logged_in_page
-        page.goto("/projects")
-        content = page.content()
-
-        assert "项目" in content or "Project" in content.lower(), "项目页应包含项目相关文本"
-        print("✓ 项目列表页加载正常")
+        """项目页 200 且有列表页内嵌建项表单（无 /projects/new）。"""
+        resp = logged_in_page.goto("/projects")
+        assert resp.status == 200
+        assert logged_in_page.locator('form[action="/projects"]').count() == 1
 
     def test_create_project(self, logged_in_page):
-        """测试创建新项目（使用隔离环境）"""
-        page = logged_in_page
-
-        # 查找"新建项目"表单（projects.html 中内嵌，不需要跳转）
-        create_form = page.locator('form[action="/projects"]')
-        if create_form.is_visible():
-            # 填写项目信息（表单字段与 routes_projects.py 一致）
-            page.fill('input[name="name"]', "测试项目-" + str(int(time.time())))
-            # 提交表单（内嵌在列表页，直接 POST /projects）
-            page.click('button[type="submit"]')
-            page.wait_for_load_state("networkidle")
-
-            content = page.content()
-            assert "测试项目" in content or "test-project" in content.lower(), "项目创建后应显示在项目列表中"
-            print("✓ 项目创建功能正常")
-        else:
-            print("⚠ 未找到创建项目表单（可能权限限制或已存在项目）")
+        """经真实表单建项目 → 拿到 p- 开头 slug → 列表出现项目名。"""
+        name = unique("综合建项目")
+        slug = create_project(logged_in_page, name)
+        assert slug.startswith("p-"), slug
+        logged_in_page.goto("/projects")
+        assert name in logged_in_page.content(), "新建项目没出现在列表里"
 
 
 class TestInspectionFeatures:
-    """测试巡检功能（隔离环境，只检查页面元素存在性）"""
+    """项目详情三张巡检卡片的渲染（只看页面，不点巡检）。"""
 
     def test_http_inspection_card(self, logged_in_page):
-        """测试 HTTP 巡检卡片"""
-        page = logged_in_page
-        page.goto("/projects")
-        content = page.content()
-
-        # 检查是否存在 HTTP 巡检相关元素
-        has_http_card = "HTTP" in content or "http" in content.lower()
-        print(f"{'✓' if has_http_card else '⚠'} HTTP 巡检功能存在: {has_http_card}")
+        """详情页有「应用巡检」卡片。"""
+        slug = create_project(logged_in_page, unique("应用卡"))
+        resp = logged_in_page.goto(f"/projects/{slug}")
+        assert resp.status == 200
+        assert INSPECTION_CARDS[0] in logged_in_page.content(), "缺「应用巡检」卡片"
 
     def test_database_inspection_card(self, logged_in_page):
-        """测试数据库巡检功能"""
-        page = logged_in_page
-        page.goto("/projects")
-        content = page.content()
-
-        # 检查是否存在数据库巡检相关元素
-        has_db_card = "数据库" in content or "database" in content.lower() or "DB" in content
-        print(f"{'✓' if has_db_card else '⚠'} 数据库巡检功能存在: {has_db_card}")
+        """详情页有「数据库巡检」卡片。"""
+        slug = create_project(logged_in_page, unique("数据库卡"))
+        logged_in_page.goto(f"/projects/{slug}")
+        assert INSPECTION_CARDS[1] in logged_in_page.content(), "缺「数据库巡检」卡片"
 
     def test_host_inspection_card(self, logged_in_page):
-        """测试主机巡检卡片"""
-        page = logged_in_page
-        page.goto("/projects")
-        content = page.content()
-
-        # 检查是否存在主机巡检相关元素
-        has_host_card = "主机" in content or "host" in content.lower()
-        print(f"{'✓' if has_host_card else '⚠'} 主机巡检功能存在: {has_host_card}")
+        """详情页有「主机巡检」卡片。"""
+        slug = create_project(logged_in_page, unique("主机卡"))
+        logged_in_page.goto(f"/projects/{slug}")
+        assert INSPECTION_CARDS[2] in logged_in_page.content(), "缺「主机巡检」卡片"
 
 
 class TestMonitoringFeatures:
-    """测试监控功能（隔离环境，可能没有项目）"""
+    """主机监控入口页（空项目只渲染空态，不采集）。"""
 
     def test_monitoring_page(self, logged_in_page):
-        """测试监控页面（隔离环境，可能没有项目）"""
-        page = logged_in_page
-
-        try:
-            # 先创建一个测试项目（如果还没有）
-            page.goto("/projects")
-            content = page.content()
-            if "你还没有可见的项目" in content:
-                print("⚠ 监控页面测试跳过（隔离环境中没有项目）")
-                return
-            # 获取第一个项目的 slug
-            slug = page.locator('a[href^="/projects/"]').first.text_content().strip()
-            page.goto(f"/projects/{slug}/monitoring")
-            content = page.content()
-            assert "监控" in content or "monitoring" in content.lower(), "监控页应包含监控相关文本"
-            print("✓ 监控页面加载正常")
-        except:
-            print("⚠ 监控页面测试跳过（可能需要先创建项目）")
+        """监控入口页 200 + 资源一览表标题（数据区如实显示空态）。"""
+        slug = create_project(logged_in_page, unique("监控页"))
+        resp = logged_in_page.goto(f"/projects/{slug}/monitoring")
+        assert resp.status == 200
+        content = logged_in_page.content()
+        assert "主机巡检" in content
+        assert "主机资源监控一览表" in content
 
     def test_host_asset_management(self, logged_in_page):
-        """测试主机资产管理（隔离环境）"""
-        page = logged_in_page
-
-        try:
-            page.goto("/projects")
-            content = page.content()
-            if "你还没有可见的项目" in content:
-                print("⚠ 主机资产管理测试跳过（隔离环境中没有项目）")
-                return
-            slug = page.locator('a[href^="/projects/"]').first.text_content().strip()
-            page.goto(f"/projects/{slug}/monitoring/hosts")
-            content = page.content()
-            assert "主机" in content or "host" in content.lower(), "主机管理页应包含主机相关文本"
-            print("✓ 主机资产管理页面加载正常")
-        except:
-            print("⚠ 主机资产管理测试跳过（可能需要先创建项目）")
+        """主机列表区：空项目显示「还没有主机」+ 新增入口，不编造主机。"""
+        slug = create_project(logged_in_page, unique("主机清单"))
+        resp = logged_in_page.goto(f"/projects/{slug}/monitoring")
+        assert resp.status == 200
+        content = logged_in_page.content()
+        assert "主机列表" in content
+        assert "还没有主机" in content, "空项目却没如实显示无主机"
+        assert logged_in_page.locator(f'a[href="/projects/{slug}/monitoring/hosts/new"]').count() == 1
 
 
 class TestReportFeatures:
-    """测试报告功能（隔离环境）"""
+    """历史报告只读页（空项目显示空态）。"""
 
     def test_reports_list(self, logged_in_page):
-        """测试报告列表（隔离环境）"""
-        page = logged_in_page
-
-        try:
-            page.goto("/projects")
-            content = page.content()
-            if "你还没有可见的项目" in content:
-                print("⚠ 报告列表测试跳过（隔离环境中没有项目）")
-                return
-            slug = page.locator('a[href^="/projects/"]').first.text_content().strip()
-            page.goto(f"/projects/{slug}/reports")
-            content = page.content()
-            assert "报告" in content or "report" in content.lower(), "报告页应包含报告相关文本"
-            print("✓ 报告列表页面加载正常")
-        except:
-            print("⚠ 报告列表测试跳过（可能没有历史报告）")
+        """报告页 200 + 历史报告标题与归档小节。"""
+        slug = create_project(logged_in_page, unique("报告列表"))
+        resp = logged_in_page.goto(f"/projects/{slug}/reports")
+        assert resp.status == 200
+        content = logged_in_page.content()
+        assert "历史报告" in content
+        assert "按日归档的报告" in content
 
     def test_report_preview(self, logged_in_page):
-        """测试报告预览（隔离环境）"""
-        page = logged_in_page
-
-        # 检查是否有报告可预览
-        page.goto("/projects")
-        content = page.content()
-
-        has_reports = "报告" in content or "report" in content.lower() or "inspection" in content.lower()
-        print(f"{'✓' if has_reports else '⚠'} 报告功能检查: {has_reports}")
+        """空项目无报告可预览：如实显示空态文案，不是 0、不是假装成功。"""
+        slug = create_project(logged_in_page, unique("报告预览"))
+        logged_in_page.goto(f"/projects/{slug}/reports")
+        assert "该项目还没有按日归档的历史报告。" in logged_in_page.content()
 
 
 class TestUserManagement:
-    """测试用户管理（超级管理员功能，隔离环境）"""
+    """超管的管理页渲染（logged_in_page 是 root）。"""
 
     def test_user_management_access(self, logged_in_page):
-        """测试用户管理访问权限（隔离环境）"""
-        page = logged_in_page
-
-        try:
-            page.goto("/admin/users")
-            content = page.content()
-            assert "用户" in content or "user" in content.lower(), "用户管理页应包含用户相关文本"
-            print("✓ 用户管理页面加载正常")
-        except:
-            print("⚠ 用户管理测试跳过（可能需要特定权限或路径）")
+        """用户管理页 200 + 建用户表单（不再靠 try/except 跳过）。"""
+        resp = logged_in_page.goto("/admin/users")
+        assert resp.status == 200
+        assert "用户管理" in logged_in_page.content()
+        assert logged_in_page.locator('form[action="/admin/users"]').count() == 1
 
     def test_audit_log(self, logged_in_page):
-        """测试审计日志（隔离环境）"""
-        page = logged_in_page
-
-        try:
-            page.goto("/admin/audit")
-            content = page.content()
-            assert "审计" in content or "audit" in content.lower(), "审计日志页应包含审计相关文本"
-            print("✓ 审计日志页面加载正常")
-        except:
-            print("⚠ 审计日志测试跳过（可能需要特定路径）")
+        """审计页 200 + 标题与表头（不再靠 try/except 跳过）。"""
+        resp = logged_in_page.goto("/admin/audit")
+        assert resp.status == 200
+        assert "审计记录" in logged_in_page.content()
+        for th in ("时间", "操作", "操作者", "对象", "项目", "来源 IP"):
+            assert logged_in_page.locator(f"th:has-text('{th}')").count() >= 1, th
 
 
 class TestSystemSettings:
-    """测试系统设置（隔离环境）"""
+    """系统设置入口（IIMS 服务端无 /settings，真实入口是个人设置 /me）。"""
 
     def test_settings_page(self, logged_in_page):
-        """测试系统设置页面（隔离环境）"""
-        page = logged_in_page
-
-        try:
-            # 注意：IIMS 服务端没有 /settings 路由，这是关于"系统设置"的注释
-            # 实际设置入口在 admin 路由下
-            print("⚠ 系统设置页面测试跳过（IIMS 服务端无 /settings 路由）")
-        except:
-            print("⚠ 系统设置测试跳过（可能需要特定路径）")
+        """/me 个人设置页 200 + 改密表单。"""
+        resp = logged_in_page.goto("/me")
+        assert resp.status == 200
+        assert "个人设置" in logged_in_page.content()
+        assert logged_in_page.locator('form[action="/me"]').count() >= 1
 
 
 class TestSecurityFeatures:
-    """测试安全功能"""
+    """CSRF 隐藏域与会话 cookie。"""
 
     def test_csrf_protection(self, page):
-        """测试 CSRF 保护"""
+        """登录页 CSRF 隐藏域非空（不是"找不到就跳过"）。"""
         page.goto("/login")
-
-        # 检查是否存在 CSRF token
-        csrf_token = page.locator('input[name="csrf_token"]')
-        if csrf_token.is_visible():
-            token_value = csrf_token.input_value()
-            assert len(token_value) > 0, "CSRF token 不应为空"
-            print("✓ CSRF 保护机制正常")
-        else:
-            print("⚠ 未找到 CSRF token（可能使用其他保护机制）")
+        assert page.locator('input[name="csrf_token"]').input_value(), "登录页 CSRF 隐藏域不该为空"
 
     def test_session_management(self, logged_in_page):
-        """测试会话管理"""
-        page = logged_in_page
-
-        # 检查会话状态
-        cookies = page.context.cookies()
-        session_cookies = [c for c in cookies if 'session' in c.get('name', '').lower()]
-
-        if session_cookies:
-            print(f"✓ 会话管理正常（{len(session_cookies)} 个会话 cookie）")
-        else:
-            print("⚠ 未检测到会话 cookie（可能使用其他认证机制）")
+        """登录后恰有一个非空的 iims_session 会话 cookie。"""
+        logged_in_page.goto("/")
+        sessions = [c for c in logged_in_page.context.cookies() if c["name"] == "iims_session"]
+        assert len(sessions) == 1, f"会话 cookie 数量异常：{len(sessions)}"
+        assert sessions[0]["value"], "会话 cookie 值为空"
 
 
-# 如果直接运行此文件，生成测试报告摘要（仅用于开发调试，非 pytest）
+# 如果直接运行此文件，给出提示（本文件应由 pytest -m browser 执行）。
 if __name__ == "__main__":
     print("=" * 60)
     print("IIMS 系统功能测试报告（浏览器车道）")

@@ -274,7 +274,10 @@ def change_own_password(page, current: str, new: str) -> None:
     form.locator('input[name="new_password"]').fill(new)
     form.locator('input[name="confirm_password"]').fill(new)
     form.locator('button[type="submit"]').click()
-    assert "系统概览" not in page.content() or True  # 改完仍在 /me，下一步由调用方断言
+    # 改密成功 → 303 到 /me?changed=1，渲染「密码已更新。」且不再处于强制改密态。
+    # 旧断言 `... or True` 恒真、什么都没验；这里钉住真实成功标志，调用方再据此重新登录。
+    page.wait_for_url("**/me?changed=1", timeout=5000)
+    assert "密码已更新。" in page.content(), "改密成功后没看到「密码已更新。」提示"
 
 
 def login_as_viewer(page) -> None:
