@@ -240,25 +240,17 @@ print('密钥指纹：' + s.key_fingerprint(s.load_key(paths.secret_key_file()))
 
 ### 5.3 升级
 
-```bash
-cd /opt/iims
+完整流程（路线选择 / 更新前备份 / 迁移 / 验证 / 回滚）见
+[`prod-release-update.md`](prod-release-update.md)（生产环境发布更新手册）。
+两条最容易踩错的先记住：
 
-# 1) 替换发布包（从新版本的 tar.gz）
-sudo rm -rf /opt/iims/*
-tar xzf /tmp/iims-server-{新版本}.tar.gz -C /opt/iims/
-
-# 2) 拉新镜像（如果 Jenkins 已推送到仓库）
-docker compose pull iims
-
-# 3) 跑迁移（库版本升级时）
-docker compose run --rm iims python -m iims_server migrate
-
-# 4) 重启
-docker compose up -d
-
-# 5) 验证
-docker compose exec iims python -m iims_server doctor
-```
+- 镜像 tag 由 `.env` 的 `IIMS_VERSION` 决定，升级必须显式 bump——否则新构建顶着旧 tag
+  把旧镜像覆盖掉，回滚没凭据；
+- **不要**用 `docker compose run --rm iims python -m iims_server migrate` 跑迁移——容器
+  `ENTRYPOINT`（`docker-entrypoint.sh`）会忽略传入参数、写死把服务起起来，那条命令
+  实际效果是前台起第二个服务、永不退出。正确写法是显式覆盖 entrypoint：
+  `docker compose run --rm --entrypoint python iims -m iims_server migrate`（原因见
+  prod-release-update.md §4.3）。
 
 ### 5.4 收摊（彻底移除）
 
