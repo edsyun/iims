@@ -1,29 +1,27 @@
 # iims_server/llm/client.py
-"""OpenAI 兼容 chat completions 客户端（只读文本进出，绝不连业务库）。
+"""慢 SQL AI 建议的提示词构造 / 脱敏 / 输出校验 + 一次调用编排（只读文本进出，绝不连业务库）。
 
-设计要点（2026-11-19 慢 SQL 专题提示词 §4.6）：
+设计要点（2026-11-19 慢 SQL 专题提示词 §4.6；2026-11-22 HTTP 出口统一）：
 1. **只传文本**：入参是已格式化的慢 SQL 汇总文本，函数签名里没有 connection / cursor。
-2. **脱敏**：`redact()` 在出网前替换手机号 / 身份证 / token / 内网 IP / 引号内常量字面量。
+2. **脱敏**：`redact()` 在出网前替换手机号 / 身份证 / token / 内网 IP / 引号内常量字面量
+   （与 `llm_redact` 的结构化两档**刻意不合并**——本函数处理自由文本行，输入形态不同）。
 3. **结构化输出**：要求模型返回 JSON，用 `validate_advice()` 校验 schema；校验不过即失败，
    调用方走降级。**绝不**把模型返回当 HTML 渲染。
-4. **transport 注入**：默认用 `requests.post`，测试可注入假函数（与 k8s_client 的先例同款），
+4. **HTTP 出口唯一走 `llm_gateway.chat`**（2026-11-22 起，全仓唯一 LLM HTTP 出口）：
+   本模块不再自带 requests 客户端；provider 配置来自 `cfg`（`llm_gateway.config()` 现读
+   `IIMS_LLM_*`），`temperature=0` 保证 JSON 稳定、`max_tokens=None`（批量 JSON 数组不套
+   700 截断，长度交给 provider 默认上限）。测试 monkeypatch `llm_gateway._TRANSPORT` 即可，
    无需真网络、不连真实目标。
-5. **不留痕凭据**：API key 只进请求头，不进异常文本、不进日志。
+5. **不留痕凭据**：API key 只进请求头（gateway 负责），不进异常文本、不进日志。
 """
 
 from __future__ import annotations
 
 import json
 import re
-from typing import Any, Callable
+from typing import Any
 
-from .config import (
-    AI_ADVICE_ENDPOINT,
-    AI_ADVICE_MODEL,
-    AI_ADVICE_TIMEOUT,
-    PROMPT_VERSION,
-    _api_key,
-)
+from .. import llm_gateway
 
 __all__ = [
     "redact",
@@ -36,6 +34,9 @@ __all__ = [
 
 #: 建议分类固定五类，与附录 A 提示词一致。
 CATEGORIES = ("索引", "SQL 改写", "表结构 / 分区", "配置 / 架构", "业务侧")
+
+#: system 提示词：只约束输出形态（JSON），不解释业务。
+_SYSTEM_PROMPT = "只返回 JSON，不要 Markdown 代码块，不要解释文字。"
 
 
 class LlmError(RuntimeError):
@@ -139,51 +140,26 @@ def generate_advice(
     *,
     expected_digests: set[str],
     kind_hint: str = "",
-    transport: Callable[..., Any] | None = None,
-    endpoint: str | None = None,
-    model: str | None = None,
-    timeout: float | None = None,
-    api_key: str | None = None,
+    cfg: llm_gateway.LlmConfig,
 ) -> list[dict[str, Any]]:
     """调用模型生成建议并校验。失败抛 `LlmError`，调用方负责降级。
 
-    `transport(url, json=payload, headers=headers, timeout=...)` 的返回值需有
-    `.status_code` / `.raise_for_status()` / `.json()`（requests.Response 形状）。
-    测试注入假 transport 即可，不连真网络。
+    HTTP 出口统一走 `llm_gateway.chat`（失败折成 `(None, 中文原因)`，不抛）；
+    gateway 只兜住 requests 系异常，这里再把意外异常统一转 `LlmError`，
+    保证调用方（generator）只需捕获一种失败形态。
     """
-    ep = endpoint if endpoint is not None else AI_ADVICE_ENDPOINT
-    key = api_key if api_key is not None else _api_key()
-    if not ep or not key:
-        raise LlmError("AI 建议未配置 endpoint / API key")
-    payload = {
-        "model": model if model is not None else AI_ADVICE_MODEL,
-        "messages": [
-            {"role": "system", "content": "只返回 JSON，不要 Markdown 代码块，不要解释文字。"},
-            {"role": "user", "content": build_prompt(lines, kind_hint=kind_hint)},
-        ],
-        "temperature": 0,
-    }
-    post = transport or _default_post
+    if not cfg.model:
+        raise LlmError("未配置模型名（IIMS_LLM_MODEL 为空）")
     try:
-        resp = post(
-            ep,
-            json=payload,
-            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-            timeout=timeout if timeout is not None else AI_ADVICE_TIMEOUT,
+        text, reason = llm_gateway.chat(
+            _SYSTEM_PROMPT,
+            build_prompt(lines, kind_hint=kind_hint),
+            config_override=cfg,
+            temperature=0,
+            max_tokens=None,
         )
-        resp.raise_for_status()
-        body = resp.json()
-        content = body["choices"][0]["message"]["content"]
-    except LlmError:
-        raise
-    except Exception as exc:  # noqa: BLE001 — 统一转成 LlmError，且不含 key
+    except Exception as exc:  # noqa: BLE001 — 意外异常统一转 LlmError，且不含 key
         raise LlmError(f"模型调用失败：{type(exc).__name__}") from None
-    if not isinstance(content, str):
-        raise LlmError("模型输出 content 不是字符串")
-    return validate_advice(content, expected_digests)
-
-
-def _default_post(url: str, **kwargs: Any) -> Any:
-    import requests  # 基础依赖，已存在
-
-    return requests.post(url, **kwargs)
+    if text is None:
+        raise LlmError(reason or "模型调用失败")
+    return validate_advice(text, expected_digests)

@@ -1615,9 +1615,10 @@ def _schedule_slow_sql_archive(run_id: int, project_slug: str) -> None:
 
 # —— AI 慢 SQL 优化建议（C 形态，2026-11-19）——
 #
-# 巡检后自动生成 = 每轮出网，默认关闭（IIMS_AI_ADVICE_ENABLED=0）。
+# 巡检后自动生成 = 每轮出网，默认关闭（IIMS_AI_ADVICE_ENABLED=0，独立闸门）；
+# provider 配置统一走 llm_gateway 的 IIMS_LLM_*（2026-11-22 起，全站一套）。
 # 与慢 SQL 归档同款：独立 daemon 线程、自开连接、吞异常、不碰 verdict / INSPECTION_LOCK。
-# 生成逻辑全在 iims_server/llm/（core 不依赖 LLM / HTTP，AGENTS §2）。
+# 生成逻辑全在 iims_server/llm/（core 不依赖 LLM / HTTP，AGENTS §2）；HTTP 出口唯一走 llm_gateway。
 
 
 def _generate_ai_advice(run_id: int, project_slug: str) -> None:

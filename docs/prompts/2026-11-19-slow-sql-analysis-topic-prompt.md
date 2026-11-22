@@ -4,8 +4,11 @@
 > 「慢 SQL 深度分析专题」条目。**与提示词的差异（均已回写本文）**：
 > 1. D2「不建新表」改为**建一张轻量结果表** `ai_slow_sql_advice`（0034，带 `(scope,digest,input_hash)`
 >    幂等键 + retention）——因为 C 形态需要跨轮缓存与留痕，纯 `detail_json` 无法承担；
-> 2. D10 拍板为 **C 巡检自动**，但**默认关闭**（`IIMS_AI_ADVICE_ENABLED=0`）：每轮出网须显式配置
->    endpoint / API key 才启用，未配置则零出网、只跑规则化归因；
+> 2. D10 拍板为 **C 巡检自动**，但**默认关闭**（`IIMS_AI_ADVICE_ENABLED=0`）：每轮出网须显式开启
+>    才启用，未配置则零出网、只跑规则化归因；
+>    **2026-11-22 更新**：provider 配置已统一收编进 `llm_gateway` 的 `IIMS_LLM_*` 五变量
+>    （`IIMS_AI_ADVICE_ENDPOINT/_API_KEY/_MODEL/_TIMEOUT` 已删除），HTTP 出口唯一走
+>    `llm_gateway.chat`，本包只保留提示词 / 脱敏 / JSON 校验与独立闸门；
 > 3. 归因证据字段只在近期 `detail_json` 通道透传，未给 `slow_sql_history` 表加列——远期归档缺信号
 >    按「不可得」降级（符合 D2 少改表精神）；
 > 4. 新增 HTTP/LLM 依赖**只在** `iims_server/llm/`，`core` 全程纯净可离线单测。

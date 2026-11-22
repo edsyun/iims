@@ -32,6 +32,16 @@ a（打开时惰性生成）与「磁盘自包含文件 + iframe 沙箱」的既
 `AGENT_REPORT_WAIT_SECONDS`（≤90s，executor.py:85-93 注释）同款已接受的取舍；
 未配置（默认）则零影响。
 
+### 1.1 统一改造记录（2026-11-22）
+
+慢 SQL AI 建议原来自带的 HTTP 客户端与 `IIMS_AI_ADVICE_ENDPOINT/_API_KEY/_MODEL/_TIMEOUT`
+第二套配置已删除，`iims_server/llm/` 改走本 gateway——**全仓 provider 配置只剩
+`IIMS_LLM_*` 一套**；`IIMS_AI_ADVICE_ENABLED` 保留为 C 形态独立闸门（每轮出网，默认关）。
+`chat()` 为此加了 keyword-only 的 `temperature` / `max_tokens` 覆盖参数（默认 0.2 / 700，
+S1/S2 逐字节不变；慢 SQL 建议传 `temperature=0`、`max_tokens=None`——批量 JSON 数组不套
+700 截断）。改造动机：两套端点语义不同（完整 URL vs base URL）曾误导配置、导入期固读
+与「按调用时读」约定冲突、HTTP 出口重复实现。
+
 ## 2. 模块与数据流
 
 ```

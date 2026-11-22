@@ -358,12 +358,15 @@ docker compose exec iims python -m iims_server doctor
 ## 附录 C：本次更新涉及的可选环境变量
 
 > 全部**不配置 = 对应功能关闭**，不影响升级与既有功能；按需在 `.env` 追加（只对 compose
-> 里写成 `${…}` 的键生效，加了 compose 没引用的键不会报错也完全没作用）。
+> 里写成 `${…}` 的键生效，加了 compose 没引用的键不会报错也完全没作用）。**2026-11-22 起
+> `IIMS_LLM_*` / `IIMS_AI_ADVICE_ENABLED` / `IIMS_SELF_NOTIFY_WEBHOOK` 已在 compose
+> environment 里写好 `${…}` 透传**，直接追加 `.env` 即生效；改完需 `docker compose up -d`
+> 重建容器（gateway 虽按调用时读 env，但容器进程的环境在启动时定型）。
 
 | 变量 | 默认 | 用途 |
 | --- | --- | --- |
-| `IIMS_LLM_BASE_URL` / `_API_KEY` / `_MODEL` / `_TIMEOUT_SECONDS` / `_REDACT_PROFILE` | 空 = 全站 AI 关闭 | 大模型 AI 解读（OpenAI 兼容接口；脱敏档默认 `public`） |
-| `IIMS_AI_ADVICE_ENABLED` | `0` | 慢 SQL AI 建议 |
+| `IIMS_LLM_BASE_URL` / `_API_KEY` / `_MODEL` / `_TIMEOUT_SECONDS` / `_REDACT_PROFILE` | 空 = 全站 AI 关闭 | 大模型 provider **唯一一套配置**（2026-11-22 统一）：AI 解读（报告摘要 / 告警待办解读）与慢 SQL AI 建议共用，OpenAI 兼容接口；脱敏档默认 `public` |
+| `IIMS_AI_ADVICE_ENABLED` | `0` | 慢 SQL AI 建议的独立闸门（每轮出网，默认关）；须同时配置上行 `IIMS_LLM_*` 才生效。原 `IIMS_AI_ADVICE_ENDPOINT/_API_KEY/_MODEL/_TIMEOUT` 已删除（配置收编进 `IIMS_LLM_*`） |
 | `IIMS_SELF_NOTIFY_WEBHOOK` | 空 = 降级纯落库 | 服务端自监控的飞书推送通道 |
 | `IIMS_NGX_LITE_DIR` / `APP_LOG_DIR` | compose 默认 `/app/log`（`:ro`） | 入口看板 lite 数据源；目录缺失 = lite 不可用，不影响其它功能 |
 

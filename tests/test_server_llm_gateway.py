@@ -79,6 +79,28 @@ def test_success_strips_content_and_posts_openai_payload(monkeypatch):
     assert body["stream"] is False
 
 
+def test_generation_params_passthrough(monkeypatch):
+    """生成参数可按链路覆盖：S1/S2 默认 0.2/700 保真；慢 SQL 建议传 temperature=0、max_tokens=None。"""
+    _configure(monkeypatch)
+    captured = {}
+
+    def fake_post(url, **kwargs):
+        captured["kwargs"] = kwargs
+        return _FakeResponse(payload=_OK_PAYLOAD)
+
+    monkeypatch.setitem(llm_gateway._TRANSPORT, "POST", fake_post)
+
+    llm_gateway.chat("s", "u")
+    body = captured["kwargs"]["json"]
+    assert body["temperature"] == 0.2
+    assert body["max_tokens"] == llm_gateway._MAX_TOKENS
+
+    llm_gateway.chat("s", "u", temperature=0, max_tokens=None)
+    body = captured["kwargs"]["json"]
+    assert body["temperature"] == 0
+    assert "max_tokens" not in body  # None = 请求里不带该字段，长度交给 provider 默认上限
+
+
 def test_api_key_header_presence(monkeypatch):
     _configure(monkeypatch)
     seen = []

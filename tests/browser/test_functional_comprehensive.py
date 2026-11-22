@@ -147,13 +147,13 @@ class TestReportFeatures:
     """历史报告只读页（空项目显示空态）。"""
 
     def test_reports_list(self, logged_in_page):
-        """报告页 200 + 历史报告标题与归档小节。"""
+        """报告页 200 + 历史报告标题与归档小节（标题以 project_reports.html 现版为准）。"""
         slug = create_project(logged_in_page, unique("报告列表"))
         resp = logged_in_page.goto(f"/projects/{slug}/reports")
         assert resp.status == 200
         content = logged_in_page.content()
-        assert "历史报告" in content
-        assert "按日归档的报告" in content
+        assert "巡检轮次" in content
+        assert "按日归档报告" in content
 
     def test_report_preview(self, logged_in_page):
         """空项目无报告可预览：如实显示空态文案，不是 0、不是假装成功。"""

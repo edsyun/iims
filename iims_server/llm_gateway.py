@@ -1,6 +1,9 @@
 # iims_server/llm_gateway.py
 """大模型接入层（OpenAI 兼容 ``/chat/completions``）——全仓**唯一**的 LLM HTTP 出口。
 
+（2026-11-22 统一改造：慢 SQL AI 建议原来自带的 HTTP 客户端已删除，``iims_server/llm/``
+同样走本出口，provider 配置不再有 ``IIMS_AI_ADVICE_ENDPOINT`` 等第二套变量。）
+
 口径（2026-11-19 规划稿 [`docs/plans/2026-11-18-llm-aiops-planning.md`] §4.1，D2 拍板
 「环境变量先行」）：
 
@@ -102,11 +105,16 @@ def chat(
     user: str,
     *,
     config_override: LlmConfig | None = None,
+    temperature: float = 0.2,
+    max_tokens: int | None = _MAX_TOKENS,
 ) -> tuple[str | None, str | None]:
     """请求一次补全。成功返回 ``(文本, None)``；失败返回 ``(None, 中文原因)``——**绝不抛**。
 
     ``config_override`` 供调用方复用同一次 ``config()`` 结果（一次生成里只读一遍 env）；
-    ``None`` = 现读。
+    ``None`` = 现读。``temperature`` / ``max_tokens`` 供不同链路覆盖生成参数：
+    S1/S2 解读走默认（0.2 / 700 控成本），慢 SQL AI 建议（``llm/client.py``）传
+    ``temperature=0``（JSON 稳定）与 ``max_tokens=None``（批量 JSON 数组不套 700 截断，
+    长度交给 provider 默认上限——None = 请求里不带该字段）。
     """
     cfg = config_override if config_override is not None else config()
     if cfg is None:
@@ -114,20 +122,23 @@ def chat(
     if not cfg.model:
         return None, "未配置模型名（IIMS_LLM_MODEL 为空）"
 
+    payload: dict[str, Any] = {
+        "model": cfg.model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        "temperature": temperature,
+        "stream": False,
+    }
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
+
     started = time.monotonic()
     try:
         response = _TRANSPORT["POST"](
             f"{cfg.base_url}/chat/completions",
-            json={
-                "model": cfg.model,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-                "temperature": 0.2,
-                "max_tokens": _MAX_TOKENS,
-                "stream": False,
-            },
+            json=payload,
             headers=(
                 {"Authorization": f"Bearer {cfg.api_key}"} if cfg.api_key else {}
             ),

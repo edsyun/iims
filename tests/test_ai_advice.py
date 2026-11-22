@@ -1,20 +1,25 @@
 # tests/test_ai_advice.py
-"""AI 慢 SQL 建议：脱敏 / schema 校验 / 幂等缓存 / 降级（全离线，不连真模型）。"""
+"""AI 慢 SQL 建议：脱敏 / schema 校验 / 幂等缓存 / 降级（全离线，不连真模型）。
+
+provider 配置 2026-11-22 起统一走 `llm_gateway` 的 `IIMS_LLM_*`：用例 setenv 配置 +
+monkeypatch `llm_gateway._TRANSPORT` 注入假传输（与 test_server_llm_gateway 同款），
+绝不连真网络。
+"""
 
 import json
 import sqlite3
 
+import pytest
+
+from iims_server import llm_gateway
 from iims_server.llm import client
 from iims_server.llm.generator import generate_for_run
 
 
 class _FakeResponse:
-    def __init__(self, body):
+    def __init__(self, body, status_code=200):
         self._body = body
-        self.status_code = 200
-
-    def raise_for_status(self):
-        return None
+        self.status_code = status_code
 
     def json(self):
         return self._body
@@ -24,13 +29,30 @@ def _fake_transport_factory(contents: list[str]):
     calls = {"n": 0}
 
     def transport(url, **kwargs):
+        assert url.endswith("/chat/completions")
         assert kwargs["headers"]["Authorization"].startswith("Bearer ")
-        assert "requests" not in kwargs or True
         content = contents[min(calls["n"], len(contents) - 1)]
         calls["n"] += 1
         return _FakeResponse({"choices": [{"message": {"content": content}}]})
 
     return transport, calls
+
+
+@pytest.fixture(autouse=True)
+def _isolate_llm_env(monkeypatch):
+    """隔离真实环境：LLM 变量一律清空，用例显式 setenv 自己需要的。"""
+    for name in (
+        llm_gateway.BASE_URL_ENV, llm_gateway.API_KEY_ENV, llm_gateway.MODEL_ENV,
+        llm_gateway.TIMEOUT_ENV, llm_gateway.PROFILE_ENV, "IIMS_AI_ADVICE_ENABLED",
+        "IIMS_AI_ADVICE_TOP_N",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _configure(monkeypatch):
+    monkeypatch.setenv(llm_gateway.BASE_URL_ENV, "http://fake")
+    monkeypatch.setenv(llm_gateway.API_KEY_ENV, "fake-key")
+    monkeypatch.setenv(llm_gateway.MODEL_ENV, "fake-model")
 
 
 def _make_db():
@@ -97,19 +119,62 @@ def test_validate_advice_rejects_bad_schema():
             raise AssertionError(f"应拒绝: {bad}")
 
 
-def test_disabled_by_default_no_network():
+def test_disabled_by_default_no_network(monkeypatch):
+    """默认（env 未设）即关闭：零出网。"""
     conn = _make_db()
     _seed_slow_queries(conn)
 
     def boom(*a, **k):
         raise AssertionError("不应调用网络")
 
-    out = generate_for_run(1, "p1", conn=conn, enabled=False, transport=boom)
+    monkeypatch.setitem(llm_gateway._TRANSPORT, "POST", boom)
+    out = generate_for_run(1, "p1", conn=conn)
     assert out.skipped == 1 and out.generated == 0
     assert "未启用" in out.reason
 
 
-def test_generate_and_cache():
+def test_unconfigured_base_url_skips(monkeypatch):
+    """开了闸门但 IIMS_LLM_BASE_URL 为空：skip 且零出网（provider 配置统一后的语义）。"""
+    conn = _make_db()
+    _seed_slow_queries(conn)
+
+    def boom(*a, **k):
+        raise AssertionError("不应调用网络")
+
+    monkeypatch.setenv("IIMS_AI_ADVICE_ENABLED", "1")
+    monkeypatch.setitem(llm_gateway._TRANSPORT, "POST", boom)
+    out = generate_for_run(1, "p1", conn=conn)
+    assert out.skipped == 1
+    assert "IIMS_LLM_BASE_URL" in out.reason
+
+
+def test_enabled_flag_is_read_at_call_time(monkeypatch):
+    """闸门按调用时读（2026-11-22 修掉导入期固读）：同进程内改 env 立即生效。"""
+    conn = _make_db()
+    _seed_slow_queries(conn)
+
+    def boom(*a, **k):
+        raise AssertionError("不应调用网络")
+
+    monkeypatch.setitem(llm_gateway._TRANSPORT, "POST", boom)
+    monkeypatch.setenv("IIMS_AI_ADVICE_ENABLED", "0")
+    out = generate_for_run(1, "p1", conn=conn)
+    assert out.skipped == 1 and "未启用" in out.reason
+
+    # 同进程内改 env：闸门放行，走到 gateway 调用层（用 500 假响应证明真的出了调用）
+    monkeypatch.setenv("IIMS_AI_ADVICE_ENABLED", "1")
+    monkeypatch.setenv(llm_gateway.BASE_URL_ENV, "http://fake")
+    monkeypatch.setenv(llm_gateway.MODEL_ENV, "fake-model")
+    monkeypatch.setitem(
+        llm_gateway._TRANSPORT, "POST",
+        lambda *a, **k: _FakeResponse({}, status_code=500),
+    )
+    out = generate_for_run(1, "p1", conn=conn)
+    assert out.skipped == 0
+    assert "HTTP 500" in out.reason
+
+
+def test_generate_and_cache(monkeypatch):
     conn = _make_db()
     _seed_slow_queries(conn)
     digest = "select * from t where a like '%x%'"
@@ -133,20 +198,42 @@ def test_generate_and_cache():
         ]
     )
     transport, calls = _fake_transport_factory([advice])
-    kwargs = dict(
-        enabled=True,
-        transport=transport,
-        endpoint="http://fake/v1/chat/completions",
-        api_key="fake-key",
-        model="fake-model",
-    )
-    out1 = generate_for_run(1, "p1", conn=conn, **kwargs)
+    monkeypatch.setitem(llm_gateway._TRANSPORT, "POST", transport)
+    _configure(monkeypatch)
+
+    out1 = generate_for_run(1, "p1", conn=conn, enabled=True)
     assert out1.generated == 1, out1.as_dict()
+    assert out1.entries[0]["model"] == "fake-model"  # 留痕 model 来自 IIMS_LLM_MODEL
     assert calls["n"] == 1
 
-    out2 = generate_for_run(1, "p1", conn=conn, **kwargs)
+    out2 = generate_for_run(1, "p1", conn=conn, enabled=True)
     assert out2.cached == 1 and out2.generated == 0, out2.as_dict()
     assert calls["n"] == 1  # 命中缓存，未再次调用模型
+
+
+def test_payload_shape_temperature_zero_no_max_tokens(monkeypatch):
+    """慢 SQL 建议的请求形态钉住：temperature=0（JSON 稳定）、不传 max_tokens（批量 JSON 不套 700 截断）。"""
+    conn = _make_db()
+    _seed_slow_queries(conn)
+    digest = "select * from t where a like '%x%'"
+    advice = json.dumps(
+        [{"digest": digest, "suggestions": [{"category": "索引", "action": "加索引"}]}]
+    )
+    captured = {}
+
+    def transport(url, **kwargs):
+        captured.update(url=url, kwargs=kwargs)
+        return _FakeResponse({"choices": [{"message": {"content": advice}}]})
+
+    monkeypatch.setitem(llm_gateway._TRANSPORT, "POST", transport)
+    _configure(monkeypatch)
+    out = generate_for_run(1, "p1", conn=conn, enabled=True)
+    assert out.generated == 1, out.as_dict()
+    body = captured["kwargs"]["json"]
+    assert body["temperature"] == 0
+    assert "max_tokens" not in body
+    assert body["stream"] is False
+    assert "只返回 JSON" in body["messages"][0]["content"]
 
 
 def test_prompt_lists_five_categories_unambiguously():
@@ -159,21 +246,30 @@ def test_prompt_lists_five_categories_unambiguously():
     assert "索引 / SQL 改写 / 表结构 / 分区" not in prompt
 
 
-def test_llm_failure_degrades_without_raising():
+def test_llm_failure_degrades_without_raising(monkeypatch):
     conn = _make_db()
     _seed_slow_queries(conn)
 
     def boom(*a, **k):
         raise RuntimeError("network down")
 
-    out = generate_for_run(
-        1,
-        "p1",
-        conn=conn,
-        enabled=True,
-        transport=boom,
-        endpoint="http://fake",
-        api_key="k",
-    )
+    monkeypatch.setitem(llm_gateway._TRANSPORT, "POST", boom)
+    _configure(monkeypatch)
+    out = generate_for_run(1, "p1", conn=conn, enabled=True)
     assert out.failed >= 1
     assert "降级" in out.reason
+
+
+def test_llm_http_error_degrades_with_actionable_reason(monkeypatch):
+    """gateway 七分类错误折进降级原因：401 → 认证失败文案可操作。"""
+    conn = _make_db()
+    _seed_slow_queries(conn)
+
+    monkeypatch.setitem(
+        llm_gateway._TRANSPORT, "POST",
+        lambda *a, **k: _FakeResponse({}, status_code=401),
+    )
+    _configure(monkeypatch)
+    out = generate_for_run(1, "p1", conn=conn, enabled=True)
+    assert out.failed >= 1
+    assert "认证失败" in out.reason and "IIMS_LLM_API_KEY" in out.reason

@@ -33,6 +33,18 @@ services:
       # access.jsonl（edge_json）。`-`（不带冒号）同 IIMS_CONTEXT_PATH 先例：.env 里显式写
       # IIMS_NGX_LITE_DIR=（空）= 关闭 lite 源，不写才取默认 /app/log。
       IIMS_NGX_LITE_DIR: ${IIMS_NGX_LITE_DIR-/app/log}
+      # 大模型 AI 配置（2026-11-22 统一为一套 IIMS_LLM_*，见 docs/designs/2026-11-19-llm-aiops-gateway-design.md）：
+      # BASE_URL 空 = 全站 AI 关闭（S1 报告摘要 / S2 告警待办解读 / 慢 SQL AI 建议三链路共用）。
+      # 必须在这里写成 ${…} 透传，.env 里追加的键才会进容器——compose 没引用的键静默无效。
+      IIMS_LLM_BASE_URL: ${IIMS_LLM_BASE_URL-}
+      IIMS_LLM_API_KEY: ${IIMS_LLM_API_KEY-}
+      IIMS_LLM_MODEL: ${IIMS_LLM_MODEL-}
+      IIMS_LLM_TIMEOUT_SECONDS: ${IIMS_LLM_TIMEOUT_SECONDS-}
+      IIMS_LLM_REDACT_PROFILE: ${IIMS_LLM_REDACT_PROFILE-}
+      # 慢 SQL AI 建议的独立闸门（每轮出网，默认关）：BASE_URL 已配的前提下还需显式 =1。
+      IIMS_AI_ADVICE_ENABLED: ${IIMS_AI_ADVICE_ENABLED-0}
+      # 服务端自监控的飞书推送通道（self_check；空 = 降级纯落库，不影响升级）。
+      IIMS_SELF_NOTIFY_WEBHOOK: ${IIMS_SELF_NOTIFY_WEBHOOK-}
       # 宿主目录走变量，默认值 = 生产服务器上的路径（不写 `.env` 时行为与过去逐字一致）。
       # 为什么必须可覆盖：这些是**生产机**的绝对路径，换台机器（尤其 macOS 开发机）根本没有
       # `/mnt/disk1`，Docker Desktop 会直接拒绝启动容器（mounts denied: not shared from the host）。

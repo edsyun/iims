@@ -15,17 +15,16 @@ import logging
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Callable
+from typing import Any
 
+from .. import llm_gateway
 from ..dao import ai_advice as advice_dao
 from ..dao import item_results as results_dao
 from .client import LlmError, generate_advice, redact
 from .config import (
-    AI_ADVICE_ENABLED,
-    AI_ADVICE_MODEL,
-    AI_ADVICE_TOP_N,
     PROMPT_VERSION,
-    ai_advice_status,
+    ai_advice_enabled,
+    ai_advice_top_n,
 )
 
 logger = logging.getLogger(__name__)
@@ -104,15 +103,12 @@ def generate_for_run(
     conn: sqlite3.Connection,
     *,
     enabled: bool | None = None,
-    transport: Callable[..., Any] | None = None,
-    endpoint: str | None = None,
-    api_key: str | None = None,
-    model: str | None = None,
 ) -> GenerationOutcome:
     """为一轮巡检的所有慢 SQL 生成 AI 建议。
 
-    `enabled` 可显式覆盖配置（测试用）；`transport` / `endpoint` / `api_key` / `model`
-    可注入，便于离线单测——生产调用全部走默认（环境变量配置）。
+    `enabled` 可显式覆盖配置（测试用）；provider 配置按调用时现读
+    `IIMS_LLM_*`（经 `llm_gateway.config()`，一次生成只读一遍），HTTP 出口走
+    `llm_gateway.chat`。测试 monkeypatch `llm_gateway._TRANSPORT` 即可离线。
 
     失败策略（单向降级）：
     - 未启用 / 未配置 → 直接返回 skipped，零出网；
@@ -120,14 +116,14 @@ def generate_for_run(
     - 任何异常 → 收进 outcome.reason，绝不影响调用方（巡检线程）。
     """
     out = GenerationOutcome(run_id=run_id, project=project_slug)
-    on = AI_ADVICE_ENABLED if enabled is None else enabled
-    status = ai_advice_status()
+    on = ai_advice_enabled() if enabled is None else enabled
     if not on:
         out.reason = "AI 建议未启用（IIMS_AI_ADVICE_ENABLED=0），仅规则化归因"
         out.skipped = 1
         return out
-    if not status["configured"] and endpoint is None and api_key is None:
-        out.reason = "AI 建议未配置 endpoint / API key"
+    cfg = llm_gateway.config()
+    if cfg is None:
+        out.reason = "未配置大模型接口（IIMS_LLM_BASE_URL 为空），仅规则化归因"
         out.skipped = 1
         return out
 
@@ -141,7 +137,7 @@ def generate_for_run(
             inst = detail.get("instance") or {}
             instance_id = inst.get("id") or ""
             kind = inst.get("kind") or "mysql"
-            for entry in (detail.get("slow_queries") or [])[:AI_ADVICE_TOP_N]:
+            for entry in (detail.get("slow_queries") or [])[:ai_advice_top_n()]:
                 digest = entry.get("sql_template") or ""
                 if not digest:
                     continue
@@ -173,10 +169,7 @@ def generate_for_run(
                     lines,
                     expected_digests=digests,
                     kind_hint="混合（见每行 kind）",
-                    transport=transport,
-                    endpoint=endpoint,
-                    api_key=api_key,
-                    model=model,
+                    cfg=cfg,
                 )
                 by_digest = {a["digest"]: a for a in advice_list}
                 stamp = datetime.now().isoformat(timespec="seconds")
@@ -197,14 +190,14 @@ def generate_for_run(
                         sql_digest=digest,
                         input_hash=hashes[digest],
                         advice=[advice],
-                        model=model or AI_ADVICE_MODEL or "unknown",
+                        model=cfg.model or "unknown",
                         prompt_version=PROMPT_VERSION,
                         status="ok",
                         created_at=stamp,
                         conn=conn,
                     )
                     out.generated += 1
-                    out.entries.append({"digest": digest, "advice": [advice], "model": model or AI_ADVICE_MODEL})
+                    out.entries.append({"digest": digest, "advice": [advice], "model": cfg.model})
             except LlmError as exc:
                 # 整批失败：留痕 reason 并记 failed 条数，绝不外抛
                 out.failed = len(hashes)
