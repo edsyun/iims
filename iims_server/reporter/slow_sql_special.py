@@ -5,7 +5,7 @@
 邮件附件），必须内联 CSS、零外部依赖、零 JS 依赖。与日报 `core/report.py` 的关系
 同 `core/slow_sql_view.py` 的注释——**共享逻辑，不共享 markup**：
 
-- 分档一律走 `iims.core.slow_sql_thresholds.slow_query_tier`（全站唯一来源）；
+- 分档一律走 `iims_server.core.slow_sql_thresholds.slow_query_tier`（全站唯一来源）；
 - 展开条数一律走 `core.config.DB_SLOW_SQL_TOP_N`；
 - 本模块只吃 DAO 汇总行的 dict，不碰 DB / 网络 / Qt。
 """
@@ -16,8 +16,8 @@ from datetime import datetime
 from html import escape
 from typing import Any, Iterable, Mapping
 
-from iims.core.config import DB_SLOW_SQL_TOP_N, SLOW_SQL_ATTRIBUTION_TOP_N
-from iims.core.slow_sql_attribution import (
+from iims_server.core.config import DB_SLOW_SQL_TOP_N, SLOW_SQL_ATTRIBUTION_TOP_N
+from iims_server.core.slow_sql_attribution import (
     LABEL_DEEP_PAGE,
     LABEL_FULL_SCAN,
     LABEL_HIGH_SCAN_RATIO,
@@ -28,7 +28,7 @@ from iims.core.slow_sql_attribution import (
     attribute_entries,
     label_distribution,
 )
-from iims.core.slow_sql_thresholds import KIND_SEVERE, KIND_NOTICE, slow_query_tier
+from iims_server.core.slow_sql_thresholds import KIND_SEVERE, KIND_NOTICE, slow_query_tier
 
 __all__ = ["render_special_report"]
 

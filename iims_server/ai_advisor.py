@@ -24,7 +24,7 @@ import logging
 import sqlite3
 from datetime import datetime, timedelta
 
-from iims.core.host_thresholds import (
+from iims_server.core.host_thresholds import (
     KIND_BAD,
     KIND_UNKNOWN,
     KIND_WATCH,

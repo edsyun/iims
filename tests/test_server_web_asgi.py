@@ -23,7 +23,7 @@ pytest.importorskip("httpx")    # TestClient 需要 httpx（server extra）
 
 def _write_valid_key(path):
     """用 core 自己的写密钥函数造一个**合法**密钥文件（十六进制文本 + 0600）。"""
-    from iims.core import secrets as core_secrets
+    from iims_server.core import secrets as core_secrets
 
     core_secrets.write_key(path, core_secrets.generate_key())
     return path
@@ -136,7 +136,7 @@ def _context_app(tmp_path, monkeypatch, context_path: str):
     参数传进去，避免为每条用例重载 asgi 模块。
     """
     pytest.importorskip("fastapi")
-    from iims.core import secrets as core_secrets
+    from iims_server.core import secrets as core_secrets
     from iims_server import db, paths
     from iims_server.web.app import create_app
 
@@ -246,7 +246,7 @@ def test_context_path_redirect_locations_are_absolute(monkeypatch, tmp_path):
     """
     from fastapi.testclient import TestClient
 
-    from iims.core import auth as core_auth
+    from iims_server.core import auth as core_auth
     from iims_server import db, paths
     from iims_server.dao import users as users_dao
 
@@ -334,7 +334,7 @@ def _seed_context_world(app):
     有数据才渲染得出"每行的编辑/删除"这类带端点的表单——空列表页只有"新建"那一个入口；
     有一个 ``skipped`` 轮次才抓得到 ``/runs/{id}``（轮次详情页也是站内链接密集的一页）。
     """
-    from iims.core import auth as core_auth
+    from iims_server.core import auth as core_auth
     from iims_server import db, paths
     from iims_server.dao import host_monitor as host_dao
     from iims_server.dao import inspection_runs as runs_dao

@@ -20,7 +20,7 @@ import json
 import sqlite3
 from datetime import date, datetime, timedelta
 
-from iims.core.host_thresholds import (
+from iims_server.core.host_thresholds import (
     KIND_BAD,
     KIND_UNKNOWN,
     KIND_WATCH,
@@ -167,7 +167,7 @@ def recent_completed_runs(
       ``http_total`` 是行数，**不是** ``ok+fail+warn``（求和会把同一个目标算两遍）。
     - ``db_*``：与 http 同形，预警标志是 ``detail_json.warnings`` 非空（容量预警）。
     - ``host_*``：``kind='hosts'`` 是**单行快照**，逐台主机的结论由
-      :func:`iims.core.host_thresholds.host_verdict` 现算后互斥分档
+      :func:`iims_server.core.host_thresholds.host_verdict` 现算后互斥分档
       （UNKNOWN→fail、WATCH/BAD→warn、其余→ok），``host_total`` = 快照里的主机数。
       **绝不另写一套阈值**——与报告顶部概览卡片同一口径。
 
@@ -286,7 +286,7 @@ def _item_warned(kind: str, detail_json: str | None) -> bool:
 def _host_counts(run_id: int, conn: sqlite3.Connection) -> dict[str, int]:
     """一轮的主机分档计数：读 ``kind='hosts'`` 快照，逐台走 ``host_verdict``。
 
-    分档与 ``iims/core/report.py::_overview_panel_state`` **逐字一致**
+    分档与 ``iims_server/core/report.py::_overview_panel_state`` **逐字一致**
     （UNKNOWN→fail、WATCH/BAD→warn、其余→ok），互斥不重叠。
     这一轮有结果行、但没有主机快照（那一轮没采主机）→ 全 0：那是"真的没采"，
     与"老数据什么都没有"（由调用方的粗粒度回退兜住）是两件事。

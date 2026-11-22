@@ -41,7 +41,7 @@ import sys
 import pytest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
-SCAN_DIRS = ("iims", "iims_server")
+SCAN_DIRS = ("iims_server",)
 PREFIXES = ("k8s_", "flink_", "rocketmq_")
 LEVELS = ("warning", "critical")
 
@@ -138,9 +138,9 @@ def test_scanner_itself_detects_a_duplicate_table(tmp_path, monkeypatch):
     """
     pkg = tmp_path / "iims_server"
     pkg.mkdir(parents=True)
-    (tmp_path / "iims").mkdir()
+    (pkg / "core").mkdir()
     shutil.copy(REPO_ROOT / "iims_server" / "k8s_verdict.py", pkg / "k8s_verdict.py")
-    (pkg / "dup_probe.py").write_text(
+    (pkg / "core" / "dup_probe.py").write_text(
         'X = {"k8s_node_pods_pct": {"warning": 90.0, "critical": 100.0}}\n', encoding="utf-8")
     monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
     found = _scan()

@@ -63,7 +63,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 ```
 浏览器 ──HTTPS──> nginx ──> FastAPI 服务端 ──> SQLite(iims.db)
                                    │
-                           巡检引擎（iims/core）
+                           巡检引擎（iims_server/core）
                                    │
               HTTP / 数据库 / 主机采集器  +  Agent 上报通道
 ```

@@ -689,7 +689,7 @@ def _save_project_credential(conn, slug, key, *, password="ProjectP@ss"):
 
 @pytest.fixture
 def key():
-    from iims.core import secrets as core_secrets
+    from iims_server.core import secrets as core_secrets
     return core_secrets.generate_key()
 
 

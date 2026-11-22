@@ -23,9 +23,9 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
-from iims.core import auth as core_auth
-from iims.core import config as core_config
-from iims.core import projects as core_projects
+from iims_server.core import auth as core_auth
+from iims_server.core import config as core_config
+from iims_server.core import projects as core_projects
 from iims_server import db, paths, secretstore
 from iims_server.dao import memberships as grants
 from iims_server.dao import projects as projects_dao

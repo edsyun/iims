@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-from iims.core import secrets as core_secrets
+from iims_server.core import secrets as core_secrets
 from iims_server import cmdb_ledger
 from iims_server.dao import cmdb as cmdb_dao
 from iims_server.dao import flink_links as flink_dao

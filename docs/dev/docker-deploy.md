@@ -132,7 +132,7 @@ print('详情/采集/报告 ✓')
 "
 
 # 4.5 单元测试
-.venv311/bin/python -m pytest -q --ignore=tests/test_ui.py
+.venv311/bin/python -m pytest -q
 # 期望: 0 failed / 0 error（条数随提交增长，别把某个数字写死当判据；
 #       写这份文档时是 1746 passed）
 ```

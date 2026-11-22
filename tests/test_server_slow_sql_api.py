@@ -197,7 +197,7 @@ class TestSlowSqlCssContract:
 
     def test_tier_class_vocabulary_matches_thresholds(self):
         """``slow-<tier>`` 的 tier 词表必须与阈值模块**同源**，不许在这里另写一套。"""
-        from iims.core.slow_sql_thresholds import (
+        from iims_server.core.slow_sql_thresholds import (
             KIND_FINE,
             KIND_NOTICE,
             KIND_SEVERE,

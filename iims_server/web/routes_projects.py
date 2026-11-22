@@ -33,8 +33,8 @@ import time
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from iims.core import project_bundle as core_bundle
-from iims.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_verdict
+from iims_server.core import project_bundle as core_bundle
+from iims_server.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_verdict
 
 from .. import bundle_export, llm_settings, rbac, secretstore
 from ..dao import audit as audit_dao

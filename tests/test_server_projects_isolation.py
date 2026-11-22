@@ -43,8 +43,8 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
-from iims.core import auth as core_auth  # noqa: E402
-from iims.core import project_bundle as core_bundle  # noqa: E402
+from iims_server.core import auth as core_auth  # noqa: E402
+from iims_server.core import project_bundle as core_bundle  # noqa: E402
 from iims_server import db, paths, rbac, secretstore  # noqa: E402
 from iims_server.dao import alert_records  # noqa: E402
 from iims_server.dao import audit as audit_dao  # noqa: E402
@@ -1505,8 +1505,8 @@ def test_import_equivalence_summary_via_http(
     否则它会静默写进服务端数据目录。切走期间断言四处都指向预言机目录，还原后断言回到服务端
     目录——"显式切换/还原"因此不是口头承诺。
     """
-    from iims.core import config as core_config
-    from iims.core import db_config, report
+    from iims_server.core import config as core_config
+    from iims_server.core import db_config, report
 
     master_key = server_app[1]
     bundle = _build_bundle(tmp_path, f"http-equiv-{mode}", _INCOMING)

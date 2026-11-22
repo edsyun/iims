@@ -4,7 +4,7 @@ from datetime import datetime
 
 import pytest
 
-from iims.core.slow_sql_format import (
+from iims_server.core.slow_sql_format import (
     UNKNOWN_TEXT,
     format_count,
     format_first_seen,

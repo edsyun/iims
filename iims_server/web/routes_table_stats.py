@@ -27,13 +27,13 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from iims.core.config import DB_TABLE_STATS_TOP_N
-from iims.core.db_models import (
+from iims_server.core.config import DB_TABLE_STATS_TOP_N
+from iims_server.core.db_models import (
     KIND_LABELS,
     table_stats_from_detail,
     table_stats_total_from_detail,
 )
-from iims.core.table_stats_format import format_mb, format_table_rows
+from iims_server.core.table_stats_format import format_mb, format_table_rows
 
 from .. import rbac
 from ..dao import inspection_runs as runs_dao

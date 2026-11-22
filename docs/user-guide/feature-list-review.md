@@ -1,7 +1,7 @@
 # feature-list.html 评审
 
 > 评审对象：`docs/user-guide/feature-list.html`
-> 评审方式：逐条对照源码（`iims_server/`、`iims/core/`）+ 2026-10-07 生产环境实机核对
+> 评审方式：逐条对照源码（`iims_server/`、`iims_server/core/`）+ 2026-10-07 生产环境实机核对
 > 第一轮：v3.0（2026-10-07 上午）→ 提出 12 条
 > 第二轮：v3.1（2026-10-07 上午）→ 复核落实情况 + 再审修订引入的问题
 
@@ -42,7 +42,7 @@ v3.0 的阈值表原本没有 Inode 行，v3.1 新增了：
 
 两处都不对：
 
-- **数值**：`iims/core/host_thresholds.py:162` 是 `if inode is not None and inode >= DISK_WARN_PERCENT:`
+- **数值**：`iims_server/core/host_thresholds.py:162` 是 `if inode is not None and inode >= DISK_WARN_PERCENT:`
   → **80%**，不是 70%。
 - **机制**：该函数 docstring（`:120`）原话是「`inode_usage` **不参与分档**：inode 用量与磁盘容量不是一回事，
   仍用固定的 …」。也就是说 inode **刻意排除在 85/80 容量分档之外**，永远按固定 80% 判，

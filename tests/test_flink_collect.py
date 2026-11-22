@@ -233,7 +233,7 @@ def test_no_prior_no_slope(server_project, server_conn, link_row):
 def test_bad_proxy_credential_reports_and_skips(
     server_project, server_conn, link_row, tmp_path
 ):
-    from iims.core import secrets as core_secrets
+    from iims_server.core import secrets as core_secrets
     from iims_server import paths
     from iims_server.dao import projects as projects_dao
 

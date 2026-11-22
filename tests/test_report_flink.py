@@ -10,8 +10,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from iims.core.models import InspectionReport, Target, TargetCheck
-from iims.core import report as core_report
+from iims_server.core.models import InspectionReport, Target, TargetCheck
+from iims_server.core import report as core_report
 
 
 def _report() -> InspectionReport:

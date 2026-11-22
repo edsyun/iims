@@ -21,9 +21,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
 
-from iims import build_time, git_revision, version_string
-from iims.core import auth as core_auth
-from iims.core import secrets as core_secrets
+from iims_server import build_time, git_revision, version_string
+from iims_server.core import auth as core_auth
+from iims_server.core import secrets as core_secrets
 
 from .. import auth as server_auth
 from .. import db, paths

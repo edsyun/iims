@@ -28,7 +28,7 @@ from secrets import token_urlsafe
 
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
-from iims.core import auth as core_auth
+from iims_server.core import auth as core_auth
 
 from .dao import settings as settings_dao
 from .dao import users as users_dao
@@ -217,7 +217,7 @@ def authenticate(
 
 def generate_master_key() -> bytes:
     """生成新的 AES 主密钥（CLI ``init`` 用；与 core.secrets.KEY_BYTES 一致）。"""
-    from iims.core import secrets as core_secrets
+    from iims_server.core import secrets as core_secrets
 
     return core_secrets.generate_key()
 

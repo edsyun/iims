@@ -56,10 +56,10 @@ import sqlite3
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
 
-from iims.core import db_checkers as core_db_checkers
-from iims.core import db_models as core_db_models
-from iims.core.config import DB_DEFAULT_PORTS
-from iims.core.slow_audit_view import RANGES as SLOW_SQL_RANGES
+from iims_server.core import db_checkers as core_db_checkers
+from iims_server.core import db_models as core_db_models
+from iims_server.core.config import DB_DEFAULT_PORTS
+from iims_server.core.slow_audit_view import RANGES as SLOW_SQL_RANGES
 
 from .. import rbac, secretstore
 from ..dao import audit as audit_dao

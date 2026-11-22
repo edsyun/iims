@@ -8,30 +8,34 @@ import subprocess
 import sys
 from pathlib import Path
 
-from iims import version_string
+from iims_server import version_string
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SERVER_ROOT = REPO_ROOT / "iims_server"
-CORE_ROOT = REPO_ROOT / "iims" / "core"
+CORE_ROOT = REPO_ROOT / "iims_server" / "core"
 
 #: Qt 导入的识别规则——**只此一处**，两个用例共用同一个已编译对象（就地复制一份
 #: 会让"自检"变成自说自话：改了生产规则它照样通过）。
 #:
 #: 三种形态都要挡住：
 #:   ① 直接导入          import PySide6 / from PySide6.QtCore import QObject / import os, PySide6
-#:   ② 直接导入界面包    from iims.ui.about_dialog import version_label / import iims.main
-#:   ③ 经 iims 间接导入  from iims import ui / from iims import (main)
-#: ③ 是最容易被忽略也最可能发生的破口（服务端为了复用界面层的小工具而 import）。
+#:   ② 直接导入界面包    from iims_server.ui.x import y / import iims_server.main
+#:   ③ 经包根间接导入      from iims_server import ui / from iims_server import (main)
+#: ③ 是最容易被忽略也最可能发生的破口（服务端为了复用界面层的小工具而 import）；
+#: 旧包名 iims.ui / iims.main 也一并挡住，防止历史写法回流。
+#: ③ 只挡显式写出 ui/main 的写法（`from iims_server import (ui, main)`）；
+#: 单独一行的 `from iims_server import (` 是合法多行导入（见 scheduler.py），不能误报。
 #:
-#: 刻意**不**用 `.*\b…\b`：那会把「from iims.core import auth  # 供 iims.ui 调用」
+#: 刻意**不**用 `.*\b…\b`：那会把「from iims_server.core import auth  # 供 iims.ui 调用」
 #: 这种只在行尾注释里提到 Qt 的合法代码误判为违规。
 #: 已知取舍：文档字符串里逐字引用导入语句仍会命中——宁可误报，也不要漏报
 #: （漏报等于这条硬边界形同虚设）。
 _QT_IMPORT_RE = re.compile(
     r"""^\s*(?:
-        import\s+(?:[A-Za-z0-9_.]+,\s*)*(?:PySide6|PyQt[0-9]?|iims\.ui|iims\.main)\b
-      | from\s+(?:PySide6|PyQt[0-9]?|iims\.ui|iims\.main)\b
+        import\s+(?:[A-Za-z0-9_.]+,\s*)*(?:PySide6|PyQt[0-9]?|(?:iims(?:_server)?)\.(?:ui|main))\b
+      | from\s+(?:PySide6|PyQt[0-9]?|(?:iims(?:_server)?)\.(?:ui|main))\b
       | from\s+iims\s+import\s+(?:\(|(?:ui|main)\b)
+      | from\s+iims_server\s+import\s+(?:\(\s*(?:ui|main)\b|(?:ui|main)\b)
     )""",
     re.M | re.X,
 )
@@ -60,10 +64,11 @@ def test_qt_scan_regex_matches_every_shape_we_care_about():
         "import os, PySide6",
         "from iims.ui.about_dialog import version_label",
         "import iims.main",
-        "from iims import ui",
-        "from iims import main",
-        "from iims import (",
-        "from iims import (ui, main)",
+        "from iims_server import ui",
+        "from iims_server import main",
+        "from iims_server import (ui, main)",
+        # 注意：单独的 `from iims_server import (` 是合法的多行导入（scheduler.py 就这么写），
+        # 不能当违规——守卫必须能区分「导入包根」与「导入 UI 符号」。
     ]:
         assert _QT_IMPORT_RE.search(line), f"扫描规则漏掉了：{line}"
 
@@ -71,10 +76,11 @@ def test_qt_scan_regex_matches_every_shape_we_care_about():
 def test_qt_scan_regex_ignores_legitimate_lines():
     """反向自检：允许的写法不能被误判（注释里提到、以及 iims.ui_* 这类前缀）。"""
     for line in [
-        "import iims.core",
-        "from iims.core import auth",
-        "from iims import version_string",
-        "from iims.core import auth  # 供 iims.ui 调用",  # 只在行尾注释里提到 Qt
+        "import iims_server.core",
+        "from iims_server.core import auth",
+        "from iims_server import (",
+        "from iims_server import version_string",
+        "from iims_server.core import auth  # 供 iims.ui 调用",  # 只在行尾注释里提到 Qt
         "from iims.ui_models import X",
         "import iims.main_window",
         "# 服务端不许 import iims.ui",
@@ -89,7 +95,7 @@ def test_server_package_never_imports_qt():
 
 def test_core_never_imports_qt():
     """core 的边界是同一条（AGENTS.md §2 第 1 条），顺手一起守。"""
-    assert list(CORE_ROOT.rglob("*.py")), "iims/core/ 不存在或没有 .py：这个扫描会变成空跑"
+    assert list(CORE_ROOT.rglob("*.py")), "iims_server/core/ 不存在或没有 .py：这个扫描会变成空跑"
     assert _qt_offenders(CORE_ROOT) == []
 
 

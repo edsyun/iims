@@ -32,7 +32,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
-from iims.core.db_models import DbInstance as CoreDbInstance
+from iims_server.core.db_models import DbInstance as CoreDbInstance
 
 from .. import paths, rbac, secretstore
 from ..dao import audit as audit_dao

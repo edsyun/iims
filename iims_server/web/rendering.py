@@ -18,8 +18,8 @@ from typing import Any
 from fastapi import Request
 from fastapi.templating import Jinja2Templates
 
-from iims import version_string
-from iims.core.slow_sql_format import format_millis
+from iims_server import version_string
+from iims_server.core.slow_sql_format import format_millis
 from iims_server.web.filters import register_filters as _register_host_filters
 
 __all__ = ["TEMPLATES_DIR", "templates", "render"]
@@ -27,7 +27,7 @@ __all__ = ["TEMPLATES_DIR", "templates", "render"]
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
-#: 版本号只有一个来源（iims/__init__.py），模板里用 {{ version }}
+#: 版本号只有一个来源（iims_server/__init__.py），模板里用 {{ version }}
 templates.env.globals["version"] = version_string()
 
 
@@ -49,13 +49,13 @@ def _format_datetime(value: str | None) -> str:
 
 templates.env.filters["format_datetime"] = _format_datetime
 
-#: 耗时展示复用 `iims/core/slow_sql_format.format_millis`（**不新写一份判定**）：
+#: 耗时展示复用 `iims_server/core/slow_sql_format.format_millis`（**不新写一份判定**）：
 #: 它自带"0 = 不可得 → 「-」"的约定（AGENTS.md §4.3），与离线日报同源。
 #: 模板里若写成 `{{ ms | round(0) | int }}ms`，空数据会显示"最慢 0ms"（把"拿不到"冒充成 0）。
 templates.env.filters["format_millis"] = format_millis
 
 #: 主机监控展示层过滤器（format_bytes / format_duration / verdict_for / worst_state）。
-#: 前端模板直接调用，阈值口径统一走 ``iims.core.host_thresholds``。
+#: 前端模板直接调用，阈值口径统一走 ``iims_server.core.host_thresholds``。
 _register_host_filters(templates.env)
 
 

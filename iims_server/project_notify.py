@@ -20,7 +20,7 @@ import logging
 import sqlite3
 from dataclasses import dataclass, field, replace
 
-from iims.core.share import send_feishu_webhook
+from iims_server.core.share import send_feishu_webhook
 
 from . import secretstore
 from .dao import projects as projects_dao

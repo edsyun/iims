@@ -7,8 +7,8 @@
 | 坑 | 后果 | 正确做法 |
 | --- | --- | --- |
 | 只按**字典行**写 `SHOW xxx` 解析（`row_field` / 按名直取），测试也全用字典行 | 真实 PyMySQL 默认 cursor 返回**元组行**，生产环境整组指标静默缺失（历史缺陷：Doris 资源指标与 `_alive_counts` 的布尔扫描兜底取错列） | 用 `db_checkers._column_value`（`cursor.description` 列名定位 + `cell()` 回退）；测试补**元组行 + 假 description** 的用例钉生产路径 |
-| 顶层 import `pymysql` / `redis` | 未装驱动时连 `import iims.core` 都失败 | 在 `_open_mysql` / `_open_redis` 函数内延迟导入 |
-| 直接跑 `pytest` / 改 `smoke_ui.py` 却不重定向数据目录 | 污染真实 `~/Documents/巡检报告` 与用户配置 | 重定向 `config.DATA_DIR` + `REPORTS_DIR` + `db_config.DATA_DIR`（+ `report.REPORTS_DIR`） |
+| 顶层 import `pymysql` / `redis` | 未装驱动时连 `import iims_server.core` 都失败 | 在 `_open_mysql` / `_open_redis` 函数内延迟导入 |
+| 直接跑 `pytest` 却不重定向数据目录 | 污染真实 `~/Documents/巡检报告` 与用户配置 | 重定向 `config.DATA_DIR` + `REPORTS_DIR` + `db_config.DATA_DIR`（+ `report.REPORTS_DIR`） |
 | 新增展示型指标时顺手加预警阈值 | 偏离设计文档 §7.2 的阈值集合 | 先确认；展示型指标不加阈值 |
 | 把 Doris 与 MySQL 的慢 SQL 数字横比 | 口径不同（窗口 vs 累计、最慢 vs 平均） | 报告与界面都标注了来源，看的时候别忽略 |
 | 拿不到指标时用 `0` 或假值冒充 | 读者把「不可得」当成真实值 | 不输出该 key；展示层用 `slow_sql_format`，**0 → 「-」** |
@@ -27,13 +27,10 @@
 | 改了页面却不复制已有 `<head>` | 丢失 Tailwind/令牌基础设施，页面样式崩 | 整段复制同项目页面的 head，只改 `<title>` |
 | 硬编码色值 / 用 Tailwind 命名色 | 脱离设计令牌，主题不一致 | 用 `rgb(var(--token))` 与既有组件类 |
 
-## 3. 图标与打包
+## 3. 图标与打包（2.0.0 起已移除）
 
-| 坑 | 后果 | 正确做法 |
-| --- | --- | --- |
-| 生成 `.icns` 时 iconset 目录名不以 `.iconset` 结尾 | `iconutil` 报 `Invalid Iconset`（与 PNG 格式无关） | 目录必须叫 `AppIcon.iconset` |
-| 用 Pillow 写多尺寸 `.ico` 时拿最小帧当基础图 | `save(sizes=...)` 只产出 16×16 | 用最大尺寸（256）作基础图，让 Pillow 重采样 |
-| 想让 Nuitka 构建到 `~/Library/Caches/Nuitka` 之外的沙箱 | 编译因缓存不可写而崩溃 | 设 `NUITKA_CACHE_DIR` 指向可写目录后重试 |
+桌面 GUI 的 `.icns` / `.ico` 图标生成与 Nuitka 三平台打包已随 2.0.0 删除，相关坑位不再适用。
+服务端镜像构建改为 `scripts/build_and_push.sh`，版本号从 `iims_server.__version__` 派生。
 
 ## 4. 项目搬迁 / 重命名（2026-09-13 真实发生）
 

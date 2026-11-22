@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import pytest
 
-from iims.core.config import CERT_WARN_DAYS
-from iims.core.models import Target, TargetCheck
+from iims_server.core.config import CERT_WARN_DAYS
+from iims_server.core.models import Target, TargetCheck
 from iims_server import alert_engine, timeseries
 from iims_server.dao import alert_rules as rules_dao
 from iims_server.dao.scope import all_scope

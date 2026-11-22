@@ -12,7 +12,7 @@ import pytest
 
 pytest.importorskip("fastapi")
 
-from iims.core import secrets as core_secrets  # noqa: E402
+from iims_server.core import secrets as core_secrets  # noqa: E402
 from iims_server import email_notify, paths, project_notify  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402

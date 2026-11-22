@@ -31,7 +31,7 @@
   SQL 全部来自 `log_query` 的白名单 + DB-API 占位符；
 - 口令只在 `_core_instance` 里解一次，只活在该实例对象的生命周期里：不进模板上下文、
   不进日志、不进 URL（池的 key 是 `host:port/user/db`，**不含口令**）；
-- 正文与异常在 `iims/core/log_view.py` 里脱敏后才进模板。
+- 正文与异常在 `iims_server/core/log_view.py` 里脱敏后才进模板。
 """
 
 from __future__ import annotations
@@ -45,8 +45,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
-from iims.core import log_view
-from iims.core import config
+from iims_server.core import log_view
+from iims_server.core import config
 
 from .. import log_query, rbac
 from ..dao import projects as projects_dao

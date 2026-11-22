@@ -292,6 +292,6 @@ sudo mv /etc/filebeat-ngx /etc/filebeat-ngx.bak.$(date +%Y%m%d)
 - 查询白名单：`iims_server/log_query.py` 的 `ngx.summary/hourly/routes/top_uris/status/peak`
   （六条全部 `WHERE gen_day =` 强依赖——`gen_day` 缺失的行看板看不见，这就是 §3.1
   必须注入 `gen_day` 的原因）；
-- 字段装配口径单源：`iims/core/log_view.py` 的 `last_upstream_segment` / `mask_ip` / `build_ngx_*`；
+- 字段装配口径单源：`iims_server/core/log_view.py` 的 `last_upstream_segment` / `mask_ip` / `build_ngx_*`；
 - **表结构或 `edge_json` 字段变更时三处同步**：`edge-logging.conf` → Doris 表 → 上述代码与 SQL，
   并同步本手册 §3.1 与 [Vector 手册 §5.1](ngx-vector-doris.md)（若保留备选路线）。

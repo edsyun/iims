@@ -22,7 +22,7 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
-from iims.core import auth as core_auth
+from iims_server.core import auth as core_auth
 from iims_server import db, paths, secretstore
 from iims_server import llm_gateway
 from iims_server.dao import audit as audit_dao

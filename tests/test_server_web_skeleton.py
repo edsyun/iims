@@ -260,7 +260,7 @@ def test_app_starts_when_db_missing_and_does_not_migrate(server_app):
 
 def test_lifespan_reconcile_runs_and_is_idempotent(server_app):
     """json-only 项目在启动时被采纳进表；再启动一次什么都不变（幂等）。"""
-    from iims.core import projects as core_projects
+    from iims_server.core import projects as core_projects
     from iims_server.dao import projects as projects_dao
 
     app, _ = server_app

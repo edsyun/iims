@@ -14,8 +14,8 @@ from datetime import datetime
 
 import pytest
 
-from iims.core import auth as core_auth
-from iims.core import secrets as core_secrets
+from iims_server.core import auth as core_auth
+from iims_server.core import secrets as core_secrets
 
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
@@ -235,7 +235,7 @@ def test_executor_wires_notification_after_a_failed_run(world, monkeypatch):
     from tests.test_server_report_merge import _wrap
 
     def failing(kind, items, should_stop, **kw):
-        from iims.core.models import InspectionReport, TargetCheck
+        from iims_server.core.models import InspectionReport, TargetCheck
 
         class T:
             name = "门户-1"

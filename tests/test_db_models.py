@@ -4,7 +4,7 @@ from datetime import datetime
 
 import pytest
 
-from iims.core.db_models import (
+from iims_server.core.db_models import (
     DbCheck,
     DbInstance,
     DbInspectionReport,

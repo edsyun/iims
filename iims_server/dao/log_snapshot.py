@@ -199,7 +199,7 @@ def daily_series(
     分母大的行权重大，才与实时通道"同一天"的口径可比。
     """
     scope.require(project_slug)
-    from iims.core import log_view
+    from iims_server.core import log_view
 
     day_int = _as_int_or_none(to_day) or log_view.today_gen_day()
     from_day = (

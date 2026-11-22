@@ -21,7 +21,7 @@ pytest.importorskip("httpx")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from iims.core import auth as core_auth  # noqa: E402
+from iims_server.core import auth as core_auth  # noqa: E402
 from iims_server import db, paths  # noqa: E402
 from iims_server.dao import instances as instances_dao  # noqa: E402
 from iims_server.dao import memberships as grants  # noqa: E402
@@ -102,7 +102,7 @@ class TestExportSingle:
 
     def test_export_returns_json(self, export_world, server_app, tmp_path):
         """导出成功返回 JSON，包含 data 和 filename；包用同口令能解出 1 个项目。"""
-        from iims.core import project_bundle as core_bundle
+        from iims_server.core import project_bundle as core_bundle
 
         app, _ = server_app
         client = TestClient(app)
@@ -166,7 +166,7 @@ class TestExportSingle:
 
     def test_export_strips_password_when_not_included(self, export_world, server_app):
         """不包含密码时，导出的包中数据库实例没有 password 字段（JSON key 不出现，不是空串）。"""
-        from iims.core import project_bundle as core_bundle
+        from iims_server.core import project_bundle as core_bundle
 
         app, _ = server_app
         client = TestClient(app)
@@ -468,7 +468,7 @@ class TestExportBatchLimits:
 
     def test_duplicate_slugs_are_deduped(self, export_world, server_app):
         """同一 slug 提交 5 次 ⇒ 包内只有 1 个项目（否则会白跑查询、条目数虚高）。"""
-        from iims.core import project_bundle as core_bundle
+        from iims_server.core import project_bundle as core_bundle
 
         app, _ = server_app
         client = TestClient(app)
@@ -501,7 +501,7 @@ class TestExportBatchLimits:
         这里把上限调到 1 来测边界（真造 201 个不同项目没有必要，且会拖慢套件）：
         路由读的是**调用时**的模块常量，所以 `monkeypatch` 生效。
         """
-        from iims.core import project_bundle as core_bundle
+        from iims_server.core import project_bundle as core_bundle
 
         monkeypatch.setattr(core_bundle, "MAX_PROJECTS", 1)
         app, _ = server_app
@@ -526,7 +526,7 @@ class TestExportBatchLimits:
         self, export_world, server_app, monkeypatch
     ):
         """上限错误在模态框（XHR）下同样是可判别的 JSON。"""
-        from iims.core import project_bundle as core_bundle
+        from iims_server.core import project_bundle as core_bundle
 
         monkeypatch.setattr(core_bundle, "MAX_PROJECTS", 1)
         app, _ = server_app
@@ -552,7 +552,7 @@ class TestExportBatchMixedPermissions:
 
     def test_mixed_slugs_export_only_authorized(self, export_world, server_app):
         """alice（proj 的 project_admin）提交 proj + 外人项目 ⇒ 只导出 proj。"""
-        from iims.core import project_bundle as core_bundle
+        from iims_server.core import project_bundle as core_bundle
 
         foreign = _make_foreign_project()
         app, _ = server_app

@@ -59,7 +59,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
-from iims.core import log_view
+from iims_server.core import log_view
 
 from . import doris_pool
 
@@ -1014,7 +1014,7 @@ def build_factory(
     - 握手被掐断（2006/2013）时重试一次：池里的连接一活就是 30 分钟，建连本来极少，
       真撞上 FE 抖动的那几秒，重试比让用户看到"数据暂不可用"划算得多。
     """
-    from iims.core import db_checkers
+    from iims_server.core import db_checkers
 
     seconds = int(timeout_seconds if timeout_seconds is not None else QUERY_TIMEOUT_SECONDS)
     tries = max(1, int(attempts))

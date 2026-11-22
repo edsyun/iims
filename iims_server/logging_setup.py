@@ -1,15 +1,13 @@
 # iims_server/logging_setup.py
 """运行日志的统一配置（唯一装配点）。
 
-`iims_server` 与 `iims.core` 的各模块只在模块级 ``logging.getLogger(__name__)``、
-**不自带 handler**——本模块是唯一在进程装配期给这两个命名空间挂 handler 的地方，
+`iims_server` 与 `iims_server.core` 的各模块只在模块级 ``logging.getLogger(__name__)``、
+**不自带 handler**——本模块是唯一在进程装配期给这棵命名空间挂 handler 的地方，
 调用点只有 ``cli.py`` 的 ``_cmd_serve``（生产入口）。
 
-**命名空间，不是 root**：handler 只挂在 `iims_server` 与 `iims` 两棵 logger 树的根上。
-两个顶层包名**不同树**（``iims_server.*`` 不是 ``iims`` 的子节点），所以要挂两处；
-且都设 ``propagate=False``——root 上挂 INFO 会把 urllib3 / requests 等三方噪音一起放出来，
-还会跟 pytest 的日志夹具打架。一份 handler 实例挂两个命名空间，同一条记录只会经过
-其中一棵树，不会双写。
+**命名空间，不是 root**：handler 只挂在 `iims_server` 这一棵 logger 树的根上（core 已迁入
+``iims_server.core``，仍是它的子节点），并设 ``propagate=False``——root 上挂 INFO 会把
+urllib3 / requests 等三方噪音一起放出来，还会跟 pytest 的日志夹具打架。
 
 **未配置 = 静默**（既有接插件姿态，见 ``web/app.py`` 顶部注释）：没人调用 :func:`configure`
 时 INFO 全部丢弃、WARNING 及以上经 ``logging.lastResort`` 落 stderr。测试里不调用本模块。
@@ -41,8 +39,8 @@ LOG_LEVEL_ENV = "IIMS_LOG_LEVEL"
 #: 日志文件路径环境变量（未设置 = 只走 stderr；容器部署走 json-file，不设它）
 LOG_FILE_ENV = "IIMS_LOG_FILE"
 
-#: handler 挂载的两棵 logger 树根。名字**不要**合并成一个：两个顶层包名不同树。
-LOG_ROOTS = ("iims_server", "iims")
+#: handler 挂载的 logger 树根。core 迁移后只剩一棵：iims_server.core.* 是它的子节点。
+LOG_ROOTS = ("iims_server",)
 
 #: uvicorn 认识的小写级别名（``--log-level`` 的 choices 与它一一对应）
 _UVICORN_LEVELS = ("critical", "error", "warning", "info", "debug", "trace")
@@ -87,7 +85,7 @@ def normalize_level(raw: str) -> str:
 
 
 def configure(*, level: str = "INFO", file_path: Path | str | None = None) -> None:
-    """给 :data:`LOG_ROOTS` 两个命名空间挂 handler 并设级别。**幂等**。
+    """给 :data:`LOG_ROOTS` 的命名空间挂 handler 并设级别。**幂等**。
 
     Args:
         level: 级别名（CLI / 环境变量的原始字符串即可，``resolve_level`` 负责翻译）。

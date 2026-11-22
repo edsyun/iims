@@ -37,7 +37,7 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
-from iims.core import config
+from iims_server.core import config
 
 from . import db, log_query, paths
 from .dao import instances as instances_dao

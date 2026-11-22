@@ -1,7 +1,7 @@
 # tests/test_server_logging_setup.py
 """`logging_setup` 的行为测试：幂等、级别、文件轮转、以及"未配置 = 静默"的姿态钉子。
 
-夹具自己快照/复位两棵命名空间 logger（handlers / level / propagate）——conftest 刻意
+夹具自己快照/复位命名空间 logger（handlers / level / propagate）——conftest 刻意
 **不**配置任何 handler（保持测试静默姿态），所以这里也不能依赖全局状态。
 """
 
@@ -19,7 +19,7 @@ from iims_server.cli import _serve_log_level
 
 @pytest.fixture()
 def clean_namespaces():
-    """用例前后把两棵命名空间 logger 复位成"干净未配置"状态（handler 全摘并关闭）。"""
+    """用例前后把命名空间 logger 复位成"干净未配置"状态（handler 全摘并关闭）。"""
     roots = [logging.getLogger(name) for name in logging_setup.LOG_ROOTS]
     saved = [(ns.handlers[:], ns.level, ns.propagate) for ns in roots]
 
@@ -66,9 +66,9 @@ def test_configure_makes_info_visible(clean_namespaces):
     ns = _ns("iims_server")
     assert ns.isEnabledFor(logging.INFO) is True
     assert ns.propagate is False
-    # 两个命名空间共用同一份 handler 实例（同一条记录只经过一棵树，不会双写）
+    # core 迁入后只剩一棵树：handler 直接挂在 iims_server 根上，core.* 继承它
     roots = [_ns(name) for name in logging_setup.LOG_ROOTS]
-    assert roots[0].handlers == roots[1].handlers
+    assert len(roots) == 1
     assert len(roots[0].handlers) == 1
     assert isinstance(roots[0].handlers[0], logging.StreamHandler)
 
@@ -87,7 +87,7 @@ def test_configure_output_format(clean_namespaces, capsys):
 def test_configure_debug_level_passes_debug(clean_namespaces):
     logging_setup.configure(level="debug")
     assert _ns("iims_server").isEnabledFor(logging.DEBUG) is True
-    assert _ns("iims").isEnabledFor(logging.DEBUG) is True
+    assert _ns("iims_server.core").isEnabledFor(logging.DEBUG) is True
 
 
 # ---------- 幂等 ----------

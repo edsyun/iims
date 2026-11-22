@@ -1,10 +1,50 @@
 # Changelog
 
 面向使用者的版本变更要点；完整提交历史见 `git log`，特性口径以 `docs/designs/` 各设计稿为准。
-版本号唯一来源是 `iims/__init__.py` 的 `__version__`（AGENTS.md §2 第 7 条）。
+版本号唯一来源是 `iims_server/__init__.py` 的 `__version__`（AGENTS.md §2 第 7 条）。
 
 发布机制：Jenkins 从 **master 分支**构建并产出镜像 `docker.tcc-cloud.com/psp/iims:<appVersion>`；
 生产机以 `.env` 的 `IIMS_VERSION` 拉取对应镜像（见 `docs/dev/prod-release-update.md`）。
+
+## 2.0.0（未发布）
+
+对应分支 `feature/2.0.0-server-only`。**不兼容变更：只保留服务端一个形态，桌面 GUI 与独立 CLI 均移除。**
+
+### 破坏性变更
+
+- **桌面 GUI 整体移除**：删除 `iims/ui/` 全部模块、`iims/main.py`、PySide6 依赖（`desktop` extra）、
+  Nuitka 打包脚本与三平台图标资源、`tests/test_ui.py`、`docs/dev/desktop-ui.md`、`docs/dev/packaging.md`。
+- **独立 CLI 一并移除**：删除 `iims/cli.py`、`iims/__main__.py`、`tests/test_cli.py` 与
+  `iims` 可执行命令；`python -m iims` 不再可用。原 `iims` 包已在本分支后续变更中整体并入 `iims_server`。
+  定时任务改由服务端内置调度器 + 飞书 / SMTP 通知实现。
+- **依赖精简**：`pyproject.toml` 删除 `desktop` 与 `build` extra、移除 `iims.ui` 包声明与
+  `iims` console script；唯一入口是 `iims-server`（`python -m iims_server`）。
+- **版本号默认值更新**：`docker-compose.yml` 镜像默认 tag 与 `build_and_push.sh` 默认标签
+  改为从 `iims_server.__version__` 派生（2.0.0），不再写死 1.1.6。
+
+### 合规清理
+
+- **默认巡检清单去除客户生产信息**：`iims_server/core/config.py` 的 `_DEFAULT_TARGETS_SPEC` 从 46 项
+  真实客户生产域名（含 `cdf-hn.com` 系列）改为 6 项通用示例目标，使用 RFC 2606 保留域名
+  （`example.com` / `example.org` / `example.net`）与"示例客户"占位。
+  服务端建项目本就不播种该清单（`dao/projects.create` 不传 `seed_defaults`），行为不受影响；
+  同步更新 config / projects / project_bundle 的相关测试断言。
+
+### 结构合并
+
+- **core 引擎并入服务端包**（分支 `feature/core-merge`）：`iims/core/` 整体迁入
+  `iims_server/core/`，`iims` 包删除；版本号唯一来源迁至 `iims_server/__init__.py`，
+  生产代码 / 测试 / 构建脚本 / 文档的 import 与路径同步改写。
+
+### 保留
+
+- 服务端（`iims_server`）行为不变，`core` 引擎已并入 `iims_server/core`；
+  `tests/test_server_package.py` 的「core / server 绝不 import Qt」硬边界继续保留为防御性守卫。
+
+### 升级注意
+
+- 1.x 桌面端与 CLI 用户请停留在 1.1.x；2.0.0 不提供桌面安装包、CLI 命令与迁移工具。
+- 服务端从 1.1.6 升级按 `docs/dev/prod-release-update.md` 既有流程执行，数据库迁移不受影响。
 
 ## 1.1.6（2026-11-22）
 

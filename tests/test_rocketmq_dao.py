@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from iims.core import secrets as core_secrets
+from iims_server.core import secrets as core_secrets
 from iims_server import secretstore
 from iims_server.dao import projects as projects_dao
 from iims_server.dao import rocketmq_clusters as dao

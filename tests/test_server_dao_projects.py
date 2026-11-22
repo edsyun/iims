@@ -41,7 +41,7 @@ def data_dir():
 @pytest.fixture
 def master_key():
     """写一把真主密钥到 IIMS_SECRET_KEY_PATH；webhook 加解密用例用。"""
-    from iims.core import secrets as core_secrets
+    from iims_server.core import secrets as core_secrets
 
     key = core_secrets.generate_key()
     core_secrets.write_key(paths.secret_key_file(), key)
@@ -90,7 +90,7 @@ def _json_entry(data_dir, slug):
 
 
 def _write_raw_json(data_dir, items):
-    from iims.core import config as core_config
+    from iims_server.core import config as core_config
 
     data_dir.mkdir(parents=True, exist_ok=True)
     core_config.write_json_atomic(data_dir / "projects.json", items)
@@ -100,7 +100,7 @@ def _write_raw_json(data_dir, items):
 
 def test_reconcile_adopts_json_only_project(server_conn, data_dir):
     """json 有、表没有 → 采纳（插行，`project_id` 沿用 json 的）。"""
-    from iims.core import projects as core_projects
+    from iims_server.core import projects as core_projects
 
     core_projects.save_projects(
         [
@@ -142,14 +142,14 @@ def test_reconcile_materializes_table_only_project(server_conn, data_dir):
     assert (entry["name"], entry["customer"], entry["note"]) == ("数据库巡检", "内部", "只存在于表")
     assert entry["project_id"] == "b" * 32
     assert entry["created_at"] == _TS
-    from iims.core import projects as core_projects
+    from iims_server.core import projects as core_projects
 
     assert core_projects.project_dir("p-0009").is_dir()
 
 
 def test_reconcile_syncs_json_metadata_into_table(server_conn, data_dir):
     """两边都有 → json 的 name/customer/note/project_id 同步进表。"""
-    from iims.core import projects as core_projects
+    from iims_server.core import projects as core_projects
 
     _insert_project_row(server_conn, "p-0001", "c" * 32, "旧名", customer="旧客户")
     core_projects.save_projects(
@@ -176,7 +176,7 @@ def test_reconcile_syncs_json_metadata_into_table(server_conn, data_dir):
 
 def test_reconcile_is_idempotent(server_conn, data_dir):
     """连跑两次：第二次三项计数全 0，且表内容与 projects.json 字节都不变。"""
-    from iims.core import projects as core_projects
+    from iims_server.core import projects as core_projects
 
     # 三类一次凑齐：json-only（采纳）、table-only（物化）、两边都有且不同（同步）
     core_projects.save_projects(
@@ -216,7 +216,7 @@ def test_reconcile_second_run_does_not_write_json(server_conn, data_dir, monkeyp
     `if materialized:` 去掉（无条件 `save_projects(merged)`），只靠字节断言的既有用例
     全绿。所以这里直接计数写盘调用。
     """
-    from iims.core import projects as core_projects
+    from iims_server.core import projects as core_projects
 
     calls: list[list[str]] = []
     real_save = core_projects.save_projects
@@ -263,7 +263,7 @@ def test_reconcile_never_clobbers_server_only_columns(server_conn, data_dir):
     一旦 `reconcile` 的 INSERT/UPDATE 顺手带上它们，**每个项目的调度配置都会在启动时被清空**，
     而且是静默的。所以六个列全部写成非默认值、对账后逐一断言原样保留。
     """
-    from iims.core import projects as core_projects
+    from iims_server.core import projects as core_projects
 
     _insert_project_row(
         server_conn, "p-0001", "a" * 32, "旧名", enabled=0, webhook="v1.SERVER-ONLY"
@@ -343,7 +343,7 @@ def test_reconcile_skips_when_schema_missing(server_conn, tmp_path):
 
 def test_create_project_is_the_single_write_point(server_conn, data_dir):
     """一次调用后：表有行、projects.json 有条目、`projects/<slug>/` 存在、报告目录**不**建。"""
-    from iims.core import projects as core_projects
+    from iims_server.core import projects as core_projects
 
     project = projects_dao.create(
         all_scope(),
@@ -378,7 +378,7 @@ def test_create_rejects_duplicate_and_occupied_slug(server_conn):
         projects_dao.create(all_scope(), server_conn, name="甲副本", slug="p-0001")
     assert "项目标识已存在：p-0001" in str(duplicate.value)
 
-    from iims.core import projects as core_projects
+    from iims_server.core import projects as core_projects
 
     core_projects.project_dir("p-0002").mkdir(parents=True, exist_ok=True)
     with pytest.raises(projects_dao.ProjectWriteError) as occupied:
@@ -521,7 +521,7 @@ def test_update_metadata_on_missing_project_is_permission_error(server_conn):
 # ============ delete ============
 
 def test_delete_cascades_items_and_removes_json_entry(server_conn, data_dir):
-    from iims.core import projects as core_projects
+    from iims_server.core import projects as core_projects
 
     created = projects_dao.create(all_scope(), server_conn, name="待删")
     slug = created.slug
@@ -569,7 +569,7 @@ def test_delete_crash_between_writes_is_healed_by_reconcile(server_conn, data_di
     """
     from contextlib import contextmanager
 
-    from iims.core import projects as core_projects
+    from iims_server.core import projects as core_projects
 
     created = projects_dao.create(all_scope(), server_conn, name="待删")
     slug = created.slug
@@ -612,7 +612,7 @@ def test_delete_crash_between_writes_is_healed_by_reconcile(server_conn, data_di
 # ============ webhook 密文 ============
 
 def test_set_webhook_enc_encrypts_bound_to_slug(server_conn, master_key):
-    from iims.core import secrets as core_secrets
+    from iims_server.core import secrets as core_secrets
     from iims_server import secretstore
 
     created = projects_dao.create(all_scope(), server_conn, name="甲")
@@ -665,7 +665,7 @@ def test_set_webhook_enc_master_key_overrides_env_key(
 
     两条路都要钉住：只测"传了就生效"会让"不传时的行为被顺手改掉"隐身，反之亦然。
     """
-    from iims.core import secrets as core_secrets
+    from iims_server.core import secrets as core_secrets
     from iims_server import secretstore
 
     created = projects_dao.create(all_scope(), server_conn, name="甲")
@@ -767,7 +767,7 @@ def test_list_visible_empty_scope_returns_nothing_and_reconcile_takes_no_scope(s
 
 def test_create_slug_matches_core_registry(server_conn, data_dir):
     """create 走的就是 core 的注册表：slug 分配与 core 规则一致（p-0001-<ascii 尾缀>）。"""
-    from iims.core import projects as core_projects
+    from iims_server.core import projects as core_projects
 
     created = projects_dao.create(all_scope(), server_conn, name="hainan prod")
     assert created.slug == "p-0001-hainan"

@@ -21,7 +21,7 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
-from iims.core import auth as core_auth  # noqa: E402
+from iims_server.core import auth as core_auth  # noqa: E402
 from iims_server import db, paths  # noqa: E402
 from iims_server.dao import audit as audit_dao  # noqa: E402
 from iims_server.dao import users as users_dao  # noqa: E402

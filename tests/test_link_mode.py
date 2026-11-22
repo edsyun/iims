@@ -13,9 +13,9 @@ from datetime import datetime, timedelta, timezone
 import pytest
 import requests
 
-import iims.core.checkers as checkers
-from iims.core import models as core_models
-from iims.core.models import ANY_HTTP_STATUS, Target
+import iims_server.core.checkers as checkers
+from iims_server.core import models as core_models
+from iims_server.core.models import ANY_HTTP_STATUS, Target
 
 pytest.importorskip("fastapi")
 

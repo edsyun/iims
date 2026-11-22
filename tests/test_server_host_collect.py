@@ -15,7 +15,7 @@ from datetime import datetime
 
 import pytest
 
-from iims.core import secrets as core_secrets
+from iims_server.core import secrets as core_secrets
 from iims_server import agent_collect, host_collect, secretstore
 from iims_server.collector.ssh_collector import COLLECTION_COMMANDS, HostInfo, MetricResult
 from iims_server.dao import host_monitor as host_dao

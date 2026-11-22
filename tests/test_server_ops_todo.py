@@ -15,8 +15,8 @@ import pytest
 
 pytest.importorskip("fastapi")
 
-from iims.core.db_models import DbCheck, DbInstance, DbInspectionReport  # noqa: E402
-from iims.core.models import InspectionReport, Target, TargetCheck  # noqa: E402
+from iims_server.core.db_models import DbCheck, DbInstance, DbInspectionReport  # noqa: E402
+from iims_server.core.models import InspectionReport, Target, TargetCheck  # noqa: E402
 from iims_server import (  # noqa: E402
     db,
     email_notify,
@@ -461,7 +461,7 @@ class TestNotifyNewTodos:
     def _configure_channels(self, server_conn, server_project):
         """配 webhook + SMTP：假 send 只替换**发送实现**，解密/配置读取走真路径
         （通道全被"未配置"跳过的话，sent=False、notified 永远是 0）。"""
-        from iims.core import secrets as core_secrets
+        from iims_server.core import secrets as core_secrets
         from iims_server import secretstore
 
         core_secrets.write_key(paths.secret_key_file(), core_secrets.generate_key())

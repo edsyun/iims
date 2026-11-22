@@ -17,7 +17,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 
-from iims.core.host_thresholds import (
+from iims_server.core.host_thresholds import (
     DISK_WARN_PERCENT,
     DISK_WATCH_PERCENT,
     KIND_BAD,
@@ -28,7 +28,7 @@ from iims.core.host_thresholds import (
     disk_warn_percent,
     host_verdict,
 )
-from iims.core.report import safe_name_component
+from iims_server.core.report import safe_name_component
 
 from .. import rbac, secretstore
 from ..collector.ssh_collector import COLLECTION_COMMANDS, MetricSpec

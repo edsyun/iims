@@ -30,7 +30,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from iims.core.share import ShareError, send_feishu_webhook
+from iims_server.core.share import ShareError, send_feishu_webhook
 
 from . import email_notify, secretstore
 from .dao import inspection_runs as runs_dao

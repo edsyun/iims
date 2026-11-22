@@ -301,7 +301,7 @@ docker compose down -v               # ⚠️ 删卷（清掉 iims.db + secret.k
 | `IIMS_CONTEXT_PATH` | ``（空 = 根路径）` | 应用 context path，设为 `/iims` 后所有路由前缀、静态文件挂载点自动加上 `/iims` |
 | `TZ` | `Asia/Shanghai` | 容器时区 |
 
-> **镜像 tag 与源码版本的关系**：应用版本号唯一来源是 `iims/__init__.py` 的 `__version__`
+> **镜像 tag 与源码版本的关系**：应用版本号唯一来源是 `iims_server/__init__.py` 的 `__version__`
 > （`AGENTS.md` §2 第 7 条），`/about`、`/site` 徽标、报告页脚、配置包信封与打包产物都从它派生。
 > `IIMS_VERSION` 只是**镜像 tag**，随发版一起 bump，不是第二处版本来源。升级前先确认
 > Jenkins 已产出对应 tag 的镜像；镜像尚未产出时，在 `.env` 里显式写

@@ -31,7 +31,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import RedirectResponse
 
-from iims.core import log_view
+from iims_server.core import log_view
 
 from .. import api_call_stats, rbac
 from ..dao import log_api_daily as log_api_daily_dao

@@ -1,5 +1,5 @@
 # tests/test_core_ngx_lite.py
-"""`iims/core/ngx_lite.py`（edge_json lite 取数纯函数层）的用例。
+"""`iims_server/core/ngx_lite.py`（edge_json lite 取数纯函数层）的用例。
 
 **全部离线、零 I/O**：直接喂手造行 / 行 dict，不碰文件系统（文件与目录的用例
 在 test_server_ngx_lite_source.py）。
@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import json
 
-from iims.core import log_view, ngx_lite
+from iims_server.core import log_view, ngx_lite
 
 DAY = "2026-11-15"
 

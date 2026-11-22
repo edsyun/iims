@@ -11,7 +11,7 @@ import sqlite3
 
 import pytest
 
-from iims.core import project_bundle as core_bundle
+from iims_server.core import project_bundle as core_bundle
 from iims_server import db, paths  # noqa: E402
 from iims_server.dao import instances as instances_dao  # noqa: E402
 from iims_server.dao import host_monitor as host_dao  # noqa: E402
@@ -26,7 +26,7 @@ pytest.importorskip("httpx")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from iims.core import auth as core_auth  # noqa: E402
+from iims_server.core import auth as core_auth  # noqa: E402
 from iims_server import secretstore  # noqa: E402
 from tests.conftest import extract_csrf  # noqa: E402
 

@@ -442,7 +442,7 @@ def test_run_due_uses_the_real_collector_path(scheduled_db, monkeypatch):
     `host_collect.collect_all_hosts`，所以 `collect_hosts`（凭据装载 / 停用过滤 / 落库）
     整条真实代码都跑到了，且**不发任何网络请求**。
     """
-    from iims.core import secrets as core_secrets
+    from iims_server.core import secrets as core_secrets
     from iims_server.collector.ssh_collector import MetricResult
     from iims_server.models import now_text
 

@@ -32,7 +32,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import RedirectResponse
 
-from iims.core import config
+from iims_server.core import config
 
 from .. import rbac, secretstore, sync_check
 from ..dao import audit as audit_dao

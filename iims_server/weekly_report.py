@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
-from iims.core.host_thresholds import (
+from iims_server.core.host_thresholds import (
     DISK_WARN_PERCENT,
     DISK_WARN_PERCENT_LARGE,
     DISK_WATCH_PERCENT,

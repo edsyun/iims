@@ -25,14 +25,14 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e '.[server,test]'
 
-      - name: 跑服务端测试
+      - name: 跑全部测试
         run: |
-          python -m pytest -q --ignore=tests/test_ui.py
+          python -m pytest -q
 
-      - name: Qt 边界硬约束自检（与 tests/test_server_package.py 同源）
+      - name: 无 Qt 依赖硬约束自检（2.0.0 起全仓库禁止 PySide6 / PyQt）
         run: |
-          ! grep -rnE "^\s*(import\s+([A-Za-z0-9_.]+,\s*)*(PySide6|PyQt[0-9]?|iims\.(ui|main))\b|from\s+(PySide6|PyQt[0-9]?|iims\.(ui|main))\b|from\s+iims\s+import\s+(\(|(ui|main)\b))" \
-            iims/core/ iims_server/ --include=*.py
+          ! grep -rnE "^\s*(import\s+([A-Za-z0-9_.]+,\s*)*(PySide6|PyQt[0-9]?)\b|from\s+(PySide6|PyQt[0-9]?)\b)" \
+            iims_server/ --include=*.py
 
       - name: 凭据门禁（禁止真实口令出现在代码/文档中）
         run: |

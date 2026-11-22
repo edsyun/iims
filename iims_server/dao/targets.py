@@ -43,7 +43,7 @@ import uuid
 from datetime import datetime
 from typing import Iterable, Sequence
 
-from iims.core import models as core_models
+from iims_server.core import models as core_models
 
 from .. import db
 from ..models import HttpTarget, NewTarget, now_text

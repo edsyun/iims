@@ -5,11 +5,11 @@
 ## 1. 命名与组织
 
 - 一个模块对应一个 `tests/test_<模块>.py`；数据库相关用 `test_db_*.py`（如 `test_db_checkers.py`）；
-  界面层相关用例放 `tests/test_ui.py`。
+  服务端 Web 相关用 `test_server_web_*.py`。2.0.0 起无界面层用例（`tests/test_ui.py` 已随桌面 GUI 删除）。
 - 全部用例**离线**：不连真实数据库、不发外部网络请求（硬性边界，见 AGENTS.md §2 第 2 条）。
 - 会落盘的用例必须先重定向数据目录（`config.DATA_DIR` / `config.REPORTS_DIR` /
   `report_module.REPORTS_DIR` / `db_config.DATA_DIR`），否则会污染真实的 `~/Documents/巡检报告`。
-  现成范例：`scripts/smoke_ui.py`、`tests/test_config.py`。
+  现成范例：`tests/test_config.py`。
 
 ## 2. 数据库用例的统一模式
 
@@ -32,8 +32,8 @@ check = check_db_instance(instance, _connect=lambda i: fake)
 | 现象 | 真相 |
 | --- | --- |
 | 分组统计断言写成不可能的值 | 测试错，不是实现错 |
-| `dlg.echoMode() == 2` 恒为 False | PySide6 6.11 枚举不能与 `int` 比较，要用 `QLineEdit.EchoMode.Password` |
-| 越界端口断言失败 | `QSpinBox` 会 clamp 到 `range()` 内，需先临时放宽 `setRange` |
+| 路由返回 404 而页面存在 | 多半是注册顺序问题（静态段须先于动态段），见 `docs/dev/pitfalls.md` |
+| 报告数字与预期差 1 | `Slow_queries` 是跨轮差分隔轮口径，先查基线文件而非改断言 |
 
 遇到失败先判断是「实现错」还是「测试错」，**不确定就问**。不要为了绿灯去改实现或放宽断言。
 
@@ -55,27 +55,20 @@ assert "<td>订单库</td><td>MySQL</td><td>8.0.36</td>" in html
 （原 `test_render_markdown_*` 的计数、明细字段、各系统汇总数字、口径说明等断言并入
 `test_render_html_*`）。
 
-## 5. 离屏冒烟（不入 pytest 集合）
+## 5. 冒烟脚本（不入 pytest 集合）
 
-`scripts/smoke_ui.py` 覆盖 `MainWindow` 完整流程：真实 `QThread` 跨线程信号 + 假驱动，
-跑完即删临时目录，**不进 pytest 集合**。
+2.0.0 起桌面端离屏冒烟（`scripts/smoke_ui.py`）已随 GUI 删除；服务端冒烟保留：
 
 ```bash
-QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py
+.venv311/bin/python scripts/smoke_server.py    # 真 uvicorn + 真 HTTP（连本地回环）
+.venv311/bin/python scripts/smoke_docker.py    # Docker 镜像冒烟（需先起 compose）
 ```
-
-覆盖点：窗口构造 / 表格建模 / 历史列表（仅 HTML，忽略 `.md`）/ 对话框校验 /
-mock 整轮巡检落盘与状态栏 / **不自动弹预览** / 预览入口 / 分享（微信剪贴板 + 飞书 mock）/
-页签结构 / 链式巡检与合并报告 / 慢 SQL TopN 与面板 / 停止联动。
-
-调消息框请 monkeypatch `QMessageBox.*`（离屏下模态会阻塞），参考该脚本的 `fake_info` / `fake_warn`。
 
 ## 6. 命令
 
 ```bash
-.venv/bin/python -m pytest -q                                          # 单元测试
-QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py         # 界面离屏冒烟
-.venv311/bin/python -m pytest -m browser -q --ignore=tests/test_ui.py  # 浏览器车道（opt-in）
+.venv311/bin/python -m pytest -q                        # 全部测试（离线）
+.venv311/bin/python -m pytest -m browser -q             # 浏览器车道（opt-in）
 ```
 
 **浏览器渲染层的功能用例**（真 Chromium + 真 uvicorn）不属离线口径，单独住 `tests/browser/`；

@@ -1,5 +1,5 @@
 # iims_server/executor.py
-"""巡检执行器（S3）：复用 `iims.core` 引擎，全局并发 1，重入跳过，停止不落盘。
+"""巡检执行器（S3）：复用 `iims_server.core` 引擎，全局并发 1，重入跳过，停止不落盘。
 
 线程模型（**两条路别混**）：
 
@@ -31,11 +31,11 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Callable
 
-from iims.core import db_engine, engine
-from iims.core import models as core_models
-from iims.core import report as core_report
-from iims.core.models import InspectionReport
-from iims.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_verdict
+from iims_server.core import db_engine, engine
+from iims_server.core import models as core_models
+from iims_server.core import report as core_report
+from iims_server.core.models import InspectionReport
+from iims_server.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_verdict
 
 from . import db, host_collect, paths, secretstore
 from . import ai_advisor
@@ -1120,7 +1120,7 @@ def collect_hosts_for_report(
 
     返回 ``{"hosts": [...], "total"/"ok"/"warn"/"unseen": int, "note": str}``；每台主机是
     ``{"ip","type","environment","summary"}``——**不再有** ``over_threshold``：结论由
-    :func:`iims.core.host_thresholds.host_verdict` 现算（派生状态不落库，于是"落盘那份"与
+    :func:`iims_server.core.host_thresholds.host_verdict` 现算（派生状态不落库，于是"落盘那份"与
     "从 DB 重建那份"不可能分叉）。旧轮次的快照里可能仍带这个键，那是历史数据，读侧
     （``core.report`` 的主机分区）已不读它。``summary`` 是 ``{metric_name: 值}``
     （``host_dao.get_metrics_summary`` 的既有形状）。
@@ -1655,7 +1655,7 @@ def _build_host_trends(
 
 def _db_report_from_rows(run: sqlite3.Row, rows: list[sqlite3.Row]):
     """把 `item_result` 的 DB 行还原成 `DbInspectionReport`。"""
-    from iims.core.db_models import (
+    from iims_server.core.db_models import (
         DbCheck,
         DbInspectionReport,
         DbInstance,

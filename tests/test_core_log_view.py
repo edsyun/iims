@@ -1,5 +1,5 @@
 # tests/test_core_log_view.py
-"""`iims/core/log_view.py` 的纯函数用例（不碰库、不碰模板）。
+"""`iims_server/core/log_view.py` 的纯函数用例（不碰库、不碰模板）。
 
 这一层的价值全在"细节口径"上，所以用例按口径分组：
 
@@ -16,7 +16,7 @@ from datetime import date, datetime
 
 import pytest
 
-from iims.core import log_view
+from iims_server.core import log_view
 
 TODAY = date(2026, 11, 13)
 

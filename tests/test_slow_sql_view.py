@@ -5,8 +5,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from iims.core.db_models import SlowSqlEntry
-from iims.core.slow_sql_view import build_slow_sql_view
+from iims_server.core.db_models import SlowSqlEntry
+from iims_server.core.slow_sql_view import build_slow_sql_view
 
 
 def _entry(**kw):

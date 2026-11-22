@@ -12,8 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from iims.core.config import DB_SLOW_SQL_TOP_N
-from iims.core.db_models import DbInstance, SlowSqlEntry
+from iims_server.core.config import DB_SLOW_SQL_TOP_N
+from iims_server.core.db_models import DbInstance, SlowSqlEntry
 from iims_server import llm_gateway, slow_sql_diagnostics
 from iims_server.alert_engine import process_alerts_for_run
 from iims_server.dao import alert_snapshots as snapshots_dao
@@ -462,7 +462,7 @@ def _diag_item(template: str) -> dict:
 
 class TestDiagnosisEndpoint:
     def _seed(self, server_app, host="10.0.0.9", port=3306):
-        from iims.core import secrets as core_secrets
+        from iims_server.core import secrets as core_secrets
         from iims_server import db, paths
         from iims_server.dao import instances as instances_dao
         from iims_server.dao import projects as projects_dao

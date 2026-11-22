@@ -17,7 +17,7 @@
 
 import pytest
 
-import iims.core.storage as storage
+import iims_server.core.storage as storage
 
 
 @pytest.fixture(autouse=True)
@@ -159,7 +159,7 @@ def server_app(tmp_path, monkeypatch):
     monkeypatch.setenv("IIMS_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("IIMS_SECRET_KEY_PATH", str(tmp_path / "etc" / "secret.key"))
 
-    from iims.core import secrets as core_secrets
+    from iims_server.core import secrets as core_secrets
     from iims_server import db, paths
     from iims_server.web.app import create_app
 
@@ -209,7 +209,7 @@ def login(server_client):
 @pytest.fixture
 def server_user(server_app):
     """在 server_app 的库里建一个**普通用户**（无任何项目授权），返回 ``(user, password)``。"""
-    from iims.core import auth as core_auth
+    from iims_server.core import auth as core_auth
     from iims_server import db, paths
     from iims_server.dao import users as users_dao
 
@@ -224,7 +224,7 @@ def server_user(server_app):
 @pytest.fixture
 def server_admin(server_app):
     """在 server_app 的库里建一个超级管理员，返回 ``(user, password)``。"""
-    from iims.core import auth as core_auth
+    from iims_server.core import auth as core_auth
     from iims_server import db, paths
     from iims_server.dao import users as users_dao
 

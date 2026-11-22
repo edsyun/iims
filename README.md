@@ -2,8 +2,11 @@
 
 **Intelligent Inspection Management System**：连上 VPN 后一键巡检 HTTPS 应用、
 MySQL / Redis / Doris 数据库与 Linux 主机（外加 Flink CDC / RocketMQ / K8s 三类中间件），
-产出自包含 HTML 日报与 Excel 周报，可分享到飞书群或微信；服务端另有指标时序、
-主动告警、邮件通知与大模型 AI 解读。
+产出自包含 HTML 日报与 Excel 周报，可分享到飞书群或微信；另有指标时序、主动告警、
+邮件通知与大模型 AI 解读。
+
+> **2.0.0 起只保留服务端一个形态**：桌面 GUI 与独立命令行工具均已彻底移除，
+> 唯一入口是 `iims-server`。1.x 的桌面端 / CLI 用户请停留在 1.1.x。
 
 > **面向改代码的代理与开发者** 的约定（分层边界、指标口径、测试写法、报告布局等）在
 > [`AGENTS.md`](AGENTS.md) 及其子文档 [`docs/dev/`](docs/dev/)；**用户操作手册**在
@@ -13,18 +16,18 @@ MySQL / Redis / Doris 数据库与 Linux 主机（外加 Flink CDC / RocketMQ / 
 
 ## 形态与版本
 
-IIMS（当前 v1.1.6，版本号唯一来源 `iims/__init__.py`）有三种**可独立部署**的形态。
-日常推荐**服务端**，桌面端已冻结。
+IIMS（当前 v2.0.0，版本号唯一来源 `iims_server/__init__.py`）在 2.0.0 起是**单一形态**：服务端。
 
 | 形态 | 入口 | 状态 | 用途 |
 | --- | --- | --- | --- |
-| **服务端**（v1.0 起唯一主线） | `iims-server` / `python -m iims_server` | 主动维护 | Web 多用户 / 多项目 / 4 角色 / 项目级隔离：一键巡检（HTTP + DB + 主机 + 中间件）+ 主机 SSH/agent 采集 + 飞书/邮件通知 + 指标时序与主动告警 + 周报 Excel + 结构对比 + 日志/慢 SQL/入口/接口看板 + 数据对账 + 资产台账 + 运维待办 + 大模型 AI 解读 |
-| **桌面端** | `python -m iims`（不带参数） | **v1.0 起冻结，只修 bug** | PySide6 单机 GUI，登录 + 选项目 + 两个页签 + 链式一键巡检 |
-| **命令行** | `iims` / `python -m iims --help` | 跟随核心 | 同一套 `core` 引擎，无图形环境可跑（服务器 / cron / CI）；**不校验登录密码**，用 `--project` 指定项目 |
+| **服务端**（唯一入口） | `iims-server` / `python -m iims_server` | 主动维护 | Web 多用户 / 多项目 / 4 角色 / 项目级隔离：一键巡检（HTTP + DB + 主机 + 中间件）+ 主机 SSH/agent 采集 + 飞书/邮件通知 + 指标时序与主动告警 + 周报 Excel + 结构对比 + 日志/慢 SQL/入口/接口看板 + 数据对账 + 资产台账 + 运维待办 + 大模型 AI 解读 |
 
-v1.0 起**多项目**（一个项目 = 一套检查项 + 数据库实例 + 主机 + 中间件对象 + 报告目录）。
-桌面端从 v0.3 起有本地登录门槛（密码哈希，**不是加密边界**；忘记可在数据目录删 `auth.json` 重置）。
-服务端自带多用户 + 角色鉴权，详见 [`docs/user-guide/`](docs/user-guide/)。
+2.0.0 是**不兼容变更**：桌面 GUI（`iims/ui/`、`iims/main.py`、PySide6 依赖、Nuitka 打包脚本与图标资源）
+与独立命令行工具（`iims/cli.py`、`iims/__main__.py`、`iims` 可执行命令）均已整体移除。
+原 `iims/core` 引擎已整体并入 `iims_server/core`，版本号来源也迁至 `iims_server/__init__.py`；
+Python 包只剩 `iims_server` 一个，**不再提供任何可运行入口**（唯一入口是 `iims-server`）。
+多项目（一个项目 = 一套检查项 + 数据库实例 + 主机 + 中间件对象 + 报告目录）与
+服务端多用户 + 角色鉴权见 [`docs/user-guide/`](docs/user-guide/)。
 
 ---
 
@@ -119,9 +122,6 @@ v1.0 起**多项目**（一个项目 = 一套检查项 + 数据库实例 + 主�
 
 | 文件 | 内容 |
 | --- | --- |
-| `docs/ui/index.html` | 巡检管理（桌面端） |
-| `docs/ui/database.html` | 数据库巡检（桌面端） |
-| `docs/ui/database-slow-sql.html` | 慢 SQL 监控 Top10（桌面端） |
 | `docs/ui/host-resource-overview-web.html` | 主机资源监控一览表（Web 版） |
 | `docs/ui/host-resource-overview-report.html` | 主机资源监控一览表（报告版） |
 | `docs/ui/log-dashboard.html` | 日志监控看板 |
@@ -133,19 +133,15 @@ v1.0 起**多项目**（一个项目 = 一套检查项 + 数据库实例 + 主�
 
 ## 安装
 
-需要 **Python 3.11+**（服务端强制；桌面端 / CLI 也建议 3.11+）。
+需要 **Python 3.11+**。
 
 ```bash
-# 桌面端 + CLI（v1.0 起只修 bug）
-python3 -m venv .venv
-.venv/bin/pip install -e '.[desktop]'
-
-# 服务端（**v1.0 唯一主线**，无 PySide6）
+# 服务端（主线；无 PySide6，无 Qt）
 python3.11 -m venv .venv311
 .venv311/bin/pip install -e '.[server]'
 
 # 参与开发（含测试依赖）
-.venv311/bin/pip install -e '.[desktop,server,test]'
+.venv311/bin/pip install -e '.[server,test]'
 ```
 
 > ⚠️ **新增 Python 子包必须同步 `pyproject.toml` 的 `[tool.setuptools] packages`**。
@@ -174,59 +170,12 @@ python3.11 -m venv .venv311
 `IIMS_BASE_URL`（通知里的报告链接前缀）、`IIMS_SELF_NOTIFY_WEBHOOK`（自监控飞书）、
 `IIMS_LLM_BASE_URL/_API_KEY/_MODEL/...`（大模型 env 兜底，页面配置优先）。
 
-### 桌面端（已冻结）
-
-```bash
-.venv/bin/python -m iims        # 不带参数 → 启动图形界面
-```
-
-1. 连上 VPN，选数据存储目录（首次），按提示创建本地密码
-2. 选 / 建项目 → 在「HTTPS 巡检」页签确认监控项
-3. 在「数据库巡检」页签**新增实例**（选类型自动填默认端口：3306 / 6379 / 9030）
-4. 点顶部**一键巡检** —— 先跑 HTTPS 再跑数据库，进度条按总量推进
-5. 结束后自动落盘**一份合并报告**（不弹窗；在「历史报告」里按需预览）
-
-> 未启用任何数据库实例时，一键巡检只跑 HTTPS。
-
-### 命令行（无图形环境）
-
-```bash
-.venv/bin/iims --help          # 等价于 python -m iims.cli --help
-```
-
-| 参数 | 说明 |
-| --- | --- |
-| `--list-targets` | 仅打印本次将巡检的目标后退出 |
-| `-t, --targets FILE` | 指定目标清单 JSON（默认读已配置清单或内置默认项） |
-| `-o, --output-dir DIR` | 报告输出目录（默认 `~/Documents/巡检报告`） |
-| `-c, --concurrency N` | 并发数，默认 8 |
-| `--timeout SECONDS` | 覆盖每个目标的超时秒数 |
-| `--share-feishu` / `--webhook URL` | 生成后分享到飞书群 |
-| `-q, --quiet` | 精简输出：仅打印报告文件路径 |
-
-**退出码**：`0` 全部正常 · `1` 存在异常项 · `2` 参数 / 配置 / 写入 / 分享失败。
-
-```bash
-# 每天 7:30 巡检并分享到飞书
-30 7 * * * cd /opt/iims && .venv/bin/iims -q --share-feishu
-```
+> 定时任务不再通过独立 CLI 实现——服务端自带调度器与通知通道（飞书 / SMTP），
+> 在 Web 上配置项目巡检计划即可。运维子命令见上一节 `iims-server --help`。
 
 ---
 
 ## 数据文件位置
-
-### 桌面端 / CLI
-
-| 内容 | 路径 |
-| --- | --- |
-| 监控项目标 | `~/Library/Application Support/IIMS/targets.json`（Windows：`%APPDATA%\IIMS`；Linux：`$XDG_DATA_HOME/IIMS`） |
-| 数据库实例 | 同目录 `db_instances.json` |
-| 分享配置 | 同目录 `share.json` |
-| 巡检报告 | `~/Documents/巡检报告/YYYY-MM-DD.html` |
-
-- 配置文件**损坏时自动改名备份**（`*.corrupt-<时间戳>.json`）并重置为空列表，界面会提示；
-- 保存采用「写临时文件 + 原子替换」，中途失败不会损坏原配置。
-- `auth.json`（密码哈希）在该目录下；`db_instances.json` / `share.json` 是**明文**（缩小泄露面靠"不显示 / 不打印"，未做加密）。
 
 ### 服务端
 
@@ -271,10 +220,9 @@ $IIMS_DATA_DIR/                          # 默认 ~/.local/share/iims
 ## 开发
 
 ```bash
-.venv311/bin/python -m pytest -q                                      # 单元测试（全部离线：不连真实数据库 / 不发外部网络请求）
-.venv311/bin/python -m pytest -q --ignore=tests/test_ui.py            # 服务端测试（无 Qt）
-QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py        # 桌面端离屏冒烟（不入 pytest）
-.venv311/bin/python scripts/smoke_server.py                           # 服务端冒烟（真 uvicorn + 真 HTTP）
+.venv311/bin/python -m pytest -q                    # 全部测试（离线：不连真实数据库 / 不发外部网络请求）
+.venv311/bin/python scripts/smoke_server.py         # 服务端冒烟（真 uvicorn + 真 HTTP）
+.venv311/bin/python scripts/smoke_docker.py         # Docker 镜像冒烟（需先起 compose）
 ```
 
 **浏览器自动化车道（opt-in）**：默认套件不含它，缺 Chromium 时用例 skip 而不是红。
@@ -284,7 +232,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py        # 桌面�
 
 ```bash
 .venv311/bin/pip install -e '.[browser]' && .venv311/bin/python -m playwright install chromium
-.venv311/bin/python -m pytest -m browser -q --ignore=tests/test_ui.py
+.venv311/bin/python -m pytest -m browser -q
 ```
 
 **Docker 部署**：
@@ -310,18 +258,17 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='YourPass' iims \
 
 ---
 
-## 打包
+## 发布与部署
 
-桌面端用 Nuitka 生成三平台应用；图标由 `assets/make_icon.py` 生成（打包脚本对图标是**可选**
-的——图标缺失时构建照常进行）。
-完整步骤、图标几何常量、三平台产物清单见 [`docs/dev/packaging.md`](docs/dev/packaging.md)。
+服务端发布包（`RELEASE.md`）与 Docker 镜像构建走 [`scripts/build_and_push.sh`](scripts/build_and_push.sh)，
+版本号默认从 `iims_server.__version__` 派生；完整部署见 `docs/dev/prod-deploy.md`。
 
 ---
 
 ## 已知限制
 
-- **桌面端 v1.0 起冻结**：只修 bug、不加新功能；新功能只在服务端加
-- **数据库支持**：MySQL / Redis / Doris；新增类型需在 `core/db_checkers.py` 加分支
+- **仅服务端形态**：2.0.0 起桌面 GUI 与独立命令行工具均已移除，唯一入口是 `iims-server`
+- **数据库支持**：MySQL / Redis / Doris；新增类型需在 `iims_server/core/db_checkers.py` 加分支
 - **主机采集**：只覆盖 Linux（命令用 `top -bn1` / `df -P` / `systemctl`）
 - **趋势与告警只覆盖已登记指标**：时序只写主机指标 / 数据库 Prometheus 指标 / 中间件裸值 /
   证书剩余天数；慢 SQL（累计 / 窗口口径）不进时序；主动告警只做阈值型检测（见上），

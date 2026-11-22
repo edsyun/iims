@@ -10,20 +10,20 @@ from datetime import datetime, timezone
 
 import pytest
 
-from iims.core.db_models import (
+from iims_server.core.db_models import (
     DbCheck,
     DbInspectionReport,
     DbInstance,
     SlowSqlEntry,
 )
-from iims.core.models import (
+from iims_server.core.models import (
     InspectionReport,
     Target,
     TargetCheck,
     app_of,
     system_of,
 )
-from iims.core.report import (
+from iims_server.core.report import (
     MAX_NAME_COMPONENT,
     render_html,
     report_date_of,
@@ -291,7 +291,7 @@ def test_render_html_blank_project_name_falls_back_to_plain_output():
 
 def test_render_html_footer_carries_version():
     """报告页脚末尾带工具版本号（报告是被分享/归档的产物，便于追溯）。"""
-    from iims import version_string
+    from iims_server import version_string
 
     checks = [_check("a", "ok", http_status=200)]
     html = render_html(_report(checks), project_name="中免海南")

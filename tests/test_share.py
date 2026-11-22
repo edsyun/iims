@@ -4,10 +4,10 @@ from datetime import datetime, timezone
 
 import pytest
 
-import iims.core.config as config
-from iims.core import share
-from iims.core.models import InspectionReport, Target, TargetCheck
-from iims.core.report import write_html_report
+import iims_server.core.config as config
+from iims_server.core import share
+from iims_server.core.models import InspectionReport, Target, TargetCheck
+from iims_server.core.report import write_html_report
 
 
 def _check(name, verdict, url=None, *, warning=False, http_status=None,
@@ -83,7 +83,7 @@ def test_build_share_text_from_html(tmp_path):
 
 def test_build_share_text_parses_footer_with_version(tmp_path):
     """页脚末尾的版本号不得干扰"计数"与"时间"的解析（v0.5 追加）。"""
-    from iims import version_string
+    from iims_server import version_string
 
     report = _report(_mixed_checks())
     path = write_html_report(report, reports_dir=tmp_path, project_name="中免海南")

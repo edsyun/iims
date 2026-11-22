@@ -2,7 +2,7 @@
 """入口看板 lite 数据源：共享日志目录的发现 / 扫描 / TTL 缓存（I/O 层）。
 
 分层见 docs/designs/2026-11-15-ngx-lite-dashboard-design.md §2/§3/§4/§5：
-行解析 / 单趟聚合 / finalize 的纯函数在 `iims.core.ngx_lite`；本模块只做 I/O——
+行解析 / 单趟聚合 / finalize 的纯函数在 `iims_server.core.ngx_lite`；本模块只做 I/O——
 按环境变量 `IIMS_NGX_LITE_DIR` 指向的共享目录（**每台入口机一个子目录**，
 edge_json 无 node 字段，节点维度 = 子目录名，目录枚举而非用户输入）圈文件、
 吐行、把 finalize 行集缓存住。
@@ -37,7 +37,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import IO, Any
 
-from iims.core import ngx_lite
+from iims_server.core import ngx_lite
 
 from . import log_query
 

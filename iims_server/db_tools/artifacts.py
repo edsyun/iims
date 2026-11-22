@@ -22,8 +22,8 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from iims.core.projects import is_safe_slug
-from iims.core.report import safe_name_component
+from iims_server.core.projects import is_safe_slug
+from iims_server.core.report import safe_name_component
 from iims_server import paths
 
 __all__ = ["list_scripts", "script_filename", "write_script"]

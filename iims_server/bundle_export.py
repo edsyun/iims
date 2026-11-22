@@ -44,7 +44,7 @@ import logging
 import sqlite3
 from typing import Sequence
 
-from iims import version_string
+from iims_server import version_string
 from iims_server.models import DbInstance, HttpTarget, Project
 
 from . import secretstore

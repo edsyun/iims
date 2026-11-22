@@ -25,7 +25,7 @@
 from __future__ import annotations
 
 import pytest
-from iims import version_string
+from iims_server import version_string
 
 from tests.browser._functional_helpers import create_project, unique
 from tests.browser.conftest import ADMIN_USERNAME, VIEWER_USERNAME, grant_project_role
@@ -275,7 +275,7 @@ def test_footer_shows_version(logged_in_page):
     """TC-SHELL-007：页脚显示版本号，且不夹带登录用户名。
 
     版本号只有一个来源（AGENTS.md §2 第 7 条）：页脚 `{{ version }}` 由
-    `rendering.py` 注入 `iims.version_string()`——测试进程现算同一个值比对，
+    `rendering.py` 注入 `iims_server.version_string()`——测试进程现算同一个值比对，
     钉住"页脚版本 = 唯一来源"而不是随便一个写死的字符串。页脚只有
     版本 / 产品名 / 产品介绍链接，绝不出现当前登录用户名。
     """

@@ -8,13 +8,13 @@ from pathlib import Path
 
 import pytest
 
-import iims.core.config as config
-import iims.core.db_config as db_config
-import iims.core.project_bundle as pb
-import iims.core.projects as projects
-import iims.core.report as report_module
-from iims.core.db_models import DbInstance
-from iims.core.models import Target
+import iims_server.core.config as config
+import iims_server.core.db_config as db_config
+import iims_server.core.project_bundle as pb
+import iims_server.core.projects as projects
+import iims_server.core.report as report_module
+from iims_server.core.db_models import DbInstance
+from iims_server.core.models import Target
 
 PASSPHRASE = "口令-123456"
 
@@ -138,17 +138,17 @@ def test_export_requires_projects_and_passphrase(bundle_env, tmp_path):
 
 
 def test_export_all_projects_into_one_bundle(bundle_env, tmp_path):
-    """导出全部项目：一个包里装 3 个项目、共 46 条检查项（按系统拆分）。"""
+    """导出全部项目：一个包里装 3 个项目、共 6 条示例检查项（按系统拆分）。"""
     initialized = projects.initialize_projects()
-    assert [projects.count_project_items(p.slug)[0] for p in initialized.created] == [8, 19, 19]
+    assert [projects.count_project_items(p.slug)[0] for p in initialized.created] == [2, 2, 2]
 
     out = _export(projects.load_projects(), tmp_path / "全部.iims.json")
 
     bundle = pb.read_bundle(out, passphrase=PASSPHRASE)
 
     assert len(bundle.projects) == 3
-    assert bundle.item_count() == 46
-    assert sorted(p.item_count() for p in bundle.projects) == [8, 19, 19]
+    assert bundle.item_count() == 6
+    assert sorted(p.item_count() for p in bundle.projects) == [2, 2, 2]
 
 
 # ============ 口令与篡改 ============
@@ -610,8 +610,8 @@ def test_export_then_import_roundtrip_of_initialized_projects(bundle_env, tmp_pa
 
     assert len(report.created) == 3
     counts = [projects.count_project_items(p.slug)[0] for p in report.created]
-    assert sorted(counts) == [8, 19, 19]
-    assert sum(counts) == 46
+    assert sorted(counts) == [2, 2, 2]
+    assert sum(counts) == 6
 
 
 # ---------- 主机清单的**存在性**语义（presence，不是"空不空"） ----------
@@ -634,7 +634,7 @@ def test_build_payload_omits_hosts_key_when_caller_has_no_host_data(bundle_env, 
 
 def test_build_payload_includes_hosts_key_when_supplied(bundle_env, tmp_path):
     """给了 ``host_assets``（哪怕是空 dict）⇒ 每个项目都带该键（空项目带空列表）。"""
-    from iims.core.models import HostAsset
+    from iims_server.core.models import HostAsset
 
     project = _make_project("带主机数据项目", targets=[_target("甲-门户")])
 
@@ -718,7 +718,7 @@ _BAD_HASHES = ["", "zzz", "a" * 63, "a" * 64 + "x", "0x" + "a" * 62]
 
 def test_host_asset_token_fields_roundtrip(bundle_env, tmp_path):
     """带令牌哈希的主机条目：解析保留、to_dict 回写、创建时间随行。"""
-    from iims.core.models import HostAsset
+    from iims_server.core.models import HostAsset
 
     asset = HostAsset(ip="10.0.0.10", agent_token_hash=_TOKEN_HASH,
                       agent_token_created_at="2026-11-08T10:00:00+08:00")
@@ -732,7 +732,7 @@ def test_host_asset_token_fields_roundtrip(bundle_env, tmp_path):
 
 def test_host_asset_without_token_omits_the_keys(bundle_env):
     """没令牌 ⇒ to_dict **不写**这两个键（不是空串冒充）。"""
-    from iims.core.models import HostAsset
+    from iims_server.core.models import HostAsset
 
     data = HostAsset(ip="10.0.0.10").to_dict()
     assert "agent_token_hash" not in data
@@ -745,7 +745,7 @@ def test_host_asset_sanitizes_malformed_token_hash(bundle_env):
     大写 hex 不算非法：清洗前统一小写化（服务端 ``hexdigest()`` 本来就是小写，
     宽进严出只针对"形状"，不针对大小写）。
     """
-    from iims.core.models import HostAsset
+    from iims_server.core.models import HostAsset
 
     for bad in _BAD_HASHES:
         asset = HostAsset.from_dict({"ip": "10.0.0.10", "agent_token_hash": bad})
@@ -758,7 +758,7 @@ def test_host_asset_sanitizes_malformed_token_hash(bundle_env):
 
 def test_host_asset_rejects_non_hex64_token_hash(bundle_env):
     """形状守卫：非 64 位 hex 的垃圾值一律清洗成空串。"""
-    from iims.core.models import HostAsset
+    from iims_server.core.models import HostAsset
 
     for bad in ["", "zzz", "a" * 63, "a" * 64 + "x", "0x" + "a" * 62, None, 12345]:
         asset = HostAsset.from_dict({"ip": "10.0.0.10", "agent_token_hash": bad})

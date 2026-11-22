@@ -3082,7 +3082,7 @@ def test_switching_a_host_back_to_ssh_makes_collect_go_through_ssh(
     假采集器注入在 `host_collect` 上（`collect_hosts` 在调用时才取它），
     所以这条用例绝不真连任何主机（AGENTS.md §2 第 2 条）。
     """
-    from iims.core import secrets as core_secrets
+    from iims_server.core import secrets as core_secrets
     from iims_server.collector.ssh_collector import MetricResult
 
     _login(server_client, login)

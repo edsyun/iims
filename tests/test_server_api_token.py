@@ -42,7 +42,7 @@ class TestDao:
     """
 
     def _owner(self, server_conn) -> str:
-        from iims.core import auth as core_auth
+        from iims_server.core import auth as core_auth
 
         user = users_dao.create(
             server_conn,
@@ -181,7 +181,7 @@ class TestBearerAuth:
 
     def test_outsider_membership_404(self, server_client, server_admin, login):
         """令牌属主没有该项目授权 → 404（rbac 派生，行级防线复用）。"""
-        from iims.core import auth as core_auth
+        from iims_server.core import auth as core_auth
 
         slug = _create_project()
         login("root", "RootSecret123")

@@ -1,16 +1,16 @@
 # 分层与模块清单
 
 > 本文是 [`AGENTS.md`](../../AGENTS.md) 的子文档（AGENTS.md §3 只留三行摘要）。
-> 边界与硬约束见 AGENTS.md §2；桌面端界面约定见 [`desktop-ui.md`](desktop-ui.md)。
+> 边界与硬约束见 AGENTS.md §2。2.0.0 起只保留服务端：原 `iims` 包已并入 `iims_server`，仓库只有一个 Python 包。
 
 ```
-iims/
-  cli.py  命令行入口（不 import Qt）      main.py  GUI 入口
-  core/   纯 Python 巡检层（边界见 AGENTS §2）    ui/     PySide6 界面层
-iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
+iims_server/
+  __init__.py   版本号唯一来源
+  core/         纯 Python 巡检层（边界见 AGENTS §2）
+  其余模块      服务端（FastAPI + SQLite + 服务端渲染）—— 唯一可运行入口
 ```
 
-## 1. `iims/core`（纯 Python 巡检层；**服务端复用它的能力**）
+## 1. `iims_server/core`（纯 Python 巡检层；**服务端复用它的能力**）
 
 | 模块 | 职责 |
 | --- | --- |
@@ -40,18 +40,14 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `host_overview` | 主机资源监控一览表的**行装配唯一实现**（报告区块与 Web 监控页共用；单元格 `{text, cls, title}` 在这里算好，模板零阈值零格式化；「未采集」与「无」是两个不同 class） |
 | `trend_chart` | 日报趋势图 **inline SVG** 渲染（v1.1 趋势基线；纯 Python 坐标计算，不引第三方 JS） |
 
-版本号规则在包根 `iims/__init__.py`（`version_string()` / `version_tuple()`，见 AGENTS.md §2 第 7 条）。
+版本号规则在包根 `iims_server/__init__.py`（`version_string()` / `version_tuple()`，见 AGENTS.md §2 第 7 条）。
 
-## 2. `iims/ui`（PySide6 界面；**v1.0 起冻结**）
+## 2. 独立 CLI（已移除，历史占位）
 
-`main_window`（页签 + 链式巡检 + 历史报告 + 分享 + 项目切换）/ `ui_models` / `db_models` /
-`grouped_table_model`（分组表格公共基类）/ `project_picker` / `login_dialog` / `storage_dialog` /
-`bundle_dialogs`（导出 / 口令 / 导入预览）/ `about_dialog`（版本标签 + 关于）/ `report_preview` /
-`worker`（QThread）/ `theme`（QSS 令牌）/ `icons`（内联 SVG）。
+2.0.0 起独立 CLI 与 `python -m iims` 入口已删除，定时任务改由服务端内置调度器承担。
+`iims` 包也在 `feature/core-merge` 中删除：版本号与引擎均归 `iims_server`。
 
-约定与「为什么这么写」见 [`desktop-ui.md`](desktop-ui.md)。
-
-## 3. `iims_server/`（服务端，主动开发中）
+## 3. `iims_server/`（服务端，唯一入口，主动开发中）
 
 ### `web/`
 

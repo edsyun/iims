@@ -32,7 +32,7 @@ pytest.importorskip("fastapi")
 
 def test_bind_core_paths_points_every_holder_under_data_dir(monkeypatch, tmp_path):
     """六个路径持有者全部落在 IIMS_DATA_DIR 下，且 ACTIVE_PROJECT 被强制清空。"""
-    from iims.core import config, db_config, report
+    from iims_server.core import config, db_config, report
     from iims_server import paths
     from iims_server.coreenv import bind_core_paths
 
@@ -72,8 +72,8 @@ def test_bind_core_paths_points_every_holder_under_data_dir(monkeypatch, tmp_pat
 def test_bind_core_paths_never_touches_home_reports_dir(monkeypatch, tmp_path):
     """核心回归：绑定后 project_reports_dir() 必须在 IIMS_DATA_DIR/reports 下，
     绝不能是 ~/Documents/巡检报告（不绑定时它就是那个，所以这条真的会红）。"""
-    from iims.core import config
-    from iims.core import projects as core_projects
+    from iims_server.core import config
+    from iims_server.core import projects as core_projects
     from iims_server import paths
     from iims_server.coreenv import bind_core_paths
 
@@ -93,7 +93,7 @@ def test_bind_core_paths_never_touches_home_reports_dir(monkeypatch, tmp_path):
 
 def test_create_app_binds_core_paths_and_is_idempotent(server_app, monkeypatch, tmp_path):
     """create_app 装配后已绑定；再调一次 bind_core_paths() 结果不变（幂等）。"""
-    from iims.core import config, db_config, report
+    from iims_server.core import config, db_config, report
     from iims_server import paths
     from iims_server.coreenv import bind_core_paths
 
@@ -133,9 +133,9 @@ def test_creating_a_project_writes_only_under_data_dir(monkeypatch, tmp_path):
     夹具在用例体之前就跑完了 create_app，而绑定一旦被改坏，建项目就会直接写到
     真实用户目录——测试本身绝不能有这个机会（AGENTS.md §2 第 3 条）。
     """
-    from iims.core import config, db_config, report
-    from iims.core import projects as core_projects
-    from iims.core import secrets as core_secrets
+    from iims_server.core import config, db_config, report
+    from iims_server.core import projects as core_projects
+    from iims_server.core import secrets as core_secrets
     from iims_server import paths
     from iims_server.web.app import create_app
 

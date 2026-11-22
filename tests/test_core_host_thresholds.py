@@ -1,5 +1,5 @@
 # tests/test_core_host_thresholds.py
-"""`iims.core.host_thresholds`：主机容量阈值的**唯一来源**。
+"""`iims_server.core.host_thresholds`：主机容量阈值的**唯一来源**。
 
 这里的每一条都是**边界**用例，不是 happy path——分档口径写错时页面、HTML 报告与周报会
 一起错，而且错得很安静（少报一条告警）。
@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from iims.core import host_thresholds as ht
+from iims_server.core import host_thresholds as ht
 
 
 def test_large_capacity_uses_the_85_line():

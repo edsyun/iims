@@ -39,7 +39,7 @@ def prepared(server_app, monkeypatch):
     """一个项目 + 两个 MySQL 实例 + 打桩的快照/库列表。返回 (client, slug, [实例 id, ...])。"""
     from fastapi.testclient import TestClient
 
-    from iims.core import auth as core_auth
+    from iims_server.core import auth as core_auth
     from iims_server import db, paths
     from iims_server.dao import instances as instances_dao
     from iims_server.dao import memberships as memberships_dao
@@ -256,7 +256,7 @@ def leaky(server_app, monkeypatch):
     """
     from fastapi.testclient import TestClient
 
-    from iims.core import auth as core_auth
+    from iims_server.core import auth as core_auth
     from iims_server import db, paths
     from iims_server.dao import instances as instances_dao
     from iims_server.dao import memberships as memberships_dao
@@ -514,7 +514,7 @@ def test_viewer_cannot_save_but_can_compare(server_app, prepared):
     """
     from fastapi.testclient import TestClient
 
-    from iims.core import auth as core_auth
+    from iims_server.core import auth as core_auth
     from iims_server import db, paths
     from iims_server.dao import memberships as memberships_dao
     from iims_server.dao import users as users_dao
@@ -560,7 +560,7 @@ def test_role_without_view_reports_is_denied_on_all_read_routes(server_app, prep
     """
     from fastapi.testclient import TestClient
 
-    from iims.core import auth as core_auth
+    from iims_server.core import auth as core_auth
     from iims_server import db, paths, rbac
     from iims_server.dao import memberships as memberships_dao
     from iims_server.dao import users as users_dao
