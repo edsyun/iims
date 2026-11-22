@@ -9,7 +9,7 @@
 # 2. **pip 用 BuildKit 缓存挂载**（`RUN --mount=type=cache,target=/root/.cache/pip`）：
 #    源码在装包**之前** COPY，改一行代码就会让装包层失效；有挂载后重装只从本地缓存取 wheel，
 #    不再重下依赖（镜像大小不受影响，挂载点不进层）
-# 3. **多阶段构建**：`builder` 阶段装完包后只把装好的 prefix 与 `iims*` 源码 COPY 到运行时
+# 3. **多阶段构建**：`builder` 阶段装完包后只把装好的 prefix 与 `iims_server` 源码 COPY 到运行时
 #    镜像，构建期产物不落最终镜像——实测 `docker images` **361MB → 286MB（-75MB）**、
 #    `docker inspect .Size` **91.7MB → 62.2MB（-28.2MiB）**。省下来的是这两块：
 #      · pip 缓存层（旧 Dockerfile 用 `--cache-dir=/root/.cache/pip`，实测留了 ~16 MB）
@@ -67,7 +67,7 @@ WORKDIR /build
 
 # 源码 + pyproject 一起 COPY 进来
 COPY pyproject.toml ./
-COPY iims iims
+# 2.0.0 起 iims 包已并入 iims_server，仓库只有这一个 Python 包。
 COPY iims_server iims_server
 
 # 装包到独立 prefix（`/install`），便于复制到运行时镜像；`--no-compile` 不写 .pyc。
@@ -109,11 +109,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TZ=Asia/Shanghai \
     LANG=C.UTF-8
 
-# 从 builder 阶段复制：装好的包 + 源码（iims 包通过 `pip install --prefix` 已经落到 site-packages）
+# 从 builder 阶段复制：装好的包 + 源码（iims_server 通过 `pip install --prefix` 已落到 site-packages）
 # 这里只复制 `/install` 整个 prefix；依赖在 `/install` 里，而 `pip` / `setuptools` 是**基础
 # 镜像自带**的（本阶段是全新的 `python:3.11-slim`），照样会出现在最终镜像里
 COPY --from=builder /install /usr/local
-COPY --from=builder /build/iims /app/iims
 COPY --from=builder /build/iims_server /app/iims_server
 
 # 拷贝 entrypoint
