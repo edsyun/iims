@@ -36,11 +36,11 @@
 ```bash
 .venv311/bin/pip install -e '.[browser]'
 .venv311/bin/python -m playwright install chromium     # 一次性下载（~150MB）
-.venv311/bin/python -m pytest -m browser -q --ignore=tests/test_ui.py
+.venv311/bin/python -m pytest -m browser -q
 ```
 
 默认套件**不含**它（`pyproject.toml` 的 `markers` 段落里写了理由），所以正常跑全量时用
-`-m "not browser"` 排除；`--ignore=tests/test_ui.py` 是因为 `.venv311` 里没有 PySide6。
+`-m "not browser"` 排除。2.0.0 起仓库已无 Qt 依赖，不再需要 `--ignore=tests/test_ui.py`。
 
 ## 3. 四条硬约束（改 `conftest.py` 之前必读）
 

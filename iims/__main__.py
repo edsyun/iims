@@ -1,7 +1,7 @@
-"""python -m iims 入口。
+"""``python -m iims`` 入口：始终进入命令行模式（无 Qt 依赖）。
 
-- 带命令行参数：进入命令行模式（无 Qt 依赖，可在无图形界面的 Linux 服务器运行）；
-- 不带参数：启动桌面图形界面。
+2.0.0 起桌面 GUI 已移除，本入口不再做「有参数走 CLI / 无参数走 GUI」的分发，
+而是统一交给 :mod:`iims.cli`。命令行可在无图形环境的服务器、cron 与 CI 中运行。
 """
 
 from __future__ import annotations
@@ -12,16 +12,14 @@ __all__ = ["main"]
 
 
 def main() -> int:
-    """按是否携带参数分发到命令行或图形界面。"""
-    argv = sys.argv[1:]
-    if argv:
-        from .cli import main as cli_main
+    """把全部命令行参数交给 CLI 入口。
 
-        return cli_main(argv)
+    在**调用时**才 import：既让顶层导入保持零成本，也让测试能 monkeypatch
+    ``iims.cli.main``（在导入期绑定函数引用会让 patch 失效）。
+    """
+    from .cli import main as cli_main
 
-    from .main import main as gui_main
-
-    return gui_main()
+    return cli_main(sys.argv[1:])
 
 
 if __name__ == "__main__":

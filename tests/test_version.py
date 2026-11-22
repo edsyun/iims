@@ -216,11 +216,16 @@ def test_editable_install_skips_strict_metadata_check(monkeypatch):
 
 
 def test_no_version_hardcoded_in_build_scripts():
-    """三个构建脚本都必须派生版本，不许再出现写死的版本字符串。"""
-    for name in ("build_app.sh", "build_app_linux.sh", "build_app_windows.bat"):
+    """服务端构建链必须从 iims 包派生版本，不许写死版本字符串。
+
+    2.0.0 起桌面 GUI 与三个 Nuitka 打包脚本已移除，只剩服务端镜像构建链。
+    """
+    for name in ("build_and_push.sh", "make_release.sh", "stamp_build.py"):
         text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
-        assert "stamp_build.py" in text, f"{name} 没有调用 stamp_build.py"
         assert '"0.' not in text and "=0." not in text, f"{name} 里仍有写死的版本号"
+    # 镜像 tag 默认值必须来自版本号唯一来源，而不是复制一份 2.0.0 字面量。
+    build_push = (ROOT / "scripts" / "build_and_push.sh").read_text(encoding="utf-8")
+    assert "__version__" in build_push, "build_and_push.sh 必须从 iims 包派生版本"
 
 
 # ============ 构建脚本的版本派生（scripts/stamp_build.py）============

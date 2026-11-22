@@ -1,13 +1,13 @@
 # 分层与模块清单
 
 > 本文是 [`AGENTS.md`](../../AGENTS.md) 的子文档（AGENTS.md §3 只留三行摘要）。
-> 边界与硬约束见 AGENTS.md §2；桌面端界面约定见 [`desktop-ui.md`](desktop-ui.md)。
+> 边界与硬约束见 AGENTS.md §2。2.0.0 起桌面 GUI 已移除，仅保留 `iims/cli.py`、`iims/core/` 与 `iims_server/`。
 
 ```
 iims/
-  cli.py  命令行入口（不 import Qt）      main.py  GUI 入口
-  core/   纯 Python 巡检层（边界见 AGENTS §2）    ui/     PySide6 界面层
-iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
+  __init__.py  版本号唯一来源      __main__.py  python -m iims 入口（统一走 CLI）
+  cli.py       命令行入口（无 Qt）  core/        纯 Python 巡检层（边界见 AGENTS §2）
+iims_server/    服务端（FastAPI + SQLite + 服务端渲染）
 ```
 
 ## 1. `iims/core`（纯 Python 巡检层；**服务端复用它的能力**）
@@ -42,14 +42,10 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 
 版本号规则在包根 `iims/__init__.py`（`version_string()` / `version_tuple()`，见 AGENTS.md §2 第 7 条）。
 
-## 2. `iims/ui`（PySide6 界面；**v1.0 起冻结**）
+## 2. `iims/cli.py` 与 `iims/__main__.py`（命令行入口；无 Qt）
 
-`main_window`（页签 + 链式巡检 + 历史报告 + 分享 + 项目切换）/ `ui_models` / `db_models` /
-`grouped_table_model`（分组表格公共基类）/ `project_picker` / `login_dialog` / `storage_dialog` /
-`bundle_dialogs`（导出 / 口令 / 导入预览）/ `about_dialog`（版本标签 + 关于）/ `report_preview` /
-`worker`（QThread）/ `theme`（QSS 令牌）/ `icons`（内联 SVG）。
-
-约定与「为什么这么写」见 [`desktop-ui.md`](desktop-ui.md)。
+`cli.py` 使用 `core` 引擎执行巡检并落报告，面向服务器 / cron / CI；`__main__.py`
+在 2.0.0 起统一分发到 CLI（不再有桌面 GUI 分支）。`iims/ui/` 与 `iims/main.py` 已删除。
 
 ## 3. `iims_server/`（服务端，主动开发中）
 

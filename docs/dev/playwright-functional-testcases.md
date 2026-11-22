@@ -60,7 +60,7 @@
 .venv311/bin/python -m playwright install chromium
 
 # 3) 只跑浏览器车道（用户指定命令）
-.venv311/bin/python -m pytest -m browser -q --ignore=tests/test_ui.py
+.venv311/bin/python -m pytest -m browser -q
 
 # 只跑本次新增的 7 个模块（历史用例排除，便于聚焦）
 .venv311/bin/python -m pytest -m browser -q \
@@ -73,7 +73,7 @@
   tests/browser/test_server_bundle.py
 
 # 收集检查（不启动浏览器）
-.venv311/bin/python -m pytest -m browser --collect-only -q --ignore=tests/test_ui.py
+.venv311/bin/python -m pytest -m browser --collect-only -q
 ```
 
 版本基线：`pytest` + `pytest-playwright`、`playwright 1.65.2`、Python 3.11。默认套件用 `-m "not browser"` 排除本车道。
@@ -328,7 +328,7 @@ uvicorn 输出落临时工作目录下的 `uvicorn.log`（夹具以 `tmp_path_fa
 106 passed, 3616 deselected in 91.04s
 ```
 
-- 命令：`pytest -m browser -q --ignore=tests/test_ui.py --basetemp=<临时目录>`。
+- 命令：`pytest -m browser -q --basetemp=<临时目录>`。
   - `--basetemp` 仅为本机沙箱绕开 `/private/var/folders` 临时目录的写权限限制而加，**非车道硬约束**；常规开发机无需此参数。
 - 过程中修正的 10 条断言均为**测试自身与实现事实不符**（非产品 bug）：未知路由是 FastAPI 默认 JSON 404、告警指标标签为「主从延迟（秒）」、KPI 的 `has_text` 需精确 + `.first`、db-tools 标题为「结构对比」、三类新建页不渲染凭据框、CSRF 负向须只清空目标表单 token（并用 `expect_response` 捕获 POST）。修正后全绿。
 - 另修正 1 条用例间隐式顺序依赖：`test_grant_and_revoke_project_role` 主动确保 viewer 用户存在，去掉对 `viewer_page` 建号顺序的依赖；全量跑复验通过。

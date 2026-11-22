@@ -13,9 +13,11 @@
 | [`docs/dev/server-ops.md`](docs/dev/server-ops.md) | 服务端运维（目录布局、密钥、备份、导入临时目录、nginx、Docker） |
 | [`docs/dev/v1.0-acceptance-checklist.md`](docs/dev/v1.0-acceptance-checklist.md) | **v1.0 S6/S7 真机验收清单**（部署验收 + 连续一周定时巡检的每日检查与出口判据） |
 | [`docs/dev/v1.1-incremental-acceptance-checklist.md`](docs/dev/v1.1-incremental-acceptance-checklist.md) | **v1.1 起新能力增量真机验收清单**（主动告警 / SMTP / 时序 / K8s / CMDB / 证书；叠加在 v1.0 之上，真机执行尚未开始） |
-| [`docs/dev/desktop-ui.md`](docs/dev/desktop-ui.md) | 桌面端（`iims/ui`）约定 = §5 全文 |
-| [`docs/dev/packaging.md`](docs/dev/packaging.md) | Nuitka 打包与三平台图标 |
 | [`docs/dev/design-workbench.md`](docs/dev/design-workbench.md) | `docs/ui/` 设计稿约定与工作台重建 |
+
+> **2.0.0 起仓库只保留服务端与命令行两种形态**：桌面 GUI（`iims/ui/`、`iims/main.py`、PySide6、
+> Nuitka 打包与三平台图标）已整体移除；原 `docs/dev/desktop-ui.md` / `docs/dev/packaging.md` 一并删除。
+> 下文若仍出现"桌面端"字样，均为**历史设计背景**或"绝不引入 Qt"的边界描述，不代表该形态仍存在。
 | [`docs/dev/prod-deploy.md`](docs/dev/prod-deploy.md) | **生产部署手册**（从拿到 Jenkins 构建产物到服务上线） |
 | [`docs/dev/prod-release-update.md`](docs/dev/prod-release-update.md) | **生产环境发布更新手册**（已上线环境的版本更新：路线选择 / 备份 / 迁移 / 验证 / 回滚；镜像 tag 走 `.env` 的 `IIMS_VERSION`、迁移必须 `--entrypoint python` 覆盖 entrypoint） |
 | [`docs/dev/report-layout.md`](docs/dev/report-layout.md) | 报告 HTML 布局（V2 概览区 / 卡片 / `<details>` / 预览沙箱） |
@@ -42,9 +44,8 @@ HTTPS 应用、MySQL / Redis / Doris 数据库、Linux 主机与 Flink CDC / Roc
 
 | 形态 | 位置 | 说明 |
 | --- | --- | --- |
-| 桌面应用（**v1.0 起冻结**，只修 bug） | `iims/` | PySide6：登录 + 选项目 + 两个页签 + 链式「一键巡检」 |
 | 命令行 | `iims/cli.py` | 同一套 `core` 引擎，无图形环境可跑（服务器 / cron / CI）；**不校验登录密码**，用 `--project` 指定项目 |
-| 服务端（v1.0 起，**唯一主线**） | `iims_server/` | FastAPI + SQLite + 服务端渲染：多用户 / 4 角色 / 项目级隔离；**S2 起可在 Web 上配项目与检查项、导入桌面端配置包**，**S5 起可在 Web 上配主机与 SSH 凭据并手动采集 OS 指标**，巡检执行在 S3；**v1.1 起有指标时序 / 主动告警 / 趋势分析 / SMTP 邮件通知**，v1.1.2 起告警规则可按项目自定义，v1.1.3 起有 SMTP Web 配置页与主机资源监控一览表 |
+| 服务端（**唯一主线**） | `iims_server/` | FastAPI + SQLite + 服务端渲染：多用户 / 4 角色 / 项目级隔离；可在 Web 上配项目与检查项、导入配置包、配主机与 SSH 凭据并手动采集 OS 指标；v1.1 起有指标时序 / 主动告警 / 趋势分析 / SMTP 邮件通知，v1.1.2 起告警规则可按项目自定义，v1.1.3 起有 SMTP Web 配置页与主机资源监控一览表 |
 | 设计稿（静态 HTML） | `docs/ui/` | 7 个自包含视觉稿（含主机资源一览表 Web / 报告两版、日志看板、运维门户调研稿），浏览器直接打开即可看 |
 
 v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一个报告目录）与**登录门槛**
@@ -123,13 +124,13 @@ v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一
 
 ```
 iims/
-  cli.py  命令行入口（不 import Qt）      main.py  GUI 入口
-  core/   纯 Python 巡检层（边界见 §2）    ui/     PySide6 界面层
-iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
+  __init__.py  版本号唯一来源          __main__.py  python -m iims 入口（统一走 CLI）
+  cli.py       命令行入口（无 Qt）      core/       纯 Python 巡检层（边界见 §2）
+iims_server/    服务端（FastAPI + SQLite + 服务端渲染）
 ```
 
-- `core`：纯 Python 巡检层，**服务端复用它的能力**；`ui`：PySide6 界面，**v1.0 起冻结**
-  （约定见 [`docs/dev/desktop-ui.md`](docs/dev/desktop-ui.md)）；`iims_server/`：服务端，主动开发中。
+- `core`：纯 Python 巡检层，**服务端与 CLI 共用**；`iims/cli.py`：命令行入口（无 Qt）；
+  `iims_server/`：服务端，主动开发中。三处均**不得引入任何 Qt 依赖**（2.0.0 起全仓库无 GUI）。
 - **模块清单、各模块职责、路由注册顺序、五条跨切约定见
   [`docs/dev/architecture.md`](docs/dev/architecture.md)**。
 - **「表为唯一权威」原则**：服务端不写也不读每项目的 `targets.json` / `db_instances.json`，
@@ -489,16 +490,17 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
 
 ---
 
-## 5. 界面层约定（桌面端）
+## 5. 界面层约定（已移除，历史占位）
 
-桌面端 **v1.0 起冻结**（只修 bug、不加功能）；完整约定（表格分组与配色、跨线程更新与巡检链式、报告命名、
-项目切换与启动装配、配置包入口与导入后默认项目让位、存储目录对话框、版本号显示位置）见
-[`docs/dev/desktop-ui.md`](docs/dev/desktop-ui.md)——改这块之前先读它。最容易踩的三条：
+2.0.0 起桌面 GUI 已整体移除，本节不再有现行约定。保留编号仅为历史设计文档引用不失效。
 
-- **密码列绝不进入任何表格显示文本**（桌面端 `db_instances.json` 是本地明文存储）；
-- **耗时更新只经 Qt 信号**（队列连接），停止一律**协作式**；整轮结束**不自动弹出预览窗口**；
+从 1.x 继承、对服务端与 CLI **仍然成立**的两条：
+
 - **报告文件名只用 `core/report.py` 的 `report_filename()` / `report_date_of()`**，项目名拼进文件名前
-  必须过 `safe_name_component()`（别处另写正则会导致历史报告列不出来）。
+  必须过 `safe_name_component()`（别处另写正则会导致历史报告列不出来）；
+- **配置包里的口令不进 argv、只写加密**，服务端导入仍走 `iims_server/bundle_import.py`。
+
+Qt 信号、离屏冒烟、表格分组配色等桌面专属约定随代码一并删除，不再适用。
 
 ---
 
@@ -508,22 +510,18 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
 # 安装（可编辑）；⚠️ **新增 Python 子包必须同步 pyproject.toml 的 [tool.setuptools] packages**：
 # 漏掉不会报错，只会让**非 editable** 安装（Docker 的 pip install '.[server]'、真实 wheel）
 # 静默缺包、运行期才 ImportError（iims_server.collector / .reporter 就这么漏过一次）。
-# 反过来也不能少声明：扁平布局下 setuptools 自动发现会把根目录的 assets/ 当顶层包，install 直接失败
-.venv/bin/pip install -e '.[desktop]'                  # 只运行桌面端
-.venv/bin/pip install -e '.[desktop,test]'             # 参与开发（含测试依赖）
 python3.11 -m venv .venv311 && .venv311/bin/pip install -e '.[server,test]'   # 服务端（无 Qt，需 3.11）
 
-.venv/bin/python -m pytest -q                                      # 单元测试（全部离线）
-.venv311/bin/python -m pytest -q --ignore=tests/test_ui.py         # 服务端（3.11，无 Qt）
-QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py     # 界面离屏冒烟（不入 pytest）
-.venv311/bin/python scripts/smoke_server.py                        # 服务端冒烟（真 uvicorn + 真 HTTP）
-.venv/bin/python -m iims.cli --help                                # 命令行巡检（无图形环境）
+.venv311/bin/python -m pytest -q                        # 全部测试（离线）
+.venv311/bin/python scripts/smoke_server.py             # 服务端冒烟（真 uvicorn + 真 HTTP）
+.venv311/bin/python scripts/smoke_docker.py             # Docker 镜像冒烟（需先起 compose）
+.venv311/bin/python -m iims --help                      # 命令行巡检（2.0.0 起 python -m iims 统一走 CLI）
 
 # 浏览器自动化车道（**opt-in**，默认套件不含它 —— 缺 Chromium 时用例 skip 而不是红）。
 # 真 Chromium 打真 uvicorn；四条硬约束（子进程 env / IIMS_COOKIE_SECURE=0 / 绝不连真目标 …）
 # 与踩坑清单见 docs/dev/browser-testing.md。用 -m "not browser" 排除它。
 .venv311/bin/pip install -e '.[browser]' && .venv311/bin/python -m playwright install chromium
-.venv311/bin/python -m pytest -m browser -q --ignore=tests/test_ui.py
+.venv311/bin/python -m pytest -m browser -q
 
 # 主机监控（S5）：冒烟只走到"建主机 / 配凭据 / 下载报告"为止，**不触发真实 SSH 采集**
 # （AGENTS.md §2 第 2 条：测试与冒烟绝不连真实主机）。真机采集靠页面上的「立即采集」。
@@ -547,7 +545,8 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='YourPass' iims \
     iims-server init-admin --username admin                # 重置超管（仅当库里无用户时）
 ```
 
-- 打包与图标：[`docs/dev/packaging.md`](docs/dev/packaging.md)；Docker：[`docs/dev/server-ops.md`](docs/dev/server-ops.md)。
+- 服务端镜像构建走 `scripts/build_and_push.sh`，部署与运维见 [`docs/dev/server-ops.md`](docs/dev/server-ops.md)；
+  2.0.0 起无桌面打包与图标约定。
 - 本仓库**没有**配置 linter / formatter，不要凭空发明 lint 命令。
 
 ---
@@ -563,7 +562,7 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='YourPass' iims \
 ```bash
 git switch develop && git pull --rebase origin develop   # 开工前先同步（拉取只走 origin）
 # …改动…
-.venv/bin/python -m pytest -q                            # 提交前至少跑一遍离线校验（见 §6）
+.venv311/bin/python -m pytest -q                        # 提交前至少跑一遍离线校验（见 §6）
 git add -A && git commit -m "…" && git pushboth           # 双仓齐推；只推 origin 用 git push
 ```
 

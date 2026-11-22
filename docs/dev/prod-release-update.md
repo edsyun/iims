@@ -47,7 +47,7 @@ image: docker.tcc-cloud.com/psp/iims:${IIMS_VERSION:-1.1.6}
 | 1 | 版本号已按本次发版意图 bump（唯一来源 `iims/__init__.py` 的 `__version__`；buildid 由 `scripts/stamp_build.py` 注入，不要在任何别处写死版本号） | `iims/__init__.py` |
 | 2 | `docker-compose.yml` 的默认 tag 与 Jenkinsfile 的 `appVersion` 是否随本次发版 bump——没 bump 也行，但**必须在生产 `.env` 显式设 `IIMS_VERSION`**（见 §1） | `docker-compose.yml` / `Jenkinsfile` |
 | 3 | 走路线 B 时：Jenkinsfile 从 `*/master` 分支构建且 `appVersion` 硬编码——先把发布内容合入 `master` 并 bump `appVersion`，再触发 Jenkins | `Jenkinsfile` |
-| 4 | 离线测试全绿（服务端套件，无 Qt） | `.venv311/bin/python -m pytest -q --ignore=tests/test_ui.py` |
+| 4 | 离线测试全绿（2.0.0 起全仓库无 Qt） | `.venv311/bin/python -m pytest -q` |
 | 5 | 产出发布包（路线 A） | `python3 scripts/make_release.sh` → `dist/iims-server-{版本}.tar.gz`（含 Dockerfile / compose / entrypoint / pyproject / `iims/` / `iims_server/`，**不含 `.env` 与数据**） |
 | 6 | 本次版本带了哪些新迁移（决定验证重点，见附录 A） | `iims_server/migrations.py` |
 | 7 | 新功能哪些默认关闭（见附录 C）——不配置不影响升级 | 设计稿对应小节 |

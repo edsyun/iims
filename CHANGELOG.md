@@ -6,6 +6,30 @@
 发布机制：Jenkins 从 **master 分支**构建并产出镜像 `docker.tcc-cloud.com/psp/iims:<appVersion>`；
 生产机以 `.env` 的 `IIMS_VERSION` 拉取对应镜像（见 `docs/dev/prod-release-update.md`）。
 
+## 2.0.0（未发布）
+
+对应分支 `feature/2.0.0-server-only`。**不兼容变更：移除桌面 GUI，聚焦服务端运维形态。**
+
+### 破坏性变更
+
+- **桌面 GUI 整体移除**：删除 `iims/ui/` 全部模块、`iims/main.py`、PySide6 依赖（`desktop` extra）、
+  Nuitka 打包脚本与三平台图标资源、`tests/test_ui.py`、`docs/dev/desktop-ui.md`、`docs/dev/packaging.md`。
+  `python -m iims` 不再启动图形界面，统一走命令行；`.[desktop]` 安装方式不再可用。
+- **依赖精简**：`pyproject.toml` 删除 `desktop` 与 `build` extra、移除 `iims.ui` 包声明；
+  服务端安装只需 `.[server]`。
+- **版本号默认值更新**：`docker-compose.yml` 镜像默认 tag 与 `build_and_push.sh` 默认标签
+  改为从 `iims.__version__` 派生（2.0.0），不再写死 1.1.6。
+
+### 保留
+
+- 服务端（`iims_server`）与命令行（`iims.cli`）行为不变，共用 `iims.core` 引擎；
+  `tests/test_server_package.py` 的「core / server 绝不 import Qt」硬边界继续保留为防御性守卫。
+
+### 升级注意
+
+- 1.x 桌面端用户请停留在 1.1.x；2.0.0 不提供桌面安装包与迁移工具。
+- 服务端从 1.1.6 升级按 `docs/dev/prod-release-update.md` 既有流程执行，数据库迁移不受影响。
+
 ## 1.1.6（2026-11-22）
 
 对应 tag `1.1.6`；相对上一版镜像（1.1.5，master@7036388b）新增 7 个提交，**新迁移 0037**（两张表）。

@@ -1,23 +1,22 @@
 """命令行入口：在无图形界面环境下执行巡检并生成报告。
 
 设计要点：
-- 只依赖标准库与 iims.core，绝不 import PySide6：可在未安装 Qt、
-  没有图形界面的 Linux 服务器（或 cron / CI）中直接运行；
-- 复用 core.engine 巡检、core.report 落盘、core.share 分享，产出与桌面端一致；
+- 只依赖标准库与 iims.core，**全仓库无 Qt 依赖**：可在 Linux 服务器、cron / CI 中直接运行；
+- 复用 core.engine 巡检、core.report 落盘、core.share 分享，产出与服务端一致；
 - 退出码约定：0 全部正常；1 存在异常项；2 参数 / 配置 / 写入 / 分享失败，
   便于脚本与调度系统判断结果。
 
 用法示例：
     iims                             # 按已配置清单巡检，输出 HTML 报告
-    iims --project p-0001            # 巡检指定项目（默认用上次打开的项目）
+    iims --project p-0001            # 巡检指定项目
     iims --storage-dir /data/iims    # 指定数据存储目录（配置与报告）
     iims -o /tmp/r                   # 输出到指定目录
     iims --targets ./targets.json --quiet
     iims --list-targets              # 仅查看本次将巡检的目标
     iims --share-feishu              # 生成后分享摘要到已配置的飞书群
 
-注意：命令行**不校验登录密码**——密码只是桌面端的使用门槛，不能保护本机文件，
-也不应阻塞 cron / CI。命令行也**不会写入**存储目录设置（只读地用桌面端保存的设置）。
+注意：命令行**不校验登录密码**（服务端自带多用户鉴权，CLI 面向 cron / CI），
+也不会写入存储目录设置。2.0.0 起 `python -m iims` 统一走本入口，不再有桌面 GUI 分支。
 详见 README。
 """
 
@@ -71,7 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--storage-dir",
         metavar="DIR",
-        help="数据存储目录（配置放 DIR/config、报告放 DIR/reports；默认用桌面端保存的设置）",
+        help="数据存储目录（配置放 DIR/config、报告放 DIR/reports；默认用已保存的设置）",
     )
     parser.add_argument(
         "-o",
@@ -257,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    # 数据存储目录：--storage-dir 显式给出时优先，否则用桌面端保存的设置；
+    # 数据存储目录：--storage-dir 显式给出时优先，否则用已保存的设置；
     # 都没有则保持旧布局（配置在平台默认目录、报告在 ~/Documents/巡检报告）。
     if args.storage_dir:
         layout = storage.custom_layout(args.storage_dir)
@@ -400,7 +399,7 @@ def _share_to_feishu(written: list[Path], args, *, out, err) -> int:
     if not webhook:
         print(
             "错误：未配置飞书机器人 Webhook（可用 --webhook 指定，"
-            "或在桌面端「分享设置」中配置）",
+            "或在服务端分享配置中配置）",
             file=err,
         )
         return EXIT_ERROR

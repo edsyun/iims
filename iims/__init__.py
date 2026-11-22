@@ -1,10 +1,9 @@
-"""IIMS（Intelligent Inspection Management System）—— 桌面 / 命令行智能巡检工具。
+"""IIMS（Intelligent Inspection Management System）—— 服务端智能巡检系统。
 
-包结构：
-- iims.core：巡检核心引擎（仅使用标准库 + requests，不依赖 Qt）
-- iims.ui：PySide6 界面层（主窗口、巡检工作线程、编辑对话框等）
-- iims.main / iims.__main__：桌面应用入口
-- iims.cli：命令行入口（无 Qt 依赖，可在 Linux 服务器生成报告）
+包结构（2.0.0 起聚焦服务端，桌面 GUI 已移除）：
+- iims.core：巡检核心引擎（仅标准库 + requests，服务端与 CLI 共用）
+- iims.cli：命令行入口（无 Qt 依赖，可在服务器 / cron / CI 生成报告）
+- iims.__main__：``python -m iims`` 入口，统一分发到 CLI
 
 版本号规则 **``x.x.x.buildid``**（见 docs/2026-09-14-v0.5-version-display-planning.md）：
 
@@ -33,7 +32,8 @@ __all__ = [
 ]
 
 #: 发布版本（前三段，人定）。改这里就够了，其余全部派生。
-__version__ = "1.1.6"
+#: 2.0.0：移除桌面 GUI，聚焦服务端运维形态（不兼容变更）。
+__version__ = "2.0.0"
 
 #: 构建信息：由 scripts/stamp_build.py 在打包前生成（该文件不提交）。
 #: 缺失（开发直跑）时下面几个常量为空串，运行期再按 git 兜底。
