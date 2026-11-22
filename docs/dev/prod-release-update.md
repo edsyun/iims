@@ -25,7 +25,7 @@
 **镜像 tag 机制**（`docker-compose.yml`）：
 
 ```yaml
-image: docker.tcc-cloud.com/psp/iims:${IIMS_VERSION:-1.1.5}
+image: docker.tcc-cloud.com/psp/iims:${IIMS_VERSION:-1.1.6}
 ```
 
 - compose 里的默认值可能**落后于** `iims/__init__.py` 的 `__version__`（版本号唯一来源，

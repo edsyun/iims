@@ -1,0 +1,54 @@
+# Changelog
+
+面向使用者的版本变更要点；完整提交历史见 `git log`，特性口径以 `docs/designs/` 各设计稿为准。
+版本号唯一来源是 `iims/__init__.py` 的 `__version__`（AGENTS.md §2 第 7 条）。
+
+发布机制：Jenkins 从 **master 分支**构建并产出镜像 `docker.tcc-cloud.com/psp/iims:<appVersion>`；
+生产机以 `.env` 的 `IIMS_VERSION` 拉取对应镜像（见 `docs/dev/prod-release-update.md`）。
+
+## 1.1.6（2026-11-22）
+
+对应 tag `1.1.6`；相对上一版镜像（1.1.5，master@7036388b）新增 7 个提交，**新迁移 0037**（两张表）。
+
+### 新功能
+
+- **告警详情慢 SQL 增强**（8b6d7458，迁移 0037 新增 `alert_slow_sql_snapshot` 与
+  `ai_slow_sql_diagnosis` 两张表）：
+  - slow_sql_count 告警落库时同步快照当轮 TopN 慢 SQL 明细，告警详情页新增
+    「触发轮次慢 SQL 明细」区（归因现算、条数打满 ≠ 慢 SQL 总数口径脚注）；
+  - 告警详情页新增「AI 深度诊断」：系统用实例既有凭据**只读代查证据**
+    （EXPLAIN / SHOW / information_schema 白名单，禁 EXPLAIN ANALYZE），模型不连库；
+    结果幂等缓存（input_hash 含证据面摘要），缓存与留存 90 天；
+    **生产需配置 `IIMS_LLM_*` 才可用**，未配置时零连库并给可操作提示；
+  - 慢 SQL **分析窗口全局可配**（今天 / 近 7 天 / 近 30 天，默认近 7 天）：入口在数据库巡检页
+    「慢 SQL 分析窗口」卡片（EDIT_PROJECT + 审计）；窗口内 0 条 + 计数器 > 0 =
+    「N 天无慢 SQL」正常空态，不再与慢查询计数矛盾；`DB_DORIS_SLOW_SQL_LOOKBACK_DAYS`
+    环境变量删除，由全局窗口取代。
+- **修复巡检执行器丢检查项 id 的问题**：`slow_sql_history` 归档与周报趋势靠
+  `detail_json.instance.id` 关联实例，此前加载路径丢失该 id 导致两者**静默为空**
+  （自建库以来一直如此）；现已修复并有回归测试钉住。升级后首轮巡检起归档恢复正常。
+
+### 行为变更（升级注意）
+
+- 慢 SQL AI 建议的第二套配置已删除（d185cdaf，统一走 llm_gateway 唯一出口）：
+  `IIMS_AI_ADVICE_ENDPOINT` / `_API_KEY` / `_MODEL` / `_TIMEOUT` **不再生效**，
+  改用 `IIMS_LLM_BASE_URL` / `_API_KEY` / `_MODEL` / `_TIMEOUT_SECONDS`；
+  `IIMS_AI_ADVICE_ENABLED`（默认 0，形态闸门）与 `IIMS_AI_ADVICE_TOP_N`（展示条数）保留。
+- docker-compose.yml 补齐 `IIMS_LLM_*` / `IIMS_AI_ADVICE_ENABLED` / `IIMS_SELF_NOTIFY_WEBHOOK`
+  环境变量透传——此前在 `.env` 配置这些键会**静默无效**。
+
+### 文档与测试（不影响部署）
+
+- 新增《生产环境发布更新手册》（`docs/dev/prod-release-update.md`：路线选择 / 备份 / 迁移 /
+  验证 / 回滚）；
+- AGENTS.md §7 增补 forgejo 备份远端与 `git pushboth` 双推约定；
+- 运维统一门户调研规划与 P0 设计稿（Casdoor + 门户壳 + IIMS OIDC 接入，未实现）；
+- 日志看板设计提示词与 Playwright 功能用例清单；浏览器测试改密断言对齐现版行为。
+
+### 升级验证重点（对照 prod-release-update.md 附录 A）
+
+1. 启动日志确认迁移执行到 **0037**（`select max(version) from schema_version`）；
+2. 若曾为慢 SQL AI 建议单独配过 `IIMS_AI_ADVICE_ENDPOINT/_API_KEY/_MODEL`，
+   迁移到 `IIMS_LLM_*` 后再开启 `IIMS_AI_ADVICE_ENABLED=1`；
+3. 跑一轮一键巡检，确认慢 SQL 历史归档有新数据（修复验证）；
+4. 其余按 v1.1 增量验收清单既有判据回归。

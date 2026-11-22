@@ -5,7 +5,7 @@ def starttime = System.currentTimeMillis()
 
 def dockerRegistry ="docker.tcc-cloud.com"
 def projectName = "psp"
-def appVersion = "1.1.5"
+def appVersion = "1.1.6"
 def profiles = "prod"
 def appNames = ['iims']
 
