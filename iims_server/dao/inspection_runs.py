@@ -39,6 +39,7 @@ __all__ = [
     "request_stop",
     "get",
     "latest_completed",
+    "latest_running",
     "recent_completed_runs",
     "list_history_runs",
     "list_stuck",
@@ -127,6 +128,24 @@ def latest_completed(scope: Scope, slug: str, *,
     return conn.execute(
         "SELECT * FROM inspection_run WHERE project_slug=? "
         "AND status IN ('ok','fail') ORDER BY started_at DESC, id DESC LIMIT 1",
+        (slug,),
+    ).fetchone()
+
+
+def latest_running(scope: Scope, slug: str, *,
+                   conn: sqlite3.Connection) -> sqlite3.Row | None:
+    """项目当前 ``running`` 的轮次（项目页「一键巡检」卡片显示"正在巡检"用，2026-11-22）。
+
+    正常情况下同项目同时至多一个 running（全局并发 1 + 重入跳过）；孤儿 running 行
+    由启动期 `list_stuck` / `mark_orphan_fail` 收尾。排序带 ``id DESC`` 破同秒并列
+    （与 :func:`latest_completed` 同款，见那里的实测踩坑注释）。
+
+    ``scope.require`` 走标准防御；越权 → ``PermissionError``。
+    """
+    scope.require(slug)
+    return conn.execute(
+        "SELECT * FROM inspection_run WHERE project_slug=? AND status='running' "
+        "ORDER BY started_at DESC, id DESC LIMIT 1",
         (slug,),
     ).fetchone()
 

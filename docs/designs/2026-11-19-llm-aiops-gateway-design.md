@@ -42,6 +42,15 @@ S1/S2 逐字节不变；慢 SQL 建议传 `temperature=0`、`max_tokens=None`—
 700 截断）。改造动机：两套端点语义不同（完整 URL vs base URL）曾误导配置、导入期固读
 与「按调用时读」约定冲突、HTTP 出口重复实现。
 
+**同日追加（2026-11-22 晚，迁移 0038）**：provider 配置升级为**页面优先、env 兜底**
+（供应商/模型清单入库 + 模型设置页 + 项目级选择），本模块保持 env-only 原语不动，
+装配单点在 `llm_settings.resolve_config`；`LlmConfig` 新增 `api_format`（OpenAI 兼容
++ Anthropic Messages 双格式分派）与 `max_output_tokens`（模型条目「最大输出 Token」
+在 `max_tokens=None` 链路生效；Anthropic 路径缺省兜 `ANTHROPIC_DEFAULT_MAX_TOKENS=4096`
+补协议必填）。语义与差异清单见
+[`docs/designs/2026-11-22-llm-provider-settings-design.md`](2026-11-22-llm-provider-settings-design.md)；
+D2 拍板的「全局凭据存储」由该迁移落地（API Key 密文 AAD 绑 provider 行 id + `"__global__"`）。
+
 ## 2. 模块与数据流
 
 ```

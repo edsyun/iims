@@ -335,6 +335,9 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         # v37：慢 SQL 告警增强——明细快照（alert_id 主键 + FK 级联随 alert_records 删，
         # 不进 retention）+ AI 深度诊断缓存（追加型，进 retention）
         "alert_slow_sql_snapshot", "ai_slow_sql_diagnosis",
+        # v38：大模型供应商界面配置——供应商 / 模型清单两张全局配置表
+        # （upsert 型，不进 retention）；模型清单挂在供应商下、级联删除
+        "llm_provider", "llm_model",
     }
     indexes = {
         row["name"]
@@ -386,6 +389,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
             "idx_ai_interpretation_key",
             # v37：AI 深度诊断缓存——(scope, digest) 下钻 + 按时间清理
             "idx_ai_diagnosis_scope_digest", "idx_ai_diagnosis_created",
+            # v38：模型清单——供应商下查询 + 全局默认部分唯一（至多一个）
+            "idx_llm_model_provider", "idx_llm_model_default",
         }
     # 列集合比表集合更容易被漏掉：`ALTER TABLE … ADD COLUMN` 加列不改表集合，
     # 只钉表集合的话"v5 没加 enabled"会静默通过。

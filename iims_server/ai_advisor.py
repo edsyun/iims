@@ -31,7 +31,7 @@ from iims.core.host_thresholds import (
     host_verdict,
 )
 
-from . import llm_gateway, llm_redact
+from . import llm_gateway, llm_redact, llm_settings
 from .dao import ai_interpretation as ai_dao
 from .dao import alert_records as records_dao
 from .dao import ops_todo as todos_dao
@@ -346,7 +346,7 @@ def generate_run_summary(
     - 本模块自身异常 → 只记日志返回 ``None``（单向降级，绝不拖垮巡检）。
     """
     try:
-        cfg = llm_gateway.config()
+        cfg = llm_settings.resolve_config(conn, slug).config
         if cfg is None:
             return None
         context = _run_summary_context(
@@ -384,9 +384,10 @@ def interpret_alert(
     cached = _fresh_cached(scope, conn, project_id, "alert", ref_key, now=now)
     if cached is not None:
         return cached
-    cfg = llm_gateway.config()
-    if cfg is None:
-        return _unavailable_payload("未配置大模型接口（IIMS_LLM_BASE_URL 为空）")
+    effective = llm_settings.resolve_config(conn, project_id)
+    if effective.config is None:
+        return _unavailable_payload(effective.reason)
+    cfg = effective.config
     history = records_dao.list_same_key(
         scope, conn, project_id,
         ip=record.ip, metric=record.metric, exclude_id=alert_id, limit=5,
@@ -442,9 +443,10 @@ def interpret_todo(
     cached = _fresh_cached(scope, conn, project_id, "ops_todo", ref_key, now=now)
     if cached is not None:
         return cached
-    cfg = llm_gateway.config()
-    if cfg is None:
-        return _unavailable_payload("未配置大模型接口（IIMS_LLM_BASE_URL 为空）")
+    effective = llm_settings.resolve_config(conn, project_id)
+    if effective.config is None:
+        return _unavailable_payload(effective.reason)
+    cfg = effective.config
     history = todos_dao.list_same_key(
         scope, conn, project_id,
         source_kind=row["source_kind"], source_key=row["source_key"],

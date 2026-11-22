@@ -659,6 +659,8 @@ _EXPECTED_WRITE_PATHS = frozenset(
         # v1.1.3 SMTP 邮件通知配置：保存/清空 + 测试邮件
         "/projects/{project_id}/smtp",
         "/projects/{project_id}/smtp/test",
+        # 大模型供应商界面配置（迁移 0038）：项目级模型选择（空串 = 跟随全局默认）。
+        "/projects/{project_id}/llm",
         "/projects/{project_id}/delete",
         # Task 1：项目级配置包导出（`routes_projects.py::export_project_bundle`）。
         # 只读项目自己的 SQLite 表构建 payload 并直接加密成响应体，不落盘；
@@ -773,6 +775,9 @@ def _form_for(path: str, world: dict) -> dict:
             "recipients": "evil@example.com",
         },
         "/projects/{project_id}/smtp/test": {"test_recipients": "evil@example.com"},
+        # 大模型供应商界面配置（迁移 0038）：越权者提交"选择了一个模型"的表单
+        # （应当 404；选择不改凭据，全局清单由模型设置页维护）。
+        "/projects/{project_id}/llm": {"model_row_id": "evil-model-id"},
         "/projects/{project_id}/delete": {"delete_reports": "1"},
         # Task 1：导出配置包（路由只关心 `passphrase` 是否非空、`include_secrets` 是否勾选），
         # 越权者提交一个"看起来会成功"的表单。
@@ -1017,6 +1022,8 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("admin_users", "/admin/users"),
     ("admin_grants", "/admin/grants"),
     ("admin_audit", "/admin/audit"),
+    # 系统设置-模型设置（迁移 0038）：全局页，MANAGE_SETTINGS 守卫（secret_world 是超管）。
+    ("llm_settings", "/settings/llm"),
     ("bundle_import", "/projects/import"),
     ("bundle_preview", "/projects/import/{token}"),
     # S5 主机监控：列表 / 采集 / 新增 / 详情 / 编辑 / 对比。**必须登记**——第 4 条的"响应体不含秘密"
@@ -1316,7 +1323,7 @@ def test_no_response_body_ever_contains_a_secret(
     # 运维待办 +1（`todos_page`，迁移 0029），接口调用分析 +1（`api_stats_page`，迁移 0032），数据对账 +1（`sync_check_page`，迁移 0033），
     # 表空间一览 +1（`table_stats_page`，2026-11-19，首屏零真库），
     # 都要过密文扫描（详情页展示集群配置，同样不许带出任何凭据密文）。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 59, f"页面清单只有 {len(pages)} 条：{pages}"
+    assert len(pages) == len(_PAGE_TEMPLATES) == 60, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"

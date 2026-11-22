@@ -1977,6 +1977,13 @@ td.password-state, td.password-cleared { color: var(--muted); }
 .portal-items .portal-proj { margin-left: auto; color: var(--muted-2); font-size: 11.5px; }
 .portal-items.portal-msg li { font-size: 12.5px; line-height: 1.5; }
 .portal-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; }
+
+/* ============================================================
+ * 巡检轮次明细进度（2026-11-22）：run_detail 的逐项清单。
+ * 项多时定高滚动（与首页 .portal-items 同款取舍）；表内行距紧凑。
+ * ============================================================ */
+.run-progress-list { max-height: 24em; overflow-y: auto; }
+.run-progress-list td { padding: 4px 8px 4px 0; }
 .portal-actions .inline-form { margin: 0; }
 .portal-focus .card-h { flex-wrap: wrap; }
 .portal-focus-grid { margin-top: 10px; }
@@ -1997,3 +2004,34 @@ details.fold > summary::-webkit-details-marker { display: none; }
 details.fold > summary::before { content: "▸ "; }
 details.fold[open] > summary::before { content: "▾ "; }
 details.fold > .fold-body { margin-top: 14px; }
+
+/* ============================================================
+ * 模型设置页（2026-11-22，routes_llm_settings）：左供应商清单 + 右详情。
+ * 复用 .g12 栅格与既有 .card/.form/.tag 体系，这里只补双栏专属件。
+ * ============================================================ */
+.llm-provider-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.llm-provider-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 10px; border-radius: var(--radius-sm);
+  border: 1px solid transparent; color: inherit; text-decoration: none;
+}
+.llm-provider-item:hover { background: var(--panel-2); }
+.llm-provider-item.active { border-color: var(--brand-l); background: var(--panel-2); }
+.llm-provider-item.active .llm-provider-name { font-weight: 700; }
+.llm-provider-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.llm-add { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
+.llm-add summary, .llm-danger summary, .llm-adv summary {
+  cursor: pointer; font-weight: 600; color: var(--brand-l); list-style: none;
+}
+.llm-add summary::before { content: "▸ "; }
+.llm-add[open] summary::before, .llm-adv[open] summary::before { content: "▾ "; }
+.llm-danger summary { color: var(--fail, #C0504D); font-size: 13px; font-weight: 600; }
+.llm-danger summary::before { content: "▸ "; color: var(--fail, #C0504D); }
+.llm-danger[open] summary::before { content: "▾ "; }
+.llm-adv { margin: 6px 0; }
+.llm-adv fieldset {
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  padding: 10px 12px; margin: 8px 0; display: flex; gap: 14px; flex-wrap: wrap;
+}
+.llm-adv legend { font-size: 12.5px; color: var(--muted); padding: 0 6px; }
+.llm-test { align-items: flex-end; }

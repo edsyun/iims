@@ -291,6 +291,10 @@ class Project:
     smtp_from: str = ""
     smtp_use_tls: bool = True
     smtp_recipients: str = ""  # 逗号分隔的收件人列表
+    #: 项目级大模型选择（迁移 0038）：``llm_model.id`` 行 id，空串 = 跟随全局默认。
+    #: 刻意无外键（与 user.default_project 同款）——模型被删时选择静默失效、
+    #: `llm_settings.resolve_config` 每次现校验并回落，列里留着旧值可随时改回来。
+    llm_model_id: str = ""
     created_at: str = ""
     updated_at: str = ""
 
@@ -318,6 +322,7 @@ class Project:
             smtp_from=_get("smtp_from") or "",
             smtp_use_tls=bool(_get("smtp_use_tls", 1)),
             smtp_recipients=_get("smtp_recipients") or "",
+            llm_model_id=_get("llm_model_id") or "",
             created_at=row["created_at"] or "",
             updated_at=row["updated_at"] or "",
         )

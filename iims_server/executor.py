@@ -64,11 +64,13 @@ from .models import as_core_instance, as_core_target
 
 __all__ = [
     "INSPECTION_LOCK",
+    "PHASE_LABELS",
     "RunNotStoppableError",
     "start_run",
     "request_stop",
     "get_run",
     "current_run_id",
+    "live_progress",
 ]
 
 logger = logging.getLogger(__name__)
@@ -104,6 +106,43 @@ _META_LOCK = threading.Lock()
 _current_run_id: int | None = None
 #: run_id → 停止信号；worker 退出即 pop。
 _stop_events: dict[int, threading.Event] = {}
+
+# ---------- 实时明细进度（2026-11-22，内存注册表，见 docs/prompts/
+# 2026-11-22-inspection-item-progress-prompt.md）----------
+#
+# 运行中轮次的**逐项进度**（每个检查项 待检→已完成、当前阶段）只住内存，不落库：
+# - 单 worker + 进程内调度是硬约定（AGENTS.md §2），内存即权威；
+# - worker 线程在引擎内部**无法中途写库**（回调在引擎线程池的工作线程里触发，
+#   sqlite 连接禁止跨线程）——DB 的 progress_done/total 照旧只写 0/N（开始）与
+#   N/N（收尾），运行中的实时计数由 `/runs/{id}/status.json` 从注册表合并给出；
+# - 进程重启 ⇒ 孤儿 running 行由启动期 `mark_orphan_fail` 收成 fail，注册表
+#   随之消失与终态天然一致，无需持久化。
+#
+#: 阶段中文标签（**唯一来源**）：worker 在各阶段前 `set_phase(key)`，页面显示中文。
+PHASE_LABELS: dict[str, str] = {
+    "http": "应用巡检",
+    "db": "数据库巡检",
+    "host": "主机指标采集",
+    "flink": "数据同步巡检（Flink）",
+    "rocketmq": "消息队列巡检（RocketMQ）",
+    "k8s": "K8s 集群巡检",
+    "finalize": "生成报告与收尾",
+}
+#: run_id → 正在跑的那一轮的 `_Progress`（进度注册表）；worker `finally` 里 pop。
+#: 与 `_stop_events` 同用 `_META_LOCK` 保护。
+_RUN_PROGRESS: dict[int, "_Progress"] = {}
+
+
+def _phase_label(key: str) -> str:
+    """阶段中文标签；``host`` 段附**上报模式等待上限**说明（引用常量现算，不手抄数字）。
+
+    为什么要现算不进 `PHASE_LABELS` 字面量：`AGENT_REPORT_WAIT_SECONDS` 是测试
+    monkeypatch 点（运行时取），写死在 import 期字典里就漂了。
+    """
+    label = PHASE_LABELS.get(key, "")
+    if key == "host" and label:
+        label += f"（上报模式主机最长等待 {AGENT_REPORT_WAIT_SECONDS:.0f} 秒）"
+    return label
 
 
 @dataclass(frozen=True)
@@ -268,6 +307,26 @@ def current_run_id() -> int | None:
     return _current_run_id
 
 
+def live_progress(run_id: int) -> dict | None:
+    """运行中轮次的**实时明细进度快照**（内存注册表）；没有条目返回 ``None``。
+
+    供 ``/runs/{id}/status.json`` 与轮次详情页初始渲染用（2026-11-22 明细进度）。
+    快照形状（``items`` 顺序 = 应用在前、数据库在后，与报告一致）::
+
+        {"phase": "http", "phase_label": "应用巡检", "phase_elapsed_seconds": 12,
+         "run_elapsed_seconds": 45, "done": 3, "total": 12, "disabled_count": 1,
+         "items": [{"kind": "http", "name": "…", "state": "pending" / "done",
+                    "verdict": "ok" / "fail" / None, "elapsed_ms": float / None}, …]}
+
+    终态轮次（或进程重启后）没有条目——终态明细从 `item_result` 渲染（路由侧），
+    两条数据源在页面上同一形状。条目只含本 run 自己的检查项，越权访问由路由的
+    `_visible_run`（scope 过滤）挡在前面。
+    """
+    with _META_LOCK:
+        progress = _RUN_PROGRESS.get(run_id)
+    return progress.snapshot() if progress is not None else None
+
+
 # ---------- 异步路径（worker 线程体） ----------
 
 
@@ -278,6 +337,10 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
     """
     conn = db.connect(paths.db_file())
     progress = _Progress(run_id, conn)
+    # 登记进实时明细进度注册表（`/runs/{id}/status.json` 轮询读它）；
+    # 与 `_stop_events` 同锁，worker 收尾时在 finally 里清理。
+    with _META_LOCK:
+        _RUN_PROGRESS[run_id] = progress
     started = time.monotonic()
     # 链路第一环（2026-11-08 日志设计 §6）：轮次的开始在日志里可见——此前只有失败才打，
     # 正常轮次完全不可见，无法回答"这轮跑了多久"。
@@ -287,11 +350,10 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         # `kind` 只决定报告的"主视图"（合并报告里三块都在），不再决定"跑哪个引擎"。
         http_items = _load_items(slug, "http", conn)
         db_items = _load_items(slug, "db", conn)
-        # 先把总数写进库（`0 / N`），页面一打开就有进度可看；否则要等第一条检查完成
-        # 才显示数字，而长超时的项目可能几分钟都没有第一条。
-        total_items = len(http_items) + len(db_items)
-        if total_items:
-            progress.set_total(total_items)
+        # 登记实时明细清单并写 `0 / N`（口径只数 enabled，与引擎回调一致）：
+        # 页面一打开就有逐项"待检"清单可看；否则要等第一条检查完成才有动静，
+        # 而长超时的项目可能几分钟都没有第一条。
+        total_items = progress.register_roster(http_items, db_items)
         result = _run_core(
             kind, http_items, stop_event.is_set, progress=progress, db_items=db_items,
             slow_sql_window=settings_dao.get(conn, "slow_sql_window"),
@@ -305,6 +367,7 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         # 一次巡检 = HTTP/DB + **主机**：主机采一份最新的并进同一份报告（用户拍板的"一键巡检"）。
         # 主机采集失败**绝不**把整轮判成 fail —— 单向降级（AGENTS.md §4 第 2 条），
         # 失败的**原因**由 `collect_hosts_for_report` 写进 `note`，报告里如实说明。
+        progress.set_phase("host")
         hosts = collect_hosts_for_report(
             slug, conn, should_stop=lambda: stop_event.is_set()
         )
@@ -316,6 +379,7 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         flink_fails = 0
         flink_note = ""
         try:
+            progress.set_phase("flink")
             flink_outcomes = flink_collect.dispatch(
                 internal_scope(), conn, slug, run_id=run_id,
             )
@@ -342,6 +406,7 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         rocketmq_fails = 0
         rocketmq_note = ""
         try:
+            progress.set_phase("rocketmq")
             rocketmq_outcomes = rocketmq_collect.dispatch(
                 internal_scope(), conn, slug, run_id=run_id,
             )
@@ -368,6 +433,7 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         k8s_fails = 0
         k8s_note = ""
         try:
+            progress.set_phase("k8s")
             k8s_outcomes = k8s_collect.dispatch(
                 internal_scope(), conn, slug, run_id=run_id,
             )
@@ -395,6 +461,7 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         )
         # 告警检测：检查主机 / DB / Flink / RocketMQ / K8s 指标与 HTTP 证书剩余天数
         # 是否超阈值，触发告警记录与通知
+        progress.set_phase("finalize")
         try:
             alert_result = alert_engine.process_alerts_for_run(
                 conn, slug, run_id, hosts, db_report=result.db,
@@ -486,6 +553,9 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
             if _current_run_id == run_id:
                 _current_run_id = None
             _stop_events.pop(run_id, None)
+            # 实时明细注册表随轮次收尾清理（终态明细从 item_result 渲染，不再需要它）。
+            # 漏掉会让 `_RUN_PROGRESS` 只增不减（守卫测试钉住）。
+            _RUN_PROGRESS.pop(run_id, None)
             # 执行权必须**无条件**还回去：即使上面的终态写入也失败了，也不能让锁永远锁着。
             if INSPECTION_LOCK.locked():
                 INSPECTION_LOCK.release()
@@ -585,11 +655,15 @@ def _run_core(
         # 真引擎仍然拿得到回调：假引擎若想报进度，调 `progress.callback(done, total, check)` 即可。
         progress = _Progress()
     on_progress = progress.callback
+    # 阶段标签（明细进度，2026-11-22）：两个引擎先后共用一个 _run_core 调用，
+    # http→db 的阶段切换只能在这里做（worker 拿不到引擎内部边界）。
+    progress.set_phase("http")
     http_report = engine.run_inspection(
         items, should_stop=should_stop, on_progress=on_progress,
     )
     db_report = None
     if db_items:
+        progress.set_phase("db")
         db_report = db_engine.run_db_inspection(
             list(db_items), should_stop=should_stop, on_progress=on_progress,
             slow_sql_window=slow_sql_window,
@@ -598,15 +672,20 @@ def _run_core(
 
 
 class _Progress:
-    """进度汇总器：引擎回调 → 由 **worker 自己的线程**写库。
+    """进度汇总器 + **实时明细注册表**：引擎回调 → 记内存；写库只发生在 worker 线程。
 
     为什么要绕一层：``engine.run_inspection`` 的回调会在 ``ThreadPoolExecutor`` 的
     **工作线程**里触发（`inspection_runner` 的 ``as_completed`` 循环），而 sqlite 连接
-    默认禁止跨线程使用（``check_same_thread=True``）。所以回调只把最新数字写进内存（带锁），
-    真正的 ``UPDATE inspection_run`` 只在 worker 线程的检查点发生：**开始时**（写上
-    ``progress_total``，让页面立刻显示 ``0 / N``）、**结束时**。
+    默认禁止跨线程使用（``check_same_thread=True``）。所以回调只把逐项结论写进内存（带锁），
+    真正的 ``UPDATE inspection_run`` 只在 worker 线程发生：**开始**（``register_roster``
+    写上 ``0 / N``，页面立刻有进度可看）、**结束时**（`finish` 推到 ``N / N``）。
 
-    顺带的好处：进度写库变成**常数次**——几千个检查项也不会每完成一个就写一次库。
+    明细进度（2026-11-22）：``register_roster`` 登记本轮 enabled 检查项清单（应用在前、
+    数据库在后），``callback`` 只取回调的 ``check``（**忽略回调的 done/total**——HTTP 与
+    DB 两个引擎先后共用同一回调，那两个数字在合并场景语义已断裂）把对应项推进到"已完成"；
+    ``set_phase`` 由 worker 在各阶段切换处调用；路由经 :func:`live_progress` 拿
+    ``snapshot()``。``run_id=None`` 的**纯汇总模式**（无 run 的调用方 / 测试桩）行为不变：
+    不写库、也不进 `_RUN_PROGRESS` 注册表。
     """
 
     def __init__(self, run_id: int | None = None, conn: sqlite3.Connection | None = None):
@@ -616,6 +695,15 @@ class _Progress:
         self._lock = threading.Lock()
         self._done = 0
         self._total = 0
+        # —— 明细注册表状态（全部 `_lock` 内读写）——
+        #: 应检清单：``{"kind","name","state","verdict","elapsed_ms"}``；
+        #: 顺序 = http 在前、db 在后（各按原始顺序），与报告分区一致。
+        self._items: list[dict] = []
+        self._disabled_count = 0
+        #: 当前阶段键（`PHASE_LABELS` 的 key）；``""`` = 尚未开始。
+        self._phase = ""
+        self._phase_started = time.monotonic()
+        self._created_mono = time.monotonic()
 
     def _write(self, done: int, total: int) -> None:
         """把数字写库；没有 run_id/连接时**静默跳过**（纯汇总模式）。"""
@@ -623,22 +711,87 @@ class _Progress:
             return
         runs_dao.update_progress(self._run_id, done, total, conn=self._conn)
 
-    def callback(self, done: int, total: int, _check) -> None:
-        """引擎的 ``on_progress``：只记内存（**绝不写库**，它在别的线程里）。"""
-        with self._lock:
-            self._done, self._total = done, total
+    def register_roster(self, http_items: list, db_items: list) -> int:
+        """登记本轮 enabled 检查项清单并写 ``0 / N``；返回应检总数（worker 线程调用）。
 
-    def set_total(self, total: int) -> None:
-        """跑之前先把总数写进库（`0 / N`），让页面立刻有进度可看。"""
+        口径（2026-11-22 修正）：``total`` **只数 enabled**——与引擎回调的 total 一致
+        （`inspection_runner` 只巡检 enabled、不回调停用项）。早先 ``set_total`` 传的
+        ``len(http_items) + len(db_items)`` 含停用项，两个口径对不上；停用数量单独记进
+        `disabled_count`，页面文案「停用跳过 N 项」。总数为 0 时不写库（与旧行为一致，
+        空轮次 ``progress_total`` 保持 0）。
+        """
+        items: list[dict] = []
+        disabled = 0
+        for kind, group in (("http", http_items), ("db", db_items)):
+            for item in group or []:
+                if not getattr(item, "enabled", True):
+                    disabled += 1
+                    continue
+                items.append(
+                    {
+                        "kind": kind,
+                        "name": getattr(item, "name", ""),
+                        "state": "pending",
+                        "verdict": None,
+                        "elapsed_ms": None,
+                    }
+                )
         with self._lock:
-            self._total = total
-        self._write(0, total)
+            self._items = items
+            self._total = len(items)
+            self._disabled_count = disabled
+        if items:
+            self._write(0, len(items))
+        return len(items)
 
-    def flush(self) -> None:
-        """把最新进度写库（**只许 worker 线程调用**）。"""
+    def callback(self, done: int, total: int, check) -> None:
+        """引擎的 ``on_progress``：只记内存（**绝不写库**，它在别的线程里）。
+
+        ``done`` / ``total`` 刻意忽略：HTTP 与 DB 两引擎先后共用本回调，各自从头计数，
+        合并口径已断裂；逐项进度只认 ``check`` 本身（目标/实例名 + 结论 + 耗时），
+        完成计数由清单自己累计。清单里找不到对应项时忽略（宁可少一项进度显示，
+        也不冒充/错配——理论上不可达，两项名在各自 kind 内唯一）。
+        """
+        target = getattr(check, "target", None)
+        item_obj = target if target is not None else getattr(check, "instance", None)
+        if item_obj is None:
+            return
+        kind = "http" if target is not None else "db"
+        name = getattr(item_obj, "name", "")
         with self._lock:
-            done, total = self._done, self._total
-        self._write(done, total)
+            for entry in self._items:
+                if (
+                    entry["kind"] == kind
+                    and entry["name"] == name
+                    and entry["state"] == "pending"
+                ):
+                    entry["state"] = "done"
+                    entry["verdict"] = getattr(check, "verdict", None)
+                    entry["elapsed_ms"] = getattr(check, "elapsed_ms", None)
+                    self._done += 1
+                    return
+
+    def set_phase(self, key: str) -> None:
+        """worker 线程在阶段切换处调用（只改内存；快照经 :func:`live_progress` 出去）。"""
+        with self._lock:
+            self._phase = key
+            self._phase_started = time.monotonic()
+
+    def snapshot(self) -> dict:
+        """只读快照（路由轮询 / 详情页初始渲染用）；形状见 :func:`live_progress`。"""
+        with self._lock:
+            return {
+                "phase": self._phase,
+                "phase_label": _phase_label(self._phase),
+                "phase_elapsed_seconds": (
+                    int(time.monotonic() - self._phase_started) if self._phase else 0
+                ),
+                "run_elapsed_seconds": int(time.monotonic() - self._created_mono),
+                "done": self._done,
+                "total": self._total,
+                "disabled_count": self._disabled_count,
+                "items": [dict(entry) for entry in self._items],
+            }
 
     def finish(self) -> None:
         """收尾：``done`` 推到 ``total``。

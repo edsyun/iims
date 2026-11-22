@@ -46,6 +46,10 @@
         <svg class="nav-ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="5.5" cy="10.5" r="2.6"/><path d="M7.5 8.5 13.5 2.5M10.8 4.4l1.9 1.9"/></svg>
         <span class="nav-label">项目授权</span>
       </a>{% endif %}
+      {% if capabilities and 'manage_settings' in capabilities %}<a href="{{ (context_path or '') + '/settings/llm' }}" class="{% if active == 'llm_settings' %}active{% endif %}">
+        <svg class="nav-ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M8 5.6v4.8M5.6 8h4.8"/></svg>
+        <span class="nav-label">模型设置</span>
+      </a>{% endif %}
       {% if capabilities and 'manage_users' in capabilities %}<a href="{{ (context_path or '') + '/admin/audit' }}" class="{% if active == 'admin_audit' %}active{% endif %}">
         <svg class="nav-ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="2.5" width="10" height="11" rx="1.5"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3"/></svg>
         <span class="nav-label">操作审计</span>

@@ -29,7 +29,9 @@
 {# S3 巡检：「一键巡检」卡片放最前（它是项目页的主操作，也是**全页唯一的巡检按钮**），
    后面三张卡片只展示各部分的"上次"结果。全部保持**平级兄弟关系**（不嵌套 <form>，
    由 test_no_page_nests_forms 的长效扫描守着）。 #}
-{{ inspect_all_card((context_path or '') + '/projects/' ~ project.slug ~ '/inspect/http', can_run, csrf_token) }}
+{# `running_run` 非空 = 该项目已有 running 轮次：卡片显示"正在巡检"而不是可提交按钮
+   （全局并发 1，再点只会吃一个 skipped 行）。 #}
+{{ inspect_all_card((context_path or '') + '/projects/' ~ project.slug ~ '/inspect/http', can_run, csrf_token, running=running_run, running_phase=running_phase, context_path=context_path) }}
 {{ inspect_card('http', '应用巡检',
                 '对项目下全部应用巡检项跑一轮巡检（停用的项跳过，但会出现在报告里）。',
                 latest_http_run, run_parts, can_run, csrf_token, context_path) }}
@@ -133,6 +135,15 @@
 {% set smtp_password_set = smtp_password_set | default(false) %}
 {% set smtp_recipients_count = smtp_recipients_count | default(0) %}
 {% set smtp_effective_from = smtp_effective_from | default('') %}
+{# AI 大模型卡片（迁移 0038）的安全默认值；后端 `_llm_context` 就绪后覆盖这些变量。 #}
+{% set llm_selected_model_id = llm_selected_model_id | default('') %}
+{% set llm_selection_valid = llm_selection_valid | default(true) %}
+{% set llm_options = llm_options | default([]) %}
+{% set llm_effective = llm_effective | default(none) %}
+{% set llm_source_label = llm_source_label | default('未配置') %}
+{% set llm_provider_name = llm_provider_name | default('') %}
+{% set llm_model_name = llm_model_name | default('') %}
+{% set llm_ready = llm_ready | default(false) %}
 <section class="card">
   <h2>邮件通知（SMTP）</h2>
 
@@ -276,6 +287,52 @@
   </script>
   {% else %}
   {# ── 只读态（viewer / operator） ── #}
+  <p class="muted" style="margin-top: 8px;">你在该项目里的角色没有编辑权限。</p>
+  {% endif %}
+</section>
+
+{# AI 大模型卡片（迁移 0038）：生效区所有角色可见；选择表单仅 EDIT_PROJECT。 #}
+<section class="card">
+  <h2>AI 大模型</h2>
+
+  {# ── 生效区：来源 = 项目选择 / 全局默认 / 环境变量兜底 / 未配置 ── #}
+  <p>
+    当前生效：
+    {% if llm_ready %}
+      <span class="tag tag-ok">{{ llm_source_label }}</span>
+      <span class="muted" style="margin-left: 6px;">
+        {%- if llm_provider_name %}供应商「{{ llm_provider_name }}」 · {% endif -%}
+        模型 {{ llm_model_name }}
+      </span>
+    {% else %}
+      <span class="tag tag-muted">未配置</span>
+      <span class="muted" style="margin-left: 6px;">{{ llm_effective.reason if llm_effective else '' }}</span>
+    {% endif %}
+  </p>
+  {% if llm_selected_model_id and not llm_selection_valid %}
+  <div class="alert warn"><p>项目所选的模型已被删除或停用，当前生效来源以上方为准；可在下方重新选择。</p></div>
+  {% endif %}
+
+  {% if can_edit %}
+  {# ── 选择表单：供应商清单本身是全局事实（超管在「模型设置」页维护），项目级只做选择 ── #}
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/llm' }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>本项目使用的模型</span>
+      <select name="model_row_id">
+        <option value="">跟随全局默认</option>
+        {% for group in llm_options %}
+        <optgroup label="{{ group.name }}">
+          {% for m in group.models %}
+          <option value="{{ m.id }}" {% if llm_selected_model_id == m.id %}selected{% endif %}>{{ m.model_id }}</option>
+          {% endfor %}
+        </optgroup>
+        {% endfor %}
+      </select>
+    </label>
+    <div class="actions"><button type="submit" class="btn primary">保存</button></div>
+  </form>
+  <p class="muted">没有可选供应商？请超管在侧栏「模型设置」页配置供应商与模型清单；未配置页面供应商时自动回落环境变量 IIMS_LLM_*。</p>
+  {% else %}
   <p class="muted" style="margin-top: 8px;">你在该项目里的角色没有编辑权限。</p>
   {% endif %}
 </section>

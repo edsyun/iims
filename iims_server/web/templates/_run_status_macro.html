@@ -35,15 +35,23 @@
 
 {# 「一键巡检」卡片：**全页唯一的巡检按钮**。一次跑齐 HTTP + 数据库 + 主机三项，
    产出**一份合并报告**（风格以 HTTP 报告为标准）。三张结果卡片只展示"上次"的结果，
-   不再各带一个按钮——三个按钮提交的是同一个动作，摆在页面上只会让人以为要各点一次。 #}
-{% macro inspect_all_card(endpoint, can_run, csrf_token) %}
+   不再各带一个按钮——三个按钮提交的是同一个动作，摆在页面上只会让人以为要各点一次。
+   `running` 非空 = 该项目已有 running 轮次（全局并发 1，此刻再点必然被跳过）：
+   用「正在巡检 → 查看明细进度」替代提交按钮（2026-11-22）。 #}
+{% macro inspect_all_card(endpoint, can_run, csrf_token, running=None, running_phase="", context_path="") %}
 <section class="card highlight">
   <h2>一键巡检</h2>
   <p class="muted">
     一次跑齐 <strong>应用巡检 + 数据库巡检 + 主机指标</strong>，产出一份合并报告
     （停用的检查项 / 实例 / 主机一律跳过）。
   </p>
-  {% if can_run %}
+  {% if can_run and running %}
+  <div class="card-actions" style="border-top: 0; padding-top: 0;">
+    <span class="status-pill status-warn">正在巡检</span>
+    {% if running_phase %}<span class="muted">{{ running_phase }}</span>{% endif %}
+    <a class="btn" href="{{ (context_path or '') + '/runs/' ~ running.id }}">查看明细进度 →</a>
+  </div>
+  {% elif can_run %}
   {# ⚠️ **刻意不加 `onsubmit="confirm(...)"`**：一是内联事件处理器里的 JS 字符串是存储型 XSS 的
      温床（`test_no_template_interpolates_into_inline_js_strings` 形状守卫），二是"只读访客页面上
      不该出现任何 confirm"由 `test_server_web_projects.py` 的正向断言钉着——启动巡检是**可恢复的

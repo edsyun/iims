@@ -36,7 +36,7 @@ from .. import (
     secretstore,
     slow_sql_diagnostics,
 )
-from .. import llm_gateway
+from .. import llm_gateway, llm_settings
 from ..dao import alert_snapshots as snapshots_dao
 from ..dao import ai_diagnosis as diagnosis_dao
 from ..dao import alert_records as records_dao
@@ -205,10 +205,11 @@ def alert_slow_sql_diagnosis(
     if not entries:
         return _unavailable("明细快照为空，没有可诊断的语句")
 
-    cfg = llm_gateway.config()
+    effective = llm_settings.resolve_config(conn, project_id)
+    cfg = effective.config
     if cfg is None:
         # 闸门：未配置 = 全站 AI 关闭——**零连库、零出网**（不解析实例、不代查证据）。
-        return _unavailable("未配置大模型接口（IIMS_LLM_BASE_URL 为空）")
+        return _unavailable(effective.reason)
 
     inst_row, reason = _resolve_instance(scope, conn, project_id, record.ip)
     if inst_row is None:

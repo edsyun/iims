@@ -2308,3 +2308,311 @@ def test_loaded_db_instances_carry_id_for_archive(server_conn, server_project):
         "item_result.detail_json 的 instance.id 必须非空，"
         "否则 archive_entries / _build_db_trends 会静默跳过全部行"
     )
+
+
+# ==================== 实时明细进度（2026-11-22，docs/prompts/
+# 2026-11-22-inspection-item-progress-prompt.md）====================
+#
+# 逐项明细进度只住内存（`executor._RUN_PROGRESS`，D1）：运行中经
+# `/runs/{id}/status.json` 出去（旧键形状不变），终态由详情页从 `item_result`
+# 渲染同一形状。本节钉：roster 口径 / 回调语义 / 中途推进 / 清理 / 转义 / DAO。
+
+
+class _RosterItem:
+    """明细注册表用例的最小 item 替身：`register_roster` 只读 name / enabled。"""
+
+    def __init__(self, name: str, enabled: bool = True):
+        self.name = name
+        self.enabled = enabled
+
+
+def _make_progress(server_conn, server_project):
+    """造一行 running 轮次 + 挂在它上面的 `_Progress`（不真跑 worker）。"""
+    run_id = runs_dao.create(
+        slug=server_project.slug, kind="http",
+        triggered_by=_seed_user(server_conn).username, conn=server_conn,
+    )
+    return run_id, executor._Progress(run_id, server_conn)
+
+
+def _await_registry_cleared(run_id: int, *, timeout: float = 3.0) -> None:
+    """等 worker 的 finally 把注册表条目 pop 掉（终态落库与清理有毫秒级窗口）。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if executor.live_progress(run_id) is None:
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"run_id={run_id} 终态后注册表条目未被清理（泄漏）")
+
+
+def test_progress_registry_roster_counts_enabled_only(server_conn, server_project):
+    """D8 口径：roster 只登记 enabled 项；停用项计入 disabled_count、不进清单。
+
+    早先 `set_total` 传 `len(http_items) + len(db_items)`（含停用），与引擎回调的
+    total（只数 enabled）对不上；现在两口径合一，停用数量单独展示。
+    """
+    run_id, progress = _make_progress(server_conn, server_project)
+    total = progress.register_roster(
+        [_RosterItem("t-ok"), _RosterItem("t-off", enabled=False)],
+        [_RosterItem("d-ok")],
+    )
+    assert total == 2, "total 只数 enabled（与引擎回调口径一致）"
+    snap = progress.snapshot()
+    assert snap["total"] == 2
+    assert snap["disabled_count"] == 1
+    assert [(it["kind"], it["name"]) for it in snap["items"]] == [
+        ("http", "t-ok"), ("db", "d-ok"),
+    ], "清单顺序 = 应用在前、数据库在后；停用项不进清单"
+    row = runs_dao.get(internal_scope(), run_id, conn=server_conn)
+    assert (row["progress_done"], row["progress_total"]) == (0, 2), "0/N 已写库"
+
+
+def test_progress_registry_records_verdicts_elapsed_and_phase(
+    server_conn, server_project,
+):
+    """回调只认 check（忽略回调 done/total，D4）；两态流转 + 阶段随快照出。"""
+    from iims.core.db_models import DbCheck
+    from iims.core.models import TargetCheck
+
+    _, progress = _make_progress(server_conn, server_project)
+    progress.register_roster([_RosterItem("t1")], [_RosterItem("d1")])
+    progress.set_phase("http")
+    # 回调的 done/total 刻意给"错"的值：HTTP 与 DB 两引擎先后共用回调，
+    # 这两个数字在合并场景语义已断裂，逐项进度只认 check 本身
+    progress.callback(
+        99, 1, TargetCheck(target=_RosterItem("t1"), verdict="ok", elapsed_ms=350.0)
+    )
+    progress.set_phase("db")
+    progress.callback(
+        1, 42, DbCheck(instance=_RosterItem("d1"), verdict="fail", elapsed_ms=1200.0)
+    )
+    snap = progress.snapshot()
+    assert (snap["done"], snap["total"]) == (2, 2)
+    assert snap["phase"] == "db"
+    assert snap["phase_label"] == "数据库巡检"
+    assert snap["items"][0]["state"] == "done"
+    assert snap["items"][0]["verdict"] == "ok"
+    assert snap["items"][0]["elapsed_ms"] == 350.0
+    assert (snap["items"][1]["verdict"], snap["items"][1]["state"]) == ("fail", "done")
+    progress.set_phase("host")
+    # host 段的等待上限说明引用 AGENT_REPORT_WAIT_SECONDS 现算（不手抄数字）
+    assert "90 秒" in progress.snapshot()["phase_label"]
+    # 未知阶段键（不该出现）：标签空串，不抛
+    assert executor._phase_label("no-such-phase") == ""
+
+
+def test_executor_disabled_items_never_reach_roster_total(
+    server_conn, server_project, tmp_path, monkeypatch
+):
+    """端到端：`_load_items` 返回含停用项的清单，total 只数 enabled、终态 1/1。"""
+    from iims.core.models import TargetCheck
+
+    tester = _seed_user(server_conn)
+    enabled_t = _FakeTarget()
+    disabled_t = _FakeTarget()
+    disabled_t.name = "t-disabled"
+    disabled_t.enabled = False
+
+    def fake_run_core(kind, items, should_stop, **kw):
+        # 真引擎只巡检 enabled、不回调停用项——假引擎保持同一契约
+        progress = kw.get("progress")
+        enabled = [item for item in items if item.enabled]
+        for index, item in enumerate(enabled, 1):
+            progress.callback(
+                index, len(enabled), TargetCheck(target=item, verdict="ok", elapsed_ms=10.0)
+            )
+        return _wrap(kind, _ok_report(enabled))
+
+    monkeypatch.setattr(
+        executor, "_load_items",
+        lambda slug, kind, conn: [enabled_t, disabled_t] if kind == "http" else [],
+    )
+    monkeypatch.setattr(executor, "_run_core", fake_run_core)
+
+    run_id = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
+    row = _wait_status(run_id, server_conn)
+    assert row["status"] == "ok"
+    assert (row["progress_done"], row["progress_total"]) == (1, 1), (
+        "停用项不计入 total（早先 0/2→2/2 的口径已经修正）"
+    )
+    _await_registry_cleared(run_id)
+
+
+def test_route_status_json_streams_live_items(server_client, route_world, monkeypatch):
+    """运行中轮询：done/total 实时推进（修复"中途恒 0/N"）+ 明细/阶段新键在场。
+
+    终态后回到旧形状（明细键整组消失——详情页从 item_result 渲染），且注册表清理。
+    """
+    from iims.core.models import TargetCheck
+
+    entered, release = threading.Event(), threading.Event()
+    target = _FakeTarget()
+
+    def fake_run_core(kind, items, should_stop, **kw):
+        progress = kw.get("progress")
+        progress.set_phase("http")
+        progress.callback(1, 1, TargetCheck(target=target, verdict="ok", elapsed_ms=50.0))
+        entered.set()
+        release.wait(timeout=5)
+        return _wrap(kind, _ok_report(items))
+
+    monkeypatch.setattr(
+        executor, "_load_items",
+        lambda slug, kind, conn: [target] if kind == "http" else [],
+    )
+    monkeypatch.setattr(executor, "_run_core", fake_run_core)
+    token = _login(server_client, "alice")
+
+    _, run_id = _start(server_client, route_world["alpha_slug"], "http", token)
+    assert entered.wait(timeout=5), "假引擎没有进入运行中状态"
+
+    payload = server_client.get(f"/runs/{run_id}/status.json").json()
+    assert payload["status"] == "running"
+    # 旧键形状不变，但运行中的计数以内存注册表为准——中途就要推进
+    assert payload["done"] == 1 and payload["total"] == 1
+    assert payload["kind"] == "http"
+    assert payload["phase"] == "http" and payload["phase_label"] == "应用巡检"
+    assert payload["disabled_count"] == 0
+    assert payload["items"][0]["name"] == "t1"
+    assert payload["items"][0]["state"] == "done"
+    assert payload["items"][0]["verdict"] == "ok"
+
+    # 详情页初始渲染：运行中的明细区直接来自注册表快照（JS 接手后同一形状）
+    page = server_client.get(f"/runs/{run_id}")
+    assert page.status_code == 200
+    assert 'id="progress-items-body"' in page.text
+    assert "应用巡检 1 项 · 完成 1" in page.text
+
+    release.set()
+    final = _wait_done(server_client, run_id)
+    assert final["status"] == "ok"
+    # 终态：旧形状（done/total/kind 仍在），明细键整组消失
+    assert final["done"] == final["total"] == 1
+    assert "items" not in final and "phase" not in final
+    _await_registry_cleared(run_id)
+
+
+def test_executor_stop_cleans_progress_registry(server_conn, server_project, monkeypatch):
+    """停止路径：注册表条目随 worker 收尾清理（stopped 轮次不留泄漏）。"""
+    tester = _seed_user(server_conn)
+    entered, release = threading.Event(), threading.Event()
+
+    def fake_run_core(kind, items, should_stop, **kw):
+        entered.set()
+        release.wait(timeout=5)
+        return _wrap(kind, _empty_report())
+
+    monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [_FakeTarget()])
+    monkeypatch.setattr(executor, "_run_core", fake_run_core)
+
+    run_id = executor.start_run(server_project.slug, "http", tester, conn=server_conn)
+    assert entered.wait(timeout=5)
+    assert executor.live_progress(run_id) is not None
+    executor.request_stop(run_id, conn=server_conn, user=tester)
+    release.set()
+    row = _wait_status(run_id, server_conn)
+    assert row["status"] == "stopped"
+    _await_registry_cleared(run_id)
+
+
+def test_run_detail_terminal_page_renders_item_detail(server_client, route_world):
+    """终态轮次：详情页从 item_result 渲染逐项明细；恶意名称被转义（Jinja 自动转义）。"""
+    from iims_server.dao import item_results as results_dao
+
+    _login(server_client, "alice")
+    run_id = _seed_run(route_world["alpha_slug"], "alice", status="fail")
+    conn = db.connect(paths.db_file())
+    try:
+        results_dao.replace_for_run(
+            run_id,
+            [
+                {
+                    "kind": "http", "ordinal": 0,
+                    "name": "<script>alert(1)</script>",
+                    "system": "", "verdict": "fail", "elapsed_ms": 1234.0,
+                    "detail": {},
+                },
+                {
+                    "kind": "db", "ordinal": 0, "name": "订单库",
+                    "system": "", "verdict": "ok", "elapsed_ms": 800.0,
+                    "detail": {},
+                },
+            ],
+            conn=conn,
+        )
+    finally:
+        conn.close()
+
+    page = server_client.get(f"/runs/{run_id}")
+    assert page.status_code == 200
+    assert "应用巡检 1 项 · 异常 1" in page.text
+    assert "数据库巡检 1 项" in page.text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page.text, "名称必须转义"
+    assert "<script>alert(1)</script>" not in page.text
+    assert "1.2s" in page.text, "耗时走 format_millis（1234ms → 1.2s）"
+    assert 'id="progress-items-body"' not in page.text, "终态页没有轮询 JS 的挂载点"
+
+
+def test_run_detail_skipped_and_old_runs_have_no_detail_section(
+    server_client, route_world,
+):
+    """skipped / 老轮次（无逐项行）：明细区整段不出现，页面照常 200。"""
+    _login(server_client, "alice")
+    skipped = _seed_run(route_world["alpha_slug"], "alice", status="skipped")
+    old_ok = _seed_run(route_world["alpha_slug"], "alice", status="ok")
+    for run_id in (skipped, old_ok):
+        page = server_client.get(f"/runs/{run_id}")
+        assert page.status_code == 200
+        assert "巡检明细" not in page.text
+
+
+def test_inspection_runs_latest_running_returns_running_row(server_conn, server_project):
+    """latest_running：只取 running 的最新一条；终态不算；scope 过滤走标准防御。"""
+    from iims_server.dao.scope import for_projects
+
+    tester = _seed_user(server_conn)
+    finished = runs_dao.create(
+        slug=server_project.slug, kind="http",
+        triggered_by=tester.username, conn=server_conn,
+    )
+    server_conn.execute(
+        "UPDATE inspection_run SET status='ok' WHERE id=?", (finished,)
+    )
+    running = runs_dao.create(
+        slug=server_project.slug, kind="http",
+        triggered_by=tester.username, conn=server_conn,
+    )
+    server_conn.commit()
+    row = runs_dao.latest_running(all_scope(), server_project.slug, conn=server_conn)
+    assert row is not None and row["id"] == running
+    server_conn.execute(
+        "UPDATE inspection_run SET status='fail' WHERE id=?", (running,)
+    )
+    server_conn.commit()
+    assert runs_dao.latest_running(
+        all_scope(), server_project.slug, conn=server_conn
+    ) is None
+    with pytest.raises(PermissionError):
+        runs_dao.latest_running(
+            for_projects(["some-other-slug"]), server_project.slug, conn=server_conn,
+        )
+
+
+def test_project_page_shows_running_banner_for_admin(server_client, route_world):
+    """该项目有 running 轮次时：一键巡检卡片显示"正在巡检 → 查看明细进度"，不给提交按钮。"""
+    _login(server_client, "alice")
+    run_id = _seed_run(route_world["alpha_slug"], "alice", status="running")
+
+    page = server_client.get(f"/projects/{route_world['alpha_slug']}")
+    assert page.status_code == 200
+    assert "正在巡检" in page.text
+    assert "查看明细进度" in page.text
+    assert f"/runs/{run_id}" in page.text
+    assert 'class="btn primary">一键巡检</button>' not in page.text, (
+        "running 期间不得再给提交按钮（全局并发 1，再点只会吃一个 skipped 行）"
+    )
+
+    # 该项目没有 running 轮次的项目：按钮照旧（乙项目，bob 视角）
+    _login(server_client, "bob")
+    page = server_client.get(f"/projects/{route_world['beta_slug']}")
+    assert 'class="btn primary">一键巡检</button>' in page.text

@@ -70,7 +70,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `routes_targets.py` | `/projects/{project_id}/targets`：HTTP 检查项增改删 + 批量 |
 | `routes_instances.py` | `/projects/{project_id}/instances`：数据库实例增改删 + 批量 |
 | `routes_bundle.py` | `/projects/import*`：配置包上传 → 预览 → 按项目选模式落库 |
-| `routes_inspection.py` | 巡检轮次（S3）：启动 / 停止 / 详情 / 状态轮询 / 报告下载 + 历史按日报告。`/runs/{run_id}` 路径里**没有** `project_id`——先 `get_run(run_id, scope)`（DAO 行级过滤）再按行里的 slug 判能力 |
+| `routes_inspection.py` | 巡检轮次（S3）：启动 / 停止 / 详情 / 状态轮询 / 报告下载 + 历史按日报告。`/runs/{run_id}` 路径里**没有** `project_id`——先 `get_run(run_id, scope)`（DAO 行级过滤）再按行里的 slug 判能力。**实时明细进度**（2026-11-22）：`status.json` 运行中把计数切到 executor 内存注册表（旧键形状不变）并追加 `phase` / `items` 明细键；详情页运行中用注册表快照初始渲染 + JS 每 3s 重建（`textContent` 建 DOM，名称用户可控），终态从 `item_result` 渲染同一形状 |
 | `routes_monitoring.py` | 主机监控**页面处理**（列表 / 对比 / 新建主机；GET 渲染 + POST 重定向）。写操作在 `_forms`、报告与 API 在 `_reports`、视图装配在 `_views`——拆分缘由见 [`split-routes-monitoring.md`](split-routes-monitoring.md) |
 | `routes_monitoring_forms.py` | 主机监控**写操作**：增删改 / CSV 导入 / 凭据 / agent 令牌 / 采集触发 / 定时配置 |
 | `routes_monitoring_views.py` | 主机监控**视图装配**（含主机资源监控一览表：行装配调 `core.host_overview`，模板零阈值零格式化） |
@@ -86,6 +86,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `routes_rocketmq.py` | RocketMQ 集群管理（v1.1.5）：与 `routes_flink` 同构的页面 / 写操作 / API 三段（无集群详情页，列表 + 编辑两页）。表单层的**格式校验**（端点 `host:port` 1-65535、URL `http(s)://` 前缀）在这里做——DAO 只拆分不校验；凭据保存失败**原地重渲染**并带 DAO 的可操作中文原因（不重定向 `?error=`）；凭据两个密文字段（KubeSphere token + Dashboard 密码）**任一非空**即显「已设置」。全部写路由 `check_csrf`，密文**绝不回显** |
 | `routes_k8s.py` | K8s 集群管理（0024 迁移 / `k8s_verdict` 表契约）：列表 / 新建 / 编辑 / 增删改 / 启停 / 凭据保存 + `/k8s/api/clusters` JSON API，三段同文件（与 `routes_flink` 同构）。列表页只装配**配置**（不做判级）；巡检结论在报告分区与轮次重建路径现算。三段式标识（预期为 0 / 对外入口）与 fail_keys 白名单的格式校验在表单层、DAO 只拆分；集群凭据密文只显「已设置/未设置」二态。全部写路由 `check_csrf` |
 | `routes_cmdb.py` | CMDB 资产台账（0025 迁移）：与 `routes_k8s` 同构的三段路由（页面 / 写操作 / API 注释分节）。同步 / 关系 / 资产详情；静态段 `/cmdb/sync`、`/cmdb/relations*` 先于动态段 `/cmdb/assets/{asset_id}*` |
+| `routes_llm_settings.py` | 系统设置-模型设置（0038 迁移，`/settings/llm`）：大模型供应商与模型清单的页面管理（页面 / 写操作两段，无独立 JSON 段）。全部路由挂 `MANAGE_SETTINGS`（该能力位自 v1.0 预留、本页是第一个使用者；非超管 404）。API Key 三态（留空 = 不修改 / 勾选 = 清空 / 填值 = 加密写入），**明文与密文绝不回显**；测试连接照 `smtp-test` 口径（测已保存配置、`_TRANSPORT` 假传输可离线测） |
 
 模板与本地 CSS 同目录（`web/templates/`、`web/static/`）。
 
@@ -129,7 +130,9 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 没有 `scope` 参数的函数是 `find_by_token_hash`**——鉴权时还没有项目身份，它按令牌哈希全局查一行）/
 `host_monitor`（`host_assets` / `host_metrics` / `host_credential` /
 `host_credential_override`）/ `inspection_runs` / `instances` / `item_results` /
-`memberships` / `metric_timeseries`（v1.1 时序表）/ `projects` / `scope`（`Scope` 本身）/
+`llm_settings`（0038 两张**全局**表：供应商 / 模型清单的函数**不接 scope**——与 `settings`
+同款；项目级选择的两个函数照 §2.9 接 `scope` 首位无默认）/ `memberships` / `metric_timeseries`
+（v1.1 时序表）/ `projects` / `scope`（`Scope` 本身）/
 `sessions` / `settings` / `slow_sql_history`（慢 SQL 历史归档）/ `targets` / `users`。
 
 ⚠️ `host_assets` 的主键是 `(scope, ip)`，**没有 `id` 列**：写"取现有行"一律按这两列
@@ -146,6 +149,9 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | --- | --- |
 | `coreenv.py` | 装配期把 `core` 的路径全局绑到服务端数据目录（`core` 默认值面向桌面端，不绑会写进运维的家目录） |
 | `secretstore.py` | 口令与 webhook 的**密文存取**；复用 `core.secrets`，AAD 里的项目身份一律 slug |
+| `llm_gateway.py` | **全仓唯一 LLM HTTP 出口**：OpenAI 兼容 `/chat/completions` + Anthropic Messages `/v1/messages`（`LlmConfig.api_format` 分派）；env `IIMS_LLM_*` 是它**唯一**的读取点（env-only 原语，页面配置的装配在 `llm_settings`）；失败不重试、七类中文原因、`_TRANSPORT` 注入点供离线测试、API key 只进请求头 |
+| `llm_settings.py` | 大模型供应商配置域（0038）：`resolve_config(conn, project_id)` 是**页面优先、env 兜底**的唯一装配点（项目选择 > 全局默认 > env > 未配置）；API Key 密文 AAD = `record_aad(<provider id>, GLOBAL_AAD_SCOPE)`（`"__global__"` 是 slug 永不可能的保留值，**上线后不可改**）；表单校验纯函数 + 闭集常量（API 格式 / 输入类型 / 模型能力） |
+| `ai_advisor.py` | AI 解读编排层（S1 摘要 / S2 告警·待办解读）：上下文装配 → `llm_redact` 脱敏 → `llm_gateway.chat` → `ai_interpretation` 缓存；未配置单向降级（S1 返回 None、S2 返回 unavailable），绝不拖垮巡检主链路 |
 | `doris_pool.py` | **Doris 只读查询的连接池**（日志分析 / 慢 SQL 实时审计共用）。零第三方依赖、不 import 驱动（factory 由调用方给）。实测建连 243ms、复用查询 65ms，池化省 79.9%；`run()` 已内建"断连换连接重试一次"。按 key `host:port/user/database` 分池，**key 不含密码**。进程退出调 `close_all()`。评估见 `docs/designs/2026-11-13-log-query-cache-pool-assessment.md` |
 | `log_query.py` | **日志 / 慢 SQL 的白名单查询层**：SQL 只在这里注册（`LOG_QUERIES` / `SLOW_QUERIES`），调用方只给参数。`guard()` 强制"单条只读 + `log_record` 必带 `GEN_DAY`"，导入时即校验。结果分 `ok/empty/busy/unavailable` 四态——**空结果与失败必须能区分**。TTL 缓存：聚合 30s / 慢 SQL 300s，**明细与失败不缓存**，key 含数据源防串。任何异常都不上抛，统一折成 `QueryOutcome`。概览/原因两条 SQL 的正文来自 `core.log_view`（口径单源：巡检采集器用同一文本）。2026-11-14 新增 `ngx.*` 六条（入口看板，表 `log_ngx_access` 动态分区、按 `gen_day` 单分区裁剪）——同住 `LOG_QUERIES`（同为 Doris 日志类查询），guard 校验循环自动覆盖 |
 | `web/doris_target.py` | **Doris 实例选择与解密的共享层**（`routes_logs` 与 `routes_slow_sql` 共用，2026-11-13 从 `routes_logs` 提取）：`doris_instances`（只取已启用 Doris）、`pick_instance`（没选中就退第一个，不 404）、`core_instance`（解密 + 把过小的 `timeout_seconds` 抬到 `query_timeout + 2`，否则 socket 超时先于 Doris 1105 触发、超时被误判成断连）。`_instance_options` 投影**不含 `password_enc`** |
@@ -198,7 +204,9 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | `cli.py` | `iims-server` 入口 |
 
 `iims_server/scheduler.py` / `executor.py` / `notify.py` **已建**（S3/S4：
-`executor.py` 跑一键巡检三合一（并在采集后串起告警检测与时序写入，v1.1）、
+`executor.py` 跑一键巡检三合一（并在采集后串起告警检测与时序写入，v1.1；
+**实时明细进度**住 `_Progress` 内存注册表 + `PHASE_LABELS` 阶段表，2026-11-22，
+细节见 AGENTS.md 能力表 S3 条目与 `docs/prompts/2026-11-22-inspection-item-progress-prompt.md`）、
 `notify.py` 轮次异常推飞书 + 发邮件、`scheduler.py` 定时采集与定时巡检，
 单副本靠数据目录 `scheduler.lock`；设计见 `docs/superpowers/specs/2026-09-18-host-scheduled-collection-design.md`
 与 `docs/superpowers/specs/2026-09-18-server-inspection-executor-design.md`）。

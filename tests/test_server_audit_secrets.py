@@ -170,6 +170,23 @@ DETAIL_KEYS = {
     "probe_sync_tables": {"instance", "database", "count"},
     "run_sync_check": {"pair", "day", "table"},
     "set_sync_check_schedule": {"state", "time"},
+    # 大模型供应商界面配置（`routes_llm_settings.py`，迁移 0038）：供应商 / 模型清单
+    # 的页面管理 + 测试连接。detail 只记名称 / 改动字段名 / 布尔状态，
+    # **绝不记** API Key 明文或密文（`api_key_state` 是三态布尔语义，与 SMTP 的
+    # password_state 同款）；全部是全局动作、project_id 为空。
+    "llm_provider_created": {"name"},
+    "llm_provider_updated": {"changed", "api_key_state"},
+    "llm_provider_deleted": {"name"},
+    "llm_model_created": {"provider", "model"},
+    "llm_model_updated": {"changed"},
+    "llm_model_deleted": {"model"},
+    "llm_default_model_set": {"model"},
+    "test_llm": {"state"},
+    # 项目级大模型选择（`routes_projects.py::set_project_llm_route`，迁移 0038）：
+    # detail 只记选择状态（selected / cleared）与模型 ID 文本；带 project_id
+    # ⇒ 必须同时有 user_id 与 ip。cleared 时 model 为空串，但键**恒在**
+    # （同一动作的键集必须跨分支一致，download_report 的 rebuilt 同款）。
+    "set_project_llm": {"state", "model"},
 }
 #: 这些动作的 ``detail`` 是**空对象**（没有可记的结构事实，或值本身就是硬边界）。
 EMPTY_DETAIL_ACTIONS = {
@@ -192,6 +209,15 @@ GLOBAL_ACTIONS = {
     "login_failed",
     "logout",
     "import_bundle",
+    # 大模型供应商 / 模型清单（迁移 0038）是站点级事实，不属于任何项目。
+    "llm_provider_created",
+    "llm_provider_updated",
+    "llm_provider_deleted",
+    "llm_model_created",
+    "llm_model_updated",
+    "llm_model_deleted",
+    "llm_default_model_set",
+    "test_llm",
 }
 
 
@@ -1122,6 +1148,142 @@ def _run_every_write(
     finally:
         conn.close()
     assert client.get(f"/runs/{legacy_id}/report").status_code == 404
+
+    # ---------- 大模型供应商界面配置（迁移 0038，全局动作） ----------
+    # 供应商 / 模型的完整生命周期 + 测试连接。API Key 用 SECRET_1 当探针：它会被
+    # POST 上去并加密落库（llm_provider.api_key_enc）——绝不能出现在审计 detail /
+    # 任何 audit 列里（全表扫描盯着）。测试连接 monkeypatch 假传输
+    # （AGENTS §2.2：测试与冒烟绝不连真实模型服务）。
+    import iims_server.llm_gateway as _llm_mod
+
+    class _FakeLlmResponse:
+        status_code = 200
+
+        def json(self):
+            return {"choices": [{"message": {"content": "OK"}}]}
+
+    monkeypatch.setattr(
+        _llm_mod, "_TRANSPORT", {"POST": lambda *a, **kw: _FakeLlmResponse()}
+    )
+
+    def _llm_model_row_id(text: str) -> str:
+        conn = db.connect(paths.db_file())
+        try:
+            return str(conn.execute(
+                "SELECT id FROM llm_model WHERE model_id = ? LIMIT 1", (text,)
+            ).fetchone()["id"])
+        finally:
+            conn.close()
+
+    llm_token = _csrf(client, "/settings/llm")
+    assert (
+        client.post(
+            "/settings/llm/providers",
+            data={"csrf_token": llm_token, "name": "审计供应商"},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    provider_id = _id_by_name("llm_provider", "审计供应商")
+    assert (
+        client.post(
+            f"/settings/llm/providers/{provider_id}",
+            data={
+                "csrf_token": llm_token,
+                "name": "审计供应商",
+                "base_url": "https://llm.audit.example.com/v1",
+                "api_format": "openai",
+                "api_key": SECRET_1,
+                "enabled": "1",
+            },
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert (
+        client.post(
+            f"/settings/llm/providers/{provider_id}/models",
+            data={"csrf_token": llm_token, "model_id": "audit-model-a", "enabled": "1"},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    model_a = _llm_model_row_id("audit-model-a")
+    assert (
+        client.post(
+            f"/settings/llm/providers/{provider_id}/models",
+            data={"csrf_token": llm_token, "model_id": "audit-model-b", "enabled": "1"},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    model_b = _llm_model_row_id("audit-model-b")
+    assert (
+        client.post(
+            f"/settings/llm/providers/{provider_id}/models/{model_a}",
+            data={
+                "csrf_token": llm_token,
+                "model_id": "audit-model-a",
+                "context_window": "8192",
+                "max_output_tokens": "",
+                "enabled": "1",
+            },
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert (
+        client.post(
+            f"/settings/llm/providers/{provider_id}/models/{model_a}/default",
+            data={"csrf_token": llm_token},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    # 测试连接（假传输）：test_llm 审计（ok 态）。
+    assert (
+        client.post(
+            "/settings/llm/test",
+            data={"csrf_token": llm_token, "provider_id": provider_id,
+                  "model_row_id": model_a},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    # 项目级选择两态各走一次（selected / cleared），键集跨分支一致。
+    assert (
+        client.post(
+            f"/projects/{slug}/llm",
+            data={"csrf_token": _csrf(client, f"/projects/{slug}"),
+                  "model_row_id": model_a},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert (
+        client.post(
+            f"/projects/{slug}/llm",
+            data={"csrf_token": _csrf(client, f"/projects/{slug}"), "model_row_id": ""},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert (
+        client.post(
+            f"/settings/llm/providers/{provider_id}/models/{model_b}/delete",
+            data={"csrf_token": llm_token},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert (
+        client.post(
+            f"/settings/llm/providers/{provider_id}/delete",
+            data={"csrf_token": llm_token},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
 
     # ---------- 账户：改自己的密码（会话轮换）→ 登出（吊销会话） ----------
     assert (

@@ -252,11 +252,14 @@ def slow_sql_special_report(
 
 
 @router.get("/projects/{project_id}/slow-sql/ai-status", dependencies=_REQUIRE_VIEW)
-def slow_sql_ai_status() -> dict[str, Any]:
+def slow_sql_ai_status(
+    project_id: str,
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+) -> dict[str, Any]:
     """AI 建议的配置状态（不含任何凭据）——供诊断 / 页面提示。"""
     from ..llm import ai_advice_status
 
-    return ai_advice_status()
+    return ai_advice_status(conn, project_id)
 
 
 @router.get("/projects/{project_id}/slow-sql/ai-advice", dependencies=_REQUIRE_VIEW)

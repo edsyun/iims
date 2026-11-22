@@ -106,8 +106,8 @@ def generate_for_run(
 ) -> GenerationOutcome:
     """为一轮巡检的所有慢 SQL 生成 AI 建议。
 
-    `enabled` 可显式覆盖配置（测试用）；provider 配置按调用时现读
-    `IIMS_LLM_*`（经 `llm_gateway.config()`，一次生成只读一遍），HTTP 出口走
+    `enabled` 可显式覆盖配置（测试用）；provider 配置按调用时经
+    `llm_settings.resolve_config`（页面优先、env 兜底，一次生成只装配一遍），HTTP 出口走
     `llm_gateway.chat`。测试 monkeypatch `llm_gateway._TRANSPORT` 即可离线。
 
     失败策略（单向降级）：
@@ -121,9 +121,13 @@ def generate_for_run(
         out.reason = "AI 建议未启用（IIMS_AI_ADVICE_ENABLED=0），仅规则化归因"
         out.skipped = 1
         return out
-    cfg = llm_gateway.config()
+    # provider 配置走唯一装配点（页面优先、env 兜底）；conn 由 executor worker 自开。
+    from .. import llm_settings
+
+    effective = llm_settings.resolve_config(conn, project_slug)
+    cfg = effective.config
     if cfg is None:
-        out.reason = "未配置大模型接口（IIMS_LLM_BASE_URL 为空），仅规则化归因"
+        out.reason = f"{effective.reason}，仅规则化归因"
         out.skipped = 1
         return out
 

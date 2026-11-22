@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse,
 from .. import executor, paths, rbac
 from ..dao import audit as audit_dao
 from ..dao import inspection_runs as runs_dao
+from ..dao import item_results as results_dao
 from ..dao import projects as projects_dao
 from ..dao.scope import Scope
 from ..models import User
@@ -345,6 +346,29 @@ def _visible_run(
     return row
 
 
+def _terminal_detail_items(run_id: int, *, conn: sqlite3.Connection) -> list[dict] | None:
+    """终态轮次的逐项明细（``item_result`` 还原，运行中的明细走内存注册表，见 run_detail）。
+
+    ``list_for_run`` 按 ``(ordinal, id)`` 排——http / db 两类的 ordinal 各自从 0 计数，
+    直接用会交错；明细清单按「应用在前、数据库在后」重排（与报告分区一致）。
+    老轮次 / 已停止的轮次没有逐项行 → ``None``（模板优雅降级，整区不出现）。
+    """
+    rows = [
+        row for row in results_dao.list_for_run(run_id, conn=conn)
+        if row["kind"] in ("http", "db")
+    ]
+    rows.sort(key=lambda row: (0 if row["kind"] == "http" else 1, row["ordinal"]))
+    return [
+        {
+            "kind": row["kind"],
+            "name": row["name"],
+            "verdict": row["verdict"],
+            "elapsed_ms": row["elapsed_ms"],
+        }
+        for row in rows
+    ] or None
+
+
 @router.get("/runs/{run_id}")
 def run_detail(
     request: Request,
@@ -352,14 +376,24 @@ def run_detail(
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
-    """轮次详情页（轮询进度；状态一变就整页刷新以渲染终态）。"""
+    """轮次详情页（轮询进度；状态一变就整页刷新以渲染终态）。
+
+    明细进度（2026-11-22）：运行中把内存注册表快照（``executor.live_progress``）传给
+    模板做**初始渲染**（JS 每 3s 从 `status.json` 增量重建同一形状）；终态轮次从
+    `item_result` 服务端渲染同一份明细——两条数据源、一个形状。
+    """
     row = _visible_run(request, run_id, scope, conn, rbac.Capability.VIEW_REPORTS)
     roles = getattr(request.state, "roles", None) or {}
+    running = row["status"] == "running"
+    live = executor.live_progress(run_id) if running else None
+    detail_items = None if running else _terminal_detail_items(run_id, conn=conn)
     return render(
         request,
         "run_detail.html",
         active="projects",
         run=dict(row),
+        live=live,
+        detail_items=detail_items,
         can_stop=(
             row["status"] == "running"
             and rbac.can(
@@ -383,14 +417,36 @@ def run_status_json(
 
     ⚠️ 路径刻意**不是** ``/runs/{run_id}.json``：``{run_id}`` 段在 Starlette 里是 ``[^/]+``，
     带点号的后缀会与详情路由抢匹配，能否命中取决于注册顺序（靠顺序侥幸）。
+
+    明细进度（2026-11-22）：旧键 ``{status, done, total, kind}`` 形状**逐字节不变**；
+    运行中把计数切到内存注册表（**中途逐项推进**——DB 列只在开始写 0/N、收尾写 N/N，
+    早先整个 HTTP+DB 阶段页面都停在 0/N）并追加明细键；无注册表条目（worker 尚未
+    登记清单的极小窗口 / 重启边缘）回落 DB 行。终态轮次不追加任何键（明细由详情页
+    从 `item_result` 渲染）。
     """
     row = _visible_run(request, run_id, scope, conn, rbac.Capability.VIEW_REPORTS)
-    return {
+    payload: dict = {
         "status": row["status"],
         "done": row["progress_done"],
         "total": row["progress_total"],
         "kind": row["kind"],
     }
+    if row["status"] == "running":
+        live = executor.live_progress(run_id)
+        if live is not None:
+            payload["done"] = live["done"]
+            payload["total"] = live["total"]
+            payload.update(
+                {
+                    "phase": live["phase"],
+                    "phase_label": live["phase_label"],
+                    "phase_elapsed_seconds": live["phase_elapsed_seconds"],
+                    "run_elapsed_seconds": live["run_elapsed_seconds"],
+                    "disabled_count": live["disabled_count"],
+                    "items": live["items"],
+                }
+            )
+    return payload
 
 
 def _not_found(request: Request):

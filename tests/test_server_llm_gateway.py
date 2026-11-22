@@ -193,3 +193,121 @@ def test_config_profile_falls_back_and_timeout_parsed(monkeypatch):
     cfg = llm_gateway.config()
     assert cfg.profile == "internal"
     assert cfg.timeout_seconds == llm_gateway.DEFAULT_TIMEOUT_SECONDS
+
+
+# ---------- Anthropic Messages（/v1/messages，2026-11-22 迁移 0038 起支持） ----------
+
+
+def _anthropic_cfg(**overrides):
+    from dataclasses import replace
+
+    _configure_by_cfg_defaults = llm_gateway.LlmConfig(
+        base_url="https://api.anthropic.com",
+        api_key="sk-ant-test",
+        model="claude-haiku",
+        timeout_seconds=5.0,
+        profile="public",
+        api_format="anthropic",
+    )
+    return replace(_configure_by_cfg_defaults, **overrides)
+
+
+_ANTHROPIC_OK_PAYLOAD = {"content": [{"type": "text", "text": " 你好 "}, {"type": "other"}]}
+
+
+def test_anthropic_posts_v1_messages_with_x_api_key(monkeypatch):
+    """域名根 + anthropic：URL 拼 /v1/messages；system 是顶层字段；x-api-key 头。"""
+    captured = {}
+
+    def fake_post(url, **kwargs):
+        captured.update(url=url, kwargs=kwargs)
+        return _FakeResponse(payload=_ANTHROPIC_OK_PAYLOAD)
+
+    monkeypatch.setitem(llm_gateway._TRANSPORT, "POST", fake_post)
+    text, reason = llm_gateway.chat("系统提示", "用户输入", config_override=_anthropic_cfg())
+    assert text == "你好" and reason is None
+    assert captured["url"] == "https://api.anthropic.com/v1/messages"
+    headers = captured["kwargs"]["headers"]
+    assert headers["x-api-key"] == "sk-ant-test"
+    assert headers["anthropic-version"] == "2023-06-01"
+    body = captured["kwargs"]["json"]
+    assert body["model"] == "claude-haiku"
+    assert body["system"] == "系统提示"
+    assert body["messages"] == [{"role": "user", "content": "用户输入"}]
+    assert body["stream"] is False
+    # max_tokens 是协议必填：调用方默认 700 照传
+    assert body["max_tokens"] == llm_gateway._MAX_TOKENS
+
+
+def test_anthropic_base_with_v1_suffix_does_not_double(monkeypatch):
+    """Base URL 已填到 /v1 结尾 → 只拼 /messages（两种填法都通）。"""
+    captured = {}
+
+    def fake_post(url, **kwargs):
+        captured["url"] = url
+        return _FakeResponse(payload=_ANTHROPIC_OK_PAYLOAD)
+
+    monkeypatch.setitem(llm_gateway._TRANSPORT, "POST", fake_post)
+    cfg = _anthropic_cfg(base_url="https://api.anthropic.com/v1")
+    llm_gateway.chat("s", "u", config_override=cfg)
+    assert captured["url"] == "https://api.anthropic.com/v1/messages"
+
+
+def test_anthropic_max_tokens_fallback_chain(monkeypatch):
+    """max_tokens 合成链：调用方显式值 > 模型条目配置（cfg.max_output_tokens）> 协议兜底 4096。"""
+    captured = {}
+
+    def fake_post(url, **kwargs):
+        captured["kwargs"] = kwargs
+        return _FakeResponse(payload=_ANTHROPIC_OK_PAYLOAD)
+
+    monkeypatch.setitem(llm_gateway._TRANSPORT, "POST", fake_post)
+    # None（慢 SQL 链路形态）且模型条目没配 → 协议兜底
+    cfg = _anthropic_cfg(max_output_tokens=None)
+    llm_gateway.chat("s", "u", config_override=cfg, temperature=0, max_tokens=None)
+    assert captured["kwargs"]["json"]["max_tokens"] == llm_gateway.ANTHROPIC_DEFAULT_MAX_TOKENS
+    # 模型条目配了「最大输出 Token」→ 用它
+    cfg = _anthropic_cfg(max_output_tokens=512)
+    llm_gateway.chat("s", "u", config_override=cfg, temperature=0, max_tokens=None)
+    assert captured["kwargs"]["json"]["max_tokens"] == 512
+    # 调用方显式传值永远最优先
+    llm_gateway.chat("s", "u", config_override=cfg, max_tokens=99)
+    assert captured["kwargs"]["json"]["max_tokens"] == 99
+
+
+def test_openai_max_output_tokens_cap_applied(monkeypatch):
+    """OpenAI 路径：模型条目配了 max_output_tokens 时，调用方 None（不带字段）会带上它。"""
+    _configure(monkeypatch)
+    captured = {}
+
+    def fake_post(url, **kwargs):
+        captured["kwargs"] = kwargs
+        return _FakeResponse(payload=_OK_PAYLOAD)
+
+    monkeypatch.setitem(llm_gateway._TRANSPORT, "POST", fake_post)
+    cfg = llm_gateway.config()
+    from dataclasses import replace
+
+    cfg = replace(cfg, max_output_tokens=1024)
+    llm_gateway.chat("s", "u", config_override=cfg, temperature=0, max_tokens=None)
+    assert captured["kwargs"]["json"]["max_tokens"] == 1024
+    # 没配就保持既有语义：请求里不带该字段
+    cfg_plain = replace(cfg, max_output_tokens=None)
+    llm_gateway.chat("s", "u", config_override=cfg_plain, temperature=0, max_tokens=None)
+    assert "max_tokens" not in captured["kwargs"]["json"]
+
+
+def test_anthropic_error_taxonomy(monkeypatch):
+    cfg = _anthropic_cfg()
+    monkeypatch.setitem(
+        llm_gateway._TRANSPORT, "POST",
+        lambda *a, **k: _FakeResponse(status_code=401),
+    )
+    text, reason = llm_gateway.chat("s", "u", config_override=cfg)
+    assert text is None and "认证失败" in reason
+    monkeypatch.setitem(
+        llm_gateway._TRANSPORT, "POST",
+        lambda *a, **k: _FakeResponse(payload={"error": {"type": "overloaded_error"}}),
+    )
+    text, reason = llm_gateway.chat("s", "u", config_override=cfg)
+    assert "返回格式错误" in reason and "Anthropic" in reason

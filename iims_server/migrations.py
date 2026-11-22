@@ -1170,6 +1170,57 @@ CREATE INDEX IF NOT EXISTS idx_ai_diagnosis_created
 """
 
 
+# 0038：大模型供应商界面配置（2026-11-22，docs/designs/2026-11-22-llm-provider-settings-design.md）。
+# 三件事合成一个迁移：
+# - llm_provider：供应商清单（全局，超管在「系统设置-模型设置」页维护）。
+#   API Key 密文走 secretstore（AAD = record_aad(<provider id>, GLOBAL_AAD_SCOPE)），
+#   与项目 webhook / SMTP 同一套加密体系——这是 self_check D1（2026-11-13）推迟的
+#   「全局凭据存储」首个落地点。
+# - llm_model：供应商下的模型条目（照模型设置截图形态：模型 ID / 上下文窗口 /
+#   最大输出 Token / 输入类型 / 模型能力 / 推理等级 / 推理参数映射）。
+#   `is_default` 部分唯一索引保证全局默认模型至多一个（照 idx_ops_todo_open 先例）。
+# - project.llm_model_id：项目级选择（空串 = 跟随全局默认）。刻意无外键——
+#   模型被删时项目选择静默失效、回落全局默认（与 user.default_project 同款取舍）；
+#   DAO 删供应商 / 模型时会在同一事务里清掉引用。
+# 两张配置表都是 upsert 型（非追加），**不登记** retention._TABLES。
+_M0038_LLM_PROVIDER_SETTINGS = """\
+CREATE TABLE IF NOT EXISTS llm_provider (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL DEFAULT '',
+    api_format  TEXT NOT NULL DEFAULT 'openai' CHECK(api_format IN ('openai', 'anthropic')),
+    base_url    TEXT NOT NULL DEFAULT '',
+    api_key_enc TEXT NOT NULL DEFAULT '',
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    sort        INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS llm_model (
+    id                  TEXT PRIMARY KEY,
+    provider_id         TEXT NOT NULL REFERENCES llm_provider(id) ON DELETE CASCADE,
+    model_id            TEXT NOT NULL,
+    context_window      INTEGER,
+    max_output_tokens   INTEGER,
+    input_kinds         TEXT NOT NULL DEFAULT 'text',
+    capabilities        TEXT NOT NULL DEFAULT '',
+    reasoning_levels    TEXT NOT NULL DEFAULT '',
+    reasoning_param_map TEXT NOT NULL DEFAULT '',
+    enabled             INTEGER NOT NULL DEFAULT 1,
+    is_default          INTEGER NOT NULL DEFAULT 0,
+    sort                INTEGER NOT NULL DEFAULT 0,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_llm_model_provider ON llm_model(provider_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_model_default
+    ON llm_model(is_default) WHERE is_default = 1;
+
+ALTER TABLE project ADD COLUMN llm_model_id TEXT NOT NULL DEFAULT '';
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -1283,6 +1334,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         37,
         "alert_slow_sql_diagnosis",
         _wrap(37, "alert_slow_sql_diagnosis", _M0037_ALERT_SLOW_SQL_DIAGNOSIS),
+    ),
+    Migration(
+        38,
+        "llm_provider_settings",
+        _wrap(38, "llm_provider_settings", _M0038_LLM_PROVIDER_SETTINGS),
     ),
 )
 

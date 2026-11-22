@@ -36,11 +36,12 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from iims.core import project_bundle as core_bundle
 from iims.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_verdict
 
-from .. import bundle_export, rbac, secretstore
+from .. import bundle_export, llm_settings, rbac, secretstore
 from ..dao import audit as audit_dao
 from ..dao import host_agent as agent_dao
 from ..dao import host_monitor as host_dao
 from ..dao import instances as instances_dao
+from ..dao import llm_settings as llm_settings_dao
 from ..dao import projects as projects_dao
 from ..dao import targets as targets_dao
 from ..dao.scope import Scope
@@ -272,6 +273,28 @@ def _smtp_context(project: Project, form_values: dict | None = None) -> dict:
     }
 
 
+def _llm_context(scope: Scope, conn: sqlite3.Connection, project: Project) -> dict:
+    """AI 大模型卡片的模板上下文（迁移 0038）：项目选择 + 生效来源，**零密文**。
+
+    装配单点在 `llm_settings.project_selection`（选项只含启用的供应商与模型——
+    停用的选了也会被 ``resolve_config`` 跳过，不给用户一个注定无效的选项）；
+    ``selection_valid=False`` 表示所选模型已被删除或停用（页面如实提示"已失效"）。
+    """
+    selection = llm_settings.project_selection(scope, conn, project.slug)
+    effective = selection["effective"]
+    return {
+        "llm_selected_model_id": selection["selected_model_id"],
+        "llm_selection_valid": selection["selection_valid"],
+        "llm_selected_label": selection["selected_label"],
+        "llm_options": selection["options"],
+        "llm_effective": effective,
+        "llm_source_label": effective.source_label,
+        "llm_provider_name": effective.provider_name,
+        "llm_model_name": effective.model_name,
+        "llm_ready": effective.config is not None,
+    }
+
+
 def _detail_page(
     request: Request,
     conn: sqlite3.Connection,
@@ -312,6 +335,8 @@ def _detail_page(
         webhook_reason=webhook_reason,
         # SMTP 邮件通知卡片上下文（设计稿 §8.1）
         **smtp_ctx,
+        # AI 大模型卡片上下文（迁移 0038）：项目选择 + 生效来源，零密文
+        **_llm_context(scope, conn, project),
         can_edit=rbac.can(
             request.state.user,
             rbac.Capability.EDIT_PROJECT,
@@ -415,6 +440,17 @@ def _run_cards_context(scope: Scope, conn: sqlite3.Connection, slug: str) -> dic
                 parts[row["kind"]] += 1
         run["parts"] = dict(parts)
         host_summary = host_run_summary(run["id"], conn=conn) or host_summary
+    # 该项目**正在跑**的轮次（2026-11-22）：一键巡检卡片用"正在巡检 → 查看明细进度"
+    # 替代提交按钮（全局并发 1，此刻再点必然被跳过）。阶段标签取内存注册表，
+    # 没有条目（worker 尚未登记）就只显示"正在巡检"。
+    running = runs_dao.latest_running(scope, slug, conn=conn)
+    running_run = dict(running) if running is not None else None
+    running_phase = ""
+    if running_run is not None:
+        from .. import executor
+
+        live = executor.live_progress(int(running_run["id"]))
+        running_phase = (live or {}).get("phase_label") or ""
     return {
         # 三张卡片共用同一轮：HTTP / 数据库两处都指向它
         "latest_http_run": run,
@@ -422,6 +458,8 @@ def _run_cards_context(scope: Scope, conn: sqlite3.Connection, slug: str) -> dic
         "host_run": run,
         "run_parts": parts,
         "host_summary": host_summary,
+        "running_run": running_run,
+        "running_phase": running_phase,
     }
 
 
@@ -562,6 +600,7 @@ def project_detail(
     project_id: str,
     schedule: str = "",
     smtp: str = "",
+    llm: str = "",
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
@@ -572,6 +611,7 @@ def project_detail(
     也**不回显**查询串里的内容。
 
     ``?smtp=`` 是**保存/清空 SMTP 配置后的回跳标记**（只认 `saved` / `cleared`）。
+    ``?llm=`` 是**保存 AI 大模型选择后的回跳标记**（迁移 0038，只认 `saved`）。
     """
     project = projects_dao.get(scope, conn, project_id)
     if project is None:
@@ -587,6 +627,8 @@ def project_detail(
         message = "邮件通知配置已保存，下一轮巡检 / 下一条告警生效"
     elif smtp == "cleared":
         message = "邮件通知配置已清空，不再发送邮件"
+    if llm == "saved":
+        message = "AI 大模型选择已保存，下一轮 AI 摘要 / 解读生效"
     return _detail_page(request, conn, scope, project, error=error, message=message)
 
 
@@ -900,6 +942,50 @@ def set_smtp_config_route(
         ip=deps.client_ip(request),
     )
     return _redirect(request, f"/projects/{project_id}?smtp=saved")
+
+
+@router.post("/projects/{project_id}/llm", dependencies=_REQUIRE_EDIT)
+def set_project_llm_route(
+    request: Request,
+    project_id: str,
+    csrf_token: str = Form(""),
+    model_row_id: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """保存项目级大模型选择（迁移 0038，``EDIT_PROJECT``）。
+
+    ``model_row_id`` 是 ``llm_model.id`` 行 id：空串 = 清除选择（跟随全局默认）。
+    供应商清单本身是**全局**事实（模型设置页维护），项目级只做选择——零密文。
+    """
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+    model_row_id = (model_row_id or "").strip()
+    try:
+        llm_settings_dao.set_project_model(scope, conn, project_id, model_row_id)
+    except llm_settings_dao.ModelNotFoundError:
+        return _detail_page(
+            request, conn, scope, project,
+            error="所选模型不存在或已被删除，请刷新页面重选",
+        )
+    detail: dict = {"state": "selected" if model_row_id else "cleared", "model": ""}
+    if model_row_id:
+        found = llm_settings_dao.get_model(conn, model_row_id)
+        detail["model"] = found["model"]["model_id"] if found else ""
+    audit_dao.record(
+        conn,
+        action="set_project_llm",
+        user_id=user.id,
+        object_type="project",
+        object_id=project_id,
+        project_id=project_id,
+        detail=detail,
+        ip=deps.client_ip(request),
+    )
+    return _redirect(request, f"/projects/{project_id}?llm=saved")
 
 
 @router.post("/projects/{project_id}/smtp/test", dependencies=_REQUIRE_EDIT)

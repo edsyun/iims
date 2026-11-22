@@ -224,6 +224,21 @@ ACTION_LABELS: dict[str, str] = {
     "delete_cmdb_asset": "删除台账资产",
     "create_cmdb_relation": "新增资产关系",
     "delete_cmdb_relation": "删除资产关系",
+    # 大模型供应商界面配置（`routes_llm_settings.py`，迁移 0038）：供应商 / 模型清单的
+    # 页面管理 + 测试连接。`detail` 只记名称与改动字段名 / 布尔状态，**绝不记** API Key
+    # 明文或密文（api_key_state 是三态布尔语义，与 SMTP 的 password_state 同款）；
+    # 全局动作、project_id 为空。项目级选择（`set_project_llm`）带 project_id ⇒
+    # 必须同时有 user_id 与 ip。
+    "llm_provider_created": "创建大模型供应商",
+    "llm_provider_updated": "修改大模型供应商",
+    "llm_provider_deleted": "删除大模型供应商",
+    "llm_model_created": "添加大模型条目",
+    "llm_model_updated": "修改大模型条目",
+    "llm_model_deleted": "删除大模型条目",
+    "llm_default_model_set": "设全局默认模型",
+    "test_llm": "测试大模型连接",
+    # 项目级大模型选择（`routes_projects.py::set_project_llm_route`，迁移 0038）。
+    "set_project_llm": "设置项目大模型",
 }
 
 

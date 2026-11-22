@@ -49,6 +49,7 @@ from .routes_ngx import router as ngx_router
 from .routes_flink import router as flink_router
 from .routes_rocketmq import router as rocketmq_router
 from .routes_k8s import router as k8s_router
+from .routes_llm_settings import router as llm_settings_router
 from .routes_cmdb import router as cmdb_router
 from .routes_api_stats import router as api_stats_router
 from .routes_sync_check import router as sync_check_router
@@ -225,6 +226,10 @@ def create_app(
     app.include_router(home_router, prefix=prefix)
     app.include_router(auth_router, prefix=prefix)
     app.include_router(admin_router, prefix=prefix)
+    # 系统设置-模型设置（迁移 0038）：`/settings/llm` 是全局页（MANAGE_SETTINGS 守卫），
+    # 与 `/projects/{project_id}` 通配不冲突，注册顺序无关紧要；紧挨 admin_router
+    # 只为保持"全局管理页聚在一起"的阅读顺序。
+    app.include_router(llm_settings_router, prefix=prefix)
     app.include_router(bundle_router, prefix=prefix)
     app.include_router(projects_router, prefix=prefix)
     # 检查项页面（`/projects/{project_id}/targets...`）：比 `/projects/{project_id}` 多一段，

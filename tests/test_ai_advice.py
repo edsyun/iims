@@ -272,4 +272,5 @@ def test_llm_http_error_degrades_with_actionable_reason(monkeypatch):
     _configure(monkeypatch)
     out = generate_for_run(1, "p1", conn=conn, enabled=True)
     assert out.failed >= 1
-    assert "认证失败" in out.reason and "IIMS_LLM_API_KEY" in out.reason
+    # 2026-11-22 文案中立化：key 可来自页面配置或 env，认证失败不再点名 env 变量。
+    assert "认证失败" in out.reason and "API Key" in out.reason
