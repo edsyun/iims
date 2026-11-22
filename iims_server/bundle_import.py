@@ -40,9 +40,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from iims.core import config as core_config
-from iims.core import project_bundle as core_bundle
-from iims.core import projects as core_projects
+from iims_server.core import config as core_config
+from iims_server.core import project_bundle as core_bundle
+from iims_server.core import projects as core_projects
 
 from . import paths
 from .dao import host_agent as agent_dao

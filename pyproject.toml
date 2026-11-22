@@ -1,6 +1,6 @@
 [project]
 name = "iims"
-# 版本号唯一来源是 iims/__init__.py 的 __version__（规则 x.x.x.buildid）：
+# 版本号唯一来源是 iims_server/__init__.py 的 __version__（规则 x.x.x.buildid）：
 # 这里用 dynamic 读过来，避免"pyproject 与代码各写一个版本号"的老问题。
 dynamic = ["version"]
 description = "Intelligent Inspection Management System（IIMS）—— 服务端智能巡检系统（HTTPS / 数据库 / 主机 / 中间件 + 告警 + AI 解读）"
@@ -47,7 +47,7 @@ browser = [
 ]
 
 [tool.setuptools.dynamic]
-version = {attr = "iims.__version__"}
+version = {attr = "iims_server.__version__"}
 
 [tool.setuptools]
 # 必须显式声明包列表：扁平布局下 setuptools 自动发现会把根目录的 assets/ 也当成
@@ -58,10 +58,9 @@ version = {attr = "iims.__version__"}
 # `iims_server.collector` / `iims_server.reporter` 就是这么漏过一次的（见规划 §0 的 M1）。
 # 2.0.0 起 iims.ui 已移除，不再列入。
 packages = [
-    "iims",
-    "iims.core",
     "iims_server",
     "iims_server.agent_scripts",
+    "iims_server.core",
     "iims_server.collector",
     "iims_server.dao",
     "iims_server.db_tools",

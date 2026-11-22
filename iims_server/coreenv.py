@@ -12,14 +12,14 @@
 ``db_config._instances_path()`` 都会在它之上再叠加一层项目目录，S5/S6 复用这些函数时
 就会**静默串项目**。
 
-与 ``iims.core.storage.apply()`` 的区别：后者是桌面端"单一存储根 + 迁移数据 + 把
+与 ``iims_server.core.storage.apply()`` 的区别：后者是桌面端"单一存储根 + 迁移数据 + 把
 settings.json 换个位置"的入口，服务端不调用它，只照它同步的那几处路径赋值
 （``storage.py:182-195``）。
 """
 
 from __future__ import annotations
 
-from iims.core import config, db_config
+from iims_server.core import config, db_config
 
 from . import paths
 
@@ -51,10 +51,10 @@ def bind_core_paths() -> None:
     # 失败安全方向：服务端没有"当前项目"，宁可清空也不要留一个来路不明的 slug。
     config.ACTIVE_PROJECT = None
 
-    # 函数内延迟导入 `report`：**不是**为了减重（`iims.core/__init__.py` 本就 eager import
-    # 了 `report`，只 import `config` 也会让 `iims.core.report` 进 `sys.modules`），而是让
+    # 函数内延迟导入 `report`：**不是**为了减重（`iims_server.core/__init__.py` 本就 eager import
+    # 了 `report`，只 import `config` 也会让 `iims_server.core.report` 进 `sys.modules`），而是让
     # "本模块依赖了 report.REPORTS_DIR 这个全局"在调用点显式可见——这里只碰它的路径属性，
     # 放顶层会让人误以为本模块还依赖 `report` 的其它部分。
-    from iims.core import report
+    from iims_server.core import report
 
     report.REPORTS_DIR = config.REPORTS_DIR

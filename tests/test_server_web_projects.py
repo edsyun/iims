@@ -29,9 +29,9 @@ pytest.importorskip("httpx")
 
 from markupsafe import escape as html_escape  # noqa: E402
 
-from iims.core import auth as core_auth  # noqa: E402
-from iims.core import config as core_config  # noqa: E402
-from iims.core import projects as core_projects  # noqa: E402
+from iims_server.core import auth as core_auth  # noqa: E402
+from iims_server.core import config as core_config  # noqa: E402
+from iims_server.core import projects as core_projects  # noqa: E402
 from iims_server import db, paths, secretstore  # noqa: E402
 from iims_server.dao import memberships as grants  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402

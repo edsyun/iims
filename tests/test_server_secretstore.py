@@ -3,7 +3,7 @@
 测的是**服务端**那一层的三条语义（规格 §8.4 / §11 / §12）：AAD 绑定到"记录 + 项目"、
 空串 = 没有这个秘密、解密失败降级成中文原因而**绝不抛到页面**。
 
-本模块只依赖 `iims.core.secrets`（复用，不重写 AES-GCM）与 `iims_server.paths`（纯标准库），
+本模块只依赖 `iims_server.core.secrets`（复用，不重写 AES-GCM）与 `iims_server.paths`（纯标准库），
 **刻意不写** `pytest.importorskip("fastapi")`——它连 fastapi 都不 import，加跳过只会让
 "密文绑记录"这条口径在桌面端 `.venv` 里永远不被检查（与 `tests/test_server_models.py` 同款判断）。
 密钥路径由 `tests/conftest.py` 的 autouse 夹具统一重定向到 tmp_path，本模块再按用例显式覆盖，
@@ -16,7 +16,7 @@ import logging
 
 import pytest
 
-from iims.core import secrets as core_secrets
+from iims_server.core import secrets as core_secrets
 from iims_server import secretstore
 
 #: 密文是**文本**（`"v1.<base64url(nonce||ct+tag)>"`），不是 bytes。
@@ -243,7 +243,7 @@ def test_aad_identifiers_are_colon_free():
     """
     from uuid import uuid4
 
-    from iims.core.projects import is_safe_slug
+    from iims_server.core.projects import is_safe_slug
 
     assert is_safe_slug(PROJECT_X) is True
     assert is_safe_slug(PROJECT_Y) is True

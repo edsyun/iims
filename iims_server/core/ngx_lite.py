@@ -1,4 +1,4 @@
-# iims/core/ngx_lite.py
+# iims_server/core/ngx_lite.py
 """OpenResty 入口日志（edge_json）lite 看板取数的**纯函数层**（零 I/O）。
 
 分层与口径见 docs/designs/2026-11-15-ngx-lite-dashboard-design.md §2/§4：

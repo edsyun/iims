@@ -28,7 +28,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from iims.core.db_models import DbInstance as CoreDbInstance
+from iims_server.core.db_models import DbInstance as CoreDbInstance
 
 from .. import (
     ai_advisor,

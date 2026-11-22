@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from iims.core import secrets
+from iims_server.core import secrets
 
 #: 绝大多数用例只关心"能往返"，绑定内容本身无所谓；统一用这个显式 AAD。
 TEST_AAD = "test"

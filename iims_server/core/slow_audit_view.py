@@ -1,4 +1,4 @@
-# iims/core/slow_audit_view.py
+# iims_server/core/slow_audit_view.py
 """慢 SQL **实时审计**页的展示装配（纯函数、无 IO、不 import 驱动）。
 
 数据源是 Doris 的 ``__internal_schema.audit_log``（不是 SQLite 里那份调度采集的历史）。
@@ -33,7 +33,7 @@ import re
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable, Mapping
 
-from iims.core import log_view
+from iims_server.core import log_view
 
 __all__ = [
     "RANGES",

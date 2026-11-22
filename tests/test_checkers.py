@@ -17,8 +17,8 @@ import certifi
 import pytest
 import requests
 
-import iims.core.checkers as checkers
-from iims.core.models import Target
+import iims_server.core.checkers as checkers
+from iims_server.core.models import Target
 
 _FIXTURES_DIR = Path(__file__).parent / "fixtures"
 

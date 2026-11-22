@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """S0 连通性探针：判断一台内网候选服务器能否作为巡检执行器。
 
-背景：现有 CLI（``python -m iims.cli``）只跑 HTTP，**没有任何数据库代码路径**，
+背景：现有巡检引擎只跑 HTTP，**没有任何数据库代码路径**，
 所以"用 CLI 跑一轮"验证不了数据库端口。本脚本把两类都覆盖：
 
 1. HTTPS 目标：复用 ``core.checkers.check_target``（DNS → HTTP → 证书）；
@@ -25,8 +25,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from iims.core import config, db_config, projects
-from iims.core.checkers import check_target
+from iims_server.core import config, db_config, projects
+from iims_server.core.checkers import check_target
 
 __all__ = [
     "ProbeRow",

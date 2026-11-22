@@ -32,9 +32,9 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
-from iims.core import auth as core_auth  # noqa: E402
-from iims.core import db_models as core_db_models  # noqa: E402
-from iims.core import models as core_models  # noqa: E402
+from iims_server.core import auth as core_auth  # noqa: E402
+from iims_server.core import db_models as core_db_models  # noqa: E402
+from iims_server.core import models as core_models  # noqa: E402
 from iims_server import db, paths, secretstore  # noqa: E402
 from iims_server.dao import instances as instances_dao  # noqa: E402
 from iims_server.dao import memberships as grants  # noqa: E402
@@ -549,7 +549,7 @@ def test_kind_select_and_default_port_by_kind(server_client, world):
         assert response.status_code == 303, response.text
         stored = {row["name"]: row for row in _instances_of(alpha)}[f"类型系统-{kind}"]
         assert stored["kind"] == kind
-        from iims.core.config import DB_DEFAULT_PORTS
+        from iims_server.core.config import DB_DEFAULT_PORTS
 
         assert stored["port"] == DB_DEFAULT_PORTS[kind], f"{kind} 的默认端口没兜对"
 
@@ -1352,7 +1352,7 @@ def _stub_connectivity(result):
 
 def test_instance_test_success_banner_and_no_writes(server_client, world, monkeypatch):
     """成功横幅带版本号；探测按**表单**值（端口留空 = 类型默认）；不落库、无审计。"""
-    from iims.core import db_checkers as core_db_checkers
+    from iims_server.core import db_checkers as core_db_checkers
     from iims_server.web import routes_instances as mod
 
     alpha = world["alpha"]
@@ -1389,7 +1389,7 @@ def test_instance_test_success_banner_and_no_writes(server_client, world, monkey
 
 def test_instance_test_failure_banner_shows_core_messages(server_client, world, monkeypatch):
     """失败横幅直接上屏 core 的中文 messages；同样不落库。"""
-    from iims.core import db_checkers as core_db_checkers
+    from iims_server.core import db_checkers as core_db_checkers
     from iims_server.web import routes_instances as mod
 
     alpha = world["alpha"]
@@ -1416,7 +1416,7 @@ def test_instance_test_failure_banner_shows_core_messages(server_client, world, 
 
 def test_instance_test_edit_empty_password_uses_saved(server_client, world, monkeypatch):
     """编辑页密码留空 = 用**已保存**的口令测试（解密 AAD = (行 id, slug)）；行零变化。"""
-    from iims.core import db_checkers as core_db_checkers
+    from iims_server.core import db_checkers as core_db_checkers
     from iims_server.web import routes_instances as mod
 
     alpha = world["alpha"]
@@ -1449,7 +1449,7 @@ def test_instance_test_edit_empty_password_uses_saved(server_client, world, monk
 
 def test_instance_test_edit_new_password_uses_input(server_client, world, monkeypatch):
     """编辑页密码框非空 = 按**输入值**测（不落库）；清空勾选 = 不带口令测。"""
-    from iims.core import db_checkers as core_db_checkers
+    from iims_server.core import db_checkers as core_db_checkers
     from iims_server.web import routes_instances as mod
 
     alpha = world["alpha"]
@@ -1489,7 +1489,7 @@ def test_instance_test_edit_new_password_uses_input(server_client, world, monkey
 
 def test_instance_test_edit_saved_password_not_set_proceeds_empty(server_client, world, monkeypatch):
     """行里本就没存口令 + 编辑留空 = 按"不带口令"测（与保存后的实际状态一致），不报错。"""
-    from iims.core import db_checkers as core_db_checkers
+    from iims_server.core import db_checkers as core_db_checkers
     from iims_server.web import routes_instances as mod
 
     alpha = world["alpha"]
@@ -1545,7 +1545,7 @@ def test_instance_test_edit_saved_password_unreadable_shows_error(server_client,
 
 def test_instance_test_create_password_uses_input(server_client, world, monkeypatch):
     """新建页密码框非空 = 按输入值测（口令不回填、不落库）。"""
-    from iims.core import db_checkers as core_db_checkers
+    from iims_server.core import db_checkers as core_db_checkers
     from iims_server.web import routes_instances as mod
 
     alpha = world["alpha"]

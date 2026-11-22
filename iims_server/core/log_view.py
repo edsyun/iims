@@ -1,4 +1,4 @@
-# iims/core/log_view.py
+# iims_server/core/log_view.py
 """日志监控的**展示模型装配**（纯函数，无 IO、不 import 服务端）。
 
 为什么单独一层而不是在路由里拼、在模板里算：
@@ -64,7 +64,7 @@ RECENT_DAYS = 7
 # ---------------------------------------------------------------- 共享 SQL
 #
 # 这两条 SQL 是**快照采集与实时查询的口径单源**：`iims_server/log_query.py` 注册它们
-# （走 guard / 缓存），巡检采集器（`iims/core/db_checkers.py`）直接用同一文本跑。
+# （走 guard / 缓存），巡检采集器（`iims_server/core/db_checkers.py`）直接用同一文本跑。
 # 放在 core 是因为依赖方向只允许 server → core，采集器在 core 里够不到 server 层。
 # **改口径只能改这里**——改出两份，页面上"快照说 3 个、实时说 652 个"就是 bug。
 

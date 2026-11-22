@@ -18,11 +18,11 @@ from datetime import datetime
 
 import pytest
 
-from iims.core import db_models as core_db_models
-from iims.core import models as core_models
-from iims.core import project_bundle
-from iims.core import projects as core_projects
-from iims.core import secrets as core_secrets
+from iims_server.core import db_models as core_db_models
+from iims_server.core import models as core_models
+from iims_server.core import project_bundle
+from iims_server.core import projects as core_projects
+from iims_server.core import secrets as core_secrets
 from iims_server import secretstore
 from iims_server.dao import instances as instances_dao
 from iims_server.dao import projects as projects_dao
@@ -249,7 +249,7 @@ def test_kind_and_port_validation_reuses_core_rules(
 )
 def test_default_port_by_kind(server_conn, server_project, key, kind, expected_port):
     """`port=None` → 按 `core.config.DB_DEFAULT_PORTS[kind]` 取（不是写死 3306）。"""
-    from iims.core.config import DB_DEFAULT_PORTS
+    from iims_server.core.config import DB_DEFAULT_PORTS
 
     created = _create(
         server_conn, server_project.slug, key, name="门户系统-一", kind=kind, port=None

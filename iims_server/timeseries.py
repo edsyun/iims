@@ -33,7 +33,7 @@ import logging
 import sqlite3
 from datetime import datetime
 
-from iims.core.db_models import DbInspectionReport
+from iims_server.core.db_models import DbInspectionReport
 
 from . import db, paths
 from .dao import metric_timeseries as ts_dao

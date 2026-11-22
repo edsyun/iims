@@ -3,7 +3,7 @@
 
 import pytest
 
-from iims.core import slow_sql_attribution as attr
+from iims_server.core import slow_sql_attribution as attr
 
 
 def test_text_based_labels():
@@ -23,7 +23,7 @@ def test_full_scan_no_where():
 
 
 def test_high_scan_ratio_threshold():
-    from iims.core.config import SLOW_SQL_SCAN_SENT_RATIO
+    from iims_server.core.config import SLOW_SQL_SCAN_SENT_RATIO
 
     entry = {
         "sql_template": "select a from t where id = 1 limit 10",

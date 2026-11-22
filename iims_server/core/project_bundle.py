@@ -37,7 +37,7 @@ from typing import Iterable, Mapping, Sequence
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from iims import version_string
+from iims_server import version_string
 
 from . import config, db_config, projects
 from .db_models import DbInstance, validate_instance

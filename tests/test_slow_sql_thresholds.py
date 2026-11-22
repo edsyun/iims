@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from iims.core.slow_sql_thresholds import (
+from iims_server.core.slow_sql_thresholds import (
     KIND_FINE,
     KIND_NOTICE,
     KIND_SEVERE,

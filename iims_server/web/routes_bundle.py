@@ -62,7 +62,7 @@ from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse
 
-from iims.core import project_bundle as core_bundle
+from iims_server.core import project_bundle as core_bundle
 
 from .. import db, paths, rbac
 from ..bundle_import import apply as apply_bundle

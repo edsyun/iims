@@ -86,7 +86,7 @@ class TestDbRecords:
     """DB prometheus 指标 → 时序记录。"""
 
     def _make_report(self, prometheus: dict[str, str], instance_name: str = "订单库"):
-        from iims.core.db_models import DbCheck, DbInstance, DbInspectionReport
+        from iims_server.core.db_models import DbCheck, DbInstance, DbInspectionReport
 
         instance = DbInstance(
             name=instance_name, kind="mysql",
@@ -123,7 +123,7 @@ class TestHttpRecords:
     """HTTP 检查项 cert_days_left → 时序记录（scope='http_target'，2026-11-13 证书告警设计）。"""
 
     def _check(self, days_left, *, verdict="ok", expired=False, name="门户"):
-        from iims.core.models import Target, TargetCheck
+        from iims_server.core.models import Target, TargetCheck
 
         return TargetCheck(
             target=Target(name=name, url="https://portal.example.com"),
@@ -156,7 +156,7 @@ class TestCollectAndStore:
 
     def test_writes_both_sources(self, server_conn, server_project):
         hosts = {"hosts": [{"ip": "10.0.0.1", "summary": {"cpu_usage": 33.3}}]}
-        from iims.core.db_models import DbCheck, DbInstance, DbInspectionReport
+        from iims_server.core.db_models import DbCheck, DbInstance, DbInspectionReport
 
         instance = DbInstance(
             name="库A", kind="mysql", host="127.0.0.1", port=3306,

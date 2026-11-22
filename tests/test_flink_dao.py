@@ -134,7 +134,7 @@ def test_scope_first_without_default(server_project, server_conn):
 @pytest.fixture
 def master_key(tmp_path):
     """server_conn 夹具不建密钥文件；凭据用例自建一份（与 server_app 同款生成方式）。"""
-    from iims.core import secrets as core_secrets
+    from iims_server.core import secrets as core_secrets
     from iims_server import paths
 
     key = core_secrets.generate_key()

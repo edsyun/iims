@@ -667,7 +667,7 @@ def send_threshold_alert_email(
     project = projects_dao.get(internal_scope(), conn, slug)
     project_name = project.name if project else slug
 
-    from iims import version_string
+    from iims_server import version_string
 
     html_body = build_threshold_alert_html(
         project_name=project_name,

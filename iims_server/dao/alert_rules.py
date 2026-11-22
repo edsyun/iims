@@ -3,7 +3,7 @@
 
 **默认阈值**：磁盘 70/90%、CPU 70/85%、内存 80/90%、连接数 60/80%、
 主从延迟 60/300 秒（warning/critical）；证书剩余天数 `cert_days_left` 的 critical
-档从 `iims.core.config.CERT_WARN_DAYS` **派生**（报告黄标线与告警红线共用同一个 7）；
+档从 `iims_server.core.config.CERT_WARN_DAYS` **派生**（报告黄标线与告警红线共用同一个 7）；
 Flink / K8s / RocketMQ 指标一律从各自
 判定层（`flink_verdict` / `k8s_verdict` / `rocketmq_verdict`）**派生登记，
 不写字面量**（单一来源守卫：`tests/test_k8s_threshold_single_source.py`）。
@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Mapping
 
-from iims.core.config import CERT_WARN_DAYS
+from iims_server.core.config import CERT_WARN_DAYS
 
 from .. import db
 from ..flink_verdict import DEFAULT_FLINK_THRESHOLDS as _FLINK_THRESHOLDS

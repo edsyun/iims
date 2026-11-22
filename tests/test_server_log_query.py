@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from iims.core import db_checkers
+from iims_server.core import db_checkers
 from iims_server import doris_pool, log_query
 from iims_server.doris_pool import DorisPool
 from iims_server.log_query import (

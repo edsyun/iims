@@ -1,4 +1,4 @@
-# iims/core/secrets.py
+# iims_server/core/secrets.py
 """敏感字段静态加密（服务端）：数据库密码、飞书 webhook 等。
 
 威胁模型（规格 §6.1）——必须先说清，否则会被误读成"密码安全了"：

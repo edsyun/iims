@@ -13,7 +13,7 @@
 **lite 数据源（source=lite）**：同一批 edge_json 日志经只读共享目录落到 IIMS 宿主机
 （env `IIMS_NGX_LITE_DIR`，每台入口机一个子目录），扫描式聚合、零状态——
 分层与口径见 docs/designs/2026-11-15-ngx-lite-dashboard-design.md，
-实现在 `iims/core/ngx_lite.py`（纯函数）+ `iims_server/ngx_lite_source.py`（I/O+缓存）。
+实现在 `iims_server/core/ngx_lite.py`（纯函数）+ `iims_server/ngx_lite_source.py`（I/O+缓存）。
 lite 聚合行与 Doris SQL **逐键一致**，共用同一套 `log_view.build_ngx_*` 装配与模板；
 唯一刻意口径差异是 p95（lite=样本精确分位，Doris=percentile_approx），写进 lite 脚注。
 
@@ -54,7 +54,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
-from iims.core import log_view
+from iims_server.core import log_view
 
 from .. import log_query, ngx_lite_source, rbac
 from ..dao import projects as projects_dao

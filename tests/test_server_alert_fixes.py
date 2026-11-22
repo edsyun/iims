@@ -193,7 +193,7 @@ class TestDbReplicationLagAlerts:
     def _db_report(*lags: float | None):
         from datetime import datetime
 
-        from iims.core.db_models import DbCheck, DbInstance, DbInspectionReport
+        from iims_server.core.db_models import DbCheck, DbInstance, DbInspectionReport
 
         checks = []
         for index, lag in enumerate(lags):
@@ -330,7 +330,7 @@ class TestSlowSqlCountAlerts:
     def _report(*counts: int, kinds: tuple[str, ...] = ()):
         from datetime import datetime
 
-        from iims.core.db_models import (
+        from iims_server.core.db_models import (
             DbCheck, DbInstance, DbInspectionReport, SlowSqlEntry,
         )
 
@@ -516,7 +516,7 @@ class TestSmtpRetry:
         monkeypatch.setattr(email_notify.time, "sleep", sleeps.append)
 
         # 配置项目 SMTP（明文口令经 set_smtp 加密入库）
-        from iims.core import secrets as core_secrets
+        from iims_server.core import secrets as core_secrets
         from iims_server import paths, secretstore
         from iims_server.dao import projects as projects_dao
 
@@ -548,7 +548,7 @@ class TestSmtpRetry:
             raise ConnectionError("模拟失败")
 
         monkeypatch.setattr(email_notify, "_send_via_smtp", _spy)
-        from iims.core import secrets as core_secrets
+        from iims_server.core import secrets as core_secrets
         from iims_server import paths
         from iims_server.dao import projects as projects_dao
 

@@ -1,5 +1,5 @@
 # tests/test_core_host_overview.py
-"""`iims.core.host_overview`：主机资源监控一览表的行装配（报告与监控页共用一份）。
+"""`iims_server.core.host_overview`：主机资源监控一览表的行装配（报告与监控页共用一份）。
 
 每条用例都在钉**口径**，不是 happy path：
 
@@ -13,7 +13,7 @@
 
 from __future__ import annotations
 
-from iims.core import host_overview as ho
+from iims_server.core import host_overview as ho
 
 
 def _full_summary() -> dict:

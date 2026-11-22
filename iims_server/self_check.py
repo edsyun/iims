@@ -31,7 +31,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
-from iims.core.share import send_feishu_webhook
+from iims_server.core.share import send_feishu_webhook
 
 from . import db, paths
 from .models import now_text

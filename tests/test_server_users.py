@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from iims.core import auth
+from iims_server.core import auth
 from iims_server.dao import settings as settings_dao
 from iims_server.dao import users as users_dao
 from iims_server.models import SessionRow, User, now_text, parse_text

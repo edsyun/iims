@@ -34,12 +34,12 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from iims.core.config import (
+from iims_server.core.config import (
     SLOW_SQL_DIAG_COLLECT_TIMEOUT_SECONDS,
     SLOW_SQL_DIAG_QUERY_TIMEOUT_SECONDS,
 )
-from iims.core.db_checkers import cell, open_mysql_connection
-from iims.core.db_models import DbInstance
+from iims_server.core.db_checkers import cell, open_mysql_connection
+from iims_server.core.db_models import DbInstance
 
 __all__ = [
     "EvidenceOutcome",

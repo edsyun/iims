@@ -23,7 +23,7 @@ pytest.importorskip("httpx")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from iims.core import auth as core_auth  # noqa: E402
+from iims_server.core import auth as core_auth  # noqa: E402
 from iims_server import auth as server_auth  # noqa: E402
 from iims_server import db, paths  # noqa: E402
 from iims_server.dao import audit as audit_dao  # noqa: E402

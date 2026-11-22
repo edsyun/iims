@@ -42,7 +42,7 @@ pytest.importorskip("httpx")
 
 from iims_server import db, paths, secretstore  # noqa: E402
 from iims_server.dao import host_monitor as host_dao  # noqa: E402
-from iims.core import auth as core_auth  # noqa: E402
+from iims_server.core import auth as core_auth  # noqa: E402
 from iims_server.dao import instances as instances_dao  # noqa: E402
 from iims_server.dao import inspection_runs as runs_dao  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402

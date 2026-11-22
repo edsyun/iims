@@ -1,6 +1,6 @@
 """服务端读模型（`project` / `http_target` / `db_instance`）与到 `core` 模型的映射口径。
 
-本模块**只依赖标准库**与 `iims.core` 的纯 dataclass（库行来自 `server_conn` 夹具），
+本模块**只依赖标准库**与 `iims_server.core` 的纯 dataclass（库行来自 `server_conn` 夹具），
 桌面端 ``.venv`` 也会执行它，所以刻意**不写** ``pytest.importorskip("fastapi")``——
 它连 fastapi 都不 import，加跳过只会让这条口径在桌面端永远不被检查。
 
@@ -15,9 +15,9 @@ import sqlite3
 
 import pytest
 
-from iims.core import db_models as core_db_models
-from iims.core import models as core_models
-from iims.core.config import DB_DEFAULT_PORTS
+from iims_server.core import db_models as core_db_models
+from iims_server.core import models as core_models
+from iims_server.core.config import DB_DEFAULT_PORTS
 from iims_server.models import (
     DbInstance,
     HttpTarget,

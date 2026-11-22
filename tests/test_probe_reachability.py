@@ -13,8 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import probe_server_reachability as probe  # noqa: E402
 
-from iims.core import config, db_config, projects  # noqa: E402
-from iims.core.models import Target, TargetCheck  # noqa: E402
+from iims_server.core import config, db_config, projects  # noqa: E402
+from iims_server.core.models import Target, TargetCheck  # noqa: E402
 
 
 @pytest.fixture
@@ -124,7 +124,7 @@ def test_probe_http_calls_on_row_for_each_item():
 
 
 def test_probe_db_uses_tcp_probe_only():
-    from iims.core.db_models import DbInstance
+    from iims_server.core.db_models import DbInstance
 
     calls = []
 
@@ -139,7 +139,7 @@ def test_probe_db_uses_tcp_probe_only():
 
 
 def test_probe_db_calls_on_row_for_each_item():
-    from iims.core.db_models import DbInstance
+    from iims_server.core.db_models import DbInstance
 
     seen = []
 

@@ -28,7 +28,7 @@ def test_site_is_anonymous_visible(server_client):
 
 def test_site_renders_real_version(server_client):
     """版本徽标走 Jinja 全局 {{ version }}，不是设计稿里写死的 build 串。"""
-    from iims import __version__
+    from iims_server import __version__
 
     resp = server_client.get("/site")
     assert resp.status_code == 200

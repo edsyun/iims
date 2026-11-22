@@ -42,8 +42,8 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 
-from iims.core import host_overview
-from iims.core.host_thresholds import (
+from iims_server.core import host_overview
+from iims_server.core.host_thresholds import (
     DISK_WARN_PERCENT,
     DISK_WATCH_PERCENT,
     KIND_BAD,
@@ -54,7 +54,7 @@ from iims.core.host_thresholds import (
     disk_warn_percent,
     host_verdict,
 )
-from iims.core.report import safe_name_component
+from iims_server.core.report import safe_name_component
 
 from iims_server import scheduler
 
@@ -702,7 +702,7 @@ def _list_page(
     ]
 
     # —— 主机资源监控一览表（8 列宽表）：仅**已启用**主机，类型 → IP 排序。
-    # 行装配与巡检报告区块共用 `iims.core.host_overview`（文本/上色/缺值口径唯一）；
+    # 行装配与巡检报告区块共用 `iims_server.core.host_overview`（文本/上色/缺值口径唯一）；
     # 模板零阈值零格式化，`rows=[]` 时模板渲染空态说明行（表头保留）。
     overview_rows = host_overview.sort_rows(
         [

@@ -193,11 +193,11 @@
 <!-- ========== 2 ========== -->
 <section class="block" id="arch">
   <h2>2. 系统架构与模块</h2>
-  <p class="sub">三层结构：浏览器 → nginx → FastAPI → SQLite，巡检引擎（iims/core）复用同一套能力驱动 HTTP / 数据库 / 主机采集器 + Agent 上报通道。</p>
+  <p class="sub">三层结构：浏览器 → nginx → FastAPI → SQLite，巡检引擎（iims_server/core）复用同一套能力驱动 HTTP / 数据库 / 主机采集器 + Agent 上报通道。</p>
 
   <div class="arch-diagram">浏览器 ──HTTPS──&gt; nginx ──&gt; FastAPI 服务端 ──&gt; SQLite(iims.db)
                                     │
-                            巡检引擎（iims/core）
+                            巡检引擎（iims_server/core）
                                     │
                HTTP / 数据库 / 主机采集器  +  Agent 上报通道</div>
 
@@ -205,7 +205,7 @@
   <table class="grid">
     <thead><tr><th scope="col" style="width:24%">层</th><th scope="col">位置</th><th scope="col">职责</th></tr></thead>
     <tbody>
-      <tr><td><code>iims/core</code> <span class="tag">巡检层</span></td><td><code>iims/core/</code></td><td>纯 Python 巡检层；服务端复用其能力；不 import Qt</td></tr>
+      <tr><td><code>iims_server/core</code> <span class="tag">巡检层</span></td><td><code>iims_server/core/</code></td><td>纯 Python 巡检层；服务端复用其能力；不 import Qt</td></tr>
       <tr><td><code>iims/ui</code> <span class="tag warn">冻结</span></td><td><code>iims/ui/</code></td><td>PySide6 桌面端界面，v1.0 起只修 bug</td></tr>
       <tr><td><code>iims_server</code> <span class="tag ok">主线</span></td><td><code>iims_server/</code></td><td>FastAPI + SQLite + 服务端渲染；主动开发中</td></tr>
     </tbody>
@@ -713,7 +713,7 @@
   </div>
 
   <h4>阈值</h4>
-  <p>阈值常量唯一来源：<code>iims/core/host_thresholds.py</code>（<code>HOST_DISK_WARN_PERCENT</code> / 内存告警线 / 警戒档系数），
+  <p>阈值常量唯一来源：<code>iims_server/core/host_thresholds.py</code>（<code>HOST_DISK_WARN_PERCENT</code> / 内存告警线 / 警戒档系数），
     所有页面 / 报告 / 徽标 <b>统一</b>派生自此。</p>
   <table class="grid">
     <caption>主机阈值口径（与代码常量一一对应）</caption>

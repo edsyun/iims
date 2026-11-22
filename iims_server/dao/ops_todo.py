@@ -16,7 +16,7 @@ import logging
 import sqlite3
 from datetime import datetime
 
-from iims.core.db_models import DbInspectionReport
+from iims_server.core.db_models import DbInspectionReport
 
 from .. import db
 from ..models import now_text

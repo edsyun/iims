@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import logging
 
-from iims.core import secrets as core_secrets
+from iims_server.core import secrets as core_secrets
 from iims_server import paths
 
 #: 只打类型名与固定文案，**绝不打 token 值**（密文进日志等于把密文搬到另一处）。

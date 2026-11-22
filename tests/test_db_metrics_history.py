@@ -2,8 +2,8 @@
 
 import json
 
-from iims.core import config
-from iims.core.db_metrics_history import append_snapshot, read_baseline
+from iims_server.core import config
+from iims_server.core.db_metrics_history import append_snapshot, read_baseline
 
 
 def _baseline(path, instance, *, now_ts, lookback=300.0, tail=200):

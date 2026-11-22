@@ -6,11 +6,11 @@
 import inspect
 import time
 
-import iims.core.db_checkers as db_checkers
-import iims.core.db_engine as db_engine
-import iims.core.inspection_runner as inspection_runner
-from iims.core.config import DB_DEFAULT_CONCURRENCY
-from iims.core.db_models import DbCheck, DbInstance
+import iims_server.core.db_checkers as db_checkers
+import iims_server.core.db_engine as db_engine
+import iims_server.core.inspection_runner as inspection_runner
+from iims_server.core.config import DB_DEFAULT_CONCURRENCY
+from iims_server.core.db_models import DbCheck, DbInstance
 
 
 def _instance(name: str, enabled: bool = True) -> DbInstance:

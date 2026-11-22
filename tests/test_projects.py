@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-import iims.core.config as config
-import iims.core.projects as projects
-from iims.core.models import Target
+import iims_server.core.config as config
+import iims_server.core.projects as projects
+from iims_server.core.models import Target
 
 
 @pytest.fixture

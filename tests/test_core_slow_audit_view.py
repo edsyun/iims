@@ -1,5 +1,5 @@
 # tests/test_core_slow_audit_view.py
-"""`iims/core/slow_audit_view.py` 纯函数用例（不碰数据库、不碰网络）。
+"""`iims_server/core/slow_audit_view.py` 纯函数用例（不碰数据库、不碰网络）。
 
 钉住的七件事：
 
@@ -20,7 +20,7 @@ from datetime import date, datetime
 
 import pytest
 
-from iims.core import slow_audit_view as v
+from iims_server.core import slow_audit_view as v
 
 
 # ---------------------------------------------------------------- 入参

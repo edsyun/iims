@@ -24,7 +24,7 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
-from iims.core import slow_audit_view
+from iims_server.core import slow_audit_view
 from iims_server import db, paths
 from iims_server.dao import instances as instances_dao
 from iims_server.dao import projects as projects_dao

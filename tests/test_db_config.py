@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-import iims.core.db_config as db_config
-from iims.core.db_models import DbInstance
+import iims_server.core.db_config as db_config
+from iims_server.core.db_models import DbInstance
 
 
 def _sample_instances() -> list[DbInstance]:
@@ -174,7 +174,7 @@ def test_save_then_load_preserves_password(monkeypatch, tmp_path):
 
 def test_instances_scoped_to_active_project(monkeypatch, tmp_path):
     """设置活动项目后实例配置落在项目目录；db_config.DATA_DIR 仍是 monkeypatch 点。"""
-    import iims.core.config as config
+    import iims_server.core.config as config
 
     monkeypatch.setattr(db_config, "DATA_DIR", tmp_path)
     monkeypatch.setattr(config, "ACTIVE_PROJECT", "p-0001")
@@ -188,7 +188,7 @@ def test_instances_scoped_to_active_project(monkeypatch, tmp_path):
 
 def test_instances_fall_back_without_project(monkeypatch, tmp_path):
     """未设活动项目时退回旧布局（DB_INSTANCES 落在 DATA_DIR 下）。"""
-    import iims.core.config as config
+    import iims_server.core.config as config
 
     monkeypatch.setattr(db_config, "DATA_DIR", tmp_path)
     monkeypatch.setattr(config, "ACTIVE_PROJECT", None)

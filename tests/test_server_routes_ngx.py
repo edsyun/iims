@@ -35,7 +35,7 @@ from iims_server.dao import instances as instances_dao
 from iims_server.dao import projects as projects_dao
 from iims_server.dao.scope import all_scope
 from iims_server.web import routes_ngx
-from iims.core import log_view
+from iims_server.core import log_view
 
 
 # ---------------------------------------------------------------- 夹具

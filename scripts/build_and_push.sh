@@ -7,11 +7,11 @@
 #   DOCKER_USERNAME=jenkins DOCKER_PASSWORD='<从密钥管理取>' \
 #       ./scripts/build_and_push.sh
 #
-#   # 指定标签（不传则从 iims.__version__ 派生）:
+#   # 指定标签（不传则从 iims_server.__version__ 派生）:
 #   ./scripts/build_and_push.sh 2.0.0
 #
 #   # 只构建，不推送:
-#   ./scripts/build_and_push.sh "$(python3 -c 'from iims import __version__; print(__version__)')" --no-push
+#   ./scripts/build_and_push.sh "$(python3 -c 'from iims_server import __version__; print(__version__)')" --no-push
 # =============================================================================
 
 set -euo pipefail
@@ -20,8 +20,8 @@ set -euo pipefail
 REGISTRY="docker.tcc-cloud.com"
 NAMESPACE="psp"
 IMAGE_NAME="psp-iims"
-# 默认标签：从版本号唯一来源派生（iims/__init__.py），不再写死字面量。
-IMAGE_TAG="${1:-$(python3 -c 'from iims import __version__; print(__version__)')}"
+# 默认标签：从版本号唯一来源派生（iims_server/__init__.py），不再写死字面量。
+IMAGE_TAG="${1:-$(python3 -c 'from iims_server import __version__; print(__version__)')}"
 FULL_IMAGE="${REGISTRY}/${NAMESPACE}/${IMAGE_NAME}:${IMAGE_TAG}"
 
 # 仓库根目录（脚本所在目录的上一级）

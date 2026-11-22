@@ -10,16 +10,16 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from iims.core.config import (
+from iims_server.core.config import (
     DB_DORIS_SLOW_SQL_TOP_N,
     DB_SLOW_SQL_DEFAULT_SECONDS,
     DB_SLOW_SQL_TOP_N,
     DB_SLOW_SQL_WINDOW_DEFAULT,
     DB_TABLE_STATS_TOP_N,
 )
-from iims.core.slow_audit_view import range_window
-from iims.core.db_checkers import check_db_connectivity, check_db_instance
-from iims.core.db_models import DbInstance
+from iims_server.core.slow_audit_view import range_window
+from iims_server.core.db_checkers import check_db_connectivity, check_db_instance
+from iims_server.core.db_models import DbInstance
 
 
 @pytest.fixture(autouse=True)
@@ -31,7 +31,7 @@ def _no_log_snapshot(monkeypatch):
     快照与这些用例断言的行为无关。相关新用例用 ``monkeypatch.setattr(config,
     "DB_LOG_ERROR_ENABLED", True)`` 自行打开。
     """
-    from iims.core import config as cfg
+    from iims_server.core import config as cfg
     monkeypatch.setattr(cfg, "DB_LOG_ERROR_ENABLED", False)
 
 
@@ -401,8 +401,8 @@ _NOW = datetime.fromtimestamp(1_700_000_100.0)
 
 
 def test_mysql_slow_counter_and_delta(monkeypatch, tmp_path):
-    from iims.core import config
-    from iims.core.db_metrics_history import append_snapshot
+    from iims_server.core import config
+    from iims_server.core.db_metrics_history import append_snapshot
 
     path = tmp_path / "h.jsonl"
     append_snapshot(path, "门户系统-主库", 1000, now_ts=1_700_000_000.0)
@@ -418,8 +418,8 @@ def test_mysql_slow_counter_and_delta(monkeypatch, tmp_path):
 
 
 def test_mysql_slow_counter_delta_skipped_on_restart(monkeypatch, tmp_path):
-    from iims.core import config
-    from iims.core.db_metrics_history import append_snapshot
+    from iims_server.core import config
+    from iims_server.core.db_metrics_history import append_snapshot
 
     path = tmp_path / "h.jsonl"
     append_snapshot(path, "门户系统-主库", 5000, now_ts=1_700_000_000.0)
@@ -435,7 +435,7 @@ def test_mysql_slow_counter_delta_skipped_on_restart(monkeypatch, tmp_path):
 
 
 def test_mysql_slow_counter_without_baseline_still_appends(monkeypatch, tmp_path):
-    from iims.core import config
+    from iims_server.core import config
 
     path = tmp_path / "h.jsonl"
     monkeypatch.setattr(config, "db_metrics_history_path", lambda: path)
@@ -450,7 +450,7 @@ def test_mysql_slow_counter_without_baseline_still_appends(monkeypatch, tmp_path
 
 
 def test_mysql_slow_counter_missing_metric_keeps_ok(monkeypatch, tmp_path):
-    from iims.core import config
+    from iims_server.core import config
 
     monkeypatch.setattr(config, "db_metrics_history_path", lambda: tmp_path / "h.jsonl")
 
@@ -469,7 +469,7 @@ def test_mysql_slow_counter_missing_metric_keeps_ok(monkeypatch, tmp_path):
 
 
 def test_mysql_slow_counter_append_failure_keeps_ok(monkeypatch, tmp_path):
-    from iims.core import config
+    from iims_server.core import config
 
     target = tmp_path / "blocked"  # 用文件占住目录名，mkdir 必然失败
     target.write_text("x", encoding="utf-8")
@@ -995,9 +995,9 @@ def test_mysql_slow_unavailable_reaches_report_html():
     这次改动的两个提交分别落在采集侧与展示侧，单侧用例都过、接缝却可能说错话——
     所以钉一条真接缝用例（假驱动 → DbCheck → render_html）。
     """
-    from iims.core.db_models import DbInspectionReport
-    from iims.core.models import InspectionReport
-    from iims.core.report import render_html
+    from iims_server.core.db_models import DbInspectionReport
+    from iims_server.core.models import InspectionReport
+    from iims_server.core.report import render_html
 
     check = _run_slow_sql(_slow_sql_handler(
         count=0, digest_rows=10000, folded_statements=2616,
@@ -1159,7 +1159,7 @@ def test_mysql_slow_sql_topn_zero_limit_skips_detail_query():
         return _slow_sql_handler(count=8)(sql, params)
 
     monkeypatch_target = None
-    import iims.core.db_checkers as db_checkers_mod
+    import iims_server.core.db_checkers as db_checkers_mod
 
     monkeypatch_target = db_checkers_mod.DB_SLOW_SQL_TOP_N
     try:
@@ -2033,7 +2033,7 @@ def test_doris_slow_sql_audit_disabled_keeps_ok():
     )
     check = _run_doris(handler)
 
-    from iims.core.slow_sql_format import slow_sql_unavailable_note
+    from iims_server.core.slow_sql_format import slow_sql_unavailable_note
 
     assert check.is_ok()
     assert slow_sql_unavailable_note(check.metrics.get("慢SQL")), (
@@ -2068,7 +2068,7 @@ def test_doris_slow_sql_permission_denied_keeps_ok():
     )
     check = _run_doris(handler)
 
-    from iims.core.slow_sql_format import slow_sql_unavailable_note
+    from iims_server.core.slow_sql_format import slow_sql_unavailable_note
 
     assert check.is_ok()
     assert slow_sql_unavailable_note(check.metrics.get("慢SQL")), (
@@ -2124,7 +2124,7 @@ def test_doris_slow_sql_zero_top_n_skips_query():
         frontends=[_doris_fe()], backends=[_doris_be()],
         audit_rows=[_doris_audit_row()], seen=seen,
     )
-    import iims.core.db_checkers as db_checkers_mod
+    import iims_server.core.db_checkers as db_checkers_mod
 
     original = db_checkers_mod.DB_DORIS_SLOW_SQL_TOP_N
     try:
@@ -2241,7 +2241,7 @@ def test_doris_slow_sql_partial_enhanced_row_does_not_crash():
 
 def test_doris_spike_note_detects_surge():
     """生产实测形状：11-09 业务慢查询 129 次，此前 4 天日均 2.5 次。"""
-    from iims.core.db_checkers import _doris_spike_note
+    from iims_server.core.db_checkers import _doris_spike_note
 
     rows = [
         ("2026-11-03", 3), ("2026-11-04", 4), ("2026-11-05", 1),
@@ -2256,7 +2256,7 @@ def test_doris_spike_note_detects_surge():
 
 def test_doris_spike_note_ignores_bad_rows_and_small_samples():
     """慢 SQL 明细行（首列是摘要）与低次数小样本都不该判成突增。"""
-    from iims.core.db_checkers import _doris_spike_note
+    from iims_server.core.db_checkers import _doris_spike_note
 
     assert _doris_spike_note([_doris_audit_row()]) == ""
     assert _doris_spike_note([("2026-11-03", 1), ("2026-11-04", 4)]) == ""
@@ -2316,7 +2316,7 @@ def test_public_connect_and_row_helpers_are_exported():
     中文 DbDriverMissingError + `_connect` 注入）、按列名取行（字典或元组都吃得下）、
     按名优先 + 非字典行回退索引（规则只实现一次，见 `cell`）。
     """
-    from iims.core import db_checkers
+    from iims_server.core import db_checkers
 
     assert "open_mysql_connection" in db_checkers.__all__
     assert "row_field" in db_checkers.__all__
@@ -2337,7 +2337,7 @@ def test_open_mysql_connection_uses_injected_connect(monkeypatch):
     "不会真的去连"，**不**证明"连 import 都没发生"——把短路挪到 `import pymysql`
     之后仍会绿（此时没有网络请求，只是多一次 import）。
     """
-    from iims.core import db_checkers
+    from iims_server.core import db_checkers
 
     def _boom(**_kwargs):
         raise AssertionError("注入 `_connect` 时不应触碰 pymysql")
@@ -2357,7 +2357,7 @@ def test_open_mysql_connection_uses_injected_connect(monkeypatch):
 
 def test_row_field_accepts_dict_rows_and_rejects_tuple_rows():
     """字典行按列名取值（大小写不敏感）；元组行返回 None，由调用方回退到位置索引。"""
-    from iims.core import db_checkers
+    from iims_server.core import db_checkers
 
     assert db_checkers.row_field({"SCHEMA_NAME": "db1"}, "schema_name") == "db1"
     assert db_checkers.row_field({"schema_name": "db1"}, "SCHEMA_NAME") == "db1"
@@ -2367,7 +2367,7 @@ def test_row_field_accepts_dict_rows_and_rejects_tuple_rows():
 
 def test_cell_falls_back_to_position_only_for_non_dict_rows():
     """回退规则只有一条：**非字典行**才按下标取；字典行绝不回退。"""
-    from iims.core import db_checkers
+    from iims_server.core import db_checkers
 
     assert db_checkers.cell({"SCHEMA_NAME": "db1"}, 0, "SCHEMA_NAME") == "db1"
     assert db_checkers.cell(("db1",), 0, "SCHEMA_NAME") == "db1"      # 元组行回退
@@ -2381,7 +2381,7 @@ def test_cell_falls_back_to_position_only_for_non_dict_rows():
 
 def test_row_field_edge_shapes_return_none_without_raising():
     """非字典行型一律安静返回 None（契约是安全的，但要被钉住）。"""
-    from iims.core import db_checkers
+    from iims_server.core import db_checkers
 
     assert db_checkers.row_field({}, "SCHEMA_NAME") is None
     assert db_checkers.row_field(["db1"], "SCHEMA_NAME") is None      # 非 tuple 的序列
@@ -2395,7 +2395,7 @@ def test_open_mysql_connection_raises_chinese_error_without_driver(monkeypatch):
     服务端会**直接**调这个公开函数，所以这条契约要在公开层被钉住，
     而不是只靠经 `check_db_instance` 的间接覆盖。
     """
-    from iims.core import db_checkers
+    from iims_server.core import db_checkers
 
     monkeypatch.setitem(sys.modules, "pymysql", None)   # None ⇒ import 时抛 ImportError
     with pytest.raises(db_checkers.DbDriverMissingError, match="未安装 PyMySQL 驱动"):
@@ -2409,7 +2409,7 @@ def test_open_mysql_connection_raises_chinese_error_without_driver(monkeypatch):
 
 
 def _log_error_enabled(monkeypatch):
-    from iims.core import config as cfg
+    from iims_server.core import config as cfg
     monkeypatch.setattr(cfg, "DB_LOG_ERROR_ENABLED", True)
 
 
@@ -2853,14 +2853,14 @@ def test_doris_window_today_has_no_daily_spike():
 
 def test_run_db_inspection_threads_window_to_check_one(monkeypatch):
     """`run_db_inspection(slow_sql_window=…)` 必须把窗口绑定到每个实例的检查调用。"""
-    from iims.core import db_checkers as mod
-    from iims.core.db_engine import run_db_inspection
+    from iims_server.core import db_checkers as mod
+    from iims_server.core.db_engine import run_db_inspection
 
     captured: list = []
 
     def fake_check(instance, now=None, _connect=None, slow_sql_window=None):
         captured.append(slow_sql_window)
-        from iims.core.db_models import DbCheck
+        from iims_server.core.db_models import DbCheck
         return DbCheck(instance=instance, verdict="ok")
 
     monkeypatch.setattr(mod, "check_db_instance", fake_check)

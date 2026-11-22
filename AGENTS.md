@@ -48,7 +48,8 @@ HTTPS 应用、MySQL / Redis / Doris 数据库、Linux 主机与 Flink CDC / Roc
 | 服务端（**唯一形态与入口**） | `iims_server/` | FastAPI + SQLite + 服务端渲染：多用户 / 4 角色 / 项目级隔离；可在 Web 上配项目与检查项、导入配置包、配主机与 SSH 凭据并手动采集 OS 指标；指标时序 / 主动告警 / 趋势分析 / SMTP 邮件通知 / 告警规则自定义 / SMTP Web 配置页 / 主机资源监控一览表 |
 | 设计稿（静态 HTML） | `docs/ui/` | 视觉稿（含主机资源一览表 Web / 报告两版、日志看板、运维门户调研稿），浏览器直接打开即可看 |
 
-2.0.0 起桌面 GUI 与独立 CLI 均已移除，`iims/` 只承载版本号与 `core` 引擎，不再有可运行入口。
+2.0.0 起桌面 GUI 与独立 CLI 均已移除；原 `iims` 包已整体并入 `iims_server`，仓库只有
+`iims_server` 一个 Python 包与一个可运行入口。
 
 v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一个报告目录）与**登录门槛**
 （本地密码哈希，不是加密边界；忘记可在数据目录删 `auth.json` 重置）。首次运行先选**数据存储目录**
@@ -60,21 +61,21 @@ v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一
 
 ## 2. 硬性边界（违反即视为 bug）
 
-1. **`iims/core` 与 `iims_server` 绝不 import Qt**——只允许标准库 + `requests`/`certifi` + **函数内延迟导入**的
+1. **`iims_server.core` 与 `iims_server` 绝不 import Qt**——只允许标准库 + `requests`/`certifi` + **函数内延迟导入**的
    数据库驱动（`core` 必须能在无图形环境的 Linux / cron / CI 里跑）。
 
    ```bash
    # 提交前自检：应为空输出。规则与 tests/test_server_package.py 的 _QT_IMPORT_RE 一一对应
    # （同一条正则的 grep 版；改了一处就要改另一处，否则文档会教人用更弱的规则）
-   grep -rnE "^\s*(import\s+([A-Za-z0-9_.]+,\s*)*(PySide6|PyQt[0-9]?|iims\.(ui|main))\b|from\s+(PySide6|PyQt[0-9]?|iims\.(ui|main))\b|from\s+iims\s+import\s+(\(|(ui|main)\b))" \
-     iims/core/ iims_server/ --include=*.py
+   grep -rnE "^\s*(import\s+([A-Za-z0-9_.]+,\s*)*(PySide6|PyQt[0-9]?|iims(_server)?\.(ui|main))\b|from\s+(PySide6|PyQt[0-9]?|iims(_server)?\.(ui|main))\b|from\s+iims\s+import\s+(\(|(ui|main)\b)|from\s+iims_server\s+import\s+(\(\s*(ui|main)\b|(ui|main)\b))" \
+     iims_server/ --include=*.py
    ```
 
-   > 别写成 `^\s*(import|from)\s+.*\b(PySide6|PyQt)\b`：会**漏掉** `from iims import ui`，
-   > 又会把 `from iims.core import auth  # 供 iims.ui 调用` 这种合法代码误判为违规。
+   > 别写成 `^\s*(import|from)\s+.*\b(PySide6|PyQt)\b`：会**漏掉** `from iims_server import ui`，
+   > 又会把 `from iims_server.core import auth  # 供历史 UI 调用` 这种合法代码误判为违规。
 
    `pymysql` / `redis` 只在 `open_mysql_connection` / `_open_redis` 内部 import，失败时抛
-   `DbDriverMissingError` 并转成中文 `fail`（顶层 import 会让未装驱动的环境连 `import iims.core` 都挂）。
+   `DbDriverMissingError` 并转成中文 `fail`（顶层 import 会让未装驱动的环境连 `import iims_server.core` 都挂）。
 2. **测试与冒烟绝不连真实数据库、不发真实网络请求**——用
    `check_db_instance(instance, _connect=lambda i: fake_conn)` 注入假连接，或 monkeypatch
    `pymysql.connect` / `redis.Redis`。不要用 SSH、真实实例、真实 webhook 做"验证"。
@@ -102,11 +103,11 @@ v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一
    `host_dao.replace_assets()`（单事务、只删包外资产行、**绝不删 `host_metrics`**），别再用
    "逐台 `delete_asset` 再重建"；导入备份必须含 `host_credential_override` 与 `host_agent`，
    否则"可手工恢复"是假话。
-7. **版本号只有一个来源：`iims/__init__.py` 的 `__version__`**（`x.x.x.buildid`：前三段人定，
+7. **版本号只有一个来源：`iims_server/__init__.py` 的 `__version__`**（`x.x.x.buildid`：前三段人定，
    第四段 buildid 由 `scripts/stamp_build.py` 从 git 提交数派生）。`pyproject.toml` 用
    `dynamic = ["version"]` 读它；**不许在构建脚本/文档/其它模块里再写死版本号**。打包产物没有
-   `.git`，构建号靠 `iims/_buildinfo.py`（gitignore）注入；开发直跑优先用 git 现算。比较版本一律走
-   `iims.version_tuple()`（按数字逐段比，字符串比较是错的）。平台元数据：Windows 用 4 段
+   `.git`，构建号靠 `iims_server/_buildinfo.py`（gitignore）注入；开发直跑优先用 git 现算。比较版本一律走
+   `iims_server.version_tuple()`（按数字逐段比，字符串比较是错的）。平台元数据：Windows 用 4 段
    （buildid 超 65535 取模）；**macOS 只能 3 段**（应用内仍显示完整版本）。
 8. **换存储目录只有一个入口：`storage.apply(layout)`**——它同步 config / db_config / report 三处路径；
    新增"路径持有者"必须一起加进去，否则会出现"配置写新目录、报告还写旧目录"的半生效状态。
@@ -125,12 +126,13 @@ v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一
 ## 3. 分层与职责
 
 ```
-iims/
-  __init__.py  版本号唯一来源          core/        纯 Python 巡检层（边界见 §2）
-iims_server/    服务端（FastAPI + SQLite + 服务端渲染）—— 唯一可运行入口
+iims_server/
+  __init__.py   版本号唯一来源（§2 第 7 条）
+  core/         纯 Python 巡检层（边界见 §2）
+  其余模块      服务端（FastAPI + SQLite + 服务端渲染）—— 唯一可运行入口
 ```
 
-- `core`：纯 Python 巡检层，**由服务端复用**；`iims_server/`：服务端，唯一入口
+- `iims_server/core`：纯 Python 巡检层（2.0.0 起已并入服务端包）；`iims_server/` 其余模块：服务端，唯一入口
   （`iims-server` / `python -m iims_server`）。两处均**不得引入任何 Qt 依赖**（2.0.0 起全仓库无 GUI / 无独立 CLI）。
 - **模块清单、各模块职责、路由注册顺序、五条跨切约定见
   [`docs/dev/architecture.md`](docs/dev/architecture.md)**。
@@ -139,7 +141,7 @@ iims_server/    服务端（FastAPI + SQLite + 服务端渲染）—— 唯一�
   没有任何运行时读 `hosts.json` 的路径；16 个 OS 指标的清单唯一权威是
   `collector.COLLECTION_COMMANDS`。这条最容易被新代理走错。
 - **应用巡检的三种判定口径**：`http_target.expected_status` 只有三种合法值——`NULL` = 期望任意
-  2xx、`ANY_HTTP_STATUS(0)`（定义在 `iims/core/models.py`）= **链路通口径**（只要对端返回
+  2xx、`ANY_HTTP_STATUS(0)`（定义在 `iims_server/core/models.py`）= **链路通口径**（只要对端返回
   2xx/3xx/4xx/5xx 任意 HTTP 响应即 `ok`，只有 DNS / 连接 / TLS / 读超时拿不到状态码才 `fail`）、
   100~599 的整数 = 精确匹配。**0 是约定值不是脏数据**，别用 `or 0` / `int(x or 0)` 收敛；
   链路模式下证书过期、取不到证书、响应超阈值都只记 `messages`、不改 `verdict`。
@@ -362,7 +364,7 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
 
 - `cpu_usage` 来自 `top -bn1`，是**开机以来均值**而非瞬时值；
   `inode_usage` 与 `disk_usage` **只覆盖根分区**；`over_80_partitions` 才是**全分区磁盘**。
-- 阈值**唯一来源**：`iims/core/host_thresholds.py`（内存 80%；磁盘 >1T 主机 85%、其余 80%；
+- 阈值**唯一来源**：`iims_server/core/host_thresholds.py`（内存 80%；磁盘 >1T 主机 85%、其余 80%；
   70% 起算警戒档）。`collector/ssh_collector.py` 的 `HOST_DISK_WARN_PERCENT` 是它的**同名别名**。
   页面徽标、对比页红黄牌、HTML 报告与巡检报告的主机分区**全部**走
   `host_thresholds.host_verdict()`；**单指标**上色与该函数对指标的定级一致

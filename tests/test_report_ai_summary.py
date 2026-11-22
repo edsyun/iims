@@ -14,8 +14,8 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from iims.core import report as core_report
-from iims.core.models import InspectionReport, Target, TargetCheck
+from iims_server.core import report as core_report
+from iims_server.core.models import InspectionReport, Target, TargetCheck
 
 
 def _report() -> InspectionReport:

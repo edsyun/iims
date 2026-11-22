@@ -3,7 +3,7 @@
 
 分层红线（AGENTS.md §2 / 2026-11-19 慢 SQL 专题提示词 D11）：
 - HTTP 出口**唯一**走 `llm_gateway`（全仓唯一 LLM HTTP 出口），本包不再自带 HTTP 客户端；
-  `iims.core` 绝不 import 本包。
+  `iims_server.core` 绝不 import 本包。
 - 模型只接收「脱敏后的查询结果文本」，不获得数据库连接、不执行任何 SQL。
 - 输出经 JSON schema 校验后才落库；失败一律降级，不影响巡检 `verdict`。
 

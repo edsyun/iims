@@ -39,7 +39,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
-from iims.core import projects as core_projects
+from iims_server.core import projects as core_projects
 
 from .. import db, secretstore
 from ..models import Project, now_text

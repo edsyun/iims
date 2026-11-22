@@ -25,9 +25,9 @@ from datetime import datetime
 
 import pytest
 
-from iims.core import auth as core_auth
-from iims.core import secrets as core_secrets
-from iims.core.models import InspectionReport
+from iims_server.core import auth as core_auth
+from iims_server.core import secrets as core_secrets
+from iims_server.core.models import InspectionReport
 
 from iims_server import agent_collect, db, executor, paths, secretstore  # noqa: E402
 from iims_server.dao import host_agent as agent_dao  # noqa: E402

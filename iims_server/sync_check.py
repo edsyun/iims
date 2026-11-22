@@ -51,8 +51,8 @@ import sqlite3
 from datetime import date, datetime, time, timedelta
 from typing import Any, Callable, Iterable, Sequence
 
-from iims.core import config
-from iims.core.db_checkers import cell, open_mysql_connection
+from iims_server.core import config
+from iims_server.core.db_checkers import cell, open_mysql_connection
 
 from . import db, paths, secretstore
 from .dao import instances as instances_dao
@@ -278,7 +278,7 @@ def table_verdict(
 
 def core_probe_instance(row: DbInstance, plaintext: str, database: str = ""):
     """探测用的 core 连接模型（库名留空 = 沿用实例行自己的库；路由「探测表清单」用）。"""
-    from iims.core import db_models as core_db_models
+    from iims_server.core import db_models as core_db_models
 
     return core_db_models.DbInstance(
         name=row.name,
@@ -297,7 +297,7 @@ def core_probe_instance(row: DbInstance, plaintext: str, database: str = ""):
 def _core_source_instance(row: DbInstance, pair: dao.SyncPair, plaintext: str):
     """源实例 → core 连接模型：库名用链路配置（覆盖实例行），超时用对账专用大超时
     （COUNT/校验和可能扫大表，巡检默认 5s 不够）。"""
-    from iims.core import db_models as core_db_models
+    from iims_server.core import db_models as core_db_models
 
     return core_db_models.DbInstance(
         name=row.name,
@@ -314,7 +314,7 @@ def _core_source_instance(row: DbInstance, pair: dao.SyncPair, plaintext: str):
 
 
 def _core_target_instance(pair: dao.SyncPair, plaintext: str):
-    from iims.core import db_models as core_db_models
+    from iims_server.core import db_models as core_db_models
 
     return core_db_models.DbInstance(
         name=pair.name,

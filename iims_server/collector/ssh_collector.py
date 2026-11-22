@@ -36,7 +36,7 @@ from typing import Any, Callable, Mapping
 
 import paramiko
 
-from iims.core.host_thresholds import DISK_WARN_PERCENT as _DISK_WARN_PERCENT
+from iims_server.core.host_thresholds import DISK_WARN_PERCENT as _DISK_WARN_PERCENT
 
 __all__ = [
     "HOST_DISK_WARN_PERCENT",
@@ -58,8 +58,8 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-#: 磁盘/分区"偏高"的**采集线**（百分比）。定义已收口到 ``iims.core.host_thresholds``
-#: ——**全站唯一来源**：``core/report.py`` 也要用它，而 ``iims/core`` 不许 import
+#: 磁盘/分区"偏高"的**采集线**（百分比）。定义已收口到 ``iims_server.core.host_thresholds``
+#: ——**全站唯一来源**：``core/report.py`` 也要用它，而 ``iims_server/core`` 不许 import
 #: ``iims_server``（AGENTS.md §2 第 1 条），所以定义只能在 core 那边。这里保留同名别名，
 #: 采集命令（``over_80_partitions``）与既有的 ``from ... import HOST_DISK_WARN_PERCENT``
 #: 一个字都不用改。"同一个数字只有一处"这条（规划 §0 的 F12）依然成立。

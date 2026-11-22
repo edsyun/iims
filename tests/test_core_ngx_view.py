@@ -10,7 +10,7 @@
 
 from __future__ import annotations
 
-from iims.core import log_view
+from iims_server.core import log_view
 
 
 # ---------------------------------------------------------------- 多值取值

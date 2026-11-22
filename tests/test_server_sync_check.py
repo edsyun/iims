@@ -26,7 +26,7 @@ from datetime import date, datetime, timedelta
 
 import pytest
 
-from iims.core import config as core_config
+from iims_server.core import config as core_config
 from iims_server import db, paths, self_check, sync_check
 from iims_server import scheduler as scheduler_mod
 from iims_server.dao import instances as instances_dao

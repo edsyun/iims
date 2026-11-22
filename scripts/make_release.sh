@@ -7,7 +7,7 @@
 #
 # 产出：iims-server-{版本号}.tar.gz
 #   包含 Dockerfile、docker-compose.yml、docker-entrypoint.sh、
-#   pyproject.toml、iims/、iims_server/ 及所有随包资源。
+#   pyproject.toml、iims_server/（含 core）及所有随包资源。
 
 set -euo pipefail
 
@@ -15,8 +15,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUTPUT_DIR="${1:-$ROOT/dist}"
 mkdir -p "$OUTPUT_DIR"
 
-# 版本号从 iims/__init__.py 读取（唯一来源）
-VERSION=$(python3 -c "from iims import __version__; print(__version__)")
+# 版本号从 iims_server/__init__.py 读取（唯一来源）
+VERSION=$(python3 -c "from iims_server import __version__; print(__version__)")
 RELEASE_NAME="iims-server-${VERSION}.tar.gz"
 RELEASE_PATH="${OUTPUT_DIR}/${RELEASE_NAME}"
 
@@ -38,7 +38,6 @@ FILES=(
 
 # 源码目录（完整树）
 DIRS=(
-    "iims"
     "iims_server"
 )
 
@@ -71,7 +70,9 @@ if [ -f "$ROOT/scripts/stamp_build.py" ]; then
     echo "[2/3] 生成构建信息..."
     python3 "$ROOT/scripts/stamp_build.py" --clean 2>/dev/null || true
     python3 "$ROOT/scripts/stamp_build.py"
-    if [ -f "$TMPDIR/iims/_buildinfo.py" ]; then
+    # stamp 写在源码树，发布包用的是 TMPDIR 副本，必须显式带过去
+    [ -f "$ROOT/iims_server/_buildinfo.py" ] && cp "$ROOT/iims_server/_buildinfo.py" "$TMPDIR/iims_server/"
+    if [ -f "$TMPDIR/iims_server/_buildinfo.py" ]; then
         echo "  ✓ 构建信息已注入"
     else
         echo "  ⚠ 未生成 _buildinfo.py（版本号将显示三段）"
@@ -89,11 +90,10 @@ tar czf "$RELEASE_PATH" \
     docker-compose.yml \
     docker-entrypoint.sh \
     pyproject.toml \
-    iims/ \
     iims_server/
 
 # 清理 stamp 文件（不入库）
-[ -f "$TMPDIR/iims/_buildinfo.py" ] && python3 "$ROOT/scripts/stamp_build.py" --clean 2>/dev/null || true
+[ -f "$TMPDIR/iims_server/_buildinfo.py" ] && python3 "$ROOT/scripts/stamp_build.py" --clean 2>/dev/null || true
 
 echo ""
 echo "========================================="

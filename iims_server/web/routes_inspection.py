@@ -138,7 +138,7 @@ def list_archived_reports(slug: str) -> list[dict]:
     """
     from pathlib import Path
 
-    from iims.core.report import report_date_of
+    from iims_server.core.report import report_date_of
 
     directory = paths.reports_dir() / slug
     if not directory.is_dir():
@@ -306,7 +306,7 @@ def preview_archived_report(
     encoded = quote(filename)
     # 日期从文件名反推（`report_date_of` 是唯一的认日期入口，别在这里另写正则）；
     # 认不出就给「—」——预览页仍要能打开，不因为文件名不规范而 404。
-    from iims.core.report import report_date_of
+    from iims_server.core.report import report_date_of
 
     date = report_date_of(filename)
     return render(

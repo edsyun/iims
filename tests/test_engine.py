@@ -2,9 +2,9 @@
 
 import time
 
-import iims.core.checkers as checkers
-import iims.core.engine as engine
-from iims.core.models import Target, TargetCheck
+import iims_server.core.checkers as checkers
+import iims_server.core.engine as engine
+from iims_server.core.models import Target, TargetCheck
 
 
 def _target(name: str, enabled: bool = True) -> Target:

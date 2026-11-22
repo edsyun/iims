@@ -266,7 +266,7 @@ class TestAttachment:
 
 class TestSendWeeklyReportEmail:
     def _configure_smtp(self, server_conn, server_project):
-        from iims.core import secrets as core_secrets
+        from iims_server.core import secrets as core_secrets
 
         core_secrets.write_key(paths.secret_key_file(), core_secrets.generate_key())
         projects_dao.set_smtp_config(

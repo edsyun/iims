@@ -18,11 +18,11 @@ from pathlib import Path
 
 import pytest
 
-from iims.core import config as core_config
-from iims.core import models as core_models
-from iims.core import project_bundle as core_bundle
-from iims.core import projects as core_projects
-from iims.core.config import DB_DEFAULT_PORTS
+from iims_server.core import config as core_config
+from iims_server.core import models as core_models
+from iims_server.core import project_bundle as core_bundle
+from iims_server.core import projects as core_projects
+from iims_server.core.config import DB_DEFAULT_PORTS
 from iims_server import bundle_import, paths, secretstore
 from iims_server.dao import instances as instances_dao
 from iims_server.dao import projects as projects_dao
@@ -53,7 +53,7 @@ def _core_paths(data_dir: Path, reports_dir: Path):
     还可能是上一个用例留下的 slug。七项一起切、一起还，等价性测试才不会被"预言机
     静默写进服务端目录"污染。
     """
-    from iims.core import db_config, report
+    from iims_server.core import db_config, report
 
     names = ("DATA_DIR", "REPORTS_DIR", "TARGETS_PATH", "SHARE_PATH", "ACTIVE_PROJECT")
     saved_config = {name: getattr(core_config, name) for name in names}
@@ -190,7 +190,7 @@ def _build_bundle(tmp_path: Path, tag: str, specs: list[dict], *,
 @pytest.fixture
 def master_key():
     """生成并落盘主密钥（`set_webhook_enc` 按调用时读 `IIMS_SECRET_KEY_PATH`）。"""
-    from iims.core import secrets as core_secrets
+    from iims_server.core import secrets as core_secrets
 
     key = core_secrets.generate_key()
     core_secrets.write_key(paths.secret_key_file(), key)
@@ -546,7 +546,7 @@ def test_apply_uses_its_master_key_for_webhook(
     S6 `rekey` 窗口内 `IIMS_SECRET_KEY_PATH` 可能已经是新 key，而本次装配传入的是旧 key
     （或反之）；不同源会让"实例解得开、webhook 解不开"。
     """
-    from iims.core import secrets as core_secrets
+    from iims_server.core import secrets as core_secrets
 
     bundle_path = _build_bundle(tmp_path, "webhook-key", _INCOMING)
     other_key = core_secrets.generate_key()

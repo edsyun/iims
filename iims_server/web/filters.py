@@ -5,10 +5,10 @@
 
 - ``format_bytes``：字节数 → 人类可读（B / KB / MB / GB / TB / PB）
 - ``format_duration``：秒数 → 人类可读（X天Y小时 / Y小时Z分 / Z分W秒 / W秒）
-- ``verdict_for``：主机指标摘要 → :class:`~iims.core.host_thresholds.HostVerdict`
+- ``verdict_for``：主机指标摘要 → :class:`~iims_server.core.host_thresholds.HostVerdict`
 - ``worst_state``：多个 verdict / summary 取最严重状态
 
-阈值口径**唯一来源**是 ``iims.core.host_thresholds``（AGENTS.md §4.2），
+阈值口径**唯一来源**是 ``iims_server.core.host_thresholds``（AGENTS.md §4.2），
 过滤器里不另写一套判定。
 """
 
@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Mapping
 
-from iims.core.host_thresholds import (
+from iims_server.core.host_thresholds import (
     KIND_BAD,
     KIND_OK,
     KIND_UNKNOWN,
@@ -45,7 +45,7 @@ _SEVERITY_ORDER: dict[str, int] = {
 def format_bytes(value: Any) -> str:
     """把字节数格式化为人类可读文本。
 
-    与 ``iims.core.db_checkers._format_bytes`` 口径一致（1024 进制、1 位小数），
+    与 ``iims_server.core.db_checkers._format_bytes`` 口径一致（1024 进制、1 位小数），
     但独立实现以避免 ``iims_server`` 反向依赖 ``db_checkers`` 的私有函数。
 
     空值 / 非数值 → ``"—"``（与 ``format_datetime`` 的空值处理约定一致）。
@@ -67,7 +67,7 @@ def format_bytes(value: Any) -> str:
 def format_duration(seconds: Any) -> str:
     """把秒数格式化为人类可读时长。
 
-    与 ``iims.core.db_checkers._format_duration`` 口径一致：
+    与 ``iims_server.core.db_checkers._format_duration`` 口径一致：
     - ≥ 1 天：``X天Y小时``（Y=0 时省略）
     - ≥ 1 小时：``Y小时Z分``
     - ≥ 1 分：``Z分W秒``

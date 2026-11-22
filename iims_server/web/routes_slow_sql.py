@@ -31,7 +31,7 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import PlainTextResponse
 
-from iims.core import slow_audit_view
+from iims_server.core import slow_audit_view
 
 from .. import log_query, rbac
 from ..dao import projects as projects_dao
@@ -41,7 +41,7 @@ from ..models import User
 from . import deps
 from .doris_target import core_instance, doris_instances, instance_options, pick_instance
 from .rendering import render
-from iims.core.slow_sql_view import build_slow_sql_view
+from iims_server.core.slow_sql_view import build_slow_sql_view
 
 __all__ = ["router"]
 

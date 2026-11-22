@@ -28,7 +28,7 @@
 image: docker.tcc-cloud.com/psp/iims:${IIMS_VERSION:-1.1.6}
 ```
 
-- compose 里的默认值可能**落后于** `iims/__init__.py` 的 `__version__`（版本号唯一来源，
+- compose 里的默认值可能**落后于** `iims_server/__init__.py` 的 `__version__`（版本号唯一来源，
   AGENTS.md §2 第 7 条）；**升级时必须在生产 `.env` 里显式写 `IIMS_VERSION=<新版本>`**。
 - 路线 A 不 bump 的后果：新镜像顶着旧 tag 构建，旧镜像被覆盖——回滚只能靠旧 tarball 重新构建。
 - 路线 B 不 bump 的后果：`pull` 拉的还是旧版本——"升级完成"其实什么都没换。
@@ -44,7 +44,7 @@ image: docker.tcc-cloud.com/psp/iims:${IIMS_VERSION:-1.1.6}
 
 | # | 检查项 | 命令 / 位置 |
 | --- | --- | --- |
-| 1 | 版本号已按本次发版意图 bump（唯一来源 `iims/__init__.py` 的 `__version__`；buildid 由 `scripts/stamp_build.py` 注入，不要在任何别处写死版本号） | `iims/__init__.py` |
+| 1 | 版本号已按本次发版意图 bump（唯一来源 `iims_server/__init__.py` 的 `__version__`；buildid 由 `scripts/stamp_build.py` 注入，不要在任何别处写死版本号） | `iims_server/__init__.py` |
 | 2 | `docker-compose.yml` 的默认 tag 与 Jenkinsfile 的 `appVersion` 是否随本次发版 bump——没 bump 也行，但**必须在生产 `.env` 显式设 `IIMS_VERSION`**（见 §1） | `docker-compose.yml` / `Jenkinsfile` |
 | 3 | 走路线 B 时：Jenkinsfile 从 `*/master` 分支构建且 `appVersion` 硬编码——先把发布内容合入 `master` 并 bump `appVersion`，再触发 Jenkins | `Jenkinsfile` |
 | 4 | 离线测试全绿（2.0.0 起全仓库无 Qt） | `.venv311/bin/python -m pytest -q` |
@@ -68,7 +68,7 @@ BACKUP_DIR="/backup/iims/$(date +%Y-%m-%d)-pre-${NEW_VERSION}"
 
 ```bash
 # 当前运行的应用版本
-docker compose exec iims python -c "from iims import version_string; print(version_string())"
+docker compose exec iims python -c "from iims_server import version_string; print(version_string())"
 
 # 当前库 schema 版本（与附录 A 对照，确认本次会新增哪些迁移）
 docker compose exec iims python -c "
@@ -233,7 +233,7 @@ curl -s http://127.0.0.1:8642/readyz    # 期望: ok
 docker compose exec iims python -m iims_server doctor
 
 # ④ 版本核对：容器内版本号 = 本次目标版本
-docker compose exec iims python -c "from iims import version_string; print(version_string())"
+docker compose exec iims python -c "from iims_server import version_string; print(version_string())"
 #     页面上 /about 与报告页脚应显示同一版本
 
 # ⑤ 库 schema 已升到本次目标（与附录 A 末行一致）

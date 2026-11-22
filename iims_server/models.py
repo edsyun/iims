@@ -17,9 +17,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Mapping
 
-from iims.core import db_models as core_db_models
-from iims.core import models as core_models
-from iims.core.config import DB_DEFAULT_PORTS
+from iims_server.core import db_models as core_db_models
+from iims_server.core import models as core_models
+from iims_server.core.config import DB_DEFAULT_PORTS
 
 __all__ = [
     "BUILTIN_ROLES",

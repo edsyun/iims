@@ -174,6 +174,6 @@ DOCKER_CONFIG="${DOCKER_TMP_CONFIG}" docker push "${FULL_IMAGE}"
 
 ## 8. 版本管理
 
-- **版本号唯一来源**：`iims/__init__.py` 的 `__version__`（格式 `x.x.x.buildid`）
+- **版本号唯一来源**：`iims_server/__init__.py` 的 `__version__`（格式 `x.x.x.buildid`）
 - **标签命名**：`docker.tcc-cloud.com/psp/psp-iims:<TAG>`
 - **构建号**：由 `scripts/stamp_build.py` 从 git 提交数派生，打包产物通过 `_buildinfo.py` 注入

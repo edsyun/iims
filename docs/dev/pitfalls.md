@@ -7,7 +7,7 @@
 | 坑 | 后果 | 正确做法 |
 | --- | --- | --- |
 | 只按**字典行**写 `SHOW xxx` 解析（`row_field` / 按名直取），测试也全用字典行 | 真实 PyMySQL 默认 cursor 返回**元组行**，生产环境整组指标静默缺失（历史缺陷：Doris 资源指标与 `_alive_counts` 的布尔扫描兜底取错列） | 用 `db_checkers._column_value`（`cursor.description` 列名定位 + `cell()` 回退）；测试补**元组行 + 假 description** 的用例钉生产路径 |
-| 顶层 import `pymysql` / `redis` | 未装驱动时连 `import iims.core` 都失败 | 在 `_open_mysql` / `_open_redis` 函数内延迟导入 |
+| 顶层 import `pymysql` / `redis` | 未装驱动时连 `import iims_server.core` 都失败 | 在 `_open_mysql` / `_open_redis` 函数内延迟导入 |
 | 直接跑 `pytest` 却不重定向数据目录 | 污染真实 `~/Documents/巡检报告` 与用户配置 | 重定向 `config.DATA_DIR` + `REPORTS_DIR` + `db_config.DATA_DIR`（+ `report.REPORTS_DIR`） |
 | 新增展示型指标时顺手加预警阈值 | 偏离设计文档 §7.2 的阈值集合 | 先确认；展示型指标不加阈值 |
 | 把 Doris 与 MySQL 的慢 SQL 数字横比 | 口径不同（窗口 vs 累计、最慢 vs 平均） | 报告与界面都标注了来源，看的时候别忽略 |
@@ -30,7 +30,7 @@
 ## 3. 图标与打包（2.0.0 起已移除）
 
 桌面 GUI 的 `.icns` / `.ico` 图标生成与 Nuitka 三平台打包已随 2.0.0 删除，相关坑位不再适用。
-服务端镜像构建改为 `scripts/build_and_push.sh`，版本号从 `iims.__version__` 派生。
+服务端镜像构建改为 `scripts/build_and_push.sh`，版本号从 `iims_server.__version__` 派生。
 
 ## 4. 项目搬迁 / 重命名（2026-09-13 真实发生）
 

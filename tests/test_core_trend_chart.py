@@ -1,5 +1,5 @@
 # tests/test_core_trend_chart.py
-"""`iims.core.trend_chart`：趋势图 SVG 渲染。
+"""`iims_server.core.trend_chart`：趋势图 SVG 渲染。
 
 重点关注均值标签不越界（v1.1.1 修复）：标签 <text> 的右缘必须落在 viewBox 560×180 内，
 不与折线、数据点、X/Y 轴文字重叠。覆盖 % / MB / GB / 天 / 次 等单位与 7 天、30 天窗口。
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from iims.core.trend_chart import (
+from iims_server.core.trend_chart import (
     render_trend_section,
     render_trend_svg,
     trend_line_geometry,

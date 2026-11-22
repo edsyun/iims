@@ -14,7 +14,7 @@ AGENTS.md §2 第 9 条）。
 写进 `metric_timeseries`（`timeseries.py`），所以这里只加一种对象类型与指标清单，
 **不另起一套趋势页**。指标白名单与中文标签的唯一来源是 `timeseries` 模块的公开常量。
 
-趋势图的阈值带只用 ``iims/core/host_thresholds.py`` 的既有常量（阈值唯一来源，
+趋势图的阈值带只用 ``iims_server/core/host_thresholds.py`` 的既有常量（阈值唯一来源，
 AGENTS.md §4.2），CPU / inode / 数据库 / Flink 指标没有页面级阈值定义，不画带。
 """
 
@@ -29,10 +29,10 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import RedirectResponse
 
-from iims.core import trend_chart
-from iims.core.report import HOST_TREND_METRICS
-from iims.core.slow_sql_attribution import attribute_entry
-from iims.core.slow_sql_thresholds import slow_query_tier
+from iims_server.core import trend_chart
+from iims_server.core.report import HOST_TREND_METRICS
+from iims_server.core.slow_sql_attribution import attribute_entry
+from iims_server.core.slow_sql_thresholds import slow_query_tier
 
 from .. import rbac
 from ..dao import alert_rules

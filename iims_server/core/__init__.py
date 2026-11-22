@@ -44,7 +44,7 @@ __all__ = [
     # 路径常量（config.DATA_DIR / TARGETS_PATH / SHARE_PATH / REPORTS_DIR）**刻意不在这里
     # 再导出**：`from .config import DATA_DIR` 是 import 期的**值拷贝**，绑定 `config`
     # 对它无效，于是它看起来像"现值"、实际永远是旧值（AGENTS.md §2 第 5 条）。
-    # 需要路径请用 `iims.core.config.<NAME>`（模块属性，按调用时读现值）。
+    # 需要路径请用 `iims_server.core.config.<NAME>`（模块属性，按调用时读现值）。
     "DEFAULT_TIMEOUT_SECONDS",
     "DEFAULT_CONCURRENCY",
     "CERT_WARN_DAYS",

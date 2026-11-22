@@ -8,7 +8,7 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
-from iims import version_string
+from iims_server import version_string
 
 from .config import REPORTS_DIR
 from .db_models import KIND_LABELS, DbInspectionReport
@@ -323,7 +323,7 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
   .ho-block { break-inside: auto; }
 }
 
-/* 慢 SQL 分档：青/黄/红（阈值唯一来源 iims/core/slow_sql_thresholds.py） */
+/* 慢 SQL 分档：青/黄/红（阈值唯一来源 iims_server/core/slow_sql_thresholds.py） */
 .grid tbody tr.slow-fine td:first-child { border-left: 4px solid #2f8f8f; }
 .grid tbody tr.slow-notice td { background: #fdf7e8; }
 .grid tbody tr.slow-notice td:first-child { border-left: 4px solid #a8761b; }
@@ -1561,7 +1561,7 @@ def _db_has_table_stats(checks) -> bool:
 def _table_stats_table(entries) -> str:
     """表空间明细表：列集**动态**——本实例有任一表的碎片空间（DATA_FREE）才渲染
     碎片列（Doris 无此口径 → 五列）；按总占用降序由采集侧 SQL 保证，这里不再排序。
-    值 → 文本单源 `iims/core/table_stats_format`（与 Web 一览页共用，不许另写一份）。"""
+    值 → 文本单源 `iims_server/core/table_stats_format`（与 Web 一览页共用，不许另写一份）。"""
     show_free = any(entry.data_free_bytes is not None for entry in entries)
     out = [
         '<table class="grid"><thead><tr>'

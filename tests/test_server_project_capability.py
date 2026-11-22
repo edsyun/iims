@@ -32,7 +32,7 @@ pytest.importorskip("httpx")
 
 from fastapi import APIRouter, Depends  # noqa: E402
 
-from iims.core import auth as core_auth  # noqa: E402
+from iims_server.core import auth as core_auth  # noqa: E402
 from iims_server import db, paths, rbac  # noqa: E402
 from iims_server.dao import memberships as grants  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402

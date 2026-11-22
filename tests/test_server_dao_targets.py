@@ -18,9 +18,9 @@ from datetime import datetime
 
 import pytest
 
-from iims.core import models as core_models
-from iims.core import project_bundle
-from iims.core import projects as core_projects
+from iims_server.core import models as core_models
+from iims_server.core import project_bundle
+from iims_server.core import projects as core_projects
 from iims_server.dao import projects as projects_dao
 from iims_server.dao import targets as targets_dao
 from iims_server.dao.scope import all_scope, for_projects

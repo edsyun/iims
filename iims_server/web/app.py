@@ -17,7 +17,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from iims.core import secrets as core_secrets
+from iims_server.core import secrets as core_secrets
 
 from .. import auth as server_auth
 from .. import db, paths, scheduler

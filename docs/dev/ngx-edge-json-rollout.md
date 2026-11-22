@@ -49,7 +49,7 @@ map $uri $edge_route {
 
 # 一行一 JSON 对象。escape=json 自 1.11.8；现场 nginx 核心 1.31.1 支持。
 # 数值型只放确定单值字段；$upstream_* 重试/跨组时是多值字符串，一律存字符串由消费端解析
-# （取最后有效值的口径单源：IIMS iims/core/log_view.last_upstream_segment）。
+# （取最后有效值的口径单源：IIMS iims_server/core/log_view.last_upstream_segment）。
 # 硬红线：不记 $request / $request_uri / $args / 任何请求头（查询串可能带凭据）。
 log_format edge_json escape=json
     '{'

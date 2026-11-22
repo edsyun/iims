@@ -37,7 +37,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Mapping
 
-from iims.core.host_thresholds import (
+from iims_server.core.host_thresholds import (
     DISK_WARN_PERCENT,
     DISK_WARN_PERCENT_LARGE,
     DISK_WATCH_PERCENT,

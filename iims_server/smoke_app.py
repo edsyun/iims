@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import os
 
-from iims.core import secrets as core_secrets
+from iims_server.core import secrets as core_secrets
 
 from . import paths
 from .web.app import create_app

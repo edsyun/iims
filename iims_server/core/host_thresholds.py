@@ -1,8 +1,8 @@
-# iims/core/host_thresholds.py
+# iims_server/core/host_thresholds.py
 """主机容量阈值与结论口径：**全站唯一来源**。
 
-为什么放在 `iims/core`：`iims/core/report.py` 渲染巡检报告的主机分区时也要这套结论，而
-`iims/core` **绝不允许 import `iims_server`**（AGENTS.md §2 第 1 条）。所以定义放这里，让
+为什么放在 `iims_server/core`：`iims_server/core/report.py` 渲染巡检报告的主机分区时也要这套结论，而
+`iims_server/core` **绝不允许 import `iims_server`**（AGENTS.md §2 第 1 条）。所以定义放这里，让
 `iims_server` 单向引用（`collector` / `executor` / `web.routes_*` / `reporter` 都读它）。
 此前这个数字在 `iims_server/collector/ssh_collector.py`，方向是反的。
 

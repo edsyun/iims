@@ -40,8 +40,8 @@ import sqlite3
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
 
-from iims.core import checkers as core_checkers
-from iims.core import models as core_models
+from iims_server.core import checkers as core_checkers
+from iims_server.core import models as core_models
 
 from .. import rbac
 from ..dao import audit as audit_dao

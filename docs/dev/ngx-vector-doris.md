@@ -316,5 +316,5 @@ sudo mv /etc/vector-ngx /etc/vector-ngx.bak.$(date +%Y%m%d)
 
 - 看板页：`iims_server/web/routes_ngx.py` + `templates/ngx.html`（commit `844a8b5e`）；
 - 查询白名单：`iims_server/log_query.py` 的 `ngx.summary/hourly/routes/top_uris/status/peak`；
-- 字段装配口径单源：`iims/core/log_view.py` 的 `last_upstream_segment` / `mask_ip` / `build_ngx_*`；
+- 字段装配口径单源：`iims_server/core/log_view.py` 的 `last_upstream_segment` / `mask_ip` / `build_ngx_*`；
 - **表结构或 `edge_json` 字段变更时三处同步**：本手册 §5.1 → Doris 表 → 上述代码与 SQL。

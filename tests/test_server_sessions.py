@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from iims.core import auth
+from iims_server.core import auth
 from iims_server.dao import audit as audit_dao
 from iims_server.dao import sessions as sessions_dao
 from iims_server.dao import users as users_dao

@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, Callable, Iterable
 
-from iims.core.report import safe_name_component
+from iims_server.core.report import safe_name_component
 from iims_server import (
     db,
     email_notify,

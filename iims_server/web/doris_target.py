@@ -23,7 +23,7 @@ from __future__ import annotations
 import dataclasses
 import sqlite3
 
-from iims.core.db_models import DbInstance as CoreDbInstance
+from iims_server.core.db_models import DbInstance as CoreDbInstance
 
 from .. import log_query, secretstore
 from ..dao import instances as instances_dao

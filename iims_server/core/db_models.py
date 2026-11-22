@@ -167,7 +167,7 @@ class LogErrorEntry:
 
     `reasons` 是已归一化的原因模板列表（UUID→`<UUID>`、数字→`<N>`），**不存原始正文**
     （正文可能含客户手机号/令牌，且归一化模板才是"同类错误"的分组键）。归一化与
-    实时通道共用同一条 SQL 文本（`iims/core/log_view.REASON_TOP_SQL`），口径单源。
+    实时通道共用同一条 SQL 文本（`iims_server/core/log_view.REASON_TOP_SQL`），口径单源。
     """
 
     gen_day: str                      # 'YYYYMMDD'，对应 log_record.GEN_DAY

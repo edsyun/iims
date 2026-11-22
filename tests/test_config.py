@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-import iims.core.config as config
-from iims.core.models import Target, validate_target
+import iims_server.core.config as config
+from iims_server.core.models import Target, validate_target
 
 
 def test_save_load_roundtrip(monkeypatch, tmp_path):
@@ -356,30 +356,30 @@ def test_ensure_dirs_creates_project_dir(monkeypatch, tmp_path):
     assert (tmp_path / "data" / "projects" / "p-0001").is_dir()
 
 
-# ---------- 守卫：`iims.core` 不再"再导出"路径常量 ----------
+# ---------- 守卫：`iims_server.core` 不再"再导出"路径常量 ----------
 
 
 @pytest.mark.parametrize("name", ["DATA_DIR", "REPORTS_DIR", "TARGETS_PATH", "SHARE_PATH"])
 def test_iims_core_does_not_reexport_path_constants(name):
-    """`iims.core` 绝不导出这四个路径常量。
+    """`iims_server.core` 绝不导出这四个路径常量。
 
     `from .config import DATA_DIR` 是 import 期的**值拷贝**：绑 `config` 对它无效，
     于是它看起来像"现值"、实际永远是旧值（AGENTS.md §2 第 5 条）——服务端
     `bind_core_paths()` 与测试重定向都会踩空。S2 Task 2 评审（F4）决定删除，
-    需要路径请用 `iims.core.config.<NAME>`（模块属性，按调用时读现值）。
+    需要路径请用 `iims_server.core.config.<NAME>`（模块属性，按调用时读现值）。
     """
-    import iims.core
+    import iims_server.core
 
-    assert not hasattr(iims.core, name), (
-        f"iims.core.{name} 又出现了：它是 `from .config import {name}` 的值拷贝，"
-        f"绑定 `iims.core.config` 对它无效（看似现值、实为旧值）。"
-        f"请改用 `iims.core.config.{name}`。"
+    assert not hasattr(iims_server.core, name), (
+        f"iims_server.core.{name} 又出现了：它是 `from .config import {name}` 的值拷贝，"
+        f"绑定 `iims_server.core.config` 对它无效（看似现值、实为旧值）。"
+        f"请改用 `iims_server.core.config.{name}`。"
     )
 
 
 def test_db_metrics_history_path_follows_project(tmp_path, monkeypatch):
     """快照路径按 DATA_DIR 与 ACTIVE_PROJECT 的现值计算（不是模块常量）。"""
-    from iims.core import config
+    from iims_server.core import config
 
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
     config.set_active_project(None)

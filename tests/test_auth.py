@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-import iims.core.auth as auth
-import iims.core.config as config
+import iims_server.core.auth as auth
+import iims_server.core.config as config
 
 
 @pytest.fixture

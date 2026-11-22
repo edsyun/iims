@@ -1,10 +1,10 @@
-# iims/core/slow_sql_thresholds.py
+# iims_server/core/slow_sql_thresholds.py
 """慢 SQL 展示分档：**全站唯一来源**。
 
-为什么放 ``iims/core``：``iims/core/report.py``（巡检日报）与 ``iims_server``（Web 页）
-都要这套分档，而 ``iims/core`` **绝不允许 import ``iims_server``**
+为什么放 ``iims_server/core``：``iims_server/core/report.py``（巡检日报）与 ``iims_server``（Web 页）
+都要这套分档，而 ``iims_server/core`` **绝不允许 import ``iims_server``**
 （AGENTS.md §2 第 1 条）。定义放这里，让两端单向引用
-——与 ``iims/core/host_thresholds.py`` 同一先例。
+——与 ``iims_server/core/host_thresholds.py`` 同一先例。
 
 三条口径：
 

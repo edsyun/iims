@@ -26,8 +26,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from iims.core import report as core_report
-from iims.core.models import InspectionReport, Target, TargetCheck
+from iims_server.core import report as core_report
+from iims_server.core.models import InspectionReport, Target, TargetCheck
 from iims_server import k8s_verdict as v
 from iims_server.k8s_models import NodeInfo
 from iims_server.dao.scope import all_scope

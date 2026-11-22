@@ -16,7 +16,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机（外加 Flink CDC / RocketMQ / 
 
 ## 形态与版本
 
-IIMS（当前 v2.0.0，版本号唯一来源 `iims/__init__.py`）在 2.0.0 起是**单一形态**：服务端。
+IIMS（当前 v2.0.0，版本号唯一来源 `iims_server/__init__.py`）在 2.0.0 起是**单一形态**：服务端。
 
 | 形态 | 入口 | 状态 | 用途 |
 | --- | --- | --- | --- |
@@ -24,7 +24,8 @@ IIMS（当前 v2.0.0，版本号唯一来源 `iims/__init__.py`）在 2.0.0 起�
 
 2.0.0 是**不兼容变更**：桌面 GUI（`iims/ui/`、`iims/main.py`、PySide6 依赖、Nuitka 打包脚本与图标资源）
 与独立命令行工具（`iims/cli.py`、`iims/__main__.py`、`iims` 可执行命令）均已整体移除。
-`iims` 包只保留版本号与 `core` 引擎供服务端复用，**不再提供任何可运行入口**。
+原 `iims/core` 引擎已整体并入 `iims_server/core`，版本号来源也迁至 `iims_server/__init__.py`；
+Python 包只剩 `iims_server` 一个，**不再提供任何可运行入口**（唯一入口是 `iims-server`）。
 多项目（一个项目 = 一套检查项 + 数据库实例 + 主机 + 中间件对象 + 报告目录）与
 服务端多用户 + 角色鉴权见 [`docs/user-guide/`](docs/user-guide/)。
 
@@ -260,14 +261,14 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='YourPass' iims \
 ## 发布与部署
 
 服务端发布包（`RELEASE.md`）与 Docker 镜像构建走 [`scripts/build_and_push.sh`](scripts/build_and_push.sh)，
-版本号默认从 `iims.__version__` 派生；完整部署见 `docs/dev/prod-deploy.md`。
+版本号默认从 `iims_server.__version__` 派生；完整部署见 `docs/dev/prod-deploy.md`。
 
 ---
 
 ## 已知限制
 
 - **仅服务端形态**：2.0.0 起桌面 GUI 与独立命令行工具均已移除，唯一入口是 `iims-server`
-- **数据库支持**：MySQL / Redis / Doris；新增类型需在 `core/db_checkers.py` 加分支
+- **数据库支持**：MySQL / Redis / Doris；新增类型需在 `iims_server/core/db_checkers.py` 加分支
 - **主机采集**：只覆盖 Linux（命令用 `top -bn1` / `df -P` / `systemctl`）
 - **趋势与告警只覆盖已登记指标**：时序只写主机指标 / 数据库 Prometheus 指标 / 中间件裸值 /
   证书剩余天数；慢 SQL（累计 / 窗口口径）不进时序；主动告警只做阈值型检测（见上），

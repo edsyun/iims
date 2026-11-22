@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from iims.core import ngx_lite
+from iims_server.core import ngx_lite
 from iims_server import ngx_lite_source
 from iims_server import log_query
 

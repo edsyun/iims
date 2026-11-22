@@ -1,7 +1,7 @@
-# iims/core/slow_sql_attribution.py
+# iims_server/core/slow_sql_attribution.py
 """慢 SQL 规则化归因：**纯函数**，基于 SQL 模板文本 + 采集信号给标签。
 
-放在 ``iims/core`` 是因为日报（``core/report.py``）与专项报告（``iims_server/reporter``）
+放在 ``iims_server/core`` 是因为日报（``core/report.py``）与专项报告（``iims_server/reporter``）
 都要用，而 core 绝不允许 import iims_server（AGENTS.md §2 第 1 条）。本模块不碰
 DB / 网络 / Qt，只吃汇总行 dict，可完全离线单测。
 

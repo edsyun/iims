@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import pytest
 
-from iims.core import auth as core_auth
+from iims_server.core import auth as core_auth
 
 
 class _SeededUser:
@@ -414,7 +414,7 @@ def _empty_db_report():
     """0 条结果的**数据库**报告（`RunResults.db` 那一半）。"""
     from datetime import datetime
 
-    from iims.core.db_models import DbInspectionReport
+    from iims_server.core.db_models import DbInspectionReport
 
     return DbInspectionReport(started_at=datetime.now().astimezone())
 
@@ -423,7 +423,7 @@ def _empty_report():
     """0 条结果的报告对象（引擎在「没有 enabled 项」时也会返回它）。"""
     from datetime import datetime
 
-    from iims.core.models import InspectionReport
+    from iims_server.core.models import InspectionReport
 
     return InspectionReport(started_at=datetime.now().astimezone())
 
@@ -437,7 +437,7 @@ def _ok_report(items, *, with_finished_at: bool = False):
     """
     from datetime import datetime
 
-    from iims.core.models import InspectionReport, TargetCheck
+    from iims_server.core.models import InspectionReport, TargetCheck
 
     now = datetime.now().astimezone()
     return InspectionReport(
@@ -536,13 +536,13 @@ def test_slow_sql_archive_chain_end_to_end(
     import time as _time
     from datetime import datetime
 
-    from iims.core.db_models import (
+    from iims_server.core.db_models import (
         DbCheck,
         DbInstance,
         DbInspectionReport,
         SlowSqlEntry,
     )
-    from iims.core.models import InspectionReport, TargetCheck
+    from iims_server.core.models import InspectionReport, TargetCheck
     from iims_server.dao import item_results as results_dao
     from iims_server.models import now_text
 
@@ -663,13 +663,13 @@ def test_slow_sql_datetime_first_seen_survives_store(
     import time as _time
     from datetime import datetime
 
-    from iims.core.db_models import (
+    from iims_server.core.db_models import (
         DbCheck,
         DbInstance,
         DbInspectionReport,
         SlowSqlEntry,
     )
-    from iims.core.models import InspectionReport, TargetCheck
+    from iims_server.core.models import InspectionReport, TargetCheck
     from iims_server.dao import item_results as results_dao
     from iims_server.models import now_text
 
@@ -820,7 +820,7 @@ def test_executor_db_run_passes_plaintext_password(
     """
     import pathlib
 
-    from iims.core import secrets as core_secrets
+    from iims_server.core import secrets as core_secrets
 
     from iims_server.dao import instances as instances_dao
 
@@ -893,7 +893,7 @@ def test_executor_failed_run_keeps_report_and_marks_fail(
     """跑完了但有 fail → status='fail'（与 stopped 的区别：跑完就要落盘）。"""
     from datetime import datetime
 
-    from iims.core.models import InspectionReport, TargetCheck
+    from iims_server.core.models import InspectionReport, TargetCheck
 
     tester = _seed_user(server_conn)
     username = tester.username
@@ -1449,7 +1449,7 @@ def test_run_detail_page_stop_form_carries_non_empty_csrf(
 # InspectionReport，渲染得出来），所以下面用**真** DbInspectionReport 走真渲染。
 
 def _db_check(name: str = "DB回归-实例", verdict: str = "ok"):
-    from iims.core.db_models import DbCheck, DbInstance
+    from iims_server.core.db_models import DbCheck, DbInstance
 
     instance = DbInstance(
         name=name, kind="mysql", host="127.0.0.1", port=3306, username="root",
@@ -1461,7 +1461,7 @@ def _db_check(name: str = "DB回归-实例", verdict: str = "ok"):
 def _db_report(checks=None):
     from datetime import datetime
 
-    from iims.core.db_models import DbInspectionReport
+    from iims_server.core.db_models import DbInspectionReport
 
     return DbInspectionReport(
         started_at=datetime.now().astimezone(),
@@ -1489,7 +1489,7 @@ def test_write_report_renders_db_checks_section(
     assert "实例" in html, "报告里没有那台实例"
     assert "_db_" in path.name, f"DB 报告文件名应带 _db_ 标记（避免与 HTTP 报告同日互相覆盖）：{path.name}"
     # 文件名必须仍能被 core 的历史报告日期解析认出（前缀型命名）
-    from iims.core.report import report_date_of
+    from iims_server.core.report import report_date_of
 
     assert report_date_of(path.name) is not None, f"文件名解析不出日期：{path.name}"
 
@@ -1716,8 +1716,8 @@ def test_trend_section_with_dao_history_never_invents_new_targets(server_conn, s
     """
     from datetime import datetime
 
-    from iims.core.db_models import DbCheck, DbInspectionReport, DbInstance
-    from iims.core.report import render_html
+    from iims_server.core.db_models import DbCheck, DbInspectionReport, DbInstance
+    from iims_server.core.report import render_html
     from iims_server.dao import item_results as results_dao
 
     history_run = _seed_completed_run(
@@ -2274,7 +2274,7 @@ def test_loaded_db_instances_carry_id_for_archive(server_conn, server_project):
     """
     from types import SimpleNamespace
 
-    from iims.core import secrets as core_secrets
+    from iims_server.core import secrets as core_secrets
     from iims_server import executor, paths as server_paths
     from iims_server.dao import instances as instances_dao
     from iims_server.dao.scope import all_scope
@@ -2371,8 +2371,8 @@ def test_progress_registry_records_verdicts_elapsed_and_phase(
     server_conn, server_project,
 ):
     """回调只认 check（忽略回调 done/total，D4）；两态流转 + 阶段随快照出。"""
-    from iims.core.db_models import DbCheck
-    from iims.core.models import TargetCheck
+    from iims_server.core.db_models import DbCheck
+    from iims_server.core.models import TargetCheck
 
     _, progress = _make_progress(server_conn, server_project)
     progress.register_roster([_RosterItem("t1")], [_RosterItem("d1")])
@@ -2405,7 +2405,7 @@ def test_executor_disabled_items_never_reach_roster_total(
     server_conn, server_project, tmp_path, monkeypatch
 ):
     """端到端：`_load_items` 返回含停用项的清单，total 只数 enabled、终态 1/1。"""
-    from iims.core.models import TargetCheck
+    from iims_server.core.models import TargetCheck
 
     tester = _seed_user(server_conn)
     enabled_t = _FakeTarget()
@@ -2443,7 +2443,7 @@ def test_route_status_json_streams_live_items(server_client, route_world, monkey
 
     终态后回到旧形状（明细键整组消失——详情页从 item_result 渲染），且注册表清理。
     """
-    from iims.core.models import TargetCheck
+    from iims_server.core.models import TargetCheck
 
     entered, release = threading.Event(), threading.Event()
     target = _FakeTarget()

@@ -3,7 +3,7 @@
 | 项目 | 说明 |
 | --- | --- |
 | 产品名称 | IIMS（Intelligent Inspection Management System）—— 智能巡检系统 |
-| 版本 | 见 `iims/__init__.py` 的 `__version__` |
+| 版本 | 见 `iims_server/__init__.py` 的 `__version__` |
 | Python 要求 | ≥ 3.11 |
 | 部署方式 | Docker Compose（单 service，公司 nginx 反代） |
 
@@ -17,8 +17,8 @@
 | `docker-compose.yml` | 容器编排：双 volume（数据 + 密钥）、端口 8642、健康检查 |
 | `docker-entrypoint.sh` | 启动脚本：条件 init → uvicorn serve（单 worker） |
 | `pyproject.toml` | 项目元数据与依赖声明（FastAPI / uvicorn / paramiko 等） |
-| `iims/` | 核心巡检引擎（纯 Python，巡检 HTTP / MySQL / Doris / Redis） |
-| `iims_server/` | 服务端（FastAPI + SQLite + 模板渲染，多用户 4 角色） |
+| `iims_server/core/` | 核心巡检引擎（纯 Python，巡检 HTTP / MySQL / Doris / Redis） |
+| `iims_server/` 其余模块 | 服务端（FastAPI + SQLite + 模板渲染，多用户 4 角色） |
 
 ---
 

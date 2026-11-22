@@ -133,7 +133,7 @@ def _source_sql_adapter(
     from .models import as_core_instance
 
     instance = as_core_instance(row, password)
-    from iims.core.db_checkers import open_mysql_connection
+    from iims_server.core.db_checkers import open_mysql_connection
 
     try:
         connection = open_mysql_connection(instance)

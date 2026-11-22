@@ -6,14 +6,14 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from iims.core.db_models import (
+from iims_server.core.db_models import (
     DbCheck,
     DbInspectionReport,
     DbInstance,
     TableStatEntry,
 )
-from iims.core.models import InspectionReport
-from iims.core.report import render_html
+from iims_server.core.models import InspectionReport
+from iims_server.core.report import render_html
 
 _MB = 1024 * 1024
 

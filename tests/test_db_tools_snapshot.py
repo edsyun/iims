@@ -11,7 +11,7 @@ from decimal import Decimal
 
 import pytest
 
-from iims.core.db_models import DbInstance
+from iims_server.core.db_models import DbInstance
 from iims_server.db_tools import snapshot as snapshot_module
 
 

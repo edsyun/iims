@@ -19,8 +19,8 @@ PyMySQL 默认 cursor 返回**元组**，`row_field` 只认字典，而"要不�
 
 from __future__ import annotations
 
-from iims.core import db_checkers
-from iims.core.db_models import DbInstance
+from iims_server.core import db_checkers
+from iims_server.core.db_models import DbInstance
 
 from .models import Column, ForeignKey, Index, IndexPart, Snapshot, Table
 
@@ -43,7 +43,7 @@ _LIKE_ESCAPE = str.maketrans({"%": "!%", "_": "!_", "!": "!!"})
 
 #: 取行：按名优先，**行不是字典**（元组/序列）时自动回退到位置索引。
 #:
-#: 这条规则**只在 core 实现一次**（`iims/core/db_checkers.cell`）——服务端**不要**再写一遍
+#: 这条规则**只在 core 实现一次**（`iims_server/core/db_checkers.cell`）——服务端**不要**再写一遍
 #: `isinstance(row, dict)` 判断。`row_field` 的 `None` 有三种来源（行不是字典 / 没这一列 /
 #: 值是 NULL），只凭 `None` 决定回退是错的：对字典行用 `row[index]` 会 KeyError。
 #: （Task 1 的代码评审 I2 就是因为这一点，才要求把 `cell` 一并提升为公开 API。）

@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, Query, Request
 
-from iims.core.host_thresholds import (
+from iims_server.core.host_thresholds import (
     DISK_WARN_PERCENT,
     DISK_WATCH_PERCENT,
     MEMORY_WARN_PERCENT,

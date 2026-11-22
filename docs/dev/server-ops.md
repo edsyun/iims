@@ -355,8 +355,8 @@ docker compose up -d --build      # 首次约 1-3 分钟（apt + 从阿里云装
   **已移除**：那份目录 gitignore、别人 clone 不到，构建行为随机器而异；还得人工跟
   `pyproject.toml` 保持同步（实测漏过 `paramiko`，而 pip 找不到时**静默回退联网**——
   "离线"从来没被真正保证过）。真正的离线诉求请交给 CI 缓存或内网 PyPI 镜像。
-- 版本号唯一来源是 `iims/__init__.py` 的 `__version__`；`pyproject.toml` 用 `dynamic = ["version"]`
-  + `attr = "iims.__version__"` 读它，所以 `iims` 包必须和 `pyproject.toml` 一起 COPY 进 builder。
+- 版本号唯一来源是 `iims_server/__init__.py` 的 `__version__`；`pyproject.toml` 用 `dynamic = ["version"]`
+  + `attr = "iims_server.__version__"` 读它，所以 `iims_server` 包必须和 `pyproject.toml` 一起 COPY 进 builder。
   仓库里**没有 `setup.py`**，也别加——AGENTS.md §7 禁止出现第二个版本号来源
 
 #### 7.8.2 日常构建（缓存命中，秒级完成）
@@ -400,7 +400,7 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='NewPass!' iims \
 | --- | --- | --- |
 | apt 源换阿里云 | Dockerfile 第 39-43 行 | 避开 `deb.debian.org` 超时 |
 | pip 走阿里云 PyPI 镜像 | Dockerfile 第 45-50 行 | 避开 PyPI 超时；**构建因此需要网络** |
-| 源代码与 pyproject.toml 同层 COPY | Dockerfile 第 55-57 行 | 避免 `iims.__version__` 解析失败 |
+| 源代码与 pyproject.toml 同层 COPY | Dockerfile 第 55-57 行 | 避免 `iims_server.__version__` 解析失败 |
 | `--no-cache-dir` + `--no-compile` | Dockerfile 第 63 行 | 不留 pip 缓存层（旧版 ~16 MB）、不写 `.pyc` |
 | `--retries` / `--timeout` 放宽 | Dockerfile 第 63-67 行 | 国内网络单次抖动不至于整轮构建失败 |
 | **多阶段构建**（builder → runtime） | Dockerfile 第 36、77 行 | 构建期产物不进最终镜像（实测 361MB → 286MB）；**pip / setuptools 仍来自基础镜像**（~11.7 MB、`pip --version` 可用），不是被多阶段删掉的 |

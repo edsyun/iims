@@ -1030,7 +1030,7 @@ class TestTrendForDigest:
 
 def test_db_detail_json_round_trips_prometheus_metrics():
     """db 行的 detail_json 必须带上 prometheus_metrics，且能从行重建回 DbCheck。"""
-    from iims.core.db_models import DbCheck, DbInstance
+    from iims_server.core.db_models import DbCheck, DbInstance
     from iims_server.executor import _db_report_from_rows, _result_row
 
     instance = DbInstance(name="门户系统-主库", kind="mysql", host="10.0.0.1", port=3306)
@@ -1068,7 +1068,7 @@ def test_db_detail_json_without_prometheus_metrics_is_backward_compatible():
 
 def test_db_detail_json_round_trips_table_stats():
     """db 行的 detail_json 必须带上 table_stats / table_stats_total，且能重建回 DbCheck。"""
-    from iims.core.db_models import DbCheck, DbInstance, TableStatEntry
+    from iims_server.core.db_models import DbCheck, DbInstance, TableStatEntry
     from iims_server.executor import _db_report_from_rows, _result_row
 
     instance = DbInstance(name="门户系统-主库", kind="mysql", host="10.0.0.1", port=3306)

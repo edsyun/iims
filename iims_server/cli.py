@@ -1,7 +1,7 @@
 # iims_server/cli.py
 """服务端命令行：init / init-admin / migrate / doctor。
 
-与桌面端的 ``iims`` 分成两个入口：服务端不需要 Qt，两个入口混在一起会互相拖累。
+2.0.0 起仓库只有服务端一个入口：桌面 GUI 与独立 CLI 均已移除，服务端不需要 Qt。
 
 **口令规则**：管理员初始密码只从 ``IIMS_ADMIN_PASSWORD`` 或 TTY 交互读取，
 **绝不接受命令行参数**——argv 在 ``ps`` 里对所有本机用户可见（AGENTS.md §2.6 同款理由）。
@@ -25,7 +25,7 @@ import sys
 import warnings
 from datetime import datetime
 
-from iims import version_string
+from iims_server import version_string
 
 from . import db, paths
 from .dao import users as users_dao
@@ -198,7 +198,7 @@ def _ensure_key() -> bool:
     ``KeyExistsError``。已存在时仍要 ``load_key`` 读一遍——内容坏了（非十六进制/是个目录）
     必须在这里以中文报错结束，而不是留到运行期才炸。
     """
-    from iims.core import secrets as core_secrets
+    from iims_server.core import secrets as core_secrets
 
     path = paths.secret_key_file()
     if path.exists():
@@ -310,7 +310,7 @@ def _cmd_migrate(args) -> int:
 
 def _cmd_doctor(args) -> int:
     """逐项自检；任一项不过就退出码 1（便于装完脚本里当门禁）。"""
-    from iims.core import secrets as core_secrets
+    from iims_server.core import secrets as core_secrets
 
     ok = True
 

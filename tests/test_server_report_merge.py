@@ -25,9 +25,9 @@ from datetime import datetime
 
 import pytest
 
-from iims.core import auth as core_auth
-from iims.core import secrets as core_secrets
-from iims.core.models import InspectionReport, TargetCheck
+from iims_server.core import auth as core_auth
+from iims_server.core import secrets as core_secrets
+from iims_server.core.models import InspectionReport, TargetCheck
 
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
@@ -129,7 +129,7 @@ def test_render_html_shows_host_section_grouped_by_type(host_db):
     `main{overflow:hidden}`，右半边（分区 / 未自启 / 应用）被**直接裁掉**；
     多行清单还把单行撑到 900px 以上。所以改成一台一张卡片（见 `report._HOST_CARD_ROWS`）。
     """
-    from iims.core.report import _HOST_COLUMNS, render_html
+    from iims_server.core.report import _HOST_COLUMNS, render_html
     from iims_server.executor import collect_hosts_for_report
 
     conn, project = host_db
@@ -157,7 +157,7 @@ def test_render_html_shows_host_section_grouped_by_type(host_db):
 
 def test_host_section_reports_degraded_collection_as_warning(host_db):
     """主机没采到（凭据坏 / SSH 不通）⇒ 报告里**如实说明**，而不是静默少一块。"""
-    from iims.core.report import render_html
+    from iims_server.core.report import render_html
     from iims_server.executor import collect_hosts_for_report
 
     conn, project = host_db
@@ -170,7 +170,7 @@ def test_host_section_reports_degraded_collection_as_warning(host_db):
 
 def test_host_section_marks_disk_warning(host_db):
     """磁盘超阈值的主机 → 卡片配色 warn + 数值可见（不改变可用性结论）。"""
-    from iims.core.report import render_html
+    from iims_server.core.report import render_html
     from iims_server.executor import collect_hosts_for_report
 
     conn, project = host_db
@@ -190,7 +190,7 @@ def test_host_section_marks_disk_warning(host_db):
 
 def test_host_card_folds_long_lists_and_keeps_full_text_in_title(host_db):
     """长清单（应用 / 分区 / 未自启）在卡片里**折叠**，全文进 `title`——行高因此有界。"""
-    from iims.core.report import render_html
+    from iims_server.core.report import render_html
     from iims_server.executor import collect_hosts_for_report
 
     conn, project = host_db
@@ -223,7 +223,7 @@ def test_host_card_folds_long_lists_and_keeps_full_text_in_title(host_db):
 
 def test_host_over_80_partitions_is_not_the_raw_df_row(host_db):
     """`超 80% 分区` 只渲染「分区 使用率」，不再把 `df` 整行塞进报告。"""
-    from iims.core.report import render_html
+    from iims_server.core.report import render_html
     from iims_server.executor import collect_hosts_for_report
 
     conn, project = host_db
@@ -242,7 +242,7 @@ def test_host_over_80_partitions_is_not_the_raw_df_row(host_db):
 
 def test_host_card_shows_the_verdict_reason(host_db):
     """卡头写出容量命中的**原因**（`host_verdict().detail`），结论仍是现算、不落库。"""
-    from iims.core.report import render_html
+    from iims_server.core.report import render_html
     from iims_server.executor import collect_hosts_for_report
 
     conn, project = host_db
@@ -265,7 +265,7 @@ def test_host_card_layout_covers_every_collected_metric():
     `_HOST_COLUMNS` 已经钉住"与服务端采集清单不许漂移"；这条再钉住"每个采集到的指标
     都真的会出现在卡片里、且只出现一次"——少一个就是报告缺数据，多一个就是渲染重复。
     """
-    from iims.core.report import _HOST_CARD_ROWS, _HOST_CARD_WIDE, _HOST_COLUMNS
+    from iims_server.core.report import _HOST_CARD_ROWS, _HOST_CARD_WIDE, _HOST_COLUMNS
 
     keys = [key for row in _HOST_CARD_ROWS for key in row] + list(_HOST_CARD_WIDE)
     assert len(keys) == len(set(keys)), f"卡片布局里有重复指标：{keys}"
@@ -274,7 +274,7 @@ def test_host_card_layout_covers_every_collected_metric():
 
 def test_hosts_param_is_optional_and_backward_compatible(host_db):
     """不传 `hosts` 时输出与原来**逐字一致**（桌面端 / CLI 的调用点一个字都不用改）。"""
-    from iims.core.report import render_html
+    from iims_server.core.report import render_html
 
     before = render_html(_empty_http_report(), None, project_name="演示项目")
     after = render_html(_empty_http_report(), None, project_name="演示项目", hosts=None)
@@ -465,7 +465,7 @@ def test_run_report_is_rebuilt_from_db_not_overwritten_file(
 
     # 第 2 轮：同一个检查项，结论 fail（同一天！）
     def failing_engine(kind, items, should_stop, **kw):
-        from iims.core.db_models import DbInspectionReport
+        from iims_server.core.db_models import DbInspectionReport
 
         http = InspectionReport(
             started_at=datetime.now().astimezone(),
@@ -669,7 +669,7 @@ def _persist_run_via_executor(
 
 
 def _db_report_two_instances():
-    from iims.core.db_models import DbCheck, DbInspectionReport, DbInstance
+    from iims_server.core.db_models import DbCheck, DbInspectionReport, DbInstance
 
     def inst(name, kind="mysql", host="127.0.0.1"):
         return DbInstance(
@@ -1085,7 +1085,7 @@ def test_host_row_class_reads_the_verdict_not_a_stored_flag():
     <1T 82%（告警 bad）与 >1T 82%（警戒 watch）**都是黄**——真正区分两者的是
     `host_verdict().kind`，由 `tests/test_core_host_thresholds.py` 钉。
     """
-    from iims.core.report import _host_row_class
+    from iims_server.core.report import _host_row_class
 
     def host(capacity, disk):  # noqa: ANN001, ANN202
         return {"summary": {"disk_capacity_tb": capacity, "disk_usage": disk}}
@@ -1100,7 +1100,7 @@ def test_host_row_class_reads_the_verdict_not_a_stored_flag():
 
 def test_host_row_class_flags_memory_now():
     """内存阈值是本次新增的：此前 85% 的内存在这张表里是绿的。"""
-    from iims.core.report import _host_row_class
+    from iims_server.core.report import _host_row_class
 
     assert _host_row_class({"summary": {"memory_usage": 85.0}}) == "warn"
 
@@ -1192,11 +1192,11 @@ def test_host_card_counts_use_the_tiered_verdict(host_db, monkeypatch):
 def test_host_columns_match_the_collection_inventory():
     """`core/report.py` 的主机列清单与服务端采集清单**不许漂移**。
 
-    `_HOST_COLUMNS` 是**手写**的（`iims/core` 不许 import `iims_server`，派生不出来），
+    `_HOST_COLUMNS` 是**手写**的（`iims_server/core` 不许 import `iims_server`，派生不出来），
     所以只能靠这条守卫：加/删指标时两份清单必须一起改。此前全仓没有这条守卫，
     而 13→14 正是最容易漂移的时刻。
     """
-    from iims.core.report import _HOST_COLUMNS
+    from iims_server.core.report import _HOST_COLUMNS
     from iims_server.collector.ssh_collector import COLLECTION_COMMANDS
 
     assert {name for name, _label in _HOST_COLUMNS} == {s.name for s in COLLECTION_COMMANDS}

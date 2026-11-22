@@ -22,7 +22,7 @@ from __future__ import annotations
 import math
 import sqlite3
 
-from iims.core import host_thresholds as thresholds
+from iims_server.core import host_thresholds as thresholds
 
 from .. import rbac
 from ..dao import host_monitor as host_dao
@@ -269,7 +269,7 @@ def donut_geometry(
 def _host_rows(scope: Scope, conn: sqlite3.Connection, projects: list[dict]) -> list[dict]:
     """每台启用主机的最新水位（磁盘 / 内存），带项目名便于图上看得懂是哪一家的。
 
-    结论档位由 :func:`iims.core.host_thresholds.host_verdict` 现算——**绝不在这里另写
+    结论档位由 :func:`iims_server.core.host_thresholds.host_verdict` 现算——**绝不在这里另写
     一套阈值**；``disk_capacity_tb`` 拿不到时它自己会退回更严的 80% 那档。
     """
     names = {row["slug"]: row["name"] for row in projects}

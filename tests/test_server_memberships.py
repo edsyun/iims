@@ -6,7 +6,7 @@ import inspect
 
 import pytest
 
-from iims.core import auth
+from iims_server.core import auth
 from iims_server.dao import memberships as grants
 from iims_server.dao import users as users_dao
 

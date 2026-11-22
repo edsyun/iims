@@ -1,4 +1,4 @@
-# iims/core/slow_sql_view.py
+# iims_server/core/slow_sql_view.py
 """慢 SQL 展示模型：日报 HTML 与 Web 页**唯一共享**的装配层（纯函数，不碰 DB / 网络）。
 
 设计要点（为什么不是"共享一份 Jinja2 macro"）：
@@ -7,7 +7,7 @@
 - **markup 本来就该不同**：日报要自包含离线（内联 CSS、无 JS 依赖），Web 页有布局/筛选/分页。
 - 共享 markup 会逼两端迁就最低公分母；共享模型不会。
 
-依赖只允许标准库 + ``iims.core`` 内部（AGENTS.md §2 第 1 条）。
+依赖只允许标准库 + ``iims_server.core`` 内部（AGENTS.md §2 第 1 条）。
 """
 
 from __future__ import annotations

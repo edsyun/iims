@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""生成 `iims/_buildinfo.py`（打包前调用），把构建号"烤"进产物。
+"""生成 `iims_server/_buildinfo.py`（打包前调用），把构建号"烤"进产物。
 
 为什么需要它：打包后的 exe/app 里没有 `.git`，运行期算不出 buildid。
-`iims/__init__.py` 的运行期规则是：
+`iims_server/__init__.py` 的运行期规则是：
 
 - **打包产物**（Nuitka/PyInstaller）→ 只认这里注入的值；
 - **开发直跑**（有 git）→ 优先现算 git 提交数，避免残留的 stamp 让版本号"卡住不动"；
@@ -15,7 +15,7 @@ buildid 来源（见 docs/2026-09-14-v0.5-version-display-planning.md §2）：
 - 都拿不到时写空串（产物显示三段版本）。
 
 用法：
-    .venv/bin/python scripts/stamp_build.py                 # 生成 iims/_buildinfo.py
+    .venv/bin/python scripts/stamp_build.py                 # 生成 iims_server/_buildinfo.py
     .venv/bin/python scripts/stamp_build.py --clean         # 删掉它（回到开发直跑）
     .venv/bin/python scripts/stamp_build.py --shell-vars    # 打印 sh 可 eval 的变量
     .venv/bin/python scripts/stamp_build.py --bat-vars F    # 写 Windows 可 call 的变量文件
@@ -33,18 +33,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from iims import __version__, build_id, git_revision  # noqa: E402  需先插入 ROOT
+from iims_server import __version__, build_id, git_revision  # noqa: E402  需先插入 ROOT
 
 #: Windows 的 FILEVERSION 是 4×16bit，每段必须 ≤65535
 WINDOWS_FIELD_MAX = 65536
 
-BUILDINFO_PATH = ROOT / "iims" / "_buildinfo.py"
+BUILDINFO_PATH = ROOT / "iims_server" / "_buildinfo.py"
 
 #: 生成的模块内容模板（中文注释说明来源，避免有人以为可以手改）
 _TEMPLATE = '''"""构建信息（由 scripts/stamp_build.py 生成，请勿手工编辑、也不要提交）。
 
 本文件用于把构建号"烤"进打包产物：打包后没有 .git，运行期算不出 buildid。
-开发直跑时 `iims/__init__.py` 会优先用 git 现算，因此这个文件存在也不会让版本号卡住。
+开发直跑时 `iims_server/__init__.py` 会优先用 git 现算，因此这个文件存在也不会让版本号卡住。
 """
 
 BUILD_ID = {build_id!r}
@@ -101,7 +101,7 @@ def write_buildinfo() -> Path:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="生成/清理打包用的构建信息")
-    parser.add_argument("--clean", action="store_true", help="删除 iims/_buildinfo.py")
+    parser.add_argument("--clean", action="store_true", help="删除 iims_server/_buildinfo.py")
     parser.add_argument("--shell-vars", action="store_true",
                         help="打印 sh 可 eval 的变量（APP_VERSION/BUILD_ID/FILE_VERSION/FULL_VERSION）")
     parser.add_argument("--bat-vars", metavar="FILE",

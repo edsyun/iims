@@ -1,4 +1,4 @@
-# iims/core/trend_chart.py
+# iims_server/core/trend_chart.py
 """日报趋势图 SVG 渲染（v1.1 趋势基线）。
 
 纯 Python 计算 + inline SVG，不引第三方 JS 库（内网交付环境不一定能出公网）。
@@ -29,7 +29,7 @@ __all__ = [
 # 配色（2026-11-12 主题化）：COLOR_* 是**几何层**沿用的历史常量（阈值带 fill 与
 # 趋势箭头色烧进 trend_line_geometry 的返回值）；渲染层实际取 PALETTE_*。
 # 服务端趋势页传 PALETTE_DARK（色值为 app.css 的 CSS 变量引用串，跟随主题切换）；
-# 日报（iims/core/report.py）不传参数走 PALETTE_LIGHT，与历史渲染逐字节一致。
+# 日报（iims_server/core/report.py）不传参数走 PALETTE_LIGHT，与历史渲染逐字节一致。
 COLOR_LINE = "#2E75B6"  # 品牌蓝
 COLOR_FILL = "rgba(46,117,182,0.08)"  # 品牌蓝 8% 透明
 COLOR_AVG = "#E08E31"  # 对比橙

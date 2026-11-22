@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-import iims.core.config as config
-import iims.core.db_config as db_config
-import iims.core.report as report
-import iims.core.storage as storage
+import iims_server.core.config as config
+import iims_server.core.db_config as db_config
+import iims_server.core.report as report
+import iims_server.core.storage as storage
 
 
 @pytest.fixture

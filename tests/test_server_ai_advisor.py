@@ -18,8 +18,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from iims.core import auth as core_auth
-from iims.core.models import InspectionReport, Target, TargetCheck
+from iims_server.core import auth as core_auth
+from iims_server.core.models import InspectionReport, Target, TargetCheck
 
 from iims_server import db, llm_gateway, paths
 from iims_server import ai_advisor

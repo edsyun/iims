@@ -19,7 +19,7 @@ import sqlite3
 
 import pytest
 
-from iims.core import project_bundle as core_bundle
+from iims_server.core import project_bundle as core_bundle
 from iims_server import agent_collect, bundle_export, paths, secretstore
 from iims_server.dao import instances as instances_dao
 from iims_server.dao import projects as projects_dao
@@ -40,7 +40,7 @@ def master_key():
     """生成并落盘主密钥（`set_webhook_enc` 与 ``build_payload`` 都按调用时读
     `IIMS_SECRET_KEY_PATH`，本环境变量由 autouse 夹具 ``_isolate_server_paths`` 重定向
     到 ``tmp_path``，所以这里写盘也只是写到该临时目录）。"""
-    from iims.core import secrets as core_secrets
+    from iims_server.core import secrets as core_secrets
 
     key = core_secrets.generate_key()
     core_secrets.write_key(paths.secret_key_file(), key)
@@ -220,7 +220,7 @@ class TestSecretsExclusion:
             master_key=master_key, include_secrets=False,
         )
         # ``core_bundle.build_payload`` 在 ``include_secrets=False`` 时 ``share: {}``
-        # （不是 ``{"feishu_webhook": ""}``，也不是 ``None``）——见 ``iims/core/project_bundle.py``
+        # （不是 ``{"feishu_webhook": ""}``，也不是 ``None``）——见 ``iims_server/core/project_bundle.py``
         # 第 432 行。本适配器同样输出空 dict。
         assert payload["projects"][0]["share"] == {}
 
@@ -403,7 +403,7 @@ class TestWebHookRoundTrip:
         ``build_payload`` 拿到的是**对不上**的 key，``decrypt_or_reason`` 应返回 ``False``，
         适配器按"键不出现"处理。
         """
-        from iims.core import secrets as core_secrets
+        from iims_server.core import secrets as core_secrets
 
         real_key = core_secrets.generate_key()
         core_secrets.write_key(paths.secret_key_file(), real_key)

@@ -22,8 +22,8 @@ pytest.importorskip("httpx")
 
 from tests.conftest import extract_csrf  # noqa: E402
 
-from iims.core import auth as core_auth  # noqa: E402
-from iims.core.models import InspectionReport, Target, TargetCheck  # noqa: E402
+from iims_server.core import auth as core_auth  # noqa: E402
+from iims_server.core.models import InspectionReport, Target, TargetCheck  # noqa: E402
 from iims_server import db, paths, self_check  # noqa: E402
 from iims_server.dao import (  # noqa: E402
     alert_records as alerts_dao,
@@ -316,7 +316,7 @@ def test_message_box_hides_unknown_key_shapes_from_regular_users(server_conn):
 
 def test_user_default_project_column_defaults_empty(server_conn):
     """迁移 0036 后新列默认空串；from_row 对缺列的旧快照 dict 也安全。"""
-    from iims.core import auth as core_auth
+    from iims_server.core import auth as core_auth
 
     user = users_dao.create(
         server_conn,
@@ -343,7 +343,7 @@ def test_set_default_project_dao_roundtrip(server_conn, server_project):
     slug = server_project.slug
     user = users_dao.get_by_username(server_conn, "alice")
     if user is None:
-        from iims.core import auth as core_auth
+        from iims_server.core import auth as core_auth
 
         user = users_dao.create(
             server_conn,

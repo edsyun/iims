@@ -217,7 +217,7 @@ class TestBatchUpdate:
 class TestRbac:
     def test_viewer_can_read_but_not_write(self, server_app, server_client, login, world):
         """viewer：读 200，写 404（统一 404 不泄露存在性）。"""
-        from iims.core import auth as core_auth
+        from iims_server.core import auth as core_auth
         from iims_server.dao import memberships as memberships_dao
 
         conn = db.connect(paths.db_file())
@@ -461,7 +461,7 @@ class TestAuditLogging:
     def test_viewer_cannot_write_no_audit(self, server_client, login, world):
         """viewer 调用 PATCH → 404（越权不泄露存在性），不写审计。"""
         # 创建 viewer 用户
-        from iims.core import auth as core_auth
+        from iims_server.core import auth as core_auth
         conn = db.connect(paths.db_file())
         viewer_user = users_dao.create(
             conn,

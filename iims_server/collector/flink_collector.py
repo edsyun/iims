@@ -212,7 +212,7 @@ def _binlog_probe(sql: Callable[[str], list[dict]]) -> tuple[dict[str, float], l
 
     rows = _sql_rows(sql, "SELECT VERSION() AS v", messages, "源库版本")
     version = str(rows[0].get("v") or rows[0].get("VERSION()") or "") if rows else ""
-    from iims.core.db_checkers import mysql_version_numbers
+    from iims_server.core.db_checkers import mysql_version_numbers
 
     numbers = mysql_version_numbers(version)
     if numbers is None:
