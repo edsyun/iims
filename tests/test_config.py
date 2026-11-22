@@ -32,111 +32,31 @@ def test_load_missing_file_falls_back_to_defaults(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
     loaded = config.load_targets()
     assert [t.name for t in loaded] == [t.name for t in config.default_targets()]
-    assert len(loaded) == 46
+    assert len(loaded) == 6
     assert not (tmp_path / "targets.json").exists()
 
 
 def test_default_targets_content():
-    """内置默认清单：46 个目标（8 个海南日销品 + 19 个新零售平台 + 19 个市内店），客户为"中免海南"，字段合法且默认跳过校验。"""
+    """内置默认清单：6 个通用示例目标，仅用 RFC 2606 保留域名，不内置任何真实客户信息。"""
     targets = config.default_targets()
-    assert len(targets) == 46
+    assert len(targets) == 6
     assert {t.name for t in targets} == {
-        "海南日销品26版系统-管理端应用",
-        "海南日销品26版系统-会员服务",
-        "海南日销品26版系统-网关服务",
-        "海南日销品26版系统-文件存储",
-        "海南日销品26版系统-安全服务",
-        "海南日销品26版系统-平台服务",
-        "海南日销品26版系统-收银服务",
-        "海南日销品26版系统-营销服务",
-        "新零售平台26版系统-管理端应用",
-        "新零售平台26版系统-会员服务",
-        "新零售平台26版系统-网关服务",
-        "新零售平台26版系统-文件存储",
-        "新零售平台26版系统-安全服务",
-        "新零售平台26版系统-平台服务",
-        "新零售平台26版系统-收银服务",
-        "新零售平台26版系统-营销服务",
-        "新零售平台26版系统-价签同步服务",
-        "新零售平台26版系统-数据同步",
-        "新零售平台26版系统-冷库查询",
-        "新零售平台26版系统-日志服务",
-        "新零售平台26版系统-产品服务",
-        "新零售平台26版系统-外部系统接口",
-        "新零售平台26版系统-统计服务",
-        "新零售平台26版系统-基础服务",
-        "新零售平台26版系统-长链接服务",
-        "新零售平台26版系统-报表服务",
-        "新零售平台26版系统-任务服务",
-        "新零售平台26版系统市内店-管理端应用",
-        "新零售平台26版系统市内店-会员服务",
-        "新零售平台26版系统市内店-网关服务",
-        "新零售平台26版系统市内店-文件存储",
-        "新零售平台26版系统市内店-安全服务",
-        "新零售平台26版系统市内店-平台服务",
-        "新零售平台26版系统市内店-收银服务",
-        "新零售平台26版系统市内店-营销服务",
-        "新零售平台26版系统市内店-价签同步服务",
-        "新零售平台26版系统市内店-数据同步",
-        "新零售平台26版系统市内店-冷库查询",
-        "新零售平台26版系统市内店-日志服务",
-        "新零售平台26版系统市内店-产品服务",
-        "新零售平台26版系统市内店-外部系统接口",
-        "新零售平台26版系统市内店-统计服务",
-        "新零售平台26版系统市内店-基础服务",
-        "新零售平台26版系统市内店-长链接服务",
-        "新零售平台26版系统市内店-报表服务",
-        "新零售平台26版系统市内店-任务服务",
+        "示例系统-管理端应用",
+        "示例系统-健康检查",
+        "示例服务-网关",
+        "示例服务-监控",
+        "示例门店-收银服务",
+        "示例门店-数据同步",
     }
-    assert {t.url for t in targets} == {
-        "https://posapi.cdf-hn.com/adm/#/login",
-        "https://posapi.cdf-hn.com/member/status",
-        "https://posapi.cdf-hn.com/status",
-        "https://posapi.cdf-hn.com/oss/status",
-        "https://posapi.cdf-hn.com/security/status",
-        "https://posapi.cdf-hn.com/pms/status",
-        "https://posapi.cdf-hn.com/pos/status",
-        "https://posapi.cdf-hn.com/marketing/status",
-        "https://possvc.cdf-hn.com/adm/#/login",
-        "https://possvc.cdf-hn.com/member/status",
-        "https://possvc.cdf-hn.com/status",
-        "https://possvc.cdf-hn.com/oss/status",
-        "https://possvc.cdf-hn.com/security/status",
-        "https://possvc.cdf-hn.com/pms/status",
-        "https://possvc.cdf-hn.com/pos/status",
-        "https://possvc.cdf-hn.com/marketing/status",
-        "https://possvc.cdf-hn.com/starfish/status",
-        "https://possvc.cdf-hn.com/keeper/status",
-        "https://possvc.cdf-hn.com/cole/status",
-        "https://possvc.cdf-hn.com/log/status",
-        "https://possvc.cdf-hn.com/product/status",
-        "https://possvc.cdf-hn.com/bus/status",
-        "https://possvc.cdf-hn.com/stats/status",
-        "https://possvc.cdf-hn.com/base/status",
-        "https://possvc.cdf-hn.com/wss/status",
-        "https://possvc.cdf-hn.com/lowcode/status",
-        "https://possvc.cdf-hn.com/job/status",
-        "https://posstore.cdf-hn.com/adm/#/login",
-        "https://posstore.cdf-hn.com/member/status",
-        "https://posstore.cdf-hn.com/status",
-        "https://posstore.cdf-hn.com/oss/status",
-        "https://posstore.cdf-hn.com/security/status",
-        "https://posstore.cdf-hn.com/pms/status",
-        "https://posstore.cdf-hn.com/pos/status",
-        "https://posstore.cdf-hn.com/marketing/status",
-        "https://posstore.cdf-hn.com/starfish/status",
-        "https://posstore.cdf-hn.com/keeper/status",
-        "https://posstore.cdf-hn.com/cole/status",
-        "https://posstore.cdf-hn.com/log/status",
-        "https://posstore.cdf-hn.com/product/status",
-        "https://posstore.cdf-hn.com/bus/status",
-        "https://posstore.cdf-hn.com/stats/status",
-        "https://posstore.cdf-hn.com/base/status",
-        "https://posstore.cdf-hn.com/wss/status",
-        "https://posstore.cdf-hn.com/lowcode/status",
-        "https://posstore.cdf-hn.com/job/status",
-    }
-    assert all(t.note == "中免海南" for t in targets)
+    # 域名必须是保留域名，不得出现真实客户域名（开源合规红线）
+    assert all(
+        t.url.startswith(("https://www.example.com", "https://api.example.org",
+                          "https://monitor.example.org", "https://pos.example.net",
+                          "https://sync.example.net"))
+        for t in targets
+    )
+    assert all("cdf-hn.com" not in t.url for t in targets)
+    assert all(t.note == "示例客户" for t in targets)
     assert all(t.enabled and t.skip_verify for t in targets)
     assert all(
         not validate_target(t.name, t.url, t.expected_status, t.timeout_seconds)
@@ -145,7 +65,7 @@ def test_default_targets_content():
     # 每次返回全新对象，避免调用方改动污染内置默认
     fresh = config.default_targets()
     fresh[0].name = "被改动"
-    assert config.default_targets()[0].name == "海南日销品26版系统-管理端应用"
+    assert config.default_targets()[0].name == "示例系统-管理端应用"
 
 
 def test_skip_verify_roundtrip(monkeypatch, tmp_path):

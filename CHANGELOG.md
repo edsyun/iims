@@ -22,6 +22,14 @@
 - **版本号默认值更新**：`docker-compose.yml` 镜像默认 tag 与 `build_and_push.sh` 默认标签
   改为从 `iims.__version__` 派生（2.0.0），不再写死 1.1.6。
 
+### 合规清理
+
+- **默认巡检清单去除客户生产信息**：`iims/core/config.py` 的 `_DEFAULT_TARGETS_SPEC` 从 46 项
+  真实客户生产域名（含 `cdf-hn.com` 系列）改为 6 项通用示例目标，使用 RFC 2606 保留域名
+  （`example.com` / `example.org` / `example.net`）与"示例客户"占位。
+  服务端建项目本就不播种该清单（`dao/projects.create` 不传 `seed_defaults`），行为不受影响；
+  同步更新 config / projects / project_bundle 的相关测试断言。
+
 ### 保留
 
 - 服务端（`iims_server`）行为不变，复用 `iims.core` 引擎；

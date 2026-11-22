@@ -28,7 +28,7 @@ def data_dirs(monkeypatch, tmp_path):
 # ============ slug ============
 
 def test_make_slug_is_sequential_with_ascii_suffix():
-    assert projects.make_slug("中免海南", []) == "p-0001"
+    assert projects.make_slug("示例客户", []) == "p-0001"
     assert projects.make_slug("hainan prod", []) == "p-0001-hainan"
 
 
@@ -66,13 +66,13 @@ def test_registry_missing_returns_empty(data_dirs):
 
 def test_registry_roundtrip(data_dirs):
     projects.save_projects(
-        [projects.Project(slug="p-0001", name="中免海南", customer="中免", note="备注")]
+        [projects.Project(slug="p-0001", name="示例客户", customer="示例", note="备注")]
     )
     loaded = projects.load_projects()
 
     assert len(loaded) == 1
     assert (loaded[0].slug, loaded[0].name, loaded[0].customer, loaded[0].note) == (
-        "p-0001", "中免海南", "中免", "备注"
+        "p-0001", "示例客户", "示例", "备注"
     )
 
 
@@ -145,11 +145,11 @@ def test_registry_skips_invalid_entries(data_dirs):
 # ============ 增删改 ============
 
 def test_create_project_registers_and_creates_dir(data_dirs):
-    project = projects.create_project("中免海南", customer="中免")
+    project = projects.create_project("示例客户", customer="示例")
     assert project.slug == "p-0001"
     assert project.created_at  # 自动写入时间戳
     assert projects.project_dir("p-0001").is_dir()
-    assert projects.get_project("p-0001").name == "中免海南"
+    assert projects.get_project("p-0001").name == "示例客户"
 
 
 def test_create_project_rejects_empty_name(data_dirs):
@@ -163,10 +163,10 @@ def test_create_project_rejects_duplicate_slug(data_dirs):
         projects.create_project("B", slug="p-0001")
 
 
-def test_create_project_seed_defaults_writes_46_targets(data_dirs):
+def test_create_project_seed_defaults_writes_example_targets(data_dirs):
     projects.create_project("默认清单", seed_defaults=True)
     path = projects.project_dir("p-0001") / "targets.json"
-    assert len(json.loads(path.read_text(encoding="utf-8"))) == 46
+    assert len(json.loads(path.read_text(encoding="utf-8"))) == 6
 
 
 def test_create_project_copy_from_copies_configs(data_dirs):
@@ -265,7 +265,7 @@ def test_count_project_items(data_dirs):
         projects.project_dir(project.slug) / "db_instances.json",
         [{"name": "实例", "kind": "mysql", "host": "10.0.0.1", "port": 3306}],
     )
-    assert projects.count_project_items(project.slug) == (46, 1)
+    assert projects.count_project_items(project.slug) == (6, 1)
     assert projects.count_project_items("p-9999") == (0, 0)
 
 
@@ -331,15 +331,15 @@ def test_group_by_system_keeps_first_seen_order():
 
 
 def test_default_target_groups_splits_builtin_list_into_three():
-    """内置默认清单 → 3 个系统（8 / 19 / 19，共 46 项），顺序稳定。"""
+    """内置默认清单 → 3 个通用示例系统（2 / 2 / 2，共 6 项），顺序稳定。"""
     groups = projects.default_target_groups()
     assert [system for system, _ in groups] == [
-        "海南日销品26版系统",
-        "新零售平台26版系统",
-        "新零售平台26版系统市内店",
+        "示例系统",
+        "示例服务",
+        "示例门店",
     ]
-    assert [len(members) for _, members in groups] == [8, 19, 19]
-    assert sum(len(members) for _, members in groups) == 46
+    assert [len(members) for _, members in groups] == [2, 2, 2]
+    assert sum(len(members) for _, members in groups) == 6
 
 
 def test_initialize_projects_splits_builtin_defaults(data_dirs):
@@ -347,13 +347,9 @@ def test_initialize_projects_splits_builtin_defaults(data_dirs):
     result = projects.initialize_projects()
 
     assert result.performed() is True
-    assert [p.name for p in result.created] == [
-        "海南日销品26版系统",
-        "新零售平台26版系统",
-        "新零售平台26版系统市内店",
-    ]
+    assert [p.name for p in result.created] == ["示例系统", "示例服务", "示例门店"]
     counts = [projects.count_project_items(p.slug) for p in result.created]
-    assert [targets for targets, _ in counts] == [8, 19, 19]
+    assert [targets for targets, _ in counts] == [2, 2, 2]
     assert projects.load_last_slug() == result.created[0].slug
 
 
@@ -365,8 +361,8 @@ def test_initialize_projects_targets_land_in_matching_project(data_dirs):
     data = json.loads(
         (projects.project_dir(first.slug) / "targets.json").read_text(encoding="utf-8")
     )
-    assert len(data) == 8
-    assert all(entry["name"].startswith("海南日销品26版系统-") for entry in data)
+    assert len(data) == 2
+    assert all(entry["name"].startswith("示例系统-") for entry in data)
 
 
 def test_initialize_projects_distributes_legacy_targets_and_instances(data_dirs):

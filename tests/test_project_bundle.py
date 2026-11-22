@@ -138,17 +138,17 @@ def test_export_requires_projects_and_passphrase(bundle_env, tmp_path):
 
 
 def test_export_all_projects_into_one_bundle(bundle_env, tmp_path):
-    """导出全部项目：一个包里装 3 个项目、共 46 条检查项（按系统拆分）。"""
+    """导出全部项目：一个包里装 3 个项目、共 6 条示例检查项（按系统拆分）。"""
     initialized = projects.initialize_projects()
-    assert [projects.count_project_items(p.slug)[0] for p in initialized.created] == [8, 19, 19]
+    assert [projects.count_project_items(p.slug)[0] for p in initialized.created] == [2, 2, 2]
 
     out = _export(projects.load_projects(), tmp_path / "全部.iims.json")
 
     bundle = pb.read_bundle(out, passphrase=PASSPHRASE)
 
     assert len(bundle.projects) == 3
-    assert bundle.item_count() == 46
-    assert sorted(p.item_count() for p in bundle.projects) == [8, 19, 19]
+    assert bundle.item_count() == 6
+    assert sorted(p.item_count() for p in bundle.projects) == [2, 2, 2]
 
 
 # ============ 口令与篡改 ============
@@ -610,8 +610,8 @@ def test_export_then_import_roundtrip_of_initialized_projects(bundle_env, tmp_pa
 
     assert len(report.created) == 3
     counts = [projects.count_project_items(p.slug)[0] for p in report.created]
-    assert sorted(counts) == [8, 19, 19]
-    assert sum(counts) == 46
+    assert sorted(counts) == [2, 2, 2]
+    assert sum(counts) == 6
 
 
 # ---------- 主机清单的**存在性**语义（presence，不是"空不空"） ----------
