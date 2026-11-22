@@ -1,13 +1,12 @@
 # 分层与模块清单
 
 > 本文是 [`AGENTS.md`](../../AGENTS.md) 的子文档（AGENTS.md §3 只留三行摘要）。
-> 边界与硬约束见 AGENTS.md §2。2.0.0 起桌面 GUI 已移除，仅保留 `iims/cli.py`、`iims/core/` 与 `iims_server/`。
+> 边界与硬约束见 AGENTS.md §2。2.0.0 起只保留服务端：`iims/` 仅剩版本号与 `core` 引擎，无运行入口。
 
 ```
 iims/
-  __init__.py  版本号唯一来源      __main__.py  python -m iims 入口（统一走 CLI）
-  cli.py       命令行入口（无 Qt）  core/        纯 Python 巡检层（边界见 AGENTS §2）
-iims_server/    服务端（FastAPI + SQLite + 服务端渲染）
+  __init__.py  版本号唯一来源      core/  纯 Python 巡检层（边界见 AGENTS §2，由服务端复用）
+iims_server/    服务端（FastAPI + SQLite + 服务端渲染）—— 唯一可运行入口
 ```
 
 ## 1. `iims/core`（纯 Python 巡检层；**服务端复用它的能力**）
@@ -42,12 +41,12 @@ iims_server/    服务端（FastAPI + SQLite + 服务端渲染）
 
 版本号规则在包根 `iims/__init__.py`（`version_string()` / `version_tuple()`，见 AGENTS.md §2 第 7 条）。
 
-## 2. `iims/cli.py` 与 `iims/__main__.py`（命令行入口；无 Qt）
+## 2. `iims/cli.py` / `iims/__main__.py`（已移除，历史占位）
 
-`cli.py` 使用 `core` 引擎执行巡检并落报告，面向服务器 / cron / CI；`__main__.py`
-在 2.0.0 起统一分发到 CLI（不再有桌面 GUI 分支）。`iims/ui/` 与 `iims/main.py` 已删除。
+2.0.0 起独立 CLI 与 `python -m iims` 入口已删除，定时任务改由服务端内置调度器承担。
+`iims/` 包现在只有 `__init__.py`（版本号）与 `core/`（引擎）。
 
-## 3. `iims_server/`（服务端，主动开发中）
+## 3. `iims_server/`（服务端，唯一入口，主动开发中）
 
 ### `web/`
 

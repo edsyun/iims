@@ -5,8 +5,8 @@ MySQL / Redis / Doris 数据库与 Linux 主机（外加 Flink CDC / RocketMQ / 
 产出自包含 HTML 日报与 Excel 周报，可分享到飞书群或微信；另有指标时序、主动告警、
 邮件通知与大模型 AI 解读。
 
-> **2.0.0 起为纯服务端版本**：桌面 GUI 已彻底移除，只保留服务端（主线）与命令行两种形态。
-> 1.x 的桌面端用户请停留在 1.1.x。
+> **2.0.0 起只保留服务端一个形态**：桌面 GUI 与独立命令行工具均已彻底移除，
+> 唯一入口是 `iims-server`。1.x 的桌面端 / CLI 用户请停留在 1.1.x。
 
 > **面向改代码的代理与开发者** 的约定（分层边界、指标口径、测试写法、报告布局等）在
 > [`AGENTS.md`](AGENTS.md) 及其子文档 [`docs/dev/`](docs/dev/)；**用户操作手册**在
@@ -16,15 +16,15 @@ MySQL / Redis / Doris 数据库与 Linux 主机（外加 Flink CDC / RocketMQ / 
 
 ## 形态与版本
 
-IIMS（当前 v2.0.0，版本号唯一来源 `iims/__init__.py`）有**两种**形态，共用同一套 `core` 引擎。
+IIMS（当前 v2.0.0，版本号唯一来源 `iims/__init__.py`）在 2.0.0 起是**单一形态**：服务端。
 
 | 形态 | 入口 | 状态 | 用途 |
 | --- | --- | --- | --- |
-| **服务端**（唯一主线） | `iims-server` / `python -m iims_server` | 主动维护 | Web 多用户 / 多项目 / 4 角色 / 项目级隔离：一键巡检（HTTP + DB + 主机 + 中间件）+ 主机 SSH/agent 采集 + 飞书/邮件通知 + 指标时序与主动告警 + 周报 Excel + 结构对比 + 日志/慢 SQL/入口/接口看板 + 数据对账 + 资产台账 + 运维待办 + 大模型 AI 解读 |
-| **命令行** | `iims` / `python -m iims --help` | 跟随核心 | 同一套 `core` 引擎，无图形环境可跑（服务器 / cron / CI）；用 `--project` 指定项目 |
+| **服务端**（唯一入口） | `iims-server` / `python -m iims_server` | 主动维护 | Web 多用户 / 多项目 / 4 角色 / 项目级隔离：一键巡检（HTTP + DB + 主机 + 中间件）+ 主机 SSH/agent 采集 + 飞书/邮件通知 + 指标时序与主动告警 + 周报 Excel + 结构对比 + 日志/慢 SQL/入口/接口看板 + 数据对账 + 资产台账 + 运维待办 + 大模型 AI 解读 |
 
 2.0.0 是**不兼容变更**：桌面 GUI（`iims/ui/`、`iims/main.py`、PySide6 依赖、Nuitka 打包脚本与图标资源）
-已整体移除，`python -m iims` 不再启动图形界面，而是统一走命令行。
+与独立命令行工具（`iims/cli.py`、`iims/__main__.py`、`iims` 可执行命令）均已整体移除。
+`iims` 包只保留版本号与 `core` 引擎供服务端复用，**不再提供任何可运行入口**。
 多项目（一个项目 = 一套检查项 + 数据库实例 + 主机 + 中间件对象 + 报告目录）与
 服务端多用户 + 角色鉴权见 [`docs/user-guide/`](docs/user-guide/)。
 
@@ -169,47 +169,12 @@ python3.11 -m venv .venv311
 `IIMS_BASE_URL`（通知里的报告链接前缀）、`IIMS_SELF_NOTIFY_WEBHOOK`（自监控飞书）、
 `IIMS_LLM_BASE_URL/_API_KEY/_MODEL/...`（大模型 env 兜底，页面配置优先）。
 
-### 命令行（无图形环境）
-
-```bash
-.venv311/bin/iims --help       # 等价于 python -m iims --help
-```
-
-> 2.0.0 起 `python -m iims` 不再启动桌面 GUI，而是统一走命令行。
-
-| 参数 | 说明 |
-| --- | --- |
-| `--list-targets` | 仅打印本次将巡检的目标后退出 |
-| `-t, --targets FILE` | 指定目标清单 JSON（默认读已配置清单或内置默认项） |
-| `-o, --output-dir DIR` | 报告输出目录（默认 `~/Documents/巡检报告`） |
-| `-c, --concurrency N` | 并发数，默认 8 |
-| `--timeout SECONDS` | 覆盖每个目标的超时秒数 |
-| `--share-feishu` / `--webhook URL` | 生成后分享到飞书群 |
-| `-q, --quiet` | 精简输出：仅打印报告文件路径 |
-
-**退出码**：`0` 全部正常 · `1` 存在异常项 · `2` 参数 / 配置 / 写入 / 分享失败。
-
-```bash
-# 每天 7:30 巡检并分享到飞书
-30 7 * * * cd /opt/iims && .venv/bin/iims -q --share-feishu
-```
+> 定时任务不再通过独立 CLI 实现——服务端自带调度器与通知通道（飞书 / SMTP），
+> 在 Web 上配置项目巡检计划即可。运维子命令见上一节 `iims-server --help`。
 
 ---
 
 ## 数据文件位置
-
-### CLI
-
-| 内容 | 路径 |
-| --- | --- |
-| 监控项目标 | `~/Library/Application Support/IIMS/targets.json`（Windows：`%APPDATA%\IIMS`；Linux：`$XDG_DATA_HOME/IIMS`） |
-| 数据库实例 | 同目录 `db_instances.json` |
-| 分享配置 | 同目录 `share.json` |
-| 巡检报告 | `~/Documents/巡检报告/YYYY-MM-DD.html` |
-
-- 配置文件**损坏时自动改名备份**（`*.corrupt-<时间戳>.json`）并重置为空列表；
-- 保存采用「写临时文件 + 原子替换」，中途失败不会损坏原配置；
-- `db_instances.json` / `share.json` 是**明文**（缩小泄露面靠"不显示 / 不打印"，未做加密）。
 
 ### 服务端
 
@@ -301,7 +266,7 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='YourPass' iims \
 
 ## 已知限制
 
-- **仅服务端形态**：2.0.0 起桌面 GUI 已移除，不再提供 PySide6 单机应用与三平台打包
+- **仅服务端形态**：2.0.0 起桌面 GUI 与独立命令行工具均已移除，唯一入口是 `iims-server`
 - **数据库支持**：MySQL / Redis / Doris；新增类型需在 `core/db_checkers.py` 加分支
 - **主机采集**：只覆盖 Linux（命令用 `top -bn1` / `df -P` / `systemctl`）
 - **趋势与告警只覆盖已登记指标**：时序只写主机指标 / 数据库 Prometheus 指标 / 中间件裸值 /

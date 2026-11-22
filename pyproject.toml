@@ -18,12 +18,12 @@ dependencies = [
 ]
 
 [project.scripts]
-iims = "iims.cli:main"
+# 2.0.0 起唯一入口：iims-server（桌面 GUI 与独立 CLI 均已移除）。
 iims-server = "iims_server.cli:main"
 
 [project.optional-dependencies]
 # 服务端运行时：全部纯 Python，实测离线闭包 28 个 wheel / 9.3 MB（cp311）。
-# 2.0.0 起桌面 GUI 已移除，不再提供 desktop extra，也不再需要 PySide6 / Nuitka。
+# 2.0.0 起桌面 GUI 与独立 CLI 均已移除，不再提供 desktop extra，也不再需要 PySide6 / Nuitka。
 server = [
     "fastapi>=0.115",
     "uvicorn>=0.30",

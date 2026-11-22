@@ -15,9 +15,10 @@
 | [`docs/dev/v1.1-incremental-acceptance-checklist.md`](docs/dev/v1.1-incremental-acceptance-checklist.md) | **v1.1 起新能力增量真机验收清单**（主动告警 / SMTP / 时序 / K8s / CMDB / 证书；叠加在 v1.0 之上，真机执行尚未开始） |
 | [`docs/dev/design-workbench.md`](docs/dev/design-workbench.md) | `docs/ui/` 设计稿约定与工作台重建 |
 
-> **2.0.0 起仓库只保留服务端与命令行两种形态**：桌面 GUI（`iims/ui/`、`iims/main.py`、PySide6、
-> Nuitka 打包与三平台图标）已整体移除；原 `docs/dev/desktop-ui.md` / `docs/dev/packaging.md` 一并删除。
-> 下文若仍出现"桌面端"字样，均为**历史设计背景**或"绝不引入 Qt"的边界描述，不代表该形态仍存在。
+> **2.0.0 起仓库只保留服务端一个形态**：桌面 GUI（`iims/ui/`、`iims/main.py`、PySide6、
+> Nuitka 打包与三平台图标）与独立 CLI（`iims/cli.py`、`iims/__main__.py`）均已整体移除；
+> 原 `docs/dev/desktop-ui.md` / `docs/dev/packaging.md` 一并删除。唯一入口是 `iims-server`。
+> 下文若仍出现"桌面端"/"CLI"字样，均为**历史设计背景**或"绝不引入 Qt"的边界描述，不代表该形态仍存在。
 | [`docs/dev/prod-deploy.md`](docs/dev/prod-deploy.md) | **生产部署手册**（从拿到 Jenkins 构建产物到服务上线） |
 | [`docs/dev/prod-release-update.md`](docs/dev/prod-release-update.md) | **生产环境发布更新手册**（已上线环境的版本更新：路线选择 / 备份 / 迁移 / 验证 / 回滚；镜像 tag 走 `.env` 的 `IIMS_VERSION`、迁移必须 `--entrypoint python` 覆盖 entrypoint） |
 | [`docs/dev/report-layout.md`](docs/dev/report-layout.md) | 报告 HTML 布局（V2 概览区 / 卡片 / `<details>` / 预览沙箱） |
@@ -44,9 +45,10 @@ HTTPS 应用、MySQL / Redis / Doris 数据库、Linux 主机与 Flink CDC / Roc
 
 | 形态 | 位置 | 说明 |
 | --- | --- | --- |
-| 命令行 | `iims/cli.py` | 同一套 `core` 引擎，无图形环境可跑（服务器 / cron / CI）；**不校验登录密码**，用 `--project` 指定项目 |
-| 服务端（**唯一主线**） | `iims_server/` | FastAPI + SQLite + 服务端渲染：多用户 / 4 角色 / 项目级隔离；可在 Web 上配项目与检查项、导入配置包、配主机与 SSH 凭据并手动采集 OS 指标；v1.1 起有指标时序 / 主动告警 / 趋势分析 / SMTP 邮件通知，v1.1.2 起告警规则可按项目自定义，v1.1.3 起有 SMTP Web 配置页与主机资源监控一览表 |
-| 设计稿（静态 HTML） | `docs/ui/` | 7 个自包含视觉稿（含主机资源一览表 Web / 报告两版、日志看板、运维门户调研稿），浏览器直接打开即可看 |
+| 服务端（**唯一形态与入口**） | `iims_server/` | FastAPI + SQLite + 服务端渲染：多用户 / 4 角色 / 项目级隔离；可在 Web 上配项目与检查项、导入配置包、配主机与 SSH 凭据并手动采集 OS 指标；指标时序 / 主动告警 / 趋势分析 / SMTP 邮件通知 / 告警规则自定义 / SMTP Web 配置页 / 主机资源监控一览表 |
+| 设计稿（静态 HTML） | `docs/ui/` | 视觉稿（含主机资源一览表 Web / 报告两版、日志看板、运维门户调研稿），浏览器直接打开即可看 |
+
+2.0.0 起桌面 GUI 与独立 CLI 均已移除，`iims/` 只承载版本号与 `core` 引擎，不再有可运行入口。
 
 v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一个报告目录）与**登录门槛**
 （本地密码哈希，不是加密边界；忘记可在数据目录删 `auth.json` 重置）。首次运行先选**数据存储目录**
@@ -124,13 +126,12 @@ v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一
 
 ```
 iims/
-  __init__.py  版本号唯一来源          __main__.py  python -m iims 入口（统一走 CLI）
-  cli.py       命令行入口（无 Qt）      core/       纯 Python 巡检层（边界见 §2）
-iims_server/    服务端（FastAPI + SQLite + 服务端渲染）
+  __init__.py  版本号唯一来源          core/        纯 Python 巡检层（边界见 §2）
+iims_server/    服务端（FastAPI + SQLite + 服务端渲染）—— 唯一可运行入口
 ```
 
-- `core`：纯 Python 巡检层，**服务端与 CLI 共用**；`iims/cli.py`：命令行入口（无 Qt）；
-  `iims_server/`：服务端，主动开发中。三处均**不得引入任何 Qt 依赖**（2.0.0 起全仓库无 GUI）。
+- `core`：纯 Python 巡检层，**由服务端复用**；`iims_server/`：服务端，唯一入口
+  （`iims-server` / `python -m iims_server`）。两处均**不得引入任何 Qt 依赖**（2.0.0 起全仓库无 GUI / 无独立 CLI）。
 - **模块清单、各模块职责、路由注册顺序、五条跨切约定见
   [`docs/dev/architecture.md`](docs/dev/architecture.md)**。
 - **「表为唯一权威」原则**：服务端不写也不读每项目的 `targets.json` / `db_instances.json`，
@@ -515,7 +516,7 @@ python3.11 -m venv .venv311 && .venv311/bin/pip install -e '.[server,test]'   # 
 .venv311/bin/python -m pytest -q                        # 全部测试（离线）
 .venv311/bin/python scripts/smoke_server.py             # 服务端冒烟（真 uvicorn + 真 HTTP）
 .venv311/bin/python scripts/smoke_docker.py             # Docker 镜像冒烟（需先起 compose）
-.venv311/bin/python -m iims --help                      # 命令行巡检（2.0.0 起 python -m iims 统一走 CLI）
+.venv311/bin/iims-server --help                         # 唯一入口（2.0.0 起无独立 CLI）
 
 # 浏览器自动化车道（**opt-in**，默认套件不含它 —— 缺 Chromium 时用例 skip 而不是红）。
 # 真 Chromium 打真 uvicorn；四条硬约束（子进程 env / IIMS_COOKIE_SECURE=0 / 绝不连真目标 …）
