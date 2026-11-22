@@ -5,6 +5,7 @@
 {% from "_project_nav_macro.html" import project_nav %}
 
 {% block title %}告警详情 #{{ alert.id }} · {{ project.name }}{% endblock %}
+{% from "_slow_sql_macro.html" import row_class %}
 
 {% block content %}
 <h1>告警详情</h1>
@@ -59,6 +60,55 @@
     </tbody>
   </table>
 </div>
+
+{% if alert.metric == 'slow_sql_count' %}
+<div class="card" id="slowSqlSnapshotCard">
+  <div class="card-header">
+    <h2>触发轮次慢 SQL 明细</h2>
+    <span class="tag tag-muted">当轮 TopN 快照</span>
+  </div>
+  {% if snapshot is none %}
+    <p class="muted">明细快照不可得：该告警早于快照功能上线（快照在未被抑制的告警落库时写入）。</p>
+  {% elif snapshot | length == 0 %}
+    <p class="muted">明细快照为空。</p>
+  {% else %}
+  <table class="grid">
+    <thead>
+      <tr><th>SQL 模板</th><th>库</th><th>次数</th><th>平均 (ms)</th><th>最慢 (ms)</th><th>扫描行</th><th>返回行</th><th>归因</th></tr>
+    </thead>
+    <tbody>
+      {% for e in snapshot %}
+      <tr class="{{ row_class(e.tier) }}">
+        <td class="mono"><span title="{{ e.sql_template }}">{{ e.sql_template | truncate(160, True, '…') }}</span></td>
+        <td>{{ e.schema or '-' }}</td>
+        <td>{{ e.count }}</td>
+        <td>{{ e.avg_ms if e.avg_ms else '-' }}</td>
+        <td>{{ e.max_ms if e.max_ms else '-' }}</td>
+        <td>{{ e.rows_examined if e.rows_examined else '-' }}</td>
+        <td>{{ e.rows_sent if e.rows_sent else '-' }}</td>
+        <td>{{ e.attributions | join('、') }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted">以上为本轮 TopN 明细（≤10 条）；告警条数打满 ≠ 实例慢 SQL 总数。归因为规则化推断，疑似项以「疑似」标注，待 EXPLAIN 确认。</p>
+  {% endif %}
+</div>
+
+{% if snapshot %}
+<div class="card" id="aiDiagnosisCard">
+  <div class="card-header">
+    <h2>AI 深度诊断</h2>
+    <span class="tag tag-muted">AI 生成 · 仅供参考</span>
+  </div>
+  <div class="batch-bar">
+    <button type="button" class="btn" id="aiDiagnosisBtn">生成深度诊断</button>
+    <span class="muted" id="aiDiagnosisStatus">系统先只读代查执行计划 / 索引 / 数据规模（全程只读、不执行语句），再交大模型给出带证据的优化建议；生成约需 1 分钟，结果按语句与证据缓存复用。</span>
+  </div>
+  <div id="aiDiagnosisResult" hidden></div>
+</div>
+{% endif %}
+{% endif %}
 
 <div class="card" id="aiCard">
   <div class="card-header">
@@ -131,18 +181,6 @@ function updateStatus(newStatus) {
 </script>
 {% endif %}
 
-<style>
-.detail-table .k {
-  width: 140px;
-  font-weight: 600;
-  color: var(--text-soft);
-  vertical-align: top;
-}
-.detail-table .v {
-  color: var(--text);
-}
-#aiResult p { margin: 6px 0; line-height: 1.7; }
-</style>
 
 {# AI 解读（2026-11-19 规划稿 S2）：触发权限 VIEW_REPORTS（与页面一致，viewer 也可用），
    fetch JSON + X-CSRF-Token 头（上方 updateStatus 同款通路）；结果就地渲染，
@@ -199,4 +237,106 @@ function updateStatus(newStatus) {
   });
 })();
 </script>
+<style>
+.detail-table .k {
+  width: 140px;
+  font-weight: 600;
+  color: var(--text-soft);
+  vertical-align: top;
+}
+.detail-table .v {
+  color: var(--text);
+}
+#aiResult p { margin: 6px 0; line-height: 1.7; }
+#aiDiagnosisResult .diag-section { margin: 10px 0; padding-top: 8px; border-top: 1px dashed var(--border, #ddd); }
+#aiDiagnosisResult .diag-section:first-child { border-top: none; }
+#aiDiagnosisResult h4 { margin: 4px 0; word-break: break-all; }
+#aiDiagnosisResult .diag-badge { display: inline-block; margin: 0 4px 4px 0; padding: 1px 8px; border-radius: 10px; background: var(--tag-bg, #eef); font-size: 12px; }
+#aiDiagnosisResult ul { margin: 4px 0; padding-left: 18px; }
+#aiDiagnosisResult li { margin: 2px 0; line-height: 1.6; }
+#aiDiagnosisResult .diag-disclaimer { color: var(--text-soft, #888); font-size: 12px; }
+</style>
+
+{# AI 深度诊断（2026-11-22 告警慢 SQL 增强提示词）：仅 slow_sql_count 且有快照时渲染。
+   端点系统侧先只读代查证据（EXPLAIN / SHOW / information_schema，绝不执行语句），
+   再交大模型；模型输出过 schema 校验后才返回，这里全部 escape 后渲染，绝不拼 innerHTML 原文。 #}
+{% if alert.metric == 'slow_sql_count' and snapshot %}
+<script>
+(function () {
+  const btn = document.getElementById('aiDiagnosisBtn');
+  const status = document.getElementById('aiDiagnosisStatus');
+  const result = document.getElementById('aiDiagnosisResult');
+  if (!btn) return;
+  const contextPath = {{ (context_path or '') | tojson }};
+  const url = contextPath + '/projects/' + {{ project.slug | tojson }}
+    + '/alerts/' + {{ alert.id | tojson }} + '/slow-sql-diagnosis';
+  const csrfToken = {{ csrf_token | tojson }};
+  let loading = false;
+
+  function escapeHtml(text) {
+    return String(text == null ? '' : text)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function renderItems(items, model) {
+    return items.map(item => {
+      const head = '<h4 class="mono">' + escapeHtml((item.digest || '').slice(0, 120))
+        + '</h4>'
+        + (item.attribution || []).map(a => '<span class="diag-badge">' + escapeHtml(a) + '</span>').join('');
+      const evidence = (item.evidence || []).length
+        ? '<ul>' + (item.evidence || []).map(ev => '<li>' + escapeHtml(ev) + '</li>').join('') + '</ul>'
+        : '';
+      const scale = item.data_scale && (item.data_scale.comment || item.data_scale.rows_estimate != null)
+        ? '<p class="muted">数据规模（估算）：' + escapeHtml(item.data_scale.comment
+            || ('约 ' + item.data_scale.rows_estimate + ' 行')) + '</p>'
+        : '';
+      const suggestions = (item.suggestions || []).map(s =>
+        '<li>【' + escapeHtml(s.category) + '】' + escapeHtml(s.action)
+        + (s.expected_gain ? '；预期收益：' + escapeHtml(s.expected_gain) : '')
+        + (s.risk ? '；风险：' + escapeHtml(s.risk) : '')
+        + (s.verify ? '<br><span class="mono muted">验证：' + escapeHtml(s.verify) + '</span>' : '')
+        + '</li>').join('');
+      const sugg = suggestions ? '<ul>' + suggestions + '</ul>' : '';
+      return '<div class="diag-section">' + head + evidence + scale + sugg
+        + '<p class="diag-disclaimer">' + escapeHtml(item.disclaimer || '基于只读快照与代查证据推断，仅供参考；系统未执行任何变更')
+        + (model ? '（模型：' + escapeHtml(model) + '）' : '') + '</p></div>';
+    }).join('');
+  }
+
+  btn.addEventListener('click', function () {
+    if (loading) return;
+    loading = true;
+    btn.disabled = true;
+    status.textContent = '诊断中：先只读代查证据，再调大模型，约需 1 分钟…';
+    fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+    })
+    .then(response => response.json())
+    .then(payload => {
+      result.hidden = false;
+      if (payload.ok && payload.status === 'ok' && payload.items && payload.items.length) {
+        result.innerHTML = renderItems(payload.items, payload.model);
+        status.textContent = payload.cached
+          ? '（缓存结果，生成于 ' + escapeHtml(payload.generated_at || '') + '）'
+          : '';
+        return;
+      }
+      result.innerHTML = '<p class="muted">AI 深度诊断不可得：'
+        + escapeHtml((payload && (payload.reason || (payload.detail && payload.detail.reason))) || '未知原因') + '</p>';
+      status.textContent = '';
+    })
+    .catch(() => {
+      result.hidden = false;
+      result.innerHTML = '<p class="muted">AI 深度诊断请求失败，请稍后重试。</p>';
+      status.textContent = '';
+    })
+    .finally(() => {
+      loading = false;
+      btn.disabled = false;
+    });
+  });
+})();
+</script>
+{% endif %}
 {% endblock %}

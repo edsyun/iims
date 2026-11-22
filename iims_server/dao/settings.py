@@ -34,6 +34,10 @@ DEFAULTS: dict[str, str] = {
     "password_require_letter_digit": "1",
     "login_max_failures": "5",
     "login_lock_minutes": "15",
+    # 慢 SQL 分析窗口（2026-11-22）：闭集枚举，值域 = `core.slow_audit_view.RANGES`
+    # （today / 7d / 30d）。巡检采集层现读本键；写入端点在 routes_instances
+    # （数据库巡检页卡片，EDIT_PROJECT + 审计）。默认近 7 天。
+    "slow_sql_window": "7d",
 }
 
 

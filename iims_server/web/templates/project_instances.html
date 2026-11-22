@@ -109,4 +109,35 @@
   </div>
   {% endif %}
 </section>
+
+{# 慢 SQL 分析窗口（2026-11-22）：全局配置（app_setting，对所有项目生效），照
+   _schedule_macro 先例——表单必须顶层（嵌套守卫会抓）。选项数据源 = core
+   slow_audit_view.RANGES（与实时审计页同一套措辞：今天 / 近 7 天 / 近 30 天）。
+   viewer 只读展示当前值。 #}
+<section class="card">
+  <div class="card-header">
+    <h2>慢 SQL 分析窗口</h2>
+    <span class="tag tag-muted">全局配置 · 当前：{{ current_window_label }}</span>
+  </div>
+  {% if can_edit %}
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/instances/slow-sql-window' }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="batch-bar">
+      <label for="slow-sql-window">分析窗口</label>
+      <select id="slow-sql-window" name="window">
+        {% for key, label in window_options %}
+        <option value="{{ key }}"{% if key == current_window %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+      <button type="submit" class="btn">保存</button>
+    </div>
+    <p class="muted">对所有项目的 MySQL / Doris 巡检生效，历史太久（窗口外）的慢 SQL 不再作为巡检对象。
+    MySQL 取 performance_schema，只采集「窗口内仍在执行」的慢 SQL（存留行的次数/平均/最慢仍为实例启动以来累计）；
+    Doris 取审计日志，窗口按自然日对齐（审计日志需开启且默认保留 30 天）。
+    选「今天」时 Doris 按天突增提示因窗口内仅一天而不可得。</p>
+  </form>
+  {% else %}
+  <p class="muted">当前分析窗口：{{ current_window_label }}（修改需要数据库巡检管理权限）。</p>
+  {% endif %}
+</section>
 {% endblock %}

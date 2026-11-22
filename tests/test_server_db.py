@@ -332,6 +332,9 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         # v35：AI 慢 SQL 优化建议（追加型，幂等键 scope+digest+input_hash，进 retention；
         # rebase 重编号：原 0034 与 ai_interpretation 撞号，让位顺延为 0035）
         "ai_slow_sql_advice",
+        # v37：慢 SQL 告警增强——明细快照（alert_id 主键 + FK 级联随 alert_records 删，
+        # 不进 retention）+ AI 深度诊断缓存（追加型，进 retention）
+        "alert_slow_sql_snapshot", "ai_slow_sql_diagnosis",
     }
     indexes = {
         row["name"]
@@ -381,6 +384,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
             "idx_api_token_user",
             # v34：AI 解读缓存——(scope, kind, ref_key, id) 最新一行查询
             "idx_ai_interpretation_key",
+            # v37：AI 深度诊断缓存——(scope, digest) 下钻 + 按时间清理
+            "idx_ai_diagnosis_scope_digest", "idx_ai_diagnosis_created",
         }
     # 列集合比表集合更容易被漏掉：`ALTER TABLE … ADD COLUMN` 加列不改表集合，
     # 只钉表集合的话"v5 没加 enabled"会静默通过。

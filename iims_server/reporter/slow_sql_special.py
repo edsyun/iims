@@ -419,8 +419,9 @@ def render_special_report(
       应先确认是否缺少索引、是否对大字段做了 <code>LIKE '%...%'</code> 全表扫描。<br>
       <b>2. 关注按天突增</b>：单日条数明显高于此前的日期，通常对应新上线查询或批量任务，
       需结合发布记录排查。<br>
-      <b>3. 口径说明</b>：MySQL 来自 <code>performance_schema</code> 累计快照，
-      Doris 来自 <code>__internal_schema.audit_log</code> 近 7 天窗口；
+      <b>3. 口径说明</b>：MySQL 来自 <code>performance_schema</code>，只采集分析窗口
+      （全局可配，默认近 7 天）内仍在执行的慢 SQL，存留行的次数/耗时仍为实例启动以来累计；
+      Doris 来自 <code>__internal_schema.audit_log</code> 分析窗口（自然日对齐）；
       Doris 的 <code>sql_digest</code> 为空时按 <code>sql_hash</code> 分组，
       此时一行是「一条 SQL 原文」而非模板。<br>
       <b>4. 本报告为只读快照</b>：不执行任何变更语句，处置动作请在业务侧评估后另行实施。

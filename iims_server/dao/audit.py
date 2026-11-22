@@ -87,6 +87,7 @@ ACTION_LABELS: dict[str, str] = {
     "update_instance": "修改数据库巡检",
     "delete_instance": "删除数据库巡检",
     "batch_instances": "批量操作数据库巡检",
+    "set_slow_sql_window": "设置慢 SQL 分析窗口",
     # S2 Task 13：导入页面（`routes_bundle.py`）。`detail` 只有文件名、contains_secrets 与逐项目的
     # slug/mode/计数，**口令与包内凭据一律不放**；它是多项目动作 ⇒ `object_id` / `project_id` 都是空串。
     "import_bundle": "导入配置包",

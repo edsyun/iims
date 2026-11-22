@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import functools
 from datetime import datetime
 from typing import Callable
 
@@ -28,6 +29,7 @@ def run_db_inspection(
     concurrency: int = DB_DEFAULT_CONCURRENCY,
     should_stop: StopCheck | None = None,
     on_progress: ProgressCallback | None = None,
+    slow_sql_window: str | None = None,
 ) -> DbInspectionReport:
     """并发巡检全部 enabled 实例。
 
@@ -39,10 +41,20 @@ def run_db_inspection(
       已在运行的任务自然完成；
     - 单实例异常由 _guard 兜底转为 fail，保证单点失败不中断整轮；
     - checks 按实例原始顺序（过滤 disabled 后）排序返回，便于 UI 对应行。
+
+    ``slow_sql_window``：慢 SQL 分析窗口（`slow_audit_view.RANGES` 闭集键），
+    服务端从 app_setting 现读后传入；None（桌面 / CLI 不传）= 采集层落到
+    `DB_SLOW_SQL_WINDOW_DEFAULT`。经 ``functools.partial`` 绑定给
+    `check_db_instance`，不改动 `run_concurrent_inspection` 的 check_one 契约。
     """
+    check_one = db_checkers.check_db_instance
+    if slow_sql_window:
+        check_one = functools.partial(
+            db_checkers.check_db_instance, slow_sql_window=slow_sql_window
+        )
     return run_concurrent_inspection(
         instances,
-        check_one=db_checkers.check_db_instance,
+        check_one=check_one,
         fail_check=lambda instance, message: DbCheck(
             instance=instance, verdict="fail", messages=[message]
         ),

@@ -1134,6 +1134,42 @@ ALTER TABLE user ADD COLUMN default_project TEXT NOT NULL DEFAULT '';
 """
 
 
+# 0037：告警详情慢 SQL 增强（2026-11-22，docs/prompts/2026-11-22-slow-sql-alert-diagnosis-prompt.md）。
+# 两张表同属一个特性，合成一个迁移：
+# - alert_slow_sql_snapshot：slow_sql_count 告警**未被抑制**落库时同步快照当轮 TopN 明细
+#   （JSON），alert_id 主键 + FK 级联——告警行被保留清理（180 天）删掉时快照随之消失，
+#   **不需要单独登记 retention**（与 item_result 随 inspection_run 级联同一思路）。
+#   刻意不存 run_id：triggered_at 已能定位轮次，快照语义 = "首条记录那一轮的明细"。
+# - ai_slow_sql_diagnosis：「AI 深度诊断」点按产物的幂等缓存（证据面进 input_hash，
+#   证据变了结论必须重算）。追加型，登记进 retention（90 天，照 ai_slow_sql_advice）。
+_M0037_ALERT_SLOW_SQL_DIAGNOSIS = """\
+CREATE TABLE IF NOT EXISTS alert_slow_sql_snapshot (
+    alert_id   INTEGER PRIMARY KEY REFERENCES alert_records(id) ON DELETE CASCADE,
+    entries    TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_slow_sql_diagnosis (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope          TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    instance_id    TEXT NOT NULL DEFAULT '',
+    sql_digest     TEXT NOT NULL,
+    input_hash     TEXT NOT NULL,
+    model          TEXT NOT NULL DEFAULT '',
+    prompt_version TEXT NOT NULL DEFAULT '',
+    diagnosis_json TEXT NOT NULL DEFAULT '{}',
+    status         TEXT NOT NULL DEFAULT 'ok',
+    reason         TEXT NOT NULL DEFAULT '',
+    created_at     TEXT NOT NULL,
+    UNIQUE (scope, instance_id, sql_digest, input_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_ai_diagnosis_scope_digest
+    ON ai_slow_sql_diagnosis(scope, sql_digest);
+CREATE INDEX IF NOT EXISTS idx_ai_diagnosis_created
+    ON ai_slow_sql_diagnosis(created_at);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -1242,6 +1278,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         36,
         "user_default_project",
         _wrap(36, "user_default_project", _M0036_USER_DEFAULT_PROJECT),
+    ),
+    Migration(
+        37,
+        "alert_slow_sql_diagnosis",
+        _wrap(37, "alert_slow_sql_diagnosis", _M0037_ALERT_SLOW_SQL_DIAGNOSIS),
     ),
 )
 

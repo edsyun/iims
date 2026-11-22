@@ -39,6 +39,7 @@ from iims_server import db, paths, secretstore  # noqa: E402
 from iims_server.dao import instances as instances_dao  # noqa: E402
 from iims_server.dao import memberships as grants  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
+from iims_server.dao import settings as settings_dao  # noqa: E402
 from iims_server.dao import users as users_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
 from tests.conftest import extract_csrf, inline_event_handlers  # noqa: E402
@@ -58,6 +59,7 @@ POST_ROUTES = [
     ("instance_delete", "/projects/{pid}/instances/{iid}/delete"),
     ("instance_batch", "/projects/{pid}/instances/batch"),
     ("instance_test", "/projects/{pid}/instances/test"),
+    ("slow_sql_window_save", "/projects/{pid}/instances/slow-sql-window"),
 ]
 
 
@@ -1621,3 +1623,92 @@ def test_instance_test_unknown_instance_id_is_404(server_client, world):
         },
     )
     assert response.status_code == 404
+
+
+# ---------- 慢 SQL 分析窗口（2026-11-22，全局 app_setting） ----------
+
+
+class TestSlowSqlWindow:
+    """「数据库巡检」页的全局窗口配置：GET 展示 + POST 保存 + 闭集校验 + 审计。"""
+
+    def test_page_shows_card_with_three_options(self, server_client, login, world):
+        login("alice", PASSWORD)
+        page = server_client.get(f"/projects/{world['alpha']}/instances")
+        assert page.status_code == 200
+        assert "慢 SQL 分析窗口" in page.text
+        assert "全局配置" in page.text
+        # 三个选项与默认选中值（默认 7d）
+        for option in ("今天", "近 7 天", "近 30 天"):
+            assert option in page.text
+        assert 'value="7d" selected' in page.text
+
+    def test_save_updates_global_setting_and_audits(
+        self, server_client, login, world, server_app
+    ):
+        login("alice", PASSWORD)
+        page = server_client.get(f"/projects/{world['alpha']}/instances")
+        csrf = extract_csrf(page.text)
+        resp = server_client.post(
+            f"/projects/{world['alpha']}/instances/slow-sql-window",
+            data={"window": "30d", "csrf_token": csrf},
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303
+        assert "window=saved" in resp.headers["location"]
+
+        from iims_server import db, paths
+        conn = db.connect(paths.db_file())
+        assert settings_dao.get(conn, "slow_sql_window") == "30d"
+        row = conn.execute(
+            "SELECT action, project_id, detail_json FROM audit_log "
+            "WHERE action = 'set_slow_sql_window' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        conn.close()
+        assert row is not None
+        # 全局动作：project_id 留空（对一切项目生效，不挂在单个项目名下）
+        assert row["project_id"] == ""
+        detail = json.loads(row["detail_json"])
+        assert detail["key"] == "slow_sql_window" and detail["value"] == "30d"
+
+    def test_save_rejects_unknown_value_without_touching_setting(
+        self, server_client, login, world
+    ):
+        login("alice", PASSWORD)
+        csrf = extract_csrf(server_client.get(f"/projects/{world['alpha']}/instances").text)
+        resp = server_client.post(
+            f"/projects/{world['alpha']}/instances/slow-sql-window",
+            data={"window": "365d", "csrf_token": csrf},
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303
+        assert "window=bad" in resp.headers["location"]
+        page = server_client.get(f"/projects/{world['alpha']}/instances?window=bad")
+        assert "无效的慢 SQL 分析窗口值" in page.text
+        from iims_server import db, paths
+        conn = db.connect(paths.db_file())
+        assert settings_dao.get(conn, "slow_sql_window") == "7d", "坏值绝不落库"
+        conn.close()
+
+    def test_viewer_sees_readonly_card_without_form(
+        self, server_client, login, world
+    ):
+        login("bob", PASSWORD)
+        page = server_client.get(f"/projects/{world['beta']}/instances")
+        assert page.status_code == 200
+        assert "慢 SQL 分析窗口" in page.text
+        assert "修改需要数据库巡检管理权限" in page.text
+        assert "slow-sql-window" not in page.text.split("当前分析窗口")[1], (
+            "viewer 页面不得渲染保存表单"
+        )
+
+    def test_global_effect_crosses_projects(self, server_client, login, world):
+        """全局语义：在 alpha 改，gamma 读到同一个值（同一 app_setting 键）。"""
+        login("alice", PASSWORD)
+        csrf = extract_csrf(server_client.get(f"/projects/{world['alpha']}/instances").text)
+        server_client.post(
+            f"/projects/{world['alpha']}/instances/slow-sql-window",
+            data={"window": "today", "csrf_token": csrf},
+            follow_redirects=False,
+        )
+        page = server_client.get(f"/projects/{world['gamma']}/instances")
+        assert 'value="today" selected' in page.text

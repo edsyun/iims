@@ -78,6 +78,9 @@ RETENTION_DAYS: dict[str, int] = {
     # AI 慢 SQL 优化建议结果（0035，2026-11-19）：追加型，带 (digest,input_hash) 幂等键
     # （rebase 重编号：原 0034 与 ai_interpretation 撞号，让位顺延为 0035。）
     "ai_slow_sql_advice": 90,
+    # AI 慢 SQL 告警深度诊断缓存（0037，2026-11-22）：追加型，幂等键
+    # (scope,instance_id,digest,input_hash) 含证据面摘要；只缓存 ok 行，90 天同档。
+    "ai_slow_sql_diagnosis": 90,
     "alert_records": 180,
     "inspection_run": 180,
     "audit_log": 365,
@@ -174,6 +177,10 @@ _TABLES: dict[str, str] = {
     "ai_slow_sql_advice": (
         "DELETE FROM ai_slow_sql_advice WHERE id IN "
         "(SELECT id FROM ai_slow_sql_advice WHERE created_at < ? LIMIT ?)"
+    ),
+    "ai_slow_sql_diagnosis": (
+        "DELETE FROM ai_slow_sql_diagnosis WHERE id IN "
+        "(SELECT id FROM ai_slow_sql_diagnosis WHERE created_at < ? LIMIT ?)"
     ),
     "alert_records": (
         "DELETE FROM alert_records WHERE id IN "

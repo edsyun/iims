@@ -10,7 +10,7 @@ from typing import Any
 
 from iims import version_string
 
-from .config import DB_DORIS_SLOW_SQL_LOOKBACK_DAYS, REPORTS_DIR
+from .config import REPORTS_DIR
 from .db_models import KIND_LABELS, DbInspectionReport
 from .host_overview import OVERVIEW_COLUMN_COUNT, overview_row, sort_rows
 from .host_thresholds import (
@@ -2297,13 +2297,17 @@ def render_html(
 
             db_body_parts.append("<h3>慢 SQL TopN</h3>")
             db_body_parts.append(
-                '<p class="section-empty">数据源：MySQL 取 performance_schema 累计快照'
-                "（自实例启动以来）；Doris 取 __internal_schema.audit_log 近 "
-                f"{DB_DORIS_SLOW_SQL_LOOKBACK_DAYS} 天（需开启审计日志）。"
+                '<p class="section-empty">数据源：MySQL 取 performance_schema，'
+                "只采集「分析窗口」内仍在执行的慢 SQL（存留行的次数/平均/最慢仍为"
+                "实例启动以来累计）；Doris 取 __internal_schema.audit_log"
+                "（分析窗口，自然日对齐，需开启审计日志）。"
+                "窗口全局可配（今天 / 近 7 天 / 近 30 天，默认近 7 天），"
+                "在「数据库巡检」页设置；本轮实际窗口见各实例的「慢SQL」指标值。"
                 "SQL 已归一为模板（不含参数值）；「-」表示该数据库不提供该项指标。"
                 "<br>分档（按最慢耗时）：青 &lt;1s · 黄 1–5s · 红 ≥5s。"
                 "注意 MySQL 的「最慢」是<strong>实例启动以来</strong>的最慢一次，"
-                "历史尖峰会长期挂红——请结合趋势判断。"
+                "仍在执行的语句其历史尖峰会保留——已不在窗口内执行的语句不再采集，"
+                "请结合趋势判断。"
                 "<br>MySQL 的明细来自 performance_schema 的 digest 表；"
                 "该表容量（performance_schema_digests_size）用尽后新语句会被折叠，"
                 "此时只给得出「不可得」的说明，不会拿 0 冒充「没有慢 SQL」。</p>"

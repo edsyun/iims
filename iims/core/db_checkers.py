@@ -21,7 +21,6 @@ from typing import NamedTuple
 from .config import (
     DB_BE_ALIVE_WARN_RATIO,
     DB_CONN_WARN_RATIO,
-    DB_DORIS_SLOW_SQL_LOOKBACK_DAYS,
     DB_DORIS_SLOW_SQL_SPIKE_MIN_COUNT,
     DB_DORIS_SLOW_SQL_SPIKE_RATIO,
     DB_DORIS_SLOW_SQL_TOP_N,
@@ -29,10 +28,12 @@ from .config import (
     DB_MEM_WARN_RATIO,
     DB_SLOW_SQL_DEFAULT_SECONDS,
     DB_SLOW_SQL_TOP_N,
+    DB_SLOW_SQL_WINDOW_DEFAULT,
     DB_TABLE_STATS_TOP_N,
 )
 from . import config, db_metrics_history, log_view
 from .db_models import DbCheck, DbInstance, LogErrorEntry, SlowSqlEntry, TableStatEntry
+from .slow_audit_view import RANGES as SLOW_SQL_WINDOW_RANGES, range_window
 from .slow_sql_format import SLOW_SQL_UNAVAILABLE_PREFIX
 
 __all__ = [
@@ -57,6 +58,7 @@ def check_db_instance(
     instance: DbInstance,
     now: datetime | None = None,
     _connect=None,
+    slow_sql_window: str | None = None,
 ) -> DbCheck:
     """对单个数据库巡检执行巡检并给出判定。
 
@@ -64,17 +66,28 @@ def check_db_instance(
     连接成功即视为可用（verdict='ok'）；容量接近阈值写入 `warnings`，不改变 verdict。
 
     注入参数 `_connect` 为 `Callable[[DbInstance], connection]`，便于离线测试替换
-    真实驱动；`now` 为本次巡检的基准时间（Doris 审计日志的回看窗口起点按它计算，
+    真实驱动；`now` 为本次巡检的基准时间（慢 SQL 分析窗口按它对齐自然日，
     不传则取当前时间），同时用于对齐 `checkers.check_target` 的签名。
+
+    `slow_sql_window` 是慢 SQL 分析窗口（`slow_audit_view.RANGES` 闭集键：
+    today / 7d / 30d），服务端从 app_setting 现读后传入；None（桌面 / CLI 不传）
+    落到 `DB_SLOW_SQL_WINDOW_DEFAULT`（近 7 天）。历史太久的慢 SQL 不在窗口内，
+    不作为巡检对象（2026-11-22 窗口口径）。
     """
     start = time.perf_counter()
+    # 闭集校验在**入口**做一次：未知键（含 app_setting 被手改的坏值）回落采集默认
+    # （近 7 天），绝不让 `parse_range` 的审计页默认（today）漏进来。
+    window = (
+        slow_sql_window if slow_sql_window in SLOW_SQL_WINDOW_RANGES
+        else DB_SLOW_SQL_WINDOW_DEFAULT
+    )
     try:
         if instance.kind == "mysql":
-            return _check_mysql(instance, start, _connect, now)
+            return _check_mysql(instance, start, _connect, now, window)
         if instance.kind == "redis":
             return _check_redis(instance, start, _connect)
         if instance.kind == "doris":
-            return _check_doris(instance, start, _connect, now)
+            return _check_doris(instance, start, _connect, now, window)
         return DbCheck(
             instance=instance,
             verdict="fail",
@@ -254,7 +267,8 @@ def _open_redis(instance: DbInstance, _connect):
 
 
 def _check_mysql(
-    instance: DbInstance, start: float, _connect, now: datetime | None = None
+    instance: DbInstance, start: float, _connect, now: datetime | None = None,
+    window: str = DB_SLOW_SQL_WINDOW_DEFAULT,
 ) -> DbCheck:
     conn = open_mysql_connection(instance, _connect)
     try:
@@ -291,7 +305,7 @@ def _check_mysql(
             )
             _collect_mysql_slow_queries(
                 cur, metrics, warnings, messages, slow_entries,
-                slow_counter=slow_counter,
+                slow_counter=slow_counter, now=now, window=window,
             )
             metrics.update(slow_counter_metrics)
             slave_failure = _collect_mysql_slave(
@@ -676,13 +690,17 @@ _SLOW_SQL_COLUMNS = (
 #: 得出「慢SQL 无」的假阴性（实测现场：实例累计慢查询 2616 条，报告却写「无」、TopN 整段消失）。
 #:
 #: 四个列的含义：
-#: - `slow_digests`：有模板且最慢一次超过阈值的 digest 条数（沿用既有「慢 SQL 条数」口径）；
+#: - `slow_digests`：有模板、最慢一次超过阈值**且窗口内仍在执行**（LAST_SEEN >= 窗口起点）
+#:   的 digest 条数——2026-11-22 起慢 SQL 分析窗口口径（`slow_audit_view.RANGES`）；
+#:   健康检测用的 `digest_rows` / `folded_statements` **保持全局口径**（窗口与它们无关）；
 #: - `digest_rows`：digest 表总行数。0 = performance_schema 根本没在记录语句统计
 #:   （未启用 / `statements_digest` 消费关闭），这不是「没有慢 SQL」；
 #: - `folded_statements` / `folded_max_wait`：被折叠进 catch-all 行的语句数与其中最大耗时（皮秒）。
+#: 占位符依次：阈值皮秒、窗口起点（LAST_SEEN 下界）。
 _DIGEST_SCAN_SQL = (
     "SELECT "
-    "COALESCE(SUM((DIGEST_TEXT IS NOT NULL) AND (MAX_TIMER_WAIT >= %s)), 0) AS slow_digests, "
+    "COALESCE(SUM((DIGEST_TEXT IS NOT NULL) AND (MAX_TIMER_WAIT >= %s) "
+    "AND (LAST_SEEN >= %s)), 0) AS slow_digests, "
     "COUNT(*) AS digest_rows, "
     "COALESCE(SUM(CASE WHEN DIGEST IS NULL THEN COUNT_STAR END), 0) AS folded_statements, "
     "COALESCE(MAX(CASE WHEN DIGEST IS NULL THEN MAX_TIMER_WAIT END), 0) AS folded_max_wait "
@@ -692,11 +710,14 @@ _DIGEST_SCAN_SQL = (
 #: digest 表满后累计「丢弃」的 digest 次数（表已满的直接证据，比推断折叠行更直白）
 _DIGEST_LOST_SQL = "SHOW GLOBAL STATUS LIKE 'Performance_schema_digest_lost'"
 
-#: 慢 SQL TopN 明细（按平均耗时降序；占位符依次为阈值、条数上限）
+#: 慢 SQL TopN 明细（按平均耗时降序；占位符依次为阈值、窗口起点、条数上限）。
+#: 窗口过滤只淘汰「窗口内不再执行」的死 digest（LAST_SEEN 下界）；**存留行的
+#: COUNT_STAR / AVG / MAX 仍是实例启动以来累计**（summary 表没有窗口内统计），
+#: 文案必须写「近 N 天」而不是暗示计数是窗口值。
 _SLOW_SQL_TOP_SQL = (
     "SELECT " + ", ".join(_SLOW_SQL_COLUMNS) + " "
     "FROM performance_schema.events_statements_summary_by_digest "
-    "WHERE DIGEST_TEXT IS NOT NULL AND MAX_TIMER_WAIT >= %s "
+    "WHERE DIGEST_TEXT IS NOT NULL AND MAX_TIMER_WAIT >= %s AND LAST_SEEN >= %s "
     "ORDER BY AVG_TIMER_WAIT DESC"
 )
 
@@ -709,14 +730,19 @@ def _collect_mysql_slow_queries(
     slow_entries: list,
     *,
     slow_counter: int | None = None,
+    now: datetime | None = None,
+    window: str = DB_SLOW_SQL_WINDOW_DEFAULT,
 ) -> None:
-    """用 performance_schema 的 digest 累计统计采集慢 SQL（只读，不依赖慢日志文件）。
+    """用 performance_schema 的 digest 统计采集慢 SQL（只读，不依赖慢日志文件）。
 
     阈值取实例自身的 `long_query_time`，读不到时回退 `DB_SLOW_SQL_DEFAULT_SECONDS`。
-    口径为**单次累计快照**（自实例启动以来），不做跨次差分。命中即为性能预警：
-    汇总写入 metrics、明细追加到 `slow_entries` 并在 warnings 追加中文说明，
-    **不改变 verdict**；无 `PROCESS` 权限或 performance_schema 关闭时只记 messages
-    并跳过该指标。
+    口径为**慢 SQL 分析窗口内的快照**（2026-11-22 窗口口径）：`LAST_SEEN >= 窗口起点`
+    只淘汰「窗口内不再执行」的死 digest，**存留行的计数 / 平均 / 最慢仍是实例启动
+    以来累计**（summary 表没有窗口内统计）——文案写「近 N 天」时指的是"窗口内仍在
+    执行"，不是"窗口内发生的次数"。不做跨次差分。命中即为性能预警：汇总写入
+    metrics、明细追加到 `slow_entries` 并在 warnings 追加中文说明，**不改变
+    verdict**；无 `PROCESS` 权限或 performance_schema 关闭时只记 messages 并跳过
+    该指标。
 
     明细按 `AVG_TIMER_WAIT`（平均耗时）降序取前 `DB_SLOW_SQL_TOP_N` 条，与「慢 SQL
     监控」页要求的排序口径一致；计数仍按 `MAX_TIMER_WAIT`（最慢一次）与阈值比较，
@@ -726,7 +752,9 @@ def _collect_mysql_slow_queries(
     可能根本没在记录（performance_schema 未启用），也可能被清理过——这三种情形下
     「0 条明细」都不等于「没有慢 SQL」（AGENTS.md §4.3：不可得不得用 0/假值冒充）。
     判定见 `_slow_sql_detail_unavailable`；`slow_counter` 是实例自己的累计计数器，
-    是「确实有过慢查询」的独立证据（读不到时传 None）。
+    是「确实有过慢查询」的独立证据（读不到时传 None）。第四种情形是**窗口语义下
+    的正常空态**：表健康、累计计数 > 0、但窗口内没有仍在执行的慢 digest——历史
+    语句不作为巡检对象（2026-11-22 拍板），写「近 N 天无慢 SQL」而不是「明细不可得」。
     """
 
     def gather():
@@ -735,7 +763,9 @@ def _collect_mysql_slow_queries(
         if not threshold_from_instance:
             threshold = DB_SLOW_SQL_DEFAULT_SECONDS
         limit_ps = threshold * _P_S_TIMER_PS
-        rows = _fetch_rows(cur, _DIGEST_SCAN_SQL, limit_ps)
+        w = range_window(window, today=(now or datetime.now()).date())
+        cutoff = w["from_time"]
+        rows = _fetch_rows(cur, _DIGEST_SCAN_SQL, (limit_ps, cutoff))
         count, digest_rows, folded_statements, folded_max_ms = _digest_scan(rows)
         # digest 表满计数单独兜底：读不到（老版本/权限）只是少一条证据，不能让整个指标失败
         digest_lost = _guard(
@@ -744,7 +774,8 @@ def _collect_mysql_slow_queries(
         entries: list = []
         if count > 0 and DB_SLOW_SQL_TOP_N > 0:
             detail_rows = _fetch_rows(
-                cur, _SLOW_SQL_TOP_SQL + " LIMIT %s", (limit_ps, int(DB_SLOW_SQL_TOP_N))
+                cur, _SLOW_SQL_TOP_SQL + " LIMIT %s",
+                (limit_ps, cutoff, int(DB_SLOW_SQL_TOP_N)),
             )
             entries = [
                 entry
@@ -759,6 +790,7 @@ def _collect_mysql_slow_queries(
             folded_max_ms=folded_max_ms,
             digest_lost=digest_lost,
             threshold_from_instance=threshold_from_instance,
+            window_label=str(w["label"]),
         )
 
     scan = _guard(messages, "慢 SQL", gather)
@@ -785,7 +817,7 @@ def _collect_mysql_slow_queries(
     worst_ms = worst.max_ms if worst is not None else None
     worst_text = _format_seconds(worst_ms / 1000.0) if worst_ms is not None else "未知"
     folded = _digest_folded_suffix(scan) if scan.saturated else ""
-    metrics["慢SQL"] = f"{scan.count} 条（最慢 {worst_text}{folded}）"
+    metrics["慢SQL"] = f"{scan.count} 条（最慢 {worst_text}{folded}，{scan.window_label}）"
     # 慢 SQL 是**性能**问题（不是容量/资源），不写进 `warnings`——后者专给「容量预警」
     # 徽标与汇总口径用（连接数 / 内存 / BE 可用率）。慢 SQL 信息已经透过：
     # 1) `metrics["慢SQL"]` 给卡片指标网格；
@@ -797,13 +829,14 @@ def _collect_mysql_slow_queries(
 class _SlowSqlScan(NamedTuple):
     """`_DIGEST_SCAN_SQL` 的解包结果 + 判定所需的上下文。"""
 
-    count: int                     # 有模板且命中阈值的 digest 条数
+    count: int                     # 窗口内仍在执行且命中阈值的 digest 条数
     entries: list                  # TopN 明细（拿不到时为空的列表）
-    digest_rows: int               # digest 表总行数
-    folded_statements: int         # 被折叠进 catch-all 行的语句数
+    digest_rows: int               # digest 表总行数（健康检测，全局口径）
+    folded_statements: int         # 被折叠进 catch-all 行的语句数（健康检测，全局口径）
     folded_max_ms: float | None    # 折叠语句中的最慢耗时（毫秒；0 → None）
     digest_lost: int | None        # Performance_schema_digest_lost（None = 读不到）
     threshold_from_instance: bool  # 阈值是否来自实例的 long_query_time（False = 用了兜底值）
+    window_label: str              # 窗口中文标签（今天 / 近 7 天 / 近 30 天），进 metrics 文案
 
     @property
     def saturated(self) -> bool:
@@ -843,16 +876,20 @@ def _slow_sql_detail_unavailable(
         return _digest_full_metrics_text(scan), _digest_full_message(
             scan, detail_available=False
         )
-    # 实例自己的计数器 > 0 → 一定有慢查询，明细为 0 只能解释成「拿不到」。
-    # **不能**因为"阈值是兜底值"就退回「无」：`long_query_time` 读不到或为 0 时
-    # `Slow_queries` 会计入所有语句，与兜底阈值口径不同——两者都无法断言「无慢 SQL」，
-    # 但报告里「慢SQL 无 + 慢查询计数 2616」并排出现是自相矛盾的（评审发现）。
+    # 实例自己的计数器 > 0 → 一定有过慢查询，窗口内明细为 0 有两种解释：
+    # - **窗口口径下的正常空态**（阈值来自实例）：累计慢查询都在窗口外执行过、
+    #   窗口内没有仍在执行的慢 digest——历史语句不作为巡检对象（2026-11-22
+    #   拍板），写「近 N 天无慢 SQL」而不是「明细不可得」；
+    # - **阈值是兜底值**：`long_query_time` 读不到或为 0 时 `Slow_queries` 会计入
+    #   所有语句，与兜底阈值口径不同——两者都无法断言，仍走「明细不可得」
+    #   （报告里「慢SQL 无 + 慢查询计数 2616」并排出现是自相矛盾的，评审发现）。
     if slow_counter:
         if scan.threshold_from_instance:
             return (
-                f"明细不可得（累计慢查询 {slow_counter} 条）",
-                f"慢 SQL 明细不可得：实例累计慢查询 {slow_counter} 条，"
-                "但 performance_schema 未提供对应明细（digest 表可能已被清理或容量不足）",
+                f"{scan.window_label}无慢 SQL（历史累计 {slow_counter} 条，均在窗口外）",
+                f"慢 SQL 分析窗口为「{scan.window_label}」：实例累计慢查询 {slow_counter} 条"
+                "（自实例启动以来），窗口内没有仍在执行的慢 SQL——历史语句不作为巡检"
+                "对象。若近期确实出现过慢查询，请核对窗口设置或扩大分析窗口",
             )
         return (
             f"明细不可得（阈值不可用，累计计数 {slow_counter} 条）",
@@ -1047,14 +1084,18 @@ _DORIS_OK_STATES = ("EOF", "OK")
 
 
 def _collect_doris_slow_queries(
-    cur, metrics, warnings, messages, slow_entries: list, now: datetime | None = None
+    cur, metrics, warnings, messages, slow_entries: list,
+    now: datetime | None = None,
+    window: str = DB_SLOW_SQL_WINDOW_DEFAULT,
 ) -> None:
     """用 `__internal_schema.audit_log` 采集 Doris 慢 SQL（只读，不做写操作）。
 
     Doris 没有 MySQL 的 `performance_schema` 与 `long_query_time`，审计日志表
     （2.1 起提供，按天分区、默认保留 30 天）才是官方的慢查询排查数据源。本函数：
 
-    - 阈值取 `DB_SLOW_SQL_DEFAULT_SECONDS`，回看窗口取 `DB_DORIS_SLOW_SQL_LOOKBACK_DAYS`；
+    - 阈值取 `DB_SLOW_SQL_DEFAULT_SECONDS`，分析窗口取 `slow_audit_view.RANGES`
+      闭集（today / 7d / 30d，默认近 7 天；2026-11-22 起与 MySQL 共用一套窗口，
+      `window` 由 `check_db_instance` 传入）；窗口按**自然日对齐**（`range_window`）；
     - 按 `sql_digest` 聚合，digest 为空时退到 `sql_hash`（生产实测 digest 可全为空串）；
       模板用 `MAX_BY(stmt, query_time)` 取自组内最慢那一行，避免与耗时错配；
     - 只统计成功状态的查询（`state` 为 EOF/OK），并排除 `is_internal=1` 的
@@ -1072,6 +1113,10 @@ def _collect_doris_slow_queries(
     if DB_DORIS_SLOW_SQL_TOP_N <= 0:
         return
 
+    w = range_window(window, today=(now or datetime.now()).date())
+    cutoff = str(w["from_time"])
+    window_label = str(w["label"])
+
     def gather():
         # 审计日志默认关闭；显式读到 false 时直接跳过，避免无谓的失败查询
         if _doris_audit_disabled(cur):
@@ -1080,15 +1125,12 @@ def _collect_doris_slow_queries(
             messages.append(f"慢 SQL 跳过：{reason}")
             return None
         threshold_ms = DB_SLOW_SQL_DEFAULT_SECONDS * 1000.0
-        cutoff = (now or datetime.now()) - timedelta(
-            days=DB_DORIS_SLOW_SQL_LOOKBACK_DAYS
-        )
         return _fetch_rows(
             cur,
             _DORIS_SLOW_SQL_SQL + " LIMIT %s",
             (
                 threshold_ms,
-                cutoff.strftime("%Y-%m-%d %H:%M:%S"),
+                cutoff,
                 int(max(0, DB_DORIS_SLOW_SQL_TOP_N)),
             ),
         )
@@ -1110,7 +1152,7 @@ def _collect_doris_slow_queries(
     worst = max(entries, key=lambda entry: entry.max_ms)
     worst_text = _format_seconds(worst.max_ms / 1000.0)
     metrics["慢SQL"] = (
-        f"{len(entries)} 条（最慢 {worst_text} · 近 {DB_DORIS_SLOW_SQL_LOOKBACK_DAYS} 天）"
+        f"{len(entries)} 条（最慢 {worst_text} · {window_label}）"
     )
     # 同 MySQL：慢 SQL 是性能问题，不写 warnings（容量预警徽标口径专用）——见 _collect_mysql_slow_queries 的注释。
     slow_entries.extend(entries)
@@ -1118,11 +1160,7 @@ def _collect_doris_slow_queries(
         cur,
         metrics,
         messages,
-        (
-            DB_SLOW_SQL_DEFAULT_SECONDS * 1000.0,
-            ((now or datetime.now()) - timedelta(days=DB_DORIS_SLOW_SQL_LOOKBACK_DAYS))
-            .strftime("%Y-%m-%d %H:%M:%S"),
-        ),
+        (DB_SLOW_SQL_DEFAULT_SECONDS * 1000.0, cutoff),
     )
 
 
@@ -1540,7 +1578,8 @@ def _is_pong(value) -> bool:
 
 
 def _check_doris(
-    instance: DbInstance, start: float, _connect, now: datetime | None = None
+    instance: DbInstance, start: float, _connect, now: datetime | None = None,
+    window: str = DB_SLOW_SQL_WINDOW_DEFAULT,
 ) -> DbCheck:
     conn = open_mysql_connection(instance, _connect)
     try:
@@ -1592,7 +1631,7 @@ def _check_doris(
                 _collect_doris_resources(be_rows, be_columns, metrics)
             _collect_doris_tablet_health(cur, metrics, warnings, messages)
             _collect_doris_slow_queries(
-                cur, metrics, warnings, messages, slow_entries, now
+                cur, metrics, warnings, messages, slow_entries, now, window
             )
             # 日志错误快照（2026-11-13）：与慢 SQL 同位（都在 Doris 分支末尾）、
             # 同语义（失败只写 messages，不影响 verdict）。

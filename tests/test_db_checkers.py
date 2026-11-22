@@ -6,17 +6,18 @@
 
 import sys
 import types
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
 from iims.core.config import (
-    DB_DORIS_SLOW_SQL_LOOKBACK_DAYS,
     DB_DORIS_SLOW_SQL_TOP_N,
     DB_SLOW_SQL_DEFAULT_SECONDS,
     DB_SLOW_SQL_TOP_N,
+    DB_SLOW_SQL_WINDOW_DEFAULT,
     DB_TABLE_STATS_TOP_N,
 )
+from iims.core.slow_audit_view import range_window
 from iims.core.db_checkers import check_db_connectivity, check_db_instance
 from iims.core.db_models import DbInstance
 
@@ -938,7 +939,9 @@ def test_mysql_slow_counter_without_detail_reports_unavailable():
     check = _run_slow_sql(handler)
 
     assert check.is_ok()
-    assert check.metrics["慢SQL"] == "明细不可得（累计慢查询 2616 条）"
+    # 窗口口径（2026-11-22）：累计计数 > 0 但窗口内无仍在执行的慢 digest
+    # = 正常空态（历史语句不作为巡检对象），不再是「明细不可得」
+    assert check.metrics["慢SQL"] == "近 7 天无慢 SQL（历史累计 2616 条，均在窗口外）"
     assert check.metrics["慢查询计数"] == "2616"
     assert any("2616" in m for m in check.messages)
 
@@ -965,7 +968,7 @@ def test_mysql_slow_detail_with_saturated_table_notes_incomplete_collection():
     )
     check = _run_slow_sql(handler)
 
-    assert check.metrics["慢SQL"] == "3 条（最慢 4.2s，另有 88 条被折叠）"
+    assert check.metrics["慢SQL"] == "3 条（最慢 4.2s，另有 88 条被折叠，近 7 天）"
     assert any("digest 表已满" in m for m in check.messages)
 
 
@@ -1038,7 +1041,7 @@ def test_mysql_slow_sql_hits_warn_but_keep_ok():
     check = _run_slow_sql(handler)
 
     assert check.is_ok()
-    assert check.metrics["慢SQL"] == "3 条（最慢 4.2s）"
+    assert check.metrics["慢SQL"] == "3 条（最慢 4.2s，近 7 天）"
     # 关键改动：warnings 不再有慢 SQL 文案——徽标不再误判为「容量预警」
     assert check.warnings == []
     # 详情模型：一行完整明细（慢 SQL 信息仍在这里）
@@ -1056,7 +1059,7 @@ def test_mysql_slow_sql_uses_instance_long_query_time():
     _run_slow_sql(handler)
 
     limits = [p for (s, p) in seen if "events_statements_summary_by_digest" in s.lower()]
-    assert limits and limits[0] == 0.5e12
+    assert limits and limits[0][0] == 0.5e12
 
 
 def test_mysql_slow_sql_subsecond_uses_milliseconds():
@@ -1066,7 +1069,7 @@ def test_mysql_slow_sql_subsecond_uses_milliseconds():
     )
     check = _run_slow_sql(handler)
 
-    assert check.metrics["慢SQL"] == "1 条（最慢 350ms）"
+    assert check.metrics["慢SQL"] == "1 条（最慢 350ms，近 7 天）"
     # 慢 SQL 不再写 warnings（容量预警口径专用），毫秒格式化只在 metrics 里
     assert check.warnings == []
     # 平均耗时走毫秒显示：100ms
@@ -1084,7 +1087,11 @@ def test_mysql_slow_sql_unreadable_threshold_falls_back():
     _run_slow_sql(handler)
 
     limits = [p for (s, p) in seen if "events_statements_summary_by_digest" in s.lower()]
-    assert limits and limits[0] == DB_SLOW_SQL_DEFAULT_SECONDS * 1e12
+    scan_params = limits[0]
+    assert scan_params[0] == DB_SLOW_SQL_DEFAULT_SECONDS * 1e12
+    assert isinstance(scan_params[1], str) and "00:00:00" in scan_params[1], (
+        "scan 查询第二个参数应是窗口起点（自然日 00:00:00）"
+    )
 
 
 # ---------- MySQL 慢 SQL TopN 明细 ----------
@@ -1135,8 +1142,11 @@ def test_mysql_slow_sql_topn_limit_and_order_passed_to_db():
     assert detail_calls, "应发起明细查询"
     sql, params = detail_calls[0]
     assert "order by avg_timer_wait desc" in sql.lower(), "应按平均耗时降序"
-    # 参数依次为阈值与条数上限
-    assert params == (1.0e12, DB_SLOW_SQL_TOP_N)
+    # 参数依次为阈值、窗口起点与条数上限
+    assert params[0] == 1.0e12
+    assert isinstance(params[1], str) and "00:00:00" in params[1]
+    assert params[2] == DB_SLOW_SQL_TOP_N
+    assert "last_seen >= " in sql.lower(), "窗口过滤（LAST_SEEN 下界）必须下推到 SQL"
     # 顺序保持数据库返回顺序（平均耗时降序）
     assert [e.sql_template for e in check.slow_queries] == ["SELECT slow_a", "SELECT slow_b"]
 
@@ -1160,7 +1170,7 @@ def test_mysql_slow_sql_topn_zero_limit_skips_detail_query():
 
     assert check.is_ok()
     # 汇总仍在，明细为空
-    assert check.metrics["慢SQL"] == "8 条（最慢 未知）"
+    assert check.metrics["慢SQL"] == "8 条（最慢 未知，近 7 天）"
     assert check.slow_queries == []
     detail_calls = [
         s for s in seen
@@ -1967,10 +1977,10 @@ def test_doris_slow_sql_query_uses_threshold_window_and_limit():
     sql, params = calls[0]
     assert params[0] == DB_SLOW_SQL_DEFAULT_SECONDS * 1000.0, "阈值以毫秒下推"
     assert params[2] == DB_DORIS_SLOW_SQL_TOP_N, "条数上限下推"
-    # 窗口起点 ≈ now - 回看天数
+    # 窗口起点 = 自然日对齐（今天 00:00 - (7-1) 天），覆盖最近 7 个自然日
     cutoff = datetime.strptime(params[1], "%Y-%m-%d %H:%M:%S")
-    delta = datetime.now() - cutoff
-    assert abs(delta.days - DB_DORIS_SLOW_SQL_LOOKBACK_DAYS) <= 1
+    expect = datetime.combine(datetime.now().date(), datetime.min.time()) - timedelta(days=6)
+    assert cutoff == expect
     # 只统计成功状态的查询，并按最慢耗时降序
     assert "state in ('eof', 'ok')" in sql.lower()
     assert "is_query = 1" in sql.lower()
@@ -1990,7 +2000,8 @@ def test_doris_slow_sql_uses_injected_now_for_window():
     )
 
     calls = [(s, p) for (s, p) in seen if "__internal_schema.audit_log" in s.lower()]
-    assert calls and calls[0][1][1] == "2026-09-06 12:00:00"
+    # 自然日对齐（2026-11-22 窗口口径）：近 7 天 = 9/07 00:00 起（覆盖 9/07–9/13 七个自然日）
+    assert calls and calls[0][1][1] == "2026-09-07 00:00:00"
 
 
 def test_doris_slow_sql_multiple_entries_sorted_by_max():
@@ -2003,7 +2014,7 @@ def test_doris_slow_sql_multiple_entries_sorted_by_max():
     )
     check = _run_doris(handler)
 
-    assert check.metrics["慢SQL"] == "2 条（最慢 5s · 近 7 天）"
+    assert check.metrics["慢SQL"] == "2 条（最慢 5s · 近 7 天）"  # 默认窗口 7d，label 不变
     # 顺序保持数据库返回顺序
     assert [e.sql_template for e in check.slow_queries] == [
         "SELECT slow_a", "SELECT slow_b",
@@ -2755,3 +2766,108 @@ def test_doris_table_stats_no_free_column(monkeypatch):
     assert check.table_stats_total == 2
     assert all(entry.data_free_bytes is None for entry in check.table_stats)
     assert check.table_stats[0].table_name == "t_visit"
+
+
+# ---------- 慢 SQL 分析窗口（2026-11-22）：窗口单源 range_window + 自然日对齐 ----------
+
+
+def test_mysql_window_today_uses_natural_day_cutoff():
+    """窗口=今天：LAST_SEEN 过滤的下界是今天 00:00:00（自然日对齐，不是 now-24h）。"""
+    seen: list = []
+
+    def handler(sql, params):
+        seen.append((str(sql), params))
+        return _slow_sql_handler(count=0)(sql, params)
+
+    conn = _FakeMysqlConn(handler)
+    check_db_instance(
+        _inst(kind="mysql"), _connect=lambda instance: conn,
+        now=datetime(2026, 11, 22, 10, 30, 0), slow_sql_window="today",
+    )
+    # count=0 时明细查询不发起；scan 查询同样携带窗口起点（params[1]）
+    scan_calls = [
+        (s, p) for (s, p) in seen
+        if "events_statements_summary_by_digest" in s.lower()
+        and "count(*)" in s.lower()
+    ]
+    assert scan_calls, "应发起 digest 扫描查询"
+    assert scan_calls[0][1][1] == "2026-11-22 00:00:00"
+
+
+def test_mysql_window_unknown_key_falls_back_to_default():
+    """未知窗口键回落 DB_SLOW_SQL_WINDOW_DEFAULT（近 7 天），绝不带任意天数进 SQL。"""
+    seen: list = []
+
+    def handler(sql, params):
+        seen.append((str(sql), params))
+        return _slow_sql_handler(count=0)(sql, params)
+
+    conn = _FakeMysqlConn(handler)
+    check_db_instance(
+        _inst(kind="mysql"), _connect=lambda instance: conn,
+        now=datetime(2026, 11, 22, 10, 30, 0), slow_sql_window="365d",
+    )
+    scan_calls = [
+        (s, p) for (s, p) in seen
+        if "events_statements_summary_by_digest" in s.lower()
+        and "count(*)" in s.lower()
+    ]
+    expect = "2026-11-16 00:00:00"  # 今天 00:00 - 6 天
+    assert scan_calls and scan_calls[0][1][1] == expect
+
+
+def test_doris_window_30d_cutoff_is_natural_day():
+    """窗口=近 30 天：cutoff = 今天 00:00 - 29 天（覆盖 30 个自然日）。"""
+    seen: list = []
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        audit_rows=[_doris_audit_row("d1", template="SELECT 1", max_ms=1500)],
+        seen=seen,
+    )
+    check = check_db_instance(
+        _inst(kind="doris", port=9030), _connect=lambda instance: _FakeMysqlConn(handler),
+        now=datetime(2026, 9, 13, 12, 0, 0), slow_sql_window="30d",
+    )
+    assert check.metrics["慢SQL"] == "1 条（最慢 1.5s · 近 30 天）"
+    calls = [(s, p) for (s, p) in seen if "__internal_schema.audit_log" in s.lower()]
+    assert calls and calls[0][1][1] == "2026-08-15 00:00:00"
+
+
+def test_doris_window_today_has_no_daily_spike():
+    """窗口=今天：按天序列只剩 1 天 → 按天突增静默跳过（拿不到不冒充）。"""
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        audit_rows=[_doris_audit_row("d1", template="SELECT 1", max_ms=1500)],
+        day_rows=[("2026-09-13", 40)],
+    )
+    check = check_db_instance(
+        _inst(kind="doris", port=9030), _connect=lambda instance: _FakeMysqlConn(handler),
+        now=datetime(2026, 9, 13, 12, 0, 0), slow_sql_window="today",
+    )
+    assert check.is_ok()
+    assert check.metrics["慢SQL"] == "1 条（最慢 1.5s · 今天）"
+    assert not any("突增" in value for value in check.metrics.values()), (
+        "窗口内仅一天时按天突增不可得，不得伪造"
+    )
+
+
+def test_run_db_inspection_threads_window_to_check_one(monkeypatch):
+    """`run_db_inspection(slow_sql_window=…)` 必须把窗口绑定到每个实例的检查调用。"""
+    from iims.core import db_checkers as mod
+    from iims.core.db_engine import run_db_inspection
+
+    captured: list = []
+
+    def fake_check(instance, now=None, _connect=None, slow_sql_window=None):
+        captured.append(slow_sql_window)
+        from iims.core.db_models import DbCheck
+        return DbCheck(instance=instance, verdict="ok")
+
+    monkeypatch.setattr(mod, "check_db_instance", fake_check)
+    report = run_db_inspection(
+        [_inst(kind="mysql"), _inst(kind="mysql", host="10.0.0.2")],
+        concurrency=2,
+        slow_sql_window="30d",
+    )
+    assert len(report.checks) == 2
+    assert captured == ["30d", "30d"], "窗口必须透传给 check_db_instance"

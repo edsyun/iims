@@ -59,11 +59,13 @@ from fastapi.responses import RedirectResponse
 from iims.core import db_checkers as core_db_checkers
 from iims.core import db_models as core_db_models
 from iims.core.config import DB_DEFAULT_PORTS
+from iims.core.slow_audit_view import RANGES as SLOW_SQL_RANGES
 
 from .. import rbac, secretstore
 from ..dao import audit as audit_dao
 from ..dao import instances as instances_dao
 from ..dao import projects as projects_dao
+from ..dao import settings as settings_dao
 from ..dao.scope import Scope
 from ..models import DbInstance, Project, User
 from . import deps
@@ -344,6 +346,7 @@ def _list_page(
     error: str = "",
     batch: str = "",
     hits: str = "",
+    window: str = "",
 ):
     """列表页：首次渲染、批量成功后的回跳、以及"渲染时的错误"共用同一上下文。
 
@@ -355,6 +358,20 @@ def _list_page(
         {"system": system, "rows": [_row(item, project.slug) for item in items]}
         for system, items in itertools.groupby(instances, key=lambda item: item.system)
     ]
+    # 慢 SQL 分析窗口（全局 app_setting，现读）：选项数据源 = core RANGES（闭集）
+    window_options = [(key, label) for key, (_days, label) in SLOW_SQL_RANGES.items()]
+    # 库值理论上可能是手改的未知键 → 标签回落原值，绝不让页面 500
+    current_window = settings_dao.get(conn, "slow_sql_window")
+    current_window_label = SLOW_SQL_RANGES.get(current_window, (0, current_window))[1]
+    # 窗口保存结果提示（303 回跳携带）：saved = 成功，bad = 非法值被闭集校验拦下
+    window_notice = ""
+    if window == "saved":
+        window_notice = "已保存慢 SQL 分析窗口设置（对所有项目生效）。"
+    msg = _batch_message(batch, hits)
+    if window == "saved" and not msg:
+        msg = window_notice
+    if window == "bad":
+        error = error or "无效的慢 SQL 分析窗口值（合法值：今天 / 近 7 天 / 近 30 天）"
     return render(
         request,
         "project_instances.html",
@@ -364,7 +381,10 @@ def _list_page(
         total=len(instances),
         can_edit=_can_edit(request, project.slug),
         error=error,
-        message=_batch_message(batch, hits),
+        message=msg,
+        window_options=window_options,
+        current_window=current_window,
+        current_window_label=current_window_label,
     )
 
 
@@ -428,6 +448,7 @@ def instances_page(
     project_id: str,
     batch: str = "",
     hits: str = "",
+    window: str = "",
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
@@ -435,7 +456,8 @@ def instances_page(
     project = projects_dao.get(scope, conn, project_id)
     if project is None:
         return _not_found(request)
-    return _list_page(request, conn, scope, project, batch=batch, hits=hits)
+    return _list_page(request, conn, scope, project, batch=batch, hits=hits,
+                      window=window)
 
 
 @router.get("/projects/{project_id}/instances/new", dependencies=_REQUIRE_EDIT)
@@ -896,3 +918,47 @@ def batch_instances(
         ip=deps.client_ip(request),
     )
     return _redirect(request, f"{_instances_of(project_id)}?batch={op}&hits={hits}")
+
+
+@router.post("/projects/{project_id}/instances/slow-sql-window",
+             dependencies=_REQUIRE_EDIT)
+def save_slow_sql_window(
+    request: Request,
+    project_id: str,
+    window: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """保存慢 SQL 分析窗口（``EDIT_PROJECT``；**全局配置**，对所有项目生效）。
+
+    值域是 `core.slow_audit_view.RANGES` 闭集（today / 7d / 30d）——**显式校验**，
+    不走 `parse_range` 的静默回落（坏值落库只会"看起来没生效"，最难查）。
+    存储是全局 `app_setting` 键（`slow_sql_window`）：这里沿用项目页的
+    ``EDIT_PROJECT`` 能力门槛（拍板：项目管理员可改全局窗口），审计记全局动作
+    （``project_id`` 留空，照 ``api_token_created`` 先例——值是全局生效，记在
+    某个项目名下反而误导）。
+    """
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+    deps.check_csrf(request, csrf_token)
+    if window not in SLOW_SQL_RANGES:
+        return _redirect(
+            request,
+            f"{_instances_of(project_id)}?window=bad",
+        )
+    settings_dao.set(conn, "slow_sql_window", window)
+    audit_dao.record(
+        conn,
+        action="set_slow_sql_window",
+        user_id=user.id,
+        object_type="app_setting",
+        object_id="slow_sql_window",
+        project_id="",  # 全局动作：对一切项目生效，不挂在单个项目名下
+        detail={"key": "slow_sql_window", "value": window,
+                "label": SLOW_SQL_RANGES[window][1]},
+        ip=deps.client_ip(request),
+    )
+    return _redirect(request, f"{_instances_of(project_id)}?window=saved")

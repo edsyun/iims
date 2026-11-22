@@ -481,7 +481,7 @@ footer { border-top: 1px solid var(--line); padding: 56px 0 32px; background: va
           <svg viewBox="0 0 16 16"><rect x="3" y="1.5" width="10" height="13" rx="1.5"/><path d="M5.5 5h5M5.5 8h5M5.5 11h3"/></svg>
         </span>
         <h3>慢 SQL 与报告</h3>
-        <p>MySQL 取 performance_schema 累计快照、Doris 取近 7 天审计日志，1s 黄 / 5s 红分档、跨轮突增自动提示；巡检产出自包含 HTML 日报与 Excel 周报，另有数据库结构对比工具。</p>
+        <p>MySQL 取 performance_schema、Doris 取审计日志，分析窗口全局可配（默认近 7 天，历史太久的不作为巡检对象），1s 黄 / 5s 红分档、跨轮突增自动提示；巡检产出自包含 HTML 日报与 Excel 周报，另有数据库结构对比工具。</p>
         <div class="cap-demo" aria-hidden="true">SELECT … · 6.2s · <b style="color:var(--crit)">严重（阈值 5s）</b><br>日报 HTML · 周报 Excel</div>
         <a class="more" href="{{ context_path }}/projects">了解更多 →</a>
       </article>

@@ -2258,3 +2258,53 @@ def test_route_reports_trend_returns_history_json(server_client, server_app, rou
     assert data["history"][0]["http_total"] == 1
     assert data["history"][1]["http_ok"] == 1
     assert data["history"][1]["http_total"] == 1
+
+
+def test_loaded_db_instances_carry_id_for_archive(server_conn, server_project):
+    """守卫：``_load_items`` 产出的 core 实例必须带 DAO 行的 id。
+
+    回归背景（2026-11-22 发现）：``as_core_instance`` 转换会丢掉 DAO 行的 id
+    （core ``DbInstance`` 无此字段），而 ``_db_instance_detail`` 落进 detail_json 的
+    ``instance.id`` 是 ``slow_sql_history.archive_entries()`` 与周报趋势
+    ``_build_db_trends`` 的关联键——缺了它这两条路径**静默跳过所有行**
+    （症状：``slow_sql_history`` 自建库以来一直为空，慢 SQL 页面永远空页，
+    且无任何告警或日志）。此前测试全绿，是因为测试直接手写 detail_json 的
+    理想形状（``"instance": {"id": ...}``），与真实落库形状脱节——本用例钉住
+    **真实链路**（DAO → _load_items → _result_row）的形状。
+    """
+    from types import SimpleNamespace
+
+    from iims.core import secrets as core_secrets
+    from iims_server import executor, paths as server_paths
+    from iims_server.dao import instances as instances_dao
+    from iims_server.dao.scope import all_scope
+
+    core_secrets.write_key(
+        server_paths.secret_key_file(), core_secrets.generate_key()
+    )
+    master_key = core_secrets.load_key(server_paths.secret_key_file())
+    inst = instances_dao.create(
+        all_scope(), server_conn, server_project.slug,
+        name="MySQL-订单库", kind="mysql", host="10.0.0.9", port=3306,
+        username="insp", password="pw", database="shop", timeout_seconds=3.0,
+        enabled=True, note="", master_key=master_key,
+    )
+
+    items = executor._load_items(server_project.slug, "db", server_conn)
+    assert len(items) == 1
+    assert getattr(items[0], "id", None) == inst.id, (
+        "_load_items 产出的 core 实例必须带 DAO 行 id（归档 / 周报趋势的关联键）"
+    )
+
+    check = SimpleNamespace(
+        instance=items[0], verdict="ok", elapsed_ms=12.0, version="8.0.36",
+        metrics={}, warnings=[], messages=[], slow_queries=[],
+        prometheus_metrics={}, log_errors=[], table_stats=[],
+        table_stats_total=None,
+    )
+    row = executor._result_row("db", check, 0)
+    detail = row["detail"]
+    assert detail["instance"]["id"] == inst.id, (
+        "item_result.detail_json 的 instance.id 必须非空，"
+        "否则 archive_entries / _build_db_trends 会静默跳过全部行"
+    )

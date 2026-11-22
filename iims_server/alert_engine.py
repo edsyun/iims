@@ -57,13 +57,15 @@ Flink 的对象标识（`AlertTrigger.ip`）是**链路名**（设计 §8 告警
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Sequence
 
 from .dao import alert_records as records_dao
 from .dao import alert_rules as rules_dao
+from .dao import alert_snapshots as snapshots_dao
 from .dao import projects as projects_dao
 from .dao.scope import internal_scope
 from . import email_notify
@@ -85,13 +87,19 @@ _logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class AlertTrigger:
-    """一条触发的告警。"""
+    """一条触发的告警。
+
+    ``snapshot_entries`` 只在慢 SQL 类指标有值：当轮 ``check.slow_queries`` 的原始
+    `SlowSqlEntry` 元组，供 ``process_alerts_for_run`` 在告警落库时同步写明细快照
+    （迁移 0037）——其余指标一律空元组，序列化只发生在真正落快照的那一刻。
+    """
 
     ip: str
     metric: str
     value: float
     threshold: float
     level: str  # 'warning' | 'critical'
+    snapshot_entries: tuple = ()
 
 
 def check_host_alerts(
@@ -523,6 +531,7 @@ def check_flink_alerts(
 def _threshold_triggers(
     scope, conn: sqlite3.Connection, project_id: str,
     object_id: str, values: dict[str, float],
+    snapshots: dict[str, tuple] | None = None,
 ) -> list[AlertTrigger]:
     """``metric → 数值`` 统一判 critical / warning（同一指标只报最高级别）。
 
@@ -531,6 +540,9 @@ def _threshold_triggers(
 
     读档统一走 ``get_threshold_or_none``：缺档整档跳过——80.0 兜底不是任何人的
     决定，与 RocketMQ / K8s 分支同一语义（AGENTS.md §4 第 4 条）。
+
+    ``snapshots``（可选）：``metric → 明细条目元组``——慢 SQL 类指标把当轮明细随
+    trigger 带出去，供落库时写快照；其余指标不传，trigger 不带明细。
     """
     triggers: list[AlertTrigger] = []
     for metric, value in values.items():
@@ -541,6 +553,7 @@ def _threshold_triggers(
             triggers.append(AlertTrigger(
                 ip=object_id, metric=metric, value=value,
                 threshold=critical_threshold, level="critical",
+                snapshot_entries=(snapshots or {}).get(metric, ()),
             ))
             continue
         warning_threshold = rules_dao.get_threshold_or_none(
@@ -550,6 +563,7 @@ def _threshold_triggers(
             triggers.append(AlertTrigger(
                 ip=object_id, metric=metric, value=value,
                 threshold=warning_threshold, level="warning",
+                snapshot_entries=(snapshots or {}).get(metric, ()),
             ))
     return triggers
 
@@ -588,10 +602,18 @@ def check_db_alerts(
                 values[metric] = float(raw)
             except (TypeError, ValueError):
                 continue
-        values.update(_slow_sql_metric_values(check))
+        slow_sql_values = _slow_sql_metric_values(check)
+        values.update(slow_sql_values)
+        # 慢 SQL 类指标随 trigger 带上当轮明细（写快照用）；明细为空 = 没触发，
+        # 快照映射自然是空 dict，不额外构造。
+        snapshots = (
+            {_SLOW_SQL_METRICS[0]: tuple(check.slow_queries or [])}
+            if slow_sql_values else {}
+        )
 
         triggers.extend(
-            _threshold_triggers(scope, conn, project_id, object_id, values)
+            _threshold_triggers(scope, conn, project_id, object_id, values,
+                                snapshots=snapshots)
         )
     return triggers
 
@@ -780,8 +802,10 @@ def process_alerts_for_run(
         if notified:
             result["notified"] += 1
 
-        # 记录告警
-        records_dao.create_record(
+        # 记录告警；慢 SQL 类指标同步写当轮明细快照（只在未抑制 = 新开抑制窗口的
+        # 记录上写，后续被抑制的触发不重复写）。快照写失败不回滚告警本身——告警
+        # 结论已定，明细快照是增强视图，单向降级同 AGENTS §4 第 2 条。
+        alert_id = records_dao.create_record(
             scope, conn, project_id, trigger.ip, trigger.metric,
             value=trigger.value,
             threshold=trigger.threshold,
@@ -791,6 +815,17 @@ def process_alerts_for_run(
             notify_error=notify_error[:500] if notify_error else "",
             suppressed=False,
         )
+        if trigger.snapshot_entries:
+            try:
+                snapshots_dao.save_snapshot(
+                    scope, conn, project_id, alert_id,
+                    [asdict(entry) for entry in trigger.snapshot_entries],
+                )
+            except Exception:  # noqa: BLE001 —— 快照失败不影响告警落库
+                _logger.exception(
+                    "慢 SQL 告警明细快照写入失败（不影响告警）：项目=%s 告警=%s",
+                    project_id, alert_id,
+                )
         all_triggers.append((trigger, notified, notify_error))
 
     return result

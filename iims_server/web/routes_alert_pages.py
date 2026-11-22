@@ -31,9 +31,12 @@ from fastapi.responses import RedirectResponse
 
 from iims.core import trend_chart
 from iims.core.report import HOST_TREND_METRICS
+from iims.core.slow_sql_attribution import attribute_entry
+from iims.core.slow_sql_thresholds import slow_query_tier
 
 from .. import rbac
 from ..dao import alert_rules
+from ..dao import alert_snapshots as snapshots_dao
 from ..dao import audit as audit_dao
 from ..dao import flink_links as flink_dao
 from ..dao import host_monitor as host_dao
@@ -540,11 +543,27 @@ def alert_detail(
         response.status_code = 404
         return response
 
+    # 慢 SQL 告警的触发轮次明细快照（迁移 0037）：``None`` = 无快照行（早于该功能
+    # 上线的历史告警），页面转「不可得」文案；有快照行时逐条补归因标签（规则化
+    # 纯函数现算，信号不可得时不输出对应标签）与展示分档（唯一来源
+    # slow_sql_thresholds，页面不自写阈值）。
+    snapshot = None
+    if record.metric == "slow_sql_count":
+        entries = snapshots_dao.get_snapshot(scope, conn, project_id, alert_id)
+        if entries is not None:
+            snapshot = []
+            for entry in entries:
+                item = dict(entry)
+                item["attributions"] = attribute_entry(item)
+                item["tier"] = slow_query_tier(item.get("max_ms"))
+                snapshot.append(item)
+
     return render(
         request,
         "alert_detail.html",
         project=project,
         alert=record,
+        snapshot=snapshot,
         metric_labels=alert_rules.METRIC_LABELS,
         can_manage=rbac.Capability.RUN_INSPECTION in capabilities,
     )

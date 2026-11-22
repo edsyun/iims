@@ -49,12 +49,14 @@ __all__ = [
     "SYNC_CHECK_WATERMARK_LAG_WARN_SECONDS",
     "SYNC_CHECK_QUERY_TIMEOUT_SECONDS",
     "DB_SLOW_SQL_TOP_N",
-    "DB_DORIS_SLOW_SQL_LOOKBACK_DAYS",
+    "DB_SLOW_SQL_WINDOW_DEFAULT",
     "DB_DORIS_SLOW_SQL_TOP_N",
     "DB_TABLE_STATS_TOP_N",
     "SLOW_SQL_SCAN_SENT_RATIO",
     "SLOW_SQL_PERSIST_ROUNDS",
     "SLOW_SQL_ATTRIBUTION_TOP_N",
+    "SLOW_SQL_DIAG_QUERY_TIMEOUT_SECONDS",
+    "SLOW_SQL_DIAG_COLLECT_TIMEOUT_SECONDS",
     "DB_LOG_ERROR_ENABLED",
     "DB_LOG_ERROR_LOOKBACK_DAYS",
     "DB_LOG_ERROR_REASON_TOP_N",
@@ -149,9 +151,17 @@ DB_MEM_WARN_RATIO = 0.8             # Redis 内存使用率预警阈值
 DB_BE_ALIVE_WARN_RATIO = 0.8        # Doris BE 可用率预警阈值
 DB_SLOW_SQL_DEFAULT_SECONDS = 1.0   # 读不到实例 long_query_time 时的慢 SQL 兜底阈值
 DB_SLOW_SQL_TOP_N = 10              # 单实例最多采集的慢 SQL 明细条数（按平均耗时降序）
+
+# 慢 SQL 分析窗口的默认值（2026-11-22，AGENTS.md §4 第 4 条挂号）：窗口枚举唯一来源
+# 是 `core.slow_audit_view.RANGES`（today / 7d / 30d，与实时审计页共用一套措辞）；
+# 服务端把 app_setting 的 `slow_sql_window` 现读后传给采集层，桌面 / CLI 不传参时
+# 落到这里（近 7 天）。MySQL 语义 = 「近 N 天内仍在执行的慢 SQL」（LAST_SEEN 过滤，
+# 存留行计数仍为实例启动以来累计）；Doris = audit_log 自然日窗口。刻意不提供
+# 「全部（累计）」选项——历史太久的慢 SQL 不作为巡检对象（2026-11-22 需求拍板）。
+DB_SLOW_SQL_WINDOW_DEFAULT = "7d"
 DB_LONG_TRX_WARN_SECONDS = 300      # MySQL 长事务预警阈值（事务持续秒数，黄标不改 verdict）
-# Doris 无 long_query_time，慢 SQL 复用上面的兜底阈值；审计日志按天分区，默认只回看近期数据
-DB_DORIS_SLOW_SQL_LOOKBACK_DAYS = 7   # 查询 __internal_schema.audit_log 的回看天数
+# Doris 无 long_query_time，慢 SQL 复用上面的兜底阈值；审计日志按天分区，窗口见
+# DB_SLOW_SQL_WINDOW_DEFAULT（2026-11-22 起两引擎共用一套窗口枚举，LOOKBACK_DAYS 已删）
 DB_DORIS_SLOW_SQL_TOP_N = 10          # Doris 单实例最多采集的慢 SQL 明细条数
 # 表记录数与存储空间统计（2026-11-19，随巡检一并采集）：表级明细 TopN 条数。
 # 这是**展示条数不是阈值**——不进 alert_rules、不接告警引擎、不写 warnings
@@ -172,6 +182,13 @@ DB_SLOW_SQL_SPIKE_MIN_DELTA = 5          # 触发突增提示的最小绝对增�
 SLOW_SQL_SCAN_SENT_RATIO = 100           # 「高扫描返回比」标签阈值：扫描行 / 返回行 ≥ 该值
 SLOW_SQL_PERSIST_ROUNDS = 3              # 「持续」标签阈值：同 digest 在 ≥N 轮归档中出现
 SLOW_SQL_ATTRIBUTION_TOP_N = 20          # 归因分布/优化建议在报告中展示的模板条数（展示条数非阈值）
+
+# 慢 SQL 告警诊断只读代查超时（2026-11-22，AGENTS.md §4 第 4 条挂号）：告警详情页
+# 「AI 深度诊断」点按时系统代查证据（EXPLAIN / SHOW / information_schema，全部只读）
+# 的超时预算唯一来源。诊断连的是业务实例，逐查询限短超时 + 整体限预算，任何一条
+# 超时只把该证据项标「不可得」，不影响其它条目（单向降级）。
+SLOW_SQL_DIAG_QUERY_TIMEOUT_SECONDS = 10    # 单条只读查询超时（秒；连接/读/写统一用）
+SLOW_SQL_DIAG_COLLECT_TIMEOUT_SECONDS = 30  # 证据采集总预算（秒；超预算的条目标「不可得」）
 
 # 数据同步对账（MySQL → TDSQL-C，迁移 0033；2026-11-18）。AGENTS.md §4 第 4 条挂号：
 # 对账阈值唯一来源，别处不许复刻；首版不进 alert_rules、不接告警引擎（对账是每日一次

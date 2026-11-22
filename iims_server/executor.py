@@ -49,6 +49,7 @@ from .dao import host_agent as agent_dao
 from .dao import host_monitor as host_dao
 from .dao import item_results as results_dao
 from .dao import ops_todo
+from .dao import settings as settings_dao
 from .dao import flink_links as flink_dao
 from .dao import rocketmq_clusters as rocketmq_dao
 from .dao import k8s_clusters as k8s_dao
@@ -293,6 +294,7 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
             progress.set_total(total_items)
         result = _run_core(
             kind, http_items, stop_event.is_set, progress=progress, db_items=db_items,
+            slow_sql_window=settings_dao.get(conn, "slow_sql_window"),
         )
         if stop_event.is_set():
             # 停止 = 用户主动放弃：**不落盘**（设计 D20：停止后不产生误导性报告）
@@ -536,15 +538,22 @@ def _load_items(slug: str, kind: str, conn: sqlite3.Connection) -> list:
             "密钥不可读（IIMS_SECRET_KEY_PATH 指向的密钥文件缺失或损坏），"
             "无法解密数据库巡检口令"
         )
-    return [
-        as_core_instance(
+    items: list = []
+    for row in rows:
+        core_inst = as_core_instance(
             row,
             secretstore.decrypt_secret(
                 row.password_enc, master_key, record_id=row.id, project_id=slug,
             ),
         )
-        for row in rows
-    ]
+        # **把 DAO 行的 id 附加回 core 模型**（core `DbInstance` 无 id 字段，转换会丢）。
+        # 这个 id 是服务端承重字段：`_db_instance_detail` 落进 detail_json 后，
+        # `slow_sql_history.archive_entries()`、周报趋势 `_build_db_trends` 都靠它
+        # 关联实例——缺了它这两条路径**静默跳过所有行**（2026-11-22 发现：本地环境
+        # slow_sql_history 自建库以来一直为空，无告警、无日志）。
+        core_inst.id = row.id
+        items.append(core_inst)
+    return items
 
 
 def _run_core(
@@ -554,6 +563,7 @@ def _run_core(
     *,
     progress: "_Progress | None" = None,
     db_items: list | None = None,
+    slow_sql_window: str | None = None,
 ):
     """跑 core 引擎；返回 ``RunResults``（HTTP + DB 两部分）。
 
@@ -565,6 +575,10 @@ def _run_core(
 
     ``progress`` 是 :class:`_Progress`（``None`` = 不报进度；多数测试桩不需要它）。
     假引擎可以只接 4 个位置参数（``db_items`` 是关键字参数，不传就不跑 DB 部分）。
+
+    ``slow_sql_window``：慢 SQL 分析窗口（app_setting `slow_sql_window` 的现读值，
+    worker 已取好）；透传给 `db_engine.run_db_inspection`，DB 引擎按实例绑定给
+    `check_db_instance`。None = 采集层落 core 默认（近 7 天）。
     """
     if progress is None:
         # 兼容"按 3 个位置参数注入假引擎"的调用方（`_Progress()` 在纯汇总模式下不写库）。
@@ -578,6 +592,7 @@ def _run_core(
     if db_items:
         db_report = db_engine.run_db_inspection(
             list(db_items), should_stop=should_stop, on_progress=on_progress,
+            slow_sql_window=slow_sql_window,
         )
     return RunResults(kind=kind, http=http_report, db=db_report)
 
@@ -1228,12 +1243,13 @@ def _result_row(part_kind: str, check, index: int) -> dict:
 def _db_instance_detail(instance) -> dict:
     """数据库巡检的**展示字段**（白名单，绝不含口令）。
 
-    ``id`` 是承重的：``dao/slow_sql_history.archive_entries()`` 靠它把慢 SQL
-    挂到实例上，缺了它归档会**静默跳过所有行**（``slow_sql_history`` 永远为空）。
-    它是 uuid，不是秘密。
+    ``id`` 是承重的：``dao/slow_sql_history.archive_entries()`` 与周报趋势
+    ``_build_db_trends`` 靠它把慢 SQL 挂到实例上，缺了它们会**静默跳过所有行**
+    （``slow_sql_history`` 永远为空）。它是 uuid，不是秘密。
 
-    来自 ``db_instance`` DAO 行的对象带 ``id``；来自 ``core.db_models.DbInstance``
-    （无 id 字段）的对象不带 —— ``getattr`` 兜底为 ``None``，避免重建报告时 AttributeError。
+    ``executor._load_items`` 已把 DAO 行的 id 附加到 core 模型上（core `DbInstance`
+    本身无此字段）；其他来源（如重建报告的 `_db_report_from_rows`，刻意剥掉 id）
+    ``getattr`` 兜底为 ``None``，避免 AttributeError。
     """
     return {
         "id": getattr(instance, "id", None),

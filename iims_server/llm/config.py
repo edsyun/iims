@@ -41,6 +41,11 @@ def ai_advice_top_n() -> int:
 #: 提示词版本（留痕，输出契约变更时 +1）。
 PROMPT_VERSION = "A.1"
 
+#: 诊断提示词版本（2026-11-22 告警慢 SQL 增强，docs/prompts/2026-11-22-slow-sql-alert-diagnosis-prompt.md）。
+#: 与建议版（A.x）刻意分开：证据面与输出 schema 不同（explain_findings / data_scale），
+#: 版本互不影响对方的缓存语义。
+DIAGNOSIS_PROMPT_VERSION = "B.1"
+
 
 def ai_advice_status() -> dict[str, object]:
     """给诊断/运维页看的配置状态——**不含 key**。

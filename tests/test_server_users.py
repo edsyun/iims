@@ -416,3 +416,12 @@ def test_settings_default_helpers_agree_with_get_and_reject_unknown(server_conn)
         assert settings_dao.default_int(key) == settings_dao.get_int(server_conn, key)
     with pytest.raises(KeyError):
         settings_dao.default("sessoin_hours")
+
+
+def test_slow_sql_window_setting_default_and_set(server_conn):
+    """慢 SQL 分析窗口（2026-11-22）：默认近 7 天，set 闭集内任意值生效。"""
+    assert settings_dao.get(server_conn, "slow_sql_window") == "7d"
+    settings_dao.set(server_conn, "slow_sql_window", "today")
+    assert settings_dao.get(server_conn, "slow_sql_window") == "today"
+    settings_dao.set(server_conn, "slow_sql_window", "30d")
+    assert settings_dao.get(server_conn, "slow_sql_window") == "30d"

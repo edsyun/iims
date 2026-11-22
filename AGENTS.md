@@ -173,6 +173,7 @@ iims_server/  服务端（FastAPI + SQLite + 服务端渲染）
 | **慢 SQL 深度分析专题**（2026-11-19） | 在既有慢 SQL 链路上增强「统计 + 归因 + 优化建议」+ **可选** AI 一键生成：采集侧 `db_checkers._SLOW_SQL_COLUMNS` 追加 5 个 perf_schema 信号列（`SUM_NO_INDEX_USED` / `SUM_NO_GOOD_INDEX_USED` / `SUM_SELECT_SCAN` / `SUM_SORT_ROWS` / `SUM_CREATED_TMP_DISK_TABLES`，Doris 无对应口径→None 不可得）+ `SlowSqlEntry` 末尾追加同名字段（老轮次 detail_json 缺键自动 None，落库/还原 `asdict`/`**entry` 成对无需改）；`core/slow_sql_attribution.py`（**纯函数归因唯一实现**：8 类标签，证据不足标「其他」、疑似类标「疑似待 EXPLAIN」、MySQL 专属信号 None 时不输出对应标签）+ `core/config.py` 的 `SLOW_SQL_*` 判据常量（§4 挂号）；`dao/slow_sql_history._recent_entries` 透传证据字段；`reporter/slow_sql_special.py` 加「统计总览 / 归因分布 / 优化建议」三段 + 明细归因列（自包含 HTML 无 JS、全文 escape 截断）；`core/report.py` 日报与专项报告**共享归因逻辑不共享 markup**。AI 接入（C 形态，默认关闭 `IIMS_AI_ADVICE_ENABLED=0`；**2026-11-22 起 provider 配置统一走 `llm_gateway` 的 `IIMS_LLM_*`**，本包只留形态闸门与展示条数）：`iims_server/llm/`（提示词构造 + JSON 校验 + 文本脱敏纯函数，HTTP 出口统一走 `llm_gateway`，不再自带第二套 HTTP/配置；core 绝不 import）+ `dao/ai_advice.py`（`ai_slow_sql_advice` 表 0034，幂等键 `scope+digest+input_hash`，登记 retention 90 天）+ `executor._schedule_ai_advice`（daemon 线程 fire-and-forget、自开连接、吞异常、不碰 verdict/锁）；模型**只收脱敏后查询文本不连库**，JSON schema 校验后才落库，失败降级为规则化建议，留痕 model/prompt_version/input_hash 不含凭据；`routes_slow_sql` 两个只读 GET（ai-status / ai-advice）。**刻意不做**：不读 slow.log、不进时序、不改 verdict/warnings、不自动执行任何建议 | `docs/prompts/2026-11-19-slow-sql-analysis-topic-prompt.md`（本特性完整规划稿） |
 | **数据库表空间统计**（2026-11-19） | MySQL / Doris 随巡检一并采集表记录数与存储空间（只读、不改 verdict）：`db_checkers._collect_table_stats`（**一条明细查询两个维度**——Python 求和出汇总 + 切 TopN；SQL 取原始字节不 ROUND；统计范围与 `_collect_capacity` 完全同 WHERE 分支；`_TABLE_STATS_SQL_MYSQL`/`_DORIS` 两份常量，Doris 无 DATA_FREE 碎片口径不抹平）+ `db_models.TableStatEntry`（三态 None 语义，None→「-」绝不 0 冒充）+ `DbCheck.table_stats` / `table_stats_total`（TopN 明细 + 表总数，随 `item_result.detail_json` 落库、`_db_report_from_rows` 按类定义派生白名单还原，**成对改**）+ `core/report.py` 的「表空间明细」区（与慢 SQL 区块同构：分组 + `.grid`/`.slow-sql` 复用零新样式 + CSS-only 折叠块；**列集动态**——有任一 DATA_FREE 才渲染碎片列，报告层不看 kind；汇总 `metrics["表统计"]` 走 `_db_card_rows` 自动铺排）+ **Web 一览页第 16 入口**（`routes_table_stats.py` 页面+JSON 两段、GET-only 无写操作段、`table_stats.html`，读 `latest_completed` 的 item_result 快照——**首屏零真库**；坏形状还原单源 `db_models.table_stats_from_detail`、值→文本单源 `core/table_stats_format`，与日报共用谁都不许另写一份）+ `DB_TABLE_STATS_TOP_N=20`（展示条数非阈值，§4 第 4 条原则）；失败 = messages 记原因 + `metrics["表统计"]="明细不可得：原因"`（分区不静默消失）；**刻意不做**：不进时序（不填 prometheus_metrics）、不接告警、不建历史表、桌面端零新增（`_format_metrics` 自动拼接 1 个新 key） | `docs/designs/2026-11-19-db-table-stats-design.md` / `docs/prompts/2026-11-18-db-table-stats-prompt.md` |
 | **大模型 AI 解读**（2026-11-19） | 接入层 + 解读层三件套（近期档，D1 已拍板立项）：`llm_gateway.py`（**全仓唯一** LLM HTTP 出口——2026-11-22 起慢 SQL AI 建议也统一走此出口，provider 配置仅 `IIMS_LLM_*` 一套、`chat()` 支持按链路覆盖 temperature/max_tokens；OpenAI 兼容 `/chat/completions`，vLLM/Ollama/公网 API 通吃；env `IIMS_LLM_BASE_URL/_API_KEY/_MODEL/_TIMEOUT_SECONDS/_REDACT_PROFILE` **按调用时读**——`BASE_URL` 空 = 全站 AI 关闭；失败**不重试**、七类中文原因、`_TRANSPORT` 注入点供离线测试、API key 绝不进日志）+ `llm_redact.py`（出网脱敏两档唯一来源：`public` 默认保守——自由文本键整体剥除 + 对象名代称化（别名映射只留内存）/ `internal` 内网保留全文；凭据类键两档结构性剥除，第二道纵深）；`ai_advisor.py`（S1 `generate_run_summary`：executor worker 在报告写盘**之前**同步生成、烘进自包含 HTML，重建视图 `/runs/<id>/report` 从缓存行还原同一区块——耗时面上限=gateway 超时，与 `AGENT_REPORT_WAIT_SECONDS` 同款已接受取舍；S2 `interpret_alert`/`interpret_todo`：页面点按 + **24h 同键缓存**（ok/unavailable 同样生效），同键历史经新 DAO `list_same_key` 取 `resolve_note` 语料）+ `dao/ai_interpretation.py`（迁移 0034 追加型缓存，`run:<id>` ref_key **刻意无外键**，retention 两处登记）+ `web/routes_ai.py`（唯一端点 `POST /projects/{id}/ai/interpret`，`VIEW_REPORTS`，D6 拍板**不进通知链路**，不写审计——纯缓存写入非状态变更）+ `core/report.py` 的 `ai_summary` keyword-only 分区（**None = 整段不出现、输出与旧版逐字节一致**，样式条件拼接、绝不碰页脚字符串——share.py 正则抠数红线）；**AI 只做解读层的四条红线**：不参与 verdict/阈值判定、不写回巡检/告警/待办任何判定字段（专测钉住）、区块带「AI 生成」标识 + 免责脚注、AI 输出照常转义；`test_server_scope.py` 的 INTERNAL_ALLOWED 已收 `ai_advisor.py`（S1 后台路径） | `docs/designs/2026-11-19-llm-aiops-gateway-design.md` / `docs/plans/2026-11-18-llm-aiops-planning.md` / `docs/prompts/2026-11-18-llm-aiops-planning-prompt.md` |
+| **告警详情慢 SQL 增强**（2026-11-22） | 明细快照 + AI 深度诊断：`alert_engine.AlertTrigger.snapshot_entries`（仅 slow_sql_count 触发器携带当轮 `check.slow_queries`）+ `process_alerts_for_run` 在**未被抑制**的告警落库时同步写 `alert_slow_sql_snapshot`（迁移 0037，`alert_id` 主键 + FK 级联随 `alert_records` 删——**刻意不登记 retention**；后续被抑制的触发不重复写快照）+ `dao/alert_snapshots.py`（读路径 join `alert_records` 复核 scope）+ 告警详情页「触发轮次慢 SQL 明细」区（归因 `attribute_entry` 现算 + 分档 `slow_query_tier` 唯一来源，TopN 口径脚注承重：**条数打满 ≠ 慢 SQL 总数**）+ 「AI 深度诊断」端点 `POST /projects/{id}/alerts/{alert_id}/slow-sql-diagnosis`（`routes_ai.py`，`VIEW_REPORTS`，未配置 `IIMS_LLM_*` 时**零连库**）；**架构口径 = 系统代查证据、模型不连库**：`slow_sql_diagnostics.py` 用实例既有凭据连库只读白名单代查（EXPLAIN FORMAT=JSON 真实 SQL——MySQL 从 `events_statements_history_long/current` 按 DIGEST_TEXT 取、Doris 的 `audit_log` stmt 本身即真实语句；SHOW CREATE TABLE / SHOW INDEX / information_schema 规模估算；标识符过白名单、禁 `EXPLAIN ANALYZE`）→ `llm/diagnosis.py` 组包（逐行 `redact`，**digest 也脱敏**并作缓存/校验键）→ `llm_gateway.chat` → `validate_diagnosis` → `ai_slow_sql_diagnosis` 缓存（幂等键 scope+instance+digest+input_hash，**input_hash 含证据面摘要**，只缓存 ok 行，retention 90 天两处登记）；既有「AI 解读」（告警元数据级）与既有 AI 建议（巡检轮次级）行为不变；诊断不进通知链路、不改告警状态与 verdict | `docs/prompts/2026-11-22-slow-sql-alert-diagnosis-prompt.md` |
 
 ### 服务端三件容易踩错的事
 
@@ -289,18 +290,41 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
    首版不进 `alert_rules`、不接告警引擎（对账是每日一次性结论，差异走只报忧通知）；
    阈值与 verdict 判定唯一实现 `sync_check.table_verdict`，别处不许复刻。
    设计：`docs/designs/2026-11-18-dts-reconciliation-design.md`。
+   已挂号：**慢 SQL 告警诊断超时**（2026-11-22，迁移 0037）——唯一来源 `core/config.py` 的
+   `SLOW_SQL_DIAG_QUERY_TIMEOUT_SECONDS`（10，告警详情「AI 深度诊断」系统代查证据的
+   单条只读查询超时）与 `SLOW_SQL_DIAG_COLLECT_TIMEOUT_SECONDS`（30，采集总预算）；
+   超时预算非阈值、不进 `alert_rules`；证据采集是**只读白名单**（EXPLAIN / SHOW /
+   information_schema，禁 `EXPLAIN ANALYZE`、禁 `COUNT(*)`），模型**不连库**——证据面
+   （EXPLAIN 摘要 / DDL / 索引 / 规模估算）由系统代查并脱敏后才进提示词；诊断
+   input_hash 含证据面摘要（证据变了结论必须重算），缓存键用**脱敏后 digest**
+   （Doris digest 兜底形态是 SQL 原文）。唯一实现 `iims_server/slow_sql_diagnostics.py`
+   （采集）+ `llm/diagnosis.py`（组包校验）。
+   已挂号：**慢 SQL 分析窗口**（2026-11-22）——枚举唯一来源
+   `core/slow_audit_view.RANGES`（today / 7d / 30d，与实时审计页共用措辞），默认值唯一来源
+   `core/config.py` 的 `DB_SLOW_SQL_WINDOW_DEFAULT`（"7d"）；全局存储 = `app_setting` 的
+   `slow_sql_window` 键（写入端点 `POST /projects/{id}/instances/slow-sql-window`，
+   EDIT_PROJECT + 审计 `set_slow_sql_window`，全局动作 project_id 留空）；executor 现读后
+   经 `run_db_inspection(slow_sql_window=…)` → `check_db_instance` 传给采集层，**core 绝不读
+   app_setting**。窗口判定（MySQL `LAST_SEEN` 过滤 / Doris 自然日 cutoff）唯一实现
+   `core/db_checkers.py`；窗口内 0 条 + 计数器>0 = 「N 天无慢 SQL」正常空态，不是
+   「明细不可得」。窗口不是阈值、不进 `alert_rules`。
 5. **面向用户的文案一律中文**，且要可操作（如「未安装 PyMySQL 驱动，请先安装：pip install PyMySQL」）。
 6. **口径差异必须写进报告**，不要"抹平"。下面按 §4.1-§4.5 分述（指标 → 阈值 → 主机 → 通道 → 巡检/定时 → 趋势/告警）。
 
 ### 4.1 数据库指标口径（MySQL / Redis / Doris）
 
-- MySQL 慢 SQL：`performance_schema` 的**累计快照**（按**平均耗时**降序）。
+- MySQL 慢 SQL：`performance_schema` 的**分析窗口快照**（2026-11-22 起窗口可全局配置，
+  见 §4 第 4 条挂号）：`LAST_SEEN >= 窗口起点` 只淘汰「窗口内不再执行」的死 digest，
+  **存留行的 COUNT_STAR / AVG / MAX 仍是实例启动以来累计**（summary 表无窗口内统计）——
+  文案的「近 N 天」指"窗口内仍在执行"，不是"窗口内发生的次数"；按**平均耗时**降序。
 - 慢 SQL 归因（2026-11-19）：`core/slow_sql_attribution.py` 纯函数，证据来自 SQL 模板文本 +
   MySQL 专属 perf_schema 信号列（`SUM_NO_INDEX_USED` 等）；Doris 无这些信号 → 保持 None
   → 相关标签（缺索引 / 排序临时表）**不输出**，不抹平口径。证据不足标「其他 / 证据不足」，
   疑似类标「疑似…待 EXPLAIN」。AI 建议（默认关闭）只消费脱敏后的查询文本快照，
   结论不影响 `metrics` / verdict / 分档；无证据不臆断、拿不到不冒充。
-- Doris 慢 SQL：`__internal_schema.audit_log` 的**近 7 天窗口**（按**最慢一次**降序）。
+- Doris 慢 SQL：`__internal_schema.audit_log` 的**分析窗口**（2026-11-22 起与 MySQL
+  共用一套窗口枚举且按**自然日对齐**，默认近 7 天；`DB_DORIS_SLOW_SQL_LOOKBACK_DAYS`
+  常量已删，被 `core/slow_audit_view.RANGES` 取代）（按**最慢一次**降序）。
   分组键是 `COALESCE(NULLIF(sql_digest,''), sql_hash)`——生产实测 `sql_digest` 可全为空串，
   此时退到「SQL 原文」粒度（**不是模板**，故 `count` 多为 1、趋势键会随参数漂移，
   见 [评估稿](docs/designs/2026-11-10-doris-slow-sql-inspection-assessment.md) §9.3）；

@@ -681,6 +681,8 @@ _EXPECTED_WRITE_PATHS = frozenset(
         "/projects/{project_id}/instances/batch",
         # 数据库实例「测试连通性」（2026-11-16）：只连不采的轻量探测，同上不落库。
         "/projects/{project_id}/instances/test",
+        # 慢 SQL 分析窗口（2026-11-22）：全局 app_setting 写入（EDIT_PROJECT + 审计）。
+        "/projects/{project_id}/instances/slow-sql-window",
         "/projects/import",
         "/projects/import/{token}",
         # S5 主机监控：9 条写路由。
@@ -819,6 +821,7 @@ def _form_for(path: str, world: dict) -> dict:
             "port": "", "username": "root", "password": "evil-pw", "database": "",
             "timeout_seconds": "5", "enabled": "1", "note": "",
         },
+        "/projects/{project_id}/instances/slow-sql-window": {"window": "365d"},
         "/projects/import": {},
         "/projects/import/{token}": {"passphrase": "evil-passphrase"},
         # S5 主机监控。
