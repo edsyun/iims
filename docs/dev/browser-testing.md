@@ -12,6 +12,13 @@
 | `test_server_inspection.py` | 一键巡检全链路：**303 → 轮询 `status.json` → 下载合并报告** |
 | `test_server_reports.py` | 历史报告列表 + 下载 + 借下载口做路径穿越 |
 | `test_server_monitoring.py` | 主机监控页（新增主机 → 详情 → 采集页），**绝不提交采集表单** |
+| `test_server_shell.py` / `config` / `admin` / `alerts` / `observability` / `integrations` / `bundle` | 全站骨架与 16 入口导航 / 检查项与实例表单 / 用户授权审计 / 告警规则趋势 / 慢SQL·日志·入口·接口·对比看板 / Flink·RocketMQ·K8s·CMDB / 配置包导入——逐模块功能用例 |
+| `test_server_llm_settings.py` / `test_server_run_progress.py` | 模型设置页（凭据不回显、MANAGE_SETTINGS 口径）/ 巡检实时明细进度（status.json 形状 + 终态明细渲染） |
+| `_functional_helpers.py` | 功能用例共享辅助（唯一项目名、UI 建空项目），非用例模块 |
+
+> 每个用例的编号 / 优先级 / 覆盖矩阵见
+> [`playwright-functional-testcases.md`](playwright-functional-testcases.md)（用例表是文档，
+> `tests/browser/test_server_*.py` 是可执行事实；两者不一致时以代码为准并顺手改文档）。
 
 ## 1. 与 `scripts/smoke_server.py` 的分工（互补，不互相替代）
 

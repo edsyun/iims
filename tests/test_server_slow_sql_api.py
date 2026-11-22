@@ -111,20 +111,48 @@ class TestSlowSqlApi:
         assert resp.status_code == 200, f"页面 500: {resp.text[:200]}"
 
     def test_slow_sql_detail_json_with_project(
-        self, server_client, server_admin, login
+        self, server_client, server_admin, server_app, login
     ):
-        """单实例历史明细 JSON API（有项目）→ 200。"""
+        """单实例历史明细 JSON API（**真实实例 uuid**）→ 200 且形状完整。
+
+        2026-11-22 回归：本用例曾长期拿非法 uuid（"1"）打 uuid 校验分支，
+        真实 DAO 调用从未被执行——路由漏传 `scope` 首参让任何真实请求都必 500，
+        却被旧断言"盖住"。现在造真实实例、打真实 DAO 路径，钉住 200 与返回形状。
+        """
+        from iims_server.dao import instances as instances_dao
+
         conn = db.connect(paths.db_file())
         project = projects_dao.create(all_scope(), conn, name="演示项目")
+        instance = instances_dao.create(
+            all_scope(),
+            conn,
+            project.slug,
+            name="prod-mysql",
+            kind="mysql",
+            host="192.0.2.9",  # RFC 5737 文档段：绝不连真实库
+            port=3306,
+            username="reader",
+            password="S3cret-Pass",
+            database="appdb",
+            timeout_seconds=10,
+            enabled=True,
+            note="",
+            master_key=server_app[1],
+        )
         conn.close()
 
         # 登录为超管
-        resp = login("root", "RootSecret123", next_url=f"/projects/{project.slug}/slow-sql/1.json")
+        resp = login(
+            "root", "RootSecret123",
+            next_url=f"/projects/{project.slug}/slow-sql/{instance.id}.json",
+        )
         assert resp.status_code in (302, 303), f"登录失败: {resp.status_code}"
 
-        # 访问明细 JSON API
-        resp = server_client.get(f"/projects/{project.slug}/slow-sql/1.json")
+        # 访问明细 JSON API：真实 uuid → 走到 DAO 调用（曾经必 500 的路径）
+        resp = server_client.get(f"/projects/{project.slug}/slow-sql/{instance.id}.json")
         assert resp.status_code == 200, f"API 500: {resp.text[:200]}"
+        payload = resp.json()
+        assert {"total", "page", "page_size", "items"} <= set(payload), payload
 
 
 class TestSlowSqlCssContract:

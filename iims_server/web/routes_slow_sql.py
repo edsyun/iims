@@ -607,6 +607,41 @@ def slow_sql_audit_json(
     }
 
 
+# ⚠️ 路由顺序承重：`.json` 明细路由必须写在动态段 `{instance_id}` **之前**——
+# Starlette 的 `{instance_id}` 匹配任何非 `/` 字符（含点号），页面路由在前会把
+# `{uuid}.json` 整段吞成 instance_id 渲染成 HTML（本模块 docstring 的 audit/audit.json
+# 同一条坑的第二次出现，2026-11-22 修复；离线用例 test_slow_sql_detail_json_with_project
+# 钉住 JSON 形状）。
+
+
+@router.get(
+    "/projects/{project_id}/slow-sql/{instance_id}.json", dependencies=_REQUIRE_VIEW
+)
+def slow_sql_detail_json(
+    project_id: str,
+    instance_id: str,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+    since: str | None = Query(None),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    scope: Scope = Depends(deps.get_scope),
+) -> dict[str, Any]:
+    """单实例历史明细 JSON API。"""
+    from ..dao.slow_sql_history import list_by_instance
+
+    # 验证 instance_id 是合法的 uuid（与 db_instance.id 同型）
+    try:
+        uuid.UUID(instance_id)
+    except ValueError:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=404, detail="instance_id 必须是合法的 uuid")
+
+    return list_by_instance(
+        scope, project_id, instance_id,
+        since=since, page=page, page_size=page_size, conn=conn,
+    )
+
+
 @router.get(
     "/projects/{project_id}/slow-sql/{instance_id}", dependencies=_REQUIRE_VIEW
 )
@@ -665,31 +700,4 @@ def slow_sql_detail_page(
         selected_instance_id=instance_id,
         data=data,
         view=view,
-    )
-
-
-@router.get(
-    "/projects/{project_id}/slow-sql/{instance_id}.json", dependencies=_REQUIRE_VIEW
-)
-def slow_sql_detail_json(
-    project_id: str,
-    instance_id: str,
-    page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=200),
-    since: str | None = Query(None),
-    conn: sqlite3.Connection = Depends(deps.get_conn),
-    scope: Scope = Depends(deps.get_scope),
-) -> dict[str, Any]:
-    """单实例历史明细 JSON API。"""
-    from ..dao.slow_sql_history import list_by_instance
-
-    # 验证 instance_id 是合法的 uuid（与 db_instance.id 同型）
-    try:
-        uuid.UUID(instance_id)
-    except ValueError:
-        from fastapi import HTTPException
-        raise HTTPException(status_code=404, detail="instance_id 必须是合法的 uuid")
-
-    return list_by_instance(
-        project_id, instance_id, since=since, page=page, page_size=page_size, conn=conn
     )

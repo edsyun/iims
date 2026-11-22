@@ -166,12 +166,15 @@ class TestAlertRulesReplicationLagMetric:
 
     @staticmethod
     def _post_rules(server_client, slug, csrf_token, **overrides):
+        # 字段集与规则页渲染的五行输入（_RULE_METRICS × 两档）一致；
+        # 漏 slow_sql_count 会被修复后的保存端点按「未填」拒绝（它现在是必填档位）。
         data = {
             "csrf_token": csrf_token,
             "warn_disk_usage": "70", "crit_disk_usage": "90",
             "warn_memory_usage": "80", "crit_memory_usage": "90",
             "warn_cpu_usage": "70", "crit_cpu_usage": "85",
             "warn_db_replication_lag": "60", "crit_db_replication_lag": "300",
+            "warn_slow_sql_count": "5", "crit_slow_sql_count": "10",
         }
         data.update(overrides)
         return server_client.post(
@@ -214,6 +217,34 @@ class TestAlertRulesReplicationLagMetric:
         conn.close()
         assert [(r["threshold"], r["level"]) for r in rows] == [
             (600.0, "critical"), (120.0, "warning"),
+        ]
+
+    def test_save_slow_sql_count_thresholds(self, server_client, server_admin, login):
+        """规则页渲染的 slow_sql_count 行必须真的能保存（2026-11-22 回归）。
+
+        曾经：``_RULE_METRICS`` 加了 slow_sql_count（页面渲染五行），但保存端点的
+        ``form_values`` 字面量停在四指标时代——用户改慢 SQL 阈值点保存被**静默丢弃**。
+        """
+        slug = _create_project()
+        login("root", "RootSecret123")
+        csrf = _extract_csrf(server_client.get(f"/projects/{slug}/alerts/rules").text)
+
+        resp = self._post_rules(
+            server_client, slug, csrf,
+            warn_slow_sql_count="3", crit_slow_sql_count="8",
+        )
+        assert resp.status_code == 303
+        assert "saved=ok" in resp.headers["location"]
+
+        conn = db.connect(paths.db_file())
+        rows = conn.execute(
+            "SELECT threshold, level FROM alert_rules "
+            "WHERE scope = ? AND metric = 'slow_sql_count' ORDER BY level",
+            (slug,),
+        ).fetchall()
+        conn.close()
+        assert [(r["threshold"], r["level"]) for r in rows] == [
+            (8.0, "critical"), (3.0, "warning"),
         ]
 
     def test_warn_must_be_below_crit(self, server_client, server_admin, login):

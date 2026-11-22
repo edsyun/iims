@@ -8,6 +8,7 @@
 | [`docs/dev/architecture.md`](docs/dev/architecture.md) | 分层与**模块清单**（§3 全文）、路由注册顺序、五条跨切约定 |
 | [`docs/dev/testing.md`](docs/dev/testing.md) | 测试怎么写、假驱动模式、报告断言、离屏冒烟 |
 | [`docs/dev/browser-testing.md`](docs/dev/browser-testing.md) | 浏览器自动化车道（**opt-in**）：真 Chromium + 真 uvicorn、四条硬约束、踩坑清单 |
+| [`docs/dev/playwright-functional-testcases.md`](docs/dev/playwright-functional-testcases.md) | **浏览器功能用例清单**：逐模块用例表（编号 / 优先级 / 覆盖矩阵）与车道质量口径；配套可执行用例在 `tests/browser/test_server_*.py` |
 | [`docs/dev/pitfalls.md`](docs/dev/pitfalls.md) | 易踩的坑全表（都真实发生过） |
 | [`docs/dev/server-ops.md`](docs/dev/server-ops.md) | 服务端运维（目录布局、密钥、备份、导入临时目录、nginx、Docker） |
 | [`docs/dev/v1.0-acceptance-checklist.md`](docs/dev/v1.0-acceptance-checklist.md) | **v1.0 S6/S7 真机验收清单**（部署验收 + 连续一周定时巡检的每日检查与出口判据） |
@@ -35,15 +36,16 @@
 ## 1. 这个仓库是什么
 
 **IIMS（Intelligent Inspection Management System / 智能巡检系统）**：连上 VPN 后一键巡检
-HTTPS 应用、MySQL / Redis / Doris 数据库与 Linux 主机，产出自包含 HTML 日报与 Excel 周报，
-可分享到飞书群或微信；服务端另有趋势分析、主动告警与邮件通知（v1.1 起）。
+HTTPS 应用、MySQL / Redis / Doris 数据库、Linux 主机与 Flink CDC / RocketMQ / K8s 三类中间件，
+产出自包含 HTML 日报与 Excel 周报，可分享到飞书群或微信；服务端另有趋势分析、主动告警、
+邮件通知与大模型 AI 解读（v1.1 起）。
 
 | 形态 | 位置 | 说明 |
 | --- | --- | --- |
 | 桌面应用（**v1.0 起冻结**，只修 bug） | `iims/` | PySide6：登录 + 选项目 + 两个页签 + 链式「一键巡检」 |
 | 命令行 | `iims/cli.py` | 同一套 `core` 引擎，无图形环境可跑（服务器 / cron / CI）；**不校验登录密码**，用 `--project` 指定项目 |
 | 服务端（v1.0 起，**唯一主线**） | `iims_server/` | FastAPI + SQLite + 服务端渲染：多用户 / 4 角色 / 项目级隔离；**S2 起可在 Web 上配项目与检查项、导入桌面端配置包**，**S5 起可在 Web 上配主机与 SSH 凭据并手动采集 OS 指标**，巡检执行在 S3；**v1.1 起有指标时序 / 主动告警 / 趋势分析 / SMTP 邮件通知**，v1.1.2 起告警规则可按项目自定义，v1.1.3 起有 SMTP Web 配置页与主机资源监控一览表 |
-| 设计稿（静态 HTML） | `docs/ui/` | 5 个自包含视觉稿（含主机资源一览表 Web / 报告两版），浏览器直接打开即可看 |
+| 设计稿（静态 HTML） | `docs/ui/` | 7 个自包含视觉稿（含主机资源一览表 Web / 报告两版、日志看板、运维门户调研稿），浏览器直接打开即可看 |
 
 v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一个报告目录）与**登录门槛**
 （本地密码哈希，不是加密边界；忘记可在数据目录删 `auth.json` 重置）。首次运行先选**数据存储目录**

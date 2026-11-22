@@ -14,7 +14,7 @@
 
 ### 1.2 本次范围（模块清单）
 
-| 模块 | Playwright 文件 | 本次新增用例数 |
+| 模块 | Playwright 文件 | 用例数 |
 | --- | --- | ---: |
 | 全站骨架 / 项目二级导航 / 关于页 | `test_server_shell.py` | 7 |
 | 应用巡检项 / 数据库实例配置页 | `test_server_config.py` | 9 |
@@ -23,9 +23,12 @@
 | 慢 SQL / 日志 / 入口看板 / 接口调用分析 / 结构对比 | `test_server_observability.py` | 8 |
 | Flink CDC / RocketMQ / K8s / CMDB 管理页 | `test_server_integrations.py` | 11 |
 | 配置包导入页 | `test_server_bundle.py` | 6 |
-| **本次新增合计** | | **59** |
+| **以上 7 个模块小计（2026-11-22 重建，见 §7.4）** | | **59** |
+| 模型设置页（0038，2026-11-22 新增覆盖） | `test_server_llm_settings.py` | 12 |
+| 巡检实时明细进度（2026-11-22 新增覆盖） | `test_server_run_progress.py` | 3 |
+| **本清单合计** | | **74** |
 
-既有浏览器车道已覆盖、**本次不重复主写**的模块（复用其夹具与辅助函数）：登录 `test_server_login.py`（6）、项目建改删与三卡片 `test_server_projects.py`（7）、一键巡检与报告下载 `test_server_inspection.py`（4）、历史报告 `test_server_reports.py`（2）、主机监控 `test_server_monitoring.py`（3）、车道自身护栏 `test_server_lane.py`（5）。
+既有浏览器车道已覆盖、**本清单不重复主写**的模块（复用其夹具与辅助函数）：登录 `test_server_login.py`（6）、项目建改删与三卡片 `test_server_projects.py`（7）、一键巡检与报告下载 `test_server_inspection.py`（4）、历史报告 `test_server_reports.py`（2）、主机监控 `test_server_monitoring.py`（3）、车道自身护栏 `test_server_lane.py`（5）。
 
 历史遗留文件 `test_functional_comprehensive.py`（20 条，class 内弱断言 / print 跳过风格）**不纳入本次质量口径**，也不修改；它同样带 `browser` 标记，会被 `-m browser` 收集，但只读空项目页面、不连真实目标、不提交采集表单。
 
@@ -120,10 +123,10 @@
 
 | 编号 | 标题 | 优先级 | 前置条件 | 操作步骤 | 预期结果 | 对应函数 |
 | --- | --- | --- | --- | --- | --- | --- |
-| TC-SHELL-001 | 二级导航恰好 14 入口且高亮当前页 | P1 | 已登录超管 | 建空项目 → 进 `/projects/{slug}/targets` → 数 `nav.project-nav a` | 状态 200；恰好 14 个入口且顺序与宏一致；第 1 个有 `aria-current=page` 与 `active` | `test_server_shell.py::test_project_nav_has_exactly_fourteen_entries` |
-| TC-SHELL-002 | 侧栏全局入口按能力渲染 | P1 | 超管 + viewer 两会话 | 两者分别进首页 → 数 `nav.nav a` | 超管见「我的项目/项目管理/用户管理/项目授权/操作审计/关于 IIMS」；viewer 仅见前 2 与「关于 IIMS」，三个管理入口数为 0 | `test_server_shell.py::test_sidebar_global_entries_differ_by_role` |
-| TC-SHELL-003 | 关于页反证子进程临时数据目录 | P0 | 已登录超管 | 进 `/about` → 取整行「数据目录」值 | 状态 200；值含 `browser-live` 与 `/tmp`；不含真实用户目录或 `/var/lib/iims` | `test_server_shell.py::test_about_page_proves_child_process_uses_temp_data_dir` |
-| TC-SHELL-004 | viewer 进项目页但无全局管理入口 | P1 | 超管建项目并授权 viewer | viewer 进 `/projects/{slug}` | 状态 200；14 入口与历史报告可见；无「用户管理」；页面出现 viewer 用户名（无会话串台） | `test_server_shell.py::test_viewer_sees_project_but_no_global_admin_links` |
+| TC-SHELL-001 | 二级导航恰好 16 入口且高亮当前页 | P1 | 已登录超管 | 建空项目 → 进 `/projects/{slug}/targets` → 数 `nav.project-nav a` | 状态 200；`nav.project-nav a` 共 20 个（4 个组名链接 + **16 个入口**，4 组 16 入口两行分组）且顺序与宏一致；当前 tab 有 `aria-current=page` 与 `active`，非当前组 tab 行带 `hidden` 但全部渲染 | `test_server_shell.py::test_project_nav_has_exactly_fourteen_entries`（函数名保留历史编号，断言已是 16 入口口径） |
+| TC-SHELL-002 | 侧栏全局入口按能力渲染 | P1 | 超管 + viewer 两会话 | 两者分别进首页 → 数 `nav.nav a` | 超管见 7 个入口（工作台/我的项目/项目管理/用户管理/项目授权/**模型设置**/操作审计等）；viewer 仅 3 个，四个管理入口（含模型设置）数按 href 为 0 | `test_server_shell.py::test_sidebar_global_entries_differ_by_role` |
+| TC-SHELL-003 | 关于页反证子进程临时数据目录 | P0 | 已登录超管 | 进 `/about` → 取整行「数据目录」值 | 状态 200；值含 `browser-live`（隔离举证本体）；不含真实用户目录或 `/var/lib/iims`。**不断言 `/tmp` 字面量**——macOS 无 `--basetemp` 时临时根是 `/private/var/folders/...`（2026-11-22 全量回归踩过） | `test_server_shell.py::test_about_page_proves_child_process_uses_temp_data_dir` |
+| TC-SHELL-004 | viewer 进项目页但无全局管理入口 | P1 | 超管建项目并授权 viewer | viewer 进 `/projects/{slug}` | 状态 200；16 入口（按 `<a>` 元素断言——hidden 行文本不进 `inner_text`）与「巡检历史」可见；无全局管理入口；页面出现 viewer 用户名（无会话串台） | `test_server_shell.py::test_viewer_sees_project_but_no_global_admin_links` |
 | TC-SHELL-005 | 未知路由返回 404 | P2 | 已登录超管 | 进 `/no-such-page-at-all` | 状态 404；页面含「Not Found」（FastAPI 默认 JSON 404）——纯未知路由走框架 404，越权才走 HTML 404 页 | `test_server_shell.py::test_unknown_path_renders_404_page` |
 | TC-SHELL-006 | 主题切换写入 localStorage | P2 | 已登录超管 | 进首页 → 点 `.theme-toggle` → 再点一次 | `html[data-theme]` 在 `dark` / 无 之间切换；`localStorage['iims-theme']=='dark'` | `test_server_shell.py::test_theme_toggle_persists_in_local_storage` |
 | TC-SHELL-007 | 页脚显示版本号 | P2 | 已登录超管 | 进首页 → 读 `footer.footer` 整行 | 含 `IIMS v`；不含登录用户名 | `test_server_shell.py::test_footer_shows_version` |
@@ -161,7 +164,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | TC-ALT-001 | 告警列表空态与三格汇总 | P1 | 已登录超管，空项目 | 进 `/alerts` | 200；含「告警管理/告警概览」「当前筛选条件下没有告警记录。」；`ul.stats li` 中「未处理/已确认/已处理」各 1；规则页入口 1 个 | `test_server_alerts.py::test_alerts_list_empty_state_and_summary` |
 | TC-ALT-002 | `/alerts/rules` 静态段不被吞 | P0 | 同上 | 进 `/alerts/rules` | 200（非 404）；含「告警规则设置/阈值配置」 | `test_server_alerts.py::test_alert_rules_static_route_not_swallowed` |
-| TC-ALT-003 | 4 指标默认阈值 + 编辑表单 | P1 | 同上 | 进规则页 → 数表单 | 4 个指标标签与「默认」来源标记；表单 8 个 `warn_*/crit_*` 输入各 1 | `test_server_alerts.py::test_alert_rules_show_defaults_and_edit_form` |
+| TC-ALT-003 | 5 指标默认阈值 + 编辑表单 | P1 | 同上 | 进规则页 → 数表单 | 5 个指标（磁盘/内存/CPU/主从延迟/慢 SQL 条数）标签与「默认」来源标记；表单 10 个 `warn_*/crit_*` 输入各 1（期望值从 `_RULE_METRICS` × `DEFAULT_THRESHOLDS` 现算，指标再扩容自动跟随） | `test_server_alerts.py::test_alert_rules_show_defaults_and_edit_form` |
 | TC-ALT-004 | warning ≥ critical → 中文错误 | P1 | 同上 | 填合法阈值，把 disk warning 抬到 95（≥90）→ 提交 | 200；含「警戒阈值必须小于严重阈值」；该值回填 | `test_server_alerts.py::test_alert_rules_validation_warn_must_be_less_than_crit` |
 | TC-ALT-005 | viewer 规则页只读 | P1 | 授权 viewer | viewer 进 `/alerts/rules` | 200；含「你在该项目里的角色没有编辑权限。」；编辑表单数 0 | `test_server_alerts.py::test_viewer_rules_page_is_read_only` |
 | TC-ALT-006 | 趋势页空态与 5 种对象类型 | P1 | 已登录超管，空项目 | 进 `/trend` → 读下拉 → 切 `?scope=db_instance` | 含「该项目还没有主机，无法查询趋势。」；下拉 5 项顺序为 主机/数据库实例/Flink CDC 链路/RocketMQ 集群/K8s 集群；DB 同类空态 | `test_server_alerts.py::test_trend_page_empty_state_and_scope_options` |
@@ -344,4 +347,58 @@ uvicorn 输出落临时工作目录下的 `uvicorn.log`（夹具以 `tmp_path_fa
 
 - 若目标机器缺 Chromium，conftest 的 `browser` 夹具会 `pytest.skip(...)`（提示先跑 `playwright install chromium`），**不会让用例变红**，默认套件用 `-m "not browser"` 完全排除本车道。
 - 本环境已完成安装并实跑通过，故本次**无「未跑」项**。
+
+### 7.4 重建记录（2026-11-22）
+
+初稿的 59 条配套测试文件（`test_server_shell/config/admin/alerts/observability/integrations/bundle.py` +
+`_functional_helpers.py`）**只提交了本文档、测试文件本身从未入库**（任何分支 / worktree 均无）。
+本次按本文档用例表整体重建，函数名逐字对齐；同时新增两个文档未覆盖的最新功能模块：
+
+| 模块 | Playwright 文件 | 用例数 | 来源 |
+| --- | --- | ---: | --- |
+| §3.1-§3.7 全部 7 个模块 | `test_server_*.py` × 7 + `_functional_helpers.py` | 59 | **重建**（初稿声称但从未入库） |
+| 模型设置页（0038） | `test_server_llm_settings.py` | （见 §1.2） | **新增**（初稿时该功能不存在） |
+| 巡检实时明细进度（2026-11-22） | `test_server_run_progress.py` | （见 §1.2） | **新增** |
+
+重建时的**适配原则：文档是骨架、代码现实是权威**。各模块相对初稿的关键适配：
+
+- **shell**：14 入口 → 4 组 16 入口两行分组（`nav.project-nav a` 共 4 组名 + 16 入口）；侧栏超管 6 → 7 入口（新增「模型设置」）；TC-SHELL-003 删去 `/tmp` 字面量断言（macOS 默认临时根 `/private/var/folders/...`，见 §3.1 该行）。
+- **config**：保存按钮按 `button.primary` 定位（表单有两个 `type=submit`，另一个是「测试连通性」——绝不能点）；实例 `kind` 是 `<select>`。
+- **admin**：TC-ADM-003/004 按**行内**断言（整页搜「提升」/ slug 会误命中说明文案与下拉 label）；TC-ADM-005 先真实建一个用户制造带口令的审计行再验「不回显」。
+- **alerts**：4 指标 → **5 指标 / 10 输入**（`_RULE_METRICS` 现算期望值）；B9 负向给足其余必填参数保证 400 来自 scope 校验而非框架 422。
+- **observability**：路由全是项目作用域；空项目审计页状态是 `no_instance`（无实例分支优先于未载入）；KPI 标题以模板现值（「PV（请求数）」「错误数（ERROR）」）。
+- **integrations**：表单 action 带项目前缀（`/projects/{slug}/flink/links/new` 等）；CMDB 空态断言不带句号（有筛选时句中插「（当前筛选无匹配…）」）；TC-INT-009 先验超管「写入口 = 1」再验 viewer 的 0（防 count==0 恒真假绿）。
+- **bundle**：数表单按**内容区** `main form`（侧栏恒有注销表单）；提交前摘掉 `file` 的 `required` 让 POST 真发出去。
+
+重建过程中**钉出三个真实产品缺陷并已修复**（详见 §8）：
+1. 慢 SQL 明细 `.json` 端点被明细页动态段吞成**不可达死路由**（路由顺序坑第三次出现）；
+2. 同端点路由体漏传 `scope` 首参（真 uuid 必 500）；
+3. 告警规则页渲染 slow_sql_count 行但保存端点**静默丢弃**该行输入。
+
+---
+
+## 8. 产品疑点登记表（核对副产物）
+
+> 车道口径：**测试不修产品**。真缺陷经核实后修复（下表「已修复」组）；其余只登记，等产品决策。
+
+### 已修复（2026-11-22，随本次核对）
+
+| # | 缺陷 | 证据 | 修复 |
+| --- | --- | --- | --- |
+| 1 | 慢 SQL 明细 `.json` 端点**不可达**：明细页动态段 `/slow-sql/{instance_id}` 注册在前，`{instance_id}` 匹配含点号字符串 → `{uuid}.json` 整段被页面路由吞掉，JSON API 恒渲染 HTML | `routes_slow_sql.py` 路由顺序（旧 610/671 行）；离线用例只打"非法 uuid → 404"分支所以一直全绿 | 对调路由顺序 + 模块注释；`test_server_slow_sql_api.py::test_slow_sql_detail_json_with_project` 改用**真实实例 uuid** 钉 JSON 形状（architecture.md §路由注册顺序第 6 条已登记第三次出现） |
+| 2 | 同端点路由体漏传 `scope` 首参 → 真 uuid 必 `TypeError` 500（违反 AGENTS.md §2 第 9 条） | `routes_slow_sql.py` 旧 693 行调用 `list_by_instance(project_id, instance_id, …)` | 调用补 `scope` 首参 |
+| 3 | 告警规则页渲染 slow_sql_count 阈值行（`_RULE_METRICS` 5 指标）但保存端点 `form_values` 字面量停在四指标时代 → 用户修改被**静默丢弃** | `routes_alert_pages.py::save_alert_rules` 旧签名与 form_values | 补 `warn_/crit_slow_sql_count` 表单参数 + form_values 行；`test_server_alert_rules_page.py::test_save_slow_sql_count_thresholds` 钉住 |
+
+### 待决策（只登记，不修复）
+
+| # | 现象 | 证据 | 影响 / 建议 |
+| --- | --- | --- | --- |
+| 4 | 纯未知路由返回英文 `{"detail":"Not Found"}`（FastAPI 默认 JSON 404），与「面向用户文案一律中文」约定不一致；HTML 404 页专留给越权口径 | `test_server_shell.py::test_unknown_path_renders_404_page` | 是否给全站加中文兜底 404 是产品决策 |
+| 5 | 「收回授权」行内表单无二次确认，与删除用户的原生 confirm 口径不对称 | `test_server_admin.py` TC-ADM-004 | 误点即丢授权（有审计可查）；建议加确认或至少说明 |
+| 6 | `create_user` 校验失败不回填 username（与实例表单「中文错误 + 回填」体验不一致） | `test_server_admin.py` TC-ADM-002 | 体验不一致；改不改属产品决策 |
+| 7 | 审计页「口令不回显」依赖**写入端不记录**（detail 键集）而非渲染层过滤；现有 AST 守卫只扫 label 双向一致，不覆盖 detail 键白名单 | `test_server_admin.py` TC-ADM-005 | 纵深建议：渲染层对敏感 detail 键做二次过滤 |
+| 8 | 审计页 `no_instance` 态下「载入实时数据」链接仍渲染（点了只是回到同状态）；K8s 新建页「认证通道」提示指向编辑页才存在的凭据区 | `test_server_observability.py` / `test_server_integrations.py` | 多余入口 / 文案瑕疵 |
+| 9 | 检查项/实例表单存在冗余隐藏域 `target_id` / `instance_id`（create 路径不读）；「保存」按钮可达性依赖 `class="primary"`（测试与模板耦合点） | `test_server_config.py` | 无行为影响，登记备查 |
+| 10 | `check_csrf` 在 handler 内首行，但 FastAPI 需先完整解析 multipart body → CSRF 拒绝发生在上传字节已传输之后 | `test_server_bundle.py` TC-BND-004 | 既有设计（无落盘副作用）；带宽开销可接受 |
+| 11 | 新建供应商默认「已启用」：DAO `create_provider` 的 `enabled=True` 默认值在还没填 Base URL 时就生效，与 flash「请补全服务地址与 API Key」的中间态语义略有张力（`resolve_config` 因缺 Base URL 跳过该级，无功能影响） | `test_server_llm_settings.py` | 语义瑕疵；如改，未配置完整前显「未就绪」更贴切 |
 

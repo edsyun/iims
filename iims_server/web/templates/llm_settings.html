@@ -65,42 +65,48 @@
           {{ '已启用' if selected.enabled else '已停用' }}</span>
       </div>
       <div class="card-b">
-        <form method="post" action="{{ base }}/providers/{{ selected.id }}" class="form grid-form">
+        <form method="post" action="{{ base }}/providers/{{ selected.id }}" class="form">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <label class="field"><span>名称</span>
-            <input name="name" value="{{ provider_form.get('name', selected.name) }}" required>
-          </label>
-          <label class="field"><span>Base URL</span>
-            <input name="base_url" value="{{ provider_form.get('base_url', selected.base_url) }}"
-                   placeholder="OpenAI 兼容填到 /v1（如 https://api.example.com/v1）；Anthropic 填域名根">
-          </label>
-          <label class="field"><span>API 格式</span>
-            <select name="api_format">
-              {% for f in api_formats %}
-              <option value="{{ f.value }}"
-                {% if (provider_form.get('api_format', selected.api_format)) == f.value %}selected{% endif %}>
-                {{ f.label }}</option>
-              {% endfor %}
-            </select>
-          </label>
-          <label class="field"><span>API Key</span>
-            <input type="password" name="api_key" autocomplete="new-password"
-                   placeholder="{{ '已设置——留空保持不变' if selected.api_key_set else '输入 API Key' }}">
-          </label>
-          <p class="muted">
-            {% if selected.api_key_set and selected.api_key_ok %}API Key 已设置（不回显，留空保持不变）。
-            {% elif selected.api_key_set %}API Key {{ selected.api_key_reason }}——重新保存一次即可修复。
-            {% else %}API Key 未设置（本地免鉴权服务可不填）。{% endif %}
-          </p>
-          <label class="check"><input type="checkbox" name="clear_api_key" value="1"> 清除已保存的 API Key</label>
-          <label class="check">
-            <input type="checkbox" name="enabled" value="1"
-              {% if (provider_form.get('enabled') if provider_form else ('1' if selected.enabled else '')) == '1' %}checked{% endif %}>
-            启用该供应商
-          </label>
-          <div class="actions">
-            <button type="submit" class="btn primary">保存</button>
-            <a class="btn" href="{{ base }}">返回列表</a>
+          <div class="g4 llm-fields">
+            <label class="field"><span>名称</span>
+              <input name="name" value="{{ provider_form.get('name', selected.name) }}" required>
+            </label>
+            <label class="field"><span>Base URL</span>
+              <input name="base_url" value="{{ provider_form.get('base_url', selected.base_url) }}"
+                     placeholder="OpenAI 兼容填到 /v1；Anthropic 填域名根">
+              <small>OpenAI 兼容填到 /v1（如 https://api.example.com/v1）；Anthropic 填域名根</small>
+            </label>
+            <label class="field"><span>API 格式</span>
+              <select name="api_format">
+                {% for f in api_formats %}
+                <option value="{{ f.value }}"
+                  {% if (provider_form.get('api_format', selected.api_format)) == f.value %}selected{% endif %}>
+                  {{ f.label }}</option>
+                {% endfor %}
+              </select>
+              <small>网关按格式拼接请求路径与鉴权头</small>
+            </label>
+            <label class="field"><span>API Key</span>
+              <input type="password" name="api_key" autocomplete="new-password"
+                     placeholder="{{ '已设置——留空保持不变' if selected.api_key_set else '输入 API Key' }}">
+              <small>
+                {% if selected.api_key_set and selected.api_key_ok %}已设置（不回显，留空保持不变）
+                {% elif selected.api_key_set %}{{ selected.api_key_reason }}——重新保存一次即可修复
+                {% else %}未设置（本地免鉴权服务可不填）{% endif %}
+              </small>
+            </label>
+          </div>
+          <div class="llm-form-foot">
+            <label class="check"><input type="checkbox" name="clear_api_key" value="1"> 清除已保存的 API Key</label>
+            <label class="check">
+              <input type="checkbox" name="enabled" value="1"
+                {% if (provider_form.get('enabled') if provider_form else ('1' if selected.enabled else '')) == '1' %}checked{% endif %}>
+              启用该供应商
+            </label>
+            <div class="actions">
+              <button type="submit" class="btn primary">保存</button>
+              <a class="btn" href="{{ base }}">返回列表</a>
+            </div>
           </div>
         </form>
         <details class="llm-danger">
@@ -159,65 +165,80 @@
         {% endif %}
 
         {# 添加 / 编辑模型（编辑态由 ?edit_model= 进入；顶层 form，绝不嵌套） #}
-        <form id="model-form" method="post" class="form grid-form"
+        <form id="model-form" method="post" class="form llm-model-form"
               action="{{ base }}/providers/{{ selected.id }}/models{% if editing %}/{{ editing.id }}{% endif %}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <h3>{% if editing %}编辑模型：{{ editing.model_id }}{% else %}添加模型{% endif %}</h3>
-          <label class="field"><span>模型 ID</span>
-            <input name="model_id" value="{{ model_form.get('model_id') or (editing.model_id if editing else '') }}"
-                   placeholder="如 qwen2.5-7b-instruct" required>
-          </label>
-          <label class="field"><span>上下文窗口</span>
-            <input name="context_window" inputmode="numeric"
-                   value="{{ model_form.get('context_window') or (editing.context_window if editing else '') }}"
-                   placeholder="token 数，留空表示未知">
-          </label>
-          <label class="field"><span>最大输出 Token</span>
-            <input name="max_output_tokens" inputmode="numeric"
-                   value="{{ model_form.get('max_output_tokens') or (editing.max_output_tokens if editing else '') }}"
-                   placeholder="留空交给服务端默认上限">
-          </label>
+          <div class="llm-form-head">
+            <h3>{% if editing %}编辑模型：{{ editing.model_id }}{% else %}添加模型{% endif %}</h3>
+          </div>
+          <div class="g3 llm-fields">
+            <label class="field"><span>模型 ID</span>
+              <input name="model_id" value="{{ model_form.get('model_id') or (editing.model_id if editing else '') }}"
+                     placeholder="如 qwen2.5-7b-instruct" required>
+              <small>调用 API 时的 model 参数原样透传</small>
+            </label>
+            <label class="field"><span>上下文窗口</span>
+              <input name="context_window" inputmode="numeric"
+                     value="{{ model_form.get('context_window') or (editing.context_window if editing else '') }}"
+                     placeholder="token 数，留空表示未知">
+              <small>留痕字段；当前链路不据此截断</small>
+            </label>
+            <label class="field"><span>最大输出 Token</span>
+              <input name="max_output_tokens" inputmode="numeric"
+                     value="{{ model_form.get('max_output_tokens') or (editing.max_output_tokens if editing else '') }}"
+                     placeholder="留空交给服务端默认上限">
+              <small>配置后作为输出上限；Anthropic 格式缺省兜 4096</small>
+            </label>
+          </div>
           <details class="llm-adv" {% if editing %}open{% endif %}>
             <summary>高级配置</summary>
-            <fieldset>
-              <legend>输入类型</legend>
-              <label class="check"><input type="checkbox" checked disabled> 文本</label>
-              {% for kind, label in [('image', '图片'), ('video', '视频'), ('pdf', 'PDF')] %}
-              <label class="check">
-                <input type="checkbox" name="input_{{ kind }}" value="1"
-                  {% if (model_form.get('input_' ~ kind) == '1') or (not model_form and editing and kind in editing.input_kinds) %}checked{% endif %}>
-                {{ label }}
+            <div class="g2">
+              <fieldset>
+                <legend>输入类型</legend>
+                <label class="check"><input type="checkbox" checked disabled> 文本</label>
+                {% for kind, label in [('image', '图片'), ('video', '视频'), ('pdf', 'PDF')] %}
+                <label class="check">
+                  <input type="checkbox" name="input_{{ kind }}" value="1"
+                    {% if (model_form.get('input_' ~ kind) == '1') or (not model_form and editing and kind in editing.input_kinds) %}checked{% endif %}>
+                  {{ label }}
+                </label>
+                {% endfor %}
+              </fieldset>
+              <fieldset>
+                <legend>模型能力</legend>
+                {% for cap, label in [('structured', '结构化输出'), ('web_search', '原生联网搜索'), ('system_message', '对话中系统消息')] %}
+                <label class="check">
+                  <input type="checkbox" name="cap_{{ cap }}" value="1"
+                    {% if (model_form.get('cap_' ~ cap) == '1') or (not model_form and editing and cap in editing.capabilities) %}checked{% endif %}>
+                  {{ label }}
+                </label>
+                {% endfor %}
+              </fieldset>
+            </div>
+            <div class="g2">
+              <label class="field"><span>推理等级（从低到高，逗号分隔）</span>
+                <input name="reasoning_levels"
+                       value="{{ model_form.get('reasoning_levels') or (','.join(editing.reasoning_levels) if editing else '') }}"
+                       placeholder="如 low,medium,high">
+                <small>留痕字段（如 low,medium,high）</small>
               </label>
-              {% endfor %}
-            </fieldset>
-            <fieldset>
-              <legend>模型能力</legend>
-              {% for cap, label in [('structured', '结构化输出'), ('web_search', '原生联网搜索'), ('system_message', '对话中系统消息')] %}
-              <label class="check">
-                <input type="checkbox" name="cap_{{ cap }}" value="1"
-                  {% if (model_form.get('cap_' ~ cap) == '1') or (not model_form and editing and cap in editing.capabilities) %}checked{% endif %}>
-                {{ label }}
+              <label class="field"><span>推理参数映射（JSON 对象，留痕字段）</span>
+                <textarea name="reasoning_param_map" rows="3"
+                          placeholder='如 {"high": {"reasoning_effort": "high"}}'>{{ model_form.get('reasoning_param_map') or (editing.reasoning_param_map if editing else '') }}</textarea>
+                <small>留痕字段；推理等级 → 该模型的请求参数映射</small>
               </label>
-              {% endfor %}
-            </fieldset>
-            <label class="field"><span>推理等级（从低到高，逗号分隔）</span>
-              <input name="reasoning_levels"
-                     value="{{ model_form.get('reasoning_levels') or (','.join(editing.reasoning_levels) if editing else '') }}"
-                     placeholder="如 low,medium,high">
-            </label>
-            <label class="field"><span>推理参数映射（JSON 对象，留痕字段）</span>
-              <textarea name="reasoning_param_map" rows="3"
-                        placeholder='如 {"high": {"reasoning_effort": "high"}}'>{{ model_form.get('reasoning_param_map') or (editing.reasoning_param_map if editing else '') }}</textarea>
-            </label>
+            </div>
           </details>
-          <label class="check">
-            <input type="checkbox" name="enabled" value="1"
-              {% if (model_form.get('enabled') if model_form else ('1' if (not editing or editing.enabled) else '')) == '1' %}checked{% endif %}>
-            启用该模型
-          </label>
-          <div class="actions">
-            <button type="submit" class="btn primary">保存</button>
-            {% if editing %}<a class="btn" href="{{ base }}?provider={{ selected.id }}">取消编辑</a>{% endif %}
+          <div class="llm-form-foot">
+            <label class="check">
+              <input type="checkbox" name="enabled" value="1"
+                {% if (model_form.get('enabled') if model_form else ('1' if (not editing or editing.enabled) else '')) == '1' %}checked{% endif %}>
+              启用该模型
+            </label>
+            <div class="actions">
+              <button type="submit" class="btn primary">保存</button>
+              {% if editing %}<a class="btn" href="{{ base }}?provider={{ selected.id }}">取消编辑</a>{% endif %}
+            </div>
           </div>
         </form>
       </div>
@@ -226,19 +247,21 @@
     <section class="card">
       <div class="card-header"><h2>测试连接</h2></div>
       <div class="card-b">
-        <form method="post" action="{{ base }}/test" class="inline-form llm-test">
+        <form method="post" action="{{ base }}/test" class="llm-test">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <input type="hidden" name="provider_id" value="{{ selected.id }}">
-          <label class="field"><span>模型</span>
-            <select name="model_row_id">
-              {% for m in models %}{% if m.enabled %}
-              <option value="{{ m.id }}" {% if editing and editing.id == m.id %}selected{% endif %}>{{ m.model_id }}</option>
-              {% endif %}{% endfor %}
-            </select>
-          </label>
-          <button type="submit" class="btn">测试连接</button>
+          <div class="llm-test-row">
+            <label class="field"><span>模型</span>
+              <select name="model_row_id">
+                {% for m in models %}{% if m.enabled %}
+                <option value="{{ m.id }}" {% if editing and editing.id == m.id %}selected{% endif %}>{{ m.model_id }}</option>
+                {% endif %}{% endfor %}
+              </select>
+            </label>
+            <button type="submit" class="btn">测试连接</button>
+          </div>
         </form>
-        <p class="muted">对已保存的配置发送一条极小请求（先保存再测试；超时上限沿用 IIMS_LLM_TIMEOUT_SECONDS，默认 30 秒）。</p>
+        <p class="muted llm-test-note">对已保存的配置发送一条极小请求（先保存再测试；超时上限沿用 IIMS_LLM_TIMEOUT_SECONDS，默认 30 秒）。</p>
       </div>
     </section>
   {% else %}

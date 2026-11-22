@@ -75,7 +75,12 @@ mock 整轮巡检落盘与状态栏 / **不自动弹预览** / 预览入口 / �
 ```bash
 .venv/bin/python -m pytest -q                                          # 单元测试
 QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/smoke_ui.py         # 界面离屏冒烟
+.venv311/bin/python -m pytest -m browser -q --ignore=tests/test_ui.py  # 浏览器车道（opt-in）
 ```
+
+**浏览器渲染层的功能用例**（真 Chromium + 真 uvicorn）不属离线口径，单独住 `tests/browser/`；
+约束见 [`browser-testing.md`](browser-testing.md)，逐模块用例清单与覆盖矩阵见
+[`playwright-functional-testcases.md`](playwright-functional-testcases.md)。
 
 本仓库**没有**配置 linter / formatter（`pyproject.toml` 里无 ruff / black 配置），
 不要凭空发明 lint 命令。

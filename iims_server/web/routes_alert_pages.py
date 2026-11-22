@@ -390,11 +390,14 @@ def save_alert_rules(
     crit_cpu_usage: str = Form(""),
     warn_db_replication_lag: str = Form(""),
     crit_db_replication_lag: str = Form(""),
+    warn_slow_sql_count: str = Form(""),
+    crit_slow_sql_count: str = Form(""),
     conn: sqlite3.Connection = Depends(deps.get_conn),
     scope: Scope = Depends(deps.get_scope),
     user: User = Depends(deps.get_current_user),
 ) -> Any:
-    """保存告警规则：八个字段（四指标 × 两档）全部必填，校验通过后 UPSERT。"""
+    """保存告警规则：十个字段（五指标 × 两档，与 ``_RULE_METRICS`` 逐项对应）全部必填，
+    校验通过后 UPSERT。"""
     project = _load_project(scope, conn, project_id)
     if not project:
         response = render(request, "404.html")
@@ -403,12 +406,13 @@ def save_alert_rules(
 
     deps.check_csrf(request, csrf_token)
 
-    # 按指标分组校验
+    # 按指标分组校验（字段集必须与 _RULE_METRICS 同步——漏一项就是"页面可编辑但保存被静默丢弃"）
     form_values = {
         "disk_usage": (warn_disk_usage, crit_disk_usage),
         "memory_usage": (warn_memory_usage, crit_memory_usage),
         "cpu_usage": (warn_cpu_usage, crit_cpu_usage),
         "db_replication_lag": (warn_db_replication_lag, crit_db_replication_lag),
+        "slow_sql_count": (warn_slow_sql_count, crit_slow_sql_count),
     }
 
     parsed: dict[str, dict[str, float]] = {}
@@ -448,7 +452,7 @@ def save_alert_rules(
             message="",
         )
 
-    # 全部校验通过，写库（单事务，八行一起）
+    # 全部校验通过，写库（单事务，十行一起）
     alert_rules.set_rules(scope, conn, project_id, parsed, enabled=True)
 
     # 写审计
