@@ -53,6 +53,10 @@ v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一
 **旧文件不删除**）。（v0.3 设计稿已归档，见 `docs/_archive/README.md`。）
 远程 `origin` = `https://git.tcc-cloud.com/tccpsp/psp-iims.git`，**日常提交在 `develop`**（见 §7）。
 
+**许可证**：Apache-2.0（2026-11-23 拍板，版权主体为个人）——根目录 `LICENSE` / `NOTICE`
+是唯一权威，`pyproject.toml` 的 license 元数据与之同步；贡献即同意按 Apache-2.0
+（含显式专利授权）授权，贡献者流程见 `CONTRIBUTING.md`。
+
 ---
 
 ## 2. 硬性边界（违反即视为 bug）

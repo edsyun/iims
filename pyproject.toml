@@ -5,6 +5,14 @@ name = "iims"
 dynamic = ["version"]
 description = "Intelligent Inspection Management System（IIMS）—— 服务端智能巡检系统（HTTPS / 数据库 / 主机 / 中间件 + 告警 + AI 解读）"
 requires-python = ">=3.11"
+# 许可证（2026-11-23 拍板 Apache-2.0）：license-files 让 sdist/wheel 同时携带
+# LICENSE 与 NOTICE（NOTICE 是第三方依赖清单与义务说明的唯一权威）。
+license = {text = "Apache-2.0"}
+classifiers = [
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+]
 dependencies = [
     "requests>=2.31",
     "certifi>=2023.7.22",
@@ -50,6 +58,8 @@ browser = [
 version = {attr = "iims_server.__version__"}
 
 [tool.setuptools]
+license-files = ["LICENSE", "NOTICE"]
+
 # 必须显式声明包列表：扁平布局下 setuptools 自动发现会把根目录的 assets/ 也当成
 # 顶层包（缺 __init__.py 也不例外），导致 `pip install -e .` 报
 # "Multiple top-level packages discovered"。docs/ 在 setuptools 的默认排除列表里，
