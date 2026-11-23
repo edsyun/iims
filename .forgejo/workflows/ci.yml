@@ -81,16 +81,12 @@ jobs:
 
       - name: 起服并跑 29 项冒烟
         run: |
-          # checkout 目录里没有 gitignore 的 .env，compose 会退回默认的生产绝对路径
-          # /mnt/disk1/...，macOS Docker Desktop 未共享该路径 → mounts denied。
-          # 这里把三个宿主目录变量内联指向仓库内的临时目录（在 Docker 共享范围内）。
-          mkdir -p .ci-runtime/data .ci-runtime/secret .ci-runtime/log
-          IIMS_DATA_HOST_DIR=./.ci-runtime/data \
-          IIMS_SECRET_HOST_DIR=./.ci-runtime/secret \
-          APP_LOG_DIR=./.ci-runtime/log \
+          # runs-on:[host] 的 job 在 runner 容器内部执行，checkout 是容器内路径，
+          # 宿主 bind mount 会 "mounts denied"。用 CI override 把三个挂载换成 named
+          # volume（daemon 自管理，不涉及宿主路径共享）；8643 端口避让本地常驻服务。
           IIMS_HOST_PORT=8643 \
           IIMS_ADMIN_PASSWORD='CiSecret123' IIMS_ADMIN_USERNAME='ci-admin' \
-            docker compose up -d
+            docker compose -f docker-compose.yml -f .forgejo/docker-compose.ci.yml up -d
           for i in $(seq 1 30); do
             if curl -fs http://127.0.0.1:8643/healthz >/dev/null 2>&1; then break; fi
             sleep 2
@@ -99,7 +95,7 @@ jobs:
           IIMS_SMOKE_HOST='http://127.0.0.1:8643' \
           IIMS_SMOKE_USER='ci-admin' IIMS_SMOKE_PASSWORD='CiSecret123' \
             python3 scripts/smoke_docker.py
-          docker compose down
+          docker compose -f docker-compose.yml -f .forgejo/docker-compose.ci.yml down -v
 
   # ── CI-C：tag 发布（vX.Y.Z）：全量测试 + 打包 ──────────────────────
   release:

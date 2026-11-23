@@ -1,0 +1,21 @@
+# CI docker-smoke 专用覆盖：把宿主机 bind mount 换成 named volume。
+#
+# 为什么需要：runner 的 `runs-on: [host]` job 实际在 runner 容器内部执行，
+# checkout 位于容器内路径（如 /data/.cache/act/.../hostexecutor）。若沿用
+# docker-compose.yml 的 `${IIMS_DATA_HOST_DIR}:/var/lib/iims` bind mount，
+# 传给宿主 Docker daemon 的是容器内路径 → "mounts denied: not shared from host"。
+# named volume 由 daemon 自行管理，不涉及宿主路径共享，CI 里可用。
+#
+# 用法（在 ci.yml 的 docker-smoke job）：
+#   docker compose -f docker-compose.yml -f .forgejo/docker-compose.ci.yml up -d
+services:
+  iims:
+    volumes:
+      - iims-ci-data:/var/lib/iims
+      - iims-ci-secret:/etc/iims
+      - iims-ci-log:/app/log:ro
+
+volumes:
+  iims-ci-data:
+  iims-ci-secret:
+  iims-ci-log:
