@@ -62,3 +62,4 @@ AGENTS.md.backup.*
 /docs/reference/doris/doris_slow_report/
 /docs/reference/mysql/mysql_slow_report/
 /docs/reference/mysql/lowsql.261119/
+.coverage
