@@ -41,7 +41,9 @@ jobs:
       - name: 安装 gitleaks（容器无预装，按 runner 架构取官方二进制）
         run: |
           ARCH=$(uname -m | sed 's/aarch64/arm64/;s/x86_64/amd64/')
-          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_${ARCH}.tar.gz" -o /tmp/g.tgz
+          # 从 GitHub 下载偶发 HTTP/2 stream 中断（curl 18），重试避免网络抖动误伤 CI
+          curl -sSfL --retry 3 --retry-delay 2 --retry-all-errors \
+            "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_${ARCH}.tar.gz" -o /tmp/g.tgz
           tar xzf /tmp/g.tgz -C /usr/local/bin gitleaks
 
       - name: 密钥扫描（gitleaks，工作树；全历史扫描走本地 gate 脚本）
