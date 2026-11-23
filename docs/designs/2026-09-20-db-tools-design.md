@@ -118,7 +118,7 @@ iims_server/web/templates/db_tools.html
 
 ### 4.1 库列表
 
-一条 `information_schema.SCHEMATA`，过滤 `information_schema` / `performance_schema` / `mysql` / `sys` + 请求方的前缀（`?prefix=dfrhn_`）。**不缓存、不落库**，每次现查。
+一条 `information_schema.SCHEMATA`，过滤 `information_schema` / `performance_schema` / `mysql` / `sys` + 请求方的前缀（`?prefix=demo_`）。**不缓存、不落库**，每次现查。
 
 ### 4.2 结构快照：每个库 4 条批量查询
 
@@ -566,7 +566,7 @@ class IgnoreOptions:
 
 | # | 未决 | 我的建议 | 影响 |
 | --- | --- | --- | --- |
-| **U1** | golden fixture 用哪两份 dump、以及**是否可以把内部表结构提交进仓库** | 用 `dfrhn_base_test.sql`（27 表）+ `dfrhn_pos_test.sql`（72 表），清理掉 `CREATE DATABASE` 段（那行 `COLLATE` 是无效 SQL）后入库；若内部结构不便入库，就退化成"测试内手动构造的快照字面量"，覆盖率略降但无外部依赖 | 只影响测试的输入来源，不影响设计 |
+| **U1** | golden fixture 用哪两份 dump、以及**是否可以把内部表结构提交进仓库** | 用 `demo_base_test.sql`（27 表）+ `demo_pos_test.sql`（72 表），清理掉 `CREATE DATABASE` 段（那行 `COLLATE` 是无效 SQL）后入库；若内部结构不便入库，就退化成"测试内手动构造的快照字面量"，覆盖率略降但无外部依赖 | 只影响测试的输入来源，不影响设计 |
 | **U2** | 是否需要"上一次对比结果"对比（同一对库两次对比的差异） | 不做（依赖落库，D3/D7 已排除） | — |
 | **U3** | 对比是否需要支持"跨项目"选库（超级管理员跨项目比） | 不做：跨项目读取会让 `scope` 从"项目内"破一个口子，与本功能的定位不符 | 若将来要做，需先改规格的行级过滤章节 |
 

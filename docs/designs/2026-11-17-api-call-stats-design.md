@@ -6,14 +6,14 @@
 
 ## 1. 定位与目标
 
-在服务端新增「接口调用分析」能力：解析 Doris 应用日志（`dfrhn_db.log_record`）里的
+在服务端新增「接口调用分析」能力：解析 Doris 应用日志（`demo_db.log_record`）里的
 接口调用行，按天聚合出每个接口的调用量 / 平均响应时间 / P95 / 失败信号，夜间跑批落
 SQLite；Web 看板只读聚合表展示「每日接口调用排名」，用于定位高频接口与慢接口、
 支撑性能调优。与 OpenResty 入口看板互补：那边看入口网关流量，这边看服务间 Call API 调用。
 
 ## 2. 数据源与提取口径（生产验证，勿改）
 
-- 库表：**`dfrhn_db.log_record`**（注意不是 `dfr_db`；FE `SHOW DATABASES` 确认）。
+- 库表：**`demo_db.log_record`**（注意不是 `demo_db`；FE `SHOW DATABASES` 确认）。
   过滤维度 `GEN_DAY`（int YYYYMMDD 分区）+ `TENANT_ID`（与日志页 `DEFAULT_TENANT_ID`
   同源 env `IIMS_LOG_TENANT_ID`，单租户口径）。
 - 接口调用日志模板（`LOGGER_CLASS=cn.marmot.common.log.LogAspect`，全 INFO 级）：
@@ -31,8 +31,8 @@ SQLite；Web 看板只读聚合表展示「每日接口调用排名」，用于�
 
 ### 三类数据质量口径（页面脚注是契约）
 
-1. **空路径组占 40%+**：`Call API:[]` 业务侧切面未记录路径（集中在 dfr-product /
-   dfr-starfish / dfr-stats / dfr-base），IIMS 侧无法补救。`REGEXP_EXTRACT` 无匹配
+1. **空路径组占 40%+**：`Call API:[]` 业务侧切面未记录路径（集中在 demo-product /
+   demo-starfish / demo-stats / demo-base），IIMS 侧无法补救。`REGEXP_EXTRACT` 无匹配
    返回空串 → 天然聚成 `api=''` 组**照存**；排名在页面侧过滤（`rank_rows`），
    查询侧不丢数据；汇总卡片呈现「未记录路径 N 次」。
 2. **两类失败信号互补、不合并**：`err_cnt` = 响应码提取到且 ≠ `ok` 的行数
@@ -46,7 +46,7 @@ SQLite；Web 看板只读聚合表展示「每日接口调用排名」，用于�
 ## 3. 架构
 
 ```
-Doris dfrhn_db.log_record
+Doris demo_db.log_record
   → log_query 白名单 api.call_stats / api.failure_stats（ttl=0，跑批中间产物不缓存）
   → api_call_stats.merge_stats（纯函数：failure 行并入同 (source, api) 组）
   → SQLite log_api_daily（迁移 0032，dao/log_api_daily.replace_day 先删后写幂等）

@@ -17,7 +17,7 @@
 
 | 维度 | Doris 主链路（已实现） | **lite 版（本设计）** |
 | --- | --- | --- |
-| 数据源 | Vector → Doris `dfr_db.log_ngx_access`（原始行 30 天） | 共享目录里的 `access.jsonl`（logrotate 保留 14 天） |
+| 数据源 | Vector → Doris `demo_db.log_ngx_access`（原始行 30 天） | 共享目录里的 `access.jsonl`（logrotate 保留 14 天） |
 | 明细/取证 | 原始行可回查（request_id） | **只有聚合，无明细**（扫描式，零状态） |
 | 依赖 | Doris 实例 + Vector 常驻 | 无中间件（一个只读目录） |
 | 页面 | `/projects/{id}/ngx` | **同一页，`source=lite` 数据源切换** |
@@ -54,14 +54,14 @@ lite 的 `collect` 与 Doris 的 `collect` 在路由层汇合于同一套装配�
 
 | 方案 | 形态 | 取舍 |
 | --- | --- | --- |
-| **A 共享目录挂载（推荐）** | 入口机 `/data/openresty/logs/` 以 NFS/SMB **只读**导出 → IIMS 宿主机挂载 → compose volumes bind 进容器，**每台一个子目录**（`base_dir/dfr-nginx1/`、`base_dir/dfr-nginx2/`） | 与立项原意一致；实现最薄。安全收口：导出 `ro` + 仅对 IIMS 服务器 IP 放行 + 入口机 ufw 只加一条；**nginx 绝不直接写 NFS**（本地写 + logrotate 后共享出来，edge_json 手册 §3.4 现状已满足——共享的是 `/data/openresty/logs/` 整目录） |
+| **A 共享目录挂载（推荐）** | 入口机 `/data/openresty/logs/` 以 NFS/SMB **只读**导出 → IIMS 宿主机挂载 → compose volumes bind 进容器，**每台一个子目录**（`base_dir/demo-nginx1/`、`base_dir/demo-nginx2/`） | 与立项原意一致；实现最薄。安全收口：导出 `ro` + 仅对 IIMS 服务器 IP 放行 + 入口机 ufw 只加一条；**nginx 绝不直接写 NFS**（本地写 + logrotate 后共享出来，edge_json 手册 §3.4 现状已满足——共享的是 `/data/openresty/logs/` 整目录） |
 | B SSH 拉取 | IIMS 定时 `scp/rsync` 拉入口机日志到本地同样目录结构 | 免 NFS 攻击面，但要解决凭据（复用 S5 主机凭据先例）与调度时机，多一个状态面 |
 
 > 方案 A 的 `node` 维度 = 子目录名——这是 `edge_json` 格式**没有 `node` 字段**的补法
 > （Doris 版由 Vector enrich 注入 `.node`）。**扫描器按目录枚举节点、不写死节点名**。
 > 现场实况（2026-11-16 部署定稿）：宿主目录经 compose `APP_LOG_DIR`（默认
 > `/mnt/disk1/work/psp/iims/app-log`）以 `:ro` 挂到容器 `/app/log`，其下子目录为
-> `web01/`、`web02/`，与 Vector 手册节点名（`dfr-nginx1` / `dfr-nginx2`）不同名——
+> `web01/`、`web02/`，与 Vector 手册节点名（`demo-nginx1` / `demo-nginx2`）不同名——
 > v1 lite 不展示节点维度、跨节点聚合不受影响；将来若需两版**逐节点**对比，
 > 再做子目录改名 / 映射，两版数字才可比。
 > 目录不存在/为空 = lite 不可用，页面走失败态，**绝不显示 0**。

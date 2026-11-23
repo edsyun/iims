@@ -99,3 +99,34 @@
 - **git 层面**：删除与修改都在未提交的工作树上；提交前可 `git restore --staged . && git checkout -- <path>`
   整体找回；即便提交，45 个文件仍在内部仓历史中（orphan 公开分支才真正不带历史）。
 - **`.py` 替换**：`git checkout -- <file>` 逐文件回退。
+
+---
+
+## 5. 第二批（2026-11-23 晚）：文档面脱敏
+
+**范围**：排除清单 17 文件 + 根部 README / AGENTS / CHANGELOG + 宽口径复扫追加的 3 个
+（`ngx-lite-dashboard-design`、`weekly-inspection-report-design`、`architecture.md`——首扫窄口径
+漏网，宽口径补抓）。
+
+**统一映射**：`docker.tcc-cloud.com→registry.example.com`；`psp.tcc-cloud.com→iims.example.com`；
+`tcc-cloud.com→example.com`；`10.178.8.→192.0.2.`；`10.190.2. / 10.191.5.→198.51.100.`；
+`10.196.104.→203.0.113.`；`10.233.→198.18.`；`cdf-hn→example`；`cdf-sa→demo`；`possvc→demo-app`；
+`posstore→demo-test`；`dfrhn_ / dfr_db→demo_db / demo_`；`dfr-→demo-`；`三亚→示例站点`；
+`中免→示例客户`；示例位 `10.0.0.→192.0.2.`。
+
+**⚠ 发现并清除真实明文凭据**：`docs/dev/image-build-guide.md` 内 5 处
+`DOCKER_PASSWORD='Fts-123456'` 与 `docker login -p 'Fts-123456'`（内网镜像仓 Jenkins 账号口令，
+gitleaks 默认规则未覆盖该形态）→ 全部替换为占位符。**建议立即轮换该镜像仓口令**——它已长期
+存在于内部仓历史与 Jenkins 配置中；公开仓走 orphan 方案不带历史，不受影响。
+
+**其他**：AGENTS origin 行中性化（git.example.com → 「公司内网 GitLab，地址仅内网」）、
+forgejo 用户名占位化；CHANGELOG 发布机制段镜像地址中性化、脱敏条目移除客户域名系列描述。
+
+**验证**：宽口径（10/8 私网全段 + cdf-/dfr-/possvc/三亚/Fts-）复扫公开保留区 **0 残留**；
+`check_doc_links.py` 75 文件零断链。
+
+**截图**：`user-manual/images/` 28 张**默认保持排除**（最严口径，未逐张核验）；
+重拍或逐张核验通过后再从排除清单移除。
+
+**排除清单更新**：`exclude_files` 清空——20 个文件全部脱敏转公开保留；
+公开仓排除面收敛为「plans/ prompts/ _archive/ 整目录 + 截图目录待核验」。

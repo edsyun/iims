@@ -15,19 +15,19 @@
 | # | 确认项 | 核对动作 | 责任方 |
 | --- | --- | --- | --- |
 | 1 | **A13 口径**：整套入口（3 个 server）未上线，还是仅 IIMS 未上线？ | 一句话确认 | 决策人 |
-| 2 | **D0 验收输出**（备机 `/iims` 归属修复的原始证据） | `curl -sk --resolve possvc-offline.cdf-hn.com:443:10.178.8.112 https://possvc-offline.cdf-hn.com/iims/` 返回 IIMS 页面（与 `.111` 一致）+ 两台 `openresty -T` 存档 `diff -u` | 运维 |
+| 2 | **D0 验收输出**（备机 `/iims` 归属修复的原始证据） | `curl -sk --resolve demo-offline.example.com:443:192.0.2.112 https://demo-offline.example.com/iims/` 返回 IIMS 页面（与 `.111` 一致）+ 两台 `openresty -T` 存档 `diff -u` | 运维 |
 | 3 | **人工消费者排查**（生产机侧 ①–④，§5） | cron/自建脚本、`tail -f` 常驻、awk 列号、logrotate 双份规则——两台各跑一次留痕 | 运维 |
 
 > A13 = 「仅 IIMS 未上线」时走 **§8 降级路径 B**，不要按本文主方案（A）实施。
 
 ## 2. 现场配置基线与归属警示（2026-11-14 按现场 `nginx.conf` 核对）
 
-- 三 server 结构：80（`posstore` + `possvc` + IP）/ 443 possvc（生产）/ 443 posstore（压测）；
+- 三 server 结构：80（`demo-test` + `demo-app` + IP）/ 443 demo-app（生产）/ 443 demo-test（压测）；
   `log_format main` 与 `access_log` 均被注释 → 默认 combined 写 `logs/access.log`（注释 ≠ 关闭）；
   无 `conf.d` include；`error_log logs/error.log warn` 在 main——与日志规划稿 F4/F6/F16 一致。
 - ⚠️ **`/iims` 归属疑点（必须先核，见核对项 2）**：2026-11-14 拿到的配置文件中
-  `location /iims` 在 **443 posstore server** 下、**443 possvc server 没有 `/iims`**——
-  与 F5「IIMS = 443/possvc」及 F28 的主机形态不一致，恰为 D0 缺陷原始形态（或修复方式与规划不同）。
+  `location /iims` 在 **443 demo-test server** 下、**443 demo-app server 没有 `/iims`**——
+  与 F5「IIMS = 443/demo-app」及 F28 的主机形态不一致，恰为 D0 缺陷原始形态（或修复方式与规划不同）。
   **本手册的改动不受它影响**（`route` 由 `map $uri` 推导，`/iims` 在哪个 server 都正确识别；
   `edge-iims.conf` 放进 `/iims` 实际所在的 location），但**两台 `diff -u` 与 D0 验收必须先做**，
   否则主备上线后行为不对称。
@@ -40,7 +40,7 @@
 ```nginx
 # OpenResty 入口 JSON 日志基线（2026-11-14，方案 D8-A）。由 nginx.conf 的 http{} 内 include 一次。
 # 依据：docs/plans/2026-11-13-openresty-iims-observability-planning.md §3.7
-# 业务路由用 map 从 $uri 推导（不依赖可伪造的 Host 头）；消费方：看板 dfr_db.log_ngx_access。
+# 业务路由用 map 从 $uri 推导（不依赖可伪造的 Host 头）；消费方：看板 demo_db.log_ngx_access。
 map $uri $edge_route {
     default   "other";
     /iims     "iims";
@@ -123,7 +123,7 @@ error_log /data/openresty/logs/iims_error.log warn;
     notifempty
     compress
     sharedscripts
-    create 0644 cdf-sa cdf-sa
+    create 0644 demo demo
     su root root
     postrotate
         /usr/local/openresty/bin/openresty -s reopen >/dev/null 2>&1 || \
@@ -139,12 +139,12 @@ error_log /data/openresty/logs/iims_error.log warn;
 ## 4. 目录准备（两台，窗口内先做）
 
 ```bash
-sudo install -d -o cdf-sa -g cdf-sa -m 0755 /data/openresty/logs
+sudo install -d -o demo -g demo -m 0755 /data/openresty/logs
 sudo mkdir -p /usr/local/openresty/nginx/conf/conf.d          # F16：当前无该目录
 sudo cp /usr/local/openresty/nginx/conf/nginx.conf /data/nginx.conf.$(date +%Y%m%d%H%M).bak
 sudo touch /data/openresty/logs/access.jsonl /data/openresty/logs/error.log \
            /data/openresty/logs/iims_error.log
-sudo chown cdf-sa:cdf-sa /data/openresty/logs/*.log /data/openresty/logs/*.jsonl
+sudo chown demo:demo /data/openresty/logs/*.log /data/openresty/logs/*.jsonl
 ```
 
 ## 5. 人工消费者排查（窗口前跑，全部只读；判读规则见日志规划稿 §3.7.8）
@@ -161,22 +161,22 @@ sudo grep -rn 'openresty\|nginx' /etc/logrotate.d/ /etc/logrotate.conf 2>/dev/nu
 
 ## 6. 上线顺序（先备后主，一次窗口完成）
 
-1. **备机 `dfr-nginx2`**：§4 目录 → §3 三个文件 → `sudo openresty -t` → `logrotate -d` 干跑 →
+1. **备机 `demo-nginx2`**：§4 目录 → §3 三个文件 → `sudo openresty -t` → `logrotate -d` 干跑 →
    `sudo openresty -s reload`。**不切 VIP**。
 2. **备机即时验证**（`--resolve` 指定备机 IP，SNI/Host 都正确）：
 
    ```bash
    sudo tail -1 /data/openresty/logs/access.jsonl | python3 -m json.tool     # 必须合法 JSON
    sudo grep -cE '\?|Cookie|Authorization|password|token' /data/openresty/logs/access.jsonl  # 期望 0（命中人工复核，不得直接判 PASS）
-   sudo ls -l /data/openresty/logs/                                          # 属主 cdf-sa、0644
+   sudo ls -l /data/openresty/logs/                                          # 属主 demo、0644
    sudo tail -3 /usr/local/openresty/nginx/logs/access.log                   # 旧文件停止增长 = 切换成功
-   curl -sk --resolve possvc-offline.cdf-hn.com:443:10.178.8.112 https://possvc-offline.cdf-hn.com/iims/
+   curl -sk --resolve demo-offline.example.com:443:192.0.2.112 https://demo-offline.example.com/iims/
    ```
 
 3. **观察 24 h，方案 A 判据**：`route="other"` 的行**也出现在 `access.jsonl`**（三 server 共写
    一份全量）；`route=iims` 行有非空 `queue_start` 且与上游收到的 `X-Queue-Start` 同源；
    其它行 `queue_start="-"`；`iims_error.log` 正常落盘。
-4. **主机 `dfr-nginx1`** 同法实施并 reload → 24 h 观察。
+4. **主机 `demo-nginx1`** 同法实施并 reload → 24 h 观察。
 5. **两台 `diff -u`**（`nginx.conf` + `conf.d/`）确认字节一致——**同时是 D0 的新基线验收**
    （F28 消失；F27 已由 F39 消除）。
 
@@ -210,7 +210,7 @@ sudo openresty -t && sudo openresty -s reload
 1. **采集**：执行 [Filebeat Doris 插件手册](ngx-filebeat-doris.md)（主选，2026-11-15 起；
    `access.jsonl` 即其数据源）；[Vector Doris Sink 手册](ngx-vector-doris.md) 为备选存档
    （两条路线绝不可同时跑——两套水位互不感知，双跑即翻倍）；
-2. **看板**：`dfr_db.log_ngx_access` 建表 + 入仓后，`/projects/{id}/ngx?live=1` 出数；
+2. **看板**：`demo_db.log_ngx_access` 建表 + 入仓后，`/projects/{id}/ngx?live=1` 出数；
 3. **口径**：看板/报告所有数字注明「仅经入口流量」——直连 `:8642` 不在表内（R9）；
 4. **字段变更纪律**：`edge_json` 字段增删 = 三处同步（本手册 3.1 → Doris 表 → IIMS
    `log_view`/`ngx.*` SQL），并过变更窗口。

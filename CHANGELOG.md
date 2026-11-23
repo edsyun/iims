@@ -3,7 +3,7 @@
 面向使用者的版本变更要点；完整提交历史见 `git log`，特性口径以 `docs/designs/` 各设计稿为准。
 版本号唯一来源是 `iims_server/__init__.py` 的 `__version__`（AGENTS.md §2 第 7 条）。
 
-发布机制：Jenkins 从 **master 分支**构建并产出镜像 `docker.tcc-cloud.com/psp/iims:<appVersion>`；
+发布机制：Jenkins 从 **master 分支**构建并产出镜像 `registry.example.com/psp/iims:<appVersion>`；
 生产机以 `.env` 的 `IIMS_VERSION` 拉取对应镜像（见 `docs/dev/prod-release-update.md`）。
 
 ## 2.0.0（未发布）
@@ -25,7 +25,7 @@
 ### 合规清理
 
 - **默认巡检清单去除客户生产信息**：`iims_server/core/config.py` 的 `_DEFAULT_TARGETS_SPEC` 从 46 项
-  真实客户生产域名（含 `cdf-hn.com` 系列）改为 6 项通用示例目标，使用 RFC 2606 保留域名
+  真实客户生产域名改为 6 项通用示例目标，使用 RFC 2606 保留域名
   （`example.com` / `example.org` / `example.net`）与"示例客户"占位。
   服务端建项目本就不播种该清单（`dao/projects.create` 不传 `seed_defaults`），行为不受影响；
   同步更新 config / projects / project_bundle 的相关测试断言。

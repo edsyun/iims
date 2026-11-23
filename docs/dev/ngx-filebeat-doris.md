@@ -1,9 +1,9 @@
-# OpenResty 入口日志采集手册：Filebeat Doris 插件（edge_json → dfr_db.log_ngx_access）
+# OpenResty 入口日志采集手册：Filebeat Doris 插件（edge_json → demo_db.log_ngx_access）
 
 - 日期：2026-11-15 ｜ 状态：**实施手册（部署件，两台入口机各一份）｜主选路线**
 - 数据链路：`.111/.112` 的 `/data/openresty/logs/access.jsonl`（`edge_json`，日志规划稿 §3.7）
   → **Filebeat（apache/doris 官方 beats 插件二进制）**（入口机独立进程，Stream Load 直推 FE）
-  → **Doris `dfr_db.log_ngx_access`**（动态分区）→ IIMS 入口看板（`/projects/{id}/ngx`，已实现）
+  → **Doris `demo_db.log_ngx_access`**（动态分区）→ IIMS 入口看板（`/projects/{id}/ngx`，已实现）
 - 备选路线：[Vector Doris Sink 手册](ngx-vector-doris.md)（同表同账号同语义，转存档；其 §2 账号、
   §6 网络面、§9 故障表的 Doris 侧实踩对两条路线**通用**）
 - 上游文档：
@@ -42,8 +42,8 @@
 | # | 前置 | 核对方式 | 与本手册的差异 |
 | --- | --- | --- | --- |
 | 1 | `edge_json` 已上线 | `sudo tail -1 /data/openresty/logs/access.jsonl \| python3 -m json.tool` 合法 | 相同 |
-| 2 | Doris 表已建 | `DESC dfr_db.log_ngx_access;` 列与 DDL 对齐（[建表 SQL](20261115log_ngx_access建表与授权.sql)） | 相同 |
-| 3 | 采集账号已建 | `SHOW GRANTS FOR u_dfr;` 仅 dfr_db 的 LOAD_PRIV | **复用同一个账号 `u_dfr`@`'%'`**（Vector 手册 §2 实踩结论：host 必须为 `%`，SNAT 漂移）；不要按建表 SQL 里的 `ngx_writer`@IP 旧草案建号 |
+| 2 | Doris 表已建 | `DESC demo_db.log_ngx_access;` 列与 DDL 对齐（[建表 SQL](20261115log_ngx_access建表与授权.sql)） | 相同 |
+| 3 | 采集账号已建 | `SHOW GRANTS FOR u_dfr;` 仅 demo_db 的 LOAD_PRIV | **复用同一个账号 `u_dfr`@`'%'`**（Vector 手册 §2 实踩结论：host 必须为 `%`，SNAT 漂移）；不要按建表 SQL 里的 `ngx_writer`@IP 旧草案建号 |
 | 4 | 网络：入口机 → FE 30080 可达 | `curl http://<fe>:30080/api/health` | 相同（FE HTTP 8030 → NodePort 30080；9030→30030 是 MySQL 查询端口，别混） |
 | 5 | **filebeat-doris 二进制介质** | 本手册 §2 | 新增项：内网需外网机下载后拷入 |
 | 6 | 变更窗口 | 生产入口机上装组件属变更 | 相同 |
@@ -64,9 +64,9 @@ sudo install -m 0755 filebeat-doris /usr/local/bin/filebeat-doris
 ```
 
 ```bash
-# 目录与权限（与 Vector 手册 §4 同款布局；运行用户直接用既有 cdf-sa——入口机不允许新建用户）
+# 目录与权限（与 Vector 手册 §4 同款布局；运行用户直接用既有 demo——入口机不允许新建用户）
 sudo mkdir -p /etc/filebeat-ngx /var/lib/filebeat-ngx
-sudo chown cdf-sa:cdf-sa /var/lib/filebeat-ngx           # registry（水位）目录
+sudo chown demo:demo /var/lib/filebeat-ngx           # registry（水位）目录
 head -1 /data/openresty/logs/access.jsonl > /dev/null && echo readable
 ```
 
@@ -93,7 +93,7 @@ filebeat.inputs:
   json.keys_under_root: true                   # edge_json 每行展开为事件根字段
   json.add_error_key: true                     # 坏行打 json_error 标记（配下方 drop_event 防毒行）
   fields:
-    node: "dfr-nginx1"                         # ← .112 上改为 "dfr-nginx2"（唯一差异）
+    node: "demo-nginx1"                         # ← .112 上改为 "demo-nginx2"（唯一差异）
   fields_under_root: true
   processors:
   - script:                                    # gen_day = time 前缀去横线（'YYYYMMDD'，
@@ -116,11 +116,11 @@ queue.mem:
   flush.timeout: 10s
 
 output.doris:
-  fenodes: ["http://10.178.8.134:30080", "http://10.178.8.135:30080", "http://10.178.8.136:30080"]
+  fenodes: ["http://192.0.2.134:30080", "http://192.0.2.135:30080", "http://192.0.2.136:30080"]
   # FE HTTP（8030 → NodePort 30080，2026-11-15 现场确认；9030→30030 是 MySQL 查询端口，采集端不用）
   user: "u_dfr"
   password: "${FILEBEAT_DORIS_PASSWORD}"       # 环境变量注入（§3.3），绝不写进本文件
-  database: "dfr_db"
+  database: "demo_db"
   table: "log_ngx_access"
   label_prefix: "ngxlog"                       # {prefix}_{db}_{table}_{ts}_{uuid}；重试复用同一
                                                #   label → Doris 拒重（与 Vector 防重语义一致）
@@ -162,8 +162,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=cdf-sa
-Group=cdf-sa
+User=demo
+Group=demo
 EnvironmentFile=/etc/filebeat-ngx/env
 ExecStart=/usr/local/bin/filebeat-doris -e -c /etc/filebeat-ngx/filebeat.yml
 Restart=on-failure
@@ -187,13 +187,13 @@ FILEBEAT_DORIS_PASSWORD='<随机强口令>'
 
 > **文件名必须与 unit 里 `EnvironmentFile=` 一字不差**（`/etc/filebeat-ngx/env`）——
 > systemd 不认 `.env` 惯例，找不到即 `Failed with result 'resources'`
-> （2026-11-15 dfr-nginx1 实踩，见 [Vector 手册 §9](ngx-vector-doris.md) 首行）。
+> （2026-11-15 demo-nginx1 实踩，见 [Vector 手册 §9](ngx-vector-doris.md) 首行）。
 
 ```bash
 sudo chown root:root /etc/filebeat-ngx/env && sudo chmod 0600 /etc/filebeat-ngx/env
 ```
 
-凭据面边界（D14）同 Vector 手册 §6：① `u_dfr` 仅 dfr_db LOAD_PRIV、② env 0600、
+凭据面边界（D14）同 Vector 手册 §6：① `u_dfr` 仅 demo_db LOAD_PRIV、② env 0600、
 ③ ufw 仅放行到 FE 30080 的出站——三条缺一不可。
 
 ## 4. 启动与验证（两台各自执行，先备后主）
@@ -203,7 +203,7 @@ sudo chown root:root /etc/filebeat-ngx/env && sudo chmod 0600 /etc/filebeat-ngx/
 /usr/local/bin/filebeat-doris test config -c /etc/filebeat-ngx/filebeat.yml
 # ⚠️ `test output` 对该插件无意义（插件的 Connect() 是 no-op，连不上也报成功）——连通性看 ②
 
-# ② 手动前台试跑一次（cdf-sa 自己跑；log_request 默认 true，每批 Stream Load 响应打到 stdout，Ctrl-C 退出）
+# ② 手动前台试跑一次（demo 自己跑；log_request 默认 true，每批 Stream Load 响应打到 stdout，Ctrl-C 退出）
 FILEBEAT_DORIS_PASSWORD="$(sudo grep -oP '(?<==).*' /etc/filebeat-ngx/env)" \
   /usr/local/bin/filebeat-doris -e -c /etc/filebeat-ngx/filebeat.yml
 # 观察："doris stream load response" 里 Status: Success / NumberLoadedRows 持续 > 0
@@ -220,8 +220,8 @@ journalctl -u filebeat-ngx -n 50
 ```bash
 # Doris 侧：两台各自有数、node 正确、gen_day 与当天一致
 SELECT node, COUNT(*) AS rows, MIN(time), MAX(time)
-FROM dfr_db.log_ngx_access WHERE gen_day = '<今天 YYYYMMDD>' GROUP BY node;
-SELECT * FROM dfr_db.log_ngx_access WHERE gen_day = '<今天>' LIMIT 1;
+FROM demo_db.log_ngx_access WHERE gen_day = '<今天 YYYYMMDD>' GROUP BY node;
+SELECT * FROM demo_db.log_ngx_access WHERE gen_day = '<今天>' LIMIT 1;
 ```
 
 - journal 里定期出现吞吐统计（`total N MB N ROWS, ... R/s`）属正常（`log_progress_interval` 10s）；
@@ -231,12 +231,12 @@ SELECT * FROM dfr_db.log_ngx_access WHERE gen_day = '<今天>' LIMIT 1;
 ## 5. 轮转配合专项验收（必做一次）
 
 ```bash
-SELECT COUNT(*) FROM dfr_db.log_ngx_access WHERE gen_day = '<今天>';
+SELECT COUNT(*) FROM demo_db.log_ngx_access WHERE gen_day = '<今天>';
 sudo logrotate -f /etc/logrotate.d/openresty-iims          # 强制轮转（rename + USR1 reopen）
 sleep 60                                                    # 等 harvester 读尽旧 fd 并切新文件
-sudo ls -l /data/openresty/logs/                            # access.jsonl.1 已归档、新主文件 0644 cdf-sa
+sudo ls -l /data/openresty/logs/                            # access.jsonl.1 已归档、新主文件 0644 demo
 journalctl -u filebeat-ngx -n 30                            # 无 parse/连接错误
-SELECT COUNT(*) FROM dfr_db.log_ngx_access WHERE gen_day = '<今天>';   # 持续增长、无重复暴涨
+SELECT COUNT(*) FROM demo_db.log_ngx_access WHERE gen_day = '<今天>';   # 持续增长、无重复暴涨
 ```
 
 **判读**：Doris 行数 ≈ 两台 access.jsonl 累计行数；轮转瞬间不重不漏。
@@ -249,7 +249,7 @@ SELECT COUNT(*) FROM dfr_db.log_ngx_access WHERE gen_day = '<今天>';   # 持�
 sudo systemctl disable --now vector-ngx
 
 # ② DBA 清当日已入仓行（12–17 万行，秒级）——两套水位互不感知，不清则当日数据重复入仓
-DELETE FROM dfr_db.log_ngx_access WHERE gen_day = '<切换日 YYYYMMDD>';
+DELETE FROM demo_db.log_ngx_access WHERE gen_day = '<切换日 YYYYMMDD>';
 
 # ③ 起本手册采集器：log input 从头读当日文件全量补入，此后单一来源、无人工干预
 sudo systemctl daemon-reload && sudo systemctl enable --now filebeat-ngx

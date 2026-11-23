@@ -1,10 +1,10 @@
 # 日志分析的独立缓存与连接池可行性评估
 
 > 日期：2026-11-13
-> 对象：IIMS 待接入的「日志错误分析」（`dfr_db.log_record`）与「慢 SQL 实时审计」（`__internal_schema.audit_log`）
+> 对象：IIMS 待接入的「日志错误分析」（`demo_db.log_record`）与「慢 SQL 实时审计」（`__internal_schema.audit_log`）
 > 触发：日志分析查询模式与现有巡检差异较大，评估是否值得为它单独引入缓存与连接池
 > 凭据来源：仓库根目录 `.env` 的 `PROD_DORIS_*_TENCENT`（本文不记录明文）
-> 测时环境：本机 macOS / `PyMySQL 2.2.8`（临时安装于 `/tmp/pylib`，未改项目依赖）/ 生产 Doris `10.196.104.x:9030`
+> 测时环境：本机 macOS / `PyMySQL 2.2.8`（临时安装于 `/tmp/pylib`，未改项目依赖）/ 生产 Doris `203.0.113.x:9030`
 
 ---
 
@@ -404,7 +404,7 @@ import socket, statistics, time
 import pymysql  # 临时安装，非项目依赖
 
 BASE = dict(host=HOST, port=PORT, user=USER, password=PWD,
-            database="dfr_db", charset="utf8",   # 显式 utf8：仅编码显式化，见 §6.2
+            database="demo_db", charset="utf8",   # 显式 utf8：仅编码显式化，见 §6.2
             connect_timeout=8, autocommit=True)
 
 def t(fn, n=6):                      # 中位耗时（ms）

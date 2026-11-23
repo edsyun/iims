@@ -1,6 +1,8 @@
 # 公开仓排除清单 —— 供 orphan 公开分支生成（提示词 3）直接消费。
 # 本文件自身位于 docs/plans/（整目录排除区），不会出现在公开仓。
-# 口径：客户授权暂无 → 最严（2026-11-23 拍板）。生成依据：当日逐文件敏感面扫描。
+# 口径：客户授权暂无 → 最严（2026-11-23 拍板）。
+# 2026-11-23 第二批文档面脱敏完成后：原逐文件排除的 20 个文档已全部脱敏转公开保留，
+# 当前仅剩「整目录排除 + 截图待核验」两类。
 version: "2026-11-23"
 
 # 整目录排除：内部工作过程区，开源开发者不需要也不应看到
@@ -9,35 +11,14 @@ exclude_dirs:
   - docs/prompts/     # AI 提示词（含内网检索模式）
   - docs/_archive/    # 历史归档
 
-# 逐文件排除：待提示词 2 下批脱敏，脱敏复核通过后可移入公开保留区
-exclude_files:
-  # designs：含真实 IP / 生产库表名 / 生产实况记录
-  - docs/designs/2026-09-20-db-tools-design.md
-  - docs/designs/2026-11-08-flink-cdc-monitoring-design.md
-  - docs/designs/2026-11-09-rocketmq-inspection-design.md
-  - docs/designs/2026-11-10-doris-slow-sql-inspection-assessment.md
-  - docs/designs/2026-11-13-log-query-cache-pool-assessment.md
-  - docs/designs/2026-11-17-api-call-stats-design.md
-  # dev：内网运维口径与生产 SQL
-  - docs/dev/20261115log_ngx_access建表与授权.sql
-  - docs/dev/image-build-guide.md
-  - docs/dev/ngx-edge-json-rollout.md
-  - docs/dev/ngx-filebeat-doris.md
-  - docs/dev/ngx-vector-doris.md
-  - docs/dev/prod-release-update.md
-  # user-guide：正文含内网域名
-  - docs/user-guide/IIMS-系统功能清单.html
-  - docs/user-guide/feature-list.html
-  - docs/user-guide/user-manual.html
-  - docs/user-guide/user-manual.md
-  - docs/user-guide/hosts.sample.json   # 示例含真实内网 IP（10.196.x，腾讯云）
+# 逐文件排除：无（第二批脱敏已把原 20 个文件全部转入公开保留；
+# 明细见 docs/plans/2026-11-23-desensitize-execution-report.md §第二批）
+exclude_files: []
 
 # 目录级待核验：逐张人工核验（提示词 2 E）通过前不公开
 exclude_dirs_review:
-  - docs/user-guide/user-manual/images/   # 28 张实拍截图
+  - docs/user-guide/user-manual/images/   # 28 张实拍截图（默认排除，最严口径）
 
-# 仓库根部的连带处理（不在 docs/ 但必须记入）
+# 仓库根部的连带处理
 root_notes:
-  - README.md / AGENTS.md 含 tcc-cloud（内部 origin 等表述）→ 提示词 2 下批清洗
-  - CHANGELOG.md 头部发布机制段含内网镜像地址 → 提示词 2 下批清洗
   - docs/README.md 的 plans/ prompts/ _archive/ 三行在公开分支生成时删除（提示词 3）

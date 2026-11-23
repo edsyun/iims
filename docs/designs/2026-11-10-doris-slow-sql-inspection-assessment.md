@@ -1,7 +1,7 @@
 # Doris 慢 SQL 纳入 IIMS 日常巡检的可行性评估
 
 > 日期：2026-11-10
-> 对象：腾讯云 Doris 生产环境（`10.196.104.10:9030` / `dfr_db`）
+> 对象：腾讯云 Doris 生产环境（`203.0.113.10:9030` / `demo_db`）
 > 触发：一次专项慢 SQL 排查后，评估是否将分析能力固化进 IIMS 巡检
 > 凭据来源：仓库根目录 `.env` 的 `PROD_DORIS_*_TENCENT`（本文不记录明文）
 
@@ -74,15 +74,15 @@ enable_audit_plugin = true
 | DB | 次数 | 最慢 | 扫描行数 | `MAX(stmt)` 取到的模板 |
 | --- | --- | --- | --- | --- |
 | `__internal_schema` | 32 | 6174 ms | 92,067,558 | `SELECT ... FROM __internal_schema.column_statistics ORDER BY update_time ...` |
-| `dfr_db` | 139 | 4865 ms | 5,722,761,046 | `select @@session.transaction_read_only` |
+| `demo_db` | 139 | 4865 ms | 5,722,761,046 | `select @@session.transaction_read_only` |
 
 ### 2.2 业务结论（专项分析的价值）
 
 - **32 条 `__internal_schema`**：Doris FE 自动列统计采集（`is_internal=1`），对
   `data_audit_record`（约 1100 万行）/ `log_record`（约 7100 万行）做 `xxhash_64` + `GROUP BY`，
   每天 09:07~09:14 固定 3 次。属内部维护开销，**不是业务慢 SQL**。
-- **139 条 `dfr_db`**：真实业务查询。最慢一条（11-04 17:19，4865 ms，
-  client `10.196.104.34:58709`）为：
+- **139 条 `demo_db`**：真实业务查询。最慢一条（11-04 17:19，4865 ms，
+  client `203.0.113.34:58709`）为：
 
   ```sql
   SELECT COUNT(*) AS total FROM LOG_RECORD
@@ -114,7 +114,7 @@ sql_hash 为空             = 0     (100% 有值)
 ### 3.2 由此产生的三个错误
 
 1. **模板与耗时错配**：`MAX(stmt)` 与 `MAX(query_time)` 是两个独立聚合，不保证来自同一行。
-   实测 `dfr_db` 组展示的 `select @@session.transaction_read_only`（连接池校验语句，
+   实测 `demo_db` 组展示的 `select @@session.transaction_read_only`（连接池校验语句，
    本身应 <1ms）却是配着 4865 ms 一起出现的。运维按这个模板去优化会找错对象。
 2. **执行次数失真**：139 次被算作同一个"SQL 模板"的执行次数，实际是 138 条不同 SQL。
 3. **Top N 被内部噪声挤占**：32 条内部统计采集占据名额，真正需要优化的业务查询排名靠后。
@@ -146,7 +146,7 @@ sql_hash 为空             = 0     (100% 有值)
 | `return_rows` | 162/171 | 注释称"不记录返回行数"，`rows_sent` 恒 0 | 填入 `rows_sent`，报告「扫描/返回」合并列不再单腿 |
 | `AVG(query_time)` | 可算 | `avg_ms` 恒 0 | 填入 `avg_ms`；注意 TopN 排序口径是 max 还是 avg 要写清 |
 | `is_internal` | 32 内部 / 139 业务 | 未使用 | 过滤噪声；或写入 `sources` 供报告标注 |
-| `client_ip` | 139/171 | 未使用 | 定位来源应用（本次直接定位到 `10.196.104.34`） |
+| `client_ip` | 139/171 | 未使用 | 定位来源应用（本次直接定位到 `203.0.113.34`） |
 | `cpu_time_ms` | 168/171 | 未使用 | 新增资源消耗维度 |
 | `peak_memory_bytes` | 170/171 | 未使用 | 新增内存峰值维度 |
 | `scan_bytes` | 有列 | 仅用 `scan_rows` | 比行数更真实反映 IO 压力 |

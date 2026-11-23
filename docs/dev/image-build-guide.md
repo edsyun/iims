@@ -9,19 +9,19 @@
 cd /Users/zhangxc/workspace/pspprj/psp-iims
 
 # 构建并推送（推荐：通过环境变量传入凭据）
-DOCKER_USERNAME=jenkins DOCKER_PASSWORD='Fts-123456' \
+DOCKER_USERNAME=jenkins DOCKER_PASSWORD='<镜像仓访问凭据，从镜像仓控制台获取>' \
     ./scripts/build_and_push.sh 1.0.0-Beta
 
 # 只构建，不推送（调试用）
-DOCKER_USERNAME=jenkins DOCKER_PASSWORD='Fts-123456' \
+DOCKER_USERNAME=jenkins DOCKER_PASSWORD='<镜像仓访问凭据，从镜像仓控制台获取>' \
     ./scripts/build_and_push.sh 1.0.0-Beta --no-push
 
 # 自定义标签
-DOCKER_USERNAME=jenkins DOCKER_PASSWORD='Fts-123456' \
+DOCKER_USERNAME=jenkins DOCKER_PASSWORD='<镜像仓访问凭据，从镜像仓控制台获取>' \
     ./scripts/build_and_push.sh 1.0.1-RC1
 ```
 
-**默认镜像地址**：`docker.tcc-cloud.com/psp/psp-iims:1.0.0-Beta`
+**默认镜像地址**：`registry.example.com/psp/psp-iims:1.0.0-Beta`
 
 ## 2. 前置条件
 
@@ -47,10 +47,10 @@ macOS Docker Desktop 的 socket 不在 `/var/run/docker.sock`，而在：
 
 ```bash
 # ✅ 推荐：环境变量（不落 history、不进 argv）
-DOCKER_USERNAME=jenkins DOCKER_PASSWORD='Fts-123456' ./scripts/build_and_push.sh
+DOCKER_USERNAME=jenkins DOCKER_PASSWORD='<镜像仓访问凭据，从镜像仓控制台获取>' ./scripts/build_and_push.sh
 
 # ❌ 不推荐：命令行参数（ps 可见）
-docker login docker.tcc-cloud.com -u jenkins -p 'Fts-123456'
+docker login registry.example.com -u jenkins -p '<镜像仓访问凭据>'
 ```
 
 ## 3. 构建流程详解
@@ -110,7 +110,7 @@ docker login docker.tcc-cloud.com -u jenkins -p 'Fts-123456'
 
 ```bash
 DOCKER_CONFIG=/tmp/docker-build-config docker push \
-    docker.tcc-cloud.com/psp/psp-iims:1.0.0-Beta
+    registry.example.com/psp/psp-iims:1.0.0-Beta
 ```
 
 ## 5. 脚本源码
@@ -121,7 +121,7 @@ DOCKER_CONFIG=/tmp/docker-build-config docker push \
 #!/usr/bin/env bash
 set -euo pipefail
 
-REGISTRY="docker.tcc-cloud.com"
+REGISTRY="registry.example.com"
 NAMESPACE="psp"
 IMAGE_NAME="psp-iims"
 IMAGE_TAG="${1:-1.0.0-Beta}"
@@ -175,5 +175,5 @@ DOCKER_CONFIG="${DOCKER_TMP_CONFIG}" docker push "${FULL_IMAGE}"
 ## 8. 版本管理
 
 - **版本号唯一来源**：`iims_server/__init__.py` 的 `__version__`（格式 `x.x.x.buildid`）
-- **标签命名**：`docker.tcc-cloud.com/psp/psp-iims:<TAG>`
+- **标签命名**：`registry.example.com/psp/psp-iims:<TAG>`
 - **构建号**：由 `scripts/stamp_build.py` 从 git 提交数派生，打包产物通过 `_buildinfo.py` 注入

@@ -1,13 +1,13 @@
 -- nginx 访问日志入库表（采集器写入：Filebeat Doris 插件为主选，Vector 为备选存档；
 --                       两条路线见 docs/dev/ngx-filebeat-doris.md / ngx-vector-doris.md）
--- 目标环境：三亚 Doris 10.178.8.134:30030 / dfr_db
+-- 目标环境：示例站点 Doris 192.0.2.134:30030 / demo_db
 -- 说明：dynamic_partition 分区列仅支持 DATE/DATETIME，故分区键用 time(DATETIME)，
 --       gen_day 保留为普通列（VARCHAR）供采集器写入（看板查询全部按 gen_day 过滤，绝不可缺）。
 -- 副本数：3（对齐集群内 log_record 等既有表）
 
-CREATE TABLE IF NOT EXISTS dfr_db.log_ngx_access (
+CREATE TABLE IF NOT EXISTS demo_db.log_ngx_access (
     time          DATETIME     NOT NULL,          -- $time_iso8601
-    node          VARCHAR(16),                    -- dfr-nginx1 / dfr-nginx2（采集器注入：Filebeat fields / Vector enrich）
+    node          VARCHAR(16),                    -- demo-nginx1 / demo-nginx2（采集器注入：Filebeat fields / Vector enrich）
     server        VARCHAR(128),                   -- $server_name
     host          VARCHAR(128),                   -- 客户端 Host
     route         VARCHAR(16),                    -- map 推导：iims / other
@@ -47,14 +47,14 @@ PROPERTIES (
 
 -- Vector 写入账号（两台 nginx 节点）
 -- 注意：该 Doris 版本不支持表级 INSERT 授权（GRANT INSERT ON TABLE 报语法错误），
---       只能用传统权限位；LOAD_PRIV 为写入权限，且仅支持库级，故授权范围是整个 dfr_db。
-CREATE USER IF NOT EXISTS 'ngx_writer'@'10.178.8.111' IDENTIFIED BY '';
-CREATE USER IF NOT EXISTS 'ngx_writer'@'10.178.8.112' IDENTIFIED BY '';
+--       只能用传统权限位；LOAD_PRIV 为写入权限，且仅支持库级，故授权范围是整个 demo_db。
+CREATE USER IF NOT EXISTS 'ngx_writer'@'192.0.2.111' IDENTIFIED BY '';
+CREATE USER IF NOT EXISTS 'ngx_writer'@'192.0.2.112' IDENTIFIED BY '';
 
-GRANT LOAD_PRIV ON dfr_db TO 'ngx_writer'@'10.178.8.111';
-GRANT LOAD_PRIV ON dfr_db TO 'ngx_writer'@'10.178.8.112';
+GRANT LOAD_PRIV ON demo_db TO 'ngx_writer'@'192.0.2.111';
+GRANT LOAD_PRIV ON demo_db TO 'ngx_writer'@'192.0.2.112';
 
 -- 验证
--- SHOW PARTITIONS FROM dfr_db.log_ngx_access;
--- SHOW GRANTS FOR 'ngx_writer'@'10.178.8.111';
--- SHOW GRANTS FOR 'ngx_writer'@'10.178.8.112';
+-- SHOW PARTITIONS FROM demo_db.log_ngx_access;
+-- SHOW GRANTS FOR 'ngx_writer'@'192.0.2.111';
+-- SHOW GRANTS FOR 'ngx_writer'@'192.0.2.112';

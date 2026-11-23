@@ -118,12 +118,12 @@ print('主机监控列表 ✓')
 
 # 新增主机
 r = s.get(f'{B}/projects/{slug}/monitoring/hosts/new'); tok = re.search(r'name=\"csrf_token\" value=\"([^\"]+)\"', r.text).group(1)
-r = s.post(f'{B}/projects/{slug}/monitoring/hosts', data={'csrf_token':tok,'ip':'10.0.0.1','type':'应用服务器','environment':'腾讯云','notes':''}, allow_redirects=False)
+r = s.post(f'{B}/projects/{slug}/monitoring/hosts', data={'csrf_token':tok,'ip':'192.0.2.1','type':'应用服务器','environment':'腾讯云','notes':''}, allow_redirects=False)
 assert r.status_code == 303
 print('新增主机 ✓')
 
 # 详情 / 采集 / 报告
-assert s.get(f'{B}/projects/{slug}/monitoring/hosts/10.0.0.1').status_code == 200
+assert s.get(f'{B}/projects/{slug}/monitoring/hosts/192.0.2.1').status_code == 200
 assert s.get(f'{B}/projects/{slug}/monitoring/collect').status_code == 200
 r = s.get(f'{B}/projects/{slug}/monitoring/report')
 assert r.status_code == 200 and len(r.text) > 1000

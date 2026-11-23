@@ -1,11 +1,11 @@
-# OpenResty 入口日志采集手册：Vector Doris Sink（edge_json → dfr_db.log_ngx_access）
+# OpenResty 入口日志采集手册：Vector Doris Sink（edge_json → demo_db.log_ngx_access）
 
 - 日期：2026-11-14 ｜ 状态：**实施手册（部署件，两台入口机各一份）｜2026-11-15 起转为备选存档**
   （采集器改用 Filebeat Doris 插件路线，主手册见 [ngx-filebeat-doris.md](ngx-filebeat-doris.md)；
   本手册的 Doris 侧准备 §2、网络面 §6 与故障表 §9 对两条路线**通用**，§5 配置全文留作回滚/备选）
 - 数据链路：`.111/.112` 的 `/data/openresty/logs/access.jsonl`（`edge_json`，日志规划稿 §3.7）
   → **Vector Doris Sink**（入口机独立进程，Stream Load 直推 FE）
-  → **Doris `dfr_db.log_ngx_access`**（动态分区）→ IIMS 入口看板（`/projects/{id}/ngx`，已实现）
+  → **Doris `demo_db.log_ngx_access`**（动态分区）→ IIMS 入口看板（`/projects/{id}/ngx`，已实现）
 - 上游文档：
   [看板规划](../plans/2026-11-14-openresty-access-dashboard-planning.md) §3（链路与配置草案）、
   [日志规划稿](../plans/2026-11-13-openresty-iims-observability-planning.md) §3.7（edge_json 基线与 logrotate）
@@ -21,7 +21,7 @@
 | # | 前置 | 核对方式 | 责任方 |
 | --- | --- | --- | --- |
 | 1 | `edge_json` 已上线 | `sudo tail -1 /data/openresty/logs/access.jsonl \| python3 -m json.tool` 合法（日志规划稿 §3.7.5） | 运维（D8 窗口完成） |
-| 2 | Doris 表已建 | `DESC dfr_db.log_ngx_access;` 列与 §3 对齐（DDL 见 [看板规划](../plans/2026-11-14-openresty-access-dashboard-planning.md) §4） | 数据平台/DBA |
+| 2 | Doris 表已建 | `DESC demo_db.log_ngx_access;` 列与 §3 对齐（DDL 见 [看板规划](../plans/2026-11-14-openresty-access-dashboard-planning.md) §4） | 数据平台/DBA |
 | 3 | `ngx_writer` 账号已建（§2） | `SHOW GRANTS FOR ngx_writer;` 仅本表 INSERT | 数据平台 |
 | 4 | 网络：入口机 → FE 8030 可达 | 入口机 `curl -sS -o /dev/null -w '%{http_code}' http://<fe>:8030/api/health`；ufw 仅对 FE 地址放行 | 运维 + 网络 |
 | 5 | Vector 安装介质（内网离线包或 apt 源） | §4 两种方式二选一 | 运维 |
@@ -37,12 +37,12 @@
 
 -- ② 最小权限采集账号（D14 强制项：只能装库不读数据）。
 --    ⚠️ host 用 '%' 而非任何精确 IP/网段（2026-11-15 实踩两次）：FE 走 K8s NodePort，
---    流量被 SNAT 改写源地址，且在 **Node IP（10.178.8.135）与 Pod CIDR（10.233.94.0）之间漂**
---    ——按入口机 IP 甚至 10.178.8.% 授权都会漏。host 收口的活交给网络面（FE 防火墙只放行
---    入口机网段），账号收口靠「仅 dfr_db 的 LOAD_PRIV」+ env 0600。
+--    流量被 SNAT 改写源地址，且在 **Node IP（192.0.2.135）与 Pod CIDR（198.18.94.0）之间漂**
+--    ——按入口机 IP 甚至 192.0.2.% 授权都会漏。host 收口的活交给网络面（FE 防火墙只放行
+--    入口机网段），账号收口靠「仅 demo_db 的 LOAD_PRIV」+ env 0600。
 CREATE USER 'u_dfr'@'%' IDENTIFIED BY '<随机强口令>';
 
-GRANT LOAD_PRIV ON dfr_db TO 'u_dfr'@'%';
+GRANT LOAD_PRIV ON demo_db TO 'u_dfr'@'%';
 
 -- 口令生成：openssl rand -base64 24；**口令只进入口机的 env 文件（§5），不进任何文档/commit**。
 ```
@@ -61,7 +61,7 @@ GRANT LOAD_PRIV ON dfr_db TO 'u_dfr'@'%';
 - 部署日核对两件事：
   1. `vector --version` 与 [vector.dev doris sink 文档](https://vector.dev/原 docs/reference/（2026-11-23 已撤销）configuration/sinks/doris/) 的
      自本版起支持状态、已知 issue；
-     **已复核（2026-11-15）**：dfr-nginx2 装的是 `vector 0.61.0`（2026-10-29 构建），两台锁同一版本。
+     **已复核（2026-11-15）**：demo-nginx2 装的是 `vector 0.61.0`（2026-10-29 构建），两台锁同一版本。
   2. Doris 版本 ≥ 1.0（现场集群版本问数据平台）。
 - 体量参考：约 60–100 MB/天、12–17 万行/天（日志规划稿 F23 + §3.7.3 估算，V6 后精确化）
   ——单实例 Vector 远超需求，无 Kafka 必要。
@@ -93,7 +93,7 @@ sudo systemctl disable --now vector              # 该单元无配置必然启�
 systemctl is-enabled vector                      # 应输出 disabled
 ```
 
-> **踩坑记录（2026-11-15，dfr-nginx1）**：误执行 `systemctl enable --now vector` 会报
+> **踩坑记录（2026-11-15，demo-nginx1）**：误执行 `systemctl enable --now vector` 会报
 > `Job for vector.service failed`——那是默认单元找不到 `/etc/vector/vector.toml`，属预期；
 > disable 掉、改用本手册的自建单元 `vector-ngx.service`（§5.2）即可，不是安装坏了。
 
@@ -103,13 +103,13 @@ vector validate --no-environment /etc/vector-ngx/vector.toml   # 配置写好后
 # ⚠️ 0.61.0 起 validate 子命令不再收 --config 长参数，配置文件走**位置参数**（主命令 vector --config 不受影响）
 ```
 
-**运行用户：直接用既有 `cdf-sa`（2026-11-15 现场决定：入口机不允许新建用户）**——
+**运行用户：直接用既有 `demo`（2026-11-15 现场决定：入口机不允许新建用户）**——
 不新建 vector 用户，也不用 root 跑采集进程：
 
 ```bash
 sudo mkdir -p /etc/vector-ngx /var/lib/vector-ngx
-sudo chown cdf-sa:cdf-sa /var/lib/vector-ngx          # checkpoint 目录
-# 日志读权限：确认 cdf-sa 能读 access.jsonl（cdf-sa 本就是 openresty 日志目录的属主运维账号）
+sudo chown demo:demo /var/lib/vector-ngx          # checkpoint 目录
+# 日志读权限：确认 demo 能读 access.jsonl（demo 本就是 openresty 日志目录的属主运维账号）
 head -1 /data/openresty/logs/access.jsonl > /dev/null && echo readable
 ```
 
@@ -142,16 +142,16 @@ source = '''                                           #   JSON 展开必须自�
 type = "remap"
 inputs = ["parse_json"]                                # 链路：ngx_access → parse_json → enrich → doris
 source = '''
-.node = "dfr-nginx1"                                   # ← .112 上改为 "dfr-nginx2"（唯一差异）
+.node = "demo-nginx1"                                   # ← .112 上改为 "demo-nginx2"（唯一差异）
 .gen_day = format_timestamp!(parse_timestamp!(.time, "%Y-%m-%dT%H:%M:%S%z"), "%Y%m%d")
 '''
 
 [sinks.doris]
 type = "doris"
 inputs = ["enrich"]
-endpoints = ["http://10.178.8.134:30080", "http://10.178.8.135:30080", "http://10.178.8.136:30080"]
+endpoints = ["http://192.0.2.134:30080", "http://192.0.2.135:30080", "http://192.0.2.136:30080"]
 # FE HTTP（http_port 8030 → K8s NodePort 30080，2026-11-15 现场确认；MySQL 查询端口 9030 → 30030 是另一条线，采集端不用）
-database = "dfr_db"
+database = "demo_db"
 table = "log_ngx_access"
 label_prefix = "ngxlog"                                # 防重 label：{prefix}_{db}_{table}_{ts}_{uuid}
 encoding.codec = "json"
@@ -183,8 +183,8 @@ Wants=network-online.target
 
 [Service]
 Type=exec
-User=cdf-sa
-Group=cdf-sa
+User=demo
+Group=demo
 EnvironmentFile=/etc/vector-ngx/env
 ExecStart=/usr/local/bin/vector --config /etc/vector-ngx/vector.toml
 Restart=on-failure
@@ -223,7 +223,7 @@ sudo chown root:root /etc/vector-ngx/env && sudo chmod 0600 /etc/vector-ngx/env
 ```bash
 # 入口机只放行「到 Doris FE 8030」的出站方向即可（出站默认策略若为 deny）：
 sudo ufw allow out proto tcp from any to <doris-fe-ip> port 8030 comment 'ngx vector stream load'
-# FE 侧（数据平台）：如 FE 前有防火墙，仅对 10.178.8.111/112 放行 8030。
+# FE 侧（数据平台）：如 FE 前有防火墙，仅对 192.0.2.111/112 放行 8030。
 ```
 
 **凭据面边界（D14）**：Doris 口令落在两台公网边缘机上，因此 ① 账号最小权限（§2）、
@@ -238,7 +238,7 @@ sudo ufw allow out proto tcp from any to <doris-fe-ip> port 8030 comment 'ngx ve
 # ① 配置校验（不启动；0.61.0 起 validate 用位置参数，不用 --config）
 vector validate --no-environment /etc/vector-ngx/vector.toml
 
-# ② 手动前台试跑一次（cdf-sa 自己跑，观察解析与连接，Ctrl-C 退出）
+# ② 手动前台试跑一次（demo 自己跑，观察解析与连接，Ctrl-C 退出）
 VECTOR_DORIS_PASSWORD="$(sudo grep -oP '(?<==).*' /etc/vector-ngx/env)" vector --config /etc/vector-ngx/vector.toml
 
 # ③ 正式启动
@@ -253,9 +253,9 @@ journalctl -u vector-ngx -n 50
 ```bash
 # Doris 侧：两台各自有数、node 正确、gen_day 与当天一致
 SELECT node, COUNT(*) AS rows, MIN(time), MAX(time)
-FROM dfr_db.log_ngx_access WHERE gen_day = '<今天 YYYYMMDD>' GROUP BY node;
+FROM demo_db.log_ngx_access WHERE gen_day = '<今天 YYYYMMDD>' GROUP BY node;
 # 抽一行核对 JSON 字段完整（22 列对齐 edge_json 字段集）
-SELECT * FROM dfr_db.log_ngx_access WHERE gen_day = '<今天>' LIMIT 1;
+SELECT * FROM demo_db.log_ngx_access WHERE gen_day = '<今天>' LIMIT 1;
 ```
 
 - Vector 日志里**不应出现**持续的 `label already exist` / ` Too many token` 类报错；
@@ -268,11 +268,11 @@ SELECT * FROM dfr_db.log_ngx_access WHERE gen_day = '<今天>' LIMIT 1;
 
 ```bash
 # 轮转前 Doris 行数
-SELECT COUNT(*) FROM dfr_db.log_ngx_access WHERE gen_day = '<今天>';
+SELECT COUNT(*) FROM demo_db.log_ngx_access WHERE gen_day = '<今天>';
 sudo logrotate -f /etc/logrotate.d/openresty-iims          # 强制轮转（rename + USR1 reopen）
 sleep 30                                                    # 等 Vector 读尽旧 fd 余额并切新文件
 # 轮转后：新 access.jsonl 持续增长（nginx 在写）且 Doris 行数持续增加、无重复暴涨
-sudo ls -l /data/openresty/logs/                            # access.jsonl.1 已归档、新主文件 0644 cdf-sa
+sudo ls -l /data/openresty/logs/                            # access.jsonl.1 已归档、新主文件 0644 demo
 journalctl -u vector-ngx -n 30                              # 无 parse/连接错误
 ```
 
@@ -285,11 +285,11 @@ journalctl -u vector-ngx -n 30                              # 无 parse/连接�
 
 | 症状 | 排查 | 处置 |
 | --- | --- | --- |
-| `vector-ngx` 启动失败，`journalctl` 见 **`Failed to load environment files: No such file or directory`**、结果 `Failed with result 'resources'` | `ls -l /etc/vector-ngx/` 看 env 文件实际叫什么——systemd 不认 `.env` 惯例，只认 unit 里写的路径 | 文件名与 unit 的 `EnvironmentFile=` 路径二选一对齐（`mv` 改名或改 unit），改 unit 后 `daemon-reload`；验证跑通后再 `enable`（2026-11-15 dfr-nginx1 实踩：按 `.env` 建文件而 unit 写 `env`） |
+| `vector-ngx` 启动失败，`journalctl` 见 **`Failed to load environment files: No such file or directory`**、结果 `Failed with result 'resources'` | `ls -l /etc/vector-ngx/` 看 env 文件实际叫什么——systemd 不认 `.env` 惯例，只认 unit 里写的路径 | 文件名与 unit 的 `EnvironmentFile=` 路径二选一对齐（`mv` 改名或改 unit），改 unit 后 `daemon-reload`；验证跑通后再 `enable`（2026-11-15 demo-nginx1 实踩：按 `.env` 建文件而 unit 写 `env`） |
 | Doris 行数停止增长 | `journalctl -u vector-ngx`；`curl http://<fe>:8030/api/health` | FE 不可达 → 查网络/FE；账号被锁 → 数据平台 |
 | 页面「数据暂不可用」但 Vector 正常 | IIMS 侧 Doris 实例配置（看板走项目实例凭据，与 Vector 的 `ngx_writer` 是两条凭据） | 分开排查，不混 |
-| 启动即退 `status=78`（EX_CONFIG，配置校验失败） | `vector validate --no-environment /etc/vector-ngx/vector.toml` 看具体行 | 常见：`auth.strategy` 漏写（必填 enum，2026-11-15 dfr-nginx1 实踩）；选项名与版本不符——对照 [doris sink 文档](https://vector.dev/原 docs/reference/（2026-11-23 已撤销）configuration/sinks/doris/) |
-| Stream Load 报 `Access denied for user '<账号>@<莫名IP>'`（401，healthcheck 却是通的） | 错误里 `@` 后的 IP 不是入口机而是 **K8s Node IP 甚至 Pod CIDR**（实测两者会漂：10.178.8.135 / 10.233.94.0）——NodePort SNAT 改写源地址，精确网段授权必然漏 | DBA 把账号 host 放开为 `'%'`，收口靠 LOAD_PRIV + env 0600 + FE 防火墙（2026-11-15 实踩两次，见 §2）；仍 401 则核对口令两处一致 |
+| 启动即退 `status=78`（EX_CONFIG，配置校验失败） | `vector validate --no-environment /etc/vector-ngx/vector.toml` 看具体行 | 常见：`auth.strategy` 漏写（必填 enum，2026-11-15 demo-nginx1 实踩）；选项名与版本不符——对照 [doris sink 文档](https://vector.dev/原 docs/reference/（2026-11-23 已撤销）configuration/sinks/doris/) |
+| Stream Load 报 `Access denied for user '<账号>@<莫名IP>'`（401，healthcheck 却是通的） | 错误里 `@` 后的 IP 不是入口机而是 **K8s Node IP 甚至 Pod CIDR**（实测两者会漂：192.0.2.135 / 198.18.94.0）——NodePort SNAT 改写源地址，精确网段授权必然漏 | DBA 把账号 host 放开为 `'%'`，收口靠 LOAD_PRIV + env 0600 + FE 防火墙（2026-11-15 实踩两次，见 §2）；仍 401 则核对口令两处一致 |
 | FE HTTP 端口连不上/`invalid HTTP version parsed` | `telnet <fe> <port>` 看握手——返回 `5.7.99…mysql_native_password` 说明那是 **MySQL 查询端口（9030→NodePort 30030）**，不是 HTTP | Stream Load 必须走 FE **http_port（8030→NodePort 30080）**；两条线端口信息分别找数据平台确认，别混用（2026-11-15 实踩） |
 | 大量 parse 报错 | `edge_json` 格式是否被动过（字段增删要同步 §4 表 + 看板 `ngx.*` SQL） | 格式变更走变更窗口，三处同步 |
 | 换表/换库 | `vector.toml` 的 `database`/`table` + label_prefix | 同步看板 SQL 白名单的表名 |

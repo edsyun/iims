@@ -3,12 +3,12 @@
 - 日期：2026-11-09（v0.3 修订于 2026-11-10）
 - 状态：**评审稿 v0.3，待评审，未排期实现**（§9 的工期为评审通过后的估算，不代表已排期）
 - 现场来源：
-  1. KubeSphere 控制台 `http://10.178.8.113:30880/prod/clusters/default/projects/rocketmq/overview`
+  1. KubeSphere 控制台 `http://192.0.2.113:30880/prod/clusters/default/projects/rocketmq/overview`
      及同源 `ks-apiserver` 只读 API（登录态由 `.env` 提供，**凭据不入库、不进本文**）；
      核对时间 22:19–22:30、22:34–22:41
   2. **用户提供的 6 份完整部署 YAML**（ConfigMap `rocketmq-server-config`、Deployment ×2、
      StatefulSet ×3），22:36 收到并逐条比对，与 API 读取结果一致
-  3. **2026-11-10 用户确认生产约束：SSH 凭据不可得**——dfr-08/09/10 无法申请 SSH
+  3. **2026-11-10 用户确认生产约束：SSH 凭据不可得**——demo-08/09/10 无法申请 SSH
      用户名/口令，主机侧一切取数只能走 iims-agent 通道（§5 车道 B2/B3 据此重构为 B2′/B3′）
 - 关联文档：[Flink CDC 巡检方案](2026-11-08-flink-cdc-monitoring-design.md)、
   [Flink CDC 实施计划](2026-11-08-flink-cdc-implementation-plan.md)、
@@ -52,7 +52,7 @@
 | 平台 | KubeSphere **3.4.1** / Kubernetes **v1.25.16** | `/kapis/version` |
 | 位置 | 企业空间 `prod` / 集群 `default` / 项目（namespace）`rocketmq` | 概览页、namespace labels |
 | 部署方式 | **Helm chart `rocketmq-12.6.0`**（`managed-by=Helm`），**无 RocketMQ Operator CRD**（`404`） | workload labels、`/apis/rocketmq.apache.org/v1alpha1` |
-| 镜像 | `docker.tcc-cloud.com/apache/rocketmq:**5.5.02**`；dashboard `:2.1.0` | containers[].image |
+| 镜像 | `registry.example.com/apache/rocketmq:**5.5.02**`；dashboard `:2.1.0` | containers[].image |
 | 版本漂移 | 全部 5 个 workload label 一律 `version=**5.4.0**` ≠ 镜像 **5.5.02** → 更可能是 **chart 模板写死 label**，不是升级残留；**以镜像 tag 为权威** | 6 份 YAML labels |
 | 工作负载 | 3 StatefulSet + 2 Deployment = **12 Pod**：nameserver ×3、broker-master ×3、broker-replica-id1 ×3、proxy ×2、dashboard ×1 | `/apis/apps/v1` |
 | 副本状态 | 全部 `ready = desired`，创建于 2026-10-01，**已连续运行 39 天** | workload status |
@@ -61,14 +61,14 @@
 | HA 能力 | **Controller 未部署**（`controller-base.conf` 只是 chart 模板，无对应 workload）。且模板里 `controllerDLegerGroup=group1`、`controllerDLegerPeers=**仅 n0**` → **即使日后启用 Controller 也是单点，不构成高可用** | ConfigMap + workload 清单 |
 | 启动脚本风险 | `init_broker_role` 只在 role 精确等于 `SLAVE`/`SYNC_MASTER` 时沿用，其余一律回落 `ASYNC_MASTER`；`brokerRole` 值写错会**静默变主**（双主风险） | `mq-server-start.sh` |
 | 容器端口 | broker 10909(vip)/10911(main)/10912(ha)；nameserver 9876；proxy 8080(remoting)/8081(gRPC)；dashboard 8082 | container ports |
-| Service 精确映射 | `rocketmq-dashboard` 8082 → **NodePort 31028**；`rocketmq-nameserver` 9876 → **NodePort 31871**（ClusterIP `10.233.27.123`）+ headless `ClusterIP: None`；`rocketmq-proxy` 8080 → **30945**、8081(gRPC) → **31337**；**无 Ingress、无 externalIPs** | `/api/v1/.../services` |
+| Service 精确映射 | `rocketmq-dashboard` 8082 → **NodePort 31028**；`rocketmq-nameserver` 9876 → **NodePort 31871**（ClusterIP `198.18.27.123`）+ headless `ClusterIP: None`；`rocketmq-proxy` 8080 → **30945**、8081(gRPC) → **31337**；**无 Ingress、无 externalIPs** | `/api/v1/.../services` |
 | **Broker 无 Service** | 两个 broker StatefulSet 的 `serviceName: ''`，Service 列表里**没有任何 broker Service** → broker 只能通过 Pod IP 直连 | YAML + Service 列表 |
-| 存储 | 6 × **20Gi 静态本地 PV**（`sc=rocketmq-sc`，RWO，`Retain`，均 Bound）：`rocketmq-pv-dfr-08-1/-2`、`dfr-09-1/-2`、`dfr-10-1/-2` | `/api/v1/persistentvolumes` |
-| **PV 宿主机路径（v0.2 修正）** | `spec.local.path=/home/cdf-sa/rocketmq/local-pv-{1,2}`，`nodeAffinity` 绑死 `dfr-08/09/10`。**只证明是「宿主机目录路径」，不证明是独立挂载的文件系统**：目录型 local PV 常与根分区共用一个 FS，此时 `df -h <path>` 返回的是整块 300G 分区使用率，而 20Gi 只是 PVC 的调度声明、**运行时没有容量隔离** → **是否独立 FS 必须 §5.1 第 4 步实测判定** | PV `spec.local` |
+| 存储 | 6 × **20Gi 静态本地 PV**（`sc=rocketmq-sc`，RWO，`Retain`，均 Bound）：`rocketmq-pv-demo-08-1/-2`、`demo-09-1/-2`、`demo-10-1/-2` | `/api/v1/persistentvolumes` |
+| **PV 宿主机路径（v0.2 修正）** | `spec.local.path=/home/demo/rocketmq/local-pv-{1,2}`，`nodeAffinity` 绑死 `demo-08/09/10`。**只证明是「宿主机目录路径」，不证明是独立挂载的文件系统**：目录型 local PV 常与根分区共用一个 FS，此时 `df -h <path>` 返回的是整块 300G 分区使用率，而 20Gi 只是 PVC 的调度声明、**运行时没有容量隔离** → **是否独立 FS 必须 §5.1 第 4 步实测判定** | PV `spec.local` |
 | **PV 内部目录** | `/home/rocketmq/store` 与 `/home/rocketmq/logs` 是同一块 PVC 的两个 `subPath`（`rocketmq-broker/store`、`rocketmq-broker/logs`）→ **消息与日志共享 20Gi**；`fileReservedTime=48` 只清 commitLog，**日志不受保留期约束，会持续吃盘** | broker `volumeMounts` |
-| 节点分布 | 实测 `broker-g0`：master@dfr-09 / replica@dfr-08；`g1`：master@dfr-08 / replica@dfr-10；`g2`：master@dfr-10 / replica@dfr-09 —— **3 组主从均跨节点**；NS 三节点各一；proxy 只在 dfr-09/10；dashboard 在 dfr-10 | Pod `spec.nodeName` |
+| 节点分布 | 实测 `broker-g0`：master@demo-09 / replica@demo-08；`g1`：master@demo-08 / replica@demo-10；`g2`：master@demo-10 / replica@demo-09 —— **3 组主从均跨节点**；NS 三节点各一；proxy 只在 demo-09/10；dashboard 在 demo-10 | Pod `spec.nodeName` |
 | **调度约束** | `podAntiAffinity` 全是 **`preferredDuringSchedulingIgnoredDuringExecution` weight=5（软反亲和）**，不是 required；`nodeSelector: dfr.io/role=middleware`。→ 上面的跨节点分布只是**此刻恰好合规**，不是调度保证；node label 丢失会直接 Pending | 全部 workload YAML |
-| **网络分层** | 节点网段 `10.178.8.x`；**Pod CIDR `10.233.x.x`**（broker Pod IP 实测 `10.233.89/110/115.*`）；`broker-base.conf` **无 `brokerIP1`** → broker 向 NS 注册 Pod IP | Pod `status.podIP` + ConfigMap |
+| **网络分层** | 节点网段 `192.0.2.x`；**Pod CIDR `198.18.x.x`**（broker Pod IP 实测 `198.18.89/110/115.*`）；`broker-base.conf` **无 `brokerIP1`** → broker 向 NS 注册 Pod IP | Pod `status.podIP` + ConfigMap |
 | **NS 地址口径不一致** | broker/proxy 的 `NAMESRV_ADDR` 是 **3 个 headless DNS**（`rocketmq-nameserver-0/1/2...svc:9876`）；Dashboard 的 `-Drocketmq.namesrv.addr` 只有 **1 个 ClusterIP**（`rocketmq-nameserver.rocketmq.svc:9876`）；集群外客户端只能走 NodePort 31871 这 **1 个 VIP** | 各 workload env |
 | Broker 配置 | `fileReservedTime=48`（小时）、`deleteWhen=04`、`flushDiskType=ASYNC_FLUSH`、`waitTimeMillsInSendQueue=1000`；无 `aclEnable` | `broker-base.conf` |
 | `proxy.json` | 仅 `{"rocketMQClusterName":"rocketmq-helm"}` —— 无 `namesrvAddr` / 端口覆盖，proxy 靠 `NAMESRV_ADDR` 发现 NS，用默认 8080/8081 | ConfigMap |
@@ -82,9 +82,9 @@
 | 配额 | 项目配额、默认容器配额**均未设置** | 概览页、namespace spec |
 | 资源水位 | `metrics.k8s.io` 与 KubeSphere monitoring API 均 **404**；概览页 CPU Top5 有数（broker-master 0.36 core、replica 0.30 core、proxy 17m、NS 12m、dashboard 5m），说明另有数据源但接口未开放 | API 探测、概览页 |
 | **网络约束** | 从**办公网**对 31028/31871/30945/31337 全部超时（非拒绝），只有 30880 可达；**但用户确认 IIMS 服务端与 K8s 节点同一网段（集群外）**，NodePort 应可达 —— 属推断，**P0 必须在 IIMS 服务端实测**（§5.1） | curl 实测 + 用户确认 |
-| **SSH 不可得（v0.3）** | 用户确认 2026-11-10：生产环境**拿不到 dfr-08/09/10 的 SSH 用户名/口令**，主机侧一切取数只能走 iims-agent 通道；「宿主机 SSH `df`/`du`」「SSH → `kubectl exec`」「SSH OS 指标」三条设计路径据此作废重构（§5 / §6） | 用户确认（运维约束，未再复核） |
+| **SSH 不可得（v0.3）** | 用户确认 2026-11-10：生产环境**拿不到 demo-08/09/10 的 SSH 用户名/口令**，主机侧一切取数只能走 iims-agent 通道；「宿主机 SSH `df`/`du`」「SSH → `kubectl exec`」「SSH OS 指标」三条设计路径据此作废重构（§5 / §6） | 用户确认（运维约束，未再复核） |
 
-> 校准提示 1：资产表写「RocketMQ 与 nacos/Redis 混部在 dfr-08/09/10」，现场一致；
+> 校准提示 1：资产表写「RocketMQ 与 nacos/Redis 混部在 demo-08/09/10」，现场一致；
 > 但实际是 **K8s 工作负载 + 静态本地 PV**，不是宿主机进程，宿主机 9876/10911 探测不通属正常，
 > 不能再按「SSH 上 `ps -ef | grep rocketmq`」设计巡检。
 > 校准提示 2：「办公网不通」≠「生产网段不通」；「当前反亲和合规」≠「调度保证反亲和」。
@@ -93,7 +93,7 @@
 > 「20Gi 声明」≠「运行时容量隔离」。此前把「宿主机 `df` 直接可见 6 块 20Gi PV 水位」
 > 当已核实事实属证据跳跃，已在 §1 / §2 J5 / §4 R15 / §5 B2′ / §5.1 / §9 / §10 全面改正。
 > 校准提示 4（v0.3 新增）：「SSH 不可得」≠「主机不可观测」——agent 通道本就是主机监控的一等
-> 通道（`host_assets.collection_method='agent'`），dfr-08/09/10 登记为 agent 方式即可，也不影响
+> 通道（`host_assets.collection_method='agent'`），demo-08/09/10 登记为 agent 方式即可，也不影响
 > A 面 API 与 NodePort 直连两条车道。但 **agent 外层命令超时默认 10s**
 > （`iims-agent.sh` 的 `IIMS_AGENT_CMD_TIMEOUT:-10`），承载 `du`（数十秒）的三台主机必须调大
 > 该值（§6.2 / §10 第 13 条），否则内层 `timeout 30` 永远先被外层杀掉。
@@ -108,7 +108,7 @@
 | --- | --- | --- |
 | M1 | 「主从反亲和到位」，看起来像硬保证 | 实际是 **软反亲和 `preferred weight=5`**。当前 3 组跨节点只是此刻的调度结果，资源紧张时同组主从可落同一节点。→ R4 必须**每轮校验**，不能当一次性事实 |
 | M2 | 「`dataPath` 落 `/tmp`，重启丢用户数据」 | **`users.properties` 不会丢** —— 它由 ConfigMap 以 `subPath` 挂载。真正的问题有两个：口令**明文在 ConfigMap**；`subPath` **不接收 ConfigMap 热更新**，手工改 ConfigMap 不会生效，必须靠 Helm 更新 Pod 模板的 `checksum/config` 注解触发**重建 Pod**。其余非挂载的运行时数据确实在 `/tmp` 会丢 |
-| M3 | R6「3 个 NameServer 逐个可达」可从 NodePort 做到 | **做不到**。三个 NS 是 headless DNS（集群外不可解析）、Pod IP 在 `10.233.x.x`（集群外不可达），NodePort 31871 只是**一个 VIP**。→ P0 的 R6 只能做浅层，协议级三 NS 路由一致性**必须走集群内通道**（B3′ / P2 agent） |
+| M3 | R6「3 个 NameServer 逐个可达」可从 NodePort 做到 | **做不到**。三个 NS 是 headless DNS（集群外不可解析）、Pod IP 在 `198.18.x.x`（集群外不可达），NodePort 31871 只是**一个 VIP**。→ P0 的 R6 只能做浅层，协议级三 NS 路由一致性**必须走集群内通道**（B3′ / P2 agent） |
 
 > v0.2 追加修正（评审 A1，第 4 处）：**「宿主机 `df` 就能拿到 6 块 20Gi PV 水位」是证据跳转**。
 > `spec.local.path` 只证明目录路径。若为目录型 PV，`df` 给的是宿主机根分区余量，与 20Gi 声明无关，
@@ -128,8 +128,8 @@
 **J2｜同网段打通了入口，但没打通 broker 数据面 —— 主路径必须是「集群内代理」。**
 IIMS 服务端与节点同网段，NodePort 可达后 A / B1 / B2′ 取数不必再绕 SSH + `kubectl exec`
 （B3′ 的集群内 exec 改走 apiserver，v0.3）。但要避开两个陷阱：
-- broker **未设 `brokerIP1`**、**没有 Service**，向 NS 注册的是 `10.233.x.x` Pod IP。
-  从 IIMS 侧以 `-n 10.178.8.113:31871` 跑 `mqadmin`，能连上 NS，但 `clusterList` /
+- broker **未设 `brokerIP1`**、**没有 Service**，向 NS 注册的是 `198.18.x.x` Pod IP。
+  从 IIMS 侧以 `-n 192.0.2.113:31871` 跑 `mqadmin`，能连上 NS，但 `clusterList` /
   `consumerProgress` / `brokerStats` 需要**回连 broker**，集群外没有路由 → 超时或半截数据。
 - 三个 NS 的 headless 地址在集群外既不能解析也不可达，NodePort 31871 是单 VIP（M3）。
 
@@ -151,7 +151,7 @@ IIMS 服务端与节点同网段，NodePort 可达后 A / B1 / B2′ 取数不�
   跑只读 `mqadmin` 白名单；需 `pods/get,list` + `pods/exec create` 授权与 `websocket-client`
   依赖，§5.1 第 8 步前置验证；验证不通则 L1 协议级校验退到 P2 车道 C。
 > 待实测（§5.1）：Pod 网段能否从集群外回连。**先经 A 面 API 读当前 broker Pod IP 再测**
-> （11-09 实测值 `10.233.110.6`，Pod 重建后会变）。若可达（有静态路由），
+> （11-09 实测值 `198.18.110.6`，Pod 重建后会变）。若可达（有静态路由），
 > J2 的「不建议直连 mqadmin」可解除；但仍解决不了 headless DNS 解析问题。
 
 **J3｜端口在 ≠ 服务健康，而且这套探针有 60 秒的判定盲区。**
@@ -288,12 +288,12 @@ Dashboard 只有 **1 副本**、无 livenessProbe、`securityContext: {}`（以�
 | --- | --- | --- | --- |
 | **A. KubeSphere/k8s 只读 API**（P0 必做，**P0 第 1 号验证项**：认证，A2） | `ks-apiserver` 同源 API：`/apis/apps/v1/.../statefulsets\|deployments`、`/api/v1/.../pods\|events\|services\|persistentvolumeclaims\|persistentvolumes\|configmaps` | L0、L4、L3 部分 | **认证是命门**：浏览器读取靠登录 cookie，`.env` 的 `KUBESPHERE_URL` 无 token 参数，**不构成服务端凭据**。须实测 ① KubeSphere 3.4.1 网关是否放行原生 `/api/v1` `/apis/apps/v1` ② 只读账号/token 的 namespace 级 RBAC 授权（§5.1 第 0 步）。**失败备选：直连 apiserver + ServiceAccount token（最小 get/list/watch）**；凭据进 `secretstore`（AAD 绑 `record_id`）；字段与分页仍需逐个核实；API 不通必须判 `fail` 而非跳过 |
 | **B1. Dashboard REST 直连**（P1 主路；接入前确认 R18 整改状态，未整改走 B3′ / Q7） | `http://<node>:31028`，专用账号登录保持会话，**只调 (method, path) 二元组白名单里的只读接口**（GET 优先；关键只读接口若仅 POST 可用，按 Q11 回退 B3′，不临时放宽白名单），调 cluster/topic/consumer/dashboard 类只读接口 | **L2 全部**、L1 大部分 | 纯 HTTP、零新依赖、天然绕开 Pod CIDR 隔离。**「专用只读账号」需修正（B4）**：Dashboard 2.1.0 的 `users.properties` 只有 admin/normal 角色，normal 仍能调写接口，服务端无法强制只读 → 只能由 IIMS 客户端硬约束：白名单按 **(method, path) 二元组**登记，禁止任何写类路径（建/删 Topic、重置位点、改配置、消费组操作），写进值班红线单测；P1 前按 apache/rocketmq-dashboard v2.1.0 源码核对角色过滤逻辑与关键接口方法（Q11）。**风险**：单副本、弱口令明文、subPath 语义、单 NS VIP 长连接钉 Pod、接口随 dashboard 2.1.0 版本变化 → 必须做「能力探测 + 解析器 + 假响应单测」；不可用时判 R19 黄而非跳过 |
-| **B2′. agent 通道 PV 指标**（**P0 人工取证先行，常态化采集靠指令段**；v0.3 替换 B2，A1） | 三条红线见 §6.2：心跳计划的**独立指令段**（不碰 `COLLECTION_COMMANDS`）、**独立请求槽**（不借主机单槽）、**命令串服务端模板生成**（路径来自配置表 + 字符白名单）。对 6 个 `spec.local.path`：`stat -fc %d` 判是否独立 FS、`df -hT` 看挂载点余量、`du -sh .../rocketmq-broker/{store,logs}` 看实际占用（对比 20Gi 声明）；**目录型 PV 时 R15b 直接复用主机 OS 指标**（agent 已采根分区） | **R15a**（store/logs 用量）、**R15b**（底层分区余量） | 前提：dfr-08/09/10 已装 iims-agent 且 `collection_method='agent'`（§10 第 13 条；安装需运维经 KubeSphere 节点终端/堡垒机一次性执行），**且调大 `IIMS_AGENT_CMD_TIMEOUT`（默认 10s 承载不了 `du`）**。`du` 需要 store/logs 目录读权限、commitLog 海量小文件耗时数十秒 → 单路径超时按 §6.1 判「采集失败」，不得写 0；P0 先人工取证（§5.1 第 4 步）拿独立 FS 判定与基线；`Retain` 静态 PV 若换盘/改路径，配置表要同步 |
+| **B2′. agent 通道 PV 指标**（**P0 人工取证先行，常态化采集靠指令段**；v0.3 替换 B2，A1） | 三条红线见 §6.2：心跳计划的**独立指令段**（不碰 `COLLECTION_COMMANDS`）、**独立请求槽**（不借主机单槽）、**命令串服务端模板生成**（路径来自配置表 + 字符白名单）。对 6 个 `spec.local.path`：`stat -fc %d` 判是否独立 FS、`df -hT` 看挂载点余量、`du -sh .../rocketmq-broker/{store,logs}` 看实际占用（对比 20Gi 声明）；**目录型 PV 时 R15b 直接复用主机 OS 指标**（agent 已采根分区） | **R15a**（store/logs 用量）、**R15b**（底层分区余量） | 前提：demo-08/09/10 已装 iims-agent 且 `collection_method='agent'`（§10 第 13 条；安装需运维经 KubeSphere 节点终端/堡垒机一次性执行），**且调大 `IIMS_AGENT_CMD_TIMEOUT`（默认 10s 承载不了 `du`）**。`du` 需要 store/logs 目录读权限、commitLog 海量小文件耗时数十秒 → 单路径超时按 §6.1 判「采集失败」，不得写 0；P0 先人工取证（§5.1 第 4 步）拿独立 FS 判定与基线；`Retain` 静态 PV 若换盘/改路径，配置表要同步 |
 | **B3′. apiserver pod/exec + 只读 `mqadmin`**（**P1 必需，非兜底**；v0.3 替换 B3） | 用 A 面同一套凭据（KubeSphere token 经网关，或 SA token 直连 apiserver:6443）走 **pod/exec WebSocket**（k8s 1.25 支持 `v4.channel.k8s.io`）进 NS/broker Pod，执行**只读命令白名单**：`clusterList` / `topicList` / `consumerProgress` / `brokerStatus`；**逐个连 3 个 headless NS 地址取路由表比对** | **R6b 协议级一致性、R7 master 可写、R16 HA 差距、B1 校准** | 依赖：`websocket-client`（[server] extra 登记）+ RBAC `pods/get,list` + **`pods/exec create`**（namespace 级，与 A 面凭据合并申请）；两路通道以 §5.1 第 8 步实测为准（网关不放行则直连 apiserver）；输出随版本变化，必须做解析器 + 假输出单测；**严禁写操作**（不建 Topic、不改配置、不重置位点）。exec 通道验证不通时 L1 协议级校验退到 P2 车道 C |
 | **C. 集群内 agent / Proxy gRPC 客户端**（P2 再议） | 集群内采集端上报，或为 IIMS 增加 RocketMQ 5.x gRPC 客户端（需 Java/Go 侧车） | 全部 + 分钟级 + R8 真协议探活 | Python 缺成熟的 5.x remoting/gRPC 客户端，直连 broker 又受 Pod CIDR 限制；要新增部署/依赖与维护成本 |
 
 **明确不建议**：把 `mqadmin -n <nodeIP>:31871` 当取数主路。NS VIP 可达但 broker 注册的是
-`10.233.x.x` 且**没有 Service**，集群外回连不通，会得到「命令看似成功、数据半截」的最坏结果。
+`198.18.x.x` 且**没有 Service**，集群外回连不通，会得到「命令看似成功、数据半截」的最坏结果。
 只用它做「路由表存在性」这类**不需要回连 broker** 的轻量探测。
 
 ### 5.0 集群外可观测性边界（这张表决定哪些项不能放 P0）
@@ -311,7 +311,7 @@ Dashboard 只有 **1 副本**、无 livenessProbe、`securityContext: {}`（以�
 
 ### 5.1 P0 现场实测（在 IIMS 服务端执行，全只读）
 
-`10.178.8.113:30880` 的浏览器读取靠登录 cookie，**不代表 IIMS 服务端有可用凭据**；
+`192.0.2.113:30880` 的浏览器读取靠登录 cookie，**不代表 IIMS 服务端有可用凭据**；
 「同网段可达」目前仍是用户确认 + 推断。以下在生产服务器上跑一遍，把结果贴回来后方案据此
 最后校准。**第 0 步是 P0 的第 1 号验证项**，未通过则整个 A 面要改走 apiserver 备选；
 **第 4 步改为一次性人工取证**（v0.3：SSH 凭据不可得，脚本交运维经 KubeSphere 节点终端/
@@ -319,7 +319,7 @@ Dashboard 只有 **1 副本**、无 livenessProbe、`securityContext: {}`（以�
 **第 8 步（v0.3 新增）决定 B3′ exec 通道能否进 P1**。
 
 ```bash
-NODE=10.178.8.113   # master；NodePort 在全部节点上监听
+NODE=192.0.2.113   # master；NodePort 在全部节点上监听
 KS=http://$NODE:30880
 
 # 0) ★ A2：只读账号/token 能否经 KubeSphere 网关读原生 K8s API
@@ -341,22 +341,22 @@ done
 curl -sS -m 5 -o /dev/null -w "dashboard HTTP %{http_code}\n" "http://$NODE:31028/"
 
 # 3) 关键分叉：Pod 网段能否从集群外回连（预期不可达）
-#    Pod IP 先经 A 面 API 读当前值（11-09 实测 10.233.110.6，Pod 重建后会变）
-nc -z -w 2 10.233.110.6 10911 && echo POD_NET_REACHABLE || echo POD_NET_ISOLATED
+#    Pod IP 先经 A 面 API 读当前值（11-09 实测 198.18.110.6，Pod 重建后会变）
+nc -z -w 2 198.18.110.6 10911 && echo POD_NET_REACHABLE || echo POD_NET_ISOLATED
 
 # 4) ★ A1（v0.3 人工取证）：6 个 local PV 是独立文件系统还是普通目录？水位两路取数
-#    SSH 凭据不可得 → 本步脚本交运维经 KubeSphere 节点终端/堡垒机在 dfr-08/09/10 各跑一次，
+#    SSH 凭据不可得 → 本步脚本交运维经 KubeSphere 节点终端/堡垒机在 demo-08/09/10 各跑一次，
 #    产出独立 FS 判定与 du/df 基线；常态化采集由 B2′ agent 指令段承担，不依赖 SSH
-for h in 10.178.8.120 10.178.8.121 10.178.8.122; do
+for h in 192.0.2.120 192.0.2.121 192.0.2.122; do
   ssh "$h" '
     echo "--- device / fs ---"
     stat -fc "root_dev=%d" /
-    for p in /home/cdf-sa/rocketmq/local-pv-1 /home/cdf-sa/rocketmq/local-pv-2; do
+    for p in /home/demo/rocketmq/local-pv-1 /home/demo/rocketmq/local-pv-2; do
       stat -fc "pv_dev=%d  $p" "$p"
       df -hT "$p"            # 独立 FS 显示 20Gi 分区；目录型显示整块 300G
     done
     echo "--- usage (每路径 30s 超时) ---"
-    for p in /home/cdf-sa/rocketmq/local-pv-{1,2}; do
+    for p in /home/demo/rocketmq/local-pv-{1,2}; do
       timeout 30 du -sh "$p"/rocketmq-broker/store \
                         "$p"/rocketmq-broker/logs 2>/dev/null
     done'
@@ -371,7 +371,7 @@ for ep in cluster/list.query topic/list.query consumer/list.query \
 done
 
 # 6) nodeSelector 依赖：确认三台 worker 的 label 还在（丢了就 Pending）
-kubectl get nodes -L dfr.io/role | grep -E 'dfr-08|dfr-09|dfr-10'
+kubectl get nodes -L dfr.io/role | grep -E 'demo-08|demo-09|demo-10'
 
 # 7) ★ B6：R8 前置验证——30945/31337 能否用只读握手拿到协议响应
 for p in 30945 31337; do
@@ -391,7 +391,7 @@ curl -sS -m 5 -o /dev/null -w "ks-gateway exec  -> HTTP %{http_code}\n" \
      "$KS/api/v1/namespaces/rocketmq/pods/$NS_POD/exec?command=ls"
 curl -sS -m 5 -k -o /dev/null -w "apiserver direct -> HTTP %{http_code}\n" \
      -H "Authorization: Bearer ${SA_TOKEN:-$TOKEN}" -X POST \
-     "https://10.178.8.113:6443/api/v1/namespaces/rocketmq/pods/$NS_POD/exec?command=ls"
+     "https://192.0.2.113:6443/api/v1/namespaces/rocketmq/pods/$NS_POD/exec?command=ls"
 # 判读：HTTP 400（缺 WebSocket 子协议）= 通道在，P1 用 websocket-client 实现
 #       v4.channel.k8s.io（新依赖记进 [server] extra）；403 = RBAC 不够（补申请 pods/exec create）；
 #       404 = 该路网关不放行（只用另一路）；两路全死 → L1 协议级校验（R6b/R7/R16）退 P2 车道 C
@@ -415,7 +415,7 @@ curl -sS -m 5 -k -o /dev/null -w "apiserver direct -> HTTP %{http_code}\n" \
 
 | 层 | 落点 | 说明 |
 | --- | --- | --- |
-| 配置 | 新表 `rocketmq_cluster`（表为唯一权威） | 一个项目登记 1 个集群：`ks_api_url` + 只读凭据（密文走 `secretstore`，AAD 绑 `record_id`；**授权需含 namespace 级 `pods/get,list` + `pods/exec create`**，A 面与 B3′ 共用）、`dashboard_url`（31028）+ 专用账号、`nodeport_endpoints`（31028/31871/30945/31337）、`pv_paths`（6 个 `host→path`，含 `store`/`logs` 子目录与**独立 FS 判定结果**）、`broker_groups`（**只存预期形状：组数与组内 master+slave 配对；不存预期 Pod 名与节点**——J8 拓扑每轮现算，v0.3）、`ns_headless_addrs`（3 个，供 B3′）、`pv_hosts`（dfr-08/09/10，**要求已装 agent 且 `collection_method='agent'`**，§10 第 13 条）、`dashboard_api_profile`（实测只读 (method, path) 白名单）、`r20_business_impact`（默认 `false`，见 Q9）、核心 Topic/消费组基线、enabled；**不写项目 JSON** |
+| 配置 | 新表 `rocketmq_cluster`（表为唯一权威） | 一个项目登记 1 个集群：`ks_api_url` + 只读凭据（密文走 `secretstore`，AAD 绑 `record_id`；**授权需含 namespace 级 `pods/get,list` + `pods/exec create`**，A 面与 B3′ 共用）、`dashboard_url`（31028）+ 专用账号、`nodeport_endpoints`（31028/31871/30945/31337）、`pv_paths`（6 个 `host→path`，含 `store`/`logs` 子目录与**独立 FS 判定结果**）、`broker_groups`（**只存预期形状：组数与组内 master+slave 配对；不存预期 Pod 名与节点**——J8 拓扑每轮现算，v0.3）、`ns_headless_addrs`（3 个，供 B3′）、`pv_hosts`（demo-08/09/10，**要求已装 agent 且 `collection_method='agent'`**，§10 第 13 条）、`dashboard_api_profile`（实测只读 (method, path) 白名单）、`r20_business_impact`（默认 `false`，见 Q9）、核心 Topic/消费组基线、enabled；**不写项目 JSON** |
 | 采集 | `collector/rocketmq_client.py`（纯 HTTP + B3′ WebSocket；B2′ 指令段由服务端构造、输出解析是纯函数） | 注入点照 flink 工厂形态（`_client_factory` 先例）：HTTP/WS 各一个工厂，B2′ 解析直接喂假输出文本；A/B1/B2′/B3′ 各车道独立超时与降级；**B1 客户端只调 (method, path) 白名单，写类路径硬禁止并有单测**；B1 解析器按 `dashboard_api_profile` 分派；B3′ 只读命令白名单硬编码；agent 指令段三条红线见 §6.2；测试**绝不连真实集群**（AGENTS.md §2 第 2 条） |
 | 判定 | `rocketmq_verdict.py` 零 I/O 纯函数 | 契约照 `FlinkCheck` 真实字段：`verdict='ok'\|'fail'` + `severity` + `metrics` + `warnings`/`alerts`/`messages`/`actions`/`fail_reasons` + `state` + `alert_keys`/`warning_keys`（**无 `confidence` 字段，B1**）；`numeric_metrics(raw)` 照 Flink 实现为 `dict(raw.numeric)` 原样复制，**不做阈值比较、不补零**；**判级只在巡检轮次**（`run_id` 给了才调 `verdict()`） |
 | 存储 | `rocketmq_metrics`（裸指标，含 §6.1 的 `lane_*` 健康位）+ `rocketmq_check`（`run_id NOT NULL`，每轮结论）+ `metric_timeseries`（`scope='rocketmq_cluster'`） | 迁移只在 `MIGRATIONS` 末尾追加；时间戳统一 `models.now_text()` |
@@ -425,7 +425,7 @@ curl -sS -m 5 -k -o /dev/null -w "apiserver direct -> HTTP %{http_code}\n" \
 | 报告 | **`iims/core/report.py`**：`render_html()` / `write_html_report()` 新增 `rocketmq_report: dict \| None = None`，新增 `_rocketmq_section()` 复用 `.db-card` 骨架与 `_db_card_rows()` 自动铺排 | 现有 `flink_report` 参数 + `_flink_section()` 就是同一形态，**照它加一个可选参数**；默认 `None`，**不传时输出逐字节不变**（断言照 `tests/test_report_flink.py::test_without_flink_report_output_is_byte_identical` 同形态新增；v0.3 修正：真实落点不是 `tests/test_report.py`）；`iims_server/reporter/` 是另一套，不动；桌面端 v1.0 冻结不接 |
 | 告警 | `iims_server/alert_engine.py` 新增 `check_rocketmq_alerts()`（与 `check_flink_alerts()` 同层），走项目级阈值与既有飞书/邮件 + 抑制窗口 | 红色预警与 `fail` 分开，避免把值班群刷屏；阈值来自 `alert_rules`；抑制键用 `alert_keys` 机器键 |
 | DAO | `dao/rocketmq_clusters.py` | `scope` 必须是项目作用域查询**第一个位置参数且无默认值**（自动扫描守卫） |
-| 主机层 | dfr-08/09/10 走 `host_assets` 且 **`collection_method='agent'`**（v0.3：SSH 凭据不可得；16 个 OS 指标照常进 `host_metrics`），PV 路径采集由 rocketmq 指令段承担（§6.2） | 前提待确认：三台是否已装 agent（§10 第 13 条）；静态本地 PV 所在宿主机故障会同时带走主/从（软反亲和下尤其要交叉验证），主机层证据要与 MQ 层结论交叉；目录型 PV 时宿主机盘指标与 R15b 同源，要标注避免重复计数 |
+| 主机层 | demo-08/09/10 走 `host_assets` 且 **`collection_method='agent'`**（v0.3：SSH 凭据不可得；16 个 OS 指标照常进 `host_metrics`），PV 路径采集由 rocketmq 指令段承担（§6.2） | 前提待确认：三台是否已装 agent（§10 第 13 条）；静态本地 PV 所在宿主机故障会同时带走主/从（软反亲和下尤其要交叉验证），主机层证据要与 MQ 层结论交叉；目录型 PV 时宿主机盘指标与 R15b 同源，要标注避免重复计数 |
 
 ### 6.1 采集失败的裸指标契约（A4：把 §3 结论 2 落到数据上）
 
@@ -566,7 +566,7 @@ NetworkPolicy 还是 Pod 本身；`Dashboard 不可用` → 报「业务面不�
 ## 10. 待确认清单（实现前必须拍板 / 实测）
 
 1. ~~连通性~~ **已答**：IIMS 服务端与节点同网段、集群外 → B 面走直连。
-   **仍需实测** §5.1 的 4 个端口 + `10.233.x.x` 回连 + Dashboard REST 能力清单 +
+   **仍需实测** §5.1 的 4 个端口 + `198.18.x.x` 回连 + Dashboard REST 能力清单 +
    `dfr.io/role` 节点 label。**新增第 0 步**：只读凭据能否经 KubeSphere 网关读原生 K8s API
    （A2 的 P0 第 1 号验证项），失败即切 apiserver + SA token。若 Pod 网段可达，J2 可再简化一档。
 2. **业务基线**：核心 Topic / 消费组清单、允许的最大积压与最大可容忍延迟、业务低峰时段
@@ -594,7 +594,7 @@ NetworkPolicy 还是 Pod 本身；`Dashboard 不可用` → 报「业务面不�
    **申请前先验证网关放行 + namespace 级 RBAC 授权**（§5.1 第 0 步）与 **exec 通道**（第 8 步），
    A 面失败备选为 apiserver + ServiceAccount token。
 9. **业务入口（口径已修正）**：NodePort 对办公网不通、对生产同网段可达 —— 确认业务客户端实际
-   是否走这 4 个 NodePort（还是 nginx 反代 10.178.8.111/112 / 集群内 ClusterIP）。
+   是否走这 4 个 NodePort（还是 nginx 反代 192.0.2.111/112 / 集群内 ClusterIP）。
    **R20 默认判黄**（巡检通道可用性）；仅当本条确认业务经 NodePort 接入，才把
    `r20_business_impact=true` 并启用红档 + 「业务客户端同受影响」文案（A3）。
    **顺带确认**：客户端用的是 NS VIP（31871）还是三地址，决定「NS 路由不一致」对业务的实际影响面。
@@ -605,7 +605,7 @@ NetworkPolicy 还是 Pod 本身；`Dashboard 不可用` → 报「业务面不�
     `mqadmin`，P1 排期顺延。
 12. **软反亲和是否要升为 required**：当前 `preferred weight=5`，同组主从可被调度到同一节点。
     是否要求运维改成硬反亲和（会改变结论口径），还是接受「巡检每轮校验 + 漂移告警」。
-13. **dfr-08/09/10 的 agent 安装状态与参数**（v0.3 新增，B2′ 的硬前提）：这三台在 `host_assets`
+13. **demo-08/09/10 的 agent 安装状态与参数**（v0.3 新增，B2′ 的硬前提）：这三台在 `host_assets`
     是否已登记为 `collection_method='agent'` 且已装 iims-agent？没装的话，安装需运维经
     KubeSphere 节点终端/堡垒机执行一次 `install.sh`（SSH 不可得，属一次性运维动作）；
     **且这三台的 agent 环境必须调大 `IIMS_AGENT_CMD_TIMEOUT`（默认 10s 承载不了 `du`，

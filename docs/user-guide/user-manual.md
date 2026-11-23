@@ -9,7 +9,7 @@
 | --- | --- |
 | 系统名称 | IIMS（Intelligent Inspection Management System / 智能巡检系统） |
 | 系统版本 | **v1.0.0（服务器版）** |
-| 访问地址 | **<https://psp.tcc-cloud.com/iims/>** |
+| 访问地址 | **<https://iims.example.com/iims/>** |
 | 文档版本 | v3.0（按 v1.0.0 实机重写，全部截图为 2026-10-01 实拍） |
 
 ---
@@ -72,7 +72,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 | 项 | 值 |
 | --- | --- |
-| 系统地址 | <https://psp.tcc-cloud.com/iims/> |
+| 系统地址 | <https://iims.example.com/iims/> |
 | 部署形态 | nginx 反向代理 + 单副本应用（**单 worker + 进程内调度**） |
 | 数据目录 | 服务端 `/var/lib/iims`（见「关于」页） |
 | 报告目录 | `/var/lib/iims/reports/<项目标识>/` |
@@ -83,8 +83,8 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 ### 2.1 打开登录页
 
-浏览器访问 <https://psp.tcc-cloud.com/iims/>，未登录会自动跳到登录页
-（`https://psp.tcc-cloud.com/iims/login`）。
+浏览器访问 <https://iims.example.com/iims/>，未登录会自动跳到登录页
+（`https://iims.example.com/iims/login`）。
 
 ![登录页](user-manual/images/01-login.png)
 
@@ -319,7 +319,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
 | 名称 | 是 | 建议「系统名-应用名」；`-` 前的部分作为分组名 |
-| URL | 是 | 完整 URL，如 `https://dfrhn-test.tcc-cloud.com/member/status` |
+| URL | 是 | 完整 URL，如 `https://demo-test.example.com/member/status` |
 | 期望状态码 | 否 | **留空 = 期望任意 2xx** |
 | 超时（秒） | 否 | 默认 5 秒 |
 | 备注 | 否 | 说明文字 |
@@ -1102,5 +1102,5 @@ cp -r /var/lib/iims /backup/iims_backup_$(date +%Y%m%d)
 
 **文档结束**
 
-*本手册基于 **IIMS v1.0.0 服务器版**（<https://psp.tcc-cloud.com/iims/>）实机重写，
+*本手册基于 **IIMS v1.0.0 服务器版**（<https://iims.example.com/iims/>）实机重写，
 全部截图摄于 2026-10-01。系统升级后若界面有差异，请以实际系统为准。*

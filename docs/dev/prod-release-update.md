@@ -16,7 +16,7 @@
 | 路线 | 前提 | 生产机上的动作 |
 | --- | --- | --- |
 | **A：源码发布包**（文档化默认路线） | 构建侧已用 `scripts/make_release.sh` 产出 `iims-server-{版本}.tar.gz` | 上传解压替换 `/opt/iims` → 服务器上 `docker compose build` → 迁移 → 起服 |
-| **B：镜像仓库拉取** | Jenkins（或手动推送）已把镜像推到 `docker.tcc-cloud.com/psp/iims:<tag>` | `.env` 改 tag → `docker compose pull` → 迁移 → 起服 |
+| **B：镜像仓库拉取** | Jenkins（或手动推送）已把镜像推到 `registry.example.com/psp/iims:<tag>` | `.env` 改 tag → `docker compose pull` → 迁移 → 起服 |
 
 **不要混用两条路线**：compose 里同时写了 `build: .` 与 `image:`，`docker compose up -d --build`
 会用**本地构建**覆盖同名镜像 tag——刚 pull 下来的镜像被顶掉，"路线 B"就悄悄变成了"路线 A"。
@@ -25,7 +25,7 @@
 **镜像 tag 机制**（`docker-compose.yml`）：
 
 ```yaml
-image: docker.tcc-cloud.com/psp/iims:${IIMS_VERSION:-1.1.6}
+image: registry.example.com/psp/iims:${IIMS_VERSION:-1.1.6}
 ```
 
 - compose 里的默认值可能**落后于** `iims_server/__init__.py` 的 `__version__`（版本号唯一来源，
@@ -180,7 +180,7 @@ docker compose up -d
 cd /opt/iims
 
 # 0) 确认 Jenkins 已产出本次 tag 的镜像（IIMS_VERSION 写了没发布的版本号，下一步直接报错）
-docker pull docker.tcc-cloud.com/psp/iims:${NEW_VERSION}   # 拉得到再继续；不造就留给 compose 拉也行
+docker pull registry.example.com/psp/iims:${NEW_VERSION}   # 拉得到再继续；不造就留给 compose 拉也行
 
 # 1) 停服
 docker compose down
