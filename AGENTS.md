@@ -12,7 +12,6 @@
 | [`docs/dev/pitfalls.md`](docs/dev/pitfalls.md) | 易踩的坑全表（都真实发生过） |
 | [`docs/dev/server-ops.md`](docs/dev/server-ops.md) | 服务端运维（目录布局、密钥、备份、导入临时目录、nginx、Docker） |
 | [`docs/dev/v1.1-incremental-acceptance-checklist.md`](docs/dev/v1.1-incremental-acceptance-checklist.md) | **新能力增量真机验收清单**（主动告警 / SMTP / 时序 / K8s / CMDB / 证书；v1.0 验收稿已归档，不再作为当前出口判据） |
-| [`docs/dev/design-workbench.md`](docs/dev/design-workbench.md) | `docs/ui/` 设计稿约定与工作台重建 |
 | [`docs/dev/prod-deploy.md`](docs/dev/prod-deploy.md) | **生产部署手册**（从拿到 Jenkins 构建产物到服务上线） |
 | [`docs/dev/prod-release-update.md`](docs/dev/prod-release-update.md) | **生产环境发布更新手册**（已上线环境的版本更新：路线选择 / 备份 / 迁移 / 验证 / 回滚；镜像 tag 走 `.env` 的 `IIMS_VERSION`、迁移必须 `--entrypoint python` 覆盖 entrypoint） |
 | [`docs/dev/report-layout.md`](docs/dev/report-layout.md) | 报告 HTML 布局（V2 概览区 / 卡片 / `<details>` / 预览沙箱） |
@@ -42,7 +41,6 @@ HTTPS 应用、MySQL / Redis / Doris 数据库、Linux 主机与 Flink CDC / Roc
 | 形态 | 位置 | 说明 |
 | --- | --- | --- |
 | 服务端（**唯一形态与入口**） | `iims_server/` | FastAPI + SQLite + 服务端渲染：多用户 / 4 角色 / 项目级隔离；可在 Web 上配项目与检查项、导入配置包、配主机与 SSH 凭据并手动采集 OS 指标；指标时序 / 主动告警 / 趋势分析 / SMTP 邮件通知 / 告警规则自定义 / SMTP Web 配置页 / 主机资源监控一览表 |
-| 设计稿（静态 HTML） | `docs/ui/` | 视觉稿（含主机资源一览表 Web / 报告两版、日志看板、运维门户调研稿），浏览器直接打开即可看 |
 
 2.0.0 起桌面 GUI 与独立 CLI 均已移除；原 `iims` 包已整体并入 `iims_server`，仓库只有
 `iims_server` 一个 Python 包与一个可运行入口。
@@ -150,7 +148,7 @@ iims_server/
 
 ### 服务端能力（S2-S7 与 v1.1.x）
 
-每条都已有设计稿（`docs/superpowers/specs/` 或 `docs/designs/`）与单元测试；这一段只列**当前代码里的事实**与
+每条都已有设计稿（`docs/designs/`）与单元测试；这一段只列**当前代码里的事实**与
 **唯一入口**，理由/取舍看设计稿。
 
 | 能力 | 模块 / 入口 | 设计稿 |
@@ -166,7 +164,7 @@ iims_server/
 | **v1.1 趋势基线 + 主动告警** | `timeseries.py`（巡检后写 `metric_timeseries`）+ `alert_engine.py`（检测 / 抑制）+ `retention.py`（分级保留清理）+ `web/routes_alert_pages.py`（告警列表 / 详情 / 趋势页 / 规则设置页 `/alerts/rules`）+ `web/routes_alerts.py`（B8/B9 JSON API）+ `core/trend_chart.py`（日报内嵌趋势 SVG） | `docs/designs/v1.1-api-spec.md` |
 | **v1.1.1+ SMTP 邮件通知** | `email_notify.py`（发送）+ `smtp_settings.py`（纯函数校验/归类）+ `cli.py` 的 `smtp-set` / `smtp-test` + 项目页 SMTP 配置卡片（`routes_projects._smtp_context`） | `2026-11-05-smtp-config-ui-design.md` |
 | **v1.1.2 告警规则自定义** | `dao/alert_rules.py`（`DEFAULT_THRESHOLDS` + `set_rules` 批量接口，单事务写入）——告警页路由顺序 `/alerts/rules` 必须先于 `/alerts/{alert_id}` | `2026-11-05-alert-rule-settings-design.md` |
-| **v1.1.3 主机资源监控一览表** | `core/host_overview.py`（**行装配唯一实现**：报告区块与 Web 监控页共用，模板零阈值零格式化） | `docs/ui/host-resource-overview-{web,report}.html`（静态视觉稿） |
+| **v1.1.3 主机资源监控一览表** | `core/host_overview.py`（**行装配唯一实现**：报告区块与 Web 监控页共用，模板零阈值零格式化） | —（原 `docs/ui/` 视觉稿已下线，实现即文档） |
 | **v1.1.4 Flink CDC 巡检** | `flink_verdict.py`（纯函数判定层：IIMS 二值 verdict + 卡片三色 + 四类抑制）+ `flink_collect.py`（编排层：凭据 → 采集 → 判定 → 落库；`FLINK_COLLECT_LOCK`）+ `collector/flink_collector.py`（纯 HTTP 采集）+ `collector/flink_client.py`（REST 客户端）+ `collector/zk_collector.py`（ZK 探测）+ `dao/flink_links.py`（链路 CRUD + `flink_check` / `flink_metrics` / `zk_metrics` 读写）+ `web/routes_flink.py`（页面 / 写操作 / API 三段）+ `core/report.py` 的 `flink_report` 可选参数（数据同步巡检分区）| `docs/designs/2026-11-08-flink-cdc-monitoring-design.md` / `docs/designs/2026-11-08-flink-cdc-implementation-plan.md` |
 | **v1.1.5 RocketMQ 巡检** | `rocketmq_verdict.py`（纯函数判定层，与 flink 同构；R20 只有黄档——§4 第 4 条挂号）+ `rocketmq_collect.py`（编排层：凭据 → 跨轮派生 → 采集 → 错误分类 → 判定 → 落库；`ROCKETMQ_COLLECT_LOCK`）+ `collector/rocketmq_collector.py`（纯 HTTP 采集）+ `collector/rocketmq_client.py`（KubeSphere 客户端，**GET-only 有源码守卫**）+ `dao/rocketmq_clusters.py`（集群 CRUD + `rocketmq_check` / `rocketmq_metrics` 读写 + `list_checks_for_run`）+ `web/routes_rocketmq.py`（页面 / 写操作 / API 三段）+ `core/report.py` 的 `rocketmq_report` 可选参数（消息队列巡检分区）；报告重建路径同样接入两分区（`executor._*_report_payload_from_run`） | `docs/designs/2026-11-09-rocketmq-inspection-design.md` |
 | **K8s 集群巡检** | `k8s_verdict.py`（**零 I/O 纯函数判定层**：档位与 verdict 一律现算、不入库，历史重建唯一入口 `derive_status()`；`k8s_workspace_limits_pct` 只有红线档——§4 第 4 条挂号）+ `k8s_collect.py`（编排层：凭据 → 采集 → 判定 → 落库；`K8S_COLLECT_LOCK` 刻意不与 `COLLECTION_LOCK` / `FLINK_COLLECT_LOCK` 共用）+ `collector/k8s_snapshot.py`（T1 清单快照，K8s URL 常量**唯一宿主**，全仓扫 `/apis/` 字面量）+ `collector/k8s_prom.py`（T2 apiserver 服务代理查集群内 Prometheus）+ `collector/k8s_client.py`（**GET-only** HTTP 客户端，可注册方法集合有守卫测试）+ `collector/k8s_auth.py`（认证 provider，token 不进 argv/日志/报告）+ `k8s_models.py`（清单 JSON → 判据字段纯解析，**解析即脱敏**）+ `dao/k8s_clusters.py`（集群 CRUD + `k8s_check` **只存命中集**无 verdict 列 / `k8s_metrics` 只装裸值）+ `web/routes_k8s.py`（页面 / 写操作 / API 三段）+ `core/report.py` 的 `k8s_report` 可选参数（K8s 集群巡检分区）；报告重建路径同样接入（`executor._k8s_report_payload_from_run`） | `docs/designs/2026-11-12-k8s-cluster-inspection-design.md` |

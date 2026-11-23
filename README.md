@@ -118,16 +118,7 @@ Python 包只剩 `iims_server` 一个，**不再提供任何可运行入口**（
 
 ## 界面预览
 
-`docs/ui/` 下是自包含的静态视觉稿，**用浏览器直接打开**即可查看（不依赖任何构建）：
-
-| 文件 | 内容 |
-| --- | --- |
-| `docs/ui/host-resource-overview-web.html` | 主机资源监控一览表（Web 版） |
-| `docs/ui/host-resource-overview-report.html` | 主机资源监控一览表（报告版） |
-| `docs/ui/log-dashboard.html` | 日志监控看板 |
-| `docs/ui/ops-platform-home.html` | 运维统一门户首页（调研稿） |
-
-服务端管理界面截图见 [`docs/user-guide/`](docs/user-guide/)（28 张实拍）。
+服务端管理界面截图见 [`docs/user-guide/`](docs/user-guide/)（28 张实拍）；各功能直接在 Web 上操作即可。
 
 ---
 
