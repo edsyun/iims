@@ -6,14 +6,14 @@ core 引擎位于 ``iims_server.core``，版本号唯一来源也迁移到本模
 硬边界（AGENTS.md §2）：**本包与 core 绝不 import Qt**。
 服务端在无图形环境运行；所有 Web/会话/DAO 概念只允许出现在本包内。
 
-版本号规则 **``x.x.x.buildid``**（见 docs/2026-09-14-v0.5-version-display-planning.md）：
+版本号规则 **``x.x.x.buildid``**（历史规则稿见 `docs/_archive/README.md`）：
 
 - 前三段由**人**在发版时定：不兼容变更 / 新功能 / 修 bug；
 - 第四段 `buildid` 由**机器**定：优先取 git 提交数；
 - **`__version__` 是全仓库唯一的版本号来源**——`pyproject.toml` 用 dynamic 从这里读，
   `scripts/stamp_build.py` 也必须派生，不要再往别处写死。
 
-打包产物里没有 `.git`，正式发布由 `scripts/stamp_build.py` 在构建前把构建信息写进
+发布产物里没有 `.git`，正式发布由 `scripts/stamp_build.py` 在构建前把构建信息写进
 `iims_server/_buildinfo.py`（已 gitignore）。开发直跑时优先用 git 现算，
 避免残留的 stamp 造成"版本号不动"。
 """
@@ -37,7 +37,7 @@ __all__ = [
 #: 2.0.0：移除桌面 GUI 与独立 CLI，聚焦服务端运维形态（不兼容变更）。
 __version__ = "2.0.0"
 
-#: 构建信息：由 scripts/stamp_build.py 在打包前生成（该文件不提交）。
+#: 构建信息：由 scripts/stamp_build.py 在构建前生成（该文件不提交）。
 #: 缺失（开发直跑）时下面几个常量为空串，运行期再按 git 兜底。
 try:  # pragma: no cover - 取决于是否已注入
     from ._buildinfo import (  # type: ignore[import-not-found]
@@ -55,10 +55,10 @@ _git_revision_cache: str | None = None
 
 
 def _is_packaged() -> bool:
-    """是否运行在打包产物里（Nuitka 编译后 / PyInstaller 冻结后）。
+    """是否运行在无 `.git` 的冻结发布产物里。
 
-    打包目录里没有 `.git`，此时去跑 git 只会白费时间（甚至误取到用户自己仓库的提交数），
-    因此这种情形**只认构建时注入的值**。
+    这种目录里跑 git 只会白费时间（甚至误取到用户自己仓库的提交数），
+    因此只认构建时注入的值。
     """
     return bool(globals().get("__compiled__")) or bool(getattr(sys, "frozen", False))
 

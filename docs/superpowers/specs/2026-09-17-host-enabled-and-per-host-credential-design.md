@@ -23,7 +23,7 @@
 
 | 不做 | 理由 |
 | --- | --- |
-| 定时采集 | 依赖 S3（`executor.py`）/ S4（`scheduler.py`），尚不存在；设计见 `docs/2026-09-14-v1.0-server-web-multi-user-design.md` §7.4 |
+| 定时采集 | 依赖 S3（`executor.py`）/ S4（`scheduler.py`），尚不存在；设计见 `docs/_archive/v1.0/designs/2026-09-14-v1.0-server-web-multi-user-design.md` §7.4 |
 | 告警推送（飞书） | 仓库里 `feishu_webhook_enc` 只解决"密文怎么存"，**没有任何发送代码**；属 S4「调度与通知」 |
 | 密钥上传（浏览器上传私钥内容） | 会引入"把私钥写进服务器"的额外权限面（文件命名/路径穿越/落盘权限/备份与清理），单独走一遍设计 |
 | 「批量把一套凭据应用到所选主机」 | 两级回退已经覆盖"多数同构 + 少数特例"；再加批量应用是同一需求的第二种表达方式（YAGNI） |

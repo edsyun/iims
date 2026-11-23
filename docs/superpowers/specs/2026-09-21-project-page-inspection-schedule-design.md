@@ -35,7 +35,7 @@
 
 **位置**：`project_detail.html` 里**三张结果卡片之后**（`host_card` 之后）、
 「数据库结构对比」之前。理由是顶部保持"一键巡检按钮 + 三张结论卡"的每日查看区不被表单挤开，
-而它仍在页面上半部分（`docs/dev/v1.0-acceptance-checklist.md` 要求"项目页上一眼看到
+而它仍在页面上半部分（`docs/_archive/v1.0/acceptance/v1.0-acceptance-checklist.md` 要求"项目页上一眼看到
 上次定时巡检"）。
 
 - **标题**「定时巡检」。
@@ -151,7 +151,7 @@
 
 - `docs/dev/server-ops.md` §7.8.5「怎么开」：补上"项目页的「定时巡检」卡片（同一份配置、
   两个入口）"；
-- `docs/dev/v1.0-acceptance-checklist.md`：第 6 步与「定时巡检跑了」那行明确指到项目页卡片；
+- `docs/_archive/v1.0/acceptance/v1.0-acceptance-checklist.md`：第 6 步与「定时巡检跑了」那行明确指到项目页卡片；
 - `AGENTS.md` §4 主机/巡检那段：入口口径补一句"配置在项目页「定时巡检」卡片与监控页
   「定时任务」卡片（同一份配置）"。
 

@@ -167,7 +167,7 @@ iims_server/
 
 | 模块 | 职责 |
 | --- | --- |
-| `coreenv.py` | 装配期把 `core` 的路径全局绑到服务端数据目录（`core` 默认值面向桌面端，不绑会写进运维的家目录） |
+| `coreenv.py` | 装配期把 `core` 的路径全局绑到服务端数据目录（`core` 默认值面向独立运行形态，不绑会写进运维的家目录） |
 | `secretstore.py` | 口令与 webhook 的**密文存取**；复用 `core.secrets`，AAD 里的项目身份一律 slug |
 | `llm_gateway.py` | **全仓唯一 LLM HTTP 出口**：OpenAI 兼容 `/chat/completions` + Anthropic Messages `/v1/messages`（`LlmConfig.api_format` 分派）；env `IIMS_LLM_*` 是它**唯一**的读取点（env-only 原语，页面配置的装配在 `llm_settings`）；失败不重试、七类中文原因、`_TRANSPORT` 注入点供离线测试、API key 只进请求头 |
 | `llm_settings.py` | 大模型供应商配置域（0038）：`resolve_config(conn, project_id)` 是**页面优先、env 兜底**的唯一装配点（项目选择 > 全局默认 > env > 未配置）；API Key 密文 AAD = `record_aad(<provider id>, GLOBAL_AAD_SCOPE)`（`"__global__"` 是 slug 永不可能的保留值，**上线后不可改**）；表单校验纯函数 + 闭集常量（API 格式 / 输入类型 / 模型能力） |
@@ -260,8 +260,8 @@ iims_server/
 ## 4. 五条跨切约定
 
 1. **检查项以表为唯一权威**：服务端**不写也不读**每个项目的 `targets.json` / `db_instances.json`
-   （SQLite 的 `http_target` / `db_instance` 表才是权威；导入也不落那两个文件）。看到桌面端
-   "项目 = 三个 json 文件"的写法时，别照搬进服务端。主机清单同理：唯一权威是 `host_assets`
+   （SQLite 的 `http_target` / `db_instance` 表才是权威；导入也不落那两个文件）。历史设计里
+   "项目 = 三个 json 文件"的写法不适用于服务端，别照搬。主机清单同理：唯一权威是 `host_assets`
    表，**没有**任何运行时读 `hosts.json` 的路径。
 2. **新增一种数据库（如 PostgreSQL）**：只需在 `db_checkers.check_db_instance` 加一个分支 +
    `db_models.SUPPORTED_KINDS` / `KIND_LABELS` / `config.DB_DEFAULT_PORTS`，模型层、报告层、

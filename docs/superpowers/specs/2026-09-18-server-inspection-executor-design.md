@@ -482,7 +482,7 @@ iims_server/dao/inspection_runs.py
 ## 11. 文档同步
 
 - `AGENTS.md` §3：「`executor.py` / `notify.py` 仍未创建」改为「**已建 S3 巡检执行器**（HTTP+DB），复用 `iims/core` 引擎；`notify.py` 仍未创建」。
-- `docs/2026-09-14-v1.0-server-web-multi-user-design.md` §3.2 标记 `executor.py` 「已实现」并加链接到本设计。
+- `docs/_archive/v1.0/designs/2026-09-14-v1.0-server-web-multi-user-design.md` §3.2 标记 `executor.py` 「已实现」并加链接到本设计。
 - 本设计文档落 `docs/superpowers/specs/2026-09-18-server-inspection-executor-design.md`。
 
 ---
@@ -514,7 +514,7 @@ iims_server/dao/inspection_runs.py
 
 实施时按 TDD 走，抓到本文档 4 处**写错/过时**的地方。**以代码 + 实施计划为准**：
 `iims_server/executor.py` / `web/routes_inspection.py`，
-`docs/superpowers/plans/2026-09-18-server-inspection-executor.md`（§0 修订记录 + Task 2 偏差记录）。
+`docs/_archive/v1.0/superpowers-plans/2026-09-18-server-inspection-executor.md`（§0 修订记录 + Task 2 偏差记录）。
 
 1. **worker 自持连接（推翻 §5.0 原文的 thread/ContextVar 方案）**：`sqlite3.connect()` 的
    `check_same_thread` 默认 True（`iims_server/db.py` 没关），跨线程 `execute` 抛

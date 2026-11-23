@@ -125,7 +125,7 @@ routes_monitoring_api.py (新文件，~374 行, 9 函数)
 ```
 
 **优点**：
-- 按 URL 路径自然分割，前端消费者（桌面端、外部系统）能直接对应文件
+- 按 URL 路径自然分割，前端消费者（Web 页面、外部系统）能直接对应文件
 - 报告路由（导出/预览）与 API 共享 `host_dao.list_assets` 和 `projects_dao.get`
 - 页面模块保持完整，写操作（create/update/delete/save_credential）与页面渲染紧密耦合
 

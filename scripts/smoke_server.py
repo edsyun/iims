@@ -881,8 +881,8 @@ def _http_checks(base: str, tmp_path: Path) -> None:
         "详情路由没把不存在的轮次收敛成 404",
     )
 
-    # 同一天再跑一轮：磁盘上那份报告会被覆盖（按日一份，桌面端口径），但**每一轮的报告
-    # 必须仍代表那一轮**（`/runs/<id>/report` 从 DB 重建，v1.0 §8.1）。
+    # 同一天再跑一轮：磁盘上那份报告会被覆盖（按日一份），但**每一轮的报告
+    # 必须仍代表那一轮**（`/runs/<id>/report` 从 DB 重建）。
     second_start = session.post(
         f"{base}/projects/{project_slug}/inspect/http",
         data={"csrf_token": inspect_token},

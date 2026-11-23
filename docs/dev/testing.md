@@ -57,7 +57,7 @@ assert "<td>订单库</td><td>MySQL</td><td>8.0.36</td>" in html
 
 ## 5. 冒烟脚本（不入 pytest 集合）
 
-2.0.0 起桌面端离屏冒烟（`scripts/smoke_ui.py`）已随 GUI 删除；服务端冒烟保留：
+服务端冒烟保留（历史离屏 GUI 冒烟已随 2.0.0 归档）：
 
 ```bash
 .venv311/bin/python scripts/smoke_server.py    # 真 uvicorn + 真 HTTP（连本地回环）

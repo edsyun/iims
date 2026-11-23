@@ -47,7 +47,7 @@ def _restore_core_path_globals(_isolate_server_paths):
     持有者时改 `coreenv.py` 即可（AGENTS.md §2 第 8 条），本夹具不必跟着列清单。
 
     本条**没有**专门的回归用例：证据是 Task 2 的临时探针（禁用即红 / 启用即绿），
-    已记入 Task 2 偏差记录（`docs/2026-09-16-v1.0-s2-implementation-plan.md`）。
+    已记入 Task 2 偏差记录（`docs/_archive/v1.0/plans/2026-09-16-v1.0-s2-implementation-plan.md`）。
     刻意不为它发明顺序依赖的用例——那只会把夹具的实现细节锁死。
     """
     from iims_server.coreenv import bind_core_paths

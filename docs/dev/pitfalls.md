@@ -29,8 +29,8 @@
 
 ## 3. 图标与打包（2.0.0 起已移除）
 
-桌面 GUI 的 `.icns` / `.ico` 图标生成与 Nuitka 三平台打包已随 2.0.0 删除，相关坑位不再适用。
-服务端镜像构建改为 `scripts/build_and_push.sh`，版本号从 `iims_server.__version__` 派生。
+历史多平台打包坑位已随 2.0.0 归档，不再适用。当前只有服务端镜像构建：
+`scripts/build_and_push.sh`，版本号从 `iims_server.__version__` 派生。
 
 ## 4. 项目搬迁 / 重命名（2026-09-13 真实发生）
 

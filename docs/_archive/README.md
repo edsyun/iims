@@ -1,0 +1,14 @@
+# 文档归档区
+
+本目录保存已从主干移除的历史文档，**仅供追溯，不代表当前事实**。引用时请注明归档身份；当前约定只认 `AGENTS.md` 及其索引的活动文档。
+
+## `v1.0/`
+
+IIMS v0.x → v1.0 开发周期的过程稿，按“只保留最终版本”原则整体归档：
+
+- `plans/`：v0.2–v1.0 规划、实施计划、Docker 部署计划（最终交付形态见 `docs/dev/docker-deploy.md`、`docs/dev/server-ops.md`、`docs/dev/prod-deploy.md`）。
+- `designs/`：v0.3 / v0.4 / v1.0 多用户服务端设计稿（当前事实以代码与 `docs/dev/architecture.md` 为准）。
+- `acceptance/`：v1.0 真机验收清单（已被 2.0.0 server-only 形态取代，不再执行）。
+- `superpowers-plans/`：2026-09 的逐步实施计划；对应最终设计稿仍保留在 `docs/superpowers/specs/`。
+
+2.0.0 起桌面 GUI、独立 CLI、PySide6、Nuitka 打包及相关专属文档/脚本均已移除；本归档不再保存桌面端专属文档。

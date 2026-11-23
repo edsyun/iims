@@ -10,7 +10,7 @@
 1. AGENTS.md —— 版本与形态总览、硬性边界、分层职责
 2. docs/dev/architecture.md —— 模块清单、路由注册顺序（判断是否接入主干）
 3. docs/designs/*.md —— 各功能设计规格（指标监控 / 趋势告警 API / K8s / CMDB / 证书 / 日志等），提取验收口径
-4. docs/dev/v1.0-acceptance-checklist.md、v1.1-incremental-acceptance-checklist.md —— 检查项与出口判据
+4. docs/_archive/v1.0/acceptance/v1.0-acceptance-checklist.md、v1.1-incremental-acceptance-checklist.md —— 检查项与出口判据
 5. docs/plans/2026-11-13-v1.2-roadmap-planning.md —— 若按路线核对，含决策点 D1-D5
 
 # 二、界定范围

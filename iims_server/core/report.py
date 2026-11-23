@@ -2422,7 +2422,7 @@ def render_html(
 
     # —— 页脚 ——
     # 版本号**追加在末尾**：share.py 用两条子串正则从页脚抠「正常/异常/预警」与日期，
-    # 插在中间会破坏它们的假设（见 docs/2026-09-14-v0.5-version-display-planning.md §6）。
+    # 插在中间会破坏它们的假设（见 docs/_archive/v1.0/plans/2026-09-14-v0.5-version-display-planning.md §6）。
     # V2 起**不再写「共 N 个目标」**：V2 报告里的"目标"已不止 应用巡检（还有数据库巡检
     # 与主机），页脚那个数只数 HTTP、与顶部三栏概览卡片对不上。share.py 改由
     # 「正常 + 异常」反推总数（应用巡检只有这两态：`total() == ok_count() + fail_count()`）。

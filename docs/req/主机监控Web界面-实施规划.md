@@ -573,7 +573,7 @@ IP（**新增时必填、编辑时只读**——IP 是 `host_assets` 主键的�
 > 密文 AAD 按 ip 绑定），凭据走**两级回退**（覆盖非空 → 用覆盖，否则回退项目默认；覆盖坏掉
 > **不回退**）。设计见
 > [`docs/superpowers/specs/2026-09-17-host-enabled-and-per-host-credential-design.md`](../superpowers/specs/2026-09-17-host-enabled-and-per-host-credential-design.md)，
-> 实施计划见 [`docs/superpowers/plans/2026-09-17-host-enabled-and-per-host-credential.md`](../superpowers/plans/2026-09-17-host-enabled-and-per-host-credential.md)。
+> 实施计划已归档至 [`docs/_archive/v1.0/superpowers-plans/2026-09-17-host-enabled-and-per-host-credential.md`](../_archive/v1.0/superpowers-plans/2026-09-17-host-enabled-and-per-host-credential.md)。
 > 下面第 4、5 项保留原文作为决策记录。
 
 1. ~~把"采集"挂到 S4 调度器每天定时~~ → **已完成（2026-09-18）**：按项目配开关与时刻、

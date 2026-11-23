@@ -556,7 +556,7 @@ class IgnoreOptions:
 | `docs/dev/architecture.md` | `iims_server/` 的模块清单加 `db_tools/` 与 `routes_db_tools.py` |
 | `AGENTS.md` §3 | 摘要里加一句本功能（只对比、不执行） |
 | `docs/dev/pitfalls.md` | 加一条：`docs/exports/ddl/` 那批 dump 的教训（头部宣称的对象类型实际为 0）——"降级/空结果必须如实说，否则看起来像没有差异" |
-| `docs/dev/v1.0-acceptance-checklist.md` | 附录加两条真机检查（中文注释、最小权限账号） |
+| `docs/_archive/v1.0/acceptance/v1.0-acceptance-checklist.md` | 附录加两条真机检查（中文注释、最小权限账号） |
 
 本 spec 本身替换掉现在这份未入库的草案（`docs/superpowers/specs/2026-09-20-db-tools-design.md` 目前是 `??` 未跟踪状态）。
 

@@ -135,4 +135,4 @@ jobs:
           generate_release_notes: true
           draft: false
           files: |
-            docs/2026-09-16-docker-deployment-plan.md
+            docs/dev/docker-deploy.md

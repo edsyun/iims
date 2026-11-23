@@ -2,8 +2,8 @@
 
 > **范围**：用真实 Chromium 跑通 IIMS Web 的关键用户旅程，作为**可选车道**补上"HTTP 层看不到的
 > 渲染与交互缺陷"。**不做** CI 流水线（另开一篇）。
-> **状态**：设计已评审修订（2026-09-18）。实施计划见
-> [`../plans/2026-09-18-browser-automation-testing-plan.md`](../plans/2026-09-18-browser-automation-testing-plan.md)
+> **状态**：设计已评审修订（2026-09-18）。实施计划已归档至
+> [`docs/_archive/v1.0/superpowers-plans/2026-09-18-browser-automation-testing-plan.md`](../../_archive/v1.0/superpowers-plans/2026-09-18-browser-automation-testing-plan.md)
 > （计划里 §0 是 23 条逐条修正，本文是与之对齐后的设计）。
 
 ---

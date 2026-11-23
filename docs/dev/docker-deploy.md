@@ -1,7 +1,7 @@
 # IIMS 服务端 Docker 部署操作手册
 
 > 把 IIMS 服务器版以 Docker 方式从源码到运行跑一遍的"复制粘贴即可"手册。
-> 配套：[`AGENTS.md`](../../AGENTS.md)、[`docs/dev/server-ops.md`](server-ops.md) §7、[`docs/2026-09-16-docker-deployment-plan.md`](../2026-09-16-docker-deployment-plan.md)。
+> 配套：[`AGENTS.md`](../../AGENTS.md)、[`docs/dev/server-ops.md`](server-ops.md) §7。v1.0 实施计划已归档至 `docs/_archive/v1.0/plans/`，不再作为现行部署依据。
 
 ## 1. 一次性准备
 
@@ -77,8 +77,7 @@ docker compose up -d
 
 ## 4. 验收
 
-> 真机验收（含 S6/S7 的完整清单与"出现异常先看哪里"）见
-> [`v1.0-acceptance-checklist.md`](v1.0-acceptance-checklist.md)。
+> 验收以本节探针与 [`docs/dev/v1.1-incremental-acceptance-checklist.md`](v1.1-incremental-acceptance-checklist.md) 为准；v1.0 验收清单已归档至 `docs/_archive/v1.0/acceptance/`。
 
 ```bash
 # 4.1 探针
@@ -252,7 +251,7 @@ server {
 
 | 决策 | 来源 | 为什么 |
 | --- | --- | --- |
-| 单 service（无 nginx sidecar） | `docs/2026-09-16-docker-deployment-plan.md` §1.3 | 公司已有 nginx；sidecar 重复建设 |
+| 单 service（无 nginx sidecar） | `docs/_archive/v1.0/plans/2026-09-16-docker-deployment-plan.md` §1.3 | 公司已有 nginx；sidecar 重复建设 |
 | 多阶段构建 | `Dockerfile` 第 37、79 行 | 构建期产物不进最终镜像（实测 361MB → 286MB）；`pip` / `setuptools` **仍来自基础镜像**，没被删掉 |
 | 双独立 volume | `docker-compose.yml` + `server-ops.md` §1 | 拷走数据无法解密；密钥与数据两条独立边界 |
 | 端口 8642 | `server-ops.md` §7.3 | 2026-09-16 用户决议；宿主 8000 被占用 |

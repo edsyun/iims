@@ -230,31 +230,18 @@ def test_no_version_hardcoded_in_build_scripts():
 
 # ============ 构建脚本的版本派生（scripts/stamp_build.py）============
 
-def test_stamp_build_windows_file_version():
-    stamp = _load_stamp_build()
-    assert stamp.app_version() == iims_server.__version__
-    assert stamp.file_version().startswith(f"{iims_server.__version__}.")
-    # Windows FILEVERSION 每段 ≤65535
-    for part in stamp.file_version().split("."):
-        assert 0 <= int(part) <= 65535
-
-
-def test_stamp_build_windows_file_version_takes_modulo(monkeypatch):
-    """构建号超过 65535 时按取模处理（7 万 → 4464），不能让 Nuitka 报错。"""
+def test_stamp_build_full_version(monkeypatch):
     monkeypatch.setenv("BUILD_ID", "70000")
     stamp = _load_stamp_build()
-
     assert stamp.full_version() == f"{iims_server.__version__}.70000"
-    assert stamp.file_version() == f"{iims_server.__version__}.4464"
 
 
-def test_stamp_build_without_build_id_uses_zero(monkeypatch):
+def test_stamp_build_without_build_id_uses_short_version(monkeypatch):
     monkeypatch.setenv("BUILD_ID", "")
     stamp = _load_stamp_build()
     monkeypatch.setattr(stamp, "build_id", lambda: "")
 
     assert stamp.full_version() == iims_server.__version__
-    assert stamp.file_version() == f"{iims_server.__version__}.0"
 
 
 def test_stamp_build_writes_importable_module(monkeypatch, tmp_path):
@@ -289,21 +276,9 @@ def test_stamp_build_shell_vars_output(monkeypatch, capsys):
     assert stamp.main(["--shell-vars"]) == 0
 
     output = capsys.readouterr().out
-    assert "APP_VERSION=" in output and "FILE_VERSION=" in output
+    assert "BUILD_ID=9" in output
     assert f"FULL_VERSION={iims_server.__version__}.9" in output
-
-
-def test_stamp_build_bat_vars_uses_crlf(monkeypatch, tmp_path):
-    """Windows 批处理必须能 call 这个文件，行尾用 CRLF。"""
-    stamp = _load_stamp_build()
-    target = tmp_path / "vars.bat"
-    monkeypatch.setenv("BUILD_ID", "9")
-
-    assert stamp.main(["--bat-vars", str(target)]) == 0
-
-    raw = target.read_bytes()
-    assert raw.count(b"\r\n") == 4
-    assert b'set "FULL_VERSION=' in raw
+    assert "FILE_VERSION=" not in output and "APP_VERSION=" not in output
 
 
 # ============ 配置包里的 app_version（放 payload，不动 AAD）============

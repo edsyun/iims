@@ -1,6 +1,6 @@
 """项目配置包：把「项目信息 + 检查信息」封装成可一键导出/导入的单文件（v1.0）。
 
-设计要点（详见 docs/2026-09-14-v0.4-implementation-design.md）：
+设计要点（详见 docs/_archive/v1.0/designs/2026-09-14-v0.4-implementation-design.md）：
 
 - **一个文件装一个或多个项目**：`projects` 是数组，单项目就是长度 1，
   因此「导出当前项目」与「导出全部项目」共用一套格式。

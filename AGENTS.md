@@ -11,14 +11,8 @@
 | [`docs/dev/playwright-functional-testcases.md`](docs/dev/playwright-functional-testcases.md) | **浏览器功能用例清单**：逐模块用例表（编号 / 优先级 / 覆盖矩阵）与车道质量口径；配套可执行用例在 `tests/browser/test_server_*.py` |
 | [`docs/dev/pitfalls.md`](docs/dev/pitfalls.md) | 易踩的坑全表（都真实发生过） |
 | [`docs/dev/server-ops.md`](docs/dev/server-ops.md) | 服务端运维（目录布局、密钥、备份、导入临时目录、nginx、Docker） |
-| [`docs/dev/v1.0-acceptance-checklist.md`](docs/dev/v1.0-acceptance-checklist.md) | **v1.0 S6/S7 真机验收清单**（部署验收 + 连续一周定时巡检的每日检查与出口判据） |
-| [`docs/dev/v1.1-incremental-acceptance-checklist.md`](docs/dev/v1.1-incremental-acceptance-checklist.md) | **v1.1 起新能力增量真机验收清单**（主动告警 / SMTP / 时序 / K8s / CMDB / 证书；叠加在 v1.0 之上，真机执行尚未开始） |
+| [`docs/dev/v1.1-incremental-acceptance-checklist.md`](docs/dev/v1.1-incremental-acceptance-checklist.md) | **新能力增量真机验收清单**（主动告警 / SMTP / 时序 / K8s / CMDB / 证书；v1.0 验收稿已归档，不再作为当前出口判据） |
 | [`docs/dev/design-workbench.md`](docs/dev/design-workbench.md) | `docs/ui/` 设计稿约定与工作台重建 |
-
-> **2.0.0 起仓库只保留服务端一个形态**：桌面 GUI（`iims/ui/`、`iims/main.py`、PySide6、
-> Nuitka 打包与三平台图标）与独立 CLI（`iims/cli.py`、`iims/__main__.py`）均已整体移除；
-> 原 `docs/dev/desktop-ui.md` / `docs/dev/packaging.md` 一并删除。唯一入口是 `iims-server`。
-> 下文若仍出现"桌面端"/"CLI"字样，均为**历史设计背景**或"绝不引入 Qt"的边界描述，不代表该形态仍存在。
 | [`docs/dev/prod-deploy.md`](docs/dev/prod-deploy.md) | **生产部署手册**（从拿到 Jenkins 构建产物到服务上线） |
 | [`docs/dev/prod-release-update.md`](docs/dev/prod-release-update.md) | **生产环境发布更新手册**（已上线环境的版本更新：路线选择 / 备份 / 迁移 / 验证 / 回滚；镜像 tag 走 `.env` 的 `IIMS_VERSION`、迁移必须 `--entrypoint python` 覆盖 entrypoint） |
 | [`docs/dev/report-layout.md`](docs/dev/report-layout.md) | 报告 HTML 布局（V2 概览区 / 卡片 / `<details>` / 预览沙箱） |
@@ -33,6 +27,8 @@
 | [`docs/designs/2026-11-19-llm-aiops-gateway-design.md`](docs/designs/2026-11-19-llm-aiops-gateway-design.md) | 大模型 AI 解读设计规格（近期档已实现）：gateway / 两档脱敏 / 0034 缓存 / S1 烘进报告 / S2 页面点按 |
 | [`docs/designs/2026-11-22-llm-provider-settings-design.md`](docs/designs/2026-11-22-llm-provider-settings-design.md) | **大模型供应商界面配置**设计规格（0038 迁移，已实现）：多供应商 / 模型清单两表、`resolve_config` 四级装配（页面优先 env 兜底）、Anthropic Messages 适配、全局密文 AAD、模型设置页与项目卡片 |
 | [`docs/plans/2026-11-13-v1.2-roadmap-planning.md`](docs/plans/2026-11-13-v1.2-roadmap-planning.md) | v1.2+ 路线图规划稿：事实底座 / 强化与新功能提案 / 三档路线 / 决策点 D1-D5（**待拍板**） |
+
+> **仓库形态**：2.0.0 起只保留服务端，唯一入口是 `iims-server`。v0.x / v1.0 的过程稿与验收稿已归档至 `docs/_archive/v1.0/`，当前事实只认本表及代码。
 
 ---
 
@@ -54,7 +50,7 @@ HTTPS 应用、MySQL / Redis / Doris 数据库、Linux 主机与 Flink CDC / Roc
 v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一个报告目录）与**登录门槛**
 （本地密码哈希，不是加密边界；忘记可在数据目录删 `auth.json` 重置）。首次运行先选**数据存储目录**
 （`core/storage.py`），再由 `projects.initialize_projects()` **按系统拆成 3 个项目**（旧配置同样分发，
-**旧文件不删除**）。依据：[v0.3 实施设计](docs/designs/2026-09-14-v0.3-implementation-design.md)。
+**旧文件不删除**）。（v0.3 设计稿已归档，见 `docs/_archive/README.md`。）
 远程 `origin` = `https://git.tcc-cloud.com/tccpsp/psp-iims.git`，**日常提交在 `develop`**（见 §7）。
 
 ---
@@ -91,14 +87,14 @@ v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一
    或 `getpass` 取，**绝不接受命令行参数**（argv 在 `ps` 里可见）。导入必须走
    `projects.create_project()`（唯一写入点，拒绝已被注册表/项目目录/报告目录占用的 slug），
    覆盖/合并前先备份，`projects.json` 最后一步才写。
-   **slug 沿用只有一处收窄例外**：桌面端 / CLI 一律重新分配（包里的 slug 只写进 `source_slug`）；
+   **slug 沿用只有一处收窄例外**：历史导出包一律重新分配（包里的 slug 只写进 `source_slug`）；
    **服务端适配器**（`iims_server/bundle_import.py`）在 `new` 且 `source_slug` 未被
-   "注册表 ∪ 项目目录 ∪ 报告目录"占用时**沿用**，否则仍重新分配——为让桌面端历史报告目录
+   "注册表 ∪ 项目目录 ∪ 报告目录"占用时**沿用**，否则仍重新分配——为让历史报告目录
    `reports/<slug>/` 不成孤儿。只改适配器、不改 `core`；边界见服务端设计 §10.1，
    **冲突时宁可目录不对齐，也绝不覆盖/继承**。
    **主机清单的"存在性"是承重语义**（详见导出设计 §6.4）：`host_assets` 键**存在** = 导出端
-   掌握主机清单（权威，`overwrite` 整组替换）；键**缺失** = 导出端不管主机（桌面端 / CLI 的包），
-   导入时**一个本地主机都不许动**。两者混同会让"桌面端导出的包在服务端 overwrite 导入"变成
+   掌握主机清单（权威，`overwrite` 整组替换）；键**缺失** = 导出端不管主机（历史导出包），
+   导入时**一个本地主机都不许动**。两者混同会让"历史导出包在服务端 overwrite 导入"变成
    静默数据丢失（本地主机 + 主机级 SSH 凭据 + agent 令牌 + 指标历史一起没）。主机整组写入只走
    `host_dao.replace_assets()`（单事务、只删包外资产行、**绝不删 `host_metrics`**），别再用
    "逐台 `delete_asset` 再重建"；导入备份必须含 `host_credential_override` 与 `host_agent`，
@@ -107,8 +103,7 @@ v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一
    第四段 buildid 由 `scripts/stamp_build.py` 从 git 提交数派生）。`pyproject.toml` 用
    `dynamic = ["version"]` 读它；**不许在构建脚本/文档/其它模块里再写死版本号**。打包产物没有
    `.git`，构建号靠 `iims_server/_buildinfo.py`（gitignore）注入；开发直跑优先用 git 现算。比较版本一律走
-   `iims_server.version_tuple()`（按数字逐段比，字符串比较是错的）。平台元数据：Windows 用 4 段
-   （buildid 超 65535 取模）；**macOS 只能 3 段**（应用内仍显示完整版本）。
+   `iims_server.version_tuple()`（按数字逐段比，字符串比较是错的）。当前只有服务端镜像形态，不再产出桌面端平台元数据。
 8. **换存储目录只有一个入口：`storage.apply(layout)`**——它同步 config / db_config / report 三处路径；
    新增"路径持有者"必须一起加进去，否则会出现"配置写新目录、报告还写旧目录"的半生效状态。
    `storage.SETTINGS_DIR`（设置文件的固定位置）由 `tests/conftest.py` 的 autouse 夹具统一重定向到
@@ -156,7 +151,7 @@ iims_server/
 
 | 能力 | 模块 / 入口 | 设计稿 |
 | --- | --- | --- |
-| **S2 项目 / 检查项 / 桌面端配置包导入** | `iims_server/bundle_import.py`（桌面端 → 服务端适配器）+ `web/routes_bundle.py`；导出走 `bundle_export.py`（从**表**读，不碰磁盘 JSON） | `bundle-import-design.md` / `2026-09-28-project-export-design.md` |
+| **S2 项目 / 检查项 / 历史配置包导入** | `iims_server/bundle_import.py`（历史导出包 → 服务端适配器）+ `web/routes_bundle.py`；导出走 `bundle_export.py`（从**表**读，不碰磁盘 JSON） | `bundle-import-design.md` / `2026-09-28-project-export-design.md` |
 | **S3 巡检执行器** | `iims_server/executor.py` + `web/routes_inspection.py`（轮次表 `inspection_run`）；**实时明细进度**（2026-11-22）：`_Progress` 内存注册表（`_RUN_PROGRESS` + `_META_LOCK`，**不落库**——worker 中途无法写库、重启即孤儿 fail 无需持久化），登记 enabled 项清单（**total 只数 enabled**，停用项单独 `disabled_count` 文案）+ 七段阶段 `PHASE_LABELS`（唯一来源，host 段等待上限文案引用 `AGENT_REPORT_WAIT_SECONDS` 现算）；引擎回调 `on_progress(done, total, check)` **只用 `check`、忽略 done/total**（HTTP/DB 两引擎先后共用回调，计数已断裂）；运行中经 `/runs/{id}/status.json` 出明细（**旧键形状不变**、计数以注册表为准——DB 列只写开始 0/N 与收尾 N/N，修复"中途恒 0/N"）；终态明细由 `/runs/{id}` 从 `item_result` 服务端渲染同一形状；worker `finally` 清理注册表（泄漏守卫测试钉住）；项目页一键巡检卡片在该项目有 running 轮次时显示「正在巡检 → 查看明细进度」（`runs_dao.latest_running`，scope 第一参数） | `2026-09-18-server-inspection-executor-design.md`；明细进度提示词 `docs/prompts/2026-11-22-inspection-item-progress-prompt.md` |
 | **S4 定时调度 + 飞书/邮件通知** | `iims_server/scheduler.py`（定时采集 + 一键巡检到点触发 + 保留清理 cron）+ `notify.py`（轮次异常推飞书 + 发邮件） | `2026-09-18-host-scheduled-collection-design.md` |
 | **S5 主机监控**（SSH + agent） | `iims_server/collector/ssh_collector.py` + `web/routes_monitoring*.py`（页面 / 写操作 / 报告与 API 三分，见 `docs/dev/split-routes-monitoring.md`）+ `host_collect.py`（`COLLECTION_LOCK`）+ `host_csv.py`（CSV 导入纯函数校验） | host-monitoring 系列 |
@@ -178,7 +173,7 @@ iims_server/
 | **接口调用分析看板**（2026-11-17） | 夜间跑批聚合 Doris `dfrhn_db.log_record` 的 Call API 行：`api_call_stats.py`（编排 + `merge_stats`/`day_summary`/`rank_rows` 纯函数）+ `log_query.py` 白名单 `api.call_stats` / `api.failure_stats`（正则已用生产 20261116 全天验证；**raw string 双反斜杠**、LIKE 的 `%` 写 `%%`、LIMIT 参数刻意叫 `max_rows` 避开 `_norm_params` 的 DETAIL_LIMIT 夹紧）+ `dao/log_api_daily.py`（`replace_day` 先删后写幂等，`api=''` 的空路径组刻意照存）+ `web/routes_api_stats.py`（页面 / 写操作两段，**首屏零 Doris**）+ 二级导航「接口调用分析」（第 14 入口）+ scheduler cron `api-call-stats-tick`（03:10 聚合上一天，错开 2:30 清理）+ self_check C6（项目列 `api_daily_last_error`，25h 窗口）/ C7（整轮失败全局键）；迁移 0032；**三类数据质量口径进页面脚注**：空路径 40%+ 不进排名、err/failure 两类失败信号互补不合并（响应码锚定 ms 段之后，不锚会误吃参数 JSON 的业务 code）、p95 为近似分位；**首版无阈值不定级不接告警**（§4 第 4 条挂号原则：将来加分档必须先登记唯一来源） | `docs/designs/2026-11-17-api-call-stats-design.md` / `docs/prompts/2026-11-17-api-call-stats-prompt.md` |
 | **数据同步对账**（2026-11-18） | MySQL → 腾讯云 TDSQL-C（DTS 链路）的每日库侧对账：`sync_check.py`（编排 + `reconcile_window`/`checksum_sql`/`table_verdict` 纯函数）+ `dao/sync_check.py`（`sync_pair` uuid 主键链路 CRUD + run/明细，**scope 第一参数**）+ `web/routes_sync_check.py`（页面/写操作两段，**首屏零源/目标库**，投影掉密文）+ 二级导航「数据对账」（第 15 入口）+ scheduler `sync-check-tick`（60s tick + `due_sync_checks` 纯函数，项目级时刻默认 03:30）+ self_check C8（`sync_check_fail:{slug}`）/ C9（全局键）；迁移 0033；**四条承重口径**：窗口是滚动 24h 两端内缩缓冲（连续不重不漏，`test_window_is_contiguous_without_gap_or_overlap` 钉住）、校验和 `BIT_XOR(CRC32(CONCAT_WS(...)))` 行序无关 + NULL 哨兵 `CONCAT(CHAR(1),'N')` + 浮点列排除、**DTS 不是 MySQL 原生复制**（`SHOW REPLICA STATUS` 看不到，延迟只看水位差；`db_replication_lag` 口径不适用）、**全程只读**（SELECT-only + 表名列名白名单 `quote_ident`）；阈值唯一来源 `core/config.py` 的 `SYNC_CHECK_*`（§4 第 4 条已挂号）；对账不进巡检轮次/报告、不接告警引擎；`sync_pair.source_instance_id` 与 `sync_check_run.pair_id` 刻意无外键（删实例/链路不静默带走配置与历史，`pair_name` 冗余列保可追溯）；追加型两表已登记 retention 两处；**轮次历史可按对账目标日筛选**（`?day=YYYY-MM-DD`，2026-11-20：只影响历史列表、不动 current_run 明细，非法日期当"没筛"，明细链接携带 day） | `docs/designs/2026-11-18-dts-reconciliation-design.md` / `docs/prompts/2026-11-18-dts-reconciliation-prompt.md` |
 | **慢 SQL 深度分析专题**（2026-11-19） | 在既有慢 SQL 链路上增强「统计 + 归因 + 优化建议」+ **可选** AI 一键生成：采集侧 `db_checkers._SLOW_SQL_COLUMNS` 追加 5 个 perf_schema 信号列（`SUM_NO_INDEX_USED` / `SUM_NO_GOOD_INDEX_USED` / `SUM_SELECT_SCAN` / `SUM_SORT_ROWS` / `SUM_CREATED_TMP_DISK_TABLES`，Doris 无对应口径→None 不可得）+ `SlowSqlEntry` 末尾追加同名字段（老轮次 detail_json 缺键自动 None，落库/还原 `asdict`/`**entry` 成对无需改）；`core/slow_sql_attribution.py`（**纯函数归因唯一实现**：8 类标签，证据不足标「其他」、疑似类标「疑似待 EXPLAIN」、MySQL 专属信号 None 时不输出对应标签）+ `core/config.py` 的 `SLOW_SQL_*` 判据常量（§4 挂号）；`dao/slow_sql_history._recent_entries` 透传证据字段；`reporter/slow_sql_special.py` 加「统计总览 / 归因分布 / 优化建议」三段 + 明细归因列（自包含 HTML 无 JS、全文 escape 截断）；`core/report.py` 日报与专项报告**共享归因逻辑不共享 markup**。AI 接入（C 形态，默认关闭 `IIMS_AI_ADVICE_ENABLED=0`；**2026-11-22 起 provider 配置统一走 `llm_gateway` 的 `IIMS_LLM_*`**，本包只留形态闸门与展示条数）：`iims_server/llm/`（提示词构造 + JSON 校验 + 文本脱敏纯函数，HTTP 出口统一走 `llm_gateway`，不再自带第二套 HTTP/配置；core 绝不 import）+ `dao/ai_advice.py`（`ai_slow_sql_advice` 表 0034，幂等键 `scope+digest+input_hash`，登记 retention 90 天）+ `executor._schedule_ai_advice`（daemon 线程 fire-and-forget、自开连接、吞异常、不碰 verdict/锁）；模型**只收脱敏后查询文本不连库**，JSON schema 校验后才落库，失败降级为规则化建议，留痕 model/prompt_version/input_hash 不含凭据；`routes_slow_sql` 两个只读 GET（ai-status / ai-advice）。**刻意不做**：不读 slow.log、不进时序、不改 verdict/warnings、不自动执行任何建议 | `docs/prompts/2026-11-19-slow-sql-analysis-topic-prompt.md`（本特性完整规划稿） |
-| **数据库表空间统计**（2026-11-19） | MySQL / Doris 随巡检一并采集表记录数与存储空间（只读、不改 verdict）：`db_checkers._collect_table_stats`（**一条明细查询两个维度**——Python 求和出汇总 + 切 TopN；SQL 取原始字节不 ROUND；统计范围与 `_collect_capacity` 完全同 WHERE 分支；`_TABLE_STATS_SQL_MYSQL`/`_DORIS` 两份常量，Doris 无 DATA_FREE 碎片口径不抹平）+ `db_models.TableStatEntry`（三态 None 语义，None→「-」绝不 0 冒充）+ `DbCheck.table_stats` / `table_stats_total`（TopN 明细 + 表总数，随 `item_result.detail_json` 落库、`_db_report_from_rows` 按类定义派生白名单还原，**成对改**）+ `core/report.py` 的「表空间明细」区（与慢 SQL 区块同构：分组 + `.grid`/`.slow-sql` 复用零新样式 + CSS-only 折叠块；**列集动态**——有任一 DATA_FREE 才渲染碎片列，报告层不看 kind；汇总 `metrics["表统计"]` 走 `_db_card_rows` 自动铺排）+ **Web 一览页第 16 入口**（`routes_table_stats.py` 页面+JSON 两段、GET-only 无写操作段、`table_stats.html`，读 `latest_completed` 的 item_result 快照——**首屏零真库**；坏形状还原单源 `db_models.table_stats_from_detail`、值→文本单源 `core/table_stats_format`，与日报共用谁都不许另写一份）+ `DB_TABLE_STATS_TOP_N=20`（展示条数非阈值，§4 第 4 条原则）；失败 = messages 记原因 + `metrics["表统计"]="明细不可得：原因"`（分区不静默消失）；**刻意不做**：不进时序（不填 prometheus_metrics）、不接告警、不建历史表、桌面端零新增（`_format_metrics` 自动拼接 1 个新 key） | `docs/designs/2026-11-19-db-table-stats-design.md` / `docs/prompts/2026-11-18-db-table-stats-prompt.md` |
+| **数据库表空间统计**（2026-11-19） | MySQL / Doris 随巡检一并采集表记录数与存储空间（只读、不改 verdict）：`db_checkers._collect_table_stats`（**一条明细查询两个维度**——Python 求和出汇总 + 切 TopN；SQL 取原始字节不 ROUND；统计范围与 `_collect_capacity` 完全同 WHERE 分支；`_TABLE_STATS_SQL_MYSQL`/`_DORIS` 两份常量，Doris 无 DATA_FREE 碎片口径不抹平）+ `db_models.TableStatEntry`（三态 None 语义，None→「-」绝不 0 冒充）+ `DbCheck.table_stats` / `table_stats_total`（TopN 明细 + 表总数，随 `item_result.detail_json` 落库、`_db_report_from_rows` 按类定义派生白名单还原，**成对改**）+ `core/report.py` 的「表空间明细」区（与慢 SQL 区块同构：分组 + `.grid`/`.slow-sql` 复用零新样式 + CSS-only 折叠块；**列集动态**——有任一 DATA_FREE 才渲染碎片列，报告层不看 kind；汇总 `metrics["表统计"]` 走 `_db_card_rows` 自动铺排）+ **Web 一览页第 16 入口**（`routes_table_stats.py` 页面+JSON 两段、GET-only 无写操作段、`table_stats.html`，读 `latest_completed` 的 item_result 快照——**首屏零真库**；坏形状还原单源 `db_models.table_stats_from_detail`、值→文本单源 `core/table_stats_format`，与日报共用谁都不许另写一份）+ `DB_TABLE_STATS_TOP_N=20`（展示条数非阈值，§4 第 4 条原则）；失败 = messages 记原因 + `metrics["表统计"]="明细不可得：原因"`（分区不静默消失）；**刻意不做**：不进时序（不填 prometheus_metrics）、不接告警、不建历史表、Web 端零新增（`_format_metrics` 自动拼接 1 个新 key） | `docs/designs/2026-11-19-db-table-stats-design.md` / `docs/prompts/2026-11-18-db-table-stats-prompt.md` |
 | **大模型 AI 解读**（2026-11-19） | 接入层 + 解读层三件套（近期档，D1 已拍板立项）：`llm_gateway.py`（**全仓唯一** LLM HTTP 出口——2026-11-22 起慢 SQL AI 建议也统一走此出口，2026-11-22 晚起 provider **装配**统一走 `llm_settings.resolve_config`（页面优先、env 兜底，见「大模型供应商界面配置」行），`IIMS_LLM_*` 五变量是 env 兜底原语、`chat()` 支持按链路覆盖 temperature/max_tokens；OpenAI 兼容 `/chat/completions` + Anthropic Messages `/v1/messages`（`LlmConfig.api_format` 分派），vLLM/Ollama/公网 API 通吃；env `IIMS_LLM_BASE_URL/_API_KEY/_MODEL/_TIMEOUT_SECONDS/_REDACT_PROFILE` **按调用时读**——`BASE_URL` 空 = env 路径未配置（全站是否关闭由 `resolve_config` 四级装配判定）；失败**不重试**、七类中文原因、`_TRANSPORT` 注入点供离线测试、API key 绝不进日志）+ `llm_redact.py`（出网脱敏两档唯一来源：`public` 默认保守——自由文本键整体剥除 + 对象名代称化（别名映射只留内存）/ `internal` 内网保留全文；凭据类键两档结构性剥除，第二道纵深）；`ai_advisor.py`（S1 `generate_run_summary`：executor worker 在报告写盘**之前**同步生成、烘进自包含 HTML，重建视图 `/runs/<id>/report` 从缓存行还原同一区块——耗时面上限=gateway 超时，与 `AGENT_REPORT_WAIT_SECONDS` 同款已接受取舍；S2 `interpret_alert`/`interpret_todo`：页面点按 + **24h 同键缓存**（ok/unavailable 同样生效），同键历史经新 DAO `list_same_key` 取 `resolve_note` 语料）+ `dao/ai_interpretation.py`（迁移 0034 追加型缓存，`run:<id>` ref_key **刻意无外键**，retention 两处登记）+ `web/routes_ai.py`（唯一端点 `POST /projects/{id}/ai/interpret`，`VIEW_REPORTS`，D6 拍板**不进通知链路**，不写审计——纯缓存写入非状态变更）+ `core/report.py` 的 `ai_summary` keyword-only 分区（**None = 整段不出现、输出与旧版逐字节一致**，样式条件拼接、绝不碰页脚字符串——share.py 正则抠数红线）；**AI 只做解读层的四条红线**：不参与 verdict/阈值判定、不写回巡检/告警/待办任何判定字段（专测钉住）、区块带「AI 生成」标识 + 免责脚注、AI 输出照常转义；`test_server_scope.py` 的 INTERNAL_ALLOWED 已收 `ai_advisor.py`（S1 后台路径） | `docs/designs/2026-11-19-llm-aiops-gateway-design.md` / `docs/plans/2026-11-18-llm-aiops-planning.md` / `docs/prompts/2026-11-18-llm-aiops-planning-prompt.md` |
 | **大模型供应商界面配置**（2026-11-22） | 把 LLM provider 配置从纯环境变量升级为**页面优先、env 兜底**（2026-11-20 提示稿的多供应商扩展实现，D1/D2/D4 沿用其拍板）：迁移 0038 建 `llm_provider` / `llm_model` 两张**全局**配置表（upsert 型、不登记 retention）+ `project.llm_model_id` 项目级选择列（**刻意无外键**，与 user.default_project 同款：模型被删时静默失效回落，删供应商/模型同事务清引用）；`llm_settings.py` 的 `resolve_config(conn, project_id)` 是**唯一装配点**——四级：项目选择 > 全局默认（`llm_model.is_default`，部分唯一索引兜底至多一个）> env `IIMS_LLM_*`（`llm_gateway.config()` 保持 env-only 原语不动，存量部署**零行为变化**有回归测试）> 未配置（可操作中文给两条路径）；API Key 密文走 secretstore，AAD = `record_aad(<provider id>, GLOBAL_AAD_SCOPE)`（`"__global__"` 是 slug 校验永不可能的保留值，**上线后永不可改**——改了已存密文全解不开）；模型条目照截图字段全集（模型 ID / 上下文窗口 / 最大输出 Token / 输入类型 / 模型能力 / 推理等级 / 推理参数映射）——**只有**模型 ID 与最大输出 Token 进行为（后者填了会作为 `max_tokens=None` 链路的输出上限，Anthropic 路径再兜 `ANTHROPIC_DEFAULT_MAX_TOKENS=4096` 补协议必填缺口），其余是展示型留痕、不进任何判定；全局设置页 `/settings/llm`（`routes_llm_settings.py`，侧栏「模型设置」入口）：页面/写操作两段、全部挂 `MANAGE_SETTINGS`（v1.0 预留位的首个使用者、仅超管），API Key 三态（留空=不修改/勾选=清空/填值=加密写入）、明文密文**绝不回显**、测试连接照 `smtp-test` 口径测**已保存**配置；项目页「AI 大模型」卡片（`routes_projects._llm_context` + `POST /projects/{id}/llm`，`EDIT_PROJECT`）：只做**选择**（从全局模型清单里选一个或跟随全局默认），供应商凭据全局只存一份；五个 AI 调用方（ai_advisor×3 / llm.generator / routes_ai 诊断）全部改走 `resolve_config`，`llm/config.py ai_advice_status` 现收 conn+project_id；错误文案中立化（未配置/认证失败同时给页面与 env 两条路径，未配置文案保留 `IIMS_LLM_BASE_URL` 字样）；审计 9 个新动作（`llm_provider_*` / `llm_model_*` / `llm_default_model_set` / `test_llm` / `set_project_llm`）两处键集登记齐全 | `docs/designs/2026-11-22-llm-provider-settings-design.md` / `docs/prompts/2026-11-20-llm-settings-ui-prompt.md` |
 | **告警详情慢 SQL 增强**（2026-11-22） | 明细快照 + AI 深度诊断：`alert_engine.AlertTrigger.snapshot_entries`（仅 slow_sql_count 触发器携带当轮 `check.slow_queries`）+ `process_alerts_for_run` 在**未被抑制**的告警落库时同步写 `alert_slow_sql_snapshot`（迁移 0037，`alert_id` 主键 + FK 级联随 `alert_records` 删——**刻意不登记 retention**；后续被抑制的触发不重复写快照）+ `dao/alert_snapshots.py`（读路径 join `alert_records` 复核 scope）+ 告警详情页「触发轮次慢 SQL 明细」区（归因 `attribute_entry` 现算 + 分档 `slow_query_tier` 唯一来源，TopN 口径脚注承重：**条数打满 ≠ 慢 SQL 总数**）+ 「AI 深度诊断」端点 `POST /projects/{id}/alerts/{alert_id}/slow-sql-diagnosis`（`routes_ai.py`，`VIEW_REPORTS`，未配置 `IIMS_LLM_*` 时**零连库**）；**架构口径 = 系统代查证据、模型不连库**：`slow_sql_diagnostics.py` 用实例既有凭据连库只读白名单代查（EXPLAIN FORMAT=JSON 真实 SQL——MySQL 从 `events_statements_history_long/current` 按 DIGEST_TEXT 取、Doris 的 `audit_log` stmt 本身即真实语句；SHOW CREATE TABLE / SHOW INDEX / information_schema 规模估算；标识符过白名单、禁 `EXPLAIN ANALYZE`）→ `llm/diagnosis.py` 组包（逐行 `redact`，**digest 也脱敏**并作缓存/校验键）→ `llm_gateway.chat` → `validate_diagnosis` → `ai_slow_sql_diagnosis` 缓存（幂等键 scope+instance+digest+input_hash，**input_hash 含证据面摘要**，只缓存 ok 行，retention 90 天两处登记）；既有「AI 解读」（告警元数据级）与既有 AI 建议（巡检轮次级）行为不变；诊断不进通知链路、不改告警状态与 verdict | `docs/prompts/2026-11-22-slow-sql-alert-diagnosis-prompt.md` |
@@ -213,7 +208,7 @@ CLI 侧同款能力是 `iims-server smtp-set`（部分更新语义，密码走�
 报告 HTML 布局（V2 概览区 / 卡片 / `<details>` / 沙箱预览 / 入口口径 / 审计写入）见
 [`docs/dev/report-layout.md`](docs/dev/report-layout.md)。摘要：本文件只放一个硬约束——
 **HTML 内容路由的 iframe 沙箱不带 `allow-scripts`** + CSP `default-src 'none'`，
-历史按日报告是磁盘上的任意 HTML（桌面端拷入 / 手工丢入），这是刻意的安全边界。
+历史按日报告是磁盘上的任意 HTML（外部拷入 / 手工丢入），这是刻意的安全边界。
 
 ### 主机主动上报（agent 通道）
 
@@ -349,7 +344,7 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
   计数器 > 0（**哪怕 `long_query_time` 读不到或为 0**）就必须写「明细不可得（原因）」——
   报告里「慢SQL 无」与「慢查询计数 2616」并排出现是自相矛盾（评审发现）。
   「拿不到」的判定只有一处实现（`slow_sql_format.slow_sql_unavailable_note`，只认「明细不可得」前缀），
-  报告分区与桌面端面板都调它；**正常的「N 条（最慢 …）」不得被当成采集故障**（假阳性）。
+  报告分区与 Web 面板都调它；**正常的「N 条（最慢 …）」不得被当成采集故障**（假阳性）。
   处置（`TRUNCATE …events_statements_summary_by_digest` 或调大 `performance_schema_digests_size`）
   必须写进**报告可见的文案**（ok 实例的 `messages` 不会渲染）；系统全程只读、绝不代改库。
 - 资源指标一律是**数据库自带口径**（Doris = BE 数据盘余量 + BE 进程内存，**非整机**；
@@ -497,7 +492,7 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
 
 2.0.0 起桌面 GUI 已整体移除，本节不再有现行约定。保留编号仅为历史设计文档引用不失效。
 
-从 1.x 继承、对服务端与 CLI **仍然成立**的两条：
+从 1.x 继承、对服务端**仍然成立**的两条：
 
 - **报告文件名只用 `core/report.py` 的 `report_filename()` / `report_date_of()`**，项目名拼进文件名前
   必须过 `safe_name_component()`（别处另写正则会导致历史报告列不出来）；
@@ -538,7 +533,7 @@ python3.11 -m venv .venv311 && .venv311/bin/pip install -e '.[server,test]'   # 
 # v1.1 趋势 / 告警 / SMTP / 慢 SQL 监控 / 总览（全部离线，不发真邮件、不连真 SMTP）
 .venv311/bin/python -m pytest -q -k "alert or timeseries or retention or smtp or slow_sql or trend or overview"
 
-# Docker 容器化部署（v1.0 S6 起，详见 docs/dev/server-ops.md §7.8）
+# Docker 容器化部署（详见 docs/dev/server-ops.md §7.8）
 # 依赖由 pip 从阿里云 PyPI 镜像**在线**装进 builder 阶段（构建机需能访问 mirrors.aliyun.com）；
 # 早先"本地 dist/wheels + --find-links 离线构建"的做法已移除，别再往 Dockerfile 里加回来。
 docker compose up -d --build                               # 构建并启动（首次 ~3min，再次 <1s）
@@ -594,7 +589,7 @@ git add -A && git commit -m "…" && git pushboth           # 双仓齐推；只
 
 **已有子目录**（无需移动）：
 - `docs/dev/` — 开发约定（架构、测试、踩坑、运维等）
-- `docs/superpowers/plans/` 和 `specs/` — 功能迭代的设计与计划（按日期前缀命名）
+- `docs/superpowers/specs/` — 功能迭代设计稿（按日期前缀命名）；历史实施计划见 `docs/_archive/v1.0/superpowers-plans/`
 - `docs/req/` — 需求相关文档（模板、样例数据）
 - `docs/ui/` — UI 设计稿（静态 HTML）
 - `docs/exports/ddl/` — SQL 导出文件
