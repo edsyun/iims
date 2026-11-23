@@ -16,14 +16,19 @@ jobs:
   unit:
     runs-on: [docker]
     container:
-      image: python:3.11-slim
+      image: data.forgejo.org/oci/node:22-bookworm
     steps:
       - uses: actions/checkout@v4
 
+      - name: 安装 Python 3.11（node:22-bookworm 底座为 Debian，apt 装 python3 即 3.11）
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq python3 python3-pip
+
       - name: 安装依赖（服务端 + 测试 + ruff）
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e '.[server,test]'
+          python3 -m pip install --break-system-packages --upgrade pip
+          python3 -m pip install --break-system-packages -e '.[server,test]'
 
       - name: ruff lint 门禁（规则集见 pyproject [tool.ruff]）
         run: ruff check .
@@ -49,7 +54,7 @@ jobs:
         run: python scripts/check_version_consistency.py
 
       - name: 全量离线测试
-        run: python -m pytest -q
+        run: python3 -m pytest -q
 
   # ── CI-B：Docker 镜像构建 + 29 项冒烟（宿主环境，需 docker CLI）──────
   docker-smoke:
@@ -84,18 +89,19 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: [docker]
     container:
-      image: python:3.11-slim
+      image: data.forgejo.org/oci/node:22-bookworm
     steps:
       - uses: actions/checkout@v4
 
       - name: 全量离线测试
         run: |
-          python -m pip install -e '.[server,test]'
-          python -m pytest -q
+          apt-get update -qq && apt-get install -y -qq python3 python3-pip
+          python3 -m pip install --break-system-packages -e '.[server,test]'
+          python3 -m pytest -q
 
       - name: 构建 sdist / wheel
         run: |
-          python -m pip install build
+          python3 -m pip install --break-system-packages build
           python -m build
 
       - name: 上传制品
