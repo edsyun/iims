@@ -29,8 +29,9 @@ ROOT = Path(__file__).resolve().parents[1]
 #: 显式"不走任何代理"：回环请求绝不能被 HTTP_PROXY 劫持（口令/cookie 会出行）
 _NO_PROXY = {"http": None, "https": None}
 
-#: 容器化冒烟固定走 127.0.0.1:8642（compose 发布的容器端口，见 docker-compose.yml）
-_HOST = "http://127.0.0.1:8642"
+#: 容器化冒烟默认走 127.0.0.1:8642（compose 发布的容器端口，见 docker-compose.yml）；
+#: 本机 CI 与本地常驻服务并存时用 IIMS_SMOKE_HOST 指向避让端口（如 8643）。
+_HOST = os.environ.get("IIMS_SMOKE_HOST", "http://127.0.0.1:8642").rstrip("/")
 
 
 def _read_context_path() -> str:

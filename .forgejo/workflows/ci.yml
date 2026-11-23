@@ -67,8 +67,9 @@ jobs:
 
       - name: 端口绑定门禁（仅绑宿主回环，生产由 nginx 同机反代）
         run: |
-          grep -E '127\.0\.0\.1:8642:8642' docker-compose.yml \
-            || (echo "compose ports 必须绑宿主回环 127.0.0.1:8642:8642"; exit 1)
+          # 宿主端口可配（IIMS_HOST_PORT），但必须绑 127.0.0.1 回环，不能 0.0.0.0。
+          grep -E '127\.0\.0\.1:\$\{IIMS_HOST_PORT:-8642\}:8642' docker-compose.yml \
+            || (echo "compose ports 必须绑宿主回环 127.0.0.1:<port>:8642"; exit 1)
 
       - name: 构建镜像
         # Dockerfile 的 RUN --mount=type=cache 是 BuildKit 语法；runner 宿主无 buildx
@@ -80,14 +81,24 @@ jobs:
 
       - name: 起服并跑 29 项冒烟
         run: |
-          IIMS_ADMIN_PASSWORD='CiSecret123' IIMS_ADMIN_USERNAME='ci' \
+          # checkout 目录里没有 gitignore 的 .env，compose 会退回默认的生产绝对路径
+          # /mnt/disk1/...，macOS Docker Desktop 未共享该路径 → mounts denied。
+          # 这里把三个宿主目录变量内联指向仓库内的临时目录（在 Docker 共享范围内）。
+          mkdir -p .ci-runtime/data .ci-runtime/secret .ci-runtime/log
+          IIMS_DATA_HOST_DIR=./.ci-runtime/data \
+          IIMS_SECRET_HOST_DIR=./.ci-runtime/secret \
+          APP_LOG_DIR=./.ci-runtime/log \
+          IIMS_HOST_PORT=8643 \
+          IIMS_ADMIN_PASSWORD='CiSecret123' IIMS_ADMIN_USERNAME='ci-admin' \
             docker compose up -d
           for i in $(seq 1 30); do
-            if curl -fs http://127.0.0.1:8642/healthz >/dev/null 2>&1; then break; fi
+            if curl -fs http://127.0.0.1:8643/healthz >/dev/null 2>&1; then break; fi
             sleep 2
           done
           python3 -m pip install requests --break-system-packages
-          python3 scripts/smoke_docker.py
+          IIMS_SMOKE_HOST='http://127.0.0.1:8643' \
+          IIMS_SMOKE_USER='ci-admin' IIMS_SMOKE_PASSWORD='CiSecret123' \
+            python3 scripts/smoke_docker.py
           docker compose down
 
   # ── CI-C：tag 发布（vX.Y.Z）：全量测试 + 打包 ──────────────────────

@@ -63,3 +63,5 @@ AGENTS.md.backup.*
 /docs/reference/mysql/mysql_slow_report/
 /docs/reference/mysql/lowsql.261119/
 .coverage
+# CI 冒烟的运行时目录（起服步骤内联 IIMS_*_HOST_DIR 指到这里）
+/.ci-runtime/
