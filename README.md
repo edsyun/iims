@@ -267,11 +267,6 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='YourPass' iims \
 （路线 / 备份 / 迁移 / 回滚）见 [`docs/dev/prod-release-update.md`](docs/dev/prod-release-update.md)；
 运维（密钥 / 备份 / nginx）见 [`docs/dev/server-ops.md`](docs/dev/server-ops.md)。
 
-**现场连通性工具 [`tools/netcheck/`](tools/netcheck/README.md)**：独立的 Go 1.20 单文件命令行
-工具（Win7 x64 / macOS），检测域名 / IP 的 DNS、TCP、TLS、HTTP 连通性并产出 HTML / CSV / JSON /
-文本报告。**不参与 Python 包与 pytest**，构建走该目录的 `build.sh` / `build.bat`；
-`dist/` 二进制与现场报告由目录内 `.gitignore` 排除，不入库。用法见其 README。
-
 > 本仓库**没有**配置 linter / formatter，不要凭空发明 lint 命令。
 
 ---
