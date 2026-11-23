@@ -579,29 +579,32 @@ git add -A && git commit -m "…" && git pushboth           # 双仓齐推；只
 
 ### 8.1 目录结构与分类标准
 
-`docs/` 根目录**不存放顶层文档**，所有 Markdown 文档按类型归入子目录：
+`docs/` 按「怎么用 → 怎么改 → 为什么 → 过程稿 → 历史」五层组织，根目录只放目录索引
+[`docs/README.md`](docs/README.md)，其余文档按类型归入子目录：
 
 | 子目录 | 分类标准 | 典型文件名特征 |
 |---|---|---|
-| [`docs/designs/`](docs/designs/) | **设计文档**：方案已定稿或已实现的实施设计规格，定义"做什么 + 为什么" | 文件名含 `-design.md`，标题为"设计（规格）" |
-| [`docs/plans/`](docs/plans/) | **规划 / 实施计划**：方案发散与取舍分析（头脑风暴稿），以及已落地的分阶段实施计划，定义"怎么做"的步骤与检查项 | 文件名含 `-planning.md` 或 `-plan.md`，标题为"规划"或"计划" |
+| [`docs/designs/`](docs/designs/) | **设计文档**：方案已定稿或已实现的实施设计规格，定义"做什么 + 为什么" | 文件名含 `-design.md`，标题为"设计（规格）"；评估稿用 `-assessment.md` |
+| [`docs/plans/`](docs/plans/) | **规划 / 实施计划 / 执行报告**：方案发散与取舍分析（头脑风暴稿）、分阶段实施计划、执行 / 核对报告 | 文件名含 `-planning.md` / `-plan.md` / `-report.md` |
 | [`docs/prompts/`](docs/prompts/) | **提示词（prompt）**：供 AI 代理 / 专家 / 自动化复用的提示词文本，**生成的 prompt 默认保存在此目录** | 文件名含 `-prompt.md` |
-| [`docs/reference/`](docs/reference/) | **参考文档**：面向使用的命令参考、参数速查等工具性内容 | 如 `cli.md` |
-| [`docs/user-guide/`](docs/user-guide/) | **用户手册**：面向最终用户的操作指南（含配套截图、HTML 渲染版、CSS） | `user-manual.md` 及关联文件 |
+| [`docs/dev/`](docs/dev/) | **开发者文档**：架构、测试、踩坑、运维与部署（入口 `architecture.md`） | 主题命名 |
+| [`docs/user-guide/`](docs/user-guide/) | **用户手册**：面向最终用户的操作指南（含配套截图、HTML 渲染版、CSS、样例数据） | `user-manual.md` 及关联文件 |
+| [`docs/_archive/`](docs/_archive/) | **历史归档**：仅供追溯，不代表当前事实；公开仓不携带 | — |
 
-**已有子目录**（无需移动）：
-- `docs/dev/` — 开发约定（架构、测试、踩坑、运维等）
-- `docs/superpowers/specs/` — 功能迭代设计稿（按日期前缀命名）；历史实施计划见 `docs/_archive/v1.0/superpowers-plans/`
-- `docs/req/` — 需求相关文档（模板、样例数据）
-- `docs/ui/` — UI 设计稿（静态 HTML）
-- `docs/exports/ddl/` — SQL 导出文件
+**已撤销的分类**（2026-11-23 重构，不要再往这些路径放文件）：`docs/reference/`、`docs/req/`、
+`docs/ui/`、`docs/superpowers/`、`docs/exports/`、`docs/workbench/`。
 
 **新增文档的分类规则**：
 - 标题含"设计"或文件名含 `-design` → `docs/designs/`
-- 标题含"计划"/"规划"或文件名含 `-plan` / `-planning` → `docs/plans/`
+- 标题含"计划"/"规划"/"报告"或文件名含 `-plan` / `-planning` / `-report` → `docs/plans/`
 - **生成的 prompt（提示词）→ `docs/prompts/`**（默认保存位置；即使内容涉及规划，prompt 本体也归入此处，被引用方仍留在各自目录）
-- 命令行参考、参数速查等工具文档 → `docs/reference/`
-- 面向用户的操作手册 → `docs/user-guide/`
+- 面向用户的操作手册 / 样例数据 → `docs/user-guide/`
+- 开发约定 / 运维口径 → `docs/dev/`
+- 失效文档**归档不删除**：移 `docs/_archive/` 并在 `docs/_archive/README.md` 登记一句去向
+
+**公开仓口径**：`plans/`、`prompts/`、`_archive/` 整目录及全部含内部信息的文件不进公开仓，
+排除清单见 `docs/plans/2026-11-23-public-exclusions.yml`（内部文档，orphan 公开分支生成时消费）。
+提交文档改动前可跑 `python3 scripts/check_doc_links.py` 校验相对链接（范围与口径见脚本头注释）。
 
 ### 8.2 文档同步原则
 
