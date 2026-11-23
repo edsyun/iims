@@ -48,7 +48,7 @@
   （>1T 主机 85%、其余 80%，70% 起算黄牌；内存 80%、inode 固定 80），对比页改调
   `disk_warn_percent()`，`_compare_cell_kind` 签名多了"该行指标摘"参数；
   `HOST_DISK_WARN_PERCENT` 保留为同名别名。详见 `AGENTS.md` §4 与
-  `docs/superpowers/specs/2026-09-19-weekly-inspection-report-design.md` §1。
+  `docs/designs/2026-09-19-weekly-inspection-report-design.md` §1。
 - 列表页加一个「对比全部主机」入口链接。
 
 ### 2.3 不引入的东西（YAGNI）

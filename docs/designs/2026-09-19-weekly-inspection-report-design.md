@@ -278,7 +278,7 @@ def render_weekly_workbook(report: WeeklyReport) -> bytes
 
 **冒烟**：`scripts/smoke_server.py` 加一项「导出周报」——真 HTTP 断言 `200` + xlsx 的 MIME + 响应体以 `PK` 开头（zip 魔数）+ 附件名含 `.xlsx`。
 
-**浏览器车道不扩**（`docs/superpowers/specs/2026-09-18-browser-automation-testing-design.md` §8 明确不扩范围）；监控页新增的 GET 表单只需过既有扫描。
+**浏览器车道不扩**（`docs/designs/2026-09-18-browser-automation-testing-design.md` §8 明确不扩范围）；监控页新增的 GET 表单只需过既有扫描。
 
 ---
 

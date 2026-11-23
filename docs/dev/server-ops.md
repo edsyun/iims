@@ -149,7 +149,7 @@ AGENTS.md §2.6）。
 （`iims_server/web/templates/project_detail.html`，在飞书 webhook 卡片下方）。
 路由在 `web/routes_projects.py`：`POST /projects/{id}/smtp`（保存 / 清空）与
 `POST /projects/{id}/smtp/test`（测试邮件），页面上下文由 `_smtp_context()` 装配。
-设计稿：`docs/superpowers/specs/2026-11-05-smtp-config-ui-design.md`。
+设计稿：`docs/designs/2026-11-05-smtp-config-ui-design.md`。
 
 - **与 CLI 完全同源**：读写的都是迁移 17 那 7 个 `smtp_*` 列 + secretstore 密文
   （AAD 绑项目 slug、`record_id="smtp_password"`）。页面存的值 `load_smtp_config()` 直接可用，

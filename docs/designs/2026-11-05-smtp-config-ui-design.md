@@ -652,7 +652,7 @@ classify_smtp_error(exc: Exception) -> str            # 连接/认证/TLS/发件
 
 文档同步：
 
-- 本文件：`docs/superpowers/specs/2026-11-05-smtp-config-ui-design.md`；
+- 本文件：`docs/designs/2026-11-05-smtp-config-ui-design.md`；
 - 更新 `docs/dev/server-ops.md` 的 SMTP 章节，补充「Web 页面配置入口」；
 - 更新 `docs/designs/v1.1-api-spec.md` 的通知口径（如需）。
 
@@ -680,7 +680,7 @@ classify_smtp_error(exc: Exception) -> str            # 连接/认证/TLS/发件
 - `iims_server/web/routes_projects.py`、`iims_server/web/templates/project_detail.html`（webhook 交互范式）
 - `iims_server/secretstore.py`（密文三态与 AAD）
 - `iims_server/dao/audit.py`、`tests/test_server_audit_labels.py`、`tests/test_server_audit_secrets.py`
-- `docs/superpowers/specs/2026-11-05-alert-rule-settings-design.md`（同类项目级配置页的设计范式）
+- `docs/designs/2026-11-05-alert-rule-settings-design.md`（同类项目级配置页的设计范式）
 
 ---
 

@@ -483,7 +483,7 @@ iims_server/dao/inspection_runs.py
 
 - `AGENTS.md` §3：「`executor.py` / `notify.py` 仍未创建」改为「**已建 S3 巡检执行器**（HTTP+DB），复用 `iims/core` 引擎；`notify.py` 仍未创建」。
 - `docs/_archive/v1.0/designs/2026-09-14-v1.0-server-web-multi-user-design.md` §3.2 标记 `executor.py` 「已实现」并加链接到本设计。
-- 本设计文档落 `docs/superpowers/specs/2026-09-18-server-inspection-executor-design.md`。
+- 本设计文档落 `docs/designs/2026-09-18-server-inspection-executor-design.md`。
 
 ---
 

@@ -4,8 +4,8 @@
 > 触发：评估「将 MySQL 慢 SQL 检测能力补充到 IIMS」；经两路并行调研（代码侧 + 文档侧）后改写命题
 > 性质：只读调研，未连任何真实数据库、未改生产
 > 关联：`docs/designs/2026-11-10-doris-slow-sql-inspection-assessment.md`（Doris 同题评估）、
-> `docs/superpowers/specs/2026-09-27-server-slow-sql-design.md`、
-> `docs/superpowers/specs/2026-09-27-slow-sql-presentation-design.md`、
+> `docs/designs/2026-09-27-server-slow-sql-design.md`、
+> `docs/designs/2026-09-27-slow-sql-presentation-design.md`、
 > `docs/designs/2026-09-11-database-metrics-monitoring-design.md`
 
 ---

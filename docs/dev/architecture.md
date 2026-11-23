@@ -239,11 +239,11 @@ iims_server/
 **实时明细进度**住 `_Progress` 内存注册表 + `PHASE_LABELS` 阶段表，2026-11-22，
 细节见 AGENTS.md 能力表 S3 条目与 `docs/prompts/2026-11-22-inspection-item-progress-prompt.md`）、
 `notify.py` 轮次异常推飞书 + 发邮件、`scheduler.py` 定时采集与定时巡检，
-单副本靠数据目录 `scheduler.lock`；设计见 `docs/superpowers/specs/2026-09-18-host-scheduled-collection-design.md`
-与 `docs/superpowers/specs/2026-09-18-server-inspection-executor-design.md`）。
+单副本靠数据目录 `scheduler.lock`；设计见 `docs/designs/2026-09-18-host-scheduled-collection-design.md`
+与 `docs/designs/2026-09-18-server-inspection-executor-design.md`）。
 **主机上报通道**由 `agent_protocol.py` / `agent_collect.py` / `dao/host_agent.py` /
 `web/routes_agent.py` / `agent_scripts/` 五个模块组成，设计见
-`docs/superpowers/specs/2026-09-25-host-agent-push-collection-design.md`。
+`docs/designs/2026-09-25-host-agent-push-collection-design.md`。
 
 **上报通道的三条路由**（都在 `routes_agent.py`，前缀 `/api/agent`）：
 

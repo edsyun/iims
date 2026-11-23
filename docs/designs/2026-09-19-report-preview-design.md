@@ -189,7 +189,7 @@ def workbook_to_sheets(content: bytes) -> list[dict]:
   所有下载断言保持不变（这是 `inline=False` 路径未被改动的证据）。
 - **登记类守卫**：`ACTION_LABELS` 的两条新标签、`_PAGE_TEMPLATES` 的 4 条新登记
   （由既有守卫自动覆盖，不需要新写）。
-- **浏览器车道不扩**（`docs/superpowers/specs/2026-09-18-browser-automation-testing-design.md` §8
+- **浏览器车道不扩**（`docs/designs/2026-09-18-browser-automation-testing-design.md` §8
   明确"不扩范围"）；但实施完成后**手工**在真服务上点一次四个预览入口。
 
 ---

@@ -20,7 +20,10 @@
 | 模板里拼链接：`{% set keep = base + qs + 'live=1' %}`——`qs` 以参数值结尾时**少了 `&`** | 拼出 `tenant=1live=1`，FastAPI 整型解析 422；「下一页」「载入实时数据」从上线起就点不开（2026-11-13 上线、11-20 用户点下一页才暴露——大家一直用「查询」表单按钮，链接型入口无人踩过） | 追加参数统一先算 `{% set glue = ('&' if base_query else '') %}`；或学 `routes_slow_sql` 在**路由侧** `urlencode({**filters, 'live': '1'})` 一次拼完。测试要点开渲染出的 href（`html.unescape` 还原 `&amp;` 后真 GET 一次），只 grep 页面文本抓不到这种错 |
 | SQL 里的字面量 `%`（如 `DATE_FORMAT(time, '%H')`）没写成 `%%` | pymysql 带参执行对整句做一次 `%` 格式化，单 `%` 抛 `ValueError: unsupported format character`；`log_query.fetch` 把一切异常折成「数据暂不可用」⇒ **故障被降级成一条页面 warning，静默运行**（ngx.hourly / ngx.peak 的小时曲线 / 峰值分钟 2026-11-14 上线起就空着，11-20 加时间筛选时才实锤） | 字面量 `%` 一律 `%%`（`api.call_stats` 的 LIKE 同规）；`tests/test_server_log_query.py::test_all_whitelisted_queries_survive_mogrify` 把每条白名单 SQL 按占位符填哑值模拟 mogrify，漏转义直接红 |
 
-## 2. 设计稿（`docs/ui/`）
+## 2. 独立 HTML 文档（原 `docs/ui/` 设计稿工作流，2026-11-23 起下线）
+
+`docs/ui/` 视觉稿已随清理移除、不再入库维护（工作台约定归档于 `docs/_archive/design-workbench.md`）；
+下表坑位在临时编写自包含 HTML 文档时仍然适用：
 
 | 坑 | 后果 | 正确做法 |
 | --- | --- | --- |
