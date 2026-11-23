@@ -13,11 +13,11 @@
     ``SHOTS`` 清单与 md 里的图片引用。
 
 前提:
-    - IIMS 服务端可访问（默认 https://psp.tcc-cloud.com/iims/）
+    - IIMS 服务端可访问（默认 https://iims.example.com/iims/）
     - 已安装 playwright 与 chromium：``pip install playwright && playwright install chromium``
 
 环境变量:
-    IIMS_BASE_URL   系统地址（默认 https://psp.tcc-cloud.com/iims）
+    IIMS_BASE_URL   系统地址（默认 https://iims.example.com/iims）
     IIMS_USERNAME   登录用户名（默认 admin）
     IIMS_PASSWORD   登录密码（**必填**：口令绝不硬编码，也只从环境变量取）
 
@@ -45,7 +45,7 @@ except ImportError:
 # ====================================================================
 
 #: 默认指向生产环境；带 context path，脚本内部直接当根用
-BASE_URL = os.environ.get("IIMS_BASE_URL", "https://psp.tcc-cloud.com/iims").rstrip("/")
+BASE_URL = os.environ.get("IIMS_BASE_URL", "https://iims.example.com/iims").rstrip("/")
 USERNAME = os.environ.get("IIMS_USERNAME", "admin")
 #: **刻意不给默认值**：口令只能由调用方通过环境变量传入
 PASSWORD = os.environ.get("IIMS_PASSWORD", "")

@@ -6,12 +6,11 @@
 import sys
 import sqlite3
 from pathlib import Path
-from datetime import datetime
 
 # 添加项目路径
 sys.path.insert(0, str(Path(__file__).parent / ".worktrees/feat/alert-rules-page-20261105-182316-fe"))
 
-from iims_server.dao import alert_rules, audit as audit_dao
+from iims_server.dao import alert_rules
 from iims_server import db
 from iims_server.dao.scope import all_scope
 
@@ -88,7 +87,7 @@ def test_ac3_save_valid_values(conn, project_id):
     import json
     detail = json.loads(audit_row["detail_json"])
     assert detail == rules, f"审计 detail 不匹配:\n期望: {rules}\n实际: {detail}"
-    print(f"✓ 审计日志正确")
+    print("✓ 审计日志正确")
     
     return True
 
@@ -146,7 +145,7 @@ def test_ac4_invalid_inputs(conn, project_id):
     cursor.execute("SELECT COUNT(*) as cnt FROM audit_log WHERE action = 'set_alert_rules'")
     final_audit_count = cursor.fetchone()["cnt"]
     assert final_audit_count == initial_audit_count, f"审计记录数变化: {initial_audit_count} -> {final_audit_count}"
-    print(f"✓ 无新审计记录")
+    print("✓ 无新审计记录")
     
     return True
 
@@ -178,7 +177,7 @@ def test_ac5_reset_default(conn, project_id):
     )
     final_count = cursor.fetchone()["cnt"]
     assert final_count == 0, f"期望 disk_usage 0 行，实际 {final_count} 行"
-    print(f"✓ disk_usage 规则已删除")
+    print("✓ disk_usage 规则已删除")
     
     # 验证其他指标未受影响
     cursor.execute(
@@ -199,7 +198,7 @@ def test_ac5_reset_default(conn, project_id):
     import json
     detail = json.loads(audit_row["detail_json"])
     assert detail == {"metric": "disk_usage"}, f"审计 detail 不匹配: {detail}"
-    print(f"✓ 审计日志正确")
+    print("✓ 审计日志正确")
     
     return True
 
@@ -217,7 +216,7 @@ def test_ac6_threshold_integration(conn, project_id):
         "cpu_usage": {"warning": 70.0, "critical": 88.0},
     }
     alert_rules.set_rules(scope, conn, project_id, rules)
-    print(f"✓ 已设置自定义阈值")
+    print("✓ 已设置自定义阈值")
     
     # 测试 1: 92% 触发 warning
     host_summary = {
@@ -233,7 +232,7 @@ def test_ac6_threshold_integration(conn, project_id):
     assert triggers[0].level == "warning"
     assert triggers[0].value == 92.0
     assert triggers[0].threshold == 80.0
-    print(f"✓ 92% 触发 warning (阈值 80.0)")
+    print("✓ 92% 触发 warning (阈值 80.0)")
     
     # 测试 2: 96% 触发 critical
     host_summary["summary"]["disk_usage"] = 96.0
@@ -241,14 +240,14 @@ def test_ac6_threshold_integration(conn, project_id):
     assert len(triggers) == 1
     assert triggers[0].level == "critical"
     assert triggers[0].threshold == 95.0
-    print(f"✓ 96% 触发 critical (阈值 95.0)")
+    print("✓ 96% 触发 critical (阈值 95.0)")
     
     # 测试 3: 79% 不触发
     host_summary["summary"]["disk_usage"] = 79.0
     triggers = alert_engine.check_host_alerts(scope, conn, project_id, host_summary)
     disk_triggers = [t for t in triggers if t.metric == "disk_usage"]
     assert len(disk_triggers) == 0, f"期望 0 个 disk_usage 触发，实际 {len(disk_triggers)} 个"
-    print(f"✓ 79% 不触发")
+    print("✓ 79% 不触发")
     
     return True
 

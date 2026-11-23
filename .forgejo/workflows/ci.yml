@@ -1,0 +1,99 @@
+name: Server CI（Forgejo Actions，本机 runner）
+
+# 运行前提（见 docs/dev/ci-cd.md）：
+# - Forgejo 开启仓库 Actions；act_runner 注册到本机 Forgejo，标签含 `docker`
+# - runner 宿主机具备 docker CLI（docker-smoke job 直接跑在宿主环境）
+# - runner 宿主机装有 gitleaks（密钥扫描用；二进制放 PATH）
+
+on:
+  pull_request:
+  push:
+    branches: [develop]
+    tags: ['v*']
+
+jobs:
+  # ── CI-A：lint + 测试 + 各项内容门禁（容器内，环境可复现）─────────
+  unit:
+    runs-on: [docker]
+    container:
+      image: python:3.11-bookworm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装依赖（服务端 + 测试 + ruff）
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[server,test]'
+
+      - name: ruff lint 门禁（规则集见 pyproject [tool.ruff]）
+        run: ruff check .
+
+      - name: 无 Qt 依赖硬约束自检（全仓禁止 PySide6 / PyQt）
+        run: |
+          ! grep -rnE "^\s*(import\s+([A-Za-z0-9_.]+,\s*)*(PySide6|PyQt[0-9]?)\b|from\s+(PySide6|PyQt[0-9]?)\b)" \
+            iims_server/ --include=*.py
+
+      - name: 密钥扫描（gitleaks，工作树；全历史扫描走本地 gate 脚本）
+        run: gitleaks detect --no-git --redact -c .gitleaks.toml
+
+      - name: 文档相对链接校验
+        run: python scripts/check_doc_links.py
+
+      - name: 版本一致性（__version__ / CHANGELOG / compose 四处）
+        run: python scripts/check_version_consistency.py
+
+      - name: 全量离线测试
+        run: python -m pytest -q
+
+  # ── CI-B：Docker 镜像构建 + 29 项冒烟（宿主环境，需 docker CLI）──────
+  docker-smoke:
+    needs: unit
+    runs-on: [docker]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 端口绑定门禁（仅绑宿主回环，生产由 nginx 同机反代）
+        run: |
+          grep -E '127\.0\.0\.1:8642:8642' docker-compose.yml \
+            || (echo "compose ports 必须绑宿主回环 127.0.0.1:8642:8642"; exit 1)
+
+      - name: 构建镜像
+        run: docker compose build
+
+      - name: 起服并跑 29 项冒烟
+        run: |
+          IIMS_ADMIN_PASSWORD='CiSecret123' IIMS_ADMIN_USERNAME='ci' \
+            docker compose up -d
+          for i in $(seq 1 30); do
+            if curl -fs http://127.0.0.1:8642/healthz >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          python3 -m pip install requests
+          python3 scripts/smoke_docker.py
+          docker compose down
+
+  # ── CI-C：tag 发布（vX.Y.Z）：全量测试 + 打包 ──────────────────────
+  release:
+    needs: unit
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: [docker]
+    container:
+      image: python:3.11-bookworm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 全量离线测试
+        run: |
+          python -m pip install -e '.[server,test]'
+          python -m pytest -q
+
+      - name: 构建 sdist / wheel
+        run: |
+          python -m pip install build
+          python -m build
+
+      - name: 上传制品
+        uses: actions/upload-artifact@v3
+        with:
+          name: iims-dist
+          path: dist/*

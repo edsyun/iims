@@ -17,7 +17,7 @@
 set -euo pipefail
 
 # --------------------------- 可配置变量 ---------------------------
-REGISTRY="docker.tcc-cloud.com"
+REGISTRY="registry.example.com"
 NAMESPACE="psp"
 IMAGE_NAME="psp-iims"
 # 默认标签：从版本号唯一来源派生（iims_server/__init__.py），不再写死字面量。

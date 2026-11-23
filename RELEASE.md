@@ -94,5 +94,5 @@ docker compose exec iims python -m iims_server doctor
 
 ## 技术支持
 
-- 仓库：`https://git.tcc-cloud.com/tccpsp/psp-iims.git`
+- 仓库：`https://git.example.com/<org>/psp-iims.git`
 - 分支：日常开发在 `develop`

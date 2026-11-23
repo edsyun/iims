@@ -7,6 +7,7 @@
   [`playwright-functional-testcases.md`](playwright-functional-testcases.md)：测试怎么写、假驱动、浏览器车道与用例清单
 - [`pitfalls.md`](pitfalls.md)：踩坑全表（都真实发生过）
 - [`server-ops.md`](server-ops.md) / [`docker-deploy.md`](docker-deploy.md) /
+- [`ci-cd.md`](ci-cd.md)：CI/门禁总览（Forgejo Actions 本机构建、runner 注册、tag 规范）
   [`prod-deploy.md`](prod-deploy.md) / [`prod-release-update.md`](prod-release-update.md)：运维与部署
 - [`report-layout.md`](report-layout.md) 报告布局；[`split-routes-monitoring.md`](split-routes-monitoring.md)
   监控页路由拆分；[`v1.1-incremental-acceptance-checklist.md`](v1.1-incremental-acceptance-checklist.md) 真机验收
