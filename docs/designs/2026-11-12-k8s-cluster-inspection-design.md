@@ -8,7 +8,7 @@
 >   `iims_server/migrations.py` 的 0024 迁移，以及 `tests/fixtures/` 冻结件。
 >   本文不引入任何尚未落地的方案；「待办」集中在 §9 / §10，并明确标注性质。
 > - 关联：[仓库约定](../../AGENTS.md)（§2 硬性边界 / §4 数据不变量 / §8 文档分类）、
->   [架构说明](../dev/architecture.md)、[新增集群操作指南](../user-guide/k8s-add-cluster-guide.md)、
+>   [架构说明](../dev/architecture.md)、新增集群操作指南（原 原 docs/user-guide/k8s-add-cluster-guide.md（已移除），2026-11-23 起移除）、
 >   [CMDB 资产台账设计](2026-11-12-cmdb-asset-management-design.md)、
 >   [v1.1 API 规格](v1.1-api-spec.md)（趋势 / 告警 / 分级保留 REST 契约）、
 >   [RocketMQ 巡检设计](2026-11-09-rocketmq-inspection-design.md)（同构参照）
@@ -367,7 +367,7 @@ pvc_lost                 K21 PVC 丢失
 ```
 
 > 产品口径「fail 6 项」指的是**检查项数**（K1 占两个键），键集合是 7。
-> 用户指南 `docs/user-guide/k8s-add-cluster-guide.md` 的复选框与这 7 个键一一对应。
+> 用户指南 `原 docs/user-guide/k8s-add-cluster-guide.md（已移除）` 的复选框与这 7 个键一一对应。
 
 口径调整走项目配置 `k8s_cluster.fail_keys_json` + 变更记录，**不许改代码发版**。
 `fail_keys_fingerprint()` = `sha256("\n".join(sorted(set(keys))))[:12]`，采集那一刻写进
@@ -547,7 +547,7 @@ K8s 定时车道在 `COLLECTION_LOCK` **之外**、走独立 `K8S_COLLECT_LOCK`�
 模板：`project_k8s.html`、`project_k8s_form.html`；入口在 `_project_nav_macro.html` 的
 `('k8s', 'K8s 集群')`。表单含 T2 三元组、范围、三类白名单文本域、fail 口径复选框
 （`_fail_keys_options()` 由 `sorted(K8S_FAIL_KEYS)` + `ITEM_LABELS` 生成）与凭据卡片。
-字段校验口径与附录 A 的 RBAC 前置条件见 `docs/user-guide/k8s-add-cluster-guide.md`。
+字段校验口径与附录 A 的 RBAC 前置条件见 `原 docs/user-guide/k8s-add-cluster-guide.md（已移除）`。
 
 ### 7.2 凭据链路
 
@@ -660,7 +660,7 @@ AGENTS.md §2 第 2 条：测试绝不连真实集群。手段是 fake client、
 | 两车道、整轮结论、告警、时序、报告、保留 | 已实现 | §6 |
 | Web 配置页、凭据密文、白名单、启停、JSON API | 已实现 | §7 |
 | 全离线测试与冻结 fixture | 已实现 | §8 |
-| 用户侧新增集群指南 | 已实现 | `docs/user-guide/k8s-add-cluster-guide.md`（含 v1.25.16 RBAC 附录） |
+| 用户侧新增集群指南 | 已实现 | `原 docs/user-guide/k8s-add-cluster-guide.md（已移除）`（含 v1.25.16 RBAC 附录） |
 | **本文（设计回写）** | **本次交付** | 把上述实现规格化 |
 | `architecture.md` / `AGENTS.md` 索引与保留列表同步 | **已完成（2026-11-13）** | §9.1 四项全部落地：`architecture.md` 补 `routes_k8s` / `routes_cmdb`、`dao/k8s_clusters`、8 个 K8s 顶层模块、路由注册顺序第 4 条；`AGENTS.md` §3 能力索引 / §4 阈值挂号 / §4.5 保留清单由前序提交补齐 |
 | K7 / K25 / K27 / K28 的 S2 装配出口验收断言 | **已入测试套件 + K7 已实装（2026-11-13）** | 断言：`tests/test_report_k8s.py`（14 用例）：报告出口 + 轮次报告重建（Web 预览取数）出口，K25/K27/K28 用**绿灯基线差分**钉住「汇总提示可见、红绿灯不变」，K7 钉装配通路并同步守卫 `K_ITEM_PHASE["K7"] is PHASE_S2`。K7 **实装**：`k8s_collect._with_version_row` 把版本探针载荷注进 `check.metrics["组件版本"]`（此前 `probe_version` 取后即弃；落库走 `metrics_json` 两路不分叉），采集半边由 `tests/test_k8s_collect_offline.py` 钉住——「真采集注入行」（collect 层）与「装配通路」（test_report_k8s）构成完整链路 |

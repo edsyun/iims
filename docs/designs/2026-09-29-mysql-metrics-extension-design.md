@@ -3,7 +3,7 @@
 - 日期：2026-09-29
 - 主题：在 MySQL 巡检里补齐 8 个告警级原子指标（`mysql_up` / 主从复制三项 / 连接数两项 / 慢查询计数与 5 分钟增量），对齐 Prometheus 习惯的告警语义
 - 状态：设计已确认（含 review 修订），待实现计划
-- 关联：[数据库指标巡检设计](../../2026-09-11-database-metrics-monitoring-design.md) §6.1（MySQL 章节的扩展）
+- 关联：[数据库指标巡检设计](2026-09-11-database-metrics-monitoring-design.md) §6.1（MySQL 章节的扩展）
 - 修订记录：2026-09-29 review 后按 B1–B3 / S1–S7 / N1–N5 修订（双轨命名、项目感知路径、依赖注入、服务端往返等）
 
 ---
@@ -82,8 +82,8 @@ docs/
 ```
 
 > **为什么 `iims_server/executor.py` 必须在清单里**：`item_result.detail_json` 的读写都是**白名单式**手工挑字段——
-> 写入见 [`_result_row`](../../../iims_server/executor.py#L676-L708)（只挑 `metrics`/`warnings`/`slow_queries`…），
-> 读出见 [`_db_report_from_rows`](../../../iims_server/executor.py#L858-L886)。不显式加 `prometheus_metrics`，
+> 写入见 [`_result_row`](../../iims_server/executor.py#L676-L708)（只挑 `metrics`/`warnings`/`slow_queries`…），
+> 读出见 [`_db_report_from_rows`](../../iims_server/executor.py#L858-L886)。不显式加 `prometheus_metrics`，
 > 该字段在服务端**落库即丢**，重建报告时为 `{}`。
 
 ## 5. 采集指标（`core/db_checkers.py::_check_mysql`）
@@ -113,9 +113,9 @@ docs/
   文档与实现注释都要写清这个近似。
 
 **展示与否的取舍（B1 修订）**：`metrics` 是**全量展示**的（当时由 7 列明细表的
-[report.py `_db_metrics_text`](../../../iims/core/report.py) 拼接；2026-09-30 起改为数据库卡片按
-`metrics` 自动铺排的指标网格 `_db_card_rows`，见[卡片设计](../2026-09-30-db-inspection-cards-design.md)）、
-[ui/db_models.py `_format_metrics`](../../../iims/ui/db_models.py#L138-L145)），键同时就是标签。
+[report.py `_db_metrics_text`](../../iims_server/core/report.py) 拼接；2026-09-30 起改为数据库卡片按
+`metrics` 自动铺排的指标网格 `_db_card_rows`，见[卡片设计](2026-09-30-db-inspection-cards-design.md)）、
+`ui/db_models.py _format_metrics`（原桌面端文件，2.0.0 起移除）），键同时就是标签。
 若无差别地把 8 个新 key 全塞进 `metrics`，MySQL 一行的指标数会从 6 涨到 14，其中 3 项（存活、连接数、最大连接数）
 与既有展示**信息重复**。因此：**英文名一律进 `prometheus_metrics`；中文展示只加真正增量信息的 5 项**（#2/#3/#4/#7/#8；#1/#5/#6 与既有展示重复，不进）。此取舍可在实现前覆盖。
 
@@ -150,7 +150,7 @@ docs/
 | 现有连接数使用率 ≥ `DB_CONN_WARN_RATIO`（0.8） | `ok` | warnings：「连接数使用率已达 X%」 |
 
 **去重复查询（S4 修订）**：`Threads_connected` 与 `max_connections` 现由
-[`_collect_mysql_connections`](../../../iims/core/db_checkers.py#L183-L198) 查过一次。新原子指标**复用**同一次
+[`_collect_mysql_connections`](../../iims_server/core/db_checkers.py#L183-L198) 查过一次。新原子指标**复用**同一次
 `gather()` 的返回值（一次查询同时产出「连接数使用率」与两个原子 key），**不再各查一遍**——避免多 2 次往返，
 也避免同一轮的两次取值不一致。
 
@@ -216,7 +216,7 @@ DB_METRICS_LOOKBACK_SECONDS = 300    # 「慢查询5分钟增量」的回看窗�
 DB_METRICS_HISTORY_TAIL_LINES = 200  # 读基线时从末尾向前扫描的行数上限（约 16h 容量）
 ```
 
-- `db_metrics_history_path()` 加入 `config.__all__`；仿 [`_targets_path()`](../../../iims/core/config.py#L304-L307)。
+- `db_metrics_history_path()` 加入 `config.__all__`；仿 [`_targets_path()`](../../iims_server/core/config.py#L304-L307)。
 - 上述 2 个是**路径/窗口配置，不是告警阈值**（S5 修订）——不要写进基设文档的「阈值常量表」（那是
   `DB_CONN_WARN_RATIO` 那一节），应单列一节「指标快照配置」。
 

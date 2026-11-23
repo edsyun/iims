@@ -47,7 +47,7 @@
 
 ## 5. 仅在设计工作台启用后才会遇到
 
-> 工作台当前**已停用**（见 [design-workbench.md](design-workbench.md)）；按该文重建后才会再次遇到：
+> 工作台当前**已停用**（见 [design-workbench.md](../_archive/design-workbench.md)）；按该文重建后才会再次遇到：
 
 - 手改 `runtime-orchestration-summary.json` → 校验报所有权错误，必须用脚本；
 - `--tool-ledger-json` 里 `todoWriteCalls` 不为 0 → 派发校验失败（页面代理本就禁用 todoWrite，填 0）；

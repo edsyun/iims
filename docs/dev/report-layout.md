@@ -3,7 +3,7 @@
 `AGENTS.md §4` 列的是**数据与指标口径**（不可改的不变量）；
 本文件列**报告 HTML 的渲染约定**（结构、样式、脚本、入口、审计）——两层各管各的，
 别混。指标层面的口径在
-[`docs/designs/2026-09-11-database-metrics-monitoring-design.md`](../../designs/2026-09-11-database-metrics-monitoring-design.md)；
+[`docs/designs/2026-09-11-database-metrics-monitoring-design.md`](../designs/2026-09-11-database-metrics-monitoring-design.md)；
 本文件只讲**怎么把已经算好的结论摆出来**。
 
 ---
