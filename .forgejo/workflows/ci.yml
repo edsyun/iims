@@ -69,6 +69,11 @@ jobs:
             || (echo "compose ports 必须绑宿主回环 127.0.0.1:8642:8642"; exit 1)
 
       - name: 构建镜像
+        # Dockerfile 的 RUN --mount=type=cache 是 BuildKit 语法；runner 宿主无 buildx
+        # 插件时 compose 会回退 classic builder，撞 "the --mount option requires
+        # BuildKit" 构建失败。DOCKER_BUILDKIT=1 走 docker 内建 BuildKit，不依赖插件。
+        env:
+          DOCKER_BUILDKIT: "1"
         run: docker compose build
 
       - name: 起服并跑 29 项冒烟
