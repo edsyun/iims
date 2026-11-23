@@ -1,0 +1,26 @@
+# gitleaks 配置：密钥扫描门禁（2026-11-23 起取代硬编码口令前缀的 grep 门禁）。
+# 约定：口令 / 令牌的结构性模式**绝不写进本文件**——那等于反向泄露口令结构。
+title = "IIMS gitleaks config"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "iims-webhook-token"
+description = "飞书/钉钉机器人 webhook 中的令牌"
+regex = '''(open\.feishu\.cn/open-apis/bot/v2/hook/|oapi\.dingtalk\.com/robot/send\?access_token=)[A-Za-z0-9_-]{20,}'''
+
+[allowlist]
+# 白名单仍需人工抽检：测试假值目录与提示词文档里的脱敏示例。
+paths = [
+  '''tests/.*''',
+  '''docs/prompts/.*''',
+]
+# 已分诊的假阳性（2026-11-23，逐条核对过命中行）：按内容精确豁免，不做目录级放水。
+regex-target = "line"
+regexes = [
+  '''SmokePass1234''',       # 冒烟脚本假口令（scripts/smoke_*.py，注释已写明是演示值）
+  '''BrandNew12345''',       # v1.0 实施计划稿引用代码块里的演示口令
+  '''max_age_seconds=''',    # 代码标识符（deps.py / routes_auth.py 的 token 校验参数）
+  '''iims_agent_x{2,}''',    # 文档里的 agent 令牌占位符（iims_agent_xx… 形式）
+]

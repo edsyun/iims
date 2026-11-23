@@ -355,7 +355,7 @@ LIMIT 1
 # —— 接口调用分析（2026-11-17）：log_record 的 Call API 行聚合，夜间跑批入库用（不缓存）。
 #    口径与正则已用生产 GEN_DAY=20261116 全天数据验证（docs/prompts/2026-11-17-api-call-stats-prompt.md）。
 #    日志模板：[--<trace>--]-Call API:[<路径>]-[<方法>]-[{参数JSON}]-[<N>ms]-[{响应JSON}]
-#    （LOGGER_CLASS=cn.marmot.common.log.LogAspect，全 INFO 级）。
+#    （LOGGER_CLASS=cn.example.log.LogAspect，全 INFO 级）。
 #    接口路径 / 耗时 / 响应码都没有独立列，全部从 CONTENT 正则提取；正则必须 raw string +
 #    双反斜杠（SQL 字面量再解一层，同 _LOG_APIS_SQL 的说明），LIKE 的 % 要写 %%（pymysql 整句
 #    % 格式化）。err 口径：响应码**锚定在 ms 段之后**（]\\-[Nms]-[{"code":"…"}）——不锚会吃到

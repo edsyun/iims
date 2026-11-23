@@ -12,7 +12,7 @@
      用户名/口令，主机侧一切取数只能走 iims-agent 通道（§5 车道 B2/B3 据此重构为 B2′/B3′）
 - 关联文档：[Flink CDC 巡检方案](2026-11-08-flink-cdc-monitoring-design.md)、
   [Flink CDC 实施计划](2026-11-08-flink-cdc-implementation-plan.md)、
-  [生产环境部署清单](../reference/other/production-inventory.md)、[仓库约定](../../AGENTS.md)
+  生产环境部署清单（已归档出库，2026-11-23 开源脱敏）、[仓库约定](../../AGENTS.md)
 - 立项背景：资产表 §2 明确「nacos / RocketMQ / Redis 深度巡检另行立项」，
   Flink CDC 是上一条数据链路，RocketMQ 是下一条
 - **修订记录**

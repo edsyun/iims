@@ -48,7 +48,7 @@ def _row(**overrides) -> dict:
     base = {
         "time": "2026-11-15T10:00:00+08:00",
         "route": "other",
-        "server": "possvc-offline.cdf-hn.com",
+        "server": "demo-offline.example.com",
         "remote_addr": "10.178.98.8",
         "uri": "/security/imageCaptcha/get",
         "status": 200,

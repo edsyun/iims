@@ -34,18 +34,10 @@ jobs:
           ! grep -rnE "^\s*(import\s+([A-Za-z0-9_.]+,\s*)*(PySide6|PyQt[0-9]?)\b|from\s+(PySide6|PyQt[0-9]?)\b)" \
             iims_server/ --include=*.py
 
-      - name: 凭据门禁（禁止真实口令出现在代码/文档中）
-        run: |
-          # 匹配 .env 文件中超管口令的常见模式（强密码特征：大小写+数字+特殊字符）
-          grep -rnE 'Fts#[0-9]+' --include='*.py' --include='*.md' --include='*.html' --include='*.yml' . \
-            2>/dev/null | grep -v '.git/' || true
-          # 如果上面有输出（exit 0），说明凭据出现在代码里——但 grep 退出码是 0，
-          # 所以用下面的方式：如果 grep 找到匹配就 exit 1。
-          if grep -rnE 'Fts#[0-9]+' --include='*.py' --include='*.md' --include='*.html' . 2>/dev/null | grep -v '.git/' | grep -q .; then
-            echo "⚠ 禁止将真实口令提交到仓库：找到匹配 'Fts#[0-9]+' 的内容"
-            grep -rnE 'Fts#[0-9]+' --include='*.py' --include='*.md' --include='*.html' . 2>/dev/null | grep -v '.git/'
-            exit 1
-          fi
+      - name: 密钥扫描（gitleaks：工作树 + 历史，发现即失败）
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # ── CI-B：Docker 镜像构建与冒烟 ────────────────────────
   docker:

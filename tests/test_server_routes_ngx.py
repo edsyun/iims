@@ -99,7 +99,7 @@ def _ok_payload(**overrides):
             ),
             "hourly": log_view.build_ngx_hourly([{"hour_bucket": "10", "pv": 30, "err_cnt": 1}]),
             "routes": log_view.build_ngx_routes(
-                [{"route": "iims", "server": "possvc-offline.cdf-hn.com", "pv": 100, "err_cnt": 1}]
+                [{"route": "iims", "server": "demo-offline.example.com", "pv": 100, "err_cnt": 1}]
             ),
             "top_uris": log_view.build_ngx_top_uris(
                 [{"uri": "/iims/api/prop/getByCode", "cnt": 230, "p95": 0.321, "err_cnt": 1}]
@@ -217,7 +217,7 @@ def _lite_line(**overrides) -> str:
     base = {
         "time": "2026-11-15T10:00:00+08:00",
         "route": "other",
-        "server": "possvc-offline.cdf-hn.com",
+        "server": "demo-offline.example.com",
         "remote_addr": "10.178.98.8",
         "uri": "/adm/",
         "status": 200,

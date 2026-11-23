@@ -121,15 +121,15 @@ def test_list_databases_filters_system_schemas_and_honours_prefix():
     """系统库一律不列（列出来只会让人误选）；前缀过滤在 SQL 里做（下划线要转义）。"""
     conn = FakeConnection({"information_schema.SCHEMATA": [
         ("information_schema",), ("mysql",), ("performance_schema",), ("sys",),
-        ("dfrhn_pos_test",), ("dfrhn_member_test",),
+        ("demo_pos_test",), ("demo_member_test",),
     ]})
-    names = snapshot_module.list_databases(instance(), prefix="dfrhn_",
+    names = snapshot_module.list_databases(instance(), prefix="demo_",
                                            _connect=lambda item: conn)
 
-    assert names == ["dfrhn_pos_test", "dfrhn_member_test"]
+    assert names == ["demo_pos_test", "demo_member_test"]
     sql, params = conn.cursor_obj.executed[-1]
     assert "LIKE %s" in sql
-    assert params == ["dfrhn!_%"]
+    assert params == ["demo!_%"]
     assert conn.closed is True
 
 
@@ -137,11 +137,11 @@ def test_list_databases_without_prefix_lists_all():
     """不传 `prefix` 是生产默认路径：**不加 WHERE、不传参数**，系统库照样滤掉。"""
     conn = FakeConnection({"information_schema.SCHEMATA": [
         ("information_schema",), ("mysql",), ("performance_schema",), ("sys",),
-        ("dfrhn_pos_test",),
+        ("demo_pos_test",),
     ]})
     names = snapshot_module.list_databases(instance(), _connect=lambda item: conn)
 
-    assert names == ["dfrhn_pos_test"]
+    assert names == ["demo_pos_test"]
     sql, params = conn.cursor_obj.executed[-1]
     assert "WHERE" not in sql
     assert params is None
@@ -181,7 +181,7 @@ def test_list_databases_doubles_bang_prefix_as_literal():
 def test_read_snapshot_reads_tables_and_columns():
     """表与列走两条批量查询（**不逐表查**），列保序、逐列字符集/排序规则都读进来。"""
     conn = FakeConnection({
-        "information_schema.SCHEMATA": [("dfrhn_pos_test", "utf8mb4", "utf8mb4_general_ci")],
+        "information_schema.SCHEMATA": [("demo_pos_test", "utf8mb4", "utf8mb4_general_ci")],
         "information_schema.TABLES": [
             ("t_order", "InnoDB", "utf8mb4_general_ci", "订单", 100, "", "BASE TABLE"),
         ],
@@ -193,10 +193,10 @@ def test_read_snapshot_reads_tables_and_columns():
              "(`A` + `B`)"),
         ],
     })
-    snap = snapshot_module.read_snapshot(instance(), "dfrhn_pos_test",
+    snap = snapshot_module.read_snapshot(instance(), "demo_pos_test",
                                          _connect=lambda item: conn)
 
-    assert snap.database == "dfrhn_pos_test"
+    assert snap.database == "demo_pos_test"
     assert [item.name for item in snap.tables] == ["t_order"]
     table = snap.tables[0]
     assert (table.engine, table.collation, table.comment) == ("InnoDB", "utf8mb4_general_ci", "订单")

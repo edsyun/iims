@@ -4,7 +4,7 @@
 ## 数据链路与口径（docs/prompts/2026-11-17-api-call-stats-prompt.md，生产已验证）
 
 ```
-Doris dfrhn_db.log_record（LOGGER_CLASS=cn.marmot.common.log.LogAspect 的 Call API 行）
+Doris demo_db.log_record（LOGGER_CLASS=cn.example.log.LogAspect 的 Call API 行）
   → log_query 白名单 api.call_stats / api.failure_stats（CONTENT 正则提取路径/耗时/响应码）
   → merge_stats 纯函数合并（failure 模板行并入同 (source, api) 组）
   → SQLite log_api_daily（dao.replace_day 先删后写幂等）

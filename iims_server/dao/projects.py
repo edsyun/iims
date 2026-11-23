@@ -760,7 +760,7 @@ def list_api_daily_candidates(scope: Scope, conn: sqlite3.Connection) -> list[st
     """接口调用**跑批**的候选项目 slug（调度器用，`INTERNAL` scope 调用）。
 
     候选 = 项目启用 ∧ 有至少一台**已启用**的 Doris 实例——数据在
-    `dfrhn_db.log_record`，没有 Doris 实例的项目不是候选（也不写 last_error，
+    `demo_db.log_record`，没有 Doris 实例的项目不是候选（也不写 last_error，
     否则纯巡检项目会每天被记一条"失败"噪音）。与 `list_weekly_report_schedules`
     刻意分开：第四组调度，last-run 各记各的（AGENTS §4.4）。
     """

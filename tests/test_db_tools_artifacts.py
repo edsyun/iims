@@ -21,8 +21,8 @@ STAMP = f"{WHEN.astimezone():%Y-%m-%d_%H%M%S}"
 
 def test_filename_carries_project_dbs_and_seconds():
     """带时分秒：报告那套"同日覆盖"语义在这里是错的（会静默销毁 DBA 已下载的脚本）。"""
-    name = artifacts.script_filename("演示项目", "dfrhn_pos_test", "dfrhn_pos_test_1", WHEN)
-    assert name == f"演示项目_变更脚本_dfrhn_pos_test_to_dfrhn_pos_test_1_{STAMP}.sql"
+    name = artifacts.script_filename("演示项目", "demo_pos_test", "demo_pos_test_1", WHEN)
+    assert name == f"演示项目_变更脚本_demo_pos_test_to_demo_pos_test_1_{STAMP}.sql"
     # `_STAMP_FORMAT = "%Y-%m-%d_%H%M%S"`：日期带横线，所以是 `\d{4}-\d{2}-\d{2}_\d{6}`
     # （计划原文写的 `_\d{8}_\d{6}` 匹配不上自己的格式，UTC 机器上同样红）。
     assert re.search(r"_\d{4}-\d{2}-\d{2}_\d{6}\.sql$", name)

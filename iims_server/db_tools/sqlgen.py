@@ -103,7 +103,7 @@ class ScriptMeta:
     """脚本头部需要的元信息（都由路由层从请求上下文里算好，本模块不查任何东西）。"""
 
     project_name: str
-    source_label: str          # 例如「生产库 / dfrhn_pos_test」
+    source_label: str          # 例如「生产库 / demo_pos_test」
     target_label: str
     generated_at: datetime
     ignore: IgnoreOptions

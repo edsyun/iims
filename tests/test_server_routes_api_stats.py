@@ -54,7 +54,7 @@ def doris_instance(server_app, project):
         return instances_dao.create(
             all_scope(), conn, project.slug,
             name="prod-doris", kind="doris", host="10.0.0.9", port=9030,
-            username="reader", password="S3cret-Pass", database="dfrhn_db",
+            username="reader", password="S3cret-Pass", database="demo_db",
             timeout_seconds=10, enabled=True, note="", master_key=server_app[1],
         )
     finally:

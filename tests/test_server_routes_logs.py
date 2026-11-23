@@ -113,7 +113,7 @@ def _ok_payload(**overrides):
                         "ID": "2121115880231321601",
                         "GEN_TIME": "2026-11-13 13:40:00",
                         "SOURCE": "dfr-pos",
-                        "LOGGER_CLASS": "cn.marmot.common.log.LogAspect",
+                        "LOGGER_CLASS": "cn.example.log.LogAspect",
                         "content_brief": "手机号 13812345678 token=abcdef123456 查询失败",
                         "exception_brief": "",
                         "REQUEST_ID": "req-1",

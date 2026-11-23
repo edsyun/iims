@@ -53,7 +53,7 @@ def foreign_key(name="fk_a", columns=("A_ID",), ref_table="t_a", ref_columns=("I
                       ref_columns=tuple(ref_columns), on_delete=on_delete, on_update=on_update)
 
 
-def snapshot(database="dfrhn_pos_test", tables=(), *, charset="utf8mb4",
+def snapshot(database="demo_pos_test", tables=(), *, charset="utf8mb4",
              collation="utf8mb4_general_ci", notes=()) -> Snapshot:
     return Snapshot(database=database, default_charset=charset,
                     default_collation=collation, tables=tuple(tables), notes=tuple(notes))

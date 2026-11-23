@@ -4,7 +4,7 @@
 ## 数据链路（docs/prompts/2026-11-17-api-call-stats-prompt.md，生产已验证口径）
 
 ```
-Doris dfrhn_db.log_record 的 Call API 行
+Doris demo_db.log_record 的 Call API 行
   → 夜间 03:10 跑批（scheduler cron `api-call-stats-tick` → api_call_stats.run_daily）
   → SQLite log_api_daily（迁移 0032，dao.replace_day 先删后写幂等）
   → 本页**只读聚合表**——首屏零 Doris 查询（单 worker 红线，比 ngx 的 live 参数更彻底）；
