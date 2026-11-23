@@ -1,8 +1,8 @@
 # 周巡检报告（Excel 导出）+ 主机阈值全站统一分档 —— 设计
 
 > 日期：2026-09-19
-> 范围：把 `docs/req/零售终端平台巡检报告模板.xlsx` 落成**可导出的周巡检报告**，并把主机阈值从"单一 80%"改成**按容量分档的唯一口径**。
-> 需求来源：`docs/req/零售终端平台巡检报告模板.xlsx`（**已入库**，4 个工作表，是权威输入）。
+> 范围：把 `原 docs/req/（2026-11-23 已撤销）零售终端平台巡检报告模板.xlsx` 落成**可导出的周巡检报告**，并把主机阈值从"单一 80%"改成**按容量分档的唯一口径**。
+> 需求来源：`原 docs/req/（2026-11-23 已撤销）零售终端平台巡检报告模板.xlsx`（**已入库**，4 个工作表，是权威输入）。
 > 设计期间另有一份填好的样例（`零售终端平台周巡检报告@20260918.xlsx`，报告日期 2026-09-18 周五）用于确认"模板里的每列该填什么、怎么措辞"——**它从未入库、且已在 2026-09-19 00:56 前后从工作区消失**，所以本 spec **不引用它**；从它读到的样例值已经落进 §3.4 的取数口径与文案模板里（`bad→高 / watch→中 / ok→低`、磁盘分档阈值那两行、建议文案）。若日后要复核，请向需求方索取。
 > 前置：S1–S5 已落地（`host_metrics` 时序表、监控页、对比页、巡检执行器、历史报告页）。
 
@@ -224,7 +224,7 @@ def render_weekly_workbook(report: WeeklyReport) -> bytes
 
 **刻意只做渲染、不碰 DB**：保持 `reporter/` 现有边界（`html_report.generate_monitoring_report(project_id, host_summaries)` 也是纯渲染，装配在 `iims_server/weekly_report.py`）。
 
-**模板资源**：入库的是**清理过的派生版**，不是需求原件 —— `iims_server/reporter/templates/weekly_report_template.xlsx` 由 `docs/req/零售终端平台巡检报告模板.xlsx` 复制后**一次性清理**而成：保留 4 个工作表的表头、字体/列宽/合并等全部样式，以及每个动态表的**恰好一行空样式样板行**，删掉样例的 61 行主机数据与示例文案。为什么必须清理：渲染器的动态行机制就是"克隆样板行"，留着样例数据会让"哪些是模板、哪些是渲染结果"分不清，也容易把样例值漏进真实报告。派生关系写进 `xlsx_weekly.py` 的模块 docstring（xlsx 里写不了注释）。`docs/` 不进 wheel，所以必须复制。
+**模板资源**：入库的是**清理过的派生版**，不是需求原件 —— `iims_server/reporter/templates/weekly_report_template.xlsx` 由 `原 docs/req/（2026-11-23 已撤销）零售终端平台巡检报告模板.xlsx` 复制后**一次性清理**而成：保留 4 个工作表的表头、字体/列宽/合并等全部样式，以及每个动态表的**恰好一行空样式样板行**，删掉样例的 61 行主机数据与示例文案。为什么必须清理：渲染器的动态行机制就是"克隆样板行"，留着样例数据会让"哪些是模板、哪些是渲染结果"分不清，也容易把样例值漏进真实报告。派生关系写进 `xlsx_weekly.py` 的模块 docstring（xlsx 里写不了注释）。`docs/` 不进 wheel，所以必须复制。
 
 ```toml
 [tool.setuptools.package-data]
@@ -303,7 +303,7 @@ def render_weekly_workbook(report: WeeklyReport) -> bytes
 `iims/core/report.py`（`_HOST_COLUMNS` + 一列、`_host_row_class`）· `iims_server/collector/ssh_collector.py`（第 14 指标、别名、散文 13→14）· `iims_server/host_collect.py`（散文）· `iims_server/executor.py`（`collect_hosts_for_report` 去 `over_threshold`、删 `_over_threshold_partitions`）· `iims_server/dao/host_monitor.py`（`weekly_peaks` / `weekly_latest`）· `iims_server/web/routes_monitoring.py`（`_host_status`、`_compare_cell_kind`、删除死参数、新路由）· `iims_server/web/routes_projects.py`（host 行 class、散文）· `iims_server/reporter/html_report.py`（`_usage_class`、`_generate_partition_alerts`）· `iims_server/web/templates/project_monitoring.html`（导出按钮 + 分档文案）· `host_compare.html`（分档文案）· `_run_status_macro.html`（13→14）· `pyproject.toml`（`openpyxl` 进 `[server]`、reporter 的 package-data）· `scripts/smoke_server.py`（一项）· 上述既有测试
 
 **文档同步**
-`AGENTS.md` §3（新模块）/§4（14 个指标、阈值唯一来源改指 `iims/core/host_thresholds.py`）· `docs/dev/testing.md`（新测试文件）· 本 spec · `docs/req/` 里的模板与样例（需求原件，**不动**）。§6 的常用命令**不改**：本设计不新增 CLI 子命令（周报不做 CLI，见 §7）。
+`AGENTS.md` §3（新模块）/§4（14 个指标、阈值唯一来源改指 `iims/core/host_thresholds.py`）· `docs/dev/testing.md`（新测试文件）· 本 spec · `原 docs/req/（2026-11-23 已撤销）` 里的模板与样例（需求原件，**不动**）。§6 的常用命令**不改**：本设计不新增 CLI 子命令（周报不做 CLI，见 §7）。
 
 ---
 

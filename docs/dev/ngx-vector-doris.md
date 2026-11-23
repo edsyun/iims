@@ -59,7 +59,7 @@ GRANT LOAD_PRIV ON dfr_db TO 'u_dfr'@'%';
 - doris sink 在 vector.dev 官方文档内为 **beta**（需 Doris ≥ 1.0；投递语义 **at-least-once**，
   unique label `{label_prefix}_{db}_{table}_{ts}_{uuid}` 使 Doris 拒绝重复 Stream Load 请求）。
 - 部署日核对两件事：
-  1. `vector --version` 与 [vector.dev doris sink 文档](https://vector.dev/docs/reference/configuration/sinks/doris/) 的
+  1. `vector --version` 与 [vector.dev doris sink 文档](https://vector.dev/原 docs/reference/（2026-11-23 已撤销）configuration/sinks/doris/) 的
      自本版起支持状态、已知 issue；
      **已复核（2026-11-15）**：dfr-nginx2 装的是 `vector 0.61.0`（2026-10-29 构建），两台锁同一版本。
   2. Doris 版本 ≥ 1.0（现场集群版本问数据平台）。
@@ -288,7 +288,7 @@ journalctl -u vector-ngx -n 30                              # 无 parse/连接�
 | `vector-ngx` 启动失败，`journalctl` 见 **`Failed to load environment files: No such file or directory`**、结果 `Failed with result 'resources'` | `ls -l /etc/vector-ngx/` 看 env 文件实际叫什么——systemd 不认 `.env` 惯例，只认 unit 里写的路径 | 文件名与 unit 的 `EnvironmentFile=` 路径二选一对齐（`mv` 改名或改 unit），改 unit 后 `daemon-reload`；验证跑通后再 `enable`（2026-11-15 dfr-nginx1 实踩：按 `.env` 建文件而 unit 写 `env`） |
 | Doris 行数停止增长 | `journalctl -u vector-ngx`；`curl http://<fe>:8030/api/health` | FE 不可达 → 查网络/FE；账号被锁 → 数据平台 |
 | 页面「数据暂不可用」但 Vector 正常 | IIMS 侧 Doris 实例配置（看板走项目实例凭据，与 Vector 的 `ngx_writer` 是两条凭据） | 分开排查，不混 |
-| 启动即退 `status=78`（EX_CONFIG，配置校验失败） | `vector validate --no-environment /etc/vector-ngx/vector.toml` 看具体行 | 常见：`auth.strategy` 漏写（必填 enum，2026-11-15 dfr-nginx1 实踩）；选项名与版本不符——对照 [doris sink 文档](https://vector.dev/docs/reference/configuration/sinks/doris/) |
+| 启动即退 `status=78`（EX_CONFIG，配置校验失败） | `vector validate --no-environment /etc/vector-ngx/vector.toml` 看具体行 | 常见：`auth.strategy` 漏写（必填 enum，2026-11-15 dfr-nginx1 实踩）；选项名与版本不符——对照 [doris sink 文档](https://vector.dev/原 docs/reference/（2026-11-23 已撤销）configuration/sinks/doris/) |
 | Stream Load 报 `Access denied for user '<账号>@<莫名IP>'`（401，healthcheck 却是通的） | 错误里 `@` 后的 IP 不是入口机而是 **K8s Node IP 甚至 Pod CIDR**（实测两者会漂：10.178.8.135 / 10.233.94.0）——NodePort SNAT 改写源地址，精确网段授权必然漏 | DBA 把账号 host 放开为 `'%'`，收口靠 LOAD_PRIV + env 0600 + FE 防火墙（2026-11-15 实踩两次，见 §2）；仍 401 则核对口令两处一致 |
 | FE HTTP 端口连不上/`invalid HTTP version parsed` | `telnet <fe> <port>` 看握手——返回 `5.7.99…mysql_native_password` 说明那是 **MySQL 查询端口（9030→NodePort 30030）**，不是 HTTP | Stream Load 必须走 FE **http_port（8030→NodePort 30080）**；两条线端口信息分别找数据平台确认，别混用（2026-11-15 实踩） |
 | 大量 parse 报错 | `edge_json` 格式是否被动过（字段增删要同步 §4 表 + 看板 `ngx.*` SQL） | 格式变更走变更窗口，三处同步 |

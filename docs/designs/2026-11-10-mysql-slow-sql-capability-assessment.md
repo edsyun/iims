@@ -181,7 +181,7 @@ G3 不需要新表、新路由、新迁移；G1 是唯一涉及 schema 的项，
 | 3 | `docs/user-guide/user-manual.md` §11.8 仍写「采集指标（14 项）」且含不存在的进程类指标 | 对齐 16 指标权威口径（`collector.COLLECTION_COMMANDS`），§11 引言与能力表同步改 | ✅ |
 | 3a | 清理时新发现：`docs/dev/server-ops.md` §8.4「每台 14 行 `host_metrics`」 | 改为 16 行（行数派生自 `COLLECTION_COMMANDS`） | ✅ |
 | 4 | `docs/dev/design-workbench.md` §1 写「3 个视觉稿」，实际 5 个 | 更新清单（补两个主机资源一览表视觉稿） | ✅ |
-| 5 | 仓库根目录散落资产未被 docs 收编 | 已移入 `docs/reference/`，并在 Doris 评估稿 §5「推荐折中」处挂归档说明；`pw_test.py` / `pw_shots/` 保持现状（一次性验收产物） | ✅ |
+| 5 | 仓库根目录散落资产未被 docs 收编 | 已移入 `原 docs/reference/（2026-11-23 已撤销）`，并在 Doris 评估稿 §5「推荐折中」处挂归档说明；`pw_test.py` / `pw_shots/` 保持现状（一次性验收产物） | ✅ |
 | 6 | 清理时新发现：4 个 HTML 衍生物仍是 14 指标旧口径——`docs/user-guide/user-manual.html`、`docs/user-guide/feature-list.html`、`docs/user-guide/IIMS-系统功能清单.html`、`docs/workbench/iims-workbench.html` | 属派生 / 发布型 HTML，整表重写量大；**待办**（建议随下次 user-guide 更新一并同步，或确认其生成方式后批量再生） | ⏳ |
 
 ## 7. 待拍板项
@@ -192,7 +192,7 @@ G3 不需要新表、新路由、新迁移；G1 是唯一涉及 schema 的项，
    导出/导入是否携带该字段。
 3. ~~§2.5 口径裁决是否按建议执行~~ **已拍板执行**（2026-11-10，AGENTS §4.5 与 v1.1-api-spec §B9
    已同步，见 §8）。
-4. ~~根目录资产是否归档~~ **已拍板执行**（2026-11-10，三个文件移入 `docs/reference/`，
+4. ~~根目录资产是否归档~~ **已拍板执行**（2026-11-10，三个文件移入 `原 docs/reference/（2026-11-23 已撤销）`，
    引用检查确认无外部引用，见 §8）。
 
 ---
@@ -203,13 +203,13 @@ G3 不需要新表、新路由、新迁移；G1 是唯一涉及 schema 的项，
 
 | 文件 | 改动 |
 | --- | --- |
-| `docs/designs/2026-11-10-doris-slow-sql-inspection-assessment.md` | §1 追加【2026-11-10 校准】块（告警链路已打通，保留原判断可追溯）；§9.4 回填期次 5 已落地；§5 挂 `docs/reference/` 归档说明 |
+| `docs/designs/2026-11-10-doris-slow-sql-inspection-assessment.md` | §1 追加【2026-11-10 校准】块（告警链路已打通，保留原判断可追溯）；§9.4 回填期次 5 已落地；§5 挂 `原 docs/reference/（2026-11-23 已撤销）` 归档说明 |
 | `AGENTS.md` §4.5 | 「慢 SQL 不拆进时序」改为「慢 SQL **明细**不拆进时序；派生 float 量（条数类）不受此限」 |
 | `docs/designs/v1.1-api-spec.md` §B9 | `slow_sql_count` 补派生量边界说明，两处口径矛盾消解 |
 | `docs/user-guide/user-manual.md` | 能力表、§11 引言、§11.8 三处对齐 16 指标权威口径（§11.8 整表重写，标注旧指标不存在） |
 | `docs/dev/server-ops.md` §8.4 | `host_metrics` 每台 14 行 → 16 行 |
 | `docs/dev/design-workbench.md` §1 | 视觉稿 3 → 5 个，补两个主机资源一览表条目 |
-| 仓库根目录 → `docs/reference/` | `mysql-slow-sql-analysis.zip`、`slow_sql_report.html`、`slow_sql_report_doris.html` 归档（均为未跟踪新文件，`mv` 即可；全仓引用检查仅本稿提及） |
+| 仓库根目录 → `原 docs/reference/（2026-11-23 已撤销）` | `mysql-slow-sql-analysis.zip`、`slow_sql_report.html`、`slow_sql_report_doris.html` 归档（均为未跟踪新文件，`mv` 即可；全仓引用检查仅本稿提及） |
 
 清理中新发现的遗留（已登记 §6 第 6 行，未处理）：4 个 HTML 衍生物
 （`user-manual.html` / `feature-list.html` / `IIMS-系统功能清单.html` / `iims-workbench.html`）

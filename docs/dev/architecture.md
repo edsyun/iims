@@ -224,7 +224,7 @@ iims_server/
 | `api_call_stats.py` | 接口调用分析**夜间跑批**编排 + `merge_stats` / `day_summary` / `rank_rows` 纯函数；scheduler cron `api-call-stats-tick` 03:10 聚合上一天、错开 2:30 清理 |
 | `sync_check.py` | 数据同步对账**编排** + `reconcile_window` / `checksum_sql` / `table_verdict` 纯函数：滚动 24h 窗口两端内缩缓冲、`BIT_XOR(CRC32(...))` 行序无关 + NULL 哨兵、全程 SELECT-only；阈值与 verdict 判定唯一实现 |
 | `cmdb_ledger.py` | CMDB 台账**装配**：`ASSET_SOURCES` 类型注册表是 `asset_key` 语义分型（host=ip、其余=源表 id）的唯一实现；同步只补缺、悬空 / 未纳管现算、名称不落库 |
-| `scripts/make_weekly_template.py` | 把需求模板 `docs/req/零售终端平台巡检报告模板.xlsx` 清理成随包分发的**派生版**（一次性脚本，每张动态表只留一行空样式样板行） |
+| `scripts/make_weekly_template.py` | 把需求模板 `原 docs/req/（2026-11-23 已撤销）零售终端平台巡检报告模板.xlsx` 清理成随包分发的**派生版**（一次性脚本，每张动态表只留一行空样式样板行） |
 | `scheduler.py` | S4 第一篇：按项目定时采集主机 OS 指标（进程内 apscheduler + 数据库驱动到期判断；单副本靠数据目录 `scheduler.lock`）；另注册每天 2:30 的保留清理 cron（延迟导入 `retention`） |
 | `db.py` | SQLite 连接 + schema 版本 + 迁移驱动 |
 | `migrations.py` | 迁移清单，**只在末尾追加** |

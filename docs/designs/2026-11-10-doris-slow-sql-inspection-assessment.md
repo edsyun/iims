@@ -185,7 +185,7 @@ sql_hash 为空             = 0     (100% 有值)
 **慢 SQL Web 页上的「导出专项报告」**，数据仍从同一条 `slow_sql_history` 取。
 这样既拿到深度分析的表达力，又不引入第二套数据链路。
 
-> 本次专项分析的生产样例与工具包已归档至 `docs/reference/`：
+> 本次专项分析的生产样例与工具包已归档至 `原 docs/reference/（2026-11-23 已撤销）`：
 > `slow_sql_report.html`（MySQL / TDSQL-C 生产环境样例）、`slow_sql_report_doris.html`
 > （Doris 生产环境样例）、`mysql-slow-sql-analysis.zip`（分析用 Agent Skill 包，
 > 含 P0-P3 诊断规则与采集脚本）。三者均为独立原型 / 样例，**未接入运行时**。

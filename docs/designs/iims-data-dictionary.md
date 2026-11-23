@@ -2,7 +2,7 @@
 
 > 本文描述 IIMS 服务端 SQLite 数据库的完整表结构，覆盖 52 张表 / 533 列 / 47 索引。
 > 权威来源是 `iims_server/migrations.py` 的全部迁移（schema_version=38，末条 llm_provider_settings）；
-> 本字典与建库脚本 `docs/reference/iims-schema.sql` 同源，均由空库重放全部迁移后导出。
+> 本字典与建库脚本 `iims-schema.sql`（与本字典同目录） 同源，均由空库重放全部迁移后导出。
 > 「—」表示列名已足够自解释或需结合业务上下文理解；密文列均为 AES-256-GCM 加密，主密钥见服务端运维文档。
 
 ## 业务域分组
