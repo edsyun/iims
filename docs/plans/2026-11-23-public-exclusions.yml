@@ -40,3 +40,4 @@ exclude_dirs_review:
 root_notes:
   - README.md / AGENTS.md 含 tcc-cloud（内部 origin 等表述）→ 提示词 2 下批清洗
   - CHANGELOG.md 头部发布机制段含内网镜像地址 → 提示词 2 下批清洗
+  - docs/README.md 的 plans/ prompts/ _archive/ 三行在公开分支生成时删除（提示词 3）
