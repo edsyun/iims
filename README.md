@@ -150,28 +150,46 @@ python3.11 -m venv .venv311
 
 ---
 
-## 使用
-
-### 服务端（推荐）
+## 快速开始（5 分钟）
 
 ```bash
-.venv311/bin/iims-server init                  # 创建数据目录、初始化 SQLite
-.venv311/bin/iims-server run                   # 监听 0.0.0.0:8000（开发）
-.venv311/bin/iims-server run --host 0.0.0.0 --port 8000
+# 1) 安装（Python 3.11+；若上一节已装可跳过）
+python3.11 -m venv .venv311
+.venv311/bin/pip install -e '.[server]'
+
+# 2) 初始化：数据目录 + SQLite + 首个超管（交互式输入密码；
+#    也可 IIMS_ADMIN_PASSWORD=... iims-server init，密码不进 argv）。
+#    注意：加密密钥默认写 /etc/iims/secret.key（刻意与数据分开放，需要 root 权限）；
+#    本机开发没有该权限时，用 IIMS_SECRET_KEY_PATH 指到本地路径：
+export IIMS_SECRET_KEY_PATH="$HOME/.iims-dev/secret.key"
+IIMS_ADMIN_PASSWORD='YourPass' .venv311/bin/iims-server init
+
+# 3) 环境自检
+.venv311/bin/iims-server doctor
+
+# 4) 启动：默认监听 127.0.0.1:8642（生产部署请前置 nginx，勿直接对外）
+.venv311/bin/iims-server serve
 ```
 
-打开浏览器 → 登录（首次按提示创建超管）→ 进项目页配置检查项 / 数据库 / 主机 / 中间件对象 →
-「一键巡检」。完整操作流程与多用户管理见 [`docs/user-guide/`](docs/user-guide/)。
+打开 <http://127.0.0.1:8642> → 登录 → 新建项目 → 添加一个 HTTP 检查项
+（第一个目标可直接填 `https://example.com`，或任意内网可达 URL；自签名证书可切「链路通」模式）
+→ 点「一键巡检」→ 查看报告。**全程不需要 VPN、真实数据库或任何特定客户环境**；
+数据库 / 主机 / 中间件的巡检逻辑可以在离线测试里验证（见「开发」一节）。
 
-运维子命令（节选）：`iims-server init` / `run` / `init-admin` / `smtp-set` / `smtp-test` /
-`self-check`，完整清单见 `iims-server --help` 与 [`docs/dev/server-ops.md`](docs/dev/server-ops.md)。
+完整操作流程与多用户管理见 [`docs/user-guide/`](docs/user-guide/)。
 
-常用环境变量（均按调用时读）：`IIMS_DATA_DIR`（数据目录）、`IIMS_CONTEXT_PATH`（子路径部署）、
-`IIMS_BASE_URL`（通知里的报告链接前缀）、`IIMS_SELF_NOTIFY_WEBHOOK`（自监控飞书）、
-`IIMS_LLM_BASE_URL/_API_KEY/_MODEL/...`（大模型 env 兜底，页面配置优先）。
+运维子命令（节选）：`iims-server init` / `serve` / `init-admin` / `migrate` / `doctor` /
+`smtp-set` / `smtp-test` / `self-check`，完整清单见 `iims-server --help` 与
+[`docs/dev/server-ops.md`](docs/dev/server-ops.md)。
 
-> 定时任务不再通过独立 CLI 实现——服务端自带调度器与通知通道（飞书 / SMTP），
-> 在 Web 上配置项目巡检计划即可。运维子命令见上一节 `iims-server --help`。
+常用环境变量（均按调用时读）：`IIMS_DATA_DIR`（数据目录，默认 `~/.local/share/iims`）、
+`IIMS_LISTEN_HOST` / `IIMS_LISTEN_PORT`（监听地址与端口，缺省 127.0.0.1 / 8642）、
+`IIMS_CONTEXT_PATH`（子路径部署）、`IIMS_BASE_URL`（通知里的报告链接前缀）、
+`IIMS_SELF_NOTIFY_WEBHOOK`（自监控飞书）、`IIMS_LLM_BASE_URL/_API_KEY/_MODEL/...`
+（大模型 env 兜底，页面配置优先）。
+
+> 定时任务不通过独立命令实现——服务端自带调度器与通知通道（飞书 / SMTP），
+> 在 Web 上配置项目巡检计划即可。
 
 ---
 
@@ -277,3 +295,15 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='YourPass' iims \
 - **AI 能力默认关闭**：需在模型设置页或 `IIMS_LLM_*` 环境变量配置供应商后才生效；
   AI 只做解读层，不参与任何判定
 - **不做数据库 / 主机的代改**：所有处置建议写在报告文案里，由 DBA / 运维执行
+
+---
+
+## 许可证与社区
+
+本项目以 [Apache License 2.0](LICENSE) 开源（版权与第三方依赖义务见 [NOTICE](NOTICE)）。
+
+- 贡献流程与硬性边界：[CONTRIBUTING.md](CONTRIBUTING.md)
+- 行为准则：[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- 安全问题（勿公开 Issue）：[SECURITY.md](SECURITY.md)
+- 路线图：[ROADMAP.md](ROADMAP.md)
+- Issue / PR 模板：[.gitee/](.gitee/)
