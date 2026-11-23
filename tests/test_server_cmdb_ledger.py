@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-import pytest
 
 from iims_server.core import secrets as core_secrets
 from iims_server import cmdb_ledger

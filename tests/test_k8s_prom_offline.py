@@ -9,7 +9,7 @@ from iims_server.collector import k8s_client as kc
 from iims_server.collector import k8s_prom as prom
 from iims_server.collector.k8s_auth import K8sTokenProvider
 from iims_server.collector.k8s_client import K8sClient
-from tests.support.k8s_fake_apiserver import FakeApiserver, FakeResponse
+from tests.support.k8s_fake_apiserver import FakeApiserver
 
 PROXY = "/api/v1/namespaces/kubesphere-monitoring-system/services/" \
         "http:prometheus-k8s:9090/proxy/api/v1/query"

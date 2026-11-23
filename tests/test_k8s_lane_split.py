@@ -19,13 +19,12 @@ import threading
 import time
 from unittest.mock import patch
 
-import pytest
 
 from iims_server import k8s_collect
 from iims_server.dao import k8s_clusters as k8s_dao
 from iims_server.dao.scope import for_projects
 from iims_server.k8s_collect import K8S_COLLECT_LOCK
-from iims_server.k8s_verdict import K8sCheck, K8sRaw, K8sScopeConfig, fail_keys_fingerprint
+from iims_server.k8s_verdict import K8sCheck, K8sRaw, K8sScopeConfig
 
 
 # ---------------------------------------------------------------------------

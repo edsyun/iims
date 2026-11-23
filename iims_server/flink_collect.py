@@ -244,7 +244,6 @@ def probe_shared_storage(
 
 def _default_connect(host: str, creds: CollectCredentials):
     """SSH 连接（与 ssh_collector 同一套 paramiko 形态）。"""
-    import paramiko
 
     client = _open_ssh_client()
     kwargs: dict = {"timeout": 10}

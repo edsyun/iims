@@ -8,15 +8,15 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import pytest
 
 from iims_server.collector import flink_collector as fc
 from iims_server.collector.flink_client import FlinkUnreachableError
 
-REST_A = "http://10.178.8.132:8081"
-REST_B = "http://10.178.8.133:8081"
+REST_A = "http://192.0.2.132:8081"
+REST_B = "http://192.0.2.133:8081"
 
 
 @dataclass
@@ -100,8 +100,8 @@ def _ok_routes() -> dict:
         "/jobs/jid-1/exceptions": {"rootException": ""},
         "/config": {"features": {"web-submit": True, "web-cancel": True}},
         "/taskmanagers": [
-            {"id": "10.178.8.132:41651-80cbbf"},
-            {"id": "10.178.8.133:39777-91aef"},
+            {"id": "192.0.2.132:41651-80cbbf"},
+            {"id": "192.0.2.133:39777-91aef"},
         ],
     }
 
@@ -228,7 +228,7 @@ def test_all_jm_down_is_cluster_unreachable():
 
     clients = {REST_A: FakeClient({}), REST_B: FakeClient({})}
     raw = fc.check_link(
-        FakeLink(zk_endpoints="10.178.8.125:2181"),
+        FakeLink(zk_endpoints="192.0.2.125:2181"),
         _client_factory=_client_factory(clients), _sleep=lambda _s: None,
         _quorum=fake_quorum,
     )

@@ -14,10 +14,8 @@ from iims_server.core.config import (
     DB_DORIS_SLOW_SQL_TOP_N,
     DB_SLOW_SQL_DEFAULT_SECONDS,
     DB_SLOW_SQL_TOP_N,
-    DB_SLOW_SQL_WINDOW_DEFAULT,
     DB_TABLE_STATS_TOP_N,
 )
-from iims_server.core.slow_audit_view import range_window
 from iims_server.core.db_checkers import check_db_connectivity, check_db_instance
 from iims_server.core.db_models import DbInstance
 
@@ -2173,13 +2171,13 @@ def test_doris_slow_sql_enhanced_columns_fill_metrics():
         frontends=[_doris_fe()], backends=[_doris_be()],
         audit_rows=[_doris_audit_row(
             "f8acd602deb36e5bd0b0c322cdb27181",
-            db="dfr_db",
+            db="demo_db",
             template="SELECT COUNT(*) FROM LOG_RECORD WHERE CONTENT LIKE '%N100796%'",
             count=1, max_ms=4865, scan_rows=2127569,
             enhanced={
                 "avg_ms": 4865.0,
                 "return_rows": 1,
-                "client_ip": "10.196.104.34:58709",
+                "client_ip": "203.0.113.34:58709",
                 "cpu_ms": 38210,
                 "peak_mem": 256 * 1024**2,
                 "scan_bytes": 8 * 1024**3,
@@ -2193,7 +2191,7 @@ def test_doris_slow_sql_enhanced_columns_fill_metrics():
     assert entry.rows_sent == 1
     assert entry.max_ms == 4865.0
     assert entry.sources["类型"] == "Doris"
-    assert entry.sources["客户端"] == "10.196.104.34:58709"
+    assert entry.sources["客户端"] == "203.0.113.34:58709"
     assert entry.sources["CPU 累计"] == "38210 ms"
     assert entry.sources["内存峰值"] == "256.0 MB"
     assert entry.sources["扫描字节"] == "8.0 GB"

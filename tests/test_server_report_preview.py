@@ -19,7 +19,7 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
-from iims_server import db, paths  # noqa: E402
+from iims_server import paths  # noqa: E402
 from iims_server.dao import inspection_runs as runs_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
 from iims_server.models import now_text  # noqa: E402

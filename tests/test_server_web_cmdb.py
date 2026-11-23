@@ -16,7 +16,6 @@ import json
 
 import pytest
 
-from iims_server.core import secrets as core_secrets
 from iims_server import db, paths
 from iims_server.dao import host_monitor as host_dao
 from iims_server.dao import memberships as memberships_dao

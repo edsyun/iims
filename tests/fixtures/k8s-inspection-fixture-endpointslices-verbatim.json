@@ -68,7 +68,7 @@
    "metadata": {
     "name": "adm-svc-2jr25",
     "generateName": "adm-svc-",
-    "namespace": "dfr-yc",
+    "namespace": "demo-yc",
     "uid": "32e92a9c-27ca-4b3e-ab64-a6c7b8079041",
     "resourceVersion": "12122486",
     "generation": 35,
@@ -102,11 +102,11 @@
      },
      "targetRef": {
       "kind": "Pod",
-      "namespace": "dfr-yc",
-      "name": "dfr-adm-f5bc95745-j6cw7",
+      "namespace": "demo-yc",
+      "name": "demo-adm-f5bc95745-j6cw7",
       "uid": "6344c4be-f719-4bfa-a860-c50d90cd4a4c"
      },
-     "nodeName": "dfr-04"
+     "nodeName": "demo-04"
     }
    ],
    "ports": [
@@ -121,7 +121,7 @@
    "metadata": {
     "name": "gateway-svc-jzbhl",
     "generateName": "gateway-svc-",
-    "namespace": "dfr-yc",
+    "namespace": "demo-yc",
     "uid": "71f05309-9183-40eb-8e72-e1fbb5fb4531",
     "resourceVersion": "12305637",
     "generation": 451,
@@ -158,11 +158,11 @@
      },
      "targetRef": {
       "kind": "Pod",
-      "namespace": "dfr-yc",
-      "name": "dfr-gateway-7c86d9456b-2n4pp",
+      "namespace": "demo-yc",
+      "name": "demo-gateway-7c86d9456b-2n4pp",
       "uid": "21e5d80d-8ea6-4bb3-9edd-6510a0bf694e"
      },
-     "nodeName": "dfr-04"
+     "nodeName": "demo-04"
     },
     {
      "addresses": [
@@ -175,11 +175,11 @@
      },
      "targetRef": {
       "kind": "Pod",
-      "namespace": "dfr-yc",
-      "name": "dfr-gateway-7c86d9456b-2w7gw",
+      "namespace": "demo-yc",
+      "name": "demo-gateway-7c86d9456b-2w7gw",
       "uid": "21e56141-eb0d-42dc-9cc3-68f563e11f4b"
      },
-     "nodeName": "dfr-07"
+     "nodeName": "demo-07"
     },
     {
      "addresses": [
@@ -192,11 +192,11 @@
      },
      "targetRef": {
       "kind": "Pod",
-      "namespace": "dfr-yc",
-      "name": "dfr-gateway-7c86d9456b-6nmv2",
+      "namespace": "demo-yc",
+      "name": "demo-gateway-7c86d9456b-6nmv2",
       "uid": "962c43ba-d93a-417a-8d7a-b7d7c8fc7cff"
      },
-     "nodeName": "dfr-03"
+     "nodeName": "demo-03"
     },
     {
      "addresses": [
@@ -209,11 +209,11 @@
      },
      "targetRef": {
       "kind": "Pod",
-      "namespace": "dfr-yc",
-      "name": "dfr-gateway-7c86d9456b-rxhxt",
+      "namespace": "demo-yc",
+      "name": "demo-gateway-7c86d9456b-rxhxt",
       "uid": "cfc0f0e3-7e5a-4836-86e6-c9dbd27f870c"
      },
-     "nodeName": "dfr-05"
+     "nodeName": "demo-05"
     },
     {
      "addresses": [
@@ -226,11 +226,11 @@
      },
      "targetRef": {
       "kind": "Pod",
-      "namespace": "dfr-yc",
-      "name": "dfr-gateway-7c86d9456b-gz6l5",
+      "namespace": "demo-yc",
+      "name": "demo-gateway-7c86d9456b-gz6l5",
       "uid": "d88d8020-ea40-4f63-a370-bb7c86c19ec0"
      },
-     "nodeName": "dfr-06"
+     "nodeName": "demo-06"
     },
     {
      "addresses": [
@@ -243,11 +243,11 @@
      },
      "targetRef": {
       "kind": "Pod",
-      "namespace": "dfr-yc",
-      "name": "dfr-gateway-7c86d9456b-8pskb",
+      "namespace": "demo-yc",
+      "name": "demo-gateway-7c86d9456b-8pskb",
       "uid": "407e7cbe-1c30-4c7c-94c0-166f8edb8cf9"
      },
-     "nodeName": "dfr-07"
+     "nodeName": "demo-07"
     },
     {
      "addresses": [
@@ -260,11 +260,11 @@
      },
      "targetRef": {
       "kind": "Pod",
-      "namespace": "dfr-yc",
-      "name": "dfr-gateway-7c86d9456b-kl45k",
+      "namespace": "demo-yc",
+      "name": "demo-gateway-7c86d9456b-kl45k",
       "uid": "05e6200a-896c-46d3-a81b-4b453b544658"
      },
-     "nodeName": "dfr-03"
+     "nodeName": "demo-03"
     },
     {
      "addresses": [
@@ -277,11 +277,11 @@
      },
      "targetRef": {
       "kind": "Pod",
-      "namespace": "dfr-yc",
-      "name": "dfr-gateway-7c86d9456b-h68gh",
+      "namespace": "demo-yc",
+      "name": "demo-gateway-7c86d9456b-h68gh",
       "uid": "53282428-17ea-45e3-90d9-001dabdd0502"
      },
-     "nodeName": "dfr-04"
+     "nodeName": "demo-04"
     },
     {
      "addresses": [
@@ -294,11 +294,11 @@
      },
      "targetRef": {
       "kind": "Pod",
-      "namespace": "dfr-yc",
-      "name": "dfr-gateway-7c86d9456b-f8bpg",
+      "namespace": "demo-yc",
+      "name": "demo-gateway-7c86d9456b-f8bpg",
       "uid": "06dd7b63-ec5e-41c8-8961-32637f777af1"
      },
-     "nodeName": "dfr-05"
+     "nodeName": "demo-05"
     },
     {
      "addresses": [
@@ -311,11 +311,11 @@
      },
      "targetRef": {
       "kind": "Pod",
-      "namespace": "dfr-yc",
-      "name": "dfr-gateway-7c86d9456b-x5xf8",
+      "namespace": "demo-yc",
+      "name": "demo-gateway-7c86d9456b-x5xf8",
       "uid": "f6bdd6d4-9b6a-4e07-b9e9-18414dbdccb4"
      },
-     "nodeName": "dfr-06"
+     "nodeName": "demo-06"
     },
     {
      "addresses": [
@@ -328,11 +328,11 @@
      },
      "targetRef": {
       "kind": "Pod",
-      "namespace": "dfr-yc",
-      "name": "dfr-gateway-7c86d9456b-w4gvv",
+      "namespace": "demo-yc",
+      "name": "demo-gateway-7c86d9456b-w4gvv",
       "uid": "c339c923-8774-4787-8c54-dab5ab034d6e"
      },
-     "nodeName": "dfr-07"
+     "nodeName": "demo-07"
     },
     {
      "addresses": [
@@ -345,11 +345,11 @@
      },
      "targetRef": {
       "kind": "Pod",
-      "namespace": "dfr-yc",
-      "name": "dfr-gateway-7c86d9456b-s52gm",
+      "namespace": "demo-yc",
+      "name": "demo-gateway-7c86d9456b-s52gm",
       "uid": "a87bf614-0c59-4f06-9dad-8ba6b6132f93"
      },
-     "nodeName": "dfr-04"
+     "nodeName": "demo-04"
     },
     {
      "addresses": [
@@ -362,11 +362,11 @@
      },
      "targetRef": {
       "kind": "Pod",
-      "namespace": "dfr-yc",
-      "name": "dfr-gateway-7c86d9456b-q8kzm",
+      "namespace": "demo-yc",
+      "name": "demo-gateway-7c86d9456b-q8kzm",
       "uid": "ed48a430-dff4-44bf-969a-a37d476d4121"
      },
-     "nodeName": "dfr-05"
+     "nodeName": "demo-05"
     },
     {
      "addresses": [
@@ -379,11 +379,11 @@
      },
      "targetRef": {
       "kind": "Pod",
-      "namespace": "dfr-yc",
-      "name": "dfr-gateway-7c86d9456b-lqkwd",
+      "namespace": "demo-yc",
+      "name": "demo-gateway-7c86d9456b-lqkwd",
       "uid": "13022adb-1fc8-4e00-b152-2d80b6e0e40d"
      },
-     "nodeName": "dfr-03"
+     "nodeName": "demo-03"
     },
     {
      "addresses": [
@@ -396,11 +396,11 @@
      },
      "targetRef": {
       "kind": "Pod",
-      "namespace": "dfr-yc",
-      "name": "dfr-gateway-7c86d9456b-nq484",
+      "namespace": "demo-yc",
+      "name": "demo-gateway-7c86d9456b-nq484",
       "uid": "ff7a35d1-b36c-4dfb-8a53-a9ef3c72617d"
      },
-     "nodeName": "dfr-06"
+     "nodeName": "demo-06"
     },
     {
      "addresses": [
@@ -413,11 +413,11 @@
      },
      "targetRef": {
       "kind": "Pod",
-      "namespace": "dfr-yc",
-      "name": "dfr-gateway-7c86d9456b-d9cdx",
+      "namespace": "demo-yc",
+      "name": "demo-gateway-7c86d9456b-d9cdx",
       "uid": "0873bb7b-886c-4d97-bef4-97c770009504"
      },
-     "nodeName": "dfr-05"
+     "nodeName": "demo-05"
     },
     {
      "addresses": [
@@ -430,11 +430,11 @@
      },
      "targetRef": {
       "kind": "Pod",
-      "namespace": "dfr-yc",
-      "name": "dfr-gateway-7c86d9456b-h5q6j",
+      "namespace": "demo-yc",
+      "name": "demo-gateway-7c86d9456b-h5q6j",
       "uid": "992487d9-3e95-4bb2-b561-9a11cef7a7e9"
      },
-     "nodeName": "dfr-03"
+     "nodeName": "demo-03"
     },
     {
      "addresses": [
@@ -447,11 +447,11 @@
      },
      "targetRef": {
       "kind": "Pod",
-      "namespace": "dfr-yc",
-      "name": "dfr-gateway-7c86d9456b-ncjrt",
+      "namespace": "demo-yc",
+      "name": "demo-gateway-7c86d9456b-ncjrt",
       "uid": "d60238c3-f339-4c91-952c-6e26bdbdb16b"
      },
-     "nodeName": "dfr-04"
+     "nodeName": "demo-04"
     },
     {
      "addresses": [
@@ -464,11 +464,11 @@
      },
      "targetRef": {
       "kind": "Pod",
-      "namespace": "dfr-yc",
-      "name": "dfr-gateway-7c86d9456b-qm6c5",
+      "namespace": "demo-yc",
+      "name": "demo-gateway-7c86d9456b-qm6c5",
       "uid": "de193210-3339-4584-a8cc-fc7eaaf05576"
      },
-     "nodeName": "dfr-06"
+     "nodeName": "demo-06"
     },
     {
      "addresses": [
@@ -481,11 +481,11 @@
      },
      "targetRef": {
       "kind": "Pod",
-      "namespace": "dfr-yc",
-      "name": "dfr-gateway-7c86d9456b-sttdt",
+      "namespace": "demo-yc",
+      "name": "demo-gateway-7c86d9456b-sttdt",
       "uid": "5092034f-4fc5-42df-8ee5-9341b6753145"
      },
-     "nodeName": "dfr-07"
+     "nodeName": "demo-07"
     }
    ],
    "ports": [
@@ -602,7 +602,7 @@
       "name": "coredns-78c8d46476-qnfsl",
       "uid": "23e39434-703a-4059-8ef6-4dbc09f01f94"
      },
-     "nodeName": "dfr-02"
+     "nodeName": "demo-02"
     },
     {
      "addresses": [
@@ -619,7 +619,7 @@
       "name": "coredns-78c8d46476-xqr4q",
       "uid": "2f2a1095-3865-4483-a308-323ac80b54e4"
      },
-     "nodeName": "dfr-02"
+     "nodeName": "demo-02"
     }
    ],
    "ports": [
@@ -683,10 +683,10 @@
      "targetRef": {
       "kind": "Pod",
       "namespace": "kube-system",
-      "name": "kube-controller-manager-dfr-02",
+      "name": "kube-controller-manager-demo-02",
       "uid": "70d3fa8a-ae38-42fc-bf06-a9a65f9544fa"
      },
-     "nodeName": "dfr-02"
+     "nodeName": "demo-02"
     },
     {
      "addresses": [
@@ -700,10 +700,10 @@
      "targetRef": {
       "kind": "Pod",
       "namespace": "kube-system",
-      "name": "kube-controller-manager-dfr-01",
+      "name": "kube-controller-manager-demo-01",
       "uid": "cf704f2e-2509-4ebf-a56d-debc17de1a89"
      },
-     "nodeName": "dfr-01"
+     "nodeName": "demo-01"
     }
    ],
    "ports": [
@@ -757,10 +757,10 @@
      "targetRef": {
       "kind": "Pod",
       "namespace": "kube-system",
-      "name": "kube-scheduler-dfr-02",
+      "name": "kube-scheduler-demo-02",
       "uid": "bdf83598-210c-4a6f-bccb-106c4430a92b"
      },
-     "nodeName": "dfr-02"
+     "nodeName": "demo-02"
     },
     {
      "addresses": [
@@ -774,10 +774,10 @@
      "targetRef": {
       "kind": "Pod",
       "namespace": "kube-system",
-      "name": "kube-scheduler-dfr-01",
+      "name": "kube-scheduler-demo-01",
       "uid": "080a6868-9d58-46d4-8cf4-6265ac806bd8"
      },
-     "nodeName": "dfr-01"
+     "nodeName": "demo-01"
     }
    ],
    "ports": [
@@ -826,7 +826,7 @@
      },
      "targetRef": {
       "kind": "Node",
-      "name": "dfr-04",
+      "name": "demo-04",
       "uid": "a373a7fb-a7b0-4976-b75f-790e730c0bad"
      }
     },
@@ -839,7 +839,7 @@
      },
      "targetRef": {
       "kind": "Node",
-      "name": "dfr-07",
+      "name": "demo-07",
       "uid": "c7c3f099-9876-488f-b083-75610e4654ad"
      }
     },
@@ -852,7 +852,7 @@
      },
      "targetRef": {
       "kind": "Node",
-      "name": "dfr-01",
+      "name": "demo-01",
       "uid": "9a66a6c1-422b-4996-aaba-057ddcc707f4"
      }
     },
@@ -865,7 +865,7 @@
      },
      "targetRef": {
       "kind": "Node",
-      "name": "dfr-06",
+      "name": "demo-06",
       "uid": "4fce30f0-bada-47e6-b5b8-94fa2ab898a5"
      }
     },
@@ -878,7 +878,7 @@
      },
      "targetRef": {
       "kind": "Node",
-      "name": "dfr-08",
+      "name": "demo-08",
       "uid": "c1eb885c-e4c3-4da9-9cab-8bed3fe75385"
      }
     },
@@ -891,7 +891,7 @@
      },
      "targetRef": {
       "kind": "Node",
-      "name": "dfr-09",
+      "name": "demo-09",
       "uid": "2c7cffa6-1f98-40ec-947f-4093315e820f"
      }
     },
@@ -904,7 +904,7 @@
      },
      "targetRef": {
       "kind": "Node",
-      "name": "dfr-02",
+      "name": "demo-02",
       "uid": "952fbc80-f3a9-4374-829c-99613068771b"
      }
     },
@@ -917,7 +917,7 @@
      },
      "targetRef": {
       "kind": "Node",
-      "name": "dfr-05",
+      "name": "demo-05",
       "uid": "16f66be6-2223-400d-82e3-ffdf4e5851d8"
      }
     },
@@ -930,7 +930,7 @@
      },
      "targetRef": {
       "kind": "Node",
-      "name": "dfr-03",
+      "name": "demo-03",
       "uid": "cbab3a6b-a945-4080-9c45-8175c9220523"
      }
     },
@@ -943,7 +943,7 @@
      },
      "targetRef": {
       "kind": "Node",
-      "name": "dfr-10",
+      "name": "demo-10",
       "uid": "f1c9d440-025b-4f30-85e7-6573d1b0dbc1"
      }
     }
@@ -1013,7 +1013,7 @@
       "name": "default-http-backend-5d5c44d77f-btf6j",
       "uid": "e18641bb-fb4c-451d-8f2a-963f1eec5c32"
      },
-     "nodeName": "dfr-04"
+     "nodeName": "demo-04"
     }
    ],
    "ports": [
@@ -1073,7 +1073,7 @@
       "name": "alertmanager-main-1",
       "uid": "f4f870b7-ed4e-47df-8999-546a718d79ca"
      },
-     "nodeName": "dfr-04"
+     "nodeName": "demo-04"
     },
     {
      "addresses": [
@@ -1090,7 +1090,7 @@
       "name": "alertmanager-main-2",
       "uid": "b16c1432-814e-45e3-b64c-5e24c4d998bb"
      },
-     "nodeName": "dfr-05"
+     "nodeName": "demo-05"
     },
     {
      "addresses": [
@@ -1107,7 +1107,7 @@
       "name": "alertmanager-main-0",
       "uid": "8e2338f9-75ed-4ef8-b791-1e2096c6fcaa"
      },
-     "nodeName": "dfr-06"
+     "nodeName": "demo-06"
     }
    ],
    "ports": [
@@ -1170,7 +1170,7 @@
       "name": "alertmanager-main-1",
       "uid": "f4f870b7-ed4e-47df-8999-546a718d79ca"
      },
-     "nodeName": "dfr-04"
+     "nodeName": "demo-04"
     },
     {
      "addresses": [
@@ -1188,7 +1188,7 @@
       "name": "alertmanager-main-2",
       "uid": "b16c1432-814e-45e3-b64c-5e24c4d998bb"
      },
-     "nodeName": "dfr-05"
+     "nodeName": "demo-05"
     },
     {
      "addresses": [
@@ -1206,7 +1206,7 @@
       "name": "alertmanager-main-0",
       "uid": "8e2338f9-75ed-4ef8-b791-1e2096c6fcaa"
      },
-     "nodeName": "dfr-06"
+     "nodeName": "demo-06"
     }
    ],
    "ports": [
@@ -1276,7 +1276,7 @@
       "name": "kube-state-metrics-55469cc85c-jhctg",
       "uid": "d2cf5e52-e1bf-4a74-a3c9-90a6fe461cd3"
      },
-     "nodeName": "dfr-03"
+     "nodeName": "demo-03"
     }
    ],
    "ports": [
@@ -1341,7 +1341,7 @@
       "name": "node-exporter-5sz8z",
       "uid": "07fa8e5c-2227-4a35-83fe-1bd83ad37e25"
      },
-     "nodeName": "dfr-02"
+     "nodeName": "demo-02"
     },
     {
      "addresses": [
@@ -1358,7 +1358,7 @@
       "name": "node-exporter-r9nxc",
       "uid": "5638b403-f26a-437a-bc5c-f13fe71eb15a"
      },
-     "nodeName": "dfr-04"
+     "nodeName": "demo-04"
     },
     {
      "addresses": [
@@ -1375,7 +1375,7 @@
       "name": "node-exporter-qxnrp",
       "uid": "a0fdbbd0-7456-4558-87b5-f85697e2f672"
      },
-     "nodeName": "dfr-08"
+     "nodeName": "demo-08"
     },
     {
      "addresses": [
@@ -1392,7 +1392,7 @@
       "name": "node-exporter-r9rc4",
       "uid": "89c75e9f-5a1c-410e-8cf0-f7e529ce3947"
      },
-     "nodeName": "dfr-01"
+     "nodeName": "demo-01"
     },
     {
      "addresses": [
@@ -1409,7 +1409,7 @@
       "name": "node-exporter-djggs",
       "uid": "8cf045a6-6ad0-492b-bd32-850911a3b510"
      },
-     "nodeName": "dfr-06"
+     "nodeName": "demo-06"
     },
     {
      "addresses": [
@@ -1426,7 +1426,7 @@
       "name": "node-exporter-rssmg",
       "uid": "dcb5e081-7275-4723-8d77-a51b95dbf64a"
      },
-     "nodeName": "dfr-05"
+     "nodeName": "demo-05"
     },
     {
      "addresses": [
@@ -1443,7 +1443,7 @@
       "name": "node-exporter-q4vmj",
       "uid": "7521e8e9-4582-4ba8-840d-020c7cd759ea"
      },
-     "nodeName": "dfr-10"
+     "nodeName": "demo-10"
     },
     {
      "addresses": [
@@ -1460,7 +1460,7 @@
       "name": "node-exporter-snxnv",
       "uid": "4ad84b93-4c0a-418a-b897-044e12db4777"
      },
-     "nodeName": "dfr-09"
+     "nodeName": "demo-09"
     },
     {
      "addresses": [
@@ -1477,7 +1477,7 @@
       "name": "node-exporter-xv8vm",
       "uid": "4f4e1a46-db27-4620-9aab-e37fb2498b56"
      },
-     "nodeName": "dfr-03"
+     "nodeName": "demo-03"
     },
     {
      "addresses": [
@@ -1494,7 +1494,7 @@
       "name": "node-exporter-x5bnk",
       "uid": "57e950cb-b5c9-413a-bd33-64bb43b9a83a"
      },
-     "nodeName": "dfr-07"
+     "nodeName": "demo-07"
     }
    ],
    "ports": [
@@ -1551,7 +1551,7 @@
       "name": "notification-manager-operator-64664df675-wf574",
       "uid": "a8c372c2-e04d-43a6-9510-10a22326ac4d"
      },
-     "nodeName": "dfr-03"
+     "nodeName": "demo-03"
     }
    ],
    "ports": [
@@ -1608,7 +1608,7 @@
       "name": "notification-manager-deployment-5c4555bc74-kp2sf",
       "uid": "932eb5b2-7ccf-40f3-ae75-065a2a33776a"
      },
-     "nodeName": "dfr-04"
+     "nodeName": "demo-04"
     },
     {
      "addresses": [
@@ -1625,7 +1625,7 @@
       "name": "notification-manager-deployment-5c4555bc74-tjdgg",
       "uid": "83888dbb-44ce-4796-938a-66ab6acfafa5"
      },
-     "nodeName": "dfr-06"
+     "nodeName": "demo-06"
     }
    ],
    "ports": [
@@ -1681,7 +1681,7 @@
       "name": "notification-manager-operator-64664df675-wf574",
       "uid": "a8c372c2-e04d-43a6-9510-10a22326ac4d"
      },
-     "nodeName": "dfr-03"
+     "nodeName": "demo-03"
     }
    ],
    "ports": [
@@ -1741,7 +1741,7 @@
       "name": "prometheus-k8s-0",
       "uid": "34a9b379-c220-481a-acdd-f9d0c0ecaf25"
      },
-     "nodeName": "dfr-09"
+     "nodeName": "demo-09"
     },
     {
      "addresses": [
@@ -1758,7 +1758,7 @@
       "name": "prometheus-k8s-1",
       "uid": "d6ad1831-ff48-4078-b0a2-52e03d9f94fd"
      },
-     "nodeName": "dfr-08"
+     "nodeName": "demo-08"
     }
    ],
    "ports": [
@@ -1821,7 +1821,7 @@
       "name": "prometheus-k8s-0",
       "uid": "34a9b379-c220-481a-acdd-f9d0c0ecaf25"
      },
-     "nodeName": "dfr-09"
+     "nodeName": "demo-09"
     },
     {
      "addresses": [
@@ -1839,7 +1839,7 @@
       "name": "prometheus-k8s-1",
       "uid": "d6ad1831-ff48-4078-b0a2-52e03d9f94fd"
      },
-     "nodeName": "dfr-08"
+     "nodeName": "demo-08"
     }
    ],
    "ports": [
@@ -1899,7 +1899,7 @@
       "name": "prometheus-operator-6bd484db88-sn697",
       "uid": "85801489-4c42-4bcf-b701-973456f352a4"
      },
-     "nodeName": "dfr-10"
+     "nodeName": "demo-10"
     }
    ],
    "ports": [
@@ -1958,7 +1958,7 @@
       "name": "ks-apiserver-5448d558bb-q6rnq",
       "uid": "2be3203a-b202-4b08-b925-c48d00f429a6"
      },
-     "nodeName": "dfr-05"
+     "nodeName": "demo-05"
     }
    ],
    "ports": [
@@ -2017,7 +2017,7 @@
       "name": "ks-console-7c7897645-687cs",
       "uid": "0c5e4513-fcc3-490a-939c-012f67d56923"
      },
-     "nodeName": "dfr-05"
+     "nodeName": "demo-05"
     }
    ],
    "ports": [
@@ -2076,7 +2076,7 @@
       "name": "ks-controller-manager-6c4654b4b8-zxcs6",
       "uid": "abdfac9e-1827-466a-972f-0c2013dcc347"
      },
-     "nodeName": "dfr-04"
+     "nodeName": "demo-04"
     }
    ],
    "ports": [
@@ -2131,7 +2131,7 @@
       "name": "nacos-2",
       "uid": "a9c447eb-ec02-49a1-a0e9-18479a5d6163"
      },
-     "nodeName": "dfr-09"
+     "nodeName": "demo-09"
     },
     {
      "addresses": [
@@ -2148,7 +2148,7 @@
       "name": "nacos-1",
       "uid": "a5af878b-c3e6-417d-831b-f8d7265a37f2"
      },
-     "nodeName": "dfr-08"
+     "nodeName": "demo-08"
     },
     {
      "addresses": [
@@ -2165,7 +2165,7 @@
       "name": "nacos-0",
       "uid": "ac719fa4-5f99-4fcb-a8b2-b857d3397caf"
      },
-     "nodeName": "dfr-10"
+     "nodeName": "demo-10"
     }
    ],
    "ports": [
@@ -2247,7 +2247,7 @@
       "name": "nacos-2",
       "uid": "a9c447eb-ec02-49a1-a0e9-18479a5d6163"
      },
-     "nodeName": "dfr-09"
+     "nodeName": "demo-09"
     },
     {
      "addresses": [
@@ -2265,7 +2265,7 @@
       "name": "nacos-1",
       "uid": "a5af878b-c3e6-417d-831b-f8d7265a37f2"
      },
-     "nodeName": "dfr-08"
+     "nodeName": "demo-08"
     },
     {
      "addresses": [
@@ -2283,7 +2283,7 @@
       "name": "nacos-0",
       "uid": "ac719fa4-5f99-4fcb-a8b2-b857d3397caf"
      },
-     "nodeName": "dfr-10"
+     "nodeName": "demo-10"
     }
    ],
    "ports": [
@@ -2370,7 +2370,7 @@
       "name": "redis-node-2",
       "uid": "081a4a39-b203-4c74-b360-6c0a3ebf4030"
      },
-     "nodeName": "dfr-10"
+     "nodeName": "demo-10"
     },
     {
      "addresses": [
@@ -2388,7 +2388,7 @@
       "name": "redis-node-1",
       "uid": "1d407ce0-3510-4816-8547-82e83a2c3f1c"
      },
-     "nodeName": "dfr-09"
+     "nodeName": "demo-09"
     },
     {
      "addresses": [
@@ -2406,7 +2406,7 @@
       "name": "redis-node-0",
       "uid": "7f5647fb-5a9f-41d0-bc10-dcd167e3372b"
      },
-     "nodeName": "dfr-08"
+     "nodeName": "demo-08"
     }
    ],
    "ports": [
@@ -2472,7 +2472,7 @@
       "name": "redis-node-2",
       "uid": "081a4a39-b203-4c74-b360-6c0a3ebf4030"
      },
-     "nodeName": "dfr-10"
+     "nodeName": "demo-10"
     },
     {
      "addresses": [
@@ -2489,7 +2489,7 @@
       "name": "redis-node-1",
       "uid": "1d407ce0-3510-4816-8547-82e83a2c3f1c"
      },
-     "nodeName": "dfr-09"
+     "nodeName": "demo-09"
     },
     {
      "addresses": [
@@ -2506,7 +2506,7 @@
       "name": "redis-node-0",
       "uid": "7f5647fb-5a9f-41d0-bc10-dcd167e3372b"
      },
-     "nodeName": "dfr-08"
+     "nodeName": "demo-08"
     }
    ],
    "ports": [
@@ -2572,7 +2572,7 @@
       "name": "rocketmq-dashboard-58ccb6d7bc-xb4nq",
       "uid": "46b0fc6f-ef77-43d2-b43b-8ff798a1fa48"
      },
-     "nodeName": "dfr-10"
+     "nodeName": "demo-10"
     }
    ],
    "ports": [
@@ -2633,7 +2633,7 @@
       "name": "rocketmq-nameserver-2",
       "uid": "8573f83c-d140-493b-ab79-c3302e39b5da"
      },
-     "nodeName": "dfr-08"
+     "nodeName": "demo-08"
     },
     {
      "addresses": [
@@ -2650,7 +2650,7 @@
       "name": "rocketmq-nameserver-1",
       "uid": "63e0801c-7936-499b-87d1-0fb3c0380512"
      },
-     "nodeName": "dfr-09"
+     "nodeName": "demo-09"
     },
     {
      "addresses": [
@@ -2667,7 +2667,7 @@
       "name": "rocketmq-nameserver-0",
       "uid": "ea990528-852f-4ce5-bed3-9025807c10cd"
      },
-     "nodeName": "dfr-10"
+     "nodeName": "demo-10"
     }
    ],
    "ports": [
@@ -2730,7 +2730,7 @@
       "name": "rocketmq-nameserver-2",
       "uid": "8573f83c-d140-493b-ab79-c3302e39b5da"
      },
-     "nodeName": "dfr-08"
+     "nodeName": "demo-08"
     },
     {
      "addresses": [
@@ -2748,7 +2748,7 @@
       "name": "rocketmq-nameserver-1",
       "uid": "63e0801c-7936-499b-87d1-0fb3c0380512"
      },
-     "nodeName": "dfr-09"
+     "nodeName": "demo-09"
     },
     {
      "addresses": [
@@ -2766,7 +2766,7 @@
       "name": "rocketmq-nameserver-0",
       "uid": "ea990528-852f-4ce5-bed3-9025807c10cd"
      },
-     "nodeName": "dfr-10"
+     "nodeName": "demo-10"
     }
    ],
    "ports": [
@@ -2824,7 +2824,7 @@
       "name": "rocketmq-proxy-84878c56d-94dhv",
       "uid": "75dfe75b-bc20-4297-81e6-5c77869ad090"
      },
-     "nodeName": "dfr-08"
+     "nodeName": "demo-08"
     },
     {
      "addresses": [
@@ -2841,7 +2841,7 @@
       "name": "rocketmq-proxy-84878c56d-qdwqn",
       "uid": "6ef0c334-d134-4aa7-b679-7a5ca31203a0"
      },
-     "nodeName": "dfr-10"
+     "nodeName": "demo-10"
     }
    ],
    "ports": [

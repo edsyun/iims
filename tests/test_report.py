@@ -264,13 +264,13 @@ def test_render_html_with_project_marks_title_meta_and_footer():
     checks = [_check("a", "ok", http_status=200)]
     report = _report(checks)
     local = report.started_at.astimezone()
-    html = _flat(render_html(report, project_name="中免海南"))
+    html = _flat(render_html(report, project_name="示例客户海南"))
     assert (
-        f"<title>IIMS 智能巡检系统报告 · 中免海南 - {local:%Y-%m-%d}</title>" in html
+        f"<title>IIMS 智能巡检系统报告 · 示例客户海南 - {local:%Y-%m-%d}</title>" in html
     )
-    assert '<td class="k">所属项目</td><td class="v">中免海南</td>' in html
+    assert '<td class="k">所属项目</td><td class="v">示例客户海南</td>' in html
     assert (
-        f'<footer class="footer">巡检报告 · 中免海南 · {local:%Y-%m-%d %H:%M} · ' in html
+        f'<footer class="footer">巡检报告 · 示例客户海南 · {local:%Y-%m-%d %H:%M} · ' in html
     )
 
 
@@ -294,7 +294,7 @@ def test_render_html_footer_carries_version():
     from iims_server import version_string
 
     checks = [_check("a", "ok", http_status=200)]
-    html = render_html(_report(checks), project_name="中免海南")
+    html = render_html(_report(checks), project_name="示例客户海南")
 
     assert f"· IIMS v{version_string()}</footer>" in html
 
@@ -303,10 +303,10 @@ def test_write_html_report_passes_project_name(tmp_path):
     """落盘时项目名进入报告内容，且按传入目录落盘。"""
     checks = [_check("a", "ok", http_status=200)]
     path = write_html_report(
-        _report(checks), reports_dir=tmp_path / "p-0001", project_name="中免海南"
+        _report(checks), reports_dir=tmp_path / "p-0001", project_name="示例客户海南"
     )
     assert path.parent == tmp_path / "p-0001"
-    assert "中免海南" in path.read_text(encoding="utf-8")
+    assert "示例客户海南" in path.read_text(encoding="utf-8")
 
 
 # ============ 报告文件名：<项目名>_<日期>（v0.3） ============
@@ -315,7 +315,7 @@ def test_report_filename_with_and_without_project():
     started = datetime(2026, 9, 14, 2, 0, 0, tzinfo=timezone.utc)
     date = f"{started.astimezone():%Y-%m-%d}"
 
-    assert report_filename(started, "中免海南") == f"中免海南_{date}.html"
+    assert report_filename(started, "示例客户海南") == f"示例客户海南_{date}.html"
     # 无项目名（旧布局 / CLI 指定输出目录）保持旧命名，向后兼容
     assert report_filename(started) == f"{date}.html"
     assert report_filename(started, "   ") == f"{date}.html"
@@ -347,7 +347,7 @@ def test_safe_name_component_limits_length():
     "filename,expected",
     [
         ("2026-09-14.html", datetime(2026, 9, 14)),
-        ("中免海南_2026-09-14.html", datetime(2026, 9, 14)),
+        ("示例客户海南_2026-09-14.html", datetime(2026, 9, 14)),
         ("含_多个_下划线_2026-09-14.html", datetime(2026, 9, 14)),   # 取最后一个下划线之后
         ("2026-09-14_2026-09-15.html", datetime(2026, 9, 15)),
     ],

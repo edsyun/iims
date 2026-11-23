@@ -345,10 +345,10 @@ def _build_alert_email_content(
     run_id = int(row["id"])
 
     lines = [
-        f"<h2>IIMS 智能巡检系统 - 异常告警</h2>",
+        "<h2>IIMS 智能巡检系统 - 异常告警</h2>",
         f"<p><strong>项目名称：</strong>{_escape(project_name)}</p>",
         f"<p><strong>巡检时间：</strong>{_escape(started_at)}</p>",
-        f"<p><strong>巡检结论：</strong><span style='color: #C0504D;'>异常</span></p>",
+        "<p><strong>巡检结论：</strong><span style='color: #C0504D;'>异常</span></p>",
         "",
         "<h3>检查项统计</h3>",
         "<table style='border-collapse: collapse; width: 100%; max-width: 500px;'>",

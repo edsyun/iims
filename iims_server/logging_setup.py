@@ -21,7 +21,6 @@ urllib3 / requests 等三方噪音一起放出来，还会跟 pytest 的日志�
 from __future__ import annotations
 
 import logging
-import os
 import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path

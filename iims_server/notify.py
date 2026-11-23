@@ -27,12 +27,12 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from iims_server.core.share import ShareError, send_feishu_webhook
 
-from . import email_notify, secretstore
+from . import email_notify
 from .dao import inspection_runs as runs_dao
 from .dao import item_results as results_dao
 from .dao import projects as projects_dao

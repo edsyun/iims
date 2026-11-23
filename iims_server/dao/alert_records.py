@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from typing import Any, Mapping
 
 from .. import db
-from ..models import now_text, parse_text
+from ..models import now_text
 from .scope import Scope
 
 __all__ = [

@@ -4,7 +4,6 @@
 """
 
 import json
-from pathlib import Path
 
 import pytest
 
@@ -13,7 +12,6 @@ import iims_server.core.db_config as db_config
 import iims_server.core.project_bundle as pb
 import iims_server.core.projects as projects
 import iims_server.core.report as report_module
-from iims_server.core.db_models import DbInstance
 from iims_server.core.models import Target
 
 PASSPHRASE = "口令-123456"
@@ -377,9 +375,9 @@ def test_classify_name_only_match_defaults_to_new(bundle_env, tmp_path):
     source = _make_project("甲项目", targets=[_target("甲-1")])
     out = _export([source], tmp_path / "包.iims.json")
     # 造一份"同名但不同 project_id"的包（模拟别人给的配置）
-    payload = json.loads(out.read_text(encoding="utf-8"))
+    _payload = json.loads(out.read_text(encoding="utf-8"))
     bundle = pb.read_bundle(out, passphrase=PASSPHRASE)
-    renamed = pb.replace(bundle, projects=(
+    _renamed = pb.replace(bundle, projects=(
         pb.replace(bundle.projects[0], project_id=""),)) if False else None
 
     # 直接构造：把包里 project_id 清掉，再对同名项目分类
@@ -492,7 +490,7 @@ def test_import_merge_keeps_local_name(bundle_env, tmp_path):
     source = _make_project("包里的名字", targets=[_target("甲-1")])
     out = _export([source], tmp_path / "包.iims.json")
     _switch_to_fresh_dir(tmp_path)
-    local = _make_project("本地改过的名字", project_id=source.project_id)
+    _local = _make_project("本地改过的名字", project_id=source.project_id)
     bundle = pb.read_bundle(out, passphrase=PASSPHRASE)
     plan = pb.classify(bundle)[0]
 

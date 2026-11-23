@@ -11,7 +11,6 @@ import smtplib
 import socket
 import ssl
 
-import pytest
 
 from iims_server.smtp_settings import (
     classify_smtp_error,

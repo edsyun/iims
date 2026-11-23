@@ -32,7 +32,7 @@ from iims_server import scheduler as scheduler_mod
 from iims_server.dao import instances as instances_dao
 from iims_server.dao import projects as projects_dao
 from iims_server.dao import sync_check as sync_dao
-from iims_server.dao.scope import Scope, all_scope, for_projects
+from iims_server.dao.scope import all_scope, for_projects
 
 # ---------------------------------------------------------------- 1. 窗口纯函数
 
@@ -626,7 +626,7 @@ def test_due_sync_checks_three_gates():
 
 
 def test_run_due_sync_checks_schedules_and_notifies(server_app, project, source_instance, monkeypatch):
-    pair = _scenario_pair(server_app, project, source_instance)
+    _pair = _scenario_pair(server_app, project, source_instance)
     conn = db.connect(paths.db_file())
     try:
         sync_dao.set_project_config(all_scope(), conn, project.slug, enabled=True, time="03:30")
@@ -669,7 +669,7 @@ def test_run_due_sync_checks_schedules_and_notifies(server_app, project, source_
 
 
 def test_run_due_sync_checks_skips_ok_without_notice(server_app, project, source_instance):
-    pair = _make_pair(server_app, project, source_instance, [
+    _pair = _make_pair(server_app, project, source_instance, [
         {"table": "t1", "watermark": "", "row_count": True, "checksum": False, "enabled": True},
     ])
     conn = db.connect(paths.db_file())
@@ -695,7 +695,7 @@ def test_run_due_sync_checks_skips_ok_without_notice(server_app, project, source
 
 
 def test_run_due_sync_checks_isolates_projects(server_app, project, source_instance):
-    pair = _make_pair(server_app, project, source_instance, [])
+    _pair = _make_pair(server_app, project, source_instance, [])
     conn = db.connect(paths.db_file())
     try:
         sync_dao.set_project_config(all_scope(), conn, project.slug, enabled=True, time="03:30")

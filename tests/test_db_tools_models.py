@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from iims_server.db_tools.models import Column, ForeignKey, Index, IndexPart, Snapshot, Table
+from iims_server.db_tools.models import Column, Index, IndexPart, Snapshot, Table
 
 
 def _column(name: str = "ID") -> Column:

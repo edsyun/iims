@@ -34,10 +34,10 @@ from __future__ import annotations
 import logging
 import sqlite3
 
-from fastapi import APIRouter, Depends, Form, Query, Request
+from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
 
-from .. import rbac, secretstore
+from .. import rbac
 from ..dao import audit as audit_dao
 from ..dao import flink_links as flink_dao
 from ..dao import projects as projects_dao

@@ -497,7 +497,7 @@ def test_k23_coverage_three_numbers_and_unmounted_not_missing():
 def test_k22_local_pv_and_no_provisioner_is_note_only():
     raw = v.K8sRaw(cluster_id="c",
                    pvs=(PvInfo(name="local-1", phase="Bound", storage_class="local",
-                               reclaim_policy="Retain", capacity=100 * GIB, node_names=("dfr-08",)),),
+                               reclaim_policy="Retain", capacity=100 * GIB, node_names=("demo-08",)),),
                    extras={"storageclasses": (StorageClassInfo(name="local", provisioner="kubernetes.io/no-provisioner"),)})
     ck = v.verdict(raw, cfg=cfg(), now=NOW)
     assert ck.verdict == "ok" and not keys(ck, "pvc_lost")

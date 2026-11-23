@@ -10,20 +10,18 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from typing import Any, Sequence
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import RedirectResponse
 
 from .. import agent_collect, host_collect, host_csv, rbac, secretstore
-from ..collector.ssh_collector import COLLECTION_COMMANDS, MetricSpec
 from ..dao import audit as audit_dao
 from ..dao import host_agent as agent_dao
 from ..dao import host_monitor as host_dao
 from ..dao import projects as projects_dao
 from ..dao.scope import Scope
-from ..models import User, now_text
+from ..models import User
 from . import deps
 from .rendering import render
 from .routes_monitoring_reports import _host_detail_response
@@ -31,7 +29,6 @@ from .routes_monitoring_views import (
     _AGENT_TOKEN_ACTIONS,
     _BATCH_ACTIONS,
     _CREDENTIAL_ACTIONS,
-    COLLECTION_METHODS,
     _can_edit,
     _credential_view,
     _host_status,
@@ -39,8 +36,6 @@ from .routes_monitoring_views import (
     _monitoring_of,
     _not_found,
     _redirect,
-    _relative_time,
-    schedule_view,
     _server_base_url,
 )
 from .routes_monitoring import _form_page, _validated_host_fields

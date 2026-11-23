@@ -465,7 +465,7 @@ def test_run_report_is_rebuilt_from_db_not_overwritten_file(
 
     # 第 2 轮：同一个检查项，结论 fail（同一天！）
     def failing_engine(kind, items, should_stop, **kw):
-        from iims_server.core.db_models import DbInspectionReport
+        from tests.test_server_inspection import _db_check, _db_report
 
         http = InspectionReport(
             started_at=datetime.now().astimezone(),
@@ -773,7 +773,7 @@ def test_scheduler_skips_when_another_inspection_is_running(host_db):
     """执行器正忙（全局并发 1）→ 这一轮到点不跑，**记下原因**且不抛异常。"""
     import threading
 
-    from iims_server import executor, scheduler
+    from iims_server import scheduler
 
     conn, project = host_db
     _set_schedule(conn, project.slug, at="07:30")
@@ -871,7 +871,7 @@ def _make_run_with_db_part(host_db, monkeypatch, *, db_verdict: str):
     （**不另写一份**：两份假报告会各自漂移，而这里要验的正是"这一轮的结果里有 db 部分"）。
     """
     from iims_server import executor
-    from tests.test_server_inspection import _db_check, _db_report
+    from tests.test_server_inspection import _db_check
 
     conn, project = host_db
     user = _seed_user(conn, "merge-card-user")

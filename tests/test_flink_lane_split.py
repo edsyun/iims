@@ -18,7 +18,6 @@ import sqlite3
 import threading
 from unittest.mock import MagicMock, patch
 
-import pytest
 
 from iims_server import flink_collect
 from iims_server.dao import flink_links as flink_dao

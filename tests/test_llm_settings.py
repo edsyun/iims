@@ -209,7 +209,7 @@ def test_matrix_global_default(conn, master_key):
 
 def test_matrix_project_selection_beats_global(conn, master_key, proj):
     provider_id = _provider(conn, master_key)
-    model_default = _model(conn, provider_id, model_id="default-model", is_default=True)
+    _model_default = _model(conn, provider_id, model_id="default-model", is_default=True)
     model_picked = _model(conn, provider_id, model_id="picked-model")
     dao.set_project_model(all_scope(), conn, proj["alpha"], model_picked)
     effective = llm_settings.resolve_config(conn, proj["alpha"])
@@ -222,7 +222,7 @@ def test_matrix_project_selection_beats_global(conn, master_key, proj):
 def test_matrix_invalid_project_selection_falls_back(conn, master_key, proj):
     provider_id = _provider(conn, master_key)
     model_row = _model(conn, provider_id, model_id="gone")
-    model_keep = _model(conn, provider_id, model_id="keep", is_default=True)
+    _model_keep = _model(conn, provider_id, model_id="keep", is_default=True)
     dao.set_project_model(all_scope(), conn, proj["alpha"], model_row)
     dao.delete_model(conn, model_row)  # 项目选择悬挂 → 回落全局默认
     effective = llm_settings.resolve_config(conn, proj["alpha"])

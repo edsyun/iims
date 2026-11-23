@@ -129,13 +129,13 @@ def test_build_summary_accepts_doris_decimal_strings():
 def _top_row(**overrides):
     row = {
         "group_key": "hash-1",
-        "db": "dfr_db",
+        "db": "demo_db",
         "sql_template": "select * from log_record where content like '%x%'",
         "exec_count": 20,
         "max_ms": 2648,
         "avg_ms": 1200,
         "scan_rows": 57_000_000,
-        "client_ip": "10.196.104.34",
+        "client_ip": "203.0.113.34",
         "first_seen": datetime(2026, 11, 9, 1, 2, 3),
         "last_seen": datetime(2026, 11, 9, 2, 3, 4),
     }
@@ -258,9 +258,9 @@ def test_build_detail_masks_and_converts():
             {
                 "time": datetime(2026, 11, 13, 10, 0, 0, 123456),
                 "query_time": 2648,
-                "db": "dfr_db",
+                "db": "demo_db",
                 "user": "root",
-                "client_ip": "10.196.104.34",
+                "client_ip": "203.0.113.34",
                 "stmt_brief": "select * from t where password='hunter2hunter2'",
             }
         ]

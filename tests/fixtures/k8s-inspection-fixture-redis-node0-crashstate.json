@@ -29,12 +29,12 @@
    "creationTimestamp": "2026-11-10T02:34:07Z"
   },
   "spec": {
-   "nodeName": "dfr-08",
+   "nodeName": "demo-08",
    "restartPolicy": "Always",
    "containers": [
     {
      "name": "redis",
-     "image": "docker.tcc-cloud.com/bitnami/redis:8.2.1-debian-12-r0",
+     "image": "registry.example.com/bitnami/redis:8.2.1-debian-12-r0",
      "resources": {
       "limits": {
        "cpu": "150m",
@@ -65,7 +65,7 @@
     },
     {
      "name": "sentinel",
-     "image": "docker.tcc-cloud.com/bitnami/redis-sentinel:8.2.1-debian-12-r0",
+     "image": "registry.example.com/bitnami/redis-sentinel:8.2.1-debian-12-r0",
      "resources": {
       "limits": {
        "cpu": "150m",
@@ -100,7 +100,7 @@
      "name": "redis",
      "restartCount": 1412,
      "ready": false,
-     "image": "docker.tcc-cloud.com/bitnami/redis:8.2.1-debian-12-r0",
+     "image": "registry.example.com/bitnami/redis:8.2.1-debian-12-r0",
      "state": {
       "waiting": {
        "reason": "CrashLoopBackOff"
@@ -111,7 +111,7 @@
      "name": "sentinel",
      "restartCount": 0,
      "ready": true,
-     "image": "docker.tcc-cloud.com/bitnami/redis-sentinel:8.2.1-debian-12-r0",
+     "image": "registry.example.com/bitnami/redis-sentinel:8.2.1-debian-12-r0",
      "state": {
       "running": {}
      },

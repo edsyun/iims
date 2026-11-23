@@ -18,7 +18,7 @@ CSRF：**所有写路由都调 ``check_csrf``**（AGENTS.md §3：``/api/agent/*
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request

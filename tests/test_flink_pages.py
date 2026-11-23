@@ -61,9 +61,9 @@ def _link(slug, name="订单库→Doris"):
     try:
         return flink_dao.create_link(
             all_scope(), conn, slug, name=name,
-            rest_urls="http://10.178.8.132:8081",
+            rest_urls="http://192.0.2.132:8081",
             cluster="生产集群", job_name="orders-to-doris",
-            zk_endpoints="10.178.8.125:2181",
+            zk_endpoints="192.0.2.125:2181",
             shared_storage="/mnt/pos-update/flink-shared",
         )
     finally:

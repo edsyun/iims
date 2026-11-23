@@ -11,33 +11,21 @@ from __future__ import annotations
 import logging
 import sqlite3
 from datetime import datetime
-from typing import Any, Mapping
+from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 
-from iims_server.core.host_thresholds import (
-    DISK_WARN_PERCENT,
-    DISK_WATCH_PERCENT,
-    KIND_BAD,
-    KIND_OK,
-    KIND_UNKNOWN,
-    KIND_WATCH,
-    MEMORY_WARN_PERCENT,
-    disk_warn_percent,
-    host_verdict,
-)
 from iims_server.core.report import safe_name_component
 
-from .. import rbac, secretstore
-from ..collector.ssh_collector import COLLECTION_COMMANDS, MetricSpec
+from .. import rbac
+from ..collector.ssh_collector import COLLECTION_COMMANDS
 from ..dao import audit as audit_dao
-from ..dao import host_agent as agent_dao
 from ..dao import host_monitor as host_dao
 from ..dao import projects as projects_dao
 from ..dao.scope import Scope
-from ..models import User, now_text, parse_text
+from ..models import User
 from . import deps
 from .rendering import render
 from .routes_inspection import audit_report_read, inline_report_headers

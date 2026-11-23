@@ -7,12 +7,12 @@
 - **「同一对象两次采集状态翻转」的 drift 登记纪律继续生效**（现行范例：synthetic `_provenance.drift_warning` 与 verbatim 件 nacos 漂移记录）——它是发现假告警面的唯一途径，后续 fixture 重采一律保留并追加，不覆盖历史漂移行。
 - **drift 登记追加（2026-11-10T04:04Z，引用重定向收口）**：旧版合成件（sha256 `1a4ac71a…a71f7`，D11 未脱敏版）**已作废、仅留存审计轨迹、禁止取数**。
 - **drift 登记追加（2026-11-10T04:12Z，N5 结构整改重定向）**：合成件 `0f1a0150…abed7`（headless 标签同服务两片不一致的版本）自此刻作废、仅留审计；**一切引用只锚 `5fc1e700…aad8e`**（14457B：zero-svc 两片标签一致不带 headless/端点无 hostname；headless 豁免形态由独立服务 `<synthetic>-hs-svc` 两片一致覆盖并在 `_provenance` 写明其断言归属）。同类复查结论：verbatim 件 0 处不一致；已弃用的 k17-forms 件的 multi_shard 合成块存在同型不一致（redis-headless 一片带一片不带），因该文件已整体禁取，保持原样作审计证据不修。仓库落位三件（synthetic/verbatim/guard）已入库 @commit `2af2d04a76ddb8149729e08c6003b2944230b1fc`（分支 `task/k8s-s1-contract-20261110-112813`，MR !5 未合；项目管理员按远程字节复算逐字节一致，无第二份漂移）。
-- **脱敏红线（全文件生效）**：任何 IP → `<IP-masked>`；`podIP/hostIP` 剔除；容器 env 只留键名（`env_keys`），值不出境；`managedFields` 剔除；Authorization 一律 `<SA_TOKEN_PLACEHOLDER>`；无 JWT、无口令、无真实主机地址。命名空间/工作负载/节点名（dfr-08 等）为巡检对象事实，按派工要求保留。
+- **脱敏红线（全文件生效）**：任何 IP → `<IP-masked>`；`podIP/hostIP` 剔除；容器 env 只留键名（`env_keys`），值不出境；`managedFields` 剔除；Authorization 一律 `<SA_TOKEN_PLACEHOLDER>`；无 JWT、无口令、无真实主机地址。命名空间/工作负载/节点名（demo-08 等）为巡检对象事实，按派工要求保留。
 - **来源分级**：`measured`=全字段实测；`hybrid`=实测数值+合成结构（逐字段见文件内 `_source_matrix`/`_provenance`）；`synthetic` 块=结构合成（形态取自实测同类对象），文件内以 `_synthetic: true` 显式标记，**产品/测试引用合成块时不得当作现网快照断言数值**。
 
 | 文件 | 时点 | 来源 | 内容 | 适用断言 |
 | --- | --- | --- | --- | --- |
-| `k8s-inspection-fixture-redis-node0-postrebuild-20261110T023407Z.json` | 重建后现态 | measured | redis-node-0 Pod 片段（Running、restartSum=0、startTime=02:34:07Z）+ nodes 片段（dfr-01 正常对照 / dfr-08 超配 202%） | Fx 类；K1–K6 基线；「已知正常不许报」负向断言数据源 |
+| `k8s-inspection-fixture-redis-node0-postrebuild-20261110T023407Z.json` | 重建后现态 | measured | redis-node-0 Pod 片段（Running、restartSum=0、startTime=02:34:07Z）+ nodes 片段（demo-01 正常对照 / demo-08 超配 202%） | Fx 类；K1–K6 基线；「已知正常不许报」负向断言数据源 |
 | `k8s-inspection-fixture-redis-node0-crashstate-20261109T150000Z.json` | 2026-11-09T15:00:00Z 崩溃态 | hybrid | 同 Pod 崩溃态：restartCount=1412（Prometheus 历史点实测）、waiting=CrashLoopBackOff（实测）、ready redis=0/sentinel=1（实测）；`lastState` **取不到→不输出**（§4 口径示范）；Pod 对象历史形态**取不到**（K8s 无对象快照，结构为合成） | 与上行**成对**使用：证明「计数归零但 24h 窗口仍 +260」假绿灯抑制规则 |
 | `k8s-inspection-fixture-events-backoff-redis-node0.json` | 11-09 窗 + 现窗对照 | hybrid | redis 崩溃当时 BackOff 事件**已出窗，取不到**（实测当前全集群 reason=BackOff 仅 2 条，均非 redis）→ 事件实例为合成（count=36862 出处=留档）；对象形态取自现窗实测 nacos/rocketmq 事件（附 measured_reference） | K20 事件窗口增量、K10 异常等待原因；合成部分只做**结构**断言 |
 | `k8s-inspection-fixture-prometheus-k11-increase24h.json` | 现态 | measured | `services/proxy` 查 Prometheus 的请求样例 + `increase(…[24h])` 真实响应：**8 条序列并存**（重建前后计数段），仅 1 条 +260.26 其余 0 | K11；判级实现**必须先按 (ns,pod,container) 聚合再判**的用例依据（0 值序列稀释=假绿灯另一半） |

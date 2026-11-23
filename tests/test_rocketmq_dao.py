@@ -9,7 +9,6 @@ import json
 
 import pytest
 
-from iims_server.core import secrets as core_secrets
 from iims_server import secretstore
 from iims_server.dao import projects as projects_dao
 from iims_server.dao import rocketmq_clusters as dao
@@ -24,7 +23,7 @@ def _make_cluster(conn, slug, name="rocketmq-helm", **kwargs):
         all_scope(), conn, slug, name=name,
         ks_api_url="http://ks.example:30880",
         dashboard_url="http://ks.example:31028",
-        nodeport_endpoints="10.178.8.113:31028,10.178.8.113:31871",
+        nodeport_endpoints="192.0.2.113:31028,192.0.2.113:31871",
         **kwargs,
     )
 
@@ -80,7 +79,7 @@ def test_update_and_toggle(server_conn, server_project):
         all_scope(), server_conn, server_project.slug, cluster.id,
         name="rocketmq-helm", ks_api_url="http://ks2.example:30880",
         dashboard_url="", nodeport_endpoints="", namespace="rocketmq",
-        pv_paths=json.dumps([{"host": "dfr-08", "path": "/pv/1", "fs": "dir"}]),
+        pv_paths=json.dumps([{"host": "demo-08", "path": "/pv/1", "fs": "dir"}]),
         broker_groups="{}", pv_hosts="[]", core_topics="[]",
         core_consumer_groups="[]", expected_broker_groups=3,
         r20_business_impact=True, enabled=False,
@@ -89,7 +88,7 @@ def test_update_and_toggle(server_conn, server_project):
     assert updated.ks_api_url == "http://ks2.example:30880"
     assert updated.r20_business_impact is True
     assert updated.enabled is False
-    assert updated.pv_host_list() == ["dfr-08"]
+    assert updated.pv_host_list() == ["demo-08"]
 
     assert dao.set_enabled(
         all_scope(), server_conn, server_project.slug, cluster.id, enabled=True
@@ -213,9 +212,9 @@ def test_metrics_table_has_no_verdict_column(server_conn, server_project):
 
 
 def test_parse_pv_paths_and_endpoint_list():
-    rows = dao.parse_pv_paths("dfr-08|/pv/1|dir\n\n# 注释\ndfr-09|/pv/2|fs\nbad-line-without-host")
+    rows = dao.parse_pv_paths("demo-08|/pv/1|dir\n\n# 注释\ndemo-09|/pv/2|fs\nbad-line-without-host")
     assert rows == [
-        {"host": "dfr-08", "path": "/pv/1", "fs": "dir"},
-        {"host": "dfr-09", "path": "/pv/2", "fs": "fs"},
+        {"host": "demo-08", "path": "/pv/1", "fs": "dir"},
+        {"host": "demo-09", "path": "/pv/2", "fs": "fs"},
     ]
     assert dao.parse_endpoint_list("a:1, b:2;;a:1") == ["a:1", "b:2"]

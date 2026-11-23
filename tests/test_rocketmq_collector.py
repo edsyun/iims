@@ -31,7 +31,7 @@ def _pod(name, node, *, ready=True, restarts=0.0, owner="rocketmq-nameserver"):
 
 
 def _workload(name, *, kind="statefulset", replicas=3, ready=None, version="5.5.02",
-              image="docker.tcc-cloud.com/apache/rocketmq:5.5.02", role=None):
+              image="registry.example.com/apache/rocketmq:5.5.02", role=None):
     containers = [{
         "name": "main", "image": image,
         "env": ([{"name": "brokerRole", "value": role}] if role else []),
@@ -70,18 +70,18 @@ def _healthy_routes():
         _workload("rocketmq-dashboard", kind="deployment", replicas=1),
     ]
     pods = [
-        _pod("rocketmq-nameserver-0", "dfr-08"),
-        _pod("rocketmq-nameserver-1", "dfr-09"),
-        _pod("rocketmq-nameserver-2", "dfr-10"),
-        _pod("rocketmq-broker-master-0", "dfr-09", owner="rocketmq-broker-master"),
-        _pod("rocketmq-broker-master-1", "dfr-08", owner="rocketmq-broker-master"),
-        _pod("rocketmq-broker-master-2", "dfr-10", owner="rocketmq-broker-master"),
-        _pod("rocketmq-broker-replica-id1-0", "dfr-08", owner="rocketmq-broker-replica-id1"),
-        _pod("rocketmq-broker-replica-id1-1", "dfr-10", owner="rocketmq-broker-replica-id1"),
-        _pod("rocketmq-broker-replica-id1-2", "dfr-09", owner="rocketmq-broker-replica-id1"),
-        _pod("rocketmq-proxy-x", "dfr-09", owner="rocketmq-proxy"),
-        _pod("rocketmq-proxy-y", "dfr-10", owner="rocketmq-proxy"),
-        _pod("rocketmq-dashboard-0", "dfr-10", owner="rocketmq-dashboard"),
+        _pod("rocketmq-nameserver-0", "demo-08"),
+        _pod("rocketmq-nameserver-1", "demo-09"),
+        _pod("rocketmq-nameserver-2", "demo-10"),
+        _pod("rocketmq-broker-master-0", "demo-09", owner="rocketmq-broker-master"),
+        _pod("rocketmq-broker-master-1", "demo-08", owner="rocketmq-broker-master"),
+        _pod("rocketmq-broker-master-2", "demo-10", owner="rocketmq-broker-master"),
+        _pod("rocketmq-broker-replica-id1-0", "demo-08", owner="rocketmq-broker-replica-id1"),
+        _pod("rocketmq-broker-replica-id1-1", "demo-10", owner="rocketmq-broker-replica-id1"),
+        _pod("rocketmq-broker-replica-id1-2", "demo-09", owner="rocketmq-broker-replica-id1"),
+        _pod("rocketmq-proxy-x", "demo-09", owner="rocketmq-proxy"),
+        _pod("rocketmq-proxy-y", "demo-10", owner="rocketmq-proxy"),
+        _pod("rocketmq-dashboard-0", "demo-10", owner="rocketmq-dashboard"),
     ]
     return {
         "/api/v1/namespaces/rocketmq/pods": _wrap("PodList", pods),
@@ -96,7 +96,7 @@ def _healthy_routes():
              "data": {"broker-base.conf": "fileReservedTime=48\ndeleteWhen=04"}},
         ]),
         "/api/v1/nodes": _wrap("NodeList", [
-            {"metadata": {"name": f"dfr-{n:02d}", "labels": {"dfr.io/role": "middleware"}}}
+            {"metadata": {"name": f"demo-{n:02d}", "labels": {"dfr.io/role": "middleware"}}}
             for n in (8, 9, 10)
         ]),
     }
@@ -115,10 +115,10 @@ class FakeClient:
         return self._routes[path]
 
 
-def _cluster(pv_hosts=("dfr-08", "dfr-09", "dfr-10")):
+def _cluster(pv_hosts=("demo-08", "demo-09", "demo-10")):
     """鸭子类型的假集群配置（只提供采集器用到的面）。"""
     pv_paths = [
-        {"host": host, "path": f"/home/cdf-sa/rocketmq/local-pv-{i}", "fs": "dir"}
+        {"host": host, "path": f"/home/demo/rocketmq/local-pv-{i}", "fs": "dir"}
         for i, host in enumerate(pv_hosts, start=1)
     ]
 
@@ -126,15 +126,15 @@ def _cluster(pv_hosts=("dfr-08", "dfr-09", "dfr-10")):
         id = "c1"
         name = "rocketmq-helm"
         ks_api_url = "http://ks.example:30880"
-        dashboard_url = "http://10.178.8.113:31028"
+        dashboard_url = "http://192.0.2.113:31028"
         namespace = "rocketmq"
         expected_broker_groups = 3
         r20_business_impact = False
 
         def nodeport_list(self):
             return [
-                "10.178.8.113:31028", "10.178.8.113:31871",
-                "10.178.8.113:30945", "10.178.8.113:31337",
+                "192.0.2.113:31028", "192.0.2.113:31871",
+                "192.0.2.113:30945", "192.0.2.113:31337",
             ]
 
         def pv_host_list(self):
@@ -181,7 +181,7 @@ def test_same_node_drift_detected_dynamically():
     """R4 每轮现算：把 g1 的 master 与 replica 挪到同一节点 → same_node=1。"""
     routes = _healthy_routes()
     pods = routes["/api/v1/namespaces/rocketmq/pods"]["items"]
-    pods[4] = _pod("rocketmq-broker-master-1", "dfr-10", owner="rocketmq-broker-master")
+    pods[4] = _pod("rocketmq-broker-master-1", "demo-10", owner="rocketmq-broker-master")
     raw = _run(routes)
     assert raw.numeric["broker_group_same_node"] == 1.0
 
@@ -252,7 +252,7 @@ def test_config_baseline_counts_present():
 def test_node_label_missing_is_counted():
     routes = _healthy_routes()
     routes["/api/v1/nodes"]["items"][2]["metadata"]["labels"] = {}
-    raw = _run(routes, host_disk={"dfr-08": 30.0, "dfr-09": 40.0, "dfr-10": 50.0})
+    raw = _run(routes, host_disk={"demo-08": 30.0, "demo-09": 40.0, "demo-10": 50.0})
     assert raw.numeric["node_label_missing"] == 1.0
     assert raw.numeric["pv_partition_used_pct"] == 50.0
 
@@ -278,7 +278,7 @@ def test_no_readiness_probe_is_not_counted_as_tcp_only():
 
 def test_pv_partition_missing_host_is_not_zero():
     """取不到 ≠ 0：缺指标的主机进 missing 计数，绝不把水位当 0。"""
-    raw = _run(host_disk={"dfr-08": 30.0})
+    raw = _run(host_disk={"demo-08": 30.0})
     assert raw.numeric["pv_partition_used_pct"] == 30.0
     assert raw.numeric["pv_partition_hosts_missing"] == 2.0
 

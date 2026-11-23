@@ -54,9 +54,9 @@ def _create_cluster(client, slug, name="rocketmq-helm"):
             "name": name,
             "ks_api_url": "http://ks.example:30880",
             "dashboard_url": "http://ks.example:31028",
-            "nodeport_endpoints": "10.178.8.113:31028,10.178.8.113:31871",
+            "nodeport_endpoints": "192.0.2.113:31028,192.0.2.113:31871",
             "namespace": "rocketmq",
-            "pv_paths_text": "dfr-08|/home/cdf-sa/rocketmq/local-pv-1|dir",
+            "pv_paths_text": "demo-08|/home/demo/rocketmq/local-pv-1|dir",
             "expected_broker_groups": "3",
             "core_topics": "order-topic, pay-topic",
             "core_consumer_groups": "order-group",
@@ -94,7 +94,7 @@ def test_created_cluster_persists_pv_paths_and_flags(admin_client, mq_slug):
     cluster = rocketmq_dao.list_clusters(all_scope(), conn, mq_slug)[0]
     conn.close()
     assert cluster.ks_api_url == "http://ks.example:30880"
-    assert cluster.pv_host_list() == ["dfr-08"]
+    assert cluster.pv_host_list() == ["demo-08"]
     assert cluster.pv_path_rows()[0]["fs"] == "dir"
     assert cluster.core_topic_list() == ["order-topic", "pay-topic"]
     assert cluster.expected_broker_groups == 3
@@ -107,7 +107,7 @@ def test_edit_page_renders_values_without_secrets(admin_client, mq_slug):
     edit = admin_client.get(f"/projects/{mq_slug}/rocketmq/{cluster_id}/edit")
     assert edit.status_code == 200
     assert "http://ks.example:30880" in edit.text
-    assert "dfr-08|/home/cdf-sa/rocketmq/local-pv-1|dir" in edit.text
+    assert "demo-08|/home/demo/rocketmq/local-pv-1|dir" in edit.text
 
 
 def test_credential_save_and_label(admin_client, mq_slug):
@@ -194,7 +194,7 @@ def test_format_error_blocks_bad_endpoint_and_url(admin_client, mq_slug):
     bad_endpoint = admin_client.post(
         f"/projects/{mq_slug}/rocketmq/clusters/new",
         data={**base, "ks_api_url": "http://ks.example:30880",
-              "nodeport_endpoints": "10.178.8.113"},  # 缺端口
+              "nodeport_endpoints": "192.0.2.113"},  # 缺端口
         follow_redirects=False,
     )
     assert bad_endpoint.status_code == 200
@@ -213,7 +213,7 @@ def test_format_error_blocks_bad_endpoint_and_url(admin_client, mq_slug):
     bad_port = admin_client.post(
         f"/projects/{mq_slug}/rocketmq/clusters/new",
         data={**base, "ks_api_url": "http://ks.example:30880",
-              "nodeport_endpoints": "10.178.8.113:70000"},
+              "nodeport_endpoints": "192.0.2.113:70000"},
         follow_redirects=False,
     )
     assert bad_port.status_code == 200
@@ -258,9 +258,9 @@ def test_update_cluster_persists_via_http(admin_client, mq_slug):
             "name": "已编辑集群",
             "ks_api_url": "http://ks.example:30880",
             "dashboard_url": "http://ks.example:31028",
-            "nodeport_endpoints": "10.178.8.113:31028",
+            "nodeport_endpoints": "192.0.2.113:31028",
             "namespace": "rocketmq",
-            "pv_paths_text": "dfr-08|/home/cdf-sa/rocketmq/local-pv-1|dir",
+            "pv_paths_text": "demo-08|/home/demo/rocketmq/local-pv-1|dir",
             "expected_broker_groups": "3",
             "core_topics": "order-topic",
             "core_consumer_groups": "order-group",
@@ -280,7 +280,7 @@ def test_update_cluster_persists_via_http(admin_client, mq_slug):
     # 表单不编辑的字段（拓扑基线 / PV 宿主机）从现值原样保留
     assert cluster.broker_groups == "{}"
     assert cluster.pv_hosts == "[]"
-    assert cluster.pv_path_rows()[0]["host"] == "dfr-08"
+    assert cluster.pv_path_rows()[0]["host"] == "demo-08"
     assert cluster.r20_business_impact is True
 
 

@@ -36,8 +36,8 @@ _NOW = datetime(2026, 9, 17, 10, 0, 0)
 #: 更新时传的"当前时刻"（与 _NOW 不同，才能看出 updated_at 真的刷新了）
 _LATER = datetime(2026, 9, 17, 11, 0, 0)
 
-_IP = "10.196.104.4"
-_OTHER_IP = "10.196.104.8"
+_IP = "203.0.113.4"
+_OTHER_IP = "203.0.113.8"
 
 
 def _asset_row(conn, slug, ip):

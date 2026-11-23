@@ -35,7 +35,6 @@ from datetime import datetime
 
 from iims_server.core.db_models import DbInspectionReport
 
-from . import db, paths
 from .dao import metric_timeseries as ts_dao
 from .dao.scope import internal_scope
 from .k8s_verdict import numeric_metrics

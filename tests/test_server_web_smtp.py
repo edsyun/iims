@@ -15,8 +15,6 @@
 from __future__ import annotations
 
 import json
-import re
-import sqlite3
 
 import pytest
 
@@ -24,8 +22,6 @@ pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
 from iims_server.core import auth as core_auth
-from iims_server.core import config as core_config
-from iims_server.core import projects as core_projects
 from iims_server import db, paths, secretstore
 from iims_server.dao import memberships as grants
 from iims_server.dao import projects as projects_dao
@@ -164,7 +160,6 @@ def test_state_incomplete_missing_user(server_client, world):
     注意：表单校验会拒绝空用户名提交，所以此状态只能通过直接操作数据库达到
     （例如 CLI 部分更新或历史数据）。
     """
-    from iims_server.dao.scope import internal_scope
     # 直接写入一个有 host 但无 user 的配置
     conn = db.connect(paths.db_file())
     conn.execute(
@@ -819,7 +814,6 @@ def test_state_key_unreadable(server_client, world, monkeypatch):
         follow_redirects=False,
     )
     # monkeypatch 让 load_master_key 返回 None
-    from iims_server import secretstore
 
     monkeypatch.setattr(secretstore, "load_master_key", lambda: None)
     # 访问页面

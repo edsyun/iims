@@ -13,7 +13,7 @@ from iims_server.collector.zk_collector import (
     parse_srvr_mode,
 )
 
-ENDPOINTS = ["10.178.8.125:2181", "10.178.8.126:2181", "10.178.8.127:2181"]
+ENDPOINTS = ["192.0.2.125:2181", "192.0.2.126:2181", "192.0.2.127:2181"]
 
 
 def _probe_factory(modes: dict[str, str | None], unreachable: set[str] = frozenset()):
@@ -142,7 +142,7 @@ def test_adminserver_first_then_4lw_fallback(monkeypatch):
             endpoint, reachable=False, reason="AdminServer 返回 HTTP 404",
         )
     )
-    result = zkc._probe_node("10.178.8.125:2181", 3.0)
+    result = zkc._probe_node("192.0.2.125:2181", 3.0)
     assert result.reachable is True
     assert result.mode == "leader"
     assert result.path == "4lw"

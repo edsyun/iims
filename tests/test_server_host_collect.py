@@ -22,8 +22,8 @@ from iims_server.dao import host_monitor as host_dao
 from iims_server.dao import projects as projects_dao
 from iims_server.dao.scope import all_scope, for_projects
 
-_IP = "10.196.104.4"
-_OTHER_IP = "10.196.104.8"
+_IP = "203.0.113.4"
+_OTHER_IP = "203.0.113.8"
 _PASSWORD = "SmokeP@ss123"
 _NOW = datetime(2026, 9, 17, 10, 0, 0)
 

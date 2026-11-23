@@ -112,7 +112,7 @@ def test_authenticate_wrong_password_raises_and_counts(server_conn):
 
 
 def test_authenticate_locks_after_threshold(server_conn):
-    user = _make_user(server_conn)
+    _user = _make_user(server_conn)
     base = datetime(2026, 9, 14, 10, 0, 0)
     for index in range(5):
         with pytest.raises(server_auth.InvalidCredentials):

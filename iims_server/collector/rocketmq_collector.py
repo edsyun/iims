@@ -463,7 +463,6 @@ def _config_baseline(
     workloads: list[dict], configmaps: list[dict] | None
 ) -> dict[str, float]:
     """R5/R17/R18 基线计数。configmaps 为 ``None``（读取失败）时相关项不出 key。"""
-    out: dict[str, float] = {}
     no_liveness = 0
     no_readiness = 0
     tcp_readiness = 0

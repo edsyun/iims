@@ -97,7 +97,7 @@ def _server_base_url(request: Request) -> str:
       ``scheme`` 只是「uvicorn 这次收到的连接协议」——nginx 用 https 接浏览器、
       再以 http 转给 uvicorn，所以 **uvicorn 永远认为自己是 http**；真正可信
       的是 nginx 设过来的 ``X-Forwarded-Proto``（部署手册要求）——优先用它。
-    - ``Host`` 头常带显式端口（如 ``Host: psp.tcc-cloud.com:443``），常见于
+    - ``Host`` 头常带显式端口（如 ``Host: iims.example.com:443``），常见于
       ``proxy_set_header Host $host:$server_port`` 模板；ASGI 的 ``server``
       据此变成 ``(host, 443)``，starlette 据此渲染出 ``http://host:443/``——
       既 scheme 错（应是 https）又显式带默认端口（443 是 https 默认），主机侧

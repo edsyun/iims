@@ -108,7 +108,7 @@ def _insert_test_data(conn: sqlite3.Connection) -> tuple[str, str, int]:
 
     now = datetime.now().isoformat(timespec="seconds")
     recent = (datetime.now() - timedelta(hours=1)).isoformat(timespec="seconds")
-    old = (datetime.now() - timedelta(days=60)).isoformat(timespec="seconds")
+    _old = (datetime.now() - timedelta(days=60)).isoformat(timespec="seconds")
 
     conn.execute(
         "INSERT INTO inspection_run(project_slug, status, started_at, finished_at) VALUES (?, ?, ?, ?)",

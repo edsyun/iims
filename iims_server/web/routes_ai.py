@@ -263,7 +263,6 @@ def alert_slow_sql_diagnosis(
             )
         except LlmError as exc:
             return _unavailable(f"AI 深度诊断失败（已降级）：{exc}", model=cfg.model)
-        stamp = datetime.now().isoformat(timespec="seconds")
         for item in validated:
             digest_key = item["digest"]
             entry = next(

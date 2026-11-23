@@ -8,7 +8,6 @@ import json
 import os
 from pathlib import Path
 
-import pytest
 
 import iims_server.core.db_config as db_config
 from iims_server.core.db_models import DbInstance

@@ -47,7 +47,6 @@ from iims_server.core import auth as core_auth  # noqa: E402
 from iims_server.core import project_bundle as core_bundle  # noqa: E402
 from iims_server import db, paths, rbac, secretstore  # noqa: E402
 from iims_server.dao import alert_records  # noqa: E402
-from iims_server.dao import audit as audit_dao  # noqa: E402
 from iims_server.dao import flink_links as flink_dao  # noqa: E402
 from iims_server.dao import host_monitor as host_dao  # noqa: E402
 from iims_server.dao import instances as instances_dao  # noqa: E402
@@ -61,10 +60,7 @@ from iims_server.dao import targets as targets_dao  # noqa: E402
 from iims_server.dao import users as users_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
 from iims_server.web import (  # noqa: E402
-    routes_admin,
-    routes_auth,
     routes_bundle,
-    routes_home,
     routes_instances,
     routes_inspection,
     routes_monitoring,
@@ -88,13 +84,12 @@ from tests.test_server_bundle_import import (  # noqa: E402
     _seed_core,
     _seed_server,
     _server_state,
-    _target,
 )
 from tests.test_server_web_nested_forms import (  # noqa: E402
+    forms_world,  # noqa: F401,F811 —— pytest fixture 经模块属性发现，1821 行参数与之同名为刻意
     PAGES,
     _login_as,
     _page_url,
-    forms_world,
     scan_form_nesting,
 )
 
@@ -291,7 +286,7 @@ def secret_world(server_app):
             name="密文集群",
             ks_api_url="http://ks.example:30880",
             dashboard_url="http://ks.example:31028",
-            pv_paths='[{"host":"dfr-08","path":"/home/cdf-sa/rocketmq/local-pv-1","fs":"dir"}]',
+            pv_paths='[{"host":"demo-08","path":"/home/demo/rocketmq/local-pv-1","fs":"dir"}]',
         )
         rocketmq_dao.upsert_credential(
             all_scope(), conn, project.slug, rocketmq_cluster.id,
@@ -1746,7 +1741,7 @@ def test_every_project_route_names_its_path_param_project_id():
     )
     assert "/projects/import/{token}" in other
     # 非空跑护栏（第 2 条同款）：允许清单分支也要能看见东西，不能因为 other 恒空而恒真。
-    assert len(other) == 1, f"other 集合实测只有 1 条（/projects/import/{token}）：{sorted(other)}"
+    assert len(other) == 1, f"other 集合实测只有 1 条（/projects/import/{{token}}）：{sorted(other)}"
 
 
 # ==================== 12. bundle router 必须在 projects router 之前注册 ====================
@@ -1818,7 +1813,7 @@ def test_no_template_interpolates_into_inline_js_strings():
 
 
 @pytest.mark.parametrize("label,template", PAGES, ids=[label for label, _ in PAGES])
-def test_exit_criteria_no_page_nests_forms(server_client, forms_world, label, template):
+def test_exit_criteria_no_page_nests_forms(server_client, forms_world, label, template):  # noqa: F811 —— 参数与 fixture 注册同名为刻意
     """把 ``tests/test_server_web_nested_forms.py`` 的扫描器**复用**进出口套件（不抄第二份）。
 
     真浏览器实测过这个缺陷（HTML5 form element pointer：内层 form 被忽略、行内删除按钮的

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sqlite3
 
 import pytest
 
@@ -27,7 +26,6 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from iims_server.core import auth as core_auth  # noqa: E402
-from iims_server import secretstore  # noqa: E402
 from tests.conftest import extract_csrf  # noqa: E402
 
 PASSWORD = "Secret123456"
@@ -261,7 +259,7 @@ class TestExportImportRoundtrip:
         assert upload.status_code == 303, upload.text
         preview_location = upload.headers["location"]
         assert preview_location.startswith("/projects/import/"), preview_location
-        token = preview_location.rsplit("/", 1)[-1]
+        _token = preview_location.rsplit("/", 1)[-1]
         preview = admin_client.get(preview_location)
         assert preview.status_code == 200
         assert "闭环导入副本" in preview.text
@@ -729,7 +727,7 @@ class TestBatchExportThenWebImportTokenFlow:
     def test_batch_export_then_web_import_restores_token(
         self, roundtrip_world, server_app, server_admin, tmp_path
     ):
-        from iims_server import agent_collect, bundle_import
+        from iims_server import agent_collect
 
         app, master_key = server_app
         slug = roundtrip_world["proj_slug"]

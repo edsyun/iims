@@ -9,9 +9,7 @@ token 在一切可见文案 0 命中（红线由结构保证）、锁与熔断�
 from __future__ import annotations
 
 import itertools
-from datetime import datetime, timezone
 
-import pytest
 
 from iims_server import k8s_collect as kc_collect
 from iims_server.collector import k8s_client as kc

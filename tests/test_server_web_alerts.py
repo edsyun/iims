@@ -348,7 +348,7 @@ class TestAuditLogging:
 
         # 更新前审计数
         conn = db.connect(paths.db_file())
-        before = conn.execute(
+        _before = conn.execute(
             "SELECT COUNT(*) AS c FROM audit_log WHERE action = 'alert_status'"
         ).fetchone()["c"]
         conn.close()

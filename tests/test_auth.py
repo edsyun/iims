@@ -5,7 +5,6 @@ auth 定位是"使用门槛"，因此损坏/缺失配置一律 fail-open（视�
 """
 
 import json
-from pathlib import Path
 
 import pytest
 

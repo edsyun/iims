@@ -12,7 +12,7 @@ from iims_server import version_string
 
 from .config import REPORTS_DIR
 from .db_models import KIND_LABELS, DbInspectionReport
-from .host_overview import OVERVIEW_COLUMN_COUNT, overview_row, sort_rows
+from .host_overview import overview_row, sort_rows
 from .host_thresholds import (
     KIND_BAD,
     KIND_UNKNOWN,
@@ -28,10 +28,7 @@ from .table_stats_format import (
     total_bytes as _total_bytes,
 )
 from .slow_sql_format import (
-    format_count,
-    format_first_seen,
     format_millis,
-    format_rows,
     slow_sql_unavailable_note,
 )
 from .trend_chart import render_trend_section as _render_trend_chart
@@ -796,7 +793,7 @@ def _host_overview_block(rows: list[dict], collected_at: str = "") -> list[str]:
     ]
     if not overview_rows:
         parts.append(
-            f'<tr><td class="ho-empty-cell" colspan="8">'
+            '<tr><td class="ho-empty-cell" colspan="8">'
             "当前项目无已启用主机 · 启用主机并完成一次采集后，这里会显示资源一览</td></tr>"
         )
     else:
@@ -921,7 +918,7 @@ def _host_trends_section(host_trends: dict | None, hosts: dict) -> list[str]:
             if not trends:
                 continue
 
-            parts.append(f'<div class="host-trend-item">')
+            parts.append('<div class="host-trend-item">')
             parts.append(f'<div class="trend-title">{escape(ip)}</div>')
 
             for metric_key, metric_label, threshold_warn, threshold_fail in HOST_TREND_METRICS:
@@ -1827,10 +1824,8 @@ def _compute_trend_diff(current: dict, history: list) -> list[tuple[str, str, st
     last = history[0]  # history 已按倒序，最新的在最前
     diffs = []
     for panel, keys in _TREND_PANEL_KEYS:
-        ok_now = current.get(keys[0], 0)
         fail_now = current.get(keys[1], 0)
         warn_now = current.get(keys[2], 0)
-        ok_prev = last.get(keys[0], 0)
         fail_prev = last.get(keys[1], 0)
         warn_prev = last.get(keys[2], 0)
         # `.get(..., 0)` 是防御：老响应 / 手工拼的历史 dict 可能没有 `*_total`

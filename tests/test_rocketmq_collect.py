@@ -19,7 +19,7 @@ import pytest
 from iims_server import rocketmq_collect
 from iims_server.collector.rocketmq_client import RocketMQUnreachableError
 from iims_server.dao import rocketmq_clusters as rocketmq_dao
-from iims_server.dao.rocketmq_clusters import ClusterCredential, RocketmqCluster
+from iims_server.dao.rocketmq_clusters import RocketmqCluster
 from iims_server.dao.scope import for_projects
 from iims_server.rocketmq_verdict import MqCheck, MqRaw
 from iims_server.rocketmq_collect import ROCKETMQ_COLLECT_LOCK, RocketMQCredentials
@@ -30,8 +30,8 @@ def _make_cluster(cluster_id: str = "c1", name: str = "测试集群") -> Rocketm
     return RocketmqCluster(
         id=cluster_id, name=name,
         ks_api_url="http://ks.example:30880",
-        dashboard_url="http://10.178.8.113:31028",
-        nodeport_endpoints="10.178.8.113:31028",
+        dashboard_url="http://192.0.2.113:31028",
+        nodeport_endpoints="192.0.2.113:31028",
         namespace="rocketmq",
         pv_paths="[]",
         broker_groups="{}",

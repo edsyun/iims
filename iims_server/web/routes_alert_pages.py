@@ -690,8 +690,8 @@ def trend_page(
         ]
     else:
         objects = [
-            {"id": l.id, "label": l.name or l.id}
-            for l in flink_dao.list_links(scope, conn, project_id)
+            {"id": link.id, "label": link.name or link.id}
+            for link in flink_dao.list_links(scope, conn, project_id)
         ]
 
     scope_id_value = next(

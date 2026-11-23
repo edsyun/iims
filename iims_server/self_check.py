@@ -46,7 +46,6 @@ __all__ = [
     "collect_findings",
     "get_state",
     "list_active",
-    "record_result",
     "run_self_check",
     "set_state",
 ]

@@ -55,6 +55,7 @@ def test_default_targets_content():
                           "https://sync.example.net"))
         for t in targets
     )
+    # 守护断言刻意携带客户域名字面量：断言的是「缺席」而非「存在」（209cb0c6）
     assert all("cdf-hn.com" not in t.url for t in targets)
     assert all(t.note == "示例客户" for t in targets)
     assert all(t.enabled and t.skip_verify for t in targets)

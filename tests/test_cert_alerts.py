@@ -9,7 +9,6 @@
 
 from __future__ import annotations
 
-import pytest
 
 from iims_server.core.config import CERT_WARN_DAYS
 from iims_server.core.models import Target, TargetCheck

@@ -235,7 +235,7 @@ class TestBearerAuth:
 
 class TestMePageTokens:
     def test_create_shows_plaintext_once(self, server_client, server_admin, login):
-        slug = _create_project()
+        _slug = _create_project()
         login("root", "RootSecret123")
         page = server_client.get("/me")
         assert "API Token" in page.text
@@ -271,7 +271,7 @@ class TestMePageTokens:
         assert "token" not in detail and "hash" not in detail
 
     def test_revoke_updates_state_and_audits(self, server_client, server_admin, login):
-        slug = _create_project()
+        _slug = _create_project()
         login("root", "RootSecret123")
         conn = db.connect(paths.db_file())
         try:
@@ -303,7 +303,7 @@ class TestMePageTokens:
         assert len(audits) == 1
 
     def test_limit_error_chinese(self, server_client, server_admin, login):
-        slug = _create_project()
+        _slug = _create_project()
         login("root", "RootSecret123")
         conn = db.connect(paths.db_file())
         try:

@@ -1,7 +1,7 @@
 {# iims_server/web/templates/ngx.html
    入口看板（项目级）：用户访问统计 / 接口性能 / 并发监控。双数据源按 `source` 切换
    （设计稿 2026-11-15-ngx-lite-dashboard-design.md §6）：
-   - source=doris：Doris `dfr_db.log_ngx_access`（access.jsonl → Vector Doris Sink → 本页只读）；
+   - source=doris：Doris `demo_db.log_ngx_access`（access.jsonl → Vector Doris Sink → 本页只读）；
    - source=lite：共享日志目录直读（env IIMS_NGX_LITE_DIR，每台入口机一个子目录，
      扫描式聚合零状态，lite 聚合行与 Doris SQL 逐键一致、共用同一套装配与模板）。
    两种数据源的卡片结构完全一致，只有筛选卡脚注 / chip / P95 提示三处口径文案不同。
@@ -36,7 +36,7 @@
       · 口径：<b>仅经入口流量</b>（直连 :8642 不经入口机）
       {% if payload.summary %}· 扫描 {{ payload.elapsed_ms }}ms{% if payload.cached %}（命中缓存）{% endif %}{% endif %}
       {% else %}
-      数据源 Doris · <code>dfr_db.log_ngx_access</code> · 分区日 <b>{{ day_value }}</b>
+      数据源 Doris · <code>demo_db.log_ngx_access</code> · 分区日 <b>{{ day_value }}</b>
       · 口径：<b>仅经入口流量</b>（直连 :8642 不在表内）
       {% if payload.summary %}· 查询 {{ payload.elapsed_ms }}ms{% if payload.cached %}（命中缓存）{% endif %}{% endif %}
       {% endif %}

@@ -85,7 +85,7 @@
       "name": "nacos-2",
       "uid": "a9c447eb-ec02-49a1-a0e9-18479a5d6163"
      },
-     "nodeName": "dfr-09"
+     "nodeName": "demo-09"
     },
     {
      "addresses": [
@@ -102,7 +102,7 @@
       "name": "nacos-1",
       "uid": "a5af878b-c3e6-417d-831b-f8d7265a37f2"
      },
-     "nodeName": "dfr-08"
+     "nodeName": "demo-08"
     },
     {
      "addresses": [
@@ -119,7 +119,7 @@
       "name": "nacos-0",
       "uid": "ac719fa4-5f99-4fcb-a8b2-b857d3397caf"
      },
-     "nodeName": "dfr-10"
+     "nodeName": "demo-10"
     }
    ],
    "ports": [
@@ -230,7 +230,7 @@
       "name": "nacos-2",
       "uid": "a9c447eb-ec02-49a1-a0e9-18479a5d6163"
      },
-     "nodeName": "dfr-09"
+     "nodeName": "demo-09"
     },
     {
      "addresses": [
@@ -247,7 +247,7 @@
       "name": "nacos-1",
       "uid": "a5af878b-c3e6-417d-831b-f8d7265a37f2"
      },
-     "nodeName": "dfr-08"
+     "nodeName": "demo-08"
     },
     {
      "addresses": [
@@ -264,7 +264,7 @@
       "name": "nacos-0",
       "uid": "ac719fa4-5f99-4fcb-a8b2-b857d3397caf"
      },
-     "nodeName": "dfr-10"
+     "nodeName": "demo-10"
     }
    ],
    "ports": [

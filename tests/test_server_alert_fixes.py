@@ -20,7 +20,7 @@ pytest.importorskip("fastapi")
 
 from iims_server import alert_engine, email_notify  # noqa: E402
 from iims_server.dao import alert_records as records_dao  # noqa: E402
-from iims_server.dao.scope import all_scope, internal_scope  # noqa: E402
+from iims_server.dao.scope import all_scope  # noqa: E402
 
 
 # ---------- F-04：抑制判定只认触达成功的记录 ----------
@@ -94,7 +94,7 @@ class TestAlertEngineEmail:
 
         monkeypatch.setattr(email_notify, "send_threshold_alert_email", _fake_threshold_email)
         # F-01 回归：轮次级邮件与飞书入口绝不被告警引擎调用
-        sentinel = object()
+        _sentinel = object()
 
         def _must_not_call(*args, **kwargs):  # pragma: no cover - 触发即测试失败
             raise AssertionError("告警引擎不得调用 notify.run_completed（轮次级通知归 executor._notify）")
@@ -339,7 +339,7 @@ class TestSlowSqlCountAlerts:
             kind = kinds[index] if kinds else "doris"
             instance = DbInstance(
                 name=f"DB-{index}", kind=kind,
-                host=f"10.196.104.{10 + index}", port=9030 if kind == "doris" else 3306,
+                host=f"203.0.113.{10 + index}", port=9030 if kind == "doris" else 3306,
                 timeout_seconds=5.0,
             )
             entries = [
@@ -427,7 +427,7 @@ class TestSlowSqlCountAlerts:
         )
         assert result["triggered"] == 2
         assert {c["object"] for c in calls} == {
-            "10.196.104.10:3306", "10.196.104.11:9030"
+            "203.0.113.10:3306", "203.0.113.11:9030"
         }
 
     def test_rule_page_exposes_slow_sql_count(self):
@@ -517,7 +517,7 @@ class TestSmtpRetry:
 
         # 配置项目 SMTP（明文口令经 set_smtp 加密入库）
         from iims_server.core import secrets as core_secrets
-        from iims_server import paths, secretstore
+        from iims_server import paths
         from iims_server.dao import projects as projects_dao
 
         key = core_secrets.generate_key()
@@ -541,7 +541,7 @@ class TestSmtpRetry:
     def test_test_email_never_retries(self, server_conn, server_project, monkeypatch):
         """SMTP 测试邮件失败不重试（页面按钮不能挂 15 分钟）。"""
         calls: list[dict] = []
-        real_send = email_notify._send_via_smtp
+        _real_send = email_notify._send_via_smtp
 
         def _spy(config, subject, body, **kwargs):
             calls.append(kwargs)

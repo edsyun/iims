@@ -88,7 +88,7 @@ def test_heartbeat_round_trip_collects_and_reports(server_client, server_admin, 
 def test_report_rejects_unknown_metrics_and_duplicates(server_client, world):
     slug, token = world["slug"], world["token"]
     conn = db.connect(paths.db_file())
-    request_id = agent_collect.issue_requests(all_scope(), conn, slug, [_IP], kind="manual")[0]
+    _request_id = agent_collect.issue_requests(all_scope(), conn, slug, [_IP], kind="manual")[0]
     state = agent_dao.get_agent(all_scope(), conn, slug, _IP)
     conn.close()
 

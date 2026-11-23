@@ -21,12 +21,12 @@
    "creationTimestamp": "2026-11-10T02:34:07Z"
   },
   "spec": {
-   "nodeName": "dfr-08",
+   "nodeName": "demo-08",
    "restartPolicy": "Always",
    "containers": [
     {
      "name": "redis",
-     "image": "docker.tcc-cloud.com/bitnami/redis:8.2.1-debian-12-r0",
+     "image": "registry.example.com/bitnami/redis:8.2.1-debian-12-r0",
      "resources": {
       "limits": {
        "cpu": "150m",
@@ -57,7 +57,7 @@
     },
     {
      "name": "sentinel",
-     "image": "docker.tcc-cloud.com/bitnami/redis-sentinel:8.2.1-debian-12-r0",
+     "image": "registry.example.com/bitnami/redis-sentinel:8.2.1-debian-12-r0",
      "resources": {
       "limits": {
        "cpu": "150m",
@@ -92,7 +92,7 @@
      "name": "redis",
      "restartCount": 0,
      "ready": true,
-     "image": "docker.tcc-cloud.com/bitnami/redis:8.2.1-debian-12-r0",
+     "image": "registry.example.com/bitnami/redis:8.2.1-debian-12-r0",
      "state": {
       "running": {
        "startedAt": "2026-11-10T02:34:09Z"
@@ -104,7 +104,7 @@
      "name": "sentinel",
      "restartCount": 0,
      "ready": true,
-     "image": "docker.tcc-cloud.com/bitnami/redis-sentinel:8.2.1-debian-12-r0",
+     "image": "registry.example.com/bitnami/redis-sentinel:8.2.1-debian-12-r0",
      "state": {
       "running": {
        "startedAt": "2026-11-10T02:34:10Z"
@@ -120,13 +120,13 @@
    "apiVersion": "v1",
    "kind": "Node",
    "metadata": {
-    "name": "dfr-01",
+    "name": "demo-01",
     "labels": {
      "appType": "A",
      "beta.kubernetes.io/arch": "amd64",
      "beta.kubernetes.io/os": "linux",
      "kubernetes.io/arch": "amd64",
-     "kubernetes.io/hostname": "dfr-01",
+     "kubernetes.io/hostname": "demo-01",
      "kubernetes.io/os": "linux",
      "node-role.kubernetes.io/control-plane": "",
      "node.kubernetes.io/exclude-from-external-load-balancers": ""
@@ -143,7 +143,7 @@
      },
      {
       "type": "Hostname",
-      "address": "dfr-01"
+      "address": "demo-01"
      }
     ],
     "conditions": [
@@ -215,14 +215,14 @@
    "apiVersion": "v1",
    "kind": "Node",
    "metadata": {
-    "name": "dfr-08",
+    "name": "demo-08",
     "labels": {
      "appType": "C",
      "beta.kubernetes.io/arch": "amd64",
      "beta.kubernetes.io/os": "linux",
      "dfr.io/role": "middleware",
      "kubernetes.io/arch": "amd64",
-     "kubernetes.io/hostname": "dfr-08",
+     "kubernetes.io/hostname": "demo-08",
      "kubernetes.io/os": "linux",
      "node-role.kubernetes.io/worker": ""
     }
@@ -238,7 +238,7 @@
      },
      {
       "type": "Hostname",
-      "address": "dfr-08"
+      "address": "demo-08"
      }
     ],
     "conditions": [

@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import math
 from typing import Sequence
 
 __all__ = [
@@ -405,7 +404,7 @@ def render_trend_section(
     svg = render_trend_svg(geo, palette)
 
     parts = [
-        f'<div class="trend-section">',
+        '<div class="trend-section">',
         f'<h4 class="trend-title">{_escape(title)}</h4>',
         svg,
     ]

@@ -107,7 +107,7 @@ def test_reconcile_adopts_json_only_project(server_conn, data_dir):
             core_projects.Project(
                 slug="p-0001",
                 name="门户系统",
-                customer="中免",
+                customer="示例客户",
                 note="从桌面端拷来的",
                 created_at=_TS,
                 project_id="a" * 32,
@@ -120,7 +120,7 @@ def test_reconcile_adopts_json_only_project(server_conn, data_dir):
     assert (result.adopted, result.materialized, result.synced) == (1, 0, 0)
     row = _row(server_conn, "p-0001")
     assert row is not None
-    assert (row["name"], row["customer"], row["note"]) == ("门户系统", "中免", "从桌面端拷来的")
+    assert (row["name"], row["customer"], row["note"]) == ("门户系统", "示例客户", "从桌面端拷来的")
     assert row["project_id"] == "a" * 32           # 沿用 json 的身份，不新生成
     assert row["created_at"] == _TS                # json 的创建时间被保留
     assert row["updated_at"] == now_text(_NOW)
@@ -349,7 +349,7 @@ def test_create_project_is_the_single_write_point(server_conn, data_dir):
         all_scope(),
         server_conn,
         name="门户系统-首页",
-        customer="中免",
+        customer="示例客户",
         note="备注",
         now=_NOW,
     )
@@ -357,7 +357,7 @@ def test_create_project_is_the_single_write_point(server_conn, data_dir):
     row = _row(server_conn, project.slug)
     assert row is not None
     assert isinstance(project, Project)
-    assert (row["name"], row["customer"], row["note"]) == ("门户系统-首页", "中免", "备注")
+    assert (row["name"], row["customer"], row["note"]) == ("门户系统-首页", "示例客户", "备注")
     assert row["project_id"] == project.project_id
     assert row["enabled"] == 1 and row["feishu_webhook_enc"] == ""
     # created_at 来自 core（json 的权威创建时间），updated_at 是本次写入时刻

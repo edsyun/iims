@@ -34,7 +34,7 @@ def _line(**overrides) -> str:
         "server": "demo-offline.example.com",
         "host": "demo-offline.example.com",
         "scheme": "https",
-        "remote_addr": "10.178.98.8",
+        "remote_addr": "192.0.2.98",
         "xff": "",
         "method": "POST",
         "uri": "/security/imageCaptcha/get",
@@ -42,7 +42,7 @@ def _line(**overrides) -> str:
         "bytes_sent": 1714,
         "request_length": 982,
         "request_time": 0.021,
-        "upstream_addr": "10.178.8.121:19000",
+        "upstream_addr": "192.0.2.121:19000",
         "upstream_status": "200",
         "upstream_connect_time": "0.000",
         "upstream_header_time": "0.021",
@@ -77,7 +77,7 @@ def test_parse_line_slices_time():
     assert row["status"] == 200
     assert row["bytes_sent"] == 1714
     assert row["request_time"] == 0.021
-    assert row["upstream_addr"] == "10.178.8.121:19000"
+    assert row["upstream_addr"] == "192.0.2.121:19000"
 
 
 def test_parse_line_bad_rows():

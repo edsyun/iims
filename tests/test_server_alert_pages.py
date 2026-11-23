@@ -18,7 +18,6 @@ from iims_server import db, paths
 from iims_server.dao import projects as projects_dao
 from iims_server.dao.alert_records import create_record
 from iims_server.dao.scope import all_scope
-from iims_server.web import deps as web_deps
 
 
 def _create_project() -> str:

@@ -8,12 +8,11 @@ verdict 红色预警直发 critical、已判 fail 的链路跳过（不与轮次
 
 from __future__ import annotations
 
-import pytest
 
 from iims_server import alert_engine
 from iims_server.dao import alert_rules as rules_dao
 from iims_server.dao.scope import all_scope
-from iims_server.flink_verdict import DEFAULT_FLINK_THRESHOLDS, FlinkRaw, verdict
+from iims_server.flink_verdict import DEFAULT_FLINK_THRESHOLDS, verdict
 
 from tests.test_flink_collect import _healthy_raw  # 复用健康 raw 构造
 
@@ -177,7 +176,6 @@ def test_process_alerts_for_run_counts_flink_objects(server_project, server_conn
 
 def test_suppression_window_reuses_alert_records(server_project, server_conn, monkeypatch):
     """同一 (链路, 指标, 级别) 在抑制窗口内第二轮只记不发。"""
-    import contextlib
 
     sent: list[str] = []
 

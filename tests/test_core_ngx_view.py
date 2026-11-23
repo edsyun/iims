@@ -17,7 +17,7 @@ from iims_server.core import log_view
 
 
 def test_last_upstream_segment_single():
-    assert log_view.last_upstream_segment("10.178.8.123:8642") == "10.178.8.123:8642"
+    assert log_view.last_upstream_segment("192.0.2.123:8642") == "192.0.2.123:8642"
 
 
 def test_last_upstream_segment_retries_within_group():
@@ -50,7 +50,7 @@ def test_last_upstream_number_parses_and_rejects():
 
 
 def test_mask_ip_ipv4_keeps_first_two_octets():
-    assert log_view.mask_ip("10.191.2.241") == "10.191.*.*"
+    assert log_view.mask_ip("192.0.2.241") == "192.0.*.*"
 
 
 def test_mask_ip_non_ipv4_and_empty():

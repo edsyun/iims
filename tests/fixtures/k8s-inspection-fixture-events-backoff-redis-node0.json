@@ -28,7 +28,7 @@
    "message": "Back-off restarting failed container",
    "source": {
     "component": "kubelet",
-    "host": "dfr-08"
+    "host": "demo-08"
    }
   },
   {
@@ -51,7 +51,7 @@
    "message": "Back-off restarting failed container",
    "source": {
     "component": "kubelet",
-    "host": "dfr-08"
+    "host": "demo-08"
    },
    "_note": "重建后短暂余波示意（合成），给『事件 count 只按窗口增量』用例做跨窗对照"
   }

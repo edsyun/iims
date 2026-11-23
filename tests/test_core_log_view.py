@@ -241,7 +241,7 @@ def test_mask_quoted_secret_literals():
 
 
 def test_mask_leaves_ordinary_text_alone():
-    text = "连接超时：10.196.104.10:9030，耗时 2648ms"
+    text = "连接超时：203.0.113.10:9030，耗时 2648ms"
     assert log_view.mask_sensitive(text) == text
 
 
@@ -258,7 +258,7 @@ def test_build_detail_converts_datetime_and_masks():
         {
             "ID": 123,
             "GEN_TIME": datetime(2026, 11, 13, 13, 40, 0, 256000),
-            "SOURCE": "dfr-pos",
+            "SOURCE": "demo-pos",
             "LOGGER_CLASS": "a.b.C",
             "content_brief": "手机 13900001111",
             "exception_brief": None,

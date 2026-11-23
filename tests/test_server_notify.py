@@ -20,7 +20,7 @@ from iims_server.core import secrets as core_secrets
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
-from iims_server import db, notify, paths, secretstore  # noqa: E402
+from iims_server import db, notify, paths  # noqa: E402
 from iims_server.dao import inspection_runs as runs_dao  # noqa: E402
 from iims_server.dao import item_results as results_dao  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
@@ -179,7 +179,7 @@ def test_streak_resets_after_a_healthy_run(world):
     """中间有一轮正常 ⇒ 连续计数从 1 重新开始。"""
     conn, project, user = world
     _set_webhook(conn, project.slug)
-    fails = [_seed_run(conn, project, user, status="fail") for _ in range(2)]
+    _fails = [_seed_run(conn, project, user, status="fail") for _ in range(2)]
     _seed_run(conn, project, user, status="ok")
     latest = _seed_run(conn, project, user, status="fail")
     calls, send = _sent()

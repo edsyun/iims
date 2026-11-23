@@ -36,49 +36,41 @@ import itertools
 import logging
 import sqlite3
 from datetime import datetime
-from typing import Any, Mapping
-from urllib.parse import quote
+from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import RedirectResponse
 
 from iims_server.core import host_overview
 from iims_server.core.host_thresholds import (
-    DISK_WARN_PERCENT,
-    DISK_WATCH_PERCENT,
     KIND_BAD,
     KIND_OK,
     KIND_UNKNOWN,
     KIND_WATCH,
-    MEMORY_WARN_PERCENT,
-    disk_warn_percent,
     host_verdict,
 )
-from iims_server.core.report import safe_name_component
 
 from iims_server import scheduler
 
-from .. import agent_collect, host_collect, host_csv, rbac, secretstore
+from .. import agent_collect, rbac, secretstore
 from ..collector.ssh_collector import (
     COLLECTION_COMMANDS,
     MetricSpec,
 )
-from ..dao import audit as audit_dao
 from ..dao import host_agent as agent_dao
 from ..dao import host_monitor as host_dao
 from ..dao import projects as projects_dao
 from ..dao.scope import Scope
-from ..models import User, now_text, parse_text
+from ..models import parse_text
 from . import deps
 from .rendering import render
 #: `?inline=1` 时覆盖 `Content-Disposition` 并加 CSP/nosniff 的**唯一**实现（在
 #: `routes_inspection` 里）——监控报告不另写一份 CSP，否则两处的安全策略迟早漂移。
 #: 读审计同理复用 `audit_report_read`（`action` 是常量字符串，见该函数的 docstring）。
-from .routes_inspection import audit_report_read, inline_report_headers
 #: 服务端**对外地址**的口径只有一份（`routes_agent._server_base_url`：优先部署级
+from .routes_agent import _server_base_url  # noqa: F401 —— 测试经本模块再导出
 #: `IIMS_BASE_URL`，否则本次请求的 scheme+host）。这里再写一份的话，安装命令里的地址
 #: 与安装脚本内嵌的地址会在 nginx 反代场景下各说各话。
-from .routes_agent import _server_base_url
 
 #: `schedule_view` 是**跨模块共用**的（项目页的「定时巡检」卡片直接用同一份计算），
 #: 所以它进 `__all__`——与 `routes_bundle.imported_summary` 同款处理。

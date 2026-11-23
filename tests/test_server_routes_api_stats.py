@@ -85,15 +85,15 @@ def viewer_client(server_client, login, server_user, project):
 
 #: 生产对账锚点的子集（形态与 docs/prompts/2026-11-17-api-call-stats-prompt.md 一致）。
 _SEEDED_CALL_ROWS = [
-    {"api": "/public/jobExecuteRecord/updateStatus", "source": "dfr-job",
+    {"api": "/public/jobExecuteRecord/updateStatus", "source": "demo-job",
      "call_cnt": 114371, "avg_ms": 40.5, "p95_ms": 140.0, "err_cnt": 0, "failure_cnt": 0},
-    {"api": "/posApi/hxInvoice/qrcode", "source": "dfr-pos",
+    {"api": "/posApi/hxInvoice/qrcode", "source": "demo-pos",
      "call_cnt": 795, "avg_ms": 13.3, "p95_ms": 32.0, "err_cnt": 530, "failure_cnt": 0},
-    {"api": "", "source": "dfr-product",
+    {"api": "", "source": "demo-product",
      "call_cnt": 374015, "avg_ms": 4.1, "p95_ms": 12.0, "err_cnt": 0, "failure_cnt": 0},
 ]
 _SEEDED_FAILURE_ROWS = [
-    {"api": "/public/prop/getByCode", "source": "dfr-security",
+    {"api": "/public/prop/getByCode", "source": "demo-security",
      "call_cnt": 0, "avg_ms": None, "p95_ms": None, "err_cnt": 0, "failure_cnt": 631},
 ]
 
@@ -135,7 +135,7 @@ def test_page_renders_ranking_and_footnotes(admin_client, project):
     # 排名表：有路径接口在场、按调用量倒序
     assert "/public/jobExecuteRecord/updateStatus" in resp.text
     assert "114,371" in resp.text or "114371" in resp.text.replace(",", "")
-    assert "dfr-job" in resp.text
+    assert "demo-job" in resp.text
     # 空路径组不进排名表（只出现在汇总提示里）
     assert resp.text.count("374015") + resp.text.count("374,015") >= 1
     assert "<code></code>" not in resp.text
@@ -160,7 +160,7 @@ def test_default_day_is_latest_aggregated(admin_client, project):
 def test_source_filter_and_sort(admin_client, project):
     _seed(project.slug)
     resp = admin_client.get(
-        f"/projects/{project.slug}/api-stats?day=2026-11-16&source=dfr-pos&sort=avg_ms"
+        f"/projects/{project.slug}/api-stats?day=2026-11-16&source=demo-pos&sort=avg_ms"
     )
     assert resp.status_code == 200
     assert "/posApi/hxInvoice/qrcode" in resp.text

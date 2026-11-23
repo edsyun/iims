@@ -1,7 +1,6 @@
 # tests/test_slow_sql_attribution.py
 """规则化归因单测：命中 / 不命中 / 信号不可得三种情况全覆盖。"""
 
-import pytest
 
 from iims_server.core import slow_sql_attribution as attr
 

@@ -32,7 +32,6 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import RedirectResponse
 
-from iims_server.core import config
 
 from .. import rbac, secretstore, sync_check
 from ..dao import audit as audit_dao
@@ -298,7 +297,6 @@ def save_pair(
          "target_host": target_host, "target_port": target_port, "target_user": target_user,
          "target_database": target_database, "tables": tables, "enabled": enabled},
     )
-    action = ""
     password_changed = bool(target_password)
     is_update = bool(pair_id)
     if not reason:

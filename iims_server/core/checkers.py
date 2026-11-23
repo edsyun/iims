@@ -265,7 +265,7 @@ def check_target(
             http_status, elapsed_ms = _probe(target.url, timeout=target.timeout_seconds, verify=verify)
             # 成功：跳出循环，继续后续检查
             break
-        except requests.Timeout as exc:
+        except requests.Timeout:
             last_error = f"请求超时（超过 {target.timeout_seconds}s）"
         except requests.exceptions.SSLError as exc:
             last_error = f"TLS 握手/证书验证失败：{exc}"

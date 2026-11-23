@@ -14,7 +14,7 @@ Doris demo_db.log_record（LOGGER_CLASS=cn.example.log.LogAspect 的 Call API �
 ## 数据质量坑（全部写进页面脚注，不许抹平）
 
 - **空路径行占 40%+**：业务侧 LogAspect 未记录路径（`Call API:[]`），集中在
-  dfr-product / dfr-starfish / dfr-stats / dfr-base——IIMS 侧无法补救；聚合为
+  demo-product / demo-starfish / demo-stats / demo-base——IIMS 侧无法补救；聚合为
   `api=''` 组照存，不进排名，页面单独呈现。
 - **两类失败信号互补**：`err_cnt`（响应码提取到且 ≠ ok）与 `failure_cnt`
   （独立 `Call API failure:` 模板行）——生产实测两者不重合（一个走响应码 0001、
@@ -40,7 +40,6 @@ from typing import Any, Callable
 from iims_server.core import config
 
 from . import db, log_query, paths
-from .dao import instances as instances_dao
 from .dao import log_api_daily as log_api_daily_dao
 from .dao import projects as projects_dao
 from .dao.scope import Scope, internal_scope

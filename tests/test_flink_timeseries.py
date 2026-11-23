@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 from iims_server import timeseries
-from iims_server.dao.scope import all_scope
 
 
 def test_flink_records_whitelist_and_bare_names():

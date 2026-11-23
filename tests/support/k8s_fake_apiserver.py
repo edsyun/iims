@@ -9,7 +9,7 @@ AGENTS.md §2 第 2 条的 K8s 形态——测试连真实时钟都不必（`clo
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import urlsplit
 
 import requests

@@ -57,7 +57,7 @@ def doris_instance(server_app, project):
             port=9030,
             username="reader",
             password="S3cret-Pass",
-            database="dfr_db",
+            database="demo_db",
             timeout_seconds=10,
             enabled=True,
             note="",
@@ -88,9 +88,9 @@ def _ok_payload(**overrides):
             },
             "hourly": log_view.build_hourly(
                 [
-                    {"hour_no": 10, "SOURCE": "dfr-pos", "cnt": 30},
-                    {"hour_no": 10, "SOURCE": "dfr-member", "cnt": 12},
-                    {"hour_no": 12, "SOURCE": "dfr-pos", "cnt": 90},
+                    {"hour_no": 10, "SOURCE": "demo-pos", "cnt": 30},
+                    {"hour_no": 10, "SOURCE": "demo-member", "cnt": 12},
+                    {"hour_no": 12, "SOURCE": "demo-pos", "cnt": 90},
                 ]
             ),
             "reasons": log_view.build_reasons(
@@ -98,7 +98,7 @@ def _ok_payload(**overrides):
                     {
                         "reason": "Call API failure:<N> 未查到该门店下的商品信息",
                         "cnt": 230,
-                        "sample_source": "dfr-pos",
+                        "sample_source": "demo-pos",
                         "last_seen": "2026-11-13 13:02:11",
                     }
                 ],
@@ -112,7 +112,7 @@ def _ok_payload(**overrides):
                     {
                         "ID": "2121115880231321601",
                         "GEN_TIME": "2026-11-13 13:40:00",
-                        "SOURCE": "dfr-pos",
+                        "SOURCE": "demo-pos",
                         "LOGGER_CLASS": "cn.example.log.LogAspect",
                         "content_brief": "手机号 13812345678 token=abcdef123456 查询失败",
                         "exception_brief": "",
@@ -394,7 +394,6 @@ def _seed_snapshot(slug: str, *, gen_day: int | None = None, error: int = 784,
                    total: int = 827876, instance_id: str = "inst-1") -> None:
     """造一轮已完成巡检 + 一条日志错误快照（走真实的 DAO 落库路径）。"""
     import json
-    from datetime import datetime
 
     from iims_server.dao import log_snapshot
 
@@ -548,7 +547,7 @@ def _patch_collect_pipeline(monkeypatch, calls, *, summary_total=10):
         if name == "log.sources":
             return QueryOutcome(
                 "ok",
-                rows=({"source": "dfr-pos", "cnt": 3}, {"source": "dfr-member", "cnt": 1}),
+                rows=({"source": "demo-pos", "cnt": 3}, {"source": "demo-member", "cnt": 1}),
                 columns=("source", "cnt"),
             )
         return QueryOutcome("empty")
@@ -564,17 +563,17 @@ def test_source_filter_flows_into_every_page_query(project, doris_instance, monk
     _patch_collect_pipeline(monkeypatch, calls)
     payload = routes_logs.collect(
         project, doris_instance,
-        gen_day=20261120, level="ERROR", tenant_id=1, source="dfr-pos",
+        gen_day=20261120, level="ERROR", tenant_id=1, source="demo-pos",
     )
     by_name: dict[str, list[dict]] = {}
     for name, params in calls:
         by_name.setdefault(name, []).append(params)
     for name in ("log.summary", "log.hourly", "log.reasons", "log.apis", "log.detail"):
-        assert by_name[name][0]["source"] == "dfr-pos", f"{name} 缺 source 参数"
+        assert by_name[name][0]["source"] == "demo-pos", f"{name} 缺 source 参数"
     assert "source" not in by_name["log.sources"][0]
     assert payload["sources"] == [
-        {"source": "dfr-pos", "cnt": 3},
-        {"source": "dfr-member", "cnt": 1},
+        {"source": "demo-pos", "cnt": 3},
+        {"source": "demo-member", "cnt": 1},
     ]
 
 
@@ -584,13 +583,13 @@ def test_source_filter_flows_into_recent_hint_query(project, doris_instance, mon
     _patch_collect_pipeline(monkeypatch, calls, summary_total=0)
     payload = routes_logs.collect(
         project, doris_instance,
-        gen_day=20261120, level="ERROR", tenant_id=1, source="dfr-pos",
+        gen_day=20261120, level="ERROR", tenant_id=1, source="demo-pos",
     )
     assert payload["state"] == "empty"
     recent = next(params for name, params in calls if name == "log.recent")
-    assert recent["source"] == "dfr-pos"
+    assert recent["source"] == "demo-pos"
     # 空态也带应用候选，用户能换个应用再查
-    assert payload["sources"][0]["source"] == "dfr-pos"
+    assert payload["sources"][0]["source"] == "demo-pos"
 
 
 def test_time_range_bounds_reach_sql_params(project, doris_instance, monkeypatch):
@@ -628,7 +627,7 @@ def test_first_paint_skips_snapshot_on_source_or_time_filter(
         routes_logs, "collect", lambda *a, **k: (_ for _ in ()).throw(AssertionError("首屏不查库"))
     )
     _seed_snapshot(project.slug)
-    for query in ("source=dfr-pos", "from_time=08:00", "to_time=12:30"):
+    for query in ("source=demo-pos", "from_time=08:00", "to_time=12:30"):
         resp = admin_client.get(f"/projects/{project.slug}/logs?{query}")
         assert resp.status_code == 200
         assert "以上数字来自" not in resp.text
@@ -640,18 +639,18 @@ def test_page_renders_source_dropdown_and_keeps_filters(
 ):
     """应用下拉渲染候选与选中态；分页/切日链接（base_query）要保留筛选。"""
     payload = _ok_payload()
-    payload["sources"] = [{"source": "dfr-pos", "cnt": 3}, {"source": "dfr-member", "cnt": 1}]
+    payload["sources"] = [{"source": "demo-pos", "cnt": 3}, {"source": "demo-member", "cnt": 1}]
     monkeypatch.setattr(routes_logs, "collect", lambda *a, **k: payload)
     resp = admin_client.get(
-        f"/projects/{project.slug}/logs?live=1&source=dfr-pos&from_time=08:00&to_time=12:30"
+        f"/projects/{project.slug}/logs?live=1&source=demo-pos&from_time=08:00&to_time=12:30"
     )
     assert resp.status_code == 200
     assert 'name="source"' in resp.text
-    assert '<option value="dfr-pos" selected>' in resp.text
-    assert "dfr-pos（3）" in resp.text
+    assert '<option value="demo-pos" selected>' in resp.text
+    assert "demo-pos（3）" in resp.text
     assert 'name="from_time" value="08:00"' in resp.text
     assert 'name="to_time" value="12:30"' in resp.text
-    assert "source=dfr-pos" in resp.text
+    assert "source=demo-pos" in resp.text
     assert "from_time=08%3A00" in resp.text
 
 

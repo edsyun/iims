@@ -20,7 +20,7 @@ from iims_server.flink_verdict import FlinkCheck
 def _make_link(conn, slug, name="订单库→Doris", **kwargs):
     return dao.create_link(
         all_scope(), conn, slug, name=name,
-        rest_urls=kwargs.pop("rest_urls", "http://10.178.8.132:8081,http://10.178.8.133:8081"),
+        rest_urls=kwargs.pop("rest_urls", "http://192.0.2.132:8081,http://192.0.2.133:8081"),
         **kwargs,
     )
 
@@ -57,28 +57,28 @@ def test_link_crud_roundtrip(server_project, server_conn):
     slug = server_project.slug
     link = _make_link(
         server_conn, slug, job_name="mysql-orders-to-doris",
-        zk_endpoints="10.178.8.125:2181,10.178.8.126:2181,10.178.8.127:2181",
+        zk_endpoints="192.0.2.125:2181,192.0.2.126:2181,192.0.2.127:2181",
         schema_change_behavior="lenient",
     )
     assert link.name == "订单库→Doris"
     assert link.enabled is True
     # 多地址解析：去重保序
     assert link.rest_url_list() == [
-        "http://10.178.8.132:8081", "http://10.178.8.133:8081",
+        "http://192.0.2.132:8081", "http://192.0.2.133:8081",
     ]
     assert link.zk_endpoint_list() == [
-        "10.178.8.125:2181", "10.178.8.126:2181", "10.178.8.127:2181",
+        "192.0.2.125:2181", "192.0.2.126:2181", "192.0.2.127:2181",
     ]
 
     updated = dao.update_link(
         all_scope(), server_conn, slug, link.id, name="订单库→Doris",
-        rest_urls="http://10.178.8.132:8081", cluster="生产集群",
+        rest_urls="http://192.0.2.132:8081", cluster="生产集群",
         job_name="mysql-orders-to-doris", zk_endpoints="", source_kind="mysql",
         target_kind="doris", db_instance_id="", schema_change_behavior="ignore",
         consistency_tables='["orders.summary"]', shared_storage="/mnt/pos-update/flink-shared",
         enabled=False,
     )
-    assert updated.rest_urls == "http://10.178.8.132:8081"
+    assert updated.rest_urls == "http://192.0.2.132:8081"
     assert updated.cluster == "生产集群"
     assert updated.schema_change_behavior == "ignore"
     assert updated.shared_storage == "/mnt/pos-update/flink-shared"
@@ -252,33 +252,32 @@ def test_flink_metrics_stores_bare_values_only(server_project, server_conn):
 
 
 def test_distinct_zk_endpoint_sets_groups_and_skips_disabled(server_project, server_conn):
-    from iims_server.dao import projects as projects_dao
 
     slug = server_project.slug
-    zk = "10.178.8.125:2181,10.178.8.126:2181,10.178.8.127:2181"
+    zk = "192.0.2.125:2181,192.0.2.126:2181,192.0.2.127:2181"
     _make_link(server_conn, slug, name="链路1", zk_endpoints=zk)
     # 同一组端点换顺序 = 同一集群，不重复采
     _make_link(server_conn, slug, name="链路2",
-               zk_endpoints="10.178.8.127:2181,10.178.8.126:2181,10.178.8.125:2181")
+               zk_endpoints="192.0.2.127:2181,192.0.2.126:2181,192.0.2.125:2181")
     _make_link(server_conn, slug, name="链路3", zk_endpoints="")  # 不巡 ZK
     _make_link(server_conn, slug, name="链路4停用", zk_endpoints="10.0.0.9:2181", enabled=False)
 
     groups = dao.distinct_zk_endpoint_sets(all_scope(), server_conn, slug)
     assert groups == [[
-        "10.178.8.125:2181", "10.178.8.126:2181", "10.178.8.127:2181",
+        "192.0.2.125:2181", "192.0.2.126:2181", "192.0.2.127:2181",
     ]]
 
 
 def test_zk_metrics_insert(server_project, server_conn):
     slug = server_project.slug
     dao.insert_zk_metrics(
-        all_scope(), server_conn, slug, "10.178.8.125:2181",
+        all_scope(), server_conn, slug, "192.0.2.125:2181",
         {"leader": 1.0, "alive": 1.0},
     )
     row = server_conn.execute(
         "SELECT * FROM zk_metrics WHERE scope = ?", (slug,)
     ).fetchone()
-    assert row["node_id"] == "10.178.8.125:2181"
+    assert row["node_id"] == "192.0.2.125:2181"
 
 
 # ---- 单链路详情页的只读查询（页面层只消费这两个函数） --------------------------

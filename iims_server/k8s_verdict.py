@@ -261,7 +261,7 @@ _K17_STATE2_STUCK_TEXT = "端点卡在 terminating 跨轮未消，入口实际�
 _K17_FALLBACK_NOTE = "该切片无 serving/terminating 语义，已按 ready 计数并定为非 terminating"
 
 #: 待人工确认项（K19b）固定文案——本期唯一无法机器闭环的环节，独立成区块不许塞小字。
-_K19B_MANUAL_CHECK = "核对集群外上游（dfr-nginx1/2 与 keepalived VIP）是否仍指向该 NodePort"
+_K19B_MANUAL_CHECK = "核对集群外上游（demo-nginx1/2 与 keepalived VIP）是否仍指向该 NodePort"
 
 
 # ---------------------------------------------------------------------------
@@ -676,7 +676,6 @@ def _overcommit_dim(cfg, n, on_node, on_scope, dim, metric, hits, notes, metrics
     key = "limits_memory" if dim == "memory" else "limits_cpu"
     req_key = "requests_memory" if dim == "memory" else "requests_cpu"
     full = sum(getattr(p, key) or 0 for p in on_node)
-    scope = sum(getattr(p, key) or 0 for p in on_scope)
     req = sum(getattr(p, req_key) or 0 for p in on_node)
     pct = full / alloc * 100
     unit = "内存" if dim == "memory" else "CPU"
@@ -685,8 +684,7 @@ def _overcommit_dim(cfg, n, on_node, on_scope, dim, metric, hits, notes, metrics
         contribs = _top_contributors(cfg, on_scope, key, 3)
         extra = ""
         if len(on_node) > len(on_scope):
-            other = sum(getattr(p, key) or 0 for p in on_node if not _in_scope(cfg, p.namespace))
-            extra = f"；另有范围外负载贡献（详见容量口径，明细需平台级权限）"
+            extra = "；另有范围外负载贡献（详见容量口径，明细需平台级权限）"
         text = (f"节点 {n.name} {unit} limits 超配 {pct:.0f}%（承诺量/可分配量）；"
                 f"requests 占比 {req / alloc * 100:.0f}%（调度按 requests 放行、峰值按 limits 抢占）")
         if pct >= 150:

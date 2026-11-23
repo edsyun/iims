@@ -34,14 +34,14 @@ def _full_summary() -> dict:
 
 def test_full_row_shapes_all_ten_columns():
     row = ho.overview_row(
-        ip="10.190.2.83",
+        ip="198.51.100.83",
         type_="数据库服务器",
-        environment="三亚机房",
+        environment="示例站点机房",
         summary=_full_summary(),
         notes="测试备注信息",
     )
-    assert row["ip"] == "10.190.2.83"
-    assert row["type_env"]["text"] == "数据库服务器 · 三亚机房"
+    assert row["ip"] == "198.51.100.83"
+    assert row["type_env"]["text"] == "数据库服务器 · 示例站点机房"
     assert row["collected"] is True
     assert row["row_cls"] == "ho-row-watch"  # 内存 76% 警戒档
     assert row["system"]["text"] == "Ubuntu 18.04.6 LTS"
@@ -130,7 +130,7 @@ def test_partial_host_shows_na_only_for_missing_cells():
 
 
 def test_uncollected_host_is_all_na_with_unknown_fallbacks():
-    row = ho.overview_row(ip="10.190.3.12", type_="", environment="", summary=None)
+    row = ho.overview_row(ip="198.51.100.3.12", type_="", environment="", summary=None)
     assert row["collected"] is False
     assert row["type_env"]["text"] == "未知 · 未知"
     assert row["row_cls"] == ""

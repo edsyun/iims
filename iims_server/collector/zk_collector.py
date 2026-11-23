@@ -83,8 +83,7 @@ def parse_srvr_mode(text: str | None) -> str | None:
 
 def _probe_admin(endpoint: str, timeout: float) -> ZkNodeResult:
     """路径 1：AdminServer 的 ``/commands/srvr``（HTTP JSON）。"""
-    host, _, port_text = endpoint.rpartition(":")
-    port = int(port_text) if port_text.isdigit() else _CLIENT_PORT
+    host = endpoint.rpartition(":")[0]
     url = f"http://{host or endpoint}:{ADMIN_PORT}{_ADMIN_SRVR_PATH}"
     try:
         response = requests.get(url, timeout=timeout)
@@ -165,7 +164,7 @@ def check_quorum(
     """探一组 ZK 端点并裁定 quorum 健康（Z1/Z2；判定在**这里**算，不逐台自报）。
 
     Args:
-        endpoints: ``["10.178.8.125:2181", …]``（空列表 = 调用方不该调，返回空结果）。
+        endpoints: ``["192.0.2.125:2181", …]``（空列表 = 调用方不该调，返回空结果）。
         timeout: 单节点超时（秒）。
         _probe: 单节点探测实现（测试注入假探针，绝不连真 ZK——AGENTS.md §2 第 2 条）。
 

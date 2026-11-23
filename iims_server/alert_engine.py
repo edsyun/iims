@@ -57,7 +57,6 @@ Flink 的对象标识（`AlertTrigger.ip`）是**链路名**（设计 §8 告警
 
 from __future__ import annotations
 
-import json
 import logging
 import sqlite3
 from dataclasses import asdict, dataclass
@@ -66,7 +65,6 @@ from typing import Sequence
 from .dao import alert_records as records_dao
 from .dao import alert_rules as rules_dao
 from .dao import alert_snapshots as snapshots_dao
-from .dao import projects as projects_dao
 from .dao.scope import internal_scope
 from . import email_notify
 from .models import now_text
@@ -780,8 +778,6 @@ def process_alerts_for_run(
         notify_error = ""
         notify_channels = []
 
-        project = projects_dao.get(internal_scope(), conn, project_id)
-        project_name = project.name if project else project_id
         metric_label = _family_item_label(trigger.metric)
         email_outcome = email_notify.send_threshold_alert_email(
             project_id,

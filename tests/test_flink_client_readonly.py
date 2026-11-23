@@ -13,7 +13,6 @@ Flink REST 无认证且 web-submit 开着——能连 8081 的人即可上传 ja
 
 from __future__ import annotations
 
-import inspect
 from pathlib import Path
 
 from iims_server.collector import flink_client, flink_collector, zk_collector

@@ -51,19 +51,19 @@ SAMPLE_EMPTY_PATH_LINE = (
 
 #: 对账锚点（20261116 生产实测，docs/prompts/2026-11-17-api-call-stats-prompt.md 验收标准 2）。
 PROD_ANCHOR_CALL_ROWS = [
-    {"api": "/public/jobExecuteRecord/updateStatus", "source": "dfr-job",
+    {"api": "/public/jobExecuteRecord/updateStatus", "source": "demo-job",
      "cnt": 114371, "avg_ms": 40.5, "p95_ms": 140.0, "err_cnt": 0},
-    {"api": "/public/ofsSyncData/updateResult", "source": "dfr-job",
+    {"api": "/public/ofsSyncData/updateResult", "source": "demo-job",
      "cnt": 105292, "avg_ms": 5.3, "p95_ms": 6.0, "err_cnt": 0},
-    {"api": "/posApi/order/finish", "source": "dfr-pos",
+    {"api": "/posApi/order/finish", "source": "demo-pos",
      "cnt": 644, "avg_ms": 166.6, "p95_ms": 483.2, "err_cnt": 0},
-    {"api": "/posApi/hxInvoice/qrcode", "source": "dfr-pos",
+    {"api": "/posApi/hxInvoice/qrcode", "source": "demo-pos",
      "cnt": 795, "avg_ms": 13.3, "p95_ms": 32.0, "err_cnt": 530},
-    {"api": "/public/prop/getByCode", "source": "dfr-security",
+    {"api": "/public/prop/getByCode", "source": "demo-security",
      "cnt": 87240, "avg_ms": 0.5, "p95_ms": 1.0, "err_cnt": 0},
 ]
 PROD_ANCHOR_FAILURE_ROWS = [
-    {"api": "/public/prop/getByCode", "source": "dfr-security", "cnt": 631},
+    {"api": "/public/prop/getByCode", "source": "demo-security", "cnt": 631},
 ]
 
 
@@ -147,12 +147,12 @@ def test_max_rows_param_is_not_clamped():
 
 def test_merge_stats_merges_failure_into_call_group():
     rows = api_call_stats.merge_stats(
-        [{"api": "/a", "source": "dfr-bus", "cnt": 10, "avg_ms": 1.5,
+        [{"api": "/a", "source": "demo-bus", "cnt": 10, "avg_ms": 1.5,
           "p95_ms": 3.0, "err_cnt": 2}],
-        [{"api": "/a", "source": "dfr-bus", "cnt": 3}],
+        [{"api": "/a", "source": "demo-bus", "cnt": 3}],
     )
     assert rows == [{
-        "source": "dfr-bus", "api": "/a", "call_cnt": 10, "avg_ms": 1.5,
+        "source": "demo-bus", "api": "/a", "call_cnt": 10, "avg_ms": 1.5,
         "p95_ms": 3.0, "err_cnt": 2, "failure_cnt": 3,
     }]
 
@@ -162,10 +162,10 @@ def test_merge_stats_failure_only_row_and_decimal_conversion():
     from decimal import Decimal
 
     rows = api_call_stats.merge_stats(
-        [], [{"api": "/b", "source": "dfr-pos", "cnt": Decimal("7")}]
+        [], [{"api": "/b", "source": "demo-pos", "cnt": Decimal("7")}]
     )
     assert rows == [{
-        "source": "dfr-pos", "api": "/b", "call_cnt": 0, "avg_ms": None,
+        "source": "demo-pos", "api": "/b", "call_cnt": 0, "avg_ms": None,
         "p95_ms": None, "err_cnt": 0, "failure_cnt": 7,
     }]
 
@@ -181,18 +181,18 @@ def test_merge_stats_prod_anchor_passthrough():
         "/posApi/order/finish",
     ]
     by_key = {(r["source"], r["api"]): r for r in rows}
-    assert by_key[("dfr-job", "/public/jobExecuteRecord/updateStatus")]["call_cnt"] == 114371
-    assert by_key[("dfr-pos", "/posApi/order/finish")]["avg_ms"] == 166.6
-    assert by_key[("dfr-pos", "/posApi/order/finish")]["p95_ms"] == 483.2
-    assert by_key[("dfr-pos", "/posApi/hxInvoice/qrcode")]["err_cnt"] == 530
-    assert by_key[("dfr-security", "/public/prop/getByCode")]["failure_cnt"] == 631
-    assert by_key[("dfr-security", "/public/prop/getByCode")]["err_cnt"] == 0
+    assert by_key[("demo-job", "/public/jobExecuteRecord/updateStatus")]["call_cnt"] == 114371
+    assert by_key[("demo-pos", "/posApi/order/finish")]["avg_ms"] == 166.6
+    assert by_key[("demo-pos", "/posApi/order/finish")]["p95_ms"] == 483.2
+    assert by_key[("demo-pos", "/posApi/hxInvoice/qrcode")]["err_cnt"] == 530
+    assert by_key[("demo-security", "/public/prop/getByCode")]["failure_cnt"] == 631
+    assert by_key[("demo-security", "/public/prop/getByCode")]["err_cnt"] == 0
 
 
 def test_merge_stats_empty_path_group_is_kept():
     """空路径组照存（api=''）：它是数据质量事实，页面拿它做汇总提示。"""
     rows = api_call_stats.merge_stats(
-        [{"api": "", "source": "dfr-product", "cnt": 233143,
+        [{"api": "", "source": "demo-product", "cnt": 233143,
           "avg_ms": 4.1, "p95_ms": 12.0, "err_cnt": 0}], []
     )
     assert rows[0]["api"] == "" and rows[0]["call_cnt"] == 233143

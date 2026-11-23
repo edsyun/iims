@@ -6,7 +6,7 @@
 ```
 .111/.112 /data/openresty/logs/access.jsonl（edge_json，日志规划稿 §3.7）
   → Vector Doris Sink（入口机独立进程，部署见规划稿 §3.2）
-  → Doris dfr_db.log_ngx_access（动态分区，规划稿 §4）
+  → Doris demo_db.log_ngx_access（动态分区，规划稿 §4）
   → 本页只读（log_query 白名单 ngx.*）
 ```
 
@@ -28,9 +28,9 @@ lite 聚合行与 Doris SQL **逐键一致**，共用同一套 `log_view.build_n
 Doris **连接凭据是项目级资源**（`db_instance` 表挂 `project_id=slug`，慢 SQL 审计页
 查的 `__internal_schema.audit_log` 同样是集群级数据、同样走项目实例）——本页沿用
 `doris_target` 共享层挑实例/解密，**不新增第二条凭据通道**。入口日志的「全局」属性
-体现在数据内容上（`dfr_db.log_ngx_access` 无项目列）；因此本页的 Doris 查询函数
+体现在数据内容上（`demo_db.log_ngx_access` 无项目列）；因此本页的 Doris 查询函数
 **不取 project `scope` 参数**——这不是违反 AGENTS §2.9：该条约束的是**项目作用域
-查询**，`dfr_db.log_ngx_access` 没有项目维度，无可作用域。sqlite 侧的项目/实例
+查询**，`demo_db.log_ngx_access` 没有项目维度，无可作用域。sqlite 侧的项目/实例
 查询照常带 `scope`（AGENTS §2.9 照常满足）。
 
 ## 页面形态（与 routes_logs 同款，踩过的坑不再踩）

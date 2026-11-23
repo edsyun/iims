@@ -35,14 +35,13 @@ from iims_server.dao import host_agent as agent_dao  # noqa: E402
 from iims_server.dao import host_monitor as host_dao  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
-from iims_server.web import routes_monitoring  # noqa: E402  # backward-compat: router + schedule_view
 from iims_server.web import routes_monitoring_views  # noqa: E402
 from iims_server.web import routes_monitoring_forms  # noqa: E402
 from iims_server.web import routes_monitoring_reports  # noqa: E402
 from iims_server.web.routes_monitoring import router as monitoring_pages_router  # noqa: E402
 from tests.conftest import extract_csrf  # noqa: E402
 
-_IP = "10.196.104.4"
+_IP = "203.0.113.4"
 
 #: 路径占位符（``{project_id}`` / ``{ip}``）。
 _PARAM_RE = re.compile(r"\{([^}/]+)\}")
@@ -69,7 +68,7 @@ def world(server_app, server_admin):
         all_scope(), conn, project.slug, _IP, "应用服务器", "腾讯云", "备注"
     )
     host_dao.upsert_asset(
-        all_scope(), conn, project.slug, "10.196.104.8", "数据库服务器", "腾讯云", ""
+        all_scope(), conn, project.slug, "203.0.113.8", "数据库服务器", "腾讯云", ""
     )
     host_dao.insert_metrics(
         all_scope(), conn, project.slug, _IP,
@@ -150,7 +149,7 @@ def test_api_assets_lists_project_hosts(server_client, server_admin, world, logi
 
     assert response.status_code == 200
     payload = response.json()
-    assert [a["ip"] for a in payload["assets"]] == ["10.196.104.4", "10.196.104.8"]
+    assert [a["ip"] for a in payload["assets"]] == ["203.0.113.4", "203.0.113.8"]
     assert payload["assets"][0]["type"] == "应用服务器"
     assert payload["assets"][0]["environment"] == "腾讯云"
     # 键集**逐键钉死**：机器接口少了 ``enabled`` 就分不出停用主机，而停用 = 不采集、不进报告
@@ -173,7 +172,7 @@ def test_api_assets_report_disabled_hosts(server_client, server_admin, world, lo
     ).json()
     by_ip = {a["ip"]: a for a in listing["assets"]}
     assert by_ip[_IP]["enabled"] is False
-    assert by_ip["10.196.104.8"]["enabled"] is True
+    assert by_ip["203.0.113.8"]["enabled"] is True
 
     single = server_client.get(
         f"/projects/{world['slug']}/monitoring/api/assets/{_IP}"
@@ -242,7 +241,7 @@ def test_api_metrics_summary_404_when_host_has_no_metrics(
 
     response = server_client.get(
         f"/projects/{world['slug']}/monitoring/api/metrics/summary",
-        params={"ip": "10.196.104.8"},
+        params={"ip": "203.0.113.8"},
     )
 
     assert response.status_code == 404
@@ -308,7 +307,7 @@ def test_list_page_shows_every_host(server_client, server_admin, world, login):
 
     assert response.status_code == 200
     assert _IP in response.text
-    assert "10.196.104.8" in response.text
+    assert "203.0.113.8" in response.text
     assert "应用服务器" in response.text
     assert "数据库服务器" in response.text
 
@@ -556,7 +555,7 @@ def test_batch_delete_removes_selected_hosts(server_client, server_admin, world,
         f"/projects/{world['slug']}/monitoring/hosts/batch",
         # 显式带 `op`：`batch_hosts` 的默认值是**空串**（漏送 → 落进闭集合报错），
         # 因为三个 op 里唯一具破坏性的就是 delete，不该让它当默认动作。
-        data={"csrf_token": csrf, "op": "delete", "ip": [_IP, "10.196.104.8"]},
+        data={"csrf_token": csrf, "op": "delete", "ip": [_IP, "203.0.113.8"]},
         follow_redirects=False,
     )
 
@@ -702,7 +701,7 @@ def test_report_excludes_disabled_hosts(server_client, server_admin, world, logi
     body = server_client.get(f"/projects/{world['slug']}/monitoring/report").text
 
     assert _IP not in body
-    assert "10.196.104.8" in body
+    assert "203.0.113.8" in body
 
 
 def test_report_empty_state_distinguishes_all_disabled_from_no_hosts(
@@ -714,7 +713,7 @@ def test_report_empty_state_distinguishes_all_disabled_from_no_hosts(
     # 录了两台、全停用 → 不是"暂无主机数据"（否则用户会以为数据丢了）
     conn = db.connect(paths.db_file())
     host_dao.set_enabled_many(
-        all_scope(), conn, world["slug"], [_IP, "10.196.104.8"], enabled=False
+        all_scope(), conn, world["slug"], [_IP, "203.0.113.8"], enabled=False
     )
     conn.close()
     all_disabled = server_client.get(f"/projects/{world['slug']}/monitoring/report").text
@@ -764,7 +763,7 @@ def test_host_detail_marks_a_disabled_host(server_client, server_admin, world, l
     )
     # 反向对照：启用主机照常有采集入口（否则"移除链接"可能只是把所有人一起改坏）
     enabled = server_client.get(
-        f"/projects/{world['slug']}/monitoring/hosts/{'10.196.104.8'}"
+        f"/projects/{world['slug']}/monitoring/hosts/{'203.0.113.8'}"
     )
     assert f"/projects/{world['slug']}/monitoring/collect" in enabled.text
 
@@ -1236,7 +1235,7 @@ def test_detail_page_host_without_metrics_says_so(server_client, server_admin, w
     _login(server_client, login)
 
     response = server_client.get(
-        f"/projects/{world['slug']}/monitoring/hosts/10.196.104.8"
+        f"/projects/{world['slug']}/monitoring/hosts/203.0.113.8"
     )
 
     assert response.status_code == 200
@@ -2104,7 +2103,7 @@ def test_growth_ignores_text_metrics():
 
 #: 详情页增长率的靶机：``world`` 里那台**没有指标**的主机，避免与夹具按真实当前时刻
 #: 插进去的快照抢"最早/最新"（测试要确定性，不能依赖运行时刻）。
-_NO_METRIC_IP = "10.196.104.8"
+_NO_METRIC_IP = "203.0.113.8"
 
 #: 从详情页里抠出「较窗口起点」那张表（``data-growth-table`` 是**结构标记**，不是文案）。
 _GROWTH_TABLE_RE = re.compile(r'data-growth-table="1"(.*?)</table>', re.S)
@@ -2976,7 +2975,7 @@ def test_generate_token_command_uses_https_and_omits_default_port(
     response = server_client.post(
         f"/projects/{slug}/monitoring/hosts/{_IP}/agent-token",
         headers={
-            "Host": "psp.tcc-cloud.com:443",
+            "Host": "iims.example.com:443",
             "X-Forwarded-Proto": "https",
         },
         data={"action": "generate", "csrf_token": _csrf(server_client, slug)},
@@ -2986,7 +2985,7 @@ def test_generate_token_command_uses_https_and_omits_default_port(
     assert m, "复制按钮里应包含完整命令"
     command = _html.unescape(m.group(1))
     # scheme 必须是 https(由 X-Forwarded-Proto 决定,不是 ASGI scope 的 http)
-    assert command.startswith("curl -fsSL https://psp.tcc-cloud.com/"), command
+    assert command.startswith("curl -fsSL https://iims.example.com/"), command
     # 443 是 https 默认端口,不应显式拼出
     assert ":443/" not in command, command
     # 其它字段仍正确；令牌**只走 Authorization 请求头**（不进 URL、不靠环境变量）
@@ -3019,15 +3018,15 @@ def test_generate_token_command_uses_https_and_omits_default_port(
 
     # 自定义端口(8443)仍要带——它不是 https 默认端口
     base_custom = _server_base_url(
-        _req({"Host": "psp.tcc-cloud.com:8443", "X-Forwarded-Proto": "https"})
+        _req({"Host": "iims.example.com:8443", "X-Forwarded-Proto": "https"})
     )
-    assert base_custom == "https://psp.tcc-cloud.com:8443", base_custom
+    assert base_custom == "https://iims.example.com:8443", base_custom
 
     # HTTP + 80 默认端口,显式带 80 也要被剥掉
     base_http80 = _server_base_url(
-        _req({"Host": "psp.tcc-cloud.com:80", "X-Forwarded-Proto": "http"})
+        _req({"Host": "iims.example.com:80", "X-Forwarded-Proto": "http"})
     )
-    assert base_http80 == "http://psp.tcc-cloud.com", base_http80
+    assert base_http80 == "http://iims.example.com", base_http80
 
 
 # ---------- Task 13：采集页「待上报」与项目页摘要 ----------

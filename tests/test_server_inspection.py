@@ -124,7 +124,7 @@ def test_inspection_runs_latest_completed_filters_out_running_and_skipped(
     from iims_server.dao import inspection_runs as runs_dao
     from iims_server.dao.scope import all_scope
 
-    rid_running = runs_dao.create(
+    _rid_running = runs_dao.create(
         slug=server_project.slug, kind="http",
         triggered_by=_seed_user(server_conn).username, conn=server_conn,
     )
@@ -462,10 +462,9 @@ def test_executor_http_run_persists_report_and_marks_ok(
     server_conn, server_project, tmp_path, monkeypatch
 ):
     """HTTP：落盘 1 份 HTML + status='ok' + report_path 是 reports/<slug>/ 下的相对路径。"""
-    import pathlib
 
     tester = _seed_user(server_conn)
-    username = tester.username
+    _username = tester.username
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [_FakeTarget()])
     monkeypatch.setattr(
         executor, "_run_core", lambda kind, items, should_stop, **kw: _wrap(kind, _ok_report(items))
@@ -763,10 +762,9 @@ def test_executor_run_with_no_items_still_writes_report(
 
     空项目下"ok + 空路径"是无证据的成功：用户点完「立即巡检」既拿不到报告也看不到原因。
     """
-    import pathlib
 
     tester = _seed_user(server_conn)
-    username = tester.username
+    _username = tester.username
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
     monkeypatch.setattr(
         executor, "_run_core", lambda kind, items, should_stop, **kw: _wrap(kind, _empty_report())
@@ -785,7 +783,7 @@ def test_executor_second_run_is_skipped_with_first_run_id(
 ):
     """全局并发 1：第一轮还在跑时点第二次 → 第二轮 skipped，skip_reason 含第一轮 id。"""
     tester = _seed_user(server_conn)
-    username = tester.username
+    _username = tester.username
     started, release = threading.Event(), threading.Event()
 
     def blocking_load(slug, kind, conn):
@@ -818,7 +816,6 @@ def test_executor_db_run_passes_plaintext_password(
     ⚠️ 一键巡检**两个引擎都跑**，所以这里必须把引擎换掉：否则真 DB 引擎会去连
     `10.0.0.1:6379`（测试绝不连真实目标，AGENTS.md §2 第 2 条）。
     """
-    import pathlib
 
     from iims_server.core import secrets as core_secrets
 
@@ -829,7 +826,7 @@ def test_executor_db_run_passes_plaintext_password(
     key_path.parent.mkdir(parents=True, exist_ok=True)
     core_secrets.write_key(key_path, key)
     tester = _seed_user(server_conn)
-    username = tester.username
+    _username = tester.username
     instances_dao.create(
         all_scope(), server_conn, server_project.slug,
         name="缓存系统-甲", kind="redis", host="10.0.0.1", port=None,
@@ -858,10 +855,9 @@ def test_executor_stop_marks_stopped_and_keeps_no_report(
 
     停止 = 用户主动放弃，落一份"跑了一半"的报告会误导人（设计 D20）。
     """
-    import pathlib
 
     tester = _seed_user(server_conn)
-    username = tester.username
+    _username = tester.username
     entered, release = threading.Event(), threading.Event()
     seen_stop = {}
 
@@ -896,7 +892,7 @@ def test_executor_failed_run_keeps_report_and_marks_fail(
     from iims_server.core.models import InspectionReport, TargetCheck
 
     tester = _seed_user(server_conn)
-    username = tester.username
+    _username = tester.username
     report = InspectionReport(
         started_at=datetime.now().astimezone(),
         checks=[TargetCheck(target=_FakeTarget(), verdict="fail", messages=["连不上"])],
@@ -915,7 +911,7 @@ def test_executor_engine_crash_marks_fail_without_leaking(
 ):
     """引擎抛异常 → worker 兜底写 status='fail'，异常不外泄、线程不挂。"""
     tester = _seed_user(server_conn)
-    username = tester.username
+    _username = tester.username
 
     def boom(kind, items, should_stop, **kw):
         raise RuntimeError("假装引擎炸了")
@@ -967,7 +963,7 @@ def test_executor_request_stop_rejects_finished_run(
 ):
     """已结束的轮次再 stop → RunNotStoppableError（路由转 409）。"""
     tester = _seed_user(server_conn)
-    username = tester.username
+    _username = tester.username
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
     monkeypatch.setattr(
         executor, "_run_core", lambda kind, items, should_stop, **kw: _wrap(kind, _empty_report())

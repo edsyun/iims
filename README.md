@@ -258,7 +258,8 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='YourPass' iims \
 （路线 / 备份 / 迁移 / 回滚）见 [`docs/dev/prod-release-update.md`](docs/dev/prod-release-update.md)；
 运维（密钥 / 备份 / nginx）见 [`docs/dev/server-ops.md`](docs/dev/server-ops.md)。
 
-> 本仓库**没有**配置 linter / formatter，不要凭空发明 lint 命令。
+> lint 已接入 ruff（规则见 `pyproject.toml [tool.ruff]`，提交前跑 `ruff check .`，CI 强制执行）；
+> formatter 未启用——勿借格式化工具大规模重排存量代码。CI 与门禁总览见 [`docs/dev/ci-cd.md`](docs/dev/ci-cd.md)。
 
 ---
 

@@ -136,7 +136,6 @@ def list_archived_reports(slug: str) -> list[dict]:
 
     排序按日期**倒序**（最新的在最上面）；同一日期时按文件名稳定排序。
     """
-    from pathlib import Path
 
     from iims_server.core.report import report_date_of
 

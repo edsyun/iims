@@ -37,7 +37,6 @@ from .. import log_query, rbac
 from ..dao import projects as projects_dao
 from ..dao import instances as instances_dao
 from ..dao.scope import Scope
-from ..models import User
 from . import deps
 from .doris_target import core_instance, doris_instances, instance_options, pick_instance
 from .rendering import render

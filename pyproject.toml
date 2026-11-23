@@ -48,6 +48,7 @@ server = [
 test = [
     "pytest>=8",
     "httpx>=0.27",  # fastapi TestClient 依赖它
+    "ruff>=0.17",   # lint 门禁（配置见下方 [tool.ruff]；本地 ruff check . / CI 同一步）
 ]
 browser = [
     "playwright>=1.40",
@@ -93,6 +94,26 @@ packages = [
 "iims_server.reporter" = ["templates/*.xlsx"]
 # 主机侧 agent 脚本（pip 安装依赖这条；离线 tar 包是整树拷贝不依赖它）。
 "iims_server.agent_scripts" = ["*.sh"]
+
+[tool.ruff]
+target-version = "py311"
+
+[tool.ruff.lint]
+# 渐进接入（2026-11-23）：先收 ruff 默认集（E4/E7/E9/F）作门禁；
+# 扩展规则（I 导入排序 / UP 升级 / B bugbear…）待存量清零后单独立项，避免一次上千条告警。
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# cli.py：子命令的重依赖（DB 驱动、itsdangerous）按需延迟导入是刻意设计（AGENTS.md §2），
+# 部分模块级 import 因此排在常量定义之后。
+"iims_server/cli.py" = ["E402"]
+# test_server_inspection：先拼好本模块专属的假库夹具再导入被测模块（避免夹具被初始化顺序
+# 抢跑），import 因此不在文件顶部。
+"tests/test_server_inspection.py" = ["E402"]
+# 假驱动 lambda（`_connect=lambda …`）是测试的惯用法，转 def 只添噪音。
+"tests/test_link_mode.py" = ["E731"]
+"tests/test_server_report_merge.py" = ["E731"]
+"tests/test_server_sync_check.py" = ["E731"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

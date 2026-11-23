@@ -24,7 +24,6 @@ from iims_server import (  # noqa: E402
     ops_todo_notify,
     paths,
 )
-from iims_server.dao import audit as audit_dao  # noqa: E402
 from iims_server.dao import ops_todo as todos_dao  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
@@ -491,7 +490,7 @@ class TestNotifyNewTodos:
         assert len(created) == 2
 
         feishu_calls: list[str] = []
-        email_calls: list[str] = []
+        _email_calls: list[str] = []
         result = ops_todo_notify.notify_new_todos(
             server_conn, server_project.slug, "演示项目", created, run_id=1,
             base_url="",

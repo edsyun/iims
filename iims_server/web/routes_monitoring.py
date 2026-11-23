@@ -11,7 +11,8 @@ import sqlite3
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Form, Query, Request
+from collections.abc import Mapping
+from fastapi import APIRouter, Depends, Form, Request
 
 from iims_server.core.host_thresholds import (
     DISK_WARN_PERCENT,
@@ -30,17 +31,12 @@ from ..models import User
 from . import deps
 from .rendering import render
 from .routes_monitoring_views import (
-    _agent_view,
-    _can_edit,
-    _credential_view,
+    schedule_view,  # noqa: F401 —— routes_projects / 报告合并经本模块再导出
     _display_value,
-    _host_status,
     _list_page,
     _monitoring_of,
     _not_found,
     _redirect,
-    _relative_time,
-    schedule_view,
 )
 from .routes_monitoring_views import _BATCH_ACTIONS, COLLECTION_METHODS, _COMPARE_METRICS, _COMPARE_LABELS, _DEFAULT_COMPARE_SORT
 from .routes_monitoring_views import (
@@ -238,7 +234,7 @@ def _validated_host_fields(
     try:
         IPv4Address(ip)
     except ValueError:
-        return None, "IP 地址格式不合法（只支持 IPv4，例如 10.196.104.4）"
+        return None, "IP 地址格式不合法（只支持 IPv4，例如 203.0.113.4）"
     if not host_type:
         return None, "主机类型不能为空"
     if len(host_type) > 64:

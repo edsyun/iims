@@ -25,7 +25,6 @@ from pathlib import Path
 
 import pytest
 
-from iims_server.core import ngx_lite
 from iims_server import ngx_lite_source
 from iims_server import log_query
 
@@ -49,12 +48,12 @@ def _row(**overrides) -> dict:
         "time": "2026-11-15T10:00:00+08:00",
         "route": "other",
         "server": "demo-offline.example.com",
-        "remote_addr": "10.178.98.8",
+        "remote_addr": "192.0.2.98",
         "uri": "/security/imageCaptcha/get",
         "status": 200,
         "bytes_sent": 1714,
         "request_time": 0.021,
-        "upstream_addr": "10.178.8.121:19000",
+        "upstream_addr": "192.0.2.121:19000",
     }
     base.update(overrides)
     return base

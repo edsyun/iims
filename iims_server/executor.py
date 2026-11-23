@@ -53,7 +53,6 @@ from .dao import settings as settings_dao
 from .dao import flink_links as flink_dao
 from .dao import rocketmq_clusters as rocketmq_dao
 from .dao import k8s_clusters as k8s_dao
-from .dao import projects as projects_dao
 from .dao import audit as audit_dao
 from .dao import inspection_runs as runs_dao
 from .dao import instances as instances_dao
@@ -1438,7 +1437,6 @@ def read_run_report(
     """
     rows = results_dao.list_for_run(run_id, conn=conn)
     run = runs_dao.get(internal_scope(), run_id, conn=conn)
-    kind = run["kind"]
     if not rows:
         return None
     # 重建按"三部分一起"来：HTTP / DB 的行都取、各自成一份报告，主视图由 `run["kind"]` 决定。

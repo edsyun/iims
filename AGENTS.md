@@ -547,7 +547,10 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='YourPass' iims \
 
 - 服务端镜像构建走 `scripts/build_and_push.sh`，部署与运维见 [`docs/dev/server-ops.md`](docs/dev/server-ops.md)；
   2.0.0 起无桌面打包与图标约定。
-- 本仓库**没有**配置 linter / formatter，不要凭空发明 lint 命令。
+- lint 已接入 **ruff**（2026-11-23，配置在 `pyproject.toml` 的 `[tool.ruff]`，规则集 = ruff
+  默认集 E4/E7/E9/F，豁免见 per-file-ignores）：提交前跑 `ruff check .`，CI（Forgejo Actions，
+  见 `docs/dev/ci-cd.md`）强制。**formatter 未启用**——存量风格已统一，勿借格式化工具大规模重排；
+  扩展 lint 规则（I / UP / B…）待存量清零后单独立项，不要凭空发明本仓库没有的检查。
 
 ---
 

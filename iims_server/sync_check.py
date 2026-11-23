@@ -43,7 +43,6 @@ core 模型与连接生命周期内，不进日志 / 模板 / URL / 审计。
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re

@@ -23,14 +23,12 @@ pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
 from iims_server.core import auth as core_auth
-from iims_server import db, paths, secretstore
+from iims_server import db, paths
 from iims_server import llm_gateway
-from iims_server.dao import audit as audit_dao
-from iims_server.dao import llm_settings as dao
 from iims_server.dao import memberships as grants
 from iims_server.dao import projects as projects_dao
 from iims_server.dao import users as users_dao
-from iims_server.dao.scope import all_scope, internal_scope
+from iims_server.dao.scope import all_scope
 from tests.conftest import extract_csrf
 
 PASSWORD = "Secret123456"

@@ -31,6 +31,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import logging
 import threading
 import time
@@ -55,6 +57,9 @@ from .collector.k8s_client import (
 from . import secretstore
 from .dao.scope import Scope
 from .k8s_verdict import K8sCheck, K8sRaw, K8sScopeConfig, numeric_metrics, verdict
+
+if TYPE_CHECKING:
+    import sqlite3  # noqa: TC002 —— 仅注解使用；编排层运行时禁 sqlite3（守卫 test_k8s_client_readonly）
 
 __all__ = [
     "K8S_COLLECT_LOCK",

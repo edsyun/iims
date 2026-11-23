@@ -17,7 +17,6 @@ from iims_server.core.db_models import DbInstance, SlowSqlEntry
 from iims_server import llm_gateway, slow_sql_diagnostics
 from iims_server.alert_engine import process_alerts_for_run
 from iims_server.dao import alert_snapshots as snapshots_dao
-from iims_server.dao import ai_diagnosis as diagnosis_dao
 from iims_server.dao.scope import all_scope
 from iims_server.llm import diagnosis
 from iims_server.llm.client import LlmError
@@ -462,7 +461,6 @@ def _diag_item(template: str) -> dict:
 
 class TestDiagnosisEndpoint:
     def _seed(self, server_app, host="10.0.0.9", port=3306):
-        from iims_server.core import secrets as core_secrets
         from iims_server import db, paths
         from iims_server.dao import instances as instances_dao
         from iims_server.dao import projects as projects_dao
@@ -590,7 +588,6 @@ class TestDiagnosisEndpoint:
     def test_detail_page_renders_snapshot(
         self, server_app, server_client, login, server_admin
     ):
-        from iims_server import db, paths
 
         login(server_admin[0].username, server_admin[1])
         slug, alert_id, _ = self._seed(server_app)

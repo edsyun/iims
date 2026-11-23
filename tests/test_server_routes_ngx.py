@@ -65,7 +65,7 @@ def doris_instance(server_app, project):
             port=9030,
             username="reader",
             password="S3cret-Pass",
-            database="dfr_db",
+            database="demo_db",
             timeout_seconds=10,
             enabled=True,
             note="",
@@ -218,12 +218,12 @@ def _lite_line(**overrides) -> str:
         "time": "2026-11-15T10:00:00+08:00",
         "route": "other",
         "server": "demo-offline.example.com",
-        "remote_addr": "10.178.98.8",
+        "remote_addr": "192.0.2.98",
         "uri": "/adm/",
         "status": 200,
         "bytes_sent": 1392,
         "request_time": 0.002,
-        "upstream_addr": "10.178.8.115:18000",
+        "upstream_addr": "192.0.2.115:18000",
     }
     base.update(overrides)
     return json.dumps(base, ensure_ascii=False)

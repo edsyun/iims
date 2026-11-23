@@ -38,7 +38,6 @@ from datetime import datetime, timedelta
 
 from . import db, paths
 from .dao import audit as audit_dao
-from .dao import metric_timeseries as ts_dao
 from .models import now_text
 
 __all__ = [

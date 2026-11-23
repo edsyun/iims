@@ -443,7 +443,6 @@ def update_llm_model(
     row = dao.get_model_row(conn, model_row_id)
     if row is None or row["provider_id"] != provider_id:
         return _page(request, conn, provider_id=provider_id, error="模型不存在或已被删除")
-    provider_row = dao.get_provider(conn, provider_id)
     form = _model_form_values(
         model_id=model_id, context_window=context_window,
         max_output_tokens=max_output_tokens, input_image=input_image,

@@ -86,7 +86,7 @@ def test_build_share_text_parses_footer_with_version(tmp_path):
     from iims_server import version_string
 
     report = _report(_mixed_checks())
-    path = write_html_report(report, reports_dir=tmp_path, project_name="中免海南")
+    path = write_html_report(report, reports_dir=tmp_path, project_name="示例客户海南")
     html = path.read_text(encoding="utf-8")
     assert f"· IIMS v{version_string()}</footer>" in html
 
@@ -116,7 +116,7 @@ def test_build_share_text_reads_v2_footer_without_target_count(tmp_path):
     页脚那个数只数 HTTP，与顶部三栏概览卡片对不上。
     """
     path = write_html_report(
-        _report(_mixed_checks()), reports_dir=tmp_path, project_name="中免海南"
+        _report(_mixed_checks()), reports_dir=tmp_path, project_name="示例客户海南"
     )
     footer = path.read_text(encoding="utf-8").split('<footer class="footer">')[1]
     assert "个目标" not in footer
@@ -174,9 +174,9 @@ def test_build_share_text_missing_file(tmp_path):
 def test_build_share_text_includes_project_when_present(tmp_path):
     """报告带项目名时，分享文案自动带出「所属项目」一行；不带时保持旧版文案。"""
     path = write_html_report(
-        _report(_mixed_checks()), reports_dir=tmp_path, project_name="中免海南"
+        _report(_mixed_checks()), reports_dir=tmp_path, project_name="示例客户海南"
     )
-    assert "所属项目：中免海南" in share.build_share_text(path)
+    assert "所属项目：示例客户海南" in share.build_share_text(path)
 
     plain = write_html_report(_report(_mixed_checks()), reports_dir=tmp_path / "plain")
     assert "所属项目：" not in share.build_share_text(plain)
@@ -185,11 +185,11 @@ def test_build_share_text_includes_project_when_present(tmp_path):
 def test_build_share_text_title_and_file_carry_project_date(tmp_path):
     """分享文案的标题与「完整报告」取自文件名，因此带出「项目名_日期」。"""
     path = write_html_report(
-        _report(_mixed_checks()), reports_dir=tmp_path, project_name="中免海南"
+        _report(_mixed_checks()), reports_dir=tmp_path, project_name="示例客户海南"
     )
     text = share.build_share_text(path)
 
-    assert path.stem.startswith("中免海南_"), path.name
+    assert path.stem.startswith("示例客户海南_"), path.name
     assert f"【IIMS 智能巡检系统报告】{path.stem}" in text
     assert f"完整报告：{path.name}" in text
 

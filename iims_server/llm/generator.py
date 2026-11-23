@@ -17,7 +17,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from .. import llm_gateway
 from ..dao import ai_advice as advice_dao
 from ..dao import item_results as results_dao
 from .client import LlmError, generate_advice, redact

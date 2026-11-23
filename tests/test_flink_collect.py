@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import pytest
 
@@ -16,7 +16,7 @@ from iims_server import flink_collect
 from iims_server.collector.ssh_collector import CollectCredentials
 from iims_server.dao import flink_links as flink_dao
 from iims_server.dao.scope import all_scope
-from iims_server.flink_verdict import FlinkRaw, numeric_metrics, verdict
+from iims_server.flink_verdict import FlinkRaw, verdict
 
 
 # ---- 假件 ---------------------------------------------------------------------
@@ -26,7 +26,7 @@ from iims_server.flink_verdict import FlinkRaw, numeric_metrics, verdict
 class FakeLink:
     id: str = "link-1"
     name: str = "订单库→Doris"
-    rest_urls: str = "http://10.178.8.132:8081"
+    rest_urls: str = "http://192.0.2.132:8081"
     job_name: str = "mysql-orders"
     zk_endpoints: str = ""
     shared_storage: str = ""
@@ -70,7 +70,7 @@ def _fake_collector(raw: FlinkRaw | None = None, calls: list | None = None):
 def link_row(server_project, server_conn):
     return flink_dao.create_link(
         all_scope(), server_conn, server_project.slug, name="订单库→Doris",
-        rest_urls="http://10.178.8.132:8081",
+        rest_urls="http://192.0.2.132:8081",
     )
 
 
@@ -140,7 +140,7 @@ def test_disabled_links_are_skipped(server_project, server_conn):
 
 def test_zk_cluster_collected_once_for_multiple_links(server_project, server_conn):
     """两条链路引用同一组 ZK → quorum 只探一次（§5.5）。"""
-    zk = "10.178.8.125:2181,10.178.8.126:2181,10.178.8.127:2181"
+    zk = "192.0.2.125:2181,192.0.2.126:2181,192.0.2.127:2181"
     flink_dao.create_link(
         all_scope(), server_conn, server_project.slug, name="链路1",
         rest_urls="http://10.0.0.1:8081", zk_endpoints=zk,
@@ -213,7 +213,6 @@ def test_slope_and_gc_delta_and_tm_signal_derived_from_prior(
     assert outcomes[0].ok
     # 派生结果进了本轮判定：斜率/增量/OOM 信号不能直接从表里看，但可以从 prior 对照。
     # 这里直接调派生函数断言（纯函数）。
-    from dataclasses import replace
 
     enriched = flink_collect._derive_cross_round(now_raw, prior)
     assert enriched.numeric["lag_slope_seconds_per_min"] > 0
@@ -235,7 +234,6 @@ def test_bad_proxy_credential_reports_and_skips(
 ):
     from iims_server.core import secrets as core_secrets
     from iims_server import paths
-    from iims_server.dao import projects as projects_dao
 
     key = core_secrets.generate_key()
     core_secrets.write_key(paths.secret_key_file(), key)
@@ -274,7 +272,7 @@ class FakeSSHClient:
 
 def test_shared_storage_mismatch_detected():
     """两台类型不一致 → mismatch（假 HA）。"""
-    responses = {
+    _responses = {
         "stat -f -c '%T' /mnt/shared": None,  # 占位，下面按 host 区分
     }
     clients = {
@@ -353,5 +351,5 @@ def test_shared_storage_unwritable_on_probe_failure():
 
 def test_hosts_derived_from_rest_urls():
     assert flink_collect._hosts_from_rest_urls(
-        ["http://10.178.8.132:8081", "http://10.178.8.133:8081"]
-    ) == ["10.178.8.132", "10.178.8.133"]
+        ["http://192.0.2.132:8081", "http://192.0.2.133:8081"]
+    ) == ["192.0.2.132", "192.0.2.133"]

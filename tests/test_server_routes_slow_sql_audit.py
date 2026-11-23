@@ -58,7 +58,7 @@ def doris_instance(server_app, project):
             port=9030,
             username="reader",
             password="S3cret-Pass",
-            database="dfr_db",
+            database="demo_db",
             timeout_seconds=10,
             enabled=True,
             note="",
@@ -96,13 +96,13 @@ def _ok_payload(window):
                 [
                     {
                         "group_key": "hash-1",
-                        "db": "dfr_db",
+                        "db": "demo_db",
                         "sql_template": "select * from log_record where content like %s",
                         "exec_count": 129,
                         "max_ms": 2648,
                         "avg_ms": 1100,
                         "scan_rows": 5_700_000_000,
-                        "client_ip": "10.196.104.34",
+                        "client_ip": "203.0.113.34",
                         "first_seen": datetime(2026, 11, 9, 1, 2, 3),
                         "last_seen": datetime(2026, 11, 9, 2, 3, 4),
                     }
@@ -117,9 +117,9 @@ def _ok_payload(window):
                     {
                         "time": datetime(2026, 11, 9, 1, 2, 3),
                         "query_time": 2648,
-                        "db": "dfr_db",
+                        "db": "demo_db",
                         "user": "root",
-                        "client_ip": "10.196.104.34",
+                        "client_ip": "203.0.113.34",
                         "stmt_brief": "select * from t where password='hunter2hunter2'",
                     }
                 ]
@@ -288,7 +288,7 @@ def test_ok_state_renders_all_blocks(admin_client, project, doris_instance, monk
     assert "2.6s" in text                # 最慢
     assert "57.09 亿" in text            # 扫描行数
     assert "慢 SQL 按天分布" in text
-    assert "10.196.104.34" in text       # 客户端
+    assert "203.0.113.34" in text       # 客户端
     assert "97.73%" in text              # 占比 = 129 / 132
     assert "下一页" in text              # 有游标就应出现翻页入口
 
