@@ -25,14 +25,13 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq python3 python3-pip
 
-      - name: 安装依赖（服务端 + 测试 + ruff）
+      - name: 安装依赖（服务端 + 测试 + 质量门禁）
         run: |
-          # 用腾讯云 PyPI 镜像（与 Dockerfile 同源）：默认 pypi.org 在本机网络下
-          # 偶发超时，build isolation 拉 setuptools 失败会让 CI 无故红。
-          PIP_INDEX_URL='https://mirrors.cloud.tencent.com/pypi/simple/'
+          # 默认使用公开 PyPI；内网 runner 可通过工作流环境覆盖 PIP_INDEX_URL。
+          PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.org/simple/}"
           export PIP_INDEX_URL
           python3 -m pip install --break-system-packages --upgrade pip
-          python3 -m pip install --break-system-packages -e '.[server,test]'
+          python3 -m pip install --break-system-packages -e '.[server,test,security]'
 
       - name: ruff lint 门禁（规则集见 pyproject [tool.ruff]）
         run: ruff check .
@@ -68,8 +67,16 @@ jobs:
       - name: 开源就绪总门禁
         run: bash scripts/check_opensource_gate.sh
 
-      - name: 全量离线测试
-        run: python3 -m pytest -q
+      - name: 依赖漏洞扫描
+        run: pip-audit --strict
+
+      - name: 全量离线测试与覆盖率
+        run: >-
+          python3 -m pytest -q
+          --cov=iims_server
+          --cov-report=term-missing
+          --cov-report=xml
+          --cov-fail-under=90
 
   # ── CI-B：Docker 镜像构建 + 29 项冒烟（宿主环境，需 docker CLI）──────
   docker-smoke:
@@ -134,15 +141,20 @@ jobs:
       - name: 全量离线测试
         run: |
           apt-get update -qq && apt-get install -y -qq python3 python3-pip
-          export PIP_INDEX_URL='https://mirrors.cloud.tencent.com/pypi/simple/'
-          python3 -m pip install --break-system-packages -e '.[server,test]'
+          export PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.org/simple/}"
+          python3 -m pip install --break-system-packages -e '.[server,test,security]'
           python3 -m pytest -q
 
       - name: 构建 sdist / wheel
         run: |
-          export PIP_INDEX_URL='https://mirrors.cloud.tencent.com/pypi/simple/'
-          python3 -m pip install --break-system-packages build
+          export PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.org/simple/}"
           python3 -m build
+
+      - name: wheel 安装冒烟
+        run: python3 scripts/smoke_wheel.py "$(find dist -name '*.whl' -print -quit)"
+
+      - name: 生成制品校验和
+        run: sha256sum dist/* > dist/SHA256SUMS
 
       - name: 上传制品
         uses: actions/upload-artifact@v4

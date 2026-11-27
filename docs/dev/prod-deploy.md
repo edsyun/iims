@@ -1,13 +1,13 @@
 # IIMS 服务端生产部署手册
 
-> 本手册面向**生产环境部署**，基于 Jenkins 已完成 Docker 镜像构建的场景。
+> 本手册面向**生产环境部署**，基于 release workflow 已完成 Docker 镜像构建的场景。
 > 从"拿到镜像"到"服务上线"的完整步骤，复制粘贴即可执行。
 
 ---
 
 ## 1. 发布包内容
 
-从 Jenkins 构建产物中获取以下文件（通常为一个 `.tar.gz` 压缩包）：
+从 release workflow 或镜像仓库获取以下文件：
 
 | 文件 | 说明 |
 | --- | --- |
@@ -15,10 +15,9 @@
 | `docker-compose.yml` | Docker Compose 编排配置 |
 | `docker-entrypoint.sh` | 容器启动脚本（init + serve） |
 | `pyproject.toml` | 项目元数据与依赖声明 |
-| `iims/` | 核心巡检引擎（纯 Python，无 Qt） |
 | `iims_server/` | 服务端（FastAPI + SQLite + 模板） |
 
-**压缩包命名规范**：`iims-server-{版本号}.tar.gz`（如 `iims-server-1.0.0.tar.gz`）
+**压缩包命名规范**：`iims-server-{版本号}.tar.gz`（如 `iims-server-2.0.0.tar.gz`）
 
 ---
 
@@ -33,7 +32,7 @@
 | docker compose | v2+ | 最新稳定版 |
 | 磁盘 | 5 GB 可用空间 | 20 GB+（报告累积） |
 | 内存 | 1 GB | 2 GB+ |
-| 网络 | 能访问 `mirrors.aliyun.com`（仅构建时） | — |
+| 网络 | 能访问公开 PyPI 或配置的企业镜像（仅构建时） | — |
 
 ### 2.2 网络要求
 
@@ -58,12 +57,12 @@ sudo chown -R $USER:$USER /etc/iims /var/lib/iims
 
 ```bash
 # 从构建机上传到目标服务器（替换实际路径）
-scp iims-server-1.0.0.tar.gz user@server:/tmp/
+scp iims-server-2.0.0.tar.gz user@server:/tmp/
 
 # 登录服务器后解压
 cd /opt
 sudo mkdir -p iims
-sudo tar xzf /tmp/iims-server-1.0.0.tar.gz -C /opt/iims/
+sudo tar xzf /tmp/iims-server-2.0.0.tar.gz -C /opt/iims/
 sudo chown -R $USER:$USER /opt/iims
 ```
 
@@ -291,7 +290,8 @@ docker compose down -v               # ⚠️ 删卷（清掉 iims.db + secret.k
 
 | 变量 | 默认值 | 用途 |
 | --- | --- | --- |
-| `IIMS_VERSION` | `1.1.6` | `docker-compose.yml` 中镜像 tag，格式 `${IIMS_VERSION:-1.1.6}`；升级时改 `.env` 或命令行 `IIMS_VERSION=x.y.z docker compose up -d` 拉新镜像 |
+| `IIMS_IMAGE_REPOSITORY` | `local/iims` | 完整镜像仓库路径；生产环境必须在 `.env` 中设置 |
+| `IIMS_VERSION` | `2.0.0` | `docker-compose.yml` 中镜像 tag，格式 `${IIMS_VERSION:-2.0.0}`；升级时改 `.env` 或命令行 `IIMS_VERSION=x.y.z docker compose up -d` 拉新镜像 |
 | `IIMS_ADMIN_PASSWORD` | — | 首次启动建超管的口令（**只在库里还没有用户时用**） |
 | `IIMS_ADMIN_USERNAME` | `admin` | 首个超管用户名 |
 | `IIMS_AUTO_INIT` | `1` | `1` = 首次启动自动 init；之后改 `0` 避免每次重启重跑 |
@@ -304,7 +304,7 @@ docker compose down -v               # ⚠️ 删卷（清掉 iims.db + secret.k
 > **镜像 tag 与源码版本的关系**：应用版本号唯一来源是 `iims_server/__init__.py` 的 `__version__`
 > （`AGENTS.md` §2 第 7 条），`/about`、`/site` 徽标、报告页脚、配置包信封与打包产物都从它派生。
 > `IIMS_VERSION` 只是**镜像 tag**，随发版一起 bump，不是第二处版本来源。升级前先确认
-> Jenkins 已产出对应 tag 的镜像；镜像尚未产出时，在 `.env` 里显式写
+> release workflow 已产出对应 tag 的镜像；镜像尚未产出时，在 `.env` 里显式写
 > `IIMS_VERSION=<已发布的 tag>`，否则 `docker compose up -d` 会去拉一个不存在的镜像。
 
 ---

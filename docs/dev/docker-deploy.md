@@ -5,9 +5,9 @@
 
 ## 1. 一次性准备
 
-### 1.1 构建机能上网（能访问阿里云 PyPI 镜像）
+### 1.1 构建机能上网（默认访问公开 PyPI）
 
-依赖由 builder 阶段从 `mirrors.aliyun.com` **在线**装（见 `Dockerfile` 第 45-50、63-67 行），
+依赖由 builder 阶段在线安装（默认使用公开 PyPI，可用 `PYPI_INDEX_URL` 覆盖），
 所以构建机必须能出去；装不动就是网络问题，不是镜像问题。
 
 > 早先这里是"先 `pip download -d dist/wheels` 备本地 wheels，再用 `--find-links` 离线构建"，
@@ -58,6 +58,8 @@ docker compose up -d
 
 | 变量 | 作用 | 默认 |
 | --- | --- | --- |
+| `IIMS_IMAGE_REPOSITORY` | 完整镜像仓库路径；生产环境必须设置 | `local/iims` |
+| `IIMS_VERSION` | 镜像 tag | `2.0.0` |
 | `IIMS_ADMIN_PASSWORD` | 首次启动建超管的口令（**只在库里还没有用户时用**，之后可不设） | — |
 | `IIMS_ADMIN_USERNAME` | 首个超管用户名 | `admin` |
 | `IIMS_AUTO_INIT` | `1` = 首次启动自动 init；之后改 `0` 避免每次重启重跑 | `1` |
@@ -209,7 +211,7 @@ docker compose down -v               # ⚠️ 删卷（清掉 iims.db + secret.k
 | `/healthz` 200 但 `/readyz` 503 | `docker compose exec iims python -m iims_server doctor` | 看哪项 ✗：数据目录不可写 / 密钥权限不是 0600 / 库 schema 落后 |
 | 登录后 303 回 `/login` | `docker compose exec iims grep IIMS_COOKIE_SECURE /proc/1/environ` | 内网 HTTP 必须设 `IIMS_COOKIE_SECURE=0` |
 | 端口冲突 | `ss -tlnp | grep ':8642'` 或 `lsof -i :8642` | 改 `compose.yml` 的 `ports:` 前半段（**不要**改后半段，那是容器内端口） |
-| `pip install` 失败：超时 | `docker build` 时仍走外网 | 构建机需能访问 `mirrors.aliyun.com`；`Dockerfile` 已带 `--retries 5 --timeout 120`，网络差可再调大 |
+| `pip install` 失败：超时 | `docker build` 时仍走外网 | 构建机需能访问 PyPI，或用 `--build-arg PYPI_INDEX_URL=...` 指向企业镜像；`Dockerfile` 已带重试与超时 |
 | 镜像 > 300 MB | `docker history iims-server:dev --no-trunc` | 当前 286 MB 已合规；超过即触发优化策略见 §7.8.4 |
 
 ## 7. 反代契约（公司 nginx 同机部署）

@@ -27,7 +27,7 @@
 ```bash
 # 1. 解压到服务器
 sudo mkdir -p /opt/iims
-sudo tar xzf iims-server-1.0.0.tar.gz -C /opt/iims/
+sudo tar xzf iims-server-2.0.0.tar.gz -C /opt/iims/
 
 # 2. 准备数据目录
 sudo mkdir -p /etc/iims /var/lib/iims
@@ -94,5 +94,6 @@ docker compose exec iims python -m iims_server doctor
 
 ## 技术支持
 
-- 仓库：`https://git.example.com/<org>/psp-iims.git`
-- 分支：日常开发在 `develop`
+- 仓库地址：以项目发布页配置为准，不在部署包中写死
+- 镜像仓：通过 `.env` 的 `IIMS_IMAGE_REPOSITORY` 配置
+- 分支：公开仓默认分支与日常开发分支以仓库设置为准

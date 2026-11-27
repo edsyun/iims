@@ -68,7 +68,7 @@ iims-server init-admin --password '…'           # ✗ 会被 argparse 拒绝�
 iims-server init            # 初始化数据目录 / 库 / 密钥，并在库里还没有用户时建首个超管
 iims-server init-admin      # 只建首个超管；**仅当库里还没有用户时可用**（已有用户 → 退出码 1）
 iims-server migrate         # 升级 schema；库版本比程序新时按降级保护**拒绝**（退出码 1）
-iims-server doctor          # 自检：Python(3.11) / 依赖 / 目录 / 库 schema / 密钥 / 时区
+iims-server doctor          # 自检：Python(>=3.11) / 依赖 / 目录 / 库 schema / 密钥 / 时区
 iims-server serve           # 起 uvicorn（单 worker；--host / --port / --log-level）
 ```
 
@@ -336,21 +336,20 @@ docker compose exec iims grep -E 'IIMS_COOKIE_SECURE' /proc/1/environ  # 登录�
 
 ### 7.8 构建与启动（首装与日常）
 
-> 容器化部署构建的核心矛盾：**依赖下载慢、网络不稳定**（PyPI 超时是真实痛点）。
-> 解决思路——**阿里云 PyPI 镜像 + 分层缓存**，让首次构建稳定、再次构建秒级完成。
-> 构建**需要网络**（能访问 `mirrors.aliyun.com`）；本地 wheels 离线构建已移除，原因见 §7.8.1。
+> 容器化部署构建需要在线下载依赖；默认使用公开 PyPI，也支持通过 `PYPI_INDEX_URL`
+> 指向企业镜像。BuildKit 分层缓存用于缩短重复构建时间，本地 wheels 离线构建已移除，原因见 §7.8.1。
 
 #### 7.8.1 首次构建
 
 ```bash
 cd <项目根目录>
-docker compose up -d --build      # 首次约 1-3 分钟（apt + 从阿里云装依赖）
+docker compose up -d --build      # 首次约 1-3 分钟（apt + 在线安装依赖）
 ```
 
 **构建怎么拿依赖**：
 - `Dockerfile` 第 63-67 行是 `pip install --prefix=/install '.[server]'`，源由 `PIP_INDEX_URL`
-  指向阿里云（第 45-50 行）；`--retries 5 --timeout 120` 是给网络抖动留的余量。
-- **构建机必须能访问 `mirrors.aliyun.com`**。装不动是网络问题，不是镜像本身的问题。
+  指向公开 PyPI（可用构建参数覆盖）；`--retries 5 --timeout 120` 是给网络抖动留的余量。
+- **构建机必须能访问 PyPI 或配置的企业镜像**。装不动是网络问题，不是镜像本身的问题。
 - 早先的做法是"先在宿主机 `pip download -d dist/wheels`，再用 `--find-links=/wheels` 离线装"，
   **已移除**：那份目录 gitignore、别人 clone 不到，构建行为随机器而异；还得人工跟
   `pyproject.toml` 保持同步（实测漏过 `paramiko`，而 pip 找不到时**静默回退联网**——
@@ -368,7 +367,7 @@ docker compose up -d --build
 
 # 仅修改代码（未改 pyproject.toml）：同上，全部命中缓存
 
-# 修改依赖（增删 pyproject.toml 或 requirements）：直接重建即可（会重新从阿里云解析）
+# 修改依赖（增删 pyproject.toml 或 requirements）：直接重建即可（会重新从配置的索引解析）
 docker compose up -d --build
 ```
 
@@ -398,17 +397,17 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='NewPass!' iims \
 
 | 策略 | 实现位置 | 效果 |
 | --- | --- | --- |
-| apt 源换阿里云 | Dockerfile 第 39-43 行 | 避开 `deb.debian.org` 超时 |
-| pip 走阿里云 PyPI 镜像 | Dockerfile 第 45-50 行 | 避开 PyPI 超时；**构建因此需要网络** |
+| apt 使用 Debian 官方源 | Dockerfile 第 39-43 行 | 保持基础镜像默认来源；企业环境可在构建机统一配置镜像 |
+| pip 使用公开 PyPI（可覆盖） | Dockerfile 第 45-50 行 | **构建需要网络**；企业环境可传 `PYPI_INDEX_URL` |
 | 源代码与 pyproject.toml 同层 COPY | Dockerfile 第 55-57 行 | 避免 `iims_server.__version__` 解析失败 |
-| `--no-cache-dir` + `--no-compile` | Dockerfile 第 63 行 | 不留 pip 缓存层（旧版 ~16 MB）、不写 `.pyc` |
+| BuildKit pip 缓存挂载 + `--no-compile` | Dockerfile 第 63 行 | 缓存不进入镜像层、不写 `.pyc` |
 | `--retries` / `--timeout` 放宽 | Dockerfile 第 63-67 行 | 国内网络单次抖动不至于整轮构建失败 |
 | **多阶段构建**（builder → runtime） | Dockerfile 第 36、77 行 | 构建期产物不进最终镜像（实测 361MB → 286MB）；**pip / setuptools 仍来自基础镜像**（~11.7 MB、`pip --version` 可用），不是被多阶段删掉的 |
 | 清理 `__pycache__` / `tests` / `*.pyc` | Dockerfile 第 71-74 行 | site-packages 69 MB → 51 MB；运行时压根用不到测试集 |
 | 安装到独立 prefix `/install` 后再 COPY | Dockerfile 第 66、94 行 | 装包与运行解耦，运行时镜像白净 |
 
 **再次构建时间对比**（2026-09 重新打包实测）：
-- 首次构建：~3 分钟（含 apt 与从阿里云装依赖，下载量约 40 MB；网络差会更久）
+- 首次构建：~3 分钟（含 apt 与在线安装依赖，下载量约 40 MB；网络差会更久）
 - 改代码再次构建：~0.4 秒（全部 CACHED）
 - 改 pyproject.toml 后再次构建：~30 秒（builder 阶段仅重装依赖，runtime 阶段全部命中缓存）
 - 改 Dockerfile 后再次构建：~1-2 分钟（runtime 基础层失效）

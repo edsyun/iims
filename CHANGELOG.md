@@ -3,8 +3,9 @@
 面向使用者的版本变更要点；完整提交历史见 `git log`，特性口径以 `docs/designs/` 各设计稿为准。
 版本号唯一来源是 `iims_server/__init__.py` 的 `__version__`（AGENTS.md §2 第 7 条）。
 
-发布机制：Jenkins 从 **master 分支**构建并产出镜像 `registry.example.com/psp/iims:<appVersion>`；
-生产机以 `.env` 的 `IIMS_VERSION` 拉取对应镜像（见 `docs/dev/prod-release-update.md`）。
+发布机制：以 `vX.Y.Z` tag 触发 Forgejo Actions，生成 sdist、wheel 与容器镜像；
+生产机通过 `.env` 的 `IIMS_IMAGE_REPOSITORY` + `IIMS_VERSION` 拉取对应镜像
+（见 `docs/dev/prod-release-update.md`）。
 
 ## 2.0.0（未发布）
 

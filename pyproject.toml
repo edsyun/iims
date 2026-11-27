@@ -4,14 +4,20 @@ name = "iims"
 # 这里用 dynamic 读过来，避免"pyproject 与代码各写一个版本号"的老问题。
 dynamic = ["version"]
 description = "Intelligent Inspection Management System（IIMS）—— 服务端智能巡检系统（HTTPS / 数据库 / 主机 / 中间件 + 告警 + AI 解读）"
+readme = "README.md"
+authors = [{name = "xingchang.zhang", email = "service@ftsyun.com"}]
+keywords = ["inspection", "observability", "monitoring", "operations", "FastAPI"]
 requires-python = ">=3.11"
 # 许可证（2026-11-23 拍板 Apache-2.0）：license-files 让 sdist/wheel 同时携带
 # LICENSE 与 NOTICE（NOTICE 是第三方依赖清单与义务说明的唯一权威）。
-license = {text = "Apache-2.0"}
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 classifiers = [
-    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: POSIX :: Linux",
 ]
 dependencies = [
     "requests>=2.31",
@@ -21,7 +27,7 @@ dependencies = [
     "PyMySQL>=1.1",
     "redis>=5.0",
     # 项目配置包导出/导入的口令加密（scrypt + AES-256-GCM）。
-    # 有 cp311+ 各平台 wheel，不需要 Rust 工具链。
+    # 有 Python 3.11+ 各平台 wheel，不需要 Rust 工具链。
     "cryptography>=45",
 ]
 
@@ -30,7 +36,7 @@ dependencies = [
 iims-server = "iims_server.cli:main"
 
 [project.optional-dependencies]
-# 服务端运行时：全部纯 Python，实测离线闭包 28 个 wheel / 9.3 MB（cp311）。
+# 服务端运行时：全部纯 Python，实测离线闭包 28 个 wheel / 9.3 MB（Python 3.11）。
 # 2.0.0 起桌面 GUI 与独立 CLI 均已移除，不再提供 desktop extra，也不再需要 PySide6 / Nuitka。
 server = [
     "fastapi>=0.115",
@@ -48,7 +54,12 @@ server = [
 test = [
     "pytest>=8",
     "httpx>=0.27",  # fastapi TestClient 依赖它
+    "pytest-cov>=5",
+    "build>=1.2",
     "ruff>=0.17",   # lint 门禁（配置见下方 [tool.ruff]；本地 ruff check . / CI 同一步）
+]
+security = [
+    "pip-audit>=2.7",
 ]
 browser = [
     "playwright>=1.40",
@@ -59,8 +70,6 @@ browser = [
 version = {attr = "iims_server.__version__"}
 
 [tool.setuptools]
-license-files = ["LICENSE", "NOTICE"]
-
 # 必须显式声明包列表：扁平布局下 setuptools 自动发现会把根目录的 assets/ 也当成
 # 顶层包（缺 __init__.py 也不例外），导致 `pip install -e .` 报
 # "Multiple top-level packages discovered"。docs/ 在 setuptools 的默认排除列表里，

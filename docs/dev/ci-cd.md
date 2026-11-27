@@ -8,9 +8,9 @@
 
 | Job | 触发 | 环境 | 内容 |
 | --- | --- | --- | --- |
-| `unit` | push develop / PR / tag v* | 容器 `python:3.11-bookworm` | 依赖安装 → ruff → Qt 禁用 grep → gitleaks（工作树）→ 文档链接 → 版本一致性 → 全量 pytest |
+| `unit` | push develop / PR / tag v* | 容器 `python:3.11-bookworm` | 依赖安装 → ruff → Qt 禁用 grep → gitleaks → 文档链接 → 版本一致性 → pip-audit → 覆盖率 pytest |
 | `docker-smoke` | develop push / tag v* | runner 宿主（需 docker CLI） | compose 端口回环门禁 → build → 起服 → 29 项冒烟 |
-| `release` | tag `v*` | 容器 `python:3.11-bookworm` | 全量测试 → `python -m build` 打包 sdist/wheel → 上传制品 |
+| `release` | tag `v*` | 容器 `python:3.11-bookworm` | 全量测试 → `python -m build` → wheel 安装冒烟 → SHA256 → 上传制品 |
 
 ## 2. Runner 注册（一次性）
 
@@ -35,20 +35,21 @@ act_runner register --instance http://127.0.0.1:3001 --token <令牌> --name mac
 | 全量离线测试 | `python -m pytest -q` | 171+ 测试文件，绝不连真实库 / 发真实请求 |
 | 文档链接 | `python3 scripts/check_doc_links.py` | README / AGENTS / docs 相对链接 |
 | 版本一致性 | `python3 scripts/check_version_consistency.py` | `__version__` / CHANGELOG / compose 三处一致 |
-| 密钥扫描 | `gitleaks detect --no-git --redact -c .gitleaks.toml` | 全历史扫描（`--no-git` 去掉）在本地跑一次 |
+| 密钥扫描 | `gitleaks detect --no-git --redact -c .gitleaks.toml` | PR 扫工作树；发布前另跑一次全历史扫描 |
+| 依赖漏洞 | `pip-audit --strict` | 运行时与服务端依赖无已知漏洞 |
+| 覆盖率 | `pytest --cov=iims_server --cov-fail-under=90` | 行覆盖率基线 90%，只升不降 |
 | Qt 禁用 | AGENTS.md §2 的 grep 规则 | core 绝不 import Qt |
 | 开源就绪总门禁 | `bash scripts/check_opensource_gate.sh` | 汇总以上 + 许可证 + 敏感面（排除清单感知） |
 
-**覆盖率基线（2026-11-23 实测，`pytest --cov=iims_server`）**：**行覆盖 90%**（25,500 语句 / 2,430 未覆盖）。
-基线之上只升不降；百分比阈值门禁待覆盖率稳定运行一个迭代后设定。
+**覆盖率门禁**：当前以行覆盖率 90% 为最低线；新增能力必须提供离线测试，覆盖率下降时 CI 失败。
 
 ## 4. tag 与发布规范
 
 - 公开仓口径：**`vX.Y.Z`**（带 v 前缀；与 CI 的 `refs/tags/v*` 匹配）。内部历史 tag
   （`0.4.0` / `1.0.0` / `1.1.6`）不带 v，属历史遗留，新 tag 一律带 v。
 - 首个公开版本建议 `v2.0.0`（与内部版本号对齐，体现 2.0.0 服务端唯一形态断代）。
-- 内部生产镜像发布走 Jenkins 服务端配置（`Jenkinsfile` 已于 2026-11-23 移出版本库），
-  与本仓 Forgejo CI 互不影响。
+- 生产镜像与 Python 制品由 tag release job 统一生成；仓库地址和镜像地址通过环境变量配置，
+  不依赖仓库外部的内部流水线配置。
 
 ## 5. 分支保护建议（Gitee 公开仓建立后启用）
 
@@ -58,6 +59,5 @@ act_runner register --instance http://127.0.0.1:3001 --token <令牌> --name mac
 
 ## 6. 已知豁免（不视为失败）
 
-- `docker-compose.yml` 镜像地址仍为内网 registry → 提示词 3 生成公开仓时换 `<<REGISTRY>>` 占位。
 - `docs/user-guide/user-manual/images/` 28 张截图未逐张核验 → 排除清单默认排除。
 - ruff 扩展规则（I / UP / B…）未启用 → 存量 1762 条，清理单独立项后逐步放开。

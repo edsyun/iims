@@ -1,7 +1,8 @@
 services:
   iims:
     build: .
-    image: docker.tcc-cloud.com/psp/iims:${IIMS_VERSION:-2.0.0}
+    # 公开默认值只用于本地构建；生产环境必须在 .env 设置真实镜像仓地址。
+    image: ${IIMS_IMAGE_REPOSITORY:-local/iims}:${IIMS_VERSION:-2.0.0}
     restart: unless-stopped
     logging:
       driver: json-file
@@ -17,7 +18,7 @@ services:
       # **静默无效**（改了没反应，最难查）。
       IIMS_CONTEXT_PATH: ${IIMS_CONTEXT_PATH-/iims}
       TZ: Asia/Shanghai
-      IIMS_COOKIE_SECURE: "0"
+      IIMS_COOKIE_SECURE: ${IIMS_COOKIE_SECURE-0}
       IIMS_ADMIN_PASSWORD: ${IIMS_ADMIN_PASSWORD:-}
       IIMS_ADMIN_USERNAME: ${IIMS_ADMIN_USERNAME:-}
       IIMS_AUTO_INIT: ${IIMS_AUTO_INIT:-1}

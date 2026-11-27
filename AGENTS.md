@@ -12,7 +12,7 @@
 | [`docs/dev/pitfalls.md`](docs/dev/pitfalls.md) | 易踩的坑全表（都真实发生过） |
 | [`docs/dev/server-ops.md`](docs/dev/server-ops.md) | 服务端运维（目录布局、密钥、备份、导入临时目录、nginx、Docker） |
 | [`docs/dev/v1.1-incremental-acceptance-checklist.md`](docs/dev/v1.1-incremental-acceptance-checklist.md) | **新能力增量真机验收清单**（主动告警 / SMTP / 时序 / K8s / CMDB / 证书；v1.0 验收稿已归档，不再作为当前出口判据） |
-| [`docs/dev/prod-deploy.md`](docs/dev/prod-deploy.md) | **生产部署手册**（从拿到 Jenkins 构建产物到服务上线） |
+| [`docs/dev/prod-deploy.md`](docs/dev/prod-deploy.md) | **生产部署手册**（从拿到 release workflow 构建产物到服务上线） |
 | [`docs/dev/prod-release-update.md`](docs/dev/prod-release-update.md) | **生产环境发布更新手册**（已上线环境的版本更新：路线选择 / 备份 / 迁移 / 验证 / 回滚；镜像 tag 走 `.env` 的 `IIMS_VERSION`、迁移必须 `--entrypoint python` 覆盖 entrypoint） |
 | [`docs/dev/report-layout.md`](docs/dev/report-layout.md) | 报告 HTML 布局（V2 概览区 / 卡片 / `<details>` / 预览沙箱） |
 | [`docs/designs/2026-09-11-database-metrics-monitoring-design.md`](docs/designs/2026-09-11-database-metrics-monitoring-design.md) | 指标口径、阈值、边界 |
@@ -536,7 +536,7 @@ python3.11 -m venv .venv311 && .venv311/bin/pip install -e '.[server,test]'   # 
 .venv311/bin/python -m pytest -q -k "alert or timeseries or retention or smtp or slow_sql or trend or overview"
 
 # Docker 容器化部署（详见 docs/dev/server-ops.md §7.8）
-# 依赖由 pip 从阿里云 PyPI 镜像**在线**装进 builder 阶段（构建机需能访问 mirrors.aliyun.com）；
+# 依赖由 pip 从公开 PyPI（或 `PYPI_INDEX_URL` 指定的企业镜像）**在线**装进 builder 阶段；
 # 早先"本地 dist/wheels + --find-links 离线构建"的做法已移除，别再往 Dockerfile 里加回来。
 docker compose up -d --build                               # 构建并启动（首次 ~3min，再次 <1s）
 docker compose ps                                          # 查看容器状态（应 healthy）

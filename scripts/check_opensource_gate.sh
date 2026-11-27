@@ -2,7 +2,6 @@
 # 开源就绪门禁（2026-11-23）：按「暂不公开、按公开标准开发」策略，
 # 在内部 develop 上持续校验「随时可拷出公开」的状态。CI 步骤见 .forgejo/workflows/ci.yml。
 # 已知豁免（不视为失败）：
-# - docker-compose.yml 镜像地址仍指向内网 registry（提示词 3 生成公开仓时换 <<REGISTRY>> 占位）
 # - docs/user-guide/user-manual/images/ 28 张截图未逐张核验（排除清单 exclude_dirs_review）
 # - docs/plans/ docs/prompts/ docs/_archive/ 整目录为内部区（公开仓不携带，不参与本扫描）
 set -euo pipefail
@@ -15,7 +14,9 @@ skip() { echo "⚠️  $1（跳过）"; }
 
 # 1. 许可证三件套
 [ -f LICENSE ] && [ -f NOTICE ] && ok "LICENSE / NOTICE 就位" || bad "LICENSE / NOTICE 缺失"
-grep -q 'license = {text = "Apache-2.0"}' pyproject.toml && ok "pyproject 许可证元数据" || bad "pyproject 缺 license 元数据"
+grep -Eq 'license = ("Apache-2\.0"|\{text = "Apache-2\.0"\})' pyproject.toml \
+  && ok "pyproject 许可证元数据" \
+  || bad "pyproject 缺 license 元数据"
 
 # 2. 敏感面扫描（公开保留区；宽口径）
 PATTERNS='tcc-cloud|cdf-|dfrhn|dfr_db|dfr-|\b10\.(178|190|191|196|233)\.|中免|三亚|Fts-|possvc|posstore'
@@ -29,6 +30,11 @@ HITS=$(grep -nE "$PATTERNS" $SCOPE 2>/dev/null | grep -v "已撤销\|已移除\|
 
 # 3. 文档链接
 python3 scripts/check_doc_links.py >/dev/null 2>&1 && ok "文档链接零断链" || bad "文档存在断链（跑 python3 scripts/check_doc_links.py 看清单）"
+
+# 3.1 公开发布配置不得依赖内部地址或未完成的联系方式
+python3 scripts/check_public_placeholders.py >/dev/null 2>&1 \
+  && ok "公开地址与占位符已清理" \
+  || bad "公开区仍有内部地址或占位符"
 
 # 4. 版本一致性
 python3 scripts/check_version_consistency.py >/dev/null 2>&1 && ok "版本四处一致" || bad "版本不一致（跑 python3 scripts/check_version_consistency.py 看现值）"

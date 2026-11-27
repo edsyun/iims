@@ -75,5 +75,5 @@ assert "<td>订单库</td><td>MySQL</td><td>8.0.36</td>" in html
 约束见 [`browser-testing.md`](browser-testing.md)，逐模块用例清单与覆盖矩阵见
 [`playwright-functional-testcases.md`](playwright-functional-testcases.md)。
 
-本仓库**没有**配置 linter / formatter（`pyproject.toml` 里无 ruff / black 配置），
-不要凭空发明 lint 命令。
+本仓库已配置 `ruff` 作为 lint 门禁（规则见 `pyproject.toml` 的 `[tool.ruff]`），
+本地可运行 `ruff check .`；格式化暂未作为独立门禁接入。

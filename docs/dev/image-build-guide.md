@@ -10,16 +10,15 @@ cd /Users/zhangxc/workspace/pspprj/psp-iims
 
 # 构建并推送（仓库地址必须显式提供，避免误推到占位域名）
 IIMS_REGISTRY='<镜像仓地址>' IIMS_IMAGE_NAMESPACE=psp IIMS_IMAGE_NAME=iims \
-DOCKER_USERNAME=jenkins DOCKER_PASSWORD='<镜像仓访问凭据，从镜像仓控制台获取>' \
-    ./scripts/build_and_push.sh 1.0.0-Beta
+DOCKER_USERNAME='<镜像仓用户名>' DOCKER_PASSWORD='<镜像仓访问凭据>' \
+    ./scripts/build_and_push.sh 2.0.0
 
 # 只构建，不推送（调试用）
-DOCKER_USERNAME=jenkins DOCKER_PASSWORD='<镜像仓访问凭据，从镜像仓控制台获取>' \
-    ./scripts/build_and_push.sh 1.0.0-Beta --no-push
+./scripts/build_and_push.sh 2.0.0 --no-push
 
 # 自定义标签
-DOCKER_USERNAME=jenkins DOCKER_PASSWORD='<镜像仓访问凭据，从镜像仓控制台获取>' \
-    ./scripts/build_and_push.sh 1.0.1-RC1
+DOCKER_USERNAME='<镜像仓用户名>' DOCKER_PASSWORD='<镜像仓访问凭据>' \
+    ./scripts/build_and_push.sh 2.0.1
 ```
 
 `--no-push` 默认生成本地标签 `local/psp/iims:<TAG>`；推送时由 `IIMS_REGISTRY`、
@@ -30,7 +29,7 @@ DOCKER_USERNAME=jenkins DOCKER_PASSWORD='<镜像仓访问凭据，从镜像仓�
 | 项目 | 要求 |
 |------|------|
 | Docker | 29+（Docker Desktop 4.77+ 已验证） |
-| 网络 | 构建机能访问 `mirrors.aliyun.com`（apt + PyPI） |
+| 网络 | 构建机能访问 Debian 官方源与 PyPI；企业环境可通过构建参数配置镜像 |
 | 认证 | 远程仓库用户名 + 密码（通过环境变量传入） |
 
 ### 2.1 Docker Desktop socket 路径
@@ -49,10 +48,10 @@ macOS Docker Desktop 的 socket 不在 `/var/run/docker.sock`，而在：
 
 ```bash
 # ✅ 推荐：环境变量（不落 history、不进 argv）
-DOCKER_USERNAME=jenkins DOCKER_PASSWORD='<镜像仓访问凭据，从镜像仓控制台获取>' ./scripts/build_and_push.sh
+DOCKER_USERNAME='<镜像仓用户名>' DOCKER_PASSWORD='<镜像仓访问凭据>' ./scripts/build_and_push.sh
 
 # ❌ 不推荐：命令行参数（ps 可见）
-docker login registry.example.com -u jenkins -p '<镜像仓访问凭据>'
+docker login <registry-host> -u '<用户名>'
 ```
 
 ## 3. 构建流程详解
@@ -64,7 +63,7 @@ docker login registry.example.com -u jenkins -p '<镜像仓访问凭据>'
 ```
 ┌─────────────────────────────────────────────┐
 │  阶段 1：builder (python:3.11-slim)          │
-│  · apt 换阿里云源                            │
+│  · apt 使用 Debian 官方源                    │
 │  · pip install --prefix=/install '.[server]' │
 │  · 清理 __pycache__ / tests / *.pyc          │
 └─────────────────────────────────────────────┘
@@ -72,7 +71,7 @@ docker login registry.example.com -u jenkins -p '<镜像仓访问凭据>'
 ┌─────────────────────────────────────────────┐
 │  阶段 2：runtime (python:3.11-slim)          │
 │  · 复制 /install → /usr/local               │
-│  · 复制源码 → /app/iims, /app/iims_server   │
+│  · 复制源码 → /app/iims_server              │
 │  · 创建非 root 用户 (uid 10001)              │
 │  · EXPOSE 8642                               │
 └─────────────────────────────────────────────┘
@@ -163,7 +162,7 @@ DOCKER_CONFIG="${DOCKER_TMP_CONFIG}" docker push "${FULL_IMAGE}"
 | `Keychain Error (100001)` | macOS keychain 不可用 | 脚本自动使用临时 config 目录绕过 |
 | `context "desktop-linux": context not found` | Docker Desktop 上下文未初始化 | 检查 socket 路径是否正确 |
 | `dial unix /var/run/docker.sock: no such file` | Docker 未运行 | 启动 Docker Desktop |
-| `pip install` 超时 | 构建机无法访问阿里云 PyPI | 检查网络，Dockerfile 已带 `--retries 5 --timeout 120` |
+| `pip install` 超时 | 构建机无法访问 PyPI 或企业镜像 | 检查网络，Dockerfile 已带 `--retries 5 --timeout 120` |
 | 推送失败：`unauthorized` | 认证信息错误或仓库权限不足 | 检查 `DOCKER_USERNAME` / `DOCKER_PASSWORD` |
 | 镜像体积 > 300 MB | 异常（当前 286 MB） | 检查是否误 COPY 了构建产物到 runtime 阶段 |
 

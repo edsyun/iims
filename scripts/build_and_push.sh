@@ -36,8 +36,8 @@ if [[ "${2:-}" == "--no-push" ]]; then
     BUILD_NO_PUSH="yes"
 fi
 
-if [[ "$BUILD_NO_PUSH" == "no" && ( -z "${IIMS_REGISTRY:-}" || "$REGISTRY" == "registry.example.com" ) ]]; then
-    echo "❌ 错误: 推送前必须设置有效的 IIMS_REGISTRY（不能使用占位域名 registry.example.com）。"
+if [[ "$BUILD_NO_PUSH" == "no" && ( -z "${IIMS_REGISTRY:-}" || "$REGISTRY" == "local" || "$REGISTRY" == *.example.com ) ]]; then
+    echo "❌ 错误: 推送前必须设置有效的 IIMS_REGISTRY（不能使用占位域名）。"
     exit 1
 fi
 
@@ -163,15 +163,22 @@ build_remotely() {
     scp -r "${TEMP_DIR}"/* "${REMOTE_HOST}:/tmp/iims-build/" 2>/dev/null
 
     echo "  正在远程构建镜像 ..."
-    SSH_AUTH="${DOCKER_USERNAME:+DOCKER_USERNAME=${DOCKER_USERNAME} DOCKER_PASSWORD=${DOCKER_PASSWORD}}"
-    ssh "${REMOTE_HOST}" "cd /tmp/iims-build && DOCKER_BUILDKIT=1 ${SSH_AUTH} docker build \
-        -t '${FULL_IMAGE}' \
+    REMOTE_IMAGE_Q=$(printf '%q' "${FULL_IMAGE}")
+    ssh "${REMOTE_HOST}" "cd /tmp/iims-build && DOCKER_BUILDKIT=1 docker build \
+        -t ${REMOTE_IMAGE_Q} \
         -f Dockerfile \
         ." 2>&1
 
     if [[ "$BUILD_NO_PUSH" == "no" ]]; then
         echo "  正在远程推送镜像到 ${REGISTRY} ..."
-        ssh "${REMOTE_HOST}" "${SSH_AUTH} docker push '${FULL_IMAGE}'" 2>&1
+        if [[ -n "$DOCKER_USERNAME" && -n "$DOCKER_PASSWORD" ]]; then
+            REMOTE_REGISTRY_Q=$(printf '%q' "${REGISTRY}")
+            REMOTE_USER_Q=$(printf '%q' "${DOCKER_USERNAME}")
+            printf '%s' "$DOCKER_PASSWORD" | ssh "${REMOTE_HOST}" \
+                "docker login ${REMOTE_REGISTRY_Q} --username ${REMOTE_USER_Q} --password-stdin" 2>&1
+        fi
+        ssh "${REMOTE_HOST}" "docker push ${REMOTE_IMAGE_Q}" 2>&1
+        ssh "${REMOTE_HOST}" "docker logout ${REGISTRY}" >/dev/null 2>&1 || true
     fi
 
     # 清理远程临时文件
@@ -189,8 +196,8 @@ push_image() {
         exit 0
     fi
 
-    if [[ -z "${IIMS_REGISTRY:-}" || "${REGISTRY}" == "registry.example.com" ]]; then
-        echo "❌ 错误: 推送前必须设置有效的 IIMS_REGISTRY（不能使用占位域名 registry.example.com）。"
+    if [[ -z "${IIMS_REGISTRY:-}" || "${REGISTRY}" == "local" || "${REGISTRY}" == *.example.com ]]; then
+        echo "❌ 错误: 推送前必须设置有效的 IIMS_REGISTRY（不能使用占位域名）。"
         exit 1
     fi
 

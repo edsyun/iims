@@ -321,13 +321,14 @@ def _cmd_doctor(args) -> int:
 
     print(f"IIMS 服务器版 自检（iims-server {version_string()}）")
 
-    # 1) Python 版本：目标解释器是**钉死的 3.11**（离线 wheel 按 cp311 打包），
-    #    所以这里刻意用失败而不是警告——3.12/3.14 上装 cp311 的 wheel 本来就装不上。
+    # 1) Python 版本：项目声明支持 Python 3.11 及以上；wheel 是纯 Python 的
+    #    ``py3-none-any``，所以补丁版本和更高的 Python 3 小版本都可以运行。
     version = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    supported_python = sys.version_info[:2] >= (3, 11)
     report(
-        sys.version_info[:2] == (3, 11),
+        supported_python,
         f"Python 版本 {version}",
-        "" if sys.version_info[:2] == (3, 11) else "服务端目标版本是 3.11，离线 wheel 按 cp311 打包",
+        "" if supported_python else "服务端要求 Python 3.11 或更高版本",
     )
 
     # 2) 服务端依赖齐备

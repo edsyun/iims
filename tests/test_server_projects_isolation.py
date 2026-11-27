@@ -1755,25 +1755,29 @@ def test_every_project_route_names_its_path_param_project_id():
 
 
 def test_bundle_router_is_included_before_projects_router(server_app):
-    """``app.routes`` 里 ``routes_bundle.router`` 的包装对象下标必须**小于** projects 的。
+    """bundle 的具体路由必须在 projects 的通配路由之前注册。
 
-    **本环境实测（fastapi 0.141.1 / starlette 1.6.0）**：``include_router`` 产出的是
-    ``fastapi.routing._IncludedRouter`` 包装对象（``path is None``、没有 ``.routes``，只有
-    ``.original_router``）⇒ 不能按 ``route.path`` 找 ``APIRoute``。这里用
-    ``getattr(r, "original_router", r)`` 解包（两种布局都成立）再按 **``is``** 找下标。
+    FastAPI 在不同版本中会把 ``include_router`` 保留成包装对象，或直接展开为
+    ``APIRoute``；endpoint 模块归属在两种布局中都稳定，因此不绑定框架私有对象。
     """
     app = server_app[0]
-    originals = [getattr(route, "original_router", route) for route in app.routes]
-    assert originals, "app.routes 是空的：create_app 没挂任何路由？"
+    assert app.routes, "app.routes 是空的：create_app 没挂任何路由？"
 
-    def index_of(target) -> int | None:
-        return next((i for i, candidate in enumerate(originals) if candidate is target), None)
+    def first_endpoint_index(module_name: str) -> int | None:
+        return next(
+            (
+                i
+                for i, route in enumerate(app.routes)
+                if getattr(getattr(route, "endpoint", None), "__module__", None) == module_name
+            ),
+            None,
+        )
 
-    bundle_index = index_of(routes_bundle.router)
-    projects_index = index_of(routes_projects.router)
+    bundle_index = first_endpoint_index(routes_bundle.__name__)
+    projects_index = first_endpoint_index(routes_projects.__name__)
     # **先断言两条都找到了**，别让裸 index() 的 ValueError 当护栏。
-    assert bundle_index is not None, "app.routes 里找不到 routes_bundle.router 的包装对象"
-    assert projects_index is not None, "app.routes 里找不到 routes_projects.router 的包装对象"
+    assert bundle_index is not None, "app.routes 里找不到 routes_bundle 的 endpoint"
+    assert projects_index is not None, "app.routes 里找不到 routes_projects 的 endpoint"
     assert bundle_index < projects_index, (
         f"routes_bundle 必须在 routes_projects **之前** include（否则 /projects/import 会被 "
         f"/projects/{{project_id}} 吞掉）：bundle 下标 {bundle_index}，projects 下标 {projects_index}"

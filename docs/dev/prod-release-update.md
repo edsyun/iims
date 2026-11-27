@@ -16,7 +16,7 @@
 | 路线 | 前提 | 生产机上的动作 |
 | --- | --- | --- |
 | **A：源码发布包**（文档化默认路线） | 构建侧已用 `scripts/make_release.sh` 产出 `iims-server-{版本}.tar.gz` | 上传解压替换 `/opt/iims` → 服务器上 `docker compose build` → 迁移 → 起服 |
-| **B：镜像仓库拉取** | Jenkins（或手动推送）已把镜像推到 `registry.example.com/psp/iims:<tag>` | `.env` 改 tag → `docker compose pull` → 迁移 → 起服 |
+| **B：镜像仓库拉取** | release job（或手动推送）已把镜像推到 `${IIMS_IMAGE_REPOSITORY}:<tag>` | `.env` 配置镜像仓与 tag → `docker compose pull` → 迁移 → 起服 |
 
 **不要混用两条路线**：compose 里同时写了 `build: .` 与 `image:`，`docker compose up -d --build`
 会用**本地构建**覆盖同名镜像 tag——刚 pull 下来的镜像被顶掉，"路线 B"就悄悄变成了"路线 A"。
@@ -25,16 +25,14 @@
 **镜像 tag 机制**（`docker-compose.yml`）：
 
 ```yaml
-image: registry.example.com/psp/iims:${IIMS_VERSION:-1.1.6}
+image: ${IIMS_IMAGE_REPOSITORY}:${IIMS_VERSION:-2.0.0}
 ```
 
 - compose 里的默认值可能**落后于** `iims_server/__init__.py` 的 `__version__`（版本号唯一来源，
   AGENTS.md §2 第 7 条）；**升级时必须在生产 `.env` 里显式写 `IIMS_VERSION=<新版本>`**。
 - 路线 A 不 bump 的后果：新镜像顶着旧 tag 构建，旧镜像被覆盖——回滚只能靠旧 tarball 重新构建。
 - 路线 B 不 bump 的后果：`pull` 拉的还是旧版本——"升级完成"其实什么都没换。
-- ⚠️ `scripts/build_and_push.sh` 的默认镜像名是 `psp/psp-iims`，与 compose 引用的
-  `psp/iims` **不一致**（Jenkinsfile 构建的 `psp/iims:<appVersion>` 才与 compose 一致）。
-  手动推镜像前先核对镜像名，推错了 compose 永远拉不到。
+- 镜像仓地址只从 `IIMS_IMAGE_REPOSITORY` 读取；手动推送和 compose 拉取必须使用同一完整地址。
 
 ---
 
@@ -45,10 +43,10 @@ image: registry.example.com/psp/iims:${IIMS_VERSION:-1.1.6}
 | # | 检查项 | 命令 / 位置 |
 | --- | --- | --- |
 | 1 | 版本号已按本次发版意图 bump（唯一来源 `iims_server/__init__.py` 的 `__version__`；buildid 由 `scripts/stamp_build.py` 注入，不要在任何别处写死版本号） | `iims_server/__init__.py` |
-| 2 | `docker-compose.yml` 的默认 tag 与 Jenkinsfile 的 `appVersion` 是否随本次发版 bump——没 bump 也行，但**必须在生产 `.env` 显式设 `IIMS_VERSION`**（见 §1） | `docker-compose.yml` / `Jenkinsfile` |
-| 3 | 走路线 B 时：Jenkinsfile 从 `*/master` 分支构建且 `appVersion` 硬编码——先把发布内容合入 `master` 并 bump `appVersion`，再触发 Jenkins | `Jenkinsfile` |
+| 2 | 生产 `.env` 是否显式设置 `IIMS_IMAGE_REPOSITORY` 与 `IIMS_VERSION` | `.env` / `docker-compose.yml` |
+| 3 | 走路线 B 时，目标 tag 是否已经由 release job 生成并完成校验和 / 签名 | Forgejo Actions 的 tag workflow |
 | 4 | 离线测试全绿（2.0.0 起全仓库无 Qt） | `.venv311/bin/python -m pytest -q` |
-| 5 | 产出发布包（路线 A） | `python3 scripts/make_release.sh` → `dist/iims-server-{版本}.tar.gz`（含 Dockerfile / compose / entrypoint / pyproject / `iims/` / `iims_server/`，**不含 `.env` 与数据**） |
+| 5 | 产出发布包（路线 A） | `python3 scripts/make_release.sh` → `dist/iims-server-{版本}.tar.gz`（含 Dockerfile / compose / entrypoint / pyproject / `iims_server/`，**不含 `.env` 与数据**） |
 | 6 | 本次版本带了哪些新迁移（决定验证重点，见附录 A） | `iims_server/migrations.py` |
 | 7 | 新功能哪些默认关闭（见附录 C）——不配置不影响升级 | 设计稿对应小节 |
 
@@ -60,7 +58,7 @@ image: registry.example.com/psp/iims:${IIMS_VERSION:-1.1.6}
 
 ```bash
 cd /opt/iims
-NEW_VERSION=1.1.6                                        # 本次目标版本
+NEW_VERSION=2.0.0                                        # 本次目标版本
 BACKUP_DIR="/backup/iims/$(date +%Y-%m-%d)-pre-${NEW_VERSION}"
 ```
 
@@ -179,8 +177,8 @@ docker compose up -d
 ```bash
 cd /opt/iims
 
-# 0) 确认 Jenkins 已产出本次 tag 的镜像（IIMS_VERSION 写了没发布的版本号，下一步直接报错）
-docker pull registry.example.com/psp/iims:${NEW_VERSION}   # 拉得到再继续；不造就留给 compose 拉也行
+# 0) 确认 release job 已产出本次 tag 的镜像
+docker pull "${IIMS_IMAGE_REPOSITORY}:${NEW_VERSION}"   # 拉得到再继续
 
 # 1) 停服
 docker compose down
@@ -229,7 +227,7 @@ docker compose ps
 curl -s http://127.0.0.1:8642/healthz   # 期望: ok
 curl -s http://127.0.0.1:8642/readyz    # 期望: ok
 
-# ③ 自检 8 项全过（Python 3.11 / 目录 / 库 schema / 密钥指纹 / 加解密 / 报告目录 / 时区…）
+# ③ 自检 8 项全过（Python >=3.11 / 目录 / 库 schema / 密钥指纹 / 加解密 / 报告目录 / 时区…）
 docker compose exec iims python -m iims_server doctor
 
 # ④ 版本核对：容器内版本号 = 本次目标版本
@@ -302,7 +300,7 @@ docker compose exec iims python -m iims_server doctor
 
 | 现象 | 排查 | 处置 |
 | --- | --- | --- |
-| `pull` 报 manifest unknown | `.env` 的 `IIMS_VERSION` 写了没发布的 tag；或镜像名不是 `psp/iims`（注意 `build_and_push.sh` 默认名是 `psp/psp-iims`） | 确认 Jenkins 已产出该 tag；镜像名以 compose 引用为准 |
+| `pull` 报 manifest unknown | `.env` 的 `IIMS_VERSION` 尚未发布，或 `IIMS_IMAGE_REPOSITORY` 配错 | 确认 release job 已产出该 tag，并核对完整镜像地址 |
 | 容器重启循环，日志「数据库 schema 版本为 X，高于本程序支持的 Y」 | 降级保护触发 | 升级场景：`.env` 的 `IIMS_VERSION` 指错了旧版本，改回新版本；回滚场景：还没恢复备份库，先做 §6 第 2 步 |
 | `docker compose run … migrate` 前台不退出、一直占着终端 | entrypoint 忽略传入参数、把服务起起来了 | 用 `--entrypoint python` 显式覆盖（§4.3），Ctrl+C 停掉误起的那份 |
 | 起 `/healthz` 200 但 `/readyz` 503 | `docker compose exec iims python -m iims_server doctor` | 看哪项 ✗：目录不可写 / 密钥权限 / 库 schema 未迁移（`IIMS_AUTO_INIT=0` 且没显式迁移时典型） |
@@ -339,7 +337,7 @@ docker compose exec iims python -m iims_server doctor
 | — | — | 35 | ai_slow_sql_advice（慢 SQL AI 建议） |
 | — | — | 36 | user_default_project（首页默认项目） |
 
-## 附录 B：本次更新内容示例（1.1.6，以 `git log` 为准）
+## 附录 B：本次更新内容示例（以 `git log` 为准）
 
 > 用途：给 §5 的功能抽样提供对照。每次发版更新本附录，或单独成 CHANGELOG。
 

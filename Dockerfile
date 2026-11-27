@@ -4,8 +4,7 @@
 # 目标：< 300 MB（`docker images` 口径）；不装 PySide6。
 #
 # 构建优化（**重新打包**时实测改进）：
-# 1. apt 与 pip 都换国内源，避开 `deb.debian.org` / PyPI 超时（apt 走阿里云；pip 的镜像站
-#    由下方 `ARG PYPI_INDEX_URL` 决定，默认腾讯云——选它的实测数据见那个 ARG 的注释）
+# 1. pip 默认使用公开 PyPI，镜像站可由下方 `ARG PYPI_INDEX_URL` 覆盖
 # 2. **pip 用 BuildKit 缓存挂载**（`RUN --mount=type=cache,target=/root/.cache/pip`）：
 #    源码在装包**之前** COPY，改一行代码就会让装包层失效；有挂载后重装只从本地缓存取 wheel，
 #    不再重下依赖（镜像大小不受影响，挂载点不进层）
@@ -26,8 +25,8 @@
 #  想 `pip check` / `pip list` 排查依赖也没了。多阶段的价值在"构建期产物不落最终镜像"
 #  （见上面第 3 条），**不是**去掉 pip——pip 是基础镜像自带的，多阶段并不会删掉它。
 #
-# **依赖从 PyPI 镜像在线安装**：镜像站由构建参数 `PYPI_INDEX_URL` 决定（见下方 ARG），
-# 构建机必须能访问它（默认 `mirrors.cloud.tencent.com`）。曾经的做法是"先用
+# **依赖从 PyPI 在线安装**：镜像站由构建参数 `PYPI_INDEX_URL` 决定（见下方 ARG），
+# 构建机必须能访问它（默认公开 PyPI）。曾经的做法是"先用
 # `pip download -d dist/wheels` 备一份本地 wheels，再用 `--find-links` 离线安装"，**已移除**，
 # 原因有两条：
 #   · 那份 wheels 目录 gitignore、别人 clone 不到，构建行为随机器而异；还得人工跟
@@ -40,20 +39,13 @@
 # ===== 阶段 1：装包（builder）=====
 FROM python:3.11.15-slim AS builder
 
-# apt 源换阿里云（避免默认源在某些网络下超时）
-RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
-    && sed -i 's|security.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
-    && apt-get update \
+# 使用 Debian 官方源；企业构建机可在基础镜像层统一配置代理或镜像。
+RUN apt-get update \
     && apt-get install -y --no-install-recommends tzdata ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# PyPI 镜像站，**可用构建参数覆盖**：`docker compose build --build-arg PYPI_INDEX_URL=…`
-# （CI 的 `docker build .` 不带参数时会用下面的默认值，换网络不必改 Dockerfile）。
-#
-# 默认从阿里云换成**腾讯云**：同一台构建机实测同一个 wheel（cryptography 50.0.1，3.9 MB）
-# 阿里云 **116.2s** / 腾讯云 1.0s / 清华 1.1s / 华为 1.1s / 中科大 1.5s —— 瓶颈在镜像站本身，
-# 不在带宽（同一个阿里云的 **apt** 源实测 5.8 MB/s，所以下面的 apt 源不用动）。
-ARG PYPI_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple/
+# PyPI 镜像站可覆盖：`docker compose build --build-arg PYPI_INDEX_URL=…`
+ARG PYPI_INDEX_URL=https://pypi.org/simple/
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -97,10 +89,7 @@ RUN find /install -type d -name __pycache__ -prune -exec rm -rf {} + \
 # ===== 阶段 2：运行时（runtime）=====
 FROM python:3.11.15-slim
 
-# apt 源换阿里云（避免默认源在某些网络下超时）
-RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
-    && sed -i 's|security.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
-    && apt-get update \
+RUN apt-get update \
     && apt-get install -y --no-install-recommends tzdata ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
