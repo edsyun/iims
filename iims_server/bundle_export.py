@@ -11,7 +11,7 @@
 - Task 1 的"测试夹具手工把 SQLite 行物化成 JSON"是临时方案，它掩盖了上述真因；本模块
   把数据源换成 DAO，让那种物化操作彻底没机会发生。
 
-本适配器读 SQLite 表（``http_target`` / ``db_instance`` / ``project.feishu_webhook_enc`` /
+本适配器读 SQLite 表（``http_target`` / ``db_instance`` / 项目 webhook 密文 /
 ``host_assets``），按 ``core_bundle`` 期望的格式组装 payload，字段名与 ``build_payload``
 对齐（``tests/test_server_bundle_export.py`` 逐字段比对 key 集合与取值）。**一处刻意的差异**：
 某条实例在库里本来就没有口令密文时，core 会写 ``password: ""``，本适配器**省略该键**——
@@ -108,7 +108,7 @@ def _instance_to_dict(row: DbInstance, *, password: str | None) -> dict:
 
 
 def _share_dict(project: Project, master_key: bytes, *, include_secrets: bool) -> dict[str, str]:
-    """项目的 webhook → core_bundle 期望的 ``{feishu_webhook: "..."}`` 格式。
+    """项目的 webhook → core_bundle 期望的 share 字典格式。
 
     仅 ``include_secrets=True`` 且密文可读时填入；否则空 dict（与
     ``core_bundle._read_share`` 在文件不存在或无 webhook 时的语义一致）。
@@ -116,20 +116,24 @@ def _share_dict(project: Project, master_key: bytes, *, include_secrets: bool) -
     解密走 ``secretstore.decrypt_or_reason``：密钥不可读 / 密文对不上 / 密文为空都返回 ``{}``，
     不向调用方抛——导出动作**绝不应该**因为某一行密文解不开就整个失败。
     """
-    if not include_secrets or not project.feishu_webhook_enc:
+    if not include_secrets:
         return {}
-    ok, value = secretstore.decrypt_or_reason(
-        project.feishu_webhook_enc,
-        master_key,
-        record_id=projects_dao.WEBHOOK_RECORD_ID,
-        project_id=project.slug,
-    )
-    if not ok or not value:
-        _logger.warning(
-            "导出配置包：项目「%s」的飞书 webhook 密文无法解密（该包不含 webhook）", project.slug
+    result: dict[str, str] = {}
+    for field, record_id, key, label in (
+        ("feishu_webhook_enc", projects_dao.WEBHOOK_RECORD_ID, "feishu_webhook", "飞书"),
+        ("wecom_webhook_enc", projects_dao.WECOM_WEBHOOK_RECORD_ID, "wecom_webhook", "企业微信"),
+    ):
+        enc = getattr(project, field, "") or ""
+        if not enc:
+            continue
+        ok, value = secretstore.decrypt_or_reason(
+            enc, master_key, record_id=record_id, project_id=project.slug
         )
-        return {}
-    return {"feishu_webhook": value}
+        if ok and value:
+            result[key] = value
+        else:
+            _logger.warning("导出配置包：项目「%s」的%s webhook 密文无法解密（该包不含该 webhook）", project.slug, label)
+    return result
 
 
 def _host_to_dict(row: AssetInfo, agent: AgentState | None = None) -> dict:

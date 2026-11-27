@@ -47,6 +47,7 @@ from .scope import Scope
 
 __all__ = [
     "WEBHOOK_RECORD_ID",
+    "WECOM_WEBHOOK_RECORD_ID",
     "SMTP_RECORD_ID",
     "ProjectWriteError",
     "ProjectNotFoundError",
@@ -60,6 +61,8 @@ __all__ = [
     "delete",
     "set_webhook_enc",
     "webhook_enc",
+    "set_wecom_webhook_enc",
+    "wecom_webhook_enc",
     "set_smtp_config",
     "smtp_config",
     "SCHEDULE_TIME_RE",
@@ -78,6 +81,9 @@ __all__ = [
 #: 项目 webhook 密文的 AAD 记录标识（`core.secrets.record_aad("feishu_webhook", slug)`）。
 #: Task 10 页面解密（`secretstore.decrypt_or_reason(...)`）必须用**同一个**值。
 WEBHOOK_RECORD_ID = "feishu_webhook"
+
+# 企业微信 webhook 的 AAD 记录标识，不能与飞书共用。
+WECOM_WEBHOOK_RECORD_ID = "wecom_webhook"
 
 #: 项目 SMTP 密码密文的 AAD 记录标识（与 webhook 同模式：AAD 绑 slug）。
 SMTP_RECORD_ID = "smtp_password"
@@ -472,6 +478,49 @@ def webhook_enc(scope: Scope, conn: sqlite3.Connection, project_id: str) -> str:
     if row is None:
         raise ProjectNotFoundError(f"项目不存在：{project_id}")
     return row["feishu_webhook_enc"] or ""
+
+
+def set_wecom_webhook_enc(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    token: str,
+    *,
+    master_key: bytes | None = None,
+    now: datetime | None = None,
+) -> None:
+    """写企业微信 webhook 密文；空串表示显式清空。"""
+    scope.require(project_id)
+    if _fetch(conn, project_id) is None:
+        raise ProjectNotFoundError(f"项目不存在：{project_id}")
+    if token == "":
+        encrypted = ""
+    else:
+        key = secretstore.load_master_key() if master_key is None else master_key
+        if key is None:
+            raise SecretKeyUnavailableError(
+                "密钥不可读，无法加密企业微信 webhook（请检查 IIMS_SECRET_KEY_PATH 与密钥文件）"
+            )
+        encrypted = secretstore.encrypt_secret(
+            token, key, record_id=WECOM_WEBHOOK_RECORD_ID, project_id=project_id
+        )
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE project SET wecom_webhook_enc=?, updated_at=? WHERE slug=?",
+            (encrypted, now_text(now), project_id),
+        )
+
+
+def wecom_webhook_enc(scope: Scope, conn: sqlite3.Connection, project_id: str) -> str:
+    """取企业微信 webhook 密文，不在 DAO 层解密。"""
+    scope.require(project_id)
+    row = _fetch(conn, project_id)
+    if row is None:
+        raise ProjectNotFoundError(f"项目不存在：{project_id}")
+    try:
+        return row["wecom_webhook_enc"] or ""
+    except (KeyError, IndexError):
+        return ""
 
 
 # ---------- 定时采集的调度配置（S4） ----------

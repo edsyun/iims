@@ -66,7 +66,8 @@ from .dao import alert_records as records_dao
 from .dao import alert_rules as rules_dao
 from .dao import alert_snapshots as snapshots_dao
 from .dao.scope import internal_scope
-from . import email_notify
+from . import email_notify, notify, project_notify, wecom_notify
+from .dao import projects as projects_dao
 from .models import now_text
 
 __all__ = [
@@ -723,6 +724,7 @@ def process_alerts_for_run(
         "suppressed": 0,
     }
     all_triggers: list[tuple[AlertTrigger, bool, str]] = []  # (trigger, notified, reason)
+    wecom_batch: list[dict] = []
 
     triggers: list[AlertTrigger] = []
     for host in hosts:
@@ -777,6 +779,7 @@ def process_alerts_for_run(
         notified = False
         notify_error = ""
         notify_channels = []
+        trigger_time = now_text()
 
         metric_label = _family_item_label(trigger.metric)
         email_outcome = email_notify.send_threshold_alert_email(
@@ -787,7 +790,7 @@ def process_alerts_for_run(
             metric_name=metric_label,
             current_value=_format_alert_value(trigger.metric, trigger.value),
             threshold_value=_format_alert_value(trigger.metric, trigger.threshold),
-            trigger_time=now_text(),
+            trigger_time=trigger_time,
         )
         if email_outcome.sent:
             notified = True
@@ -822,6 +825,56 @@ def process_alerts_for_run(
                     "慢 SQL 告警明细快照写入失败（不影响告警）：项目=%s 告警=%s",
                     project_id, alert_id,
                 )
+        wecom_batch.append({
+            "alert_id": alert_id,
+            "level": trigger.level,
+            "object": trigger.ip,
+            "metric": metric_label,
+            "value": _format_alert_value(trigger.metric, trigger.value),
+            "threshold": _format_alert_value(trigger.metric, trigger.threshold),
+            "triggered_at": trigger_time,
+            "notified": notified,
+            "notify_channel": ",".join(notify_channels),
+            "notify_error": notify_error,
+        })
         all_triggers.append((trigger, notified, notify_error))
+
+    # 企业微信按项目/轮次聚合为一条消息；通道失败只更新通知字段，不影响告警结论。
+    if wecom_batch:
+        webhook, _reason = project_notify.decrypt_wecom_webhook(project_id, conn=conn)
+        if webhook:
+            try:
+                project = projects_dao.get(scope, conn, project_id)
+                project_name = project.name if project is not None else project_id
+                content = wecom_notify.build_alert_markdown(
+                    project_name,
+                    wecom_batch,
+                    report_url=notify._report_link(run_id, None),
+                )
+                wecom_notify.send_wecom_webhook(webhook, content)
+            except Exception as exc:  # noqa: BLE001
+                error = f"企微发送失败：{exc}"
+                for item in wecom_batch:
+                    channels = item["notify_channel"]
+                    records_dao.update_notification(
+                        scope, conn, project_id, item["alert_id"],
+                        notified=item["notified"],
+                        notify_channel=channels,
+                        notify_error="；".join(filter(None, (item["notify_error"], error))),
+                    )
+            else:
+                for item in wecom_batch:
+                    channels = [x for x in (item["notify_channel"].split(",") if item["notify_channel"] else []) if x]
+                    was_notified = item["notified"]
+                    if "wecom" not in channels:
+                        channels.append("wecom")
+                    records_dao.update_notification(
+                        scope, conn, project_id, item["alert_id"],
+                        notified=True,
+                        notify_channel=",".join(channels),
+                        notify_error=item["notify_error"],
+                    )
+                    if not was_notified:
+                        result["notified"] += 1
 
     return result

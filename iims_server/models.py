@@ -283,6 +283,8 @@ class Project:
     #: 不指望每个调用点都记得别打印整个对象。``""`` 表示"没有 webhook"。
     #: ⚠️ ``asdict()``/``astuple()`` 会带出密文/明文——别把对象整体序列化进日志或页面。
     feishu_webhook_enc: str = field(default="", repr=False)
+    #: 企业微信消息推送 webhook 密文；明文只在发送适配器调用期间存在。
+    wecom_webhook_enc: str = field(default="", repr=False)
     # SMTP 邮件通知配置（v17 新增）
     smtp_host: str = ""
     smtp_port: int = 465
@@ -315,6 +317,7 @@ class Project:
             note=row["note"] or "",
             enabled=bool(row["enabled"]),
             feishu_webhook_enc=row["feishu_webhook_enc"] or "",
+            wecom_webhook_enc=_get("wecom_webhook_enc") or "",
             smtp_host=_get("smtp_host") or "",
             smtp_port=int(_get("smtp_port") or 465),
             smtp_user=_get("smtp_user") or "",

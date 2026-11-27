@@ -1221,6 +1221,12 @@ ALTER TABLE project ADD COLUMN llm_model_id TEXT NOT NULL DEFAULT '';
 """
 
 
+# 0039：企业微信告警通知。Webhook 属于服务端项目事实，密文绑定项目 slug。
+_M0039_WECOM_ALERT_NOTIFY = """\
+ALTER TABLE project ADD COLUMN wecom_webhook_enc TEXT NOT NULL DEFAULT '';
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -1339,6 +1345,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         38,
         "llm_provider_settings",
         _wrap(38, "llm_provider_settings", _M0038_LLM_PROVIDER_SETTINGS),
+    ),
+    Migration(
+        39,
+        "wecom_alert_notify",
+        _wrap(39, "wecom_alert_notify", _M0039_WECOM_ALERT_NOTIFY),
     ),
 )
 

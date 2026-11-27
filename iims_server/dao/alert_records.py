@@ -33,6 +33,7 @@ __all__ = [
     "count_unsuppressed",
     "update_status",
     "batch_update_status",
+    "update_notification",
 ]
 
 
@@ -121,7 +122,7 @@ def create_record(
         threshold: 阈值。
         level: 告警级别（'warning' | 'critical'）。
         notified: 是否已发送通知。
-        notify_channel: 通知渠道（'feishu' / 'email' / 'feishu,email'）。
+        notify_channel: 通知渠道（'email' / 'wecom' / 'email,wecom'）。
         notify_error: 通知失败原因。
         suppressed: 是否被抑制。
         suppress_reason: 抑制原因。
@@ -161,6 +162,37 @@ def create_record(
             ),
         )
     return cursor.lastrowid
+
+
+def update_notification(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    alert_id: int,
+    *,
+    notified: bool,
+    notify_channel: str,
+    notify_error: str = "",
+    now: datetime | None = None,
+) -> bool:
+    """更新通知结果；只允许作用域内的告警行被更新。"""
+    scope.require(project_id)
+    notified_at = now_text(now) if notified else ""
+    with db.transaction(conn):
+        cursor = conn.execute(
+            """UPDATE alert_records
+               SET notified = ?, notified_at = ?, notify_channel = ?, notify_error = ?
+               WHERE id = ? AND scope = ?""",
+            (
+                1 if notified else 0,
+                notified_at,
+                notify_channel[:100],
+                notify_error[:500] if notify_error else "",
+                alert_id,
+                project_id,
+            ),
+        )
+    return cursor.rowcount > 0
 
 
 def list_recent(
