@@ -27,6 +27,7 @@ scope、``delete`` 只做项目级可见性，一个项目管理员若只挂在 
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import time
 
@@ -56,6 +57,7 @@ from .routes_monitoring import schedule_view
 __all__ = ["router"]
 
 router = APIRouter()
+_logger = logging.getLogger(__name__)
 
 #: 新建 / 删除项目的门槛：**全局**能力（逐条挂在路由上，不挂 router 级——router 级会让
 #: "这条路由到底要什么能力"看不出来，也挂不出项目级能力）。
@@ -805,7 +807,15 @@ def test_webhook(
     try:
         notify_mod._send_feishu(webhook, text)
     except Exception as exc:  # noqa: BLE001 —— 发送失败是**预期内**的运维结果，不是 500
-        return _detail_page(request, conn, scope, project, error=f"测试通知发送失败：{exc}")
+        # 异常可能包含 webhook URL；页面只给固定文案，日志只记录异常类型。
+        _logger.warning("项目 %s 飞书测试通知失败：%s", project.slug, type(exc).__name__)
+        return _detail_page(
+            request,
+            conn,
+            scope,
+            project,
+            error="测试通知发送失败，请检查 webhook 配置或网络",
+        )
 
     audit_dao.record(
         conn,
@@ -896,7 +906,14 @@ def test_wecom_webhook(
             object_type="project", object_id=project_id, project_id=project_id,
             detail={"state": "failed"}, ip=deps.client_ip(request),
         )
-        return _detail_page(request, conn, scope, project, error=f"企业微信测试通知发送失败：{exc}")
+        _logger.warning("项目 %s 企业微信测试通知失败：%s", project.slug, type(exc).__name__)
+        return _detail_page(
+            request,
+            conn,
+            scope,
+            project,
+            error="企业微信测试通知发送失败，请检查 webhook 配置或网络",
+        )
     audit_dao.record(
         conn,
         action="test_wecom_webhook",

@@ -651,6 +651,9 @@ _EXPECTED_WRITE_PATHS = frozenset(
         "/projects/{project_id}/webhook",
         # S4 第三篇：发一条测试通知（验证 webhook 是否可用）
         "/projects/{project_id}/webhook/test",
+        # 企业微信机器人：保存/清空 + 测试通知
+        "/projects/{project_id}/wecom-webhook",
+        "/projects/{project_id}/wecom-webhook/test",
         # v1.1.3 SMTP 邮件通知配置：保存/清空 + 测试邮件
         "/projects/{project_id}/smtp",
         "/projects/{project_id}/smtp/test",
@@ -764,6 +767,10 @@ def _form_for(path: str, world: dict) -> dict:
         "/projects/{project_id}": {"name": "入侵改名", "customer": "", "note": "", "enabled": "1"},
         "/projects/{project_id}/webhook": {"webhook": "https://open.feishu.cn/hook/evil"},
         "/projects/{project_id}/webhook/test": {},
+        "/projects/{project_id}/wecom-webhook": {
+            "webhook": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=evil",
+        },
+        "/projects/{project_id}/wecom-webhook/test": {},
         "/projects/{project_id}/smtp": {
             "host": "smtp.evil.example.com", "port": "465", "user": "evil@example.com",
             "password": "evil", "from_addr": "evil@example.com", "use_tls": "1",

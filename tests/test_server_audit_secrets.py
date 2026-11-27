@@ -67,6 +67,9 @@ SECRET_2 = "FAKE-Pa55w0rd-2-1a2b3c4d5e6f7081"
 SECRET_3 = "FAKE-Pa55w0rd-3-90fe12cd34ab56ef"
 #: 明文 webhook：路径尾巴足够独特（真实 webhook 的 token 也是这个形状）。
 SECRET_WEBHOOK = "https://open.feishu.cn/open-apis/bot/v2/hook/fake-3f9a1c7e5b2d4068"
+SECRET_WECOM_WEBHOOK = (
+    "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=fake-wecom-3f9a1c7e5b2d4068"
+)
 #: 配置包导出用的口令：它会被 POST 到服务端并用于加密，**绝不能**落进审计/日志。
 #: 带 SECRET_1 前缀是为了让"它没进 audit_log"这条断言真的有意义。
 EXPORT_PASSWORD = f"{SECRET_1}-export-pw"
@@ -262,12 +265,14 @@ def _ciphertexts() -> tuple[list[str], list[str]]:
             " WHERE dashboard_password_enc <> ''",
         ):
             password_enc.extend(row["enc"] for row in conn.execute(sql).fetchall())
-        webhook_enc = [
-            row["feishu_webhook_enc"]
-            for row in conn.execute(
-                "SELECT feishu_webhook_enc FROM project WHERE feishu_webhook_enc <> ''"
-            ).fetchall()
-        ]
+        webhook_enc = []
+        for column in ("feishu_webhook_enc", "wecom_webhook_enc"):
+            webhook_enc.extend(
+                row["enc"]
+                for row in conn.execute(
+                    f"SELECT {column} AS enc FROM project WHERE {column} <> ''"
+                ).fetchall()
+            )
         return [value for value in password_enc if value], [
             value for value in webhook_enc if value
         ]
@@ -417,6 +422,27 @@ def _run_every_write(
         == 303
     )
     snapshots.append(_ciphertexts())     # webhook 密文已被持久化
+
+    # ---------- 企业微信 webhook：保存 + 测试（两条审计动作） ----------
+    import iims_server.wecom_notify as _wecom_mod
+    monkeypatch.setattr(_wecom_mod, "send_wecom_webhook", lambda *a, **kw: None)
+    assert (
+        client.post(
+            f"/projects/{slug}/wecom-webhook",
+            data={"csrf_token": token, "webhook": SECRET_WECOM_WEBHOOK},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    snapshots.append(_ciphertexts())     # 企业微信 webhook 密文已被持久化
+    assert (
+        client.post(
+            f"/projects/{slug}/wecom-webhook/test",
+            data={"csrf_token": token},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
 
     # ---------- SMTP 邮件通知配置：保存 + 测试（set_smtp_config / test_smtp 审计） ----------
     # monkeypatch 掉真实 SMTP 发送：测试绝不连真实网络（AGENTS §2.2）
@@ -1401,6 +1427,7 @@ def written(server_client, server_admin, login, world, tmp_path, monkeypatch):
             SECRET_2,
             SECRET_3,
             SECRET_WEBHOOK,
+            SECRET_WECOM_WEBHOOK,
             # 导出配置包的口令：走的是同样的"POST 上来、服务端用一次"的路径，
             # 所以必须和其它明文口令一起被全表扫描盯着。
             EXPORT_PASSWORD,

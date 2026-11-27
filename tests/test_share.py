@@ -259,11 +259,14 @@ def test_send_feishu_webhook_http_error(monkeypatch):
 
 def test_send_feishu_webhook_network_error(monkeypatch):
     def boom(*a, **k):
-        raise share.requests.RequestException("timed out")
+        raise share.requests.RequestException(
+            "timed out for https://open.feishu.cn/hook/secret-token"
+        )
 
     monkeypatch.setattr(share.requests, "post", boom)
-    with pytest.raises(share.ShareError):
+    with pytest.raises(share.ShareError) as exc_info:
         share.send_feishu_webhook("https://open.feishu.cn/hook/abc", "hi")
+    assert "secret-token" not in str(exc_info.value)
 
 
 def test_send_feishu_webhook_invalid_url_does_not_post(monkeypatch):

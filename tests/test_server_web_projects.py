@@ -413,6 +413,70 @@ def test_webhook_is_never_echoed(server_client, world):
     assert WEBHOOK_URL not in detail.text
 
 
+def test_webhook_send_failure_does_not_echo_exception(server_client, world, monkeypatch):
+    """测试通知失败时，底层异常中的 webhook token 不能进入页面。"""
+    from iims_server import notify
+
+    _login_as(server_client, "alice", PASSWORD)
+    token = _csrf(server_client)
+    assert (
+        server_client.post(
+            f"/projects/{world['alpha']}/webhook",
+            data={"csrf_token": token, "webhook": WEBHOOK_URL},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+
+    def fail(_url, _text):
+        raise RuntimeError("connection failed for /hook/plain-secret-token-42")
+
+    monkeypatch.setattr(notify, "_send_feishu", fail)
+    response = server_client.post(
+        f"/projects/{world['alpha']}/webhook/test",
+        data={"csrf_token": _csrf(server_client)},
+    )
+    assert response.status_code == 200
+    assert "测试通知发送失败" in response.text
+    assert "plain-secret-token-42" not in response.text
+
+
+def test_wecom_send_failure_does_not_echo_exception(server_client, world, monkeypatch):
+    """企业微信测试通知失败时也不能把异常内容带回页面。"""
+    from iims_server import project_notify
+
+    _login_as(server_client, "alice", PASSWORD)
+    token = _csrf(server_client)
+    wecom_url = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-secret-token"
+    assert (
+        server_client.post(
+            f"/projects/{world['alpha']}/wecom-webhook",
+            data={"csrf_token": token, "webhook": wecom_url},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+
+    monkeypatch.setattr(
+        project_notify,
+        "decrypt_wecom_webhook",
+        lambda *a, **kw: (wecom_url, ""),
+    )
+    from iims_server import wecom_notify
+
+    def fail(_url, _content):
+        raise RuntimeError("connection failed for test-secret-token")
+
+    monkeypatch.setattr(wecom_notify, "send_wecom_webhook", fail)
+    response = server_client.post(
+        f"/projects/{world['alpha']}/wecom-webhook/test",
+        data={"csrf_token": _csrf(server_client)},
+    )
+    assert response.status_code == 200
+    assert "企业微信测试通知发送失败" in response.text
+    assert "test-secret-token" not in response.text
+
+
 # ---------- 9. 留空不修改 / 显式清空 ----------
 
 
@@ -674,9 +738,10 @@ def test_webhook_password_looking_like_the_status_text_still_shows_set(
     detail = _detail(server_client, slug)
     assert detail.status_code == 200
     assert '<span class="ok-text">已设置</span>' in detail.text
-    # 真口令恰好等于状态文案时，**不能**被渲染成"不可读 / 未设置"
-    assert f'<span class="fail-text">{lookalike}</span>' not in detail.text
-    assert lookalike not in detail.text
+    # 只检查飞书卡片；企业微信卡片的默认「未设置」状态不属于本断言。
+    feishu_card = detail.text.split("<h2>企业微信告警通知</h2>", 1)[0]
+    assert f'<span class="fail-text">{lookalike}</span>' not in feishu_card
+    assert lookalike not in feishu_card
 
 
 def test_webhook_reason_is_not_confused_by_json_layout(server_client, world):

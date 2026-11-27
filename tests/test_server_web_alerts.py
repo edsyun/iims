@@ -331,6 +331,51 @@ class TestTrend:
         bad_metric = server_client.get(base, params={**ok_params, "metric_name": " , "})
         assert bad_metric.status_code == 400
 
+    def test_mixed_timezone_dates_are_normalized(self, server_client, login, world):
+        _login(server_client, login)
+        resp = server_client.get(
+            f"/api/projects/{world['slug']}/metrics/trend",
+            params={
+                "scope": "host", "scope_id": "10.0.0.1", "metric_name": "cpu_usage",
+                "start_date": "2026-01-01",
+                "end_date": "2026-01-02T00:00:00+08:00",
+            },
+        )
+        assert resp.status_code == 200
+
+    def test_time_window_rejects_fractional_day_over_limit(self, server_client, login, world):
+        _login(server_client, login)
+        resp = server_client.get(
+            f"/api/projects/{world['slug']}/metrics/trend",
+            params={
+                "scope": "host", "scope_id": "10.0.0.1", "metric_name": "cpu_usage",
+                "start_date": "2026-01-01T00:00:00",
+                "end_date": "2027-01-02T23:59:59",
+            },
+        )
+        assert resp.status_code == 400
+        assert resp.json()["error"]["code"] == "INVALID_PARAMETER"
+
+
+class TestAlertDateFilters:
+    def test_invalid_date_filter_is_rejected(self, server_client, login, world):
+        _login(server_client, login)
+        resp = server_client.get(
+            f"/api/projects/{world['slug']}/alerts",
+            params={"start_date": "not-a-date", "end_date": "also-not"},
+        )
+        assert resp.status_code == 400
+        assert resp.json()["error"]["code"] == "INVALID_PARAMETER"
+
+    def test_inverted_date_filter_is_rejected(self, server_client, login, world):
+        _login(server_client, login)
+        resp = server_client.get(
+            f"/api/projects/{world['slug']}/alerts",
+            params={"start_date": "2026-01-02", "end_date": "2026-01-01"},
+        )
+        assert resp.status_code == 400
+        assert resp.json()["error"]["code"] == "INVALID_PARAMETER"
+
 
 # ---------- G2 审计补漏：REST 端点必须写审计 ----------
 

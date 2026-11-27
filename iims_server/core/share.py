@@ -106,7 +106,8 @@ def send_feishu_webhook(
             webhook_url.strip(), json=payload, timeout=timeout
         )
     except requests.RequestException as exc:
-        raise ShareError(f"网络请求失败：{exc}") from exc
+        # requests 的异常文本可能包含完整 URL（包括 webhook token），不能回传给页面。
+        raise ShareError("网络请求失败，请稍后重试") from exc
     if response.status_code != 200:
         raise ShareError(f"飞书机器人返回 HTTP {response.status_code}")
     try:

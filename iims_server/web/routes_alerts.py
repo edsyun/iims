@@ -18,7 +18,7 @@ CSRF：**所有写路由都调 ``check_csrf``**（AGENTS.md §3：``/api/agent/*
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -30,7 +30,7 @@ from ..dao import alert_records as records_dao
 from ..dao import audit as audit_dao
 from ..dao import metric_timeseries as ts_dao
 from ..dao.scope import Scope
-from ..models import User
+from ..models import User, parse_text
 from . import deps
 
 __all__ = ["router"]
@@ -60,6 +60,16 @@ def _error(status_code: int, code: str, message: str) -> JSONResponse:
         status_code=status_code,
         content={"error": {"code": code, "message": message}},
     )
+
+
+def _parse_api_datetime(value: str) -> datetime:
+    """解析 API 日期并把 naive 时间归一为本地时区 aware 时间。"""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError
+    parsed = parse_text(value.strip())
+    if parsed is None:
+        raise ValueError
+    return parsed
 
 
 def _record_json(record: records_dao.AlertRecord) -> dict[str, Any]:
@@ -135,14 +145,25 @@ def list_alerts(
     if status is not None and status not in _STATUSES:
         return _error(400, "INVALID_PARAMETER", f"status 必须是 {'/'.join(_STATUSES)} 之一")
 
+    try:
+        start = _parse_api_datetime(start_date) if start_date is not None else None
+        end = _parse_api_datetime(end_date) if end_date is not None else None
+    except ValueError:
+        return _error(400, "INVALID_PARAMETER", "start_date/end_date 必须是 ISO8601 格式")
+    if start is not None and end is not None and end <= start:
+        return _error(400, "INVALID_PARAMETER", "end_date 必须晚于 start_date")
+
+    start_text = start.isoformat(timespec="seconds") if start is not None else None
+    end_text = end.isoformat(timespec="seconds") if end is not None else None
+
     records = records_dao.list_by_filter(
         scope, conn, project_id,
-        level=level, status=status, start_date=start_date, end_date=end_date,
+        level=level, status=status, start_date=start_text, end_date=end_text,
         limit=limit, offset=offset,
     )
     total = records_dao.count_by_filter(
         scope, conn, project_id,
-        level=level, status=status, start_date=start_date, end_date=end_date,
+        level=level, status=status, start_date=start_text, end_date=end_text,
     )
     return {"data": [_record_json(r) for r in records], "total": total, "limit": limit, "offset": offset}
 
@@ -267,13 +288,13 @@ def metrics_trend(
         return _error(400, "INVALID_PARAMETER", "metric_name 含重复项")
 
     try:
-        start = datetime.fromisoformat(start_date)
-        end = datetime.fromisoformat(end_date)
+        start = _parse_api_datetime(start_date)
+        end = _parse_api_datetime(end_date)
     except ValueError:
         return _error(400, "INVALID_PARAMETER", "start_date/end_date 必须是 ISO8601 格式")
     if end <= start:
         return _error(400, "INVALID_PARAMETER", "end_date 必须晚于 start_date")
-    if (end - start).days > _MAX_RANGE_DAYS:
+    if end - start > timedelta(days=_MAX_RANGE_DAYS):
         return _error(400, "INVALID_PARAMETER", f"时间窗口不能超过 {_MAX_RANGE_DAYS} 天")
 
     start_text = start.isoformat(timespec="seconds")
