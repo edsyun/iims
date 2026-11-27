@@ -36,7 +36,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from iims_server.core import project_bundle as core_bundle
 from iims_server.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_verdict
 
-from .. import bundle_export, llm_settings, rbac, secretstore
+from .. import bundle_export, llm_settings, project_notify, rbac, secretstore, wecom_notify
 from ..dao import audit as audit_dao
 from ..dao import host_agent as agent_dao
 from ..dao import host_monitor as host_dao
@@ -161,6 +161,17 @@ def _webhook_state(project: Project) -> tuple[bool, str]:
         project.feishu_webhook_enc,
         secretstore.load_master_key(),
         record_id=projects_dao.WEBHOOK_RECORD_ID,
+        project_id=project.slug,
+    )
+    return ok, ("" if ok else value_or_reason)
+
+
+def _wecom_state(project: Project) -> tuple[bool, str]:
+    """企业微信 webhook 的三态摘要，不把明文放入模板上下文。"""
+    ok, value_or_reason = secretstore.decrypt_or_reason(
+        project.wecom_webhook_enc,
+        secretstore.load_master_key(),
+        record_id=projects_dao.WECOM_WEBHOOK_RECORD_ID,
         project_id=project.slug,
     )
     return ok, ("" if ok else value_or_reason)
@@ -318,6 +329,7 @@ def _detail_page(
     ``smtp_form_values`` 非空时，SMTP 卡片用提交值回显（校验失败场景），密码除外。
     """
     webhook_set, webhook_reason = _webhook_state(project)
+    wecom_set, wecom_reason = _wecom_state(project)
     smtp_ctx = _smtp_context(project, smtp_form_values)
     return render(
         request,
@@ -333,6 +345,8 @@ def _detail_page(
         pending_hosts=len(agent_dao.list_pending(scope, conn, project.slug)),
         webhook_set=webhook_set,
         webhook_reason=webhook_reason,
+        wecom_set=wecom_set,
+        wecom_reason=wecom_reason,
         # SMTP 邮件通知卡片上下文（设计稿 §8.1）
         **smtp_ctx,
         # AI 大模型卡片上下文（迁移 0038）：项目选择 + 生效来源，零密文
@@ -600,6 +614,7 @@ def project_detail(
     project_id: str,
     schedule: str = "",
     smtp: str = "",
+    wecom: str = "",
     llm: str = "",
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
@@ -629,6 +644,12 @@ def project_detail(
         message = "邮件通知配置已清空，不再发送邮件"
     if llm == "saved":
         message = "AI 大模型选择已保存，下一轮 AI 摘要 / 解读生效"
+    if wecom == "saved":
+        message = "企业微信告警通知配置已保存"
+    elif wecom == "cleared":
+        message = "企业微信告警通知配置已清空"
+    elif wecom == "test":
+        message = "企业微信测试通知已发送，请查看群聊"
     return _detail_page(request, conn, scope, project, error=error, message=message)
 
 
@@ -797,6 +818,96 @@ def test_webhook(
         ip=deps.client_ip(request),
     )
     return _detail_page(request, conn, scope, project, message="测试通知已发送，请查看飞书群")
+
+
+# ---------- 企业微信机器人 webhook（密文） ----------
+
+
+@router.post("/projects/{project_id}/wecom-webhook", dependencies=_REQUIRE_EDIT)
+def set_project_wecom_webhook(
+    request: Request,
+    project_id: str,
+    webhook: str = Form(""),
+    clear_webhook: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """设置或清空企业微信消息推送（群机器人）地址。"""
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+    if _checked(clear_webhook):
+        token, state = "", "cleared"
+    elif webhook.strip() == "":
+        return _redirect(request, f"/projects/{project_id}")
+    else:
+        token, state = webhook.strip(), "set"
+        errors = wecom_notify.validate_wecom_webhook(token)
+        if errors:
+            return _detail_page(request, conn, scope, project, error=errors[0])
+    try:
+        projects_dao.set_wecom_webhook_enc(scope, conn, project_id, token)
+    except projects_dao.SecretKeyUnavailableError as exc:
+        return _detail_page(request, conn, scope, project, error=str(exc))
+    audit_dao.record(
+        conn,
+        action="set_project_wecom_webhook",
+        user_id=user.id,
+        object_type="project",
+        object_id=project_id,
+        project_id=project_id,
+        detail={"state": state},
+        ip=deps.client_ip(request),
+    )
+    return _redirect(request, f"/projects/{project_id}?wecom={state if state == 'cleared' else 'saved'}")
+
+
+@router.post("/projects/{project_id}/wecom-webhook/test", dependencies=_REQUIRE_EDIT)
+def test_wecom_webhook(
+    request: Request,
+    project_id: str,
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """向企业微信机器人发送固定测试消息。"""
+    deps.check_csrf(request, csrf_token)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+    webhook, reason = project_notify.decrypt_wecom_webhook(project.slug, conn=conn)
+    if not webhook:
+        audit_dao.record(
+            conn, action="test_wecom_webhook", user_id=user.id,
+            object_type="project", object_id=project_id, project_id=project_id,
+            detail={"state": "failed"}, ip=deps.client_ip(request),
+        )
+        return _detail_page(request, conn, scope, project, error=reason)
+    try:
+        content = f"**IIMS 测试通知**\n> 项目：{project.name}\n> 企业微信告警通知配置可用。"
+        wecom_notify.send_wecom_webhook(webhook, content)
+    except Exception as exc:  # noqa: BLE001
+        audit_dao.record(
+            conn, action="test_wecom_webhook", user_id=user.id,
+            object_type="project", object_id=project_id, project_id=project_id,
+            detail={"state": "failed"}, ip=deps.client_ip(request),
+        )
+        return _detail_page(request, conn, scope, project, error=f"企业微信测试通知发送失败：{exc}")
+    audit_dao.record(
+        conn,
+        action="test_wecom_webhook",
+        user_id=user.id,
+        object_type="project",
+        object_id=project_id,
+        project_id=project_id,
+        detail={"state": "ok"},
+        ip=deps.client_ip(request),
+    )
+    return _redirect(request, f"/projects/{project_id}?wecom=test")
 
 
 # ---------- SMTP 邮件通知配置 ----------

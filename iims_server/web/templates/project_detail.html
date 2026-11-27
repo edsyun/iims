@@ -124,6 +124,38 @@
   </p>
 </section>
 
+<section class="card">
+  <h2>企业微信告警通知</h2>
+  <p>
+    状态：
+    {% if wecom_set | default(false) %}<span class="ok-text">已设置</span>
+    {% else %}<span class="fail-text">{{ wecom_reason | default('未设置') }}</span>
+    {% endif %}
+  </p>
+  {% if can_edit %}
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug }}/wecom-webhook" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field">
+      <span>企业微信机器人 webhook（留空 = 不修改）</span>
+      <input type="password" name="webhook" value="" autocomplete="new-password" maxlength="2048"
+             placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…">
+    </label>
+    <label class="check"><input type="checkbox" name="clear_webhook" value="1"> 清空 webhook（勾选后忽略上面的输入）</label>
+    <button type="submit" class="btn primary">保存</button>
+  </form>
+  {% if wecom_set | default(false) %}
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug }}/wecom-webhook/test" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn">发送测试通知</button>
+  </form>
+  {% endif %}
+  {% endif %}
+  <p class="muted">
+    每轮新告警聚合为一条 Markdown 消息发送到企业微信群；发送失败不影响巡检和告警记录。
+    地址保存后不回显，密文以项目标识做 AAD 绑定入库。
+  </p>
+</section>
+
 {# SMTP 邮件通知卡片：复用 webhook 的交互范式（状态行 + 密码只写不读 + 测试按钮）。
    六态分支一次写齐（含 P1 disabled 预留，当前不可达）；模板按 smtp_state 状态码分支，
    不按文案字符串判断（避免歧义）。密码明文与密文绝不进入模板上下文。

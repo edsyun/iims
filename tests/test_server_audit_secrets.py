@@ -83,6 +83,8 @@ DETAIL_KEYS = {
     "create_project": {"name", "slug", "customer"},
     "update_project": {"changed", "enabled"},
     "set_project_webhook": {"state"},
+    "set_project_wecom_webhook": {"state"},
+    "test_wecom_webhook": {"state"},
     "create_target": {"name", "system"},
     "update_target": {"changed"},
     "delete_target": {"name"},

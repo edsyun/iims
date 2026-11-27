@@ -29,6 +29,7 @@ from .dao.scope import internal_scope
 __all__ = [
     "ProjectNoticeOutcome",
     "decrypt_webhook",
+    "decrypt_wecom_webhook",
     "send_project_notice",
 ]
 
@@ -68,6 +69,23 @@ def decrypt_webhook(slug: str, *, conn: sqlite3.Connection) -> tuple[str, str]:
     except Exception:  # noqa: BLE001 —— 解不开就是"不可用"，别把密文带出去
         _logger.warning("项目 %s 的 webhook 密文解不开（重新保存一次即可）", slug)
         return "", "webhook 密文无法解密（请重新保存一次），跳过通知"
+
+
+def decrypt_wecom_webhook(slug: str, *, conn: sqlite3.Connection) -> tuple[str, str]:
+    """取项目级企业微信机器人 webhook 明文；失败只返回中文原因。"""
+    enc = projects_dao.wecom_webhook_enc(internal_scope(), conn, slug)
+    if not enc:
+        return "", "项目未配置企业微信 webhook，跳过通知"
+    key = secretstore.load_master_key()
+    if key is None:
+        return "", "密钥不可读（IIMS_SECRET_KEY_PATH），无法解密企业微信 webhook，跳过通知"
+    try:
+        return secretstore.decrypt_secret(
+            enc, key, record_id=projects_dao.WECOM_WEBHOOK_RECORD_ID, project_id=slug
+        ), ""
+    except Exception:  # noqa: BLE001
+        _logger.warning("项目 %s 的企业微信 webhook 密文解不开（重新保存一次即可）", slug)
+        return "", "企业微信 webhook 密文无法解密（请重新保存一次），跳过通知"
 
 
 def send_project_notice(

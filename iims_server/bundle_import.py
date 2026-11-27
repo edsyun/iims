@@ -590,7 +590,7 @@ def _write_webhook(
     scope: Scope, conn: sqlite3.Connection, slug: str, incoming: core_bundle.BundleProject,
     *, clear_when_empty: bool, master_key: bytes,
 ) -> None:
-    """写飞书 webhook（与 core 的 share 语义一致：overwrite 整组替换——空值也清空；
+    """写项目 webhook（与 core 的 share 语义一致：overwrite 整组替换——空值也清空；
     merge **只被非空覆盖**，包内为空时保留本地已配置的 webhook）。
 
     密文由 `projects_dao.set_webhook_enc` 加密，密钥来源是 ``apply`` 收到的
@@ -598,9 +598,14 @@ def _write_webhook(
     窗口里不会出现"实例解得开、webhook 解不开"。包内为空且不需要清空时**不写**，
     避免一次无意义的 UPDATE。
     """
-    webhook = str((incoming.share or {}).get("feishu_webhook") or "").strip()
-    if webhook or clear_when_empty:
-        projects_dao.set_webhook_enc(scope, conn, slug, webhook, master_key=master_key)
+    share = incoming.share or {}
+    feishu = str(share.get("feishu_webhook") or "").strip()
+    wecom = str(share.get("wecom_webhook") or "").strip()
+    if feishu or clear_when_empty:
+        projects_dao.set_webhook_enc(scope, conn, slug, feishu, master_key=master_key)
+    # 旧版/无凭据包没有这个键；不能因为升级导入就清空本地新配置。
+    if wecom or (clear_when_empty and "wecom_webhook" in share):
+        projects_dao.set_wecom_webhook_enc(scope, conn, slug, wecom, master_key=master_key)
 
 
 def _translate(exc: Exception, incoming: core_bundle.BundleProject) -> Exception:

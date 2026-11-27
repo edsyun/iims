@@ -8,7 +8,7 @@
   信封头（含 KDF 参数与随机 nonce）整体作为 AAD 参与认证，改一个字节就解不开。
   读取端同时支持明文包（`encrypted: false`），便于测试与手写。
 - **明文导出这条路径不存在**：没有"忘了勾加密导致密码裸奔"的可能。
-- **凭据可剥离**：剥离时 `password` / `feishu_webhook` 键**直接不出现**，
+- **凭据可剥离**：剥离时 `password` / webhook 键**直接不出现**，
   让"没导出密码"在文件里一目了然。
 - **slug 不复用**：包里的 slug 只写进 `source_slug` 作参考，导入一律走
   `projects.create_project()` 重新分配（复用 slug 会继承别人的报告目录）。
@@ -247,7 +247,7 @@ def _read_instances(slug: str) -> list[DbInstance]:
 
 
 def _read_share(slug: str) -> dict[str, str]:
-    """读取某项目的分享配置（只保留非空的 feishu_webhook）。"""
+    """读取某项目的分享配置（只保留已配置的 webhook）。"""
     path = projects.project_dir(slug) / "share.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -255,9 +255,13 @@ def _read_share(slug: str) -> dict[str, str]:
         return {}
     if not isinstance(data, dict):
         return {}
-    webhook = data.get("feishu_webhook")
-    webhook = webhook.strip() if isinstance(webhook, str) else ""
-    return {"feishu_webhook": webhook} if webhook else {}
+    result = {}
+    for key in ("feishu_webhook", "wecom_webhook"):
+        webhook = data.get(key)
+        webhook = webhook.strip() if isinstance(webhook, str) else ""
+        if webhook:
+            result[key] = webhook
+    return result
 
 
 def _generator() -> str:
@@ -479,7 +483,8 @@ def _payload_has_secrets(payload: Mapping) -> bool:
     for entry in payload.get("projects") or []:
         if any(item.get("password") for item in entry.get("db_instances") or []):
             return True
-        if (entry.get("share") or {}).get("feishu_webhook"):
+        share = entry.get("share") or {}
+        if share.get("feishu_webhook") or share.get("wecom_webhook"):
             return True
     return False
 
@@ -557,9 +562,13 @@ def _parse_instance(raw) -> DbInstance | None:
 def _parse_share(raw) -> dict[str, str]:
     if not isinstance(raw, dict):
         return {}
-    webhook = raw.get("feishu_webhook")
-    webhook = webhook.strip() if isinstance(webhook, str) else ""
-    return {"feishu_webhook": webhook} if webhook else {}
+    result = {}
+    for key in ("feishu_webhook", "wecom_webhook"):
+        webhook = raw.get(key)
+        webhook = webhook.strip() if isinstance(webhook, str) else ""
+        if webhook:
+            result[key] = webhook
+    return result
 
 
 def _parse_host_asset(raw) -> HostAsset | None:
