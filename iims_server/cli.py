@@ -17,15 +17,6 @@ from __future__ import annotations
 #: 所有部署方式（裸机、Docker Compose）统一引用此常量。
 DEFAULT_LISTEN_PORT: int = 8642
 
-
-#: 服务端默认监听端口（2026-09-16 用户决议：宿主 8000 常被占用，改用 8642）。
-#: 所有部署方式（裸机、Docker Compose）统一引用此常量。
-DEFAULT_LISTEN_PORT: int = 8642
-
-#: 服务端默认监听端口（2026-09-16 用户决议：宿主 8000 常被占用，改用 8642）。
-#: 所有部署方式（裸机、Docker Compose）统一引用此常量。
-DEFAULT_LISTEN_PORT: int = 8642
-
 import argparse
 import getpass
 import importlib

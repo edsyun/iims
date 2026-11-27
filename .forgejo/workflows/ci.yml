@@ -37,10 +37,16 @@ jobs:
       - name: ruff lint 门禁（规则集见 pyproject [tool.ruff]）
         run: ruff check .
 
-      - name: 无 Qt 依赖硬约束自检（全仓禁止 PySide6 / PyQt）
+      - name: 无 Qt 依赖硬约束自检（复用测试中的完整规则）
         run: |
-          ! grep -rnE "^\s*(import\s+([A-Za-z0-9_.]+,\s*)*(PySide6|PyQt[0-9]?)\b|from\s+(PySide6|PyQt[0-9]?)\b)" \
-            iims_server/ --include=*.py
+          python3 - <<'PY'
+          from pathlib import Path
+          from tests.test_server_package import _qt_offenders
+
+          offenders = _qt_offenders(Path.cwd() / "iims_server")
+          if offenders:
+              raise SystemExit("禁止的 Qt/UI 导入: " + ", ".join(offenders))
+          PY
 
       - name: 安装 gitleaks（容器无预装，按 runner 架构取官方二进制）
         run: |
@@ -58,6 +64,9 @@ jobs:
 
       - name: 版本一致性（__version__ / CHANGELOG / compose 四处）
         run: python3 scripts/check_version_consistency.py
+
+      - name: 开源就绪总门禁
+        run: bash scripts/check_opensource_gate.sh
 
       - name: 全量离线测试
         run: python3 -m pytest -q
@@ -85,21 +94,32 @@ jobs:
 
       - name: 起服并跑 29 项冒烟
         run: |
+          export COMPOSE_PROJECT_NAME="iims-ci-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}"
+          cleanup() {
+            IIMS_HOST_PORT=8643 docker compose -f docker-compose.yml -f .forgejo/docker-compose.ci.yml down -v --remove-orphans || true
+          }
+          trap cleanup EXIT
+
           # runs-on:[host] 的 job 在 runner 容器内部执行，checkout 是容器内路径，
           # 宿主 bind mount 会 "mounts denied"。用 CI override 把三个挂载换成 named
           # volume（daemon 自管理，不涉及宿主路径共享）；8643 端口避让本地常驻服务。
           IIMS_HOST_PORT=8643 \
           IIMS_ADMIN_PASSWORD='CiSecret123' IIMS_ADMIN_USERNAME='ci-admin' \
             docker compose -f docker-compose.yml -f .forgejo/docker-compose.ci.yml up -d
+          ready=0
           for i in $(seq 1 30); do
-            if curl -fs http://127.0.0.1:8643/healthz >/dev/null 2>&1; then break; fi
+            if curl -fs http://127.0.0.1:8643/healthz >/dev/null 2>&1; then ready=1; break; fi
             sleep 2
           done
+          if [ "$ready" -ne 1 ]; then
+            echo "服务未在 60 秒内通过 /healthz"
+            docker compose -f docker-compose.yml -f .forgejo/docker-compose.ci.yml logs --no-color iims || true
+            exit 1
+          fi
           python3 -m pip install requests --break-system-packages
           IIMS_SMOKE_HOST='http://127.0.0.1:8643' \
           IIMS_SMOKE_USER='ci-admin' IIMS_SMOKE_PASSWORD='CiSecret123' \
             python3 scripts/smoke_docker.py
-          docker compose -f docker-compose.yml -f .forgejo/docker-compose.ci.yml down -v
 
   # ── CI-C：tag 发布（vX.Y.Z）：全量测试 + 打包 ──────────────────────
   release:

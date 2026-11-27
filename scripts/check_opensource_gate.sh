@@ -21,7 +21,8 @@ grep -q 'license = {text = "Apache-2.0"}' pyproject.toml && ok "pyproject 许可
 PATTERNS='tcc-cloud|cdf-|dfrhn|dfr_db|dfr-|\b10\.(178|190|191|196|233)\.|中免|三亚|Fts-|possvc|posstore'
 SCOPE=$(git ls-files -- '*.md' '*.py' '*.html' '*.json' '*.sql' '*.yml' '*.toml' '*.sh' '*.css' \
   ':(exclude)docs/plans' ':(exclude)docs/prompts' ':(exclude)docs/_archive' ':(exclude)docker-compose.yml' \
-  ':(exclude)docs/user-guide/user-manual/images' ':(exclude).forgejo' ':(exclude).gitee' ':(exclude).aoci' ':(exclude)docs/reference')
+  ':(exclude)docs/user-guide/user-manual/images' ':(exclude).forgejo' ':(exclude).gitee' ':(exclude).aoci' \
+  ':(exclude)docs/reference' ':(exclude)scripts/check_opensource_gate.sh')
 # 过滤链末项：test_config 守护断言刻意携带客户域名以断言其缺席（not in t.url），不算残留
 HITS=$(grep -nE "$PATTERNS" $SCOPE 2>/dev/null | grep -v "已撤销\|已移除\|已下线\|原 docs/\|not in t.url" || true)
 [ -z "$HITS" ] && ok "公开保留区敏感面零残留（宽口径）" || { bad "敏感面残留："; echo "$HITS" | head -10; }

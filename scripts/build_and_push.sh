@@ -17,9 +17,11 @@
 set -euo pipefail
 
 # --------------------------- 可配置变量 ---------------------------
-REGISTRY="registry.example.com"
-NAMESPACE="psp"
-IMAGE_NAME="psp-iims"
+# 公开仓库未拍板时不设置可推送的默认地址，避免误把镜像发到占位域名。
+# `--no-push` 可使用 local 前缀；真正推送必须显式提供 IIMS_REGISTRY。
+REGISTRY="${IIMS_REGISTRY:-local}"
+NAMESPACE="${IIMS_IMAGE_NAMESPACE:-psp}"
+IMAGE_NAME="${IIMS_IMAGE_NAME:-iims}"
 # 默认标签：从版本号唯一来源派生（iims_server/__init__.py），不再写死字面量。
 IMAGE_TAG="${1:-$(python3 -c 'from iims_server import __version__; print(__version__)')}"
 FULL_IMAGE="${REGISTRY}/${NAMESPACE}/${IMAGE_NAME}:${IMAGE_TAG}"
@@ -32,6 +34,11 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 BUILD_NO_PUSH="no"
 if [[ "${2:-}" == "--no-push" ]]; then
     BUILD_NO_PUSH="yes"
+fi
+
+if [[ "$BUILD_NO_PUSH" == "no" && ( -z "${IIMS_REGISTRY:-}" || "$REGISTRY" == "registry.example.com" ) ]]; then
+    echo "❌ 错误: 推送前必须设置有效的 IIMS_REGISTRY（不能使用占位域名 registry.example.com）。"
+    exit 1
 fi
 
 # 远程主机（可选，用于在目标服务器上构建，解决跨架构问题）
@@ -114,21 +121,12 @@ build_locally() {
     echo ">>> 开始构建镜像: ${FULL_IMAGE}"
     echo "--------------------------------------------"
 
-    if [[ "$BUILD_NO_PUSH" == "yes" ]]; then
-        # 仅构建不推送：用 --load 加载到本地
-        DOCKER_CONFIG="${DOCKER_TMP_CONFIG}" docker build \
-            -t "${FULL_IMAGE}" \
-            -f "${REPO_ROOT}/Dockerfile" \
-            --load \
-            "${REPO_ROOT}"
-    else
-        # 构建并推送：直接推送到远程仓库
-        DOCKER_CONFIG="${DOCKER_TMP_CONFIG}" docker build \
-            -t "${FULL_IMAGE}" \
-            -f "${REPO_ROOT}/Dockerfile" \
-            --push \
-            "${REPO_ROOT}"
-    fi
+    # 先构建到本地，统一由 push_image() 推送，避免构建阶段和收尾阶段重复 push。
+    # --no-push 也复用同一条路径，镜像会保留在本地供调试。
+    DOCKER_BUILDKIT=1 DOCKER_CONFIG="${DOCKER_TMP_CONFIG}" docker build \
+        -t "${FULL_IMAGE}" \
+        -f "${REPO_ROOT}/Dockerfile" \
+        "${REPO_ROOT}"
 
     echo ""
     echo "✅ 镜像构建完成: ${FULL_IMAGE}"
@@ -166,7 +164,7 @@ build_remotely() {
 
     echo "  正在远程构建镜像 ..."
     SSH_AUTH="${DOCKER_USERNAME:+DOCKER_USERNAME=${DOCKER_USERNAME} DOCKER_PASSWORD=${DOCKER_PASSWORD}}"
-    ssh "${REMOTE_HOST}" "cd /tmp/iims-build && ${SSH_AUTH} docker build \
+    ssh "${REMOTE_HOST}" "cd /tmp/iims-build && DOCKER_BUILDKIT=1 ${SSH_AUTH} docker build \
         -t '${FULL_IMAGE}' \
         -f Dockerfile \
         ." 2>&1
@@ -189,6 +187,11 @@ push_image() {
         echo ""
         echo "⏭️  已指定 --no-push，跳过推送。"
         exit 0
+    fi
+
+    if [[ -z "${IIMS_REGISTRY:-}" || "${REGISTRY}" == "registry.example.com" ]]; then
+        echo "❌ 错误: 推送前必须设置有效的 IIMS_REGISTRY（不能使用占位域名 registry.example.com）。"
+        exit 1
     fi
 
     echo ""
@@ -216,7 +219,7 @@ else
     build_locally
 fi
 
-# 推送镜像（仅非 --no-push 模式）
-if [[ "$BUILD_NO_PUSH" == "no" ]]; then
+# 本地构建的镜像由此处推送；远程构建已在目标机完成推送，避免重复。
+if [[ "$BUILD_NO_PUSH" == "no" && -z "$REMOTE_HOST" ]]; then
     push_image
 fi

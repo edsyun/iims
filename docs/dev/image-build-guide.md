@@ -8,7 +8,8 @@
 ```bash
 cd /Users/zhangxc/workspace/pspprj/psp-iims
 
-# 构建并推送（推荐：通过环境变量传入凭据）
+# 构建并推送（仓库地址必须显式提供，避免误推到占位域名）
+IIMS_REGISTRY='<镜像仓地址>' IIMS_IMAGE_NAMESPACE=psp IIMS_IMAGE_NAME=iims \
 DOCKER_USERNAME=jenkins DOCKER_PASSWORD='<镜像仓访问凭据，从镜像仓控制台获取>' \
     ./scripts/build_and_push.sh 1.0.0-Beta
 
@@ -21,7 +22,8 @@ DOCKER_USERNAME=jenkins DOCKER_PASSWORD='<镜像仓访问凭据，从镜像仓�
     ./scripts/build_and_push.sh 1.0.1-RC1
 ```
 
-**默认镜像地址**：`registry.example.com/psp/psp-iims:1.0.0-Beta`
+`--no-push` 默认生成本地标签 `local/psp/iims:<TAG>`；推送时由 `IIMS_REGISTRY`、
+`IIMS_IMAGE_NAMESPACE`、`IIMS_IMAGE_NAME` 组成目标地址。
 
 ## 2. 前置条件
 
@@ -110,7 +112,7 @@ docker login registry.example.com -u jenkins -p '<镜像仓访问凭据>'
 
 ```bash
 DOCKER_CONFIG=/tmp/docker-build-config docker push \
-    registry.example.com/psp/psp-iims:1.0.0-Beta
+    <IIMS_REGISTRY>/<IIMS_IMAGE_NAMESPACE>/<IIMS_IMAGE_NAME>:1.0.0-Beta
 ```
 
 ## 5. 脚本源码
@@ -121,9 +123,9 @@ DOCKER_CONFIG=/tmp/docker-build-config docker push \
 #!/usr/bin/env bash
 set -euo pipefail
 
-REGISTRY="registry.example.com"
-NAMESPACE="psp"
-IMAGE_NAME="psp-iims"
+REGISTRY="${IIMS_REGISTRY:-local}"
+NAMESPACE="${IIMS_IMAGE_NAMESPACE:-psp}"
+IMAGE_NAME="${IIMS_IMAGE_NAME:-iims}"
 IMAGE_TAG="${1:-1.0.0-Beta}"
 FULL_IMAGE="${REGISTRY}/${NAMESPACE}/${IMAGE_NAME}:${IMAGE_TAG}"
 
@@ -137,13 +139,13 @@ fi
 DOCKER_TMP_CONFIG="/tmp/docker-build-config"
 mkdir -p "${DOCKER_TMP_CONFIG}"
 
-# 构建（跳过 --progress，legacy builder 不支持）
-DOCKER_CONFIG="${DOCKER_TMP_CONFIG}" docker build \
+# 构建（Dockerfile 使用 BuildKit cache mount）
+DOCKER_BUILDKIT=1 DOCKER_CONFIG="${DOCKER_TMP_CONFIG}" docker build \
     -t "${FULL_IMAGE}" \
     -f "${REPO_ROOT}/Dockerfile" \
     "${REPO_ROOT}"
 
-# 推送（如需认证，手动写入 config.json）
+# 推送（如需认证，手动写入 config.json；脚本收尾阶段统一执行）
 if [[ -n "$DOCKER_USERNAME" && -n "$DOCKER_PASSWORD" ]]; then
     AUTH_KEY=$(echo -n "${DOCKER_USERNAME}:${DOCKER_PASSWORD}" | base64)
     cat > "${DOCKER_TMP_CONFIG}/config.json" <<EOF
@@ -175,5 +177,5 @@ DOCKER_CONFIG="${DOCKER_TMP_CONFIG}" docker push "${FULL_IMAGE}"
 ## 8. 版本管理
 
 - **版本号唯一来源**：`iims_server/__init__.py` 的 `__version__`（格式 `x.x.x.buildid`）
-- **标签命名**：`registry.example.com/psp/psp-iims:<TAG>`
+- **标签命名**：`<IIMS_REGISTRY>/<IIMS_IMAGE_NAMESPACE>/<IIMS_IMAGE_NAME>:<TAG>`；推送前必须设置 `IIMS_REGISTRY`
 - **构建号**：由 `scripts/stamp_build.py` 从 git 提交数派生，打包产物通过 `_buildinfo.py` 注入
