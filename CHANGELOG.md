@@ -7,9 +7,9 @@
 生产机通过 `.env` 的 `IIMS_IMAGE_REPOSITORY` + `IIMS_VERSION` 拉取对应镜像
 （见 `docs/dev/prod-release-update.md`）。
 
-## 2.0.0（未发布）
+## 2.0.0（2026-11-28）
 
-对应分支 `feature/2.0.0-server-only`。**不兼容变更：只保留服务端一个形态，桌面 GUI 与独立 CLI 均移除。**
+对应 tag `v2.0.0`、分支 `develop`。**不兼容变更：只保留服务端一个形态，桌面 GUI 与独立 CLI 均移除。**
 
 ### 破坏性变更
 
