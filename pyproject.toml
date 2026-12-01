@@ -50,6 +50,12 @@ server = [
     "paramiko>=3.4",
     # 周巡检报告（Excel 导出）：纯 Python，只拖 et_xmlfile 一个小包。
     "openpyxl>=3.1",
+    # 组合鉴别（M1，2026-12-01）：TOTP 与二维码都**不自研**——前者是 RFC 6238 的
+    # 标准实现（含时间步窗口与常量时间比较），后者是纠错码编码，手写只会写出不可扫的图。
+    # 两者均为纯 Python、无 C 扩展：pyotp 仅依赖 stdlib，segno 无运行时依赖
+    # （SVG 输出不需要 Pillow），不改变离线闭包的纯 Python 性质。
+    "pyotp>=2.9",
+    "segno>=1.6",
 ]
 test = [
     "pytest>=8",

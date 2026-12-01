@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}二次验证 · IIMS 服务器版{% endblock %}
+{% block body_class %}login-bg{% endblock %}
+{% block content %}
+{# 登录第二步：输入 6 位动态验证码，或一个一次性恢复码。
+   契约（PRD §8）：显示剩余有效时间、错误后可重试、提供恢复入口；
+   **不提供**"先进入系统"的绕过按钮。 #}
+<button type="button" class="theme-toggle" aria-label="切换深色 / 浅色主题" title="切换深色 / 浅色主题">
+  <svg class="ti ti-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M20 13.5A8.5 8.5 0 0 1 10.5 4a7.5 7.5 0 1 0 9.5 9.5z"/></svg>
+  <svg class="ti ti-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+</button>
+<div class="login-shell login-shell-single">
+  <section class="login-panel">
+    <div class="login-card">
+      <h2>二次验证</h2>
+      <p class="login-tagline">账号 <b>{{ username }}</b> 的密码已通过。请输入验证器上的 6 位动态验证码。</p>
+      {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+      <form method="post" action="{{ (context_path or '') + '/login/step-up' }}" class="form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label class="field">
+          <span>动态验证码</span>
+          <input name="code" inputmode="numeric" autocomplete="one-time-code"
+                 pattern="[0-9 ]{6,8}" maxlength="8" autofocus required
+                 placeholder="6 位数字">
+        </label>
+        <button type="submit" class="btn primary login-submit">验 证</button>
+      </form>
+      <p class="login-help">
+        本次验证窗口有效至 <span class="mono">{{ expires_at }}</span>，超时需重新登录。<br>
+        手机丢失或验证码始终不正确？可在上方输入框里直接填一个<b>恢复码</b>（剩余 {{ recovery_remaining }} 个）；
+        恢复码也用完时，请联系安全管理员发起重置。
+      </p>
+      <p class="login-help">验证码始终不正确时请先确认手机时间已开启自动同步（TOTP 依赖准确时钟）。</p>
+      {# 用普通链接而不是 POST /logout：受限态没有会话，`/logout` 会因未登录而 303 回登录页，
+         行为虽然也对，但会给用户一个"点了没反应"的观感。链接直达登录页更直白。 #}
+      <p class="login-help"><a href="{{ (context_path or '') + '/login' }}">放弃并重新登录</a></p>
+    </div>
+  </section>
+</div>
+{% endblock %}

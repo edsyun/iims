@@ -21,6 +21,8 @@ Copyright 2026 xingchang.zhang
 | python-multipart | Apache-2.0 | 表单解析（server extra） |
 | paramiko | LGPL-2.1 | SSH 采集通道：以动态链接（Python 模块导入）方式使用，未修改其源码，可独立替换 |
 | openpyxl | MIT | Excel 周报渲染（server extra） |
+| pyotp | MIT | TOTP 组合鉴别（server extra） |
+| segno | BSD-3-Clause | 绑定二维码生成（server extra，纯 Python，SVG 输出不需 Pillow） |
 | bcrypt | Apache-2.0 | paramiko 依赖（server extra） |
 | pynacl | Apache-2.0 | paramiko 依赖（server extra） |
 

@@ -24,9 +24,12 @@ from ..models import User
 __all__ = [
     "SESSION_COOKIE",
     "CSRF_COOKIE",
+    "STEPUP_COOKIE",
     "HostAgentAuth",
     "NotAuthenticated",
     "PasswordChangeRequired",
+    "StepUpRequired",
+    "StepUpContext",
     "bearer_token",
     "get_conn",
     "get_master_key",
@@ -34,7 +37,9 @@ __all__ = [
     "get_roles",
     "get_scope",
     "get_capabilities",
+    "get_stepup",
     "check_csrf",
+    "check_stepup_csrf",
     "require",
     "require_host_agent",
     "require_project",
@@ -46,6 +51,14 @@ __all__ = [
 SESSION_COOKIE = "iims_session"
 #: 登录前的 CSRF 双提交 cookie（见 routes_auth）
 CSRF_COOKIE = "iims_csrf"
+#: **受限登录态** cookie（组合鉴别未完成）：值是签名过的**挑战 id**，不是会话 id。
+#: 与会话 cookie 分开是 M1 的结构性隔离——`get_current_user` 只读 `iims_session`，
+#: 所以"未完成第二因子"的浏览器在业务路由上等于未登录，不依赖任何 if 判断。
+STEPUP_COOKIE = "iims_stepup"
+#: 受限态 cookie 的签名有效期上限（秒）。真实有效期以挑战行的 ``expires_at`` 为准；
+#: 这里给一个**上限**是为了让被篡改/超长存在的 cookie 在签名层就失效。
+#: 取 10 分钟 = 挑战最长 5 分钟 + 绑定流程重试余量。
+STEPUP_MAX_AGE_SECONDS = 600
 
 
 class NotAuthenticated(Exception):
@@ -54,6 +67,15 @@ class NotAuthenticated(Exception):
 
 class PasswordChangeRequired(Exception):
     """必须先改密码；异常处理器统一 303 到 /me。"""
+
+
+class StepUpRequired(Exception):
+    """受限态 cookie 缺失/过期/用途不符；异常处理器统一 303 到 /login。
+
+    刻意与会话的 ``NotAuthenticated`` 分开：两者的处置都是回登录页，但原因不同——
+    受限态失败意味着"第二因子流程中断"，需要清掉 ``iims_stepup`` cookie 并提示重新登录；
+    会话失败只是"没登录"。合成一个异常会让排障时分不清用户卡在哪一段。
+    """
 
 
 def context_url(request: Request, path: str) -> str:
@@ -129,6 +151,75 @@ def get_current_user(
     ):
         raise PasswordChangeRequired("请先修改初始密码")
     return user
+
+
+@dataclass(frozen=True)
+class StepUpContext:
+    """受限登录态：一个**未消费、未过期**的挑战 + 它所属的用户。
+
+    ``csrf_token`` 是挑战自己的（与会话的 csrf 不同源）：受限态还没有会话，
+    表单 CSRF 只能绑在挑战上，否则"改密"这一步就裸奔。
+    """
+
+    challenge: object  # dao.mfa.ChallengeRow（此处不 import，避免 web 层依赖 DAO 类型）
+    user: User
+
+    @property
+    def csrf_token(self) -> str:
+        return getattr(self.challenge, "csrf_token", "")
+
+    @property
+    def purpose(self) -> str:
+        return getattr(self.challenge, "purpose", "")
+
+    @property
+    def next_step(self) -> str:
+        return getattr(self.challenge, "next_step", "") or ""
+
+    @property
+    def id(self) -> str:
+        return getattr(self.challenge, "id", "")
+
+
+def get_stepup(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+    master_key: bytes = Depends(get_master_key),
+) -> StepUpContext:
+    """解析 ``iims_stepup`` cookie → 受限态上下文；任一环节不过抛 ``StepUpRequired``。
+
+    校验链：签名 → 未过期（签名 max_age 用挑战 TTL 上限）→ 挑战存在 → 未消费 →
+    未过期 → 用户仍启用。**不校验用途**：用途由各路由自己判（`/login/step-up` 只收
+    ``login``，绑定页只收 ``bind``），集中在这里判会让"用途不符"变成 500。
+    """
+    from ..dao import mfa as mfa_dao
+
+    token = request.cookies.get(STEPUP_COOKIE, "")
+    challenge_id = server_auth.unsign_stepup_id(
+        token, master_key, max_age_seconds=STEPUP_MAX_AGE_SECONDS
+    )
+    if not challenge_id:
+        raise StepUpRequired("受限登录态已失效，请重新登录")
+    challenge = mfa_dao.get_challenge(conn, challenge_id)
+    if challenge is None or challenge.is_consumed or challenge.is_expired():
+        raise StepUpRequired("受限登录态已失效，请重新登录")
+    user = request.app.state.get_user(conn, challenge.user_id)
+    if user is None or not user.enabled:
+        raise StepUpRequired("账号不可用，请重新登录")
+    request.state.stepup = challenge
+    request.state.user = user
+    request.state.csrf_token = challenge.csrf_token
+    return StepUpContext(challenge=challenge, user=user)
+
+
+def check_stepup_csrf(stepup: StepUpContext, submitted: str) -> None:
+    """受限态表单的 CSRF 比对；不通过 → 400（与 ``check_csrf`` 同口径）。
+
+    必须用**挑战自己的** token：受限态没有会话，``check_csrf`` 读
+    ``request.state.session`` 会直接 ``AttributeError``。
+    """
+    if not server_auth.csrf_matches(submitted, stepup.csrf_token):
+        raise HTTPException(status_code=400, detail="表单已过期，请刷新页面重试")
 
 
 def get_principal(

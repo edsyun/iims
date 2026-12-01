@@ -62,6 +62,27 @@ iims-server init                                # 终端里会 getpass 提示两
 iims-server init-admin --password '…'           # ✗ 会被 argparse 拒绝（退出码 2）
 ```
 
+## 3.1 时钟同步（第二因子的硬前提）
+
+TOTP 是按**时间步**校验的：窗口固定为前后各一步（±30 秒，`totp.VALID_WINDOW = 1`），
+**没有放宽入口**——放宽窗口等于放宽重放防线。
+
+因此**服务器与用户手机必须时钟同步**，且服务端时钟漂移超过约 30 秒就会出现
+"用户手机上的码永远不对"的批量故障，而日志里只会看到一串 `mfa_verify_failed`，
+看起来像"用户操作错误"。
+
+```bash
+timedatectl status                # 确认 System clock synchronized: yes
+timedatectl timesync-status       # 看 offset，超过 ±5s 就该处理
+```
+
+容器部署时特别注意：**容器继承宿主时钟**，不要在容器里跑独立 NTP 守护进程。
+宿主（或虚拟化平台）负责同步即可。宿主机时区不影响校验（TOTP 用 UTC 时间步），
+但影响审计日志里的时间可读性，仍应设为 `Asia/Shanghai`。
+
+排查顺序：先 `timedatectl` 看宿主 → 再看用户手机是否开了自动时间 → 最后才怀疑种子。
+**不要**为了"先让用户登进来"去调 `VALID_WINDOW`：那是把故障从"登不进"变成"重放窗口变大"。
+
 ## 4. 日常命令
 
 ```bash
@@ -70,7 +91,28 @@ iims-server init-admin      # 只建首个超管；**仅当库里还没有用户
 iims-server migrate         # 升级 schema；库版本比程序新时按降级保护**拒绝**（退出码 1）
 iims-server doctor          # 自检：Python(>=3.11) / 依赖 / 目录 / 库 schema / 密钥 / 时区
 iims-server serve           # 起 uvicorn（单 worker；--host / --port / --log-level）
+iims-server mfa-issue-permit --username alice --purpose initial_bind --reason "工单 OPS-1234"
 ```
+
+### 4.0 第二因子绑定许可（组合鉴别 M1）
+
+M1 **没有自助绑定入口**：第二因子的种子必须由一个"与目标用户不同的人"签发许可后，
+目标用户才能在登录页扫码绑定。这是 PRD §4.3 第 1 条"独立交付渠道"的最小落点。
+
+```bash
+# 页面通道（推荐）：管理员登录 → 用户管理 → 目标用户行「签发绑定许可」
+# 离线通道（页面不可用 / 唯一管理员丢失验证器时）：
+iims-server mfa-issue-permit --username alice --purpose rebind --reason "工单 OPS-1234"
+```
+
+- **许可明文只出现在那一处**：页面显示一次即丢弃，CLI 只打 stdout。库里只有 sha256 摘要，
+  丢了就重新签一张——没有任何"再显示一次"的入口。
+- `--purpose`：`initial_bind` 只对**从未绑定**的账号有效；`active` / `reset` 状态必须用 `rebind`。
+  用错会被拒（否则一张首绑许可能静默替换掉一个正在用的验证器）。
+- 有效期 30 分钟（`mfa_permit_ttl_minutes`）。签发新许可会作废同一用途的旧许可。
+- CLI 通道用 `issued_by="offline-cli"`，**刻意绕过**"执行人 ≠ 目标"的校验——能登到宿主机
+  就是 root 信任域，再假装校验只是自欺。因此**谁有 shell 谁就能给任何人签许可**，
+  这个命令的使用应进变更审计（`--reason` 建议写工单号）。
 
 - 退出码：`0` 成功 / `1` 环境或自检未通过 / `2` 用法错误（S6 的 `install.sh` 会拿它当门禁）。
 - `init-admin` 绕过所有权限检查，所以"**仅当用户表为空**"是它的安全属性：

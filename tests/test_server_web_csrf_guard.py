@@ -8,6 +8,12 @@
 2. ``routes_auth.py`` 的 ``login_submit``（``POST /login``）：预认证态**没有会话可骑**，
    改用手动双提交校验（``verify_csrf_token`` + ``csrf_matches``）。
 
+第三种合法形态（不算白名单，但同样算"校验了 CSRF"）：``deps.check_stepup_csrf``。
+组合鉴别（M1）的受限登录态**没有会话**，CSRF token 绑在 ``mfa_challenge`` 行上，
+``check_csrf`` 读 ``request.state.session`` 会直接 AttributeError。它做的是同一件事
+（常量时间比对 + 失败 400），只是凭据来源不同，所以计入合法形态而不是放进白名单——
+放进白名单等于让那些路由可以完全不校验。
+
 本测试用 ast 遍历 ``iims_server/web/routes_*.py`` 静态断言：新路由漏调 ``check_csrf``
 即红——不靠人眼。扫描到零文件 / 零写 handler 要响亮失败（防 glob 扫了个空集合，
 与 ``test_every_scoped_dao_function_puts_scope_first_without_default`` 同款防线）。
@@ -32,8 +38,11 @@ WHITELIST: dict[str, set[str]] = {
     "routes_auth.py": {"login_submit"},
 }
 
-#: CSRF 校验的两种合法形态：deps.check_csrf(...) 与 /login 的手动 verify_csrf_token
-CSRF_NAMES = {"check_csrf", "verify_csrf_token"}
+#: CSRF 校验的三种合法形态：
+#: - ``check_csrf``：会话内 CSRF（绝大多数写路由）
+#: - ``verify_csrf_token``：``/login`` 的预认证双提交
+#: - ``check_stepup_csrf``：受限登录态（无会话，token 绑在挑战行上）
+CSRF_NAMES = {"check_csrf", "verify_csrf_token", "check_stepup_csrf"}
 
 #: 非空护栏下界（低于实际规模即说明扫描坏了，与空集合失败同性质）
 MIN_ROUTE_FILES = 15

@@ -38,6 +38,21 @@ DEFAULTS: dict[str, str] = {
     # （today / 7d / 30d）。巡检采集层现读本键；写入端点在 routes_instances
     # （数据库巡检页卡片，EDIT_PROJECT + 审计）。默认近 7 天。
     "slow_sql_window": "7d",
+    # ---- 组合鉴别（M1，2026-12-01，设计 docs/designs/2026-12-01-mfa-identity-design.md）----
+    # 全局模式：prepare（默认，存量兼容）| enforced。**刻意没有**"关闭"这个值——
+    # 强制模式退出只走 PRD §5.3 停服应急，不是普通开关。
+    "mfa_mode": "prepare",
+    # 挑战有效期（分钟）：1–5。写入端做范围校验，越界拒绝。
+    "mfa_challenge_ttl_minutes": "5",
+    # 挑战级失败阈值：3–5（单个挑战作废）
+    "mfa_challenge_max_failures": "5",
+    # 账号级失败阈值：3–5（跨挑战累计，达阈值锁定）
+    "mfa_account_max_failures": "5",
+    # 第二因子锁定时长（分钟）：15–60
+    "mfa_lock_minutes": "15",
+    # 绑定许可有效期（分钟）：固定 30，PRD §4.2 明确"默认 30 分钟"，
+    # 刻意不做成可配项——许可是应急凭据，越短越安全，长于 30 分钟没有正当场景。
+    "mfa_permit_ttl_minutes": "30",
 }
 
 

@@ -56,8 +56,16 @@ AGENTS.md.backup.*
 /pw_shots/
 /pw_test.py
 
+# AI 代理的过程稿（调研 probe 脚本、progress/findings 草稿）与产品策略交付稿。
+# 两者都是"生成过程"，不是代码库的一部分：正式结论已经沉淀进 docs/designs 与 docs/plans，
+# 过程稿留在本地即可（若要归档，走 docs/_archive/ 而不是仓库根）。
+/.planning/
+/deliverables/
+
 # pytest 临时产物（报告 json / 截图 png），一次性调试目录
 /.pytest-tmp/
+# 沙箱里跑 pytest 时显式指定的 TMPDIR 残骸（名字带数字后缀的那几个变体），同样是调试产物
+/.pytest_tmp*/
 /backup/
 /docs/reference/doris/doris_slow_report/
 /docs/reference/mysql/mysql_slow_report/

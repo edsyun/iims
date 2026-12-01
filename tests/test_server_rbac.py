@@ -196,11 +196,17 @@ def test_role_capabilities_cover_only_project_roles():
 
 
 def test_capability_matches_spec_matrix():
-    """能力清单 = 规格 §5.1 的 8 行 **+ S2 Task 10 的 ``MANAGE_PROJECTS``**，不多不少。
+    """能力清单 = 规格 §5.1 的 8 行 **+ 全局动作能力**，不多不少。
 
     ``MANAGE_PROJECTS``（新建 / 删除项目）是 S2 新增的**全局**能力：建 / 删是注册表动作，
-    不属于任何项目，塞进 ``MANAGE_GRANTS`` 会让"项目授权"名不副实。三个项目角色的能力
-    集合**不变**（见 ``test_capability_matrix_is_unchanged`` 与下面的逐角色断言）。
+    不属于任何项目，塞进 ``MANAGE_GRANTS`` 会让"项目授权"名不副实。
+
+    组合鉴别（M1）再加两个**全局**能力，理由见 ``rbac.Capability`` 里的逐条注释：
+    ``MANAGE_IDENTITY_POLICY``（鉴别策略、签发绑定许可）与 ``APPROVE_IDENTITY_REQUEST``
+    （审批职责变更、MFA 重置）**刻意不并进** ``MANAGE_SETTINGS`` / ``MANAGE_USERS``——
+    M2 的职责分离要求它们能被单独移交给"安全管理员"，混进既有能力就没法只移交一项。
+    M1 阶段两者都由 ``is_superadmin`` 短路覆盖，所以三个项目角色的能力集合**不变**
+    （见 ``test_capability_matrix_is_unchanged`` 与下面的逐角色断言）。
     """
     assert frozenset(rbac.Capability) == frozenset(
         {
@@ -208,6 +214,8 @@ def test_capability_matches_spec_matrix():
             rbac.Capability.MANAGE_GRANTS,
             rbac.Capability.MANAGE_SETTINGS,
             rbac.Capability.MANAGE_PROJECTS,
+            rbac.Capability.MANAGE_IDENTITY_POLICY,
+            rbac.Capability.APPROVE_IDENTITY_REQUEST,
             rbac.Capability.EDIT_PROJECT,
             rbac.Capability.CONFIGURE_SCHEDULE,
             rbac.Capability.RUN_INSPECTION,
@@ -217,6 +225,8 @@ def test_capability_matches_spec_matrix():
     )
     # 新增的全局能力必须真的进 GLOBAL_CAPABILITIES（否则项目管理员会拿到它）
     assert rbac.Capability.MANAGE_PROJECTS in rbac.GLOBAL_CAPABILITIES
+    assert rbac.Capability.MANAGE_IDENTITY_POLICY in rbac.GLOBAL_CAPABILITIES
+    assert rbac.Capability.APPROVE_IDENTITY_REQUEST in rbac.GLOBAL_CAPABILITIES
     # 规格 §5.1 的「查看结果与报告」与「下载报告」两行对四个角色**完全同号**，
     # 所以代码里合并成一个 VIEW_REPORTS（没有角色在两行上不同 → 合并是忠实的）。
     assert rbac.ROLE_CAPABILITIES["project_admin"] == frozenset(

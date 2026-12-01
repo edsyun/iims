@@ -36,6 +36,75 @@
   </form>
 </section>
 
+{# 登录安全（组合鉴别 M1）：只显示**状态**，绝不回显种子或已发放的恢复码。 #}
+<section class="card">
+  <h2>登录安全</h2>
+  {% if mfa_new_codes %}
+  <div class="alert warn">
+    <p><strong>新的恢复码（只显示这一次）：</strong>旧的恢复码已全部失效。</p>
+    <ol class="recovery-codes mono">
+      {% for code in mfa_new_codes %}<li>{{ code }}</li>{% endfor %}
+    </ol>
+  </div>
+  {% endif %}
+  {% if mfa_status %}
+  <table class="table info-list">
+    <tbody>
+      <tr><th>第二因子</th>
+        <td>
+          {% if mfa_status.bound %}<span class="tag">已绑定验证器</span>
+          {% elif mfa_status.state == 'reset' %}<span class="tag tag-warn">已被管理员重置，待重新绑定</span>
+          {% elif mfa_status.state == 'pending' %}<span class="tag tag-warn">绑定未完成</span>
+          {% else %}<span class="tag tag-muted">未绑定</span>{% endif %}
+          {% if not mfa_status.enforced %}<span class="muted">（系统当前为准备模式，尚未强制全员启用）</span>{% endif %}
+        </td></tr>
+      {% if mfa_status.bound %}
+      <tr><th>绑定时间</th><td class="mono">{{ mfa_status.activated_at or '—' }}</td></tr>
+      <tr><th>剩余恢复码</th><td>{{ mfa_status.recovery_remaining }} 个</td></tr>
+      {% endif %}
+    </tbody>
+  </table>
+
+  {% if mfa_status.bound %}
+  <h3>重新生成恢复码</h3>
+  <p class="muted">现有恢复码会<b>整组失效</b>，验证器绑定保持不变。需要验证当前密码与一个动态验证码。</p>
+  <form method="post" action="{{ (context_path or '') + '/me/mfa/recovery' }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>当前密码</span>
+      <input name="current_password" type="password" autocomplete="current-password" required></label>
+    <label class="field"><span>动态验证码或一个恢复码</span>
+      <input name="code" autocomplete="one-time-code" required></label>
+    <button type="submit" class="btn">重新生成</button>
+  </form>
+
+  <h3>更换验证器</h3>
+  <p class="muted">更换需要<b>当前密码 + 当前验证器</b>的一个动态验证码（或一个恢复码）。
+    新验证器确认成功前，旧验证器一直可用；确认成功后旧验证器与全部恢复码立即失效，
+    所有会话与 API Token 会被吊销，需要用浏览器重新登录。</p>
+  <form method="post" action="{{ (context_path or '') + '/me/mfa/rebind' }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>当前密码</span>
+      <input name="password" type="password" autocomplete="current-password" required></label>
+    <label class="field"><span>动态验证码或一个恢复码</span>
+      <input name="code" autocomplete="one-time-code" required></label>
+    <button type="submit" class="btn">开始更换</button>
+  </form>
+  {% else %}
+  <h3>绑定验证器</h3>
+  <p class="muted">绑定需要一枚由安全管理员签发的<b>一次性绑定许可</b>（默认 30 分钟有效、只能用一次）。
+    许可由管理员核实你的身份后单独交付，不会与密码出现在同一条通知里。</p>
+  <form method="post" action="{{ (context_path or '') + '/me/mfa/bind' }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>绑定许可</span>
+      <input name="permit" autocomplete="off" required placeholder="粘贴管理员交付的许可字符串"></label>
+    <button type="submit" class="btn primary">开始绑定</button>
+  </form>
+  {% endif %}
+  <p class="login-help">验证码始终不正确时请先确认手机时间已开启自动同步（TOTP 依赖准确时钟）。
+    丢失验证器且恢复码用尽时，请联系安全管理员发起 MFA 重置。</p>
+  {% endif %}
+</section>
+
 {# API Token（迁移 0031）：只读机器凭据，能力跟随本人角色；明文只在创建响应出现一次。 #}
 <section class="card">
   <h2>API Token</h2>

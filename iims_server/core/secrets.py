@@ -60,6 +60,7 @@ __all__ = [
     "KeyExistsError",
     "DecryptError",
     "record_aad",
+    "user_aad",
     "generate_key",
     "write_key",
     "load_key",
@@ -111,6 +112,26 @@ def record_aad(record_id: int | str, project_id: int | str) -> str:
     否则 ``("a:b", "c")`` 与 ``("a", "b:c")`` 会撞成同一个 AAD。
     """
     return f"{record_id}:{project_id}"
+
+
+def user_aad(user_id: str, purpose: str) -> str:
+    """**用户级**秘密的 AAD，唯一构造点：``user:<用户id>:<用途>``。
+
+    为什么必须有它、且不能复用 :func:`record_aad`：MFA 种子是"某个用户的某个用途"的
+    秘密，**没有项目维度**。若把 ``user_id`` 塞进 ``record_aad`` 的 ``project_id`` 位置，
+    产出的 AAD 与项目秘密同形（``<id>:<slug>``），语义上是"把用户冒充成项目"——
+    一旦将来真有一个 slug 等于某个 user_id，两类密文就会互相可解。
+    更现实的问题是可读性：解密失败时看到 ``record_aad`` 调用会先怀疑密钥，而真正的原因是
+    用途错配。前缀 ``user:`` 让两类 AAD 在字节上就不可能相撞。
+
+    ``purpose`` 一经上线**不可修改**（改了已存密文全解不开），与 ``GLOBAL_AAD_SCOPE``
+    同一口径。用户 id 是 ``uuid4().hex``，不含 ``:``，分隔符无歧义。
+    """
+    if not user_id or ":" in user_id:
+        raise ValueError("user_id 必须是非空且不含冒号的标识")
+    if not purpose or ":" in purpose:
+        raise ValueError("purpose 必须是非空且不含冒号的标识")
+    return f"user:{user_id}:{purpose}"
 
 
 def generate_key() -> bytes:
