@@ -662,7 +662,8 @@ CREATE TABLE session (
     ip          TEXT NOT NULL DEFAULT '',
     user_agent  TEXT NOT NULL DEFAULT '',
     revoked     INTEGER NOT NULL DEFAULT 0,
-    created_at  TEXT NOT NULL
+    created_at  TEXT NOT NULL,
+    reauth_at   TEXT NOT NULL DEFAULT ''   -- 迁移 0041：M2 高风险操作的再鉴别时刻
 );
 
 -- [table] slow_sql_history
@@ -938,6 +939,51 @@ CREATE INDEX idx_sync_pair_scope ON sync_pair(scope, enabled);
 -- [index] idx_zk_metrics_query
 CREATE INDEX idx_zk_metrics_query
     ON zk_metrics(scope, node_id, collected_at);
+
+-- =============================================================================
+-- 迁移 0041：职责分离（M2，2026-12-01）
+-- =============================================================================
+
+-- [table] user_global_role（一人一职责：PRIMARY KEY(user_id)）
+CREATE TABLE user_global_role (
+    user_id     TEXT PRIMARY KEY REFERENCES user(id) ON DELETE CASCADE,
+    role_code   TEXT NOT NULL CHECK (role_code IN
+                    ('system_admin','security_admin','audit_admin')),
+    granted_by  TEXT NOT NULL DEFAULT '',
+    granted_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+-- [index] idx_global_role_code
+CREATE INDEX idx_global_role_code ON user_global_role(role_code);
+
+-- [table] approval_request（申请/审批/执行共用一行；target/requested/decided 无外键）
+CREATE TABLE approval_request (
+    id             TEXT PRIMARY KEY,
+    kind           TEXT NOT NULL CHECK (kind IN
+                       ('grant_duty','revoke_duty','disable_user','enable_user',
+                        'delete_user','mfa_reset','identity_policy_change')),
+    target_user_id TEXT NOT NULL DEFAULT '',
+    requested_by   TEXT NOT NULL,
+    payload_json   TEXT NOT NULL,
+    payload_hash   TEXT NOT NULL,
+    status         TEXT NOT NULL CHECK (status IN
+                       ('pending','executed','rejected','expired')),
+    note           TEXT NOT NULL DEFAULT '',
+    decision_note  TEXT NOT NULL DEFAULT '',
+    created_at     TEXT NOT NULL,
+    expires_at     TEXT NOT NULL,
+    decided_by     TEXT NOT NULL DEFAULT '',
+    decided_at     TEXT,
+    executed_at    TEXT
+);
+
+-- [index] idx_approval_pending
+CREATE INDEX idx_approval_pending ON approval_request(status, expires_at);
+
+-- [index] idx_approval_target
+CREATE INDEX idx_approval_target
+    ON approval_request(kind, target_user_id, status);
 
 -- =============================================================================
 -- 种子数据（迁移 0001 自带；若不用 iims-server init 而纯 SQL 建库，请执行）

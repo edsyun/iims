@@ -508,6 +508,47 @@ def verify_factor(
     return VerifyResult(False, "", reason, locked, exhausted)
 
 
+def verify_with_one_off_challenge(
+    conn: sqlite3.Connection,
+    *,
+    user: User,
+    code: str,
+    csrf_token: str,
+    ip: str,
+    user_agent: str,
+    master_key: bytes,
+    now: datetime | None = None,
+) -> VerifyResult:
+    """已登录用户的**一次性再鉴别**：造一个 ``purpose='login'`` 挑战，验完即消费。
+
+    为什么必须造挑战：失败计数、账号锁定、时间步防重放三件事都挂在挑战上；"裸验一次码"
+    等于开一条不计失败次数的旁路（``/me/mfa/rebind`` 的既有实现就是这个理由）。
+    挑战消费由本函数负责——再鉴别成功不需要签发会话，所以没有"消费失败卡死"的窗口。
+    """
+    current = policy(conn)
+    challenge = mfa_dao.create_challenge(
+        conn,
+        user_id=user.id,
+        purpose=mfa_dao.PURPOSE_LOGIN,
+        csrf_token=csrf_token,
+        ttl_minutes=current.challenge_ttl_minutes,
+        ip=ip,
+        user_agent=user_agent,
+        now=now,
+    )
+    result = verify_factor(
+        conn,
+        user=user,
+        challenge=challenge,
+        code=code,
+        master_key=master_key,
+        now=now,
+    )
+    if result.ok:
+        mfa_dao.consume_challenge(conn, challenge.id)
+    return result
+
+
 # ---------- 自助操作 ----------
 
 

@@ -111,10 +111,19 @@ def _project_row(request: Request, conn: sqlite3.Connection, scope: Scope, proje
     """列表一行的展示数据（检查项数由路由分别调两个 DAO 的 ``count_for_project`` 得来——
     ``projects`` DAO 刻意没有 ``count_items``，别在这里自己写 SQL）。"""
     role = _roles(request).get(project.slug, "")
-    if request.state.user.is_superadmin:
+    strict = bool(getattr(request.state, "strict", False))
+    global_role = getattr(request.state, "global_role", None)
+    if request.state.user.is_superadmin and not strict:
         role_label = rbac.ROLE_LABELS["superadmin"]
+    elif role:
+        role_label = rbac.ROLE_LABELS.get(role, role)
+    elif request.state.user.is_superadmin:
+        # 强制模式下旧超管标志只剩兼容数据：如实显示"未迁移"，不误导为仍有权限。
+        role_label = "旧超管（未迁移）"
+    elif global_role:
+        role_label = rbac.GLOBAL_ROLE_LABELS.get(global_role, global_role)
     else:
-        role_label = rbac.ROLE_LABELS.get(role, role or "—")
+        role_label = "—"
     return {
         "slug": project.slug,
         "name": project.name,
@@ -581,6 +590,7 @@ def create_project(
     校验失败 → **200** 重渲染列表 + 中文 error；``slug`` 留空由 ``core`` 分配（``p-000N``）。
     """
     deps.check_csrf(request, csrf_token)
+    deps.require_recent_reauth(request)
     name = name.strip()
     slug = slug.strip()
     if not name:
@@ -1200,6 +1210,7 @@ def delete_project(
     的默认一致）。
     """
     deps.check_csrf(request, csrf_token)
+    deps.require_recent_reauth(request)
     project = projects_dao.get(scope, conn, project_id)
     if project is None:
         return _not_found(request)

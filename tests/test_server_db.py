@@ -341,6 +341,9 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         # v40：组合鉴别（M1）——因子（一账号一行，含候选种子与重置执行人）、
         # 恢复码摘要、一次性绑定许可、登录/绑定/再鉴别挑战
         "user_mfa_factor", "mfa_recovery_code", "mfa_bind_permit", "mfa_challenge",
+        # v41：职责分离（M2）——一人一职责的全局职责表 + 申请/审批/执行共用的审批记录表
+        # （session.reauth_at 只加列，不改表集合）
+        "user_global_role", "approval_request",
     }
     indexes = {
         row["name"]
@@ -397,6 +400,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
             # v40：组合鉴别——按用户找许可/挑战 + 按到期清理（过期行由 clear_expired 扫）
             "idx_mfa_permit_user", "idx_mfa_permit_expires",
             "idx_mfa_challenge_user", "idx_mfa_challenge_expires",
+            # v41：职责分离——按职责统计有效人员 + 待审/按目标查申请
+            "idx_global_role_code", "idx_approval_pending", "idx_approval_target",
         }
     # 列集合比表集合更容易被漏掉：`ALTER TABLE … ADD COLUMN` 加列不改表集合，
     # 只钉表集合的话"v5 没加 enabled"会静默通过。

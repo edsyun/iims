@@ -160,6 +160,7 @@
 | `user_agent` | TEXT | 否 | '' |  | User-Agent |
 | `revoked` | INTEGER | 否 | 0 |  | 是否已吊销 |
 | `created_at` | TEXT | 否 | — |  | 创建时间（ISO8601） |
+| `reauth_at` | TEXT | 否 | '' |  | 最近一次强鉴别时刻（M2 高风险操作 5 分钟窗口；空 = 从未再鉴别） |
 
 **外键**：
 - `user_id` → `user.id` (ON DELETE CASCADE)
@@ -1311,6 +1312,56 @@
 **索引 / 唯一约束**：
 - `idx_llm_model_default` UNIQUE (is_default)
 - `idx_llm_model_provider` (provider_id)
+- 唯一约束（自动索引）(id)
+
+---
+
+## user_global_role
+
+M2 职责分离（迁移 0041）：每个账号至多一个全局职责，`PRIMARY KEY(user_id)` 就是互斥的库层约束。
+
+| 列 | 类型 | 允许 NULL | 默认值 | 主键 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| `user_id` | TEXT | 否 | — | ✓ | 用户 ID（一人一职责） |
+| `role_code` | TEXT | 否 | — |  | system_admin / security_admin / audit_admin |
+| `granted_by` | TEXT | 否 | '' |  | 批准执行人（离线记 offline-cli） |
+| `granted_at` | TEXT | 否 | — |  | 首次授予时间（ISO8601） |
+| `updated_at` | TEXT | 否 | — |  | 最近更新时间（ISO8601） |
+
+**外键**：
+- `user_id` → `user.id` (ON DELETE CASCADE)
+
+**索引 / 唯一约束**：
+- `idx_global_role_code` (role_code)
+- 唯一约束（自动索引）(user_id)
+
+---
+
+## approval_request
+
+M2 审批记录（迁移 0041）：申请 / 审批 / 执行共用一行，`payload_hash` 绑定参数版本。
+`target_user_id` / `requested_by` / `decided_by` 刻意无外键——审批证据要比账号活得久。
+
+| 列 | 类型 | 允许 NULL | 默认值 | 主键 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| `id` | TEXT | 否 | — | ✓ | 申请 ID |
+| `kind` | TEXT | 否 | — |  | grant_duty / revoke_duty / disable_user / enable_user / delete_user / mfa_reset / identity_policy_change |
+| `target_user_id` | TEXT | 否 | '' |  | 目标用户（无目标的策略申请为空串） |
+| `requested_by` | TEXT | 否 | — |  | 申请人用户 ID |
+| `payload_json` | TEXT | 否 | — |  | 参数正文（规范化 JSON） |
+| `payload_hash` | TEXT | 否 | — |  | 参数摘要（执行前重算比对） |
+| `status` | TEXT | 否 | — |  | pending / executed / rejected / expired |
+| `note` | TEXT | 否 | '' |  | 申请说明 |
+| `decision_note` | TEXT | 否 | '' |  | 审批说明 |
+| `created_at` | TEXT | 否 | — |  | 提交时间（ISO8601） |
+| `expires_at` | TEXT | 否 | — |  | 到期时间（默认 24h） |
+| `decided_by` | TEXT | 否 | '' |  | 审批人用户 ID |
+| `decided_at` | TEXT | 是 | — |  | 决定时间 |
+| `executed_at` | TEXT | 是 | — |  | 执行时间 |
+
+**索引 / 唯一约束**：
+- `idx_approval_pending` (status, expires_at)
+- `idx_approval_target` (kind, target_user_id, status)
 - 唯一约束（自动索引）(id)
 
 ---

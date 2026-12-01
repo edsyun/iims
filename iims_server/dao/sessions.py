@@ -40,6 +40,8 @@ __all__ = [
     "extend",
     "revoke",
     "revoke_all_for_user",
+    "revoke_all_in_tx",
+    "mark_reauth",
     "list_for_user",
     "delete_expired",
 ]
@@ -72,8 +74,8 @@ def create(
     created_at = now_text(moment)
     with db.transaction(conn):
         conn.execute(
-            "INSERT INTO session(id, user_id, csrf_token, expires_at, ip, user_agent, created_at) "
-            "VALUES (?,?,?,?,?,?,?)",
+            "INSERT INTO session(id, user_id, csrf_token, expires_at, ip, user_agent, "
+            "created_at, reauth_at) VALUES (?,?,?,?,?,?,?,?)",
             (
                 session_id,
                 user_id,
@@ -81,6 +83,9 @@ def create(
                 expires_at,
                 ip[:_IP_MAX],
                 user_agent[:_UA_MAX],
+                created_at,
+                # 刚登录完本来就在 5 分钟窗口内：新会话的"最近强鉴别"就是创建时刻。
+                # 历史会话（迁移 0041 前）是空串，下一次高风险操作会要求重新验证。
                 created_at,
             ),
         )
@@ -92,6 +97,7 @@ def create(
         ip=ip[:_IP_MAX],
         user_agent=user_agent[:_UA_MAX],
         created_at=created_at,
+        reauth_at=created_at,
     )
 
 
@@ -120,6 +126,22 @@ def extend(
         )
 
 
+def mark_reauth(
+    conn: sqlite3.Connection, session_id: str, *, now: datetime | None = None
+) -> None:
+    """记录一次**通过**的近期再鉴别（M2 设计 §7）。
+
+    只更新本会话的 ``reauth_at``：再鉴别证明绑定当前会话，不能给同一用户的其他会话
+    续期（PRD v4 §5.2"不能凭其他账号/其他会话的证明执行"）。
+    """
+    moment = now or datetime.now().astimezone()
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE session SET reauth_at = ? WHERE id = ?",
+            (now_text(moment), session_id),
+        )
+
+
 def revoke(conn: sqlite3.Connection, session_id: str) -> None:
     """吊销一个会话（登出）。会话不存在时静默无操作——登出本来就该幂等。"""
     with db.transaction(conn):
@@ -135,7 +157,12 @@ def revoke_all_for_user(conn: sqlite3.Connection, user_id: str) -> int:
     ``WHERE revoked = 0``（S1 无此需求，YAGNI）。
     """
     with db.transaction(conn):
-        cursor = conn.execute("UPDATE session SET revoked = 1 WHERE user_id = ?", (user_id,))
+        return revoke_all_in_tx(conn, user_id)
+
+
+def revoke_all_in_tx(conn: sqlite3.Connection, user_id: str) -> int:
+    """在调用方事务里吊销该用户全部会话（M2 审批执行与停用同事务）。"""
+    cursor = conn.execute("UPDATE session SET revoked = 1 WHERE user_id = ?", (user_id,))
     return cursor.rowcount
 
 

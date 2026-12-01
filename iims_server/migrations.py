@@ -1305,6 +1305,53 @@ CREATE INDEX IF NOT EXISTS idx_mfa_permit_expires ON mfa_bind_permit(expires_at)
 """
 
 
+_M0041_RBAC_SEPARATION = """\
+-- 职责分离（M2，2026-12-01）：三类全局职责、审批记录、会话再鉴别时刻。
+-- 设计：docs/designs/2026-12-01-rbac-separation-design.md §4。
+
+-- 每个账号至多一个全局职责：PRIMARY KEY(user_id) 就是互斥的库层约束，
+-- 不靠应用层 if 兜底（PRD v4 §5.2）。
+CREATE TABLE IF NOT EXISTS user_global_role (
+    user_id     TEXT PRIMARY KEY REFERENCES user(id) ON DELETE CASCADE,
+    role_code   TEXT NOT NULL CHECK (role_code IN
+                    ('system_admin','security_admin','audit_admin')),
+    granted_by  TEXT NOT NULL DEFAULT '',
+    granted_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_global_role_code ON user_global_role(role_code);
+
+-- 审批记录：申请/审批/执行共用一行，payload_hash 绑定参数版本。
+-- target_user_id / requested_by / decided_by **无外键**：审批证据必须比账号活得久。
+CREATE TABLE IF NOT EXISTS approval_request (
+    id             TEXT PRIMARY KEY,
+    kind           TEXT NOT NULL CHECK (kind IN
+                       ('grant_duty','revoke_duty','disable_user','enable_user',
+                        'delete_user','mfa_reset','identity_policy_change')),
+    target_user_id TEXT NOT NULL DEFAULT '',
+    requested_by   TEXT NOT NULL,
+    payload_json   TEXT NOT NULL,
+    payload_hash   TEXT NOT NULL,
+    status         TEXT NOT NULL CHECK (status IN
+                       ('pending','executed','rejected','expired')),
+    note           TEXT NOT NULL DEFAULT '',
+    decision_note  TEXT NOT NULL DEFAULT '',
+    created_at     TEXT NOT NULL,
+    expires_at     TEXT NOT NULL,
+    decided_by     TEXT NOT NULL DEFAULT '',
+    decided_at     TEXT,
+    executed_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_approval_pending ON approval_request(status, expires_at);
+CREATE INDEX IF NOT EXISTS idx_approval_target
+    ON approval_request(kind, target_user_id, status);
+
+-- 最近一次强鉴别的时刻（高风险操作 5 分钟窗口，设计 §7）。
+-- 历史会话迁移后为空 = "从未再鉴别"，下一次高风险操作要求重新验证（失败方向安全）。
+ALTER TABLE session ADD COLUMN reauth_at TEXT NOT NULL DEFAULT '';
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -1433,6 +1480,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         40,
         "mfa_identity",
         _wrap(40, "mfa_identity", _M0040_MFA_IDENTITY),
+    ),
+    Migration(
+        41,
+        "rbac_separation",
+        _wrap(41, "rbac_separation", _M0041_RBAC_SEPARATION),
     ),
 )
 

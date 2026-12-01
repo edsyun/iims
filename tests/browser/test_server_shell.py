@@ -139,27 +139,29 @@ def test_project_nav_has_exactly_fourteen_entries(logged_in_page):
 
 
 def test_sidebar_global_entries_differ_by_role(logged_in_page, viewer_page):
-    """TC-SHELL-002：侧栏全局入口按能力渲染——超管 7 个、普通用户 3 个。
+    """TC-SHELL-002：侧栏全局入口按能力渲染——超管 11 个、普通用户 3 个。
 
     对文档的适配：2026-11-22 起「模型设置」（`/settings/llm`，MANAGE_SETTINGS）接入
-    侧栏，超管全局入口从 6 个变 **7 个**；第一个入口的 label 是「工作台」（文档写的
-    「我的项目」是首页台账区块标题，不是侧栏 label）。viewer 没有任何全局管理能力，
-    四个管理入口（用户管理 / 项目授权 / 模型设置 / 操作审计）一个都不渲染——
-    按 href 数（不数文案出现次数，避免与页面正文撞车）。
+    侧栏；2026-12-01（M2）又按三类全局职责加了「安全管理 / 审批记录 / 项目注册 /
+    身份策略」四个入口（准备模式下旧超管仍持有全部能力，所以全部可见）。第一个入口的
+    label 是「工作台」。viewer 没有任何全局管理能力，这些入口一个都不渲染——按 href 数
+    （不数文案出现次数，避免与页面正文撞车）。
     """
     logged_in_page.goto("/")
     admin_hrefs = logged_in_page.eval_on_selector_all(
         "nav.nav a", "els => els.map(e => e.getAttribute('href'))"
     )
     assert admin_hrefs == [
-        "/", "/projects", "/admin/users", "/admin/grants",
+        "/", "/projects", "/admin/users", "/admin/grants", "/admin/duties",
+        "/admin/approvals", "/admin/projects", "/admin/identity",
         "/settings/llm", "/admin/audit", "/about",
     ], admin_hrefs
     admin_labels = logged_in_page.eval_on_selector_all(
         "nav.nav .nav-label", "els => els.map(e => e.textContent.trim())"
     )
     assert admin_labels == [
-        "工作台", "项目管理", "用户管理", "项目授权", "模型设置", "操作审计", "关于 IIMS",
+        "工作台", "项目管理", "用户管理", "项目授权", "安全管理", "审批记录",
+        "项目注册", "身份策略", "模型设置", "操作审计", "关于 IIMS",
     ], admin_labels
 
     viewer_page.goto("/")
@@ -167,7 +169,10 @@ def test_sidebar_global_entries_differ_by_role(logged_in_page, viewer_page):
         "nav.nav a", "els => els.map(e => e.getAttribute('href'))"
     )
     assert viewer_hrefs == ["/", "/projects", "/about"], viewer_hrefs
-    for href in ("/admin/users", "/admin/grants", "/settings/llm", "/admin/audit"):
+    for href in (
+        "/admin/users", "/admin/grants", "/admin/duties", "/admin/approvals",
+        "/admin/projects", "/admin/identity", "/settings/llm", "/admin/audit",
+    ):
         assert viewer_page.locator(f'nav.nav a[href="{href}"]').count() == 0, (
             f"viewer 侧栏不该出现 {href}"
         )

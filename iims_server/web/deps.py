@@ -14,7 +14,7 @@ from fastapi import Depends, HTTPException, Request
 
 from .. import agent_collect
 from .. import auth as server_auth
-from .. import db, paths, rbac
+from .. import db, global_roles, paths, rbac
 from ..dao import memberships as grants
 from ..dao import sessions as sessions_dao
 from ..dao import settings as settings_dao
@@ -25,11 +25,13 @@ __all__ = [
     "SESSION_COOKIE",
     "CSRF_COOKIE",
     "STEPUP_COOKIE",
+    "REAUTH_WINDOW_SECONDS",
     "HostAgentAuth",
     "NotAuthenticated",
     "PasswordChangeRequired",
     "StepUpRequired",
     "StepUpContext",
+    "ReauthRequired",
     "bearer_token",
     "get_conn",
     "get_master_key",
@@ -41,8 +43,10 @@ __all__ = [
     "check_csrf",
     "check_stepup_csrf",
     "require",
+    "require_any",
     "require_host_agent",
     "require_project",
+    "require_recent_reauth",
     "client_ip",
     "context_url",
 ]
@@ -59,6 +63,8 @@ STEPUP_COOKIE = "iims_stepup"
 #: 这里给一个**上限**是为了让被篡改/超长存在的 cookie 在签名层就失效。
 #: 取 10 分钟 = 挑战最长 5 分钟 + 绑定流程重试余量。
 STEPUP_MAX_AGE_SECONDS = 600
+#: 高风险操作的近期再鉴别窗口（PRD v4 §5.2：最近 5 分钟重新验证密码 + 第二因子）
+REAUTH_WINDOW_SECONDS = 300
 
 
 class NotAuthenticated(Exception):
@@ -76,6 +82,30 @@ class StepUpRequired(Exception):
     受限态失败意味着"第二因子流程中断"，需要清掉 ``iims_stepup`` cookie 并提示重新登录；
     会话失败只是"没登录"。合成一个异常会让排障时分不清用户卡在哪一段。
     """
+
+
+class ReauthRequired(Exception):
+    """高风险操作要求近期再鉴别（M2 设计 §7）；异常处理器 303 到 ``/reauth``。
+
+    ``next_path`` 是本站绝对路径（``/admin/users`` 这种），由 :func:`require_recent_reauth`
+    从当前请求的 path + query 拼出；``/reauth`` 侧仍会校验它不以 ``//`` 开头。
+    """
+
+    def __init__(self, next_path: str = "/") -> None:
+        super().__init__("需要重新验证身份")
+        self.next_path = next_path
+
+
+def _request_scope_flags(request: Request) -> tuple[str | None, bool]:
+    """从 ``request.state`` 取 (全局职责, 严格模式)；**没有 state 的桩对象按准备模式处理**。
+
+    ``require_project`` 的单测会用只带 ``path_params`` 的桩请求直接调依赖闭包，
+    不是真实 Starlette Request；这里集中兜住，避免每个调用点写一遍 getattr 链。
+    """
+    state = getattr(request, "state", None)
+    if state is None:
+        return None, False
+    return getattr(state, "global_role", None), bool(getattr(state, "strict", False))
 
 
 def context_url(request: Request, path: str) -> str:
@@ -137,12 +167,20 @@ def get_current_user(
         raise NotAuthenticated("账号不可用")
     sessions_dao.extend(conn, session_id, ttl_hours=ttl_hours)
     roles = grants.roles_of(conn, user.id)
+    # 职责与严格模式每请求现读：职责变更/强制模式切换要在**下一请求**生效，
+    # 不能缓存到会话或进程（PRD v4 §5.2）。
+    strict = global_roles.strict_mode(conn)
+    global_role = global_roles.current(conn, user.id)
     request.state.session = session
     request.state.user = user
     request.state.csrf_token = session.csrf_token
     # 角色既给能力判断用，也缓存给 get_roles 复用——membership 每请求**只查一次**
     request.state.roles = roles
-    request.state.capabilities = rbac.capabilities_for(user, roles=roles)
+    request.state.global_role = global_role
+    request.state.strict = strict
+    request.state.capabilities = rbac.capabilities_for(
+        user, roles=roles, global_role=global_role, strict=strict
+    )
     # `must_change_password` 的**两个出口**自身不能被拦（否则用户被钉在改不了密码的循环里）。
     # 用 context_url 而不是写死两份路径：context_path 为一个前缀或为空各写一份，很容易漏。
     if user.must_change_password and request.url.path not in (
@@ -250,9 +288,15 @@ def get_principal(
             raise NotAuthenticated("账号不可用")
         api_tokens.touch(conn, token_row["id"])
         roles = grants.roles_of(conn, user.id)
+        strict = global_roles.strict_mode(conn)
+        global_role = global_roles.current(conn, user.id)
         request.state.user = user
         request.state.roles = roles
-        request.state.capabilities = rbac.capabilities_for(user, roles=roles)
+        request.state.global_role = global_role
+        request.state.strict = strict
+        request.state.capabilities = rbac.capabilities_for(
+            user, roles=roles, global_role=global_role, strict=strict
+        )
         request.state.auth_via = "api_token"
         return user
     return get_current_user(request, conn=conn, master_key=master_key)
@@ -272,11 +316,14 @@ def get_principal_roles(
 
 
 def get_principal_scope(
+    request: Request,
     principal: User = Depends(get_principal),
     roles: dict[str, str] = Depends(get_principal_roles),
 ) -> Scope:
     """principal 的行级可见范围（与 `get_scope` 同源：`rbac.scope_for_user`）。"""
-    return rbac.scope_for_user(principal, roles)
+    return rbac.scope_for_user(
+        principal, roles, strict=bool(getattr(request.state, "strict", False))
+    )
 
 
 def require_principal_project(capability: rbac.Capability):
@@ -299,7 +346,15 @@ def require_principal_project(capability: rbac.Capability):
             raise RuntimeError(
                 "路由路径参数必须命名为 project_id（require_principal_project 只从路径取它）"
             )
-        rbac.require(principal, capability, project_id=project_id, roles=roles)
+        global_role, strict = _request_scope_flags(request)
+        rbac.require(
+            principal,
+            capability,
+            project_id=project_id,
+            roles=roles,
+            global_role=global_role,
+            strict=strict,
+        )
         scope.require(project_id)
 
     return _check
@@ -324,11 +379,14 @@ def get_roles(
 
 
 def get_scope(
+    request: Request,
     user: User = Depends(get_current_user),
     roles: dict[str, str] = Depends(get_roles),
 ) -> Scope:
     """当前请求的行级可见范围——**唯一**来源（防线 2）。"""
-    return rbac.scope_for_user(user, roles)
+    return rbac.scope_for_user(
+        user, roles, strict=bool(getattr(request.state, "strict", False))
+    )
 
 
 def get_capabilities(
@@ -343,7 +401,12 @@ def get_capabilities(
     """
     cached = getattr(request.state, "capabilities", None)
     if cached is None:
-        cached = rbac.capabilities_for(user, roles=roles)
+        cached = rbac.capabilities_for(
+            user,
+            roles=roles,
+            global_role=getattr(request.state, "global_role", None),
+            strict=bool(getattr(request.state, "strict", False)),
+        )
         request.state.capabilities = cached
     return cached
 
@@ -381,10 +444,18 @@ def require(capability: rbac.Capability):
     """
 
     def _check(
+        request: Request,
         user: User = Depends(get_current_user),
         roles: dict[str, str] = Depends(get_roles),
     ) -> None:
-        rbac.require(user, capability, roles=roles)
+        global_role, strict = _request_scope_flags(request)
+        rbac.require(
+            user,
+            capability,
+            roles=roles,
+            global_role=global_role,
+            strict=strict,
+        )
 
     return _check
 
@@ -448,10 +519,73 @@ def require_project(capability: rbac.Capability):
             raise RuntimeError(
                 "路由路径参数必须命名为 project_id（deps.require_project 只从路径取它）"
             )
-        rbac.require(user, capability, project_id=project_id, roles=roles)
+        global_role, strict = _request_scope_flags(request)
+        rbac.require(
+            user,
+            capability,
+            project_id=project_id,
+            roles=roles,
+            global_role=global_role,
+            strict=strict,
+        )
         scope.require(project_id)
 
     return _check
+
+
+def require_any(*capabilities: rbac.Capability):
+    """任一能力满足即可（审批记录页：系统管理员审批、安全管理员查看自己提的申请）。
+
+    与 :func:`require` 同形状（依赖解析期校验），只是把多个能力放进同一个闭包。
+    """
+
+    def _check(
+        request: Request,
+        user: User = Depends(get_current_user),
+        roles: dict[str, str] = Depends(get_roles),
+    ) -> None:
+        global_role, strict = _request_scope_flags(request)
+        if not any(
+            rbac.can(
+                user,
+                capability,
+                roles=roles,
+                global_role=global_role,
+                strict=strict,
+            )
+            for capability in capabilities
+        ):
+            raise PermissionError("缺少能力：" + "/".join(cap.value for cap in capabilities))
+
+    return _check
+
+
+def require_recent_reauth(request: Request) -> None:
+    """高风险操作的 5 分钟再鉴别闸门（M2 设计 §7）。
+
+    只读 ``request.state.session``（`get_current_user` 已缓存），不查库、不开事务——
+    所以 async 路由（配置包上传/落库）也能直接调用。Bearer 令牌路径没有会话，
+    但写路由全部是 cookie-only，不会走到这里。
+    """
+    state = getattr(request, "state", None)
+    session = getattr(state, "session", None) if state is not None else None
+    if session is None:
+        raise NotAuthenticated("会话无效或已过期")
+    if session.is_recent_reauth(window_seconds=REAUTH_WINDOW_SECONDS):
+        return
+    # 优先回到**来源页面**（高风险动作多为 POST，直接回 POST 路径会得到 405；
+    # 来源页是最接近"用户刚才在哪"的安全落点）。只接受同源 Referer，取不到再用当前路径。
+    from urllib.parse import urlsplit
+
+    referer = request.headers.get("referer", "")
+    parts = urlsplit(referer)
+    if parts.path.startswith("/") and parts.netloc == request.url.netloc:
+        path = parts.path + (f"?{parts.query}" if parts.query else "")
+        raise ReauthRequired(path)
+    path = request.url.path
+    if request.url.query:
+        path = f"{path}?{request.url.query}"
+    raise ReauthRequired(path)
 
 
 #: 回环对端：只有这些地址才可能是我方 nginx（规格 §9.3 只信任来自 127.0.0.1 的 XFF）

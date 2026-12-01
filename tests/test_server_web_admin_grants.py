@@ -308,10 +308,12 @@ def test_superusers_are_not_offered_in_the_user_select(server_client, server_adm
     assert admin.id not in values, f"超管 {admin.username} 出现在用户下拉里：{options}"
     assert extra_super.id not in values, f"超管 {extra_super.username} 出现在用户下拉里：{options}"
 
-    # 路由本身不按 is_superadmin 过滤：POST 一个超管 id 仍然成功（只是页面不给这个选项）
-    assert _post_grant(server_client, admin.id).status_code == 303
+    # 路由本身不按 is_superadmin 过滤：POST **另一个**超管 id 仍然成功（只是页面不给这个选项）。
+    # M2 起禁止"给自己授权"（PRD v4 §5.1），所以这里刻意不用登录者自己的 id——
+    # 自授拒绝由 `test_server_global_roles.py` 单独钉住。
+    assert _post_grant(server_client, extra_super.id).status_code == 303
     conn = db.connect(paths.db_file())
-    assert grants.role_of(conn, admin.id, DEFAULT_SLUG) == "viewer"
+    assert grants.role_of(conn, extra_super.id, DEFAULT_SLUG) == "viewer"
     conn.close()
 
 

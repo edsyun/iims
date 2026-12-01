@@ -216,6 +216,12 @@ def test_capability_matches_spec_matrix():
             rbac.Capability.MANAGE_PROJECTS,
             rbac.Capability.MANAGE_IDENTITY_POLICY,
             rbac.Capability.APPROVE_IDENTITY_REQUEST,
+            # M2：独立审计保护的能力与归属先落定（接收端在 M3）
+            rbac.Capability.APPROVE_AUDIT_POLICY,
+            rbac.Capability.VIEW_AUDIT,
+            rbac.Capability.EXPORT_AUDIT,
+            rbac.Capability.MANAGE_AUDIT_POLICY,
+            rbac.Capability.VIEW_AUDIT_HEALTH,
             rbac.Capability.EDIT_PROJECT,
             rbac.Capability.CONFIGURE_SCHEDULE,
             rbac.Capability.RUN_INSPECTION,
@@ -227,6 +233,39 @@ def test_capability_matches_spec_matrix():
     assert rbac.Capability.MANAGE_PROJECTS in rbac.GLOBAL_CAPABILITIES
     assert rbac.Capability.MANAGE_IDENTITY_POLICY in rbac.GLOBAL_CAPABILITIES
     assert rbac.Capability.APPROVE_IDENTITY_REQUEST in rbac.GLOBAL_CAPABILITIES
+    # M2：全局能力集合必须恰好等于三类职责能力的并集（多一项 = 有职责承载不了的能力，
+    # 少一项 = 有职责悄悄多拿了权）。
+    assert rbac.GLOBAL_CAPABILITIES == frozenset(
+        capability
+        for capabilities in rbac.GLOBAL_ROLE_CAPABILITIES.values()
+        for capability in capabilities
+    )
+    assert set(rbac.GLOBAL_ROLE_CAPABILITIES) == set(rbac.GLOBAL_ROLES)
+    assert rbac.GLOBAL_ROLE_CAPABILITIES["system_admin"] == frozenset(
+        {
+            rbac.Capability.MANAGE_USERS,
+            rbac.Capability.MANAGE_PROJECTS,
+            rbac.Capability.MANAGE_SETTINGS,
+            rbac.Capability.APPROVE_IDENTITY_REQUEST,
+            rbac.Capability.VIEW_AUDIT_HEALTH,
+        }
+    )
+    assert rbac.GLOBAL_ROLE_CAPABILITIES["security_admin"] == frozenset(
+        {
+            rbac.Capability.MANAGE_GRANTS,
+            rbac.Capability.MANAGE_IDENTITY_POLICY,
+            rbac.Capability.APPROVE_AUDIT_POLICY,
+            rbac.Capability.VIEW_AUDIT_HEALTH,
+        }
+    )
+    assert rbac.GLOBAL_ROLE_CAPABILITIES["audit_admin"] == frozenset(
+        {
+            rbac.Capability.VIEW_AUDIT,
+            rbac.Capability.EXPORT_AUDIT,
+            rbac.Capability.MANAGE_AUDIT_POLICY,
+            rbac.Capability.VIEW_AUDIT_HEALTH,
+        }
+    )
     # 规格 §5.1 的「查看结果与报告」与「下载报告」两行对四个角色**完全同号**，
     # 所以代码里合并成一个 VIEW_REPORTS（没有角色在两行上不同 → 合并是忠实的）。
     assert rbac.ROLE_CAPABILITIES["project_admin"] == frozenset(

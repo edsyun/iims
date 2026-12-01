@@ -832,6 +832,123 @@ def _recovery_codes_page(request: Request, user: User, codes: list[str]):
     )
 
 
+# ---------- 近期再鉴别（M2 设计 §7）：高风险操作的 5 分钟窗口 ----------
+
+
+def _reauth_context(
+    request: Request,
+    user: User,
+    conn: sqlite3.Connection,
+    *,
+    next_url: str = "",
+    error: str = "",
+) -> dict:
+    factor_state = _factor_state(conn, user)
+    return {
+        "active": "reauth",
+        "csrf_token": request.state.csrf_token,
+        "username": user.username,
+        "next_url": _safe_next(next_url),
+        "has_factor": factor_state == mfa_dao.STATE_ACTIVE,
+        "error": error,
+    }
+
+
+@router.get("/reauth")
+def reauth_form(
+    request: Request,
+    next: str = "",
+    user: User = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """再鉴别页：密码 + 当前第二因子（未绑定的准备模式账号仅密码）。"""
+    return render(
+        request, "reauth.html", **_reauth_context(request, user, conn, next_url=next)
+    )
+
+
+@router.post("/reauth")
+def reauth_submit(
+    request: Request,
+    password: str = Form(""),
+    code: str = Form(""),
+    next: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """验证密码 + 第二因子，成功后只给**当前会话**续 5 分钟窗口。
+
+    失败方向：密码错、验证码错、账号锁定、强制模式下未绑定，一律停在原页并写
+    ``reauth_failed`` 审计；**验证码/密码绝不进审计 detail**。
+    """
+    deps.check_csrf(request, csrf_token)
+    next_url = _safe_next(next)
+
+    def fail(message: str, reason: str):
+        audit_dao.record(
+            conn,
+            action="reauth_failed",
+            user_id=user.id,
+            detail={"reason": reason},
+            ip=deps.client_ip(request),
+        )
+        return render(
+            request,
+            "reauth.html",
+            **_reauth_context(request, user, conn, next_url=next_url, error=message),
+        )
+
+    if user.is_locked():
+        return fail("账号已被锁定，请稍后再试或联系管理员", "locked")
+    try:
+        matched = core_auth.verify_password_record(password, user.password)
+    except ValueError:
+        matched = False
+    if not matched:
+        # 再鉴别也是密码校验：失败必须计入**密码**失败计数并可能锁定账号，
+        # 否则持有被盗会话的一方可以在 /reauth 上无限试密码（那正是 M2 要防的）。
+        users_dao.register_failure(
+            conn,
+            user.id,
+            threshold=settings_dao.get_int(conn, "login_max_failures"),
+            lock_minutes=settings_dao.get_int(conn, "login_lock_minutes"),
+        )
+        return fail("当前密码不正确", "password")
+
+    # 密码证明成功：清密码计数（与登录的密码步同口径），不动 MFA 计数/锁定。
+    users_dao.register_password_step_success(conn, user.id)
+    factor_state = _factor_state(conn, user)
+    method = "password"
+    if factor_state == mfa_dao.STATE_ACTIVE:
+        result = mfa.verify_with_one_off_challenge(
+            conn,
+            user=user,
+            code=code,
+            csrf_token=request.state.csrf_token,
+            ip=deps.client_ip(request),
+            user_agent=request.headers.get("user-agent", ""),
+            master_key=request.app.state.master_key,
+        )
+        if not result.ok:
+            return fail(result.reason, "code")
+        method = result.method
+    elif bool(getattr(request.state, "strict", False)):
+        # 强制模式下完整会话必然经过第二因子（M1 登录判定）；走到这里说明会话是
+        # 强制启用前遗留的——失败关闭，要求重新登录完成绑定。
+        return fail("当前账号尚未完成组合鉴别绑定，不能执行高风险操作，请重新登录", "mfa_required")
+
+    sessions_dao.mark_reauth(conn, request.state.session.id)
+    audit_dao.record(
+        conn,
+        action="reauth_success",
+        user_id=user.id,
+        detail={"method": method},
+        ip=deps.client_ip(request),
+    )
+    return RedirectResponse(deps.context_url(request, next_url), status_code=303)
+
+
 @router.post("/logout")
 def logout(
     request: Request,

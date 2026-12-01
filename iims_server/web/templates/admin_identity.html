@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}身份策略 · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>身份策略</h1>
+<p class="muted">
+  组合鉴别参数向<strong>较弱方向</strong>调整（延长挑战有效期、放宽失败阈值、缩短锁定时间）会生成审批申请，
+  由独立系统管理员批准；向更严方向调整可直接生效。强制模式的启用/退出走发布与停服流程，不在本页开关。
+</p>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
+
+<section class="card">
+  <h2>当前模式</h2>
+  <table class="table info-list">
+    <tbody>
+      <tr><th>全局模式</th>
+        <td>{% if policy.enforced %}<span class="tag">强制（enforced）</span>{% else %}<span class="tag tag-warn">准备（prepare）</span>{% endif %}</td></tr>
+      <tr><th>绑定许可有效期</th><td class="mono">{{ policy.permit_ttl_minutes }} 分钟（固定，不可配）</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="card highlight">
+  <h2>参数调整</h2>
+  <form method="post" action="{{ (context_path or '') + '/admin/identity' }}" class="form grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>挑战有效期（分钟，{{ ranges['mfa_challenge_ttl_minutes'][0] }}–{{ ranges['mfa_challenge_ttl_minutes'][1] }}）</span>
+      <input name="challenge_ttl_minutes" type="number" required value="{{ policy.challenge_ttl_minutes }}"></label>
+    <label class="field"><span>挑战失败阈值（{{ ranges['mfa_challenge_max_failures'][0] }}–{{ ranges['mfa_challenge_max_failures'][1] }}）</span>
+      <input name="challenge_max_failures" type="number" required value="{{ policy.challenge_max_failures }}"></label>
+    <label class="field"><span>账号失败阈值（{{ ranges['mfa_account_max_failures'][0] }}–{{ ranges['mfa_account_max_failures'][1] }}）</span>
+      <input name="account_max_failures" type="number" required value="{{ policy.account_max_failures }}"></label>
+    <label class="field"><span>第二因子锁定（分钟，{{ ranges['mfa_lock_minutes'][0] }}–{{ ranges['mfa_lock_minutes'][1] }}）</span>
+      <input name="lock_minutes" type="number" required value="{{ policy.lock_minutes }}"></label>
+    <div style="grid-column: 1 / -1;"><button type="submit" class="btn primary">保存</button></div>
+  </form>
+</section>
+{% endblock %}

@@ -125,6 +125,26 @@ iims-server mfa-issue-permit --username alice --purpose rebind --reason "工单 
   （真 uvicorn + 真 HTTP，全程临时目录）。`iims_server/smoke_app.py` 是**冒烟专用**入口
   （`cookie_secure=False`，且要求 `IIMS_SMOKE=1` 才允许导入），**不要**拿它当生产入口。
 
+### 4.0.1 全局职责离线命令（职责分离 M2）
+
+三类全局职责（系统管理员 / 安全管理员 / 审计管理员）的**日常**变更是"安全管理员申请 →
+独立系统管理员审批"。离线命令只用于**首次初始化**与**受控恢复**（唯一职责人员失效、
+还没有第二个人能在线审批）；它们只写 `user_global_role` + 审计，**不**替 M4 切换强制模式。
+
+```bash
+iims-server duties-status                                   # 迁移前核对：强制模式/旧超管/三类有效人数
+iims-server duty-grant  --username alice --role system_admin
+iims-server duty-revoke --username alice
+```
+
+- `--role` 只有三值：`system_admin` / `security_admin` / `audit_admin`；一人一职责，
+  换职责必须先 `duty-revoke` 再 `duty-grant`（日常流程下是两次审批）。
+- `duty-grant` **不要求目标已绑定 MFA**（首次初始化时还没有人能在线审批），但
+  `duties-status` 会把它算作"无效人员"；启用强制模式前必须先完成绑定并确认三类职责各有人。
+- `duty-revoke` **仍校验"最后一名有效职责人员"**（有效 = 启用 ∧ 已完成 MFA），离线也不能拆掉最后一根柱子。
+- 离线动作的审计 `user_id` 为空、`detail.offline=True`、`granted_by='offline-cli'`；
+  能登宿主机就是 root 信任域，程序只如实留痕，不假装校验"申请人≠目标"。
+
 ## 4.1 SMTP 运维命令（v1.1.1 起）
 
 配置与测试项目的 SMTP 邮件通知（告警邮件发送）。

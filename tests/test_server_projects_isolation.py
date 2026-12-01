@@ -1024,6 +1024,14 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("admin_users", "/admin/users"),
     ("admin_grants", "/admin/grants"),
     ("admin_audit", "/admin/audit"),
+    # 职责分离（M2）：四个全局管理页 + 再鉴别页。它们都渲染 HTML、且页面上有
+    # 用户名/职责等用户可控文本，必须进"响应体不含秘密"扫描（超管在准备模式下
+    # 全部可访问；`/reauth` 登录即可访问）。
+    ("admin_duties", "/admin/duties"),
+    ("admin_approvals", "/admin/approvals"),
+    ("admin_projects", "/admin/projects"),
+    ("admin_identity", "/admin/identity"),
+    ("reauth", "/reauth"),
     # 系统设置-模型设置（迁移 0038）：全局页，MANAGE_SETTINGS 守卫（secret_world 是超管）。
     ("llm_settings", "/settings/llm"),
     ("bundle_import", "/projects/import"),
@@ -1348,7 +1356,8 @@ def test_no_response_body_ever_contains_a_secret(
     # 运维待办 +1（`todos_page`，迁移 0029），接口调用分析 +1（`api_stats_page`，迁移 0032），数据对账 +1（`sync_check_page`，迁移 0033），
     # 表空间一览 +1（`table_stats_page`，2026-11-19，首屏零真库），
     # 都要过密文扫描（详情页展示集群配置，同样不许带出任何凭据密文）。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 60, f"页面清单只有 {len(pages)} 条：{pages}"
+    # 职责分离（M2）+5：职责 / 审批 / 项目注册 / 身份策略 / 再鉴别页。
+    assert len(pages) == len(_PAGE_TEMPLATES) == 65, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"

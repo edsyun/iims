@@ -55,13 +55,14 @@ iims_server/
 | --- | --- |
 | `app.py` | FastAPI 装配 + 横切关注点：会话解析、异常 → 303/404、静态、`/healthz`、`/readyz` |
 | `asgi.py` | 正式生产 ASGI 入口（uvicorn 加载的模块级 `app`；与 `smoke_app.py` 的守门口径互为对照） |
-| `deps.py` | 依赖注入：连接 / 当前用户 / `Scope` / 能力校验 / CSRF / `client_ip` |
+| `deps.py` | 依赖注入：连接 / 当前用户 / `Scope` / 能力校验 / CSRF / `client_ip`。M2 起每请求装配**全局职责 + 严格模式**（`strict = mfa_mode=enforced`），并缓存 `request.state.global_role` / `strict`；`require_any` 支持"任一能力"页面（审批记录），`require_recent_reauth` 是高风险操作的 5 分钟闸门 |
 | `rendering.py` | Jinja2 装配 |
 | `filters.py` | Jinja2 全局过滤器（主机监控展示层格式化 4 个：`format_bytes` / `format_duration` / `verdict_for` / `worst_state`；阈值判定只引用 `core.host_thresholds`，不另写一套） |
 | `routes_home.py` | `/`、`/me`、`/about`；首页总览的权限与渲染（取数全在 `overview.py`） |
 | `overview.py` | 首页总览**只读装配**：KPI / 项目构成 / 结论分布 / 主机水位 / 报告趋势 / 需要关注 / 最近巡检动态。`build(scope, conn, …)` 是唯一入口——**它不是路由**，不碰 `Request`、不读 `request.state.roles`（角色显示由路由层自己拼，与 `routes_projects._project_row` 同款），可见性只认传进来的 `scope`。图表是**服务端渲染的 inline SVG**（不引第三方 JS、不发额外请求）；拿不到就显示「—」，绝不拿 0 冒充 |
-| `routes_auth.py` | `/login`、`/logout`（含历史 root-path cookie 清理，见 §4 第 5 条） |
-| `routes_admin.py` | `/admin/*`：用户 / 授权 / 审计（能力**逐条**挂路由：`MANAGE_USERS` / `MANAGE_GRANTS`） |
+| `routes_auth.py` | `/login`、`/logout`（含历史 root-path cookie 清理，见 §4 第 5 条）；M2 加 `/reauth`：高风险操作的 5 分钟再鉴别（密码 + 当前第二因子，只给当前会话续窗） |
+| `routes_admin.py` | `/admin/*`：用户 / 授权 / 审计（能力**逐条**挂路由：`MANAGE_USERS` / `MANAGE_GRANTS` / `VIEW_AUDIT`）。MFA 重置在准备模式保留旧超管直接入口，其余走审批申请 |
+| `routes_governance.py` | **职责分离（M2）**：`/admin/duties`（安全管理员发起职责/管理账号变更申请）、`/admin/approvals`（系统管理员审批并执行；安全管理员可看）、`/admin/projects`（最小管理投影 + 新建/删除注册）、`/admin/identity`（组合鉴别参数；向弱方向调整生成审批）。写路由全部过再鉴别；页面不碰业务数据 Scope |
 | `routes_projects.py` | `/projects`：项目列表、详情、增改删、启停、webhook；**SMTP 配置卡片**（`_smtp_context`，v1.1.3 Web 配置入口）与 `webhook/test`、`smtp/test` 两个测试端点；**AI 大模型卡片**（`_llm_context` + `POST /projects/{id}/llm`，`EDIT_PROJECT`）只做项目级模型选择（凭据全局只存一份） |
 | `routes_targets.py` | `/projects/{project_id}/targets`：HTTP 检查项增改删 + 批量 |
 | `routes_instances.py` | `/projects/{project_id}/instances`：数据库实例增改删 + 批量；**慢 SQL 分析窗口**全局配置端点（`POST …/slow-sql-window`，`EDIT_PROJECT` + 审计 `set_slow_sql_window`，全局动作 project_id 留空；executor 现读后传给采集层，**core 绝不读 app_setting**） |
@@ -134,7 +135,12 @@ iims_server/
 项目级自定义走 `set_rules` 批量接口单事务写入；引擎读档统一走 `get_threshold_or_none`，缺档整档跳过）/
 `alert_snapshots`（0037 告警慢 SQL 明细快照，`alert_id` 主键 + FK 级联随 `alert_records` 删、
 刻意不登记 retention）/
-`audit` / `api_tokens`（0031 OpenAPI 令牌，只存 sha256、明文只在创建响应出现一次）/
+`audit`（含 `record_in_tx`：M2 审批执行要求"状态 + 变更 + 审计"同事务）/
+`approvals`（0041 审批记录：申请/审批/执行共用一行，`payload_hash` 绑定参数版本；
+状态 `pending/executed/rejected/expired`，过期惰性标记；**不登记 retention**——审批证据与审计同寿命）/
+`global_roles`（0041 `user_global_role`：`PRIMARY KEY(user_id)` = 一人一职责；
+`count_valid` / `is_valid_holder` 是"最后一名有效职责人员"的唯一判定）/
+`api_tokens`（0031 OpenAPI 令牌，只存 sha256、明文只在创建响应出现一次）/
 `mfa`（0040 组合鉴别四表：`user_mfa_factor` / `mfa_recovery_code` / `mfa_challenge` / `mfa_bind_permit`。
 只放 SQL 与事务边界，策略在顶层 `mfa.py`。三处非显然约定：①`user_mfa_factor` 同时有
 `secret_enc`（已确认）与 `pending_secret_enc`（候选）——"更换验证器"要能中途失败而旧因子继续有效；
@@ -177,6 +183,7 @@ iims_server/
 | `coreenv.py` | 装配期把 `core` 的路径全局绑到服务端数据目录（`core` 默认值面向独立运行形态，不绑会写进运维的家目录） |
 | `secretstore.py` | 口令与 webhook 的**密文存取**；复用 `core.secrets`，AAD 里的项目身份一律 slug。**两个 AAD 构造点**：`record_aad(record_id, project_id)` → `"<id>:<slug>"`（项目维度）与 `core.secrets.user_aad(user_id, purpose)` → `"user:<id>:<purpose>"`（用户维度，M1 第二因子种子）。用户维度刻意带 `user:` 前缀：否则用户 id 与 slug 相同形状时，"用户冒充项目"的密文搬运在字节层面无法区分 |
 | `totp.py` | **TOTP（RFC 6238）唯一入口**：6 位 / 30 秒 / `valid_window=1`（前后各一步）/ 20 字节 base32 种子（`pyotp` 拒绝 <112 bit 的种子，别用 16 字符示例值）；`qr_data_uri` 走 `segno` 出 SVG，不需要 Pillow。`verify()` 返回**命中的时间步**而非 bool——调用方要拿它做原子防重放 |
+| `global_roles.py` | **职责分离（M2）的服务层与唯一写入点**：三类全局职责（`user_global_role`）的授予/撤销、审批申请/批准/拒绝、最后一名有效职责人员守卫、审计管理员项目角色互斥、策略变更"变弱需审批"判定、离线 `duty-grant/revoke`。审批执行在**一个事务**里落"申请状态 + 变更 + 审计"（`db.transaction` 不可嵌套，所以用各 DAO 的 `*_in_tx` 低层版本）。设计见 `docs/designs/2026-12-01-rbac-separation-design.md` |
 | `mfa.py` | **组合鉴别的策略层**（M1，迁移 0040）：`login_requirement` 决定"给会话 / 进受限态 / 去绑定"三分支；两级失败计数（挑战级 + 账号级）、一次性绑定许可、恢复码摘要、`credential_version` 提升。**只放策略，不写 SQL 也不写审计**——SQL 在 `dao/mfa.py`，审计由路由层写（路由掌握 `ip` 与操作者，两处都写会让"哪条是真的"无解）。设计见 `docs/designs/2026-12-01-mfa-identity-design.md` |
 | `llm_gateway.py` | **全仓唯一 LLM HTTP 出口**：OpenAI 兼容 `/chat/completions` + Anthropic Messages `/v1/messages`（`LlmConfig.api_format` 分派）；env `IIMS_LLM_*` 是它**唯一**的读取点（env-only 原语，页面配置的装配在 `llm_settings`）；失败不重试、七类中文原因、`_TRANSPORT` 注入点供离线测试、API key 只进请求头 |
 | `llm_settings.py` | 大模型供应商配置域（0038）：`resolve_config(conn, project_id)` 是**页面优先、env 兜底**的唯一装配点（项目选择 > 全局默认 > env > 未配置）；API Key 密文 AAD = `record_aad(<provider id>, GLOBAL_AAD_SCOPE)`（`"__global__"` 是 slug 永不可能的保留值，**上线后不可改**）；表单校验纯函数 + 闭集常量（API 格式 / 输入类型 / 模型能力） |
@@ -240,7 +247,7 @@ iims_server/
 | `models.py` | 与表一一对应的 dataclass |
 | `paths.py` | 按调用时读 `IIMS_DATA_DIR` / `IIMS_SECRET_KEY_PATH`；报告路径**包含性校验**（`contained_report_file`，安全判定：越界 / 畸形输入一律 `None`，下载口与预览口共用这一份） |
 | `auth.py` | 密码策略 / 登录锁定 / 会话令牌 |
-| `rbac.py` | 4 角色能力矩阵 |
+| `rbac.py` | 3 个项目角色 + **3 类全局职责**能力矩阵（11 项全局能力）。`can/capabilities_for/scope_for_user` 都有 `strict` 参数：准备模式（默认）保留旧超管短路，强制模式（`mfa_mode=enforced`）下旧标志不产生任何能力/范围；全局职责只贡献全局能力，**不扩张项目 Scope** |
 | `cli.py` | `iims-server` 入口 |
 
 `iims_server/scheduler.py` / `executor.py` / `notify.py` **已建**（S3/S4：
