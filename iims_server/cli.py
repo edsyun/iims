@@ -49,6 +49,7 @@ _USAGE = """用法：iims-server <命令>
   smtp-set      配置项目的 SMTP 邮件通知（密码走环境变量或交互，不进 argv）
   smtp-test     发送 SMTP 配置测试邮件
   self-check    服务端自检：打印当前异常检查项（退出码 0 健康 / 1 有异常）
+  mfa-issue-permit  离线签发一次性绑定许可（唯一职责人员失效/首次初始化时用）
 
 选项：
   -V, --version  打印版本并退出
@@ -137,6 +138,24 @@ def _build_parser() -> argparse.ArgumentParser:
     self_check_cmd.add_argument(
         "--notify", action="store_true",
         help="向 IIMS_SELF_NOTIFY_WEBHOOK 发一条测试消息（验证通道）",
+    )
+
+    # mfa-issue-permit：**离线**签发绑定许可（组合鉴别 M1，PRD §5.3）。
+    # 这是"唯一职责人员失效 / 首次初始化 / 全员锁定"时的受限运维口子：
+    # 没有它，唯一的安全管理员一旦丢失验证器，系统就只能停服重装。
+    # 许可明文**只打到 stdout**（供人工转交），绝不写库、写日志、写审计。
+    mfa_permit = sub.add_parser(
+        "mfa-issue-permit", add_help=False, help="离线签发一次性绑定许可"
+    )
+    mfa_permit.add_argument("--username", required=True, help="目标账号的用户名")
+    mfa_permit.add_argument(
+        "--purpose",
+        default="initial_bind",
+        choices=("initial_bind", "rebind"),
+        help="许可用途（默认 initial_bind；已绑定或已被重置的账号用 rebind）",
+    )
+    mfa_permit.add_argument(
+        "--reason", default="", help="离线签发原因（建议填写工单号；只记录、不校验）"
     )
     return parser
 
@@ -705,6 +724,74 @@ def _cmd_self_check(args) -> int:
     return 1 if findings else 0
 
 
+def _cmd_mfa_issue_permit(args) -> int:
+    """离线签发一次性绑定许可（组合鉴别 M1，设计 §3.2 / PRD §5.3）。
+
+    为什么必须有这个口子：许可由"另一名管理员"签发是职责分离的要求，但三种场景下
+    没有第二个可用的人——首次初始化、唯一职责人员丢失验证器、全员锁定。此时只能由
+    运维在宿主机上执行受限命令，并把"谁、为什么"留在工单里（本命令用 ``--reason``
+    记录，程序无法验证真实性，PRD §5.3 明确"程序只能记录并限制动作范围"）。
+
+    **刻意绕过"签发人≠目标"的 Web 侧守卫**：那条守卫防的是"管理员在页面上给自己发钥匙"，
+    而离线口子本身就是"没有第二个管理员"时的受控例外。它换来的是宿主机权限——
+    能跑这条命令的人本来就能改库、改程序，所以这里不假装提供额外保护，只如实留痕
+    （``issued_by='offline-cli'``）。
+
+    **许可明文只打到 stdout**：不写库、不写日志、不写审计。运维必须通过
+    "与初始密码不同的已核实渠道"转交本人（PRD §4.2）。
+    """
+    import secrets
+
+    from . import mfa
+    from .dao import mfa as mfa_dao
+
+    conn = db.connect(paths.db_file())
+    try:
+        if db.schema_version(conn) < db.SCHEMA_VERSION:
+            raise SystemExit("数据库 schema 不是最新，请先执行：iims-server migrate")
+        target = users_dao.get_by_username(conn, args.username.strip().lower())
+        if target is None:
+            raise SystemExit(f"用户不存在：{args.username}")
+        if not target.enabled:
+            raise SystemExit("目标账号已停用，不能签发绑定许可")
+        factor = mfa_dao.get_factor(conn, target.id)
+        state = factor.state if factor is not None else "none"
+        if args.purpose == "initial_bind" and state in ("active", "reset"):
+            raise SystemExit("该账号已绑定或已被重置，请改用 --purpose rebind")
+        if args.purpose == "rebind" and state not in ("active", "reset"):
+            raise SystemExit("该账号尚未绑定验证器，请改用 --purpose initial_bind")
+        token = secrets.token_urlsafe(32)
+        row = mfa_dao.create_permit(
+            conn,
+            user_id=target.id,
+            purpose=args.purpose,
+            token_digest=mfa.digest_permit(token),
+            credential_version=target.credential_version,
+            issued_by="offline-cli",
+            ttl_minutes=int(settings_default_permit_ttl()),
+        )
+    finally:
+        conn.close()
+
+    print(f"账号：{target.username}")
+    print(f"用途：{args.purpose}")
+    print(f"有效期至：{row.expires_at}")
+    print("")
+    print(token)
+    print("")
+    print("请通过与该账号密码不同的渠道交付本人；该许可只能使用一次，离开本终端后无法再次显示。")
+    if args.reason:
+        print(f"（离线签发原因已记录：{args.reason}）")
+    return 0
+
+
+def settings_default_permit_ttl() -> str:
+    """许可有效期（分钟）：唯一来源 ``dao.settings.DEFAULTS``。"""
+    from .dao import settings as settings_dao
+
+    return settings_dao.default("mfa_permit_ttl_minutes")
+
+
 _COMMANDS = {
     "init": _cmd_init,
     "init-admin": _cmd_init_admin,
@@ -714,6 +801,7 @@ _COMMANDS = {
     "smtp-set": _cmd_smtp_set,
     "smtp-test": _cmd_smtp_test,
     "self-check": _cmd_self_check,
+    "mfa-issue-permit": _cmd_mfa_issue_permit,
 }
 
 

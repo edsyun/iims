@@ -1189,6 +1189,24 @@ _PAGE_SCAN_EXCEPTIONS = {
         "不渲染 HTML 模板，不进 ``_PAGE_TEMPLATES``（其行为由"
         " ``tests/test_server_web_cmdb.py::test_json_api_shape_and_filter`` 钉住）。"
     ),
+    "/login/step-up": (
+        "组合鉴别（M1）的第二步页（输入动态验证码 / 恢复码）。它渲染时用户**还没有**"
+        "完整会话（只有 ``iims_stepup`` 受限态，见 ``deps.get_stepup``），页面只拿得到"
+        "挑战剩余时间与错误文案；项目/检查项上下文根本不存在，密文扫描对它没有意义。"
+        "与 ``/login`` 同属匿名面。**显式登记**：将来若有人把项目数据塞进这个模板，"
+        "得先删掉这条豁免才会重新进入扫描范围——那正是我们要的摩擦。"
+    ),
+    "/login/step-up/bind": (
+        "受限态下的绑定页：渲染二维码与**候选种子**（不是任何已存的密文），"
+        "并且此刻该用户还没有绑定完成的因子。它同样只服务受限登录态，"
+        "拿不到项目/检查项上下文。绑定流程的页面契约由 ``tests/test_server_mfa.py`` 钉住。"
+    ),
+    "/login/step-up/password": (
+        "受限态下的强制改密页（首登 / 管理员重置口令之后）。它渲染时用户尚未取得完整会话，"
+        "页面只有三个口令输入框。**它自身不能被 ``must_change_password`` 拦住**——"
+        "否则用户被钉死在改不了密码的循环里（见 ``deps.get_current_user`` 的两个出口）。"
+        "改密语义由 ``tests/test_server_mfa.py`` 与 ``tests/test_server_auth.py`` 覆盖。"
+    ),
 }
 
 
@@ -1270,6 +1288,11 @@ def test_page_scan_list_covers_every_rendering_get_route():
         _canonical_route("/projects/{project_id}/rocketmq/api/clusters"),
         _canonical_route("/projects/{project_id}/k8s/api/clusters"),
         _canonical_route("/projects/{project_id}/cmdb/api/assets"),
+        # 组合鉴别（M1）：三个受限登录态页面（第二步 / 绑定 / 强制改密），
+        # 共同点是"渲染时用户还没有完整会话，拿不到任何项目上下文"。
+        _canonical_route("/login/step-up"),
+        _canonical_route("/login/step-up/bind"),
+        _canonical_route("/login/step-up/password"),
     }, (
         "豁免集合变了：新增/删除豁免必须同时改这条断言与它的理由（防止悄悄扩大豁免面）"
     )

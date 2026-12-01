@@ -135,6 +135,13 @@ iims_server/
 `alert_snapshots`（0037 告警慢 SQL 明细快照，`alert_id` 主键 + FK 级联随 `alert_records` 删、
 刻意不登记 retention）/
 `audit` / `api_tokens`（0031 OpenAPI 令牌，只存 sha256、明文只在创建响应出现一次）/
+`mfa`（0040 组合鉴别四表：`user_mfa_factor` / `mfa_recovery_code` / `mfa_challenge` / `mfa_bind_permit`。
+只放 SQL 与事务边界，策略在顶层 `mfa.py`。三处非显然约定：①`user_mfa_factor` 同时有
+`secret_enc`（已确认）与 `pending_secret_enc`（候选）——"更换验证器"要能中途失败而旧因子继续有效；
+②`last_used_step` 的消费是 `UPDATE ... WHERE last_used_step IS NULL OR last_used_step < :step`，
+先 SELECT 再 UPDATE 会让同一验证码换两个会话；③`activate_binding` 把确认用的时间步一并落库，
+否则绑定完的码能在同一 30 秒窗口里再登录一次。过期清理由 `retention` 调 `delete_expired`
+（保留 1 天宽限）但**不并入 `deleted` 字典**——那个键集是既有审计契约）/
 `ai_advice`（0034 慢 SQL AI 建议，90 天）/ `ai_diagnosis`（0037 慢 SQL 诊断缓存，只缓存 ok 行）/
 `ai_interpretation`（0034 AI 解读 24h 缓存，`run:<id>` ref_key 刻意无外键）/
 `flink_links`（Flink CDC 链路配置 + `flink_check` 巡检结论 + `flink_metrics` / `zk_metrics` 定时车道裸指标；车道 a 边界由 `tests/test_flink_lane_split.py` 钉住）/
@@ -168,7 +175,9 @@ iims_server/
 | 模块 | 职责 |
 | --- | --- |
 | `coreenv.py` | 装配期把 `core` 的路径全局绑到服务端数据目录（`core` 默认值面向独立运行形态，不绑会写进运维的家目录） |
-| `secretstore.py` | 口令与 webhook 的**密文存取**；复用 `core.secrets`，AAD 里的项目身份一律 slug |
+| `secretstore.py` | 口令与 webhook 的**密文存取**；复用 `core.secrets`，AAD 里的项目身份一律 slug。**两个 AAD 构造点**：`record_aad(record_id, project_id)` → `"<id>:<slug>"`（项目维度）与 `core.secrets.user_aad(user_id, purpose)` → `"user:<id>:<purpose>"`（用户维度，M1 第二因子种子）。用户维度刻意带 `user:` 前缀：否则用户 id 与 slug 相同形状时，"用户冒充项目"的密文搬运在字节层面无法区分 |
+| `totp.py` | **TOTP（RFC 6238）唯一入口**：6 位 / 30 秒 / `valid_window=1`（前后各一步）/ 20 字节 base32 种子（`pyotp` 拒绝 <112 bit 的种子，别用 16 字符示例值）；`qr_data_uri` 走 `segno` 出 SVG，不需要 Pillow。`verify()` 返回**命中的时间步**而非 bool——调用方要拿它做原子防重放 |
+| `mfa.py` | **组合鉴别的策略层**（M1，迁移 0040）：`login_requirement` 决定"给会话 / 进受限态 / 去绑定"三分支；两级失败计数（挑战级 + 账号级）、一次性绑定许可、恢复码摘要、`credential_version` 提升。**只放策略，不写 SQL 也不写审计**——SQL 在 `dao/mfa.py`，审计由路由层写（路由掌握 `ip` 与操作者，两处都写会让"哪条是真的"无解）。设计见 `docs/designs/2026-12-01-mfa-identity-design.md` |
 | `llm_gateway.py` | **全仓唯一 LLM HTTP 出口**：OpenAI 兼容 `/chat/completions` + Anthropic Messages `/v1/messages`（`LlmConfig.api_format` 分派）；env `IIMS_LLM_*` 是它**唯一**的读取点（env-only 原语，页面配置的装配在 `llm_settings`）；失败不重试、七类中文原因、`_TRANSPORT` 注入点供离线测试、API key 只进请求头 |
 | `llm_settings.py` | 大模型供应商配置域（0038）：`resolve_config(conn, project_id)` 是**页面优先、env 兜底**的唯一装配点（项目选择 > 全局默认 > env > 未配置）；API Key 密文 AAD = `record_aad(<provider id>, GLOBAL_AAD_SCOPE)`（`"__global__"` 是 slug 永不可能的保留值，**上线后不可改**）；表单校验纯函数 + 闭集常量（API 格式 / 输入类型 / 模型能力） |
 | `ai_advisor.py` | AI 解读编排层（S1 摘要 / S2 告警·待办解读）：上下文装配 → `llm_redact` 脱敏 → `llm_gateway.chat` → `ai_interpretation` 缓存；未配置单向降级（S1 返回 None、S2 返回 unavailable），绝不拖垮巡检主链路 |

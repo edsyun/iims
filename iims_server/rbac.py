@@ -41,6 +41,13 @@ class Capability(str, Enum):
     #: 全落在这个全局能力上。刻意**不**塞进 ``MANAGE_GRANTS``（"项目授权"名不副实），
     #: 也**不**下放给三个项目角色（``ROLE_CAPABILITIES`` 一个字不动）。
     MANAGE_PROJECTS = "manage_projects"
+    #: 组合鉴别策略与绑定许可（M1，2026-12-01）。M1 阶段仍由 ``is_superadmin`` 短路覆盖，
+    #: M2 才按职责映射到"安全管理员"。**不塞进 ``MANAGE_SETTINGS``**：后者的语义是
+    #: "系统级配置（当前仅大模型供应商设置）"，把身份策略混进去会让 M2 无法只移交一项。
+    MANAGE_IDENTITY_POLICY = "manage_identity_policy"
+    #: 审批全局职责变更、管理账号启停、MFA 重置、鉴别参数降级。M1 尚未启用审批框架，
+    #: 该能力先登记（M2 绑定到"系统管理员"），避免 M2 再改一次枚举与能力并集。
+    APPROVE_IDENTITY_REQUEST = "approve_identity_request"
     EDIT_PROJECT = "edit_project"
     CONFIGURE_SCHEDULE = "configure_schedule"
     RUN_INSPECTION = "run_inspection"
@@ -59,6 +66,9 @@ GLOBAL_CAPABILITIES = frozenset(
         Capability.MANAGE_SETTINGS,
         # `MANAGE_PROJECTS` 是全局注册表动作（建 / 删项目），见枚举里的说明
         Capability.MANAGE_PROJECTS,
+        # 组合鉴别（M1）：M1 阶段由超管短路覆盖，M2 改为按职责映射（设计 §4.1）
+        Capability.MANAGE_IDENTITY_POLICY,
+        Capability.APPROVE_IDENTITY_REQUEST,
     }
 )
 

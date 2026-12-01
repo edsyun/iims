@@ -218,6 +218,24 @@ def run_retention_cleanup(conn: sqlite3.Connection | None = None) -> dict[str, i
             except Exception:  # noqa: BLE001 —— 单表失败不拖垮其余表
                 logger.exception("保留清理失败：表=%s", table)
                 deleted[table] = -1  # -1 = 该表本轮失败（与 0 区分，审计可见）
+        # 组合鉴别（M1）：挑战与绑定许可**只删已过期行**，留一天宽限供排障。
+        # 刻意不进 `_TABLES`：那是"按天数删历史"的语义，而这两张表是短生命周期状态；
+        # 更要紧的是 `user_mfa_factor` / `mfa_recovery_code` **绝不能**被保留任务碰到
+        # （它们是认证材料，与账号同生命周期，清掉等于悄悄解绑所有人的第二因子）。
+        # 结果**不并入** `deleted`：`cleanup_retention` 的 detail 键集是既有审计契约
+        # （`test_server_timeseries_retention` 逐表比对），多出来的键会让契约漂移。
+        try:
+            from .dao import mfa as mfa_dao
+
+            stale_challenges, stale_permits = mfa_dao.delete_expired(conn)
+            if stale_challenges or stale_permits:
+                logger.info(
+                    "保留清理：MFA 过期挑战=%d 许可=%d",
+                    stale_challenges,
+                    stale_permits,
+                )
+        except Exception:  # noqa: BLE001 —— 单表失败不拖垮其余表
+            logger.exception("保留清理失败：MFA 过期挑战/许可")
         # 清理本身也进审计（"清理时间、各表删除行数"）；没有操作者，user_id/ip 留空。
         try:
             audit_dao.record(

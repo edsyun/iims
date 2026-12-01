@@ -26,9 +26,10 @@ from iims_server.core import auth as core_auth
 from iims_server.core import secrets as core_secrets
 
 from .. import auth as server_auth
-from .. import db, paths
+from .. import db, mfa, paths
 from ..dao import api_tokens
 from ..dao import audit as audit_dao
+from ..dao import mfa as mfa_dao
 from ..dao import memberships as grants
 from ..dao import projects as projects_dao
 from ..dao import sessions as sessions_dao
@@ -147,6 +148,8 @@ def me_page(
         new_token="",
         message="密码已更新。" if changed else "",
         error="",
+        mfa_status=mfa.status_for(conn, user),
+        mfa_new_codes=[],
     )
 
 
@@ -249,6 +252,210 @@ def change_password(
         path=request.app.state.context_path or "/",
     )
     return response
+
+
+# ---------- 登录安全（组合鉴别 M1）：/me 自助入口 ----------
+
+
+def _me_context(request: Request, user: User, conn: sqlite3.Connection, **extra) -> dict:
+    """``me.html`` 的完整上下文（新增卡片时只改这一处，避免各路由漏传）。"""
+    context = {
+        "user": user,
+        "capabilities": getattr(request.state, "capabilities", frozenset()),
+        "active": "me",
+        "tokens": api_tokens.list_for_user(conn, user.id),
+        "new_token": "",
+        "message": "",
+        "error": "",
+        "mfa_status": mfa.status_for(conn, user),
+        "mfa_new_codes": [],
+    }
+    context.update(extra)
+    return context
+
+
+def _reauth_with_factor(
+    request: Request,
+    conn: sqlite3.Connection,
+    user: User,
+    code: str,
+):
+    """再鉴别：用当前因子验证一次（复用挑战表做失败计数与锁定）。
+
+    为什么造一个 ``purpose='login'`` 的挑战而不是"裸验一次码"：失败计数、账号锁定、
+    时间步防重放三件事都挂在挑战上（``mfa.verify_factor`` 的签名要求）。没有挑战就等于
+    开了一条"不计失败次数"的验证旁路——攻击者可以拿它无限试码。
+    """
+    current = mfa.policy(conn)
+    challenge = mfa_dao.create_challenge(
+        conn,
+        user_id=user.id,
+        purpose=mfa_dao.PURPOSE_LOGIN,
+        csrf_token=request.state.session.csrf_token,
+        ttl_minutes=current.challenge_ttl_minutes,
+        ip=deps.client_ip(request),
+        user_agent=request.headers.get("user-agent", ""),
+    )
+    result = mfa.verify_factor(
+        conn,
+        user=user,
+        challenge=challenge,
+        code=code,
+        master_key=request.app.state.master_key,
+    )
+    if result.ok:
+        mfa_dao.consume_challenge(conn, challenge.id)
+    return result
+
+
+@router.post("/me/mfa/bind")
+def me_start_bind(
+    request: Request,
+    permit: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """开始绑定验证器：先核销许可资格，再进绑定页（种子在绑定页生成）。"""
+    deps.check_csrf(request, csrf_token)
+    try:
+        mfa.resolve_permit(conn, user=user, token=permit, purpose="initial_bind")
+    except mfa_dao.PermitInvalid as exc:
+        return render(
+            request,
+            "me.html",
+            **_me_context(request, user, conn, error=str(exc)),
+        )
+    audit_dao.record(
+        conn,
+        action="mfa_bind_started",
+        user_id=user.id,
+        object_type="user",
+        object_id=user.id,
+        # `self_service` 两条路径都写：键集合按**动作**固定，而不是按触发路径。
+        # 导出/检索按动作取字段，少一个键会让下游拿到 KeyError。
+        detail={"purpose": "initial_bind", "self_service": False},
+        ip=deps.client_ip(request),
+    )
+    from .routes_auth import bind_challenge_redirect
+
+    return bind_challenge_redirect(request, conn, user)
+
+
+@router.post("/me/mfa/rebind")
+def me_start_rebind(
+    request: Request,
+    password: str = Form(""),
+    code: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """更换验证器：**当前密码 + 当前因子**再鉴别通过后，自助签发重绑许可。
+
+    PRD §4.3 第 2 条：自助更换验证器的门槛是"当前密码 + TOTP"，不是管理员许可。
+    管理员签发只用于两种情况——从未绑定（首次绑定）和已被重置（因子不可用）。
+    这两类账号在这里会被 ``issue_self_service_permit`` 挡住，错误信息把人指回
+    "联系管理员签发绑定许可"。
+
+    **旧因子在确认新因子之前一直有效**（候选种子单独存一列），所以中途放弃不会
+    把用户锁在门外。确认成功后由绑定流程吊销全部会话与令牌。
+    """
+    deps.check_csrf(request, csrf_token)
+    try:
+        matched = core_auth.verify_password_record(password or "", user.password)
+    except ValueError:
+        matched = False  # fail-closed：记录损坏即拒绝（与登录同一判据）
+    if not matched:
+        return render(
+            request,
+            "me.html",
+            **_me_context(request, user, conn, error="当前密码不正确"),
+        )
+    result = _reauth_with_factor(request, conn, user, code)
+    if not result.ok:
+        return render(
+            request,
+            "me.html",
+            **_me_context(request, user, conn, error=result.reason),
+        )
+    try:
+        permit_token, _row = mfa.issue_self_service_permit(conn, user=user)
+    except PermissionError as exc:
+        return render(
+            request,
+            "me.html",
+            **_me_context(request, user, conn, error=str(exc)),
+        )
+    audit_dao.record(
+        conn,
+        action="mfa_bind_started",
+        user_id=user.id,
+        object_type="user",
+        object_id=user.id,
+        detail={"purpose": "rebind", "self_service": True},
+        ip=deps.client_ip(request),
+    )
+    from .routes_auth import bind_challenge_redirect
+
+    # 许可必须落到绑定挑战的 next_step 上：绑定确认时凭 ``_pending_permit`` 取回它。
+    # 自助路径没有页面展示许可明文这一步（用户本来就已登录），所以直接进绑定页。
+    return bind_challenge_redirect(request, conn, user)
+
+
+@router.post("/me/mfa/recovery")
+def me_regenerate_recovery(
+    request: Request,
+    current_password: str = Form(""),
+    code: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """重发恢复码：当前密码 + 一个有效因子（TOTP 或恢复码）。
+
+    只替换恢复码整组，**保留**现有 TOTP 种子（PRD §4.3 第 2 条）。
+    """
+    deps.check_csrf(request, csrf_token)
+    try:
+        matched = core_auth.verify_password_record(current_password, user.password)
+    except ValueError:
+        matched = False
+    if not matched:
+        return render(
+            request,
+            "me.html",
+            **_me_context(request, user, conn, error="当前密码不正确"),
+        )
+    result = _reauth_with_factor(request, conn, user, code)
+    if not result.ok:
+        return render(
+            request,
+            "me.html",
+            **_me_context(request, user, conn, error=result.reason),
+        )
+    codes = mfa.regenerate_recovery_codes(conn, user=user)
+    api_tokens.revoke_all_for_user(conn, user.id)
+    audit_dao.record(
+        conn,
+        action="mfa_recovery_regenerated",
+        user_id=user.id,
+        object_type="user",
+        object_id=user.id,
+        detail={"count": len(codes), "method": result.method},
+        ip=deps.client_ip(request),
+    )
+    return render(
+        request,
+        "me.html",
+        **_me_context(
+            request,
+            user,
+            conn,
+            message="恢复码已重新生成，旧的已全部失效；API Token 也已吊销。",
+            mfa_new_codes=codes,
+        ),
+    )
 
 
 # ---------- API Token（迁移 0031，2026-11-14 设计 §6）：/me 自助管理 ----------

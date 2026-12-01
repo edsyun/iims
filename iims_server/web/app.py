@@ -316,6 +316,20 @@ def create_app(
     async def _password_change_required(request: Request, exc: deps.PasswordChangeRequired):
         return _redirect_to(request, "/me")
 
+    @app.exception_handler(deps.StepUpRequired)
+    async def _step_up_required(request: Request, exc: deps.StepUpRequired):
+        """受限态失效 → 回登录页，并**清掉** ``iims_stepup`` cookie。
+
+        不清的话浏览器会一直带着一个已失效的挑战 cookie，下次登录时
+        ``_stepup_redirect`` 又会覆盖它——但用户看到的是"刚输完密码就被弹回登录页"，
+        且日志里没有线索。清掉之后行为是确定的：重新走一遍登录。
+        """
+        response = _redirect_to(request, "/login")
+        response.delete_cookie(
+            deps.STEPUP_COOKIE, path=request.app.state.context_path or "/"
+        )
+        return response
+
     @app.exception_handler(PermissionError)
     async def _permission_error(request: Request, exc: PermissionError):
         # 统一 404：不告诉调用方"这东西存在但你没权限"（规格 §5.2）。

@@ -1227,6 +1227,84 @@ ALTER TABLE project ADD COLUMN wecom_webhook_enc TEXT NOT NULL DEFAULT '';
 """
 
 
+# 0040：组合鉴别（M1，设计 `docs/designs/2026-12-01-mfa-identity-design.md` §2）。
+#
+# 三条刻意的结构选择：
+# 1. **MFA 失败计数与锁定是独立列**，不复用 `failed_attempts` / `locked_until`——
+#    密码步成功会清密码计数，若两者共用一列，掌握密码即可把 TOTP 失败计数清零
+#    （PRD MFA-05 的实现约束）。
+# 2. **受限登录态不建 session 行**：`mfa_challenge` 独立成表，`iims_stepup` cookie
+#    用另一把 salt 签名。`get_current_user` 只认 `iims_session`，于是"未完成第二因子
+#    的 cookie 不能被业务认证接受"是结构性的，不靠任何 if 判断。
+# 3. **四张表都不登记 `retention._TABLES`**：因子与恢复码是认证材料，必须与账号同生命周期；
+#    挑战与许可按 `expires_at` 由独立小任务只删已过期行（见 `retention.purge_expired_mfa`）。
+_M0040_MFA_IDENTITY = """\
+ALTER TABLE user ADD COLUMN mfa_failed_attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE user ADD COLUMN mfa_locked_until TEXT;
+ALTER TABLE user ADD COLUMN credential_version INTEGER NOT NULL DEFAULT 1;
+
+CREATE TABLE IF NOT EXISTS user_mfa_factor (
+    user_id            TEXT PRIMARY KEY REFERENCES user(id) ON DELETE CASCADE,
+    state              TEXT NOT NULL CHECK (state IN ('pending','active','reset')),
+    -- 已确认的种子（唯一会被用于验证的一列）
+    secret_enc         TEXT NOT NULL DEFAULT '',
+    -- 待确认的新种子：首次绑定与"更换验证器"共用这一列。
+    -- 换验证器时旧因子必须**继续有效**直到新因子确认成功（PRD §4.3 第 2 条），
+    -- 所以候选种子不能覆盖 `secret_enc`，否则中途失败就把用户锁在门外。
+    pending_secret_enc TEXT NOT NULL DEFAULT '',
+    created_at         TEXT NOT NULL,
+    activated_at       TEXT,
+    reset_at           TEXT,
+    -- 执行重置的管理员 id。`issue_permit` 用它拦"刚把旧因子删掉的人又来发新因子"，
+    -- 是 M2 审批框架到来之前"发起人/审批人/目标两两不同"的最小落点。
+    reset_by           TEXT NOT NULL DEFAULT '',
+    pending_expires_at TEXT,
+    last_used_step     INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS mfa_recovery_code (
+    user_id    TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    code_hash  TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    used_at    TEXT,
+    PRIMARY KEY (user_id, code_hash)
+);
+
+CREATE TABLE IF NOT EXISTS mfa_challenge (
+    id              TEXT PRIMARY KEY,
+    user_id         TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    purpose         TEXT NOT NULL CHECK (purpose IN ('login','bind','password')),
+    csrf_token      TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    expires_at      TEXT NOT NULL,
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    consumed_at     TEXT,
+    ip              TEXT NOT NULL DEFAULT '',
+    user_agent      TEXT NOT NULL DEFAULT '',
+    -- 受限态改密完成后该往哪走：'' / 'session'（直接签发会话）/ 'bind'（继续绑定）。
+    -- 没有这一列的话，改密后重新判定登录要求会再次得到"需要验证第二因子"，
+    -- 用户被钉在循环里（改密 → 要求验证 → 验证过 → 又要求改密）。
+    next_step       TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_mfa_challenge_user ON mfa_challenge(user_id);
+CREATE INDEX IF NOT EXISTS idx_mfa_challenge_expires ON mfa_challenge(expires_at);
+
+CREATE TABLE IF NOT EXISTS mfa_bind_permit (
+    id                 TEXT PRIMARY KEY,
+    user_id            TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    purpose            TEXT NOT NULL CHECK (purpose IN ('initial_bind','rebind')),
+    token_digest       TEXT NOT NULL UNIQUE,
+    credential_version INTEGER NOT NULL,
+    issued_by          TEXT NOT NULL,
+    created_at         TEXT NOT NULL,
+    expires_at         TEXT NOT NULL,
+    consumed_at        TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mfa_permit_user ON mfa_bind_permit(user_id);
+CREATE INDEX IF NOT EXISTS idx_mfa_permit_expires ON mfa_bind_permit(expires_at);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -1350,6 +1428,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         39,
         "wecom_alert_notify",
         _wrap(39, "wecom_alert_notify", _M0039_WECOM_ALERT_NOTIFY),
+    ),
+    Migration(
+        40,
+        "mfa_identity",
+        _wrap(40, "mfa_identity", _M0040_MFA_IDENTITY),
     ),
 )
 

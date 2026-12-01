@@ -8,12 +8,18 @@
    返回 ``(False, NOT_SET)``。库里 ``password_enc = ''`` 就是"未设置"。
    ``None`` 是 **DAO 层**的"不修改"语义（表单留空）：本层**不处理 None**，只管加解密——
    加密层替 DAO 猜 None 是"清空"还是"保持"，只会把 DAO 的 bug 伪装成用户的操作。
-2. **加密只在这里发生，AAD 只从 `record_aad(record_id, project_id)` 构造。**
-   `project_id` 一律是 **slug**（`project.slug`，**不是** `project.project_id` 那个 uuid）。
+2. **加密只在这里发生，AAD 只有两个构造点**：
+   - :func:`core.secrets.record_aad` —— **项目维度**（检查项密码、项目 webhook、主机凭据），
+     ``project_id`` 一律是 **slug**（`project.slug`，**不是** `project.project_id` 那个 uuid）；
+   - :func:`core.secrets.user_aad` —— **用户维度**（组合鉴别种子），无项目维度，
+     AAD 形如 ``user:<用户id>:<用途>``（2026-12-01 起）。
+
    混用 slug 与整数主键/uuid 会让解密抛 `DecryptError`（文案是"密钥不匹配、密文被篡改…"），
-   看上去像密钥坏了，极难排查（S2 计划 §0.2 第 13 条，事实清单头号陷阱）。两个调用约定：
+   看上去像密钥坏了，极难排查（S2 计划 §0.2 第 13 条，事实清单头号陷阱）。三个调用约定：
    - 检查项密码：``record_aad(<行 id>, <slug>)``，行 id 是 ``uuid4().hex``；
-   - 项目 webhook：``record_aad("feishu_webhook", <slug>)``。
+   - 项目 webhook：``record_aad("feishu_webhook", <slug>)``；
+   - MFA 种子：``user_aad(<user_id>, "totp")``，**绝不**把 user_id 塞进 ``record_aad``
+     的 ``project_id`` 位置（那会让"用户"与"项目"两类秘密共用 AAD 形状）。
 3. **解密失败绝不抛到页面上**：``decrypt_or_reason()`` 把密钥缺失/损坏、密文对不上
    全部收敛成 ``(False, 中文原因)``，页面只显示"已设置 / 未设置 / 密钥不可读"三态。
    需要"失败即抛"的地方（DAO 写入校验、导入等价性）用 ``decrypt_secret()``。
@@ -45,6 +51,8 @@ __all__ = [
     "encrypt_secret",
     "decrypt_secret",
     "decrypt_or_reason",
+    "encrypt_user_secret",
+    "decrypt_user_secret",
     "load_master_key",
 ]
 
@@ -124,6 +132,33 @@ def decrypt_or_reason(
             "decrypt_or_reason 意外失败：token 类型 %s", type(token).__name__
         )
         return False, DECRYPT_FAILED
+
+
+def encrypt_user_secret(plaintext: str, key: bytes, *, user_id: str, purpose: str) -> str:
+    """加密一条**用户级**秘密（当前唯一使用者：MFA 种子），AAD 走 ``user_aad``。
+
+    与 :func:`encrypt_secret` 的分工是 AAD 语义，不是算法：两者都复用
+    ``core.secrets.encrypt``。空串仍按"没有这个秘密"返回 ``""``。
+    """
+    if plaintext == "":
+        return ""
+    return core_secrets.encrypt(
+        plaintext, key, aad=core_secrets.user_aad(user_id, purpose)
+    )
+
+
+def decrypt_user_secret(
+    token: str, key: bytes, *, user_id: str, purpose: str
+) -> str:
+    """解密用户级秘密；解不开一律抛 ``DecryptError``（调用方决定降级还是报错）。
+
+    空串返回 ``""``（"没有这个秘密"），与 :func:`decrypt_secret` 同口径。
+    """
+    if token == "":
+        return ""
+    return core_secrets.decrypt(
+        token, key, aad=core_secrets.user_aad(user_id, purpose)
+    )
 
 
 def load_master_key() -> bytes | None:

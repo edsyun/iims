@@ -31,6 +31,7 @@ __all__ = [
     "set_password",
     "register_failure",
     "register_success",
+    "register_password_step_success",
     "delete",
 ]
 
@@ -159,12 +160,38 @@ def register_failure(
 def register_success(
     conn: sqlite3.Connection, user_id: str, now: datetime | None = None
 ) -> None:
-    """登录成功：清零失败计数、解除锁定、记录最后登录时间。"""
+    """**完整**登录成功：清零密码失败计数、解除密码锁定、记录最后登录时间。
+
+    组合鉴别（M1）下这个函数只在**第二因子也通过之后**调用。密码步单独成功请用
+    :func:`register_password_step_success`——两者的差别是"要不要记 last_login_at"，
+    以及"能不能代表一次完整认证"。``mfa_failed_attempts`` / ``mfa_locked_until``
+    **不在这里清零**：它们是第二因子计数，由 ``dao.mfa`` 在因子验证成功时清。
+    """
     with db.transaction(conn):
         conn.execute(
             "UPDATE user SET failed_attempts = 0, locked_until = NULL, last_login_at = ? "
             "WHERE id = ?",
             (now_text(now), user_id),
+        )
+
+
+def register_password_step_success(
+    conn: sqlite3.Connection, user_id: str, now: datetime | None = None
+) -> None:
+    """**密码步**成功：只清密码计数与密码锁定，不记 ``last_login_at``。
+
+    为什么要拆出来（M1，PRD MFA-05）：``register_success`` 会一并清 ``locked_until``，
+    而组合鉴别流程里"密码正确"只代表进入受限态。若此时就调用 ``register_success``，
+    掌握密码的一方每次提交正确密码都会刷新最后登录时间，审计上无法区分
+    "只过了密码"和"完成组合鉴别"。
+
+    **不清** ``mfa_failed_attempts`` / ``mfa_locked_until``：那正是 MFA-05 要防的
+    "密码正确即可把第二因子失败计数清零"。列隔离 + 函数隔离，两道都留着。
+    """
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE user SET failed_attempts = 0, locked_until = NULL WHERE id = ?",
+            (user_id,),
         )
 
 

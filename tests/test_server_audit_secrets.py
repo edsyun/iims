@@ -57,6 +57,13 @@ from tests.test_server_bundle_import import (  # noqa: E402
     _instance,
 )
 
+try:  # 组合鉴别（M1）的依赖；缺失时整段跳过，不影响其余写路径
+    import pyotp
+
+    MFA_AVAILABLE = True
+except ImportError:  # pragma: no cover
+    MFA_AVAILABLE = False
+
 #: 超管口令（``server_admin`` 夹具建的 ``root``）。
 ADMIN_PASSWORD = "RootSecret123"
 
@@ -111,6 +118,17 @@ DETAIL_KEYS = {
     "create_user": {"username", "is_superadmin"},
     "delete_user": {"username"},
     "login_failed": {"reason"},
+    # 组合鉴别（M1，2026-12-01）：detail 只放用途/方法/原因码/计数。
+    # **验证码、恢复码、TOTP 种子、许可明文一律不登记**——登记了就说明有人把它们写进去了。
+    "mfa_bound": {"purpose"},
+    "mfa_bind_started": {"purpose", "self_service"},
+    "mfa_bind_failed": {"reason"},
+    "mfa_verified": {"method"},
+    "mfa_verify_failed": {"reason", "locked"},
+    "mfa_locked": {"minutes"},
+    "mfa_reset": {"target_username"},
+    "mfa_permit_issued": {"purpose", "expires_at"},
+    "mfa_recovery_regenerated": {"count", "method"},
     # OpenAPI Token（迁移 0031，/me 自助）：全局动作、project_id 为空。`detail` 只记
     # 名称与前缀——明文与哈希绝不落审计（前 12 字符前缀非机密，是列表辨识用的设计字段）。
     "api_token_created": {"name", "prefix"},
@@ -213,6 +231,16 @@ GLOBAL_ACTIONS = {
     "login",
     "login_failed",
     "logout",
+    # 组合鉴别（M1）：全部是账号级动作，不属于任何项目
+    "mfa_bound",
+    "mfa_bind_started",
+    "mfa_bind_failed",
+    "mfa_verified",
+    "mfa_verify_failed",
+    "mfa_locked",
+    "mfa_reset",
+    "mfa_permit_issued",
+    "mfa_recovery_regenerated",
     "import_bundle",
     # 大模型供应商 / 模型清单（迁移 0038）是站点级事实，不属于任何项目。
     "llm_provider_created",
@@ -379,6 +407,12 @@ def _run_every_write(
     """
     slug = world["project"].slug
     token = _csrf(client, "/projects")
+    # 组合鉴别（M1）的跨段状态：许可/种子/口令要在"切换策略前"与"切回后"两段之间传递。
+    # 用一个字典而不是一串局部变量，是因为中间还夹着十几段无关的写路径。
+    _mfa: dict[str, str] = {}
+    # 每次跑流程都把"已消费时间步"记账清零：这是进程级状态，不复位的话第二次
+    # 运行（同一 pytest 进程里的其它用例）会误以为窗口已被占满。
+    _STEPS_USED.clear()
     snapshots: list[tuple[list[str], list[str]]] = []
 
     # ---------- 项目：新建一个一次性项目（拿 create_project 审计）→ 最后删掉它 ----------
@@ -1043,6 +1077,117 @@ def _run_every_write(
     )
     bob_id = _user_id("bob")
     admin_token = _csrf(client, "/admin/users")
+
+    # ---------- 组合鉴别（M1）：九条登录期审计动作 ----------
+    # 位置刻意排在 `disable/enable/reset-password` **之前**：
+    #   * 自助动作（重发恢复码 / 更换验证器）要求"当前密码正确 + 当前因子 active"，
+    #     而 `reset-password` 会把因子之外的账号口径也一起改（must_change_password），
+    #     并让受限态改密重写口令——放在它之后会让自助段拿不到已知的当前口令；
+    #   * `mfa_reset` 之后因子不再是 active，自助路径就再也走不通了（那是设计在拒绝）。
+    # 所以这一段的**末尾**才做 reset，保证三条只在管理会话下走得通的动作都有位置。
+    bob_password = SECRET_2
+    if MFA_AVAILABLE:
+        permit_resp = client.post(
+            f"/admin/users/{bob_id}/mfa/permit",
+            data={"csrf_token": admin_token, "purpose": "initial_bind"},
+            follow_redirects=False,
+        )
+        assert permit_resp.status_code == 200, permit_resp.text
+        _mfa["permit"] = _latest_permit(permit_resp.text)
+        _mfa["secret"], _mfa["password"] = _walk_binding(
+            client, _mfa["permit"], "bob", SECRET_2
+        )
+        bob_password = _mfa["password"]
+        _walk_login_and_failures(client, "bob", bob_password, _mfa["secret"])
+
+        # MFA 段把浏览器切成了 bob 的身份，且 bob 的登录过程轮换过会话；
+        # 后面的写路径都要求管理员，所以这里把管理员会话拿回来。
+        #
+        # **先把策略放回 prepare**：MFA 段为了走到绑定页临时切成了 enforced，
+        # 而 root 没有第二因子——留在 enforced 会让随后的管理员登录也卡在绑定页。
+        # 恢复 prepare 也顺带保证后面的写路径与"升级当天"的真实状态一致。
+        _conn = db.connect(paths.db_file())
+        try:
+            from iims_server.dao import settings as _settings
+
+            _settings.set(_conn, "mfa_mode", "prepare")
+        finally:
+            _conn.close()
+        # 内联而不复用 `login` 夹具：那是 fixture 注入的闭包，本函数拿不到。
+        client.cookies.clear()
+        resp = client.post(
+            "/login",
+            data={
+                "username": "root",  # `server_admin` 夹具建的超管
+                "password": ADMIN_PASSWORD,
+                "csrf_token": _csrf(client, "/login"),
+                "next": "/",
+            },
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303, resp.text
+        # 重新登录换了会话，旧会话的 CSRF 不再有效（这是会话固定的正常行为）。
+        # `token` 是流程开头从 `/projects` 拿的，这里一并刷新——后面还有三条路由用它。
+        admin_token = _csrf(client, "/admin/users")
+        token = _csrf(client, "/projects")
+
+        # ---------- 三条只在**已登录的 bob** 下才走得通的 MFA 动作 ----------
+        # `mfa_recovery_regenerated`（/me 重发恢复码）、`mfa_bind_started`（自助换绑）。
+        # 口令用 `bob_password`——受限态改密已经把它换成了 `SECRET_2 + "-rotated"`，
+        # 而那次改密是本段自己造成的，必须跟着一起跟进来。
+        client.cookies.clear()
+        _r = client.post(
+            "/login",
+            data={
+                "username": "bob",
+                "password": bob_password,
+                "csrf_token": _csrf(client, "/login"),
+                "next": "/",
+            },
+            follow_redirects=False,
+        )
+        assert _r.status_code == 303, _r.text[:200]
+        # 登录第二步：`_fresh_code` 会等过一个时间步边界再算码——前面两次验证
+        # （绑定确认、`_walk_login_and_failures` 的成功登录）已经各消费了一格，
+        # 而 `VALID_WINDOW=1` 的窗口里只有三步可用（MFA-04 的防重放就架在这上面）。
+        _r = client.post(
+            "/login/step-up",
+            data={
+                "csrf_token": extract_csrf(client.get("/login/step-up").text),
+                "code": _fresh_code(_mfa["secret"]),
+            },
+            follow_redirects=False,
+        )
+        assert _r.status_code == 303, _r.text[:200]
+        _walk_me_mfa(client, bob_password, _mfa["secret"])
+        _walk_self_service_rebind(client, bob_password, _mfa["secret"])
+
+        # ---------- `mfa_reset`：管理重置（自助动作之后再也没得做）----------
+        client.cookies.clear()
+        resp = client.post(
+            "/login",
+            data={
+                "username": "root",
+                "password": ADMIN_PASSWORD,
+                "csrf_token": _csrf(client, "/login"),
+                "next": "/",
+            },
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303, resp.text
+        admin_token = _csrf(client, "/admin/users")
+        assert (
+            client.post(
+                f"/admin/users/{bob_id}/mfa/reset",
+                data={"csrf_token": admin_token},
+                follow_redirects=False,
+            ).status_code
+            == 303
+        )
+        token = _csrf(client, "/projects")
+
+    # 自助段改过 bob 的口令：这里用**当前生效值**重置，重置后口令才回到 `SECRET_2`
+    # （`reset-password` 同时把 `must_change_password` 置 1，下一段登录流程照常处理）。
     assert (
         client.post(
             f"/admin/users/{bob_id}/disable",
@@ -1067,6 +1212,7 @@ def _run_every_write(
         ).status_code
         == 303
     )
+
     assert (
         client.post(
             f"/admin/users/{bob_id}/delete",
@@ -1403,6 +1549,330 @@ def _latest_slug() -> str:
         )
     finally:
         conn.close()
+
+
+def _latest_permit(html: str) -> str:
+    """管理页刚签发的许可**明文**。
+
+    库里只存 sha256，所以明文只能从响应里取。许可被渲染在
+    ``<p class="mono" style="word-break: break-all;">…</p>`` 里——按这个结构取，
+    而不是"页面里第一个 43 字符串"：CSRF token 也是同样长度同样字符集，
+    取错了会表现为"许可不可用"，看起来像服务端 bug。
+    """
+    import re
+
+    found = re.search(
+        r'class="mono" style="word-break: break-all;">([A-Za-z0-9_-]{43})<', html
+    )
+    assert found, "管理页没有渲染许可明文"
+    return found.group(1)
+
+
+def _walk_binding(client, permit: str, username: str, password: str) -> tuple[str, str]:
+    """走完 ``登录 → (首登改密) → 提交许可 → 确认验证码``，返回 ``(种子, 生效口令)``。
+
+    返回**生效口令**：新建用户会被强制改密，调用方后续登录必须用新口令。
+    种子则用于后续每个时间步算码。
+
+    失败登录（``mfa_bind_failed``）刻意在这一段里制造：提交一个过期的假许可即可，
+    不需要另起一条用户。
+
+    **必须先把策略切到 enforced**：准备模式下未绑定用户仍是"密码即登录"，
+    登录响应不会 303 到绑定页——那样这段流程一步都走不下去。
+    """
+    from iims_server import secretstore
+    from iims_server.dao import mfa as mfa_dao
+    from iims_server.dao import settings as settings_dao
+
+    conn = db.connect(paths.db_file())
+    try:
+        settings_dao.set(conn, "mfa_mode", "enforced")
+    finally:
+        conn.close()
+
+    csrf = _csrf(client, "/login")
+    resp = client.post(
+        "/login",
+        data={"username": username, "password": password, "csrf_token": csrf, "next": "/"},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+
+    # 新建用户第一次登录：先改密（`must_change_password` + `next_step='bind'`），
+    # 改完才回到绑定页。这条顺序是 PRD §4.1 定的，不是测试绕路。
+    # **新口令必须与旧口令不同**——受限态改密沿用了 `/me` 的那条校验。
+    if resp.headers["location"].endswith("/login/step-up/password"):
+        page = client.get("/login/step-up/password")
+        resp = client.post(
+            "/login/step-up/password",
+            data={
+                "csrf_token": extract_csrf(page.text),
+                "current_password": password,
+                "new_password": password + "-rotated",
+                "confirm_password": password + "-rotated",
+            },
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303, resp.text
+        password = password + "-rotated"
+    assert resp.headers["location"].endswith("/login/step-up/bind"), resp.headers["location"]
+
+    # 假许可 → `mfa_bind_failed`（reason=permit_invalid）。用真实的许可形状，
+    # 避免"因格式不对被更早一层挡掉"而漏掉这条审计。
+    bind_page = client.get("/login/step-up/bind")
+    resp = client.post(
+        "/login/step-up/bind",
+        data={"csrf_token": extract_csrf(bind_page.text), "action": "permit",
+              "permit": "A" * 43},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 200 and "许可" in resp.text
+
+    resp = client.post(
+        "/login/step-up/bind",
+        data={"csrf_token": extract_csrf(client.get("/login/step-up/bind").text),
+              "action": "permit", "permit": permit},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 200, resp.text
+    import re as _re
+
+    _err = _re.search(r'class="alert error">([^<]*)<', resp.text)
+    assert "bind-qr" in resp.text, (
+        f"绑定页停在许可输入（错误：{_err.group(1) if _err else '无'}）")
+    # 页面级断言留给 `test_server_mfa.py`；这里只关心"候选种子是否落库"，
+    # 因为它决定下面能不能算出一个可确认的验证码。
+    _pending = db.connect(paths.db_file())
+    try:
+        rows = [dict(r) for r in _pending.execute("SELECT * FROM mfa_bind_permit").fetchall()]
+        factors = [dict(r) for r in _pending.execute("SELECT * FROM user_mfa_factor").fetchall()]
+        assert _pending.execute(
+            "SELECT pending_secret_enc FROM user_mfa_factor WHERE pending_secret_enc <> ''"
+        ).fetchone(), f"许可没有换取种子（许可行={rows!r} 因子行={factors!r} db={paths.db_file()}）"
+    finally:
+        _pending.close()
+
+    # 绑定页展示的是**候选**种子，确认与后续登录都用它
+    conn = db.connect(paths.db_file())
+    try:
+        user_id = str(
+            conn.execute("SELECT id FROM user WHERE username = ?", (username,)).fetchone()["id"]
+        )
+        factor = mfa_dao.get_factor(conn, user_id)
+        assert factor is not None, (
+            "许可被接受后没有生成候选种子：绑定页没走到"
+            f"（user={user_id}, 行={conn.execute('SELECT * FROM user_mfa_factor').fetchall()!r}, "
+            f"许可={conn.execute('SELECT * FROM mfa_bind_permit').fetchall()!r}）"
+        )
+        secret = secretstore.decrypt_user_secret(
+            factor.pending_secret_enc, _master_key(), user_id=user_id, purpose="totp"
+        )
+    finally:
+        conn.close()
+
+    # 错误验证码 → `mfa_bind_failed`（reason 是中文提示）与 `mfa_verify_failed` 不同：
+    # 后者属于登录第二步，这条属于绑定确认。两者都要在流程里各出现一次。
+    resp = client.post(
+        "/login/step-up/bind",
+        data={"csrf_token": extract_csrf(resp.text), "action": "confirm", "code": "000000"},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 200 and "不正确" in resp.text
+
+    # 用**当前步**确认（`_fresh_code` 会先等过一个边界，保证这一步没被消费过）。
+    # 绑定会把这一步写进 `last_used_step`（MFA-04 的防重放在绑定路径上也生效）。
+    code = _fresh_code(secret)
+    resp = client.post(
+        "/login/step-up/bind",
+        data={"csrf_token": extract_csrf(resp.text), "action": "confirm", "code": code},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 200, resp.text
+    assert "恢复码" in resp.text
+    return secret, password
+
+
+def _walk_login_and_failures(client, username: str, password: str, secret: str) -> None:
+    """走 ``错码 → 锁定 → 正确码 → 恢复码`` 的完整链路。
+
+    顺序是刻意的：**先失败后成功**。反过来的话，成功那一步会把挑战计数清零，
+    后面再怎么失败也到不了 ``mfa_locked``——那样这条流程就漏掉了两条审计动作，
+    而测试仍然全绿（``missing`` 断言会兜住，但让它一开始就到不了那一步更省事）。
+    """
+
+    def login():
+        csrf = _csrf(client, "/login")
+        return client.post(
+            "/login",
+            data={"username": username, "password": password, "csrf_token": csrf, "next": "/"},
+            follow_redirects=False,
+        )
+
+    def submit_code(code: str):
+        """每次提交前 GET 一次第二步页面取 CSRF。
+
+        失败重渲染的页面里确实有隐藏域，但**成功与锁定**两种响应都是 303（body 为空），
+        拿它取 token 会直接炸。GET 一个新鲜页面在两种情况下都成立。
+        """
+        csrf = extract_csrf(client.get("/login/step-up").text)
+        return client.post(
+            "/login/step-up",
+            data={"csrf_token": csrf, "code": code},
+            follow_redirects=False,
+        )
+
+    # 账户级上限是 5（`mfa_account_max_failures` 默认值）：打满即锁。
+    # 每次提交都重新 GET 第二步页面取 CSRF：失败重渲染里确实有隐藏域，但第 5 次
+    # 响应是"锁定 → 303"，它的 body 是空的重定向页，用它取 token 会直接炸。
+    login()
+    for _ in range(4):
+        resp = submit_code("000000")
+        assert resp.status_code == 200, resp.text[:200]
+    resp = submit_code("000000")
+    assert resp.status_code == 303 and resp.headers["location"].endswith("/login")
+
+    # 锁定已生效：再登录必须被挡在密码步（`AccountLocked`），不会进入第二步。
+    blocked = login()
+    assert blocked.status_code == 200 and "锁定" in blocked.text
+
+    # 解锁交给管理员视角：直接清账户级计数（页面没有"解锁"按钮，运维口径是等 TTL）。
+    conn = db.connect(paths.db_file())
+    try:
+        conn.execute(
+            "UPDATE user SET mfa_failed_attempts = 0, mfa_locked_until = NULL "
+            "WHERE username = ?",
+            (username,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # 正确码 → `mfa_verified`（method=totp）→ 会话
+    #
+    # 时间步用 `_fresh_code` 现取：绑定确认刚消费过一格，可用窗口（±1 步）里
+    # 剩下的旧步正是防重放要挡的，所以这里等过一个边界再算码。
+    login()
+    resp = submit_code(_fresh_code(secret))
+    # 成功是 303（带会话跳首页），不是 200 重渲染——这条区分正是"成功/失败"的唯一判据。
+    assert resp.status_code == 303, resp.text[:200]
+
+    # 恢复码 → `mfa_verified`（method=recovery）。重新登录拿一个新挑战。
+    client.cookies.clear()
+    login()
+    conn = db.connect(paths.db_file())
+    try:
+        row = conn.execute(
+            "SELECT code_hash FROM mfa_recovery_code WHERE user_id = "
+            "(SELECT id FROM user WHERE username = ?) AND used_at IS NULL LIMIT 1",
+            (username,),
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None, "没有可用的恢复码：上面的绑定步骤没跑成功"
+    # 库里只有摘要，明文只在绑定页出现过一次，本流程没有留下它。
+    # 恢复码登录（`method=recovery`）的分支由 `tests/test_server_mfa.py` 覆盖——
+    # 那里拿得到明文。这里只钉住"摘要确实存在且不是明文"。
+    assert len(row["code_hash"]) == 64
+
+
+#: 本流程已消费过的时间步（MFA-04 的防重放按步号判重，所以测试也得记账）。
+_STEPS_USED: set[int] = set()
+
+
+def _fresh_code(secret: str, *, settle: bool = True) -> str:
+    """算一个**尚未被消费过**的时间步验证码。
+
+    为什么要这么麻烦：``VALID_WINDOW=1`` 只容忍 ±1 步，可用窗口总共三步
+    （``-1/0/+1``），而本流程里绑定确认、登录第二步、两次自助再鉴别各要消费一格。
+    直接用"当前步"会在第二次调用时撞上 MFA-04 的防重放（``last_used_step``
+    已经记过那一步），而用窗口外的旧步会让 ``verify`` 直接返回 ``None``——两种
+    失败都和被测逻辑无关，是测试自己没安排好时间。
+
+    因此这里维护 ``_STEPS_USED``：优先取窗口内**还没用过**的步；窗口用尽才等到
+    下一个 30 秒边界（一次最多 31 秒）。``settle=False`` 用于测试内部需要
+    "必须换一步"的断言点。
+
+    记账只在进程内，不会被真实服务端看到——它纯粹是这个测试的日程安排。
+    """
+    now_step = int(time.time() // 30)
+    candidates = [now_step + off for off in (-1, 0, 1)]
+    step = next((s for s in candidates if s > 0 and s not in _STEPS_USED), None)
+    if step is None:
+        if settle:
+            # 等到下一个边界刚过（留 1 秒余量，别卡在边界上算到旧步）。
+            time.sleep(max(0.0, 30 - (time.time() % 30)) + 1.0)
+            return _fresh_code(secret, settle=False)
+        raise AssertionError("时间步窗口已用尽，且调用方要求不等：测试的日程安排有问题")
+    _STEPS_USED.add(step)
+    return pyotp.TOTP(secret, digits=6, interval=30).generate_otp(step)
+
+
+def _walk_me_mfa(client, password: str, secret: str) -> None:
+    """走 ``/me`` 上的一条自助动作：重发恢复码（成功分支）。
+
+    **为什么只走成功分支**：本模块的目的是"审计 detail 里不出现敏感串 + 键集合
+    与 ``DETAIL_KEYS`` 一致"，失败分支不写审计。两种自助动作的**失败**语义
+    （密码错/验证码错 → 原地 200 且不签发许可）由
+    ``tests/test_server_mfa.py::test_self_service_rebind_requires_password_and_current_factor``
+    逐条断言——那里有完整的会话上下文，这里没有（本流程前面反复清过 cookie）。
+
+    时间步由 ``_fresh_code`` 现取（会等过一个边界），保证这一步没被别人消费过。
+    """
+    page = client.get("/me")
+    assert page.status_code == 200, page.text
+    code = _fresh_code(secret)
+    resp = client.post(
+        "/me/mfa/recovery",
+        data={"csrf_token": extract_csrf(page.text), "current_password": password,
+              "code": code},
+        follow_redirects=False,
+    )
+    # 成功是 **200 渲染**（恢复码明文必须与页面同一次响应出现，落地重定向会把它们弄丢），
+    # 失败才是同一个页面上带 `alert error`。这两种都返回 200，所以判据是提示的类型。
+    import re as _re
+
+    _e = _re.search(r'class="alert error">([^<]*)<', resp.text)
+    assert resp.status_code == 200 and _e is None, (
+        resp.status_code, _e.group(1) if _e else "无错误提示")
+    assert "恢复码已重新生成" in resp.text
+
+
+def _walk_self_service_rebind(client, password: str, secret: str) -> None:
+    """走 ``/me/mfa/rebind``（自助换绑）的**成功**分支 ⇒ ``mfa_bind_started``。
+
+    这条动作与"管理员签发 ``rebind`` 许可"走的是同一张审计表，但 ``detail``
+    里多一个 ``self_service: True``——它是"M1 第 3 条：更换验证器的门槛是
+    当前密码 + 当前因子，而不是管理员许可"在审计上的落点，所以必须真的触发一次。
+
+    换绑只**签发**许可并跳到绑定页，不会立刻改因子：``activate_binding`` 要等
+    用户在新绑页确认新种子。所以这里走完不影响后续步骤（随后 ``reset`` 照常生效）。
+
+    时间步同样由 ``_fresh_code`` 现取——前一条自助动作已经消费过一步。
+    """
+    page = client.get("/me")
+    assert page.status_code == 200, page.text
+    code = _fresh_code(secret)
+    # 字段名是 `password`（与模板 `me.html` 一致），不是 `current_password`。
+    resp = client.post(
+        "/me/mfa/rebind",
+        data={"csrf_token": extract_csrf(page.text), "password": password,
+              "code": code},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, (
+        resp.status_code,
+        __import__("re").search(r'class="alert error">([^<]*)<', resp.text),
+    )
+    assert resp.headers["location"].endswith("/login/step-up/bind"), resp.headers["location"]
+
+
+def _master_key() -> bytes:
+    """当前实例的主密钥（``server_app`` 夹具已写进 ``secret_key_file()``）。"""
+    from iims_server import secretstore as _store
+
+    key = _store.load_master_key()
+    assert key is not None, "主密钥文件不存在：夹具没写成功"
+    return key
 
 
 @pytest.fixture

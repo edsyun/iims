@@ -59,6 +59,17 @@ ACTION_LABELS: dict[str, str] = {
     "login": "登录",
     "login_failed": "登录失败",
     "logout": "退出登录",
+    # 组合鉴别（M1，2026-12-01）：`detail` 只记用途/方法/原因码与计数，
+    # **绝不记**验证码、恢复码、种子、许可明文（`test_server_audit_secrets.py` 钉住）。
+    "mfa_bound": "绑定第二因子",
+    "mfa_bind_started": "开始绑定第二因子",
+    "mfa_bind_failed": "绑定第二因子失败",
+    "mfa_verified": "第二因子验证通过",
+    "mfa_verify_failed": "第二因子验证失败",
+    "mfa_locked": "第二因子连续失败锁定",
+    "mfa_reset": "重置第二因子",
+    "mfa_permit_issued": "签发绑定许可",
+    "mfa_recovery_regenerated": "重新生成恢复码",
     "change_password": "修改密码",
     "create_user": "新建用户",
     "enable_user": "启用用户",

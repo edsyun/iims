@@ -338,6 +338,9 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         # v38：大模型供应商界面配置——供应商 / 模型清单两张全局配置表
         # （upsert 型，不进 retention）；模型清单挂在供应商下、级联删除
         "llm_provider", "llm_model",
+        # v40：组合鉴别（M1）——因子（一账号一行，含候选种子与重置执行人）、
+        # 恢复码摘要、一次性绑定许可、登录/绑定/再鉴别挑战
+        "user_mfa_factor", "mfa_recovery_code", "mfa_bind_permit", "mfa_challenge",
     }
     indexes = {
         row["name"]
@@ -391,6 +394,9 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
             "idx_ai_diagnosis_scope_digest", "idx_ai_diagnosis_created",
             # v38：模型清单——供应商下查询 + 全局默认部分唯一（至多一个）
             "idx_llm_model_provider", "idx_llm_model_default",
+            # v40：组合鉴别——按用户找许可/挑战 + 按到期清理（过期行由 clear_expired 扫）
+            "idx_mfa_permit_user", "idx_mfa_permit_expires",
+            "idx_mfa_challenge_user", "idx_mfa_challenge_expires",
         }
     # 列集合比表集合更容易被漏掉：`ALTER TABLE … ADD COLUMN` 加列不改表集合，
     # 只钉表集合的话"v5 没加 enabled"会静默通过。

@@ -80,3 +80,29 @@
 | 把带 `datetime` 的对象直接 `asdict()` 进 `item_result.detail_json`（`SlowSqlEntry.first_seen` / `last_seen`，真实驱动 FIRST_SEEN 列返回 datetime） | `json.dumps` 抛 `TypeError` → `store_run_results` 整个事务失败 → item_result 一行不落、轮次标 fail、报告不生成；表空间 / 慢 SQL / 日报全空态（本地实例 11-04 起每轮必炸） | 落库边界统一转 ISO 文本（`executor._slow_query_detail`）；读侧 `_as_datetime` 本就按「datetime 或 ISO 文本」双形态归一。**给落库形状新增字段时先问一句：json.dumps 认不认** |
 | 测试替身的 `SlowSqlEntry` 不传 `first_seen`（默认 None） | 测试全绿、生产每轮必炸——None 恰好绕开了 datetime 分支 | 回归用例要覆盖**真实驱动的返回形状**（datetime），不是只覆盖 dataclass 默认值（`test_slow_sql_datetime_first_seen_survives_store`） |
 | 只看巡检总览的「应用/数据库/主机 0/1」判断轮次正常 | 那是"一行结果都没有"时的**粗粒度回退**，显示 0/1 与真实逐项结果无关 | 诊断先查 `logs/iims-server.log` 的 executor Traceback 与 `item_result` 行数，别信面板兜底数字 |
+
+## 9. 组合鉴别 / 第二因子（2026-12-01 M1 实现时踩到）
+
+| 坑 | 后果 | 正确做法 |
+| --- | --- | --- |
+| 用 16 字符示例种子 `JBSWY3DPEHPK3PXP` 建因子 | `pyotp` 抛 `Secrets must be at least 112 bits after decoding`（那是 80 bit），**绑定页直接 500** | 种子固定 20 字节（`totp.SECRET_BYTES = 20`，base32 32 字符）。别拿 RFC 文档里的短示例值当默认 |
+| 在 `confirm_binding` 里调 `consume_totp_step` 防重放 | 此刻行还是 `state='pending'`，而该函数只认 `active` → 永远返回 `False` → 用户看到"该验证码已使用"，**一次都绑不上** | 时间步随 `activate_binding` 一起落库（`last_used_step` 参数）。绑定路径没有"消费时间步"的语义，防线要建在激活那一步 |
+| 忘记把绑定用掉的时间步写进 `last_used_step` | 绑定成功后 30 秒内，同一个验证码还能再换一个会话——重放防线只存在于登录路径 | `activate_binding(last_used_step=step)`；回归用例 `test_binding_code_cannot_be_reused_to_log_in` 钉住 |
+| 把第二因子失败计数记在 `failed_attempts` / `locked_until` | 密码步成功会调 `register_success` 清掉这两列 → **输错 4 次 TOTP 后随便输一次正确密码就归零**，账号级锁定形同虚设 | 独立两列 `mfa_failed_attempts` / `mfa_locked_until`，并由 `register_password_step_success`（只清密码列）与 `clear_failures`（只清 MFA 列）分工。`User.is_locked()` 要**同时**看两把锁，`lock_deadline()` 返回较晚的那个，否则"重试时间"提示会骗人 |
+| 复用 `record_aad(record_id, project_id)` 给用户种子做 AAD | 形状是 `"<id>:<slug>"`，用户 id 与项目 slug 同为字符串时，"用户冒充项目"的密文搬运在字节层面无法区分 | 用户维度走 `core.secrets.user_aad(user_id, purpose)` → `"user:<id>:<purpose>"`，前缀让碰撞不可能 |
+| 让受限登录态复用会话 cookie（只加一个 `mfa_pending` 标志位） | 所有业务路由都要记得判断该标志位，漏一处就是"只凭密码进系统" | 两个独立 cookie、**两个不同 salt**（`iims-session-id` / `iims-stepup-id`）+ `get_current_user` 只读 `iims_session`。不完整鉴别进不了业务路由这件事是**结构性**的，不靠 `if` |
+| 给"更换验证器"复用 `secret_enc` 覆盖写 | 中途失败（用户扫错码/关页面）会**同时废掉新旧两个因子**，用户被锁在门外 | 候选种子单独一列 `pending_secret_enc`，旧因子在确认成功前一直有效；`start_pending` 只写候选并清空 `last_used_step`（新种子是新时间步序列，沿用旧步号会让第一个码被误判重放） |
+| 管理重置第二因子时删掉 `user_mfa_factor` 整行 | 该用户回到"从未绑定"，在 `prepare` 模式下就等于退回"仅密码可登录" | 保留一行 `state='reset'`、`secret_enc=''`，并作废全部未核销许可（重置前的许可不能沿用） |
+| 测试里手动调 `revoke_all_for_user` 再断言"凭据已吊销" | 断言退化成"我调了它所以它生效了"；路由若忘了吊销，测试照样全绿 | 测试只负责**预埋**旧会话/旧令牌，吊销与否交给被测代码。见 `test_binding_revokes_existing_sessions_and_tokens` |
+| 在端到端测试里连着用"当前时间步"算验证码（绑定确认 → 登录 → 两次自助再鉴别） | `VALID_WINDOW=1` 只容忍 ±1 步 ⇒ **可用步总共三步**。第二次调用就撞上 MFA-04 的防重放（`last_used_step` 已记过），报错是"该验证码已使用"或"验证码不正确"——看起来像被测逻辑坏了，实际是测试自己没排开时间 | 测试内维护"已消费步号"台账（见 `test_server_audit_secrets._fresh_code` / `_STEPS_USED`）：优先取窗口内未用过的步，窗口用尽才等到下一个 30 秒边界。**别用窗口外的旧步**（`verify` 直接返回 `None`），更别伪造更小的 step（那是绕过被测防线） |
+| 在 `/me/mfa/rebind` 的测试表单里送 `current_password` | 路由读的是 `password` ⇒ 永远"当前密码不正确"，看着像密码校验坏了 | 以模板 `me.html` 的字段名为准（`password` + `code`）。⚠️ **已知不一致**：`/me/mfa/recovery` 用的是 `current_password`。改字段名会同时动模板与 `test_server_mfa.py`，所以留到下次统一时一起改；在那之前先看模板 |
+
+### 9.1 两条**既有**环境性失败（与 M1 无关，别在 M1 里"顺手修"）
+
+| 用例 | 现象 | 归属 |
+| --- | --- | --- |
+| `test_server_projects_isolation.py::test_bundle_router_is_included_before_projects_router` | `app.routes` 里找不到 `routes_bundle` 的 endpoint | FastAPI 0.141 的 `include_router` 保留了包装对象，endpoint 模块归属判据失效。**已确认在 HEAD 上同样失败**，不是 M1 引入 |
+| `test_server_routes_ngx.py::test_lite_path_passes_bounds_to_scan` | `FileExistsError: mkdir ... ngx-share/web01` | 沙箱环境：pytest 临时目录创建被 broker 拒（`pytest-of-root` 已存在）。同样在 HEAD 上复现 |
+
+沙箱里跑 pytest 必须每次给**唯一的** `TMPDIR`（`export TMPDIR=$(mktemp -d /tmp/xxx.XXXXXX)`），否则会在 `pytest-of-root` 上报 EEXIST。
+

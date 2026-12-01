@@ -47,10 +47,13 @@ __all__ = [
     "password_policy_errors",
     "make_password_record",
     "authenticate",
+    "authenticate_password",
     "generate_master_key",
     "signing_key",
     "sign_session_id",
     "unsign_session_id",
+    "sign_stepup_id",
+    "unsign_stepup_id",
     "sign_csrf_token",
     "verify_csrf_token",
     "csrf_matches",
@@ -177,17 +180,23 @@ def _lookup_user(conn: sqlite3.Connection, username: str) -> User | None:
         return None
 
 
-def authenticate(
+def authenticate_password(
     conn: sqlite3.Connection,
     username: str,
     password: str,
     *,
     now: datetime | None = None,
 ) -> User:
-    """校验并返回用户；失败抛 ``InvalidCredentials`` / ``AccountLocked`` / ``AccountDisabled``。
+    """**密码步**：校验并返回用户，但**不签发会话、不记 last_login_at**。
 
-    顺序刻意如此：**先判停用与锁定**（不消耗 PBKDF2），再校验密码；密码错误才计失败次数。
-    停用/锁定因此比密码错误更快返回，代价见模块说明（这两条路径本来就带不同文案）。
+    组合鉴别（M1）下这是登录流程的第一段：成功只代表"可以进入受限态"，不代表登录完成。
+    与 :func:`authenticate` 的差别只有一处——成功后调用
+    ``register_password_step_success``（只清密码计数）而不是 ``register_success``
+    （还记 last_login_at）。密码失败仍走同一个 ``register_failure``，所以
+    "密码错误 5 次锁定"的行为逐字不变。
+
+    锁定判定包含**第二因子锁定**（``User.is_locked`` 同时看两列）：账号因 TOTP 连续错误
+    被锁时，掌握密码也不该放行——否则攻击者只要知道密码就能继续试。
     """
     user = _lookup_user(conn, username)
     if user is None:
@@ -197,7 +206,7 @@ def authenticate(
     if not user.enabled:
         raise AccountDisabled("账号已停用，请联系管理员")
     if user.is_locked(now):
-        raise AccountLocked(f"账号已锁定，请于 {user.locked_until} 之后重试")
+        raise AccountLocked(f"账号已锁定，请于 {user.lock_deadline()} 之后重试")
     try:
         matched = core_auth.verify_password_record(password or "", user.password)
     except ValueError:
@@ -211,6 +220,28 @@ def authenticate(
             now=now,
         )
         raise InvalidCredentials("用户名或密码错误")
+    users_dao.register_password_step_success(conn, user.id, now=now)
+    return users_dao.get(conn, user.id)
+
+
+def authenticate(
+    conn: sqlite3.Connection,
+    username: str,
+    password: str,
+    *,
+    now: datetime | None = None,
+) -> User:
+    """校验并返回用户；失败抛 ``InvalidCredentials`` / ``AccountLocked`` / ``AccountDisabled``。
+
+    **这是"只验密码"的兼容入口**（保留给不需要第二因子的调用点：CLI 自检、既有测试、
+    组合鉴别未启用时的登录）。它会在成功后调用 ``register_success`` 记 last_login_at，
+    因此**新代码不要用它来代表"登录完成"**——Web 登录走
+    ``authenticate_password`` + 第二因子，两者都通过才算登录（见 ``web/routes_auth.py``）。
+
+    顺序刻意如此：**先判停用与锁定**（不消耗 PBKDF2），再校验密码；密码错误才计失败次数。
+    停用/锁定因此比密码错误更快返回，代价见模块说明（这两条路径本来就带不同文案）。
+    """
+    user = authenticate_password(conn, username, password, now=now)
     users_dao.register_success(conn, user.id, now=now)
     return users_dao.get(conn, user.id)
 
@@ -249,6 +280,39 @@ def unsign_session_id(
 
 
 _CSRF_SALT = "iims-csrf-v1"
+
+
+#: 受限登录态（step-up）签名用的独立 salt。**必须与会话不同**：同一个 cookie 值如果
+#: 既能当会话又能当挑战，就等于"受限态凭据可被当成完整会话"，M1 的结构性隔离立刻失效。
+_STEPUP_SALT = "iims-stepup-id"
+
+
+def _stepup_serializer(master_key: bytes) -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(
+        hashlib.sha256(b"iims-stepup-v1" + master_key).digest(), salt=_STEPUP_SALT
+    )
+
+
+def sign_stepup_id(challenge_id: str, master_key: bytes) -> str:
+    """把**受限挑战 id** 签成 cookie 值（``iims_stepup``）。
+
+    受限态刻意不是会话：挑战行没有 CSRF 之外任何会话能力，``get_current_user`` 也只读
+    ``iims_session``。因此"未完成第二因子的 cookie 不能被业务认证接受"是**结构性**的，
+    不依赖任何 if 判断（设计 §1.3）。
+    """
+    return _stepup_serializer(master_key).dumps(challenge_id)
+
+
+def unsign_stepup_id(
+    token: str, master_key: bytes, *, max_age_seconds: int
+) -> str | None:
+    """校验受限态 cookie；签名错/过期/被改一律 ``None``。"""
+    if not token:
+        return None
+    try:
+        return _stepup_serializer(master_key).loads(token, max_age=max_age_seconds)
+    except (BadSignature, SignatureExpired):
+        return None
 
 
 def _csrf_serializer(master_key: bytes) -> URLSafeTimedSerializer:

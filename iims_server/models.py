@@ -112,6 +112,15 @@ class User:
     #: 首页默认项目偏好（slug，空串 = 平铺视图）。只是"上次的选择"不是权威引用：
     #: 项目被删/失权/停用时首页每次 GET 重新校验并回退平铺（迁移 0036）。
     default_project: str = ""
+    #: 账号级 **第二因子** 失败计数与锁定（迁移 0040）。与 ``failed_attempts`` /
+    #: ``locked_until`` **刻意分开**：密码步成功会清密码计数，若两者共用一列，掌握密码的
+    #: 一方每次提交正确密码就能把 TOTP 失败计数清零，第二因子等于可无限爆破
+    #: （PRD MFA-05 的实现约束）。
+    mfa_failed_attempts: int = 0
+    mfa_locked_until: str | None = None
+    #: 凭据版本：任何因子变更（绑定/更换/重置/重发恢复码）即 +1。绑定许可核销时比对它，
+    #: 版本变了说明期间发生过因子变更，旧许可作废。
+    credential_version: int = 1
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "User":
@@ -146,14 +155,47 @@ class User:
                 row["default_project"] if "default_project" in row.keys() else ""
             )
             or "",
+            # 0040 前的旧行同样可能缺列（例如历史备份恢复后先于迁移被读到）。
+            mfa_failed_attempts=(
+                int(row["mfa_failed_attempts"] or 0)
+                if "mfa_failed_attempts" in row.keys()
+                else 0
+            ),
+            mfa_locked_until=(
+                row["mfa_locked_until"] if "mfa_locked_until" in row.keys() else None
+            ),
+            credential_version=(
+                int(row["credential_version"] or 1)
+                if "credential_version" in row.keys()
+                else 1
+            ),
         )
 
     def is_locked(self, now: datetime | None = None) -> bool:
-        """锁定是否仍然有效：``locked_until`` 一过就自动解锁（不需要定时任务）。"""
-        until = parse_text(self.locked_until)
-        if until is None:
-            return False
-        return until > _now(now)
+        """锁定是否仍然有效：密码锁定 **或** 第二因子锁定任一未到期即锁定。
+
+        两把锁分开存（见字段说明），但"是否锁定"必须合成一个答案——否则
+        ``authenticate`` 判完密码锁就去验密码，第二因子锁定形同虚设。
+        ``locked_until`` 一过就自动解锁（不需要定时任务）。
+        """
+        moment = _now(now)
+        for value in (self.locked_until, self.mfa_locked_until):
+            until = parse_text(value)
+            if until is not None and until > moment:
+                return True
+        return False
+
+    def lock_deadline(self) -> str | None:
+        """当前生效的锁定截止时刻（两者取更晚的那个）；未锁定返回 ``None``。
+
+        登录页文案要显示"请于 X 之后重试"——两把锁并存时显示较早的那个会让用户
+        按提示重试却仍然失败，所以取更晚的。
+        """
+        candidates = [v for v in (self.locked_until, self.mfa_locked_until) if v]
+        if not candidates:
+            return None
+        latest = max(candidates, key=lambda text: parse_text(text) or _now(None))
+        return latest
 
     def can_login(self, now: datetime | None = None) -> bool:
         return self.enabled and not self.is_locked(now)

@@ -20,7 +20,8 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
 from .. import auth as server_auth
-from .. import rbac
+from .. import mfa, rbac
+from ..dao import api_tokens
 from ..dao import audit as audit_dao
 from ..dao import memberships as grants
 from ..dao import projects as projects_dao
@@ -40,6 +41,10 @@ router = APIRouter(prefix="/admin")
 _REQUIRE_MANAGE_USERS = [Depends(deps.require(rbac.Capability.MANAGE_USERS))]
 #: 项目授权的能力门槛（与上面是**两个**能力，别合并）。
 _REQUIRE_MANAGE_GRANTS = [Depends(deps.require(rbac.Capability.MANAGE_GRANTS))]
+#: 组合鉴别（M1）：签发绑定许可、执行 MFA 重置。
+#: 刻意**不**复用 ``MANAGE_USERS``：能重置密码不等于能签发第二因子许可，
+#: 否则"密码管理员"就能独自完成一次完整的账号接管（PRD §4.3 第 6 条）。
+_REQUIRE_MANAGE_IDENTITY = [Depends(deps.require(rbac.Capability.MANAGE_IDENTITY_POLICY))]
 
 
 def _redirect(request: Request, path: str) -> RedirectResponse:
@@ -60,7 +65,19 @@ def _error_page(request: Request, conn: sqlite3.Connection, message: str):
         users=users_dao.list_all(conn),
         error=message,
         message="",
+        mfa_permit=None,
+        mfa_states=_mfa_states(conn),
     )
+
+
+def _mfa_states(conn: sqlite3.Connection) -> dict[str, str]:
+    """``{user_id: 因子状态}``，给用户管理表显示"已绑定 / 待重绑 / 未绑定"。
+
+    逐用户查一次（N 次小查询）。刻意不写一条 JOIN 的批量查询：``user_mfa_factor`` 是
+    稀疏表，用户规模是"几十个"，而 JOIN 版本要在这里再维护一份 SQL 与状态映射——
+    与 ``mfa.status_for`` 的判定漂移风险大于这点查询开销。
+    """
+    return {row.id: str(mfa.status_for(conn, row)["state"]) for row in users_dao.list_all(conn)}
 
 
 def _target_or_404(conn: sqlite3.Connection, user_id: str) -> User:
@@ -93,6 +110,8 @@ def users_page(
         users=users_dao.list_all(conn),
         error="",
         message="",
+        mfa_permit=None,
+        mfa_states=_mfa_states(conn),
     )
 
 
@@ -241,6 +260,89 @@ def reset_password(
         user_id=user.id,
         object_type="user",
         object_id=user_id,
+        ip=deps.client_ip(request),
+    )
+    return _redirect(request, "/admin/users")
+
+
+# ---------- 组合鉴别（M1）：签发绑定许可 / 重置因子 ----------
+
+
+@router.post("/users/{user_id}/mfa/permit", dependencies=_REQUIRE_MANAGE_IDENTITY)
+def issue_mfa_permit(
+    request: Request,
+    user_id: str,
+    purpose: str = Form("initial_bind"),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """签发一次性绑定许可（明文**只在本次响应出现一次**）。
+
+    PRD §4.2 要求许可"经与初始密码不同的已核实渠道交付本人"，所以页面把它单独显示，
+    并明确提示"不要与密码写在同一条消息里"——程序无法验证交付渠道，只能保证
+    不把许可塞进密码通知、不写审计、不回读。
+    """
+    deps.check_csrf(request, csrf_token)
+    target = _target_or_404(conn, user_id)
+    purpose = "rebind" if purpose == "rebind" else "initial_bind"
+    try:
+        token, row = mfa.issue_permit(
+            conn, actor=user, target=target, purpose=purpose
+        )
+    except PermissionError as exc:
+        return _error_page(request, conn, str(exc))
+    audit_dao.record(
+        conn,
+        action="mfa_permit_issued",
+        user_id=user.id,
+        object_type="user",
+        object_id=target.id,
+        # **许可明文绝不进审计**：只记用途与到期
+        detail={"purpose": purpose, "expires_at": row.expires_at},
+        ip=deps.client_ip(request),
+    )
+    return render(
+        request,
+        "admin_users.html",
+        active="admin_users",
+        users=users_dao.list_all(conn),
+        error="",
+        message="",
+        mfa_permit={"username": target.username, "token": token, "purpose": purpose,
+                    "expires_at": row.expires_at},
+        mfa_states=_mfa_states(conn),
+    )
+
+
+@router.post("/users/{user_id}/mfa/reset", dependencies=_REQUIRE_MANAGE_IDENTITY)
+def reset_mfa(
+    request: Request,
+    user_id: str,
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """管理重置第二因子：撤销因子/恢复码/许可，吊销会话与 Token。
+
+    重置后该用户处于 ``reset`` 状态：**不能**退回"仅密码可登录"（PRD §9.1），
+    必须由另一名管理员签发重绑许可才能重新绑定。
+    """
+    deps.check_csrf(request, csrf_token)
+    target = _target_or_404(conn, user_id)
+    try:
+        mfa.reset_factor(conn, actor=user, target=target)
+    except PermissionError as exc:
+        return _error_page(request, conn, str(exc))
+    sessions_dao.revoke_all_for_user(conn, target.id)
+    api_tokens.revoke_all_for_user(conn, target.id)
+    audit_dao.record(
+        conn,
+        action="mfa_reset",
+        user_id=user.id,
+        object_type="user",
+        object_id=target.id,
+        detail={"target_username": target.username},
         ip=deps.client_ip(request),
     )
     return _redirect(request, "/admin/users")

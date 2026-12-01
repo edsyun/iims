@@ -2067,3 +2067,41 @@ details.fold > .fold-body { margin-top: 14px; }
 .llm-test-row .field { margin-bottom: 0; flex: 1 1 220px; }
 .llm-test-row .btn { flex-shrink: 0; padding-top: 9px; padding-bottom: 9px; }
 .llm-test-note { margin-top: 10px; }
+
+/* ---- 组合鉴别（M1，2026-12-01）：登录第二步 / 绑定 / 恢复码 ----
+   单栏登录卡：第二步与绑定页只有一张卡，不需要品牌区。
+   `.login-shell` 默认是 7fr/5fr 两列，这里显式覆盖成单列并居中。 */
+.login-shell-single {
+  grid-template-columns: minmax(0, 480px);
+  justify-content: center;
+  gap: 0;
+}
+.login-shell-single .login-panel { width: 100%; }
+
+/* 二维码容器：固定白底（二维码必须深色码点+浅色底才可扫，深色主题下也不能反色） */
+.bind-qr {
+  display: flex; justify-content: center;
+  padding: 14px; margin: 4px 0 14px;
+  background: #fff; border: 1px solid var(--line); border-radius: 12px;
+}
+.bind-qr img { display: block; width: 200px; height: 200px; }
+
+/* 手输密钥：4 位一组便于核对，字距稍大 */
+.bind-secret {
+  text-align: center; letter-spacing: 1px;
+  padding: 10px 12px; margin: 0 0 14px;
+  background: var(--panel-2); border: 1px dashed var(--line); border-radius: 8px;
+  word-break: break-all; font-size: 13px;
+}
+
+/* 恢复码列表：两列排布，等宽字体，方便抄写核对 */
+.recovery-codes {
+  display: grid; grid-template-columns: 1fr 1fr;
+  gap: 6px 18px; margin: 12px 0 16px; padding-left: 20px;
+  font-size: 14px; letter-spacing: 0.6px;
+}
+.recovery-codes li { padding: 2px 0; }
+
+@media (max-width: 520px) {
+  .recovery-codes { grid-template-columns: 1fr; }
+}

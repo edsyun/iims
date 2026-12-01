@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}绑定验证器 · IIMS 服务器版{% endblock %}
+{% block body_class %}login-bg{% endblock %}
+{% block content %}
+{# 绑定验证器：**先许可、后种子**。
+   没有有效许可时不生成种子（PRD MFA-01：仅掌握密码/初始密码/旧会话不能抢绑）。
+   二维码由本服务生成（data URI），不请求任何外部二维码服务——那会把含种子的
+   otpauth URI 发给第三方。 #}
+<button type="button" class="theme-toggle" aria-label="切换深色 / 浅色主题" title="切换深色 / 浅色主题">
+  <svg class="ti ti-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M20 13.5A8.5 8.5 0 0 1 10.5 4a7.5 7.5 0 1 0 9.5 9.5z"/></svg>
+  <svg class="ti ti-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+</button>
+<div class="login-shell login-shell-single">
+  <section class="login-panel">
+    <div class="login-card">
+      <h2>{% if reset_state %}重新绑定验证器{% else %}绑定验证器{% endif %}</h2>
+      <p class="login-tagline">账号 <b>{{ username }}</b>
+        {%- if reset_state %} 的第二因子已被管理员重置，需要重新绑定后才能进入系统。{% else %} 需要先绑定一个验证器（如 Google Authenticator、Microsoft Authenticator、1Password）。{% endif %}
+      </p>
+      {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+
+      {% if needs_permit %}
+      <div class="alert warn">
+        <p>绑定需要一枚<b>一次性绑定许可</b>。该许可由安全管理员核实身份后单独交付给你，
+          不会与初始密码出现在同一条通知里。</p>
+      </div>
+      <form method="post" action="{{ (context_path or '') + '/login/step-up/bind' }}" class="form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="action" value="permit">
+        <label class="field">
+          <span>绑定许可</span>
+          <input name="permit" autocomplete="off" required placeholder="粘贴管理员交付的许可字符串">
+        </label>
+        <button type="submit" class="btn primary login-submit">继续绑定</button>
+      </form>
+      <p class="login-help">许可默认 30 分钟有效，且只能使用一次。过期后请重新向安全管理员申请。</p>
+      {% else %}
+      <div class="bind-qr">
+        <img src="{{ qr }}" alt="用于验证器扫描的二维码" width="200" height="200">
+      </div>
+      <p class="login-help">用验证器扫描二维码；无法扫描时手动输入下面的密钥：</p>
+      <p class="mono bind-secret">{{ manual_key }}</p>
+      <form method="post" action="{{ (context_path or '') + '/login/step-up/bind' }}" class="form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="action" value="confirm">
+        <label class="field">
+          <span>验证器上显示的 6 位验证码</span>
+          <input name="code" inputmode="numeric" autocomplete="one-time-code"
+                 pattern="[0-9 ]{6,8}" maxlength="8" autofocus required placeholder="6 位数字">
+        </label>
+        <button type="submit" class="btn primary login-submit">确认绑定</button>
+      </form>
+      <p class="login-help">确认前请勿关闭页面：种子在本次绑定超时后自动失效，需要重新获取许可。</p>
+      {% endif %}
+    </div>
+  </section>
+</div>
+{% endblock %}

@@ -31,6 +31,7 @@ __all__ = [
     "issue",
     "list_for_user",
     "revoke",
+    "revoke_all_for_user",
     "touch",
 ]
 
@@ -106,6 +107,23 @@ def revoke(conn: sqlite3.Connection, user_id: str, token_id: int) -> bool:
             (now_text(), token_id, user_id),
         )
     return cursor.rowcount > 0
+
+
+def revoke_all_for_user(
+    conn: sqlite3.Connection, user_id: str, *, now: datetime | None = None
+) -> int:
+    """吊销该用户**全部**未吊销令牌，返回条数。
+
+    组合鉴别（M1）的强制要求：首次绑定、更换因子、管理重置、重发恢复码、停用账号都必须
+    让旧令牌失效（PRD §4.4）。令牌是"属主实时权限派生"的只读凭据，但它同时也是
+    **一次已经完成的认证结果**——因子换了还留着旧令牌，等于换锁不换钥匙。
+    """
+    with db.transaction(conn):
+        cursor = conn.execute(
+            "UPDATE api_token SET revoked_at = ? WHERE user_id = ? AND revoked_at = ''",
+            (now_text(now), user_id),
+        )
+    return cursor.rowcount
 
 
 def authenticate(conn: sqlite3.Connection, plaintext: str) -> sqlite3.Row | None:
