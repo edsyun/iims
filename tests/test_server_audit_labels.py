@@ -32,16 +32,18 @@ def _record_actions() -> list[tuple[str, str]]:
             if not isinstance(node, ast.Call):
                 continue
             func = node.func
+            # M2 起审批执行要求"状态 + 变更 + 审计"同事务，新增了
+            # `audit_dao.record_in_tx`；两条入口的动作都必须登记标签。
             if not (
                 isinstance(func, ast.Attribute)
-                and func.attr == "record"
+                and func.attr in ("record", "record_in_tx")
                 and isinstance(func.value, ast.Name)
                 and func.value.id == "audit_dao"
             ):
                 continue
             action = next((kw.value for kw in node.keywords if kw.arg == "action"), None)
             where = f"{path.relative_to(_SERVER_ROOT)}:{node.lineno}"
-            assert action is not None, f"{where} 的 audit_dao.record 没有 action="
+            assert action is not None, f"{where} 的 audit_dao.record* 没有 action="
             assert isinstance(action, ast.Constant) and isinstance(action.value, str), (
                 f"{where} 的 action 必须是字面量字符串："
                 "写成变量/f-string 会让标签检查漏掉它（这不是风格问题，是守卫的盲区）"

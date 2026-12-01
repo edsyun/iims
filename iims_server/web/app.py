@@ -12,6 +12,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse
@@ -28,6 +29,7 @@ from . import deps
 from .rendering import render
 from .routes_admin import router as admin_router
 from .routes_ai import router as ai_router
+from .routes_governance import router as governance_router
 from .routes_alert_pages import router as alert_pages_router
 from .routes_alerts import router as alerts_router
 from .routes_auth import router as auth_router
@@ -226,6 +228,9 @@ def create_app(
     app.include_router(home_router, prefix=prefix)
     app.include_router(auth_router, prefix=prefix)
     app.include_router(admin_router, prefix=prefix)
+    # 职责分离（M2）：`/admin/duties`、`/admin/approvals`、`/admin/projects`、
+    # `/admin/identity`。与 admin_router 同前缀、无重叠路径；紧挨它只为"全局管理页聚在一起"。
+    app.include_router(governance_router, prefix=prefix)
     # 系统设置-模型设置（迁移 0038）：`/settings/llm` 是全局页（MANAGE_SETTINGS 守卫），
     # 与 `/projects/{project_id}` 通配不冲突，注册顺序无关紧要；紧挨 admin_router
     # 只为保持"全局管理页聚在一起"的阅读顺序。
@@ -329,6 +334,18 @@ def create_app(
             deps.STEPUP_COOKIE, path=request.app.state.context_path or "/"
         )
         return response
+
+    @app.exception_handler(deps.ReauthRequired)
+    async def _reauth_required(request: Request, exc: deps.ReauthRequired):
+        """高风险操作需要 5 分钟内再鉴别 → 303 到 /reauth（M2 设计 §7）。
+
+        ``next`` 只接受本站绝对路径（``/`` 开头且不以 ``//`` 开头）；不合法的值不拼进去，
+        直接回 ``/``——避免把外部 URL 塞进重定向。
+        """
+        next_path = exc.next_path or "/"
+        if not next_path.startswith("/") or next_path.startswith("//"):
+            next_path = "/"
+        return _redirect_to(request, "/reauth?next=" + quote(next_path, safe="/?=&"))
 
     @app.exception_handler(PermissionError)
     async def _permission_error(request: Request, exc: PermissionError):

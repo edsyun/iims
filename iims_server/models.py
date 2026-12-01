@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Mapping
 
 from iims_server.core import db_models as core_db_models
@@ -29,6 +29,7 @@ __all__ = [
     "as_core_instance",
     "as_core_target",
     "User",
+    "UserDirectoryEntry",
     "Membership",
     "SessionRow",
     "AuditEntry",
@@ -89,6 +90,22 @@ def parse_text(text: str | None) -> datetime | None:
         return _as_local(datetime.fromisoformat(text))
     except (TypeError, ValueError):
         return None
+
+
+@dataclass(frozen=True)
+class UserDirectoryEntry:
+    """账号选择 / 用户名解析的**最小投影**（M2，PRD v4 §5.1.2）。
+
+    只含稳定 ID、用户名、显示名、启用状态与旧超管标志——**不含密码摘要、因子材料、
+    会话/令牌或项目数据**。安全管理员与审批页只需要这些字段；不要为了省事把完整
+    ``User`` 对象传进职责/授权页面上下文。
+    """
+
+    id: str
+    username: str
+    display_name: str = ""
+    enabled: bool = True
+    is_superadmin: bool = False
 
 
 @dataclass
@@ -235,6 +252,9 @@ class SessionRow:
     user_agent: str = ""
     revoked: bool = False
     created_at: str = ""
+    #: 最近一次**强鉴别**的时刻（M2，迁移 0041）。高风险操作要求它在 5 分钟内；
+    #: 历史会话为空串 = 从未再鉴别（失败方向安全：下一次高风险操作要求重新验证）。
+    reauth_at: str = ""
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "SessionRow":
@@ -247,6 +267,21 @@ class SessionRow:
             user_agent=row["user_agent"] or "",
             revoked=bool(row["revoked"]),
             created_at=row["created_at"] or "",
+            reauth_at=(
+                row["reauth_at"] if "reauth_at" in row.keys() else ""
+            )
+            or "",
+        )
+
+    def is_recent_reauth(
+        self, now: datetime | None = None, *, window_seconds: int = 300
+    ) -> bool:
+        """是否在再鉴别窗口内；坏值/空值一律 ``False``（fail-closed）。"""
+        moment = parse_text(self.reauth_at)
+        if moment is None:
+            return False
+        return (now or datetime.now().astimezone()) - moment <= timedelta(
+            seconds=window_seconds
         )
 
     def is_expired(self, now: datetime | None = None) -> bool:

@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}重新验证身份 · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>重新验证身份</h1>
+<p class="muted">
+  这是一项高风险操作，需要你重新验证<strong>当前密码{% if has_factor %}和动态验证码{% endif %}</strong>。
+  验证通过后，本次操作窗口为 <strong>5 分钟</strong>；证明只对当前会话有效，不会给其他登录设备续期。
+</p>
+
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+
+<section class="card">
+  <h2>账号 <span class="mono">{{ username }}</span></h2>
+  <form method="post" action="{{ (context_path or '') + '/reauth' }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="{{ next_url }}">
+    <label class="field">
+      <span>当前密码</span>
+      <input name="password" type="password" autocomplete="current-password" required autofocus>
+    </label>
+    {% if has_factor %}
+    <label class="field">
+      <span>动态验证码或恢复码</span>
+      <input name="code" inputmode="text" autocomplete="one-time-code" required
+             placeholder="6 位动态验证码，或一个一次性恢复码">
+    </label>
+    <p class="muted">验证码始终不正确时，请先确认手机时间已开启自动同步（TOTP 依赖准确时钟）。</p>
+    {% else %}
+    <p class="muted">当前账号尚未绑定验证器：准备模式下只校验密码。绑定后本操作会同时要求动态验证码。</p>
+    {% endif %}
+    <button type="submit" class="btn primary">验证并继续</button>
+  </form>
+</section>
+
+<p class="muted"><a href="{{ (context_path or '') + '/' }}">取消并返回工作台</a></p>
+{% endblock %}

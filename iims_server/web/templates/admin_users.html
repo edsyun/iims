@@ -23,7 +23,11 @@
     <label class="field"><span>显示名（可选）</span><input name="display_name"></label>
     <label class="field"><span>初始密码</span><input name="password" type="password" required></label>
     <label class="field"><span>确认密码</span><input name="confirm_password" type="password" required></label>
+    {% if not strict %}
     <label class="check" style="grid-column: 1 / -1;"><input type="checkbox" name="is_superadmin" value="1"> 设为超级管理员</label>
+    {% else %}
+    <p class="muted" style="grid-column: 1 / -1;">强制模式下只创建普通账号；管理权限通过全局职责 + 审批授予。</p>
+    {% endif %}
     <div style="grid-column: 1 / -1;">
       <button type="submit" class="btn primary">创建</button>
     </div>
@@ -44,7 +48,13 @@
         {# ``user`` 由 render() 自动注入，就是当前登录用户，不必路由再传 is_self #}
         <td class="mono">{{ row.username }}{% if row.id == user.id %} <span class="tag">你</span>{% endif %}</td>
         <td>{{ row.display_name or '—' }}</td>
-        <td>{% if row.is_superadmin %}<span class="tag">超级管理员</span>{% else %}<span class="tag tag-muted">普通用户</span>{% endif %}</td>
+        <td>
+          {% if row.is_superadmin and not strict %}<span class="tag">超级管理员</span>
+          {% elif row.is_superadmin %}<span class="tag tag-warn">旧超管（未迁移）</span>
+          {% else %}<span class="tag tag-muted">普通用户</span>{% endif %}
+          {% set duty = (duties or {}).get(row.id) %}
+          {% if duty %}<span class="tag tag-warn">{{ duty_labels[duty] }}</span>{% endif %}
+        </td>
         <td>
           {% set st = (mfa_states or {}).get(row.id, 'none') %}
           {% if st == 'active' %}<span class="tag">已绑定</span>

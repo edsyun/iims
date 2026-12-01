@@ -55,7 +55,10 @@ __all__ = [
     "ReconcileResult",
     "reconcile",
     "list_visible",
+    "list_management_directory",
+    "get_management",
     "get",
+    "delete_management",
     "create",
     "update_metadata",
     "delete",
@@ -260,6 +263,47 @@ def reconcile(conn: sqlite3.Connection, *, now: datetime | None = None) -> Recon
 
 # ---------- 读 ----------
 
+
+@dataclass(frozen=True)
+class ProjectDirectoryEntry:
+    """项目注册管理所需的**最小投影**（PRD v4 §5.1.2）。
+
+    只有标识、名称、启用状态——不含报告、检查项、配置密文或账号可见性。
+    系统管理员按 ``MANAGE_PROJECTS`` 取得这份目录，不把全量 ``Scope`` 交给业务 DAO。
+    """
+
+    slug: str
+    name: str
+    enabled: bool
+
+
+def list_management_directory(conn: sqlite3.Connection) -> list[ProjectDirectoryEntry]:
+    """最小管理目录（**不接 Scope**，唯一使用点是项目注册页与授权页项目下拉）。"""
+    rows = conn.execute(
+        "SELECT slug, name, enabled FROM project ORDER BY slug"
+    ).fetchall()
+    return [
+        ProjectDirectoryEntry(
+            slug=row["slug"], name=row["name"], enabled=bool(row["enabled"])
+        )
+        for row in rows
+    ]
+
+
+def get_management(
+    conn: sqlite3.Connection, project_id: str
+) -> ProjectDirectoryEntry | None:
+    """按 slug 取最小投影；不存在返回 ``None``（不做 Scope 校验，调用方已持全局能力）。"""
+    row = conn.execute(
+        "SELECT slug, name, enabled FROM project WHERE slug = ?", (project_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    return ProjectDirectoryEntry(
+        slug=row["slug"], name=row["name"], enabled=bool(row["enabled"])
+    )
+
+
 def list_visible(scope: Scope, conn: sqlite3.Connection) -> list[Project]:
     """当前用户可见的项目（不受限 → 全部；空集合 → 什么都看不到）。"""
     if scope.is_unrestricted:
@@ -420,6 +464,25 @@ def delete(
     处置：重新删除一次；若要强行对齐，跑一次对账再删。
     """
     scope.require(project_id)
+    return _delete_rows(conn, project_id, delete_reports=delete_reports)
+
+
+def delete_management(
+    conn: sqlite3.Connection, project_id: str, *, delete_reports: bool = False
+) -> bool:
+    """删除项目注册（**无 Scope**，只给 ``MANAGE_PROJECTS`` 的项目注册页用）。
+
+    与 :func:`delete` 共用同一段写入顺序；差异只在"不做行级校验"——系统管理员本来
+    就没有项目数据权限，要求他先拿到 Scope 才能删注册，等于把项目数据权当成了删除权。
+    该函数**不是**通用 DAO：业务路由一律走带 scope 的 :func:`delete`。
+    """
+    return _delete_rows(conn, project_id, delete_reports=delete_reports)
+
+
+def _delete_rows(
+    conn: sqlite3.Connection, project_id: str, *, delete_reports: bool
+) -> bool:
+    """删除实现（调用方负责权限校验）：先 core 后表行，顺序见 :func:`delete`。"""
     if _fetch(conn, project_id) is None:
         return False
     # 表独有项目（materialize 还没跑）在 json 里没有条目，core 会拒绝删除 → 先物化

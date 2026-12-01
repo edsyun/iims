@@ -1,12 +1,14 @@
 # iims_server/web/routes_admin.py
-"""超管页面：用户管理、项目授权、审计查询（同一个 router，三组路由两个能力）。
+"""管理页面：用户管理、项目授权、审计查询（同一个 router，三组路由三个能力）。
+
+M2 起三组路由分别挂 ``MANAGE_USERS``（系统管理员）/ ``MANAGE_GRANTS``（安全管理员）/
+``VIEW_AUDIT``（审计管理员）——旧超管标志只在准备模式仍全通。
 
 **能力校验发生在依赖解析期**：每个路由都挂
 ``dependencies=[Depends(deps.require(rbac.Capability.XXX))]``，不满足就抛
 ``PermissionError`` → ``app`` 层统一渲染 404（不暴露"存在但无权"）。
-用户管理与审计用 ``MANAGE_USERS``、项目授权用 ``MANAGE_GRANTS``，两者能力不同，所以
-**逐条**挂在路由上，绝不挂 ``APIRouter(dependencies=...)``——router 级能力会让
-"这条路由到底要什么能力"看不出来，也挂不出两种。
+三组能力互不相同，所以**逐条**挂在路由上，绝不挂 ``APIRouter(dependencies=...)``——
+router 级能力会让"这条路由到底要什么能力"看不出来，也挂不出三种。
 
 状态码口径（Task 14 已定，跨任务一致）：CSRF 失败 **400**（表单已过期，重试没用，必须刷新）；
 表单内容不合法 / 自锁守卫命中 → **200** 原地重渲染并显示中文原因。
@@ -20,7 +22,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
 from .. import auth as server_auth
-from .. import mfa, rbac
+from .. import global_roles, mfa, rbac
 from ..dao import api_tokens
 from ..dao import audit as audit_dao
 from ..dao import memberships as grants
@@ -28,7 +30,6 @@ from ..dao import projects as projects_dao
 from ..dao import sessions as sessions_dao
 from ..dao import settings as settings_dao
 from ..dao import users as users_dao
-from ..dao.scope import all_scope
 from ..models import PROJECT_ROLES, AuditEntry, User
 from . import deps
 from .rendering import render
@@ -45,6 +46,8 @@ _REQUIRE_MANAGE_GRANTS = [Depends(deps.require(rbac.Capability.MANAGE_GRANTS))]
 #: 刻意**不**复用 ``MANAGE_USERS``：能重置密码不等于能签发第二因子许可，
 #: 否则"密码管理员"就能独自完成一次完整的账号接管（PRD §4.3 第 6 条）。
 _REQUIRE_MANAGE_IDENTITY = [Depends(deps.require(rbac.Capability.MANAGE_IDENTITY_POLICY))]
+#: 审计查询（PRD v4 §5.1.1 第 3 条：`/admin/audit` 从 MANAGE_USERS 改挂 VIEW_AUDIT）
+_REQUIRE_VIEW_AUDIT = [Depends(deps.require(rbac.Capability.VIEW_AUDIT))]
 
 
 def _redirect(request: Request, path: str) -> RedirectResponse:
@@ -63,6 +66,8 @@ def _error_page(request: Request, conn: sqlite3.Connection, message: str):
         "admin_users.html",
         active="admin_users",
         users=users_dao.list_all(conn),
+        duties={holder.user_id: holder.role_code for holder in global_roles.holders(conn)},
+        duty_labels=rbac.GLOBAL_ROLE_LABELS,
         error=message,
         message="",
         mfa_permit=None,
@@ -108,6 +113,8 @@ def users_page(
         "admin_users.html",
         active="admin_users",
         users=users_dao.list_all(conn),
+        duties={holder.user_id: holder.role_code for holder in global_roles.holders(conn)},
+        duty_labels=rbac.GLOBAL_ROLE_LABELS,
         error="",
         message="",
         mfa_permit=None,
@@ -128,6 +135,14 @@ def create_user(
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
     deps.check_csrf(request, csrf_token)
+    deps.require_recent_reauth(request)
+    if _checked(is_superadmin) and bool(getattr(request.state, "strict", False)):
+        # PRD v4 §8.3：强制模式拒绝 Web 提交旧超管授权字段；改用全局职责 + 审批。
+        return _error_page(
+            request,
+            conn,
+            "强制模式下不再授予旧超管标志；请先创建普通账号，再由安全管理员申请全局职责",
+        )
     if password != confirm_password:
         return _error_page(request, conn, "两次输入的密码不一致")
     min_length = settings_dao.get_int(conn, "password_min_length")
@@ -174,7 +189,14 @@ def enable_user(
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
     deps.check_csrf(request, csrf_token)
-    _target_or_404(conn, user_id)
+    deps.require_recent_reauth(request)
+    target = _target_or_404(conn, user_id)
+    if global_roles.current(conn, target.id) is not None:
+        return _error_page(
+            request,
+            conn,
+            "该账号持有全局职责，启用须由安全管理员发起申请、系统管理员审批",
+        )
     users_dao.set_enabled(conn, user_id, True)
     audit_dao.record(
         conn,
@@ -196,10 +218,17 @@ def disable_user(
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
     deps.check_csrf(request, csrf_token)
+    deps.require_recent_reauth(request)
     target = _target_or_404(conn, user_id)
     if target.id == user.id:
         # 自锁守卫：手滑停用自己就再也进不来了
         return _error_page(request, conn, "不能停用自己的账号")
+    if global_roles.current(conn, target.id) is not None:
+        return _error_page(
+            request,
+            conn,
+            "该账号持有全局职责，停用须由安全管理员发起申请、系统管理员审批",
+        )
     # 本阶段没有**事后**的提升/取消超管入口（超管只在新建时可授予），所以超管只增不减：
     # 操作者自己必然是另一个启用中的超管，**不需要** last-superadmin 守卫
     # （守卫得有能触达它的操作才有意义）。S2+ 增加授予/取消超管时，**必须**在这里补上该守卫。
@@ -232,6 +261,7 @@ def reset_password(
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
     deps.check_csrf(request, csrf_token)
+    deps.require_recent_reauth(request)
     target = _target_or_404(conn, user_id)
     if target.id == user.id:
         # 自锁守卫：改自己的密码有专门的 /me（它会轮换会话、且**不**把你踢下线）。在这里重置自己
@@ -284,6 +314,7 @@ def issue_mfa_permit(
     不把许可塞进密码通知、不写审计、不回读。
     """
     deps.check_csrf(request, csrf_token)
+    deps.require_recent_reauth(request)
     target = _target_or_404(conn, user_id)
     purpose = "rebind" if purpose == "rebind" else "initial_bind"
     try:
@@ -307,6 +338,8 @@ def issue_mfa_permit(
         "admin_users.html",
         active="admin_users",
         users=users_dao.list_all(conn),
+        duties={holder.user_id: holder.role_code for holder in global_roles.holders(conn)},
+        duty_labels=rbac.GLOBAL_ROLE_LABELS,
         error="",
         message="",
         mfa_permit={"username": target.username, "token": token, "purpose": purpose,
@@ -323,29 +356,57 @@ def reset_mfa(
     user: User = Depends(deps.get_current_user),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
-    """管理重置第二因子：撤销因子/恢复码/许可，吊销会话与 Token。
+    """发起 MFA 重置**申请**（M2：安全管理员发起、独立系统管理员审批后执行）。
 
-    重置后该用户处于 ``reset`` 状态：**不能**退回"仅密码可登录"（PRD §9.1），
-    必须由另一名管理员签发重绑许可才能重新绑定。
+    M1 的 Web 直接重置已移除：PRD v4 §4.3 第 4 条要求发起人、审批人、目标用户两两不同，
+    并在审批执行时撤销旧因子/恢复码/许可与会话/Token。执行落点在
+    ``global_roles.approve``（``kind='mfa_reset'``）。
     """
     deps.check_csrf(request, csrf_token)
+    deps.require_recent_reauth(request)
     target = _target_or_404(conn, user_id)
+    # 准备模式兼容路径：旧超管仍是 M1 的全能身份，保留直接重置（M4 强制模式后才失效）。
+    # 强制模式或职责账号一律走"安全管理员申请 → 系统管理员审批"。
+    if user.is_superadmin and not bool(getattr(request.state, "strict", False)):
+        try:
+            mfa.reset_factor(conn, actor=user, target=target)
+        except PermissionError as exc:
+            return _error_page(request, conn, str(exc))
+        sessions_dao.revoke_all_for_user(conn, target.id)
+        api_tokens.revoke_all_for_user(conn, target.id)
+        audit_dao.record(
+            conn,
+            action="mfa_reset",
+            user_id=user.id,
+            object_type="user",
+            object_id=target.id,
+            detail={"target_username": target.username},
+            ip=deps.client_ip(request),
+        )
+        return _redirect(request, "/admin/users")
     try:
-        mfa.reset_factor(conn, actor=user, target=target)
-    except PermissionError as exc:
+        row = global_roles.request(
+            conn,
+            actor=user,
+            kind="mfa_reset",
+            target=target,
+            note="",
+            ip=deps.client_ip(request),
+        )
+    except global_roles.DutyError as exc:
         return _error_page(request, conn, str(exc))
-    sessions_dao.revoke_all_for_user(conn, target.id)
-    api_tokens.revoke_all_for_user(conn, target.id)
-    audit_dao.record(
-        conn,
-        action="mfa_reset",
-        user_id=user.id,
-        object_type="user",
-        object_id=target.id,
-        detail={"target_username": target.username},
-        ip=deps.client_ip(request),
+    return render(
+        request,
+        "admin_users.html",
+        active="admin_users",
+        users=users_dao.list_all(conn),
+        duties={holder.user_id: holder.role_code for holder in global_roles.holders(conn)},
+        duty_labels=rbac.GLOBAL_ROLE_LABELS,
+        error="",
+        message=f"已提交 MFA 重置申请（编号 {row.id}），待系统管理员审批后执行",
+        mfa_permit=None,
+        mfa_states=_mfa_states(conn),
     )
-    return _redirect(request, "/admin/users")
 
 
 # ---------- 删除 ----------
@@ -360,9 +421,16 @@ def delete_user(
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
     deps.check_csrf(request, csrf_token)
+    deps.require_recent_reauth(request)
     target = _target_or_404(conn, user_id)
     if target.id == user.id:
         return _error_page(request, conn, "不能删除自己的账号")
+    if global_roles.current(conn, target.id) is not None:
+        return _error_page(
+            request,
+            conn,
+            "该账号持有全局职责，删除须由安全管理员发起申请、系统管理员审批",
+        )
     # 同上：S2+ 增加"取消超管"后，这里必须补 last-superadmin 守卫。
     users_dao.delete(conn, user_id)
     audit_dao.record(
@@ -385,10 +453,11 @@ def _grants_page(request: Request, conn: sqlite3.Connection, *, error: str = "")
 
     ``names`` 是 ``{用户 id: 用户名}``——表格里不能出现裸 UUID（运维看不懂）。
 
-    **项目下拉来自 ``project`` 表**（Task 14 决定 1）：本页是 ``MANAGE_GRANTS``（只有超管），
-    所以用 ``all_scope()`` 看全部项目，**不过滤停用项目**（停用 = 不再巡检，不是不能授权，
-    过滤掉会让运维没法给停用项目补人）。``value`` 必须与 ``membership.project_id`` 同口径，
-    即 **slug**（``Project.project_id`` 是 uuid4 hex，写错会"页面看着对、授权落到另一个项目"）。
+    **项目下拉来自最小管理目录**（M2；本页是 ``MANAGE_GRANTS``，安全管理员）：
+    ``list_management_directory`` 只给
+    slug / 名称 / 启用状态，**不传全量 Scope**、不读报告或凭据。不过滤停用项目（停用 = 不再巡检，
+    不是不能授权，过滤掉会让运维没法给停用项目补人）。``value`` 必须与 ``membership.project_id``
+    同口径，即 **slug**（``Project.project_id`` 是 uuid4 hex，写错会"页面看着对、授权落到另一个项目"）。
 
     **兜底 option**：某条 membership 的 ``project_id`` 不在项目表里（S1 的历史数据 / 手工改库 /
     reconcile 之前）时，表格仍按原样显示那一行，下拉里补一个同名 option——否则这一行改不了也
@@ -401,8 +470,10 @@ def _grants_page(request: Request, conn: sqlite3.Connection, *, error: str = "")
     ``grant_project`` 里**没有**任何 ``is_superadmin`` 判断，这条分工由
     ``test_superusers_are_not_offered_in_the_user_select`` 的下半段钉住。
     """
-    users = users_dao.list_all(conn)
-    projects = projects_dao.list_visible(all_scope(), conn)
+    # PRD v4 §5.1.2：账号选择用最小投影（不含密码摘要/会话材料）。
+    users = users_dao.list_directory(conn)
+    # 授权页只需要"项目选择目录"，不把全量 Scope 传给业务 DAO。
+    projects = projects_dao.list_management_directory(conn)
     project_labels = {project.slug: f"{project.name}（{project.slug}）" for project in projects}
     rows = grants.list_all(conn)
     options = [{"value": project.slug, "label": project_labels[project.slug]} for project in projects]
@@ -422,8 +493,15 @@ def _grants_page(request: Request, conn: sqlite3.Connection, *, error: str = "")
         "admin_grants.html",
         active="admin_grants",
         # 表格的「用户」列要能解析**所有**用户（含超管的历史授权行），所以 users 不在这里过滤；
-        # 过滤只作用于下拉。
-        users=[row for row in users if not row.is_superadmin],
+        # 过滤只作用于下拉。强制模式下旧超管标志不再代表"不需要项目角色"，因此不再排除。
+        users=[
+            row
+            for row in users
+            if not (
+                row.is_superadmin
+                and not bool(getattr(request.state, "strict", False))
+            )
+        ],
         names={row.id: row.username for row in users},
         grants=rows,
         project_options=options,
@@ -460,11 +538,18 @@ def grant_project(
     这是超管页面上的表单校验失败，与"用户不存在"同一档。
     """
     deps.check_csrf(request, csrf_token)
+    deps.require_recent_reauth(request)
     target = users_dao.get(conn, user_id)
     if target is None:
         return _grants_page(request, conn, error="用户不存在")
+    if target.id == user.id:
+        # PRD v4 §5.1：安全管理员可以授予/收回项目角色，但不得给自己授权。
+        return _grants_page(request, conn, error="不能给自己授予项目角色，请由另一名安全管理员操作")
+    conflict = global_roles.project_role_conflict(conn, target.id, role_code)
+    if conflict:
+        return _grants_page(request, conn, error=conflict)
     project_id = project_id.strip()
-    if project_id and projects_dao.get(all_scope(), conn, project_id) is None:
+    if project_id and projects_dao.get_management(conn, project_id) is None:
         return _grants_page(request, conn, error=f"项目不存在：{project_id}")
     try:
         grants.grant(conn, user_id=user_id, project_id=project_id, role_code=role_code)
@@ -501,6 +586,7 @@ def revoke_project(
 ):
     """收回授权；没有这一行也照样记审计（``removed`` 说明是否真的命中）。"""
     deps.check_csrf(request, csrf_token)
+    deps.require_recent_reauth(request)
     target = _target_or_404(conn, user_id)
     project_id = project_id.strip()
     removed = grants.revoke(conn, user_id, project_id)
@@ -566,7 +652,7 @@ def _audit_rows(entries: list[AuditEntry], names: dict[str, str]) -> list[dict]:
     return rows
 
 
-@router.get("/audit", dependencies=_REQUIRE_MANAGE_USERS)
+@router.get("/audit", dependencies=_REQUIRE_VIEW_AUDIT)
 def audit_page(
     request: Request,
     offset: int = 0,

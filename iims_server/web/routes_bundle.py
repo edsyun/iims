@@ -511,6 +511,11 @@ async def upload_bundle(
         _unlink_quietly(path)
         return _upload_page(request, error=f"导入失败：{exc}")
 
+    denied = _import_denied_reason(request, result.planned)
+    if denied:
+        _unlink_quietly(path)
+        return _upload_page(request, error=denied)
+
     meta = {
         "token": token,
         "uploaded_by": user.id,
@@ -550,7 +555,38 @@ def import_preview(
         return _not_found(request)
     except UploadBroken as exc:
         return _upload_page(request, error=str(exc))
+    denied = _import_denied_reason(request, plans)
+    if denied:
+        return _preview_page(request, token, meta, plans, error=denied)
     return _preview_page(request, token, meta, plans)
+
+
+def _import_denied_reason(request: Request, plans) -> str:
+    """M2 导入边界（PRD v4 §5.1.2）：覆盖/合并已有项目要求**当前 Scope + EDIT_PROJECT**。
+
+    ``MANAGE_PROJECTS`` 只代表"可以进入导入流程"，不代表"可以覆盖任何项目"。
+    任一目标无权 → 整批拒绝（零写入），不提供"跳过无权项目"的部分导入。
+    """
+    roles = getattr(request.state, "roles", None) or {}
+    global_role = getattr(request.state, "global_role", None)
+    strict = bool(getattr(request.state, "strict", False))
+    user = getattr(request.state, "user", None)
+    for plan in plans:
+        if not plan.matched_slug or plan.mode not in ("merge", "overwrite"):
+            continue
+        if not rbac.can(
+            user,
+            rbac.Capability.EDIT_PROJECT,
+            project_id=plan.matched_slug,
+            roles=roles,
+            global_role=global_role,
+            strict=strict,
+        ):
+            return (
+                f"没有项目「{plan.name}」的编辑权限，已拒绝整批导入；"
+                "如需覆盖或合并该项目，请先由安全管理员授予项目角色"
+            )
+    return ""
 
 
 def _parse_modes(form) -> dict[str, str]:
@@ -587,6 +623,8 @@ async def apply_import(
     """
     form = await request.form()
     deps.check_csrf(request, _form_text(form, "csrf_token"))
+    # PRD v4 §5.2：配置包应用属于高风险操作，要求 5 分钟内的密码 + 第二因子再鉴别。
+    deps.require_recent_reauth(request)
     try:
         meta, _stored = _load_upload(token, user.id)
     except UploadGone:
@@ -612,6 +650,11 @@ async def apply_import(
             return _preview_page(request, token, meta, _stored, selected=modes, error=f"导入失败：{exc}")
 
         plans = result.planned
+        denied = _import_denied_reason(request, plans)
+        if denied:
+            return _preview_page(
+                request, token, meta, plans, selected=modes, error=denied
+            )
         if _destructive(plans) and not _checked(_form_text(form, "confirm")):
             return _preview_page(
                 request, token, meta, plans, selected=modes,

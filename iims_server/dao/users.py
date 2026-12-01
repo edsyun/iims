@@ -17,7 +17,7 @@ import uuid
 from datetime import datetime, timedelta
 
 from .. import db
-from ..models import User, now_text
+from ..models import User, UserDirectoryEntry, now_text
 
 __all__ = [
     "UserExistsError",
@@ -25,14 +25,17 @@ __all__ = [
     "get",
     "get_by_username",
     "list_all",
+    "list_directory",
     "count",
     "set_enabled",
+    "set_enabled_in_tx",
     "set_default_project",
     "set_password",
     "register_failure",
     "register_success",
     "register_password_step_success",
     "delete",
+    "delete_in_tx",
 ]
 
 
@@ -97,6 +100,24 @@ def list_all(conn: sqlite3.Connection) -> list[User]:
     return [User.from_row(row) for row in rows]
 
 
+def list_directory(conn: sqlite3.Connection) -> list[UserDirectoryEntry]:
+    """账号选择 / 用户名解析的最小投影（M2）；**不读密码摘要与会话材料**。"""
+    rows = conn.execute(
+        "SELECT id, username, display_name, enabled, is_superadmin "
+        "FROM user ORDER BY username"
+    ).fetchall()
+    return [
+        UserDirectoryEntry(
+            id=row["id"],
+            username=row["username"],
+            display_name=row["display_name"] or "",
+            enabled=bool(row["enabled"]),
+            is_superadmin=bool(row["is_superadmin"]),
+        )
+        for row in rows
+    ]
+
+
 def count(conn: sqlite3.Connection) -> int:
     return int(conn.execute("SELECT COUNT(*) AS c FROM user").fetchone()["c"])
 
@@ -104,9 +125,16 @@ def count(conn: sqlite3.Connection) -> int:
 def set_enabled(conn: sqlite3.Connection, user_id: str, enabled: bool) -> bool:
     """启用/停用；返回是否命中了用户。"""
     with db.transaction(conn):
-        cursor = conn.execute(
-            "UPDATE user SET enabled = ? WHERE id = ?", (int(bool(enabled)), user_id)
-        )
+        return set_enabled_in_tx(conn, user_id, enabled)
+
+
+def set_enabled_in_tx(
+    conn: sqlite3.Connection, user_id: str, enabled: bool
+) -> bool:
+    """在调用方事务里启用/停用（M2 审批执行与吊销会话/令牌同事务）。"""
+    cursor = conn.execute(
+        "UPDATE user SET enabled = ? WHERE id = ?", (int(bool(enabled)), user_id)
+    )
     return cursor.rowcount > 0
 
 
@@ -212,5 +240,10 @@ def set_default_project(conn: sqlite3.Connection, user_id: str, slug: str) -> bo
 def delete(conn: sqlite3.Connection, user_id: str) -> bool:
     """删除用户（membership 与 session 由外键 CASCADE 一起清掉）。"""
     with db.transaction(conn):
-        cursor = conn.execute("DELETE FROM user WHERE id = ?", (user_id,))
+        return delete_in_tx(conn, user_id)
+
+
+def delete_in_tx(conn: sqlite3.Connection, user_id: str) -> bool:
+    """在调用方事务里删除用户（M2 审批执行与审计同事务）。"""
+    cursor = conn.execute("DELETE FROM user WHERE id = ?", (user_id,))
     return cursor.rowcount > 0

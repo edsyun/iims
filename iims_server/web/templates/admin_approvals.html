@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}审批记录 · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>审批记录</h1>
+<p class="muted">
+  审批与执行是同一步：批准后立即在<strong>同一事务</strong>内完成职责/账号变更并写审计。
+  申请默认 24 小时有效；已过期、已执行、已拒绝的申请不能再次操作。
+</p>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
+
+<section class="card">
+  <h2>申请（最近 200 条）</h2>
+  {% if approvals %}
+  <div class="tbl-wrap"><table class="table">
+    <thead>
+      <tr><th>类型</th><th>目标</th><th>申请人</th><th>状态</th><th>提交时间</th><th>到期时间</th><th>说明</th><th class="col-actions">操作</th></tr>
+    </thead>
+    <tbody>
+      {% for row in approvals %}
+      <tr>
+        <td>{{ row.kind_label }}{% if row.role_code %}<span class="muted mono">（{{ row.role_code }}）</span>{% endif %}</td>
+        <td class="mono">{{ row.target }}</td>
+        <td class="mono">{{ row.requester }}</td>
+        <td>
+          {% if row.status == 'pending' %}<span class="tag tag-warn">待审批</span>
+          {% elif row.status == 'executed' %}<span class="tag">已执行</span>
+          {% elif row.status == 'rejected' %}<span class="tag tag-muted">已拒绝</span>
+          {% else %}<span class="tag tag-muted">已过期</span>{% endif %}
+        </td>
+        <td class="mono">{{ row.created_at }}</td>
+        <td class="mono">{{ row.expires_at }}</td>
+        <td>
+          {{ row.note or '—' }}
+          {% if row.decision_note %}<div class="muted">审批说明：{{ row.decision_note }}</div>{% endif %}
+        </td>
+        <td class="actions">
+          {% if row.can_act %}
+          <form method="post" action="{{ (context_path or '') + '/admin/approvals/' ~ row.id ~ '/approve' }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input name="note" class="inline-input" placeholder="审批说明（可选）">
+            <button class="linklike" type="submit">批准并执行</button>
+          </form>
+          <form method="post" action="{{ (context_path or '') + '/admin/approvals/' ~ row.id ~ '/reject' }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input name="note" class="inline-input" placeholder="拒绝原因（可选）">
+            <button class="linklike danger" type="submit">拒绝</button>
+          </form>
+          {% else %}
+          <span class="muted">—</span>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">还没有审批申请。</p>
+  {% endif %}
+</section>
+{% endblock %}

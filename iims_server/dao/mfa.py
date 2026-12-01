@@ -33,6 +33,7 @@ __all__ = [
     "start_pending",
     "activate_binding",
     "reset_factor",
+    "reset_factor_in_tx",
     "consume_totp_step",
     "clear_failures",
     "replace_recovery_codes",
@@ -276,32 +277,47 @@ def reset_factor(
     """
     moment = now_text(now)
     with db.transaction(conn):
-        conn.execute("DELETE FROM mfa_recovery_code WHERE user_id = ?", (user_id,))
-        conn.execute(
-            "INSERT INTO user_mfa_factor"
-            "(user_id, state, secret_enc, pending_secret_enc, created_at, reset_at, "
-            "reset_by, pending_expires_at, last_used_step) "
-            "VALUES (?, 'reset', '', '', ?, ?, ?, NULL, NULL) "
-            "ON CONFLICT(user_id) DO UPDATE SET "
-            "state = 'reset', secret_enc = '', pending_secret_enc = '', "
-            "reset_at = excluded.reset_at, reset_by = excluded.reset_by, "
-            "pending_expires_at = NULL, last_used_step = NULL",
-            (user_id, moment, moment, reset_by),
-        )
-        conn.execute(
-            "UPDATE user SET credential_version = credential_version + 1, "
-            "mfa_failed_attempts = 0, mfa_locked_until = NULL WHERE id = ?",
-            (user_id,),
-        )
-        # 旧许可全部作废：重置后必须由另一名管理员重新签发，不能沿用重置前的许可。
-        conn.execute(
-            "UPDATE mfa_bind_permit SET consumed_at = ? "
-            "WHERE user_id = ? AND consumed_at IS NULL",
-            (moment, user_id),
-        )
-        row = conn.execute(
-            "SELECT credential_version FROM user WHERE id = ?", (user_id,)
-        ).fetchone()
+        return reset_factor_in_tx(conn, user_id=user_id, reset_by=reset_by, moment=moment)
+
+
+def reset_factor_in_tx(
+    conn: sqlite3.Connection,
+    *,
+    user_id: str,
+    reset_by: str,
+    moment: str,
+) -> int:
+    """``reset_factor`` 的**调用方事务**版本（M2 审批执行与吊销会话/令牌同事务）。
+
+    ``moment`` 由调用方给（已是 ``now_text`` 形状），保证审批记录的 ``executed_at``
+    与因子/许可的作废时刻是同一秒。
+    """
+    conn.execute("DELETE FROM mfa_recovery_code WHERE user_id = ?", (user_id,))
+    conn.execute(
+        "INSERT INTO user_mfa_factor"
+        "(user_id, state, secret_enc, pending_secret_enc, created_at, reset_at, "
+        "reset_by, pending_expires_at, last_used_step) "
+        "VALUES (?, 'reset', '', '', ?, ?, ?, NULL, NULL) "
+        "ON CONFLICT(user_id) DO UPDATE SET "
+        "state = 'reset', secret_enc = '', pending_secret_enc = '', "
+        "reset_at = excluded.reset_at, reset_by = excluded.reset_by, "
+        "pending_expires_at = NULL, last_used_step = NULL",
+        (user_id, moment, moment, reset_by),
+    )
+    conn.execute(
+        "UPDATE user SET credential_version = credential_version + 1, "
+        "mfa_failed_attempts = 0, mfa_locked_until = NULL WHERE id = ?",
+        (user_id,),
+    )
+    # 旧许可全部作废：重置后必须由另一名管理员重新签发，不能沿用重置前的许可。
+    conn.execute(
+        "UPDATE mfa_bind_permit SET consumed_at = ? "
+        "WHERE user_id = ? AND consumed_at IS NULL",
+        (moment, user_id),
+    )
+    row = conn.execute(
+        "SELECT credential_version FROM user WHERE id = ?", (user_id,)
+    ).fetchone()
     return int(row["credential_version"]) if row else 1
 
 

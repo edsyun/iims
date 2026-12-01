@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}项目注册 · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>项目注册</h1>
+<p class="muted">
+  本页只展示项目注册所需的<strong>最小目录</strong>（标识 / 名称 / 启用状态），不包含报告、检查项或配置密文。
+  新建项目<strong>不会</strong>自动授予操作者项目角色，也不会自动打开项目数据页；项目访问权由安全管理员单独授予。
+</p>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
+
+<section class="card highlight">
+  <h2>新建项目</h2>
+  <form method="post" action="{{ (context_path or '') + '/admin/projects' }}" class="form grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>项目名称</span><input name="name" required></label>
+    <label class="field"><span>客户 / 所属系统（可选）</span><input name="customer"></label>
+    <label class="field"><span>标识 slug（留空自动分配）</span><input name="slug" placeholder="p-0001"></label>
+    <label class="field"><span>备注（可选）</span><input name="note"></label>
+    <div style="grid-column: 1 / -1;"><button type="submit" class="btn primary">创建</button></div>
+  </form>
+</section>
+
+<section class="card">
+  <h2>项目目录（{{ projects | length }}）</h2>
+  {% if projects %}
+  <div class="tbl-wrap"><table class="table">
+    <thead><tr><th>标识</th><th>名称</th><th>状态</th><th class="col-actions">操作</th></tr></thead>
+    <tbody>
+      {% for row in projects %}
+      <tr>
+        <td class="mono">{{ row.slug }}</td>
+        <td>{{ row.name }}</td>
+        <td>{% if row.enabled %}<span class="status-pill status-ok">启用</span>{% else %}<span class="status-pill status-fail">停用</span>{% endif %}</td>
+        <td class="actions">
+          <form method="post" action="{{ (context_path or '') + '/admin/projects/' ~ row.slug ~ '/delete' }}" class="inline-form"
+                onsubmit="return confirm('确定删除该项目注册？默认保留历史报告，检查项与授权会一并删除。');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <label class="check"><input type="checkbox" name="delete_reports" value="1"> 同时删除报告文件</label>
+            <button class="linklike danger" type="submit">删除</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">还没有项目。</p>
+  {% endif %}
+</section>
+{% endblock %}

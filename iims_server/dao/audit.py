@@ -48,7 +48,14 @@ from datetime import datetime
 from .. import db
 from ..models import AuditEntry, now_text
 
-__all__ = ["record", "list_recent", "count", "ACTION_LABELS", "action_label"]
+__all__ = [
+    "record",
+    "record_in_tx",
+    "list_recent",
+    "count",
+    "ACTION_LABELS",
+    "action_label",
+]
 
 #: 全部审计动作 → 中文名（审计页直接显示中文，AGENTS §2：面向用户的文案一律中文）。
 #: 中文名与领域枚举放在一起（照 ``rbac.ROLE_LABELS`` 的先例），但"放在一起"不等于自动同步，
@@ -70,6 +77,17 @@ ACTION_LABELS: dict[str, str] = {
     "mfa_reset": "重置第二因子",
     "mfa_permit_issued": "签发绑定许可",
     "mfa_recovery_regenerated": "重新生成恢复码",
+    # 职责分离（M2，2026-12-01）：申请/决定/职责变更/近期再鉴别。
+    # detail 只记类型、目标用户名、编号与角色码；**申请说明全文、策略值不逐条落库**。
+    "approval_requested": "提交审批申请",
+    "approval_approved": "批准并执行申请",
+    "approval_rejected": "拒绝审批申请",
+    "approval_expired": "审批申请过期",
+    "global_role_granted": "授予全局职责",
+    "global_role_revoked": "撤销全局职责",
+    "identity_policy_changed": "修改组合鉴别策略",
+    "reauth_success": "重新验证身份通过",
+    "reauth_failed": "重新验证身份失败",
     "change_password": "修改密码",
     "create_user": "新建用户",
     "enable_user": "启用用户",
@@ -265,6 +283,39 @@ def action_label(code: str) -> str:
 _IP_MAX = 200
 
 
+def record_in_tx(
+    conn: sqlite3.Connection,
+    *,
+    action: str,
+    user_id: str = "",
+    object_type: str = "",
+    object_id: str = "",
+    project_id: str = "",
+    detail: dict | None = None,
+    ip: str = "",
+    now: datetime | None = None,
+) -> None:
+    """在**调用方已打开的事务**里写一条审计。
+
+    M2 的审批执行要求"申请状态 + 授权变更 + 审计"同一事务提交（设计 §6.4），而
+    ``db.transaction`` 不可嵌套，所以把 INSERT 抽成这个版本；独立调用仍走 :func:`record`。
+    """
+    conn.execute(
+        "INSERT INTO audit_log(at, user_id, action, object_type, object_id, "
+        "project_id, detail_json, ip) VALUES (?,?,?,?,?,?,?,?)",
+        (
+            now_text(now),
+            user_id,
+            action,
+            object_type,
+            object_id,
+            project_id,
+            json.dumps(detail or {}, ensure_ascii=False),
+            ip[:_IP_MAX],
+        ),
+    )
+
+
 def record(
     conn: sqlite3.Connection,
     *,
@@ -279,19 +330,16 @@ def record(
 ) -> None:
     """写一条审计。``detail`` 里**绝不能**放密码/密文（会被页面与导出看到）。"""
     with db.transaction(conn):
-        conn.execute(
-            "INSERT INTO audit_log(at, user_id, action, object_type, object_id, "
-            "project_id, detail_json, ip) VALUES (?,?,?,?,?,?,?,?)",
-            (
-                now_text(now),
-                user_id,
-                action,
-                object_type,
-                object_id,
-                project_id,
-                json.dumps(detail or {}, ensure_ascii=False),
-                ip[:_IP_MAX],
-            ),
+        record_in_tx(
+            conn,
+            action=action,
+            user_id=user_id,
+            object_type=object_type,
+            object_id=object_id,
+            project_id=project_id,
+            detail=detail,
+            ip=ip,
+            now=now,
         )
 
 

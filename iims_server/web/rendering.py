@@ -86,4 +86,6 @@ def render(request: Request, name: str, **context: Any):
     context.setdefault("csrf_token", getattr(request.state, "csrf_token", ""))
     context.setdefault("capabilities", getattr(request.state, "capabilities", frozenset()))
     context.setdefault("context_path", getattr(request.app.state, "context_path", ""))
+    # M2：强制模式下旧超管标志不再授予能力，模板据此隐藏"设为超级管理员"等旧入口。
+    context.setdefault("strict", bool(getattr(request.state, "strict", False)))
     return templates.TemplateResponse(request, name, context)

@@ -65,6 +65,7 @@ def build(
     user: User,
     *,
     project_rows: list[dict],
+    show_global_messages: bool | None = None,
 ) -> dict:
     """装配门户上下文（返回键即模板变量）。
 
@@ -106,7 +107,11 @@ def build(
         "project_cards": _project_cards(scope, conn, project_rows),
         "todo_box": _todo_box(scope, conn, names),
         "alert_box": _alert_box(scope, conn, names),
-        "message_box": _message_box(scope, conn, user.is_superadmin),
+        "message_box": _message_box(
+            scope,
+            conn,
+            user.is_superadmin if show_global_messages is None else show_global_messages,
+        ),
     }
 
 
@@ -181,6 +186,9 @@ def _alert_box(scope: Scope, conn: sqlite3.Connection, names: dict[str, str]) ->
 def _message_box(scope: Scope, conn: sqlite3.Connection, is_superadmin: bool) -> dict:
     """系统消息卡：``system_health`` 当前未恢复异常，按红线 R3 过滤后 Top N。
 
+    ``is_superadmin`` 是历史参数名，语义已扩为"能不能看全局键"（M2：三类全局职责持有
+    ``VIEW_AUDIT_HEALTH``；准备模式下旧超管为真）。项目级键仍按 ``scope.allows`` 过滤——
+    全局职责不扩张项目范围。参数名保留是为了不把既有调用点/用例全部改一遍（语义注释为准）。
     ``total`` 是**过滤后**用户可见的条数（不是表里全量——受限用户本就不该知道
     别的项目的异常存在）。
     """
@@ -197,7 +205,7 @@ def _message_box(scope: Scope, conn: sqlite3.Connection, is_superadmin: bool) ->
             if target and slug and scope.allows(slug):
                 href = f"/projects/{slug}{target}"
             else:
-                # 非项目级键 / 不在可见范围：一律按全局键口径（仅超管）。
+                # 非项目级键 / 不在可见范围：一律按全局键口径（仅职责/旧超管）。
                 if not is_superadmin:
                     continue
         rows.append({"key": key, "message": item["message"], "at": item["at"], "href": href})

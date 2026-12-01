@@ -32,6 +32,7 @@ __all__ = [
     "list_for_user",
     "revoke",
     "revoke_all_for_user",
+    "revoke_all_in_tx",
     "touch",
 ]
 
@@ -119,10 +120,17 @@ def revoke_all_for_user(
     **一次已经完成的认证结果**——因子换了还留着旧令牌，等于换锁不换钥匙。
     """
     with db.transaction(conn):
-        cursor = conn.execute(
-            "UPDATE api_token SET revoked_at = ? WHERE user_id = ? AND revoked_at = ''",
-            (now_text(now), user_id),
-        )
+        return revoke_all_in_tx(conn, user_id, now=now)
+
+
+def revoke_all_in_tx(
+    conn: sqlite3.Connection, user_id: str, *, now: datetime | None = None
+) -> int:
+    """在调用方事务里吊销该用户全部未吊销令牌（M2 审批执行/停用同事务）。"""
+    cursor = conn.execute(
+        "UPDATE api_token SET revoked_at = ? WHERE user_id = ? AND revoked_at = ''",
+        (now_text(now), user_id),
+    )
     return cursor.rowcount
 
 

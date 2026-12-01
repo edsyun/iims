@@ -50,6 +50,10 @@ _USAGE = """用法：iims-server <命令>
   smtp-test     发送 SMTP 配置测试邮件
   self-check    服务端自检：打印当前异常检查项（退出码 0 健康 / 1 有异常）
   mfa-issue-permit  离线签发一次性绑定许可（唯一职责人员失效/首次初始化时用）
+  duty-grant    离线授予全局职责（首次初始化 / 受控恢复；只允许 system_admin/
+                security_admin/audit_admin 三值）
+  duty-revoke   离线撤销全局职责（仍校验最后一名有效职责人员）
+  duties-status 打印强制模式、旧超管账号与三类职责的有效人员数（迁移前核对）
 
 选项：
   -V, --version  打印版本并退出
@@ -156,6 +160,28 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     mfa_permit.add_argument(
         "--reason", default="", help="离线签发原因（建议填写工单号；只记录、不校验）"
+    )
+
+    # 职责分离（M2）的三个离线条目：首次初始化、唯一职责人员失效、迁移前核对。
+    # 它们只写 `user_global_role` + 审计，**不**替 M4 切换强制模式。
+    duty_grant = sub.add_parser(
+        "duty-grant", add_help=False, help="离线授予全局职责（受控恢复/初始化）"
+    )
+    duty_grant.add_argument("--username", required=True, help="目标账号的用户名")
+    duty_grant.add_argument(
+        "--role",
+        required=True,
+        choices=("system_admin", "security_admin", "audit_admin"),
+        help="全局职责（三值固定）",
+    )
+
+    duty_revoke = sub.add_parser(
+        "duty-revoke", add_help=False, help="离线撤销全局职责（校验最后一名有效人员）"
+    )
+    duty_revoke.add_argument("--username", required=True, help="目标账号的用户名")
+
+    sub.add_parser(
+        "duties-status", add_help=False, help="打印职责/强制模式/旧超管迁移状态"
     )
     return parser
 
@@ -792,6 +818,83 @@ def settings_default_permit_ttl() -> str:
     return settings_dao.default("mfa_permit_ttl_minutes")
 
 
+def _cmd_duty_grant(args) -> int:
+    """离线授予全局职责（M2 设计 §8.3）。
+
+    离线通道的信任域是**宿主机 root**：能跑本命令的人本来就能改库改程序，所以这里
+    不假装校验"申请人≠目标"；但**仍要求目标账号存在且未持有另一项职责**，
+    并写审计（``granted_by='offline-cli'``）。强制模式的启用仍由 M4 发布流程执行。
+    """
+    from . import global_roles
+
+    conn = db.connect(paths.db_file())
+    try:
+        if db.schema_version(conn) < db.SCHEMA_VERSION:
+            raise SystemExit("数据库 schema 不是最新，请先执行：iims-server migrate")
+        global_roles.grant_duty_offline(
+            conn, username=args.username.strip().lower(), role_code=args.role
+        )
+    except global_roles.DutyError as exc:
+        raise SystemExit(str(exc)) from exc
+    finally:
+        conn.close()
+    print(f"已授予 {args.username} 全局职责：{args.role}（offline-cli）")
+    return 0
+
+
+def _cmd_duty_revoke(args) -> int:
+    """离线撤销全局职责；仍校验最后一名有效职责人员不变量。"""
+    from . import global_roles
+
+    conn = db.connect(paths.db_file())
+    try:
+        if db.schema_version(conn) < db.SCHEMA_VERSION:
+            raise SystemExit("数据库 schema 不是最新，请先执行：iims-server migrate")
+        global_roles.revoke_duty_offline(conn, username=args.username.strip().lower())
+    except global_roles.DutyError as exc:
+        raise SystemExit(str(exc)) from exc
+    finally:
+        conn.close()
+    print(f"已撤销 {args.username} 的全局职责（offline-cli）")
+    return 0
+
+
+def _cmd_duties_status(args) -> int:
+    """迁移前核对：强制模式、旧超管账号、三类职责的有效人员数。
+
+    只读；退出码恒 0（这是给人看的核对表，不是健康门禁）。
+    """
+    from . import global_roles, rbac
+
+    conn = db.connect(paths.db_file())
+    try:
+        if db.schema_version(conn) < db.SCHEMA_VERSION:
+            raise SystemExit("数据库 schema 不是最新，请先执行：iims-server migrate")
+        strict = global_roles.strict_mode(conn)
+        holders = global_roles.holders(conn)
+        superadmins = [
+            row.username for row in users_dao.list_all(conn) if row.is_superadmin
+        ]
+        print(f"强制模式（mfa_mode=enforced）：{'是' if strict else '否（准备模式）'}")
+        print(f"旧超管账号（{len(superadmins)}）：{', '.join(superadmins) or '—'}")
+        for role_code in rbac.GLOBAL_ROLES:
+            valid = global_roles.count_valid(conn, role_code)
+            names = [
+                holder.username
+                for holder in holders
+                if holder.role_code == role_code
+            ]
+            print(
+                f"{rbac.GLOBAL_ROLE_LABELS[role_code]}：有效 {valid} 人"
+                f"（{'、'.join(names) or '—'}）"
+            )
+        if strict and superadmins and not holders:
+            print("⚠️ 强制模式下没有任何全局职责人员：旧超管将失去全部管理能力。")
+    finally:
+        conn.close()
+    return 0
+
+
 _COMMANDS = {
     "init": _cmd_init,
     "init-admin": _cmd_init_admin,
@@ -802,6 +905,9 @@ _COMMANDS = {
     "smtp-test": _cmd_smtp_test,
     "self-check": _cmd_self_check,
     "mfa-issue-permit": _cmd_mfa_issue_permit,
+    "duty-grant": _cmd_duty_grant,
+    "duty-revoke": _cmd_duty_revoke,
+    "duties-status": _cmd_duties_status,
 }
 
 

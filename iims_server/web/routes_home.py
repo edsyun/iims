@@ -26,7 +26,7 @@ from iims_server.core import auth as core_auth
 from iims_server.core import secrets as core_secrets
 
 from .. import auth as server_auth
-from .. import db, mfa, paths
+from .. import db, mfa, paths, rbac
 from ..dao import api_tokens
 from ..dao import audit as audit_dao
 from ..dao import mfa as mfa_dao
@@ -62,15 +62,18 @@ def index(
     ``pref_error`` 是设默认项目失败后重定向带回来的展示标记（``/?pref_error=1``），
     与 ``/me?changed=1`` 同款口径：不带任何状态，刷新后重看一遍不构成误导。
     """
+    strict = bool(getattr(request.state, "strict", False))
+    # M2：管理统计按能力裁剪，不看旧超管标志。准备模式下旧超管仍拿到全部能力，
+    # 因此 `MANAGE_USERS in capabilities` 对两种模式都成立。
     summary = None
-    if user.is_superadmin:
+    if rbac.Capability.MANAGE_USERS in (capabilities or frozenset()):
         summary = {
             "users": users_dao.count(conn),
             "grants": len(grants.list_all(conn)),
             "audit": audit_dao.count(conn),
         }
     overview_ctx = overview.build(
-        scope, conn, roles=roles, is_superadmin=user.is_superadmin
+        scope, conn, roles=roles, is_superadmin=user.is_superadmin and not strict
     )
     return render(
         request,
@@ -79,7 +82,16 @@ def index(
         summary=summary,
         pref_error=bool(pref_error),
         **overview_ctx,
-        **portal.build(scope, conn, user, project_rows=overview_ctx["projects"]),
+        **portal.build(
+            scope,
+            conn,
+            user,
+            project_rows=overview_ctx["projects"],
+            # 全局系统消息：三类职责均持 VIEW_AUDIT_HEALTH；准备模式下旧超管仍在 capabilities 里。
+            show_global_messages=(
+                rbac.Capability.VIEW_AUDIT_HEALTH in (capabilities or frozenset())
+            ),
+        ),
     )
 
 
@@ -599,7 +611,9 @@ def about(
         "schema": db.schema_version(conn),
     }
     fingerprint = ""
-    if user.is_superadmin:
+    # M2：密钥指纹属系统级运维信息，改挂 MANAGE_SETTINGS（系统管理员）；
+    # 准备模式下旧超管仍持全部能力，行为不变。
+    if rbac.Capability.MANAGE_SETTINGS in (capabilities or frozenset()):
         try:
             fingerprint = core_secrets.key_fingerprint(
                 core_secrets.load_key(paths.secret_key_file())

@@ -15,7 +15,7 @@
     <tbody>
       <tr><th>用户名</th><td class="mono">{{ user.username }}</td></tr>
       <tr><th>显示名</th><td>{{ user.display_name or '—' }}</td></tr>
-      <tr><th>角色</th><td>{% if user.is_superadmin %}<span class="tag">超级管理员</span>{% else %}普通用户（按项目授权）{% endif %}</td></tr>
+      <tr><th>角色</th><td>{% if user.is_superadmin and not strict %}<span class="tag">超级管理员</span>{% elif user.is_superadmin %}<span class="tag tag-warn">旧超管（未迁移）</span>{% else %}普通用户（按项目授权）{% endif %}</td></tr>
       <tr><th>上次登录</th><td class="mono">{{ user.last_login_at or '—' }}</td></tr>
     </tbody>
   </table>
