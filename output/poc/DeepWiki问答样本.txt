@@ -1,0 +1,20 @@
+一次告警从触发到通知发出的核心判断流程及关键参数如下：
+
+### 1. 告警触发与通知流程
+告警引擎 `alert_engine.py` 在巡检结束后执行 `process_alerts_for_run`，主要经过以下判断：
+1.  **指标阈值判定**：检测主机（CPU/内存/磁盘）、数据库、Flink/RocketMQ/K8s 等指标是否超过 `alert_rules` 中配置的 `warning` 或 `critical` 阈值（`alert_engine.py` 中各 `check_*_alerts` 函数）。
+2.  **抑制窗口检查**：调用 `alert_records.is_suppressed` 检查同一问题（scope+ip+metric+level）在窗口内是否已发送成功通知。
+3.  **通知发送**：若未被抑制，调用 `email_notify.send_threshold_alert_email` 发送邮件。
+4.  **记录落库**：调用 `records_dao.create_record` 写入 `alert_records` 表，标记 `notified` 状态。
+
+### 2. 抑制窗口与判定条件
+*   **抑制时长**：**12 小时**。
+    *   依据：`alert_records.py` 中 `DEFAULT_SUPPRESS_HOURS = 12`。
+*   **判定条件**：仅当窗口内存在**已触达成功**（`notified=1`）且**未被抑制**（`suppressed=0`）的同类告警记录时，当前触发才会被抑制。
+    *   依据：`alert_records.py` 中 `is_suppressed` 函数的 SQL 查询条件：`AND suppressed = 0 AND notified = 1`。
+    *   设计意图：若首次通知失败（`notified=0`），不视为有效触发，允许后续重试或重新通知，避免用户长时间无感知（`alert_records.py` 注释 F-04）。
+
+### 3. 邮件发送失败处理
+*   **重试机制**：邮件发送失败会进行**3 次重试**，每次间隔**5 分钟**。
+    *   依据：`email_notify.py` 中 `SMTP_RETRY_ATTEMPTS = 3` 和 `SMTP_RETRY_INTERVAL_SECONDS = 300`（5分钟），以及 `_send_via_smtp` 函数中的重试逻辑。
+*   **最终结果**：若 3 次重试均失败，记录 `notify_error` 并标记该条告警为发送失败（`notified=False`），但**不会回滚告警落库**，告警结论已定，仅标记状态以便后续处理或重试（`alert_engine.py` 中 `notify_error[:500]` 记录及注释“快照写失败不回滚告警本身”）。

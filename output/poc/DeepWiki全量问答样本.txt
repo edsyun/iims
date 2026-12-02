@@ -1,0 +1,105 @@
+IIMS 的一次完整巡检业务流程分为**触发调度**、**并发执行**、**报告生成**、**告警处理**四个阶段。以下是详细步骤及对应的代码模块与关键函数：
+
+### 1. 任务触发阶段
+巡检任务由调度器或手动操作触发，统一入口为 `executor.start_run`。
+
+*   **定时触发**：
+    *   **机制**：调度器每 60 秒 tick，检查项目是否到达预定时间（`schedule_enabled` + 宽限 10 分钟 + last-run 判重）。
+    *   **代码位置**：`iims_server/scheduler.py:675` (`_tick`) → `:398` (`runs_due`) → `:82` (`due_projects`)。
+*   **手动触发**：
+    *   **机制**：Web 界面点击“开始 HTTP/DB 巡检”。
+    *   **代码位置**：`iims_server/web/routes_inspection.py:50` / `:68`。
+*   **关键事实**：定时 tick 中的 `_run_one`（主机采集）仅采集不告警；真正触发完整告警检测的是 `executor.start_run`。
+
+### 2. 并发执行阶段
+巡检核心逻辑由 `core/inspection_runner.py` 统一编排，HTTP 和数据库巡检复用此框架，仅参数不同。
+
+*   **公共编排框架**：
+    *   **模块**：`iims_server/core/inspection_runner.py`
+    *   **关键函数**：`run_concurrent_inspection`
+    *   **逻辑**：过滤 `enabled` 项 → 分批提交 `ThreadPoolExecutor` → 协作式停止检查 (`should_stop`) → 进度回调 (`on_progress`) → 结果按原始顺序汇总。
+*   **HTTP 巡检**：
+    *   **模块**：`iims_server/core/engine.py`
+    *   **关键函数**：`run_inspection` 调用 `checkers.check_target`。
+    *   **特点**：每批 10 个目标 (`BATCH_SIZE`)，批间休眠 1 秒 (`BATCH_PAUSE_SECONDS`)。
+*   **数据库巡检**：
+    *   **模块**：`iims_server/core/db_engine.py`
+    *   **关键函数**：`run_db_inspection` 调用 `db_checkers.check_db_instance`。
+    *   **特点**：不分批、不休眠，默认并发 4 (`DB_DEFAULT_CONCURRENCY`)。
+*   **其他巡检**：
+    *   主机采集 (`collect_hosts_for_report`)、Flink/RocketMQ/K8s 检查由 `executor.py:465` 调用 `process_alerts_for_run` 前分别执行。
+
+### 3. 报告生成阶段
+巡检结束后，汇总各子系统结果生成统一报告。
+
+*   **报告构建**：
+    *   **模块**：`iims_server/core/report.py` (及 `reporter/` 下相关模块)。
+    *   **关键函数**：`build_weekly_report` (周报), `render_weekly_workbook` (Excel 渲染)。
+    *   **内容**：包含“报告摘要”、“巡检详情”、“风险预判与建议”、“本周处置跟踪”四个 Sheet。
+*   **HTML 报告**：
+    *   **模块**：`iims_server/core/report.py` 中的 HTML 渲染逻辑。
+    *   **关键函数**：生成包含各系统汇总（按系统拆分目标数/正常/异常/预警）的 HTML 表格。
+*   **前端展示**：
+    *   **模块**：`iims_server/web/templates/project_detail.html` 及 `_run_status_macro.html`。
+    *   **关键宏**：`inspect_card`, `inspect_all_card`, `host_card`。
+    *   **逻辑**：展示最近一次巡检状态、报告链接、主机采集摘要。
+
+### 4. 告警通知阶段
+告警是巡检轮次驱动的单点阈值比较，非独立监控器。
+
+*   **告警引擎主入口**：
+    *   **模块**：`iims_server/alert_engine.py`
+    *   **关键函数**：`process_alerts_for_run`
+    *   **输入**：hosts_data, db_report, flink_results, rocketmq_results, k8s_results, http_results。
+    *   **输出**：`{"checked": int, "triggered": int, "notified": int, "suppressed": int}`。
+*   **阈值判定**：
+    *   **模块**：`iims_server/alert_engine.py` 中的 `check_*_alerts` 系列函数（如 `check_host_alerts`, `check_db_alerts`）。
+    *   **规则**：
+        1.  从 `alert_rules` 表读取阈值（`dao/alert_rules.py:76-128`），未配置使用 `DEFAULT_THRESHOLDS`。
+        2.  先判 critical，命中则跳过 warning（只报最高级别）。
+        3.  verdict 为 fail 的对象整体跳过告警检测（属于轮次异常通知链路）。
+*   **抑制与通知**：
+    *   **抑制判定**：`iims_server/dao/alert_records.py:281-322` (`is_suppressed`)。
+        *   **抑制键**：`(scope, ip, metric, level)`。
+        *   **窗口**：12 小时。
+        *   **条件**：仅当 `suppressed=0 AND notified=1` 时抑制。若首次通知失败 (`notified=0`)，不抑制，允许重试。
+    *   **邮件通知**：`iims_server/email_notify.py` (`send_threshold_alert_email`)。
+        *   **机制**：每问题一封，失败重试 3 次，间隔 5 分钟。
+    *   **企微通知**：`iims_server/wecom_notify.py` (`send_wecom_webhook`)。
+        *   **机制**：按项目/轮次聚合成一条 Markdown 消息。
+    *   **落库**：`iims_server/dao/alert_records.py` (`create_record`)。
+        *   **状态**：写入 `alert_records` 表，标记 `notified=1` (成功) 或 `suppressed=1` (被抑制)。
+*   **时序数据存储**：
+    *   **模块**：`iims_server/timeseries.py` (`collect_and_store_timeseries`)。
+    *   **作用**：写入 `metric_timeseries` 表，用于趋势分析，非告警判据。
+
+### 总结关键文件清单
+
+| 阶段 | 关键模块/文件 | 关键函数/类 |
+| :--- | :--- | :--- |
+| **触发** | `iims_server/scheduler.py` | `_tick`, `runs_due`, `due_projects` |
+| | `iims_server/web/routes_inspection.py` | 巡检启动路由 |
+| **执行** | `iims_server/core/inspection_runner.py` | `run_concurrent_inspection` |
+| | `iims_server/core/engine.py` | `run_inspection` (HTTP) |
+| | `iims_server/core/db_engine.py` | `run_db_inspection` (DB) |
+| **报告** | `iims_server/core/report.py` | 报告 HTML/Excel 渲染逻辑 |
+| | `iims_server/web/templates/*.html` | 前端展示宏 (`inspect_card` 等) |
+| **告警** | `iims_server/alert_engine.py` | `process_alerts_for_run`, `check_*_alerts` |
+| | `iims_server/dao/alert_rules.py` | 阈值规则 DAO, `DEFAULT_THRESHOLDS` |
+| | `iims_server/dao/alert_records.py` | 告警记录 DAO, `is_suppressed`, `create_record` |
+| | `iims_server/email_notify.py` | 邮件发送 (`send_threshold_alert_email`) |
+| | `iims_server/wecom_notify.py` | 企微通知 (`send_wecom_webhook`) |
+
+=== 第二问（索引复用，6.6s）===
+会触发主动告警。
+
+**文件路径**: `iims_server/dao/alert_rules.py`
+**行号**: 108-109
+
+**代码依据**:
+```python
+    "db_connections": {"warning": 60.0, "critical": 80.0},
+```
+
+**分析**:
+根据 `DEFAULT_THRESHOLDS` 字典定义，指标 `db_connections` 的 `critical`（严重）阈值设定为 `80.0`。这意味着当连接数使用率达到或超过 80% 时，会触发 `critical` 级别的主动告警。同时，`warning`（警戒）阈值设定为 `60.0`，因此超过 60% 但未达 80% 时会触发 `warning` 级别告警。

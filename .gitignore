@@ -71,3 +71,8 @@ AGENTS.md.backup.*
 /docs/reference/mysql/mysql_slow_report/
 /docs/reference/mysql/lowsql.261119/
 .coverage
+
+# 代码知识索引 PoC 的生成物（可用 graphify / DeepWiki 重新生成，不入库）
+/output/poc/graphify-input/
+/output/poc/graphify-full/
+/output/poc/deepwiki-mini-repo/
