@@ -1,0 +1,59 @@
+# 代码知识索引（DeepWiki-Open + 本地 omlx）单机部署
+#
+# 定位：这是**可共享的配置**，不是共享服务。每个成员用自己的机器起一个容器，
+# 索引也从零建一次；真正"不用每人跑一次"要等有常驻主机（见 docs/dev/kb-index.md）。
+#
+# 三条不可改的约定（改了就让索引无法跨人复用、或让密钥泄漏进日志）：
+#   1. 容器内仓库路径恒为 /repos/psp-iims —— DeepWiki 以 repo_url 字符串做索引 key，
+#      路径一变就是另一套索引，所以这里硬编码，不接受覆盖。
+#   2. 密钥与端点只经 ./.kb-runtime/runtime.env 注入（600 权限、不入库、由 scripts/up.sh 生成）。
+#      不要加 `OPENAI_API_KEY: ${...}` 这类 environment 项：镜像 start.sh 里的
+#      `export $(grep ...)` 会把值打进容器日志（PoC 实测踩过，见 output/poc/PoC-实测报告.md §7.4）。
+#   3. 每个 KB_* 变量都必须在这里显式引用，否则 .env 里写了也静默无效
+#      （与根目录 docker-compose.yml 的同一个坑）。
+
+services:
+  deepwiki:
+    image: ${KB_IMAGE:-ghcr.io/asyncfuncai/deepwiki-open:latest}
+    container_name: kb-deepwiki
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      # 日志只需排障；密钥一旦被镜像 echo 出来，小容量轮转能限制留存范围。
+      options: { max-size: "20m", max-file: "2" }
+    mem_limit: ${KB_MEM_LIMIT:-4g}
+    env_file:
+      - ./.kb-runtime/runtime.env
+    environment:
+      PORT: "8001"
+      TZ: Asia/Shanghai
+      # 镜像在 import 期就会用 tiktoken 拉 cl100k_base（约 1.7MB）。默认缓存在 /tmp，
+      # 容器一重建就没了；离线/内网环境会直接崩在 import 上。指到持久目录后只下载一次。
+      TIKTOKEN_CACHE_DIR: /root/.tiktoken-cache
+    ports:
+      - "${KB_UI_PORT:-3000}:3000"
+      - "${KB_API_PORT:-8001}:8001"
+    # omlx 跑在宿主机 127.0.0.1:8000，容器内要用 host.docker.internal 出去；
+    # Linux 上 host-gateway 是必需的，macOS Docker Desktop 原生支持且此写法同样有效。
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # :ro —— 索引服务对代码只读，绝不写回工作树。
+      # 默认 ../.. 是相对本文件的位置（= 仓库根），这样不设 KB_REPO_HOST_DIR 也能 `docker compose up`；
+      # up.sh 会显式传 git 根进去，两条路指向同一处。
+      - ${KB_REPO_HOST_DIR:-../..}:/repos/psp-iims:ro
+      # 索引缓存（faiss）。mini 索引实测 68MB/3.5k 行，全仓 7.7 万行预计 1-2GB。
+      # 删掉它只会丢索引，不会丢代码；重建在首次提问时自动发生。
+      - ${KB_INDEX_HOST_DIR:-${HOME}/.kb-index/deepwiki}:/root/.adalflow
+      # tiktoken 编码表缓存：与索引分开，reindex 清索引时不会连它一起删。
+      - ${KB_TIKTOKEN_HOST_DIR:-${HOME}/.kb-index/tiktoken}:/root/.tiktoken-cache
+      # 由 scripts/render_config.py 从 config/*.json 模板渲染，模型名来自 .env。
+      - ./.kb-runtime/embedder.json:/app/api/config/embedder.json:ro
+      - ./.kb-runtime/generator.json:/app/api/config/generator.json:ro
+    healthcheck:
+      # 镜像里后端启 Python + 加载 faiss 需要 30-60 秒，start_period 给足。
+      test: ["CMD-SHELL", "curl -fsS -m 3 http://127.0.0.1:8001/ >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 90s

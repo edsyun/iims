@@ -2,11 +2,14 @@
 # 方案 B 可复现脚本：DeepWiki-Open 接本地 omlx（OpenAI 兼容端点）
 # 前置：本机已拉 ghcr.io/asyncfuncai/deepwiki-open:latest (arm64)
 #       omlx 运行在 127.0.0.1:8000/v1，.env 内有 IIMS_LLM_API_KEY
+#
+# 【已废弃，仅留档】写死了当时的绝对路径，只有 PoC 当事人能跑。
+# 日常请用 deploy/kb/scripts/up.sh（路径现算、密钥走 env_file、配置模板化）。
 set -euo pipefail
 
 ROOT="/Users/zhangxc/WorkBuddy/Worktrees/psp-iims/develop-87e6069c"
 ENV_FILE="/Users/zhangxc/workspace/pspprj/psp-iims/.env"
-CFG="$ROOT/output/poc/deepwiki-config"
+CFG="$ROOT/deploy/kb/config"
 
 # 从 .env 读密钥，不打印、不写文件
 KEY=$(python3 -c "print([l.split('=',1)[1].strip().strip('\"').strip(\"'\") for l in open('$ENV_FILE') if l.startswith('IIMS_LLM_API_KEY=')][0])")

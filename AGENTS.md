@@ -6,6 +6,7 @@
 | 子文档 | 内容 |
 | --- | --- |
 | [`docs/dev/architecture.md`](docs/dev/architecture.md) | 分层与**模块清单**（§3 全文）、路由注册顺序、五条跨切约定 |
+| [`docs/dev/reference/README.md`](docs/dev/reference/README.md) | **代码参考总入口**（生成物）：架构分层 / 8 个包 / 210 条路由 / 57 张表 / 4 条主链路 / 交互图谱 `graph/graph.html`；`scripts/docsgen/` 生成 + `verify.py` 校验 |
 | [`docs/dev/testing.md`](docs/dev/testing.md) | 测试怎么写、假驱动模式、报告断言、离屏冒烟 |
 | [`docs/dev/browser-testing.md`](docs/dev/browser-testing.md) | 浏览器自动化车道（**opt-in**）：真 Chromium + 真 uvicorn、四条硬约束、踩坑清单 |
 | [`docs/dev/playwright-functional-testcases.md`](docs/dev/playwright-functional-testcases.md) | **浏览器功能用例清单**：逐模块用例表（编号 / 优先级 / 覆盖矩阵）与车道质量口径；配套可执行用例在 `tests/browser/test_server_*.py` |
@@ -15,6 +16,7 @@
 | [`docs/dev/prod-deploy.md`](docs/dev/prod-deploy.md) | **生产部署手册**（从拿到 release workflow 构建产物到服务上线） |
 | [`docs/dev/prod-release-update.md`](docs/dev/prod-release-update.md) | **生产环境发布更新手册**（已上线环境的版本更新：路线选择 / 备份 / 迁移 / 验证 / 回滚；镜像 tag 走 `.env` 的 `IIMS_VERSION`、迁移必须 `--entrypoint python` 覆盖 entrypoint） |
 | [`docs/dev/report-layout.md`](docs/dev/report-layout.md) | 报告 HTML 布局（V2 概览区 / 卡片 / `<details>` / 预览沙箱） |
+| [`docs/dev/kb-index.md`](docs/dev/kb-index.md) | **代码知识索引**（`deploy/kb/`，DeepWiki-Open + 本地端点）：当前 L1 配置共享、容器内路径 `/repos/psp-iims` 是索引 key、密钥只走 `env_file` |
 | [`docs/designs/2026-09-11-database-metrics-monitoring-design.md`](docs/designs/2026-09-11-database-metrics-monitoring-design.md) | 指标口径、阈值、边界 |
 | [`docs/designs/v1.1-api-spec.md`](docs/designs/v1.1-api-spec.md) | **v1.1 趋势 / 告警 REST 契约**、分级保留天数、告警通知口径 |
 | [`docs/designs/2026-11-08-logging-design.md`](docs/designs/2026-11-08-logging-design.md) | 服务端运行日志：命名空间配置（`logging_setup`，**配置点只在 `_cmd_serve`**）、级别/文件环境变量、埋点口径与「凭据绝不进日志」红线 |
@@ -605,6 +607,7 @@ git add -A && git commit -m "…" && git pushboth           # 双仓齐推；只
 | [`docs/plans/`](docs/plans/) | **规划 / 实施计划 / 执行报告**：方案发散与取舍分析（头脑风暴稿）、分阶段实施计划、执行 / 核对报告 | 文件名含 `-planning.md` / `-plan.md` / `-report.md` |
 | [`docs/prompts/`](docs/prompts/) | **提示词（prompt）**：供 AI 代理 / 专家 / 自动化复用的提示词文本，**生成的 prompt 默认保存在此目录** | 文件名含 `-prompt.md` |
 | [`docs/dev/`](docs/dev/) | **开发者文档**：架构、测试、踩坑、运维与部署（入口 `architecture.md`） | 主题命名 |
+| [`docs/dev/reference/`](docs/dev/reference/) | **代码参考**：由源码与迁移机械抽取 + 本地模型撰写的现状文档（架构 / 模块 / 接口 / 数据 / 流程），**生成物，不手写** | 组名目录：`architecture` `modules` `api` `data` `flows` |
 | [`docs/user-guide/`](docs/user-guide/) | **用户手册**：面向最终用户的操作指南（含配套截图、HTML 渲染版、CSS、样例数据） | `user-manual.md` 及关联文件 |
 | [`docs/_archive/`](docs/_archive/) | **历史归档**：仅供追溯，不代表当前事实；公开仓不携带 | — |
 
@@ -617,6 +620,8 @@ git add -A && git commit -m "…" && git pushboth           # 双仓齐推；只
 - **生成的 prompt（提示词）→ `docs/prompts/`**（默认保存位置；即使内容涉及规划，prompt 本体也归入此处，被引用方仍留在各自目录）
 - 面向用户的操作手册 / 样例数据 → `docs/user-guide/`
 - 开发约定 / 运维口径 → `docs/dev/`
+- **代码现状参考（自动生成）→ `docs/dev/reference/<组>/`**：走 `scripts/docsgen/`，不要手写同名文档；
+  改完代码按 [`docs/dev/reference/README.md`](docs/dev/reference/README.md) §三 重跑对应组并跑 `verify.py`
 - 失效文档**归档不删除**：移 `docs/_archive/` 并在 `docs/_archive/README.md` 登记一句去向
 
 **公开仓口径**：`plans/`、`prompts/`、`_archive/` 整目录及全部含内部信息的文件不进公开仓，

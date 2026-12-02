@@ -76,3 +76,8 @@ AGENTS.md.backup.*
 /output/poc/graphify-input/
 /output/poc/graphify-full/
 /output/poc/deepwiki-mini-repo/
+
+# 代码知识索引部署（deploy/kb）：渲染产物与索引缓存不入库。
+# 其中的 .env 已被上面的 `.env` 规则覆盖（该规则匹配任意层级）。
+/deploy/kb/.kb-runtime/
+/deploy/kb/.kb-index/
