@@ -58,7 +58,7 @@ A01 的"访问 `/me` 与 `/me/tokens` 均拒绝"由此自动满足：受限态�
 ```
 创建（密码通过）
   ├─ 有效期：app_setting.mfa_challenge_ttl_minutes（默认 5，范围 1–5）
-  ├─ 绑定：user_id + purpose + csrf_token + ip + user_agent
+  ├─ 绑定：user_id + purpose + csrf_token；ip / user_agent 仅记录留痕（**不比对**，兼容 NAT/代理）
   ├─ 一次性：consumed_at 非空即不可再用
   └─ 过期：expires_at 之后一律拒绝（读取时判定，不靠定时任务）
 
@@ -114,6 +114,9 @@ UPDATE user_mfa_factor
 
 1. `sessions_dao.revoke_all_for_user()`——所有会话失效；
 2. `api_tokens.revoke_all_for_user()`——所有 OpenAPI Token 失效（M1 新增该函数）。
+
+重发恢复码（`/me/mfa/recovery`）在同一响应里换发新的 MFA 会话：否则用户刚轮换完凭据就被踢回登录页，
+且旧会话还有效。首次绑定/更换因子由绑定确认路径完成同样的吊销 + 换发。
 
 PRD §4.2 明确"首次绑定完成即提升用户凭据版本"，不能推迟到强制启用——否则已绑定账号仍可用准备模式下发的旧凭据绕过。
 
@@ -327,11 +330,12 @@ M1 阶段二者都进 `GLOBAL_CAPABILITIES`，实际由 `is_superadmin` 短路�
 | `mfa_bound` | `purpose` | 种子、二维码内容、otpauth URI |
 | `mfa_bind_failed` | `reason` | 用户提交的验证码 |
 | `mfa_verified` | `method`（totp / recovery） | 验证码、恢复码 |
-| `mfa_verify_failed` | `reason`、`challenge_failures` | 验证码 |
+| `mfa_verify_failed` | `reason`、`locked` | 验证码 |
 | `mfa_locked` | `minutes` | — |
+| `mfa_unlocked` | （空对象） | — |
 | `mfa_reset` | `target_username` | 旧种子、恢复码 |
 | `mfa_permit_issued` | `purpose`、`expires_at` | **许可明文** |
-| `mfa_recovery_regenerated` | `count` | 恢复码明文 |
+| `mfa_recovery_regenerated` | `count`、`method` | 恢复码明文 |
 
 `object_type='user'`，`object_id` = 目标用户 id（与既有 user 语义一致）。
 

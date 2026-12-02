@@ -246,6 +246,51 @@ class TestRetentionCleanup:
         assert set(deleted) == set(retention.RETENTION_DAYS)
         assert all(v >= 0 for v in deleted.values())
 
+    def test_old_terminal_approvals_are_pruned_pending_kept(self, server_conn):
+        """P2-6：审批申请只清 365 天前的已终结行，pending 永不清理。"""
+        from iims_server.models import now_text
+
+        old = now_text(datetime.now() - timedelta(days=400))
+        fresh = now_text(datetime.now())
+        rows = [
+            ("a-old-executed", "executed", old, old, None),
+            ("a-old-rejected", "rejected", old, None, old),
+            ("a-old-expired", "expired", old, None, old),
+            ("a-old-pending", "pending", old, None, None),
+            ("a-fresh-executed", "executed", fresh, fresh, None),
+        ]
+        with db.transaction(server_conn):
+            for approval_id, status, created, executed, decided in rows:
+                server_conn.execute(
+                    "INSERT INTO approval_request"
+                    "(id, kind, target_user_id, requested_by, payload_json, payload_hash, "
+                    " status, note, created_at, expires_at, decided_by, decided_at, executed_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        approval_id,
+                        "disable_user",
+                        "target",
+                        "requester",
+                        "{}",
+                        "hash",
+                        status,
+                        "",
+                        created,
+                        created,
+                        "decider" if decided else "",
+                        decided,
+                        executed,
+                    ),
+                )
+        retention.run_retention_cleanup(server_conn)
+        remaining = {
+            row["id"]
+            for row in server_conn.execute(
+                "SELECT id FROM approval_request"
+            ).fetchall()
+        }
+        assert remaining == {"a-old-pending", "a-fresh-executed"}
+
     def test_every_run_id_table_is_registered(self, server_conn):
         """带 ``run_id`` 列的表必须登记进 ``retention._TABLES``——漏登记就是只增不减。
 

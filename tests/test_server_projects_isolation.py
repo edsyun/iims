@@ -1796,14 +1796,24 @@ def test_bundle_router_is_included_before_projects_router(server_app):
     assert app.routes, "app.routes 是空的：create_app 没挂任何路由？"
 
     def first_endpoint_index(module_name: str) -> int | None:
-        return next(
-            (
-                i
-                for i, route in enumerate(app.routes)
-                if getattr(getattr(route, "endpoint", None), "__module__", None) == module_name
-            ),
-            None,
-        )
+        """返回该模块第一条 endpoint 所在的**顶层** route 下标。
+
+        FastAPI 新版把 ``include_router`` 保留为 ``_IncludedRouter`` 包装对象，endpoint
+        挂在 ``original_router.routes`` 里；旧版则直接展开成 ``APIRoute``。两种布局都看，
+        但下标仍取顶层 route，才能表达“bundle 在 projects 之前 include”。
+        """
+        for i, route in enumerate(app.routes):
+            candidates = [route]
+            original = getattr(route, "original_router", None)
+            if original is not None:
+                candidates.extend(getattr(original, "routes", ()))
+            if any(
+                getattr(getattr(candidate, "endpoint", None), "__module__", None)
+                == module_name
+                for candidate in candidates
+            ):
+                return i
+        return None
 
     bundle_index = first_endpoint_index(routes_bundle.__name__)
     projects_index = first_endpoint_index(routes_projects.__name__)

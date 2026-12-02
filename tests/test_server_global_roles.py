@@ -10,12 +10,15 @@
 
 from __future__ import annotations
 
+import sqlite3
+import threading
 import types
 
 import pytest
 
 from iims_server import db, global_roles, paths, rbac
 from iims_server import auth as server_auth
+from iims_server.dao import api_tokens
 from iims_server.dao import global_roles as roles_dao
 from iims_server.dao import sessions as sessions_dao
 from iims_server.dao import users as users_dao
@@ -351,6 +354,52 @@ def test_r03_approval_is_idempotent_and_binds_payload(server_client):
         conn.close()
 
 
+def test_r03_target_and_expiry_are_bound_into_digest(server_client):
+    """P2-4：审批摘要必须绑定 kind/target/expires_at，不只是 payload。"""
+    security = _make_user("sec-bind")
+    approver = _make_user("sys-bind")
+    target = _make_user("target-bind")
+    other = _make_user("target-bind-other")
+    _assign_duty(security.id, "security_admin")
+    _assign_duty(approver.id, "system_admin", active_mfa=True)
+    _assign_duty(target.id, "system_admin", active_mfa=True)
+    _assign_duty(other.id, "system_admin", active_mfa=True)
+    conn = db.connect(paths.db_file())
+    try:
+        row = global_roles.request(
+            conn, actor=security, kind="disable_user", target=target
+        )
+        original_expiry = row.expires_at
+        # 把审批目标改成另一个人（payload 不变）-> 摘要必须对不上
+        conn.execute(
+            "UPDATE approval_request SET target_user_id = ? WHERE id = ?",
+            (other.id, row.id),
+        )
+        conn.commit()
+        with pytest.raises(global_roles.DutyError):
+            global_roles.approve(conn, actor=approver, approval_id=row.id)
+        # 恢复目标，改为延长到期时间 -> 摘要同样必须对不上
+        conn.execute(
+            "UPDATE approval_request SET target_user_id = ?, expires_at = ? WHERE id = ?",
+            (target.id, "2099-01-01T00:00:00+08:00", row.id),
+        )
+        conn.commit()
+        with pytest.raises(global_roles.DutyError):
+            global_roles.approve(conn, actor=approver, approval_id=row.id)
+        # 恢复原始到期时间后正常执行
+        conn.execute(
+            "UPDATE approval_request SET expires_at = ? WHERE id = ?",
+            (original_expiry, row.id),
+        )
+        conn.commit()
+        executed, already = global_roles.approve(
+            conn, actor=approver, approval_id=row.id
+        )
+        assert executed.status == "executed" and already is False
+    finally:
+        conn.close()
+
+
 def test_r03_expired_request_is_rejected(server_client):
     security = _make_user("sec-expire")
     approver = _make_user("sys-expire")
@@ -370,6 +419,131 @@ def test_r03_expired_request_is_rejected(server_client):
         conn.commit()
         with pytest.raises(global_roles.DutyError):
             global_roles.approve(conn, actor=approver, approval_id=row.id)
+    finally:
+        conn.close()
+
+
+def test_r03_execution_recheck_happens_under_write_lock(server_client, monkeypatch):
+    """P1-3：`_verify_execution` 必须在 `BEGIN IMMEDIATE` 之后执行。
+
+    用一个独立连接尝试 `BEGIN IMMEDIATE`：如果复核时已经持有写锁，第二个连接
+    必然拿到 "database is locked"；旧实现（复核在事务外）不会。
+    """
+    security = _make_user("sec-lock")
+    approver = _make_user("sys-lock")
+    target = _make_user("target-lock")
+    _assign_duty(security.id, "security_admin")
+    _assign_duty(approver.id, "system_admin", active_mfa=True)
+    _assign_duty(target.id, "system_admin", active_mfa=True)
+
+    conn = db.connect(paths.db_file())
+    try:
+        row = global_roles.request(
+            conn, actor=security, kind="disable_user", target=target
+        )
+        original = global_roles._verify_execution
+        saw_write_lock = {"value": False}
+
+        def wrapper(conn_arg, *, actor, row):
+            other = sqlite3.connect(paths.db_file(), timeout=0)
+            try:
+                with pytest.raises(sqlite3.OperationalError):
+                    other.execute("BEGIN IMMEDIATE")
+                saw_write_lock["value"] = True
+            finally:
+                other.close()
+            return original(conn_arg, actor=actor, row=row)
+
+        monkeypatch.setattr(global_roles, "_verify_execution", wrapper)
+        executed, already = global_roles.approve(
+            conn, actor=approver, approval_id=row.id
+        )
+        assert saw_write_lock["value"] is True
+        assert executed.status == "executed" and already is False
+    finally:
+        conn.close()
+
+
+def test_direct_disable_revokes_api_tokens(server_client, server_admin, login):
+    """P2-1：直接停用与审批停用同口径，旧 Token 不能在重新启用后复活。"""
+    admin, password = server_admin
+    login(admin.username, password)
+    target = _make_user("token-disable-target")
+    conn = db.connect(paths.db_file())
+    try:
+        issued = api_tokens.issue(conn, target.id, "旧令牌")
+    finally:
+        conn.close()
+
+    resp = server_client.post(
+        f"/admin/users/{target.id}/disable",
+        data={"csrf_token": _csrf(server_client, "/admin/users")},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    conn = db.connect(paths.db_file())
+    try:
+        assert users_dao.get(conn, target.id).enabled is False
+        assert api_tokens.authenticate(conn, issued["token"]) is None
+    finally:
+        conn.close()
+
+    resp = server_client.post(
+        f"/admin/users/{target.id}/enable",
+        data={"csrf_token": _csrf(server_client, "/admin/users")},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    conn = db.connect(paths.db_file())
+    try:
+        assert users_dao.get(conn, target.id).enabled is True
+        # 重新启用不能把停用前的 Token 复活
+        assert api_tokens.authenticate(conn, issued["token"]) is None
+    finally:
+        conn.close()
+
+
+def test_r03_concurrent_duplicate_requests_create_one_pending(server_client):
+    """P2-5：同一逻辑申请并发提交只能有一条 pending（幂等闸门在写锁内）。"""
+    security = _make_user("sec-dup")
+    target = _make_user("target-dup")
+    other = _make_user("target-dup-backup")
+    _assign_duty(security.id, "security_admin")
+    _assign_duty(target.id, "system_admin", active_mfa=True)
+    _assign_duty(other.id, "system_admin", active_mfa=True)
+
+    barrier = threading.Barrier(2)
+    results: list[str] = []
+    errors: list[BaseException] = []
+
+    def submit() -> None:
+        conn = db.connect(paths.db_file())
+        try:
+            barrier.wait(timeout=5)
+            row = global_roles.request(
+                conn, actor=security, kind="disable_user", target=target
+            )
+            results.append(row.id)
+        except BaseException as exc:  # noqa: BLE001 —— 线程里要把异常带回主线程断言
+            errors.append(exc)
+        finally:
+            conn.close()
+
+    threads = [threading.Thread(target=submit) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    assert not errors, errors
+    assert len(results) == 2 and len(set(results)) == 1
+    conn = db.connect(paths.db_file())
+    try:
+        count = conn.execute(
+            "SELECT COUNT(*) AS c FROM approval_request "
+            "WHERE kind = 'disable_user' AND target_user_id = ? AND status = 'pending'",
+            (target.id,),
+        ).fetchone()["c"]
+        assert count == 1
     finally:
         conn.close()
 

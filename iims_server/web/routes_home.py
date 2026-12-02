@@ -317,6 +317,15 @@ def _reauth_with_factor(
     )
     if result.ok:
         mfa_dao.consume_challenge(conn, challenge.id)
+        if result.unlocked:
+            audit_dao.record(
+                conn,
+                action="mfa_unlocked",
+                user_id=user.id,
+                object_type="user",
+                object_id=user.id,
+                ip=deps.client_ip(request),
+            )
     return result
 
 
@@ -447,7 +456,23 @@ def me_regenerate_recovery(
             **_me_context(request, user, conn, error=result.reason),
         )
     codes = mfa.regenerate_recovery_codes(conn, user=user)
+    # PRD v4 §4.3 第 2 条：重发恢复码也算凭据轮换，必须吊销已有会话与 Token，
+    # 并换发新的 MFA 会话——只吊销 Token 会让被盗会话在重发后继续有效。
+    sessions_dao.revoke_all_for_user(conn, user.id)
     api_tokens.revoke_all_for_user(conn, user.id)
+    ttl_hours = settings_dao.get_int(conn, "session_hours")
+    session = sessions_dao.create(
+        conn,
+        user_id=user.id,
+        ttl_hours=ttl_hours,
+        ip=deps.client_ip(request),
+        user_agent=request.headers.get("user-agent", ""),
+    )
+    fresh = users_dao.get(conn, user.id) or user
+    # 当前页面要立刻用新会话的 CSRF token 渲染，否则表单提交会被旧 token 拒绝。
+    request.state.session = session
+    request.state.user = fresh
+    request.state.csrf_token = session.csrf_token
     audit_dao.record(
         conn,
         action="mfa_recovery_regenerated",
@@ -457,17 +482,27 @@ def me_regenerate_recovery(
         detail={"count": len(codes), "method": result.method},
         ip=deps.client_ip(request),
     )
-    return render(
+    response = render(
         request,
         "me.html",
         **_me_context(
             request,
-            user,
+            fresh,
             conn,
-            message="恢复码已重新生成，旧的已全部失效；API Token 也已吊销。",
+            message="恢复码已重新生成，旧的已全部失效；已有会话与 API Token 均已吊销，已换发新会话。",
             mfa_new_codes=codes,
         ),
     )
+    response.set_cookie(
+        deps.SESSION_COOKIE,
+        server_auth.sign_session_id(session.id, request.app.state.master_key),
+        max_age=ttl_hours * 3600,
+        httponly=True,
+        samesite="lax",
+        secure=bool(request.app.state.cookie_secure),
+        path=request.app.state.context_path or "/",
+    )
+    return response
 
 
 # ---------- API Token（迁移 0031，2026-11-14 设计 §6）：/me 自助管理 ----------

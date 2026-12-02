@@ -233,10 +233,12 @@ def disable_user(
     # 操作者自己必然是另一个启用中的超管，**不需要** last-superadmin 守卫
     # （守卫得有能触达它的操作才有意义）。S2+ 增加授予/取消超管时，**必须**在这里补上该守卫。
     users_dao.set_enabled(conn, user_id, False)
-    # 主控制仍然是 enabled 检查（停用期间任何请求都被 ``get_current_user`` 拦下）；
-    # 这里再吊销既有会话，是为了堵"停用 → 重新启用后旧 cookie **复活**"这个洞——
-    # 只靠 enabled 的话，被停用者手里的会话在启用那一刻就又有效了。
+    # 主控制仍然是 enabled 检查（停用期间任何请求都被 ``get_current_user`` / Token
+    # 属主校验拦下）；这里再吊销既有会话与 OpenAPI Token，是为了堵
+    # "停用 → 重新启用后旧 cookie/旧 Token **复活**"这个洞。
+    # 审批停用路径已经同时吊销两者，直接路由必须同口径（PRD v4 §4.4）。
     sessions_dao.revoke_all_for_user(conn, user_id)
+    api_tokens.revoke_all_for_user(conn, user_id)
     audit_dao.record(
         conn,
         action="disable_user",

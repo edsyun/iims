@@ -177,9 +177,11 @@ ALTER TABLE session ADD COLUMN reauth_at TEXT NOT NULL DEFAULT '';
 新会话创建时写 `created_at` 的值——刚登录完的 5 分钟内本来就不需要再验一次。历史会话迁移后
 `reauth_at=''`，按"从未再鉴别"处理（下一次高风险操作会要求再鉴别，失败方向安全）。
 
-三张表都不登记 `retention._TABLES`：`user_global_role` 与账号同生命周期；`approval_request` 是
-安全证据，保留期与 `audit_log` 同级（365 天），由后续 M3/M4 的审计保留策略统一处理；`session`
-本就随过期清理。**不**把 `approval_request` 交给 90 天的追加型保留任务——那会悄悄删掉审批证据。
+三张表都不登记 `retention._TABLES`：`user_global_role` 与账号同生命周期；`session` 本就随过期清理。
+`approval_request` 是安全证据，保留期与 `audit_log` 同级（365 天）：M2 按
+`retention.APPROVAL_RETENTION_DAYS` 只清理已终结（executed/rejected/expired）且超过 365 天的行，
+**pending 永不清理**（删掉等于替人做决定）。**不**把 `approval_request` 交给 90 天的追加型保留任务——
+那会悄悄删掉审批证据。
 
 ---
 
@@ -252,9 +254,9 @@ pending ────────────────────────
 
 ### 6.3 参数绑定与实时复核
 
-执行前（同一事务外先读、事务内再复核）：
+执行前（预检只用于快速失败；**权威复核在 `BEGIN IMMEDIATE` 内**重读后执行）：
 
-1. `payload_hash` 重算比对（防 DB 篡改）；
+1. `payload_hash` 重算比对（覆盖 `kind + target_user_id + payload + expires_at`；防参数/目标/到期时间被改）；
 2. 审批人仍有 `APPROVE_IDENTITY_REQUEST`、仍启用；
 3. 申请人与审批人仍两两不同（人员职责可能在申请后变更）；
 4. 目标仍存在、状态符合（如撤销职责时目标仍持有该职责；停用时目标仍启用）；
@@ -267,15 +269,18 @@ pending ────────────────────────
 ### 6.4 事务边界
 
 `db.transaction` 不可嵌套。执行审批时**不调用** `audit_dao.record` / `grants.grant`（各自开事务），
-而是由 `global_roles.execute_approval()` 在一个事务里：
+而是由 `global_roles.approve()` 在一个事务里：
 
 ```
-UPDATE approval_request SET status='executed', decided_by=?, decided_at=?, executed_at=? WHERE id=? AND status='pending'
+UPDATE approval_request SET status='executed', decided_by=?, decided_at=?, executed_at=?
+ WHERE id=? AND status='pending' AND expires_at > ?
 INSERT/UPDATE/DELETE user_global_role / user / membership ...
 INSERT INTO audit_log(...)
 ```
 
-`UPDATE ... WHERE status='pending'` 的 rowcount 是并发幂等闸门：两个审批人同时点，只有一个生效。
+`UPDATE ... WHERE status='pending' AND expires_at > ?` 的 rowcount 是并发/过期闸门：两个审批人同时点，
+只有一个生效；刚好跨过到期时刻的申请不会被“补执行”。预检（`_load_pending`）与写锁之间的窗口由
+事务内重读 + 重复核关闭，不能在 `BEGIN IMMEDIATE` 之外做最后一人/一人一职责判断。
 审计动作按 kind 落 `global_role_granted` / `global_role_revoked` / `disable_user` / `enable_user` /
 `delete_user` / `mfa_reset`，detail 固定键集（不因执行路径不同换形状）。
 

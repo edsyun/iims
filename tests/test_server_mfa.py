@@ -24,6 +24,7 @@ import pyotp  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from iims_server import db, mfa, paths, secretstore, totp  # noqa: E402
+from iims_server.core import auth as core_auth  # noqa: E402
 from iims_server.core import secrets as core_secrets  # noqa: E402
 from iims_server.dao import api_tokens, mfa as mfa_dao  # noqa: E402
 from iims_server.dao import sessions as sessions_dao  # noqa: E402
@@ -468,6 +469,103 @@ def test_wrong_codes_lock_account_and_password_success_does_not_clear_it(
     assert "已锁定" in blocked.text
 
 
+def test_account_lock_invalidates_other_challenges_and_blocks_verify(
+    server_client, server_app, server_user, server_admin
+):
+    """P1-1：账号锁必须拦在验证入口，且锁定时作废该用户其他挑战。
+
+    只锁当前挑战会让攻击者预建 N 个挑战，把一次账号锁变成 N 倍尝试。
+    """
+    _set_policy(mfa_mode="enforced", mfa_account_max_failures="3")
+    user, password = server_user
+    admin, _ = server_admin
+    _bind_user(server_client, server_app[0], user, password, admin=admin)
+    master_key = server_app[1]
+
+    conn = _conn()
+    try:
+        first = mfa_dao.create_challenge(
+            conn,
+            user_id=user.id,
+            purpose=mfa_dao.PURPOSE_LOGIN,
+            csrf_token="csrf-first",
+            ttl_minutes=5,
+        )
+        other = mfa_dao.create_challenge(
+            conn,
+            user_id=user.id,
+            purpose=mfa_dao.PURPOSE_LOGIN,
+            csrf_token="csrf-other",
+            ttl_minutes=5,
+        )
+        current = users_dao.get(conn, user.id)
+        result = None
+        for _ in range(3):
+            result = mfa.verify_factor(
+                conn,
+                user=current,
+                challenge=first,
+                code="000000",
+                master_key=master_key,
+            )
+        assert result is not None and result.locked is True
+        # 锁定事务把该用户其他挑战一起删掉，旧 cookie 不能再换出验证机会
+        assert mfa_dao.get_challenge(conn, other.id) is None
+
+        # 即使攻击者绕过删除、直接造一个新挑战，验证入口也必须按锁定拒绝
+        late = mfa_dao.create_challenge(
+            conn,
+            user_id=user.id,
+            purpose=mfa_dao.PURPOSE_LOGIN,
+            csrf_token="csrf-late",
+            ttl_minutes=5,
+        )
+        blocked = mfa.verify_factor(
+            conn,
+            user=current,
+            challenge=late,
+            code=_code(user.id, master_key),
+            master_key=master_key,
+        )
+        assert blocked.ok is False
+        assert "锁定" in blocked.reason
+    finally:
+        conn.close()
+
+
+def test_permit_ttl_is_clamped(server_app):
+    """P3-2：许可 TTL 虽无页面写入，库值被写成 0/超大时也要夹到安全区间。"""
+    conn = _conn()
+    try:
+        _set_policy(mfa_permit_ttl_minutes="0")
+        assert mfa.policy(conn).permit_ttl_minutes == 5
+        _set_policy(mfa_permit_ttl_minutes="9999")
+        assert mfa.policy(conn).permit_ttl_minutes == 120
+    finally:
+        conn.close()
+
+
+def test_clear_failures_reports_active_lock(server_user):
+    """P3-3：解锁是显式可审计事件，只有仍有效的锁才算“本次解锁”。"""
+    from datetime import datetime, timedelta
+
+    user, _password = server_user
+    conn = _conn()
+    try:
+        conn.execute(
+            "UPDATE user SET mfa_locked_until = ? WHERE id = ?",
+            (
+                (datetime.now().astimezone() + timedelta(minutes=5)).isoformat(),
+                user.id,
+            ),
+        )
+        conn.commit()
+        assert mfa_dao.clear_failures(conn, user.id) is True
+        assert mfa_dao.clear_failures(conn, user.id) is False
+    finally:
+        conn.close()
+
+
 def test_recovery_code_is_single_use(server_client, server_app, server_user, server_admin):
     """A03：恢复码原子单次消费。"""
     _set_policy(mfa_mode="enforced")
@@ -493,6 +591,49 @@ def test_recovery_code_is_single_use(server_client, server_app, server_user, ser
     )
     assert second.status_code == 200
     assert deps.SESSION_COOKIE not in second.cookies
+
+
+def test_recovery_regeneration_rotates_sessions_tokens_and_version(
+    server_client, server_app, server_user, server_admin
+):
+    """A04/A07：重发恢复码必须吊销旧会话与 Token、提升版本并换发新会话。"""
+    _set_policy(mfa_mode="enforced")
+    user, password = server_user
+    admin, _ = server_admin
+    _bind_user(server_client, server_app[0], user, password, admin=admin)
+    master_key = server_app[1]
+
+    conn = _conn()
+    try:
+        before = users_dao.get(conn, user.id).credential_version
+        old_session = sessions_dao.create(conn, user_id=user.id, ttl_hours=12)
+        old_token = api_tokens.issue(conn, user.id, "旧令牌")
+    finally:
+        conn.close()
+
+    csrf = extract_csrf(server_client.get("/me").text)
+    resp = server_client.post(
+        "/me/mfa/recovery",
+        data={
+            "current_password": password,
+            "code": _code(user.id, master_key, offset_steps=1),
+            "csrf_token": csrf,
+        },
+        follow_redirects=False,
+    )
+    assert resp.status_code == 200, resp.text
+    assert "恢复码已重新生成" in resp.text
+    assert deps.SESSION_COOKIE in resp.cookies
+
+    conn = _conn()
+    try:
+        assert sessions_dao.get(conn, old_session.id).revoked is True
+        assert api_tokens.authenticate(conn, old_token["token"]) is None
+        assert users_dao.get(conn, user.id).credential_version == before + 1
+    finally:
+        conn.close()
+    # 换发的新会话可用（旧会话已全吊销）
+    assert server_client.get("/me").status_code == 200
 
 
 # ---------- 加密边界 ----------
@@ -528,6 +669,48 @@ def test_totp_window_is_fixed_and_rejects_outside():
 
 
 # ---------- 凭据吊销 ----------
+
+
+def test_forced_password_change_revokes_sessions_and_tokens(server_client, server_app):
+    """P2-3：受限态首登改密必须吊销旧密码会话/Token（与 /me 改密同口径）。"""
+    _set_policy(mfa_mode="enforced")
+    conn = _conn()
+    try:
+        user = users_dao.create(
+            conn,
+            username="forced-change",
+            password_record=core_auth.make_password_record("Temp123456"),
+            must_change_password=True,
+        )
+        old_session = sessions_dao.create(conn, user_id=user.id, ttl_hours=12)
+        old_token = api_tokens.issue(conn, user.id, "旧令牌")
+    finally:
+        conn.close()
+
+    resp = _login(server_client, user.username, "Temp123456")
+    assert resp.status_code == 303
+    assert resp.headers["location"].endswith("/login/step-up/password")
+    csrf = extract_csrf(server_client.get("/login/step-up/password").text)
+    changed = server_client.post(
+        "/login/step-up/password",
+        data={
+            "current_password": "Temp123456",
+            "new_password": "NewSecret123",
+            "confirm_password": "NewSecret123",
+            "csrf_token": csrf,
+        },
+        follow_redirects=False,
+    )
+    assert changed.status_code == 303
+    assert changed.headers["location"].endswith("/login/step-up/bind")
+
+    conn = _conn()
+    try:
+        assert sessions_dao.get(conn, old_session.id).revoked is True
+        assert api_tokens.authenticate(conn, old_token["token"]) is None
+        assert users_dao.get(conn, user.id).must_change_password is False
+    finally:
+        conn.close()
 
 
 def test_binding_revokes_existing_sessions_and_tokens(
@@ -582,9 +765,61 @@ def test_reset_puts_user_into_rebind_state_not_password_only(server_app, server_
             conn, user=user, code=pyotp.TOTP(secret).now(),
             permit_id=permit_row.id, master_key=master_key,
         )
+        # 重置前留下一个旧挑战：重置必须在同一事务里把它作废
+        stale = mfa_dao.create_challenge(
+            conn,
+            user_id=user.id,
+            purpose=mfa_dao.PURPOSE_LOGIN,
+            csrf_token="stale-reset",
+            ttl_minutes=5,
+        )
         mfa.reset_factor(conn, actor=admin, target=user)
+        assert mfa_dao.get_challenge(conn, stale.id) is None
         assert mfa_dao.get_factor(conn, user.id).state == "reset"
         assert mfa.login_requirement(conn, users_dao.get(conn, user.id)) == mfa.REQUIRE_BIND
+    finally:
+        conn.close()
+
+
+def test_binding_revokes_other_challenges_but_keeps_current(server_app, server_user, server_admin):
+    """P2-2：首次绑定撤销其他受限挑战；当前挑战留给路由消费。"""
+    _set_policy(mfa_mode="enforced")
+    user, _password = server_user
+    admin, _ = server_admin
+    master_key = server_app[1]
+    conn = _conn()
+    try:
+        token, _row = mfa.issue_permit(conn, actor=admin, target=user, purpose="initial_bind")
+        permit_row = mfa.resolve_permit(conn, user=user, token=token, purpose="initial_bind")
+        mfa.start_binding(conn, user=user, permit=permit_row, master_key=master_key)
+        factor = mfa_dao.get_factor(conn, user.id)
+        secret = secretstore.decrypt_user_secret(
+            factor.pending_secret_enc, master_key, user_id=user.id, purpose="totp"
+        )
+        current = mfa_dao.create_challenge(
+            conn,
+            user_id=user.id,
+            purpose=mfa_dao.PURPOSE_BIND,
+            csrf_token="current-bind",
+            ttl_minutes=5,
+        )
+        other = mfa_dao.create_challenge(
+            conn,
+            user_id=user.id,
+            purpose=mfa_dao.PURPOSE_LOGIN,
+            csrf_token="other-bind",
+            ttl_minutes=5,
+        )
+        mfa.confirm_binding(
+            conn,
+            user=user,
+            code=pyotp.TOTP(secret).now(),
+            permit_id=permit_row.id,
+            master_key=master_key,
+            challenge_id=current.id,
+        )
+        assert mfa_dao.get_challenge(conn, current.id) is not None
+        assert mfa_dao.get_challenge(conn, other.id) is None
     finally:
         conn.close()
 
