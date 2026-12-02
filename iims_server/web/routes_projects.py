@@ -468,14 +468,22 @@ def _run_cards_context(scope: Scope, conn: sqlite3.Connection, slug: str) -> dic
     # 该项目**正在跑**的轮次（2026-11-22）：一键巡检卡片用"正在巡检 → 查看明细进度"
     # 替代提交按钮（全局并发 1，此刻再点必然被跳过）。阶段标签取内存注册表，
     # 没有条目（worker 尚未登记）就只显示"正在巡检"。
+    #
+    # 判据是**进程内有没有活动执行器**（``executor.can_stop``），不是光看行状态：
+    # 进程重启遗留的孤儿 ``running`` 行没有执行器、全局执行锁其实空闲，
+    # 再钉成"正在巡检"会让用户以为跑不了（提交按钮被顶掉，可新一轮其实起得来）。
+    from .. import executor
+
     running = runs_dao.latest_running(scope, slug, conn=conn)
     running_run = dict(running) if running is not None else None
     running_phase = ""
     if running_run is not None:
-        from .. import executor
-
-        live = executor.live_progress(int(running_run["id"]))
-        running_phase = (live or {}).get("phase_label") or ""
+        if executor.can_stop(int(running_run["id"])):
+            live = executor.live_progress(int(running_run["id"]))
+            running_phase = (live or {}).get("phase_label") or ""
+        else:
+            # 孤儿行：当作"没有在跑"，卡片回到提交按钮
+            running_run = None
     return {
         # 三张卡片共用同一轮：HTTP / 数据库两处都指向它
         "latest_http_run": run,

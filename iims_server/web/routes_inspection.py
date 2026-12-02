@@ -380,6 +380,10 @@ def run_detail(
     明细进度（2026-11-22）：运行中把内存注册表快照（``executor.live_progress``）传给
     模板做**初始渲染**（JS 每 3s 从 `status.json` 增量重建同一形状）；终态轮次从
     `item_result` 服务端渲染同一份明细——两条数据源、一个形状。
+
+    停止入口是否渲染由 ``executor.can_stop``（进程内有没有活动执行器）判定，而不是光看
+    行状态：进程重启遗留的孤儿 ``running`` 行没有执行器，给了按钮点下去必然 409
+    （worker 在进收尾前 pop 掉条目，这个判据同时覆盖"收尾阶段不再可停"）。
     """
     row = _visible_run(request, run_id, scope, conn, rbac.Capability.VIEW_REPORTS)
     roles = getattr(request.state, "roles", None) or {}
@@ -395,7 +399,7 @@ def run_detail(
         detail_items=detail_items,
         can_stop=(
             running
-            and (live is None or live["phase"] != "finalize")
+            and executor.can_stop(run_id)
             and rbac.can(
                 request.state.user,
                 rbac.Capability.RUN_INSPECTION,

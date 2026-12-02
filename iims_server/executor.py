@@ -72,6 +72,7 @@ __all__ = [
     "get_run",
     "current_run_id",
     "live_progress",
+    "can_stop",
 ]
 
 logger = logging.getLogger(__name__)
@@ -329,6 +330,16 @@ def live_progress(run_id: int) -> dict | None:
     with _META_LOCK:
         progress = _RUN_PROGRESS.get(run_id)
     return progress.snapshot() if progress is not None else None
+
+
+def can_stop(run_id: int) -> bool:
+    """本轮是否还有活动的停止入口（进程内执行器存在、且未进入收尾）。
+
+    孤儿 ``running`` 行（进程重启遗留）没有条目，返回 ``False``——页面据此不渲染停止按钮，
+    也不会把一键巡检卡片钉成"正在巡检"。
+    """
+    with _META_LOCK:
+        return run_id in _stop_events
 
 
 # ---------- 异步路径（worker 线程体） ----------

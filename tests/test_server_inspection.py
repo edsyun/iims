@@ -957,6 +957,10 @@ def test_executor_stop_respects_finalize_boundary(server_conn, server_project, m
         if stage == "host":
             executor.request_stop(run_id, conn=server_conn, user=tester, ip="127.0.0.1")
         else:
+            # 收尾阶段：worker 已 pop 掉停止条目 ⇒ 停止入口整条关闭。
+            # 页面"给不给按钮"用的就是这个判据（``can_stop``），所以在这里一并钉住，
+            # 否则改坏了只会表现成"详情页少个按钮"，不如直接断言事实来源。
+            assert not executor.can_stop(run_id)
             with pytest.raises(executor.RunNotStoppableError, match="收尾"):
                 executor.request_stop(run_id, conn=server_conn, user=tester, ip="127.0.0.1")
     finally:
@@ -1519,11 +1523,45 @@ def test_run_detail_page_stop_form_carries_non_empty_csrf(
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
     _login(server_client, "alice")
     run_id = _seed_run(route_world["alpha_slug"], "alice", status="running")
+    # ``_seed_run`` 造的是**孤儿** running 行（没有执行器），而停止表单只在
+    # ``executor.can_stop`` 为真时渲染（见 ``test_run_detail_hides_stop_form_for_orphan_running_run``）。
+    # 这里只要 csrf 渲染正确，所以往 ``_stop_events`` 塞一个 Event 把它变成"真在跑"；
+    # **不**起真 worker（本用例查的是模板，不是并发）。
+    monkeypatch.setitem(executor._stop_events, run_id, threading.Event())
 
     html = server_client.get(f"/runs/{run_id}").text
     forms = {a: t for a, t in _forms_with_action(html)}
     assert f"/runs/{run_id}/stop" in forms, f"详情页没有停止表单：{forms}"
     assert forms[f"/runs/{run_id}/stop"], "停止表单的 csrf_token 是空串"
+
+
+def test_run_detail_hides_stop_form_for_orphan_running_run(server_client, route_world):
+    """孤儿 ``running`` 行（进程重启遗留）不该渲染停止表单——点了必然 409 纯文本页。
+
+    ``_seed_run`` 直接在库里插 ``status='running'``，**进程内没有这一轮的执行器**，
+    正对应用户实测的现场：重启后详情页照 ``running`` 渲染「停止本轮」，点下去
+    ``request_stop`` 在 ``_stop_events`` 里找不到条目，路由把 ``RunNotStoppableError``
+    转成 409 纯文本。判据就是"有没有活动执行器"，所以页面不该给这个按钮。
+
+    POST 的 409 断言照样留着：路由行为**不变**，变的只是页面不再给入口。
+    """
+    token = _login(server_client, "alice")
+    run_id = _seed_run(route_world["alpha_slug"], "alice", status="running")
+    # 先钉死"这是真孤儿"：两个测试库的 id 会各自从 1 起，跨库同 id 撞车时
+    # `_stop_events` 里可能残留别的用例的条目，不先断言会让本用例偶发不稳。
+    assert run_id not in executor._stop_events, "seed 出来的行不该有活动执行器"
+
+    page = server_client.get(f"/runs/{run_id}")
+    assert page.status_code == 200
+    actions = [action for action, _token in _forms_with_action(page.text)]
+    assert f"/runs/{run_id}/stop" not in actions, (
+        f"孤儿 running 行不该有停止表单（点下去必然 409）：{actions}"
+    )
+
+    resp = server_client.post(
+        f"/runs/{run_id}/stop", data={"csrf_token": token}, follow_redirects=False
+    )
+    assert resp.status_code == 409, f"路由行为不该改（仍是 409）：{resp.status_code} {resp.text[:120]}"
 
 
 # ==================== 回归：数据库巡检的报告必须真渲染出来 ====================
@@ -2684,10 +2722,15 @@ def test_inspection_runs_latest_running_returns_running_row(server_conn, server_
         )
 
 
-def test_project_page_shows_running_banner_for_admin(server_client, route_world):
+def test_project_page_shows_running_banner_for_admin(
+    server_client, route_world, monkeypatch
+):
     """该项目有 running 轮次时：一键巡检卡片显示"正在巡检 → 查看明细进度"，不给提交按钮。"""
     _login(server_client, "alice")
     run_id = _seed_run(route_world["alpha_slug"], "alice", status="running")
+    # ``_seed_run`` 造的是孤儿行；卡片只在 ``executor.can_stop`` 为真时才钉成"正在巡检"，
+    # 所以塞一个 Event 把它变成"真在跑"（孤儿行的反向断言见下一条用例）。
+    monkeypatch.setitem(executor._stop_events, run_id, threading.Event())
 
     page = server_client.get(f"/projects/{route_world['alpha_slug']}")
     assert page.status_code == 200
@@ -2702,3 +2745,25 @@ def test_project_page_shows_running_banner_for_admin(server_client, route_world)
     _login(server_client, "bob")
     page = server_client.get(f"/projects/{route_world['beta_slug']}")
     assert 'class="btn primary">一键巡检</button>' in page.text
+
+
+def test_project_page_shows_start_button_for_orphan_running_run(
+    server_client, route_world
+):
+    """孤儿 ``running`` 行不该把一键巡检卡片钉成"正在巡检"——全局执行锁其实空闲。
+
+    用户实测现场：进程重启后库里留着 ``running`` 行，内存里没有执行器，项目页却照
+    ``latest_running()`` 渲染"正在巡检 → 查看明细进度"并顶掉提交按钮；用户于是
+    点不动（以为还在跑），而新一轮其实完全起得来。判据是"进程内有没有活动执行器"。
+    """
+    _login(server_client, "alice")
+    run_id = _seed_run(route_world["alpha_slug"], "alice", status="running")
+    # 先钉死"这是真孤儿"（两个测试库各自从 id=1 起，跨库同 id 可能撞上别的用例的条目）
+    assert run_id not in executor._stop_events, "seed 出来的行不该有活动执行器"
+
+    page = server_client.get(f"/projects/{route_world['alpha_slug']}")
+    assert page.status_code == 200
+    assert 'class="btn primary">一键巡检</button>' in page.text, (
+        "孤儿 running 行下必须给回提交按钮（锁空闲，新一轮起得来）"
+    )
+    assert "正在巡检" not in page.text

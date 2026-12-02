@@ -15,6 +15,11 @@
 详见 [`2026-11-27-wecom-alert-notify-planning.md`](docs/plans/2026-11-27-wecom-alert-notify-planning.md)。
 以上成果均已推 `origin/develop` 与 `origin/master`。
 
+孤儿巡检轮次修复（2026-12-03）：进程重启遗留的 `status='running'` 行不再显示停止按钮、
+项目页不再假显示"正在巡检"；判据统一收在 `executor.can_stop()`（`_stop_events`）。
+全量 4061 passed / 1 skipped；唯一失败 `test_lite_path_passes_bounds_to_scan` 是 WorkBuddy
+shim 违反 `mkdir(exist_ok=True)` 语义所致（见避坑.md 第 14 条），与改动无关。
+
 ## 已测通（实证）
 
 | 能力 | 结果 | 证据 |
@@ -26,6 +31,7 @@
 | `deploy/kb` 链路 | up/reindex/ask 全通；544 块 / 12m16s，二次 9.4s | `deploy/kb/README.md` |
 | 流程文档 2 篇 | 巡检 7 阶段 + 权限 3 图，行号已核实 | `docs/poc/*业务流程说明.md` |
 | 文档整理 | 断链 154→119（新增 0）、孤儿 0、verify 24 篇 0 问题 | 提交 `dcfd2c65` |
+| 孤儿巡检轮次修复回归 | 局部 85 + 项目页 159 全绿；变异探针双向变红（恒 True→3 红 / 恒 False→2 红） | `tests/test_server_inspection.py` 新增 2 例、改 3 例 |
 
 ## 环境与入口（别重复搭）
 
