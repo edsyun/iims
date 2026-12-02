@@ -1,7 +1,7 @@
 # M1/M2 安全增量代码评审（2026-12-02）
 
 **评审对象**：`develop` / `f64d4228`（M1 `9c440cb7`、M2 `57053d3f`）  
-**需求基线**：[PRD v4](2026-12-01-rbac-menu-permission-prd-v4.md)、[M1 设计](../designs/2026-12-01-mfa-identity-design.md)、[M2 设计](../designs/2026-12-01-rbac-separation-design.md)  
+**需求基线**：[PRD v4](../designs/prd-rbac-menu-permission-2026-12-01.md)、[M1 设计](../designs/2026-12-01-mfa-identity-design.md)、[M2 设计](../designs/2026-12-01-rbac-separation-design.md)  
 **方法**：静态代码核对 + 离线用例；未连接真实数据库、主机、模型或 webhook；未修改业务代码。  
 **结论**：M1/M2 主路径完整，A01–A08 与 R01–R07 均有可执行覆盖；本轮发现 **3 项 P1、6 项 P2、6 项 P3**，集中在锁定绕过、凭据轮换遗漏、审批并发与绑定摘要。  
 **修订状态（2026-12-02）**：P1/P2/P3 已按 [无人值守修订执行报告](2026-12-02-m1-m2-security-remediation-report.md) 落代码与用例；本报告保留原始评审结论，供追溯。

@@ -16,7 +16,7 @@
 ## 1. 输入
 
 - 评审报告：`docs/plans/2026-12-02-m1-m2-security-code-review.md`（发现、证据、建议）。
-- 需求基线：`docs/plans/2026-12-01-rbac-menu-permission-prd-v4.md`。
+- 需求基线：`docs/designs/prd-rbac-menu-permission-2026-12-01.md`。
 - 技术设计：`docs/designs/2026-12-01-mfa-identity-design.md`、`docs/designs/2026-12-01-rbac-separation-design.md`。
 - 约定：`AGENTS.md`、`docs/dev/architecture.md`、`docs/dev/testing.md`。
 

@@ -2,7 +2,7 @@
 
 **评审日期**：2026-12-01  
 **代码基线**：`develop` / `c29f349a`  
-**对象**：[权限与身份安全增强 PRD v4](2026-12-01-rbac-menu-permission-prd-v4.md)，本轮由 v3 修订为 v4；原文路径与恢复说明见文末附录。  
+**对象**：[权限与身份安全增强 PRD v4](../designs/prd-rbac-menu-permission-2026-12-01.md)，本轮由 v3 修订为 v4；原文路径与恢复说明见文末附录。  
 **范围**：组合鉴别、职责分离、独立审计保护；不追加等保整体建设或达标承诺。
 
 ## 1. 最终结论
@@ -66,7 +66,7 @@ v3 的方向及大部分分工可保留，但绑定引导、管理员恢复、�
 
 已从 2026-12-01 17:18 的 Codex 会话日志中恢复 v4 正文并归档：
 
-- [PRD v4 正文（归档恢复）](2026-12-01-rbac-menu-permission-prd-v4.md)
+- [PRD v4 正文（归档恢复）](../designs/prd-rbac-menu-permission-2026-12-01.md)
 - [恢复来源、完整性校验与实现状态追溯](2026-12-01-rbac-menu-permission-prd-v4-traceability.md)
 
 本附录不改变上文评审结论；此后引用 v4 以归档副本为准，不再链接 `deliverables/` 原路径。
