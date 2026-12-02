@@ -387,7 +387,7 @@ TRIGGERED_BY_SYSTEM = None
 
 @dataclass(frozen=True)
 class ScheduledInspection:
-    """一轮定时巡检的结果（`run_id=None` 表示没起起来，`skipped` 写明原因）。"""
+    """定时巡检结果。跳过时记录原因，若已创建轮次则附上其 ID。"""
 
     slug: str
     run_id: int | None
@@ -399,7 +399,7 @@ def runs_due(
     now: datetime | None = None,
     *,
     conn_factory: Callable[[Path], Any] = db.connect,
-    start: Callable[..., int] | None = None,
+    start: Callable[..., executor.RunStart] | None = None,
     is_busy: Callable[[], bool] | None = None,
     lock: Any = None,
 ) -> list[ScheduledInspection]:
@@ -413,15 +413,15 @@ def runs_due(
         now: 假时钟（测试注入）。
         conn_factory: 连接工厂（测试注入）。
         start: 起一轮巡检的实现，默认 :func:`iims_server.executor.start_run`。
-            签名 ``(slug, kind, user, *, conn, ip="") -> run_id``。
+            返回轮次 ID 与跳过原因。
         is_busy: 判断"巡检执行器是否正忙"（默认读 `executor.INSPECTION_LOCK`）。
-            巡检是**全局并发 1**：正忙就让这一轮到点不跑并记下原因（留给明天，不排队）。
+            巡检是**全局并发 1**：正忙时记录原因，宽限窗口内可在下一 tick 重试。
         lock: 兼容旧签名（测试里曾传 `lock=`）；给了就按"锁对象"判忙。
 
     **单项目隔离**：任一项目起不来都只记它自己的 error，不影响其它到期项目。
     """
     scope = internal_scope()
-    starter = start or executor.start_run
+    starter = start or executor.start_run_with_status
     if is_busy is None:
         busy = (lambda: lock.locked()) if lock is not None else executor.INSPECTION_LOCK.locked
     else:
@@ -432,9 +432,8 @@ def runs_due(
     results: list[ScheduledInspection] = []
     try:
         rows = projects_dao.list_inspection_schedules(scope, conn)
-        # ⚠️ "忙不忙"**每 tick 只看一次**：执行器是全局并发 1，而**本轮自己起的**第一轮
-        # 会立刻把锁占住 —— 若在每个项目前都查一次，同一 tick 里后面的项目会被自己刚起的
-        # 那一轮判成"忙"而全部跳过（多项目只有第一个跑，其余当天白丢）。
+        # tick 开始就正忙时只登记原因，避免每分钟为每个项目插入 skipped 行。
+        # tick 内以启动入口的实际抢锁结果为准。
         busy_at_tick = busy()
         for slug in due_projects(rows, moment, last_run_field="inspect_last_run_at"):
             try:
@@ -443,7 +442,7 @@ def runs_due(
                     projects_dao.set_inspect_state(scope, conn, slug, error=reason)
                     results.append(ScheduledInspection(slug=slug, run_id=None, skipped=reason))
                     continue
-                run_id = starter(
+                outcome = starter(
                     slug, "http", TRIGGERED_BY_SYSTEM, conn=conn, ip="",
                     triggered_by="scheduler",
                 )
@@ -453,11 +452,15 @@ def runs_due(
                 projects_dao.set_inspect_state(scope, conn, slug, error=message)
                 results.append(ScheduledInspection(slug=slug, run_id=None, error=message))
                 continue
+            if outcome.skipped:
+                projects_dao.set_inspect_state(scope, conn, slug, error=outcome.skipped)
+                results.append(ScheduledInspection(slug=slug, run_id=outcome.run_id, skipped=outcome.skipped))
+                continue
             projects_dao.set_inspect_state(
                 scope, conn, slug, run_at=moment.isoformat(timespec="seconds"), error=""
             )
-            _logger.info("项目 %s 的定时巡检已启动：run_id=%s", slug, run_id)
-            results.append(ScheduledInspection(slug=slug, run_id=run_id))
+            _logger.info("项目 %s 的定时巡检已启动：run_id=%s", slug, outcome.run_id)
+            results.append(ScheduledInspection(slug=slug, run_id=outcome.run_id))
         return results
     finally:
         conn.close()

@@ -179,7 +179,7 @@ def restore_token(
     scope.require(project_id)
     if not token_hash:
         return "kept"
-    with db.transaction(conn):
+    with db.composable_transaction(conn):
         owner = find_by_token_hash(conn, token_hash)
         if owner is not None and (owner.scope, owner.ip) != (project_id, ip):
             return "conflict"

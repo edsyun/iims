@@ -174,9 +174,8 @@ def start_run(
     1. 校验 kind。
     2. INSERT 一行 status='running'（走同步路径，用 conn）。
     3. 非阻塞抢 INSPECTION_LOCK：
-       - 抢到 → 起后台线程，把 conn 挂到 thread._iims_conn 后 start；返回 run_id。
-       - 抢不到 → UPDATE 同一行为 status='skipped' + skip_reason；
-                  仍返回 run_id（routes 302 到详情页，详情页显示「被跳过」）。
+       - 抢到 → 起后台线程，由 worker 自开连接。线程启动失败时标记 fail 并释放执行权。
+       - 抢不到 → 标记该轮次为 skipped 并记录原因。手工入口返回轮次 ID，调度入口还返回跳过原因。
     4. 写 audit 'start_manual_inspection'（走同步路径，用 conn；无论 skipped 与否都记）。
     """
 
@@ -187,7 +186,7 @@ def request_stop(
 ) -> None:
     """协同停止：置 stop_requested=1 并发 Event（走同步路径）。
 
-    若 status 已不在 running → 抛 RunNotStoppableError（routes 转 409）。
+    轮次已进入收尾、没有活动 worker 或已经结束时，抛 RunNotStoppableError（路由返回 409）。
     写 audit 'stop_manual_inspection'。
     """
 
@@ -208,37 +207,12 @@ def current_run_id() -> int | None:
 
 ### 5.3 后台线程 `_worker`
 
-```python
-def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> None:
-    """后台线程体。绝不抛异常出来（外层 try 兜底 → status='fail'）。"""
-    thread = threading.current_thread()
-    conn = thread._iims_conn                                       # noqa: SLF001
-    conn_token = _LOAD_CONN.set(conn)
-    try:
-        with INSPECTION_LOCK:                                      # 阻塞——start_run 已判重入
-            items = _load_items(slug, kind)
-            if not items:                                          # 没 enabled 项 → 立即 ok
-                _finish_ok(run_id, report_path="")
-                return
-            report = _run_core(kind, items, stop_event)
-            if stop_event.is_set():
-                _finish_stopped(run_id)                            # 不落盘
-                return
-            rel_path = _write_report(report, slug, _project_name(slug))
-            verdict = "ok" if report.fail_count() == 0 else "fail"
-            _finish_done(run_id, verdict, rel_path)
-    except Exception:                                               # noqa: BLE001 - 兜底
-        _finish_failed(run_id)
-    finally:
-        global _current_run_id
-        with INSPECTION_LOCK:
-            if _current_run_id == run_id:
-                _current_run_id = None
-        _stop_events.pop(run_id, None)
-        _LOAD_CONN.reset(conn_token)
-```
+worker 自开 SQLite 连接，执行应用、数据库、主机与中间件采集。在采集阶段之间检查停止信号，
+收到停止请求则写入 `stopped` 并退出。进入告警、报告和通知收尾前，在 `_META_LOCK` 内检查最后一次
+停止信号并关闭停止入口。收尾与停止受理互斥。初始化失败和执行异常走终态 `fail` 的兜底路径。
+`finally` 清理运行状态和进度，并释放启动入口交接的执行权。
 
-### 5.4 加载与执行（worker 内部，走 ContextVar）
+### 5.4 加载与执行（worker 自持连接）
 
 ```python
 def _load_items(slug: str, kind: str) -> list:
@@ -413,7 +387,7 @@ GET /runs/<run_id>/report
 
 ### 8.2 模板
 
-- `templates/run_detail.html`：状态徽标（`running` 黄色、`ok` 绿色、`fail` 红色、`stopped` 灰、`skipped` 灰）+ 进度条（`progress_done/progress_total`）+ 「停止」按钮（仅 `running` 显示） + 报告链接（`report_path` 非空时）+ 失败原因（`skip_reason` / `finished_at`）。
+- `templates/run_detail.html`：状态徽标（`running` 黄色、`ok` 绿色、`fail` 红色、`stopped` 灰、`skipped` 灰）+ 进度条（`progress_done/progress_total`）+ 「停止」按钮（`running` 且未进入收尾时显示） + 报告链接（`report_path` 非空时）+ 失败原因（`skip_reason` / `finished_at`）。
 - `templates/_run_status_macro.html`：项目页内嵌的小卡片，复用详情页的徽标 + 进度。
 - `templates/project_detail.html`：在「主机监控」卡片**之上**加两张卡片「HTTP 巡检」「数据库巡检」，右上角「立即巡检」按钮（RBAC 不足不渲染）。下方一行小字：上次完成时间 / 今日报告链接（`latest_completed`）。
 

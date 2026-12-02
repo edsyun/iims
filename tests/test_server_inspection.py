@@ -883,6 +883,96 @@ def test_executor_stop_marks_stopped_and_keeps_no_report(
     assert not reports_dir.exists() or not list(reports_dir.glob("*.html"))
 
 
+@pytest.mark.parametrize("failure_at", ["thread_start", "worker_connect"])
+def test_executor_releases_slot_after_startup_failure(server_conn, server_project, monkeypatch, failure_at):
+    import sqlite3
+
+    tester = _seed_user(server_conn)
+    slug = server_project.slug
+    monkeypatch.setattr(executor, "_load_items", lambda *a: [])
+    monkeypatch.setattr(executor, "_run_core", lambda kind, *a, **kw: _wrap(kind, _empty_report()))
+    monkeypatch.setattr(executor, "_notify", lambda *a: None)
+    real_connect = executor.db.connect
+    failed = False
+
+    def fail_once(path):
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise sqlite3.OperationalError("模拟 worker 首次连接失败")
+        return real_connect(path)
+
+    def cannot_start(self):
+        raise RuntimeError("模拟线程启动失败")
+
+    def start():
+        return executor.start_run(slug, "http", tester, conn=server_conn, ip="127.0.0.1")
+
+    with monkeypatch.context() as patch:
+        if failure_at == "thread_start":
+            patch.setattr(threading.Thread, "start", cannot_start)
+            with pytest.raises(RuntimeError, match="线程启动失败"):
+                start()
+            run_id = server_conn.execute("SELECT max(id) FROM inspection_run").fetchone()[0]
+        else:
+            patch.setattr(executor.db, "connect", fail_once)
+            run_id = start()
+        assert _wait_status(run_id, server_conn)["status"] == "fail"
+        _await_registry_cleared(run_id)
+    assert not executor.INSPECTION_LOCK.locked()
+    assert executor.current_run_id() is None
+    assert run_id not in executor._stop_events
+    next_run = start()
+    assert _wait_status(next_run, server_conn)["status"] == "ok"
+    _await_registry_cleared(next_run)
+
+
+@pytest.mark.parametrize("stage", ["host", "finalize"])
+def test_executor_stop_respects_finalize_boundary(server_conn, server_project, monkeypatch, stage):
+    tester = _seed_user(server_conn)
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+    monkeypatch.setattr(executor, "_load_items", lambda *a: [])
+    monkeypatch.setattr(executor, "_run_core", lambda kind, *a, **kw: _wrap(kind, _empty_report()))
+    monkeypatch.setattr(executor, "_notify", lambda *a: None)
+
+    def hosts(*a, should_stop):
+        if stage == "host":
+            entered.set()
+            assert release.wait(5)
+            assert should_stop()
+        return {"hosts": [], "total": 0, "ok": 0, "warn": 0, "unseen": 0, "note": ""}
+
+    def alerts(*a, **kw):
+        calls.append("alerts")
+        entered.set()
+        assert release.wait(5)
+        return {"triggered": 0}
+
+    monkeypatch.setattr(executor, "collect_hosts_for_report", hosts)
+    monkeypatch.setattr(executor.alert_engine, "process_alerts_for_run", alerts)
+    run_id = executor.start_run(server_project.slug, "http", tester, conn=server_conn, ip="127.0.0.1")
+    try:
+        assert entered.wait(3)
+        if stage == "host":
+            executor.request_stop(run_id, conn=server_conn, user=tester, ip="127.0.0.1")
+        else:
+            with pytest.raises(executor.RunNotStoppableError, match="收尾"):
+                executor.request_stop(run_id, conn=server_conn, user=tester, ip="127.0.0.1")
+    finally:
+        release.set()
+    row = _wait_status(run_id, server_conn)
+    _await_registry_cleared(run_id)
+    if stage == "host":
+        assert row["status"] == "stopped" and not row["report_path"]
+        assert calls == []
+        assert not list((paths.reports_dir() / server_project.slug).glob("*.html"))
+    else:
+        assert row["status"] == "ok" and row["report_path"]
+        assert calls == ["alerts"]
+    assert row["stop_requested"] == 0
+
+
 def test_executor_failed_run_keeps_report_and_marks_fail(
     server_conn, server_project, tmp_path, monkeypatch
 ):

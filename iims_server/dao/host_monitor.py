@@ -501,7 +501,7 @@ def replace_assets(
     ts = _ts(now)
 
     try:
-        with db.transaction(conn):
+        with db.composable_transaction(conn):
             _require_project(conn, project_id)
             for ip, host_type, environment, notes, collection_method, enabled in rows:
                 conn.execute(

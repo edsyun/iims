@@ -394,7 +394,8 @@ def run_detail(
         live=live,
         detail_items=detail_items,
         can_stop=(
-            row["status"] == "running"
+            running
+            and (live is None or live["phase"] != "finalize")
             and rbac.can(
                 request.state.user,
                 rbac.Capability.RUN_INSPECTION,

@@ -90,7 +90,8 @@ v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一
    （scrypt + AES-256-GCM，信封头作 AAD），读取端才兼容明文包；口令只从 `IIMS_BUNDLE_PASSPHRASE`
    或 `getpass` 取，**绝不接受命令行参数**（argv 在 `ps` 里可见）。导入必须走
    `projects.create_project()`（唯一写入点，拒绝已被注册表/项目目录/报告目录占用的 slug），
-   覆盖/合并前先备份，`projects.json` 最后一步才写。
+   覆盖/合并逐项目备份与提交，当前项目失败时回滚 SQLite 写入。`projects.json` 最后同步，
+   可捕获的失败会补偿恢复当前项目条目。
    **slug 沿用只有一处收窄例外**：历史导出包一律重新分配（包里的 slug 只写进 `source_slug`）；
    **服务端适配器**（`iims_server/bundle_import.py`）在 `new` 且 `source_slug` 未被
    "注册表 ∪ 项目目录 ∪ 报告目录"占用时**沿用**，否则仍重新分配——为让历史报告目录
@@ -418,8 +419,9 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
   （HTTP 检查项当 `items`、数据库实例当 `db_items`），主机指标另由 `collect_hosts_for_report` 采集。
   `inspection_run.kind` **只决定报告的"主视图"**，不再决定"跑哪个引擎"——
   早先按 `kind` 只跑一个引擎，于是点一键巡检**根本不碰数据库实例**。
-- **巡检是全局并发 1**：执行器正忙时那一轮**跳过并记原因**（留给明天，不排队），
-  单项目失败不影响其它项目。
+- **巡检是全局并发 1**。定时轮次正忙时记录跳过原因，并在 10 分钟宽限窗口内重试。
+  调度器根据 `start_run_with_status` 的抢锁结果更新 `inspect_last_run_at`。
+  停止请求在采集阶段之间生效，进入告警和报告收尾后返回 409。
 - **定时配置**是项目级事实（`project.schedule_enabled` / `schedule_time`）：
   每天到点对**已启用**主机采一次，**服务器在预定时刻没运行就跳过那一次、不补跑**。
   同一个时刻也跑一轮「一键巡检」（`scheduler.runs_due`：HTTP + DB + 主机）。
@@ -487,8 +489,9 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
   `k8s_check` / `k8s_metrics` / `log_error_snapshot` / `log_api_daily`（0032）/
   `sync_check_run` / `sync_check_table_result`（0033）
   90 天、`alert_records` / `inspection_run` 180 天、`audit_log` 365 天；`approval_request`
-  （0041）的已终结行（executed/rejected/expired）也按 365 天清理，**pending 永不删**——
-  它不并入 `_TABLES`（避免 90 天口径与审计键集漂移）。每天凌晨 2:30 由
+  （0041）的已终结行（executed/rejected/expired）也按 365 天清理。清理任务先将到期
+  的 pending 标记为 expired 并写审计，过期记录按实际到期时间起算。审批表单独清理。
+  每天凌晨 2:30 由
   `scheduler` cron 触发，**每批 `_BATCH_SIZE` 行逐批提交**（WAL 下大 DELETE 会长锁阻塞读）；
   `item_result` 靠外键级联随 `inspection_run` 删。**`flink_check` / `rocketmq_check` 的
   `run_id` 刻意无外键**（轮次清理不级联带走它们），所以必须单独登记进 `retention._TABLES`——

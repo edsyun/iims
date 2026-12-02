@@ -211,7 +211,7 @@ def run_retention_cleanup(conn: sqlite3.Connection | None = None) -> dict[str, i
         conn = db.connect(paths.db_file())
     deleted: dict[str, int] = {}
     try:
-        now = datetime.now()
+        now = datetime.now().astimezone()
         for table, sql in _TABLES.items():
             days = RETENTION_DAYS[table]
             cutoff = now_text(now - timedelta(days=days))
@@ -240,11 +240,14 @@ def run_retention_cleanup(conn: sqlite3.Connection | None = None) -> dict[str, i
                 )
         except Exception:  # noqa: BLE001 —— 单表失败不拖垮其余表
             logger.exception("保留清理失败：MFA 过期挑战/许可")
-        # 审批申请（M2）：只删已终结（executed/rejected/expired）且超过 365 天的行；
-        # pending 永不删。与 MFA 清理同理，不并入 `deleted` 的审计键集。
+        # 到期先终结并写审计，再清理超过保留期的终态行。计数不并入既有审计键集。
         try:
+            from . import global_roles
             from .dao import approvals as approvals_dao
 
+            expired_approvals = global_roles.expire_overdue(conn, now=now)
+            if expired_approvals:
+                logger.info("保留清理：终结到期审批=%d", expired_approvals)
             approval_cutoff = now_text(now - timedelta(days=APPROVAL_RETENTION_DAYS))
             stale_approvals = approvals_dao.delete_terminal_older_than(
                 conn, approval_cutoff

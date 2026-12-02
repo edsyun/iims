@@ -44,7 +44,7 @@ from iims_server.core import config as core_config
 from iims_server.core import project_bundle as core_bundle
 from iims_server.core import projects as core_projects
 
-from . import paths
+from . import db, paths
 from .dao import host_agent as agent_dao
 from .dao import host_monitor as host_dao
 from .dao import instances as instances_dao
@@ -434,14 +434,26 @@ def _snapshot_rows(conn: sqlite3.Connection, slug: str) -> dict:
     }
 
 
-def _backup_projects(conn: sqlite3.Connection, slugs: Sequence[str]) -> Path:
-    """把受影响项目的现有行快照写到 ``<IIMS_DATA_DIR>/backups/<时间戳>/<slug>.json``。"""
+def _backup_directory() -> Path:
     stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S-%f")
-    root = Path(paths.data_dir()) / "backups" / stamp
-    root.mkdir(parents=True, exist_ok=True)
-    for slug in dict.fromkeys(slugs):        # 去重、保序
-        core_config.write_json_atomic(root / f"{slug}.json", _snapshot_rows(conn, slug))
-    return root
+    return Path(paths.data_dir()) / "backups" / stamp
+
+
+def _restore_registry_entry(slug: str, before: core_projects.Project | None) -> None:
+    """回滚受影响的条目，保留其它项目的注册信息。"""
+    projects = core_projects.load_projects()
+    for index, project in enumerate(projects):
+        if project.slug == slug:
+            if project == before:
+                return
+            if before is None:
+                del projects[index]
+            else:
+                projects[index] = before
+            core_projects.save_projects(projects)
+            return
+    if before is not None:
+        core_projects.save_projects([*projects, before])
 
 
 # ---------- 落库 ----------
@@ -680,8 +692,9 @@ def _apply_one(
     conn: sqlite3.Connection,
     master_key: bytes,
     report: core_bundle.ImportReport,
+    backup_dir: Path | None,
 ) -> None:
-    """应用一个项目的计划（每个项目一组写；新建项目失败时整组回滚）。"""
+    """应用一个项目的计划（每个项目一组写；失败时回滚当前项目）。"""
     if planned.mode == "new":
         try:
             row = _create_project(planned, incoming, scope, conn)
@@ -707,41 +720,48 @@ def _apply_one(
         return
 
     slug = planned.matched_slug
+    merge = planned.mode == "merge"
+    project_before = None
+    registry_touched = False
     try:
-        if planned.mode == "overwrite":
-            # 覆盖 = 整组替换：元数据、share、检查项都换成包里的
-            projects_dao.update_metadata(
-                scope, conn, slug,
-                name=incoming.name, customer=incoming.customer, note=incoming.note,
-            )
-            _write_webhook(
-                scope, conn, slug, incoming, clear_when_empty=True, master_key=master_key,
-            )
-        else:
-            # 合并保留本地项目名；customer/note 只被包里的非空值覆盖（与 core 同）
+        with db.transaction(conn):
+            scope.require(slug)
             local = _row_of(conn, slug)
-            customer = incoming.customer or (local["customer"] or "")
-            note = incoming.note or (local["note"] or "")
-            projects_dao.update_metadata(scope, conn, slug, customer=customer, note=note)
-            _write_webhook(
-                scope, conn, slug, incoming, clear_when_empty=False, master_key=master_key,
+            if local is None:
+                raise projects_dao.ProjectNotFoundError(f"项目不存在：{slug}")
+            if backup_dir is not None:
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                core_config.write_json_atomic(backup_dir / f"{slug}.json", _snapshot_rows(conn, slug))
+                report.backup_dir = backup_dir
+
+            _write_webhook(scope, conn, slug, incoming, clear_when_empty=not merge, master_key=master_key)
+            _write_items(scope, conn, slug, incoming, merge=merge, master_key=master_key)
+            _write_hosts(scope, conn, slug, incoming, merge=merge, report=report)
+            # projects.json 在 SQLite 事务之外，最后再改。若刷表或提交失败，则补偿恢复该条目。
+            project_before = next((p for p in core_projects.load_projects() if p.slug == slug), None)
+            registry_touched = True
+            customer, note = incoming.customer, incoming.note
+            if merge:
+                customer = customer or local["customer"]
+                note = note or local["note"]
+            projects_dao.update_metadata(
+                scope, conn, slug, name=None if merge else incoming.name,
+                customer=customer, note=note,
             )
-        _write_items(
-            scope, conn, slug, incoming,
-            merge=planned.mode == "merge", master_key=master_key,
-        )
-        _write_hosts(
-            scope, conn, slug, incoming,
-            merge=planned.mode == "merge", report=report,
-        )
-    except Exception as exc:      # noqa: BLE001 —— 统一翻译（已有备份，可人工恢复）
+            project = _as_core_project(_row_of(conn, slug))
+    except Exception as exc:      # noqa: BLE001 —— 回滚登记表后统一翻译
+        if registry_touched:
+            try:
+                _restore_registry_entry(slug, project_before)
+            except OSError as restore_error:
+                raise core_bundle.BundleError(
+                    f"导入项目「{incoming.name}」失败，且无法恢复 projects.json 中的项目条目"
+                ) from restore_error
         translated = _translate(exc, incoming)
         if translated is exc:
             raise
         raise translated from exc
 
-    row = _row_of(conn, slug)
-    project = _as_core_project(row)
     if planned.mode == "overwrite":
         report.overwritten.append(project)
     else:
@@ -763,21 +783,13 @@ def apply(
     - ``modes``：``{bundle_key: mode}``；缺省的项目用 `_build_plan` 给的默认模式；
       非法模式值抛中文 `BundleError`（复用 core 的异常类）；
     - **不写审计**（Task 5 的决定），也不碰 ``audit_log``；
-    - ``overwrite`` / ``merge`` 命中已有项目时先做**行快照**备份（``backup=False`` 关闭）；
-    - 中途失败：新建的项目整组回滚；覆盖/合并不回滚（先前的备份路径在 `report.backup_dir`，
-      失败信息里也会带上），失败方向与 core 的 `import_bundle` 一致——**如实暴露**而不是静默半提交。
+    - ``overwrite`` / ``merge`` 逐项目备份、逐项目提交（``backup=False`` 关闭备份）；
+    - 中途失败时回滚当前项目，之前已完成的项目保留。
     """
     bundle = core_bundle.read_bundle(path, passphrase=passphrase)
     planned = _build_plan(bundle, scope, conn, modes=modes)
     report = core_bundle.ImportReport(skipped=bundle.skipped)
-
-    affected = [
-        item.matched_slug
-        for item in planned
-        if item.mode in ("overwrite", "merge") and item.matched_slug
-    ]
-    if backup and affected:
-        report.backup_dir = _backup_projects(conn, affected)
+    backup_dir = _backup_directory() if backup else None
 
     # `_build_plan` 与 `bundle.projects` 一一对应且同序，用 zip 而不是按 key 建索引
     # （包内两个项目带同一个 project_id 时，索引会静默串项）。
@@ -785,13 +797,13 @@ def apply(
         try:
             _apply_one(
                 item, incoming, scope=scope, conn=conn, master_key=master_key,
-                report=report,
+                report=report, backup_dir=backup_dir,
             )
         except core_bundle.BundleError as exc:
             if report.backup_dir is not None:
                 # 与 core.import_bundle 同款：把"能救回来"的信息放在错误里，别让用户以为数据没了
                 raise core_bundle.BundleError(
-                    f"{exc}；受影响项目的原数据已备份到 {report.backup_dir}，可手工恢复"
+                    f"{exc}；已有项目备份位于 {report.backup_dir}，可手工恢复"
                 ) from exc
             raise
         except PermissionError:
@@ -802,7 +814,7 @@ def apply(
         except Exception as exc:      # noqa: BLE001 —— core 对**所有**异常都追加备份提示
             if report.backup_dir is not None:
                 raise core_bundle.BundleError(
-                    f"导入失败：{exc}；受影响项目的原数据已备份到 {report.backup_dir}，可手工恢复"
+                    f"导入失败：{exc}；已有项目备份位于 {report.backup_dir}，可手工恢复"
                 ) from exc
             raise
         report.items += incoming.item_count()
