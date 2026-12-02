@@ -79,6 +79,10 @@ POLICY_RANGES: dict[str, tuple[int, int]] = {
     "mfa_lock_minutes": (15, 60),
 }
 
+#: 绑定许可 TTL 的夹紧范围。它不是用户可配策略（没有页面写入），但库值可能被
+#: 手工改成 0/超大；0 会让许可立即过期，超大等于长期有效。读的时候夹到安全区间。
+PERMIT_TTL_MINUTES_RANGE: tuple[int, int] = (5, 120)
+
 #: 登录判定结果（`login_requirement` 的返回值）
 REQUIRE_SESSION = "session"
 REQUIRE_LOGIN = "login"
@@ -120,13 +124,15 @@ def policy(conn: sqlite3.Connection) -> Policy:
             return settings_dao.default_int(key)
         return value if low <= value <= high else settings_dao.default_int(key)
 
+    raw_permit_ttl = settings_dao.get_int(conn, "mfa_permit_ttl_minutes")
+    permit_low, permit_high = PERMIT_TTL_MINUTES_RANGE
     return Policy(
         mode=mode,
         challenge_ttl_minutes=_int("mfa_challenge_ttl_minutes"),
         challenge_max_failures=_int("mfa_challenge_max_failures"),
         account_max_failures=_int("mfa_account_max_failures"),
         lock_minutes=_int("mfa_lock_minutes"),
-        permit_ttl_minutes=settings_dao.get_int(conn, "mfa_permit_ttl_minutes"),
+        permit_ttl_minutes=min(max(raw_permit_ttl, permit_low), permit_high),
     )
 
 
@@ -216,6 +222,9 @@ def issue_permit(
        首次绑定的"独立交付渠道"要求形同虚设；
     2. 目标账号必须启用。
 
+    **能力校验不在这里**：路由依赖（`MANAGE_IDENTITY_POLICY`）是第一道，CLI 是离线
+    信任域。新增调用方必须先完成能力校验，不能把本函数当成授权入口。
+
     返回值里的明文由调用方交付（页面显示一次 / CLI 打到 stdout），库里只有摘要。
 
     ``target`` 的**启用状态与凭据版本一律从库里重读**，不用入参对象上的值：
@@ -249,7 +258,7 @@ def issue_permit(
         token_digest=digest_permit(token),
         credential_version=fresh.credential_version,
         issued_by=actor.id,
-        ttl_minutes=settings_dao.get_int(conn, "mfa_permit_ttl_minutes"),
+        ttl_minutes=policy(conn).permit_ttl_minutes,
         now=now,
     )
     return token, row
@@ -285,7 +294,7 @@ def issue_self_service_permit(
         token_digest=digest_permit(token),
         credential_version=user.credential_version,
         issued_by=user.id,
-        ttl_minutes=settings_dao.get_int(conn, "mfa_permit_ttl_minutes"),
+        ttl_minutes=policy(conn).permit_ttl_minutes,
         now=now,
     )
     return token, row
@@ -391,6 +400,7 @@ def confirm_binding(
     code: str,
     permit_id: str,
     master_key: bytes,
+    challenge_id: str | None = None,
     now: datetime | None = None,
 ) -> list[str]:
     """确认绑定：校验验证码 → 原子激活 → 返回**一次性**恢复码明文。
@@ -420,6 +430,7 @@ def confirm_binding(
         permit_id=permit_id,
         recovery_hashes=digests,
         last_used_step=step,
+        challenge_id=challenge_id,
         now=now,
     )
     return plaintext
@@ -439,6 +450,8 @@ class VerifyResult:
     reason: str  # 失败原因（中文，可直接展示）
     locked: bool = False
     challenge_exhausted: bool = False
+    #: 本次成功是否刚好解除一个仍有效的账号锁（用于补 `mfa_unlocked` 审计）
+    unlocked: bool = False
 
 
 def verify_factor(
@@ -457,6 +470,14 @@ def verify_factor(
     会话签发失败"导致用户被卡死。
     """
     current = policy(conn)
+    # 锁定判定必须进验证入口，而不是只在密码步：攻击者可以先预建多个挑战，
+    # 用其中一个触发账号锁，再拿另一个继续试。`user` 可能是挑战创建时的快照，
+    # 所以这里从库里重读一次。
+    fresh = users_dao.get(conn, user.id)
+    if fresh is None:
+        return VerifyResult(False, "", "账号不可用，请重新登录", False, False)
+    if fresh.is_locked(now):
+        return VerifyResult(False, "", "账号已锁定，请稍后再试或联系管理员", False, False)
     factor = mfa_dao.get_factor(conn, user.id)
     if factor is None or factor.state != mfa_dao.STATE_ACTIVE:
         return VerifyResult(False, "", "该账号尚未绑定验证器", False, False)
@@ -493,8 +514,8 @@ def verify_factor(
             reason = "验证码或恢复码不正确"
 
     if ok:
-        mfa_dao.clear_failures(conn, user.id)
-        return VerifyResult(True, method, "")
+        unlocked = mfa_dao.clear_failures(conn, user.id)
+        return VerifyResult(True, method, "", unlocked=unlocked)
 
     failures, locked = mfa_dao.register_challenge_failure(
         conn,
@@ -557,7 +578,8 @@ def regenerate_recovery_codes(
 ) -> list[str]:
     """重发恢复码：**保留**现有 TOTP 种子，只整组替换恢复码。
 
-    调用方必须已经完成"密码 + 现有因子"的再鉴别；本函数不做认证判断。
+    同时提升 ``credential_version``（旧绑定许可随版本比对失效）。调用方负责吊销
+    已有会话/Token 并换发新会话；本函数不做认证判断。
     """
     plaintext, digests = generate_recovery_codes(user.id)
     mfa_dao.replace_recovery_codes(
@@ -580,6 +602,9 @@ def reset_factor(
 
     执行人同时落库到 ``reset_by``：随后 ``issue_permit`` 会拒绝同一个人为这个账号签发
     重绑许可——职责分离要事前生效，不能只靠事后翻审计。
+
+    **能力校验不在这里**：路由依赖（`MANAGE_IDENTITY_POLICY`）与 M2 审批是授权入口，
+    CLI 是离线信任域。新增调用方必须先完成能力校验。
     """
     if actor.id == target.id:
         raise PermissionError("不得重置本人的第二因子")

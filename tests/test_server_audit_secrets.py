@@ -126,6 +126,7 @@ DETAIL_KEYS = {
     "mfa_verified": {"method"},
     "mfa_verify_failed": {"reason", "locked"},
     "mfa_locked": {"minutes"},
+    "mfa_unlocked": set(),
     "mfa_reset": {"target_username"},
     "mfa_permit_issued": {"purpose", "expires_at"},
     "mfa_recovery_regenerated": {"count", "method"},
@@ -219,6 +220,7 @@ EMPTY_DETAIL_ACTIONS = {
     "enable_user",
     "disable_user",
     "reset_password",
+    "mfa_unlocked",
 }
 #: 没有单一项目的作用域 ⇒ ``project_id`` 必须为空（多项目动作 + 账户/登录动作）。
 GLOBAL_ACTIONS = {
@@ -238,6 +240,7 @@ GLOBAL_ACTIONS = {
     "mfa_verified",
     "mfa_verify_failed",
     "mfa_locked",
+    "mfa_unlocked",
     "mfa_reset",
     "mfa_permit_issued",
     "mfa_recovery_regenerated",
@@ -1735,11 +1738,13 @@ def _walk_login_and_failures(client, username: str, password: str, secret: str) 
     blocked = login()
     assert blocked.status_code == 200 and "锁定" in blocked.text
 
-    # 解锁交给管理员视角：直接清账户级计数（页面没有"解锁"按钮，运维口径是等 TTL）。
+    # 解锁口径是“等 TTL 到期”：把锁定时刻改成过去，而不是手工清 NULL——
+    # 这样下一次成功验证会走 `clear_failures` 的解锁分支，补出 `mfa_unlocked`。
     conn = db.connect(paths.db_file())
     try:
         conn.execute(
-            "UPDATE user SET mfa_failed_attempts = 0, mfa_locked_until = NULL "
+            "UPDATE user SET mfa_failed_attempts = 0, "
+            "mfa_locked_until = '2000-01-01T00:00:00+08:00' "
             "WHERE username = ?",
             (username,),
         )

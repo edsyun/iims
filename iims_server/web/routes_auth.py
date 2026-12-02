@@ -460,6 +460,16 @@ def stepup_submit(
         detail={"method": result.method},
         ip=ip,
     )
+    if result.unlocked:
+        # MFA-05 要求“锁定与解锁有审计”：锁定是显式事件，解锁在验证成功时补记。
+        audit_dao.record(
+            conn,
+            action="mfa_unlocked",
+            user_id=user.id,
+            object_type="user",
+            object_id=user.id,
+            ip=ip,
+        )
     # 首登改密：第二因子已过，先改密再签发会话（PRD §4.1 的顺序）
     if user.must_change_password:
         if not _consume_quietly(conn, stepup.id):
@@ -556,6 +566,11 @@ def stepup_password_submit(
     except server_auth.PasswordPolicyError as exc:
         return fail(str(exc))
 
+    # 首登改密同样是密码轮换：先用旧密码/旧会话拿到的凭据必须在改密后失效。
+    # 顺序与 `/me` 改密一致（先吊销、后设密）：中途失败是"会话全死、密码没变"，
+    # 属于失败安全的一侧。
+    sessions_dao.revoke_all_for_user(conn, user.id)
+    api_tokens.revoke_all_for_user(conn, user.id)
     users_dao.set_password(conn, user.id, record, must_change_password=False)
     audit_dao.record(
         conn,
@@ -675,6 +690,7 @@ def bind_submit(
                 code=code,
                 permit_id=permit_row.id,
                 master_key=request.app.state.master_key,
+                challenge_id=stepup.id,
             )
         except mfa.CodeInvalid as exc:
             audit_dao.record(
@@ -920,6 +936,7 @@ def reauth_submit(
     users_dao.register_password_step_success(conn, user.id)
     factor_state = _factor_state(conn, user)
     method = "password"
+    unlocked = False
     if factor_state == mfa_dao.STATE_ACTIVE:
         result = mfa.verify_with_one_off_challenge(
             conn,
@@ -933,6 +950,7 @@ def reauth_submit(
         if not result.ok:
             return fail(result.reason, "code")
         method = result.method
+        unlocked = result.unlocked
     elif bool(getattr(request.state, "strict", False)):
         # 强制模式下完整会话必然经过第二因子（M1 登录判定）；走到这里说明会话是
         # 强制启用前遗留的——失败关闭，要求重新登录完成绑定。
@@ -946,6 +964,15 @@ def reauth_submit(
         detail={"method": method},
         ip=deps.client_ip(request),
     )
+    if unlocked:
+        audit_dao.record(
+            conn,
+            action="mfa_unlocked",
+            user_id=user.id,
+            object_type="user",
+            object_id=user.id,
+            ip=deps.client_ip(request),
+        )
     return RedirectResponse(deps.context_url(request, next_url), status_code=303)
 
 

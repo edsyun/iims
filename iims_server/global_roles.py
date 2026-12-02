@@ -130,10 +130,52 @@ def strict_mode(conn: sqlite3.Connection) -> bool:
 # ---------- 参数摘要 ----------
 
 
-def payload_digest(payload: Mapping[str, object]) -> str:
-    """规范化 JSON 的 sha256——"审批的就是执行的那一份参数"的判据。"""
+def legacy_payload_digest(payload: Mapping[str, object]) -> str:
+    """M2 首版的摘要口径（只哈希 payload），仅用于兼容已存在的 pending 行。"""
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def payload_digest(
+    *,
+    kind: str,
+    target_user_id: str,
+    payload: Mapping[str, object],
+    expires_at: str,
+) -> str:
+    """规范化的审批摘要：绑定 kind、目标、参数与到期时间。
+
+    只哈希 payload 时，审批行被改成另一个 target（或延长 expires_at）摘要仍然匹配，
+    违背“审批绑定目标/到期时间”的要求。新行带 ``v2:`` 前缀；旧行保留裸 hex 口径，
+    由 :func:`payload_hash_matches` 兼容读取。
+    """
+    envelope = {
+        "kind": kind,
+        "target_user_id": target_user_id,
+        "payload": payload,
+        "expires_at": expires_at,
+    }
+    raw = json.dumps(envelope, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return "v2:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def payload_hash_matches(
+    stored_hash: str,
+    *,
+    kind: str,
+    target_user_id: str,
+    payload: Mapping[str, object],
+    expires_at: str,
+) -> bool:
+    """校验摘要；新行 must 匹配 v2，旧行回落到首版口径（只保护 payload）。"""
+    if stored_hash == payload_digest(
+        kind=kind,
+        target_user_id=target_user_id,
+        payload=payload,
+        expires_at=expires_at,
+    ):
+        return True
+    return stored_hash == legacy_payload_digest(payload)
 
 
 # ---------- 不变量 ----------
@@ -267,7 +309,15 @@ def request(
         raise DutyError(f"缺少能力：{required.value}")
     payload = dict(payload or {})
     clean = _request_payload(kind, payload)
-    digest = payload_digest(clean)
+    moment = now or datetime.now().astimezone()
+    expires_at = approvals_dao.expires_at_for(moment)
+    target_id = target.id if target else ""
+    digest = payload_digest(
+        kind=kind,
+        target_user_id=target_id,
+        payload=clean,
+        expires_at=expires_at,
+    )
 
     if kind in ("grant_duty", "revoke_duty"):
         if target is None:
@@ -311,33 +361,43 @@ def request(
     else:  # pragma: no cover - KINDS 已穷举
         raise DutyError(f"未知的审批类型：{kind}")
 
-    # 幂等：同目标、同参数、仍在 pending 的申请直接返回，不重复写审计。
-    for row in approvals_dao.list_pending_for_target(
-        conn, kind=kind, target_user_id=(target.id if target else "")
-    ):
-        if row.payload_hash == digest and not row.is_expired(now):
-            return row
-
+    # 幂等闸门必须在写锁内：事务外“先查再插”在并发双击时会生成两条 pending。
     target_name = _target_user(conn, target).username if target else ""
     approval_id = secrets.token_urlsafe(18)
     with db.transaction(conn):
+        for row in approvals_dao.list_pending_for_target(
+            conn, kind=kind, target_user_id=target_id
+        ):
+            if row.is_expired(now):
+                continue
+            # 用**既有行自己的 expires_at** 重算摘要：新请求的到期时间必然晚几秒，
+            # 拿它去比会让同一逻辑申请永远不幂等。
+            if payload_hash_matches(
+                row.payload_hash,
+                kind=kind,
+                target_user_id=target_id,
+                payload=clean,
+                expires_at=row.expires_at,
+            ):
+                return row
         row = approvals_dao.create_in_tx(
             conn,
             approval_id=approval_id,
             kind=kind,
-            target_user_id=(target.id if target else ""),
+            target_user_id=target_id,
             requested_by=actor.id,
             payload_json=json.dumps(clean, ensure_ascii=False, sort_keys=True),
             payload_hash=digest,
             note=note.strip()[:500],
-            now=now,
+            expires_at=expires_at,
+            now=moment,
         )
         audit_dao.record_in_tx(
             conn,
             action="approval_requested",
             user_id=actor.id,
             object_type="user",
-            object_id=(target.id if target else ""),
+            object_id=target_id,
             detail={
                 "kind": kind,
                 "target_username": target_name,
@@ -345,12 +405,38 @@ def request(
                 "role_code": clean.get("role_code", ""),
             },
             ip=ip,
-            now=now,
+            now=moment,
         )
     return row
 
 
 # ---------- 审批 ----------
+
+
+def _mark_expired_in_tx(
+    conn: sqlite3.Connection,
+    row: approvals_dao.ApprovalRow,
+    *,
+    now: datetime | None,
+) -> bool:
+    """惰性标记过期并写审计（调用方事务）；行已被别人标记时返回 False。"""
+    if not approvals_dao.mark_expired_in_tx(conn, row.id, now=now):
+        return False
+    audit_dao.record_in_tx(
+        conn,
+        action="approval_expired",
+        user_id="",
+        object_type="user",
+        object_id=row.target_user_id,
+        detail={
+            "kind": row.kind,
+            "target_username": "",
+            "approval_id": row.id,
+            "role_code": str(row.payload.get("role_code") or ""),
+        },
+        now=now,
+    )
+    return True
 
 
 def _load_pending(
@@ -361,21 +447,7 @@ def _load_pending(
         raise DutyError("审批申请不存在")
     if row.status == approvals_dao.STATUS_PENDING and row.is_expired(now):
         with db.transaction(conn):
-            approvals_dao.mark_expired_in_tx(conn, approval_id, now=now)
-            audit_dao.record_in_tx(
-                conn,
-                action="approval_expired",
-                user_id="",
-                object_type="user",
-                object_id=row.target_user_id,
-                detail={
-                    "kind": row.kind,
-                    "target_username": "",
-                    "approval_id": row.id,
-                    "role_code": str(row.payload.get("role_code") or ""),
-                },
-                now=now,
-            )
+            _mark_expired_in_tx(conn, row, now=now)
         raise DutyError("审批申请已过期，请重新发起")
     return row
 
@@ -391,7 +463,13 @@ def _verify_execution(
         raise DutyError("不能审批自己发起的申请")
     if row.target_user_id and row.target_user_id == actor.id:
         raise DutyError("不能审批涉及自己的申请")
-    if payload_digest(row.payload) != row.payload_hash:
+    if not payload_hash_matches(
+        row.payload_hash,
+        kind=row.kind,
+        target_user_id=row.target_user_id,
+        payload=row.payload,
+        expires_at=row.expires_at,
+    ):
         raise DutyError("申请参数与审批版本不一致，请拒绝后重新发起")
     # PRD v4 §5.2：执行时复核**实时**人员状态——申请人已停用/失权则不再执行。
     requester = users_dao.get(conn, row.requested_by)
@@ -589,21 +667,59 @@ def approve(
     if row.status != approvals_dao.STATUS_PENDING:
         raise DutyError("该申请已被拒绝或已过期，不能再次审批")
 
-    _verify_execution(conn, actor=actor, row=row)
     moment = now_text(now)
+    outcome = "changed"
     with db.transaction(conn):
-        if not approvals_dao.mark_executed_in_tx(
-            conn, approval_id, decided_by=actor.id, decision_note=note.strip()[:500], now=now
-        ):
-            # 并发/重复：另一个审批人已经执行；读回既有结果
-            fresh = approvals_dao.get(conn, approval_id)
-            if fresh is not None and fresh.status == approvals_dao.STATUS_EXECUTED:
-                return fresh, True
-            raise DutyError("该申请已被处理，请刷新页面查看结果")
-        _apply_in_tx(conn, row=row, actor=actor, moment=moment, ip=ip)
-    fresh = approvals_dao.get(conn, approval_id)
-    assert fresh is not None
-    return fresh, False
+        # 关键：复核必须在 BEGIN IMMEDIATE 之后。预检（`_load_pending`）与写锁之间
+        # 另一个审批可能已经改变了目标职责/有效人数；拿旧快照做最后一人/一人一职责
+        # 判断会让两个并发审批同时通过，随后依次执行破坏不变量。
+        current = approvals_dao.get(conn, approval_id)
+        if current is None:
+            outcome = "missing"
+        elif current.status == approvals_dao.STATUS_EXECUTED:
+            outcome = "already"
+        elif current.status != approvals_dao.STATUS_PENDING:
+            outcome = "changed"
+        elif current.is_expired(now):
+            _mark_expired_in_tx(conn, current, now=now)
+            outcome = "expired"
+        else:
+            if not _actor_can(conn, actor, rbac.Capability.APPROVE_IDENTITY_REQUEST):
+                raise DutyError("缺少能力：approve_identity_request")
+            _verify_execution(conn, actor=actor, row=current)
+            if not approvals_dao.mark_executed_in_tx(
+                conn,
+                approval_id,
+                decided_by=actor.id,
+                decision_note=note.strip()[:500],
+                now=now,
+            ):
+                # 写锁内状态仍是 pending 却更新失败，只可能是刚好跨过 expires_at；
+                # 按过期收尾，不能把一条过期申请执行掉。
+                latest = approvals_dao.get(conn, approval_id)
+                if latest is not None and latest.status == approvals_dao.STATUS_PENDING:
+                    _mark_expired_in_tx(conn, latest, now=now)
+                    outcome = "expired"
+                else:
+                    outcome = "changed"
+            else:
+                _apply_in_tx(conn, row=current, actor=actor, moment=moment, ip=ip)
+                outcome = "executed"
+
+    if outcome == "executed":
+        fresh = approvals_dao.get(conn, approval_id)
+        assert fresh is not None
+        return fresh, False
+    if outcome == "already":
+        fresh = approvals_dao.get(conn, approval_id)
+        if fresh is not None and fresh.status == approvals_dao.STATUS_EXECUTED:
+            return fresh, True
+        raise DutyError("该申请已被处理，请刷新页面查看结果")
+    if outcome == "expired":
+        raise DutyError("审批申请已过期，请重新发起")
+    if outcome == "missing":
+        raise DutyError("审批申请不存在")
+    raise DutyError("该申请已被处理，请刷新页面查看结果")
 
 
 def reject(

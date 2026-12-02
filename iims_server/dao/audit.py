@@ -74,6 +74,7 @@ ACTION_LABELS: dict[str, str] = {
     "mfa_verified": "第二因子验证通过",
     "mfa_verify_failed": "第二因子验证失败",
     "mfa_locked": "第二因子连续失败锁定",
+    "mfa_unlocked": "第二因子锁定解除",
     "mfa_reset": "重置第二因子",
     "mfa_permit_issued": "签发绑定许可",
     "mfa_recovery_regenerated": "重新生成恢复码",

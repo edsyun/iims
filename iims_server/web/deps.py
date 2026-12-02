@@ -244,6 +244,10 @@ def get_stepup(
     user = request.app.state.get_user(conn, challenge.user_id)
     if user is None or not user.enabled:
         raise StepUpRequired("账号不可用，请重新登录")
+    # 账号级 MFA 锁定必须在这里也拦一次：预建的其他挑战不能在锁定后继续验证。
+    # （verify_factor 里还有第二道入口检查，两处都在，任何一条路径都绕不过。）
+    if user.is_locked():
+        raise StepUpRequired("账号已锁定，请稍后再试或联系管理员")
     request.state.stepup = challenge
     request.state.user = user
     request.state.csrf_token = challenge.csrf_token

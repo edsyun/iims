@@ -210,6 +210,7 @@ def activate_binding(
     permit_id: str,
     recovery_hashes: list[str],
     last_used_step: int | None = None,
+    challenge_id: str | None = None,
     now: datetime | None = None,
 ) -> int:
     """确认因子：核销许可 + 激活因子 + 整组重发恢复码 + 提升凭据版本，**一个事务**。
@@ -254,6 +255,16 @@ def activate_binding(
             "mfa_failed_attempts = 0, mfa_locked_until = NULL WHERE id = ?",
             (user_id,),
         )
+        # 首次绑定/更换因子成功后，撤掉该用户其他受限挑战（PRD v4 §4.2）。
+        # 当前绑定挑战由路由随后消费；这里只删“其他”，否则 `_consume_quietly`
+        # 会返回 False，把刚绑定成功的请求误判成受限态失效。
+        if challenge_id:
+            conn.execute(
+                "DELETE FROM mfa_challenge WHERE user_id = ? AND id <> ?",
+                (user_id, challenge_id),
+            )
+        else:
+            conn.execute("DELETE FROM mfa_challenge WHERE user_id = ?", (user_id,))
         row = conn.execute(
             "SELECT credential_version FROM user WHERE id = ?", (user_id,)
         ).fetchone()
@@ -315,6 +326,9 @@ def reset_factor_in_tx(
         "WHERE user_id = ? AND consumed_at IS NULL",
         (moment, user_id),
     )
+    # 重置后撤销该用户全部受限挑战（PRD v4 §4.3 第 4 条）：旧登录/绑定挑战
+    # 不能在新因子建立前继续兑换。
+    conn.execute("DELETE FROM mfa_challenge WHERE user_id = ?", (user_id,))
     row = conn.execute(
         "SELECT credential_version FROM user WHERE id = ?", (user_id,)
     ).fetchone()
@@ -339,18 +353,26 @@ def consume_totp_step(
     return cursor.rowcount == 1
 
 
-def clear_failures(conn: sqlite3.Connection, user_id: str) -> None:
-    """第二因子验证成功：清零账号级计数与锁定。
+def clear_failures(conn: sqlite3.Connection, user_id: str) -> bool:
+    """第二因子验证成功：清零账号级计数与锁定；返回是否**解除过一把锁**。
 
     **只清 MFA 两列**。密码两列由 ``users_dao.register_success`` 在完整登录成功时清，
-    两者刻意不互相代劳（见设计 §3.1）。
+    两者刻意不互相代劳（见设计 §3.1）。只要库里有非空 ``mfa_locked_until``（含已到期
+    的旧值），本次成功就是锁解除后的第一次验证，返回 True 供补 ``mfa_unlocked`` 审计；
+    清空后再次调用返回 False。
     """
     with db.transaction(conn):
+        row = conn.execute(
+            "SELECT mfa_locked_until FROM user WHERE id = ?", (user_id,)
+        ).fetchone()
+        until = parse_text(row["mfa_locked_until"]) if row and row["mfa_locked_until"] else None
+        unlocked = until is not None
         conn.execute(
             "UPDATE user SET mfa_failed_attempts = 0, mfa_locked_until = NULL "
             "WHERE id = ?",
             (user_id,),
         )
+    return unlocked
 
 
 # ---------- 恢复码 ----------
@@ -358,8 +380,12 @@ def clear_failures(conn: sqlite3.Connection, user_id: str) -> None:
 
 def replace_recovery_codes(
     conn: sqlite3.Connection, *, user_id: str, digests: list[str], now: datetime | None = None
-) -> None:
-    """整组替换恢复码（重发时旧的**全部**失效，PRD §4.3 第 2 条）。"""
+) -> int:
+    """整组替换恢复码并提升凭据版本（重发时旧的**全部**失效，PRD §4.3 第 2 条）。
+
+    返回新的 ``credential_version``。版本提升与恢复码替换在同一事务：只换码不提版本，
+    旧绑定许可/旧凭据仍可能被沿用；只提版本不换码，旧恢复码又没失效。
+    """
     moment = now_text(now)
     with db.transaction(conn):
         conn.execute("DELETE FROM mfa_recovery_code WHERE user_id = ?", (user_id,))
@@ -369,6 +395,14 @@ def replace_recovery_codes(
                 "VALUES (?, ?, ?)",
                 (user_id, digest, moment),
             )
+        conn.execute(
+            "UPDATE user SET credential_version = credential_version + 1 WHERE id = ?",
+            (user_id,),
+        )
+        row = conn.execute(
+            "SELECT credential_version FROM user WHERE id = ?", (user_id,)
+        ).fetchone()
+    return int(row["credential_version"]) if row else 1
 
 
 def count_unused_recovery_codes(conn: sqlite3.Connection, user_id: str) -> int:
@@ -526,6 +560,10 @@ def register_challenge_failure(
                     user_id,
                 ),
             )
+            # 锁定时把该用户**所有**挑战一起作废：只锁当前挑战会让预建的其他挑战
+            # 继续可用（N 个挑战 = N 倍尝试）。当前挑战也删掉，路由侧的
+            # `_consume_quietly` 会返回 False 并按锁定路径处理。
+            conn.execute("DELETE FROM mfa_challenge WHERE user_id = ?", (user_id,))
             locked = True
     return challenge_failures, locked
 

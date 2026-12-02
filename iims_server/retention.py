@@ -88,6 +88,10 @@ RETENTION_DAYS: dict[str, int] = {
 #: 每批删除行数：SQLite WAL 下大 DELETE 会阻塞读，分批提交让读能插进来。
 BATCH_SIZE = 1000
 
+#: 审批申请（0041）终止态保留天数。pending 不在此清理——那等于替人做决定。
+#: 与 audit_log 同级（365 天），但不并入 `_TABLES`：后者是 90/180 天追加型表的契约。
+APPROVAL_RETENTION_DAYS = 365
+
 
 def _batched_delete(
     conn: sqlite3.Connection, sql: str, params: tuple, *, batch_size: int = BATCH_SIZE
@@ -236,6 +240,23 @@ def run_retention_cleanup(conn: sqlite3.Connection | None = None) -> dict[str, i
                 )
         except Exception:  # noqa: BLE001 —— 单表失败不拖垮其余表
             logger.exception("保留清理失败：MFA 过期挑战/许可")
+        # 审批申请（M2）：只删已终结（executed/rejected/expired）且超过 365 天的行；
+        # pending 永不删。与 MFA 清理同理，不并入 `deleted` 的审计键集。
+        try:
+            from .dao import approvals as approvals_dao
+
+            approval_cutoff = now_text(now - timedelta(days=APPROVAL_RETENTION_DAYS))
+            stale_approvals = approvals_dao.delete_terminal_older_than(
+                conn, approval_cutoff
+            )
+            if stale_approvals:
+                logger.info(
+                    "保留清理：过期审批=%d 截止=%s",
+                    stale_approvals,
+                    approval_cutoff,
+                )
+        except Exception:  # noqa: BLE001 —— 单表失败不拖垮其余表
+            logger.exception("保留清理失败：审批申请")
         # 清理本身也进审计（"清理时间、各表删除行数"）；没有操作者，user_id/ip 留空。
         try:
             audit_dao.record(

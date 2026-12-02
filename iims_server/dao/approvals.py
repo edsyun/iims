@@ -18,6 +18,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from .. import db
 from ..models import now_text, parse_text
 
 __all__ = [
@@ -27,6 +28,7 @@ __all__ = [
     "STATUS_REJECTED",
     "STATUS_EXPIRED",
     "DEFAULT_TTL_HOURS",
+    "expires_at_for",
     "ApprovalRow",
     "create_in_tx",
     "get",
@@ -35,6 +37,7 @@ __all__ = [
     "mark_executed_in_tx",
     "mark_rejected_in_tx",
     "mark_expired_in_tx",
+    "delete_terminal_older_than",
 ]
 
 #: 允许的申请类型（与迁移 0041 的 CHECK 一一对应）
@@ -55,6 +58,12 @@ STATUS_EXPIRED = "expired"
 
 #: 审批默认有效期（PRD v4 §5.2：24 小时）
 DEFAULT_TTL_HOURS = 24
+
+
+def expires_at_for(now: datetime | None = None) -> str:
+    """申请/审批共用的到期时刻；摘要与落库必须用同一个值，避免秒级漂移。"""
+    moment = now or datetime.now().astimezone()
+    return now_text(moment + timedelta(hours=DEFAULT_TTL_HOURS))
 
 
 @dataclass(frozen=True)
@@ -126,6 +135,7 @@ def create_in_tx(
     payload_json: str,
     payload_hash: str,
     note: str = "",
+    expires_at: str | None = None,
     now: datetime | None = None,
 ) -> ApprovalRow:
     """写入一条 pending 申请（调用方事务；审计与申请同事务提交）。"""
@@ -133,7 +143,7 @@ def create_in_tx(
         raise ValueError(f"未知的审批类型：{kind}")
     moment = now or datetime.now().astimezone()
     created_at = now_text(moment)
-    expires_at = now_text(moment + timedelta(hours=DEFAULT_TTL_HOURS))
+    expires_at = expires_at or expires_at_for(moment)
     conn.execute(
         "INSERT INTO approval_request(id, kind, target_user_id, requested_by, "
         "payload_json, payload_hash, status, note, created_at, expires_at) "
@@ -192,11 +202,16 @@ def mark_executed_in_tx(
     decision_note: str = "",
     now: datetime | None = None,
 ) -> bool:
-    """pending → executed；``rowcount == 0`` 即并发/重复审批（幂等闸门）。"""
+    """pending → executed；``rowcount == 0`` 即并发/重复/过期审批（幂等闸门）。
+
+    ``expires_at > now`` 与 status 一起作为条件：`_load_pending` 的过期检查在事务外，
+    审批与过期之间仍有窗口；写锁内再判一次，过期申请不可能被“补执行”。
+    """
     moment = now_text(now)
     cursor = conn.execute(
         "UPDATE approval_request SET status = ?, decided_by = ?, decided_at = ?, "
-        "executed_at = ?, decision_note = ? WHERE id = ? AND status = ?",
+        "executed_at = ?, decision_note = ? "
+        "WHERE id = ? AND status = ? AND expires_at > ?",
         (
             STATUS_EXECUTED,
             decided_by,
@@ -205,6 +220,7 @@ def mark_executed_in_tx(
             decision_note,
             approval_id,
             STATUS_PENDING,
+            moment,
         ),
     )
     return cursor.rowcount == 1
@@ -238,3 +254,32 @@ def mark_expired_in_tx(
         (STATUS_EXPIRED, moment, approval_id, STATUS_PENDING),
     )
     return cursor.rowcount == 1
+
+
+def delete_terminal_older_than(
+    conn: sqlite3.Connection, cutoff: str, *, batch_size: int = 500
+) -> int:
+    """删除超过保留期的**已终结**审批（executed/rejected/expired），返回行数。
+
+    pending **绝不删**：它可能是还没处理的申请，删掉等于替人做决定。时间基准取
+    ``COALESCE(executed_at, decided_at, created_at)``，保证“动作发生时间”而不是
+    只是申请时间。分批删除避免 WAL 下大 DELETE 长锁阻塞读。
+    """
+    sql = (
+        "DELETE FROM approval_request WHERE id IN ("
+        "SELECT id FROM approval_request "
+        "WHERE status IN (?, ?, ?) "
+        "AND COALESCE(executed_at, decided_at, created_at) < ? LIMIT ?)"
+    )
+    total = 0
+    while True:
+        with db.transaction(conn):
+            cursor = conn.execute(
+                sql,
+                (STATUS_EXECUTED, STATUS_REJECTED, STATUS_EXPIRED, cutoff, batch_size),
+            )
+            deleted = cursor.rowcount
+        total += deleted
+        if deleted < batch_size:
+            break
+    return total

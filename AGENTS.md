@@ -486,7 +486,9 @@ agent 拨只写"待采槽"（**不碰 `host_metrics`**，所以不占采集锁�
   `flink_check` / `flink_metrics` / `zk_metrics` / `rocketmq_check` / `rocketmq_metrics` /
   `k8s_check` / `k8s_metrics` / `log_error_snapshot` / `log_api_daily`（0032）/
   `sync_check_run` / `sync_check_table_result`（0033）
-  90 天、`alert_records` / `inspection_run` 180 天、`audit_log` 365 天；每天凌晨 2:30 由
+  90 天、`alert_records` / `inspection_run` 180 天、`audit_log` 365 天；`approval_request`
+  （0041）的已终结行（executed/rejected/expired）也按 365 天清理，**pending 永不删**——
+  它不并入 `_TABLES`（避免 90 天口径与审计键集漂移）。每天凌晨 2:30 由
   `scheduler` cron 触发，**每批 `_BATCH_SIZE` 行逐批提交**（WAL 下大 DELETE 会长锁阻塞读）；
   `item_result` 靠外键级联随 `inspection_run` 删。**`flink_check` / `rocketmq_check` 的
   `run_id` 刻意无外键**（轮次清理不级联带走它们），所以必须单独登记进 `retention._TABLES`——
