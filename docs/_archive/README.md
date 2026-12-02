@@ -24,6 +24,10 @@ IIMS v0.x → v1.0 开发周期的过程稿，按“只保留最终版本”原�
 - `design-workbench.md`：原 `docs/dev/` 的「docs/ui 设计稿工作台」约定——`docs/ui/` 视觉稿已随
   2026-11-23 清理移除，工作流下线，本文归档备查。
 - `零售终端平台巡检-功能规划.md`：2026-09 的功能规划稿（未实现），已被实际产品演进取代。
+- `verify_alert_rules_acceptance.py`：v1.1.3 时期的**一次性验收脚本**（AC3–AC7，手写 assert + print，非 pytest）。
+  2026-12-02 归档——`sys.path` 硬编码了已删除的临时 worktree，实跑 5 项仅 AC6/AC7 通过（AC3/AC5 审计
+  断言与当前 action 名不符、AC4 校验策略已变）；功能已由 `tests/test_server_alert_rules_page.py`
+  与 `tests/test_server_alert_rules_two_levels.py` 覆盖，**不要再当活脚本执行**。
 
 ## 2026-11-23 开源脱敏出库说明
 
