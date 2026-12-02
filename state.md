@@ -4,9 +4,9 @@
 > 约定看 [`AGENTS.md`](AGENTS.md)，文档导航看 [`docs/README.md`](docs/README.md)，
 > 踩过的坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
-- **最后更新**：2026-12-02 22:46
+- **最后更新**：2026-12-02 22:51（自动）
 - **分支**：`workbuddy/develop-87e6069c`
-- **HEAD / 远端**：`c7931ff0`（`origin/develop` 与 `origin/workbuddy/develop-87e6069c` 同指）
+- **HEAD / 远端**：`8f4a000d`（`origin/develop` = `c7931ff0`；自动同步于 2026-12-02 22:51）
 - **工作区**：干净，无待提交改动
 
 ## 一句话现状
