@@ -9,8 +9,9 @@ MySQL / Redis / Doris 数据库与 Linux 主机（外加 Flink CDC / RocketMQ / 
 > 唯一入口是 `iims-server`。1.x 的桌面端 / CLI 用户请停留在 1.1.x。
 
 > **面向改代码的代理与开发者** 的约定（分层边界、指标口径、测试写法、报告布局等）在
-> [`AGENTS.md`](AGENTS.md) 及其子文档 [`docs/dev/`](docs/dev/)；**用户操作手册**在
-> [`docs/user-guide/`](docs/user-guide/)。本文只讲**怎么用**。
+> [`AGENTS.md`](AGENTS.md) 及其子文档 [`docs/dev/`](docs/dev/)；想查"某块代码现在长什么样"，
+> 直接看机械抽取 + 本地模型撰写的代码参考 [`docs/dev/reference/`](docs/dev/reference/README.md)；
+> **用户操作手册**在 [`docs/user-guide/`](docs/user-guide/)。本文只讲**怎么用**。
 
 ---
 
@@ -20,7 +21,7 @@ IIMS（当前 v2.0.0，版本号唯一来源 `iims_server/__init__.py`）在 2.0
 
 | 形态 | 入口 | 状态 | 用途 |
 | --- | --- | --- | --- |
-| **服务端**（唯一入口） | `iims-server` / `python -m iims_server` | 主动维护 | Web 多用户 / 多项目 / 4 角色 / 项目级隔离：一键巡检（HTTP + DB + 主机 + 中间件）+ 主机 SSH/agent 采集 + 飞书/邮件通知 + 指标时序与主动告警 + 周报 Excel + 结构对比 + 日志/慢 SQL/入口/接口看板 + 数据对账 + 资产台账 + 运维待办 + 大模型 AI 解读 |
+| **服务端**（唯一入口） | `iims-server` / `python -m iims_server` | 主动维护 | Web 多用户 / 3 个项目角色 + 3 类全局职责 / 项目级隔离：一键巡检（HTTP + DB + 主机 + 中间件）+ 主机 SSH/agent 采集 + 飞书/邮件/企微通知 + 指标时序与主动告警 + 周报 Excel + 结构对比 + 日志/慢 SQL/入口/接口看板 + 数据对账 + 资产台账 + 运维待办 + 组合鉴别（MFA）+ 大模型 AI 解读 |
 
 2.0.0 是**不兼容变更**：桌面 GUI（`iims/ui/`、`iims/main.py`、PySide6 依赖、Nuitka 打包脚本与图标资源）
 与独立命令行工具（`iims/cli.py`、`iims/__main__.py`、`iims` 可执行命令）均已整体移除。
@@ -80,6 +81,21 @@ Python 包只剩 `iims_server` 一个，**不再提供任何可运行入口**（
   发送失败绝不影响巡检；**周报定时邮件**（上一个完整自然周 Excel）
 - **服务端自监控**：采集失败 / 巡检未成功 / 周报失败等系统异常每 5 分钟自检，
   推环境变量配置的飞书 webhook（未配置则降级为纯落库）
+
+### 身份与权限（M1 组合鉴别 / M2 职责分离）
+
+- **账号来源**：没有自助注册——首个超管由 `iims-server init` / `init-admin` 创建，其余账号由管理员
+  在「用户管理」代建，**首登强制改密**，创建与重置都记审计
+- **组合鉴别（M1）**：密码 + 第二因子（TOTP）；一次性绑定许可、恢复码；失效凭据版本吊销；
+  **受限登录态不是会话**（未完成第二因子前不获得会话），敏感操作另走 5 分钟内再鉴别（step-up）
+- **职责分离（M2）**：三类**全局职责**——`system_admin` 系统管理员 / `security_admin` 安全管理员 /
+  `audit_admin` 审计管理员，**一人至多一个**（由 `user_global_role` 表结构保证）；审计管理员不能兼任
+  项目执行者 / 项目管理员，避免既当运动员又当裁判
+- **职责必须审批**：授予 / 撤销 / 停用启用 / 删号 / 重置 MFA 都要发起申请，由**另一职责的人**批准
+  （安全管理员发起 → 系统管理员批准）；申请 **24h 过期**、**参数摘要绑定**、**不能自审自己**，
+  全程审计
+- **项目角色**（按项目生效）：`project_admin` 项目管理员 / `operator` 巡检执行者 / `viewer` 只读访客；
+  鉴权按**能力点**判定（`rbac.can`），不是按角色名硬编码
 
 ### 大模型 AI 能力（默认关闭，页面或 env 启用）
 
@@ -244,6 +260,20 @@ $IIMS_DATA_DIR/                          # 默认 ~/.local/share/iims
 .venv311/bin/python -m pytest -m browser -q
 ```
 
+**代码知识索引（对仓库提问，本地模型作答）**：配置入库在 [`deploy/kb/`](deploy/kb/README.md)，
+用本机容器 + 本地大模型端点起一个 RAG 问答服务，回答带文件依据。共享的是配置不是服务，
+每人用自己的机器建一次索引（全仓约 12 分钟、缓存约 68MB）：
+
+```bash
+cp deploy/kb/.env.example deploy/kb/.env   # 首次；确认模型名与端点
+deploy/kb/scripts/up.sh                    # 起容器（前端 http://127.0.0.1:3000）
+deploy/kb/scripts/ask.sh "告警抑制窗口是多久？"
+deploy/kb/scripts/reindex.sh               # 代码变更后重建索引
+```
+
+原理、坑与演进路径见 [`docs/dev/kb-index.md`](docs/dev/kb-index.md)；实测证据与质量边界
+（含"阈值已定义 ≠ 已生效"这类偏差）见 [`docs/poc/`](docs/poc/)。
+
 **Docker 部署**：
 
 ```bash
@@ -278,7 +308,8 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='YourPass' iims \
 - **趋势与告警只覆盖已登记指标**：时序只写主机指标 / 数据库 Prometheus 指标 / 中间件裸值 /
   证书剩余天数；慢 SQL（累计 / 窗口口径）不进时序；主动告警只做阈值型检测（见上），
   指标突增 / 抖动只写展示文案、不走告警
-- **告警通知渠道只有邮件**：主动告警走 SMTP；飞书通知跟巡检轮次异常与运维待办绑定
+- **告警通知渠道**：主动告警走 **SMTP 邮件 + 企业微信群机器人**（都可在项目级配置）；飞书 webhook
+  跟巡检轮次异常与运维待办绑定，不是告警通道
 - **AI 能力默认关闭**：需在模型设置页或 `IIMS_LLM_*` 环境变量配置供应商后才生效；
   AI 只做解读层，不参与任何判定
 - **不做数据库 / 主机的代改**：所有处置建议写在报告文案里，由 DBA / 运维执行

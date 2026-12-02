@@ -6,7 +6,7 @@
 | 子文档 | 内容 |
 | --- | --- |
 | [`docs/dev/architecture.md`](docs/dev/architecture.md) | 分层与**模块清单**（§3 全文）、路由注册顺序、五条跨切约定 |
-| [`docs/dev/reference/README.md`](docs/dev/reference/README.md) | **代码参考总入口**（生成物）：架构分层 / 8 个包 / 210 条路由 / 57 张表 / 4 条主链路 / 交互图谱 `graph/graph.html`；`scripts/docsgen/` 生成 + `verify.py` 校验 |
+| [`docs/dev/reference/README.md`](docs/dev/reference/README.md) | **代码参考总入口**（生成物）：架构分层 / 8 个包 / 210 条路由 / 57 张表 / 4 条主链路 / 交互图谱 `graph/graph.html`；`scripts/docsgen/` 生成 + `verify.py` 校验。**数字以 `extract.py` 产出为准**（它按装饰器 AST 数路由、按"跑完全部迁移后的内存库 PRAGMA"数表，比 grep DDL / 正则数装饰器更准） |
 | [`docs/dev/testing.md`](docs/dev/testing.md) | 测试怎么写、假驱动模式、报告断言、离屏冒烟 |
 | [`docs/dev/browser-testing.md`](docs/dev/browser-testing.md) | 浏览器自动化车道（**opt-in**）：真 Chromium + 真 uvicorn、四条硬约束、踩坑清单 |
 | [`docs/dev/playwright-functional-testcases.md`](docs/dev/playwright-functional-testcases.md) | **浏览器功能用例清单**：逐模块用例表（编号 / 优先级 / 覆盖矩阵）与车道质量口径；配套可执行用例在 `tests/browser/test_server_*.py` |
@@ -44,7 +44,7 @@ HTTPS 应用、MySQL / Redis / Doris 数据库、Linux 主机与 Flink CDC / Roc
 
 | 形态 | 位置 | 说明 |
 | --- | --- | --- |
-| 服务端（**唯一形态与入口**） | `iims_server/` | FastAPI + SQLite + 服务端渲染：多用户 / 4 角色 / 项目级隔离；可在 Web 上配项目与检查项、导入配置包、配主机与 SSH 凭据并手动采集 OS 指标；指标时序 / 主动告警 / 趋势分析 / SMTP 邮件通知 / 告警规则自定义 / SMTP Web 配置页 / 主机资源监控一览表 |
+| 服务端（**唯一形态与入口**） | `iims_server/` | FastAPI + SQLite + 服务端渲染：多用户 / 3 个项目角色（`project_admin`/`operator`/`viewer`）+ 3 类全局职责（`system_admin`/`security_admin`/`audit_admin`，一人至多一个且须他人审批）/ 项目级隔离；可在 Web 上配项目与检查项、导入配置包、配主机与 SSH 凭据并手动采集 OS 指标；指标时序 / 主动告警 / 趋势分析 / 邮件与企微通知 / 告警规则自定义 / 组合鉴别（MFA）|
 
 2.0.0 起桌面 GUI 与独立 CLI 均已移除；原 `iims` 包已整体并入 `iims_server`，仓库只有
 `iims_server` 一个 Python 包与一个可运行入口。
@@ -196,7 +196,7 @@ iims_server/
 3. **`/api/agent/*` 是全仓唯一不调 `check_csrf` 的写路由**：它没有 cookie 会话，**绝不**回退
    到 cookie——一旦回退，CSRF 面立刻回来。
 
-### 通知（飞书 + 邮件）
+### 通知（飞书 + 邮件 + 企微）
 
 `notify.py` 三条口径：**只报忧**（只推 `status='fail'`；正常 / 停止 / 跳过都不推）、
 **只推最新那一轮**（同一串失败不刷屏）、**连续失败升级**（`ESCALATE_AFTER=3`，从该轮往前数连续
@@ -208,8 +208,11 @@ fail，中间有 `ok`/`stopped`/`skipped` 就中断）。飞书与 SMTP **双通
 `POST /projects/{id}/smtp/test`，均 `EDIT_PROJECT`）——
 通知只在异常时才发，配错的 webhook / SMTP 平时看不出来，所以要能当场验证；
 CLI 侧同款能力是 `iims-server smtp-set`（部分更新语义，密码走环境变量或交互、**不进 argv**）
-与 `smtp-test`。**主动告警（`alert_engine`）的通知只走邮件**，与轮次异常通知是两条独立链路；
-同一问题（scope+ip+metric+level）在抑制窗口（1h/6h/12h/24h，默认 12h）内只通知一次。
+与 `smtp-test`。**主动告警（`alert_engine`）的通知是邮件 + 企微两条**：邮件逐问题一封
+（`send_threshold_alert_email`，失败重试 3 次、间隔 300s），企微按项目聚合成一条 Markdown
+（`build_alert_markdown` + `send_wecom_webhook`，未配 webhook 则静默跳过）；它与轮次异常通知
+是两条独立链路，**同一问题（scope+ip+metric+level）在抑制窗口（1h/6h/12h/24h，默认 12h）内
+只通知一次**，且只认 `notified=1` 的记录进抑制。
 
 ### 报告与预览
 
@@ -609,6 +612,7 @@ git add -A && git commit -m "…" && git pushboth           # 双仓齐推；只
 | [`docs/dev/`](docs/dev/) | **开发者文档**：架构、测试、踩坑、运维与部署（入口 `architecture.md`） | 主题命名 |
 | [`docs/dev/reference/`](docs/dev/reference/) | **代码参考**：由源码与迁移机械抽取 + 本地模型撰写的现状文档（架构 / 模块 / 接口 / 数据 / 流程），**生成物，不手写** | 组名目录：`architecture` `modules` `api` `data` `flows` |
 | [`docs/user-guide/`](docs/user-guide/) | **用户手册**：面向最终用户的操作指南（含配套截图、HTML 渲染版、CSS、样例数据） | `user-manual.md` 及关联文件 |
+| [`docs/poc/`](docs/poc/) | **PoC 现场证据**：一次性实测的报告、问答原文、业务流程样例与复现脚本；**不代表当前事实**，只用于追查结论依据（配置已迁至 [`deploy/kb/`](deploy/kb/README.md)） | 文件名含"报告"/"说明"/"样例" |
 | [`docs/_archive/`](docs/_archive/) | **历史归档**：仅供追溯，不代表当前事实；公开仓不携带 | — |
 
 **已撤销的分类**（2026-11-23 重构，不要再往这些路径放文件）：`docs/reference/`、`docs/req/`、
@@ -619,6 +623,7 @@ git add -A && git commit -m "…" && git pushboth           # 双仓齐推；只
 - 标题含"计划"/"规划"/"报告"或文件名含 `-plan` / `-planning` / `-report` → `docs/plans/`
 - **生成的 prompt（提示词）→ `docs/prompts/`**（默认保存位置；即使内容涉及规划，prompt 本体也归入此处，被引用方仍留在各自目录）
 - 面向用户的操作手册 / 样例数据 → `docs/user-guide/`
+- **一次性的 PoC / 实测证据**（不代表当前事实、不承担规范作用）→ `docs/poc/`；能沉淀成规范的另写进 `docs/dev/` 或 `docs/designs/`
 - 开发约定 / 运维口径 → `docs/dev/`
 - **代码现状参考（自动生成）→ `docs/dev/reference/<组>/`**：走 `scripts/docsgen/`，不要手写同名文档；
   改完代码按 [`docs/dev/reference/README.md`](docs/dev/reference/README.md) §三 重跑对应组并跑 `verify.py`
