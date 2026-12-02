@@ -1,7 +1,7 @@
 # 运维统一门户（Portal + SSO + 消息/待办 + AI 智能体）——调研规划提示词（2026-11-20）
 
 > **状态：已执行（2026-11-20）**——产出
-> [`docs/plans/2026-11-20-unified-ops-portal-planning.md`](../plans/2026-11-20-unified-ops-portal-planning.md)
+> [`docs/plans/2026-11-20-unified-ops-portal-planning.md`](../../plans/2026-11-20-unified-ops-portal-planning.md)
 > （含决策点 D1–D9，**待拍板**；D2 前置 = 确认公司是否已有 IdP）。执行履历见该稿文末。
 > **用途**：整文件投喂给调研代理（会话或夜间无人值守均可）。执行环境 = 本仓库工作树（develop），
 > 可读仓库代码与文档、可联网做产品/GitHub 调研。本提示词不含任何凭据；产出物中也不得出现。

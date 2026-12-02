@@ -99,7 +99,7 @@ docker run -p 8001:8001 -p 3000:3000 \
 | `DeepWiki问答样本.txt` | 方案 B 真实 RAG 问答的回答原文 |
 | `run_local_llm_poc.py` | 可复用生成脚本（从 .env 读配置，密钥不落盘） |
 | `run_deepwiki_poc.sh` | 方案 B 一键复现脚本（写死绝对路径，仅留档） |
-| `deepwiki-mini-repo/` | 5 个告警文件 + 精简 README 的验证用迷你仓库 |
+| `deepwiki-mini-repo/`（已移至 `$HOME/.iims-poc/`） | 5 个告警文件 + 精简 README 的验证用迷你仓库 |
 | `PoC-实测报告.md` | 本报告 |
 
 `output/` 目录当前 untracked，未提交。
@@ -188,7 +188,7 @@ Graphify 0.9.124（uv 安装 `graphifyy[openai]`）对**告警相关 6 个代码
 
 ### 产出位置
 
-`docs/poc/graphify-input/graphify-out/` 下：`告警业务流程-中文.html`（推荐先看）、`graph.html`（交互式图谱）、`GRAPH_REPORT.md`（11 社区 + god nodes + 意外连接 + 无导入环）、`wiki/`（21 篇文章，入口 `index.md`）、`graph.json`（267K，可查询图）。
+`$HOME/.iims-poc/graphify-input/graphify-out/` 下：`告警业务流程-中文.html`（推荐先看）、`graph.html`（交互式图谱）、`GRAPH_REPORT.md`（11 社区 + god nodes + 意外连接 + 无导入环）、`wiki/`（21 篇文章，入口 `index.md`）、`graph.json`（267K，可查询图）。
 
 ---
 
@@ -250,7 +250,7 @@ graphify extract <dir> --backend openai --model Qwen3.6-35B-A3B-4bit \
 
 ### 11.5 本地版产出位置
 
-`docs/poc/graphify-input/graphify-out/`：`告警业务流程-本地模型版.html`（18 章节 / 16 张 Mermaid 图）、`graph.html`、`GRAPH_REPORT.md`（41 社区）、`wiki/`（51 篇，入口 `index.md`）、`graph.json`。
+`$HOME/.iims-poc/graphify-input/graphify-out/`：`告警业务流程-本地模型版.html`（18 章节 / 16 张 Mermaid 图）、`graph.html`、`GRAPH_REPORT.md`（41 社区）、`wiki/`（51 篇，入口 `index.md`）、`graph.json`。
 
 ---
 

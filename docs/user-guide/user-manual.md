@@ -86,7 +86,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 浏览器访问 <https://iims.example.com/iims/>，未登录会自动跳到登录页
 （`https://iims.example.com/iims/login`）。
 
-![登录页](user-manual/images/01-login.png)
+![登录页](assets/01-login.png)
 
 | 元素 | 说明 |
 | --- | --- |
@@ -99,7 +99,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 登录成功后进入**「我的项目」首页**：上方是系统概览（你的角色、用户数、授权数、审计条数），
 下方是你能访问的项目。
 
-![我的项目（首页）](user-manual/images/02-my-projects.png)
+![我的项目（首页）](assets/02-my-projects.png)
 
 > 💡 **首次登录**：管理员新建的用户首次登录会被要求修改初始密码。
 
@@ -181,7 +181,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 打开顶部导航「**项目**」（`/projects`）。
 
-![项目列表](user-manual/images/03-project-list.png)
+![项目列表](assets/03-project-list.png)
 
 列表列含义：
 
@@ -211,7 +211,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 点击项目名进入详情页（`/projects/<slug>`）。这是日常巡检的**主入口**。
 
-![项目详情](user-manual/images/04-project-detail.png)
+![项目详情](assets/04-project-detail.png)
 
 页面自上而下包含：
 
@@ -259,7 +259,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 项目列表页顶部点击「**导入配置包…**」（`/projects/import`）。
 
-![导入配置包](user-manual/images/18-import.png)
+![导入配置包](assets/18-import.png)
 
 1. 选择 `.iims.json` 配置文件；
 2. 若是加密包，填写**配置包口令**（明文包可留空）；
@@ -295,7 +295,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 项目详情页 →「应用巡检」区块 →「应用巡检」标题链接，或直接访问
 `/projects/<slug>/targets`。
 
-![应用巡检列表](user-manual/images/05-http-targets.png)
+![应用巡检列表](assets/05-http-targets.png)
 
 列表按**系统名分组**（名称中第一个 `-` 之前的部分即系统名，无分隔符归入「未分组」）。
 列含义：
@@ -314,7 +314,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 点击「**+ 新建检查项**」（`/projects/<slug>/targets/new`）。
 
-![新建检查项](user-manual/images/05b-http-new.png)
+![新建检查项](assets/05b-http-new.png)
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
@@ -356,7 +356,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 项目详情页 →「数据库巡检」区块 →「数据库巡检」标题链接（`/projects/<slug>/instances`）。
 
-![数据库巡检列表](user-manual/images/06-db-instances.png)
+![数据库巡检列表](assets/06-db-instances.png)
 
 列含义：名称、类型、主机、端口、用户名、数据库、**密码（只显示「已设置」，永不回显明文）**、状态、操作。
 
@@ -364,7 +364,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 点击「**+ 新建数据库巡检**」（`/projects/<slug>/instances/new`）。
 
-![新建数据库巡检](user-manual/images/06b-db-new.png)
+![新建数据库巡检](assets/06b-db-new.png)
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
@@ -420,7 +420,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 按项目 / 实例查看 MySQL 慢查询历史与趋势（`/projects/<slug>/slow-sql`）。
 
-![慢 SQL 监控](user-manual/images/21-slow-sql.png)
+![慢 SQL 监控](assets/21-slow-sql.png)
 
 ### 使用方式
 
@@ -445,7 +445,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 项目详情页 →「数据库结构对比」区块 →「打开结构对比 →」
 （`/projects/<slug>/db-tools`）。
 
-![数据库结构对比](user-manual/images/17-db-tools.png)
+![数据库结构对比](assets/17-db-tools.png)
 
 ### 10.2 使用步骤
 
@@ -485,7 +485,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 项目详情页 →「主机巡检」区块 →「主机巡检」标题链接
 （`/projects/<slug>/monitoring`）。
 
-![主机巡检](user-manual/images/07-host-monitoring.png)
+![主机巡检](assets/07-host-monitoring.png)
 
 页面自上而下：
 
@@ -520,7 +520,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 点击「**+ 新增主机**」（`/projects/<slug>/monitoring/hosts/new`）。
 
-![新增主机](user-manual/images/08-host-new.png)
+![新增主机](assets/08-host-new.png)
 
 | 字段 | 必填 | 可选值 / 说明 |
 | --- | --- | --- |
@@ -561,7 +561,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 **基本信息 + SSH 凭据：**
 
-![主机详情](user-manual/images/09-host-detail.png)
+![主机详情](assets/09-host-detail.png)
 
 - 「**生效来源**」告诉你当前用的是**项目默认**还是**本机覆盖**；
 - 本机覆盖区可以设置本机专属的用户名 / 端口 / 密码 / 私钥路径，
@@ -569,14 +569,14 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 **趋势图（最近 7 天 / 30 天）：**
 
-![主机趋势图](user-manual/images/09b-host-detail-history.png)
+![主机趋势图](assets/09b-host-detail-history.png)
 
 包含内存使用率、磁盘使用率等趋势折线，并给出「较窗口起点」的对比表
 （窗口起点、最新、绝对变化、变化率）。
 
 **历史快照：**
 
-![主机历史快照](user-manual/images/09c-host-detail-snapshots.png)
+![主机历史快照](assets/09c-host-detail-snapshots.png)
 
 逐次采集的明细表：采集时间、CPU 核数、内存容量、磁盘容量、CPU 使用率、
 内存使用率、INODE 使用率、磁盘使用率、CPU 平均负载、文本指标（系统 / 内核 /
@@ -587,7 +587,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 **立即采集（按项目，全部已启用主机）：** 主机巡检页 →「立即采集」
 （`/projects/<slug>/monitoring/collect`）。
 
-![采集主机指标](user-manual/images/11-host-collect.png)
+![采集主机指标](assets/11-host-collect.png)
 
 勾选要采集的主机（默认全部已启用），点击「**立即采集**」。
 
@@ -600,7 +600,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 主机巡检页 →「对比全部主机 →」（`/projects/<slug>/monitoring/compare`）。
 
-![主机对比](user-manual/images/10-host-compare.png)
+![主机对比](assets/10-host-compare.png)
 
 - 默认按「**磁盘使用率(根分区,%)**」降序，该列没数据的主机排在最后；
 - 点表头可换一列排序；
@@ -700,7 +700,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 每次巡检生成一个**轮次**（`/runs/<id>`）。
 
-![巡检轮次详情](user-manual/images/16-run-detail.png)
+![巡检轮次详情](assets/16-run-detail.png)
 
 显示：轮次编号、类型、发起人、开始时间、状态（含 `正常 (2/2)` 形式的计数）
 与完成时间，以及报告入口：
@@ -776,7 +776,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 ### 15.2 历史报告（按日归档）
 
-![历史报告](user-manual/images/15-reports-list.png)
+![历史报告](assets/15-reports-list.png)
 
 - 只列**认得出日期**的报告（如 `项目名_2026-10-01.html`）；
 - 每天一份、当天重跑会**覆盖**；
@@ -787,7 +787,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 点击「**预览**」在新窗口打开：
 
-![报告预览](user-manual/images/16b-report-preview.png)
+![报告预览](assets/16b-report-preview.png)
 
 报告结构（V2 概览区）：
 
@@ -811,7 +811,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 主机巡检页 →「**周巡检报告**」卡片 →「**预览周报**」或「**下载 Excel**」。
 
-![周巡检报告](user-manual/images/22-weekly-report.png)
+![周巡检报告](assets/22-weekly-report.png)
 
 | 项 | 说明 |
 | --- | --- |
@@ -830,7 +830,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 主机巡检页 →「**预览报告**」/「**下载报告**」。
 
-![主机巡检报告](user-manual/images/23-host-report.png)
+![主机巡检报告](assets/23-host-report.png)
 
 ### 15.6 下载
 
@@ -888,7 +888,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 顶部导航「**用户**」（`/admin/users`）。
 
-![用户管理](user-manual/images/12-user-management.png)
+![用户管理](assets/12-user-management.png)
 
 **新建用户**：
 
@@ -909,7 +909,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 顶部导航「**项目授权**」（`/admin/grants`）。
 
-![项目授权](user-manual/images/13-project-grants.png)
+![项目授权](assets/13-project-grants.png)
 
 授权是**逐项目**的：同一个用户在不同项目里可以是不同角色。
 
@@ -924,7 +924,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 顶部导航「**审计**」（`/admin/audit`）。
 
-![审计日志](user-manual/images/14-audit.png)
+![审计日志](assets/14-audit.png)
 
 记录列：时间、操作、操作者、对象、项目、IP。
 
@@ -947,7 +947,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 顶部导航「**关于**」（`/about`）。
 
-![关于](user-manual/images/19-about.png)
+![关于](assets/19-about.png)
 
 显示：版本、构建时间、提交号、Python 版本、数据库 schema 版本、
 **数据目录**、**报告目录**、**密钥指纹**。
@@ -958,7 +958,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机，产出一份**自包含的 HTM
 
 右上角「**个人设置**」（`/me`）。
 
-![个人设置](user-manual/images/20-me.png)
+![个人设置](assets/20-me.png)
 
 - **账号信息**：用户名、显示名、角色、上次登录；
 - **修改密码**：当前密码 + 新密码 + 确认新密码。

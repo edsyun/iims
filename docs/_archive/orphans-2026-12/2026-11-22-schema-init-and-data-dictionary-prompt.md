@@ -5,7 +5,7 @@
 
 # 任务
 基于当前仓库最新的迁移脚本，重建两份交付物：
-1. **建库 / 表结构初始化脚本**：`docs/reference/iims-schema.sql`
+1. **建库 / 表结构初始化脚本**：`docs/assets/iims-schema.sql`
 2. **数据字典**：`docs/reference/iims-data-dictionary.md`
 
 当 schema 有新迁移（例如新增 0039）时，重跑本提示词即可让两份产物与代码对齐。
@@ -43,7 +43,7 @@ PY
 `PRAGMA table_info` 与索引集合；两者应完全一致（表名、列、类型、外键、索引）。
 不一致时以**迁移重放结果为准**，并 difflib 定位差异——真实库可能是迁移前的旧库。
 
-# 三、生成建库脚本 `docs/reference/iims-schema.sql`
+# 三、生成建库脚本 `docs/assets/iims-schema.sql`
 把第二节的 `rows` 按 `sql` 逐条输出成 `CREATE ...;`，并组装成自包含 SQL 文件：
 
 1. **头部注释**必须写明：用途（新建空库 / 灾难恢复 / 离线审阅）、权威来源
@@ -105,6 +105,6 @@ PY
 - **语境消歧优先**：同名列跨表含义不同时，以表级语境为准，禁止全局套用单一注释。
 
 # 交付
-1. `docs/reference/iims-schema.sql` —— 自包含建库脚本，可执行、可离线审阅。
+1. `docs/assets/iims-schema.sql` —— 自包含建库脚本，可执行、可离线审阅。
 2. `docs/reference/iims-data-dictionary.md` —— 全表全列数据字典，含分组 / 外键 / 索引 / 字段说明。
 3. 本报告：schema_version、表/列/索引数量、两份产物的验证结论。

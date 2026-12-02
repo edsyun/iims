@@ -42,7 +42,7 @@
 | # | 前置 | 核对方式 | 与本手册的差异 |
 | --- | --- | --- | --- |
 | 1 | `edge_json` 已上线 | `sudo tail -1 /data/openresty/logs/access.jsonl \| python3 -m json.tool` 合法 | 相同 |
-| 2 | Doris 表已建 | `DESC demo_db.log_ngx_access;` 列与 DDL 对齐（[建表 SQL](20261115log_ngx_access建表与授权.sql)） | 相同 |
+| 2 | Doris 表已建 | `DESC demo_db.log_ngx_access;` 列与 DDL 对齐（[建表 SQL](../assets/20261115log_ngx_access建表与授权.sql)） | 相同 |
 | 3 | 采集账号已建 | `SHOW GRANTS FOR u_dfr;` 仅 demo_db 的 LOAD_PRIV | **复用同一个账号 `u_dfr`@`'%'`**（Vector 手册 §2 实踩结论：host 必须为 `%`，SNAT 漂移）；不要按建表 SQL 里的 `ngx_writer`@IP 旧草案建号 |
 | 4 | 网络：入口机 → FE 30080 可达 | `curl http://<fe>:30080/api/health` | 相同（FE HTTP 8030 → NodePort 30080；9030→30030 是 MySQL 查询端口，别混） |
 | 5 | **filebeat-doris 二进制介质** | 本手册 §2 | 新增项：内网需外网机下载后拷入 |

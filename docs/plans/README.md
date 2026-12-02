@@ -5,4 +5,4 @@
 
 - 命名：`YYYY-MM-DD-主题-planning.md` / `-plan.md`；执行 / 核对报告用 `-report.md`。
 - **公开仓不携带本目录**（内部决策细节）；排除清单见
-  [`2026-11-23-public-exclusions.yml`](2026-11-23-public-exclusions.yml)。
+  [`2026-11-23-public-exclusions.yml`](../assets/2026-11-23-public-exclusions.yml)。

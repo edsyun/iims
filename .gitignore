@@ -72,11 +72,6 @@ AGENTS.md.backup.*
 /docs/reference/mysql/lowsql.261119/
 .coverage
 
-# 代码知识索引 PoC 的生成物（可用 graphify / DeepWiki 重新生成，不入库）
-/docs/poc/graphify-input/
-/docs/poc/graphify-full/
-/docs/poc/deepwiki-mini-repo/
-
 # 代码知识索引部署（deploy/kb）：渲染产物与索引缓存不入库。
 # 其中的 .env 已被上面的 `.env` 规则覆盖（该规则匹配任意层级）。
 /deploy/kb/.kb-runtime/

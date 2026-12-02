@@ -3,7 +3,7 @@
 > 用途：对一个已合入的安全增量（身份、权限、审计、密钥）做**只读评审**，产出可执行的修订建议。
 > 适用：像 M1 组合鉴别、M2 职责分离这类跨 `auth / DAO / 路由 / 迁移 / 测试` 的改动。
 > 默认只评审、不改代码；用户明确要求修复时，再按“一次一个发现 + 一条负向用例”执行。
-> 本轮产物：[M1/M2 评审报告](../plans/2026-12-02-m1-m2-security-code-review.md)、[无人值守修订提示词](2026-12-02-security-remediation-unattended-prompt.md)、[修订执行报告](../plans/2026-12-02-m1-m2-security-remediation-report.md)。
+> 本轮产物：[M1/M2 评审报告](../../plans/2026-12-02-m1-m2-security-code-review.md)、[无人值守修订提示词](../../prompts/2026-12-02-security-remediation-unattended-prompt.md)、[修订执行报告](../../plans/2026-12-02-m1-m2-security-remediation-report.md)。
 
 ## 0. 角色
 

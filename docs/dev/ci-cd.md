@@ -59,5 +59,5 @@ act_runner register --instance http://127.0.0.1:3001 --token <令牌> --name mac
 
 ## 6. 已知豁免（不视为失败）
 
-- `docs/user-guide/user-manual/images/` 28 张截图未逐张核验 → 排除清单默认排除。
+- `docs/user-guide/assets/` 28 张截图未逐张核验 → 排除清单默认排除（2026-12-02 从 `user-manual/images/` 收敛）。
 - ruff 扩展规则（I / UP / B…）未启用 → 存量 1762 条，清理单独立项后逐步放开。

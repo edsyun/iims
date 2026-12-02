@@ -1,9 +1,9 @@
 # user-guide —— 用户手册
 
-- 入口：[`user-manual.md`](user-manual.md)（配套 `user-manual.html` / `user-manual.css` 与
-  `user-manual/images/` 28 张实拍截图）
-- [`feature-list.html`](feature-list.html) / [`IIMS-系统功能清单.html`](IIMS-系统功能清单.html)：功能清单页
-- [`hosts.sample.json`](hosts.sample.json)：主机批量导入的字段示例（服务端不读它，权威是 SQLite 的 host_assets 表）
+- 入口：[`user-manual.md`](user-manual.md)（现行手册，Markdown 为唯一权威；28 张实拍截图与
+  样式、导入样例统一放在 [`assets/`](assets/)：`user-manual.css`、`hosts.sample.json` 等）
+- ~~功能清单 HTML / 系统功能清单 HTML~~：仍为 14 指标旧口径，已归档至
+  [`_archive/v1.0/user-guide-html/`](../_archive/v1.0/user-guide-html/)，不作为现行文档
 - 快速开始见根 [`README.md`](../../README.md)
 
 > 部分文件含内部信息，公开仓暂不携带（维护者按内部排除清单管理，脱敏核验通过后放开）。

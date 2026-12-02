@@ -37,7 +37,7 @@ docs/
 | 5 | `docs/reference/other/README.md` | 删除（内容并入 `_archive/README.md`） | reference 分类撤销 | 无 |
 
 新增（不在盘点基数内）：`docs/README.md`、5 份目录 README（designs / dev / plans / prompts /
-user-guide）、`scripts/check_doc_links.py`、`docs/plans/2026-11-23-public-exclusions.yml`。
+user-guide）、`scripts/check_doc_links.py`、`docs/assets/2026-11-23-public-exclusions.yml`。
 
 ## 3. 死引用清理清单（今日 ui/superpowers 删除的遗留）
 
@@ -53,7 +53,7 @@ user-guide）、`scripts/check_doc_links.py`、`docs/plans/2026-11-23-public-exc
 
 ## 4. 公开排除清单
 
-见 [`2026-11-23-public-exclusions.yml`](2026-11-23-public-exclusions.yml)（机器可读，提示词 3 直接消费）：
+见 [`2026-11-23-public-exclusions.yml`](../assets/2026-11-23-public-exclusions.yml)（机器可读，提示词 3 直接消费）：
 整目录排除 `plans/ prompts/ _archive/`；逐文件排除 6 designs + 6 dev + 4 user-guide + hosts.sample；
 `user-manual/images/` 28 张截图人工核验（提示词 2 E）通过前整目录排除。
 扫描口径：`tcc-cloud / 10.178. / 10.190. / 10.191. / 10.196. / cdf-hn / dfrhn / 中免`（含 10/8 内网段兜底）。

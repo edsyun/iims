@@ -17,7 +17,7 @@ exclude_files: []
 
 # 目录级待核验：逐张人工核验（提示词 2 E）通过前不公开
 exclude_dirs_review:
-  - docs/user-guide/user-manual/images/   # 28 张实拍截图（默认排除，最严口径）
+  - docs/user-guide/assets/   # 28 张实拍截图 + 样式/样例（默认排除，最严口径；2026-12-02 从 user-manual/images/ 收敛）
 
 # 仓库根部的连带处理
 root_notes:
