@@ -6,6 +6,6 @@
 
 2026-12-02 文档整理时从 `docs/user-guide/` 移入本目录，**仅供追溯，不作为现行文档**。
 
-现行用户手册以 [`docs/user-guide/user-manual.md`](../../user-guide/user-manual.md) 为唯一权威；
+现行用户手册以 [`docs/user-guide/user-manual.md`](../../../user-guide/user-manual.md) 为唯一权威；
 截图与样式在 `docs/user-guide/assets/`。若要恢复发布型 HTML，请先按当前代码重生成，
 不要直接复制这里的旧版本。
