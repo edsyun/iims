@@ -921,6 +921,60 @@ def test_duplicate_name_from_dao_rolls_back_new_project(
     assert _read_json(core_config.DATA_DIR / core_projects.PROJECTS_FILENAME, []) == []
 
 
+@pytest.mark.parametrize("mode", ["overwrite", "merge"])
+def test_existing_project_rollback_covers_all_tables_and_registry(
+    tmp_path, server_conn, master_key, mode,
+):
+    """元数据最后刷表失败时，较早写入的配置和已更新的注册表条目一起回滚。"""
+    from iims_server import agent_collect
+    from iims_server.dao import host_monitor as host_dao
+
+    _seed_server(server_conn, master_key, _LOCAL)
+    slug = _LOCAL[0]["slug"]
+    _seed_local_host(server_conn, slug, _PLAIN_TOKEN_IP_A)
+    host_dao.upsert_credential_override(
+        all_scope(), server_conn, slug, _PLAIN_TOKEN_IP_A,
+        username="local-ssh", password="测试口令", key_path=None, master_key=master_key,
+    )
+    source = _INCOMING[0]
+    bundle_path = _write_plain_bundle(tmp_path / "rollback-existing.iims.json", [{
+        **_plain_project(
+            source["name"], project_id=_LOCAL[0]["project_id"],
+            targets=source["targets"], instances=source["instances"],
+            customer=source["customer"], note=source["note"], share={"feishu_webhook": WEBHOOK},
+        ),
+        "host_assets": [
+            _plain_host(_PLAIN_TOKEN_IP_B, token_hash=agent_collect.hash_token(_plain_token("imported"))),
+        ],
+    }])
+    tracked = ("project", "http_target", "db_instance", "host_assets", "host_agent", "host_credential_override")
+
+    def snapshot():
+        return {
+            table: [dict(row) for row in server_conn.execute(f"SELECT * FROM {table}")]
+            for table in tracked
+        }
+
+    before = snapshot()
+    registry = core_config.DATA_DIR / core_projects.PROJECTS_FILENAME
+    original = registry.read_bytes()
+    server_conn.executescript("""
+        CREATE TRIGGER fail_import_metadata BEFORE UPDATE OF customer ON project
+        BEGIN SELECT RAISE(ABORT, '模拟元数据刷表失败'); END;
+    """)
+
+    with pytest.raises(core_bundle.BundleError, match="模拟元数据刷表失败") as exc:
+        bundle_import.apply(
+            bundle_path, passphrase=None, modes={_LOCAL[0]["project_id"]: mode},
+            scope=all_scope(), conn=server_conn, master_key=master_key,
+        )
+    assert "备份" in str(exc.value)
+    assert snapshot() == before
+    assert registry.read_bytes() == original
+    assert not server_conn.in_transaction
+    assert len(list((paths.data_dir() / "backups").glob("*/p-local1.json"))) == 1
+
+
 def test_import_rejects_oversized_file(tmp_path, server_conn, master_key):
     path = tmp_path / "big.iims"
     with path.open("wb") as handle:

@@ -65,7 +65,9 @@ __all__ = [
     "INSPECTION_LOCK",
     "PHASE_LABELS",
     "RunNotStoppableError",
+    "RunStart",
     "start_run",
+    "start_run_with_status",
     "request_stop",
     "get_run",
     "current_run_id",
@@ -76,7 +78,7 @@ logger = logging.getLogger(__name__)
 
 #: 全局并发 1（设计 D12）：同一时刻只允许一个巡检轮次在跑。
 #:
-#: ⚠️ **只有 `start_run` 碰这把锁**（非阻塞抢一次，抢到就一直持有到 `_worker` 收尾时释放）。
+#: 只有 `start_run_with_status` 获取这把锁，随后交给 worker 在退出时释放。
 #: 为什么不让 worker 自己 `with INSPECTION_LOCK:`：`threading.Lock` **不可重入**，请求线程
 #: 抢到之后 worker 再抢同一把会**永久死锁**——worker 卡在 `acquire`，行永远停在 ``running``
 #: （实测踩到过）。所以"谁能跑"的判定与"谁去跑"必须在同一个调用点完成。
@@ -92,8 +94,8 @@ INSPECTION_LOCK = threading.Lock()
 #: 否则报告里的 agent 主机参数是空的或旧的（2026-11-12 用户反馈）。
 #:
 #: ⚠️ 影响面（已接受的取舍）：等待发生在 worker 内、`INSPECTION_LOCK` 全程持有——
-#: 等待期间其它项目的一键巡检会被判忙跳过、定时巡检会记 error 留给明天，
-#: 即"其它巡检最多被推迟 90s"。纯 SSH / 无主机项目不进等待分支，零影响。
+#: 等待期间其它项目会被判忙，定时巡检可在宽限窗口内重试。
+#: 纯 SSH 或无主机项目不进等待分支。
 AGENT_REPORT_WAIT_SECONDS: float = 90.0
 #: 轮询间隔：待采槽 `host_agent.request_id` 被回传清空即视为该主机已上报。
 _AGENT_REPORT_POLL_SECONDS: float = 2.0
@@ -180,10 +182,16 @@ class RunResults:
 
 
 class RunNotStoppableError(RuntimeError):
-    """轮次不在 running 状态，无法停止（路由转 409）。"""
+    """轮次已结束、正在收尾或没有活动执行器（路由转 409）。"""
 
 
 # ---------- 同步路径 ----------
+
+
+@dataclass(frozen=True)
+class RunStart:
+    run_id: int
+    skipped: str = ""
 
 
 def start_run(
@@ -195,33 +203,49 @@ def start_run(
     ip: str = "",
     triggered_by: str = "manual",
 ) -> int:
-    """启动一轮巡检；返回 ``run_id``（抢不到锁时返回**被跳过**那一行的 id）。
+    """启动巡检，返回轮次 ID（正忙时返回 skipped 轮次的 ID 供详情页使用）。"""
+    return start_run_with_status(
+        slug, kind, user, conn=conn, ip=ip, triggered_by=triggered_by,
+    ).run_id
 
-    Args:
-        slug: 项目 slug。
-        kind: ``'http'`` / ``'db'``（后者只为「数据库巡检」主视图预留；
-            一键巡检仍一次跑齐应用 + 数据库 + 主机，见 `_worker`）。
-        user: 触发者 ``User``（或直接给 username 字符串——DAO 级测试就这么用）；
-            这里取 ``getattr(user, "username", user)`` 写 ``triggered_by``。
-        conn: 路由注入的每请求连接（同步路径专用）。
-        ip: 客户端 IP，进审计（带 ``project_id`` 的审计行必须同时有 ``user_id`` 与 ``ip``）。
-        triggered_by: ``"manual"``（页面按钮 / 测试）或 ``"scheduler"``（定时任务）。
-            定时轮次**没有操作者**（`user=None`），审计里以 ``detail.scheduled=True`` 标记，
-            这是"带 project_id 就必须凑齐 user_id + ip"那条口径的唯一例外。
-    """
+
+def start_run_with_status(
+    slug: str,
+    kind: str,
+    user,
+    *,
+    conn: sqlite3.Connection,
+    ip: str = "",
+    triggered_by: str = "manual",
+) -> RunStart:
+    """启动巡检并返回抢锁结果，供调度器区分已启动与被跳过。"""
     if kind not in ("http", "db"):
         raise ValueError(f"kind 必须是 'http' / 'db'，收到 {kind!r}")
     username = getattr(user, "username", user)
 
     run_id = runs_dao.create(slug=slug, kind=kind, triggered_by=username, conn=conn)
 
-    # "抢执行权"与"登记正在跑的轮次"必须在**同一个临界区**里：否则两个并发请求可能都看到
-    # 锁是空的、各自起一个 worker（一个跑、一个阻塞），就破了"全局并发 1"。
-    global _current_run_id
     user_id, detail = _audit_fields(user, kind, triggered_by=triggered_by)
+    reason = ""
     with _META_LOCK:
-        if not INSPECTION_LOCK.acquire(blocking=False):
-            # 重入：上一轮还在跑 → 本轮立刻收尾成 skipped（详情页会显示原因）。
+        if INSPECTION_LOCK.acquire(blocking=False):
+            global _current_run_id
+            _current_run_id = run_id
+            try:
+                stop_event = threading.Event()
+                _stop_events[run_id] = stop_event
+                threading.Thread(
+                    target=_worker,
+                    args=(run_id, slug, kind, stop_event),
+                    name=f"inspection-run-{run_id}",
+                    daemon=True,
+                ).start()
+            except Exception:
+                _release_run_locked(run_id)
+                with db.transaction(conn):
+                    conn.execute(_FINISH_FAILED_SQL, ("fail", run_id))
+                raise
+        else:
             busy = _current_run_id
             reason = (
                 f"上一轮巡检还在跑（run_id={busy}），本轮已跳过"
@@ -229,27 +253,6 @@ def start_run(
                 else "巡检执行器正忙，本轮已跳过"
             )
             runs_dao.mark_skipped(run_id, reason, conn=conn)
-            audit_dao.record(
-                conn,
-                action="start_manual_inspection",
-                user_id=user_id,
-                object_type="run",
-                object_id=str(run_id),
-                project_id=slug,
-                detail=detail,
-                ip=ip,
-            )
-            return run_id
-
-        _current_run_id = run_id
-        stop_event = threading.Event()
-        _stop_events[run_id] = stop_event
-        threading.Thread(
-            target=_worker,
-            args=(run_id, slug, kind, stop_event),
-            name=f"inspection-run-{run_id}",
-            daemon=True,
-        ).start()
 
     audit_dao.record(
         conn,
@@ -261,7 +264,7 @@ def start_run(
         detail=detail,
         ip=ip,
     )
-    return run_id
+    return RunStart(run_id, skipped=reason)
 
 
 def request_stop(
@@ -274,14 +277,16 @@ def request_stop(
     """协同停止：置 ``stop_requested`` + set Event。
 
     Raises:
-        RunNotStoppableError: 轮次不在 ``running``（路由转 409）。
+        RunNotStoppableError: 轮次没有可用的停止入口（路由转 409）。
     """
-    row = runs_dao.get(internal_scope(), run_id, conn=conn)
-    if row["status"] != "running":
-        raise RunNotStoppableError(f"轮次 #{run_id} 当前状态是 {row['status']}，不能停止")
-    runs_dao.request_stop(run_id, conn=conn)
-    event = _stop_events.get(run_id)
-    if event is not None:
+    with _META_LOCK:
+        row = runs_dao.get(internal_scope(), run_id, conn=conn)
+        if row["status"] != "running":
+            raise RunNotStoppableError(f"轮次 #{run_id} 当前状态是 {row['status']}，不能停止")
+        event = _stop_events.get(run_id)
+        if event is None:
+            raise RunNotStoppableError(f"轮次 #{run_id} 已进入收尾或没有活动的执行器，不能停止")
+        runs_dao.request_stop(run_id, conn=conn)
         event.set()
     user_id, detail = _audit_fields(user, row["kind"])
     audit_dao.record(
@@ -329,22 +334,36 @@ def live_progress(run_id: int) -> dict | None:
 # ---------- 异步路径（worker 线程体） ----------
 
 
-def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> None:
-    """后台线程体：自开连接、跑引擎、落盘、写终态。**绝不**把异常抛出线程。
+class _InspectionStopped(Exception):
+    """在阶段交界响应协同停止。"""
 
-    ⚠️ **不碰 `INSPECTION_LOCK`**：那是请求线程抢的（见模块级锁的说明）。
-    """
-    conn = db.connect(paths.db_file())
-    progress = _Progress(run_id, conn)
-    # 登记进实时明细进度注册表（`/runs/{id}/status.json` 轮询读它）；
-    # 与 `_stop_events` 同锁，worker 收尾时在 finally 里清理。
-    with _META_LOCK:
-        _RUN_PROGRESS[run_id] = progress
+
+def _check_stop(stop_event: threading.Event) -> None:
+    if stop_event.is_set():
+        raise _InspectionStopped
+
+
+def _release_run_locked(run_id: int) -> None:
+    """持有 _META_LOCK 时回收本轮登记并释放执行权。"""
+    global _current_run_id
+    if _current_run_id == run_id:
+        _current_run_id = None
+        _stop_events.pop(run_id, None)
+        _RUN_PROGRESS.pop(run_id, None)
+        INSPECTION_LOCK.release()
+
+
+def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> None:
+    """后台线程自开连接、跑引擎、落盘、写终态并归还执行权。"""
+    conn = None
     started = time.monotonic()
-    # 链路第一环（2026-11-08 日志设计 §6）：轮次的开始在日志里可见——此前只有失败才打，
-    # 正常轮次完全不可见，无法回答"这轮跑了多久"。
-    logger.info("巡检轮次 #%s 开始：项目=%s 类型=%s", run_id, slug, kind)
     try:
+        conn = db.connect(paths.db_file())
+        progress = _Progress(run_id, conn)
+        with _META_LOCK:
+            _RUN_PROGRESS[run_id] = progress
+        logger.info("巡检轮次 #%s 开始：项目=%s 类型=%s", run_id, slug, kind)
+        _check_stop(stop_event)
         # **一键巡检 = 一次运行里跑齐三项**（用户口径）：应用巡检、数据库巡检、主机指标。
         # `kind` 只决定报告的"主视图"（合并报告里三块都在），不再决定"跑哪个引擎"。
         http_items = _load_items(slug, "http", conn)
@@ -357,11 +376,7 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
             kind, http_items, stop_event.is_set, progress=progress, db_items=db_items,
             slow_sql_window=settings_dao.get(conn, "slow_sql_window"),
         )
-        if stop_event.is_set():
-            # 停止 = 用户主动放弃：**不落盘**（设计 D20：停止后不产生误导性报告）
-            logger.info("巡检轮次 #%s 已被用户停止（不落盘），耗时 %.0f 秒", run_id, time.monotonic() - started)
-            _finish(run_id, "stopped", "", conn)
-            return
+        _check_stop(stop_event)
         progress.finish()  # 收尾：把 done 推到最后（见方法说明）
         # 一次巡检 = HTTP/DB + **主机**：主机采一份最新的并进同一份报告（用户拍板的"一键巡检"）。
         # 主机采集失败**绝不**把整轮判成 fail —— 单向降级（AGENTS.md §4 第 2 条），
@@ -370,6 +385,7 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         hosts = collect_hosts_for_report(
             slug, conn, should_stop=lambda: stop_event.is_set()
         )
+        _check_stop(stop_event)
         # Flink CDC 链路（2026-11-08 Flink 巡检设计，车道 a）：**轮次车道是唯一判级点**——
         # dispatch(run_id=…) 会判级并落 `flink_check`；采集/判级失败**绝不**拖垮巡检
         # （单向降级），原因进报告说明。flink 链路的 `verdict='fail'` 计入整轮结论，
@@ -398,6 +414,7 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         except Exception:  # noqa: BLE001 —— Flink 采集绝不拖垮巡检
             logger.exception("Flink 链路采集失败（不影响巡检结果）")
             flink_note = "Flink 链路采集过程出错（本轮跳过，不影响其它巡检项）"
+        _check_stop(stop_event)
         # RocketMQ 集群（2026-11-09 RocketMQ 巡检设计，车道 a）：与 Flink 同构——
         # 轮次车道是唯一判级点；采集/判级失败绝不拖垮巡检（单向降级）；
         # verdict='fail' 计入整轮结论，走既有的轮次异常通知，不新增通知链路。
@@ -428,6 +445,7 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         # K8s 集群（0024 / k8s_verdict 表契约，车道 a）：与 Flink/RocketMQ 同构——
         # 轮次车道是唯一判级点；采集/判级失败绝不拖垮巡检（单向降级）；
         # verdict='fail' 计入整轮结论，走既有的轮次异常通知，不新增通知链路。
+        _check_stop(stop_event)
         k8s_results: list[tuple] = []
         k8s_fails = 0
         k8s_note = ""
@@ -460,7 +478,11 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         )
         # 告警检测：检查主机 / DB / Flink / RocketMQ / K8s 指标与 HTTP 证书剩余天数
         # 是否超阈值，触发告警记录与通知
-        progress.set_phase("finalize")
+        # 收尾会写告警和报告。在同一把锁下关闭停止入口，避免漏掉已受理的停止。
+        with _META_LOCK:
+            _check_stop(stop_event)
+            _stop_events.pop(run_id, None)
+            progress.set_phase("finalize")
         try:
             alert_result = alert_engine.process_alerts_for_run(
                 conn, slug, run_id, hosts, db_report=result.db,
@@ -543,22 +565,21 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
             logger.exception("运维待办生成失败（不影响巡检结果）：项目=%s 轮次=%s", slug, run_id)
         # 通知放在**终态提交之后**：先让结论可见，再尽力推送（推不出去也不能影响巡检）。
         _notify(run_id, conn)
-    except Exception:  # noqa: BLE001 —— worker 绝不把异常抛出线程之外
+    except _InspectionStopped:
+        logger.info("巡检轮次 #%s 已停止（不落盘），耗时 %.0f 秒", run_id, time.monotonic() - started)
+        try:
+            _finish(run_id, "stopped", "", conn)
+        except Exception:  # noqa: BLE001 —— 再开连接尝试写终态
+            logger.exception("巡检轮次 #%s 停止时写入终态失败", run_id)
+            _finish_safely(run_id, "stopped")
+    except Exception:  # noqa: BLE001 —— worker 异常走兜底终态
         logger.exception("巡检轮次 #%s 执行失败", run_id)
         _finish_safely(run_id, "fail")
     finally:
-        global _current_run_id
         with _META_LOCK:
-            if _current_run_id == run_id:
-                _current_run_id = None
-            _stop_events.pop(run_id, None)
-            # 实时明细注册表随轮次收尾清理（终态明细从 item_result 渲染，不再需要它）。
-            # 漏掉会让 `_RUN_PROGRESS` 只增不减（守卫测试钉住）。
-            _RUN_PROGRESS.pop(run_id, None)
-            # 执行权必须**无条件**还回去：即使上面的终态写入也失败了，也不能让锁永远锁着。
-            if INSPECTION_LOCK.locked():
-                INSPECTION_LOCK.release()
-        conn.close()
+            _release_run_locked(run_id)
+        if conn is not None:
+            conn.close()
 
 
 def _finish_safely(run_id: int, status: str) -> None:
@@ -569,7 +590,8 @@ def _finish_safely(run_id: int, status: str) -> None:
             with db.transaction(conn):
                 conn.execute(_FINISH_FAILED_SQL, (status, run_id))
             # 兜底失败也是"巡检异常"，同样通知（通知自己出错由 `_notify` 吞掉）
-            _notify(run_id, conn)
+            if status == "fail":
+                _notify(run_id, conn)
         finally:
             conn.close()
     except Exception:  # noqa: BLE001
@@ -1132,7 +1154,7 @@ def collect_hosts_for_report(
     数据要等主机心跳回传（≤1 分钟）。有被下发的主机（``pending``）时，本函数轮询
     待采槽 ``host_agent.request_id`` 是否已清空（回传完成即清空，TTL 内必然有效），
     全部清空提前结束、超时（``wait_seconds``）则逐台降级写明；等待期间用户点停止
-    （``should_stop``）也会立即中断等待、照常走完流程。纯 SSH / 无主机项目
+    （``should_stop``）会中断等待，由 worker 结束本轮，不生成报告。纯 SSH / 无主机项目
     ``pending`` 为空，完全不进等待分支。``wait_seconds``/``poll_seconds`` 传
     ``None`` 时取模块常量（**运行时取**，测试 monkeypatch 常量即生效——写成
     签名默认值会在 ``def`` 时绑死）。

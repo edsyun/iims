@@ -9,9 +9,7 @@
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
 {% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
 
-<section class="card">
-  <h2>申请（最近 200 条）</h2>
-  {% if approvals %}
+{% macro approval_table(approvals) %}
   <div class="tbl-wrap"><table class="table">
     <thead>
       <tr><th>类型</th><th>目标</th><th>申请人</th><th>状态</th><th>提交时间</th><th>到期时间</th><th>说明</th><th class="col-actions">操作</th></tr>
@@ -54,8 +52,30 @@
       {% endfor %}
     </tbody>
   </table></div>
+{% endmacro %}
+
+<section class="card">
+  <h2>待审批</h2>
+  {% if pending_approvals %}
+    {{ approval_table(pending_approvals) }}
   {% else %}
-  <p class="muted">还没有审批申请。</p>
+    <p class="muted">没有待审批申请。</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>审批历史</h2>
+  {% if approval_history %}
+    {{ approval_table(approval_history) }}
+  {% else %}
+    <p class="muted">本页没有审批记录。</p>
+  {% endif %}
+  {% if history_page > 1 or history_has_next %}
+  <nav class="card-actions" aria-label="审批历史分页">
+    {% if history_page > 1 %}<a href="?page={{ history_page - 1 }}">← 上一页</a>{% endif %}
+    <span class="muted">第 {{ history_page }} 页</span>
+    {% if history_has_next %}<a href="?page={{ history_page + 1 }}">下一页 →</a>{% endif %}
+  </nav>
   {% endif %}
 </section>
 {% endblock %}

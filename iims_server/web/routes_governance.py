@@ -15,8 +15,9 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime
 
-from fastapi import APIRouter, Depends, Form, Request
+from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import RedirectResponse
 
 from .. import global_roles, mfa, rbac
@@ -96,11 +97,7 @@ def _duties_page(
     users = users_dao.list_directory(conn)
     duty_holders = global_roles.holders(conn)
     holders_by_id = {holder.user_id: holder for holder in duty_holders}
-    pending = [
-        row
-        for row in approvals_dao.list_recent(conn, limit=200)
-        if row.display_status() == approvals_dao.STATUS_PENDING
-    ]
+    pending = approvals_dao.list_active(conn)
     names = {row.id: row.username for row in users}
     return render(
         request,
@@ -187,10 +184,14 @@ def request_duty_change(
     )
 
 
+_APPROVAL_HISTORY_PAGE_SIZE = 50
+
+
 def _approvals_page(
     request: Request,
     conn: sqlite3.Connection,
     *,
+    history_page: int = 1,
     error: str = "",
     message: str = "",
 ):
@@ -200,39 +201,44 @@ def _approvals_page(
         rbac.Capability.APPROVE_IDENTITY_REQUEST
         in getattr(request.state, "capabilities", frozenset())
     )
-    rows = []
-    for row in approvals_dao.list_recent(conn, limit=200):
-        status = row.display_status()
-        rows.append(
-            {
-                "id": row.id,
-                "kind_label": _KIND_LABELS.get(row.kind, row.kind),
-                "target": (
-                    names.get(row.target_user_id, "已删除用户")
-                    if row.target_user_id
-                    else "—"
-                ),
-                "requester": names.get(row.requested_by, "已删除用户"),
-                "status": status,
-                "created_at": row.created_at,
-                "expires_at": row.expires_at,
-                "note": row.note,
-                "decision_note": row.decision_note,
-                "role_code": row.payload.get("role_code", ""),
-                "can_act": (
-                    can_approve
-                    and status == approvals_dao.STATUS_PENDING
-                    and row.requested_by != user.id
-                    and row.target_user_id != user.id
-                ),
-            }
-        )
+    now = datetime.now().astimezone()
+    page_size = _APPROVAL_HISTORY_PAGE_SIZE
+    history = approvals_dao.list_history(
+        conn, now=now, limit=page_size + 1, offset=(history_page - 1) * page_size,
+    )
+
+    def view(row: approvals_dao.ApprovalRow, *, pending: bool) -> dict:
+        return {
+            "id": row.id,
+            "kind_label": _KIND_LABELS.get(row.kind, row.kind),
+            "target": (
+                names.get(row.target_user_id, "已删除用户")
+                if row.target_user_id
+                else "—"
+            ),
+            "requester": names.get(row.requested_by, "已删除用户"),
+            "status": approvals_dao.STATUS_PENDING if pending else row.display_status(now),
+            "created_at": row.created_at,
+            "expires_at": row.expires_at,
+            "note": row.note,
+            "decision_note": row.decision_note,
+            "role_code": row.payload.get("role_code", ""),
+            "can_act": (
+                can_approve
+                and pending
+                and row.requested_by != user.id
+                and row.target_user_id != user.id
+            ),
+        }
+
     return render(
         request,
         "admin_approvals.html",
         active="admin_approvals",
-        approvals=rows,
-        can_approve=can_approve,
+        pending_approvals=[view(row, pending=True) for row in approvals_dao.list_active(conn, now=now)],
+        approval_history=[view(row, pending=False) for row in history[:page_size]],
+        history_page=history_page,
+        history_has_next=len(history) > page_size,
         error=error,
         message=message,
     )
@@ -241,10 +247,11 @@ def _approvals_page(
 @router.get("/approvals", dependencies=_REQUIRE_APPROVALS_VIEW)
 def approvals_page(
     request: Request,
+    page: int = Query(1, ge=1, le=1_000_000),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
     """审批记录：系统管理员审批；安全管理员只读自己/全部申请的进度。"""
-    return _approvals_page(request, conn)
+    return _approvals_page(request, conn, history_page=page)
 
 
 @router.post("/approvals/{approval_id}/approve", dependencies=_REQUIRE_APPROVE)

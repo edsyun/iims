@@ -526,7 +526,7 @@ def replace_all(
 
     ts = now_text(now)
     try:
-        with db.transaction(conn):
+        with db.composable_transaction(conn):
             # 项目检查与整组写入**同一层事务**（评审 F4）：检查放事务外时，并发删项目
             # 会让 INSERT 撞外键、裸的 IntegrityError 直接 500。
             _require_project(conn, project_id)
@@ -572,7 +572,7 @@ def merge_by_name(
 
     ts = now_text(now)
     try:
-        with db.transaction(conn):
+        with db.composable_transaction(conn):
             # 项目检查与本地行 SELECT 都搬进事务（评审 F4）：放外面时并发删项目/删行
             # 会让后续 INSERT 撞外键，裸的 IntegrityError 直接 500。
             _require_project(conn, project_id)

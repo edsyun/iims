@@ -436,7 +436,7 @@ def update_metadata(
         _replace_json_fields(project_id, customer=new_customer, note=new_note)
 
     # ② 表侧：每条 UPDATE 显式刷 updated_at
-    with db.transaction(conn):
+    with db.composable_transaction(conn):
         conn.execute(
             "UPDATE project SET name=?, customer=?, note=?, enabled=?, updated_at=?"
             " WHERE slug=?",
@@ -527,7 +527,7 @@ def set_webhook_enc(
             token, key, record_id=WEBHOOK_RECORD_ID, project_id=project_id
         )
 
-    with db.transaction(conn):
+    with db.composable_transaction(conn):
         conn.execute(
             "UPDATE project SET feishu_webhook_enc=?, updated_at=? WHERE slug=?",
             (encrypted, now_text(now), project_id),
@@ -567,7 +567,7 @@ def set_wecom_webhook_enc(
         encrypted = secretstore.encrypt_secret(
             token, key, record_id=WECOM_WEBHOOK_RECORD_ID, project_id=project_id
         )
-    with db.transaction(conn):
+    with db.composable_transaction(conn):
         conn.execute(
             "UPDATE project SET wecom_webhook_enc=?, updated_at=? WHERE slug=?",
             (encrypted, now_text(now), project_id),

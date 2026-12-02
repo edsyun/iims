@@ -21,6 +21,7 @@ __all__ = [
     "schema_version",
     "migrate",
     "transaction",
+    "composable_transaction",
 ]
 
 
@@ -55,8 +56,8 @@ def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
 
     **不可嵌套**：里面再开一层会直接 ``OperationalError: cannot start a transaction
     within a transaction``，而且异常穿出外层时会把外层事务一起回滚。约定是
-    "一个 DAO 函数一层事务，不在事务里调用别的 DAO 函数"（S1 的调用点都遵守）；
-    真需要嵌套时得改用 ``SAVEPOINT``，那是 S2 的事。
+    "一个 DAO 函数一层事务"。配置包导入中需要组合的 DAO 写入使用
+    :func:`composable_transaction` 显式设定保存点。
 
     另外：**不要在事务里调用 ``migrate()``**——``executescript`` 会先把挂起事务提交掉，
     于是外层事务被悄悄提前提交（这与上面那个"迁移失败要显式回滚"的坑同源）。
@@ -64,11 +65,27 @@ def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield conn
+        conn.commit()
     except BaseException:
         conn.rollback()
         raise
-    else:
-        conn.commit()
+
+
+@contextmanager
+def composable_transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """供配置包导入复用选定的 DAO 写入方法；外层事务仍掌握提交权。"""
+    if not conn.in_transaction:
+        with transaction(conn):
+            yield conn
+        return
+    conn.execute("SAVEPOINT dao_write")
+    try:
+        yield conn
+    except BaseException:
+        conn.execute("ROLLBACK TO dao_write")
+        raise
+    finally:
+        conn.execute("RELEASE dao_write")
 
 
 def schema_version(conn: sqlite3.Connection) -> int:
