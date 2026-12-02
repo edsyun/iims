@@ -1,7 +1,7 @@
 # deploy/kb —— 代码知识索引（DeepWiki-Open + 本地 omlx）
 
 在浏览器里对**本仓库代码**提问：RAG 检索 → 本地模型作答，回答带文件依据和 Mermaid 图。
-用来替代"翻设计文档猜实现"，专治文档与代码不一致（PoC 实证见 [`output/poc/PoC-实测报告.md`](../../output/poc/PoC-实测报告.md)）。
+用来替代"翻设计文档猜实现"，专治文档与代码不一致（PoC 实证见 [`docs/poc/PoC-实测报告.md`](../../docs/poc/PoC-实测报告.md)）。
 
 **这里共享的是配置，不是服务**：每人用自己的机器起一个容器、各自建一次索引。
 真正的"一次部署全组用"需要一台常驻主机，演进路径见 [`docs/dev/kb-index.md`](../../docs/dev/kb-index.md)。
@@ -62,8 +62,8 @@ deploy/kb/scripts/ask.sh "邮件发送失败怎么处理？" iims_server
 | 启动即崩，日志报 `openaipublic.blob.core.windows.net` 解析失败 | 镜像 import 期要下载 tiktoken 编码表（约 1.7MB）。在一台能上外网的机器起一次，把 `~/.kb-index/tiktoken/` 整个拷到同路径；之后离线也能起 |
 | 日志里出现 `OPENAI_API_KEY=` | 镜像自身行为，`logging` 已限 20m×2；排查完 `docker compose down` 重建容器 |
 
-## 与 `output/poc/` 的关系
+## 与 `docs/poc/` 的关系
 
-`output/poc/` 是 2026-12-02 的 PoC 现场证据（报告、问答原文、生成样例），**不再往里加东西**；
+`docs/poc/` 是 2026-12-02 的 PoC 现场证据（报告、问答原文、生成样例），**不再往里加东西**；
 其中 `run_deepwiki_poc.sh` 写死了当时的绝对路径，仅作历史留档，日常用本目录的 `scripts/`。
 两份 DeepWiki 配置已迁到本目录 `config/`。

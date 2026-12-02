@@ -147,7 +147,7 @@ docker run -p 8001:8001 -p 3000:3000 \
 
 ### 7.5 复现方式
 ```bash
-bash output/poc/run_deepwiki_poc.sh
+bash docs/poc/run_deepwiki_poc.sh
 ```
 脚本从 `.env` 读密钥（不打印、不落盘），自动起容器 + 等待就绪 + 发一次 RAG 问答。前端打开 `http://127.0.0.1:3000` 可交互式使用 Wiki / Ask / Deep Research。
 
@@ -188,7 +188,7 @@ Graphify 0.9.124（uv 安装 `graphifyy[openai]`）对**告警相关 6 个代码
 
 ### 产出位置
 
-`output/poc/graphify-input/graphify-out/` 下：`告警业务流程-中文.html`（推荐先看）、`graph.html`（交互式图谱）、`GRAPH_REPORT.md`（11 社区 + god nodes + 意外连接 + 无导入环）、`wiki/`（21 篇文章，入口 `index.md`）、`graph.json`（267K，可查询图）。
+`docs/poc/graphify-input/graphify-out/` 下：`告警业务流程-中文.html`（推荐先看）、`graph.html`（交互式图谱）、`GRAPH_REPORT.md`（11 社区 + god nodes + 意外连接 + 无导入环）、`wiki/`（21 篇文章，入口 `index.md`）、`graph.json`（267K，可查询图）。
 
 ---
 
@@ -250,7 +250,7 @@ graphify extract <dir> --backend openai --model Qwen3.6-35B-A3B-4bit \
 
 ### 11.5 本地版产出位置
 
-`output/poc/graphify-input/graphify-out/`：`告警业务流程-本地模型版.html`（18 章节 / 16 张 Mermaid 图）、`graph.html`、`GRAPH_REPORT.md`（41 社区）、`wiki/`（51 篇，入口 `index.md`）、`graph.json`。
+`docs/poc/graphify-input/graphify-out/`：`告警业务流程-本地模型版.html`（18 章节 / 16 张 Mermaid 图）、`graph.html`、`GRAPH_REPORT.md`（41 社区）、`wiki/`（51 篇，入口 `index.md`）、`graph.json`。
 
 ---
 

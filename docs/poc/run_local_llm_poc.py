@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PoC：用本地 omlx (OpenAI 兼容端点) 把代码转成业务流程说明。
 
-用法：python3 output/poc/run_local_llm_poc.py
+用法：python3 docs/poc/run_local_llm_poc.py
 配置从 /Users/zhangxc/workspace/pspprj/psp-iims/.env 读取（密钥不打印、不落盘）。
 """
 import json
@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = Path("/Users/zhangxc/workspace/pspprj/psp-iims/.env")
-OUT = ROOT / "output/poc/本地LLM生成-告警流程说明.md"
+OUT = ROOT / "docs/poc/本地LLM生成-告警流程说明.md"
 
 # 1) 读取配置
 cfg = {}

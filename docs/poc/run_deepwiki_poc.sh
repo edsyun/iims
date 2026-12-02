@@ -43,7 +43,7 @@ curl -s -N -X POST http://127.0.0.1:8001/chat/completions/stream \
   -H 'Content-Type: application/json' \
   --data-binary @- <<'JSON'
 {
-  "repo_url": "/repos/psp-iims/output/poc/deepwiki-mini-repo",
+  "repo_url": "/repos/psp-iims/docs/poc/deepwiki-mini-repo",
   "type": "local",
   "messages": [{"role": "user", "content": "告警抑制窗口是多久？判定条件是什么？"}],
   "provider": "openai",
