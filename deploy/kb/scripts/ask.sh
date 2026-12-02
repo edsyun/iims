@@ -32,8 +32,9 @@ print(json.dumps({
 PY
 )"
 
-# 首次提问会同步建索引，全仓可能数分钟，curl 不设总超时只在无数据时给个上限
-curl -sS -N --connect-timeout 10 --max-time 900 \
+# 首次提问会同步建索引：全仓 7.7 万行实测要十几分钟，所以默认给 30 分钟，
+# 可用 KB_ASK_TIMEOUT 覆盖（单位秒）。
+curl -sS -N --connect-timeout 10 --max-time "${KB_ASK_TIMEOUT:-1800}" \
   -X POST "http://127.0.0.1:$KB_API_PORT/chat/completions/stream" \
   -H 'Content-Type: application/json' \
   --data-binary "$payload"
