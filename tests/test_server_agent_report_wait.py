@@ -6,11 +6,12 @@
 是空的或旧的。修复：`collect_hosts_for_report` 在 dispatch 后**轮询等待**待采槽
 被回传清空（上限 ``executor.AGENT_REPORT_WAIT_SECONDS``），等不到则逐台降级写明。
 
-三个用例各钉一条口径（全部离线：`_sleep` 注入，绝不真等 90 秒）：
+用例各钉一条口径（全部离线：`_sleep` 注入，绝不真等 90 秒）：
 
 1. **数据按时到达** → 报告主机分区含本轮新值、note 为"已上报"口径；
 2. **超时降级** → 报告含逐台"仍未上报…最近一次采集数据"文案；
-3. **纯 SSH 不等待** → 注入的 ``_sleep`` 零调用（SSH-only 行为与耗时与现状一致）。
+3. **纯 SSH 不等待** → 注入的 ``_sleep`` 零调用。
+4. **等待期间停止** → 本轮标记为 stopped，不生成报告。
 
 测试手法沿用既有先例：`_run_core` / `_load_items` monkeypatch
 （tests/test_server_inspection.py）、`host_metrics` 直写（report_merge 的
@@ -19,6 +20,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from datetime import datetime
 
@@ -222,19 +224,33 @@ def test_ssh_only_run_never_waits(host_db, monkeypatch):
 
 
 def test_stop_during_wait_breaks_the_loop_promptly(host_db, monkeypatch):
-    """等待期间点停止 → 轮询及时中断、轮次照常走到终态（不挂死、不拖满窗口）。"""
-    from iims_server.dao import users as users_dao  # noqa: F401  （_seed_user 已用）
+    """等待 agent 上报时停止，轮次应及时退出且不落盘。"""
+    from tests.test_server_inspection import _await_registry_cleared
 
     conn, project = host_db
     user = _seed_user(conn)
     _add_agent_host(conn, project.slug, "10.0.0.4")
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
     monkeypatch.setattr(executor, "_run_core", _fake_engine)
+    collect = executor.collect_hosts_for_report
+    waiting, release = threading.Event(), threading.Event()
 
+    def fake_sleep(_seconds):
+        waiting.set()
+        assert release.wait(3)
+
+    def with_fake_sleep(*args, **kwargs):
+        return collect(*args, _sleep=fake_sleep, **kwargs)
+
+    monkeypatch.setattr(executor, "collect_hosts_for_report", with_fake_sleep)
     run_id = executor.start_run(project.slug, "http", user, conn=conn)
-    time.sleep(0.2)  # 让 worker 进入等待分支
-    executor.request_stop(run_id, conn=conn, user=user)
-    row = _wait(executor, run_id, conn, timeout=10.0)
-    assert row["status"] in ("ok", "stopped", "fail"), dict(row)
-    html = (paths.data_dir() / row["report_path"]).read_text(encoding="utf-8")
-    assert "仍未上报" in html, "停止中断等待后应按超时降级口径如实说明"
+    try:
+        assert waiting.wait(3), "轮次未进入 agent 等待阶段"
+        executor.request_stop(run_id, conn=conn, user=user)
+    finally:
+        release.set()
+    row = _wait(executor, run_id, conn)
+    _await_registry_cleared(run_id)
+    assert row["status"] == "stopped", dict(row)
+    assert row["report_path"] is None
+    assert not list((paths.reports_dir() / project.slug).glob("*.html"))

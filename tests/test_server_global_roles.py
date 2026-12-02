@@ -577,6 +577,45 @@ def test_r06_last_valid_duty_holder_cannot_be_removed(server_app):
         conn.close()
 
 
+def test_approvals_page_keeps_active_queue_separate_from_paginated_history(server_client, login):
+    from datetime import datetime, timedelta
+
+    from iims_server.dao import approvals
+    from tests.conftest import extract_csrf
+
+    reviewer = _make_user("queue-reviewer")
+    _assign_duty(reviewer.id, "system_admin")
+    now = datetime.now().astimezone()
+    conn = db.connect(paths.db_file())
+    try:
+        def create(approval_id, created, note=""):
+            return approvals.create_in_tx(
+                conn, approval_id=approval_id, kind="enable_user", target_user_id="other",
+                requested_by="requester", payload_json="{}", payload_hash="hash", note=note, now=created,
+            )
+
+        with db.transaction(conn):
+            create("live-request", now - timedelta(hours=1))
+            create("expired-request", now - timedelta(days=2), "较早过期的申请")
+            for i in range(201):
+                row = create(f"history-{i:03}", now, f"历史记录 {i:03}")
+                approvals.mark_rejected_in_tx(conn, row.id, decided_by=reviewer.id, now=now)
+    finally:
+        conn.close()
+    login(reviewer.username, "Secret123456")
+    first = server_client.get("/admin/approvals")
+    last = server_client.get("/admin/approvals?page=5")
+    for page in (first, last):
+        assert page.status_code == 200
+        assert '/admin/approvals/live-request/approve' in page.text
+        assert '/admin/approvals/expired-request/approve' not in page.text
+        assert extract_csrf(page.text)
+    assert 'href="?page=2"' in first.text
+    assert "历史记录 200" in first.text and "历史记录 000" not in first.text
+    assert "历史记录 000" in last.text and "历史记录 200" not in last.text
+    assert "较早过期的申请" in last.text
+
+
 # ---------- R07：最小管理投影与导入边界 ----------
 
 

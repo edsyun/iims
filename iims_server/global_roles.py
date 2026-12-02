@@ -439,6 +439,19 @@ def _mark_expired_in_tx(
     return True
 
 
+def expire_overdue(conn: sqlite3.Connection, *, now: datetime, batch_size: int = 500) -> int:
+    """定期终结到期申请，每批状态与审计在同一事务提交。"""
+    total = 0
+    while True:
+        with db.transaction(conn):
+            rows = approvals_dao.list_overdue(conn, limit=batch_size, now=now)
+            if not rows:
+                return total
+            total += sum(_mark_expired_in_tx(conn, row, now=now) for row in rows)
+        if len(rows) < batch_size:
+            return total
+
+
 def _load_pending(
     conn: sqlite3.Connection, approval_id: str, *, now: datetime | None
 ) -> approvals_dao.ApprovalRow:

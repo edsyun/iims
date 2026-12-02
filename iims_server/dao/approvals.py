@@ -32,7 +32,9 @@ __all__ = [
     "ApprovalRow",
     "create_in_tx",
     "get",
-    "list_recent",
+    "list_active",
+    "list_history",
+    "list_overdue",
     "list_pending_for_target",
     "mark_executed_in_tx",
     "mark_rejected_in_tx",
@@ -174,10 +176,37 @@ def get(conn: sqlite3.Connection, approval_id: str) -> ApprovalRow | None:
     return ApprovalRow.from_row(row) if row else None
 
 
-def list_recent(conn: sqlite3.Connection, *, limit: int = 100) -> list[ApprovalRow]:
+# 比较实际时刻，兼容不同时区偏移。无法解析的时间按过期处理。
+_UNEXPIRED_SQL = "COALESCE(julianday(expires_at) > julianday(?), 0)"
+
+
+def list_active(conn: sqlite3.Connection, *, now: datetime | None = None) -> list[ApprovalRow]:
     rows = conn.execute(
-        "SELECT * FROM approval_request ORDER BY created_at DESC, id DESC LIMIT ?",
-        (max(0, int(limit)),),
+        f"SELECT * FROM approval_request WHERE status = ? AND {_UNEXPIRED_SQL} "
+        "ORDER BY created_at, id",
+        (STATUS_PENDING, now_text(now)),
+    ).fetchall()
+    return [ApprovalRow.from_row(row) for row in rows]
+
+
+def list_history(
+    conn: sqlite3.Connection, *, limit: int, offset: int, now: datetime | None = None
+) -> list[ApprovalRow]:
+    rows = conn.execute(
+        f"SELECT * FROM approval_request WHERE NOT (status = ? AND {_UNEXPIRED_SQL}) "
+        "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+        (STATUS_PENDING, now_text(now), limit, offset),
+    ).fetchall()
+    return [ApprovalRow.from_row(row) for row in rows]
+
+
+def list_overdue(
+    conn: sqlite3.Connection, *, limit: int, now: datetime | None = None
+) -> list[ApprovalRow]:
+    rows = conn.execute(
+        f"SELECT * FROM approval_request WHERE status = ? AND NOT {_UNEXPIRED_SQL} "
+        "ORDER BY expires_at, id LIMIT ?",
+        (STATUS_PENDING, now_text(now), limit),
     ).fetchall()
     return [ApprovalRow.from_row(row) for row in rows]
 
@@ -211,7 +240,7 @@ def mark_executed_in_tx(
     cursor = conn.execute(
         "UPDATE approval_request SET status = ?, decided_by = ?, decided_at = ?, "
         "executed_at = ?, decision_note = ? "
-        "WHERE id = ? AND status = ? AND expires_at > ?",
+        f"WHERE id = ? AND status = ? AND {_UNEXPIRED_SQL}",
         (
             STATUS_EXECUTED,
             decided_by,
@@ -246,12 +275,13 @@ def mark_rejected_in_tx(
 def mark_expired_in_tx(
     conn: sqlite3.Connection, approval_id: str, *, now: datetime | None = None
 ) -> bool:
-    """惰性标记过期（只在审批人点开/决定一条已过期的申请时调用）。"""
+    """落库时复核到期条件，终结时间记作实际到期时刻。"""
     moment = now_text(now)
     cursor = conn.execute(
-        "UPDATE approval_request SET status = ?, decided_at = ? "
-        "WHERE id = ? AND status = ?",
-        (STATUS_EXPIRED, moment, approval_id, STATUS_PENDING),
+        "UPDATE approval_request SET status = ?, "
+        "decided_at = CASE WHEN julianday(expires_at) IS NULL THEN ? ELSE expires_at END "
+        f"WHERE id = ? AND status = ? AND NOT {_UNEXPIRED_SQL}",
+        (STATUS_EXPIRED, moment, approval_id, STATUS_PENDING, moment),
     )
     return cursor.rowcount == 1
 
@@ -269,7 +299,8 @@ def delete_terminal_older_than(
         "DELETE FROM approval_request WHERE id IN ("
         "SELECT id FROM approval_request "
         "WHERE status IN (?, ?, ?) "
-        "AND COALESCE(executed_at, decided_at, created_at) < ? LIMIT ?)"
+        "AND julianday(CASE WHEN status = 'expired' AND julianday(expires_at) IS NOT NULL "
+        "THEN expires_at ELSE COALESCE(executed_at, decided_at, created_at) END) < julianday(?) LIMIT ?)"
     )
     total = 0
     while True:

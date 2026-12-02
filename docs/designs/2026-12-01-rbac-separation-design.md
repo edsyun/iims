@@ -179,9 +179,9 @@ ALTER TABLE session ADD COLUMN reauth_at TEXT NOT NULL DEFAULT '';
 
 三张表都不登记 `retention._TABLES`：`user_global_role` 与账号同生命周期；`session` 本就随过期清理。
 `approval_request` 是安全证据，保留期与 `audit_log` 同级（365 天）：M2 按
-`retention.APPROVAL_RETENTION_DAYS` 只清理已终结（executed/rejected/expired）且超过 365 天的行，
-**pending 永不清理**（删掉等于替人做决定）。**不**把 `approval_request` 交给 90 天的追加型保留任务——
-那会悄悄删掉审批证据。
+`retention.APPROVAL_RETENTION_DAYS` 清理超过 365 天的终态记录。清理前，先把到期的 pending
+标为 expired，并在同一事务写 `approval_expired` 审计。过期记录按实际到期时间起算，仍有效的待审批
+行保留。
 
 ---
 
@@ -242,7 +242,7 @@ pending ────────────────────────
    │ reject（系统管理员）                            │ 授权变更 + 审计 + 申请状态
    └──────────────► rejected                        │ 同一事务提交
    │
-   └─ 到期（24h）──► expired（执行/拒绝时惰性标记；列表按 pending + 过期时间显示"已过期"）
+   └─ 到期（24h）──► expired（处理申请或定时清理时落库）
 ```
 
 - **approved 不是独立状态**：PRD 要求"审批执行与授权变更、审计待投递记录同事务提交"；把
@@ -250,7 +250,7 @@ pending ────────────────────────
   因此审批 POST 一步完成，状态直接 `executed`。
 - **幂等**：对已 `executed` 的申请再次 approve → 返回既有结果（303 到详情/列表，页面提示"已执行"），
   不重复写角色/审计；对 `rejected`/`expired` → 明确拒绝。
-- **历史状态**：列表显示 pending / executed / rejected / expired 四种；过期行不删除，保留证据。
+- **审批页**分为有效待审批队列和分页历史。历史展示已执行、已拒绝及已到期申请，包括尚未落库为 `expired` 的记录。
 
 ### 6.3 参数绑定与实时复核
 

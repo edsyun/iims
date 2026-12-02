@@ -20,8 +20,9 @@
 from __future__ import annotations
 
 import re
+import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -32,7 +33,7 @@ from iims_server.core.models import InspectionReport, TargetCheck
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
-from iims_server import db, paths, secretstore  # noqa: E402
+from iims_server import db, executor, paths, secretstore  # noqa: E402
 from iims_server.dao import host_monitor as host_dao  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao import users as users_dao  # noqa: E402
@@ -746,7 +747,7 @@ def test_scheduler_starts_inspection_for_due_project(host_db, monkeypatch):
 
     def fake_start(slug, kind, user, *, conn, ip="", triggered_by="manual"):
         started.update(slug=slug, kind=kind, user=user, ip=ip, triggered_by=triggered_by)
-        return 42
+        return executor.RunStart(42)
 
     out = scheduler.runs_due(
         datetime(2026, 9, 18, 7, 30).astimezone(),
@@ -784,7 +785,7 @@ def test_scheduler_skips_when_another_inspection_is_running(host_db):
         out = scheduler.runs_due(
             datetime(2026, 9, 18, 7, 30).astimezone(),
             conn_factory=lambda _p: _fresh_conn(),
-            start=lambda *a, **kw: called.append(a) or 1,
+            start=lambda *a, **kw: called.append(a) or executor.RunStart(1),
             lock=held,
         )
     assert called == [], "执行器正忙时不该起新一轮"
@@ -806,7 +807,7 @@ def test_scheduler_does_not_repeat_within_the_same_day(host_db):
 
     conn, project = host_db
     _set_schedule(conn, project.slug, at="07:30")
-    fake = lambda *a, **kw: 7
+    fake = lambda *a, **kw: executor.RunStart(7)
     first = scheduler.runs_due(
         datetime(2026, 9, 18, 7, 30).astimezone(),
         conn_factory=lambda _p: _fresh_conn(), start=fake, lock=None,
@@ -827,7 +828,7 @@ def test_scheduler_ignores_disabled_schedule(host_db):
     _set_schedule(conn, project.slug, enabled=False, at="07:30")
     out = scheduler.runs_due(
         datetime(2026, 9, 18, 7, 30).astimezone(),
-        conn_factory=lambda _p: _fresh_conn(), start=lambda *a, **kw: 1, lock=None,
+        conn_factory=lambda _p: _fresh_conn(), start=lambda *a, **kw: executor.RunStart(1), lock=None,
     )
     assert out == []
 
@@ -844,7 +845,7 @@ def test_scheduler_isolates_one_project_failure(host_db):
     def flaky(slug, kind, user, *, conn, ip="", triggered_by="manual"):
         if slug == project.slug:
             raise RuntimeError("假装这个项目起不来")
-        return 9
+        return executor.RunStart(9)
 
     out = scheduler.runs_due(
         datetime(2026, 9, 18, 7, 30).astimezone(),
@@ -977,37 +978,44 @@ def test_one_click_db_failure_marks_the_run_failed(host_db, monkeypatch):
     html = (paths.data_dir() / row["report_path"]).read_text(encoding="utf-8")
     assert "数据库巡检" in html and "门户系统" in html
 
-def test_scheduler_starts_all_due_projects_in_one_tick(host_db):
-    """**同一 tick 里所有到期项目都要跑**（巡检由执行器串行，但不该在 tick 内互相判忙）。
-
-    踩过的坑：`busy()` 写在每个项目之前 ⇒ 第一个项目起跑后执行器的锁就归它了，
-    后面的项目全被判"忙"跳过（每个项目每天只有这一次机会，等于当天白丢）。
-    """
+def test_scheduler_retries_same_tick_skip_within_grace(host_db, monkeypatch):
+    """真执行器的第二次抢锁会跳过，宽限期内应重试而非记为已跑。"""
     from iims_server import scheduler
+    from tests.test_server_inspection import _await_registry_cleared
 
     conn, project = host_db
     other = projects_dao.create(all_scope(), conn, name="第二个项目")
-    _set_schedule(conn, project.slug, at="07:30")
-    _set_schedule(conn, other.slug, at="07:30")
-    started: list[str] = []
-    # 模拟真执行器：一旦起了第一轮，`INSPECTION_LOCK` 就被它占着（worker 收尾才还）。
-    busy_now = {"value": False}
+    for slug in (project.slug, other.slug):
+        _set_schedule(conn, slug, at="07:30")
+    first_started, release = threading.Event(), threading.Event()
 
-    def fake_start(slug, kind, user, *, conn, ip="", triggered_by="manual"):
-        started.append(slug)
-        busy_now["value"] = True          # ← 真 start_run 就是这样（非阻塞抢锁成功）
-        return len(started)
+    def blocking_engine(*args, **kwargs):
+        first_started.set()
+        assert release.wait(5)
+        return _fake_engine(*args, **kwargs)
 
-    def is_busy() -> bool:
-        return busy_now["value"]
-
-    out = scheduler.runs_due(
-        datetime(2026, 9, 18, 7, 30).astimezone(),
-        conn_factory=lambda _p: _fresh_conn(), start=fake_start, is_busy=is_busy,
-    )
-    assert started == [project.slug, other.slug], f"有项目没跑起来：{started}"
-    assert [r.run_id for r in out] == [1, 2]
-    assert all(r.skipped == "" for r in out), out
+    monkeypatch.setattr(executor, "_run_core", blocking_engine)
+    now = datetime(2026, 9, 18, 7, 30).astimezone()
+    try:
+        first, skipped = scheduler.runs_due(now)
+        assert first_started.wait(3)
+        assert skipped.skipped and not first.skipped
+        assert _runs_table().get(all_scope(), skipped.run_id, conn=conn)["status"] == "skipped"
+        row = conn.execute(
+            "SELECT inspect_last_run_at, inspect_last_error FROM project WHERE slug = ?",
+            (skipped.slug,),
+        ).fetchone()
+        assert row["inspect_last_run_at"] == ""
+        assert row["inspect_last_error"] == skipped.skipped
+    finally:
+        release.set()
+    _wait_run(conn, first.run_id)
+    _await_registry_cleared(first.run_id)
+    [retried] = scheduler.runs_due(now + timedelta(minutes=1))
+    assert retried.slug == skipped.slug and not retried.skipped
+    _wait_run(conn, retried.run_id)
+    _await_registry_cleared(retried.run_id)
+    assert _runs_table().get(all_scope(), retried.run_id, conn=conn)["status"] == "ok"
 
 
 def test_scheduler_skips_all_due_projects_when_executor_is_already_busy(host_db):
@@ -1027,7 +1035,7 @@ def test_scheduler_skips_all_due_projects_when_executor_is_already_busy(host_db)
         out = scheduler.runs_due(
             datetime(2026, 9, 18, 7, 30).astimezone(),
             conn_factory=lambda _p: _fresh_conn(),
-            start=lambda *a, **kw: started.append(a) or 1,
+            start=lambda *a, **kw: started.append(a) or executor.RunStart(1),
             lock=held,
         )
     assert started == [], "执行器正忙时不该起任何一轮"
