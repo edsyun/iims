@@ -15,6 +15,7 @@
 | [`docs/dev/prod-deploy.md`](docs/dev/prod-deploy.md) | **生产部署手册**（从拿到 release workflow 构建产物到服务上线） |
 | [`docs/dev/prod-release-update.md`](docs/dev/prod-release-update.md) | **生产环境发布更新手册**（已上线环境的版本更新：路线选择 / 备份 / 迁移 / 验证 / 回滚；镜像 tag 走 `.env` 的 `IIMS_VERSION`、迁移必须 `--entrypoint python` 覆盖 entrypoint） |
 | [`docs/dev/report-layout.md`](docs/dev/report-layout.md) | 报告 HTML 布局（V2 概览区 / 卡片 / `<details>` / 预览沙箱） |
+| [`docs/dev/kb-index.md`](docs/dev/kb-index.md) | **代码知识索引**（`deploy/kb/`，DeepWiki-Open + 本地端点）：当前 L1 配置共享、容器内路径 `/repos/psp-iims` 是索引 key、密钥只走 `env_file` |
 | [`docs/designs/2026-09-11-database-metrics-monitoring-design.md`](docs/designs/2026-09-11-database-metrics-monitoring-design.md) | 指标口径、阈值、边界 |
 | [`docs/designs/v1.1-api-spec.md`](docs/designs/v1.1-api-spec.md) | **v1.1 趋势 / 告警 REST 契约**、分级保留天数、告警通知口径 |
 | [`docs/designs/2026-11-08-logging-design.md`](docs/designs/2026-11-08-logging-design.md) | 服务端运行日志：命名空间配置（`logging_setup`，**配置点只在 `_cmd_serve`**）、级别/文件环境变量、埋点口径与「凭据绝不进日志」红线 |

@@ -98,12 +98,14 @@ docker run -p 8001:8001 -p 3000:3000 \
 | `本地LLM生成-告警流程说明.md` | 本地 Qwen3.6 真实生成版（含 2 处已标注幻觉） |
 | `DeepWiki问答样本.txt` | 方案 B 真实 RAG 问答的回答原文 |
 | `run_local_llm_poc.py` | 可复用生成脚本（从 .env 读配置，密钥不落盘） |
-| `run_deepwiki_poc.sh` | 方案 B 一键复现脚本 |
-| `deepwiki-config/embedder.json`、`generator.json` | 接本地端点的配置覆盖 |
+| `run_deepwiki_poc.sh` | 方案 B 一键复现脚本（写死绝对路径，仅留档） |
 | `deepwiki-mini-repo/` | 5 个告警文件 + 精简 README 的验证用迷你仓库 |
 | `PoC-实测报告.md` | 本报告 |
 
 `output/` 目录当前 untracked，未提交。
+
+> 2026-12-02 晚更新：两处配置已迁至 [`deploy/kb/config/`](../../deploy/kb/config/)，一键脚本改为参数化的
+> [`deploy/kb/scripts/up.sh`](../../deploy/kb/scripts/up.sh)；本目录只留报告与问答原文作 PoC 证据。
 
 ---
 
