@@ -6,8 +6,8 @@
 
 说明:
     本脚本用真 Chromium 连接运行中的 IIMS 服务端，以管理员账号登录，依次访问
-    用户手册各章节对应的页面并截图，输出到 `docs/user-manual/images/`，
-    文件名与 `docs/user-manual.md` 里的引用**一一对应**。
+    用户手册各章节对应的页面并截图，输出到 `docs/user-guide/assets/`，
+    文件名与 `docs/user-guide/user-manual.md` 里的引用**一一对应**。
 
     重跑本脚本即"刷新用户手册截图"；手册正文改了章节顺序时，请同步本文件的
     ``SHOTS`` 清单与 md 里的图片引用。
@@ -50,7 +50,7 @@ USERNAME = os.environ.get("IIMS_USERNAME", "admin")
 #: **刻意不给默认值**：口令只能由调用方通过环境变量传入
 PASSWORD = os.environ.get("IIMS_PASSWORD", "")
 
-SCREENSHOTS_DIR = Path(__file__).resolve().parent.parent / "docs" / "user-manual" / "images"
+SCREENSHOTS_DIR = Path(__file__).resolve().parent.parent / "docs" / "user-guide" / "assets"
 
 #: ``/projects/<slug>`` 形式里**不是项目**的保留段（否则会把导入页当项目）
 _RESERVED_PROJECT_SEGMENTS = ("import", "new", "export")
@@ -61,7 +61,7 @@ _RESERVED_PROJECT_SEGMENTS = ("import", "new", "export")
 # ====================================================================
 
 def take(page, name: str, *, full: bool = True) -> None:
-    """截图到 ``docs/user-manual/images/<name>``。
+    """截图到 ``docs/user-guide/assets/<name>``。
 
     ``full=False`` 只截当前视口——超长页面（如主机详情的指标历史表）用得到，
     整页截图会大到无法在手册里正常展示。
