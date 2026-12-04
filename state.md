@@ -4,10 +4,9 @@
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
 - **最后更新**：2026-12-04 19:35（自动）
-- **分支**：`develop-local`（`develop` 在另一 worktree 被检出；远端 `develop` 已到 `4733134d`）
-- **HEAD / 远端**：`6e4faecc`（`origin/develop` = `32cb1fb8`；自动同步于 2026-12-04 19:35）
-- **工作区**：有未提交改动（CI 提速：`.forgejo/ci/Dockerfile` 新增、`.forgejo/workflows/ci.yml`、
-  `Dockerfile`、`docs/dev/ci-cd.md`、`image-build-guide.md`、`server-ops.md`、`state.md`、`时间线.md`）
+- **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
+- **HEAD / 远端**：合并中（`origin/develop` = `32cb1fb8`；合入后推送 `develop`）
+- **工作区**：干净（CI 提速改动已提交）
 
 ## 一句话现状
 
