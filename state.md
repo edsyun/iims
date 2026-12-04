@@ -20,6 +20,14 @@
 全量 4061 passed / 1 skipped；唯一失败 `test_lite_path_passes_bounds_to_scan` 是 WorkBuddy
 shim 违反 `mkdir(exist_ok=True)` 语义所致（见避坑.md 第 14 条），与改动无关。
 
+侧栏一级导航分组（2026-12-04，**未提交**）：11 个入口平铺改为「组 = 全局职责」——
+巡检业务 / 系统管理员 / 安全管理员 / 审计管理员，组标题取职责中文名，可见性只看能力；
+「关于 IIMS」移出主导航、进内容页页脚；`/admin/duties` 页面标题改为「职责分配」。
+声明表在 `iims_server/web/nav.py`，模板零 if。已测：新增 13 例全绿、全量 3956 passed
+（唯一失败仍是上条 shim 噪声）、浏览器 `TC-SHELL-002` 实跑通过。
+设计见 [`2026-12-04-sidebar-nav-grouping-design.md`](docs/designs/2026-12-04-sidebar-nav-grouping-design.md)。
+**下一步**：提交本改动，再与 `develop`（已到 2.0.1，领先 3 个提交）合并。
+
 ## 已测通（实证）
 
 | 能力 | 结果 | 证据 |

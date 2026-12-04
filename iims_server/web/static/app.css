@@ -479,6 +479,16 @@ html[data-sb="collapsed"] .sb-toggle svg { transform: rotate(180deg); }
   content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px;
   background: var(--sb-indicator); border-radius: 2px; opacity: .9;
 }
+/* 分组标题（组 = 全局职责，见 iims_server/web/nav.py）。
+   小字灰阶、无图标、无边框：它是**标签**不是按钮，不能被误认为可点击项。
+   只有存在 ≥2 个可见组时才会渲染（nav.visible_sections 的规则 3）。 */
+.nav-sec {
+  padding: 12px 12px 4px;
+  font-size: 11px; font-weight: 600; letter-spacing: .06em;
+  color: var(--sb-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.nav-sec:first-child { padding-top: 2px; }
 
 /* 侧栏底部：当前用户 + 个人设置 + 主题切换 + 退出 */
 .sidebar-foot {
@@ -1695,6 +1705,15 @@ td.password-state, td.password-cleared { color: var(--muted); }
   .nav a { justify-content: center; padding: 10px 0; gap: 0; }
   .nav a.active::before { top: 4px; bottom: 4px; }
   .nav-label { display: none; }
+  /* 60px 图标栏放不下组标题，改用分隔线保留分组感（否则四组连成一串）。
+     选择器里的 .nav-sec 虽已 display:none，仍参与兄弟匹配——这是刻意的。
+     线用 ::after 画：直接给 <a> 加 border-top 会顺着 7px 圆角弯成弧形，看起来像半截胶囊。 */
+  .nav-sec { display: none; }
+  .nav a + .nav-sec + a { margin-top: 10px; }
+  .nav a + .nav-sec + a::after {
+    content: ""; position: absolute; left: 10px; right: 10px; top: -6px;
+    border-top: 1px solid var(--sb-line);
+  }
   .sidebar-foot { padding: 12px 6px; display: flex; justify-content: center; }
   .whoami { flex-direction: column; gap: 8px; }
   .who { max-width: 48px; }
@@ -1710,6 +1729,12 @@ td.password-state, td.password-cleared { color: var(--muted); }
   .nav { flex-direction: row; flex-wrap: wrap; padding: 6px 8px; gap: 2px; }
   .nav-label { display: inline; }           /* 横向条放得下文字，恢复显示 */
   .nav a { padding: 6px 10px; gap: 6px; }
+  /* 横条里组标题会让换行更碎，改在组首项左侧画一条竖分隔线（语义相同、占用为零）。 */
+  .nav a + .nav-sec + a { margin: 0 0 0 10px; padding-left: 14px; }
+  .nav a + .nav-sec + a::after {
+    content: ""; position: absolute; left: -6px; right: auto; top: 6px; bottom: 6px;
+    border-top: 0; border-left: 1px solid var(--sb-line);
+  }
   .sidebar-foot { margin: 0 8px 0 auto; padding: 0 8px 0 0; border-top: 0; }
   .whoami { flex-direction: row; }
   .container { padding: 16px 14px 6px; }
@@ -1733,6 +1758,12 @@ td.password-state, td.password-cleared { color: var(--muted); }
   html[data-sb="collapsed"] .nav { padding: 8px 6px; }
   html[data-sb="collapsed"] .nav a { justify-content: center; padding: 10px 0; gap: 0; }
   html[data-sb="collapsed"] .nav a.active::before { top: 4px; bottom: 4px; }
+  html[data-sb="collapsed"] .nav-sec { display: none; }
+  html[data-sb="collapsed"] .nav a + .nav-sec + a { margin-top: 10px; }
+  html[data-sb="collapsed"] .nav a + .nav-sec + a::after {
+    content: ""; position: absolute; left: 10px; right: 10px; top: -6px;
+    border-top: 1px solid var(--sb-line);
+  }
   html[data-sb="collapsed"] .nav-label { display: none; }
   html[data-sb="collapsed"] .sidebar-foot { padding: 12px 6px; display: flex; justify-content: center; }
   html[data-sb="collapsed"] .whoami { flex-direction: column; gap: 8px; }

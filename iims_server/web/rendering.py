@@ -20,6 +20,7 @@ from fastapi.templating import Jinja2Templates
 
 from iims_server import version_string
 from iims_server.core.slow_sql_format import format_millis
+from iims_server.web import nav
 from iims_server.web.filters import register_filters as _register_host_filters
 
 __all__ = ["TEMPLATES_DIR", "templates", "render"]
@@ -86,6 +87,9 @@ def render(request: Request, name: str, **context: Any):
     context.setdefault("csrf_token", getattr(request.state, "csrf_token", ""))
     context.setdefault("capabilities", getattr(request.state, "capabilities", frozenset()))
     context.setdefault("context_path", getattr(request.app.state, "context_path", ""))
+    # 侧栏分组：由能力裁出来（web/nav.py 是唯一声明表）。放在这里而不是每个路由自己算，
+    # 理由与 capabilities 相同——漏传会让侧栏悄悄少一组，且只在某个页面上出现。
+    context.setdefault("nav_sections", nav.visible_sections(context["capabilities"]))
     # M2：强制模式下旧超管标志不再授予能力，模板据此隐藏"设为超级管理员"等旧入口。
     context.setdefault("strict", bool(getattr(request.state, "strict", False)))
     return templates.TemplateResponse(request, name, context)

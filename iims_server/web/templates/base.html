@@ -1,3 +1,4 @@
+{%- from "_nav_icon.html" import nav_icon -%}
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -29,51 +30,18 @@
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg>
       </button>
     </div>
+    {# 导航由 iims_server/web/nav.py 声明、rendering.render() 按能力裁好（nav_sections）：
+       模板只遍历，不再写任何 if —— 可见性与分组顺序的唯一来源都在那张表里。 #}
     <nav class="nav" aria-label="主导航">
-      <a href="{{ (context_path or '') + '/' }}" class="{% if active == 'home' %}active{% endif %}">
-        <svg class="nav-ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8.2 8 3l5.5 5.2"/><path d="M4.2 7.6V13h7.6V7.6"/></svg>
-        <span class="nav-label">工作台</span>
+      {% for sec in nav_sections %}
+      {% if sec.title %}<div class="nav-sec"{% if sec.duty %} title="这些入口由「{{ sec.title }}」职责持有"{% endif %}>{{ sec.title }}</div>{% endif %}
+      {% for item in sec.items %}
+      <a href="{{ (context_path or '') + item.href }}" class="{% if active == item.active %}active{% endif %}">
+        {{ nav_icon(item.active) }}
+        <span class="nav-label">{{ item.label }}</span>
       </a>
-      <a href="{{ (context_path or '') + '/projects' }}" class="{% if active == 'projects' %}active{% endif %}">
-        <svg class="nav-ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.9l1.5 2h4.6A1.5 1.5 0 0 1 14 6.5v5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/></svg>
-        <span class="nav-label">项目管理</span>
-      </a>
-      {% if capabilities and 'manage_users' in capabilities %}<a href="{{ (context_path or '') + '/admin/users' }}" class="{% if active == 'admin_users' %}active{% endif %}">
-        <svg class="nav-ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.4" r="2.5"/><path d="M3 13.4c.6-2.5 2.6-3.4 5-3.4s4.4.9 5 3.4"/></svg>
-        <span class="nav-label">用户管理</span>
-      </a>{% endif %}
-      {% if capabilities and 'manage_grants' in capabilities %}<a href="{{ (context_path or '') + '/admin/grants' }}" class="{% if active == 'admin_grants' %}active{% endif %}">
-        <svg class="nav-ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="5.5" cy="10.5" r="2.6"/><path d="M7.5 8.5 13.5 2.5M10.8 4.4l1.9 1.9"/></svg>
-        <span class="nav-label">项目授权</span>
-      </a>
-      <a href="{{ (context_path or '') + '/admin/duties' }}" class="{% if active == 'admin_duties' %}active{% endif %}">
-        <svg class="nav-ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5 13 5v3.2c0 2.5-1.8 4.6-5 5.8-3.2-1.2-5-3.3-5-5.8V5z"/><path d="m6 8 1.4 1.4L10.5 6"/></svg>
-        <span class="nav-label">安全管理</span>
-      </a>{% endif %}
-      {% if capabilities and 'approve_identity_request' in capabilities %}<a href="{{ (context_path or '') + '/admin/approvals' }}" class="{% if active == 'admin_approvals' %}active{% endif %}">
-        <svg class="nav-ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.5h10v9H3z"/><path d="m5 8 2 2 4-4"/></svg>
-        <span class="nav-label">审批记录</span>
-      </a>{% endif %}
-      {% if capabilities and 'manage_projects' in capabilities %}<a href="{{ (context_path or '') + '/admin/projects' }}" class="{% if active == 'admin_projects' %}active{% endif %}">
-        <svg class="nav-ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.9l1.5 2h4.6A1.5 1.5 0 0 1 14 6.5v5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/><path d="M8 7.5v3.4M6.3 9.2h3.4"/></svg>
-        <span class="nav-label">项目注册</span>
-      </a>{% endif %}
-      {% if capabilities and 'manage_identity_policy' in capabilities %}<a href="{{ (context_path or '') + '/admin/identity' }}" class="{% if active == 'admin_identity' %}active{% endif %}">
-        <svg class="nav-ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="6" r="2.4"/><path d="M3.5 13.2c.5-2.2 2.2-3.2 4.5-3.2s4 1 4.5 3.2"/></svg>
-        <span class="nav-label">身份策略</span>
-      </a>{% endif %}
-      {% if capabilities and 'manage_settings' in capabilities %}<a href="{{ (context_path or '') + '/settings/llm' }}" class="{% if active == 'llm_settings' %}active{% endif %}">
-        <svg class="nav-ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M8 5.6v4.8M5.6 8h4.8"/></svg>
-        <span class="nav-label">模型设置</span>
-      </a>{% endif %}
-      {% if capabilities and 'view_audit' in capabilities %}<a href="{{ (context_path or '') + '/admin/audit' }}" class="{% if active == 'admin_audit' %}active{% endif %}">
-        <svg class="nav-ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="2.5" width="10" height="11" rx="1.5"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3"/></svg>
-        <span class="nav-label">操作审计</span>
-      </a>{% endif %}
-      <a href="{{ (context_path or '') + '/about' }}" class="{% if active == 'about' %}active{% endif %}">
-        <svg class="nav-ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 7.4V11"/><path d="M8 5.1v.1"/></svg>
-        <span class="nav-label">关于 IIMS</span>
-      </a>
+      {% endfor %}
+      {% endfor %}
     </nav>
     <div class="sidebar-foot">
       <div class="whoami">
@@ -101,6 +69,11 @@
       <span>智能巡检系统</span>
       <span class="footer-sep">·</span>
       <a href="{{ (context_path or '') + '/site' }}">产品介绍</a>
+      <span class="footer-sep">·</span>
+      {# 关于页是低频说明页，与「产品介绍」同属信息类链接：主导航只放有动作的入口。
+         刻意不塞进 sidebar-foot——那里已经排了 用户名 / 个人设置 / 主题 / 退出，
+         再加一项会把「退出」挤到第二行（2026-12-04 截图实测）。 #}
+      <a href="{{ (context_path or '') + '/about' }}">关于 IIMS</a>
     </footer>
   </div>
 </div>
