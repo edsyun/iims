@@ -68,7 +68,10 @@ jobs:
         run: bash scripts/check_opensource_gate.sh
 
       - name: 依赖漏洞扫描
-        run: pip-audit --strict
+        # editable 安装的项目自身（iims 2.0.1）不在 PyPI 上，pip-audit 会报
+        # "Dependency not found on PyPI and could not be audited" 并以 --strict 退出 1。
+        # 跳过它，只审计真实的第三方依赖。
+        run: pip-audit --strict --skip-editable
 
       - name: 全量离线测试与覆盖率
         run: >-
