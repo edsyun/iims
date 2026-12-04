@@ -28,7 +28,8 @@ RUN set -eux; \
     && rm -rf /var/lib/apt/lists/*
 
 # PyPI 镜像站可覆盖：`docker compose build --build-arg PYPI_INDEX_URL=…`
-ARG PYPI_INDEX_URL=https://pypi.org/simple/
+# 默认腾讯云源（国内可达）；CI 镜像同口径
+ARG PYPI_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple/
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

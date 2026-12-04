@@ -460,7 +460,7 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='NewPass!' iims \
 | 策略 | 实现位置 | 效果 |
 | --- | --- | --- |
 | apt 使用国内镜像站（默认阿里云，可覆盖） | 两个 Dockerfile 的 apt RUN 前置 sed | 官方源 deb.debian.org 国内慢；改 `--build-arg APT_DEBIAN_MIRROR=…` 可换源 |
-| pip 使用公开 PyPI（可覆盖） | Dockerfile 第 45-50 行 | **构建需要网络**；企业环境可传 `PYPI_INDEX_URL` |
+| pip 使用国内镜像站（默认腾讯云，可覆盖） | Dockerfile 的 `PYPI_INDEX_URL` ARG | **构建需要网络**；企业环境可传 `PYPI_INDEX_URL` 覆盖 |
 | 源代码与 pyproject.toml 同层 COPY | Dockerfile 第 55-57 行 | 避免 `iims_server.__version__` 解析失败 |
 | BuildKit pip 缓存挂载 + `--no-compile` | Dockerfile 第 63 行 | 缓存不进入镜像层、不写 `.pyc` |
 | `--retries` / `--timeout` 放宽 | Dockerfile 第 63-67 行 | 国内网络单次抖动不至于整轮构建失败 |

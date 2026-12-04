@@ -33,7 +33,7 @@ DOCKER_USERNAME='<镜像仓用户名>' DOCKER_PASSWORD='<镜像仓访问凭据>'
 | 项目 | 要求 |
 |------|------|
 | Docker | 29+（Docker Desktop 4.77+ 已验证） |
-| 网络 | 构建机能访问国内 apt 镜像站（默认阿里云）与 PyPI；两者均可经构建参数覆盖（`APT_DEBIAN_MIRROR` / `PYPI_INDEX_URL`） |
+| 网络 | 构建机能访问国内 apt 镜像站（默认阿里云）与 PyPI 镜像站（默认腾讯云）；两者均可经构建参数覆盖（`APT_DEBIAN_MIRROR` / `PYPI_INDEX_URL`） |
 | 认证 | 远程仓库用户名 + 密码（通过环境变量传入） |
 
 ### 2.1 Docker Desktop socket 路径
