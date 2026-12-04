@@ -62,14 +62,14 @@ docker login <registry-host> -u '<用户名>'
 
 ```
 ┌─────────────────────────────────────────────┐
-│  阶段 1：builder (python:3.11-slim)          │
+│  阶段 1：builder (python:3.14.2-slim-linuxarm64)          │
 │  · apt 使用 Debian 官方源                    │
 │  · pip install --prefix=/install '.[server]' │
 │  · 清理 __pycache__ / tests / *.pyc          │
 └─────────────────────────────────────────────┘
                     ↓ COPY --from=builder
 ┌─────────────────────────────────────────────┐
-│  阶段 2：runtime (python:3.11-slim)          │
+│  阶段 2：runtime (python:3.14.2-slim-linuxarm64)          │
 │  · 复制 /install → /usr/local               │
 │  · 复制源码 → /app/iims_server              │
 │  · 创建非 root 用户 (uid 10001)              │
@@ -90,11 +90,15 @@ docker login <registry-host> -u '<用户名>'
 
 | 组成部分 | 大小 |
 |----------|------|
-| `python:3.11-slim` 基础层 | ~222 MB |
+| `python:3.14.2-slim-linuxarm64` 基础层 | ~222 MB |
 | 依赖 site-packages | ~40 MB |
 | 业务源码 (iims / iims_server) | ~2 MB |
 | 其他 (apt / entrypoint / locale) | ~10 MB |
 | **总计** | **~286 MB**（目标 < 300 MB ✅） |
+
+> 上表体积与 §3.2 耗时是 2026-09 在 `python:3.11-slim` 上的实测基线；
+> 2026-12-04 底座统一为 `python:3.14.2-slim-linuxarm64` 后数字会漂，
+> 以 `docker images` / 实际构建输出为准（口径与优化手段不变）。
 
 ## 4. 推送流程
 

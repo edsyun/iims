@@ -139,36 +139,50 @@ def test_project_nav_has_exactly_fourteen_entries(logged_in_page):
 
 
 def test_sidebar_global_entries_differ_by_role(logged_in_page, viewer_page):
-    """TC-SHELL-002：侧栏全局入口按能力渲染——超管 11 个、普通用户 3 个。
+    """TC-SHELL-002：侧栏按「组 = 职责」渲染——超管 4 组 10 项、普通用户 1 组 2 项。
 
-    对文档的适配：2026-11-22 起「模型设置」（`/settings/llm`，MANAGE_SETTINGS）接入
-    侧栏；2026-12-01（M2）又按三类全局职责加了「安全管理 / 审批记录 / 项目注册 /
-    身份策略」四个入口（准备模式下旧超管仍持有全部能力，所以全部可见）。第一个入口的
-    label 是「工作台」。viewer 没有任何全局管理能力，这些入口一个都不渲染——按 href 数
-    （不数文案出现次数，避免与页面正文撞车）。
+    2026-12-04 起侧栏改为数据驱动（``iims_server/web/nav.py`` 是唯一声明表）：
+
+    - 组标题取职责中文名，只渲染当前用户有能力的那几组；
+    - 「关于 IIMS」移出主导航，与「产品介绍」并列在内容页页脚；
+    - 普通用户只剩「巡检业务」一组，且**单组不渲染标题**（视觉与分组前一致）。
+
+    断言仍按 href 数（不数文案出现次数，避免与页面正文撞车）。
     """
     logged_in_page.goto("/")
     admin_hrefs = logged_in_page.eval_on_selector_all(
         "nav.nav a", "els => els.map(e => e.getAttribute('href'))"
     )
     assert admin_hrefs == [
-        "/", "/projects", "/admin/users", "/admin/grants", "/admin/duties",
-        "/admin/approvals", "/admin/projects", "/admin/identity",
-        "/settings/llm", "/admin/audit", "/about",
+        "/", "/projects", "/admin/users", "/admin/approvals", "/admin/projects",
+        "/settings/llm", "/admin/grants", "/admin/duties", "/admin/identity",
+        "/admin/audit",
     ], admin_hrefs
     admin_labels = logged_in_page.eval_on_selector_all(
         "nav.nav .nav-label", "els => els.map(e => e.textContent.trim())"
     )
     assert admin_labels == [
-        "工作台", "项目管理", "用户管理", "项目授权", "安全管理", "审批记录",
-        "项目注册", "身份策略", "模型设置", "操作审计", "关于 IIMS",
+        "工作台", "项目管理", "用户管理", "审批记录", "项目注册", "模型设置",
+        "项目授权", "职责分配", "身份策略", "操作审计",
     ], admin_labels
+    admin_sections = logged_in_page.eval_on_selector_all(
+        "nav.nav .nav-sec", "els => els.map(e => e.textContent.trim())"
+    )
+    assert admin_sections == [
+        "巡检业务", "系统管理员", "安全管理员", "审计管理员",
+    ], admin_sections
+    assert logged_in_page.locator('.footer a[href="/about"]').count() == 1, (
+        "关于页必须仍在内容页页脚可达（它已移出主导航）"
+    )
 
     viewer_page.goto("/")
     viewer_hrefs = viewer_page.eval_on_selector_all(
         "nav.nav a", "els => els.map(e => e.getAttribute('href'))"
     )
-    assert viewer_hrefs == ["/", "/projects", "/about"], viewer_hrefs
+    assert viewer_hrefs == ["/", "/projects"], viewer_hrefs
+    assert viewer_page.locator("nav.nav .nav-sec").count() == 0, (
+        "只有一个可见组时不该渲染组标题"
+    )
     for href in (
         "/admin/users", "/admin/grants", "/admin/duties", "/admin/approvals",
         "/admin/projects", "/admin/identity", "/settings/llm", "/admin/audit",
@@ -230,7 +244,7 @@ def test_viewer_sees_project_but_no_global_admin_links(viewer_page, logged_in_pa
     assert reports_link.count() == 1
     assert reports_link.first.get_attribute("href") == f"{base}/reports"
 
-    # 侧栏没有四个全局管理入口（viewer 只有 工作台 / 项目管理 / 关于 IIMS）
+    # 侧栏没有全局管理入口（viewer 只有 工作台 / 项目管理；关于页在内容页页脚）
     for href in ("/admin/users", "/admin/grants", "/settings/llm", "/admin/audit"):
         assert viewer_page.locator(f'nav.nav a[href="{href}"]').count() == 0, (
             f"viewer 侧栏不该出现 {href}"

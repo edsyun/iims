@@ -38,6 +38,7 @@
 | [`docs/designs/2026-11-12-cmdb-asset-management-design.md`](docs/designs/2026-11-12-cmdb-asset-management-design.md) | CMDB 资产台账（0025 迁移）设计规格 |
 | [`docs/designs/2026-11-13-cert-expiry-alerting-design.md`](docs/designs/2026-11-13-cert-expiry-alerting-design.md) | HTTPS 证书剩余天数接入主动告警与时序：30/7 阈值、外科式跳过、`http_target` 时序 scope |
 | [`docs/designs/2026-11-20-project-nav-grouping-design.md`](docs/designs/2026-11-20-project-nav-grouping-design.md) | **项目二级导航两行分组**（4 组 16 入口）：归属权威表、**新入口先归组再落位**、非当前组 tab 行 `hidden` 但必须渲染（守卫从 nav 块数 href）、零 JS |
+| [`docs/designs/2026-12-04-sidebar-nav-grouping-design.md`](docs/designs/2026-12-04-sidebar-nav-grouping-design.md) | **侧栏一级导航分组**（组 = 全局职责）：`web/nav.py` 是唯一声明表、可见性只看能力、空组不渲染、**单组不渲染标题**（普通用户视觉不变）；「关于 IIMS」移出主导航进内容页页脚 |
 | [`docs/plans/2026-11-18-llm-aiops-planning.md`](docs/plans/2026-11-18-llm-aiops-planning.md) | 大模型接入 + 运维知识库调研规划稿：商业/开源调研 / S1-S7 场景评估 / D1-D9 决策点（D1 已拍板立项） |
 | [`docs/designs/2026-11-19-llm-aiops-gateway-design.md`](docs/designs/2026-11-19-llm-aiops-gateway-design.md) | 大模型 AI 解读设计规格（近期档已实现）：gateway / 两档脱敏 / 0034 缓存 / S1 烘进报告 / S2 页面点按 |
 | [`docs/designs/2026-11-22-llm-provider-settings-design.md`](docs/designs/2026-11-22-llm-provider-settings-design.md) | **大模型供应商界面配置**设计规格（0038 迁移，已实现）：多供应商 / 模型清单两表、`resolve_config` 四级装配（页面优先 env 兜底）、Anthropic Messages 适配、全局密文 AAD、模型设置页与项目卡片 |

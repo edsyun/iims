@@ -3,10 +3,10 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
-- **最后更新**：2026-12-04 19:09（自动）
-- **分支**：`develop`（`workbuddy/develop-87e6069c` 等临时分支已于 2026-12-02 清理完毕）
-- **HEAD / 远端**：`c2f5ce7d`（`origin/develop` = `32cb1fb8`；自动同步于 2026-12-04 19:09）
-- **工作区**：干净
+- **最后更新**：2026-12-04 19:36（自动）
+- **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
+- **HEAD / 远端**：`033a62d3`（`origin/develop` = `32cb1fb8`；自动同步于 2026-12-04 19:36）
+- **工作区**：干净（CI 提速改动已提交）
 
 ## 一句话现状
 
@@ -19,6 +19,22 @@
 项目页不再假显示"正在巡检"；判据统一收在 `executor.can_stop()`（`_stop_events`）。
 全量 4061 passed / 1 skipped；唯一失败 `test_lite_path_passes_bounds_to_scan` 是 WorkBuddy
 shim 违反 `mkdir(exist_ok=True)` 语义所致（见避坑.md 第 14 条），与改动无关。
+
+侧栏一级导航分组（2026-12-04，**未提交**）：11 个入口平铺改为「组 = 全局职责」——
+巡检业务 / 系统管理员 / 安全管理员 / 审计管理员，组标题取职责中文名，可见性只看能力；
+「关于 IIMS」移出主导航、进内容页页脚；`/admin/duties` 页面标题改为「职责分配」。
+声明表在 `iims_server/web/nav.py`，模板零 if。已测：新增 13 例全绿、全量 3956 passed
+（唯一失败仍是上条 shim 噪声）、浏览器 `TC-SHELL-002` 实跑通过。
+设计见 [`2026-12-04-sidebar-nav-grouping-design.md`](docs/designs/2026-12-04-sidebar-nav-grouping-design.md)。
+**下一步**：提交本改动，再与 `develop`（已到 2.0.1，领先 3 个提交）合并。
+
+CI 提速与镜像统一（2026-12-04 晚，**未提交**）：所有镜像底座统一为
+`python:3.14.2-slim-linuxarm64`（生产 Dockerfile 两阶段 + CI 派生镜像）。新增 `.forgejo/ci/Dockerfile`
+把 node/git/依赖/gitleaks 一次烘进 `iims-ci:py314`，工作流删掉每次 apt / 全量 pip / curl 下载三步。
+已实测：Python 3.14.2 下 `3959 passed / 120 skipped`，ruff / Qt / gitleaks / 文档 / 版本 /
+开源门禁 / pip-audit 全绿。唯一红项是覆盖率 **89.49% < 90%**：容器无 playwright，
+120 个 browser 用例 skip（本地有 playwright 时过线）；阈值未擅自下调，待定夺。
+详见 [`docs/dev/ci-cd.md`](docs/dev/ci-cd.md) §2.1。
 
 ## 已测通（实证）
 
@@ -45,6 +61,10 @@ shim 违反 `mkdir(exist_ok=True)` 语义所致（见避坑.md 第 14 条），�
 1. 全量 Graphify + DeepSeek 曾中止（8/36，用户要求停止），半成品已清；如需全量从零跑 `--force`（36 chunk，$1–2）。
 2. KB 索引建于 21:03，之后代码有提交（文档为主）；问答与代码不符时跑 `deploy/kb/scripts/reindex.sh --yes`。
 3. `docs/dev/reference/` 未随最新代码重生成，但数字（210 路由 / 57 表）经 `extract.py` 复核仍准、`verify.py` 0 问题，**非必须**；代码再变才按 `scripts/docsgen/` 重跑。
+4. CI 改动未提交：先与远端 `develop`（`4733134d`）合并（保留其 `--skip-editable` 修复——新工作流已含），
+   合并在跑 CI 的机器执行一次 `docker build -t iims-ci:py314 -f .forgejo/ci/Dockerfile .`。
+5. 待定夺：覆盖率 90% 门禁在 CI（无 playwright）下实测 89.49%。选项：CI 装 Chromium 跑 browser 车道，
+   或把 browser 用例从覆盖率统计中显式排除（不改阈值），或正式下调阈值。**不要静默改阈值**。
 
 ## 交接注意
 

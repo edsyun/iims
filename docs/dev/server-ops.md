@@ -477,7 +477,7 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='NewPass!' iims \
 **镜像体积**（2026-09 实测，**目标 < 300 MB，实测 286 MB**——`docker images` 口径）：
 - 多阶段相对旧单阶段的 361 MB 省了 **75 MB**（`docker inspect .Size` 口径 91.7 MB → 62.2 MB）。
   省下的是 **pip 缓存层（旧版 `--cache-dir` 留了 ~16 MB）与 `*.pyc`**。
-- `python:3.11-slim` 基础层：~222 MB（**已含**基础镜像自带的 `pip` ~8 MB + `setuptools` ~3.4 MB。
+- `python:3.14.2-slim-linuxarm64` 基础层：~222 MB（**已含**基础镜像自带的 `pip` ~8 MB + `setuptools` ~3.4 MB。
   多阶段**不会**删掉它们——实测最终镜像里 `pip --version` 可用，所以别按"多阶段就没有 pip"去估体积）
 - 依赖 site-packages：~40 MB，其中 `cryptography/_rust.abi3.so` ~13 MB（Rust 编译产物，**不能删**）、
   `pydantic_core`（`.so`）~4.3 MB、`paramiko` + `bcrypt` + `pynacl` ~5 MB，其余（fastapi / starlette / jinja2 /
@@ -485,6 +485,8 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='NewPass!' iims \
   h11 / anyio / pydantic / markupsafe / tzlocal）：~18 MB
 - 业务包 `iims` / `iims_server` 源码：~2 MB
 - 其它（apt tzdata + ca-certificates、entrypoint、非 root 用户、locale）：~10 MB
+- ⚠️ 以上体积/耗时是 2026-09 在 `python:3.11-slim` 上的实测基线；底座已在 2026-12-04 统一为
+  `python:3.14.2-slim-linuxarm64`，实际数字以重新构建后的 `docker images` 为准。
 - **不占最终镜像体积**：pip 缓存层与各依赖包的 `tests/` 子树、`*.pyc` 在 builder 阶段就地删掉，
   `/wheels` 那类本地目录（若哪天再加回来）也从不 COPY 到 runtime
 
