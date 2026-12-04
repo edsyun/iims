@@ -877,9 +877,17 @@ def reauth_form(
     user: User = Depends(deps.get_current_user),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
-    """再鉴别页：密码 + 当前第二因子（未绑定的准备模式账号仅密码）。"""
+    """再鉴别页：密码 + 当前第二因子（未绑定的准备模式账号仅密码）。
+
+    ``next`` 可能是**带部署前缀**的旧链接（历史书签、外部构造的表单），先剥一层再交给
+    ``_reauth_context``；否则隐藏域会把前缀原样带回去，提交后拼成双前缀并 404（issue #1）。
+    """
     return render(
-        request, "reauth.html", **_reauth_context(request, user, conn, next_url=next)
+        request,
+        "reauth.html",
+        **_reauth_context(
+            request, user, conn, next_url=deps.strip_context_path(request, next)
+        ),
     )
 
 
@@ -899,7 +907,8 @@ def reauth_submit(
     ``reauth_failed`` 审计；**验证码/密码绝不进审计 detail**。
     """
     deps.check_csrf(request, csrf_token)
-    next_url = _safe_next(next)
+    # 先剥前缀再进 _safe_next：剥完可能露出 ``//evil``，必须让白名单式校验重新过一遍。
+    next_url = _safe_next(deps.strip_context_path(request, next))
 
     def fail(message: str, reason: str):
         audit_dao.record(

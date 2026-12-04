@@ -128,6 +128,29 @@ def context_url(request: Request, path: str) -> str:
     return prefix + (path if path.startswith("/") else "/" + path)
 
 
+def strip_context_path(request: Request, path: str) -> str:
+    """把**带部署前缀**的站内路径还原成 :func:`context_url` 期望的形态（不含前缀）。
+
+    与 :func:`context_url` 互逆：``strip_context_path(context_url(p)) == p``。
+    只剥一层，且只在确实以 ``prefix + "/"`` 开头时剥——``/iims2/x`` 不能被误剥成 ``2/x``。
+
+    为什么需要它：``request.url.path`` 与 ``Referer`` 的 path 在 ``context_path`` 部署下
+    **已经带前缀**（路由本身就按 prefix 注册，不是 ASGI ``root_path``），而
+    ``ReauthRequired.next_path`` 的契约是**不含前缀**的站内路径，下游会再补一次。
+    不剥就会拼出 ``/iims/iims/admin/grants`` 并 404（issue #1）。
+
+    ``context_path`` 为空（根路径部署）时**原样返回**，既有行为逐字不变。
+    """
+    prefix = getattr(request.app.state, "context_path", "") or ""
+    if not prefix or not path.startswith("/"):
+        return path
+    if path == prefix:
+        return "/"
+    if path.startswith(prefix + "/"):
+        return path[len(prefix) :]
+    return path
+
+
 def get_master_key(request: Request) -> bytes:
     """主密钥由 create_app 放进 app.state（测试可直接构造应用传入）。"""
     return request.app.state.master_key
@@ -579,17 +602,21 @@ def require_recent_reauth(request: Request) -> None:
         return
     # 优先回到**来源页面**（高风险动作多为 POST，直接回 POST 路径会得到 405；
     # 来源页是最接近"用户刚才在哪"的安全落点）。只接受同源 Referer，取不到再用当前路径。
+    #
+    # ⚠️ 两条来源取到的路径在 context_path 部署下**已带前缀**（路由按 prefix 注册），
+    # 而 ReauthRequired 的契约是"不含前缀"、由下游 context_url() 统一补——必须先剥一层，
+    # 否则再鉴别成功后会 303 到 /iims/iims/... 并 404（issue #1）。
     from urllib.parse import urlsplit
 
     referer = request.headers.get("referer", "")
     parts = urlsplit(referer)
     if parts.path.startswith("/") and parts.netloc == request.url.netloc:
         path = parts.path + (f"?{parts.query}" if parts.query else "")
-        raise ReauthRequired(path)
+        raise ReauthRequired(strip_context_path(request, path))
     path = request.url.path
     if request.url.query:
         path = f"{path}?{request.url.query}"
-    raise ReauthRequired(path)
+    raise ReauthRequired(strip_context_path(request, path))
 
 
 #: 回环对端：只有这些地址才可能是我方 nginx（规格 §9.3 只信任来自 127.0.0.1 的 XFF）

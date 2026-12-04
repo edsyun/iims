@@ -233,6 +233,41 @@ def test_context_url_keeps_leading_slash():
     )
 
 
+def test_strip_context_path_is_inverse_of_context_url():
+    """``deps.strip_context_path`` 的取值表：与 ``context_url`` 互逆，且只剥一层。
+
+    这条是 issue #1 的根：``request.url.path`` / ``Referer`` 在 context_path 部署下
+    **已经带前缀**，而 ``ReauthRequired.next_path`` 的契约是不带前缀。多剥或少剥都会让
+    再鉴别成功后的 303 落到 404，所以边界（``/iims`` 本身、``/iims/``、``/iims2/x``）都要钉住。
+    """
+    from types import SimpleNamespace
+
+    from iims_server.web import deps
+
+    def _request(prefix: str):
+        return SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace(context_path=prefix))
+        )
+
+    # 根路径部署：逐字不变
+    assert deps.strip_context_path(_request(""), "/admin/grants") == "/admin/grants"
+    # 带前缀：剥一层，查询串保留
+    assert deps.strip_context_path(_request("/iims"), "/iims/admin/grants") == "/admin/grants"
+    assert (
+        deps.strip_context_path(_request("/iims"), "/iims/projects?batch=create")
+        == "/projects?batch=create"
+    )
+    # 前缀本身 / 前缀 + 尾斜杠 → 站内根
+    assert deps.strip_context_path(_request("/iims"), "/iims") == "/"
+    assert deps.strip_context_path(_request("/iims"), "/iims/") == "/"
+    # 只是"长得像"前缀的路径不能被误剥（`/iims2` 不是 `/iims` 的子路径）
+    assert deps.strip_context_path(_request("/iims"), "/iims2/x") == "/iims2/x"
+    # 本来就不带前缀：原样返回（幂等）
+    assert deps.strip_context_path(_request("/iims"), "/admin/grants") == "/admin/grants"
+    # 非站内绝对路径：不碰（交给 _safe_next 判死）
+    assert deps.strip_context_path(_request("/iims"), "//evil") == "//evil"
+
+
 def test_context_path_redirect_locations_are_absolute(monkeypatch, tmp_path):
     """端到端回归：303 的 ``Location`` 必须是**带前缀的绝对路径**。
 
@@ -504,3 +539,94 @@ def test_context_path_sweeps_legacy_root_path_cookies(monkeypatch, tmp_path):
         # ⚠️ 必须 `follow_redirects=False`：默认会跟着 303 跳到登录页，而登录页本身也是 200，
         # 断言就恒真了 —— 这条用例第一版正是在这里空跑。
         assert client.get("/iims/", follow_redirects=False).status_code == 200
+
+
+def test_context_path_reauth_lands_on_single_prefixed_page(monkeypatch, tmp_path):
+    """回归 issue #1：再鉴别成功后的 303 只能带**一层**前缀。
+
+    ``require_recent_reauth`` 早期把 ``Referer`` / ``request.url.path``（在 context_path
+    部署下已含 ``/iims``）原样当作 ``next_path``，下游 ``context_url()`` 又补一次 ⇒
+    ``/iims/iims/admin/grants`` → 404。
+
+    断言用**字面值**而不是"以 /iims 开头"：双前缀同样以 ``/iims`` 开头，前缀检查抓不到。
+    """
+    from fastapi.testclient import TestClient
+
+    from iims_server import db, paths
+
+    app = _context_app(tmp_path, monkeypatch, "/iims")
+    _seed_context_world(app)
+
+    with TestClient(app) as client:
+        _login_as_root(client)
+
+        # 把再鉴别窗口打到过期（等价于"距上次鉴别超过 5 分钟"，不 sleep）
+        conn = db.connect(paths.db_file())
+        conn.execute("UPDATE session SET reauth_at = '2000-01-01T00:00:00+08:00'")
+        conn.commit()
+        conn.close()
+
+        page = client.get("/iims/admin/grants")
+        assert page.status_code == 200
+        resp = client.post(
+            "/iims/admin/grants",
+            data={
+                "csrf_token": _csrf_from(page.text),
+                "user_id": "u-missing",  # 再鉴别闸门在 target 校验之前，用不存在的 id 即可
+                "project_id": "",
+                "role_code": "viewer",
+            },
+            # 真实浏览器提交表单必带 Referer，这正是生产上走的那条分支
+            headers={"referer": "http://testserver/iims/admin/grants"},
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303
+        assert resp.headers["location"] == "/iims/reauth?next=/admin/grants"
+
+        reauth_page = client.get(resp.headers["location"])
+        assert reauth_page.status_code == 200
+        # 隐藏域回填的 next 也必须是不带前缀的形态，否则下一次提交又双前缀
+        assert 'name="next" value="/admin/grants"' in reauth_page.text
+
+        done = client.post(
+            "/iims/reauth",
+            data={
+                "csrf_token": _csrf_from(reauth_page.text),
+                "password": "RootSecret123",
+                "next": "/admin/grants",
+            },
+            follow_redirects=False,
+        )
+        assert done.status_code == 303
+        assert done.headers["location"] == "/iims/admin/grants"
+        assert client.get("/iims/admin/grants").status_code == 200
+
+
+def test_reauth_strips_prefixed_next_from_form(monkeypatch, tmp_path):
+    """防御分支：表单里带前缀的 ``next``（历史书签 / 外部构造）也只补一次前缀。
+
+    这条不依赖 ``require_recent_reauth``——直接提交带前缀的 next，模拟"改动前生成的
+    隐藏域值"仍在用户浏览器里回放的情形。
+    """
+    from fastapi.testclient import TestClient
+
+    app = _context_app(tmp_path, monkeypatch, "/iims")
+    _seed_context_world(app)
+
+    with TestClient(app) as client:
+        _login_as_root(client)
+        page = client.get("/iims/reauth?next=/iims/admin/grants")
+        assert page.status_code == 200
+        assert 'name="next" value="/admin/grants"' in page.text
+
+        done = client.post(
+            "/iims/reauth",
+            data={
+                "csrf_token": _csrf_from(page.text),
+                "password": "RootSecret123",
+                "next": "/iims/admin/grants",
+            },
+            follow_redirects=False,
+        )
+        assert done.status_code == 303
+        assert done.headers["location"] == "/iims/admin/grants"
