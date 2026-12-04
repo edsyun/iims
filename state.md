@@ -3,9 +3,9 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
-- **最后更新**：2026-12-04 23:24（自动）
+- **最后更新**：2026-12-05 00:02（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`1dbafa62`（`origin/develop` = `a316d72c`；自动同步于 2026-12-04 23:24）
+- **HEAD / 远端**：`7b11ba8f`（`origin/develop` = `7b30fda9`；自动同步于 2026-12-05 00:02）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
@@ -66,7 +66,11 @@ compose override 加 `build.dockerfile: Dockerfile-linuxarm64`（runner 是 arm6
 无 secret 则 `--platform linux/amd64` buildx QEMU 模拟）。两仓库路径同构
 `<registry>/psp/iims:<tag>`。`build_and_push.sh` 新增 `--dockerfile` / `--platform` 参数
 （while 循环解析，TAG 默认值仍在参数解析前兜底）。已验证：`bash -n` 语法、假 docker
-干跑参数解析与 `-f` 传参、ci.yml YAML 解析。**待办**：用户需在 Forgejo 配 `FORGEJO_TOKEN`
+干跑参数解析与 `-f` 传参、ci.yml YAML 解析。**跨架构实测（2026-12-05 凌晨）**：本机
+`docker build --platform` 会复用本地 arm64 底座产出坏镜像（标记 amd64 内容 arm64），
+`buildx build --platform linux/amd64 --pull` 才真出 amd64（qemu 下 `uname -m`=
+x86_64）；脚本 `--platform` 路径已固定 buildx+`--pull`，避坑.md 第 15 条。
+**待办**：用户需在 Forgejo 配 `FORGEJO_TOKEN`
 secret（write:package）；Docker Desktop 已把 `127.0.0.1:3001` 加入 `insecure-registries`
 （`~/.docker/daemon.json`，**需重启 Docker Desktop 生效**）；打 tag 实测双推送。
 

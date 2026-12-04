@@ -142,14 +142,21 @@ build_locally() {
     # --no-push 也复用同一条路径，镜像会保留在本地供调试。
     # --platform 走 buildx（跨架构模拟，如 amd64 回退）；DOCKERFILE 可指向 arm64 专用文件。
     # DOCKER_BUILDKIT=1 必须内联：act_runner 的 host job 不注入 step 级 env。
-    BUILD_CMD=(build)
+    # ⚠️ 跨架构必须 buildx + --pull：本机缓存的 python:3.14.2-slim 是 arm64 变体，
+    # 普通 docker build --platform 会复用它，产出"标记 amd64、内容 arm64"的坏镜像
+    # （实测 uname -m=aarch64）。--pull 强制按目标平台重拉底座，RUN 步在 qemu 下执行。
     if [[ -n "$PLATFORM" ]]; then
-        BUILD_CMD+=(--platform "${PLATFORM}")
+        DOCKER_BUILDKIT=1 DOCKER_CONFIG="${DOCKER_TMP_CONFIG}" docker buildx build \
+            --platform "${PLATFORM}" --pull \
+            -t "${FULL_IMAGE}" \
+            -f "${DOCKERFILE}" \
+            "${REPO_ROOT}"
+    else
+        DOCKER_BUILDKIT=1 DOCKER_CONFIG="${DOCKER_TMP_CONFIG}" docker build \
+            -t "${FULL_IMAGE}" \
+            -f "${DOCKERFILE}" \
+            "${REPO_ROOT}"
     fi
-    DOCKER_BUILDKIT=1 DOCKER_CONFIG="${DOCKER_TMP_CONFIG}" docker build \
-        -t "${FULL_IMAGE}" \
-        -f "${DOCKERFILE}" \
-        "${REPO_ROOT}"
 
     echo ""
     echo "✅ 镜像构建完成: ${FULL_IMAGE}"
