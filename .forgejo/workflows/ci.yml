@@ -30,7 +30,9 @@ jobs:
           # 默认使用公开 PyPI；内网 runner 可通过工作流环境覆盖 PIP_INDEX_URL。
           PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.org/simple/}"
           export PIP_INDEX_URL
-          python3 -m pip install --break-system-packages --upgrade pip
+          # bookworm apt 自带的 setuptools 66.1.1 有已知 CVE（PYSEC-2025-49 等），
+          # 不升级的话 pip-audit 会把它算成真实漏洞并退出 1，与本项目代码无关。
+          python3 -m pip install --break-system-packages --upgrade pip setuptools
           python3 -m pip install --break-system-packages -e '.[server,test,security]'
 
       - name: ruff lint 门禁（规则集见 pyproject [tool.ruff]）
