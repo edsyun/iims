@@ -3,10 +3,10 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
-- **最后更新**：2026-12-04 19:36（自动）
+- **最后更新**：2026-12-04 20:47（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`033a62d3`（`origin/develop` = `32cb1fb8`；自动同步于 2026-12-04 19:36）
-- **工作区**：干净（CI 提速改动已提交）
+- **HEAD / 远端**：`1af32e5f`（`origin/develop` = `9d893b7a`；自动同步于 2026-12-04 20:47）
+- **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）
 
 ## 一句话现状
 
@@ -28,13 +28,34 @@ shim 违反 `mkdir(exist_ok=True)` 语义所致（见避坑.md 第 14 条），�
 设计见 [`2026-12-04-sidebar-nav-grouping-design.md`](docs/designs/2026-12-04-sidebar-nav-grouping-design.md)。
 **下一步**：提交本改动，再与 `develop`（已到 2.0.1，领先 3 个提交）合并。
 
-CI 提速与镜像统一（2026-12-04 晚，**未提交**）：所有镜像底座统一为
-`python:3.14.2-slim-linuxarm64`（生产 Dockerfile 两阶段 + CI 派生镜像）。新增 `.forgejo/ci/Dockerfile`
-把 node/git/依赖/gitleaks 一次烘进 `iims-ci:py314`，工作流删掉每次 apt / 全量 pip / curl 下载三步。
-已实测：Python 3.14.2 下 `3959 passed / 120 skipped`，ruff / Qt / gitleaks / 文档 / 版本 /
-开源门禁 / pip-audit 全绿。唯一红项是覆盖率 **89.49% < 90%**：容器无 playwright，
-120 个 browser 用例 skip（本地有 playwright 时过线）；阈值未擅自下调，待定夺。
+CI 提速（2026-12-04 晚，**未提交**）：新增 `.forgejo/ci/Dockerfile` 把 node/git/依赖/gitleaks
+一次烘进 `iims-ci:py314`（本机 arm64 runner，底座 `python:3.14.2-slim-linuxarm64`），工作流删掉每次
+apt / 全量 pip / curl 下载三步。已实测：Python 3.14.2 下 `3959 passed / 120 skipped`，
+ruff / Qt / gitleaks / 文档 / 版本 / 开源门禁 / pip-audit 全绿。唯一红项是覆盖率 **89.49% < 90%**：
+容器无 playwright，120 个 browser 用例 skip（本地有 playwright 时过线）；阈值未擅自下调，待定夺。
 详见 [`docs/dev/ci-cd.md`](docs/dev/ci-cd.md) §2.1。
+
+**镜像架构分工（2026-12-04 晚，未提交）**：不再是"全仓统一 arm 底座"。根目录 `Dockerfile`
+两阶段 `FROM python:3.14.2-slim` → **远程 amd64** 构建 / 生产 / 推仓库；新增 `Dockerfile-linuxarm64`
+两阶段 `FROM python:3.14.2-slim-linuxarm64` → **本地 arm64** 开发机镜像；两文件仅 `FROM` 行不同。
+`.forgejo/ci/Dockerfile` 仍走 arm（本机 runner）。文档已对齐：`image-build-guide.md` §2.3 对照表 +
+`docker-deploy.md` §2 本地命令加 `-f Dockerfile-linuxarm64` + `server-ops.md` §7.8 + `ci-cd.md` §2.1，
+两个 Dockerfile 顶部过时的"统一底座"注释也已改。
+**注意**：`scripts/build_and_push.sh` 本地 / 远程两处 `-f` 仍指向 `Dockerfile`（amd），未改；
+本地 arm 镜像按文档手动 `docker build -f Dockerfile-linuxarm64`。
+
+**CI 新增 docker-build-push job（2026-12-04 晚，未提交）**：tag `v*` 时触发，
+调 `build_and_push.sh`：配了 `REMOTE_HOST` secret → 远程 amd64 构建并推送；
+未配 → `--no-push` 本地 arm64 构建（仅验证构建可过）。同时修正 `docker-smoke` 的
+compose override 加 `build.dockerfile: Dockerfile-linuxarm64`（runner 是 arm64，
+原来走根 `Dockerfile` 是 amd64 底座，构建会失败或产出错误架构）。
+
+**Forgejo secrets 配置（2026-12-04 晚，已完成）**：用 ego-browser 登录本地 Forgejo
+（`127.0.0.1:3001`），通过 API（`PUT /api/v1/repos/{owner}/{repo}/actions/secrets/{name}`）
+添加了 5 个仓库 secrets：`IEMS_REGISTRY`=`localhost:3001` / `IIMS_IMAGE_NAMESPACE` / `IIMS_IMAGE_NAME` /
+`DOCKER_USERNAME` / `DOCKER_PASSWORD`。`REMOTE_HOST` 未配（可选）。凭据值已记入
+`.env` 的 `FORGEJO_CI_*` 前缀段。API 端点注意：不是 `/secrets` 而是 `/actions/secrets/{name}`。
+**注意**：PUT 更新值不生效（返回 204 但值不变），需先 DELETE 再 PUT 重建。
 
 ## 已测通（实证）
 

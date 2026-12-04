@@ -1,4 +1,4 @@
-# CI docker-smoke 专用覆盖：把宿主机 bind mount 换成 named volume。
+# CI docker-smoke 专用覆盖：把宿主机 bind mount 换成 named volume + 指定 arm64 Dockerfile。
 #
 # 为什么需要：runner 的 `runs-on: [host]` job 实际在 runner 容器内部执行，
 # checkout 位于容器内路径（如 /data/.cache/act/.../hostexecutor）。若沿用
@@ -6,10 +6,15 @@
 # 传给宿主 Docker daemon 的是容器内路径 → "mounts denied: not shared from host"。
 # named volume 由 daemon 自行管理，不涉及宿主路径共享，CI 里可用。
 #
+# build.dockerfile 覆盖：runner 是 arm64（Apple Silicon），根目录 Dockerfile 是 amd64 底座；
+# 本地镜像必须用 Dockerfile-linuxarm64（python:3.14.2-slim-linuxarm64）。
+#
 # 用法（在 ci.yml 的 docker-smoke job）：
 #   docker compose -f docker-compose.yml -f .forgejo/docker-compose.ci.yml up -d
 services:
   iims:
+    build:
+      dockerfile: Dockerfile-linuxarm64
     volumes:
       - iims-ci-data:/var/lib/iims
       - iims-ci-secret:/etc/iims

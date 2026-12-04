@@ -24,18 +24,28 @@ docker compose version
 
 ## 2. 构建镜像
 
+> **本节是本地构建**：本地开发机为 **arm64**，必须显式 `-f Dockerfile-linuxarm64`；
+> 根目录默认 `Dockerfile` 是给**远程 amd64** 构建 / 推仓库用的。两个文件只有基础镜像的
+> `FROM` 行不同（arm: `python:3.14.2-slim-linuxarm64` / amd: `python:3.14.2-slim`），详见
+> [`image-build-guide.md`](image-build-guide.md) §2.3。
+>
+> arm 底座若未取过，先打本地 tag：
+> `docker tag swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/python:3.14.2-slim-linuxarm64 python:3.14.2-slim-linuxarm64`
+
 ```bash
 cd /Users/zhangxc/workspace/pspprj/psp-iims
 
 # 冷起（首次 / 改 Dockerfile / 改 pyproject.toml）：~3 min
-docker build -t iims-server:dev .
+docker build -t iims-server:dev -f Dockerfile-linuxarm64 .
 
 # 温起（只改源码）：~0.4s 命中全部缓存
-docker build -t iims-server:dev .
+docker build -t iims-server:dev -f Dockerfile-linuxarm64 .
 
 # 看体积（目标 < 300 MB）
 docker images iims-server:dev --format "table {{.Repository}}:{{.Tag}}\t{{.Size}}"
 ```
+
+远程（amd64）构建 / 推仓库改用 `./scripts/build_and_push.sh <TAG>`，它内部固定走 `Dockerfile`。
 
 **预期输出**（2026-09 实测）：
 ```

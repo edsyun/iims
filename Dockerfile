@@ -1,10 +1,11 @@
 # IIMS 服务端 Docker 镜像（多阶段：装包阶段 → 运行时阶段）
 #
-# 基础镜像：python:3.14.2-slim-linuxarm64（全仓统一底座，含 pip 25.3，不含 Qt）
-# 目标：< 300 MB（`docker images` 口径）；不装 PySide6。
-# 本机镜像名来自华为云镜像同步：
-#   docker tag swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/python:3.14.2-slim-linuxarm64 \
-#            python:3.14.2-slim-linuxarm64
+# 【架构】本文件用于**远程构建**（amd64 / x86_64 构建机、生产与远程仓库）。
+#   本地开发机为 arm64 时请用同目录的 Dockerfile-linuxarm64（底座 python:3.14.2-slim-linuxarm64）。
+#   两个文件仅 FROM 底座那一行不同，详见 docs/dev/image-build-guide.md §2.3。
+# 基础镜像：python:3.14.2-slim（官方多架构 tag，在 amd64 构建机上解析为 linux/amd64，
+#          含 pip 25.3，不含 PySide6）
+# 目标：< 300 MB（`docker images` 口径）
 #
 # 构建优化（**重新打包**时实测改进）：
 # 1. pip 默认使用公开 PyPI，镜像站可由下方 `ARG PYPI_INDEX_URL` 覆盖
@@ -16,7 +17,7 @@
 #    `docker inspect .Size` **91.7MB → 62.2MB（-28.2MiB）**。省下来的是这两块：
 #      · pip 缓存层（旧 Dockerfile 用 `--cache-dir=/root/.cache/pip`，实测留了 ~16 MB）
 #      · `.pyc`（旧镜像 225 个 `__pycache__` 目录，新镜像 `--no-compile` 不写）
-#    ⚠️ 多阶段**省不掉 pip 自己**：运行时阶段是全新的 `python:3.14.2-slim-linuxarm64`，
+#    ⚠️ 多阶段**省不掉 pip 自己**：运行时阶段是全新的 `python:3.14.2-slim`，
 #    基础镜像自带 `pip 25.3` + setuptools，实测**仍在**最终镜像里且 `pip --version`
 #    可用。网传"多阶段后镜像里就没有 pip 了"在本项目不成立。
 # 4. 运行时镜像不再装 pip 包，所以没有 pip 缓存层、没有 egg-info 子目录
@@ -40,7 +41,7 @@
 # 后续构建：**pip 缓存挂载**命中后无需重新下载（见装包那一步的说明），只重装源码，几秒完成。
 
 # ===== 阶段 1：装包（builder）=====
-FROM python:3.14.2-slim-linuxarm64 AS builder
+FROM python:3.14.2-slim AS builder
 
 # 使用 Debian 官方源；企业构建机可在基础镜像层统一配置代理或镜像。
 RUN apt-get update \
@@ -90,7 +91,7 @@ RUN find /install -type d -name __pycache__ -prune -exec rm -rf {} + \
     && rm -rf /root/.cache /tmp/*
 
 # ===== 阶段 2：运行时（runtime）=====
-FROM python:3.14.2-slim-linuxarm64
+FROM python:3.14.2-slim
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tzdata ca-certificates \
@@ -103,7 +104,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 # 从 builder 阶段复制：装好的包 + 源码（iims_server 通过 `pip install --prefix` 已落到 site-packages）
 # 这里只复制 `/install` 整个 prefix；依赖在 `/install` 里，而 `pip` / `setuptools` 是**基础
-# 镜像自带**的（本阶段是全新的 `python:3.14.2-slim-linuxarm64`），照样会出现在最终镜像里
+# 镜像自带**的（本阶段是全新的 `python:3.14.2-slim`），照样会出现在最终镜像里
 COPY --from=builder /install /usr/local
 COPY --from=builder /build/iims_server /app/iims_server
 
