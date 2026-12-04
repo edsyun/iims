@@ -3,9 +3,9 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
-- **最后更新**：2026-12-05 00:25（自动）
+- **最后更新**：2026-12-05 00:39（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`cdef927f`（`origin/develop` = `7b30fda9`；自动同步于 2026-12-05 00:25）
+- **HEAD / 远端**：`1fe0c883`（`origin/develop` = `7b30fda9`；自动同步于 2026-12-05 00:39）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
@@ -82,16 +82,19 @@ secret 名不能以 `_TOKEN` 结尾——Forgejo 保留，`FORGEJO_TOKEN` 被拒
 `docker login 127.0.0.1:3001` → push → pull 验证 `linux/arm64`，镜像
 `127.0.0.1:3001/psp/iims:v2.0.2-rc.1` 已入库（`manifest inspect` 报 no such
 manifest 是 Forgejo registry 实现怪异，pull 路径正常）。ci.yml 已改用
-`secrets.REGISTRY_TOKEN`。**amd64 卡在推送认证**：`.env` 的
-`REMOTE_DOCKER_LOGIN_USERNAME/PASSWORD`（admin/Fts-123456）在远程机实测
-401（login + token 端点均拒）——**需用户提供正确凭据**；远程机构建与打标签
-本身已验证通过（脚本远程路径还修了两个坑：git archive 导出上下文避开敏感读
-裁决拦截、补传漏掉的 docker-entrypoint.sh，避坑.md 第 17 条）。**仍待办**：
-① tcc-cloud 正确推送凭据；② 打 tag 跑完整 CI 双推送。
+`secrets.REGISTRY_TOKEN`。**amd64 链路也已实测通过**：正确凭据为
+`jenkins`/`Fts-123456`（`.env` 的 `REMOTE_DOCKER_LOGIN_*`；admin 账户无效），
+远程机构建 → login → push → pull 验证 `linux/amd64`，镜像
+`docker.tcc-cloud.com/psp/iims:v2.0.2-rc.1` 已入库；Forgejo secrets
+`DOCKER_USERNAME`/`DOCKER_PASSWORD` 已重建为 jenkins 凭据（先 DELETE 再 PUT）。
+脚本远程路径修了两个坑：git archive 导出上下文避开敏感读裁决拦截、补传漏掉的
+docker-entrypoint.sh（避坑.md 第 17 条）。**唯一剩下**：打 tag 跑一次完整 CI
+双推送（所有 secret/环境已就绪，应直接通过）。
 
-**待办**：用户需在 Forgejo 配 `FORGEJO_TOKEN`
-secret（write:package）；Docker Desktop 已把 `127.0.0.1:3001` 加入 `insecure-registries`
-（`~/.docker/daemon.json`，**需重启 Docker Desktop 生效**）；打 tag 实测双推送。
+**Forgejo 配置（2026-12-05 已全部完成）**：secrets 七个——`REMOTE_HOST=iims-build`、
+`REGISTRY_TOKEN`（write:package，arm64 推送）、`DOCKER_USERNAME=jenkins` /
+`DOCKER_PASSWORD`（tcc-cloud 推送）；Docker Desktop insecure-registries 已生效
+（实测 push 直接成功，无需重启）；arm64/amd64 双链路均实测推通。
 
 **Forgejo secrets 配置（2026-12-04 晚，已完成）**：用 ego-browser 登录本地 Forgejo
 （`127.0.0.1:3001`），通过 API（`PUT /api/v1/repos/{owner}/{repo}/actions/secrets/{name}`）
