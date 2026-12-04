@@ -229,7 +229,7 @@ def facts_for(spec: dict) -> str:
             return "【表结构概览】\n" + "\n".join(lines)[:24000]
         migs = FACTS["schema"]["migrations"]
         return ("【迁移清单】\n" + "\n".join(f"- {m['id']} {m['name']}：{m.get('comment','')}" for m in migs)
-                + f"\n\n【表-迁移映射】\n" + "\n".join(
+                + "\n\n【表-迁移映射】\n" + "\n".join(
                     f"- {n}: {t.get('created_in')}" for n, t in sorted(FACTS['schema']['tables'].items())))[:20000]
     if kind == "flow":
         return (f"【流程目标】{spec['goal']}\n【附加要求】{spec['extra']}\n\n"
@@ -267,7 +267,7 @@ def ask_for(spec: dict) -> str:
                 "只能引用材料里的迁移名与注释。\n"
                 "「兼容与回滚」说明迁移只追加、schema_version 登记、备份后再升级这类能由材料支撑的口径。\n"
                 "不要罗列迁移清单——正文末尾会机械追加。")
-    return (f"写流程文档。小节标题逐字使用：\n## 触发入口\n## 时序步骤\n## 关键判定\n## 失败与回退\n## 相关文件\n\n"
+    return ("写流程文档。小节标题逐字使用：\n## 触发入口\n## 时序步骤\n## 关键判定\n## 失败与回退\n## 相关文件\n\n"
             "「时序步骤」用有序列表，每步注明涉及的文件/函数（必须来自材料）。\n"
             "「失败与回退」只写材料能支撑的降级与异常处理。")
 
@@ -285,7 +285,7 @@ def build(spec: dict) -> str:
                            model=MODEL, max_tokens=8000, timeout=2400)
     text = text.strip()
     if text.startswith("```"):
-        text = "\n".join(l for l in text.splitlines() if not l.strip().startswith("```")).strip()
+        text = "\n".join(line for line in text.splitlines() if not line.strip().startswith("```")).strip()
 
     mech = ""
     if spec["kind"] == "module":
