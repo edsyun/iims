@@ -21,6 +21,10 @@ DOCKER_USERNAME='<镜像仓用户名>' DOCKER_PASSWORD='<镜像仓访问凭据>'
     ./scripts/build_and_push.sh 2.0.1
 ```
 
+> ⚠️ **先按架构选对 Dockerfile**：本地开发机是 **arm64**，用 [`Dockerfile-linuxarm64`](../../Dockerfile-linuxarm64)；
+> 远程构建机 / 生产服务器是 **amd64**，用 [`Dockerfile`](../../Dockerfile)。下面脚本面向"推送远程仓库"，
+> 产出的是 **amd64** 镜像；本地 arm 镜像请按 §2.3 手动构建。
+
 `--no-push` 默认生成本地标签 `local/psp/iims:<TAG>`；推送时由 `IIMS_REGISTRY`、
 `IIMS_IMAGE_NAMESPACE`、`IIMS_IMAGE_NAME` 组成目标地址。
 
@@ -54,22 +58,48 @@ DOCKER_USERNAME='<镜像仓用户名>' DOCKER_PASSWORD='<镜像仓访问凭据>'
 docker login <registry-host> -u '<用户名>'
 ```
 
+### 2.3 按架构选择 Dockerfile（本地 arm / 远程 amd）
+
+本地开发机（Apple Silicon 等）是 **arm64**，远程构建机与生产服务器是 **amd64（x86_64）**。
+仓库根提供两个 Dockerfile，**除基础镜像 `FROM` 那一行外完全一致**（多阶段、pip 缓存挂载、
+装包与清理步骤相同），按下表选：
+
+| 场景 | 目标架构 | Dockerfile | 基础镜像 | 典型命令 |
+|------|---------|------------|----------|----------|
+| **本地镜像**（本机跑 / 调试） | arm64 | [`Dockerfile-linuxarm64`](../../Dockerfile-linuxarm64) | `python:3.14.2-slim-linuxarm64` | `docker build -t iims-server:dev -f Dockerfile-linuxarm64 .` |
+| **远程构建**（推仓库 / 生产） | amd64 | [`Dockerfile`](../../Dockerfile) | `python:3.14.2-slim` | `./scripts/build_and_push.sh <TAG>` |
+
+要点：
+
+- 默认 `docker build .` 与 `docker compose build` 都走根目录 `Dockerfile`（amd）。
+  本地 arm 机器上构建本地镜像**必须显式加 `-f Dockerfile-linuxarm64`**，否则产物架构与本机不符。
+- `python:3.14.2-slim` 是官方多架构 tag，在 amd 构建机上解析为 `linux/amd64`；
+  `python:3.14.2-slim-linuxarm64` 是华为云同步的 arm 专用 tag，本机需先打本地 tag：
+  ```bash
+  docker tag swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/python:3.14.2-slim-linuxarm64 \
+           python:3.14.2-slim-linuxarm64
+  ```
+- 推到远程仓库的镜像一律是 **amd64**，由 `Dockerfile` 构建；`Dockerfile-linuxarm64`
+  只用于本地，不推送。远端构建走 `build_and_push.sh` 的 `REMOTE_HOST` 模式。
+
 ## 3. 构建流程详解
 
 ### 3.1 镜像结构
 
-基于 [`Dockerfile`](../../Dockerfile) 的多阶段构建：
+基于 [`Dockerfile`](../../Dockerfile)（远程 amd64）或
+[`Dockerfile-linuxarm64`](../../Dockerfile-linuxarm64)（本地 arm64）的**同构**多阶段构建，
+两文件只有 `FROM` 底座不同，其余步骤一致：
 
 ```
 ┌─────────────────────────────────────────────┐
-│  阶段 1：builder (python:3.14.2-slim-linuxarm64)          │
+│  阶段 1：builder（底座随文件而定，见 §2.3）  │
 │  · apt 使用 Debian 官方源                    │
 │  · pip install --prefix=/install '.[server]' │
 │  · 清理 __pycache__ / tests / *.pyc          │
 └─────────────────────────────────────────────┘
                     ↓ COPY --from=builder
 ┌─────────────────────────────────────────────┐
-│  阶段 2：runtime (python:3.14.2-slim-linuxarm64)          │
+│  阶段 2：runtime（底座与 builder 同架构）    │
 │  · 复制 /install → /usr/local               │
 │  · 复制源码 → /app/iims_server              │
 │  · 创建非 root 用户 (uid 10001)              │
@@ -90,15 +120,15 @@ docker login <registry-host> -u '<用户名>'
 
 | 组成部分 | 大小 |
 |----------|------|
-| `python:3.14.2-slim-linuxarm64` 基础层 | ~222 MB |
+| 基础层（`Dockerfile`: `python:3.14.2-slim` / `Dockerfile-linuxarm64`: `python:3.14.2-slim-linuxarm64`） | ~222 MB |
 | 依赖 site-packages | ~40 MB |
-| 业务源码 (iims / iims_server) | ~2 MB |
+| 业务源码 (iims_server) | ~2 MB |
 | 其他 (apt / entrypoint / locale) | ~10 MB |
 | **总计** | **~286 MB**（目标 < 300 MB ✅） |
 
 > 上表体积与 §3.2 耗时是 2026-09 在 `python:3.11-slim` 上的实测基线；
-> 2026-12-04 底座统一为 `python:3.14.2-slim-linuxarm64` 后数字会漂，
-> 以 `docker images` / 实际构建输出为准（口径与优化手段不变）。
+> 2026-12-04 底座更新为 Python 3.14.2（本地 arm 走 `-linuxarm64` tag、远程 amd 走官方
+> `python:3.14.2-slim`）后数字会漂，以 `docker images` / 实际构建输出为准（口径与优化手段不变）。
 
 ## 4. 推送流程
 
@@ -120,7 +150,8 @@ DOCKER_CONFIG=/tmp/docker-build-config docker push \
 
 ## 5. 脚本源码
 
-[`scripts/build_and_push.sh`](../../scripts/build_and_push.sh) 核心逻辑：
+[`scripts/build_and_push.sh`](../../scripts/build_and_push.sh) 核心逻辑（**两处 `-f` 都指向
+`Dockerfile`，即 amd64 底座**；本地 arm 镜像不走此脚本，按 §2.3 手动构建）：
 
 ```bash
 #!/usr/bin/env bash

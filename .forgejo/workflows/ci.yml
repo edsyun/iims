@@ -3,11 +3,13 @@ name: Server CI（Forgejo Actions，本机 runner）
 # 运行前提（见 docs/dev/ci-cd.md）：
 # - 一次性构建 CI 镜像（pyproject 依赖变更后必须重建）：
 #     docker build -t iims-ci:py314 -f .forgejo/ci/Dockerfile .
-#   统一底座 python:3.14.2-slim-linuxarm64，再烘入 Node（checkout 需要）、
+#   CI 底座 python:3.14.2-slim-linuxarm64（本机 arm64 runner），再烘入 Node（checkout 需要）、
 #   git（开源门禁需要）、全部依赖与 gitleaks；
 #   运行期不再 apt 装 pip、全量 pip 安装、curl 下载 gitleaks（原来这三项占 4m+）。
+# - 镜像架构分工：docker-smoke 用 Dockerfile-linuxarm64（本地 arm64）；
+#   docker-build-push 用 Dockerfile（远程 amd64，需 REMOTE_HOST secret）。
 # - Forgejo 开启仓库 Actions；act_runner 注册到本机 Forgejo，标签含 `docker`
-# - runner 宿主机具备 docker CLI（docker-smoke job 直接跑在宿主环境）
+# - runner 宿主机具备 docker CLI（docker-smoke / docker-build-push 直接跑在宿主环境）
 
 on:
   pull_request:
@@ -152,3 +154,31 @@ jobs:
         with:
           name: iims-dist
           path: dist/*
+
+  # ── CI-D：tag 发布时构建 Docker 镜像并推送远程仓库 ────────────────
+  # runner 是 arm64；amd64 镜像需 REMOTE_HOST（远程 amd 构建机 secret），
+  # 未配置时回退 --no-push 本地 arm64 构建（仅验证构建可过，不推送）。
+  docker-build-push:
+    needs: unit
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: [host]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 构建并推送镜像
+        env:
+          IIMS_REGISTRY: ${{ secrets.IIMS_REGISTRY }}
+          IIMS_IMAGE_NAMESPACE: ${{ secrets.IIMS_IMAGE_NAMESPACE }}
+          IIMS_IMAGE_NAME: ${{ secrets.IIMS_IMAGE_NAME }}
+          DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+          DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
+          REMOTE_HOST: ${{ secrets.REMOTE_HOST }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ -n "${REMOTE_HOST}" ]]; then
+            echo "→ 远程构建（amd64）: ${REMOTE_HOST}"
+            ./scripts/build_and_push.sh "${TAG}"
+          else
+            echo "→ 无 REMOTE_HOST，本地构建（arm64，仅验证不推送）"
+            ./scripts/build_and_push.sh "${TAG}" --no-push
+          fi
