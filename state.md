@@ -3,9 +3,9 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
-- **最后更新**：2026-12-05 00:39（自动）
+- **最后更新**：2026-12-05 00:46（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`1fe0c883`（`origin/develop` = `7b30fda9`；自动同步于 2026-12-05 00:39）
+- **HEAD / 远端**：`0e5ccee6`（`origin/develop` = `7b30fda9`；自动同步于 2026-12-05 00:46）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
@@ -89,7 +89,9 @@ manifest 是 Forgejo registry 实现怪异，pull 路径正常）。ci.yml 已�
 `DOCKER_USERNAME`/`DOCKER_PASSWORD` 已重建为 jenkins 凭据（先 DELETE 再 PUT）。
 脚本远程路径修了两个坑：git archive 导出上下文避开敏感读裁决拦截、补传漏掉的
 docker-entrypoint.sh（避坑.md 第 17 条）。**唯一剩下**：打 tag 跑一次完整 CI
-双推送（所有 secret/环境已就绪，应直接通过）。
+双推送（所有 secret/环境已就绪，应直接通过）。打 tag 用
+`scripts/tag_and_trigger_ci.sh`（版本号从 `__version__` 派生或显式传参；
+前置：tag 查重、版本一致性门禁、`--dry-run` 可预演）。
 
 **Forgejo 配置（2026-12-05 已全部完成）**：secrets 七个——`REMOTE_HOST=iims-build`、
 `REGISTRY_TOKEN`（write:package，arm64 推送）、`DOCKER_USERNAME=jenkins` /
