@@ -3,9 +3,9 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
-- **最后更新**：2026-12-04 19:35（自动）
+- **最后更新**：2026-12-04 19:36（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：合并中（`origin/develop` = `32cb1fb8`；合入后推送 `develop`）
+- **HEAD / 远端**：`033a62d3`（`origin/develop` = `32cb1fb8`；自动同步于 2026-12-04 19:36）
 - **工作区**：干净（CI 提速改动已提交）
 
 ## 一句话现状
