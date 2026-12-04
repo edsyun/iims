@@ -1,0 +1,930 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>IIMS 智能巡检系统 - 用户手册</title>
+<!-- ⚠️ 本文件由 scripts/build_manual_html.py 从 user-manual.md 生成，请勿手改 -->
+<style>
+/* ===== 基础样式 ===== */
+:root {
+    --primary: #2563eb;
+    --primary-dark: #1d4ed8;
+    --secondary: #64748b;
+    --success: #22c55e;
+    --warning: #f59e0b;
+    --danger: #ef4444;
+    --bg: #f8fafc;
+    --card-bg: #ffffff;
+    --text: #1e293b;
+    --text-light: #64748b;
+    --border: #e2e8f0;
+    --shadow: 0 1px 3px rgba(0,0,0,0.1);
+    --shadow-lg: 0 4px 6px rgba(0,0,0,0.1);
+}
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans SC", sans-serif;
+    line-height: 1.6;
+    color: var(--text);
+    background: var(--bg);
+}
+
+/* ===== 侧边栏导航 ===== */
+.sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 280px;
+    height: 100vh;
+    background: var(--card-bg);
+    border-right: 1px solid var(--border);
+    overflow-y: auto;
+    padding: 2rem 1.5rem;
+    z-index: 100;
+}
+
+.sidebar-logo {
+    font-size: 1.25rem;
+    font-weight: 700;
+    color: var(--primary);
+    margin-bottom: 2rem;
+    padding-bottom: 1rem;
+    border-bottom: 2px solid var(--primary);
+}
+
+.sidebar-nav {
+    list-style: none;
+}
+
+.sidebar-nav li {
+    margin-bottom: 0.5rem;
+}
+
+.sidebar-nav a {
+    display: block;
+    padding: 0.5rem 1rem;
+    color: var(--text-light);
+    text-decoration: none;
+    border-radius: 0.375rem;
+    transition: all 0.2s;
+    font-size: 0.95rem;
+}
+
+.sidebar-nav a:hover {
+    background: var(--bg);
+    color: var(--primary);
+}
+
+.sidebar-nav a.active {
+    background: var(--primary);
+    color: white;
+}
+
+.sidebar-nav .sub-item {
+    padding-left: 2rem;
+    font-size: 0.875rem;
+}
+
+/* ===== 主内容区 ===== */
+.main {
+    margin-left: 280px;
+    padding: 2rem 3rem;
+    max-width: 900px;
+}
+
+/* ===== 标题样式 ===== */
+h1 {
+    font-size: 2rem;
+    color: var(--text);
+    margin-bottom: 1rem;
+}
+
+h2 {
+    font-size: 1.5rem;
+    color: var(--text);
+    margin: 2rem 0 1rem;
+    padding-bottom: 0.5rem;
+    border-bottom: 2px solid var(--primary);
+}
+
+h3 {
+    font-size: 1.25rem;
+    color: var(--text);
+    margin: 1.5rem 0 0.75rem;
+}
+
+h4 {
+    font-size: 1.1rem;
+    color: var(--text);
+    margin: 1rem 0 0.5rem;
+}
+
+/* ===== 内容样式 ===== */
+p {
+    margin-bottom: 1rem;
+    color: var(--text);
+}
+
+a {
+    color: var(--primary);
+    text-decoration: none;
+}
+
+a:hover {
+    text-decoration: underline;
+}
+
+code {
+    background: #f1f5f9;
+    padding: 0.125rem 0.375rem;
+    border-radius: 0.25rem;
+    font-family: "Monaco", "Menlo", "Ubuntu Mono", monospace;
+    font-size: 0.9em;
+}
+
+pre {
+    background: #1e293b;
+    color: #e2e8f0;
+    padding: 1rem;
+    border-radius: 0.5rem;
+    overflow-x: auto;
+    margin-bottom: 1rem;
+}
+
+pre code {
+    background: none;
+    padding: 0;
+}
+
+blockquote {
+    border-left: 4px solid var(--primary);
+    padding: 1rem;
+    margin: 1rem 0;
+    background: #eff6ff;
+    border-radius: 0 0.5rem 0.5rem 0;
+}
+
+/* ===== 表格样式 ===== */
+table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-bottom: 1.5rem;
+    background: var(--card-bg);
+    border-radius: 0.5rem;
+    overflow: hidden;
+    box-shadow: var(--shadow);
+}
+
+th {
+    background: var(--primary);
+    color: white;
+    padding: 0.75rem 1rem;
+    text-align: left;
+    font-weight: 600;
+}
+
+td {
+    padding: 0.75rem 1rem;
+    border-bottom: 1px solid var(--border);
+}
+
+tr:hover {
+    background: #f8fafc;
+}
+
+/* ===== 截图样式 ===== */
+.screenshot {
+    max-width: 100%;
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    box-shadow: var(--shadow-lg);
+    margin: 1rem 0;
+}
+
+.screenshot-caption {
+    text-align: center;
+    font-size: 0.875rem;
+    color: var(--text-light);
+    margin-top: 0.5rem;
+    font-style: italic;
+}
+
+/* ===== 卡片样式 ===== */
+.card {
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    padding: 1.5rem;
+    margin-bottom: 1.5rem;
+    box-shadow: var(--shadow);
+}
+
+.card-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+    gap: 1rem;
+    margin-bottom: 1.5rem;
+}
+
+.card-grid .card {
+    margin-bottom: 0;
+}
+
+/* ===== 徽章样式 ===== */
+.badge {
+    display: inline-block;
+    padding: 0.25rem 0.75rem;
+    border-radius: 9999px;
+    font-size: 0.875rem;
+    font-weight: 500;
+}
+
+.badge-success {
+    background: #dcfce7;
+    color: #166534;
+}
+
+.badge-warning {
+    background: #fef3c7;
+    color: #92400e;
+}
+
+.badge-danger {
+    background: #fee2e2;
+    color: #991b1b;
+}
+
+.badge-info {
+    background: #dbeafe;
+    color: #1e40af;
+}
+
+/* ===== 列表样式 ===== */
+ul, ol {
+    margin-bottom: 1rem;
+    padding-left: 1.5rem;
+}
+
+li {
+    margin-bottom: 0.5rem;
+}
+
+/* ===== 分隔线 ===== */
+hr {
+    border: none;
+    border-top: 1px solid var(--border);
+    margin: 2rem 0;
+}
+
+/* ===== 响应式设计 ===== */
+@media (max-width: 768px) {
+    .sidebar {
+        display: none;
+    }
+
+    .main {
+        margin-left: 0;
+        padding: 1rem;
+    }
+
+    h1 {
+        font-size: 1.5rem;
+    }
+
+    h2 {
+        font-size: 1.25rem;
+    }
+}
+
+/* ===== 打印样式 ===== */
+@media print {
+    .sidebar {
+        display: none;
+    }
+
+    .main {
+        margin-left: 0;
+        padding: 1rem;
+    }
+
+    body {
+        background: white;
+    }
+
+    .card {
+        box-shadow: none;
+        border: 1px solid #ddd;
+    }
+}
+
+</style>
+</head>
+<body>
+
+<aside class="sidebar">
+    <div class="sidebar-logo">IIMS 用户手册</div>
+    <nav>
+        <ul class="sidebar-nav">
+<li><a href="#1-系统概述">1. 系统概述</a></li>
+<li><a href="#访问方式" class="sub-item">访问方式</a></li>
+<li><a href="#2-登录与快速开始">2. 登录与快速开始</a></li>
+<li><a href="#21-打开登录页" class="sub-item">2.1 打开登录页</a></li>
+<li><a href="#22-登录后看到什么" class="sub-item">2.2 登录后看到什么</a></li>
+<li><a href="#23-登录失败怎么办" class="sub-item">2.3 登录失败怎么办</a></li>
+<li><a href="#24-安全特性" class="sub-item">2.4 安全特性</a></li>
+<li><a href="#3-界面导航">3. 界面导航</a></li>
+<li><a href="#31-侧栏一级导航按职责分组" class="sub-item">3.1 侧栏一级导航（按职责分组）</a></li>
+<li><a href="#32-项目内二级导航两行分组" class="sub-item">3.2 项目内二级导航（两行分组）</a></li>
+<li><a href="#4-角色与权限">4. 角色与权限</a></li>
+<li><a href="#41-项目角色逐项目授予" class="sub-item">4.1 项目角色（逐项目授予）</a></li>
+<li><a href="#42-全局职责一人至多一个须审批" class="sub-item">4.2 全局职责（一人至多一个，须审批）</a></li>
+<li><a href="#43-能力对照" class="sub-item">4.3 能力对照</a></li>
+<li><a href="#5-工作台">5. 工作台</a></li>
+<li><a href="#51-顶部区" class="sub-item">5.1 顶部区</a></li>
+<li><a href="#52-默认项目卡片" class="sub-item">5.2 默认项目卡片</a></li>
+<li><a href="#53-全局总览可展开" class="sub-item">5.3 全局总览（可展开）</a></li>
+<li><a href="#6-项目管理">6. 项目管理</a></li>
+<li><a href="#61-项目列表" class="sub-item">6.1 项目列表</a></li>
+<li><a href="#62-新建项目" class="sub-item">6.2 新建项目</a></li>
+<li><a href="#63-项目注册系统管理员" class="sub-item">6.3 项目注册（系统管理员）</a></li>
+<li><a href="#7-项目详情页">7. 项目详情页</a></li>
+<li><a href="#8-应用巡检">8. 应用巡检</a></li>
+<li><a href="#81-查看检查项" class="sub-item">8.1 查看检查项</a></li>
+<li><a href="#82-新建-编辑检查项" class="sub-item">8.2 新建 / 编辑检查项</a></li>
+<li><a href="#83-批量操作" class="sub-item">8.3 批量操作</a></li>
+<li><a href="#84-巡检结果状态" class="sub-item">8.4 巡检结果状态</a></li>
+<li><a href="#9-数据库巡检">9. 数据库巡检</a></li>
+<li><a href="#91-查看数据库巡检" class="sub-item">9.1 查看数据库巡检</a></li>
+<li><a href="#92-新建-编辑数据库巡检" class="sub-item">9.2 新建 / 编辑数据库巡检</a></li>
+<li><a href="#93-巡检指标" class="sub-item">9.3 巡检指标</a></li>
+<li><a href="#94-结论口径重要" class="sub-item">9.4 结论口径（重要）</a></li>
+<li><a href="#95-慢-sql-监控" class="sub-item">9.5 慢 SQL 监控</a></li>
+<li><a href="#96-数据库结构对比" class="sub-item">9.6 数据库结构对比</a></li>
+<li><a href="#10-主机巡检">10. 主机巡检</a></li>
+<li><a href="#101-主机巡检页" class="sub-item">10.1 主机巡检页</a></li>
+<li><a href="#102-新增主机" class="sub-item">10.2 新增主机</a></li>
+<li><a href="#103-ssh-凭据" class="sub-item">10.3 SSH 凭据</a></li>
+<li><a href="#104-单机详情" class="sub-item">10.4 单机详情</a></li>
+<li><a href="#105-执行采集" class="sub-item">10.5 执行采集</a></li>
+<li><a href="#106-多主机对比" class="sub-item">10.6 多主机对比</a></li>
+<li><a href="#107-导入-csv-批量建主机" class="sub-item">10.7 导入 CSV 批量建主机</a></li>
+<li><a href="#108-采集指标16-项" class="sub-item">10.8 采集指标（16 项）</a></li>
+<li><a href="#109-阈值" class="sub-item">10.9 阈值</a></li>
+<li><a href="#1010-主机-agent-上报" class="sub-item">10.10 主机 Agent 上报</a></li>
+<li><a href="#11-数据同步flink-cdc">11. 数据同步（Flink CDC）</a></li>
+<li><a href="#12-消息队列rocketmq">12. 消息队列（RocketMQ）</a></li>
+<li><a href="#13-k8s-集群巡检">13. K8s 集群巡检</a></li>
+<li><a href="#14-监控看板日志监控">14. 监控看板（日志监控）</a></li>
+<li><a href="#15-资产容量表空间一览">15. 资产容量（表空间一览）</a></li>
+<li><a href="#16-一键巡检与巡检轮次">16. 一键巡检与巡检轮次</a></li>
+<li><a href="#161-发起一键巡检" class="sub-item">16.1 发起一键巡检</a></li>
+<li><a href="#162-巡检轮次详情" class="sub-item">16.2 巡检轮次详情</a></li>
+<li><a href="#163-巡检状态" class="sub-item">16.3 巡检状态</a></li>
+<li><a href="#164-并发与排队规则" class="sub-item">16.4 并发与排队规则</a></li>
+<li><a href="#17-定时巡检">17. 定时巡检</a></li>
+<li><a href="#171-功能说明" class="sub-item">17.1 功能说明</a></li>
+<li><a href="#172-配置入口与步骤" class="sub-item">17.2 配置入口与步骤</a></li>
+<li><a href="#173-重要规则" class="sub-item">17.3 重要规则</a></li>
+<li><a href="#18-告警管理">18. 告警管理</a></li>
+<li><a href="#181-告警概览与筛选" class="sub-item">18.1 告警概览与筛选</a></li>
+<li><a href="#182-告警记录" class="sub-item">18.2 告警记录</a></li>
+<li><a href="#183-告警规则设置" class="sub-item">18.3 告警规则设置</a></li>
+<li><a href="#19-运维待办">19. 运维待办</a></li>
+<li><a href="#191-使用方式" class="sub-item">19.1 使用方式</a></li>
+<li><a href="#192-与告警的关系" class="sub-item">19.2 与告警的关系</a></li>
+<li><a href="#20-趋势分析">20. 趋势分析</a></li>
+<li><a href="#201-查询条件" class="sub-item">20.1 查询条件</a></li>
+<li><a href="#202-结果" class="sub-item">20.2 结果</a></li>
+<li><a href="#21-报告与周报">21. 报告与周报</a></li>
+<li><a href="#211-报告类型" class="sub-item">21.1 报告类型</a></li>
+<li><a href="#212-历史报告按日归档" class="sub-item">21.2 历史报告（按日归档）</a></li>
+<li><a href="#213-报告预览" class="sub-item">21.3 报告预览</a></li>
+<li><a href="#214-周巡检报告excel" class="sub-item">21.4 周巡检报告（Excel）</a></li>
+<li><a href="#215-下载" class="sub-item">21.5 下载</a></li>
+<li><a href="#22-通知配置飞书-企业微信-邮件">22. 通知配置（飞书 / 企业微信 / 邮件）</a></li>
+<li><a href="#221-飞书-webhook" class="sub-item">22.1 飞书 webhook</a></li>
+<li><a href="#222-企业微信机器人" class="sub-item">22.2 企业微信机器人</a></li>
+<li><a href="#223-邮件通知smtp" class="sub-item">22.3 邮件通知（SMTP）</a></li>
+<li><a href="#224-安全特性三种通知通用" class="sub-item">22.4 安全特性（三种通知通用）</a></li>
+<li><a href="#23-ai-大模型与模型设置">23. AI 大模型与模型设置</a></li>
+<li><a href="#231-模型设置系统管理员" class="sub-item">23.1 模型设置（系统管理员）</a></li>
+<li><a href="#232-项目级模型选择" class="sub-item">23.2 项目级模型选择</a></li>
+<li><a href="#233-ai-解读在哪用" class="sub-item">23.3 AI 解读在哪用</a></li>
+<li><a href="#24-运维闭环职责分配审批与身份策略">24. 运维闭环：职责分配、审批与身份策略</a></li>
+<li><a href="#241-职责分配安全管理员发起" class="sub-item">24.1 职责分配（安全管理员发起）</a></li>
+<li><a href="#242-审批记录系统管理员" class="sub-item">24.2 审批记录（系统管理员）</a></li>
+<li><a href="#243-身份策略组合鉴别参数" class="sub-item">24.3 身份策略（组合鉴别参数）</a></li>
+<li><a href="#244-组合鉴别mfa绑定流程" class="sub-item">24.4 组合鉴别（MFA）绑定流程</a></li>
+<li><a href="#25-系统管理">25. 系统管理</a></li>
+<li><a href="#251-用户管理系统管理员" class="sub-item">25.1 用户管理（系统管理员）</a></li>
+<li><a href="#252-项目授权安全管理员" class="sub-item">25.2 项目授权（安全管理员）</a></li>
+<li><a href="#253-操作审计审计管理员" class="sub-item">25.3 操作审计（审计管理员）</a></li>
+<li><a href="#254-关于" class="sub-item">25.4 关于</a></li>
+<li><a href="#255-个人设置" class="sub-item">25.5 个人设置</a></li>
+<li><a href="#26-配置包导入与导出">26. 配置包导入与导出</a></li>
+<li><a href="#261-导出配置包" class="sub-item">26.1 导出配置包</a></li>
+<li><a href="#262-导入配置包仅超级管理员" class="sub-item">26.2 导入配置包（仅超级管理员）</a></li>
+<li><a href="#263-三种导入模式" class="sub-item">26.3 三种导入模式</a></li>
+<li><a href="#264-安全特性" class="sub-item">26.4 安全特性</a></li>
+<li><a href="#27-常见问题">27. 常见问题</a></li>
+<li><a href="#271-登录问题" class="sub-item">27.1 登录问题</a></li>
+<li><a href="#272-巡检问题" class="sub-item">27.2 巡检问题</a></li>
+<li><a href="#273-告警与待办问题" class="sub-item">27.3 告警与待办问题</a></li>
+<li><a href="#274-如何备份数据" class="sub-item">27.4 如何备份数据</a></li>
+<li><a href="#28-附录">28. 附录</a></li>
+<li><a href="#a-端口与环境变量" class="sub-item">A. 端口与环境变量</a></li>
+<li><a href="#b-路由总览" class="sub-item">B. 路由总览</a></li>
+<li><a href="#c-巡检轮次状态码" class="sub-item">C. 巡检轮次状态码</a></li>
+<li><a href="#d-术语表" class="sub-item">D. 术语表</a></li>
+        </ul>
+    </nav>
+</aside>
+
+<main class="main">
+<h1 id="iims-智能巡检系统-用户手册">IIMS 智能巡检系统 · 用户手册</h1>
+<blockquote><p>本手册面向<strong>使用</strong>系统的人员（巡检执行者 / 只读访客 / 各类管理员）。<br>面向改代码的开发者与代理的约定见 <a href="../../AGENTS.md"><code>AGENTS.md</code></a> 与 <a href="../dev/"><code>docs/dev/</code></a>。</p></blockquote>
+<h2 id="版本信息">版本信息</h2>
+<table><thead><tr><th>项</th><th>值</th></tr></thead><tbody><tr><td>系统名称</td><td>IIMS（Intelligent Inspection Management System / 智能巡检系统）</td></tr><tr><td>系统版本</td><td><strong>v2.0.1（服务器版）</strong></td></tr><tr><td>访问地址</td><td><strong>http://127.0.0.1:8642/iims/</strong>（生产以实际部署地址为准）</td></tr><tr><td>文档版本</td><td>v4.0（按 v2.0.1 实机重写，全部截图为 2026-12-04 实拍）</td></tr><tr><td>数据库 schema</td><td>41（见「关于」页）</td></tr></tbody></table>
+<hr>
+<h2 id="目录">目录</h2>
+<ol><li><a href="#1-系统概述">系统概述</a></li><li><a href="#2-登录与快速开始">登录与快速开始</a></li><li><a href="#3-界面导航">界面导航</a></li><li><a href="#4-角色与权限">角色与权限</a></li><li><a href="#5-工作台">工作台</a></li><li><a href="#6-项目管理">项目管理</a></li><li><a href="#7-项目详情页">项目详情页</a></li><li><a href="#8-应用巡检">应用巡检</a></li><li><a href="#9-数据库巡检">数据库巡检</a></li><li><a href="#10-主机巡检">主机巡检</a></li><li><a href="#11-数据同步flink-cdc">数据同步（Flink CDC）</a></li><li><a href="#12-消息队列rocketmq">消息队列（RocketMQ）</a></li><li><a href="#13-k8s-集群巡检">K8s 集群巡检</a></li><li><a href="#14-监控看板日志监控">监控看板（日志监控）</a></li><li><a href="#15-资产容量表空间一览">资产容量（表空间一览）</a></li><li><a href="#16-一键巡检与巡检轮次">一键巡检与巡检轮次</a></li><li><a href="#17-定时巡检">定时巡检</a></li><li><a href="#18-告警管理">告警管理</a></li><li><a href="#19-运维待办">运维待办</a></li><li><a href="#20-趋势分析">趋势分析</a></li><li><a href="#21-报告与周报">报告与周报</a></li><li><a href="#22-通知配置飞书-企业微信-邮件">通知配置（飞书 / 企业微信 / 邮件）</a></li><li><a href="#23-ai-大模型与模型设置">AI 大模型与模型设置</a></li><li><a href="#24-运维闭环职责分配审批与身份策略">运维闭环：职责分配、审批与身份策略</a></li><li><a href="#25-系统管理">系统管理</a></li><li><a href="#26-配置包导入与导出">配置包导入与导出</a></li><li><a href="#27-常见问题">常见问题</a></li><li><a href="#28-附录">附录</a></li></ol>
+<hr>
+<h2 id="1-系统概述">1. 系统概述</h2>
+<p>IIMS 是一个<strong>多项目、多用户</strong>的巡检管理平台：连上 VPN 后一键巡检 HTTPS 应用、 MySQL / Redis / Doris 数据库、Linux 主机与 Flink CDC / RocketMQ / K8s 三类中间件， 产出<strong>自包含的 HTML 合并报告</strong>与 <strong>Excel 周报</strong>，并可通过飞书、企业微信、邮件推送告警。</p>
+<table><thead><tr><th>能力</th><th>说明</th></tr></thead><tbody><tr><td><strong>应用巡检</strong></td><td>并发探测 HTTP/HTTPS 应用：期望状态码、响应时间、TLS 证书有效期；内网自签名证书可跳过校验</td></tr><tr><td><strong>数据库巡检</strong></td><td>MySQL / Doris / Redis 的可用性与容量：连接数、内存、命中率、慢 SQL、BE 节点存活等</td></tr><tr><td><strong>主机巡检</strong></td><td>采集主机 16 项 OS 指标（系统 / 内核 / CPU / 内存 / 磁盘 / inode / 负载 / 分区 / 运行服务与自启核查等）</td></tr><tr><td><strong>数据同步（Flink CDC）</strong></td><td>Flink CDC 同步任务的运行状态与延迟巡检</td></tr><tr><td><strong>消息队列（RocketMQ）</strong></td><td>RocketMQ Broker / Topic / 消费组的存活与积压巡检</td></tr><tr><td><strong>K8s 集群巡检</strong></td><td>K8s 集群节点、Pod、命名空间的健康巡检（GET-only，只读）</td></tr><tr><td><strong>监控看板</strong></td><td>Doris 数据源的日志监控与数据对账</td></tr><tr><td><strong>资产容量</strong></td><td>表空间一览：各库数据空间占用</td></tr><tr><td><strong>告警管理</strong></td><td>阈值触发的主动告警：分级（预警 / 严重）、确认、处理、通知</td></tr><tr><td><strong>运维待办</strong></td><td>巡检异常自动生成待办，认领 → 处理 → 关闭，形成可追溯闭环</td></tr><tr><td><strong>趋势分析</strong></td><td>按对象 / 时间窗口 / 粒度查询指标趋势（均值 / 最高 / 最低）</td></tr><tr><td><strong>一键巡检</strong></td><td>一次跑齐「应用 + 数据库 + 主机」，产出一份合并报告</td></tr><tr><td><strong>定时巡检</strong></td><td>每天到点自动跑一轮巡检 + 一轮主机采集</td></tr><tr><td><strong>报告与周报</strong></td><td>轮次报告、按日历史报告、主机 HTML 报告、Excel 周报（可预览可下载）</td></tr><tr><td><strong>AI 解读</strong></td><td>大模型对异常 / 告警 / 慢 SQL 生成诊断摘要（结果缓存复用）</td></tr><tr><td><strong>系统管理</strong></td><td>用户管理、职责分配（审批制）、项目授权、操作审计</td></tr></tbody></table>
+<h3 id="访问方式">访问方式</h3>
+<table><thead><tr><th>项</th><th>值</th></tr></thead><tbody><tr><td>系统地址</td><td><code>http://127.0.0.1:8642/iims/</code>（本机开发；生产走 nginx 反向代理）</td></tr><tr><td>部署形态</td><td>单副本应用（<strong>单 worker + 进程内调度</strong>）</td></tr><tr><td>数据目录</td><td>服务端数据目录（「关于」页可查，如 <code>/var/lib/iims</code>）</td></tr><tr><td>报告目录</td><td><code>&lt;数据目录&gt;/reports/&lt;项目标识&gt;/</code></td></tr></tbody></table>
+<blockquote><p>v2.0.0 起<strong>只保留服务端一种形态</strong>：桌面 GUI 与独立 CLI 均已移除，唯一入口是<br><code>iims-server</code>（<code>python -m iims_server</code>）。</p></blockquote>
+<hr>
+<h2 id="2-登录与快速开始">2. 登录与快速开始</h2>
+<h3 id="21-打开登录页">2.1 打开登录页</h3>
+<p>浏览器访问系统地址（如 <code>http://127.0.0.1:8642/iims/</code>），未登录会自动跳到登录页 （<code>/iims/login</code>）。</p>
+<img class="screenshot" src="assets/01-login.png" alt="登录页">
+<p class="screenshot-caption">登录页</p>
+<table><thead><tr><th>元素</th><th>说明</th></tr></thead><tbody><tr><td>用户名</td><td>管理员分配的账号（如 <code>admin</code>）</td></tr><tr><td>密码</td><td>对应密码，输入时以圆点隐藏</td></tr><tr><td>登 录</td><td>提交登录</td></tr></tbody></table>
+<h3 id="22-登录后看到什么">2.2 登录后看到什么</h3>
+<p>登录成功后进入<strong>工作台</strong>（首页）：顶部是问候与系统消息，中部是<strong>待办</strong>、<strong>告警</strong>、 <strong>默认项目</strong>卡片，下方可展开<strong>全局总览</strong>（KPI、图表、最近巡检动态、我的项目）。</p>
+<img class="screenshot" src="assets/02-workbench.png" alt="工作台">
+<p class="screenshot-caption">工作台</p>
+<blockquote><p>💡 <strong>首次登录</strong>：管理员新建的用户首次登录会被要求修改初始密码。<br>若开启了组合鉴别（MFA），登录时还需通过第二因子挑战。</p></blockquote>
+<h3 id="23-登录失败怎么办">2.3 登录失败怎么办</h3>
+<table><thead><tr><th>提示</th><th>处理</th></tr></thead><tbody><tr><td>「用户名或密码错误」</td><td>核对用户名与密码；注意输入框可能保留上次内容，先清空再输</td></tr><tr><td>账号被停用</td><td>联系有审批权限的管理员重新启用</td></tr><tr><td>页面无法打开</td><td>确认已连 VPN；确认地址带 <code>/iims/</code> 路径前缀</td></tr></tbody></table>
+<h3 id="24-安全特性">2.4 安全特性</h3>
+<ul><li>密码以 <code>pbkdf2_sha256</code> 哈希存储，<strong>不保存明文</strong>；</li><li>会话使用 HttpOnly Cookie，生产环境启用 Secure 标志；</li><li>所有写操作（POST）受 <strong>CSRF</strong> 保护；</li><li>登录、配置变更、巡检、预览/下载、导入等关键动作全部写入<strong>审计日志</strong>；</li><li>数据库口令、SSH 口令、飞书 / 企业微信 webhook、SMTP 密码均<strong>加密存储</strong>且<strong>保存后不再回显</strong>；</li><li>全局职责的授予 / 撤销走<strong>申请 + 审批</strong>流程（详见 <a href="#24-运维闭环职责分配审批与身份策略">§24</a>）。</li></ul>
+<hr>
+<h2 id="3-界面导航">3. 界面导航</h2>
+<h3 id="31-侧栏一级导航按职责分组">3.1 侧栏一级导航（按职责分组）</h3>
+<p>登录后左侧是侧栏，按<strong>全局职责</strong>分组（组标题 = 职责中文名）：</p>
+<table><thead><tr><th>组</th><th>导航项</th><th>路径</th><th>可见范围</th></tr></thead><tbody><tr><td><strong>巡检业务</strong></td><td>工作台</td><td><code>/</code></td><td>所有登录用户</td></tr><tr><td></td><td>项目管理</td><td><code>/projects</code></td><td>所有登录用户</td></tr><tr><td><strong>系统管理员</strong></td><td>用户管理</td><td><code>/admin/users</code></td><td>系统管理员职责</td></tr><tr><td></td><td>审批记录</td><td><code>/admin/approvals</code></td><td>系统管理员职责</td></tr><tr><td></td><td>项目注册</td><td><code>/admin/projects</code></td><td>系统管理员职责</td></tr><tr><td></td><td>模型设置</td><td><code>/settings/llm</code></td><td>系统管理员职责</td></tr><tr><td><strong>安全管理员</strong></td><td>项目授权</td><td><code>/admin/grants</code></td><td>安全管理员职责</td></tr><tr><td></td><td>职责分配</td><td><code>/admin/duties</code></td><td>安全管理员职责</td></tr><tr><td></td><td>身份策略</td><td><code>/admin/identity</code></td><td>安全管理员职责</td></tr><tr><td><strong>审计管理员</strong></td><td>操作审计</td><td><code>/admin/audit</code></td><td>审计管理员职责</td></tr></tbody></table>
+<p>三条渲染规则（决定了你实际看到的样子）：</p>
+<ol><li><strong>可见性只看能力</strong>，不看账号标记——没有对应职责时整组入口不出现；</li><li><strong>空组整块不渲染</strong>（含标题），不留空标题；</li><li><strong>只有一个可见组时不渲染标题</strong>——普通用户看到的仍是「工作台 + 项目管理」两项平铺，</li></ol>
+<p>分组只对管理员出现。</p>
+<p>右上角显示当前账号（如 <code>admin</code>），并有三个入口：</p>
+<ul><li><strong>个人设置</strong> —— 查看账号信息、修改密码、管理第二因子绑定；</li><li><strong>切换深色 / 浅色主题</strong> —— 界面主题；</li><li><strong>退出</strong> —— 注销当前会话。</li></ul>
+<p>页脚始终显示当前系统版本（如 <code>IIMS v2.0.1</code>），并提供「产品介绍」「关于 IIMS」两个链接； <strong>报障时请一并提供页脚版本号</strong>。</p>
+<h3 id="32-项目内二级导航两行分组">3.2 项目内二级导航（两行分组）</h3>
+<p>进入任一项目（如 <code>/projects/p-0001</code>）后，页面顶部是项目功能导航，分两行：</p>
+<table><thead><tr><th>行</th><th>组</th><th>入口（共 16 个）</th></tr></thead><tbody><tr><td>第一行（组切换）</td><td><strong>巡检执行</strong> / <strong>监控看板</strong> / <strong>资产容量</strong> / <strong>运营闭环</strong></td><td>四个业务组</td></tr><tr><td>第二行（当前组的页签）</td><td>巡检执行</td><td>应用巡检、数据库巡检、主机巡检、数据同步、消息队列、K8s 集群</td></tr><tr><td></td><td>监控看板</td><td>日志监控</td></tr><tr><td></td><td>资产容量</td><td>表空间一览</td></tr><tr><td></td><td>运营闭环</td><td>告警管理、运维待办、趋势分析、巡检历史</td></tr></tbody></table>
+<blockquote><p>非当前组的页签行<strong>不显示</strong>，但页面仍会渲染它们——直接访问 URL 即可进入。</p></blockquote>
+<hr>
+<h2 id="4-角色与权限">4. 角色与权限</h2>
+<p>系统有 <strong>1 个全局角色 + 3 个项目角色</strong>，外加 <strong>3 类全局职责</strong>（v2.0 新增）。</p>
+<h3 id="41-项目角色逐项目授予">4.1 项目角色（逐项目授予）</h3>
+<p>项目角色是<strong>逐项目</strong>的：同一个用户在不同项目里可以是不同角色。</p>
+<table><thead><tr><th>角色</th><th>标识</th><th>权限范围</th></tr></thead><tbody><tr><td><strong>超级管理员</strong></td><td><code>superadmin</code></td><td><strong>全部能力</strong>：可见全部项目；管理用户、职责、项目注册、模型设置</td></tr><tr><td><strong>项目管理员</strong></td><td><code>project_admin</code></td><td>被授权项目内：编辑项目配置、配置定时任务、执行/停止巡检、查看与分享报告</td></tr><tr><td><strong>巡检执行者</strong></td><td><code>operator</code></td><td>被授权项目内：执行/停止巡检、查看与下载报告（<strong>不能改配置</strong>）</td></tr><tr><td><strong>只读访客</strong></td><td><code>viewer</code></td><td>被授权项目内：只能查看与下载报告</td></tr></tbody></table>
+<blockquote><p>⚠️ <strong>超管不需要逐项目授权</strong>，天然可见全部项目；普通用户看不到未被授权的项目。<br>项目角色是 <code>superadmin</code> <strong>之外</strong>的角色，管理员在授权页把某人授成超管是做不到的——<br>超级管理员只能在<strong>新建用户</strong>时授予。</p></blockquote>
+<h3 id="42-全局职责一人至多一个须审批">4.2 全局职责（一人至多一个，须审批）</h3>
+<p>v2.0 起把「谁能管什么」拆成三类<strong>全局职责</strong>，互斥（每个账号至多一个）：</p>
+<table><thead><tr><th>职责</th><th>标识</th><th>管什么</th></tr></thead><tbody><tr><td><strong>系统管理员</strong></td><td><code>system_admin</code></td><td>用户管理、审批记录、项目注册、模型设置</td></tr><tr><td><strong>安全管理员</strong></td><td><code>security_admin</code></td><td>项目授权、职责分配、身份策略</td></tr><tr><td><strong>审计管理员</strong></td><td><code>audit_admin</code></td><td>操作审计</td></tr></tbody></table>
+<p>职责的授予 / 撤销<strong>不是直接改库</strong>，而是「安全管理员发起申请 → 另一名系统管理员审批 → 批准后同一事务内生效并写审计」。详见 <a href="#24-运维闭环职责分配审批与身份策略">§24</a>。</p>
+<h3 id="43-能力对照">4.3 能力对照</h3>
+<table><thead><tr><th>能力</th><th>超级管理员</th><th>系统管理员</th><th>安全管理员</th><th>审计管理员</th><th>项目管理员</th><th>巡检执行者</th><th>只读访客</th></tr></thead><tbody><tr><td>查看 / 下载报告</td><td>✅</td><td>✅</td><td>✅</td><td>✅</td><td>✅</td><td>✅</td><td>✅</td></tr><tr><td>分享报告</td><td>✅</td><td>✅</td><td>✅</td><td>✅</td><td>✅</td><td>❌</td><td>❌</td></tr><tr><td>执行 / 停止巡检</td><td>✅</td><td>✅</td><td>✅</td><td>✅</td><td>✅</td><td>✅</td><td>❌</td></tr><tr><td>编辑项目配置</td><td>✅</td><td>✅</td><td>✅</td><td>✅</td><td>✅</td><td>❌</td><td>❌</td></tr><tr><td>配置定时任务</td><td>✅</td><td>✅</td><td>✅</td><td>✅</td><td>✅</td><td>❌</td><td>❌</td></tr><tr><td>用户管理</td><td>✅</td><td>✅</td><td>❌</td><td>❌</td><td>❌</td><td>❌</td><td>❌</td></tr><tr><td>职责分配 / 审批</td><td>✅</td><td>✅</td><td>❌</td><td>❌</td><td>❌</td><td>❌</td><td>❌</td></tr><tr><td>项目注册</td><td>✅</td><td>✅</td><td>❌</td><td>❌</td><td>❌</td><td>❌</td><td>❌</td></tr><tr><td>模型设置</td><td>✅</td><td>✅</td><td>❌</td><td>❌</td><td>❌</td><td>❌</td><td>❌</td></tr><tr><td>项目授权</td><td>✅</td><td>❌</td><td>✅</td><td>❌</td><td>❌</td><td>❌</td><td>❌</td></tr><tr><td>身份策略</td><td>✅</td><td>❌</td><td>✅</td><td>❌</td><td>❌</td><td>❌</td><td>❌</td></tr><tr><td>操作审计</td><td>✅</td><td>❌</td><td>❌</td><td>✅</td><td>❌</td><td>❌</td><td>❌</td></tr></tbody></table>
+<hr>
+<h2 id="5-工作台">5. 工作台</h2>
+<p>工作台（<code>/</code>）是登录后的首页，把「今天要处理什么」放在最前面。</p>
+<img class="screenshot" src="assets/02-workbench.png" alt="工作台">
+<p class="screenshot-caption">工作台</p>
+<h3 id="51-顶部区">5.1 顶部区</h3>
+<ul><li><strong>问候</strong>：显示当前账号与登录时间，右侧链接「个人设置」「关于 IIMS」；</li><li><strong>待办卡片</strong>：巡检异常对象自动生成的未结待办数与前几条（认领与关闭请进各项目待办页）；</li><li><strong>告警卡片</strong>：阈值触发、未处理的告警数与前几条（Critical / Warning 分档统计）；</li><li><strong>系统消息</strong>：服务端自检结果（每 5 分钟刷新），正常时显示「系统运行正常」。</li></ul>
+<h3 id="52-默认项目卡片">5.2 默认项目卡片</h3>
+<ul><li>显示<strong>默认项目</strong>的名称、最近结论（正常 / 异常）与统计（应用巡检项 / 数据库实例 /</li></ul>
+<p>主机资产 / 未结待办 / 未处理告警）；</p>
+<ul><li>「<strong>进入项目页</strong>」直达项目详情；</li><li>「<strong>立即巡检</strong>」一键发起该项目的一轮巡检；</li><li>「<strong>清除默认</strong>」取消默认项目设置。</li></ul>
+<h3 id="53-全局总览可展开">5.3 全局总览（可展开）</h3>
+<p>点击「▸ 全局总览」展开，包含：</p>
+<table><thead><tr><th>区块</th><th>内容</th></tr></thead><tbody><tr><td><strong>KPI 行</strong></td><td>可见项目数、应用巡检项数、数据库实例数、主机资产数、异常项目数、从未巡检项目数</td></tr><tr><td><strong>需要关注</strong></td><td>由最近一次巡检结果与主机水位派生的表格（类型 / 对象 / 说明 / 操作）</td></tr><tr><td><strong>图表</strong></td><td>各项目巡检对象构成、项目最近结论分布、主机资源水位（根分区磁盘 / 内存，70% 警戒档 / 80% 告警线虚线）、报告产出趋势（按日）</td></tr><tr><td><strong>最近巡检动态</strong></td><td>最近 8 条已完成轮次（项目 / 开始时间 / 结论 / 应用 / 数据库 / 主机计数）</td></tr><tr><td><strong>我的项目</strong></td><td>你有权限查看的项目表（项目 / 标识 / 我的角色 / 应用 / 数据库 / 主机 / 最近结论 / 上次巡检）</td></tr><tr><td><strong>系统概览</strong></td><td>当前角色说明与全局计数（用户数、授权数、审计记录数）</td></tr></tbody></table>
+<blockquote><p>💡 页面底部固定显示<strong>结论口径</strong>：容量预警（证书临期、磁盘/内存达警戒档）<strong>不改变</strong><br>「正常」结论——只有连接失败、状态码不符或 Doris BE 不存活才判异常；停用对象仍出现在<br>报告里并标注跳过；拿不到的指标显示「—」，不用 0 冒充。</p></blockquote>
+<hr>
+<h2 id="6-项目管理">6. 项目管理</h2>
+<h3 id="61-项目列表">6.1 项目列表</h3>
+<p>打开侧栏「<strong>项目管理</strong>」（<code>/projects</code>）。</p>
+<img class="screenshot" src="assets/03-project-list.png" alt="项目管理">
+<p class="screenshot-caption">项目管理</p>
+<p>页面顶部有两个入口：「<strong>导入配置包…</strong>」（仅超级管理员）与「<strong>批量导出配置包…</strong>」。</p>
+<p>列表列含义：</p>
+<table><thead><tr><th>列</th><th>说明</th></tr></thead><tbody><tr><td>项目名</td><td>中文显示名（如「免税零售业态通开发环境」），点击进入项目详情</td></tr><tr><td>项目标识</td><td>slug（如 <code>p-0001</code>），<strong>报告目录、授权与 URL 的稳定标识，创建后不再改变</strong></td></tr><tr><td>客户</td><td>所属客户</td></tr><tr><td>我的角色</td><td>你在该项目里的角色</td></tr><tr><td>检查项数</td><td>「N HTTP · M 数据库」</td></tr><tr><td>状态</td><td>启用 / 停用</td></tr></tbody></table>
+<h3 id="62-新建项目">6.2 新建项目</h3>
+<p>项目列表页「<strong>新建项目</strong>」卡片填写：</p>
+<table><thead><tr><th>字段</th><th>必填</th><th>说明</th></tr></thead><tbody><tr><td>项目名称</td><td>是</td><td>中文显示名，同一可见范围内不能重复</td></tr><tr><td>客户</td><td>否</td><td>所属客户</td></tr><tr><td>备注</td><td>否</td><td>项目说明</td></tr><tr><td>项目标识（slug）</td><td>否</td><td>英文小写；<strong>留空由系统自动分配</strong>（如 <code>p-0001</code>）</td></tr></tbody></table>
+<p>点击「<strong>创建</strong>」。slug 创建后不再改变。</p>
+<blockquote><p>⚠️ 新建项目<strong>不会</strong>自动授予操作者项目角色，也不会自动打开项目数据页——<br>项目访问权由安全管理员在「项目授权」页单独授予。</p></blockquote>
+<h3 id="63-项目注册系统管理员">6.3 项目注册（系统管理员）</h3>
+<p>侧栏「<strong>项目注册</strong>」（<code>/admin/projects</code>）只展示项目注册所需的<strong>最小目录</strong> （标识 / 名称 / 启用状态），<strong>不包含</strong>报告、检查项或配置密文。</p>
+<img class="screenshot" src="assets/15-admin-projects.png" alt="项目注册">
+<p class="screenshot-caption">项目注册</p>
+<ul><li>新建项目表单与「项目管理」页一致；</li><li>项目目录表可「删除」项目，可勾选「同时删除报告文件」。</li></ul>
+<blockquote><p>💡 日常建项目用「项目管理」页；「项目注册」页面向的是只需要注册目录、<br>不接触项目数据的管理场景（两者建出的项目完全相同）。</p></blockquote>
+<hr>
+<h2 id="7-项目详情页">7. 项目详情页</h2>
+<p>点击项目名进入详情页（<code>/projects/&lt;slug&gt;</code>）。这是日常巡检的<strong>主入口</strong>。</p>
+<img class="screenshot" src="assets/04-project-detail.png" alt="项目详情">
+<p class="screenshot-caption">项目详情</p>
+<p>页面自上而下包含：</p>
+<table><thead><tr><th>区块</th><th>作用</th></tr></thead><tbody><tr><td><strong>概览</strong></td><td>应用巡检数 / 数据库巡检数 / 主机数 / 调度是否启用 / 客户</td></tr><tr><td><strong>一键巡检</strong></td><td>▶ 一次跑齐「应用 + 数据库 + 主机」，产出一份合并报告</td></tr><tr><td><strong>应用巡检</strong></td><td>上次巡检时间与本轮项数，附「查看报告 →」</td></tr><tr><td><strong>数据库巡检</strong></td><td>同上</td></tr><tr><td><strong>主机巡检</strong></td><td>上次采集时间与成功台数，附「采集详情 / 挑单台采集 →」；上报模式主机显示「待上报 N 台」</td></tr><tr><td><strong>定时巡检</strong></td><td>配置每天（或按频率）的巡检时刻（见 <a href="#17-定时巡检">§17</a>）</td></tr><tr><td><strong>数据库结构对比</strong></td><td>进入只读结构对比工具（见 <a href="#96-数据库结构对比">§9.6</a>）</td></tr><tr><td><strong>元数据</strong></td><td>改项目名 / 客户 / 备注，启用或停用项目；下方只读表显示项目标识、项目身份、创建与更新时间</td></tr><tr><td><strong>飞书回调（webhook）</strong></td><td>配置异常通知地址（见 <a href="#221-飞书-webhook">§22.1</a>）</td></tr><tr><td><strong>企业微信告警通知</strong></td><td>企业微信机器人 webhook（见 <a href="#222-企业微信机器人">§22.2</a>）</td></tr><tr><td><strong>邮件通知（SMTP）</strong></td><td>邮件通知配置（见 <a href="#223-邮件通知smtp">§22.3</a>）</td></tr><tr><td><strong>AI 大模型</strong></td><td>本项目使用的模型选择（见 <a href="#23-ai-大模型与模型设置">§23</a>）</td></tr><tr><td><strong>危险操作</strong></td><td>删除项目（可选同时删除报告）</td></tr></tbody></table>
+<h4 id="停用项目会发生什么">停用项目会发生什么</h4>
+<p>取消勾选「启用（停用后调度不再运行，数据仍然可见）」并保存后：</p>
+<ul><li><strong>不采集、不进报告</strong>，定时任务不再运行；</li><li><strong>历史数据仍然可见</strong>，随时可以重新启用。</li></ul>
+<blockquote><p>⚠️ 删除项目是<strong>不可恢复</strong>操作。勾选「同时删除该项目的报告」会连报告目录一起删除；<br>不勾选则保留 <code>reports/&lt;slug&gt;/</code> 下的历史报告文件。</p></blockquote>
+<hr>
+<h2 id="8-应用巡检">8. 应用巡检</h2>
+<p>对 HTTPS 应用做可用性探测。检查项 = 一个 URL + 期望状态码 + 超时。</p>
+<h3 id="81-查看检查项">8.1 查看检查项</h3>
+<p>项目详情页 → 项目二级导航「<strong>巡检执行</strong>」组 →「应用巡检」（<code>/projects/&lt;slug&gt;/targets</code>）。</p>
+<img class="screenshot" src="assets/05-http-targets.png" alt="应用巡检">
+<p class="screenshot-caption">应用巡检</p>
+<p>列表按<strong>系统名分组</strong>（名称中第一个 <code>-</code> 之前的部分即系统名，无分隔符归入「未分组」）。 列含义：</p>
+<table><thead><tr><th>列</th><th>说明</th></tr></thead><tbody><tr><td>名称</td><td>建议格式「系统名-应用名」，如「免税零售开发-会员服务」</td></tr><tr><td>URL</td><td>完整请求地址</td></tr><tr><td>期望状态</td><td>如「任意 2xx」或指定的具体状态码</td></tr><tr><td>超时</td><td>单次请求超时秒数</td></tr><tr><td>跳过证书校验</td><td>内网自签名证书场景</td></tr><tr><td>状态</td><td>启用 / 停用</td></tr><tr><td>操作</td><td>编辑 / 删除</td></tr></tbody></table>
+<h3 id="82-新建-编辑检查项">8.2 新建 / 编辑检查项</h3>
+<p>点击「<strong>+ 新建检查项</strong>」（<code>/projects/&lt;slug&gt;/targets/new</code>）。</p>
+<table><thead><tr><th>字段</th><th>必填</th><th>说明</th></tr></thead><tbody><tr><td>名称</td><td>是</td><td>建议「系统名-应用名」；<code>-</code> 前的部分作为分组名</td></tr><tr><td>URL</td><td>是</td><td>完整 URL，如 <code>https://demo-test.example.com/member/status</code></td></tr><tr><td>期望状态码</td><td>否</td><td><strong>留空 = 期望任意 2xx</strong></td></tr><tr><td>超时（秒）</td><td>否</td><td>默认 5 秒</td></tr><tr><td>备注</td><td>否</td><td>说明文字</td></tr><tr><td>跳过证书校验</td><td>否</td><td>内网 / 自签名证书场景，<strong>默认勾选</strong></td></tr><tr><td>启用</td><td>否</td><td>停用后不参与巡检（默认勾选）</td></tr></tbody></table>
+<blockquote><p>💡 校验失败时页面会<strong>原样保留</strong>你填过的内容，改完再提交即可，不用重填。</p></blockquote>
+<h3 id="83-批量操作">8.3 批量操作</h3>
+<p>列表底部支持先勾选，再点击：</p>
+<ul><li><strong>启用所选</strong> / <strong>停用所选</strong> —— 批量切换状态；</li><li><strong>删除所选</strong> —— 批量删除。</li></ul>
+<blockquote><p>💡 停用的检查项<strong>不参与巡检</strong>，但<strong>仍会出现在报告里</strong>（标注跳过），不会被静默忽略。</p></blockquote>
+<h3 id="84-巡检结果状态">8.4 巡检结果状态</h3>
+<table><thead><tr><th>状态</th><th>含义</th></tr></thead><tbody><tr><td>✅ 正常（ok）</td><td>响应符合预期</td></tr><tr><td>❌ 异常（fail）</td><td>连接失败、超时或状态码不符</td></tr><tr><td>⏭️ 跳过（skipped）</td><td>该检查项已停用</td></tr><tr><td>🟡 预警（warn）</td><td>正常但接近阈值（如证书临期），<strong>不改变「正常」结论</strong></td></tr></tbody></table>
+<hr>
+<h2 id="9-数据库巡检">9. 数据库巡检</h2>
+<p>支持 <strong>MySQL / Doris / Redis</strong> 三种类型。</p>
+<h3 id="91-查看数据库巡检">9.1 查看数据库巡检</h3>
+<p>项目二级导航「巡检执行」组 →「数据库巡检」（<code>/projects/&lt;slug&gt;/instances</code>）。</p>
+<img class="screenshot" src="assets/06-db-instances.png" alt="数据库巡检">
+<p class="screenshot-caption">数据库巡检</p>
+<p>列含义：名称、类型、主机、端口、用户名、数据库、<strong>密码（只显示「已设置」，永不回显明文）</strong>、状态、操作。</p>
+<h3 id="92-新建-编辑数据库巡检">9.2 新建 / 编辑数据库巡检</h3>
+<p>点击「<strong>+ 新建数据库巡检</strong>」（<code>/projects/&lt;slug&gt;/instances/new</code>）。</p>
+<table><thead><tr><th>字段</th><th>必填</th><th>说明</th></tr></thead><tbody><tr><td>名称</td><td>是</td><td>建议「系统名-实例名」；<code>-</code> 前的部分作为分组名</td></tr><tr><td>类型</td><td>是</td><td><strong>MySQL / Doris / Redis</strong></td></tr><tr><td>主机</td><td>是</td><td>IP 或域名</td></tr><tr><td>端口</td><td>否</td><td><strong>留空 = 按类型取默认值</strong>：MySQL 3306 / Redis 6379 / Doris 9030</td></tr><tr><td>用户名</td><td>是</td><td>数据库账号</td></tr><tr><td>密码</td><td>否</td><td>留空 = 不设置；<strong>已保存的密码不会显示</strong></td></tr><tr><td>数据库 / db index</td><td>否</td><td>MySQL / Doris 填库名；Redis 填 db index（如 <code>0</code>）</td></tr><tr><td>超时（秒）</td><td>否</td><td>默认 5 秒</td></tr><tr><td>备注</td><td>否</td><td>说明文字</td></tr><tr><td>启用</td><td>否</td><td>停用后不参与巡检</td></tr></tbody></table>
+<blockquote><p>🔐 密码加密后落库（AES-256-GCM），<strong>保存后不再回显</strong>；要换密码就在编辑页填新值，<br>填新值会<strong>整条覆盖</strong>。</p></blockquote>
+<h3 id="93-巡检指标">9.3 巡检指标</h3>
+<h4 id="mysql-doris">MySQL / Doris</h4>
+<table><thead><tr><th>指标</th><th>说明</th></tr></thead><tbody><tr><td>版本 / 运行时长</td><td>数据库版本与已运行时间</td></tr><tr><td>连接数 / 连接使用率</td><td>当前连接与占上限比例（80% 警告 / 90% 严重）</td></tr><tr><td>数据容量</td><td>库/实例数据量</td></tr><tr><td>内存使用</td><td>数据库实例自身内存占用比例</td></tr><tr><td>命中率</td><td>缓冲池 / 缓存命中率</td></tr><tr><td>慢 SQL</td><td>MySQL 取 <code>performance_schema</code> <strong>累计快照</strong>（按平均耗时降序）；Doris 取 <code>audit_log</code> <strong>近 7 天窗口</strong>（按最慢一次降序）</td></tr><tr><td>BE 节点存活</td><td>Doris 后端节点是否存活</td></tr></tbody></table>
+<h4 id="redis">Redis</h4>
+<table><thead><tr><th>指标</th><th>说明</th></tr></thead><tbody><tr><td>内存使用率</td><td>已用内存占比（80% 警告 / 90% 严重）</td></tr><tr><td>连接数</td><td>当前客户端连接数</td></tr><tr><td>命中率</td><td>键空间命中率</td></tr><tr><td>CPU</td><td><strong>累计秒数</strong>（不是占用率）</td></tr></tbody></table>
+<h3 id="94-结论口径重要">9.4 结论口径（重要）</h3>
+<ol><li><strong>容量预警不改变结论</strong>：黄标只是提示接近阈值，<code>verdict</code> 仍是「正常」；</li></ol>
+<p>只有<strong>连接失败</strong>或 <strong>Doris BE 不存活</strong>才判「异常」。</p>
+<ol><li><strong>单向降级</strong>：单个指标查询失败只记一条说明并跳过该指标，<strong>不影响可用性结论</strong>。</li><li><strong>拿不到的指标不冒充</strong>：不用 <code>0</code> 或假值填充，展示为「-」或「明细不可得（原因）」。</li><li><strong>慢 SQL 的「0 条」≠「没有慢 SQL」</strong>：MySQL 的 digest 表写满后新语句会被折叠，</li></ol>
+<p>此时系统会显示「明细不可得」并给出处置建议，而不是谎报「无」。</p>
+<h3 id="95-慢-sql-监控">9.5 慢 SQL 监控</h3>
+<p>按项目 / 实例查看 MySQL 慢查询历史与趋势（<code>/projects/&lt;slug&gt;/slow-sql</code>）。</p>
+<ul><li>用「<strong>数据库巡检</strong>」下拉筛选实例（默认「全部」）；</li><li>用「<strong>时间范围</strong>」下拉选择窗口（最近 7 天 / 最近 30 天 / 全部）；</li><li>顶部给出本轮红 / 黄 / 青分档统计与最慢耗时；</li><li>该页面<strong>只读</strong>，不执行任何数据库变更。</li></ul>
+<h3 id="96-数据库结构对比">9.6 数据库结构对比</h3>
+<p>对比两个 MySQL 库的结构差异，生成 SQL 变更脚本交给 DBA 执行。 <strong>本工具全程只读，不会执行任何变更。</strong></p>
+<ol><li>选择<strong>基准库（源）</strong>：先选实例，再选库；</li><li>选择<strong>待改库（目标）</strong>：先选实例，再选库；</li><li>按需勾选忽略项：表与列注释 / AUTO_INCREMENT 起点 / 字符集与排序规则；</li><li>点击「<strong>刷新库列表</strong>」可重新拉取库名；</li><li>点击「<strong>开始对比</strong>」→ 查看差异结果与生成的 SQL 脚本。</li></ol>
+<p>对比结果中的变更脚本可<strong>保存</strong>到该项目的报告目录，在页面下方「<strong>已保存的变更脚本</strong>」 列表里查看与下载。保存脚本需要 <code>EDIT_PROJECT</code> 权限（即项目管理员及以上）。</p>
+<hr>
+<h2 id="10-主机巡检">10. 主机巡检</h2>
+<p>采集 Linux 主机的 16 项 OS 指标（清单唯一权威：<code>iims_server/collector/ssh_collector.py</code> 的 <code>COLLECTION_COMMANDS</code>），支持 SSH 主动采集与 Agent 上报两种方式（两条通道共用同一清单）。</p>
+<h3 id="101-主机巡检页">10.1 主机巡检页</h3>
+<p>项目二级导航「巡检执行」组 →「主机巡检」（<code>/projects/&lt;slug&gt;/monitoring</code>）。</p>
+<img class="screenshot" src="assets/07-host-monitoring.png" alt="主机巡检">
+<p class="screenshot-caption">主机巡检</p>
+<p>页面自上而下：</p>
+<table><thead><tr><th>区块</th><th>作用</th></tr></thead><tbody><tr><td><strong>概览</strong></td><td>主机台数、告警台数、上次采集时间；并说明告警口径</td></tr><tr><td><strong>定时任务</strong></td><td>配置每天定时巡检 + 定时采集（见 <a href="#17-定时巡检">§17</a>）</td></tr><tr><td><strong>SSH 凭据（项目级）</strong></td><td>配项目默认的用户名 / 端口 / 密码 / 私钥路径</td></tr><tr><td><strong>主机列表</strong></td><td>逐台主机：IP、类型、采集方式、状态、操作</td></tr><tr><td><strong>周巡检报告</strong></td><td>预览 / 下载 Excel 周报（见 <a href="#214-周巡检报告excel">§21.4</a>）</td></tr><tr><td><strong>导入 CSV</strong></td><td>批量导入主机</td></tr></tbody></table>
+<h4 id="告警口径">告警口径</h4>
+<p>页面明确写出：告警来自 <strong>内存使用率 ≥ 80%</strong>，或每台主机<strong>全部分区</strong>中 超过<strong>本机阈值</strong>（&gt;1T 主机 85%、其余 80%）的分区； 「inode 偏高」与「磁盘警戒档（≥70%）」都<strong>只看根分区</strong>。</p>
+<h4 id="主机列表操作">主机列表操作</h4>
+<ul><li><strong>启用所选 / 停用所选 / 删除所选</strong> —— 批量操作；</li><li><strong>详情</strong> —— 进入单机详情页；</li><li><strong>编辑</strong> —— 修改 IP 之外的信息；</li><li><strong>+ 新增主机</strong> —— 见 <a href="#102-新增主机">§10.2</a>；</li><li><strong>立即采集</strong> —— 见 <a href="#105-执行采集">§10.5</a>；</li><li><strong>预览报告 / 下载报告</strong> —— 主机巡检 HTML 报告。</li></ul>
+<blockquote><p>⚠️ <strong>停用的主机不纳入巡检范围</strong>：不采集、不进报告、不计入告警数；<br>但<strong>历史指标仍在</strong>，随时可以重新启用。</p></blockquote>
+<h3 id="102-新增主机">10.2 新增主机</h3>
+<p>点击「<strong>+ 新增主机</strong>」（<code>/projects/&lt;slug&gt;/monitoring/hosts/new</code>）。</p>
+<table><thead><tr><th>字段</th><th>必填</th><th>可选值 / 说明</th></tr></thead><tbody><tr><td>IP 地址</td><td>是</td><td>服务器 IPv4 地址</td></tr><tr><td>类型</td><td>是</td><td>应用服务器 / 数据库服务器 / 中间件服务器 / 其他</td></tr><tr><td>环境</td><td>是</td><td>腾讯云 / 阿里云 / 自建机房 / 其他</td></tr><tr><td><strong>采集方式</strong></td><td>是</td><td><strong>SSH（服务端主动采集）</strong> 或 <strong>上报（主机侧 agent）</strong></td></tr><tr><td>备注</td><td>否</td><td>说明文字</td></tr></tbody></table>
+<blockquote><p>⚠️ <strong>IP 是主机的主键</strong>，编辑时<strong>不可修改</strong>（改 IP 等于换一台机器）。</p></blockquote>
+<h3 id="103-ssh-凭据">10.3 SSH 凭据</h3>
+<p>凭据是<strong>两级</strong>的：</p>
+<table><thead><tr><th>级别</th><th>位置</th><th>作用</th></tr></thead><tbody><tr><td><strong>项目级默认</strong></td><td>主机巡检页「SSH 凭据（项目级）」</td><td>整个项目共用一份默认凭据与端口</td></tr><tr><td><strong>主机级覆盖</strong></td><td>单机详情页「SSH 凭据」</td><td>只覆盖这一台（稀疏覆盖，可随时清除）</td></tr></tbody></table>
+<p>项目级字段：</p>
+<table><thead><tr><th>字段</th><th>说明</th></tr></thead><tbody><tr><td>SSH 用户名</td><td>登录用户名</td></tr><tr><td>SSH 端口</td><td>1–65535；<strong>留空 = 保留现有值</strong>；项目级是默认值</td></tr><tr><td>SSH 密码</td><td>留空 = 不修改；填新值 = 整条覆盖</td></tr><tr><td>服务端私钥路径</td><td>私钥必须位于<strong>服务端</strong>且进程可读（只存路径，不存密钥内容）</td></tr><tr><td>清空已保存的密码 / 私钥路径</td><td>勾选后清空</td></tr></tbody></table>
+<blockquote><p>🔐 密码与私钥路径<strong>加密后落库</strong>（AES-256-GCM，AAD 绑定项目），保存后<strong>不再回显</strong>。<br>端口<strong>不加密</strong>，因为它不是秘密。<br>⚠️ 覆盖凭据坏掉时<strong>不会回退</strong>到项目默认——那会以错误身份登录，比直接失败更糟。</p></blockquote>
+<h3 id="104-单机详情">10.4 单机详情</h3>
+<p>点击主机 IP 进入详情页（<code>/projects/&lt;slug&gt;/monitoring/hosts/&lt;ip&gt;</code>）。</p>
+<ul><li><strong>基本信息 + SSH 凭据</strong>：「<strong>生效来源</strong>」告诉你当前用的是<strong>项目默认</strong>还是<strong>本机覆盖</strong>；</li></ul>
+<p>本机覆盖区可以设置本机专属的用户名 / 端口 / 密码 / 私钥路径， 也可以「<strong>清除本机覆盖</strong>」退回项目默认；</p>
+<ul><li><strong>趋势图（最近 7 天 / 30 天）</strong>：内存使用率、磁盘使用率等趋势折线，并给出</li></ul>
+<p>「较窗口起点」的对比表（窗口起点、最新、绝对变化、变化率）；</p>
+<ul><li><strong>历史快照</strong>：逐次采集的明细表（采集时间、CPU 核数、内存容量、磁盘容量、CPU 使用率、</li></ul>
+<p>内存使用率、INODE 使用率、磁盘使用率、CPU 平均负载、文本指标）。</p>
+<h3 id="105-执行采集">10.5 执行采集</h3>
+<p><strong>立即采集（按项目，全部已启用主机）：</strong> 主机巡检页 →「立即采集」 （<code>/projects/&lt;slug&gt;/monitoring/collect</code>）。</p>
+<p>勾选要采集的主机（默认全部已启用），点击「<strong>立即采集</strong>」。</p>
+<blockquote><p>💡 采集是<strong>同步</strong>的：连不上的主机在几秒内失败，整轮还有总时间预算上限。<br>没登记过的主机会以「类型=未知」<strong>自动建档</strong>。<br>上报模式的主机：采集请求已下发，等主机下一次心跳（最迟 1 分钟）送回数据。</p></blockquote>
+<p><strong>单台采集：</strong> 在单机详情页点击「立即采集」。</p>
+<h3 id="106-多主机对比">10.6 多主机对比</h3>
+<p>主机巡检页 →「对比全部主机 →」（<code>/projects/&lt;slug&gt;/monitoring/compare</code>）。</p>
+<ul><li>默认按「<strong>磁盘使用率(根分区,%)</strong>」降序，该列没数据的主机排在最后；</li><li>点表头可换一列排序；</li><li>列包含：IP、磁盘使用率、INODE 使用率、CPU 使用率、内存使用率、内存容量、磁盘容量；</li><li>红 / 黄牌按<strong>容量分档</strong>（&gt;1T 主机 85%、其余 80%，70% 起黄牌），与页面其它地方同源。</li></ul>
+<h3 id="107-导入-csv-批量建主机">10.7 导入 CSV 批量建主机</h3>
+<p>主机巡检页底部「<strong>导入 CSV</strong>」：</p>
+<ul><li>格式：<code>ip,type,environment,notes</code>（UTF-8；后两列可省略）；</li><li><strong>首行表头、<code>#</code> 注释行与空行会被跳过</strong>；</li><li>同一 IP 已存在时<strong>更新</strong>它（不新建重复主机）。</li></ul>
+<h3 id="108-采集指标16-项">10.8 采集指标（16 项）</h3>
+<blockquote><p>清单唯一权威是 <code>iims_server/collector/ssh_collector.py</code> 的 <code>COLLECTION_COMMANDS</code>，<br>本表只是转述；顺序即采集顺序，也是页面 / 报告的展示顺序。</p></blockquote>
+<table><thead><tr><th>#</th><th>指标</th><th>数据来源</th><th>口径说明</th></tr></thead><tbody><tr><td>1</td><td><code>system_type</code></td><td><code>/etc/os-release</code></td><td>操作系统（PRETTY_NAME）</td></tr><tr><td>2</td><td><code>kernel_version</code></td><td><code>uname -r</code></td><td>内核版本</td></tr><tr><td>3</td><td><code>cpu_cores</code></td><td><code>nproc</code></td><td>CPU 核数</td></tr><tr><td>4</td><td><code>memory_capacity_gb</code></td><td><code>free -b</code></td><td>内存容量（远端吐字节，本地换算 GB）</td></tr><tr><td>5</td><td><code>disk_capacity_tb</code></td><td><code>df -B1 /</code></td><td>磁盘容量（<strong>仅根分区</strong>，本地换算 TB）</td></tr><tr><td>6</td><td><code>deployed_apps</code></td><td><code>systemctl list-units --state=running</code></td><td>运行中服务清单</td></tr><tr><td>7</td><td><code>autostart_missing</code></td><td><code>systemctl is-enabled</code></td><td>运行中但<strong>明确</strong> disabled 的服务；<code>static</code>/<code>indirect</code>/<code>generated</code>/<code>alias</code> 不算</td></tr><tr><td>8</td><td><code>cpu_usage</code></td><td><code>top -bn1</code></td><td><strong>开机以来均值</strong>，不是瞬时值</td></tr><tr><td>9</td><td><code>memory_usage</code></td><td><code>free</code></td><td>内存使用百分比</td></tr><tr><td>10</td><td><code>disk_usage</code></td><td><code>df -h /</code></td><td><strong>仅根分区</strong>使用率</td></tr><tr><td>11</td><td><code>inode_usage</code></td><td><code>df -i /</code></td><td><strong>仅根分区</strong></td></tr><tr><td>12–14</td><td><code>cpu_loadavg</code> / <code>_5</code> / <code>_15</code></td><td><code>/proc/loadavg</code></td><td>1 / 5 / 15 分钟平均负载</td></tr><tr><td>15</td><td><code>partition_usage</code></td><td><code>df -BG</code></td><td><strong>全分区</strong>使用率清单（原始事实）</td></tr><tr><td>16</td><td><code>over_80_partitions</code></td><td><code>df -h</code></td><td>全分区中超阈值（80%）的清单（原始事实）</td></tr></tbody></table>
+<h3 id="109-阈值">10.9 阈值</h3>
+<table><thead><tr><th>指标</th><th>警告线</th><th>说明</th></tr></thead><tbody><tr><td>内存使用率</td><td>≥ 80%</td><td>超线即告警</td></tr><tr><td>磁盘使用率（&gt;1T 主机）</td><td>85%</td><td>按整机容量分档</td></tr><tr><td>磁盘使用率（≤1T 或容量未知）</td><td>80%</td><td>同上</td></tr><tr><td>磁盘使用率</td><td>70%</td><td><strong>警戒档</strong>（黄牌，未达告警线）</td></tr><tr><td>关键服务未设开机自启</td><td>——</td><td><code>systemctl is-enabled</code> 明确输出 <code>disabled</code> 的服务</td></tr></tbody></table>
+<blockquote><p>💡 <code>static</code> / <code>indirect</code> / <code>generated</code> / <code>alias</code> 类型的服务<strong>不算</strong>未自启<br>（它们没有 <code>[Install]</code> 段，<code>enable</code> 本来就不适用）。</p></blockquote>
+<h3 id="1010-主机-agent-上报">10.10 主机 Agent 上报</h3>
+<p>对于 <strong>SSH 不可达</strong>的主机，可改用 Agent 上报：主机侧脚本定时心跳领指令、 自己执行采集命令、把<strong>原始输出</strong>回传，数据落进同一张指标表。</p>
+<table><thead><tr><th>方式</th><th>数据流向</th><th>适用场景</th></tr></thead><tbody><tr><td><strong>SSH 主动采集</strong></td><td>服务端 → 主机</td><td>网络可达、能开 SSH</td></tr><tr><td><strong>上报（主机侧 agent）</strong></td><td>主机 → 服务端</td><td>SSH 不可达（防火墙 / 无公网 / 禁 SSH）</td></tr></tbody></table>
+<p>启用步骤：</p>
+<ol><li>新增或编辑主机时，把「<strong>采集方式</strong>」选为「<strong>上报（主机侧 agent）</strong>」并保存；</li><li>在主机上部署 Agent 脚本（按页面给出的安装命令执行）；</li><li>Agent 启动后每分钟自动心跳、领取指令、回传数据；</li><li>数据回流后，<strong>报告与页面零改动即生效</strong>（与 SSH 通道同表同形状）。</li></ol>
+<p>安全特性：令牌<strong>只存 sha256 哈希</strong>；页面上的安装命令<strong>刷新后不可再见</strong>； 令牌通过 <code>Authorization: Bearer</code> 头传递，<strong>不放入 URL</strong>；<code>/api/agent/*</code> 是全仓 <strong>唯一不校验 CSRF</strong> 的写路由（它没有 cookie 会话，也<strong>绝不</strong>回退到 cookie）； 令牌与上报正文<strong>不进日志、不进审计</strong>。</p>
+<hr>
+<h2 id="11-数据同步flink-cdc">11. 数据同步（Flink CDC）</h2>
+<p>项目二级导航「巡检执行」组 →「数据同步」（<code>/projects/&lt;slug&gt;/flink</code>）。</p>
+<img class="screenshot" src="assets/19-fl.png" alt="数据同步">
+<p class="screenshot-caption">数据同步</p>
+<p>对项目登记的 Flink CDC 同步任务做运行状态巡检：任务是否存活、延迟水位等， 异常结果会并入巡检报告并自动生成运维待办。</p>
+<hr>
+<h2 id="12-消息队列rocketmq">12. 消息队列（RocketMQ）</h2>
+<p>项目二级导航「巡检执行」组 →「消息队列」（<code>/projects/&lt;slug&gt;/rocketmq</code>）。</p>
+<img class="screenshot" src="assets/20-rocketmq.png" alt="消息队列">
+<p class="screenshot-caption">消息队列</p>
+<p>对项目登记的 RocketMQ 集群做巡检：Broker 存活、Topic / 消费组积压等， 异常结果并入巡检报告并自动生成运维待办。</p>
+<hr>
+<h2 id="13-k8s-集群巡检">13. K8s 集群巡检</h2>
+<p>项目二级导航「巡检执行」组 →「K8s 集群」（<code>/projects/&lt;slug&gt;/k8s</code>）。</p>
+<img class="screenshot" src="assets/21-k8s.png" alt="K8s 集群">
+<p class="screenshot-caption">K8s 集群</p>
+<p>对登记的 K8s 集群做健康巡检：节点就绪状态、Pod 异常、命名空间资源等。 本工具<strong>全程只读（GET-only）</strong>，不会对你的集群做任何变更；结论现算，不留快照副作用。</p>
+<hr>
+<h2 id="14-监控看板日志监控">14. 监控看板（日志监控）</h2>
+<p>项目二级导航「监控看板」组 →「日志监控」（<code>/projects/&lt;slug&gt;/logs</code>）。</p>
+<img class="screenshot" src="assets/23-logs.png" alt="日志监控">
+<p class="screenshot-caption">日志监控</p>
+<p>以 Doris 为数据源的日志监控页，支持<strong>数据对账</strong>：核对采集侧与存储侧的数据一致性。 适合排查「日志到底有没有落库、落了多少」这类问题。</p>
+<hr>
+<h2 id="15-资产容量表空间一览">15. 资产容量（表空间一览）</h2>
+<p>项目二级导航「资产容量」组 →「表空间一览」（<code>/projects/&lt;slug&gt;/table-stats</code>）。</p>
+<img class="screenshot" src="assets/22-table-stats.png" alt="表空间一览">
+<p class="screenshot-caption">表空间一览</p>
+<p>数据源是<strong>最近一轮巡检一并采集</strong>的各库数据空间（MB），按库列出占用， 用于容量规划与增长趋势判断。该页<strong>只读</strong>。</p>
+<hr>
+<h2 id="16-一键巡检与巡检轮次">16. 一键巡检与巡检轮次</h2>
+<h3 id="161-发起一键巡检">16.1 发起一键巡检</h3>
+<p>项目详情页 →「一键巡检」卡片 → 点击「<strong>一键巡检</strong>」。</p>
+<p>一次跑齐 <strong>应用巡检 + 数据库巡检 + 主机指标</strong>，产出一份<strong>合并报告</strong>。 停用的检查项 / 实例 / 主机一律跳过（但仍会出现在报告里）。</p>
+<blockquote><p>💡 <strong>不需要</strong>分别点「应用巡检」和「数据库巡检」——那两张卡片只是查看入口与最近一次<br>结果摘要，全页唯一的巡检按钮就是这一个「一键巡检」。</p></blockquote>
+<h3 id="162-巡检轮次详情">16.2 巡检轮次详情</h3>
+<p>每次巡检生成一个<strong>轮次</strong>（<code>/runs/&lt;id&gt;</code>）。</p>
+<p>显示：轮次编号、类型、发起人、开始时间、状态（含 <code>正常 (2/2)</code> 形式的计数） 与完成时间，以及报告入口：</p>
+<ul><li><strong>预览本轮报告</strong> —— 新窗口打开预览；</li><li><strong>下载本轮报告（HTML）</strong> —— 下载自包含 HTML。</li></ul>
+<h3 id="163-巡检状态">16.3 巡检状态</h3>
+<table><thead><tr><th>状态</th><th>含义</th></tr></thead><tbody><tr><td>✅ 正常（ok）</td><td>全部目标通过</td></tr><tr><td>❌ 异常（fail）</td><td>存在失败目标</td></tr><tr><td>⏹️ 已停止（stopped）</td><td>被人工停止</td></tr><tr><td>⏭️ 跳过（skipped）</td><td>目标停用，或被全局并发限制跳过</td></tr></tbody></table>
+<h3 id="164-并发与排队规则">16.4 并发与排队规则</h3>
+<ul><li><strong>全局并发 1</strong>：同一时刻只允许一轮巡检在执行；</li><li>执行器正忙时，新发起的一轮会<strong>跳过并记录原因</strong>（不排队）；</li><li><strong>停止是协作式的</strong>：点了停止后当前正在跑的目标会跑完再停。</li></ul>
+<hr>
+<h2 id="17-定时巡检">17. 定时巡检</h2>
+<h3 id="171-功能说明">17.1 功能说明</h3>
+<p>配置<strong>一份</strong>「到点」设置，同一时刻跑<strong>两件事</strong>：</p>
+<table><thead><tr><th>任务</th><th>内容</th></tr></thead><tbody><tr><td><strong>定时巡检</strong></td><td>HTTP + 数据库 + 主机，产出一份合并报告</td></tr><tr><td><strong>定时采集</strong></td><td>全部已启用主机的 14 个 OS 指标</td></tr></tbody></table>
+<h3 id="172-配置入口与步骤">17.2 配置入口与步骤</h3>
+<p>项目详情页「<strong>定时巡检</strong>」卡片：</p>
+<ol><li>勾选「<strong>启用每天定时巡检</strong>」；</li><li>选择「<strong>执行频率</strong>」（如每天一次）与「<strong>执行时刻</strong>」（HH:MM，24 小时制，如 <code>08:00</code>）；</li><li>点击「<strong>保存</strong>」。</li></ol>
+<p>卡片下方会显示「上次定时采集」「上次定时巡检」与「下次预计」，以及跳过原因说明。</p>
+<h3 id="173-重要规则">17.3 重要规则</h3>
+<ul><li>⚠️ <strong>服务器在预定时刻没运行就跳过那一次，不补跑</strong>；</li><li>⚠️ <strong>执行器正忙</strong>（有手工巡检在跑）时，那一轮<strong>跳过</strong>并把原因记在卡片下方；</li><li><strong>last-run 各记各的</strong>：定时采集与定时巡检分别记录，不会互相顶掉；</li><li><strong>单副本运行</strong>：调度器靠数据目录里的锁文件保证定时任务不重复触发；</li><li>定时轮次<strong>没有操作者</strong>：报告的「发起人」为空，审计里以「定时」标记。</li></ul>
+<hr>
+<h2 id="18-告警管理">18. 告警管理</h2>
+<p>阈值触发的<strong>主动告警</strong>：巡检之外，指标越过项目级阈值即生成告警记录， 可确认、处理并通过飞书 / 企业微信 / 邮件通知。</p>
+<img class="screenshot" src="assets/08-alerts.png" alt="告警管理">
+<p class="screenshot-caption">告警管理</p>
+<h3 id="181-告警概览与筛选">18.1 告警概览与筛选</h3>
+<p>项目二级导航「运营闭环」组 →「告警管理」（<code>/projects/&lt;slug&gt;/alerts</code>）。</p>
+<ul><li><strong>概览</strong>：全部 / 未处理 / 已确认 / 已处理 计数；</li><li><strong>筛选</strong>：级别（预警 / 严重等）、状态、时间范围（最近 7 天等）；</li><li><strong>批量操作</strong>：勾选多条后可「<strong>批量确认</strong>」「<strong>批量标记已处理</strong>」。</li></ul>
+<h3 id="182-告警记录">18.2 告警记录</h3>
+<p>列含义：触发时间、主机 / 实例、指标、当前值 / 阈值、级别、状态、通知。</p>
+<table><thead><tr><th>状态</th><th>含义</th></tr></thead><tbody><tr><td>未处理</td><td>刚触发，尚未人工确认</td></tr><tr><td>已确认</td><td>已有人确认属实</td></tr><tr><td>已处理</td><td>已处置完毕</td></tr></tbody></table>
+<h3 id="183-告警规则设置">18.3 告警规则设置</h3>
+<p>「告警管理」页内链接「<strong>告警规则设置</strong>」（<code>/projects/&lt;slug&gt;/alerts/rules</code>）：</p>
+<ul><li><strong>阈值配置（项目级）</strong>：每个指标可设<strong>警戒阈值（warning）</strong>与<strong>严重阈值（critical）</strong>，</li></ul>
+<p>可「恢复默认」；</p>
+<ul><li>阈值<strong>只影响之后触发的告警，历史告警记录不变</strong>；</li><li>巡检报告与趋势图使用<strong>另一套固定阈值带</strong>，本页不改变它们。</li></ul>
+<hr>
+<h2 id="19-运维待办">19. 运维待办</h2>
+<p>巡检发现异常（HTTP / 数据库 / Flink / RocketMQ / K8s）会<strong>自动生成待办</strong>， 形成「发现 → 认领 → 处理 → 关闭」的闭环。</p>
+<img class="screenshot" src="assets/09-todos.png" alt="运维待办">
+<p class="screenshot-caption">运维待办</p>
+<h3 id="191-使用方式">19.1 使用方式</h3>
+<p>项目二级导航「运营闭环」组 →「运维待办」（<code>/projects/&lt;slug&gt;/todos</code>）。</p>
+<ul><li><strong>待办概览</strong>：全部 / 未处理 / 已确认 / 已处理 计数；</li><li><strong>待办列表</strong>：状态、来源（数据库实例等）、对象、摘要（含最近异常详情）、</li></ul>
+<p>首次发现、最近异常、当轮报告、操作；</p>
+<ul><li><strong>认领后处理</strong>，<strong>关闭时请写明处置说明</strong>——这段文字是闭环的可追溯凭证；</li><li>每条待办可点「<strong>AI 解读</strong>」：展开后自动生成（约需数十秒，<strong>24 小时内结果缓存复用</strong>）。</li></ul>
+<h3 id="192-与告警的关系">19.2 与告警的关系</h3>
+<ul><li><strong>告警</strong>是阈值触发的技术事件（指标越线），侧重「发生了什么」；</li><li><strong>待办</strong>是异常对象的处理任务（连接失败、任务挂掉），侧重「谁来跟进」；</li><li>两者独立计数，处置入口都在「运营闭环」组。</li></ul>
+<hr>
+<h2 id="20-趋势分析">20. 趋势分析</h2>
+<p>项目二级导航「运营闭环」组 →「趋势分析」（<code>/projects/&lt;slug&gt;/trend</code>）。</p>
+<img class="screenshot" src="assets/10-trend.png" alt="趋势分析">
+<p class="screenshot-caption">趋势分析</p>
+<h3 id="201-查询条件">20.1 查询条件</h3>
+<table><thead><tr><th>条件</th><th>说明</th></tr></thead><tbody><tr><td>对象类型</td><td>主机等</td></tr><tr><td>对象</td><td>具体对象（如某台主机 IP）</td></tr><tr><td>时间窗口</td><td>最近 7 天等</td></tr><tr><td>粒度</td><td>按天等</td></tr><tr><td>指标（可多选）</td><td>CPU 负载（1/5/15 分钟）、内存使用率、磁盘使用率、inode 使用率</td></tr></tbody></table>
+<h3 id="202-结果">20.2 结果</h3>
+<p>每个选中指标一张图，附统计：<strong>均值 / 最高 / 最低</strong>。</p>
+<blockquote><p>💡 趋势数据来自定时采集与巡检的历史指标，按天粒度聚合；只读页面。</p></blockquote>
+<hr>
+<h2 id="21-报告与周报">21. 报告与周报</h2>
+<h3 id="211-报告类型">21.1 报告类型</h3>
+<table><thead><tr><th>类型</th><th>入口</th><th>说明</th></tr></thead><tbody><tr><td><strong>轮次报告</strong></td><td><code>/runs/&lt;id&gt;</code></td><td>某一轮的原始结果，<strong>每轮单独留存、不会被覆盖</strong></td></tr><tr><td><strong>历史报告</strong></td><td><code>/projects/&lt;slug&gt;/reports</code></td><td>按日期归档的报告列表（「巡检历史」页签）</td></tr><tr><td><strong>主机巡检报告</strong></td><td><code>/projects/&lt;slug&gt;/monitoring/report</code></td><td>当前已启用主机的指标汇总（HTML）</td></tr><tr><td><strong>周巡检报告</strong></td><td><code>/projects/&lt;slug&gt;/monitoring/weekly-report</code></td><td>Excel 周报</td></tr></tbody></table>
+<h3 id="212-历史报告按日归档">21.2 历史报告（按日归档）</h3>
+<ul><li>只列<strong>认得出日期</strong>的报告（如 <code>项目名_2026-10-01.html</code>）；</li><li>每天一份、当天重跑会<strong>覆盖</strong>；</li><li>从旧环境迁移过来的历史报告，<strong>整目录拷进</strong> <code>reports/&lt;slug&gt;/</code> 即可出现在这里；</li><li>想看<strong>某一轮</strong>的原始结果，请到那一轮的详情页预览或下载。</li></ul>
+<h3 id="213-报告预览">21.3 报告预览</h3>
+<p>点击「<strong>预览</strong>」在新窗口打开。</p>
+<p>报告结构（V2 概览区）：</p>
+<pre><code>报头
+ ├ 三栏概览卡片（应用 / 数据库 / 主机，只出有数据的板块）
+ ├ 加权健康评分（100 - Σ(板块异常数×权重)，应用 5 / 数据库 10 / 主机 3）
+ ├ 趋势对比（与最近一次巡检比，含新增/减少目标数）
+ ├ 元信息表
+ └ 各系统汇总 + 三个详情区（有异常或预警的自动展开，全正常的默认折叠）</code></pre>
+<p><strong>健康评分分档</strong>：优秀 ≥95 / 良好 ≥80 / 一般 ≥60 / 较差 &lt;60。 <strong>只扣异常（fail）</strong>，预警不扣分。</p>
+<blockquote><p>⚠️ <strong>预览对脚本做了硬限制</strong>（沙箱 iframe + CSP），页面会提示<br>「预览对脚本做了安全限制；要看原始效果请下载后本地打开」。<br>依赖脚本或外链图片的旧报告在预览里会不完整——这是刻意的安全边界。</p></blockquote>
+<h3 id="214-周巡检报告excel">21.4 周巡检报告（Excel）</h3>
+<p>主机巡检页 →「<strong>周巡检报告</strong>」卡片 →「<strong>预览周报</strong>」或「<strong>下载 Excel</strong>」。</p>
+<table><thead><tr><th>项</th><th>说明</th></tr></thead><tbody><tr><td><strong>默认周期</strong></td><td><strong>上一个完整自然周</strong>（周一 00:00 → 下周一 00:00）</td></tr><tr><td><strong>自定义周期</strong></td><td>选一个<strong>该周内</strong>的日期即可；留空 = 上一个完整自然周</td></tr><tr><td><strong>统计范围</strong></td><td><strong>只统计已启用主机</strong></td></tr><tr><td><strong>取值策略</strong></td><td>内存 / 磁盘取窗口内<strong>峰值</strong>；其余指标取<strong>最新</strong></td></tr><tr><td><strong>未采集</strong></td><td>窗口内没采到的主机<strong>仍出行</strong>，标注「未采集 / 未知」</td></tr></tbody></table>
+<p>周报包含五张表：资产总览、本周异常汇总与结论、逐台巡检明细、 风险预判与建议、本周处置跟踪。</p>
+<blockquote><p>⚠️ 页面会提示「<strong>近似预览</strong>：不还原颜色、数字格式与换行；正式填报请下载 xlsx」。</p></blockquote>
+<h3 id="215-下载">21.5 下载</h3>
+<p>所有报告的「<strong>下载</strong>」按钮都在<strong>当前窗口</strong>触发下载（预览才是新窗口）：</p>
+<ul><li>轮次报告 / 历史报告 / 主机报告：<strong>自包含 HTML</strong>（含内联 CSS）；</li><li>周报：<strong>Excel（.xlsx）</strong>。</li></ul>
+<blockquote><p>⚠️ 预览与下载都会写入审计日志（预览记 <code>preview_report</code> / <code>preview_weekly_report</code>，<br>下载记 <code>download_report</code> / <code>download_weekly_report</code>），同一次浏览只留一条。</p></blockquote>
+<hr>
+<h2 id="22-通知配置飞书-企业微信-邮件">22. 通知配置（飞书 / 企业微信 / 邮件）</h2>
+<h3 id="221-飞书-webhook">22.1 飞书 webhook</h3>
+<p>项目详情页 →「<strong>飞书回调（webhook）</strong>」区块：</p>
+<ol><li>在「新的 webhook 地址（留空 = 不修改）」里粘贴飞书机器人地址；</li><li>点击「<strong>保存</strong>」。</li></ol>
+<p>页面只显示三态：「<strong>已设置</strong>」/「<strong>未设置</strong>」/「<strong>密钥不可读</strong>」—— 出于安全考虑，webhook <strong>保存后不再回显</strong>。</p>
+<p>要清空，勾选「<strong>清空 webhook（勾选后忽略上面的输入）</strong>」再保存。</p>
+<p>通知规则：</p>
+<table><thead><tr><th>规则</th><th>说明</th></tr></thead><tbody><tr><td><strong>只报忧</strong></td><td>只推 <code>fail</code> 状态的轮次（正常 / 已停止 / 跳过都不推）</td></tr><tr><td><strong>只推最新</strong></td><td>同一串失败不刷屏，只推最新那一轮</td></tr><tr><td><strong>连续失败升级</strong></td><td>连续 <strong>3</strong> 次 <code>fail</code> 后带升级提示</td></tr><tr><td><strong>失败不影响巡检</strong></td><td>通知只是附加动作，结论早已落库</td></tr></tbody></table>
+<h3 id="222-企业微信机器人">22.2 企业微信机器人</h3>
+<p>项目详情页 →「<strong>企业微信告警通知</strong>」区块：</p>
+<ol><li>粘贴企业微信机器人 webhook（<code>https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…</code>）；</li><li>点击「<strong>保存</strong>」。</li></ol>
+<p>每轮<strong>新告警</strong>聚合为一条 Markdown 消息发送到企业微信群；发送失败不影响巡检和告警记录。 地址保存后不回显，密文以项目标识做 AAD 绑定入库。</p>
+<h3 id="223-邮件通知smtp">22.3 邮件通知（SMTP）</h3>
+<p>项目详情页 →「<strong>邮件通知（SMTP）</strong>」区块：</p>
+<table><thead><tr><th>字段</th><th>必填</th><th>说明</th></tr></thead><tbody><tr><td>SMTP 服务器</td><td>是</td><td>如 <code>smtp.example.com</code></td></tr><tr><td>端口</td><td>是</td><td>如 465</td></tr><tr><td>使用 TLS/SSL</td><td>否</td><td>勾选后走 TLS/SSL</td></tr><tr><td>用户名</td><td>是</td><td>发信账号</td></tr><tr><td>密码</td><td>否</td><td>留空则不修改；填新值整条覆盖</td></tr><tr><td>发件人</td><td>否</td><td>留空 = 同用户名</td></tr><tr><td>收件人</td><td>否</td><td>逗号分隔，最多 50 个；<strong>留空 = 暂停邮件通知</strong></td></tr></tbody></table>
+<ul><li>巡检异常与阈值告警会自动发送邮件；发送失败不影响巡检本身；</li><li><strong>告警邮件失败会重试 3 次（间隔 5 分钟）</strong>，测试邮件不重试；</li><li>密码保存后不再回显；密文以项目标识做 AAD 绑定入库；</li><li>「<strong>清空邮件通知配置</strong>」是危险操作：清空后不再发送邮件，需重新填写全部配置。</li></ul>
+<h3 id="224-安全特性三种通知通用">22.4 安全特性（三种通知通用）</h3>
+<ul><li>webhook / SMTP 密码<strong>加密存储</strong>（AES-256-GCM，AAD 绑定项目标识）；</li><li>解密后<strong>只在内存用一次</strong>；</li><li>审计只记 <code>set</code> / <code>cleared</code>，<strong>不记录地址明文</strong>。</li></ul>
+<hr>
+<h2 id="23-ai-大模型与模型设置">23. AI 大模型与模型设置</h2>
+<h3 id="231-模型设置系统管理员">23.1 模型设置（系统管理员）</h3>
+<p>侧栏「<strong>模型设置</strong>」（<code>/settings/llm</code>）。</p>
+<img class="screenshot" src="assets/17-llm-settings.png" alt="模型设置">
+<p class="screenshot-caption">模型设置</p>
+<ul><li><strong>管理大模型供应商与模型清单</strong>：配置后项目的 AI 摘要 / 解读 / 慢 SQL 诊断即可使用；</li><li><strong>页面优先，环境变量 <code>IIMS_LLM_*</code> 兜底</strong>——没有页面供应商时，AI 功能回落环境变量配置</li></ul>
+<p>（零行为变化）；</p>
+<ul><li>页面顶部显示「当前生效」的供应商、模型与协议（如 Anthropic Messages <code>/v1/messages</code>）；</li><li>左侧供应商列表可点选查看详情，「＋ 添加供应商」可新建。</li></ul>
+<h3 id="232-项目级模型选择">23.2 项目级模型选择</h3>
+<p>项目详情页 →「<strong>AI 大模型</strong>」区块：</p>
+<ul><li>显示当前生效模型（默认「全局默认」）；</li><li>「本项目使用的模型」下拉可<strong>按项目覆盖</strong>全局选择。</li></ul>
+<h3 id="233-ai-解读在哪用">23.3 AI 解读在哪用</h3>
+<ul><li><strong>运维待办</strong>页每条待办的「AI 解读」按钮：展开自动生成诊断（约数十秒，24 小时内缓存复用）；</li><li>巡检报告与告警详情中的 AI 摘要 / 慢 SQL 诊断（取决于模型设置）。</li></ul>
+<blockquote><p>🔐 模型相关密钥仅用于调用大模型，不进日志、不进审计。</p></blockquote>
+<hr>
+<h2 id="24-运维闭环职责分配审批与身份策略">24. 运维闭环：职责分配、审批与身份策略</h2>
+<p>v2.0 的核心治理设计：<strong>管人、管权限、管身份的动作全部走「申请 → 审批 → 生效」</strong>， 申请人、审批人、目标用户<strong>必须两两不同</strong>。</p>
+<h3 id="241-职责分配安全管理员发起">24.1 职责分配（安全管理员发起）</h3>
+<p>侧栏「<strong>职责分配</strong>」（<code>/admin/duties</code>）。</p>
+<img class="screenshot" src="assets/12-admin-duties.png" alt="职责分配">
+<p class="screenshot-caption">职责分配</p>
+<ul><li><strong>三类全局职责互斥</strong>（每个账号至多一个）：系统管理员 / 安全管理员 / 审计管理员；</li><li>授予、撤销与账号的启停 / 删除都由<strong>安全管理员发起申请</strong>、由<strong>另一名系统管理员审批</strong></li></ul>
+<p>后执行；</p>
+<ul><li><strong>账号必须已完成组合鉴别（MFA）绑定</strong>才能被授予全局职责；</li><li>「发起变更申请」表单：动作（授予全局职责等）、目标账号、全局职责、申请说明</li></ul>
+<p>（建议附工单号，如「新增安全管理员，工单 OPS-123」）；</p>
+<ul><li>「当前职责人员」列出已有职责的账号；首次初始化请使用离线命令</li></ul>
+<p><strong><code>iims-server duty-grant</code></strong>；</p>
+<ul><li>「待审批申请」列出由别人发起、等你审批的申请。</li></ul>
+<h3 id="242-审批记录系统管理员">24.2 审批记录（系统管理员）</h3>
+<p>侧栏「<strong>审批记录</strong>」（<code>/admin/approvals</code>）。</p>
+<img class="screenshot" src="assets/14-admin-approvals.png" alt="审批记录">
+<p class="screenshot-caption">审批记录</p>
+<ul><li><strong>审批与执行是同一步</strong>：批准后立即在<strong>同一事务</strong>内完成职责 / 账号变更并写审计；</li><li>申请默认 <strong>24 小时有效</strong>；已过期、已执行、已拒绝的申请<strong>不能再次操作</strong>；</li><li>页面分「待审批」与「审批历史」两区。</li></ul>
+<h3 id="243-身份策略组合鉴别参数">24.3 身份策略（组合鉴别参数）</h3>
+<p>侧栏「<strong>身份策略</strong>」（<code>/admin/identity</code>）。</p>
+<img class="screenshot" src="assets/13-admin-identity.png" alt="身份策略">
+<p class="screenshot-caption">身份策略</p>
+<p>组合鉴别（MFA）参数向<strong>较弱方向</strong>调整（延长挑战有效期、放宽失败阈值、缩短锁定时间） 会生成审批申请，由独立系统管理员批准；向<strong>更严方向</strong>调整可直接生效。</p>
+<table><thead><tr><th>参数</th><th>范围</th><th>说明</th></tr></thead><tbody><tr><td>挑战有效期</td><td>1–5 分钟</td><td>第二因子挑战的有效时长</td></tr><tr><td>挑战失败阈值</td><td>3–5 次</td><td>单次挑战允许失败次数</td></tr><tr><td>账号失败阈值</td><td>3–5 次</td><td>账号维度累计失败次数上限</td></tr><tr><td>第二因子锁定</td><td>15–60 分钟</td><td>触发锁定后的锁定时长</td></tr></tbody></table>
+<p>「当前模式」区显示全局模式（如「准备（prepare）」）与绑定许可有效期（30 分钟，固定不可配）。 强制模式的启用 / 退出走发布与停服流程，<strong>不在本页开关</strong>。</p>
+<h3 id="244-组合鉴别mfa绑定流程">24.4 组合鉴别（MFA）绑定流程</h3>
+<ol><li>管理员在「用户管理」页对目标账号点「<strong>签发绑定许可</strong>」；</li><li>用户登录后按提示完成第二因子绑定（一次性许可，过期需重新签发）；</li><li>绑定后该账号登录需要通过第二因子挑战；</li><li>挑战失败超阈值会触发账号锁定（时长见身份策略）。</li></ol>
+<blockquote><p>💡 未绑定的账号显示「未绑定」。全局职责只授予已完成绑定的账号。</p></blockquote>
+<hr>
+<h2 id="25-系统管理">25. 系统管理</h2>
+<h3 id="251-用户管理系统管理员">25.1 用户管理（系统管理员）</h3>
+<p>侧栏「<strong>用户管理</strong>」（<code>/admin/users</code>）。</p>
+<img class="screenshot" src="assets/11-admin-users.png" alt="用户管理">
+<p class="screenshot-caption">用户管理</p>
+<p><strong>新建用户</strong>：</p>
+<table><thead><tr><th>字段</th><th>说明</th></tr></thead><tbody><tr><td>用户名</td><td>登录名</td></tr><tr><td>显示名</td><td>可选</td></tr><tr><td>初始密码 / 确认密码</td><td>首次登录会被要求修改</td></tr><tr><td><strong>设为超级管理员</strong></td><td>⚠️ <strong>只能在新建时授予</strong>，创建后<strong>不提供</strong>提升 / 取消入口</td></tr></tbody></table>
+<p><strong>用户列表操作</strong>：</p>
+<ul><li><strong>停用</strong> —— 禁止登录（不删数据）；</li><li><strong>重置密码</strong> —— 填「新密码」后点按钮；</li><li><strong>签发绑定许可</strong> —— 为该账号签发 MFA 绑定许可（见 <a href="#244-组合鉴别mfa绑定流程">§24.4</a>）；</li><li><strong>删除</strong> —— 删除账号。</li></ul>
+<p>列表列：用户名、显示名、角色、第二因子（已绑定 / 未绑定）、状态、上次登录。</p>
+<h3 id="252-项目授权安全管理员">25.2 项目授权（安全管理员）</h3>
+<p>侧栏「<strong>项目授权</strong>」（<code>/admin/grants</code>）。</p>
+<img class="screenshot" src="assets/16-admin-grants.png" alt="项目授权">
+<p class="screenshot-caption">项目授权</p>
+<p>授权是<strong>逐项目</strong>的：同一个用户在不同项目里可以是不同角色。超级管理员不需要授权 （可见全部项目）。</p>
+<p><strong>新增 / 改授</strong>：选「用户」→ 选「项目」→ 选「角色」→「保存授权」。 同一个用户 + 项目重复保存即为<strong>改授</strong>（不新增条目）。</p>
+<p><strong>当前授权</strong>列表可「<strong>收回</strong>」。</p>
+<blockquote><p>💡 项目下拉列出<strong>全部项目</strong>（含已停用）；停用只影响巡检，不影响授权。</p></blockquote>
+<h3 id="253-操作审计审计管理员">25.3 操作审计（审计管理员）</h3>
+<p>侧栏「<strong>操作审计</strong>」（<code>/admin/audit</code>）。</p>
+<p>记录列：时间、操作、操作者、对象、项目、IP。</p>
+<p>覆盖的动作包括：</p>
+<ul><li>登录 / 登出；</li><li>用户与授权的增删改、职责申请与审批；</li><li>项目新建 / 修改 / 删除、定时任务变更；</li><li>检查项、数据库巡检、主机与凭据的增删改；</li><li>巡检启动 / 停止、报告预览 / 下载；</li><li>webhook / SMTP 设置与清空；</li><li>配置包导入 / 导出；</li><li>数据库结构对比与脚本保存。</li></ul>
+<p>支持分页（每页 50 条）。</p>
+<blockquote><p>🔐 审计<strong>不记录任何口令明文</strong>（数据库密码、SSH 密码、webhook 地址、SMTP 密码、<br>导入口令都不入库）。</p></blockquote>
+<h3 id="254-关于">25.4 关于</h3>
+<p>页脚「<strong>关于 IIMS</strong>」链接或 <code>/about</code>。</p>
+<img class="screenshot" src="assets/18-about.png" alt="关于">
+<p class="screenshot-caption">关于</p>
+<p>显示：版本、构建时间、提交号、Python 版本、数据库 schema 版本、 <strong>数据目录</strong>、<strong>报告目录</strong>、<strong>密钥指纹</strong>。</p>
+<blockquote><p>⚠️ 页面明确提示：备份时必须把 <code>iims.db</code> 与<strong>密钥文件成对保存，缺一不可</strong>。</p></blockquote>
+<h3 id="255-个人设置">25.5 个人设置</h3>
+<p>右上角「<strong>个人设置</strong>」（<code>/me</code>）。</p>
+<ul><li><strong>账号信息</strong>：用户名、显示名、角色、上次登录；</li><li><strong>修改密码</strong>：当前密码 + 新密码 + 确认新密码。</li></ul>
+<blockquote><p>⚠️ 修改成功后，你在<strong>其它设备上的登录会全部失效</strong>，需要重新登录。</p></blockquote>
+<hr>
+<h2 id="26-配置包导入与导出">26. 配置包导入与导出</h2>
+<p>配置包（<code>.iims.json</code>）用于<strong>跨环境搬运项目配置</strong>。</p>
+<h3 id="261-导出配置包">26.1 导出配置包</h3>
+<p>在<strong>项目详情页</strong>底部「<strong>配置导出</strong>」区块点击「导出配置包…」， 浏览器直接下载该项目的加密配置文件。</p>
+<p>导出内容包含：应用巡检项、数据库巡检项、主机资产、飞书 / 企业微信 webhook、SMTP 配置。</p>
+<blockquote><p>⚠️ <strong>不包含 SSH 凭据</strong>（密码 / 私钥），导入后需重新配置。</p></blockquote>
+<p>在<strong>项目列表页</strong>顶部还有「<strong>批量导出配置包…</strong>」，可一次导出多个项目。</p>
+<h3 id="262-导入配置包仅超级管理员">26.2 导入配置包（仅超级管理员）</h3>
+<p>项目列表页顶部点击「<strong>导入配置包…</strong>」（<code>/projects/import</code>）。</p>
+<ol><li>选择 <code>.iims.json</code> 配置文件；</li><li>若是加密包，填写<strong>配置包口令</strong>（明文包可留空）；</li><li>点击「<strong>上传并预览</strong>」→ 系统解析并展示<strong>脱敏预览</strong>；</li><li>为每个项目选择导入模式；</li><li>涉及覆盖或会清空口令的操作需<strong>勾选二次确认</strong>；</li><li>点击「开始导入」。</li></ol>
+<h3 id="263-三种导入模式">26.3 三种导入模式</h3>
+<table><thead><tr><th>模式</th><th>说明</th></tr></thead><tbody><tr><td><strong>新建</strong></td><td>作为新项目导入（标识由系统分配或沿用未被占用的原标识）</td></tr><tr><td><strong>覆盖</strong></td><td>完全替换现有项目的配置（同名实例的已存口令会被清空）</td></tr><tr><td><strong>合并</strong></td><td>保留现有项，新增 / 更新包里的配置项（同名实例口令同样会被清空）</td></tr></tbody></table>
+<h3 id="264-安全特性">26.4 安全特性</h3>
+<ul><li>口令<strong>只在内存中用于解密</strong>，不写盘、不进日志、不进审计；落库前还会要求再次输入；</li><li>上传件保存在服务端数据目录 <code>imports/</code> 下（权限 <code>0600</code>），超过 1 小时自动清理；</li><li>同一 token 的并发导入被原子锁串行化，<strong>防止重复创建项目</strong>；</li><li>预览页面<strong>不含</strong>任何敏感信息（密码、密文、webhook 一律不展示）；</li><li>覆盖 / 合并前会<strong>自动备份</strong>受影响项目的原数据（见 <a href="#274-如何备份数据">§27.4</a>）。</li></ul>
+<hr>
+<h2 id="27-常见问题">27. 常见问题</h2>
+<h3 id="271-登录问题">27.1 登录问题</h3>
+<p><strong>Q：忘记密码怎么办？</strong> A：联系系统管理员，在「用户」页对该账号「重置密码」。</p>
+<p><strong>Q：提示「用户名或密码错误」，但密码没问题？</strong> A：注意用户名输入框可能保留了上次的内容。先清空输入框再输入。</p>
+<p><strong>Q：看不到某个项目？</strong> A：普通用户只能看到<strong>被授权</strong>的项目。请安全管理员在「项目授权」页给你授权。 超级管理员天然可见全部项目。</p>
+<p><strong>Q：登录时要求第二因子，但没绑定过？</strong> A：联系管理员在「用户管理」页点「签发绑定许可」，按页面提示完成绑定。</p>
+<h3 id="272-巡检问题">27.2 巡检问题</h3>
+<p><strong>Q：一键巡检点了没反应 / 报「执行器正忙」？</strong> A：系统<strong>全局并发 1</strong>。等当前那一轮跑完再点，或到轮次详情页确认上一轮已结束。 定时任务遇到同样情况会<strong>跳过当次、不排队</strong>。</p>
+<p><strong>Q：应用巡检一直显示异常？</strong> A：依次检查：① URL 是否能访问；② 期望状态码设置是否正确（留空 = 任意 2xx）； ③ 内网自签名证书是否勾选了「跳过证书校验」；④ 网络 / VPN 是否可达。</p>
+<p><strong>Q：数据库巡检连接失败？</strong> A：确认：① 数据库服务在运行；② 主机与端口正确（端口留空会用类型默认值）； ③ 用户名密码正确（编辑页留空不会改密码）；④ 防火墙放行。</p>
+<p><strong>Q：主机采集失败？</strong> A：检查：① 主机是否<strong>已启用</strong>；② SSH 端口是否正确；③ SSH 凭据是否正确 （项目级 + 本机覆盖，看「生效来源」）；④ 网络是否可达；⑤ 若 SSH 不可达， 改用「上报（主机侧 agent）」方式。</p>
+<p><strong>Q：主机指标里 CPU 使用率是「-」？</strong> A：该主机本次采集没取到该项，属于<strong>单向降级</strong>——不用 <code>0</code> 冒充， 报告与页面统一显示「-」。请检查主机负载或采集命令是否被限制。</p>
+<h3 id="273-告警与待办问题">27.3 告警与待办问题</h3>
+<p><strong>Q：告警一直「未处理」，要不要管？</strong> A：建议流程：先「确认」属实，再处理并「标记已处理」。长期未处理的告警会一直累计， 工作台首页的告警卡片只列前几条，进项目「告警管理」页看全量。</p>
+<p><strong>Q：待办和告警有什么区别？</strong> A：<strong>告警</strong>是指标越线的技术事件；<strong>待办</strong>是异常对象的处理任务。处置入口都在项目 「运营闭环」组。</p>
+<p><strong>Q：AI 解读按钮点了没反应？</strong> A：首次生成约需数十秒，请等待；结果 24 小时内缓存复用。若持续失败，检查 「模型设置」页的供应商配置。</p>
+<h3 id="274-如何备份数据">27.4 如何备份数据</h3>
+<p>数据目录（在「关于」页可以看到，通常是 <code>/var/lib/iims</code>）包含 SQLite 数据库、 密钥文件与报告。<strong>直接拷贝整个目录</strong>即可备份：</p>
+<pre><code># 停止服务后备份（示例）
+cp -r /var/lib/iims /backup/iims_backup_$(date +%Y%m%d)</code></pre>
+<blockquote><p>⚠️ <strong>密钥文件必须与 <code>iims.db</code> 成对保存</strong>：只有数据库没有密钥，<br>数据库口令、SSH 凭据、webhook、SMTP 密码全部无法解密。</p></blockquote>
+<p>配置包导入时，受影响项目的原数据也会自动备份到 <code>backups/</code> 目录下。</p>
+<hr>
+<h2 id="28-附录">28. 附录</h2>
+<h3 id="a-端口与环境变量">A. 端口与环境变量</h3>
+<table><thead><tr><th>变量名</th><th>说明</th><th>默认值</th></tr></thead><tbody><tr><td><code>IIMS_LISTEN_HOST</code></td><td>监听地址</td><td><code>127.0.0.1</code>（容器内常设 <code>0.0.0.0</code>）</td></tr><tr><td><code>IIMS_LISTEN_PORT</code></td><td>监听端口</td><td><code>8642</code></td></tr><tr><td><code>IIMS_DATA_DIR</code></td><td>数据目录</td><td>系统默认（生产为 <code>/var/lib/iims</code>）</td></tr><tr><td><code>IIMS_SECRET_KEY_PATH</code></td><td>密钥文件路径</td><td>数据目录内</td></tr><tr><td><code>IIMS_COOKIE_SECURE</code></td><td>Cookie Secure 标志</td><td>生产环境为 <code>1</code></td></tr><tr><td><code>IIMS_BASE_URL</code></td><td>系统对外基础 URL</td><td>空（影响通知里的报告链接）</td></tr><tr><td><code>IIMS_LLM_*</code></td><td>大模型供应商配置（页面优先，此兜底）</td><td>无</td></tr></tbody></table>
+<h3 id="b-路由总览">B. 路由总览</h3>
+<table><thead><tr><th>功能</th><th>路径</th><th>所需权限</th></tr></thead><tbody><tr><td>登录 / 登出</td><td><code>/login</code>, <code>/logout</code></td><td>公开</td></tr><tr><td>工作台（首页）</td><td><code>/</code></td><td>登录即可</td></tr><tr><td>项目列表 / 详情</td><td><code>/projects</code>, <code>/projects/{slug}</code></td><td>登录即可（受项目可见性限制）</td></tr><tr><td>应用巡检</td><td><code>/projects/{slug}/targets*</code></td><td>查看：VIEW_REPORTS；编辑：EDIT_PROJECT</td></tr><tr><td>数据库巡检</td><td><code>/projects/{slug}/instances*</code></td><td>同上</td></tr><tr><td>慢 SQL 监控</td><td><code>/projects/{slug}/slow-sql*</code></td><td>VIEW_REPORTS</td></tr><tr><td>数据库结构对比</td><td><code>/projects/{slug}/db-tools*</code></td><td>查看/对比：VIEW_REPORTS；保存脚本：EDIT_PROJECT</td></tr><tr><td>主机巡检</td><td><code>/projects/{slug}/monitoring*</code></td><td>查看：VIEW_REPORTS；编辑/采集：EDIT_PROJECT</td></tr><tr><td>数据同步</td><td><code>/projects/{slug}/flink*</code></td><td>VIEW_REPORTS</td></tr><tr><td>消息队列</td><td><code>/projects/{slug}/rocketmq*</code></td><td>VIEW_REPORTS</td></tr><tr><td>K8s 集群</td><td><code>/projects/{slug}/k8s*</code></td><td>VIEW_REPORTS</td></tr><tr><td>日志监控</td><td><code>/projects/{slug}/logs*</code></td><td>VIEW_REPORTS</td></tr><tr><td>表空间一览</td><td><code>/projects/{slug}/table-stats*</code></td><td>VIEW_REPORTS</td></tr><tr><td>一键巡检</td><td><code>POST /projects/{slug}/inspection*</code></td><td>RUN_INSPECTION</td></tr><tr><td>巡检轮次</td><td><code>/runs/{id}</code>, <code>/runs/{id}/report*</code></td><td>VIEW_REPORTS</td></tr><tr><td>历史报告</td><td><code>/projects/{slug}/reports*</code></td><td>VIEW_REPORTS</td></tr><tr><td>告警管理 / 规则</td><td><code>/projects/{slug}/alerts*</code>, <code>/alerts/rules</code></td><td>VIEW_REPORTS；改阈值：EDIT_PROJECT</td></tr><tr><td>运维待办</td><td><code>/projects/{slug}/todos*</code></td><td>VIEW_REPORTS</td></tr><tr><td>趋势分析</td><td><code>/projects/{slug}/trend*</code></td><td>VIEW_REPORTS</td></tr><tr><td>主机 Agent</td><td><code>/api/agent/*</code></td><td>令牌认证（无 cookie 会话）</td></tr><tr><td>用户管理</td><td><code>/admin/users</code></td><td>MANAGE_USERS</td></tr><tr><td>审批记录</td><td><code>/admin/approvals</code></td><td>APPROVE_IDENTITY_REQUEST</td></tr><tr><td>项目注册</td><td><code>/admin/projects</code></td><td>MANAGE_PROJECTS</td></tr><tr><td>模型设置</td><td><code>/settings/llm</code></td><td>MANAGE_SETTINGS</td></tr><tr><td>项目授权 / 职责分配</td><td><code>/admin/grants</code>, <code>/admin/duties</code></td><td>MANAGE_GRANTS</td></tr><tr><td>身份策略</td><td><code>/admin/identity</code></td><td>MANAGE_IDENTITY_POLICY</td></tr><tr><td>操作审计</td><td><code>/admin/audit</code></td><td>VIEW_AUDIT</td></tr><tr><td>关于 / 个人设置</td><td><code>/about</code>, <code>/me</code></td><td>登录即可</td></tr></tbody></table>
+<h3 id="c-巡检轮次状态码">C. 巡检轮次状态码</h3>
+<table><thead><tr><th>状态</th><th>中文</th><th>说明</th></tr></thead><tbody><tr><td><code>ok</code></td><td>正常</td><td>全部目标通过</td></tr><tr><td><code>fail</code></td><td>异常</td><td>存在失败目标</td></tr><tr><td><code>stopped</code></td><td>已停止</td><td>人工停止</td></tr><tr><td><code>skipped</code></td><td>跳过</td><td>目标停用或并发限制跳过</td></tr><tr><td><code>running</code></td><td>进行中</td><td>正在执行</td></tr></tbody></table>
+<h3 id="d-术语表">D. 术语表</h3>
+<table><thead><tr><th>术语</th><th>含义</th></tr></thead><tbody><tr><td><strong>项目 / slug</strong></td><td>一套独立的检查项 + 数据库巡检 + 主机 + 报告目录；slug 是其 URL 与目录标识</td></tr><tr><td><strong>检查项</strong></td><td>应用巡检里的一条 HTTP 探测配置</td></tr><tr><td><strong>数据库巡检</strong></td><td>一个被监控的 MySQL / Doris / Redis 实例</td></tr><tr><td><strong>主机资产</strong></td><td>一台被采集 OS 指标的主机</td></tr><tr><td><strong>轮次（run）</strong></td><td>一次巡检执行产生的一条记录</td></tr><tr><td><strong>全局职责</strong></td><td>系统管理员 / 安全管理员 / 审计管理员三类互斥的管理身份，须审批授予</td></tr><tr><td><strong>组合鉴别（MFA）</strong></td><td>密码之外的第二因子登录鉴别；绑定许可一次性签发</td></tr><tr><td><strong>告警</strong></td><td>指标越过项目级阈值触发的记录（预警 / 严重分级）</td></tr><tr><td><strong>运维待办</strong></td><td>巡检异常自动生成的处理任务，认领 → 处理 → 关闭</td></tr><tr><td><strong>单向降级</strong></td><td>单个指标失败不影响整体结论，如实标注而不冒充</td></tr><tr><td><strong>一键巡检</strong></td><td>一次跑齐应用 + 数据库 + 主机并产出合并报告</td></tr><tr><td><strong>合并报告</strong></td><td>应用 + 数据库 + 主机三部分结果写进同一份 HTML 报告</td></tr></tbody></table>
+<hr>
+<p><strong>文档结束</strong></p>
+<p><em>本手册基于 <strong>IIMS v2.0.1 服务器版</strong>实机重写，全部截图摄于 2026-12-04。 系统升级后若界面有差异，请以实际系统为准。</em></p>
+</main>
+
+</body>
+</html>
