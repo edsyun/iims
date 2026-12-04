@@ -11,8 +11,16 @@
 # ===== 阶段 1：装包（builder）=====
 FROM python:3.14.2-slim AS builder
 
-# Debian 官方源
-RUN apt-get update \
+# apt 源镜像站可覆盖：`docker build --build-arg APT_DEBIAN_MIRROR=…`
+# 默认阿里云（国内可达）；值只写 host/path、不带协议头，security 仓自动拼 -security
+ARG APT_DEBIAN_MIRROR=mirrors.aliyun.com/debian
+RUN set -eux; \
+    for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do \
+        if [ -f "$f" ]; then \
+            sed -i -E "s|https?://deb.debian.org/debian|https://${APT_DEBIAN_MIRROR}|g; s|https?://deb.debian.org/debian-security|https://${APT_DEBIAN_MIRROR}-security|g" "$f"; \
+        fi; \
+    done; \
+    apt-get update \
     && apt-get install -y --no-install-recommends tzdata ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
@@ -47,7 +55,15 @@ RUN find /install -type d -name __pycache__ -prune -exec rm -rf {} + \
 # ===== 阶段 2：运行时（runtime）=====
 FROM python:3.14.2-slim
 
-RUN apt-get update \
+# apt 源镜像站（与 builder 同口径；ARG 需在各阶段各自声明）
+ARG APT_DEBIAN_MIRROR=mirrors.aliyun.com/debian
+RUN set -eux; \
+    for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do \
+        if [ -f "$f" ]; then \
+            sed -i -E "s|https?://deb.debian.org/debian|https://${APT_DEBIAN_MIRROR}|g; s|https?://deb.debian.org/debian-security|https://${APT_DEBIAN_MIRROR}-security|g" "$f"; \
+        fi; \
+    done; \
+    apt-get update \
     && apt-get install -y --no-install-recommends tzdata ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 

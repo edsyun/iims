@@ -33,7 +33,7 @@ DOCKER_USERNAME='<镜像仓用户名>' DOCKER_PASSWORD='<镜像仓访问凭据>'
 | 项目 | 要求 |
 |------|------|
 | Docker | 29+（Docker Desktop 4.77+ 已验证） |
-| 网络 | 构建机能访问 Debian 官方源与 PyPI；企业环境可通过构建参数配置镜像 |
+| 网络 | 构建机能访问国内 apt 镜像站（默认阿里云）与 PyPI；两者均可经构建参数覆盖（`APT_DEBIAN_MIRROR` / `PYPI_INDEX_URL`） |
 | 认证 | 远程仓库用户名 + 密码（通过环境变量传入） |
 
 ### 2.1 Docker Desktop socket 路径
@@ -93,7 +93,7 @@ docker login <registry-host> -u '<用户名>'
 ```
 ┌─────────────────────────────────────────────┐
 │  阶段 1：builder（底座随文件而定，见 §2.3）  │
-│  · apt 使用 Debian 官方源                    │
+│  · apt 使用国内镜像站（默认阿里云）          │
 │  · pip install --prefix=/install '.[server]' │
 │  · 清理 __pycache__ / tests / *.pyc          │
 └─────────────────────────────────────────────┘

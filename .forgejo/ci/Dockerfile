@@ -14,6 +14,8 @@ FROM python:3.14.2-slim-linuxarm64
 
 # 镜像站可由 `--build-arg PIP_INDEX_URL=…` 覆盖，默认用国内可达的腾讯云源。
 ARG PIP_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple/
+# apt 源镜像站（国内可达；值只写 host/path、不带协议头，security 仓自动拼 -security）
+ARG APT_DEBIAN_MIRROR=mirrors.aliyun.com/debian
 ARG GITLEAKS_VERSION=v8.30.1
 ENV PIP_INDEX_URL=${PIP_INDEX_URL} \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
@@ -22,7 +24,13 @@ ENV PIP_INDEX_URL=${PIP_INDEX_URL} \
 # nodejs：actions/checkout@v4 是 JS action，容器里必须有 node。
 # git：checkout 与 scripts/check_opensource_gate.sh 的 `git ls-files` 都要用。
 # curl：构建期下载 gitleaks（底座自带 pip 25.3，无需升级 pip）。
-RUN apt-get update -qq \
+RUN set -eux; \
+    for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do \
+        if [ -f "$f" ]; then \
+            sed -i -E "s|https?://deb.debian.org/debian|https://${APT_DEBIAN_MIRROR}|g; s|https?://deb.debian.org/debian-security|https://${APT_DEBIAN_MIRROR}-security|g" "$f"; \
+        fi; \
+    done; \
+    apt-get update -qq \
  && apt-get install -y -qq --no-install-recommends git nodejs curl \
  && rm -rf /var/lib/apt/lists/* \
  && python -m pip install --no-cache-dir setuptools wheel
