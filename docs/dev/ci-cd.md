@@ -82,8 +82,10 @@ DOCKER_BUILDKIT=1 docker compose build
 - 生产镜像与 Python 制品由 tag release job 统一生成；仓库地址和镜像地址通过环境变量配置，
   不依赖仓库外部的内部流水线配置。
 - `docker-build-push` job 的 secrets：
-  - **Forgejo（arm64）**：`FORGEJO_TOKEN`（access token，`write:package` 权限；registry 地址
+  - **Forgejo（arm64）**：`REGISTRY_TOKEN`（access token，`write:package` 权限；registry 地址
     `127.0.0.1:3001` 与命名空间 `psp/iims` 已写死在 workflow，不走 secret）。
+    ⚠️ secret 名不能以 `_TOKEN` 结尾（Forgejo 保留给 runner 自带 token，实测
+    `FORGEJO_TOKEN` / `GITEA_TOKEN` 均被拒），故用 `REGISTRY_TOKEN`。
     Forgejo 走 HTTP，Docker Desktop 需把 `127.0.0.1:3001` 加入 `insecure-registries`
     （`~/.docker/daemon.json`），否则 push 报 "server gave HTTP response to HTTPS client"。
   - **tcc-cloud.com（amd64）**：`DOCKER_USERNAME`、`DOCKER_PASSWORD`；配了 `REMOTE_HOST`

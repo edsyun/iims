@@ -173,8 +173,9 @@ jobs:
           IIMS_IMAGE_NAMESPACE: psp
           IIMS_IMAGE_NAME: iims
           # Forgejo access token（write:package 权限）；docker login 的 username 任意
+          # 注意：secret 名不能以 _TOKEN 结尾（Forgejo 保留给 runner 自带 token）
           DOCKER_USERNAME: token
-          DOCKER_PASSWORD: ${{ secrets.FORGEJO_TOKEN }}
+          DOCKER_PASSWORD: ${{ secrets.REGISTRY_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
           echo "→ 构建 arm64 并推送 Forgejo: ${IIMS_REGISTRY}/${IIMS_IMAGE_NAMESPACE}/${IIMS_IMAGE_NAME}:${TAG}"
