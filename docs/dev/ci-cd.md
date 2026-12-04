@@ -9,8 +9,9 @@
 | Job | 触发 | 环境 | 内容 |
 | --- | --- | --- | --- |
 | `unit` | push develop / PR / tag v* | 容器 `iims-ci:py314`（底座 `python:3.14.2-slim-linuxarm64`） | pyproject 指纹 + `pip check` → ruff → Qt 禁用 grep → gitleaks → 文档链接 → 版本一致性 → pip-audit → 覆盖率 pytest |
-| `docker-smoke` | develop push / tag v* | runner 宿主（需 docker CLI） | compose 端口回环门禁 → build → 起服 → 29 项冒烟 |
+| `docker-smoke` | develop push / tag v* | runner 宿主（需 docker CLI） | compose 端口回环门禁 → build（`Dockerfile-linuxarm64`，arm64）→ 起服 → 29 项冒烟 |
 | `release` | tag `v*` | 容器 `iims-ci:py314`（同上底座） | pyproject 指纹 + `pip check` + 全量测试 → `python -m build --no-isolation` → wheel 安装冒烟 → SHA256 → 上传制品 |
+| `docker-build-push` | tag `v*` | runner 宿主（需 docker CLI） | `build_and_push.sh`：有 `REMOTE_HOST` secret → 远程 amd64 构建并推送；无 secret → `--no-push` 本地 arm64 构建（仅验证） |
 
 **为什么快**：原来每次 CI 都在容器里 `apt-get install python3-pip`（实测 1m9s）、
 `pip install -e '.[server,test,security]'`（2m33s）、`curl` 下载 gitleaks（26s），合计 4m+。
@@ -29,21 +30,23 @@ act_runner register --instance http://127.0.0.1:3001 --token <令牌> --name mac
 ```
 
 3. 工作流 `runs-on: [docker]` 对应上面的 `docker:` 前缀标签；标签里的默认镜像可以与
-   统一底座一致，但工作流 `container.image` 显式指定 `iims-ci:py314`，所以**不重注册 runner 也能跑**。
+   CI 底座（arm64）一致，但工作流 `container.image` 显式指定 `iims-ci:py314`，所以**不重注册 runner 也能跑**。
    `docker-smoke` job 直接跑在 runner 宿主（不用 container），因此宿主需要 `docker` CLI、`curl`、
    python3 与 gitleaks。
 
 ### 2.1 CI 镜像构建（一次性 / 依赖变更后）
 
 ```bash
-# 统一底座：本机通过华为云同步镜像打本地 tag（换机器时先按实际可达镜像源准备）
+# CI 底座（本机 arm64 runner）：通过华为云同步镜像打本地 tag（换机器时按实际可达镜像源准备）
 docker tag swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/python:3.14.2-slim-linuxarm64 \
          python:3.14.2-slim-linuxarm64
 
 # 在仓库根构建：Python 3.14.2 + Node + git + 全量依赖 + gitleaks 一次烘进去
 docker build -t iims-ci:py314 -f .forgejo/ci/Dockerfile .
 
-# 生产镜像同样统一底座（Dockerfile 两阶段都 FROM python:3.14.2-slim-linuxarm64）
+# CI 派生镜像跑在本机 arm64 runner 上，底座保持 python:3.14.2-slim-linuxarm64（见上方 tag 命令）。
+# 生产/远程镜像走根目录 Dockerfile，两阶段 FROM python:3.14.2-slim（amd64）；
+# 本地 arm64 镜像另用 Dockerfile-linuxarm64，详见 image-build-guide.md §2.3。
 DOCKER_BUILDKIT=1 docker compose build
 ```
 
@@ -78,6 +81,10 @@ DOCKER_BUILDKIT=1 docker compose build
 - 首个公开版本为 `v2.0.0`（与内部版本号对齐，体现 2.0.0 服务端唯一形态断代）。
 - 生产镜像与 Python 制品由 tag release job 统一生成；仓库地址和镜像地址通过环境变量配置，
   不依赖仓库外部的内部流水线配置。
+- `docker-build-push` job 需要以下 Forgejo secrets 才能推送 amd64 镜像：
+  `IIMS_REGISTRY`（镜像仓地址）、`IIMS_IMAGE_NAMESPACE`、`IIMS_IMAGE_NAME`、
+  `DOCKER_USERNAME`、`DOCKER_PASSWORD`；配了 `REMOTE_HOST`（远程 amd 构建机 SSH 地址）
+  则远程构建 amd64，未配则 `--no-push` 本地 arm64 验证。
 
 ## 5. 分支保护建议（Gitee 公开仓建立后启用）
 
