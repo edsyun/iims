@@ -5,7 +5,7 @@
 
 - **最后更新**：2026-12-04 18:43（自动）
 - **分支**：`develop`（`workbuddy/develop-87e6069c` 等临时分支已于 2026-12-02 清理完毕）
-- **HEAD / 远端**：`6ee7ab21`（`origin/develop` = `2c4c244f`；自动同步于 2026-12-04 18:43）
+- **HEAD / 远端**：`6ee7ab21`（`origin/develop` = `2c4c244f`；合并后由钩子刷新）
 - **工作区**：干净
 
 ## 一句话现状
@@ -19,6 +19,14 @@
 项目页不再假显示"正在巡检"；判据统一收在 `executor.can_stop()`（`_stop_events`）。
 全量 4061 passed / 1 skipped；唯一失败 `test_lite_path_passes_bounds_to_scan` 是 WorkBuddy
 shim 违反 `mkdir(exist_ok=True)` 语义所致（见避坑.md 第 14 条），与改动无关。
+
+侧栏一级导航分组（2026-12-04，**未提交**）：11 个入口平铺改为「组 = 全局职责」——
+巡检业务 / 系统管理员 / 安全管理员 / 审计管理员，组标题取职责中文名，可见性只看能力；
+「关于 IIMS」移出主导航、进内容页页脚；`/admin/duties` 页面标题改为「职责分配」。
+声明表在 `iims_server/web/nav.py`，模板零 if。已测：新增 13 例全绿、全量 3956 passed
+（唯一失败仍是上条 shim 噪声）、浏览器 `TC-SHELL-002` 实跑通过。
+设计见 [`2026-12-04-sidebar-nav-grouping-design.md`](docs/designs/2026-12-04-sidebar-nav-grouping-design.md)。
+**下一步**：提交本改动，再与 `develop`（已到 2.0.1，领先 3 个提交）合并。
 
 ## 已测通（实证）
 
