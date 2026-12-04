@@ -7,7 +7,8 @@ name: Server CI（Forgejo Actions，本机 runner）
 #   git（开源门禁需要）、全部依赖与 gitleaks；
 #   运行期不再 apt 装 pip、全量 pip 安装、curl 下载 gitleaks（原来这三项占 4m+）。
 # - 镜像架构分工：docker-smoke 用 Dockerfile-linuxarm64（本地 arm64）；
-#   docker-build-push 用 Dockerfile（远程 amd64，需 REMOTE_HOST secret）。
+#   docker-build-push 双仓库双架构——arm64 推 Forgejo（127.0.0.1:3001/psp/iims），
+#   amd64 推 docker.tcc-cloud.com/psp/iims（REMOTE_HOST 远程构建，无则 QEMU 模拟）。
 # - Forgejo 开启仓库 Actions；act_runner 注册到本机 Forgejo，标签含 `docker`
 # - runner 宿主机具备 docker CLI（docker-smoke / docker-build-push 直接跑在宿主环境）
 
@@ -155,9 +156,10 @@ jobs:
           name: iims-dist
           path: dist/*
 
-  # ── CI-D：tag 发布时构建 Docker 镜像并推送远程仓库 ────────────────
-  # runner 是 arm64；amd64 镜像需 REMOTE_HOST（远程 amd 构建机 secret），
-  # 未配置时回退 --no-push 本地 arm64 构建（仅验证构建可过，不推送）。
+  # ── CI-D：tag 发布：双仓库双架构构建推送 ──────────────────────────
+  # arm64 → 本地 Forgejo registry（127.0.0.1:3001/psp/iims，本机 runner 原生构建）
+  # amd64 → docker.tcc-cloud.com/psp/iims（REMOTE_HOST 远程原生构建；无则 buildx QEMU 模拟）
+  # 两个仓库路径同构 <registry>/psp/iims:<tag>，仅 registry 与架构不同。
   docker-build-push:
     needs: unit
     if: startsWith(github.ref, 'refs/tags/v')
@@ -165,20 +167,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: 构建并推送镜像
+      - name: 构建 arm64 并推送 Forgejo（127.0.0.1:3001/psp/iims）
         env:
-          IIMS_REGISTRY: ${{ secrets.IIMS_REGISTRY }}
-          IIMS_IMAGE_NAMESPACE: ${{ secrets.IIMS_IMAGE_NAMESPACE }}
-          IIMS_IMAGE_NAME: ${{ secrets.IIMS_IMAGE_NAME }}
+          IIMS_REGISTRY: 127.0.0.1:3001
+          IIMS_IMAGE_NAMESPACE: psp
+          IIMS_IMAGE_NAME: iims
+          # Forgejo access token（write:package 权限）；docker login 的 username 任意
+          DOCKER_USERNAME: token
+          DOCKER_PASSWORD: ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          echo "→ 构建 arm64 并推送 Forgejo: ${IIMS_REGISTRY}/${IIMS_IMAGE_NAMESPACE}/${IIMS_IMAGE_NAME}:${TAG}"
+          ./scripts/build_and_push.sh "${TAG}" --dockerfile Dockerfile-linuxarm64
+
+      - name: 构建 amd64 并推送 docker.tcc-cloud.com/psp/iims
+        env:
+          IIMS_REGISTRY: docker.tcc-cloud.com
+          IIMS_IMAGE_NAMESPACE: psp
+          IIMS_IMAGE_NAME: iims
           DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
           DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
           REMOTE_HOST: ${{ secrets.REMOTE_HOST }}
         run: |
           TAG="${GITHUB_REF_NAME}"
           if [[ -n "${REMOTE_HOST}" ]]; then
-            echo "→ 远程构建（amd64）: ${REMOTE_HOST}"
+            echo "→ 远程原生构建（amd64）: ${REMOTE_HOST}"
             ./scripts/build_and_push.sh "${TAG}"
           else
-            echo "→ 无 REMOTE_HOST，本地构建（arm64，仅验证不推送）"
-            ./scripts/build_and_push.sh "${TAG}" --no-push
+            echo "→ 无 REMOTE_HOST，buildx QEMU 本地模拟构建（amd64）"
+            ./scripts/build_and_push.sh "${TAG}" --platform linux/amd64
           fi

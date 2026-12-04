@@ -49,14 +49,26 @@ ruff / Qt / gitleaks / 文档 / 版本 / 开源门禁 / pip-audit 全绿。唯�
 `.forgejo/ci/Dockerfile` 仍走 arm（本机 runner）。文档已对齐：`image-build-guide.md` §2.3 对照表 +
 `docker-deploy.md` §2 本地命令加 `-f Dockerfile-linuxarm64` + `server-ops.md` §7.8 + `ci-cd.md` §2.1，
 两个 Dockerfile 顶部过时的"统一底座"注释也已改。
-**注意**：`scripts/build_and_push.sh` 本地 / 远程两处 `-f` 仍指向 `Dockerfile`（amd），未改；
-本地 arm 镜像按文档手动 `docker build -f Dockerfile-linuxarm64`。
+**注意**：`scripts/build_and_push.sh` 本地 / 远程两处 `-f` 曾指向 `Dockerfile`（amd），
+**2026-12-04 深夜已改**：脚本新增 `--dockerfile` / `--platform` 参数，`docker-build-push`
+job 双仓库双架构推送（见下条），此备注作废。
 
 **CI 新增 docker-build-push job（2026-12-04 晚，未提交）**：tag `v*` 时触发，
 调 `build_and_push.sh`：配了 `REMOTE_HOST` secret → 远程 amd64 构建并推送；
 未配 → `--no-push` 本地 arm64 构建（仅验证构建可过）。同时修正 `docker-smoke` 的
 compose override 加 `build.dockerfile: Dockerfile-linuxarm64`（runner 是 arm64，
 原来走根 `Dockerfile` 是 amd64 底座，构建会失败或产出错误架构）。
+
+**CI 双仓库双架构推送（2026-12-04 深夜，未提交）**：tag `v*` 的 `docker-build-push` job
+改为两个 step——① arm64：`Dockerfile-linuxarm64` 本机构建 → 推 Forgejo
+（`127.0.0.1:3001/psp/iims`，secret `FORGEJO_TOKEN`，registry/命名空间写死在 workflow）；
+② amd64：`Dockerfile` → 推 `docker.tcc-cloud.com/psp/iims`（`REMOTE_HOST` 远程原生构建，
+无 secret 则 `--platform linux/amd64` buildx QEMU 模拟）。两仓库路径同构
+`<registry>/psp/iims:<tag>`。`build_and_push.sh` 新增 `--dockerfile` / `--platform` 参数
+（while 循环解析，TAG 默认值仍在参数解析前兜底）。已验证：`bash -n` 语法、假 docker
+干跑参数解析与 `-f` 传参、ci.yml YAML 解析。**待办**：用户需在 Forgejo 配 `FORGEJO_TOKEN`
+secret（write:package）；Docker Desktop 已把 `127.0.0.1:3001` 加入 `insecure-registries`
+（`~/.docker/daemon.json`，**需重启 Docker Desktop 生效**）；打 tag 实测双推送。
 
 **Forgejo secrets 配置（2026-12-04 晚，已完成）**：用 ego-browser 登录本地 Forgejo
 （`127.0.0.1:3001`），通过 API（`PUT /api/v1/repos/{owner}/{repo}/actions/secrets/{name}`）

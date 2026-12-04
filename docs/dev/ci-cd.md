@@ -11,7 +11,7 @@
 | `unit` | push develop / PR / tag v* | 容器 `iims-ci:py314`（底座 `python:3.14.2-slim-linuxarm64`） | pyproject 指纹 + `pip check` → ruff → Qt 禁用 grep → gitleaks → 文档链接 → 版本一致性 → pip-audit → 覆盖率 pytest |
 | `docker-smoke` | develop push / tag v* | runner 宿主（需 docker CLI） | compose 端口回环门禁 → build（`Dockerfile-linuxarm64`，arm64）→ 起服 → 29 项冒烟 |
 | `release` | tag `v*` | 容器 `iims-ci:py314`（同上底座） | pyproject 指纹 + `pip check` + 全量测试 → `python -m build --no-isolation` → wheel 安装冒烟 → SHA256 → 上传制品 |
-| `docker-build-push` | tag `v*` | runner 宿主（需 docker CLI） | `build_and_push.sh`：有 `REMOTE_HOST` secret → 远程 amd64 构建并推送；无 secret → `--no-push` 本地 arm64 构建（仅验证） |
+| `docker-build-push` | tag `v*` | runner 宿主（需 docker CLI） | 双仓库双架构：**arm64** → `Dockerfile-linuxarm64` 构建并推 Forgejo（`127.0.0.1:3001/psp/iims`，token secret）；**amd64** → `Dockerfile` 构建并推 `docker.tcc-cloud.com/psp/iims`（`REMOTE_HOST` 远程原生构建，无 secret 则 buildx QEMU 模拟） |
 
 **为什么快**：原来每次 CI 都在容器里 `apt-get install python3-pip`（实测 1m9s）、
 `pip install -e '.[server,test,security]'`（2m33s）、`curl` 下载 gitleaks（26s），合计 4m+。
@@ -81,10 +81,15 @@ DOCKER_BUILDKIT=1 docker compose build
 - 首个公开版本为 `v2.0.0`（与内部版本号对齐，体现 2.0.0 服务端唯一形态断代）。
 - 生产镜像与 Python 制品由 tag release job 统一生成；仓库地址和镜像地址通过环境变量配置，
   不依赖仓库外部的内部流水线配置。
-- `docker-build-push` job 需要以下 Forgejo secrets 才能推送 amd64 镜像：
-  `IIMS_REGISTRY`（镜像仓地址）、`IIMS_IMAGE_NAMESPACE`、`IIMS_IMAGE_NAME`、
-  `DOCKER_USERNAME`、`DOCKER_PASSWORD`；配了 `REMOTE_HOST`（远程 amd 构建机 SSH 地址）
-  则远程构建 amd64，未配则 `--no-push` 本地 arm64 验证。
+- `docker-build-push` job 的 secrets：
+  - **Forgejo（arm64）**：`FORGEJO_TOKEN`（access token，`write:package` 权限；registry 地址
+    `127.0.0.1:3001` 与命名空间 `psp/iims` 已写死在 workflow，不走 secret）。
+    Forgejo 走 HTTP，Docker Desktop 需把 `127.0.0.1:3001` 加入 `insecure-registries`
+    （`~/.docker/daemon.json`），否则 push 报 "server gave HTTP response to HTTPS client"。
+  - **tcc-cloud.com（amd64）**：`DOCKER_USERNAME`、`DOCKER_PASSWORD`；配了 `REMOTE_HOST`
+    （远程 amd 构建机 SSH 地址）则远程原生构建，未配则 buildx QEMU 本地模拟构建。
+  - 旧 secrets `IIMS_REGISTRY` / `IIMS_IMAGE_NAMESPACE` / `IIMS_IMAGE_NAME` 已不再被
+    workflow 引用（registry 与命名空间写死），可保留无害。
 
 ## 5. 分支保护建议（Gitee 公开仓建立后启用）
 

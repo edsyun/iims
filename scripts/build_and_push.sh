@@ -11,10 +11,20 @@
 #   ./scripts/build_and_push.sh 2.0.0
 #
 #   # 只构建，不推送:
-#   ./scripts/build_and_push.sh "$(python3 -c 'from iims_server import __version__; print(__version__)')" --no-push
+#   ./scripts/build_and_push.sh "$(python3 -c 'from iims_server import __version__; print(__version__)')})" --no-push
+#
+#   # 指定 Dockerfile（默认根目录 Dockerfile=amd64；本地 arm64 用 Dockerfile-linuxarm64）:
+#   ./scripts/build_and_push.sh v2.0.1 --dockerfile Dockerfile-linuxarm64
+#
+#   # 跨架构模拟构建（无远程机时的 amd64 回退，依赖 buildx + QEMU）:
+#   ./scripts/build_and_push.sh v2.0.1 --platform linux/amd64
 # =============================================================================
 
 set -euo pipefail
+
+# 仓库根目录（脚本所在目录的上一级）
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 # --------------------------- 可配置变量 ---------------------------
 # 公开仓库未拍板时不设置可推送的默认地址，避免误把镜像发到占位域名。
@@ -22,19 +32,22 @@ set -euo pipefail
 REGISTRY="${IIMS_REGISTRY:-local}"
 NAMESPACE="${IIMS_IMAGE_NAMESPACE:-psp}"
 IMAGE_NAME="${IIMS_IMAGE_NAME:-iims}"
-# 默认标签：从版本号唯一来源派生（iims_server/__init__.py），不再写死字面量。
-IMAGE_TAG="${1:-$(python3 -c 'from iims_server import __version__; print(__version__)')}"
-FULL_IMAGE="${REGISTRY}/${NAMESPACE}/${IMAGE_NAME}:${IMAGE_TAG}"
 
-# 仓库根目录（脚本所在目录的上一级）
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-
-# 构建选项（可从命令行覆盖）
+# 命令行参数：TAG / --no-push / --dockerfile <path> / --platform <os/arch>
+IMAGE_TAG="${IMAGE_TAG:-$(python3 -c 'from iims_server import __version__; print(__version__)')}"
 BUILD_NO_PUSH="no"
-if [[ "${2:-}" == "--no-push" ]]; then
-    BUILD_NO_PUSH="yes"
-fi
+DOCKERFILE="${REPO_ROOT}/Dockerfile"
+PLATFORM=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --no-push)    BUILD_NO_PUSH="yes"; shift ;;
+        --dockerfile) DOCKERFILE="$2"; shift 2 ;;
+        --platform)   PLATFORM="$2"; shift 2 ;;
+        *)            IMAGE_TAG="$1"; shift ;;
+    esac
+done
+# 默认标签：从版本号唯一来源派生（iims_server/__init__.py），不再写死字面量。
+FULL_IMAGE="${REGISTRY}/${NAMESPACE}/${IMAGE_NAME}:${IMAGE_TAG}"
 
 if [[ "$BUILD_NO_PUSH" == "no" && ( -z "${IIMS_REGISTRY:-}" || "$REGISTRY" == "local" || "$REGISTRY" == *.example.com ) ]]; then
     echo "❌ 错误: 推送前必须设置有效的 IIMS_REGISTRY（不能使用占位域名）。"
@@ -81,15 +94,19 @@ if [[ -n "$DOCKER_SOCKET" ]]; then
 fi
 
 # 检查仓库根目录是否存在 Dockerfile
-if [[ ! -f "${REPO_ROOT}/Dockerfile" ]]; then
+if [[ ! -f "${DOCKERFILE}" ]]; then
     echo "❌ 错误: 在 ${REPO_ROOT} 下未找到 Dockerfile。"
     exit 1
 fi
 
 echo ""
 echo "  镜像标签 : ${FULL_IMAGE}"
+echo "  Dockerfile : ${DOCKERFILE#${REPO_ROOT}/}"
 echo "  仓库目录 : ${REPO_ROOT}"
 echo "  推送镜像 : $( [[ "$BUILD_NO_PUSH" == "yes" ]] && echo '跳过' || echo '推送' )"
+if [[ -n "$PLATFORM" ]]; then
+    echo "  目标平台 : ${PLATFORM}（跨架构模拟构建）"
+fi
 if [[ -n "$REMOTE_HOST" ]]; then
     echo "  远程构建 : ${REMOTE_HOST}"
 else
@@ -123,9 +140,15 @@ build_locally() {
 
     # 先构建到本地，统一由 push_image() 推送，避免构建阶段和收尾阶段重复 push。
     # --no-push 也复用同一条路径，镜像会保留在本地供调试。
+    # --platform 走 buildx（跨架构模拟，如 amd64 回退）；DOCKERFILE 可指向 arm64 专用文件。
+    # DOCKER_BUILDKIT=1 必须内联：act_runner 的 host job 不注入 step 级 env。
+    BUILD_CMD=(build)
+    if [[ -n "$PLATFORM" ]]; then
+        BUILD_CMD+=(--platform "${PLATFORM}")
+    fi
     DOCKER_BUILDKIT=1 DOCKER_CONFIG="${DOCKER_TMP_CONFIG}" docker build \
         -t "${FULL_IMAGE}" \
-        -f "${REPO_ROOT}/Dockerfile" \
+        -f "${DOCKERFILE}" \
         "${REPO_ROOT}"
 
     echo ""
@@ -147,7 +170,7 @@ build_remotely() {
     trap "rm -rf '${TEMP_DIR}'" EXIT
 
     # 复制必要的构建文件到临时目录
-    cp "${REPO_ROOT}/Dockerfile" "${TEMP_DIR}/"
+    cp "${DOCKERFILE}" "${TEMP_DIR}/"
     # 复制 pyproject.toml 和源码目录
     cp "${REPO_ROOT}/pyproject.toml" "${TEMP_DIR}/" 2>/dev/null || true
     if [[ -d "${REPO_ROOT}/iims" ]]; then
