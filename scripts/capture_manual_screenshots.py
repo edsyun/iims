@@ -90,26 +90,6 @@ def login(page) -> None:
     page.wait_for_load_state("domcontentloaded")
 
 
-def scroll_to_heading(page, keyword: str) -> bool:
-    """把含 ``keyword`` 的标题滚到视口顶部；找不到返回 False。
-
-    主机详情页很长（基本信息 → 凭据 → 趋势 → 历史快照），
-    手册要分段展示，靠标题定位比写死像素稳。
-    """
-    return bool(
-        page.evaluate(
-            """(kw) => {
-                const nodes = [...document.querySelectorAll('h2, h3, h4')];
-                const hit = nodes.find((n) => n.textContent.includes(kw));
-                if (!hit) return false;
-                hit.scrollIntoView({ block: 'start' });
-                return true;
-            }""",
-            keyword,
-        )
-    )
-
-
 def first_project_slug(page) -> str | None:
     """项目列表页里第一个项目的 slug。
 
@@ -129,20 +109,6 @@ def first_project_slug(page) -> str | None:
             return null;
         }""",
         _RESERVED_PROJECT_SEGMENTS,
-    )
-
-
-def first_run_id(page, slug: str) -> str | None:
-    """项目详情页里"查看报告"链接上的轮次 id（没有轮次时返回 None）。"""
-    goto(page, f"/projects/{slug}")
-    return page.evaluate(
-        """() => {
-            // href 带 context path（/iims/runs/21/report/preview），用 * 匹配
-            const a = document.querySelector('a[href*="/runs/"]');
-            if (!a) return null;
-            const m = (a.getAttribute('href') || '').match(/\\/runs\\/(\\d+)/);
-            return m ? m[1] : null;
-        }"""
     )
 
 
@@ -172,9 +138,9 @@ def main() -> None:
             print(">>> 登录")
             login(page)
 
-            print(">>> 首页 / 项目")
+            print(">>> 工作台 / 项目")
             goto(page, "/")
-            take(page, "02-my-projects.png", full=False)
+            take(page, "02-workbench.png", full=False)
 
             goto(page, "/projects")
             take(page, "03-project-list.png")
@@ -185,97 +151,55 @@ def main() -> None:
             else:
                 print(f"  使用项目 slug: {slug}")
 
-                print(">>> 项目详情")
+                print(">>> 项目详情 / 巡检执行组")
                 goto(page, f"/projects/{slug}")
                 take(page, "04-project-detail.png")
-
-                print(">>> 应用巡检")
                 goto(page, f"/projects/{slug}/targets")
                 take(page, "05-http-targets.png")
-                goto(page, f"/projects/{slug}/targets/new")
-                take(page, "05b-http-new.png")
-
-                print(">>> 数据库巡检")
                 goto(page, f"/projects/{slug}/instances")
                 take(page, "06-db-instances.png")
-                goto(page, f"/projects/{slug}/instances/new")
-                take(page, "06b-db-new.png")
-
-                print(">>> 主机巡检")
                 goto(page, f"/projects/{slug}/monitoring")
                 take(page, "07-host-monitoring.png")
-                goto(page, f"/projects/{slug}/monitoring/hosts/new")
-                take(page, "08-host-new.png")
 
-                # 单机详情：第一台主机的 IP 从列表页取
-                goto(page, f"/projects/{slug}/monitoring")
-                ip = page.evaluate(
-                    """() => {
-                        const a = document.querySelector('a[href*="/monitoring/hosts/"]');
-                        if (!a) return null;
-                        const m = (a.getAttribute('href') || '').match(/hosts\\/([^/]+)$/);
-                        return m ? decodeURIComponent(m[1]) : null;
-                    }"""
-                )
-                if ip:
-                    print(f"  使用主机: {ip}")
-                    goto(page, f"/projects/{slug}/monitoring/hosts/{ip}", settle=800)
-                    take(page, "09-host-detail.png", full=False)
+                print(">>> 运营闭环组")
+                goto(page, f"/projects/{slug}/alerts")
+                take(page, "08-alerts.png")
+                goto(page, f"/projects/{slug}/todos")
+                take(page, "09-todos.png")
+                goto(page, f"/projects/{slug}/trend")
+                take(page, "10-trend.png")
 
-                    if scroll_to_heading(page, "趋势"):
-                        page.wait_for_timeout(400)
-                        take(page, "09b-host-detail-history.png", full=False)
-                    if scroll_to_heading(page, "历史快照"):
-                        page.wait_for_timeout(400)
-                        take(page, "09c-host-detail-snapshots.png", full=False)
-                else:
-                    print("  ⚠ 该项目没有主机，单机详情截图跳过")
+                print(">>> 巡检执行组剩余 / 监控看板 / 资产容量")
+                goto(page, f"/projects/{slug}/flink")
+                take(page, "19-fl.png")
+                goto(page, f"/projects/{slug}/rocketmq")
+                take(page, "20-rocketmq.png")
+                goto(page, f"/projects/{slug}/k8s")
+                take(page, "21-k8s.png")
+                goto(page, f"/projects/{slug}/table-stats")
+                take(page, "22-table-stats.png")
+                goto(page, f"/projects/{slug}/logs")
+                take(page, "23-logs.png")
 
-                goto(page, f"/projects/{slug}/monitoring/compare")
-                take(page, "10-host-compare.png")
-                goto(page, f"/projects/{slug}/monitoring/collect")
-                take(page, "11-host-collect.png")
-
-                print(">>> 报告")
-                goto(page, f"/projects/{slug}/reports")
-                take(page, "15-reports-list.png")
-
-                run_id = first_run_id(page, slug)
-                if run_id:
-                    print(f"  使用轮次: #{run_id}")
-                    goto(page, f"/runs/{run_id}")
-                    take(page, "16-run-detail.png")
-                    goto(page, f"/runs/{run_id}/report/preview")
-                    take(page, "16b-report-preview.png")
-                else:
-                    print("  ⚠ 该项目还没有巡检轮次，轮次报告截图跳过")
-
-                goto(page, f"/projects/{slug}/monitoring/weekly-report/preview", settle=1500)
-                take(page, "22-weekly-report.png")
-                goto(page, f"/projects/{slug}/monitoring/report/preview")
-                take(page, "23-host-report.png")
-
-                print(">>> 慢 SQL / 结构对比")
-                goto(page, f"/projects/{slug}/slow-sql")
-                take(page, "21-slow-sql.png")
-                goto(page, f"/projects/{slug}/db-tools")
-                take(page, "17-db-tools.png")
-
-            print(">>> 系统管理")
+            print(">>> 系统管理（按职责分组）")
             goto(page, "/admin/users")
-            take(page, "12-user-management.png")
+            take(page, "11-admin-users.png")
+            goto(page, "/admin/duties")
+            take(page, "12-admin-duties.png")
+            goto(page, "/admin/identity")
+            take(page, "13-admin-identity.png")
+            goto(page, "/admin/approvals")
+            take(page, "14-admin-approvals.png")
+            goto(page, "/admin/projects")
+            take(page, "15-admin-projects.png")
             goto(page, "/admin/grants")
-            take(page, "13-project-grants.png")
-            goto(page, "/admin/audit")
-            take(page, "14-audit.png")
+            take(page, "16-admin-grants.png")
+            goto(page, "/settings/llm")
+            take(page, "17-llm-settings.png")
 
-            print(">>> 配置包 / 关于 / 个人设置")
-            goto(page, "/projects/import")
-            take(page, "18-import.png")
+            print(">>> 关于")
             goto(page, "/about")
-            take(page, "19-about.png")
-            goto(page, "/me")
-            take(page, "20-me.png")
+            take(page, "18-about.png")
 
         finally:
             context.close()

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""从 `docs/user-manual.md` 生成单文件 `docs/user-manual.html`。
+"""从 `docs/user-guide/user-manual.md` 生成单文件 `docs/user-guide/user-manual.html`。
 
 用法:
     python scripts/build_manual_html.py
@@ -9,7 +9,7 @@
     （地址、角色名、字段名全都对不上）。现在 md 是**唯一事实来源**，
     HTML 只是它的一个渲染产物——改手册只改 md，然后重跑本脚本。
 
-    样式放在 `docs/user-manual.css`（独立文件，便于直接改），
+    样式放在 `docs/user-guide/assets/user-manual.css`（独立文件，便于直接改），
     构建时**内联**进 HTML，让产物保持单文件、可离线分享。
 
 只支持本手册实际用到的那一撮 Markdown 子集：
@@ -30,9 +30,9 @@ import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-MD_PATH = ROOT / "docs" / "user-manual.md"
-CSS_PATH = ROOT / "docs" / "user-manual.css"
-OUT_PATH = ROOT / "docs" / "user-manual.html"
+MD_PATH = ROOT / "docs" / "user-guide" / "user-manual.md"
+CSS_PATH = ROOT / "docs" / "user-guide" / "assets" / "user-manual.css"
+OUT_PATH = ROOT / "docs" / "user-guide" / "user-manual.html"
 
 #: 这几节属于前置信息，正文照常渲染，但不进侧边栏
 _SIDEBAR_SKIP = {"版本信息", "目录"}

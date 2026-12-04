@@ -6,7 +6,7 @@
 - **最后更新**：2026-12-04 21:28（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
 - **HEAD / 远端**：`88a49034`（`origin/develop` = `0725d5a8`；自动同步于 2026-12-04 21:28）
-- **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）
+- **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
 
@@ -27,6 +27,13 @@ shim 违反 `mkdir(exist_ok=True)` 语义所致（见避坑.md 第 14 条），�
 （唯一失败仍是上条 shim 噪声）、浏览器 `TC-SHELL-002` 实跑通过。
 设计见 [`2026-12-04-sidebar-nav-grouping-design.md`](docs/designs/2026-12-04-sidebar-nav-grouping-design.md)。
 **下一步**：提交本改动，再与 `develop`（已到 2.0.1，领先 3 个提交）合并。
+
+用户手册引用排查（2026-12-04 晚）：修复 4 处旧引用坑——① `scripts/build_manual_html.py`
+路径仍指 `docs/user-manual.md`（已迁 user-guide/）→ 已修；② `capture_manual_screenshots.py`
+截图清单还是 v1.0 旧文件名 → 已重写对齐 23 张新清单（顺带删 2 个无用辅助函数）；
+③ assets 里 22 张无人引用的旧截图 → 归档 `_archive/v1.0/user-guide-assets/`；
+④ 根 README / ci-cd.md「28 张」计数 → 改 23。手册 HTML 重建通过（119 锚点全绿），
+`check_doc_links.py` 107 文件零断链。
 
 CI 提速（2026-12-04 晚，**未提交**）：新增 `.forgejo/ci/Dockerfile` 把 node/git/依赖/gitleaks
 一次烘进 `iims-ci:py314`（本机 arm64 runner，底座 `python:3.14.2-slim-linuxarm64`），工作流删掉每次

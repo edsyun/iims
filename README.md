@@ -134,7 +134,7 @@ Python 包只剩 `iims_server` 一个，**不再提供任何可运行入口**（
 
 ## 界面预览
 
-服务端管理界面截图见 [`docs/user-guide/`](docs/user-guide/)（28 张实拍）；各功能直接在 Web 上操作即可。
+服务端管理界面截图见 [`docs/user-guide/`](docs/user-guide/)（23 张实拍，按 v2.0.1 实机摄于 2026-12-04）；各功能直接在 Web 上操作即可。
 
 ---
 

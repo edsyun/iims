@@ -17,6 +17,7 @@ IIMS v0.x → v1.0 开发周期的过程稿，按“只保留最终版本”原�
 
 - `orphans-2026-12/`：12 篇**文件名从未被任何文件引用**的文档（设计 / 规划 / prompt / 功能清单评审），统一归档保留追溯，原位置清单见该目录 `README.md`。若日后启用，移回对应目录并补入口。
 - `v1.0/user-guide-html/`：3 份旧口径 HTML 衍生物（`user-manual.html` / `feature-list.html` / `IIMS-系统功能清单.html`）。评估确认仍是 14 指标旧口径，已从 `docs/user-guide/` 移出；现行手册以 `docs/user-guide/user-manual.md` 为唯一权威。
+- `v1.0/user-guide-assets/`：v1.0 手册的 22 张旧截图（主机详情 / 周报 / 导入 / 慢 SQL 等，2026-12-04 手册按 v2.0.1 重写后归档）。现行截图在 `docs/user-guide/assets/`（23 张）。
 - `v1.0/superpowers-plans/`：撤销分类名的历史留存，已补该目录 `README.md` 说明，不改名以免破坏历史引用链。
 
 ## 零散归档（根目录）

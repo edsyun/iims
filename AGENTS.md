@@ -285,7 +285,7 @@ git add -A && git commit -m "…" && git pushboth           # 双仓齐推；只
 | [`docs/prompts/`](docs/prompts/) | **提示词（prompt）**：供 AI 代理 / 专家 / 自动化复用的提示词文本，**生成的 prompt 默认保存在此目录** | 文件名含 `-prompt.md` |
 | [`docs/dev/`](docs/dev/) | **开发者文档**：架构、测试、踩坑、运维与部署（入口 `architecture.md`） | 主题命名 |
 | [`docs/dev/reference/`](docs/dev/reference/) | **代码参考**：由源码与迁移机械抽取 + 本地模型撰写的现状文档（架构 / 模块 / 接口 / 数据 / 流程），**生成物，不手写** | 组名目录：`architecture` `modules` `api` `data` `flows` |
-| [`docs/user-guide/`](docs/user-guide/) | **用户手册**：面向最终用户的操作指南（`user-manual.md` 为唯一现行权威；截图、样式、样例在 `assets/`；旧 HTML 渲染版已归档） | `user-manual.md` 及 `assets/` |
+| [`docs/user-guide/`](docs/user-guide/) | **用户手册**：面向最终用户的操作指南（`user-manual.md` 为唯一现行权威；截图、样式在 `assets/`；HTML 渲染版由 `scripts/build_manual_html.py` 生成，勿手改） | `user-manual.md` 及 `assets/` |
 | [`docs/poc/`](docs/poc/) | **PoC 现场证据**：一次性实测的报告、问答原文、业务流程样例与复现脚本；**不代表当前事实**，只用于追查结论依据（配置已迁至 [`deploy/kb/`](deploy/kb/README.md)，可重建的生成物在 `$HOME/.iims-poc/`，不入库） | 文件名含"报告"/"说明"/"样例" |
 | [`docs/assets/`](docs/assets/) | **非 Markdown 资产**：建库脚本、建表授权 SQL、公开排除清单等二进制/配置文件；不按"文档类型"硬塞进 designs/plans | `.sql` / `.yml` / `.json` |
 | [`docs/_archive/`](docs/_archive/) | **历史归档**：仅供追溯，不代表当前事实；含 `v1.0/`、`orphans-2026-12/`（无人引用的文档）、`v1.0/user-guide-html/`（旧口径 HTML） | — |
