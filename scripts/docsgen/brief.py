@@ -5,14 +5,21 @@ from __future__ import annotations
 
 import ast
 import json
+import os
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+#: 机械抽取产物（extract.py 写出）；``routes_brief`` 读它取路由清单。
+#: 与 extract / verify 用同一套环境变量与默认位置，否则三者会读到不同的 facts.json。
+FACTS_PATH = Path(
+    os.environ.get("IIMS_DOCS_FACTS", Path(tempfile.gettempdir()) / "iims_docsgen" / "facts.json")
+)
 
 
 def _doc(node, n=3, width=200) -> str:
     doc = (ast.get_docstring(node) or "").strip()
-    lines = [l.strip() for l in doc.splitlines() if l.strip()]
+    lines = [line.strip() for line in doc.splitlines() if line.strip()]
     return " ".join(lines[:n])[:width]
 
 

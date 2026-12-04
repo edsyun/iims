@@ -476,7 +476,7 @@
 - [本稿 v2 评审报告](../../docs/plans/2026-12-01-rbac-menu-permission-prd-v2-review.md)：v3 修订的逐条依据（F1–F18）。
 - [最终评审与修订建议](../../docs/plans/2026-12-01-rbac-menu-permission-prd-final-review.md)：v4 对绑定、分权、审计闭环及实施事实的最终修订。
 - [企业安全预评估报告](../../docs/plans/2026-12-01-enterprise-security-mlps3-preassessment-report.md)：本稿三项能力的缺口依据；其中其他整改项按本次范围决策暂缓。
-- 前序评审所用探针：[probe_rbac_menu.py](../../.planning/rbac-menu-review-2026-12-01/probe_rbac_menu.py)，"16/16 可读"与混合角色错显的复现依据。
+- 前序评审所用探针：`probe_rbac_menu.py`（本地评审临时脚本，未入库），"16/16 可读"与混合角色错显的复现依据。
 - [权限实现](../../iims_server/rbac.py)、[认证依赖](../../iims_server/web/deps.py)、[审计 DAO](../../iims_server/dao/audit.py)、[密文与 AAD](../../iims_server/secretstore.py)、[现有审计留存](../../iims_server/retention.py)。
 - [项目架构约定](../../docs/dev/architecture.md)、[测试约定](../../docs/dev/testing.md)、[浏览器验收约定](../../docs/dev/browser-testing.md)、[项目导航分组设计](../../docs/designs/2026-11-20-project-nav-grouping-design.md)。
 
