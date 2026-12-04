@@ -2,7 +2,7 @@ services:
   iims:
     build: .
     # 公开默认值只用于本地构建；生产环境必须在 .env 设置真实镜像仓地址。
-    image: ${IIMS_IMAGE_REPOSITORY:-local/iims}:${IIMS_VERSION:-2.0.0}
+    image: ${IIMS_IMAGE_REPOSITORY:-local/iims}:${IIMS_VERSION:-2.0.1}
     restart: unless-stopped
     logging:
       driver: json-file

@@ -7,6 +7,20 @@
 生产机通过 `.env` 的 `IIMS_IMAGE_REPOSITORY` + `IIMS_VERSION` 拉取对应镜像
 （见 `docs/dev/prod-release-update.md`）。
 
+## 2.0.1（2026-12-04）
+
+对应 tag `v2.0.1`、分支 `develop`。补丁版本，无迁移、无配置变更，可直接覆盖升级。
+
+### 修复
+
+- **context_path 部署下，再鉴别成功后的 303 落到 404**（issue #1）：`require_recent_reauth`
+  把 `Referer` 的 path 或 `request.url.path` 当作 `next_path`，而这两者在 `/iims` 这类部署下
+  **已带前缀**；下游 `context_url()` 又补一次，拼出 `/iims/iims/admin/grants` 并 404。
+  新增 `deps.strip_context_path()`（与 `context_url()` 互逆、只剥一层），在两条来源分支与
+  `/reauth` 的 GET/POST 上各剥一次；`next` 仍先剥再进 `_safe_next`，不放松白名单校验。
+  根路径部署行为逐字不变。影响面不止项目授权——所有 `require_recent_reauth` 写路由
+  （建/改用户、职责授予与审批、配置包导入、审计导出）在带前缀部署下都会中招。
+
 ## 2.0.0（2026-11-28）
 
 对应 tag `v2.0.0`、分支 `develop`。**不兼容变更：只保留服务端一个形态，桌面 GUI 与独立 CLI 均移除。**
