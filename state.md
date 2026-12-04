@@ -3,9 +3,9 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
-- **最后更新**：2026-12-05 00:02（自动）
+- **最后更新**：2026-12-05 00:07（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`7b11ba8f`（`origin/develop` = `7b30fda9`；自动同步于 2026-12-05 00:02）
+- **HEAD / 远端**：`abbaeacc`（`origin/develop` = `7b30fda9`；自动同步于 2026-12-05 00:07）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
@@ -70,6 +70,15 @@ compose override 加 `build.dockerfile: Dockerfile-linuxarm64`（runner 是 arm6
 `docker build --platform` 会复用本地 arm64 底座产出坏镜像（标记 amd64 内容 arm64），
 `buildx build --platform linux/amd64 --pull` 才真出 amd64（qemu 下 `uname -m`=
 x86_64）；脚本 `--platform` 路径已固定 buildx+`--pull`，避坑.md 第 15 条。
+**远程构建机已配置（2026-12-05 凌晨）**：`47.115.49.104:10022` 用户 `tccai`（凭据在
+`.env` 的 `REMOTE_HOST*` / `HOST_*` 段）——SSH 免密已通（mac `id_ed25519` 装入
+authorized_keys，mac 别名 `Host iims-build`）；Docker 28.3.2 + buildx v0.25.0；
+Docker Hub 直连不通但 `registry-mirrors`（含 docker.tcc-cloud.com 镜像）拉通
+`python:3.14.2-slim`（实测 linux/amd64）；apt/pip/tcc-cloud 全可达；磁盘剩 135G。
+验证记录已写入 `.env` 尾部。**仍待办**：① Forgejo secret `REMOTE_HOST=iims-build`
+（先 DELETE 再 PUT）；② tcc-cloud.com 推送凭据 `DOCKER_USERNAME`/`DOCKER_PASSWORD`
+（`.env` 暂无，需用户提供）；③ 打 tag 实测双推送。
+
 **待办**：用户需在 Forgejo 配 `FORGEJO_TOKEN`
 secret（write:package）；Docker Desktop 已把 `127.0.0.1:3001` 加入 `insecure-registries`
 （`~/.docker/daemon.json`，**需重启 Docker Desktop 生效**）；打 tag 实测双推送。
