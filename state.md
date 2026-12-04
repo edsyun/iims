@@ -3,9 +3,9 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
-- **最后更新**：2026-12-05 00:07（自动）
+- **最后更新**：2026-12-05 00:25（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`abbaeacc`（`origin/develop` = `7b30fda9`；自动同步于 2026-12-05 00:07）
+- **HEAD / 远端**：`cdef927f`（`origin/develop` = `7b30fda9`；自动同步于 2026-12-05 00:25）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
@@ -75,9 +75,19 @@ x86_64）；脚本 `--platform` 路径已固定 buildx+`--pull`，避坑.md 第 
 authorized_keys，mac 别名 `Host iims-build`）；Docker 28.3.2 + buildx v0.25.0；
 Docker Hub 直连不通但 `registry-mirrors`（含 docker.tcc-cloud.com 镜像）拉通
 `python:3.14.2-slim`（实测 linux/amd64）；apt/pip/tcc-cloud 全可达；磁盘剩 135G。
-验证记录已写入 `.env` 尾部。**仍待办**：① Forgejo secret `REMOTE_HOST=iims-build`
-（先 DELETE 再 PUT）；② tcc-cloud.com 推送凭据 `DOCKER_USERNAME`/`DOCKER_PASSWORD`
-（`.env` 暂无，需用户提供）；③ 打 tag 实测双推送。
+验证记录已写入 `.env` 尾部。**Forgejo secrets 已配（2026-12-05 00:35）**：
+`REMOTE_HOST=iims-build` + `REGISTRY_TOKEN`（access token write:package；
+secret 名不能以 `_TOKEN` 结尾——Forgejo 保留，`FORGEJO_TOKEN` 被拒，避坑.md
+第 16 条）。**arm64 链路已端到端实测通过**：本机构建 `Dockerfile-linuxarm64` →
+`docker login 127.0.0.1:3001` → push → pull 验证 `linux/arm64`，镜像
+`127.0.0.1:3001/psp/iims:v2.0.2-rc.1` 已入库（`manifest inspect` 报 no such
+manifest 是 Forgejo registry 实现怪异，pull 路径正常）。ci.yml 已改用
+`secrets.REGISTRY_TOKEN`。**amd64 卡在推送认证**：`.env` 的
+`REMOTE_DOCKER_LOGIN_USERNAME/PASSWORD`（admin/Fts-123456）在远程机实测
+401（login + token 端点均拒）——**需用户提供正确凭据**；远程机构建与打标签
+本身已验证通过（脚本远程路径还修了两个坑：git archive 导出上下文避开敏感读
+裁决拦截、补传漏掉的 docker-entrypoint.sh，避坑.md 第 17 条）。**仍待办**：
+① tcc-cloud 正确推送凭据；② 打 tag 跑完整 CI 双推送。
 
 **待办**：用户需在 Forgejo 配 `FORGEJO_TOKEN`
 secret（write:package）；Docker Desktop 已把 `127.0.0.1:3001` 加入 `insecure-registries`

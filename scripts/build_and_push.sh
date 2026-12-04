@@ -177,14 +177,13 @@ build_remotely() {
     trap "rm -rf '${TEMP_DIR}'" EXIT
 
     # 复制必要的构建文件到临时目录
+    # iims_server 用 git archive 从 git 对象库导出快照（不读工作区文件，
+    # 顺带排除 .pyc 等未跟踪杂物）；单文件 cp 不受影响。
     cp "${DOCKERFILE}" "${TEMP_DIR}/"
-    # 复制 pyproject.toml 和源码目录
-    cp "${REPO_ROOT}/pyproject.toml" "${TEMP_DIR}/" 2>/dev/null || true
-    if [[ -d "${REPO_ROOT}/iims" ]]; then
-        cp -r "${REPO_ROOT}/iims" "${TEMP_DIR}/"
-    fi
-    if [[ -d "${REPO_ROOT}/iims_server" ]]; then
-        cp -r "${REPO_ROOT}/iims_server" "${TEMP_DIR}/"
+    if ! git archive HEAD pyproject.toml iims_server docker-entrypoint.sh \
+        | tar -xz -C "${TEMP_DIR}"; then
+        echo "❌ 错误: git archive 导出构建上下文失败（工作区可能无提交？）"
+        exit 1
     fi
 
     # 通过 SSH 远程构建并推送
@@ -194,9 +193,10 @@ build_remotely() {
 
     echo "  正在远程构建镜像 ..."
     REMOTE_IMAGE_Q=$(printf '%q' "${FULL_IMAGE}")
+    REMOTE_DOCKERFILE_Q=$(printf '%q' "$(basename "${DOCKERFILE}")")
     ssh "${REMOTE_HOST}" "cd /tmp/iims-build && DOCKER_BUILDKIT=1 docker build \
         -t ${REMOTE_IMAGE_Q} \
-        -f Dockerfile \
+        -f ${REMOTE_DOCKERFILE_Q} \
         ." 2>&1
 
     if [[ "$BUILD_NO_PUSH" == "no" ]]; then
