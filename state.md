@@ -3,9 +3,9 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
-- **最后更新**：2026-12-04 20:55（自动）
+- **最后更新**：2026-12-04 21:01（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`79bf32ab`（`origin/develop` = `d016ddb1`；自动同步于 2026-12-04 20:55）
+- **HEAD / 远端**：`065997f3`（`origin/develop` = `b512f2eb`；自动同步于 2026-12-04 21:01）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）
 
 ## 一句话现状
