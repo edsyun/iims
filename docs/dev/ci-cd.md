@@ -8,9 +8,13 @@
 
 | Job | 触发 | 环境 | 内容 |
 | --- | --- | --- | --- |
-| `unit` | push develop / PR / tag v* | 容器 `python:3.11-bookworm` | 依赖安装 → ruff → Qt 禁用 grep → gitleaks → 文档链接 → 版本一致性 → pip-audit → 覆盖率 pytest |
+| `unit` | push develop / PR / tag v* | 容器 `iims-ci:py314`（底座 `python:3.14.2-slim-linuxarm64`） | pyproject 指纹 + `pip check` → ruff → Qt 禁用 grep → gitleaks → 文档链接 → 版本一致性 → pip-audit → 覆盖率 pytest |
 | `docker-smoke` | develop push / tag v* | runner 宿主（需 docker CLI） | compose 端口回环门禁 → build → 起服 → 29 项冒烟 |
-| `release` | tag `v*` | 容器 `python:3.11-bookworm` | 全量测试 → `python -m build` → wheel 安装冒烟 → SHA256 → 上传制品 |
+| `release` | tag `v*` | 容器 `iims-ci:py314`（同上底座） | pyproject 指纹 + `pip check` + 全量测试 → `python -m build --no-isolation` → wheel 安装冒烟 → SHA256 → 上传制品 |
+
+**为什么快**：原来每次 CI 都在容器里 `apt-get install python3-pip`（实测 1m9s）、
+`pip install -e '.[server,test,security]'`（2m33s）、`curl` 下载 gitleaks（26s），合计 4m+。
+现在这三件事在**构建 CI 镜像时做一次**，运行期只剩几秒的 editable 安装与各项检查。
 
 ## 2. Runner 注册（一次性）
 
@@ -20,12 +24,35 @@
 ```bash
 act_runner generate-config > config.yaml
 act_runner register --instance http://127.0.0.1:3001 --token <令牌> --name mac-local \
-    --labels docker:docker.io/library/python:3.11-bookworm,docker:hostsession
+    --labels docker:docker:python:3.14.2-slim-linuxarm64,docker:hostsession
 # 常驻（launcher 示例）：act_runner daemon --config config.yaml
 ```
 
-3. 工作流 `runs-on: [docker]` 对应上面的 `docker:` 前缀标签；`docker-smoke` job 直接跑在
-   runner 宿主（不用 container），因此宿主需要 `docker` CLI、`curl`、python3 与 gitleaks。
+3. 工作流 `runs-on: [docker]` 对应上面的 `docker:` 前缀标签；标签里的默认镜像可以与
+   统一底座一致，但工作流 `container.image` 显式指定 `iims-ci:py314`，所以**不重注册 runner 也能跑**。
+   `docker-smoke` job 直接跑在 runner 宿主（不用 container），因此宿主需要 `docker` CLI、`curl`、
+   python3 与 gitleaks。
+
+### 2.1 CI 镜像构建（一次性 / 依赖变更后）
+
+```bash
+# 统一底座：本机通过华为云同步镜像打本地 tag（换机器时先按实际可达镜像源准备）
+docker tag swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/python:3.14.2-slim-linuxarm64 \
+         python:3.14.2-slim-linuxarm64
+
+# 在仓库根构建：Python 3.14.2 + Node + git + 全量依赖 + gitleaks 一次烘进去
+docker build -t iims-ci:py314 -f .forgejo/ci/Dockerfile .
+
+# 生产镜像同样统一底座（Dockerfile 两阶段都 FROM python:3.14.2-slim-linuxarm64）
+DOCKER_BUILDKIT=1 docker compose build
+```
+
+`pyproject.toml` 的 `server` / `test` / `security` extras 变动后**必须重建 `iims-ci:py314`**：
+构建时把 `pyproject.toml` 的 SHA256 存到 `/opt/ci-pyproject.sha256`，CI 第一步用
+`sha256sum -c` 比对，不一致直接失败，不会静默用旧依赖跑测试。
+
+镜像里**不保留 `iims` 本地发行包**（装完依赖即卸载）：源码由 checkout 的 cwd 提供，
+既保证测试跑当前提交，也避免 `pip-audit --strict` 因"本地包不在 PyPI"误报。
 
 ## 3. 门禁清单与本地复现
 
@@ -35,7 +62,8 @@ act_runner register --instance http://127.0.0.1:3001 --token <令牌> --name mac
 | 全量离线测试 | `python -m pytest -q` | 171+ 测试文件，绝不连真实库 / 发真实请求 |
 | 文档链接 | `python3 scripts/check_doc_links.py` | README / AGENTS / docs 相对链接 |
 | 版本一致性 | `python3 scripts/check_version_consistency.py` | `__version__` / CHANGELOG / compose 三处一致 |
-| 密钥扫描 | `gitleaks detect --no-git --redact -c .gitleaks.toml` | PR 扫工作树；发布前另跑一次全历史扫描 |
+| 密钥扫描 | `gitleaks detect --no-git --redact -c .gitleaks.toml` | 二进制已烘进 CI 镜像；PR 扫工作树，发布前另跑一次全历史扫描 |
+| 依赖完整性 | `sha256sum -c /opt/ci-pyproject.sha256` + `python3 -m pip check` | 镜像依赖与当前 `pyproject.toml` 一致；防「改了 extras 忘了重建镜像」 |
 | 依赖漏洞 | `pip-audit --strict` | 运行时与服务端依赖无已知漏洞 |
 | 覆盖率 | `pytest --cov=iims_server --cov-fail-under=90` | 行覆盖率基线 90%，只升不降 |
 | Qt 禁用 | AGENTS.md §2 的 grep 规则 | core 绝不 import Qt |

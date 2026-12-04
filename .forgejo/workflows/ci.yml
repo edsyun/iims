@@ -1,9 +1,13 @@
 name: Server CI（Forgejo Actions，本机 runner）
 
 # 运行前提（见 docs/dev/ci-cd.md）：
+# - 一次性构建 CI 镜像（pyproject 依赖变更后必须重建）：
+#     docker build -t iims-ci:py314 -f .forgejo/ci/Dockerfile .
+#   统一底座 python:3.14.2-slim-linuxarm64，再烘入 Node（checkout 需要）、
+#   git（开源门禁需要）、全部依赖与 gitleaks；
+#   运行期不再 apt 装 pip、全量 pip 安装、curl 下载 gitleaks（原来这三项占 4m+）。
 # - Forgejo 开启仓库 Actions；act_runner 注册到本机 Forgejo，标签含 `docker`
 # - runner 宿主机具备 docker CLI（docker-smoke job 直接跑在宿主环境）
-# - runner 宿主机装有 gitleaks（密钥扫描用；二进制放 PATH）
 
 on:
   pull_request:
@@ -12,26 +16,21 @@ on:
     tags: ['v*']
 
 jobs:
-  # ── CI-A：lint + 测试 + 各项内容门禁（容器内，环境可复现）─────────
+  # ── CI-A：lint + 测试 + 各项内容门禁（预构建镜像，环境可复现）────────
   unit:
     runs-on: [docker]
     container:
-      image: data.forgejo.org/oci/node:22-bookworm
+      image: iims-ci:py314
     steps:
       - uses: actions/checkout@v4
 
-      - name: 安装 Python 3.11（node:22-bookworm 底座为 Debian，apt 装 python3 即 3.11）
+      - name: 依赖完整性校验（镜像与 pyproject 一致）
+        # 第三方依赖已烘进镜像；源码直接由 checkout 提供（cwd 在 sys.path），
+        # 不装项目本体，避免 pip-audit 把本地包误判为"不在 PyPI"。
+        # pyproject 改了却忘重建镜像时，指纹校验会直接失败。
         run: |
-          apt-get update -qq
-          apt-get install -y -qq python3 python3-pip
-
-      - name: 安装依赖（服务端 + 测试 + 质量门禁）
-        run: |
-          # 默认使用公开 PyPI；内网 runner 可通过工作流环境覆盖 PIP_INDEX_URL。
-          PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.org/simple/}"
-          export PIP_INDEX_URL
-          python3 -m pip install --break-system-packages --upgrade pip
-          python3 -m pip install --break-system-packages -e '.[server,test,security]'
+          sha256sum -c /opt/ci-pyproject.sha256
+          python3 -m pip check
 
       - name: ruff lint 门禁（规则集见 pyproject [tool.ruff]）
         run: ruff check .
@@ -47,14 +46,6 @@ jobs:
               raise SystemExit("禁止的 Qt/UI 导入: " + ", ".join(offenders))
           PY
 
-      - name: 安装 gitleaks（容器无预装，按 runner 架构取官方二进制）
-        run: |
-          ARCH=$(uname -m | sed 's/aarch64/arm64/;s/x86_64/amd64/')
-          # 从 GitHub 下载偶发 HTTP/2 stream 中断（curl 18），重试避免网络抖动误伤 CI
-          curl -sSfL --retry 3 --retry-delay 2 --retry-all-errors \
-            "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_${ARCH}.tar.gz" -o /tmp/g.tgz
-          tar xzf /tmp/g.tgz -C /usr/local/bin gitleaks
-
       - name: 密钥扫描（gitleaks，工作树；全历史扫描走本地 gate 脚本）
         run: gitleaks detect --no-git --redact -c .gitleaks.toml
 
@@ -68,7 +59,9 @@ jobs:
         run: bash scripts/check_opensource_gate.sh
 
       - name: 依赖漏洞扫描
-        run: pip-audit --strict
+        # 镜像里没有 iims 本地发行包（见依赖校验步骤），不会因"不在 PyPI"误报；
+        # --skip-editable 只是额外兜底。pip 已升到无已知漏洞版本。
+        run: pip-audit --strict --skip-editable
 
       - name: 全量离线测试与覆盖率
         run: >-
@@ -134,21 +127,19 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: [docker]
     container:
-      image: data.forgejo.org/oci/node:22-bookworm
+      image: iims-ci:py314
     steps:
       - uses: actions/checkout@v4
 
-      - name: 全量离线测试
+      - name: 依赖完整性校验 + 全量离线测试
         run: |
-          apt-get update -qq && apt-get install -y -qq python3 python3-pip
-          export PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.org/simple/}"
-          python3 -m pip install --break-system-packages -e '.[server,test,security]'
+          sha256sum -c /opt/ci-pyproject.sha256
+          python3 -m pip check
           python3 -m pytest -q
 
       - name: 构建 sdist / wheel
-        run: |
-          export PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.org/simple/}"
-          python3 -m build
+        # 镜像已装 setuptools / wheel，--no-isolation 免去 build isolation 联网拉包。
+        run: python3 -m build --no-isolation
 
       - name: wheel 安装冒烟
         run: python3 scripts/smoke_wheel.py "$(find dist -name '*.whl' -print -quit)"
