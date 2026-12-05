@@ -11,8 +11,8 @@
   `18-about` 关于 · `19-fl` 数据同步 · `20-rocketmq` 消息队列 · `21-k8s` K8s 集群 ·
   `22-table-stats` 表空间一览 · `23-logs` 日志监控
 - HTML 渲染版：`user-manual.html` 由 `scripts/build_manual_html.py` 从 md 生成，勿手改
-- v1.0 时代的旧截图（28 张中的 22 张，如主机详情 / 周报 / 导入 / 慢 SQL 等）已归档至
-  [`_archive/v1.0/user-guide-assets/`](../_archive/v1.0/user-guide-assets/)，仅供追溯
+- v1.0 时代的旧截图（28 张中的 22 张，如主机详情 / 周报 / 导入 / 慢 SQL 等）已从工作区删除，
+  需要追溯时用 `git show dcfd2c65:docs/user-guide/assets/<文件名>` 单张恢复
 - ~~功能清单 HTML / 系统功能清单 HTML~~：仍为 14 指标旧口径，已归档至
   [`_archive/v1.0/user-guide-html/`](../_archive/v1.0/user-guide-html/)，不作为现行文档
 - 快速开始见根 [`README.md`](../../README.md)
