@@ -274,3 +274,82 @@ def test_llm_http_error_degrades_with_actionable_reason(monkeypatch):
     assert out.failed >= 1
     # 2026-11-22 文案中立化：key 可来自页面配置或 env，认证失败不再点名 env 变量。
     assert "认证失败" in out.reason and "API Key" in out.reason
+
+
+# —— M4 复现：缓存键不含 instance_id/schema，跨实例串味 ——
+
+
+def test_input_hash_isolated_by_instance_and_schema():
+    """缓存哈希必须随 instance_id 与 schema 变化，否则跨实例/跨库串味。"""
+    from iims_server.llm.generator import _input_hash
+
+    digest = "select * from t where a like '%x%'"
+    fields = {
+        "sql_template": digest,
+        "schema": "appdb",
+        "count": 5,
+        "avg_ms": 1200.0,
+        "max_ms": 3000.0,
+        "rows_examined": 90000,
+        "rows_sent": 3,
+    }
+    base = _input_hash(digest, {**fields, "instance_id": "inst-1"})
+    assert base != _input_hash(digest, {**fields, "instance_id": "inst-2"}), (
+        "不同实例的相同 SQL + 相同指标不得命中同一缓存"
+    )
+    assert base != _input_hash(
+        digest, {**fields, "instance_id": "inst-1", "schema": "otherdb"}
+    ), "同实例不同 schema 不得命中同一缓存"
+
+
+def test_two_instances_same_sql_do_not_share_cache(monkeypatch):
+    """串味时序：实例 2 的相同 SQL 不得命中实例 1 先前建立的缓存。
+
+    ``generate_for_run`` 把同一轮的多条慢 SQL 打进一次模型调用，所以调用次数在单轮内
+    恒为 1；真正的串味发生在**跨轮次**：第 2 轮加入实例 2 后，它若命中第 1 轮实例 1
+    留下的缓存，就不会触发新的模型调用——这正是要钉住的行为。
+    """
+    conn = _make_db()
+    digest = "select * from t where a like '%x%'"
+
+    def _add_result(ordinal, inst_id):
+        detail = {
+            "instance": {"id": inst_id, "kind": "mysql", "name": inst_id},
+            "slow_queries": [
+                {
+                    "sql_template": digest,
+                    "schema": "appdb",
+                    "count": 5,
+                    "avg_ms": 1200.0,
+                    "max_ms": 3000.0,
+                    "rows_examined": 90000,
+                    "rows_sent": 3,
+                }
+            ],
+        }
+        conn.execute(
+            "INSERT INTO item_result(run_id, kind, ordinal, name, system, verdict, "
+            "elapsed_ms, detail_json) VALUES (1, 'db', ?, ?, 'db', 'ok', 1.0, ?)",
+            (ordinal, inst_id, json.dumps(detail, ensure_ascii=False)),
+        )
+        conn.commit()
+
+    advice = json.dumps(
+        [{"digest": digest, "suggestions": [{"category": "索引", "action": "加索引"}]}]
+    )
+    transport, calls = _fake_transport_factory([advice, advice])
+    monkeypatch.setitem(llm_gateway._TRANSPORT, "POST", transport)
+    _configure(monkeypatch)
+
+    # 第 1 轮：只有实例 1 → 生成一次，建立缓存
+    _add_result(0, "inst-1")
+    out1 = generate_for_run(1, "p1", conn=conn, enabled=True)
+    assert out1.generated == 1 and calls["n"] == 1, out1.as_dict()
+
+    # 第 2 轮：加入实例 2（相同 digest + 指标，不同实例）
+    _add_result(1, "inst-2")
+    out2 = generate_for_run(1, "p1", conn=conn, enabled=True)
+    assert out2.cached == 1, out2.as_dict()  # 实例 1 命中自己的缓存
+    assert calls["n"] == 2, (
+        f"实例 2 不应命中实例 1 的缓存，应触发第 2 次模型调用；实际调用 {calls['n']} 次"
+    )

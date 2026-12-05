@@ -57,9 +57,18 @@ class GenerationOutcome:
 
 
 def _input_hash(digest: str, fields: dict[str, Any]) -> str:
-    """输入摘要：digest + 参与诊断的字段；任一变化即重算（缓存键的语义核心）。"""
+    """输入摘要：digest + 参与诊断的字段；任一变化即重算（缓存键的语义核心）。
+
+    ``instance_id`` / ``schema`` / ``kind`` 必须进哈希：同一条 SQL 模板与指标，在不同
+    数据库实例或不同库上，索引与执行计划不同，建议也不同。若只按 digest + 指标做键，
+    后采集的实例会命中前一个实例的缓存（跨实例串味）。哈希本身携带实例维度后，
+    ``get_cached`` 无需加参数、表 UNIQUE 也无需改——缓存键的隔离语义收敛在这一处。
+    """
     payload = json.dumps(
         {
+            "instance_id": fields.get("instance_id") or "",
+            "schema": fields.get("schema") or "",
+            "kind": fields.get("kind") or "",
             "digest": digest,
             "max_ms": fields.get("max_ms"),
             "avg_ms": fields.get("avg_ms"),
