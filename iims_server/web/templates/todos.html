@@ -80,7 +80,7 @@
     <tbody>
       {% for row in rows %}
       <tr>
-        {% if can_manage %}<td class="col-check"><input type="checkbox" name="todo_id" value="{{ row.id }}" form="todos-batch-form" aria-label="选择 {{ row.title }}"></td>{% endif %}
+        {% if can_manage %}<td class="col-check"><input type="checkbox" name="todo_ids" value="{{ row.id }}" form="todos-batch-form" aria-label="选择 {{ row.title }}"></td>{% endif %}
         <td><span class="tag {% if row.status == 'pending' %}tag-warn{% elif row.status == 'resolved' or row.status == 'archived' %}tag-muted{% endif %}">{{ status_labels[row.status] }}</span></td>
         <td>{{ kind_labels.get(row.source_kind, row.source_kind) }}</td>
         <td class="mono">{{ row.source_key }}</td>
@@ -142,7 +142,7 @@
     var checkAll = document.getElementById("checkAll");
     var countEl = document.getElementById("selectedCount");
     var boxes = Array.prototype.slice.call(
-      document.querySelectorAll('input[name="todo_id"][form="todos-batch-form"]')
+      document.querySelectorAll('input[name="todo_ids"][form="todos-batch-form"]')
     );
     var buttons = Array.prototype.slice.call(document.querySelectorAll("[data-batch-op]"));
     if (!checkAll || boxes.length === 0) {
