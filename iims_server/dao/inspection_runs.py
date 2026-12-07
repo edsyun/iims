@@ -44,6 +44,7 @@ __all__ = [
     "latest_running",
     "recent_completed_runs",
     "archive_batch",
+    "count_history_runs",
     "list_history_runs",
     "list_stuck",
     "mark_orphan_fail",
@@ -341,48 +342,64 @@ def _host_rows(snapshot: dict | None) -> list[dict]:
     return value if isinstance(value, list) else []
 
 
-def list_history_runs(
-    scope: Scope, slug: str, *, day: str | None = None, limit: int = 50,
+def _history_filter(
+    slug: str, *, day: str | None, start_date: str | None, include_archived: bool
+) -> tuple[str, list[object]]:
+    """历史页列表与计数的**唯一**过滤口径（避免分页总数与_rows_漂移）。"""
+    where = "WHERE project_slug=?"
+    params: list[object] = [slug]
+    if not include_archived:
+        where += " AND status != 'archived'"
+    if day is not None:
+        # 单日精确筛选（左闭右开）优先于范围筛选，保持旧 `?day=` 链接语义。
+        next_day = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+        where += " AND started_at >= ? AND started_at < ?"
+        params.extend([f"{day}T00:00:00", f"{next_day}T00:00:00"])
+    elif start_date is not None:
+        # 「近 N 天」只给下界；started_at 是本地 ISO 文本，字典序 = 时间序。
+        where += " AND started_at >= ?"
+        params.append(f"{start_date}T00:00:00")
+    return where, params
+
+
+def count_history_runs(
+    scope: Scope, conn: sqlite3.Connection, slug: str, *,
+    day: str | None = None, start_date: str | None = None,
     include_archived: bool = False,
+) -> int:
+    """与 :func:`list_history_runs` 同过滤条件的总数（分页用）。"""
+    scope.require(slug)
+    where, params = _history_filter(
+        slug, day=day, start_date=start_date, include_archived=include_archived
+    )
+    return int(conn.execute(
+        f"SELECT COUNT(*) AS c FROM inspection_run {where}", params
+    ).fetchone()["c"])
+
+
+def list_history_runs(
+    scope: Scope, slug: str, *, day: str | None = None, start_date: str | None = None,
+    limit: int = 50, offset: int = 0, include_archived: bool = False,
     conn: sqlite3.Connection,
 ) -> list[sqlite3.Row]:
     """巡检历史页用：该项目的巡检轮次（**全部状态**，含 running / stopped / skipped）。
     默认排除已归档（`include_archived=False`）。
 
-    与 :func:`recent_completed_runs` 的差别：那个只取已完成（ok/fail）且带逐项统计，
-    是"最近动态"口径；历史页要的是**留痕**——被跳过 / 被停止的轮次也是历史，
-    所以这里不过滤状态、也不做统计，调用方自己渲染。
+    ``day`` 给定时按单日左闭右开窗口过滤（旧链接口径），否则 ``start_date`` 给定时
+    只加下界（`YYYY-MM-DD`，近 N 天查询）**。排序必须带 ``id DESC`` 破并列**——
+    ``started_at`` 只到秒，同秒两轮会任意返回（见 :func:`latest_completed`）。
 
-    ``day``（``YYYY-MM-DD`` 本地日期）给定时按**左闭右开窗口**过滤：
-    ``started_at >= '{day}T00:00:00' AND started_at < '{次日}T00:00:00'``。
-    ``started_at`` 是 ``now_text()`` 的本地 ISO 文本（秒精度、带同一时区偏移），
-    同偏移下字符串字典序 = 时间序（与 :func:`list_stuck`、``host_monitor.weekly_peaks``
-    的文本窗口同一口径），且能吃到 ``(project_slug, started_at DESC)`` 索引的范围扫描。
-
-    **排序必须带 ``id DESC`` 破并列**：``started_at`` 只到秒，同秒两轮会任意返回
-    （见 :func:`latest_completed` 的实测踩坑注释）。
-
-    ``scope.require`` 走标准防御；越权 → ``PermissionError``。
+    ``limit`` / ``offset`` 供分页使用；计数走 :func:`count_history_runs`，两者共用
+    :func:`_history_filter`，避免"本页行数 ≠ 总数"的漂移。越权 → ``PermissionError``。
     """
     scope.require(slug)
-    where = ""
-    params: list[object] = [slug]
-    if not include_archived:
-        where = " AND status != 'archived'"
-    if day is None:
-        return list(conn.execute(
-            "SELECT * FROM inspection_run WHERE project_slug=?"
-            + where
-            + " ORDER BY started_at DESC, id DESC LIMIT ?",
-            [*params, limit],
-        ).fetchall())
-    next_day = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    where, params = _history_filter(
+        slug, day=day, start_date=start_date, include_archived=include_archived
+    )
     return list(conn.execute(
-        "SELECT * FROM inspection_run WHERE project_slug=?"
-        + where
-        + " AND started_at >= ? AND started_at < ?"
-        + " ORDER BY started_at DESC, id DESC LIMIT ?",
-        [*params, f"{day}T00:00:00", f"{next_day}T00:00:00", limit],
+        f"SELECT * FROM inspection_run {where}"
+        " ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?",
+        [*params, limit, max(0, offset)],
     ).fetchall())
 
 

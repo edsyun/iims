@@ -15,7 +15,7 @@ CSRF：三个 POST 都走 ``deps.check_csrf``（项目里每条写路由都这�
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, Query, Request
@@ -162,40 +162,80 @@ def list_archived_reports(slug: str) -> list[dict]:
     return items
 
 
+#: 查询时间闭集合：近 N 天 / 指定单日（旧 ?day= 链接）/ 全部。
+_HISTORY_RANGES = {"7d", "30d", "custom", "all"}
+
+
+def _history_window(range_value: str, day: str) -> tuple[str, str, str | None]:
+    """把 URL 参数收成 `(range, 日期框默认值, start_date)`；规则单一来源。
+
+    默认 `7d` ⇒ 日期框回填**今天 -7 天**，DAO 只加 started_at 下界；`day` 是合法
+    日期时优先，作为单日精确筛选并把下拉切到「指定日期」。坏日期按未指定处理。
+    """
+    value = range_value if range_value in _HISTORY_RANGES else "7d"
+    history_day = _history_day_text(day)
+    if history_day:
+        return "custom", history_day, None
+    if value == "7d":
+        start = datetime.now().astimezone().date() - timedelta(days=7)
+        return value, start.isoformat(), start.isoformat()
+    if value == "30d":
+        start = datetime.now().astimezone().date() - timedelta(days=30)
+        return value, start.isoformat(), start.isoformat()
+    return value, "", None
+
+
 @router.get("/projects/{project_id}/reports", dependencies=_REQUIRE_VIEW)
 def project_reports(
     request: Request,
     project_id: str,
-    day: str = Query("", description="按日筛选巡检历史（YYYY-MM-DD，空 = 最近）"),
+    day: str = Query("", description="指定单日（YYYY-MM-DD，优先于查询时间）"),
+    range_: str = Query("7d", alias="range", description="查询时间：7d/30d/custom/all"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=200),
     show_archived: str = Query(""),
     flash: str = Query(""),
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
     capabilities: frozenset = Depends(deps.get_capabilities),
 ):
-    """项目的**巡检历史**页：巡检轮次表 + 批量归档，共用 ``?day=`` 筛选。
+    """项目的**巡检历史**页：查询时间 + 分页 + 批量归档。
 
-    - **巡检轮次**：``runs_dao.list_history_runs``（全部终态，含被跳过 / 被停止的轮次——
-      它们也是历史）；默认排除 `archived`，勾选「显示已归档」才纳入。
-    - 按日合并的归档报告段已从本页移除；报告文件仍可经轮次报告口访问，
-      首页概览继续用 ``list_archived_reports``。
-    - 日期坏值（解析不了）→ 当"没筛"，页面照常 200。
+    - 查询时间默认「近 7 天」（日期框默认今天 -7 天），可切近 30 天 / 指定日期 / 全部；
+      旧 `?day=YYYY-MM-DD` 链接仍按单日精确筛选。
+    - 巡检轮次含被跳过 / 被停止的轮次；默认排除 `archived`，勾选「显示已归档」才纳入。
+    - 按日合并的归档报告段已从本页移除；报告文件仍可经轮次报告口访问。
     """
     project = projects_dao.get(scope, conn, project_id)
     if project is None:
         return _not_found(request)
-    history_day = _history_day_text(day)
+    range_value, date_value, start_date = _history_window(range_, day)
     archived = bool(show_archived)
+    total = runs_dao.count_history_runs(
+        scope, conn, project.slug,
+        day=date_value if range_value == "custom" else None,
+        start_date=start_date, include_archived=archived,
+    )
+    pages = max(1, (total + page_size - 1) // page_size)
+    page = min(page, pages)
+    rows = runs_dao.list_history_runs(
+        scope, project.slug,
+        day=date_value if range_value == "custom" else None,
+        start_date=start_date, include_archived=archived,
+        limit=page_size, offset=(page - 1) * page_size, conn=conn,
+    )
     return render(
         request,
         "project_reports.html",
         active="projects",
         project=project,
-        runs=[dict(row) for row in runs_dao.list_history_runs(
-            scope, project.slug, day=history_day or None,
-            include_archived=archived, conn=conn,
-        )],
-        history_day=history_day,
+        runs=[dict(row) for row in rows],
+        total=total,
+        page=page,
+        page_size=page_size,
+        pages=pages,
+        range_value=range_value,
+        date_value=date_value,
         show_archived=archived,
         flash=flash,
         can_manage=rbac.Capability.RUN_INSPECTION in capabilities,
@@ -208,6 +248,7 @@ def archive_runs_batch(
     project_id: str,
     run_ids: list[int] = Form([]),
     day: str = Query(""),
+    range_: str = Query("7d", alias="range"),
     show_archived: str = Query(""),
     csrf_token: str = Form(""),
     scope: Scope = Depends(deps.get_scope),
@@ -245,9 +286,10 @@ def archive_runs_batch(
             flash = "所选轮次无需归档（可能仍在运行或已被他人处理），列表已刷新"
 
     params = [f"flash={quote(flash)}"]
-    history_day = _history_day_text(day)
-    if history_day:
-        params.append(f"day={quote(history_day)}")
+    range_value, date_value, _start = _history_window(range_, day)
+    params.append(f"range={quote(range_value)}")
+    if date_value:
+        params.append(f"day={quote(date_value)}")
     if show_archived:
         params.append("show_archived=1")
     return RedirectResponse(
