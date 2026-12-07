@@ -86,6 +86,13 @@
     </div>
     <div class="card-b">
       {% if message_box.run_rows or message_box.rows %}
+      {% if message_box.rows|length > 0 %}
+      <div class="batch-bar" id="msgBatchBar">
+        <span class="muted">已选 <b id="msgSelectedCount">0</b> 条</span>
+        <button type="button" class="btn" id="msgMarkRead" disabled onclick="msgBatchAction('mark-read')">批量标记已读</button>
+        <button type="button" class="btn" id="msgArchive" disabled onclick="msgBatchAction('archive')">批量归档</button>
+      </div>
+      {% endif %}
       <ul class="portal-items">
         {% for item in message_box.run_rows %}
         <li class="portal-msg">
@@ -98,6 +105,7 @@
         {% endfor %}
         {% for item in message_box.rows %}
         <li class="portal-msg">
+          <input type="checkbox" value="{{ item.key }}" class="msg-check" aria-label="选择系统消息 {{ item.key }}">
           {% if item.href %}<a href="{{ (context_path or '') + item.href }}">{{ item.message }}</a>{% else %}<span>{{ item.message }}</span>{% endif %}
           <small class="portal-proj">{{ item.at | format_datetime }}</small>
         </li>
@@ -541,4 +549,68 @@
 
   </div>
 </details>
+
+<script>
+{# 系统消息批量操作：批量标记已读 / 批量归档。 #}
+function msgBatchAction(action) {
+  var checks = document.querySelectorAll('.msg-check:checked');
+  if (checks.length === 0) return;
+
+  var keys = Array.from(checks).map(function(c) { return c.value; });
+  var csrfToken = {{ csrf_token | tojson }};
+  var contextPath = {{ (context_path or '') | tojson }};
+  var apiUrl = contextPath + '/api/system-messages/' + action;
+
+  fetch(apiUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': csrfToken,
+    },
+    body: JSON.stringify({
+      keys: keys,
+      csrf_token: csrfToken,
+    }),
+  })
+  .then(function(response) {
+    if (!response.ok) {
+      return response.json().then(function(err) {
+        throw new Error(err.error ? err.error.message : '操作失败');
+      });
+    }
+    return response.json();
+  })
+  .then(function(data) {
+    if (data.success) {
+      window.location.reload();
+    } else {
+      alert('操作失败：' + (data.message || '未知错误'));
+    }
+  })
+  .catch(function(error) {
+    console.error('系统消息批量操作错误:', error);
+    alert('操作失败：' + error.message);
+  });
+}
+
+(function() {
+  var countEl = document.getElementById('msgSelectedCount');
+  var buttons = [
+    document.getElementById('msgMarkRead'),
+    document.getElementById('msgArchive'),
+  ].filter(Boolean);
+
+  function refresh() {
+    var checks = document.querySelectorAll('.msg-check');
+    var n = 0;
+    checks.forEach(function(c) { if (c.checked) n += 1; });
+    if (countEl) countEl.textContent = String(n);
+    buttons.forEach(function(b) { b.disabled = n === 0; });
+  }
+
+  document.querySelectorAll('.msg-check').forEach(function(c) {
+    c.addEventListener('change', refresh);
+  });
+})();
+</script>
 {% endblock %}

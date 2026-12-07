@@ -15,12 +15,13 @@
 <section class="card highlight">
   <div class="card-header">
     <h2>待办概览</h2>
-    <span class="tag tag-muted">全部 {{ counts.pending + counts.acknowledged + counts.resolved }} 项</span>
+    <span class="tag tag-muted">全部 {{ counts.pending + counts.acknowledged + counts.resolved + counts.archived }} 项</span>
   </div>
   <ul class="stats">
     <li><span class="num">{{ counts.pending }}</span><span class="label">未处理</span></li>
     <li><span class="num">{{ counts.acknowledged }}</span><span class="label">已确认</span></li>
     <li><span class="num">{{ counts.resolved }}</span><span class="label">已处理</span></li>
+    <li><span class="num">{{ counts.archived }}</span><span class="label">已归档</span></li>
   </ul>
   <p class="muted">巡检发现异常（HTTP / 数据库 / Flink / RocketMQ / K8s）会自动生成待办；
   认领后处理，关闭时请写明处置说明——这段文字是闭环的可追溯凭证。</p>
@@ -63,7 +64,7 @@
     <tbody>
       {% for row in rows %}
       <tr>
-        <td><span class="tag {% if row.status == 'pending' %}tag-warn{% elif row.status == 'resolved' %}tag-muted{% endif %}">{{ status_labels[row.status] }}</span></td>
+        <td><span class="tag {% if row.status == 'pending' %}tag-warn{% elif row.status == 'resolved' or row.status == 'archived' %}tag-muted{% endif %}">{{ status_labels[row.status] }}</span></td>
         <td>{{ kind_labels.get(row.source_kind, row.source_kind) }}</td>
         <td class="mono">{{ row.source_key }}</td>
         <td>
@@ -90,7 +91,7 @@
             <input type="hidden" name="status" value="{{ status }}">
             <button type="submit" class="btn small">认领</button>
           </form>
-          {% elif row.status != 'resolved' %}
+          {% elif row.status != 'resolved' and row.status != 'archived' %}
           <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/todos/' ~ row.id ~ '/resolve' }}" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="status" value="{{ status }}">
@@ -98,7 +99,7 @@
             <button type="submit" class="btn small primary">关闭</button>
           </form>
           {% else %}
-          <span class="muted">已闭环</span>
+          <span class="muted">{% if row.status == 'archived' %}已归档{% else %}已闭环{% endif %}</span>
           {% endif %}
         </td>
         {% endif %}

@@ -27,6 +27,7 @@ __all__ = [
     "STATUS_EXECUTED",
     "STATUS_REJECTED",
     "STATUS_EXPIRED",
+    "STATUS_ARCHIVED",
     "DEFAULT_TTL_HOURS",
     "expires_at_for",
     "ApprovalRow",
@@ -57,6 +58,7 @@ STATUS_PENDING = "pending"
 STATUS_EXECUTED = "executed"
 STATUS_REJECTED = "rejected"
 STATUS_EXPIRED = "expired"
+STATUS_ARCHIVED = "archived"
 
 #: 审批默认有效期（PRD v4 §5.2：24 小时）
 DEFAULT_TTL_HOURS = 24
@@ -190,11 +192,18 @@ def list_active(conn: sqlite3.Connection, *, now: datetime | None = None) -> lis
 
 
 def list_history(
-    conn: sqlite3.Connection, *, limit: int, offset: int, now: datetime | None = None
+    conn: sqlite3.Connection, *, limit: int, offset: int, now: datetime | None = None,
+    include_archived: bool = False,
 ) -> list[ApprovalRow]:
+    """已终结审批列表（executed/rejected/expired/archived），最新在前。
+    默认排除已归档（`include_archived=False`）。"""
+    conditions = [f"NOT (status = ? AND {_UNEXPIRED_SQL})"]
+    if not include_archived:
+        conditions.append("status != 'archived'")
+    where = " WHERE " + " AND ".join(conditions)
     rows = conn.execute(
-        f"SELECT * FROM approval_request WHERE NOT (status = ? AND {_UNEXPIRED_SQL}) "
-        "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+        f"SELECT * FROM approval_request{where}"
+        " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
         (STATUS_PENDING, now_text(now), limit, offset),
     ).fetchall()
     return [ApprovalRow.from_row(row) for row in rows]
@@ -298,7 +307,7 @@ def delete_terminal_older_than(
     sql = (
         "DELETE FROM approval_request WHERE id IN ("
         "SELECT id FROM approval_request "
-        "WHERE status IN (?, ?, ?) "
+        "WHERE status IN (?, ?, ?, ?) "
         "AND julianday(CASE WHEN status = 'expired' AND julianday(expires_at) IS NOT NULL "
         "THEN expires_at ELSE COALESCE(executed_at, decided_at, created_at) END) < julianday(?) LIMIT ?)"
     )
@@ -307,7 +316,7 @@ def delete_terminal_older_than(
         with db.transaction(conn):
             cursor = conn.execute(
                 sql,
-                (STATUS_EXECUTED, STATUS_REJECTED, STATUS_EXPIRED, cutoff, batch_size),
+                (STATUS_EXECUTED, STATUS_REJECTED, STATUS_EXPIRED, STATUS_ARCHIVED, cutoff, batch_size),
             )
             deleted = cursor.rowcount
         total += deleted

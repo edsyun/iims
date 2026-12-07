@@ -203,7 +203,7 @@ def _message_box(
             href = f"/projects/{slug}{target}"
         elif not is_superadmin:
             continue
-        rows.append({"key": key, "message": item["message"], "at": item["at"], "href": href})
+        rows.append({"key": key, "message": item["message"], "at": item["at"], "href": href, "read_at": item.get("read_at", "")})
 
     failed = sorted(
         (project for project in (project_rows or ())

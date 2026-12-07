@@ -23,6 +23,7 @@
     <li><span class="num">{{ status_counts.pending }}</span><span class="label">未处理</span></li>
     <li><span class="num">{{ status_counts.acknowledged }}</span><span class="label">已确认</span></li>
     <li><span class="num">{{ status_counts.resolved }}</span><span class="label">已处理</span></li>
+    <li><span class="num">{{ status_counts.archived }}</span><span class="label">已归档</span></li>
   </ul>
 </section>
 
@@ -61,6 +62,7 @@
     <span class="muted">已选 <b id="selectedCount">0</b> 条</span>
     <button type="button" class="btn" id="batchAck" disabled onclick="batchUpdate('acknowledged')">批量确认</button>
     <button type="button" class="btn" id="batchResolve" disabled onclick="batchUpdate('resolved')">批量标记已处理</button>
+    <button type="button" class="btn" id="batchArchive" disabled onclick="batchUpdate('archived')">批量归档</button>
   </div>
   {% endif %}
 
@@ -85,7 +87,8 @@
         <td>
           {% if r.status == 'pending' %}<span class="tag tag-warn">未处理</span>
           {% elif r.status == 'acknowledged' %}<span class="tag tag-muted">已确认</span>
-          {% else %}<span class="tag tag-ok">已处理</span>{% endif %}
+          {% elif r.status == 'resolved' %}<span class="tag tag-ok">已处理</span>
+          {% else %}<span class="tag tag-muted">已归档</span>{% endif %}
         </td>
         <td>
           {% if r.suppressed %}<span class="tag tag-muted" title="{{ r.suppress_reason }}">已抑制</span>
@@ -181,6 +184,7 @@ function batchUpdate(targetStatus) {
   const buttons = [
     document.getElementById('batchAck'),
     document.getElementById('batchResolve'),
+    document.getElementById('batchArchive'),
   ].filter(Boolean);
 
   function refresh() {

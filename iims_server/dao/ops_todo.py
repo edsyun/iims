@@ -49,8 +49,8 @@ SOURCE_KIND_LABELS: dict[str, str] = {
     "k8s_cluster": "K8s 集群",
 }
 
-#: 状态闭集合（与 `alert_records` 同款三态；CHECK 约束已在表上）。
-TODO_STATUSES: tuple[str, ...] = ("pending", "acknowledged", "resolved")
+#: 状态闭集合（与 `alert_records` 同款四态；CHECK 约束已在表上）。
+TODO_STATUSES: tuple[str, ...] = ("pending", "acknowledged", "resolved", "archived")
 
 
 # ---------- 自动生成（executor 挂钩） -----------------------------------------------
@@ -310,14 +310,18 @@ def list_todos(
     status: str | None = None,
     page: int = 1,
     page_size: int = 20,
+    include_archived: bool = False,
 ) -> tuple[list[sqlite3.Row], int]:
-    """分页列表；`status=None` = 全部（闭集合校验由路由层做）。最新更新在前。"""
+    """分页列表；`status=None` = 全部（闭集合校验由路由层做）。
+    默认排除已归档（`include_archived=False`）。最新更新在前。"""
     scope.require(project_id)
     where = "WHERE project_id = ?"
     params: list[object] = [project_id]
     if status is not None:
         where += " AND status = ?"
         params.append(status)
+    elif not include_archived:
+        where += " AND status != 'archived'"
     total = conn.execute(
         f"SELECT COUNT(*) AS c FROM ops_todo {where}", params
     ).fetchone()["c"]
@@ -330,7 +334,7 @@ def list_todos(
 
 
 def counts(scope: Scope, conn: sqlite3.Connection, project_id: str) -> dict[str, int]:
-    """三档计数（页面顶部计数条）。"""
+    """四档计数（页面顶部计数条，含已归档）。"""
     scope.require(project_id)
     rows = conn.execute(
         "SELECT status, COUNT(*) AS c FROM ops_todo WHERE project_id = ? GROUP BY status",
@@ -400,14 +404,14 @@ def list_open(
     """单项目未结待办（pending + acknowledged），最新更新在前。
 
     与 `list_todos` 的差异：那个按 status **等值**过滤（页面三档筛选），这里的
-    "未结"是一个**否定**条件（`status != 'resolved'`）——门户默认项目工作区只关心
-    还没关掉的事。
+    "未结"是一个**否定**条件（``status NOT IN ('resolved','archived')``）——门户默认
+    项目工作区只关心还没关掉的事。
     """
     scope.require(project_id)
     return list(
         conn.execute(
             "SELECT * FROM ops_todo"
-            " WHERE project_id = ? AND status != 'resolved'"
+            " WHERE project_id = ? AND status NOT IN ('resolved','archived')"
             " ORDER BY updated_at DESC, id DESC LIMIT ?",
             (project_id, limit),
         ).fetchall()
@@ -426,7 +430,7 @@ def list_open_across(
     没有 id 列表可拼，逐项目循环反而把一条查询放大成 N 条。空集合 scope 回空
     （"什么都看不到"是合法语义）。
     """
-    where = "status != 'resolved'"
+    where = "status NOT IN ('resolved','archived')"
     params: list[object] = []
     ids = scope.visible_ids()
     if ids is not None:
@@ -449,7 +453,7 @@ def counts_across(scope: Scope, conn: sqlite3.Connection) -> dict[str, dict[str,
 
     平铺模式的项目卡直接按 slug 取数，一条 GROUP BY 出全部口径。
     """
-    where = "status != 'resolved'"
+    where = "status NOT IN ('resolved','archived')"
     params: list[object] = []
     ids = scope.visible_ids()
     if ids is not None:

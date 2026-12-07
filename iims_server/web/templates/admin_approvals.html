@@ -24,6 +24,7 @@
           {% if row.status == 'pending' %}<span class="tag tag-warn">待审批</span>
           {% elif row.status == 'executed' %}<span class="tag">已执行</span>
           {% elif row.status == 'rejected' %}<span class="tag tag-muted">已拒绝</span>
+          {% elif row.status == 'archived' %}<span class="tag tag-muted">已归档</span>
           {% else %}<span class="tag tag-muted">已过期</span>{% endif %}
         </td>
         <td class="mono">{{ row.created_at }}</td>
