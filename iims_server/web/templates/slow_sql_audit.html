@@ -20,7 +20,7 @@
 {% set hist = (context_path or '') + '/projects/' + project.slug + '/slow-sql' %}
 
 <h1>慢 SQL 监控</h1>
-{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
 
 <nav class="subnav" aria-label="慢 SQL 数据口径">
   <a href="{{ hist }}">历史采集</a>

@@ -3,6 +3,21 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
+## 当前工作树交接 · 2026-12-07（19:20，项目导航模块开关，未提交）
+
+- **分支**：`feat/project-nav-module-toggle`（从 `develop` 的 `f5f839d9` 切出）。
+- **改动**：项目二级导航 4 组 16 入口全部支持按项目开关（原仅"巡检执行"组 6 项，人类中途变更范围为全 16）。
+  - 迁移 0047：`project.enabled_modules_json` TEXT，默认全 16 项（SQLite `ADD COLUMN DEFAULT` 存量自动回填）。
+  - 模型 `models.py`：`DEFAULT_NAV_MODULES`（16 项公开单源）+ `Project.enabled_modules`，坏 JSON 回落默认。
+  - DAO `dao/projects.py`：`PROJECT_NAV_GROUPS`（4 组）/ `PROJECT_NAV_MODULES`（16 闭集）；`create`/`update_metadata` 加 `enabled_modules` 参数，校验闭集 + 至少保留 1 个（「至少保留一个导航入口」）。
+  - 路由 `routes_projects.py`：元数据表单加 16 个 `module_*` 复选框 + **哨兵 `modules_present`**（区分"老式只改名 POST"与"新版带开关表单"——HTML checkbox 全不勾选与老客户端不发字段字节相同，故加隐藏哨兵）；审计 detail 只在带哨兵时记 `enabled_modules` 键（保持审计键表守卫不变），`changed` 纳入 `enabled_modules`。
+  - 导航宏 `_project_nav_macro.html`：宏签名加 `enabled_modules`，按 `path in _em` **逐项显式循环过滤**（原 `select('in', _em)` 对 `(path,label)` 元组失效，实测致整组消失）；空组整块不渲染。37 个调用点全量传参；`run_detail.html` 走路由注入，fallback 补全 16 项。
+  - 配置包：`project_bundle.py` 加可选 `enabled_modules` 字段（旧包缺键容错）、导出写入、导入 new/overwrite 以包为准 / merge 缺键保留本地。
+- **测试**：新增 `tests/test_project_nav_module_toggle.py`（7 条验收），更新守卫 `test_server_web_project_entries.py`、配置包/项目路由测试；导航相关 9 passed、综合 187 passed。
+- **已验证**：`test_server_audit_secrets.py` 单跑 6 项全绿（键表守卫确认）；`py_compile` 全通过；Qt 导入边界为空。
+- **已知噪声**（与本改动无关，stash 复核基线同样失败）：`test_ai_advice.py` 8 例（FK 约束）、`test_server_global_roles.py` 分页断言、`test_server_projects_isolation.py::test_no_template_interpolates_into_inline_js_strings`（host_detail.html:264 的 days 插值）。全量并行跑的临时目录 ERROR 是 WorkBuddy shim 问题（避坑.md 第 14 条）。
+- **下一步**：开 PR 合并到 `develop`（禁直推）；设计稿 `docs/designs/2026-12-07-project-nav-module-toggle-design.md`。
+
 ## 当前工作树交接 · 2026-12-07
 
 - **分支／基线**：`xingchang.zhang/review-alert-message-templates` / `b18720bc`。
@@ -32,9 +47,9 @@
 
 以下为原交接历史，不代表上述工作树的实时状态。
 
-- **最后更新**：2026-12-07 17:41（自动）
+- **最后更新**：2026-12-07 20:27（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`387b9fa1`（`origin/develop` = `c2bb6ff0`；自动同步于 2026-12-07 17:41）
+- **HEAD / 远端**：`06d65d32`（`origin/develop` = `f5f839d9`；自动同步于 2026-12-07 20:27）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状

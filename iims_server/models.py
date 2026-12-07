@@ -341,6 +341,29 @@ class AuditEntry:
 # 则被外键直接拒掉。
 
 
+#: 项目二级导航 16 个入口的**默认启用清单**（迁移 0047，2026-12-07 扩为全部 16 入口）。
+#: 公开常量（单源）：dao/projects.py 的 `PROJECT_NAV_MODULES` 是闭集权威（校验用），
+#: 本常量是 from_row 回落 / 宏 fail-open 兜底的默认值来源——两处刻意指向同一份内容，
+#: 加新入口时与 PROJECT_NAV_GROUPS 一起扩。
+DEFAULT_NAV_MODULES = (
+    "targets", "instances", "monitoring", "flink", "rocketmq", "k8s",
+    "logs", "ngx", "api-stats", "sync-check",
+    "table-stats", "cmdb",
+    "alerts", "todos", "trend", "reports",
+)
+
+
+def _parse_enabled_modules(raw: Any) -> list[str]:
+    """解析 enabled_modules_json；坏数据回落默认全 16 项（与 AuditEntry 容忍坏 detail_json 同款）。"""
+    try:
+        result = json.loads(raw) if raw else []
+    except (TypeError, ValueError):
+        return list(DEFAULT_NAV_MODULES)
+    if not isinstance(result, list):
+        return list(DEFAULT_NAV_MODULES)
+    return [str(m) for m in result]
+
+
 @dataclass(frozen=True)
 class Project:
     """一个项目（`project` 表一行）。
@@ -376,6 +399,9 @@ class Project:
     llm_model_id: str = ""
     created_at: str = ""
     updated_at: str = ""
+    #: 项目二级导航启用的入口列表（迁移 0047，2026-12-07 扩为全部 16 入口）。
+    #: 默认全 16 项；from_row 解析失败回落默认（与 AuditEntry 容忍坏 detail_json 同款）。
+    enabled_modules: list[str] = field(default_factory=lambda: list(DEFAULT_NAV_MODULES))
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "Project":
@@ -405,6 +431,7 @@ class Project:
             llm_model_id=_get("llm_model_id") or "",
             created_at=row["created_at"] or "",
             updated_at=row["updated_at"] or "",
+            enabled_modules=_parse_enabled_modules(_get("enabled_modules_json")),
         )
 
 
