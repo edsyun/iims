@@ -2139,7 +2139,7 @@ def test_historical_reports_page_is_empty_for_a_fresh_project(
 
     resp = server_client.get(f"/projects/{slug}/reports")
     assert resp.status_code == 200
-    assert "还没有" in resp.text or "暂无" in resp.text
+    assert "没有巡检轮次" in resp.text
 
 
 def test_historical_report_download_serves_the_file(server_client, server_app, route_world):
@@ -2267,7 +2267,8 @@ def test_history_page_lists_runs_of_all_statuses(server_client, server_app, rout
     _grant_project_admin_to(server_app, "alice", slug)
     _login(server_client, "alice")
 
-    resp = server_client.get(f"/projects/{slug}/reports")
+    # 默认只查近 7 天，这两轮是历史日期 ⇒ 显式切「全部」
+    resp = server_client.get(f"/projects/{slug}/reports?range=all")
     assert resp.status_code == 200, resp.text
     assert "巡检轮次" in resp.text
     # 两轮都在且倒序（晚开始的在前）；href 带引号断言，避免 run id 互为前缀时误命中
@@ -2300,8 +2301,8 @@ def test_history_page_day_filter_shows_only_that_day(server_client, server_app, 
     assert 'name="day" value="2026-11-18"' in resp.text, "输入框应回填筛选日期"
 
 
-def test_history_day_invalid_falls_back_to_all(server_client, server_app, route_world):
-    """``?day=`` 坏值不 500、也不静默变成别的日子——当"没筛"，输入框回落空。"""
+def test_history_day_invalid_falls_back_to_range(server_client, server_app, route_world):
+    """``?day=`` 坏值不 500、也不静默变成别的日子——回落查询时间筛选，输入框按范围回填。"""
     slug = route_world["alpha_slug"]
     ok_id = _seed_history_run(slug, status="ok", started_at="2026-11-18T08:00:00+08:00")
     skipped_id = _seed_history_run(
@@ -2310,11 +2311,99 @@ def test_history_day_invalid_falls_back_to_all(server_client, server_app, route_
     _grant_project_admin_to(server_app, "alice", slug)
     _login(server_client, "alice")
 
-    resp = server_client.get(f"/projects/{slug}/reports?day=not-a-date")
+    resp = server_client.get(f"/projects/{slug}/reports?range=all&day=not-a-date")
     assert resp.status_code == 200, resp.text
     assert f'href="/runs/{ok_id}"' in resp.text
     assert f'href="/runs/{skipped_id}"' in resp.text
     assert 'name="day" value=""' in resp.text
+    assert 'value="all" selected' in resp.text
+
+
+# ---------- 查询时间 / 分页（2026-12-07） ------------------------------------------
+
+
+def test_history_count_and_offset_share_the_same_filter(server_conn, server_project):
+    """分页总数与分页行必须共用一套过滤条件（近 N 天 + 归档排除）。"""
+    from datetime import datetime, timedelta
+
+    slug = server_project.slug
+    today = datetime.now().astimezone().date()
+    recent_id = _seed_completed_run(
+        server_conn, slug, started_at=f"{today - timedelta(days=1)}T08:00:00+08:00",
+    )
+    _seed_completed_run(
+        server_conn, slug, started_at=f"{today - timedelta(days=10)}T08:00:00+08:00",
+    )
+    start = (today - timedelta(days=7)).isoformat()
+    assert runs_dao.count_history_runs(
+        all_scope(), server_conn, slug, start_date=start
+    ) == 1
+    assert [r["id"] for r in runs_dao.list_history_runs(
+        all_scope(), slug, conn=server_conn, start_date=start, limit=1, offset=0,
+    )] == [recent_id]
+    assert runs_dao.list_history_runs(
+        all_scope(), slug, conn=server_conn, start_date=start, limit=1, offset=1
+    ) == []
+
+
+def test_history_page_defaults_to_last_seven_days(server_client, server_app, route_world):
+    """默认「近 7 天」：日期框回填今天 -7 天，更早的轮次不出现。"""
+    from datetime import datetime, timedelta
+
+    slug = route_world["alpha_slug"]
+    today = datetime.now().astimezone().date()
+    recent_id = _seed_history_run(
+        slug, status="ok", started_at=f"{today}T08:00:00+08:00",
+    )
+    old_id = _seed_history_run(
+        slug, status="ok", started_at=f"{today - timedelta(days=10)}T08:00:00+08:00",
+    )
+    _grant_project_admin_to(server_app, "alice", slug)
+    _login(server_client, "alice")
+
+    resp = server_client.get(f"/projects/{slug}/reports")
+    assert resp.status_code == 200, resp.text
+    assert f'href="/runs/{recent_id}"' in resp.text
+    assert f'href="/runs/{old_id}"' not in resp.text
+    assert f'name="day" value="{(today - timedelta(days=7)).isoformat()}"' in resp.text
+    assert 'value="7d" selected' in resp.text
+
+    all_page = server_client.get(f"/projects/{slug}/reports?range=all").text
+    assert f'href="/runs/{recent_id}"' in all_page
+    assert f'href="/runs/{old_id}"' in all_page
+
+
+def test_history_page_pagination(server_client, server_app, route_world):
+    """``page_size=1``：共 3 页，第二页显示第二新的轮次，筛选参数随翻页保留。"""
+    from datetime import datetime, timedelta
+
+    slug = route_world["alpha_slug"]
+    today = datetime.now().astimezone().date()
+    ids = [
+        _seed_history_run(
+            slug, status="ok",
+            started_at=f"{today - timedelta(days=i)}T08:00:00+08:00",
+        )
+        for i in range(3)
+    ]
+    _grant_project_admin_to(server_app, "alice", slug)
+    _login(server_client, "alice")
+
+    first = server_client.get(
+        f"/projects/{slug}/reports?range=all&page_size=1"
+    ).text
+    assert "第 1 / 3 页（共 3 轮）" in first
+    assert f'href="/runs/{ids[0]}"' in first
+    assert f'href="/runs/{ids[1]}"' not in first
+    assert 'page=2' in first
+    assert 'range=all' in first and 'page_size=1' in first
+
+    second = server_client.get(
+        f"/projects/{slug}/reports?range=all&page_size=1&page=2"
+    ).text
+    assert "第 2 / 3 页（共 3 轮）" in second
+    assert f'href="/runs/{ids[1]}"' in second
+    assert f'href="/runs/{ids[0]}"' not in second
 
 
 # ---------- 批量归档（2026-12-07） -------------------------------------------------
@@ -2358,7 +2447,7 @@ def test_history_page_batch_archive_ui_and_flow(
     )
     _grant_project_admin_to(server_app, "alice", slug)
     _login(server_client, "alice")
-    page = server_client.get(f"/projects/{slug}/reports")
+    page = server_client.get(f"/projects/{slug}/reports?range=all")
     assert 'id="checkAll"' in page.text and 'id="selectedCount"' in page.text
     assert "批量归档" in page.text and "/reports/archive-batch" in page.text
     # 字段名必须与路由 run_ids 逐字一致，否则浏览器提交空列表只回 flash（避坑 24）
@@ -2391,7 +2480,7 @@ def test_history_page_batch_archive_ui_and_flow(
     listed = server_client.get(f"/projects/{slug}/reports").text
     assert f'href="/runs/{ok_id}"' not in listed
     assert f'href="/runs/{skipped_id}"' not in listed
-    shown = server_client.get(f"/projects/{slug}/reports?show_archived=1").text
+    shown = server_client.get(f"/projects/{slug}/reports?range=all&show_archived=1").text
     assert f'href="/runs/{ok_id}"' in shown and "已归档" in shown
     assert 'name="show_archived" value="1" checked' in shown
 

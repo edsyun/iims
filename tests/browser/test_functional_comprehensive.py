@@ -159,7 +159,7 @@ class TestReportFeatures:
         """空项目无轮次：如实显示空态文案，不是 0、不是假装成功。"""
         slug = create_project(logged_in_page, unique("报告预览"))
         logged_in_page.goto(f"/projects/{slug}/reports")
-        assert "该项目还没有巡检轮次。" in logged_in_page.content()
+        assert "当前查询时间范围内没有巡检轮次" in logged_in_page.content()
 
 
 class TestUserManagement:

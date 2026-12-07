@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -85,6 +85,34 @@ def test_history_batch_archive_select_all(logged_in_page, live_server_workdir):
     page.goto(f"/projects/{slug}/reports?show_archived=1")
     assert "已归档" in page.content()
     assert page.locator('input[name="run_ids"]').count() == 1
+
+
+def test_history_default_range_and_pagination(logged_in_page, live_server_workdir):
+    """默认近 7 天 + 日期框回填今天 -7 天；每页 1 条时翻页控件可用。"""
+    slug = create_project(logged_in_page, unique("分页历史"))
+    db_file = Path(str(live_server_workdir)) / "data" / "iims.db"
+    today = datetime.now().astimezone().date()
+    with sqlite3.connect(db_file) as conn:
+        for days in (0, 1, 10):
+            conn.execute(
+                "INSERT INTO inspection_run (project_slug, kind, triggered_by, started_at, status)"
+                " VALUES (?, 'http', 'root', ?, 'ok')",
+                (slug, f"{today - timedelta(days=days)}T08:00:00+08:00"),
+            )
+
+    page = logged_in_page
+    page.goto(f"/projects/{slug}/reports")
+    assert page.locator('select[name="range"]').input_value() == "7d"
+    assert page.locator('input[name="day"]').input_value() == (
+        today - timedelta(days=7)
+    ).isoformat()
+    assert "共 2 轮" in page.content(), "10 天前的轮次不该出现在默认近 7 天里"
+
+    page.goto(f"/projects/{slug}/reports?range=all&page_size=1")
+    assert "第 1 / 3 页（共 3 轮）" in page.content()
+    assert page.locator('a:has-text("下一页")').count() == 1
+    page.locator('a:has-text("下一页")').click()
+    assert "第 2 / 3 页（共 3 轮）" in page.content()
 
 
 def test_archived_report_path_traversal_and_missing_file_are_404(logged_in_page):

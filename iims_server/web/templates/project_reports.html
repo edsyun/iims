@@ -6,26 +6,42 @@
 {{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
 {% if flash %}<div class="alert ok">{{ flash }}</div>{% endif %}
 
-{# 日期与「显示已归档」共用同一 GET 表单；坏日期在路由层已收成"没筛"。 #}
+{# 查询时间 / 日期 / 每页条数 / 已归档开关共用同一 GET 表单。
+    默认 range=7d，日期框回填今天 -7 天；bad day 在路由层已收成"没筛"。 #}
 {% set reports_url = (context_path or '') + '/projects/' ~ project.slug ~ '/reports' %}
+{% set base_qs = 'range=' ~ range_value ~ '&day=' ~ date_value ~ '&page_size=' ~ page_size ~ '&show_archived=' ~ (1 if show_archived else 0) %}
 <form method="get" action="{{ reports_url }}" class="toolbar">
+  <label>查询时间
+    <select name="range" onchange="this.form.submit()">
+      <option value="7d"{% if range_value == '7d' %} selected{% endif %}>近 7 天</option>
+      <option value="30d"{% if range_value == '30d' %} selected{% endif %}>近 30 天</option>
+      <option value="custom"{% if range_value == 'custom' %} selected{% endif %}>指定日期</option>
+      <option value="all"{% if range_value == 'all' %} selected{% endif %}>全部</option>
+    </select>
+  </label>
   <label>日期
-    <input type="date" name="day" value="{{ history_day }}">
+    <input type="date" name="day" value="{{ date_value }}">
+  </label>
+  <label>每页
+    <select name="page_size" onchange="this.form.submit()">
+      <option value="20"{% if page_size == 20 %} selected{% endif %}>20</option>
+      <option value="50"{% if page_size == 50 %} selected{% endif %}>50</option>
+      <option value="100"{% if page_size == 100 %} selected{% endif %}>100</option>
+    </select>
   </label>
   <label><input type="checkbox" name="show_archived" value="1"{% if show_archived %} checked{% endif %}> 显示已归档</label>
   <button type="submit">筛选</button>
-  {% if history_day or show_archived %}<a class="btn" href="{{ reports_url }}">全部</a>{% endif %}
+  {% if range_value != '7d' or show_archived or page_size != 20 %}<a class="btn" href="{{ reports_url }}">重置</a>{% endif %}
 </form>
 
 <section class="card">
   <div class="card-header">
     <h2>巡检轮次</h2>
-    {% if runs %}<span class="tag tag-muted">{{ runs | length }} 轮</span>{% endif %}
+    <span class="tag tag-muted">共 {{ total }} 轮</span>
   </div>
   <p class="muted">
     项目的每一轮巡检（含运行中 / 已停止 / 已跳过）。每轮报告**单独留存**、当天重跑也不会互相覆盖；
-    默认不显示已归档轮次，勾选「显示已归档」可查看。
-    {% if not history_day %}未选日期时显示最近 50 轮，选日期可看更早的某一天。{% endif %}
+    默认查询近 7 天（日期框回填今天 -7 天），默认不显示已归档轮次，勾选「显示已归档」可查看。
   </p>
 
   {% if can_manage %}
@@ -74,19 +90,27 @@
     </tbody>
   </table>
   </div>
-  {% elif history_day %}
-  <p class="muted">该日期没有巡检轮次——换一天，或点「全部」看最近 50 轮。</p>
+  {% elif range_value == 'custom' %}
+  <p class="muted">该日期没有巡检轮次——换一天，或点「重置」看近 7 天。</p>
   {% elif show_archived %}
   <p class="muted">该项目没有已归档的巡检轮次。</p>
   {% else %}
-  <p class="muted">该项目还没有巡检轮次。</p>
+  <p class="muted">当前查询时间范围内没有巡检轮次——可切「近 30 天」或「全部」。</p>
+  {% endif %}
+
+  {% if total > page_size %}
+  <div class="toolbar" id="historyPagination">
+    {% if page > 1 %}<a href="?{{ base_qs }}&page={{ page - 1 }}">上一页</a>{% endif %}
+    <span class="muted">第 {{ page }} / {{ pages }} 页（共 {{ total }} 轮）</span>
+    {% if page < pages %}<a href="?{{ base_qs }}&page={{ page + 1 }}">下一页</a>{% endif %}
+  </div>
   {% endif %}
 
   {% if can_manage %}
   {# 批量表单只放 CSRF，且与表格**平级**：避开 HTML5 form element pointer 嵌套缺陷。
      checkbox 字段名必须与路由的 run_ids 逐字一致，否则提交空列表只回 flash（避坑 24）。
      脚本必须放在表格**之后**——放前面时 boxes 还是空集，全选监听根本不会挂上。 #}
-  <form id="runs-batch-form" method="post" action="{{ reports_url }}/archive-batch?day={{ history_day }}{% if show_archived %}&show_archived=1{% endif %}">
+  <form id="runs-batch-form" method="post" action="{{ reports_url }}/archive-batch?range={{ range_value }}{% if date_value %}&day={{ date_value }}{% endif %}{% if show_archived %}&show_archived=1{% endif %}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   </form>
   {# 全选 / 半选 / 已选计数 / 无选择禁用 / Shift 连选；脚本零 Jinja 插值，无 JS 时退化为逐行勾选。 #}
