@@ -4,7 +4,7 @@
 {% block content %}
 <h1>{{ '编辑链路' if link else '新增链路' }}</h1>
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
-{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
 
 {% set fv = form_values or {} %}
 <section class="card">

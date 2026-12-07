@@ -1505,6 +1505,14 @@ CREATE INDEX IF NOT EXISTS idx_approval_target
 """
 
 
+# 0047：项目二级导航模块启用/关闭（2026-12-07 设计 §4.1，同日需求变更：6 → 16 入口）。
+# project 表加 enabled_modules_json 列：JSON 数组，默认全 16 项。
+# SQLite ADD COLUMN 带 DEFAULT：存量行自动回填，向后兼容。
+_M0047_NAV_MODULE_TOGGLE = """\
+ALTER TABLE project ADD COLUMN enabled_modules_json TEXT NOT NULL DEFAULT '["targets","instances","monitoring","flink","rocketmq","k8s","logs","ngx","api-stats","sync-check","table-stats","cmdb","alerts","todos","trend","reports"]';
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -1663,6 +1671,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         46,
         "approval_archived",
         _wrap(46, "approval_archived", _M0046_APPROVAL_ARCHIVED, fk_off=True),
+    ),
+    Migration(
+        47,
+        "nav_module_toggle",
+        _wrap(47, "nav_module_toggle", _M0047_NAV_MODULE_TOGGLE),
     ),
 )
 

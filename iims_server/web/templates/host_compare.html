@@ -3,7 +3,7 @@
 {% block title %}主机对比 · {{ project.name }} · IIMS 服务器版{% endblock %}
 {% block content %}
 <h1>主机对比</h1>
-{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
 
 {# 纯只读页：**没有任何 <form>**（也不该有）。列表页的批量/删除表单不在这儿。 #}
 
