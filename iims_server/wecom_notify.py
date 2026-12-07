@@ -76,8 +76,10 @@ def validate_wecom_webhook(url: str) -> list[str]:
 
 def _safe_text(value: object) -> str:
     """转义告警字段，避免字段内容破坏 Markdown/HTML 语法。"""
-    text = html.escape(str(value or ""), quote=False)
-    return text.replace("*", r"\*").replace("_", r"\_").replace("`", r"\`")
+    text = " ".join(str(value if value is not None else "").split())
+    if len(text) > 80:
+        text = text[:79] + "…"
+    return html.escape(text, quote=False).translate(str.maketrans("*_`[]\\", "＊＿｀［］＼"))
 
 
 def _level_label(level: object) -> tuple[str, str]:
@@ -116,11 +118,11 @@ def build_alert_markdown(
     ) else "warning"
     level_label, color = _level_label(highest)
     lines = [
-        f'<font color="{color}">IIMS 告警 · {level_label}</font>',
-        f"**项目**：{_safe_text(project_name)}",
-        f"**本轮新增**：{len(ordered)} 条",
+        f'**{_safe_text(project_name)} · 阈值告警｜{len(ordered)} 条新增 · '
+        f'<font color="{color}">{level_label}</font>**',
     ]
-    for index, item in enumerate(ordered[:10], start=1):
+    shown = ordered[:3]
+    for index, item in enumerate(shown, start=1):
         item_level, _ = _level_label(item.get("level"))
         lines.extend(
             [
@@ -129,11 +131,12 @@ def build_alert_markdown(
                 f"> 发生时间：{_safe_text(item.get('triggered_at'))}",
             ]
         )
-    remaining = len(ordered) - min(len(ordered), 10)
+    remaining = len(ordered) - len(shown)
     if remaining:
         lines.append(f"还有 {remaining} 条告警，请进入告警页面查看。")
     if report_url:
-        lines.append(f"[查看告警详情]({_safe_text(report_url)})")
+        safe_url = report_url.replace("(", "%28").replace(")", "%29")
+        lines.append(f"[查看告警详情]({safe_url})")
     return _truncate_utf8("\n".join(lines), WECOM_MAX_CONTENT_BYTES)
 
 
@@ -169,4 +172,3 @@ def send_wecom_webhook(
     code = data.get("errcode")
     if code not in (0, "0"):
         raise WecomError(f"企业微信发送失败（错误码：{code}）")
-

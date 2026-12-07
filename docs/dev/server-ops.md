@@ -288,6 +288,8 @@ uvicorn **只能单 worker**，因为：
 | `IIMS_SECRET_KEY_PATH` | `/etc/iims/secret.key` | 加密密钥路径 |
 | `IIMS_COOKIE_SECURE` | `"1"` | 内网 HTTP 设 `"0"`，否则 Secure cookie 不回传 |
 | `IIMS_CONTEXT_PATH` | `/iims`（compose 默认） | 应用 context path；路由前缀、静态挂载点与 cookie `Path` 都跟着它走。容器内留空 = 根路径部署 |
+| `IIMS_BASE_URL` | 空 | 群通知使用的对外地址；子路径部署时包含前缀，如 `https://iims.example/iims` |
+| `IIMS_FEISHU_RUN_FORMAT` | `text` | 设为 `card` 启用轮次异常卡片，要求该轮有报告且对外地址有效；否则发纯文本 |
 | `IIMS_ADMIN_USERNAME` | `"admin"` | 首次 init 的超管用户名 |
 | `IIMS_ADMIN_PASSWORD` | — | 首次 init 的管理员口令（**从环境变量或 TTY 取，不进 compose 文件**） |
 | `IIMS_AUTO_INIT` | `"1"` | 首次启动自动 init；之后改 `"0"` 避免每次重启重跑 |

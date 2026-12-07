@@ -28,7 +28,7 @@
 | 巡检实时明细进度（2026-11-22 新增覆盖） | `test_server_run_progress.py` | 3 |
 | **本清单合计** | | **74** |
 
-既有浏览器车道已覆盖、**本清单不重复主写**的模块（复用其夹具与辅助函数）：登录 `test_server_login.py`（6）、项目建改删与三卡片 `test_server_projects.py`（7）、一键巡检与报告下载 `test_server_inspection.py`（4）、历史报告 `test_server_reports.py`（2）、主机监控 `test_server_monitoring.py`（3）、车道自身护栏 `test_server_lane.py`（5）。
+既有浏览器车道已覆盖、**本清单不重复主写**的模块（复用其夹具与辅助函数）：登录 `test_server_login.py`（6）、项目建改删与三卡片 `test_server_projects.py`（7）、一键巡检与报告下载 `test_server_inspection.py`（4）、历史报告和站内异常消息跳转 `test_server_reports.py`（3）、主机监控 `test_server_monitoring.py`（3）、车道自身护栏 `test_server_lane.py`（5）。
 
 历史遗留文件 `test_functional_comprehensive.py`（20 条，class 内弱断言 / print 跳过风格）**不纳入本次质量口径**，也不修改；它同样带 `browser` 标记，会被 `-m browser` 收集，但只读空项目页面、不连真实目标、不提交采集表单。
 
@@ -401,4 +401,3 @@ uvicorn 输出落临时工作目录下的 `uvicorn.log`（夹具以 `tmp_path_fa
 | 9 | 检查项/实例表单存在冗余隐藏域 `target_id` / `instance_id`（create 路径不读）；「保存」按钮可达性依赖 `class="primary"`（测试与模板耦合点） | `test_server_config.py` | 无行为影响，登记备查 |
 | 10 | `check_csrf` 在 handler 内首行，但 FastAPI 需先完整解析 multipart body → CSRF 拒绝发生在上传字节已传输之后 | `test_server_bundle.py` TC-BND-004 | 既有设计（无落盘副作用）；带宽开销可接受 |
 | 11 | 新建供应商默认「已启用」：DAO `create_provider` 的 `enabled=True` 默认值在还没填 Base URL 时就生效，与 flash「请补全服务地址与 API Key」的中间态语义略有张力（`resolve_config` 因缺 Base URL 跳过该级，无功能影响） | `test_server_llm_settings.py` | 语义瑕疵；如改，未配置完整前显「未就绪」更贴切 |
-

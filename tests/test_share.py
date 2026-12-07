@@ -277,6 +277,35 @@ def test_send_feishu_webhook_invalid_url_does_not_post(monkeypatch):
     assert called == []
 
 
+def test_send_feishu_card_envelope(monkeypatch):
+    calls = []
+
+    def fake_post(url, **kwargs):
+        calls.append((url, kwargs))
+        return _FakeResponse(200, {"code": 0})
+
+    monkeypatch.setattr(share.requests, "post", fake_post)
+    card = {"header": {"title": {"tag": "plain_text", "content": "巡检异常"}}}
+    share.send_feishu_card("https://open.feishu.cn/hook/abc", card)
+
+    assert len(calls) == 1
+    assert calls[0][1]["json"] == {"msg_type": "interactive", "card": card}
+    assert calls[0][1]["allow_redirects"] is False
+
+
+@pytest.mark.parametrize("response", [
+    _FakeResponse(200, {}, json_error=True),
+    _FakeResponse(200, {}),
+    _FakeResponse(200, {"code": 19021, "msg": "secret-reply"}),
+    _FakeResponse(500, {"msg": "secret-reply"}),
+])
+def test_send_feishu_card_requires_confirmation_and_does_not_echo_reply(monkeypatch, response):
+    monkeypatch.setattr(share.requests, "post", lambda *args, **kwargs: response)
+    with pytest.raises(share.ShareError) as exc:
+        share.send_feishu_card("https://open.feishu.cn/hook/abc", {})
+    assert "secret-reply" not in str(exc.value)
+
+
 # ============ config 分享配置 ============
 
 def test_share_config_default_when_missing(monkeypatch, tmp_path):

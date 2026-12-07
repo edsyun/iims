@@ -57,7 +57,7 @@ def notify_new_todos(
         rows: `ops_todo.sync_from_run` 返回的 created 行（dict，含
             ``id / source_kind / source_key / detail / notified_at``）。
         base_url: 链接前缀；``None`` = 读 ``IIMS_BASE_URL``，再留空则用相对路径
-            （与 `notify._report_link` 同款约定）。
+            （仅用于待办通知）。
 
     Returns:
         {"candidates": int, "suppressed": int, "notified": int, "sent": bool}

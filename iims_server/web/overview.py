@@ -147,6 +147,7 @@ def _project_rows(
                 "instances": instances_dao.count_for_project(scope, conn, slug),
                 "hosts": host_dao.count_for_project(scope, conn, slug),
                 "verdict": (latest["status"] if latest is not None else VERDICT_NONE),
+                "latest_run_id": (latest["id"] if latest is not None else None),
                 "latest_at": (latest["started_at"] if latest is not None else ""),
             }
         )
