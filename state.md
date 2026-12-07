@@ -3,7 +3,7 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
-## 当前工作树交接 · 2026-12-07（22:25，运维待办批量归档，未提交）
+## 当前工作树交接 · 2026-12-07（22:50，运维待办批量归档已修复并本地部署）
 
 - **分支／基线**：`develop` / `2635799a`（开工时工作树干净）。
 - **背景**：归档状态本身已由迁移 0044 落地（状态 CHECK、`_STATUS_FILTERS`、计数与筛选、`list_todos` 默认排除），但界面没有把行变成 archived 的入口。本次打通闭环：
@@ -13,9 +13,10 @@
   - 审计标签补 `archive_ops_todo_batch`；写路由清单补登记（`test_write_route_inventory_matches_routers` 守卫）。
 - **测试**：待办专项 27 passed；批量 38、告警页 44、审计标签/嵌套表单/作用域/隔离守卫 168 passed（唯一红为既有的 `host_detail.html:264` 内联插值）；`test_server_audit_secrets.py` 单跑 6 passed（351s）；离线全量（排除 browser 与两个已知基线用例）4023 passed / 1 skipped / 2 deselected，9 failed 均为既有噪声：`test_ai_advice` 7 条 FK、`test_server_global_roles` 分页、`test_server_routes_ngx` shim EEXIST。
 - **已验证**：`py_compile` 通过；Qt 导入边界自检为空。
-- **提交/推送**：`c68e8d03`（功能）+ `80edba78`（交接同步），已推 `origin/develop` 与 `forgejo/develop`。
-- **本地部署（2026-12-07 22:41）**：用 `Dockerfile-linuxarm64` 重建 `local/iims:2.0.1`，`docker compose up -d --no-build --force-recreate` 重建容器；数据仍挂 `.devdata/`（未动卷、未删数据）。`/healthz`、`/readyz` 均 ok，容器 healthy，doctor 8 项全过（schema 47/47），冒烟 4 项通过（未配 `IIMS_SMOKE_USER/PASSWORD`，登录类用例跳过）。旧镜像 ID `9717a7aa`（可用于回退）。
-- **下一步**：需要时补浏览器车道真机验收；生产环境尚未部署。
+- **提交/推送**：`c68e8d03`（功能）+ `80edba78`（交接同步）已推双远端；`17ffcd18` 为下面的字段名修复，待推。
+- **真机发现的缺陷（22:45，见避坑 24）**：用户点「批量归档」看似无效。真 Chromium 复现发现 checkbox 提交 `todo_id`、路由收 `todo_ids`，浏览器 POST 带空列表 ⇒ 只回「请先勾选」flash。已统一为 `todo_ids`，HTTP 用例加渲染字段名断言，新增浏览器车道用例 `tests/browser/test_server_todos.py`（全选→点击→提交体含 `todo_ids`→flash 与列表变化）。浏览器用例 1 passed、离线相关 53 passed。
+- **本地部署（22:41 首次，22:49 载入修复）**：`Dockerfile-linuxarm64` 重建 `local/iims:2.0.1` 并 `docker compose up -d --no-build --force-recreate`；数据挂 `.devdata/`，未动卷。修复版镜像 `f4fbf56b`（回退用旧 ID `98b46141`、最初 `9717a7aa`）。探针 ok、容器 healthy、doctor 8/8（schema 47/47）、冒烟 4/4（无登录凭据故跳过登录类）。
+- **下一步**：推送 `17ffcd18` 及交接记录；生产环境尚未部署。
 
 ## 当前工作树交接 · 2026-12-07（19:20，项目导航模块开关，未提交）
 
@@ -61,9 +62,9 @@
 
 以下为原交接历史，不代表上述工作树的实时状态。
 
-- **最后更新**：2026-12-07 22:28（自动）
+- **最后更新**：2026-12-07 22:49（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`c68e8d03`（`origin/develop` = `2635799a`；自动同步于 2026-12-07 22:28）
+- **HEAD / 远端**：`17ffcd18`（`origin/develop` = `777591e2`；自动同步于 2026-12-07 22:49）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
