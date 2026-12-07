@@ -53,6 +53,7 @@ __all__ = [
     "record_in_tx",
     "list_recent",
     "count",
+    "query",
     "ACTION_LABELS",
     "action_label",
 ]
@@ -350,16 +351,76 @@ def record(
         )
 
 
-def list_recent(
-    conn: sqlite3.Connection, *, limit: int = 200, offset: int = 0
-) -> list[AuditEntry]:
-    """按时间倒序（``id`` 倒序，避免同一秒内顺序不定）。"""
+def _audit_filter(
+    *, range_start: str | None, action: str, actor: str, project: str, ip: str
+) -> tuple[str, list[object]]:
+    """审计页筛选条件的**唯一**来源（列表与计数共用，避免页数漂移）。"""
+    where = "WHERE 1=1"
+    params: list[object] = []
+    if range_start:
+        where += " AND at >= ?"
+        params.append(range_start)
+    if action:
+        where += " AND action = ?"
+        params.append(action)
+    if actor:
+        where += " AND user_id = ?"
+        params.append(actor)
+    if project:
+        where += " AND project_id = ?"
+        params.append(project)
+    if ip:
+        where += " AND ip LIKE ?"
+        params.append(f"%{ip}%")
+    return where, params
+
+
+def query(
+    conn: sqlite3.Connection, *, limit: int = 200, offset: int = 0,
+    range_start: str | None = None, action: str = "", actor: str = "",
+    project: str = "", ip: str = "",
+) -> tuple[list[AuditEntry], int]:
+    """筛选 + 分页查询，返回 `(本页行, 命中总数)`。
+
+    `at` 是本地 ISO 文本（`now_text()`），同偏移下字典序 = 时间序；`range_start`
+    传 ``YYYY-MM-DDTHH:MM:SS``（如今天 -7 天的零点）。排序按 `id DESC`——同一秒内
+    顺序稳定，与既有口径一致。
+    """
+    where, params = _audit_filter(
+        range_start=range_start, action=action, actor=actor, project=project, ip=ip
+    )
+    total = int(conn.execute(
+        f"SELECT COUNT(*) AS c FROM audit_log {where}", params
+    ).fetchone()["c"])
+    offset = max(0, min(offset, total))
     rows = conn.execute(
-        "SELECT * FROM audit_log ORDER BY id DESC LIMIT ? OFFSET ?", (limit, offset)
+        f"SELECT * FROM audit_log {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+        [*params, limit, offset],
     ).fetchall()
-    return [AuditEntry.from_row(row) for row in rows]
+    return [AuditEntry.from_row(row) for row in rows], total
 
 
-def count(conn: sqlite3.Connection) -> int:
-    """总条数（分页用）。"""
-    return int(conn.execute("SELECT COUNT(*) AS c FROM audit_log").fetchone()["c"])
+def list_recent(
+    conn: sqlite3.Connection, *, limit: int = 200, offset: int = 0,
+    range_start: str | None = None, action: str = "", actor: str = "",
+    project: str = "", ip: str = "",
+) -> list[AuditEntry]:
+    """按时间倒序（``id`` 倒序，避免同一秒内顺序不定）；无筛选时口径不变。"""
+    rows, _total = query(
+        conn, limit=limit, offset=offset, range_start=range_start,
+        action=action, actor=actor, project=project, ip=ip,
+    )
+    return rows
+
+
+def count(
+    conn: sqlite3.Connection, *, range_start: str | None = None, action: str = "",
+    actor: str = "", project: str = "", ip: str = "",
+) -> int:
+    """命中总数（分页用）；无筛选时口径不变。"""
+    where, params = _audit_filter(
+        range_start=range_start, action=action, actor=actor, project=project, ip=ip
+    )
+    return int(conn.execute(
+        f"SELECT COUNT(*) AS c FROM audit_log {where}", params
+    ).fetchone()["c"])

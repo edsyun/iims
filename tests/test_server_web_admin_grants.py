@@ -646,7 +646,8 @@ def test_audit_page_survives_broken_detail_json(server_client, server_admin, log
         ("2026-09-14T10:00:00+08:00", "", "broken_detail_marker", "", "", "", "{bad", ""),
     )
     conn.close()
-    response = server_client.get("/admin/audit")
+    # 这行是历史日期，默认近 7 天看不到 ⇒ 显式切「全部」
+    response = server_client.get("/admin/audit?range=all")
     assert response.status_code == 200
     assert "broken_detail_marker" in response.text  # 坏数据那一行照常显示
 
@@ -727,8 +728,10 @@ def test_audit_page_shows_chinese_action_labels(server_client, server_admin, ser
     login(admin.username, password)
     assert _post_grant(server_client, user.id).status_code == 303
     page = server_client.get("/admin/audit").text
-    assert "授予项目角色" in page
-    assert "grant_project" not in page
+    # 筛选下拉的 option value 必然是英文动作码；只扫表格正文（面向用户那一列）
+    body = page.split("<tbody>", 1)[1].split("</tbody>", 1)[0]
+    assert "授予项目角色" in body
+    assert "grant_project" not in body
 
 
 def test_audit_page_shows_source_ip(server_client, server_admin, server_user, login, world):
@@ -742,6 +745,99 @@ def test_audit_page_shows_source_ip(server_client, server_admin, server_user, lo
     login(admin.username, password)
     assert _post_grant(server_client, user.id).status_code == 303
     page = server_client.get("/admin/audit").text
-    row = page.split("授予项目角色", 1)[1].split("</tr>", 1)[0]
+    body = page.split("<tbody>", 1)[1]
+    row = body.split("授予项目角色", 1)[1].split("</tr>", 1)[0]
     assert "testclient" in row
+
+
+# ---------- 审计查询条件 / 默认近 7 天 / 分页（2026-12-07） ---------------------------
+
+
+def test_audit_query_filters_share_count_and_rows(server_conn):
+    """DAO 的筛选同时作用于总数与行；不传筛选时口径不变。"""
+    from datetime import datetime, timedelta
+
+    now = datetime.now().astimezone()
+    for action, at, project, ip in (
+        ("near_marker", now, "p-a", "10.0.0.1"),
+        ("old_marker", now - timedelta(days=10), "p-a", "10.0.0.1"),
+        ("other_marker", now, "p-b", "10.0.0.2"),
+    ):
+        audit_dao.record(
+            server_conn, action=action, project_id=project, ip=ip, now=at
+        )
+    start = f"{(now.date() - timedelta(days=7)).isoformat()}T00:00:00"
+    rows, total = audit_dao.query(server_conn, range_start=start, project="p-a")
+    assert total == 1 and rows[0].action == "near_marker"
+    rows, total = audit_dao.query(server_conn, action="other_marker", ip="10.0.0.2")
+    assert total == 1 and rows[0].action == "other_marker"
+    assert audit_dao.count(server_conn) == 3, "无筛选仍是全表计数"
+
+
+def test_audit_page_defaults_to_last_seven_days(
+    server_client, server_admin, login
+):
+    """默认只显示近 7 天；切「全部」才看到更早记录。"""
+    from datetime import datetime, timedelta
+
+    admin, password = server_admin
+    login(admin.username, password)
+    now = datetime.now().astimezone()
+    conn = db.connect(paths.db_file())
+    try:
+        audit_dao.record(conn, action="recent_marker", now=now)
+        audit_dao.record(
+            conn, action="ancient_marker", now=now - timedelta(days=10)
+        )
+    finally:
+        conn.close()
+
+    default_page = server_client.get("/admin/audit").text
+    assert "recent_marker" in default_page
+    assert "ancient_marker" not in default_page
+    assert 'value="7d" selected' in default_page
+    all_page = server_client.get("/admin/audit?range=all").text
+    assert "ancient_marker" in all_page
+
+
+def test_audit_page_filters_by_action_project_and_ip(
+    server_client, server_admin, login
+):
+    """查询条件挂在 GET 表单上，筛选后页面只见命中项。"""
+    admin, password = server_admin
+    login(admin.username, password)
+    conn = db.connect(paths.db_file())
+    try:
+        audit_dao.record(conn, action="grant_project", project_id=DEFAULT_SLUG, ip="10.9.9.9")
+        audit_dao.record(conn, action="revoke_project", project_id="p-别的项目", ip="10.1.1.1")
+    finally:
+        conn.close()
+
+    resp = server_client.get(
+        f"/admin/audit?action=grant_project&project={DEFAULT_SLUG}&ip=10.9.9.9"
+    ).text
+    body = resp.split("<tbody>", 1)[1].split("</tbody>", 1)[0]
+    assert "授予项目角色" in body and "收回项目角色" not in body
+    assert 'value="grant_project" selected' in resp
+    assert 'value="10.9.9.9"' in resp
+
+
+def test_audit_page_page_size_and_page_number(server_client, server_admin, login):
+    """``page_size=20`` + ``page=2`` 显示第 21~40 条并给总页数。"""
+    admin, password = server_admin
+    login(admin.username, password)
+    conn = db.connect(paths.db_file())
+    try:
+        for index in range(45):
+            audit_dao.record(conn, action=f"paged_{index:02d}")
+    finally:
+        conn.close()
+
+    first = server_client.get("/admin/audit?page_size=20").text
+    assert "第 1 / 3 页" in first and "paged_44" in first
+    assert "paged_24" not in first
+
+    second = server_client.get("/admin/audit?page_size=20&page=2").text
+    assert "第 2 / 3 页" in second and "paged_24" in second
+    assert "paged_44" not in second
 
