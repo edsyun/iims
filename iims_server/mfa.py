@@ -612,7 +612,7 @@ def reset_factor(
 
 
 def status_for(conn: sqlite3.Connection, user: User) -> dict[str, object]:
-    """个人设置页/管理页需要的绑定状态（**不含任何因子材料**）。"""
+    """设置页/管理页需要的绑定状态（**不含任何因子材料**）。"""
     factor = mfa_dao.get_factor(conn, user.id)
     state = factor.state if factor is not None else "none"
     return {

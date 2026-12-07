@@ -364,8 +364,8 @@ def test_reset_password_refuses_self_and_points_to_me(server_client, server_admi
         server_client, f"/admin/users/{admin.id}/reset-password", password="NewSecret12345"
     )
     assert response.status_code == 200
-    # 不能用 "个人设置" 做断言：base.html 的 whoami 里就有这个链接，那样是恒真的假断言
-    assert "请在个人设置里修改自己的密码" in response.text
+    # 不能用 "设置" 做断言：base.html 的 whoami 里就有这个链接，那样是恒真的假断言
+    assert "请在设置里修改自己的密码" in response.text
 
     conn = db.connect(paths.db_file())
     refreshed = users_dao.get(conn, admin.id)
