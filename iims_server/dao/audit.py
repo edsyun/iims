@@ -194,12 +194,13 @@ ACTION_LABELS: dict[str, str] = {
     # （`reset_alert_rules`），带 `project_id` ⇒ 必须同时有 `user_id` 与 `ip`。
     "set_alert_rules": "设置告警规则",
     "reset_alert_rules": "恢复告警规则默认值",
-    # 运维待办闭环（迁移 0029，`routes_ops_todo.py`）：认领 / 关闭。`detail` 只记
-    # todo_id（`resolve` 另记 note_chars，说明文本本体不进审计——它是处置记录，
-    # 已完整落在 ops_todo.resolve_note 里），带 `project_id` ⇒ 必须同时有
-    # `user_id` 与 `ip`。
+    # 运维待办闭环（迁移 0029，`routes_ops_todo.py`）：认领 / 关闭 / 批量归档。
+    # `detail` 只记 todo_id（`resolve` 另记 note_chars，说明文本本体不进审计——它是
+    # 处置记录，已完整落在 ops_todo.resolve_note 里）；批量归档只记 updated 与 id
+    # 前缀，带 `project_id` ⇒ 必须同时有 `user_id` 与 `ip`。
     "claim_ops_todo": "认领运维待办",
     "resolve_ops_todo": "关闭运维待办",
+    "archive_ops_todo_batch": "批量归档运维待办",
     # OpenAPI Token（迁移 0031，`routes_home.py` /me 自助管理）：创建 / 吊销。
     # `detail` 只记名称与**前缀**（明文与哈希绝不落审计）；全局动作、project_id 为空，
     # 不要求 user_id + ip（但实现带 user_id——是谁的令牌）。

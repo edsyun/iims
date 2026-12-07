@@ -2,9 +2,9 @@
 """运维待办 DAO（迁移 0029，2026-11-13 设计）：巡检 fail 对象自动生成工作项，
 人工认领 / 关闭闭环。
 
-状态机：``pending → acknowledged → resolved``（只向前流转；同对象关闭后再 fail
-= 新一轮问题，插入**新** pending 行，历史行保留）。同对象**至多一行未结**由
-部分唯一索引 ``idx_ops_todo_open`` 承重（并发兜底，代码只做"查了没有"的快路径）。
+状态机：``pending → acknowledged → resolved → archived``（只向前流转；同对象关闭或
+归档后再 fail = 新一轮问题，插入**新** pending 行，历史行保留）。同对象**至多一行未结**
+由部分唯一索引 ``idx_ops_todo_open`` 承重（并发兜底，代码只做"查了没有"的快路径）。
 
 `sync_from_run` 是 executor 挂钩的批量封装（收集本轮 fail 清单 → 逐键 upsert），
 与纯 SQL 函数同居一文件：逻辑很薄（一个循环 + 两个分支），独立模块是仪式感。
@@ -28,6 +28,7 @@ _logger = logging.getLogger(__name__)
 __all__ = [
     "SOURCE_KIND_LABELS",
     "TODO_STATUSES",
+    "archive_batch",
     "claim",
     "counts",
     "counts_across",
@@ -161,7 +162,7 @@ def _upsert_one(
         open_row = conn.execute(
             "SELECT id FROM ops_todo"
             " WHERE project_id = ? AND source_kind = ? AND source_key = ?"
-            " AND status != 'resolved'",
+            " AND status NOT IN ('resolved', 'archived')",
             (project_id, kind, key),
         ).fetchone()
         if open_row is not None:
@@ -221,7 +222,7 @@ def _auto_close_one(
     run_id: int,
     now: datetime | None,
 ) -> bool:
-    """本轮 ok → 同键未结行自动关闭（增量设计 §2）。已 resolved / 无行 → False。
+    """本轮 ok → 同键未结行自动关闭（增量设计 §2）。已 resolved / archived / 无行 → False。
 
     `resolved_by` 留空 = 系统动作（页面可辨识）；`resolve_note` 固定文案。
     审计（`ops_todo_auto_closed`）同 `_upsert_one`：事务外 + 失败只记日志。
@@ -234,7 +235,7 @@ def _auto_close_one(
             "UPDATE ops_todo SET status = 'resolved', resolved_by = '',"
             " resolved_at = ?, resolve_note = '巡检已恢复', updated_at = ?"
             " WHERE project_id = ? AND source_kind = ? AND source_key = ?"
-            " AND status != 'resolved'",
+            " AND status NOT IN ('resolved', 'archived')",
             (ts, ts, project_id, kind, key),
         )
         if cursor.rowcount > 0:
@@ -378,17 +379,46 @@ def resolve(
     note: str = "",
     now: datetime | None = None,
 ) -> bool:
-    """pending/acknowledged → resolved（附处置说明）；已 resolved 时 no-op 返回 False。"""
+    """pending/acknowledged → resolved（附处置说明）；已 resolved / archived 时 no-op 返回 False。"""
     scope.require(project_id)
     ts = now_text(now)
     with db.transaction(conn):
         cursor = conn.execute(
             "UPDATE ops_todo SET status = 'resolved', resolved_by = ?, resolved_at = ?,"
             " resolve_note = ?, updated_at = ?"
-            " WHERE id = ? AND project_id = ? AND status != 'resolved'",
+            " WHERE id = ? AND project_id = ? AND status NOT IN ('resolved', 'archived')",
             (user_id, ts, note, ts, todo_id, project_id),
         )
     return cursor.rowcount > 0
+
+
+def archive_batch(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    project_id: str,
+    todo_ids: list[int],
+    *,
+    now: datetime | None = None,
+) -> int:
+    """批量归档（任意未归档状态 → archived），返回**实际**变更行数。
+
+    去重 + 一事务内一条 UPDATE；`project_id` 与 `status != 'archived'` 都在 WHERE 里——
+    越界 id / 重复勾选 / 已归档行一律不计入 updated，页面 flash 只报真实变更数。
+    """
+    scope.require(project_id)
+    ids = list(dict.fromkeys(todo_ids))
+    if not ids:
+        return 0
+    ts = now_text(now)
+    placeholders = ",".join("?" for _ in ids)
+    with db.transaction(conn):
+        cursor = conn.execute(
+            f"UPDATE ops_todo SET status = 'archived', updated_at = ?"
+            f" WHERE id IN ({placeholders}) AND project_id = ?"
+            " AND status != 'archived'",
+            (ts, *ids, project_id),
+        )
+    return cursor.rowcount
 
 
 # ---------- 首页门户聚合（2026-11-21，只读） ---------------------------------------

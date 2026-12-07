@@ -3,8 +3,8 @@
 在这里认领 / 关闭闭环。
 
 模式与 `routes_alert_pages` 同构（列表 + 行内状态操作 + 审计 + 303 flash），
-差异点：**没有详情页**（列表行内已含全部字段，设计 §3）、没有批量操作（待办是
-逐件闭环，批量关闭会让"处置说明"失去意义——MVP 先单件）。
+差异点：**没有详情页**（列表行内已含全部字段，设计 §3）；关闭仍需逐件写处置说明，
+但**归档**是批量清理动作（不改变闭环记录），走全选 + 批量提交。
 """
 
 from __future__ import annotations
@@ -193,4 +193,49 @@ def resolve_todo(
         flash = "已关闭待办"
     else:
         flash = "待办状态已变化（可能已被他人处理），列表已刷新"
+    return _back(request, project_id, flash=flash, status=status)
+
+
+@router.post("/projects/{project_id}/todos/batch-archive", dependencies=_REQUIRE_RUN)
+def batch_archive_todos(
+    request: Request,
+    project_id: str,
+    todo_ids: list[int] = Form([]),
+    status: str = Query("all"),
+    csrf_token: str = Form(""),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    scope: Scope = Depends(deps.get_scope),
+    user: User = Depends(deps.get_current_user),
+) -> Any:
+    """批量归档（`RUN_INSPECTION`）：任意状态 → archived，默认列表随即不再显示。
+
+    已归档行幂等跳过（返回数只算真实变更）；越界 id 由 DAO 的 project_id 兜住。
+    `status` 仅用于回跳保留筛选，闭集合外值回落 `all`。
+    """
+    project = _load_project(scope, conn, project_id)
+    if not project:
+        return _not_found(request)
+    if status not in _STATUS_FILTERS:
+        status = "all"
+    deps.check_csrf(request, csrf_token)
+
+    ids = list(dict.fromkeys(todo_ids))
+    if not ids:
+        return _back(request, project_id, flash="请先勾选要归档的待办", status=status)
+
+    updated = todos_dao.archive_batch(scope, conn, project_id, ids)
+    if updated:
+        audit_dao.record(
+            conn,
+            action="archive_ops_todo_batch",
+            user_id=user.id,
+            object_type="ops_todo",
+            object_id="",
+            project_id=project_id,
+            detail={"updated": updated, "ids": ids[:50]},
+            ip=deps.client_ip(request),
+        )
+        flash = f"已归档 {updated} 条待办"
+    else:
+        flash = "所选待办无需归档（可能已被他人处理），列表已刷新"
     return _back(request, project_id, flash=flash, status=status)

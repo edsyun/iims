@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import time
 from datetime import datetime, timezone
+from urllib.parse import unquote
 
 import pytest
 
@@ -190,6 +191,78 @@ class TestStateMachine:
         ) is None
 
 
+# ---------- 归档：默认过滤、幂等、归档后再失败 --------------------------------------
+
+
+class TestArchive:
+    def test_archive_batch_counts_only_real_changes(
+        self, server_conn, server_project
+    ):
+        """批量归档：去重 + 跨项目 id 忽略 + 重复归档 no-op；默认列表不再出现。"""
+        slug = server_project.slug
+        for name in ("门户", "接口"):
+            todos_dao.sync_from_run(
+                all_scope(), server_conn, slug, 1,
+                http_checks=_ok_report([_fail_check(name)]),
+            )
+        rows, _ = todos_dao.list_todos(all_scope(), server_conn, slug)
+        ids = [r["id"] for r in rows]
+        assert todos_dao.archive_batch(
+            all_scope(), server_conn, slug, [*ids, ids[0], 99999]
+        ) == 2
+
+        default_rows, total = todos_dao.list_todos(all_scope(), server_conn, slug)
+        assert (default_rows, total) == ([], 0)
+        archived, total = todos_dao.list_todos(
+            all_scope(), server_conn, slug, status="archived"
+        )
+        assert total == 2 and {r["id"] for r in archived} == set(ids)
+        assert todos_dao.counts(all_scope(), server_conn, slug)["archived"] == 2
+        assert todos_dao.archive_batch(
+            all_scope(), server_conn, slug, ids
+        ) == 0, "重复归档不应再计数"
+
+    def test_fail_after_archive_creates_new_pending_row(
+        self, server_conn, server_project
+    ):
+        """归档不是关闭：同键再 fail 必须插新 pending 行，不复活归档行。"""
+        slug = server_project.slug
+        todos_dao.sync_from_run(
+            all_scope(), server_conn, slug, 1,
+            http_checks=_ok_report([_fail_check("门户")]),
+        )
+        old_id = todos_dao.list_todos(all_scope(), server_conn, slug)[0][0]["id"]
+        assert todos_dao.archive_batch(all_scope(), server_conn, slug, [old_id]) == 1
+        todos_dao.sync_from_run(
+            all_scope(), server_conn, slug, 2,
+            http_checks=_ok_report([_fail_check("门户")]),
+        )
+        rows, total = todos_dao.list_todos(all_scope(), server_conn, slug)
+        assert total == 1 and rows[0]["status"] == "pending"
+        assert rows[0]["id"] != old_id and rows[0]["first_run_id"] == 2
+
+    def test_auto_close_skips_archived_row(self, server_conn, server_project):
+        """归档行不该被巡检恢复流程自动关闭（否则 resolve_note 会被覆盖）。"""
+        slug = server_project.slug
+        todos_dao.sync_from_run(
+            all_scope(), server_conn, slug, 1,
+            http_checks=_ok_report([_fail_check("门户")]),
+        )
+        todo_id = todos_dao.list_todos(all_scope(), server_conn, slug)[0][0]["id"]
+        todos_dao.archive_batch(all_scope(), server_conn, slug, [todo_id])
+        todos_dao.sync_from_run(
+            all_scope(), server_conn, slug, 2,
+            http_checks=_ok_report([
+                TargetCheck(
+                    target=Target(name="门户", url="https://门户.example.com"),
+                    verdict="ok",
+                )
+            ]),
+        )
+        row = todos_dao.get(all_scope(), server_conn, slug, todo_id)
+        assert row["status"] == "archived" and row["resolve_note"] == ""
+
+
 # ---------- AC4：executor 集成 -------------------------------------------------------
 
 def _wait_status(run_id: int, conn, timeout: float = 10.0):
@@ -272,17 +345,17 @@ class TestTodosWeb:
     server_app 会把数据目录覆盖到 ``tmp_path/data``，server_conn 连的是另一个文件——
     两族夹具混用 = 读写两个库（本项目踩过，见 _create_project 注释）。"""
 
-    def _make_todo(self, slug: str) -> int:
+    def _make_todo(self, slug: str, name: str = "门户") -> int:
         conn = db.connect(paths.db_file())
         try:
             todos_dao.sync_from_run(
                 all_scope(), conn, slug, 1,
-                http_checks=_ok_report([_fail_check("门户", "连接超时")]),
+                http_checks=_ok_report([_fail_check(name, "连接超时")]),
             )
             rows, _ = todos_dao.list_todos(all_scope(), conn, slug)
         finally:
             conn.close()
-        return rows[0]["id"]
+        return next(r["id"] for r in rows if r["source_key"] == name)
 
     def test_page_renders_with_nav_and_counts(
         self, server_client, server_admin, login
@@ -386,6 +459,107 @@ class TestTodosWeb:
         )
         assert resp.status_code == 200
         assert "状态已变化" in resp.text
+
+    def test_batch_select_ui_and_archive_flow(
+        self, server_client, server_admin, login
+    ):
+        """全选控件渲染 + 批量归档落库/审计 + 默认列表隐藏、筛选可见。"""
+        slug = _create_project()
+        first = self._make_todo(slug, "门户")
+        second = self._make_todo(slug, "接口")
+        login("root", "RootSecret123")
+        page = server_client.get(f"/projects/{slug}/todos")
+        assert 'id="checkAll"' in page.text and 'id="selectedCount"' in page.text
+        assert "批量归档" in page.text and "/todos/batch-archive" in page.text
+        assert f'value="{first}"' in page.text and f'value="{second}"' in page.text
+
+        token = _extract_csrf(page.text)
+        resp = server_client.post(
+            f"/projects/{slug}/todos/batch-archive?status=all",
+            data={"csrf_token": token, "todo_ids": [first, second, first]},
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303
+
+        conn = db.connect(paths.db_file())
+        try:
+            statuses = [
+                todos_dao.get(all_scope(), conn, slug, todo_id)["status"]
+                for todo_id in (first, second)
+            ]
+            actions = [
+                r["action"] for r in conn.execute(
+                    "SELECT action FROM audit_log WHERE project_id = ? ORDER BY id",
+                    (slug,),
+                ).fetchall()
+            ]
+        finally:
+            conn.close()
+        assert statuses == ["archived", "archived"]
+        assert actions[-1] == "archive_ops_todo_batch"
+
+        listed = server_client.get(f"/projects/{slug}/todos").text
+        assert 'class="mono">门户<' not in listed
+        assert 'class="mono">接口<' not in listed
+        archived = server_client.get(f"/projects/{slug}/todos?status=archived").text
+        assert 'class="mono">门户<' in archived
+        assert 'class="mono">接口<' in archived
+
+    def test_batch_archive_no_selection_and_csrf(
+        self, server_client, server_admin, login
+    ):
+        slug = _create_project()
+        todo_id = self._make_todo(slug)
+        login("root", "RootSecret123")
+        page = server_client.get(f"/projects/{slug}/todos")
+        token = _extract_csrf(page.text)
+        url = f"/projects/{slug}/todos/batch-archive"
+
+        empty = server_client.post(
+            url, data={"csrf_token": token}, follow_redirects=False
+        )
+        assert empty.status_code == 303
+        assert "请先勾选要归档的待办" in unquote(empty.headers["location"])
+        no_csrf = server_client.post(
+            url, data={"todo_ids": [todo_id]}, follow_redirects=False
+        )
+        assert no_csrf.status_code == 400
+
+        conn = db.connect(paths.db_file())
+        try:
+            assert todos_dao.get(all_scope(), conn, slug, todo_id)["status"] == "pending"
+        finally:
+            conn.close()
+
+    def test_viewer_has_no_batch_controls_and_cannot_archive(
+        self, server_client, server_admin, login
+    ):
+        """只读访客能看到列表，但既没有全选/归档入口，POST 也被能力守卫挡下。"""
+        from iims_server.core import auth as core_auth
+        from iims_server.dao import memberships as grants
+        from iims_server.dao import users as users_dao
+
+        slug = _create_project()
+        todo_id = self._make_todo(slug)
+        conn = db.connect(paths.db_file())
+        try:
+            viewer = users_dao.create(
+                conn, username="todos-viewer",
+                password_record=core_auth.make_password_record("Viewer123456"),
+            )
+            grants.grant(conn, user_id=viewer.id, project_id=slug, role_code="viewer")
+        finally:
+            conn.close()
+        login("todos-viewer", "Viewer123456")
+        page = server_client.get(f"/projects/{slug}/todos")
+        assert page.status_code == 200
+        assert "批量归档" not in page.text and 'id="checkAll"' not in page.text
+        assert 'name="todo_id"' not in page.text
+        resp = server_client.post(
+            f"/projects/{slug}/todos/batch-archive",
+            data={"todo_ids": [todo_id]}, follow_redirects=False,
+        )
+        assert resp.status_code == 404
 
 
 # ---------- 增量（2026-11-13）：自动关闭 + 双通道通知 + 跨行抑制 ----------------------

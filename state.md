@@ -3,6 +3,18 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
+## 当前工作树交接 · 2026-12-07（22:25，运维待办批量归档，未提交）
+
+- **分支／基线**：`develop` / `2635799a`（开工时工作树干净）。
+- **背景**：归档状态本身已由迁移 0044 落地（状态 CHECK、`_STATUS_FILTERS`、计数与筛选、`list_todos` 默认排除），但界面没有把行变成 archived 的入口。本次打通闭环：
+  - DAO `ops_todo.archive_batch()`：单事务一条 UPDATE，去重 + 幂等（已归档不计），返回真实变更数；同时修 `_upsert_one` / `_auto_close_one` / `resolve` 把 `archived` 误当未结的问题——否则归档后同键再 fail 会被并进旧行、自动恢复会覆盖归档行。
+  - 路由 `POST /projects/{project_id}/todos/batch-archive`（`RUN_INSPECTION` + CSRF + 303 flash + 审计 `archive_ops_todo_batch`），越界 id 由 DAO 的 `project_id` 兜住，回跳保留 status 筛选。
+  - 页面 `todos.html`：批量栏 + 表头全选/半选 + Shift 连选 + 已选计数 + 无选择禁用；批量表单与表格**平级**（避开嵌套 form 缺陷）；默认不显示已归档，状态筛选选「已归档」查看。
+  - 审计标签补 `archive_ops_todo_batch`；写路由清单补登记（`test_write_route_inventory_matches_routers` 守卫）。
+- **测试**：待办专项 27 passed；批量 38、告警页 44、审计标签/嵌套表单/作用域/隔离守卫 168 passed（唯一红为既有的 `host_detail.html:264` 内联插值）；`test_server_audit_secrets.py` 单跑 6 passed（351s）；离线全量（排除 browser 与两个已知基线用例）4023 passed / 1 skipped / 2 deselected，9 failed 均为既有噪声：`test_ai_advice` 7 条 FK、`test_server_global_roles` 分页、`test_server_routes_ngx` shim EEXIST。
+- **已验证**：`py_compile` 通过；Qt 导入边界自检为空。
+- **下一步**：需要时补浏览器车道真机验收；本次未提交、未部署。
+
 ## 当前工作树交接 · 2026-12-07（19:20，项目导航模块开关，未提交）
 
 - **分支**：`feat/project-nav-module-toggle`（从 `develop` 的 `f5f839d9` 切出）。
