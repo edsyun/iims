@@ -192,6 +192,7 @@ def _approvals_page(
     conn: sqlite3.Connection,
     *,
     history_page: int = 1,
+    history_page_size: int = 50,
     error: str = "",
     message: str = "",
 ):
@@ -202,7 +203,7 @@ def _approvals_page(
         in getattr(request.state, "capabilities", frozenset())
     )
     now = datetime.now().astimezone()
-    page_size = _APPROVAL_HISTORY_PAGE_SIZE
+    page_size = history_page_size
     history = approvals_dao.list_history(
         conn, now=now, limit=page_size + 1, offset=(history_page - 1) * page_size,
     )
@@ -238,6 +239,7 @@ def _approvals_page(
         pending_approvals=[view(row, pending=True) for row in approvals_dao.list_active(conn, now=now)],
         approval_history=[view(row, pending=False) for row in history[:page_size]],
         history_page=history_page,
+        history_page_size=page_size,
         history_has_next=len(history) > page_size,
         error=error,
         message=message,
@@ -248,10 +250,11 @@ def _approvals_page(
 def approvals_page(
     request: Request,
     page: int = Query(1, ge=1, le=1_000_000),
+    page_size: int = Query(50, ge=1, le=200),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
     """审批记录：系统管理员审批；安全管理员只读自己/全部申请的进度。"""
-    return _approvals_page(request, conn, history_page=page)
+    return _approvals_page(request, conn, history_page=page, history_page_size=page_size)
 
 
 @router.post("/approvals/{approval_id}/approve", dependencies=_REQUIRE_APPROVE)

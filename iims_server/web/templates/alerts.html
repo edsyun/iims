@@ -55,6 +55,13 @@
         <option value="all"{% if range_value == 'all' %} selected{% endif %}>全部</option>
       </select>
     </label>
+    <label>每页
+      <select id="pageSizeFilter" onchange="applyFilter()">
+        <option value="20"{% if page_size == 20 %} selected{% endif %}>20</option>
+        <option value="50"{% if page_size == 50 %} selected{% endif %}>50</option>
+        <option value="100"{% if page_size == 100 %} selected{% endif %}>100</option>
+      </select>
+    </label>
   </div>
 
   {% if can_manage %}
@@ -108,11 +115,11 @@
   {% if total > page_size or page > 1 %}
   <div class="pager">
     {% if page > 1 %}
-    <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/alerts?level={{ level_value }}&status={{ status_value }}&range={{ range_value }}&page={{ page - 1 }}">← 上一页</a>
+    <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/alerts?level={{ level_value }}&status={{ status_value }}&range={{ range_value }}&page_size={{ page_size }}&page={{ page - 1 }}">← 上一页</a>
     {% endif %}
     <span class="muted">第 {{ page }} 页 · 共 {{ ((total - 1) // page_size) + 1 }} 页</span>
     {% if has_next %}
-    <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/alerts?level={{ level_value }}&status={{ status_value }}&range={{ range_value }}&page={{ page + 1 }}">下一页 →</a>
+    <a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/alerts?level={{ level_value }}&status={{ status_value }}&range={{ range_value }}&page_size={{ page_size }}&page={{ page + 1 }}">下一页 →</a>
     {% endif %}
   </div>
   {% endif %}
@@ -124,9 +131,12 @@ function applyFilter() {
   const level = document.getElementById('levelFilter').value;
   const status = document.getElementById('statusFilter').value;
   const range = document.getElementById('rangeFilter').value;
+  const pageSize = document.getElementById('pageSizeFilter').value;
   if (level !== 'all') params.set('level', level);
   if (status !== 'all') params.set('status', status);
   if (range !== '7d') params.set('range', range);
+  if (pageSize !== '20') params.set('page_size', pageSize);
+  params.set('page', '1');
   window.location.search = params.toString();
 }
 

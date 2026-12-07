@@ -43,6 +43,13 @@
           {% endfor %}
         </select>
       </label>
+      <label>每页
+        <select name="page_size" onchange="this.form.submit()">
+          <option value="20"{% if page_size == 20 %} selected{% endif %}>20</option>
+          <option value="50"{% if page_size == 50 %} selected{% endif %}>50</option>
+          <option value="100"{% if page_size == 100 %} selected{% endif %}>100</option>
+        </select>
+      </label>
     </form>
   </div>
 
@@ -116,11 +123,11 @@
   <div class="toolbar">
     {% set pages = ((total + page_size - 1) / page_size) | round(0, 'ceil') | int %}
     {% if page > 1 %}
-    <a href="?status={{ status }}&page={{ page - 1 }}">上一页</a>
+    <a href="?status={{ status }}&page_size={{ page_size }}&page={{ page - 1 }}">上一页</a>
     {% endif %}
     <span class="muted">第 {{ page }} / {{ pages }} 页</span>
     {% if page < pages %}
-    <a href="?status={{ status }}&page={{ page + 1 }}">下一页</a>
+    <a href="?status={{ status }}&page_size={{ page_size }}&page={{ page + 1 }}">下一页</a>
     {% endif %}
   </div>
   {% endif %}
