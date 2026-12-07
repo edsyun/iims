@@ -702,9 +702,10 @@ _EXPECTED_WRITE_PATHS = frozenset(
         "/projects/{project_id}/monitoring/schedule",
         # 周报定时邮件（迁移 0026）：保存发送计划（星期 / 时刻 / 开关）。
         "/projects/{project_id}/weekly-report/schedule",
-        # 运维待办闭环（迁移 0029）：认领 / 关闭（两条都是单条操作，无批量）。
+        # 运维待办闭环（迁移 0029）：认领 / 关闭（单条）+ 批量归档。
         "/projects/{project_id}/todos/{todo_id}/claim",
         "/projects/{project_id}/todos/{todo_id}/resolve",
+        "/projects/{project_id}/todos/batch-archive",
         # S3 巡检执行器：启动 HTTP / 启动 DB / 停止轮次。
         "/projects/{project_id}/inspect/http",
         "/projects/{project_id}/inspect/db",
@@ -866,6 +867,7 @@ def _form_for(path: str, world: dict) -> dict:
         "/projects/{project_id}/todos/{todo_id}/resolve": {
             "resolve_note": "已现场处理并恢复",
         },
+        "/projects/{project_id}/todos/batch-archive": {"todo_ids": ["1"]},
         # S3：越权者提交一个"看起来会成功"的巡检启动/停止表单（csrf 由用例从 /me 取）。
         "/projects/{project_id}/inspect/http": {},
         "/projects/{project_id}/inspect/db": {},

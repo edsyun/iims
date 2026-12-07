@@ -24,7 +24,8 @@
     <li><span class="num">{{ counts.archived }}</span><span class="label">已归档</span></li>
   </ul>
   <p class="muted">巡检发现异常（HTTP / 数据库 / Flink / RocketMQ / K8s）会自动生成待办；
-  认领后处理，关闭时请写明处置说明——这段文字是闭环的可追溯凭证。</p>
+  认领后处理，关闭时请写明处置说明——这段文字是闭环的可追溯凭证。默认不显示已归档待办，
+  可在上方状态筛选中选「已归档」查看。</p>
 </section>
 
 <div class="card">
@@ -53,11 +54,19 @@
     </form>
   </div>
 
+  {% if can_manage %}
+  <div class="batch-bar" id="todosBatchBar">
+    <span class="muted" aria-live="polite">已选 <b id="selectedCount">0</b> 条</span>
+    <button type="submit" form="todos-batch-form" class="btn" data-batch-op>批量归档</button>
+  </div>
+  {% endif %}
+
   {% if rows %}
   <div class="tbl-wrap">
   <table class="table compact">
     <thead>
       <tr>
+        {% if can_manage %}<th class="col-check"><input type="checkbox" id="checkAll" aria-label="全选本页"></th>{% endif %}
         <th>状态</th>
         <th>来源</th>
         <th>对象</th>
@@ -71,6 +80,7 @@
     <tbody>
       {% for row in rows %}
       <tr>
+        {% if can_manage %}<td class="col-check"><input type="checkbox" name="todo_id" value="{{ row.id }}" form="todos-batch-form" aria-label="选择 {{ row.title }}"></td>{% endif %}
         <td><span class="tag {% if row.status == 'pending' %}tag-warn{% elif row.status == 'resolved' or row.status == 'archived' %}tag-muted{% endif %}">{{ status_labels[row.status] }}</span></td>
         <td>{{ kind_labels.get(row.source_kind, row.source_kind) }}</td>
         <td class="mono">{{ row.source_key }}</td>
@@ -117,6 +127,60 @@
   </div>
   {% else %}
   <p class="section-empty">当前筛选下没有待办。巡检发现异常时会自动出现在这里。</p>
+  {% endif %}
+
+  {# ⚠️ 批量表单只放 CSRF，且与表格**平级**：行内认领/关闭各自是顶层 form，
+     包住整表会触发 HTML5 form element pointer 嵌套缺陷（见 project_targets.html 注释）。 #}
+  {% if can_manage %}
+  <form id="todos-batch-form" method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/todos/batch-archive?status=' ~ status }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  </form>
+  {# 批量选择联动：表头全选 / 半选态 / 已选计数 / 无选择时禁用按钮 / Shift 连选。
+     本段脚本零 Jinja 插值，只按固定选择器操作 DOM；无 JS 时退化为逐行勾选。 #}
+  <script>
+  (function () {
+    var checkAll = document.getElementById("checkAll");
+    var countEl = document.getElementById("selectedCount");
+    var boxes = Array.prototype.slice.call(
+      document.querySelectorAll('input[name="todo_id"][form="todos-batch-form"]')
+    );
+    var buttons = Array.prototype.slice.call(document.querySelectorAll("[data-batch-op]"));
+    if (!checkAll || boxes.length === 0) {
+      buttons.forEach(function (b) { b.disabled = true; });
+      return;
+    }
+
+    var anchor = -1;
+    function sync() {
+      var n = 0;
+      for (var i = 0; i < boxes.length; i += 1) if (boxes[i].checked) n += 1;
+      if (countEl) countEl.textContent = String(n);
+      for (var j = 0; j < buttons.length; j += 1) buttons[j].disabled = n === 0;
+      checkAll.checked = n === boxes.length;
+      checkAll.indeterminate = n > 0 && n < boxes.length;
+    }
+
+    checkAll.addEventListener("change", function () {
+      for (var i = 0; i < boxes.length; i += 1) boxes[i].checked = checkAll.checked;
+      anchor = -1;
+      sync();
+    });
+
+    boxes.forEach(function (box, index) {
+      box.addEventListener("click", function (event) {
+        if (event.shiftKey && anchor >= 0 && anchor !== index) {
+          var start = Math.min(anchor, index);
+          var end = Math.max(anchor, index);
+          for (var i = start; i <= end; i += 1) boxes[i].checked = box.checked;
+        }
+        anchor = index;
+        sync();
+      });
+    });
+
+    sync();
+  })();
+  </script>
   {% endif %}
 
   {% if total > page_size %}
