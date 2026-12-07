@@ -471,6 +471,9 @@ class TestTodosWeb:
         page = server_client.get(f"/projects/{slug}/todos")
         assert 'id="checkAll"' in page.text and 'id="selectedCount"' in page.text
         assert "批量归档" in page.text and "/todos/batch-archive" in page.text
+        # 字段名必须与路由的 todo_ids 逐字一致：不一致时浏览器提交空列表，
+        # 服务端回「请先勾选」而不是报错——HTTP 层直造 todo_ids 的用例抓不到。
+        assert 'name="todo_ids"' in page.text
         assert f'value="{first}"' in page.text and f'value="{second}"' in page.text
 
         token = _extract_csrf(page.text)
@@ -554,7 +557,7 @@ class TestTodosWeb:
         page = server_client.get(f"/projects/{slug}/todos")
         assert page.status_code == 200
         assert "批量归档" not in page.text and 'id="checkAll"' not in page.text
-        assert 'name="todo_id"' not in page.text
+        assert 'name="todo_ids"' not in page.text
         resp = server_client.post(
             f"/projects/{slug}/todos/batch-archive",
             data={"todo_ids": [todo_id]}, follow_redirects=False,
