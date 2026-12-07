@@ -13,6 +13,21 @@
     {% if total %}<span class="tag tag-muted">{{ total }} 个</span>{% endif %}
   </div>
   {% if groups %}
+  {# 批量工具栏：**已选计数 + 批量动作**放在表格上方。原先动作在表格底部，行数一多就要
+     先滚到底才能操作；与告警页（alerts.html）的 ``.batch-bar`` 同形，降低学习成本。
+     按钮不写 ``disabled``（无 JS 时仍可用）；``data-batch-op`` 只给页面脚本当选择器，
+     真正的动作仍由 ``name="op"`` + ``form="batch-form"`` 提交，服务端闭集合校验不变。 #}
+  {% if can_edit %}
+  <div class="batch-bar" id="batch-bar">
+    <span class="muted" aria-live="polite">已选 <b id="selectedCount">0</b> 条</span>
+    <button type="submit" form="batch-form" name="op" value="enable" class="btn" data-batch-op>启用所选</button>
+    <button type="submit" form="batch-form" name="op" value="disable" class="btn" data-batch-op>停用所选</button>
+    <button type="submit" form="batch-form" name="op" value="link_on" class="btn" data-batch-op>切为链路通口径</button>
+    <button type="submit" form="batch-form" name="op" value="link_off" class="btn" data-batch-op>切回 2xx 口径</button>
+    <button type="submit" form="batch-form" name="op" value="delete" class="btn danger" data-batch-op
+            onclick="return confirm('确定删除所选检查项？该操作不可恢复。');">删除所选</button>
+  </div>
+  {% endif %}
   {# 分组行：``class="group-row"`` + ``data-group-row="1"`` 是**只读标记**——它只有一个
      colspan 的 <th scope="colgroup">（里面是 .tag 分组名），没有任何 input / 链接 / 按钮，
      所以结构上不可能被批量选中（对齐桌面端"分组行不可选中"）。checkbox 只出现在数据行。 #}
@@ -20,7 +35,9 @@
   <table class="table">
     <thead>
       <tr>
-        <th>{% if can_edit %}选择{% endif %}</th>
+        {# 表头全选：只给有编辑权的用户；``id="checkAll"`` 不挂 name，因此不会被批量表单提交。
+           ``checked`` / ``indeterminate`` 由页面末尾的固定脚本按实际勾选数维护。 #}
+        <th class="col-check">{% if can_edit %}<input type="checkbox" id="checkAll" aria-label="全选本页">{% endif %}</th>
         <th>名称</th>
         <th>URL</th>
         <th>期望状态</th>
@@ -40,7 +57,7 @@
       </tr>
       {% for row in group.rows %}
       <tr data-target-id="{{ row.id }}" data-system="{{ row.system }}">
-        <td>
+        <td class="col-check">
           {# checkbox 用 ``form="batch-form"`` 关联到表格**外面**的批量表单：它自己没有
              被任何 <form> 包住，所以表格里的行内删除表单都是**顶层**表单（无嵌套）。 #}
           {% if can_edit %}<input type="checkbox" name="target_id" value="{{ row.id }}"
@@ -88,14 +105,52 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   </form>
   {% if can_edit %}
-  <div class="card-actions">
-    <button type="submit" form="batch-form" name="op" value="enable" class="btn">启用所选</button>
-    <button type="submit" form="batch-form" name="op" value="disable" class="btn">停用所选</button>
-    <button type="submit" form="batch-form" name="op" value="link_on" class="btn">切为链路通口径</button>
-    <button type="submit" form="batch-form" name="op" value="link_off" class="btn">切回 2xx 口径</button>
-    <button type="submit" form="batch-form" name="op" value="delete" class="btn danger"
-            onclick="return confirm('确定删除所选检查项？该操作不可恢复。');">删除所选</button>
-  </div>
+  {# 批量选择联动：表头全选 / 半选态 / 已选计数 / 无选择时禁用批量按钮 / Shift 连选。
+     本段脚本**零 Jinja 插值**（XSS 守卫口径：任何插值都可能成为注入点），只按固定
+     选择器操作 DOM。无 JS 时按钮保持可用，退化为"逐行勾选 + 直接提交"的旧行为。 #}
+  <script>
+  (function () {
+    var checkAll = document.getElementById("checkAll");
+    var countEl = document.getElementById("selectedCount");
+    var boxes = Array.prototype.slice.call(
+      document.querySelectorAll('input[name="target_id"][form="batch-form"]')
+    );
+    var buttons = Array.prototype.slice.call(document.querySelectorAll("[data-batch-op]"));
+    if (!checkAll || boxes.length === 0) return;
+
+    // Shift 连选的锚点：上一次点击的行下标（-1 = 尚未建立）
+    var anchor = -1;
+
+    function sync() {
+      var n = 0;
+      for (var i = 0; i < boxes.length; i += 1) if (boxes[i].checked) n += 1;
+      if (countEl) countEl.textContent = String(n);
+      for (var j = 0; j < buttons.length; j += 1) buttons[j].disabled = n === 0;
+      checkAll.checked = n === boxes.length;
+      checkAll.indeterminate = n > 0 && n < boxes.length;
+    }
+
+    checkAll.addEventListener("change", function () {
+      for (var i = 0; i < boxes.length; i += 1) boxes[i].checked = checkAll.checked;
+      anchor = -1;
+      sync();
+    });
+
+    boxes.forEach(function (box, index) {
+      box.addEventListener("click", function (event) {
+        if (event.shiftKey && anchor >= 0 && anchor !== index) {
+          var start = Math.min(anchor, index);
+          var end = Math.max(anchor, index);
+          for (var i = start; i <= end; i += 1) boxes[i].checked = box.checked;
+        }
+        anchor = index;
+        sync();
+      });
+    });
+
+    sync();
+  })();
+  </script>
   {% endif %}
   {% else %}
   <p class="muted">还没有检查项。</p>

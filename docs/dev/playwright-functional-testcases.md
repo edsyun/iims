@@ -144,6 +144,9 @@
 | TC-CFG-007 | 实例表单字段齐全、口令不回显 | P0 | 同上 | 进 `/instances/new` | 200；`name/kind/host/port/username/password/database/timeout_seconds` 齐全；密码框 `value=""`；标签含「留空」 | `test_server_config.py::test_instance_new_form_password_never_echoed` |
 | TC-CFG-008 | 非法端口 → 中文错误 + 回填 | P1 | 同上 | 填 name、host=`192.0.2.9`、`port=abc` → 保存 | 200；含「端口必须是 1~65535 的整数」；host 回填；列表仍空态（不连库） | `test_server_config.py::test_instance_validation_error_reports_and_refills` |
 | TC-CFG-009 | 配置页未登录 303 | P1 | 匿名（`page.request`） | 直接 GET `targets` / `instances` / `targets/new` | 每个 303，`Location` 含 `/login` | `test_server_config.py::test_config_pages_require_login` |
+| TC-CFG-010 | 检查项批量选择：工具栏 / 全选 / 计数联动 | P1 | 已登录超管，≥2 个检查项 | 进 `/projects/{slug}/targets`；点表头全选 → 再取消其一 → 点某行后 Shift 点另一行 | `.batch-bar` 位于 `<table>` **上方**；初始「已选 0 条」且批量按钮 `disabled`；全选后计数 = 行数、按钮全部可用；取消一项后表头呈半选（`indeterminate=true`）、计数随之减 1；Shift 连选覆盖区间 | `test_server_web_targets.py::test_batch_bar_and_check_all_render_for_editors`（渲染层）/ 浏览器车道手测 | 
+| TC-CFG-011 | 批量选择脚本零插值（XSS 面） | P0 | 同上 | 建名称含 `ZZ_UNIQUE_NAME_ZZ` 的检查项 → 打开列表页源码 | 脚本块内不出现该名称、无 `{{` / `{%` 残留；整页 `<script` 数 = 2 + 1（批量选择脚本） | `test_server_web_targets.py::test_batch_script_is_first_party_and_free_of_jinja_interpolation` |
+| TC-CFG-012 | viewer 无批量控件 | P1 | 授权 viewer | viewer 进列表 | 无 `.batch-bar`、无 `#checkAll`、无行 checkbox、不加载批量脚本 | `test_server_web_targets.py::test_viewer_sees_no_batch_bar_and_no_check_all` |
 
 ### 3.3 用户 / 授权 / 审计（`test_server_admin.py`）
 
