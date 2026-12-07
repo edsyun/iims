@@ -720,6 +720,86 @@ def test_viewer_list_row_has_no_checkbox_and_dash_actions(server_client, world):
     assert "<a " not in cells[-1] and "<form" not in cells[-1] and "<button" not in cells[-1]
 
 
+# ---------- 6b. 批量选择（全选 / 计数 / 联动）：渲染层与脚本契约 ----------
+
+
+def test_batch_bar_and_check_all_render_for_editors(server_client, world):
+    """有编辑权：工具栏在**表格上方**、表头有全选、每行 checkbox 都 ``form="batch-form"``。
+
+    「表格上方」不是审美偏好：动作原先在表格底部，行数一多就要先滚到底才能点。
+    这里同时钉住三件结构事实：
+    1. ``.batch-bar`` 出现在 ``<table`` **之前**（顺序断言，不是"页面上存在"）；
+    2. 表头 ``th.col-check`` 里有 ``id="checkAll"`` 且**不带 name**——带 name 会被
+       批量表单一起提交，服务端就会收到一个非 ID 的脏值；
+    3. 每个数据行 checkbox 都靠 ``form="batch-form"`` 关联到表外表单（避免嵌套表单，
+       见 ``test_server_web_nested_forms.py``）。
+    """
+    alpha = world["alpha"]
+    _make_target(alpha, "甲系统-门户")
+    _make_target(alpha, "甲系统-接口", url="https://api.example.com/health")
+    _login_as(server_client, "alice")
+    page = server_client.get(_list_url(alpha))
+    assert page.status_code == 200
+
+    html = page.text
+    assert 'class="batch-bar"' in html, "缺少批量工具栏"
+    assert html.index('class="batch-bar"') < html.index("<table"), "批量工具栏必须在表格上方"
+
+    # 表头全选：有 id、无 name、只渲染一次
+    assert html.count('id="checkAll"') == 1
+    head = re.search(r'<th class="col-check">(.*?)</th>', html, re.S)
+    assert head and 'id="checkAll"' in head.group(1)
+    assert 'name="checkAll"' not in html and 'name="target_id" value="__' not in html
+
+    # 行 checkbox：数量等于数据行数（world 夹具可能已预置检查项，故按 data-target-id 行数比对），
+    # 且全部关联到表外批量表单。注意按 ``<input type="checkbox"`` 计数——页面脚本里还有一处
+    # 字符串形式的 ``'input[name="target_id"]'`` 选择器，裸 count 会把它也算进去。
+    row_count = len(re.findall(r'<tr data-target-id="', html))
+    assert row_count >= 2
+    checkbox_re = r'<input type="checkbox" name="target_id"'
+    assert len(re.findall(checkbox_re, html)) == row_count
+    assert re.search(checkbox_re + r' value="[^"]+"\s*\n?\s*form="batch-form"', html), (
+        "行 checkbox 没有用 form=\"batch-form\" 关联（会退化成嵌套表单）"
+    )
+
+
+def test_batch_script_is_first_party_and_free_of_jinja_interpolation(server_client, world):
+    """批量选择脚本必须**零 Jinja 插值**：脚本体内不得出现任何用户可控文本。
+
+    这是本页 XSS 防线的关键一条——脚本是"可执行上下文"，一旦把 ``row.name`` 之类插进去，
+    autoescape 也救不了（``</script>`` 闭合标签可以提前结束脚本块）。
+    做法：把脚本块整段取出来，断言里面不含任何检查项名称 / URL，且不含模板定界符残留。
+    """
+    alpha = world["alpha"]
+    marker = "ZZ_UNIQUE_NAME_ZZ"
+    _make_target(alpha, marker)
+    _login_as(server_client, "alice")
+    html = server_client.get(_list_url(alpha)).text
+
+    assert BATCH_SELECT_SCRIPT_FINGERPRINT in html, "批量选择脚本缺失"
+    script = html.split(BATCH_SELECT_SCRIPT_FINGERPRINT, 1)
+    # 从指纹往前找到脚本起始，往后找到结束，取整段
+    start = html.rindex("<script", 0, html.index(BATCH_SELECT_SCRIPT_FINGERPRINT))
+    end = html.index("</script>", start)
+    body = html[start:end]
+    assert marker not in body, "脚本里出现了检查项名称（存在注入面）"
+    assert "{{" not in body and "{%" not in body, "脚本里残留 Jinja 定界符"
+    assert len(script) == 2
+
+
+def test_viewer_sees_no_batch_bar_and_no_check_all(server_client, world):
+    """只读访客：既没有批量工具栏，也没有表头全选（与行 checkbox 的处置一致）。"""
+    beta = world["beta"]
+    _make_target(beta, "门户系统-只读")
+    _login_as(server_client, "bob")
+    html = server_client.get(_list_url(beta)).text
+
+    assert 'class="batch-bar"' not in html, "只读访客不该看到批量工具栏"
+    assert 'id="checkAll"' not in html, "只读访客不该看到表头全选"
+    assert 'name="target_id"' not in html, "只读访客不该看到行 checkbox"
+    assert BATCH_SELECT_SCRIPT_FINGERPRINT not in html, "只读访客不该加载批量选择脚本"
+
+
 # ---------- 7. 非成员 / 不存在项目 / 跨项目 target_id：都是同一个 404 ----------
 
 
@@ -1040,19 +1120,33 @@ ALLOWED_INLINE_HANDLERS = {
 }
 
 
-def _assert_only_theme_script(html: str, *, extra_scripts: int = 0) -> None:
+#: 列表页（``project_targets.html``）自带的那段批量选择脚本的**固定指纹**。
+#: 用它替代"按数量计数"，因为计数断言无法区分"模板新增的第一方脚本"与"注入的脚本"——
+#: 模板一加脚本守卫就红，守卫一改宽又可能放过注入。指纹必须足够独特：
+#: ``getElementById("selectedCount")`` 只出现在这一段里，用户自由文本（名称 / URL / 备注）
+#: 不可能**未转义**地渲染成这串（``"`` 会被 autoescape 成 ``&quot;``）。
+BATCH_SELECT_SCRIPT_FINGERPRINT = 'var countEl = document.getElementById("selectedCount");'
+
+
+def _assert_only_theme_script(html: str, *, extra_scripts: int = 0, batch_script: bool = False) -> None:
     """整页只允许 base.html 的两段**第一方**主题脚本 + 页面自带的固定第一方脚本。
 
     2026-11-12 起 base.html 有 ``<head>`` 防 FOUC 脚本 + 尾部切换器各一段；
     2026-11-16 起表单页（``target_form.html``）自带一段固定防抖脚本（``extra_scripts=1``，
-    零 Jinja 插值）。XSS 守卫语义不变：任何被注入的 ``<script``（用户 payload 走了
-    ``|safe``、模板新加脚本……）都会让计数超出预期而变红。
+    零 Jinja 插值）；2026-12-07 起列表页自带一段批量选择脚本（``batch_script=True``，
+    同样零 Jinja 插值，靠 ``BATCH_SELECT_SCRIPT_FINGERPRINT`` 认领）。
+
+    XSS 守卫语义不变：``<script`` 总数仍须等于"预期数"，任何被注入的 ``<script``
+    （用户 payload 走了 ``|safe``、模板新加脚本……）都会让计数超出预期而变红。
     """
-    assert html.count("<script") == 2 + extra_scripts, (
-        f"页面 <script 数量异常（疑似注入）：{html.count('<script')}"
+    expected = 2 + extra_scripts + (1 if batch_script else 0)
+    assert html.count("<script") == expected, (
+        f"页面 <script 数量异常（疑似注入）：{html.count('<script')}，预期 {expected}"
     )
     assert html.count('try{if(localStorage.getItem("iims-theme")') == 1, "缺少 head 防FOUC 主题脚本"
     assert html.count("/* 主题切换") == 1, "缺少尾部主题切换脚本"
+    if batch_script:
+        assert html.count(BATCH_SELECT_SCRIPT_FINGERPRINT) == 1, "缺少批量选择脚本（或指纹被改动）"
 
 
 @pytest.mark.parametrize(
@@ -1080,8 +1174,8 @@ def test_list_name_column_and_aria_label_are_autoescaped(server_client, world, p
 
     # 正向：payload 真的渲染了，且是**转义后**的形态（不是被静默丢掉，那样断言语义就空了）
     assert escaped in page.text, f"名称列没出现转义后的 payload：{escaped!r}"
-    # 反向：整页除第一方主题脚本外没有可执行形态（裸 <script / 裸 <img）
-    _assert_only_theme_script(page.text)
+    # 反向：整页除第一方主题脚本 + 列表页固定的批量选择脚本外没有可执行形态（裸 <script / 裸 <img）
+    _assert_only_theme_script(page.text, batch_script=True)
     assert "<img" not in page.text, "名称列出现可执行的 <img>"
     # 属性位置：真标签上的内联事件处理器只允许模板那两个固定 confirm
     handlers = inline_event_handlers(page.text)

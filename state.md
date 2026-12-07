@@ -13,6 +13,23 @@
 - **浏览器验收**：22 个 Chromium 用例通过。站内消息从首页打开对应轮次报告；普通用户看不到未授权项目的消息，直接访问其报告返回 404。
 - **下一步**：在独立测试群与测试邮箱验收实发效果和链接；本次未部署、未实发。
 
+## 当前工作树交接 · 2026-12-07（17:30，未提交）
+
+- **改动**：应用巡检页（`project_targets.html`）新增**检查项批量选择**——批量工具栏移到表格上方
+  （`.batch-bar`，与告警页同形）、表头全选 `#checkAll`、已选计数 `#selectedCount`（`aria-live`）、
+  无选择时批量按钮 `disabled`、半选态 `indeterminate`、Shift 连选。按钮仍用 `name="op"` +
+  `form="batch-form"` 提交，服务端闭集合校验与审计**零改动**；无 JS 时退化为逐行勾选（旧行为）。
+- **样式**：`.col-check` 选择器从只覆盖 `.grid` 扩到 `.grid, .table`（本页用 `.table`，原先复选框列不居中）。
+- **测试**：`tests/test_server_web_targets.py` 新增 3 例（工具栏/全选渲染、脚本零插值、viewer 无批量控件），
+  并把 `_assert_only_theme_script` 的**纯计数断言**升级为「预期数 + 固定指纹认领」（新增 `batch_script`
+  参数与 `BATCH_SELECT_SCRIPT_FINGERPRINT`），这样模板新增第一方脚本不再误报、注入脚本仍会变红。
+- **已验证**：`tests/test_server_web_targets.py` 41 passed；连同嵌套表单守卫 / 实例页 / 告警页 /
+  包结构 / 版本共 **189 passed, 1 skipped**。
+- **已知噪声**（与本改动无关）：`tests/test_ai_advice.py::test_disabled_by_default_no_network`
+  在改动前同样失败（已 stash 复核）；全量并行跑时 `test_version.py` 等大批 ERROR 是 WorkBuddy shim
+  下临时目录创建受限（见避坑.md 第 14 条），单独运行 20 passed。
+- **下一步**：如需真机验收，在浏览器车道补一条 TC-CFG-010 的自动化用例；本次未提交、未部署。
+
 以下为原交接历史，不代表上述工作树的实时状态。
 
 - **最后更新**：2026-12-07 17:09（自动）

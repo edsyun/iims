@@ -1674,8 +1674,10 @@ td.password-state, td.password-cleared { color: var(--muted); }
   border-top: 1px dashed var(--line); border-bottom: 1px dashed var(--line);
 }
 .batch-bar .btn[disabled] { opacity: 0.45; cursor: not-allowed; }
-.grid .col-check { width: 36px; text-align: center; }
-.grid td.col-check input[type="checkbox"] { vertical-align: middle; }
+/* 复选框列：告警页用 .grid、应用巡检页用 .table，两套类名都要覆盖 */
+.grid .col-check, .table .col-check { width: 36px; text-align: center; }
+.grid td.col-check input[type="checkbox"],
+.table td.col-check input[type="checkbox"] { vertical-align: middle; }
 
 /* ---- 趋势分析页（v1.1）：指标多选 / 趋势卡片 / 聚合统计 ---- */
 .toolbar .metric-check {
