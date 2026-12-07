@@ -383,9 +383,11 @@ def test_preview_entries_open_in_a_new_window_and_downloads_stay_in_place(
     assert 'formtarget="_blank"' in monitoring, "「预览周报」要新开窗口"
     assert 'formtarget="_self"' in monitoring, "「下载 Excel」留在当前窗口"
 
+    # 2026-12-07：按日归档报告段从巡检历史页移除；预览路由本身仍在（Task 3 单独钉）。
     reports = server_client.get(f"/projects/{slug}/reports").text
     archived = f'href="/projects/{slug}/reports/{quote("报告预览_2026-09-18.html")}/preview"'
-    assert archived in reports and f'{archived} target="_blank"' in reports
+    assert archived not in reports
+    assert f'href="/runs/{run_id}/report/preview" target="_blank"' in reports
 
 
 def test_entry_points_link_to_preview_and_download(
@@ -408,10 +410,10 @@ def test_entry_points_link_to_preview_and_download(
     assert f'formaction="/projects/{slug}/monitoring/weekly-report/preview"' in monitoring
     assert f'formaction="/projects/{slug}/monitoring/weekly-report"' in monitoring
 
-    # 历史报告列表页：默认文件名 `报告预览_2026-09-18.html` 认得出日期 ⇒ 会进表格。
-    # 只断言"前缀在"（表格行的完整 href 依赖 urlencode 后的文件名，另有 Task 3 用例钉）。
+    # 巡检历史页现在给的是轮次报告入口 + 批量归档表单（按日报告段已移除）。
     reports = server_client.get(f"/projects/{slug}/reports").text
-    assert f"/projects/{slug}/reports/" in reports, "历史报告页没有出现预览/下载入口"
+    assert f'href="/runs/{run_id}/report/preview"' in reports
+    assert f'action="/projects/{slug}/reports/archive-batch' in reports
 
 
 # ==================== 终审评审：预览页元信息与空主机 inline 头的回归 ====================
