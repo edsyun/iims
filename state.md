@@ -3,6 +3,17 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
+## 当前工作树交接 · 2026-12-07（23:35，巡检历史分页与近7天默认已部署）
+
+- **分支／基线**：`develop` / `2c4f4ab3`（本次开工时工作树干净）。
+- **改动**：按用户截图要求给巡检历史加分页与默认时间窗：
+  - `inspection_runs.py` 抽出 `_history_filter()` 作为**计数与列表唯一过滤口径**；`list_history_runs` 增 `start_date` / `offset`，新增 `count_history_runs()`。
+  - 路由 `GET /projects/{id}/reports` 加 `range`（`7d` 默认 / `30d` / `custom` / `all`）、`page`、`page_size`（默认 20），默认查询近 7 天且日期框回填**今天 -7 天**；旧 `?day=YYYY-MM-DD` 仍按单日精确筛选并自动切到「指定日期」。批量归档回跳保留 `range/day/show_archived`。
+  - 页面加「查询时间」下拉、日期默认值、每页条数、上一页/下一页控件与「第 X / Y 页（共 N 轮）」；分页链接保留筛选参数。
+- **测试**：浏览器 26 passed（新增默认时间窗与翻页真机用例）；离线全量 4031 passed / 1 skipped / 2 deselected，9 failed 均为既有基线噪声；Ruff 与 py_compile 通过。
+- **提交/部署**：`ec348cb6`（功能）+ 本次交接提交，推 `origin/develop` 与 `forgejo/develop`。23:35 重建 `local/iims:2.0.1`（镜像 `fd6cde25`，回退用 `792a5f36`）并 recreate 容器；数据挂 `.devdata/`，未动卷。探针 ok、doctor 8/8（schema 47/47）、冒烟 4/4（无登录凭据故跳过登录类）。
+- **下一步**：真机确认分页与默认时间窗显示；生产环境尚未部署。
+
 ## 当前工作树交接 · 2026-12-07（23:20，巡检历史批量归档已提交并本地部署）
 
 - **分支／基线**：`develop` / `777591e2`（本次开工时工作树干净）。
@@ -76,9 +87,9 @@
 
 以下为原交接历史，不代表上述工作树的实时状态。
 
-- **最后更新**：2026-12-07 23:14（自动）
+- **最后更新**：2026-12-07 23:31（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`293bb806`（`origin/develop` = `7f124431`；自动同步于 2026-12-07 23:14）
+- **HEAD / 远端**：`ec348cb6`（`origin/develop` = `2c4f4ab3`；自动同步于 2026-12-07 23:31）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
