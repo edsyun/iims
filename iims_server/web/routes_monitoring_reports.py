@@ -65,6 +65,7 @@ def _host_detail_response(
     error: str = "",
     days: int = 7,
     page: int = 1,
+    page_size: int = 50,
     agent_command: str = "",
     agent_command_display: str = "",
 ):
@@ -79,9 +80,9 @@ def _host_detail_response(
     后者折行（`<pre>` 里给人看）。两者都为空的含义是"这次没有明文"，不是"折叠"。
     """
     snapshots = _snapshots(scope, conn, project.slug, asset.ip, days)
-    pages = max(1, -(-len(snapshots) // HISTORY_PAGE_SIZE))
+    pages = max(1, -(-len(snapshots) // page_size))
     current = min(page, pages)
-    start = (current - 1) * HISTORY_PAGE_SIZE
+    start = (current - 1) * page_size
 
     summary = host_dao.get_metrics_summary(scope, conn, project.slug, asset.ip)
 
@@ -111,6 +112,7 @@ def _host_detail_response(
         days=days,
         page=current,
         pages=pages,
+        page_size=page_size,
         total_snapshots=len(snapshots),
         snapshots=[
             {
@@ -130,7 +132,7 @@ def _host_detail_response(
                     if spec.is_numeric
                 ],
             }
-            for at, snapshot in snapshots[start : start + HISTORY_PAGE_SIZE]
+            for at, snapshot in snapshots[start : start + page_size]
         ],
         numeric_columns=[
             {"name": spec.name, "label": spec.label}
@@ -153,6 +155,7 @@ def host_detail_page(
     ip: str,
     days: str = Query("7"),
     page: str = Query("1"),
+    page_size: str = Query("50"),
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
@@ -173,6 +176,7 @@ def host_detail_page(
     return _host_detail_response(
         request, conn, scope, project, asset,
         days=window, page=_parse_int(page, 1, low=1, high=_MAX_DAYS),
+        page_size=_parse_int(page_size, 50, low=1, high=200),
     )
 
 

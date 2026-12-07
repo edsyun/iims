@@ -194,6 +194,7 @@ def alerts_page(
     status: str = Query("all"),
     range_: str = Query("7d", alias="range"),
     page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=200),
     flash: str = Query(""),
     conn: sqlite3.Connection = Depends(deps.get_conn),
     scope: Scope = Depends(deps.get_scope),
@@ -225,7 +226,7 @@ def alerts_page(
         start_date=start_date,
         end_date=end_date,
     )
-    offset = (page - 1) * _PAGE_SIZE
+    offset = (page - 1) * page_size
     rows = list_by_filter(
         scope,
         conn,
@@ -234,7 +235,7 @@ def alerts_page(
         status=status_value or None,
         start_date=start_date,
         end_date=end_date,
-        limit=_PAGE_SIZE,
+        limit=page_size,
         offset=offset,
     )
 
@@ -252,7 +253,7 @@ def alerts_page(
         rows=rows,
         total=total,
         page=page,
-        page_size=_PAGE_SIZE,
+        page_size=page_size,
         has_next=offset + len(rows) < total,
         level_value=level_value or "all",
         status_value=status_value or "all",

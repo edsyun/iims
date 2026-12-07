@@ -74,6 +74,7 @@ def todos_page(
     project_id: str,
     status: str = Query("all"),
     page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=200),
     flash: str = Query(""),
     conn: sqlite3.Connection = Depends(deps.get_conn),
     scope: Scope = Depends(deps.get_scope),
@@ -89,7 +90,7 @@ def todos_page(
 
     rows, total = todos_dao.list_todos(
         scope, conn, project_id,
-        status=None if status == "all" else status, page=page, page_size=_PAGE_SIZE,
+        status=None if status == "all" else status, page=page, page_size=page_size,
     )
     return render(
         request,
@@ -98,7 +99,7 @@ def todos_page(
         rows=rows,
         total=total,
         page=page,
-        page_size=_PAGE_SIZE,
+        page_size=page_size,
         status=status,
         status_labels=_STATUS_LABELS,
         kind_labels=todos_dao.SOURCE_KIND_LABELS,

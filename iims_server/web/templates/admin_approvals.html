@@ -73,9 +73,16 @@
   {% endif %}
   {% if history_page > 1 or history_has_next %}
   <nav class="card-actions" aria-label="审批历史分页">
-    {% if history_page > 1 %}<a href="?page={{ history_page - 1 }}">← 上一页</a>{% endif %}
+    {% if history_page > 1 %}<a href="?page_size={{ history_page_size }}&page={{ history_page - 1 }}">← 上一页</a>{% endif %}
     <span class="muted">第 {{ history_page }} 页</span>
-    {% if history_has_next %}<a href="?page={{ history_page + 1 }}">下一页 →</a>{% endif %}
+    {% if history_has_next %}<a href="?page_size={{ history_page_size }}&page={{ history_page + 1 }}">下一页 →</a>{% endif %}
+    <label class="muted">每页
+      <select onchange="window.location='?page_size=' + this.value + '&page=1'">
+        <option value="20"{% if history_page_size == 20 %} selected{% endif %}>20</option>
+        <option value="50"{% if history_page_size == 50 %} selected{% endif %}>50</option>
+        <option value="100"{% if history_page_size == 100 %} selected{% endif %}>100</option>
+      </select>
+    </label>
   </nav>
   {% endif %}
 </section>
