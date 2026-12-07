@@ -22,7 +22,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from typing import Sequence
 
-from . import secretstore
+from . import run_notice, secretstore
 from .dao import inspection_runs as runs_dao
 from .dao import item_results as results_dao
 from .dao import projects as projects_dao
@@ -146,7 +146,8 @@ def send_alert_email(
     conn: sqlite3.Connection,
     run_id: int,
     streak: int = 0,
-    escalate_after: int = 3,
+    escalate_after: int = run_notice.ESCALATE_AFTER,
+    base_url: str | None = None,
 ) -> EmailNotifyOutcome:
     """发送巡检异常告警邮件。
 
@@ -156,6 +157,7 @@ def send_alert_email(
         run_id: 轮次 ID。
         streak: 连续失败次数。
         escalate_after: 升级阈值。
+        base_url: 对外基础地址；为 None 时读取部署配置。
 
     Returns:
         EmailNotifyOutcome：发送结果。
@@ -179,6 +181,7 @@ def send_alert_email(
         streak=streak,
         escalate_after=escalate_after,
         conn=conn,
+        base_url=base_url,
     )
 
     # 发送（告警邮件按 PRD R5 重试：3 次、间隔 5 分钟）
@@ -318,71 +321,26 @@ def _send_via_smtp(
 def _build_alert_email_content(
     *,
     project_name: str,
-    row: dict,
+    row: sqlite3.Row,
     streak: int,
     escalate_after: int,
     conn: sqlite3.Connection,
+    base_url: str | None = None,
 ) -> tuple[str, str]:
-    """构建告警邮件的标题和 HTML 正文。"""
-    from datetime import datetime
-
-    # 统计检查项
-    parts = {"http": 0, "db": 0}
-    for item in results_dao.list_for_run(int(row["id"]), conn=conn):
-        if item["kind"] in parts:
-            parts[item["kind"]] += 1
-    snapshot = results_dao.snapshot_for_run(int(row["id"]), conn=conn) or {}
-    hosts = snapshot.get("hosts") or {}
-
-    # 标题
-    if streak >= escalate_after:
-        subject = f"【IIMS 告警】{project_name} - 连续 {streak} 次巡检异常"
-    else:
-        subject = f"【IIMS 告警】{project_name} - 巡检异常"
-
-    # 正文
-    started_at = row.get("started_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-    run_id = int(row["id"])
-
-    lines = [
-        "<h2>IIMS 智能巡检系统 - 异常告警</h2>",
-        f"<p><strong>项目名称：</strong>{_escape(project_name)}</p>",
-        f"<p><strong>巡检时间：</strong>{_escape(started_at)}</p>",
-        "<p><strong>巡检结论：</strong><span style='color: #C0504D;'>异常</span></p>",
-        "",
-        "<h3>检查项统计</h3>",
-        "<table style='border-collapse: collapse; width: 100%; max-width: 500px;'>",
-        f"<tr style='background-color: #f0f0f0;'>"
-        f"<td style='border: 1px solid #ddd; padding: 8px;'>HTTP 检查项</td>"
-        f"<td style='border: 1px solid #ddd; padding: 8px;'>{parts['http']}</td></tr>",
-        f"<tr>"
-        f"<td style='border: 1px solid #ddd; padding: 8px;'>数据库实例</td>"
-        f"<td style='border: 1px solid #ddd; padding: 8px;'>{parts['db']}</td></tr>",
-    ]
-
-    if hosts:
-        lines.extend([
-            f"<tr style='background-color: #f0f0f0;'>"
-            f"<td style='border: 1px solid #ddd; padding: 8px;'>主机总数</td>"
-            f"<td style='border: 1px solid #ddd; padding: 8px;'>{hosts.get('total', 0)}</td></tr>",
-            f"<tr>"
-            f"<td style='border: 1px solid #ddd; padding: 8px;'>主机成功</td>"
-            f"<td style='border: 1px solid #ddd; padding: 8px;'>{hosts.get('ok', 0)}</td></tr>",
-            f"<tr style='background-color: #f0f0f0;'>"
-            f"<td style='border: 1px solid #ddd; padding: 8px;'>主机预警</td>"
-            f"<td style='border: 1px solid #ddd; padding: 8px;'>{hosts.get('warn', 0)}</td></tr>",
-        ])
-
-    lines.extend([
-        "</table>",
-        "",
-        f"<p><a href='/runs/{run_id}/report' style='color: #2c5aa0;'>查看详细报告</a></p>",
-        "",
-        "<p style='color: #666; font-size: 12px; margin-top: 20px;'>"
-        "此邮件由 IIMS 智能巡检系统自动发送，请勿直接回复。</p>",
-    ])
-
-    return subject, "\n".join(lines)
+    """用统一的失败摘要渲染标题和 HTML 正文。"""
+    headline, details = run_notice.build_summary(
+        row, results_dao.list_for_run(int(row["id"]), conn=conn),
+        project_name=project_name, streak=streak, escalate_after=escalate_after,
+    )
+    subject = f"【IIMS 告警】{headline}"
+    link = run_notice.absolute_link(run_notice.preview_path(row), base_url)
+    cta = (f'<p><a href="{_escape(link)}">查看本轮报告</a></p>' if link else
+           "<p>请到 IIMS 查看巡检记录或运行日志。</p>")
+    body = "".join(f"<li>{_escape(line)}</li>" for line in details)
+    return subject, (
+        f"<h2>{_escape(headline)}</h2><ul>{body}</ul>{cta}"
+        "<p>此邮件由 IIMS 智能巡检系统自动发送，请勿直接回复。</p>"
+    )
 
 
 def _build_test_email_html(config: SmtpConfig, recipients: Sequence[str]) -> str:
@@ -531,7 +489,7 @@ def build_threshold_alert_html(
                   <td>
                     <p style="margin:0 0 4px; font-size:11px; letter-spacing:2px; text-transform:uppercase; color:#8a99ad;">IIMS 智能巡检系统</p>
                     <h1 style="margin:0; font-size:20px; font-weight:700; color:#1a2434;">
-                      {_escape(style['level_label'])}告警
+                      {_escape(project_name)} · {_escape(style['level_label'])}告警｜{_escape(object_name)} · {_escape(metric_name)}
                     </h1>
                   </td>
                   <td align="right" valign="top">
@@ -677,12 +635,12 @@ def send_threshold_alert_email(
         current_value=current_value,
         threshold_value=threshold_value,
         trigger_time=trigger_time,
-        detail_url=detail_url,
+        detail_url=detail_url or run_notice.absolute_link(f"/projects/{slug}/alerts"),
         system_version=version_string(),
     )
 
     style = ALERT_LEVEL_STYLES.get(level, ALERT_LEVEL_STYLES["warning"])
-    subject = f"【IIMS {style['level_label']}】{project_name} - {object_name} {metric_name}超阈值"
+    subject = f"【IIMS {style['level_label']}】{project_name}｜{object_name} · {metric_name}异常"
 
     try:
         _send_via_smtp(config, subject, html_body, retries=SMTP_RETRY_ATTEMPTS)

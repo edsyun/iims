@@ -113,13 +113,19 @@ def run_cli(args: list[str], env: dict) -> None:
 
 
 @pytest.fixture(scope="session")
-def live_server(tmp_path_factory):
+def live_server_workdir(tmp_path_factory):
+    """仅供浏览器车道预置不触发采集的临时数据。"""
+    return tmp_path_factory.mktemp("browser-live")
+
+
+@pytest.fixture(scope="session")
+def live_server(live_server_workdir):
     """起一个**真** uvicorn（回环 + 空闲端口 + 临时数据目录 + 单 worker），返回 base_url。
 
     session 级：服务只起一次（起服务比起浏览器还慢）；用例之间靠"各建各的项目"隔离数据。
     """
     pytest.importorskip("uvicorn")
-    workdir = tmp_path_factory.mktemp("browser-live")
+    workdir = live_server_workdir
     env = child_env(workdir)
     # 初始化：数据目录 + 库 + 密钥 + 首个超管
     run_cli(["init", "--username", ADMIN_USERNAME], env)

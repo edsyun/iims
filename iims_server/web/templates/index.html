@@ -81,12 +81,21 @@
     <div class="card-h">
       <div class="ci" aria-hidden="true">✦</div>
       <h2>系统消息</h2>
-      <div class="hint">服务端自检 · 每 5 分钟刷新</div>
-      <span class="portal-badge{% if message_box.total %} badge-orange{% endif %}">{{ message_box.total }}</span>
+      <div class="hint">巡检异常与服务端自检</div>
+      <span class="portal-badge{% if message_box.display_total %} badge-orange{% endif %}">{{ message_box.display_total }}</span>
     </div>
     <div class="card-b">
-      {% if message_box.rows %}
+      {% if message_box.run_rows or message_box.rows %}
       <ul class="portal-items">
+        {% for item in message_box.run_rows %}
+        <li class="portal-msg">
+          <div>
+            <strong>{{ item.message }}</strong>
+            {% for line in item.details %}<div><small class="portal-proj">{{ line }}</small></div>{% endfor %}
+            {% if item.href %}<a href="{{ (context_path or '') + item.href }}">查看本轮报告</a>{% endif %}
+          </div>
+        </li>
+        {% endfor %}
         {% for item in message_box.rows %}
         <li class="portal-msg">
           {% if item.href %}<a href="{{ (context_path or '') + item.href }}">{{ item.message }}</a>{% else %}<span>{{ item.message }}</span>{% endif %}
@@ -94,7 +103,7 @@
         </li>
         {% endfor %}
       </ul>
-      <div class="insight">共 <b>{{ message_box.total }}</b> 条未恢复的系统异常{% if message_box.total > (message_box.rows | length) %}，仅列前 {{ message_box.rows | length }} 条{% endif %}；仅展示与你可见范围相关的内容。</div>
+      <div class="insight">最近巡检异常项目 <b>{{ message_box.run_total }}</b> · 未恢复的系统异常 <b>{{ message_box.total }}</b>；仅展示与你可见范围相关的内容。</div>
       {% else %}
       <div class="empty"><span class="ei">✦</span>系统运行正常，没有未恢复的异常</div>
       {% endif %}

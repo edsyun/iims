@@ -27,6 +27,8 @@ from iims_server.core.models import InspectionReport, Target, TargetCheck  # noq
 from iims_server import db, paths, self_check  # noqa: E402
 from iims_server.dao import (  # noqa: E402
     alert_records as alerts_dao,
+    inspection_runs as runs_dao,
+    item_results as results_dao,
     memberships as grants,
     ops_todo as todos_dao,
     projects as projects_dao,
@@ -309,6 +311,31 @@ def test_message_box_hides_unknown_key_shapes_from_regular_users(server_conn):
         all_scope(), server_conn, is_superadmin=True
     )
     assert super_box["total"] == 1
+
+
+def test_portal_run_messages_use_latest_failure_and_respect_project_scope(world, login, server_client):
+    with db.connect(paths.db_file()) as conn:
+        ids = {}
+        for slug, label in (("p-alpha", "甲异常接口"), ("p-beta", "乙异常接口")):
+            run_id = runs_dao.create(slug=slug, kind="http", triggered_by="alice", conn=conn)
+            conn.execute("UPDATE inspection_run SET status='fail', report_path='test.html' WHERE id=?", (run_id,))
+            results_dao.replace_for_run(run_id, [{
+                "kind": "http", "name": label, "verdict": "fail", "detail": {"http_status": 503},
+            }], conn=conn)
+            ids[slug] = run_id
+
+    login("alice", world["password"])
+    page = server_client.get("/").text
+    assert "甲项目 · 巡检异常｜1 项失败 · 连续 1 轮" in page
+    assert "甲异常接口 — 检查失败（HTTP 503）" in page
+    assert f'/runs/{ids["p-alpha"]}/report/preview">查看本轮报告' in page
+    assert "乙异常接口" not in page and "乙项目 · 巡检异常" not in page
+
+    with db.connect(paths.db_file()) as conn:
+        success = runs_dao.create(slug="p-alpha", kind="http", triggered_by="alice", conn=conn)
+        conn.execute("UPDATE inspection_run SET status='ok' WHERE id=?", (success,))
+
+    assert "甲异常接口" not in server_client.get("/").text
 
 
 # ---------- 迁移 0036 与 User 模型 --------------------------------------------------

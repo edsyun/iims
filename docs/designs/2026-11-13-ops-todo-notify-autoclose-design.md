@@ -80,7 +80,7 @@ ALTER TABLE ops_todo ADD COLUMN notified_at TEXT NOT NULL DEFAULT '';
 
 ### 3.4 已知代价（照第二稿 D4 如实声明 + 本稿新增一条）
 
-同一 fail 项可能惊动三条链路：轮次异常通知（3h 抑制）、主动告警邮件（12h）、
+同一 fail 项可能惊动三条链路：轮次异常通知（24h 抑制）、主动告警邮件（12h）、
 待办通知（仅 insert 事件）。缓解：①只在 insert 时发；②12h 跨行继承抑制
 （本稿新增，覆盖 flappy 场景——第二稿靠 reopen 行保留 `notified_at` 达成同样效果）；
 ③文案前缀「运维待办」可区分；④三条链路抑制状态互不读写。

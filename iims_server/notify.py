@@ -8,7 +8,7 @@
 （`_is_latest_completed` 判定）。这条同时让"服务停了一天、恢复后补推"只推一条。
 
 **连续失败升级**：从该轮往前数连续的 `fail` 次数（`_consecutive_failures`），达到
-`ESCALATE_AFTER` 时在文案开头加一句"⚠️ 连续 N 次异常"——设计 §8.2 要的"连续 3 次失败升级"。
+`ESCALATE_AFTER` 时在飞书和邮件的正文增加「请尽快处理」提示。
 
 **通知抑制窗口**：同一项目在 `SUPPRESS_WINDOW_HOURS` 小时内已有失败轮次且**通知实际发出**
 （`notified_at` 非空）时，抑制本轮通知。发送失败不据此抑制——否则持续故障 + 一次发送
@@ -30,9 +30,9 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from iims_server.core.share import ShareError, send_feishu_webhook
+from iims_server.core.share import send_feishu_card, send_feishu_webhook
 
-from . import email_notify
+from . import email_notify, run_notice
 from .dao import inspection_runs as runs_dao
 from .dao import item_results as results_dao
 from .dao import projects as projects_dao
@@ -44,20 +44,19 @@ __all__ = ["ESCALATE_AFTER", "SUPPRESS_WINDOW_HOURS", "NotifyOutcome", "run_comp
 _logger = logging.getLogger(__name__)
 
 #: 连续失败到几次算"升级"（设计 §8.2）。
-ESCALATE_AFTER = 3
+ESCALATE_AFTER = run_notice.ESCALATE_AFTER
 
 #: 通知抑制窗口（小时）。同一项目在此窗口内已有失败轮次且通知实际发出时，抑制本轮通知。
-#: 与 alert_engine 的抑制窗口同口径（可配置常量），但时长更短（3h vs 12h），因为小时级
-#: 巡检需要更快感知恢复。上线后可调。
-SUPPRESS_WINDOW_HOURS = 3
+SUPPRESS_WINDOW_HOURS = 24
 
 #: 部署级基础地址（`IIMS_BASE_URL`，如 `https://iims.example`）。**按调用时读环境变量**：
-#: 与 `paths.py` 的环境变量同一条约定（路径/地址不模块级固化）。留空 ⇒ 用相对路径，
-#: 群里点开仍能跳到同一台机器的报告页。
-BASE_URL_ENV = "IIMS_BASE_URL"
+#: 轮次外部通知只认合法绝对地址。
+BASE_URL_ENV = run_notice.BASE_URL_ENV
+FEISHU_RUN_FORMAT_ENV = "IIMS_FEISHU_RUN_FORMAT"
 
 #: 走飞书发送的实现（测试注入点：测试**绝不**发真实 webhook，AGENTS.md §2 第 2 条）。
 _send_feishu = send_feishu_webhook
+_send_feishu_card = send_feishu_card
 
 
 @dataclass(frozen=True)
@@ -86,8 +85,8 @@ def run_completed(
     Args:
         run_id: 轮次 id。
         conn: 数据库连接（执行器 worker 自己那条）。
-        send: 发送实现，签名 ``(webhook_url, text) -> None``；``None`` = 真发飞书。
-        base_url: 报告链接前缀；``None`` = 读 ``IIMS_BASE_URL``，再留空则用相对路径。
+        send: 注入纯文本发送器 ``(webhook_url, text) -> None``；``None`` = 按部署配置发送。
+        base_url: 飞书预览链接前缀；``None`` = 读 ``IIMS_BASE_URL``，无有效地址不挂链接。
 
     Returns:
         :class:`NotifyOutcome`；**任何异常都在这里收敛**，绝不外抛。
@@ -119,7 +118,7 @@ def _run_completed(run_id, *, conn, send, base_url) -> NotifyOutcome:
         return NotifyOutcome(sent=False, reason="后面还有更新的轮次，这一条不再推送")
 
     slug = row["project_slug"]
-    streak = _consecutive_failures(slug, run_id, conn=conn)
+    streak = runs_dao.consecutive_failures(internal_scope(), slug, run_id, conn=conn)
 
     # 抑制窗口检查：同一项目在窗口内已有失败轮次且通知实际发出时，抑制本轮通知。
     # 发送失败（notified_at 为空）不据此抑制——否则持续故障 + 一次发送失败会导致长时间静默。
@@ -135,24 +134,21 @@ def _run_completed(run_id, *, conn, send, base_url) -> NotifyOutcome:
     # 飞书通知
     feishu_sent = False
     feishu_reason = ""
-    webhook, reason = _webhook_for(slug, conn=conn)
-    if webhook:
-        text = _message(row, streak=streak, conn=conn, base_url=base_url)
-        sender = send or _send_feishu
-        try:
-            sender(webhook, text)
+    try:
+        webhook, feishu_reason = _webhook_for(slug, conn=conn)
+        if webhook:
+            _send_run_feishu(webhook, row, streak=streak, conn=conn, base_url=base_url, send=send)
             feishu_sent = True
             feishu_reason = "已推送"
-        except (ShareError, Exception) as exc:  # noqa: BLE001
-            feishu_reason = f"飞书发送失败：{exc}"
-    else:
-        feishu_reason = reason
+    except Exception as exc:  # noqa: BLE001 —— 飞书组装或发送失败不影响邮件
+        _logger.warning("轮次 #%s 飞书通知失败：%s", run_id, type(exc).__name__)
+        feishu_reason = "发送失败，请检查飞书机器人配置或网络"
 
     # 邮件通知
     email_sent = False
     email_reason = ""
     email_outcome = email_notify.send_alert_email(
-        slug, conn=conn, run_id=run_id, streak=streak, escalate_after=ESCALATE_AFTER
+        slug, conn=conn, run_id=run_id, streak=streak, escalate_after=ESCALATE_AFTER, base_url=base_url
     )
     email_sent = email_outcome.sent
     email_reason = email_outcome.reason
@@ -203,29 +199,6 @@ def _is_latest_completed(slug: str, run_id: int, *, conn: sqlite3.Connection) ->
     return latest is not None and int(latest["id"]) == int(run_id)
 
 
-def _consecutive_failures(slug: str, run_id: int, *, conn: sqlite3.Connection) -> int:
-    """从这一轮往前数连续的 `fail` 次数（中间有 `ok` 就停）。
-
-    **按 `id` 倒序**而不是时间戳：同一秒内的顺序不确定（与 `audit.list_recent` 同一条理由）。
-    只数 `ok` / `fail` 两种终态：`stopped` / `skipped` 既不算失败也不算"正常跑过"，
-    直接**中断计数**（用户主动停止之后的失败，不该继承停止之前的连续次数）。
-
-    **被抑制的轮次不打断连续失败计数**：抑制的是"发不发通知"，不是"连不连续"。
-    这里的计数基于 `status`，与抑制逻辑无关。
-    """
-    rows = conn.execute(
-        "SELECT id, status FROM inspection_run WHERE project_slug = ? AND id <= ? "
-        "AND status IN ('ok','fail','stopped','skipped') ORDER BY id DESC",
-        (slug, run_id),
-    ).fetchall()
-    streak = 0
-    for row in rows:
-        if row["status"] != "fail":
-            break
-        streak += 1
-    return streak
-
-
 def _is_suppressed(slug: str, *, conn: sqlite3.Connection) -> tuple[bool, str]:
     """检查该项目在抑制窗口内是否已有失败轮次且通知实际发出。
 
@@ -260,41 +233,39 @@ def _mark_notified(run_id: int, *, conn: sqlite3.Connection) -> None:
     )
 
 
-def _message(row, *, streak: int, conn: sqlite3.Connection, base_url: str | None) -> str:
-    """通知正文（纯文本）：结论 + 各部分计数 + 报告链接。
-
-    计数从**逐项结果**数出来（不是从 `kind` 猜）：一键巡检一轮里 HTTP 与数据库都在。
-    """
+def _failure_summary(row, *, streak: int, conn: sqlite3.Connection) -> tuple[str, list[str]]:
     slug = row["project_slug"]
     project = projects_dao.get(internal_scope(), conn, slug)
-    name = project.name if project is not None else slug
-    parts = {"http": 0, "db": 0}
-    for item in results_dao.list_for_run(int(row["id"]), conn=conn):
-        if item["kind"] in parts:
-            parts[item["kind"]] += 1
-    snapshot = results_dao.snapshot_for_run(int(row["id"]), conn=conn) or {}
-    hosts = (snapshot.get("hosts") or {})
-
-    lines = []
-    if streak >= ESCALATE_AFTER:
-        lines.append(f"⚠️ 连续 {streak} 次巡检异常，请尽快处理")
-    lines.append(f"【IIMS 巡检异常】{name}")
-    lines.append(f"结论：异常（{row['started_at']}）")
-    lines.append(f"HTTP 检查项 {parts['http']} · 数据库实例 {parts['db']}", )
-    if hosts:
-        lines.append(
-            f"主机 {hosts.get('total', 0)} 台"
-            f"（成功 {hosts.get('ok', 0)} · 预警 {hosts.get('warn', 0)}"
-            f" · 未采集 {hosts.get('unseen', 0)}）"
-        )
-    link = _report_link(int(row["id"]), base_url)
-    if link:
-        lines.append(f"报告：{link}")
-    return "\n".join(lines)
+    return run_notice.build_summary(
+        row, results_dao.list_for_run(int(row["id"]), conn=conn),
+        project_name=project.name if project is not None else slug,
+        streak=streak, escalate_after=ESCALATE_AFTER,
+    )
 
 
-def _report_link(run_id: int, base_url: str | None) -> str:
-    """报告链接：``<base>/runs/<id>/report``；没配 base_url 就给相对路径。"""
-    base = (base_url if base_url is not None else os.environ.get(BASE_URL_ENV, "")).strip()
-    path = f"/runs/{run_id}/report"
-    return f"{base.rstrip('/')}{path}" if base else path
+def _build_run_card(headline: str, lines: list[str], link: str) -> dict:
+    return {
+        "header": {"template": "red", "title": {"tag": "plain_text", "content": headline}},
+        "elements": [
+            {"tag": "div", "text": {"tag": "plain_text", "content": "\n".join(lines)}},
+            {"tag": "action", "actions": [{
+                "tag": "button", "type": "primary", "url": link,
+                "text": {"tag": "plain_text", "content": "查看本轮报告"},
+            }]},
+        ],
+    }
+
+
+def _send_run_feishu(webhook, row, *, streak, conn, base_url, send) -> None:
+    headline, lines = _failure_summary(row, streak=streak, conn=conn)
+    link = run_notice.absolute_link(run_notice.preview_path(row), base_url)
+    if link and send is None and os.environ.get(FEISHU_RUN_FORMAT_ENV, "").strip() == "card":
+        try:
+            card = _build_run_card(headline, lines, link)
+        except (TypeError, ValueError) as exc:
+            _logger.warning("轮次 #%s 飞书卡片构建失败：%s", row["id"], type(exc).__name__)
+        else:
+            _send_feishu_card(webhook, card)
+            return
+    action = f"查看本轮报告：{link}" if link else "请到 IIMS 查看巡检记录或运行日志"
+    (send or _send_feishu)(webhook, "\n".join([headline, *lines, action]))
