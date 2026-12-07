@@ -1,0 +1,6 @@
+# graphify 语料排除规则
+# pytest 临时工作目录（整份源码副本，属重复噪声）
+.tmp_test/
+# 构建产物与缓存
+dist/
+iims.egg-info/
