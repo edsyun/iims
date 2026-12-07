@@ -151,6 +151,7 @@ class _FakeOutcome:
 
 
 def test_pipeline_counts_and_persists(server_project, server_conn, monkeypatch):
+    """证书剩余天数仅展示，不计入告警（2026-12-07 变更）。"""
     monkeypatch.setattr(
         alert_engine.email_notify, "send_threshold_alert_email",
         lambda *args, **kwargs: _FakeOutcome(),
@@ -159,19 +160,17 @@ def test_pipeline_counts_and_persists(server_project, server_conn, monkeypatch):
         server_conn, server_project.slug, 1, {"hosts": []}, db_report=None,
         http_results=[_check(5.0)],
     )
-    assert result["checked"] == 1
-    assert result["notified"] == 1
+    assert result["checked"] == 1  # http_results 仍计入 checked
+    assert result["notified"] == 0  # 但证书告警不再触发
     rows = server_conn.execute(
         "SELECT ip, metric, level, notified FROM alert_records WHERE scope = ?",
         (server_project.slug,),
     ).fetchall()
-    assert [(r["ip"], r["metric"], r["level"]) for r in rows] == [
-        ("门户", "cert_days_left", "critical"),
-    ]
+    assert rows == []
 
 
 def test_suppression_second_run(server_project, server_conn, monkeypatch):
-    """同一（目标, 指标, 级别）12h 抑制窗口内第二轮只记不发（复用既有流水线）。"""
+    """证书告警已停用：轮次流水线不再生成证书告警记录。"""
     monkeypatch.setattr(
         alert_engine.email_notify, "send_threshold_alert_email",
         lambda *args, **kwargs: _FakeOutcome(),
@@ -184,9 +183,9 @@ def test_suppression_second_run(server_project, server_conn, monkeypatch):
         )
 
     first = run_once()
-    assert first["notified"] == 1
+    assert first["notified"] == 0
     second = run_once()
-    assert second["suppressed"] == 1
+    assert second["suppressed"] == 0
     assert second["notified"] == 0
 
 

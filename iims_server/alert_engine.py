@@ -36,15 +36,14 @@
     条件判据（副本基线、入口后端、Pending 超时、PVC 丢失/水位等）——阈值比较已在
     `k8s_verdict` 做过，这里只做「落记录 + 抑制窗口 + 发邮件」；
   - **已判 `fail` 的集群整体跳过**：轮次异常通知已负责。
-- HTTP 证书剩余天数（2026-11-13 证书告警设计，v1.2 起）：
+- HTTP 证书剩余天数（2026-11-13 证书告警设计，v1.2 起；**2026-12-07 改为仅展示，不计入告警**）：
   - 唯一指标 `cert_days_left`（数据源 `TargetCheck.cert_days_left`，checkers 第 5 步
     无条件采集——verify=False 与链路通模式都填充），**lower-is-worse**：
     `value <= threshold` 触发；缺档整档跳过（`get_threshold_or_none`——80.0 兜底在
     lower-is-worse 下等于「80 天内全部 critical」，不是任何人的决定）；
-  - **外科式跳过**：仅跳「证书过期 ∧ verdict=fail」（非链路模式下过期必然置 fail，
-    该现象已由轮次异常通知负责，双发是 F-01）；其余 fail 目标（如 HTTP 500）的
-    证书照常检测——故障与临期是两个现象；
-  - 对象标识（`AlertTrigger.ip`）是**目标名**（`Target.name`，项目内唯一）。
+  - **2026-12-07 变更**：`process_alerts_for_run` 不再调用 `check_http_cert_alerts`，
+    证书剩余天数仅在巡检报告中展示，不生成告警记录、不发告警邮件；
+  - `check_http_cert_alerts` 函数保留供单测验证，内部逻辑不变。
 
 **告警级别**：
 - warning：指标超过警戒阈值（如磁盘 70%）
@@ -738,7 +737,8 @@ def process_alerts_for_run(
     triggers.extend(check_flink_alerts(scope, conn, project_id, flink_results))
     triggers.extend(check_rocketmq_alerts(scope, conn, project_id, rocketmq_results))
     triggers.extend(check_k8s_alerts(scope, conn, project_id, k8s_results))
-    triggers.extend(check_http_cert_alerts(scope, conn, project_id, http_results))
+    # 证书剩余天数仅展示，不计入告警（2026-12-07 需求变更）
+    # triggers.extend(check_http_cert_alerts(scope, conn, project_id, http_results))
 
     for trigger in triggers:
         result["triggered"] += 1
