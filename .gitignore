@@ -68,6 +68,8 @@ AGENTS.md.backup.*
 
 # pytest 临时产物（报告 json / 截图 png），一次性调试目录
 /.pytest-tmp/
+# 会写盘的服务端用例把整份数据目录（含 etc/secret.key）建在这里：整份源码副本，绝不可入库
+/.tmp_test/
 # 沙箱里跑 pytest 时显式指定的 TMPDIR 残骸（名字带数字后缀的那几个变体），同样是调试产物
 /.pytest_tmp*/
 /backup/
