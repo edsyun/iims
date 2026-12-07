@@ -4,16 +4,17 @@
 {% block content %}
 <h1>巡检历史</h1>
 {{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
+{% if flash %}<div class="alert ok">{{ flash }}</div>{% endif %}
 
-{# 按日筛选：下面两节（轮次 + 归档报告）共用同一个 ?day=；日期坏值在路由层已收成"没筛"。
-   表单形态与 sync_check.html 的轮次筛选同款（type=date + 筛选 + 「全部」清除链接）。 #}
+{# 日期与「显示已归档」共用同一 GET 表单；坏日期在路由层已收成"没筛"。 #}
 {% set reports_url = (context_path or '') + '/projects/' ~ project.slug ~ '/reports' %}
 <form method="get" action="{{ reports_url }}" class="toolbar">
   <label>日期
     <input type="date" name="day" value="{{ history_day }}">
   </label>
+  <label><input type="checkbox" name="show_archived" value="1"{% if show_archived %} checked{% endif %}> 显示已归档</label>
   <button type="submit">筛选</button>
-  {% if history_day %}<a class="btn" href="{{ reports_url }}">全部</a>{% endif %}
+  {% if history_day or show_archived %}<a class="btn" href="{{ reports_url }}">全部</a>{% endif %}
 </form>
 
 <section class="card">
@@ -22,26 +23,39 @@
     {% if runs %}<span class="tag tag-muted">{{ runs | length }} 轮</span>{% endif %}
   </div>
   <p class="muted">
-    项目的每一轮巡检（含运行中 / 已停止 / 已跳过）。每轮的报告**单独留存**、
-    当天重跑也不会互相覆盖；按日合并的那份归档报告在下面第二节。
+    项目的每一轮巡检（含运行中 / 已停止 / 已跳过）。每轮报告**单独留存**、当天重跑也不会互相覆盖；
+    默认不显示已归档轮次，勾选「显示已归档」可查看。
     {% if not history_day %}未选日期时显示最近 50 轮，选日期可看更早的某一天。{% endif %}
   </p>
+
+  {% if can_manage %}
+  <div class="batch-bar" id="runsBatchBar">
+    <span class="muted" aria-live="polite">已选 <b id="selectedCount">0</b> 条</span>
+    <button type="submit" form="runs-batch-form" class="btn" data-batch-op>批量归档</button>
+  </div>
+  {% endif %}
+
   {% if runs %}
   <div class="tbl-wrap">
   <table class="table">
     <thead>
-      <tr><th>开始时间</th><th>类型</th><th>状态</th><th>发起人</th><th class="col-actions">操作</th></tr>
+      <tr>
+        {% if can_manage %}<th class="col-check"><input type="checkbox" id="checkAll" aria-label="全选本页"></th>{% endif %}
+        <th>开始时间</th><th>类型</th><th>状态</th><th>发起人</th><th class="col-actions">操作</th>
+      </tr>
     </thead>
     <tbody>
       {% for run in runs %}
       <tr>
+        {% if can_manage %}<td class="col-check"><input type="checkbox" name="run_ids" value="{{ run.id }}" form="runs-batch-form" aria-label="选择第 {{ run.id }} 轮"></td>{% endif %}
         <td class="mono">{{ run.started_at | format_datetime }}</td>
         <td>{% if run.kind == 'http' %}<span class="tag">HTTP 巡检</span>{% else %}<span class="tag">数据库巡检</span>{% endif %}</td>
-        {# 五态徽标与轮次详情页（run_detail.html）逐字同款 #}
+        {# 六态徽标与轮次详情页（run_detail.html）逐字同款 #}
         <td>{% if run.status == 'running' %}<span class="status-pill status-warn">运行中</span>
             {% elif run.status == 'ok' %}<span class="status-pill status-ok">正常</span>
             {% elif run.status == 'fail' %}<span class="status-pill status-fail">异常</span>
             {% elif run.status == 'stopped' %}<span class="status-pill">已停止</span>
+            {% elif run.status == 'archived' %}<span class="status-pill">已归档</span>
             {% else %}<span class="status-pill">已跳过</span>
             {% endif %}
         </td>
@@ -50,7 +64,7 @@
         <td class="actions">
           <a href="{{ (context_path or '') + '/runs/' ~ run.id }}">详情</a>
           {# 报告链接只给 ok/fail：下载口是"先从 DB 重建、再回落磁盘"，
-             skipped / running 拿不出报告（stopped 同理），不给死链 #}
+             skipped / running / archived 拿不出报告（stopped 同理），不给死链 #}
           {% if run.status in ('ok', 'fail') %}
           · <a href="{{ (context_path or '') + '/runs/' ~ run.id ~ '/report/preview' }}" target="_blank" rel="noopener">报告</a>
           {% endif %}
@@ -62,46 +76,64 @@
   </div>
   {% elif history_day %}
   <p class="muted">该日期没有巡检轮次——换一天，或点「全部」看最近 50 轮。</p>
+  {% elif show_archived %}
+  <p class="muted">该项目没有已归档的巡检轮次。</p>
   {% else %}
   <p class="muted">该项目还没有巡检轮次。</p>
   {% endif %}
-</section>
 
-<section class="card">
-  <div class="card-header">
-    <h2>按日归档报告</h2>
-    {% if reports %}<span class="tag tag-muted">{{ reports | length }} 份</span>{% endif %}
-  </div>
-  <p class="muted">
-    每天一份的合并报告（桌面端迁移过来的历史报告就是这种命名，整目录拷进
-    <span class="mono">reports/{{ project.slug }}/</span> 即可）：每天重跑会覆盖当天这份文件；
-    想看某一轮的原始结果请到上面轮次表里的「报告」。
-  </p>
-  {% if reports %}
-  <div class="tbl-wrap">
-  <table class="table">
-    <thead>
-      <tr><th>日期</th><th>文件</th><th>大小</th><th class="col-actions">操作</th></tr>
-    </thead>
-    <tbody>
-      {% for report in reports %}
-      <tr>
-        <td class="mono"><strong>{{ report.date }}</strong></td>
-        <td class="mono">{{ report.name }}</td>
-        <td class="muted">{{ report.size_kb }} KB</td>
-        <td class="actions">
-          <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/reports/' ~ (report.name | urlencode) ~ '/preview' }}" target="_blank" rel="noopener">预览</a>
-          · <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/reports/' ~ (report.name | urlencode) }}">下载</a>
-        </td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  </div>
-  {% elif history_day %}
-  <p class="muted">该日期没有按日归档的报告（当天没跑巡检，或只有轮次记录没有落盘文件）。</p>
-  {% else %}
-  <p class="muted">该项目还没有按日归档的历史报告。</p>
+  {% if can_manage %}
+  {# 批量表单只放 CSRF，且与表格**平级**：避开 HTML5 form element pointer 嵌套缺陷。
+     checkbox 字段名必须与路由的 run_ids 逐字一致，否则提交空列表只回 flash（避坑 24）。
+     脚本必须放在表格**之后**——放前面时 boxes 还是空集，全选监听根本不会挂上。 #}
+  <form id="runs-batch-form" method="post" action="{{ reports_url }}/archive-batch?day={{ history_day }}{% if show_archived %}&show_archived=1{% endif %}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  </form>
+  {# 全选 / 半选 / 已选计数 / 无选择禁用 / Shift 连选；脚本零 Jinja 插值，无 JS 时退化为逐行勾选。 #}
+  <script>
+  (function () {
+    var checkAll = document.getElementById("checkAll");
+    var countEl = document.getElementById("selectedCount");
+    var boxes = Array.prototype.slice.call(
+      document.querySelectorAll('input[name="run_ids"][form="runs-batch-form"]')
+    );
+    var buttons = Array.prototype.slice.call(document.querySelectorAll("[data-batch-op]"));
+    if (!checkAll || boxes.length === 0) {
+      buttons.forEach(function (b) { b.disabled = true; });
+      return;
+    }
+
+    var anchor = -1;
+    function sync() {
+      var n = 0;
+      for (var i = 0; i < boxes.length; i += 1) if (boxes[i].checked) n += 1;
+      if (countEl) countEl.textContent = String(n);
+      for (var j = 0; j < buttons.length; j += 1) buttons[j].disabled = n === 0;
+      checkAll.checked = n === boxes.length;
+      checkAll.indeterminate = n > 0 && n < boxes.length;
+    }
+
+    checkAll.addEventListener("change", function () {
+      for (var i = 0; i < boxes.length; i += 1) boxes[i].checked = checkAll.checked;
+      anchor = -1;
+      sync();
+    });
+
+    boxes.forEach(function (box, index) {
+      box.addEventListener("click", function (event) {
+        if (event.shiftKey && anchor >= 0 && anchor !== index) {
+          var start = Math.min(anchor, index);
+          var end = Math.max(anchor, index);
+          for (var i = start; i <= end; i += 1) boxes[i].checked = box.checked;
+        }
+        anchor = index;
+        sync();
+      });
+    });
+
+    sync();
+  })();
+  </script>
   {% endif %}
 </section>
 {% endblock %}

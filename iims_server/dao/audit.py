@@ -201,6 +201,7 @@ ACTION_LABELS: dict[str, str] = {
     "claim_ops_todo": "认领运维待办",
     "resolve_ops_todo": "关闭运维待办",
     "archive_ops_todo_batch": "批量归档运维待办",
+    "archive_runs_batch": "批量归档巡检轮次",
     # OpenAPI Token（迁移 0031，`routes_home.py` /me 自助管理）：创建 / 吊销。
     # `detail` 只记名称与**前缀**（明文与哈希绝不落审计）；全局动作、project_id 为空，
     # 不要求 user_id + ip（但实现带 user_id——是谁的令牌）。

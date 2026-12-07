@@ -5,8 +5,9 @@
 - **读函数**（``get`` / ``latest_completed``）：``scope`` 是第一个位置参数且无默认值
   （``tests/test_server_memberships.py`` 的元用例遍历整个 ``dao/`` 钉住它）。
 - **写函数**（``create`` / ``mark_skipped`` / ``update_progress`` / ``request_stop`` /
-  ``mark_orphan_fail``）：**不接 scope**——调用方是执行器或调度器（已经内部许可）；
-  路由层直连 DB 写本表的场景**不存在**（设计 §5.0 "唯一路径"）。
+  ``mark_orphan_fail``）：**不接 scope**——调用方是执行器或调度器（已经内部许可）。
+  唯一例外是巡检历史页的 ``archive_batch``：它由**人工治理动作**触发，行级过滤必须走
+  DAO（AGENTS §2 第 9 条），所以带 `scope` 且排在第一位。
 
 行级过滤语义：``get`` 越权 → ``PermissionError``（继承自 ``Scope.allows`` 的拒绝；
 路由层已有"越权 → 404"的统一处理器，与 TargetNotFoundError 同款对外字节一致）。
@@ -42,6 +43,7 @@ __all__ = [
     "consecutive_failures",
     "latest_running",
     "recent_completed_runs",
+    "archive_batch",
     "list_history_runs",
     "list_stuck",
     "mark_orphan_fail",
@@ -382,6 +384,37 @@ def list_history_runs(
         + " ORDER BY started_at DESC, id DESC LIMIT ?",
         [*params, f"{day}T00:00:00", f"{next_day}T00:00:00", limit],
     ).fetchall())
+
+
+def archive_batch(
+    scope: Scope,
+    conn: sqlite3.Connection,
+    slug: str,
+    run_ids: list[int],
+    *,
+    now: str | None = None,
+) -> int:
+    """批量归档巡检轮次（已结束状态 → archived），返回**实际**变更行数。
+
+    归档是历史页的清理动作：只接受终态 ``ok/fail/stopped/skipped``——运行中轮次
+    正在被 worker 写，归档它就会和状态机抢写。去重 + 单事务一条 UPDATE；
+    `project_slug` 与 `status != 'archived'` 都在 WHERE 里，越界 id / 重复勾选 /
+    已归档行都不计入 updated，页面 flash 只报真实变更数。
+    """
+    scope.require(slug)
+    ids = list(dict.fromkeys(run_ids))
+    if not ids:
+        return 0
+    ts = now or now_text()
+    placeholders = ",".join("?" for _ in ids)
+    with db.transaction(conn):
+        cursor = conn.execute(
+            f"UPDATE inspection_run SET status='archived', finished_at=COALESCE(finished_at, ?)"
+            f" WHERE id IN ({placeholders}) AND project_slug=?"
+            " AND status IN ('ok', 'fail', 'stopped', 'skipped')",
+            (ts, *ids, slug),
+        )
+    return cursor.rowcount
 
 
 def list_stuck(*, conn: sqlite3.Connection) -> list[sqlite3.Row]:

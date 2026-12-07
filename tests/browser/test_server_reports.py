@@ -1,19 +1,21 @@
 # tests/browser/test_server_reports.py
-"""P1：巡检历史页（原「历史报告」，2026-11-21 升级：轮次表 + 按日报告 + ?day= 筛选）。
+"""P1：巡检历史页（轮次表 + 批量归档 + ?day= 筛选；按日归档报告段已移除）。
 
 钉住的都是**当前实现的事实**：
 
-- 入口是 `GET /projects/{slug}/reports`（**按 slug**），页面上那句 `下载` 指向
-  `/projects/{slug}/reports/{文件名}`（模板里对文件名做了 `urlencode`）；
-- 只列**认得出日期**的报告（`core.report.report_date_of`：`<项目名>_<日期>.html` 或旧的
-  `<日期>.html`）——**每轮重建的那份 `..._run<id>.html` 不在列表里**（它挂在轮次详情页上）；
+- 入口是 `GET /projects/{slug}/reports`（**按 slug**）；页面只有巡检轮次表，
+  「按日归档报告」整段已从本页移除（报告文件仍可按文件名下载，见 HTTP 用例）；
+- 轮次表支持表头全选 + 批量归档，checkbox 字段名必须是 `run_ids`——
+  字段名写错时 POST 空列表只回 flash，HTTP 层直造字段名的用例抓不到（避坑 24）；
 - 下载走同一份包含性校验（`paths.contained_report_file`），
   越界或不存在一律 **404**（不泄露路径细节）。
 """
 
 from __future__ import annotations
 
-import re
+import sqlite3
+from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -40,31 +42,49 @@ def fetch_status(page, url: str) -> int:
     return page.evaluate(FETCH_STATUS_JS, url)
 
 
-def test_archived_report_list_and_download(logged_in_page):
-    """跑一轮 ⇒ 当天的**按日报告**出现在历史列表里 ⇒ 点「下载」拿到 HTML。
-
-    同时反向钉住"每轮重建的报告不进列表"（`_run<id>` 只该出现在轮次详情页上）。
-    """
+def test_history_page_has_no_dated_report_section(logged_in_page):
+    """巡检历史页只剩轮次表；按日归档报告整段不再出现（文件本身没删）。"""
     slug = create_project(logged_in_page, unique("历史"))
-    run_id = run_one_click(logged_in_page, slug)
+    run_one_click(logged_in_page, slug)
 
     logged_in_page.goto(f"/projects/{slug}/reports")
     content = logged_in_page.content()
-    assert "巡检历史" in content
-    assert "按日归档报告" in content
-    # 每轮重建的那份**不该**被列成历史报告（它挂在 /runs/{id} 上）
-    assert f"_run{run_id}" not in content, "每轮重建的报告不该出现在历史列表里"
+    assert "巡检历史" in content and "巡检轮次" in content
+    assert "按日归档报告" not in content
+    assert "下载" not in content
 
-    with logged_in_page.expect_download() as info:
-        logged_in_page.locator('a:has-text("下载")').first.click()
-    download = info.value
-    assert download.suggested_filename.endswith(".html"), download.suggested_filename
-    # 文件名带日期（`report_date_of` 认得出来才会被列表收录）
-    assert re.search(r"\d{4}-\d{2}-\d{2}", download.suggested_filename), (
-        download.suggested_filename
-    )
-    text = download.path().read_text(encoding="utf-8")
-    assert "IIMS 智能巡检系统报告" in text
+
+def test_history_batch_archive_select_all(logged_in_page, live_server_workdir):
+    """真浏览器：全选 → 批量归档 → POST 体含 run_ids → flash 与列表变化。"""
+    slug = create_project(logged_in_page, unique("归档轮次"))
+    db_file = Path(str(live_server_workdir)) / "data" / "iims.db"
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    with sqlite3.connect(db_file) as conn:
+        conn.execute(
+            "INSERT INTO inspection_run (project_slug, kind, triggered_by, started_at, status)"
+            " VALUES (?, 'http', 'root', ?, 'ok')",
+            (slug, now),
+        )
+
+    page = logged_in_page
+    page.goto(f"/projects/{slug}/reports")
+    assert page.locator("#checkAll").count() == 1
+    page.locator("#checkAll").check()
+    assert page.locator("#selectedCount").inner_text() == "1"
+
+    with page.expect_request(
+        lambda r: r.method == "POST" and "archive-batch" in r.url
+    ) as captured:
+        page.locator("[data-batch-op]").click()
+    assert "run_ids=" in (captured.value.post_data or ""), captured.value.post_data
+
+    page.wait_for_load_state("networkidle")
+    assert "已归档 1 轮巡检记录" in page.content()
+    assert 'href="/runs/' not in page.content(), "归档后默认列表不该再有轮次"
+
+    page.goto(f"/projects/{slug}/reports?show_archived=1")
+    assert "已归档" in page.content()
+    assert page.locator('input[name="run_ids"]').count() == 1
 
 
 def test_archived_report_path_traversal_and_missing_file_are_404(logged_in_page):

@@ -167,35 +167,95 @@ def project_reports(
     request: Request,
     project_id: str,
     day: str = Query("", description="按日筛选巡检历史（YYYY-MM-DD，空 = 最近）"),
+    show_archived: str = Query(""),
+    flash: str = Query(""),
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
+    capabilities: frozenset = Depends(deps.get_capabilities),
 ):
-    """项目的**巡检历史**页（只读）：巡检轮次 + 按日归档报告，共用 ``?day=`` 筛选。
+    """项目的**巡检历史**页：巡检轮次表 + 批量归档，共用 ``?day=`` 筛选。
 
-    - **巡检轮次**：``runs_dao.list_history_runs``（全部状态，含被跳过 / 被停止的轮次——
-      它们也是历史）；未筛选时显示最近 50 轮。
-    - **按日归档报告**：桌面端迁移过来的历史报告按 ``reports/<slug>/`` 整目录拷的
-      （v1.0 §10），没有这块它们在服务端**看不见**——只能去服务器上翻目录。
+    - **巡检轮次**：``runs_dao.list_history_runs``（全部终态，含被跳过 / 被停止的轮次——
+      它们也是历史）；默认排除 `archived`，勾选「显示已归档」才纳入。
+    - 按日合并的归档报告段已从本页移除；报告文件仍可经轮次报告口访问，
+      首页概览继续用 ``list_archived_reports``。
     - 日期坏值（解析不了）→ 当"没筛"，页面照常 200。
     """
     project = projects_dao.get(scope, conn, project_id)
     if project is None:
         return _not_found(request)
     history_day = _history_day_text(day)
-    reports = list_archived_reports(project.slug)
-    if history_day:
-        # 归档文件按文件名日期等值过滤（`list_archived_reports` 是列目录的唯一入口，不另写一份）。
-        reports = [item for item in reports if item["date"] == history_day]
+    archived = bool(show_archived)
     return render(
         request,
         "project_reports.html",
         active="projects",
         project=project,
         runs=[dict(row) for row in runs_dao.list_history_runs(
-            scope, project.slug, day=history_day or None, conn=conn,
+            scope, project.slug, day=history_day or None,
+            include_archived=archived, conn=conn,
         )],
-        reports=reports,
         history_day=history_day,
+        show_archived=archived,
+        flash=flash,
+        can_manage=rbac.Capability.RUN_INSPECTION in capabilities,
+    )
+
+
+@router.post("/projects/{project_id}/reports/archive-batch", dependencies=_REQUIRE_RUN)
+def archive_runs_batch(
+    request: Request,
+    project_id: str,
+    run_ids: list[int] = Form([]),
+    day: str = Query(""),
+    show_archived: str = Query(""),
+    csrf_token: str = Form(""),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    user: User = Depends(deps.get_current_user),
+):
+    """巡检历史批量归档（`RUN_INSPECTION`）：终态轮次 → archived，默认列表随即隐藏。
+
+    字段名 `run_ids` 必须与页面 checkbox 逐字一致（不一致时 POST 空列表只回 flash，
+    用户看到的是"按钮点了没用"——见避坑 24）。运行中轮次由 DAO 拒绝，已归档行幂等跳过。
+    """
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+    deps.check_csrf(request, csrf_token)
+
+    ids = list(dict.fromkeys(run_ids))
+    if not ids:
+        flash = "请先勾选要归档的巡检轮次"
+    else:
+        updated = runs_dao.archive_batch(scope, conn, project_id, ids)
+        if updated:
+            audit_dao.record(
+                conn,
+                action="archive_runs_batch",
+                user_id=user.id,
+                object_type="inspection_run",
+                object_id="",
+                project_id=project_id,
+                detail={"updated": updated, "ids": ids[:50]},
+                ip=deps.client_ip(request),
+            )
+            flash = f"已归档 {updated} 轮巡检记录"
+        else:
+            flash = "所选轮次无需归档（可能仍在运行或已被他人处理），列表已刷新"
+
+    params = [f"flash={quote(flash)}"]
+    history_day = _history_day_text(day)
+    if history_day:
+        params.append(f"day={quote(history_day)}")
+    if show_archived:
+        params.append("show_archived=1")
+    return RedirectResponse(
+        deps.context_url(
+            request,
+            f"/projects/{quote(project_id)}/reports?{'&'.join(params)}",
+        ),
+        status_code=303,
     )
 
 

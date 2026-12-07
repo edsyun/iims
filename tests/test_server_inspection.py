@@ -12,6 +12,8 @@ Task 1 只覆盖 DAO（不依赖执行器）。后续 Task 2/3/4/5 追加执行�
 """
 from __future__ import annotations
 
+from urllib.parse import quote
+
 import pytest
 
 from iims_server.core import auth as core_auth
@@ -2105,29 +2107,26 @@ def _archived_report(slug: str, name: str, text: str = "<html><body>历史报告
     return f"reports/{slug}/{name}"
 
 
-def test_historical_reports_page_lists_dated_reports(
+def test_history_page_no_longer_lists_dated_reports(
     server_client, server_app, route_world
 ):
-    """列表页只列**认得出日期**的报告（新旧两种命名都认），并显示大小与日期。"""
+    """2026-12-07 起「按日归档报告」整段从巡检历史页移除（文件与下载口仍在）。"""
     slug = route_world["alpha_slug"]
     _grant_project_admin_to(server_app, "alice", slug)
     _archived_report(slug, "甲项目_2026-09-17.html")
-    _archived_report(slug, "2026-09-16.html")                      # 旧命名（无项目名）
-    _archived_report(slug, "甲项目_db_2026-09-15.html")            # DB 那一种（也认得出）
-    _archived_report(slug, "随手放的说明.html")                     # 认不出日期 ⇒ 不列
-    _archived_report(slug, "甲项目_2026-09-14_run7.html")          # 每轮重建的那份 ⇒ 不列
+    _archived_report(slug, "2026-09-16.html")
 
     _login(server_client, "alice")
     resp = server_client.get(f"/projects/{slug}/reports")
     assert resp.status_code == 200, resp.text
-    # 2026-11-21 起页面升级为「巡检历史」（按日归档报告是其中的第二节）
-    assert "巡检历史" in resp.text
-    for name in ("甲项目_2026-09-17.html", "2026-09-16.html", "甲项目_db_2026-09-15.html"):
-        assert name in resp.text, f"列表里少了 {name}"
-    assert "随手放的说明.html" not in resp.text, "认不出日期的文件不该列进历史报告"
-    assert "甲项目_2026-09-14_run7.html" not in resp.text, "每轮重建的报告不该混进按日历史"
-    # 日期列（倒序：最新的在前）
-    assert resp.text.index("2026-09-17") < resp.text.index("2026-09-15")
+    assert "巡检历史" in resp.text and "巡检轮次" in resp.text
+    assert "按日归档报告" not in resp.text
+    assert "甲项目_2026-09-17.html" not in resp.text
+    assert "2026-09-16.html" not in resp.text
+    # 下载口没删：老报告仍可按文件名取（守卫见下面的 HTTP 用例）
+    assert server_client.get(
+        f"/projects/{slug}/reports/{quote('甲项目_2026-09-17.html')}"
+    ).status_code == 200
 
 
 def test_historical_reports_page_is_empty_for_a_fresh_project(
@@ -2203,7 +2202,8 @@ def test_historical_reports_page_requires_view_reports(
 
 # ==================== 巡检历史页：轮次表 + 按日筛选（2026-11-21） ====================
 #
-# 「历史报告」页升级为「巡检历史」：巡检轮次表（全部状态）+ 按日归档报告，共用 ?day= 筛选。
+# 「历史报告」页升级为「巡检历史」：巡检轮次表（全部终态）+ 批量归档，共用 ?day= 筛选。
+# 2026-12-07 起「按日归档报告」整段从本页移除；默认不显示已归档轮次。
 
 
 def _seed_history_run(slug: str, *, status: str, started_at: str) -> int:
@@ -2280,7 +2280,7 @@ def test_history_page_lists_runs_of_all_statuses(server_client, server_app, rout
 
 
 def test_history_page_day_filter_shows_only_that_day(server_client, server_app, route_world):
-    """``?day=YYYY-MM-DD`` 只看那天：轮次与归档报告**同时**被筛，输入框回填选中日期。"""
+    """``?day=YYYY-MM-DD`` 只看那天的巡检轮次，输入框回填选中日期。"""
     slug = route_world["alpha_slug"]
     ok_id = _seed_history_run(slug, status="ok", started_at="2026-11-18T08:00:00+08:00")
     skipped_id = _seed_history_run(
@@ -2295,8 +2295,8 @@ def test_history_page_day_filter_shows_only_that_day(server_client, server_app, 
     assert resp.status_code == 200, resp.text
     assert f'href="/runs/{ok_id}"' in resp.text
     assert f'href="/runs/{skipped_id}"' not in resp.text, "别天的轮次不该出现"
-    assert "甲项目_2026-11-18.html" in resp.text
-    assert "甲项目_2026-11-19.html" not in resp.text, "别天的归档报告不该出现"
+    assert "甲项目_2026-11-18.html" not in resp.text, "按日归档报告段已移除"
+    assert "甲项目_2026-11-19.html" not in resp.text
     assert 'name="day" value="2026-11-18"' in resp.text, "输入框应回填筛选日期"
 
 
@@ -2317,6 +2317,101 @@ def test_history_day_invalid_falls_back_to_all(server_client, server_app, route_
     assert 'name="day" value=""' in resp.text
 
 
+# ---------- 批量归档（2026-12-07） -------------------------------------------------
+
+
+def test_archive_batch_runsDao_counts_only_final_states(server_conn, server_project):
+    """终态行才归档；运行中 / 已归档 / 跨项目 id 不计数，默认历史列表隐藏归档行。"""
+    slug = server_project.slug
+    ok_id = _seed_completed_run(server_conn, slug, status="ok")
+    fail_id = _seed_completed_run(server_conn, slug, status="fail")
+    running_id = runs_dao.create(
+        slug=slug, kind="http", triggered_by=_seed_user(server_conn).username,
+        conn=server_conn,
+    )
+    assert runs_dao.archive_batch(
+        all_scope(), server_conn, slug, [ok_id, fail_id, ok_id, running_id, 99999]
+    ) == 2
+    assert runs_dao.get(all_scope(), running_id, conn=server_conn)["status"] == "running"
+
+    ids = [row["id"] for row in runs_dao.list_history_runs(
+        all_scope(), slug, conn=server_conn,
+    )]
+    assert ok_id not in ids and fail_id not in ids and running_id in ids
+    shown = [row["id"] for row in runs_dao.list_history_runs(
+        all_scope(), slug, conn=server_conn, include_archived=True,
+    )]
+    assert ok_id in shown and fail_id in shown
+    assert runs_dao.archive_batch(
+        all_scope(), server_conn, slug, [ok_id, fail_id]
+    ) == 0, "重复归档不应再计数"
+
+
+def test_history_page_batch_archive_ui_and_flow(
+    server_client, server_app, route_world
+):
+    """全选控件 + 批量归档落库/审计 + 默认隐藏、勾选显示已归档可见。"""
+    slug = route_world["alpha_slug"]
+    ok_id = _seed_history_run(slug, status="ok", started_at="2026-11-18T08:00:00+08:00")
+    skipped_id = _seed_history_run(
+        slug, status="skipped", started_at="2026-11-19T09:00:00+08:00",
+    )
+    _grant_project_admin_to(server_app, "alice", slug)
+    _login(server_client, "alice")
+    page = server_client.get(f"/projects/{slug}/reports")
+    assert 'id="checkAll"' in page.text and 'id="selectedCount"' in page.text
+    assert "批量归档" in page.text and "/reports/archive-batch" in page.text
+    # 字段名必须与路由 run_ids 逐字一致，否则浏览器提交空列表只回 flash（避坑 24）
+    assert 'name="run_ids"' in page.text
+    assert f'value="{ok_id}"' in page.text and f'value="{skipped_id}"' in page.text
+
+    resp = server_client.post(
+        f"/projects/{slug}/reports/archive-batch",
+        data={"csrf_token": extract_csrf(page.text), "run_ids": [ok_id, skipped_id, ok_id]},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+
+    conn = db.connect(paths.db_file())
+    try:
+        statuses = [
+            runs_dao.get(all_scope(), run_id, conn=conn)["status"]
+            for run_id in (ok_id, skipped_id)
+        ]
+        actions = [
+            row["action"] for row in conn.execute(
+                "SELECT action FROM audit_log WHERE project_id = ? ORDER BY id", (slug,)
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+    assert statuses == ["archived", "archived"]
+    assert actions[-1] == "archive_runs_batch"
+
+    listed = server_client.get(f"/projects/{slug}/reports").text
+    assert f'href="/runs/{ok_id}"' not in listed
+    assert f'href="/runs/{skipped_id}"' not in listed
+    shown = server_client.get(f"/projects/{slug}/reports?show_archived=1").text
+    assert f'href="/runs/{ok_id}"' in shown and "已归档" in shown
+    assert 'name="show_archived" value="1" checked' in shown
+
+
+def test_history_page_archive_rejects_viewer(server_client, server_app, route_world):
+    slug = route_world["alpha_slug"]
+    run_id = _seed_history_run(slug, status="ok", started_at="2026-11-18T08:00:00+08:00")
+    _grant_viewer_to(server_app, "carol", slug)
+    _login(server_client, "carol")
+    page = server_client.get(f"/projects/{slug}/reports")
+    assert page.status_code == 200
+    assert "批量归档" not in page.text and 'id="checkAll"' not in page.text
+    assert 'name="run_ids"' not in page.text
+    resp = server_client.post(
+        f"/projects/{slug}/reports/archive-batch",
+        data={"run_ids": [run_id]}, follow_redirects=False,
+    )
+    assert resp.status_code == 404
+
+
 def test_history_day_without_match_says_so(server_client, server_app, route_world):
     """筛了但没有那天的数据 → 中文空态（不是空白表、不是 500）。"""
     slug = route_world["alpha_slug"]
@@ -2328,7 +2423,7 @@ def test_history_day_without_match_says_so(server_client, server_app, route_worl
     resp = server_client.get(f"/projects/{slug}/reports?day=2026-11-01")
     assert resp.status_code == 200, resp.text
     assert "该日期没有巡检轮次" in resp.text
-    assert "该日期没有按日归档的报告" in resp.text
+    assert "按日归档报告" not in resp.text
 
 
 def test_route_reports_trend_returns_history_json(server_client, server_app, route_world):
