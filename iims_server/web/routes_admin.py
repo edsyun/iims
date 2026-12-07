@@ -17,8 +17,9 @@ router 级能力会让"这条路由到底要什么能力"看不出来，也挂�
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 
 from .. import auth as server_auth
@@ -654,26 +655,68 @@ def _audit_rows(entries: list[AuditEntry], names: dict[str, str]) -> list[dict]:
     return rows
 
 
+_AUDIT_RANGES = {"7d", "30d", "all"}
+
+
 @router.get("/audit", dependencies=_REQUIRE_VIEW_AUDIT)
 def audit_page(
     request: Request,
-    offset: int = 0,
+    offset: int | None = Query(None, description="旧式页偏移；给了就优先于 page"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+    range_: str = Query("7d", alias="range", description="查询时间：7d/30d/all"),
+    action: str = Query(""),
+    actor: str = Query(""),
+    project: str = Query(""),
+    ip: str = Query(""),
+    scope=Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
-    """审计查询（分页）：不记录密码与密文，所以整页可以随便看。"""
-    limit = 50
-    # ``offset`` 要有**语义上的上界**：不夹的话 ``?offset=<超大数>`` 会在绑 SQLite 参数时抛
-    # ``OverflowError``（生产即 500）。夹到 ``total`` 后越界页显示"没有记录"；total 只查一次。
-    total = audit_dao.count(conn)
-    offset = max(0, min(offset, total))
+    """审计查询：默认近 7 天 + 条件筛选 + 分页。不记录密码与密文。
+
+    `offset` 保留旧链接语义（``?offset=50``），新页面用 `page` / `page_size`；
+    两者都夹到 `[0, total]`，避免超大值在绑 SQLite 参数时抛 OverflowError → 500。
+    """
+    range_value = range_ if range_ in _AUDIT_RANGES else "7d"
+    range_start = ""
+    if range_value != "all":
+        days = 7 if range_value == "7d" else 30
+        start = datetime.now().astimezone().date() - timedelta(days=days)
+        range_start = f"{start.isoformat()}T00:00:00"
+
+    total = audit_dao.count(
+        conn, range_start=range_start, action=action, actor=actor,
+        project=project, ip=ip,
+    )
+    offset = max(0, min(
+        (page - 1) * page_size if offset is None else offset, total
+    ))
+    page = offset // page_size + 1
+    pages = max(1, (total + page_size - 1) // page_size)
+    entries = audit_dao.list_recent(
+        conn, limit=page_size, offset=offset, range_start=range_start,
+        action=action, actor=actor, project=project, ip=ip,
+    )
     names = {row.id: row.username for row in users_dao.list_all(conn)}
-    entries = audit_dao.list_recent(conn, limit=limit, offset=offset)
+    projects = {
+        p.slug: p.name for p in projects_dao.list_visible(scope, conn=conn)
+    }
     return render(
         request,
         "admin_audit.html",
         active="admin_audit",
         entries=_audit_rows(entries, names),
         total=total,
-        limit=limit,
+        pages=pages,
+        page=page,
+        page_size=page_size,
         offset=offset,
+        range_value=range_value,
+        action=action,
+        actor=actor,
+        project=project,
+        ip=ip,
+        action_options=audit_dao.ACTION_LABELS,
+        actor_options=names,
+        project_options=projects,
     )

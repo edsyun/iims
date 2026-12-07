@@ -2,7 +2,57 @@
 {% block title %}审计 · IIMS 服务器版{% endblock %}
 {% block content %}
 <h1>审计记录</h1>
-<p class="muted">共 <strong>{{ total }}</strong> 条，按时间倒序；不记录密码与密文。</p>
+<p class="muted">共 <strong>{{ total }}</strong> 条（当前筛选），按时间倒序；不记录密码与密文。</p>
+
+{% set audit_url = (context_path or '') + '/admin/audit' %}
+{% set base_qs = 'range=' ~ range_value ~ '&action=' ~ action ~ '&actor=' ~ actor ~ '&project=' ~ project ~ '&ip=' ~ ip ~ '&page_size=' ~ page_size %}
+<form method="get" action="{{ audit_url }}" class="toolbar">
+  <label>查询时间
+    <select name="range" onchange="this.form.submit()">
+      <option value="7d"{% if range_value == '7d' %} selected{% endif %}>近 7 天</option>
+      <option value="30d"{% if range_value == '30d' %} selected{% endif %}>近 30 天</option>
+      <option value="all"{% if range_value == 'all' %} selected{% endif %}>全部</option>
+    </select>
+  </label>
+  <label>操作
+    <select name="action">
+      <option value="">全部</option>
+      {% for code, label in action_options.items() %}
+      <option value="{{ code }}"{% if action == code %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>操作者
+    <select name="actor">
+      <option value="">全部</option>
+      {% for user_id, username in actor_options.items() %}
+      <option value="{{ user_id }}"{% if actor == user_id %} selected{% endif %}>{{ username }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>项目
+    <select name="project">
+      <option value="">全部</option>
+      {% for slug, name in project_options.items() %}
+      <option value="{{ slug }}"{% if project == slug %} selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>来源 IP
+    <input type="text" name="ip" value="{{ ip }}" placeholder="包含匹配" size="12">
+  </label>
+  <label>每页
+    <select name="page_size" onchange="this.form.submit()">
+      <option value="20"{% if page_size == 20 %} selected{% endif %}>20</option>
+      <option value="50"{% if page_size == 50 %} selected{% endif %}>50</option>
+      <option value="100"{% if page_size == 100 %} selected{% endif %}>100</option>
+    </select>
+  </label>
+  <button type="submit">筛选</button>
+  {% if range_value != '7d' or action or actor or project or ip or page_size != 50 %}
+  <a class="btn" href="{{ audit_url }}">重置</a>
+  {% endif %}
+</form>
 
 <section class="card">
   {% if entries %}
@@ -28,11 +78,11 @@
   </div>
   <nav class="pager">
     {% if offset > 0 %}
-    <a href="{{ (context_path or '') + '/admin/audit?offset=' ~ [offset - limit, 0] | max }}">← 上一页</a>
+    <a href="{{ audit_url }}?{{ base_qs }}&offset={{ [offset - page_size, 0] | max }}">← 上一页</a>
     {% endif %}
-    <span class="muted">第 {{ (offset // limit) + 1 }} 页</span>
-    {% if offset + limit < total %}
-    <a href="{{ (context_path or '') + '/admin/audit?offset=' ~ (offset + limit) }}">下一页 →</a>
+    <span class="muted">第 {{ page }} / {{ pages }} 页（共 {{ total }} 条）</span>
+    {% if offset + page_size < total %}
+    <a href="{{ audit_url }}?{{ base_qs }}&offset={{ offset + page_size }}">下一页 →</a>
     {% endif %}
   </nav>
   {% else %}

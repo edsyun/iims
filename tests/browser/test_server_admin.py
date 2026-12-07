@@ -235,6 +235,28 @@ def test_audit_page_renders_no_secrets(logged_in_page):
         remove_user_via_forms(page, username)
 
 
+def test_audit_page_query_controls_and_pagination(logged_in_page):
+    """审计页：查询条件齐全、默认近 7 天、范围切换与分页控件可用。"""
+    page = logged_in_page
+    resp = page.goto("/admin/audit")
+    assert resp.status == 200
+    assert page.locator('select[name="range"]').input_value() == "7d"
+    for selector in (
+        'select[name="action"]', 'select[name="actor"]',
+        'select[name="project"]', 'input[name="ip"]', 'select[name="page_size"]',
+    ):
+        assert page.locator(selector).count() == 1, f"审计页缺少查询控件 {selector}"
+    assert "第 1 /" in page.content(), "分页控件没显示页码"
+
+    page.select_option('select[name="range"]', "all")
+    page.wait_for_load_state("networkidle")
+    assert page.locator('select[name="range"]').input_value() == "all"
+
+    page.goto("/admin/audit?page_size=20")
+    assert "第 1 /" in page.content()
+    assert page.locator('a:has-text("下一页")').count() in (0, 1)
+
+
 # ---------- TC-ADM-006 / 007：越权与匿名 ----------
 
 
