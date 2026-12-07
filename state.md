@@ -3,6 +3,16 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
+## 当前工作树交接 · 2026-12-07（23:52，审计查询与分页已部署）
+
+- **分支／基线**：`develop` / `f5b99b14`（本次开工时工作树干净）。
+- **改动**：`dao/audit.py` 抽出 `_audit_filter()`，新增 `query()` 返回 `(本页行, 命中总数)`；`list_recent()`/`count()` 加可选筛选参数且**无筛选时口径不变**（首页计数与大量既有调用点不受影响）。
+- 路由 `GET /admin/audit` 加查询时间（7d 默认 / 30d / all）、操作、操作者、项目、来源 IP、每页条数与 page/offset；保留旧 `?offset=` 链接语义并把偏移夹到 `[0,total]`，避免超大值 500。
+- 模板 `admin_audit.html` 加筛选表单与完整分页（页码/总页数/每页 20/50/100，链接保留筛选参数）；审计页相关用例同步改写（旧日期行改用 `range=all`，动作码断言只扫 `<tbody>`，因为下拉 option value 必含英文码）。
+- **测试**：浏览器审计相关 9 passed；离线全量 4035 passed / 1 skipped / 2 deselected，9 failed 均为既有基线噪声；Ruff 与 py_compile 通过。
+- **提交/部署**：`519c04cd`（功能）+ 本次交接提交，推 `origin/develop` 与 `forgejo/develop`。23:52 重建 `local/iims:2.0.1`（镜像 `b8d4f720`，回退用 `fd6cde25`）并 recreate 容器；数据挂 `.devdata/`，未动卷。探针 ok、doctor 8/8（schema 47/47）、冒烟 4/4（无登录凭据故跳过登录类）。
+- **下一步**：真机确认审计筛选与分页；生产环境尚未部署。
+
 ## 当前工作树交接 · 2026-12-07（23:35，巡检历史分页与近7天默认已部署）
 
 - **分支／基线**：`develop` / `2c4f4ab3`（本次开工时工作树干净）。
@@ -87,9 +97,9 @@
 
 以下为原交接历史，不代表上述工作树的实时状态。
 
-- **最后更新**：2026-12-07 23:31（自动）
+- **最后更新**：2026-12-07 23:49（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`ec348cb6`（`origin/develop` = `2c4f4ab3`；自动同步于 2026-12-07 23:31）
+- **HEAD / 远端**：`519c04cd`（`origin/develop` = `f5b99b14`；自动同步于 2026-12-07 23:49）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
