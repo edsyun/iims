@@ -10,7 +10,7 @@
 | `test_server_login.py` | 登录成功落首页、错口令与不存在用户给**同一条**中文提示、缺 CSRF 被拒、登出清会话 |
 | `test_server_projects.py` | 建 / 改 / 删项目、三张巡检卡片、越权一律 **404** |
 | `test_server_inspection.py` | 一键巡检全链路：**303 → 轮询 `status.json` → 下载合并报告** |
-| `test_server_reports.py` | 历史报告列表 + 下载 + 借下载口做路径穿越 |
+| `test_server_reports.py` | 历史报告列表、下载、路径穿越；站内异常消息打开本轮报告及越权 404 |
 | `test_server_monitoring.py` | 主机监控页（新增主机 → 详情 → 采集页），**绝不提交采集表单** |
 | `test_server_shell.py` / `config` / `admin` / `alerts` / `observability` / `integrations` / `bundle` | 全站骨架与 16 入口导航 / 检查项与实例表单 / 用户授权审计 / 告警规则趋势 / 慢SQL·日志·入口·接口·对比看板 / Flink·RocketMQ·K8s·CMDB / 配置包导入——逐模块功能用例 |
 | `test_server_llm_settings.py` / `test_server_run_progress.py` | 模型设置页（凭据不回显、MANAGE_SETTINGS 口径）/ 巡检实时明细进度（status.json 形状 + 终态明细渲染） |

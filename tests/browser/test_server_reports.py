@@ -17,6 +17,12 @@ import re
 
 import pytest
 
+from iims_server import db
+from iims_server.core.models import Target
+from iims_server.dao import inspection_runs as runs_dao
+from iims_server.dao import item_results as results_dao
+from iims_server.models import now_text
+from tests.browser.conftest import ADMIN_USERNAME, VIEWER_USERNAME, grant_project_role
 from tests.browser.test_server_inspection import run_one_click
 from tests.browser.test_server_projects import create_project, unique
 
@@ -77,3 +83,51 @@ def test_archived_report_path_traversal_and_missing_file_are_404(logged_in_page)
     assert fetch_status(logged_in_page, encoded) == 404
     # 反向护栏：同一台前缀上，**合法但不存在的**文件名也是 404（证明不是"前缀被禁"）
     assert fetch_status(logged_in_page, f"/projects/{slug}/reports/nope.html") == 404
+
+
+def _stage_failed_run(db_path, slug, label):
+    """只写已完成的假结果，不启动巡检、采集或通知。"""
+    conn = db.connect(db_path)
+    try:
+        run_id = runs_dao.create(slug, "http", ADMIN_USERNAME, conn=conn)
+        target = Target(name=label, url="https://synthetic.example.test")
+        results_dao.replace_for_run(run_id, [{
+            "kind": "http", "name": target.name, "verdict": "fail",
+            "detail": {"target": target.to_dict(), "http_status": 503},
+        }], conn=conn)
+        with db.transaction(conn):
+            conn.execute(
+                "UPDATE inspection_run SET status='fail', finished_at=?, report_path=? WHERE id=?",
+                (now_text(), f"reports/{slug}/synthetic.html", run_id),
+            )
+        return run_id
+    finally:
+        conn.close()
+
+
+def test_system_message_opens_report_only_for_visible_project(
+    logged_in_page, viewer_page, live_server_workdir,
+):
+    """从首页消息点击本项目报告，别的项目在页面和直达 URL 均不可见。"""
+    visible_slug = create_project(logged_in_page, unique("消息可见"))
+    hidden_slug = create_project(logged_in_page, unique("消息不可见"))
+    grant_project_role(logged_in_page, VIEWER_USERNAME, visible_slug, "viewer")
+    db_path = live_server_workdir / "data" / "iims.db"
+    assert db_path.is_file()
+    visible_run = _stage_failed_run(db_path, visible_slug, "可见异常对象")
+    hidden_run = _stage_failed_run(db_path, hidden_slug, "不可见异常对象")
+
+    viewer_page.goto("/")
+    messages = viewer_page.locator("section").filter(
+        has=viewer_page.get_by_role("heading", name="系统消息", exact=True),
+    )
+    assert messages.get_by_text("1 项失败 · 连续 1 轮", exact=False).is_visible()
+    assert messages.get_by_text("可见异常对象 — 检查失败（HTTP 503）", exact=False).is_visible()
+    assert messages.get_by_text("不可见异常对象", exact=False).count() == 0
+    link = messages.get_by_role("link", name="查看本轮报告", exact=True)
+    assert link.get_attribute("href") == f"/runs/{visible_run}/report/preview"
+    link.click()
+    viewer_page.wait_for_url(f"**/runs/{visible_run}/report/preview")
+    viewer_page.frame_locator("iframe").get_by_text("可见异常对象", exact=True).first.wait_for()
+
+    assert fetch_status(viewer_page, f"/runs/{hidden_run}/report/preview") == 404

@@ -66,7 +66,7 @@ from .dao import alert_records as records_dao
 from .dao import alert_rules as rules_dao
 from .dao import alert_snapshots as snapshots_dao
 from .dao.scope import internal_scope
-from . import email_notify, notify, project_notify, wecom_notify
+from . import email_notify, project_notify, run_notice, wecom_notify
 from .dao import projects as projects_dao
 from .models import now_text
 
@@ -849,7 +849,7 @@ def process_alerts_for_run(
                 content = wecom_notify.build_alert_markdown(
                     project_name,
                     wecom_batch,
-                    report_url=notify._report_link(run_id, None),
+                    report_url=run_notice.absolute_link(f"/projects/{project_id}/alerts"),
                 )
                 wecom_notify.send_wecom_webhook(webhook, content)
             except Exception as exc:  # noqa: BLE001

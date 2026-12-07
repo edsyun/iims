@@ -24,12 +24,13 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime
 
-from .. import self_check
+from .. import run_notice, self_check
 from ..dao import alert_records as alerts_dao
 from ..dao import alert_rules as rules_dao
 from ..dao import host_monitor as host_dao
 from ..dao import inspection_runs as runs_dao
 from ..dao import instances as instances_dao
+from ..dao import item_results as results_dao
 from ..dao import ops_todo as todos_dao
 from ..dao import targets as targets_dao
 from ..dao.scope import Scope
@@ -42,11 +43,6 @@ PORTAL_ITEM_LIMIT = 8
 
 #: 默认项目工作区各块取的条数。
 PORTAL_FOCUS_LIMIT = 5
-
-#: ``system_health`` 的**全局键**（键里不含项目 slug）：只对超管显示。
-_GLOBAL_KEYS = frozenset(
-    {"retention_error", "api_daily_error", "sync_check_error", "alert_email_error"}
-)
 
 #: ``system_health`` 项目级键前缀 → 该去看的页面段（消息行「去看」链接；
 #: 全部落在监控页或对应专项页，口径与各 finding 文案里写的去处一致）。
@@ -111,6 +107,7 @@ def build(
             scope,
             conn,
             user.is_superadmin if show_global_messages is None else show_global_messages,
+            project_rows=project_rows,
         ),
     }
 
@@ -183,8 +180,10 @@ def _alert_box(scope: Scope, conn: sqlite3.Connection, names: dict[str, str]) ->
     return {"critical": critical, "warning": warning, "rows": [_alert_row(r, names) for r in rows]}
 
 
-def _message_box(scope: Scope, conn: sqlite3.Connection, is_superadmin: bool) -> dict:
-    """系统消息卡：``system_health`` 当前未恢复异常，按红线 R3 过滤后 Top N。
+def _message_box(
+    scope: Scope, conn: sqlite3.Connection, is_superadmin: bool, *, project_rows: list[dict] | None = None,
+) -> dict:
+    """系统消息卡：可见项目最新异常轮次与尚未恢复的自检消息。
 
     ``is_superadmin`` 是历史参数名，语义已扩为"能不能看全局键"（M2：三类全局职责持有
     ``VIEW_AUDIT_HEALTH``；准备模式下旧超管为真）。项目级键仍按 ``scope.allows`` 过滤——
@@ -196,20 +195,45 @@ def _message_box(scope: Scope, conn: sqlite3.Connection, is_superadmin: bool) ->
     for item in self_check.list_active(conn):
         key = item["key"]
         href = ""
-        if key in _GLOBAL_KEYS:
-            if not is_superadmin:
+        prefix, _sep, slug = key.rpartition(":")
+        target = _PROJECT_KEY_LINKS.get(prefix)
+        if target and slug:
+            if not scope.allows(slug):
                 continue
-        else:
-            prefix, _sep, slug = key.rpartition(":")
-            target = _PROJECT_KEY_LINKS.get(prefix)
-            if target and slug and scope.allows(slug):
-                href = f"/projects/{slug}{target}"
-            else:
-                # 非项目级键 / 不在可见范围：一律按全局键口径（仅职责/旧超管）。
-                if not is_superadmin:
-                    continue
+            href = f"/projects/{slug}{target}"
+        elif not is_superadmin:
+            continue
         rows.append({"key": key, "message": item["message"], "at": item["at"], "href": href})
-    return {"total": len(rows), "rows": rows[:PORTAL_ITEM_LIMIT]}
+
+    failed = sorted(
+        (project for project in (project_rows or ())
+         if project.get("latest_run_id") is not None and project["verdict"] == "fail"
+         and scope.allows(project["slug"])),
+        key=lambda project: (project["latest_at"], project["latest_run_id"]),
+        reverse=True,
+    )
+    run_rows = []
+    for project in failed[:PORTAL_ITEM_LIMIT]:
+        run_id = project["latest_run_id"]
+        try:
+            run = runs_dao.get(scope, run_id, conn=conn)
+        except PermissionError:
+            continue
+        if run["project_slug"] != project["slug"] or run["status"] != "fail":
+            continue
+        streak = runs_dao.consecutive_failures(scope, project["slug"], run_id, conn=conn)
+        headline, details = run_notice.build_summary(
+            run, results_dao.list_for_run(run_id, conn=conn),
+            project_name=project["name"], streak=streak,
+        )
+        run_rows.append({
+            "message": headline, "details": details,
+            "href": run_notice.preview_path(run),
+        })
+    return {
+        "total": len(rows), "rows": rows[:PORTAL_ITEM_LIMIT],
+        "run_total": len(failed), "run_rows": run_rows, "display_total": len(rows) + len(failed),
+    }
 
 
 # ---------- 默认项目工作区（聚焦模式） ----------

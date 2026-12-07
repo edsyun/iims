@@ -22,6 +22,7 @@ __all__ = [
     "FEISHU_TIMEOUT_SECONDS",
     "ShareError",
     "build_share_text",
+    "send_feishu_card",
     "send_feishu_webhook",
     "validate_feishu_webhook",
 ]
@@ -97,23 +98,39 @@ def send_feishu_webhook(
 
     成功返回 None；地址非法、网络异常或机器人返回错误码时抛 ShareError。
     """
+    _post_feishu(webhook_url, {"msg_type": "text", "content": {"text": text}}, timeout)
+
+
+def send_feishu_card(
+    webhook_url: str, card: dict, *, timeout: float = FEISHU_TIMEOUT_SECONDS
+) -> None:
+    """发送互动卡片；只有机器人明确确认成功才返回。"""
+    _post_feishu(webhook_url, {"msg_type": "interactive", "card": card}, timeout, strict=True)
+
+
+def _post_feishu(webhook_url: str, payload: dict, timeout: float, *, strict: bool = False) -> None:
     errors = validate_feishu_webhook(webhook_url)
     if errors:
         raise ShareError(errors[0])
-    payload = {"msg_type": "text", "content": {"text": text}}
+    options = {"allow_redirects": False} if strict else {}
     try:
         response = requests.post(
-            webhook_url.strip(), json=payload, timeout=timeout
+            webhook_url.strip(), json=payload, timeout=timeout, **options
         )
-    except requests.RequestException as exc:
-        # requests 的异常文本可能包含完整 URL（包括 webhook token），不能回传给页面。
-        raise ShareError("网络请求失败，请稍后重试") from exc
+    except requests.RequestException:
+        raise ShareError("网络请求失败，请稍后重试") from None
     if response.status_code != 200:
         raise ShareError(f"飞书机器人返回 HTTP {response.status_code}")
     try:
         data = response.json()
     except ValueError:
-        # 状态码 200 但非 JSON：视为已送达，不做额外判定
+        data = None
+    if strict:
+        code = data.get("code", data.get("StatusCode")) if isinstance(data, dict) else None
+        if code is None:
+            raise ShareError("未收到飞书机器人成功确认")
+        if type(code) not in (int, str) or code not in (0, "0"):
+            raise ShareError("飞书机器人拒绝卡片消息")
         return
     if not isinstance(data, dict):
         return

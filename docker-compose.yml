@@ -17,6 +17,8 @@ services:
       # 注意 `.env` 只对 `${…}` 生效——早先这里硬编码 `/iims`，于是 `.env` 里的同名键
       # **静默无效**（改了没反应，最难查）。
       IIMS_CONTEXT_PATH: ${IIMS_CONTEXT_PATH-/iims}
+      IIMS_BASE_URL: ${IIMS_BASE_URL-}
+      IIMS_FEISHU_RUN_FORMAT: ${IIMS_FEISHU_RUN_FORMAT-text}
       TZ: Asia/Shanghai
       IIMS_COOKIE_SECURE: ${IIMS_COOKIE_SECURE-0}
       IIMS_ADMIN_PASSWORD: ${IIMS_ADMIN_PASSWORD:-}
@@ -67,4 +69,3 @@ services:
       # 直连公网属于错误姿势。确需临时放开时改 0.0.0.0 并自行评估暴露面。
       # 宿主端口可配：本机 CI 与本地常驻服务并存时，CI 用 IIMS_HOST_PORT=8643 避让。
       - "127.0.0.1:${IIMS_HOST_PORT:-8642}:8642"
-

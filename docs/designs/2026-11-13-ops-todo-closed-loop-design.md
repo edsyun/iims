@@ -27,7 +27,7 @@
 | F2 | 巡检逐项结果已完整落 `item_result`，一行 = 一个检查项；`verdict` 只有 `ok` / `fail`；`kind ∈ http/db/hosts`，其中 `hosts` 是快照行不是检查项 | `migrations.py:278-289`（`_M0010_ITEM_RESULT`）、`executor.py:1119-1160`（`_result_row`）、`dao/item_results.py:36-60` |
 | F3 | `executor._worker` 在报告落盘后调用 `store_run_results(...)`，把逐项结果与轮次终态写在**同一事务**；此前已有告警检测与时序写入两个「失败绝不拖垮巡检」的单向降级钩子 | `executor.py:270, 394-411, 420-434, 1038-1101` |
 | F4 | 写 `RUN_INSPECTION` / 读 `VIEW_REPORTS`；`require_project(cap)` 只从 `request.path_params["project_id"]` 取值，越权抛 `PermissionError` → 全仓统一 **404**（不是 403） | `rbac.py:33-51, 66-78`、`web/deps.py:218-280`、`web/app.py:289-295` |
-| F5 | 项目级通知凭据都是密文（AAD 绑 slug）：飞书 `project.feishu_webhook_enc`、SMTP 配置经 `email_notify.load_smtp_config` 读取；`notify.py` 已有「只报忧 / 连续失败升级 / 3h 抑制 / 只推最新轮」策略 | `notify.py:1-42, 188-207, 238-270`、`email_notify.py:77-90, 235-250` |
+| F5 | 项目级通知凭据都是密文（AAD 绑 slug）：飞书 `project.feishu_webhook_enc`、SMTP 配置经 `email_notify.load_smtp_config` 读取；`notify.py` 已有「只报忧 / 连续失败升级 / 轮次抑制 / 只推最新轮」策略 | `notify.py:1-42, 188-207, 238-270`、`email_notify.py:77-90, 235-250` |
 | F6 | 告警抑制是「per key 12h + 落行留痕 + 发送失败不写 `notified_at`」，但 SQL 绑死 `alert_records` 且依赖 `notified=1`，**不可直接复用**，只借鉴语义 | `dao/alert_records.py:82-89, 217-258`、`alert_engine.py:721-756`、`self_check.py:201-230` |
 | F7 | 带 `project_id` 的审计行必须凑齐 `user_id` + `ip`；定时轮次以 `detail.scheduled=True` 作为**唯一例外**。新增审计动作必须同步 `ACTION_LABELS`（AST 双向守卫）与 `DETAIL_KEYS` | `AGENTS.md:380-383`、`dao/audit.py:58-80, 213-240`、`tests/test_server_audit_labels.py`、`tests/test_server_audit_secrets.py:82-115, 1161-1185` |
 | F8 | 导航宏是**权威 11 入口**，由 `tests/test_server_web_project_entries.py::_CAPABILITY_PATHS` 钉死；迁移只在 `MIGRATIONS` 末尾追加（当前最新 28）；`test_server_db.py:267-329` 有**表集合与索引集合精确相等**断言；新增追加型表漏登记 `retention._TABLES` 即只增不减 | `_project_nav_macro.html:1-45`、`migrations.py:899-999`、`tests/test_server_db.py:267-329`、`retention.py:53-70, 99+` |
@@ -162,7 +162,7 @@ CREATE INDEX IF NOT EXISTS idx_ops_todo_list
 
 新增 `iims_server/project_notify.py`，提供：
 
-- `decrypt_webhook(slug, *, conn) -> tuple[str, str]`：把 `notify.py:188-207` 的 `_webhook_for` 逻辑上移为公开 API；`notify.py` 改为薄调用，**其「只报忧 / 连续失败升级 / 3h 抑制 / 只推最新轮」策略逻辑一行不动**。
+- `decrypt_webhook(slug, *, conn) -> tuple[str, str]`：把 `notify.py:188-207` 的 `_webhook_for` 逻辑上移为公开 API；`notify.py` 改为薄调用，**其「只报忧 / 连续失败升级 / 轮次抑制 / 只推最新轮」策略不移入公共层**。
 - `send_project_notice(slug, *, conn, subject, text, html_body, send=None) -> ProjectNoticeOutcome`：
   飞书走 `core.share.send_feishu_webhook`；SMTP 走 `email_notify.load_smtp_config(slug, conn=conn)` 组合新增的公开函数 `email_notify.send_plain_notice(config, subject, text, html_body)`（内部仍走既有 `_send_via_smtp`，不复用 `send_alert_email` / `send_threshold_alert_email`——那两者绑死告警专用格式与重试语义）；返回 `{feishu_sent, email_sent, reasons}`，双通道独立失败、互不阻断。
 
@@ -170,10 +170,10 @@ CREATE INDEX IF NOT EXISTS idx_ops_todo_list
 
 ### 8.4 已知代价（D4 选双通道，如实声明）
 
-同一个 `fail` 项现在可能同时惊动三条链路：轮次异常通知（飞书 + SMTP，3h 抑制）、主动告警邮件（仅阈值类，12h 抑制）、待办通知（新建/重开，12h 抑制）。缓解措施：
+同一个 `fail` 项现在可能同时惊动三条链路：轮次异常通知（飞书 + SMTP，24h 抑制）、主动告警邮件（仅阈值类，12h 抑制）、待办通知（新建/重开，12h 抑制）。缓解措施：
 
 1. 待办通知**只在新建/重开**时发，不是每轮；
-2. 12h 抑制窗口长于轮次通知的 3h；
+2. 待办按自身的 12h 窗口抑制，不沿用轮次通知的窗口；
 3. 文案前缀与直链明确标识「运维待办」，与轮次通知可区分；
 4. 三条链路的抑制状态**互不读写**，保持 `AGENTS.md:175-181` 的独立性，不合并、不互相置位。
 
