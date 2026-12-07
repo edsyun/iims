@@ -3,6 +3,20 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
+## 当前工作树交接 · 2026-12-07（23:20，巡检历史批量归档已提交并本地部署）
+
+- **分支／基线**：`develop` / `777591e2`（本次开工时工作树干净）。
+- **现状**：`inspection_run.status` 的 `archived`（迁移 0045）与 `list_history_runs(include_archived=False)` 已存在，但没有归档入口、归档行会被误显示成「已跳过」；页面另有「按日归档报告」整段。
+- **改动**：
+  - DAO `inspection_runs.archive_batch(scope, conn, slug, run_ids)`：仅终态 `ok/fail/stopped/skipped` 归档（运行中不许抢写）、去重幂等、项目隔离，返回真实变更数；模块 docstring 记录这个路由侧带 scope 的唯一例外。
+  - 路由 `POST /projects/{project_id}/reports/archive-batch`（`RUN_INSPECTION` + CSRF + 303 flash + 审计 `archive_runs_batch`），回跳保留 `day` / `show_archived`；历史页新增 `show_archived` 开关与 `flash`。
+  - 页面 `project_reports.html`：批量栏、全选/半选/Shift 连选/计数、已归档徽标、默认隐藏归档、勾选显示；**删除「按日归档报告」整段**（下载/预览路由与首页概览取数保留不变）。
+  - 写路由清单补登记、审计中文标签补 `archive_runs_batch`；相关 HTTP/浏览器用例同步改写。
+- **测试**：浏览器 25 passed（含新增归档真机用例）；离线全量 4028 passed / 1 skipped / 2 deselected，9 failed 均为既有基线噪声（AI FK ×7、全局角色分页、ngx shim EEXIST）；`py_compile` 与 Ruff 通过。
+- **新踩坑**：避坑 24（字段名 `run_ids` 必与路由一致）、避坑 25（批量脚本必须放在表格之后，否则全选监听挂不上）。
+- **提交/部署**：`293bb806`（功能）+ 本次交接提交，推 `origin/develop` 与 `forgejo/develop`。23:20 重建 `local/iims:2.0.1`（镜像 `792a5f36`，回退用 `f4fbf56b`）并 recreate 容器；数据挂 `.devdata/`，未动卷。探针 ok、容器 healthy、doctor 8/8（schema 47/47）、冒烟 4/4（无登录凭据故跳过登录类）。
+- **下一步**：真机人工确认批量归档交互（浏览器车道已自动验过）；生产环境尚未部署。
+
 ## 当前工作树交接 · 2026-12-07（22:50，运维待办批量归档已修复并本地部署）
 
 - **分支／基线**：`develop` / `2635799a`（开工时工作树干净）。
@@ -62,9 +76,9 @@
 
 以下为原交接历史，不代表上述工作树的实时状态。
 
-- **最后更新**：2026-12-07 22:49（自动）
+- **最后更新**：2026-12-07 23:14（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`17ffcd18`（`origin/develop` = `777591e2`；自动同步于 2026-12-07 22:49）
+- **HEAD / 远端**：`293bb806`（`origin/develop` = `7f124431`；自动同步于 2026-12-07 23:14）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
