@@ -130,6 +130,9 @@ class BundleProject:
     db_instances: tuple[DbInstance, ...] = ()
     share: Mapping[str, str] = field(default_factory=dict)
     host_assets: tuple[HostAsset, ...] = ()
+    #: 包内「巡检执行」组启用模块（服务端导出写入；**键缺失 = 空元组**，桌面端 / CLI
+    #: 导出的旧包不带该键，导入端据此走"保留本地 / 默认全启用"分支，不报错）。
+    enabled_modules: tuple[str, ...] = ()
     #: 包内**是否带主机清单信息**（即 ``host_assets`` 键存在）。
     #:
     #: 这个布尔是承重的：``host_assets == ()`` 有**两种**互斥含义——
@@ -584,6 +587,17 @@ def _parse_host_asset(raw) -> HostAsset | None:
     return asset
 
 
+def _parse_enabled_modules(raw) -> tuple[str, ...]:
+    """解析包内 ``enabled_modules`` 键；缺失 / 非法 → 空元组（容错，不抛）。
+
+    服务端导入端把空元组当"包不带该键"（旧包）→ new/overwrite 回退默认全启用、
+    merge 保留本地；非空则按闭集校验交给 DAO 落库（DAO 是唯一权威校验点）。
+    """
+    if not isinstance(raw, list):
+        return ()
+    return tuple(str(item) for item in raw)
+
+
 def _parse_bundle_project(raw) -> tuple[BundleProject | None, int]:
     """解析一个项目；返回 (项目, 被跳过的条目数)。项目本身非法时返回 (None, 1)。"""
     if not isinstance(raw, dict):
@@ -631,6 +645,7 @@ def _parse_bundle_project(raw) -> tuple[BundleProject | None, int]:
         share=_parse_share(raw.get("share")),
         host_assets=tuple(hosts),
         hosts_known=hosts_known,
+        enabled_modules=_parse_enabled_modules(raw.get("enabled_modules")),
     ), skipped
 
 

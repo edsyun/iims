@@ -9,10 +9,15 @@
    链到一个不存在的路由与"没有入口"对用户是同一个故障。
 
 新增能力页时把路径加进 `_CAPABILITY_PATHS`，否则这条守卫会红——这正是它存在的意义。
+
+2026-12-07 需求变更（导航模块开关）：16 个入口**全部**受项目 `enabled_modules` 控制。
+守卫语义调整：默认（新建项目全启用）时 16 个 href 全在——这条断言**不降级**；
+两个测试用的 `project_slug` 夹具走 `projects_dao.create`，默认即全启用。
 """
 
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
@@ -21,24 +26,26 @@ from iims_server import db, paths
 from iims_server.dao import projects as projects_dao
 from iims_server.dao.scope import all_scope
 
-#: 项目详情页必须给出入口的能力子页面（相对项目路径的尾段）。
+#: 全部 16 个能力入口（4 组；默认全启用时每个都该出现在导航里）。
+#: 2026-12-07 需求变更后不再区分「受控 6 项 + 常驻 10 项」——全部是条件入口，
+#: 默认全启用 → 16 个 href 全在（守卫仍钉住这个默认语义）。
 _CAPABILITY_PATHS = (
-    "targets",      # 应用巡检
-    "instances",    # 数据库巡检
-    "table-stats",  # 表空间一览（2026-11-19，第 16 个入口：最近一轮巡检的表级明细）
-    "logs",         # 日志监控（2026-11-13 新增，第 11 个入口）
-    "ngx",          # 入口看板（2026-11-14 新增，第 12 个入口：OpenResty 访问日志统计）
-    "api-stats",    # 接口调用分析（2026-11-17 迁移 0032，第 14 个入口：夜间跑批聚合排名）
-    "sync-check",   # 数据对账（2026-11-18 迁移 0033，第 15 个入口：MySQL→TDSQL-C 同步链路对账）
-    "monitoring",   # 主机巡检
-    "flink",        # 数据同步（Flink CDC）
-    "rocketmq",     # 消息队列（RocketMQ）
-    "k8s",          # K8s 集群
-    "cmdb",         # 资产台账（CMDB）
-    "alerts",       # 告警管理
-    "todos",        # 运维待办（2026-11-13 迁移 0029，第 13 个入口）
-    "trend",        # 趋势分析
-    "reports",      # 历史报告
+    "targets",      # 应用巡检（巡检执行）
+    "instances",    # 数据库巡检（巡检执行）
+    "monitoring",   # 主机巡检（巡检执行）
+    "flink",        # 数据同步 / Flink CDC（巡检执行）
+    "rocketmq",     # 消息队列 / RocketMQ（巡检执行）
+    "k8s",          # K8s 集群（巡检执行）
+    "logs",         # 日志监控（监控看板，2026-11-13 新增）
+    "ngx",          # 入口看板（监控看板，2026-11-14 新增：OpenResty 访问日志统计）
+    "api-stats",    # 接口调用分析（监控看板，2026-11-17 迁移 0032：夜间跑批聚合排名）
+    "sync-check",   # 数据对账（监控看板，2026-11-18 迁移 0033：MySQL→TDSQL-C 同步链路对账）
+    "table-stats",  # 表空间一览（资产容量，2026-11-19：最近一轮巡检的表级明细）
+    "cmdb",         # 资产台账 / CMDB（资产容量）
+    "alerts",       # 告警管理（运营闭环）
+    "todos",        # 运维待办（运营闭环，2026-11-13 迁移 0029）
+    "trend",        # 趋势分析（运营闭环）
+    "reports",      # 巡检历史（运营闭环）
 )
 
 # 2026-11-12 起入口条从项目详情页的 page-context 迁到常驻二级导航
@@ -84,6 +91,7 @@ def _entry_hrefs(html: str, prefix: str) -> list[str]:
 
 
 def test_every_capability_has_an_entry_link(admin_client, project_slug):
+    """默认（全启用）时 16 个入口全在——这条断言不许降级（守卫的存在意义）。"""
     page = admin_client.get(f"/projects/{project_slug}")
     assert page.status_code == 200
     tails = _entry_hrefs(page.text, f"/projects/{project_slug}")

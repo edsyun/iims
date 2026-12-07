@@ -43,6 +43,14 @@ PASSWORD = "Secret123456"
 #: 一个长得像真 webhook 的串：页面/审计/日志里都不许出现它
 WEBHOOK_URL = "https://open.feishu.cn/open-apis/bot/v2/hook/plain-secret-token-42"
 
+#: 16 个导航入口复选框全勾选（2026-12-07 需求变更后 POST /projects/{slug} 需带全部
+#: module_* 字段；不带 = 全关，会被「至少保留一个导航入口」拒绝）。这些测试的语义
+#: 是"改元数据"，与导航开关无关，所以全勾（保持默认）。
+_ALL_MODULES_ON = {
+    f"module_{key.replace('-', '_')}": "1"
+    for key in projects_dao.PROJECT_NAV_MODULES
+}
+
 
 # ---------- 夹具与助手 ----------
 
@@ -184,6 +192,7 @@ def test_project_admin_can_see_and_edit_own_project(server_client, world):
             "customer": "客户甲",
             "note": "备注甲",
             "enabled": "1",
+            **_ALL_MODULES_ON,
         },
         follow_redirects=False,
     )
@@ -375,7 +384,12 @@ def test_rename_keeps_slug_and_project_id(server_client, world):
     _login_as(server_client, "alice", PASSWORD)
     response = server_client.post(
         f"/projects/{world['alpha']}",
-        data={"csrf_token": _csrf(server_client), "name": "改名后的甲", "enabled": "1"},
+        data={
+            "csrf_token": _csrf(server_client),
+            "name": "改名后的甲",
+            "enabled": "1",
+            **_ALL_MODULES_ON,
+        },
         follow_redirects=False,
     )
     assert response.status_code == 303
@@ -568,7 +582,12 @@ def test_project_writes_are_audited(server_client, world, server_admin, login):
     assert (
         server_client.post(
             f"/projects/{world['alpha']}",
-            data={"csrf_token": token, "name": "甲项目改", "enabled": "1"},
+            data={
+                "csrf_token": token,
+                "name": "甲项目改",
+                "enabled": "1",
+                **_ALL_MODULES_ON,
+            },
             follow_redirects=False,
         ).status_code
         == 303
@@ -634,10 +653,14 @@ def test_disabled_project_is_visible_but_marked(server_client, world):
     """停用 = 调度不跑，不是"看不见"：列表里仍在，只是标注「停用」（规格 S4 语义）。"""
     slug = world["alpha"]
     _login_as(server_client, "alice", PASSWORD)
-    # 不勾 enabled（浏览器不会送这个字段）→ 停用
+    # 不勾 enabled（浏览器不会送这个字段）→ 停用；导航入口保持全开（_ALL_MODULES_ON）
     response = server_client.post(
         f"/projects/{slug}",
-        data={"csrf_token": _csrf(server_client), "name": "甲项目"},
+        data={
+            "csrf_token": _csrf(server_client),
+            "name": "甲项目",
+            **_ALL_MODULES_ON,
+        },
         follow_redirects=False,
     )
     assert response.status_code == 303
@@ -800,7 +823,12 @@ def test_project_name_is_never_interpolated_into_inline_js(
     _login_as(server_client, "alice", PASSWORD)
     renamed = server_client.post(
         f"/projects/{world['alpha']}",
-        data={"csrf_token": _csrf(server_client), "name": XSS_PAYLOAD, "enabled": "1"},
+        data={
+            "csrf_token": _csrf(server_client),
+            "name": XSS_PAYLOAD,
+            "enabled": "1",
+            **_ALL_MODULES_ON,
+        },
         follow_redirects=False,
     )
     assert renamed.status_code == 303

@@ -18,7 +18,7 @@
 {% set base = (context_path or '') + base_path %}
 
 <h1>表空间一览</h1>
-{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
 
 {% if payload.state != 'ok' %}
 <div class="alert warn">

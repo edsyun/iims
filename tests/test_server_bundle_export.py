@@ -138,7 +138,11 @@ class TestBuildPayloadShape:
         assert len(payload["projects"]) == 1
 
     def test_project_entry_fields_match_core_oracle(self, server_conn, master_key):
-        """项目条目字段与 ``core.BundleProject`` 字段一致（含 ``source_slug``、``share`` 等）。"""
+        """项目条目字段与 ``core.BundleProject`` 字段一致（含 ``source_slug``、``share`` 等）。
+
+        ``enabled_modules`` 是 2026-12-07 导航模块开关加的字段（非密文、无条件写入，
+        不受 ``include_secrets`` 影响）——core 解析端已同步支持，所以键集合含它。
+        """
         project = _make_project(server_conn, master_key)
         payload = bundle_export.build_payload(
             [project], server_conn, all_scope(),
@@ -148,6 +152,7 @@ class TestBuildPayloadShape:
         assert set(entry.keys()) == {
             "project_id", "name", "customer", "note", "created_at", "source_slug",
             "targets", "db_instances", "share", "host_assets",
+            "enabled_modules",
         }
         assert entry["project_id"] == project.project_id
         assert entry["name"] == "导出适配器项目"

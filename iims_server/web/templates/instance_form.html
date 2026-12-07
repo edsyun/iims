@@ -10,7 +10,7 @@
   {% if test.lines %}<ul style="margin: 6px 0 0; padding-left: 20px;">{% for line in test.lines %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
 </div>
 {% endif %}
-{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
 
 <section class="card">
   <form method="post"

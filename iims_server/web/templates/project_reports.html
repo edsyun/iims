@@ -3,7 +3,7 @@
 {% block title %}巡检历史 · {{ project.name }} · IIMS 服务器版{% endblock %}
 {% block content %}
 <h1>巡检历史</h1>
-{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
 
 {# 按日筛选：下面两节（轮次 + 归档报告）共用同一个 ?day=；日期坏值在路由层已收成"没筛"。
    表单形态与 sync_check.html 的轮次筛选同款（type=date + 筛选 + 「全部」清除链接）。 #}

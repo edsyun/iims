@@ -33,6 +33,7 @@ DDL 没有 DB 默认值，所以**每条 INSERT 都自带两个时间戳、每�
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from dataclasses import dataclass, replace
@@ -42,13 +43,15 @@ from typing import Any
 from iims_server.core import projects as core_projects
 
 from .. import db, secretstore
-from ..models import Project, now_text
+from ..models import DEFAULT_NAV_MODULES, Project, now_text
 from .scope import Scope
 
 __all__ = [
     "WEBHOOK_RECORD_ID",
     "WECOM_WEBHOOK_RECORD_ID",
     "SMTP_RECORD_ID",
+    "PROJECT_NAV_GROUPS",
+    "PROJECT_NAV_MODULES",
     "ProjectWriteError",
     "ProjectNotFoundError",
     "SecretKeyUnavailableError",
@@ -90,6 +93,40 @@ WECOM_WEBHOOK_RECORD_ID = "wecom_webhook"
 
 #: 项目 SMTP 密码密文的 AAD 记录标识（与 webhook 同模式：AAD 绑 slug）。
 SMTP_RECORD_ID = "smtp_password"
+
+#: 项目二级导航的 4 组 16 个入口（2026-12-07 需求变更：全部支持按项目开关，不再只
+#: 限「巡检执行」组）。组名 / 入口 key / 入口中文文案与 `_project_nav_macro.html` 的
+#: groups 结构一一对应，供表单渲染与测试断言复用。
+PROJECT_NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    ("巡检执行", (
+        ("targets", "应用巡检"),
+        ("instances", "数据库巡检"),
+        ("monitoring", "主机巡检"),
+        ("flink", "数据同步"),
+        ("rocketmq", "消息队列"),
+        ("k8s", "K8s 集群"),
+    )),
+    ("监控看板", (
+        ("logs", "日志监控"),
+        ("ngx", "入口看板"),
+        ("api-stats", "接口调用分析"),
+        ("sync-check", "数据对账"),
+    )),
+    ("资产容量", (
+        ("table-stats", "表空间一览"),
+        ("cmdb", "资产台账"),
+    )),
+    ("运营闭环", (
+        ("alerts", "告警管理"),
+        ("todos", "运维待办"),
+        ("trend", "趋势分析"),
+        ("reports", "巡检历史"),
+    )),
+)
+
+#: 16 个入口 key 的闭集（迁移 0047）。校验、宏默认值、测试共用一份，杜绝各写一遍；
+#: 顺序 = PROJECT_NAV_GROUPS 的权威顺序。
+PROJECT_NAV_MODULES = tuple(key for _, entries in PROJECT_NAV_GROUPS for key, _ in entries)
 
 
 class ProjectWriteError(Exception):
@@ -342,6 +379,7 @@ def create(
     note: str = "",
     slug: str | None = None,
     project_id: str | None = None,
+    enabled_modules: list[str] | None = None,
     now: datetime | None = None,
 ) -> Project:
     """**单一写入点**：建目录 + 写 projects.json（core）+ 插 `project` 行。
@@ -352,6 +390,8 @@ def create(
     ``project_id`` 是 core 的项目身份（uuid4 hex）：只有**配置包导入**会显式传它
     （沿用包里的稳定标识，让"同一个包导两次"能识别出同一个项目，见 Task 8）；它已被
     现有项目占用时 core 会改为新生成（两个项目不会共享同一身份）。手工新建一律传 ``None``。
+    ``enabled_modules``：启用的导航入口列表（16 入口闭集 + 至少保留 1 个，与
+    ``update_metadata`` 同口径）；``None`` = 默认全启用。只有**配置包导入**会显式传它。
 
     失败方向：先由 core 落盘（目录 + json），再插行。若进程在两次写之间被杀，
     结果是"json 有、表没有"→ 下次启动的 `reconcile` 会把行补上（自愈）。
@@ -366,6 +406,16 @@ def create(
     name = (name or "").strip()
     if not name:
         raise ValueError("项目名称不能为空")
+    # enabled_modules 校验与 update_metadata 同口径：闭集 + 至少保留 1 个；None = 默认全启用
+    if enabled_modules is not None:
+        unknown = [m for m in enabled_modules if m not in PROJECT_NAV_MODULES]
+        if unknown:
+            raise ValueError(f"未知的导航模块：{', '.join(unknown)}")
+        if not enabled_modules:
+            raise ValueError("至少保留一个导航入口")
+    modules_json = json.dumps(enabled_modules) if enabled_modules else json.dumps(
+        list(DEFAULT_NAV_MODULES)
+    )
     try:
         core_project = core_projects.create_project(
             name, slug=slug, customer=customer, note=note, project_id=project_id
@@ -378,7 +428,7 @@ def create(
         conn.execute(
             "INSERT INTO project"
             "(slug, project_id, name, customer, note, enabled, feishu_webhook_enc,"
-            " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            " created_at, updated_at, enabled_modules_json) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (
                 core_project.slug,
                 core_project.project_id,
@@ -390,6 +440,7 @@ def create(
                 # created_at 用 core 的（json 才是创建时间的权威）；空则退化为本次时刻
                 core_project.created_at or ts,
                 ts,
+                modules_json,
             ),
         )
         row = _fetch(conn, core_project.slug)
@@ -405,6 +456,7 @@ def update_metadata(
     customer: str | None = None,
     note: str | None = None,
     enabled: bool | None = None,
+    enabled_modules: list[str] | None = None,
     now: datetime | None = None,
 ) -> Project:
     """改项目元数据（``None`` = 不改这一项）；slug 与 project_id 永远不变。
@@ -412,6 +464,8 @@ def update_metadata(
     **先写 json 再刷表**：`reconcile` 的同步方向是 json → 表，所以 json 才是
     ``name``/``customer``/``note`` 的权威。先写 json 的失败方向是"改动生效"（下次
     对账把表补上）；反过来先刷表，一旦崩溃就会被对账把改动"回滚"回去。
+
+    ``enabled_modules``：启用的导航入口列表；校验闭集 + 至少保留 1 个（§6 澄清问题 1）。
     """
     scope.require(project_id)
     row = _fetch(conn, project_id)
@@ -427,6 +481,16 @@ def update_metadata(
     new_note = row["note"] if note is None else (note or "").strip()
     new_enabled = bool(row["enabled"]) if enabled is None else bool(enabled)
 
+    # enabled_modules 校验：闭集 + 至少保留 1 个（16 个全关拒绝）
+    new_enabled_modules: list[str] | None = None
+    if enabled_modules is not None:
+        unknown = [m for m in enabled_modules if m not in PROJECT_NAV_MODULES]
+        if unknown:
+            raise ValueError(f"未知的导航模块：{', '.join(unknown)}")
+        if not enabled_modules:
+            raise ValueError("至少保留一个导航入口")
+        new_enabled_modules = list(enabled_modules)
+
     # ① json 侧：表独有项目先物化出条目，core 才认得它
     _ensure_json_entry(conn, project_id)
     if name is not None:
@@ -437,11 +501,19 @@ def update_metadata(
 
     # ② 表侧：每条 UPDATE 显式刷 updated_at
     with db.composable_transaction(conn):
-        conn.execute(
-            "UPDATE project SET name=?, customer=?, note=?, enabled=?, updated_at=?"
-            " WHERE slug=?",
-            (new_name, new_customer, new_note, 1 if new_enabled else 0, now_text(now), project_id),
-        )
+        if new_enabled_modules is not None:
+            conn.execute(
+                "UPDATE project SET name=?, customer=?, note=?, enabled=?,"
+                " enabled_modules_json=?, updated_at=? WHERE slug=?",
+                (new_name, new_customer, new_note, 1 if new_enabled else 0,
+                 json.dumps(new_enabled_modules), now_text(now), project_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE project SET name=?, customer=?, note=?, enabled=?, updated_at=?"
+                " WHERE slug=?",
+                (new_name, new_customer, new_note, 1 if new_enabled else 0, now_text(now), project_id),
+            )
         row = _fetch(conn, project_id)
     return Project.from_row(row)
 

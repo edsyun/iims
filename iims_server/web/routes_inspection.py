@@ -27,7 +27,7 @@ from ..dao import inspection_runs as runs_dao
 from ..dao import item_results as results_dao
 from ..dao import projects as projects_dao
 from ..dao.scope import Scope
-from ..models import User
+from ..models import DEFAULT_NAV_MODULES, User
 from . import deps
 from .rendering import render
 
@@ -386,6 +386,11 @@ def run_detail(
     （worker 在进收尾前 pop 掉条目，这个判据同时覆盖"收尾阶段不再可停"）。
     """
     row = _visible_run(request, run_id, scope, conn, rbac.Capability.VIEW_REPORTS)
+    project = projects_dao.get(scope, conn, row["project_slug"])
+    # 项目被删（轮次仍可见）→ 导航模块回退默认全集，与 macro 的缺省口径一致
+    enabled_modules = (
+        project.enabled_modules if project is not None else list(DEFAULT_NAV_MODULES)
+    )
     roles = getattr(request.state, "roles", None) or {}
     running = row["status"] == "running"
     live = executor.live_progress(run_id) if running else None
@@ -397,6 +402,7 @@ def run_detail(
         run=dict(row),
         live=live,
         detail_items=detail_items,
+        enabled_modules=enabled_modules,
         can_stop=(
             running
             and executor.can_stop(run_id)

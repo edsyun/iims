@@ -12,7 +12,7 @@
 {% set shown_total = run.progress_total %}
 {% endif %}
 <h1>巡检轮次 #{{ run.id }}</h1>
-{{ project_nav(slug=run.project_slug, name=run.project_slug, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
+{{ project_nav(slug=run.project_slug, name=run.project_slug, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=(enabled_modules if enabled_modules is defined else ['targets', 'instances', 'monitoring', 'flink', 'rocketmq', 'k8s', 'logs', 'ngx', 'api-stats', 'sync-check', 'table-stats', 'cmdb', 'alerts', 'todos', 'trend', 'reports'])) }}
 
 <p class="muted">
   类型：{% if run.kind == 'http' %}<span class="tag">HTTP 巡检</span>{% else %}<span class="tag">数据库巡检</span>{% endif %}
