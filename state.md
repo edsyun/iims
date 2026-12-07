@@ -13,7 +13,9 @@
   - 审计标签补 `archive_ops_todo_batch`；写路由清单补登记（`test_write_route_inventory_matches_routers` 守卫）。
 - **测试**：待办专项 27 passed；批量 38、告警页 44、审计标签/嵌套表单/作用域/隔离守卫 168 passed（唯一红为既有的 `host_detail.html:264` 内联插值）；`test_server_audit_secrets.py` 单跑 6 passed（351s）；离线全量（排除 browser 与两个已知基线用例）4023 passed / 1 skipped / 2 deselected，9 failed 均为既有噪声：`test_ai_advice` 7 条 FK、`test_server_global_roles` 分页、`test_server_routes_ngx` shim EEXIST。
 - **已验证**：`py_compile` 通过；Qt 导入边界自检为空。
-- **下一步**：需要时补浏览器车道真机验收；本次未提交、未部署。
+- **提交/推送**：`c68e8d03`（功能）+ `80edba78`（交接同步），已推 `origin/develop` 与 `forgejo/develop`。
+- **本地部署（2026-12-07 22:41）**：用 `Dockerfile-linuxarm64` 重建 `local/iims:2.0.1`，`docker compose up -d --no-build --force-recreate` 重建容器；数据仍挂 `.devdata/`（未动卷、未删数据）。`/healthz`、`/readyz` 均 ok，容器 healthy，doctor 8 项全过（schema 47/47），冒烟 4 项通过（未配 `IIMS_SMOKE_USER/PASSWORD`，登录类用例跳过）。旧镜像 ID `9717a7aa`（可用于回退）。
+- **下一步**：需要时补浏览器车道真机验收；生产环境尚未部署。
 
 ## 当前工作树交接 · 2026-12-07（19:20，项目导航模块开关，未提交）
 
