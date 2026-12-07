@@ -82,8 +82,8 @@ _PAGE_SIZE = 20
 _RANGES: dict[str, int] = {"7d": 7, "30d": 30}
 
 #: 批量状态更新的目标闭集合：pending 是"打回未处理"吗？不是——告警处理流程只向前
-#: （未处理 → 已确认 → 已处理），回到 pending 没有业务语义，所以这里只放两个目标。
-_BATCH_TARGETS = ("acknowledged", "resolved")
+#: （未处理 → 已确认 → 已处理 → 已归档），回到 pending 没有业务语义，所以这里放三个目标。
+_BATCH_TARGETS = ("acknowledged", "resolved", "archived")
 
 #: 主机指标与阈值带：**复用日报趋势图的同一份清单**（HOST_TREND_METRICS），
 #: 阈值口径只此一处（AGENTS.md §4.2）；inode / 数据库指标无页面级阈值定义，不画带。
@@ -163,6 +163,7 @@ _STATUS_LABELS = {
     "pending": "未处理",
     "acknowledged": "已确认",
     "resolved": "已处理",
+    "archived": "已归档",
 }
 
 

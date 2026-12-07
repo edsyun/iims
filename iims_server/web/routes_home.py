@@ -19,14 +19,15 @@ import sqlite3
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import BaseModel
 
 from iims_server import build_time, git_revision, version_string
 from iims_server.core import auth as core_auth
 from iims_server.core import secrets as core_secrets
 
 from .. import auth as server_auth
-from .. import db, mfa, paths, rbac
+from .. import db, mfa, paths, rbac, self_check
 from ..dao import api_tokens
 from ..dao import audit as audit_dao
 from ..dao import mfa as mfa_dao
@@ -130,6 +131,76 @@ def set_default_project(
             )
     users_dao.set_default_project(conn, user.id, slug)
     return RedirectResponse(deps.context_url(request, "/"), status_code=303)
+
+
+# ---------- 系统消息批量操作（迁移 0042） ----------
+
+
+class _SystemMessageBody(BaseModel):
+    """系统消息批量操作的请求体。"""
+
+    keys: list[str]
+    csrf_token: str = ""
+
+
+@router.post("/api/system-messages/mark-read")
+def system_messages_mark_read(
+    request: Request,
+    body: _SystemMessageBody,
+    user: User = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+) -> Any:
+    """批量标记系统消息已读（写入 read_at 时间戳）。
+
+    登录即可（个人视角），不需要特殊能力。CSRF 校验。
+    """
+    deps.check_csrf(request, body.csrf_token or request.headers.get("X-CSRF-Token", ""))
+    if not body.keys:
+        return JSONResponse(
+            status_code=400,
+            content={"error": {"code": "INVALID_PARAMETER", "message": "keys 不能为空"}},
+        )
+    updated = self_check.mark_read(conn, body.keys)
+    audit_dao.record(
+        conn,
+        action="system_messages_mark_read",
+        user_id=user.id,
+        object_type="system_message",
+        object_id="",
+        detail={"updated": updated, "keys": body.keys[:50]},
+        ip=deps.client_ip(request),
+    )
+    return {"success": True, "updated_count": updated}
+
+
+@router.post("/api/system-messages/archive")
+def system_messages_archive(
+    request: Request,
+    body: _SystemMessageBody,
+    user: User = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+) -> Any:
+    """批量归档系统消息（设置 archived = 1）。
+
+    登录即可（个人视角），不需要特殊能力。CSRF 校验。
+    """
+    deps.check_csrf(request, body.csrf_token or request.headers.get("X-CSRF-Token", ""))
+    if not body.keys:
+        return JSONResponse(
+            status_code=400,
+            content={"error": {"code": "INVALID_PARAMETER", "message": "keys 不能为空"}},
+        )
+    updated = self_check.mark_archived(conn, body.keys)
+    audit_dao.record(
+        conn,
+        action="system_messages_archive",
+        user_id=user.id,
+        object_type="system_message",
+        object_id="",
+        detail={"updated": updated, "keys": body.keys[:50]},
+        ip=deps.client_ip(request),
+    )
+    return {"success": True, "updated_count": updated}
 
 
 # ---------- 个人设置：/me ----------

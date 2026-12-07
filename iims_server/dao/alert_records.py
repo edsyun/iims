@@ -79,8 +79,8 @@ class AlertRecord:
         )
 
 
-#: 告警状态：未处理 → 已确认 → 已处理
-ALERT_STATUSES: tuple[str, ...] = ("pending", "acknowledged", "resolved")
+#: 告警状态：未处理 → 已确认 → 已处理 → 已归档
+ALERT_STATUSES: tuple[str, ...] = ("pending", "acknowledged", "resolved", "archived")
 
 
 #: 抑制时间窗口（小时）：可选 1h/6h/12h/24h，默认 12h
@@ -202,8 +202,9 @@ def list_recent(
     *,
     limit: int = 50,
     hours: int = 24,
+    include_archived: bool = False,
 ) -> list[AlertRecord]:
-    """列出项目最近的告警记录。
+    """列出项目最近的告警记录（默认排除已归档）。
 
     Args:
         scope: 项目作用域。
@@ -211,18 +212,24 @@ def list_recent(
         project_id: 项目 slug。
         limit: 最多返回条数。
         hours: 时间窗口（小时）。
+        include_archived: 是否包含已归档记录（默认 False）。
 
     Returns:
         按触发时间倒序排列的告警记录列表。
     """
     scope.require(project_id)
     cutoff = now_text(datetime.now() - timedelta(hours=hours))
+    where = "scope = ? AND triggered_at >= ?"
+    params: list[Any] = [project_id, cutoff]
+    if not include_archived:
+        where += " AND status != 'archived'"
+    params.append(limit)
     rows = conn.execute(
-        """SELECT * FROM alert_records
-           WHERE scope = ? AND triggered_at >= ?
-           ORDER BY triggered_at DESC, id DESC
-           LIMIT ?""",
-        (project_id, cutoff, limit),
+        f"""SELECT * FROM alert_records
+            WHERE {where}
+            ORDER BY triggered_at DESC, id DESC
+            LIMIT ?""",
+        params,
     ).fetchall()
     return [AlertRecord.from_row(row) for row in rows]
 
@@ -235,16 +242,22 @@ def list_by_host(
     *,
     limit: int = 20,
     hours: int = 168,  # 7 天
+    include_archived: bool = False,
 ) -> list[AlertRecord]:
-    """列出指定主机的告警历史。"""
+    """列出指定主机的告警历史（默认排除已归档）。"""
     scope.require(project_id)
     cutoff = now_text(datetime.now() - timedelta(hours=hours))
+    where = "scope = ? AND ip = ? AND triggered_at >= ?"
+    params: list[Any] = [project_id, ip, cutoff]
+    if not include_archived:
+        where += " AND status != 'archived'"
+    params.append(limit)
     rows = conn.execute(
-        """SELECT * FROM alert_records
-           WHERE scope = ? AND ip = ? AND triggered_at >= ?
-           ORDER BY triggered_at DESC, id DESC
-           LIMIT ?""",
-        (project_id, ip, cutoff, limit),
+        f"""SELECT * FROM alert_records
+            WHERE {where}
+            ORDER BY triggered_at DESC, id DESC
+            LIMIT ?""",
+        params,
     ).fetchall()
     return [AlertRecord.from_row(row) for row in rows]
 
@@ -258,17 +271,21 @@ def list_same_key(
     metric: str,
     exclude_id: int | None = None,
     limit: int = 5,
+    include_archived: bool = False,
 ) -> list[AlertRecord]:
     """同一对象同一指标的告警历史（AI 解读上下文用，`ai_advisor` 消费）。
 
     与 `is_suppressed` 的区别：那是抑制判定的内部查询（只认触达成功的行、返回
     bool），这里面向解读上下文——不限 level、可排除当前行、最新在前。
+    默认排除已归档（归档 = 不再活跃，不该出现在解读上下文里）。
     """
     scope.require(project_id)
     sql = (
         "SELECT * FROM alert_records WHERE scope = ? AND ip = ? AND metric = ?"
     )
     params: list[object] = [project_id, ip, metric]
+    if not include_archived:
+        sql += " AND status != 'archived'"
     if exclude_id is not None:
         sql += " AND id != ?"
         params.append(exclude_id)
@@ -308,10 +325,12 @@ def is_suppressed(
     # 查找窗口内是否有未抑制的同类告警。
     # F-04：只认 **触达成功**（notified=1）的记录进入抑制——首次通知失败时用户 12h
     # 无感知比重复通知更糟（产品口径"通知触达优先于抑制"，2026-11-05 裁决）。
+    # 已归档的告警不再参与抑制判定（归档 = 不再活跃）。
     row = conn.execute(
         """SELECT id, triggered_at FROM alert_records
            WHERE scope = ? AND ip = ? AND metric = ? AND level = ?
                  AND suppressed = 0 AND notified = 1 AND triggered_at >= ?
+                 AND status != 'archived'
            ORDER BY triggered_at DESC, id DESC
            LIMIT 1""",
         (project_id, ip, metric, level, cutoff),
@@ -328,14 +347,18 @@ def count_unsuppressed(
     project_id: str,
     *,
     hours: int = 24,
+    include_archived: bool = False,
 ) -> int:
-    """统计窗口内未抑制的告警数量（用于首页 KPI）。"""
+    """统计窗口内未抑制的告警数量（用于首页 KPI，默认排除已归档）。"""
     scope.require(project_id)
     cutoff = now_text(datetime.now() - timedelta(hours=hours))
+    where = "scope = ? AND triggered_at >= ? AND suppressed = 0"
+    params: list[Any] = [project_id, cutoff]
+    if not include_archived:
+        where += " AND status != 'archived'"
     row = conn.execute(
-        """SELECT COUNT(*) as cnt FROM alert_records
-           WHERE scope = ? AND triggered_at >= ? AND suppressed = 0""",
-        (project_id, cutoff),
+        f"SELECT COUNT(*) as cnt FROM alert_records WHERE {where}",
+        params,
     ).fetchone()
     return row["cnt"] if row else 0
 
@@ -351,6 +374,7 @@ def list_by_filter(
     end_date: str | None = None,
     limit: int = 50,
     offset: int = 0,
+    include_archived: bool = False,
 ) -> list[AlertRecord]:
     """按条件筛选告警记录列表（支持分页）。
 
@@ -359,11 +383,12 @@ def list_by_filter(
         conn: 数据库连接。
         project_id: 项目 slug。
         level: 告警级别筛选（'warning' | 'critical'）。
-        status: 告警状态筛选（'pending' | 'acknowledged' | 'resolved'）。
+        status: 告警状态筛选（'pending' | 'acknowledged' | 'resolved' | 'archived'）。
         start_date: 开始日期（ISO8601）。
         end_date: 结束日期（ISO8601）。
         limit: 每页条数。
         offset: 偏移量。
+        include_archived: 是否包含已归档记录（默认 False）。
 
     Returns:
         按触发时间倒序排列的告警记录列表。
@@ -379,6 +404,9 @@ def list_by_filter(
     if status:
         conditions.append("status = ?")
         params.append(status)
+    elif not include_archived:
+        # 未指定 status 且未要求包含归档 → 默认排除已归档
+        conditions.append("status != 'archived'")
     if start_date:
         conditions.append("triggered_at >= ?")
         params.append(start_date)
@@ -408,8 +436,9 @@ def count_by_filter(
     status: str | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
+    include_archived: bool = False,
 ) -> int:
-    """按条件统计告警记录数量。"""
+    """按条件统计告警记录数量（默认排除已归档）。"""
     scope.require(project_id)
 
     conditions = ["scope = ?"]
@@ -421,6 +450,8 @@ def count_by_filter(
     if status:
         conditions.append("status = ?")
         params.append(status)
+    elif not include_archived:
+        conditions.append("status != 'archived'")
     if start_date:
         conditions.append("triggered_at >= ?")
         params.append(start_date)

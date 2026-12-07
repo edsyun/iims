@@ -41,6 +41,7 @@ _STATUS_LABELS = {
     "pending": "未处理",
     "acknowledged": "已确认",
     "resolved": "已处理",
+    "archived": "已归档",
 }
 
 

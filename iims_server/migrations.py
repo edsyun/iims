@@ -31,18 +31,26 @@ CREATE TABLE IF NOT EXISTS schema_version (
 """
 
 
-def _wrap(version: int, name: str, body: str) -> str:
-    """包上事务与版本登记。``name`` 只允许是代码里的字面量（会被拼进 SQL）。"""
+def _wrap(version: int, name: str, body: str, *, fk_off: bool = False) -> str:
+    """包上事务与版本登记。``name`` 只允许是代码里的字面量（会被拼进 SQL）。
+
+    ``fk_off=True`` 时在 BEGIN 前关闭外键检查（COMMIT 后恢复），
+    用于重建被其他表外键引用的表（如 inspection_run）。
+    """
     if "'" in name:
         raise ValueError(f"迁移名不允许包含单引号：{name}")
+    fk_head = "PRAGMA foreign_keys = OFF;\n" if fk_off else ""
+    fk_tail = "PRAGMA foreign_keys = ON;\n" if fk_off else ""
     return (
-        "BEGIN;\n"
+        fk_head
+        + "BEGIN;\n"
         + _PRELUDE
         + body.strip()
         + "\n"
         + "INSERT INTO schema_version(version, name, applied_at) "
         + f"VALUES ({int(version)}, '{name}', strftime('%Y-%m-%dT%H:%M:%S','now'));\n"
         + "COMMIT;\n"
+        + fk_tail
     )
 
 
@@ -1352,6 +1360,151 @@ ALTER TABLE session ADD COLUMN reauth_at TEXT NOT NULL DEFAULT '';
 """
 
 
+# 0042：系统消息批量操作（2026-12-01）。
+# system_health 表加两列：read_at（标记已读时间戳）、archived（是否归档，0/1）。
+# 非追加型状态表，不登记 retention._TABLES。
+_M0042_SYSTEM_MESSAGE_BATCH = """\
+ALTER TABLE system_health ADD COLUMN read_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE system_health ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+"""
+
+# 0043：告警状态扩展"已归档"（2026-12-01）。
+# alert_records.status 的 CHECK 约束从 ('pending','acknowledged','resolved')
+# 扩展为 ('pending','acknowledged','resolved','archived')。
+# SQLite 不支持 ALTER 修改 CHECK 约束，只能重建表（与迁移 0019 同款）。
+# alert_slow_sql_snapshot 的外键按表名引用，重建后自动恢复。
+_M0043_ALERT_STATUS_ARCHIVED = """\
+CREATE TABLE alert_records_new (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope           TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    ip              TEXT NOT NULL,
+    metric          TEXT NOT NULL,
+    value           REAL NOT NULL,
+    threshold       REAL NOT NULL,
+    level           TEXT NOT NULL CHECK(level IN ('warning', 'critical')),
+    triggered_at    TEXT NOT NULL,
+    notified        INTEGER NOT NULL DEFAULT 0,
+    notified_at     TEXT,
+    notify_channel  TEXT NOT NULL DEFAULT '',
+    notify_error    TEXT NOT NULL DEFAULT '',
+    suppressed      INTEGER NOT NULL DEFAULT 0,
+    suppress_reason TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL DEFAULT 'pending'
+                    CHECK(status IN ('pending', 'acknowledged', 'resolved', 'archived'))
+);
+INSERT INTO alert_records_new SELECT * FROM alert_records;
+DROP TABLE alert_records;
+ALTER TABLE alert_records_new RENAME TO alert_records;
+CREATE INDEX IF NOT EXISTS idx_alert_records_scope_time ON alert_records(scope, triggered_at DESC);
+CREATE INDEX IF NOT EXISTS idx_alert_records_scope_ip_metric ON alert_records(scope, ip, metric);
+CREATE INDEX IF NOT EXISTS idx_alert_records_status ON alert_records(scope, status);
+"""
+
+
+# 0044：运维待办状态扩展"已归档"（2026-12-07）。
+# ops_todo.status 的 CHECK 约束从 ('pending','acknowledged','resolved')
+# 扩展为 ('pending','acknowledged','resolved','archived')。
+# SQLite 不支持 ALTER 修改 CHECK 约束，只能重建表（与迁移 0043 同款）。
+# 部分唯一索引 idx_ops_todo_open 同步扩展：WHERE status NOT IN ('resolved','archived')。
+_M0044_OPS_TODO_ARCHIVED = """\
+CREATE TABLE ops_todo_new (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id    TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    source_kind   TEXT NOT NULL CHECK(source_kind IN (
+                      'http_target','db_instance','flink_link',
+                      'rocketmq_cluster','k8s_cluster')),
+    source_key    TEXT NOT NULL,
+    title         TEXT NOT NULL,
+    detail        TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'pending'
+                  CHECK(status IN ('pending','acknowledged','resolved','archived')),
+    claimed_by    TEXT NOT NULL DEFAULT '',
+    claimed_at    TEXT NOT NULL DEFAULT '',
+    resolved_by   TEXT NOT NULL DEFAULT '',
+    resolved_at   TEXT NOT NULL DEFAULT '',
+    resolve_note  TEXT NOT NULL DEFAULT '',
+    first_run_id  INTEGER,
+    last_run_id   INTEGER,
+    first_seen_at TEXT NOT NULL DEFAULT '',
+    last_seen_at  TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    notified_at   TEXT NOT NULL DEFAULT ''
+);
+INSERT INTO ops_todo_new SELECT * FROM ops_todo;
+DROP TABLE ops_todo;
+ALTER TABLE ops_todo_new RENAME TO ops_todo;
+CREATE INDEX IF NOT EXISTS idx_ops_todo_project
+    ON ops_todo(project_id, status, updated_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ops_todo_open
+    ON ops_todo(project_id, source_kind, source_key)
+    WHERE status NOT IN ('resolved', 'archived');
+"""
+
+# 0045：巡检历史状态扩展"已归档"（2026-12-07）。
+# inspection_run.status 的 CHECK 约束从 ('running','ok','fail','stopped','skipped')
+# 扩展为 ('running','ok','fail','stopped','skipped','archived')。
+# SQLite 不支持 ALTER 修改 CHECK 约束，只能重建表。
+# triggered_by 外键在迁移 0011 已改为可空（REFERENCES ... ON DELETE RESTRICT），
+# 重建时保持一致。
+_M0045_INSPECTION_RUN_ARCHIVED = """\
+CREATE TABLE inspection_run_new (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_slug    TEXT    NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    kind            TEXT    NOT NULL CHECK(kind IN ('http','db')),
+    triggered_by    TEXT    REFERENCES user(username) ON DELETE RESTRICT,
+    started_at      TEXT    NOT NULL,
+    finished_at     TEXT,
+    status          TEXT    NOT NULL CHECK(status IN (
+        'running','ok','fail','stopped','skipped','archived'
+    )),
+    progress_done   INTEGER NOT NULL DEFAULT 0,
+    progress_total  INTEGER NOT NULL DEFAULT 0,
+    stop_requested  INTEGER NOT NULL DEFAULT 0,
+    report_path     TEXT,
+    skip_reason     TEXT,
+    notified_at     TEXT
+);
+INSERT INTO inspection_run_new SELECT * FROM inspection_run;
+DROP TABLE inspection_run;
+ALTER TABLE inspection_run_new RENAME TO inspection_run;
+CREATE INDEX IF NOT EXISTS idx_inspection_run_project
+    ON inspection_run(project_slug, started_at DESC);
+"""
+
+# 0046：审批记录状态扩展"已归档"（2026-12-07）。
+# approval_request.status 的 CHECK 约束从 ('pending','executed','rejected','expired')
+# 扩展为 ('pending','executed','rejected','expired','archived')。
+# SQLite 不支持 ALTER 修改 CHECK 约束，只能重建表。
+_M0046_APPROVAL_ARCHIVED = """\
+CREATE TABLE approval_request_new (
+    id             TEXT PRIMARY KEY,
+    kind           TEXT NOT NULL CHECK (kind IN
+                       ('grant_duty','revoke_duty','disable_user','enable_user',
+                        'delete_user','mfa_reset','identity_policy_change')),
+    target_user_id TEXT NOT NULL DEFAULT '',
+    requested_by   TEXT NOT NULL,
+    payload_json   TEXT NOT NULL,
+    payload_hash   TEXT NOT NULL,
+    status         TEXT NOT NULL CHECK (status IN
+                       ('pending','executed','rejected','expired','archived')),
+    note           TEXT NOT NULL DEFAULT '',
+    decision_note  TEXT NOT NULL DEFAULT '',
+    created_at     TEXT NOT NULL,
+    expires_at     TEXT NOT NULL,
+    decided_by     TEXT NOT NULL DEFAULT '',
+    decided_at     TEXT,
+    executed_at    TEXT
+);
+INSERT INTO approval_request_new SELECT * FROM approval_request;
+DROP TABLE approval_request;
+ALTER TABLE approval_request_new RENAME TO approval_request;
+CREATE INDEX IF NOT EXISTS idx_approval_pending ON approval_request(status, expires_at);
+CREATE INDEX IF NOT EXISTS idx_approval_target
+    ON approval_request(kind, target_user_id, status);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -1485,6 +1638,31 @@ MIGRATIONS: tuple[Migration, ...] = (
         41,
         "rbac_separation",
         _wrap(41, "rbac_separation", _M0041_RBAC_SEPARATION),
+    ),
+    Migration(
+        42,
+        "system_message_batch",
+        _wrap(42, "system_message_batch", _M0042_SYSTEM_MESSAGE_BATCH),
+    ),
+    Migration(
+        43,
+        "alert_status_archived",
+        _wrap(43, "alert_status_archived", _M0043_ALERT_STATUS_ARCHIVED),
+    ),
+    Migration(
+        44,
+        "ops_todo_archived",
+        _wrap(44, "ops_todo_archived", _M0044_OPS_TODO_ARCHIVED, fk_off=True),
+    ),
+    Migration(
+        45,
+        "inspection_run_archived",
+        _wrap(45, "inspection_run_archived", _M0045_INSPECTION_RUN_ARCHIVED, fk_off=True),
+    ),
+    Migration(
+        46,
+        "approval_archived",
+        _wrap(46, "approval_archived", _M0046_APPROVAL_ARCHIVED, fk_off=True),
     ),
 )
 

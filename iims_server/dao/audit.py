@@ -271,6 +271,10 @@ ACTION_LABELS: dict[str, str] = {
     "test_llm": "测试大模型连接",
     # 项目级大模型选择（`routes_projects.py::set_project_llm_route`，迁移 0038）。
     "set_project_llm": "设置项目大模型",
+    # 系统消息批量操作（迁移 0042，`routes_home.py`）：批量标记已读 / 批量归档。
+    # `detail` 只记计数与 keys 前 50 条；全局动作、project_id 为空。
+    "system_messages_mark_read": "批量标记系统消息已读",
+    "system_messages_archive": "批量归档系统消息",
 }
 
 

@@ -341,9 +341,11 @@ def _host_rows(snapshot: dict | None) -> list[dict]:
 
 def list_history_runs(
     scope: Scope, slug: str, *, day: str | None = None, limit: int = 50,
+    include_archived: bool = False,
     conn: sqlite3.Connection,
 ) -> list[sqlite3.Row]:
     """巡检历史页用：该项目的巡检轮次（**全部状态**，含 running / stopped / skipped）。
+    默认排除已归档（`include_archived=False`）。
 
     与 :func:`recent_completed_runs` 的差别：那个只取已完成（ok/fail）且带逐项统计，
     是"最近动态"口径；历史页要的是**留痕**——被跳过 / 被停止的轮次也是历史，
@@ -361,18 +363,24 @@ def list_history_runs(
     ``scope.require`` 走标准防御；越权 → ``PermissionError``。
     """
     scope.require(slug)
+    where = ""
+    params: list[object] = [slug]
+    if not include_archived:
+        where = " AND status != 'archived'"
     if day is None:
         return list(conn.execute(
-            "SELECT * FROM inspection_run WHERE project_slug=? "
-            "ORDER BY started_at DESC, id DESC LIMIT ?",
-            (slug, limit),
+            "SELECT * FROM inspection_run WHERE project_slug=?"
+            + where
+            + " ORDER BY started_at DESC, id DESC LIMIT ?",
+            [*params, limit],
         ).fetchall())
     next_day = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
     return list(conn.execute(
-        "SELECT * FROM inspection_run WHERE project_slug=? "
-        "AND started_at >= ? AND started_at < ? "
-        "ORDER BY started_at DESC, id DESC LIMIT ?",
-        (slug, f"{day}T00:00:00", f"{next_day}T00:00:00", limit),
+        "SELECT * FROM inspection_run WHERE project_slug=?"
+        + where
+        + " AND started_at >= ? AND started_at < ?"
+        + " ORDER BY started_at DESC, id DESC LIMIT ?",
+        [*params, f"{day}T00:00:00", f"{next_day}T00:00:00", limit],
     ).fetchall())
 
 

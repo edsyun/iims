@@ -46,6 +46,8 @@ __all__ = [
     "collect_findings",
     "get_state",
     "list_active",
+    "mark_read",
+    "mark_archived",
     "run_self_check",
     "set_state",
 ]
@@ -247,16 +249,55 @@ def list_active(conn: sqlite3.Connection) -> list[dict]:
     不重复扫全库。键口径（哪些键带项目 slug、哪些是全局键）见
     :func:`collect_findings`；**消费方必须按其过滤 scope**（门户红线 R3：
     项目级键按 slug 判可见性，全局键只给超管）。
+
+    **已归档的行不返回**（``archived = 1`` 的行已从首页隐藏，但仍保留在库里
+    供审计追溯）。
     """
     rows = conn.execute(
-        "SELECT key, value_text, value_at FROM system_health"
-        " WHERE value_text != ''"
+        "SELECT key, value_text, value_at, read_at FROM system_health"
+        " WHERE value_text != '' AND archived = 0"
         " ORDER BY value_at DESC, key"
     ).fetchall()
     return [
-        {"key": row["key"], "message": row["value_text"], "at": row["value_at"] or ""}
+        {"key": row["key"], "message": row["value_text"], "at": row["value_at"] or "", "read_at": row["read_at"] or ""}
         for row in rows
     ]
+
+
+def mark_read(conn: sqlite3.Connection, keys: list[str]) -> int:
+    """批量标记系统消息已读（写入 ``read_at`` 时间戳）。
+
+    Returns:
+        实际更新的行数。
+    """
+    if not keys:
+        return 0
+    placeholders = ",".join("?" for _ in keys)
+    with db.transaction(conn):
+        cursor = conn.execute(
+            f"UPDATE system_health SET read_at = ?"
+            f" WHERE key IN ({placeholders}) AND archived = 0",
+            (now_text(), *keys),
+        )
+    return cursor.rowcount
+
+
+def mark_archived(conn: sqlite3.Connection, keys: list[str]) -> int:
+    """批量归档系统消息（设置 ``archived = 1``）。
+
+    Returns:
+        实际更新的行数。
+    """
+    if not keys:
+        return 0
+    placeholders = ",".join("?" for _ in keys)
+    with db.transaction(conn):
+        cursor = conn.execute(
+            f"UPDATE system_health SET archived = 1"
+            f" WHERE key IN ({placeholders}) AND archived = 0",
+            (*keys,),
+        )
+    return cursor.rowcount
 
 
 def _notified_recently(conn: sqlite3.Connection, key: str, now: datetime) -> bool:
