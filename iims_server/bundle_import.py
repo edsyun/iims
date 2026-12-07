@@ -674,6 +674,9 @@ def _create_project(
             slug=slug,
             # 沿用包里的稳定身份，让"重复导入"能识别出同一个项目（core 的 _create_new 同款）
             project_id=incoming.project_id or None,
+            # 导航模块：包内带值 → 以包为准（DAO 闭集 + 非空校验）；
+            # 旧包没带该键（空元组）→ None = DAO 默认全启用
+            enabled_modules=list(incoming.enabled_modules) or None,
         )
         return _row_of(conn, project.slug)
 
@@ -744,9 +747,17 @@ def _apply_one(
             if merge:
                 customer = customer or local["customer"]
                 note = note or local["note"]
+            # 导航模块：包内带值 → 以包为准（DAO 闭集 + 非空校验）；
+            # 旧包没带该键（空元组）→ merge 保留本地值，overwrite 回退默认全启用
+            if incoming.enabled_modules:
+                enabled_modules: list[str] | None = list(incoming.enabled_modules)
+            elif merge:
+                enabled_modules = None          # 不改：包没带该键，保留本地
+            else:
+                enabled_modules = list(projects_dao.PROJECT_NAV_MODULES)
             projects_dao.update_metadata(
                 scope, conn, slug, name=None if merge else incoming.name,
-                customer=customer, note=note,
+                customer=customer, note=note, enabled_modules=enabled_modules,
             )
             project = _as_core_project(_row_of(conn, slug))
     except Exception as exc:      # noqa: BLE001 —— 回滚登记表后统一翻译

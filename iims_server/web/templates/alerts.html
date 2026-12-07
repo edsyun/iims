@@ -9,7 +9,7 @@
 
 {% block content %}
 <h1>告警管理</h1>
-{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
 {# 告警规则设置不在 9 个权威入口（tab 条）里，保留为本页专属入口。 #}
 <p class="page-context">相关：<a href="{{ (context_path or '') + '/projects/' ~ project.slug }}/alerts/rules">告警规则设置</a></p>
 {% if flash %}<div class="alert ok">{{ flash }}</div>{% endif %}

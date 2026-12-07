@@ -9,7 +9,7 @@
 
 {% block content %}
 <h1>告警详情</h1>
-{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else '')) }}
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
 
 <div class="card">
   <div class="card-header">

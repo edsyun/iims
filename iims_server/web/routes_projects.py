@@ -681,12 +681,33 @@ def update_project(
     customer: str = Form(""),
     note: str = Form(""),
     enabled: str = Form(""),
+    # 16 个导航入口复选框（字段名 = module_ + key 中 - 换 _；FastAPI 要求逐个声明）
+    module_targets: str = Form(""),
+    module_instances: str = Form(""),
+    module_monitoring: str = Form(""),
+    module_flink: str = Form(""),
+    module_rocketmq: str = Form(""),
+    module_k8s: str = Form(""),
+    module_logs: str = Form(""),
+    module_ngx: str = Form(""),
+    module_api_stats: str = Form(""),
+    module_sync_check: str = Form(""),
+    module_table_stats: str = Form(""),
+    module_cmdb: str = Form(""),
+    module_alerts: str = Form(""),
+    module_todos: str = Form(""),
+    module_trend: str = Form(""),
+    module_reports: str = Form(""),
+    # 哨兵：新版元数据表单带此隐藏字段；老客户端 / 只改名的 POST 不带 → 视为"不改导航配置"。
+    # HTML checkbox 全不勾选时浏览器不发字段，与"老客户端不带字段"字节相同，必须靠哨兵区分：
+    # 带哨兵 = 用户确实在改导航配置（即使 16 项全空 → 全关 → DAO 拒绝）；不带 = 保持原值。
+    modules_present: str = Form(""),
     csrf_token: str = Form(""),
     user: User = Depends(deps.get_current_user),
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
-    """改名 / 客户 / 备注 / 启停（``EDIT_PROJECT``）。slug 与 project_id 永不变。
+    """改名 / 客户 / 备注 / 启停 / 导航入口启用（``EDIT_PROJECT``）。slug 与 project_id 永不变。
 
     改名走 ``projects_dao.update_metadata``（内部**先写 json 再刷表**，Task 5 已定），
     路由层不写任何 SQL。
@@ -702,7 +723,36 @@ def update_project(
     if _duplicate_name(conn, scope, name, exclude=project_id):
         return _detail_page(request, conn, scope, project, error=f"项目名称已存在：{name}")
 
-    before = (project.name, project.customer, project.note, project.enabled)
+    # 收集 16 个导航入口复选框（勾选送 value="1"，未勾选时浏览器不发该字段 = 空串）。
+    # 字段名先收进 dict 再按闭集循环取值，避免 16 行硬编码（字段声明是 FastAPI 的
+    # 形状要求，收集逻辑走单源常量）。
+    module_fields = {
+        "targets": module_targets,
+        "instances": module_instances,
+        "monitoring": module_monitoring,
+        "flink": module_flink,
+        "rocketmq": module_rocketmq,
+        "k8s": module_k8s,
+        "logs": module_logs,
+        "ngx": module_ngx,
+        "api-stats": module_api_stats,
+        "sync-check": module_sync_check,
+        "table-stats": module_table_stats,
+        "cmdb": module_cmdb,
+        "alerts": module_alerts,
+        "todos": module_todos,
+        "trend": module_trend,
+        "reports": module_reports,
+    }
+    # 只有带哨兵才处理导航配置；不带（老客户端 / 只改名）→ None = DAO 不改这一项。
+    enabled_modules: list[str] | None = None
+    if _checked(modules_present):
+        enabled_modules = [
+            key for key in projects_dao.PROJECT_NAV_MODULES
+            if _checked(module_fields.get(key))
+        ]
+
+    before = (project.name, project.customer, project.note, project.enabled, list(project.enabled_modules))
     try:
         updated = projects_dao.update_metadata(
             scope,
@@ -712,16 +762,27 @@ def update_project(
             customer=customer,
             note=note,
             enabled=_checked(enabled),
+            enabled_modules=enabled_modules,
         )
     except (ValueError, projects_dao.ProjectNotFoundError) as exc:
         return _detail_page(request, conn, scope, project, error=str(exc))
 
-    fields = ("name", "customer", "note", "enabled")
+    fields = ("name", "customer", "note", "enabled", "enabled_modules")
     changed = [
         field
-        for field, old, new in zip(fields, before, (updated.name, updated.customer, updated.note, updated.enabled))
+        for field, old, new in zip(
+            fields,
+            before,
+            (updated.name, updated.customer, updated.note, updated.enabled, list(updated.enabled_modules)),
+        )
         if old != new
     ]
+    # detail 键集合保持与审计键表守卫一致：enabled_modules 只在**本次确实提交了导航配置**
+    # （带哨兵）时才记；老客户端 / 只改名的 POST 不带哨兵 → 不产生新键，键表不变（无敏感面：
+    # 模块 key 是 16 项闭集之一）。
+    detail = {"changed": changed, "enabled": updated.enabled}
+    if _checked(modules_present):
+        detail["enabled_modules"] = updated.enabled_modules
     audit_dao.record(
         conn,
         action="update_project",
@@ -729,7 +790,7 @@ def update_project(
         object_type="project",
         object_id=project_id,
         project_id=project_id,
-        detail={"changed": changed, "enabled": updated.enabled},
+        detail=detail,
         ip=deps.client_ip(request),
     )
     return _redirect(request, f"/projects/{project_id}")

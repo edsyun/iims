@@ -222,6 +222,8 @@ def build_payload(
             "targets": targets_list,
             "db_instances": instances_list,
             "share": _share_dict(project, master_key, include_secrets=include_secrets),
+            # 导航模块开关：非密文、无条件写入（不受 include_secrets 影响）
+            "enabled_modules": list(project.enabled_modules),
             "host_assets": [_host_to_dict(row, agent_rows.get(row.ip)) for row in host_rows],
         })
 
