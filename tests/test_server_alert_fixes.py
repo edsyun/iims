@@ -18,8 +18,10 @@ import pytest
 
 pytest.importorskip("fastapi")
 
-from iims_server import alert_engine, email_notify  # noqa: E402
+from iims_server import alert_engine, email_notify, paths, wecom_notify  # noqa: E402
+from iims_server.core import secrets as core_secrets  # noqa: E402
 from iims_server.dao import alert_records as records_dao  # noqa: E402
+from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
 
 
@@ -155,6 +157,51 @@ class TestAlertEngineEmail:
         assert len(rows) == 1
         assert rows[0]["notified"] == 0
         assert "SMTP" in rows[0]["notify_error"]
+
+    def test_wecom_threshold_dispatch_aggregates_and_persists_suppression(
+        self, server_conn, server_project, monkeypatch,
+    ):
+        slug = server_project.slug
+        webhook = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-key"
+        master_key = core_secrets.generate_key()
+        core_secrets.write_key(paths.secret_key_file(), master_key)
+        projects_dao.set_wecom_webhook_enc(all_scope(), server_conn, slug, webhook)
+        monkeypatch.setenv("IIMS_BASE_URL", "https://iims.example/iims")
+        calls = []
+
+        class Reply:
+            status_code = 200
+
+            def json(self):
+                return {"errcode": 0}
+
+        def fake_post(url, *, json, **kwargs):
+            calls.append((url, json))
+            return Reply()
+
+        monkeypatch.setattr(wecom_notify.requests, "post", fake_post)
+        monkeypatch.setattr(
+            email_notify, "send_threshold_alert_email",
+            lambda *args, **kwargs: email_notify.EmailNotifyOutcome(sent=True),
+        )
+        hosts = {"hosts": [
+            {"ip": "10.0.0.1", "summary": {"disk_usage": 75.0}},
+            {"ip": "10.0.0.2", "summary": {"disk_usage": 95.0}},
+        ]}
+        first = alert_engine.process_alerts_for_run(server_conn, slug, run_id=None, hosts_data=hosts)
+        assert first["triggered"] == first["notified"] == 2
+        assert len(calls) == 1
+        url, payload = calls[0]
+        assert url == webhook and payload["msgtype"] == "markdown"
+        text = payload["markdown"]["content"]
+        assert "阈值告警｜2 条新增" in text
+        assert text.index("10.0.0.2") < text.index("10.0.0.1")
+        assert f"https://iims.example/iims/projects/{slug}/alerts" in text
+        channels = server_conn.execute("SELECT notify_channel FROM alert_records").fetchall()
+        assert [row["notify_channel"] for row in channels] == ["email,wecom", "email,wecom"]
+
+        second = alert_engine.process_alerts_for_run(server_conn, slug, run_id=None, hosts_data=hosts)
+        assert second["suppressed"] == 2 and len(calls) == 1
 
     def test_suppressed_trigger_skips_email(
         self, server_conn, server_project, monkeypatch
@@ -537,6 +584,22 @@ class TestSmtpRetry:
         assert outcome.sent is True
         assert len(server.attempts) == 1
         assert sleeps == []
+
+    def test_threshold_email_leads_with_object_and_metric(self, server_conn, server_project, monkeypatch):
+        calls = []
+        monkeypatch.setenv("IIMS_BASE_URL", "https://iims.example/iims")
+        monkeypatch.setattr(email_notify, "load_smtp_config", lambda *args, **kwargs: (object(), ""))
+        monkeypatch.setattr(email_notify, "_send_via_smtp", lambda *args, **kwargs: calls.append(args))
+        result = email_notify.send_threshold_alert_email(
+            server_project.slug, conn=server_conn, level="critical",
+            object_name="<HTTPS>", metric_name="证书剩余天数", current_value="2 天",
+            threshold_value="7 天", trigger_time="2026-12-07T10:00:00",
+        )
+        assert result.sent
+        _, subject, body = calls[0]
+        assert "<HTTPS> · 证书剩余天数异常" in subject and "超阈值" not in subject
+        assert "&lt;HTTPS&gt; · 证书剩余天数" in body
+        assert f'https://iims.example/iims/projects/{server_project.slug}/alerts' in body
 
     def test_test_email_never_retries(self, server_conn, server_project, monkeypatch):
         """SMTP 测试邮件失败不重试（页面按钮不能挂 15 分钟）。"""

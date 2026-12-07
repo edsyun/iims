@@ -39,6 +39,7 @@ __all__ = [
     "request_stop",
     "get",
     "latest_completed",
+    "consecutive_failures",
     "latest_running",
     "recent_completed_runs",
     "list_history_runs",
@@ -130,6 +131,24 @@ def latest_completed(scope: Scope, slug: str, *,
         "AND status IN ('ok','fail') ORDER BY started_at DESC, id DESC LIMIT 1",
         (slug,),
     ).fetchone()
+
+
+def consecutive_failures(
+    scope: Scope, slug: str, run_id: int, *, conn: sqlite3.Connection,
+) -> int:
+    """按轮次 ID 回数失败，正常、停止和跳过打断；不看通知状态。"""
+    scope.require(slug)
+    rows = conn.execute(
+        "SELECT status FROM inspection_run WHERE project_slug = ? AND id <= ? "
+        "AND status IN ('ok','fail','stopped','skipped') ORDER BY id DESC",
+        (slug, run_id),
+    )
+    streak = 0
+    for row in rows:
+        if row["status"] != "fail":
+            break
+        streak += 1
+    return streak
 
 
 def latest_running(scope: Scope, slug: str, *,

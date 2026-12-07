@@ -31,11 +31,23 @@ def test_build_alert_markdown_sorts_limits_and_truncates():
         {"level": "warning", "object": str(i), "metric": "m", "value": 1, "threshold": 2, "triggered_at": "t"}
         for i in range(12)
     ]
-    content = wecom_notify.build_alert_markdown("项目", alerts, "/runs/1/report")
+    link = "https://iims.example/iims/projects/p1/alerts"
+    content = wecom_notify.build_alert_markdown("项目", alerts, link)
     assert len(content.encode()) <= 3800
-    assert content.index("c") < content.index("w")
-    assert "还有 4 条告警" in content
-    assert "[查看告警详情]" in content
+    assert content.splitlines()[0].startswith("**项目 · 阈值告警｜14 条新增 · ")
+    assert content.index("1. 严重** c") < content.index("2. 预警**")
+    assert "4. 预警" not in content
+    assert "还有 11 条告警" in content
+    assert f"[查看告警详情]({link})" in content
+
+
+def test_build_alert_markdown_preserves_zero_and_escapes_labels():
+    content = wecom_notify.build_alert_markdown("[项目]", [
+        {"level": "critical", "object": "<节点>", "metric": "证书剩余天数", "value": 0, "threshold": 7},
+    ])
+    assert "［项目］" in content and "&lt;节点&gt;" in content
+    assert "当前值：0；阈值：7" in content
+    assert "查看告警详情" not in content
 
 
 def test_send_wecom_webhook_posts_markdown_and_accepts_success():

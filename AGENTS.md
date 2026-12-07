@@ -185,16 +185,21 @@ iims_server/
 
 `notify.py` 三条口径：**只报忧**（只推 `status='fail'`；正常 / 停止 / 跳过都不推）、
 **只推最新那一轮**（同一串失败不刷屏）、**连续失败升级**（`ESCALATE_AFTER=3`，从该轮往前数连续
-fail，中间有 `ok`/`stopped`/`skipped` 就中断）。飞书与 SMTP **双通道**，`email_notify.py`
+fail，中间有 `ok`/`stopped`/`skipped` 就中断）。同项目上一次失败轮次成功通知后 **24 小时内**抑制，
+飞书与 SMTP 共用这一窗口；窗口不改变连续失败计数。飞书与 SMTP **双通道**，`email_notify.py`
 复用同一策略框架。webhook 与 SMTP 密码都是项目级密文（AAD 绑 slug），
 解密后只在内存用一次；**发送失败绝不影响巡检**（结论早已落库）。
-`IIMS_BASE_URL` 决定通知里的报告链接前缀（留空则用相对路径）。
+轮次飞书正文优先显示 HTTP / 数据库失败数和最多 3 个对象；`IIMS_FEISHU_RUN_FORMAT=card`
+且 `IIMS_BASE_URL` 是有效绝对地址、该轮有报告时，提供报告预览按钮；否则只发纯文本。
+卡片请求发出后不换格式重投，飞书失败不阻断邮件。飞书、轮次邮件和站内系统消息复用
+`run_notice.py` 的失败摘要；站内仅展示有权访问的项目最近轮次，且不受外部通知抑制影响。
+`IIMS_BASE_URL` 决定外部通知链接前缀（外部轮次和阈值告警无合法绝对地址时不挂链接）。
 监控页 / 项目页有「发送测试通知」按钮（`POST /projects/{id}/webhook/test` 与
 `POST /projects/{id}/smtp/test`，均 `EDIT_PROJECT`）——
 通知只在异常时才发，配错的 webhook / SMTP 平时看不出来，所以要能当场验证；
 CLI 侧同款能力是 `iims-server smtp-set`（部分更新语义，密码走环境变量或交互、**不进 argv**）
 与 `smtp-test`。**主动告警（`alert_engine`）的通知是邮件 + 企微两条**：邮件逐问题一封
-（`send_threshold_alert_email`，失败重试 3 次、间隔 300s），企微按项目聚合成一条 Markdown
+（`send_threshold_alert_email`，失败重试 3 次、间隔 300s），企微按项目聚合成一条 Markdown（严重优先、最多列 3 条）
 （`build_alert_markdown` + `send_wecom_webhook`，未配 webhook 则静默跳过）；它与轮次异常通知
 是两条独立链路，**同一问题（scope+ip+metric+level）在抑制窗口（1h/6h/12h/24h，默认 12h）内
 只通知一次**，且只认 `notified=1` 的记录进抑制。

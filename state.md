@@ -3,9 +3,21 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
-- **最后更新**：2026-12-05 16:40（自动）
+## 当前工作树交接 · 2026-12-07
+
+- **分支／基线**：`xingchang.zhang/review-alert-message-templates` / `b18720bc`。
+- **已完成**：[`IIMS-FEISHU-01`](docs/plans/2026-12-07-feishu-inspection-notify-plan.md) 按
+  [巡检异常通知设计](docs/designs/2026-12-07-feishu-inspection-notify-design.md) 实现。飞书、轮次邮件与站内系统消息复用失败摘要；企微和阈值邮件异常优先。飞书与 SMTP 共用的 24 小时轮次窗口及主动告警抑制不变。
+- **已验证**：370 个相关离线测试通过，覆盖各渠道模板、作用域、报告预览、飞书／邮件联动与企微抑制回写；Ruff、文档链接和代码参考校验通过。
+- **扩大回归**：3978 通过、1 跳过；排除浏览器车道与 `tests/test_server_audit_secrets.py`（该模块依赖真实 MFA 时间步）。中断前的完整离线运行未取得最终汇总，不计为通过。
+- **浏览器验收**：22 个 Chromium 用例通过。站内消息从首页打开对应轮次报告；普通用户看不到未授权项目的消息，直接访问其报告返回 404。
+- **下一步**：在独立测试群与测试邮箱验收实发效果和链接；本次未部署、未实发。
+
+以下为原交接历史，不代表上述工作树的实时状态。
+
+- **最后更新**：2026-12-07 14:42（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`4b45d744`（`origin/develop` = `0f6564d3`；自动同步于 2026-12-05 16:40）
+- **HEAD / 远端**：`17524f08`（`origin/develop` = `b18720bc`；自动同步于 2026-12-07 14:42）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
