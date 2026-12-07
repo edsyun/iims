@@ -271,7 +271,7 @@ def reset_password(
         # 等于用管理员入口做个人操作，还会因 must_change_password=True 逼自己再改一次，
         # 并且（吊销会话后）下一个请求就被弹回 /login。
         # 刻意**不**走"补发一个新会话"那条路：那会引入会话轮换的额外失败面，收益不抵。
-        return _error_page(request, conn, "请在个人设置里修改自己的密码")
+        return _error_page(request, conn, "请在设置里修改自己的密码")
     min_length = settings_dao.get_int(conn, "password_min_length")
     require_letter_digit = settings_dao.get_bool(conn, "password_require_letter_digit")
     try:

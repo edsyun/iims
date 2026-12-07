@@ -182,13 +182,13 @@ class TestUserManagement:
 
 
 class TestSystemSettings:
-    """系统设置入口（IIMS 服务端无 /settings，真实入口是个人设置 /me）。"""
+    """系统设置入口（IIMS 服务端无 /settings，真实入口是设置 /me）。"""
 
     def test_settings_page(self, logged_in_page):
-        """/me 个人设置页 200 + 改密表单。"""
+        """/me 设置页 200 + 改密表单。"""
         resp = logged_in_page.goto("/me")
         assert resp.status == 200
-        assert "个人设置" in logged_in_page.content()
+        assert "设置" in logged_in_page.content()
         assert logged_in_page.locator('form[action="/me"]').count() >= 1
 
 

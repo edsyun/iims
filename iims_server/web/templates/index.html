@@ -4,7 +4,7 @@
 {# ---------- 问候区 / 个人入口 ---------- #}
 <h1>{{ greeting }}，{{ user.display_name or user.username }}</h1>
 <p class="muted">登录于 {{ (user.last_login_at | format_datetime) if user.last_login_at else '—' }}
-  ｜ <a href="{{ (context_path or '') + '/me' }}">个人设置</a>
+  ｜ <a href="{{ (context_path or '') + '/me' }}">设置</a>
   · <a href="{{ (context_path or '') + '/about' }}">关于 IIMS</a></p>
 
 {% if pref_error %}

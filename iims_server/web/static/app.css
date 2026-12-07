@@ -490,7 +490,7 @@ html[data-sb="collapsed"] .sb-toggle svg { transform: rotate(180deg); }
 }
 .nav-sec:first-child { padding-top: 2px; }
 
-/* 侧栏底部：当前用户 + 个人设置 + 主题切换 + 退出 */
+/* 侧栏底部：当前用户 + 设置 + 主题切换 + 退出 */
 .sidebar-foot {
   margin-top: auto;
   padding: 12px 16px;

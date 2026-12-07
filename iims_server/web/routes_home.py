@@ -1,5 +1,5 @@
 # iims_server/web/routes_home.py
-"""首页（门户工作台）+ 个人设置（``/me`` 改密码与偏好）+ 关于页（``/about``）。
+"""首页（门户工作台）+ 设置（``/me`` 改密码与偏好）+ 关于页（``/about``）。
 
 首页是**门户式工作台**：上半屏（问候区 / 行动三卡「待办 · 告警 · 系统消息」/
 默认项目工作区或项目平铺）取数在 :mod:`iims_server.web.portal`；下半屏全局总览
@@ -203,7 +203,7 @@ def system_messages_archive(
     return {"success": True, "updated_count": updated}
 
 
-# ---------- 个人设置：/me ----------
+# ---------- 设置：/me ----------
 
 
 @router.get("/me")
@@ -214,7 +214,7 @@ def me_page(
     changed: int = 0,
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ) -> Any:
-    """个人设置页（改密码的唯一入口，也是 ``must_change_password`` 的出口）。
+    """设置页（改密码的唯一入口，也是 ``must_change_password`` 的出口）。
 
     ``changed`` 是改密成功后重定向带回来的展示标记（``/me?changed=1``）：它**不带任何状态**，
     刷新后重看一遍「密码已更新。」不构成误导，也无从借它触发第二次改密。声明成 ``int``
