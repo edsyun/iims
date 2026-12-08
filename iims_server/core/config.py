@@ -50,6 +50,7 @@ __all__ = [
     "SYNC_CHECK_QUERY_TIMEOUT_SECONDS",
     "DB_SLOW_SQL_TOP_N",
     "DB_SLOW_SQL_WINDOW_DEFAULT",
+    "DB_SLOW_SQL_EXCLUDE_TEMPLATES",
     "DB_DORIS_SLOW_SQL_TOP_N",
     "DB_TABLE_STATS_TOP_N",
     "SLOW_SQL_SCAN_SENT_RATIO",
@@ -159,6 +160,21 @@ DB_SLOW_SQL_TOP_N = 10              # 单实例最多采集的慢 SQL 明细条�
 # 存留行计数仍为实例启动以来累计）；Doris = audit_log 自然日窗口。刻意不提供
 # 「全部（累计）」选项——历史太久的慢 SQL 不作为巡检对象（2026-11-22 需求拍板）。
 DB_SLOW_SQL_WINDOW_DEFAULT = "7d"
+# 慢 SQL 采集排除清单（2026-12-08，AGENTS.md §4 第 4 条挂号）：**事务控制语句**
+# 的 digest 模板（COMMIT / START TRANSACTION / BEGIN / ROLLBACK）。它们不是业务
+# 查询，无法建索引 / 改写，COMMIT 的耗时来自提交时 fsync（redo / binlog 刷盘），
+# 历史尖峰会靠 MAX_TIMER_WAIT 累计口径长期霸榜 TopN，把真实业务慢 SQL 挤出去。
+# digest 文本由 performance_schema 归一为大写、无参数，精确匹配安全；Doris 的
+# 审计日志只记录 is_query=1 的查询语句（`_DORIS_SLOW_SQL_SQL` 的过滤），天然
+# 无事务控制语句，不适用本清单。采集（`_DIGEST_SCAN_SQL` / `_SLOW_SQL_TOP_SQL`）
+# 与展示（`dao/slow_sql_history` 近期/远期两条查询）都按此清单过滤，口径一致；
+# `Slow_queries` 全局计数器**不排除**（MySQL 自己会计入慢 COMMIT，它是独立证据源）。
+DB_SLOW_SQL_EXCLUDE_TEMPLATES = (
+    "COMMIT",
+    "START TRANSACTION",
+    "BEGIN",
+    "ROLLBACK",
+)
 DB_LONG_TRX_WARN_SECONDS = 300      # MySQL 长事务预警阈值（事务持续秒数，黄标不改 verdict）
 # Doris 无 long_query_time，慢 SQL 复用上面的兜底阈值；审计日志按天分区，窗口见
 # DB_SLOW_SQL_WINDOW_DEFAULT（2026-11-22 起两引擎共用一套窗口枚举，LOOKBACK_DAYS 已删）
