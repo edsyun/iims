@@ -3,6 +3,26 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
+## 当前工作树交接 · 2026-12-08（17:12，慢 SQL 严重度改为「本轮新增峰值」）
+
+- **分支／基线**：`develop` / `dbfe06d6`（三维告警已推送）。
+- **背景**：三维告警的严重度直接用 `MAX_TIMER_WAIT`，而它是实例启动以来的**累计值**，
+  一条历史尖峰会长期挂红。经评估否决改采集层（`events_statements_history_long` 需开启
+  consumer = 写操作、环形缓冲覆盖不了巡检间隔；`TRUNCATE` summary 表会破坏他人统计），
+  改在告警侧用跨轮比较补偿（路径 A）。
+- **改动**（`alert_engine`，零迁移、零采集改动）：
+  - 新增 `_mysql_new_peak_ms`：与上一轮同 digest 的 `max_ms` 比较，**严格变大**才产出
+    （此时峰值必产生于上轮采集之后，即本轮窗口内最慢）；持平视为本轮没有更慢的语句；
+    变小视为重启 / truncate，按无基线放行；无上轮记录同样放行。
+  - `_slow_sql_metric_values` 按 `instance.kind` 分叉：**只有 MySQL 套该过滤**，
+    Doris 的 `MAX(query_time)` 本就是窗口值，套用会吞掉「本轮依然很慢」的真实劣化。
+  - 文案：`METRIC_LABELS` 与聚合邮件口径说明改为「本轮新增峰值」，不再写累计值。
+- **测试**：新增 `TestMysqlNewPeakSemantics` 5 例（持平不报 / 刷新报 / 重启放行 /
+  Doris 不套 / 无基线放行）；相关 11 文件 211 passed；Ruff 通过。
+- **已知假阳性**：无基线时放行（首轮、新 digest、上轮不在 TopN、历史过 30 天），
+  是「宁可多报也不吞首现尖峰」的刻意取舍。
+- **提交**：`4eb17ed5`。已推送 `origin/develop` 与 `forgejo/develop`。未部署。
+
 ## 当前工作树交接 · 2026-12-08（16:15，慢 SQL 三维告警已提交）
 
 - **分支／基线**：`develop` / `0d5aee2d`（本次开工时工作树干净）。
@@ -178,9 +198,9 @@
 
 以下为原交接历史，不代表上述工作树的实时状态。
 
-- **最后更新**：2026-12-08 16:58（自动）
+- **最后更新**：2026-12-08 17:09（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`18f7b3be`（`origin/develop` = `666cd205`；自动同步于 2026-12-08 16:58）
+- **HEAD / 远端**：`4eb17ed5`（`origin/develop` = `dbfe06d6`；自动同步于 2026-12-08 17:09）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
