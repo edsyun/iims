@@ -3,6 +3,41 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
+## 当前工作树交接 · 2026-12-09（02:xx，报告预览页双主题 + 全平铺 + 表格前10行，未提交）
+
+- **分支／基线**：`workbuddy/develop-e89b18f4` @`10d93f67`（工作树直改，未提交）。
+- **背景**：用户要求重设计 `/runs/{id}/report/preview`，选方向1（深色·运维指挥中心）+方向3（浅色·极简数据），
+  与系统整体浅/深主题一致；追加诉求"全部内容平铺不折叠""表空间只列前10行"。
+- **改动（8 文件，零迁移）**：
+  - `core/report.py`：`_HTML_STYLE` / `_AI_SUMMARY_STYLE` 全部颜色令牌化为 `--r-*` / `--r-ai-*`，
+    新增浅色 `:root` 与深色 `html[data-theme="dark"]` 两套令牌；`main` 全宽（`--r-sheet`），
+    `.ho-table` 改 `width:100%;min-width:944px;table-layout:fixed`。
+  - **全平铺**（2026-12-09）：主板块 `_wrap_details` 从 `<details>+<summary>` 改为
+    `<section class="panel-flat">+<div class="panel-summary">`（`open_attr` 形参保留兼容、忽略）；
+    慢 SQL 单条 `<details open>`；两个"还有 N 条/张"折叠块改为平铺小标题/说明段
+    （`.rest-title`/`.rest-note`）。
+  - **表格前10行**：新增 `REPORT_TABLE_STATS_TOP_N=10`，`_table_stats_table` 只铺前10行，
+    `_table_stats_rest_block` 余量按 `total-min(len,10)` 说明（采集侧 `DB_TABLE_STATS_TOP_N=20` 不变）。
+  - `render_html` 加 keyword-only `theme: str = "light"`，仅给 `<html>` 挂 `data-theme="dark"`；
+    默认浅色输出与主题化前逐字节一致（`<html lang="zh-CN">` 守卫不破）。
+  - `executor.read_run_report` 加 `theme` 透传；`routes_inspection.download_run_report` 加
+    `theme: Query("light")`，白名单收窄到 dark 且仅 inline 生效（下载/附件固化浅色）。
+  - `templates/report_preview.html`：加主题切换按钮 + 外壳 JS（读系统 `localStorage["iims-theme"]`
+    重建 iframe 的 `?theme=`，可手动覆盖存 `iims-report-theme`）；iframe 保留字面量
+    `src="/runs/{run_id}/report?inline=1"` 供守卫，sandbox 未动。
+- **测试**：报告相关 140 passed（含新增"前10行"守卫），广泛相关集 272 passed；
+  `py_compile` 与 Qt 导入边界自检通过。守卫从"验证折叠/open"改为"验证平铺 section + 徽标/内容可见"。
+- **真机验证**：复制容器 DB 的 run 64 用当前代码渲染浅/深两份（`<html>` 标签浅色无属性、深色带
+  `data-theme="dark"`），playwright 全页截图确认：3 个平铺 section / 0 details、浅色深蓝极简 + 深色指挥中心
+  均全宽可读、表格余量说明出现、深色 H1 未变深色字。截图为临时验证产物，已清理。
+- **边界**：`reporter/slow_sql_special.py` 的 `<details>` 是**独立的慢 SQL 专项报告**（`routes_slow_sql.py`），
+  不在本次日报预览范围，未改；落盘旧日报文件保持原样，预览走 DB 重建已能看到平铺。
+- **设计稿**：`design-demos/`（两版 HTML + 截图）为过程稿，已加进 `.gitignore` 不入库。
+- **下一步**：已提交（4dc5050d + d08a0c00）并推送双仓；forgejo develop 已合并（PR #4 → 49ac2bd7）。
+  GitLab(origin) develop 需用户用 PAT 或点链接手动合并 MR（见时间线）。
+  本地镜像已重建部署（2026-12-09 06:40），真机验证通过：浅/深双主题、3 板块全平铺、
+  表空间明细精确 10 行 + 余量说明、深色 H1 浅色字、预览页主题切换按钮可用。
+
 ## 当前工作树交接 · 2026-12-08（23:5x，告警详情页补全慢 SQL 语句详情，未提交）
 
 - **分支／基线**：`develop` @`fdf9ae8e`（工作树直改，未切分支）。
@@ -274,9 +309,9 @@
 
 以下为原交接历史，不代表上述工作树的实时状态。
 
-- **最后更新**：2026-12-09 00:10（自动）
+- **最后更新**：2026-12-09 06:32（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`aeb5017c`（`origin/develop` = `fdf9ae8e`；自动同步于 2026-12-09 00:10）
+- **HEAD / 远端**：`094edcb3`（`origin/develop` = `10d93f67`；自动同步于 2026-12-09 06:32）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
