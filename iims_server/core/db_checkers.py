@@ -27,6 +27,7 @@ from .config import (
     DB_LONG_TRX_WARN_SECONDS,
     DB_MEM_WARN_RATIO,
     DB_SLOW_SQL_DEFAULT_SECONDS,
+    DB_SLOW_SQL_EXCLUDE_TEMPLATES,
     DB_SLOW_SQL_TOP_N,
     DB_SLOW_SQL_WINDOW_DEFAULT,
     DB_TABLE_STATS_TOP_N,
@@ -667,6 +668,18 @@ def _collect_table_stats(
 #: performance_schema 计时器单位为皮秒
 _P_S_TIMER_PS = 1e12
 
+
+#: 事务控制语句排除子句（内联字面量而非 ``%s`` 占位符）：既有测试按**位置**断言
+#: 两条 digest 查询的参数（阈值 / 窗口起点 / 条数上限），加占位符会把断言全部
+#: 错位。清单内容来自 ``DB_SLOW_SQL_EXCLUDE_TEMPLATES``，注入安全——清单是代码
+#: 里的常量元组，不含用户输入；DIGEST_TEXT 已归一为大写无参数模板，等值精确匹配
+#: 不会误伤业务 SQL（真实查询的 digest 至少带 ``SELECT`` / ``UPDATE`` 等前缀）。
+_SLOW_SQL_EXCLUDE_CLAUSE = (
+    " AND DIGEST_TEXT NOT IN ("
+    + ", ".join(f"'{name}'" for name in DB_SLOW_SQL_EXCLUDE_TEMPLATES)
+    + ")"
+)
+
 #: TopN 明细列顺序（与 _slow_sql_entry 的解包顺序严格一致）
 _SLOW_SQL_COLUMNS = (
     "DIGEST_TEXT",
@@ -703,10 +716,15 @@ _SLOW_SQL_COLUMNS = (
 #:   （未启用 / `statements_digest` 消费关闭），这不是「没有慢 SQL」；
 #: - `folded_statements` / `folded_max_wait`：被折叠进 catch-all 行的语句数与其中最大耗时（皮秒）。
 #: 占位符依次：阈值皮秒、窗口起点（LAST_SEEN 下界）。
+#: ``_SLOW_SQL_EXCLUDE_CLAUSE`` 排除事务控制语句（COMMIT / BEGIN 等）的 digest——
+#: 它们不是业务查询，COMMIT 的耗时来自提交时 fsync，累计口径下会长期霸榜 TopN
+#: （2026-12-08 现场实例：COMMIT 1669 万次 / 最慢 32.1s 占掉 10 个 TopN 名额中的 2 个）。
+#: 计数（slow_digests）与明细同用该子句，「慢SQL N 条」与明细条数口径保持一致。
+#: 不排除折叠行（``DIGEST IS NULL``）：那条本来就无模板可匹配。
 _DIGEST_SCAN_SQL = (
     "SELECT "
     "COALESCE(SUM((DIGEST_TEXT IS NOT NULL) AND (MAX_TIMER_WAIT >= %s) "
-    "AND (LAST_SEEN >= %s)), 0) AS slow_digests, "
+    "AND (LAST_SEEN >= %s)" + _SLOW_SQL_EXCLUDE_CLAUSE + "), 0) AS slow_digests, "
     "COUNT(*) AS digest_rows, "
     "COALESCE(SUM(CASE WHEN DIGEST IS NULL THEN COUNT_STAR END), 0) AS folded_statements, "
     "COALESCE(MAX(CASE WHEN DIGEST IS NULL THEN MAX_TIMER_WAIT END), 0) AS folded_max_wait "
@@ -723,7 +741,8 @@ _DIGEST_LOST_SQL = "SHOW GLOBAL STATUS LIKE 'Performance_schema_digest_lost'"
 _SLOW_SQL_TOP_SQL = (
     "SELECT " + ", ".join(_SLOW_SQL_COLUMNS) + " "
     "FROM performance_schema.events_statements_summary_by_digest "
-    "WHERE DIGEST_TEXT IS NOT NULL AND MAX_TIMER_WAIT >= %s AND LAST_SEEN >= %s "
+    "WHERE DIGEST_TEXT IS NOT NULL AND MAX_TIMER_WAIT >= %s AND LAST_SEEN >= %s"
+    + _SLOW_SQL_EXCLUDE_CLAUSE + " "
     "ORDER BY AVG_TIMER_WAIT DESC"
 )
 
@@ -739,7 +758,7 @@ def _collect_mysql_slow_queries(
     now: datetime | None = None,
     window: str = DB_SLOW_SQL_WINDOW_DEFAULT,
 ) -> None:
-    """用 performance_schema 的 digest 统计采集慢 SQL（只读，不依赖慢日志文件）。
+    """    用 performance_schema 的 digest 统计采集慢 SQL（只读，不依赖慢日志文件）。
 
     阈值取实例自身的 `long_query_time`，读不到时回退 `DB_SLOW_SQL_DEFAULT_SECONDS`。
     口径为**慢 SQL 分析窗口内的快照**（2026-11-22 窗口口径）：`LAST_SEEN >= 窗口起点`
@@ -748,7 +767,9 @@ def _collect_mysql_slow_queries(
     执行"，不是"窗口内发生的次数"。不做跨次差分。命中即为性能预警：汇总写入
     metrics、明细追加到 `slow_entries` 并在 warnings 追加中文说明，**不改变
     verdict**；无 `PROCESS` 权限或 performance_schema 关闭时只记 messages 并跳过
-    该指标。
+    该指标。事务控制语句（COMMIT / BEGIN 等，见 `DB_SLOW_SQL_EXCLUDE_TEMPLATES`）
+    在计数与明细两条查询里**一并排除**：它们不是业务查询，无法优化，靠累计口径
+    会长期霸榜 TopN；`Slow_queries` 全局计数器不排除（独立证据源，含慢 COMMIT）。
 
     明细按 `AVG_TIMER_WAIT`（平均耗时）降序取前 `DB_SLOW_SQL_TOP_N` 条，与「慢 SQL
     监控」页要求的排序口径一致；计数仍按 `MAX_TIMER_WAIT`（最慢一次）与阈值比较，
