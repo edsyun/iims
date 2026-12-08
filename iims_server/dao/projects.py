@@ -43,7 +43,7 @@ from typing import Any
 from iims_server.core import projects as core_projects
 
 from .. import db, secretstore
-from ..models import DEFAULT_NAV_MODULES, Project, now_text
+from ..models import DEFAULT_NAV_MODULES, NOTIFY_SCENES, Project, now_text
 from .scope import Scope
 
 __all__ = [
@@ -52,6 +52,7 @@ __all__ = [
     "SMTP_RECORD_ID",
     "PROJECT_NAV_GROUPS",
     "PROJECT_NAV_MODULES",
+    "PROJECT_NOTIFY_SCENES",
     "ProjectWriteError",
     "ProjectNotFoundError",
     "SecretKeyUnavailableError",
@@ -127,6 +128,10 @@ PROJECT_NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
 #: 16 个入口 key 的闭集（迁移 0047）。校验、宏默认值、测试共用一份，杜绝各写一遍；
 #: 顺序 = PROJECT_NAV_GROUPS 的权威顺序。
 PROJECT_NAV_MODULES = tuple(key for _, entries in PROJECT_NAV_GROUPS for key, _ in entries)
+
+#: 消息推送场景的闭集（迁移 0048），与 `models.NOTIFY_SCENES` 是同一份内容的两处引用：
+#: 校验用本常量（DAO 层权威），模型侧常量负责 from_row 默认值与页面文案。
+PROJECT_NOTIFY_SCENES = NOTIFY_SCENES
 
 
 class ProjectWriteError(Exception):
@@ -380,6 +385,7 @@ def create(
     slug: str | None = None,
     project_id: str | None = None,
     enabled_modules: list[str] | None = None,
+    notify_scenes: list[str] | None = None,
     now: datetime | None = None,
 ) -> Project:
     """**单一写入点**：建目录 + 写 projects.json（core）+ 插 `project` 行。
@@ -392,6 +398,7 @@ def create(
     现有项目占用时 core 会改为新生成（两个项目不会共享同一身份）。手工新建一律传 ``None``。
     ``enabled_modules``：启用的导航入口列表（16 入口闭集 + 至少保留 1 个，与
     ``update_metadata`` 同口径）；``None`` = 默认全启用。只有**配置包导入**会显式传它。
+    ``notify_scenes``：消息推送场景（三场景闭集，**允许全关**）；``None`` = 默认全开。
 
     失败方向：先由 core 落盘（目录 + json），再插行。若进程在两次写之间被杀，
     结果是"json 有、表没有"→ 下次启动的 `reconcile` 会把行补上（自愈）。
@@ -416,6 +423,15 @@ def create(
     modules_json = json.dumps(enabled_modules) if enabled_modules else json.dumps(
         list(DEFAULT_NAV_MODULES)
     )
+    # notify_scenes 校验：闭集；**允许全关**（三个场景都不推送是合法选择），
+    # 所以这里不能用 `if notify_scenes` 判空——空列表是有效值，必须显式判 None。
+    if notify_scenes is not None:
+        unknown_scenes = [s for s in notify_scenes if s not in PROJECT_NOTIFY_SCENES]
+        if unknown_scenes:
+            raise ValueError(f"未知的推送场景：{', '.join(unknown_scenes)}")
+        scenes_json = json.dumps(list(notify_scenes))
+    else:
+        scenes_json = json.dumps(list(PROJECT_NOTIFY_SCENES))
     try:
         core_project = core_projects.create_project(
             name, slug=slug, customer=customer, note=note, project_id=project_id
@@ -428,7 +444,8 @@ def create(
         conn.execute(
             "INSERT INTO project"
             "(slug, project_id, name, customer, note, enabled, feishu_webhook_enc,"
-            " created_at, updated_at, enabled_modules_json) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            " created_at, updated_at, enabled_modules_json, notify_scenes_json)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (
                 core_project.slug,
                 core_project.project_id,
@@ -441,6 +458,7 @@ def create(
                 core_project.created_at or ts,
                 ts,
                 modules_json,
+                scenes_json,
             ),
         )
         row = _fetch(conn, core_project.slug)
@@ -457,6 +475,7 @@ def update_metadata(
     note: str | None = None,
     enabled: bool | None = None,
     enabled_modules: list[str] | None = None,
+    notify_scenes: list[str] | None = None,
     now: datetime | None = None,
 ) -> Project:
     """改项目元数据（``None`` = 不改这一项）；slug 与 project_id 永远不变。
@@ -466,6 +485,9 @@ def update_metadata(
     对账把表补上）；反过来先刷表，一旦崩溃就会被对账把改动"回滚"回去。
 
     ``enabled_modules``：启用的导航入口列表；校验闭集 + 至少保留 1 个（§6 澄清问题 1）。
+    ``notify_scenes``：消息推送场景（迁移 0048）；校验闭集，**允许全关**（全关 = 该项目
+    不推送任何通知，报告与待办照常生成）。``None`` = 不改这一项——与"传空列表全关"
+    是两种不同语义，别用 ``if notify_scenes`` 混为一谈。
     """
     scope.require(project_id)
     row = _fetch(conn, project_id)
@@ -491,6 +513,14 @@ def update_metadata(
             raise ValueError("至少保留一个导航入口")
         new_enabled_modules = list(enabled_modules)
 
+    # notify_scenes 校验：闭集，**允许全关**（空列表是有效值，见 create 的同款说明）
+    new_notify_scenes: list[str] | None = None
+    if notify_scenes is not None:
+        unknown_scenes = [s for s in notify_scenes if s not in PROJECT_NOTIFY_SCENES]
+        if unknown_scenes:
+            raise ValueError(f"未知的推送场景：{', '.join(unknown_scenes)}")
+        new_notify_scenes = list(notify_scenes)
+
     # ① json 侧：表独有项目先物化出条目，core 才认得它
     _ensure_json_entry(conn, project_id)
     if name is not None:
@@ -500,20 +530,20 @@ def update_metadata(
         _replace_json_fields(project_id, customer=new_customer, note=new_note)
 
     # ② 表侧：每条 UPDATE 显式刷 updated_at
+    # 两个可选块（导航入口 / 推送场景）各自独立，四种组合都要覆盖，所以按"是否需要写
+    # 该列"动态拼 SET 子句——比手写四条 UPDATE 分支更不容易漏。
+    sets = ["name=?", "customer=?", "note=?", "enabled=?"]
+    params: list[Any] = [new_name, new_customer, new_note, 1 if new_enabled else 0]
+    if new_enabled_modules is not None:
+        sets.append("enabled_modules_json=?")
+        params.append(json.dumps(new_enabled_modules))
+    if new_notify_scenes is not None:
+        sets.append("notify_scenes_json=?")
+        params.append(json.dumps(new_notify_scenes))
+    sets.append("updated_at=?")
+    params.extend([now_text(now), project_id])
     with db.composable_transaction(conn):
-        if new_enabled_modules is not None:
-            conn.execute(
-                "UPDATE project SET name=?, customer=?, note=?, enabled=?,"
-                " enabled_modules_json=?, updated_at=? WHERE slug=?",
-                (new_name, new_customer, new_note, 1 if new_enabled else 0,
-                 json.dumps(new_enabled_modules), now_text(now), project_id),
-            )
-        else:
-            conn.execute(
-                "UPDATE project SET name=?, customer=?, note=?, enabled=?, updated_at=?"
-                " WHERE slug=?",
-                (new_name, new_customer, new_note, 1 if new_enabled else 0, now_text(now), project_id),
-            )
+        conn.execute(f"UPDATE project SET {', '.join(sets)} WHERE slug=?", params)
         row = _fetch(conn, project_id)
     return Project.from_row(row)
 

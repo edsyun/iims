@@ -76,8 +76,23 @@ def notify_new_todos(
         "suppressed": suppressed,
         "notified": 0,
         "sent": False,
+        #: 未发送时的原因（关开关 / 无渠道等），便于调用方与日志区分"没发"的两种原因。
+        "reason": "",
     }
     if not candidates:
+        return result
+
+    # 项目级推送开关（迁移 0048）：关掉「运维待办」即不发飞书与邮件。
+    # **待办行已经在 `ops_todo.sync_from_run` 落库**，这里只决定推不推；
+    # 返回 candidates=0 让调用方看到"有候选但按配置不推"。
+    from . import notify_policy
+
+    if not notify_policy.scene_enabled(project_id, "ops_todo", conn=conn):
+        result["reason"] = "该项目已关闭「运维待办」消息推送"
+        # 待办行已落库，只是不推送——打 INFO 便于回答"为什么群里没看到"。
+        _logger.info(
+            "运维待办通知按项目配置跳过：项目=%s 行数=%d", project_id, len(candidates),
+        )
         return result
 
     from . import project_notify

@@ -46,7 +46,7 @@ from ..dao import llm_settings as llm_settings_dao
 from ..dao import projects as projects_dao
 from ..dao import targets as targets_dao
 from ..dao.scope import Scope
-from ..models import Project, User
+from ..models import NOTIFY_SCENE_LABELS, NOTIFY_SCENES, Project, User
 from . import deps
 from .rendering import render
 from .routes_bundle import imported_summary
@@ -389,6 +389,12 @@ def _detail_page(
         # 定时巡检卡片：与监控页那张卡**同一份配置**（同一个 `schedule_view` 计算）。
         schedule=schedule_view(scope, conn, project.slug),
         **_run_cards_context(scope, conn, project.slug),
+        # 消息推送场景复选框（迁移 0048）：顺序与中文名都取自 models 的单源常量，
+        # 模板只负责渲染，不硬编码三个 key。
+        notify_scenes=project.notify_scenes,
+        notify_scene_options=[
+            (key, NOTIFY_SCENE_LABELS[key]) for key in NOTIFY_SCENES
+        ],
     )
 
 
@@ -702,6 +708,13 @@ def update_project(
     # HTML checkbox 全不勾选时浏览器不发字段，与"老客户端不带字段"字节相同，必须靠哨兵区分：
     # 带哨兵 = 用户确实在改导航配置（即使 16 项全空 → 全关 → DAO 拒绝）；不带 = 保持原值。
     modules_present: str = Form(""),
+    # 三个推送场景复选框（迁移 0048；字段名 = notify_ + 场景 key 中 - 换 _）
+    notify_run_failure: str = Form(""),
+    notify_ops_todo: str = Form(""),
+    notify_sync_check: str = Form(""),
+    # 哨兵：与 modules_present 同理——三个场景**全关**与"老客户端不带字段"字节相同，
+    # 必须靠哨兵区分"用户确实全关了"和"这个请求不涉及推送配置"。
+    notify_present: str = Form(""),
     csrf_token: str = Form(""),
     user: User = Depends(deps.get_current_user),
     scope: Scope = Depends(deps.get_scope),
@@ -752,7 +765,24 @@ def update_project(
             if _checked(module_fields.get(key))
         ]
 
-    before = (project.name, project.customer, project.note, project.enabled, list(project.enabled_modules))
+    # 推送场景同理：带哨兵才处理；不带 → None = 保持原值。
+    # 三个场景全关是**合法**配置（项目静默），所以这里不做"至少保留一个"的校验。
+    notify_fields = {
+        "run_failure": notify_run_failure,
+        "ops_todo": notify_ops_todo,
+        "sync_check": notify_sync_check,
+    }
+    notify_scenes: list[str] | None = None
+    if _checked(notify_present):
+        notify_scenes = [
+            key for key in projects_dao.PROJECT_NOTIFY_SCENES
+            if _checked(notify_fields.get(key))
+        ]
+
+    before = (
+        project.name, project.customer, project.note, project.enabled,
+        list(project.enabled_modules), list(project.notify_scenes),
+    )
     try:
         updated = projects_dao.update_metadata(
             scope,
@@ -763,26 +793,32 @@ def update_project(
             note=note,
             enabled=_checked(enabled),
             enabled_modules=enabled_modules,
+            notify_scenes=notify_scenes,
         )
     except (ValueError, projects_dao.ProjectNotFoundError) as exc:
         return _detail_page(request, conn, scope, project, error=str(exc))
 
-    fields = ("name", "customer", "note", "enabled", "enabled_modules")
+    fields = ("name", "customer", "note", "enabled", "enabled_modules", "notify_scenes")
     changed = [
         field
         for field, old, new in zip(
             fields,
             before,
-            (updated.name, updated.customer, updated.note, updated.enabled, list(updated.enabled_modules)),
+            (
+                updated.name, updated.customer, updated.note, updated.enabled,
+                list(updated.enabled_modules), list(updated.notify_scenes),
+            ),
         )
         if old != new
     ]
-    # detail 键集合保持与审计键表守卫一致：enabled_modules 只在**本次确实提交了导航配置**
-    # （带哨兵）时才记；老客户端 / 只改名的 POST 不带哨兵 → 不产生新键，键表不变（无敏感面：
-    # 模块 key 是 16 项闭集之一）。
+    # detail 键集合保持与审计键表守卫一致：enabled_modules / notify_scenes 只在**本次
+    # 确实提交了对应配置**（带各自哨兵）时才记；老客户端 / 只改名的 POST 不带哨兵 →
+    # 不产生新键，键表不变（无敏感面：都是闭集 key）。
     detail = {"changed": changed, "enabled": updated.enabled}
     if _checked(modules_present):
         detail["enabled_modules"] = updated.enabled_modules
+    if _checked(notify_present):
+        detail["notify_scenes"] = updated.notify_scenes
     audit_dao.record(
         conn,
         action="update_project",

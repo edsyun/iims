@@ -1513,6 +1513,15 @@ ALTER TABLE project ADD COLUMN enabled_modules_json TEXT NOT NULL DEFAULT '["tar
 """
 
 
+# 0048：项目级消息推送场景开关（2026-12-08 需求：巡检异常 / 运维待办 / 数据对账
+# 三个场景各自可关）。project 表加 notify_scenes_json 列：JSON 数组，**默认全开**
+# （存量行由 DEFAULT 自动回填，行为与升级前一致——不加开关不影响既有部署）。
+# 只控制"是否推送"，不控制"是否生成"：报告、待办行、告警记录照常落库。
+_M0048_NOTIFY_SCENE_TOGGLE = """\
+ALTER TABLE project ADD COLUMN notify_scenes_json TEXT NOT NULL DEFAULT '["run_failure","ops_todo","sync_check"]';
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -1676,6 +1685,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         47,
         "nav_module_toggle",
         _wrap(47, "nav_module_toggle", _M0047_NAV_MODULE_TOGGLE),
+    ),
+    Migration(
+        48,
+        "notify_scene_toggle",
+        _wrap(48, "notify_scene_toggle", _M0048_NOTIFY_SCENE_TOGGLE),
     ),
 )
 

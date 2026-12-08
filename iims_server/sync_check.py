@@ -763,8 +763,16 @@ def _notify_differences(
     if not bad:
         return
     try:
-        from . import feishu_card, project_notify
+        from . import feishu_card, notify_policy, project_notify
         from .notify import BASE_URL_ENV, FEISHU_RUN_FORMAT_ENV
+
+        # 项目级推送开关（迁移 0048）：关掉「数据对账」即不发飞书与邮件。
+        # 对账结论已落库，这里只决定推不推。
+        if not notify_policy.scene_enabled(slug, "sync_check", conn=conn):
+            _logger.info(
+                "数据对账通知按项目配置跳过：项目=%s 异常链路=%d", slug, len(bad),
+            )
+            return
 
         base = os.environ.get(BASE_URL_ENV, "").strip()
         link = f"{base.rstrip('/')}/projects/{slug}/sync-check" if base else \

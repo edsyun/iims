@@ -3,6 +3,26 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
+## 当前工作树交接 · 2026-12-08（15:40，三条通知链路加项目级推送开关）
+
+- **分支／基线**：`develop` / `74bfb30a`（本次开工时工作树干净）。
+- **需求**：用户要求把「巡检异常 / 运维待办 / 数据对账」三个场景是否推送消息做成**配置项**，可分别控制。
+- **设计取舍**：
+  - 开关放**项目级**（`project.notify_scenes_json`，迁移 0048），不是全局环境变量——不同项目对不同消息的关心程度不同；默认**全开**，升级行为不变。
+  - 开关只控制「是否推送」，**不控制「是否生成」**：报告照出、待办行照落库、告警记录照写。
+  - 判定层 `notify_policy.scene_enabled()` **fail-open**：查不到项目 / 坏 JSON / 列缺失 / 未知场景码一律**放行**，避免一个坏字段让告警永久静默。漏发一条告警的代价远大于多发一条。
+  - `notify_scenes=[]`（三个全关）是**合法值**，DAO 必须用 `is not None` 判空，不能用 `if notify_scenes`。
+- **改动**：
+  - `models.py`：`NOTIFY_SCENES` / `NOTIFY_SCENE_LABELS` / `DEFAULT_NOTIFY_SCENES` 三常量；`_parse_notify_scenes()`（坏数据回落全开，空列表保持空）；`Project.notify_scenes` 字段与 `from_row` 装配。
+  - `migrations.py`：迁移 0048 `ALTER TABLE project ADD COLUMN notify_scenes_json TEXT NOT NULL DEFAULT '["run_failure","ops_todo","sync_check"]'`，存量行自动回填全开；`SCHEMA_VERSION` 自动 47→48。
+  - `dao/projects.py`：`PROJECT_NOTIFY_SCENES` 导出；`create` / `update_metadata` 增 `notify_scenes` 可选参数，闭集校验但允许全关；`update_metadata` 的 UPDATE 改为**动态拼 SET**（导航入口 / 推送场景两个独立可选块，手写分支易漏）。
+  - `notify_policy.py`（新建）：`scene_enabled(slug, scene, *, conn)` 判定层，全部异常路径 fail-open。
+  - 三条链路接入：`notify._run_completed`（算完 streak 后判）、`ops_todo_notify.notify_new_todos`（`result` 新增 `"reason"` 键）、`sync_check._notify_differences`（算 link 前判）。关闭时记 INFO 并返回，`reason` 文案带中文场景名。
+  - 页面：`routes_projects.update_project` 新增三个 `notify_*` Form 字段 + **`notify_present` 哨兵**（浏览器全不勾选时不发字段，与老客户端字节相同，必须靠哨兵区分）；`detail["notify_scenes"]` 仅在带哨兵时写入；`project_detail.html` 元数据表单内新增「消息推送」fieldset（三个 checkbox，跨整行）。
+- **测试**：新增 `tests/test_server_notify_scenes.py` 20 例（模型解析 4 / DAO 5 / 判定层 5 / 三链路 3 / 页面与路由 3）。相关 9 个文件 **191 passed**；Ruff（本次文件）与 `py_compile` 通过。`test_server_audit_secrets.py::DETAIL_KEYS["update_project"]` 同步加 `notify_scenes`。
+- **注意**：`ops_todo.notified_at` 列默认值是**空串**而非 SQL `NULL`，断言未通知要写 `not rows[0]["notified_at"]`。
+- **下一步**：提交 + 推双远端 develop + 重建 `local/iims:2.0.1` 本地部署；生产未部署。
+
 ## 当前工作树交接 · 2026-12-08（11:30，飞书消息卡片化已提交）
 
 - **分支／基线**：`develop` / `625328aa`（本次开工时工作树干净）。
