@@ -44,7 +44,7 @@
 | [`docs/designs/2026-11-22-llm-provider-settings-design.md`](docs/designs/2026-11-22-llm-provider-settings-design.md) | **大模型供应商界面配置**设计规格（0038 迁移，已实现）：多供应商 / 模型清单两表、`resolve_config` 四级装配（页面优先 env 兜底）、Anthropic Messages 适配、全局密文 AAD、模型设置页与项目卡片 |
 | [`docs/designs/2026-12-01-mfa-identity-design.md`](docs/designs/2026-12-01-mfa-identity-design.md) | **组合鉴别（M1）**设计规格（0040 迁移，已实现）：状态机 / 受限登录态不是会话 / 两级失败计数 / 时间步防重放 / 用户维度 AAD / 一次性绑定许可 / 恢复码 |
 | [`docs/designs/2026-12-01-rbac-separation-design.md`](docs/designs/2026-12-01-rbac-separation-design.md) | **职责分离（M2）**设计规格（0041 迁移）：三类全局职责与 11 项能力 / 一人一职责 / 审批框架（24h、参数绑定、幂等）/ 5 分钟再鉴别 / 最小管理投影与导入边界 / 旧超管迁移与离线条目 |
-| [`docs/designs/2026-12-08-slow-sql-three-dimension-alert-design.md`](docs/designs/2026-12-08-slow-sql-three-dimension-alert-design.md) | **慢 SQL 三维告警**（方案 C）：规模 / 严重度 / 趋势三指标、严重度阈值派生自展示分档（1s/5s）、突增档 1/3 新字面量、同实例合并一封邮件、快照只挂 `slow_sql_count`；MySQL 累计峰值口径不横比 |
+| [`docs/designs/2026-12-08-slow-sql-three-dimension-alert-design.md`](docs/designs/2026-12-08-slow-sql-three-dimension-alert-design.md) | **慢 SQL 三维告警**（方案 C）：规模 / 严重度 / 趋势三指标、严重度阈值派生自展示分档（1s/5s）、突增档 1/3 新字面量、同实例合并一封邮件、快照只挂 `slow_sql_count`；MySQL 严重度只在本轮刷新峰值时产出（累计值不可直接用），Doris 用窗口值、不套该过滤 |
 | [`docs/plans/2026-11-13-v1.2-roadmap-planning.md`](docs/plans/2026-11-13-v1.2-roadmap-planning.md) | v1.2+ 路线图规划稿：事实底座 / 强化与新功能提案 / 三档路线 / 决策点 D1-D5（**待拍板**） |
 
 > **仓库形态**：2.0.0 起只保留服务端，唯一入口是 `iims-server`。v0.x / v1.0 的过程稿与验收稿已归档至 `docs/_archive/v1.0/`，当前事实只认本表及代码。

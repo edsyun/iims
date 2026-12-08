@@ -63,10 +63,13 @@
    `dao/alert_rules.DEFAULT_THRESHOLDS`，其中严重度**派生**自
    `core/slow_sql_thresholds.SLOW_SQL_WATCH_MS` / `SLOW_SQL_SEVERE_MS`（1s / 5s，
    改红档时告警线必须跟着变，等值守卫 `tests/test_slow_sql_three_dimension_alerts.py`）；
-   突增档 1 / 3 是告警判定新字面量。`slow_sql_max_ms` 的口径**沿用采集层**：
-   MySQL 是实例启动以来累计峰值、Doris 是按天窗口峰值，**不横比**，邮件正文必须写清，
-   不得表述为「本轮最慢」。三维各自按 `scope+ip+metric+level` 开抑制窗口，但同一实例
-   同一轮**合并为一封邮件**（`email_notify.send_slow_sql_grouped_email`，级别取最高）；
+   突增档 1 / 3 是告警判定新字面量。`slow_sql_max_ms` 的口径**按库类型分叉**（2026-12-08
+   路径 A）：MySQL 的 `MAX_TIMER_WAIT` 是累计值、只增不减，直接判阈值会让历史尖峰长期挂红，
+   因此只在**与上一轮同 digest 的 `max_ms` 严格变大**时产出（`alert_engine._mysql_new_peak_ms`；
+   持平视为本轮没有更慢的语句，变小视为重启/truncate 按无基线放行）；Doris 的
+   `MAX(query_time)` 本就是窗口值，**不套该过滤**（否则会吞掉「本轮依然很慢」的真实劣化）。
+   两者**不横比**，无基线时放行并在邮件注明。三维各自按 `scope+ip+metric+level` 开抑制窗口，
+   但同一实例同一轮**合并为一封邮件**（`email_notify.send_slow_sql_grouped_email`，级别取最高）；
    明细快照只挂在 `slow_sql_count` 上（防三份重复）。设计：
    `docs/designs/2026-12-08-slow-sql-three-dimension-alert-design.md`。
    已挂号：慢 SQL **归因判据**（2026-11-19）——`SLOW_SQL_SCAN_SENT_RATIO`（100，高扫描比）、

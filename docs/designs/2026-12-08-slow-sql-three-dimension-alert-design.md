@@ -34,7 +34,7 @@
 | metric | 含义 | 值与口径 | 默认 warning / critical | 单位 | 上限 | 项目可配 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `slow_sql_count` | 规模（已有） | 本轮 TopN 明细条数，受 `DB_SLOW_SQL_TOP_N=10` 约束 | 5 / 10 | 条 | 100 | 是 |
-| `slow_sql_max_ms` | 严重度（新增） | 本轮 TopN 中 `max(entries.max_ms)`；MySQL 为累计峰值，Doris 为窗口峰值 | 1000 / 5000（**派生**） | 毫秒 | 3600000（1h） | 是 |
+| `slow_sql_max_ms` | 严重度（新增） | **按库类型分叉**：MySQL 取「本轮新增峰值」（与上一轮同 digest 比较，仅在本轮刷新峰值时产出）；Doris 取本轮窗口峰值 | 1000 / 5000（**派生**） | 毫秒 | 3600000（1h） | 是 |
 | `slow_sql_spike_digests` | 趋势（新增） | 本轮 `slow_sql_view._trend_of` 判 `spike=True` 的 digest 条数 | 1 / 3（新增字面量） | 条 | 100 | 是 |
 
 **阈值单源**：
@@ -51,15 +51,24 @@
 
 ## 3. 关键口径决策
 
-### 3.1 严重度：沿用采集口径，显式标注差异
+### 3.1 严重度：MySQL 用「本轮新增峰值」，Doris 用窗口值
 
-不碰采集层，不引入「本轮窗口内最慢」的新字段——那需要改 `performance_schema` 查询与
-`SlowSqlEntry` 形状，违反既有「采集层单源」与最小改动原则。已知局限写进文案与本报告：
+不碰采集层，不引入新字段——那需要改 `performance_schema` 查询与 `SlowSqlEntry` 形状，
+违反既有「采集层单源」与最小改动原则。改为**在告警侧补偿口径差异**（2026-12-08 路径 A）：
 
-- MySQL：`max_ms` = 实例启动以来累计最慢一次，窗口只淘汰 `LAST_SEEN` 过期的 digest；
-- Doris：`max_ms` = 按天窗口内最慢一次；
-- 两者**不横比**；历史尖峰导致的长期挂红由 12h 抑制窗口控噪，通知正文必须写清口径，
-  不得暗示是「本轮最慢」。
+- **MySQL**：`MAX_TIMER_WAIT` 是实例启动（或上次 truncate）以来的**累计值、只增不减**，
+  直接判阈值会让一条历史尖峰长期挂红。与上一轮同 digest 的 `max_ms`（`slow_sql_history`）
+  比较，只有三种结果：
+  - 严格变大 → 该峰值必产生于上一轮采集之后，`cur` 就是本轮窗口内的最慢值（**精确**）；
+  - 持平 → 本轮最慢 ≤ 历史峰值，**不产出该指标**（消除长期挂红）；
+  - 变小 → 实例重启 / digest 表被 truncate，基线失效，按「无基线」放行。
+- **Doris**：`MAX(query_time)` 自带 `time >= 窗口起点`，本来就是**真窗口值**，原样产出。
+  对它套「变大才报」会吞掉「本轮依然很慢但未刷新上轮峰值」的真实劣化，因此**不套**。
+- 两者**不横比**；无上轮记录（首轮 / 新 digest / 上轮不在 TopN / 历史过保留期）按无基线
+  放行，这是本策略唯一的假阳性来源，通知正文必须注明「无上轮基线」。
+- 实施点：`alert_engine._mysql_new_peak_ms` / `_slow_sql_metric_values`（按 `instance.kind`
+  分叉）；不涉及采集层、不加迁移。等值边界与分叉行为由
+  `tests/test_slow_sql_three_dimension_alerts.py::TestMysqlNewPeakSemantics` 钉住。
 
 ### 3.2 趋势：复用展示层判定，不重算
 
@@ -90,7 +99,7 @@ AI 诊断输入（`slow_sql_diagnostics`）只读 `slow_sql_count` 那条记录�
 
 | 文件 | 改动 |
 | --- | --- |
-| `iims_server/alert_engine.py` | 扩展 `_SLOW_SQL_METRICS` 与 `_slow_sql_metric_values`（新增两指标，接 trend_map）；`_format_alert_value` 补毫秒/条文案；`snapshots` 只挂 `slow_sql_count`；`process_alerts_for_run` 内把慢 SQL trigger 分组，走聚合邮件 |
+| `iims_server/alert_engine.py` | 扩展 `_SLOW_SQL_METRICS` 与 `_slow_sql_metric_values`（新增两指标，接 trend_map）；新增 `_mysql_new_peak_ms`（按库类型分叉的严重度口径，路径 A）；`_format_alert_value` 补毫秒/条文案；`snapshots` 只挂 `slow_sql_count`；`process_alerts_for_run` 内把慢 SQL trigger 分组，走聚合邮件 |
 | `iims_server/dao/alert_rules.py` | `DEFAULT_THRESHOLDS` 派生登记两指标；`METRIC_LABELS` 补中文名（含口径）；`METRIC_MAX_THRESHOLDS` 补上限 |
 | `iims_server/email_notify.py` | 新增 `send_slow_sql_grouped_email`（复用 `load_smtp_config` / `_send_via_smtp` / `ALERT_LEVEL_STYLES`，异常收敛为 outcome）与对应 HTML builder |
 | `iims_server/web/routes_alert_pages.py` | `_RULE_METRICS` 扩为 7 指标；保存端点新增 4 个可选表单字段（缺省回落默认、不报错，兼容旧表单） |
@@ -119,12 +128,16 @@ AI 诊断输入（`slow_sql_diagnostics`）只读 `slow_sql_count` 那条记录�
 - 聚合：三维同时命中时 SMTP 发送**一次**；企微仍一条；`result` 计数按 trigger。
 - 抑制：单指标被抑制不影响其余两指标的聚合与通知；快照只写一条。
 - 兼容：旧 10 字段表单提交成功且不覆盖新指标；新表单可保存。
-- 口径：Doris / MySQL 的 `max_ms` 文案各自标注，不出现「本轮最慢」措辞。
+- 口径：Doris / MySQL 的 `max_ms` 文案各自标注，不出现把累计值说成「本轮最慢」的措辞。
+- 新增峰值语义（路径 A）：上轮同值 → 不报；上轮更低 → 报；上轮更高（重启/truncate）→ 报；
+  无基线 → 报；**Doris 同值仍报**（窗口值不套该过滤）。
 
 ## 7. 风险与开放项
 
-- **已知局限**：MySQL 累计峰值会让一条历史尖峰长期触发严重度告警，靠抑制窗口控噪。
-  若后续确需「本轮窗口内最慢」，属采集层改造，另立议题（不改本方案的口径）。
+- **MySQL 假阳性**：无上轮基线时（首轮、新 digest、上轮不在 TopN、历史过 30 天保留期）
+  按放行处理，可能多报一次；这是「宁可多报也不吞首现尖峰」的刻意取舍。
+- **窗口长度 = 巡检间隔**：30 分钟一巡时「本轮新增峰值」意义充分；每日一巡时窗口很宽，
+  收益下降——此时更该关注窗口平均/次数（另立议题，需 SUM/COUNT 差分）。
 - **规则页宽度**：指标从 5 行扩到 7 行，模板若使用固定列宽需复核；不改 CSS 契约。
 - **G1 逐实例阈值**：仍未立项，本方案不引入该能力；三维阈值均为项目级，与既有
   `alert_rules` 一致。

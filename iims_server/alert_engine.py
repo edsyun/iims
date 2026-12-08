@@ -170,6 +170,12 @@ _DB_METRIC_SOURCES: dict[str, str] = {
 #: 三维（2026-12-08 方案 C）：规模 / 严重度 / 趋势。`slow_sql_count` 的值是
 #: 「本轮 TopN 明细条数」，受 `DB_SLOW_SQL_TOP_N` 约束；critical 默认 10
 #: 正好等于该上限，语义是「明细打满」——不要把它当成真实的慢 SQL 总数。
+#: `slow_sql_max_ms` 的口径**按库类型分叉**（2026-12-08 路径 A）：
+#: - MySQL 的 `MAX_TIMER_WAIT` 是实例启动以来累计值、只增不减，直接拿它判阈值会让
+#:   一条历史尖峰长期挂红。这里只在本轮**刷新峰值**时才产出（见 `_mysql_new_peak_ms`），
+#:   得到的是「本轮窗口内确实出现过的最慢一次」；
+#: - Doris 的 `MAX(query_time)` 本来就带 `time >= 窗口起点`，是**真窗口值**，原样产出——
+#:   对它套「变大才报」会漏掉「本轮依然很慢但没有刷新上轮峰值」的真实劣化。
 _SLOW_SQL_METRICS: tuple[str, ...] = (
     "slow_sql_count", "slow_sql_max_ms", "slow_sql_spike_digests",
 )
@@ -177,24 +183,64 @@ _SLOW_SQL_METRICS: tuple[str, ...] = (
 _SLOW_SQL_SNAPSHOT_METRIC = "slow_sql_count"
 
 
+def _mysql_new_peak_ms(entries, trend_map) -> float | None:
+    """MySQL 侧「本轮窗口内可确认的最慢一次」；无一条刷新峰值时返回 ``None``。
+
+    原理：`events_statements_summary_by_digest.MAX_TIMER_WAIT` 是**单调不减**的累计值，
+    因此与上一轮同 digest 的 `max_ms`（`slow_sql_history`）比较只有三种结果：
+
+    - **严格变大** → 该峰值必定产生于上一轮采集之后，`cur` 就是本轮窗口内的最慢值，精确；
+    - **持平** → 本轮最慢 ≤ 历史峰值，无法确认，**不产出**（历史尖峰长期挂红的根因）；
+    - **变小** → 实例重启 / digest 表被 truncate，基线失效，按「无基线」放行。
+
+    无上轮记录（新 digest、上轮不在 TopN、历史已过保留期、归档线程未完成）同样按
+    「无基线」放行——这是本策略唯一的假阳性来源，文案里必须注明「无上轮基线」。
+    拿不到就放行而不是丢弃：宁可多报一次，也不把真实的首现尖峰吞掉。
+    """
+    from .core.slow_sql_view import trend_key
+
+    peaks: list[float] = []
+    for entry in entries:
+        current = float(getattr(entry, "max_ms", 0) or 0)
+        if current <= 0:
+            continue
+        bucket = (trend_map or {}).get(trend_key(entry)) or {}
+        try:
+            previous = float(bucket.get("prev_max_ms") or 0)
+        except (TypeError, ValueError):
+            previous = 0.0
+        # 无基线（previous<=0）、基线失效（current<previous）、本轮刷新（current>previous）
+        # 三种都产出；只有「与历史峰值持平」才判定为本轮没有更慢的语句。
+        if previous <= 0 or current != previous:
+            peaks.append(current)
+    return max(peaks) if peaks else None
+
+
 def _slow_sql_metric_values(check, trend_map=None) -> dict[str, float]:
     """从巡检明细派生慢 SQL 指标；没有明细的实例返回空 dict（不检测）。
 
     ``trend_map`` 缺省 / 无历史时突增指标**不产出**（拿不到不冒充 0，AGENTS §4 第 2 条）；
-    突增判定复用 ``core.slow_sql_view.spike_count``，这里只计数。
+    突增判定复用 ``core.slow_sql_view.spike_count``，这里只计数。严重度按库类型分叉：
+    MySQL 走「本轮新增峰值」，Doris 直接用窗口值（见 ``_SLOW_SQL_METRICS`` 注释）。
     """
     from .core.slow_sql_view import spike_count
 
     entries = getattr(check, "slow_queries", None) or []
     if not entries:
         return {}
-    values: dict[str, float] = {
-        "slow_sql_count": float(len(entries)),
-        "slow_sql_max_ms": max(
+    instance = getattr(check, "instance", None)
+    kind = str(getattr(instance, "kind", "") or "")
+    values: dict[str, float] = {"slow_sql_count": float(len(entries))}
+    if kind == "mysql":
+        peak = _mysql_new_peak_ms(entries, trend_map)
+    else:
+        # Doris（及其它未来类型）的 max_ms 已是窗口值，原样取最大；未知类型保守照报。
+        peak = max(
             (float(getattr(entry, "max_ms", 0) or 0) for entry in entries),
             default=0.0,
-        ),
-    }
+        )
+    if peak:
+        values["slow_sql_max_ms"] = float(peak)
     spikes = spike_count(entries, trend_map)
     if spikes:
         values["slow_sql_spike_digests"] = float(spikes)
@@ -243,7 +289,8 @@ def _slow_sql_metric_note(metric: str) -> str:
             f"本轮 TopN 明细条数（上限 {DB_SLOW_SQL_TOP_N}，打满不代表真实总数）"
         ),
         "slow_sql_max_ms": (
-            "最慢一次耗时：MySQL 为实例启动以来累计峰值，Doris 为按天窗口峰值；两者不横比"
+            "最慢耗时：MySQL 取本轮新增峰值（与上一轮同 digest 比较，持平即视为本轮"
+            "没有更慢的语句），Doris 取本轮窗口峰值；两者不横比"
         ),
         "slow_sql_spike_digests": (
             f"跨轮突增：与上一轮同 digest 相比达到 {DB_SLOW_SQL_SPIKE_RATIO:g} 倍"
