@@ -21,8 +21,9 @@
   - 页面：`routes_projects.update_project` 新增三个 `notify_*` Form 字段 + **`notify_present` 哨兵**（浏览器全不勾选时不发字段，与老客户端字节相同，必须靠哨兵区分）；`detail["notify_scenes"]` 仅在带哨兵时写入；`project_detail.html` 元数据表单内新增「消息推送」fieldset（三个 checkbox，跨整行）。
 - **测试**：新增 `tests/test_server_notify_scenes.py` 20 例（模型解析 4 / DAO 5 / 判定层 5 / 三链路 3 / 页面与路由 3）。相关 9 个文件 **191 passed**；Ruff（本次文件）与 `py_compile` 通过。`test_server_audit_secrets.py::DETAIL_KEYS["update_project"]` 同步加 `notify_scenes`。
 - **注意**：`ops_todo.notified_at` 列默认值是**空串**而非 SQL `NULL`，断言未通知要写 `not rows[0]["notified_at"]`。
-- **下一步**：提交 + 推双远端 develop + 重建 `local/iims:2.0.1` 本地部署；生产未部署。
-
+- **提交/部署**：`7cb1d2dc`（功能）推 `origin/develop`、`forgejo/develop`；`Dockerfile-linuxarm64` 重建 `local/iims:2.0.1`（镜像 `bfab1ce9`，回退用 `6607b8b3`）并 `docker compose up -d --no-build --force-recreate iims`。容器 healthy；`/healthz` 200、`/readyz` ok；doctor 8/8（**schema 48/48**，迁移 47→48 已生效）。
+- **镜像内核验**：存量项目 `p-0001` 的 `notify_scenes_json` 已自动回填 `["run_failure","ops_todo","sync_check"]`；判定层逐分支实测——默认全开 `T/T/T`、关 `ops_todo` 后 `T/F/T`、全关 `F/F/F`、坏 JSON 回落 `T/T/T`、未知场景码与不存在的项目均放行 `T`（WARNING 已打印）；模板三种勾选态回显正确（全开 3 个 checked / 子集 2 个 / 全关 0 个）。
+- **下一步**：真机进项目详情页确认「消息推送」三个复选框的保存与回显；生产未部署。
 ## 当前工作树交接 · 2026-12-08（11:30，飞书消息卡片化已提交）
 
 - **分支／基线**：`develop` / `625328aa`（本次开工时工作树干净）。
@@ -145,9 +146,9 @@
 
 以下为原交接历史，不代表上述工作树的实时状态。
 
-- **最后更新**：2026-12-08 12:13（自动）
+- **最后更新**：2026-12-08 15:10（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`93fd8812`（`origin/develop` = `74bfb30a`；自动同步于 2026-12-08 12:13）
+- **HEAD / 远端**：`7cb1d2dc`（`origin/develop` = `0d5aee2d`；自动同步于 2026-12-08 15:10）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
