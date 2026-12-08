@@ -3,6 +3,21 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
+## 当前工作树交接 · 2026-12-08（11:30，飞书消息卡片化已提交）
+
+- **分支／基线**：`develop` / `625328aa`（本次开工时工作树干净）。
+- **背景**：用户截图显示群里三条消息都是纯文本。核查结论：卡片能力 12-07 就有（`IIMS_FEISHU_RUN_FORMAT=card`），但 `.env` 未开启；且**运维待办与数据对账两条通道根本没有卡片路径**，只有巡检轮次一条。
+- **改动**：
+  - 新增 `iims_server/feishu_card.py`：飞书卡片统一构建层，**schema 2.0**（`card.body.elements`），只用 `markdown` / `hr` / `button` 三个基础组件（兼容面最小）。`build_card` **只截断不转义**，转义责任在三个构造器与调用方；`escape_md` 去掉 `<at ...>` 并转义 lark_md 控制字符。
+  - `notify._build_run_card` 改用 `failure_items_card`（红头、失败项 `**类型** · 名字 — 原因`、报告按钮），保留从纯文本摘要还原失败项的兼容路径，保证两条通道同源。
+  - `run_notice.build_failure_items()` 产出结构化失败项；`project_notify.send_project_notice()` 新增 `card` / `send_feishu_card`；`ops_todo_notify` 与 `sync_check` 接上 `todo_card`（橙头 + 处理入口按钮）。
+  - 开关与降级不变：`IIMS_FEISHU_RUN_FORMAT=card` **且** `IIMS_BASE_URL` 为绝对地址才发卡片，否则纯文本；已发出的请求失败**不换格式重投**。
+  - 文档：新增 `docs/designs/2026-12-08-feishu-card-design.md`；`AGENTS.md` 通知章节补「飞书卡片统一走 `feishu_card.py`」整段；`architecture.md` / `docs/README.md` / `2026-12-07` 设计稿交叉引用；`docker-compose.yml` 与 `.env` 补注释与开关。
+- **测试**：相关 8 个文件 159 passed（含新增 `test_server_feishu_card.py` 10 例）；Ruff（本次文件）与 `py_compile` 通过。
+- **全量回归（已知口径差异，需注意）**：本机全量跑出现 `test_storage.py` / `test_version.py` 大量 ERROR（`fixtures.py:1221 AssertionError` + 一处 `SystemExit: 1`），**单文件或两文件合跑均全绿**，判定为长会话内的测试间状态污染（某用例 `sys.exit`/改 `sys.modules` 未复原），与本次改动无关——本次仅新增一个纯函数模块，未被这两个文件引用。AI 建议 8 条 FK 失败为既有基线噪声。
+- **提交/推送**：`3ddd1746`（功能）+ 本次交接提交，推 `origin/develop` 与 `forgejo/develop`。
+- **下一步**：构建 `local/iims:2.0.1` 并本地部署；在测试群人工验收三种卡片（巡检异常 / 运维待办 / 数据对账）。生产未部署。
+
 ## 当前工作树交接 · 2026-12-08（00:12，用户可见文案改名已部署）
 
 - **分支／基线**：`develop` / `9224ffc7`（本次开工时工作树干净）。
@@ -104,9 +119,9 @@
 
 以下为原交接历史，不代表上述工作树的实时状态。
 
-- **最后更新**：2026-12-08 00:08（自动）
+- **最后更新**：2026-12-08 11:28（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`f93245da`（`origin/develop` = `9224ffc7`；自动同步于 2026-12-08 00:08）
+- **HEAD / 远端**：`3ddd1746`（`origin/develop` = `625328aa`；自动同步于 2026-12-08 11:28）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
