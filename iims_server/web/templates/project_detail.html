@@ -105,6 +105,18 @@
       <label class="check"><input type="checkbox" name="module_reports" value="1" {% if 'reports' in project.enabled_modules %}checked{% endif %}> 巡检历史</label>
     </fieldset>
     <p class="muted" style="grid-column: 1 / -1; margin: 0;">未勾选的入口在该项目导航中隐藏，组内全部未勾选时该组整块不显示（已配置的巡检数据仍保留，页面仍可直达）。</p>
+    {# 消息推送场景开关（迁移 0048）：三个场景各自可关，**允许全关**。
+       哨兵 notify_present 与 modules_present 同理：三个都不勾时浏览器不发字段，
+       与"老客户端不带字段"字节相同，必须靠哨兵区分。
+       关掉只影响**是否推送**，不影响巡检执行、报告生成与待办落库。 #}
+    <fieldset class="field" style="grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px;">
+      <legend style="font-size: 13px; color: var(--muted);">消息推送</legend>
+      <input type="hidden" name="notify_present" value="1">
+      {% for key, label in notify_scene_options %}
+      <label class="check"><input type="checkbox" name="notify_{{ key | replace('-', '_') }}" value="1" {% if key in notify_scenes %}checked{% endif %}> {{ label }}</label>
+      {% endfor %}
+    </fieldset>
+    <p class="muted" style="grid-column: 1 / -1; margin: 0;">取消勾选后该项目不再推送对应消息（飞书 / 邮件同时停止）；巡检照常执行、报告与待办照常生成，只是不发通知。三个全不勾 = 该项目完全静默。</p>
     <div style="grid-column: 1 / -1;">
       <button type="submit" class="btn primary">保存</button>
     </div>

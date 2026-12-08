@@ -207,6 +207,16 @@ fail，中间有 `ok`/`stopped`/`skipped` 就中断）。同项目上一次失�
 一律降级为纯文本。动态文本必须先过 `feishu_card.escape_md`（转义 `*`、`<at>` 等，
 防伪装加粗与误 @ 人）；敏感信息过滤责任在调用方（`run_notice._safe_label`），
 卡片层**不自行识别**（两处口径会漂移）。卡片构建/发送失败**不回退重投**。
+
+**项目级推送场景开关**（2026-12-08，迁移 0048）：`project.notify_scenes_json` 存
+`run_failure` / `ops_todo` / `sync_check` 三个场景，默认全开；项目详情页「消息推送」
+三个 checkbox 控制。三条链路各自在"已决定要发"之前调 `notify_policy.scene_enabled()`
+判定，关闭时**只跳过推送**，报告、待办行、告警记录照常生成落库。
+判定层 **fail-open**：查不到项目 / 坏 JSON / 列缺失 / 未知场景码一律放行（漏报的代价远大于多推）。
+`[]`（三个全关）是**合法配置**，DAO 判空必须 `is not None`；表单靠 `notify_present` 隐藏哨兵
+区分"用户全取消"与"旧客户端没带字段"。详见
+[`docs/designs/2026-12-08-notify-scene-toggle-design.md`](docs/designs/2026-12-08-notify-scene-toggle-design.md)。
+
 监控页 / 项目页有「发送测试通知」按钮（`POST /projects/{id}/webhook/test` 与
 `POST /projects/{id}/smtp/test`，均 `EDIT_PROJECT`）——
 通知只在异常时才发，配错的 webhook / SMTP 平时看不出来，所以要能当场验证；

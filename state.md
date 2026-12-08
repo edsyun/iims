@@ -31,9 +31,31 @@
   已按"新增指标必须显式同步"的约定补登记后转绿。
 - **已知局限**：MySQL 的 `max_ms` 是累计峰值，一条历史尖峰会让严重度维度长期触发，靠 12h 抑制窗口控噪；
   要"本轮窗口内最慢"属采集层改造，另立议题（不改本方案口径）。
-- **提交**：`d6883260`（功能）+ 本次交接提交。**未推送、未部署**（本地镜像与容器未动）。
-- **下一步**：需要时推 `origin/develop` 与 `forgejo/develop`；真机看聚合邮件渲染需配 SMTP。
+- **提交**：`d6883260`（功能）+ 交接提交；已合并远端 `666cd205`（推送场景开关）后推送 `origin/develop` 与
+  `forgejo/develop`。**未部署**（本地镜像与容器未动）。
+- **下一步**：真机看聚合邮件渲染需配 SMTP；部署时按 `docs/dev/prod-release-update.md` 走。
 
+## 当前工作树交接 · 2026-12-08（15:40，三条通知链路加项目级推送开关）
+
+- **分支／基线**：`develop` / `74bfb30a`（本次开工时工作树干净）。
+- **需求**：用户要求把「巡检异常 / 运维待办 / 数据对账」三个场景是否推送消息做成**配置项**，可分别控制。
+- **设计取舍**：
+  - 开关放**项目级**（`project.notify_scenes_json`，迁移 0048），不是全局环境变量——不同项目对不同消息的关心程度不同；默认**全开**，升级行为不变。
+  - 开关只控制「是否推送」，**不控制「是否生成」**：报告照出、待办行照落库、告警记录照写。
+  - 判定层 `notify_policy.scene_enabled()` **fail-open**：查不到项目 / 坏 JSON / 列缺失 / 未知场景码一律**放行**，避免一个坏字段让告警永久静默。漏发一条告警的代价远大于多发一条。
+  - `notify_scenes=[]`（三个全关）是**合法值**，DAO 必须用 `is not None` 判空，不能用 `if notify_scenes`。
+- **改动**：
+  - `models.py`：`NOTIFY_SCENES` / `NOTIFY_SCENE_LABELS` / `DEFAULT_NOTIFY_SCENES` 三常量；`_parse_notify_scenes()`（坏数据回落全开，空列表保持空）；`Project.notify_scenes` 字段与 `from_row` 装配。
+  - `migrations.py`：迁移 0048 `ALTER TABLE project ADD COLUMN notify_scenes_json TEXT NOT NULL DEFAULT '["run_failure","ops_todo","sync_check"]'`，存量行自动回填全开；`SCHEMA_VERSION` 自动 47→48。
+  - `dao/projects.py`：`PROJECT_NOTIFY_SCENES` 导出；`create` / `update_metadata` 增 `notify_scenes` 可选参数，闭集校验但允许全关；`update_metadata` 的 UPDATE 改为**动态拼 SET**（导航入口 / 推送场景两个独立可选块，手写分支易漏）。
+  - `notify_policy.py`（新建）：`scene_enabled(slug, scene, *, conn)` 判定层，全部异常路径 fail-open。
+  - 三条链路接入：`notify._run_completed`（算完 streak 后判）、`ops_todo_notify.notify_new_todos`（`result` 新增 `"reason"` 键）、`sync_check._notify_differences`（算 link 前判）。关闭时记 INFO 并返回，`reason` 文案带中文场景名。
+  - 页面：`routes_projects.update_project` 新增三个 `notify_*` Form 字段 + **`notify_present` 哨兵**（浏览器全不勾选时不发字段，与老客户端字节相同，必须靠哨兵区分）；`detail["notify_scenes"]` 仅在带哨兵时写入；`project_detail.html` 元数据表单内新增「消息推送」fieldset（三个 checkbox，跨整行）。
+- **测试**：新增 `tests/test_server_notify_scenes.py` 20 例（模型解析 4 / DAO 5 / 判定层 5 / 三链路 3 / 页面与路由 3）。相关 9 个文件 **191 passed**；Ruff（本次文件）与 `py_compile` 通过。`test_server_audit_secrets.py::DETAIL_KEYS["update_project"]` 同步加 `notify_scenes`。
+- **注意**：`ops_todo.notified_at` 列默认值是**空串**而非 SQL `NULL`，断言未通知要写 `not rows[0]["notified_at"]`。
+- **提交/部署**：`7cb1d2dc`（功能）推 `origin/develop`、`forgejo/develop`；`Dockerfile-linuxarm64` 重建 `local/iims:2.0.1`（镜像 `bfab1ce9`，回退用 `6607b8b3`）并 `docker compose up -d --no-build --force-recreate iims`。容器 healthy；`/healthz` 200、`/readyz` ok；doctor 8/8（**schema 48/48**，迁移 47→48 已生效）。
+- **镜像内核验**：存量项目 `p-0001` 的 `notify_scenes_json` 已自动回填 `["run_failure","ops_todo","sync_check"]`；判定层逐分支实测——默认全开 `T/T/T`、关 `ops_todo` 后 `T/F/T`、全关 `F/F/F`、坏 JSON 回落 `T/T/T`、未知场景码与不存在的项目均放行 `T`（WARNING 已打印）；模板三种勾选态回显正确（全开 3 个 checked / 子集 2 个 / 全关 0 个）。
+- **下一步**：真机进项目详情页确认「消息推送」三个复选框的保存与回显；生产未部署。
 ## 当前工作树交接 · 2026-12-08（11:30，飞书消息卡片化已提交）
 
 - **分支／基线**：`develop` / `625328aa`（本次开工时工作树干净）。

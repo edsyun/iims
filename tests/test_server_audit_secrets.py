@@ -91,7 +91,7 @@ BUNDLE_SLUG = "p-audit-bundle"
 #: 键集合会多出来一个，这里立刻红。
 DETAIL_KEYS = {
     "create_project": {"name", "slug", "customer"},
-    "update_project": {"changed", "enabled"},
+    "update_project": {"changed", "enabled", "notify_scenes"},
     "set_project_webhook": {"state"},
     "set_project_wecom_webhook": {"state"},
     "test_wecom_webhook": {"state"},
@@ -445,6 +445,12 @@ def _run_every_write(
                 "customer": "",
                 "note": f"备注里也可以放口令：{SECRET_1}",
                 "enabled": "1",
+                # 新版表单的推送场景哨兵 + 三个场景全开（迁移 0048）：
+                # detail 因此会多出 notify_scenes 键（闭集 key，无敏感面）
+                "notify_present": "1",
+                "notify_run_failure": "1",
+                "notify_ops_todo": "1",
+                "notify_sync_check": "1",
             },
             follow_redirects=False,
         ).status_code
