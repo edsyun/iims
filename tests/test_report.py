@@ -131,7 +131,7 @@ def test_render_html_mixed_report():
     assert 'class="row-fail"' in html
     assert 'class="row-warn"' in html
     assert 'class="row-ok"' in html
-    # 分区与计数：明细区用 <details> 包裹，summary 含「应用巡检详情」
+    # 分区与计数：明细区平铺在标题条下，含「应用巡检详情」
     assert "应用巡检详情" in html and "异常详情" in html and "证书预警" in html
     # 「目标数」只在「各系统汇总」的表头里（分系统的目标数仍有意义），元信息表里已无
     assert "<th>目标数</th>" in html
@@ -457,10 +457,10 @@ def test_render_without_db_report_is_unchanged():
 def test_render_html_db_section():
     html = _flat(render_html(_http_ok_report(), db_report=_db_report(_db_checks())))
 
-    # Task 4：数据库分区被 <details> 包裹，summary 含「数据库巡检详情」
+    # 数据库分区标题条含「数据库巡检详情」（2026-12-09 起全平铺，无 details）
     assert "数据库巡检详情" in html
-    # 异常实例存在 → 板块应自动 open
-    assert '<details open>' in html
+    assert '<section class="panel-flat">' in html
+    assert '<div class="panel-summary">' in html
     # 分区位于「证书预警」之后（HTTP 详情区之外）
     assert html.index("<h2>证书预警</h2>") < html.index("数据库巡检详情")
 
@@ -474,7 +474,7 @@ def test_render_html_db_section():
     assert 'class="row-total"' in html  # 多系统合计行
 
     # 明细不再是表格：数据库分区里一个明细表头都不该有
-    # （关键指标挤在一格里就是这次要改掉的东西；按 <details> 边界取子串）
+    # （关键指标挤在一格里就是这次要改掉的东西；按标题条边界取子串）
     db_html = html.split("数据库巡检详情", 1)[1]
     for header in ("<th>实例</th>", "<th>类型</th>", "<th>版本</th>", "<th>结论</th>",
                    "<th>耗时(ms)</th>", "<th>关键指标</th>", "<th>说明</th>"):
@@ -699,7 +699,7 @@ def test_render_html_db_card_capacity_warning_is_only_for_real_resource_pressure
     ]
     html = _flat(render_html(_http_ok_report(), db_report=_db_report(checks)))
     assert "<td>门户系统</td><td>2</td><td>2</td><td>0</td><td>0</td>" in html
-    # Task 4：details 包裹后用 summary 子串切分数据库区
+    # 用标题条子串切分数据库区
     assert "row-total" not in html.split("数据库巡检详情", 1)[1]
 
 
@@ -734,7 +734,7 @@ def test_write_html_report_with_db_section(tmp_path):
     path = write_html_report(report, db_report=_db_report(_db_checks()),
                              reports_dir=tmp_path)
     content = _flat(path.read_text(encoding="utf-8"))
-    # Task 4：数据库分区由 <details> summary 接管标题
+    # 数据库分区由标题条接管标题
     assert "数据库巡检详情" in content
     assert '<section class="db-card db-ok"><div class="db-head">' in content
     assert '<span class="db-name">订单库</span>' in content
@@ -776,7 +776,7 @@ def test_render_html_slow_sql_section():
                              db_report=_db_report(_db_checks_with_slow_sql())))
 
     assert "<h3>慢 SQL TopN</h3>" in html
-    # 分区位于数据库明细之后（Task 4：details 包裹后用 summary 子串定位数据库区起点）
+    # 分区位于数据库明细之后（用标题条子串定位数据库区起点）
     assert html.index("数据库巡检详情") < html.index("<h3>慢 SQL TopN</h3>")
     # 表头（与「慢 SQL 监控」页要求的列一致；合并列 + 趋势列）
     for header in ("<th>SQL 模板</th>", "<th>库</th>", "<th>执行次数</th>",
@@ -784,7 +784,7 @@ def test_render_html_slow_sql_section():
                    "<th>首次 → 最近</th>", "<th>趋势</th>"):
         assert header in html
     # 明细行：秒级/亚秒级耗时格式化、合并列 + 短格式首次/最近
-    # SQL 全文进 title，short 文本进 summary（details/summary 嵌套）
+    # SQL 全文进 title，short 文本进 summary（单元格内 details open）
     assert 'title="SELECT * FROM orders WHERE status = ?"' in html
     assert "<td>2s</td><td>4.2s</td>" in html
     assert "<td>120000 / 3</td>" in html
@@ -1161,25 +1161,29 @@ def test_render_html_trend_comparison_omitted_when_no_trend_history():
     assert "趋势对比（与最近一次巡检）" not in html
 
 
-# ============ Task 4：详情区 <details> 包裹 + 异常自动展开 ============
+# ============ 详情区平铺（2026-12-09）：标题条 + 异常徽标 ============
 
 
-def test_render_html_details_auto_open_when_failure():
-    """应用板块有异常时，<details> 自动 open。"""
+def test_render_html_panel_flat_when_failure():
+    """应用板块有异常时，红色徽标与明细都平铺可见（2026-12-09 全平铺，无 details）。"""
     checks = [_check("应用-首页", "fail", messages=["超时"])]
     html = render_html(_report(checks))
-    # 找到应用板块的 details 标签
-    assert '<details open>' in html
-    # 应用板块的 summary 应有红色徽标和异常数
+    # 板块用 section + 标题条平铺，正文直接铺开，不存在折叠标签
+    assert '<section class="panel-flat">' in html
+    assert '<div class="panel-summary">' in html
+    assert '<details' not in html
+    # 应用板块的标题条应有红色徽标和异常数
     assert '🔴 应用巡检详情' in html or '应用巡检详情' in html
     assert '1 项异常' in html or '异常' in html
 
 
-def test_render_html_details_closed_when_normal():
-    """三个板块都正常时，应用板块正常（应为 closed 或 ✅）。"""
+def test_render_html_panel_flat_when_normal():
+    """三个板块都正常时，应用板块标题条为 ✅，且仍平铺（无折叠）。"""
     checks = [_check("应用-首页", "ok", http_status=200, elapsed_ms=42)]
     html = render_html(_report(checks))
-    # HTTP 正常无异常 → summary 应有 ✅ 标识
+    # HTTP 正常无异常 → 标题条应有 ✅ 标识
     assert '✅' in html or '正常' in html
-    # 至少有一个 details 标签
-    assert '<details' in html
+    # 全平铺：至少有一个 section 标题条，且没有 details 折叠标签
+    assert '<section class="panel-flat">' in html
+    assert '<div class="panel-summary">' in html
+    assert '<details' not in html

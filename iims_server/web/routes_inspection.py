@@ -633,6 +633,7 @@ def download_run_report(
     request: Request,
     run_id: int,
     inline: bool = Query(False),
+    theme: str = Query("light"),
     user: User = Depends(deps.get_current_user),
     scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
@@ -650,7 +651,10 @@ def download_run_report(
 
     # 优先**从 DB 重建**（v1.0 §8.1）：同一天再跑一轮会覆盖磁盘上那份按日文件，
     # 只有重建出来的才是"那一轮"的报告。v10 之前的老轮次没有逐项结果 → 回落到磁盘文件。
-    rebuilt = executor.read_run_report(run_id, conn=conn)
+    # 主题只在 inline 预览时生效（下载 / 附件一律固化浅色，与落盘那份逐字节一致）；
+    # theme 白名单收窄到 dark，其余值一律当浅色，避免把任意串塞进 <html> 属性。
+    effective_theme = "dark" if (inline and theme == "dark") else "light"
+    rebuilt = executor.read_run_report(run_id, conn=conn, theme=effective_theme)
     if rebuilt is not None:
         html, filename = rebuilt
         audit_report_read(
