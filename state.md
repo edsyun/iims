@@ -17,8 +17,12 @@
 - **全量回归（已知口径差异，需注意）**：本机全量跑出现 `test_storage.py` / `test_version.py` 大量 ERROR（`fixtures.py:1221 AssertionError` + 一处 `SystemExit: 1`），**单文件或两文件合跑均全绿**，判定为长会话内的测试间状态污染（某用例 `sys.exit`/改 `sys.modules` 未复原），与本次改动无关——本次仅新增一个纯函数模块，未被这两个文件引用。AI 建议 8 条 FK 失败为既有基线噪声。
 - **提交/推送**：`3ddd1746`（功能）+ `74bfb30a`（交接），推 `origin/develop`、`forgejo/develop`，`origin/master` 同步。
 - **本地部署（12:23）**：`Dockerfile-linuxarm64` 重建 `local/iims:2.0.1`（镜像 `6607b8b3`，回退用 `7c4619ff`）并 `docker compose up -d --no-build --force-recreate iims`；数据挂 `.devdata/`，未动卷。容器 healthy；`/healthz` 200、`/readyz` ok；doctor 8/8（schema 47/47）；冒烟 4/4（无登录凭据故跳过登录类）。镜像内核验：卡片 schema `2.0`、红头、失败项 `**数据库** · dfr-doris-test — 连接超时`、按钮 `primary` + `open_url`、`escape_md('a*<at id=ou_1></at>b')` → `a\*b`。容器环境 `IIMS_FEISHU_RUN_FORMAT=card`、`IIMS_BASE_URL=http://127.0.0.1:8642/iims/`。
-- **注意**：`IIMS_BASE_URL` 按用户要求**本地测试留空**（12:25 已改并 recreate）。留空的效果：巡检异常卡**不带报告按钮**（`absolute_link` 返回空，按钮跳过），运维待办与数据对账走相对路径链接、同样不渲染按钮——卡片照发，只是没有可点入口。生产部署时填内网域名即可出现按钮。
-- **下一步**：在测试群人工验收三种卡片（巡检异常 / 运维待办 / 数据对账）。生产未部署。
+- **注意**：`IIMS_BASE_URL` 按用户要求**本地测试留空**（12:25 已改并 recreate）。**留空后三条链路全部退回纯文本**（已容器内核验）：
+  - 巡检异常：`_send_run_feishu` 的卡片分支前置条件 `if link and ...`，`absolute_link` 返回 `""` ⇒ 走文本分支；
+  - 运维待办 / 数据对账：`if base and ...` 的 `base` 为空 ⇒ 不构卡，走 `send_project_notice` 的文本通道。
+  - 即本地部署下 `IIMS_FEISHU_RUN_FORMAT=card` 实际不生效。要真机看卡片必须给一个**对外可达的绝对地址**（生产填内网域名即可）。
+- **用户选择**：真机验收走「等真实业务链路自然触发」，**不发样例测试消息**（2026-12-08 14:54 明确）。
+- **下一步**：生产部署时填 `IIMS_BASE_URL` 后再看卡片实际渲染；生产未部署。
 
 ## 当前工作树交接 · 2026-12-08（00:12，用户可见文案改名已部署）
 
