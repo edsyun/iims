@@ -223,9 +223,9 @@
 
 以下为原交接历史，不代表上述工作树的实时状态。
 
-- **最后更新**：2026-12-08 17:09（自动）
+- **最后更新**：2026-12-08 17:29（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`4eb17ed5`（`origin/develop` = `dbfe06d6`；自动同步于 2026-12-08 17:09）
+- **HEAD / 远端**：`0dd31ba3`（`origin/develop` = `d9075d10`；自动同步于 2026-12-08 17:29）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
