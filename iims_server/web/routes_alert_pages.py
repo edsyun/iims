@@ -167,6 +167,126 @@ _STATUS_LABELS = {
 }
 
 
+#: 慢 SQL 四档指标（条数 / 最慢耗时 / 跨轮突增 / 速率）——详情页都要给出语句明细。
+#: 与 ``alert_engine._SLOW_SQL_METRICS`` 同集合，但这里**只用于页面**，不反向 import
+#: 引擎（路由层不依赖检测逻辑）。集合一致性由
+#: ``tests/test_server_alert_slow_sql_diagnosis.py::test_slow_sql_metric_sets_aligned`` 钉住。
+_SLOW_SQL_ALERT_METRICS = frozenset({
+    "slow_sql_count", "slow_sql_max_ms",
+    "slow_sql_spike_digests", "slow_sql_exec_per_hour",
+})
+
+
+def _snapshot_sql_fields(item: dict) -> dict:
+    """一条快照明细 → 页面用的 SQL 展示字段。
+
+    - ``sql_full``：快照里保留的**最长**文本（= 采集侧 ``sql_template``，MySQL 为
+      digest 归一键、Doris digest 缺失时是审计日志 SQL 原文）——不在这里二次截断；
+    - ``sql_brief``：表格行内显示的一行摘要（换行压成空格，超长由 CSS 省略号处理）；
+    - ``sql_source``：告诉处理人这段 SQL 是什么——归一模板（``?`` 占位，不能直接执行）
+      还是原文（可粘到客户端 EXPLAIN）。判定只看有没有占位符，不做语义猜测。
+    """
+    full = str(item.get("sql_template") or "")
+    brief = " ".join(full.split())
+    return {
+        "sql_full": full,
+        "sql_brief": brief,
+        "sql_source": "归一模板" if "?" in full else "SQL 原文",
+    }
+
+
+def _focus_snapshot(project_id, entries, record, scope, conn):
+    """按告警指标裁剪快照条目，返回 ``(entries, note)``。
+
+    ``slow_sql_count`` / ``slow_sql_exec_per_hour`` 是 TopN 聚合口径 → 全部保留；
+    ``slow_sql_max_ms`` 只留达到告警值的语句（峰值来源）；``slow_sql_spike_digests``
+    只留跨轮突增的 digest。裁剪后为空时**不隐藏**——退回完整快照并说明「本轮快照里
+    没有与该指标直接对应的语句」，让处理人仍能看到当轮 TopN 全貌。
+
+    突增判定需要上一轮基线（``slow_sql_history``）；查不到基线时按「首次出现」处理，
+    与引擎 ``spike_count`` 同口径（宁可判不出，不拿 0 冒充）。
+    """
+    if record.metric not in ("slow_sql_max_ms", "slow_sql_spike_digests"):
+        return entries, ""
+
+    if record.metric == "slow_sql_max_ms":
+        floor = float(record.value or 0.0)
+        kept = [
+            e for e in entries
+            if float(e.get("max_ms") or 0.0) >= floor > 0.0
+        ]
+        if kept:
+            return kept, (
+                f"仅显示最慢耗时 ≥ {floor:g} ms 的语句"
+                "（该指标取本轮语句峰值，其余条目见慢 SQL 监控页）"
+            )
+        return entries, "本轮快照中没有达到告警值的语句，以下为当轮 TopN 全貌"
+
+    # slow_sql_spike_digests：只看「次数突增」，取数口径与引擎 `_slow_sql_metric_values`
+    # 一致（TopN 上跑 `core.slow_sql_view.spike_count`，倍数 / 增量阈值只在那里定义；
+    # 基线取 `slow_sql_history` 的上一轮，与引擎 `_trend_map_for_check` 同一条查询）。
+    # 查不到任何基线 → 全部按「首次出现」处理，spike 恒为 0，此时**不裁剪**、只说明原因。
+    from iims_server.core.slow_sql_view import spike_count
+
+    trend_map = _trend_map_from_history(project_id, entries, scope, conn)
+    if not trend_map:
+        return entries, "缺少上一轮基线，无法定位突增语句，以下为当轮 TopN 全貌"
+    kept = [
+        e for e in entries
+        if spike_count([_SnapshotView(e)], trend_map) > 0
+    ]
+    if kept:
+        return kept, (
+            f"仅显示命中跨轮突增的语句（本指标值 {record.value:g} 条，"
+            "倍数 / 增量阈值见告警规则页）"
+        )
+    return entries, "未能定位突增语句（本轮已回落），以下为当轮 TopN 全貌"
+
+
+class _SnapshotView:
+    """把快照里的 **dict** 包成 ``spike_count`` / ``trend_key`` 认的属性视图。
+
+    ``slow_sql_view`` 的公开函数是按 ``getattr`` 读字段的（采集侧与报告侧传的是
+    ``SlowSqlEntry``），而快照条目是 ``asdict`` 后的 dict——直接传 dict 会让
+    ``trend_key`` 拿不到 ``sql_template`` 而静默不判定。这里只做一次只读适配，
+    不改 ``slow_sql_view`` 的签名（那边的契约归报告侧共用）。
+    """
+
+    __slots__ = ("_data",)
+
+    def __init__(self, data: dict) -> None:
+        self._data = data
+
+    def __getattr__(self, name: str):
+        try:
+            return self._data[name]
+        except KeyError as exc:  # 缺字段按「不可得」处理（与 SlowSqlEntry 默认值同向）
+            raise AttributeError(name) from exc
+
+
+def _trend_map_from_history(project_id, entries, scope, conn) -> dict[str, dict]:
+    """为快照明细取上一轮基线：``{sql_digest: {"prev_max_ms", "prev_count"}}``。
+
+    ``trend_for_digest`` 的键与 ``slow_sql_history.sql_digest`` 同为采集侧
+    ``sql_template``（``core.slow_sql_view.trend_key`` 在 Web 侧读的是同一个字段），
+    所以 dict 快照直接按 ``sql_template`` 查。任一查询失败只让该条退化为「首次出现」。
+    """
+    from iims_server.dao.slow_sql_history import trend_for_digest
+
+    trend_map: dict[str, dict] = {}
+    for entry in entries:
+        key = str(entry.get("sql_template") or "")
+        if not key or key in trend_map:
+            continue
+        try:
+            found = trend_for_digest(scope, key, project_id, "", conn=conn)
+        except Exception:  # noqa: BLE001 —— 基线查不到不该让详情页 500
+            found = None
+        if found:
+            trend_map[key] = found
+    return trend_map
+
+
 def _load_project(scope: Scope, conn: sqlite3.Connection, project_id: str):
     """按 slug 找项目；找不到由调用方渲染 404 页（与慢 SQL 监控同一处理）。"""
     projects = projects_dao.list_visible(scope, conn=conn)
@@ -583,15 +703,32 @@ def alert_detail(
     # 上线的历史告警），页面转「不可得」文案；有快照行时逐条补归因标签（规则化
     # 纯函数现算，信号不可得时不输出对应标签）与展示分档（唯一来源
     # slow_sql_thresholds，页面不自写阈值）。
+    #
+    # 四个慢 SQL 指标都读快照，但语义不同（2026-12-09 修正：此前只认 ``slow_sql_count``，
+    # 「最慢耗时 / 突增 / 速率」三条告警的详情页拿不到任何语句，处理人无从下手）：
+    # - 快照行**只在条数触发时写入**（引擎 §3.4 去重），所以另外三条指标常常没有快照，
+    #   页面会转「去慢 SQL 监控页看当前 TopN」的引导文案，而不是空着；
+    # - 有快照时：``slow_sql_max_ms`` 只保留**达到告警值**的语句（该指标的峰值就来自
+    #   这些语句，Doris 窗口峰值 / MySQL 本轮新增峰值口径相同，比较都是 max_ms）；
+    #   ``slow_sql_spike_digests`` 保留命中跨轮突增的 digest（需上一轮基线）。
     snapshot = None
-    if record.metric == "slow_sql_count":
+    snapshot_note = ""
+    if record.metric in _SLOW_SQL_ALERT_METRICS:
         entries = snapshots_dao.get_snapshot(scope, conn, project_id, alert_id)
         if entries is not None:
+            entries, snapshot_note = _focus_snapshot(
+                project_id, entries, record, scope, conn
+            )
             snapshot = []
             for entry in entries:
                 item = dict(entry)
                 item["attributions"] = attribute_entry(item)
                 item["tier"] = slow_query_tier(item.get("max_ms"))
+                # SQL 全文 / 摘要 / 来源：快照里的 ``sql_template`` 是**采集侧保留的
+                # 模板**（MySQL 为 digest 归一键，采集侧 `_shorten(..., 200)`；Doris
+                # digest 缺失时兜底为审计日志里的 SQL 原文）。所以「完整 SQL」只能给到
+                # 采集侧保留的长度——页面对此如实标注，复制按钮给的就是这份全文。
+                item.update(_snapshot_sql_fields(item))
                 snapshot.append(item)
 
     return render(
@@ -600,6 +737,8 @@ def alert_detail(
         project=project,
         alert=record,
         snapshot=snapshot,
+        snapshot_note=snapshot_note,
+        slow_sql_metrics=_SLOW_SQL_ALERT_METRICS,
         metric_labels=alert_rules.METRIC_LABELS,
         can_manage=rbac.Capability.RUN_INSPECTION in capabilities,
     )
