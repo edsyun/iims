@@ -86,6 +86,36 @@ def build_summary(
     return headline, lines
 
 
+def build_failure_items(
+    items, *, limit: int = _MAX_FAILURES,
+) -> tuple[list[dict], int]:
+    """把失败明细整理成**结构化**列表（供飞书卡片分区渲染）。
+
+    与 :func:`build_summary` 同源同口径：只看已落库的 HTTP / DB ``verdict='fail'``，
+    逐项顺序不代表严重度，名字与原因都走同一套转义与限长。
+
+    Returns:
+        ``(items, total)``：``items`` 至多 ``limit`` 条，每项
+        ``{"kind": "http"/"db", "name": str, "reason": str}``；``total`` 是
+        失败项**总数**（用于"另有 N 项未展开"）。没有失败项时返回 ``([], 0)``。
+    """
+    failures = [
+        item for item in items
+        if item["kind"] in ("http", "db") and item["verdict"] == "fail"
+    ]
+    rows: list[dict] = []
+    for item in failures[:limit]:
+        # 占位符不重复类型词：卡片里类型已单独成列，占位符只说"哪个对象"。
+        placeholder = "HTTP 检查项" if item["kind"] == "http" else "数据库实例"
+        rows.append({
+            "kind": item["kind"],
+            "name": _safe_label(item["name"], placeholder, limit=48),
+            "reason": _failure_reason(item),
+        })
+    return rows, len(failures)
+
+
+
 def preview_path(row) -> str:
     """轮次有报告标记时才提供预览入口。"""
     return f"/runs/{int(row['id'])}/report/preview" if row["report_path"] else ""

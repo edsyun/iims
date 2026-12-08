@@ -763,14 +763,15 @@ def _notify_differences(
     if not bad:
         return
     try:
-        from . import project_notify
-        from .notify import BASE_URL_ENV
+        from . import feishu_card, project_notify
+        from .notify import BASE_URL_ENV, FEISHU_RUN_FORMAT_ENV
 
         base = os.environ.get(BASE_URL_ENV, "").strip()
         link = f"{base.rstrip('/')}/projects/{slug}/sync-check" if base else \
             f"/projects/{slug}/sync-check"
         lines = [f"【数据对账】{project_name}（目标日 {day}）：{len(bad)} 条链路异常"]
         html_items: list[str] = []
+        card_items: list[dict] = []
         for item in bad:
             if item.get("status") == "error":
                 text = f"无法对账：{item.get('error') or '原因未知'}"
@@ -782,7 +783,24 @@ def _notify_differences(
                 )
             lines.append(f"- 链路「{item['pair']}」：{text}")
             html_items.append(f"<li>链路「{item['pair']}」：{text}</li>")
+            card_items.append({
+                "kind": "数据对账",
+                "name": str(item.get("pair", "")),
+                "reason": text,
+            })
         lines.append(f"详情：{link}")
+
+        # 卡片只在部署显式开启且有**绝对可点击地址**时发；否则走纯文本。
+        card = None
+        if base and os.environ.get(FEISHU_RUN_FORMAT_ENV, "").strip() == "card":
+            card = feishu_card.todo_card(
+                title=f"{project_name} · 数据对账异常",
+                subtitle=f"目标日 {day} ｜ {len(bad)} 条链路异常",
+                items=card_items,
+                button_label="前往数据对账",
+                button_url=link,
+                footer="此消息由 IIMS 自动发送（只报忧），请勿直接回复。",
+            )
 
         outcome = (notify or project_notify.send_project_notice)(
             slug,
@@ -796,6 +814,7 @@ def _notify_differences(
                 f"<p><a href='{link}'>前往数据对账</a></p>"
                 f"<p style='color:#666;font-size:12px;'>此消息由 IIMS 自动发送（只报忧），请勿直接回复。</p>"
             ),
+            card=card,
         )
         if not getattr(outcome, "sent", False):
             _logger.warning("数据对账通知未发出：项目=%s", slug)
