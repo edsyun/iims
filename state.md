@@ -3,6 +3,37 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
+## 当前工作树交接 · 2026-12-08（16:15，慢 SQL 三维告警已提交）
+
+- **分支／基线**：`develop` / `0d5aee2d`（本次开工时工作树干净）。
+- **背景**：用户提出「慢 SQL 是否按查询 >3s 通知」。核查后判定直接加 3s 会造成维度错位（耗时 vs 条数）、
+  数字错配（3s 落在展示黄档中间）与口径陷阱（MySQL `max_ms` 是实例启动以来累计峰值）；用户拍板**方案 C**：
+  规模 / 严重度 / 趋势三维并存，聚合为一次通知。
+- **改动**：
+  - `alert_engine`：`_SLOW_SQL_METRICS` 扩为 `slow_sql_count` / `slow_sql_max_ms` / `slow_sql_spike_digests`；
+    `_slow_sql_metric_values` 接 `trend_map`（突增只计数，判定仍走 `slow_sql_view._trend_of`）；
+    `_instance_id_map` 按实例名反查 `db_instance.id`（巡检模型 `core.DbInstance` **没有 id 字段**，直接取会恒空）；
+    `process_alerts_for_run` 先预筛抑制，再把同实例三维命中合并为一封邮件（级别取最高，每项带口径说明）；
+    明细快照只在 `slow_sql_count` 上写一次。
+  - `email_notify`：新增 `build_slow_sql_grouped_html` / `send_slow_sql_grouped_email`（复用 SMTP 配置、
+    重试与异常收敛；文案里的 TopN 上限与突增倍数/增量**引用既有常量**，不复刻字面量）。
+  - `dao/alert_rules`：严重度阈值**派生**自 `core/slow_sql_thresholds`（1s/5s），突增档 1/3 是告警判定新字面量；
+    耗时上限登记 3600000ms（不吃默认 100）。
+  - `routes_alert_pages` + 模板：`_RULE_METRICS` 扩为 7 指标；新增 4 个表单字段对旧 10 字段表单**可选**
+    （缺省不写规则行、回落默认，兼容缓存表单）。
+  - 文档：新增 `docs/designs/2026-12-08-slow-sql-three-dimension-alert-design.md`；`AGENTS.md` 设计索引与
+    通知章节补登记；`metric-invariants.md` §4 挂号两指标；`2026-09-11` 指标稿 §6.1 补行。
+- **测试**：新增 `test_slow_sql_three_dimension_alerts.py` 16 例（阈值等值 / 三维独立 / 聚合 / 抑制 /
+  快照去重 / 旧表单兼容）；告警与慢 SQL 相关 16 个文件 304 passed；`test_k8s_threshold_single_source`
+  的值域登记表按守卫要求同步；Ruff 与 `py_compile` 通过。
+- **全量回归**：4195 passed / 12 failed。其中 11 项为本机既有基线噪声（`test_ai_advice` 8 项 FK、
+  全局角色分页、模板内联 JS、ngx shim EEXIST——单跑同样失败）；第 12 项是值域登记表守卫，
+  已按"新增指标必须显式同步"的约定补登记后转绿。
+- **已知局限**：MySQL 的 `max_ms` 是累计峰值，一条历史尖峰会让严重度维度长期触发，靠 12h 抑制窗口控噪；
+  要"本轮窗口内最慢"属采集层改造，另立议题（不改本方案口径）。
+- **提交**：`d6883260`（功能）+ 本次交接提交。**未推送、未部署**（本地镜像与容器未动）。
+- **下一步**：需要时推 `origin/develop` 与 `forgejo/develop`；真机看聚合邮件渲染需配 SMTP。
+
 ## 当前工作树交接 · 2026-12-08（11:30，飞书消息卡片化已提交）
 
 - **分支／基线**：`develop` / `625328aa`（本次开工时工作树干净）。
@@ -125,9 +156,9 @@
 
 以下为原交接历史，不代表上述工作树的实时状态。
 
-- **最后更新**：2026-12-08 12:13（自动）
+- **最后更新**：2026-12-08 16:14（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`93fd8812`（`origin/develop` = `74bfb30a`；自动同步于 2026-12-08 12:13）
+- **HEAD / 远端**：`d6883260`（`origin/develop` = `666cd205`；自动同步于 2026-12-08 16:14）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
