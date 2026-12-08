@@ -65,6 +65,9 @@ AGENTS.md.backup.*
 # 过程稿留在本地即可（若要归档，走 docs/_archive/ 而不是仓库根）。
 /.planning/
 /deliverables/
+# 报告预览页重设计的过程稿（两版设计稿 HTML + 打磨截图）：不是代码库的一部分，
+# 正式接入已经落进 iims_server/core/report.py 的 CSS 令牌与平铺渲染，过程稿留本地。
+/design-demos/
 
 # pytest 临时产物（报告 json / 截图 png），一次性调试目录
 /.pytest-tmp/

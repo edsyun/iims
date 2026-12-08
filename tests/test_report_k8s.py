@@ -143,7 +143,9 @@ def test_note_only_still_renders_audible_section():
     assert "K8s 集群巡检" in html
     assert "本轮未采集到集群" in html
     assert "K8s 集群采集过程出错" in html
-    assert "<details open" not in html
+    # 2026-12-09 全平铺：无 details 折叠，标题条与说明直接铺开
+    assert "<details" not in html
+    assert '<section class="panel-flat">' in html
 
 
 def test_fail_cluster_renders_red_badge_actions_and_open_details():
@@ -154,7 +156,9 @@ def test_fail_cluster_renders_red_badge_actions_and_open_details():
     assert "K8s 集群巡检" in html and "prod-k8s" in html
     assert 'class="db-card db-fail"' in html
     assert 'badge-fail">异常' in html
-    assert "处置：" in html and "<details open" in html
+    # 2026-12-09 全平铺：异常卡片与处置建议直接铺开，无 details 折叠
+    assert "处置：" in html and "<details" not in html
+    assert '<section class="panel-flat">' in html
 
 
 def test_k19b_pending_manual_is_its_own_block():
@@ -188,7 +192,7 @@ def test_k7_version_probe_row_reaches_report_grid_without_grading():
     assert "展示版本" in html and "v1.25.16（控制台）" in html
     assert "实际版本" in html
     assert 'badge-ok">正常' in html          # 版本行不是判级键，不点亮红黄灯
-    assert "<details open" not in html
+    assert "<details" not in html             # 全平铺：无折叠，正常板块也直接铺开
 
 
 def test_l4_governance_summaries_reach_report_and_keep_green_light():
@@ -228,7 +232,7 @@ def test_l4_governance_summaries_reach_report_and_keep_green_light():
         _report(), k8s_report=_payload_from_check(baseline))
     assert _k8s_badge(baseline_html) == _k8s_badge(html)   # L4 只多出提示，灯不变
     assert "5/5 个项目未配置" not in baseline_html
-    assert "<details open" not in html
+    assert "<details" not in html             # 全平铺：无折叠，汇总提示直接铺开
 
 
 def test_l4_summary_never_creates_red_light_red_comes_from_real_hit():
@@ -241,7 +245,7 @@ def test_l4_summary_never_creates_red_light_red_comes_from_real_hit():
     html = core_report.render_html(_report(), k8s_report=_payload_from_check(check))
     assert 'badge-fail">异常' in html
     assert "5/5 个项目 HPA / PDB / Ingress" in html
-    assert "<details open" in html
+    assert "<details" not in html             # 全平铺：异常卡片与提示直接铺开，无折叠
     assert all("HPA / PDB / Ingress" not in r for r in check.fail_reasons)
 
 

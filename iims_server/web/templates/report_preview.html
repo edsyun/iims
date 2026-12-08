@@ -12,6 +12,9 @@
 <p class="actions">
   <a class="btn primary" href="{{ download_url }}">下载</a>
   <a class="btn" href="{{ back_url }}">返回</a>
+  {# 报告主题切换：只对轮次报告（从 DB 重建、支持 ?theme=）生效；归档/监控报告靠 iframe src 检测后隐藏。 #}
+  <button type="button" class="btn" id="report-theme-toggle" hidden
+          aria-label="切换报告浅色 / 深色主题" title="切换报告浅色 / 深色主题">报告主题：浅色</button>
 </p>
 {% if note %}<p class="muted">{{ note }}</p>{% endif %}
 {% if iframe_url %}
@@ -19,9 +22,43 @@
    历史按日报告是磁盘上的任意 HTML（桌面端拷入/手工丢入），禁用脚本后它连"带着会话同源发请求"
    都做不到。报告只有内联 CSS，所以关掉脚本不影响观感。 #}
 <div class="trend-chart" style="padding: 0; overflow: hidden;">
-  <iframe src="{{ iframe_url }}" sandbox title="{{ title }}"
+  <iframe id="report-frame" src="{{ iframe_url }}" sandbox title="{{ title }}"
           style="width:100%; height:78vh; border:0; background:var(--panel); display:block;"></iframe>
 </div>
+<script>
+/* 轮次报告预览的主题切换（2026-12-09）：报告是落盘/重建的静态 HTML、沙箱禁脚本，
+   父页面无法读 iframe 内 localStorage，故由外壳脚本读系统主题键 iims-theme，
+   重建 iframe.src 的 ?theme= 让服务端用对应主题重建。默认跟随系统，按钮可手动覆盖。
+   仅对 /runs/ 路径的报告（可重建、支持 theme）显示按钮；归档/监控报告保持单主题。 */
+(function () {
+  var frame = document.getElementById("report-frame");
+  var btn = document.getElementById("report-theme-toggle");
+  if (!frame || !btn) return;
+  var base = frame.getAttribute("src") || "";
+  // 只有轮次报告路由支持 ?theme=；其余预览页不显示切换按钮。
+  var supportTheme = /\/runs\/\d+\/report\?inline=1/.test(base);
+  if (!supportTheme) return;
+  btn.hidden = false;
+  var KEY = "iims-report-theme";  // 报告主题可独立于系统主题被手动覆盖
+  function systemTheme() {
+    try { return localStorage.getItem("iims-theme") === "dark" ? "dark" : "light"; }
+    catch (e) { return "light"; }
+  }
+  function apply(theme, persist) {
+    var url = base + "&theme=" + theme;
+    if (frame.getAttribute("src") !== url) frame.setAttribute("src", url);
+    btn.textContent = "报告主题：" + (theme === "dark" ? "深色" : "浅色");
+    if (persist) { try { localStorage.setItem(KEY, theme); } catch (e) {} }
+  }
+  var saved = null;
+  try { saved = localStorage.getItem(KEY); } catch (e) {}
+  apply(saved === "dark" || saved === "light" ? saved : systemTheme(), false);
+  btn.addEventListener("click", function () {
+    var cur = (frame.getAttribute("src") || "").indexOf("theme=dark") >= 0 ? "dark" : "light";
+    apply(cur === "dark" ? "light" : "dark", true);
+  });
+})();
+</script>
 {% else %}
 {% for sheet in sheets %}
 <section class="card">
