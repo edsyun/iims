@@ -15,8 +15,10 @@
   - 文档：新增 `docs/designs/2026-12-08-feishu-card-design.md`；`AGENTS.md` 通知章节补「飞书卡片统一走 `feishu_card.py`」整段；`architecture.md` / `docs/README.md` / `2026-12-07` 设计稿交叉引用；`docker-compose.yml` 与 `.env` 补注释与开关。
 - **测试**：相关 8 个文件 159 passed（含新增 `test_server_feishu_card.py` 10 例）；Ruff（本次文件）与 `py_compile` 通过。
 - **全量回归（已知口径差异，需注意）**：本机全量跑出现 `test_storage.py` / `test_version.py` 大量 ERROR（`fixtures.py:1221 AssertionError` + 一处 `SystemExit: 1`），**单文件或两文件合跑均全绿**，判定为长会话内的测试间状态污染（某用例 `sys.exit`/改 `sys.modules` 未复原），与本次改动无关——本次仅新增一个纯函数模块，未被这两个文件引用。AI 建议 8 条 FK 失败为既有基线噪声。
-- **提交/推送**：`3ddd1746`（功能）+ 本次交接提交，推 `origin/develop` 与 `forgejo/develop`。
-- **下一步**：构建 `local/iims:2.0.1` 并本地部署；在测试群人工验收三种卡片（巡检异常 / 运维待办 / 数据对账）。生产未部署。
+- **提交/推送**：`3ddd1746`（功能）+ `74bfb30a`（交接），推 `origin/develop`、`forgejo/develop`，`origin/master` 同步。
+- **本地部署（12:23）**：`Dockerfile-linuxarm64` 重建 `local/iims:2.0.1`（镜像 `6607b8b3`，回退用 `7c4619ff`）并 `docker compose up -d --no-build --force-recreate iims`；数据挂 `.devdata/`，未动卷。容器 healthy；`/healthz` 200、`/readyz` ok；doctor 8/8（schema 47/47）；冒烟 4/4（无登录凭据故跳过登录类）。镜像内核验：卡片 schema `2.0`、红头、失败项 `**数据库** · dfr-doris-test — 连接超时`、按钮 `primary` + `open_url`、`escape_md('a*<at id=ou_1></at>b')` → `a\*b`。容器环境 `IIMS_FEISHU_RUN_FORMAT=card`、`IIMS_BASE_URL=http://127.0.0.1:8642/iims/`。
+- **注意**：`IIMS_BASE_URL` 仍是回环地址，卡片按钮在飞书客户端里**点不开**（会在手机上打开 127.0.0.1）。要真机验收按钮需改成群里可达的地址（内网域名/反代地址）。
+- **下一步**：在测试群人工验收三种卡片（巡检异常 / 运维待办 / 数据对账）。生产未部署。
 
 ## 当前工作树交接 · 2026-12-08（00:12，用户可见文案改名已部署）
 
@@ -119,9 +121,9 @@
 
 以下为原交接历史，不代表上述工作树的实时状态。
 
-- **最后更新**：2026-12-08 11:28（自动）
+- **最后更新**：2026-12-08 12:13（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`3ddd1746`（`origin/develop` = `625328aa`；自动同步于 2026-12-08 11:28）
+- **HEAD / 远端**：`93fd8812`（`origin/develop` = `74bfb30a`；自动同步于 2026-12-08 12:13）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
