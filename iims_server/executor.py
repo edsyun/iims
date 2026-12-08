@@ -1465,6 +1465,7 @@ def read_run_report(
     *,
     conn: sqlite3.Connection,
     for_download: bool = False,
+    theme: str = "light",
 ) -> tuple[str, str] | None:
     """**从 DB 重建**某一轮的报告 HTML；没有逐项结果时返回 ``None``（调用方回落到磁盘文件）。
 
@@ -1528,6 +1529,8 @@ def read_run_report(
         # AI 摘要从缓存行还原（当轮由 worker 写入）：没有行（未启用 AI 的老轮次 /
         # 保留清理过期）→ None、区块整体不出现，与磁盘那份同形。
         ai_summary=_ai_summary_payload_from_run(conn, run["project_slug"], run_id),
+        # 主题只影响 CSS 令牌（<html data-theme>），不动任何数据/指标口径。
+        theme=theme,
     )
 
     base = core_report.report_filename(http_report.started_at, project_name)

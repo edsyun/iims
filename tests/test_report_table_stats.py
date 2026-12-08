@@ -88,17 +88,37 @@ def test_doris_check_omits_free_column():
 
 
 def test_rest_block_when_total_exceeds_stored_topn():
-    """表总数 > 存储明细数 → CSS-only 折叠块给余量（采集侧只存 TopN）。"""
+    """表总数 > 报告铺出的行数 → 平铺说明段给余量（2026-12-09 全平铺）。"""
     html = _report([_mysql_check()])
-    assert "还有 3 张未列出（点击展开）" in html
+    assert "仅展示总占用最大的前 2 张表" in html
     assert "其余 3 张的占用已计入实例卡片" in html
+    assert "点击展开" not in html
+
+
+def test_report_shows_only_top10_table_stats():
+    """报告层只铺前 10 行（REPORT_TABLE_STATS_TOP_N），余量按 total-10 说明。
+
+    采集侧 TopN=20 不变；报告追求精简，与 Web 一览页（全列 TopN）口径不同。"""
+    entries = [
+        TableStatEntry(table_name=f"t_{i:02d}", table_rows=i,
+                       data_bytes=(i + 1) * _MB, index_bytes=0, data_free_bytes=None)
+        for i in range(15)
+    ]
+    html = _report([_mysql_check(table_stats=entries, table_stats_total=15)])
+    for i in range(10):
+        assert f"<td>t_{i:02d}</td>" in html
+    # 第 11 张起不在报告表里（只在余量说明的说法里出现）
+    body = html.split("表空间明细", 1)[1]
+    assert "<td>t_10</td>" not in body
+    assert "仅展示总占用最大的前 10 张表" in html
+    assert "其余 5 张的占用已计入实例卡片" in html
 
 
 def test_no_rest_block_when_total_matches():
-    """表总数 ≤ 明细数 → 无折叠块。"""
+    """表总数 ≤ 报告铺出的行数 → 无余量说明段。"""
     html = _report([_mysql_check(table_stats_total=2)])
-    assert "还有" not in html.split("表空间明细")[1].split("</details>")[0] or True
-    assert "张未列出" not in html
+    assert "仅展示总占用最大的前" not in html.split("表空间明细")[1].split("</section>")[0]
+    assert "其余" not in html.split("表空间明细")[1].split("</section>")[0]
 
 
 def test_section_absent_without_stats():
