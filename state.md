@@ -3,6 +3,28 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
+## 当前工作树交接 · 2026-12-08（23:5x，告警详情页补全慢 SQL 语句详情，未提交）
+
+- **分支／基线**：`develop` @`fdf9ae8e`（工作树直改，未切分支）。
+- **背景**：现场「慢 SQL 最慢耗时」严重告警详情页只有指标与数值，看不到具体语句；
+  原 `alert_detail` 只对 `slow_sql_count` 读明细快照。
+- **改动（Web 两层 + 测试，零迁移）**：
+  - `web/routes_alert_pages`：`_SLOW_SQL_ALERT_METRICS`（四档，与引擎集合对齐）、
+    `_focus_snapshot`（max_ms 按告警值过滤 / spike 按上一轮基线过滤，裁空则退回全量+说明）、
+    `_snapshot_sql_fields`（全文 / 摘要 / 来源）、`_SnapshotView`（dict 快照 → 属性视图）。
+  - `templates/alert_detail.html`：SQL 列单行摘要 + 复制；每条加独立展开行（`<pre>` 全文 +
+    来源标签 + 字符数 + 复制全文）；非条数指标无快照时给慢 SQL 监控页引导；
+    AI 深度诊断入口收窄为 `slow_sql_count`。
+- **已知口径限制 → 已补「查看完整 SQL」**：快照里的 SQL 是采集侧保留长度（MySQL digest 模板
+  200 字截断 / Doris 原文）；参数已替换的原文改由新端点
+  `GET /alerts/{id}/slow-sql-text?index=N` 按需回查
+  `performance_schema.events_statements_history_long`（consumer 关闭时退 `current`），
+  与 AI 深度诊断共用 `slow_sql_diagnostics.fetch_real_sql` 一份取数实现。
+  前提：实例需开启 `events_statements_history_long` consumer（`setup_consumers`），
+  否则页面提示「真实语句不可得」。
+- **测试**：`test_server_alert_slow_sql_diagnosis` 39 passed（新增 10 条）；告警 3 文件 83 passed。
+- **既存失败（与本次无关）**：`tests/test_ai_advice.py` 在基线上就 `FOREIGN KEY constraint failed`。
+
 ## 当前工作树交接 · 2026-12-08（22:00，慢 SQL 排除事务控制语句，MR 待合并）
 
 - **分支／基线**：`feat/slow-sql-exclude-transaction-templates`（自 `develop` @`3dc496e9` 切出）。
