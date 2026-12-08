@@ -112,69 +112,129 @@ def _is_report_date(text: str) -> bool:
 # 说明：浏览器渲染为精致排版；Qt 内置富文本仅支持 CSS 子集（忽略 CSS 变量、
 # flex/grid、渐变、阴影、圆角与伪元素），故关键结构用表格布局保证预览一致。
 _HTML_STYLE = """
+:root {
+  --r-page-bg: #ffffff;
+  --r-panel: #ffffff;
+  --r-sheet: #ffffff;
+  --r-panel-2: #f8f9fa;
+  --r-panel-3: #f1f3f5;
+  --r-masthead-bg: #1a4d8f;
+  --r-masthead-fg: #ffffff;
+  --r-masthead-meta: #c9d6e8;
+  --r-accent: #1a4d8f;
+  --r-accent-2: #1a4d8f;
+  --r-ink: #1a1d20;
+  --r-ink-soft: #4a5158;
+  --r-ink-mute: #868d94;
+  --r-ink-faint: #b4bac0;
+  --r-border: #e3e6e8;
+  --r-border-strong: #d0d4d8;
+  --r-zebra: #f8f9fa;
+  --r-ok: #1a7a3e;
+  --r-ok-bg: #e8f5ec;
+  --r-ok-border: #1a7a3e;
+  --r-fail: #c4281e;
+  --r-fail-bg: #fcebe9;
+  --r-fail-deep: #a3261d;
+  --r-warn: #9a6b0f;
+  --r-warn-bg: #fdf5e3;
+  --r-cyan: #0f766e;
+  --r-shadow: rgba(27,36,48,.15);
+}
+html[data-theme="dark"] {
+  --r-page-bg: #0d1117;
+  --r-panel: #0d1117;
+  --r-sheet: #161b22;
+  --r-panel-2: #161b22;
+  --r-panel-3: #21262d;
+  --r-masthead-bg: #161b22;
+  --r-masthead-fg: #e6edf3;
+  --r-masthead-meta: #8b949e;
+  --r-accent: #d29922;
+  --r-accent-2: #d29922;
+  --r-ink: #e6edf3;
+  --r-ink-soft: #c9d1d9;
+  --r-ink-mute: #8b949e;
+  --r-ink-faint: #6e7681;
+  --r-border: #30363d;
+  --r-border-strong: #484f58;
+  --r-zebra: #161b22;
+  --r-ok: #3fb950;
+  --r-ok-bg: rgba(63,185,80,.12);
+  --r-ok-border: #238636;
+  --r-fail: #f85149;
+  --r-fail-bg: rgba(248,81,73,.12);
+  --r-fail-deep: #f85149;
+  --r-warn: #d29922;
+  --r-warn-bg: rgba(210,153,34,.12);
+  --r-cyan: #39c5cf;
+  --r-shadow: rgba(0,0,0,.5);
+}
+
 * { box-sizing: border-box; }
 body {
-  margin: 0; padding: 40px 18px 64px; background: #f5f3ee; color: #1c2530;
+  /* 全宽布局（2026-12-09）：大屏充分利用宽度，左右用弹性边距，窄屏自动收紧。 */
+  margin: 0; padding: 32px clamp(16px, 3.2vw, 56px) 60px; background: var(--r-page-bg); color: var(--r-ink);
   font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif;
   font-size: 14px; line-height: 1.6; -webkit-font-smoothing: antialiased;
 }
 main {
-  max-width: 1040px; margin: 0 auto; background: #ffffff;
-  border: 1px solid #e4dfd4; border-radius: 10px; overflow: hidden;
-  box-shadow: 0 22px 48px -26px rgba(27,36,48,.45);
+  max-width: none; width: 100%; margin: 0 auto; background: var(--r-sheet);
+  border: 1px solid var(--r-border); border-radius: 10px; overflow: hidden;
+  box-shadow: 0 22px 48px -26px var(--r-shadow);
 }
 
 /* —— 报头 —— */
-.masthead { background: #16202c; color: #f4f1e9; border-bottom: 3px solid #b8963e; padding: 26px 40px 24px; }
-.eyebrow { color: #b8963e; font-size: 11px; letter-spacing: 2.6px; text-transform: uppercase; margin-bottom: 9px; }
-.masthead h1 { margin: 0; color: #ffffff; font-size: 26px; font-weight: 700; letter-spacing: 1px; }
-.mast-meta { margin-top: 9px; color: #9fb0c0; font-size: 13px; font-family: "SF Mono", Menlo, Consolas, monospace; }
+.masthead { background: var(--r-masthead-bg); color: var(--r-masthead-fg); border-bottom: 3px solid var(--r-accent); padding: 26px 40px 24px; }
+.eyebrow { color: var(--r-accent); font-size: 11px; letter-spacing: 2.6px; text-transform: uppercase; margin-bottom: 9px; }
+.masthead h1 { margin: 0; color: var(--r-masthead-fg); font-size: 26px; font-weight: 700; letter-spacing: 1px; }
+.mast-meta { margin-top: 9px; color: var(--r-masthead-meta); font-size: 13px; font-family: "SF Mono", Menlo, Consolas, monospace; }
 
 .body { padding: 26px 40px 40px; }
 
 /* —— 元信息 —— */
 .meta { width: 100%; border-collapse: collapse; margin: 0 0 4px; }
-.meta td { padding: 8px 0; border-bottom: 1px dashed #e7e1d6; vertical-align: top; }
-.meta td.k { width: 110px; color: #8b939c; font-size: 13px; }
-.meta td.v { color: #1c2530; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 13px; }
-.meta tr.stopped td { color: #8a6314; font-weight: 700; background: #fbf3df; }
+.meta td { padding: 8px 0; border-bottom: 1px dashed var(--r-border); vertical-align: top; }
+.meta td.k { width: 110px; color: var(--r-ink-mute); font-size: 13px; }
+.meta td.v { color: var(--r-ink); font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 13px; }
+.meta tr.stopped td { color: var(--r-warn); font-weight: 700; background: var(--r-warn-bg); }
 
 /* —— 分区标题 —— */
-h2 { margin: 36px 0 14px; padding-left: 13px; border-left: 4px solid #1b2430; font-size: 18px; font-weight: 700; letter-spacing: 1px; color: #1c2530; }
+h2 { margin: 36px 0 14px; padding-left: 13px; border-left: 4px solid var(--r-ink); font-size: 18px; font-weight: 700; letter-spacing: 1px; color: var(--r-ink); }
 
 /* —— 分区之间的细分割线（顶部概览区与下文明细区之间） —— */
-.section-divider { border: none; height: 1px; background: #e0dbd0; margin: 24px 0; }
+.section-divider { border: none; height: 1px; background: var(--r-border); margin: 24px 0; }
 
 /* —— 系统分组小标题（巡检明细按系统分组） —— */
-.sys-title { margin: 24px 0 10px; padding-left: 11px; border-left: 3px solid #c2a15a; font-size: 16px; font-weight: 700; letter-spacing: .5px; color: #1b2430; }
-.sys-title .sys-stats { margin-left: 10px; font-size: 12px; font-weight: 600; color: #8b939c; letter-spacing: .5px; }
+.sys-title { margin: 24px 0 10px; padding-left: 11px; border-left: 3px solid var(--r-accent-2); font-size: 16px; font-weight: 700; letter-spacing: .5px; color: var(--r-ink); }
+.sys-title .sys-stats { margin-left: 10px; font-size: 12px; font-weight: 600; color: var(--r-ink-mute); letter-spacing: .5px; }
 
 /* —— 数据表格 —— */
 .grid { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .summary { width: auto; min-width: 320px; }
 .grid th {
-  background: #f7f3ea; color: #46505b; font-weight: 600; font-size: 12.5px; letter-spacing: .5px;
-  text-align: left; padding: 10px 12px; border-bottom: 2px solid #1b2430; white-space: nowrap;
+  background: var(--r-panel-2); color: var(--r-ink-soft); font-weight: 600; font-size: 12.5px; letter-spacing: .5px;
+  text-align: left; padding: 10px 12px; border-bottom: 2px solid var(--r-ink); white-space: nowrap;
 }
-.grid td { padding: 10px 12px; border-bottom: 1px solid #ece7dd; vertical-align: top; color: #26303b; }
-.grid tbody tr:nth-child(even) td { background: #fbf9f5; }
-.grid tbody tr.row-fail td { background: #fcf1f0; }
-.grid tbody tr.row-warn td { background: #fdf7e8; }
-.row-ok td:first-child { border-left: 4px solid #1f7a4d; }
-.row-fail td:first-child { border-left: 4px solid #b4232a; }
-.row-warn td:first-child { border-left: 4px solid #a8761b; }
-.grid tbody tr.row-total td { background: #f2efe7; font-weight: 700; color: #1b2430; border-top: 2px solid #1b2430; }
-td.url { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; color: #4b5560; word-break: break-all; }
+.grid td { padding: 10px 12px; border-bottom: 1px solid var(--r-border); vertical-align: top; color: var(--r-ink); }
+.grid tbody tr:nth-child(even) td { background: var(--r-zebra); }
+.grid tbody tr.row-fail td { background: var(--r-fail-bg); }
+.grid tbody tr.row-warn td { background: var(--r-warn-bg); }
+.row-ok td:first-child { border-left: 4px solid var(--r-ok); }
+.row-fail td:first-child { border-left: 4px solid var(--r-fail); }
+.row-warn td:first-child { border-left: 4px solid var(--r-warn); }
+.grid tbody tr.row-total td { background: var(--r-panel-3); font-weight: 700; color: var(--r-ink); border-top: 2px solid var(--r-ink); }
+td.url { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; color: var(--r-ink-soft); word-break: break-all; }
 td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
 
 /* —— 状态徽标 —— */
 .badge { display: inline-block; padding: 2px 10px; border-radius: 20px; font-size: 12px; font-weight: 600; letter-spacing: .5px; white-space: nowrap; }
-.badge-ok { background: #e4f4ea; color: #1f7a4d; }
-.badge-fail { background: #fbe3e1; color: #b4232a; }
-.badge-warn { background: #fbf0d3; color: #8a6314; }
+.badge-ok { background: var(--r-ok-bg); color: var(--r-ok); }
+.badge-fail { background: var(--r-fail-bg); color: var(--r-fail); }
+.badge-warn { background: var(--r-warn-bg); color: var(--r-warn); }
 /* 慢 SQL 单独徽标：与容量预警不同的色调（更偏橙红），让"有慢 SQL"这件事在卡头就被看见——
    容量预警"容量"语义，慢 SQL 是"性能"语义，混在一起会让运维找不到问题入口。 */
-.badge-slow { background: #fce4dc; color: #a8321a; }
+.badge-slow { background: var(--r-fail-bg); color: var(--r-fail-deep); }
 /* 多个徽标并排：第二个开始要左间距，避免挤成一团 */
 .db-head .badge + .badge { margin-left: 6px; }
 
@@ -186,35 +246,35 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
    就折行或独占整行，行高因此**有界**。 */
 .host-cards, .db-cards { margin: 0 0 6px; }
 .host-card, .db-card {
-  border: 1px solid #e4dfd4; border-left: 4px solid #cfc8b8; border-radius: 10px;
-  background: #fdfcf9; padding: 12px 16px 8px; margin: 0 0 12px;
+  border: 1px solid var(--r-border); border-left: 4px solid var(--r-border-strong); border-radius: 10px;
+  background: var(--r-panel-2); padding: 12px 16px 8px; margin: 0 0 12px;
 }
-.host-card.host-ok, .db-card.db-ok { border-left-color: #1f7a4d; }
-.host-card.host-warn, .db-card.db-warn { border-left-color: #a8761b; background: #fdfaf2; }
-.host-card.host-fail, .db-card.db-fail { border-left-color: #b4232a; background: #fcf7f6; }
-.host-head, .db-head { padding-bottom: 8px; margin-bottom: 6px; border-bottom: 1px solid #ece7dd; }
-.host-ip, .db-name { margin-right: 12px; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 15px; font-weight: 700; color: #1b2430; }
-.host-env, .db-kind, .db-version, .db-elapsed { margin-right: 10px; font-size: 12.5px; color: #8b939c; }
+.host-card.host-ok, .db-card.db-ok { border-left-color: var(--r-ok); }
+.host-card.host-warn, .db-card.db-warn { border-left-color: var(--r-warn); background: var(--r-warn-bg); }
+.host-card.host-fail, .db-card.db-fail { border-left-color: var(--r-fail); background: var(--r-fail-bg); }
+.host-head, .db-head { padding-bottom: 8px; margin-bottom: 6px; border-bottom: 1px solid var(--r-border); }
+.host-ip, .db-name { margin-right: 12px; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 15px; font-weight: 700; color: var(--r-ink); }
+.host-env, .db-kind, .db-version, .db-elapsed { margin-right: 10px; font-size: 12.5px; color: var(--r-ink-mute); }
 /* 容量命中说明：直接写清"为什么是预警"（结论仍是现算，不落库） */
-.host-note { margin: 6px 0 8px; font-size: 12.5px; color: #8a6314; }
-.host-card.host-fail .host-note { color: #b4232a; }
+.host-note { margin: 6px 0 8px; font-size: 12.5px; color: var(--r-warn); }
+.host-card.host-fail .host-note { color: var(--r-fail); }
 /* 数据库卡片的说明区（容量预警 / 异常原因，逐条列出） */
-.db-notes { margin: 8px 0 0; padding-left: 20px; font-size: 12.5px; color: #3a444f; }
+.db-notes { margin: 8px 0 0; padding-left: 20px; font-size: 12.5px; color: var(--r-ink-soft); }
 .db-notes li { margin: 3px 0; }
 .host-metrics, .db-metrics { width: 100%; table-layout: fixed; border-collapse: collapse; }
 .host-metrics th, .db-metrics th {
   width: 14%; padding: 5px 8px 5px 0; border: 0; text-align: left; vertical-align: top;
-  font-size: 12.5px; font-weight: 600; letter-spacing: .5px; color: #8b939c; white-space: nowrap;
+  font-size: 12.5px; font-weight: 600; letter-spacing: .5px; color: var(--r-ink-mute); white-space: nowrap;
 }
 .host-metrics td, .db-metrics td {
   width: 36%; padding: 5px 14px 5px 0; border: 0; vertical-align: top;
-  font-size: 13px; color: #26303b; word-break: break-word;
+  font-size: 13px; color: var(--r-ink); word-break: break-word;
 }
 .host-metrics tr.hm-wide td, .db-metrics tr.dm-wide td { width: 86%; }
 /* 宽行的标签仍只占 14%：长标签（如「慢查询5分钟增量」）必须允许换行，否则会压进值那一列 */
 .host-metrics tr.hm-wide th, .db-metrics tr.dm-wide th { white-space: normal; }
-.host-metrics .hm-more { color: #8b939c; font-size: 12px; }
-.host-metrics .hm-empty, .db-metrics .dm-empty { color: #b9c0c8; }
+.host-metrics .hm-more { color: var(--r-ink-mute); font-size: 12px; }
+.host-metrics .hm-empty, .db-metrics .dm-empty { color: var(--r-ink-faint); }
 
 /* —— 主机资源监控一览表（8 列宽表，``_host_overview_block``）——
    合并类型+环境、CPU+RAM+DISK 为规格，合计约 944px（与 _HOST_OVERVIEW_COL_WIDTHS 等宽）；
@@ -222,76 +282,76 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
    与监控页同一套 class（cell-bad / cell-watch / cell-na / cell-none）。 */
 .ho-block { margin: 6px 8px 22px; }
 .ho-title {
-  margin: 18px 0 4px; padding-left: 11px; border-left: 3px solid #c2a15a;
-  font-size: 16px; font-weight: 700; letter-spacing: .5px; color: #1b2430;
+  margin: 18px 0 4px; padding-left: 11px; border-left: 3px solid var(--r-accent-2);
+  font-size: 16px; font-weight: 700; letter-spacing: .5px; color: var(--r-ink);
 }
 .ho-title .ho-permalink {
-  margin-left: 8px; font-size: 12px; font-weight: 400; color: #b8963e;
+  margin-left: 8px; font-size: 12px; font-weight: 400; color: var(--r-accent);
   text-decoration: none; letter-spacing: 0;
 }
-.ho-title .ho-meta { margin-left: 10px; font-size: 12px; font-weight: 600; color: #8b939c; letter-spacing: .5px; }
-.ho-hint { margin: 0 0 8px; color: #9aa2ab; font-size: 12px; letter-spacing: .5px; }
+.ho-title .ho-meta { margin-left: 10px; font-size: 12px; font-weight: 600; color: var(--r-ink-mute); letter-spacing: .5px; }
+.ho-hint { margin: 0 0 8px; color: var(--r-ink-mute); font-size: 12px; letter-spacing: .5px; }
 .ho-scroll {
   overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch;
-  border: 1px solid #e4dfd4; border-radius: 8px; background: #ffffff;
+  border: 1px solid var(--r-border); border-radius: 8px; background: var(--r-panel);
   scrollbar-width: thin;
 }
-.ho-scroll:focus-visible { outline: 2px solid #b8963e; outline-offset: 1px; }
+.ho-scroll:focus-visible { outline: 2px solid var(--r-accent); outline-offset: 1px; }
 .ho-table {
-  width: 944px; min-width: 944px; table-layout: fixed;
+  width: 100%; min-width: 944px; table-layout: fixed;
   border-collapse: collapse; font-size: 13px;
 }
 .ho-table thead th {
-  position: static; background: #f7f3ea; color: #46505b;
+  position: static; background: var(--r-panel-2); color: var(--r-ink-soft);
   font-weight: 600; font-size: 12.5px; letter-spacing: .5px;
   text-align: left; vertical-align: bottom;
-  padding: 10px 10px; border-bottom: 2px solid #1b2430; white-space: nowrap;
+  padding: 10px 10px; border-bottom: 2px solid var(--r-ink); white-space: nowrap;
 }
 .ho-table thead th .ho-th-sub {
   display: block; margin-top: 2px;
-  font-size: 11px; font-weight: 400; color: #8b939c; letter-spacing: 0;
+  font-size: 11px; font-weight: 400; color: var(--r-ink-mute); letter-spacing: 0;
   /* 只在 / 处换行：「根分区」不许被拆成「根」+「分区」 */
   word-break: keep-all;
   /* 规格列收窄后副标签会超宽：允许换行，别顶到邻列 */
   white-space: normal;
 }
 .ho-table tbody td {
-  padding: 9px 10px; border-bottom: 1px solid #ece7dd;
-  vertical-align: top; color: #26303b; line-height: 1.5;
+  padding: 9px 10px; border-bottom: 1px solid var(--r-border);
+  vertical-align: top; color: var(--r-ink); line-height: 1.5;
 }
-.ho-table tbody tr:nth-child(even) td { background: #fbf9f5; }
+.ho-table tbody tr:nth-child(even) td { background: var(--r-zebra); }
 .ho-table .num { text-align: right; }
 .ho-table .ctr { text-align: center; }
 .ho-table td.num, .ho-table td.ctr { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; }
-.ho-ip { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; font-weight: 700; color: #1b2430; }
-.ho-table tbody td.cell-bad { background: #fcf1f0; color: #b4232a; font-weight: 700; }
-.ho-table tbody td.cell-watch { background: #fdf7e8; color: #8a6314; font-weight: 700; }
-.ho-table tbody td.cell-na { color: #b9c0c8; font-weight: 400; }
-.ho-table tbody td.cell-none { color: #8b939c; font-weight: 400; }
-.ho-table tbody tr.ho-row-bad td:first-child { border-left: 4px solid #b4232a; }
-.ho-table tbody tr.ho-row-watch td:first-child { border-left: 4px solid #a8761b; }
+.ho-ip { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; font-weight: 700; color: var(--r-ink); }
+.ho-table tbody td.cell-bad { background: var(--r-fail-bg); color: var(--r-fail); font-weight: 700; }
+.ho-table tbody td.cell-watch { background: var(--r-warn-bg); color: var(--r-warn); font-weight: 700; }
+.ho-table tbody td.cell-na { color: var(--r-ink-faint); font-weight: 400; }
+.ho-table tbody td.cell-none { color: var(--r-ink-mute); font-weight: 400; }
+.ho-table tbody tr.ho-row-bad td:first-child { border-left: 4px solid var(--r-fail); }
+.ho-table tbody tr.ho-row-watch td:first-child { border-left: 4px solid var(--r-warn); }
 .ho-table td.ho-empty-cell {
-  padding: 22px 12px; text-align: center; color: #8b939c;
-  font-size: 13px; background: #fdfcf9;
+  padding: 22px 12px; text-align: center; color: var(--r-ink-mute);
+  font-size: 13px; background: var(--r-panel-2);
 }
 .ho-foot {
   margin: 10px 0 0; padding: 10px 12px 10px 30px;
-  border: 1px solid #ece7dd; border-left: 3px solid #c2a15a; border-radius: 6px;
-  background: #fcfaf6; color: #6b7480; font-size: 12px; line-height: 1.65;
+  border: 1px solid var(--r-border); border-left: 3px solid var(--r-accent-2); border-radius: 6px;
+  background: var(--r-panel-2); color: var(--r-ink-soft); font-size: 12px; line-height: 1.65;
 }
 .ho-foot li { margin: 2px 0; }
-.ho-foot b { color: #4b5560; }
+.ho-foot b { color: var(--r-ink-soft); }
 
 /* —— 明细 / 空态 —— */
-.detail { margin: 10px 0; padding: 14px 18px; background: #fcfaf6; border: 1px solid #ece7dd; border-left: 4px solid #b4232a; border-radius: 6px; }
-.detail.warn-block { border-left-color: #a8761b; }
-.detail h3 { margin: 0 0 8px; font-size: 14.5px; color: #1c2530; word-break: break-all; }
+.detail { margin: 10px 0; padding: 14px 18px; background: var(--r-panel-2); border: 1px solid var(--r-border); border-left: 4px solid var(--r-fail); border-radius: 6px; }
+.detail.warn-block { border-left-color: var(--r-warn); }
+.detail h3 { margin: 0 0 8px; font-size: 14.5px; color: var(--r-ink); word-break: break-all; }
 .detail ul { margin: 0; padding-left: 20px; }
-.detail li { margin: 3px 0; color: #3a444f; }
-.section-empty { margin: 10px 0; padding: 14px 18px; background: #f4f8f4; border: 1px dashed #cfe3d5; border-radius: 6px; color: #4b7d5f; }
+.detail li { margin: 3px 0; color: var(--r-ink-soft); }
+.section-empty { margin: 10px 0; padding: 14px 18px; background: var(--r-ok-bg); border: 1px dashed var(--r-ok-border); border-radius: 6px; color: var(--r-ok); }
 
 /* —— 页脚 —— */
-.footer { margin-top: 38px; padding-top: 16px; border-top: 1px solid #ece7dd; color: #9aa2ab; font-size: 12px; text-align: center; letter-spacing: .5px; }
+.footer { margin-top: 38px; padding-top: 16px; border-top: 1px solid var(--r-border); color: var(--r-ink-mute); font-size: 12px; text-align: center; letter-spacing: .5px; }
 
 /* —— 响应式 / 打印（浏览器生效，Qt 忽略） —— */
 @media (max-width: 720px) {
@@ -306,7 +366,7 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
   .host-metrics td, .db-metrics td { padding: 0 0 6px; }
 }
 @media print {
-  body { background: #ffffff; padding: 0; }
+  body { background: var(--r-panel); padding: 0; }
   main { max-width: none; border: 0; box-shadow: none; }
   h2 { break-after: avoid; }
   /* 一览表打印：横滚容器展开、宽表退化成紧凑自动布局（竖版会硬切列） */
@@ -321,28 +381,34 @@ td.mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
 }
 
 /* 慢 SQL 分档：青/黄/红（阈值唯一来源 iims_server/core/slow_sql_thresholds.py） */
-.grid tbody tr.slow-fine td:first-child { border-left: 4px solid #2f8f8f; }
-.grid tbody tr.slow-notice td { background: #fdf7e8; }
-.grid tbody tr.slow-notice td:first-child { border-left: 4px solid #a8761b; }
-.grid tbody tr.slow-severe td { background: #fcf1f0; }
-.grid tbody tr.slow-severe td:first-child { border-left: 4px solid #b03a2e; }
-.slow-summary { margin: 8px 0 12px; font-size: 13.5px; color: #46505c; }
-.slow-summary b { color: #1b2430; }
-.slow-tier-severe { color: #b03a2e; font-weight: 700; }
-.slow-tier-notice { color: #a8761b; font-weight: 700; }
-.slow-tier-fine   { color: #2f8f8f; }
+.grid tbody tr.slow-fine td:first-child { border-left: 4px solid var(--r-cyan); }
+.grid tbody tr.slow-notice td { background: var(--r-warn-bg); }
+.grid tbody tr.slow-notice td:first-child { border-left: 4px solid var(--r-warn); }
+.grid tbody tr.slow-severe td { background: var(--r-fail-bg); }
+.grid tbody tr.slow-severe td:first-child { border-left: 4px solid var(--r-fail); }
+.slow-summary { margin: 8px 0 12px; font-size: 13.5px; color: var(--r-ink-soft); }
+.slow-summary b { color: var(--r-ink); }
+.slow-tier-severe { color: var(--r-fail); font-weight: 700; }
+.slow-tier-notice { color: var(--r-warn); font-weight: 700; }
+.slow-tier-fine   { color: var(--r-cyan); }
+/* 平铺后的余量小标题 / 说明（2026-12-09）：慢 SQL 与表统计的「还有 N 条/张」
+   不再是折叠块，直接铺成小标题 + 说明段落。 */
+.rest-title { margin: 14px 0 6px; font-size: 13.5px; font-weight: 700; color: var(--r-ink-soft); }
+.rest-note { margin: 8px 0 0; padding: 8px 12px; font-size: 12px; line-height: 1.6;
+  color: var(--r-ink-mute); background: var(--r-panel-2);
+  border: 1px solid var(--r-border); border-radius: 6px; }
 details.slow-sql { margin: 0; }
-details.slow-sql > summary { cursor: pointer; color: #46505c; font-size: 13px; }
-details.slow-sql > pre { margin: 4px 0 0; padding: 8px 10px; background: #f7f3ea;
-  border: 1px solid #ece7dd; border-radius: 4px; font-size: 12.5px; color: #26303b;
+details.slow-sql > summary { cursor: pointer; color: var(--r-ink-soft); font-size: 13px; }
+details.slow-sql > pre { margin: 4px 0 0; padding: 8px 10px; background: var(--r-panel-2);
+  border: 1px solid var(--r-border); border-radius: 4px; font-size: 12.5px; color: var(--r-ink);
   white-space: pre-wrap; word-break: break-all; max-height: 240px; overflow-y: auto; }
 details.slow-sql > .copy-btn {
   float: right; margin-top: -24px; margin-right: 4px;
-  background: none; border: 1px solid #e4dfd4; border-radius: 4px;
-  cursor: pointer; font-size: 13px; padding: 2px 8px; color: #8b939c;
+  background: none; border: 1px solid var(--r-border); border-radius: 4px;
+  cursor: pointer; font-size: 13px; padding: 2px 8px; color: var(--r-ink-mute);
   transition: color .15s, border-color .15s;
 }
-details.slow-sql > .copy-btn:hover { color: #1b2430; border-color: #c2a15a; }
+details.slow-sql > .copy-btn:hover { color: var(--r-ink); border-color: var(--r-accent-2); }
 details.slow-sql > .copy-btn:disabled { opacity: .45; cursor: default; }
 
 /* —— 顶部三栏概览卡片 —— */
@@ -354,18 +420,18 @@ details.slow-sql > .copy-btn:disabled { opacity: .45; cursor: default; }
    （试过把卡片放内层 div + `height:100%`：td 等高但 div 撑不满，实测无效。） */
 .overview-card {
   vertical-align: top;
-  border: 1px solid #e4dfd4; border-radius: 10px;
-  background: #faf8f3; padding: 18px 20px;
+  border: 1px solid var(--r-border); border-radius: 10px;
+  background: var(--r-panel-2); padding: 18px 20px;
 }
-.overview-card.panel-ok { border-top-color: #1f7a4d; }
-.overview-card.panel-warn { border-top-color: #a8761b; }
-.overview-card.panel-fail { border-top-color: #b4232a; background: #fcf0ef; }
-.overview-name { font-size: 13px; font-weight: 600; letter-spacing: 1px; color: #8b939c; margin-bottom: 10px; }
+.overview-card.panel-ok { border-top-color: var(--r-ok); }
+.overview-card.panel-warn { border-top-color: var(--r-warn); }
+.overview-card.panel-fail { border-top-color: var(--r-fail); background: var(--r-fail-bg); }
+.overview-name { font-size: 13px; font-weight: 600; letter-spacing: 1px; color: var(--r-ink-mute); margin-bottom: 10px; }
 .overview-num { font-size: 32px; font-weight: 700; line-height: 1.15; font-family: "SF Mono", Menlo, Consolas, monospace; }
-.overview-num.ok { color: #1f7a4d; }
-.overview-num.fail { color: #b4232a; }
-.overview-num.warn { color: #a8761b; }
-.overview-label { margin-top: 2px; font-size: 12px; letter-spacing: 1px; color: #8b939c; }
+.overview-num.ok { color: var(--r-ok); }
+.overview-num.fail { color: var(--r-fail); }
+.overview-num.warn { color: var(--r-warn); }
+.overview-label { margin-top: 2px; font-size: 12px; letter-spacing: 1px; color: var(--r-ink-mute); }
 @media (max-width: 720px) {
   /* 窄屏三栏竖排：表格布局让位给块级，卡片各自占满一行并留出上下间距
      （`border-spacing` 在 display:block 后不再生效，改用 margin）。 */
@@ -387,51 +453,51 @@ details.slow-sql > .copy-btn:disabled { opacity: .45; cursor: default; }
 .health-num { font-size: 36px; font-weight: 700; line-height: 1.1; font-family: "SF Mono", Menlo, Consolas, monospace; }
 .health-grade { font-size: 12px; letter-spacing: 1px; margin-top: 4px; }
 .health-summary-cell { vertical-align: middle; padding: 0; }
-.health-summary { font-size: 14px; color: #1c2530; line-height: 1.6; }
+.health-summary { font-size: 14px; color: var(--r-ink); line-height: 1.6; }
 @media (max-width: 720px) {
   .health-score-row, .health-score-row tr, .health-score-row td { display: block; width: 100%; }
   .health-badge-cell { margin-bottom: 12px; }
 }
 /* —— 趋势对比区 —— */
-.trend-section { margin: 24px 0; padding: 14px 18px; background: #fcfaf6;
-  border: 1px solid #ece7dd; border-left: 4px solid #c2a15a; border-radius: 6px; }
-.trend-title { margin: 0 0 8px; font-size: 14.5px; color: #1c2530; font-weight: 700; }
+.trend-section { margin: 24px 0; padding: 14px 18px; background: var(--r-panel-2);
+  border: 1px solid var(--r-border); border-left: 4px solid var(--r-accent-2); border-radius: 6px; }
+.trend-title { margin: 0 0 8px; font-size: 14.5px; color: var(--r-ink); font-weight: 700; }
 .trend-list { margin: 0; padding-left: 20px; }
-.trend-list li { margin: 4px 0; font-size: 13.5px; color: #3a444f; }
-.trend-change { color: #b4232a; }
-.trend-no-change { font-size: 13.5px; color: #4b7d5f; }
+.trend-list li { margin: 4px 0; font-size: 13.5px; color: var(--r-ink-soft); }
+.trend-change { color: var(--r-fail); }
+.trend-no-change { font-size: 13.5px; color: var(--r-ok); }
 
 /* —— 趋势图（inline SVG，与首页 .chart 同源） —— */
 .trend-chart { display: block; width: 100%; height: auto; margin: 8px 0; }
 .trend-chart text { font-family: "SF Mono", Menlo, Consolas, monospace; }
-.trend-summary { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 13px; color: #4b5560; }
+.trend-summary { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 13px; color: var(--r-ink-soft); }
 .trend-arrow { font-weight: 700; font-size: 14px; }
-.trend-arrow.up { color: #b4232a; }
-.trend-arrow.down { color: #1f7a4d; }
-.trend-arrow.flat { color: #8a99ad; }
+.trend-arrow.up { color: var(--r-fail); }
+.trend-arrow.down { color: var(--r-ok); }
+.trend-arrow.flat { color: var(--r-ink-mute); }
 .trend-delta { font-weight: 700; font-family: "SF Mono", Menlo, Consolas, monospace; }
-.trend-desc { color: #8a99ad; font-size: 12px; }
+.trend-desc { color: var(--r-ink-mute); font-size: 12px; }
 .host-trends-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin: 16px 0; }
-.host-trend-item { background: #fdfcf9; border: 1px solid #ece7dd; border-radius: 8px; padding: 12px; }
-.host-trend-item .trend-title { font-size: 13px; margin: 0 0 6px; color: #1c2530; }
+.host-trend-item { background: var(--r-panel-2); border: 1px solid var(--r-border); border-radius: 8px; padding: 12px; }
+.host-trend-item .trend-title { font-size: 13px; margin: 0 0 6px; color: var(--r-ink); }
 
-/* —— details/summary 样式（C） —— */
+/* —— 板块标题条（2026-12-09 全平铺：主板块不再用 details 折叠） —— */
 .panel-summary {
-  cursor: pointer;
+  cursor: default;
   padding: 10px 14px;
   margin: 24px 8px 8px;
   font-size: 15px;
   font-weight: 700;
   letter-spacing: .5px;
-  color: #1b2430;
-  background: #faf8f3;
-  border: 1px solid #e4dfd4;
+  color: var(--r-ink);
+  background: var(--r-panel-2);
+  border: 1px solid var(--r-border);
   border-radius: 8px;
   list-style: none;
 }
 .panel-summary::-webkit-details-marker { display: none; }
 details[open] > .panel-summary {
-  background: #f0f8f3;
+  background: var(--r-ok-bg);
   border-bottom-left-radius: 0;
   border-bottom-right-radius: 0;
 }
@@ -752,7 +818,7 @@ def _host_overview_row_html(row: dict) -> str:
 
 
 def _host_overview_block(rows: list[dict], collected_at: str = "") -> list[str]:
-    """「主机资源监控一览表」区块：``<details>`` 面板的**第一块**，类型汇总与卡片之前。
+    """「主机资源监控一览表」区块：平铺面板的**第一块**，类型汇总与卡片之前。
 
     数据与卡片**同源**（同一份 ``hosts["hosts"]``），行装配与上色走
     ``host_overview.overview_row`` / ``host_thresholds.metric_level``——监控页、周报、
@@ -1141,7 +1207,7 @@ def _flink_card(link: dict) -> str:
 
 
 def _flink_section(flink_report: dict) -> str:
-    """「数据同步巡检」整个分区（<details> 包裹；有 fail 时自动展开）。"""
+    """「数据同步巡检」整个分区（2026-12-09 起平铺，无折叠）。"""
     links = flink_report.get("links") or []
     body: list[str] = []
     note = str(flink_report.get("note") or "").strip()
@@ -1252,7 +1318,7 @@ def _mq_card(cluster: dict) -> str:
 
 
 def _rocketmq_section(rocketmq_report: dict) -> str:
-    """「RocketMQ 巡检」整个分区（<details> 包裹；有 fail 时自动展开）。"""
+    """「RocketMQ 巡检」整个分区（2026-12-09 起平铺，无折叠）。"""
     clusters = rocketmq_report.get("clusters") or []
     body: list[str] = []
     note = str(rocketmq_report.get("note") or "").strip()
@@ -1355,7 +1421,7 @@ def _k8s_card(cluster: dict) -> str:
 
 
 def _k8s_section(k8s_report: dict) -> str:
-    """「K8s 集群巡检」整个分区（<details> 包裹；有 fail 时自动展开）。"""
+    """「K8s 集群巡检」整个分区（2026-12-09 起平铺，无折叠）。"""
     clusters = k8s_report.get("clusters") or []
     body: list[str] = []
     note = str(k8s_report.get("note") or "").strip()
@@ -1490,9 +1556,10 @@ def _slow_sql_table(rows) -> str:
         out.append(f'<tr class="slow-{escape(row["tier"])}">')
         out.append(
             f'<td title="{escape(row["sql_full"])}">'
-            f'<details class="slow-sql"><summary>{escape(row["sql_short"])}</summary>'
+            f'<details class="slow-sql" open>'
+            f'<summary>{escape(row["sql_short"])}</summary>'
             f'<pre>{escape(row["sql_full"])}</pre>'
-            f'<button class="copy-btn" title="展开后手动选中复制">📋</button>'
+            f'<button class="copy-btn" title="选中复制">📋</button>'
             f'</details></td>'
         )
         attr_text = "、".join(row.get("attributions") or []) or "-"
@@ -1535,11 +1602,14 @@ def _slow_sql_trend_text(trend) -> str:
 
 
 def _slow_sql_rest_block(rows) -> str:
-    """其余条目：CSS-only 折叠（``<details>`` 是原生 HTML5，无脚本也能展开）。"""
+    """其余条目：2026-12-09 全平铺——标题 + 表格直接铺开，不折叠。
+
+    （旧版用 ``<details>`` 折叠；设计稿要求报告内容全部平铺，故改为常显小标题
+    + 明细表，SQL 全文仍由单元格内 ``<details open>`` 承载，避免撑爆行高。）"""
     return (
-        '<details class="slow-sql"><summary>还有 '
-        f"{len(rows)} 条（点击展开）</summary>"
-        f"{_slow_sql_table(rows)}</details>"
+        '<h4 class="rest-title">其余 '
+        f"{len(rows)} 条</h4>"
+        f"{_slow_sql_table(rows)}"
     )
 
 
@@ -1555,10 +1625,19 @@ def _db_has_table_stats(checks) -> bool:
     return any(getattr(check, "table_stats", None) for check in checks)
 
 
+#: 报告层表空间明细最多铺多少行（2026-12-09：节省报告篇幅）。采集侧 TopN=20
+#: 不变，报告只展示前 10 行；余量在 `_table_stats_rest_block` 里给条数说明。
+REPORT_TABLE_STATS_TOP_N = 10
+
+
 def _table_stats_table(entries) -> str:
     """表空间明细表：列集**动态**——本实例有任一表的碎片空间（DATA_FREE）才渲染
     碎片列（Doris 无此口径 → 五列）；按总占用降序由采集侧 SQL 保证，这里不再排序。
-    值 → 文本单源 `iims_server/core/table_stats_format`（与 Web 一览页共用，不许另写一份）。"""
+    值 → 文本单源 `iims_server/core/table_stats_format`（与 Web 一览页共用，不许另写一份）。
+
+    2026-12-09 起报告层只铺前 `REPORT_TABLE_STATS_TOP_N` 行，与 Web 一览页
+    （仍按采集侧 TopN 全列）口径不同——报告追求精简，一览页追求完整。"""
+    entries = list(entries)[:REPORT_TABLE_STATS_TOP_N]
     show_free = any(entry.data_free_bytes is not None for entry in entries)
     out = [
         '<table class="grid"><thead><tr>'
@@ -1584,21 +1663,20 @@ def _table_stats_table(entries) -> str:
 
 
 def _table_stats_rest_block(check) -> str:
-    """TopN 之外的表：CSS-only 折叠块（采集侧只存 TopN，这里给条数不给明细——
-    余下均为更小的表，逐张列出没有信息量）。``table_stats_total`` 缺失或坏形状
-    时不渲染。"""
+    """报告只铺前 `REPORT_TABLE_STATS_TOP_N` 行，其余表给条数说明（2026-12-09
+    全平铺：不再是「点击展开」折叠块，余下均为更小的表，逐张列出没有信息量）。
+    ``table_stats_total`` 缺失或坏形状时不渲染。"""
     total = getattr(check, "table_stats_total", None)
     if not isinstance(total, int) or isinstance(total, bool):
         return ""
-    rest = total - len(check.table_stats)
+    shown = min(len(check.table_stats), REPORT_TABLE_STATS_TOP_N)
+    rest = total - shown
     if rest <= 0:
         return ""
     return (
-        '<details class="slow-sql"><summary>还有 '
-        f"{rest} 张未列出（点击展开）</summary>"
-        '<p class="section-empty">表级明细只展示总占用最大的前 '
-        f"{len(check.table_stats)} 张；其余 {rest} 张的占用已计入实例卡片"
-        "「表统计」的汇总值，均为更小的表。</p></details>"
+        '<p class="rest-note">仅展示总占用最大的前 '
+        f"{shown} 张表；其余 {rest} 张的占用已计入实例卡片「表统计」"
+        "的汇总值，均为更小的表。</p>"
     )
 
 
@@ -1882,16 +1960,25 @@ def _render_trend_section(trend_history: list | None, report, db_report, hosts) 
 # ---------------------------------------------------------------------------
 
 #: 区块样式独立成常量、拼在 `_HTML_STYLE` 之后：避免往巨型样式字符串里插段。
+# AI 摘要配色同样双主题：浅色保留原紫色系（品牌 AI 色），深色下换成柔和蓝紫保证对比度。
+# 用独立的 --r-ai-* 令牌，与正文 --r-* 令牌分开，两主题各自成档。
+_AI_SUMMARY_TOKENS = (
+    ":root{--r-ai-border:#d9d2f0;--r-ai-bar:#7c5cd6;--r-ai-bg:#faf8ff;"
+    "--r-ai-ink:#4c3a99;--r-ai-badge:#5b43b8;--r-ai-badge-bd:#c9bdf0;--r-ai-note:#8a8598;}"
+    "html[data-theme=\"dark\"]{--r-ai-border:#30363d;--r-ai-bar:#a371f7;--r-ai-bg:#161b22;"
+    "--r-ai-ink:#d2a8ff;--r-ai-badge:#bc8cff;--r-ai-badge-bd:#6e4ea8;--r-ai-note:#8b949e;}"
+)
 _AI_SUMMARY_STYLE = (
-    ".ai-summary{border:1px solid #d9d2f0;border-left:4px solid #7c5cd6;"
-    "border-radius:8px;padding:12px 18px;margin:16px 0;background:#faf8ff;}"
+    _AI_SUMMARY_TOKENS +
+    ".ai-summary{border:1px solid var(--r-ai-border);border-left:4px solid var(--r-ai-bar);"
+    "border-radius:8px;padding:12px 18px;margin:16px 0;background:var(--r-ai-bg);}"
     ".ai-summary-head{display:flex;align-items:center;gap:10px;margin:2px 0 8px;}"
-    ".ai-summary-head h2{margin:0;font-size:16px;color:#4c3a99;}"
-    ".ai-badge{font-size:12px;color:#5b43b8;border:1px solid #c9bdf0;"
+    ".ai-summary-head h2{margin:0;font-size:16px;color:var(--r-ai-ink);}"
+    ".ai-badge{font-size:12px;color:var(--r-ai-badge);border:1px solid var(--r-ai-badge-bd);"
     "border-radius:10px;padding:1px 9px;white-space:nowrap;}"
     ".ai-summary p{margin:4px 0;line-height:1.7;}"
-    ".ai-summary-note{color:#8a8598;font-size:12px;margin-top:8px;}"
-    ".ai-summary-unavailable{color:#8a8598;}"
+    ".ai-summary-note{color:var(--r-ai-note);font-size:12px;margin-top:8px;}"
+    ".ai-summary-unavailable{color:var(--r-ai-note);}"
 )
 
 
@@ -1962,18 +2049,18 @@ def _panel_summary_badge(panel_states: dict, panel_name: str) -> str:
 
 
 def _wrap_details(title: str, open_attr: bool, body_html: str) -> str:
-    """把板块内容包成 <details> 标签。
+    """把板块内容平铺成一个带标题条的 ``<section>``（2026-12-09 全平铺）。
 
-    Args:
-        title: summary 显示文字（含图标）
-        open_attr: True 时加 open 属性
-        body_html: 板块 HTML 内容
+    旧版用 ``<details>`` + ``<summary>`` 折叠、异常时自动 open；设计稿确认报告
+    应「全部内容平铺、不折叠」，故改为 ``<section>`` + 常显标题条，正文直接铺开。
+
+    ``open_attr`` 形参保留以兼容既有调用点（异常/正常的徽标语义仍由 title 里的
+    🔴/🟡 承担），平铺模式下不再有折叠含义，故忽略。
     """
-    open_attr_str = " open" if open_attr else ""
     return (
-        f'<details{open_attr_str}>'
-        f'<summary class="panel-summary">{escape(title)}</summary>'
-        f"{body_html}</details>"
+        '<section class="panel-flat">'
+        f'<div class="panel-summary">{escape(title)}</div>'
+        f"{body_html}</section>"
     )
 
 
@@ -1990,6 +2077,7 @@ def render_html(
     rocketmq_report: dict | None = None,
     k8s_report: dict | None = None,
     ai_summary: dict | None = None,
+    theme: str = "light",
 ) -> str:
     """把巡检结果渲染为自包含的中文 HTML（内联 CSS，可直接离线查看/发送）。
 
@@ -2017,6 +2105,11 @@ def render_html(
 
     ``ai_summary`` 是「AI 摘要」区块载荷（2026-11-19 规划稿 S1，形状见
     `_render_ai_summary`）；``None`` = 未启用 AI，区块整段不出现、与旧版逐字节一致。
+
+    ``theme`` 是报告配色（2026-12-09 双主题）：``"light"``（默认）= 极简数据风，
+    输出与主题化之前逐字节一致（`<html>` 不带属性、守卫 `test_report` 钉着）；
+    ``"dark"`` = 运维指挥中心风，仅给 `<html>` 加 `data-theme="dark"`——两份主题共用
+    同一份内联 CSS（结构不变），配色全走 `--r-*` / `--r-ai-*` 令牌，数据/指标口径零改动。
     """
     esc = escape
     # 不再预先算 `total`：V2 撤掉了报头徽标、页脚「共 N 个目标」与元信息表「目标数」三处，
@@ -2029,7 +2122,8 @@ def render_html(
 
     parts: list[str] = []
     parts.append("<!DOCTYPE html>")
-    parts.append('<html lang="zh-CN">')
+    # 浅色（默认）保持 `<html lang="zh-CN">` 逐字节不变；深色才挂 data-theme 属性。
+    parts.append('<html lang="zh-CN" data-theme="dark">' if theme == "dark" else '<html lang="zh-CN">')
     parts.append("<head>")
     parts.append('<meta charset="utf-8">')
     parts.append('<meta name="viewport" content="width=device-width, initial-scale=1">')
@@ -2147,7 +2241,7 @@ def render_html(
     else:
         parts.append('<p class="section-empty">本次巡检无可展示的目标。</p>')
 
-    # —— 应用巡检明细（按系统分组，包裹在 <details> 里） ——
+    # —— 应用巡检明细（按系统分组，平铺在 section 标题条下） ——
     panel_states = _overview_panel_state(report, db_report, hosts)
     http_open = _panel_should_open(panel_states, "应用巡检")
     http_title = _panel_summary_badge(panel_states, "应用巡检")
@@ -2228,7 +2322,7 @@ def render_html(
     else:
         parts.append('<p class="section-empty">无证书临期预警。</p>')
 
-    # —— 数据库巡检（可选分区：与 HTTP 部分独立汇总，包裹在 <details> 里） ——
+    # —— 数据库巡检（可选分区：与 HTTP 部分独立汇总，平铺在 section 标题条下） ——
     db_checks = db_report.checks if db_report is not None else []
     if db_checks:
         db_grouped = _db_group_by_system(db_checks)
@@ -2370,7 +2464,7 @@ def render_html(
         db_title = _panel_summary_badge(panel_states, "数据库巡检")
         parts.append(_wrap_details(db_title, db_open, "".join(db_body_parts)))
 
-    # —— 主机巡检（可选分区：与 HTTP / 数据库两块独立汇总，包裹在 <details> 里） ——
+    # —— 主机巡检（可选分区：与 HTTP / 数据库两块独立汇总，平铺在 section 标题条下） ——
     if hosts:
         host_body_parts = _host_section(hosts, collected_at=f"{started_local:%Y-%m-%d %H:%M}")
         # 主机趋势图（如果有历史数据）
