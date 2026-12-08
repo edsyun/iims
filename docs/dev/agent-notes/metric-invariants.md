@@ -52,8 +52,23 @@
    已挂号：慢 SQL **跨轮突增**（2026-11-10）——`DB_SLOW_SQL_SPIKE_RATIO`（×3）与
    `DB_SLOW_SQL_SPIKE_MIN_DELTA`（≥5 条）只在 `core/config.py`，判定实现在
    `core/slow_sql_view.py`（本轮 vs 上轮同 digest 次数，数据源 `slow_sql_history`，
-   只写展示文案，不改 verdict、不写 warnings）；与 Doris 按天口径
+   不改 verdict、不写 warnings）；与 Doris 按天口径
    （`DB_DORIS_SLOW_SQL_SPIKE_*`）语义不同，不通用、不横比。
+   **2026-12-08 起**：告警侧只**统计命中条数**（`slow_sql_view.spike_count`，判定仍由
+   `_trend_of` 单一实现），不再只是「展示文案」——「几条突增值得通知」是另一类数字，
+   住 `dao/alert_rules.DEFAULT_THRESHOLDS` 的 `slow_sql_spike_digests`（1 / 3），
+   **不得**由 R / Δ 推导，也不得混用。
+   已挂号：**慢 SQL 三维告警**（2026-12-08 方案 C）——规模 `slow_sql_count`（既有）、
+   严重度 `slow_sql_max_ms`、趋势 `slow_sql_spike_digests`；三个默认阈值唯一来源
+   `dao/alert_rules.DEFAULT_THRESHOLDS`，其中严重度**派生**自
+   `core/slow_sql_thresholds.SLOW_SQL_WATCH_MS` / `SLOW_SQL_SEVERE_MS`（1s / 5s，
+   改红档时告警线必须跟着变，等值守卫 `tests/test_slow_sql_three_dimension_alerts.py`）；
+   突增档 1 / 3 是告警判定新字面量。`slow_sql_max_ms` 的口径**沿用采集层**：
+   MySQL 是实例启动以来累计峰值、Doris 是按天窗口峰值，**不横比**，邮件正文必须写清，
+   不得表述为「本轮最慢」。三维各自按 `scope+ip+metric+level` 开抑制窗口，但同一实例
+   同一轮**合并为一封邮件**（`email_notify.send_slow_sql_grouped_email`，级别取最高）；
+   明细快照只挂在 `slow_sql_count` 上（防三份重复）。设计：
+   `docs/designs/2026-12-08-slow-sql-three-dimension-alert-design.md`。
    已挂号：慢 SQL **归因判据**（2026-11-19）——`SLOW_SQL_SCAN_SENT_RATIO`（100，高扫描比）、
    `SLOW_SQL_PERSIST_ROUNDS`（3，持续标签）、`SLOW_SQL_ATTRIBUTION_TOP_N`（20，展示条数非阈值）
    只在 `core/config.py`，归因唯一实现 `core/slow_sql_attribution.py`（纯函数）；均为展示型、

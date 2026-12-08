@@ -167,23 +167,48 @@ _DB_METRIC_SOURCES: dict[str, str] = {
 #: 慢 SQL 类指标：**不走** `prometheus_metrics`，值从 `DbCheck.slow_queries` 现算。
 #: MySQL（performance_schema）与 Doris（audit_log）产出的是同一种 `SlowSqlEntry`，
 #: 在这里派生才能让两种库共用一条告警规则，也免去在两处采集器各写一遍指标。
-#: 值是「本轮 TopN 明细条数」，受 `DB_SLOW_SQL_TOP_N` 约束；critical 默认 10
+#: 三维（2026-12-08 方案 C）：规模 / 严重度 / 趋势。`slow_sql_count` 的值是
+#: 「本轮 TopN 明细条数」，受 `DB_SLOW_SQL_TOP_N` 约束；critical 默认 10
 #: 正好等于该上限，语义是「明细打满」——不要把它当成真实的慢 SQL 总数。
-_SLOW_SQL_METRICS: tuple[str, ...] = ("slow_sql_count",)
+_SLOW_SQL_METRICS: tuple[str, ...] = (
+    "slow_sql_count", "slow_sql_max_ms", "slow_sql_spike_digests",
+)
+#: 只有条数指标带明细快照：三维同时命中时不能写三份重复快照（设计 §3.4）。
+_SLOW_SQL_SNAPSHOT_METRIC = "slow_sql_count"
 
 
-def _slow_sql_metric_values(check) -> dict[str, float]:
-    """从巡检明细派生慢 SQL 指标；没有明细的实例返回空 dict（不检测）。"""
+def _slow_sql_metric_values(check, trend_map=None) -> dict[str, float]:
+    """从巡检明细派生慢 SQL 指标；没有明细的实例返回空 dict（不检测）。
+
+    ``trend_map`` 缺省 / 无历史时突增指标**不产出**（拿不到不冒充 0，AGENTS §4 第 2 条）；
+    突增判定复用 ``core.slow_sql_view.spike_count``，这里只计数。
+    """
+    from .core.slow_sql_view import spike_count
+
     entries = getattr(check, "slow_queries", None) or []
-    return {_SLOW_SQL_METRICS[0]: float(len(entries))} if entries else {}
+    if not entries:
+        return {}
+    values: dict[str, float] = {
+        "slow_sql_count": float(len(entries)),
+        "slow_sql_max_ms": max(
+            (float(getattr(entry, "max_ms", 0) or 0) for entry in entries),
+            default=0.0,
+        ),
+    }
+    spikes = spike_count(entries, trend_map)
+    if spikes:
+        values["slow_sql_spike_digests"] = float(spikes)
+    return values
 
 
 def _format_alert_value(metric: str, value: float) -> str:
-    """邮件数值文案：延迟/主从按秒（``120s``），慢 SQL 按条，天数按 ``20.0 天``，
-    百分比按 ``92.5%``，Flink/RocketMQ 其余带单位。
+    """邮件数值文案：延迟/主从按秒（``120s``），慢 SQL 条数按条、耗时按毫秒，
+    天数按 ``20.0 天``，百分比按 ``92.5%``，Flink/RocketMQ 其余带单位。
     """
-    if metric in _SLOW_SQL_METRICS:
+    if metric in ("slow_sql_count", "slow_sql_spike_digests"):
         return f"{value:g} 条"
+    if metric == "slow_sql_max_ms":
+        return f"{value:g} ms"
     if metric == "db_replication_lag" or metric == "flink_lag_seconds":
         return f"{value:g}s"
     if metric == "cert_days_left":
@@ -201,6 +226,30 @@ def _format_alert_value(metric: str, value: float) -> str:
     if metric.startswith("flink_") or metric.startswith("rocketmq_"):
         return f"{value:g}"
     return f"{value:.1f}%"
+
+
+def _slow_sql_metric_note(metric: str) -> str:
+    """聚合邮件里每个慢 SQL 维度的口径说明——不许把累计峰值说成「本轮最慢」。
+
+    文案里的数字**一律引用既有常量**（`DB_SLOW_SQL_TOP_N` / `DB_SLOW_SQL_SPIKE_*`），
+    不在这里复刻字面量：改上限或突增判定时邮件说明必须跟着变。
+    """
+    from .core.config import (
+        DB_SLOW_SQL_SPIKE_MIN_DELTA, DB_SLOW_SQL_SPIKE_RATIO, DB_SLOW_SQL_TOP_N,
+    )
+
+    return {
+        "slow_sql_count": (
+            f"本轮 TopN 明细条数（上限 {DB_SLOW_SQL_TOP_N}，打满不代表真实总数）"
+        ),
+        "slow_sql_max_ms": (
+            "最慢一次耗时：MySQL 为实例启动以来累计峰值，Doris 为按天窗口峰值；两者不横比"
+        ),
+        "slow_sql_spike_digests": (
+            f"跨轮突增：与上一轮同 digest 相比达到 {DB_SLOW_SQL_SPIKE_RATIO:g} 倍"
+            f"且增量 ≥{DB_SLOW_SQL_SPIKE_MIN_DELTA} 条"
+        ),
+    }.get(metric, "")
 
 
 #: Flink 裸指标 key（`FlinkRaw.numeric`）→ 告警规则 metric 名（`alert_rules` 侧）。
@@ -566,11 +615,59 @@ def _threshold_triggers(
     return triggers
 
 
+def _instance_id_map(scope, conn, project_id) -> dict[str, str]:
+    """实例名 → 行 id 的映射。
+
+    `core.db_models.DbInstance`（巡检模型）**没有 id 字段**，而
+    ``slow_sql_history.instance_id`` 是 ``db_instance.id`` 外键。巡检报告里只有名字，
+    所以趋势查询必须按名字反查一次表。读失败只让突增指标本轮不产出（单向降级），
+    绝不阻断其余告警。
+    """
+    from .dao import instances as instances_dao
+
+    try:
+        rows = instances_dao.list_for_project(scope, conn, project_id)
+    except Exception:  # noqa: BLE001 —— 趋势是增强视图，失败不影响告警主链路
+        _logger.exception(
+            "读取数据库巡检列表失败，慢 SQL 突增指标本轮不产出：项目=%s", project_id
+        )
+        return {}
+    return {row.name: row.id for row in rows}
+
+
+def _trend_map_for_check(scope, conn, project_id, check, instance_id, *, run_id=None) -> dict:
+    """为本轮慢 SQL 明细取上一轮趋势（逐条查，TopN ≤ 10）。
+
+    任一查询失败只让该条退化为「首次出现」，不影响其余指标（单向降级）。
+    ``run_id`` 精确排除本轮，避免自己跟自己比；报告侧与告警侧同一个 DAO 入口。
+    ``instance_id`` 由调用方按实例名从 DAO 解析——`DbInstance` 模型本身没有 id 字段。
+    """
+    from .core.slow_sql_view import trend_key
+    from .dao.slow_sql_history import trend_for_digest
+
+    trend_map: dict[str, dict] = {}
+    if not instance_id:
+        return trend_map
+    for entry in getattr(check, "slow_queries", None) or []:
+        key = trend_key(entry)
+        if not key or key in trend_map:
+            continue
+        found = trend_for_digest(
+            scope, key, project_id, str(instance_id),
+            exclude_run_id=run_id, conn=conn,
+        )
+        if found:
+            trend_map[key] = found
+    return trend_map
+
+
 def check_db_alerts(
     scope,
     conn: sqlite3.Connection,
     project_id: str,
     db_report,
+    *,
+    run_id: int | None = None,
 ) -> list[AlertTrigger]:
     """检查一轮 DB 巡检结果是否触发告警（8.4 适配设计 §5.1）。
 
@@ -584,6 +681,8 @@ def check_db_alerts(
     多实例的抑制键（scope+ip+metric+level）不会互相吞掉。
     """
     triggers: list[AlertTrigger] = []
+    # 惰性构建：本轮没有任何慢 SQL 明细时不必读一次实例表。
+    instance_ids: dict[str, str] | None = None
     for check in getattr(db_report, "checks", None) or []:
         instance = getattr(check, "instance", None)
         if instance is None:
@@ -600,13 +699,20 @@ def check_db_alerts(
                 values[metric] = float(raw)
             except (TypeError, ValueError):
                 continue
-        slow_sql_values = _slow_sql_metric_values(check)
+        trend_map: dict[str, dict] = {}
+        if getattr(check, "slow_queries", None):
+            if instance_ids is None:
+                instance_ids = _instance_id_map(scope, conn, project_id)
+            trend_map = _trend_map_for_check(
+                scope, conn, project_id, check,
+                instance_ids.get(getattr(instance, "name", "") or ""), run_id=run_id,
+            )
+        slow_sql_values = _slow_sql_metric_values(check, trend_map)
         values.update(slow_sql_values)
-        # 慢 SQL 类指标随 trigger 带上当轮明细（写快照用）；明细为空 = 没触发，
-        # 快照映射自然是空 dict，不额外构造。
+        # 快照只在条数指标上写一次：三维同时命中时不能写三份重复明细（设计 §3.4）。
         snapshots = (
-            {_SLOW_SQL_METRICS[0]: tuple(check.slow_queries or [])}
-            if slow_sql_values else {}
+            {_SLOW_SQL_SNAPSHOT_METRIC: tuple(check.slow_queries or [])}
+            if "slow_sql_count" in slow_sql_values else {}
         )
 
         triggers.extend(
@@ -733,20 +839,55 @@ def process_alerts_for_run(
             "summary": host.get("summary", {}),
         }
         triggers.extend(check_host_alerts(scope, conn, project_id, host_summary))
-    triggers.extend(check_db_alerts(scope, conn, project_id, db_report))
+    triggers.extend(check_db_alerts(scope, conn, project_id, db_report, run_id=run_id))
     triggers.extend(check_flink_alerts(scope, conn, project_id, flink_results))
     triggers.extend(check_rocketmq_alerts(scope, conn, project_id, rocketmq_results))
     triggers.extend(check_k8s_alerts(scope, conn, project_id, k8s_results))
     # 证书剩余天数仅展示，不计入告警（2026-12-07 需求变更）
     # triggers.extend(check_http_cert_alerts(scope, conn, project_id, http_results))
 
+    # 预筛抑制：慢 SQL 聚合邮件需要提前知道同实例哪些 trigger 会真正通知。
+    decisions: list[tuple[AlertTrigger, bool, str]] = []
     for trigger in triggers:
-        result["triggered"] += 1
-
-        # 检查是否被抑制
         suppressed, suppress_reason = records_dao.is_suppressed(
             scope, conn, project_id, trigger.ip, trigger.metric, trigger.level
         )
+        decisions.append((trigger, suppressed, suppress_reason))
+
+    # 慢 SQL 三维：同一实例同一轮合并为**一封**邮件（设计 §3.3）。级别取成员最高。
+    slow_sql_emails: dict[str, tuple[object, str]] = {}
+    for trigger, suppressed, _reason in decisions:
+        if (
+            suppressed
+            or trigger.metric not in _SLOW_SQL_METRICS
+            or trigger.ip in slow_sql_emails
+        ):
+            continue
+        members = tuple(
+            item for item, was_suppressed, _ in decisions
+            if not was_suppressed
+            and item.ip == trigger.ip
+            and item.metric in _SLOW_SQL_METRICS
+        )
+        trigger_time = now_text()
+        outcome = email_notify.send_slow_sql_grouped_email(
+            project_id,
+            conn=conn,
+            level="critical" if any(t.level == "critical" for t in members) else "warning",
+            object_name=trigger.ip,
+            items=[{
+                "metric": _family_item_label(t.metric),
+                "value": _format_alert_value(t.metric, t.value),
+                "threshold": _format_alert_value(t.metric, t.threshold),
+                "level": t.level,
+                "note": _slow_sql_metric_note(t.metric),
+            } for t in members],
+            trigger_time=trigger_time,
+        )
+        slow_sql_emails[trigger.ip] = (outcome, trigger_time)
+
+    for trigger, suppressed, suppress_reason in decisions:
+        result["triggered"] += 1
 
         if suppressed:
             result["suppressed"] += 1
@@ -767,43 +908,41 @@ def process_alerts_for_run(
             all_triggers.append((trigger, False, suppress_reason))
             continue
 
-        # 发送通知（F-01/F-03 修复后的口径）：
-        # - **不调** `notify.run_completed`：那是轮次级通知的入口，执行器收尾的
-        #   `_notify` 已经统一负责一次；且此刻轮次还是 running，"只报忧"口径下
-        #   它必然提前返回——留着只是无效调用。
-        # - **不发**轮次级告警邮件（`send_alert_email`）：每 trigger 发一封近乎相同
-        #   的轮次级邮件 = 双重发送（F-01，测试 TC-T4-008 复现）。
-        # - 改为对**每个未被抑制的 trigger** 发一封 A6 阈值告警邮件
-        #   （`send_threshold_alert_email`，含指标/当前值/阈值明细）——
-        #   每个新问题一封专属邮件，12h 抑制控噪（F-03 接入模板）。
         notified = False
         notify_error = ""
         notify_channels = []
-        trigger_time = now_text()
-
-        metric_label = _family_item_label(trigger.metric)
-        email_outcome = email_notify.send_threshold_alert_email(
-            project_id,
-            conn=conn,
-            level=trigger.level,
-            object_name=trigger.ip,
-            metric_name=metric_label,
-            current_value=_format_alert_value(trigger.metric, trigger.value),
-            threshold_value=_format_alert_value(trigger.metric, trigger.threshold),
-            trigger_time=trigger_time,
-        )
-        if email_outcome.sent:
-            notified = True
-            notify_channels.append("email")
-        elif email_outcome.reason:
-            notify_error = email_outcome.reason
+        if trigger.metric in _SLOW_SQL_METRICS:
+            # 同组三个 trigger 共享一封邮件的结果；计数仍按 trigger 记（设计 §3.3）。
+            outcome, trigger_time = slow_sql_emails[trigger.ip]
+            notified = outcome.sent
+            notify_error = "" if outcome.sent else outcome.reason
+            if notified:
+                notify_channels.append("email")
+        else:
+            # 非慢 SQL 指标维持原口径：每个未被抑制的 trigger 一封 A6 阈值告警邮件。
+            # 不调 `notify.run_completed`（轮次级通知由执行器统一负责），也不发
+            # 轮次级告警邮件 `send_alert_email`（F-01 双重发送）。
+            trigger_time = now_text()
+            email_outcome = email_notify.send_threshold_alert_email(
+                project_id,
+                conn=conn,
+                level=trigger.level,
+                object_name=trigger.ip,
+                metric_name=_family_item_label(trigger.metric),
+                current_value=_format_alert_value(trigger.metric, trigger.value),
+                threshold_value=_format_alert_value(trigger.metric, trigger.threshold),
+                trigger_time=trigger_time,
+            )
+            if email_outcome.sent:
+                notified = True
+                notify_channels.append("email")
+            elif email_outcome.reason:
+                notify_error = email_outcome.reason
 
         if notified:
             result["notified"] += 1
 
-        # 记录告警；慢 SQL 类指标同步写当轮明细快照（只在未抑制 = 新开抑制窗口的
-        # 记录上写，后续被抑制的触发不重复写）。快照写失败不回滚告警本身——告警
-        # 结论已定，明细快照是增强视图，单向降级同 AGENTS §4 第 2 条。
+        # 记录告警；快照只在条数指标上写一次（设计 §3.4），写失败不回滚告警本身。
         alert_id = records_dao.create_record(
             scope, conn, project_id, trigger.ip, trigger.metric,
             value=trigger.value,
@@ -814,7 +953,7 @@ def process_alerts_for_run(
             notify_error=notify_error[:500] if notify_error else "",
             suppressed=False,
         )
-        if trigger.snapshot_entries:
+        if trigger.metric == _SLOW_SQL_SNAPSHOT_METRIC and trigger.snapshot_entries:
             try:
                 snapshots_dao.save_snapshot(
                     scope, conn, project_id, alert_id,
@@ -829,7 +968,7 @@ def process_alerts_for_run(
             "alert_id": alert_id,
             "level": trigger.level,
             "object": trigger.ip,
-            "metric": metric_label,
+            "metric": _family_item_label(trigger.metric),
             "value": _format_alert_value(trigger.metric, trigger.value),
             "threshold": _format_alert_value(trigger.metric, trigger.threshold),
             "triggered_at": trigger_time,

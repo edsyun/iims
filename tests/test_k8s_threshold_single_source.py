@@ -188,6 +188,10 @@ def test_alert_rules_max_thresholds_registered_for_every_managed_metric():
     assert alert_rules.METRIC_MAX_THRESHOLDS == {
         "db_replication_lag": 86400.0,
         "slow_sql_count": 100.0,
+        # 慢 SQL 三维（2026-12-08 方案 C）：严重度是**毫秒**档位，上限 1 小时
+        # ——不许吃默认 100（5s 红档都存不进去）；突增是计数档，与条数同上限。
+        "slow_sql_max_ms": 3600000.0,
+        "slow_sql_spike_digests": 100.0,
         "flink_lag_seconds": 86400.0,
         "flink_binlog_days_left": 30.0,
         "flink_backpressure_ms_per_sec": 1000.0,
