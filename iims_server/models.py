@@ -364,6 +364,44 @@ def _parse_enabled_modules(raw: Any) -> list[str]:
     return [str(m) for m in result]
 
 
+#: 项目级**消息推送场景**（迁移 0048，2026-12-08）。三个场景各自可关：
+#: - ``run_failure`` —— 巡检轮次异常（`notify.run_completed`）
+#: - ``ops_todo``    —— 运维待办（`ops_todo_notify.notify_new_todos`）
+#: - ``sync_check``  —— 数据对账异常（`sync_check._notify_differences`）
+#: 顺序 = 页面渲染顺序，也是闭集权威；与 `notify_policy` 的判定共用同一份 key。
+NOTIFY_SCENES = ("run_failure", "ops_todo", "sync_check")
+
+#: 场景的中文名（页面复选框文案 / 审计与日志可读化共用一份）。
+NOTIFY_SCENE_LABELS = {
+    "run_failure": "巡检异常",
+    "ops_todo": "运维待办",
+    "sync_check": "数据对账",
+}
+
+#: 默认全部开启（与迁移 0048 的 DEFAULT 值一致）。
+DEFAULT_NOTIFY_SCENES = NOTIFY_SCENES
+
+
+def _parse_notify_scenes(raw: Any) -> list[str]:
+    """解析 notify_scenes_json；坏数据回落**全开**。
+
+    与 `_parse_enabled_modules` 的容错口径一致，但**闭集校验在 DAO**：这里只做
+    "能解析成字符串列表就照收"，越界的 key 由 `notify_policy.scene_enabled` 忽略
+    （不在闭集里的 key 永远不会被查询，等价于"不存在"）。
+    空列表是**合法值**（三个场景全关），不能被误当成坏数据回落全开——所以只判
+    ``raw`` 是否为空串 / None，解析失败才回落。
+    """
+    if raw is None or raw == "":
+        return list(DEFAULT_NOTIFY_SCENES)
+    try:
+        result = json.loads(raw)
+    except (TypeError, ValueError):
+        return list(DEFAULT_NOTIFY_SCENES)
+    if not isinstance(result, list):
+        return list(DEFAULT_NOTIFY_SCENES)
+    return [str(m) for m in result]
+
+
 @dataclass(frozen=True)
 class Project:
     """一个项目（`project` 表一行）。
@@ -402,6 +440,9 @@ class Project:
     #: 项目二级导航启用的入口列表（迁移 0047，2026-12-07 扩为全部 16 入口）。
     #: 默认全 16 项；from_row 解析失败回落默认（与 AuditEntry 容忍坏 detail_json 同款）。
     enabled_modules: list[str] = field(default_factory=lambda: list(DEFAULT_NAV_MODULES))
+    #: 项目级消息推送场景开关（迁移 0048）：`NOTIFY_SCENES` 的子集，默认全开。
+    #: 只控制**是否推送**，不影响巡检执行与数据落库（报告、待办、告警照常生成）。
+    notify_scenes: list[str] = field(default_factory=lambda: list(DEFAULT_NOTIFY_SCENES))
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "Project":
@@ -432,6 +473,7 @@ class Project:
             created_at=row["created_at"] or "",
             updated_at=row["updated_at"] or "",
             enabled_modules=_parse_enabled_modules(_get("enabled_modules_json")),
+            notify_scenes=_parse_notify_scenes(_get("notify_scenes_json")),
         )
 
 

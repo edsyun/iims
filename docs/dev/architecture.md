@@ -234,6 +234,7 @@ iims_server/
 | `smtp_settings.py` | SMTP 配置的**纯函数**工具（收件人解析 / 表单校验 / 异常归类）：页面路由、CLI 与 `email_notify` 装载端共用同一份实现，防止口径漂移 |
 | `project_notify.py` | 飞书 + SMTP 双通道通知的**公共层**（`send_project_notice`）：轮次异常（`notify.py`）与运维待办（`ops_todo_notify.py`）共用；`send_project_notice` 可选收 `card` / `send_feishu_card`（给了卡片就走卡片通道） |
 | `feishu_card.py` | **飞书卡片构建层**（schema 2.0）：轮次异常 / 运维待办 / 数据对账三条链路的卡片统一在这里构建（不各自手拼 JSON）；`escape_md` 转义动态文本（防伪装加粗、误 @ 人）；只做呈现，**不取数、不发请求、不做敏感串识别** |
+| `notify_policy.py` | **推送场景开关判定层**（0048）：`scene_enabled(slug, scene, *, conn)` 读 `project.notify_scenes_json` 判断 `run_failure` / `ops_todo` / `sync_check` 三个场景是否推送。**fail-open**——查不到项目 / 坏 JSON / 列缺失 / 未知场景码一律放行；只做判定，**不发送、不改业务数据**（关开关不影响报告与待办落库） |
 | `ops_todo_notify.py` | 运维待办新行**通知编排**：聚合一条双通道推送、**只报忧**（自动关闭不通知）、12h 抑制**跨行继承**（新行继承同键上一行 `notified_at`）、发送失败不重试 |
 | `self_check.py` | 服务端**自监控**（0028）：每 5 分钟把库里已有的系统异常推一条飞书（env `IIMS_SELF_NOTIFY_WEBHOOK`，未配置降级纯落库）；`system_health` 每检查项一行 upsert（非追加型，不登记 retention）、per key 12h 抑制；**不走 Scope 体系**（系统级全表只读） |
 | `logging_setup.py` | 服务端运行日志的命名空间配置（**配置点只在 `_cmd_serve`**）；级别 / 文件环境变量与「凭据绝不进日志」红线见日志设计稿（子文档表） |

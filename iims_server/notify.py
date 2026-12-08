@@ -32,7 +32,7 @@ from datetime import datetime, timedelta
 
 from iims_server.core.share import send_feishu_card, send_feishu_webhook
 
-from . import email_notify, feishu_card, run_notice
+from . import email_notify, feishu_card, notify_policy, run_notice
 from .dao import inspection_runs as runs_dao
 from .dao import item_results as results_dao
 from .dao import projects as projects_dao
@@ -119,6 +119,15 @@ def _run_completed(run_id, *, conn, send, base_url) -> NotifyOutcome:
 
     slug = row["project_slug"]
     streak = runs_dao.consecutive_failures(internal_scope(), slug, run_id, conn=conn)
+
+    # 项目级推送开关（迁移 0048）：关掉「巡检异常」即不再推飞书与邮件，
+    # 但**不影响落库与报告**——轮次本身已经写完终态才走到这里。
+    if not notify_policy.scene_enabled(slug, "run_failure", conn=conn):
+        return NotifyOutcome(
+            sent=False,
+            reason="该项目已关闭「巡检异常」消息推送",
+            streak=streak,
+        )
 
     # 抑制窗口检查：同一项目在窗口内已有失败轮次且通知实际发出时，抑制本轮通知。
     # 发送失败（notified_at 为空）不据此抑制——否则持续故障 + 一次发送失败会导致长时间静默。
