@@ -43,8 +43,10 @@ from iims_server.core.db_models import DbInstance
 
 __all__ = [
     "EvidenceOutcome",
+    "RealSqlOutcome",
     "collect_evidence",
     "extract_tables",
+    "fetch_real_sql",
     "ident_ok",
     "summarize_explain",
 ]
@@ -189,6 +191,71 @@ def evidence_fingerprint(evidence: dict[str, Any]) -> str:
 
 
 # —— 编排层（唯一碰网络的部分）——
+
+
+@dataclass
+class RealSqlOutcome:
+    """一条 digest 的「真实 SQL」取数结果（2026-12-09，告警详情页按需查看）。"""
+
+    sql_text: str | None = None
+    source: str = ""
+    reason: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return bool(self.sql_text)
+
+
+def fetch_real_sql(instance: DbInstance, template: str, *, _connect=None) -> RealSqlOutcome:
+    """按 digest 模板取一条**可执行的真实 SQL**（参数已替换、带字面量）。
+
+    **为什么单独开一个入口**：采集侧存进快照的 ``sql_template`` 是 digest 归一模板
+    （``WHERE id = ?``）或 ``_shorten(..., 200)`` 截断版，处理人拿到手不能直接 EXPLAIN /
+    执行；``events_statements_history_long`` 里才有参数已替换的原文。诊断链路
+    （``collect_evidence``）一直在用它，这里把同一条取数路径**公开**出来，供告警详情页
+    「查看完整 SQL」按需调用——**同一份取数口径只此一处**（`_fetch_real_sql_mysql`），
+    页面不另写 SQL。
+
+    Args:
+        instance: core 模型（口令已解密，明文只活在本函数生命周期内）。
+        template: 快照里的 ``sql_template``（按 ``DIGEST_TEXT`` 精确匹配）。
+        _connect: 测试注入的连接工厂（离线）。
+
+    Returns:
+        ``RealSqlOutcome``：成功给 ``sql_text`` + ``source``（取自哪张 P_S 表）；
+        失败给中文 ``reason``（未开启 consumer / 无匹配 / 语句不可执行 / 连接失败）。
+        **绝不抛异常**——这是页面上的辅助信息，失败不该让详情页报错。
+    """
+    if not template:
+        return RealSqlOutcome(reason="该语句没有 digest 模板，无法回查原文")
+    if str(instance.kind).lower() == "doris":
+        # Doris 的 digest 缺失时快照里本来就是 audit_log 的 SQL 原文（AGENTS §4.1），
+        # 没有 P_S 可比对；「原文」即快照内容，这里如实说明而不去编一条查询。
+        return RealSqlOutcome(
+            reason="Doris 无 performance_schema：快照里的语句即审计日志原文（digest 缺失时），"
+                   "digest 存在时为归一模板，请直接使用页面上展示的 SQL"
+        )
+
+    diag_instance = replace(instance, timeout_seconds=SLOW_SQL_DIAG_QUERY_TIMEOUT_SECONDS)
+    conn = None
+    try:
+        conn = open_mysql_connection(diag_instance) if _connect is None else _connect(diag_instance)
+        cur = conn.cursor()
+        text, reason = _fetch_real_sql_mysql(cur, template)
+        if not text:
+            return RealSqlOutcome(reason=reason)
+        return RealSqlOutcome(
+            sql_text=text,
+            source="events_statements_history_long / events_statements_current",
+        )
+    except Exception as exc:  # noqa: BLE001 —— 辅助信息失败不外抛
+        return RealSqlOutcome(reason=f"连接实例失败：{exc.__class__.__name__}")
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def _fetch_real_sql_mysql(cur, template: str) -> tuple[str | None, str]:

@@ -300,3 +300,70 @@ def alert_slow_sql_diagnosis(
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "cached": cached_hit,
     }
+
+
+@router.get(
+    "/projects/{project_id}/alerts/{alert_id}/slow-sql-text",
+    dependencies=_REQUIRE_VIEW,
+)
+def alert_slow_sql_text(
+    request: Request,
+    project_id: str,
+    alert_id: int,
+    index: int = 0,
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+    scope: Scope = Depends(deps.get_scope),
+) -> dict:
+    """告警详情页「查看完整 SQL」：按 digest 回查 ``events_statements_history_long``。
+
+    **为什么需要这个端点**：快照里的 ``sql_template`` 是 digest 归一模板
+    （``WHERE id = ?``，采集侧还截断到 200 字），处理人拿到手既不能 EXPLAIN 也不能复现；
+    参数已替换的原文只存在于 ``performance_schema.events_statements_history_long``
+    （consumer 关闭时退 ``events_statements_current``）。这条路径与 AI 深度诊断的
+    证据采集**同一个实现**（`slow_sql_diagnostics.fetch_real_sql`），不另写 SQL。
+
+    **按需触发**：原文取数要连实例（毫秒级但仍是网络往返），所以不做进页面渲染，
+    只在该条语句被展开时由前端点按拉取——十行表格不会连十次库。
+
+    Args:
+        index: 快照条目下标（与页面 `enumerate` 一致）。闭集合校验：越界即中文原因。
+
+    Returns:
+        ``{"ok": bool, "sql": str, "source": str, "reason": str}``；任何失败都是
+        ``ok=False`` + 中文原因（**不抛 500**），页面折成一行提示。
+    """
+    record = records_dao.get_by_id(scope, conn, project_id, alert_id)
+    if record is None:
+        return {"ok": False, "reason": "告警不存在或已被清理"}
+    if record.metric not in (
+        "slow_sql_count", "slow_sql_max_ms",
+        "slow_sql_spike_digests", "slow_sql_exec_per_hour",
+    ):
+        return {"ok": False, "reason": "该告警不是慢 SQL 类指标"}
+
+    entries = snapshots_dao.get_snapshot(scope, conn, project_id, alert_id)
+    if not entries:
+        return {"ok": False, "reason": "该告警没有明细快照，无法定位语句"}
+    if not 0 <= index < len(entries):
+        return {"ok": False, "reason": f"语句序号越界（共 {len(entries)} 条）"}
+
+    template = str(entries[index].get("sql_template") or "")
+    inst_row, reason = _resolve_instance(scope, conn, project_id, record.ip)
+    if inst_row is None:
+        return {"ok": False, "reason": reason}
+    core_instance = _core_instance_of(inst_row, project_id)
+    if core_instance is None:
+        return {
+            "ok": False,
+            "reason": "密钥不可读（IIMS_SECRET_KEY_PATH 指向的密钥文件缺失或损坏），无法解密实例凭据",
+        }
+
+    outcome = slow_sql_diagnostics.fetch_real_sql(core_instance, template)
+    if not outcome.ok:
+        return {"ok": False, "sql": "", "source": "", "reason": outcome.reason}
+    return {
+        "ok": True,
+        "sql": outcome.sql_text or "",
+        "source": outcome.source,
+        "reason": "",
+    }
