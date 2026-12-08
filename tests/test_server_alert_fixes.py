@@ -455,7 +455,7 @@ class TestSlowSqlCountAlerts:
         assert grouped["level"] == "warning"
         assert {item["metric"] for item in grouped["items"]} == {
             "慢 SQL 条数（本轮明细）",
-            "慢 SQL 最慢耗时（毫秒；MySQL 为启动以来累计峰值）",
+            "慢 SQL 最慢耗时（毫秒；MySQL 取本轮新增峰值）",
         }
         assert "6 条" in {item["value"] for item in grouped["items"]}
 

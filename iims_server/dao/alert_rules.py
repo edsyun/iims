@@ -146,8 +146,8 @@ METRIC_LABELS: dict[str, str] = {
     "db_connections": "数据库连接数",
     "db_replication_lag": "主从延迟（秒）",
     "slow_sql_count": "慢 SQL 条数（本轮明细）",
-    # 口径写进中文名：MySQL 是启动以来累计峰值、Doris 是按天窗口峰值，不许抹平。
-    "slow_sql_max_ms": "慢 SQL 最慢耗时（毫秒；MySQL 为启动以来累计峰值）",
+    # 口径写进中文名：MySQL 只在本轮刷新峰值时产出（累计值不可直接用）、Doris 是窗口峰值。
+    "slow_sql_max_ms": "慢 SQL 最慢耗时（毫秒；MySQL 取本轮新增峰值）",
     "slow_sql_spike_digests": "慢 SQL 跨轮突增条数（命中突增的 digest 数）",
     "flink_lag_seconds": "Flink 消费延迟（秒）",
     "flink_binlog_days_left": "Flink binlog 余量（天，低于阈值告警）",

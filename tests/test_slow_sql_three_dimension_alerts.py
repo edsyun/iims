@@ -67,9 +67,11 @@ def _entries(*, count: int, max_ms: float, template: str = "SELECT slow") -> lis
     ]
 
 
-def _report(entries: list[SlowSqlEntry], *, name: str = INSTANCE_NAME) -> DbInspectionReport:
+def _report(
+    entries: list[SlowSqlEntry], *, name: str = INSTANCE_NAME, kind: str = "mysql",
+) -> DbInspectionReport:
     instance = CoreDbInstance(
-        name=name, kind="mysql", host=INSTANCE_HOST, port=INSTANCE_PORT,
+        name=name, kind=kind, host=INSTANCE_HOST, port=INSTANCE_PORT,
         timeout_seconds=5.0,
     )
     return DbInspectionReport(
@@ -174,10 +176,11 @@ class TestThresholdRegistration:
         assert rules_dao.max_threshold("slow_sql_spike_digests") == 100.0
 
     def test_labels_carry_caliber_note(self):
-        """MySQL 累计峰值口径必须写进中文名，不许抹平成「本轮最慢」。"""
+        """MySQL 的「本轮新增峰值」口径必须写进中文名，不许说成累计值。"""
         label = rules_dao.METRIC_LABELS["slow_sql_max_ms"]
         assert "毫秒" in label
-        assert "累计" in label
+        assert "本轮" in label
+        assert "累计" not in label
 
 
 # ---------------------------------------------------------------------------
@@ -240,6 +243,83 @@ class TestDimensionIndependence:
         assert "slow_sql_spike_digests" in by_metric
         assert by_metric["slow_sql_spike_digests"].value == 1.0
         assert by_metric["slow_sql_spike_digests"].level == "warning"
+
+
+# ---------------------------------------------------------------------------
+# 2b. MySQL 严重度：只在本轮刷新峰值时才报（路径 A）
+# ---------------------------------------------------------------------------
+
+
+class TestMysqlNewPeakSemantics:
+    """MySQL 的累计 MAX 只在跨轮变大时才等于「本轮窗口内最慢」。
+
+    Doris 的 `max_ms` 本就是窗口值，**不套**这条过滤（见
+    ``alert_engine._SLOW_SQL_METRICS`` 的注释）——两类库必须分别钉住。
+    """
+
+    def test_stale_peak_does_not_alert(self, server_conn, server_project):
+        """上轮已是 6000ms、本轮仍 6000ms → 本轮没有更慢的语句，不报严重度。"""
+        instance_id = _create_instance_row(server_conn, server_project.slug)
+        _seed_previous_round(
+            server_conn, server_project.slug, instance_id,
+            template="SELECT slow_0", count=6, max_ms=6000.0,
+        )
+        triggers = alert_engine.check_db_alerts(
+            SCOPE, server_conn, server_project.slug,
+            _report(_entries(count=6, max_ms=6000.0)),
+        )
+        assert "slow_sql_max_ms" not in {t.metric for t in triggers}
+
+    def test_new_peak_alerts(self, server_conn, server_project):
+        """上轮 4000ms → 本轮 6000ms：峰值在本轮被刷新，就是本轮最慢。"""
+        instance_id = _create_instance_row(server_conn, server_project.slug)
+        _seed_previous_round(
+            server_conn, server_project.slug, instance_id,
+            template="SELECT slow_0", count=6, max_ms=4000.0,
+        )
+        triggers = alert_engine.check_db_alerts(
+            SCOPE, server_conn, server_project.slug,
+            _report(_entries(count=6, max_ms=6000.0)),
+        )
+        by_metric = {t.metric: t for t in triggers}
+        assert by_metric["slow_sql_max_ms"].value == 6000.0
+        assert by_metric["slow_sql_max_ms"].level == "critical"
+
+    def test_lower_than_previous_treated_as_baseline_reset(
+        self, server_conn, server_project
+    ):
+        """本轮 6000ms < 上轮 8000ms：实例重启 / digest 表被 truncate，基线失效 → 照报。"""
+        instance_id = _create_instance_row(server_conn, server_project.slug)
+        _seed_previous_round(
+            server_conn, server_project.slug, instance_id,
+            template="SELECT slow_0", count=6, max_ms=8000.0,
+        )
+        triggers = alert_engine.check_db_alerts(
+            SCOPE, server_conn, server_project.slug,
+            _report(_entries(count=6, max_ms=6000.0)),
+        )
+        assert "slow_sql_max_ms" in {t.metric for t in triggers}
+
+    def test_doris_window_value_is_not_filtered(self, server_conn, server_project):
+        """Doris 每轮都是窗口值：即便与上轮同值也必须照报，否则真实劣化被吞。"""
+        instance_id = _create_instance_row(server_conn, server_project.slug)
+        _seed_previous_round(
+            server_conn, server_project.slug, instance_id,
+            template="SELECT slow_0", count=6, max_ms=6000.0,
+        )
+        triggers = alert_engine.check_db_alerts(
+            SCOPE, server_conn, server_project.slug,
+            _report(_entries(count=6, max_ms=6000.0), kind="doris"),
+        )
+        assert "slow_sql_max_ms" in {t.metric for t in triggers}
+
+    def test_no_baseline_still_alerts(self, server_conn, server_project):
+        """无上轮记录（首轮 / 新 digest）：放行并报，宁可多报一次也不吞首现尖峰。"""
+        triggers = alert_engine.check_db_alerts(
+            SCOPE, server_conn, server_project.slug,
+            _report(_entries(count=6, max_ms=6000.0)),
+        )
+        assert "slow_sql_max_ms" in {t.metric for t in triggers}
 
 
 # ---------------------------------------------------------------------------
@@ -342,7 +422,7 @@ class TestSuppression:
         assert result["notified"] == 2
         assert len(calls) == 1
         metrics = {item["metric"] for item in calls[0]["items"]}
-        assert "慢 SQL 最慢耗时（毫秒；MySQL 为启动以来累计峰值）" not in metrics
+        assert "慢 SQL 最慢耗时（毫秒；MySQL 取本轮新增峰值）" not in metrics
         assert metrics == {
             "慢 SQL 条数（本轮明细）",
             "慢 SQL 跨轮突增条数（命中突增的 digest 数）",
