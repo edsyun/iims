@@ -20,6 +20,7 @@ import logging
 import sqlite3
 from dataclasses import dataclass, field, replace
 
+from iims_server.core.share import send_feishu_card as core_send_feishu_card
 from iims_server.core.share import send_feishu_webhook
 
 from . import secretstore
@@ -97,6 +98,8 @@ def send_project_notice(
     html_body: str,
     send_feishu=None,
     send_email=None,
+    card: dict | None = None,
+    send_feishu_card=None,
 ) -> ProjectNoticeOutcome:
     """向项目的飞书 webhook 与 SMTP 收件人**各发一次**同一条通知。
 
@@ -104,6 +107,11 @@ def send_project_notice(
     ``send_feishu(webhook_url, text)`` / ``send_email(config, subject, html_body)``
     供测试注入（生产路径走 `core.share.send_feishu_webhook` 与
     `email_notify.send_plain_notice`）。**任何异常都在这里收敛**，绝不外抛。
+
+    Args:
+        card: 可选的飞书卡片（``dict``）。给了就发卡片，给了 ``send_feishu_card``
+            就走它（测试注入点）；卡片**构建失败或发送失败不回退重投**——
+            已提交的请求不重复投递，避免群里出现两条。
     """
     outcome = ProjectNoticeOutcome()
     reasons: list[str] = []
@@ -113,6 +121,10 @@ def send_project_notice(
         webhook, reason = decrypt_webhook(slug, conn=conn)
         if not webhook:
             reasons.append(f"飞书：{reason}")
+        elif card is not None:
+            sender = send_feishu_card or core_send_feishu_card
+            sender(webhook, card)
+            outcome = replace(outcome, feishu_sent=True)
         else:
             sender = send_feishu or send_feishu_webhook
             sender(webhook, text)

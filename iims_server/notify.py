@@ -32,7 +32,7 @@ from datetime import datetime, timedelta
 
 from iims_server.core.share import send_feishu_card, send_feishu_webhook
 
-from . import email_notify, run_notice
+from . import email_notify, feishu_card, run_notice
 from .dao import inspection_runs as runs_dao
 from .dao import item_results as results_dao
 from .dao import projects as projects_dao
@@ -243,17 +243,73 @@ def _failure_summary(row, *, streak: int, conn: sqlite3.Connection) -> tuple[str
     )
 
 
-def _build_run_card(headline: str, lines: list[str], link: str) -> dict:
-    return {
-        "header": {"template": "red", "title": {"tag": "plain_text", "content": headline}},
-        "elements": [
-            {"tag": "div", "text": {"tag": "plain_text", "content": "\n".join(lines)}},
-            {"tag": "action", "actions": [{
-                "tag": "button", "type": "primary", "url": link,
-                "text": {"tag": "plain_text", "content": "查看本轮报告"},
-            }]},
-        ],
-    }
+def _build_run_card(headline: str, lines: list[str], link: str, *,
+                    failures: list[dict] | None = None, total: int = 0) -> dict:
+    """巡检轮次异常卡：标题给结论，正文分区列失败项，报告入口做成按钮。
+
+    Args:
+        headline: 首屏结论（与纯文本首行同源）。
+        lines: 纯文本摘要行，用于取副标题（轮次与开始时间）。
+        link: 报告预览绝对地址；为空则不渲染按钮。
+        failures: 结构化失败项；``None`` 时从 ``lines`` 还原（兼容旧调用方）。
+        total: 失败项总数；用于"另有 N 项未展开"。
+    """
+    if failures is None:
+        failures = _summary_failure_items(lines)
+    if not total:
+        total = _summary_failure_total(lines)
+    extra = f"另有 {total - len(failures)} 项未展开" if total > len(failures) else ""
+    if not failures:
+        extra = "本轮异常，未取得可展示的 HTTP / 数据库失败明细"
+    return feishu_card.failure_items_card(
+        title=headline,
+        subtitle=_summary_subtitle(lines),
+        failures=failures,
+        extra=extra,
+        button_label="查看本轮报告",
+        button_url=link,
+        footer="此消息由 IIMS 自动发送，请勿直接回复。",
+    )
+
+
+def _summary_subtitle(lines: list[str]) -> str:
+    """从文本摘要里取"轮次 #N ｜开始 时间"这一行做卡片副标题。"""
+    for line in lines:
+        if line.startswith("轮次 #"):
+            return line
+    return ""
+
+
+def _summary_failure_items(lines: list[str]) -> list[dict]:
+    """从文本摘要的"• 类型 · 名字 — 原因"行还原结构化失败项。
+
+    **为什么不直接重算**：摘要与卡片必须同源（同一批失败项、同一套转义与限长）。
+    重算一次会出现"卡片比正文多一项"这类不一致；这里从已生成的摘要行还原，
+    保证两条通道看到的是同一份结论。
+    """
+    items: list[dict] = []
+    for line in lines:
+        if not line.startswith("• "):
+            continue
+        body = line[2:]
+        kind, _, rest = body.partition(" · ")
+        name, _, reason = rest.partition(" — ")
+        items.append({
+            "kind": "http" if kind == "HTTP" else "db",
+            "name": name,
+            "reason": reason,
+        })
+    return items
+
+
+def _summary_failure_total(lines: list[str]) -> int:
+    """从"HTTP / 数据库检查失败 N 项"这一行取失败总数。"""
+    for line in lines:
+        if line.startswith("HTTP / 数据库检查失败 "):
+            digits = "".join(char for char in line if char.isdigit())
+            return int(digits) if digits else 0
+    return 0
+
 
 
 def _send_run_feishu(webhook, row, *, streak, conn, base_url, send) -> None:
@@ -261,7 +317,10 @@ def _send_run_feishu(webhook, row, *, streak, conn, base_url, send) -> None:
     link = run_notice.absolute_link(run_notice.preview_path(row), base_url)
     if link and send is None and os.environ.get(FEISHU_RUN_FORMAT_ENV, "").strip() == "card":
         try:
-            card = _build_run_card(headline, lines, link)
+            failures, total = run_notice.build_failure_items(
+                results_dao.list_for_run(int(row["id"]), conn=conn)
+            )
+            card = _build_run_card(headline, lines, link, failures=failures, total=total)
         except (TypeError, ValueError) as exc:
             _logger.warning("轮次 #%s 飞书卡片构建失败：%s", row["id"], type(exc).__name__)
         else:

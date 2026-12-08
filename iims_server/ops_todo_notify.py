@@ -33,6 +33,7 @@ SUPPRESS_WINDOW = timedelta(hours=12)
 
 #: 报告/页面链接前缀（与 `notify.py` 同一环境变量，引用其常量避免第二处字面量）。
 from .notify import BASE_URL_ENV  # noqa: E402
+from .notify import FEISHU_RUN_FORMAT_ENV as FEISHU_FORMAT_ENV  # noqa: E402
 
 
 def _moment(now: datetime | None) -> datetime:
@@ -50,6 +51,7 @@ def notify_new_todos(
     base_url: str | None = None,
     send_feishu=None,
     send_email=None,
+    send_feishu_card=None,
 ) -> dict:
     """把本轮**新插入**的待办行合成一条双通道通知（聚合一条，不逐行刷屏）。
 
@@ -58,6 +60,8 @@ def notify_new_todos(
             ``id / source_kind / source_key / detail / notified_at``）。
         base_url: 链接前缀；``None`` = 读 ``IIMS_BASE_URL``，再留空则用相对路径
             （仅用于待办通知）。
+        send_feishu_card: 飞书卡片发送器注入点（测试用）；生产路径由
+            `project_notify.send_project_notice` 走 `core.share.send_feishu_card`。
 
     Returns:
         {"candidates": int, "suppressed": int, "notified": int, "sent": bool}
@@ -83,6 +87,7 @@ def notify_new_todos(
         f"/projects/{project_id}/todos"
     lines = [f"【运维待办】{project_name}：{len(candidates)} 项新异常待处理"]
     html_items: list[str] = []
+    card_items: list[dict] = []
     for row in candidates:
         kind_label = row.get("kind_label") or row["source_kind"]
         detail = row.get("detail") or ""
@@ -93,6 +98,11 @@ def notify_new_todos(
             f"<li>{kind_label}「{row['source_key']}」巡检异常"
             + (f"：{escaped_detail}" if detail else "") + "</li>"
         )
+        card_items.append({
+            "kind": kind_label,
+            "name": str(row["source_key"]),
+            "reason": str(detail),
+        })
     lines.append(f"处理入口：{todo_link}")
 
     text = "\n".join(lines)
@@ -105,6 +115,23 @@ def notify_new_todos(
         f"（轮次 #{run_id}），请勿直接回复。</p>"
     )
 
+    # 卡片只在部署显式开启且有**绝对可点击地址**时发；否则走纯文本。
+    # 相对路径在群里点不开，不发卡片。
+    card = None
+    card_sender = None
+    if base and os.environ.get(FEISHU_FORMAT_ENV, "").strip() == "card":
+        from . import feishu_card
+
+        card = feishu_card.todo_card(
+            title=f"{project_name} · 运维待办",
+            subtitle=f"{len(candidates)} 项新异常待处理 ｜ 轮次 #{run_id}",
+            items=card_items,
+            button_label="前往运维待办",
+            button_url=todo_link,
+            footer="此消息由 IIMS 自动发送，请勿直接回复。",
+        )
+        card_sender = send_feishu_card
+
     outcome = project_notify.send_project_notice(
         project_id,
         conn=conn,
@@ -113,6 +140,8 @@ def notify_new_todos(
         html_body=html_body,
         send_feishu=send_feishu,
         send_email=send_email,
+        card=card,
+        send_feishu_card=card_sender,
     )
     if outcome.sent:
         result["sent"] = True

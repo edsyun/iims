@@ -18,6 +18,10 @@ services:
       # **静默无效**（改了没反应，最难查）。
       IIMS_CONTEXT_PATH: ${IIMS_CONTEXT_PATH-/iims}
       IIMS_BASE_URL: ${IIMS_BASE_URL-}
+      # 飞书消息格式：text（默认，纯文本）/ card（互动卡片）。
+      # card 还需要 IIMS_BASE_URL 是**对外可访问的绝对地址**——否则没有按钮
+      # （相对路径在群里点不开），自动降级为纯文本。卡片结构见
+      # docs/designs/2026-12-08-feishu-card-design.md。
       IIMS_FEISHU_RUN_FORMAT: ${IIMS_FEISHU_RUN_FORMAT-text}
       TZ: Asia/Shanghai
       IIMS_COOKIE_SECURE: ${IIMS_COOKIE_SECURE-0}

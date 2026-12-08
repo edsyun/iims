@@ -752,3 +752,73 @@ class TestNotifyNewTodos:
                 sent=True),
         )
         assert result4["notified"] == 1 and len(feishu_calls) == 1
+
+    def test_card_format_sends_one_card_when_switch_is_on(
+        self, server_conn, server_project, monkeypatch,
+    ):
+        """开关打开 + 有绝对地址 ⇒ 发一条**卡片**（不再发纯文本）。"""
+        self._configure_channels(server_conn, server_project)
+        monkeypatch.setenv(
+            ops_todo_notify.FEISHU_FORMAT_ENV, "card",
+        )
+        report = _ok_report([_fail_check("门户", "超时"), _fail_check("接口", "500")])
+        _, created = self._run_sync(server_conn, server_project, report, 1)
+
+        cards: list[dict] = []
+        texts: list[str] = []
+        result = ops_todo_notify.notify_new_todos(
+            server_conn, server_project.slug, "演示项目", created, run_id=1,
+            base_url="https://iims.example",
+            send_feishu=lambda url, text: texts.append(text),
+            send_feishu_card=lambda url, card: cards.append(card),
+            send_email=lambda config, subject, html: email_notify.EmailNotifyOutcome(
+                sent=True),
+        )
+        assert result["sent"] and len(cards) == 1 and texts == []
+        card = cards[0]
+        assert card["header"]["title"]["content"] == "演示项目 · 运维待办"
+        content = "\n".join(
+            element.get("content", "") for element in card["body"]["elements"]
+            if element.get("tag") == "markdown"
+        )
+        assert "门户" in content and "接口" in content
+        buttons = [e for e in card["body"]["elements"] if e.get("tag") == "button"]
+        assert buttons[0]["behaviors"][0]["default_url"] == (
+            f"https://iims.example/projects/{server_project.slug}/todos"
+        )
+
+    def test_card_needs_absolute_base_url(self, server_conn, server_project, monkeypatch):
+        """没有绝对地址 ⇒ 不发卡片（相对路径在群里点不开），走纯文本。"""
+        self._configure_channels(server_conn, server_project)
+        monkeypatch.setenv(ops_todo_notify.FEISHU_FORMAT_ENV, "card")
+        report = _ok_report([_fail_check("门户", "超时")])
+        _, created = self._run_sync(server_conn, server_project, report, 1)
+
+        cards: list[dict] = []
+        texts: list[str] = []
+        ops_todo_notify.notify_new_todos(
+            server_conn, server_project.slug, "演示项目", created, run_id=1,
+            base_url="",
+            send_feishu=lambda url, text: texts.append(text),
+            send_feishu_card=lambda url, card: cards.append(card),
+        )
+        assert cards == [] and len(texts) == 1
+        assert "/todos" in texts[0]
+
+    def test_card_switch_off_keeps_plain_text(self, server_conn, server_project, monkeypatch):
+        """默认（开关未开）⇒ 纯文本，行为不变。"""
+        self._configure_channels(server_conn, server_project)
+        monkeypatch.delenv(ops_todo_notify.FEISHU_FORMAT_ENV, raising=False)
+        report = _ok_report([_fail_check("门户", "超时")])
+        _, created = self._run_sync(server_conn, server_project, report, 1)
+
+        cards: list[dict] = []
+        texts: list[str] = []
+        ops_todo_notify.notify_new_todos(
+            server_conn, server_project.slug, "演示项目", created, run_id=1,
+            base_url="https://iims.example",
+            send_feishu=lambda url, text: texts.append(text),
+            send_feishu_card=lambda url, card: cards.append(card),
+        )
+        assert cards == [] and len(texts) == 1
+        assert "【运维待办】" in texts[0]

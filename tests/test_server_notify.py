@@ -209,7 +209,9 @@ def test_round_card_and_smtp_share_summary_and_suppression(world, monkeypatch):
     assert str(mails[0]["Subject"]) == f"【IIMS 告警】{headline}"
     html = mails[0].get_body(preferencelist=("html",)).get_content()
     link = f"https://iims.example/iims/runs/{run_id}/report/preview"
-    assert card["elements"][1]["actions"][0]["url"] == link
+    # schema 2.0：按钮在 card.body.elements 里，用 behaviors.open_url 跳地址。
+    buttons = [e for e in card["body"]["elements"] if e["tag"] == "button"]
+    assert buttons[0]["behaviors"][0]["default_url"] == link
     assert link in html and "门户-0" in html and "门户-1" in html
 
     second_id = _seed_run(conn, project, user, status="fail")
@@ -250,15 +252,20 @@ def test_card_puts_failures_first_and_opens_the_current_report(world, monkeypatc
     webhook, card = cards[0]
     assert webhook == _WEBHOOK
     assert card["header"]["title"]["content"] == "通知项目 · 巡检异常｜4 项失败 · 连续 4 轮"
-    body = card["elements"][0]["text"]
-    assert body["tag"] == "plain_text"
-    assert sum(line.startswith("•") for line in body["content"].splitlines()) == 3
-    for text in ("订单网关 — 检查失败（HTTP 503）", "认证失败", "支付接口 — 请求超时", "另有 1 项"):
-        assert text in body["content"]
+    elements = card["body"]["elements"]
+    body = elements[0]
+    assert body["tag"] == "markdown"
+    content = body["content"]
+    assert sum(line.startswith("**") for line in content.splitlines()) == 3
+    whole = "\n".join(
+        element.get("content", "") for element in elements if element["tag"] == "markdown"
+    )
+    for text in ("订单网关", "认证失败", "支付接口", "请求超时", "另有 1 项"):
+        assert text in whole
     for text in ("超出上限", "正常项", "预警项", "secret", "internal"):
-        assert text not in body["content"]
-    button = card["elements"][1]["actions"][0]
-    assert button["url"] == f"https://iims.example/iims/runs/{run_id}/report/preview"
+        assert text not in whole
+    button = [e for e in elements if e["tag"] == "button"][0]
+    assert button["behaviors"][0]["default_url"] == f"https://iims.example/iims/runs/{run_id}/report/preview"
     assert button["text"]["content"] == "查看本轮报告"
 
 

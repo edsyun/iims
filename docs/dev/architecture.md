@@ -232,7 +232,8 @@ iims_server/
 | `retention.py` | **分级保留清理（B4）**：`metric_timeseries` / `host_metrics` / `slow_sql_history` / `flink_*` / `zk_metrics` / `rocketmq_*` / `k8s_check` / `k8s_metrics` 90 天、`alert_records` / `inspection_run` 180 天、`audit_log` 365 天；每天凌晨 2:30 由 scheduler cron 触发，每批逐批提交（WAL 防长锁）并写一条无操作者审计。**新增「每轮写一行」的追加型表必须进 `_TABLES`**，漏登记就是只增不减 |
 | `email_notify.py` | **SMTP 邮件通知**：复用飞书通知策略框架（只报忧 + 去重 + 连续失败升级）；SMTP 密码是项目级密文（AAD = slug），解密后只在内存用一次；发送失败绝不影响巡检 |
 | `smtp_settings.py` | SMTP 配置的**纯函数**工具（收件人解析 / 表单校验 / 异常归类）：页面路由、CLI 与 `email_notify` 装载端共用同一份实现，防止口径漂移 |
-| `project_notify.py` | 飞书 + SMTP 双通道通知的**公共层**（`send_project_notice`）：轮次异常（`notify.py`）与运维待办（`ops_todo_notify.py`）共用 |
+| `project_notify.py` | 飞书 + SMTP 双通道通知的**公共层**（`send_project_notice`）：轮次异常（`notify.py`）与运维待办（`ops_todo_notify.py`）共用；`send_project_notice` 可选收 `card` / `send_feishu_card`（给了卡片就走卡片通道） |
+| `feishu_card.py` | **飞书卡片构建层**（schema 2.0）：轮次异常 / 运维待办 / 数据对账三条链路的卡片统一在这里构建（不各自手拼 JSON）；`escape_md` 转义动态文本（防伪装加粗、误 @ 人）；只做呈现，**不取数、不发请求、不做敏感串识别** |
 | `ops_todo_notify.py` | 运维待办新行**通知编排**：聚合一条双通道推送、**只报忧**（自动关闭不通知）、12h 抑制**跨行继承**（新行继承同键上一行 `notified_at`）、发送失败不重试 |
 | `self_check.py` | 服务端**自监控**（0028）：每 5 分钟把库里已有的系统异常推一条飞书（env `IIMS_SELF_NOTIFY_WEBHOOK`，未配置降级纯落库）；`system_health` 每检查项一行 upsert（非追加型，不登记 retention）、per key 12h 抑制；**不走 Scope 体系**（系统级全表只读） |
 | `logging_setup.py` | 服务端运行日志的命名空间配置（**配置点只在 `_cmd_serve`**）；级别 / 文件环境变量与「凭据绝不进日志」红线见日志设计稿（子文档表） |

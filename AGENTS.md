@@ -194,6 +194,18 @@ fail，中间有 `ok`/`stopped`/`skipped` 就中断）。同项目上一次失�
 卡片请求发出后不换格式重投，飞书失败不阻断邮件。飞书、轮次邮件和站内系统消息复用
 `run_notice.py` 的失败摘要；站内仅展示有权访问的项目最近轮次，且不受外部通知抑制影响。
 `IIMS_BASE_URL` 决定外部通知链接前缀（外部轮次和阈值告警无合法绝对地址时不挂链接）。
+
+**飞书卡片统一走 `feishu_card.py`**（2026-12-08）：用飞书官方当前的 **schema 2.0**
+（`card.schema="2.0"`，元素在 `card.body.elements`，按钮用 `behaviors.open_url`；
+2.0 需客户端 ≥ 7.20，元素只用 `markdown`/`hr`/`button` 三个基础组件）。
+三条通知链路的卡片由该层统一构建，**不各自手拼 JSON**：
+- 巡检轮次异常 → `feishu_card.failure_items_card`（红头、失败项逐条、报告预览按钮）
+- 运维待办 → `feishu_card.todo_card`（橙头、待办逐条、待办页按钮）
+- 数据对账 → 复用 `feishu_card.todo_card`（橙头、对账页按钮）
+卡片**只在 `IIMS_FEISHU_RUN_FORMAT=card` 且有合法绝对地址时发**；相对路径在群里点不开，
+一律降级为纯文本。动态文本必须先过 `feishu_card.escape_md`（转义 `*`、`<at>` 等，
+防伪装加粗与误 @ 人）；敏感信息过滤责任在调用方（`run_notice._safe_label`），
+卡片层**不自行识别**（两处口径会漂移）。卡片构建/发送失败**不回退重投**。
 监控页 / 项目页有「发送测试通知」按钮（`POST /projects/{id}/webhook/test` 与
 `POST /projects/{id}/smtp/test`，均 `EDIT_PROJECT`）——
 通知只在异常时才发，配错的 webhook / SMTP 平时看不出来，所以要能当场验证；

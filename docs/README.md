@@ -32,5 +32,6 @@
 | 查线上部署与升级 | [`dev/prod-deploy.md`](dev/prod-deploy.md) / [`dev/prod-release-update.md`](dev/prod-release-update.md) |
 | 了解 M1 组合鉴别 / M2 职责分离 | 根 `AGENTS.md` 文档表 → `docs/designs/2026-12-01-*-design.md` |
 | 配置飞书巡检异常通知 | [`飞书巡检轮次异常通知优化设计`](designs/2026-12-07-feishu-inspection-notify-design.md) |
+| 改飞书消息样式 / 卡片 | [`飞书消息卡片化与样式优化设计`](designs/2026-12-08-feishu-card-design.md) |
 | 对仓库代码提问（本地 RAG） | [`deploy/kb/README.md`](../deploy/kb/README.md) → [`dev/kb-index.md`](dev/kb-index.md) |
 | 追查"阈值定义≠生效"这类 PoC 结论 | [`poc/`](poc/) |
