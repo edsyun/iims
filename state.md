@@ -3,6 +3,33 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
+## 当前工作树交接 · 2026-12-08（22:00，慢 SQL 排除事务控制语句，MR 待合并）
+
+- **分支／基线**：`feat/slow-sql-exclude-transaction-templates`（自 `develop` @`3dc496e9` 切出）。
+- **背景**：现场实例 TopN 被 `COMMIT`（1669 万次 / 最慢 32.1s）与 `START TRANSACTION`
+  （1386 万次 / 1.2s）霸榜——事务控制语句不是业务 SQL（无法建索引 / 改写），靠
+  `MAX_TIMER_WAIT` 累计口径长期挂红，挤掉真实业务慢 SQL 的 TopN 名额。
+- **改动（配置化排除清单 `DB_SLOW_SQL_EXCLUDE_TEMPLATES`，零迁移）**：
+  - `core/config.py`：新增清单常量（COMMIT / START TRANSACTION / BEGIN / ROLLBACK），
+    唯一来源，要再排除其他模板只改这一处。
+  - `core/db_checkers`：`_SLOW_SQL_EXCLUDE_CLAUSE`（**内联字面量**，不加占位符——
+    既有测试按位置断言参数）拼进 `_DIGEST_SCAN_SQL` 与 `_SLOW_SQL_TOP_SQL` 两条 SQL，
+    计数与明细同滤，「慢SQL N 条」与明细条数口径一致。
+  - `dao/slow_sql_history`：归档写入、远期表查（项目级/单实例，`UPPER(sql_digest) NOT IN`）、
+    近期 detail_json 回退**三条路径**都过滤——只改采集的话存量归档还会霸榜最多 30 天。
+- **关键口径**：`Slow_queries` 全局计数器**不排除**（MySQL 自己会计入慢 COMMIT，
+  它是 I/O 压力独立证据源）；Doris 天然无事务语句（audit_log 只记 `is_query=1`），
+  清单对 Doris 无感；模板比较按**全等**（大写归一），不做 LIKE / 前缀，不误伤业务 SQL。
+- **测试**：`test_db_checkers` 增排除断言（子句进两条 SQL、参数位置不变、明细只剩业务 SQL）；
+  `test_server_slow_sql_history` 增 `TestExcludeTemplates` 4 条（归档 / 远期表查 / 单实例 /
+  近期回退，含小写存量）；慢 SQL 相关 12 文件 **362 passed**；Ruff 干净
+  （全仓 6 处既有告警均在未改动文件）。
+- **注意**：全量 `pytest tests/` 在本机沙箱跑出数千 ERROR 是**环境问题**
+  （git stash 基线对照确认），相关子集单跑全绿；跑测试用
+  `--basetemp=<项目内目录>` 绕开系统临时目录的沙箱代理。
+- **生产提示**：排除只清「展示噪声」，32.1s 的 COMMIT 尖峰本身是 redo / binlog
+  fsync 压力信号，需另行核对 `innodb_flush_log_at_trx_commit` / `sync_binlog` / 磁盘 util。
+
 ## 当前工作树交接 · 2026-12-08（17:30，慢 SQL 第四维「速率」待提交）
 
 - **分支／基线**：`develop` / `d9075d10`（路径 A 已推送）。
@@ -225,9 +252,9 @@
 
 以下为原交接历史，不代表上述工作树的实时状态。
 
-- **最后更新**：2026-12-08 17:29（自动）
+- **最后更新**：2026-12-08 22:16（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`0dd31ba3`（`origin/develop` = `d9075d10`；自动同步于 2026-12-08 17:29）
+- **HEAD / 远端**：`1cb5567c`（`origin/develop` = `3dc496e9`；自动同步于 2026-12-08 22:16）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状

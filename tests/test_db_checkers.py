@@ -1095,6 +1095,50 @@ def test_mysql_slow_sql_unreadable_threshold_falls_back():
 # ---------- MySQL 慢 SQL TopN 明细 ----------
 
 
+def test_mysql_slow_sql_excludes_transaction_control_templates():
+    """事务控制语句（COMMIT / START TRANSACTION 等）不进计数与明细。
+
+    现场实例：COMMIT 执行 1669 万次、最慢 32.1s，靠 MAX_TIMER_WAIT 累计口径
+    长期霸榜 TopN——它们不是业务查询（无法建索引 / 改写），必须在**两条** digest
+    查询里一并排除：只排明细不排计数，会出现「慢SQL N 条」与明细条数不一致。
+    参数位置不能错位：排除子句是内联字面量，阈值 / 窗口起点 / 条数上限仍按
+    原顺序占位（既有用例按位置断言参数）。
+    """
+    seen: list = []
+
+    def handler(sql, params):
+        seen.append((str(sql), params))
+        return _slow_sql_handler(
+            count=2,
+            rows=[_slow_sql_row("SELECT * FROM orders WHERE status = ?",
+                                avg_ps=2.0e12, max_ps=4.2e12)],
+        )(sql, params)
+
+    check = _run_slow_sql(handler)
+
+    digest_calls = [
+        s for (s, _p) in seen
+        if "events_statements_summary_by_digest" in s.lower()
+    ]
+    assert digest_calls, "应发起 digest 查询"
+    for sql_text in digest_calls:
+        assert "digest_text not in ('commit', 'start transaction', 'begin', 'rollback')" \
+            in " ".join(sql_text.lower().split()), (
+            f"计数与明细查询都必须携带排除子句：{sql_text}"
+        )
+    # 明细参数顺序不变：阈值、窗口起点、条数上限（排除子句不占位）
+    detail_calls = [
+        (s, p) for (s, p) in seen
+        if "events_statements_summary_by_digest" in s.lower()
+        and "count(*)" not in s.lower()
+    ]
+    assert detail_calls and len(detail_calls[0][1]) == 3, "排除子句不得新增占位符"
+    # 采集侧不返回排除模板，明细自然只有业务 SQL
+    assert [e.sql_template for e in check.slow_queries] == [
+        "SELECT * FROM orders WHERE status = ?"
+    ]
+
+
 def test_mysql_slow_sql_topn_detail_fields():
     handler = _slow_sql_handler(
         count=5,
