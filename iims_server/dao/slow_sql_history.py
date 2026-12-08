@@ -22,6 +22,7 @@ import sqlite3
 from datetime import datetime, timedelta
 from typing import Any
 
+from ..core.config import DB_SLOW_SQL_EXCLUDE_TEMPLATES
 from .scope import Scope
 
 __all__ = [
@@ -30,6 +31,20 @@ __all__ = [
     "list_by_instance",
     "trend_for_digest",
 ]
+
+
+#: 排除模板的快速判别集合（大写归一；digest 模板本就无参数、归一为大写）。
+#: 展示侧过滤与采集侧（``db_checkers._SLOW_SQL_EXCLUDE_CLAUSE``）同一份清单
+#: （``config.DB_SLOW_SQL_EXCLUDE_TEMPLATES``），确保新轮次与 30 天历史口径一致：
+#: 只改采集不改展示，存量归档里的 COMMIT / START TRANSACTION 还会在页面上
+#: 霸榜最多 30 天（归档保留期）。模板文本两侧都按**全等**比较，不做前缀 /
+#: LIKE 匹配，避免误伤带同名前缀的业务语句。
+_EXCLUDE_TEMPLATES = frozenset(t.strip().upper() for t in DB_SLOW_SQL_EXCLUDE_TEMPLATES)
+
+
+def _is_excluded_template(sql: Any) -> bool:
+    """该慢 SQL 模板是否在采集排除清单里（事务控制语句，非业务查询）。"""
+    return str(sql or "").strip().upper() in _EXCLUDE_TEMPLATES
 
 
 def archive_entries(
@@ -74,6 +89,11 @@ def archive_entries(
             continue
         for entry in (detail.get("slow_queries") or []):
             sql_template_raw = entry.get("sql_template", "")
+            # 排除清单内的模板（COMMIT / BEGIN 等事务控制语句）不落历史表：
+            # 采集侧已不采它们，归档同样过滤；万一老版本采集轮次的 detail_json
+            # 里还带着（升级窗口期），也不会把噪声写进 30 天保留的归档。
+            if _is_excluded_template(sql_template_raw):
+                continue
             # sql_digest: 完整归一化 SQL（不做截断）
             sql_digest = sql_template_raw
             # sql_template: ≤200 字符截断版（用于列表展示）
@@ -272,6 +292,11 @@ def _recent_entries(
             if instance_id and inst.get("id") != instance_id:
                 continue
             for entry in (detail.get("slow_queries") or []):
+                # 排除清单内的模板（COMMIT / BEGIN 等事务控制语句）不进历史表：
+                # 采集侧已不采它们，这里同步过滤让口径一致；老轮次归档的存量
+                # 也一并滤掉，避免它们在页面上继续霸榜到 30 天保留期结束。
+                if _is_excluded_template(entry.get("sql_template")):
+                    continue
                 entries.append({
                     "run_id": run_id,
                     "instance_id": inst.get("id"),
@@ -304,12 +329,18 @@ def _recent_entries(
 def _archived_entries(
     project_id: str, cutoff: str, conn: sqlite3.Connection
 ) -> list[dict[str, Any]]:
-    """从 `slow_sql_history` 表查询远期数据，补 ``instance_name``。"""
+    """从 `slow_sql_history` 表查询远期数据，补 ``instance_name``。
+
+    排除清单内的模板（事务控制语句）在 SQL 里用 ``UPPER(sql_digest) NOT IN``
+    滤掉——老数据在 ``DB_SLOW_SQL_EXCLUDE_TEMPLATES`` 出现前就已归档，存量行
+    不会自愈，必须查询侧过滤。
+    """
     rows = conn.execute(
         "SELECT * FROM slow_sql_history "
         "WHERE project_id = ? AND collected_at >= ? "
+        f"AND UPPER(sql_digest) NOT IN ({_exclude_placeholders()}) "
         "ORDER BY collected_at DESC",
-        (project_id, cutoff),
+        (project_id, cutoff, *_EXCLUDE_TEMPLATES),
     ).fetchall()
     entries = [dict(r) for r in rows]
     # 历史表没有存 instance_name，按 instance_id 一次性回填（一次查询，O(实例数)）
@@ -317,15 +348,21 @@ def _archived_entries(
     return entries
 
 
+def _exclude_placeholders() -> str:
+    """排除清单的 SQL 占位符串（``?,?,?,?``）；清单为空时调用方不该走到这里。"""
+    return ",".join("?" for _ in _EXCLUDE_TEMPLATES)
+
+
 def _archived_entries_for_instance(
     project_id: str, instance_id: str, cutoff: str, conn: sqlite3.Connection
 ) -> list[dict[str, Any]]:
-    """从 `slow_sql_history` 表查询指定实例的远期数据。"""
+    """从 `slow_sql_history` 表查询指定实例的远期数据（排除清单同样生效）。"""
     rows = conn.execute(
         "SELECT * FROM slow_sql_history "
         "WHERE project_id = ? AND instance_id = ? AND collected_at >= ? "
+        f"AND UPPER(sql_digest) NOT IN ({_exclude_placeholders()}) "
         "ORDER BY collected_at DESC",
-        (project_id, instance_id, cutoff),
+        (project_id, instance_id, cutoff, *_EXCLUDE_TEMPLATES),
     ).fetchall()
     return [dict(r) for r in rows]
 

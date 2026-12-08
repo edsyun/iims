@@ -1128,3 +1128,141 @@ def test_db_detail_json_with_bad_table_stats_does_not_crash():
     assert [e.table_name for e in check.table_stats] == ["", "t1", "t2"]
     assert check.table_stats[1].table_rows == "oops"
     assert check.table_stats_total is None
+
+
+class TestExcludeTemplates:
+    """事务控制语句（COMMIT / START TRANSACTION 等）在展示侧同样被排除。
+
+    采集侧（db_checkers）已不采它们；这里的守卫对象是**存量数据**——排除清单
+    出现之前已归档 / 已写进 item_result.detail_json 的 COMMIT / BEGIN 行不会
+    自愈，三条查询路径（归档写入、远期表查、近期回退提取）都必须滤掉，
+    否则它们会在页面上继续霸榜最多 30 天（归档保留期）。
+    """
+
+    def test_archive_skips_excluded_templates(self):
+        """归档写入：detail_json 里的 COMMIT / START TRANSACTION 不落历史表。"""
+        from iims_server.dao.slow_sql_history import archive_entries
+
+        conn = _create_test_db()
+        project_slug, instance_id, run_id = _insert_test_data(conn)
+        # 模拟老采集轮次：明细里混着事务控制语句（最慢 32.1s，会霸榜）
+        detail = json.loads(
+            conn.execute(
+                "SELECT detail_json FROM item_result WHERE run_id = ? AND kind = 'db'",
+                (run_id,),
+            ).fetchone()["detail_json"]
+        )
+        detail["slow_queries"].extend([
+            {
+                "sql_template": "COMMIT",
+                "schema": "orders_db", "count": 16691456,
+                "avg_ms": 1.0, "max_ms": 32100.0,
+                "rows_examined": 0, "rows_sent": 0,
+            },
+            {
+                "sql_template": "START TRANSACTION",
+                "schema": "orders_db", "count": 13868967,
+                "avg_ms": 0.0, "max_ms": 1200.0,
+                "rows_examined": 0, "rows_sent": 0,
+            },
+        ])
+        conn.execute(
+            "UPDATE item_result SET detail_json = ? WHERE run_id = ? AND kind = 'db'",
+            (json.dumps(detail, ensure_ascii=False), run_id),
+        )
+
+        archive_entries(run_id, project_slug, conn=conn)
+
+        rows = conn.execute(
+            "SELECT sql_digest FROM slow_sql_history WHERE run_id = ?", (run_id,)
+        ).fetchall()
+        digests = {r["sql_digest"] for r in rows}
+        assert "COMMIT" not in digests and "START TRANSACTION" not in digests
+        assert len(rows) == 2, "业务 SQL 照常归档，只滤事务控制语句"
+        conn.close()
+
+    def test_list_by_project_filters_archived_excluded_rows(self):
+        """远期表查：排除清单出现**之前**已归档的 COMMIT 行也被滤掉。"""
+        from iims_server.dao.slow_sql_history import list_by_project
+
+        conn = _create_test_db()
+        project_slug, instance_id, run_id = _insert_test_data(conn)
+        now = datetime.now().isoformat(timespec="seconds")
+        # 直接落历史表，模拟"老数据"（绕过归档函数）
+        conn.executemany(
+            "INSERT INTO slow_sql_history("
+            "run_id, project_id, instance_id, sql_digest, sql_template, schema_name,"
+            "count, avg_ms, max_ms, rows_examined, rows_sent, collected_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (run_id, project_slug, instance_id, "COMMIT", "COMMIT",
+                 "orders_db", 16691456, 1.0, 32100.0, 0, 0, now),
+                (run_id, project_slug, instance_id, "commit", "commit",
+                 "orders_db", 1, 1.0, 2000.0, 0, 0, now),  # 小写存量同样滤
+                (run_id, project_slug, instance_id,
+                 "SELECT * FROM legacy WHERE a = ?", "SELECT * FROM legacy WHERE a = ?",
+                 "orders_db", 9, 900.0, 9000.0, 100, 1, now),
+            ],
+        )
+
+        result = list_by_project(all_scope(), project_slug, conn=conn)
+
+        templates = [it["sql_digest"] for it in result["items"]]
+        assert "COMMIT" not in templates and "commit" not in templates
+        assert "SELECT * FROM legacy WHERE a = ?" in templates
+        conn.close()
+
+    def test_list_by_instance_filters_archived_excluded_rows(self):
+        """单实例远期查询：排除清单同样生效（大小写归一后全等比较）。"""
+        from iims_server.dao.slow_sql_history import list_by_instance
+
+        conn = _create_test_db()
+        project_slug, instance_id, run_id = _insert_test_data(conn)
+        now = datetime.now().isoformat(timespec="seconds")
+        conn.execute(
+            "INSERT INTO slow_sql_history("
+            "run_id, project_id, instance_id, sql_digest, sql_template, schema_name,"
+            "count, avg_ms, max_ms, rows_examined, rows_sent, collected_at"
+            ") VALUES (?, ?, ?, 'BEGIN', 'BEGIN', 'db', 5, 1.0, 6000.0, 0, 0, ?)",
+            (run_id, project_slug, instance_id, now),
+        )
+
+        result = list_by_instance(all_scope(), project_slug, instance_id, conn=conn)
+
+        assert all(it["sql_digest"] != "BEGIN" for it in result["items"])
+        conn.close()
+
+    def test_recent_fallback_filters_excluded_templates(self):
+        """近期回退提取：历史表为空时从 detail_json 提取，排除模板同样滤掉。"""
+        from iims_server.dao.slow_sql_history import list_by_instance, list_by_project
+
+        conn = _create_test_db()
+        project_slug, instance_id, run_id = _insert_test_data(conn)
+        detail = json.loads(
+            conn.execute(
+                "SELECT detail_json FROM item_result WHERE run_id = ? AND kind = 'db'",
+                (run_id,),
+            ).fetchone()["detail_json"]
+        )
+        detail["slow_queries"].append({
+            "sql_template": "ROLLBACK",
+            "schema": "orders_db", "count": 10,
+            "avg_ms": 2.0, "max_ms": 7000.0,
+            "rows_examined": 0, "rows_sent": 0,
+        })
+        conn.execute(
+            "UPDATE item_result SET detail_json = ? WHERE run_id = ? AND kind = 'db'",
+            (json.dumps(detail, ensure_ascii=False), run_id),
+        )
+
+        # 不归档，走近期回退路径
+        for result in (
+            list_by_project(all_scope(), project_slug, conn=conn),
+            list_by_instance(all_scope(), project_slug, instance_id, conn=conn),
+        ):
+            templates = [it["sql_template"] for it in result["items"]]
+            assert "ROLLBACK" not in templates
+            assert "SELECT * FROM orders WHERE id = 12345 AND status = 'pending'" in (
+                templates
+            )
+        conn.close()
