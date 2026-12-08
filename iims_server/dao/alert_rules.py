@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import Any, Mapping
 
 from iims_server.core.config import CERT_WARN_DAYS
+from iims_server.core.slow_sql_thresholds import SLOW_SQL_SEVERE_MS, SLOW_SQL_WATCH_MS
 
 from .. import db
 from ..flink_verdict import DEFAULT_FLINK_THRESHOLDS as _FLINK_THRESHOLDS
@@ -81,8 +82,18 @@ DEFAULT_THRESHOLDS: dict[str, dict[str, float]] = {
     "db_replication_lag": {"warning": 60.0, "critical": 300.0},
     # 慢 SQL 条数（2026-11-10 接入，AGENTS.md §4.4 已挂号）。值是「本轮 TopN
     # 明细条数」，受 core/config.py 的 DB_SLOW_SQL_TOP_N=10 约束，故 critical
-    # 取 10 = 明细打满；这是**唯一**支持按项目自定义的慢 SQL 告警档位。
+    # 取 10 = 明细打满。
     "slow_sql_count": {"warning": 5.0, "critical": 10.0},
+    # 慢 SQL 严重度 / 趋势（2026-12-08 三维告警，方案 C；AGENTS §4 挂号）。
+    # 严重度默认值**派生**自展示分档唯一来源，不写字面量（Flink/K8s 先例）：
+    # 改 1s/5s 红档时告警线必须跟着变，等值守卫见测试。
+    "slow_sql_max_ms": {
+        "warning": float(SLOW_SQL_WATCH_MS),
+        "critical": float(SLOW_SQL_SEVERE_MS),
+    },
+    # 突增档位是告警判定新增字面量，唯一来源就是这里；与 core/config.py 的
+    # DB_SLOW_SQL_SPIKE_RATIO / MIN_DELTA 不是一类数字（后者决定单条算不算突增）。
+    "slow_sql_spike_digests": {"warning": 1.0, "critical": 3.0},
     # ---- Flink CDC 链路（2026-11-08 Flink 巡检设计 §6.2 / 实施计划 §0.1 第 4 条）----
     # 默认值从展示定级的唯一来源**派生**（两处默认值刻意相同），主动告警侧允许按项目
     # 覆盖；覆盖后**报告卡片颜色不跟着变**（展示定级固定，方案 §12.3 第 11 项拍板）。
@@ -135,6 +146,9 @@ METRIC_LABELS: dict[str, str] = {
     "db_connections": "数据库连接数",
     "db_replication_lag": "主从延迟（秒）",
     "slow_sql_count": "慢 SQL 条数（本轮明细）",
+    # 口径写进中文名：MySQL 是启动以来累计峰值、Doris 是按天窗口峰值，不许抹平。
+    "slow_sql_max_ms": "慢 SQL 最慢耗时（毫秒；MySQL 为启动以来累计峰值）",
+    "slow_sql_spike_digests": "慢 SQL 跨轮突增条数（命中突增的 digest 数）",
     "flink_lag_seconds": "Flink 消费延迟（秒）",
     "flink_binlog_days_left": "Flink binlog 余量（天，低于阈值告警）",
     "flink_backpressure_ms_per_sec": "Flink 反压时长（ms/s）",
@@ -160,6 +174,9 @@ METRIC_MAX_THRESHOLDS: dict[str, float] = {
     "db_replication_lag": 86400.0,
     # 慢 SQL 条数上限与采集侧 DB_SLOW_SQL_TOP_N 对齐，防止规则页配出永远触发不了的档位
     "slow_sql_count": 100.0,
+    # 严重度单位是毫秒：上限 1 小时，别吃默认 100（否则 5s 红档根本存不进去）
+    "slow_sql_max_ms": 3600000.0,
+    "slow_sql_spike_digests": 100.0,
     # Flink 指标单位各异（秒 / 天 / ms/s），逐项登记上限，不许吃默认 100
     #（8.4 适配踩过同一个坑：默认上限会把合理档位卡死）
     "flink_lag_seconds": 86400.0,

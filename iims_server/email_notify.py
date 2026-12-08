@@ -651,6 +651,150 @@ def send_threshold_alert_email(
     return EmailNotifyOutcome(sent=True, reason=f"已发送 {level} 级别告警邮件")
 
 
+def build_slow_sql_grouped_html(
+    *,
+    project_name: str,
+    level: str,
+    object_name: str,
+    items: list[dict],
+    trigger_time: str,
+    detail_url: str = "",
+    system_version: str = "",
+) -> str:
+    """慢 SQL 三维聚合告警邮件正文（2026-12-08 方案 C）。
+
+    一封信列全部命中维度：规模 / 严重度 / 趋势，各带当前值、阈值与口径说明。
+    口径说明不可省——MySQL 的耗时是启动以来累计峰值，不是「本轮最慢」。
+    """
+    style = ALERT_LEVEL_STYLES.get(level, ALERT_LEVEL_STYLES["warning"])
+    detail_link = ""
+    if detail_url:
+        detail_link = f"""
+        <tr>
+          <td align="center" style="padding: 8px 32px 24px;">
+            <a href="{_escape(detail_url)}" style="display:inline-block; padding:10px 24px; background:#1F497D; color:#ffffff; text-decoration:none; border-radius:6px; font-size:14px;">
+              查看详情
+            </a>
+          </td>
+        </tr>"""
+    rows = "".join(
+        """<tr>
+             <td style="padding:10px 12px; border-bottom:1px solid #e2e8f0; font-size:13px; color:#1a2434;">{metric}</td>
+             <td style="padding:10px 12px; border-bottom:1px solid #e2e8f0; font-size:13px; color:#c0392b; font-weight:700;">{value}</td>
+             <td style="padding:10px 12px; border-bottom:1px solid #e2e8f0; font-size:13px; color:#1a2434;">{threshold}</td>
+             <td style="padding:10px 12px; border-bottom:1px solid #e2e8f0; font-size:12px; color:#5a6a80; line-height:1.5;">{note}</td>
+           </tr>""".format(
+            metric=_escape(str(item.get("metric", ""))),
+            value=_escape(str(item.get("value", ""))),
+            threshold=_escape(str(item.get("threshold", ""))),
+            note=_escape(str(item.get("note", ""))),
+        )
+        for item in items
+    )
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IIMS 慢 SQL 多维告警</title>
+</head>
+<body style="margin:0; padding:0; background:#f4f6f8; font-family:Arial, Helvetica, sans-serif;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6f8;">
+    <tr>
+      <td align="center" style="padding:24px 16px;">
+        <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="background:#ffffff; border-radius:8px; overflow:hidden;">
+          <tr><td height="4" style="background:{style['level_color']};"></td></tr>
+          <tr>
+            <td style="padding:24px 32px 16px;">
+              <p style="margin:0 0 4px; font-size:11px; letter-spacing:2px; color:#8a99ad;">IIMS 智能巡检系统</p>
+              <h1 style="margin:0; font-size:20px; color:#1a2434;">
+                {_escape(project_name)} · {_escape(style['level_label'])}告警｜{_escape(object_name)} · 慢 SQL 多维异常
+              </h1>
+            </td>
+          </tr>
+          <tr><td style="padding:0 32px;"><hr style="border:none; border-top:1px solid #e2e8f0; margin:0;"></td></tr>
+          <tr>
+            <td style="padding:20px 32px;">
+              <p style="margin:0 0 16px; font-size:14px; color:#374151; line-height:1.6;">
+                <strong>{_escape(project_name)}</strong> 项目检测到慢 SQL 多维异常（共 {len(items)} 项），请及时处理。
+              </p>
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; overflow:hidden;">
+                <tr style="background:#eef2f7;">
+                  <th align="left" style="padding:10px 12px; font-size:12px; color:#5a6a80;">指标</th>
+                  <th align="left" style="padding:10px 12px; font-size:12px; color:#5a6a80;">当前值</th>
+                  <th align="left" style="padding:10px 12px; font-size:12px; color:#5a6a80;">阈值</th>
+                  <th align="left" style="padding:10px 12px; font-size:12px; color:#5a6a80;">口径说明</th>
+                </tr>
+                {rows}
+                <tr>
+                  <td colspan="4" style="padding:12px; font-size:12px; color:#5a6a80;">触发时间：{_escape(trigger_time)}</td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          {detail_link}
+          <tr>
+            <td style="padding:16px 32px; background:#f8fafc; border-top:1px solid #e2e8f0;">
+              <p style="margin:0; font-size:12px; color:#8a99ad; line-height:1.6;">
+                此邮件由 IIMS 智能巡检系统自动发送。同一实例的规模 / 严重度 / 趋势命中合并为一封；
+                同一问题 12 小时内仅通知一次。
+                {_escape(' · ' + system_version if system_version else '')}
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>"""
+
+
+def send_slow_sql_grouped_email(
+    slug: str,
+    *,
+    conn: sqlite3.Connection,
+    level: str,
+    object_name: str,
+    items: list[dict],
+    trigger_time: str,
+    detail_url: str = "",
+) -> EmailNotifyOutcome:
+    """发送慢 SQL 三维聚合告警邮件（2026-12-08 方案 C）。
+
+    与 :func:`send_threshold_alert_email` 共用 SMTP 配置、重试与异常收敛语义；
+    一个实例一轮只发一封，异常不向上抛（调用方仍照常落库告警记录）。
+    """
+    config, reason = load_smtp_config(slug, conn=conn)
+    if config is None:
+        return EmailNotifyOutcome(sent=False, reason=reason)
+
+    project = projects_dao.get(internal_scope(), conn, slug)
+    project_name = project.name if project else slug
+
+    from iims_server import version_string
+
+    html_body = build_slow_sql_grouped_html(
+        project_name=project_name,
+        level=level,
+        object_name=object_name,
+        items=items,
+        trigger_time=trigger_time,
+        detail_url=detail_url or run_notice.absolute_link(f"/projects/{slug}/alerts"),
+        system_version=version_string(),
+    )
+    style = ALERT_LEVEL_STYLES.get(level, ALERT_LEVEL_STYLES["warning"])
+    subject = (
+        f"【IIMS {style['level_label']}】{project_name}｜{object_name} · 慢 SQL 多维告警"
+    )
+    try:
+        _send_via_smtp(config, subject, html_body, retries=SMTP_RETRY_ATTEMPTS)
+    except Exception as exc:  # noqa: BLE001 —— 与阈值告警邮件同一降级语义
+        _logger.exception("项目 %s 的慢 SQL 聚合告警邮件发送失败", slug)
+        return EmailNotifyOutcome(sent=False, reason=f"SMTP 发送失败：{exc}")
+    return EmailNotifyOutcome(sent=True, reason=f"已发送 {level} 级别慢 SQL 聚合告警邮件")
+
+
 def send_plain_notice(
     config: SmtpConfig,
     subject: str,

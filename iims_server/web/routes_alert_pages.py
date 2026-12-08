@@ -272,11 +272,16 @@ def alerts_page(
 
 #: 规则页展示的指标闭集合（= 引擎实际检测的指标；db_connections 引擎未接入，规格 §3 明确不展示。
 #: db_replication_lag 是 8.4 适配设计 §5 新接入的 DB 档位，单位是秒；
-#: slow_sql_count 是 2026-11-10 接入的慢 SQL 条数档位，单位「条」）
+#: slow_sql_count 是 2026-11-10 接入的慢 SQL 条数档位，单位「条」；
+#: slow_sql_max_ms / slow_sql_spike_digests 是 2026-12-08 三维告警新增的严重度 / 趋势档位）
 _RULE_METRICS = (
     "disk_usage", "memory_usage", "cpu_usage",
     "db_replication_lag", "slow_sql_count",
+    "slow_sql_max_ms", "slow_sql_spike_digests",
 )
+
+#: 新增两档对旧表单是可选的：缺字段时保留默认阈值、不写规则行、不报错（设计 §5.1）
+_OPTIONAL_RULE_METRICS = frozenset({"slow_sql_max_ms", "slow_sql_spike_digests"})
 
 #: 数值格式：允许 1 位小数（如 80、80.5、300.0）；范围按指标上限（alert_rules.max_threshold）
 _THRESHOLD_RE = re.compile(r"^\d+(\.\d)?$")
@@ -394,12 +399,19 @@ def save_alert_rules(
     crit_db_replication_lag: str = Form(""),
     warn_slow_sql_count: str = Form(""),
     crit_slow_sql_count: str = Form(""),
+    warn_slow_sql_max_ms: str = Form(""),
+    crit_slow_sql_max_ms: str = Form(""),
+    warn_slow_sql_spike_digests: str = Form(""),
+    crit_slow_sql_spike_digests: str = Form(""),
     conn: sqlite3.Connection = Depends(deps.get_conn),
     scope: Scope = Depends(deps.get_scope),
     user: User = Depends(deps.get_current_user),
 ) -> Any:
-    """保存告警规则：十个字段（五指标 × 两档，与 ``_RULE_METRICS`` 逐项对应）全部必填，
-    校验通过后 UPSERT。"""
+    """保存告警规则：十四个字段（七指标 × 两档，与 ``_RULE_METRICS`` 逐项对应）。
+
+    前五个指标是旧表单的必填项；后两个（慢 SQL 严重度 / 趋势）缺省时跳过，
+    兼容尚未更新的客户端，保留默认阈值。
+    """
     project = _load_project(scope, conn, project_id)
     if not project:
         response = render(request, "404.html")
@@ -415,11 +427,22 @@ def save_alert_rules(
         "cpu_usage": (warn_cpu_usage, crit_cpu_usage),
         "db_replication_lag": (warn_db_replication_lag, crit_db_replication_lag),
         "slow_sql_count": (warn_slow_sql_count, crit_slow_sql_count),
+        "slow_sql_max_ms": (warn_slow_sql_max_ms, crit_slow_sql_max_ms),
+        "slow_sql_spike_digests": (
+            warn_slow_sql_spike_digests, crit_slow_sql_spike_digests
+        ),
     }
 
     parsed: dict[str, dict[str, float]] = {}
     error_msg = ""
     for metric, (warn_raw, crit_raw) in form_values.items():
+        if (
+            metric in _OPTIONAL_RULE_METRICS
+            and not (warn_raw or "").strip()
+            and not (crit_raw or "").strip()
+        ):
+            # 旧表单没提交这两个新字段：不动它们的规则行，回落默认阈值
+            continue
         upper = alert_rules.max_threshold(metric)
         warn_val = _parse_threshold(warn_raw, upper)
         crit_val = _parse_threshold(crit_raw, upper)
@@ -454,7 +477,7 @@ def save_alert_rules(
             message="",
         )
 
-    # 全部校验通过，写库（单事务，十行一起）
+    # 全部校验通过，写库（单事务，按实际解析的行数一起写）
     alert_rules.set_rules(scope, conn, project_id, parsed, enabled=True)
 
     # 写审计

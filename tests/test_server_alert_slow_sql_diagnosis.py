@@ -64,7 +64,8 @@ class TestAlertSnapshot:
         result = process_alerts_for_run(
             server_conn, slug, 1, {}, db_report=_db_report([check])
         )
-        assert result["triggered"] == 1
+        # 三维（2026-12-08）：6 条 → 规模 warning；max_ms=4300 → 严重度 warning。
+        assert result["triggered"] == 2
         row = server_conn.execute(
             "SELECT alert_id, entries FROM alert_slow_sql_snapshot"
         ).fetchone()
@@ -80,9 +81,14 @@ class TestAlertSnapshot:
         slug = server_project.slug
         check = _check("10.0.0.8", 3306,
                        [_entry(f"SELECT {i} FROM t{i} WHERE id = ?") for i in range(6)])
-        # F-04：抑制只认触达成功（notified=1）的记录 —— 假邮件通道必成功
+        # F-04：抑制只认触达成功（notified=1）的记录 —— 假邮件通道必成功。
+        # 慢 SQL 走聚合邮件（2026-12-08 方案 C），两条通道都要假通。
         monkeypatch.setattr(
             "iims_server.alert_engine.email_notify.send_threshold_alert_email",
+            lambda *args, **kwargs: SimpleNamespace(sent=True, reason=""),
+        )
+        monkeypatch.setattr(
+            "iims_server.alert_engine.email_notify.send_slow_sql_grouped_email",
             lambda *args, **kwargs: SimpleNamespace(sent=True, reason=""),
         )
         process_alerts_for_run(server_conn, slug, 1, {}, db_report=_db_report([check]))
@@ -92,7 +98,8 @@ class TestAlertSnapshot:
             "SELECT suppressed, COUNT(*) AS c FROM alert_records GROUP BY suppressed"
         ).fetchall()
         counts = {row["suppressed"]: row["c"] for row in alerts}
-        assert counts == {0: 1, 1: 1}
+        # 每轮两个 trigger（规模 + 严重度）：首轮 2 条触达，次轮 2 条被抑制
+        assert counts == {0: 2, 1: 2}
         assert server_conn.execute(
             "SELECT COUNT(*) AS c FROM alert_slow_sql_snapshot"
         ).fetchone()["c"] == 1

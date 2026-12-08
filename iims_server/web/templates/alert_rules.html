@@ -1,5 +1,5 @@
 {# iims_server/web/templates/alert_rules.html #}
-{# 告警规则设置页（v1.1.2）：按项目配置三个主机指标与主从延迟（db_replication_lag，秒）的
+{# 告警规则设置页：按项目配置主机、主从延迟与慢 SQL 三维（条数 / 毫秒 / 突增条数）的
    warning / critical 两档阈值。viewer/operator 只读（can_edit=False 时不渲染表单）。 #}
 {% extends "base.html" %}
 {% from "_project_nav_macro.html" import project_nav %}
@@ -80,7 +80,7 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 
     <h3>编辑阈值</h3>
-    <p class="muted">数值范围按指标不同（百分比 0–100，主从延迟为秒 0–86400），允许 1 位小数；警戒阈值必须小于严重阈值。</p>
+    <p class="muted">数值范围按指标不同（百分比 0–100，主从延迟为秒 0–86400，慢 SQL 耗时为毫秒 0–3600000），允许 1 位小数；警戒阈值必须小于严重阈值。</p>
 
     <table class="grid">
       <thead>

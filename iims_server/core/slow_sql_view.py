@@ -35,7 +35,7 @@ from .slow_sql_thresholds import (
     slow_query_tier,
 )
 
-__all__ = ["build_slow_sql_view"]
+__all__ = ["build_slow_sql_view", "trend_key", "spike_count"]
 
 #: 「首次 → 最近」合并列的连接符。
 _SEEN_ARROW = " → "
@@ -118,6 +118,22 @@ def _trend_of(entry, trend_map: Mapping[str, Any] | None) -> dict[str, Any]:
         "count": count,
         "spike": spike,
     }
+
+
+def trend_key(entry) -> str:
+    """暴露给告警侧构建 trend_map：与展示层**同一个键**，避免两处口径漂移。"""
+    return _trend_key(entry)
+
+
+def spike_count(entries, trend_map: Mapping[str, Any] | None) -> int:
+    """统计命中跨轮突增的 digest 条数（告警侧唯一入口）。
+
+    判定仍走 :func:`_trend_of`（R / Δ 的唯一实现在这里），本函数**只计数**，
+    不重写倍数与增量逻辑（2026-12-08 三维告警设计 §3.2）。无趋势表返回 0。
+    """
+    if not trend_map:
+        return 0
+    return sum(1 for entry in entries if _trend_of(entry, trend_map)["spike"])
 
 
 def _merged_rows_text(entry) -> str:

@@ -374,7 +374,7 @@ class TestSlowSqlCountAlerts:
     """
 
     @staticmethod
-    def _report(*counts: int, kinds: tuple[str, ...] = ()):
+    def _report(*counts: int, kinds: tuple[str, ...] = (), max_ms: float = 4200.0):
         from datetime import datetime
 
         from iims_server.core.db_models import (
@@ -390,7 +390,7 @@ class TestSlowSqlCountAlerts:
                 timeout_seconds=5.0,
             )
             entries = [
-                SlowSqlEntry(sql_template=f"SELECT slow_{i}", max_ms=4200.0 + i)
+                SlowSqlEntry(sql_template=f"SELECT slow_{i}", max_ms=max_ms + i)
                 for i in range(count)
             ]
             checks.append(
@@ -400,17 +400,28 @@ class TestSlowSqlCountAlerts:
 
     @staticmethod
     def _capture_email(monkeypatch) -> list[dict]:
+        """捕获两种邮件：慢 SQL 走聚合（一封多维）、其余指标走单封。"""
         calls: list[dict] = []
 
         def _fake(slug, *, conn, level, object_name, metric_name,
                   current_value, threshold_value, trigger_time, **kw):
             calls.append({
-                "level": level, "object": object_name, "metric": metric_name,
-                "value": current_value, "threshold": threshold_value,
+                "kind": "single", "level": level, "object": object_name,
+                "metric": metric_name, "value": current_value,
+                "threshold": threshold_value,
+            })
+            return email_notify.EmailNotifyOutcome(sent=True, reason="已发送")
+
+        def _fake_grouped(slug, *, conn, level, object_name, items,
+                          trigger_time, **kw):
+            calls.append({
+                "kind": "grouped", "level": level, "object": object_name,
+                "items": [dict(item) for item in items],
             })
             return email_notify.EmailNotifyOutcome(sent=True, reason="已发送")
 
         monkeypatch.setattr(email_notify, "send_threshold_alert_email", _fake)
+        monkeypatch.setattr(email_notify, "send_slow_sql_grouped_email", _fake_grouped)
         return calls
 
     def test_default_thresholds_are_registered_not_silent_80(self, server_conn,
@@ -436,11 +447,17 @@ class TestSlowSqlCountAlerts:
             server_conn, server_project.slug, run_id=None,
             hosts_data={"hosts": []}, db_report=self._report(6),
         )
-        assert result["triggered"] == 1
-        assert calls[0]["level"] == "warning"
-        assert calls[0]["metric"] == "慢 SQL 条数（本轮明细）"
-        assert calls[0]["value"] == "6 条"
-        assert calls[0]["threshold"] == "5 条"
+        # 2026-12-08 三维告警：4200ms 也命中严重度档，同实例合并为一封
+        assert result["triggered"] == 2
+        assert len(calls) == 1
+        grouped = calls[0]
+        assert grouped["kind"] == "grouped"
+        assert grouped["level"] == "warning"
+        assert {item["metric"] for item in grouped["items"]} == {
+            "慢 SQL 条数（本轮明细）",
+            "慢 SQL 最慢耗时（毫秒；MySQL 为启动以来累计峰值）",
+        }
+        assert "6 条" in {item["value"] for item in grouped["items"]}
 
     def test_ten_entries_trigger_critical(self, server_conn, server_project,
                                           monkeypatch):
@@ -449,8 +466,9 @@ class TestSlowSqlCountAlerts:
             server_conn, server_project.slug, run_id=None,
             hosts_data={"hosts": []}, db_report=self._report(10),
         )
+        assert len(calls) == 1
         assert calls[0]["level"] == "critical"
-        assert calls[0]["threshold"] == "10 条"
+        assert "10 条" in {item["threshold"] for item in calls[0]["items"]}
 
     def test_below_threshold_and_empty_entries_do_not_trigger(
         self, server_conn, server_project, monkeypatch
@@ -458,7 +476,9 @@ class TestSlowSqlCountAlerts:
         calls = self._capture_email(monkeypatch)
         result = alert_engine.process_alerts_for_run(
             server_conn, server_project.slug, run_id=None,
-            hosts_data={"hosts": []}, db_report=self._report(2, 0),
+            hosts_data={"hosts": []},
+            # 低耗时（400ms）+ 低于条数阈值，确保两个维度都不触发
+            db_report=self._report(2, 0, max_ms=400.0),
         )
         assert result["triggered"] == 0
         assert calls == []
@@ -472,7 +492,8 @@ class TestSlowSqlCountAlerts:
             hosts_data={"hosts": []},
             db_report=self._report(6, 6, kinds=("mysql", "doris")),
         )
-        assert result["triggered"] == 2
+        assert result["triggered"] == 4
+        assert len(calls) == 2  # 每个实例一封聚合邮件
         assert {c["object"] for c in calls} == {
             "203.0.113.10:3306", "203.0.113.11:9030"
         }
