@@ -93,6 +93,12 @@
   --backdrop: rgba(15, 23, 42, 0.5);
   --pill-neutral-bg: #eef1f6;
   --pill-neutral-border: #dde3ec;
+  /* alert_detail 内联样式引用的令牌（2026-12-09 补齐定义，此前靠浅色 fallback，
+     深色主题下会拿到浅底浅字不可读） */
+  --border: var(--line);
+  --tag-bg: var(--brand-soft);
+  --panel-soft: var(--panel-2);
+  --code-bg: #f6f8fa;
   --card-hl-bg: linear-gradient(180deg, #ffffff 0%, #fbfcff 100%);
   --insight-bg: linear-gradient(90deg, #f4f8fd, #fafcfe);
 
@@ -348,6 +354,28 @@
   --sb-indicator: rgba(255, 255, 255, 0.85);
   --sb-danger: #f0a8a6;
   --sb-mark-shadow: 0 4px 14px rgba(59, 130, 246, 0.35);
+  /* alert_detail 内联样式引用的令牌深色档（2026-12-09 补齐） */
+  --border: var(--line);
+  --tag-bg: var(--brand-soft);
+  --panel-soft: var(--panel-2);
+  --code-bg: #0f1828;
+}
+
+/* —— 深色主题补强（2026-12-09）：navy 系"文字色"用法在深色底上不可读 ——
+   --navy / --navy-l 兼作背景（分组行、KPI 条、表头），令牌不能整体重定义，
+   只能对"作文字色"的用法精准覆盖为深色可用的浅蓝（--brand-text）。 */
+[data-theme="dark"] .tag { color: var(--brand-text); }
+[data-theme="dark"] .pill { color: var(--brand-text); }
+[data-theme="dark"] .page-context a { color: var(--brand-text); }
+[data-theme="dark"] .page-context a:hover { color: #a8c8f0; text-decoration: underline; }
+[data-theme="dark"] .pager a { color: var(--brand-text); }
+[data-theme="dark"] .card.plain .card-h .ci { color: var(--brand-text); }
+[data-theme="dark"] .grid td.sql-cell .copy-btn:hover {
+  color: var(--brand-text); border-color: var(--brand-text);
+}
+[data-theme="dark"] .grid td.sql-cell .expand-btn:hover { color: var(--brand-text); }
+[data-theme="dark"] .sql-detail-head .copy-btn-static:hover {
+  color: var(--brand-text); border-color: var(--brand-text);
 }
 
 * { box-sizing: border-box; }
