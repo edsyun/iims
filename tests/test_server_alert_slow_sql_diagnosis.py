@@ -605,6 +605,81 @@ class TestDiagnosisEndpoint:
         assert "TopN 明细" in page.text
         assert "aiDiagnosisBtn" in page.text
 
+    def test_detail_page_shows_full_sql_expandable(
+        self, server_app, server_client, login, server_admin
+    ):
+        """SQL 列给全文 + 展开块 + 复制按钮（2026-12-09：此前只有 160 字截断的 title）。"""
+        login(server_admin[0].username, server_admin[1])
+        slug, alert_id, _ = self._seed(server_app)
+        page = server_client.get(f"/projects/{slug}/alerts/{alert_id}")
+        from html import escape
+
+        full = escape(_MYSQL_TEMPLATE, quote=True)
+        assert full in page.text, "表格 title / 展开块都要有完整模板"
+        assert 'class="sql-full"' in page.text
+        assert f'data-copy="{full}"' in page.text
+        assert "归一模板" in page.text, "含 ? 占位的模板必须标注不能直接执行"
+        assert "sqlDetail1" in page.text, "展开行锚点"
+
+    def test_other_slow_sql_metrics_get_guidance(
+        self, server_app, server_client, login, server_admin
+    ):
+        """最慢耗时 / 突增 / 速率三条告警没有快照时，要给引导而不是空白。"""
+        from iims_server import db, paths
+        from iims_server.dao import projects as projects_dao
+        from iims_server.dao.alert_records import create_record
+
+        login(server_admin[0].username, server_admin[1])
+        slug, _, _ = self._seed(server_app)
+        conn = db.connect(paths.db_file())
+        alert_id = create_record(
+            all_scope(), conn, slug, ip="10.0.0.9:3306",
+            metric="slow_sql_max_ms", value=516358.0, threshold=10000.0,
+            level="critical",
+        )
+        conn.close()
+        page = server_client.get(f"/projects/{slug}/alerts/{alert_id}")
+        assert page.status_code == 200
+        assert "触发轮次慢 SQL 明细" in page.text
+        assert "未落明细快照" in page.text
+        assert "/slow-sql" in page.text, "引导入口指向慢 SQL 监控页"
+        assert "按「最慢」排序列即可定位" in page.text
+        assert "aiDiagnosisBtn" not in page.text, "非条数指标不渲染深度诊断入口"
+
+    def test_max_ms_alert_filters_snapshot_by_value(
+        self, server_app, server_client, login, server_admin
+    ):
+        """最慢耗时告警：有快照时只留 ≥ 告警值的语句，并说明裁剪口径。"""
+        from iims_server import db, paths
+        from iims_server.dao import projects as projects_dao
+        from iims_server.dao.alert_records import create_record
+
+        login(server_admin[0].username, server_admin[1])
+        master_key = server_app[1]
+        conn = db.connect(paths.db_file())
+        project = projects_dao.create(all_scope(), conn, name="最慢耗时告警项目")
+        alert_id = create_record(
+            all_scope(), conn, project.slug, ip="10.0.0.11:3306",
+            metric="slow_sql_max_ms", value=4000.0, threshold=1000.0,
+            level="critical",
+        )
+        snapshots_dao.save_snapshot(
+            all_scope(), conn, project.slug, alert_id,
+            [
+                dict(_asdict_entry(_entry("SELECT * FROM slow_one WHERE id = ?",
+                                         max_ms=5000.0))),
+                dict(_asdict_entry(_entry("SELECT * FROM fast_two WHERE id = ?",
+                                         max_ms=800.0))),
+            ],
+        )
+        conn.close()
+        assert master_key  # 夹具只为建库，不影响断言
+        page = server_client.get(f"/projects/{project.slug}/alerts/{alert_id}")
+        assert page.status_code == 200
+        assert "slow_one" in page.text
+        assert "fast_two" not in page.text
+        assert "仅显示最慢耗时 ≥ 4000 ms 的语句" in page.text
+
     def test_detail_page_history_alert_shows_unavailable(
         self, server_app, server_client, login, server_admin
     ):
@@ -640,3 +715,146 @@ def test_snapshot_entries_capped_by_collector_semantics(server_conn, server_proj
     process_alerts_for_run(server_conn, server_project.slug, 1, {}, db_report=_db_report([check]))
     row = server_conn.execute("SELECT entries FROM alert_slow_sql_snapshot").fetchone()
     assert len(json.loads(row["entries"])) == DB_SLOW_SQL_TOP_N
+
+
+# 页面侧「哪些指标要给语句明细」的集合必须与引擎检测的四档一致——漏一个就是
+# 「告警触发了，详情页却只显示指标名、没有语句」（2026-12-09 修的就是这个）。
+def test_slow_sql_metric_sets_aligned():
+    from iims_server.alert_engine import _SLOW_SQL_METRICS
+    from iims_server.web.routes_alert_pages import _SLOW_SQL_ALERT_METRICS
+
+    assert set(_SLOW_SQL_METRICS) == set(_SLOW_SQL_ALERT_METRICS)
+
+
+# ---------------------------------------------------------------------------
+# F. 「查看完整 SQL」（events_statements_history_long 原文）——离线
+
+
+class TestFetchRealSql:
+    """`slow_sql_diagnostics.fetch_real_sql`：与诊断链路同一取数实现，单独入口。"""
+
+    def test_mysql_returns_literal_sql_from_history_long(self):
+        conn = _FakeConn(_fake_routes())
+        outcome = slow_sql_diagnostics.fetch_real_sql(
+            DbInstance(name="x", kind="mysql", host="h", port=3306,
+                       username="u", password="p"),
+            _MYSQL_TEMPLATE,
+            _connect=lambda _inst: conn,
+        )
+        assert outcome.ok
+        assert outcome.sql_text == "SELECT * FROM orders WHERE user_id = 7"
+        assert "history_long" in outcome.source
+        assert conn.closed, "取完必须关连接（明文口令只活在这段生命周期）"
+        # 只查 P_S，不执行/不 EXPLAIN
+        assert all("explain" not in s.lower() for s in conn.cursor_obj.executed)
+
+    def test_falls_back_to_current_when_long_unavailable(self):
+        routes = {"events_statements_current": [("SELECT * FROM orders WHERE user_id = 9",)]}
+        outcome = slow_sql_diagnostics.fetch_real_sql(
+            DbInstance(name="x", kind="mysql", host="h", port=3306),
+            _MYSQL_TEMPLATE, _connect=lambda _inst: _FakeConn(routes),
+        )
+        assert outcome.ok
+        assert "user_id = 9" in outcome.sql_text
+
+    def test_no_match_is_unavailable_not_error(self):
+        outcome = slow_sql_diagnostics.fetch_real_sql(
+            DbInstance(name="x", kind="mysql", host="h", port=3306),
+            _MYSQL_TEMPLATE, _connect=lambda _inst: _FakeConn({}),
+        )
+        assert not outcome.ok
+        assert "不可得" in outcome.reason
+
+    def test_connection_failure_degrades(self):
+        outcome = slow_sql_diagnostics.fetch_real_sql(
+            DbInstance(name="x", kind="mysql", host="h", port=3306),
+            _MYSQL_TEMPLATE,
+            _connect=lambda _inst: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+        assert not outcome.ok
+        assert "连接实例失败" in outcome.reason
+
+    def test_doris_explains_no_performance_schema(self):
+        outcome = slow_sql_diagnostics.fetch_real_sql(
+            DbInstance(name="x", kind="doris", host="h", port=9030), "SELECT 1"
+        )
+        assert not outcome.ok
+        assert "performance_schema" in outcome.reason
+        assert "审计日志" in outcome.reason
+
+    def test_empty_template(self):
+        outcome = slow_sql_diagnostics.fetch_real_sql(
+            DbInstance(name="x", kind="mysql", host="h", port=3306), ""
+        )
+        assert not outcome.ok
+
+
+class TestRealSqlEndpoint:
+    """`GET .../alerts/{id}/slow-sql-text`：页面按需回查原文（不连真库）。"""
+
+    def test_returns_literal_sql(self, server_app, server_client, login, server_admin,
+                                 monkeypatch):
+        from iims_server import slow_sql_diagnostics as diag_mod
+
+        login(server_admin[0].username, server_admin[1])
+        slug, alert_id, _ = TestDiagnosisEndpoint()._seed(server_app)
+        called: dict = {}
+
+        def fake(instance, template, **_kw):
+            called["template"] = template
+            return diag_mod.RealSqlOutcome(
+                sql_text="SELECT * FROM orders WHERE user_id = 7 AND created_at > '2026-12-01'",
+                source="events_statements_history_long / events_statements_current",
+            )
+
+        monkeypatch.setattr(diag_mod, "fetch_real_sql", fake)
+        resp = server_client.get(f"/projects/{slug}/alerts/{alert_id}/slow-sql-text?index=0")
+        data = resp.json()
+        assert data["ok"] is True
+        assert "user_id = 7" in data["sql"]
+        assert called["template"] == _MYSQL_TEMPLATE
+
+    def test_unavailable_degrades_to_reason(self, server_app, server_client, login,
+                                            server_admin, monkeypatch):
+        from iims_server import slow_sql_diagnostics as diag_mod
+
+        login(server_admin[0].username, server_admin[1])
+        slug, alert_id, _ = TestDiagnosisEndpoint()._seed(server_app)
+        monkeypatch.setattr(
+            diag_mod, "fetch_real_sql",
+            lambda *a, **k: diag_mod.RealSqlOutcome(reason="真实语句不可得（未开启 consumer）"),
+        )
+        data = server_client.get(
+            f"/projects/{slug}/alerts/{alert_id}/slow-sql-text?index=0"
+        ).json()
+        assert data["ok"] is False
+        assert "未开启 consumer" in data["reason"]
+
+    def test_index_out_of_range(self, server_app, server_client, login, server_admin):
+        login(server_admin[0].username, server_admin[1])
+        slug, alert_id, _ = TestDiagnosisEndpoint()._seed(server_app)
+        data = server_client.get(
+            f"/projects/{slug}/alerts/{alert_id}/slow-sql-text?index=99"
+        ).json()
+        assert data["ok"] is False
+        assert "越界" in data["reason"]
+
+    def test_non_slow_sql_alert_rejected(self, server_app, server_client, login,
+                                         server_admin):
+        from iims_server import db, paths
+        from iims_server.dao import projects as projects_dao
+        from iims_server.dao.alert_records import create_record
+
+        login(server_admin[0].username, server_admin[1])
+        conn = db.connect(paths.db_file())
+        project = projects_dao.create(all_scope(), conn, name="磁盘告警项目")
+        alert_id = create_record(
+            all_scope(), conn, project.slug, ip="10.0.0.20", metric="disk_usage",
+            value=95.0, threshold=90.0, level="warning",
+        )
+        conn.close()
+        data = server_client.get(
+            f"/projects/{project.slug}/alerts/{alert_id}/slow-sql-text?index=0"
+        ).json()
+        assert data["ok"] is False
+        assert "不是慢 SQL" in data["reason"]
