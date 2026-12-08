@@ -82,3 +82,5 @@ AGENTS.md.backup.*
 # 其中的 .env 已被上面的 `.env` 规则覆盖（该规则匹配任意层级）。
 /deploy/kb/.kb-runtime/
 /deploy/kb/.kb-index/
+
+.pytest_*
