@@ -277,11 +277,13 @@ def alerts_page(
 _RULE_METRICS = (
     "disk_usage", "memory_usage", "cpu_usage",
     "db_replication_lag", "slow_sql_count",
-    "slow_sql_max_ms", "slow_sql_spike_digests",
+    "slow_sql_max_ms", "slow_sql_spike_digests", "slow_sql_exec_per_hour",
 )
 
-#: 新增两档对旧表单是可选的：缺字段时保留默认阈值、不写规则行、不报错（设计 §5.1）
-_OPTIONAL_RULE_METRICS = frozenset({"slow_sql_max_ms", "slow_sql_spike_digests"})
+#: 新增三档对旧表单是可选的：缺字段时保留默认阈值、不写规则行、不报错（设计 §5.1）
+_OPTIONAL_RULE_METRICS = frozenset({
+    "slow_sql_max_ms", "slow_sql_spike_digests", "slow_sql_exec_per_hour",
+})
 
 #: 数值格式：允许 1 位小数（如 80、80.5、300.0）；范围按指标上限（alert_rules.max_threshold）
 _THRESHOLD_RE = re.compile(r"^\d+(\.\d)?$")
@@ -403,6 +405,8 @@ def save_alert_rules(
     crit_slow_sql_max_ms: str = Form(""),
     warn_slow_sql_spike_digests: str = Form(""),
     crit_slow_sql_spike_digests: str = Form(""),
+    warn_slow_sql_exec_per_hour: str = Form(""),
+    crit_slow_sql_exec_per_hour: str = Form(""),
     conn: sqlite3.Connection = Depends(deps.get_conn),
     scope: Scope = Depends(deps.get_scope),
     user: User = Depends(deps.get_current_user),
@@ -430,6 +434,9 @@ def save_alert_rules(
         "slow_sql_max_ms": (warn_slow_sql_max_ms, crit_slow_sql_max_ms),
         "slow_sql_spike_digests": (
             warn_slow_sql_spike_digests, crit_slow_sql_spike_digests
+        ),
+        "slow_sql_exec_per_hour": (
+            warn_slow_sql_exec_per_hour, crit_slow_sql_exec_per_hour
         ),
     }
 

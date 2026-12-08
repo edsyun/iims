@@ -323,6 +323,142 @@ class TestMysqlNewPeakSemantics:
 
 
 # ---------------------------------------------------------------------------
+# 2c. 执行速率（次/小时）：Doris 用采集侧窗口计数，MySQL 用累计计数差分
+# ---------------------------------------------------------------------------
+
+
+class TestExecPerHour:
+    """`slow_sql_exec_per_hour` 的取数与降级。"""
+
+    @staticmethod
+    def _doris_entries(*window_counts: int | None) -> list[SlowSqlEntry]:
+        return [
+            SlowSqlEntry(
+                sql_template=f"SELECT doris_{i}", count=10, max_ms=100.0,
+                window_count=wc,
+            )
+            for i, wc in enumerate(window_counts)
+        ]
+
+    def test_doris_sums_window_counts(self, server_conn, server_project):
+        """两条各 40 次、窗口 1 小时 → 80 次/小时（warning 档，60 含等号）。"""
+        triggers = alert_engine.check_db_alerts(
+            SCOPE, server_conn, server_project.slug,
+            _report(self._doris_entries(40, 40), kind="doris"),
+            window_hours=1.0,
+        )
+        by_metric = {t.metric: t for t in triggers}
+        assert by_metric["slow_sql_exec_per_hour"].value == 80.0
+        assert by_metric["slow_sql_exec_per_hour"].level == "warning"
+
+    def test_doris_normalizes_by_window(self, server_conn, server_project):
+        """同样 1440 次，24 小时窗口 = 60 次/小时，而不是 1440。"""
+        triggers = alert_engine.check_db_alerts(
+            SCOPE, server_conn, server_project.slug,
+            _report(self._doris_entries(1440), kind="doris"),
+            window_hours=24.0,
+        )
+        assert {t.metric: t.value for t in triggers}[
+            "slow_sql_exec_per_hour"
+        ] == 60.0
+
+    def test_doris_without_window_count_is_not_produced(
+        self, server_conn, server_project
+    ):
+        """采集侧没传 since（桌面 / CLI / 首轮）→ 该档不产出，不拿 0 冒充。"""
+        triggers = alert_engine.check_db_alerts(
+            SCOPE, server_conn, server_project.slug,
+            _report(self._doris_entries(None), kind="doris"),
+            window_hours=1.0,
+        )
+        assert "slow_sql_exec_per_hour" not in {t.metric for t in triggers}
+
+    def test_mysql_uses_count_delta(self, server_conn, server_project):
+        """MySQL：上轮累计 100 → 本轮 160，窗口 1 小时 = 60 次/小时。"""
+        instance_id = _create_instance_row(server_conn, server_project.slug)
+        _seed_previous_round(
+            server_conn, server_project.slug, instance_id,
+            template="SELECT slow_0", count=100, max_ms=100.0,
+        )
+        entries = [
+            SlowSqlEntry(sql_template="SELECT slow_0", count=160, max_ms=100.0)
+        ]
+        triggers = alert_engine.check_db_alerts(
+            SCOPE, server_conn, server_project.slug,
+            _report(entries), run_id=None, window_hours=1.0,
+        )
+        by_metric = {t.metric: t for t in triggers}
+        assert by_metric["slow_sql_exec_per_hour"].value == 60.0
+
+    def test_mysql_count_reset_is_skipped(self, server_conn, server_project):
+        """本轮累计 50 < 上轮 100：实例重启 / truncate，差分无意义 → 不产出。"""
+        instance_id = _create_instance_row(server_conn, server_project.slug)
+        _seed_previous_round(
+            server_conn, server_project.slug, instance_id,
+            template="SELECT slow_0", count=100, max_ms=100.0,
+        )
+        entries = [
+            SlowSqlEntry(sql_template="SELECT slow_0", count=50, max_ms=100.0)
+        ]
+        triggers = alert_engine.check_db_alerts(
+            SCOPE, server_conn, server_project.slug,
+            _report(entries), run_id=None, window_hours=1.0,
+        )
+        assert "slow_sql_exec_per_hour" not in {t.metric for t in triggers}
+
+    def test_unknown_window_skips_metric(self, server_conn, server_project):
+        triggers = alert_engine.check_db_alerts(
+            SCOPE, server_conn, server_project.slug,
+            _report(self._doris_entries(1000), kind="doris"),
+            window_hours=None,
+        )
+        assert "slow_sql_exec_per_hour" not in {t.metric for t in triggers}
+
+    def test_too_short_window_is_floored(self, server_conn, server_project):
+        """两轮间隔 5 分钟（手动补跑）：分母太小会把速率放大，整档不产出。"""
+        user = users_dao.create(
+            server_conn, username="floor_user",
+            password_record=core_auth.make_password_record("Floor123456"),
+        )
+        first = runs_dao.create(server_project.slug, "db", user.username, conn=server_conn)
+        five_min_ago = (datetime.now() - timedelta(minutes=5)).isoformat(
+            timespec="seconds"
+        )
+        server_conn.execute(
+            "UPDATE inspection_run SET started_at = ? WHERE id = ?",
+            (five_min_ago, first),
+        )
+        second = runs_dao.create(
+            server_project.slug, "db", user.username, conn=server_conn
+        )
+        server_conn.commit()
+
+        result = alert_engine.process_alerts_for_run(
+            server_conn, server_project.slug, run_id=second,
+            hosts_data={"hosts": []},
+            db_report=_report(self._doris_entries(1000), kind="doris"),
+        )
+        assert result["triggered"] == 0
+        assert "slow_sql_exec_per_hour" not in {
+            row["metric"] for row in server_conn.execute(
+                "SELECT metric FROM alert_records"
+            )
+        }
+
+    def test_format_carries_unit(self):
+        assert alert_engine._format_alert_value("slow_sql_exec_per_hour", 60.0) == (
+            "60 次/小时"
+        )
+
+    def test_thresholds_registered(self):
+        assert rules_dao.DEFAULT_THRESHOLDS["slow_sql_exec_per_hour"] == {
+            "warning": 60.0, "critical": 600.0,
+        }
+        assert rules_dao.max_threshold("slow_sql_exec_per_hour") == 3600000.0
+        assert "次/小时" in rules_dao.METRIC_LABELS["slow_sql_exec_per_hour"]
+
+
+# ---------------------------------------------------------------------------
 # 3. 聚合通知
 # ---------------------------------------------------------------------------
 
@@ -512,7 +648,8 @@ class TestRulesPageCompatibility:
         conn = db.connect(paths.db_file())
         rows = conn.execute(
             "SELECT metric FROM alert_rules WHERE scope = ? "
-            "AND metric IN ('slow_sql_max_ms', 'slow_sql_spike_digests')",
+            "AND metric IN ('slow_sql_max_ms', 'slow_sql_spike_digests', "
+            "'slow_sql_exec_per_hour')",
             (slug,),
         ).fetchall()
         conn.close()
@@ -529,6 +666,7 @@ class TestRulesPageCompatibility:
         data.update({
             "warn_slow_sql_max_ms": "2000", "crit_slow_sql_max_ms": "8000",
             "warn_slow_sql_spike_digests": "2", "crit_slow_sql_spike_digests": "5",
+            "warn_slow_sql_exec_per_hour": "80", "crit_slow_sql_exec_per_hour": "900",
         })
         resp = server_client.post(
             f"/projects/{slug}/alerts/rules", data=data, follow_redirects=False,
@@ -539,12 +677,15 @@ class TestRulesPageCompatibility:
         conn = db.connect(paths.db_file())
         rows = conn.execute(
             "SELECT metric, level, threshold FROM alert_rules WHERE scope = ? "
-            "AND metric IN ('slow_sql_max_ms', 'slow_sql_spike_digests') "
+            "AND metric IN ('slow_sql_max_ms', 'slow_sql_spike_digests', "
+            "'slow_sql_exec_per_hour') "
             "ORDER BY metric, level",
             (slug,),
         ).fetchall()
         conn.close()
         assert [(r["metric"], r["level"], r["threshold"]) for r in rows] == [
+            ("slow_sql_exec_per_hour", "critical", 900.0),
+            ("slow_sql_exec_per_hour", "warning", 80.0),
             ("slow_sql_max_ms", "critical", 8000.0),
             ("slow_sql_max_ms", "warning", 2000.0),
             ("slow_sql_spike_digests", "critical", 5.0),

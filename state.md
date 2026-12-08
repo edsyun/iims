@@ -3,6 +3,31 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
+## 当前工作树交接 · 2026-12-08（17:30，慢 SQL 第四维「速率」待提交）
+
+- **分支／基线**：`develop` / `d9075d10`（路径 A 已推送）。
+- **背景**：巡检频率为 1h 与 1d 两种。1d 下前三维都回答不了「条数没涨、耗时没破纪录、但同一条
+  SQL 执行次数翻十倍」的业务量型劣化。补第四维**速率** `slow_sql_exec_per_hour`（次/小时，
+  按小时归一，两种频率共用一套阈值 60 / 600）。
+- **改动（跨五层，零迁移）**：
+  - `dao/inspection_runs`：新增 `previous_started_at` / `window_hours_for_run`——「上一轮巡检开始时间」
+    的**唯一来源**（按 `id` 倒序，不按时间比较），采集侧与告警侧共用。
+  - `core/db_models.SlowSqlEntry.window_count`：本轮窗口执行次数（None = 不可得，绝不写 0）。
+  - `core/db_checkers`：Doris 聚合 SQL 拆为「列元组 + `_doris_slow_sql_sql()` builder」，按需在**末尾**
+    追加 `SUM(CASE WHEN time >= %s THEN 1 ELSE 0 END)`；`check_db_instance` / `_check_doris` /
+    `_collect_doris_slow_queries` 增 `slow_sql_since`（**不传就不加这一列**，旧调用方零影响）。
+  - `core/db_engine` + `executor`：`slow_sql_since` 经 `functools.partial` 绑定，不扩散到
+    `run_concurrent_inspection` 契约；worker 现取上一轮时间。
+  - `alert_engine`：`_slow_sql_exec_per_hour`（Doris 用 `window_count`、MySQL 用 count 差分）；
+    窗口 < 0.25h 或不传 run_id → 整档不产出。`check_db_alerts` / `process_alerts_for_run` 增 `window_hours`。
+  - `dao/alert_rules` + 规则页：阈值 60 / 600、上限 3600000、`_RULE_METRICS` 扩为 8 项、
+    新增 2 个**可选**表单字段（旧表单不受影响）。
+- **关键口径**：Doris 分子**不得**用分析窗口的 `COUNT(*)`（分母随 today/7d/30d 页面设置变化，
+  等于让展示选项改写告警口径）。指标只覆盖 TopN，不是全库慢查询总数。
+- **测试**：`test_slow_sql_three_dimension_alerts.py` 补速率用例、`test_db_checkers.py` 补窗口计数列；
+  相关 10 文件 **322 passed**；Ruff 干净（全仓 6 处既有告警均在未改动文件）。
+- **待办**：提交 + 推双远端；**未部署**。1d 项目建议把 `slow_sql_count` 阈值从 5/10 上调到 10/15–20（配置项，非代码）。
+
 ## 当前工作树交接 · 2026-12-08（17:12，慢 SQL 严重度改为「本轮新增峰值」）
 
 - **分支／基线**：`develop` / `dbfe06d6`（三维告警已推送）。

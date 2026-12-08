@@ -186,7 +186,7 @@ def check_db_instance(
 | 慢查询计数 | `SHOW GLOBAL STATUS` → `Slow_queries`（自启动累计值） | 与上面的「慢 SQL」来源不同：这是计数器，不是 digest 明细 |
 | 慢查询近 5 分钟增量 | 本轮计数 − 快照基线（见下方「跨轮差分快照」） | 无基线/计数回落则不输出 |
 | 慢 SQL 跨轮突增提示（2026-11-10 起） | 本轮 digest `count` vs 上一轮（数据源 `slow_sql_history`）；≥3 倍且增量 ≥5 条才触发（`config.DB_SLOW_SQL_SPIKE_*`，AGENTS §4.4 挂号） | 判定唯一实现在 `core/slow_sql_view`（与耗时涨跌独立）；不改 verdict、不写 warnings。与 Doris 按天口径（`DB_DORIS_SLOW_SQL_SPIKE_*`）不通用、不横比。2026-12-08 起告警侧只统计命中条数（`slow_sql_spike_digests`），判定仍复用同一实现 |
-| 慢 SQL 三维告警指标（2026-12-08 起，方案 C） | 规模 `slow_sql_count`（本轮 TopN 明细条数）/ 严重度 `slow_sql_max_ms`（MySQL 取「本轮新增峰值」——与上一轮同 digest 比较、仅在本轮刷新峰值时产出；Doris 取本轮窗口峰值）/ 趋势 `slow_sql_spike_digests`（命中突增的 digest 数） | 三维各自按 `alert_rules` 判定与抑制，同一实例同一轮合并为一封邮件；严重度阈值派生自展示分档（1s / 5s），MySQL 与 Doris **不横比**。设计：[2026-12-08 三维告警](2026-12-08-slow-sql-three-dimension-alert-design.md) |
+| 慢 SQL 四维告警指标（2026-12-08 起，方案 C + 速率） | 规模 `slow_sql_count`（本轮 TopN 明细条数）/ 严重度 `slow_sql_max_ms`（MySQL 取「本轮新增峰值」——与上一轮同 digest 比较、仅在本轮刷新峰值时产出；Doris 取本轮窗口峰值）/ 趋势 `slow_sql_spike_digests`（命中突增的 digest 数）/ 速率 `slow_sql_exec_per_hour`（本轮窗口内 TopN 执行次数 ÷ 窗口小时数，窗口 = 上次巡检间隔） | 四维各自按 `alert_rules` 判定与抑制，同一实例同一轮合并为一封邮件；严重度阈值派生自展示分档（1s / 5s），速率默认 60 / 600 次每小时；MySQL 与 Doris **不横比**；速率的 Doris 分子用采集侧 `window_count`（分析窗口 `COUNT(*)` 不参与，否则展示设置会改写告警口径）。设计：[2026-12-08 三维告警](2026-12-08-slow-sql-three-dimension-alert-design.md) |
 
 **跨轮差分快照（仅 MySQL 慢查询增量使用）**
 

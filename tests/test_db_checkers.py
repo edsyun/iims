@@ -1985,6 +1985,49 @@ def test_doris_slow_sql_query_uses_threshold_window_and_limit():
     assert "order by max_query_time_ms desc" in sql.lower()
 
 
+def test_doris_slow_sql_window_count_uses_since():
+    """传了 since 才多算「本轮窗口执行次数」，且参数顺序是 (since, 阈值, 窗口起点, limit)。"""
+    seen: list = []
+    row = _doris_audit_row(enhanced={"avg_ms": 1500}) + (40,)
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        audit_rows=[row], seen=seen,
+    )
+    conn = _FakeMysqlConn(handler)
+    check = check_db_instance(
+        _inst(kind="doris", port=9030),
+        _connect=lambda instance: conn,
+        slow_sql_since=datetime(2026, 12, 8, 9, 0, 0),
+    )
+
+    calls = [(s, p) for (s, p) in seen if "__internal_schema.audit_log" in s.lower()]
+    sql, params = calls[0]
+    assert "window_exec_count" in sql
+    # 窗口计数列在 SELECT 里，占位符排在 WHERE 的两个之前
+    assert params[0] == "2026-12-08 09:00:00"
+    assert params[1] == DB_SLOW_SQL_DEFAULT_SECONDS * 1000.0
+    assert params[3] == DB_DORIS_SLOW_SQL_TOP_N
+    assert check.slow_queries[0].window_count == 40
+
+
+def test_doris_slow_sql_window_count_absent_without_since():
+    """不传 since（桌面 / CLI / 首轮）→ 不算这一列，条目按「不可得」保持 None。"""
+    seen: list = []
+    handler = _doris_handler(
+        frontends=[_doris_fe()], backends=[_doris_be()],
+        audit_rows=[_doris_audit_row(enhanced={"avg_ms": 1500})], seen=seen,
+    )
+    conn = _FakeMysqlConn(handler)
+    check = check_db_instance(
+        _inst(kind="doris", port=9030), _connect=lambda instance: conn,
+    )
+
+    calls = [(s, p) for (s, p) in seen if "__internal_schema.audit_log" in s.lower()]
+    sql, _params = calls[0]
+    assert "window_exec_count" not in sql
+    assert check.slow_queries[0].window_count is None
+
+
 def test_doris_slow_sql_uses_injected_now_for_window():
     seen: list = []
     handler = _doris_handler(

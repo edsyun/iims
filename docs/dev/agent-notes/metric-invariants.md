@@ -68,10 +68,19 @@
    因此只在**与上一轮同 digest 的 `max_ms` 严格变大**时产出（`alert_engine._mysql_new_peak_ms`；
    持平视为本轮没有更慢的语句，变小视为重启/truncate 按无基线放行）；Doris 的
    `MAX(query_time)` 本就是窗口值，**不套该过滤**（否则会吞掉「本轮依然很慢」的真实劣化）。
-   两者**不横比**，无基线时放行并在邮件注明。三维各自按 `scope+ip+metric+level` 开抑制窗口，
+   两者**不横比**，无基线时放行并在邮件注明。四维各自按 `scope+ip+metric+level` 开抑制窗口，
    但同一实例同一轮**合并为一封邮件**（`email_notify.send_slow_sql_grouped_email`，级别取最高）；
-   明细快照只挂在 `slow_sql_count` 上（防三份重复）。设计：
+   明细快照只挂在 `slow_sql_count` 上（防多份重复）。设计：
    `docs/designs/2026-12-08-slow-sql-three-dimension-alert-design.md`。
+   已挂号：**慢 SQL 速率**（2026-12-08 第四维）——`slow_sql_exec_per_hour`（次/小时，
+   默认 60 / 600，上限 3600000，同样唯一来源 `DEFAULT_THRESHOLDS`）。**窗口分母**是
+   「上一轮巡检开始时间 → 本轮」，唯一来源 `dao/inspection_runs.previous_started_at`
+   （按 `id` 倒序取，不按时间比较），采集侧（Doris `window_count`）与告警侧共用同一份，
+   不得各算一套。**分子按库类型分叉**：Doris 用采集侧 `SUM(CASE WHEN time >= since ...)`
+   ——**不能**用 `COUNT(*)`，那是分析窗口（today/7d/30d）的计数，会让页面展示设置改写告警口径；
+   MySQL 用 `slow_sql_history` 上一轮 `count` 差分（回落 / 无上轮则跳过该 digest）。
+   窗口 < 0.25h 或一个 digest 都算不出 → 该档不产出（不写 0）。指标只覆盖 TopN，
+   不是全库慢查询总数。阈值依据见设计稿附录 A。
    已挂号：慢 SQL **归因判据**（2026-11-19）——`SLOW_SQL_SCAN_SENT_RATIO`（100，高扫描比）、
    `SLOW_SQL_PERSIST_ROUNDS`（3，持续标签）、`SLOW_SQL_ATTRIBUTION_TOP_N`（20，展示条数非阈值）
    只在 `core/config.py`，归因唯一实现 `core/slow_sql_attribution.py`（纯函数）；均为展示型、

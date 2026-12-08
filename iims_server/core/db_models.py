@@ -151,6 +151,13 @@ class SlowSqlEntry:
     select_scan: int | None = None         # SUM_SELECT_SCAN：全表扫描次数
     sort_rows: int | None = None           # SUM_SORT_ROWS：排序行数
     tmp_disk_tables: int | None = None     # SUM_CREATED_TMP_DISK_TABLES：磁盘临时表次数
+    #: **本轮巡检窗口内**的执行次数（2026-12-08 起）。与 ``count`` 的区别是分母：
+    #: ``count`` 是采集侧口径（MySQL 累计 / Doris 分析窗口），本字段只覆盖
+    #: 「上一轮巡检 → 本轮巡检」这一段。Doris 由采集侧按 ``since`` 现算；
+    #: MySQL 的 summary 表给不出窗口计数（只有累计 COUNT_STAR），由告警侧用
+    #: `slow_sql_history` 的相邻两轮差分得到，因此这里恒为 ``None``。
+    #: ``None`` = 不可得，**绝不**用 0 冒充（AGENTS §4 第 3 条）。
+    window_count: int | None = None
 
     def source_label(self) -> str:
         """采集来源的可读说明；无来源信息时返回空串。"""

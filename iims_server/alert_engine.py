@@ -64,6 +64,7 @@ from typing import Sequence
 from .dao import alert_records as records_dao
 from .dao import alert_rules as rules_dao
 from .dao import alert_snapshots as snapshots_dao
+from .dao import inspection_runs as runs_dao
 from .dao.scope import internal_scope
 from . import email_notify, project_notify, run_notice, wecom_notify
 from .dao import projects as projects_dao
@@ -167,7 +168,8 @@ _DB_METRIC_SOURCES: dict[str, str] = {
 #: 慢 SQL 类指标：**不走** `prometheus_metrics`，值从 `DbCheck.slow_queries` 现算。
 #: MySQL（performance_schema）与 Doris（audit_log）产出的是同一种 `SlowSqlEntry`，
 #: 在这里派生才能让两种库共用一条告警规则，也免去在两处采集器各写一遍指标。
-#: 三维（2026-12-08 方案 C）：规模 / 严重度 / 趋势。`slow_sql_count` 的值是
+#: 四维（2026-12-08 方案 C + 速率补充）：规模 / 严重度 / 趋势 / 速率。
+#: `slow_sql_count` 的值是
 #: 「本轮 TopN 明细条数」，受 `DB_SLOW_SQL_TOP_N` 约束；critical 默认 10
 #: 正好等于该上限，语义是「明细打满」——不要把它当成真实的慢 SQL 总数。
 #: `slow_sql_max_ms` 的口径**按库类型分叉**（2026-12-08 路径 A）：
@@ -178,9 +180,14 @@ _DB_METRIC_SOURCES: dict[str, str] = {
 #:   对它套「变大才报」会漏掉「本轮依然很慢但没有刷新上轮峰值」的真实劣化。
 _SLOW_SQL_METRICS: tuple[str, ...] = (
     "slow_sql_count", "slow_sql_max_ms", "slow_sql_spike_digests",
+    "slow_sql_exec_per_hour",
 )
 #: 只有条数指标带明细快照：三维同时命中时不能写三份重复快照（设计 §3.4）。
 _SLOW_SQL_SNAPSHOT_METRIC = "slow_sql_count"
+
+#: 速率指标的最小窗口（小时）。低于它说明两轮之间隔得太近（手动补跑、重试），
+#: 计数差分的分母太小会把速率放大成噪声，按「不可得」处理而不是硬算。
+_SLOW_SQL_MIN_WINDOW_HOURS = 0.25
 
 
 def _mysql_new_peak_ms(entries, trend_map) -> float | None:
@@ -216,12 +223,59 @@ def _mysql_new_peak_ms(entries, trend_map) -> float | None:
     return max(peaks) if peaks else None
 
 
-def _slow_sql_metric_values(check, trend_map=None) -> dict[str, float]:
+def _slow_sql_exec_per_hour(entries, trend_map, kind, window_hours) -> float | None:
+    """本轮窗口内慢 SQL 执行速率（次/小时）；不可得返回 ``None``。
+
+    两条取数路径**语义相同、来源不同**（设计 §3.5）：
+
+    - **Doris**：采集侧已按 ``since`` 算好 ``window_count``（本轮窗口内执行次数），
+      直接求和。不能用 ``count``——那是**分析窗口**（today/7d/30d）的计数，
+      分母会随页面设置变化，等于让一个展示选项改写告警口径。
+    - **MySQL**：summary 表只有累计 ``COUNT_STAR``，用 ``slow_sql_history`` 的上一轮
+      ``count`` 差分得到窗口计数。无上轮记录、或计数回落（重启 / truncate）的 digest
+      跳过不参与求和——宁可少算，不拿累计值冒充窗口值。
+
+    只统计 TopN 内的 digest（上限 ``DB_SLOW_SQL_TOP_N``），因此是「受跟踪慢 SQL 的
+    速率」，不是全库慢查询总数；邮件口径说明必须写清这一点。
+    """
+    if not window_hours or window_hours <= 0:
+        return None
+    from .core.slow_sql_view import trend_key
+
+    total = 0
+    found = False
+    for entry in entries:
+        if kind == "doris":
+            window_count = getattr(entry, "window_count", None)
+            if window_count is None:
+                continue
+            total += int(window_count)
+            found = True
+            continue
+        bucket = (trend_map or {}).get(trend_key(entry)) or {}
+        previous = bucket.get("prev_count")
+        if not previous:  # None 或 0：没有可用基线，跳过该 digest
+            continue
+        current = int(getattr(entry, "count", 0) or 0)
+        previous = int(previous)
+        if current < previous:  # 重启 / truncate，差分无意义
+            continue
+        total += current - previous
+        found = True
+    if not found:
+        return None
+    return round(total / float(window_hours), 2)
+
+
+def _slow_sql_metric_values(
+    check, trend_map=None, *, window_hours: float | None = None,
+) -> dict[str, float]:
     """从巡检明细派生慢 SQL 指标；没有明细的实例返回空 dict（不检测）。
 
     ``trend_map`` 缺省 / 无历史时突增指标**不产出**（拿不到不冒充 0，AGENTS §4 第 2 条）；
     突增判定复用 ``core.slow_sql_view.spike_count``，这里只计数。严重度按库类型分叉：
     MySQL 走「本轮新增峰值」，Doris 直接用窗口值（见 ``_SLOW_SQL_METRICS`` 注释）。
+    速率需要 ``window_hours``（两轮间隔），不可得时整档不产出。
     """
     from .core.slow_sql_view import spike_count
 
@@ -244,6 +298,9 @@ def _slow_sql_metric_values(check, trend_map=None) -> dict[str, float]:
     spikes = spike_count(entries, trend_map)
     if spikes:
         values["slow_sql_spike_digests"] = float(spikes)
+    rate = _slow_sql_exec_per_hour(entries, trend_map, kind, window_hours)
+    if rate is not None:
+        values["slow_sql_exec_per_hour"] = rate
     return values
 
 
@@ -255,6 +312,8 @@ def _format_alert_value(metric: str, value: float) -> str:
         return f"{value:g} 条"
     if metric == "slow_sql_max_ms":
         return f"{value:g} ms"
+    if metric == "slow_sql_exec_per_hour":
+        return f"{value:g} 次/小时"
     if metric == "db_replication_lag" or metric == "flink_lag_seconds":
         return f"{value:g}s"
     if metric == "cert_days_left":
@@ -295,6 +354,9 @@ def _slow_sql_metric_note(metric: str) -> str:
         "slow_sql_spike_digests": (
             f"跨轮突增：与上一轮同 digest 相比达到 {DB_SLOW_SQL_SPIKE_RATIO:g} 倍"
             f"且增量 ≥{DB_SLOW_SQL_SPIKE_MIN_DELTA} 条"
+        ),
+        "slow_sql_exec_per_hour": (
+            "本轮窗口内 TopN 慢 SQL 执行次数 ÷ 窗口小时数（只含 TopN，非全库慢查询总数）"
         ),
     }.get(metric, "")
 
@@ -715,6 +777,7 @@ def check_db_alerts(
     db_report,
     *,
     run_id: int | None = None,
+    window_hours: float | None = None,
 ) -> list[AlertTrigger]:
     """检查一轮 DB 巡检结果是否触发告警（8.4 适配设计 §5.1）。
 
@@ -754,7 +817,9 @@ def check_db_alerts(
                 scope, conn, project_id, check,
                 instance_ids.get(getattr(instance, "name", "") or ""), run_id=run_id,
             )
-        slow_sql_values = _slow_sql_metric_values(check, trend_map)
+        slow_sql_values = _slow_sql_metric_values(
+            check, trend_map, window_hours=window_hours
+        )
         values.update(slow_sql_values)
         # 快照只在条数指标上写一次：三维同时命中时不能写三份重复明细（设计 §3.4）。
         snapshots = (
@@ -886,7 +951,22 @@ def process_alerts_for_run(
             "summary": host.get("summary", {}),
         }
         triggers.extend(check_host_alerts(scope, conn, project_id, host_summary))
-    triggers.extend(check_db_alerts(scope, conn, project_id, db_report, run_id=run_id))
+    # 慢 SQL 速率的分母：本轮与上一轮的间隔（与采集侧 `slow_sql_since` 同源）。
+    # 首轮 / 手动补跑过近 / 查询失败 → None，速率档整档不产出（不拿假窗口硬算）。
+    window_hours = None
+    if run_id is not None:
+        try:
+            window_hours = runs_dao.window_hours_for_run(
+                scope, conn, project_id, run_id
+            )
+        except Exception:  # noqa: BLE001 —— 窗口算不出只是少一档指标
+            _logger.exception("计算巡检窗口失败，慢 SQL 速率指标本轮不产出：项目=%s", project_id)
+        if window_hours is not None and window_hours < _SLOW_SQL_MIN_WINDOW_HOURS:
+            window_hours = None
+    triggers.extend(check_db_alerts(
+        scope, conn, project_id, db_report,
+        run_id=run_id, window_hours=window_hours,
+    ))
     triggers.extend(check_flink_alerts(scope, conn, project_id, flink_results))
     triggers.extend(check_rocketmq_alerts(scope, conn, project_id, rocketmq_results))
     triggers.extend(check_k8s_alerts(scope, conn, project_id, k8s_results))
@@ -901,7 +981,7 @@ def process_alerts_for_run(
         )
         decisions.append((trigger, suppressed, suppress_reason))
 
-    # 慢 SQL 三维：同一实例同一轮合并为**一封**邮件（设计 §3.3）。级别取成员最高。
+    # 慢 SQL 四维：同一实例同一轮合并为**一封**邮件（设计 §3.3）。级别取成员最高。
     slow_sql_emails: dict[str, tuple[object, str]] = {}
     for trigger, suppressed, _reason in decisions:
         if (
