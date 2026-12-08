@@ -94,6 +94,10 @@ DEFAULT_THRESHOLDS: dict[str, dict[str, float]] = {
     # 突增档位是告警判定新增字面量，唯一来源就是这里；与 core/config.py 的
     # DB_SLOW_SQL_SPIKE_RATIO / MIN_DELTA 不是一类数字（后者决定单条算不算突增）。
     "slow_sql_spike_digests": {"warning": 1.0, "critical": 3.0},
+    # 速率（2026-12-08，单位「次/小时」）：1 次/分 = 60 次/小时 是「偶发转持续」的
+    # 经验分界；10 次/分 = 600 次/小时 时，1s 以上的语句已足以在高峰期耗尽连接池。
+    # 按小时归一是为了让 1h 与 1d 两种巡检频率共用同一套阈值（见设计稿附录）。
+    "slow_sql_exec_per_hour": {"warning": 60.0, "critical": 600.0},
     # ---- Flink CDC 链路（2026-11-08 Flink 巡检设计 §6.2 / 实施计划 §0.1 第 4 条）----
     # 默认值从展示定级的唯一来源**派生**（两处默认值刻意相同），主动告警侧允许按项目
     # 覆盖；覆盖后**报告卡片颜色不跟着变**（展示定级固定，方案 §12.3 第 11 项拍板）。
@@ -149,6 +153,7 @@ METRIC_LABELS: dict[str, str] = {
     # 口径写进中文名：MySQL 只在本轮刷新峰值时产出（累计值不可直接用）、Doris 是窗口峰值。
     "slow_sql_max_ms": "慢 SQL 最慢耗时（毫秒；MySQL 取本轮新增峰值）",
     "slow_sql_spike_digests": "慢 SQL 跨轮突增条数（命中突增的 digest 数）",
+    "slow_sql_exec_per_hour": "慢 SQL 执行速率（次/小时，TopN 内）",
     "flink_lag_seconds": "Flink 消费延迟（秒）",
     "flink_binlog_days_left": "Flink binlog 余量（天，低于阈值告警）",
     "flink_backpressure_ms_per_sec": "Flink 反压时长（ms/s）",
@@ -177,6 +182,8 @@ METRIC_MAX_THRESHOLDS: dict[str, float] = {
     # 严重度单位是毫秒：上限 1 小时，别吃默认 100（否则 5s 红档根本存不进去）
     "slow_sql_max_ms": 3600000.0,
     "slow_sql_spike_digests": 100.0,
+    # 速率是「次/小时」：上限按 1000 次/秒的理论天花板给，别吃默认 100
+    "slow_sql_exec_per_hour": 3600000.0,
     # Flink 指标单位各异（秒 / 天 / ms/s），逐项登记上限，不许吃默认 100
     #（8.4 适配踩过同一个坑：默认上限会把合理档位卡死）
     "flink_lag_seconds": 86400.0,

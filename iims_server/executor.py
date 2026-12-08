@@ -386,6 +386,11 @@ def _worker(run_id: int, slug: str, kind: str, stop_event: threading.Event) -> N
         result = _run_core(
             kind, http_items, stop_event.is_set, progress=progress, db_items=db_items,
             slow_sql_window=settings_dao.get(conn, "slow_sql_window"),
+            # 慢 SQL「本轮窗口」的唯一口径：上一轮的开始时间。采集侧（Doris 窗口计数）
+            # 与告警侧（次/小时归一）共用同一份，避免两处各算一套窗口。
+            slow_sql_since=runs_dao.previous_started_at(
+                internal_scope(), conn, slug, run_id
+            ),
         )
         _check_stop(stop_event)
         progress.finish()  # 收尾：把 done 推到最后（见方法说明）
@@ -666,6 +671,7 @@ def _run_core(
     progress: "_Progress | None" = None,
     db_items: list | None = None,
     slow_sql_window: str | None = None,
+    slow_sql_since=None,
 ):
     """跑 core 引擎；返回 ``RunResults``（HTTP + DB 两部分）。
 
@@ -681,6 +687,9 @@ def _run_core(
     ``slow_sql_window``：慢 SQL 分析窗口（app_setting `slow_sql_window` 的现读值，
     worker 已取好）；透传给 `db_engine.run_db_inspection`，DB 引擎按实例绑定给
     `check_db_instance`。None = 采集层落 core 默认（近 7 天）。
+
+    ``slow_sql_since``：上一轮巡检的开始时间（`runs_dao.previous_started_at` 的返回值）。
+    同样透传给 DB 引擎，Doris 据此多算「本轮窗口执行次数」；None（首轮）= 不算。
     """
     if progress is None:
         # 兼容"按 3 个位置参数注入假引擎"的调用方（`_Progress()` 在纯汇总模式下不写库）。
@@ -699,6 +708,7 @@ def _run_core(
         db_report = db_engine.run_db_inspection(
             list(db_items), should_stop=should_stop, on_progress=on_progress,
             slow_sql_window=slow_sql_window,
+            slow_sql_since=slow_sql_since,
         )
     return RunResults(kind=kind, http=http_report, db=db_report)
 

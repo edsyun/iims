@@ -192,6 +192,8 @@ def test_alert_rules_max_thresholds_registered_for_every_managed_metric():
         # ——不许吃默认 100（5s 红档都存不进去）；突增是计数档，与条数同上限。
         "slow_sql_max_ms": 3600000.0,
         "slow_sql_spike_digests": 100.0,
+        # 速率是「次/小时」，上限同样按 1000 次/秒的天花板给。
+        "slow_sql_exec_per_hour": 3600000.0,
         "flink_lag_seconds": 86400.0,
         "flink_binlog_days_left": 30.0,
         "flink_backpressure_ms_per_sec": 1000.0,

@@ -30,6 +30,7 @@ def run_db_inspection(
     should_stop: StopCheck | None = None,
     on_progress: ProgressCallback | None = None,
     slow_sql_window: str | None = None,
+    slow_sql_since: datetime | None = None,
 ) -> DbInspectionReport:
     """并发巡检全部 enabled 实例。
 
@@ -46,12 +47,20 @@ def run_db_inspection(
     服务端从 app_setting 现读后传入；None（桌面 / CLI 不传）= 采集层落到
     `DB_SLOW_SQL_WINDOW_DEFAULT`。经 ``functools.partial`` 绑定给
     `check_db_instance`，不改动 `run_concurrent_inspection` 的 check_one 契约。
+
+    ``slow_sql_since``：上一轮巡检的开始时间（2026-12-08）。Doris 侧据此多算
+    「本轮窗口执行次数」，供告警侧算慢 SQL 速率；None（桌面 / CLI / 首轮）= 不算。
+    与 ``slow_sql_window`` 一样经 ``functools.partial`` 绑定，不扩散到引擎契约。
     """
-    check_one = db_checkers.check_db_instance
+    bindings: dict = {}
     if slow_sql_window:
-        check_one = functools.partial(
-            db_checkers.check_db_instance, slow_sql_window=slow_sql_window
-        )
+        bindings["slow_sql_window"] = slow_sql_window
+    if slow_sql_since is not None:
+        bindings["slow_sql_since"] = slow_sql_since
+    check_one = (
+        functools.partial(db_checkers.check_db_instance, **bindings)
+        if bindings else db_checkers.check_db_instance
+    )
     return run_concurrent_inspection(
         instances,
         check_one=check_one,

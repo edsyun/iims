@@ -29,13 +29,17 @@
 4. **通知链复刻**：Flink 设计 §6.2 的约定——同一现象不得两条通知链。三维必须分工明确：
    规模 / 严重度 / 趋势，且合并发送。
 
-## 2. 三指标定义
+## 2. 四指标定义
+
+> 2026-12-08 追加第四维**速率**（§3.5）：1d 频率下前三者都回答不了「条数没涨、耗时没破纪录，
+> 但同一条 SQL 执行次数翻十倍」这种业务量型劣化。
 
 | metric | 含义 | 值与口径 | 默认 warning / critical | 单位 | 上限 | 项目可配 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `slow_sql_count` | 规模（已有） | 本轮 TopN 明细条数，受 `DB_SLOW_SQL_TOP_N=10` 约束 | 5 / 10 | 条 | 100 | 是 |
 | `slow_sql_max_ms` | 严重度（新增） | **按库类型分叉**：MySQL 取「本轮新增峰值」（与上一轮同 digest 比较，仅在本轮刷新峰值时产出）；Doris 取本轮窗口峰值 | 1000 / 5000（**派生**） | 毫秒 | 3600000（1h） | 是 |
 | `slow_sql_spike_digests` | 趋势（新增） | 本轮 `slow_sql_view._trend_of` 判 `spike=True` 的 digest 条数 | 1 / 3（新增字面量） | 条 | 100 | 是 |
+| `slow_sql_exec_per_hour` | 速率（2026-12-08 追加） | 本轮窗口内 TopN 内 `window_count` 之和 ÷ 窗口小时数（**按小时归一**，1h / 1d 共用阈值） | 60 / 600（**新增字面量**） | 次/小时 | 3600000 | 是 |
 
 **阈值单源**：
 
@@ -47,6 +51,7 @@
   它与 `core/config.py` 的 `DB_SLOW_SQL_SPIKE_RATIO`（3.0）/ `DB_SLOW_SQL_SPIKE_MIN_DELTA`（5）
   **不是同一类数字**：后者决定「某条 digest 算不算突增」，前者决定「几条突增值得通知」，
   两者不得互相推导，也不得混用。
+- `slow_sql_exec_per_hour` 的 60 / 600 同为告警判定字面量（依据见 §附录 A）。
 - `slow_sql_count` 维持原默认值与上限，语义不变（critical=10 意为明细打满，非真实总数）。
 
 ## 3. 关键口径决策
@@ -92,22 +97,48 @@
 
 现有 `check_db_alerts` 给 `slow_sql_values` 里每个指标都带上同一组 `snapshot_entries`。
 三维扩展后会写出三份重复明细快照。约定：**快照只在 `slow_sql_count` trigger 上写**，
-`slow_sql_max_ms` / `slow_sql_spike_digests` 的 `snapshot_entries` 恒为空。告警详情的
-AI 诊断输入（`slow_sql_diagnostics`）只读 `slow_sql_count` 那条记录，行为不变。
+`slow_sql_max_ms` / `slow_sql_spike_digests` / `slow_sql_exec_per_hour` 的
+`snapshot_entries` 恒为空。告警详情的 AI 诊断输入（`slow_sql_diagnostics`）只读
+`slow_sql_count` 那条记录，行为不变。
+
+### 3.5 速率：窗口计数必须来自采集窗口，不能来自分析窗口
+
+指标定义：`slow_sql_exec_per_hour = Σ 本轮窗口内执行次数 ÷ 窗口小时数`。
+
+**分母**：窗口 = 「上一轮巡检开始时间 → 本轮巡检开始时间」，唯一来源是
+`dao/inspection_runs.previous_started_at`（按 `id` 倒序取上一轮，不按时间比较，避免同秒并列）。
+采集侧与告警侧共用这一个函数，杜绝「采集一套窗口、告警另一套」。
+窗口 < 0.25 小时（手动补跑 / 重试）按**不可得**处理——分母太小会把噪声放大成告警。
+
+**分子按库类型两条路径**（语义相同、来源不同）：
+
+| 库类型 | 分子来源 | 原因 |
+| --- | --- | --- |
+| Doris | 采集侧 `SlowSqlEntry.window_count` = `SUM(CASE WHEN time >= since THEN 1 ELSE 0 END)` | 分析窗口的 `COUNT(*)` 带 today/7d/30d 起点，**分母随页面设置变化**——用它等于让一个展示选项改写告警口径，不可接受。采集层为此新增只读的一列（同一查询、同一过滤条件，不额外发 SQL） |
+| MySQL | `slow_sql_history` 上一轮 `count` 与本轮 `COUNT_STAR` 差分 | summary 表只有累计值，差分即窗口增量；计数回落（重启 / truncate）或无上轮记录的 digest **跳过不参与求和**，宁可少算也不拿累计值冒充窗口值 |
+
+**边界**：只统计 TopN 内的 digest（受 `DB_SLOW_SQL_TOP_N` 约束），因此指标语义是
+「受跟踪慢 SQL 的速率」，不是全库慢查询总数——邮件口径说明必须写清这一点。
+一个 digest 都算不出来（`found=False`）时整档不产出，不写 0。
 
 ## 4. 改动清单
 
 | 文件 | 改动 |
 | --- | --- |
-| `iims_server/alert_engine.py` | 扩展 `_SLOW_SQL_METRICS` 与 `_slow_sql_metric_values`（新增两指标，接 trend_map）；新增 `_mysql_new_peak_ms`（按库类型分叉的严重度口径，路径 A）；`_format_alert_value` 补毫秒/条文案；`snapshots` 只挂 `slow_sql_count`；`process_alerts_for_run` 内把慢 SQL trigger 分组，走聚合邮件 |
-| `iims_server/dao/alert_rules.py` | `DEFAULT_THRESHOLDS` 派生登记两指标；`METRIC_LABELS` 补中文名（含口径）；`METRIC_MAX_THRESHOLDS` 补上限 |
+| `iims_server/alert_engine.py` | 扩展 `_SLOW_SQL_METRICS` 与 `_slow_sql_metric_values`（新增三指标，接 trend_map）；新增 `_mysql_new_peak_ms`（按库类型分叉的严重度口径，路径 A）；新增 `_slow_sql_exec_per_hour`（速率，按库类型取窗口计数）；`_format_alert_value` 补毫秒/条/次每小时文案；`snapshots` 只挂 `slow_sql_count`；`process_alerts_for_run` 内把慢 SQL trigger 分组，走聚合邮件 |
+| `iims_server/core/db_checkers.py` | Doris 慢 SQL 聚合 SQL 拆为「列元组 + builder」，按需在**末尾**追加 `window_exec_count` 列（占位符 `since`）；`check_db_instance` / `_check_doris` / `_collect_doris_slow_queries` 增 `slow_sql_since` |
+| `iims_server/core/db_models.py` | `SlowSqlEntry` 增 `window_count`（None = 不可得，绝不写 0） |
+| `iims_server/core/db_engine.py` | `run_db_inspection` 增 `slow_sql_since`，与 `slow_sql_window` 一起经 `functools.partial` 绑定，不扩散到 `run_concurrent_inspection` 契约 |
+| `iims_server/dao/inspection_runs.py` | 新增 `previous_started_at` / `window_hours_for_run`（窗口的单一来源，采集与告警共用） |
+| `iims_server/executor.py` | worker 取上一轮开始时间传给 `_run_core` → `run_db_inspection` |
+| `iims_server/dao/alert_rules.py` | `DEFAULT_THRESHOLDS` 派生登记三指标；`METRIC_LABELS` 补中文名（含口径）；`METRIC_MAX_THRESHOLDS` 补上限 |
 | `iims_server/email_notify.py` | 新增 `send_slow_sql_grouped_email`（复用 `load_smtp_config` / `_send_via_smtp` / `ALERT_LEVEL_STYLES`，异常收敛为 outcome）与对应 HTML builder |
-| `iims_server/web/routes_alert_pages.py` | `_RULE_METRICS` 扩为 7 指标；保存端点新增 4 个可选表单字段（缺省回落默认、不报错，兼容旧表单） |
-| `docs/dev/agent-notes/metric-invariants.md` | §4 第 4 条挂号两指标的来源与边界，更新突增「只写展示」的旧表述为「判定单源、告警只计数」 |
-| `docs/designs/2026-09-11-...md` | §6.1 补三维指标行 |
-| `tests/` | 新增 `test_slow_sql_three_dimension_alerts.py`（边界 / 聚合 / 抑制 / 兼容 / 快照去重） |
+| `iims_server/web/routes_alert_pages.py` | `_RULE_METRICS` 扩为 8 指标；保存端点新增 6 个可选表单字段（缺省回落默认、不报错，兼容旧表单） |
+| `docs/dev/agent-notes/metric-invariants.md` | §4 第 4 条挂号三指标的来源与边界，更新突增「只写展示」的旧表述为「判定单源、告警只计数」 |
+| `docs/designs/2026-09-11-...md` | §6.1 补四维指标行 |
+| `tests/` | 新增 `test_slow_sql_three_dimension_alerts.py`（边界 / 聚合 / 抑制 / 兼容 / 快照去重 / 速率）；`test_db_checkers.py` 补 Doris 窗口计数列用例 |
 
-**不涉及**：数据库迁移、配置包（bundle）边界、`SlowSqlEntry` 形状、采集层 SQL、verdict。
+**不涉及**：数据库迁移、配置包（bundle）边界、verdict。
 
 ## 5. 兼容与降级
 
@@ -119,6 +150,8 @@ AI 诊断输入（`slow_sql_diagnostics`）只读 `slow_sql_count` 那条记录�
    而不是显示 0。
 4. **SMTP / 企微失败**：只更新通知字段，不影响告警落库与 verdict（既有约定）。
 5. **邮件发送异常**：`send_slow_sql_grouped_email` 返回 outcome，不向上抛。
+6. **速率档降级**：首轮、窗口 < 0.25h、一个 digest 都算不出 → 该档不产出（不写 0），
+   其余三维照常判定；`previous_started_at` 抛异常只记日志、不中断告警流程。
 
 ## 6. 测试边界（必须覆盖）
 
@@ -131,13 +164,53 @@ AI 诊断输入（`slow_sql_diagnostics`）只读 `slow_sql_count` 那条记录�
 - 口径：Doris / MySQL 的 `max_ms` 文案各自标注，不出现把累计值说成「本轮最慢」的措辞。
 - 新增峰值语义（路径 A）：上轮同值 → 不报；上轮更低 → 报；上轮更高（重启/truncate）→ 报；
   无基线 → 报；**Doris 同值仍报**（窗口值不套该过滤）。
+- 速率（§3.5）：1h 与 1d 窗口归一到同一阈值；MySQL 计数回落 / 无上轮 → 跳过；Doris 只用
+  `window_count`（分析窗口 `count` 再大也不参与）；窗口过短 / 全不可得 → 整档不产出。
 
 ## 7. 风险与开放项
 
 - **MySQL 假阳性**：无上轮基线时（首轮、新 digest、上轮不在 TopN、历史过 30 天保留期）
   按放行处理，可能多报一次；这是「宁可多报也不吞首现尖峰」的刻意取舍。
-- **窗口长度 = 巡检间隔**：30 分钟一巡时「本轮新增峰值」意义充分；每日一巡时窗口很宽，
-  收益下降——此时更该关注窗口平均/次数（另立议题，需 SUM/COUNT 差分）。
+- **速率是 TopN 口径**：只覆盖受跟踪的前 10 条 digest，长尾慢 SQL 不计入；若后续要全库速率，
+  需给 MySQL 加一条 `SUM(COUNT_STAR)` 的全表聚合（另一议题）。
+- **1d 项目的 `slow_sql_count` 阈值**：默认 5 / 10 按「单轮 TopN」设计，24 小时窗口更容易
+  打满。**属配置项而非代码**：daily 项目建议把 warning 调到 10、critical 调到 15–20。
+
+## 附录 A：速率阈值测算（2026-12-08）
+
+**定义**：`slow_sql_exec_per_hour` = 本轮 TopN 内执行次数之和 ÷ 窗口小时数。按小时归一，
+因此 1h 与 1d 两种巡检频率共用同一套阈值（1h 窗口直接是次数，1d 窗口是次数 ÷ 24）。
+
+| 档位 | 次/小时 | 1h 窗口表现 | 1d 窗口表现 | 判据含义 |
+| --- | --- | --- | --- | --- |
+| warning | 60 | 每小时 60 次 | 每天 1440 次 | 平均每分钟 1 次慢查询，开始持续占用连接 |
+| critical | 600 | 每小时 600 次 | 每天 14400 次 | 平均每分钟 10 次，容量风险明确 |
+
+**推导依据**：慢 SQL 阈值取实例 `long_query_time`（默认 1s）。1 次/分是「偶发转持续」的
+经验分界；10 次/分在 1s 以上的单条语句上，已足以在高峰期耗尽连接池。上限按
+`METRIC_MAX_THRESHOLDS = 3600000`（1000 次/秒的理论天花板）登记，避免默认 100 卡死合理档位。
+
+**本地样本校验**（`.devdata` 的 `slow_sql_history`，92 行 / 6 轮 / 3 实例）：
+
+| 观测项 | 数值 |
+| --- | --- |
+| Doris 每轮 TopN 执行次数合计 | 45 – 164 次 |
+| 单条 digest 每轮次数分布 | p50 = 1，p90 = 10，max = 69 |
+| 折算速率（7 天分析窗口） | 约 0.98 次/小时 → 远低于 warning 60，不会误报 |
+| MySQL 样本 | 仅 1 轮 4 条（count 2 / 77 / 95 / 130，**累计值**），无法算增量 |
+
+这是低流量测试环境，只能证明「不误报」，不能当生产锚点。
+
+**上线后校准**（跑满 1–2 周）：
+
+```sql
+-- 相邻两轮求差 → 除以小时差 → 得到每轮速率，取 p50 / p90 作为档位锚点
+SELECT h.instance_id, h.collected_at, SUM(h.count) AS exec_total
+FROM slow_sql_history h JOIN db_instance i ON i.id = h.instance_id
+WHERE i.kind = 'mysql' ORDER BY h.instance_id, h.collected_at;
+```
+
+定档原则：warning 取 **p90**（约 10% 的轮次触发），critical 取 **p99 或 3×p90**。
 - **规则页宽度**：指标从 5 行扩到 7 行，模板若使用固定列宽需复核；不改 CSS 契约。
 - **G1 逐实例阈值**：仍未立项，本方案不引入该能力；三维阈值均为项目级，与既有
   `alert_rules` 一致。

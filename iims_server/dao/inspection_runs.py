@@ -43,6 +43,8 @@ __all__ = [
     "consecutive_failures",
     "latest_running",
     "recent_completed_runs",
+    "previous_started_at",
+    "window_hours_for_run",
     "archive_batch",
     "count_history_runs",
     "list_history_runs",
@@ -170,6 +172,68 @@ def latest_running(scope: Scope, slug: str, *,
         "ORDER BY started_at DESC, id DESC LIMIT 1",
         (slug,),
     ).fetchone()
+
+
+def _parse_started_at(value) -> datetime | None:
+    """``started_at`` 是 ``now_text()`` 写的 ISO 串（带时区偏移）；解析失败返回 None。"""
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def previous_started_at(
+    scope: Scope, conn: sqlite3.Connection, slug: str, run_id: int,
+) -> datetime | None:
+    """同一项目**上一轮**巡检的开始时间（按 id 倒序取，id 是自增主键）。
+
+    用途（2026-12-08）：慢 SQL「本轮窗口」的唯一口径来源——采集侧据此给 Doris
+    算窗口执行次数（`slow_sql_since`），告警侧据此把计数归一成「次/小时」。
+    两处共用本函数，避免"采集用一套窗口、告警用另一套"。
+
+    按 ``id`` 而不是 ``started_at`` 取上一轮：同一秒内的两轮会让时间比较并列，
+    ``id`` 单调且不会并列。本轮不存在 / 无上一轮 / 时间戳损坏 → ``None``（不可得）。
+    """
+    scope.require(slug)
+    current = conn.execute(
+        "SELECT started_at FROM inspection_run WHERE id = ? AND project_slug = ?",
+        (run_id, slug),
+    ).fetchone()
+    if current is None:
+        return None
+    previous = conn.execute(
+        "SELECT started_at FROM inspection_run "
+        "WHERE project_slug = ? AND id < ? ORDER BY id DESC LIMIT 1",
+        (slug, run_id),
+    ).fetchone()
+    if previous is None:
+        return None
+    return _parse_started_at(previous["started_at"])
+
+
+def window_hours_for_run(
+    scope: Scope, conn: sqlite3.Connection, slug: str, run_id: int,
+) -> float | None:
+    """本轮巡检相对上一轮的窗口长度（小时）；不可得返回 ``None``。
+
+    与 :func:`previous_started_at` 同源（同一份"上一轮"定义），只是多取本轮开始时间
+    做差。窗口 ≤ 0（时钟回拨 / 同秒两轮）按不可得处理——速率会因此变成无穷大。
+    """
+    scope.require(slug)
+    current = conn.execute(
+        "SELECT started_at FROM inspection_run WHERE id = ? AND project_slug = ?",
+        (run_id, slug),
+    ).fetchone()
+    if current is None:
+        return None
+    previous = previous_started_at(scope, conn, slug, run_id)
+    started = _parse_started_at(current["started_at"])
+    if previous is None or started is None:
+        return None
+    hours = (started - previous).total_seconds() / 3600.0
+    return hours if hours > 0 else None
 
 
 def recent_completed_runs(

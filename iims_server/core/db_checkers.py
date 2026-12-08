@@ -59,6 +59,7 @@ def check_db_instance(
     now: datetime | None = None,
     _connect=None,
     slow_sql_window: str | None = None,
+    slow_sql_since: datetime | None = None,
 ) -> DbCheck:
     """对单个数据库巡检执行巡检并给出判定。
 
@@ -73,6 +74,11 @@ def check_db_instance(
     today / 7d / 30d），服务端从 app_setting 现读后传入；None（桌面 / CLI 不传）
     落到 `DB_SLOW_SQL_WINDOW_DEFAULT`（近 7 天）。历史太久的慢 SQL 不在窗口内，
     不作为巡检对象（2026-11-22 窗口口径）。
+
+    `slow_sql_since` 是**上一轮巡检的开始时间**（2026-12-08）：Doris 侧据此多算一列
+    「本轮窗口内执行次数」（`SlowSqlEntry.window_count`），供告警侧算「慢 SQL 速率」。
+    None（桌面 / CLI / 首轮）＝不算这一列，指标按不可得处理。MySQL 的 summary 表
+    只有累计 `COUNT_STAR`，给不出窗口计数，该参数对它无影响。
     """
     start = time.perf_counter()
     # 闭集校验在**入口**做一次：未知键（含 app_setting 被手改的坏值）回落采集默认
@@ -87,7 +93,7 @@ def check_db_instance(
         if instance.kind == "redis":
             return _check_redis(instance, start, _connect)
         if instance.kind == "doris":
-            return _check_doris(instance, start, _connect, now, window)
+            return _check_doris(instance, start, _connect, now, window, slow_sql_since)
         return DbCheck(
             instance=instance,
             verdict="fail",
@@ -1087,6 +1093,7 @@ def _collect_doris_slow_queries(
     cur, metrics, warnings, messages, slow_entries: list,
     now: datetime | None = None,
     window: str = DB_SLOW_SQL_WINDOW_DEFAULT,
+    since: datetime | None = None,
 ) -> None:
     """用 `__internal_schema.audit_log` 采集 Doris 慢 SQL（只读，不做写操作）。
 
@@ -1125,13 +1132,20 @@ def _collect_doris_slow_queries(
             messages.append(f"慢 SQL 跳过：{reason}")
             return None
         threshold_ms = DB_SLOW_SQL_DEFAULT_SECONDS * 1000.0
+        limit = int(max(0, DB_DORIS_SLOW_SQL_TOP_N))
+        if since is None:
+            return _fetch_rows(
+                cur, _DORIS_SLOW_SQL_SQL + " LIMIT %s",
+                (threshold_ms, cutoff, limit),
+            )
+        # 窗口计数列的占位符在 SELECT 里，排在 WHERE 的两个之前
         return _fetch_rows(
-            cur,
-            _DORIS_SLOW_SQL_SQL + " LIMIT %s",
+            cur, _doris_slow_sql_sql(with_window_count=True) + " LIMIT %s",
             (
+                since.strftime("%Y-%m-%d %H:%M:%S"),
                 threshold_ms,
                 cutoff,
-                int(max(0, DB_DORIS_SLOW_SQL_TOP_N)),
+                limit,
             ),
         )
 
@@ -1313,20 +1327,54 @@ def _doris_audit_disabled(cur) -> bool:
 #: 在归档侧引入稳定的 digest 列，属独立改动，不塞进本次采集层修复。
 #:
 #: 末尾 6 列是可选增强维度；``_doris_slow_sql_entry`` 对只返回前 8 列的行保持兼容。
-_DORIS_SLOW_SQL_SQL = (
-    "SELECT COALESCE(NULLIF(sql_digest, ''), sql_hash) AS group_key, db, "
-    "MAX_BY(stmt, query_time) AS sql_template, COUNT(*) AS exec_count, "
-    "MAX(query_time) AS max_query_time_ms, SUM(scan_rows) AS total_scan_rows, "
-    "MIN(time) AS first_time, MAX(time) AS last_time, "
-    "AVG(query_time) AS avg_query_time_ms, SUM(return_rows) AS total_return_rows, "
-    "MAX(client_ip) AS client_ip, SUM(cpu_time_ms) AS total_cpu_time_ms, "
-    "MAX(peak_memory_bytes) AS peak_memory_bytes, SUM(scan_bytes) AS total_scan_bytes "
+#: 列拆成元组是为了让「本轮窗口计数」这一列**只追加在末尾**（见下方 builder）——
+#: 插在中间会让所有增强列的下标错位。
+_DORIS_SLOW_SQL_COLUMNS: tuple[str, ...] = (
+    "COALESCE(NULLIF(sql_digest, ''), sql_hash) AS group_key, db",
+    "MAX_BY(stmt, query_time) AS sql_template",
+    "COUNT(*) AS exec_count",
+    "MAX(query_time) AS max_query_time_ms",
+    "SUM(scan_rows) AS total_scan_rows",
+    "MIN(time) AS first_time",
+    "MAX(time) AS last_time",
+    "AVG(query_time) AS avg_query_time_ms",
+    "SUM(return_rows) AS total_return_rows",
+    "MAX(client_ip) AS client_ip",
+    "SUM(cpu_time_ms) AS total_cpu_time_ms",
+    "MAX(peak_memory_bytes) AS peak_memory_bytes",
+    "SUM(scan_bytes) AS total_scan_bytes",
+)
+
+#: 本轮窗口计数列（占位符：``since``）：只数「上一轮巡检之后」的执行次数。
+#: ``COUNT(*)`` 的分母是**分析窗口**（today/7d/30d，随页面设置变化），不能用来
+#: 做「本轮速率」——那会让一个展示设置悄悄改变告警口径。
+_DORIS_WINDOW_EXEC_COLUMN = (
+    "SUM(CASE WHEN time >= %s THEN 1 ELSE 0 END) AS window_exec_count"
+)
+
+_DORIS_SLOW_SQL_TAIL = (
     "FROM __internal_schema.audit_log "
     "WHERE is_query = 1 AND state IN ('EOF', 'OK') AND is_internal = 0 "
     "AND query_time >= %s AND time >= %s "
     "GROUP BY COALESCE(NULLIF(sql_digest, ''), sql_hash), db "
     "ORDER BY max_query_time_ms DESC"
 )
+
+_DORIS_SLOW_SQL_SQL = (
+    "SELECT " + ", ".join(_DORIS_SLOW_SQL_COLUMNS) + " " + _DORIS_SLOW_SQL_TAIL
+)
+
+
+def _doris_slow_sql_sql(*, with_window_count: bool = False) -> str:
+    """拼 Doris 慢 SQL 聚合 SQL；``with_window_count`` 时在**末尾**追加窗口计数列。
+
+    ⚠️ 追加列会**多一个占位符**，且它在 SELECT 里、排在 WHERE 的两个占位符之前：
+    参数顺序必须是 ``(since, 阈值毫秒, 窗口起点, limit)``。
+    """
+    columns = _DORIS_SLOW_SQL_COLUMNS
+    if with_window_count:
+        columns = columns + (_DORIS_WINDOW_EXEC_COLUMN,)
+    return "SELECT " + ", ".join(columns) + " " + _DORIS_SLOW_SQL_TAIL
 
 
 #: 慢 SQL 按天分布（占位符：阈值毫秒、窗口起点）。过滤条件与主查询**逐字一致**
@@ -1425,6 +1473,9 @@ def _doris_slow_sql_entry(row) -> SlowSqlEntry | None:
     cpu_ms = _to_int(extra(11)) or 0
     peak_mem = _to_int(extra(12)) or 0
     scan_bytes = _to_int(extra(13)) or 0
+    # 本轮窗口计数（2026-12-08）：只在采集侧传了 `since` 时才有这一列。
+    # 列缺失 / NULL → None（不可得），**不写 0**：0 会被读成「本轮确实没执行」。
+    window_count = _to_int(extra(14))
 
     sources = {"类型": "Doris", "来源": "__internal_schema.audit_log"}
     if client_ip:
@@ -1447,6 +1498,7 @@ def _doris_slow_sql_entry(row) -> SlowSqlEntry | None:
         first_seen=_to_datetime(first_time),
         last_seen=_to_datetime(last_time),
         sources=sources,
+        window_count=window_count,
     )
 
 
@@ -1580,6 +1632,7 @@ def _is_pong(value) -> bool:
 def _check_doris(
     instance: DbInstance, start: float, _connect, now: datetime | None = None,
     window: str = DB_SLOW_SQL_WINDOW_DEFAULT,
+    since: datetime | None = None,
 ) -> DbCheck:
     conn = open_mysql_connection(instance, _connect)
     try:
@@ -1631,7 +1684,7 @@ def _check_doris(
                 _collect_doris_resources(be_rows, be_columns, metrics)
             _collect_doris_tablet_health(cur, metrics, warnings, messages)
             _collect_doris_slow_queries(
-                cur, metrics, warnings, messages, slow_entries, now, window
+                cur, metrics, warnings, messages, slow_entries, now, window, since
             )
             # 日志错误快照（2026-11-13）：与慢 SQL 同位（都在 Doris 分支末尾）、
             # 同语义（失败只写 messages，不影响 verdict）。
