@@ -1,40 +1,28 @@
-# Docker 构建上下文忽略列表（减小镜像体积与构建时间）
+# ============================================================================
+# Docker 构建上下文忽略列表 —— 白名单模式（先排除一切，再只放行必要文件）
 #
-# 保留：pyproject.toml、iims_server/（含 core/）—— 2.0.0 起仓库只有一个 Python 包。
-# 丢弃：测试、脚本、文档、虚拟环境。
+# 两个 Dockerfile（amd64 / linuxarm64）COPY 的路径完全一致：
+#   1. pyproject.toml        → builder 阶段 pip install（dynamic version 读 __init__.py）
+#   2. iims_server/          → builder 装包 + runtime 拷源码（含全部 9 个子包）
+#   3. docker-entrypoint.sh  → runtime 阶段入口脚本
 #
-# ⚠️ **不能忽略 `iims_server/core`**：`pyproject.toml` 的 `[tool.setuptools] packages`
-# 声明了它，setuptools 在元数据阶段会校验"声明的包目录必须存在"，缺了会让
-# `pip install '.[server]'` 报 `package directory 'iims_server/core' does not exist`。
-# core 是纯 Python 巡检层，不 import Qt；边界由 tests/test_server_package.py 的守卫用例钉住。
+# 其余一切（文档 / 测试 / 脚本 / 密钥 / 虚拟环境 / 本地数据）一律不进构建上下文。
+# 改 Dockerfile 新增 COPY 时必须同步在这里放行对应路径，否则构建报 COPY 找不到文件。
+# ============================================================================
 
-.git
-.gitignore
-.github
-.venv
-.venv311
-.idea
-.vscode
-__pycache__
-*.py[cod]
-.pytest_cache
-*.egg-info
-# dist 是本地构建产物（打包好的 .app、S0 探针 wheels 等），Docker 构建一律不需要。
-# 以前这里要精确排除 `dist/build`、`dist/*.whl.bak` 而放过 `dist/wheels`（离线构建用），
-# 现在离线 wheels 机制已移除，整个 dist 都可以丢。
-dist
-build
-docs
-tests
-scripts
-assets
-# `.devdata/` 是本地 docker 开发用的数据目录（`.env` 的 IIMS_DATA_HOST_DIR /
-# IIMS_SECRET_HOST_DIR 指向它）：里面有 **secret.key**（所有业务密文的主密钥，丢了就永久
-# 解不开）与 iims.db（用户密码哈希、将来的 webhook / SSH 凭据密文）。
-# 今天的 Dockerfile 只 COPY 显式路径，所以它没进过镜像；但**构建上下文会把它整个发给
-# daemon**，而且哪天有人顺手加一行 `COPY . .` 就是真泄露 —— 一律排除。
-.devdata
-# `.env` 同理：compose 只在宿主机读它（挂载路径 / 管理员密码 / SMTP 与生产凭据），
-# 镜像不需要它——别让真实凭据随构建上下文离开宿主机。
-.env
-.env.local
+# ---- 第一步：排除根目录下一切（含 .git / .env / .venv 等隐藏文件）----
+*
+
+# ---- 第二步：放行 Dockerfile 显式 COPY 的三个路径 ----
+!pyproject.toml
+!iims_server
+!docker-entrypoint.sh
+
+# ---- 第三步：放行目录内的卫生排除（在 ! 放行之后追加，防止缓存与本地产物进上下文）----
+# pip install 不需要缓存与编译产物
+**/__pycache__
+**/*.py[cod]
+# setuptools 元数据残留
+**/*.egg-info
+# 构建号由 scripts/stamp_build.py 从 git 现算注入，本地残留的 _buildinfo.py 不应进镜像
+iims_server/_buildinfo.py
