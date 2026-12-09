@@ -21,7 +21,7 @@
       </span>
       <b>IIMS</b><small>智能巡检系统</small>
     </span>
-    <h1 class="login-title">让每一次故障<br><span class="login-grad">都无所遁形</span></h1>
+    <h1 class="login-title">让每一次故障<br>都无所遁形</h1>
     <p class="login-sub">巡检、告警、趋势与自动化处置收敛到同一个控制台——故障发现更快、定位更准、处置更稳。
       <a href="{{ (context_path or '') + '/site' }}">了解产品 →</a></p>
     <ul class="login-feats">
@@ -46,7 +46,7 @@
   {# 右 5 列：玻璃拟态登录卡 #}
   <section class="login-panel">
     <div class="login-card">
-      <h2>欢迎回来</h2>
+      <h2>登录</h2>
       <p class="login-tagline">请使用管理员分配给你的账号登录智能巡检系统。</p>
       {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
       <form method="post" action="{{ (context_path or '') + '/login' }}" class="form">

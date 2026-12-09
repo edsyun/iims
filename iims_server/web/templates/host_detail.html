@@ -314,15 +314,15 @@
   function copyText(btn, text) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(
-        function () { flash(btn, "✓ 已复制"); },
+        function () { flash(btn, "已复制"); },
         function () {
-          if (fallbackCopy(text)) flash(btn, "✓ 已复制");
+          if (fallbackCopy(text)) flash(btn, "已复制");
           else flash(btn, "复制失败");
         }
       );
       return;
     }
-    if (fallbackCopy(text)) flash(btn, "✓ 已复制");
+    if (fallbackCopy(text)) flash(btn, "已复制");
     else flash(btn, "复制失败");
   }
   document.querySelectorAll(".copy-btn[data-copy]").forEach(function (btn) {

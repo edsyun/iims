@@ -11,6 +11,7 @@
    4. 站内链接 = `context_path + base_path`。 #}
 {% extends "base.html" %}
 {% from "_project_nav_macro.html" import project_nav %}
+{% from "_card_icon.html" import card_icon %}
 
 {% block title %}表空间一览 · {{ project.name }}{% endblock %}
 
@@ -27,7 +28,7 @@
 {% else %}
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">▤</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('table') }}</div>
     <h2>最近一轮巡检</h2>
     <div class="hint">轮次 #{{ payload.run_id }} · 采集于 {{ payload.collected_at | format_datetime }}
       · {{ payload.instances | length }} 个数据库实例 · 只读快照，打开本页不会连接任何数据库</div>
@@ -41,7 +42,7 @@
 {% for inst in payload.instances %}
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">⛁</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('database') }}</div>
     <h2>{{ inst.name }}</h2>
     <div class="hint">{{ inst.system }} · {{ inst.kind_label }}
       {% if inst.verdict == 'ok' %}<span class="pill g">正常</span>

@@ -11,6 +11,7 @@
    4. 站内链接 = `context_path + base_path`。 #}
 {% extends "base.html" %}
 {% from "_project_nav_macro.html" import project_nav %}
+{% from "_card_icon.html" import card_icon %}
 
 {% block title %}接口调用分析 · {{ project.name }}{% endblock %}
 
@@ -24,7 +25,7 @@
 
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">⌕</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('search') }}</div>
     <h2>筛选</h2>
     <div class="hint">数据源 Doris · <code>demo_db.log_record</code> · 分区日 <b>{{ day_value }}</b>
       · 夜间 03:10 跑批自动聚合</div>
@@ -84,7 +85,7 @@
 {% if summary %}
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">①</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('flag') }}</div>
     <h2>当日汇总</h2>
     <div class="hint">仅统计 Call API 日志行（服务间调用与对外接口）</div>
   </div>
@@ -112,7 +113,7 @@
 
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">②</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('flag') }}</div>
     <h2>接口调用排名</h2>
     <div class="hint">
       排名只排有路径接口 · {{ sort_labels[sort] }}倒序 · Top {{ top }}

@@ -185,7 +185,7 @@
       });
     }).then(function (data) {
       save(data);
-      var text = '✔ 已导出 ' + (data.project_count || 1) + ' 个项目：' + data.filename;
+      var text = '已导出 ' + (data.project_count || 1) + ' 个项目：' + data.filename;
       if (pickedCount && data.project_count && data.project_count < pickedCount) {
         text += '（' + (pickedCount - data.project_count) + ' 个无编辑权限的项目已跳过）';
       }
