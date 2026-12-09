@@ -82,7 +82,7 @@
       {% if alert.metric == 'slow_sql_max_ms' %}
       <li>本指标 = 本轮最慢语句耗时；到慢 SQL 监控页按「最慢」排序列即可定位到具体语句。</li>
       {% elif alert.metric == 'slow_sql_spike_digests' %}
-      <li>本指标 = 跨轮次数突增的 digest 数；慢 SQL 监控页「趋势」列的「⚠ 次数突增」标记对应同一批语句。</li>
+      <li>本指标 = 跨轮次数突增的 digest 数；慢 SQL 监控页「趋势」列的「次数突增」标记对应同一批语句。</li>
       {% elif alert.metric == 'slow_sql_exec_per_hour' %}
       <li>本指标 = 本轮窗口内 TopN 执行次数 ÷ 窗口小时数；语句范围即慢 SQL 监控页的 TopN。</li>
       {% endif %}
@@ -101,7 +101,7 @@
         <td class="sql-cell" title="{{ e.sql_full }}">
           <span class="expand-btn" data-target="sqlDetail{{ loop.index }}" title="展开完整 SQL">▸</span>
           <code>{{ e.sql_brief }}</code>
-          <button class="copy-btn" data-copy="{{ e.sql_full }}" title="复制 SQL">📋</button>
+          <button class="copy-btn" data-copy="{{ e.sql_full }}" title="复制 SQL"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.8" y="5.8" width="7.6" height="7.6" rx="1.4"/><path d="M10.4 5.8V3.8A1.4 1.4 0 0 0 9 2.4H3.6A1.4 1.4 0 0 0 2.2 3.8v5.4A1.4 1.4 0 0 0 3.6 10.6h1.6"/></svg></button>
         </td>
         <td>{{ e.schema or '-' }}</td>
         <td>{{ e.count }}</td>
@@ -377,12 +377,12 @@ pre.sql-full {
     if (!text) { flash(btn, '复制失败'); return; }
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(
-        function () { flash(btn, '✓ 已复制'); },
-        function () { flash(btn, fallbackCopy(text) ? '✓ 已复制' : '复制失败'); }
+        function () { flash(btn, '已复制'); },
+        function () { flash(btn, fallbackCopy(text) ? '已复制' : '复制失败'); }
       );
       return;
     }
-    flash(btn, fallbackCopy(text) ? '✓ 已复制' : '复制失败');
+    flash(btn, fallbackCopy(text) ? '已复制' : '复制失败');
   }
   document.querySelectorAll('.copy-btn[data-copy], .copy-btn-static[data-copy]')
     .forEach(function (btn) {

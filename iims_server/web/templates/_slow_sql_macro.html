@@ -22,7 +22,7 @@
 {%- elif trend.status == 'same' %}· 持平 (0%)
 {%- else %}· 首次出现
 {%- endif %}
-{%- if trend.spike %}；⚠ 次数突增（上轮 {{ trend.prev_count }} → 本轮 {{ trend.count }} 条）{% endif %}
+{%- if trend.spike %}；次数突增（上轮 {{ trend.prev_count }} → 本轮 {{ trend.count }} 条）{% endif %}
 {%- endmacro %}
 
 {% macro row_class(tier) -%}slow-{{ tier }}{%- endmacro %}

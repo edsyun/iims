@@ -17,6 +17,7 @@
       `sync_check.table_verdict`，模板里比阈值就是复刻口径）。 #}
 {% extends "base.html" %}
 {% from "_project_nav_macro.html" import project_nav %}
+{% from "_card_icon.html" import card_icon %}
 
 {% macro verdict_pill(verdict) -%}
 {%- if verdict == 'ok' -%}<span class="pill g">一致</span>
@@ -38,7 +39,7 @@
 
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">⏱</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('clock') }}</div>
     <h2>每日对账调度</h2>
     <div class="hint">对账目标日 = 昨天 · 到点不补跑（第二天到点再试） · 默认 03:30（错开 02:30 保留清理 / 03:10 接口跑批）</div>
   </div>
@@ -66,7 +67,7 @@
 {% if can_edit %}
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">⇄</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('refresh') }}</div>
     <h2>{{ '编辑链路：' ~ values.name if editing else '新增同步链路' }}</h2>
     <div class="hint">源 = 本项目已启用的 MySQL 实例；目标 = TDSQL-C（MySQL 协议）。全程只读，绝不写被对账的库。</div>
   </div>
@@ -138,7 +139,7 @@
 
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">≣</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('arrow-right-left') }}</div>
     <h2>同步链路</h2>
     <div class="hint">{{ pairs | length }} 条链路 · 点链路名查看它的最近一轮</div>
   </div>
@@ -186,7 +187,7 @@
 
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">①</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('flag') }}</div>
     <h2>对账明细{% if current_run %} · 链路「{{ current_pair_name }}」 · 目标日 {{ '%d-%02d-%02d' | format(current_run.day // 10000, current_run.day % 10000 // 100, current_run.day % 100) }}{% endif %}</h2>
     <div class="hint">
       {% if current_run %}
@@ -250,7 +251,7 @@
 
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">②</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('flag') }}</div>
     <h2>最近轮次</h2>
     <div class="hint">{% if history_day %}对账目标日 = <b>{{ history_day }}</b> 的轮次{% else %}跨链路最近 20 轮{% endif %} · 点「明细」查看该轮表级结果</div>
   </div>

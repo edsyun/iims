@@ -16,6 +16,7 @@
    4. 所有站内链接 = `context_path + base_path`（路由已给 base_path）。 #}
 {% extends "base.html" %}
 {% from "_project_nav_macro.html" import project_nav %}
+{% from "_card_icon.html" import card_icon %}
 
 {% block title %}入口看板 · {{ project.name }}{% endblock %}
 
@@ -27,7 +28,7 @@
 
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">⌕</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('search') }}</div>
     <h2>筛选</h2>
     <div class="hint">
       {% if source == 'lite' %}
@@ -102,7 +103,7 @@
 {# ---------- ① 用户访问统计 ---------- #}
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">①</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('flag') }}</div>
     <h2>用户访问统计</h2>
     <div class="hint">仅经入口流量 · IP 级访客口径</div>
   </div>
@@ -112,7 +113,7 @@
         <div class="v">{{ (s.pv | num) if s else '—' }}</div><div class="d">{{ day_value }}</div></div>
       <div class="kpi c6"><div class="t">UV（独立 IP）</div>
         <div class="v">{{ (s.uv | num) if s else '—' }}</div>
-        <div class="d">⚠️ 口径待确认：依赖「链路有无 SNAT」（V8 未关闭）</div></div>
+        <div class="d">口径待确认：依赖「链路有无 SNAT」（V8 未关闭）</div></div>
       <div class="kpi c3"><div class="t">5xx 计数</div>
         <div class="v">{{ (s.err_cnt | num) if s else '—' }}</div><div class="d">仅经入口流量</div></div>
       <div class="kpi c4"><div class="t">重试请求数</div>
@@ -156,7 +157,7 @@
 {# ---------- ② 接口性能 ---------- #}
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">②</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('flag') }}</div>
     <h2>接口性能</h2>
     <div class="hint">
       {%- if source == 'lite' %}P95 = 样本内精确分位（Doris 版为 percentile_approx，两版口径差异以此为准）
@@ -190,7 +191,7 @@
 {# ---------- ③ 并发监控（事后口径） ---------- #}
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">③</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('flag') }}</div>
     <h2>并发监控</h2>
     <div class="hint">事后口径（日志分桶）· 不冒充实时并发 · 仅经入口流量</div>
   </div>
