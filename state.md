@@ -3,6 +3,43 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
+## 当前工作树交接 · 2026-12-09（unslop 全站去 AI 味改造，未提交）
+
+- **分支／基线**：`workbuddy/develop-519c0390` @`9cb36415`（工作树直改，未提交）。
+- **背景**：用户 `/unslop` 要求对全站页面去「AI 味」装饰（渐变 / 辉光 / emoji / 文字符号图标 /
+  循环动效 / 彩虹色条），保留产品真实语言与全部测试契约。方向：navy #1F497D 品牌色收为唯一强调色、
+  4px 间距栅格、单一缓动曲线、图标统一内联 SVG。
+- **改动（16 文件，零迁移）**：
+  - `web/static/app.css` 整体重写：删 `--accent-grad`/`--sb-glow`/`--sb-grid`/`--sb-mark-shadow`/
+    `--card-hl-bg`/`--insight-bg` 渐变、`.sidebar::before` 辉光网格、`.card:hover` 上浮、
+    `.stats li:nth-child(n)` 彩虹条、`.kpi .bg` 水印、alert-pulse/login-led 呼吸动画、登录卡
+    `backdrop-filter` 玻璃拟态；新增 `--navy-soft`/`--ease`/`--dur-fast:150ms`/`--dur:200ms`；
+    KPI 左侧 3px 状态色条语义化（c3=warn 未巡检 / c6=fail 异常，其余 navy 灰阶）；
+    主按钮实色 navy。类名零改动（测试钉死 `tr.slow-severe` / `.slow-tier-severe` 等）。
+  - **新增** `templates/_card_icon.html`：card_icon 宏（20+ 键，16px viewBox / 1.6 描 /
+    currentColor），统一替代各模板的文字符号图标（✓⚠✦⚙⏱◎▣▦▩◈⌕◔⌗↗≡☰∅▤①②③⇄≣）。
+  - 模板图标替换：index / sync_check / table_stats / logs / slow_sql_audit / ngx / api_stats
+    全部接入 card_icon；slow_sql / slow_sql_detail / alert_detail / host_detail 的 📋 emoji
+    与 ✓/✔ toast 前缀改为内联 copy SVG 与纯文案；index h1 问候语改「工作台」（greeting 下沉
+    副行）；login 删渐变标题「欢迎回来」→「登录」；insight Critical/Warning → 严重/预警。
+  - `product.html`（独立营销页内联 CSS）：删 `--accent-grad`/`--glow-*`/`--glass`、`.hero-bg`
+    辉光网格（div 与 CSS 一并删除）、led 呼吸动画、cap hover 上浮+径向 wash、mini-bar 渐变、
+    nav 玻璃拟态；overline/eyebrow 字距 .14em→0、文案「CORE CAPABILITIES」→「核心能力」；
+    h1 字重 800→700；`.grad` 退化为纯 accent 色。
+- **测试**：web/slow_sql/nav/site/skeleton/auth/login 子集 1160 passed, 1 failed——
+  `test_no_template_interpolates_into_inline_js_strings`（host_detail.html:264 `onchange` 里
+  `{{ days | tojson }}`）**在 HEAD 9cb36415 上同样失败**，是预存在问题，与本次改造无关，
+  不在本次范围内修。
+- **踩坑记录**：`_card_icon.html` 首版 17 处 `%}` 误写成 `%>`（Jinja `TemplateSyntaxError:
+  unexpected '>'`，lexer 层 token dump 才定位到），已批量修正并记入避坑.md。
+- **渲染验证（真 uvicorn + ego-browser，临时库）**：登录页 h2「登录」/ 0 渐变 / 无 backdrop-filter；
+  首页 h1「工作台」/ 31 个内联 SVG / 0 文字符号 / 侧栏实色无辉光网格；线上 CSS 复查时又清掉
+  4 处漏网（`--sb-bg` 纵向渐变 → 实色、`--sb-active-bg` 电光蓝渐变 → navy `#1F497D`、
+  深色档 `--card-hl-bg`/`--insight-bg` 蓝 tint → 中性灰 tint）；最终 app.css 零 gradient、
+  零循环 keyframes（仅保留 iims-spin 加载态）、KPI `c3::before=warn` / `c6::before=fail` 生效。
+- **下一步**：渲染验证（首页/项目/告警/登录页对照 unslop 清单）→ 输出 unslop 报告 → 提交
+  （post-commit 钩子自动同步本文件与时间线）。
+
 ## 当前工作树交接 · 2026-12-09（02:xx，报告预览页双主题 + 全平铺 + 表格前10行，未提交）
 
 - **分支／基线**：`workbuddy/develop-e89b18f4` @`10d93f67`（工作树直改，未提交）。
@@ -311,9 +348,9 @@
 
 以下为原交接历史，不代表上述工作树的实时状态。
 
-- **最后更新**：2026-12-09 06:58（自动）
+- **最后更新**：2026-12-09 08:46（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`53838434`（`origin/develop` = `10d93f67`；自动同步于 2026-12-09 06:58）
+- **HEAD / 远端**：`c859c738`（`origin/develop` = `10d93f67`；自动同步于 2026-12-09 08:46）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
