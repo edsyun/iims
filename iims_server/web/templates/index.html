@@ -1,9 +1,10 @@
 {% extends "base.html" %}
+{% from "_card_icon.html" import card_icon %}
 {% block title %}工作台 · IIMS 服务器版{% endblock %}
 {% block content %}
-{# ---------- 问候区 / 个人入口 ---------- #}
-<h1>{{ greeting }}，{{ user.display_name or user.username }}</h1>
-<p class="muted">登录于 {{ (user.last_login_at | format_datetime) if user.last_login_at else '—' }}
+{# ---------- 页头：页面名 + 个人入口 ---------- #}
+<h1>工作台</h1>
+<p class="muted">{{ greeting }}，{{ user.display_name or user.username }} · 登录于 {{ (user.last_login_at | format_datetime) if user.last_login_at else '—' }}
   ｜ <a href="{{ (context_path or '') + '/me' }}">设置</a>
   · <a href="{{ (context_path or '') + '/about' }}">关于 IIMS</a></p>
 
@@ -27,7 +28,7 @@
 <div class="g3 portal-cards">
   <section class="card plain">
     <div class="card-h">
-      <div class="ci" aria-hidden="true">✓</div>
+      <div class="ci" aria-hidden="true">{{ card_icon('check') }}</div>
       <h2>待办</h2>
       <div class="hint">巡检异常对象自动生成</div>
       <span class="portal-badge{% if todo_box.total %} badge-red{% endif %}">{{ todo_box.total }}</span>
@@ -46,14 +47,14 @@
       </ul>
       <div class="insight">共 <b>{{ todo_box.total }}</b> 条未结{% if todo_box.total > (todo_box.rows | length) %}，仅列前 {{ todo_box.rows | length }} 条{% endif %}；认领与关闭请进各项目待办页。</div>
       {% else %}
-      <div class="empty"><span class="ei">✓</span>没有未结的运维待办</div>
+      <div class="empty"><span class="ei">{{ card_icon('check-circle') }}</span>没有未结的运维待办</div>
       {% endif %}
     </div>
   </section>
 
   <section class="card plain">
     <div class="card-h">
-      <div class="ci" aria-hidden="true">⚠</div>
+      <div class="ci" aria-hidden="true">{{ card_icon('warn') }}</div>
       <h2>告警</h2>
       <div class="hint">阈值触发、未处理</div>
       <span class="portal-badge{% if alert_box.critical %} badge-red{% elif alert_box.warning %} badge-orange{% endif %}">{{ alert_box.critical + alert_box.warning }}</span>
@@ -70,16 +71,16 @@
         </li>
         {% endfor %}
       </ul>
-      <div class="insight">Critical <b>{{ alert_box.critical }}</b> · Warning <b>{{ alert_box.warning }}</b>{% if (alert_box.critical + alert_box.warning) > (alert_box.rows | length) %}，仅列前 {{ alert_box.rows | length }} 条{% endif %}；确认与处理请进各项目告警页。</div>
+      <div class="insight">严重 <b>{{ alert_box.critical }}</b> · 预警 <b>{{ alert_box.warning }}</b>{% if (alert_box.critical + alert_box.warning) > (alert_box.rows | length) %}，仅列前 {{ alert_box.rows | length }} 条{% endif %}；确认与处理请进各项目告警页。</div>
       {% else %}
-      <div class="empty"><span class="ei">⚠</span>没有未处理的告警</div>
+      <div class="empty"><span class="ei">{{ card_icon('alert-circle') }}</span>没有未处理的告警</div>
       {% endif %}
     </div>
   </section>
 
   <section class="card plain">
     <div class="card-h">
-      <div class="ci" aria-hidden="true">✦</div>
+      <div class="ci" aria-hidden="true">{{ card_icon('messages') }}</div>
       <h2>系统消息</h2>
       <div class="hint">巡检异常与服务端自检</div>
       <span class="portal-badge{% if message_box.display_total %} badge-orange{% endif %}">{{ message_box.display_total }}</span>
@@ -113,7 +114,7 @@
       </ul>
       <div class="insight">最近巡检异常项目 <b>{{ message_box.run_total }}</b> · 未恢复的系统异常 <b>{{ message_box.total }}</b>；仅展示与你可见范围相关的内容。</div>
       {% else %}
-      <div class="empty"><span class="ei">✦</span>系统运行正常，没有未恢复的异常</div>
+      <div class="empty"><span class="ei">{{ card_icon('info') }}</span>系统运行正常，没有未恢复的异常</div>
       {% endif %}
     </div>
   </section>
@@ -123,7 +124,7 @@
 {# ---------- 默认项目工作区（聚焦模式） ---------- #}
 <section class="card plain portal-focus">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">▣</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('project') }}</div>
     <h2>{{ focus.name }}</h2>
     <div class="hint">默认项目 · 最近结论
       {% if focus.verdict == 'ok' %}<span class="tag tag-green">正常</span>
@@ -247,7 +248,6 @@
 <div class="gauto">
   {% for kpi in kpis %}
   <div class="kpi {{ kpi.cls }}">
-    <div class="bg" aria-hidden="true">{{ kpi.icon }}</div>
     <div class="t">{{ kpi.title }}</div>
     <div class="v">{{ kpi.value }}<small> {{ kpi.unit }}</small></div>
     <div class="d">{{ kpi.desc }}</div>
@@ -260,8 +260,8 @@
 {# ---------- 需要关注 ---------- #}
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">✦</div>
-    <h2>需要关注</h2>
+      <div class="ci" aria-hidden="true">{{ card_icon('info') }}</div>
+      <h2>需要关注</h2>
     <div class="hint">由最近一次巡检结果与主机水位派生，共 {{ watch | length }} 条</div>
   </div>
   <div class="card-b">
@@ -293,7 +293,7 @@
 <div class="g21">
   <section class="card plain">
     <div class="card-h">
-      <div class="ci" aria-hidden="true">◈</div>
+      <div class="ci" aria-hidden="true">{{ card_icon('bars') }}</div>
       <h2>各项目巡检对象构成</h2>
       <div class="hint">应用巡检项 / 数据库实例 / 主机资产</div>
     </div>
@@ -320,14 +320,14 @@
         <span class="li"><i style="background:var(--chart-3)"></i>主机资产 <b>{{ totals.hosts }}</b></span>
       </div>
       {% else %}
-      <div class="empty"><span class="ei">◈</span>可见范围内还没有配置任何巡检对象</div>
+      <div class="empty"><span class="ei">{{ card_icon('bars') }}</span>可见范围内还没有配置任何巡检对象</div>
       {% endif %}
     </div>
   </section>
 
   <section class="card plain">
     <div class="card-h">
-      <div class="ci" aria-hidden="true">◎</div>
+      <div class="ci" aria-hidden="true">{{ card_icon('pie') }}</div>
       <h2>项目最近结论分布</h2>
       <div class="hint">按各项目最近一次已完成轮次</div>
     </div>
@@ -351,7 +351,7 @@
         {% endfor %}
       </div>
       {% else %}
-      <div class="empty"><span class="ei">◎</span>还没有可统计的项目</div>
+      <div class="empty"><span class="ei">{{ card_icon('pie') }}</span>还没有可统计的项目</div>
       {% endif %}
     </div>
   </section>
@@ -361,7 +361,7 @@
 <div class="g2">
   <section class="card plain">
     <div class="card-h">
-      <div class="ci" aria-hidden="true">▦</div>
+      <div class="ci" aria-hidden="true">{{ card_icon('activity') }}</div>
       <h2>主机资源水位</h2>
       <div class="hint">根分区磁盘 / 内存使用率（%），最多 {{ host_chart | length }} 台</div>
     </div>
@@ -396,16 +396,16 @@
         {% if host_no_data %}<span class="li">另有 <b>{{ host_no_data }}</b> 台主机尚未采到指标</span>{% endif %}
       </div>
       {% elif host_no_data %}
-      <div class="empty"><span class="ei">▦</span>{{ host_no_data }} 台主机已登记，但还没有采到指标</div>
+      <div class="empty"><span class="ei">{{ card_icon('activity') }}</span>{{ host_no_data }} 台主机已登记，但还没有采到指标</div>
       {% else %}
-      <div class="empty"><span class="ei">▦</span>可见范围内还没有启用中的主机</div>
+      <div class="empty"><span class="ei">{{ card_icon('activity') }}</span>可见范围内还没有启用中的主机</div>
       {% endif %}
     </div>
   </section>
 
   <section class="card plain">
     <div class="card-h">
-      <div class="ci" aria-hidden="true">▩</div>
+      <div class="ci" aria-hidden="true">{{ card_icon('file') }}</div>
       <h2>报告产出趋势（按日）</h2>
       <div class="hint">历史报告归档份数</div>
     </div>
@@ -432,7 +432,7 @@
         {% endfor %}
       </svg>
       {% else %}
-      <div class="empty"><span class="ei">▩</span>还没有归档的历史报告</div>
+      <div class="empty"><span class="ei">{{ card_icon('file') }}</span>还没有归档的历史报告</div>
       {% endif %}
     </div>
   </section>
@@ -442,7 +442,7 @@
 {# ---------- 最近巡检动态 ---------- #}
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">⏱</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('clock') }}</div>
     <h2>最近巡检动态</h2>
     <div class="hint">最近 {{ recent_runs | length }} 条已完成轮次（通过 / 总数）</div>
   </div>
@@ -478,7 +478,7 @@
 {# ---------- 我的项目台账 ---------- #}
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">▣</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('project') }}</div>
     <h2>我的项目</h2>
     <div class="hint">{% if projects %}{{ projects | length }} 个项目 · 我的角色与巡检对象{% else %}授权后这里会出现你的项目{% endif %}</div>
   </div>
@@ -519,7 +519,7 @@
       单个项目的配置与巡检执行，请进项目详情页。
     </div>
     {% else %}
-    <div class="empty"><span class="ei">▣</span>暂无可见项目</div>
+    <div class="empty"><span class="ei">{{ card_icon('project') }}</span>暂无可见项目</div>
     {% endif %}
   </div>
 </section>
@@ -528,7 +528,7 @@
 {# ---------- 系统概览（仅超管） ---------- #}
 <section class="card plain highlight">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">⚙</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('settings') }}</div>
     <h2>系统概览</h2>
     <div class="hint">你是<strong>超级管理员</strong>：可见全部项目，并可管理用户与项目授权</div>
   </div>

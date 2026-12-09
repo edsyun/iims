@@ -9,6 +9,7 @@
    3. 所有站内链接 = `context_path + base_path`；查询串用路由给的 `base_query`（已编码）。 #}
 {% extends "base.html" %}
 {% from "_project_nav_macro.html" import project_nav %}
+{% from "_card_icon.html" import card_icon %}
 
 {% block title %}日志监控 · {{ project.name }}{% endblock %}
 
@@ -32,7 +33,7 @@
 
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">⌕</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('search') }}</div>
     <h2>筛选</h2>
     <div class="hint">
       数据源 Doris · <code>demo_db.log_record</code> · 分区日 <b>{{ day_value }}</b>
@@ -169,7 +170,7 @@
 
 {% if payload.state == 'empty' %}
 <section class="card plain">
-  <div class="card-h"><div class="ci" aria-hidden="true">∅</div><h2>当天没有日志</h2></div>
+  <div class="card-h"><div class="ci" aria-hidden="true">{{ card_icon('inbox') }}</div><h2>当天没有日志</h2></div>
   <div class="card-b">
     <p class="section-empty">分区 <b>{{ day_value }}</b> 在 <code>log_record</code> 里是 0 条（查询成功，不是故障）。</p>
     {% set recent = payload.recent %}
@@ -197,7 +198,7 @@
 {% if payload.source != 'snapshot' %}
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">◔</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('gauge') }}</div>
     <h2>错误趋势 · 按小时 × 应用</h2>
     <div class="hint">
       {% if hourly.has_data %}
@@ -241,7 +242,7 @@
 <div class="g21">
   <section class="card plain">
     <div class="card-h">
-      <div class="ci" aria-hidden="true">⌗</div>
+      <div class="ci" aria-hidden="true">{{ card_icon('hash') }}</div>
       <h2>错误原因 Top {{ payload.reasons | length }}</h2>
       <div class="hint">UUID→&lt;UUID&gt;、数字→&lt;N&gt; 归一化后分组</div>
     </div>
@@ -277,7 +278,7 @@
   {% if payload.source != 'snapshot' %}
   <section class="card plain">
     <div class="card-h">
-      <div class="ci" aria-hidden="true">↗</div>
+      <div class="ci" aria-hidden="true">{{ card_icon('trend') }}</div>
       <h2>失败 API Top {{ payload.apis | length }}</h2>
       <div class="hint">仅统计 <code>Call API failure</code> 格式</div>
     </div>
@@ -308,7 +309,7 @@
 {% if payload.source != 'snapshot' %}
 <section class="card plain">
     <div class="card-h">
-      <div class="ci" aria-hidden="true">≡</div>
+      <div class="ci" aria-hidden="true">{{ card_icon('list') }}</div>
       <h2>错误明细</h2>
       <div class="hint">
         {{ payload.detail | length }} 条 · keyset 翻页（不用 OFFSET，实时写入下不会重复/漏行）
