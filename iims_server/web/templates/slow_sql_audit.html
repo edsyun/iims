@@ -11,6 +11,7 @@
    3. 无 JS 图表库 / 无 CDN：趋势图是纯 CSS 柱子，高度由 `slow_audit_view.build_trend` 算好。 #}
 {% extends "base.html" %}
 {% from "_project_nav_macro.html" import project_nav %}
+{% from "_card_icon.html" import card_icon %}
 
 {% block title %}慢 SQL 实时审计 · {{ project.name }}{% endblock %}
 
@@ -34,7 +35,7 @@
 
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">⌕</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('search') }}</div>
     <h2>筛选</h2>
     <div class="hint">审计日志只有 Doris 有；阈值与窗口都进 SQL 参数，不接受任意值</div>
   </div>
@@ -134,7 +135,7 @@
 
 {% if payload.state == 'empty' %}
 <section class="card plain">
-  <div class="card-h"><div class="ci" aria-hidden="true">∅</div><h2>窗口内没有慢 SQL</h2></div>
+  <div class="card-h"><div class="ci" aria-hidden="true">{{ card_icon('inbox') }}</div><h2>窗口内没有慢 SQL</h2></div>
   <div class="card-b">
     <p class="section-empty">
       {{ window.label }}（{{ window.from_time }} 起）没有 <code>query_time ≥ {{ min_ms }}ms</code> 的语句
@@ -154,7 +155,7 @@
 {# ---------- 按天分布（纯 CSS 柱） ---------- #}
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">◔</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('gauge') }}</div>
     <h2>慢 SQL 按天分布</h2>
     <div class="hint">
       {% if trend.total %}
@@ -188,7 +189,7 @@
 {# ---------- 模板 Top ---------- #}
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">≡</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('list') }}</div>
     <h2>最慢的 SQL 模板</h2>
     <div class="hint">按最慢单次排序 · 前 {{ payload.top | length }} 条</div>
   </div>
@@ -227,7 +228,7 @@
 {# ---------- 明细 ---------- #}
 <section class="card plain">
   <div class="card-h">
-    <div class="ci" aria-hidden="true">☰</div>
+    <div class="ci" aria-hidden="true">{{ card_icon('list') }}</div>
     <h2>慢 SQL 明细</h2>
     <div class="hint">按时间倒序 · 语句已脱敏（引号包裹的口令同样打码）· 单页最多 200 条</div>
   </div>
