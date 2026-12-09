@@ -37,7 +37,7 @@
   4 处漏网（`--sb-bg` 纵向渐变 → 实色、`--sb-active-bg` 电光蓝渐变 → navy `#1F497D`、
   深色档 `--card-hl-bg`/`--insight-bg` 蓝 tint → 中性灰 tint）；最终 app.css 零 gradient、
   零循环 keyframes（仅保留 iims-spin 加载态）、KPI `c3::before=warn` / `c6::before=fail` 生效。
-- **下一步**：渲染验证（首页/项目/告警/登录页对照 unslop 清单）→ 输出 unslop 报告 → 提交
+- **合并进展**：已提交（c859c738 + 29aa316f + 5e66937d）并推送双仓；GitLab MR #20 开出来后 merge 被 develop 分叉阻塞（develop 已合入告警详情页 f67eee07），已 `git merge origin/develop`（d819f5eb，冲突仅交接文档取本侧）解决，待推送后合并 MR #20。
   （post-commit 钩子自动同步本文件与时间线）。
 
 ## 当前工作树交接 · 2026-12-09（02:xx，报告预览页双主题 + 全平铺 + 表格前10行，未提交）
@@ -348,9 +348,9 @@
 
 以下为原交接历史，不代表上述工作树的实时状态。
 
-- **最后更新**：2026-12-09 08:46（自动）
+- **最后更新**：2026-12-09 08:57（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`c859c738`（`origin/develop` = `10d93f67`；自动同步于 2026-12-09 08:46）
+- **HEAD / 远端**：`d819f5eb`（`origin/develop` = `0505c6b0`；自动同步于 2026-12-09 08:57）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
