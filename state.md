@@ -3,6 +3,17 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
+## 当前工作树交接 · 2026-12-16（GitLab iims 打包，已推验证分支）
+
+- **分支／CI 提交**：`xingchang.zhang/feat-gitlab-ci-docker` @`a4cd0488`，已推送 `origin`。
+- **改动**：`.gitlab-ci.yml` 只打包 `iims`。项目专用 shell Runner `iims-app008`（#57，`47.115.49.104`）已注册上线，
+  直接调用服务器 Docker daemon 构建并推 `docker.tcc-cloud.com/psp/iims`。`master` 推
+  `<__version__>`，验证分支推 `<__version__>-<short_sha>`。PyPI 默认清华 TUNA，可通过 `PYPI_INDEX_URL` 切到阿里云。
+  Python 底座用 Aityp 页面给出的国内地址（华为云 SWR）。
+- **验证**：GitLab CI Lint、文档链接和版本一致性检查通过。流水线 `2182` 完成依赖安装和镜像推送，
+  轮换 Runner 令牌后流水线 `2185` / job `5096` 再次通过。镜像 `docker.tcc-cloud.com/psp/iims:2.0.1-a4cd0488`
+  为 `linux/amd64`，容器内版本命令输出 `iims-server 2.0.1`。旧流水线 `2172` 已取消。
+
 ## 当前工作树交接 · 2026-12-09（unslop 全站去 AI 味改造，未提交）
 
 - **分支／基线**：`workbuddy/develop-519c0390` @`9cb36415`（工作树直改，未提交）。
@@ -348,9 +359,9 @@
 
 以下为原交接历史，不代表上述工作树的实时状态。
 
-- **最后更新**：2026-12-09 08:57（自动）
+- **最后更新**：2026-12-16 11:46（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`d819f5eb`（`origin/develop` = `0505c6b0`；自动同步于 2026-12-09 08:57）
+- **HEAD / 远端**：`a4cd0488`（`origin/develop` = `1fcad5b8`；自动同步于 2026-12-16 11:46）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
