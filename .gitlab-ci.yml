@@ -1,0 +1,56 @@
+stages:
+  - docker-build-push
+
+iims-docker-build-push:
+  stage: docker-build-push
+  tags:
+    - iims-app008
+  variables:
+    DOCKER_BUILDKIT: "0"
+    DOCKER_CONFIG: "$CI_PROJECT_DIR/.docker"
+    IIMS_PYTHON_BASE_IMAGE: swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/python:3.14.2-slim
+    PYPI_INDEX_URL: https://pypi.tuna.tsinghua.edu.cn/simple/
+    IIMS_REGISTRY: docker.tcc-cloud.com
+    IIMS_IMAGE_NAMESPACE: psp
+    IIMS_IMAGE_NAME: iims
+  rules:
+    - if: $CI_COMMIT_BRANCH == "xingchang.zhang/feat-gitlab-ci-docker"
+    - if: $CI_COMMIT_BRANCH == "master"
+  before_script:
+    - docker info
+    - |
+      if [ -z "${DOCKER_USERNAME:-}" ] || [ -z "${DOCKER_PASSWORD:-}" ]; then
+        echo "缺少镜像仓凭据：请在 GitLab CI/CD variables 配置受保护的 DOCKER_USERNAME 与 DOCKER_PASSWORD。" >&2
+        exit 1
+      fi
+      printf '%s\n' "$DOCKER_PASSWORD" | docker login "$IIMS_REGISTRY" --username "$DOCKER_USERNAME" --password-stdin
+  script:
+    - |
+      set -eu
+
+      VERSION="$(sed -n 's/^__version__ = "\([^"]*\)".*/\1/p' iims_server/__init__.py | head -n 1)"
+      printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || {
+        echo "无法从 iims_server/__init__.py 取得三段版本号：$VERSION" >&2
+        exit 1
+      }
+
+      IMAGE_REPOSITORY="${IIMS_REGISTRY}/${IIMS_IMAGE_NAMESPACE}/${IIMS_IMAGE_NAME}"
+      if [ "$CI_COMMIT_BRANCH" = "master" ]; then
+        IMAGE_TAG="$VERSION"
+      else
+        IMAGE_TAG="${VERSION}-${CI_COMMIT_SHORT_SHA}"
+      fi
+
+      echo "镜像仓库：${IMAGE_REPOSITORY}"
+      echo "镜像标签：${IMAGE_TAG}"
+      echo "amd64 构建开始"
+      docker build --pull --platform linux/amd64 \
+        --build-arg PYTHON_BASE_IMAGE="${IIMS_PYTHON_BASE_IMAGE}" \
+        --build-arg PYPI_INDEX_URL="${PYPI_INDEX_URL}" \
+        --tag "${IMAGE_REPOSITORY}:${IMAGE_TAG}" \
+        --file Dockerfile .
+
+      echo "推送 ${IMAGE_REPOSITORY}:${IMAGE_TAG}"
+      docker push "${IMAGE_REPOSITORY}:${IMAGE_TAG}"
+  after_script:
+    - docker logout "$IIMS_REGISTRY" || true
