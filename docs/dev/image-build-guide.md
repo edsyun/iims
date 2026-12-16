@@ -173,8 +173,8 @@ fi
 DOCKER_TMP_CONFIG="/tmp/docker-build-config"
 mkdir -p "${DOCKER_TMP_CONFIG}"
 
-# 构建（Dockerfile 使用 BuildKit cache mount）
-DOCKER_BUILDKIT=1 DOCKER_CONFIG="${DOCKER_TMP_CONFIG}" docker build \
+# 构建（Dockerfile 只用常规 Docker 层缓存，不要求 buildx 插件）
+DOCKER_BUILDKIT=0 DOCKER_CONFIG="${DOCKER_TMP_CONFIG}" docker build \
     -t "${FULL_IMAGE}" \
     -f "${REPO_ROOT}/Dockerfile" \
     "${REPO_ROOT}"
