@@ -17,8 +17,11 @@ import ssl
 __all__ = [
     "normalize_recipients",
     "validate_recipients",
+    "validate_email_address",
+    "email_domain",
     "validate_smtp_form",
     "classify_smtp_error",
+    "smtp_connection_plan",
 ]
 
 #: 收件人分隔符：英文逗号、中文逗号、英文分号、中文分号（U+FF1B）、换行
@@ -96,6 +99,41 @@ def validate_recipients(raw: str) -> str:
     return ""
 
 
+def validate_email_address(raw: str) -> str:
+    """**单个**邮箱地址的表单校验（邮箱绑定 / 找回密码的 self-service 输入用）。
+
+    返回中文错误或空串（空串 = 通过）。与 :func:`validate_recipients` 共用同一份
+    ``_EMAIL_BASIC`` / ``_CRLF_CONTROL`` 正则（本模块是邮箱格式的**唯一来源**），
+    但文案面向"用户在表单里填了一个自己的地址"：不带"第 N 个收件人"的复数语境。
+    校验规则与 validate_recipients 的单地址分支一致：非空、≤ 254 字符、
+    不含换行/控制字符、符合 local@domain 基础形态。控制字符在**剥空白之前**查
+    （与 validate_smtp_form 的 from_addr 分支同口径）——``"a@x.com\r"`` strip 后
+    看似合法，但 SMTP 头注入恰恰靠这些字符。
+    """
+    if _CRLF_CONTROL.search(raw or ""):
+        return "邮箱地址包含非法字符（换行或控制字符）"
+    addr = (raw or "").strip()
+    if not addr:
+        return "请输入邮箱地址"
+    if len(addr) > 254:
+        return "邮箱地址过长（最多 254 字符）"
+    if not _EMAIL_BASIC.match(addr):
+        return "邮箱格式不正确（应为 名称@域名 形态，如 alice@example.com）"
+    return ""
+
+
+def email_domain(address: str) -> str:
+    """取邮箱地址的**域名段**（小写；没有 @ 时返回空串）。
+
+    唯一用途是审计与日志的最低限度排障信息：完整地址是 PII 绝不进审计/日志
+    （主人拍板 2026-12-19），域名足以回答"发往哪个域的邮件没到"。
+    """
+    _local, sep, domain = (address or "").rpartition("@")
+    if not sep:
+        return ""
+    return domain.strip().lower()
+
+
 def validate_smtp_form(values: dict) -> dict[str, str]:
     """校验 SMTP 配置表单字段，返回 ``{字段名: 中文错误}``；空 dict 表示通过。
 
@@ -168,6 +206,23 @@ def validate_smtp_form(values: dict) -> dict[str, str]:
         errors["recipients"] = recipients_error
 
     return errors
+
+
+def smtp_connection_plan(port: int, use_tls: bool) -> tuple[type, bool]:
+    """按端口与 TLS 开关决定连接方式，返回 ``(连接类, 是否 starttls)``。
+
+    与 ``email_notify._send_via_smtp`` 的历史选择逐字同源（2026-12-19 抽成公共函数，
+    项目级与系统级两个发送端共用，避免两处口径漂移）：
+
+    - ``use_tls`` 且 ``port == 465`` → ``(smtplib.SMTP_SSL, False)``（隐式 TLS）；
+    - ``use_tls`` 其他端口 → ``(smtplib.SMTP, True)``（明文连接后 STARTTLS 升级）；
+    - 不启用 TLS → ``(smtplib.SMTP, False)``（明文）。
+
+    纯函数：只做选择、不建连接（本模块无网络依赖），调用方拿到类自己实例化。
+    """
+    if use_tls and int(port) == 465:
+        return smtplib.SMTP_SSL, False
+    return smtplib.SMTP, bool(use_tls)
 
 
 def classify_smtp_error(exc: Exception) -> str:

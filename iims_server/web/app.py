@@ -35,6 +35,7 @@ from .routes_alerts import router as alerts_router
 from .routes_auth import router as auth_router
 from .routes_bundle import router as bundle_router
 from .routes_db_tools import router as db_tools_router
+from .routes_email import router as email_router
 from .routes_home import router as home_router
 from .routes_inspection import router as inspection_router
 from .routes_instances import router as instances_router
@@ -52,6 +53,7 @@ from .routes_flink import router as flink_router
 from .routes_rocketmq import router as rocketmq_router
 from .routes_k8s import router as k8s_router
 from .routes_llm_settings import router as llm_settings_router
+from .routes_system_smtp import router as system_smtp_router
 from .routes_cmdb import router as cmdb_router
 from .routes_api_stats import router as api_stats_router
 from .routes_sync_check import router as sync_check_router
@@ -227,6 +229,9 @@ def create_app(
     # `original_router` 下标再钉一遍。
     app.include_router(home_router, prefix=prefix)
     app.include_router(auth_router, prefix=prefix)
+    # 邮箱核验确认页（迁移 0049 D3）：`/email/verify` 匿名可达（邮件链接消费端没有
+    # 会话），独立前缀与任何通配不冲突；紧挨 auth_router 保持"认证相关页聚在一起"。
+    app.include_router(email_router, prefix=prefix)
     app.include_router(admin_router, prefix=prefix)
     # 职责分离（M2）：`/admin/duties`、`/admin/approvals`、`/admin/projects`、
     # `/admin/identity`。与 admin_router 同前缀、无重叠路径；紧挨它只为"全局管理页聚在一起"。
@@ -235,6 +240,11 @@ def create_app(
     # 与 `/projects/{project_id}` 通配不冲突，注册顺序无关紧要；紧挨 admin_router
     # 只为保持"全局管理页聚在一起"的阅读顺序。
     app.include_router(llm_settings_router, prefix=prefix)
+    # 系统设置-邮件通道（迁移 0049）：`/settings/system-smtp` 是全局页
+    # （MANAGE_SETTINGS 守卫，只授予 system_admin），与 `/projects/{project_id}`
+    # 通配不冲突，注册顺序无关紧要；紧挨 llm_settings_router 只为保持
+    # "系统设置页聚在一起"的阅读顺序。
+    app.include_router(system_smtp_router, prefix=prefix)
     app.include_router(bundle_router, prefix=prefix)
     app.include_router(projects_router, prefix=prefix)
     # 检查项页面（`/projects/{project_id}/targets...`）：比 `/projects/{project_id}` 多一段，

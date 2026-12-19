@@ -81,6 +81,11 @@ SECRET_WECOM_WEBHOOK = (
 #: 带 SECRET_1 前缀是为了让"它没进 audit_log"这条断言真的有意义。
 EXPORT_PASSWORD = f"{SECRET_1}-export-pw"
 
+#: 邮箱核验令牌的**明文**（`_run_every_write` 的邮箱段捕获）：令牌明文只出现在邮件里，
+#: 库里只存哈希——它们也不许出现在审计的任何一列（fixture 把它们并进 Secrets 明文清单，
+#: 让全表全列扫描顺带盯住"令牌不进审计"）。
+_EMAIL_TOKEN_PLAINTEXTS: list[str] = []
+
 #: 导入包里的项目身份（= 预览页 ``mode:<key>`` 表单字段的后缀）。
 BUNDLE_PROJECT_ID = "id-audit-bundle"
 #: 导入包里的项目 slug（空闲时会被沿用）。
@@ -211,6 +216,27 @@ DETAIL_KEYS = {
     # ⇒ 必须同时有 user_id 与 ip。cleared 时 model 为空串，但键**恒在**
     # （同一动作的键集必须跨分支一致，download_report 的 rebuilt 同款）。
     "set_project_llm": {"state", "model"},
+    # 系统级 SMTP 邮件通道（`routes_system_smtp.py`，迁移 0049）：全局动作、
+    # project_id 为空。`system_smtp_set` 记基础设施信息（host/port/use_tls/enabled）
+    # 与密码状态（password_state）；`system_smtp_test` 记发送状态、归类码与收件人
+    # 个数——**绝不记**密码明文、密文、收件人地址明细或异常原文（测试失败也写审计，
+    # 只记归类码，见 routes_system_smtp 模块 docstring）。
+    "system_smtp_set": {"state", "host", "port", "use_tls", "enabled", "password_state"},
+    "system_smtp_test": {"state", "error_code", "recipients_count"},
+    # 邮箱绑定与核验（`routes_home` / `routes_email`，迁移 0049 D3）：账号级动作、
+    # project_id 为空。`email_bind_requested` 记用途（bind/rebind）、收件域名与
+    # sent 布尔；`email_verified` 记核验后的域名与是否换绑（rebind）。
+    # **绝不记**完整邮箱地址（PII）与令牌明文/哈希（凭据材料）——两者都在
+    # `_run_every_write` 的邮箱段真实出现，本模块的全表全列扫描盯着。
+    "email_bind_requested": {"purpose", "domain", "sent"},
+    "email_verified": {"domain", "rebind"},
+    # 自助密码重置（`routes_email`，迁移 0049 D4）：账号级动作、project_id 为空，
+    # 申请者是匿名访客（`ip` 列是唯一归属信息）。`password_reset_requested` 记目标
+    # 账号 user_id、收件域名与 sent 布尔；`password_reset_completed` 只记目标账号
+    # user_id（成功才写）。完整邮箱（PII）、令牌明文/哈希与新旧密码都在
+    # `_run_every_write` 的密码重置段真实出现，本模块的全表全列扫描盯着。
+    "password_reset_requested": {"user_id", "domain", "sent"},
+    "password_reset_completed": {"user_id"},
 }
 #: 这些动作的 ``detail`` 是**空对象**（没有可记的结构事实，或值本身就是硬边界）。
 EMPTY_DETAIL_ACTIONS = {
@@ -254,6 +280,15 @@ GLOBAL_ACTIONS = {
     "llm_model_deleted",
     "llm_default_model_set",
     "test_llm",
+    # 系统级 SMTP 邮件通道（迁移 0049）：系统级单例配置，不属于任何项目。
+    "system_smtp_set",
+    "system_smtp_test",
+    # 邮箱绑定与核验（迁移 0049 D3）：账号级动作，不属于任何项目。
+    "email_bind_requested",
+    "email_verified",
+    # 自助密码重置（迁移 0049 D4）：匿名访客发起的账号级动作，不属于任何项目。
+    "password_reset_requested",
+    "password_reset_completed",
 }
 
 
@@ -522,6 +557,160 @@ def _run_every_write(
         == 200
     )
     monkeypatch.setattr(_email_mod, "_send_via_smtp", _orig_send_via_smtp)
+
+    # ---------- 系统级 SMTP 邮件通道（迁移 0049，routes_system_smtp）----------
+    # 保存 + 测试发送两条审计动作（system_smtp_set / system_smtp_test）。发送走
+    # monkeypatch 的假 SystemMailResult（绝不连真实 SMTP，AGENTS §2.2）；口令用
+    # SECRET_1 —— 它若出现在审计任何一列，下面的宽扫描立刻红。位置在流程前段：
+    # 这两条路由都要 5 分钟内再鉴别，放太晚会被会话时长误伤。
+    import iims_server.web.routes_system_smtp as _system_smtp_routes
+    from iims_server.system_mailer import SystemMailResult
+
+    monkeypatch.setattr(
+        _system_smtp_routes,
+        "send_system_mail",
+        lambda *a, **kw: SystemMailResult(
+            sent=True, error_code="sent", message="邮件已发送到 1 个收件人"
+        ),
+    )
+    assert (
+        client.post(
+            "/settings/system-smtp",
+            data={
+                "csrf_token": _csrf(client, "/settings/system-smtp"),
+                "host": "smtp.audit.example.com",
+                "port": "465",
+                "user": "no-reply@audit.example.com",
+                "password": SECRET_1,
+                "from_addr": "no-reply@audit.example.com",
+                "use_tls": "1",
+                "enabled": "1",
+            },
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert (
+        client.post(
+            "/settings/system-smtp/test",
+            data={"csrf_token": _csrf(client, "/settings/system-smtp"),
+                  "test_recipients": f"{SECRET_1}@audit.example.com"},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+
+    # ---------- 邮箱绑定与核验（迁移 0049 D3，routes_home / routes_email）----------
+    # 首绑（不需要再鉴别——root 还没绑过）+ 核验消费 + 换绑（会话刚登录、再鉴别窗口
+    # 还开着）+ 换绑消费：四条动作各落一行审计（email_bind_requested ×2、
+    # email_verified ×2），键集与 DETAIL_KEYS 核对。发信 monkeypatch 成捕获正文
+    # 的假实现（绝不连真实 SMTP，AGENTS §2.2）；**令牌明文**经 _EMAIL_TOKEN_PLAINTEXTS
+    # 交给 fixture 进 Secrets 明文清单——审计全表全列扫描因此盯住"令牌明文绝不进审计"。
+    # 链接生成要求 IIMS_BASE_URL（缺失/非法时拒发），这里 monkeypatch 一个合法值。
+    import re as _re
+
+    import iims_server.web.routes_email as _email_routes
+    import iims_server.web.routes_home as _home_routes
+    from iims_server.system_mailer import SystemMailResult as _SMR
+
+    _EMAIL_TOKEN_PLAINTEXTS.clear()
+
+    def _fake_system_mail(subject, body, recipients, *, purpose, conn):
+        match = _re.search(r"token=([A-Za-z0-9_\-]+)", body)
+        if match:
+            _EMAIL_TOKEN_PLAINTEXTS.append(match.group(1))
+        return _SMR(sent=True, error_code="sent", message="邮件已发送到 1 个收件人")
+
+    monkeypatch.setattr(_home_routes, "send_system_mail", _fake_system_mail)
+    monkeypatch.setattr(_email_routes, "send_system_mail", _fake_system_mail)
+    monkeypatch.setenv("IIMS_BASE_URL", "http://audit-mail.example")
+
+    def _consume_latest_token() -> None:
+        """GET 确认页取 CSRF（登录前双提交）→ POST 原子消费。"""
+        token_plain = _EMAIL_TOKEN_PLAINTEXTS[-1]
+        page = client.get("/email/verify", params={"token": token_plain})
+        assert page.status_code == 200, page.text
+        posted = client.post(
+            "/email/verify",
+            data={"csrf_token": extract_csrf(page.text), "token": token_plain},
+        )
+        assert posted.status_code == 200 and "邮箱验证成功" in posted.text, posted.text
+
+    # 首绑：root@audit.example.com（303 → /me?email_sent=1）
+    assert (
+        client.post(
+            "/me/email",
+            data={"csrf_token": _csrf(client, "/me"), "email": "root@audit.example.com"},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    _consume_latest_token()
+    # 换绑：把冷却窗口拨过去（首绑令牌 5 分钟内），root 已绑定 → 走再鉴别闸门
+    # （本会话刚登录、reauth_at = 登录时刻，窗口还开着，照 routes_admin 同一模式放行）。
+    conn = db.connect(paths.db_file())
+    try:
+        conn.execute("UPDATE user_email_token SET created_at = ?", ("2000-01-01T00:00:00+08:00",))
+        conn.commit()
+    finally:
+        conn.close()
+    assert (
+        client.post(
+            "/me/email",
+            data={"csrf_token": _csrf(client, "/me"), "email": "root2@audit.example.com"},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    _consume_latest_token()
+
+    # ---------- 自助密码重置（迁移 0049 D4，routes_email 的匿名闭环）----------
+    # root 是超管、不走自助重置（任务拍板：高权限账号不发邮件），所以经 DAO 造一个
+    # 已核验邮箱的普通账号，再走匿名申请 → 打开链接 → 提交新密码的完整闭环：
+    # password_reset_requested / password_reset_completed 各落一行审计，键集与
+    # DETAIL_KEYS 核对。新口令拼 SECRET_1 探针——改密后的密码串不该出现在审计任何
+    # 一列。发信 monkeypatch 与 IIMS_BASE_URL 沿用上面邮箱段的两件套；令牌明文经
+    # 同一个正则被 _EMAIL_TOKEN_PLAINTEXTS 捕获并进明文清单。匿名路由不要求会话，
+    # 也不动 root 的登录态（改密吊销的是 resetuser 自己的会话）。
+    import iims_server.web.routes_email as _reset_routes
+    from iims_server.core import auth as _core_auth
+    from iims_server.dao import users as _users_dao
+
+    _reset_routes._reset_rate_state()  # 进程内限流账本不随测试库重置，先清零
+    conn = db.connect(paths.db_file())
+    try:
+        _reset_user = _users_dao.create(
+            conn,
+            username="resetuser",
+            password_record=_core_auth.make_password_record(f"Old-{SECRET_1}-a1"),
+        )
+        _users_dao.set_email(conn, _reset_user.id, "reset@audit.example.com")
+        _users_dao.mark_email_verified(conn, _reset_user.id)
+    finally:
+        conn.close()
+    assert (
+        client.post(
+            "/forgot-password",
+            data={
+                "csrf_token": _csrf(client, "/forgot-password"),
+                "email": "reset@audit.example.com",
+            },
+        ).status_code
+        == 200
+    )
+    _RESET_TOKEN = _EMAIL_TOKEN_PLAINTEXTS[-1]
+    _reset_form = client.get("/reset-password", params={"token": _RESET_TOKEN})
+    assert _reset_form.status_code == 200 and "重置密码" in _reset_form.text
+    _reset_done = client.post(
+        "/reset-password",
+        data={
+            "csrf_token": extract_csrf(_reset_form.text),
+            "token": _RESET_TOKEN,
+            "new_password": f"New-{SECRET_1}-a1",
+            "confirm_password": f"New-{SECRET_1}-a1",
+        },
+    )
+    assert _reset_done.status_code == 200 and "密码已重置" in _reset_done.text, _reset_done.text
 
     # ---------- 检查项：增 / 改 / 批量 / 删 ----------
     created_target = client.post(
@@ -1913,6 +2102,9 @@ def written(server_client, server_admin, login, world, tmp_path, monkeypatch):
             # 所以必须和其它明文口令一起被全表扫描盯着。
             EXPORT_PASSWORD,
             f"wrong-{SECRET_1}",
+            # 邮箱核验令牌明文（`_run_every_write` 邮箱段捕获）：审计里只许出现域名与
+            # 布尔，令牌明文/哈希绝不许出现——并入明文清单让全表全列扫描盯住。
+            *_EMAIL_TOKEN_PLAINTEXTS,
         ],
         password_ciphertext=password_ciphertext,
         webhook_ciphertext=webhook_ciphertext,

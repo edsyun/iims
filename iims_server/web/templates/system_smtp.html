@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}邮件通道 - IIMS{% endblock %}
+{% block content %}
+{% set base = (context_path or '') + '/settings/system-smtp' %}
+
+<h1>邮件通道</h1>
+<p class="page-context">系统级 SMTP 发信通道，用于密码重置与邮箱核验邮件，独立于各项目的告警邮件配置。<span class="sep">·</span>仅系统管理员可见。</p>
+
+{% if flash %}<div class="alert ok"><p>{{ flash }}</p></div>{% endif %}
+{% if error %}<div class="alert error"><p>{{ error }}</p></div>{% endif %}
+
+{% if not configured %}
+<div class="alert warn"><p>尚未配置系统邮件通道。未配置或未启用时，密码重置与邮箱核验邮件不会发出。</p></div>
+{% endif %}
+
+<div class="g12">
+  <section class="card">
+    <div class="card-header">
+      <h2>SMTP 配置</h2>
+      <span class="tag {{ 'tag-ok' if smtp.enabled else 'tag-muted' }}">
+        {{ '已启用' if smtp.enabled else '未启用' }}</span>
+    </div>
+    <div class="card-b">
+      <form method="post" action="{{ base }}" class="form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="g2">
+          <label class="field"><span>SMTP 服务器</span>
+            <input name="host" value="{{ form.get('host', smtp.host) }}"
+                   placeholder="如 smtp.example.com" required>
+            <small>只填主机名或 IP，不带 smtp:// 前缀</small>
+          </label>
+          <label class="field"><span>端口</span>
+            <input name="port" inputmode="numeric" value="{{ form.get('port', smtp.port) }}"
+                   placeholder="465">
+            <small>常用：465（SSL）、587（STARTTLS）、25（明文）</small>
+          </label>
+          <label class="field"><span>用户名</span>
+            <input name="user" value="{{ form.get('user', smtp.user) }}"
+                   placeholder="如 no-reply@example.com">
+            <small>留空表示服务器免认证</small>
+          </label>
+          <label class="field"><span>密码</span>
+            <input type="password" name="password" autocomplete="new-password"
+                   placeholder="{{ '已设置——留空保持不变' if password_set else '输入密码' }}">
+            <small>
+              {% if password_set and password_ok %}已设置（不回显，留空保持不变）
+              {% elif password_set %}{{ password_reason }}——重新保存一次即可修复
+              {% else %}未设置{% endif %}
+            </small>
+          </label>
+          <label class="field"><span>发件人地址</span>
+            <input name="from_addr" value="{{ form.get('from_addr', smtp.from_addr) }}"
+                   placeholder="如 no-reply@example.com">
+            <small>重置邮件的发件人，必须是邮箱地址</small>
+          </label>
+          <div class="field">
+            <span>加密方式</span>
+            <label class="check"><input type="checkbox" name="use_tls" value="1"
+              {% if (form.get('use_tls') if form else ('1' if smtp.use_tls else '')) == '1' %}checked{% endif %}>
+              启用 TLS{% if connection_kind %}（当前连接方式：{{ connection_kind }}）{% endif %}</label>
+            <small>勾选时 465 端口走 SSL，其余端口走 STARTTLS</small>
+          </div>
+        </div>
+        <div class="llm-form-foot">
+          <label class="check"><input type="checkbox" name="clear_password" value="1"> 清除已保存的密码</label>
+          <label class="check">
+            <input type="checkbox" name="enabled" value="1"
+              {% if (form.get('enabled') if form else ('1' if smtp.enabled else '')) == '1' %}checked{% endif %}>
+            启用系统邮件通道
+          </label>
+          <div class="actions">
+            <button type="submit" class="btn primary">保存</button>
+          </div>
+        </div>
+      </form>
+      {% if smtp.updated_at %}<p class="muted">上次更新：{{ smtp.updated_at | format_datetime }}</p>{% endif %}
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-header"><h2>发送测试邮件</h2></div>
+    <div class="card-b">
+      <form method="post" action="{{ base }}/test" class="llm-test">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="llm-test-row">
+          <label class="field"><span>测试收件人</span>
+            <input name="test_recipients" placeholder="you@example.com" required>
+          </label>
+          <button type="submit" class="btn">发送测试邮件</button>
+        </div>
+      </form>
+      <p class="muted llm-test-note">对已保存的配置发一封测试邮件（先保存再测试；失败同样留审计记录，便于运维定位）。</p>
+    </div>
+  </section>
+</div>
+{% endblock %}

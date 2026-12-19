@@ -139,7 +139,7 @@ def test_project_nav_has_exactly_fourteen_entries(logged_in_page):
 
 
 def test_sidebar_global_entries_differ_by_role(logged_in_page, viewer_page):
-    """TC-SHELL-002：侧栏按「组 = 职责」渲染——超管 4 组 10 项、普通用户 1 组 2 项。
+    """TC-SHELL-002：侧栏按「组 = 职责」渲染——超管 4 组 11 项、普通用户 1 组 2 项。
 
     2026-12-04 起侧栏改为数据驱动（``iims_server/web/nav.py`` 是唯一声明表）：
 
@@ -155,15 +155,15 @@ def test_sidebar_global_entries_differ_by_role(logged_in_page, viewer_page):
     )
     assert admin_hrefs == [
         "/", "/projects", "/admin/users", "/admin/approvals", "/admin/projects",
-        "/settings/llm", "/admin/grants", "/admin/duties", "/admin/identity",
-        "/admin/audit",
+        "/settings/llm", "/settings/system-smtp", "/admin/grants", "/admin/duties",
+        "/admin/identity", "/admin/audit",
     ], admin_hrefs
     admin_labels = logged_in_page.eval_on_selector_all(
         "nav.nav .nav-label", "els => els.map(e => e.textContent.trim())"
     )
     assert admin_labels == [
         "工作台", "项目管理", "用户管理", "审批记录", "项目注册", "模型设置",
-        "项目授权", "职责分配", "身份策略", "操作审计",
+        "邮件通道", "项目授权", "职责分配", "身份策略", "操作审计",
     ], admin_labels
     admin_sections = logged_in_page.eval_on_selector_all(
         "nav.nav .nav-sec", "els => els.map(e => e.textContent.trim())"

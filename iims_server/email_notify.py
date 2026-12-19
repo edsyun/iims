@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 import logging
-import smtplib
+import smtplib  # noqa: F401 —— 既有测试 monkeypatch `email_notify.smtplib.SMTP`，属性必须保留
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -27,7 +27,7 @@ from .dao import inspection_runs as runs_dao
 from .dao import item_results as results_dao
 from .dao import projects as projects_dao
 from .dao.scope import internal_scope
-from .smtp_settings import classify_smtp_error, normalize_recipients
+from .smtp_settings import classify_smtp_error, normalize_recipients, smtp_connection_plan
 
 __all__ = [
     "EmailNotifyOutcome",
@@ -282,14 +282,12 @@ def _send_via_smtp(
         try:
             # 连接建立也在 try 内：connection refused / 握手超时同样属于"发送失败"，
             # 必须参与重试（首版把构造放在 try 外，连接失败直接穿透、F-02 等于没修）。
-            if config.use_tls:
-                if config.port == 465:
-                    server = smtplib.SMTP_SSL(config.host, config.port, timeout=30)
-                else:
-                    server = smtplib.SMTP(config.host, config.port, timeout=30)
-                    server.starttls()
-            else:
-                server = smtplib.SMTP(config.host, config.port, timeout=30)
+            # 连接方式选择走 smtp_settings.smtp_connection_plan（2026-12-19 抽出的公共
+            # 函数，与系统级 SMTP 同一份口径；选择结果与这里的历史行为逐字一致）。
+            conn_cls, use_starttls = smtp_connection_plan(config.port, config.use_tls)
+            server = conn_cls(config.host, config.port, timeout=30)
+            if use_starttls:
+                server.starttls()
 
             try:
                 if config.user and config.password:

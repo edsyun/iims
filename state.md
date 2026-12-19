@@ -3,7 +3,146 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
-## 当前工作树交接 · 2026-12-16（GitLab iims 打包，已推验证分支）
+## 当前工作树交接 · 2026-12-20（迁移 0049 D1–D5 全部完成，本地提交待 push）
+
+- **分支／基线**：`xingchang.zhang/iims-password-reset-email`，基于 `edsyun/iims develop` `003aec01`。
+  D1–D4 的未提交改动（迁移 0049、系统 SMTP、邮箱绑定核验、忘记/重置密码、审计、测试四件套）
+  已由 **D5 收尾提交**（单个本地 commit，**只 commit 不 push**，提交号见时间线末行）。
+- **D5 做了什么**：
+  - **安全自查（只读核对，未发现需要修代码的问题）**：新路由权限/CSRF/响应头逐条核对——
+    `/settings/system-smtp` 挂 `MANAGE_SETTINGS`（非 system_admin 404）+ 两个写动作
+    `check_csrf` + `require_recent_reauth`；`/email/verify`、`/forgot-password`、
+    `/reset-password` 匿名面走登录前 CSRF 双提交，每条响应显式 no-store + no-referrer
+    （`routes_email` 7 处 render 全部经 `_no_store`）；grep 确认新代码零 print、审计
+    detail 全部固定键（无异常原文）、`system_mailer` 日志只记归类码/个数/域名与
+    `type(exc).__name__`；令牌写入点唯一（`dao.tokens.create`，只收哈希；明文
+    `token_urlsafe(32)` 算完哈希即弃）。
+  - **迁移 0049 注释补齐**：幂等性（schema_version 登记只执行一次 + IF NOT EXISTS 纵深、
+    ALTER TABLE 半提交由 db.migrate 显式回滚防住）与回滚（单事务失败整段回滚；不提供反向
+    迁移，回退 = SchemaTooNewError 版本保护 + 恢复升级前备份）写进迁移头注释。
+  - **文档**：新增 `docs/designs/2026-12-19-password-reset-email-design.md`（背景/资格/
+    令牌/事务/系统 SMTP/防枚举限流/部署/已知限制/回滚 十节）；user-manual 更新忘记密码
+    问答（§27.1）+ `/me` 邮箱绑定（§25.5）+ 邮件通道页（§25.6）+ 导航/职责/能力/附录表；
+    architecture.md 的 `routes_home.py` 行补 `POST /me/email`；capabilities.md 三行
+    设计稿引用落位；CHANGELOG.md 加 2.1.0（未发布）条目。
+  - **回归**：全量 `python3 -m pytest -q` 与基线一致（4345 passed / 16 failed，失败全部
+    为既有噪声：ai_advice×8、api_stats×4、global_roles、logs、version、模板 lint）；
+    `git diff --check` 干净。
+- **遗留（后续再议）**：① 限流是进程内的（`routes_email._rate_hits`），**重启清零**，
+  要持久化需落库或共享存储；② 改密通知邮件不复用 `run_notice` 场景开关（匿名流程无项目
+  概念）；③ 新增令牌 purpose 必须走新迁移（0049 的 CHECK 闭集不许回改）；④ commit 后
+  post-commit 钩子（handoff_sync）会把提交号追加进时间线并暂存 state/时间线——这是
+  仓库既有自动化，随本次 chore(handoff) 提交收口；⑤ `docs/dev/reference/` 的机械抽取
+  数字（210 路由 / 57 表）落后于现状（实测 225 / 59）——重生成走 `scripts/docsgen/gen.py`
+  需要本地 oMLX 模型端点，本轮环境不可用；已跑 `extract.py` + `verify.py` 校验通过
+  （无编造符号 / 路由 / 过时表述），数字更新留给下次能连端点的机器。
+- **未跟踪无关文件**：`node_modules/`、`package.json`、`pnpm-lock.yaml` 与本任务无关，
+  未提交、未改动。
+
+## 上一段交接 · 2026-12-19（迁移 0049 D4：忘记密码与重置密码匿名闭环）
+
+- **分支／基线**：`xingchang.zhang/iims-password-reset-email` @`003aec01`（D1+D2+D3 未提交改动之上续作，全程未提交）。
+- **背景**：密码重置链路第四段（D4）——匿名闭环：登录页「忘记密码？」→ 申请邮件 →
+  打开链接设置新密码。拍板口径：链接 15 分钟、仅提交才消费令牌；改密吊销全部会话与
+  API Token 但保留 MFA；申请页防枚举（统一文案 + 陪跑哈希）；高权限账号不走自助重置。
+- **改动（D4 增量，全部离线可测）**：
+  - `web/routes_email.py`：新增 `/forgot-password`（GET/POST 申请页）与 `/reset-password`
+    （GET/POST 重置页），与 D3 同模块（同一形态：邮件链接 → 页面 → 原子消费 → 统一结果页）。
+    - 申请：登录前 CSRF 双提交 → **进程内限流**（IP+邮箱双维、15 分钟 5 次，
+      `_reset_rate_state()` 供测试清零；重启清零是已知边界）→ 格式校验（失败附加
+      无账号信息提示）→ 资格（启用+已核验+非高权限，`_self_reset_eligible`）→
+      重发冷却（复用 `RESEND_COOLDOWN_SECONDS`，响应仍统一文案——提示"太频繁"
+      会泄露资格）→ 通道门禁（未配置不建令牌，运维告警进日志）→ 签发
+      `password_reset` 令牌（15 分钟）→ `absolute_site_link` 组链接发信（base_url
+      缺失不发信、令牌已入库）→ 审计 `password_reset_requested`（仅资格命中且令牌
+      已建时写，detail=user_id/domain/sent，ip 列是匿名申请者唯一归属）。
+    - **防枚举承重墙**：所有"不发信"路径（未命中/冷却/门禁/base_url 缺失）经
+      `no_send()` 收口——先 `auth.decoy_password_derivation()` 陪跑一次同代价
+      PBKDF2 再渲染**逐字节一致**的统一文案（`auth.py` 新增公开陪跑 helper，
+      `authenticate_password` "用户不存在"分支同款）。
+    - 重置：GET 查库**不消耗**令牌（与 D3 的"GET 不查库"刻意不同，表单必须先回答
+      链接可用性；靠 256 位熵+统一失败页压平枚举面）；POST 表单校验（两次一致/
+      `verify_password_record` 比对"不能与当前密码相同"/策略 `make_password_record`，
+      失败回表单**不消耗**令牌）→ **单事务** `tokens.consume_in_tx` +
+      `users.set_password_in_tx` + `sessions.revoke_all_in_tx` +
+      `api_tokens.revoke_all_in_tx`（并发双击由事务内 `consume_in_tx` 返回 None →
+      `_TokenRaceError` → 统一失败页）→ 事务外改密通知邮件
+      （purpose=`password_changed`，正文无链接无密码，失败只进日志）→ 审计
+      `password_reset_completed`（detail=user_id）。资格复核 `_reset_target`：
+      停用/换绑快照不符/提权/核验被清 → 统一失败页（不暴露账号状态）。
+  - `dao/tokens.py`：拆出 `consume_in_tx`（判定口径与 `consume` 一致，供单事务组合）；
+    `dao/users.py`：拆出 `set_password_in_tx`（不动 email/核验/credential_version/MFA）。
+  - 模板：新增 `forgot_password.html`（form/sent 两态）与 `reset_password.html`
+    （form/success/failure 三态，failure=「链接无效或已过期，请重新申请」+ 重新申请
+    入口）；`login.html` 底部加「忘记密码？」链接（原"联系管理员"提示保留另起一行）。
+  - 审计：`ACTION_LABELS` 登记 `password_reset_requested`/`password_reset_completed`；
+    `test_server_audit_secrets.py` 的 `DETAIL_KEYS`/`GLOBAL_ACTIONS` 登记两动作，
+    `_run_every_write` 新增密码重置段（DAO 造已核验普通账号走完整闭环——root 是
+    超管不走自助重置；新口令拼 `SECRET_1` 探针；段首调 `_reset_rate_state()`）。
+  - `test_server_projects_isolation.py`：页面扫描豁免表登记 `/forgot-password`、
+    `/reset-password`（匿名面）。
+  - 测试：**新增** `tests/test_server_password_reset.py` 19 例（登录页入口/发信与
+    context_path/命中未命中逐字节一致/格式提示/冷却/限流 429/base_url 缺失/GET 不
+    消费/四类统一失败/停用账号/成功吊销会话与 API Token 且 MFA 保留/旧密码失效/
+    策略与复用被拒且不消耗令牌/换绑失败/重放双 POST/通知邮件内容与失败不影响/
+    响应头/高权限/审计标签与 detail 红线）。
+  - 文档：`docs/dev/architecture.md` 的 `routes_email.py` 行改写为 D3+D4；`capabilities.md`
+    加 D4 行。
+- **测试**：`test_server_password_reset` 19 passed；邮箱三件套+隔离+标签守卫 209 passed
+  （唯一红为基线 `test_no_template_interpolates_into_inline_js_strings`）；全量回归见时间线。
+- **给 D5 的接口**：① 限流是进程内的（`routes_email._rate_hits`），要持久化需落库或共享
+  存储；② 改密通知邮件当前不复用 `run_notice` 场景开关（匿名流程无项目概念）；
+  ③ `password_reset` 令牌与 `verify_email` 共用 0049 的表与闭集，新增 purpose 必须走新迁移。
+- **注意**：审计流程里 `_run_every_write` 的密码重置段依赖进程内限流复位——新用例若也
+  打 `/forgot-password`，记得先 `routes_email._reset_rate_state()`（本文件测试用 autouse
+  夹具统一清）。
+
+## 当前工作树交接 · 2026-12-19（迁移 0049 D3：邮箱绑定与核验闭环，未提交）
+
+- **分支／基线**：`xingchang.zhang/iims-password-reset-email` @`003aec01`（D1+D2 未提交改动之上续作，全程未提交）。
+- **背景**：密码重置链路第三段（D3）——登录后 `/me` 的邮箱绑定与验证闭环。拍板口径：绑定+
+  核验是找回密码的资格前置；换绑需 5 分钟内再鉴别；审计不记完整邮箱（只记域名）与令牌。
+- **改动（D3 增量，全部离线可测）**：
+  - `web/routes_home.py`：新增 `POST /me/email`（绑定唯一写入口）——通道门禁
+    `_mail_channel_ready`（不配置不建令牌）→ 换绑 `require_recent_reauth`（首绑免）→
+    格式校验 `smtp_settings.validate_email_address` + 规范化 → 重复明确提示（登录后页面允许）→
+    重发冷却 5 分钟 → 签发 `verify_email` 令牌（15 分钟）→ `absolute_site_link` 组链接发信；
+    base_url 缺失=保存请求不发信。`me_page` 加 `email_sent` 展示标记；`_me_context` 统一
+    补邮箱卡片上下文（改密/令牌/MFA 各 fail 分支顺手收编到 `_me_context`，行为不变）。
+  - **新文件** `web/routes_email.py`：`/email/verify` 匿名确认页（GET 不查库防枚举 oracle；
+    CSRF 复用登录前双提交；POST 原子消费 → 快照仍唯一 → `set_email`+`mark_email_verified`；
+    换绑向旧邮箱发变更通知（不含新地址）；过期/已用/被替换/篡改统一失败页；每条响应
+    显式 `no-store`+`no-referrer`）。**D4 密码重置确认页将来也放本模块**。
+  - `system_mailer.absolute_site_link`（链接 helper 唯一位置：valid_base_url + context_path
+    缺前缀补一次且只补一次，D4 复用）；`smtp_settings.validate_email_address` / `email_domain`
+    （单地址校验与域名提取唯一来源）；`dao/tokens.RESEND_COOLDOWN_SECONDS`（=300）+ `latest_for`；
+    `dao/users.mark_email_verified`（只标时刻不动地址）；审计新动作 `email_bind_requested` /
+    `email_verified`（detail 只记 purpose/domain/sent 与 domain/rebind）。
+  - 模板：`me.html` 加「邮箱绑定」卡片（打码展示 `rendering.mask_email`，注册为 Jinja 过滤器）；
+    **新文件** `email_verify.html`（confirm/success/failure 三态）；`admin_users.html` 加邮箱+
+    核验状态列（只读，不做管理员代填）；`web/app.py` 注册 `email_router`（紧挨 auth_router）。
+  - 测试：**新增** `tests/test_server_email_binding.py` 24 例（未登录/格式/重复/未配置 SMTP/
+    发信与 context_path/令牌仅哈希/统一失败/重复消费/换绑再鉴别与旧邮箱通知/冷却/审计/
+    响应头/打码与链接纯函数）；`test_server_audit_secrets.py` 的 `_run_every_write` 加邮箱段
+    （真走首绑+消费+换绑+消费，令牌明文并进 Secrets 探针）并登记两个 detail 键与 GLOBAL_ACTIONS；
+    `test_server_projects_isolation.py` 的页面扫描豁免表补 `/email/verify`（D3）与
+    `/settings/system-smtp`（D2 漏登记——开工时全量基线实为 17 失败，其中 1 条即此守卫，已修）。
+  - 文档：`docs/dev/architecture.md` 加 `routes_email.py` 行；`capabilities.md` 加 D3 行。
+- **测试**：`test_server_email_binding` 24 passed；邮箱三件套（migration/tokens+system_smtp+binding）
+  76 passed；web_me/labels/portal/overview/nav/models/db 102 passed。全量回归对基线（见下）无新增。
+- **基线口径（重要）**：开工全量实测 **17 failed**（任务说的 16 + `test_page_scan_list_
+  covers_every_rendering_get_route`——D2 新增 `/settings/system-smtp` 页未登记页面扫描豁免表，
+  本轮已修）。其余 16 条与任务口径一致：ai_advice×8、api_stats×4、global_roles、logs、version、
+  模板 lint（host_detail.html:264 内联插值，预存在）。收尾全量见时间线。
+- **给 D4 的接口**：① 链接 helper = `system_mailer.absolute_site_link(path, context_path=…)`；
+  ② 令牌 purpose 复用 `verify_email`/`password_reset` 闭集（新增值必须走新迁移）；③ 冷却常量
+  `dao.tokens.RESEND_COOLDOWN_SECONDS`（若密码重置也要冷却沿用同值）；④ 匿名确认页放
+  `routes_email.py`、模板仿 `email_verify.html`；⑤ 响应头 helper `_no_store` 同模块复用。
+- **注意**：登录本身计入再鉴别窗口（`session.create` 的 `reauth_at=created_at`），测试
+  再鉴别闸门要用 `UPDATE session SET reauth_at` 拨旧（`test_server_system_smtp` 同款手法）；
+  重发冷却用 `UPDATE user_email_token SET created_at` 拨旧模拟时间流逝。
+
+
 
 - **分支／CI 提交**：`xingchang.zhang/feat-gitlab-ci-docker` @`a4cd0488`，已推送 `origin`。
 - **改动**：`.gitlab-ci.yml` 只打包 `iims`。项目专用 shell Runner `iims-app008`（#57，`47.115.49.104`）已注册上线，

@@ -1522,6 +1522,65 @@ ALTER TABLE project ADD COLUMN notify_scenes_json TEXT NOT NULL DEFAULT '["run_f
 """
 
 
+# 0049：邮箱绑定 + 邮件令牌 + 系统级 SMTP（密码重置 / 邮箱核验邮件，2026-12-19）。
+# 三件事合成一个迁移：
+# - user.email / email_verified_at：**可空、无默认**——历史用户两列为空
+#   （NULL = 未绑定 / 未核验，与 mfa_locked_until 同款：用 NULL 不用 ''）。
+#   写入端永远经 `dao.users.normalize_email` 规范化（去首尾空格 + 小写）后存储；
+#   ``idx_user_email`` 是 lower(email) 表达式唯一索引，把"规范化后重复"挡在库层——
+#   SQLite 唯一索引视 NULL 为互异，所以多个未绑定邮箱的用户照常共存。
+# - user_email_token：邮件链接的一次性凭据。**库里只存哈希**（HMAC-SHA256，密钥 =
+#   服务端主密钥，唯一构造点 `dao.tokens.token_digest`），令牌明文只出现在邮件里；
+#   purpose 是 CHECK 闭集（新增值必须走新迁移，不许回改 0049）；"同一 user+purpose
+#   签发新令牌时把旧令牌置 consumed_at（替换旧链接）"是**应用层约定**，由
+#   `dao.tokens.create` 在单事务里实现，库层不表达。user_id 外键 CASCADE：
+#   删用户连带清掉它的全部邮件令牌。
+# - system_smtp：系统级 SMTP 发信通道的单行配置（``id='system'`` 由 CHECK 钉住，
+#   行不存在 = 未配置）。密码密文走 secretstore，AAD = ``system_aad("smtp")``——
+#   **系统级构造**，不复用项目 slug AAD（``record_aad(<id>,<slug>)`` 的形状会冒充项目，
+#   见 core.secrets.system_aad 头注释）。密码重置发生在"还没登录"的时刻，
+#   通道必须全局单例、不随项目增删变化，故独立于迁移 0017 的项目级 smtp_* 列。
+# 幂等与回滚（db.migrate 约定）：本迁移由 schema_version 版本登记、只执行一次，
+# CREATE TABLE/INDEX 另带 IF NOT EXISTS 作纵深；ALTER TABLE ADD COLUMN 不支持
+# IF NOT EXISTS、半提交后重跑必挂——这正是 db.migrate 显式回滚"半成品迁移"的原因。
+# 全程单事务（_wrap 的 BEGIN/COMMIT），中途失败整段回滚；已升级后**不提供反向迁移**，
+# 回退 = 程序降级保护（SchemaTooNewError 拒启动）+ 恢复升级前备份（iims.db 与密钥成对）。
+# 两列两表都是配置与凭据（非"每次巡检追加"型），不登记 retention._TABLES；
+# 过期令牌由 `dao.tokens.purge_expired` 只删已过期行（照 retention 的 MFA 清理先例）。
+_M0049_EMAIL_TOKENS_AND_SYSTEM_SMTP = """\
+ALTER TABLE user ADD COLUMN email TEXT;
+ALTER TABLE user ADD COLUMN email_verified_at TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_user_email
+    ON user(lower(email)) WHERE email IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS user_email_token (
+    id             TEXT PRIMARY KEY,
+    user_id        TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    email_snapshot TEXT NOT NULL,            -- 签发时的地址（规范化后）；之后改邮箱不回写
+    purpose        TEXT NOT NULL CHECK (purpose IN ('verify_email','password_reset')),
+    token_hash     TEXT NOT NULL,            -- HMAC-SHA256(主密钥, 明文) 的 hex；明文绝不入库
+    created_at     TEXT NOT NULL,
+    expires_at     TEXT NOT NULL,
+    consumed_at    TEXT,                     -- 空 = 未消费（被新令牌替换时也会置上）
+    ip             TEXT                      -- 申请令牌的请求来源（排障用，可空）
+);
+CREATE INDEX IF NOT EXISTS idx_user_email_token_user ON user_email_token(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_user_email_token_hash ON user_email_token(token_hash);
+
+CREATE TABLE IF NOT EXISTS system_smtp (
+    id           TEXT PRIMARY KEY CHECK (id = 'system'),
+    host         TEXT NOT NULL DEFAULT '',
+    port         INTEGER NOT NULL DEFAULT 465,
+    user         TEXT NOT NULL DEFAULT '',
+    password_enc TEXT NOT NULL DEFAULT '',   -- secretstore 密文（AAD = system:smtp）
+    from_addr    TEXT NOT NULL DEFAULT '',
+    use_tls      INTEGER NOT NULL DEFAULT 1,
+    enabled      INTEGER NOT NULL DEFAULT 0,
+    updated_at   TEXT NOT NULL DEFAULT ''
+);
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -1690,6 +1749,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         48,
         "notify_scene_toggle",
         _wrap(48, "notify_scene_toggle", _M0048_NOTIFY_SCENE_TOGGLE),
+    ),
+    Migration(
+        49,
+        "email_tokens_and_system_smtp",
+        _wrap(49, "email_tokens_and_system_smtp", _M0049_EMAIL_TOKENS_AND_SYSTEM_SMTP),
     ),
 )
 

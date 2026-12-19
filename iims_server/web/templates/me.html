@@ -36,6 +36,44 @@
   </form>
 </section>
 
+{# 邮箱绑定（迁移 0049 D3）：绑定并核验后才能在登录页自助找回密码。
+   展示一律走打码形态（mask_email，防肩窥），完整地址不在本页出现。 #}
+<section class="card">
+  <h2>邮箱绑定</h2>
+  <p class="muted">绑定并核验邮箱后，你可以在登录页使用「忘记密码」自助找回密码。
+    核验链接发送到邮箱，15 分钟内有效、只能使用一次。</p>
+  <table class="table info-list">
+    <tbody>
+      <tr><th>绑定状态</th><td>
+        {% if user.email %}
+          <span class="mono">{{ email_masked }}</span>
+          {% if user.email_verified_at %}<span class="tag">已核验</span>
+          {% else %}<span class="tag tag-warn">未核验</span>{% endif %}
+        {% else %}<span class="tag tag-muted">未绑定</span>{% endif %}
+      </td></tr>
+    </tbody>
+  </table>
+  {% if email_pending_masked %}
+  <p class="muted">验证邮件已发送至 <span class="mono">{{ email_pending_masked }}</span>，
+    请在 15 分钟内完成验证；过期后可在下方重新发起。</p>
+  {% endif %}
+  {% if not mail_channel_ready %}
+  <p class="muted">邮件通道未配置，请联系系统管理员。</p>
+  {% else %}
+  <form method="post" action="{{ (context_path or '') + '/me/email' }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>{% if user.email %}更换为新邮箱{% else %}绑定邮箱{% endif %}</span>
+      <input name="email" type="email" autocomplete="email" required
+             placeholder="name@example.com"></label>
+    {% if user.email %}
+    <p class="muted">更换绑定需要先完成一次近期身份验证（5 分钟内验证过则直接提交）。
+      换绑确认后，旧邮箱会收到一封变更通知。</p>
+    {% endif %}
+    <button type="submit" class="btn primary">发送验证邮件</button>
+  </form>
+  {% endif %}
+</section>
+
 {# 登录安全（组合鉴别 M1）：只显示**状态**，绝不回显种子或已发放的恢复码。 #}
 <section class="card">
   <h2>登录安全</h2>

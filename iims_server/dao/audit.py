@@ -91,6 +91,17 @@ ACTION_LABELS: dict[str, str] = {
     "reauth_success": "重新验证身份通过",
     "reauth_failed": "重新验证身份失败",
     "change_password": "修改密码",
+    # 邮箱绑定与核验（迁移 0049 D3，`routes_home` / `routes_email`）。detail 只记
+    # 用途/域名/结果布尔——**完整邮箱地址绝不进审计**（PII 硬边界，域名是拍板允许的
+    # 最低限度排障信息），令牌明文与哈希同样绝不进（凭据材料）。
+    "email_bind_requested": "申请邮箱验证",
+    "email_verified": "邮箱核验完成",
+    # 自助密码重置（迁移 0049 D4，`routes_email` 的匿名闭环）。申请者是匿名访客，
+    # `ip` 列是唯一归属信息；detail 只记目标账号 user_id 与结果（requested 另记
+    # 收件域名与 sent 布尔）——**完整邮箱绝不进审计**（PII），令牌明文/哈希与新旧
+    # 密码同样绝不进（凭据材料，`test_server_audit_secrets` 全表扫描盯着）。
+    "password_reset_requested": "申请自助重置密码",
+    "password_reset_completed": "自助重置密码完成",
     "create_user": "新建用户",
     "enable_user": "启用用户",
     "disable_user": "停用用户",
@@ -274,6 +285,13 @@ ACTION_LABELS: dict[str, str] = {
     "test_llm": "测试大模型连接",
     # 项目级大模型选择（`routes_projects.py::set_project_llm_route`，迁移 0038）。
     "set_project_llm": "设置项目大模型",
+    # 系统级 SMTP 邮件通道（`routes_system_smtp.py`，迁移 0049）：配置保存 + 测试发送。
+    # `detail` 只记基础设施信息（host/port/use_tls/enabled）与密码状态（password_state）；
+    # 测试发送**失败也写**（系统通道是密码重置的承重链路，"测过、没通"必须留痕——
+    # 与项目级 test_smtp"失败不写审计"刻意不同），但只记归类码（error_code）与收件人
+    # 个数，**绝不记**密码明文、密文、收件人地址明细或异常原文。
+    "system_smtp_set": "设置系统邮件通道",
+    "system_smtp_test": "测试系统邮件通道",
     # 系统消息批量操作（迁移 0042，`routes_home.py`）：批量标记已读 / 批量归档。
     # `detail` 只记计数与 keys 前 50 条；全局动作、project_id 为空。
     "system_messages_mark_read": "批量标记系统消息已读",
