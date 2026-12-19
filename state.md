@@ -28,7 +28,7 @@
     GLOBAL_ACTIONS、`_run_every_write` 全登记；回归 2 条（逐列 PII 扫描 + 只在
     未命中写）。
 - **测试**：11 个相关套件 284 passed；全量 `.venv311/bin/python -m pytest -q`
-  **4249 passed / 15 failed / 125 skipped**，失败集合 = develop 基线（ai_advice×8、
+  **4250 passed / 15 failed / 125 skipped**，失败集合 = develop 基线（ai_advice×8、
   api_stats×4、global_roles、isolation 模板 lint、logs），零新增；`git diff --check`
   / ruff（改动文件）/ `check_doc_links.py` 全干净。受影响假 SMTP 测试桩已同步
   （`context` 形参或 `**kwargs`）。
