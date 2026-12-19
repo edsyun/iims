@@ -3,11 +3,46 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
-## 当前工作树交接 · 2026-12-20（PR #2 首轮审查修复轮 A–K，本地提交待 push）
+## 当前工作树交接 · 2026-12-20（PR #2 第二轮复核修复轮 M6/N1/L3/L4，本地提交待 push）
+
+- **分支／基线**：`xingchang.zhang/iims-password-reset-email` @ **第二轮修复提交**（首轮
+  A–K 修复 @78517102 之上），对 PR edsyun/iims#2 第二轮复核（结论：仍需修改，距通过差
+  M6/N1 两项）的修复轮。四项逐项处理、**无留项**：
+  - **M6（首绑再鉴别，必修）**：`POST /me/email` 去掉 `user.email is not None` 条件，
+    首绑与换绑一律 `require_recent_reauth`——被劫持会话免再鉴别绑攻击者邮箱再走
+    /forgot-password 的"会话劫持 → 账号接管"升级链路被闸死；首绑后再鉴别是有意的
+    安全代价（一次 /reauth 密码+第二因子），理由在路由 docstring 与设计稿 §2.2。
+    回归 2 条（未再鉴别 303 /reauth 且零令牌零邮件零审计 / 再鉴别后成功且审计
+    purpose 仍 bind）。
+  - **N1（STARTTLS 证书校验）**：`smtp_connection_plan` 三返回值（加"是否隐式 TLS"）；
+    `system_mailer` 与项目级 `email_notify._send_via_smtp` **一并**改为两条加密路径
+    显式传 `ssl.create_default_context()`（465 交给 SMTP_SSL 构造器、STARTTLS 交给
+    `starttls()`；明文 SMTP 构造器不收 context）。**无跳过校验开关**；自签名部署走
+    受信 CA / 导入系统信任库（server-ops.md 新 §4.3）/ 明文免认证中继。回归 5 条
+    （系统级 3 + 项目级 2，断言 SSLContext + check_hostname + CERT_REQUIRED）。
+  - **L3（冗余豁免）**：`/settings/system-smtp` 移出 `_PAGE_SCAN_EXCEPTIONS`
+    （扫描清单与豁免表双登记稀释不变量），页面继续受密文扫描，钉死断言同步。
+  - **L4（拒绝审计收口）**：忘记密码**资格未命中**写 `password_reset_refused`
+    （reason=`no_eligible_target` 不区分原因 + 域名；无 user_id/object_id，ip 唯一
+    归属；完整邮箱绝不进）；命中/格式非法/429 不写。标签、DETAIL_KEYS、
+    GLOBAL_ACTIONS、`_run_every_write` 全登记；回归 2 条（逐列 PII 扫描 + 只在
+    未命中写）。
+- **测试**：11 个相关套件 284 passed；全量 `.venv311/bin/python -m pytest -q`
+  **4249 passed / 15 failed / 125 skipped**，失败集合 = develop 基线（ai_advice×8、
+  api_stats×4、global_roles、isolation 模板 lint、logs），零新增；`git diff --check`
+  / ruff（改动文件）/ `check_doc_links.py` 全干净。受影响假 SMTP 测试桩已同步
+  （`context` 形参或 `**kwargs`）。
+- **文档**：设计稿 §2.2/§5/§7、server-ops.md §4.3、user-manual §25.5/§25.6、
+  避坑.md（smtplib 默认 context 不校验证书）、时间线.md 均已更新。
+- **未 push**（推送由协调者执行）。部署环境三项验收（真实邮箱端到端 / HTTPS /iims /
+  SMTP 故障演练）保持待验收条件，不勾选。
+
+### 首轮审查修复轮（A–K）——已在上轮完成
 
 - **分支／基线**：`xingchang.zhang/iims-password-reset-email`（cb6f393e 主实现之上），对
   PR edsyun/iims#2 首轮审查（结论 CHANGES_REQUESTED）的修复轮。11 条意见逐项处理，
   无留项（J 经复核为豁免理由成立、无需改代码）。审查项→落点：
+
   - **A（STARTTLS 顺序，阻塞）**：`system_mailer.send_system_mail` 从 `email_notify`
     抽公共函数时**丢了 `starttls()` 调用**——已在 `send_system_mail` 补回
     「先 `starttls()` → 再 `login()` → 再 `sendmail()`」，协商失败异常直接穿出、不降级

@@ -99,7 +99,7 @@ def _page(
     password_ok = password_set and "无法解密" not in reason
     connection_kind = ""
     if row is not None:
-        conn_cls, use_starttls = smtp_connection_plan(row.port, row.use_tls)
+        conn_cls, use_starttls, _implicit_tls = smtp_connection_plan(row.port, row.use_tls)
         connection_kind = (
             "SSL/TLS（隐式）" if conn_cls.__name__ == "SMTP_SSL"
             else ("STARTTLS（明文连接后升级）" if use_starttls else "无加密（明文）")

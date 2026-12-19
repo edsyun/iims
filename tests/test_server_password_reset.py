@@ -861,6 +861,53 @@ def test_failed_consumption_is_audited_with_fixed_reason(
     assert "alice@example.com" not in rows[1]["detail_json"]
 
 
+def test_eligibility_miss_is_audited_without_pii(
+    server_client, site_base_url, channel, mail_spy
+):
+    """第二轮复核 L4 回归：忘记密码**资格未命中**写拒绝审计，且响应仍是统一文案。
+
+    与 login_failed 同一粒度（匿名凭据尝试被拒必须留痕）：reason 固定枚举
+    ``no_eligible_target``，刻意**不区分**未命中原因（不存在/停用/未核验/高权限
+    在审计页也不可区分）；无资格目标可归属 → user_id/object_id 留空，ip 列是
+    唯一归属。完整邮箱是 PII，任何一列都不许出现。"""
+    _new_user("alice", email="alice@example.com")
+    hit = _request_reset(server_client, "alice@example.com")
+    miss = _request_reset(server_client, "nobody@example.com")
+    assert miss.status_code == hit.status_code == 200
+    assert miss.text == hit.text, "拒绝审计不得改变统一文案（防枚举承重墙）"
+
+    rows = _audit_rows("password_reset_refused")
+    assert len(rows) == 1, f"资格未命中恰好落一行拒绝审计：{rows}"
+    row = rows[0]
+    detail = json.loads(row["detail_json"])
+    assert set(detail) == {"reason", "domain"}
+    assert detail["reason"] == "no_eligible_target"
+    assert detail["domain"] == "example.com", "只记域名（拍板允许的排障最低限度）"
+    assert row["user_id"] == "" and row["object_id"] == "", "无资格目标可归属"
+    assert row["project_id"] == "", "匿名动作不属于任何项目"
+    assert row["ip"], "ip 列是匿名尝试的唯一归属信息"
+    # PII 红线：被探测的完整地址不出现在审计行的任何一列
+    for column, value in dict(row).items():
+        assert "nobody@example.com" not in str(value), f"{column} 出现完整邮箱：{value}"
+    # 命中的申请只写 requested，不写 refused（两个动作不重叠）
+    assert audit_dao.action_label("password_reset_refused") == "自助重置申请未命中资格"
+
+
+def test_eligibility_hit_and_format_error_write_no_refused_row(
+    server_client, site_base_url, channel, mail_spy
+):
+    """第二轮复核 L4 回归：只有资格未命中写 refused——命中与格式非法都不写。
+
+    格式非法属表单校验类（§7 既有口径：填写问题非安全事件）；命中属于正常申请
+    （requested 已覆盖）。"""
+    _new_user("alice", email="alice@example.com")
+    _request_reset(server_client, "alice@example.com")
+    assert _audit_rows("password_reset_refused") == []
+    _request_reset(server_client, "not-an-email")
+    assert _audit_rows("password_reset_refused") == []
+    assert _audit_rows("password_reset_requested"), "命中路径照常写 requested"
+
+
 def test_me_password_change_voids_pending_tokens(
     server_client, site_base_url, channel, mail_spy
 ):

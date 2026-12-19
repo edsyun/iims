@@ -91,6 +91,22 @@
 - **匿名面（忘记密码）不受此影响**：自助重置资格只认"已核验"，未核验占用
   本来就不给重置链接。
 
+### 2.2 首次绑定同样要求近期再鉴别（审查 M6，2026-12-20）
+
+`POST /me/email` 的再鉴别闸门**不区分首绑与换绑**——`user.email` 为空的首次绑定
+与已绑定地址的变更一样，都过 `require_recent_reauth`（5 分钟窗口，未满足 →
+303 `/reauth?next=/me`）。
+
+- **为什么首绑不能免**：邮箱是自助重置的资格锚点。若首绑免再鉴别，一条被劫持的
+  活跃会话（攻击者不知道旧密码、因此改不了密码也动不了既有绑定）可以给账号绑上
+  **攻击者的邮箱** → 收核验信完成绑定 → 走 `/forgot-password` 自助重置改掉密码
+  ——把"临时会话劫持"升级成**持久账号接管**，且旧邮箱全程收不到任何警报。
+- **这是有意的安全代价**：首绑后再鉴别意味着用户要多走一次 `/reauth`
+  （密码 + 第二因子）。换来的是"**改绑邮箱永远需要持有人在场**"这条不变量，
+  与 `routes_admin` 各写路由、系统 SMTP 配置页的再鉴别口径一致。
+- **换绑本就要求**（首轮已实现）：已绑定地址的变更要求再鉴别，旧地址还会收到
+  不含新地址的变更通知（`/email/verify` 消费端），两道防线都不变。
+
 ## 3. 令牌模型（`user_email_token`，`dao.tokens`）
 
 - **哈希存储**：`token_hash = HMAC-SHA256(服务端主密钥, 令牌明文)` 的 hex，唯一构造点
@@ -180,10 +196,18 @@ D3 核验消费（`/email/verify`）刻意**不是**单事务：`set_email` + `m
   项目级）。
 - **连接方式与调用顺序**（审查 A 修复，2026-12-20）：`smtp_connection_plan(port, use_tls)`
   （从 `email_notify` 抽出的公共函数，两个发送端共用同一份口径：465+TLS → SMTP_SSL、
-  其余 TLS → STARTTLS、否则明文）。STARTTLS 模式**必须先 `starttls()` 协商、后
+  其余 TLS → STARTTLS、否则明文；第三返回值标记"隐式 TLS"，决定校验 context 交给
+  构造器还是 `starttls()`）。STARTTLS 模式**必须先 `starttls()` 协商、后
   `login()` 认证、再 `sendmail()` 发信**——在明文连接上先认证等于把凭据暴露给中间人；
   协商失败异常直接穿出，**绝不降级明文继续发**，归类为 TLS 错误
   （`classify_smtp_error` 的 `SMTPNotSupportedError` 分支：服务器不支持 STARTTLS）。
+- **服务器证书校验**（审查 N1 修复，2026-12-20）：两条加密路径都显式传
+  `ssl.create_default_context()`（系统信任库 + 主机名匹配）——smtplib 的默认 context
+  （`ssl._create_stdlib_context()`）`CERT_NONE` 且不校验主机名，等于接受任意证书：
+  链路虽加密，中间人可出示自己的证书接管会话，截获 SMTP 凭据与含重置令牌的正文。
+  项目级 `email_notify` 历史同款，本轮**一并修复**。**不提供跳过校验的开关**；
+  自签名证书的部署用受信 CA 或把证书导入系统信任库（见
+  `docs/dev/server-ops.md` §4.3），不由代码放宽校验。
 
 ## 6. 防枚举与限流（申请页 `/forgot-password` 的承重墙）
 
@@ -237,6 +261,7 @@ D3 核验消费（`/email/verify`）刻意**不是**单事务：`set_email` + `m
 | `password_reset_completed` | user_id | 重置成功 |
 | `password_reset_failed` | reason（固定枚举：token_invalid / target_unavailable / token_race） | 令牌消费层面的提交失败（审查 I，2026-12-20：与 `login_failed` 同粒度——匿名凭据尝试被拒必须留痕）。**表单校验类失败不写**：提交者已持有效令牌，是填写问题而非安全事件，滥用面由限流兜住 |
 | `email_verify_failed` | reason（固定枚举：token_invalid / account_unavailable / email_conflict） | 核验消费失败，口径同上 |
+| `password_reset_refused` | reason（固定枚举：no_eligible_target）/ domain | 忘记密码申请**资格未命中**（第二轮复核 L4 收口，2026-12-20）：与 `login_failed` 的"用户不存在也留痕"同一粒度。reason 刻意不区分未命中原因（不存在/停用/未核验/高权限）——审计页不该比统一响应更能区分它们；无资格目标可归属，`user_id`/`object_id` 留空，`ip` 列是唯一归属；完整邮箱绝不进审计（只记域名）。**命中不写**（`password_reset_requested` 已覆盖）、格式非法不写（表单校验类）、限流 429 不写（被闸门拦下的不是凭据评估）；写入有界（同 IP 15 分钟至多 5 次能走到这里），刷不成审计洪水 |
 
 两条红线（`test_server_audit_secrets` 全表全列扫描盯着）：**完整邮箱绝不进审计**（PII，
 域名是拍板允许的排障最低限度）；**令牌明文/哈希与新旧密码绝不进审计**（凭据材料——测试

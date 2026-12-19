@@ -242,6 +242,11 @@ DETAIL_KEYS = {
     # 令牌明文/哈希与邮箱地址绝不进（被拒的尝试往往连令牌都不存在）。
     "password_reset_failed": {"reason"},
     "email_verify_failed": {"reason"},
+    # 忘记密码申请资格未命中（第二轮复核 L4 收口，2026-12-20）：与 login_failed
+    # 同粒度的拒绝类审计。reason 固定枚举（no_eligible_target，刻意不区分未命中
+    # 原因——审计页不该比统一响应更能区分"不存在/停用/未核验/高权限"）；只记
+    # 收件域名，完整邮箱（PII）绝不进。
+    "password_reset_refused": {"reason", "domain"},
 }
 #: 这些动作的 ``detail`` 是**空对象**（没有可记的结构事实，或值本身就是硬边界）。
 EMPTY_DETAIL_ACTIONS = {
@@ -297,6 +302,8 @@ GLOBAL_ACTIONS = {
     # 拒绝类审计（审查 I）：匿名访客发起，不属于任何项目。
     "password_reset_failed",
     "email_verify_failed",
+    # 忘记密码申请资格未命中（第二轮复核 L4）：匿名访客发起，不属于任何项目。
+    "password_reset_refused",
 }
 
 
@@ -609,8 +616,8 @@ def _run_every_write(
     )
 
     # ---------- 邮箱绑定与核验（迁移 0049 D3，routes_home / routes_email）----------
-    # 首绑（不需要再鉴别——root 还没绑过）+ 核验消费 + 换绑（会话刚登录、再鉴别窗口
-    # 还开着）+ 换绑消费：四条动作各落一行审计（email_bind_requested ×2、
+    # 首绑（审查 M6 后与换绑同口径：root 刚完成再鉴别，窗口内照常通过）+ 核验消费 +
+    # 换绑 + 换绑消费：四条动作各落一行审计（email_bind_requested ×2、
     # email_verified ×2），键集与 DETAIL_KEYS 核对。发信 monkeypatch 成捕获正文
     # 的假实现（绝不连真实 SMTP，AGENTS §2.2）；**令牌明文**经 _EMAIL_TOKEN_PLAINTEXTS
     # 交给 fixture 进 Secrets 明文清单——审计全表全列扫描因此盯住"令牌明文绝不进审计"。
@@ -709,6 +716,20 @@ def _run_every_write(
             data={
                 "csrf_token": _csrf(client, "/forgot-password"),
                 "email": "reset@audit.example.com",
+            },
+        ).status_code
+        == 200
+    )
+    # 拒绝类审计（第二轮复核 L4，2026-12-20）：资格未命中的申请也落
+    # password_reset_refused（reason=no_eligible_target）——匿名凭据尝试被拒必须
+    # 留痕。被探测的地址（nobody@audit.example.com）不该出现在审计任何一列，
+    # 下面的全表全列扫描盯着。
+    assert (
+        client.post(
+            "/forgot-password",
+            data={
+                "csrf_token": _csrf(client, "/forgot-password"),
+                "email": "nobody@audit.example.com",
             },
         ).status_code
         == 200

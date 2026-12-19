@@ -24,6 +24,7 @@ from __future__ import annotations
 import logging
 import smtplib  # noqa: F401 —— 测试 monkeypatch `system_mailer.smtplib.SMTP(_SSL)`，模块属性必须保留
 import sqlite3
+import ssl
 from dataclasses import dataclass
 from email.mime.text import MIMEText
 from urllib.parse import urlsplit
@@ -180,15 +181,28 @@ def send_system_mail(
     try:
         # 连接方式与项目级同一份口径（smtp_connection_plan：465+TLS → SMTP_SSL、
         # 其他 starttls、否则明文）；单次发送、不重试、短超时。
-        conn_cls, use_starttls = smtp_connection_plan(row.port, row.use_tls)
-        server = conn_cls(row.host, row.port, timeout=SYSTEM_SMTP_TIMEOUT_SECONDS)
+        conn_cls, use_starttls, implicit_tls = smtp_connection_plan(row.port, row.use_tls)
+        # 证书校验（审查 N1，2026-12-20）：两条加密路径都必须显式传
+        # ``ssl.create_default_context()``（系统信任库 + 主机名匹配）。smtplib 的
+        # 默认 context 是 ``ssl._create_stdlib_context()``——CERT_NONE 且
+        # check_hostname=False，等于接受任意证书：链路虽加密，中间人却可以出示
+        # 自己的证书接管会话，截获 SMTP 凭据与含重置令牌的正文。**不提供跳过
+        # 校验的开关**：自签名证书的部署要么换受信 CA 签发、要么把证书导入系统
+        # 信任库（见 docs/dev/server-ops.md「SMTP 服务器证书校验」），不由代码放宽。
+        tls_context = ssl.create_default_context()
+        # 构造器参数：仅隐式 TLS（465）把 context 交给 SMTP_SSL——TLS 在构造器里
+        # 完成；明文 SMTP 的构造器不收 context，升级动作在 starttls() 里传。
+        ctor_kwargs: dict = {"timeout": SYSTEM_SMTP_TIMEOUT_SECONDS}
+        if implicit_tls:
+            ctor_kwargs["context"] = tls_context
+        server = conn_cls(row.host, row.port, **ctor_kwargs)
         try:
             # STARTTLS 必须**先协商、后认证、再发信**（审查 A，2026-12-20）：在明文
             # 连接上先 login/sendmail 会把凭据与信件内容暴露给中间人；协商失败时异常
             # 直接穿出，绝不降级明文继续发（下面的 except 按归类返回，不会走到
             # login/sendmail）。协商失败的归类见 classify_smtp_error 的 TLS 分支。
             if use_starttls:
-                server.starttls()
+                server.starttls(context=tls_context)
             if row.user and password:
                 server.login(row.user, password)
             elif row.user:

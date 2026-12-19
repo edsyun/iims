@@ -1244,12 +1244,6 @@ _PAGE_SCAN_EXCEPTIONS = {
         "no-referrer。**显式登记**：页面契约（GET 不消费 / 统一失败页 / 会话与 "
         "API Token 全吊销）由 ``tests/test_server_password_reset.py`` 专门钉住。"
     ),
-    "/settings/system-smtp": (
-        "系统邮件通道设置页（迁移 0049 D2）：全局管理页（system_admin 经 MANAGE_SETTINGS），"
-        "页面上只有 SMTP 基础设施字段与「已设置/未设置」两态——密码明文与密文**永不回显**"
-        "（rendering.py 硬边界），没有项目/检查项上下文。**显式登记**：页面契约由"
-        " ``tests/test_server_system_smtp.py`` 钉住。"
-    ),
 }
 
 
@@ -1337,11 +1331,12 @@ def test_page_scan_list_covers_every_rendering_get_route():
         _canonical_route("/login/step-up/bind"),
         _canonical_route("/login/step-up/password"),
         # 邮件令牌驱动（迁移 0049）：匿名确认页（D3）、忘记密码申请页与设置新密码页
-        # （D4）与全局系统设置页（D2）。
+        # （D4）。系统邮件通道设置页（D2）**不在豁免表**——它在 _PAGE_TEMPLATES 扫描
+        # 清单里（第二轮复核 L3：清单 + 豁免双登记会让豁免条目不豁免任何东西，
+        # 稀释"清单即权威"的不变量）。
         _canonical_route("/email/verify"),
         _canonical_route("/forgot-password"),
         _canonical_route("/reset-password"),
-        _canonical_route("/settings/system-smtp"),
     }, (
         "豁免集合变了：新增/删除豁免必须同时改这条断言与它的理由（防止悄悄扩大豁免面）"
     )

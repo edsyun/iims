@@ -214,21 +214,28 @@ def validate_smtp_form(
     return errors
 
 
-def smtp_connection_plan(port: int, use_tls: bool) -> tuple[type, bool]:
-    """按端口与 TLS 开关决定连接方式，返回 ``(连接类, 是否 starttls)``。
+def smtp_connection_plan(port: int, use_tls: bool) -> tuple[type, bool, bool]:
+    """按端口与 TLS 开关决定连接方式，返回 ``(连接类, 是否 starttls, 是否隐式 TLS)``。
 
     与 ``email_notify._send_via_smtp`` 的历史选择逐字同源（2026-12-19 抽成公共函数，
     项目级与系统级两个发送端共用，避免两处口径漂移）：
 
-    - ``use_tls`` 且 ``port == 465`` → ``(smtplib.SMTP_SSL, False)``（隐式 TLS）；
-    - ``use_tls`` 其他端口 → ``(smtplib.SMTP, True)``（明文连接后 STARTTLS 升级）；
-    - 不启用 TLS → ``(smtplib.SMTP, False)``（明文）。
+    - ``use_tls`` 且 ``port == 465`` → ``(smtplib.SMTP_SSL, False, True)``（隐式 TLS，
+      连接建立即握手，校验 context 必须交给**构造器**）；
+    - ``use_tls`` 其他端口 → ``(smtplib.SMTP, True, False)``（明文连接后 STARTTLS
+      升级，校验 context 交给 ``starttls()``）；
+    - 不启用 TLS → ``(smtplib.SMTP, False, False)``（明文，无 context 可传——
+      ``smtplib.SMTP`` 构造器签名本就不收 ``context``）。
+
+    第三个返回值（审查 N1，2026-12-20）把"context 该传给谁"也变成同一份口径：
+    两个发送端据此决定把 ``ssl.create_default_context()`` 交给构造器还是
+    ``starttls()``，谁都不许自己再猜一遍端口规则。
 
     纯函数：只做选择、不建连接（本模块无网络依赖），调用方拿到类自己实例化。
     """
     if use_tls and int(port) == 465:
-        return smtplib.SMTP_SSL, False
-    return smtplib.SMTP, bool(use_tls)
+        return smtplib.SMTP_SSL, False, True
+    return smtplib.SMTP, bool(use_tls), False
 
 
 def classify_smtp_error(exc: Exception) -> str:

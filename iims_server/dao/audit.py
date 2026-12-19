@@ -106,6 +106,11 @@ ACTION_LABELS: dict[str, str] = {
     # ——匿名凭据尝试被拒必须留痕。detail 只记固定枚举 reason，令牌/邮箱绝不进。
     "password_reset_failed": "自助重置密码被拒",
     "email_verify_failed": "邮箱核验被拒",
+    # 忘记密码申请资格未命中（第二轮复核 L4 收口，2026-12-20）：与 login_failed 的
+    # "用户不存在也留痕"同一粒度。reason 固定枚举（no_eligible_target）**不区分**
+    # 未命中原因——审计页不该比统一响应更能区分"不存在/停用/未核验/高权限"；
+    # detail 只记 reason 与收件域名（完整邮箱是 PII，绝不进审计）。
+    "password_reset_refused": "自助重置申请未命中资格",
     "create_user": "新建用户",
     "enable_user": "启用用户",
     "disable_user": "停用用户",

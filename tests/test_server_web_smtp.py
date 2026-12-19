@@ -951,7 +951,8 @@ def test_smtp_timeout_is_30_seconds(server_client, world, monkeypatch):
     captured_timeout = {}
 
     class FakeSMTP:
-        def __init__(self, host, port, timeout=None):
+        def __init__(self, host, port, timeout=None, **kwargs):
+            # context=（审查 N1）随 kwargs 吞下：隐式 TLS 路径的构造器会带校验 context
             captured_timeout["timeout"] = timeout
 
         def login(self, user, password):

@@ -672,6 +672,48 @@ def _bind_and_verify(client, email: str, spy: _MailSpy) -> None:
     assert _verify(client, spy.tokens()[-1]).status_code == 200
 
 
+def test_first_bind_requires_recent_reauth(
+    server_client, alice, login, channel, site_base_url, mail_spy
+):
+    """审查 M6 回归：**首次绑定**（user.email 为空）未再鉴别同样被拒。
+
+    首绑免再鉴别 = 被劫持的活跃会话可以绑上攻击者邮箱，再走 /forgot-password
+    自助重置把会话劫持升级成账号接管——所以首绑与换绑走同一道闸门。未再鉴别
+    → 303 到 /reauth（next 指回 /me），且**不**创建令牌、不发信。登录本身会计入
+    再鉴别窗口（session.reauth_at = 登录时刻），把 reauth_at 拨回过去模拟窗口已过
+    （既有手法见 test_server_system_smtp）。
+    """
+    _login(server_client, alice.username, PASSWORD)
+    _warp_reauth_away(alice.id)
+
+    response = _bind(server_client, "first@example.com")
+    assert response.status_code == 303
+    assert response.headers["location"].startswith("/reauth?next=")
+    assert mail_spy.calls == [], "未再鉴别不得发信"
+    assert _token_rows() == [], "未再鉴别不得创建令牌"
+    assert _audit_rows("email_bind_requested") == [], "未再鉴别不落申请审计"
+
+
+def test_first_bind_after_reauth_succeeds(
+    server_client, alice, login, channel, site_base_url, mail_spy
+):
+    """审查 M6 回归：首绑在再鉴别（准备模式 = 仅密码）之后照常成功。"""
+    _login(server_client, alice.username, PASSWORD)
+    _warp_reauth_away(alice.id)
+    assert _bind(server_client, "first@example.com").status_code == 303
+
+    _reauth(server_client, PASSWORD)
+    response = _bind(server_client, "first@example.com")
+    assert response.status_code == 303
+    assert response.headers["location"].endswith("/me?email_sent=1")
+
+    rows = _audit_rows("email_bind_requested")
+    assert len(rows) == 1
+    detail = rows[0]["detail_json"]
+    assert '"purpose": "bind"' in detail, "首绑审计用途仍是 bind（M6 只动闸门不动口径）"
+    assert "first@example.com" not in detail, "完整邮箱绝不进审计（PII 硬边界）"
+
+
 def test_rebind_requires_recent_reauth(
     server_client, alice, login, channel, site_base_url, mail_spy
 ):

@@ -48,7 +48,11 @@ SMTP_PASSWORD = "FAKE-Smtp-1-8f3c1d9a4b6e2f70"
 
 
 class _FakeSMTP:
-    """假 SMTP 入口：记录实例化参数与 sendmail 调用（patch 的是模块属性）。"""
+    """假 SMTP 入口：记录实例化参数与 sendmail 调用（patch 的是模块属性）。
+
+    ``context``（审查 N1，2026-12-20）：发送端必须把校验型 SSL context 显式传给
+    SMTP_SSL 构造器（隐式 TLS）或 ``starttls()``（显式升级），这里原样记录供断言。
+    """
 
     calls: list[dict] = []
     #: 非 None 时 sendmail 抛这个异常（模拟发送失败）。
@@ -56,13 +60,16 @@ class _FakeSMTP:
     #: 非 None 时 starttls 抛这个异常（模拟 TLS 协商失败，审查 A 的回归）。
     starttls_exc: Exception | None = None
 
-    def __init__(self, host, port, timeout=30):
-        _FakeSMTP.calls.append({"op": "connect", "host": host, "port": port, "timeout": timeout})
+    def __init__(self, host, port, timeout=30, context=None):
+        _FakeSMTP.calls.append(
+            {"op": "connect", "host": host, "port": port, "timeout": timeout,
+             "context": context}
+        )
         self._host = host
 
-    def starttls(self):
+    def starttls(self, context=None):
         """记录 TLS 协商（顺序断言的承重点：必须在 login/sendmail 之前）。"""
-        _FakeSMTP.calls.append({"op": "starttls"})
+        _FakeSMTP.calls.append({"op": "starttls", "context": context})
         if _FakeSMTP.starttls_exc is not None:
             raise _FakeSMTP.starttls_exc
 
@@ -504,9 +511,62 @@ def test_connection_plan_matches_email_notify(port, use_tls, expected_cls):
     """连接方式选择：465/587/25 的口径与 email_notify 逐字一致（同一份函数）。"""
     import smtplib
 
-    cls, use_starttls = smtp_connection_plan(port, use_tls)
+    cls, use_starttls, implicit_tls = smtp_connection_plan(port, use_tls)
     assert cls is getattr(smtplib, expected_cls)
     assert use_starttls == (use_tls and port != 465)
+    assert implicit_tls == (use_tls and port == 465), "隐式 TLS（465）与 STARTTLS 必须可区分"
+
+
+def _verifying_context_props(context):
+    """审查 N1 的核心安全属性：校验型 SSLContext（证书链 + 主机名都开着）。"""
+    import ssl
+
+    assert isinstance(context, ssl.SSLContext), f"必须是真 SSLContext：{context!r}"
+    assert context.check_hostname is True, "主机名校验必须开启"
+    assert context.verify_mode == ssl.CERT_REQUIRED, "证书链校验必须开启（CERT_REQUIRED）"
+
+
+def test_starttls_upgrades_with_verifying_ssl_context(server_app, fake_smtp):
+    """审查 N1 回归：STARTTLS 升级必须显式传校验型 context（默认 context 不校验证书）。"""
+    conn = _conn()
+    try:
+        _save_config(conn, port=587, use_tls=True)
+        outcome = send_system_mail("s", "b", ["a@example.com"], purpose="t", conn=conn)
+        assert outcome.sent is True
+        starttls_call = next(c for c in _FakeSMTP.calls if c["op"] == "starttls")
+        _verifying_context_props(starttls_call["context"])
+    finally:
+        conn.close()
+
+
+def test_smtp_ssl_connects_with_verifying_ssl_context(server_app, fake_smtp):
+    """审查 N1 回归：465 隐式 TLS 的校验型 context 必须交给 SMTP_SSL 构造器。"""
+    conn = _conn()
+    try:
+        _save_config(conn, port=465, use_tls=True)
+        outcome = send_system_mail("s", "b", ["a@example.com"], purpose="t", conn=conn)
+        assert outcome.sent is True
+        connect = _FakeSMTP.calls[0]
+        assert connect["op"] == "connect"
+        _verifying_context_props(connect["context"])
+        # 明文升级不发生：starttls 一次都没调（隐式 TLS 在构造器里完成握手）
+        assert not [c for c in _FakeSMTP.calls if c["op"] == "starttls"]
+    finally:
+        conn.close()
+
+
+def test_plain_connection_passes_no_context(server_app, fake_smtp):
+    """明文路径（25 不加密）：构造器不传 context（smtplib.SMTP 签名本就不收）。"""
+    conn = _conn()
+    try:
+        _save_config(conn, port=25, use_tls=False)
+        outcome = send_system_mail("s", "b", ["a@example.com"], purpose="t", conn=conn)
+        assert outcome.sent is True
+        connect = _FakeSMTP.calls[0]
+        assert connect["context"] is None
+        assert not [c for c in _FakeSMTP.calls if c["op"] == "starttls"]
+    finally:
+        conn.close()
 
 
 def test_send_passes_timeout(server_app, fake_smtp):

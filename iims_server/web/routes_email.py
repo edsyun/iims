@@ -512,8 +512,12 @@ def forgot_password_submit(
     - 限流 → 429「请求太频繁」（任务拍板允许与统一文案不同：限流对资格命中与否
       **都**计数，它本身不泄露资格）；
     - 格式非法 → 统一文案 + 无账号信息的格式提示（任务拍板允许的差异）；
-    - 其余所有"不发信"路径（资格未命中 / 冷却 / 通道未就绪 / base_url 缺失）→
-      **逐字节一致**的统一文案，且都陪跑一次同代价 PBKDF2 再返回（见 ``no_send``）；
+    - 资格未命中 → 统一文案 + 拒绝审计 ``password_reset_refused``（第二轮复核 L4
+      收口：与 login_failed 同粒度，reason 固定枚举不区分未命中原因，完整邮箱
+      绝不进审计）；
+    - 其余所有"不发信"路径（冷却 / 通道未就绪 / base_url 缺失）→ **逐字节一致**
+      的统一文案，且都陪跑一次同代价 PBKDF2 再返回（见 ``no_send``）——资格已
+      命中、只是没发信，不属于"凭据尝试被拒"，不写拒绝审计；
     - 命中且发信 → 同一统一文案（发信路径本身就慢，"邮件到没到"是唯一可靠信号）。
     """
     cookie_token = request.cookies.get(deps.CSRF_COOKIE, "")
@@ -557,6 +561,19 @@ def forgot_password_submit(
     user = users_dao.get_by_email(conn, normalized)
     if not _self_reset_eligible(conn, user):
         # 不存在 / 停用 / 未绑邮箱 / 未核验 / 高权限：同一响应、同一耗时（见 no_send）。
+        # 拒绝审计（第二轮复核 L4 收口，2026-12-20）：匿名凭据尝试被拒必须留痕——
+        # 与 login_failed 同一粒度。detail 只有固定枚举 reason 与收件域名（完整邮箱
+        # 是 PII，绝不进审计）；无资格目标可归属，user_id / object_id 留空，ip 列是
+        # 唯一归属。reason 刻意**不区分**未命中原因：审计页不该比统一响应更能区分
+        # "不存在 / 停用 / 未核验 / 高权限"。写入有界：能走到这里的请求已被上面的
+        # 限流放行（同 IP 15 分钟至多 5 次），刷不成审计洪水。
+        audit_dao.record(
+            conn,
+            action="password_reset_refused",
+            object_type="user",
+            detail={"reason": "no_eligible_target", "domain": email_domain(normalized)},
+            ip=ip,
+        )
         return no_send()
 
     # 重发冷却（复用 dao.tokens 的常量与 latest_for，与邮箱核验同一数值）：5 分钟内

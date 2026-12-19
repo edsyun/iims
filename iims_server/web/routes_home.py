@@ -374,9 +374,13 @@ def request_email_bind(
     - **邮箱绑定是找回密码的资格前置**：本路由只"申请"，真正生效（落 ``email`` 列 +
       ``email_verified_at``）在 ``/email/verify`` 消费令牌之后——未核验的地址绝不给
       找回密码用。
-    - **换绑要求近期再鉴别**：已绑定地址的变更先过 ``require_recent_reauth``
-      （5 分钟窗口；未满足 → 异常处理器 303 到 ``/reauth?next=/me``，成功后回来
-      重新提交——与 ``routes_admin`` 各写路由同一模式）。
+    - **首绑与换绑一律要求近期再鉴别**（审查 M6，2026-12-20）：地址变更先过
+      ``require_recent_reauth``（5 分钟窗口；未满足 → 异常处理器 303 到
+      ``/reauth?next=/me``，成功后回来重新提交——与 ``routes_admin`` 各写路由同一
+      模式）。首绑也要：被劫持的活跃会话若能仅凭登录态绑定攻击者邮箱，就能走
+      ``/forgot-password`` 自助重置把"临时会话劫持"升级成"持久账号接管"；
+      首绑后再鉴别是一次有意的安全代价（一次 /reauth 密码+第二因子），理由详见
+      设计稿 §2.2。
     - **重复可明确提示**：这是登录后页面、没有匿名枚举面，撞车直接说"已被其他账号
       绑定"；匿名页（找回密码）才需要模糊化。
     - **base_url 缺失/非法 → 保存请求不发信**：令牌照常入库（冷却照常生效），
@@ -397,10 +401,13 @@ def request_email_bind(
     if not _mail_channel_ready(conn):
         return fail("邮件通道未配置，请联系系统管理员")
 
-    # 2. 换绑闸门：已绑定地址的变更要求 5 分钟内再鉴别（首绑不需要——还没有可保护的
-    #    既有绑定；未满足时 raise ReauthRequired → 303 /reauth?next=/me）。
-    if user.email is not None:
-        deps.require_recent_reauth(request)
+    # 2. 再鉴别闸门（审查 M6，2026-12-20）：**首绑与换绑一律要求** 5 分钟内再鉴别，
+    #    不再按 user.email 是否为空区分。首绑也要：邮箱是自助重置的资格锚点，被劫持
+    #    的活跃会话若能免再鉴别绑上攻击者邮箱，接着 /forgot-password 就能把临时会话
+    #    劫持升级成持久账号接管——"改绑邮箱永远需要持有人在场"比少输一次密码重要；
+    #    首绑后再鉴别是有意的安全代价（一次 /reauth 密码+第二因子，设计稿 §2.2）。
+    #    未满足时 raise ReauthRequired → 303 /reauth?next=/me（routes_admin 同模式）。
+    deps.require_recent_reauth(request)
 
     # 3. 格式校验（smtp_settings 单一来源）+ 规范化（dao.users 唯一入口）。
     format_error = validate_email_address(email)

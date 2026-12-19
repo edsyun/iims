@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import smtplib  # noqa: F401 —— 既有测试 monkeypatch `email_notify.smtplib.SMTP`，属性必须保留
 import sqlite3
+import ssl
 import time
 from dataclasses import dataclass
 from email.mime.application import MIMEApplication
@@ -284,10 +285,23 @@ def _send_via_smtp(
             # 必须参与重试（首版把构造放在 try 外，连接失败直接穿透、F-02 等于没修）。
             # 连接方式选择走 smtp_settings.smtp_connection_plan（2026-12-19 抽出的公共
             # 函数，与系统级 SMTP 同一份口径；选择结果与这里的历史行为逐字一致）。
-            conn_cls, use_starttls = smtp_connection_plan(config.port, config.use_tls)
-            server = conn_cls(config.host, config.port, timeout=30)
+            conn_cls, use_starttls, implicit_tls = smtp_connection_plan(
+                config.port, config.use_tls
+            )
+            # 证书校验（审查 N1，2026-12-20，与 system_mailer 同一轮同步修复）：历史
+            # 行为是裸 ``starttls()`` / 裸 ``SMTP_SSL(...)``——smtplib 默认 context
+            # （``ssl._create_stdlib_context()``）CERT_NONE 且不校验主机名，中间人可
+            # 伪造服务器证书截获告警邮件的凭据与正文。两条加密路径都显式传
+            # ``ssl.create_default_context()``；**不提供跳过校验的开关**（自签名证书
+            # 部署用受信 CA 或导入系统信任库，见 docs/dev/server-ops.md），不由代码
+            # 放宽校验。证书校验失败的异常按既有口径参与重试与归类。
+            tls_context = ssl.create_default_context()
+            ctor_kwargs: dict = {"timeout": 30}
+            if implicit_tls:
+                ctor_kwargs["context"] = tls_context
+            server = conn_cls(config.host, config.port, **ctor_kwargs)
             if use_starttls:
-                server.starttls()
+                server.starttls(context=tls_context)
 
             try:
                 if config.user and config.password:
