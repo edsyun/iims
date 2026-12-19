@@ -134,16 +134,22 @@ def email_domain(address: str) -> str:
     return domain.strip().lower()
 
 
-def validate_smtp_form(values: dict) -> dict[str, str]:
+def validate_smtp_form(
+    values: dict, *, auth_optional: bool = False
+) -> dict[str, str]:
     """校验 SMTP 配置表单字段，返回 ``{字段名: 中文错误}``；空 dict 表示通过。
 
     ``values`` 的键（全部可选，缺失视为空串）：
 
     - ``host``：SMTP 服务器，必填（清空分支由调用方提前拦截，不进本函数）
     - ``port``：端口，必填，整数 1–65535
-    - ``user``：用户名，必填
+    - ``user``：用户名；``auth_optional=False``（项目级默认）时**必填**，
+      ``auth_optional=True``（系统级免认证中继）时允许为空——空用户名 + 空密码
+      = 不尝试 AUTH 的内网中继（审查 B，2026-12-20）。非空时仍查换行/控制字符。
     - ``password``：密码，可空；**不 strip**（空白可以是合法密码字符）
-    - ``from_addr``：发件人，可空（空 = 使用 user）
+    - ``from_addr``：发件人。**必填性由调用方决定**：项目级可空（发送端回退用
+      SMTP user 当发件人）；系统级必填（``system_mailer`` 对空发件人 fail-closed
+      拒发，绝不用收件人或 SMTP user 充当发件人——回退语义只属于项目级）
     - ``recipients``：收件人原始字符串，可空（空 = 暂停通知，允许保存）
     - ``clear_smtp``：清空标志，调用方提前处理，本函数不校验
 
@@ -175,7 +181,7 @@ def validate_smtp_form(values: dict) -> dict[str, str]:
             errors["port"] = "端口必须是 1–65535 的整数"
 
     user = (values.get("user") or "").strip()
-    if not user:
+    if not user and not auth_optional:
         errors["user"] = "用户名不能为空"
     elif len(user) > 255:
         errors["user"] = "用户名过长（最多 255 字符）"
@@ -232,6 +238,7 @@ def classify_smtp_error(exc: Exception) -> str:
 
     - ``SMTPAuthenticationError`` → 认证失败
     - ``ssl.SSLError`` / ``ssl.SSLCertVerificationError`` → TLS 证书校验失败
+    - ``smtplib.SMTPNotSupportedError`` → TLS 连接失败（STARTTLS 不被支持等）
     - ``ConnectionRefusedError`` / ``socket.gaierror`` / ``TimeoutError`` / ``socket.timeout`` → 连接失败
     - ``SMTPRecipientsRefused`` → 收件人拒绝
     - ``SMTPSenderRefused`` → 发件人拒绝
@@ -255,6 +262,10 @@ def classify_smtp_error(exc: Exception) -> str:
         return "TLS 证书校验失败（自签证书请换用受信证书）"
     if isinstance(exc, ssl.SSLError):
         return "TLS 连接失败（请检查加密方式与端口是否匹配）"
+    # STARTTLS 协商失败（服务器不支持 STARTTLS / 协商被拒）：显式给 TLS 归类，
+    # 不落到 OSError 的"连接失败"——问题出在加密升级，不在网络可达性（审查 A）。
+    if isinstance(exc, smtplib.SMTPNotSupportedError):
+        return "TLS 连接失败（服务器不支持 STARTTLS，请检查端口与加密方式设置）"
 
     # 连接层
     if isinstance(exc, ConnectionRefusedError):

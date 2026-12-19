@@ -102,6 +102,10 @@ ACTION_LABELS: dict[str, str] = {
     # 密码同样绝不进（凭据材料，`test_server_audit_secrets` 全表扫描盯着）。
     "password_reset_requested": "申请自助重置密码",
     "password_reset_completed": "自助重置密码完成",
+    # 匿名令牌消费失败的拒绝类审计（审查 I，2026-12-20）：与 login_failed 同一粒度
+    # ——匿名凭据尝试被拒必须留痕。detail 只记固定枚举 reason，令牌/邮箱绝不进。
+    "password_reset_failed": "自助重置密码被拒",
+    "email_verify_failed": "邮箱核验被拒",
     "create_user": "新建用户",
     "enable_user": "启用用户",
     "disable_user": "停用用户",

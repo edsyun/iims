@@ -237,6 +237,11 @@ DETAIL_KEYS = {
     # `_run_every_write` 的密码重置段真实出现，本模块的全表全列扫描盯着。
     "password_reset_requested": {"user_id", "domain", "sent"},
     "password_reset_completed": {"user_id"},
+    # 拒绝类审计（审查 I，2026-12-20）：固定枚举 reason（token_invalid /
+    # target_unavailable / token_race / account_unavailable / email_conflict），
+    # 令牌明文/哈希与邮箱地址绝不进（被拒的尝试往往连令牌都不存在）。
+    "password_reset_failed": {"reason"},
+    "email_verify_failed": {"reason"},
 }
 #: 这些动作的 ``detail`` 是**空对象**（没有可记的结构事实，或值本身就是硬边界）。
 EMPTY_DETAIL_ACTIONS = {
@@ -289,6 +294,9 @@ GLOBAL_ACTIONS = {
     # 自助密码重置（迁移 0049 D4）：匿名访客发起的账号级动作，不属于任何项目。
     "password_reset_requested",
     "password_reset_completed",
+    # 拒绝类审计（审查 I）：匿名访客发起，不属于任何项目。
+    "password_reset_failed",
+    "email_verify_failed",
 }
 
 
@@ -635,6 +643,13 @@ def _run_every_write(
             data={"csrf_token": extract_csrf(page.text), "token": token_plain},
         )
         assert posted.status_code == 200 and "邮箱验证成功" in posted.text, posted.text
+        # 拒绝类审计（审查 I）：同一令牌重放消费 → email_verify_failed 落一行
+        # （reason=token_invalid），键集与 DETAIL_KEYS 核对；detail 不含令牌与邮箱。
+        replay = client.post(
+            "/email/verify",
+            data={"csrf_token": extract_csrf(page.text), "token": token_plain},
+        )
+        assert "链接无效或已失效" in replay.text, replay.text
 
     # 首绑：root@audit.example.com（303 → /me?email_sent=1）
     assert (
@@ -711,6 +726,18 @@ def _run_every_write(
         },
     )
     assert _reset_done.status_code == 200 and "密码已重置" in _reset_done.text, _reset_done.text
+    # 拒绝类审计（审查 I）：闭环后再提交一次（令牌已消费）→ password_reset_failed
+    # 落一行（reason=token_invalid），键集与 DETAIL_KEYS 核对；detail 不含令牌与邮箱。
+    _reset_replay = client.post(
+        "/reset-password",
+        data={
+            "csrf_token": _csrf(client, "/forgot-password"),
+            "token": _RESET_TOKEN,
+            "new_password": f"Again-{SECRET_1}-a1",
+            "confirm_password": f"Again-{SECRET_1}-a1",
+        },
+    )
+    assert "链接无效或已过期" in _reset_replay.text
 
     # ---------- 检查项：增 / 改 / 批量 / 删 ----------
     created_target = client.post(

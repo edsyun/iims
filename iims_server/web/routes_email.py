@@ -150,27 +150,43 @@ def email_verify_submit(
     token_hash = tokens_dao.token_digest(token, request.app.state.master_key)
     row = tokens_dao.find_by_hash(conn, token_hash)
     if row is None or row.purpose != tokens_dao.PURPOSE_VERIFY_EMAIL:
+        _audit_verify_failed(conn, request, reason="token_invalid")
         return _result_page(request, state="failure")
     consumed = tokens_dao.consume(conn, token_hash)
     if consumed is None:
+        # 过期 / 已用 / 重放（dao.consume 刻意不区分原因，审计同一粒度）。
+        _audit_verify_failed(conn, request, reason="token_invalid")
         return _result_page(request, state="failure")
 
     user = users_dao.get(conn, consumed.user_id)
     if user is None or not user.enabled:
         # 令牌消费了但账号不可用（删除由外键 CASCADE 连带清令牌，所以这里只剩停用）：
         # 统一失败页（细节不区分，与令牌不可用同一句话）。
+        _audit_verify_failed(conn, request, reason="account_unavailable")
         return _result_page(request, state="failure")
 
-    # 快照地址仍需"唯一可用"：签发到消费之间它可能被别的账号占走（申请端查过一次，
-    # 但两次检查之间不是同一事务——这里以 set_email 的唯一索引为最终裁决）。
+    # 快照地址占用裁决（审查 F 改写，2026-12-20）：签发到消费之间它可能被别的账号
+    # 占走。占用分两种：
+    # - 占用者**已核验** → 真所有权，后来者失败（统一失败页）；
+    # - 占用者**未核验** → 未核验的地址不构成所有权（资格模型：先到先得只对
+    #   "已核验"成立，否则"填了别人的邮箱但一直不点验证邮件"会把真主人永久
+    #   锁在门外——审查 F 点名的"永久占用死锁"）。后来者核验胜出：清掉原占用
+    #   者的未核验记录、作废其未消费令牌，唯一索引随之腾出。
+    # 两次检查之间不是同一事务，最终裁决是下面的 set_email 唯一索引——并发下
+    # 输家拿到 EmailTakenError，同样走统一失败页。
     holder = users_dao.get_by_email(conn, consumed.email_snapshot)
     if holder is not None and holder.id != consumed.user_id:
-        return _result_page(request, state="failure")
+        if holder.email_verified_at:
+            _audit_verify_failed(conn, request, reason="email_conflict")
+            return _result_page(request, state="failure")
+        users_dao.clear_email(conn, holder.id)
+        tokens_dao.revoke_all(conn, holder.id)
 
     old_email = user.email
     try:
         users_dao.set_email(conn, consumed.user_id, consumed.email_snapshot)
     except users_dao.EmailTakenError:
+        _audit_verify_failed(conn, request, reason="email_conflict")
         return _result_page(request, state="failure")
     users_dao.mark_email_verified(conn, consumed.user_id)
 
@@ -236,18 +252,71 @@ _FORMAT_NOTE = "邮箱格式不正确，请检查后重新输入。"
 _RESET_RATE_LIMIT = 5
 _RESET_RATE_WINDOW_SECONDS = 15 * 60
 
-#: 进程内限流账本：键 ``("ip", ip)`` 与 ``("email", 规范化邮箱)`` 各记最近放行时刻。
+#: 进程内限流账本：键 ``("ip", ip)`` 与 ``("email", 规范化邮箱)`` 各记最近放行时刻；
+#: 重置提交失败另有 ``("reset_ip", ip)`` 与 ``("reset_token", 令牌哈希)`` 两维（审查 D）。
 #: 服务端单 worker 部署（AGENTS §2 禁多 worker）进程内即全局；**重启清零**是已知
 #: 边界（重启后窗口重新计数，代价只是多放行几个请求），要跨重启持久化需落库，
 #: 首期不做（任务拍板：进程内实现即可）。
 _rate_lock = threading.Lock()
 _rate_hits: dict[tuple[str, str], deque[float]] = {}
 
+#: 账本容量上限（审查 H，2026-12-20）：键空间是攻击者可控的（伪造海量来源 IP、
+#: 海量目标邮箱），不设上限的 dict 会被撑成内存泄漏。超过上限时按"最久未新增"
+#: 淘汰旧键（dict 保插入序，队首即最旧）——限流是防滥用闸门不是审计账本，
+#: 被淘汰的键重新从 0 计数，代价可接受。每个键的 deque 本身被窗口+限额双重封顶。
+_MAX_RATE_KEYS = 4096
+
 
 def _reset_rate_state() -> None:
     """清空限流账本。**测试专用**：进程内状态不随测试库重置，用例间必须复位。"""
     with _rate_lock:
         _rate_hits.clear()
+
+
+def _prune_bucket(bucket: deque[float], now: float) -> None:
+    """把滑动窗口外的旧时刻弹出（调用方持有 _rate_lock）。"""
+    while bucket and now - bucket[0] >= _RESET_RATE_WINDOW_SECONDS:
+        bucket.popleft()
+
+
+def _evict_overflow_locked() -> None:
+    """账本超容时淘汰最旧的键（调用方持有 _rate_lock；审查 H 的容量上限）。"""
+    while len(_rate_hits) > _MAX_RATE_KEYS:
+        oldest = next(iter(_rate_hits))
+        del _rate_hits[oldest]
+
+
+def _rate_touch(*keys: tuple[str, str]) -> None:
+    """给失败尝试记账（**只记不判**，审查 D）：重置提交失败的每个失败路径调用。
+
+    与 :func:`_rate_limited` 的分工：申请页"放行即记账"（挡批量枚举），重置页
+    "失败才记账"（挡对同一令牌的暴力尝试）——成功路径绝不记账，正常用户只提交
+    一次就成功，永远碰不到这把闸。
+    """
+    now = time.monotonic()
+    with _rate_lock:
+        for key in keys:
+            bucket = _rate_hits.setdefault(key, deque())
+            _prune_bucket(bucket, now)
+            bucket.append(now)
+        _evict_overflow_locked()
+
+
+def _rate_blocked(*keys: tuple[str, str]) -> bool:
+    """滑动窗口内任一维度已满 :data:`_RESET_RATE_LIMIT` → True（**只查不记**）。
+
+    重置提交的闸前检查：满格后直接给失败页，不再处理提交（也不区分令牌是否
+    有效——"被限流"本身不能变成令牌有效性的 oracle）。"""
+    now = time.monotonic()
+    with _rate_lock:
+        for key in keys:
+            bucket = _rate_hits.get(key)
+            if bucket is None:
+                continue
+            _prune_bucket(bucket, now)
+            if len(bucket) >= _RESET_RATE_LIMIT:
+                return True
+    return False
 
 
 def _rate_limited(*keys: tuple[str, str]) -> bool:
@@ -262,13 +331,13 @@ def _rate_limited(*keys: tuple[str, str]) -> bool:
     with _rate_lock:
         buckets = [_rate_hits.setdefault(key, deque()) for key in keys]
         for bucket in buckets:
-            while bucket and now - bucket[0] >= _RESET_RATE_WINDOW_SECONDS:
-                bucket.popleft()
+            _prune_bucket(bucket, now)
             if len(bucket) >= _RESET_RATE_LIMIT:
                 limited = True
         if not limited:
             for bucket in buckets:
                 bucket.append(now)
+        _evict_overflow_locked()
     return limited
 
 
@@ -276,6 +345,37 @@ class _TokenRaceError(Exception):
     """令牌在"预检"与"事务内消费"之间被并发请求消费掉（重放 / 双击）。
 
     只作控制流用：从单事务里跳出（回滚未完成的写入），调用方换统一失败页。"""
+
+
+def _audit_reset_failed(
+    conn: sqlite3.Connection, request: Request, *, reason: str, object_id: str = ""
+) -> None:
+    """重置提交失败的拒绝审计（审查 I，2026-12-20）。``reason`` 是固定枚举串
+    （token_invalid / target_unavailable / token_race），令牌明文/哈希与邮箱地址
+    绝不进审计；匿名访客的 ``ip`` 列是唯一归属。``action`` 是字面量——审计标签
+    AST 守卫（test_server_audit_labels）要求每个调用点可静态识别。"""
+    audit_dao.record(
+        conn,
+        action="password_reset_failed",
+        object_type="user",
+        object_id=object_id,
+        detail={"reason": reason},
+        ip=deps.client_ip(request),
+    )
+
+
+def _audit_verify_failed(
+    conn: sqlite3.Connection, request: Request, *, reason: str
+) -> None:
+    """核验消费失败的拒绝审计（口径与 :func:`_audit_reset_failed` 一致；
+    被拒的尝试往往连令牌都不存在，``object_id`` 留空）。"""
+    audit_dao.record(
+        conn,
+        action="email_verify_failed",
+        object_type="user",
+        detail={"reason": reason},
+        ip=deps.client_ip(request),
+    )
 
 
 def _high_privilege(conn: sqlite3.Connection, user: User) -> bool:
@@ -572,14 +672,19 @@ def _reset_form_page(
     return _no_store(response)
 
 
-def _reset_result_page(request: Request, *, state: str) -> Response:
+def _reset_result_page(
+    request: Request, *, state: str, status: int = 200
+) -> Response:
     """结果页（``success`` / ``failure``）：无表单、无敏感值，只带结果文案。
 
     失败页对"无效 / 过期 / 已用 / 被替换 / 账号不可用"**共用同一句**（任务拍板
-    「链接无效或已过期，请重新申请」），不区分原因细节。"""
+    「链接无效或已过期，请重新申请」），不区分原因细节。限流满格同样渲染这张
+    失败页（状态码 429）——若把"被限流"与"令牌无效"在响应上区分开，等于告诉
+    持有有效链接的攻击者"再多试几次就通了"。"""
     response = render(
         request, "reset_password.html", state=state, token="", error=""
     )
+    response.status_code = status
     return _no_store(response)
 
 
@@ -625,7 +730,32 @@ def reset_password_submit(
     改密通知邮件在**事务外**发（best-effort）：正文不含链接也不含密码；发送失败
     只进运行日志（send_system_mail 已记归类原因），绝不影响已落库的重置结果——
     密码已经改了，通知是锦上添花。
+
+    **提交失败也计入限流**（审查 D，2026-12-20）：令牌无效、资格不符、表单校验
+    失败、并发抢消费——每个失败路径都往 ``("reset_ip", ip)`` 与
+    ``("reset_token", 令牌哈希)`` 两维记账（``_rate_touch``），满格（同一窗口
+    ``_RESET_RATE_LIMIT`` 次）后一律给统一失败页（429），不再区分令牌是否有效。
+    没有这一层，"仅提交才消费"的 GET 宽容就成了对同一令牌无成本暴力试策略的通道。
+    成功路径不记账；CSRF 失败不记账（表单重试路径，不是凭据尝试）。
+
+    **失败审计**（审查 I）：令牌消费层面的失败（无效 / 资格不符 / 并发抢消费）
+    写 ``password_reset_failed`` 审计（detail 固定键 ``reason``，取固定枚举串，
+    绝不含令牌/邮箱/异常原文；匿名访客的 ``ip`` 列是唯一归属）——与登录失败
+    ``login_failed`` 同一粒度：匿名凭据尝试被拒必须留痕，运维才能回答"有没有人
+    在试重置链接"。表单校验失败（两次不一致 / 策略不符 / 与当前密码相同）**不写**
+    审计：提交者此刻已持有效令牌（凭据门槛已过），失败是填写问题而非安全事件，
+    写了只会稀释审计页的信号；滥用面由上面的限流账本兜住。
     """
+    ip = deps.client_ip(request)
+    # 限流键（审查 D）：IP + 令牌哈希两维。空令牌没有哈希，只记 IP 维。
+    # （token_digest 对空串抛 ValueError，必须先判空。）
+    if token:
+        token_hash = tokens_dao.token_digest(token, request.app.state.master_key)
+        fail_keys = [("reset_ip", ip), ("reset_token", token_hash)]
+    else:
+        token_hash = ""
+        fail_keys = [("reset_ip", ip)]
+
     cookie_token = request.cookies.get(deps.CSRF_COOKIE, "")
     csrf_ok = server_auth.verify_csrf_token(
         cookie_token, request.app.state.master_key, max_age_seconds=_CSRF_MAX_AGE
@@ -634,6 +764,7 @@ def reset_password_submit(
     if not csrf_ok:
         # 表单过期/被改：令牌仍可用就回表单重试（隐藏域里令牌不损失，D3 同款）；
         # 没有可用令牌就给统一失败页（不向无 CSRF 的探针泄露"令牌是否有效"）。
+        # 刻意**不记账**：这是表单重试路径，不是凭据尝试。
         if row is not None and _reset_target(conn, row) is not None:
             return _reset_form_page(
                 request,
@@ -644,16 +775,29 @@ def reset_password_submit(
             )
         return _reset_result_page(request, state="failure")
 
+    if _rate_blocked(*fail_keys):
+        # 满格（审查 D）：统一失败页 + 429。不查令牌、不渲染表单——限流闸门
+        # 不能被"提交合法表单"绕过，也不能泄露令牌当前是否有效。
+        return _reset_result_page(request, state="failure", status=429)
+
     if row is None:
+        _rate_touch(*fail_keys)
+        _audit_reset_failed(conn, request, reason="token_invalid")
         return _reset_result_page(request, state="failure")
     user = _reset_target(conn, row)
     if user is None:
         # 停用 / 换绑邮箱（快照对不上）/ 提权 / 核验被清：统一失败页（任务拍板：
         # 停用账号在 GET 与 POST 都按统一失败处理，避免暴露账号状态）。
+        _rate_touch(*fail_keys)
+        _audit_reset_failed(
+            conn, request, reason="target_unavailable", object_id=row.user_id
+        )
         return _reset_result_page(request, state="failure")
 
     # ---- 表单校验（失败回表单页，**不消耗令牌**：用户可以改完再提交一次）----
+    # 每个失败路径都计入限流（审查 D）：策略试错也是对令牌的暴力尝试。
     if new_password != confirm_password:
+        _rate_touch(*fail_keys)
         return _reset_form_page(
             request, conn, token=token, error="两次输入的新密码不一致"
         )
@@ -664,6 +808,7 @@ def reset_password_submit(
     if same_as_current:
         # "不能与当前密码相同"：拿新密码对旧密码记录做一次校验（任务拍板用
         # verify_password_record 实现，不另存"旧密码"或历史表）。
+        _rate_touch(*fail_keys)
         return _reset_form_page(
             request, conn, token=token, error="新密码不能与当前密码相同"
         )
@@ -674,6 +819,7 @@ def reset_password_submit(
             require_letter_digit=settings_dao.get_bool(conn, "password_require_letter_digit"),
         )
     except server_auth.PasswordPolicyError as exc:
+        _rate_touch(*fail_keys)
         return _reset_form_page(request, conn, token=token, error=str(exc))
 
     # ---- 单事务：消费令牌 + 改密 + 吊销 ----
@@ -689,6 +835,11 @@ def reset_password_submit(
             sessions_dao.revoke_all_in_tx(conn, user.id)
             api_tokens.revoke_all_in_tx(conn, user.id)
     except _TokenRaceError:
+        # 并发抢消费也是提交失败（审查 D）：记账 + 审计后给统一失败页。
+        _rate_touch(*fail_keys)
+        _audit_reset_failed(
+            conn, request, reason="token_race", object_id=row.user_id
+        )
         return _reset_result_page(request, state="failure")
 
     # ---- 改密通知邮件（事务外，best-effort；失败不影响重置结果）----

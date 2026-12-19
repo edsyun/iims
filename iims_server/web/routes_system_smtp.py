@@ -159,9 +159,12 @@ def save_system_smtp(
 ) -> Any:
     """保存系统 SMTP 配置（``MANAGE_SETTINGS`` + 近期再鉴别；密码三分支不回显）。
 
-    校验复用 ``smtp_settings.validate_smtp_form``（与项目级同一份实现，单一来源）；
-    表单没有项目级的 recipients 字段——系统通道的收件人由每次发信的调用方给定
-    （密码重置 = 用户自己填的地址；测试 = 表单里现填），不落配置。
+    校验复用 ``smtp_settings.validate_smtp_form``（与项目级同一份实现，单一来源；
+    ``auth_optional=True`` 允许用户名/密码留空 = 免认证中继，见模块 docstring 与
+    ``smtp_settings`` 的参数说明）；``from_addr`` 在此必填（表单契约与发送端的
+    fail-closed 拒发一致，审查 B）。表单没有项目级的 recipients 字段——系统通道的
+    收件人由每次发信的调用方给定（密码重置 = 用户自己填的地址；测试 = 表单里现填），
+    不落配置。
     """
     deps.check_csrf(request, csrf_token)
     deps.require_recent_reauth(request)
@@ -170,7 +173,14 @@ def save_system_smtp(
         "host": host, "port": port, "user": user, "password": password,
         "from_addr": from_addr,
     }
-    errors = validate_smtp_form(form_values)
+    # 与项目级表单的两点契约差异（审查 B，2026-12-20）：
+    # - ``auth_optional=True``：user/password 允许为空 = 免认证中继（内网 relay 常见
+    #   形态，mailer 端对空用户名不尝试 AUTH）；
+    # - ``from_addr`` **必填**：系统通道绝不回退发件人（mailer 对空 from_addr
+    #   fail-closed 拒发），表单在保存口就把缺发件人拦下来。
+    errors = validate_smtp_form(form_values, auth_optional=True)
+    if not (from_addr or "").strip():
+        errors["from_addr"] = "发件人地址不能为空（系统邮件通道不接受缺省发件人）"
     if errors:
         # 校验失败：回显用户输入（密码除外），列出所有字段错误（项目级同款）。
         all_errors = "；".join(errors.values())

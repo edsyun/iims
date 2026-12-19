@@ -3,7 +3,86 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
-## 当前工作树交接 · 2026-12-20（迁移 0049 D1–D5 全部完成，本地提交待 push）
+## 当前工作树交接 · 2026-12-20（PR #2 首轮审查修复轮 A–K，本地提交待 push）
+
+- **分支／基线**：`xingchang.zhang/iims-password-reset-email`（cb6f393e 主实现之上），对
+  PR edsyun/iims#2 首轮审查（结论 CHANGES_REQUESTED）的修复轮。11 条意见逐项处理，
+  无留项（J 经复核为豁免理由成立、无需改代码）。审查项→落点：
+  - **A（STARTTLS 顺序，阻塞）**：`system_mailer.send_system_mail` 从 `email_notify`
+    抽公共函数时**丢了 `starttls()` 调用**——已在 `send_system_mail` 补回
+    「先 `starttls()` → 再 `login()` → 再 `sendmail()`」，协商失败异常直接穿出、不降级
+    明文；`smtp_settings.classify_smtp_error` 新增 `SMTPNotSupportedError` → TLS 归类
+    分支（服务器不支持 STARTTLS 不再误归"连接失败"）。回归：`test_server_system_smtp`
+    3 条（顺序钉死 connect→starttls→login→sendmail / SSLError 停止且无 login/sendmail /
+    NotSupported 归类 TLS）。
+  - **B（发件人回退/免认证/表单契约，阻塞）**：`send_system_mail` 对空 `from_addr`
+    **fail-closed 拒发**（`incomplete`，绝不回退收件人或 SMTP user——项目级的
+    "空 = 用 user"回退语义不适用于系统通道，注释写明理由）；user/password 为空 =
+    免认证中继（不尝试 AUTH，仅 user 有值而密码为空也跳过 AUTH 并记 INFO）；共享校验器
+    `validate_smtp_form` 加 `auth_optional` 参数（项目级默认不变），系统表单 user 允许
+    为空、**from_addr 必填**（保存口拦截 + 模板 `required`），与模板/手册三方一致。
+    回归：`test_server_system_smtp` 5 条（拒发零连接 / 免认证跳过 login / 无密码跳过
+    login / 表单允许免认证保存 / 缺发件人被拦）。
+  - **C（base_url 夹具冲突，阻塞）**：`tests/test_server_email_binding.py` 与
+    `test_server_password_reset.py` 的函数级夹具 `base_url` 与 `pytest-base-url` 插件
+    （pytest-playwright 依赖，session 级 autouse 校验器 `_verify_url`）同名冲突 →
+    `ScopeMismatch` 全文件 ERROR。**夹具改名 `site_base_url`**（26+ 处用例参数同步），
+    docstring 记录冲突机理。pytest-base-url 装入 .venv311 后实测通过。
+  - **D（提交失败限流，阻塞）**：`/reset-password` POST 的每个失败路径（令牌无效 /
+    资格复核不过 / 表单校验失败 / 并发抢消费）都记进程内账本 `("reset_ip", ip)` +
+    `("reset_token", 令牌哈希)` 两维（`_rate_touch`），满格 5 次后一律统一失败页 429
+    （不泄露令牌是否有效）；CSRF 失败不记账（表单重试路径非凭据尝试）、成功不记账。
+    回归：`test_server_password_reset` 2 条（无效令牌满格后真令牌合法提交被拦 / 策略
+    失败满格同样被拦且不写拒绝审计）。
+  - **E（改密吊销在途令牌，阻塞）**：`dao.users.set_password_in_tx`（**所有改密路径的
+    唯一汇合点**：/me 改密、受限态强制改密、管理员重置、邮件自助重置）同一事务调用
+    新增的 `dao.tokens.revoke_all_in_tx`（作废该用户全部未消费令牌，两个 purpose 一起）。
+    单点保证，新增改密入口不可能忘记。回归：DAO 层 1 条 + 路由层 3 条（/me 改密 /
+    管理员重置 / 邮件自助重置后旧链接统一失败页，核验链接同样失效）。
+  - **F（未核验邮箱占用语义，阻塞）**：拍板**「未核验邮箱不阻止他人申请核验；后来者
+    完成核验时，原占用者的未核验记录被清除（clear_email + revoke_all）」**，写进设计稿
+    新增 §2.1（为什么不选"先到先得+超时释放"也写了）。申请端 `POST /me/email` 只对
+    **已核验**占用者拒绝；消费端 `/email/verify` 核验胜出时清原占用记录、作废其未消费
+    令牌；最终裁决仍是 `set_email` 唯一索引（并发输家 `EmailTakenError` → 统一失败页）。
+    回归：`test_server_email_binding` 2 条（未核验占用放行申请 / 核验接管清除占用者且
+    其旧链接失败）。
+  - **G（并发消费回归，阻塞）**：`test_server_migration_email_tokens` 新增双线程 +
+    Barrier 并发 `consume_in_tx`（两个独立连接、真 SQLite 事务隔离），断言恰一真一假。
+  - **H（账本上限/令牌清理，次级）**：`_rate_hits` 加容量上限 `_MAX_RATE_KEYS=4096`
+    （键空间攻击者可控，超容按最久未新增淘汰——限流闸门不是审计账本）；过期令牌清理
+    挂到 `tokens.create` 签发前惰性 `purge_expired`（无后台任务、行数被"宽限期 × 签发
+    频率"封顶），设计稿 §3/§8.2 更新。回归：账本封顶 1 条 + 惰性清理 1 条。
+  - **I（拒绝类审计，次级）**：按仓库既有粒度（与 `login_failed` 同款）**写了**：
+    令牌消费层面失败记 `password_reset_failed`（reason=token_invalid/target_unavailable/
+    token_race）与 `email_verify_failed`（token_invalid/account_unavailable/email_conflict），
+    detail 固定键、不含令牌/邮箱；**表单校验类失败刻意不写**（提交者已持有效令牌，是
+    填写问题非安全事件，理由在路由 docstring 与设计稿 §7）。`ACTION_LABELS` 两枚、
+    `DETAIL_KEYS`/`GLOBAL_ACTIONS` 登记、`_run_every_write` 邮箱段与密码重置段补
+    重放步骤真实触发。**注意：`audit_dao.record` 的 `action=` 必须字面量**（AST 守卫
+    要求静态可识别），所以拆成 `_audit_reset_failed`/`_audit_verify_failed` 两个 helper
+    而不是一个带 action 参数的。
+  - **J（隔离豁免复核，次级）**：逐条复核四个新路由的豁免理由（匿名面/全局页、无项目
+    上下文、密文扫描无意义、页面契约由专项测试钉住）——全部成立，豁免集合有钉死断言，
+    无需改动。
+  - **K（SMTP 超时文档，次级）**：设计稿 §5 补「超时口径」——`SYSTEM_SMTP_TIMEOUT_
+    SECONDS=30` 是 smtplib **连接级超时**（socket connect/read/write 共用），非整封
+    邮件硬上限；与 `email_notify` 的差异只在重试策略（系统级单次不重试 vs 项目级 3 次
+    ×300s 间隔）。server-ops.md 的项目级口径（30s 不重试）与实现一致，无需改。
+- **文档**：设计稿（§2.1 资格模型占用语义 / §3 改密即失效与惰性清理 / §5 发件人契约与
+  调用顺序与超时口径 / §6 提交失败限流与账本上限 / §7 审计表两行动作 / §8.2 账本上限）、
+  CHANGELOG 2.1.0「变更」段补一条、user-manual §25.5（改密即失效+占用语义）与 §25.6
+  （发件人必填/免认证中继）。
+- **测试证据**：邮箱四件套 192 passed；audit_secrets 6 passed（351s，含全表扫描）；
+  全量 `.venv311/bin/python -m pytest -q` 4238 passed + 失败集合见时间线末行——与
+  develop 基线（16 条：ai_advice×8、api_stats×4、global_roles、logs、version、模板 lint）
+  对比无新增（version 与 logs 是日期相关翻面，单跑可复现口径见基线注记）。
+- **遗留（后续再议）**：沿用上一段（限流进程内重启清零、改密通知不复用场景开关、
+  reference 数字重生成需 oMLX 端点）；另：审计 AST 守卫要求 `action=` 字面量——将来
+  新增拒绝类动作别再想合并 helper。
+- **未跟踪无关文件**：`node_modules/`、`package.json`、`pnpm-lock.yaml` 与本任务无关，
+  未提交、未改动。
+
+## 上一段交接 · 2026-12-20（迁移 0049 D1–D5 全部完成，本地提交待 push）
 
 - **分支／基线**：`xingchang.zhang/iims-password-reset-email`，基于 `edsyun/iims develop` `003aec01`。
   D1–D4 的未提交改动（迁移 0049、系统 SMTP、邮箱绑定核验、忘记/重置密码、审计、测试四件套）
@@ -498,9 +577,9 @@
 
 以下为原交接历史，不代表上述工作树的实时状态。
 
-- **最后更新**：2026-12-20 00:46（自动）
+- **最后更新**：2026-12-20 02:51（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`cb6f393e`（`origin/develop` = `39bacdc6`；自动同步于 2026-12-20 00:46）
+- **HEAD / 远端**：`547f13a8`（`origin/develop` = `39bacdc6`；自动同步于 2026-12-20 02:51）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状

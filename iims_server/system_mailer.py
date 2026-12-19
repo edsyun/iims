@@ -160,6 +160,17 @@ def send_system_mail(
             sent=False, error_code=_CODE_INCOMPLETE, message="收件人列表为空"
         )
 
+    # 发件人 fail-closed（审查 B，2026-12-20）：from_addr 缺失**绝不回退**到收件人或
+    # SMTP user 当发件人（项目级 email_notify 的"空 = 用 user"回退语义**不适用**于
+    # 系统通道——用"申请者自己填的收件人"发信等于伪造发件人，用 SMTP user 发信则把
+    # 认证身份暴露成发件身份）。直接拒发，按配置缺陷归类，页面提示重存配置。
+    if not row.from_addr:
+        return SystemMailResult(
+            sent=False,
+            error_code=_CODE_INCOMPLETE,
+            message="发件人地址未配置，请在系统设置中补全后重新保存",
+        )
+
     msg = MIMEText(body, "plain", "utf-8")
     msg["Subject"] = subject
     msg["From"] = row.from_addr
@@ -172,8 +183,18 @@ def send_system_mail(
         conn_cls, use_starttls = smtp_connection_plan(row.port, row.use_tls)
         server = conn_cls(row.host, row.port, timeout=SYSTEM_SMTP_TIMEOUT_SECONDS)
         try:
+            # STARTTLS 必须**先协商、后认证、再发信**（审查 A，2026-12-20）：在明文
+            # 连接上先 login/sendmail 会把凭据与信件内容暴露给中间人；协商失败时异常
+            # 直接穿出，绝不降级明文继续发（下面的 except 按归类返回，不会走到
+            # login/sendmail）。协商失败的归类见 classify_smtp_error 的 TLS 分支。
+            if use_starttls:
+                server.starttls()
             if row.user and password:
                 server.login(row.user, password)
+            elif row.user:
+                # 配了用户名但密码为空：按免认证中继处理（不尝试 AUTH），记一条提示
+                # 避免运维以为认证配置生效了（审查 B：日志不误报认证失败）。
+                _logger.info("系统 SMTP 未配置密码，按免认证中继发送（不尝试 AUTH）")
             server.sendmail(row.from_addr, recipients, msg.as_string())
         finally:
             try:

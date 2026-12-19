@@ -27,7 +27,6 @@ pytest.importorskip("httpx")
 
 from iims_server import db, paths, secretstore
 from iims_server.core import auth as core_auth
-from iims_server.core import secrets as core_secrets
 from iims_server.dao import memberships as grants
 from iims_server.dao import system_smtp as system_smtp_dao
 from iims_server.dao import users as users_dao
@@ -54,10 +53,18 @@ class _FakeSMTP:
     calls: list[dict] = []
     #: 非 None 时 sendmail 抛这个异常（模拟发送失败）。
     exc: Exception | None = None
+    #: 非 None 时 starttls 抛这个异常（模拟 TLS 协商失败，审查 A 的回归）。
+    starttls_exc: Exception | None = None
 
     def __init__(self, host, port, timeout=30):
         _FakeSMTP.calls.append({"op": "connect", "host": host, "port": port, "timeout": timeout})
         self._host = host
+
+    def starttls(self):
+        """记录 TLS 协商（顺序断言的承重点：必须在 login/sendmail 之前）。"""
+        _FakeSMTP.calls.append({"op": "starttls"})
+        if _FakeSMTP.starttls_exc is not None:
+            raise _FakeSMTP.starttls_exc
 
     def login(self, user, password):
         _FakeSMTP.calls.append({"op": "login", "user": user})
@@ -80,6 +87,7 @@ def fake_smtp(monkeypatch):
 
     _FakeSMTP.calls = []
     _FakeSMTP.exc = None
+    _FakeSMTP.starttls_exc = None
     monkeypatch.setattr(mailer.smtplib, "SMTP", _FakeSMTP)
     monkeypatch.setattr(mailer.smtplib, "SMTP_SSL", _FakeSMTP)
     return _FakeSMTP
@@ -387,6 +395,49 @@ def test_save_validation_errors_are_chinese(server_client, server_admin, login, 
         conn.close()
 
 
+def test_save_allows_free_auth_relay_without_user(server_client, server_admin, login, world):
+    """审查 B 回归：user/password 留空 = 免认证中继，可保存（表单契约与模板一致）。"""
+    admin, password = server_admin
+    _login_as(server_client, admin.username, password)
+    token = _csrf(server_client, "/settings/system-smtp")
+    response = server_client.post(
+        "/settings/system-smtp",
+        data={"csrf_token": token, "host": "relay.internal", "port": "25",
+              "user": "", "password": "",
+              "from_addr": "iims@relay.internal", "use_tls": "", "enabled": "1"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303, response.text
+    assert "用户名不能为空" not in response.text
+    conn = _conn()
+    try:
+        row = conn.execute("SELECT * FROM system_smtp WHERE id = 'system'").fetchone()
+        assert row["user"] == "" and row["enabled"] == 1
+    finally:
+        conn.close()
+
+
+def test_save_requires_from_addr(server_client, server_admin, login, world):
+    """审查 B 回归：from_addr 必填（系统通道绝不回退发件人，保存口就拦下）。"""
+    admin, password = server_admin
+    _login_as(server_client, admin.username, password)
+    token = _csrf(server_client, "/settings/system-smtp")
+    response = server_client.post(
+        "/settings/system-smtp",
+        data={"csrf_token": token, "host": "smtp.example.com", "port": "465",
+              "user": "no-reply@example.com", "password": SMTP_PASSWORD,
+              "from_addr": "", "use_tls": "1", "enabled": "1"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 200
+    assert "发件人地址不能为空" in response.text
+    conn = _conn()
+    try:
+        assert conn.execute("SELECT COUNT(*) AS c FROM system_smtp").fetchone()["c"] == 0
+    finally:
+        conn.close()
+
+
 # ---------- send_system_mail：不发信路径 / 连接方式 / 超时 / 失败归类 ----------
 
 
@@ -470,6 +521,100 @@ def test_send_passes_timeout(server_app, fake_smtp):
         assert connects and connects[0]["timeout"] == SYSTEM_SMTP_TIMEOUT_SECONDS
         # 只有一次 connect：单次发送、绝不重试（密码重置请求在前台等着）
         assert len(connects) == 1
+    finally:
+        conn.close()
+
+
+def test_starttls_negotiated_before_login_and_send(server_app, fake_smtp):
+    """审查 A 回归：STARTTLS 模式必须**先协商、后认证、再发信**（顺序钉死）。"""
+    conn = _conn()
+    try:
+        _save_config(conn, port=587, use_tls=True)
+        outcome = send_system_mail("s", "b", ["a@example.com"], purpose="t", conn=conn)
+        assert outcome.sent is True
+        ops = [c["op"] for c in _FakeSMTP.calls]
+        assert ops == ["connect", "starttls", "login", "sendmail"], ops
+    finally:
+        conn.close()
+
+
+def test_starttls_failure_stops_no_login_sendmail_and_classifies(server_app, fake_smtp):
+    """审查 A 回归：TLS 协商失败 → 停止、**不降级明文**、归类成 TLS 错误。"""
+    import ssl as ssl_module
+
+    _FakeSMTP.starttls_exc = ssl_module.SSLError("certificate verify failed")
+    conn = _conn()
+    try:
+        _save_config(conn, port=587, use_tls=True)
+        outcome = send_system_mail("s", "b", ["a@example.com"], purpose="t", conn=conn)
+        assert outcome.sent is False
+        assert "TLS" in outcome.message, outcome.message
+        # 协商失败后绝不 login / sendmail（不降级明文把信发出去）
+        ops = [c["op"] for c in _FakeSMTP.calls]
+        assert "login" not in ops and "sendmail" not in ops, ops
+        assert "starttls" in ops
+    finally:
+        conn.close()
+
+
+def test_starttls_unsupported_classifies_as_tls_error(server_app, fake_smtp):
+    """服务器不支持 STARTTLS：给 TLS 归类，不落到"连接失败"（问题在加密升级）。"""
+    import smtplib
+
+    _FakeSMTP.starttls_exc = smtplib.SMTPNotSupportedError("STARTTLS not supported")
+    conn = _conn()
+    try:
+        _save_config(conn, port=587, use_tls=True)
+        outcome = send_system_mail("s", "b", ["a@example.com"], purpose="t", conn=conn)
+        assert outcome.sent is False
+        assert "STARTTLS" in outcome.message, outcome.message
+        ops = [c["op"] for c in _FakeSMTP.calls]
+        assert "login" not in ops and "sendmail" not in ops, ops
+    finally:
+        conn.close()
+
+
+def test_missing_from_addr_refuses_to_send(server_app, fake_smtp):
+    """审查 B 回归：from_addr 缺失 → fail-closed 拒发（绝不回退收件人/SMTP user）。"""
+    conn = _conn()
+    try:
+        _save_config(conn)
+        conn.execute("UPDATE system_smtp SET from_addr = '' WHERE id = 'system'")
+        conn.commit()
+        outcome = send_system_mail("s", "b", ["a@example.com"], purpose="t", conn=conn)
+        assert outcome.sent is False
+        assert outcome.error_code == "incomplete"
+        assert "发件人" in outcome.message, outcome.message
+        assert _FakeSMTP.calls == [], "拒发路径绝不建立 SMTP 连接"
+    finally:
+        conn.close()
+
+
+def test_free_auth_relay_skips_auth(server_app, fake_smtp):
+    """审查 B 回归：免认证中继（user/password 为空）→ 不尝试 AUTH，直接发信。"""
+    conn = _conn()
+    try:
+        _save_config(conn, port=25, use_tls=False, password="")
+        conn.execute("UPDATE system_smtp SET user = '' WHERE id = 'system'")
+        conn.commit()
+        outcome = send_system_mail("s", "b", ["a@example.com"], purpose="t", conn=conn)
+        assert outcome.sent is True
+        ops = [c["op"] for c in _FakeSMTP.calls]
+        assert ops == ["connect", "sendmail"], ops
+        assert "login" not in ops
+    finally:
+        conn.close()
+
+
+def test_user_without_password_skips_auth_not_fails(server_app, fake_smtp):
+    """审查 B 回归：配了用户名但密码为空 → 跳过 AUTH（日志不误报认证失败）。"""
+    conn = _conn()
+    try:
+        _save_config(conn, port=25, use_tls=False, password="")
+        outcome = send_system_mail("s", "b", ["a@example.com"], purpose="t", conn=conn)
+        assert outcome.sent is True
+        ops = [c["op"] for c in _FakeSMTP.calls]
+        assert "login" not in ops and "sendmail" in ops, ops
     finally:
         conn.close()
 

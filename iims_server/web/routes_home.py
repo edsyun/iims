@@ -412,9 +412,14 @@ def request_email_bind(
     #    同地址且已核验 = 没有意义再发一封；同地址未核验 = 正是需要补发的场景，放行。
     if normalized == user.email and user.email_verified_at:
         return fail("该邮箱已绑定在当前账号并完成核验")
+    #    占用裁决（审查 F，2026-12-20）：地址被**其他账号**占用时分两种——
+    #    占用者已核验 = 真所有权，明确拒绝；占用者未核验 = 未核验地址不构成所有权
+    #    （"填了别人邮箱但一直不验证"不得永久锁死真主人，资格模型见设计稿 §2），
+    #    放行申请；真所有权在核验消费端落定（后来者完成核验时清掉原占用者的
+    #    未核验记录，见 routes_email.email_verify_submit）。
     holder = users_dao.get_by_email(conn, normalized)
-    if holder is not None and holder.id != user.id:
-        return fail("该邮箱已被其他账号绑定，请换一个邮箱或联系管理员")
+    if holder is not None and holder.id != user.id and holder.email_verified_at:
+        return fail("该邮箱已被其他账号绑定并完成核验，请换一个邮箱或联系管理员")
 
     # 5. 重发冷却：同一 user+purpose 5 分钟内不可重复创建令牌（防邮件轰炸；
     #    ``RESEND_COOLDOWN_SECONDS`` 的口径见 dao.tokens）。

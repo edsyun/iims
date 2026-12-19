@@ -39,7 +39,6 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from iims_server import db, paths, secretstore  # noqa: E402
 from iims_server.core import auth as core_auth  # noqa: E402
-from iims_server.dao import audit as audit_dao  # noqa: E402
 from iims_server.dao import system_smtp as system_smtp_dao  # noqa: E402
 from iims_server.dao import tokens as tokens_dao  # noqa: E402
 from iims_server.dao import users as users_dao  # noqa: E402
@@ -117,8 +116,12 @@ def channel(server_app):
 
 
 @pytest.fixture
-def base_url(monkeypatch):
-    """部署级 IIMS_BASE_URL（邮件链接必须用部署地址，缺失时拒绝发信）。"""
+def site_base_url(monkeypatch):
+    """部署级 IIMS_BASE_URL（邮件链接必须用部署地址，缺失时拒绝发信）。
+
+    夹具名刻意不叫 ``base_url``：``pytest-base-url`` 插件（pytest-playwright 的
+    依赖）注册了同名 session 级夹具，函数级同名夹具会让插件的 autouse 校验器
+    ``_verify_url`` 报 ``ScopeMismatch``（审查 C，2026-12-20）。"""
     monkeypatch.setenv("IIMS_BASE_URL", BASE_URL)
     return BASE_URL
 
@@ -327,7 +330,7 @@ def test_me_and_bind_route_require_login(server_client, alice):
 
 
 def test_bind_rejects_bad_format_without_creating_token(
-    server_client, alice, login, channel, base_url, mail_spy
+    server_client, alice, login, channel, site_base_url, mail_spy
 ):
     _login(server_client, alice.username, PASSWORD)
     response = _bind(server_client, "not-an-email")
@@ -338,13 +341,17 @@ def test_bind_rejects_bad_format_without_creating_token(
 
 
 def test_bind_rejects_duplicate_email_explicitly(
-    server_client, server_admin, alice, login, channel, base_url, mail_spy
+    server_client, server_admin, alice, login, channel, site_base_url, mail_spy
 ):
-    """登录后页面**明确**提示重复（无匿名枚举面，主人拍板）——与匿名页的模糊化相反。"""
+    """登录后页面**明确**提示重复（无匿名枚举面，主人拍板）——与匿名页的模糊化相反。
+
+    占用者必须是**已核验**的：未核验占用不阻止他人申请（审查 F 的反死锁语义，
+    见 test_bind_allows_request_when_holder_unverified）。"""
     admin, _ = server_admin
     conn = _conn()
     try:
         users_dao.set_email(conn, admin.id, "taken@example.com")
+        users_dao.mark_email_verified(conn, admin.id)
     finally:
         conn.close()
     _login(server_client, alice.username, PASSWORD)
@@ -353,6 +360,72 @@ def test_bind_rejects_duplicate_email_explicitly(
     assert "已被其他账号绑定" in response.text
     assert mail_spy.calls == []
     assert _token_rows() == []
+
+
+def test_bind_allows_request_when_holder_unverified(
+    server_client, server_admin, alice, login, channel, site_base_url, mail_spy
+):
+    """未核验占用不阻止他人申请核验（审查 F，2026-12-20）：反"永久占用死锁"。
+
+    占用者（未核验）只是"填过这个地址"，没有证明过控制权；真主人申请绑定必须
+    能走下去（令牌照建、邮件照发）。占用记录是否被清除在**消费端**裁决
+    （test_verify_takeover_clears_unverified_holder）。"""
+    admin, _ = server_admin
+    conn = _conn()
+    try:
+        users_dao.set_email(conn, admin.id, "shared@example.com")  # 未 mark_email_verified
+    finally:
+        conn.close()
+    _login(server_client, alice.username, PASSWORD)
+    response = _bind(server_client, "Shared@Example.com")
+    assert response.status_code == 303, response.text
+    assert "已被其他账号绑定" not in response.text
+    assert len(mail_spy.calls) == 1, "未核验占用放行：令牌照建、邮件照发"
+    rows = _token_rows()
+    assert len(rows) == 1 and rows[0]["email_snapshot"] == "shared@example.com"
+
+
+def test_verify_takeover_clears_unverified_holder(
+    server_client, server_admin, alice, login, channel, site_base_url, mail_spy
+):
+    """核验消费端的所有权裁决（审查 F，2026-12-20）：
+
+    - 后来者（alice）完成核验时，原占用者（admin，未核验）的记录被**清除**、
+      其未消费令牌**作废**——"填了别人邮箱但一直不验证"锁不死真主人；
+    - 原占用者手里那张旧核验链接随后消费 → 统一失败页（令牌已作废）；
+    - 占用者**已核验**的场景由 test_bind_rejects_duplicate_email_explicitly 在
+      申请端挡住，消费端的已核验冲突走 email_conflict 审计（另行覆盖）。"""
+    admin, admin_password = server_admin
+    conn = _conn()
+    try:
+        users_dao.set_email(conn, admin.id, "contested@example.com")  # 未核验占用
+    finally:
+        conn.close()
+
+    # 占用者先申请（拿到旧链接 T1），再由真主人申请（T2，放行）并完成核验。
+    _login(server_client, admin.username, admin_password)
+    assert _bind(server_client, "contested@example.com").status_code == 303
+    _login(server_client, alice.username, PASSWORD)
+    assert _bind(server_client, "contested@example.com").status_code == 303
+    stale_token, fresh_token = mail_spy.tokens()[-2], mail_spy.tokens()[-1]
+    assert _verify(server_client, fresh_token).status_code == 200
+
+    conn = _conn()
+    try:
+        winner = users_dao.get(conn, alice.id)
+        loser = users_dao.get(conn, admin.id)
+        assert winner.email == "contested@example.com" and winner.email_verified_at
+        assert loser.email is None and loser.email_verified_at is None, "原占用记录被清除"
+        stale = tokens_dao.find_by_hash(
+            conn, tokens_dao.token_digest(stale_token, secretstore.load_master_key())
+        )
+        assert stale is not None and stale.is_consumed, "原占用者的未消费令牌已作废"
+    finally:
+        conn.close()
+    # 旧链接消费 → 统一失败页（原子消费已把它挡在门外，与成功页同码不同文案）
+    stale_response = _verify(server_client, stale_token)
+    assert stale_response.status_code == 200
+    assert "链接无效或已失效" in stale_response.text
 
 
 def test_bind_without_smtp_shows_admin_hint_and_creates_nothing(
@@ -370,7 +443,7 @@ def test_bind_without_smtp_shows_admin_hint_and_creates_nothing(
 
 
 def test_bind_sends_mail_with_recipient_and_context_path(
-    server_app, alice, channel, base_url, mail_spy
+    server_app, alice, channel, site_base_url, mail_spy
 ):
     """发信成功：收件人 = 规范化地址，链接含部署地址与 context_path（防双前缀/漏前缀）。"""
     app, master_key = server_app
@@ -405,7 +478,7 @@ def test_bind_sends_mail_with_recipient_and_context_path(
 
 
 def test_bind_stores_only_hash_never_plaintext(
-    server_client, alice, login, channel, base_url, mail_spy
+    server_client, alice, login, channel, site_base_url, mail_spy
 ):
     """令牌入库**仅哈希**：明文只出现在捕获的邮件正文里，绝不落库。"""
     _login(server_client, alice.username, PASSWORD)
@@ -429,7 +502,7 @@ def test_bind_stores_only_hash_never_plaintext(
 
 
 def test_bind_request_is_audited_without_full_address(
-    server_client, alice, login, channel, base_url, mail_spy
+    server_client, alice, login, channel, site_base_url, mail_spy
 ):
     """申请动作写审计：detail 只记用途/域名/sent，完整邮箱与令牌明文绝不进。"""
     _login(server_client, alice.username, PASSWORD)
@@ -450,7 +523,7 @@ def test_bind_request_is_audited_without_full_address(
 
 
 def test_verify_success_writes_email_and_timestamp(
-    server_client, alice, login, channel, base_url, mail_spy
+    server_client, alice, login, channel, site_base_url, mail_spy
 ):
     _login(server_client, alice.username, PASSWORD)
     assert _bind(server_client, "alice@example.com").status_code == 303
@@ -476,7 +549,7 @@ def test_verify_success_writes_email_and_timestamp(
 
 
 def test_verify_fails_uniformly_for_expired_used_replaced_tampered_tokens(
-    server_app, channel, base_url, mail_spy
+    server_app, channel, site_base_url, mail_spy
 ):
     """过期 / 已用 / 被替换 / 篡改 → **同一张**失败页（不区分原因细节，防枚举）。
 
@@ -528,7 +601,7 @@ def test_verify_fails_uniformly_for_expired_used_replaced_tampered_tokens(
 
 
 def test_verify_double_consumption_only_first_wins(
-    server_client, alice, login, channel, base_url, mail_spy
+    server_client, alice, login, channel, site_base_url, mail_spy
 ):
     """重复消费：第一个成功、第二个统一失败。
 
@@ -548,7 +621,7 @@ def test_verify_double_consumption_only_first_wins(
     assert "邮箱验证成功" not in second.text
 
 
-def test_verify_rejects_forged_csrf(server_app, server_client, alice, login, channel, base_url, mail_spy):
+def test_verify_rejects_forged_csrf(server_app, server_client, alice, login, channel, site_base_url, mail_spy):
     """确认页 CSRF（登录前双提交模式）：cookie 与表单对不上 → 回确认页提示重试。"""
     _login(server_client, alice.username, PASSWORD)
     assert _bind(server_client, "alice@example.com").status_code == 303
@@ -573,7 +646,7 @@ def test_verify_rejects_forged_csrf(server_app, server_client, alice, login, cha
 
 
 def test_verify_page_sets_no_store_and_no_referrer(
-    server_client, alice, login, channel, base_url, mail_spy
+    server_client, alice, login, channel, site_base_url, mail_spy
 ):
     """带令牌的页面必须 no-store + no-referrer（URL/页面里有令牌明文）。"""
     _login(server_client, alice.username, PASSWORD)
@@ -600,7 +673,7 @@ def _bind_and_verify(client, email: str, spy: _MailSpy) -> None:
 
 
 def test_rebind_requires_recent_reauth(
-    server_client, alice, login, channel, base_url, mail_spy
+    server_client, alice, login, channel, site_base_url, mail_spy
 ):
     """换绑未再鉴别 → 303 到 /reauth（next 指回 /me），且**不**创建令牌、不发信。
 
@@ -620,7 +693,7 @@ def test_rebind_requires_recent_reauth(
 
 
 def test_rebind_after_reauth_succeeds_and_notifies_old_address(
-    server_client, alice, login, channel, base_url, mail_spy
+    server_client, alice, login, channel, site_base_url, mail_spy
 ):
     """再鉴别（准备模式 = 仅密码）后换绑成功；**旧邮箱**收到不含新地址的变更通知。"""
     _login(server_client, alice.username, PASSWORD)
@@ -657,7 +730,7 @@ def test_rebind_after_reauth_succeeds_and_notifies_old_address(
 
 
 def test_rebind_fails_when_reauth_password_wrong(
-    server_client, alice, login, channel, base_url, mail_spy
+    server_client, alice, login, channel, site_base_url, mail_spy
 ):
     """再鉴别密码错：停在 /reauth（200），换绑依旧被闸门拦住。"""
     _login(server_client, alice.username, PASSWORD)
@@ -684,7 +757,7 @@ def test_rebind_fails_when_reauth_password_wrong(
 
 
 def test_resend_cooldown_blocks_five_minutes_then_replaces(
-    server_client, alice, login, channel, base_url, mail_spy
+    server_client, alice, login, channel, site_base_url, mail_spy
 ):
     """同 user+purpose 5 分钟内不可重复创建；冷却过后可重发（旧令牌被替换失效）。"""
     _login(server_client, alice.username, PASSWORD)

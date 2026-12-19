@@ -43,6 +43,8 @@ __all__ = [
     "find_by_hash",
     "consume",
     "consume_in_tx",
+    "revoke_all",
+    "revoke_all_in_tx",
     "latest_for",
     "purge_expired",
 ]
@@ -103,6 +105,11 @@ def create(
     created_at = now_text(moment)
     expires_at = now_text(moment + timedelta(minutes=max(1, int(ttl_minutes))))
     token_id = uuid.uuid4().hex
+    # 惰性清理（审查 H，2026-12-20）：签发前顺手删掉已过宽限期的旧行。表没有
+    # retention 登记（见迁移 0049 注释），`purge_expired` 又没有周期任务挂点——
+    # 挂在唯一的高频写路径（签发）上，行数被"宽限期 × 签发频率"自然封顶，
+    # 不需要专门的后台任务。独立小事务（与下面的替换事务不可嵌套）。
+    purge_expired(conn, now=moment)
     with db.transaction(conn):
         # 替换旧链接：同 user+purpose 的未消费旧令牌全部作废（与 dao.mfa.create_permit
         # 的"重发即失效"同款；放同一事务里，"旧链接失效"与"新链接可用"同生同死）。
@@ -190,6 +197,35 @@ def consume_in_tx(
     if cursor.rowcount != 1:
         return None
     return find_by_hash(conn, token_hash)
+
+
+def revoke_all_in_tx(
+    conn: sqlite3.Connection, user_id: str, *, now: datetime | None = None
+) -> int:
+    """在**调用方已打开的事务**里作废该用户**全部**未消费邮件令牌，返回作废行数。
+
+    「改密即失效」（审查 E，2026-12-20）：任何一次成功改密——``/me`` 改密、
+    受限登录态的强制改密（首登改密）、管理员重置、邮件链接自助重置——都必须让
+    该用户现存的 ``password_reset`` 与 ``verify_email`` 未消费令牌**全部失效**
+    （消费或作废，置 ``consumed_at`` 即统一失败页）。所有改密路径都汇到
+    ``dao.users.set_password_in_tx``，在那里调用本函数是**单点保证**，新增改密
+    入口不可能忘记。对两个 purpose 一起作废是刻意的：密码已随"可能泄露"存疑，
+    同账号挂着的核验链接同样不该再被消费。
+    """
+    cursor = conn.execute(
+        "UPDATE user_email_token SET consumed_at = ? "
+        "WHERE user_id = ? AND consumed_at IS NULL",
+        (now_text(now or datetime.now().astimezone()), user_id),
+    )
+    return cursor.rowcount
+
+
+def revoke_all(
+    conn: sqlite3.Connection, user_id: str, *, now: datetime | None = None
+) -> int:
+    """独立作废该用户全部未消费令牌（自开事务）；事务内组合用 :func:`revoke_all_in_tx`。"""
+    with db.transaction(conn):
+        return revoke_all_in_tx(conn, user_id, now=now)
 
 
 def latest_for(

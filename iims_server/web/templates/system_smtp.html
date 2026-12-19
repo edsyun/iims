@@ -50,8 +50,8 @@
           </label>
           <label class="field"><span>发件人地址</span>
             <input name="from_addr" value="{{ form.get('from_addr', smtp.from_addr) }}"
-                   placeholder="如 no-reply@example.com">
-            <small>重置邮件的发件人，必须是邮箱地址</small>
+                   placeholder="如 no-reply@example.com" required>
+            <small>必填：重置邮件的发件人，必须是邮箱地址</small>
           </label>
           <div class="field">
             <span>加密方式</span>

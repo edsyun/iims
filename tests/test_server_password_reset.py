@@ -42,11 +42,13 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from iims_server import db, paths  # noqa: E402
+from iims_server import secretstore  # noqa: E402
 from iims_server.core import auth as core_auth  # noqa: E402
 from iims_server.dao import api_tokens  # noqa: E402
 from iims_server.dao import audit as audit_dao  # noqa: E402
 from iims_server.dao import sessions as sessions_dao  # noqa: E402
 from iims_server.dao import system_smtp as system_smtp_dao  # noqa: E402
+from iims_server.dao import tokens as tokens_dao  # noqa: E402
 from iims_server.dao import users as users_dao  # noqa: E402
 from iims_server.models import now_text  # noqa: E402
 from iims_server.system_mailer import SystemMailResult  # noqa: E402
@@ -131,8 +133,12 @@ def channel():
 
 
 @pytest.fixture
-def base_url(monkeypatch):
-    """部署级 IIMS_BASE_URL（邮件链接必须用部署地址，缺失时拒绝发信）。"""
+def site_base_url(monkeypatch):
+    """部署级 IIMS_BASE_URL（邮件链接必须用部署地址，缺失时拒绝发信）。
+
+    夹具名刻意不叫 ``base_url``：``pytest-base-url`` 插件（pytest-playwright 的
+    依赖）注册了同名 session 级夹具，函数级同名夹具会让插件的 autouse 校验器
+    ``_verify_url`` 报 ``ScopeMismatch``（审查 C，2026-12-20）。"""
     monkeypatch.setenv("IIMS_BASE_URL", BASE_URL)
     return BASE_URL
 
@@ -281,7 +287,7 @@ def test_login_page_links_to_forgot_password(server_client):
 # ---------- 申请：命中发信 ----------
 
 
-def test_request_sends_mail_with_context_path_and_ttl(server_app, base_url, channel, mail_spy):
+def test_request_sends_mail_with_context_path_and_ttl(server_app, site_base_url, channel, mail_spy):
     """命中资格：发信收件人 = 规范化地址，链接含部署地址与 context_path，正文含 15 分钟。"""
     _new_user("alice", email="  Alice@Example.COM ")
     app, master_key = server_app
@@ -326,7 +332,7 @@ def test_request_sends_mail_with_context_path_and_ttl(server_app, base_url, chan
     assert plaintext not in detail, "令牌明文绝不进审计（凭据硬边界）"
 
 
-def test_request_uniform_response_for_hit_and_miss(server_client, base_url, channel, mail_spy):
+def test_request_uniform_response_for_hit_and_miss(server_client, site_base_url, channel, mail_spy):
     """命中与未命中：状态码相同、响应**逐字节一致**（防枚举承重墙）。"""
     _new_user("alice", email="alice@example.com")
     hit = _request_reset(server_client, "alice@example.com")
@@ -338,7 +344,7 @@ def test_request_uniform_response_for_hit_and_miss(server_client, base_url, chan
 
 
 def test_request_format_error_note_without_account_info(
-    server_client, base_url, channel, mail_spy
+    server_client, site_base_url, channel, mail_spy
 ):
     """格式错误：统一文案 + 无账号信息的格式提示，不发信、不建令牌。"""
     _new_user("alice", email="alice@example.com")
@@ -352,7 +358,7 @@ def test_request_format_error_note_without_account_info(
 
 
 def test_request_resend_cooldown_blocks_second_mail(
-    server_client, base_url, channel, mail_spy
+    server_client, site_base_url, channel, mail_spy
 ):
     """5 分钟冷却内不重复发信；响应仍是统一文案（提示"太频繁"会泄露资格）。"""
     _new_user("alice", email="alice@example.com")
@@ -376,7 +382,7 @@ def test_request_resend_cooldown_blocks_second_mail(
     assert replaced["consumed_at"], "重发必须把旧令牌置 consumed_at（旧链接即失效）"
 
 
-def test_request_rate_limit_sixth_request_rejected(server_client, base_url, channel, mail_spy):
+def test_request_rate_limit_sixth_request_rejected(server_client, site_base_url, channel, mail_spy):
     """限流：同 IP + 同邮箱 15 分钟内最多 5 次，第 6 次 429（与邮箱是否命中资格无关）。"""
     _new_user("alice", email="alice@example.com")
     for _ in range(5):
@@ -392,7 +398,7 @@ def test_request_rate_limit_sixth_request_rejected(server_client, base_url, chan
 
 
 def test_request_without_base_url_still_uniform_and_sends_nothing(
-    server_client, base_url, channel, mail_spy, monkeypatch
+    server_client, site_base_url, channel, mail_spy, monkeypatch
 ):
     """base_url 未配置：不发信，响应与正常命中逐字节一致；审计如实记 sent=false。"""
     _new_user("alice", email="alice@example.com")
@@ -412,7 +418,7 @@ def test_request_without_base_url_still_uniform_and_sends_nothing(
 # ---------- 打开链接：GET 不消费 / 统一失败 ----------
 
 
-def test_open_link_get_does_not_consume_token(server_client, base_url, channel, mail_spy):
+def test_open_link_get_does_not_consume_token(server_client, site_base_url, channel, mail_spy):
     """GET 只展示表单，不消耗令牌：可重复 GET，之后 POST 仍能成功。"""
     _new_user("alice", email="alice@example.com")
     assert _request_reset(server_client, "alice@example.com").status_code == 200
@@ -429,7 +435,7 @@ def test_open_link_get_does_not_consume_token(server_client, base_url, channel, 
 
 
 def test_open_link_uniform_failure_for_invalid_expired_used_replaced(
-    server_app, base_url, channel, mail_spy
+    server_app, site_base_url, channel, mail_spy
 ):
     """无效 / 过期 / 已用 / 被替换 → 同一张失败页（不区分原因细节，防枚举）。"""
     cases: dict[str, tuple[TestClient, str]] = {}
@@ -477,7 +483,7 @@ def test_open_link_uniform_failure_for_invalid_expired_used_replaced(
 
 
 def test_disabled_account_uniform_failure_on_get_and_post(
-    server_client, base_url, channel, mail_spy
+    server_client, site_base_url, channel, mail_spy
 ):
     """停用账号：GET 与 POST 都按统一失败处理（不暴露账号状态），密码不变。"""
     user = _new_user("alice", email="alice@example.com")
@@ -505,7 +511,7 @@ def test_disabled_account_uniform_failure_on_get_and_post(
 
 
 def test_submit_success_revokes_sessions_and_api_tokens_keeps_mfa(
-    server_client, base_url, channel, mail_spy
+    server_client, site_base_url, channel, mail_spy
 ):
     """成功改密：会话与 API Token 全吊销；MFA 因子/恢复码与邮箱核验状态保留；
     旧密码不能再用。"""
@@ -573,7 +579,7 @@ def test_submit_success_revokes_sessions_and_api_tokens_keeps_mfa(
 
 
 def test_submit_rejects_reuse_policy_and_mismatch_without_consuming(
-    server_client, base_url, channel, mail_spy
+    server_client, site_base_url, channel, mail_spy
 ):
     """两次不一致 / 与当前密码相同 / 策略不符：都回表单提示，**不消耗令牌**。"""
     _new_user("alice", email="alice@example.com")
@@ -597,7 +603,7 @@ def test_submit_rejects_reuse_policy_and_mismatch_without_consuming(
     assert done.status_code == 200 and "密码已重置" in done.text
 
 
-def test_submit_fails_after_email_changed(server_client, base_url, channel, mail_spy):
+def test_submit_fails_after_email_changed(server_client, site_base_url, channel, mail_spy):
     """邮箱已变更（快照对不上当前地址）：GET 与 POST 都统一失败，密码不变。"""
     user = _new_user("alice", email="old@example.com")
     assert _request_reset(server_client, "old@example.com").status_code == 200
@@ -618,7 +624,7 @@ def test_submit_fails_after_email_changed(server_client, base_url, channel, mail
 
 
 def test_submit_token_replay_fails_serial_double_post(
-    server_client, base_url, channel, mail_spy
+    server_client, site_base_url, channel, mail_spy
 ):
     """并发/重放（串行双 POST 近似）：同一个令牌只有第一次提交成功。"""
     _new_user("alice", email="alice@example.com")
@@ -640,7 +646,7 @@ def test_submit_token_replay_fails_serial_double_post(
 # ---------- 改密通知邮件 ----------
 
 
-def test_notification_mail_has_no_password_or_link(server_client, base_url, channel, mail_spy):
+def test_notification_mail_has_no_password_or_link(server_client, site_base_url, channel, mail_spy):
     """改密通知：发到已核验地址，正文不含密码、不含链接、不含令牌。"""
     _new_user("alice", email="alice@example.com")
     assert _request_reset(server_client, "alice@example.com").status_code == 200
@@ -658,7 +664,7 @@ def test_notification_mail_has_no_password_or_link(server_client, base_url, chan
     assert token not in notice["body"], "通知正文不含令牌"
 
 
-def test_notification_failure_does_not_break_reset(server_client, base_url, channel, mail_spy):
+def test_notification_failure_does_not_break_reset(server_client, site_base_url, channel, mail_spy):
     """通知发送失败：只影响通知本身，重置结果照常成功。"""
     _new_user("alice", email="alice@example.com")
     assert _request_reset(server_client, "alice@example.com").status_code == 200
@@ -675,7 +681,7 @@ def test_notification_failure_does_not_break_reset(server_client, base_url, chan
 # ---------- 响应头 / 高权限 / 审计登记 ----------
 
 
-def test_response_headers_no_store_no_referrer(server_client, base_url, channel, mail_spy):
+def test_response_headers_no_store_no_referrer(server_client, site_base_url, channel, mail_spy):
     """带令牌的匿名页面必须 no-store + no-referrer（URL/页面里有令牌明文）。"""
     _new_user("alice", email="alice@example.com")
     forgot_get = server_client.get("/forgot-password")
@@ -695,7 +701,7 @@ def test_response_headers_no_store_no_referrer(server_client, base_url, channel,
 
 
 def test_high_privilege_accounts_get_no_mail_and_uniform_response(
-    server_client, base_url, channel, mail_spy
+    server_client, site_base_url, channel, mail_spy
 ):
     """超管与持有全局职责的账号：申请不发信，响应与普通命中逐字节一致。"""
     _new_user("alice", email="alice@example.com")
@@ -722,7 +728,7 @@ def test_high_privilege_accounts_get_no_mail_and_uniform_response(
     assert len(mail_spy.calls) == 1, "高权限账号不发信"
 
 
-def test_audit_actions_have_labels_and_safe_detail(server_client, base_url, channel, mail_spy):
+def test_audit_actions_have_labels_and_safe_detail(server_client, site_base_url, channel, mail_spy):
     """两个新审计动作已登记中文标签；detail 键集与红线（无邮箱/令牌/密码）。"""
     assert audit_dao.action_label("password_reset_requested") == "申请自助重置密码"
     assert audit_dao.action_label("password_reset_completed") == "自助重置密码完成"
@@ -744,3 +750,213 @@ def test_audit_actions_have_labels_and_safe_detail(server_client, base_url, chan
     assert set(json.loads(completed[0]["detail_json"])) == {"user_id"}
     assert NEW_PASSWORD not in completed[0]["detail_json"]
     assert token not in completed[0]["detail_json"]
+
+
+# ---------- 审查轮回归（2026-12-20）：失败限流 / 改密即失效 / 拒绝审计 / 账本上限 ----------
+
+
+def _login_session(client: TestClient, username: str, password: str) -> None:
+    """登录一个**会话**客户端（/me 与管理端用例的前置；匿名用例不需要）。"""
+    token = extract_csrf(client.get("/login").text)
+    response = client.post(
+        "/login",
+        data={"username": username, "password": password, "csrf_token": token, "next": "/"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303, response.text
+
+
+def _make_verify_token(user_id: str, email: str) -> str:
+    """经 DAO 直接签发一枚 ``verify_email`` 令牌（E 用例的"另一种在途凭据"）。"""
+    import secrets as pysecrets
+
+    plaintext = pysecrets.token_urlsafe(32)
+    conn = _conn()
+    try:
+        tokens_dao.create(
+            conn,
+            user_id=user_id,
+            email_snapshot=email,
+            purpose=tokens_dao.PURPOSE_VERIFY_EMAIL,
+            token_hash=tokens_dao.token_digest(plaintext, secretstore.load_master_key()),
+            ttl_minutes=15,
+        )
+    finally:
+        conn.close()
+    return plaintext
+
+
+def test_invalid_token_submissions_are_rate_limited(
+    server_client, site_base_url, channel, mail_spy
+):
+    """审查 D 回归：无效令牌的提交失败也要计入限流，满格后**真令牌的合法提交同样被拦**。
+
+    没有这一层，"仅提交才消费"的 GET 宽容就成了对同一令牌无成本暴力尝试的通道。
+    被拦响应与统一失败页同文案（429）——"被限流"不得变成令牌有效性的 oracle。"""
+    _new_user("alice", email="alice@example.com")
+    _request_reset(server_client, "alice@example.com")
+    real_token = mail_spy.tokens()[-1]
+
+    for _ in range(5):
+        response = _post_reset_raw(server_client, "garbage-token", NEW_PASSWORD)
+        assert response.status_code == 200
+        assert "链接无效或已过期" in response.text
+
+    blocked = _submit_reset(server_client, real_token, NEW_PASSWORD)
+    assert blocked.status_code == 429, blocked.text
+    assert "链接无效或已过期" in blocked.text
+    # 令牌未被消费、密码未被改动
+    row = _token_row_by_snapshot("alice@example.com")
+    assert row["consumed_at"] is None
+    assert core_auth.verify_password_record(PASSWORD, _user_by_name("alice").password)
+
+
+def test_policy_failure_submissions_are_rate_limited(
+    server_client, site_base_url, channel, mail_spy
+):
+    """审查 D 回归：密码策略不符的提交失败同样记账，5 次后真合法提交被拦。"""
+    _new_user("alice", email="alice@example.com")
+    _request_reset(server_client, "alice@example.com")
+    token = mail_spy.tokens()[-1]
+
+    for _ in range(5):
+        response = _submit_reset(server_client, token, "short")
+        assert response.status_code == 200
+        assert "至少" in response.text, "策略错误回表单页（不消耗令牌）"
+
+    blocked = _submit_reset(server_client, token, NEW_PASSWORD)
+    assert blocked.status_code == 429
+    assert _token_row_by_snapshot("alice@example.com")["consumed_at"] is None
+    # 表单校验类失败**不写**拒绝审计（提交者已持有效令牌，是填写问题非安全事件）
+    assert _audit_rows("password_reset_failed") == []
+
+
+def test_failed_consumption_is_audited_with_fixed_reason(
+    server_client, site_base_url, channel, mail_spy
+):
+    """审查 I 回归：令牌消费失败写拒绝审计（与 login_failed 同粒度），detail 固定键。
+
+    reason 是固定枚举串；令牌明文/哈希与邮箱地址绝不进审计。"""
+    _new_user("alice", email="alice@example.com")
+    _request_reset(server_client, "alice@example.com")
+    token = mail_spy.tokens()[-1]
+
+    # 无效令牌提交 → password_reset_failed / token_invalid
+    _post_reset_raw(server_client, "garbage-token", NEW_PASSWORD)
+    rows = _audit_rows("password_reset_failed")
+    assert len(rows) == 1
+    detail = json.loads(rows[0]["detail_json"])
+    assert set(detail) == {"reason"} and detail["reason"] == "token_invalid"
+    assert "garbage" not in rows[0]["detail_json"]
+
+    # 串行重放（消费后再次提交）→ 统一失败页 + token_invalid 审计
+    assert _submit_reset(server_client, token, NEW_PASSWORD).status_code == 200
+    replay = _post_reset_raw(server_client, token, NEW_PASSWORD)
+    assert "链接无效或已过期" in replay.text
+    rows = _audit_rows("password_reset_failed")
+    assert len(rows) == 2
+    assert json.loads(rows[1]["detail_json"])["reason"] == "token_invalid"
+    # 令牌明文/哈希与邮箱绝不进审计行
+    assert token not in rows[1]["detail_json"]
+    assert "alice@example.com" not in rows[1]["detail_json"]
+
+
+def test_me_password_change_voids_pending_tokens(
+    server_client, site_base_url, channel, mail_spy
+):
+    """审查 E 回归（/me 改密）：改密成功使在途的 password_reset 与 verify_email
+    令牌全部失效——旧链接统一失败页。"""
+    alice = _new_user("alice", email="alice@example.com")
+    _request_reset(server_client, "alice@example.com")
+    reset_token = mail_spy.tokens()[-1]
+    verify_token = _make_verify_token(alice.id, "alice@example.com")
+
+    _login_session(server_client, alice.username, PASSWORD)
+    page = server_client.get("/me")
+    changed = server_client.post(
+        "/me",
+        data={
+            "csrf_token": extract_csrf(page.text),
+            "current_password": PASSWORD,
+            "new_password": "ChangedPass123",
+            "confirm_password": "ChangedPass123",
+        },
+        follow_redirects=False,
+    )
+    assert changed.status_code == 303, changed.text
+
+    # 旧重置链接：GET 与 POST 都是统一失败页
+    assert "链接无效或已过期" in _open_form(server_client, reset_token).text
+    assert "链接无效或已过期" in _post_reset_raw(server_client, reset_token, NEW_PASSWORD).text
+    # 在途核验链接同样失效
+    verify_page = server_client.get("/email/verify", params={"token": verify_token})
+    verify_post = server_client.post(
+        "/email/verify",
+        data={"csrf_token": extract_csrf(verify_page.text), "token": verify_token},
+        follow_redirects=False,
+    )
+    assert "链接无效或已失效" in verify_post.text
+    # 库里全部已消费
+    assert all(row["consumed_at"] is not None for row in _token_rows())
+
+
+def test_admin_reset_voids_pending_tokens(
+    server_client, server_admin, site_base_url, channel, mail_spy
+):
+    """审查 E 回归（管理员重置）：代设密码同样作废该用户在途令牌。"""
+    admin, admin_password = server_admin
+    alice = _new_user("alice", email="alice@example.com")
+    _request_reset(server_client, "alice@example.com")
+    reset_token = mail_spy.tokens()[-1]
+
+    _login_session(server_client, admin.username, admin_password)
+    page = server_client.get("/admin/users")
+    response = server_client.post(
+        f"/admin/users/{alice.id}/reset-password",
+        data={
+            "csrf_token": extract_csrf(page.text),
+            "password": "AdminSet123456",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303, response.text
+
+    assert "链接无效或已过期" in _open_form(server_client, reset_token).text
+    assert _token_row_by_snapshot("alice@example.com")["consumed_at"] is not None
+
+
+def test_successful_email_reset_voids_other_purpose_tokens(
+    server_client, site_base_url, channel, mail_spy
+):
+    """审查 E 回归（邮件自助重置）：单事务内改密即作废同用户其余在途令牌。"""
+    alice = _new_user("alice", email="alice@example.com")
+    _request_reset(server_client, "alice@example.com")
+    reset_token = mail_spy.tokens()[-1]
+    verify_token = _make_verify_token(alice.id, "alice@example.com")
+
+    assert _submit_reset(server_client, reset_token, NEW_PASSWORD).status_code == 200
+
+    verify_page = server_client.get("/email/verify", params={"token": verify_token})
+    verify_post = server_client.post(
+        "/email/verify",
+        data={"csrf_token": extract_csrf(verify_page.text), "token": verify_token},
+        follow_redirects=False,
+    )
+    assert "链接无效或已失效" in verify_post.text
+    assert all(row["consumed_at"] is not None for row in _token_rows())
+
+
+def test_rate_ledger_is_capped():
+    """审查 H 回归：限流账本键数有上限（攻击者可控键空间不得撑爆内存）。"""
+    from collections import deque
+
+    with routes_email._rate_lock:
+        routes_email._rate_hits.clear()
+        for i in range(routes_email._MAX_RATE_KEYS):
+            routes_email._rate_hits[("ip", f"10.{i // 256}.{i % 256}.1")] = deque([0.0])
+    # 在锁外走公开路径记账（_rate_lock 不可重入，持有者再进会死锁）
+    routes_email._rate_touch(("ip", "fresh-ip"))
+    with routes_email._rate_lock:
+        assert len(routes_email._rate_hits) <= routes_email._MAX_RATE_KEYS
+        assert ("ip", "fresh-ip") in routes_email._rate_hits
+        routes_email._rate_hits.clear()

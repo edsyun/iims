@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 
 from .. import db
 from ..models import User, UserDirectoryEntry, now_text
+from . import tokens as tokens_dao
 
 __all__ = [
     "UserExistsError",
@@ -203,6 +204,12 @@ def set_password_in_tx(
     / ``delete_in_tx`` 同一惯例）；独立改密仍走 :func:`set_password`。
     **不动** ``email`` / ``email_verified_at`` / ``credential_version`` 与 MFA 因子：
     自助重置只换密码，邮箱核验状态与第二因子原样保留（任务拍板）。
+
+    **改密即失效**（审查 E，2026-12-20）：同一事务里作废该用户全部未消费邮件令牌
+    （``password_reset`` 与 ``verify_email``，见 ``dao.tokens.revoke_all_in_tx``）。
+    本函数是**所有**改密路径（/me 改密、受限登录态强制改密、管理员重置、邮件自助
+    重置）的唯一汇合点，在这里作废是单点保证——旧重置/核验链接在改密成功的那一刻
+    统一变成失败页，不存在"某条路径忘了吊销"的窗口。
     """
     cursor = conn.execute(
         "UPDATE user SET password_json = ?, must_change_password = ?, "
@@ -213,6 +220,7 @@ def set_password_in_tx(
             user_id,
         ),
     )
+    tokens_dao.revoke_all_in_tx(conn, user_id)
     return cursor.rowcount > 0
 
 

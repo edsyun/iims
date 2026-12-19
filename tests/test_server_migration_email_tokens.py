@@ -507,3 +507,143 @@ def test_email_token_model_hides_hash_from_repr():
     )
     text = repr(row)
     assert digest not in text and "token_hash=" not in text
+
+
+# ---------- 审查轮回归（2026-12-20）：并发消费 / 改密即失效 / 惰性清理 ----------
+
+
+def test_concurrent_consume_only_one_winner(tmp_path):
+    """审查 G 回归：同一令牌两个**并发**消费恰有一个成功（SQLite 事务隔离无竞态）。
+
+    ``consume_in_tx`` 的原子性由两层保证：事务以 ``BEGIN IMMEDIATE`` 拿写锁
+    （两线程串行化），UPDATE 再带 ``WHERE consumed_at IS NULL`` 兜并发双击。
+    本用例用两个独立连接 + 屏障同时开炮，断言结果恰为一真一假。"""
+    import threading
+
+    conn = _migrated(tmp_path)
+    _insert_user(conn, "u1")
+    master = core_secrets.generate_key()
+    digest = tokens_dao.token_digest("race-token", master)
+    tokens_dao.create(
+        conn,
+        user_id="u1",
+        email_snapshot="a@x.com",
+        purpose=tokens_dao.PURPOSE_PASSWORD_RESET,
+        token_hash=digest,
+        ttl_minutes=15,
+        now=_T0,
+    )
+    conn.close()
+
+    results: list[bool] = []
+    errors: list[Exception] = []
+    barrier = threading.Barrier(2)
+
+    def _worker() -> None:
+        worker_conn = _migrated(tmp_path)
+        try:
+            barrier.wait(timeout=5)
+            # 判期用与签发同一时刻基准（_T0 是固定时刻，真实墙钟已在 TTL 之外）
+            with db.transaction(worker_conn):
+                results.append(
+                    tokens_dao.consume_in_tx(
+                        worker_conn, digest, now=_T0 + timedelta(minutes=5)
+                    )
+                    is not None
+                )
+        except Exception as exc:  # pragma: no cover - 只为把线程内错误带回主线程
+            errors.append(exc)
+        finally:
+            worker_conn.close()
+
+    threads = [threading.Thread(target=_worker), threading.Thread(target=_worker)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    assert errors == []
+    assert sorted(results) == [False, True], "同一令牌并发消费必须恰有一个赢家"
+    check = _migrated(tmp_path)
+    try:
+        row = check.execute(
+            "SELECT consumed_at FROM user_email_token WHERE token_hash = ?", (digest,)
+        ).fetchone()
+        assert row["consumed_at"] is not None
+    finally:
+        check.close()
+
+
+def test_set_password_revokes_all_pending_email_tokens(tmp_path):
+    """审查 E 回归（公共点）：``set_password`` 使该用户全部未消费邮件令牌失效。
+
+    所有改密路径（/me 改密、受限登录态强制改密、管理员重置、邮件自助重置）都汇到
+    ``set_password`` / ``set_password_in_tx``——在这里作废是单点保证，新增改密
+    入口不可能忘记吊销。两个 purpose 一起作废（密码已随"可能泄露"存疑）。"""
+    conn = _migrated(tmp_path)
+    _insert_user(conn, "u1")
+    master = core_secrets.generate_key()
+    for purpose, plaintext in (
+        (tokens_dao.PURPOSE_PASSWORD_RESET, "reset-link"),
+        (tokens_dao.PURPOSE_VERIFY_EMAIL, "verify-link"),
+    ):
+        tokens_dao.create(
+            conn,
+            user_id="u1",
+            email_snapshot="a@x.com",
+            purpose=purpose,
+            token_hash=tokens_dao.token_digest(plaintext, master),
+            ttl_minutes=15,
+            now=_T0,
+        )
+    # 别人的令牌不受影响
+    _insert_user(conn, "u2")
+    other_digest = tokens_dao.token_digest("other-user", master)
+    tokens_dao.create(
+        conn,
+        user_id="u2",
+        email_snapshot="b@x.com",
+        purpose=tokens_dao.PURPOSE_PASSWORD_RESET,
+        token_hash=other_digest,
+        ttl_minutes=15,
+        now=_T0,
+    )
+
+    assert users_dao.set_password(conn, "u1", {"version": 1, "salt": "s", "hash": "h"}) is True
+
+    rows = conn.execute(
+        "SELECT user_id, purpose, consumed_at FROM user_email_token ORDER BY purpose"
+    ).fetchall()
+    by_user = {(row["user_id"], row["purpose"]): row["consumed_at"] for row in rows}
+    assert by_user[("u1", "password_reset")] is not None
+    assert by_user[("u1", "verify_email")] is not None
+    assert by_user[("u2", "password_reset")] is None, "别的用户的令牌不动"
+
+
+def test_create_lazy_purges_expired_rows(tmp_path):
+    """审查 H 回归：签发时惰性清理——过期超过宽限期的旧行在**下一次签发**时被删。
+
+    ``user_email_token`` 没有登记 retention（配置与凭据表不按巡检分级保留），
+    ``purge_expired`` 也没有周期任务挂点；挂在唯一的高频写路径（签发）上，
+    行数被"宽限期 × 签发频率"自然封顶，不需要专门的后台任务。"""
+    conn = _migrated(tmp_path)
+    _insert_user(conn, "u1")
+    master = core_secrets.generate_key()
+
+    def _issue(plaintext: str, now: datetime) -> None:
+        tokens_dao.create(
+            conn,
+            user_id="u1",
+            email_snapshot="a@x.com",
+            purpose=tokens_dao.PURPOSE_PASSWORD_RESET,
+            token_hash=tokens_dao.token_digest(plaintext, master),
+            ttl_minutes=15,
+            now=now,
+        )
+
+    # 3 天前签发、寿命 15 分钟 → 已过期近 3 天（远超 1 天宽限期）
+    _issue("stale-token", _T0 - timedelta(days=3))
+    # 现在签发一条新令牌：惰性清理顺手删掉旧行
+    _issue("fresh-token", _T0)
+    rows = conn.execute("SELECT token_hash FROM user_email_token").fetchall()
+    assert len(rows) == 1, "过期旧行应在签发新令牌时被惰性清理"
+    assert rows[0]["token_hash"] == tokens_dao.token_digest("fresh-token", master)
