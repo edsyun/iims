@@ -86,6 +86,12 @@ NAV_SECTIONS: tuple[NavSection, ...] = (
                 "llm_settings",
                 rbac.Capability.MANAGE_SETTINGS,
             ),
+            NavItem(
+                "邮件通道",
+                "/settings/system-smtp",
+                "system_smtp",
+                rbac.Capability.MANAGE_SETTINGS,
+            ),
         ),
     ),
     NavSection(

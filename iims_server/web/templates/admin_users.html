@@ -40,7 +40,7 @@
   <div class="tbl-wrap">
   <table class="table">
     <thead>
-      <tr><th>用户名</th><th>显示名</th><th>角色</th><th>第二因子</th><th>状态</th><th>上次登录</th><th class="col-actions">操作</th></tr>
+      <tr><th>用户名</th><th>显示名</th><th>邮箱</th><th>角色</th><th>第二因子</th><th>状态</th><th>上次登录</th><th class="col-actions">操作</th></tr>
     </thead>
     <tbody>
       {% for row in users %}
@@ -48,6 +48,14 @@
         {# ``user`` 由 render() 自动注入，就是当前登录用户，不必路由再传 is_self #}
         <td class="mono">{{ row.username }}{% if row.id == user.id %} <span class="tag">你</span>{% endif %}</td>
         <td>{{ row.display_name or '—' }}</td>
+        <td>
+          {# 只读展示（迁移 0049 D3）：管理员可见完整地址（管理页不是自助页，无打码诉求），
+             核验状态单独成标签；不做管理员代填——绑定与核验只能由本人经邮件链接完成。 #}
+          {% if row.email %}<span class="mono">{{ row.email }}</span>
+            {% if row.email_verified_at %}<span class="tag">已核验</span>
+            {% else %}<span class="tag tag-warn">未核验</span>{% endif %}
+          {% else %}<span class="muted">—</span>{% endif %}
+        </td>
         <td>
           {% if row.is_superadmin and not strict %}<span class="tag">超级管理员</span>
           {% elif row.is_superadmin %}<span class="tag tag-warn">旧超管（未迁移）</span>

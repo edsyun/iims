@@ -46,6 +46,7 @@ __all__ = [
     "validate_username",
     "password_policy_errors",
     "make_password_record",
+    "decoy_password_derivation",
     "authenticate",
     "authenticate_password",
     "generate_master_key",
@@ -178,6 +179,17 @@ def _lookup_user(conn: sqlite3.Connection, username: str) -> User | None:
         return users_dao.get_by_username(conn, normalize_username(username))
     except ValueError:
         return None
+
+
+def decoy_password_derivation(candidate: str = "") -> None:
+    """跑一次与真实密码校验**同代价**的 PBKDF2"陪跑"（结果丢弃）。
+
+    给匿名页面的防枚举用（D4 忘记密码申请页首用）：邮箱不存在 / 不满足重置资格的
+    响应也必须烧掉一次派生，否则"响应快 = 邮箱不存在"就成了 ``authenticate_password``
+    模块说明里同一个侧信道——只是枚举对象从用户名换成了邮箱。公开成函数而不是让
+    路由摸 ``_dummy_record``：陪跑语义的实现细节（假记录缓存）留在本模块。
+    """
+    core_auth.verify_password_record(candidate or "not-a-real-password", _dummy_record())
 
 
 def authenticate_password(

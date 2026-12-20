@@ -535,7 +535,8 @@ class TestSmtpRetry:
             self.fail_times = fail_times
             self.attempts: list[int] = []
 
-        def __call__(self, host, port, timeout=30):
+        def __call__(self, host, port, timeout=30, **kwargs):
+            # context=（审查 N1）随 kwargs 吞下：隐式 TLS 路径的构造器会带校验 context
             self.attempts.append(len(self.attempts) + 1)
             if len(self.attempts) <= self.fail_times:
                 raise ConnectionError(f"模拟连接失败 #{len(self.attempts)}")
@@ -605,6 +606,78 @@ class TestSmtpRetry:
         assert outcome.sent is True
         assert len(server.attempts) == 1
         assert sleeps == []
+
+    def test_implicit_tls_connection_gets_verifying_context(self, monkeypatch):
+        """审查 N1（项目级同步修复）：465 隐式 TLS 的构造器必须收到校验型 SSL context。
+
+        smtplib 的默认 context（``ssl._create_stdlib_context``）CERT_NONE 且不校验
+        主机名——历史行为等于接受任意证书。改后不提供跳过校验的开关。
+        """
+        import ssl
+
+        captured: dict = {}
+
+        class _RecordingSMTP:
+            def __init__(self, host, port, timeout=30, **kwargs):
+                captured.update(kwargs)
+                captured["cls_name"] = type(self).__name__
+
+            def login(self, user, password):
+                return None
+
+            def sendmail(self, from_addr, recipients, body):
+                return None
+
+            def quit(self):
+                return None
+
+        monkeypatch.setattr(email_notify.smtplib, "SMTP", _RecordingSMTP)
+        monkeypatch.setattr(email_notify.smtplib, "SMTP_SSL", _RecordingSMTP)
+        config = email_notify.SmtpConfig(
+            host="smtp.example.com", port=465, user="u", password="p",
+            from_addr="u@example.com", use_tls=True, recipients=["a@example.com"],
+        )
+        email_notify._send_via_smtp(config, "subject", "<p>body</p>", retries=0)
+        context = captured.get("context")
+        assert isinstance(context, ssl.SSLContext), f"必须是真 SSLContext：{context!r}"
+        assert context.check_hostname is True
+        assert context.verify_mode == ssl.CERT_REQUIRED
+
+    def test_starttls_upgrade_gets_verifying_context(self, monkeypatch):
+        """审查 N1（项目级同步修复）：587 STARTTLS 升级必须显式传校验型 context。"""
+        import ssl
+
+        captured: dict = {}
+
+        class _RecordingSMTP:
+            def __init__(self, host, port, timeout=30, **kwargs):
+                captured["ctor_context"] = kwargs.get("context")
+
+            def starttls(self, context=None):
+                captured["starttls_context"] = context
+
+            def login(self, user, password):
+                return None
+
+            def sendmail(self, from_addr, recipients, body):
+                return None
+
+            def quit(self):
+                return None
+
+        monkeypatch.setattr(email_notify.smtplib, "SMTP", _RecordingSMTP)
+        monkeypatch.setattr(email_notify.smtplib, "SMTP_SSL", _RecordingSMTP)
+        config = email_notify.SmtpConfig(
+            host="smtp.example.com", port=587, user="u", password="p",
+            from_addr="u@example.com", use_tls=True, recipients=["a@example.com"],
+        )
+        email_notify._send_via_smtp(config, "subject", "<p>body</p>", retries=0)
+        context = captured["starttls_context"]
+        assert isinstance(context, ssl.SSLContext), f"必须是真 SSLContext：{context!r}"
+        assert context.check_hostname is True
+        assert context.verify_mode == ssl.CERT_REQUIRED
+        # 明文 SMTP 的构造器不收 context（smtplib 签名如此），历史调用形状不变
+        assert captured["ctor_context"] is None
 
     def test_threshold_email_leads_with_object_and_metric(self, server_conn, server_project, monkeypatch):
         calls = []

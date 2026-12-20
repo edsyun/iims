@@ -344,6 +344,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         # v41：职责分离（M2）——一人一职责的全局职责表 + 申请/审批/执行共用的审批记录表
         # （session.reauth_at 只加列，不改表集合）
         "user_global_role", "approval_request",
+        # v49：邮箱绑定 + 邮件令牌 + 系统级 SMTP（密码重置 / 邮箱核验邮件）
+        "user_email_token", "system_smtp",
     }
     indexes = {
         row["name"]
@@ -402,6 +404,9 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
             "idx_mfa_challenge_user", "idx_mfa_challenge_expires",
             # v41：职责分离——按职责统计有效人员 + 待审/按目标查申请
             "idx_global_role_code", "idx_approval_pending", "idx_approval_target",
+            # v49：邮箱唯一（lower(email) 表达式索引，多个 NULL 互不冲突）+
+            # 邮件令牌按用户查 / 按哈希唯一查
+            "idx_user_email", "idx_user_email_token_user", "idx_user_email_token_hash",
         }
     # 列集合比表集合更容易被漏掉：`ALTER TABLE … ADD COLUMN` 加列不改表集合，
     # 只钉表集合的话"v5 没加 enabled"会静默通过。

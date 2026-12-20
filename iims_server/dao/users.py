@@ -18,12 +18,16 @@ from datetime import datetime, timedelta
 
 from .. import db
 from ..models import User, UserDirectoryEntry, now_text
+from . import tokens as tokens_dao
 
 __all__ = [
     "UserExistsError",
+    "EmailTakenError",
     "create",
     "get",
     "get_by_username",
+    "get_by_email",
+    "normalize_email",
     "list_all",
     "list_directory",
     "count",
@@ -31,6 +35,10 @@ __all__ = [
     "set_enabled_in_tx",
     "set_default_project",
     "set_password",
+    "set_password_in_tx",
+    "set_email",
+    "clear_email",
+    "mark_email_verified",
     "register_failure",
     "register_success",
     "register_password_step_success",
@@ -41,6 +49,23 @@ __all__ = [
 
 class UserExistsError(Exception):
     """用户名已被占用（把 sqlite3 的唯一约束翻成领域错误，便于页面提示）。"""
+
+
+class EmailTakenError(Exception):
+    """邮箱已被其他账号绑定（把 idx_user_email 的唯一索引翻成领域错误，便于页面提示）。"""
+
+
+def normalize_email(raw: str | None) -> str | None:
+    """邮箱规范化（唯一入口）：去首尾空格 + 转小写；空值/全空白返回 ``None``（= 未绑定）。
+
+    ``set_email`` / ``get_by_email`` 都经它——库里存的永远是规范化值，
+    "大小写不敏感的等值查询"的实质是**写入端统一**，不是查询端做什么特殊比较。
+    库层 ``idx_user_email``（lower(email) 表达式唯一索引）以同一口径兜底重复。
+    """
+    if raw is None:
+        return None
+    normalized = raw.strip().lower()
+    return normalized or None
 
 
 def create(
@@ -92,6 +117,19 @@ def get(conn: sqlite3.Connection, user_id: str) -> User | None:
 
 def get_by_username(conn: sqlite3.Connection, username: str) -> User | None:
     row = conn.execute("SELECT * FROM user WHERE username = ?", (username,)).fetchone()
+    return User.from_row(row) if row else None
+
+
+def get_by_email(conn: sqlite3.Connection, email: str) -> User | None:
+    """按邮箱查用户（规范化后等值查询，大小写不敏感）；未绑定/不存在返回 ``None``。
+
+    找回密码 / 邮箱核验的入口查询：邮箱在库里只存规范化值（见 :func:`normalize_email`），
+    这里同样先规范化再比较。命中多个账号在库层就不可能（``idx_user_email`` 唯一索引）。
+    """
+    normalized = normalize_email(email)
+    if normalized is None:
+        return None
+    row = conn.execute("SELECT * FROM user WHERE email = ?", (normalized,)).fetchone()
     return User.from_row(row) if row else None
 
 
@@ -147,15 +185,42 @@ def set_password(
 ) -> bool:
     """替换密码记录；同时清零失败计数与锁定（管理员重置就该把锁一起解开）。"""
     with db.transaction(conn):
-        cursor = conn.execute(
-            "UPDATE user SET password_json = ?, must_change_password = ?, "
-            "failed_attempts = 0, locked_until = NULL WHERE id = ?",
-            (
-                json.dumps(password_record, ensure_ascii=False),
-                int(bool(must_change_password)),
-                user_id,
-            ),
+        return set_password_in_tx(
+            conn, user_id, password_record, must_change_password=must_change_password
         )
+
+
+def set_password_in_tx(
+    conn: sqlite3.Connection,
+    user_id: str,
+    password_record: dict,
+    *,
+    must_change_password: bool = False,
+) -> bool:
+    """在**调用方已打开的事务**里替换密码记录（语义与 :func:`set_password` 一致）。
+
+    D4 自助重置要求"消费令牌 + 改密 + 吊销会话/令牌"同一事务落库，而
+    ``db.transaction`` 不可嵌套——拆出 ``_in_tx`` 版本（与 ``set_enabled_in_tx``
+    / ``delete_in_tx`` 同一惯例）；独立改密仍走 :func:`set_password`。
+    **不动** ``email`` / ``email_verified_at`` / ``credential_version`` 与 MFA 因子：
+    自助重置只换密码，邮箱核验状态与第二因子原样保留（任务拍板）。
+
+    **改密即失效**（审查 E，2026-12-20）：同一事务里作废该用户全部未消费邮件令牌
+    （``password_reset`` 与 ``verify_email``，见 ``dao.tokens.revoke_all_in_tx``）。
+    本函数是**所有**改密路径（/me 改密、受限登录态强制改密、管理员重置、邮件自助
+    重置）的唯一汇合点，在这里作废是单点保证——旧重置/核验链接在改密成功的那一刻
+    统一变成失败页，不存在"某条路径忘了吊销"的窗口。
+    """
+    cursor = conn.execute(
+        "UPDATE user SET password_json = ?, must_change_password = ?, "
+        "failed_attempts = 0, locked_until = NULL WHERE id = ?",
+        (
+            json.dumps(password_record, ensure_ascii=False),
+            int(bool(must_change_password)),
+            user_id,
+        ),
+    )
+    tokens_dao.revoke_all_in_tx(conn, user_id)
     return cursor.rowcount > 0
 
 
@@ -221,6 +286,67 @@ def register_password_step_success(
             "UPDATE user SET failed_attempts = 0, locked_until = NULL WHERE id = ?",
             (user_id,),
         )
+
+
+def set_email(conn: sqlite3.Connection, user_id: str, email: str) -> bool:
+    """绑定/更换邮箱（规范化后存储，迁移 0049）；返回是否命中了用户。
+
+    两条刻意的语义：
+
+    - **地址变化时同时清空 ``email_verified_at``**：核验状态属于"对旧地址的控制权
+      已验证"，换地址不能继承——否则把邮箱改成别人的还能带着"已核验"往下走。
+    - 地址未变化时保持核验状态（重复提交同一地址是幂等操作，不该把已核验的账号
+      打回未核验）。
+
+    规范化后与**其他账号**的邮箱撞车抛 ``EmailTakenError``（库层 ``idx_user_email``
+    兜底，这里只负责把它翻成领域错误）；空/全空白邮箱抛 ``ValueError``
+    （清邮箱请显式走 :func:`clear_email`，别让"表单漏填"静默变成"解除绑定"）。
+    """
+    normalized = normalize_email(email)
+    if normalized is None:
+        raise ValueError("邮箱不能为空（清除邮箱请用 clear_email）")
+    try:
+        with db.transaction(conn):
+            row = conn.execute("SELECT email FROM user WHERE id = ?", (user_id,)).fetchone()
+            if row is None:
+                return False
+            if normalize_email(row["email"]) != normalized:
+                conn.execute(
+                    "UPDATE user SET email = ?, email_verified_at = NULL WHERE id = ?",
+                    (normalized, user_id),
+                )
+    except sqlite3.IntegrityError as exc:
+        raise EmailTakenError(f"邮箱已被其他账号使用：{normalized}") from exc
+    return True
+
+
+def clear_email(conn: sqlite3.Connection, user_id: str) -> bool:
+    """解除邮箱绑定：``email`` 与 ``email_verified_at`` 一起清空——地址没了，
+    核验状态无所依附。用户不存在返回 ``False``；本来就没绑也照常返回 ``True``（幂等）。"""
+    with db.transaction(conn):
+        cursor = conn.execute(
+            "UPDATE user SET email = NULL, email_verified_at = NULL WHERE id = ?",
+            (user_id,),
+        )
+    return cursor.rowcount > 0
+
+
+def mark_email_verified(
+    conn: sqlite3.Connection, user_id: str, *, now: datetime | None = None
+) -> bool:
+    """把 ``email_verified_at`` 标为当前时刻（邮件令牌消费成功后的落库点，D3）。
+
+    **只标时刻，不动 ``email`` 列**：地址由 :func:`set_email` 负责（调用方先
+    ``set_email`` 再调本函数，两个动作各一层事务且 ``db.transaction`` 不可嵌套——
+    中途挂掉会留下"已绑定未核验"，失败方向安全：找回密码只认"已核验"，
+    不会放大权限，重新申请一次验证即可恢复）。用户不存在返回 ``False``。
+    """
+    with db.transaction(conn):
+        cursor = conn.execute(
+            "UPDATE user SET email_verified_at = ? WHERE id = ?",
+            (now_text(now), user_id),
+        )
+    return cursor.rowcount > 0
 
 
 def set_default_project(conn: sqlite3.Connection, user_id: str, slug: str) -> bool:

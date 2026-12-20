@@ -77,6 +77,28 @@ def _format_count(value: Any) -> str:
 templates.env.filters["num"] = _format_count
 
 
+def mask_email(address: str | None) -> str:
+    """邮箱**打码**展示：保留首字符与域名，其余以 ``***`` 代替（``a***@example.com``）。
+
+    防肩窥（shoulder surfing）：``/me`` 是本人自助页，周围有人瞄到屏幕不该读到完整
+    邮箱——域名段保留是因为"哪个邮箱"要能对上号（@gmail 还是 @公司域），本地部分
+    打码后仍能靠首字符确认是自己那个地址。空值返回空串（模板据此显示「未绑定」），
+    没有 ``@`` 的异常值整体打码（防御式：库里只该有规范化地址，不该走到这分支）。
+
+    注册为 Jinja 过滤器 ``mask_email``（模板里 ``{{ user.email | mask_email }}``）；
+    路由层要拿打码值进上下文时直接 import 本函数——**只有这一份实现**。
+    """
+    if not address:
+        return ""
+    local, sep, domain = address.rpartition("@")
+    if not sep:
+        return "***"
+    return f"{local[:1]}***@{domain}"
+
+
+templates.env.filters["mask_email"] = mask_email
+
+
 def render(request: Request, name: str, **context: Any):
     """渲染模板：自动补上 user / csrf_token / capabilities（调用方显式传的优先）。
 

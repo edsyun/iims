@@ -24,6 +24,8 @@ from iims_server.models import (
     NewInstance,
     NewTarget,
     Project,
+    SystemSmtp,
+    UserEmailToken,
     as_core_instance,
     as_core_target,
 )
@@ -291,17 +293,39 @@ def _new_instance_with_password(plaintext: str) -> NewInstance:
     )
 
 
+def _email_token_with_hash(token_hash: str) -> UserEmailToken:
+    return UserEmailToken(
+        id="t" * 32,
+        user_id="u" * 32,
+        email_snapshot="alice@example.com",
+        purpose="password_reset",
+        token_hash=token_hash,
+        created_at="2026-12-19T10:00:00+08:00",
+        expires_at="2026-12-19T10:30:00+08:00",
+    )
+
+
+def _system_smtp_with_cipher(cipher: str) -> SystemSmtp:
+    return SystemSmtp(
+        host="smtp.example.com", port=465, user="no-reply@example.com",
+        password_enc=cipher, from_addr="no-reply@example.com",
+    )
+
+
 @pytest.mark.parametrize(
     ("build", "field_name"),
     [
         (_project_with_webhook, "feishu_webhook_enc"),
         (_instance_with_password, "password_enc"),
         (_new_instance_with_password, "password"),
+        (_email_token_with_hash, "token_hash"),
+        (_system_smtp_with_cipher, "password_enc"),
     ],
-    ids=["project", "db_instance", "new_instance"],
+    ids=["project", "db_instance", "new_instance", "email_token", "system_smtp"],
 )
 def test_repr_of_all_new_models_never_contains_credential_fields(build, field_name):
-    """两个密文列（含写入 DTO 里的**明文**口令）都不得进 repr——密文进 repr 就是"密文进日志"。
+    """密文/凭据字段（含写入 DTO 里的**明文**口令、邮件令牌哈希）都不得进 repr——
+    密文进 repr 就是"密文进日志"。
 
     同时断言密文本身与 ``字段名=``：后者挡住"换个值照样泄"的整类问题，也是
     ``User.password`` / ``SessionRow.csrf_token`` 既有用例的同款写法。
