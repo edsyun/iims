@@ -21,7 +21,7 @@ grep -Eq 'license = ("Apache-2\.0"|\{text = "Apache-2\.0"\})' pyproject.toml \
 # 2. 敏感面扫描（公开保留区；宽口径）
 PATTERNS='tcc-cloud|cdf-|dfrhn|dfr_db|dfr-|\b10\.(178|190|191|196|233)\.|中免|三亚|Fts-|possvc|posstore'
 SCOPE=$(git ls-files -- '*.md' '*.py' '*.html' '*.json' '*.sql' '*.yml' '*.toml' '*.sh' '*.css' \
-  ':(exclude)docs/plans' ':(exclude)docs/prompts' ':(exclude)docs/_archive' ':(exclude)docker-compose.yml' \
+  ':(exclude)docs/_archive' ':(exclude)docker-compose.yml' \
   ':(exclude)docs/user-guide/user-manual/images' ':(exclude).forgejo' ':(exclude).gitee' ':(exclude).aoci' \
   ':(exclude)docs/reference' ':(exclude)scripts/check_opensource_gate.sh' \
   ':(exclude)scripts/check_public_placeholders.py')

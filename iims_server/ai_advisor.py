@@ -1,7 +1,7 @@
 # iims_server/ai_advisor.py
 """AI 解读编排层（2026-11-19 规划稿 S1/S2）：装配上下文 → 脱敏 → 调 gateway → 落缓存。
 
-**三条承重口径**（[`docs/plans/2026-11-18-llm-aiops-planning.md`] §4/§5）：
+**三条承重口径**（[`docs/_archive/2026-12-21-process/plans/2026-11-18-llm-aiops-planning.md`] §4/§5）：
 
 1. **AI 只做解读层**：输入是已判定的结构化事实（verdict / 阈值 / 历史轮次），输出是
    中文解读文本——绝不参与 verdict / 阈值判定，产物只进 `ai_interpretation` 缓存表

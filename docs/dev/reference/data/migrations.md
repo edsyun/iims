@@ -75,11 +75,11 @@ M0041 实现 RBAC 分离，创建 `approval_request` 与 `user_global_role` 表�
 | M0030 | `OPS_TODO_NOTIFY` | 运维待办通知（2026-11-13 增量设计 §3.2）。`notified_at` 是 12h **跨行继承** |
 | M0031 | `API_TOKEN` | OpenAPI Token（2026-11-14 设计 §4）。用户自有的机器凭据（只读 B8/B9）： |
 | M0032 | `API_CALL_STATS` | 接口调用分析（2026-11-17，口径已用生产 GEN_DAY=20261116 全天数据验证， |
-| M0033 | `SYNC_RECONCILIATION` | 数据同步对账（2026-11-18，docs/prompts/2026-11-18-dts-reconciliation-prompt.md）。 |
-| M0034 | `AI_INTERPRETATION` | AI 解读缓存（2026-11-19，docs/plans/2026-11-18-llm-aiops-planning.md §4 / 设计稿）。 |
-| M0035 | `AI_SLOW_SQL_ADVICE` | AI 慢 SQL 优化建议（2026-11-19，docs/prompts/2026-11-19-slow-sql-analysis-topic-prompt.md）。 |
-| M0036 | `USER_DEFAULT_PROJECT` | 首页门户化（2026-11-21，docs/prompts/2026-11-21-home-portal-prompt.md）。 |
-| M0037 | `ALERT_SLOW_SQL_DIAGNOSIS` | 告警详情慢 SQL 增强（2026-11-22，docs/prompts/2026-11-22-slow-sql-alert-diagnosis-prompt.md）。 |
+| M0033 | `SYNC_RECONCILIATION` | 数据同步对账（2026-11-18，docs/_archive/2026-12-21-process/prompts/2026-11-18-dts-reconciliation-prompt.md）。 |
+| M0034 | `AI_INTERPRETATION` | AI 解读缓存（2026-11-19，docs/_archive/2026-12-21-process/plans/2026-11-18-llm-aiops-planning.md §4 / 设计稿）。 |
+| M0035 | `AI_SLOW_SQL_ADVICE` | AI 慢 SQL 优化建议（2026-11-19，docs/_archive/2026-12-21-process/prompts/2026-11-19-slow-sql-analysis-topic-prompt.md）。 |
+| M0036 | `USER_DEFAULT_PROJECT` | 首页门户化（2026-11-21，docs/_archive/2026-12-21-process/prompts/2026-11-21-home-portal-prompt.md）。 |
+| M0037 | `ALERT_SLOW_SQL_DIAGNOSIS` | 告警详情慢 SQL 增强（2026-11-22，docs/_archive/2026-12-21-process/prompts/2026-11-22-slow-sql-alert-diagnosis-prompt.md）。 |
 | M0038 | `LLM_PROVIDER_SETTINGS` | 大模型供应商界面配置（2026-11-22，docs/designs/2026-11-22-llm-provider-settings-design.md）。 |
 | M0039 | `WECOM_ALERT_NOTIFY` | 企业微信告警通知。Webhook 属于服务端项目事实，密文绑定项目 slug。 |
 | M0040 | `MFA_IDENTITY` | 组合鉴别（M1，设计 `docs/designs/2026-12-01-mfa-identity-design.md` §2）。 |

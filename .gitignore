@@ -61,8 +61,8 @@ AGENTS.md.backup.*
 /graphify-out/
 
 # AI 代理的过程稿（调研 probe 脚本、progress/findings 草稿）与产品策略交付稿。
-# 两者都是"生成过程"，不是代码库的一部分：正式结论已经沉淀进 docs/designs 与 docs/plans，
-# 过程稿留在本地即可（若要归档，走 docs/_archive/ 而不是仓库根）。
+# 两者都是"生成过程"，不是代码库的一部分：正式结论已经沉淀进 docs/designs 与 docs/dev/，
+# 过程本体留在本地即可（确需入库先请示仓库主人；docs/_archive/ 是只读历史区，禁止当新落点）。
 /.planning/
 /deliverables/
 # 报告预览页重设计的过程稿（两版设计稿 HTML + 打磨截图）：不是代码库的一部分，

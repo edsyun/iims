@@ -17,7 +17,7 @@
 - **引用修正**：AGENTS.md / README×2 / CONTRIBUTING.md / docs/dev（architecture、
   capabilities、kb-index、ngx 三篇、v1.1 验收清单）/ 18 篇 designs /
   tests 4 处注释 / `scripts/check_doc_links.py`（不扫目录说明同步）——共 35 个文件全部指向新路径；
-  `check_doc_links.py` 通过（113 文件零断链）。
+  `check_doc_links.py` 通过（114 文件零断链）。
 - **reference 机械数字**（`extract.py` 在 rebase 后 GitHub 树实测）：路由 225（旧 215）、表 59、
   迁移 47（旧 46，新增 M0049 邮箱令牌 + 系统 SMTP）、包规模 core 12,285 / dao 37 文件 14,320 /
   web 42 文件 22,665 / llm 773、图谱 193 文件 / 1010 边。
@@ -34,7 +34,7 @@
 - **rebase 冲突**：仅 `state.md` / `时间线.md` 两处交接段冲突，按时间倒序手工并合
   （2026-12-21 → 12-20 PR#2 → 12-19 → 12-16 → 更早），**未用** `-X ours/theirs`；
   `docs/dev/architecture.md`、`docs/dev/agent-notes/capabilities.md` 自动合入。
-- **下一步**：① 拍板 v1.2 roadmap（已归档，启用需移回 docs/plans/）；② 修 15 个遗留测试失败
+- **下一步**：① 拍板 v1.2 roadmap（已归档；启用时落点先请示，过程稿默认不入库）；② 修 15 个遗留测试失败
   （建议先修 test_ai_advice 的假连接）；③ 叙述段重生成前先把 `scripts/docsgen/gen.py` 的
   `MODEL` 与 `llm.py` 默认模型名改成端点实际存在的模型；④ 本分支 MR 合并回 develop 后
   master1 与交接文件差异即消解，可删本地 master1。
@@ -623,7 +623,7 @@
 ## 当前工作树交接 · 2026-12-07
 
 - **分支／基线**：`xingchang.zhang/review-alert-message-templates` / `b18720bc`。
-- **已完成**：[`IIMS-FEISHU-01`](docs/plans/2026-12-07-feishu-inspection-notify-plan.md) 按
+- **已完成**：[`IIMS-FEISHU-01`](docs/_archive/2026-12-21-process/plans/2026-12-07-feishu-inspection-notify-plan.md) 按
   [巡检异常通知设计](docs/designs/2026-12-07-feishu-inspection-notify-design.md) 实现。飞书、轮次邮件与站内系统消息复用失败摘要；企微和阈值邮件异常优先。飞书与 SMTP 共用的 24 小时轮次窗口及主动告警抑制不变。
 - **已验证**：370 个相关离线测试通过，覆盖各渠道模板、作用域、报告预览、飞书／邮件联动与企微抑制回写；Ruff、文档链接和代码参考校验通过。
 - **扩大回归**：3978 通过、1 跳过；排除浏览器车道与 `tests/test_server_audit_secrets.py`（该模块依赖真实 MFA 时间步）。中断前的完整离线运行未取得最终汇总，不计为通过。
@@ -649,16 +649,16 @@
 
 以下为原交接历史，不代表上述工作树的实时状态。
 
-- **最后更新**：2026-12-20 04:11（自动）
+- **最后更新**：2026-12-21 09:34（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`c4ae2370`（`origin/develop` = `39bacdc6`；自动同步于 2026-12-20 04:11）
+- **HEAD / 远端**：`1901c80b`（`origin/develop` = `3b61322f`；自动同步于 2026-12-21 09:34）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
 
 代码知识索引选型闭环：调研 → PoC（方案 B/C）→ 产品化 `deploy/kb` → 文档沉淀与目录整理。
 企微告警通知（2026-11-27，迁移 0039 + `wecom_notify.py` + 配置包兼容）已完成，全量测试 2829 passed / 158 skipped；
-详见 [`2026-11-27-wecom-alert-notify-planning.md`](docs/plans/2026-11-27-wecom-alert-notify-planning.md)。
+详见 [`2026-11-27-wecom-alert-notify-planning.md`](docs/_archive/2026-12-21-process/plans/2026-11-27-wecom-alert-notify-planning.md)。
 以上成果均已推 `origin/develop` 与 `origin/master`。
 
 孤儿巡检轮次修复（2026-12-03）：进程重启遗留的 `status='running'` 行不再显示停止按钮、
@@ -756,12 +756,12 @@ docker-entrypoint.sh（避坑.md 第 17 条）。**唯一剩下**：打 tag 跑�
 
 | 能力 | 结果 | 证据 |
 |---|---|---|
-| 方案 C + DeepSeek 建图 | 300 节点 / 515 边 / 11 社区，1m40s，$0.043 | `docs/poc/PoC-实测报告.md` §9 |
+| 方案 C + DeepSeek 建图 | 300 节点 / 515 边 / 11 社区，1m40s，$0.043 | `docs/_archive/2026-12-21-process/poc/PoC-实测报告.md` §9 |
 | 方案 C + 本地 omlx | 379 / 623 / 41，21m20s，零出网，比云版细但慢 13 倍 | 同上 §11 |
 | 方案 B 全仓问答 | 537 块 / 10m49s / 68MB；首问 674s，二次 6.6s | 同上 §13 |
 | 本地流程 HTML 增量 | 改 1 文件 → 2 秒、零 LLM，379→380 节点 | 生成物在 `$HOME/.iims-poc/` |
 | `deploy/kb` 链路 | up/reindex/ask 全通；544 块 / 12m16s，二次 9.4s | `deploy/kb/README.md` |
-| 流程文档 2 篇 | 巡检 7 阶段 + 权限 3 图，行号已核实 | `docs/poc/*业务流程说明.md` |
+| 流程文档 2 篇 | 巡检 7 阶段 + 权限 3 图，行号已核实 | `docs/_archive/2026-12-21-process/poc/*业务流程说明.md` |
 | 文档整理 | 断链 154→119（新增 0）、孤儿 0、verify 24 篇 0 问题 | 提交 `dcfd2c65` |
 | 孤儿巡检轮次修复回归 | 局部 85 + 项目页 159 全绿；变异探针双向变红（恒 True→3 红 / 恒 False→2 红） | `tests/test_server_inspection.py` 新增 2 例、改 3 例 |
 

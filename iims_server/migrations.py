@@ -978,7 +978,7 @@ CREATE INDEX IF NOT EXISTS idx_api_token_user ON api_token(user_id, revoked_at);
 """
 
 # 0032：接口调用分析（2026-11-17，口径已用生产 GEN_DAY=20261116 全天数据验证，
-# 见 docs/prompts/2026-11-17-api-call-stats-prompt.md）。
+# 见 docs/_archive/2026-12-21-process/prompts/2026-11-17-api-call-stats-prompt.md）。
 # `log_api_daily` 是夜间跑批的**聚合结果表**：每个 (scope, gen_day, instance, source, api) 一行，
 # 看板只读这张表、首屏零 Doris 查询；`api = ''` 刻意保留——业务侧 LogAspect 未记录路径的
 # 调用占 40%+，聚合成"未记录路径"组由页面单独呈现（不进排名）。
@@ -1007,7 +1007,7 @@ ALTER TABLE project ADD COLUMN api_daily_last_error TEXT NOT NULL DEFAULT '';
 """
 
 
-# 0033：数据同步对账（2026-11-18，docs/prompts/2026-11-18-dts-reconciliation-prompt.md）。
+# 0033：数据同步对账（2026-11-18，docs/_archive/2026-12-21-process/prompts/2026-11-18-dts-reconciliation-prompt.md）。
 # MySQL 8.4 → 腾讯云 TDSQL-C（DTS 链路）的每日库侧对账：链路配置 + 对账轮次 + 表级明细。
 # - `sync_pair`：非追加型配置表；id 用 uuid hex（AAD 的 record_id 必须在加密前确定，
 #   与 db_instance 同款，不能用 AUTOINCREMENT）；`source_instance_id` **刻意无外键**——
@@ -1083,7 +1083,7 @@ ALTER TABLE project ADD COLUMN sync_check_last_run_at TEXT NOT NULL DEFAULT '';
 ALTER TABLE project ADD COLUMN sync_check_last_error TEXT NOT NULL DEFAULT '';
 """
 
-# 0034：AI 解读缓存（2026-11-19，docs/plans/2026-11-18-llm-aiops-planning.md §4 / 设计稿）。
+# 0034：AI 解读缓存（2026-11-19，docs/_archive/2026-12-21-process/plans/2026-11-18-llm-aiops-planning.md §4 / 设计稿）。
 # 大模型解读层的三类产物落一行缓存（S1 轮次摘要 / S2 告警与待办解读），只进**展示层**：
 # AI 绝不写回 verdict / warnings / 告警 / 待办任何判定字段（规划稿 §5 不建议清单第 2 条）。
 # - 追加型（同键每次生成都插新行，读侧取最新一行），**必须登记 retention 两处**（90 天，
@@ -1107,7 +1107,7 @@ CREATE INDEX IF NOT EXISTS idx_ai_interpretation_key
     ON ai_interpretation(scope, kind, ref_key, id);
 """
 
-# 0035：AI 慢 SQL 优化建议（2026-11-19，docs/prompts/2026-11-19-slow-sql-analysis-topic-prompt.md）。
+# 0035：AI 慢 SQL 优化建议（2026-11-19，docs/_archive/2026-12-21-process/prompts/2026-11-19-slow-sql-analysis-topic-prompt.md）。
 # - `ai_slow_sql_advice`：追加型结果表，**必须登记 retention 两处**（90 天）。
 # - 幂等键 (sql_digest, input_hash)：同一 SQL 的 DDL / 统计变了 → input_hash 变 → 重算。
 # - 不存任何凭据；model / prompt_version 仅留痕；JSON 正文是已校验的建议结构。
@@ -1133,7 +1133,7 @@ CREATE INDEX IF NOT EXISTS idx_ai_advice_created ON ai_slow_sql_advice(created_a
 """
 
 
-# 0036：首页门户化（2026-11-21，docs/prompts/2026-11-21-home-portal-prompt.md）。
+# 0036：首页门户化（2026-11-21，docs/_archive/2026-12-21-process/prompts/2026-11-21-home-portal-prompt.md）。
 # - user 表加 default_project 列：首页默认项目偏好（slug，空串 = 平铺视图）。
 # - 刻意不设外键：这是"上次的选择"不是权威引用——项目被删/失权/停用时首页每次
 #   GET 重新校验并静默回退平铺（fail-closed），列里留着旧值可随时改回来。
@@ -1142,7 +1142,7 @@ ALTER TABLE user ADD COLUMN default_project TEXT NOT NULL DEFAULT '';
 """
 
 
-# 0037：告警详情慢 SQL 增强（2026-11-22，docs/prompts/2026-11-22-slow-sql-alert-diagnosis-prompt.md）。
+# 0037：告警详情慢 SQL 增强（2026-11-22，docs/_archive/2026-12-21-process/prompts/2026-11-22-slow-sql-alert-diagnosis-prompt.md）。
 # 两张表同属一个特性，合成一个迁移：
 # - alert_slow_sql_snapshot：slow_sql_count 告警**未被抑制**落库时同步快照当轮 TopN 明细
 #   （JSON），alert_id 主键 + FK 级联——告警行被保留清理（180 天）删掉时快照随之消失，

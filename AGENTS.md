@@ -311,32 +311,31 @@ git add -A && git commit -m "…" && git pushboth           # 双仓齐推；只
 | 子目录 | 分类标准 | 典型文件名特征 |
 |---|---|---|
 | [`docs/designs/`](docs/designs/) | **设计文档**：方案已定稿或已实现的实施设计规格，定义"做什么 + 为什么" | 文件名含 `-design.md`，标题为"设计（规格）"；评估稿用 `-assessment.md` |
-| [`docs/_archive/2026-12-21-process/plans/`](docs/_archive/2026-12-21-process/plans/) | **规划 / 实施计划 / 执行报告**：方案发散与取舍分析（头脑风暴稿）、分阶段实施计划、执行 / 核对报告 | 文件名含 `-planning.md` / `-plan.md` / `-report.md` |
-| [`docs/_archive/2026-12-21-process/prompts/`](docs/_archive/2026-12-21-process/prompts/) | **提示词（prompt）**：供 AI 代理 / 专家 / 自动化复用的提示词文本，**生成的 prompt 默认保存在此目录** | 文件名含 `-prompt.md` |
 | [`docs/dev/`](docs/dev/) | **开发者文档**：架构、测试、踩坑、运维与部署（入口 `architecture.md`） | 主题命名 |
 | [`docs/dev/reference/`](docs/dev/reference/) | **代码参考**：由源码与迁移机械抽取 + 本地模型撰写的现状文档（架构 / 模块 / 接口 / 数据 / 流程），**生成物，不手写** | 组名目录：`architecture` `modules` `api` `data` `flows` |
 | [`docs/user-guide/`](docs/user-guide/) | **用户手册**：面向最终用户的操作指南（`user-manual.md` 为唯一现行权威；截图、样式在 `assets/`；HTML 渲染版由 `scripts/build_manual_html.py` 生成，勿手改） | `user-manual.md` 及 `assets/` |
-| [`docs/_archive/2026-12-21-process/poc/`](docs/_archive/2026-12-21-process/poc/) | **PoC 现场证据**：一次性实测的报告、问答原文、业务流程样例与复现脚本；**不代表当前事实**，只用于追查结论依据（配置已迁至 [`deploy/kb/`](deploy/kb/README.md)，可重建的生成物在 `$HOME/.iims-poc/`，不入库） | 文件名含"报告"/"说明"/"样例" |
-| [`docs/assets/`](docs/assets/) | **非 Markdown 资产**：建库脚本、建表授权 SQL、公开排除清单等二进制/配置文件；不按"文档类型"硬塞进 designs/plans | `.sql` / `.yml` / `.json` |
-| [`docs/_archive/`](docs/_archive/) | **历史归档**：仅供追溯，不代表当前事实；含 `v1.0/`、`orphans-2026-12/`（无人引用的文档）、`v1.0/user-guide-html/`（旧口径 HTML） | — |
+| [`docs/assets/`](docs/assets/) | **非 Markdown 资产**：建库脚本、建表授权 SQL、公开排除清单等二进制/配置文件；不按"文档类型"硬塞进 designs/ | `.sql` / `.yml` / `.json` |
+| [`docs/_archive/`](docs/_archive/) | **历史归档（只读）**：仅供追溯，不代表当前事实，**禁止新增文件**；含 `v1.0/`、`orphans-2026-12/`（无人引用的文档）、`v1.0/user-guide-html/`（旧口径 HTML）、`2026-12-21-process/`（plans 过程稿 / prompts 提示词 / poc PoC 证据，只读历史区，含内网信息禁止外发） | — |
 
 **已撤销的分类**（2026-11-23 重构，不要再往这些路径放文件）：`docs/reference/`、`docs/req/`、
 `docs/ui/`、`docs/superpowers/`、`docs/exports/`、`docs/workbench/`。
 
 **新增文档的分类规则**：
 - 标题含"设计"或文件名含 `-design` → `docs/designs/`
-- 标题含"计划"/"规划"/"报告"或文件名含 `-plan` / `-planning` / `-report` → `docs/_archive/2026-12-21-process/plans/`
-- **生成的 prompt（提示词）→ `docs/_archive/2026-12-21-process/prompts/`**（默认保存位置；即使内容涉及规划，prompt 本体也归入此处，被引用方仍留在各自目录）
+- **过程稿（规划 / 实施计划 / 执行报告）、生成的 prompt（提示词）、一次性的 PoC / 实测证据默认不入库**：
+  正式结论沉淀进 `docs/designs/` 或 `docs/dev/`，过程本体留在本地（`.planning/` 等已 gitignore 的本机目录）；
+  确需入库**先请示仓库主人**再定落点——`docs/_archive/` 是只读历史区，**禁止当新文档落点**
+  （历史区里的 `2026-12-21-process/plans|prompts|poc/` 三目录已随 2026-12-21 归档冻结）。
 - 面向用户的操作手册 / 样例数据 → `docs/user-guide/`（图片、样式、JSON 等归 `assets/`）
 - **非 Markdown 的脚本 / 配置 / 数据样本**（建库 SQL、排除清单 yml 等）→ `docs/assets/`；不要塞进按文档类型分类的目录
-- **一次性的 PoC / 实测证据**（不代表当前事实、不承担规范作用）→ `docs/_archive/2026-12-21-process/poc/`；能沉淀成规范的另写进 `docs/dev/` 或 `docs/designs/`
 - 开发约定 / 运维口径 → `docs/dev/`
 - **代码现状参考（自动生成）→ `docs/dev/reference/<组>/`**：走 `scripts/docsgen/`，不要手写同名文档；
   改完代码按 [`docs/dev/reference/README.md`](docs/dev/reference/README.md) §三 重跑对应组并跑 `verify.py`
 - 失效文档**归档不删除**：移 `docs/_archive/` 并在 `docs/_archive/README.md` 登记一句去向
 
-**公开仓口径**：`plans/`、`prompts/`、`_archive/` 整目录及全部含内部信息的文件不进公开仓，
-排除清单见 `docs/assets/2026-11-23-public-exclusions.yml`（内部文档，orphan 公开分支生成时消费）。
+**公开仓口径**：`_archive/` 整目录（含 `2026-12-21-process/` 的 plans / prompts / poc 过程稿）及全部
+含内部信息的文件不进公开仓，排除清单见 `docs/assets/2026-11-23-public-exclusions.yml`
+（公开保留区文档，orphan 公开分支生成时消费）。
 提交文档改动前可跑 `python3 scripts/check_doc_links.py` 校验相对链接（范围与口径见脚本头注释）。
 
 ### 8.2 文档同步原则

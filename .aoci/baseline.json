@@ -1027,6 +1027,54 @@
       "size": 2883,
       "normalized_sha256": "445bf59def7ff18bab3aa0f1b3a30708cf3a7e95e3e074992b715c3dfa46b6d6"
     },
+    "docs/_archive/v1.0/plans/06-IIMS-Docker容器化部署计划.md": {
+      "role": "index",
+      "sha256": "8a3db6af2175ab7dadf3cde9efbd105ddad70645497f8506aae471cc58dd19d8",
+      "size": 4883,
+      "normalized_sha256": "8a3db6af2175ab7dadf3cde9efbd105ddad70645497f8506aae471cc58dd19d8"
+    },
+    "docs/_archive/v1.0/plans/2026-09-13-v0.2-multi-user-multi-project-planning.md": {
+      "role": "index",
+      "sha256": "e2ed694e81b6d3d8a821033ff0482ab9cb07cd38bff34d43db04dfe8f696d287",
+      "size": 14971,
+      "normalized_sha256": "e2ed694e81b6d3d8a821033ff0482ab9cb07cd38bff34d43db04dfe8f696d287"
+    },
+    "docs/_archive/v1.0/plans/2026-09-14-v0.3-local-login-and-project-management-planning.md": {
+      "role": "index",
+      "sha256": "f37dc60e039ed714b3d00903d9c6172edb81993b9ad3c2d657176148504547c1",
+      "size": 21936,
+      "normalized_sha256": "f37dc60e039ed714b3d00903d9c6172edb81993b9ad3c2d657176148504547c1"
+    },
+    "docs/_archive/v1.0/plans/2026-09-14-v0.4-project-config-export-import-planning.md": {
+      "role": "index",
+      "sha256": "2cc80e037312202ab0f590c6434c317608a83cec8a130310c1ca923e84b8a807",
+      "size": 15554,
+      "normalized_sha256": "2cc80e037312202ab0f590c6434c317608a83cec8a130310c1ca923e84b8a807"
+    },
+    "docs/_archive/v1.0/plans/2026-09-14-v0.5-version-display-planning.md": {
+      "role": "index",
+      "sha256": "34319de0f7f011cc47f702e469e6eda083351407bafde815bb1aa826d895f50a",
+      "size": 15330,
+      "normalized_sha256": "34319de0f7f011cc47f702e469e6eda083351407bafde815bb1aa826d895f50a"
+    },
+    "docs/_archive/v1.0/plans/2026-09-14-v1.0-s0-s1-implementation-plan.md": {
+      "role": "index",
+      "sha256": "11aa247c07a0c4da4a6a4c741b3e9f82ba33c90f012795761a4917421201556c",
+      "size": 442390,
+      "normalized_sha256": "11aa247c07a0c4da4a6a4c741b3e9f82ba33c90f012795761a4917421201556c"
+    },
+    "docs/_archive/v1.0/plans/2026-09-16-docker-deployment-plan.md": {
+      "role": "index",
+      "sha256": "483c6a31eb0a05de7e0b965e5f34ccc42f77f490c493c46ccf61f153e1d4713c",
+      "size": 64311,
+      "normalized_sha256": "483c6a31eb0a05de7e0b965e5f34ccc42f77f490c493c46ccf61f153e1d4713c"
+    },
+    "docs/_archive/v1.0/plans/2026-09-16-v1.0-s2-implementation-plan.md": {
+      "role": "index",
+      "sha256": "b3a5fc5d9ed5b01e1398f8501f711180e7e0bba58b289ce6c77c4f92a22da28f",
+      "size": 431360,
+      "normalized_sha256": "b3a5fc5d9ed5b01e1398f8501f711180e7e0bba58b289ce6c77c4f92a22da28f"
+    },
     "docs/designs/2026-09-11-database-metrics-monitoring-design.md": {
       "role": "index",
       "sha256": "76008fe47c372c140982d9e907f214b34093a055ab53c919a4754cefc06d348a",
@@ -1266,54 +1314,6 @@
       "sha256": "260af21846ac816f6bc590e9558876b9f5d7ae4762867f8203e57cd144f65a6b",
       "size": 3684,
       "normalized_sha256": "260af21846ac816f6bc590e9558876b9f5d7ae4762867f8203e57cd144f65a6b"
-    },
-    "docs/plans/06-IIMS-Docker容器化部署计划.md": {
-      "role": "index",
-      "sha256": "8a3db6af2175ab7dadf3cde9efbd105ddad70645497f8506aae471cc58dd19d8",
-      "size": 4883,
-      "normalized_sha256": "8a3db6af2175ab7dadf3cde9efbd105ddad70645497f8506aae471cc58dd19d8"
-    },
-    "docs/plans/2026-09-13-v0.2-multi-user-multi-project-planning.md": {
-      "role": "index",
-      "sha256": "e2ed694e81b6d3d8a821033ff0482ab9cb07cd38bff34d43db04dfe8f696d287",
-      "size": 14971,
-      "normalized_sha256": "e2ed694e81b6d3d8a821033ff0482ab9cb07cd38bff34d43db04dfe8f696d287"
-    },
-    "docs/plans/2026-09-14-v0.3-local-login-and-project-management-planning.md": {
-      "role": "index",
-      "sha256": "f37dc60e039ed714b3d00903d9c6172edb81993b9ad3c2d657176148504547c1",
-      "size": 21936,
-      "normalized_sha256": "f37dc60e039ed714b3d00903d9c6172edb81993b9ad3c2d657176148504547c1"
-    },
-    "docs/plans/2026-09-14-v0.4-project-config-export-import-planning.md": {
-      "role": "index",
-      "sha256": "2cc80e037312202ab0f590c6434c317608a83cec8a130310c1ca923e84b8a807",
-      "size": 15554,
-      "normalized_sha256": "2cc80e037312202ab0f590c6434c317608a83cec8a130310c1ca923e84b8a807"
-    },
-    "docs/plans/2026-09-14-v0.5-version-display-planning.md": {
-      "role": "index",
-      "sha256": "34319de0f7f011cc47f702e469e6eda083351407bafde815bb1aa826d895f50a",
-      "size": 15330,
-      "normalized_sha256": "34319de0f7f011cc47f702e469e6eda083351407bafde815bb1aa826d895f50a"
-    },
-    "docs/plans/2026-09-14-v1.0-s0-s1-implementation-plan.md": {
-      "role": "index",
-      "sha256": "11aa247c07a0c4da4a6a4c741b3e9f82ba33c90f012795761a4917421201556c",
-      "size": 442390,
-      "normalized_sha256": "11aa247c07a0c4da4a6a4c741b3e9f82ba33c90f012795761a4917421201556c"
-    },
-    "docs/plans/2026-09-16-docker-deployment-plan.md": {
-      "role": "index",
-      "sha256": "483c6a31eb0a05de7e0b965e5f34ccc42f77f490c493c46ccf61f153e1d4713c",
-      "size": 64311,
-      "normalized_sha256": "483c6a31eb0a05de7e0b965e5f34ccc42f77f490c493c46ccf61f153e1d4713c"
-    },
-    "docs/plans/2026-09-16-v1.0-s2-implementation-plan.md": {
-      "role": "index",
-      "sha256": "b3a5fc5d9ed5b01e1398f8501f711180e7e0bba58b289ce6c77c4f92a22da28f",
-      "size": 431360,
-      "normalized_sha256": "b3a5fc5d9ed5b01e1398f8501f711180e7e0bba58b289ce6c77c4f92a22da28f"
     },
     "docs/reference/cli.md": {
       "role": "index",

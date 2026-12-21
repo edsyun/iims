@@ -1,7 +1,7 @@
 # iims_server/sync_check.py
 """数据同步对账（迁移 0033）：MySQL → 腾讯云 TDSQL-C（DTS 链路）的每日库侧对账。
 
-## 口径（docs/prompts/2026-11-18-dts-reconciliation-prompt.md；决策点已按规划稿建议档拍板）
+## 口径（docs/_archive/2026-12-21-process/prompts/2026-11-18-dts-reconciliation-prompt.md；决策点已按规划稿建议档拍板）
 
 ```
 夜间到点（项目级 sync_check_time，默认 03:30）→ 逐项目逐链路：

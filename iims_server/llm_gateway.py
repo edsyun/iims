@@ -8,7 +8,7 @@
 ``llm_settings.resolve_config``；``api_format`` / ``max_output_tokens`` 两个新字段
 让同一条出口通吃两种 API 格式。）
 
-口径（2026-11-19 规划稿 [`docs/plans/2026-11-18-llm-aiops-planning.md`] §4.1，D2 拍板
+口径（2026-11-19 规划稿 [`docs/_archive/2026-12-21-process/plans/2026-11-18-llm-aiops-planning.md`] §4.1，D2 拍板
 「环境变量先行」；2026-11-22 起升级为「页面优先、env 兜底」）：
 
 - **env 按调用时读**（照 ``self_check.WEBHOOK_ENV`` / ``notify.BASE_URL_ENV``
