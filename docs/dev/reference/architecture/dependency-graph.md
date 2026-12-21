@@ -8,10 +8,10 @@
 
 ```mermaid
 graph TD
-    web[web<br/>20,430 行]:::leaf
-    dao[dao<br/>13,346 行]:::mid
-    core[core<br/>12,017 行]:::base
-    llm[llm<br/>764 行]:::mid
+    web[web<br/>22,665 行]:::leaf
+    dao[dao<br/>14,320 行]:::mid
+    core[core<br/>12,285 行]:::base
+    llm[llm<br/>773 行]:::mid
     db_tools[db_tools<br/>1,677 行]:::mid
     reporter[reporter<br/>1,236 行]:::mid
     collector[collector<br/>3,189 行]:::mid
@@ -44,7 +44,7 @@ graph TD
 
 | 包 | 依赖（出边） | 被依赖（入边） |
 | --- | --- | --- |
-| `web` | `bundle_import`(顶层) `collector` `core` `coreenv`(顶层) `dao` `db_tools` `k8s_verdict`(顶层) `llm` `models`(顶层) `reporter` `smtp_settings`(顶层) `timeseries`(顶层) `weekly_report`(顶层) | — |
+| `web` | `bundle_import`(顶层) `collector` `core` `coreenv`(顶层) `dao` `db_tools` `k8s_verdict`(顶层) `llm` `models`(顶层) `reporter` `smtp_settings`(顶层) `system_mailer`(顶层) `timeseries`(顶层) `weekly_report`(顶层) | — |
 | `dao` | `core` `db`(顶层) `flink_verdict` `k8s_verdict` `models` `rocketmq_verdict` | `llm` `web` |
 | `core` | — | `collector` `dao` `db_tools` `reporter` `web` |
 | `collector` | `core` `flink_verdict` `k8s_models` `k8s_verdict` `rocketmq_verdict` | `web` |

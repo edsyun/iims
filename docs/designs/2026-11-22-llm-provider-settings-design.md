@@ -1,7 +1,7 @@
 # 大模型供应商界面配置——设计（规格）
 
 > 状态：**已实现**（2026-11-22，迁移 0038）。本文是「实现后回写」的最终语义；
-> 规划前身是 [`docs/prompts/2026-11-20-llm-settings-ui-prompt.md`](../prompts/2026-11-20-llm-settings-ui-prompt.md)
+> 规划前身是 [`docs/_archive/2026-12-21-process/prompts/2026-11-20-llm-settings-ui-prompt.md`](../_archive/2026-12-21-process/prompts/2026-11-20-llm-settings-ui-prompt.md)
 > （单供应商形态的提示稿，D1/D2/D4 等拍板沿用于本设计，差异见 §8）。
 
 ## 1. 一句话目标

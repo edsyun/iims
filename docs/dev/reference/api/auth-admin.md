@@ -1,4 +1,4 @@
-# auth-admin — 登录/会话/MFA、用户与角色管理、治理与审批、大模型供应商设置、配置包导入导出、API 调用统计
+# auth-admin — 登录/会话/MFA、邮箱核验与密码重置、系统 SMTP、用户与角色管理、治理与审批、大模型供应商设置、配置包导入导出、API 调用统计
 
 > 代码参考文档 · 依据 `api/auth-admin` 的源码与迁移机械抽取
 > 生成方式：graphify 结构抽取 + 本地 oMLX `Qwen3.6-35B-A3B-4bit` 撰写（2026-12-02）
@@ -13,6 +13,8 @@
 | `iims_server/web/routes_governance.py` | `/admin/duties`, `/admin/approvals`, `/admin/projects`, `/admin/identity` | 职责申请与审批、项目注册、身份策略配置 |
 | `iims_server/web/routes_llm_settings.py` | `/settings/llm`, `/settings/llm/providers/*`, `/settings/llm/providers/*/models/*` | 大模型供应商与模型清单管理、连接测试 |
 | `iims_server/web/routes_bundle.py` | `/projects/import`, `/projects/import/{token}` | 配置包上传、预览、按项目应用落库 |
+| `iims_server/web/routes_email.py` | `/email/verify`, `/forgot-password`, `/reset-password` | 邮箱核验与自助密码重置（匿名闭环，令牌一次性消费） |
+| `iims_server/web/routes_system_smtp.py` | `/settings/system-smtp`, `/settings/system-smtp/test` | 系统级 SMTP 配置与测试发送 |
 
 ## 鉴权与状态码
 
@@ -52,7 +54,7 @@
 
 ## 路由清单（机械抽取）
 
-以下 46 条由 AST 扫描 `@router.*` 装饰器得到，路径 = 路由前缀 + 装饰器路径；鉴权列取装饰器/签名里出现的 `require_*` 依赖。
+以下 55 条由 AST 扫描 `@router.*` 装饰器得到，路径 = 路由前缀 + 装饰器路径；鉴权列取装饰器/签名里出现的 `require_*` 依赖。
 
 ### `iims_server/web/routes_admin.py`
 
@@ -69,7 +71,7 @@
 | GET | `/admin/grants` | `grants_page` | — |  |
 | POST | `/admin/grants` | `grant_project` | — | 授权 / 改授。校验失败 → 200 重渲染（400 只留给 CSRF），且不写任何审计。 |
 | POST | `/admin/grants/{user_id}/revoke` | `revoke_project` | — | 收回授权；没有这一行也照样记审计（``removed`` 说明是否真的命中）。 |
-| GET | `/admin/audit` | `audit_page` | — | 审计查询（分页）：不记录密码与密文，所以整页可以随便看。 |
+| GET | `/admin/audit` | `audit_page` | — | 审计查询：默认近 7 天 + 条件筛选 + 分页。不记录密码与密文。 |
 
 ### `iims_server/web/routes_auth.py`
 
@@ -95,6 +97,17 @@
 | POST | `/projects/import` | `upload_bundle` | — | 上传 + 当场预览：校验口令（在内存里）→ 写上传件与展示件 → 303 到预览页。 |
 | GET | `/projects/import/{token}` | `import_preview` | — | 预览页：**只渲染展示件**（不解密、不碰库）。 |
 | POST | `/projects/import/{token}` | `apply_import` | — | 落库：**重新输入的口令** + 每项目模式 + 二次确认。 |
+
+### `iims_server/web/routes_email.py`
+
+| 方法 | 路径 | 处理函数 | 鉴权 | 说明 |
+| --- | --- | --- | --- | --- |
+| GET | `/email/verify` | `email_verify_form` | — | 展示确认页。**刻意不查库**（模块 docstring 第 1 条）：非空 token 一律给确认页， |
+| POST | `/email/verify` | `email_verify_submit` | — | 消费令牌并完成邮箱核验（原子消费 → 快照可用性校验 → 落库 → 审计）。 |
+| GET | `/forgot-password` | `forgot_password_form` | — | 申请页（匿名可达；登录页「忘记密码？」链到这里）。 |
+| POST | `/forgot-password` | `forgot_password_submit` | — | 申请自助重置（匿名闭环第一段）：限流 → 格式 → 资格 → 冷却 → 门禁 → 发信。 |
+| GET | `/reset-password` | `reset_password_form` | — | 展示设置新密码表单。**GET 查库但不消耗令牌**（任务拍板）：链接可以重复打开、 |
+| POST | `/reset-password` | `reset_password_submit` | — | 消费令牌并完成密码重置（匿名闭环第二段）。 |
 
 ### `iims_server/web/routes_governance.py`
 
@@ -125,3 +138,10 @@
 | POST | `/settings/llm/providers/{provider_id}/models/{model_row_id}/default` | `set_default_llm_model` | — | 设为全局默认模型（未做项目选择的所有项目用它；至多一个，部分唯一索引兜底）。 |
 | POST | `/settings/llm/test` | `test_llm_connection` | — | 对**已保存**的供应商 + 模型发一次极小请求（照 ``smtp-test`` 先例： |
 
+### `iims_server/web/routes_system_smtp.py`
+
+| 方法 | 路径 | 处理函数 | 鉴权 | 说明 |
+| --- | --- | --- | --- | --- |
+| GET | `/settings/system-smtp` | `system_smtp_page` | — | 系统邮件通道设置页：SMTP 服务器 / 端口 / 认证 / 发件人 / 启用开关 + 测试发送。 |
+| POST | `/settings/system-smtp` | `save_system_smtp` | — | 保存系统 SMTP 配置（``MANAGE_SETTINGS`` + 近期再鉴别；密码三分支不回显）。 |
+| POST | `/settings/system-smtp/test` | `test_system_smtp` | — | 发送系统 SMTP 测试邮件（对**已保存**的配置；失败也写审计，见模块 docstring）。 |

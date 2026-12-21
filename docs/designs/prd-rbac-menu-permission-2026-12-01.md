@@ -4,7 +4,7 @@
 **修订版本**：v4  
 **状态**：需求修订稿，功能尚未实施  
 **范围决策**：本期仅新增组合鉴别、职责分离、独立审计保护三类功能。等保整体建设暂不落地，本稿不作为等保达标承诺。  
-**本版修订依据**：[最终评审与修订建议](../../docs/plans/2026-12-01-rbac-menu-permission-prd-final-review.md)。保留 v3 的三项功能与能力分工，补齐首次绑定凭据、恢复人员不足、全局管理与项目作用域、审计查询身份及故障恢复闭环，纠正主密钥、路由数量与导航约定的描述。前序 [v2 评审报告](../../docs/plans/2026-12-01-rbac-menu-permission-prd-v2-review.md) 作为过程记录；与本版冲突处以本版为准。
+**本版修订依据**：[最终评审与修订建议](../../docs/_archive/2026-12-21-process/plans/2026-12-01-rbac-menu-permission-prd-final-review.md)。保留 v3 的三项功能与能力分工，补齐首次绑定凭据、恢复人员不足、全局管理与项目作用域、审计查询身份及故障恢复闭环，纠正主密钥、路由数量与导航约定的描述。前序 [v2 评审报告](../../docs/_archive/2026-12-21-process/plans/2026-12-01-rbac-menu-permission-prd-v2-review.md) 作为过程记录；与本版冲突处以本版为准。
 
 ## 1. 修订结论与产品目标
 
@@ -472,10 +472,10 @@
 
 ## 13. 参考与后续设计产物
 
-- [RBAC 菜单权限评审报告](../../docs/plans/2026-12-01-rbac-menu-permission-review-report.md)：16 入口读取矩阵、混合项目角色及模板边界。
-- [本稿 v2 评审报告](../../docs/plans/2026-12-01-rbac-menu-permission-prd-v2-review.md)：v3 修订的逐条依据（F1–F18）。
-- [最终评审与修订建议](../../docs/plans/2026-12-01-rbac-menu-permission-prd-final-review.md)：v4 对绑定、分权、审计闭环及实施事实的最终修订。
-- [企业安全预评估报告](../../docs/plans/2026-12-01-enterprise-security-mlps3-preassessment-report.md)：本稿三项能力的缺口依据；其中其他整改项按本次范围决策暂缓。
+- [RBAC 菜单权限评审报告](../../docs/_archive/2026-12-21-process/plans/2026-12-01-rbac-menu-permission-review-report.md)：16 入口读取矩阵、混合项目角色及模板边界。
+- [本稿 v2 评审报告](../../docs/_archive/2026-12-21-process/plans/2026-12-01-rbac-menu-permission-prd-v2-review.md)：v3 修订的逐条依据（F1–F18）。
+- [最终评审与修订建议](../../docs/_archive/2026-12-21-process/plans/2026-12-01-rbac-menu-permission-prd-final-review.md)：v4 对绑定、分权、审计闭环及实施事实的最终修订。
+- [企业安全预评估报告](../../docs/_archive/2026-12-21-process/plans/2026-12-01-enterprise-security-mlps3-preassessment-report.md)：本稿三项能力的缺口依据；其中其他整改项按本次范围决策暂缓。
 - 前序评审所用探针：`probe_rbac_menu.py`（本地评审临时脚本，未入库），"16/16 可读"与混合角色错显的复现依据。
 - [权限实现](../../iims_server/rbac.py)、[认证依赖](../../iims_server/web/deps.py)、[审计 DAO](../../iims_server/dao/audit.py)、[密文与 AAD](../../iims_server/secretstore.py)、[现有审计留存](../../iims_server/retention.py)。
 - [项目架构约定](../../docs/dev/architecture.md)、[测试约定](../../docs/dev/testing.md)、[浏览器验收约定](../../docs/dev/browser-testing.md)、[项目导航分组设计](../../docs/designs/2026-11-20-project-nav-grouping-design.md)。

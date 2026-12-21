@@ -2618,7 +2618,7 @@ def test_loaded_db_instances_carry_id_for_archive(server_conn, server_project):
     )
 
 
-# ==================== 实时明细进度（2026-11-22，docs/prompts/
+# ==================== 实时明细进度（2026-11-22，docs/_archive/2026-12-21-process/prompts/
 # 2026-11-22-inspection-item-progress-prompt.md）====================
 #
 # 逐项明细进度只住内存（`executor._RUN_PROGRESS`，D1）：运行中经

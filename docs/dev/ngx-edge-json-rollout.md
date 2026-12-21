@@ -1,7 +1,7 @@
 # OpenResty `edge_json` 日志基线上线手册（nginx 侧，两台入口机）
 
 - 日期：2026-11-14 ｜ 状态：**实施手册（变更窗口操作版，先备后主）**
-- 设计依据：[日志规划稿 §3.7](../plans/2026-11-13-openresty-iims-observability-planning.md)
+- 设计依据：[日志规划稿 §3.7](../_archive/2026-12-21-process/plans/2026-11-13-openresty-iims-observability-planning.md)
   （方案 D8-A 推荐基线；**改口径只能改规划稿，再同步本手册**——两处不一致时以规划稿为准）
 - 配套手册：[Vector Doris Sink 采集手册](ngx-vector-doris.md)（本手册完成后执行）
 - 产出：全局 `edge_json` 格式 + `/data/openresty/logs/` 三文件 + 一份 logrotate，
@@ -39,7 +39,7 @@
 
 ```nginx
 # OpenResty 入口 JSON 日志基线（2026-11-14，方案 D8-A）。由 nginx.conf 的 http{} 内 include 一次。
-# 依据：docs/plans/2026-11-13-openresty-iims-observability-planning.md §3.7
+# 依据：docs/_archive/2026-12-21-process/plans/2026-11-13-openresty-iims-observability-planning.md §3.7
 # 业务路由用 map 从 $uri 推导（不依赖可伪造的 Host 头）；消费方：看板 demo_db.log_ngx_access。
 map $uri $edge_route {
     default   "other";

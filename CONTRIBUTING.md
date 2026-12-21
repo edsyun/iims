@@ -29,7 +29,7 @@ python3.11 -m venv .venv311
 | `iims_server/core/` | 纯 Python 巡检引擎层（不依赖 Web 框架，可在最小 Linux / cron / CI 环境运行） |
 | `iims_server/` 其余 | 服务端：FastAPI + SQLite + 服务端渲染，唯一入口 `iims-server` |
 | `tests/` | 全离线测试 |
-| `docs/designs/` / `docs/plans/` | 设计稿与规划稿（实现后回写） |
+| `docs/designs/` / `docs/_archive/2026-12-21-process/plans/` | 设计稿与规划稿（实现后回写） |
 | `docs/dev/` | 开发约定（架构 / 测试 / 踩坑 / 运维） |
 | [`AGENTS.md`](AGENTS.md) | 当前真实成立的约定全文，**改代码前必读** |
 

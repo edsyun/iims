@@ -3,7 +3,44 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
-## 当前工作树交接 · 2026-12-20（PR #2 第二轮复核修复轮 M6/N1/L3/L4，本地提交待 push）
+## 当前工作树交接 · 2026-12-21（docs 过程稿归档 + 全量代码评审，已提交分支）
+
+- **分支**：评审在 `master1` @`a849c50f` 上进行，其树内容与 `develop` @`3b61322f` 逐字节一致（仅 state.md /
+  时间线.md 两个交接文件不同）；归档与修正成果已整理为分支 `docs/archive-process-20261221`，原基于
+  `origin/develop` @`3b61322f`，已 **rebase 到 `github/develop`** @`fc3dbd8c`（含 PR #2 密码重置 8 个
+  提交与迁移 0049）并开 PR edsyun/iims#3 回 `develop`，未合并。
+- **docs 归档（60 个 `git mv`）**：`docs/plans/`（25）→ `docs/_archive/2026-12-21-process/plans/`、
+  `docs/prompts/`（22）→ `…/prompts/`、`docs/poc/`（10）→ `…/poc/`，另 `docs/dev/` 三份一次性报告
+  （web 功能测试 2026-12-04、OCR 扫描 2026-12-05、S0 探针）→ `…/dev/`。三目录撤销；逐份去向见
+  `docs/_archive/2026-12-21-process/README.md`。保留：`docs/dev/split-routes-monitoring.md`（仍是生效约定）、
+  `docs/designs/2026-11-08-flink-cdc-implementation-plan.md`、`docs/dev/ocr-setup-guide.md`。
+- **引用修正**：AGENTS.md / README×2 / CONTRIBUTING.md / docs/dev（architecture、
+  capabilities、kb-index、ngx 三篇、v1.1 验收清单）/ 18 篇 designs /
+  tests 4 处注释 / `scripts/check_doc_links.py`（不扫目录说明同步）——共 35 个文件全部指向新路径；
+  `check_doc_links.py` 通过（113 文件零断链）。
+- **reference 机械数字**（`extract.py` 在 rebase 后 GitHub 树实测）：路由 225（旧 215）、表 59、
+  迁移 47（旧 46，新增 M0049 邮箱令牌 + 系统 SMTP）、包规模 core 12,285 / dao 37 文件 14,320 /
+  web 42 文件 22,665 / llm 773、图谱 193 文件 / 1010 边。
+  机械段（api 6 篇路由表、schema、migrations、modules 3 篇文件表）与 graph.html 已刷新；
+  **叙述段未用 oMLX 重生成**——端点活着但 `Qwen3.6-35B-A3B-4bit` 模型已不在（现只有 Qwen4 系），
+  强跑会整体改写人工校订叙述，留待人工。`verify.py` 0 问题（24 篇）。
+- **代码评审结论（P1 0 / P2 7 / P3 4）**：无安全或正确性必须修项；P2 主要是测试基线 15 failed
+  （全部在干净 develop 上复现，与本次改动无关）+ ai_advice 双 DAO 假连接缺口等。全文见当日回报。
+- **测试基线**：`pytest tests/ --ignore=tests/browser` = 4122 passed / 15 failed / 1 skipped（14.5 分钟）；
+  失败清单：test_ai_advice 8（IntegrityError：`inspection_run` 缺 project 外键行）、
+  test_server_routes_api_stats 4、test_server_routes_logs::test_live_json_shape、
+  test_server_global_roles::test_approvals…、test_server_projects_isolation::test_no_template…。
+  环境注意：本机默认 `python3`（3.14）跑；仓库另有 `.venv311`。
+- **rebase 冲突**：仅 `state.md` / `时间线.md` 两处交接段冲突，按时间倒序手工并合
+  （2026-12-21 → 12-20 PR#2 → 12-19 → 12-16 → 更早），**未用** `-X ours/theirs`；
+  `docs/dev/architecture.md`、`docs/dev/agent-notes/capabilities.md` 自动合入。
+- **下一步**：① 拍板 v1.2 roadmap（已归档，启用需移回 docs/plans/）；② 修 15 个遗留测试失败
+  （建议先修 test_ai_advice 的假连接）；③ 叙述段重生成前先把 `scripts/docsgen/gen.py` 的
+  `MODEL` 与 `llm.py` 默认模型名改成端点实际存在的模型；④ 本分支 MR 合并回 develop 后
+  master1 与交接文件差异即消解，可删本地 master1。
+
+
+## 上一轮交接 · 2026-12-20（PR #2 第二轮复核修复轮 M6/N1/L3/L4，本地提交待 push）
 
 - **分支／基线**：`xingchang.zhang/iims-password-reset-email` @ **第二轮修复提交**（首轮
   A–K 修复 @78517102 之上），对 PR edsyun/iims#2 第二轮复核（结论：仍需修改，距通过差
@@ -256,7 +293,7 @@
   再鉴别闸门要用 `UPDATE session SET reauth_at` 拨旧（`test_server_system_smtp` 同款手法）；
   重发冷却用 `UPDATE user_email_token SET created_at` 拨旧模拟时间流逝。
 
-
+## 上一轮交接 · 2026-12-16（GitLab iims 打包，已推验证分支）
 
 - **分支／CI 提交**：`xingchang.zhang/feat-gitlab-ci-docker` @`a4cd0488`，已推送 `origin`。
 - **改动**：`.gitlab-ci.yml` 只打包 `iims`。项目专用 shell Runner `iims-app008`（#57，`47.115.49.104`）已注册上线，

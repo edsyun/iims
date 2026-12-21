@@ -68,7 +68,7 @@
 
 ## 路由清单（机械抽取）
 
-以下 27 条由 AST 扫描 `@router.*` 装饰器得到，路径 = 路由前缀 + 装饰器路径；鉴权列取装饰器/签名里出现的 `require_*` 依赖。
+以下 29 条由 AST 扫描 `@router.*` 装饰器得到，路径 = 路由前缀 + 装饰器路径；鉴权列取装饰器/签名里出现的 `require_*` 依赖。
 
 ### `iims_server/web/routes_ai.py`
 
@@ -76,6 +76,7 @@
 | --- | --- | --- | --- | --- |
 | POST | `/projects/{project_id}/ai/interpret` | `ai_interpret` | — | 生成（或返回 24h 缓存的）一条告警 / 待办解读。**绝不满 500**：异常折成 JSON。 |
 | POST | `/projects/{project_id}/alerts/{alert_id}/slow-sql-diagnosis` | `alert_slow_sql_diagnosis` | — | 慢 SQL 告警的 AI 深度诊断（详情页点按触发；幂等缓存，失败降级）。 |
+| GET | `/projects/{project_id}/alerts/{alert_id}/slow-sql-text` | `alert_slow_sql_text` | — | 告警详情页「查看完整 SQL」：按 digest 回查 ``events_statements_history_long |
 
 ### `iims_server/web/routes_alert_pages.py`
 
@@ -83,7 +84,7 @@
 | --- | --- | --- | --- | --- |
 | GET | `/projects/{project_id}/alerts` | `alerts_page` | — | 告警列表页：级别 / 状态 / 时间范围三组筛选 + 分页 + 批量操作。 |
 | GET | `/projects/{project_id}/alerts/rules` | `alert_rules_page` | — | 告警规则设置页：展示三指标两档的生效值，EDIT_PROJECT 可编辑。 |
-| POST | `/projects/{project_id}/alerts/rules` | `save_alert_rules` | — | 保存告警规则：十个字段（五指标 × 两档，与 ``_RULE_METRICS`` 逐项对应）全部必填， |
+| POST | `/projects/{project_id}/alerts/rules` | `save_alert_rules` | — | 保存告警规则：十四个字段（七指标 × 两档，与 ``_RULE_METRICS`` 逐项对应）。 |
 | POST | `/projects/{project_id}/alerts/rules/reset` | `reset_alert_rule` | — | 恢复单个指标的默认阈值：删除该指标的两行自定义规则。 |
 | GET | `/projects/{project_id}/alerts/{alert_id}` | `alert_detail` | — | 告警详情页：展示单条告警的完整信息与状态流转操作。 |
 | POST | `/projects/{project_id}/alerts/batch-status` | `alerts_batch_status` | — | 批量更新告警状态（批量确认 / 批量已处理）。 |
@@ -113,6 +114,7 @@
 | GET | `/projects/{project_id}/todos` | `todos_page` | — | 运维待办列表（``VIEW_REPORTS``）：计数条 + 筛选 + 分页 + 行内操作。 |
 | POST | `/projects/{project_id}/todos/{todo_id}/claim` | `claim_todo` | — | 认领待办（``pending → acknowledged``，``RUN_INSPECTION``）。 |
 | POST | `/projects/{project_id}/todos/{todo_id}/resolve` | `resolve_todo` | — | 关闭待办（``→ resolved``，附处置说明；``RUN_INSPECTION``）。 |
+| POST | `/projects/{project_id}/todos/batch-archive` | `batch_archive_todos` | — | 批量归档（`RUN_INSPECTION`）：任意状态 → archived，默认列表随即不再显示。 |
 
 ### `iims_server/web/routes_sync_check.py`
 
@@ -131,4 +133,3 @@
 | --- | --- | --- | --- | --- |
 | GET | `/projects/{project_id}/table-stats` | `table_stats_page` | — | 表空间一览页面（只读最近一轮巡检快照，不触发任何真库查询）。 |
 | GET | `/projects/{project_id}/table-stats.json` | `table_stats_json` | — | 页面同款载荷的 JSON 通道（契约与页面逐键一致；错误也走统一形状）。 |
-

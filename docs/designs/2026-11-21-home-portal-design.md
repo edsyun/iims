@@ -1,6 +1,6 @@
 # 首页门户化设计（2026-11-21）
 
-> 实现提示词：[`docs/prompts/2026-11-21-home-portal-prompt.md`](../prompts/2026-11-21-home-portal-prompt.md)
+> 实现提示词：[`docs/_archive/2026-12-21-process/prompts/2026-11-21-home-portal-prompt.md`](../_archive/2026-12-21-process/prompts/2026-11-21-home-portal-prompt.md)
 > （含全部现状事实与红线，本文只记录定稿形态与实现差异）。
 
 ## 1. 目标与形态

@@ -103,4 +103,3 @@
 | POST | `/projects/{project_id}/rocketmq/clusters/{cluster_id}/toggle` | `rocketmq_toggle_cluster` | — | 启用/停用集群。 |
 | POST | `/projects/{project_id}/rocketmq/clusters/{cluster_id}/credential` | `rocketmq_save_credential` | — | 保存集群凭据（KubeSphere token + Dashboard 账号）。 |
 | GET | `/projects/{project_id}/rocketmq/api/clusters` | `rocketmq_list_api` | — | 集群列表 JSON API（供前端消费）。 |
-

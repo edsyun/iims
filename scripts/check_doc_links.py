@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""文档相对链接校验（2026-11-23 docs 重构配套，见 docs/plans/2026-11-23-docs-restructure-plan.md）。
+"""文档相对链接校验（2026-11-23 docs 重构配套，见 docs/_archive/2026-12-21-process/plans/2026-11-23-docs-restructure-plan.md）。
 
 扫描范围：README.md、AGENTS.md、docs/{designs,dev,user-guide} 下的 .md 与 docs/user-guide/*.html。
-刻意不扫 docs/plans/、docs/prompts/、docs/_archive/——内部过程区与历史归档里存在指向
-已出库内部资料的历史引用，属于已知状态（公开仓生成时这些目录整体排除）。
+刻意不扫 docs/_archive/——历史归档里存在指向已出库内部资料的历史引用，
+属于已知状态（公开仓生成时该目录整体排除）。
 
 校验规则：
 - markdown 链接 ``[text](target)`` 与 HTML 的 ``href=`` / ``src=`` 属性；

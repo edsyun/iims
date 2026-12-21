@@ -50,7 +50,7 @@
 
 ## 路由清单（机械抽取）
 
-以下 54 条由 AST 扫描 `@router.*` 装饰器得到，路径 = 路由前缀 + 装饰器路径；鉴权列取装饰器/签名里出现的 `require_*` 依赖。
+以下 57 条由 AST 扫描 `@router.*` 装饰器得到，路径 = 路由前缀 + 装饰器路径；鉴权列取装饰器/签名里出现的 `require_*` 依赖。
 
 ### `iims_server/web/routes_agent.py`
 
@@ -80,8 +80,11 @@
 | --- | --- | --- | --- | --- |
 | GET | `/` | `index` | — | 门户工作台：行动三卡 + 默认项目工作区（或平铺）+ 全局总览，全按 ``scope`` 过滤。 |
 | POST | `/me/default-project` | `set_default_project` | — | 设置 / 清除首页默认项目——用户**自己的偏好**，登录即可、不需要任何能力。 |
-| GET | `/me` | `me_page` | — | 个人设置页（改密码的唯一入口，也是 ``must_change_password`` 的出口）。 |
+| POST | `/api/system-messages/mark-read` | `system_messages_mark_read` | — | 批量标记系统消息已读（写入 read_at 时间戳）。 |
+| POST | `/api/system-messages/archive` | `system_messages_archive` | — | 批量归档系统消息（设置 archived = 1）。 |
+| GET | `/me` | `me_page` | — | 设置页（改密码的唯一入口，也是 ``must_change_password`` 的出口）。 |
 | POST | `/me` | `change_password` | — | 改密码；成功后**吊销全部会话并重新签发一个**给当前浏览器。 |
+| POST | `/me/email` | `request_email_bind` | — | 申请邮箱核验：建一枚 ``verify_email`` 令牌并把验证链接寄到新地址。 |
 | POST | `/me/mfa/bind` | `me_start_bind` | — | 开始绑定验证器：先核销许可资格，再进绑定页（种子在绑定页生成）。 |
 | POST | `/me/mfa/rebind` | `me_start_rebind` | — | 更换验证器：**当前密码 + 当前因子**再鉴别通过后，自助签发重绑许可。 |
 | POST | `/me/mfa/recovery` | `me_regenerate_recovery` | — | 重发恢复码：当前密码 + 一个有效因子（TOTP 或恢复码）。 |
@@ -111,7 +114,7 @@
 | GET | `/projects` | `projects_page` | — | 登录即可看；**列表按 scope 过滤**（超管不受限，其余只看被授权项目）。 |
 | POST | `/projects` | `create_project` | — | 新建项目（**只有超管**）：走 ``projects_dao.create`` 单一写入点（建目录 + 写 json  |
 | GET | `/projects/{project_id}` | `project_detail` | — | 详情页（``VIEW_REPORTS``）。越权/不存在都由依赖或下面这一行收敛成同一个 404 页。 |
-| POST | `/projects/{project_id}` | `update_project` | — | 改名 / 客户 / 备注 / 启停（``EDIT_PROJECT``）。slug 与 project_id 永不变。 |
+| POST | `/projects/{project_id}` | `update_project` | — | 改名 / 客户 / 备注 / 启停 / 导航入口启用（``EDIT_PROJECT``）。slug 与 project_ |
 | POST | `/projects/{project_id}/webhook` | `set_project_webhook` | — | 设置 / 清空 webhook（``EDIT_PROJECT``）。 |
 | POST | `/projects/{project_id}/webhook/test` | `test_webhook` | — | 给项目 webhook 发一条**测试通知**（``EDIT_PROJECT``）。 |
 | POST | `/projects/{project_id}/wecom-webhook` | `set_project_wecom_webhook` | — | 设置或清空企业微信消息推送（群机器人）地址。 |
@@ -135,4 +138,3 @@
 | POST | `/projects/{project_id}/targets/{target_id}/edit` | `update_target` | — | 保存（``EDIT_PROJECT``）：整行覆盖，``id`` / ``created_at`` 不变。 |
 | POST | `/projects/{project_id}/targets/{target_id}/delete` | `delete_target` | — | 删除一条（``EDIT_PROJECT``）；跨项目 / 不存在 → 404，且不碰任何行。 |
 | POST | `/projects/{project_id}/targets/batch` | `batch_targets` | — | 批量启用 / 停用 / 删除（``EDIT_PROJECT``）；命中数用 ``?batch=<op>&hits=<n> |
-

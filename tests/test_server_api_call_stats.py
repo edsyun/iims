@@ -49,7 +49,7 @@ SAMPLE_EMPTY_PATH_LINE = (
     '-Call API:[]-[]-[]-[15ms]-[{"code":"ok","data":[],"msg":"success","time":1794758400055}].'
 )
 
-#: 对账锚点（20261116 生产实测，docs/prompts/2026-11-17-api-call-stats-prompt.md 验收标准 2）。
+#: 对账锚点（20261116 生产实测，docs/_archive/2026-12-21-process/prompts/2026-11-17-api-call-stats-prompt.md 验收标准 2）。
 PROD_ANCHOR_CALL_ROWS = [
     {"api": "/public/jobExecuteRecord/updateStatus", "source": "demo-job",
      "cnt": 114371, "avg_ms": 40.5, "p95_ms": 140.0, "err_cnt": 0},

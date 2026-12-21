@@ -1,7 +1,7 @@
 # 数据库表记录数与表存储空间统计——设计（2026-11-19）
 
 > 状态：**已实现**（2026-11-19 合入 develop）。需求来源与决策记录：
-> [`docs/prompts/2026-11-18-db-table-stats-prompt.md`](../prompts/2026-11-18-db-table-stats-prompt.md)
+> [`docs/_archive/2026-12-21-process/prompts/2026-11-18-db-table-stats-prompt.md`](../_archive/2026-12-21-process/prompts/2026-11-18-db-table-stats-prompt.md)
 > （决策点 D1–D8 已拍板；实现差异见本文 §8）。
 
 ## 1. 背景与目标

@@ -30,9 +30,9 @@ SYSTEM = (
 
 API_GROUPS = {
     "auth-admin": {
-        "scope": "登录/会话/MFA、用户与角色管理、治理与审批、大模型供应商设置、配置包导入导出、API 调用统计",
+        "scope": "登录/会话/MFA、邮箱核验与密码重置、系统 SMTP、用户与角色管理、治理与审批、大模型供应商设置、配置包导入导出、API 调用统计",
         "files": ["routes_auth.py", "routes_admin.py", "routes_governance.py", "routes_llm_settings.py",
-                  "routes_bundle.py"],
+                  "routes_bundle.py", "routes_email.py", "routes_system_smtp.py"],
     },
     "projects-assets": {
         "scope": "首页与项目、应用巡检目标、数据库实例、主机与 agent、CMDB 资产台账",
