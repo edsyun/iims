@@ -19,6 +19,15 @@ IIMS v0.x → v1.0 开发周期的过程稿，按“只保留最终版本”原�
 - `v1.0/user-guide-html/`：3 份旧口径 HTML 衍生物（`user-manual.html` / `feature-list.html` / `IIMS-系统功能清单.html`）。评估确认仍是 14 指标旧口径，已从 `docs/user-guide/` 移出；现行手册以 `docs/user-guide/user-manual.md` 为唯一权威。
 - `v1.0/superpowers-plans/`：撤销分类名的历史留存，已补该目录 `README.md` 说明，不改名以免破坏历史引用链。
 
+## 2026-12-21 过程稿整体归档
+
+- `2026-12-21-process/`：**过程稿整体归档**——`docs/plans/`（25 份规划 / 评审 / 整改 / 核对稿）、
+  `docs/prompts/`（22 份生成提示词）、`docs/poc/`（10 份 PoC 现场证据）三个目录整体迁入，
+  另含 `docs/dev/` 三份一次性测试 / 探针报告（web 功能测试、OCR 扫描汇总、S0 探针）。
+  结论已并入现行设计稿、dev 文档与 `AGENTS.md` 能力表；逐份去向与原因见该目录 `README.md`。
+  原 `docs/plans/`、`docs/prompts/`、`docs/poc/` 目录随之撤销；仍生效的
+  `docs/dev/split-routes-monitoring.md` 等**未**归档，理由见该目录 README 的保留说明。
+
 ## 零散归档（根目录）
 
 - `design-workbench.md`：原 `docs/dev/` 的「docs/ui 设计稿工作台」约定——`docs/ui/` 视觉稿已随
@@ -33,5 +42,5 @@ IIMS v0.x → v1.0 开发周期的过程稿，按“只保留最终版本”原�
 
 生产资料类文档（生产机清单 / 客户库 DDL / 生产审计与排障报告 / 真实慢 SQL 样例 /
 Doris 部署参数 / workbench 数据等 45 个文件）已于 2026-11-23 **整体移出仓库、不在本目录留副本**
-（先外部归档后删除，位置见 `docs/plans/2026-11-23-desensitize-execution-report.md`）。
+（先外部归档后删除，位置见 `2026-12-21-process/plans/2026-11-23-desensitize-execution-report.md`）。
 原 `docs/reference/` 的墓碑说明并入本节；这类文件**永不进入公开仓库**。

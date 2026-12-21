@@ -1,7 +1,7 @@
 # 接口调用分析看板 设计（规格）
 
 > 状态：**已实现**（2026-11-17）。需求与口径验证过程见
-> [`docs/prompts/2026-11-17-api-call-stats-prompt.md`](../prompts/2026-11-17-api-call-stats-prompt.md)
+> [`docs/_archive/2026-12-21-process/prompts/2026-11-17-api-call-stats-prompt.md`](../_archive/2026-12-21-process/prompts/2026-11-17-api-call-stats-prompt.md)
 > （含生产实测数据与验收锚点）；本稿回写**实现后的真实形态**。
 
 ## 1. 定位与目标

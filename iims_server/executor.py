@@ -109,7 +109,7 @@ _current_run_id: int | None = None
 #: run_id → 停止信号；worker 退出即 pop。
 _stop_events: dict[int, threading.Event] = {}
 
-# ---------- 实时明细进度（2026-11-22，内存注册表，见 docs/prompts/
+# ---------- 实时明细进度（2026-11-22，内存注册表，见 docs/_archive/2026-12-21-process/prompts/
 # 2026-11-22-inspection-item-progress-prompt.md）----------
 #
 # 运行中轮次的**逐项进度**（每个检查项 待检→已完成、当前阶段）只住内存，不落库：

@@ -15,7 +15,7 @@ FORBIDDEN = (
     "mirrors.cloud.tencent.com",
     "TODO: 开源前填写",
 )
-SKIP_PARTS = {".git", "docs/plans", "docs/prompts", "docs/_archive", "tests"}
+SKIP_PARTS = {".git", "docs/_archive", "tests"}
 ROOT_FILES = {
     "README.md",
     "CHANGELOG.md",

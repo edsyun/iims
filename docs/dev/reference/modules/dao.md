@@ -14,7 +14,7 @@
 
 ## 关键文件（机械抽取）
 
-`iims_server/dao` 共 35 个文件、13346 行；下表按文件名排序，「模块说明」取该文件模块级 docstring 首句。
+`iims_server/dao` 共 37 个文件、14320 行；下表按文件名排序，「模块说明」取该文件模块级 docstring 首句。
 
 | 文件 | 行数 | 模块说明 |
 | --- | --- | --- |
@@ -22,18 +22,18 @@
 | `iims_server/dao/ai_advice.py` | 121 | `ai_slow_sql_advice` 表 DAO（S+）：AI 建议的幂等缓存与查询。  |
 | `iims_server/dao/ai_diagnosis.py` | 94 | `ai_slow_sql_diagnosis` 表 DAO（迁移 0037）：慢 SQL 告警 AI 深度诊断的幂等缓存。  |
 | `iims_server/dao/ai_interpretation.py` | 95 | AI 解读缓存 DAO（迁移 0034，2026-11-19）。  |
-| `iims_server/dao/alert_records.py` | 582 | 告警记录 DAO：`alert_records` 表的读写入口。  |
-| `iims_server/dao/alert_rules.py` | 444 | 告警规则 DAO：`alert_rules` 表的读写入口。  |
+| `iims_server/dao/alert_records.py` | 613 | 告警记录 DAO：`alert_records` 表的读写入口。  |
+| `iims_server/dao/alert_rules.py` | 468 | 告警规则 DAO：`alert_rules` 表的读写入口。  |
 | `iims_server/dao/alert_snapshots.py` | 74 | `alert_slow_sql_snapshot` 表 DAO（迁移 0037）：slow_sql_count 告警的明细快照。  |
 | `iims_server/dao/api_tokens.py` | 155 | OpenAPI Token DAO（迁移 0031，2026-11-14 设计）：用户自有的只读机器凭据。  |
-| `iims_server/dao/approvals.py` | 317 | 审批记录（`approval_request`，迁移 0041）的读写。  |
-| `iims_server/dao/audit.py` | 360 | 审计日志：多用户 + 项目隔离必须可追责（规格 §2.2 D9）。  |
+| `iims_server/dao/approvals.py` | 326 | 审批记录（`approval_request`，迁移 0041）的读写。  |
+| `iims_server/dao/audit.py` | 454 | 审计日志：多用户 + 项目隔离必须可追责（规格 §2.2 D9）。  |
 | `iims_server/dao/cmdb.py` | 398 | CMDB 资产台账 DAO：`cmdb_asset` / `cmdb_relation` 两张表的读写入口。  |
 | `iims_server/dao/flink_links.py` | 717 | iims_server/dao/flink_links.py — Flink CDC 链路 DAO：`flink_link`（链路配置，表为唯一权威） / `flink_link_credential`（可选反向代理 B |
 | `iims_server/dao/global_roles.py` | 180 | 全局职责（`user_global_role`，迁移 0041）的读写。  |
 | `iims_server/dao/host_agent.py` | 328 | iims_server/dao/host_agent.py — 主机上报通道的 DAO（``host_agent`` 一行一机的令牌与状态）。  |
 | `iims_server/dao/host_monitor.py` | 1305 | iims_server/dao/host_monitor.py — 主机巡检 DAO：`host_assets` / `host_metrics` / `host_credential`（项目级默认）与 `host_cr |
-| `iims_server/dao/inspection_runs.py` | 378 | inspection_run 表 DAO（S3 巡检执行器）。  |
+| `iims_server/dao/inspection_runs.py` | 519 | inspection_run 表 DAO（S3 巡检执行器）。  |
 | `iims_server/dao/instances.py` | 599 | 数据库巡检 DAO：`db_instance` 表（S2 计划 Task 7）。  |
 | `iims_server/dao/item_results.py` | 107 | `item_result` 表 DAO（S3+）：每轮巡检的**逐项结果**与快照。  |
 | `iims_server/dao/k8s_clusters.py` | 803 | iims_server/dao/k8s_clusters.py — K8s 集群 DAO：`k8s_cluster`（集群连接与范围配置， 表为唯一权威）/ `k8s_expect_empty` / `k8s_entry |
@@ -43,17 +43,18 @@
 | `iims_server/dao/memberships.py` | 118 | 项目授权（membership）：授权 = 一行。  |
 | `iims_server/dao/metric_timeseries.py` | 288 | 时序指标 DAO：`metric_timeseries` 表的读写入口。  |
 | `iims_server/dao/mfa.py` | 679 | 组合鉴别（M1）的状态存取：因子、恢复码、受限挑战、绑定许可。  |
-| `iims_server/dao/ops_todo.py` | 470 | 运维待办 DAO（迁移 0029，2026-11-13 设计）：巡检 fail 对象自动生成工作项， 人工认领 / 关闭闭环。 |
-| `iims_server/dao/projects.py` | 1034 | 项目 DAO：`project` 表的**单一写入点** + 启动时的幂等对账。  |
+| `iims_server/dao/ops_todo.py` | 504 | 运维待办 DAO（迁移 0029，2026-11-13 设计）：巡检 fail 对象自动生成工作项， 人工认领 / 关闭闭环。 |
+| `iims_server/dao/projects.py` | 1136 | 项目 DAO：`project` 表的**单一写入点** + 启动时的幂等对账。  |
 | `iims_server/dao/rocketmq_clusters.py` | 628 | iims_server/dao/rocketmq_clusters.py — RocketMQ 集群 DAO：`rocketmq_cluster`（集群配置， 表为唯一权威）/ `rocketmq_cluster_cre |
 | `iims_server/dao/scope.py` | 105 | 行级可见范围（Scope）：越权最容易发生的地方，所以在这里一次性定死。  |
 | `iims_server/dao/sessions.py` | 191 | 服务端会话：状态在库里，cookie 里只放签名过的会话 id。  |
 | `iims_server/dao/settings.py` | 120 | app_setting 键值表：全局设置的**唯一**入口。  |
-| `iims_server/dao/slow_sql_history.py` | 627 | `slow_sql_history` 表 DAO（S+）：慢 SQL 历史归档与查询。  |
+| `iims_server/dao/slow_sql_history.py` | 664 | `slow_sql_history` 表 DAO（S+）：慢 SQL 历史归档与查询。  |
 | `iims_server/dao/sync_check.py` | 587 | 数据同步对账（迁移 0033）的读写：`sync_pair` 链路配置 + 对账轮次与表级明细。  |
+| `iims_server/dao/system_smtp.py` | 110 | 系统级 SMTP 配置（迁移 0049）：密码重置 / 邮箱核验邮件的发送通道。  |
 | `iims_server/dao/targets.py` | 488 | 应用巡检 DAO：`http_target` 表（S2 计划 Task 6）。  |
-| `iims_server/dao/users.py` | 250 | 用户表的读写。  |
-
+| `iims_server/dao/tokens.py` | 266 | 用户邮件令牌（迁移 0049）：邮箱核验与密码重置链接的一次性凭据。  |
+| `iims_server/dao/users.py` | 376 | 用户表的读写。  |
 
 ## 对外接口
 

@@ -1,7 +1,7 @@
 # 代码知识索引（deploy/kb）
 
 面向开发者：怎么起、共享到什么程度、为什么这么切。
-PoC 结论与实测证据见 [`docs/poc/PoC-实测报告.md`](../../docs/poc/PoC-实测报告.md)；
+PoC 结论与实测证据见 [`docs/_archive/2026-12-21-process/poc/PoC-实测报告.md`](../../docs/_archive/2026-12-21-process/poc/PoC-实测报告.md)；
 用法速查见 [`deploy/kb/README.md`](../../deploy/kb/README.md)。
 
 ---

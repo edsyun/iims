@@ -1,7 +1,7 @@
 # iims_server/web/routes_sync_check.py
 """数据对账页（项目级）：MySQL → 腾讯云 TDSQL-C（DTS 链路）的每日库侧对账。
 
-## 数据链路（docs/prompts/2026-11-18-dts-reconciliation-prompt.md）
+## 数据链路（docs/_archive/2026-12-21-process/prompts/2026-11-18-dts-reconciliation-prompt.md）
 
 ```
 夜间到点跑批（scheduler `sync-check-tick` → sync_check.run_due_sync_checks）

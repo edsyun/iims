@@ -1,7 +1,7 @@
 # iims_server/web/routes_ngx.py
 """入口看板（项目级）：OpenResty 访问日志的用户访问统计 / 接口性能 / 并发监控。
 
-## 数据链路与口径（docs/plans/2026-11-14-openresty-access-dashboard-planning.md）
+## 数据链路与口径（docs/_archive/2026-12-21-process/plans/2026-11-14-openresty-access-dashboard-planning.md）
 
 ```
 .111/.112 /data/openresty/logs/access.jsonl（edge_json，日志规划稿 §3.7）

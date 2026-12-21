@@ -58,7 +58,7 @@
 
 ## 表清单（机械抽取）
 
-共 57 张业务表（不含 `schema_version`）：以内存库跑完 `MIGRATIONS` 后的最终形状为准，`alert_rules_new` / `slow_sql_history_v16` 这类重建中间表已随 `RENAME` 合并。
+共 59 张业务表（不含 `schema_version`）：以内存库跑完 `MIGRATIONS` 后的最终形状为准，`alert_rules_new` / `slow_sql_history_v16` 这类重建中间表已随 `RENAME` 合并。
 
 | 表 | 引入迁移 | 列数 | 主要列 |
 | --- | --- | --- | --- |
@@ -103,7 +103,7 @@
 | `mfa_challenge` | M0040:MFA_IDENTITY | 11 | `id`, `user_id`, `purpose`, `csrf_token`, `created_at`, `expires_at` … |
 | `mfa_recovery_code` | M0040:MFA_IDENTITY | 4 | `user_id`, `code_hash`, `created_at`, `used_at` |
 | `ops_todo` | M0029:OPS_TODO | 19 | `id`, `project_id`, `source_kind`, `source_key`, `title`, `detail` … |
-| `project` | M0002:PROJECTS | 38 | `slug`, `project_id`, `name`, `customer`, `note`, `enabled` … |
+| `project` | M0002:PROJECTS | 40 | `slug`, `project_id`, `name`, `customer`, `note`, `enabled` … |
 | `rocketmq_check` | M0023:ROCKETMQ | 14 | `id`, `scope`, `cluster_id`, `run_id`, `collected_at`, `verdict` … |
 | `rocketmq_cluster` | M0023:ROCKETMQ | 17 | `scope`, `id`, `name`, `ks_api_url`, `dashboard_url`, `nodeport_endpoints` … |
 | `rocketmq_cluster_credential` | M0023:ROCKETMQ | 6 | `scope`, `cluster_id`, `dashboard_user`, `ks_token_enc`, `dashboard_password_enc`, `updated_at` |
@@ -114,8 +114,10 @@
 | `sync_check_run` | M0033:SYNC_RECONCILIATION | 14 | `id`, `scope`, `pair_id`, `pair_name`, `day`, `sync_check_trigger` … |
 | `sync_check_table_result` | M0033:SYNC_RECONCILIATION | 19 | `id`, `scope`, `run_id`, `table_name`, `source_rows`, `target_rows` … |
 | `sync_pair` | M0033:SYNC_RECONCILIATION | 14 | `id`, `scope`, `name`, `source_instance_id`, `source_database`, `target_host` … |
-| `system_health` | M0028:SYSTEM_HEALTH | 4 | `key`, `value_text`, `value_at`, `notified_at` |
-| `user` | M0001:IDENTITY | 15 | `id`, `username`, `display_name`, `password_json`, `must_change_password`, `is_superadmin` … |
+| `system_health` | M0028:SYSTEM_HEALTH | 6 | `key`, `value_text`, `value_at`, `notified_at`, `read_at`, `archived` |
+| `system_smtp` | M0049:EMAIL_TOKENS_AND_SYSTEM_SMTP | 9 | `id`, `host`, `port`, `user`, `password_enc`, `from_addr` … |
+| `user` | M0001:IDENTITY | 17 | `id`, `username`, `display_name`, `password_json`, `must_change_password`, `is_superadmin` … |
+| `user_email_token` | M0049:EMAIL_TOKENS_AND_SYSTEM_SMTP | 9 | `id`, `user_id`, `email_snapshot`, `purpose`, `token_hash`, `created_at` … |
 | `user_global_role` | M0041:RBAC_SEPARATION | 5 | `user_id`, `role_code`, `granted_by`, `granted_at`, `updated_at` |
 | `user_mfa_factor` | M0040:MFA_IDENTITY | 10 | `user_id`, `state`, `secret_enc`, `pending_secret_enc`, `created_at`, `activated_at` … |
 | `zk_metrics` | M0022:FLINK_CDC | 5 | `id`, `scope`, `node_id`, `collected_at`, `metrics_json` |
@@ -762,6 +764,8 @@
 | `sync_check_last_error` | TEXT |
 | `llm_model_id` | TEXT |
 | `wecom_webhook_enc` | TEXT |
+| `enabled_modules_json` | TEXT |
+| `notify_scenes_json` | TEXT |
 
 #### `rocketmq_check`
 
@@ -939,6 +943,22 @@
 | `value_text` | TEXT |
 | `value_at` | TEXT |
 | `notified_at` | TEXT |
+| `read_at` | TEXT |
+| `archived` | INTEGER |
+
+#### `system_smtp`
+
+| 列 | 类型 |
+| --- | --- |
+| `id` | TEXT |
+| `host` | TEXT |
+| `port` | INTEGER |
+| `user` | TEXT |
+| `password_enc` | TEXT |
+| `from_addr` | TEXT |
+| `use_tls` | INTEGER |
+| `enabled` | INTEGER |
+| `updated_at` | TEXT |
 
 #### `user`
 
@@ -959,6 +979,22 @@
 | `mfa_failed_attempts` | INTEGER |
 | `mfa_locked_until` | TEXT |
 | `credential_version` | INTEGER |
+| `email` | TEXT |
+| `email_verified_at` | TEXT |
+
+#### `user_email_token`
+
+| 列 | 类型 |
+| --- | --- |
+| `id` | TEXT |
+| `user_id` | TEXT |
+| `email_snapshot` | TEXT |
+| `purpose` | TEXT |
+| `token_hash` | TEXT |
+| `created_at` | TEXT |
+| `expires_at` | TEXT |
+| `consumed_at` | TEXT |
+| `ip` | TEXT |
 
 #### `user_global_role`
 
@@ -994,4 +1030,3 @@
 | `node_id` | TEXT |
 | `collected_at` | TEXT |
 | `metrics_json` | TEXT |
-

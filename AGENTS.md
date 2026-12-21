@@ -19,7 +19,7 @@
 | 子文档 | 内容 |
 | --- | --- |
 | [`docs/dev/architecture.md`](docs/dev/architecture.md) | 分层与**模块清单**（§3 全文）、路由注册顺序、五条跨切约定 |
-| [`docs/dev/reference/README.md`](docs/dev/reference/README.md) | **代码参考总入口**（生成物）：架构分层 / 8 个包 / 210 条路由 / 57 张表 / 4 条主链路 / 交互图谱 `graph/graph.html`；`scripts/docsgen/` 生成 + `verify.py` 校验。**数字以 `extract.py` 产出为准**（它按装饰器 AST 数路由、按"跑完全部迁移后的内存库 PRAGMA"数表，比 grep DDL / 正则数装饰器更准） |
+| [`docs/dev/reference/README.md`](docs/dev/reference/README.md) | **代码参考总入口**（生成物）：架构分层 / 8 个包 / 225 条路由 / 59 张表 / 4 条主链路 / 交互图谱 `graph/graph.html`；`scripts/docsgen/` 生成 + `verify.py` 校验。**数字以 `extract.py` 产出为准**（它按装饰器 AST 数路由、按"跑完全部迁移后的内存库 PRAGMA"数表，比 grep DDL / 正则数装饰器更准） |
 | [`docs/dev/agent-notes/`](docs/dev/agent-notes/) | **代理常读约定的明细下沉**：服务端能力清单、指标不变量、AOCI 协议、常用命令；AGENTS 只留规则与指针 | 按需查 |
 | [`docs/dev/testing.md`](docs/dev/testing.md) | 测试怎么写、假驱动模式、报告断言、离屏冒烟 |
 | [`docs/dev/browser-testing.md`](docs/dev/browser-testing.md) | 浏览器自动化车道（**opt-in**）：真 Chromium + 真 uvicorn、四条硬约束、踩坑清单 |
@@ -39,13 +39,13 @@
 | [`docs/designs/2026-11-13-cert-expiry-alerting-design.md`](docs/designs/2026-11-13-cert-expiry-alerting-design.md) | HTTPS 证书剩余天数接入主动告警与时序：30/7 阈值、外科式跳过、`http_target` 时序 scope |
 | [`docs/designs/2026-11-20-project-nav-grouping-design.md`](docs/designs/2026-11-20-project-nav-grouping-design.md) | **项目二级导航两行分组**（4 组 16 入口）：归属权威表、**新入口先归组再落位**、非当前组 tab 行 `hidden` 但必须渲染（守卫从 nav 块数 href）、零 JS |
 | [`docs/designs/2026-12-04-sidebar-nav-grouping-design.md`](docs/designs/2026-12-04-sidebar-nav-grouping-design.md) | **侧栏一级导航分组**（组 = 全局职责）：`web/nav.py` 是唯一声明表、可见性只看能力、空组不渲染、**单组不渲染标题**（普通用户视觉不变）；「关于 IIMS」移出主导航进内容页页脚 |
-| [`docs/plans/2026-11-18-llm-aiops-planning.md`](docs/plans/2026-11-18-llm-aiops-planning.md) | 大模型接入 + 运维知识库调研规划稿：商业/开源调研 / S1-S7 场景评估 / D1-D9 决策点（D1 已拍板立项） |
+| [`docs/_archive/2026-12-21-process/plans/2026-11-18-llm-aiops-planning.md`](docs/_archive/2026-12-21-process/plans/2026-11-18-llm-aiops-planning.md) | 大模型接入 + 运维知识库调研规划稿：商业/开源调研 / S1-S7 场景评估 / D1-D9 决策点（D1 已拍板立项） |
 | [`docs/designs/2026-11-19-llm-aiops-gateway-design.md`](docs/designs/2026-11-19-llm-aiops-gateway-design.md) | 大模型 AI 解读设计规格（近期档已实现）：gateway / 两档脱敏 / 0034 缓存 / S1 烘进报告 / S2 页面点按 |
 | [`docs/designs/2026-11-22-llm-provider-settings-design.md`](docs/designs/2026-11-22-llm-provider-settings-design.md) | **大模型供应商界面配置**设计规格（0038 迁移，已实现）：多供应商 / 模型清单两表、`resolve_config` 四级装配（页面优先 env 兜底）、Anthropic Messages 适配、全局密文 AAD、模型设置页与项目卡片 |
 | [`docs/designs/2026-12-01-mfa-identity-design.md`](docs/designs/2026-12-01-mfa-identity-design.md) | **组合鉴别（M1）**设计规格（0040 迁移，已实现）：状态机 / 受限登录态不是会话 / 两级失败计数 / 时间步防重放 / 用户维度 AAD / 一次性绑定许可 / 恢复码 |
 | [`docs/designs/2026-12-01-rbac-separation-design.md`](docs/designs/2026-12-01-rbac-separation-design.md) | **职责分离（M2）**设计规格（0041 迁移）：三类全局职责与 11 项能力 / 一人一职责 / 审批框架（24h、参数绑定、幂等）/ 5 分钟再鉴别 / 最小管理投影与导入边界 / 旧超管迁移与离线条目 |
 | [`docs/designs/2026-12-08-slow-sql-three-dimension-alert-design.md`](docs/designs/2026-12-08-slow-sql-three-dimension-alert-design.md) | **慢 SQL 四维告警**（方案 C + 速率）：规模 / 严重度 / 趋势 / 速率四指标、严重度阈值派生自展示分档（1s/5s）、突增档 1/3 与速率档 60/600 新字面量、同实例合并一封邮件、快照只挂 `slow_sql_count`；MySQL 严重度只在本轮刷新峰值时产出（累计值不可直接用）、Doris 用窗口值不套该过滤；**速率分母 = 上次巡检间隔**（`inspection_runs.previous_started_at` 单源），Doris 分子用采集侧 `window_count`、MySQL 用累计 count 差分 |
-| [`docs/plans/2026-11-13-v1.2-roadmap-planning.md`](docs/plans/2026-11-13-v1.2-roadmap-planning.md) | v1.2+ 路线图规划稿：事实底座 / 强化与新功能提案 / 三档路线 / 决策点 D1-D5（**待拍板**） |
+| [`docs/_archive/2026-12-21-process/plans/2026-11-13-v1.2-roadmap-planning.md`](docs/_archive/2026-12-21-process/plans/2026-11-13-v1.2-roadmap-planning.md) | v1.2+ 路线图规划稿：事实底座 / 强化与新功能提案 / 三档路线 / 决策点 D1-D5（**待拍板**） |
 
 > **仓库形态**：2.0.0 起只保留服务端，唯一入口是 `iims-server`。v0.x / v1.0 的过程稿与验收稿已归档至 `docs/_archive/v1.0/`，当前事实只认本表及代码。
 
@@ -311,32 +311,31 @@ git add -A && git commit -m "…" && git pushboth           # 双仓齐推；只
 | 子目录 | 分类标准 | 典型文件名特征 |
 |---|---|---|
 | [`docs/designs/`](docs/designs/) | **设计文档**：方案已定稿或已实现的实施设计规格，定义"做什么 + 为什么" | 文件名含 `-design.md`，标题为"设计（规格）"；评估稿用 `-assessment.md` |
-| [`docs/plans/`](docs/plans/) | **规划 / 实施计划 / 执行报告**：方案发散与取舍分析（头脑风暴稿）、分阶段实施计划、执行 / 核对报告 | 文件名含 `-planning.md` / `-plan.md` / `-report.md` |
-| [`docs/prompts/`](docs/prompts/) | **提示词（prompt）**：供 AI 代理 / 专家 / 自动化复用的提示词文本，**生成的 prompt 默认保存在此目录** | 文件名含 `-prompt.md` |
 | [`docs/dev/`](docs/dev/) | **开发者文档**：架构、测试、踩坑、运维与部署（入口 `architecture.md`） | 主题命名 |
 | [`docs/dev/reference/`](docs/dev/reference/) | **代码参考**：由源码与迁移机械抽取 + 本地模型撰写的现状文档（架构 / 模块 / 接口 / 数据 / 流程），**生成物，不手写** | 组名目录：`architecture` `modules` `api` `data` `flows` |
 | [`docs/user-guide/`](docs/user-guide/) | **用户手册**：面向最终用户的操作指南（`user-manual.md` 为唯一现行权威；截图、样式在 `assets/`；HTML 渲染版由 `scripts/build_manual_html.py` 生成，勿手改） | `user-manual.md` 及 `assets/` |
-| [`docs/poc/`](docs/poc/) | **PoC 现场证据**：一次性实测的报告、问答原文、业务流程样例与复现脚本；**不代表当前事实**，只用于追查结论依据（配置已迁至 [`deploy/kb/`](deploy/kb/README.md)，可重建的生成物在 `$HOME/.iims-poc/`，不入库） | 文件名含"报告"/"说明"/"样例" |
-| [`docs/assets/`](docs/assets/) | **非 Markdown 资产**：建库脚本、建表授权 SQL、公开排除清单等二进制/配置文件；不按"文档类型"硬塞进 designs/plans | `.sql` / `.yml` / `.json` |
-| [`docs/_archive/`](docs/_archive/) | **历史归档**：仅供追溯，不代表当前事实；含 `v1.0/`、`orphans-2026-12/`（无人引用的文档）、`v1.0/user-guide-html/`（旧口径 HTML） | — |
+| [`docs/assets/`](docs/assets/) | **非 Markdown 资产**：建库脚本、建表授权 SQL、公开排除清单等二进制/配置文件；不按"文档类型"硬塞进 designs/ | `.sql` / `.yml` / `.json` |
+| [`docs/_archive/`](docs/_archive/) | **历史归档（只读）**：仅供追溯，不代表当前事实，**禁止新增文件**；含 `v1.0/`、`orphans-2026-12/`（无人引用的文档）、`v1.0/user-guide-html/`（旧口径 HTML）、`2026-12-21-process/`（plans 过程稿 / prompts 提示词 / poc PoC 证据，只读历史区，含内网信息禁止外发） | — |
 
 **已撤销的分类**（2026-11-23 重构，不要再往这些路径放文件）：`docs/reference/`、`docs/req/`、
 `docs/ui/`、`docs/superpowers/`、`docs/exports/`、`docs/workbench/`。
 
 **新增文档的分类规则**：
 - 标题含"设计"或文件名含 `-design` → `docs/designs/`
-- 标题含"计划"/"规划"/"报告"或文件名含 `-plan` / `-planning` / `-report` → `docs/plans/`
-- **生成的 prompt（提示词）→ `docs/prompts/`**（默认保存位置；即使内容涉及规划，prompt 本体也归入此处，被引用方仍留在各自目录）
+- **过程稿（规划 / 实施计划 / 执行报告）、生成的 prompt（提示词）、一次性的 PoC / 实测证据默认不入库**：
+  正式结论沉淀进 `docs/designs/` 或 `docs/dev/`，过程本体留在本地（`.planning/` 等已 gitignore 的本机目录）；
+  确需入库**先请示仓库主人**再定落点——`docs/_archive/` 是只读历史区，**禁止当新文档落点**
+  （历史区里的 `2026-12-21-process/plans|prompts|poc/` 三目录已随 2026-12-21 归档冻结）。
 - 面向用户的操作手册 / 样例数据 → `docs/user-guide/`（图片、样式、JSON 等归 `assets/`）
 - **非 Markdown 的脚本 / 配置 / 数据样本**（建库 SQL、排除清单 yml 等）→ `docs/assets/`；不要塞进按文档类型分类的目录
-- **一次性的 PoC / 实测证据**（不代表当前事实、不承担规范作用）→ `docs/poc/`；能沉淀成规范的另写进 `docs/dev/` 或 `docs/designs/`
 - 开发约定 / 运维口径 → `docs/dev/`
 - **代码现状参考（自动生成）→ `docs/dev/reference/<组>/`**：走 `scripts/docsgen/`，不要手写同名文档；
   改完代码按 [`docs/dev/reference/README.md`](docs/dev/reference/README.md) §三 重跑对应组并跑 `verify.py`
 - 失效文档**归档不删除**：移 `docs/_archive/` 并在 `docs/_archive/README.md` 登记一句去向
 
-**公开仓口径**：`plans/`、`prompts/`、`_archive/` 整目录及全部含内部信息的文件不进公开仓，
-排除清单见 `docs/assets/2026-11-23-public-exclusions.yml`（内部文档，orphan 公开分支生成时消费）。
+**公开仓口径**：`_archive/` 整目录（含 `2026-12-21-process/` 的 plans / prompts / poc 过程稿）及全部
+含内部信息的文件不进公开仓，排除清单见 `docs/assets/2026-11-23-public-exclusions.yml`
+（公开保留区文档，orphan 公开分支生成时消费）。
 提交文档改动前可跑 `python3 scripts/check_doc_links.py` 校验相对链接（范围与口径见脚本头注释）。
 
 ### 8.2 文档同步原则

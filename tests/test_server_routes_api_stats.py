@@ -83,7 +83,7 @@ def viewer_client(server_client, login, server_user, project):
     return server_client
 
 
-#: 生产对账锚点的子集（形态与 docs/prompts/2026-11-17-api-call-stats-prompt.md 一致）。
+#: 生产对账锚点的子集（形态与 docs/_archive/2026-12-21-process/prompts/2026-11-17-api-call-stats-prompt.md 一致）。
 _SEEDED_CALL_ROWS = [
     {"api": "/public/jobExecuteRecord/updateStatus", "source": "demo-job",
      "call_cnt": 114371, "avg_ms": 40.5, "p95_ms": 140.0, "err_cnt": 0, "failure_cnt": 0},

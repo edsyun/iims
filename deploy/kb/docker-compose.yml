@@ -8,7 +8,7 @@
 #      路径一变就是另一套索引，所以这里硬编码，不接受覆盖。
 #   2. 密钥与端点只经 ./.kb-runtime/runtime.env 注入（600 权限、不入库、由 scripts/up.sh 生成）。
 #      不要加 `OPENAI_API_KEY: ${...}` 这类 environment 项：镜像 start.sh 里的
-#      `export $(grep ...)` 会把值打进容器日志（PoC 实测踩过，见 docs/poc/PoC-实测报告.md §7.4）。
+#      `export $(grep ...)` 会把值打进容器日志（PoC 实测踩过，见 docs/_archive/2026-12-21-process/poc/PoC-实测报告.md §7.4）。
 #   3. 每个 KB_* 变量都必须在这里显式引用，否则 .env 里写了也静默无效
 #      （与根目录 docker-compose.yml 的同一个坑）。
 

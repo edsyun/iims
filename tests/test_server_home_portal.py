@@ -1,5 +1,5 @@
 # tests/test_server_home_portal.py
-"""首页门户化（2026-11-21，提示词 docs/prompts/2026-11-21-home-portal-prompt.md）。
+"""首页门户化（2026-11-21，提示词 docs/_archive/2026-12-21-process/prompts/2026-11-21-home-portal-prompt.md）。
 
 覆盖五层：
 

@@ -72,4 +72,3 @@
 | GET | `/projects/{project_id}/slow-sql/audit.json` | `slow_sql_audit_json` | — | 实时审计 JSON（与页面同一套状态判定，便于脚本/告警取数）。 |
 | GET | `/projects/{project_id}/slow-sql/{instance_id}.json` | `slow_sql_detail_json` | — | 单实例历史明细 JSON API。 |
 | GET | `/projects/{project_id}/slow-sql/{instance_id}` | `slow_sql_detail_page` | — | 单实例历史明细页面。 |
-

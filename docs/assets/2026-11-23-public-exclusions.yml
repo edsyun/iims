@@ -1,18 +1,18 @@
 # 公开仓排除清单 —— 供 orphan 公开分支生成（提示词 3）直接消费。
-# 本文件自身位于 docs/plans/（整目录排除区），不会出现在公开仓。
+# 本文件自身位于公开保留区 docs/assets/（随公开分支携带），供生成流程读取。
 # 口径：客户授权暂无 → 最严（2026-11-23 拍板）。
-# 2026-11-23 第二批文档面脱敏完成后：原逐文件排除的 20 个文档已全部脱敏转公开保留，
-# 当前仅剩「整目录排除 + 截图待核验」两类。
-version: "2026-11-23"
+# 2026-11-23 第二批文档面脱敏完成后：原逐文件排除的 20 个文档已全部脱敏转公开保留。
+# 2026-12-21 过程稿整体归档：docs/plans/、docs/prompts/、docs/poc/ 三目录已撤销并
+# 迁入 docs/_archive/2026-12-21-process/{plans,prompts,poc}/，整目录排除项随之收敛为
+# docs/_archive/（其下含归档过程稿，边界不放宽）。
+version: "2026-12-21"
 
-# 整目录排除：内部工作过程区，开源开发者不需要也不应看到
+# 整目录排除：内部工作区与历史归档，开源开发者不需要也不应看到
 exclude_dirs:
-  - docs/plans/       # 规划与执行过程稿（含本清单）
-  - docs/prompts/     # AI 提示词（含内网检索模式）
-  - docs/_archive/    # 历史归档
+  - docs/_archive/    # 历史归档（含 2026-12-21-process/ 的 plans 过程稿 / prompts 提示词 / poc PoC 证据，含内网信息）
 
 # 逐文件排除：无（第二批脱敏已把原 20 个文件全部转入公开保留；
-# 明细见 docs/plans/2026-11-23-desensitize-execution-report.md §第二批）
+# 明细见 docs/_archive/2026-12-21-process/plans/2026-11-23-desensitize-execution-report.md §第二批）
 exclude_files: []
 
 # 目录级待核验：逐张人工核验（提示词 2 E）通过前不公开
@@ -21,4 +21,4 @@ exclude_dirs_review:
 
 # 仓库根部的连带处理
 root_notes:
-  - docs/README.md 的 plans/ prompts/ _archive/ 三行在公开分支生成时删除（提示词 3）
+  - docs/README.md 的 _archive/ 一行在公开分支生成时删除（提示词 3）

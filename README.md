@@ -272,7 +272,7 @@ deploy/kb/scripts/reindex.sh               # 代码变更后重建索引
 ```
 
 原理、坑与演进路径见 [`docs/dev/kb-index.md`](docs/dev/kb-index.md)；实测证据与质量边界
-（含"阈值已定义 ≠ 已生效"这类偏差）见 [`docs/poc/`](docs/poc/)。
+（含"阈值已定义 ≠ 已生效"这类偏差）见 [`docs/_archive/2026-12-21-process/poc/`](docs/_archive/2026-12-21-process/poc/)。
 
 **Docker 部署**：
 
