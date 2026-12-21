@@ -326,6 +326,7 @@ git add -A && git commit -m "…" && git pushboth           # 双仓齐推；只
   正式结论沉淀进 `docs/designs/` 或 `docs/dev/`，过程本体留在本地（`.planning/` 等已 gitignore 的本机目录）；
   确需入库**先请示仓库主人**再定落点——`docs/_archive/` 是只读历史区，**禁止当新文档落点**
   （历史区里的 `2026-12-21-process/plans|prompts|poc/` 三目录已随 2026-12-21 归档冻结）。
+  **搬迁既有失效文档到归档不算新增**（属归档不删除范畴），但**不得向归档目录新增过程稿**。
 - 面向用户的操作手册 / 样例数据 → `docs/user-guide/`（图片、样式、JSON 等归 `assets/`）
 - **非 Markdown 的脚本 / 配置 / 数据样本**（建库 SQL、排除清单 yml 等）→ `docs/assets/`；不要塞进按文档类型分类的目录
 - 开发约定 / 运维口径 → `docs/dev/`
