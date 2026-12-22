@@ -108,6 +108,16 @@ def set(conn: sqlite3.Connection, key: str, value: str) -> None:
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (key, str(value)),
         )
+    if key.startswith("password_"):
+        # 密码策略变更后作废登录陪跑的假记录缓存（``auth._dummy_record`` 固化的是
+        # 首建时的 PBKDF2 迭代数，强度档位调整后必须重建才能与真实校验等时，
+        # 见 auth.reset_decoy_record_cache）。本模块是全局设置的唯一写入口，
+        # 挂在这里覆盖所有调用方；``login_*`` 只影响锁定计数，不涉及派生代价，
+        # 不需要失效。函数内延迟导入避免 dao ↔ auth 的模块级循环依赖
+        # （auth 在模块级 import 本模块）。
+        from ..auth import reset_decoy_record_cache
+
+        reset_decoy_record_cache()
 
 
 def all(conn: sqlite3.Connection) -> dict[str, str]:
