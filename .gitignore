@@ -24,6 +24,8 @@ __pycache__/
 # 需要模板就提交 `.env.example`（只放键名与占位值），不要提交 `.env` 本身。
 .env
 .env.local
+# dfr 构建机（47.115.49.104）凭据文件：曾误入库，2026-12-22 移除跟踪（凭据处置，主人已拍板）
+.env.dfr
 
 # 浏览器车道：测试产物（报告、截图）不应入库。
 # 测试报告由 pytest-html 生成，截图由 capture_manual_screenshots.py 产出。
