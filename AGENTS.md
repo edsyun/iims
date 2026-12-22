@@ -138,7 +138,16 @@ v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一
    遍历 `iims_server/dao/` 下所有模块（`scope.py` 除外——它定义 `Scope` 本身）。
    `INTERNAL` 哨兵只许执行器 / 调度器（S3/S4）引用，路由层不许碰
    （`tests/test_server_scope.py::test_internal_scope_only_referenced_by_allowed_files` 扫全部源码，
-   扫不到文件会响亮失败）。服务端**单 worker + 进程内调度**，**禁止多 worker**（多 worker 会让定时任务重复触发）。
+   扫不到文件会响亮失败）。
+   **已登记的 scope 豁免**（显式 `project_slug: str`、不引入 `Scope`——`Scope` 无 slug 属性，
+   行级过滤由表内 `scope` 列承担；**新增调用方须先在路由侧挂同等能力依赖**，现有兜底是
+   `VIEW_REPORTS` 项目能力依赖）：
+   - `dao/ai_advice.py` 的 `get_cached` 起（连同 `save_advice` / `list_for_run` /
+     `list_for_project`）——调用方 `routes_slow_sql` 的 AI 建议端点已挂 `_REQUIRE_VIEW`
+     （`VIEW_REPORTS`）兜底；
+   - `dao/ai_diagnosis.py` 的 `get_cached` / `save_diagnosis`——调用方 `routes_ai` 的
+     诊断端点已挂 `_REQUIRE_VIEW`（`VIEW_REPORTS`）兜底。
+   服务端**单 worker + 进程内调度**，**禁止多 worker**（多 worker 会让定时任务重复触发）。
 
 ---
 

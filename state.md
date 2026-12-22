@@ -13,7 +13,14 @@
 - **推送 / PR**：功能提交 `f38409ee` 已推到 `github/feat/email-login`，PR [edsyun/iims#14](https://github.com/edsyun/iims/pull/14)（base=`develop`）已创建。
 - **下一步**：等待 PR #14 评审；不合并、不 approve。审查需重点看邮箱兜底的枚举/计时口径与 A3 合入后的计时护栏衔接。
 
-## 上一轮交接 · 2026-12-21（docs 过程稿归档 + 全量代码评审，已提交分支）
+## PR#7 P3 残留小 PR · 2026-12-22（未合并）
+
+- **分支／基线／PR**：`chore/p3-residual` @`58e1c025`，base `origin/develop` @`1e312343`；PR [edsyun/iims#13](https://github.com/edsyun/iims/pull/13)，未合并。
+- **逐项处置**：①重跑 `extract.py` + `graph_html.py`，graph.html 保持 194 节点 / 1012 边并同步 `rate_limit.py=210`、`routes_email.py=878`、dao 38 / 14,530、web 42 / 22,661；②补齐 `clear()` 测试辅助语义与迁移 0050 单事务回滚 / 无反向迁移 / 备份回退注释；③实现 P3-3 性能项——`prune_older_than` 与 `trim_to_max_keys` 增加只读预检、`record_hits` 返回新增键数且仅新键触发封顶，追加已有键不再进封顶写事务。
+- **验证**：全量基线 `1e312343` = 15 failed / 4266 passed / 1 skipped；本分支 = 15 failed / 4269 passed / 1 skipped（失败集合一致，新增 3 条通过）；定向 82 passed；ruff 改动文件通过；`verify.py` = docs 24 / 有问题 0；`check_doc_links.py` = 114 文件零断链；`git diff --check` 干净。
+- **边界**：未改 `.env*`、未跑浏览器车道、未合并；A2（PR#8）尚未合入，因此本环境实测仍是 15 个既有失败。
+
+## 当前工作树交接 · 2026-12-21（docs 过程稿归档 + 全量代码评审，已提交分支）
 
 - **分支**：评审在 `master1` @`a849c50f` 上进行，其树内容与 `develop` @`3b61322f` 逐字节一致（仅 state.md /
   时间线.md 两个交接文件不同）；归档与修正成果已整理为分支 `docs/archive-process-20261221`，原基于
@@ -659,9 +666,8 @@
 
 以下为原交接历史，不代表上述工作树的实时状态。
 
-- **最后更新**：2026-12-22 20:43（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
-- **HEAD / 远端**：`42c5e782`（`origin/develop` = `1e312343`；自动同步于 2026-12-22 17:24）
+- **HEAD / 远端**：`af496c15`（`origin/develop` = `05abb5df`；自动同步于 2026-12-22 17:32）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
 
 ## 一句话现状
