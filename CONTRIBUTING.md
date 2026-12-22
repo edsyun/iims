@@ -66,7 +66,7 @@ python3.11 -m venv .venv311
 - 提交信息用 Conventional Commits（仓库提交历史即样例）：`feat` / `fix` / `docs` /
   `refactor` / `test` / `chore` + 中文一句话描述。
 - 分支流程：Fork 仓库 → 从主干拉特性分支 → 提 PR 回主干。
-- PR 描述模板见 [.gitee/PULL_REQUEST_TEMPLATE.md](.gitee/PULL_REQUEST_TEMPLATE.md)，
+- PR 描述模板见 [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md)，
   核心两项：**测试证据**（贴 pytest 命令与输出）、**影响面自查**
   （是否触碰阈值口径 / 数据库迁移 / 权限边界 / 文档同步）。
 

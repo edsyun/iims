@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [develop, master]
+  pull_request:
+    branches: [develop, master]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[server,test]'
+
+      - name: Offline test suite
+        run: python -m pytest -q
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Version consistency
+        run: python scripts/check_version_consistency.py
+
+      - name: Doc links
+        run: python scripts/check_doc_links.py
+
+      - name: Public placeholders
+        run: python scripts/check_public_placeholders.py
+
+      - name: Open-source readiness gate
+        run: bash scripts/check_opensource_gate.sh

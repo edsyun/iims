@@ -310,4 +310,4 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='YourPass' iims \
 - 行为准则：[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 - 安全问题（勿公开 Issue）：[SECURITY.md](SECURITY.md)
 - 路线图：[ROADMAP.md](ROADMAP.md)
-- Issue / PR 模板：[.gitee/](.gitee/)
+- Issue / PR 模板：[.github/](.github/)
