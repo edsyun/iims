@@ -61,10 +61,19 @@ def _make_db():
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     db.migrate(conn)
-    conn.execute("INSERT OR IGNORE INTO project(slug, name) VALUES ('p1', '项目一')")
+    # inspection_run 有两条外键：project_slug→project(slug) 与
+    # triggered_by→user(username)（迁移 0011 重建后 triggered_by 可空）。
+    # 原夹具两处都不满足：project 行因 NOT NULL 列不全被 INSERT OR IGNORE 静默
+    # 跳过、'test' 用户又不存在，8 例同源炸 FOREIGN KEY constraint failed。
+    # 按其他夹具（test_server_db._insert_project、test_server_slow_sql_api）的
+    # 口径补全 project 整行，triggered_by 干脆省略。
     conn.execute(
-        "INSERT INTO inspection_run(project_slug, kind, triggered_by, started_at, status) "
-        "VALUES ('p1', 'db', 'test', '2026-11-19T10:00:00', 'ok')"
+        "INSERT INTO project(slug, project_id, name, created_at, updated_at) VALUES (?,?,?,?,?)",
+        ("p1", "pid-p1", "项目一", "2026-11-19T10:00:00", "2026-11-19T10:00:00"),
+    )
+    conn.execute(
+        "INSERT INTO inspection_run(project_slug, kind, started_at, status) "
+        "VALUES ('p1', 'db', '2026-11-19T10:00:00', 'ok')"
     )
     conn.commit()
     return conn
