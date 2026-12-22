@@ -7,6 +7,15 @@
 镜像 tag 取 `iims_server/__init__.py` 的 `__version__`；生产机通过 `.env` 的
 `IIMS_IMAGE_REPOSITORY` + `IIMS_VERSION` 拉取对应镜像（见 `docs/dev/prod-release-update.md`）。
 
+## 2.0.3（2026-12-23）
+
+公开仓重新发布版本，基于无历史干净根重建。
+
+### 变更
+
+- 发布包按公开排除清单构建，移除内部 CI 配置、交接文档与过程归档；
+- 镜像源默认改为 Debian / PyPI 官方源，便于外部构建。
+
 ## 2.0.2（2026-12-22）
 
 对应 tag `v2.0.2`、分支 `develop`。含迁移 0049 与一处部署要求变更
