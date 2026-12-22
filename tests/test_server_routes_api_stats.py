@@ -28,10 +28,28 @@ from iims_server.dao import log_api_daily as log_api_daily_dao
 from iims_server.dao import memberships as memberships_dao
 from iims_server.dao import projects as projects_dao
 from iims_server.dao.scope import all_scope
+from iims_server.core import log_view
 from tests.conftest import extract_csrf
 
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
+
+
+@pytest.fixture(autouse=True)
+def _freeze_log_view_today(monkeypatch):
+    """把 ``log_view`` 的「今天」固定在 2026-11-20。
+
+    用例按 2026-11-16 写死聚合日期；``parse_gen_day`` 会把日期夹到
+    ``[今天-30天, 今天]``，不冻结的话真实日期一过窗口断言就会失败。
+    """
+    from datetime import date as _date
+
+    class _FrozenDate(_date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 11, 20)
+
+    monkeypatch.setattr(log_view, "date", _FrozenDate)
 
 
 # ---------------------------------------------------------------- 夹具

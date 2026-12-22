@@ -610,7 +610,7 @@ def test_approvals_page_keeps_active_queue_separate_from_paginated_history(serve
         assert '/admin/approvals/live-request/approve' in page.text
         assert '/admin/approvals/expired-request/approve' not in page.text
         assert extract_csrf(page.text)
-    assert 'href="?page=2"' in first.text
+    assert 'href="?page_size=50&page=2"' in first.text
     assert "历史记录 200" in first.text and "历史记录 000" not in first.text
     assert "历史记录 000" in last.text and "历史记录 200" not in last.text
     assert "较早过期的申请" in last.text

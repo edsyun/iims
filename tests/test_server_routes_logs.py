@@ -30,6 +30,24 @@ from iims_server.web import routes_logs
 from iims_server.core import log_view
 
 
+@pytest.fixture(autouse=True)
+def _freeze_log_view_today(monkeypatch):
+    """把 ``log_view`` 的「今天」固定在 2026-11-20。
+
+    用例里的历史日期（2026-11-13 / 11-19 / 11-20）按当时日期写死；
+    ``parse_gen_day`` 会把日期夹到 ``[今天-30天, 今天]``，不冻结的话
+    真实日期一过 30 天窗口这些断言就会随日期漂移而失败。
+    """
+    from datetime import date as _date
+
+    class _FrozenDate(_date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 11, 20)
+
+    monkeypatch.setattr(log_view, "date", _FrozenDate)
+
+
 # ---------------------------------------------------------------- 夹具
 
 

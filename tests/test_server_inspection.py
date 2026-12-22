@@ -1196,6 +1196,8 @@ def test_route_start_http_redirects_to_run_detail(
     assert page.status_code == 200
     assert f"巡检轮次 #{run_id}" in page.text
     assert route_world["alpha_slug"] in page.text
+    # 等后台执行线程收尾，避免它跨用例写入下一个用例的临时目录（目录占用冲突）
+    assert _wait_done(server_client, run_id)["status"] == "ok"
 
 
 def test_route_start_db_redirects_to_run_detail(
@@ -1282,6 +1284,7 @@ def test_route_outsider_cannot_start_or_read_run(
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
     token = _login(server_client, "alice")
     _, run_id = _start(server_client, route_world["alpha_slug"], "http", token)
+    assert _wait_done(server_client, run_id)["status"] == "ok"
 
     # 换成 bob（只对 p-beta 有 project_admin）
     bob_token = _login(server_client, "bob")
@@ -1328,6 +1331,7 @@ def test_rbac_viewer_can_see_own_run_but_not_others(
     monkeypatch.setattr(executor, "_load_items", lambda slug, kind, conn: [])
     alice_token = _login(server_client, "alice")
     _, own_run = _start(server_client, route_world["alpha_slug"], "http", alice_token)
+    assert _wait_done(server_client, own_run)["status"] == "ok"
 
     viewer_token = _login(server_client, "carol")
     assert viewer_token, "carol 登录失败"   # 换成只读访客，会话随之切换
@@ -1516,6 +1520,8 @@ def test_inspect_form_token_from_the_page_actually_works(
         follow_redirects=False,
     )
     assert resp.status_code == 303, f"页面表单的 token 不生效：{resp.status_code} {resp.text[:120]}"
+    run_id = int(resp.headers["location"].rsplit("/", 1)[-1])
+    assert _wait_done(server_client, run_id)["status"] == "ok"
 
 
 def test_run_detail_page_stop_form_carries_non_empty_csrf(

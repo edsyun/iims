@@ -261,7 +261,7 @@
     <span class="muted">第 {{ page }} / {{ pages }} 页</span>
     {% if page < pages %}<a href="?days={{ days }}&page_size={{ page_size }}&page={{ page + 1 }}">下一页 →</a>{% endif %}
     <label class="muted">每页
-      <select onchange="window.location='?days=' + {{ days | tojson }} + '&page_size=' + this.value + '&page=1'">
+      <select data-days="{{ days }}" onchange="window.location='?days=' + this.dataset.days + '&page_size=' + this.value + '&page=1'">
         <option value="20"{% if page_size == 20 %} selected{% endif %}>20</option>
         <option value="50"{% if page_size == 50 %} selected{% endif %}>50</option>
         <option value="100"{% if page_size == 100 %} selected{% endif %}>100</option>
