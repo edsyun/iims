@@ -3,7 +3,16 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
-## 当前工作树交接 · 2026-12-21（docs 过程稿归档 + 全量代码评审，已提交分支）
+## 当前工作树交接 · 2026-12-22（Issue #6 B8：已核验邮箱登录，待推送/开 PR）
+
+- **分支 / 基线**：`feat/email-login`，按任务指定基于 `origin/develop` @`1e312343`；执行期间远端 develop 前进到 `05abb5df`（A2 合并），本分支保持任务起点，PR 以当前 develop 为 base。
+- **HEAD / 远端**：`1e312343`（`origin/develop` = `05abb5df`；自动同步于 2026-12-22 20:42）
+- **实现**：`auth.authenticate_password` 先用户名精确匹配；未命中且输入含 `@` 时经 `users_dao.get_by_email` 规范化匹配「启用中 + 邮箱已核验」账号。未命中 / 未核验 / 停用走原统一失败 + 一次 PBKDF2 陪跑；邮箱命中密码错走原失败计数。登录页 label 改「用户名或邮箱」；无 schema 迁移，未动 A3 待修的停用提前返回与 `_dummy_record` 缓存。
+- **测试**：新增 `tests/test_server_email_login.py` 4 例 + `test_server_auth.py` 4 例 + `test_server_mfa.py` 1 例；受影响定向合集 152 passed。全量（`python3 -m pytest -q tests/ --ignore=tests/browser`）：任务基线 `1e312343` = 4266 passed / 16 failed / 2 warnings，本分支 = 4275 passed / 16 failed / 2 warnings，失败清单相同（含本机 `test_version` 元数据噪声）；`scripts/check_doc_links.py` 通过。
+- **文档**：用户手册登录节、AGENTS 登录口径、密码重置设计 §2 与生成的 `user-manual.html` 已同步。
+- **下一步**：提交、推送 `feat/email-login` 到 GitHub 并开 base=develop 的 PR；不合并、不 approve。PR 审查需重点看邮箱兜底的枚举/计时口径与 A3 合入后的计时护栏衔接。
+
+## 上一轮交接 · 2026-12-21（docs 过程稿归档 + 全量代码评审，已提交分支）
 
 - **分支**：评审在 `master1` @`a849c50f` 上进行，其树内容与 `develop` @`3b61322f` 逐字节一致（仅 state.md /
   时间线.md 两个交接文件不同）；归档与修正成果已整理为分支 `docs/archive-process-20261221`，原基于

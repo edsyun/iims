@@ -11,6 +11,7 @@ import pytest
 pytest.importorskip("itsdangerous")
 
 from iims_server import auth as server_auth  # noqa: E402
+from iims_server.core import auth as core_auth  # noqa: E402
 from iims_server.dao import settings as settings_dao  # noqa: E402
 from iims_server.dao import users as users_dao  # noqa: E402
 
@@ -109,6 +110,73 @@ def test_authenticate_wrong_password_raises_and_counts(server_conn):
     with pytest.raises(server_auth.InvalidCredentials):
         server_auth.authenticate(server_conn, "alice", "wrong-password")
     assert users_dao.get(server_conn, user.id).failed_attempts == 1
+
+
+def test_authenticate_accepts_verified_email_login(server_conn):
+    """邮箱兜底只在用户名未命中时生效，且按已核验邮箱命中同一账号。"""
+    user = _make_user(server_conn)
+    users_dao.set_email(server_conn, user.id, "alice@example.com")
+    users_dao.mark_email_verified(server_conn, user.id)
+    assert (
+        server_auth.authenticate(
+            server_conn, "  ALICE@EXAMPLE.COM ", "Secret123456"
+        ).id
+        == user.id
+    )
+
+
+def test_authenticate_email_login_requires_verified_email(server_conn):
+    """未核验邮箱不是登录标识：必须回到统一失败，且不推进失败计数。"""
+    user = _make_user(server_conn)
+    users_dao.set_email(server_conn, user.id, "alice@example.com")
+    with pytest.raises(server_auth.InvalidCredentials) as excinfo:
+        server_auth.authenticate(server_conn, "alice@example.com", "Secret123456")
+    assert str(excinfo.value) == "用户名或密码错误"
+    assert users_dao.get(server_conn, user.id).failed_attempts == 0
+
+
+def test_authenticate_verified_email_wrong_password_counts(server_conn):
+    """邮箱命中但密码错，失败计数与用户名登录完全同路。"""
+    user = _make_user(server_conn)
+    users_dao.set_email(server_conn, user.id, "alice@example.com")
+    users_dao.mark_email_verified(server_conn, user.id)
+    with pytest.raises(server_auth.InvalidCredentials) as excinfo:
+        server_auth.authenticate(server_conn, "alice@example.com", "wrong-password")
+    assert str(excinfo.value) == "用户名或密码错误"
+    assert users_dao.get(server_conn, user.id).failed_attempts == 1
+
+
+def test_email_login_failures_each_run_one_password_derivation(server_conn, monkeypatch):
+    """用户名与邮箱都未命中、邮箱未核验、邮箱密码错，都只做一次同代价派生。
+
+    A3（auth 计时护栏）尚未合入；这里先钉调用次数。A3 合入后应把本用例
+    扩展为真实墙钟计时对比，覆盖本条注释引用的场景。
+    """
+    user = _make_user(server_conn)
+    users_dao.set_email(server_conn, user.id, "alice@example.com")
+    original = core_auth.verify_password_record
+    calls: list[str] = []
+
+    def counted(candidate: str, record: dict) -> bool:
+        calls.append(candidate)
+        return original(candidate, record)
+
+    monkeypatch.setattr(core_auth, "verify_password_record", counted)
+    identifiers = (
+        "nobody",
+        "nobody@example.com",
+        "alice@example.com",  # 已绑定但未核验
+    )
+    for identifier in identifiers:
+        with pytest.raises(server_auth.InvalidCredentials):
+            server_auth.authenticate(server_conn, identifier, "wrong-password")
+    assert calls == ["wrong-password"] * len(identifiers)
+
+    users_dao.mark_email_verified(server_conn, user.id)
+    calls.clear()
+    with pytest.raises(server_auth.InvalidCredentials):
+        server_auth.authenticate(server_conn, "alice@example.com", "wrong-password")
+    assert calls == ["wrong-password"]
 
 
 def test_authenticate_locks_after_threshold(server_conn):

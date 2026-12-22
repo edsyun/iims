@@ -171,6 +171,29 @@ def test_prepare_mode_unbound_user_still_logs_in_with_password(server_client, se
     assert server_client.get("/me").status_code == 200
 
 
+def test_verified_email_login_still_requires_mfa(
+    server_client, server_app, server_user, server_admin
+):
+    """B8 邮箱登录只替换第一因子标识：已绑定用户仍先进第二因子挑战。"""
+    _set_policy(mfa_mode="enforced")
+    user, password = server_user
+    conn = _conn()
+    try:
+        users_dao.set_email(conn, user.id, "alice@example.com")
+        users_dao.mark_email_verified(conn, user.id)
+    finally:
+        conn.close()
+
+    _bind_user(server_client, server_app[0], user, password, admin=server_admin[0])
+    server_client.cookies.clear()
+
+    resp = _login(server_client, "alice@example.com", password)
+    assert resp.status_code == 303
+    assert resp.headers["location"].endswith("/login/step-up")
+    assert deps.SESSION_COOKIE not in server_client.cookies
+    assert deps.STEPUP_COOKIE in server_client.cookies
+
+
 def test_enforced_mode_unbound_user_cannot_get_session(server_client, server_app, server_user):
     """强制模式 + 从未绑定：只能进绑定流程，**不签发**完整会话（A02 的前半）。"""
     _set_policy(mfa_mode="enforced")

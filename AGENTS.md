@@ -63,7 +63,8 @@ HTTPS 应用、MySQL / Redis / Doris 数据库、Linux 主机与 Flink CDC / Roc
 | 服务端（**唯一形态与入口**） | `iims_server/` | FastAPI + SQLite + 服务端渲染：多用户 / 3 个项目角色（`project_admin`/`operator`/`viewer`）+ 3 类全局职责（`system_admin`/`security_admin`/`audit_admin`，一人至多一个且须他人审批）/ 项目级隔离；可在 Web 上配项目与检查项、导入配置包、配主机与 SSH 凭据并手动采集 OS 指标；指标时序 / 主动告警 / 趋势分析 / 邮件与企微通知 / 告警规则自定义 / 组合鉴别（MFA）|
 
 2.0.0 起桌面 GUI 与独立 CLI 均已移除；原 `iims` 包已整体并入 `iims_server`，仓库只有
-`iims_server` 一个 Python 包与一个可运行入口。
+`iims_server` 一个 Python 包与一个可运行入口。登录标识支持用户名或已核验邮箱
+（邮箱兜底仅认 `enabled=1` 且 `email_verified_at` 非空）。
 
 v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一个报告目录）与**登录门槛**
 （本地密码哈希，不是加密边界；忘记可在数据目录删 `auth.json` 重置）。首次运行先选**数据存储目录**

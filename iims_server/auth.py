@@ -8,6 +8,8 @@
 
 两处安全细节：
 1. 用户不存在时也跑一次 PBKDF2 假校验——否则"响应快 = 用户不存在"就是用户名枚举侧信道；
+   邮箱兜底匹配（issue #6 B8）沿用同一口径：邮箱未命中 / 资格不满足同样陪跑，
+   与"用户不存在"逐字同文案（见 ``authenticate_password``）；
 2. 会话签名密钥由主密钥派生，不直接复用（同一把密钥不跨用途）。
 
 **已知取舍（时间侧信道）**：停用/锁定的账号在 PBKDF2 之前就返回（见 ``authenticate``），
@@ -181,6 +183,29 @@ def _lookup_user(conn: sqlite3.Connection, username: str) -> User | None:
         return None
 
 
+def _lookup_user_by_email(conn: sqlite3.Connection, email: str) -> User | None:
+    """登录的邮箱兜底查找（issue #6 B8）：只认「启用中且邮箱已核验」的账号。
+
+    「启用中且已核验」两项条件与找回密码资格一致（设计 §2）；登录兜底不限制
+    高权限账号，找回密码的高权限排除仍只作用于匿名重置链路。
+    邮箱已绑定但**未核验**、或账号**已停用**的，一律当作"无此用户"返回 ``None``——
+    调用方随后走的就是统一失败路径（同文案 + 同陪跑），不给枚举者
+    "该邮箱存在账号"的任何可区分信号（停用账号用邮箱登录**不会**答「账号已停用」，
+    否则文案本身就成了邮箱枚举 oracle）。
+
+    复用 ``users_dao.get_by_email``（规范化后等值查询，命中多行由库层
+    ``idx_user_email`` 唯一索引兜底，应用层不查重）；与 :func:`_lookup_user` 同样
+    只吞 ``ValueError``，``sqlite3.Error`` 照常冒泡。
+    """
+    try:
+        user = users_dao.get_by_email(conn, email)
+    except ValueError:
+        return None
+    if user is None or not user.enabled or not user.email_verified_at:
+        return None
+    return user
+
+
 def decoy_password_derivation(candidate: str = "") -> None:
     """跑一次与真实密码校验**同代价**的 PBKDF2"陪跑"（结果丢弃）。
 
@@ -207,10 +232,20 @@ def authenticate_password(
     （还记 last_login_at）。密码失败仍走同一个 ``register_failure``，所以
     "密码错误 5 次锁定"的行为逐字不变。
 
+    **登录标识**（issue #6 B8）：先按用户名精确匹配（现状不变）；未命中且输入形如
+    邮箱（含 ``@``）时，按规范化邮箱在「启用中且邮箱已核验」的账号里兜底匹配
+    （见 :func:`_lookup_user_by_email`）。邮箱命中后，锁定 / 密码校验 / 失败计数
+    与用户名登录走同一批后续分支；未命中、未核验或已停用则回到"用户不存在"的
+    统一失败路径（同文案 + 一次同代价派生），不新增可区分信号。
+
     锁定判定包含**第二因子锁定**（``User.is_locked`` 同时看两列）：账号因 TOTP 连续错误
     被锁时，掌握密码也不该放行——否则攻击者只要知道密码就能继续试。
     """
     user = _lookup_user(conn, username)
+    if user is None and "@" in username:
+        # 邮箱兜底：用户名规则（USERNAME_PATTERN）不允许 @，含 @ 的输入必然在
+        # 用户名上未命中，这里才查邮箱——顺序保证"用户名优先"的现状不变。
+        user = _lookup_user_by_email(conn, username)
     if user is None:
         # 陪跑一次同代价的派生，避免"响应快 = 用户不存在"
         core_auth.verify_password_record(password or "", _dummy_record())
