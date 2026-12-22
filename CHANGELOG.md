@@ -3,14 +3,14 @@
 面向使用者的版本变更要点；完整提交历史见 `git log`，特性口径以 `docs/designs/` 各设计稿为准。
 版本号唯一来源是 `iims_server/__init__.py` 的 `__version__`（AGENTS.md §2 第 7 条）。
 
-发布机制：以 `vX.Y.Z` tag 触发 Forgejo Actions，生成 sdist、wheel 与容器镜像；
-生产机通过 `.env` 的 `IIMS_IMAGE_REPOSITORY` + `IIMS_VERSION` 拉取对应镜像
-（见 `docs/dev/prod-release-update.md`）。
+发布机制：GitLab CI（`.gitlab-ci.yml`）在 master 分支推送时构建并推送容器镜像，
+镜像 tag 取 `iims_server/__init__.py` 的 `__version__`；生产机通过 `.env` 的
+`IIMS_IMAGE_REPOSITORY` + `IIMS_VERSION` 拉取对应镜像（见 `docs/dev/prod-release-update.md`）。
 
-## 2.1.0（未发布）
+## 2.0.2（2026-12-22）
 
-未发布（分支 `xingchang.zhang/iims-password-reset-email`，本地提交）。含迁移 0049
-与一处部署要求变更（`IIMS_BASE_URL` 影响面扩大），升级前请备份。
+对应 tag `v2.0.2`、分支 `develop`。含迁移 0049 与一处部署要求变更
+（`IIMS_BASE_URL` 影响面扩大），升级前请备份。
 
 ### 新增
 
@@ -25,6 +25,11 @@
 - **系统级邮件通道**（侧栏「邮件通道」`/settings/system-smtp`，仅系统管理员）：系统 SMTP
   的配置与测试发送，供密码重置 / 邮箱核验邮件使用，独立于各项目的告警邮件配置。
   密码加密存储（AAD 绑 `system:smtp`）、永不回显；测试发送失败也留审计记录。
+- **告警详情补全慢 SQL 语句详情**：告警详情页展示慢 SQL 完整语句，并接入
+  `events_statements_history_long` 回查原文，无需再登库手工取证。
+- **GitLab CI 镜像构建**：新增 `.gitlab-ci.yml`——master 分支推送即构建 linux/amd64
+  镜像并推送 `docker.tcc-cloud.com/psp/iims:<版本>`（版本取自 `__version__`），
+  非 master 分支以 `<版本>-<短SHA>` 为 tag，替代原 Forgejo Actions 车道。
 
 ### 变更
 
@@ -42,6 +47,12 @@
   （无效令牌 / 策略不符等）计入限流；**任何一次改密**（/me 改密、首登改密、管理员重置、
   邮件自助重置）都会使该用户在途的密码重置与邮箱验证链接全部失效；未核验邮箱不再永久
   占用——他人完成核验时原占用记录被清除。
+- **UI 主题改造**：全站界面主题优化——深色主题补强（navy 系文字色覆盖、
+  `alert_detail` 缺失令牌补齐）与「去 AI 味」样式改造（实色 navy 强调、内联 SVG
+  图标、KPI 状态色条）。
+- **文档过程稿归档**：`docs/plans/`、`docs/prompts/`、`docs/poc/` 过程稿整体移入
+  `docs/_archive/2026-12-21-process/`（历史区只读、禁止新增），公开仓排除口径同步
+  收紧为 `_archive/` 整目录排除。
 
 ### 部署要求
 
