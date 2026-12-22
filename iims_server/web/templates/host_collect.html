@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{# 有主机在等上报 ⇒ 每 15 秒自动刷新，等它把数据送回来；平时不渲染，免得每次打开都自己跳。 #}
+{% block head_extra %}{% if pending %}<meta http-equiv="refresh" content="15">{% endif %}{% endblock %}
+{% block title %}采集主机指标 · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>采集主机指标</h1>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
+
+<section class="card">
+  <h2>SSH 凭据</h2>
+  <p>
+    状态：
+    {% if credential.readable and credential.configured %}<span class="status-pill status-ok">已设置</span>
+    {# 部分字段坏掉但采集仍能跑：露出原因，但不改口说"不可读"（与列表页同口径）。 #}
+    {% if credential.reason %}<span class="warn-text">（{{ credential.reason }}）</span>{% endif %}
+    {% elif not credential.configured %}<span class="status-pill">未设置</span>
+    {% else %}<span class="status-pill status-fail">{{ credential.label }}</span>
+    {% endif %}
+    {% if credential.configured %}· 用户名 <span class="mono">{{ credential.username }}</span>{% endif %}
+  </p>
+  {% if not credential.configured or not credential.readable %}
+  <p class="muted">
+    请先在<a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">主机巡检页</a>配置可读的 SSH 凭据，
+    否则采集无法开始（这里不会带着空密码去连主机）。
+  </p>
+  {% endif %}
+</section>
+
+{% if outcomes %}
+<section class="card">
+  <h2>本轮结果</h2>
+  <table class="table compact">
+    <thead>
+      <tr><th>主机</th><th>结果</th><th>已保存指标</th><th>说明</th></tr>
+    </thead>
+    <tbody>
+      {% for item in outcomes %}
+      <tr>
+        <td class="mono">{{ item.ip }}</td>
+        <td>{% if item.ok %}<span class="status-pill status-ok">成功</span>{% else %}<span class="status-pill status-fail">失败</span>{% endif %}</td>
+        <td class="mono">{{ item.metrics_saved }}</td>
+        <td class="muted">{{ item.error or '全部指标已保存' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if pending %}
+<section class="card">
+  <h2>待上报（{{ pending | length }} 台）</h2>
+  <p class="muted">这些主机是「上报」模式：服务端已下发采集请求，等主机下一次心跳（最迟 1 分钟）
+    把数据送回来。本页每 15 秒自动刷新。</p>
+  <table class="table compact">
+    <thead><tr><th>IP</th><th>来源</th><th>下发时间</th><th>最迟响应</th></tr></thead>
+    <tbody>
+      {% for item in pending %}
+      <tr>
+        <td class="mono">{{ item.ip }}</td>
+        <td><span class="tag tag-muted">{{ item.kind }}</span></td>
+        <td class="mono">{{ item.requested_at | format_datetime }}</td>
+        <td class="mono">{{ item.expires_at | format_datetime }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+<section class="card">
+  <h2>选择主机（{{ total }}）</h2>
+  {# 只列启用主机 ⇒ 少的那几台必须**说出来**，否则用户只会觉得"主机丢了" #}
+  {% if skipped %}
+  <p class="muted">{{ skipped }} 台已停用，已跳过（如需采集请先在
+    <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">主机巡检</a>启用）。</p>
+  {% endif %}
+  {% if rows %}
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/collect' }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <table class="table compact">
+      <thead>
+        <tr><th>选择</th><th>IP</th><th>类型</th><th>环境</th><th>状态</th></tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>
+          <td><input type="checkbox" name="ip" value="{{ row.ip }}"
+                     {% if row.ip in selected or not selected %}checked{% endif %}
+                     aria-label="选择 {{ row.ip }}"></td>
+          <td class="mono">{{ row.ip }}</td>
+          <td>{{ row.type }}</td>
+          <td><span class="tag tag-muted">{{ row.environment }}</span></td>
+          <td>
+            {% if row.status.kind == 'bad' %}<span class="status-pill status-fail">{{ row.status.label }}</span>
+            {% elif row.status.kind == 'warn' %}<span class="status-pill status-warn">{{ row.status.label }}</span>
+            {% elif row.status.kind == 'ok' %}<span class="status-pill status-ok">{{ row.status.label }}</span>
+            {% else %}<span class="status-pill">{{ row.status.label }}</span>{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p class="muted">
+      采集是同步的：连不上的主机在几秒内失败，整轮还有总时间预算上限。
+      没登记过的主机会以「类型=未知」自动建档。
+    </p>
+    <button type="submit" class="btn primary">立即采集</button>
+  </form>
+  {% else %}
+  <p class="muted">还没有主机。<a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">先去添加主机</a>。</p>
+  {% endif %}
+</section>
+{% endblock %}

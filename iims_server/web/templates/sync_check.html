@@ -1,0 +1,298 @@
+{# iims_server/web/templates/sync_check.html
+   数据对账页（项目级）：MySQL → 腾讯云 TDSQL-C（DTS 链路）的每日库侧对账。
+   数据来自夜间跑批写入的 SQLite 结果表（sync_check_run / sync_check_table_result，
+   迁移 0033）——本页只读结果表，首屏零源/目标库查询；「立即对账 / 全表校验和 /
+   探测表清单」是仅有的三个实时连库入口（EDIT_PROJECT + CSRF）。
+
+   硬约束（改模板前先读）：
+   1. **「拿不到」不显示 0**：行数/水位/校验和为 NULL（未执行或失败）时显示「—」；
+   2. **口径脚注不可删**（页面契约，测试逐字钉住）：对账窗口两端内缩 5 分钟、
+      尾部并入下一轮 / 校验和排除浮点列 / 无水位列表只做行数对账 / 水位差是延迟
+      信号（warning）不代表数据丢失；
+   3. verdict 徽标只走既有 .pill 档位（g / warn / err / muted），不发明新样式；
+   4. 站内链接 = `context_path + base_path`；
+   5. 表单/表格只使用全站既有类（`form grid-form` + `label.field` / `label.check`、
+      `table table compact`、`.actions` 操作列、`gauto`+`kpi` 汇总瓦片）——2026-11-19
+      样式对齐后本页零 CSS 新增；水位差列**不许**按数值上色（档位只能来自后端
+      `sync_check.table_verdict`，模板里比阈值就是复刻口径）。 #}
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{% from "_card_icon.html" import card_icon %}
+
+{% macro verdict_pill(verdict) -%}
+{%- if verdict == 'ok' -%}<span class="pill g">一致</span>
+{%- elif verdict == 'fail' -%}<span class="pill err">不一致</span>
+{%- elif verdict == 'warning' -%}<span class="pill warn">延迟/异常</span>
+{%- else -%}<span class="pill muted">不可得</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% block title %}数据对账 · {{ project.name }}{% endblock %}
+
+{% block content %}
+{% set base = (context_path or '') + base_path %}
+
+<h1>数据对账</h1>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
+
+{% if flash %}<div class="alert ok"><p>{{ flash }}</p></div>{% endif %}
+
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">{{ card_icon('clock') }}</div>
+    <h2>每日对账调度</h2>
+    <div class="hint">对账目标日 = 昨天 · 到点不补跑（第二天到点再试） · 默认 03:30（错开 02:30 保留清理 / 03:10 接口跑批）</div>
+  </div>
+  <div class="card-b tight">
+    {% if can_edit %}
+    <form method="post" action="{{ base }}/schedule" class="form grid-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+      <label class="check" style="grid-column: 1 / -1;">
+        <input type="checkbox" name="enabled" value="1"{% if schedule.enabled %} checked{% endif %}> 每日到点自动对账
+      </label>
+      <label class="field"><span>执行时刻</span>
+        <input type="time" name="time" value="{{ schedule.time }}">
+      </label>
+      <div style="grid-column: 1 / -1;">
+        <button type="submit" class="btn primary">保存调度</button>
+      </div>
+    </form>
+    {% else %}
+    <p class="muted">调度{{ '已启用' if schedule.enabled else '未启用' }} · 时刻 {{ schedule.time }}</p>
+    {% endif %}
+    <p class="muted">最近一次跑批：{{ schedule.last_run_at[:19].replace('T', ' ') if schedule.last_run_at else '尚未执行' }}{% if schedule.last_error %}（执行失败：{{ schedule.last_error }}）{% endif %}</p>
+  </div>
+</section>
+
+{% if can_edit %}
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">{{ card_icon('refresh') }}</div>
+    <h2>{{ '编辑链路：' ~ values.name if editing else '新增同步链路' }}</h2>
+    <div class="hint">源 = 本项目已启用的 MySQL 实例；目标 = TDSQL-C（MySQL 协议）。全程只读，绝不写被对账的库。</div>
+  </div>
+  <div class="card-b tight">
+    <form method="post" action="{{ base }}/pairs" class="form grid-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+      <input type="hidden" name="pair_id" value="{{ edit_id }}">
+      <label class="field" style="grid-column: 1 / -1;"><span>链路名称</span>
+        <input type="text" name="name" value="{{ values.name }}" required>
+      </label>
+      <label class="field"><span>源实例</span>
+        <select name="source_instance">
+          <option value="">— 选择实例 —</option>
+          {% for opt in instance_options %}
+          <option value="{{ opt.id }}"{% if opt.id == values.source_instance %} selected{% endif %}>{{ opt.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="field"><span>源库名</span>
+        <input type="text" name="source_database" value="{{ values.source_database }}" placeholder="留空 = 沿用实例配置的库">
+      </label>
+      <label class="field"><span>目标地址</span>
+        <input type="text" name="target_host" value="{{ values.target_host }}" required>
+      </label>
+      <label class="field"><span>目标端口</span>
+        <input type="text" name="target_port" value="{{ values.target_port }}">
+      </label>
+      <label class="field"><span>目标账号</span>
+        <input type="text" name="target_user" value="{{ values.target_user }}">
+      </label>
+      <label class="field"><span>目标口令</span>
+        <input type="password" name="target_password" value="" placeholder="{{ '留空 = 不修改' if editing else 'TDSQL-C 只读账号口令' }}">
+      </label>
+      <label class="field"><span>目标库名</span>
+        <input type="text" name="target_database" value="{{ values.target_database }}" required>
+      </label>
+      <label class="field" style="grid-column: 1 / -1;"><span>表清单（每行：表名,水位列,行数(0/1),校验和(0/1)；水位列留空 = 只做行数对账）</span>
+        <textarea name="tables" rows="6" class="mono" placeholder="# orders,update_time,1,1&#10;# dict_config,,1,0">{{ values.tables }}</textarea>
+      </label>
+      <label class="check" style="grid-column: 1 / -1;">
+        <input type="checkbox" name="enabled" value="1"{% if not editing or edit_enabled %} checked{% endif %}> 启用该链路（参与夜间跑批）
+      </label>
+      <div style="grid-column: 1 / -1;">
+        <button type="submit" class="btn primary">保存链路</button>
+        {% if editing %}<a class="muted" href="{{ base }}">取消编辑（新建另一条）</a>{% endif %}
+      </div>
+    </form>
+    <form method="post" action="{{ base }}/probe" class="form grid-form" style="margin-top: 18px;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+      <label class="field"><span>探测实例</span>
+        <select name="source_instance">
+          <option value="">— 选择实例 —</option>
+          {% for opt in instance_options %}
+          <option value="{{ opt.id }}">{{ opt.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="field"><span>探测库名</span>
+        <input type="text" name="source_database" placeholder="留空 = 沿用实例配置的库">
+      </label>
+      <div style="grid-column: 1 / -1;">
+        <button type="submit" class="btn">探测表清单</button>
+        <span class="muted">只读 information_schema，帮助填写上面的表清单</span>
+      </div>
+    </form>
+  </div>
+</section>
+{% endif %}
+
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">{{ card_icon('arrow-right-left') }}</div>
+    <h2>同步链路</h2>
+    <div class="hint">{{ pairs | length }} 条链路 · 点链路名查看它的最近一轮</div>
+  </div>
+  <div class="card-b">
+    {% if pairs %}
+    <div class="tbl-wrap">
+      <table class="table compact">
+        <thead><tr><th>名称</th><th>源库</th><th>目标</th><th>对账表数</th><th>状态</th><th class="col-actions">操作</th></tr></thead>
+        <tbody>
+          {% for item in pairs %}
+          <tr>
+            <td><a href="{{ base }}?pair={{ item.id }}">{{ item.name }}</a></td>
+            <td>{{ item.source_database or '（沿用实例库）' }}</td>
+            <td><code>{{ item.target }}</code></td>
+            <td>{{ item.tables_count | num }}</td>
+            <td>{% if item.enabled %}<span class="pill g">启用</span>{% else %}<span class="pill muted">停用</span>{% endif %}</td>
+            <td>
+              {% if can_edit %}
+              <div class="actions">
+                <form method="post" action="{{ base }}/run" class="inline-form">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+                  <input type="hidden" name="pair_id" value="{{ item.id }}">
+                  <button type="submit" class="btn">立即对账</button>
+                </form>
+                <a href="{{ base }}?edit={{ item.id }}">编辑</a>
+                <form method="post" action="{{ base }}/pairs/delete" class="inline-form">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+                  <input type="hidden" name="pair_id" value="{{ item.id }}">
+                  <button type="submit" class="linklike danger"
+                          onclick="return confirm('确定删除该同步链路？该链路的历史对账轮次会保留。');">删除</button>
+                </form>
+              </div>
+              {% else %}—{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="section-empty">还没有同步链路：先在上面新增一条（源实例 + 目标库 + 表清单）。</p>
+    {% endif %}
+  </div>
+</section>
+
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">{{ card_icon('flag') }}</div>
+    <h2>对账明细{% if current_run %} · 链路「{{ current_pair_name }}」 · 目标日 {{ '%d-%02d-%02d' | format(current_run.day // 10000, current_run.day % 10000 // 100, current_run.day % 100) }}{% endif %}</h2>
+    <div class="hint">
+      {% if current_run %}
+      {{ current_run.started_at[:19].replace('T', ' ') }}
+      · {{ '夜间跑批' if current_run.sync_check_trigger == 'scheduled' else '手动触发' }}
+      {% if current_run.status == 'ok' %}<span class="pill g">通过</span>
+      {% elif current_run.status == 'fail' %}<span class="pill err">发现差异</span>
+      {% elif current_run.status == 'error' %}<span class="pill err">无法对账</span>
+      {% else %}<span class="pill muted">进行中</span>{% endif %}
+      · fail {{ current_run.table_fail }} / warning {{ current_run.table_warn }} / 共 {{ current_run.table_total }} 表
+      {% if current_run.error %}（{{ current_run.error }}）{% endif %}
+      {% else %}还没有任何对账轮次{% endif %}
+    </div>
+  </div>
+  <div class="card-b">
+    {% if current_run %}
+    <div class="gauto">
+      <div class="kpi c1"><div class="t">对账表数</div>
+        <div class="v">{{ current_run.table_total | num }}</div>
+        <div class="d">链路「{{ current_pair_name }}」本轮覆盖</div></div>
+      <div class="kpi c3"><div class="t">不一致</div>
+        <div class="v">{{ current_run.table_fail | num }}</div>
+        <div class="d">行数或校验和有差异（fail）</div></div>
+      <div class="kpi c4"><div class="t">延迟 / 异常</div>
+        <div class="v">{{ current_run.table_warn | num }}</div>
+        <div class="d">水位差等延迟信号（warning）</div></div>
+      <div class="kpi c2"><div class="t">本轮来源</div>
+        <div class="v">{{ '夜间跑批' if current_run.sync_check_trigger == 'scheduled' else '手动触发' }}</div>
+        <div class="d">完成于 {{ current_run.started_at[:19].replace('T', ' ') }}</div></div>
+    </div>
+    {% endif %}
+    {% if results %}
+    <div class="tbl-wrap">
+      <table class="table compact">
+        <thead><tr><th>表名</th><th>全表行数（源/目标）</th><th>行数差</th><th>窗口行数（源/目标）</th><th>校验和</th><th>水位差（秒）</th><th>结论</th><th>说明</th></tr></thead>
+        <tbody>
+          {% for row in results %}
+          <tr>
+            <td><code>{{ row.table_name }}</code></td>
+            <td>{% if row.source_rows is not none %}{{ row.source_rows | num }} / {{ row.target_rows | num }}{% else %}—{% endif %}</td>
+            <td>{% if row.row_diff is not none %}{{ row.row_diff }}{% else %}—{% endif %}</td>
+            <td>{% if row.source_window_rows is not none %}{{ row.source_window_rows | num }} / {{ row.target_window_rows | num }}{% else %}—{% endif %}</td>
+            <td>{% if row.checksum_match is not none %}<span class="{{ 'ok-text' if row.checksum_match else 'fail-text' }}">{{ '一致' if row.checksum_match else '不一致' }}</span>{% else %}—{% endif %}</td>
+            <td>{% if row.watermark_lag_seconds is not none %}{{ row.watermark_lag_seconds }}{% else %}—{% endif %}</td>
+            <td>{{ verdict_pill(row.verdict) }}</td>
+            <td>{{ row.message or '—' }}{% if row.excluded_columns %}{% if row.message %}；{% endif %}浮点列不参与校验和：{{ row.excluded_columns }}{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="section-empty">{% if current_run %}该轮次没有表级明细。{% else %}到点跑批或点「立即对账」后，这里会显示每张表的对账明细。{% endif %}</p>
+    {% endif %}
+    <p class="muted">口径：对账窗口 = 目标日 [00:00 − 5 分钟, 次日 00:00 − 5 分钟)，尾部 5 分钟并入下一轮（剥离同步延迟，窗口连续不重不漏）；
+    浮点列不参与校验和（FLOAT/DOUBLE，见「说明」列）；无水位列的表只做行数对账；
+    水位差是同步延迟信号（warning），不代表数据丢失——行数与校验和全一致且水位差为 0 才是完整对账通过；
+    适用于 DTS 等任何库级同步链路（DTS 控制台自带的一致性校验与本对账互补）。数据保留 90 天。</p>
+  </div>
+</section>
+
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">{{ card_icon('flag') }}</div>
+    <h2>最近轮次</h2>
+    <div class="hint">{% if history_day %}对账目标日 = <b>{{ history_day }}</b> 的轮次{% else %}跨链路最近 20 轮{% endif %} · 点「明细」查看该轮表级结果</div>
+  </div>
+  <div class="card-b">
+    {# 按对账目标日筛选（day 列 = 对账哪天的数据）；「明细」链接携带 day，翻看单轮时列表保持筛选 #}
+    <form method="get" action="{{ base }}" class="toolbar">
+      <label>对账目标日
+        <input type="date" name="day" value="{{ history_day }}">
+      </label>
+      <button type="submit">筛选</button>
+      {% if history_day %}<a class="btn" href="{{ base }}">全部</a>{% endif %}
+    </form>
+    {% if latest_runs %}
+    <div class="tbl-wrap">
+      <table class="table compact">
+        <thead><tr><th>时间</th><th>链路</th><th>目标日</th><th>触发</th><th>结果</th><th>表数（fail/warn/共）</th><th></th></tr></thead>
+        <tbody>
+          {% for item in latest_runs %}
+          <tr>
+            <td>{{ item.started_at[:19].replace('T', ' ') }}</td>
+            <td>{{ item.pair_name }}</td>
+            <td>{{ '%d-%02d-%02d' | format(item.day // 10000, item.day % 10000 // 100, item.day % 100) }}</td>
+            <td>{{ '夜间' if item.sync_check_trigger == 'scheduled' else '手动' }}</td>
+            <td>
+              {% if item.status == 'ok' %}<span class="pill g">通过</span>
+              {% elif item.status == 'fail' %}<span class="pill err">发现差异</span>
+              {% elif item.status == 'error' %}<span class="pill err">无法对账</span>
+              {% else %}<span class="pill muted">进行中</span>{% endif %}
+            </td>
+            <td>{{ item.table_fail }}/{{ item.table_warn }}/{{ item.table_total }}</td>
+            <td><a href="{{ base }}?run={{ item.id }}{% if history_day %}&day={{ history_day }}{% endif %}">明细</a></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% elif history_day %}
+    <p class="section-empty">该日期没有对账轮次——换一天，或点「全部」看最近 20 轮。</p>
+    {% else %}
+    <p class="section-empty">还没有任何对账轮次。</p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

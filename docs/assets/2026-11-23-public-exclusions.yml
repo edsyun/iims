@@ -1,0 +1,59 @@
+# 公开仓排除清单 —— 供 orphan 公开分支生成（提示词 3）直接消费。
+# 本文件自身位于公开保留区 docs/assets/（随公开分支携带），供生成流程读取。
+# 口径：客户授权暂无 → 最严（2026-11-23 拍板）。
+# 2026-11-23 第二批文档面脱敏完成后：原逐文件排除的 20 个文档已全部脱敏转公开保留。
+# 2026-12-21 过程稿整体归档：docs/plans/、docs/prompts/、docs/poc/ 三目录已撤销并
+# 迁入 docs/_archive/2026-12-21-process/{plans,prompts,poc}/，整目录排除项随之收敛为
+# docs/_archive/（其下含归档过程稿，边界不放宽）。
+# 2026-12-22 .env.dfr 凭据处置（主人已拍板）后收紧：v2.0.2 发布锚点树（efd38658）曾含
+# 根目录 .env.dfr，新增模式排除段，任何 .env 类凭据文件一律不进公开 orphan 分支。
+# 2026-12-22 二轮收窄（P1 审查）：".env*" 会把公开模板 .env.example（仓库根与 deploy/kb/）
+# 一起误伤——README / deploy/kb/README / up.sh / docs/dev/kb-index.md 依赖它进公开分支。
+# 生成流程（提示词 3）不支持否定/例外模式（无 "!.env.example" 的既有消费实现），
+# 故改为逐个列名、只排真正带凭据的形态，靠精确匹配保证模板保留。
+# 2026-12-22 三轮（公开前清理）：新增内部 CI / 交接文档 / deploy/kb 工具链整目录排除；
+# 二轮对 deploy/kb/.env.example 的保留决议随 deploy/kb/ 整体排除而失效（仓库根 .env.example 仍保留）。
+version: "2026-12-22"
+
+# 整目录排除：内部工作区与历史归档，开源开发者不需要也不应看到
+exclude_dirs:
+  - docs/_archive/    # 历史归档（含 2026-12-21-process/ 的 plans 过程稿 / prompts 提示词 / poc PoC 证据，含内网信息）
+  - .forgejo/         # 内部 Forgejo CI 工作流与 Dockerfile（内网 registry、token secret 引用）
+  - .aoci/            # 内部基线（baseline.json 含内部 DDL 库名清单）
+  - deploy/kb/        # 内部 RAG 工具链与本地模型配置（含 compose / 脚本 / 模板 / .env.example）
+
+# 模式排除：.env 类凭据文件（2026-12-22 新增，凭据防线）。
+# 键名语义（P2 补注，供提示词 3 消费时对齐口径）：每条按 fnmatch 匹配相对仓库根的
+# 路径；不带 "/" 的条目同时按 gitignore 口径命中任意层级的同名文件（与 **/ 条目互补，
+# 冗余无妨）。生成流程不支持否定/例外模式，需要保留的文件不得被任何条目命中，
+# 故逐个列名、不用 ".env*" 通配；.env.example（仓库根与 deploy/kb/）是公开模板
+# （只含键名与占位值，.gitignore 明写应当随仓携带），刻意不在排除之列。
+exclude_patterns:
+  - ".env"            # .env 本体（gitignore 口径下含 deploy/kb/.env 等任意层级同名）
+  - ".env.local"      # 本地覆盖变体（.gitignore 第 26 行同款）
+  - ".env.dfr"        # dfr 构建机凭据（v2.0.2 事件变体，.gitignore 第 28 行同款）
+  - "**/.env"         # 任意子目录层级（fnmatch 按路径匹配时的互补条目，冗余无妨）
+  - "**/.env.local"   # 同上
+  - "**/.env.dfr"     # 同上
+
+# 逐文件排除：内部 CI / 交接文档 / 部署细节（含内网 registry、远程机构建机、Runner 令牌与凭据处置记录）
+exclude_files:
+  - .gitlab-ci.yml                      # 内网镜像仓库与 CI 配置
+  - scripts/tag_and_trigger_ci.sh       # 内网 registry 与 CI 触发
+  - docs/dev/ci-cd.md                   # 内网 CI / Runner / 镜像仓库细节
+  - docs/dev/release-tag-ci-guide.md    # 远程机构建机地址、账号与密码口径
+  - state.md                            # 交接状态（内网主机名、凭据处置与镜像版本记录）
+  - 时间线.md                            # 逐次改动时间线（内网 IP、Runner、registry）
+  - 避坑.md                              # 踩坑记录（含 deploy/kb 密钥来源与内网端口）
+  - docs/dev/kb-index.md                 # 整篇讲 deploy/kb，随该目录一起排除
+
+# 目录级待核验：逐张人工核验（提示词 2 E）通过前不公开
+exclude_dirs_review:
+  - docs/user-guide/assets/   # 28 张实拍截图 + 样式/样例（默认排除，最严口径；2026-12-02 从 user-manual/images/ 收敛）
+
+# 仓库根部的连带处理
+root_notes:
+  - docs/README.md 的 _archive/ 一行在公开分支生成时删除
+  - AGENTS.md 开头「切换代理先读」与「交接同步」段中指向 state.md / 避坑.md / 时间线.md 的链接、以及代码知识索引表中指向 docs/dev/kb-index.md 的一行在公开分支生成时删除
+  - README.md 末尾「CI 与门禁总览见 docs/dev/ci-cd.md」与 deploy/kb 的用法段在公开分支生成时删除
+  - docs/README.md 中指向 deploy/kb/README.md 的两行在公开分支生成时删除（提示词 3）

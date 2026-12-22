@@ -1,0 +1,231 @@
+{# iims_server/web/templates/slow_sql.html #}
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{% import "_slow_sql_macro.html" as ss %}
+
+{% block title %}慢 SQL 监控 · {{ project.name }}{% endblock %}
+
+{% block content %}
+<h1>慢 SQL 监控</h1>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
+
+{# 两条口径（巡检落库 / Doris 审计日志）数据源不同，用页签分开，见 routes_slow_sql.py 顶部表格。 #}
+<nav class="subnav" aria-label="慢 SQL 数据口径">
+  <a href="{{ (context_path or '') + '/projects/' + project.slug + '/slow-sql' }}" aria-current="page">历史采集</a>
+  <a href="{{ (context_path or '') + '/projects/' + project.slug + '/slow-sql/audit' }}">实时审计</a>
+  <span class="sn-hint">本页读巡检落库（SQLite），按轮次采集；要看"此刻谁在拖库"用「实时审计」</span>
+</nav>
+
+<div class="card">
+  <div class="card-header">
+    <h2>{{ project.name }} · 慢 SQL 概览</h2>
+    <span class="tag tag-muted">共 {{ view.total }} 条</span>
+  </div>
+
+  <div class="toolbar">
+    <label>数据库巡检：
+      <select id="instanceFilter" onchange="applyFilter()">
+        <option value="all"{% if not selected_instance %} selected{% endif %}>全部</option>
+        {% for inst in instances %}
+        <option value="{{ inst.id }}"{% if inst.id == selected_instance %} selected{% endif %}>{{ inst.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>时间范围：
+      <select id="timeRange" onchange="applyFilter()">
+        <option value="7d"{% if range_value == '7d' %} selected{% endif %}>最近 7 天</option>
+        <option value="30d"{% if range_value == '30d' %} selected{% endif %}>最近 30 天</option>
+        <option value="all"{% if range_value == 'all' %} selected{% endif %}>全部</option>
+      </select>
+    </label>
+  </div>
+
+  <p class="slow-summary">
+    {% if selected_instance %}本实例{% else %}本轮{% endif %}：<b class="slow-tier-severe">红 {{ view.summary.severe }}</b> ·
+    <b class="slow-tier-notice">黄 {{ view.summary.notice }}</b> ·
+    <span class="slow-tier-fine">青 {{ view.summary.fine }}</span> ·
+    共 {{ view.total }} 条 · 最慢 <b>{{ view.summary.worst_ms | format_millis }}</b>
+  </p>
+
+  <div class="tbl-wrap">
+  <table class="grid">
+    <thead>
+      <tr>
+        <th>SQL 模板</th><th>最慢</th><th>窗口增量</th><th>扫描 / 返回</th><th>实例</th><th>趋势</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in view.top_n %}
+      <tr class="{{ ss.row_class(row.tier) }}" data-sql-digest="{{ row.sql_full }}">
+        <td class="sql-cell" title="{{ row.sql_full }}">
+          <span class="expand-btn" title="展开完整 SQL 明细">▸</span>
+          <code>{{ row.sql_short }}</code>
+          <button class="copy-btn" data-copy="{{ row.sql_full }}" title="复制 SQL 模板"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.8" y="5.8" width="7.6" height="7.6" rx="1.4"/><path d="M10.4 5.8V3.8A1.4 1.4 0 0 0 9 2.4H3.6A1.4 1.4 0 0 0 2.2 3.8v5.4A1.4 1.4 0 0 0 3.6 10.6h1.6"/></svg></button>
+        </td>
+        <td>{{ row.max_text }}</td>
+        <td>{{ row.count_text }}</td>
+        <td>{{ row.rows_text }}</td>
+        <td>{{ row.instance_name or '-' }}</td>
+        <td>{{ ss.trend_cell(row.trend) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+
+  {# 展开行容器 #}
+  <div class="slow-expand-container"></div>
+
+  {% if view.rest %}
+  <details class="slow-rest">
+    <summary>还有 {{ view.rest | length }} 条（点击展开）</summary>
+    <table class="grid">
+      <thead>
+        <tr><th>SQL 模板</th><th>最慢</th><th>窗口增量</th><th>扫描 / 返回</th><th>实例</th><th>趋势</th></tr>
+      </thead>
+      <tbody>
+        {% for row in view.rest %}
+        <tr class="{{ ss.row_class(row.tier) }}" data-sql-digest="{{ row.sql_full }}">
+          <td class="sql-cell" title="{{ row.sql_full }}">
+            <span class="expand-btn" title="展开完整 SQL 明细">▸</span>
+            <code>{{ row.sql_short }}</code>
+            <button class="copy-btn" data-copy="{{ row.sql_full }}" title="复制 SQL 模板"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.8" y="5.8" width="7.6" height="7.6" rx="1.4"/><path d="M10.4 5.8V3.8A1.4 1.4 0 0 0 9 2.4H3.6A1.4 1.4 0 0 0 2.2 3.8v5.4A1.4 1.4 0 0 0 3.6 10.6h1.6"/></svg></button>
+          </td>
+          <td>{{ row.max_text }}</td><td>{{ row.count_text }}</td>
+          <td>{{ row.rows_text }}</td><td>{{ row.instance_name or '-' }}</td>
+          <td>{{ ss.trend_cell(row.trend) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </details>
+  {# 展开行容器 #}
+  <div class="slow-expand-container"></div>
+  {% endif %}
+
+  {% if not view.total %}
+  <p class="section-empty">最近窗口内没有采集到慢 SQL——可能是实例确实健康；若刚接入采集，需等下一轮巡检落库后再看。</p>
+  {% endif %}
+</div>
+
+<script>
+function applyFilter() {
+  const inst = document.getElementById('instanceFilter').value;
+  const range = document.getElementById('timeRange').value;
+  const params = new URLSearchParams();
+  if (inst !== 'all') params.set('instance', inst);
+  if (range !== '30d') params.set('range', range);
+  window.location.search = params.toString();
+}
+
+{# 「复制 SQL 模板」按钮：与 host_detail.html 共用同一套 fallback 逻辑。
+    点击后把 `data-copy` 的值写入剪贴板，按钮短暂显示"已复制"后恢复。 #}
+(function () {
+  function fallbackCopy(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "absolute";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  }
+  function flash(btn, label) {
+    var prev = btn.dataset.label || btn.textContent;
+    btn.dataset.label = prev;
+    btn.textContent = label;
+    btn.disabled = true;
+    setTimeout(function () {
+      btn.textContent = prev;
+      btn.disabled = false;
+    }, 1600);
+  }
+  function copyText(btn, text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(
+        function () { flash(btn, "已复制"); },
+        function () {
+          if (fallbackCopy(text)) flash(btn, "已复制");
+          else flash(btn, "复制失败");
+        }
+      );
+      return;
+    }
+    if (fallbackCopy(text)) flash(btn, "已复制");
+    else flash(btn, "复制失败");
+  }
+  document.querySelectorAll(".copy-btn[data-copy]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var text = btn.getAttribute("data-copy") || "";
+      if (!text) { flash(btn, "复制失败"); return; }
+      copyText(btn, text);
+    });
+  });
+
+  {# 展开/折叠三角箭头：点击后在表格下方展开一个完整的 SQL 明细面板。
+     面板包含该 SQL 模板的历史明细（通过 JSON API 获取）。 #}
+  document.querySelectorAll(".expand-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var tr = this.closest("tr");
+      if (!tr) return;
+      var digest = tr.getAttribute("data-sql-digest") || "";
+      var container = document.querySelector(".slow-expand-container");
+      if (!container) return;
+
+      {# 如果已展开，则折叠 #}
+      if (container.dataset.activeDigest === digest) {
+        container.innerHTML = "";
+        container.dataset.activeDigest = "";
+        this.textContent = "▸";
+        return;
+      }
+
+      {# 折叠其他展开项 #}
+      container.innerHTML = "";
+      container.dataset.activeDigest = digest;
+
+      {# 更新所有三角箭头状态 #}
+      document.querySelectorAll(".expand-btn").forEach(function (b) {
+        b.textContent = "▸";
+      });
+      this.textContent = "▾";
+
+      var inst = document.getElementById('instanceFilter').value;
+      var instanceId = inst !== 'all' ? inst : '';
+      var url = '/projects/{{ project.slug }}/slow-sql/' + instanceId + '.json?since=30d';
+      fetch(url).then(function (r) { return r.json(); }).then(function (data) {
+        var items = data.items || [];
+        if (!items.length) {
+          container.innerHTML = '<p class="section-empty">该 SQL 模板暂无明细数据——若刚调整过 performance_schema 或审计日志，需等下一轮巡检后再看。</p>';
+          return;
+        }
+        var html = '<table class="grid slow-detail-table">';
+        html += '<thead><tr>';
+        html += '<th>执行时间</th><th>平均耗时</th><th>最慢耗时</th>';
+        html += '<th>调用次数</th><th>扫描行数</th><th>返回行数</th>';
+        html += '<th>首次 → 最近</th>';
+        html += '</tr></thead><tbody>';
+        items.forEach(function (item) {
+          html += '<tr>';
+          html += '<td>' + (item.avg_ms != null ? (parseFloat(item.avg_ms).toFixed(1) + ' ms') : '-') + '</td>';
+          html += '<td>' + (item.max_ms != null ? (parseFloat(item.max_ms).toFixed(1) + ' ms') : '-') + '</td>';
+          html += '<td>' + (item.count != null ? item.count : '-') + '</td>';
+          html += '<td>' + (item.rows_examined != null ? item.rows_examined : '-') + '</td>';
+          html += '<td>' + (item.rows_sent != null ? item.rows_sent : '-') + '</td>';
+          html += '<td>' + (item.first_seen && item.last_seen ? (item.first_seen + ' → ' + item.last_seen) : '-') + '</td>';
+          html += '</tr>';
+        });
+        html += '</tbody></table>';
+        container.innerHTML = html;
+      }).catch(function () {
+        container.innerHTML = '<p class="section-empty">加载明细失败——请稍后重试；若持续失败，先确认该实例的巡检采集是否正常。</p>';
+      });
+    });
+  });
+})();
+</script>
+{% endblock %}

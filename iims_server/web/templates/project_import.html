@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% block title %}导入配置包 · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>导入配置包</h1>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+
+{% if plans is none %}
+{# ---------- 第 1 步：上传 ---------- #}
+<section class="card">
+  <h2>上传配置包</h2>
+  <form method="post" action="{{ (context_path or '') + '/projects/import' }}" enctype="multipart/form-data" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>配置文件</span><input type="file" name="file" required></label>
+    <label class="field">
+      <span>配置包口令</span>
+      <input type="password" name="passphrase" value="" autocomplete="new-password"
+             placeholder="加密包的口令；明文包可留空">
+    </label>
+    <button type="submit" class="btn primary">上传并预览</button>
+  </form>
+  <p class="muted">
+    口令只在内存里用于解密预览，<strong>不写盘、不进日志、不进审计</strong>；落库前会要求再次输入。
+    上传件保存在服务端数据目录的 <span class="mono">imports/</span> 下（权限 0600），超过 1 小时的残留会被自动清理。
+  </p>
+</section>
+{% else %}
+{# ---------- 第 3 步：预览 + 选模式 + 二次确认 ---------- #}
+<section class="card">
+  <div class="card-header">
+    <h2>导入预览</h2>
+    {% if plans %}<span class="tag tag-muted">{{ plans | length }} 个项目</span>{% endif %}
+  </div>
+  <p class="muted">
+    上传件：<span class="mono">{{ meta.filename or '（未命名）' }}</span>
+    {%- if meta.skipped %} · 跳过 {{ meta.skipped }} 条非法项{% endif %}
+  </p>
+  {% if warnings %}
+  <div class="alert warn">
+    <ul>
+      {% for text in warnings %}<li>{{ text }}</li>{% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+  {# 整个预览表在**一个**表单里（表内只有 select，没有别的 form）⇒ 不产生嵌套表单；
+     回归护栏：tests/test_server_web_nested_forms.py。 #}
+  <form method="post" action="{{ (context_path or '') + '/projects/import/' ~ token }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <table class="table compact">
+      <thead>
+        <tr>
+          <th>项目</th>
+          <th>项目身份</th>
+          <th>命中的本地项目</th>
+          <th>将使用的标识</th>
+          {# 包内条目按类型拆开显示：主机资产也是条目，"新增/更新/保留"里含主机时
+             用户要能看出是哪几类（否则"删掉 40 台主机"会被读成一个抽象数字）。 #}
+          <th>包内（HTTP / DB / 主机）</th>
+          <th>新增 / 更新 / 保留</th>
+          <th>默认模式</th>
+          <th>命中方式</th>
+          <th>清空现有口令</th>
+          <th>导入模式</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in plans %}
+        <tr data-import-key="{{ row.key }}">
+          <td class="import-name"><strong>{{ row.name }}</strong></td>
+          <td class="mono">{{ row.key }}</td>
+          <td class="mono">{{ row.matched_slug or '—' }}</td>
+          <td class="mono">{{ row.slug_to_use }}</td>
+          <td class="mono">{{ row.targets }} / {{ row.instances }} / {{ row.hosts }}</td>
+          <td>{{ row.added }} / {{ row.updated }} / {{ row.kept }}</td>
+          <td><span class="tag tag-muted">{{ mode_labels.get(row.mode, row.mode) }}</span></td>
+          <td>
+            {% if row.match_kind == 'id' %}<span class="tag tag-ok">身份一致</span>
+            {% elif row.match_kind == 'name' %}<span class="tag tag-warn">仅同名</span>
+            {% else %}<span class="tag tag-fail">未命中</span>{% endif %}
+          </td>
+          <td class="password-cleared">
+            {% if row.passwords_cleared %}<span class="warn-text">{{ row.passwords_cleared }} 条</span>{% else %}—{% endif %}
+          </td>
+          <td>
+            {# name 用**稳定的项目身份**（包里的 project_id，缺失时退化成项目名）：提交时直接就是
+               ``apply()`` 需要的 bundle_key，不在页面层做二次映射。 #}
+            <select name="mode:{{ row.key }}">
+              {% for mode in modes %}
+              <option value="{{ mode }}"
+                      {% if selected.get(row.key, row.mode) == mode %}selected{% endif %}>{{ mode_labels[mode] }}</option>
+              {% endfor %}
+            </select>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <label class="field">
+      <span>再次输入口令</span>
+      <input type="password" name="passphrase" value="" autocomplete="new-password" required>
+    </label>
+    {% if needs_confirm %}
+    {# 破坏性操作（覆盖 / 清空现有口令）与"覆盖"同款二次确认；**文案固定中文、无插值**。 #}
+    <label class="check">
+      <input type="checkbox" name="confirm" value="1">
+      我确认：本次导入会覆盖项目或清空现有口令，该操作不可恢复（系统会先把受影响项目的原数据备份）。
+    </label>
+    {% endif %}
+    <div class="actions">
+      <button type="submit" class="btn primary">开始导入</button>
+      <a class="btn" href="{{ (context_path or '') + '/projects/import' }}">重新上传</a>
+    </div>
+  </form>
+  <p class="muted">
+    口令不落盘：这一步会用你刚输入的口令**重新解密并重算预览**，落库结果以本次为准
+    （上面这张表只是展示件）。
+  </p>
+</section>
+{% endif %}
+{% endblock %}

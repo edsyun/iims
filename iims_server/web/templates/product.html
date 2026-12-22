@@ -1,0 +1,586 @@
+{# IIMS 产品站点页（免登录 /site，2026-11-12 上线）。
+   母本：docs/ui/ops-platform-home.html（自包含设计稿）；上线时做功能性适配，
+   同日文案重构：整页口径对齐仓库真实能力（AGENTS.md §3 能力表），逐处删改理由见正文注释：
+   ① 站内链接经 {{ context_path }} 接真实路由（登录 / CTA / logo / 五张能力卡）；
+   ② 版本徽标走 Jinja 全局 {{ version }}（唯一来源 iims/__init__.py）；
+   ③ 能力卡按真实模块重组为六张——六类巡检对象 / 告警与趋势 / 慢 SQL 与报告 /
+      CMDB 资产台账 / 多角色协作 / 运维友好；五张有控制台落点的卡接 /projects
+      （项目作用域登录墙先例），运维友好卡无对应页面、不挂 more；
+   ④ 删除营销残留：hero「自动化处置 / 5 分钟接入」、卡内「秒级采集 / 失败自动重试 /
+      资产即代码」、metrics 示意数字区（与客户墙同性质）、导航「文档 / 价格」、
+      页脚资源/公司/法务三列死锚（母本保留原节，需要时拷回）；
+   ⑤ 页脚收敛为品牌区 + 产品链接 + 版权与版本。
+   独立整页：不继承 base.html（无控制台侧栏），自带深浅主题切换
+   （localStorage 键 iims-theme 与控制台共享同一份偏好）。 #}
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IIMS · 智能巡检系统 — 让每一次故障都无所遁形</title>
+{# meta 描述原是母本设计稿口径（「实时监控告警/日志分析/自动化运维」营销分类 + 「设计稿」自称），
+   换成可核对的真实能力清单（AGENTS §3）。 #}
+<meta name="description" content="IIMS 智能巡检系统：对应用、数据库、主机、Flink、RocketMQ 与 K8s 集群做定时与一键巡检，提供阈值告警、趋势分析、慢 SQL 分析、日报周报与 CMDB 资产台账。">
+<style>
+/* ============================================================
+   IIMS 运维平台首页设计稿（自包含单文件，2026-11-12）
+   约束：离线可用——不引外部字体 / 图标字体 / CDN，图标一律内联 SVG。
+   主题：默认深色科技风（data-theme="dark"），浅色经右上角切换
+        （data-theme="light"，选择持久化到 localStorage）。
+   动效：克制动效——hover 上浮 180ms、滚动淡入、数字滚动、状态灯呼吸；
+        prefers-reduced-motion 下全部关闭。
+   ============================================================ */
+
+:root {
+  /* ---- 字体 ---- */
+  --sans: -apple-system, "SF Pro Text", "PingFang SC", "Hiragino Sans GB",
+          "Microsoft YaHei", "Segoe UI", "Noto Sans CJK SC", sans-serif;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas,
+          "Noto Sans Mono CJK SC", monospace;
+
+  /* ---- 节奏 ---- */
+  --radius: 14px;
+  --radius-sm: 10px;
+  --gap: 24px;
+  --container: 1200px;
+  --section-y: 96px;
+  --dur: 180ms;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* ---- 状态色（语义固定，双主题共用色相，深浅各自调亮度） ---- */
+  --ok: #34d399;
+  --warn: #fbbf24;
+  --crit: #f87171;
+  --unknown: #64748b;
+}
+
+/* ============ 深色主题（默认） ============ */
+[data-theme="dark"] {
+  --bg: #0b1220;
+  --bg-soft: #0e1626;
+  --surface: rgba(255, 255, 255, .04);
+  --surface-strong: #111b2e;
+  --line: rgba(255, 255, 255, .09);
+  --line-strong: rgba(255, 255, 255, .16);
+  --text: #e8eef7;
+  --text-soft: #c3cede;
+  --muted: #9fb0c3;
+  --muted-2: #7b8ca1;
+  --accent: #4da3ff;
+  --accent-2: #22d3ee;
+  --accent-soft: rgba(59, 130, 246, .14);
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(2, 8, 20, .5);
+  --shadow-2: 0 4px 12px rgba(2, 8, 20, .45), 0 24px 64px rgba(2, 8, 20, .55);
+}
+
+/* ============ 浅色主题 ============ */
+[data-theme="light"] {
+  --bg: #f6f8fb;
+  --bg-soft: #eef2f8;
+  --surface: #ffffff;
+  --surface-strong: #ffffff;
+  --line: #e3e9f1;
+  --line-strong: #d4dce8;
+  --text: #0e1726;
+  --text-soft: #27354a;
+  --muted: #5c6b80;
+  --muted-2: #8593a6;
+  --accent: #0b6bcb;
+  --accent-2: #0891b2;
+  --accent-soft: rgba(29, 111, 216, .09);
+  --shadow-1: 0 1px 2px rgba(15, 23, 42, .06), 0 8px 24px rgba(15, 23, 42, .08);
+  --shadow-2: 0 4px 12px rgba(15, 23, 42, .10), 0 24px 64px rgba(15, 23, 42, .14);
+}
+
+/* ============ 基础 ============ */
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 15px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+::selection { background: var(--accent-soft); }
+
+::--webkit-scrollbar { width: 8px; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 4px; }
+
+.container { max-width: var(--container); margin: 0 auto; padding: 0 24px; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; margin: -1px;
+  clip: rect(0 0 0 0); overflow: hidden; white-space: nowrap;
+}
+
+/* ---- 12 列响应式栅格 ---- */
+.grid12 { display: grid; grid-template-columns: repeat(12, 1fr); gap: var(--gap); }
+
+/* ============ 顶部导航 ============ */
+.nav {
+  position: sticky; top: 0; z-index: 100;
+  background: transparent;
+  border-bottom: 1px solid transparent;
+  transition: background-color .2s ease, border-color .2s ease, backdrop-filter .2s ease;
+}
+.nav.scrolled {
+  background: var(--panel);
+  border-bottom-color: var(--line);
+}
+.nav-inner {
+  display: flex; align-items: center; gap: 32px;
+  height: 64px;
+}
+.logo { display: inline-flex; align-items: center; gap: 10px; color: var(--text); font-weight: 700; }
+.logo:hover { text-decoration: none; }
+.logo-mark {
+  width: 30px; height: 30px; border-radius: 8px;
+  background: var(--accent);
+  display: inline-flex; align-items: center; justify-content: center;
+  color: #fff;
+}
+.logo-mark svg { width: 17px; height: 17px; }
+.logo b { font-size: 15.5px; letter-spacing: .3px; }
+.logo small { color: var(--muted); font-weight: 500; font-size: 12px; margin-left: 2px; }
+.nav-menu { display: flex; gap: 4px; margin-left: 8px; }
+.nav-menu a {
+  color: var(--text-soft); padding: 7px 12px; border-radius: 8px;
+  font-size: 13.5px; font-weight: 500;
+  transition: color var(--dur), background-color var(--dur);
+}
+.nav-menu a:hover { color: var(--text); background: var(--surface); text-decoration: none; }
+.nav-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+
+/* ---- 按钮 ---- */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  padding: 9px 18px; border-radius: 10px;
+  font: inherit; font-size: 13.5px; font-weight: 600;
+  cursor: pointer; border: 1px solid var(--line-strong);
+  background: transparent; color: var(--text);
+  transition: transform var(--dur), box-shadow var(--dur),
+              border-color var(--dur), background-color var(--dur), color var(--dur);
+}
+.btn:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
+.btn:active { transform: translateY(0); }
+.btn.primary {
+  background: var(--accent); border: none; color: #fff;
+}
+.btn.primary:hover { color: #fff; background: var(--accent); filter: brightness(1.08); }
+.btn.sm { padding: 6px 13px; font-size: 12.5px; border-radius: 8px; }
+.icon-btn {
+  width: 34px; height: 34px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--line); border-radius: 9px;
+  background: transparent; color: var(--muted); cursor: pointer;
+  transition: color var(--dur), border-color var(--dur), background-color var(--dur);
+}
+.icon-btn:hover { color: var(--text); border-color: var(--line-strong); background: var(--surface); }
+.icon-btn svg { width: 16px; height: 16px; }
+[data-theme="dark"] .icon-sun { display: none; }
+[data-theme="light"] .icon-moon { display: none; }
+
+/* ============ Hero ============ */
+.hero { position: relative; padding: 96px 0 72px; overflow: hidden; }
+.hero .grid12 { align-items: center; position: relative; }
+.hero-copy { grid-column: 1 / -1; }
+
+.overline {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-size: 12px; letter-spacing: 0;
+  color: var(--muted);
+  padding: 5px 12px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--surface);
+}
+.overline .led { margin: 0; }
+.hero h1 {
+  margin: 20px 0 14px;
+  font-size: clamp(34px, 4.6vw, 54px);
+  line-height: 1.18; letter-spacing: -.02em; font-weight: 700;
+}
+.hero h1 .grad { color: var(--accent); }
+.hero .sub { color: var(--muted); font-size: 16.5px; max-width: 34em; margin: 0 0 28px; }
+.hero-cta { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.hero-cta .btn { padding: 11px 22px; font-size: 14px; }
+.hero-note { color: var(--muted-2); font-size: 12.5px; margin-top: 14px; }
+.hero-note b { color: var(--muted); }
+
+/* ============ 状态灯（呼吸）——状态不单独靠颜色：一律配文字 ============ */
+.led {
+  display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  position: relative; flex: 0 0 auto;
+}
+.led.ok { background: var(--ok); }
+.led.warn { background: var(--warn); }
+.led.crit { background: var(--crit); }
+.led.unknown { background: var(--unknown); } .led.unknown::after { display: none; }
+
+/* ============ 通用 section ============ */
+section { padding: var(--section-y) 0; }
+.sec-head { max-width: 640px; margin: 0 auto 48px; text-align: center; }
+.sec-head .eyebrow {
+  font-size: 12px; letter-spacing: 0;
+  color: var(--muted); margin-bottom: 12px;
+}
+.sec-head h2 { margin: 0 0 10px; font-size: clamp(26px, 3vw, 36px); font-weight: 700; letter-spacing: -.01em; }
+.sec-head p { color: var(--muted); margin: 0; font-size: 15px; }
+
+/* ============ 核心能力卡片区 ============ */
+/* 能力卡按真实模块重组为六张（3 列 × 2 行）——原四卡是母本营销分类，
+   K8s 巡检 / 周报 / 多角色没露出，见正文卡片处注释。 */
+.caps { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--gap); }
+.cap {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 22px 20px 18px;
+  display: flex; flex-direction: column; gap: 10px;
+  transition: transform var(--dur), box-shadow var(--dur), border-color var(--dur);
+  position: relative; overflow: hidden;
+}
+.cap:hover { border-color: var(--line-strong); }
+.cap > * { position: relative; }
+.cap-ic {
+  width: 40px; height: 40px; border-radius: 11px;
+  background: var(--accent-soft); color: var(--accent);
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.cap-ic svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.cap h3 { margin: 4px 0 0; font-size: 16px; font-weight: 700; }
+.cap p { margin: 0; color: var(--muted); font-size: 13.5px; flex: 1; }
+.cap .more { font-size: 13px; font-weight: 600; }
+.cap-demo {
+  margin-top: 6px; border-top: 1px dashed var(--line); padding-top: 10px;
+  font-family: var(--mono); font-size: 11px; color: var(--muted-2); line-height: 1.9;
+}
+.mini-bar { height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; margin-top: 6px; }
+.mini-bar i { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 3px; transition: width var(--dur) var(--ease); }
+
+/* 数据指标区样式（.metrics-band/.metrics/.metric）2026-11-12 随文案重构删除：
+   示意数字横幅与已屏蔽的客户墙同性质，上线页不展示——每句对外文案必须能在
+   代码里找到出处（数字细节见正文 metrics 区处的 Jinja 注释，不进响应体）。
+   母本 docs/ui/ops-platform-home.html 保留原节，需要时拷回。 */
+
+/* 信任背书区（客户墙/案例）已随上线屏蔽（2026-11-12），样式一并移除；
+   母本 docs/ui/ops-platform-home.html 保留原节可拷回。 */
+
+/* ============ CTA 条 ============ */
+.cta-band {
+  border: 1px solid var(--line-strong); border-radius: 18px;
+  background: var(--surface-strong);
+  padding: 44px 40px;
+  display: flex; align-items: center; gap: 24px; flex-wrap: wrap;
+  box-shadow: var(--shadow-1);
+}
+.cta-band h2 { margin: 0; font-size: clamp(22px, 2.6vw, 30px); font-weight: 700; letter-spacing: -.01em; }
+.cta-band p { margin: 6px 0 0; color: var(--muted); }
+.cta-band .btn { margin-left: auto; }
+
+/* ============ 页脚 ============ */
+footer { border-top: 1px solid var(--line); padding: 56px 0 32px; background: var(--bg-soft); }
+/* 页脚从「品牌 + 四列」收敛为「品牌 + 一列产品链接」：原资源/公司/法务三列
+   全是 #footer 死锚（逐条理由见正文页脚处的 Jinja 注释，不进响应体）。 */
+.foot-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 32px; }
+.foot-brand p { color: var(--muted); font-size: 13px; max-width: 26em; margin: 12px 0 0; }
+.foot-col h4 { margin: 0 0 12px; font-size: 13px; color: var(--text); }
+.foot-col ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; }
+.foot-col a { color: var(--muted); font-size: 13px; }
+.foot-col a:hover { color: var(--accent); }
+.foot-bottom {
+  margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--line);
+  display: flex; gap: 16px; flex-wrap: wrap; align-items: center;
+  color: var(--muted-2); font-size: 12.5px;
+}
+.foot-bottom .sep { color: var(--line-strong); }
+
+/* ============ 滚动淡入 ============ */
+.reveal { opacity: 0; transform: translateY(14px); transition: opacity .5s ease, transform .5s ease; }
+.reveal.in { opacity: 1; transform: none; }
+.reveal.d1 { transition-delay: .06s; } .reveal.d2 { transition-delay: .12s; } .reveal.d3 { transition-delay: .18s; }
+
+/* ============ 响应式 ============ */
+@media (max-width: 1080px) {
+  .caps { grid-template-columns: repeat(2, 1fr); }
+  .foot-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 900px) {
+  :root { --section-y: 64px; }
+  .hero { padding: 56px 0 48px; }
+  .nav-menu { display: none; }
+}
+@media (max-width: 640px) {
+  .caps { grid-template-columns: 1fr; }
+  .cta-band .btn { margin-left: 0; }
+}
+
+/* ============ 可访问性：减少动效 ============ */
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+  .reveal { opacity: 1; transform: none; }
+}
+</style>
+</head>
+<body>
+
+<!-- ================= 顶部导航 ================= -->
+<header class="nav" id="topNav">
+  <div class="container nav-inner">
+    <a class="logo" href="{{ context_path }}/site" aria-label="IIMS 首页">
+      <span class="logo-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 12h4l2.5-6 4 12 2.5-6H21"/>
+        </svg>
+      </span>
+      <b>IIMS</b><small>智能巡检系统</small>
+    </a>
+    <nav class="nav-menu" aria-label="主导航">
+      {# 原「文档 / 价格」两条是 #footer 死锚：在线文档无真实路由，价格对内网私有化工具
+         是虚构概念——死锚只留真实锚点（2026-11-12 文案重构）。 #}
+      <a href="#capabilities">产品能力</a>
+    </nav>
+    <div class="nav-actions">
+      <button class="icon-btn" id="themeToggle" type="button" aria-label="切换深色 / 浅色主题">
+        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M20 13.5A8.5 8.5 0 0 1 10.5 4a7.5 7.5 0 1 0 9.5 9.5z"/></svg>
+        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+      </button>
+      <a class="btn sm" href="{{ context_path }}/login">登录</a>
+      <a class="btn primary sm" href="{{ context_path }}/login">进入控制台</a>
+    </div>
+  </div>
+</header>
+
+<!-- ================= Hero ================= -->
+<section class="hero" id="top">
+  <div class="container grid12">
+    <div class="hero-copy">
+      {# overline 原为「全链路实时可观测」——采集是 daily/hourly 定时 + 手动一键（scheduler.py），
+         不是秒级实时监控；改成六类巡检对象的枚举（权威口径：_project_nav_macro.html 的
+         targets / instances / monitoring / flink / rocketmq / k8s 六个巡检入口；
+         导航总入口数含台账/告警/待办/趋势/报告，与"六类对象"不是一回事，别拿总数当出处）。 #}
+      <span class="overline"><span class="led ok" aria-hidden="true"></span>应用 · 数据库 · 主机 · 数据同步 · 消息队列 · K8s 集群</span>
+      <h1>让每一次故障<br><span class="grad">都无所遁形</span></h1>
+      {# 副标题删掉「自动化处置」与「处置更稳」——没有自动处置能力（用户三轮修剪结论）；
+         六类对象 / 一键巡检 / 阈值告警 / 趋势 / 慢 SQL / 台账均见 AGENTS §3。 #}
+      <p class="sub">
+        对 HTTPS 应用、MySQL / Redis / Doris 数据库、Linux 主机与 Flink / RocketMQ / K8s
+        集群做定时与一键巡检；阈值告警、趋势分析、慢 SQL 分析与资产台账收敛在同一个控制台，
+        异常早发现、定位有据可查。
+      </p>
+      <div class="hero-cta">
+        <a class="btn primary" href="{{ context_path }}/login">进入控制台</a>
+      </div>
+      {# 「5 分钟完成接入」无出处删除；三条均有出处：Docker 单容器（AGENTS §6）、
+         内网离线可用（无第三方 CDN / SaaS 依赖）、报告可分享到飞书群或微信（AGENTS §1）。 #}
+      <p class="hero-note">单容器私有化部署 · 内网离线可用 · 日报周报可分享到飞书 / 微信</p>
+    </div>
+  </div>
+</section>
+
+<!-- ================= 核心能力 ================= -->
+<section id="capabilities">
+  <div class="container">
+    <div class="sec-head reveal">
+      <div class="eyebrow">核心能力</div>
+      {# 原标题「覆盖运维全链路」与正文「监控/日志/自动化纳入同一张图」是母本营销框架；
+         改为可从 AGENTS §3 能力表逐字核对的说法。 #}
+      <h2>一个控制台，六类巡检对象</h2>
+      <p>一键巡检一次跑齐六类对象，告警、趋势、报告与资产台账在同一控制台内衔接。</p>
+    </div>
+    <div class="caps">
+      {# 卡片按真实模块重组（原四卡「实时监控告警/日志分析/自动化运维/CMDB」是母本营销分类，
+         K8s 巡检、周报 Excel、DB 对比工具、多角色协作完全没露出）。出处：
+         六类对象 = _project_nav_macro.html 的六个巡检入口（targets / instances /
+         monitoring / flink / rocketmq / k8s）；daily/hourly 与「忙时跳过并记原因」
+         = scheduler.py + AGENTS §4.4（不排队不重试，所以绝不写「失败自动重试」）；
+         阈值/抑制窗口/邮件 = alert_engine + notify 口径；慢 SQL 两口径与 1s/5s 分档 =
+         §4.1 + slow_sql_thresholds；保留 90/180/365 = retention.py；四角色中文名 =
+         rbac.py ROLE_LABELS。demo 区只写定性事实，不放示意数字。 #}
+      <article class="cap reveal">
+        <span class="cap-ic" aria-hidden="true">
+          <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14.5 14.5"/></svg>
+        </span>
+        <h3>六类对象一键巡检</h3>
+        <p>HTTPS 应用、MySQL / Redis / Doris 数据库、Linux 主机（SSH 与 agent 双通道）、Flink、RocketMQ、K8s 集群一次跑齐，产出一份合并日报；daily / hourly 定时到点自动跑，执行器忙时该轮跳过并记录原因。</p>
+        <div class="cap-demo" aria-hidden="true">$ 一键巡检 · HTTP + 数据库 + 主机<br>✓ 一份自包含 HTML 日报</div>
+        <a class="more" href="{{ context_path }}/projects">了解更多 →</a>
+      </article>
+
+      <article class="cap reveal d1">
+        <span class="cap-ic" aria-hidden="true">
+          <svg viewBox="0 0 16 16"><path d="M1 8h3l2-5 4 10 2-5h3"/></svg>
+        </span>
+        <h3>告警与趋势</h3>
+        <p>阈值支持按项目自定义，warning / critical 分级；同一问题在抑制窗口内只通知一次，主动告警走邮件。指标写入时序库，趋势页与日报内嵌趋势图回看变化。</p>
+        <div class="cap-demo" aria-hidden="true">
+          <span class="led warn"></span> 内存使用 83% / 阈值 80%
+          <div class="mini-bar"><i data-w="83%"></i></div>
+        </div>
+        <a class="more" href="{{ context_path }}/projects">了解更多 →</a>
+      </article>
+
+      <article class="cap reveal d2">
+        <span class="cap-ic" aria-hidden="true">
+          <svg viewBox="0 0 16 16"><rect x="3" y="1.5" width="10" height="13" rx="1.5"/><path d="M5.5 5h5M5.5 8h5M5.5 11h3"/></svg>
+        </span>
+        <h3>慢 SQL 与报告</h3>
+        <p>MySQL 取 performance_schema、Doris 取审计日志，分析窗口全局可配（默认近 7 天，历史太久的不作为巡检对象），1s 黄 / 5s 红分档、跨轮突增自动提示；巡检产出自包含 HTML 日报与 Excel 周报，另有数据库结构对比工具。</p>
+        <div class="cap-demo" aria-hidden="true">SELECT … · 6.2s · <b style="color:var(--crit)">严重（阈值 5s）</b><br>日报 HTML · 周报 Excel</div>
+        <a class="more" href="{{ context_path }}/projects">了解更多 →</a>
+      </article>
+
+      <article class="cap reveal d3">
+        <span class="cap-ic" aria-hidden="true">
+          <svg viewBox="0 0 16 16"><path d="M8 1.5 14.5 5 8 8.5 1.5 5z"/><path d="M1.5 8 8 11.5 14.5 8"/><path d="M1.5 11 8 14.5 14.5 11"/></svg>
+        </span>
+        <h3>CMDB 资产台账</h3>
+        <p>应用、数据库、主机、Flink、RocketMQ、K8s 六类资产统一入账：只记环境、负责人、重要性等业务元数据与关系，对巡检对象弱引用、零侵入，变更全程留审计日志。</p>
+        <div class="cap-demo" aria-hidden="true">弱引用 · 零侵入 · 变更留痕</div>
+        {# 台账已上线（0025 迁移）：这张卡接真实路由——
+           /site 保持零 DB 查询纯静态（台账是项目作用域路由、需要登录态，这里只给入口不取数）：
+           匿名点击 → /projects 撞登录墙 303 /login；已登录 → 项目列表选项目进「资产台账」。
+           2026-11-12 起共五张有控制台落点的卡统一挂 /projects（登录墙先例），
+           守卫：tests/test_server_web_site.py::test_site_capability_cards_link_to_console。 #}
+        <a class="more" href="{{ context_path }}/projects">了解更多 →</a>
+      </article>
+
+      <article class="cap reveal">
+        <span class="cap-ic" aria-hidden="true">
+          <svg viewBox="0 0 16 16"><circle cx="5.5" cy="5.5" r="2.5"/><path d="M1.5 13.5c.5-2.8 2.1-4.5 4-4.5s3.5 1.7 4 4.5"/><circle cx="11.5" cy="6" r="2"/><path d="M11 9.5c1.8.3 3.2 1.9 3.6 4"/></svg>
+        </span>
+        <h3>多角色协作</h3>
+        <p>超级管理员、项目管理员、巡检执行者、只读访客四种角色，数据按项目隔离；谁看到什么由角色决定，写操作全部留审计日志。</p>
+        <div class="cap-demo" aria-hidden="true">4 种角色 · 项目级隔离 · 操作留痕</div>
+        <a class="more" href="{{ context_path }}/projects">了解更多 →</a>
+      </article>
+
+      <article class="cap reveal d1">
+        <span class="cap-ic" aria-hidden="true">
+          <svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M4 6l2.5 2L4 10M8.5 10h3.5"/></svg>
+        </span>
+        <h3>运维友好</h3>
+        <p>Docker 单容器上线；时序、告警、轮次与审计按 90 / 180 / 365 天分级保留、每日凌晨自动清理；不依赖外网服务；桌面端配置包可加密导出导入（scrypt + AES-256-GCM）。</p>
+        <div class="cap-demo" aria-hidden="true">$ docker compose up -d --build<br>✓ 保留 90 / 180 / 365 天自动清理</div>
+        {# 「运维友好」讲的是部署与保留策略，控制台内没有对应页面（/about 需登录、
+            也只是版本运维信息）——不挂 more，避免链接落空；
+            守卫钉整页恰好五条 /projects。 #}
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ================= 数据指标区（2026-11-12 随文案重构删除：「被生产环境验证的数字」
+   横幅为示意内容，与已屏蔽的客户墙同性质，上线页不展示——虚构数字连注释都不进响应体，
+   逐条见 tests/test_server_web_site.py 的文案守卫；母本 docs/ui/ops-platform-home.html
+   保留原节，需要时从那里拷回） ================= -->
+<!-- ================= 信任背书（2026-11-12 屏蔽：客户墙与案例为示意内容，上线页不展示；
+   母本 docs/ui/ops-platform-home.html 保留原节，需要时从那里拷回） ================= -->
+
+<!-- ================= CTA ================= -->
+<section id="cta">
+  <div class="container">
+    <div class="cta-band reveal">
+      <div>
+        <h2>准备好让故障无所遁形了吗？</h2>
+        <p>私有化部署 · 数据不出内网 · 巡检、告警、趋势与资产台账，一个控制台全掌握。</p>
+      </div>
+        <a class="btn primary" href="{{ context_path }}/login">进入控制台</a>
+    </div>
+  </div>
+</section>
+
+<!-- ================= 页脚 ================= -->
+<footer id="footer">
+  <div class="container">
+    <div class="foot-grid">
+      <div class="foot-brand">
+        <a class="logo" href="{{ context_path }}/site">
+          <span class="logo-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>
+          </span>
+          <b>IIMS</b><small>智能巡检系统</small>
+        </a>
+        {# 品牌语原为「实时可观测、分级告警与自动化巡检，为关键业务保驾护航」——
+           「实时可观测」夸大（采集是定时 + 手动），后半句营销空话，改写为能力枚举。 #}
+        <p>面向内网的智能巡检系统：六类对象定时与一键巡检、阈值告警、趋势分析与资产台账，一个控制台完成。</p>
+      </div>
+      {# 原资源 / 公司 / 法务三列 14 条全是 #footer 死锚（文档中心 / API 参考 / 更新日志 /
+         开发者社区均无在线落点，「招贤纳士 / 联系销售 / 服务条款 / 隐私政策」对内网巡检工具
+         是虚构概念）——整列删除，只留页内锚点与真实路由。 #}
+      <nav class="foot-col" aria-label="产品链接">
+        <h4>产品</h4>
+        <ul>
+          <li><a href="#capabilities">能力总览</a></li>
+          <li><a href="{{ context_path }}/login">进入控制台</a></li>
+          <li><a href="{{ context_path }}/about">版本与运维信息</a></li>
+        </ul>
+      </nav>
+    </div>
+    <div class="foot-bottom">
+      <span>© 2026 IIMS · 智能巡检系统</span>
+      <span style="margin-left:auto" class="mono">IIMS v{{ version }} · 智能巡检系统</span>
+    </div>
+  </div>
+</footer>
+
+<script>
+/* ============================================================
+   轻量交互：主题切换 / 导航滚动态 / 滚动淡入 / 能力卡进度条
+   全部原生 JS，无依赖；prefers-reduced-motion 时相关动效被 CSS 关闭。
+   （数字滚动随 metrics 示意数字区一并删除：小整数滚动是噱头，
+    且整页已无 data-count-to 元素。）
+   ============================================================ */
+(function () {
+  "use strict";
+
+  /* ---- 主题切换（持久化） ---- */
+  var root = document.documentElement;
+  var saved = null;
+  try { saved = localStorage.getItem("iims-theme"); } catch (e) {}
+  if (saved === "light" || saved === "dark") root.dataset.theme = saved;
+  document.getElementById("themeToggle").addEventListener("click", function () {
+    var next = root.dataset.theme === "dark" ? "light" : "dark";
+    root.dataset.theme = next;
+    try { localStorage.setItem("iims-theme", next); } catch (e) {}
+  });
+
+  /* ---- 导航滚动态：滚过首屏顶部后加玻璃背景 ---- */
+  var nav = document.getElementById("topNav");
+  var onScroll = function () { nav.classList.toggle("scrolled", window.scrollY > 8); };
+  window.addEventListener("scroll", onScroll, { passive: true });
+  onScroll();
+
+  /* ---- 滚动淡入（IntersectionObserver，进入视口加 .in） ---- */
+  var reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var revealEls = document.querySelectorAll(".reveal");
+  if (reduced || !("IntersectionObserver" in window)) {
+    revealEls.forEach(function (el) { el.classList.add("in"); });
+  } else {
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (en) {
+        if (en.isIntersecting) { en.target.classList.add("in"); io.unobserve(en.target); }
+      });
+    }, { threshold: 0.08, rootMargin: "0px 0px -32px 0px" });
+    revealEls.forEach(function (el) { io.observe(el); });
+  }
+
+  /* ---- 能力卡内的迷你进度条：进入视口后填充到 data-w ---- */
+  var bars = document.querySelectorAll(".mini-bar i");
+  var io3 = ("IntersectionObserver" in window)
+    ? new IntersectionObserver(function (entries) {
+        entries.forEach(function (en) {
+          if (en.isIntersecting) { en.target.style.width = en.target.dataset.w || "60%"; io3.unobserve(en.target); }
+        });
+      }, { threshold: 0.4 })
+    : null;
+  bars.forEach(function (b) { if (io3) io3.observe(b); else b.style.width = b.dataset.w || "60%"; });
+})();
+</script>
+</body>
+</html>

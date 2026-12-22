@@ -1,0 +1,454 @@
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{% from "_run_status_macro.html" import host_card, inspect_all_card, inspect_card %}
+{% from "_schedule_macro.html" import schedule_card %}
+{% from "_export_macro.html" import export_modal %}
+{% block title %}{{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>{{ project.name }}
+  {% if project.enabled %}<span class="tag tag-ok" style="vertical-align: middle; margin-left: 6px;">已启用</span>
+  {% else %}<span class="tag tag-fail" style="vertical-align: middle; margin-left: 6px;">已停用</span>{% endif %}
+</h1>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
+
+<section class="card highlight">
+  <div class="card-header">
+    <h2>概览</h2>
+    <span class="muted">{{ project.customer or '未指定客户' }}</span>
+  </div>
+  <ul class="stats">
+    <li><span class="num">{{ targets }}</span><span class="label">个应用巡检</span></li>
+    <li><span class="num">{{ instances }}</span><span class="label">个数据库巡检</span></li>
+    <li><span class="num">{{ hosts }}</span><span class="label">台主机</span></li>
+    <li><span class="num">{% if project.enabled %}●{% else %}●{% endif %}</span><span class="label">调度：{% if project.enabled %}<span class="ok-text">启用</span>{% else %}<span class="fail-text">停用</span>{% endif %}</span></li>
+  </ul>
+</section>
+
+{# S3 巡检：「一键巡检」卡片放最前（它是项目页的主操作，也是**全页唯一的巡检按钮**），
+   后面三张卡片只展示各部分的"上次"结果。全部保持**平级兄弟关系**（不嵌套 <form>，
+   由 test_no_page_nests_forms 的长效扫描守着）。 #}
+{# `running_run` 非空 = 该项目已有 running 轮次：卡片显示"正在巡检"而不是可提交按钮
+   （全局并发 1，再点只会吃一个 skipped 行）。 #}
+{{ inspect_all_card((context_path or '') + '/projects/' ~ project.slug ~ '/inspect/http', can_run, csrf_token, running=running_run, running_phase=running_phase, context_path=context_path) }}
+{{ inspect_card('http', '应用巡检',
+                '对项目下全部应用巡检项跑一轮巡检（停用的项跳过，但会出现在报告里）。',
+                latest_http_run, run_parts, can_run, csrf_token, context_path) }}
+{{ inspect_card('db', '数据库巡检',
+                '对项目下全部数据库巡检跑一轮巡检（停用的实例跳过，但会出现在报告里）。',
+                latest_db_run, run_parts, can_run, csrf_token, context_path) }}
+{# 主机巡检：数据源是 host_metrics（同步编排，没有轮次表）；采集由上面的「一键巡检」触发，
+   这张卡片只负责展示最近一次的结果 + 「采集详情」入口（挑单台/看逐台明细）。 #}
+{{ host_card((context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/collect',
+             host_summary, host_run, can_collect_hosts, csrf_token, pending_hosts) }}
+
+{# 定时巡检：与上面「一键巡检」是**同一件事**（HTTP + 数据库 + 主机，一份合并报告），
+   只是到点自动跑。配置与监控页那张卡是同一份（`schedule_enabled` / `schedule_time`），
+   POST 也打同一个写入端点；`next_target=project` 让保存后回到本页而不是跳到监控页。 #}
+{% call schedule_card('定时巡检', (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/schedule', 'project', schedule, can_edit, '启用每天定时巡检', csrf_token) %}
+  <p class="muted">
+    每天到点自动跑一次<b>一键巡检</b>（HTTP + 数据库 + 主机，产出一份合并报告）；
+    同一时刻也跑一次<b>主机采集</b>（14 个 OS 指标）。服务器在预定时刻没运行就
+    <b>跳过那一次</b>（不补跑）；执行器正忙（有手工巡检在跑）时那一轮<b>跳过</b>并把原因记在下面。
+  </p>
+{% endcall %}
+
+{# 数据库结构对比（只读）：选两个 MySQL 库比结构、生成变更脚本给 DBA 执行。
+   唯一写动作是把它保存到本机报告目录，**不执行任何 DDL/DML**。 #}
+<div class="card">
+  <h2>数据库结构对比</h2>
+  <p class="muted">选两个 MySQL 库比结构，生成变更脚本交给 DBA 执行（本工具只读，不执行变更）。</p>
+  <p><a class="btn" href="{{ (context_path or '') + '/projects/' ~ project.slug }}/db-tools">打开结构对比 →</a></p>
+</div>
+
+<section class="card">
+  <h2>元数据</h2>
+  {% if can_edit %}
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug }}" class="form grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {# 哨兵：本表单带导航开关字段，路由据此决定是否处理 module_*（全不勾选时区别老客户端） #}
+    <input type="hidden" name="modules_present" value="1">
+    <label class="field"><span>项目名称</span><input name="name" value="{{ project.name }}" required></label>
+    <label class="field"><span>客户</span><input name="customer" value="{{ project.customer }}"></label>
+    <label class="field"><span>备注</span><input name="note" value="{{ project.note }}"></label>
+    <label class="check" style="grid-column: 1 / -1;"><input type="checkbox" name="enabled" value="1" {% if project.enabled %}checked{% endif %}> 启用（停用后调度不再运行，数据仍然可见）</label>
+    {# 导航入口开关（2026-12-07 需求变更：16 个入口全部可开关，按 4 组渲染 fieldset；
+       组结构与 dao/projects.py 的 PROJECT_NAV_GROUPS 同源）。
+       复选框 label 用各入口中文文案，name = module_ + key 中 - 换 _（路由按闭集收集）。 #}
+    <fieldset class="field" style="grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px;">
+      <legend style="font-size: 13px; color: var(--muted);">巡检执行</legend>
+      <label class="check"><input type="checkbox" name="module_targets" value="1" {% if 'targets' in project.enabled_modules %}checked{% endif %}> 应用巡检</label>
+      <label class="check"><input type="checkbox" name="module_instances" value="1" {% if 'instances' in project.enabled_modules %}checked{% endif %}> 数据库巡检</label>
+      <label class="check"><input type="checkbox" name="module_monitoring" value="1" {% if 'monitoring' in project.enabled_modules %}checked{% endif %}> 主机巡检</label>
+      <label class="check"><input type="checkbox" name="module_flink" value="1" {% if 'flink' in project.enabled_modules %}checked{% endif %}> 数据同步</label>
+      <label class="check"><input type="checkbox" name="module_rocketmq" value="1" {% if 'rocketmq' in project.enabled_modules %}checked{% endif %}> 消息队列</label>
+      <label class="check"><input type="checkbox" name="module_k8s" value="1" {% if 'k8s' in project.enabled_modules %}checked{% endif %}> K8s 集群</label>
+    </fieldset>
+    <fieldset class="field" style="grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px;">
+      <legend style="font-size: 13px; color: var(--muted);">监控看板</legend>
+      <label class="check"><input type="checkbox" name="module_logs" value="1" {% if 'logs' in project.enabled_modules %}checked{% endif %}> 日志监控</label>
+      <label class="check"><input type="checkbox" name="module_ngx" value="1" {% if 'ngx' in project.enabled_modules %}checked{% endif %}> 入口看板</label>
+      <label class="check"><input type="checkbox" name="module_api_stats" value="1" {% if 'api-stats' in project.enabled_modules %}checked{% endif %}> 接口调用分析</label>
+      <label class="check"><input type="checkbox" name="module_sync_check" value="1" {% if 'sync-check' in project.enabled_modules %}checked{% endif %}> 数据对账</label>
+    </fieldset>
+    <fieldset class="field" style="grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px;">
+      <legend style="font-size: 13px; color: var(--muted);">资产容量</legend>
+      <label class="check"><input type="checkbox" name="module_table_stats" value="1" {% if 'table-stats' in project.enabled_modules %}checked{% endif %}> 表空间一览</label>
+      <label class="check"><input type="checkbox" name="module_cmdb" value="1" {% if 'cmdb' in project.enabled_modules %}checked{% endif %}> 资产台账</label>
+    </fieldset>
+    <fieldset class="field" style="grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px;">
+      <legend style="font-size: 13px; color: var(--muted);">运营闭环</legend>
+      <label class="check"><input type="checkbox" name="module_alerts" value="1" {% if 'alerts' in project.enabled_modules %}checked{% endif %}> 告警管理</label>
+      <label class="check"><input type="checkbox" name="module_todos" value="1" {% if 'todos' in project.enabled_modules %}checked{% endif %}> 运维待办</label>
+      <label class="check"><input type="checkbox" name="module_trend" value="1" {% if 'trend' in project.enabled_modules %}checked{% endif %}> 趋势分析</label>
+      <label class="check"><input type="checkbox" name="module_reports" value="1" {% if 'reports' in project.enabled_modules %}checked{% endif %}> 巡检历史</label>
+    </fieldset>
+    <p class="muted" style="grid-column: 1 / -1; margin: 0;">未勾选的入口在该项目导航中隐藏，组内全部未勾选时该组整块不显示（已配置的巡检数据仍保留，页面仍可直达）。</p>
+    {# 消息推送场景开关（迁移 0048）：三个场景各自可关，**允许全关**。
+       哨兵 notify_present 与 modules_present 同理：三个都不勾时浏览器不发字段，
+       与"老客户端不带字段"字节相同，必须靠哨兵区分。
+       关掉只影响**是否推送**，不影响巡检执行、报告生成与待办落库。 #}
+    <fieldset class="field" style="grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px;">
+      <legend style="font-size: 13px; color: var(--muted);">消息推送</legend>
+      <input type="hidden" name="notify_present" value="1">
+      {% for key, label in notify_scene_options %}
+      <label class="check"><input type="checkbox" name="notify_{{ key | replace('-', '_') }}" value="1" {% if key in notify_scenes %}checked{% endif %}> {{ label }}</label>
+      {% endfor %}
+    </fieldset>
+    <p class="muted" style="grid-column: 1 / -1; margin: 0;">取消勾选后该项目不再推送对应消息（飞书 / 邮件同时停止）；巡检照常执行、报告与待办照常生成，只是不发通知。三个全不勾 = 该项目完全静默。</p>
+    <div style="grid-column: 1 / -1;">
+      <button type="submit" class="btn primary">保存</button>
+    </div>
+  </form>
+  {% else %}
+  <p class="muted">你在该项目里的角色没有编辑权限。</p>
+  {% endif %}
+  <table class="table compact" style="margin-top: 12px;">
+    <tbody>
+      <tr><th>项目标识</th><td class="mono">{{ project.slug }}</td></tr>
+      <tr><th>项目身份</th><td class="mono">{{ project.project_id }}</td></tr>
+      <tr><th>创建时间</th><td class="mono">{{ project.created_at or '—' }}</td></tr>
+      <tr><th>更新时间</th><td class="mono">{{ project.updated_at or '—' }}</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="card">
+  <h2>飞书回调（webhook）</h2>
+  {# 三态：**先判 webhook_set，再判原因**。反过来的话，一个恰好等于文案的真口令会被
+     显示成"未设置"（Task 4 评审硬要求）。明文永不进入上下文 / 页面。 #}
+  <p>
+    状态：
+    {% if webhook_set %}<span class="ok-text">已设置</span>
+    {% else %}<span class="fail-text">{{ webhook_reason }}</span>
+    {% endif %}
+  </p>
+  {% if can_edit %}
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug }}/webhook" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field">
+      <span>新的 webhook 地址（留空 = 不修改）</span>
+      <input type="password" name="webhook" value="" autocomplete="new-password"
+             placeholder="留空则不修改；粘贴新地址则整条覆盖">
+    </label>
+    <label class="check"><input type="checkbox" name="clear_webhook" value="1"> 清空 webhook（勾选后忽略上面的输入）</label>
+    <button type="submit" class="btn primary">保存</button>
+  </form>
+  {% if webhook_set %}
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug }}/webhook/test" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn">发送测试通知</button>
+  </form>
+  {% endif %}
+  {% endif %}
+  <p class="muted">
+    巡检**异常**时会自动往这里推一条（含各部分计数与报告链接；连续 3 次异常会带升级提示）。
+    出于安全考虑，webhook 保存后**不再回显**，这里只显示它当前是否可读。
+    密文以项目标识做 AAD 绑定入库；读取失败时请检查
+    <span class="mono">IIMS_SECRET_KEY_PATH</span> 与密钥文件是否完好。
+  </p>
+</section>
+
+<section class="card">
+  <h2>企业微信告警通知</h2>
+  <p>
+    状态：
+    {% if wecom_set | default(false) %}<span class="ok-text">已设置</span>
+    {% else %}<span class="fail-text">{{ wecom_reason | default('未设置') }}</span>
+    {% endif %}
+  </p>
+  {% if can_edit %}
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug }}/wecom-webhook" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field">
+      <span>企业微信机器人 webhook（留空 = 不修改）</span>
+      <input type="password" name="webhook" value="" autocomplete="new-password" maxlength="2048"
+             placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…">
+    </label>
+    <label class="check"><input type="checkbox" name="clear_webhook" value="1"> 清空 webhook（勾选后忽略上面的输入）</label>
+    <button type="submit" class="btn primary">保存</button>
+  </form>
+  {% if wecom_set | default(false) %}
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug }}/wecom-webhook/test" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn">发送测试通知</button>
+  </form>
+  {% endif %}
+  {% endif %}
+  <p class="muted">
+    每轮新告警聚合为一条 Markdown 消息发送到企业微信群；发送失败不影响巡检和告警记录。
+    地址保存后不回显，密文以项目标识做 AAD 绑定入库。
+  </p>
+</section>
+
+{# SMTP 邮件通知卡片：复用 webhook 的交互范式（状态行 + 密码只写不读 + 测试按钮）。
+   六态分支一次写齐（含 P1 disabled 预留，当前不可达）；模板按 smtp_state 状态码分支，
+   不按文案字符串判断（避免歧义）。密码明文与密文绝不进入模板上下文。
+   表单与测试/清空按钮均为顶层 form（不嵌套），由 test_no_page_nests_forms 守卫。
+   下方 set 语句为并行开发期的安全默认值；后端路由就绪后会覆盖这些变量。 #}
+{% set smtp_state = smtp_state | default('unconfigured') %}
+{% set smtp_state_reason = smtp_state_reason | default('') %}
+{% set smtp_values = smtp_values | default({'host': '', 'port': 465, 'user': '', 'from_addr': '', 'use_tls': true, 'recipients': '', 'enabled': true}) %}
+{% set smtp_password_set = smtp_password_set | default(false) %}
+{% set smtp_recipients_count = smtp_recipients_count | default(0) %}
+{% set smtp_effective_from = smtp_effective_from | default('') %}
+{# AI 大模型卡片（迁移 0038）的安全默认值；后端 `_llm_context` 就绪后覆盖这些变量。 #}
+{% set llm_selected_model_id = llm_selected_model_id | default('') %}
+{% set llm_selection_valid = llm_selection_valid | default(true) %}
+{% set llm_options = llm_options | default([]) %}
+{% set llm_effective = llm_effective | default(none) %}
+{% set llm_source_label = llm_source_label | default('未配置') %}
+{% set llm_provider_name = llm_provider_name | default('') %}
+{% set llm_model_name = llm_model_name | default('') %}
+{% set llm_ready = llm_ready | default(false) %}
+<section class="card">
+  <h2>邮件通知（SMTP）</h2>
+
+  {# ── 状态区（所有角色可见） ── #}
+  <p>
+    状态：
+    {% if smtp_state == 'unconfigured' %}
+      <span class="tag tag-fail">未配置</span>
+    {% elif smtp_state == 'key_unreadable' %}
+      <span class="tag tag-fail">密钥不可读</span>
+    {% elif smtp_state == 'decrypt_failed' %}
+      <span class="tag tag-fail">密文无法解密</span>
+    {% elif smtp_state == 'disabled' %}
+      <span class="tag tag-muted">已停用</span>
+    {% elif smtp_state == 'incomplete' %}
+      <span class="tag tag-warn">配置不完整</span>
+    {% elif smtp_state == 'ready' %}
+      <span class="tag tag-ok">已启用</span>
+    {% endif %}
+    {% if smtp_state_reason %}
+      <span class="muted" style="margin-left: 6px;">（{{ smtp_state_reason }}）</span>
+    {% endif %}
+  </p>
+
+  {# ── 只读摘要区（补充状态行，只在 ready / incomplete / disabled 时显示详情） ── #}
+  {% if smtp_state in ('ready', 'incomplete', 'disabled') %}
+  <table class="table info-list" style="margin-bottom: 12px;">
+    <tbody>
+      <tr><th>SMTP 服务器</th><td class="mono">{{ smtp_values.host or '—' }}</td></tr>
+      <tr><th>端口</th><td class="mono">{{ smtp_values.port }}</td></tr>
+      <tr><th>用户名</th><td class="mono">{{ smtp_values.user or '—' }}</td></tr>
+      <tr><th>密码</th><td>{% if smtp_password_set %}<span class="ok-text">已设置</span>{% else %}<span class="muted">未设置</span>{% endif %}</td></tr>
+      <tr><th>发件人</th><td class="mono">{{ smtp_effective_from or '—' }}</td></tr>
+      <tr><th>加密方式</th><td>{% if smtp_values.use_tls %}{% if smtp_values.port == 465 %}SSL（465）{% else %}STARTTLS（{{ smtp_values.port }}）{% endif %}{% else %}<span class="warn-text">明文（不推荐）</span>{% endif %}</td></tr>
+      <tr><th>收件人</th><td>{{ smtp_recipients_count }} 个</td></tr>
+    </tbody>
+  </table>
+  {% endif %}
+
+  {# ── 说明文案 ── #}
+  <p class="muted">
+    巡检异常与阈值告警会自动发送邮件；发送失败不影响巡检本身。
+    告警邮件失败会重试 3 次（间隔 5 分钟），测试邮件不重试。
+    密码保存后不再回显；密文以项目标识做 AAD 绑定入库。
+  </p>
+
+  {# ── 编辑表单（仅 can_edit） ── #}
+  {% if can_edit %}
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug }}/smtp" class="form grid-form" id="smtp-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+    <label class="field" style="grid-column: 1 / -1;"><span>SMTP 服务器 *</span>
+      <input name="host" value="{{ smtp_values.host or '' }}" required maxlength="255" placeholder="smtp.example.com">
+    </label>
+    <label class="field"><span>端口 *</span>
+      <input name="port" type="number" value="{{ smtp_values.port or 465 }}" required min="1" max="65535" style="width: 120px;">
+    </label>
+    <label class="check" style="align-self: center;">
+      <input type="checkbox" name="use_tls" value="1" id="smtp-use-tls" {% if smtp_values.use_tls is not defined or smtp_values.use_tls %}checked{% endif %}> 使用 TLS/SSL
+    </label>
+    {# 明文 TLS 警告：未勾选时显示（设计稿 §5.7） #}
+    <div id="smtp-tls-warn" class="alert warn" style="grid-column: 1 / -1; margin: 0; {% if smtp_values.use_tls is not defined or smtp_values.use_tls %}display: none;{% endif %}">
+      未启用 TLS：凭据与邮件内容可能被窃听，仅建议在内网可信环境使用
+    </div>
+    <label class="field"><span>用户名 *</span>
+      <input name="user" value="{{ smtp_values.user or '' }}" required maxlength="255" placeholder="alerts@example.com">
+    </label>
+    <label class="field"><span>密码{% if smtp_password_set %}（留空 = 不修改）{% endif %}</span>
+      <input name="password" type="password" autocomplete="new-password" maxlength="256" placeholder="留空则不修改">
+    </label>
+    <label class="check" style="grid-column: 1 / -1;">
+      <input type="checkbox" name="clear_password" value="1"> 清空密码（勾选后忽略上方密码输入）
+    </label>
+    <label class="field"><span>发件人（留空 = 同用户名）</span>
+      <input name="from_addr" value="{{ smtp_values.from_addr or '' }}" maxlength="254" placeholder="alerts@example.com">
+    </label>
+    <div style="grid-column: 1 / -1;">
+      <label class="field" style="margin-bottom: 0;"><span>收件人（逗号分隔，最多 50 个；留空 = 暂停邮件通知）</span>
+        <textarea name="recipients" rows="3" maxlength="13000" placeholder="a@example.com, b@example.com">{{ smtp_values.recipients or '' }}</textarea>
+      </label>
+    </div>
+
+    <div style="grid-column: 1 / -1;">
+      <button type="submit" class="btn primary">保存</button>
+    </div>
+  </form>
+
+  {# ── 测试邮件区 ── #}
+  {% if smtp_state in ('ready', 'incomplete') and smtp_values.host and smtp_values.user %}
+  <div style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line);">
+    <div class="alert warn" style="margin-bottom: 12px;">
+      测试邮件使用已保存的配置；修改后请先保存再测试。
+    </div>
+    <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug }}/smtp/test" class="form" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label class="field" style="margin: 0; flex: 1; min-width: 200px;">
+        <span>测试收件人（留空用已保存的收件人）</span>
+        <input name="test_recipients" maxlength="13000" placeholder="test@example.com">
+      </label>
+      <button type="submit" class="btn" id="smtp-test-btn" style="align-self: flex-end;">发送测试邮件</button>
+    </form>
+  </div>
+  {% endif %}
+
+  {# ── 清空配置（危险操作） ── #}
+  <div style="margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line);">
+    <p class="muted" style="margin-bottom: 8px;"><b>危险操作</b>：清空后不再发送邮件，需重新填写全部配置。</p>
+    <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug }}/smtp"
+          onsubmit="return confirm('确定清空本项目的邮件通知配置？清空后不再发送邮件。');" style="display: flex; align-items: center; gap: 8px;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="clear_smtp" value="1">
+      <button type="submit" class="btn danger" id="smtp-clear-btn">清空邮件通知配置</button>
+    </form>
+  </div>
+
+  {# ── 防抖 JS：测试/清空按钮点击后立即 disabled；TLS 勾选框切换时显隐警告 ── #}
+  <script>
+  (function() {
+    var testBtn = document.getElementById('smtp-test-btn');
+    if (testBtn) {
+      testBtn.form.addEventListener('submit', function() {
+        testBtn.disabled = true;
+        testBtn.textContent = '发送中…';
+      });
+    }
+    var clearBtn = document.getElementById('smtp-clear-btn');
+    if (clearBtn) {
+      clearBtn.form.addEventListener('submit', function() {
+        clearBtn.disabled = true;
+        clearBtn.textContent = '清空中…';
+      });
+    }
+    var tlsCb = document.getElementById('smtp-use-tls');
+    var tlsWarn = document.getElementById('smtp-tls-warn');
+    if (tlsCb && tlsWarn) {
+      tlsCb.addEventListener('change', function() {
+        tlsWarn.style.display = tlsCb.checked ? 'none' : '';
+      });
+    }
+  })();
+  </script>
+  {% else %}
+  {# ── 只读态（viewer / operator） ── #}
+  <p class="muted" style="margin-top: 8px;">你在该项目里的角色没有编辑权限。</p>
+  {% endif %}
+</section>
+
+{# AI 大模型卡片（迁移 0038）：生效区所有角色可见；选择表单仅 EDIT_PROJECT。 #}
+<section class="card">
+  <h2>AI 大模型</h2>
+
+  {# ── 生效区：来源 = 项目选择 / 全局默认 / 环境变量兜底 / 未配置 ── #}
+  <p>
+    当前生效：
+    {% if llm_ready %}
+      <span class="tag tag-ok">{{ llm_source_label }}</span>
+      <span class="muted" style="margin-left: 6px;">
+        {%- if llm_provider_name %}供应商「{{ llm_provider_name }}」 · {% endif -%}
+        模型 {{ llm_model_name }}
+      </span>
+    {% else %}
+      <span class="tag tag-muted">未配置</span>
+      <span class="muted" style="margin-left: 6px;">{{ llm_effective.reason if llm_effective else '' }}</span>
+    {% endif %}
+  </p>
+  {% if llm_selected_model_id and not llm_selection_valid %}
+  <div class="alert warn"><p>项目所选的模型已被删除或停用，当前生效来源以上方为准；可在下方重新选择。</p></div>
+  {% endif %}
+
+  {% if can_edit %}
+  {# ── 选择表单：供应商清单本身是全局事实（超管在「模型设置」页维护），项目级只做选择 ── #}
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/llm' }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>本项目使用的模型</span>
+      <select name="model_row_id">
+        <option value="">跟随全局默认</option>
+        {% for group in llm_options %}
+        <optgroup label="{{ group.name }}">
+          {% for m in group.models %}
+          <option value="{{ m.id }}" {% if llm_selected_model_id == m.id %}selected{% endif %}>{{ m.model_id }}</option>
+          {% endfor %}
+        </optgroup>
+        {% endfor %}
+      </select>
+    </label>
+    <div class="actions"><button type="submit" class="btn primary">保存</button></div>
+  </form>
+  <p class="muted">没有可选供应商？请超管在侧栏「模型设置」页配置供应商与模型清单；未配置页面供应商时自动回落环境变量 IIMS_LLM_*。</p>
+  {% else %}
+  <p class="muted" style="margin-top: 8px;">你在该项目里的角色没有编辑权限。</p>
+  {% endif %}
+</section>
+
+{% if can_edit %}
+<section class="card">
+  <h2>配置导出</h2>
+  <p><a class="btn" href="javascript:void(0)" data-export-open="export-modal">导出配置包…</a></p>
+  <p class="muted">导出当前项目的应用巡检、数据库巡检、主机资产与飞书 webhook，打包为加密配置文件（`.iims.json`），浏览器直接下载（不含 SSH 凭据）。</p>
+</section>
+
+{# 导出模态框：markup 与 JS 都在 `_export_macro.html` 里（两页共用，避免修复只改一处）。
+   渲染在 `can_edit` 之内：没有能力的人既看不到入口，也不该拿到一个含口令输入框的空壳 DOM。 #}
+{{ export_modal(
+     'export-modal',
+     (context_path or '') + '/projects/' ~ project.slug ~ '/export/bundle',
+     '导出配置包',
+     csrf_token,
+     summary='当前项目：' ~ project.name ~ '（' ~ targets ~ ' 个应用巡检 / ' ~ instances ~ ' 个数据库巡检 / ' ~ hosts ~ ' 台主机）',
+   ) }}
+{% endif %}
+
+{# ⚠️ 确认文案**绝不插值**：项目名是自由文本（项目管理员可改自己的项目名），一旦插进删除表单
+   onsubmit 里的 JS 字符串实参位置，一个项目管理员就能把 `',fetch(...)//` 之类的 payload 写进
+   项目名，等超管点「删除项目」时在**超管会话**里执行任意 JS（读 CSRF token 外发 → 建/删用户、
+   改授权）。`|tojson` 也不行：它在双引号属性里会输出裸 `"`，直接闭合 HTML 属性（连正常名字都会
+   把表单打烂）。要显示"删的是哪个项目"，用页面上其它 autoescape 的位置（本页 <h1> 已显示项目名），
+   别放回 JS 字符串。 #}
+{% if can_manage %}
+<section class="card danger">
+  <h2>危险操作</h2>
+  <p class="muted">删除项目是不可恢复操作，请确认后再继续。</p>
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug }}/delete"
+        onsubmit="return confirm('确定删除该项目？该项目的检查项配置会一并删除。');">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="check"><input type="checkbox" name="delete_reports" value="1"> 同时删除该项目的报告（默认保留）</label>
+    <button type="submit" class="btn danger">删除项目</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

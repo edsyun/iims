@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{% block title %}RocketMQ 巡检 · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>RocketMQ 巡检</h1>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
+
+<section class="card">
+  <div class="card-header">
+    <h2>RocketMQ 集群</h2>
+    {% if total %}<span class="tag tag-muted">{{ total }} 个</span>{% endif %}
+  </div>
+  {% if clusters %}
+  <div class="tbl-wrap">
+  <table class="table compact">
+    <thead>
+      <tr>
+        <th>名称</th>
+        <th>KubeSphere API</th>
+        <th>Dashboard</th>
+        <th>namespace</th>
+        <th>预期分组</th>
+        <th>凭据</th>
+        <th>状态</th>
+        <th class="col-actions">操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in clusters %}
+      <tr data-cluster-id="{{ row.id }}" class="{{ 'row-disabled' if not row.enabled }}">
+        <td class="link-name">{{ row.name }}</td>
+        <td class="mono">{{ row.ks_api_url }}</td>
+        <td class="mono">{{ row.dashboard_url or '—' }}</td>
+        <td>{{ row.namespace }}</td>
+        <td>{{ row.expected_broker_groups or '—' }}</td>
+        <td><span class="tag {{ 'tag-ok' if row.credential_label == '已设置' else 'tag-muted' }}">{{ row.credential_label }}</span></td>
+        <td>
+          {% if row.enabled %}
+          <span class="tag tag-ok">启用</span>
+          {% else %}
+          <span class="tag tag-muted">停用</span>
+          {% endif %}
+        </td>
+        <td class="col-actions">
+          {% if can_edit %}
+          <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/rocketmq/clusters/' ~ row.id ~ '/toggle' }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+            <button type="submit" class="linklike">{{ '停用' if row.enabled else '启用' }}</button>
+          </form>
+          <a class="btn btn-small" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/rocketmq/' ~ row.id ~ '/edit' }}">编辑</a>
+          <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/rocketmq/clusters/' ~ row.id ~ '/delete' }}" class="inline-form"
+                data-confirm-delete="确认删除此集群？历史巡检记录不会删除。">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+            <button type="submit" class="linklike danger">删除</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">当前项目尚未登记任何 RocketMQ 集群。</p>
+  {% endif %}
+  {% if can_edit %}
+  <div class="card-actions">
+    <a class="btn" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/rocketmq/new' }}">+ 新增集群</a>
+  </div>
+  {% endif %}
+</section>
+
+<script>
+document.querySelectorAll('[data-confirm-delete]').forEach(function(form) {
+  form.addEventListener('submit', function(e) {
+    if (!confirm(form.dataset.confirmDelete)) {
+      e.preventDefault();
+    }
+  });
+});
+</script>
+{% endblock %}

@@ -1,0 +1,387 @@
+{
+ "request_sample": {
+  "method": "GET",
+  "path": "/api/v1/namespaces/kubesphere-monitoring-system/services/http:prometheus-k8s:9090/proxy/api/v1/query",
+  "query": "kubelet_volume_stats_used_bytes",
+  "authorization": "Bearer <SA_TOKEN_PLACEHOLDER>",
+  "expected_status": 200
+ },
+ "response_sample_used": {
+  "status": "success",
+  "data": {
+   "resultType": "vector",
+   "result": [
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_used_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "kubesphere-monitoring-system",
+      "node": "demo-08",
+      "persistentvolumeclaim": "prometheus-k8s-db-prometheus-k8s-1"
+     },
+     "value": [
+      1794279790.657,
+      "27913752576"
+     ]
+    },
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_used_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "redis",
+      "node": "demo-08",
+      "persistentvolumeclaim": "redis-data-redis-node-0"
+     },
+     "value": [
+      1794279790.657,
+      "27970707456"
+     ]
+    },
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_used_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "rocketmq",
+      "node": "demo-08",
+      "persistentvolumeclaim": "broker-storage-rocketmq-broker-master-1"
+     },
+     "value": [
+      1794279790.657,
+      "27971072000"
+     ]
+    },
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_used_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "rocketmq",
+      "node": "demo-08",
+      "persistentvolumeclaim": "broker-storage-rocketmq-broker-replica-id1-0"
+     },
+     "value": [
+      1794279790.657,
+      "27970781184"
+     ]
+    },
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_used_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "kubesphere-monitoring-system",
+      "node": "demo-09",
+      "persistentvolumeclaim": "prometheus-k8s-db-prometheus-k8s-0"
+     },
+     "value": [
+      1794279790.657,
+      "25833717760"
+     ]
+    },
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_used_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "redis",
+      "node": "demo-09",
+      "persistentvolumeclaim": "redis-data-redis-node-1"
+     },
+     "value": [
+      1794279790.657,
+      "25812987904"
+     ]
+    },
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_used_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "rocketmq",
+      "node": "demo-09",
+      "persistentvolumeclaim": "broker-storage-rocketmq-broker-master-0"
+     },
+     "value": [
+      1794279790.657,
+      "25812602880"
+     ]
+    },
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_used_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "rocketmq",
+      "node": "demo-09",
+      "persistentvolumeclaim": "broker-storage-rocketmq-broker-replica-id1-2"
+     },
+     "value": [
+      1794279790.657,
+      "25813000192"
+     ]
+    },
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_used_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "redis",
+      "node": "demo-10",
+      "persistentvolumeclaim": "redis-data-redis-node-2"
+     },
+     "value": [
+      1794279790.657,
+      "25078398976"
+     ]
+    },
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_used_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "rocketmq",
+      "node": "demo-10",
+      "persistentvolumeclaim": "broker-storage-rocketmq-broker-master-2"
+     },
+     "value": [
+      1794279790.657,
+      "25077477376"
+     ]
+    },
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_used_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "rocketmq",
+      "node": "demo-10",
+      "persistentvolumeclaim": "broker-storage-rocketmq-broker-replica-id1-1"
+     },
+     "value": [
+      1794279790.657,
+      "25077829632"
+     ]
+    }
+   ]
+  }
+ },
+ "response_sample_capacity": {
+  "status": "success",
+  "data": {
+   "resultType": "vector",
+   "result": [
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_capacity_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "kubesphere-monitoring-system",
+      "node": "demo-08",
+      "persistentvolumeclaim": "prometheus-k8s-db-prometheus-k8s-1"
+     },
+     "value": [
+      1794279790.753,
+      "103374475264"
+     ]
+    },
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_capacity_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "redis",
+      "node": "demo-08",
+      "persistentvolumeclaim": "redis-data-redis-node-0"
+     },
+     "value": [
+      1794279790.753,
+      "103374475264"
+     ]
+    },
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_capacity_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "rocketmq",
+      "node": "demo-08",
+      "persistentvolumeclaim": "broker-storage-rocketmq-broker-master-1"
+     },
+     "value": [
+      1794279790.753,
+      "103374475264"
+     ]
+    },
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_capacity_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "rocketmq",
+      "node": "demo-08",
+      "persistentvolumeclaim": "broker-storage-rocketmq-broker-replica-id1-0"
+     },
+     "value": [
+      1794279790.753,
+      "103374475264"
+     ]
+    },
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_capacity_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "kubesphere-monitoring-system",
+      "node": "demo-09",
+      "persistentvolumeclaim": "prometheus-k8s-db-prometheus-k8s-0"
+     },
+     "value": [
+      1794279790.753,
+      "103374475264"
+     ]
+    },
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_capacity_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "redis",
+      "node": "demo-09",
+      "persistentvolumeclaim": "redis-data-redis-node-1"
+     },
+     "value": [
+      1794279790.753,
+      "103374475264"
+     ]
+    },
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_capacity_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "rocketmq",
+      "node": "demo-09",
+      "persistentvolumeclaim": "broker-storage-rocketmq-broker-master-0"
+     },
+     "value": [
+      1794279790.753,
+      "103374475264"
+     ]
+    },
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_capacity_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "rocketmq",
+      "node": "demo-09",
+      "persistentvolumeclaim": "broker-storage-rocketmq-broker-replica-id1-2"
+     },
+     "value": [
+      1794279790.753,
+      "103374475264"
+     ]
+    },
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_capacity_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "redis",
+      "node": "demo-10",
+      "persistentvolumeclaim": "redis-data-redis-node-2"
+     },
+     "value": [
+      1794279790.753,
+      "103374475264"
+     ]
+    },
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_capacity_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "rocketmq",
+      "node": "demo-10",
+      "persistentvolumeclaim": "broker-storage-rocketmq-broker-master-2"
+     },
+     "value": [
+      1794279790.753,
+      "103374475264"
+     ]
+    },
+    {
+     "metric": {
+      "__name__": "kubelet_volume_stats_capacity_bytes",
+      "instance": "<IP-masked>:10250",
+      "job": "kubelet",
+      "metrics_path": "/metrics",
+      "namespace": "rocketmq",
+      "node": "demo-10",
+      "persistentvolumeclaim": "broker-storage-rocketmq-broker-replica-id1-1"
+     },
+     "value": [
+      1794279790.753,
+      "103374475264"
+     ]
+    }
+   ]
+  }
+ },
+ "pvc_bound_total": 11,
+ "stats_series_total": 11,
+ "pvc_without_stats": [],
+ "_provenance": {
+  "response_samples": "实测（本文件采集时点 2026-11-10T03:03Z，stats 序列 11 used / 11 capacity，与 11 个 Bound PVC 全配对）",
+  "earlier_observation": "2026-11-10T02:4xZ 同查询实测为 9 序列 vs 11 Bound（缺 prometheus-k8s-db-0 与 redis-node-2 两条），redis 重建后 kubelet stats 补齐——『stats 少于 Bound 数』是真实发生过的形态，但本时点不可复现",
+  "missing_stats_scenario": "结构合成块 synthetic_missing_stats_example（形态取自实测序列 label 结构，数值非真实），供『取不到不输出、不记缺数』用例注入",
+  "masking": "instance/任意 IP -> <IP-masked>；无凭据值"
+ },
+ "synthetic_missing_stats_example": {
+  "_synthetic": true,
+  "_note": "展示形态：11 Bound 中 2 个 PVC（未挂 Pod / WaitForFirstConsumer）不出现在 stats 结果里——判级层只对有序列的 PVC 输出 K23，序列缺失 PVC 不输出该项、不记缺数告警",
+  "used_series_only_like_at_2026_11_10T02_4xZ": [
+   {
+    "metric": {
+     "__name__": "kubelet_volume_stats_used_bytes",
+     "instance": "<IP-masked>:10250",
+     "job": "kubelet",
+     "metrics_path": "/metrics",
+     "namespace": "redis",
+     "node": "demo-08",
+     "persistentvolumeclaim": "redis-data-redis-node-0"
+    },
+    "value": [
+     1794279943.889312,
+     [
+      "33910505472"
+     ]
+    ]
+   }
+  ]
+ }
+}

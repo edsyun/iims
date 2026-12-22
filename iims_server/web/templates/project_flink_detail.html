@@ -1,0 +1,125 @@
+{# iims_server/web/templates/project_flink_detail.html #}
+{# 单链路详情页：配置 + 巡检轮次结论 + 定时车道裸指标 + 历史轮次。
+   两条车道严格分开读：flink_check 带判级/告警/处置，flink_metrics 只有裸数值；
+   页面绝不拿裸值自己判级（阈值口径唯一来源在 flink_verdict，日报同源）。 #}
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{% block title %}{{ link.name }} · 数据同步 · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>{{ link.name }}
+  {% if not link.enabled %}<span class="tag tag-muted" style="vertical-align: middle; margin-left: 6px;">已停用</span>{% endif %}
+</h1>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
+
+<section class="card">
+  <div class="card-header">
+    <h2>链路配置</h2>
+    {% if link.enabled %}<span class="tag tag-ok">启用</span>
+    {% else %}<span class="tag tag-muted">停用</span>{% endif %}
+  </div>
+  <table class="table compact">
+    <tbody>
+      <tr><th>集群 / 作业</th><td>{{ link.cluster or '—' }}{% if link.job_name %} / <span class="mono">{{ link.job_name }}</span>{% endif %}</td></tr>
+      <tr><th>REST 地址</th><td class="mono">{{ link.rest_urls }}</td></tr>
+      <tr><th>源 → 目标</th><td><span class="tag tag-muted">{{ link.source_kind }} → {{ link.target_kind }}</span></td></tr>
+      <tr><th>ZK 端点</th><td class="mono">{{ link.zk_endpoints or '—' }}</td></tr>
+      <tr><th>共享存储</th><td class="mono">{{ link.shared_storage or '—' }}</td></tr>
+      <tr><th>DDL 变更策略</th><td>{{ link.schema_change_behavior or '—' }}</td></tr>
+      <tr><th>更新时间</th><td class="mono">{{ link.updated_at | format_datetime }}</td></tr>
+    </tbody>
+  </table>
+  <div class="card-actions">
+    <a class="btn primary" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/trend?scope=flink_link&scope_id=' ~ link.id }}">查看指标趋势 →</a>
+    {% if can_edit %}
+    <a class="btn" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/flink/' ~ link.id ~ '/edit' }}">编辑配置</a>
+    {% endif %}
+    <a class="btn" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/flink' }}">返回列表</a>
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-header">
+    <h2>最近一轮巡检结论</h2>
+    <span class="tag {{ tag_class }}">{{ conclusion }}</span>
+  </div>
+  {% if latest %}
+  <p class="muted">采集于 <span class="mono">{{ latest.collected_at | format_datetime }}</span>
+    · 巡检轮次 <a href="{{ (context_path or '') + '/runs/' ~ latest.run_id }}">#{{ latest.run_id }}</a></p>
+  {% if latest.check.metrics %}
+  <table class="table compact">
+    <thead><tr><th>检查项</th><th>本轮值</th></tr></thead>
+    <tbody>
+      {% for label, value in latest.check.metrics.items() %}
+      <tr><th>{{ label }}</th><td class="mono">{{ value }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="section-empty">本轮没有采到指标。</p>
+  {% endif %}
+
+  {% for text in latest.check.fail_reasons %}<div class="alert error">【异常】{{ text }}</div>{% endfor %}
+  {% for text in latest.check.alerts %}<div class="alert warn">【需关注】{{ text }}</div>{% endfor %}
+  {% for text in latest.check.warnings %}<div class="alert warn">【预警】{{ text }}</div>{% endfor %}
+  {% if latest.check.messages %}
+  <ul>
+    {% for text in latest.check.messages %}<li>{{ text }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% if latest.check.actions %}
+  <h3>处置建议</h3>
+  <ul>
+    {% for text in latest.check.actions %}<li>{{ text }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% else %}
+  <p class="section-empty">该链路还没有巡检轮次结论。跑一轮「一键巡检」后，这里会显示判级、命中项与处置建议。</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-header">
+    <h2>最近一次定时采集</h2>
+    {% if snapshot_at %}<span class="tag tag-muted">{{ snapshot_at | format_datetime }}</span>{% endif %}
+  </div>
+  <p class="muted">定时车道只记录裸数值、不做判级；阈值与结论请以巡检轮次为准。</p>
+  {% if snapshot_rows %}
+  <table class="table compact">
+    <thead><tr><th>指标</th><th>数值</th></tr></thead>
+    <tbody>
+      {% for row in snapshot_rows %}
+      <tr><th>{{ row.label }}</th><td class="mono">{{ row.value }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="section-empty">暂无定时采集数据。定时车道启用并跑过至少一轮后，这里会显示最新裸指标。</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-header">
+    <h2>历史巡检轮次</h2>
+    {% if history %}<span class="tag tag-muted">最近 {{ history | length }} 轮</span>{% endif %}
+  </div>
+  {% if history %}
+  <table class="table compact">
+    <thead>
+      <tr><th>采集时间</th><th>轮次</th><th>结论</th><th>异常项</th></tr>
+    </thead>
+    <tbody>
+      {% for row in history %}
+      <tr>
+        <td class="mono">{{ row.collected_at | format_datetime }}</td>
+        <td><a href="{{ (context_path or '') + '/runs/' ~ row.run_id }}">#{{ row.run_id }}</a></td>
+        <td><span class="tag {{ row.tag_class }}">{{ row.conclusion }}</span></td>
+        <td>{{ row.fail_count }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="section-empty">暂无历史轮次。</p>
+  {% endif %}
+</section>
+{% endblock %}

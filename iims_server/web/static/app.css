@@ -1,0 +1,2085 @@
+/* IIMS 服务器版样式（手写版；2026-11-11 布局改版左侧栏 + fluid；2026-11-12 双主题化）。
+ *
+ * 2026-12-09 unslop 改版（去除「AI 味」装饰，保留产品语言）：
+ *   - 电光蓝→青渐变（主按钮 / logo 块 / 标题竖条 / 指示条）一律改实色 navy——
+ *     navy #1F497D 是产品真实品牌色，只作强调色，不再铺渐变与辉光；
+ *   - 侧栏 / 登录页的背景辉光 + 工程网格纹理移除：深色靠表面分层，浅色靠细边框；
+ *   - KPI / 统计卡的左侧 3px 状态色条保留（产品签名：巡检结论 ok/warn/fail 的语言），
+ *     但去掉按位置轮转的彩虹条：默认档走 navy 灰阶，只有「异常 / 从未巡检」等
+ *     真正有语义的卡片才上语义色，让红色的那张一眼跳出来；
+ *   - 卡片 hover 上浮、告警呼吸灯、登录状态灯呼吸等循环动效移除，动效只剩
+ *     颜色 / 表面过渡（120–180ms，一条缓动曲线）；
+ *   - 间距全部归到 4px 栅格，字号收敛到 12/13/14/16/22/24/26 几档。
+ *
+ * 约束（规格 D5）：**不用 npm、不引公网 CDN**——本文件离线直发。
+ * 图标一律内联 SVG（见模板）,不引图标字体。
+ *
+ * 零破坏约定：类名（.card / .table / .btn / .alert / .stats / .tag / .ok-text /
+ * .fail-text / .warn-text / .slow-* / .modal-* / .status-pill / .dot ...）只改实现、
+ * 不改名不删名；测试与 browser 车道钉死的结构（page-context / KPI 的 t-v /
+ * ok-text / tag / mono / form grid-form / span.num / div.alert.error）一律不动。
+ */
+
+:root {
+  /* ============================================================
+   * 设计令牌（双主题）：
+   *   - `:root` = 浅色令牌；`[data-theme="dark"]`（base.html 切换按钮写入）覆盖深色档。
+   *   - navy 面板色板（表头 / 主按钮 / 侧栏 mark）为两主题通用的品牌锚——
+   *     实色使用，不再渐变、不再辉光。
+   *   - 慢 SQL 分档色（--slow-*）历史上与离线日报（iims/core/report.py
+   *     内联浅色样式）同源；分档**阈值**唯一来源仍是 core/slow_sql_thresholds.py。
+   * ============================================================ */
+
+  /* === 品牌色板（navy 系：表头底 / 主按钮 / 侧栏 mark，两主题通用） === */
+  --navy: #1F497D;
+  --navy-d: #163760;
+  --navy-l: #2E75B6;
+  --navy-soft: #6f9fd4;
+  --blue: #3D7EBB;
+  --cyan: #0F9B9B;
+  --teal: #17A2A2;
+  --orange: #E08E31;
+  --red: #C0504D;
+  --purple: #7B68A6;
+  --green: #4E9A51;
+  --gold: #C9A227;
+
+  /* === 中性面板与文字（浅色） === */
+  --bg: #f6f8fb;
+  --panel: #ffffff;
+  --panel-2: #f2f6fb;
+  --text: #0e1726;
+  --text-soft: #27354a;
+  --muted: #5c6b80;
+  --muted-2: #8593a6;
+  --line: #e3e9f1;
+  --line-soft: #eef1f6;
+  --line-2: #e7ecf3;
+
+  /* === 品牌（文字档 / 链接档 / 面板档分离：深色主题只动文字档与链接档） === */
+  --brand: var(--navy);
+  --brand-l: var(--navy-l);
+  --brand-d: var(--navy-d);
+  --brand-soft: #eaf2fb;
+  --brand-soft-2: #d3e4f6;
+  --brand-hover: var(--navy-d);
+  --brand-text: var(--navy);   /* h2 / KPI 大数字 / insight 强调等品牌文字 */
+  --link: var(--navy-l);       /* 正文链接与可交互强调 */
+
+  /* === 表格表头（底 / 文字 / 底边，浅色沿用深蓝表头） === */
+  --th-bg: var(--navy);
+  --th-text: #ffffff;
+  --th-border: var(--navy-d);
+  --th-soft-bg: var(--navy-l);  /* 次级表头（慢 SQL 明细表） */
+
+  /* === 表格行 / 输入域 / 控件底色 === */
+  --zebra: #f8fafd;
+  --row-hover: #eef5fc;
+  --field-bg: #ffffff;
+  --field-border: #d5dee9;
+  --btn-border: #d5dee9;
+  --bar-track: #eef1f6;         /* mini-bar / progress 底槽 */
+  --bar-fill: var(--navy-l);    /* mini-bar / progress 填充 */
+  --busy-track: #cfdcea;
+  --scrollbar: #c3cede;
+  --scrollbar-hover: #a8b6cb;
+  --backdrop: rgba(15, 23, 42, 0.5);
+  --pill-neutral-bg: #eef1f6;
+  --pill-neutral-border: #dde3ec;
+  /* alert_detail 内联样式引用的令牌 */
+  --border: var(--line);
+  --tag-bg: var(--brand-soft);
+  --panel-soft: var(--panel-2);
+  --code-bg: #f6f8fa;
+  --card-hl-bg: var(--panel);
+  --insight-bg: var(--panel-2);
+
+  /* === 语义色（浅色：文字档深、底色档浅，保证 AA） === */
+  --ok: #2f7a33;
+  --ok-soft: #eaf7ea;
+  --ok-line: #cfe9d0;
+  --warn: #a8701a;
+  --warn-soft: #fef4e3;
+  --warn-line: #f7e2bf;
+  --fail: #b23b38;
+  --fail-soft: #fdecea;
+  --fail-line: #f6d3d1;
+  --alert-error-text: #963533;
+  --alert-ok-text: #2f6b33;
+  --alert-warn-text: #7a5f1c;
+  --alert-row-warn-hover: #fdf0c8;
+  --alert-row-crit-hover: #fbd9d6;
+
+  /* === 告警徽标（alert-badge，浅色档） === */
+  --alert-warn: #d4a017;
+  --alert-warn-soft: #fef7e0;
+  --alert-warn-line: #f5e6b8;
+  --alert-critical: #c0392b;
+  --alert-critical-soft: #fde8e6;
+  --alert-critical-line: #f5c6c2;
+  --alert-critical-text: #8b2a23;
+
+  /* === tag 彩色档（cyan / purple：底 / 文字 / 边，浅色） === */
+  --tag-cyan-bg: #e5f6f6;
+  --tag-cyan-fg: #0b7d7d;
+  --tag-cyan-bd: #c7ebeb;
+  --tag-purple-bg: #f4f0f8;
+  --tag-purple-fg: #6b5a91;
+  --tag-purple-bd: #e3daf0;
+
+  /* === 慢 SQL 分档（浅色；阈值唯一来源仍是 core/slow_sql_thresholds.py） === */
+  --slow-fine: #0b7d7d;
+  --slow-notice: #a8761b;
+  --slow-severe: #b03a2e;
+  --slow-notice-bg: #fdf7e8;
+  --slow-severe-bg: #fcf1f0;
+
+  /* === note-box（金色提醒，浅色） === */
+  --note-bg: #fffdf5;
+  --note-line: #f0e3c0;
+  --note-text: #6b5a25;
+  --note-text-strong: #8a6d1f;
+
+  /* === ho-table 单元格 hover 加深档 === */
+  --ho-bad-hover: #fbdcd9;
+  --ho-watch-hover: #fdedd2;
+
+  /* === 主按钮：实色 navy（unslop 2026-12-09：电光蓝→青渐变退役） === */
+
+  /* === 侧栏（--sb-*：浅色主题=白底细边框；深色=表面分层的深蓝黑） === */
+  --sb-bg: #ffffff;
+  --sb-text: #27354a;
+  --sb-text-strong: #0e1726;
+  --sb-muted: #5c6b80;
+  --sb-line: #e3e9f1;
+  --sb-border: #e3e9f1;
+  --sb-hover-bg: #f2f6fb;
+  --sb-active-bg: var(--brand-soft);
+  --sb-active-color: var(--brand-text);
+  --sb-active-shadow: none;
+  --sb-indicator: var(--navy);
+  --sb-danger: var(--fail);
+  --sb-mark-shadow: none;
+
+  /* === 图表色板（index 直绘 SVG / trend 页 Python 渲染共用） === */
+  --chart-1: #2E75B6;   /* 应用巡检 / 折线主色 */
+  --chart-2: #0F9B9B;   /* 数据库实例 / 内存 */
+  --chart-3: #7B68A6;   /* 主机资产 */
+  --chart-line: #2E75B6;
+  --chart-fill: rgba(46, 117, 182, 0.10);
+  --chart-point: #1F497D;
+  --chart-grid: #e8e8e8;
+  --chart-axis: #e2e8f0;
+  --chart-label: var(--muted);
+  --chart-warnline: #E08E31;
+  --chart-critline: #C0504D;
+  --chart-warn-band: rgba(224, 142, 49, 0.08);
+  --chart-crit-band: rgba(192, 80, 77, 0.08);
+  --chart-up: #b4232a;    /* 趋势偏离度：上升（红=恶化告警语义） */
+  --chart-down: #1f7a4d;  /* 下降（绿） */
+  --chart-flat: var(--muted-2);
+  --chart-warn-soft-line: #f4e3c4;   /* 水位图 70% 警戒虚线（浅） */
+  --chart-crit-soft-line: #f0cfcd;   /* 水位图 80% 告警虚线（浅） */
+  --donut-num: #ffffff;              /* 环形图分段数字（压在色块上） */
+
+  /* === 阴影 / 圆角 / 节奏 === */
+  --radius-sm: 4px;
+  --radius: 6px;
+  --radius-lg: 12px;
+  --shadow-1: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-2: 0 8px 24px rgba(15, 23, 42, 0.08);
+  --shadow-focus: 0 0 0 3px rgba(46, 117, 182, 0.18);
+  /* === 节奏（4px 栅格） === */
+  --gap-1: 4px;
+  --gap-2: 8px;
+  --gap-3: 12px;
+  --gap-4: 16px;
+  --gap-5: 20px;
+  --gap-6: 24px;
+  /* === 动效：一条缓动曲线，两个时长 === */
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 150ms;
+  --dur: 200ms;
+}
+
+/* ============================================================
+   深色主题（base.html 的切换按钮把 data-theme="dark" 写到 <html>）。
+   覆盖「面板 / 文字 / 链接 / 语义 / 侧栏」档位；navy 面板色板（表头/主按钮底）
+   保持不动。侧栏走 --sb-*：深色档 = 表面分层的深蓝黑（unslop 后无辉光无网格）。
+   对比度基线：正文 #e8eef7 / 弱化 #9fb0c3 在 #0b1220 上均 ≥ 7:1。
+   ============================================================ */
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #0b1220;
+  --panel: #131d31;
+  --panel-2: #0f1828;
+  --text: #e8eef7;
+  --text-soft: #c3cede;
+  --muted: #9fb0c3;
+  --muted-2: #7e90a6;
+  --line: rgba(255, 255, 255, 0.09);
+  --line-soft: rgba(255, 255, 255, 0.06);
+  --line-2: rgba(255, 255, 255, 0.08);
+
+  --brand-soft: rgba(59, 130, 246, 0.14);
+  --brand-soft-2: rgba(59, 130, 246, 0.30);
+  --brand-hover: #8db8e8;
+  --brand-text: #8db8e8;
+  --link: #5da2e8;
+
+  --th-bg: #1b2a44;
+  --th-text: #dbe7f6;
+  --th-border: rgba(255, 255, 255, 0.14);
+  --th-soft-bg: #223450;
+
+  --zebra: rgba(255, 255, 255, 0.035);
+  --row-hover: rgba(59, 130, 246, 0.10);
+  --field-bg: #0f1828;
+  --field-border: rgba(255, 255, 255, 0.16);
+  --btn-border: rgba(255, 255, 255, 0.16);
+  --bar-track: rgba(255, 255, 255, 0.10);
+  --bar-fill: #5da2e8;
+  --busy-track: rgba(255, 255, 255, 0.18);
+  --scrollbar: #2a3a55;
+  --scrollbar-hover: #3a4d70;
+  --backdrop: rgba(2, 8, 20, 0.62);
+  --pill-neutral-bg: rgba(255, 255, 255, 0.07);
+  --pill-neutral-border: rgba(255, 255, 255, 0.16);
+  --card-hl-bg: rgba(148, 170, 198, 0.10);
+  --insight-bg: rgba(148, 170, 198, 0.10);
+
+  /* 语义色：文字档提亮到深底 AA 以上，底色档换半透明 */
+  --ok: #4ade80;
+  --ok-soft: rgba(52, 211, 153, 0.12);
+  --ok-line: rgba(52, 211, 153, 0.32);
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.12);
+  --warn-line: rgba(251, 191, 36, 0.32);
+  --fail: #f87171;
+  --fail-soft: rgba(248, 113, 113, 0.12);
+  --fail-line: rgba(248, 113, 113, 0.32);
+  --alert-error-text: #f3b0ac;
+  --alert-ok-text: #7fd88a;
+  --alert-warn-text: #e3c578;
+  --alert-row-warn-hover: rgba(251, 191, 36, 0.18);
+  --alert-row-crit-hover: rgba(248, 113, 113, 0.20);
+
+  /* 告警徽标（alert-badge）档位同步提亮 */
+  --alert-warn: #fbbf24;
+  --alert-warn-soft: rgba(251, 191, 36, 0.12);
+  --alert-warn-line: rgba(251, 191, 36, 0.32);
+  --alert-critical: #f87171;
+  --alert-critical-soft: rgba(248, 113, 113, 0.12);
+  --alert-critical-line: rgba(248, 113, 113, 0.32);
+  --alert-critical-text: #f3b0ac;
+
+  /* tag 彩色档（深色：半透明底 + 亮文字） */
+  --tag-cyan-bg: rgba(34, 211, 238, 0.12);
+  --tag-cyan-fg: #2dd4bf;
+  --tag-cyan-bd: rgba(34, 211, 238, 0.32);
+  --tag-purple-bg: rgba(167, 139, 250, 0.12);
+  --tag-purple-fg: #b9a7f5;
+  --tag-purple-bd: rgba(167, 139, 250, 0.32);
+
+  --slow-fine: #2dd4bf;
+  --slow-notice: #fbbf24;
+  --slow-severe: #f87171;
+  --slow-notice-bg: rgba(251, 191, 36, 0.10);
+  --slow-severe-bg: rgba(248, 113, 113, 0.10);
+
+  --note-bg: rgba(201, 162, 39, 0.08);
+  --note-line: rgba(201, 162, 39, 0.30);
+  --note-text: #d8c26a;
+  --note-text-strong: #e6d489;
+
+  --ho-bad-hover: rgba(248, 113, 113, 0.22);
+  --ho-watch-hover: rgba(251, 191, 36, 0.20);
+
+  --chart-1: #5da2e8;
+  --chart-2: #22d3ee;
+  --chart-3: #a78bfa;
+  --chart-line: #4da3ff;
+  --chart-fill: rgba(59, 130, 246, 0.16);
+  --chart-point: #7bb1ef;
+  --chart-grid: rgba(255, 255, 255, 0.09);
+  --chart-axis: rgba(255, 255, 255, 0.14);
+  --chart-warnline: #f59e0b;
+  --chart-critline: #f87171;
+  --chart-warn-band: rgba(245, 158, 11, 0.10);
+  --chart-crit-band: rgba(248, 113, 113, 0.10);
+  --chart-up: #f87171;
+  --chart-down: #34d399;
+  --chart-warn-soft-line: rgba(245, 158, 11, 0.45);
+  --chart-crit-soft-line: rgba(248, 113, 113, 0.45);
+  --donut-num: #0b1220;
+
+  /* 彩色装饰档同步提亮（图例色块 / mini-bar 变体） */
+  --green: #4ade80;
+  --orange: #f59e0b;
+  --red: #f87171;
+  --cyan: #22d3ee;
+  --teal: #2dd4bf;
+  --purple: #a78bfa;
+  --gold: #d4b04a;
+
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-2: 0 8px 24px rgba(2, 8, 20, 0.45);
+  --shadow-focus: 0 0 0 3px rgba(77, 163, 255, 0.30);
+
+  /* === 侧栏（--sb-*：深色=表面分层的深蓝黑，unslop 后无辉光无网格） === */
+  --sb-bg: #0d1526;
+  --sb-text: #c3cede;
+  --sb-text-strong: #ffffff;
+  --sb-muted: #9fb0c3;
+  --sb-line: rgba(255, 255, 255, 0.09);
+  --sb-border: rgba(255, 255, 255, 0.09);
+  --sb-hover-bg: rgba(255, 255, 255, 0.08);
+  --sb-active-bg: #1F497D;
+  --sb-active-color: #ffffff;
+  --sb-active-shadow: none;
+  --sb-indicator: rgba(255, 255, 255, 0.85);
+  --sb-danger: #f0a8a6;
+  --sb-mark-shadow: none;
+  /* alert_detail 内联样式引用的令牌深色档 */
+  --border: var(--line);
+  --tag-bg: var(--brand-soft);
+  --panel-soft: var(--panel-2);
+  --code-bg: #0f1828;
+}
+
+/* —— 深色主题补强：navy 系"文字色"用法在深色底上不可读 ——
+   --navy / --navy-l 兼作背景（分组行、KPI 条、表头），令牌不能整体重定义，
+   只能对"作文字色"的用法精准覆盖为深色可用的浅蓝（--brand-text）。 */
+[data-theme="dark"] .tag { color: var(--brand-text); }
+[data-theme="dark"] .pill { color: var(--brand-text); }
+[data-theme="dark"] .page-context a { color: var(--brand-text); }
+[data-theme="dark"] .page-context a:hover { color: #a8c8f0; text-decoration: underline; }
+[data-theme="dark"] .pager a { color: var(--brand-text); }
+[data-theme="dark"] .card.plain .card-h .ci { color: var(--brand-text); }
+[data-theme="dark"] .grid td.sql-cell .copy-btn:hover {
+  color: var(--brand-text); border-color: var(--brand-text);
+}
+[data-theme="dark"] .grid td.sql-cell .expand-btn:hover { color: var(--brand-text); }
+[data-theme="dark"] .sql-detail-head .copy-btn-static:hover {
+  color: var(--brand-text); border-color: var(--brand-text);
+}
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  /* 浅色底：极淡纸面感，白卡片浮起来 */
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", -apple-system, "Noto Sans CJK SC", "Segoe UI", sans-serif;
+  font-size: 14px;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* 滚动条（跟随主题） */
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-thumb { background: var(--scrollbar); border-radius: 5px; }
+::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-hover); }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* 让链接在长文本中也保持可见性（默认 <a> 继承 .text,本规则只补色） */
+a { color: var(--link); }
+a:hover { color: var(--brand-hover); text-decoration: underline; }
+
+/* ============ Layout：左侧栏 + 全宽内容区 ============
+ * 骨架（base.html）：.layout(flex) > .sidebar(导航,登录后才渲染) + .main(内容列)。
+ * 内容区**全宽 fluid**：不再有 1200px 上限——宽表格页的横向空间全部还给表格，
+ * 横向溢出兜底交给各页自己的 .tbl-wrap 容器；.main 上的 min-width:0 是承重的
+ * （没有它 flex 子项拒绝收缩，宽表格会把整层布局撑破）。 */
+.layout { display: flex; min-height: 100vh; align-items: stretch; }
+
+/* ---- 左侧栏：两套主题都走「细边框 + 表面分层」，unslop 后无辉光无网格 ---- */
+.sidebar {
+  flex: 0 0 220px; width: 220px;
+  display: flex; flex-direction: column;
+  background: var(--sb-bg);
+  color: var(--sb-text);
+  border-right: 1px solid var(--sb-border);
+  position: sticky; top: 0; height: 100vh; overflow-y: auto;
+  z-index: 50;
+}
+.brand, .nav, .sidebar-foot { position: relative; z-index: 1; }
+/* 品牌行：logo 链接 + 侧栏收缩按钮 */
+.brand-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 16px 12px 12px 16px;
+  border-bottom: 1px solid var(--sb-line);
+}
+.brand {
+  display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1;
+  font-weight: 700; font-size: 15px; letter-spacing: 0;
+  color: var(--sb-text-strong); text-decoration: none;
+}
+.brand:hover { color: var(--sb-text-strong); text-decoration: none; opacity: .92; }
+.brand-mark {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; flex: 0 0 30px; border-radius: 9px;
+  /* 与登录页 .login-mark 同款：实色 navy + 脉搏线图标（unslop：渐变与辉光退役） */
+  background: var(--navy);
+  color: #ffffff;
+}
+.brand-mark svg { width: 17px; height: 17px; }
+.brand-text { white-space: nowrap; line-height: 1.25; }
+.brand-text b { display: block; font-size: 14px; color: var(--sb-text-strong); }
+.brand-text small {
+  display: block; font-size: 12px; font-weight: 500;
+  color: var(--sb-muted); letter-spacing: 0;
+}
+/* 侧栏收缩按钮：收起/展开两态由 <html data-sb> 驱动（base.html 底部脚本），箭头随态转向 */
+.sb-toggle {
+  width: 28px; height: 28px; flex: 0 0 28px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 7px; padding: 0;
+  background: transparent; color: var(--sb-muted);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.sb-toggle:hover { background: var(--sb-hover-bg); color: var(--sb-text-strong); }
+.sb-toggle svg {
+  width: 15px; height: 15px;
+  fill: none; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round;
+  transition: transform var(--dur-fast) var(--ease);
+}
+html[data-sb="collapsed"] .sb-toggle svg { transform: rotate(180deg); }
+
+/* 导航：纵向列表（图标 + 文字）；active = 主题各自的强调胶囊 + 指示条 */
+.nav {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 12px 12px; flex: 1;
+}
+.nav a {
+  display: flex; align-items: center; gap: 10px;
+  color: var(--sb-text); text-decoration: none;
+  padding: 8px 12px; border-radius: 8px;
+  font-weight: 500; font-size: 14px; white-space: nowrap;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  position: relative;
+}
+.nav-ic {
+  width: 16px; height: 16px; flex: 0 0 16px;
+  fill: none; stroke: currentColor; stroke-width: 1.5;
+  stroke-linecap: round; stroke-linejoin: round;
+  opacity: .9;
+}
+.nav a:hover { background: var(--sb-hover-bg); color: var(--sb-text-strong); text-decoration: none; }
+.nav a.active {
+  background: var(--sb-active-bg);
+  color: var(--sb-active-color); font-weight: 600;
+}
+.nav a.active::before {
+  content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px;
+  background: var(--sb-indicator); border-radius: 2px; opacity: .9;
+}
+/* 分组标题（组 = 全局职责，见 iims_server/web/nav.py）。
+   小字灰阶、无图标、无边框：它是**标签**不是按钮，不能被误认为可点击项。
+   只有存在 ≥2 个可见组时才会渲染（nav.visible_sections 的规则 3）。 */
+.nav-sec {
+  padding: 16px 12px 4px;
+  font-size: 12px; font-weight: 600; letter-spacing: 0;
+  color: var(--sb-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.nav-sec:first-child { padding-top: 4px; }
+
+/* 侧栏底部：当前用户 + 设置 + 主题切换 + 退出 */
+.sidebar-foot {
+  margin-top: auto;
+  padding: 12px 16px;
+  border-top: 1px solid var(--sb-line);
+}
+.whoami {
+  display: flex; align-items: center; gap: 10px;
+  color: var(--sb-text); font-size: 13px;
+  flex-wrap: wrap;
+}
+.who {
+  font-weight: 600; color: var(--sb-text-strong);
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+}
+.whoami a { color: var(--sb-text); text-decoration: none; }
+.whoami a:hover { color: var(--sb-text-strong); text-decoration: underline; }
+/* 主题切换按钮（侧栏内，随 --sb-* 变量走两套主题） */
+.theme-toggle {
+  width: 28px; height: 28px; flex: 0 0 28px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--sb-line); border-radius: 8px;
+  background: transparent; color: var(--sb-text);
+  cursor: pointer; padding: 0;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.theme-toggle:hover { background: var(--sb-hover-bg); color: var(--sb-text-strong); border-color: var(--sb-line); }
+.theme-toggle .ti { width: 15px; height: 15px; }
+/* 浅色主题显示月亮（点击切去深色），深色显示太阳 */
+[data-theme="dark"] .theme-toggle .ti-moon { display: none; }
+html:not([data-theme="dark"]) .theme-toggle .ti-sun { display: none; }
+.inline-form { display: inline-flex; align-items: center; margin: 0; }
+.linklike {
+  background: none; border: none; color: var(--sb-text);
+  cursor: pointer; padding: 0; font: inherit; text-decoration: none;
+}
+.linklike:hover { color: var(--sb-text-strong); text-decoration: underline; }
+.linklike.danger { color: var(--sb-danger); }
+.linklike.danger:hover { color: var(--sb-text-strong); }
+
+/* ---- 内容列：全宽 fluid；短页面时 footer 钉在视口底 ---- */
+.main {
+  flex: 1 1 auto; min-width: 0;
+  display: flex; flex-direction: column;
+}
+.container {
+  flex: 1 1 auto;
+  padding: 24px 32px 24px;
+}
+h1 {
+  font-size: 22px; font-weight: 700; margin: 0 0 16px;
+  letter-spacing: 0; color: var(--text);
+  display: flex; align-items: center; gap: 10px;
+}
+h1::before {
+  content: ""; width: 4px; height: 20px;
+  /* 品牌竖条：实色 navy（与侧栏 mark 同一强调语言） */
+  background: var(--navy);
+  border-radius: 2px; display: inline-block;
+}
+h2 {
+  font-size: 15px; font-weight: 700; margin: 0 0 10px;
+  color: var(--brand-text);
+  display: flex; align-items: center; gap: 8px;
+  letter-spacing: 0;
+}
+h3 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: var(--text-soft); }
+
+/* 页面级"面包屑"链接块（项目名 + 返回上级链接）——轻量化：
+   细边框左条 + 弱化文字 */
+.page-context {
+  color: var(--muted); font-size: 13px;
+  margin: 0 0 16px;
+  padding: 8px 14px;
+  border-left: 3px solid var(--link);
+}
+
+/* ============ 项目级二级导航（两行分组）：/_project_nav_macro.html 输出 ============
+ * 组行（4 组名链接，当前组高亮，点组名落该组第一个入口）+ 当前组 tab 行；
+ * 四组 tab 行全部渲染、非展开组 hidden（守卫测试要从 nav 块里数齐 16 个 href）。
+ * active 复用侧栏语言（--sb-active-* 胶囊），深浅主题走既有变量自动适配。 */
+.project-nav {
+  margin: 0 0 16px;
+  padding: 4px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  overflow-x: auto;
+}
+/* 组行：分组语境常驻可见 */
+.project-nav .nav-groups {
+  display: flex; align-items: center; gap: 2px;
+  padding: 4px 4px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.project-nav .nav-groups a {
+  display: inline-flex; align-items: center; white-space: nowrap;
+  color: var(--muted); text-decoration: none;
+  padding: 6px 12px; border-radius: 8px;
+  font-weight: 600; font-size: 13px;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  flex: 0 0 auto;
+}
+.project-nav .nav-groups a:hover { background: var(--sb-hover-bg); color: var(--text); text-decoration: none; }
+.project-nav .nav-groups a.active {
+  background: var(--sb-active-bg);
+  color: var(--sb-active-color);
+}
+/* tab 行：只展开当前组；⚠️ display:flex 会压过 UA 的 [hidden]{display:none}，必须显式补回 */
+.project-nav .nav-tabs {
+  display: flex; align-items: center; gap: 2px;
+  padding: 8px 4px 4px;
+}
+.project-nav .nav-tabs[hidden] { display: none; }
+.project-nav .nav-tabs a {
+  display: inline-flex; align-items: center; white-space: nowrap;
+  color: var(--muted); text-decoration: none;
+  padding: 6px 13px; border-radius: 8px;
+  font-weight: 500; font-size: 13px;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  flex: 0 0 auto;
+}
+.project-nav .nav-tabs a:hover { background: var(--sb-hover-bg); color: var(--text); text-decoration: none; }
+.project-nav .nav-tabs a.active {
+  background: var(--sb-active-bg);
+  color: var(--sb-active-color);
+  font-weight: 600;
+}
+@media (max-width: 720px) {
+  .project-nav { margin: 0 0 12px; }
+}
+.page-context a { color: var(--navy-l); text-decoration: none; }
+.page-context a:hover { color: var(--navy-d); text-decoration: underline; }
+.page-context .sep { color: var(--line); padding: 0 6px; }
+
+/* ============ Card（卡片化分区） ============ */
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 16px 20px;
+  margin-bottom: 16px;
+  box-shadow: var(--shadow-1);
+  transition: border-color var(--dur-fast) var(--ease);
+}
+/* unslop：hover 只做表面/边框微变，不再上浮 */
+.card:hover { border-color: var(--brand-soft-2); }
+.card.muted { background: var(--panel-2); }
+.card.highlight {
+  border-color: var(--brand-soft-2);
+  background: var(--card-hl-bg);
+  position: relative;
+}
+.card.highlight::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+  background: var(--navy-l); border-radius: var(--radius-lg) 0 0 var(--radius-lg);
+}
+.card.danger {
+  border-color: var(--fail-line);
+  position: relative;
+}
+.card.danger::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+  background: var(--fail); border-radius: var(--radius-lg) 0 0 var(--radius-lg);
+}
+.card .card-actions {
+  margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line-soft);
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+}
+
+/* 卡片头部条（项目详情页的「一键巡检」/「HTTP 巡检」/「数据库巡检」/「主机巡检」共用） */
+.card-header {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; margin: 0 0 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.card-header h2 { margin: 0; }
+.card-header .card-meta {
+  color: var(--muted); font-size: 13px;
+}
+
+/* ============ 统计数字（项目概览 / 系统概览）—— KPI 数字条 ============
+   签名：每张卡左侧 3px 状态色条（巡检结论语言）。unslop 后默认档走 navy 灰阶，
+   只有真正有语义的卡片（异常/从未巡检）才上语义色——让该红的卡一眼跳出来。 */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 16px;
+  list-style: none; padding: 0; margin: 0;
+}
+.stats li {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  display: flex; flex-direction: column; gap: 4px;
+  position: relative; overflow: hidden;
+  box-shadow: var(--shadow-1);
+}
+.stats li::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+  background: var(--navy-l);
+}
+.stats .num {
+  font-size: 24px; font-weight: 700; color: var(--brand-text);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  line-height: 1.15;
+}
+.stats .label { color: var(--muted); font-size: 12px; }
+
+/* ============ Tables ============ */
+.table {
+  width: 100%; border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  background: var(--panel);
+}
+.table th, .table td {
+  text-align: left; padding: 10px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  vertical-align: middle;
+}
+.table th {
+  /* 深蓝底 + 白字（浅色）；深色主题换深面板底（见 --th-* 变量） */
+  background: var(--th-bg);
+  color: var(--th-text);
+  font-weight: 600; font-size: 12px;
+  letter-spacing: 0;
+  border-bottom: 1px solid var(--th-border);
+  position: sticky; top: 0;
+}
+.table tbody tr:nth-child(even) { background: var(--zebra); }
+.table tbody tr:hover { background: var(--row-hover); }
+.table tbody tr:last-child td { border-bottom: 0; }
+.table pre { margin: 0; white-space: pre-wrap; }
+
+/* 紧凑表格（详情/对比/历史快照用——行多,垂直空间紧） */
+.table.compact th, .table.compact td { padding: 8px 12px; font-size: 13px; }
+
+/* 数字列（th/td 加 .num）：右对齐 + 不折行，方便按数量级纵向对比
+   （先例 .ho-table .num 同款语义）。注意模板里给 td 加 class 会改变
+   `<td>…` 序列的形状——逐字断言单元格的测试要成对改。 */
+.table th.num, .table td.num { text-align: right; white-space: nowrap; }
+
+/* 信息行表格（关于页/账号信息区：每行 th 都是"标签列"，不是真表头）。
+   默认 `.table th` 的深蓝底白字在这种语义下过暗（变成一长条色块），换成浅蓝底深字：
+   仍保留与品牌色一致，但视觉重量回归到"提示文案"的级别。 */
+.table.info-list th {
+  background: var(--brand-soft);
+  color: var(--brand-text);
+  border-bottom: 1px solid var(--brand-soft-2);
+  position: static;            /* 关掉 sticky：信息行不需要吸顶 */
+  font-weight: 600;
+}
+.table.info-list th,
+.table.info-list td { padding: 10px 14px; }
+.table.info-list tbody tr:nth-child(even) { background: transparent; }  /* 偶数行不再叠浅灰 */
+.table.info-list tbody tr:hover { background: var(--brand-soft); }
+
+/* 数据表"右侧操作列"固定宽度 */
+.table .col-actions { width: 1%; white-space: nowrap; }
+/* nowrap 写在 th 上不会继承到 td——列被挤窄时 td 里的行内链接被压成一字一行竖排
+   （主机列表实测行高被撑到 180px）。按"表头声明了 col-actions"给最后一列的 td 补齐；
+   不支持 :has() 的旧浏览器回退为现状（可换行），只影响这一列的排版。 */
+.table:has(thead th.col-actions) tbody td:last-child { white-space: nowrap; }
+
+/* 应用巡检列表的分组行（S2 Task 11）：只显示、不可操作 */
+.table tr.group-row { background: var(--navy-l); }
+.table tr.group-row th {
+  background: transparent;
+  color: #ffffff; font-weight: 600;
+  border-bottom-color: var(--navy-d);
+}
+/* 分组行内的 tag 走 muted 配色：保持模板里仍是 `class="tag"`（结构契约）但视觉与数据行的彩色 tag 区分开 */
+.table tr.group-row .tag { background: #dde3ee; color: var(--text-soft); }
+
+/* 数据库实例页：避免首条数据行被误判为"偶数行"而带上浅灰底。
+   当表里有 group-row 时，第一条数据行是 tbody 的第 2 个子元素（even），
+   会被 `.table tbody tr:nth-child(even)` 命中 → 浅灰底 #f8fafd。
+   这不是蓝色高亮，但会与预期"纯白首行"不一致；若用户把浅灰误认为"选中"，
+   需要显式排除 group-row 后的第一条数据行。 */
+.table tbody tr.group-row + tr { background: var(--panel); }
+
+/* ============ Status / badge / pill ============ */
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.muted { color: var(--muted); }
+
+.ok-text { color: var(--ok); font-weight: 600; }
+.fail-text { color: var(--fail); font-weight: 600; }
+.warn-text { color: var(--warn); font-weight: 600; }
+
+/* 圆角小徽标：状态 / 计数 / 环境 */
+.tag {
+  display: inline-flex; align-items: center; gap: 4px;
+  background: var(--brand-soft); color: var(--navy);
+  border-radius: 8px; padding: 2px 8px;
+  font-size: 12px; font-weight: 600;
+  letter-spacing: 0;
+  border: 1px solid var(--brand-soft-2);
+  line-height: 1.6;
+}
+.tag.tag-ok { background: var(--ok-soft); color: var(--ok); border-color: var(--ok-line); }
+.tag.tag-warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-line); }
+.tag.tag-fail { background: var(--fail-soft); color: var(--fail); border-color: var(--fail-line); }
+.tag.tag-muted { background: var(--pill-neutral-bg); color: var(--muted); border-color: var(--pill-neutral-border); }
+
+/* 状态 pill（用于主机状态 / 巡检结果）：比 .tag 稍大、带左侧色点 */
+.status-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 11px; border-radius: 999px;
+  font-size: 12px; font-weight: 600;
+  background: var(--pill-neutral-bg); color: var(--text-soft);
+  border: 1px solid var(--pill-neutral-border);
+}
+.status-pill::before {
+  content: ""; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--muted); flex: 0 0 auto;
+}
+.status-pill.status-ok { background: var(--ok-soft); color: var(--ok); border-color: var(--ok-line); }
+.status-pill.status-ok::before { background: var(--ok); }
+.status-pill.status-warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-line); }
+.status-pill.status-warn::before { background: var(--warn); }
+.status-pill.status-fail { background: var(--fail-soft); color: var(--fail); border-color: var(--fail-line); }
+.status-pill.status-fail::before { background: var(--fail); }
+
+/* 状态点（小色块,紧凑行内用） */
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; vertical-align: middle; margin-right: 4px; }
+.dot.dot-ok { background: var(--ok); }
+.dot.dot-warn { background: var(--warn); }
+.dot.dot-fail { background: var(--fail); }
+.dot.dot-muted { background: var(--muted); }
+
+/* ============ Forms ============ */
+/* 登录卡样式在下方「Login 页面」专节 */
+
+.form { display: block; }
+.field { display: block; margin-bottom: 16px; }
+.field > span, .field > label {
+  display: block; color: var(--muted);
+  font-size: 13px; font-weight: 500;
+  margin-bottom: 6px;
+}
+.field input, .field textarea, .field select {
+  width: 100%; padding: 8px 12px; font: inherit;
+  border: 1px solid var(--field-border); border-radius: 8px;
+  background: var(--field-bg);
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+.field input:focus, .field textarea:focus, .field select:focus {
+  outline: none; border-color: var(--link); box-shadow: var(--shadow-focus);
+}
+.field textarea { min-height: 96px; resize: vertical; }
+/* 字段级帮助文本：紧跟输入框下方的灰色说明（K8s / RocketMQ 表单引入） */
+.field > p { margin: 4px 0 0; font-size: 12px; line-height: 1.6; }
+.check { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.check input { width: 16px; height: 16px; margin: 0; accent-color: var(--navy-l); }
+
+/* 单 checkbox 行的整行可点击（在表单尾部作为一条 "清空 webhook" 选项使用） */
+label.check {
+  padding: 8px 0;
+  cursor: pointer;
+}
+label.check:hover { color: var(--text-soft); }
+
+.grid-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px; align-items: end;
+  /* 全宽 fluid 下表单行不能无限拉长（输入框 400px+ 不可读），给栅格一个可读行宽上限 */
+  max-width: 1080px;
+}
+
+/* ============ Buttons ============ */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 8px 16px; font: inherit; font-weight: 500;
+  cursor: pointer;
+  border: 1px solid var(--btn-border); border-radius: 8px;
+  background: var(--field-bg); color: var(--text);
+  text-decoration: none;
+  transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+.btn:hover { border-color: var(--link); color: var(--link); background: var(--brand-soft); }
+.btn:active { transform: translateY(1px); }
+.btn:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+.btn.primary {
+  /* 实色 navy（unslop：原电光蓝→青渐变退役） */
+  background: var(--navy); border-color: var(--navy); color: #fff;
+  font-weight: 600;
+}
+.btn.primary:hover {
+  background: var(--navy-d); border-color: var(--navy-d); color: #fff;
+}
+.btn.danger {
+  background: var(--fail); border-color: var(--fail); color: #fff;
+}
+.btn.danger:hover { background: #9a3331; border-color: #9a3331; color: #fff; }
+/* 深色主题下 --fail 提亮为文字档，白字不够对比 → 按钮底换回深红面板档 */
+[data-theme="dark"] .btn.danger { background: #c0392b; border-color: #c0392b; }
+[data-theme="dark"] .btn.danger:hover { background: #a53330; border-color: #a53330; }
+.btn.ghost { background: transparent; border-color: transparent; color: var(--link); }
+.btn.ghost:hover { background: var(--brand-soft); border-color: transparent; }
+.btn.sm { padding: 4px 10px; font-size: 13px; border-radius: var(--radius-sm); }
+.btn .btn-icon { width: 14px; height: 14px; }
+
+/* 链接式按钮行 */
+.actions { display: flex; flex-wrap: nowrap; gap: 10px; align-items: center; }
+.actions .inline-form { display: inline-flex; gap: 6px; align-items: center; flex-shrink: 0; }
+.actions .btn { width: auto; }
+
+.inline-input {
+  padding: 4px 8px; font: inherit;
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  width: 140px;
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+.inline-input:focus { outline: none; border-color: var(--link); box-shadow: var(--shadow-focus); }
+
+/* ============ Alerts（左侧色点 + 软底色） ============ */
+.alert {
+  padding: 12px 16px;
+  border-radius: var(--radius);
+  margin-bottom: 16px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  display: flex; align-items: flex-start; gap: 10px;
+}
+.alert::before {
+  content: ""; flex: 0 0 6px; width: 6px; height: 6px;
+  margin-top: 9px; border-radius: 50%;
+  background: var(--muted);
+}
+.alert.error { background: var(--fail-soft); border-color: var(--fail-line); color: var(--alert-error-text); }
+.alert.error::before { background: var(--fail); }
+.alert.ok { background: var(--ok-soft); border-color: var(--ok-line); color: var(--alert-ok-text); }
+.alert.ok::before { background: var(--ok); }
+.alert.warn { background: var(--warn-soft); border-color: var(--warn-line); color: var(--alert-warn-text); }
+.alert.warn::before { background: var(--warn); }
+/* 告警正文容器。`.alert` 是**横向** flex（左侧 ::before 圆点）,所以一段告警里若有**多个**
+   元素（主机上报那段就是 `<p>说明</p>` + `.command-block`）,必须整体包一层 `.alert-body`:
+   否则它们会被当成多个 flex 子项**并排**排开——命令块被挤成窄列,长命令看起来就像"撑出卡片"。
+   `min-width: 0` 是 flex 子项常规解套（默认 min-width:auto 会拒绝收缩到内容宽度以下）。 */
+.alert-body { flex: 1 1 auto; min-width: 0; }
+.alert p { margin: 0 0 6px; }
+.alert p:last-child { margin-bottom: 0; }
+
+/* 命令块（host_detail.html 主机上报（Agent）卡片的明文命令）:
+   页面显示的是**折成两行**的形态（行尾 `\` 续行,见 routes_monitoring_forms 的说明）,
+   每行都短；`overflow-wrap:anywhere` 兜底处理超长 URL 与超长令牌,
+   `overflow-x:auto` 是最后一道防线——万一某个浏览器不支持 `anywhere` 的断词,
+   长串也只会在块内横向滚动,**不会**把 .alert / .card 撑破。
+   复制按钮放在命令上方右上角,按钮宽度固定不会受命令长度影响。 */
+.command-block {
+  display: flex; flex-direction: column; gap: 6px;
+  min-width: 0; width: 100%;
+}
+.command-block .copy-btn { align-self: flex-end; }
+.command-block pre.mono {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.copy-btn[disabled] { opacity: .7; cursor: default; }
+
+/* ============ Footer（与 .container 同一全宽节奏，随内容列贴底） ============ */
+.footer {
+  padding: 16px 32px 24px;
+  color: var(--muted); font-size: 12px;
+  display: flex; gap: 12px; align-items: center;
+}
+.footer .footer-sep { color: var(--line); }
+
+/* ============ Progress ============ */
+.progress {
+  background: var(--bar-track); border-radius: 999px;
+  height: 8px; overflow: hidden; margin: 8px 0;
+  border: 1px solid var(--line-soft);
+}
+.progress .bar { background: var(--bar-fill); height: 100%; transition: width var(--dur) var(--ease); }
+
+/* ============ Pager ============ */
+.pager { display: flex; gap: 16px; margin-top: 16px; align-items: center; }
+.pager a { color: var(--navy-l); text-decoration: none; }
+.pager a:hover { text-decoration: underline; }
+
+/* ============ Login 页面（左右分栏品牌页）
+ * 双主题——浅色档复用控制台令牌，深色档保留深黑底观感；
+ * 切换按钮固定页面右上角（登录页无侧栏），与控制台共用
+ * localStorage("iims-theme")——head 防FOUC 与尾脚本对登录页同样生效。
+ * 表单契约（字段名 / CSRF / next / autocomplete / 错误条结构）零改动。 */
+body.login-bg {
+  background: var(--bg);
+  min-height: 100vh;
+}
+
+.login-shell {
+  max-width: 1160px; margin: 0 auto;
+  min-height: calc(100vh - 220px);
+  display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  gap: 64px; align-items: center;
+  padding: 48px 0 32px;
+}
+
+/* ---- 主题切换按钮：登录页固定右上角（无侧栏），base.html 尾脚本自动绑定 ---- */
+body.login-bg .theme-toggle {
+  position: fixed; top: 18px; right: 22px; z-index: 60;
+  width: 34px; height: 34px;
+  border: 1px solid var(--line); border-radius: 9px;
+  background: var(--panel); color: var(--muted);
+}
+body.login-bg .theme-toggle:hover {
+  color: var(--text); border-color: var(--brand-soft-2); background: var(--panel-2);
+}
+
+/* ---- 左：品牌区 ---- */
+.login-brand { color: var(--text); }
+.login-logo {
+  display: inline-flex; align-items: center; gap: 10px;
+  font-weight: 700; font-size: 15px; color: var(--text); letter-spacing: 0;
+}
+.login-mark {
+  width: 32px; height: 32px; border-radius: 9px;
+  /* 实色 navy（与侧栏 mark 同款） */
+  background: var(--navy);
+  display: inline-flex; align-items: center; justify-content: center;
+  color: #ffffff;
+}
+.login-mark svg { width: 18px; height: 18px; }
+.login-logo small { color: var(--muted); font-weight: 500; font-size: 12px; margin-left: 2px; }
+.login-title {
+  margin: 24px 0 12px;
+  font-size: clamp(32px, 3.6vw, 48px);
+  line-height: 1.2; font-weight: 700; letter-spacing: 0; color: var(--text);
+  /* 全局 h1::before 有品牌竖条，品牌大标题不需要 */
+}
+body.login-bg h1::before { display: none; }
+body.login-bg h1 { display: block; }
+.login-sub { color: var(--muted); font-size: 15px; max-width: 30em; margin: 0; }
+.login-feats {
+  list-style: none; margin: 32px 0 0; padding: 0;
+  display: grid; gap: 12px; max-width: 460px;
+}
+.login-feats li {
+  display: flex; align-items: center; gap: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px; padding: 12px 16px;
+  transition: border-color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
+}
+.login-feats li:hover { border-color: var(--brand-soft-2); background: var(--panel-2); }
+.login-feat-ic {
+  width: 32px; height: 32px; flex: 0 0 32px; border-radius: 8px;
+  background: var(--brand-soft); color: var(--link);
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.login-feat-ic svg {
+  width: 16px; height: 16px;
+  fill: none; stroke: currentColor; stroke-width: 1.6;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.login-feat-txt { min-width: 0; }
+.login-feat-txt b { display: block; font-size: 13px; color: var(--text); font-weight: 600; }
+.login-feat-txt span { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+/* 状态灯：静态实心点（unslop：呼吸动画退役） */
+.login-led {
+  width: 8px; height: 8px; flex: 0 0 8px; margin-left: auto;
+  border-radius: 50%; background: #34d399;
+}
+.login-led-warn { background: #fbbf24; }
+
+/* ---- 右：登录卡（浅=白卡细边框；深=深面板实底，unslop 后去玻璃拟态） ---- */
+.login-panel { display: flex; justify-content: flex-end; }
+.login-card {
+  width: 100%; max-width: 420px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 32px 32px 28px;
+  box-shadow: var(--shadow-2);
+}
+.login-card h2 { margin: 0 0 6px; font-size: 20px; font-weight: 700; color: var(--text); }
+.login-tagline { color: var(--muted); font-size: 13px; margin: 0 0 24px; }
+.login-card .field > span { color: var(--muted); }
+.login-card .field input {
+  background: var(--field-bg);
+  border-color: var(--field-border);
+  color: var(--text);
+}
+.login-card .field input:focus {
+  outline: none; border-color: var(--link);
+  box-shadow: var(--shadow-focus);
+}
+.login-card .btn.primary {
+  width: 100%; margin-top: 8px; padding: 11px 16px;
+  font-weight: 600; letter-spacing: 2px;
+  background: var(--navy);
+  border-color: var(--navy);
+}
+.login-card .btn.primary:hover {
+  background: var(--navy-d); border-color: var(--navy-d); color: #fff;
+}
+.login-card .alert.error {
+  background: var(--fail-soft);
+  border-color: var(--fail-line);
+  color: var(--alert-error-text);
+}
+.login-help { color: var(--muted); font-size: 12px; text-align: center; margin: 16px 0 0; }
+
+/* ---- 深色档：深黑底 + 实底卡片（unslop 后与浅色同一套令牌，无辉光无玻璃） ---- */
+[data-theme="dark"] body.login-bg {
+  background: var(--bg);
+}
+[data-theme="dark"] .login-brand { color: var(--text); }
+[data-theme="dark"] .login-logo { color: var(--text); }
+[data-theme="dark"] .login-logo small { color: var(--muted); }
+[data-theme="dark"] .login-title { color: var(--text); }
+[data-theme="dark"] .login-sub { color: var(--muted); }
+[data-theme="dark"] .login-feats li {
+  background: var(--panel);
+  border-color: var(--line);
+}
+[data-theme="dark"] .login-feats li:hover {
+  border-color: rgba(77, 163, 255, 0.4); background: var(--panel-2);
+}
+[data-theme="dark"] .login-feat-ic { background: var(--brand-soft); color: var(--link); }
+[data-theme="dark"] .login-feat-txt b { color: var(--text); }
+[data-theme="dark"] .login-feat-txt span { color: var(--muted); }
+[data-theme="dark"] .login-card {
+  background: var(--panel);
+  border-color: var(--line);
+  box-shadow: var(--shadow-2);
+}
+[data-theme="dark"] .login-card h2 { color: var(--text); }
+[data-theme="dark"] .login-tagline { color: var(--muted); }
+[data-theme="dark"] .login-card .field > span { color: var(--muted); }
+[data-theme="dark"] .login-card .field input {
+  background: var(--field-bg);
+  border-color: var(--field-border);
+  color: var(--text);
+}
+[data-theme="dark"] .login-card .field input:focus {
+  border-color: var(--link);
+  box-shadow: var(--shadow-focus);
+}
+[data-theme="dark"] .login-card .btn.primary {
+  background: var(--navy);
+  border-color: var(--navy);
+}
+[data-theme="dark"] .login-card .alert.error {
+  background: var(--fail-soft);
+  border-color: var(--fail-line);
+  color: var(--alert-critical-text);
+}
+[data-theme="dark"] .login-help { color: var(--muted); }
+[data-theme="dark"] body.login-bg .theme-toggle {
+  border-color: var(--line);
+  background: var(--panel);
+  color: var(--muted);
+}
+[data-theme="dark"] body.login-bg .theme-toggle:hover {
+  background: var(--panel-2); color: var(--text);
+  border-color: var(--line);
+}
+
+/* 响应式：≤900px 单列（品牌区在上、登录卡居中）；≤640px 收起特性行聚焦登录 */
+@media (max-width: 900px) {
+  .login-shell { grid-template-columns: 1fr; gap: 32px; min-height: 0; padding-top: 24px; }
+  .login-panel { justify-content: center; }
+  .login-title br { display: none; }
+}
+@media (max-width: 640px) {
+  .login-feats { display: none; }
+  .login-card { padding: 24px 20px 20px; }
+}
+
+/* ============ 慢 SQL 监控（slow_sql.html / slow_sql_detail.html）。
+   ⚠️ 这些类名是**展示契约**：模板经 `_slow_sql_macro.row_class(tier)` 产出 `slow-<tier>`,
+   `tier` 的唯一来源是 `iims/core/slow_sql_thresholds.py`（fine/notice/severe/unknown）。
+   配色与离线日报（`iims/core/report.py` 的内联 <style>）**刻意同源**,改一处要改两处。
+
+   历史教训：模板用 `class="grid"` + `slow-*`,但这份 CSS 里**一个字都没有**（其余 17 个
+   模板用 `.table`）——于是"分档配色 + 汇总条"这个重构的头号视觉目标在浏览器里全是纯文本,
+   而用例只断言"类名字符串出现过",永远发现不了。守卫见
+   `tests/test_server_slow_sql_api.py::TestSlowSqlCssContract`。 */
+.grid { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.grid th, .grid td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line-soft); }
+.grid th {
+  /* 与 .table th 一致（--th-* 变量随主题） */
+  background: var(--th-bg); color: var(--th-text); font-weight: 600;
+  font-size: 12px; letter-spacing: 0;
+  border-bottom: 1px solid var(--th-border);
+}
+.grid code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+
+.grid tbody tr.slow-fine td:first-child { border-left: 4px solid var(--slow-fine); }
+.grid tbody tr.slow-notice td { background: var(--slow-notice-bg); }
+.grid tbody tr.slow-notice td:first-child { border-left: 4px solid var(--slow-notice); }
+.grid tbody tr.slow-severe td { background: var(--slow-severe-bg); }
+.grid tbody tr.slow-severe td:first-child { border-left: 4px solid var(--slow-severe); }
+
+.slow-summary { margin: 8px 0 12px; font-size: 13px; color: var(--muted); }
+.slow-summary b { color: var(--text); }
+.slow-tier-severe { color: var(--slow-severe); font-weight: 700; }
+.slow-tier-notice { color: var(--slow-notice); font-weight: 700; }
+.slow-tier-fine { color: var(--slow-fine); font-weight: 600; }
+
+details.slow-rest { margin-top: 12px; }
+details.slow-rest > summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 4px 0; }
+
+/* 慢 SQL 表格：SQL 模板列的交互元素 */
+.grid td.sql-cell {
+  position: relative;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 320px;
+  padding-right: 60px; /* 给复制按钮留出空间 */
+}
+.grid td.sql-cell code {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 展开/折叠三角箭头 */
+.grid td.sql-cell .expand-btn {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  line-height: 16px;
+  text-align: center;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 10px;
+  margin-right: 4px;
+  vertical-align: middle;
+  user-select: none;
+  transition: color var(--dur-fast) var(--ease);
+}
+.grid td.sql-cell .expand-btn:hover { color: var(--navy); }
+.grid td.sql-cell .expand-btn[title]::before { content: attr(title); display: none; }
+
+/* 复制按钮 */
+.grid td.sql-cell .copy-btn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 5px;
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.grid td.sql-cell:hover .copy-btn { opacity: 1; }
+.grid td.sql-cell .copy-btn:hover {
+  border-color: var(--navy-l);
+  color: var(--navy);
+}
+.grid td.sql-cell .copy-btn:disabled { opacity: 0.5; cursor: default; }
+
+/* 展开面板：完整 SQL 明细表 */
+.slow-expand-container { margin: 8px 0; }
+.slow-detail-table th, .slow-detail-table td { font-size: 12px; padding: 6px 8px; }
+.slow-detail-table { border: 1px solid var(--line-soft); border-radius: var(--radius); }
+.slow-detail-table thead th { background: var(--th-soft-bg); font-size: 12px; }
+
+/* 工具条（慢 SQL 页 / 其它带下拉的筛选条）：一行排列 + 分隔线 */
+.toolbar {
+  display: flex; flex-wrap: wrap; gap: 16px;
+  align-items: center;
+  padding: 12px 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  margin-bottom: 16px;
+}
+.toolbar label {
+  display: inline-flex; align-items: center; gap: 8px;
+  color: var(--muted); font-size: 13px;
+}
+.toolbar select {
+  padding: 6px 10px; font: inherit;
+  border: 1px solid var(--field-border); border-radius: 8px;
+  background: var(--field-bg);
+}
+.toolbar select:focus { outline: none; border-color: var(--link); box-shadow: var(--shadow-focus); }
+
+/* "暂无数据 / 失败" 占位段落 */
+.section-empty {
+  text-align: center; color: var(--muted);
+  padding: 32px 16px; font-size: 13px;
+  background: var(--panel-2);
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  margin: 12px 0;
+}
+
+/* ============ 主机详情页趋势 SVG：给 svg 一个细边框容器 ============ */
+.trend-chart {
+  background: var(--panel-2);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+  margin: 4px 0 12px;
+}
+
+/* ============ 导出配置包模态框（唯一样式来源:templates/_export_macro.html） ============ */
+.modal { position: fixed; inset: 0; z-index: 1000; }
+.modal-backdrop { position: absolute; inset: 0; background: var(--backdrop); }
+.modal-content {
+  position: relative; margin: 8vh auto; padding: 24px; width: 520px; max-width: 92vw;
+  /* 长项目清单不能把口令框与提交按钮顶出视口：整层可滚 + 清单自己也有上限 */
+  max-height: 84vh; overflow: auto;
+  background: var(--panel); border-radius: 14px;
+  box-shadow: var(--shadow-2);
+  border: 1px solid var(--line);
+}
+.modal-content h2 { margin-top: 0; }
+.export-project-list {
+  max-height: 40vh; overflow: auto; margin: 8px 0;
+  border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 12px;
+  background: var(--panel-2);
+}
+.export-project-check { display: block; padding: 4px 0; }
+.export-select-all { border-bottom: 1px solid var(--line); padding-bottom: 8px; margin-bottom: 6px; font-weight: 500; }
+.export-summary { margin: 8px 0 0; font-size: 13px; color: var(--muted); }
+.export-status { margin: 8px 0 0; font-size: 13px; }
+.export-status.error { color: var(--slow-severe); font-weight: 600; }
+.export-status.ok { color: var(--ok); font-weight: 600; }
+
+/* ============ 工作台组件层（对齐 docs/workbench/iims-workbench.html） ============
+ * 这一组**刻意与工作台同名**（.kpi / .pill / .card-h / .card-b / .insight / .sec-title /
+ * .note-box / .tbl-wrap / .mini-bar / .busy / .cnt / .filters / .legend / .g2~.g12），
+ * 意思是把工作台那套视觉搬进服务端：新页面直接复用同名类即可。
+ *
+ * ⚠️ 零破坏：不动上面任何已有类名。特别地 **`.grid` 是慢 SQL 的表格契约**（见上文），
+ *    所以栅格一律用 `.g2/.g3/.g4/.g6/.gauto/.g21/.g12`，绝不复用 `.grid` 这个名字。 */
+
+/* 栅格（与工作台 .grid + .g* 同款；服务端 .grid 是表格，故栅格类自带 display:grid） */
+.g2, .g3, .g4, .g6, .gauto, .g21, .g12 {
+  display: grid; gap: 16px; margin-bottom: 16px;
+}
+.g2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.g3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.g4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.g6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.gauto { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+.g21 { grid-template-columns: 2fr 1fr; }
+.g12 { grid-template-columns: 1fr 2fr; }
+@media (max-width: 1500px) { .g6 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 1240px) {
+  .g4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .g3, .g21, .g12 { grid-template-columns: 1fr; }
+}
+@media (max-width: 900px) { .g2 { grid-template-columns: 1fr; } }
+
+/* KPI 卡（工作台 .kpi 同款：左侧 3px 状态色条 + 大数字 + 副说明）。
+   与上面的 `.stats` 并存：`.stats` 是无序列表的统计条，`.kpi` 是单体卡片，视觉同一套。 */
+.kpi {
+  position: relative; overflow: hidden;
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--radius-lg); padding: 16px;
+  box-shadow: var(--shadow-1);
+}
+/* 签名色条走语义档：默认 navy 灰阶，只有语义卡（异常红 / 从未巡检琥珀）上语义色 */
+.kpi::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+  background: var(--navy-l); border-radius: var(--radius-lg) 0 0 var(--radius-lg);
+}
+.kpi.c1::before { background: var(--navy); }
+.kpi.c2::before { background: var(--navy-l); }
+.kpi.c3::before { background: var(--warn); }   /* 从未巡检：琥珀 */
+.kpi.c4::before { background: var(--navy-soft); }
+.kpi.c5::before { background: var(--navy-soft); }
+.kpi.c6::before { background: var(--fail); }    /* 异常项目：红 */
+.kpi .t { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+.kpi .v {
+  font-size: 26px; font-weight: 700; color: var(--brand-text);
+  line-height: 1.1; font-variant-numeric: tabular-nums;
+}
+.kpi .v small { font-size: 12px; font-weight: 600; color: var(--muted); margin-left: 2px; }
+.kpi .d { font-size: 12px; color: var(--muted); margin-top: 8px; }
+/* unslop：原 .bg 水印大图标（装饰）退役 */
+
+/* 卡片头/体（工作台 .card-h / .card-b 同款）。
+   服务端 `.card` 自带 16px 20px 内边距，直接塞 .card-h 会出现"头不贴边"——
+   所以走 `.card.plain`：卡片 padding 归零，头/体各自控制，才是工作台那个样子。
+   不用 .plain 的老页面完全不受影响。 */
+.card.plain { padding: 0; }
+.card.plain .card-h {
+  display: flex; align-items: center; gap: 10px;
+  padding: 14px 18px 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.card.plain .card-h h2, .card.plain .card-h h3 { margin: 0; }
+/* 卡片头图标：26px 圆角方块 + 内联 SVG（unslop：原为文字符号 ✓ ⚠ ✦ …） */
+.card.plain .card-h .ci {
+  width: 26px; height: 26px; flex: 0 0 26px;
+  border-radius: 7px; background: var(--brand-soft); color: var(--navy-l);
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.card.plain .card-h .ci svg {
+  width: 15px; height: 15px;
+  fill: none; stroke: currentColor; stroke-width: 1.6;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.card.plain .card-h .hint {
+  margin-left: auto; font-size: 12px; color: var(--muted); text-align: right;
+}
+.card.plain .card-b { padding: 16px 18px; }
+.card.plain .card-b.tight { padding: 12px 16px 16px; }
+
+/* 状态胶囊（工作台 .pill 同款）：顶栏/卡片头右侧的"数据已同步 · N 条"这类短状态 */
+.pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 12px; line-height: 1.6; white-space: nowrap;
+  color: var(--navy); background: var(--brand-soft);
+  border: 1px solid var(--brand-soft-2); border-radius: 8px; padding: 4px 10px;
+}
+.pill.g { color: var(--ok); background: var(--ok-soft); border-color: var(--ok-line); }
+.pill.warn { color: var(--warn); background: var(--warn-soft); border-color: var(--warn-line); }
+.pill.err { color: var(--fail); background: var(--fail-soft); border-color: var(--fail-line); }
+.pill.muted { color: var(--muted); background: var(--pill-neutral-bg); border-color: var(--pill-neutral-border); }
+
+/* 结论条（工作台 .insight 同款）：卡片底部的"一句话结论"，左侧 3px 蓝条 + 浅底 */
+.insight {
+  background: var(--insight-bg);
+  border-left: 3px solid var(--link);
+  border-radius: 0 8px 8px 0;
+  padding: 10px 14px; margin-top: 12px;
+  font-size: 12px; color: var(--muted); line-height: 1.75;
+}
+.insight b { color: var(--brand-text); font-weight: 700; }
+.insight .em { color: var(--orange); font-weight: 700; }
+.insight .ok { color: var(--green); font-weight: 700; }
+
+/* 小节标题（工作台 .sec-title 同款）。服务端 h1 已有竖条，h2 没有——
+   需要"带竖条的小标题"时用 .sec-title，不要去改 h2（h2 还用在 .card-header 里）。 */
+.sec-title {
+  font-size: 14px; font-weight: 700; color: var(--brand-text);
+  margin: 4px 0 12px;
+  display: flex; align-items: center; gap: 8px;
+}
+.sec-title::before {
+  content: ""; width: 3px; height: 14px; flex: 0 0 3px;
+  background: var(--link); border-radius: 2px;
+}
+
+/* 提醒框（工作台 .note-box 同款）：金色左侧条，用于"口径说明/注意事项" */
+.note-box {
+  background: var(--note-bg); border: 1px solid var(--note-line); border-left: 3px solid var(--gold);
+  border-radius: 0 8px 8px 0; padding: 12px 16px; margin: 12px 0;
+  font-size: 12px; color: var(--note-text); line-height: 1.8;
+}
+.note-box b { color: var(--note-text-strong); }
+
+/* 表格容器（工作台 .tbl-wrap 同款）：给裸表格套圆角边框 + 内部滚动。
+   里面的 .table th 是 sticky，行多时表头吸顶——只在 .tbl-wrap 里才生效（有滚动容器）。 */
+.tbl-wrap {
+  overflow: auto; max-height: 660px;
+  border: 1px solid var(--line); border-radius: var(--radius-lg);
+  background: var(--panel);
+}
+
+/* 迷你水位条（工作台 .mini-bar 同款）：表格里的磁盘/内存百分比条 */
+.mini-bar {
+  display: block; height: 6px; min-width: 52px;
+  background: var(--bar-track); border-radius: 3px; overflow: hidden;
+}
+.mini-bar > i, .mini-bar > span {
+  display: block; height: 100%; border-radius: 3px; background: var(--bar-fill);
+}
+.mini-bar.warn > i, .mini-bar.warn > span { background: var(--orange); }
+.mini-bar.fail > i, .mini-bar.fail > span { background: var(--red); }
+
+/* 加载中转圈（工作台 .busy 同款）——功能性动效，保留 */
+.busy {
+  display: inline-block; width: 12px; height: 12px;
+  border: 2px solid var(--busy-track); border-top-color: var(--bar-fill);
+  border-radius: 50%; vertical-align: -2px; margin-right: 6px;
+  animation: iims-spin .7s linear infinite;
+}
+@keyframes iims-spin { to { transform: rotate(360deg); } }
+
+/* 图例（工作台 .legend 同款）：趋势图/环形图下方的一行色块说明 */
+.legend { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 12px; justify-content: center; }
+.legend .li { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.legend .li i { width: 10px; height: 10px; flex: 0 0 10px; border-radius: 3px; display: inline-block; }
+.legend .li b { color: var(--text); font-weight: 700; }
+
+/* 空态（工作台 .empty 同款）：比 .section-empty 更"整屏"，用于整个视图没数据 */
+.empty { text-align: center; padding: 40px 20px; color: var(--muted); font-size: 13px; }
+.empty .ei { display: flex; justify-content: center; margin-bottom: 12px; }
+.empty .ei svg {
+  width: 28px; height: 28px;
+  fill: none; stroke: currentColor; stroke-width: 1.5;
+  stroke-linecap: round; stroke-linejoin: round; opacity: .45;
+}
+
+/* 筛选栏（工作台 .filters 同款，与 .toolbar 同视觉、不同名：新页面用 .filters） */
+.filters {
+  display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+  background: var(--panel); padding: 12px 16px; margin-bottom: 16px;
+  border: 1px solid var(--line); border-radius: var(--radius-lg);
+}
+.filters label { font-size: 12px; color: var(--muted); }
+.filters select, .filters input {
+  font: inherit; font-size: 13px; padding: 6px 10px;
+  border: 1px solid var(--field-border); border-radius: 8px; background: var(--field-bg); color: var(--text);
+}
+.filters select:focus, .filters input:focus {
+  outline: none; border-color: var(--link); box-shadow: var(--shadow-focus);
+}
+.filters input[type="search"] { min-width: 200px; }
+
+/* 总览图表（服务端渲染的 inline SVG，工作台 .chart 同款）。
+   用 viewBox + width:100% 让它随卡片宽度缩放：**不引第三方图表库**——内网交付环境
+   不一定能出公网，CDN 一挂首页就白屏，而这几张图本来就是几条 rect / path 的事。
+   高度交给 viewBox 的宽高比（height:auto），窄屏才不会把柱压扁。
+   全宽 fluid 后卡片可以是 1600px+，SVG 无上限等比放大会把环形图撑成巨幅——
+   给一个可读宽度上限并居中（超大屏上图表保持原始视觉重量，多余空间还给留白）。 */
+.chart { display: block; width: 100%; height: auto; max-width: 640px; margin: 0 auto; }
+.chart text { font-family: inherit; }
+
+/* 计数 / 排版小工具类（与工作台同名同义） */
+.cnt { margin-left: auto; font-size: 12px; color: var(--muted); }
+.cnt b { color: var(--brand-text); font-size: 14px; }
+.nowrap { white-space: nowrap; }
+.rowflex { display: flex; align-items: center; gap: 8px; }
+.right { margin-left: auto; }
+
+/* tag 补色：服务端原本只有 ok/warn/fail/muted 四档，工作台还有 cyan/purple/orange 等语义色，
+   报告与巡检结论里要用（如"上报"=cyan、"容量风险"=purple）。 */
+.tag.tag-navy { background: var(--brand-soft); color: var(--brand-text); border-color: var(--brand-soft-2); }
+.tag.tag-cyan { background: var(--tag-cyan-bg); color: var(--tag-cyan-fg); border-color: var(--tag-cyan-bd); }
+.tag.tag-purple { background: var(--tag-purple-bg); color: var(--tag-purple-fg); border-color: var(--tag-purple-bd); }
+.tag.tag-orange { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-line); }
+.tag.tag-red { background: var(--fail-soft); color: var(--fail); border-color: var(--fail-line); }
+.tag.tag-green { background: var(--ok-soft); color: var(--ok); border-color: var(--ok-line); }
+.tag.tag-gray { background: var(--pill-neutral-bg); color: var(--muted); border-color: var(--pill-neutral-border); }
+
+/* 表格里的语义列：模板已经挂了这些类（多为数据/测试选择器用），
+   这里只补"该有的视觉"——名称列加重、状态列不折行，避免长值把表格撑散。 */
+td.target-name, td.instance-name, td.import-name { font-weight: 600; }
+td.host-ip { white-space: nowrap; }
+td.host-method, td.host-status, td.password-state, td.expected-status, td.password-cleared { white-space: nowrap; }
+td.password-state, td.password-cleared { color: var(--muted); }
+
+/* ============ 告警级别样式（A5：告警 UI 标识）
+ * 徽标色值已并入顶部 :root（浅色档）与 [data-theme="dark"]（深色档）——
+ * 这里**不再**留第二个 :root：同特异性的变量按源码顺序后者覆盖，
+ * 曾把深色块的档位盖回浅色值（深色告警行变浅黄底，2026-11-12 实测踩到）。 */
+
+/* 告警徽标 */
+.alert-badge {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 10px; border-radius: 8px;
+  font-size: 12px; font-weight: 600; letter-spacing: 0; white-space: nowrap;
+}
+.alert-badge::before {
+  content: ""; width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px;
+}
+.alert-badge.warning {
+  background: var(--alert-warn-soft); color: var(--alert-warn-text);
+  border: 1px solid var(--alert-warn-line);
+}
+.alert-badge.warning::before { background: var(--alert-warn); }
+.alert-badge.critical {
+  background: var(--alert-critical-soft); color: var(--alert-critical-text);
+  border: 1px solid var(--alert-critical-line);
+}
+.alert-badge.critical::before { background: var(--alert-critical); }
+/* unslop：critical 圆点的循环脉冲动画退役——静态色点已足够醒目 */
+
+/* 告警卡片 */
+.alert-card {
+  background: var(--panel); border: 1px solid var(--line);
+  border-left: 4px solid var(--muted); border-radius: var(--radius-lg);
+  padding: 14px 18px; margin-bottom: 12px;
+}
+.alert-card.warning {
+  border-left-color: var(--alert-warn);
+  background: var(--panel);
+}
+.alert-card.critical {
+  border-left-color: var(--alert-critical);
+  background: var(--panel);
+}
+.alert-card .alert-head {
+  display: flex; align-items: center; gap: 10px; margin-bottom: 8px;
+}
+.alert-card .alert-title { font-size: 14px; font-weight: 700; color: var(--text); }
+.alert-card .alert-time {
+  margin-left: auto; font-size: 12px; color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.alert-card .alert-body { font-size: 13px; color: var(--text-soft); line-height: 1.6; }
+.alert-card .alert-meta {
+  display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px;
+  padding-top: 10px; border-top: 1px solid var(--line-soft);
+  font-size: 12px; color: var(--muted);
+}
+.alert-card .alert-meta dt { font-weight: 600; color: var(--text-soft); display: inline; }
+.alert-card .alert-meta dd { margin: 0 0 0 4px; display: inline; }
+.alert-card .alert-meta dd + dt { margin-left: 12px; }
+
+/* 告警表格行高亮（alerts.html 用的是 .grid 而非 .table，两个命名空间都要覆盖） */
+.table tbody tr.alert-row-warning, .grid tbody tr.alert-row-warning { background: var(--alert-warn-soft); }
+.table tbody tr.alert-row-warning:hover, .grid tbody tr.alert-row-warning:hover { background: var(--alert-row-warn-hover); }
+.table tbody tr.alert-row-critical, .grid tbody tr.alert-row-critical { background: var(--alert-critical-soft); }
+.table tbody tr.alert-row-critical:hover, .grid tbody tr.alert-row-critical:hover { background: var(--alert-row-crit-hover); }
+
+/* ---- 告警管理页（v1.1）：批量操作栏 / 复选框列 ---- */
+.batch-bar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 0; margin: 6px 0 12px;
+  border-top: 1px dashed var(--line); border-bottom: 1px dashed var(--line);
+}
+.batch-bar .btn[disabled] { opacity: 0.45; cursor: not-allowed; }
+/* 复选框列：告警页用 .grid、应用巡检页用 .table，两套类名都要覆盖 */
+.grid .col-check, .table .col-check { width: 36px; text-align: center; }
+.grid td.col-check input[type="checkbox"],
+.table td.col-check input[type="checkbox"] { vertical-align: middle; }
+
+/* ---- 趋势分析页（v1.1）：指标多选 / 趋势卡片 / 聚合统计 ---- */
+.toolbar .metric-check {
+  display: inline-flex; align-items: center; gap: 5px;
+  margin-right: 16px; font-size: 13px; color: var(--text-soft);
+  cursor: pointer;
+}
+.trend-block { margin-top: 16px; }
+/* SVG viewBox 是 560×180，内部字号 9.5–10px 是**坐标单位**——容器一放大文字跟着变大
+   （900px 时 ≈1.6 倍，轴标签视觉 16px，与 12px 图例失调）。640px ≈1.14 倍，
+   轴文字视觉 ≈11px，与图例协调。 */
+.trend-block .trend-chart { width: 100%; max-width: 640px; }
+.trend-agg { margin-top: 8px; max-width: 640px; }
+.trend-legend { margin-top: 8px; max-width: 640px; font-size: 12px; color: var(--muted); }
+
+/* ============ 响应式：侧栏三级降级 + 内容压缩 ============
+ * ≥901px   侧栏 220px（图标 + 文字）
+ * ≤900px   收成 60px 图标栏（.nav-label 隐藏，只留图标/首字）
+ * ≤720px   图标栏折回顶部横向导航条（宽屏侧栏在手机上太占地）；内容压缩
+ * 三档全靠 CSS，无 JS。 */
+@media (max-width: 900px) {
+  .sidebar { flex-basis: 60px; width: 60px; }
+  .brand-row { justify-content: center; padding: 14px 6px 12px; }
+  .brand { justify-content: center; }
+  .brand-text { display: none; }
+  .nav { padding: 8px 6px; }
+  .nav a { justify-content: center; padding: 10px 0; gap: 0; }
+  .nav a.active::before { top: 4px; bottom: 4px; }
+  .nav-label { display: none; }
+  /* 60px 图标栏放不下组标题，改用分隔线保留分组感（否则四组连成一串）。
+     选择器里的 .nav-sec 虽已 display:none，仍参与兄弟匹配——这是刻意的。
+     线用 ::after 画：直接给 <a> 加 border-top 会顺着 7px 圆角弯成弧形，看起来像半截胶囊。 */
+  .nav-sec { display: none; }
+  .nav a + .nav-sec + a { margin-top: 10px; }
+  .nav a + .nav-sec + a::after {
+    content: ""; position: absolute; left: 10px; right: 10px; top: -6px;
+    border-top: 1px solid var(--sb-line);
+  }
+  .sidebar-foot { padding: 12px 6px; display: flex; justify-content: center; }
+  .whoami { flex-direction: column; gap: 8px; }
+  .who { max-width: 48px; }
+}
+@media (max-width: 720px) {
+  .layout { flex-direction: column; }
+  .sidebar {
+    position: static; height: auto; overflow: visible;
+    flex: none; width: 100%;
+    flex-direction: row; align-items: center; flex-wrap: wrap;
+  }
+  .brand-row { border-bottom: 0; padding: 10px 14px; }
+  .nav { flex-direction: row; flex-wrap: wrap; padding: 6px 8px; gap: 2px; }
+  .nav-label { display: inline; }           /* 横条放得下文字，恢复显示 */
+  .nav a { padding: 6px 10px; gap: 6px; }
+  /* 横条里组标题会让换行更碎，改在组首项左侧画一条竖分隔线（语义相同、占用为零）。 */
+  .nav a + .nav-sec + a { margin: 0 0 0 10px; padding-left: 14px; }
+  .nav a + .nav-sec + a::after {
+    content: ""; position: absolute; left: -6px; right: auto; top: 6px; bottom: 6px;
+    border-top: 0; border-left: 1px solid var(--sb-line);
+  }
+  .sidebar-foot { margin: 0 8px 0 auto; padding: 0 8px 0 0; border-top: 0; }
+  .whoami { flex-direction: row; }
+  .container { padding: 16px 16px 8px; }
+  .footer { padding: 8px 16px 16px; }
+  .card { padding: 14px 16px; }
+  .grid-form { grid-template-columns: 1fr; }
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stats .num { font-size: 20px; }
+  h1 { font-size: 20px; }
+}
+
+/* 侧栏手动收缩（2026-11-21）：与 ≤900px 自动降级同一套紧凑形态，声明两边必须同步改。
+   状态挂 <html data-sb="collapsed">，由 base.html 的 .sb-toggle 翻转 + localStorage
+   （iims-sidebar）持久化，<head> 防 FOUC 脚本恢复。包一层 min-width:721px：
+   属性选择器比媒体查询里的同名规则特异性高，不挡住会让 ≤720px 的横条布局失效。 */
+@media (min-width: 721px) {
+  html[data-sb="collapsed"] .sidebar { flex-basis: 60px; width: 60px; }
+  html[data-sb="collapsed"] .brand-row { flex-direction: column; gap: 8px; padding: 14px 6px 12px; }
+  html[data-sb="collapsed"] .brand { justify-content: center; }
+  html[data-sb="collapsed"] .brand-text { display: none; }
+  html[data-sb="collapsed"] .nav { padding: 8px 6px; }
+  html[data-sb="collapsed"] .nav a { justify-content: center; padding: 10px 0; gap: 0; }
+  html[data-sb="collapsed"] .nav a.active::before { top: 4px; bottom: 4px; }
+  html[data-sb="collapsed"] .nav-sec { display: none; }
+  html[data-sb="collapsed"] .nav a + .nav-sec + a { margin-top: 10px; }
+  html[data-sb="collapsed"] .nav a + .nav-sec + a::after {
+    content: ""; position: absolute; left: 10px; right: 10px; top: -6px;
+    border-top: 1px solid var(--sb-line);
+  }
+  html[data-sb="collapsed"] .nav-label { display: none; }
+  html[data-sb="collapsed"] .sidebar-foot { padding: 12px 6px; display: flex; justify-content: center; }
+  html[data-sb="collapsed"] .whoami { flex-direction: column; gap: 8px; }
+  html[data-sb="collapsed"] .who { max-width: 48px; }
+}
+
+/* ============ 主机资源监控一览表（.ho-* 命名空间，8 列宽表） ============
+ * 词汇与报告版（iims/core/report.py 主机分区）同名同义，色值各取本端色板：
+ *   .cell-bad 告警 / .cell-watch 警戒 / .cell-na 未采集 / .cell-none 无
+ *   （「未采集」与「无」是两个语义，绝不能混成一个 class）
+ *   .ho-row-bad / .ho-row-watch 行级导航线（与报告版同一词汇）
+ * 定级唯一来源是 iims/core/host_thresholds.py：这里只有配色，没有任何阈值。 */
+.ho-table { min-width: 944px; table-layout: fixed; }
+.ho-table col.c-ip    { width: 130px; }
+.ho-table col.c-sys   { width: 110px; }
+/* 100px：规格单元格已压缩成 8C/61/96（无 G、容量取整）；再窄一行放不下 */
+.ho-table col.c-specs { width: 100px; }
+.ho-table col.c-load  { width: 140px; }
+.ho-table col.c-mem   { width: 92px; }
+.ho-table col.c-duse  { width: 92px; }
+.ho-table col.c-parts { width: 130px; }
+.ho-table col.c-notes { width: 150px; }
+
+.ho-table th { vertical-align: bottom; white-space: normal; }
+.ho-table th .th-sub { display: block; font-weight: 400; font-size: 11px; letter-spacing: 0; color: rgba(255, 255, 255, 0.72); margin-top: 1px; word-break: keep-all; }
+.ho-table td { vertical-align: top; }
+.ho-table .num, .ho-table th.num { text-align: right; }
+.ho-table .ctr, .ho-table th.ctr { text-align: center; }
+
+/* 首列（IP）横向滚动时固定：滚到右侧后仍认得出是哪台机器。 */
+.ho-table th:first-child, .ho-table td:first-child { position: sticky; left: 0; }
+.ho-table thead th { z-index: 3; }
+.ho-table thead th:first-child { z-index: 4; }
+.ho-table tbody td:first-child { z-index: 2; background: inherit; }
+
+.ho-ip a { font-weight: 600; text-decoration: none; }
+.ho-ip a:hover { text-decoration: underline; }
+.ho-load { font-size: 12px; white-space: nowrap; }
+.ho-notes {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 三档上色：soft 底色 + 深色文字；hover 再深一档，保证告警格不被行 hover 冲掉 */
+.ho-table tbody td.cell-bad { background: var(--fail-soft); color: var(--fail); font-weight: 700; }
+.ho-table tbody td.cell-watch { background: var(--warn-soft); color: var(--warn); font-weight: 700; }
+.ho-table tbody td.cell-na { color: var(--muted-2); font-weight: 400; }
+.ho-table tbody td.cell-none { color: var(--muted-2); font-weight: 400; }
+.ho-table tbody tr:hover td.cell-bad { background: var(--ho-bad-hover); }
+.ho-table tbody tr:hover td.cell-watch { background: var(--ho-watch-hover); }
+
+/* 行级导航线（与报告版同一词汇）：左缘 4px 色条，结论现算自 host_verdict()；整台未采集无线 */
+.ho-table tbody tr.ho-row-bad td:first-child { border-left: 4px solid var(--fail); }
+.ho-table tbody tr.ho-row-watch td:first-child { border-left: 4px solid var(--warn); }
+
+/* 图例 + 滚动提示 */
+.ho-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; margin: 0 0 10px; font-size: 12px; color: var(--muted); }
+.ho-legend .lg { display: inline-flex; align-items: center; gap: 6px; }
+.ho-legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.ho-legend .lg-bad { background: var(--fail-soft); border: 1px solid var(--fail-line); }
+.ho-legend .lg-watch { background: var(--warn-soft); border: 1px solid var(--warn-line); }
+.ho-legend .lg-na { background: var(--pill-neutral-bg); border: 1px solid var(--pill-neutral-border); }
+.ho-legend .ho-hint { margin-left: auto; color: var(--muted-2); }
+
+/* 表底口径脚注 */
+.ho-foot { margin: 10px 0 0; padding: 10px 0 0; list-style: none; font-size: 12px; line-height: 1.8; color: var(--muted); border-top: 1px dashed var(--line); }
+.ho-foot li { position: relative; padding-left: 12px; }
+.ho-foot li::before { content: "·"; position: absolute; left: 2px; color: var(--muted-2); }
+.ho-foot b { color: var(--text-soft); font-weight: 600; }
+
+/* 空态：表头保留，正文一行说明 */
+.ho-empty-cell { text-align: center; color: var(--muted); padding: 22px 12px; }
+
+@media (max-width: 720px) {
+  .ho-legend .ho-hint { display: none; }
+}
+
+/* ============ 可访问性：减少动效（busy 转圈） ============ */
+@media (prefers-reduced-motion: reduce) {
+  .busy { animation: none; }
+  * { scroll-behavior: auto; }
+}
+
+/* ============ 日志监控页（.log-* 命名空间，2026-11-13） ============
+ * 趋势图是**纯 CSS 堆叠柱**：高度全部由 iims/core/log_view.py 算好（百分比），
+ * 模板只写 style="height: X%"，这里不含任何数据逻辑。不引图表库的理由见
+ * 该页模板头注释（内网拉不到 CDN 会白屏）。
+ * 配色只用主题变量（--navy-l / --orange / --cyan / --purple / --muted-2），
+ * 因此浅色与深色两套主题都自动成立，不需要 [data-theme="dark"] 覆盖。 */
+/* 筛选条嵌在卡片体里：去掉 `.toolbar` 自带的面板底/边框/阴影，避免"卡片里套卡片" */
+.log-toolbar {
+  flex-wrap: wrap; row-gap: 8px;
+  padding: 0; margin-bottom: 0;
+  background: transparent; border: 0; box-shadow: none;
+}
+/* 入口看板的筛选条用的是通用 `.toolbar`（无 log- 前缀），time / date 输入同样走这套字段样式 */
+.toolbar input[type="time"],
+.toolbar input[type="date"],
+.log-toolbar input[type="search"],
+.log-toolbar input[type="number"],
+.log-toolbar input[type="time"] {
+  padding: 6px 10px; font: inherit;
+  border: 1px solid var(--field-border); border-radius: 8px;
+  background: var(--field-bg); color: var(--text);
+}
+.toolbar input[type="time"]:focus,
+.toolbar input[type="date"]:focus,
+.log-toolbar input[type="search"]:focus,
+.log-toolbar input[type="number"]:focus,
+.log-toolbar input[type="time"]:focus {
+  outline: none; border-color: var(--link); box-shadow: var(--shadow-focus);
+}
+.log-toolbar input[type="search"] { min-width: 190px; }
+.log-toolbar input.log-num { width: 92px; }
+.log-hint { margin: 8px 0 0; font-size: 12px; line-height: 1.7; color: var(--muted); }
+
+/* 图表：左轴两档数字（max / 0）+ 24 根柱 */
+.log-chart { display: flex; gap: 10px; height: 200px; }
+.log-axis {
+  display: flex; flex-direction: column; justify-content: space-between;
+  min-width: 46px; text-align: right; font-size: 11px;
+  color: var(--muted-2); font-variant-numeric: tabular-nums; padding-bottom: 18px;
+}
+.log-cols {
+  flex: 1; display: flex; align-items: flex-end; gap: 3px;
+  border-bottom: 1px solid var(--line); padding-bottom: 0;
+}
+.log-col {
+  flex: 1; position: relative; height: 100%;
+  display: flex; flex-direction: column; justify-content: flex-end;
+  padding-bottom: 18px;            /* 给底部刻度留位，避免柱高按 100% 溢出容器 */
+}
+.log-stack {
+  width: 100%; max-width: 26px; margin: 0 auto;
+  display: flex; flex-direction: column-reverse;   /* 首段画在最底部 */
+  border-radius: 3px 3px 0 0; overflow: hidden;
+}
+.log-seg { width: 100%; flex: 0 0 auto; min-height: 1px; }
+.log-tick {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  text-align: center; font-size: 10px; line-height: 14px;
+  color: var(--muted-2); font-variant-numeric: tabular-nums;
+}
+/* 5 档配色：第 5 档留给「其他」，用中性色表示"剩下的一堆" */
+.lg-1 { background: var(--navy-l); }
+.lg-2 { background: var(--orange); }
+.lg-3 { background: var(--cyan); }
+.lg-4 { background: var(--purple); }
+.lg-5 { background: var(--muted-2); }
+.log-seg:hover { filter: brightness(1.12); }
+
+.log-legend { display: flex; flex-wrap: wrap; gap: 16px; margin: 10px 0 0; font-size: 12px; color: var(--muted); }
+.log-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.log-swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+
+/* 表格列宽 / 数字列右对齐 */
+.log-col-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.log-col-time { width: 152px; }
+.log-col-src { width: 190px; }
+.log-reason { font-size: 12px; word-break: break-all; }
+.log-api { font-size: 12px; word-break: break-all; }
+.log-logger { font-size: 11px; word-break: break-all; }
+
+/* 明细行：折叠摘要 + 展开全文（脱敏后的文本） */
+.log-item summary { cursor: pointer; color: var(--text-soft); }
+.log-item summary::-webkit-details-marker { color: var(--muted-2); }
+.log-item[open] summary { margin-bottom: 6px; }
+.log-pre {
+  margin: 0 0 6px; padding: 10px 12px; max-height: 260px; overflow: auto;
+  background: var(--panel-2); border: 1px solid var(--line-soft); border-radius: var(--radius-sm);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-all;
+  color: var(--text-soft);
+}
+.log-pre.log-exc { border-left: 3px solid var(--fail); }
+.log-meta { margin: 0; font-size: 11px; }
+.log-more { margin: 12px 0 0; }
+
+@media (max-width: 900px) {
+  /* 24 个刻度在窄屏会连成一片：隔一个显示一个仍能读出时段 */
+  .log-col:nth-child(even) .log-tick { display: none; }
+  .log-chart { height: 170px; }
+}
+
+/* ============================================================
+ * 子页签（2026-11-13）：同一能力的多条通道，如慢 SQL 的
+ * 「历史采集（/slow-sql）」与「实时审计（/slow-sql/audit）」。
+ *
+ * 为什么不复用导航、为什么不塞进 .toolbar：
+ *   - 项目导航（_project_nav_macro）是**能力级**入口，两个页签是**同一能力下的两种口径**，
+ *     放进去会让"慢 SQL 监控"变成两个 tab，用户分不清哪个是"那个页面"；
+ *   - .toolbar 是筛选器的容器（表单控件），把页签混进去会被读成"筛选条件"。
+ * 全部走主题变量，深色自动成立。
+ * ============================================================ */
+.subnav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 16px; }
+.subnav a {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 8px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--panel); color: var(--text-soft);
+  font-size: 13px; font-weight: 600; text-decoration: none;
+}
+.subnav a:hover { border-color: var(--brand-l); color: var(--brand-text); }
+.subnav a[aria-current="page"] {
+  background: var(--brand-soft); border-color: var(--brand-soft-2); color: var(--brand-text);
+}
+.subnav .sn-hint { margin-left: auto; font-size: 12px; font-weight: 400; color: var(--muted); }
+
+/* 慢 SQL 实时审计页：语句单元格（长 SQL 换行、等宽） */
+.audit-sql { font-size: 12px; word-break: break-all; white-space: pre-wrap; line-height: 1.55; }
+.audit-detail-sql { max-height: 120px; overflow: auto; }
+
+/* ============================================================
+ * 首页门户（2026-11-21）：行动三卡 + 默认项目工作区/平铺 + 全局总览折叠。
+ * 只加类不破旧：全部走主题变量，深浅主题自动成立；零 JS（折叠用 <details>）。
+ * 行动三卡保留卡片形态（2026-11-21 评审定稿，折叠条形态已回退）：只给明细
+ * 列表加默认高度上限——定高滚动，卡片从 657px 收到 ~370px；底部汇总行
+ * 始终可见。max-height 刻意只作用在 .portal-cards 下的列表，
+ * 聚焦工作区同名的 .portal-items 不受影响。
+ * ============================================================ */
+.portal-cards .card-h { position: relative; }
+.portal-cards .card-b .portal-items { max-height: 240px; overflow-y: auto; }
+.portal-badge {
+  position: absolute; right: 14px; top: 16px;
+  min-width: 24px; height: 22px; line-height: 22px;
+  padding: 0 8px; border-radius: 11px;
+  background: var(--muted-2); color: #fff;
+  font-size: 12px; font-weight: 700; text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.portal-badge.badge-red { background: var(--red); }
+.portal-badge.badge-orange { background: var(--orange); }
+.portal-items { list-style: none; margin: 0; padding: 0; }
+.portal-items li {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  padding: 8px 0; border-bottom: 1px solid var(--line-soft);
+  font-size: 13px;
+}
+.portal-items li:last-child { border-bottom: none; }
+.portal-items .portal-proj { margin-left: auto; color: var(--muted-2); font-size: 12px; }
+.portal-items.portal-msg li { font-size: 12px; line-height: 1.5; }
+.portal-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; }
+
+/* ============================================================
+ * 巡检轮次明细进度（2026-11-22）：run_detail 的逐项清单。
+ * 项多时定高滚动（与首页 .portal-items 同款取舍）；表内行距紧凑。
+ * ============================================================ */
+.run-progress-list { max-height: 24em; overflow-y: auto; }
+.run-progress-list td { padding: 4px 8px 4px 0; }
+.portal-actions .inline-form { margin: 0; }
+.portal-focus .card-h { flex-wrap: wrap; }
+.portal-focus-grid { margin-top: 12px; }
+.portal-focus-grid .sec-title { margin-top: 0; }
+.portal-runs td { padding: 6px 8px; }
+.portal-pcard .card-h { flex-wrap: wrap; gap: 8px; }
+.portal-pcard .card-b p { margin: 4px 0; font-size: 13px; }
+.portal-pcard .portal-actions { margin-left: 0; margin-top: 8px; }
+details.fold { margin-top: 16px; }
+details.fold > summary {
+  cursor: pointer; font-size: 14px; font-weight: 700; color: var(--muted);
+  padding: 12px 16px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  list-style: none;
+}
+details.fold > summary:hover { color: var(--text-soft); border-color: var(--brand-l); }
+details.fold > summary::-webkit-details-marker { display: none; }
+details.fold > summary::before { content: "▸ "; }
+details.fold[open] > summary::before { content: "▾ "; }
+details.fold > .fold-body { margin-top: 16px; }
+
+/* ============================================================
+ * 模型设置页（2026-11-22，routes_llm_settings）：左供应商清单 + 右详情。
+ * 复用 .g12 栅格与既有 .card/.form/.tag 体系，这里只补双栏专属件。
+ * ============================================================ */
+.llm-provider-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.llm-provider-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 10px; border-radius: var(--radius-sm);
+  border: 1px solid transparent; color: inherit; text-decoration: none;
+}
+.llm-provider-item:hover { background: var(--panel-2); }
+.llm-provider-item.active { border-color: var(--brand-l); background: var(--panel-2); }
+.llm-provider-item.active .llm-provider-name { font-weight: 700; }
+.llm-provider-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.llm-add { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
+.llm-add summary, .llm-danger summary, .llm-adv summary {
+  cursor: pointer; font-weight: 600; color: var(--brand-l); list-style: none;
+}
+.llm-add summary::before { content: "▸ "; }
+.llm-add[open] summary::before, .llm-adv[open] summary::before { content: "▾ "; }
+.llm-danger summary { color: var(--fail); font-size: 13px; font-weight: 600; }
+.llm-danger summary::before { content: "▸ "; color: var(--fail); }
+.llm-danger[open] summary::before { content: "▾ "; }
+.llm-adv { margin: 6px 0 0; }
+.llm-adv fieldset {
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  padding: 10px 12px; margin: 0; display: flex; gap: 14px; flex-wrap: wrap;
+  min-height: 92px; align-content: center;
+}
+.llm-adv legend { font-size: 12px; color: var(--muted); padding: 0 6px; }
+.llm-adv fieldset label.check { padding: 4px 0; }
+
+/* —— 表单结构（供应商 / 模型表单共用；栅格用 .g3/.g4，绝不套 .grid-form 的
+      auto-fit 平铺——它会把 h3 / 复选框 / 按钮当栅格单元挤乱，2026-11-22 实测） —— */
+.llm-fields { margin-bottom: 4px; }
+.llm-fields .field { margin-bottom: 0; }
+.field > small {
+  display: block; margin-top: 6px; font-size: 12px;
+  color: var(--muted); line-height: 1.55;
+}
+.llm-model-form {
+  margin-top: 16px; padding-top: 16px;
+  border-top: 1px solid var(--line-soft);
+}
+.llm-form-head h3 { margin: 0 0 12px; font-size: 14px; color: var(--text-soft); }
+.llm-form-foot {
+  display: flex; flex-wrap: wrap; gap: 10px 24px; align-items: center;
+  margin-top: 16px; padding-top: 12px;
+  border-top: 1px dashed var(--line-soft);
+}
+.llm-form-foot label.check { padding: 0; }
+.llm-form-foot .actions { margin-left: auto; }
+.llm-form-foot .actions .btn { min-width: 84px; }
+
+/* —— 测试连接行：select 与按钮底边对齐，说明文字独立一行 —— */
+.llm-test-row {
+  display: flex; flex-wrap: wrap; gap: 12px;
+  align-items: flex-end; max-width: 640px;
+}
+.llm-test-row .field { margin-bottom: 0; flex: 1 1 220px; }
+.llm-test-row .btn { flex-shrink: 0; padding-top: 8px; padding-bottom: 8px; }
+.llm-test-note { margin-top: 10px; }
+
+/* ---- 组合鉴别（M1，2026-12-01）：登录第二步 / 绑定 / 恢复码 ----
+   单栏登录卡：第二步与绑定页只有一张卡，不需要品牌区。
+   `.login-shell` 默认是 7fr/5fr 两列，这里显式覆盖成单列并居中。 */
+.login-shell-single {
+  grid-template-columns: minmax(0, 480px);
+  justify-content: center;
+  gap: 0;
+}
+.login-shell-single .login-panel { width: 100%; }
+
+/* 二维码容器：固定白底（二维码必须深色码点+浅色底才可扫，深色主题下也不能反色） */
+.bind-qr {
+  display: flex; justify-content: center;
+  padding: 14px; margin: 4px 0 14px;
+  background: #fff; border: 1px solid var(--line); border-radius: 12px;
+}
+.bind-qr img { display: block; width: 200px; height: 200px; }
+
+/* 手输密钥：4 位一组便于核对，字距稍大 */
+.bind-secret {
+  text-align: center; letter-spacing: 2px;
+  padding: 10px 12px; margin: 0 0 14px;
+  background: var(--panel-2); border: 1px dashed var(--line); border-radius: 8px;
+  word-break: break-all; font-size: 13px;
+}
+
+/* 恢复码列表：两列排布，等宽字体，方便抄写核对 */
+.recovery-codes {
+  display: grid; grid-template-columns: 1fr 1fr;
+  gap: 8px 18px; margin: 12px 0 16px; padding-left: 20px;
+  font-size: 13px; letter-spacing: 1px;
+}
+.recovery-codes li { padding: 4px 0; }
+
+@media (max-width: 520px) {
+  .recovery-codes { grid-template-columns: 1fr; }
+}

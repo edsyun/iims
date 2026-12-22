@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% block title %}用户管理 · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>用户管理</h1>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
+{% if mfa_permit %}
+{# 绑定许可**只显示这一次**：服务端只存摘要，关掉页面就无法再取回。
+   刻意与密码重置分开呈现——PRD 要求许可经"与初始密码不同的已核实渠道"交付本人。 #}
+<div class="alert warn">
+  <p><strong>{{ mfa_permit.username }} 的{{ '重绑' if mfa_permit.purpose == 'rebind' else '绑定' }}许可（只显示这一次）：</strong></p>
+  <p class="mono" style="word-break: break-all;">{{ mfa_permit.token }}</p>
+  <p>有效期至 <span class="mono">{{ mfa_permit.expires_at }}</span>，只能使用一次。
+     请通过<b>与初始密码不同</b>的渠道单独交付给本人，不要与密码写进同一条消息。</p>
+</div>
+{% endif %}
+
+<section class="card highlight">
+  <h2>新建用户</h2>
+  <form method="post" action="{{ (context_path or '') + '/admin/users' }}" class="form grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>用户名</span><input name="username" required></label>
+    <label class="field"><span>显示名（可选）</span><input name="display_name"></label>
+    <label class="field"><span>初始密码</span><input name="password" type="password" required></label>
+    <label class="field"><span>确认密码</span><input name="confirm_password" type="password" required></label>
+    {% if not strict %}
+    <label class="check" style="grid-column: 1 / -1;"><input type="checkbox" name="is_superadmin" value="1"> 设为超级管理员</label>
+    {% else %}
+    <p class="muted" style="grid-column: 1 / -1;">强制模式下只创建普通账号；管理权限通过全局职责 + 审批授予。</p>
+    {% endif %}
+    <div style="grid-column: 1 / -1;">
+      <button type="submit" class="btn primary">创建</button>
+    </div>
+  </form>
+  <p class="muted">新用户首次登录会被要求修改密码。超级管理员只能在新建时授予，创建后不提供提升/取消入口。</p>
+</section>
+
+<section class="card">
+  <h2>用户（{{ users | length }}）</h2>
+  <div class="tbl-wrap">
+  <table class="table">
+    <thead>
+      <tr><th>用户名</th><th>显示名</th><th>邮箱</th><th>角色</th><th>第二因子</th><th>状态</th><th>上次登录</th><th class="col-actions">操作</th></tr>
+    </thead>
+    <tbody>
+      {% for row in users %}
+      <tr>
+        {# ``user`` 由 render() 自动注入，就是当前登录用户，不必路由再传 is_self #}
+        <td class="mono">{{ row.username }}{% if row.id == user.id %} <span class="tag">你</span>{% endif %}</td>
+        <td>{{ row.display_name or '—' }}</td>
+        <td>
+          {# 只读展示（迁移 0049 D3）：管理员可见完整地址（管理页不是自助页，无打码诉求），
+             核验状态单独成标签；不做管理员代填——绑定与核验只能由本人经邮件链接完成。 #}
+          {% if row.email %}<span class="mono">{{ row.email }}</span>
+            {% if row.email_verified_at %}<span class="tag">已核验</span>
+            {% else %}<span class="tag tag-warn">未核验</span>{% endif %}
+          {% else %}<span class="muted">—</span>{% endif %}
+        </td>
+        <td>
+          {% if row.is_superadmin and not strict %}<span class="tag">超级管理员</span>
+          {% elif row.is_superadmin %}<span class="tag tag-warn">旧超管（未迁移）</span>
+          {% else %}<span class="tag tag-muted">普通用户</span>{% endif %}
+          {% set duty = (duties or {}).get(row.id) %}
+          {% if duty %}<span class="tag tag-warn">{{ duty_labels[duty] }}</span>{% endif %}
+        </td>
+        <td>
+          {% set st = (mfa_states or {}).get(row.id, 'none') %}
+          {% if st == 'active' %}<span class="tag">已绑定</span>
+          {% elif st == 'reset' %}<span class="tag tag-warn">待重绑</span>
+          {% elif st == 'pending' %}<span class="tag tag-warn">绑定未完成</span>
+          {% else %}<span class="tag tag-muted">未绑定</span>{% endif %}
+        </td>
+        <td>{% if row.enabled %}<span class="status-pill status-ok">启用</span>{% else %}<span class="status-pill status-fail">停用</span>{% endif %}</td>
+        <td class="mono">{{ row.last_login_at or '—' }}</td>
+        <td class="actions">
+          {% if row.enabled %}
+          <form method="post" action="{{ (context_path or '') + '/admin/users/' ~ row.id ~ '/disable' }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="linklike" type="submit">停用</button>
+          </form>
+          {% else %}
+          <form method="post" action="{{ (context_path or '') + '/admin/users/' ~ row.id ~ '/enable' }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="linklike" type="submit">启用</button>
+          </form>
+          {% endif %}
+          <form method="post" action="{{ (context_path or '') + '/admin/users/' ~ row.id ~ '/reset-password' }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input name="password" type="password" placeholder="新密码" class="inline-input">
+            <button class="linklike" type="submit">重置密码</button>
+          </form>
+          {# ⚠️ 确认文案**不插值** ``row.username``：与 project_detail.html 同款的"把变量插进
+             onsubmit 的 JS 字符串"模式（存储型 XSS 的温床）。今天 ``USERNAME_PATTERN`` 挡住
+             引号所以不可利用，但用户名策略一放宽就复活；本行第一列已经显示用户名，够用了。 #}
+          {# 组合鉴别（M1）：签发许可 / 重置因子。两者都要求 MANAGE_IDENTITY_POLICY，
+             **不**复用 MANAGE_USERS——能重置密码不等于能签发第二因子许可。 #}
+          {% if 'manage_identity_policy' in (capabilities or ()) %}
+          <form method="post" action="{{ (context_path or '') + '/admin/users/' ~ row.id ~ '/mfa/permit' }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="purpose" value="{{ 'rebind' if st in ('active', 'reset') else 'initial_bind' }}">
+            <button class="linklike" type="submit">签发{{ '重绑' if st in ('active', 'reset') else '绑定' }}许可</button>
+          </form>
+          {% if st in ('active', 'reset', 'pending') and row.id != user.id %}
+          <form method="post" action="{{ (context_path or '') + '/admin/users/' ~ row.id ~ '/mfa/reset' }}" class="inline-form"
+                onsubmit="return confirm('确定重置该用户的第二因子？旧验证器与恢复码立即失效，该用户必须凭新许可重新绑定。');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="linklike danger" type="submit">重置第二因子</button>
+          </form>
+          {% endif %}
+          {% endif %}
+          <form method="post" action="{{ (context_path or '') + '/admin/users/' ~ row.id ~ '/delete' }}" class="inline-form"
+                onsubmit="return confirm('确定删除该用户？该用户的授权与会话会一并删除。');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="linklike danger" type="submit">删除</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endblock %}

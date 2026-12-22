@@ -1,0 +1,154 @@
+{# iims_server/web/templates/api_stats.html
+   接口调用分析看板（项目级）：每日接口调用排名（频次 / 平均响应时间 / P95 / 失败信号）。
+   数据来自夜间跑批写入的 SQLite 聚合表（log_api_daily，迁移 0032）——本页只读聚合表，
+   首屏零 Doris 查询；「手动补算」是唯一的实时 Doris 查询入口（EDIT_PROJECT + CSRF）。
+
+   硬约束（改模板前先读）：
+   1. **「拿不到」不显示 0**：summary 为 None（该日未聚合）时 KPI 显示「—」；
+   2. **口径脚注不可删**（页面契约，测试逐字钉住）：
+      仅统计 Call API 日志行 / p95 为近似分位 / 两类失败信号互补不合并 / 空路径组不进排名；
+   3. 排名只排有路径接口——空路径是业务侧切面未记录（占 40%+），进排名会霸榜挤掉真实接口；
+   4. 站内链接 = `context_path + base_path`。 #}
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{% from "_card_icon.html" import card_icon %}
+
+{% block title %}接口调用分析 · {{ project.name }}{% endblock %}
+
+{% block content %}
+{% set base = (context_path or '') + base_path %}
+
+<h1>接口调用分析</h1>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
+
+{% if flash %}<div class="alert ok"><p>{{ flash }}</p></div>{% endif %}
+
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">{{ card_icon('search') }}</div>
+    <h2>筛选</h2>
+    <div class="hint">数据源 Doris · <code>demo_db.log_record</code> · 分区日 <b>{{ day_value }}</b>
+      · 夜间 03:10 跑批自动聚合</div>
+  </div>
+  <div class="card-b tight">
+    <form method="get" action="{{ base }}" class="toolbar">
+      <label>日期
+        <select name="day">
+          {% for opt in day_options %}
+          <option value="{{ opt.value }}"{% if opt.selected %} selected{% endif %}>{{ opt.label }}{% if opt.suffix %} · {{ opt.suffix }}{% endif %}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>服务
+        <select name="source">
+          <option value=""{% if not selected_source %} selected{% endif %}>全部服务</option>
+          {% for s in source_options %}
+          <option value="{{ s }}"{% if s == selected_source %} selected{% endif %}>{{ s }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>排序
+        <select name="sort">
+          {% for key, label in sort_labels.items() %}
+          <option value="{{ key }}"{% if key == sort %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Top
+        <select name="top">
+          {% for n in top_values %}
+          <option value="{{ n }}"{% if n == top %} selected{% endif %}>Top {{ n }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button type="submit">应用</button>
+    </form>
+    {% if can_edit %}
+    <form method="post" action="{{ base }}/recompute" class="inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+      <input type="hidden" name="day" value="{{ day_value }}">
+      <button type="submit" class="btn">补算 {{ day_value }}</button>
+      <span class="muted">覆盖式重算该日（实时查 Doris，等价于跑批重跑一次）</span>
+    </form>
+    {% endif %}
+  </div>
+</section>
+
+{% if not has_data %}
+<div class="alert warn">
+  <p>{{ day_value }} 还没有聚合数据：夜间跑批尚未执行，或当天聚合失败。</p>
+  {% if state.last_error %}<p class="muted">最近一次跑批失败原因：{{ state.last_error }}</p>{% endif %}
+  {% if can_edit %}<p class="muted">可用上面的「补算」按钮手动重算该日。</p>{% endif %}
+</div>
+{% endif %}
+
+{% if summary %}
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">{{ card_icon('flag') }}</div>
+    <h2>当日汇总</h2>
+    <div class="hint">仅统计 Call API 日志行（服务间调用与对外接口）</div>
+  </div>
+  <div class="card-b">
+    <div class="gauto">
+      <div class="kpi c1"><div class="t">调用次数</div>
+        <div class="v">{{ summary.total_calls | num }}</div>
+        <div class="d">含未记录路径 {{ summary.unpathed_calls | num }} 次</div></div>
+      <div class="kpi c2"><div class="t">平均响应时间</div>
+        <div class="v">{{ (summary.avg_ms ~ ' ms') if summary.avg_ms is not none else '—' }}</div>
+        <div class="d">各组按调用次数加权</div></div>
+      <div class="kpi c3"><div class="t">错误次数</div>
+        <div class="v">{{ summary.err_cnt | num }}</div>
+        <div class="d">响应码非 ok 的调用</div></div>
+      <div class="kpi c4"><div class="t">调用失败次数</div>
+        <div class="v">{{ summary.failure_cnt | num }}</div>
+        <div class="d">Call API failure 模板行</div></div>
+      <div class="kpi c5"><div class="t">出现接口数</div>
+        <div class="v">{{ summary.api_count | num }}</div>
+        <div class="d">有记录路径的接口（去重）</div></div>
+    </div>
+  </div>
+</section>
+{% endif %}
+
+<section class="card plain">
+  <div class="card-h">
+    <div class="ci" aria-hidden="true">{{ card_icon('flag') }}</div>
+    <h2>接口调用排名</h2>
+    <div class="hint">
+      排名只排有路径接口 · {{ sort_labels[sort] }}倒序 · Top {{ top }}
+      {% if selected_source %} · 服务 {{ selected_source }}{% else %} · 全部服务{% endif %}
+    </div>
+  </div>
+  <div class="card-b">
+    {% if rows %}
+    <div class="tbl-wrap">
+      <table class="table compact">
+        <thead><tr><th class="num">#</th><th>接口路径</th><th>服务</th><th class="num">调用次数</th><th class="num">平均耗时 (ms)</th><th class="num">P95 (ms)</th><th class="num">错误次数</th><th class="num">失败次数</th></tr></thead>
+        <tbody>
+          {% for item in rows %}
+          <tr>
+            <td class="num">{{ loop.index }}</td>
+            <td><code>{{ item.api }}</code></td>
+            <td>{{ item.source or '—' }}</td>
+            <td class="num">{{ item.call_cnt | num }}</td>
+            <td class="num">{{ item.avg_ms if item.avg_ms is not none else '—' }}</td>
+            <td class="num">{{ item.p95_ms if item.p95_ms is not none else '—' }}</td>
+            <td class="num">{{ item.err_cnt | num }}{% if item.call_cnt and item.err_cnt %}（{{ ((item.err_cnt * 100 / item.call_cnt) | round(1) ~ '%') }}）{% endif %}</td>
+            <td class="num">{{ item.failure_cnt | num }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% elif has_data %}
+    <p class="section-empty">该服务当日没有记录路径的接口调用。</p>
+    {% else %}
+    <p class="section-empty">该日没有聚合数据。</p>
+    {% endif %}
+    <p class="muted">口径：仅统计 Call API 日志行（接口名与耗时从日志正文提取，业务侧切面未记录路径的调用占比较高，只进汇总不进排名）；
+    p95 为近似分位（percentile_approx）；错误次数与调用失败次数是两类互补的失败信号（前者 = 响应码非 ok，后者 = 独立 failure 模板行），不合并、不相加。</p>
+    <p class="muted">数据保留 90 天（每天凌晨跑批聚合上一天）；最近一次跑批：{{ state.last_run_at or '尚未执行' }}{% if state.last_error %}（失败：{{ state.last_error }}）{% endif %}。</p>
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,208 @@
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{% block title %}巡检轮次 #{{ run.id }} · IIMS 服务器版{% endblock %}
+{% block content %}
+{% if run.status == 'running' %}
+{% set detail_rows = live['items'] if live else [] %}
+{% set shown_done = live['done'] if live else run.progress_done %}
+{% set shown_total = live['total'] if live else run.progress_total %}
+{% else %}
+{% set detail_rows = detail_items or [] %}
+{% set shown_done = run.progress_done %}
+{% set shown_total = run.progress_total %}
+{% endif %}
+<h1>巡检轮次 #{{ run.id }}</h1>
+{{ project_nav(slug=run.project_slug, name=run.project_slug, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=(enabled_modules if enabled_modules is defined else ['targets', 'instances', 'monitoring', 'flink', 'rocketmq', 'k8s', 'logs', 'ngx', 'api-stats', 'sync-check', 'table-stats', 'cmdb', 'alerts', 'todos', 'trend', 'reports'])) }}
+
+<p class="muted">
+  类型：{% if run.kind == 'http' %}<span class="tag">HTTP 巡检</span>{% else %}<span class="tag">数据库巡检</span>{% endif %}
+  · 发起人：<span class="mono">{{ run.triggered_by }}</span>
+  · 开始：<span class="mono">{{ run.started_at | format_datetime }}</span>
+</p>
+
+<section class="card">
+  <div class="card-header">
+    <h2>状态</h2>
+    {% if run.status == 'running' %}<span class="status-pill status-warn">运行中</span>
+    {% elif run.status == 'ok' %}<span class="status-pill status-ok">正常</span>
+    {% elif run.status == 'fail' %}<span class="status-pill status-fail">异常</span>
+    {% elif run.status == 'stopped' %}<span class="status-pill">已停止</span>
+    {% else %}<span class="status-pill">已跳过</span>
+    {% endif %}
+  </div>
+  <p>
+    <span id="progress-text" class="muted">（{{ shown_done }} / {{ shown_total }}）</span>
+    {% if live %}<span class="muted">· 本轮已进行 {{ live['run_elapsed_seconds'] }} 秒</span>{% endif %}
+  </p>
+
+  <div class="progress">
+    <div class="bar" id="progress-bar"
+         style="width: {{ (shown_done * 100 // shown_total) if shown_total else 0 }}%"></div>
+  </div>
+
+  {% if run.skip_reason %}<p class="muted">跳过原因：{{ run.skip_reason }}</p>{% endif %}
+  {% if run.finished_at %}<p class="muted">完成时间：{{ run.finished_at | format_datetime }}</p>{% endif %}
+</section>
+
+{# 巡检明细（2026-11-22）：运行中由 JS 每 3s 从 status.json 重建（初始渲染用内存注册表快照），
+   终态从 item_result 服务端渲染**同一形状**——两条数据源、一个形状。
+   终态且没有逐项行（老轮次 / 已停止）→ 整区不出现，比一句"没有明细"更干净。 #}
+{% if run.status == 'running' or detail_rows %}
+<section class="card">
+  <div class="card-header">
+    <h2>巡检明细</h2>
+    {% if run.status == 'running' %}
+    <span class="tag" id="phase-tag">{% if live and live['phase_label'] %}{{ live['phase_label'] }}{% else %}…{% endif %}</span>
+    {% endif %}
+  </div>
+  {% if run.status == 'running' %}
+  <p class="muted" id="phase-line">{% if live and live['phase_label'] %}当前阶段：{{ live['phase_label'] }}（已进行 {{ live['phase_elapsed_seconds'] }} 秒）{% else %}等待首轮检查开始…{% endif %}</p>
+  {% endif %}
+  <div class="run-progress-list">
+    <table class="table">
+      <tbody{% if run.status == 'running' %} id="progress-items-body"{% endif %}>
+        {% for group_key, group_label in [('http', '应用巡检'), ('db', '数据库巡检')] %}
+        {% set group_rows = detail_rows | selectattr('kind', 'equalto', group_key) | list %}
+        {% if group_rows %}
+        {% set group_fails = group_rows | selectattr('verdict', 'equalto', 'fail') | list | length %}
+        {% if run.status == 'running' %}
+        {% set group_done = group_rows | selectattr('state', 'equalto', 'done') | list | length %}
+        <tr><td colspan="3" class="muted">{{ group_label }} {{ group_rows | length }} 项 · 完成 {{ group_done }}{% if group_fails %} · 异常 {{ group_fails }}{% endif %}</td></tr>
+        {% else %}
+        <tr><td colspan="3" class="muted">{{ group_label }} {{ group_rows | length }} 项{% if group_fails %} · 异常 {{ group_fails }}{% endif %}</td></tr>
+        {% endif %}
+        {% for it in group_rows %}
+        <tr>
+          <td>{{ it.name }}</td>
+          <td>
+            {% if it.state == 'pending' %}<span class="status-pill">待检</span>
+            {% elif it.verdict == 'ok' %}<span class="status-pill status-ok">正常</span>
+            {% elif it.verdict == 'fail' %}<span class="status-pill status-fail">异常</span>
+            {% else %}<span class="status-pill">{{ it.verdict or '—' }}</span>{% endif %}
+          </td>
+          <td class="mono">{{ it.elapsed_ms | format_millis }}</td>
+        </tr>
+        {% endfor %}
+        {% endif %}
+        {% endfor %}
+        {% if not detail_rows %}
+        <tr><td colspan="3" class="muted">等待首轮检查完成…</td></tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+  {% if run.status == 'running' and live and live['disabled_count'] %}
+  <p class="muted">另有停用跳过 {{ live['disabled_count'] }} 项（不计入进度）。</p>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if run.report_path %}
+<section class="card">
+  <h2>报告</h2>
+  <div class="card-actions" style="border-top: 0; padding-top: 0;">
+    <a class="btn primary" href="{{ (context_path or '') + '/runs/' ~ run.id ~ '/report/preview' }}" target="_blank" rel="noopener">预览本轮报告</a>
+    <a class="btn" href="{{ (context_path or '') + '/runs/' ~ run.id ~ '/report' }}">下载本轮报告（HTML）</a>
+  </div>
+</section>
+{% endif %}
+
+{% if can_stop %}
+<section class="card">
+  <h2>停止</h2>
+  <form method="post" action="{{ (context_path or '') + '/runs/' ~ run.id ~ '/stop' }}"
+        onsubmit="return confirm('确定停止本轮巡检？停止后不会落盘报告。');">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn danger">停止本轮</button>
+  </form>
+</section>
+{% endif %}
+
+{% if run.status == 'running' %}
+<script>
+// 轮询明细进度：3s 一次；状态一变就刷新整页（让模板渲染终态与报告链接）。
+// 逐项清单全部用 createElement + textContent 建 DOM——检查项名称是用户可控字符串，
+// 绝不拼进 HTML 字符串（存储型 XSS）；数据经 status.json 的 JSON 到达，不进 JS 字面量。
+(function () {
+  var url = "{{ (context_path or '') + '/runs/' ~ run.id ~ '/status.json' }}";
+  var text = document.getElementById("progress-text");
+  var bar = document.getElementById("progress-bar");
+  var body = document.getElementById("progress-items-body");
+  var phaseLine = document.getElementById("phase-line");
+  var phaseTag = document.getElementById("phase-tag");
+  var GROUPS = [["http", "应用巡检"], ["db", "数据库巡检"]];
+  function fmtMs(ms) {
+    // 与 format_millis（slow_sql_format，耗时展示唯一来源）同口径：0/None → "—"、
+    // ≥1s 去掉多余的 .0、否则毫秒。JS 侧无法复用 Python 过滤器，这里只做展示镜像。
+    if (ms === null || ms === undefined || ms <= 0) { return "—"; }
+    if (ms >= 1000) { return (ms / 1000).toFixed(1).replace(/\.0$/, "") + "s"; }
+    return Math.round(ms) + "ms";
+  }
+  function pill(state, verdict) {
+    var span = document.createElement("span");
+    if (state !== "done") { span.className = "status-pill"; span.textContent = "待检"; return span; }
+    span.className = "status-pill" + (verdict === "ok" ? " status-ok" : (verdict === "fail" ? " status-fail" : ""));
+    span.textContent = verdict === "ok" ? "正常" : (verdict === "fail" ? "异常" : String(verdict || "—"));
+    return span;
+  }
+  function addRow(cells) {
+    var tr = document.createElement("tr");
+    cells.forEach(function (cell) { tr.appendChild(cell); });
+    body.appendChild(tr);
+  }
+  function renderItems(items) {
+    if (!body) { return; }
+    while (body.firstChild) { body.removeChild(body.firstChild); }
+    var shown = false;
+    GROUPS.forEach(function (group) {
+      var rows = items.filter(function (it) { return it.kind === group[0]; });
+      if (!rows.length) { return; }
+      shown = true;
+      var done = rows.filter(function (it) { return it.state === "done"; }).length;
+      var fails = rows.filter(function (it) { return it.verdict === "fail"; }).length;
+      var head = document.createElement("td");
+      head.colSpan = 3;
+      head.className = "muted";
+      head.textContent = group[1] + " " + rows.length + " 项 · 完成 " + done +
+        (fails ? " · 异常 " + fails : "");
+      addRow([head]);
+      rows.forEach(function (it) {
+        var nameTd = document.createElement("td");
+        nameTd.textContent = it.name;
+        var verdictTd = document.createElement("td");
+        verdictTd.appendChild(pill(it.state, it.verdict));
+        var elapsedTd = document.createElement("td");
+        elapsedTd.className = "mono";
+        elapsedTd.textContent = it.state === "done" ? fmtMs(it.elapsed_ms) : "—";
+        addRow([nameTd, verdictTd, elapsedTd]);
+      });
+    });
+    if (!shown) {
+      var empty = document.createElement("td");
+      empty.colSpan = 3;
+      empty.className = "muted";
+      empty.textContent = "等待首轮检查完成…";
+      addRow([empty]);
+    }
+  }
+  function tick() {
+    fetch(url, {credentials: "same-origin"})
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (j.status !== "running") { location.reload(); return; }
+        if (text) { text.textContent = "（" + j.done + " / " + j.total + "）"; }
+        if (bar) { bar.style.width = (j.total ? Math.floor(j.done * 100 / j.total) : 0) + "%"; }
+        if (j.phase_label) {
+          if (phaseLine) { phaseLine.textContent = "当前阶段：" + j.phase_label + "（已进行 " + j.phase_elapsed_seconds + " 秒）"; }
+          if (phaseTag) { phaseTag.textContent = j.phase_label; }
+        }
+        renderItems(j.items || []);
+        setTimeout(tick, 3000);
+      })
+      .catch(function () { setTimeout(tick, 6000); });
+  }
+  setTimeout(tick, 3000);
+})();
+</script>
+{% endif %}
+{% endblock %}

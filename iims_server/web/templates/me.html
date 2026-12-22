@@ -1,0 +1,195 @@
+{% extends "base.html" %}
+{% block title %}设置 · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>设置</h1>
+
+{% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if user.must_change_password %}
+<div class="alert warn"><p>你正在使用初始密码，请先修改后再使用其它功能。</p></div>
+{% endif %}
+
+<section class="card">
+  <h2>账号信息</h2>
+  <table class="table info-list">
+    <tbody>
+      <tr><th>用户名</th><td class="mono">{{ user.username }}</td></tr>
+      <tr><th>显示名</th><td>{{ user.display_name or '—' }}</td></tr>
+      <tr><th>角色</th><td>{% if user.is_superadmin and not strict %}<span class="tag">超级管理员</span>{% elif user.is_superadmin %}<span class="tag tag-warn">旧超管（未迁移）</span>{% else %}普通用户（按项目授权）{% endif %}</td></tr>
+      <tr><th>上次登录</th><td class="mono">{{ user.last_login_at or '—' }}</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="card">
+  <h2>修改密码</h2>
+  <p class="muted">修改成功后，你在其它设备上的登录会全部失效，需要重新登录。</p>
+  <form method="post" action="{{ (context_path or '') + '/me' }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>当前密码</span>
+      <input name="current_password" type="password" autocomplete="current-password" required></label>
+    <label class="field"><span>新密码</span>
+      <input name="new_password" type="password" autocomplete="new-password" required></label>
+    <label class="field"><span>确认新密码</span>
+      <input name="confirm_password" type="password" autocomplete="new-password" required></label>
+    <button type="submit" class="btn primary">保存</button>
+  </form>
+</section>
+
+{# 邮箱绑定（迁移 0049 D3）：绑定并核验后才能在登录页自助找回密码。
+   展示一律走打码形态（mask_email，防肩窥），完整地址不在本页出现。 #}
+<section class="card">
+  <h2>邮箱绑定</h2>
+  <p class="muted">绑定并核验邮箱后，你可以在登录页使用「忘记密码」自助找回密码。
+    核验链接发送到邮箱，15 分钟内有效、只能使用一次。</p>
+  <table class="table info-list">
+    <tbody>
+      <tr><th>绑定状态</th><td>
+        {% if user.email %}
+          <span class="mono">{{ email_masked }}</span>
+          {% if user.email_verified_at %}<span class="tag">已核验</span>
+          {% else %}<span class="tag tag-warn">未核验</span>{% endif %}
+        {% else %}<span class="tag tag-muted">未绑定</span>{% endif %}
+      </td></tr>
+    </tbody>
+  </table>
+  {% if email_pending_masked %}
+  <p class="muted">验证邮件已发送至 <span class="mono">{{ email_pending_masked }}</span>，
+    请在 15 分钟内完成验证；过期后可在下方重新发起。</p>
+  {% endif %}
+  {% if not mail_channel_ready %}
+  <p class="muted">邮件通道未配置，请联系系统管理员。</p>
+  {% else %}
+  <form method="post" action="{{ (context_path or '') + '/me/email' }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>{% if user.email %}更换为新邮箱{% else %}绑定邮箱{% endif %}</span>
+      <input name="email" type="email" autocomplete="email" required
+             placeholder="name@example.com"></label>
+    {% if user.email %}
+    <p class="muted">更换绑定需要先完成一次近期身份验证（5 分钟内验证过则直接提交）。
+      换绑确认后，旧邮箱会收到一封变更通知。</p>
+    {% endif %}
+    <button type="submit" class="btn primary">发送验证邮件</button>
+  </form>
+  {% endif %}
+</section>
+
+{# 登录安全（组合鉴别 M1）：只显示**状态**，绝不回显种子或已发放的恢复码。 #}
+<section class="card">
+  <h2>登录安全</h2>
+  {% if mfa_new_codes %}
+  <div class="alert warn">
+    <p><strong>新的恢复码（只显示这一次）：</strong>旧的恢复码已全部失效。</p>
+    <ol class="recovery-codes mono">
+      {% for code in mfa_new_codes %}<li>{{ code }}</li>{% endfor %}
+    </ol>
+  </div>
+  {% endif %}
+  {% if mfa_status %}
+  <table class="table info-list">
+    <tbody>
+      <tr><th>第二因子</th>
+        <td>
+          {% if mfa_status.bound %}<span class="tag">已绑定验证器</span>
+          {% elif mfa_status.state == 'reset' %}<span class="tag tag-warn">已被管理员重置，待重新绑定</span>
+          {% elif mfa_status.state == 'pending' %}<span class="tag tag-warn">绑定未完成</span>
+          {% else %}<span class="tag tag-muted">未绑定</span>{% endif %}
+          {% if not mfa_status.enforced %}<span class="muted">（系统当前为准备模式，尚未强制全员启用）</span>{% endif %}
+        </td></tr>
+      {% if mfa_status.bound %}
+      <tr><th>绑定时间</th><td class="mono">{{ mfa_status.activated_at or '—' }}</td></tr>
+      <tr><th>剩余恢复码</th><td>{{ mfa_status.recovery_remaining }} 个</td></tr>
+      {% endif %}
+    </tbody>
+  </table>
+
+  {% if mfa_status.bound %}
+  <h3>重新生成恢复码</h3>
+  <p class="muted">现有恢复码会<b>整组失效</b>，验证器绑定保持不变。需要验证当前密码与一个动态验证码。</p>
+  <form method="post" action="{{ (context_path or '') + '/me/mfa/recovery' }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>当前密码</span>
+      <input name="current_password" type="password" autocomplete="current-password" required></label>
+    <label class="field"><span>动态验证码或一个恢复码</span>
+      <input name="code" autocomplete="one-time-code" required></label>
+    <button type="submit" class="btn">重新生成</button>
+  </form>
+
+  <h3>更换验证器</h3>
+  <p class="muted">更换需要<b>当前密码 + 当前验证器</b>的一个动态验证码（或一个恢复码）。
+    新验证器确认成功前，旧验证器一直可用；确认成功后旧验证器与全部恢复码立即失效，
+    所有会话与 API Token 会被吊销，需要用浏览器重新登录。</p>
+  <form method="post" action="{{ (context_path or '') + '/me/mfa/rebind' }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>当前密码</span>
+      <input name="password" type="password" autocomplete="current-password" required></label>
+    <label class="field"><span>动态验证码或一个恢复码</span>
+      <input name="code" autocomplete="one-time-code" required></label>
+    <button type="submit" class="btn">开始更换</button>
+  </form>
+  {% else %}
+  <h3>绑定验证器</h3>
+  <p class="muted">绑定需要一枚由安全管理员签发的<b>一次性绑定许可</b>（默认 30 分钟有效、只能用一次）。
+    许可由管理员核实你的身份后单独交付，不会与密码出现在同一条通知里。</p>
+  <form method="post" action="{{ (context_path or '') + '/me/mfa/bind' }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>绑定许可</span>
+      <input name="permit" autocomplete="off" required placeholder="粘贴管理员交付的许可字符串"></label>
+    <button type="submit" class="btn primary">开始绑定</button>
+  </form>
+  {% endif %}
+  <p class="login-help">验证码始终不正确时请先确认手机时间已开启自动同步（TOTP 依赖准确时钟）。
+    丢失验证器且恢复码用尽时，请联系安全管理员发起 MFA 重置。</p>
+  {% endif %}
+</section>
+
+{# API Token（迁移 0031）：只读机器凭据，能力跟随本人角色；明文只在创建响应出现一次。 #}
+<section class="card">
+  <h2>API Token</h2>
+  <p class="muted">供外部系统 / 大屏以 <span class="mono">Authorization: Bearer &lt;token&gt;</span>
+  调用只读 JSON API（告警列表 / 趋势数据）。令牌的权限跟随<b>你的</b>项目授权；
+  吊销即刻失效。明文只在创建时显示一次，请立即保存。</p>
+  {% if new_token %}
+  <div class="alert warn">
+    <p><strong>新令牌已创建（只显示这一次）：</strong></p>
+    <p class="mono" style="word-break: break-all;">{{ new_token }}</p>
+  </div>
+  {% endif %}
+  <form method="post" action="{{ (context_path or '') + '/me/tokens' }}" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field" style="min-width: 220px;"><span>用途名称（如：大屏、Grafana）</span>
+      <input name="name" maxlength="60" required></label>
+    <button type="submit" class="btn primary">创建 Token</button>
+  </form>
+  {% if tokens %}
+  <div class="tbl-wrap">
+  <table class="table compact">
+    <thead>
+      <tr><th>名称</th><th>令牌</th><th>创建于</th><th>最近使用</th><th>状态</th><th class="col-actions">操作</th></tr>
+    </thead>
+    <tbody>
+      {% for t in tokens %}
+      <tr>
+        <td>{{ t.name or '—' }}</td>
+        <td class="mono">{{ t.token_prefix }}…</td>
+        <td class="mono">{{ t.created_at }}</td>
+        <td class="mono">{{ t.last_used_at or '从未使用' }}</td>
+        <td>{% if t.revoked_at %}<span class="tag tag-muted">已吊销</span>{% else %}<span class="tag">有效</span>{% endif %}</td>
+        <td class="col-actions">
+          {% if not t.revoked_at %}
+          <form method="post" action="{{ (context_path or '') + '/me/tokens/' ~ t.id ~ '/revoke' }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn small">吊销</button>
+          </form>
+          {% else %}<span class="muted">—</span>{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">还没有 API Token。</p>
+  {% endif %}
+</section>
+{% endblock %}

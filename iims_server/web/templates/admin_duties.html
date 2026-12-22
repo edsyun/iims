@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}职责分配 · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>职责分配</h1>
+<p class="muted">
+  三类全局职责互斥（每个账号至多一个）。授予、撤销与管理账号的启停/删除都由<b>安全管理员发起申请</b>、
+  由<b>另一名系统管理员审批</b>后执行；申请人、审批人、目标用户必须两两不同。
+  账号必须已完成组合鉴别绑定才能被授予全局职责。
+</p>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
+
+<section class="card highlight">
+  <h2>发起变更申请</h2>
+  <form method="post" action="{{ (context_path or '') + '/admin/duties/request' }}" class="form grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>动作</span>
+      <select name="action" required>
+        {% for value, label in actions.items() %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="field"><span>目标账号</span>
+      <select name="user_id" required>
+        {% for row in users %}<option value="{{ row.id }}">{{ row.username }}{% if not row.enabled %}（已停用）{% endif %}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="field"><span>全局职责（仅"授予"需要）</span>
+      <select name="role_code">
+        <option value="">—</option>
+        {% for value, label in roles %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="field" style="grid-column: 1 / -1;"><span>申请说明（可选）</span>
+      <input name="note" maxlength="500" placeholder="例如：新增安全管理员，工单 OPS-123">
+    </label>
+    <div style="grid-column: 1 / -1;"><button type="submit" class="btn primary">提交申请</button></div>
+  </form>
+</section>
+
+<section class="card">
+  <h2>当前职责人员</h2>
+  {% if holders %}
+  <div class="tbl-wrap"><table class="table">
+    <thead><tr><th>职责</th><th>账号</th><th>状态</th><th>组合鉴别</th></tr></thead>
+    <tbody>
+      {% for row in holders %}
+      <tr>
+        <td><span class="tag">{{ role_labels[row.role_code] }}</span></td>
+        <td class="mono">{{ row.username }}{% if row.display_name %}（{{ row.display_name }}）{% endif %}</td>
+        <td>{% if row.enabled %}<span class="status-pill status-ok">启用</span>{% else %}<span class="status-pill status-fail">停用</span>{% endif %}</td>
+        <td>{% if row.has_mfa %}<span class="tag">已绑定</span>{% else %}<span class="tag tag-warn">未绑定（无效人员）</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">当前没有任何全局职责人员。首次初始化请使用离线命令 <span class="mono">iims-server duty-grant</span>。</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>待审批申请</h2>
+  {% if pending %}
+  <div class="tbl-wrap"><table class="table">
+    <thead><tr><th>类型</th><th>目标</th><th>申请人</th><th>提交时间</th><th>到期时间</th></tr></thead>
+    <tbody>
+      {% for row in pending %}
+      <tr>
+        <td>{{ row.kind_label }}</td>
+        <td class="mono">{{ row.target }}</td>
+        <td class="mono">{{ row.requester }}</td>
+        <td class="mono">{{ row.created_at }}</td>
+        <td class="mono">{{ row.expires_at }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">没有待审批的申请。</p>
+  {% endif %}
+</section>
+{% endblock %}

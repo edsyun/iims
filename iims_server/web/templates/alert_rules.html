@@ -1,0 +1,123 @@
+{# iims_server/web/templates/alert_rules.html #}
+{# 告警规则设置页：按项目配置主机、主从延迟与慢 SQL 三维（条数 / 毫秒 / 突增条数）的
+   warning / critical 两档阈值。viewer/operator 只读（can_edit=False 时不渲染表单）。 #}
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+
+{% block title %}告警规则设置 · {{ project.name }}{% endblock %}
+
+{% block content %}
+<h1>告警规则设置</h1>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
+
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
+
+<div class="card">
+  <div class="card-header">
+    <h2>阈值配置</h2>
+    <span class="tag tag-muted">项目级</span>
+  </div>
+
+  <p class="muted" style="margin-bottom: 1em;">
+    阈值只影响之后触发的告警，历史告警记录不变。<br>
+    巡检报告与趋势图使用另一套固定阈值带，本页不改变它们。
+  </p>
+
+  <div class="tbl-wrap">
+  <table class="grid">
+    <thead>
+      <tr>
+        <th>指标</th>
+        <th>警戒阈值（warning）</th>
+        <th>警戒来源</th>
+        <th>严重阈值（critical）</th>
+        <th>严重来源</th>
+        {% if can_edit %}<th>操作</th>{% endif %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rules_rows %}
+      <tr>
+        <td><b>{{ row.label }}</b></td>
+        <td>{{ row.warn_value }}</td>
+        <td>
+          {% if row.warn_source == '自定义' %}
+          <span class="tag tag-ok">自定义</span>
+          {% else %}
+          <span class="tag tag-muted">默认</span>
+          {% endif %}
+        </td>
+        <td>{{ row.crit_value }}</td>
+        <td>
+          {% if row.crit_source == '自定义' %}
+          <span class="tag tag-ok">自定义</span>
+          {% else %}
+          <span class="tag tag-muted">默认</span>
+          {% endif %}
+        </td>
+        {% if can_edit %}
+        <td>
+          {% if row.has_custom %}
+          <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug + '/alerts/rules/reset' }}" style="display:inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="metric" value="{{ row.metric }}">
+            <button type="submit" class="btn btn-sm">恢复默认</button>
+          </form>
+          {% else %}
+          <span class="muted">—</span>
+          {% endif %}
+        </td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+
+  {% if can_edit %}
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug + '/alerts/rules' }}" style="margin-top: 1.5em;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+    <h3>编辑阈值</h3>
+    <p class="muted">数值范围按指标不同（百分比 0–100，主从延迟为秒 0–86400，慢 SQL 耗时为毫秒 0–3600000，慢 SQL 速率为次/小时 0–3600000），允许 1 位小数；警戒阈值必须小于严重阈值。</p>
+
+    <table class="grid">
+      <thead>
+        <tr>
+          <th>指标</th>
+          <th>警戒阈值（warning）</th>
+          <th>严重阈值（critical）</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rules_rows %}
+        <tr>
+          <td><b>{{ row.label }}</b></td>
+          <td>
+            {% set warn_val = (form_values[row.metric][0] if form_values and form_values[row.metric] else row.warn_value) %}
+            <input type="text" name="warn_{{ row.metric }}" value="{{ warn_val }}"
+                   pattern="^\d+(\.\d)?$" title="{{ row.range_hint }}，最多 1 位小数" required
+                   style="width: 80px;">
+          </td>
+          <td>
+            {% set crit_val = (form_values[row.metric][1] if form_values and form_values[row.metric] else row.crit_value) %}
+            <input type="text" name="crit_{{ row.metric }}" value="{{ crit_val }}"
+                   pattern="^\d+(\.\d)?$" title="{{ row.range_hint }}，最多 1 位小数" required
+                   style="width: 80px;">
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <div style="margin-top: 1em;">
+      <button type="submit" class="btn primary">保存</button>
+      <a href="{{ (context_path or '') + '/projects/' ~ project.slug + '/alerts' }}" class="btn">取消</a>
+    </div>
+  </form>
+  {% else %}
+  <p class="muted" style="margin-top: 1em;">你在该项目里的角色没有编辑权限。</p>
+  {% endif %}
+</div>
+{% endblock %}

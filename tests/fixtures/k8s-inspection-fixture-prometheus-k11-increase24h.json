@@ -1,0 +1,135 @@
+{
+ "request_sample": {
+  "method": "GET",
+  "path": "/api/v1/namespaces/kubesphere-monitoring-system/services/http:prometheus-k8s:9090/proxy/api/v1/query",
+  "query": "increase(kube_pod_container_status_restarts_total{namespace=\"redis\",pod=\"redis-node-0\"}[24h])",
+  "authorization": "Bearer <SA_TOKEN_PLACEHOLDER>",
+  "expected_status": 200
+ },
+ "response_sample": {
+  "status": "success",
+  "data": {
+   "resultType": "vector",
+   "result": [
+    {
+     "metric": {
+      "container": "redis",
+      "instance": "<IP-masked>:8443",
+      "job": "kube-state-metrics",
+      "namespace": "redis",
+      "pod": "redis-node-0",
+      "uid": "0f70c1fc-d7e6-4889-87cc-64f9875e9092"
+     },
+     "value": [
+      1794279790.581,
+      "0"
+     ]
+    },
+    {
+     "metric": {
+      "container": "redis",
+      "instance": "<IP-masked>:8443",
+      "job": "kube-state-metrics",
+      "namespace": "redis",
+      "pod": "redis-node-0",
+      "uid": "7e4a41fd-5225-4bbb-a290-b062cfb4c571"
+     },
+     "value": [
+      1794279790.581,
+      "0"
+     ]
+    },
+    {
+     "metric": {
+      "container": "redis",
+      "instance": "<IP-masked>:8443",
+      "job": "kube-state-metrics",
+      "namespace": "redis",
+      "pod": "redis-node-0",
+      "uid": "7f5647fb-5a9f-41d0-bc10-dcd167e3372b"
+     },
+     "value": [
+      1794279790.581,
+      "0"
+     ]
+    },
+    {
+     "metric": {
+      "container": "redis",
+      "instance": "<IP-masked>:8443",
+      "job": "kube-state-metrics",
+      "namespace": "redis",
+      "pod": "redis-node-0",
+      "uid": "add4a67b-6706-4bcc-9a47-74f2218b1c7f"
+     },
+     "value": [
+      1794279790.581,
+      "260.2599869967492"
+     ]
+    },
+    {
+     "metric": {
+      "container": "sentinel",
+      "instance": "<IP-masked>:8443",
+      "job": "kube-state-metrics",
+      "namespace": "redis",
+      "pod": "redis-node-0",
+      "uid": "0f70c1fc-d7e6-4889-87cc-64f9875e9092"
+     },
+     "value": [
+      1794279790.581,
+      "0"
+     ]
+    },
+    {
+     "metric": {
+      "container": "sentinel",
+      "instance": "<IP-masked>:8443",
+      "job": "kube-state-metrics",
+      "namespace": "redis",
+      "pod": "redis-node-0",
+      "uid": "7e4a41fd-5225-4bbb-a290-b062cfb4c571"
+     },
+     "value": [
+      1794279790.581,
+      "0"
+     ]
+    },
+    {
+     "metric": {
+      "container": "sentinel",
+      "instance": "<IP-masked>:8443",
+      "job": "kube-state-metrics",
+      "namespace": "redis",
+      "pod": "redis-node-0",
+      "uid": "7f5647fb-5a9f-41d0-bc10-dcd167e3372b"
+     },
+     "value": [
+      1794279790.581,
+      "0"
+     ]
+    },
+    {
+     "metric": {
+      "container": "sentinel",
+      "instance": "<IP-masked>:8443",
+      "job": "kube-state-metrics",
+      "namespace": "redis",
+      "pod": "redis-node-0",
+      "uid": "add4a67b-6706-4bcc-9a47-74f2218b1c7f"
+     },
+     "value": [
+      1794279790.581,
+      "0"
+     ]
+    }
+   ]
+  }
+ },
+ "_provenance": {
+  "collected_at_utc": "2026-11-10T03:03Z",
+  "why_multiple_series": "同一 container 标签出现多条序列=KSM 在 Pod 重建前后各自的计数段；仅一条 +260.26，其余为 0——fixture 直接演示『绝对计数归零、24h 窗口仍报大量重启』的抑制规则场景",
+  "implementation_note": "increase 按序列拆分返回，判级实现必须先按 (ns,pod,container) 聚合再判，否则 0 值序列会稀释真值（假绿灯的另一半来源）",
+  "masking": "instance 等 IP 型 label -> <IP-masked>；Authorization 为占位符"
+ }
+}

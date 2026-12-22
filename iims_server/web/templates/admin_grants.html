@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}项目授权 · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>项目授权</h1>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+<p class="muted">
+  授权是<strong>逐项目</strong>的：同一个用户在不同项目里可以是不同角色。
+  超级管理员不需要授权（可见全部项目）。
+</p>
+
+<section class="card highlight">
+  <h2>新增 / 改授</h2>
+  <form method="post" action="{{ (context_path or '') + '/admin/grants' }}" class="form grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>用户</span>
+      {# 下拉**不含超管**（超管可见全部项目，给项目角色是冗余且误导）。
+         路由本身仍接受任何合法 user_id——这里只是不给无效选项。 #}
+      <select name="user_id" required>
+        {% for row in users %}<option value="{{ row.id }}">{{ row.username }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="field"><span>项目</span>
+      {# value 是 **slug**（membership.project_id 的口径），显示「项目名（slug）」。
+         兜底 option 见 _grants_page：表格里有、项目表里没有的 slug 也必须在列。 #}
+      <select name="project_id" required>
+        {% for option in project_options %}<option value="{{ option.value }}">{{ option.label }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="field"><span>角色</span>
+      <select name="role_code" required>
+        {% for code in roles %}<option value="{{ code }}">{{ role_labels.get(code, code) }}</option>{% endfor %}
+      </select>
+    </label>
+    <div style="grid-column: 1 / -1;">
+      <button type="submit" class="btn primary">保存授权</button>
+    </div>
+  </form>
+  <p class="muted">项目下拉列出全部项目（含已停用）；停用只影响巡检，不影响授权。</p>
+</section>
+
+<section class="card">
+  <div class="card-header">
+    <h2>当前授权</h2>
+    {% if grants %}<span class="tag tag-muted">{{ grants | length }} 条</span>{% endif %}
+  </div>
+  {% if grants %}
+  <div class="tbl-wrap">
+  <table class="table">
+    <thead><tr><th>项目</th><th>用户</th><th>角色</th><th class="col-actions">操作</th></tr></thead>
+    <tbody>
+      {% for grant in grants %}
+      <tr>
+        <td class="mono">{{ grant.project_id }}</td>
+        {# 显示用户名；裸 id 退到 title（排障用）。membership 有外键，理论上一定解析得到 #}
+        <td class="mono" title="{{ grant.user_id }}">{{ names.get(grant.user_id, grant.user_id) }}</td>
+        <td><span class="tag tag-muted">{{ role_labels.get(grant.role_code, grant.role_code) }}</span></td>
+        <td>
+          <form method="post" action="{{ (context_path or '') + '/admin/grants/' ~ grant.user_id ~ '/revoke' }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="project_id" value="{{ grant.project_id }}">
+            <button class="linklike danger" type="submit">收回</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">还没有任何授权。</p>
+  {% endif %}
+</section>
+{% endblock %}

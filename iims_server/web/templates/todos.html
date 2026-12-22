@@ -1,0 +1,247 @@
+{# iims_server/web/templates/todos.html #}
+{# 运维待办列表页（迁移 0029）：计数条 + 状态筛选 + 表格 + 行内认领/关闭。
+   模式与 alerts.html 同构；行内每个操作是**独立顶层 form**（嵌套会被
+   nested-forms 守卫抓到）；csrf_token 由 render 上下文直取。 #}
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+
+{% block title %}运维待办 · {{ project.name }}{% endblock %}
+
+{% block content %}
+<h1>运维待办</h1>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
+{% if flash %}<div class="alert ok">{{ flash }}</div>{% endif %}
+
+<section class="card highlight">
+  <div class="card-header">
+    <h2>待办概览</h2>
+    <span class="tag tag-muted">全部 {{ counts.pending + counts.acknowledged + counts.resolved + counts.archived }} 项</span>
+  </div>
+  <ul class="stats">
+    <li><span class="num">{{ counts.pending }}</span><span class="label">未处理</span></li>
+    <li><span class="num">{{ counts.acknowledged }}</span><span class="label">已确认</span></li>
+    <li><span class="num">{{ counts.resolved }}</span><span class="label">已处理</span></li>
+    <li><span class="num">{{ counts.archived }}</span><span class="label">已归档</span></li>
+  </ul>
+  <p class="muted">巡检发现异常（HTTP / 数据库 / Flink / RocketMQ / K8s）会自动生成待办；
+  认领后处理，关闭时请写明处置说明——这段文字是闭环的可追溯凭证。默认不显示已归档待办，
+  可在上方状态筛选中选「已归档」查看。</p>
+</section>
+
+<div class="card">
+  <div class="card-header">
+    <h2>待办列表</h2>
+    <span class="tag tag-muted">当前筛选 {{ total }} 项</span>
+  </div>
+
+  <div class="toolbar">
+    <form method="get" action="" class="inline-form">
+      <label>状态：
+        <select name="status" onchange="this.form.submit()">
+          <option value="all"{% if status == 'all' %} selected{% endif %}>全部</option>
+          {% for s, label in status_labels.items() %}
+          <option value="{{ s }}"{% if status == s %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>每页
+        <select name="page_size" onchange="this.form.submit()">
+          <option value="20"{% if page_size == 20 %} selected{% endif %}>20</option>
+          <option value="50"{% if page_size == 50 %} selected{% endif %}>50</option>
+          <option value="100"{% if page_size == 100 %} selected{% endif %}>100</option>
+        </select>
+      </label>
+    </form>
+  </div>
+
+  {% if can_manage %}
+  <div class="batch-bar" id="todosBatchBar">
+    <span class="muted" aria-live="polite">已选 <b id="selectedCount">0</b> 条</span>
+    <button type="submit" form="todos-batch-form" class="btn" data-batch-op>批量归档</button>
+  </div>
+  {% endif %}
+
+  {% if rows %}
+  <div class="tbl-wrap">
+  <table class="table compact">
+    <thead>
+      <tr>
+        {% if can_manage %}<th class="col-check"><input type="checkbox" id="checkAll" aria-label="全选本页"></th>{% endif %}
+        <th>状态</th>
+        <th>来源</th>
+        <th>对象</th>
+        <th>摘要</th>
+        <th>首次发现</th>
+        <th>最近异常</th>
+        <th>报告</th>
+        {% if can_manage %}<th class="col-actions">操作</th>{% endif %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        {% if can_manage %}<td class="col-check"><input type="checkbox" name="todo_ids" value="{{ row.id }}" form="todos-batch-form" aria-label="选择 {{ row.title }}"></td>{% endif %}
+        <td><span class="tag {% if row.status == 'pending' %}tag-warn{% elif row.status == 'resolved' or row.status == 'archived' %}tag-muted{% endif %}">{{ status_labels[row.status] }}</span></td>
+        <td>{{ kind_labels.get(row.source_kind, row.source_kind) }}</td>
+        <td class="mono">{{ row.source_key }}</td>
+        <td>
+          {{ row.title }}{% if row.detail %}<br><span class="muted">{{ row.detail }}</span>{% endif %}
+          {% if row.status == 'acknowledged' and row.claimed_by %}<br><span class="muted">认领人：{{ row.claimed_by }}</span>{% endif %}
+          {% if row.status == 'resolved' %}<br><span class="muted">处置：{{ row.resolve_note }}</span>{% endif %}
+          <details class="todo-ai" data-kind="ops_todo" data-ref-id="{{ row.id }}">
+            <summary>AI 解读</summary>
+            <div class="ai-result muted">展开后自动生成（约需数十秒，24 小时内结果缓存复用）。</div>
+          </details>
+        </td>
+        <td class="mono">{{ row.first_seen_at }}</td>
+        <td class="mono">{{ row.last_seen_at }}</td>
+        <td>
+          {% if row.last_run_id %}
+          <a href="{{ (context_path or '') + '/runs/' ~ row.last_run_id ~ '/report/preview' }}" target="_blank">当轮报告</a>
+          {% else %}-{% endif %}
+        </td>
+        {% if can_manage %}
+        <td class="col-actions">
+          {% if row.status == 'pending' %}
+          <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/todos/' ~ row.id ~ '/claim' }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="status" value="{{ status }}">
+            <button type="submit" class="btn small">认领</button>
+          </form>
+          {% elif row.status != 'resolved' and row.status != 'archived' %}
+          <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/todos/' ~ row.id ~ '/resolve' }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="status" value="{{ status }}">
+            <input type="text" name="resolve_note" placeholder="处置说明（必填）" required>
+            <button type="submit" class="btn small primary">关闭</button>
+          </form>
+          {% else %}
+          <span class="muted">{% if row.status == 'archived' %}已归档{% else %}已闭环{% endif %}</span>
+          {% endif %}
+        </td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="section-empty">当前筛选下没有待办。巡检发现异常时会自动出现在这里。</p>
+  {% endif %}
+
+  {# ⚠️ 批量表单只放 CSRF，且与表格**平级**：行内认领/关闭各自是顶层 form，
+     包住整表会触发 HTML5 form element pointer 嵌套缺陷（见 project_targets.html 注释）。 #}
+  {% if can_manage %}
+  <form id="todos-batch-form" method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/todos/batch-archive?status=' ~ status }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  </form>
+  {# 批量选择联动：表头全选 / 半选态 / 已选计数 / 无选择时禁用按钮 / Shift 连选。
+     本段脚本零 Jinja 插值，只按固定选择器操作 DOM；无 JS 时退化为逐行勾选。 #}
+  <script>
+  (function () {
+    var checkAll = document.getElementById("checkAll");
+    var countEl = document.getElementById("selectedCount");
+    var boxes = Array.prototype.slice.call(
+      document.querySelectorAll('input[name="todo_ids"][form="todos-batch-form"]')
+    );
+    var buttons = Array.prototype.slice.call(document.querySelectorAll("[data-batch-op]"));
+    if (!checkAll || boxes.length === 0) {
+      buttons.forEach(function (b) { b.disabled = true; });
+      return;
+    }
+
+    var anchor = -1;
+    function sync() {
+      var n = 0;
+      for (var i = 0; i < boxes.length; i += 1) if (boxes[i].checked) n += 1;
+      if (countEl) countEl.textContent = String(n);
+      for (var j = 0; j < buttons.length; j += 1) buttons[j].disabled = n === 0;
+      checkAll.checked = n === boxes.length;
+      checkAll.indeterminate = n > 0 && n < boxes.length;
+    }
+
+    checkAll.addEventListener("change", function () {
+      for (var i = 0; i < boxes.length; i += 1) boxes[i].checked = checkAll.checked;
+      anchor = -1;
+      sync();
+    });
+
+    boxes.forEach(function (box, index) {
+      box.addEventListener("click", function (event) {
+        if (event.shiftKey && anchor >= 0 && anchor !== index) {
+          var start = Math.min(anchor, index);
+          var end = Math.max(anchor, index);
+          for (var i = start; i <= end; i += 1) boxes[i].checked = box.checked;
+        }
+        anchor = index;
+        sync();
+      });
+    });
+
+    sync();
+  })();
+  </script>
+  {% endif %}
+
+  {% if total > page_size %}
+  <div class="toolbar">
+    {% set pages = ((total + page_size - 1) / page_size) | round(0, 'ceil') | int %}
+    {% if page > 1 %}
+    <a href="?status={{ status }}&page_size={{ page_size }}&page={{ page - 1 }}">上一页</a>
+    {% endif %}
+    <span class="muted">第 {{ page }} / {{ pages }} 页</span>
+    {% if page < pages %}
+    <a href="?status={{ status }}&page_size={{ page_size }}&page={{ page + 1 }}">下一页</a>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+
+<style>
+.todo-ai { margin-top: 6px; }
+.todo-ai summary { cursor: pointer; font-size: 12px; color: var(--text-soft); }
+.todo-ai .ai-result p { margin: 4px 0; line-height: 1.6; }
+</style>
+
+{# AI 解读（2026-11-19 规划稿 S2）：待办无详情页，列表行内 <details> 懒加载展开
+   （slow_sql_detail 的 fetch→innerHTML 模式）；首次展开才请求，24h 同键缓存。 #}
+<script>
+(function () {
+  const contextPath = {{ (context_path or '') | tojson }};
+  const csrfToken = {{ csrf_token | tojson }};
+  const url = contextPath + '/projects/' + {{ project.slug | tojson }} + '/ai/interpret';
+
+  function escapeHtml(text) {
+    return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function render(container, payload) {
+    if (payload.ok && payload.status === 'ok' && payload.content) {
+      container.innerHTML = payload.content.split(/\n+/).filter(s => s.trim())
+        .map(s => '<p>' + escapeHtml(s) + '</p>').join('');
+      return;
+    }
+    container.innerHTML = '<p class="muted">AI 解读不可得：'
+      + escapeHtml((payload && payload.reason) || '未知原因') + '</p>';
+  }
+
+  document.querySelectorAll('details.todo-ai').forEach(function (box) {
+    box.addEventListener('toggle', function () {
+      if (!box.open || box.dataset.loaded) return;
+      box.dataset.loaded = '1';
+      const target = box.querySelector('.ai-result');
+      fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ kind: 'ops_todo', ref_id: Number(box.dataset.refId) }),
+      })
+      .then(response => response.json())
+      .then(data => render(target, data))
+      .catch(() => {
+        target.innerHTML = '<p class="muted">AI 解读请求失败，请稍后重试。</p>';
+      });
+    });
+  });
+})();
+</script>
+{% endblock %}

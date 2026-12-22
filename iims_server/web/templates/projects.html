@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% from "_export_macro.html" import export_modal %}
+{% block title %}项目管理 · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>项目管理</h1>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
+
+{# 配置包入口（导入 / 导出）：两个按钮并排在一行——导入是超管全局能力，批量导出是
+   EDIT_PROJECT 项目级能力；两个 `if` 互不重叠、任一命中就渲染。 #}
+{% if 'manage_projects' in capabilities or 'edit_project' in capabilities %}
+<p class="actions">
+  {% if 'manage_projects' in capabilities %}
+    <a class="btn primary" href="{{ (context_path or '') + '/projects/import' }}">导入配置包…</a>
+  {% endif %}
+  {% if 'edit_project' in capabilities %}
+    <a class="btn" href="javascript:void(0)" data-export-open="batch-export-modal">批量导出配置包…</a>
+  {% endif %}
+</p>
+{% endif %}
+
+{# 新建只对超管渲染（``manage_projects`` 是全局能力）；服务端照样逐请求校验 #}
+{% if 'manage_projects' in capabilities %}
+<section class="card">
+  <h2>新建项目</h2>
+  <form method="post" action="{{ (context_path or '') + '/projects' }}" class="form grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>项目名称</span><input name="name" required></label>
+    <label class="field"><span>客户（可选）</span><input name="customer"></label>
+    <label class="field"><span>备注（可选）</span><input name="note"></label>
+    <label class="field"><span>项目标识（可选，留空自动分配）</span><input name="slug" placeholder="如 p-0001"></label>
+    <div style="grid-column: 1 / -1;">
+      <button type="submit" class="btn primary">创建</button>
+    </div>
+  </form>
+  <p class="muted">
+    项目标识（slug）是报告目录、项目授权与详情页 URL 的稳定标识，创建后不再改变；
+    留空由系统分配。名称在可见范围内不能重复。
+  </p>
+</section>
+{% endif %}
+
+<section class="card">
+  <div class="card-header">
+    <h2>项目</h2>
+    {% if projects %}<span class="tag tag-muted">{{ projects | length }} 个</span>{% endif %}
+  </div>
+  {% if projects %}
+  <div class="tbl-wrap">
+  <table class="table">
+    <thead>
+      <tr><th>项目名</th><th>项目标识</th><th>客户</th><th>我的角色</th><th>检查项数</th><th>状态</th></tr>
+    </thead>
+    <tbody>
+      {% for row in projects %}
+      <tr>
+        <td><a href="{{ (context_path or '') + '/projects/' ~ row.slug }}"><strong>{{ row.name }}</strong></a></td>
+        <td class="mono">{{ row.slug }}</td>
+        <td>{{ row.customer or '—' }}</td>
+        <td><span class="tag tag-muted">{{ row.role_label }}</span></td>
+        <td class="mono">{{ row.targets }} HTTP · {{ row.instances }} 数据库</td>
+        {# 停用 = 调度不跑，不是"看不见"：仍在列表里，只标注状态 #}
+        <td>{% if row.enabled %}<span class="ok-text">启用</span>{% else %}<span class="fail-text">停用</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">你还没有可见的项目。请联系超级管理员新建项目并在「项目授权」里为你分配角色。</p>
+  {% endif %}
+</section>
+
+{# 批量导出模态框：markup 与 JS 都在 `_export_macro.html` 里（两页共用，避免修复只改一处）。
+   与入口同一个能力门槛：没有 `edit_project` 的人不会拿到这个空壳 DOM（里面含口令输入框）。 #}
+{% if 'edit_project' in capabilities %}
+{{ export_modal(
+     'batch-export-modal',
+     (context_path or '') + '/projects/export/bundle',
+     '批量导出配置包',
+     csrf_token,
+     projects=projects,
+   ) }}
+{% endif %}
+
+{% endblock %}

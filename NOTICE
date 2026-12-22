@@ -1,0 +1,40 @@
+IIMS —— 智能巡检系统（Intelligent Inspection Management System）
+Copyright 2026 xingchang.zhang
+
+本产品依据 Apache License 2.0（见根目录 LICENSE）发布，并使用了下述第三方组件。
+本产品未修改任何组件的源码；各组件的许可证副本与源码见其官方仓库。
+
+## 运行时依赖
+
+| 组件 | 许可证 | 用途 |
+| --- | --- | --- |
+| requests | Apache-2.0 | HTTP 客户端 |
+| certifi | MPL-2.0 | CA 证书包（文件级 copyleft：未修改源码、仅作为依赖分发，保留其许可证文本） |
+| PyMySQL | MIT | MySQL / Doris（MySQL 协议）驱动 |
+| redis | MIT | Redis 驱动 |
+| cryptography | Apache-2.0 或 BSD-3-Clause（双许可，任选其一） | 配置包加密（scrypt + AES-256-GCM）、SSH 通道 |
+| fastapi | MIT | Web 框架（server extra） |
+| uvicorn | BSD-3-Clause | ASGI 服务器（server extra） |
+| jinja2 | BSD-3-Clause | 服务端渲染模板（server extra） |
+| APScheduler | MIT | 进程内调度器（server extra） |
+| itsdangerous | BSD-3-Clause | 会话签名（server extra） |
+| python-multipart | Apache-2.0 | 表单解析（server extra） |
+| paramiko | LGPL-2.1 | SSH 采集通道：以动态链接（Python 模块导入）方式使用，未修改其源码，可独立替换 |
+| openpyxl | MIT | Excel 周报渲染（server extra） |
+| pyotp | MIT | TOTP 组合鉴别（server extra） |
+| segno | BSD-3-Clause | 绑定二维码生成（server extra，纯 Python，SVG 输出不需 Pillow） |
+| bcrypt | Apache-2.0 | paramiko 依赖（server extra） |
+| pynacl | Apache-2.0 | paramiko 依赖（server extra） |
+
+> 「server extra」指 `pip install '.[server]'` 安装的服务端运行时闭包（见 pyproject.toml）。
+
+## 开发与测试依赖（不进运行时闭包）
+
+pytest（MIT）、httpx（BSD-3-Clause）、playwright（Apache-2.0）、pytest-playwright（Apache-2.0）。
+仅开发与测试环境安装，不随运行时分发。
+
+## 补充说明
+
+- paramiko 的 LGPL-2.1 许可证文本见 https://github.com/paramiko/paramiko ；
+  本项目仅通过其公开 Python API 调用，如需替换可通过 pip 安装其他 SSH 实现。
+- certifi 的 MPL-2.0 许可证文本见 https://github.com/certifi/python-certifi 。

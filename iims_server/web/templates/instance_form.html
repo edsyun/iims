@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{% block title %}{% if mode == 'create' %}新建数据库巡检{% else %}编辑数据库巡检{% endif %} · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>{% if mode == 'create' %}新建数据库巡检{% else %}编辑数据库巡检{% endif %}</h1>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if test %}
+<div class="alert {{ 'ok' if test.ok else 'error' }}">
+  <b>{{ test.title }}</b>
+  {% if test.lines %}<ul style="margin: 6px 0 0; padding-left: 20px;">{% for line in test.lines %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
+</div>
+{% endif %}
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
+
+<section class="card">
+  <form method="post"
+        action="{% if mode == 'create' %}{{ (context_path or '') + '/projects/' ~ project.slug ~ '/instances' }}{% else %}{{ (context_path or '') + '/projects/' ~ project.slug ~ '/instances/' ~ instance.id ~ '/edit' }}{% endif %}"
+        class="form grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="instance_id" value="{{ instance.id }}">
+    <label class="field" style="grid-column: 1 / -1;"><span>名称（建议「系统名-实例名」）</span>
+      <input name="name" value="{{ values.name }}" required>
+    </label>
+    <label class="field"><span>类型</span>
+      <select name="kind">
+        {% for value, label in kinds %}
+        <option value="{{ value }}"{% if values.kind == value %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+        {% if values.kind and values.kind not in kind_values %}
+        {# 回填一个无法识别的类型（校验失败时用户看得见自己填了什么；autoescape 生效） #}
+        <option value="{{ values.kind }}" selected>{{ values.kind }}（未知类型，保存会被拒绝）</option>
+        {% endif %}
+      </select>
+    </label>
+    <label class="field"><span>主机</span>
+      <input name="host" value="{{ values.host }}" required>
+    </label>
+    <label class="field"><span>端口（留空 = 按类型默认）</span>
+      <input name="port" value="{{ values.port }}"
+             placeholder="留空 = MySQL 3306 / Redis 6379 / Doris 9030">
+    </label>
+    <label class="field"><span>用户名</span>
+      <input name="username" value="{{ values.username }}">
+    </label>
+    <label class="field"><span>密码（{% if mode == 'create' %}留空 = 不设置{% else %}留空 = 不修改{% endif %}）</span>
+      {# ⚠️ 口令**永不回显**：value 恒为空串，明文与密文都不进上下文。 #}
+      <input type="password" name="password" value="" autocomplete="new-password"
+             placeholder="留空 = {% if mode == 'create' %}不设置{% else %}不修改{% endif %}；已保存的密码不会显示">
+    </label>
+    {% if mode == 'edit' %}
+    <label class="check" style="grid-column: 1 / -1;"><input type="checkbox" name="clear_password" value="1"
+           {% if values.clear_password %}checked{% endif %}> 清空密码（勾选后忽略上面的输入框，直接清空）</label>
+    {% endif %}
+    <label class="field"><span>数据库 / Redis 的 db index</span>
+      <input name="database" value="{{ values.database }}"
+             placeholder="MySQL / Doris 填库名；Redis 填 db index（如 0）">
+    </label>
+    <label class="field"><span>超时（秒）</span>
+      <input name="timeout_seconds" value="{{ values.timeout_seconds }}" placeholder="留空 = 5">
+      <small class="hint">建立连接与巡检查询的最长等待时间；「测试连通性」同样按它执行；留空 = 5 秒。</small>
+    </label>
+    <label class="field" style="grid-column: 1 / -1;"><span>备注（可选）</span>
+      <input name="note" value="{{ values.note }}">
+    </label>
+    <label class="check" style="grid-column: 1 / -1;"><input type="checkbox" name="enabled" value="1"
+           {% if values.enabled %}checked{% endif %}> 启用（停用后不参与巡检）</label>
+    <div style="grid-column: 1 / -1; display: flex; gap: 8px;">
+      <button type="submit" class="btn primary">保存</button>
+      <button type="submit" class="btn" id="instance-test-btn"
+              formaction="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/instances/test' }}"
+              formnovalidate>测试连通性</button>
+    </div>
+  </form>
+  <p class="muted">
+    名称以第一个「-」之前的部分作为系统名，列表与巡检报告都按它分组；没有分隔符时归入「未分组」。
+    端口留空时由服务端按类型取默认值（MySQL 3306 / Redis 6379 / Doris 9030）。
+    验证失败时本页会**原样保留**你填过的内容（密码除外），改完再提交即可。
+    保存前可先点「测试连通性」：按当前表单内容真实连一次数据库并显示结果，不会保存任何数据；
+    编辑时密码留空 = 用已保存的密码测试，勾选「清空密码」= 不带密码测试。
+  </p>
+</section>
+<script>
+(function() {
+  var testBtn = document.getElementById('instance-test-btn');
+  if (testBtn) {
+    testBtn.form.addEventListener('submit', function(event) {
+      if (event.submitter === testBtn) {
+        testBtn.disabled = true;
+        testBtn.textContent = '测试中…';
+      }
+    });
+  }
+})();
+</script>
+{% endblock %}

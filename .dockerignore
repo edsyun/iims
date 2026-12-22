@@ -1,0 +1,31 @@
+# ============================================================================
+# Docker 构建上下文忽略列表 —— 白名单模式（先排除一切，再只放行必要文件）
+#
+# 两个 Dockerfile（amd64 / linuxarm64）COPY 的路径完全一致：
+#   1. pyproject.toml        → builder 阶段 pip install（dynamic version 读 __init__.py）
+#   2. iims_server/          → builder 装包 + runtime 拷源码（含全部 9 个子包）
+#   3. docker-entrypoint.sh  → runtime 阶段入口脚本
+#
+# 其余一切（文档 / 测试 / 脚本 / 密钥 / 虚拟环境 / 本地数据）一律不进构建上下文。
+# 改 Dockerfile 新增 COPY 时必须同步在这里放行对应路径，否则构建报 COPY 找不到文件。
+# ============================================================================
+
+# ---- 第一步：排除根目录下一切（含 .git / .env / .venv 等隐藏文件）----
+*
+
+# ---- 第二步：放行 Dockerfile 显式 COPY 的三个路径 ----
+!pyproject.toml
+!iims_server
+!docker-entrypoint.sh
+
+# ---- 第三步：放行目录内的卫生排除（在 ! 放行之后追加，防止缓存与本地产物进上下文）----
+# 2026-12-22 .env.dfr 事件收紧：白名单已排除仓库根的 .env 类文件，但 !iims_server 放行后
+# 源码目录内部若出现 .env 类文件仍会进上下文，此处显式兜底（口径同 docs/assets/2026-11-23-public-exclusions.yml）
+**/.env*
+# pip install 不需要缓存与编译产物
+**/__pycache__
+**/*.py[cod]
+# setuptools 元数据残留
+**/*.egg-info
+# 构建号由 scripts/stamp_build.py 从 git 现算注入，本地残留的 _buildinfo.py 不应进镜像
+iims_server/_buildinfo.py

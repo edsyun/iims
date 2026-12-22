@@ -1,0 +1,120 @@
+{# 项目级二级导航（2026-11-12 单行 16 tab → 2026-11-20 两行分组）：全项目子页面共用的
+   页首导航，单一来源。结构 = 轻量面包屑（项目 / {name}）+ 组行（4 组名，当前组高亮，
+   点击组名落到该组第一个入口）+ 当前组 tab 行（深层页归属一级入口）。
+   ⚠️ 宏体内**不能**直接读全局上下文（同 _export_macro/_schedule_macro 的告诫）——
+   slug / name / context_path / current_path 全部由调用方显式传入；
+   current_path 传 request.url.path（render() 经 Starlette 注入 request）。
+
+   分组归属是**权威 4 组 16 入口**（入口路径与 tests/test_server_web_project_entries.py 的
+   _CAPABILITY_PATHS 一一对应，归属理由见
+   docs/designs/2026-11-20-project-nav-grouping-design.md §3）：
+   - 巡检执行（6）：targets 应用巡检 / instances 数据库巡检 / monitoring 主机巡检 /
+     flink 数据同步 / rocketmq 消息队列 / k8s K8s 集群——六类巡检对象的配置 + 执行页；
+   - 监控看板（4）：logs 日志监控 / ngx 入口看板 / api-stats 接口调用分析 /
+     sync-check 数据对账——只读看板（三个 Doris 视图 + DTS 每日对账结论）；
+   - 资产容量（2）：table-stats 表空间一览 / cmdb 资产台账——弱引用只读的资产视角；
+   - 运营闭环（4）：alerts 告警管理 / todos 运维待办 / trend 趋势分析 / reports 巡检历史。
+   慢 SQL、db-tools、轮次详情等刻意不进 tab 条（各自从详情页按钮/链接进入）。
+   16 个入口全部 VIEW_REPORTS（viewer 不断链），与现状一致、模板层不过滤能力。
+   **2026-12-07 需求变更：16 个入口全部受项目 enabled_modules 过滤**（不再是
+   只过滤巡检执行组 6 项）；组内全部未启用时该组整块（组名行 + tab 行）不渲染。
+
+   ⚠️ 两条实现红线：
+   1. **四组 tab 行全部渲染进 HTML，非当前组行加 `hidden` 属性**——不是"只渲染当前组"。
+      守卫测试 `_entry_hrefs` 从 `<nav class="project-nav">…</nav>` 块里抽 href 断言
+      16 个入口全在且全可达；只渲染当前组会让 /projects/{slug}（无 active tab）缺 12 个
+      href 而守卫红。改守卫 = 降级，禁止。
+   2. **非 active 项不输出 class 属性**（连空格都不留）：测试按 `href">文字` 相邻形态断言。
+      active 组推导：现有 first（路径首段）查入口→组映射；first 不在任何组里
+      （项目详情页、慢 SQL / db-tools / 轮次详情等无 active tab 的深层页）时
+      默认展开第一组、组行无高亮——与"这些页面无 active tab"的既有口径一致。
+
+   ⚠️ 加入口要**四处同步**：下面的 groups 结构、本注释的清单、_CAPABILITY_PATHS、
+   enabled_modules 闭集（dao/projects.py PROJECT_NAV_GROUPS / PROJECT_NAV_MODULES、
+   models.py DEFAULT_NAV_MODULES）。新入口先归组、再落位
+   （归属理由写进上面那份设计稿 §3），不许再造"插在 X 之后"式平铺。 #}
+
+{% macro project_nav(slug, name, context_path, current_path, enabled_modules) %}
+{# active 判定：剥掉 context_path + /projects/{slug} 前缀，取剩余路径首段。
+   用 startswith + 切片，不用 replace 全局替换（slug 短时可能误伤后段）。 #}
+{% set base = (context_path or '') + '/projects/' ~ slug %}
+{% set cur = current_path | default('') %}
+{% set rest = cur[base | length:] if cur.startswith(base) else '' %}
+{% set segs = rest.split('/') | reject('equalto', '') | list %}
+{% set first = segs[0] if segs else '' %}
+{# Jinja 的 {% set %} 在 for 作用域里不外泄，active 组要用 namespace 记 #}
+{% set ns = namespace(active_group='') %}
+{# enabled_modules 默认全 16 项（向后兼容：漏传的调用点 fail-open 全显；
+   2026-12-07 需求变更后 16 个入口全部受控，兜底清单同步扩齐） #}
+{% set _em = enabled_modules | default(['targets','instances','monitoring','flink','rocketmq','k8s','logs','ngx','api-stats','sync-check','table-stats','cmdb','alerts','todos','trend','reports']) %}
+<p class="page-context">
+  <a href="{{ (context_path or '') + '/projects' }}">项目</a>
+  <span class="sep">/</span>
+  <a href="{{ base }}">{{ name }}</a>
+</p>
+<nav class="project-nav" aria-label="项目功能导航">
+  {%- set groups = [
+    ('巡检执行', [
+      ('targets', '应用巡检'),
+      ('instances', '数据库巡检'),
+      ('monitoring', '主机巡检'),
+      ('flink', '数据同步'),
+      ('rocketmq', '消息队列'),
+      ('k8s', 'K8s 集群'),
+    ]),
+    ('监控看板', [
+      ('logs', '日志监控'),
+      ('ngx', '入口看板'),
+      ('api-stats', '接口调用分析'),
+      ('sync-check', '数据对账'),
+    ]),
+    ('资产容量', [
+      ('table-stats', '表空间一览'),
+      ('cmdb', '资产台账'),
+    ]),
+    ('运营闭环', [
+      ('alerts', '告警管理'),
+      ('todos', '运维待办'),
+      ('trend', '趋势分析'),
+      ('reports', '巡检历史'),
+    ]),
+  ] -%}
+  {# 过滤所有组的 entries（2026-12-07 需求变更：16 个入口全部受 enabled_modules 控制，
+     不再只过滤「巡检执行」组）。不能用 select('in', _em)——groups 的元素是
+     (path, label) 元组，_em 是字符串列表，元组永远不在字符串列表里，整组会被过滤空
+     （实测症状：DB 全启用但巡检执行组消失）；必须按 path 逐项显式循环过滤。
+     组内全部被过滤掉 → 该组不进 _filtered_groups，组名行 + tab 行都不渲染。 #}
+  {%- set _filtered_groups = [] -%}
+  {%- for group_name, group_entries in groups -%}
+    {%- set _filtered = [] -%}
+    {%- for path, label in group_entries -%}
+      {%- if path in _em -%}
+        {%- set _ = _filtered.append((path, label)) -%}
+      {%- endif -%}
+    {%- endfor -%}
+    {%- if _filtered -%}
+      {%- set _ = _filtered_groups.append((group_name, _filtered)) -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {%- for group_name, group_entries in _filtered_groups -%}
+  {%- for path, label in group_entries -%}
+  {%- if first == path -%}{% set ns.active_group = group_name %}{%- endif -%}
+  {%- endfor -%}
+  {%- endfor -%}
+  <div class="nav-groups">
+  {%- for group_name, group_entries in _filtered_groups -%}
+  {# 组名是链接（落该组第一个入口）= 一次点击切组；无 active tab 时组行无高亮 #}
+  <a href="{{ base }}/{{ group_entries[0][0] }}"{% if ns.active_group == group_name %} class="active"{% endif %}>{{ group_name }}</a>
+  {%- endfor -%}
+  </div>
+  {%- for group_name, group_entries in _filtered_groups -%}
+  {# 红线 1：每组 tab 行都渲染，非展开组 hidden（守卫靠这里数齐 16 个 href） #}
+  <div class="nav-tabs"{% if not ((ns.active_group == group_name) if ns.active_group else loop.first) %} hidden{% endif %}>
+  {%- for path, label in group_entries -%}
+  {# 红线 2：非 active 项不输出 class 属性 #}
+  <a href="{{ base }}/{{ path }}"{% if first == path %} class="active" aria-current="page"{% endif %}>{{ label }}</a>
+  {%- endfor -%}
+  </div>
+  {%- endfor -%}
+</nav>
+{% endmacro %}

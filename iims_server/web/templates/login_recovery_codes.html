@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}恢复码 · IIMS 服务器版{% endblock %}
+{% block body_class %}login-bg{% endblock %}
+{% block content %}
+{# 恢复码**唯一一次**明文展示。
+   刻意不放自动跳转、不放"稍后再看"：服务端只存摘要，这一页关掉就再也拿不到。
+   用户必须主动点"我已保存"离开。 #}
+<div class="login-shell login-shell-single">
+  <section class="login-panel">
+    <div class="login-card">
+      <h2>验证器已绑定</h2>
+      <p class="login-tagline">下面 10 个恢复码是第二因子的**替代凭据**，每个只能使用一次。
+        请立即抄写或存入密码管理器——离开本页后服务端无法再显示它们。</p>
+      <ol class="recovery-codes mono">
+        {% for code in codes %}<li>{{ code }}</li>{% endfor %}
+      </ol>
+      <div class="alert warn">
+        <p>恢复码等同于"第二把钥匙"：不要截图发到群里，不要存进与密码同一份文档。
+          全部用完后可在设置的「登录安全」里重新生成（旧的会整组失效）。</p>
+      </div>
+      <p><a class="btn primary login-submit" href="{{ (context_path or '') + '/me' }}">我已保存，进入系统</a></p>
+    </div>
+  </section>
+</div>
+{% endblock %}

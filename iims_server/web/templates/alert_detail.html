@@ -1,0 +1,530 @@
+{# iims_server/web/templates/alert_detail.html #}
+{# 告警详情页（v1.1 F4）：展示单条告警完整信息 + 状态流转操作。
+   viewer 只读（can_manage=False 时不渲染操作按钮）。 #}
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+
+{% block title %}告警详情 #{{ alert.id }} · {{ project.name }}{% endblock %}
+{% from "_slow_sql_macro.html" import row_class %}
+
+{% block content %}
+<h1>告警详情</h1>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
+
+<div class="card">
+  <div class="card-header">
+    <h2>告警信息</h2>
+    <span class="alert-badge {{ alert.level }}">{{ '严重' if alert.level == 'critical' else '预警' }}</span>
+  </div>
+
+  <table class="grid detail-table">
+    <tbody>
+      <tr>
+        <td class="k">触发时间</td>
+        <td class="v">{{ alert.triggered_at | format_datetime }}</td>
+      </tr>
+      <tr>
+        <td class="k">监控对象</td>
+        <td class="v mono">{{ alert.ip }}</td>
+      </tr>
+      <tr>
+        <td class="k">指标</td>
+        <td class="v">{{ metric_labels.get(alert.metric, alert.metric) }}</td>
+      </tr>
+      <tr>
+        <td class="k">当前值 / 阈值</td>
+        <td class="v"><b>{{ alert.value | round(2) }}</b> / {{ alert.threshold | round(2) }}</td>
+      </tr>
+      <tr>
+        <td class="k">级别</td>
+        <td class="v">
+          <span class="alert-badge {{ alert.level }}">{{ '严重' if alert.level == 'critical' else '预警' }}</span>
+        </td>
+      </tr>
+      <tr>
+        <td class="k">状态</td>
+        <td class="v">
+          {% if alert.status == 'pending' %}<span class="tag tag-warn">未处理</span>
+          {% elif alert.status == 'acknowledged' %}<span class="tag tag-muted">已确认</span>
+          {% else %}<span class="tag tag-ok">已处理</span>{% endif %}
+        </td>
+      </tr>
+      <tr>
+        <td class="k">通知</td>
+        <td class="v">
+          {% if alert.suppressed %}<span class="tag tag-muted" title="{{ alert.suppress_reason }}">已抑制</span>
+          {% elif alert.notified %}<span class="tag tag-ok" title="{{ alert.notify_channel }}">已通知</span>
+          {% else %}<span class="tag tag-muted">未通知</span>{% endif %}
+        </td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+{% if alert.metric in slow_sql_metrics %}
+<div class="card" id="slowSqlSnapshotCard">
+  <div class="card-header">
+    <h2>触发轮次慢 SQL 明细</h2>
+    <span class="tag tag-muted">当轮 TopN 快照</span>
+  </div>
+  {% if snapshot_note %}<p class="muted">{{ snapshot_note }}</p>{% endif %}
+  {% if snapshot is none %}
+    {% if alert.metric == 'slow_sql_count' %}
+    <p class="muted">明细快照不可得：该告警早于快照功能上线（快照在未被抑制的告警落库时写入）。</p>
+    {% else %}
+    <p class="muted">
+      本条告警的类型（{{ metric_labels.get(alert.metric, alert.metric) }}）未落明细快照——快照只在「慢 SQL 条数」触发且未被抑制时写入，避免三维同时命中时重复存明细。
+      可按下列位置查看对应语句：
+    </p>
+    <ul class="muted snapshot-guide">
+      <li><a href="{{ (context_path or '') + '/projects/' + project.slug + '/slow-sql' }}">慢 SQL 监控</a>：该实例当轮 TopN 全量语句（含 SQL 全文、耗时、扫描行、归因）。</li>
+      <li><a href="{{ (context_path or '') + '/projects/' + project.slug + '/alerts?range=7d' }}">告警列表</a>：同实例同时刻的「慢 SQL 条数」告警通常一并触发，其详情页带明细快照。</li>
+      {% if alert.metric == 'slow_sql_max_ms' %}
+      <li>本指标 = 本轮最慢语句耗时；到慢 SQL 监控页按「最慢」排序列即可定位到具体语句。</li>
+      {% elif alert.metric == 'slow_sql_spike_digests' %}
+      <li>本指标 = 跨轮次数突增的 digest 数；慢 SQL 监控页「趋势」列的「次数突增」标记对应同一批语句。</li>
+      {% elif alert.metric == 'slow_sql_exec_per_hour' %}
+      <li>本指标 = 本轮窗口内 TopN 执行次数 ÷ 窗口小时数；语句范围即慢 SQL 监控页的 TopN。</li>
+      {% endif %}
+    </ul>
+    {% endif %}
+  {% elif snapshot | length == 0 %}
+    <p class="muted">明细快照为空。</p>
+  {% else %}
+  <table class="grid">
+    <thead>
+      <tr><th>SQL</th><th>库</th><th>次数</th><th>平均 (ms)</th><th>最慢 (ms)</th><th>扫描行</th><th>返回行</th><th>归因</th></tr>
+    </thead>
+    <tbody>
+      {% for e in snapshot %}
+      <tr class="{{ row_class(e.tier) }}">
+        <td class="sql-cell" title="{{ e.sql_full }}">
+          <span class="expand-btn" data-target="sqlDetail{{ loop.index }}" title="展开完整 SQL">▸</span>
+          <code>{{ e.sql_brief }}</code>
+          <button class="copy-btn" data-copy="{{ e.sql_full }}" title="复制 SQL"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.8" y="5.8" width="7.6" height="7.6" rx="1.4"/><path d="M10.4 5.8V3.8A1.4 1.4 0 0 0 9 2.4H3.6A1.4 1.4 0 0 0 2.2 3.8v5.4A1.4 1.4 0 0 0 3.6 10.6h1.6"/></svg></button>
+        </td>
+        <td>{{ e.schema or '-' }}</td>
+        <td>{{ e.count }}</td>
+        <td>{{ e.avg_ms if e.avg_ms else '-' }}</td>
+        <td>{{ e.max_ms if e.max_ms else '-' }}</td>
+        <td>{{ e.rows_examined if e.rows_examined else '-' }}</td>
+        <td>{{ e.rows_sent if e.rows_sent else '-' }}</td>
+        <td>{{ e.attributions | join('、') }}</td>
+      </tr>
+      {# 完整 SQL 展开行：默认隐藏，点三角箭头展开。**独立一行**而不是塞进单元格，
+         长语句换行展示不挤压其它列；`<pre>` 保留原始缩进便于阅读。 #}
+      <tr class="sql-detail-row" id="sqlDetail{{ loop.index }}" hidden>
+        <td colspan="8">
+          <div class="sql-detail-head">
+            <span class="tag tag-muted">{{ e.sql_source }}</span>
+            <span class="muted">
+              {% if e.sql_source == '归一模板' %}「?」为参数占位符，需替换实际值后才能执行；{% endif %}
+              完整性以采集侧保留长度为准（当前 {{ e.sql_full | length }} 字符）
+            </span>
+            {# 「查看完整 SQL」：快照里的模板不能直接执行，原文只在 performance_schema
+               events_statements_history_long（consumer 关闭时退 current）。按需点按、
+               不随页面预取——见 routes_ai.alert_slow_sql_text 的说明。 #}
+            <button type="button" class="copy-btn-static real-sql-btn"
+              data-index="{{ loop.index0 }}">查看完整 SQL（原文）</button>
+            <button class="copy-btn copy-btn-static" data-copy="{{ e.sql_full }}">复制全文</button>
+          </div>
+          <pre class="sql-full">{{ e.sql_full }}</pre>
+          <div class="real-sql-box" data-index="{{ loop.index0 }}" hidden></div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted">以上为本轮 TopN 明细（≤10 条）；告警条数打满 ≠ 实例慢 SQL 总数。归因为规则化推断，疑似项以「疑似」标注，待 EXPLAIN 确认。</p>
+  {% endif %}
+</div>
+
+{# AI 深度诊断只做 slow_sql_count（端点侧同样只认这个指标：诊断以「条数告警的
+   当轮 TopN 快照」为输入）。其它三档指标即使有快照也不渲染入口，避免点下去必失败。 #}
+{% if alert.metric == 'slow_sql_count' and snapshot %}
+<div class="card" id="aiDiagnosisCard">
+  <div class="card-header">
+    <h2>AI 深度诊断</h2>
+    <span class="tag tag-muted">AI 生成 · 仅供参考</span>
+  </div>
+  <div class="batch-bar">
+    <button type="button" class="btn" id="aiDiagnosisBtn">生成深度诊断</button>
+    <span class="muted" id="aiDiagnosisStatus">系统先只读代查执行计划 / 索引 / 数据规模（全程只读、不执行语句），再交大模型给出带证据的优化建议；生成约需 1 分钟，结果按语句与证据缓存复用。</span>
+  </div>
+  <div id="aiDiagnosisResult" hidden></div>
+</div>
+{% endif %}
+{% endif %}
+
+<div class="card" id="aiCard">
+  <div class="card-header">
+    <h2>AI 解读</h2>
+    <span class="tag tag-muted">AI 生成 · 仅供参考</span>
+  </div>
+  <div class="batch-bar">
+    <button type="button" class="btn" id="aiBtn">生成 AI 解读</button>
+    <span class="muted" id="aiStatus">未配置大模型接口时会提示原因；生成约需数十秒，结果 24 小时内缓存复用。</span>
+  </div>
+  <div id="aiResult" hidden></div>
+</div>
+
+{% if can_manage %}
+<div class="card">
+  <div class="card-header">
+    <h2>状态流转</h2>
+  </div>
+  <div class="batch-bar" id="statusBar">
+    {% if alert.status == 'pending' %}
+    <button type="button" class="btn" onclick="updateStatus('acknowledged')">确认告警</button>
+    <button type="button" class="btn" onclick="updateStatus('resolved')">标记已处理</button>
+    {% elif alert.status == 'acknowledged' %}
+    <button type="button" class="btn" onclick="updateStatus('resolved')">标记已处理</button>
+    {% else %}
+    <p class="muted">该告警已处理完成，无需进一步操作。</p>
+    {% endif %}
+  </div>
+</div>
+
+<script>
+function updateStatus(newStatus) {
+  const alertId = {{ alert.id }};
+  const csrfToken = {{ csrf_token | tojson }};
+  const projectId = {{ project.slug | tojson }};
+  const contextPath = {{ (context_path or '') | tojson }};
+  const apiUrl = contextPath + '/api/projects/' + projectId + '/alerts/' + alertId + '/status';
+
+  fetch(apiUrl, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': csrfToken,
+    },
+    body: JSON.stringify({
+      status: newStatus,
+      csrf_token: csrfToken,
+    }),
+  })
+  .then(response => {
+    if (!response.ok) {
+      return response.json().then(err => {
+        throw new Error(err.message || '状态更新失败');
+      });
+    }
+    return response.json();
+  })
+  .then(data => {
+    if (data.success) {
+      window.location.reload();
+    } else {
+      alert('状态更新失败：' + (data.message || '未知错误'));
+    }
+  })
+  .catch(error => {
+    console.error('状态更新错误:', error);
+    alert('状态更新失败：' + error.message);
+  });
+}
+</script>
+{% endif %}
+
+
+{# AI 解读（2026-11-19 规划稿 S2）：触发权限 VIEW_REPORTS（与页面一致，viewer 也可用），
+   fetch JSON + X-CSRF-Token 头（上方 updateStatus 同款通路）；结果就地渲染，
+   失败/未配置折成「AI 解读不可得：原因」，绝不满屏报错。 #}
+<script>
+(function () {
+  const btn = document.getElementById('aiBtn');
+  const status = document.getElementById('aiStatus');
+  const result = document.getElementById('aiResult');
+  const contextPath = {{ (context_path or '') | tojson }};
+  const url = contextPath + '/projects/' + {{ project.slug | tojson }} + '/ai/interpret';
+  const csrfToken = {{ csrf_token | tojson }};
+  let loading = false;
+
+  function escapeHtml(text) {
+    return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function render(payload) {
+    result.hidden = false;
+    if (payload.ok && payload.status === 'ok' && payload.content) {
+      result.innerHTML = payload.content.split(/\n+/).filter(s => s.trim())
+        .map(s => '<p>' + escapeHtml(s) + '</p>').join('');
+      if (payload.cached) {
+        status.textContent = '（24h 内缓存结果，生成于 ' + escapeHtml(payload.generated_at || '') + '）';
+      }
+      return;
+    }
+    result.innerHTML = '<p class="muted">AI 解读不可得：'
+      + escapeHtml((payload && payload.reason) || '未知原因') + '</p>';
+  }
+
+  btn.addEventListener('click', function () {
+    if (loading) return;
+    loading = true;
+    btn.disabled = true;
+    status.textContent = '生成中，约需数十秒…';
+    fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+      body: JSON.stringify({ kind: 'alert', ref_id: {{ alert.id }} }),
+    })
+    .then(response => response.json())
+    .then(data => render(data))
+    .catch(() => {
+      result.hidden = false;
+      result.innerHTML = '<p class="muted">AI 解读请求失败，请稍后重试。</p>';
+    })
+    .finally(() => {
+      loading = false;
+      btn.disabled = false;
+      if (!status.textContent.includes('缓存')) status.textContent = '';
+    });
+  });
+})();
+</script>
+<style>
+.detail-table .k {
+  width: 140px;
+  font-weight: 600;
+  color: var(--text-soft);
+  vertical-align: top;
+}
+.detail-table .v {
+  color: var(--text);
+}
+#aiResult p { margin: 6px 0; line-height: 1.7; }
+#aiDiagnosisResult .diag-section { margin: 10px 0; padding-top: 8px; border-top: 1px dashed var(--border, #ddd); }
+#aiDiagnosisResult .diag-section:first-child { border-top: none; }
+#aiDiagnosisResult h4 { margin: 4px 0; word-break: break-all; }
+#aiDiagnosisResult .diag-badge { display: inline-block; margin: 0 4px 4px 0; padding: 1px 8px; border-radius: 10px; background: var(--tag-bg, #eef); font-size: 12px; }
+#aiDiagnosisResult ul { margin: 4px 0; padding-left: 18px; }
+#aiDiagnosisResult li { margin: 2px 0; line-height: 1.6; }
+#aiDiagnosisResult .diag-disclaimer { color: var(--text-soft, #888); font-size: 12px; }
+
+/* 慢 SQL 明细：完整 SQL 的展开行（与慢 SQL 监控页同一套三角箭头 / 复制按钮外观，
+   但这里是服务端渲染好的整行，不额外拉 JSON —— 告警快照只有 ≤10 条）。 */
+.sql-detail-row > td {
+  background: var(--panel-soft, #fafbfc);
+  border-top: none;
+  padding: 10px 14px 12px;
+}
+.sql-detail-head {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  margin-bottom: 6px;
+}
+.sql-detail-head .muted { font-size: 12px; }
+.copy-btn-static {
+  padding: 2px 8px;
+  border: 1px solid var(--field-border, #d6dbe3);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-soft);
+  cursor: pointer;
+  font-size: 12px;
+}
+/* 两个按钮成组靠右：「查看完整 SQL（原文）」不是复制按钮，不能被 .copy-btn-static
+   的 margin-left:auto 单独顶走（否则两者中间空一大片）。 */
+.sql-detail-head .copy-btn-static { margin-left: 0; }
+.sql-detail-head .copy-btn-static:first-of-type { margin-left: auto; }
+.copy-btn-static:hover { border-color: var(--navy-l); color: var(--navy); }
+pre.sql-full {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 320px;
+  overflow: auto;
+  background: var(--code-bg, #f6f8fa);
+  border: 1px solid var(--line-soft, #e5e8ee);
+  border-radius: 6px;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.snapshot-guide { margin: 6px 0 0; padding-left: 20px; }
+.snapshot-guide li { margin: 3px 0; line-height: 1.7; }
+.real-sql-box { margin-top: 8px; }
+.real-sql-box pre.sql-full { border-left: 3px solid var(--navy-l, #6b8cae); }
+</style>
+
+{# 完整 SQL 展开 / 折叠 + 复制（两个按钮共用复制实现；失败降级 execCommand）。 #}
+<script>
+(function () {
+  function fallbackCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'absolute';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  }
+  function flash(btn, label) {
+    if (!btn.dataset.label) btn.dataset.label = btn.textContent;
+    btn.textContent = label;
+    btn.disabled = true;
+    setTimeout(function () {
+      btn.textContent = btn.dataset.label;
+      btn.disabled = false;
+    }, 1600);
+  }
+  function copyText(btn, text) {
+    if (!text) { flash(btn, '复制失败'); return; }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(
+        function () { flash(btn, '已复制'); },
+        function () { flash(btn, fallbackCopy(text) ? '已复制' : '复制失败'); }
+      );
+      return;
+    }
+    flash(btn, fallbackCopy(text) ? '已复制' : '复制失败');
+  }
+  document.querySelectorAll('.copy-btn[data-copy], .copy-btn-static[data-copy]')
+    .forEach(function (btn) {
+      btn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        copyText(btn, btn.getAttribute('data-copy') || '');
+      });
+    });
+  document.querySelectorAll('.grid td.sql-cell .expand-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var target = document.getElementById(btn.getAttribute('data-target') || '');
+      if (!target) return;
+      var open = target.hidden;
+      target.hidden = !open;
+      btn.textContent = open ? '▾' : '▸';
+    });
+  });
+
+  {# 查看完整 SQL（原文）：POST 不需要，读操作走 GET；原文来自 P_S 的
+     events_statements_history_long（consumer 关闭时退 current）。
+     每次点按都重新取数（P_S 环形缓冲会滚掉，不缓存旧结果）；
+     失败/不可得一律折成一行中文提示，绝不抛错整页。 #}
+  var textUrl = {{ (context_path or '') | tojson }} + '/projects/'
+    + {{ project.slug | tojson }} + '/alerts/' + {{ alert.id | tojson }} + '/slow-sql-text';
+  document.querySelectorAll('.real-sql-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var index = btn.getAttribute('data-index');
+      var box = document.querySelector('.real-sql-box[data-index="' + index + '"]');
+      if (!box) return;
+      if (!box.hidden && box.dataset.loaded === '1') {  // 再点一次收起
+        box.hidden = true;
+        btn.textContent = '查看完整 SQL（原文）';
+        return;
+      }
+      box.hidden = false;
+      box.innerHTML = '<p class="muted">正在从 performance_schema 回查原文…</p>';
+      btn.disabled = true;
+      fetch(textUrl + '?index=' + encodeURIComponent(index))
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (data && data.ok && data.sql) {
+            var pre = document.createElement('pre');
+            pre.className = 'sql-full';
+            pre.textContent = data.sql;
+            box.innerHTML = '';
+            box.appendChild(pre);
+            box.dataset.loaded = '1';
+            btn.textContent = '收起原文';
+          } else {
+            box.innerHTML = '<p class="muted">原文不可得：'
+              + String((data && data.reason) || '未知原因') + '</p>';
+            box.dataset.loaded = '0';
+          }
+        })
+        .catch(function () {
+          box.innerHTML = '<p class="muted">原文请求失败，请稍后重试。</p>';
+        })
+        .finally(function () { btn.disabled = false; });
+    });
+  });
+})();
+</script>
+
+{# AI 深度诊断（2026-11-22 告警慢 SQL 增强提示词）：仅 slow_sql_count 且有快照时渲染。
+   端点系统侧先只读代查证据（EXPLAIN / SHOW / information_schema，绝不执行语句），
+   再交大模型；模型输出过 schema 校验后才返回，这里全部 escape 后渲染，绝不拼 innerHTML 原文。 #}
+{% if alert.metric == 'slow_sql_count' and snapshot %}<script>
+(function () {
+  const btn = document.getElementById('aiDiagnosisBtn');
+  const status = document.getElementById('aiDiagnosisStatus');
+  const result = document.getElementById('aiDiagnosisResult');
+  if (!btn) return;
+  const contextPath = {{ (context_path or '') | tojson }};
+  const url = contextPath + '/projects/' + {{ project.slug | tojson }}
+    + '/alerts/' + {{ alert.id | tojson }} + '/slow-sql-diagnosis';
+  const csrfToken = {{ csrf_token | tojson }};
+  let loading = false;
+
+  function escapeHtml(text) {
+    return String(text == null ? '' : text)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function renderItems(items, model) {
+    return items.map(item => {
+      const head = '<h4 class="mono">' + escapeHtml((item.digest || '').slice(0, 120))
+        + '</h4>'
+        + (item.attribution || []).map(a => '<span class="diag-badge">' + escapeHtml(a) + '</span>').join('');
+      const evidence = (item.evidence || []).length
+        ? '<ul>' + (item.evidence || []).map(ev => '<li>' + escapeHtml(ev) + '</li>').join('') + '</ul>'
+        : '';
+      const scale = item.data_scale && (item.data_scale.comment || item.data_scale.rows_estimate != null)
+        ? '<p class="muted">数据规模（估算）：' + escapeHtml(item.data_scale.comment
+            || ('约 ' + item.data_scale.rows_estimate + ' 行')) + '</p>'
+        : '';
+      const suggestions = (item.suggestions || []).map(s =>
+        '<li>【' + escapeHtml(s.category) + '】' + escapeHtml(s.action)
+        + (s.expected_gain ? '；预期收益：' + escapeHtml(s.expected_gain) : '')
+        + (s.risk ? '；风险：' + escapeHtml(s.risk) : '')
+        + (s.verify ? '<br><span class="mono muted">验证：' + escapeHtml(s.verify) + '</span>' : '')
+        + '</li>').join('');
+      const sugg = suggestions ? '<ul>' + suggestions + '</ul>' : '';
+      return '<div class="diag-section">' + head + evidence + scale + sugg
+        + '<p class="diag-disclaimer">' + escapeHtml(item.disclaimer || '基于只读快照与代查证据推断，仅供参考；系统未执行任何变更')
+        + (model ? '（模型：' + escapeHtml(model) + '）' : '') + '</p></div>';
+    }).join('');
+  }
+
+  btn.addEventListener('click', function () {
+    if (loading) return;
+    loading = true;
+    btn.disabled = true;
+    status.textContent = '诊断中：先只读代查证据，再调大模型，约需 1 分钟…';
+    fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+    })
+    .then(response => response.json())
+    .then(payload => {
+      result.hidden = false;
+      if (payload.ok && payload.status === 'ok' && payload.items && payload.items.length) {
+        result.innerHTML = renderItems(payload.items, payload.model);
+        status.textContent = payload.cached
+          ? '（缓存结果，生成于 ' + escapeHtml(payload.generated_at || '') + '）'
+          : '';
+        return;
+      }
+      result.innerHTML = '<p class="muted">AI 深度诊断不可得：'
+        + escapeHtml((payload && (payload.reason || (payload.detail && payload.detail.reason))) || '未知原因') + '</p>';
+      status.textContent = '';
+    })
+    .catch(() => {
+      result.hidden = false;
+      result.innerHTML = '<p class="muted">AI 深度诊断请求失败，请稍后重试。</p>';
+      status.textContent = '';
+    })
+    .finally(() => {
+      loading = false;
+      btn.disabled = false;
+    });
+  });
+})();
+</script>
+{% endif %}
+{% endblock %}

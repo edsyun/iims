@@ -1,0 +1,141 @@
+[project]
+name = "iims"
+# 版本号唯一来源是 iims_server/__init__.py 的 __version__（规则 x.x.x.buildid）：
+# 这里用 dynamic 读过来，避免"pyproject 与代码各写一个版本号"的老问题。
+dynamic = ["version"]
+description = "Intelligent Inspection Management System（IIMS）—— 服务端智能巡检系统（HTTPS / 数据库 / 主机 / 中间件 + 告警 + AI 解读）"
+readme = "README.md"
+authors = [{name = "xingchang.zhang", email = "service@ftsyun.com"}]
+keywords = ["inspection", "observability", "monitoring", "operations", "FastAPI"]
+requires-python = ">=3.11"
+# 许可证（2026-11-23 拍板 Apache-2.0）：license-files 让 sdist/wheel 同时携带
+# LICENSE 与 NOTICE（NOTICE 是第三方依赖清单与义务说明的唯一权威）。
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: POSIX :: Linux",
+]
+dependencies = [
+    "requests>=2.31",
+    "certifi>=2023.7.22",
+    # 数据库巡检：MySQL 与 Doris（MySQL 协议）共用 PyMySQL，Redis 用 redis-py。
+    # 两者均为纯 Python，打包友好；驱动在 db_checkers 内延迟导入。
+    "PyMySQL>=1.1",
+    "redis>=5.0",
+    # 项目配置包导出/导入的口令加密（scrypt + AES-256-GCM）。
+    # 有 Python 3.11+ 各平台 wheel，不需要 Rust 工具链。
+    "cryptography>=45",
+]
+
+[project.scripts]
+# 2.0.0 起唯一入口：iims-server（桌面 GUI 与独立 CLI 均已移除）。
+iims-server = "iims_server.cli:main"
+
+[project.optional-dependencies]
+# 服务端运行时：全部纯 Python，实测离线闭包 28 个 wheel / 9.3 MB（Python 3.11）。
+# 2.0.0 起桌面 GUI 与独立 CLI 均已移除，不再提供 desktop extra，也不再需要 PySide6 / Nuitka。
+server = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "jinja2>=3.1",
+    "apscheduler>=3.10,<4",
+    "itsdangerous>=2.1",
+    "python-multipart>=0.0.9",
+    # 主机监控（S5）：SSH 采集 OS 指标。**纯 Python**（依赖 bcrypt/cryptography/pynacl，
+    # 其中 cryptography 已在基础依赖里），所以离线闭包只多几个 wheel。
+    "paramiko>=3.4",
+    # 周巡检报告（Excel 导出）：纯 Python，只拖 et_xmlfile 一个小包。
+    "openpyxl>=3.1",
+    # 组合鉴别（M1，2026-12-01）：TOTP 与二维码都**不自研**——前者是 RFC 6238 的
+    # 标准实现（含时间步窗口与常量时间比较），后者是纠错码编码，手写只会写出不可扫的图。
+    # 两者均为纯 Python、无 C 扩展：pyotp 仅依赖 stdlib，segno 无运行时依赖
+    # （SVG 输出不需要 Pillow），不改变离线闭包的纯 Python 性质。
+    "pyotp>=2.9",
+    "segno>=1.6",
+]
+test = [
+    "pytest>=8",
+    "httpx>=0.27",  # fastapi TestClient 依赖它
+    "pytest-cov>=5",
+    "build>=1.2",
+    "ruff>=0.17",   # lint 门禁（配置见下方 [tool.ruff]；本地 ruff check . / CI 同一步）
+]
+security = [
+    "pip-audit>=2.7",
+]
+browser = [
+    "playwright>=1.40",
+    "pytest-playwright>=0.5",
+]
+
+[tool.setuptools.dynamic]
+version = {attr = "iims_server.__version__"}
+
+[tool.setuptools]
+# 必须显式声明包列表：扁平布局下 setuptools 自动发现会把根目录的 assets/ 也当成
+# 顶层包（缺 __init__.py 也不例外），导致 `pip install -e .` 报
+# "Multiple top-level packages discovered"。docs/ 在 setuptools 的默认排除列表里，
+# 不受影响。**新增 Python 子包时记得同步这里**——漏掉不会报错，只会让**非 editable**
+# 安装（Docker 的 `pip install '.[server]'`）静默缺包，运行期才 ImportError。
+# `iims_server.collector` / `iims_server.reporter` 就是这么漏过一次的（见规划 §0 的 M1）。
+# 2.0.0 起 iims.ui 已移除，不再列入。
+packages = [
+    "iims_server",
+    "iims_server.agent_scripts",
+    "iims_server.core",
+    "iims_server.collector",
+    "iims_server.dao",
+    "iims_server.db_tools",
+    "iims_server.llm",
+    "iims_server.reporter",
+    "iims_server.web",
+]
+
+[tool.setuptools.package-data]
+# 模板与静态资源随包分发（离线 tar 包是整树拷贝，但真实 pip 安装依赖这条）。
+# 同时列 * 与 **/*：递归 ** 需要 setuptools>=67.6，旧版本会退化成单层匹配，
+# 从而**静默丢掉顶层模板**（base.html 就没了）——两种写法都写才与后端版本无关。
+"iims_server.web" = [
+    "templates/*",
+    "templates/**/*",
+    "static/*",
+    "static/**/*",
+]
+# 周报模板（清理过的派生版）：`docs/` 不进 wheel，所以必须随包分发。
+"iims_server.reporter" = ["templates/*.xlsx"]
+# 主机侧 agent 脚本（pip 安装依赖这条；离线 tar 包是整树拷贝不依赖它）。
+"iims_server.agent_scripts" = ["*.sh"]
+
+[tool.ruff]
+target-version = "py311"
+
+[tool.ruff.lint]
+# 渐进接入（2026-11-23）：先收 ruff 默认集（E4/E7/E9/F）作门禁；
+# 扩展规则（I 导入排序 / UP 升级 / B bugbear…）待存量清零后单独立项，避免一次上千条告警。
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# cli.py：子命令的重依赖（DB 驱动、itsdangerous）按需延迟导入是刻意设计（AGENTS.md §2），
+# 部分模块级 import 因此排在常量定义之后。
+"iims_server/cli.py" = ["E402"]
+# test_server_inspection：先拼好本模块专属的假库夹具再导入被测模块（避免夹具被初始化顺序
+# 抢跑），import 因此不在文件顶部。
+"tests/test_server_inspection.py" = ["E402"]
+# 假驱动 lambda（`_connect=lambda …`）是测试的惯用法，转 def 只添噪音。
+"tests/test_link_mode.py" = ["E731"]
+"tests/test_server_report_merge.py" = ["E731"]
+"tests/test_server_sync_check.py" = ["E731"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    # 浏览器自动化车道：需要**真 Chromium** + 真 uvicorn 子进程，**不在默认套件里**。
+    # 默认命令用 `-m "not browser"` 排除它；跑法见 docs/dev/browser-testing.md。
+    # 为什么 opt-in：仓库既有立场是"真浏览器不进 pytest"（离屏/CI 没有 Chromium，
+    # 见 tests/test_server_web_nested_forms.py 的说明）。
+    "browser: 真实浏览器端到端用例（需 playwright install chromium）",
+]

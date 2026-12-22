@@ -1,0 +1,278 @@
+{% extends "base.html" %}
+{% block title %}模型设置 - IIMS{% endblock %}
+{% block content %}
+{% set base = (context_path or '') + '/settings/llm' %}
+
+<h1>模型设置</h1>
+<p class="page-context">管理大模型供应商与模型清单，配置后项目的 AI 摘要 / 解读 / 慢 SQL 诊断即可使用。<span class="sep">·</span>页面优先，环境变量 IIMS_LLM_* 兜底。</p>
+
+{% if flash %}<div class="alert ok"><p>{{ flash }}</p></div>{% endif %}
+{% if error %}<div class="alert error"><p>{{ error }}</p></div>{% endif %}
+
+{# 生效状态条：与 ai_advisor / 项目卡片共用 resolve_config 的同一个装配结果。 #}
+<div class="alert {% if effective.config %}ok{% else %}warn{% endif %}">
+  {% if effective.config %}
+  <p>当前生效：<b>{{ effective.source_label }}</b>
+    {%- if effective.provider_name %} · 供应商「{{ effective.provider_name }}」{% endif -%}
+    · 模型 {{ effective.model_name }}
+    · {{ api_format_labels.get(effective.config.api_format, effective.config.api_format) }}
+  </p>
+  {% else %}
+  <p>{{ effective.reason }}</p>
+  {% endif %}
+</div>
+
+<div class="g12">
+  {# ============ 左：供应商清单 ============ #}
+  <section class="card">
+    <div class="card-header"><h2>供应商</h2></div>
+    <div class="card-b">
+      <ul class="llm-provider-list">
+        {% for p in providers %}
+        <li>
+          <a class="llm-provider-item {% if selected and selected.id == p.id %}active{% endif %}"
+             href="{{ base }}?provider={{ p.id }}">
+            <span class="llm-provider-name">{{ p.name }}</span>
+            <span class="dot {{ 'dot-ok' if p.enabled else 'dot-warn' }}"
+                  title="{{ '已启用' if p.enabled else '已停用' }}"></span>
+          </a>
+        </li>
+        {% else %}
+        <li class="muted">还没有供应商</li>
+        {% endfor %}
+      </ul>
+      <details class="llm-add" {% if not providers %}open{% endif %}>
+        <summary>＋ 添加供应商</summary>
+        <form method="post" action="{{ base }}/providers" class="form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <label class="field"><span>名称</span>
+            <input name="name" value="{{ provider_form.get('name', '') }}"
+                   placeholder="如：内网 vLLM / BigModel" required>
+          </label>
+          <div class="actions"><button type="submit" class="btn primary sm">创建</button></div>
+        </form>
+      </details>
+    </div>
+  </section>
+
+  {# ============ 右：所选供应商详情 ============ #}
+  <div>
+  {% if selected %}
+    <section class="card">
+      <div class="card-header">
+        <h2>{{ selected.name }}</h2>
+        <span class="tag {{ 'tag-ok' if selected.enabled else 'tag-muted' }}">
+          {{ '已启用' if selected.enabled else '已停用' }}</span>
+      </div>
+      <div class="card-b">
+        <form method="post" action="{{ base }}/providers/{{ selected.id }}" class="form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <div class="g4 llm-fields">
+            <label class="field"><span>名称</span>
+              <input name="name" value="{{ provider_form.get('name', selected.name) }}" required>
+            </label>
+            <label class="field"><span>Base URL</span>
+              <input name="base_url" value="{{ provider_form.get('base_url', selected.base_url) }}"
+                     placeholder="OpenAI 兼容填到 /v1；Anthropic 填域名根">
+              <small>OpenAI 兼容填到 /v1（如 https://api.example.com/v1）；Anthropic 填域名根</small>
+            </label>
+            <label class="field"><span>API 格式</span>
+              <select name="api_format">
+                {% for f in api_formats %}
+                <option value="{{ f.value }}"
+                  {% if (provider_form.get('api_format', selected.api_format)) == f.value %}selected{% endif %}>
+                  {{ f.label }}</option>
+                {% endfor %}
+              </select>
+              <small>网关按格式拼接请求路径与鉴权头</small>
+            </label>
+            <label class="field"><span>API Key</span>
+              <input type="password" name="api_key" autocomplete="new-password"
+                     placeholder="{{ '已设置——留空保持不变' if selected.api_key_set else '输入 API Key' }}">
+              <small>
+                {% if selected.api_key_set and selected.api_key_ok %}已设置（不回显，留空保持不变）
+                {% elif selected.api_key_set %}{{ selected.api_key_reason }}——重新保存一次即可修复
+                {% else %}未设置（本地免鉴权服务可不填）{% endif %}
+              </small>
+            </label>
+          </div>
+          <div class="llm-form-foot">
+            <label class="check"><input type="checkbox" name="clear_api_key" value="1"> 清除已保存的 API Key</label>
+            <label class="check">
+              <input type="checkbox" name="enabled" value="1"
+                {% if (provider_form.get('enabled') if provider_form else ('1' if selected.enabled else '')) == '1' %}checked{% endif %}>
+              启用该供应商
+            </label>
+            <div class="actions">
+              <button type="submit" class="btn primary">保存</button>
+              <a class="btn" href="{{ base }}">返回列表</a>
+            </div>
+          </div>
+        </form>
+        <details class="llm-danger">
+          <summary>删除供应商</summary>
+          <form method="post" action="{{ base }}/providers/{{ selected.id }}/delete" class="inline-form"
+                onsubmit="return confirm('删除供应商会连同其模型清单与项目引用一并清理，确定？')">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn danger sm">删除供应商</button>
+          </form>
+        </details>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header"><h2>模型列表</h2><span class="tag tag-muted">{{ models|length }} 个</span></div>
+      <div class="card-b">
+        {% if models %}
+        <div class="tbl-wrap">
+          <table class="table compact">
+            <thead>
+              <tr><th>模型 ID</th><th>上下文窗口</th><th>最大输出</th><th>输入类型</th>
+                  <th>能力</th><th>状态</th><th class="col-actions">操作</th></tr>
+            </thead>
+            <tbody>
+              {% for m in models %}
+              <tr>
+                <td class="mono">{{ m.model_id }}{% if m.is_default %} <span class="tag tag-ok">默认</span>{% endif %}</td>
+                <td class="num">{{ m.context_window if m.context_window else '-' }}</td>
+                <td class="num">{{ m.max_output_tokens if m.max_output_tokens else '-' }}</td>
+                <td>{% for k in m.input_kinds %}<span class="tag tag-muted">{{ input_kind_labels.get(k, k) }}</span> {% endfor %}</td>
+                <td>{% if m.capabilities %}{% for c in m.capabilities %}<span class="tag tag-muted">{{ capability_labels.get(c, c) }}</span> {% endfor %}{% else %}-{% endif %}</td>
+                <td>{% if m.enabled %}<span class="tag tag-ok">启用</span>{% else %}<span class="tag tag-muted">停用</span>{% endif %}</td>
+                <td class="col-actions">
+                  <a class="btn sm" href="{{ base }}?provider={{ selected.id }}&amp;edit_model={{ m.id }}#model-form">编辑</a>
+                  {% if not m.is_default %}
+                  <form class="inline-form" method="post"
+                        action="{{ base }}/providers/{{ selected.id }}/models/{{ m.id }}/default">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <button type="submit" class="btn sm" {% if not m.enabled %}disabled{% endif %}>设为默认</button>
+                  </form>
+                  {% endif %}
+                  <form class="inline-form" method="post"
+                        action="{{ base }}/providers/{{ selected.id }}/models/{{ m.id }}/delete"
+                        onsubmit="return confirm('删除模型会同时清掉引用它的项目选择，确定？')">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <button type="submit" class="btn danger sm">删除</button>
+                  </form>
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% else %}
+        <p class="section-empty">当前没有配置模型，添加模型后项目才能选用。</p>
+        {% endif %}
+
+        {# 添加 / 编辑模型（编辑态由 ?edit_model= 进入；顶层 form，绝不嵌套） #}
+        <form id="model-form" method="post" class="form llm-model-form"
+              action="{{ base }}/providers/{{ selected.id }}/models{% if editing %}/{{ editing.id }}{% endif %}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <div class="llm-form-head">
+            <h3>{% if editing %}编辑模型：{{ editing.model_id }}{% else %}添加模型{% endif %}</h3>
+          </div>
+          <div class="g3 llm-fields">
+            <label class="field"><span>模型 ID</span>
+              <input name="model_id" value="{{ model_form.get('model_id') or (editing.model_id if editing else '') }}"
+                     placeholder="如 qwen2.5-7b-instruct" required>
+              <small>调用 API 时的 model 参数原样透传</small>
+            </label>
+            <label class="field"><span>上下文窗口</span>
+              <input name="context_window" inputmode="numeric"
+                     value="{{ model_form.get('context_window') or (editing.context_window if editing else '') }}"
+                     placeholder="token 数，留空表示未知">
+              <small>留痕字段；当前链路不据此截断</small>
+            </label>
+            <label class="field"><span>最大输出 Token</span>
+              <input name="max_output_tokens" inputmode="numeric"
+                     value="{{ model_form.get('max_output_tokens') or (editing.max_output_tokens if editing else '') }}"
+                     placeholder="留空交给服务端默认上限">
+              <small>配置后作为输出上限；Anthropic 格式缺省兜 4096</small>
+            </label>
+          </div>
+          <details class="llm-adv" {% if editing %}open{% endif %}>
+            <summary>高级配置</summary>
+            <div class="g2">
+              <fieldset>
+                <legend>输入类型</legend>
+                <label class="check"><input type="checkbox" checked disabled> 文本</label>
+                {% for kind, label in [('image', '图片'), ('video', '视频'), ('pdf', 'PDF')] %}
+                <label class="check">
+                  <input type="checkbox" name="input_{{ kind }}" value="1"
+                    {% if (model_form.get('input_' ~ kind) == '1') or (not model_form and editing and kind in editing.input_kinds) %}checked{% endif %}>
+                  {{ label }}
+                </label>
+                {% endfor %}
+              </fieldset>
+              <fieldset>
+                <legend>模型能力</legend>
+                {% for cap, label in [('structured', '结构化输出'), ('web_search', '原生联网搜索'), ('system_message', '对话中系统消息')] %}
+                <label class="check">
+                  <input type="checkbox" name="cap_{{ cap }}" value="1"
+                    {% if (model_form.get('cap_' ~ cap) == '1') or (not model_form and editing and cap in editing.capabilities) %}checked{% endif %}>
+                  {{ label }}
+                </label>
+                {% endfor %}
+              </fieldset>
+            </div>
+            <div class="g2">
+              <label class="field"><span>推理等级（从低到高，逗号分隔）</span>
+                <input name="reasoning_levels"
+                       value="{{ model_form.get('reasoning_levels') or (','.join(editing.reasoning_levels) if editing else '') }}"
+                       placeholder="如 low,medium,high">
+                <small>留痕字段（如 low,medium,high）</small>
+              </label>
+              <label class="field"><span>推理参数映射（JSON 对象，留痕字段）</span>
+                <textarea name="reasoning_param_map" rows="3"
+                          placeholder='如 {"high": {"reasoning_effort": "high"}}'>{{ model_form.get('reasoning_param_map') or (editing.reasoning_param_map if editing else '') }}</textarea>
+                <small>留痕字段；推理等级 → 该模型的请求参数映射</small>
+              </label>
+            </div>
+          </details>
+          <div class="llm-form-foot">
+            <label class="check">
+              <input type="checkbox" name="enabled" value="1"
+                {% if (model_form.get('enabled') if model_form else ('1' if (not editing or editing.enabled) else '')) == '1' %}checked{% endif %}>
+              启用该模型
+            </label>
+            <div class="actions">
+              <button type="submit" class="btn primary">保存</button>
+              {% if editing %}<a class="btn" href="{{ base }}?provider={{ selected.id }}">取消编辑</a>{% endif %}
+            </div>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header"><h2>测试连接</h2></div>
+      <div class="card-b">
+        <form method="post" action="{{ base }}/test" class="llm-test">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="provider_id" value="{{ selected.id }}">
+          <div class="llm-test-row">
+            <label class="field"><span>模型</span>
+              <select name="model_row_id">
+                {% for m in models %}{% if m.enabled %}
+                <option value="{{ m.id }}" {% if editing and editing.id == m.id %}selected{% endif %}>{{ m.model_id }}</option>
+                {% endif %}{% endfor %}
+              </select>
+            </label>
+            <button type="submit" class="btn">测试连接</button>
+          </div>
+        </form>
+        <p class="muted llm-test-note">对已保存的配置发送一条极小请求（先保存再测试；超时上限沿用 IIMS_LLM_TIMEOUT_SECONDS，默认 30 秒）。</p>
+      </div>
+    </section>
+  {% else %}
+    <section class="card">
+      <div class="card-header"><h2>供应商详情</h2></div>
+      <div class="card-b">
+        <p class="section-empty">从左侧选择一个供应商查看详情，或先添加一个供应商。</p>
+        <p class="muted">没有页面供应商时，AI 功能回落环境变量 IIMS_LLM_* 配置（零行为变化）。</p>
+      </div>
+    </section>
+  {% endif %}
+  </div>
+</div>
+{% endblock %}

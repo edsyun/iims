@@ -1,0 +1,338 @@
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{% block title %}主机 {{ asset.ip }} · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1 class="mono">主机 {{ asset.ip }}
+  {% if not asset.enabled %}<span class="tag tag-fail" style="vertical-align: middle; margin-left: 6px;">已停用</span>{% endif %}
+</h1>
+{# 停用标题必须由**页面自己**渲染：收藏的 / 直接粘贴的 URL 不经过列表页，
+   这里不说真话，用户就只能靠点进采集页才发现"少了一台"（用列表页同款灰字）。 #}
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
+
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+
+<section class="card">
+  <div class="card-header">
+    <h2>基本信息</h2>
+    {% if asset.enabled %}<span class="status-pill status-ok">启用</span>
+    {% else %}<span class="status-pill status-fail">已停用</span>{% endif %}
+  </div>
+  <table class="table compact">
+    <tbody>
+      <tr><th>类型</th><td>{{ asset.type }}</td></tr>
+      <tr><th>环境</th><td><span class="tag tag-muted">{{ asset.environment }}</span></td></tr>
+      <tr><th>备注</th><td>{{ asset.notes or '—' }}</td></tr>
+      <tr><th>项目内上次采集</th><td class="mono">{{ last_collected | format_datetime }}</td></tr>
+    </tbody>
+  </table>
+  <div class="card-actions">
+    {% if asset.enabled %}
+    <a class="btn primary" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/collect' }}">立即采集</a>
+    {% else %}
+    {# 停用主机不在采集范围内（采集页会把它滤掉）：给"怎么改回来"，而不是一个点了会落空的按钮。 #}
+    <span class="muted">该主机已停用，不在采集范围内；如需采集，请在
+      <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring' }}">列表页</a>勾选后点「启用所选」。</span>
+    {% endif %}
+    {% if can_edit %}
+    <a class="btn" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/' ~ asset.ip ~ '/edit' }}">编辑</a>
+    {# ⚠️ 确认文案绝不插值主机字段（存储型 XSS 面，同列表页的说明）。 #}
+    <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/' ~ asset.ip ~ '/delete' }}"
+          class="inline-form"
+          onsubmit="return confirm('确定删除该主机？它的全部历史指标会一并删除，且不可恢复。');">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn danger">删除</button>
+    </form>
+    {% endif %}
+  </div>
+</section>
+
+<section class="card">
+  <h2>SSH 凭据</h2>
+  <p>
+    生效来源：
+    {% if credential.source == 'override' %}<span class="status-pill status-ok">覆盖（本机）</span>
+    {% elif credential.source == 'project' %}<span class="status-pill status-warn">项目默认</span>
+    {# 项目默认也要渲染**生效 label**：不可读时必须与列表页一样说「密钥不可读」，不能只说"有"。 #}
+    · {% if credential.readable %}<span class="status-pill status-ok">{{ credential.label }}</span>{% else %}<span class="status-pill status-fail">{{ credential.label }}</span>{% endif %}
+    {# 部分字段坏掉但采集仍能跑：说清坏在哪，但不把整条判死（`_record_view` 的判据）。 #}
+    {% if credential.readable and credential.reason %}<span class="warn-text">（{{ credential.reason }}）</span>{% endif %}
+    {% else %}<span class="status-pill status-fail">未设置</span>{% endif %}
+    {% if credential.source != 'none' %}
+    · 用户名 <span class="mono">{{ credential.username }}</span>
+    · 密码 {% if credential.has_password %}<span class="status-pill status-ok">有</span>{% else %}<span class="status-pill">无</span>{% endif %}
+    · 私钥路径 {% if credential.has_key_path %}<span class="status-pill status-ok">有</span>{% else %}<span class="status-pill">无</span>{% endif %}
+    {# 端口：``port`` 是**生效端口**（覆盖生效时是本机端口，否则是项目级端口，v8 起可非 22）。 #}
+    · 端口 <span class="mono">{{ credential.port or 22 }}</span>
+    {% endif %}
+  </p>
+  <p class="muted">
+    本机覆盖：{% if credential.override_configured %}{{ credential.override_label }}{% if credential.override_readable and credential.override_reason %}<span class="warn-text">（{{ credential.override_reason }}）</span>{% endif %} · 端口 <span class="mono">{{ credential.override_port or 22 }}</span>{% else %}未覆盖（使用项目默认，端口 <span class="mono">{{ credential.port or 22 }}</span>）{% endif %}
+  </p>
+  {% if can_edit %}
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/' ~ asset.ip ~ '/credential' }}" class="form grid-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>SSH 用户名</span>
+      <input name="username" value="{{ credential.username }}" autocomplete="off" required></label>
+    <label class="field"><span>SSH 端口（留空 = 保留现有值；1-65535）</span>
+      {# 默认值三分支：有覆盖 → 覆盖里存的端口；没覆盖但项目级配了端口（v8 起可非 22）→
+         回显**项目级端口**；两者都没有 → 22。表单提交时浏览器总会带上这个值，所以要把项目级
+         端口回显出来——否则在项目级端口为 2222 的项目里新建覆盖会默认提交 22、把主机悄悄
+         拽回 22（原来这里硬写 22 是 v7 遗留，当时项目级端口还不存在）。 #}
+      <input type="number" name="port" min="1" max="65535" step="1"
+             value="{{ credential.override_port or credential.port or 22 }}" inputmode="numeric"
+             autocomplete="off"></label>
+    <label class="field"><span>SSH 密码（留空 = 不修改）</span>
+      <input type="password" name="password" value="" autocomplete="new-password"></label>
+    <label class="field"><span>服务端私钥路径（留空 = 不修改）</span>
+      <input type="password" name="key_path" value="" autocomplete="new-password"></label>
+    <label class="check" style="grid-column: 1 / -1;"><input type="checkbox" name="clear_password" value="1"> 清空本机覆盖里的密码</label>
+    <label class="check" style="grid-column: 1 / -1;"><input type="checkbox" name="clear_key_path" value="1"> 清空本机覆盖里的私钥路径</label>
+    <div class="actions" style="grid-column: 1 / -1;">
+      <button type="submit" name="action" value="save" class="btn primary">保存本机覆盖</button>
+      {# ⚠️ 确认文案绝不插值主机字段（存储型 XSS 面，同上方删除按钮的说明）。 #}
+      <button type="submit" name="action" value="clear" class="btn"
+              onclick="return confirm('清除本机覆盖后将回退到项目默认凭据，确定吗？');">清除本机覆盖</button>
+    </div>
+  </form>
+  <p class="muted">主机级覆盖优先于项目默认；只给需要不同账号或端口的机器配覆盖即可。</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>主机上报（Agent）</h2>
+  {# 令牌明文只在「刚生成」的那一次响应里有（`agent_command` 非空）；本卡片此后只显示结构事实。 #}
+  {% if agent.configured %}
+  <p>令牌：<span class="status-pill status-ok">已生成</span>
+    · 生成于 <span class="mono">{{ agent.created_at | format_datetime }}</span>
+    · 最近使用 <span class="mono">{{ agent.used_at | format_datetime }}</span>
+    {% if agent.version %}· agent 版本 <span class="mono">{{ agent.version }}</span>{% endif %}</p>
+  <p class="muted">最近心跳 <span class="mono">{{ agent.last_heartbeat | format_datetime }}</span>
+    · 最近上报 {% if agent.last_report %}<span class="mono">{{ agent.last_report | format_datetime }}</span>{% else %}从未{% endif %}
+    {% if agent.stale %}<span class="warn-text">（已逾期未上报）</span>{% endif %}</p>
+  {% if agent.pending %}<div class="alert warn"><p>已下发采集请求，等待主机上报（最迟 1 分钟）。</p></div>{% endif %}
+  {% if agent.last_error %}<div class="alert error">最近一次上报有问题：{{ agent.last_error }}</div>{% endif %}
+  {% else %}
+  <p class="muted">这台主机还没有上报令牌：生成后把安装命令拿到主机上执行，
+    该主机就会改成「上报」模式（服务端不再 SSH 连接它）。</p>
+  {% endif %}
+
+  {% if agent_command %}
+  {# `.alert` 是**横向** flex（左侧那颗圆点），所以正文必须整体包在 `.alert-body` 里：
+     直接并列放 <p> 与 .command-block 会被当成两个 flex 子项**并排**，命令块被挤成窄列、
+     长串看着就像"撑出卡片"。 #}
+  <div class="alert warn">
+    <div class="alert-body">
+      <p><strong>请立刻复制这行命令到主机上执行</strong>（刷新后不再显示；忘了就点「重新生成」）：</p>
+      {# 命令含 URL + 54 字符令牌，很长，所以**页面显示**的是折成两行的形态（行尾 `\` 续行，
+         POSIX sh 合法，两行一起粘进终端照样跑）；复制按钮的 `data-copy` 拿的是**单行**原文，
+         粘到单行输入框/文档里不会出岔子。`.command-block` 的 `overflow-wrap:anywhere`
+         兜底处理超长 URL。 #}
+      <div class="command-block">
+        <button type="button" class="btn sm copy-btn" data-copy="{{ agent_command }}">复制命令</button>
+        <pre class="mono">{{ agent_command_display or agent_command }}</pre>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if can_edit %}
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/' ~ asset.ip ~ '/agent-token' }}"
+        class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% if agent.configured %}
+    <button type="submit" name="action" value="generate" class="btn">重新生成（会作废旧令牌）</button>
+    <button type="submit" name="action" value="revoke" class="btn danger">吊销令牌并切回 SSH</button>
+    {% else %}
+    <button type="submit" name="action" value="generate" class="btn primary">生成上报令牌</button>
+    {% endif %}
+  </form>
+  <p class="muted">上报模式适合服务端 SSH 不到的主机：主机侧 agent 每分钟心跳领指令、
+    自己跑命令并把原始输出回传，数据与 SSH 采集落在同一张表里，报告与页面口径不变。
+    生成令牌会把该主机切到「上报」；吊销则切回 SSH（历史指标都保留）。</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>当前指标</h2>
+  {% if has_metrics %}
+  <table class="table compact">
+    <tbody>
+      {# 13 行由采集清单派生（标签与顺序都在 `COLLECTION_COMMANDS` 里）。
+         **拿不到的指标显示「—」**，不用 0 或假值冒充（AGENTS.md §4 第 3 条）。 #}
+      {% for item in metric_rows %}
+      <tr>
+        <th>{{ item.label }}</th>
+        <td class="mono {% if item.missing %}muted{% endif %}">
+          {% if item.multiline %}<pre class="mono">{{ item.display }}</pre>{% else %}{{ item.display }}{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">这台主机还没有指标数据（未采集）。</p>
+  {% endif %}
+</section>
+
+{% if has_metrics %}
+<section class="card">
+  <h2>趋势（最近 {{ days }} 天）</h2>
+  {% for item in trends %}
+  <h3>{{ item.label }}</h3>
+  {% if item.chart %}
+  {# 内联 SVG 手画折线：不引任何第三方图表库（也不引外部资源，报告要能离线看）。
+     缺值的点直接不参与画线，**不补 0**——否则"采集失败"看起来像"使用率 0%"。 #}
+  <div class="trend-chart">
+    <svg viewBox="0 0 600 120" width="100%" height="120" role="img"
+         aria-label="{{ item.label }} 趋势（{{ item.chart.count }} 个数据点）">
+      <polyline fill="none" style="stroke:var(--chart-line)" stroke-width="2"
+                points="{{ item.chart.points }}"></polyline>
+    </svg>
+  </div>
+  <p class="muted mono">最新 {{ item.chart.last }} · 最低 {{ item.chart.min }} · 最高 {{ item.chart.max }}
+    · 共 {{ item.chart.count }} 个数据点</p>
+  {% else %}
+  <p class="muted">数据点不足（少于 2 次采集），画不出趋势。</p>
+  {% endif %}
+  {% endfor %}
+
+  {# 「较窗口起点」= 窗口内最早/最新两个**有该指标**的点的差（设计 §2.1）。
+     只覆盖数值指标；文本指标不进这张表。起点为 0 时百分比无意义，只给绝对差。 #}
+  <h3>较窗口起点</h3>
+  {% if growth_rows %}
+  <table class="table compact" data-growth-table="1">
+    <thead>
+      <tr><th>指标</th><th>窗口起点</th><th>最新</th><th>绝对变化</th><th>变化率</th></tr>
+    </thead>
+    <tbody>
+      {% for row in growth_rows %}
+      <tr>
+        <td>{{ row.label }}</td>
+        <td class="mono">{{ row.first }}</td>
+        <td class="mono">{{ row.last }}</td>
+        {% if row.available %}
+        <td class="mono">{{ row.delta }}</td>
+        <td class="mono">
+          {% if row.percent %}{{ row.percent }}
+          {% else %}<span class="muted">起点为 0，算不出百分比</span>{% endif %}
+        </td>
+        {% else %}
+        {# 窗口内有 ≥2 次采集、但这个指标只有 1 个点（中途采集失败）：如实说数据不足，不拿 0 冒充起点。 #}
+        <td class="muted" colspan="2">数据不足（窗口内该指标少于 2 次采集）</td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted">
+    绝对变化 = 最新值 − 窗口起点值；下降按负数显示（不取绝对值，磁盘降下来是好事，要看得出来）。
+  </p>
+  {% else %}
+  <p class="muted">数据不足（窗口内少于 2 次采集），算不出「较窗口起点」的变化。</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>历史快照（{{ total_snapshots }} 次采集 · 第 {{ page }}/{{ pages }} 页）</h2>
+  {% if snapshots %}
+  <table class="table compact">
+    <thead>
+      <tr>
+        <th>采集时间</th>
+        {% for column in numeric_columns %}<th>{{ column.label }}</th>{% endfor %}
+        <th>文本指标</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in snapshots %}
+      <tr>
+        <td class="mono">{{ row.at | format_datetime }}<br><span class="muted">{{ row.relative }}</span></td>
+        {% for value in row.numbers %}<td class="mono">{{ value }}</td>{% endfor %}
+        <td class="muted">
+          {% for name, text in row.texts.items() %}<div class="mono">{{ text }}</div>{% endfor %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if pages > 1 %}
+  <p class="pager">
+    {% if page > 1 %}<a href="?days={{ days }}&page_size={{ page_size }}&page={{ page - 1 }}">← 上一页</a>{% endif %}
+    <span class="muted">第 {{ page }} / {{ pages }} 页</span>
+    {% if page < pages %}<a href="?days={{ days }}&page_size={{ page_size }}&page={{ page + 1 }}">下一页 →</a>{% endif %}
+    <label class="muted">每页
+      <select onchange="window.location='?days=' + {{ days | tojson }} + '&page_size=' + this.value + '&page=1'">
+        <option value="20"{% if page_size == 20 %} selected{% endif %}>20</option>
+        <option value="50"{% if page_size == 50 %} selected{% endif %}>50</option>
+        <option value="100"{% if page_size == 100 %} selected{% endif %}>100</option>
+      </select>
+    </label>
+  </p>
+  {% endif %}
+  <p class="muted">
+    窗口：<a href="?days=7">7 天</a> · <a href="?days=30">30 天</a>
+    {% if days not in (7, 30) %}（当前 {{ days }} 天）{% endif %}
+  </p>
+  {% else %}
+  <p class="muted">这个时间窗口内没有采集记录。</p>
+  {% endif %}
+</section>
+{% endif %}
+
+{# 「复制命令」按钮：agent_token 卡片的明文命令只在这一个响应里出现一次，给用户一个比
+   手动框选省事的入口。优先 `navigator.clipboard`，HTTPS / 主流浏览器全支持；非安全上下文
+   （如裸 HTTP 部署）或老浏览器回退到临时 textarea + execCommand；两者都失败则按钮文案
+   短暂变"复制失败"，**绝不动 DOM 外的明文**（命令仍以原貌显示在 <pre> 里可手动框选）。
+   这里的 JS **不会**进预览 iframe —— iframe 沙箱不带 `allow-scripts`（AGENTS.md §3），预览时
+   按钮就是普通按钮，不影响"复制命令"这个文字的可读性。 #}
+{% if agent_command %}
+<script>
+(function () {
+  function fallbackCopy(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "absolute";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  }
+  function flash(btn, label) {
+    var prev = btn.dataset.label || btn.textContent;
+    btn.dataset.label = prev;
+    btn.textContent = label;
+    btn.disabled = true;
+    setTimeout(function () {
+      btn.textContent = prev;
+      btn.disabled = false;
+    }, 1600);
+  }
+  function copyText(btn, text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(
+        function () { flash(btn, "已复制"); },
+        function () {
+          if (fallbackCopy(text)) flash(btn, "已复制");
+          else flash(btn, "复制失败");
+        }
+      );
+      return;
+    }
+    if (fallbackCopy(text)) flash(btn, "已复制");
+    else flash(btn, "复制失败");
+  }
+  document.querySelectorAll(".copy-btn[data-copy]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var text = btn.getAttribute("data-copy") || "";
+      if (!text) { flash(btn, "复制失败"); return; }
+      copyText(btn, text);
+    });
+  });
+})();
+</script>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,164 @@
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{% block title %}应用巡检 · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>应用巡检</h1>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
+
+<section class="card">
+  <div class="card-header">
+    <h2>检查项</h2>
+    {% if total %}<span class="tag tag-muted">{{ total }} 个</span>{% endif %}
+  </div>
+  {% if groups %}
+  {# 批量工具栏：**已选计数 + 批量动作**放在表格上方。原先动作在表格底部，行数一多就要
+     先滚到底才能操作；与告警页（alerts.html）的 ``.batch-bar`` 同形，降低学习成本。
+     按钮不写 ``disabled``（无 JS 时仍可用）；``data-batch-op`` 只给页面脚本当选择器，
+     真正的动作仍由 ``name="op"`` + ``form="batch-form"`` 提交，服务端闭集合校验不变。 #}
+  {% if can_edit %}
+  <div class="batch-bar" id="batch-bar">
+    <span class="muted" aria-live="polite">已选 <b id="selectedCount">0</b> 条</span>
+    <button type="submit" form="batch-form" name="op" value="enable" class="btn" data-batch-op>启用所选</button>
+    <button type="submit" form="batch-form" name="op" value="disable" class="btn" data-batch-op>停用所选</button>
+    <button type="submit" form="batch-form" name="op" value="link_on" class="btn" data-batch-op>切为链路通口径</button>
+    <button type="submit" form="batch-form" name="op" value="link_off" class="btn" data-batch-op>切回 2xx 口径</button>
+    <button type="submit" form="batch-form" name="op" value="delete" class="btn danger" data-batch-op
+            onclick="return confirm('确定删除所选检查项？该操作不可恢复。');">删除所选</button>
+  </div>
+  {% endif %}
+  {# 分组行：``class="group-row"`` + ``data-group-row="1"`` 是**只读标记**——它只有一个
+     colspan 的 <th scope="colgroup">（里面是 .tag 分组名），没有任何 input / 链接 / 按钮，
+     所以结构上不可能被批量选中（对齐桌面端"分组行不可选中"）。checkbox 只出现在数据行。 #}
+  <div class="tbl-wrap">
+  <table class="table">
+    <thead>
+      <tr>
+        {# 表头全选：只给有编辑权的用户；``id="checkAll"`` 不挂 name，因此不会被批量表单提交。
+           ``checked`` / ``indeterminate`` 由页面末尾的固定脚本按实际勾选数维护。 #}
+        <th class="col-check">{% if can_edit %}<input type="checkbox" id="checkAll" aria-label="全选本页">{% endif %}</th>
+        <th>名称</th>
+        <th>URL</th>
+        <th>期望状态</th>
+        <th>超时</th>
+        <th>跳过证书校验</th>
+        <th>状态</th>
+        <th class="col-actions">操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for group in groups %}
+      <tr class="group-row" data-group-row="1" data-system="{{ group.system }}">
+        <th colspan="8" scope="colgroup">
+          <span class="tag">{{ group.system }}</span>
+          <span class="muted">（{{ group.rows | length }} 项）</span>
+        </th>
+      </tr>
+      {% for row in group.rows %}
+      <tr data-target-id="{{ row.id }}" data-system="{{ row.system }}">
+        <td class="col-check">
+          {# checkbox 用 ``form="batch-form"`` 关联到表格**外面**的批量表单：它自己没有
+             被任何 <form> 包住，所以表格里的行内删除表单都是**顶层**表单（无嵌套）。 #}
+          {% if can_edit %}<input type="checkbox" name="target_id" value="{{ row.id }}"
+                 form="batch-form" aria-label="选择 {{ row.name }}">{% endif %}
+        </td>
+        <td class="target-name">{{ row.name }}</td>
+        <td class="mono">{{ row.url }}</td>
+        <td class="expected-status">{{ row.expected_label }}</td>
+        <td class="mono">{{ row.timeout_label }} 秒</td>
+        <td>{% if row.skip_verify %}<span class="warn-text">跳过</span>{% else %}<span class="muted">校验</span>{% endif %}</td>
+        <td>{% if row.enabled %}<span class="status-pill status-ok">启用</span>{% else %}<span class="status-pill status-fail">停用</span>{% endif %}</td>
+        <td>
+          {% if can_edit %}
+          <div class="actions">
+            <a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/targets/' ~ row.id ~ '/edit' }}">编辑</a>
+            {# ⚠️ 确认文案**绝不插值**：检查项名称同样是不受信的自由文本；一旦插进
+               onsubmit 的 JS 字符串实参，就是 Task 10 评审实测复现过的存储型 XSS →
+               超管提权（读走 CSRF token 外发）。名称在同行第一列照常显示，可读性不丢。 #}
+            <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/targets/' ~ row.id ~ '/delete' }}"
+                  class="inline-form"
+                  onsubmit="return confirm('确定删除该检查项？该操作不可恢复。');">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="linklike danger">删除</button>
+            </form>
+          </div>
+          {% else %}—{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {# ⚠️ 批量表单**只放 CSRF 隐藏域**，且与 <table> **平级**——绝不包住整张表。表格里每一行
+     都有自己的删除 <form>，外层再套一个 <form> 就是**嵌套表单**：HTML5 解析器的
+     "form element pointer" 规则遇到内层 <form> 起始标签就忽略它（parse error），随后
+     第一个 </form> 因作用域规则（<td> 挡住了 form 的 in-scope 判断）把指针置空 ⇒
+     **第一行**删除按钮的 form owner 变成这个批量表单。真浏览器（Chromium）实测症状：
+     `deleteButtons[0].form.action == /projects/<slug>/targets/batch`、`onsubmit == null`
+     ⇒ 点第一行「删除」不弹确认框、POST 到 /batch 且没有 op ⇒ 检查项**删不掉**。
+     修法：行 checkbox 与工具栏按钮都用 `form="batch-form"` 关联（带 form 属性的提交按钮
+     会把自己的 name/value 一并提交）。
+     回归护栏：tests/test_server_web_nested_forms.py::test_no_page_nests_forms。 #}
+  <form id="batch-form" method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/targets/batch' }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  </form>
+  {% if can_edit %}
+  {# 批量选择联动：表头全选 / 半选态 / 已选计数 / 无选择时禁用批量按钮 / Shift 连选。
+     本段脚本**零 Jinja 插值**（XSS 守卫口径：任何插值都可能成为注入点），只按固定
+     选择器操作 DOM。无 JS 时按钮保持可用，退化为"逐行勾选 + 直接提交"的旧行为。 #}
+  <script>
+  (function () {
+    var checkAll = document.getElementById("checkAll");
+    var countEl = document.getElementById("selectedCount");
+    var boxes = Array.prototype.slice.call(
+      document.querySelectorAll('input[name="target_id"][form="batch-form"]')
+    );
+    var buttons = Array.prototype.slice.call(document.querySelectorAll("[data-batch-op]"));
+    if (!checkAll || boxes.length === 0) return;
+
+    // Shift 连选的锚点：上一次点击的行下标（-1 = 尚未建立）
+    var anchor = -1;
+
+    function sync() {
+      var n = 0;
+      for (var i = 0; i < boxes.length; i += 1) if (boxes[i].checked) n += 1;
+      if (countEl) countEl.textContent = String(n);
+      for (var j = 0; j < buttons.length; j += 1) buttons[j].disabled = n === 0;
+      checkAll.checked = n === boxes.length;
+      checkAll.indeterminate = n > 0 && n < boxes.length;
+    }
+
+    checkAll.addEventListener("change", function () {
+      for (var i = 0; i < boxes.length; i += 1) boxes[i].checked = checkAll.checked;
+      anchor = -1;
+      sync();
+    });
+
+    boxes.forEach(function (box, index) {
+      box.addEventListener("click", function (event) {
+        if (event.shiftKey && anchor >= 0 && anchor !== index) {
+          var start = Math.min(anchor, index);
+          var end = Math.max(anchor, index);
+          for (var i = start; i <= end; i += 1) boxes[i].checked = box.checked;
+        }
+        anchor = index;
+        sync();
+      });
+    });
+
+    sync();
+  })();
+  </script>
+  {% endif %}
+  {% else %}
+  <p class="muted">还没有检查项。</p>
+  {% endif %}
+  {% if can_edit %}
+  <div class="card-actions">
+    <a class="btn primary" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/targets/new' }}">+ 新建检查项</a>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

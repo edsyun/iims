@@ -1,0 +1,203 @@
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{% block content %}
+<h1>结构对比 · {{ project.name }}</h1>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=(request.url.path if request is defined else ''), enabled_modules=project.enabled_modules) }}
+
+{# ---------- 区块 1：选库 + 开关 + 开始对比 ---------- #}
+<section class="card">
+  <h2>选库 & 忽略项</h2>
+  <form method="get" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/db-tools/compare' }}" id="compare-form" class="form">
+    <div class="field">
+      <span>基准库（源）</span>
+      <div class="actions">
+        <select name="source_instance" onchange="reloadDatabases(this)">
+          <option value="">— 选实例 —</option>
+          {% for item in instances %}
+          <option value="{{ item.id }}" {% if values.source_instance == item.id %}selected{% endif %}>{{ item.name }}</option>
+          {% endfor %}
+        </select>
+        <select name="source_db">
+          <option value="">— 选库 —</option>
+          {% for name in databases.get(values.source_instance, []) %}
+          <option value="{{ name }}" {% if values.source_db == name %}selected{% endif %}>{{ name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+    <div class="field">
+      <span>待改库（目标）</span>
+      <div class="actions">
+        <select name="target_instance" onchange="reloadDatabases(this)">
+          <option value="">— 选实例 —</option>
+          {% for item in instances %}
+          <option value="{{ item.id }}" {% if values.target_instance == item.id %}selected{% endif %}>{{ item.name }}</option>
+          {% endfor %}
+        </select>
+        <select name="target_db">
+          <option value="">— 选库 —</option>
+          {% for name in databases.get(values.target_instance, []) %}
+          <option value="{{ name }}" {% if values.target_db == name %}selected{% endif %}>{{ name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+    <div class="field">
+      <span>忽略</span>
+      <div class="actions">
+        <label class="check"><input type="checkbox" name="ignore_comments" value="1" {% if values.ignore_comments == "1" %}checked{% endif %}> 表与列注释</label>
+        <label class="check"><input type="checkbox" name="ignore_auto_increment" value="1" {% if values.ignore_auto_increment == "1" %}checked{% endif %}> AUTO_INCREMENT 起点</label>
+        <label class="check"><input type="checkbox" name="ignore_charset" value="1" {% if values.ignore_charset == "1" %}checked{% endif %}> 字符集与排序规则</label>
+      </div>
+    </div>
+    <div class="card-actions" style="border-top: 0; padding-top: 0;">
+      <button type="submit" formaction="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/db-tools' }}" class="btn">刷新库列表</button>
+      <button type="submit" class="btn primary">开始对比</button>
+    </div>
+  </form>
+</section>
+
+{# 改实例时**就地**换掉同一行的库下拉（spec §7.1 的 `.../db-tools/databases` JSON 接口）；
+   任何一步失败（网络/404/`ok=false`）都回退成整页 GET——也就是下面那个「刷新库列表」按钮，
+   所以**没有 JS 也完全能用**（服务端会把下拉填好）。 #}
+<script>
+function reloadDatabases(select) {
+  var form = select.form;
+  var target = form.querySelector('select[name="' + select.name.replace('_instance', '_db') + '"]');
+  var fallback = function () {
+    form.querySelector('button[formaction$="/db-tools"]').click();
+  };
+  if (!target) { return; }
+  target.value = "";
+  if (!select.value) { return; }
+  fetch('{{ (context_path or "") + "/projects/" ~ project.slug ~ "/db-tools/databases?instance=" }}' + encodeURIComponent(select.value),
+        {headers: {'Accept': 'application/json'}})
+    .then(function (response) { return response.ok ? response.json() : null; })
+    .then(function (data) {
+      if (!data || !data.ok) { fallback(); return; }
+      data.databases.forEach(function (name) {
+        var option = document.createElement('option');
+        option.value = name;
+        option.textContent = name;
+        target.appendChild(option);
+      });
+    })
+    .catch(fallback);
+}
+</script>
+
+{% if result %}
+{# ---------- 结果 ---------- #}
+<section class="card">
+  <div class="card-header">
+    <h2>把「{{ result.target_db }}」改成「{{ result.source_db }}」的样子</h2>
+    <span class="tag tag-muted">{{ result.diff.counts.tables_changed }} 张表有差异</span>
+  </div>
+  <ul class="stats">
+    <li><span class="num">{{ result.diff.counts.tables_scanned }}</span><span class="label">扫描表</span></li>
+    <li><span class="num">{{ result.diff.counts.tables_changed }}</span><span class="label">有差异</span></li>
+    <li><span class="num">{{ result.diff.counts.tables_created }}</span><span class="label">待新建</span></li>
+    <li><span class="num">{{ result.diff.counts.tables_only_in_target }}</span><span class="label">待改库独有</span></li>
+    <li><span class="num">{{ result.diff.counts.manual }}</span><span class="label">需人工处理</span></li>
+    <li><span class="num">{{ result.diff.counts.ignored }}</span><span class="label">已忽略</span></li>
+  </ul>
+
+  {% for note in result.diff.notes %}<div class="alert warn"><p>{{ note }}</p></div>{% endfor %}
+
+  {% if result.diff.only_in_source %}
+  <h3>仅基准库有（将生成 CREATE TABLE）</h3>
+  <ul class="muted">{% for name in result.diff.only_in_source %}<li class="mono">{{ name }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if result.diff.only_in_target %}
+  <h3>仅待改库有（不生成 DROP）</h3>
+  <ul class="muted">{% for name in result.diff.only_in_target %}<li class="mono">{{ name }}</li>{% endfor %}</ul>
+  {% endif %}
+
+  <h3>逐表差异</h3>
+  {% for table in result.diff.changed %}
+  <details class="slow-rest">
+    <summary>{{ table.name }}</summary>
+    <ul class="muted">
+      {% for change in table.option_changes %}
+      <li>表选项 {{ change.field }}：{{ change.source }} → {{ change.target }}</li>
+      {% endfor %}
+      {% for column in table.column_diffs %}
+      <li>列 {{ column.name }} {% if column.kind == "added" %}（新增）{% endif %}
+        {% for change in column.changes %}{{ change.field }}：{{ change.source }} → {{ change.target }}；{% endfor %}
+      </li>
+      {% endfor %}
+      {% for index in table.index_diffs %}
+      <li>索引 {{ index.name }}（{{ index.kind }}）{% for change in index.changes %}{{ change.field }}：{{ change.source }} → {{ change.target }}；{% endfor %}</li>
+      {% endfor %}
+      {% for fk in table.fk_diffs %}
+      <li>外键 {{ fk.name }}（{{ fk.kind }}）{% for change in fk.changes %}{{ change.field }}：{{ change.source }} → {{ change.target }}；{% endfor %}</li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% endfor %}
+
+  <h3>需人工处理 {{ result.diff.counts.manual }} 项</h3>
+  {% if result.diff.manual %}
+  <ul class="muted">
+    {% for item in result.diff.manual %}
+    <li>[{{ manual_labels.get(item.kind, item.kind) }}] {{ item.table or "（库级）" }}：{{ item.detail }}</li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="muted">无。</p>{% endif %}
+
+  {% if result.diff.ignored %}
+  <details class="slow-rest">
+    <summary>已忽略 {{ result.diff.counts.ignored }} 项（未生成语句）</summary>
+    <ul class="muted">
+      {% for item in result.diff.ignored %}
+      <li>{{ item.where }} {{ item.field }}：{{ item.source }} → {{ item.target }}</li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+
+  <h3>变更脚本预览</h3>
+  <pre class="trend-chart mono" style="white-space: pre-wrap; word-break: break-all;">{{ result.script }}</pre>
+
+  {% if can_edit %}
+  <form method="post" action="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/db-tools/scripts' }}" class="card-actions" style="border-top: 0; padding-top: 0;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% for key, value in values.items() %}
+    <input type="hidden" name="{{ key }}" value="{{ value }}">
+    {% endfor %}
+    <button type="submit" class="btn primary">保存到报告目录</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+
+{# ---------- 区块 2：已保存的变更脚本 ---------- #}
+<section class="card">
+  <div class="card-header">
+    <h2>已保存的变更脚本</h2>
+    {% if scripts %}<span class="tag tag-muted">{{ scripts | length }} 个</span>{% endif %}
+  </div>
+  {% if scripts %}
+  <div class="tbl-wrap">
+  <table class="table compact">
+    <thead>
+      <tr><th>文件名</th><th>大小</th><th class="col-actions">操作</th></tr>
+    </thead>
+    <tbody>
+      {% for item in scripts %}
+      <tr>
+        <td class="mono">{{ item.name }}</td>
+        <td class="muted">{{ item.size_kb }} KB</td>
+        <td><a href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/db-tools/scripts/' ~ item.name }}">下载</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">还没有保存过变更脚本。</p>
+  {% endif %}
+</section>
+{% endblock %}
