@@ -47,6 +47,7 @@ __all__ = [
     "password_policy_errors",
     "make_password_record",
     "decoy_password_derivation",
+    "reset_decoy_record_cache",
     "authenticate",
     "authenticate_password",
     "generate_master_key",
@@ -75,6 +76,19 @@ def _dummy_record() -> dict:
     缓存的只是**记录**；每次 ``verify_password_record`` 仍会真跑一遍派生，等时代价就在这里。
     """
     return core_auth.make_password_record("not-a-real-password", salt=b"\x00" * 16)
+
+
+def reset_decoy_record_cache() -> None:
+    """作废假记录缓存：下次陪跑按**当时**的密码强度重建。
+
+    ``_dummy_record`` 里固化的 PBKDF2 迭代数是**首建时** ``core_auth.ITERATIONS``
+    的现值；之后哪怕强度档位上调（现在改 ``ITERATIONS`` 常量、将来若改为 settings
+    驱动的 ``password_*`` 策略），缓存也不会跟着变——"用户不存在"的陪跑代价就会
+    与真实密码校验失衡，计时侧信道又回来了。密码策略相关的 settings 写入口
+    （``dao/settings.set``，键名 ``password_`` 前缀）调用这里作废缓存；测试里
+    monkeypatch ``ITERATIONS`` 模拟强度变更也走同一条入口。
+    """
+    _dummy_record.cache_clear()
 
 
 class AuthError(Exception):
