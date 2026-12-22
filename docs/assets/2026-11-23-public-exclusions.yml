@@ -5,11 +5,18 @@
 # 2026-12-21 过程稿整体归档：docs/plans/、docs/prompts/、docs/poc/ 三目录已撤销并
 # 迁入 docs/_archive/2026-12-21-process/{plans,prompts,poc}/，整目录排除项随之收敛为
 # docs/_archive/（其下含归档过程稿，边界不放宽）。
-version: "2026-12-21"
+# 2026-12-22 .env.dfr 凭据处置（主人已拍板）后收紧：v2.0.2 发布锚点树（efd38658）曾含
+# 根目录 .env.dfr，新增模式排除段，任何 .env 类文件一律不进公开 orphan 分支。
+version: "2026-12-22"
 
 # 整目录排除：内部工作区与历史归档，开源开发者不需要也不应看到
 exclude_dirs:
   - docs/_archive/    # 历史归档（含 2026-12-21-process/ 的 plans 过程稿 / prompts 提示词 / poc PoC 证据，含内网信息）
+
+# 模式排除：任何 .env 类文件（2026-12-22 新增，凭据防线；fnmatch/glob 口径，相对路径）
+exclude_patterns:
+  - ".env*"       # 仓库根：.env / .env.local / .env.dfr 等
+  - "**/.env*"    # 任意子目录层级（gitignore 口径；fnmatch 下与上条互补，冗余无妨）
 
 # 逐文件排除：无（第二批脱敏已把原 20 个文件全部转入公开保留；
 # 明细见 docs/_archive/2026-12-21-process/plans/2026-11-23-desensitize-execution-report.md §第二批）

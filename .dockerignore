@@ -19,6 +19,9 @@
 !docker-entrypoint.sh
 
 # ---- 第三步：放行目录内的卫生排除（在 ! 放行之后追加，防止缓存与本地产物进上下文）----
+# 2026-12-22 .env.dfr 事件收紧：白名单已排除仓库根的 .env 类文件，但 !iims_server 放行后
+# 源码目录内部若出现 .env 类文件仍会进上下文，此处显式兜底（口径同 docs/assets/2026-11-23-public-exclusions.yml）
+**/.env*
 # pip install 不需要缓存与编译产物
 **/__pycache__
 **/*.py[cod]
