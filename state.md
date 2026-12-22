@@ -3,14 +3,15 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
-## 当前工作树交接 · 2026-12-22（Issue #6 B8：已核验邮箱登录，待推送/开 PR）
+## 当前工作树交接 · 2026-12-22（Issue #6 B8：已核验邮箱登录，PR #14 待评审）
 
 - **分支 / 基线**：`feat/email-login`，按任务指定基于 `origin/develop` @`1e312343`；执行期间远端 develop 前进到 `05abb5df`（A2 合并），本分支保持任务起点，PR 以当前 develop 为 base。
-- **HEAD / 远端**：`1e312343`（`origin/develop` = `05abb5df`；自动同步于 2026-12-22 20:42）
+- **HEAD / 远端**：`f38409ee`（`origin/develop` = `05abb5df`；自动同步于 2026-12-22 20:43）
 - **实现**：`auth.authenticate_password` 先用户名精确匹配；未命中且输入含 `@` 时经 `users_dao.get_by_email` 规范化匹配「启用中 + 邮箱已核验」账号。未命中 / 未核验 / 停用走原统一失败 + 一次 PBKDF2 陪跑；邮箱命中密码错走原失败计数。登录页 label 改「用户名或邮箱」；无 schema 迁移，未动 A3 待修的停用提前返回与 `_dummy_record` 缓存。
 - **测试**：新增 `tests/test_server_email_login.py` 4 例 + `test_server_auth.py` 4 例 + `test_server_mfa.py` 1 例；受影响定向合集 152 passed。全量（`python3 -m pytest -q tests/ --ignore=tests/browser`）：任务基线 `1e312343` = 4266 passed / 16 failed / 2 warnings，本分支 = 4275 passed / 16 failed / 2 warnings，失败清单相同（含本机 `test_version` 元数据噪声）；`scripts/check_doc_links.py` 通过。
 - **文档**：用户手册登录节、AGENTS 登录口径、密码重置设计 §2 与生成的 `user-manual.html` 已同步。
-- **下一步**：提交、推送 `feat/email-login` 到 GitHub 并开 base=develop 的 PR；不合并、不 approve。PR 审查需重点看邮箱兜底的枚举/计时口径与 A3 合入后的计时护栏衔接。
+- **推送 / PR**：功能提交 `f38409ee` 已推到 `github/feat/email-login`，PR [edsyun/iims#14](https://github.com/edsyun/iims/pull/14)（base=`develop`）已创建。
+- **下一步**：等待 PR #14 评审；不合并、不 approve。审查需重点看邮箱兜底的枚举/计时口径与 A3 合入后的计时护栏衔接。
 
 ## 上一轮交接 · 2026-12-21（docs 过程稿归档 + 全量代码评审，已提交分支）
 
@@ -658,7 +659,7 @@
 
 以下为原交接历史，不代表上述工作树的实时状态。
 
-- **最后更新**：2026-12-22 17:43（自动）
+- **最后更新**：2026-12-22 20:43（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
 - **HEAD / 远端**：`2fb15642`（`origin/develop` = `e113ae35`；自动同步于 2026-12-22 17:43）
 - **工作区**：有未提交改动（CI 提速 + 镜像架构分工文档对齐 + CI 新增 docker-build-push job + Forgejo secrets 配置；两个 Dockerfile 的底座改动也在其中）。另：用户手册已按 v2.0.1 实机重写为 v4.0（`docs/user-guide/user-manual.md`，23 张新截图在 `assets/`）。
