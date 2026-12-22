@@ -1,7 +1,7 @@
 # iims_server/web/routes_api_stats.py
 """接口调用分析看板（项目级）：每日接口调用排名（频次 / 平均响应时间 / P95 / 失败信号）。
 
-## 数据链路（docs/prompts/2026-11-17-api-call-stats-prompt.md，生产已验证口径）
+## 数据链路（docs/_archive/2026-12-21-process/prompts/2026-11-17-api-call-stats-prompt.md，生产已验证口径）
 
 ```
 Doris demo_db.log_record 的 Call API 行

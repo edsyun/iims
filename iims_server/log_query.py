@@ -267,7 +267,7 @@ LIMIT %(limit)s
 # ---------------------------------------------------------------- nginx 入口看板
 #
 # 2026-11-14 新增：`log_ngx_access`（OpenResty 入口访问日志，动态分区表，列见
-# docs/plans/2026-11-14-openresty-access-dashboard-planning.md §4）。
+# docs/_archive/2026-12-21-process/plans/2026-11-14-openresty-access-dashboard-planning.md §4）。
 # 三条硬口径，与 core.log_view 的 ngx 装配段一致：
 # 1. 每条查询都带 `gen_day = %(gen_day)s`（单分区裁剪，guard 的 gen_day_required 默认开）
 #    + 时间段静态过滤段 `_NGX_TIME_FILTER_SQL`（2026-11-20，参数恒在、默认全天边界）；
@@ -353,7 +353,7 @@ LIMIT 1
 )
 
 # —— 接口调用分析（2026-11-17）：log_record 的 Call API 行聚合，夜间跑批入库用（不缓存）。
-#    口径与正则已用生产 GEN_DAY=20261116 全天数据验证（docs/prompts/2026-11-17-api-call-stats-prompt.md）。
+#    口径与正则已用生产 GEN_DAY=20261116 全天数据验证（docs/_archive/2026-12-21-process/prompts/2026-11-17-api-call-stats-prompt.md）。
 #    日志模板：[--<trace>--]-Call API:[<路径>]-[<方法>]-[{参数JSON}]-[<N>ms]-[{响应JSON}]
 #    （LOGGER_CLASS=cn.example.log.LogAspect，全 INFO 级）。
 #    接口路径 / 耗时 / 响应码都没有独立列，全部从 CONTENT 正则提取；正则必须 raw string +

@@ -2,7 +2,7 @@
 
 - 日期：2026-11-20
 - 状态：**设计稿（已拍板待实施）**——上游规划稿
-  [`docs/plans/2026-11-20-unified-ops-portal-planning.md`](../plans/2026-11-20-unified-ops-portal-planning.md)
+  [`docs/_archive/2026-12-21-process/plans/2026-11-20-unified-ops-portal-planning.md`](../_archive/2026-12-21-process/plans/2026-11-20-unified-ops-portal-planning.md)
   的 D1-D9 已于 2026-11-20 按推荐档拍板（含两个补充口径：公司无既有 IdP 需自建；新仓库独立项目）。
 - 依据文件（行号出自 2026-11-20 工作树，实施前重验）：认证 `iims_server/web/routes_auth.py`、
   会话 `iims_server/dao/sessions.py`、双认证 `iims_server/web/deps.py:134`、

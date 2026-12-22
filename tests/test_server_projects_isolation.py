@@ -1007,7 +1007,7 @@ def test_outsider_and_nonexistent_project_responses_are_byte_identical(
 
 #: 第 4 条要遍历的页面：``(label, 路由模板)``。**模板**里用 ``{slug}`` / ``{target_id}`` /
 #: ``{instance_id}`` / ``{token}`` 占位，真实 URL 由 :func:`_all_get_pages` 填（URL 需要
-#: 真实 slug/id/token，无法全自动生成）。**共 53 条**（末尾计数断言钉总数）：home 3 +
+#: 真实 slug/id/token，无法全自动生成）。**共 66 条**（末尾计数断言钉总数）：home 3 +
 #: admin 3 + bundle 2 + projects 2 + targets 3 + instances 3 + 主机监控 8（含报告下载）+
 #: S3 巡检轮次 1 + S5 历史报告 2 + 报告预览 4 + 工具/慢 SQL/告警/趋势/Flink/RocketMQ/
 #: K8s/CMDB/日志监控 等只读页，逐项见下方分组注释（``/login`` 走下面的豁免表，见那里理由）。
@@ -1038,6 +1038,10 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("reauth", "/reauth"),
     # 系统设置-模型设置（迁移 0038）：全局页，MANAGE_SETTINGS 守卫（secret_world 是超管）。
     ("llm_settings", "/settings/llm"),
+    # 系统设置-邮件通道（迁移 0049）：全局页，MANAGE_SETTINGS 守卫（超管可访问）。
+    # 页面只有 host/port 等配置回显与「已设置」布尔，密码明文与密文都不进上下文，
+    # 但仍要进"响应体不含秘密"扫描（与 llm_settings 同一登记理由）。
+    ("system_smtp", "/settings/system-smtp"),
     ("bundle_import", "/projects/import"),
     ("bundle_preview", "/projects/import/{token}"),
     # S5 主机监控：列表 / 采集 / 新增 / 详情 / 编辑 / 对比。**必须登记**——第 4 条的"响应体不含秘密"
@@ -1219,6 +1223,27 @@ _PAGE_SCAN_EXCEPTIONS = {
         "否则用户被钉死在改不了密码的循环里（见 ``deps.get_current_user`` 的两个出口）。"
         "改密语义由 ``tests/test_server_mfa.py`` 与 ``tests/test_server_auth.py`` 覆盖。"
     ),
+    "/email/verify": (
+        "邮箱核验确认页（迁移 0049 D3）：**匿名可达**的邮件链接消费端（点开链接的用户"
+        "多半不在会话里），页面上只有一次性令牌的确认表单与结果文案，"
+        "没有任何项目/检查项上下文——密文扫描对它没有意义，与 /login 同属匿名面。"
+        "**显式登记**：页面契约（匿名 200 / 统一失败文案 / no-store + no-referrer 响应头）"
+        "由 ``tests/test_server_email_binding.py`` 专门钉住。"
+    ),
+    "/forgot-password": (
+        "忘记密码申请页（迁移 0049 D4）：**匿名可达**（登录页「忘记密码？」的落点），"
+        "页面上只有一个邮箱输入框与统一结果文案——响应是防枚举承重墙（命中资格与否"
+        "文案逐字节一致），没有项目/检查项上下文，密文扫描对它没有意义，与 /login "
+        "同属匿名面。**显式登记**：页面契约（统一文案 / 限流 / 冷却 / 陪跑哈希）"
+        "由 ``tests/test_server_password_reset.py`` 专门钉住。"
+    ),
+    "/reset-password": (
+        "设置新密码页（迁移 0049 D4）：**匿名可达**的邮件链接消费端，页面上只有"
+        "两个密码输入框与结果文案（成功/失败），没有项目/检查项上下文——密文扫描"
+        "对它没有意义，与 /login 同属匿名面。URL 带令牌明文，响应显式 no-store + "
+        "no-referrer。**显式登记**：页面契约（GET 不消费 / 统一失败页 / 会话与 "
+        "API Token 全吊销）由 ``tests/test_server_password_reset.py`` 专门钉住。"
+    ),
 }
 
 
@@ -1305,6 +1330,13 @@ def test_page_scan_list_covers_every_rendering_get_route():
         _canonical_route("/login/step-up"),
         _canonical_route("/login/step-up/bind"),
         _canonical_route("/login/step-up/password"),
+        # 邮件令牌驱动（迁移 0049）：匿名确认页（D3）、忘记密码申请页与设置新密码页
+        # （D4）。系统邮件通道设置页（D2）**不在豁免表**——它在 _PAGE_TEMPLATES 扫描
+        # 清单里（第二轮复核 L3：清单 + 豁免双登记会让豁免条目不豁免任何东西，
+        # 稀释"清单即权威"的不变量）。
+        _canonical_route("/email/verify"),
+        _canonical_route("/forgot-password"),
+        _canonical_route("/reset-password"),
     }, (
         "豁免集合变了：新增/删除豁免必须同时改这条断言与它的理由（防止悄悄扩大豁免面）"
     )
@@ -1361,7 +1393,7 @@ def test_no_response_body_ever_contains_a_secret(
     # 表空间一览 +1（`table_stats_page`，2026-11-19，首屏零真库），
     # 都要过密文扫描（详情页展示集群配置，同样不许带出任何凭据密文）。
     # 职责分离（M2）+5：职责 / 审批 / 项目注册 / 身份策略 / 再鉴别页。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 65, f"页面清单只有 {len(pages)} 条：{pages}"
+    assert len(pages) == len(_PAGE_TEMPLATES) == 66, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"

@@ -15,8 +15,11 @@ overview 传给 portal 复用，项目表一个请求只查一次。
 from __future__ import annotations
 
 import platform
+import secrets as pysecrets
 import sqlite3
+from datetime import datetime
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -25,6 +28,7 @@ from pydantic import BaseModel
 from iims_server import build_time, git_revision, version_string
 from iims_server.core import auth as core_auth
 from iims_server.core import secrets as core_secrets
+from iims_server.models import parse_text
 
 from .. import auth as server_auth
 from .. import db, mfa, paths, rbac, self_check
@@ -35,15 +39,23 @@ from ..dao import memberships as grants
 from ..dao import projects as projects_dao
 from ..dao import sessions as sessions_dao
 from ..dao import settings as settings_dao
+from ..dao import system_smtp as system_smtp_dao
+from ..dao import tokens as tokens_dao
 from ..dao import users as users_dao
 from ..dao.scope import Scope
 from ..models import User
+from ..smtp_settings import email_domain, validate_email_address
+from ..system_mailer import absolute_site_link, send_system_mail
 from . import deps, overview, portal
-from .rendering import render
+from .rendering import mask_email, render
 
 __all__ = ["router"]
 
 router = APIRouter()
+
+#: 邮箱核验令牌的有效期（分钟）。与 D4 密码重置同一拍板值（任务口径：与重置一致）；
+#: 真正的过期判定在令牌行上（``dao.tokens``），这里只是签发参数。
+_VERIFY_TOKEN_TTL_MINUTES = 15
 
 
 @router.get("/")
@@ -212,6 +224,7 @@ def me_page(
     user: User = Depends(deps.get_current_user),
     capabilities=Depends(deps.get_capabilities),
     changed: int = 0,
+    email_sent: int = 0,
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ) -> Any:
     """设置页（改密码的唯一入口，也是 ``must_change_password`` 的出口）。
@@ -219,7 +232,13 @@ def me_page(
     ``changed`` 是改密成功后重定向带回来的展示标记（``/me?changed=1``）：它**不带任何状态**，
     刷新后重看一遍「密码已更新。」不构成误导，也无从借它触发第二次改密。声明成 ``int``
     顺带把非数字值挡在路由外（422），页面里不会出现调用方给的字符串。
+    ``email_sent`` 是邮箱验证邮件发出后的同款展示标记（``/me?email_sent=1``，D3）。
     """
+    message = ""
+    if changed:
+        message = "密码已更新。"
+    elif email_sent:
+        message = "验证邮件已发送，请在 15 分钟内完成验证；若未收到请检查垃圾箱或稍后重试。"
     tokens = api_tokens.list_for_user(conn, user.id)
     return render(
         request,
@@ -229,10 +248,13 @@ def me_page(
         active="me",
         tokens=tokens,
         new_token="",
-        message="密码已更新。" if changed else "",
+        message=message,
         error="",
         mfa_status=mfa.status_for(conn, user),
         mfa_new_codes=[],
+        email_masked=mask_email(user.email),
+        email_pending_masked=_pending_verify_masked(conn, user),
+        mail_channel_ready=_mail_channel_ready(conn),
     )
 
 
@@ -261,7 +283,8 @@ def change_password(
         """校验不通过：原地重渲染表单（**200**）并把原因显示出来。
 
         ``csrf_token`` 由 ``render()`` 从 ``request.state`` 自动注入——此时会话还没动，
-        用户可以直接重试，不必先刷新页面。
+        用户可以直接重试，不必先刷新页面。上下文统一走 ``_me_context``（其余卡片
+        不消失，与成功路径同形）。
 
         刻意用 200 而不是 400：这是"表单内容不合法、请重填"，与登录页"密码错 → 200 重渲染"
         同一口径；400 只留给 CSRF 不过（表单已过期，重试也没用，必须先刷新页面）。
@@ -269,11 +292,7 @@ def change_password(
         return render(
             request,
             "me.html",
-            user=user,
-            capabilities=request.state.capabilities,
-            active="me",
-            message="",
-            error=message,
+            **_me_context(request, user, conn, error=message),
         )
 
     if new_password != confirm_password:
@@ -337,7 +356,188 @@ def change_password(
     return response
 
 
+# ---------- 邮箱绑定（迁移 0049 D3）：/me 自助卡片 ----------
+
+
+@router.post("/me/email")
+def request_email_bind(
+    request: Request,
+    email: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """申请邮箱核验：建一枚 ``verify_email`` 令牌并把验证链接寄到新地址。
+
+    主人拍板的口径（2026-12-19）逐条落在这里：
+
+    - **邮箱绑定是找回密码的资格前置**：本路由只"申请"，真正生效（落 ``email`` 列 +
+      ``email_verified_at``）在 ``/email/verify`` 消费令牌之后——未核验的地址绝不给
+      找回密码用。
+    - **首绑与换绑一律要求近期再鉴别**（审查 M6，2026-12-20）：地址变更先过
+      ``require_recent_reauth``（5 分钟窗口；未满足 → 异常处理器 303 到
+      ``/reauth?next=/me``，成功后回来重新提交——与 ``routes_admin`` 各写路由同一
+      模式）。首绑也要：被劫持的活跃会话若能仅凭登录态绑定攻击者邮箱，就能走
+      ``/forgot-password`` 自助重置把"临时会话劫持"升级成"持久账号接管"；
+      首绑后再鉴别是一次有意的安全代价（一次 /reauth 密码+第二因子），理由详见
+      设计稿 §2.2。
+    - **重复可明确提示**：这是登录后页面、没有匿名枚举面，撞车直接说"已被其他账号
+      绑定"；匿名页（找回密码）才需要模糊化。
+    - **base_url 缺失/非法 → 保存请求不发信**：令牌照常入库（冷却照常生效），
+      给运维向的中文错误，修好 ``IIMS_BASE_URL`` 后重新发起即可。
+    - **审计只记结果不记地址**：``email_bind_requested`` 的 detail 只装用途/域名/
+      sent 布尔（完整邮箱是 PII、令牌明文/哈希是凭据材料，都不进审计）。
+
+    地址**不**在本路由写入 ``user.email``：写入发生在核验成功那一刻（换绑通知要发
+    给"旧"地址，所以旧地址必须活到消费时刻，见 ``routes_email`` 的消费端注释）。
+    """
+    deps.check_csrf(request, csrf_token)
+
+    def fail(message: str):
+        """表单/环境不满足：原地重渲染（**200**，与改密码表单校验同一口径）。"""
+        return render(request, "me.html", **_me_context(request, user, conn, error=message))
+
+    # 1. 通道门禁：未配置/未启用/缺 host 都不创建令牌（页面卡片同样按它隐藏表单）。
+    if not _mail_channel_ready(conn):
+        return fail("邮件通道未配置，请联系系统管理员")
+
+    # 2. 再鉴别闸门（审查 M6，2026-12-20）：**首绑与换绑一律要求** 5 分钟内再鉴别，
+    #    不再按 user.email 是否为空区分。首绑也要：邮箱是自助重置的资格锚点，被劫持
+    #    的活跃会话若能免再鉴别绑上攻击者邮箱，接着 /forgot-password 就能把临时会话
+    #    劫持升级成持久账号接管——"改绑邮箱永远需要持有人在场"比少输一次密码重要；
+    #    首绑后再鉴别是有意的安全代价（一次 /reauth 密码+第二因子，设计稿 §2.2）。
+    #    未满足时 raise ReauthRequired → 303 /reauth?next=/me（routes_admin 同模式）。
+    deps.require_recent_reauth(request)
+
+    # 3. 格式校验（smtp_settings 单一来源）+ 规范化（dao.users 唯一入口）。
+    format_error = validate_email_address(email)
+    if format_error:
+        return fail(format_error)
+    normalized = users_dao.normalize_email(email)
+
+    # 4. 唯一性：明确提示重复（登录后页面无匿名枚举面，拍板允许）。
+    #    同地址且已核验 = 没有意义再发一封；同地址未核验 = 正是需要补发的场景，放行。
+    if normalized == user.email and user.email_verified_at:
+        return fail("该邮箱已绑定在当前账号并完成核验")
+    #    占用裁决（审查 F，2026-12-20）：地址被**其他账号**占用时分两种——
+    #    占用者已核验 = 真所有权，明确拒绝；占用者未核验 = 未核验地址不构成所有权
+    #    （"填了别人邮箱但一直不验证"不得永久锁死真主人，资格模型见设计稿 §2），
+    #    放行申请；真所有权在核验消费端落定（后来者完成核验时清掉原占用者的
+    #    未核验记录，见 routes_email.email_verify_submit）。
+    holder = users_dao.get_by_email(conn, normalized)
+    if holder is not None and holder.id != user.id and holder.email_verified_at:
+        return fail("该邮箱已被其他账号绑定并完成核验，请换一个邮箱或联系管理员")
+
+    # 5. 重发冷却：同一 user+purpose 5 分钟内不可重复创建令牌（防邮件轰炸；
+    #    ``RESEND_COOLDOWN_SECONDS`` 的口径见 dao.tokens）。
+    latest = tokens_dao.latest_for(
+        conn, user_id=user.id, purpose=tokens_dao.PURPOSE_VERIFY_EMAIL
+    )
+    if latest is not None:
+        created = parse_text(latest.created_at)
+        if created is not None and (
+            datetime.now().astimezone() - created
+        ).total_seconds() < tokens_dao.RESEND_COOLDOWN_SECONDS:
+            return fail("验证邮件申请太频繁，请 5 分钟后再试；若未收到请先检查垃圾箱")
+
+    # 6. 签发令牌：明文只进邮件，库里只存 HMAC 哈希（dao.tokens 的硬边界）。
+    #    "替换旧链接"由 create 在同一事务里完成：冷却过后再申请，旧邮件里的链接即失效。
+    plaintext = pysecrets.token_urlsafe(32)
+    tokens_dao.create(
+        conn,
+        user_id=user.id,
+        email_snapshot=normalized,
+        purpose=tokens_dao.PURPOSE_VERIFY_EMAIL,
+        token_hash=tokens_dao.token_digest(plaintext, request.app.state.master_key),
+        ttl_minutes=_VERIFY_TOKEN_TTL_MINUTES,
+        ip=deps.client_ip(request),
+    )
+
+    # 7. 组链接并发信。链接 = valid_base_url()（IIMS_BASE_URL 校验）+ context_path
+    #    （缺前缀时补一次且只补一次）+ 站内路径；token_urlsafe 的字符本就 URL 安全，
+    #    quote 是纵深防御（防止将来换随机源引入保留字符）。base_url 缺失/非法时
+    #    absolute_site_link 返回空串 → 保存请求不发信（令牌已入库、冷却已生效）。
+    link = absolute_site_link(
+        f"/email/verify?token={quote(plaintext, safe='')}",
+        context_path=request.app.state.context_path,
+    )
+    sent = False
+    fail_message = ""
+    if link:
+        body = (
+            "你正在为 IIMS 账号（用户名：" + user.username + "）绑定邮箱。\n\n"
+            "请在 15 分钟内点击下面的链接完成验证（链接只能使用一次）：\n"
+            + link
+            + "\n\n如果按钮无法点击，请把链接完整复制到浏览器地址栏。\n"
+            "如果你没有发起过这次绑定，请忽略本邮件并联系管理员。"
+        )
+        outcome = send_system_mail(
+            "[IIMS] 邮箱验证",
+            body,
+            [normalized],
+            purpose="verify_email",
+            conn=conn,
+        )
+        sent = outcome.sent
+        if not outcome.sent:
+            # 发信失败（通道坏/被拒）：归类文案给用户，异常原文只进运行日志
+            # （system_mailer 已记，这里不带出）。
+            fail_message = f"验证邮件未能发送：{outcome.message}"
+    else:
+        fail_message = (
+            "验证邮件未能发送：服务部署地址（IIMS_BASE_URL）未配置或非法，"
+            "请联系系统管理员处理后重新发起"
+        )
+
+    # 8. 审计：令牌已入库（无论发信成败，"申请过"都落痕）。detail 只记用途/域名/
+    #    sent 布尔——域名是拍板允许的排障最低限度（"发往哪个域的邮件没到"），
+    #    完整地址与令牌都不进（test_server_audit_secrets 的全表扫描盯着）。
+    audit_dao.record(
+        conn,
+        action="email_bind_requested",
+        user_id=user.id,
+        object_type="user",
+        object_id=user.id,
+        detail={
+            "purpose": "rebind" if user.email is not None else "bind",
+            "domain": email_domain(normalized),
+            "sent": sent,
+        },
+        ip=deps.client_ip(request),
+    )
+    if fail_message:
+        return fail(fail_message)
+    return RedirectResponse(deps.context_url(request, "/me?email_sent=1"), status_code=303)
+
+
 # ---------- 登录安全（组合鉴别 M1）：/me 自助入口 ----------
+
+
+def _mail_channel_ready(conn: sqlite3.Connection) -> bool:
+    """系统邮件通道是否**就绪**（``/me`` 卡片门禁：未就绪显示"联系管理员"、不发令牌）。
+
+    刻意**不**走 ``system_mailer.load_system_smtp``：那条路径会解密 SMTP 密码，
+    而"页面要不要显示表单"只需要 host + enabled 两个结构事实——每次 GET ``/me``
+    都解一次密等于无谓地把秘密搬进内存（rendering.py 的秘密边界同理）。
+    与 ``load_system_smtp`` 的发信前置保持同口径：行不存在 / 未启用 / 缺 host
+    三种都算未就绪（解密失败只在真正发信时暴露，届时报错给用户）。
+    """
+    row = system_smtp_dao.get(conn)
+    return bool(row and row.enabled and row.host)
+
+
+def _pending_verify_masked(conn: sqlite3.Connection, user: User) -> str:
+    """待核验地址的打码形态：有未消费、未过期的核验令牌时返回它指向的地址。
+
+    用于 ``/me`` 的"验证邮件已发送至 a***@x.com"提示（令牌消费后自动消失）。
+    令牌是否存在由 ``dao.tokens.latest_for`` 回答，本函数只做展示裁剪。
+    """
+    latest = tokens_dao.latest_for(
+        conn, user_id=user.id, purpose=tokens_dao.PURPOSE_VERIFY_EMAIL
+    )
+    if latest is None or latest.is_consumed or latest.is_expired():
+        return ""
+    return mask_email(latest.email_snapshot)
 
 
 def _me_context(request: Request, user: User, conn: sqlite3.Connection, **extra) -> dict:
@@ -352,6 +552,10 @@ def _me_context(request: Request, user: User, conn: sqlite3.Connection, **extra)
         "error": "",
         "mfa_status": mfa.status_for(conn, user),
         "mfa_new_codes": [],
+        # 邮箱绑定卡片（迁移 0049 D3）：打码展示（防肩窥）+ 待核验提示 + 通道门禁。
+        "email_masked": mask_email(user.email),
+        "email_pending_masked": _pending_verify_masked(conn, user),
+        "mail_channel_ready": _mail_channel_ready(conn),
     }
     context.update(extra)
     return context
@@ -581,17 +785,10 @@ def me_regenerate_recovery(
 
 def _me_with_token_error(request, user, conn, message: str):
     """令牌操作失败：原地重渲染 /me（**200**，与改密码表单校验同一口径）。"""
-    tokens = api_tokens.list_for_user(conn, user.id)
     return render(
         request,
         "me.html",
-        user=user,
-        capabilities=request.state.capabilities,
-        active="me",
-        tokens=tokens,
-        new_token="",
-        message="",
-        error=message,
+        **_me_context(request, user, conn, error=message),
     )
 
 
@@ -625,17 +822,10 @@ def create_api_token(
         detail={"name": name, "prefix": issued["prefix"]},
         ip=deps.client_ip(request),
     )
-    tokens = api_tokens.list_for_user(conn, user.id)
     return render(
         request,
         "me.html",
-        user=user,
-        capabilities=request.state.capabilities,
-        active="me",
-        tokens=tokens,
-        new_token=issued["token"],
-        message="",
-        error="",
+        **_me_context(request, user, conn, new_token=issued["token"]),
     )
 
 
@@ -663,17 +853,10 @@ def revoke_api_token(
         message, error = "令牌已吊销。", ""
     else:
         message, error = "", "令牌不存在、不属于你或已吊销。"
-    tokens = api_tokens.list_for_user(conn, user.id)
     return render(
         request,
         "me.html",
-        user=user,
-        capabilities=request.state.capabilities,
-        active="me",
-        tokens=tokens,
-        new_token="",
-        message=message,
-        error=error,
+        **_me_context(request, user, conn, message=message, error=error),
     )
 
 

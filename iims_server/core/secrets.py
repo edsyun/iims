@@ -16,7 +16,8 @@
 
 **记录绑定（AAD）是必填项**：``encrypt`` / ``decrypt`` 的 ``aad`` 没有默认值，
 想"不做跨行绑定"必须显式传 ``aad=""``——默认值会让漏传从编译期问题变成静默的安全缺口。
-规范格式只有一个构造点：``record_aad()``。
+规范格式只有三个构造点，按秘密的**归属维度**选：``record_aad()``（项目维度）/
+``user_aad()``（用户维度）/ ``system_aad()``（系统级，无项目无用户）。
 
 异常口径（调用方按这个分类 ``except``，不要再各自拼接）：
 
@@ -61,6 +62,7 @@ __all__ = [
     "DecryptError",
     "record_aad",
     "user_aad",
+    "system_aad",
     "generate_key",
     "write_key",
     "load_key",
@@ -132,6 +134,24 @@ def user_aad(user_id: str, purpose: str) -> str:
     if not purpose or ":" in purpose:
         raise ValueError("purpose 必须是非空且不含冒号的标识")
     return f"user:{user_id}:{purpose}"
+
+
+def system_aad(purpose: str) -> str:
+    """**系统级**秘密的 AAD，唯一构造点：``system:<用途>``。
+
+    为什么必须有它、且不能复用 :func:`record_aad`：系统级秘密（如系统 SMTP 密码）
+    **没有项目维度**。若用 ``record_aad("system_smtp", "system")`` 凑数，产出的 AAD
+    与项目秘密同形（``<记录id>:<slug>``）——与 :func:`user_aad` 头注释同一理由：
+    形状相同的两类密文迟早会被人把"系统"误当项目挪用，症状是"密钥没错却解密失败"。
+    前缀 ``system:`` 让三类 AAD（项目 / 用户 / 系统）在字节上就不可能相撞。
+
+    ``purpose`` 一经上线**不可修改**（改了已存密文全解不开），与 ``user_aad`` /
+    ``GLOBAL_AAD_SCOPE`` 同一口径。当前唯一取值：``"smtp"``（系统 SMTP 密码，
+    见 ``iims_server/dao/system_smtp.py`` 的 ``AAD_PURPOSE``）。
+    """
+    if not purpose or ":" in purpose:
+        raise ValueError("purpose 必须是非空且不含冒号的标识")
+    return f"system:{purpose}"
 
 
 def generate_key() -> bytes:

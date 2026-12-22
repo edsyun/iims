@@ -2,7 +2,7 @@
 
 - 日期：2026-11-15 ｜ 状态：**已实现（S1–S3，2026-11-15；实现回写见 §12）**
 - 上游文档：
-  [看板规划 §2/§3/§4](../plans/2026-11-14-openresty-access-dashboard-planning.md)
+  [看板规划 §2/§3/§4](../_archive/2026-12-21-process/plans/2026-11-14-openresty-access-dashboard-planning.md)
   （Doris 主链路定稿）、
   [edge_json 上线手册](../dev/ngx-edge-json-rollout.md)（22 字段格式唯一权威）、
   [Vector Doris Sink 手册](../dev/ngx-vector-doris.md)（主链路部署）

@@ -10,7 +10,7 @@
 
 ## 关键文件（机械抽取）
 
-`iims_server/llm` 共 5 个文件、764 行；下表按文件名排序，「模块说明」取该文件模块级 docstring 首句。
+`iims_server/llm` 共 5 个文件、773 行；下表按文件名排序，「模块说明」取该文件模块级 docstring 首句。
 
 | 文件 | 行数 | 模块说明 |
 | --- | --- | --- |
@@ -18,8 +18,7 @@
 | `iims_server/llm/client.py` | 166 | 慢 SQL AI 建议的提示词构造 / 脱敏 / 输出校验 + 一次调用编排（只读文本进出，绝不连业务库）。  |
 | `iims_server/llm/config.py` | 76 | AI 建议生成配置（2026-11-22 统一改造）。  |
 | `iims_server/llm/diagnosis.py` | 291 | 慢 SQL 告警「AI 深度诊断」：提示词构造 / 输出校验 / 输入哈希（2026-11-22）。  |
-| `iims_server/llm/generator.py` | 214 | C 形态编排：巡检轮次 → 取慢 SQL → 脱敏 → 调模型 → 校验 → 幂等落库。  |
-
+| `iims_server/llm/generator.py` | 223 | C 形态编排：巡检轮次 → 取慢 SQL → 脱敏 → 调模型 → 校验 → 幂等落库。  |
 
 ## 对外接口
 

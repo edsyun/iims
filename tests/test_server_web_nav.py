@@ -25,6 +25,7 @@ _EXPECTED_ADMIN_HREFS = [
     "/admin/approvals",
     "/admin/projects",
     "/settings/llm",
+    "/settings/system-smtp",
     "/admin/grants",
     "/admin/duties",
     "/admin/identity",
@@ -63,7 +64,7 @@ def test_all_capabilities_render_four_sections_in_duty_order():
     ]
     assert _labels(sections) == [
         ["工作台", "项目管理"],
-        ["用户管理", "审批记录", "项目注册", "模型设置"],
+        ["用户管理", "审批记录", "项目注册", "模型设置", "邮件通道"],
         ["项目授权", "职责分配", "身份策略"],
         ["操作审计"],
     ]
@@ -72,7 +73,7 @@ def test_all_capabilities_render_four_sections_in_duty_order():
 @pytest.mark.parametrize(
     ("duty", "expected_title", "expected_labels"),
     [
-        ("system_admin", "系统管理员", ["用户管理", "审批记录", "项目注册", "模型设置"]),
+        ("system_admin", "系统管理员", ["用户管理", "审批记录", "项目注册", "模型设置", "邮件通道"]),
         ("security_admin", "安全管理员", ["项目授权", "职责分配", "身份策略"]),
         ("audit_admin", "审计管理员", ["操作审计"]),
     ],

@@ -1,7 +1,7 @@
 # 主机监控：启用/停用 + 凭据下沉到单主机（设计）
 
 > 日期：2026-09-17
-> 范围：`docs/plans/主机监控Web界面-实施规划.md` §14「后续工作」里的第 4 项与第 5 项。
+> 范围：`docs/_archive/2026-12-21-process/plans/主机监控Web界面-实施规划.md` §14「后续工作」里的第 4 项与第 5 项。
 > **不含**定时采集、告警推送、密钥上传（前者依赖尚未创建的 S3/S4，后者另行立项）。
 > 前置：S5 主机监控已落地（`host_collect.py` / `host_csv.py` / `routes_monitoring.py` /
 > `collector/ssh_collector.py` / 四个模板 / 1484 条全绿）。

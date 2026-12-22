@@ -44,7 +44,7 @@
 
 ## 路由清单（机械抽取）
 
-以下 41 条由 AST 扫描 `@router.*` 装饰器得到，路径 = 路由前缀 + 装饰器路径；鉴权列取装饰器/签名里出现的 `require_*` 依赖。
+以下 42 条由 AST 扫描 `@router.*` 装饰器得到，路径 = 路由前缀 + 装饰器路径；鉴权列取装饰器/签名里出现的 `require_*` 依赖。
 
 ### `iims_server/web/routes_inspection.py`
 
@@ -53,7 +53,8 @@
 | POST | `/projects/{project_id}/inspect/http` | `start_http_inspection` | — | 启动一轮 HTTP 巡检；返回的 run_id 可能是「已跳过」那一行（详情页会说明）。 |
 | POST | `/projects/{project_id}/inspect/db` | `start_db_inspection` | — | 启动一轮数据库巡检。 |
 | POST | `/runs/{run_id}/stop` | `stop_run` | — | 协同停止；已结束的轮次 → **409**（路由与轮次都存在，只是状态不对）。 |
-| GET | `/projects/{project_id}/reports` | `project_reports` | — | 项目的**巡检历史**页（只读）：巡检轮次 + 按日归档报告，共用 ``?day=`` 筛选。 |
+| GET | `/projects/{project_id}/reports` | `project_reports` | — | 项目的**巡检历史**页：查询时间 + 分页 + 批量归档。 |
+| POST | `/projects/{project_id}/reports/archive-batch` | `archive_runs_batch` | — | 巡检历史批量归档（`RUN_INSPECTION`）：终态轮次 → archived，默认列表随即隐藏。 |
 | GET | `/projects/{project_id}/reports/trend` | `project_reports_trend` | — | 最近 N 次（默认 10）巡检统计摘要：供巡检报告 V2 趋势对比区使用。 |
 | GET | `/projects/{project_id}/reports/{filename}` | `download_archived_report` | — | 下载/预览**某一份历史报告**。 |
 | GET | `/projects/{project_id}/reports/{filename}/preview` | `preview_archived_report` | — | 历史报告的**管理端预览页**。 |
@@ -116,4 +117,3 @@
 | --- | --- | --- | --- | --- |
 | GET | `/projects/{project_id}/ngx` | `ngx_page` | — | 入口看板页面。 |
 | GET | `/projects/{project_id}/ngx/live` | `ngx_live` | — | 看板数据 JSON（页面 XHR 用）。 |
-

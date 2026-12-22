@@ -11,10 +11,11 @@ description = "飞书/钉钉机器人 webhook 中的令牌"
 regex = '''(open\.feishu\.cn/open-apis/bot/v2/hook/|oapi\.dingtalk\.com/robot/send\?access_token=)[A-Za-z0-9_-]{20,}'''
 
 [allowlist]
-# 白名单仍需人工抽检：测试假值目录与提示词文档里的脱敏示例。
+# 白名单仍需人工抽检：测试假值目录里的脱敏示例。
+# （原 docs/prompts/ 白名单随 2026-12-21 过程稿归档撤销——该目录已不存在，
+# 且不给 docs/_archive/ 加目录级放水。）
 paths = [
   '''tests/.*''',
-  '''docs/prompts/.*''',
 ]
 # 已分诊的假阳性（2026-11-23，逐条核对过命中行）：按内容精确豁免，不做目录级放水。
 regex-target = "line"

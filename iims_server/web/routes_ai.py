@@ -111,7 +111,7 @@ def ai_interpret(
     return payload
 
 
-# —— 慢 SQL 告警「AI 深度诊断」（2026-11-22，docs/prompts/2026-11-22-slow-sql-alert-diagnosis-prompt.md §5.3）——
+# —— 慢 SQL 告警「AI 深度诊断」（2026-11-22，docs/_archive/2026-12-21-process/prompts/2026-11-22-slow-sql-alert-diagnosis-prompt.md §5.3）——
 
 
 def _unavailable(reason: str, *, model: str = "") -> dict:

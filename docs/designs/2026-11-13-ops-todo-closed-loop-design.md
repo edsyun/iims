@@ -2,7 +2,7 @@
 
 - 状态：**设计稿（待审阅）**——审阅通过后才进入实现
 - 日期：2026-11-13
-- 来源：[v1.2+ 路线图规划](../plans/2026-11-13-v1.2-roadmap-planning.md) §3 第 1 项 / §5 中期验收判据
+- 来源：[v1.2+ 路线图规划](../_archive/2026-12-21-process/plans/2026-11-13-v1.2-roadmap-planning.md) §3 第 1 项 / §5 中期验收判据
   （路线图把它排在 v1.3 中期，本次由任务指派提前实施；不改变路线图其它条目的档位）
 - 决策：D1-D5 于 2026-11-13 拍板，记录见 §4
 
@@ -231,7 +231,7 @@ CREATE INDEX IF NOT EXISTS idx_ops_todo_list
 | 9 | `iims_server/web/app.py`、`templates/_project_nav_macro.html`、`web/overview.py` | 路由注册、第 12 入口、首页聚合区 |
 | 10 | `iims_server/dao/audit.py` | `ACTION_LABELS` 补 5 个中文标签 |
 | 11 | `tests/` | 见 §12；`test_server_db.py` 表/索引集合、`test_server_web_project_entries.py` 12 入口、`test_server_audit_labels.py` / `test_server_audit_secrets.py` 新动作、`test_server_scope.py` 白名单（如需） |
-| 12 | `AGENTS.md`、`docs/dev/architecture.md`、`docs/plans/2026-11-13-v1.2-roadmap-planning.md` | 索引同步、模块清单、§3.1 状态改「已实现」并指向本设计稿；**仅在实现合入时同步**，设计稿阶段不改这三处 |
+| 12 | `AGENTS.md`、`docs/dev/architecture.md`、`docs/_archive/2026-12-21-process/plans/2026-11-13-v1.2-roadmap-planning.md` | 索引同步、模块清单、§3.1 状态改「已实现」并指向本设计稿；**仅在实现合入时同步**，设计稿阶段不改这三处 |
 
 ## 11. 红线与错误处理
 

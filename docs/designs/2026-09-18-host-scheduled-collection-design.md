@@ -172,7 +172,7 @@ def stop() -> None: ...                                # 幂等
 - `AGENTS.md` §3 与 `docs/dev/architecture.md` 的"`executor.py` / `scheduler.py` / `notify.py` 属 S3/S4，**尚未创建**"——`scheduler.py` 落地后这句就错了，改成"`scheduler.py` 已建（S4 第一篇，只调度主机采集）；`executor.py` / `notify.py` 仍未创建"。
 - `AGENTS.md` §4 补一句定时采集的口径（每天一次、按项目、错过不补跑）。
 - `docs/dev/server-ops.md` 补"定时采集"的运维说明（`scheduler.lock`、单副本约束、怎么确认在跑）。
-- `docs/plans/主机监控Web界面-实施规划.md` §14 第 1 项标记完成（保留原文作决策记录）。
+- `docs/_archive/2026-12-21-process/plans/主机监控Web界面-实施规划.md` §14 第 1 项标记完成（保留原文作决策记录）。
 
 ## 9. 明确不做（YAGNI）
 

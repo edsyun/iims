@@ -284,7 +284,7 @@ Doris 先把字符串字面量按 MySQL 规则反转义（`\[` → `[`），再�
 
 ## 7. 对既有提示词的修正
 
-`docs/prompts/log-monitor-into-iims-prompt.md` 有四处需要按实测改：
+`docs/_archive/2026-12-21-process/prompts/log-monitor-into-iims-prompt.md` 有四处需要按实测改：
 
 | 位置 | 原文 | 应改为 | 原因 |
 | --- | --- | --- | --- |

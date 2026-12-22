@@ -17,19 +17,19 @@
 
 ## 关键文件（机械抽取）
 
-`iims_server/core` 共 29 个文件、12017 行；下表按文件名排序，「模块说明」取该文件模块级 docstring 首句。
+`iims_server/core` 共 29 个文件、12285 行；下表按文件名排序，「模块说明」取该文件模块级 docstring 首句。
 
 | 文件 | 行数 | 模块说明 |
 | --- | --- | --- |
 | `iims_server/core/__init__.py` | 74 | IIMS.core —— 巡检核心层。  |
 | `iims_server/core/auth.py` | 211 | 登录密码：桌面端的使用门槛（v0.3）。  |
 | `iims_server/core/checkers.py` | 370 | 检查器：DNS 解析、HTTP 探测、证书获取与单项判定。  |
-| `iims_server/core/config.py` | 442 | 配置与持久化：路径常量、通用 JSON 存取助手、目标与分享配置读写。  |
-| `iims_server/core/db_checkers.py` | 2056 | 数据库检查器：按类型直连数据库，采集可用性与基础容量指标。  |
+| `iims_server/core/config.py` | 458 | 配置与持久化：路径常量、通用 JSON 存取助手、目标与分享配置读写。  |
+| `iims_server/core/db_checkers.py` | 2130 | 数据库检查器：按类型直连数据库，采集可用性与基础容量指标。  |
 | `iims_server/core/db_config.py` | 101 | 数据库巡检配置持久化：db_instances.json 的 JSON 存取。  |
-| `iims_server/core/db_engine.py` | 66 | 数据库巡检引擎：并发巡检多个实例并汇总为 DbInspectionReport。  |
+| `iims_server/core/db_engine.py` | 75 | 数据库巡检引擎：并发巡检多个实例并汇总为 DbInspectionReport。  |
 | `iims_server/core/db_metrics_history.py` | 92 | 数据库指标快照（JSONL）：跨轮差分所需的「上一轮基线」读写。  |
-| `iims_server/core/db_models.py` | 290 | 数据库巡检数据模型：实例、单项结果与整体报告的数据结构（dataclass）。  |
+| `iims_server/core/db_models.py` | 297 | 数据库巡检数据模型：实例、单项结果与整体报告的数据结构（dataclass）。  |
 | `iims_server/core/engine.py` | 60 | 巡检引擎：并发巡检多个目标并汇总为 InspectionReport。  |
 | `iims_server/core/host_overview.py` | 296 | 主机资源监控一览表（8 列宽表）的**行装配**：巡检报告与 Web 监控页共用一份实现。  |
 | `iims_server/core/host_thresholds.py` | 270 | 主机容量阈值与结论口径：**全站唯一来源**。  |
@@ -37,20 +37,19 @@
 | `iims_server/core/log_view.py` | 736 | 日志监控的**展示模型装配**（纯函数，无 IO、不 import 服务端）。  |
 | `iims_server/core/models.py` | 261 | 数据模型层：巡检目标、单项结果与整体报告的数据结构（dataclass）。  |
 | `iims_server/core/ngx_lite.py` | 280 | OpenResty 入口日志（edge_json）lite 看板取数的**纯函数层**（零 I/O）。  |
-| `iims_server/core/project_bundle.py` | 914 | 项目配置包：把「项目信息 + 检查信息」封装成可一键导出/导入的单文件（v1.0）。  |
+| `iims_server/core/project_bundle.py` | 929 | 项目配置包：把「项目信息 + 检查信息」封装成可一键导出/导入的单文件（v1.0）。  |
 | `iims_server/core/projects.py` | 646 | 项目管理：projects.json 注册表 + 每个项目独立的配置与报告目录（v0.3）。  |
-| `iims_server/core/report.py` | 2500 | 巡检报告：渲染与落盘自包含的 HTML 报告（唯一报告格式）。 |
-| `iims_server/core/secrets.py` | 337 | 敏感字段静态加密（服务端）：数据库密码、飞书 webhook 等。  |
-| `iims_server/core/share.py` | 266 | 报告分享：从 HTML 报告生成摘要文案，并通过飞书自定义机器人 Webhook 发送。  |
+| `iims_server/core/report.py` | 2594 | 巡检报告：渲染与落盘自包含的 HTML 报告（唯一报告格式）。 |
+| `iims_server/core/secrets.py` | 357 | 敏感字段静态加密（服务端）：数据库密码、飞书 webhook 等。  |
+| `iims_server/core/share.py` | 283 | 报告分享：从 HTML 报告生成摘要文案，并通过飞书自定义机器人 Webhook 发送。  |
 | `iims_server/core/slow_audit_view.py` | 320 | 慢 SQL **实时审计**页的展示装配（纯函数、无 IO、不 import 驱动）。  |
 | `iims_server/core/slow_sql_attribution.py` | 172 | 慢 SQL 规则化归因：**纯函数**，基于 SQL 模板文本 + 采集信号给标签。  |
 | `iims_server/core/slow_sql_format.py` | 86 | 慢 SQL 展示格式化：报告与界面共用的纯函数（不依赖 Qt）。  |
 | `iims_server/core/slow_sql_thresholds.py` | 67 | 慢 SQL 展示分档：**全站唯一来源**。  |
-| `iims_server/core/slow_sql_view.py` | 246 | 慢 SQL 展示模型：日报 HTML 与 Web 页**唯一共享**的装配层（纯函数，不碰 DB / 网络）。  |
+| `iims_server/core/slow_sql_view.py` | 262 | 慢 SQL 展示模型：日报 HTML 与 Web 页**唯一共享**的装配层（纯函数，不碰 DB / 网络）。  |
 | `iims_server/core/storage.py` | 230 | 数据存储目录设置：首次启动可选择「配置 + 每日报告」的存放位置（v0.3）。  |
 | `iims_server/core/table_stats_format.py` | 39 | 表空间统计的「值 → 文本」格式化（单源）：日报 HTML 与 Web 一览页共用。  |
 | `iims_server/core/trend_chart.py` | 465 | 日报趋势图 SVG 渲染（v1.1 趋势基线）。  |
-
 
 ## 对外接口
 

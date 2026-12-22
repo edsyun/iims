@@ -30,9 +30,11 @@ __all__ = [
     "as_core_target",
     "User",
     "UserDirectoryEntry",
+    "UserEmailToken",
     "Membership",
     "SessionRow",
     "AuditEntry",
+    "SystemSmtp",
     "Project",
     "HttpTarget",
     "DbInstance",
@@ -138,6 +140,13 @@ class User:
     #: 凭据版本：任何因子变更（绑定/更换/重置/重发恢复码）即 +1。绑定许可核销时比对它，
     #: 版本变了说明期间发生过因子变更，旧许可作废。
     credential_version: int = 1
+    #: 绑定邮箱（迁移 0049）：规范化（去首尾空格 + 小写）后存储，规范化由
+    #: ``dao.users.set_email`` 负责；``None`` = 未绑定（历史用户两列均为空）。
+    #: 唯一性由库层 ``idx_user_email``（lower(email) 表达式唯一索引）兜底。
+    email: str | None = None
+    #: 邮箱核验时刻（迁移 0049）：空 = 未核验。核验状态属于"对这个地址的控制权
+    #: 已验证"，换地址必须清空（``set_email`` 的语义，模型只如实承载）。
+    email_verified_at: str | None = None
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "User":
@@ -186,6 +195,13 @@ class User:
                 if "credential_version" in row.keys()
                 else 1
             ),
+            # 0049 前的旧行同样可能缺列（历史备份恢复后先于迁移被读到）：
+            # 缺列/空串都收敛成 None = 未绑定（NULL 是"未绑定"的存储形态）。
+            email=(row["email"] if "email" in row.keys() else None) or None,
+            email_verified_at=(
+                row["email_verified_at"] if "email_verified_at" in row.keys() else None
+            )
+            or None,
         )
 
     def is_locked(self, now: datetime | None = None) -> bool:
@@ -329,6 +345,96 @@ class AuditEntry:
             project_id=row["project_id"] or "",
             detail=detail,
             ip=row["ip"] or "",
+        )
+
+
+# ---------- 邮件令牌与系统级 SMTP（迁移 0049，密码重置 / 邮箱核验邮件） ----------
+
+
+@dataclass(frozen=True)
+class UserEmailToken:
+    """一条邮件令牌（``user_email_token`` 表一行，迁移 0049）。
+
+    令牌**明文只在邮件里出现一次**，库里只存 ``token_hash``——
+    ``dao.tokens.token_digest`` 产出的 HMAC-SHA256（密钥 = 服务端主密钥）。
+    "同一 user+purpose 签发新令牌时作废旧令牌"是 ``dao.tokens.create`` 的
+    应用层约定（单事务），模型只如实承载 ``consumed_at``。
+    """
+
+    id: str
+    user_id: str
+    #: 签发时的地址（规范化后）。之后用户改了邮箱**不回写**：这条链接当初发给了谁
+    #: 是事实，消费端如何对待"快照 ≠ 当前邮箱"是调用方的策略。
+    email_snapshot: str
+    purpose: str
+    #: ``repr=False``：令牌哈希是**凭据材料**，与 ``User.password`` /
+    #: ``SessionRow.csrf_token`` 同一条硬边界（AGENTS §2 第 7 条）——哈希进 repr
+    #: 等于把"可离线重放的凭据"搬进日志。明文本就不入库，哈希是库里的全部秘密。
+    token_hash: str = field(repr=False)
+    created_at: str
+    expires_at: str
+    consumed_at: str | None = None
+    ip: str | None = None
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "UserEmailToken":
+        return cls(
+            id=row["id"],
+            user_id=row["user_id"],
+            email_snapshot=row["email_snapshot"],
+            purpose=row["purpose"],
+            token_hash=row["token_hash"],
+            created_at=row["created_at"],
+            expires_at=row["expires_at"],
+            consumed_at=row["consumed_at"],
+            ip=row["ip"],
+        )
+
+    @property
+    def is_consumed(self) -> bool:
+        return bool(self.consumed_at)
+
+    def is_expired(self, now: datetime | None = None) -> bool:
+        """是否已过期；时间坏掉按过期处理（fail-closed，与 ``SessionRow.is_expired`` 同款）。"""
+        expires = parse_text(self.expires_at)
+        if expires is None:
+            return True
+        return expires <= _now(now)
+
+
+@dataclass(frozen=True)
+class SystemSmtp:
+    """系统级 SMTP 发信配置（``system_smtp`` 表唯一一行 ``id='system'``，迁移 0049）。
+
+    用于密码重置 / 邮箱核验邮件的发送通道。**刻意独立于项目级 SMTP**（迁移 0017 的
+    ``project.smtp_*`` 列）：密码重置发生在"还没登录"的时刻，走不通"先选项目再取
+    配置"的路径，且通道不能随项目增删变化。行不存在 = 未配置（DAO ``get`` 返回
+    ``None``），本模型只表示已存在的行。
+    """
+
+    host: str = ""
+    port: int = 465
+    user: str = ""
+    #: ``repr=False``：密文与密码同一条硬边界（见 ``Project.feishu_webhook_enc``）。
+    #: 密文 AAD 绑 ``system:smtp``（系统级构造，不复用项目 slug AAD）。
+    #: ⚠️ ``asdict()``/``astuple()`` 会带出密文——别把对象整体序列化进日志或页面。
+    password_enc: str = field(default="", repr=False)
+    from_addr: str = ""
+    use_tls: bool = True
+    enabled: bool = False
+    updated_at: str = ""
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "SystemSmtp":
+        return cls(
+            host=row["host"] or "",
+            port=int(row["port"] or 465),
+            user=row["user"] or "",
+            password_enc=row["password_enc"] or "",
+            from_addr=row["from_addr"] or "",
+            use_tls=bool(row["use_tls"]) if row["use_tls"] is not None else True,
+            enabled=bool(row["enabled"]),
+            updated_at=row["updated_at"] or "",
         )
 
 

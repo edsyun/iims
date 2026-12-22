@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{# 邮箱核验确认页（迁移 0049 D3，routes_email.py）：匿名可达的邮件链接消费端。
+   state 三态：confirm = 确认表单（token 在隐藏域，CSRF 走登录前双提交）；
+   success / failure = 统一结果页（失败文案刻意不区分原因，防令牌枚举）。 #}
+{% block title %}邮箱验证 · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>邮箱验证</h1>
+
+{% if state == 'confirm' %}
+<p class="muted">点击下方按钮，确认该邮箱由你本人控制并完成绑定核验。
+  验证链接为一刻钟内有效的一次性凭据。</p>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+<section class="card">
+  <form method="post" action="{{ (context_path or '') + '/email/verify' }}" class="form">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn primary">确认验证</button>
+  </form>
+</section>
+{% elif state == 'success' %}
+<div class="alert ok">
+  <p><strong>邮箱验证成功。</strong>绑定已生效，你可以在登录页使用「忘记密码」自助找回密码。</p>
+</div>
+<p class="muted"><a href="{{ (context_path or '') + '/login' }}">前往登录</a></p>
+{% else %}
+<div class="alert error">
+  <p><strong>链接无效或已失效。</strong>请登录后在「设置 → 邮箱绑定」重新发起验证。
+    验证链接 15 分钟内有效、只能使用一次。</p>
+</div>
+<p class="muted"><a href="{{ (context_path or '') + '/login' }}">前往登录</a></p>
+{% endif %}
+{% endblock %}
