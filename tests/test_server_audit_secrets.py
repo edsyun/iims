@@ -693,12 +693,11 @@ def _run_every_write(
     # DETAIL_KEYS 核对。新口令拼 SECRET_1 探针——改密后的密码串不该出现在审计任何
     # 一列。发信 monkeypatch 与 IIMS_BASE_URL 沿用上面邮箱段的两件套；令牌明文经
     # 同一个正则被 _EMAIL_TOKEN_PLAINTEXTS 捕获并进明文清单。匿名路由不要求会话，
-    # 也不动 root 的登录态（改密吊销的是 resetuser 自己的会话）。
-    import iims_server.web.routes_email as _reset_routes
+    # 也不动 root 的登录态（改密吊销的是 resetuser 自己的会话）。限流账本已落库
+    # （迁移 0050）且随本用例的临时库隔离，无需像进程内时代那样先复位。
     from iims_server.core import auth as _core_auth
     from iims_server.dao import users as _users_dao
 
-    _reset_routes._reset_rate_state()  # 进程内限流账本不随测试库重置，先清零
     conn = db.connect(paths.db_file())
     try:
         _reset_user = _users_dao.create(

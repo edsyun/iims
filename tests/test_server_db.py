@@ -280,7 +280,10 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
     及唯一索引 ``idx_host_agent_token``；v17 加 ``alert_rules`` / ``alert_records``；
     v18 加 ``metric_timeseries``（B1 时序指标）与 ``alert_records.status`` 列
     及 ``idx_alert_records_status`` 索引（B8 告警状态）；v25 加 ``cmdb_asset`` /
-    ``cmdb_relation``（CMDB 资产台账，引用层：元数据 + 关系，弱引用六类源资产）。
+    ``cmdb_relation``（CMDB 资产台账，引用层：元数据 + 关系，弱引用六类源资产）；
+    v49 加 ``user_email_token`` / ``system_smtp`` 及三个邮件索引；v50 加
+    ``rate_limit_hit``（匿名页限流账本持久化，Issue #6 A1）与
+    ``idx_rate_limit_hit_key`` / ``idx_rate_limit_hit_time`` 两个索引。
     """
     conn = _migrated(tmp_path)
     tables = {
@@ -346,6 +349,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "user_global_role", "approval_request",
         # v49：邮箱绑定 + 邮件令牌 + 系统级 SMTP（密码重置 / 邮箱核验邮件）
         "user_email_token", "system_smtp",
+        # v50：匿名页限流账本持久化（Issue #6 A1；滑动窗口记账，行只活在窗口内）
+        "rate_limit_hit",
     }
     indexes = {
         row["name"]
@@ -407,6 +412,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
             # v49：邮箱唯一（lower(email) 表达式索引，多个 NULL 互不冲突）+
             # 邮件令牌按用户查 / 按哈希唯一查
             "idx_user_email", "idx_user_email_token_user", "idx_user_email_token_hash",
+            # v50：限流账本按 (kind,key,hit_at) 计数 + 按 hit_at 惰性清理
+            "idx_rate_limit_hit_key", "idx_rate_limit_hit_time",
         }
     # 列集合比表集合更容易被漏掉：`ALTER TABLE … ADD COLUMN` 加列不改表集合，
     # 只钉表集合的话"v5 没加 enabled"会静默通过。

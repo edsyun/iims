@@ -19,7 +19,7 @@
 | 子文档 | 内容 |
 | --- | --- |
 | [`docs/dev/architecture.md`](docs/dev/architecture.md) | 分层与**模块清单**（§3 全文）、路由注册顺序、五条跨切约定 |
-| [`docs/dev/reference/README.md`](docs/dev/reference/README.md) | **代码参考总入口**（生成物）：架构分层 / 8 个包 / 225 条路由 / 59 张表 / 4 条主链路 / 交互图谱 `graph/graph.html`；`scripts/docsgen/` 生成 + `verify.py` 校验。**数字以 `extract.py` 产出为准**（它按装饰器 AST 数路由、按"跑完全部迁移后的内存库 PRAGMA"数表，比 grep DDL / 正则数装饰器更准） |
+| [`docs/dev/reference/README.md`](docs/dev/reference/README.md) | **代码参考总入口**（生成物）：架构分层 / 8 个包 / 225 条路由 / 60 张表 / 4 条主链路 / 交互图谱 `graph/graph.html`；`scripts/docsgen/` 生成 + `verify.py` 校验。**数字以 `extract.py` 产出为准**（它按装饰器 AST 数路由、按"跑完全部迁移后的内存库 PRAGMA"数表，比 grep DDL / 正则数装饰器更准） |
 | [`docs/dev/agent-notes/`](docs/dev/agent-notes/) | **代理常读约定的明细下沉**：服务端能力清单、指标不变量、AOCI 协议、常用命令；AGENTS 只留规则与指针 | 按需查 |
 | [`docs/dev/testing.md`](docs/dev/testing.md) | 测试怎么写、假驱动模式、报告断言、离屏冒烟 |
 | [`docs/dev/browser-testing.md`](docs/dev/browser-testing.md) | 浏览器自动化车道（**opt-in**）：真 Chromium + 真 uvicorn、四条硬约束、踩坑清单 |

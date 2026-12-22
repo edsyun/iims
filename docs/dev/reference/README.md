@@ -10,7 +10,7 @@
 | [`architecture/`](architecture/) | 系统怎么分层、模块怎么依赖、改动该放哪一层 | 第一次读代码 / 加新模块前 |
 | [`modules/`](modules/) | 每个包内部有什么、对外暴露什么、有哪些硬约束 | 改某个包之前 |
 | [`api/`](api/) | 225 条路由分别在哪、谁鉴权、什么状态码 | 改页面、加接口、排查 404/400 |
-| [`data/`](data/) | 59 张表、列定义、表间关系、47 次迁移怎么演进 | 加表、改列、写 SQL 前 |
+| [`data/`](data/) | 60 张表、列定义、表间关系、48 次迁移怎么演进 | 加表、改列、写 SQL 前 |
 | [`flows/`](flows/) | 巡检、告警、报告、鉴权四条主链路的时序 | 排查「为什么没触发」「为什么没通知」 |
 
 ## 二、文档清单
@@ -22,15 +22,15 @@
 | [`architecture/layering.md`](architecture/layering.md) | 五层结构、四条承重边界、`web` 直连 SQL 的 4 处既有例外 |
 | [`architecture/module-map.md`](architecture/module-map.md) | 8 个包的职责边界、顶层模块七分组、按改动意图定位表 |
 | [`architecture/dependency-graph.md`](architecture/dependency-graph.md) | 包级依赖图与邻接表、顶层模块关键边、复查命令 |
-| [`graph/graph.html`](graph/graph.html) | **交互图谱**：193 个文件 / 1010 条文件级依赖，滚轮缩放、拖拽、搜索、按包过滤、点节点看邻居 |
+| [`graph/graph.html`](graph/graph.html) | **交互图谱**：194 个文件 / 1012 条文件级依赖，滚轮缩放、拖拽、搜索、按包过滤、点节点看邻居 |
 
 **模块（8 篇，每包一篇）**
 
 | 文档 | 规模 | 内容 |
 | --- | --- | --- |
 | [`modules/core.md`](modules/core.md) | 29 文件 / 12,285 行 | 巡检内核：模型、检查器、阈值、报告渲染 |
-| [`modules/dao.md`](modules/dao.md) | 37 / 14,320 | 数据访问：每张业务表一个模块，行级 scope |
-| [`modules/web.md`](modules/web.md) | 42 / 22,665 | 路由、依赖注入、渲染管线、模板 |
+| [`modules/dao.md`](modules/dao.md) | 38 / 14,496 | 数据访问：每张业务表一个模块，行级 scope |
+| [`modules/web.md`](modules/web.md) | 42 / 22,655 | 路由、依赖注入、渲染管线、模板 |
 | [`modules/collector.md`](modules/collector.md) | 11 / 3,189 | SSH / Flink / RocketMQ / K8s 纯采集 |
 | [`modules/db_tools.md`](modules/db_tools.md) | 6 / 1,677 | 表结构、变更脚本、对账工具 |
 | [`modules/reporter.md`](modules/reporter.md) | 5 / 1,236 | HTML 日报与 Excel 周报渲染 |
@@ -52,8 +52,8 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| [`data/schema.md`](data/schema.md) | 59 张表按业务域分组 + 关键关系 + 完整列定义（机械抽取） |
-| [`data/migrations.md`](data/migrations.md) | 47 次迁移的四段演进、只追加约定、升级与备份口径 |
+| [`data/schema.md`](data/schema.md) | 60 张表按业务域分组 + 关键关系 + 完整列定义（机械抽取） |
+| [`data/migrations.md`](data/migrations.md) | 48 次迁移的五段演进、只追加约定、升级与备份口径 |
 
 **流程（4 篇）**
 
@@ -71,11 +71,11 @@
 ```
 graphify（标准库 AST 扫描）→ graph.json（188 文件 / 2533 依赖边）
         ↓
-scripts/docsgen/extract.py  → facts.json（包规模 / 225 路由 / 59 表 / 47 迁移 / 包级依赖）
+scripts/docsgen/extract.py  → facts.json（包规模 / 225 路由 / 60 表 / 48 迁移 / 包级依赖）
         ↓
 scripts/docsgen/gen.py      → 本地 oMLX（Qwen3.6-35B-A3B-4bit）撰写叙述
         ↓
-scripts/docsgen/graph_html.py → graph/graph.html（193 节点 / 1010 边，单文件离线可开）
+scripts/docsgen/graph_html.py → graph/graph.html（194 节点 / 1012 边，单文件离线可开）
         ↓
 scripts/docsgen/verify.py   → 校验文件 / 符号 / 路由 / 过时表述
 ```

@@ -22,8 +22,8 @@ IIMS 服务端基于 FastAPI 与 SQLite 构建，采用 Jinja2 进行服务端�
 ### 0031-0040：API 凭据、AI 能力与通知扩展
 M0031 提供 OpenAPI Token 机器凭据，支持只读 B8/B9 接口；M0032 建立接口调用分析表 `log_api_daily`，基于生产数据验证；M0033 实现数据同步对账 `sync_check_run` 等表；M0034 建立 AI 解读缓存 `ai_interpretation`；M0035 实现 AI 慢 SQL 优化建议 `ai_slow_sql_advice`；M0036 实现首页门户化，配置用户默认项目 `user_default_project`；M0037 增强告警详情慢 SQL 诊断 `alert_slow_sql_snapshot`；M0038 提供大模型供应商界面配置 `llm_provider` 与 `llm_model`；M0039 实现企业微信告警通知，Webhook 密文绑定项目 slug；M0040 实现组合鉴别 MFA，涉及 `mfa_bind_permit`、`mfa_challenge` 等表。
 
-### 0041-0048：权限隔离与状态扩展
-M0041 实现 RBAC 分离，创建 `approval_request` 与 `user_global_role` 表，细化权限控制；M0042 系统消息批量操作；M0043-M0046 为告警 / 运维待办 / 巡检历史 / 审批记录补「已归档」状态；M0047 项目二级导航模块启用开关（16 入口）；M0048 项目级消息推送场景开关（`project.notify_scenes_json`）。
+### 0041-0050：权限隔离、邮件通道与限流持久化
+M0041 实现 RBAC 分离，创建 `approval_request` 与 `user_global_role` 表，细化权限控制；M0042 系统消息批量操作；M0043-M0046 为告警 / 运维待办 / 巡检历史 / 审批记录补「已归档」状态；M0047 项目二级导航模块启用开关（16 入口）；M0048 项目级消息推送场景开关（`project.notify_scenes_json`）；M0049 实现邮箱绑定、邮件令牌与系统级 SMTP（密码重置 / 邮箱核验邮件，`user_email_token` / `system_smtp`）；M0050 将匿名页限流账本落库 `rate_limit_hit`（滑动窗口记账、跨重启保留，Issue #6 A1）。
 
 ## 兼容与回滚
 
@@ -92,3 +92,4 @@ M0041 实现 RBAC 分离，创建 `approval_request` 与 `user_global_role` 表�
 | M0047 | `NAV_MODULE_TOGGLE` | 项目二级导航模块启用/关闭（2026-12-07 设计 §4.1，同日需求变更：6 → 16 入口）。 |
 | M0048 | `NOTIFY_SCENE_TOGGLE` | 项目级消息推送场景开关（2026-12-08 需求：巡检异常 / 运维待办 / 数据对账 |
 | M0049 | `EMAIL_TOKENS_AND_SYSTEM_SMTP` | 邮箱绑定 + 邮件令牌 + 系统级 SMTP（密码重置 / 邮箱核验邮件，2026-12-19）。 |
+| M0050 | `RATE_LIMIT_HIT` | 匿名页限流账本持久化（Issue #6 A1，2026-12-22）。 |

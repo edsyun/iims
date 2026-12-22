@@ -11,7 +11,10 @@
 - 申请：命中发信（链接含 context_path 与令牌、正文含 15 分钟与"仅打开链接不会重置
   密码"）；未命中/停用/高权限**不发信且响应逐字节一致**（防枚举）；格式错误只附加
   无账号信息的提示；5 分钟冷却内不发第二封；第 6 次申请被限流（429）；
-  base_url 未配置时不发信且响应仍统一；
+  base_url 未配置时不发信且响应仍统一；限流账本落库（迁移 0050）后**重启保留**
+  （新解释器子进程 + 同一数据目录真实验证，申请页与重置提交失败两条线各自覆盖，
+  并直接查 ``rate_limit_hit`` 有落行）、窗口外旧行被分批惰性清理、窗口内键数上限、
+  DB 故障（OperationalError）fail-closed 500；
 - 打开链接：GET 不消耗令牌（可重复 GET）；无效/过期/已用/被替换统一失败页；
   停用账号 GET 与 POST 都按统一失败处理；
 - 提交：成功改密 + 会话与 API Token 全吊销 + MFA 因子/恢复码保留 + 旧密码不能再用
@@ -30,9 +33,14 @@ email_snapshot + created_at 定位再复核。
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
+import subprocess
+import sys
+import time
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -105,14 +113,6 @@ def mail_spy(monkeypatch) -> _MailSpy:
     spy = _MailSpy()
     monkeypatch.setattr(routes_email, "send_system_mail", spy)
     return spy
-
-
-@pytest.fixture(autouse=True)
-def _clean_rate_limiter():
-    """限流账本是**进程级**状态（不随测试库重置），每个用例前后都清零。"""
-    routes_email._reset_rate_state()
-    yield
-    routes_email._reset_rate_state()
 
 
 @pytest.fixture
@@ -993,17 +993,330 @@ def test_successful_email_reset_voids_other_purpose_tokens(
     assert all(row["consumed_at"] is not None for row in _token_rows())
 
 
-def test_rate_ledger_is_capped():
-    """审查 H 回归：限流账本键数有上限（攻击者可控键空间不得撑爆内存）。"""
-    from collections import deque
+def test_rate_ledger_rows_outside_window_are_pruned(server_client, site_base_url, channel, mail_spy):
+    """审查 H 回归（迁移 0050 后口径）：账本行只活在窗口内——窗口外的旧行在下一次
+    闸前检查被分批惰性清理（审查修复 P2-①：清理分批 + 窗口内键数上限恢复，见下）。
 
-    with routes_email._rate_lock:
-        routes_email._rate_hits.clear()
-        for i in range(routes_email._MAX_RATE_KEYS):
-            routes_email._rate_hits[("ip", f"10.{i // 256}.{i % 256}.1")] = deque([0.0])
-    # 在锁外走公开路径记账（_rate_lock 不可重入，持有者再进会死锁）
-    routes_email._rate_touch(("ip", "fresh-ip"))
-    with routes_email._rate_lock:
-        assert len(routes_email._rate_hits) <= routes_email._MAX_RATE_KEYS
-        assert ("ip", "fresh-ip") in routes_email._rate_hits
-        routes_email._rate_hits.clear()
+    行数封顶：被拒请求不记账，放行又被 IP 维度封顶，行数 ≤ 窗口 × 被放行请求数。"""
+    from iims_server.dao import rate_limit as rate_limit_dao
+
+    stale = time.time() - (routes_email._RESET_RATE_WINDOW_SECONDS + 60)
+    conn = _conn()
+    try:
+        rate_limit_dao.record_hits(
+            conn, [("ip", "10.9.9.9"), ("email", "stale@example.com")], now=stale
+        )
+        assert conn.execute("SELECT COUNT(*) AS c FROM rate_limit_hit").fetchone()["c"] == 2
+    finally:
+        conn.close()
+
+    # 一次真实申请触发闸前检查：旧行被清理，计数从 0 重新开始（申请照常放行）
+    _new_user("fresh", email="fresh@example.com")
+    assert _request_reset(server_client, "fresh@example.com").status_code == 200
+    conn = _conn()
+    try:
+        assert conn.execute("SELECT COUNT(*) AS c FROM rate_limit_hit").fetchone()["c"] == 2, (
+            "窗口外旧行被惰性清理，只剩本次申请的两个维度"
+        )
+    finally:
+        conn.close()
+
+
+def test_rate_ledger_keys_are_capped(server_app, monkeypatch):
+    """审查修复 P2-①：恢复 ``_MAX_RATE_KEYS`` 语义（原 ``test_rate_ledger_is_capped``
+    的落库版）——超限时按「键首次出现顺序」淘汰最旧整个键，被淘汰键重新从 0 计数。
+    实际常量 4096；用例把上限压小到 3 以便可读地验证淘汰顺序。"""
+    monkeypatch.setattr(routes_email, "_MAX_RATE_KEYS", 3)
+    conn = _conn()
+    try:
+        for i in range(5):
+            routes_email._rate_touch(conn, ("ip", f"10.0.0.{i}"))
+        rows = conn.execute(
+            "SELECT DISTINCT kind, key FROM rate_limit_hit ORDER BY key"
+        ).fetchall()
+        assert [row["key"] for row in rows] == ["10.0.0.2", "10.0.0.3", "10.0.0.4"]
+    finally:
+        conn.close()
+
+
+def test_max_rate_keys_constant_restored():
+    """审查修复 P2-①：窗口内键数上限常量恢复为 4096（与原进程内实现一致）。"""
+    assert routes_email._MAX_RATE_KEYS == 4096
+
+
+# ---------- 真实重启保留（审查修复 P1-2）：新解释器子进程 + 直接查表 ----------
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+
+#: 在**新解释器子进程**里跑：确认进程内没有任何限流账本残留（`_rate_hits` 已删），
+#: 直接查 `rate_limit_hit` 表确实有落行，再用 `create_app` + TestClient 走一次真实
+#: 请求确认窗口内计数跨进程保留（429）。两种模式：forgot（申请页）/ reset（重置
+#: 提交失败）。发信换成假实现，绝不连真实 SMTP。
+_RESTART_PROBE_SCRIPT = r'''
+import json
+import os
+
+from fastapi.testclient import TestClient
+
+from iims_server import db, paths
+from iims_server.system_mailer import SystemMailResult
+from iims_server.web import routes_email
+from iims_server.web.app import create_app
+
+assert not hasattr(routes_email, "_rate_hits"), "进程内限流账本必须已删除（全部落库）"
+master = bytes.fromhex(os.environ["IIMS_TEST_MASTER_KEY"])
+conn = db.connect(paths.db_file())
+try:
+    rows = {
+        row["kind"]: int(row["c"])
+        for row in conn.execute(
+            "SELECT kind, COUNT(*) AS c FROM rate_limit_hit GROUP BY kind"
+        )
+    }
+    total = int(
+        conn.execute("SELECT COUNT(*) AS c FROM rate_limit_hit").fetchone()["c"]
+    )
+finally:
+    conn.close()
+
+calls = []
+
+
+def _fake_send(subject, body, recipients, *, purpose, conn):
+    calls.append(purpose)
+    return SystemMailResult(sent=True, error_code="sent", message="ok")
+
+
+routes_email.send_system_mail = _fake_send
+app = create_app(master_key=master, cookie_secure=False)
+marker = 'name="csrf_token" value="'
+mode = os.environ["IIMS_TEST_RESTART_MODE"]
+with TestClient(app, raise_server_exceptions=False) as client:
+    if mode == "forgot":
+        html = client.get("/forgot-password").text
+        start = html.index(marker) + len(marker)
+        csrf = html[start : html.index('"', start)]
+        response = client.post(
+            "/forgot-password",
+            data={"csrf_token": csrf, "email": os.environ["IIMS_TEST_EMAIL"]},
+            follow_redirects=False,
+        )
+    else:
+        token = os.environ["IIMS_TEST_TOKEN"]
+        html = client.get(
+            "/reset-password", params={"token": token}, follow_redirects=False
+        ).text
+        start = html.index(marker) + len(marker)
+        csrf = html[start : html.index('"', start)]
+        password = os.environ["IIMS_TEST_NEW_PASSWORD"]
+        response = client.post(
+            "/reset-password",
+            data={
+                "csrf_token": csrf,
+                "token": token,
+                "new_password": password,
+                "confirm_password": password,
+            },
+            follow_redirects=False,
+        )
+print(
+    "PROBE_JSON="
+    + json.dumps(
+        {
+            "status": response.status_code,
+            "rows": rows,
+            "total_rows": total,
+            "in_process_ledger": hasattr(routes_email, "_rate_hits"),
+            "mail_calls": calls,
+            "has_throttle_text": "请求太频繁" in response.text,
+        },
+        ensure_ascii=False,
+    )
+)
+'''
+
+
+def _run_restart_probe(
+    *,
+    mode: str,
+    master_key: bytes,
+    email: str = "",
+    token: str = "",
+    new_password: str = NEW_PASSWORD,
+) -> dict:
+    """在新解释器子进程里探测重启后的限流状态（同一数据目录/密钥，独立进程）。"""
+    env = os.environ.copy()
+    env.update(
+        {
+            "IIMS_TEST_RESTART_MODE": mode,
+            "IIMS_TEST_MASTER_KEY": master_key.hex(),
+            "IIMS_TEST_EMAIL": email,
+            "IIMS_TEST_TOKEN": token,
+            "IIMS_TEST_NEW_PASSWORD": new_password,
+            "PYTHONPATH": os.pathsep.join(
+                part for part in (str(_REPO_ROOT), env.get("PYTHONPATH", "")) if part
+            ),
+        }
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", _RESTART_PROBE_SCRIPT],
+        cwd=str(_REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proc.returncode == 0, (
+        f"重启子进程失败（rc={proc.returncode}）\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    )
+    for line in reversed(proc.stdout.splitlines()):
+        if line.startswith("PROBE_JSON="):
+            return json.loads(line[len("PROBE_JSON="):])
+    raise AssertionError(f"子进程未输出 PROBE_JSON：{proc.stdout!r}")
+
+
+def test_rate_limit_persists_across_restart(
+    server_client, server_app, site_base_url, channel, mail_spy
+):
+    """重启保留（迁移 0050 验收；审查修复 P1-2 改真实验证）：5 次申请后**直接查
+    rate_limit_hit 表**确认有落行，再起**新解释器子进程**（无任何进程内账本残留）
+    对同一数据目录新建 app，第 6 次申请仍被 429、且限流期间不发信。
+
+    说明：原进程级 autouse 清账夹具（``_reset_rate_state``）不再需要——每个用例的
+    账本随 ``server_app`` 的临时数据目录隔离，子进程也读同一临时库；本文件无
+    脱离 ``server_app`` 的用例，故未恢复该夹具。"""
+    _new_user("alice", email="alice@example.com")
+    for _ in range(5):
+        assert _request_reset(server_client, "alice@example.com").status_code == 200
+
+    conn = _conn()
+    try:
+        rows = {
+            row["kind"]: int(row["c"])
+            for row in conn.execute(
+                "SELECT kind, COUNT(*) AS c FROM rate_limit_hit GROUP BY kind"
+            )
+        }
+    finally:
+        conn.close()
+    assert rows == {"email": 5, "ip": 5}, "5 次申请必须落 5+5 行（IP 与邮箱两维）"
+
+    app, master_key = server_app
+    probe = _run_restart_probe(
+        mode="forgot", master_key=master_key, email="alice@example.com"
+    )
+    assert probe["in_process_ledger"] is False
+    assert probe["rows"] == {"email": 5, "ip": 5}
+    assert probe["status"] == 429, "重启后窗口内计数必须保留"
+    assert probe["has_throttle_text"] is True
+    assert probe["mail_calls"] == [], "限流期间不发信"
+    assert len(mail_spy.calls) == 1
+
+
+def test_reset_submit_rate_limit_persists_across_restart(
+    server_client, server_app, site_base_url, channel, mail_spy
+):
+    """重置提交失败线的重启保留（审查修复 P1-2 第二条线）：5 次提交失败（密码策略
+    不符）后直接查表确认 ``reset_ip`` / ``reset_token`` 两维各有 5 行；新解释器子
+    进程提交同一有效令牌的合法新密码仍被 429（不区分令牌是否有效），令牌未消费、
+    密码未改动、不发改密通知。"""
+    _new_user("alice", email="alice@example.com")
+    _request_reset(server_client, "alice@example.com")
+    token = mail_spy.tokens()[-1]
+    for _ in range(5):
+        response = _submit_reset(server_client, token, "short")
+        assert response.status_code == 200
+        assert "至少" in response.text, "策略错误回表单页（不消耗令牌）"
+
+    conn = _conn()
+    try:
+        rows = {
+            row["kind"]: int(row["c"])
+            for row in conn.execute(
+                "SELECT kind, COUNT(*) AS c FROM rate_limit_hit GROUP BY kind"
+            )
+        }
+    finally:
+        conn.close()
+    assert rows.get("reset_ip") == 5, "5 次提交失败必须落 5 行 reset_ip"
+    assert rows.get("reset_token") == 5, "5 次提交失败必须落 5 行 reset_token"
+
+    app, master_key = server_app
+    probe = _run_restart_probe(
+        mode="reset", master_key=master_key, token=token, new_password=NEW_PASSWORD
+    )
+    assert probe["in_process_ledger"] is False
+    assert probe["rows"].get("reset_ip") == 5
+    assert probe["rows"].get("reset_token") == 5
+    assert probe["status"] == 429, "重启后重置提交失败计数必须保留"
+    assert probe["mail_calls"] == []
+    assert _token_row_by_snapshot("alice@example.com")["consumed_at"] is None
+    assert core_auth.verify_password_record(PASSWORD, _user_by_name("alice").password)
+
+
+# ---------- DB 故障注入（审查修复 P2-④）：OperationalError → fail-closed 500 ----------
+
+
+def _raise_operational_error(*_args, **_kwargs):
+    raise sqlite3.OperationalError("simulated database outage")
+
+
+def test_forgot_password_rate_limit_read_error_fails_closed(
+    server_app, site_base_url, channel, mail_spy, monkeypatch
+):
+    """限流闸门的 DB 读故障（OperationalError）**不降级放行**：异常上抛 → 500，
+    不发信、不建令牌、不写申请审计（fail-closed；不回退进程内计数）。"""
+    from iims_server.dao import rate_limit as rate_limit_dao
+
+    _new_user("alice", email="alice@example.com")
+    monkeypatch.setattr(
+        rate_limit_dao, "prune_older_than", _raise_operational_error
+    )
+    app, _ = server_app
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = _request_reset(client, "alice@example.com")
+    assert response.status_code == 500
+    assert mail_spy.calls == []
+    assert _token_rows() == []
+    assert _audit_rows("password_reset_requested") == []
+
+
+def test_forgot_password_rate_limit_write_error_fails_closed(
+    server_app, site_base_url, channel, mail_spy, monkeypatch
+):
+    """限流记账的 DB 写故障同样 fail-closed：500 且不发信（绝不在查完计数后跳过
+    记账继续发信）。"""
+    from iims_server.dao import rate_limit as rate_limit_dao
+
+    _new_user("alice", email="alice@example.com")
+    monkeypatch.setattr(rate_limit_dao, "record_hits", _raise_operational_error)
+    app, _ = server_app
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = _request_reset(client, "alice@example.com")
+    assert response.status_code == 500
+    assert mail_spy.calls == []
+    assert _token_rows() == []
+    assert _audit_rows("password_reset_requested") == []
+
+
+def test_reset_submit_rate_limit_db_error_fails_closed(
+    server_app, site_base_url, channel, mail_spy, monkeypatch
+):
+    """重置提交的限流闸门 DB 故障 fail-closed：500；令牌未消费、密码未改、无改密
+    通知、无拒绝审计（请求在闸前就失败，不进入消费路径）。"""
+    from iims_server.dao import rate_limit as rate_limit_dao
+
+    app, _ = server_app
+    with TestClient(app, raise_server_exceptions=False) as client:
+        _new_user("alice", email="alice@example.com")
+        _request_reset(client, "alice@example.com")
+        token = mail_spy.tokens()[-1]
+        monkeypatch.setattr(
+            rate_limit_dao, "prune_older_than", _raise_operational_error
+        )
+        response = _submit_reset(client, token, NEW_PASSWORD)
+    assert response.status_code == 500
+    assert _token_row_by_snapshot("alice@example.com")["consumed_at"] is None
+    assert core_auth.verify_password_record(PASSWORD, _user_by_name("alice").password)
+    assert mail_spy.of_purpose("password_changed") == []
+    assert _audit_rows("password_reset_failed") == []

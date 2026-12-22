@@ -1,20 +1,22 @@
 # dao — 数据访问层
 
 > 代码参考文档 · 依据 `dao` 的源码与迁移机械抽取
-> 生成方式：graphify 结构抽取 + 本地 oMLX `Qwen3.6-35B-A3B-4bit` 撰写（2026-12-02）
+> 生成方式：graphify 结构抽取 + 本地 oMLX `Qwen3.6-35B-A3B-4bit` 撰写（2026-12-22）
 > 维护：源码变更后重跑 `python3 scripts/docsgen/gen.py <组名>`；事实以代码为准，叙述部分需人工复核
 
 ## 职责
 
-`iims_server/dao` 是服务端数据访问层，共 35 个 `.py` 文件，总计 13346 行。核心职责包括：
-- **数据持久化与查询**：封装 SQLite 数据库操作，覆盖 `project`、`host_agent`、`host_metrics`、`db_instance`、`alert_records`、`alert_rules`、`flink_link`、`k8s_cluster`、`rocketmq_cluster`、`inspection_run`、`item_result`、`slow_sql_history`、`log_api_daily`、`log_error_snapshot`、`metric_timeseries`、`ai_advice`、`ai_slow_sql_diagnosis`、`ai_interpretation`、`approval_request`、`user_global_role`、`api_tokens`、`audit_log`、`cmdb_asset`、`cmdb_relation`、`mfa_factor`、`mfa_challenge`、`mfa_permit`、`ops_todo`、`session`、`app_setting` 等表。
-- **行级可见性控制**：通过 `scope` 参数强制实现项目隔离，所有按项目取数的函数将 `scope` 置于第一个位置参数且无默认值。
-- **事务与一致性保障**：提供 `create_in_tx`、`mark_executed_in_tx` 等接口，确保审计、审批、令牌吊销等操作在调用方事务中提交。
-- **业务逻辑封装**：处理告警抑制、令牌哈希存储（仅存 sha256）、凭据加密（密文形态）、巡检轮次状态流转、待办事项状态机（`pending → acknowledged → resolved`）等特定业务规则。
+`iims_server/dao` 是服务端唯一的数据访问层：38 个 `.py`、14406 行，一个模块对应一张（或一组）表，把 SQL、事务边界与中文报错封在包内，向上只暴露函数与读模型类。
+
+- **表为唯一权威**：`db_instance`、`flink_link`、`k8s_cluster`、`rocketmq_cluster` 等配置表由 DAO 读写，服务端不读也不写每项目的 `db_instances.json`（S2 计划 §0.2 第 9 条）。
+- **行级可见性**：所有按项目取数的函数把 `scope` 放在第一个位置参数且不给默认值，漏传即 `TypeError`，而不是静默返回全部数据（规格 §5.2 防线 1）。
+- **策略在调用方**：DAO 只做 SQL 与事务边界。阈值、窗口、能力校验留在服务层——`iims_server/mfa.py` 决定「什么时候锁定」「谁能签发许可」，`routes_email` 的常量决定限流窗口长度。
+- **密文与明文的分界**：DAO 返回密文形态的读模型（`HostCredential` / `ClusterCredential` / `LinkCredential`，`""` = 未设置），绝不持明文；`api_tokens` 只存 sha256，明文只活在 `issue()` 的返回值里；`projects.webhook_enc` 取密文，解密交给页面层的 `secretstore`。
+- **不可得不许兜成 0**：`log_snapshot._as_int_or_none` 对 NULL/空/坏值一律回 `None`，页面走「不可得」文案。
 
 ## 关键文件（机械抽取）
 
-`iims_server/dao` 共 37 个文件、14320 行；下表按文件名排序，「模块说明」取该文件模块级 docstring 首句。
+`iims_server/dao` 共 38 个文件、14496 行；下表按文件名排序，「模块说明」取该文件模块级 docstring 首句。
 
 | 文件 | 行数 | 模块说明 |
 | --- | --- | --- |
@@ -45,6 +47,7 @@
 | `iims_server/dao/mfa.py` | 679 | 组合鉴别（M1）的状态存取：因子、恢复码、受限挑战、绑定许可。  |
 | `iims_server/dao/ops_todo.py` | 504 | 运维待办 DAO（迁移 0029，2026-11-13 设计）：巡检 fail 对象自动生成工作项， 人工认领 / 关闭闭环。 |
 | `iims_server/dao/projects.py` | 1136 | 项目 DAO：`project` 表的**单一写入点** + 启动时的幂等对账。  |
+| `iims_server/dao/rate_limit.py` | 176 | 匿名页限流账本（迁移 0050）：滑动窗口记账的持久化存储。  |
 | `iims_server/dao/rocketmq_clusters.py` | 628 | iims_server/dao/rocketmq_clusters.py — RocketMQ 集群 DAO：`rocketmq_cluster`（集群配置， 表为唯一权威）/ `rocketmq_cluster_cre |
 | `iims_server/dao/scope.py` | 105 | 行级可见范围（Scope）：越权最容易发生的地方，所以在这里一次性定死。  |
 | `iims_server/dao/sessions.py` | 191 | 服务端会话：状态在库里，cookie 里只放签名过的会话 id。  |
@@ -58,42 +61,44 @@
 
 ## 对外接口
 
-以下函数/类被其他包（`core`, `llm`, `web` 等）直接调用，均不带下划线前缀：
-
-1. `Scope` (类)
-2. `all_scope()`
-3. `internal_scope()`
-4. `for_projects()`
-5. `get_cached()` (ai_advice / ai_diagnosis)
-6. `save_advice()`
-7. `list_for_run()` (ai_advice / item_result)
-8. `list_for_project()` (ai_advice)
-9. `save_diagnosis()`
-10. `latest_for_key()` (ai_interpretation)
-11. `create_record()` (alert_records)
-12. `list_recent()` (alert_records)
+| 模块 | 公开接口 | 跨包用途 |
+|---|---|---|
+| `scope` | `Scope` / `all_scope` / `internal_scope` / `for_projects` | 构造一次查询的可见范围；`internal_scope` 只允许 executor / scheduler 引用 |
+| `projects` | `list_visible` / `get` / `create` / `delete` / `reconcile` | 项目元数据的单一写入点；`reconcile` 在 lifespan 与测试里幂等对账 |
+| `memberships` | `roles_of` / `visible_project_ids` / `grant` / `revoke` | rbac 判断与 scope 解析都吃 `{project_id: role_code}` 这个形状 |
+| `sessions` | `create` / `get` / `extend` | 会话状态在库里，cookie 只放签名过的会话 id；不做项目作用域，归属是 user |
+| `host_monitor` | `list_assets` / `get_asset` / `insert_metrics` / `upsert_asset` | 主机资产与指标读写；`list_assets` 固定 `ORDER BY ip` |
+| `inspection_runs` | `create` / `get` / `latest_completed` / `list_history_runs` | S3 执行器的轮次状态机与历史页口径 |
+| `instances` | `list_for_project` / `get` / `create` / `update` / `delete` | 数据库巡检配置，`ORDER BY system, name` 与报告分组口径一致 |
+| `alert_records` | `list_same_key` / `list_open_across` / `counts_open_across` | 前两者供 `ai_advisor` 取 AI 解读上下文，后者供门户首页聚合 |
+| `alert_rules` | `get_threshold` / `list_rules` / `set_rule` | 自定义优先、否则用默认阈值 |
+| `metric_timeseries` | `create_records` / `query_trend` / `cleanup_old_data` | 时序指标读写，保留 90 天（B4 清理任务执行） |
+| `api_tokens` | `hash_token` / `issue` / `authenticate` | OpenAPI 只读机器凭据；`authenticate` 对吊销行/不存在一律 `None`，不区分原因 |
+| `mfa` | `get_factor` / `consume_totp_step` / `consume_recovery_code` | 原子消费时间步与恢复码，并发同码只有一个成功 |
 
 ## 关键约束
 
-1. **Scope 参数强制**：所有按项目作用域的查询函数，`scope` 必须作为第一个位置参数且不提供默认值。漏传将直接抛出 `TypeError`，严禁静默返回全部数据（防线 1）。
-2. **令牌安全存储**：`api_tokens` 模块仅存储令牌的 `sha256` 哈希值，任何返回值不得包含明文令牌；明文仅在 `issue()` 返回时出现一次。
-3. **审计数据隔离**：`audit.py` 记录的审计日志严禁包含密码、密文或任何凭据信息，确保页面与导出安全。
-4. **幂等性与状态机**：`ops_todo` 的状态流转严格遵循 `pending → acknowledged → resolved`，同对象至多一行未结；`approval_request` 的 `mark_executed_in_tx` 通过 `rowcount == 0` 实现并发幂等闸门。
-5. **SQLite 事务边界**：所有写操作（如 `create_assets`, `insert_metrics_rows`）需严格遵循事务规范，部分函数（如 `insert_metrics_rows`）明确声明“不开事务”，要求调用方已在事务中。
-6. **默认值集中管理**：`settings.py` 是全局设置的唯一入口，未知键名抛出 `KeyError`；告警阈值（如磁盘 70/90%）在 `alert_rules.py` 中集中定义，禁止散写在路由层。
+- **scope 签名不可协商**：`tests/test_server_memberships.py` 的元用例遍历整个 `dao/` 钉住「scope 第一位置参数、无默认值」。唯一例外是 `host_agent.find_by_token_hash`——鉴权时还不知道项目，它按唯一索引跨项目查。
+- **全局配置表不接 scope**：`llm_provider` / `llm_model` 与 `app_setting` 键值不属于任何项目，对应函数一律不接 scope。
+- **越权与缺失的返回口径**：越权抛 `PermissionError`（路由转 404），不存在返回 `None`；`memberships.role_of` 没有授权返回 `None`，**不是** viewer。
+- **事务边界由调用方开**：批量写走单事务先删后写（`replace_day`、`replace_for_run`、`import_assets`、`replace_assets`）；`host_monitor.insert_metrics_rows` 是不做 scope 校验、不开事务的裸插入，调用方必须已经在事务里。
+- **密文三态语义只有一处实现**：`host_monitor._resolve_secret` 定义 `None` = 保留现值 / `""` = 显式清空 / 有值 = 加密后落库；AAD 的 `record_id` 必须是这一行的主键（主机级覆盖用 ip 本身，私钥路径用 `"{ip}#key"`）。
+- **未知码原样返回**：`audit.action_label` 与 `cmdb.rel_kind_label` 采取同一宽容策略，将来新增审计调用或关系类型不会把页面打崩。
 
 ## 依赖关系
 
-- **内部依赖**：`dao` 包依赖 `core`, `db`, `flink_verdict`, `k8s_verdict`, `models`, `rocketmq_verdict`。
-- **被依赖方**：`dao` 被 `(root)`, `llm`, `web` 包依赖。
-- **跨模块调用**：`ai_advisor` 消费 `alert_records.list_same_key` 和 `ops_todo.list_same_key`；巡检执行器（executor）调用 `inspection_runs` 和各类集群 DAO；路由层通过 `scope.require()` 拦截越权。
+- 包内引用：`dao → ['core', 'db', 'flink_verdict', 'k8s_verdict', 'models', 'rocketmq_verdict']`；被依赖：`['(root)', 'llm', 'web']`。
+- 复用 `core` 的规则而非另写一套：`instances._validate` 构造临时 core `DbInstance` 跑 `validate_instance`；`alert_rules` 的证书 critical 档从 `iims_server.core.config.CERT_WARN_DAYS` **派生**，报告黄标线与告警红线共用同一个 7。
+- 时间戳统一走 `now_text()` 写的 ISO 串（带时区偏移），`inspection_runs._parse_started_at` 解析失败返回 `None`。
+- 表结构与迁移一一对应，DAO 只认迁移后的列：`alert_slow_sql_snapshot` / `ai_slow_sql_diagnosis`（0037）、`log_api_daily`（0032）、`ai_interpretation`（0034，2026-11-19）、`approval_request` / `user_global_role`（0041）、OpenAPI Token（0031，2026-11-14 设计）、匿名页限流账本（0050）。
+- 判级层反向依赖 DAO 的历史行：`flink_links.latest_check` / `list_checks` 与 `rocketmq_clusters` 的同名函数是 `verdict(prior=…)` 的 prior 来源，不带时间。
 
 ## 改动指引
 
-1. **新增 DAO 函数**：若新函数涉及项目数据查询，必须将 `scope` 作为第一个位置参数且无默认值，以通过 `tests/test_server_memberships.py` 的自动守卫检查。
-2. **新增审计点**：在 `audit.py` 中新增动作时，必须同步定义 `action_label` 的中文名，且确保 `detail` 中不包含任何凭据或密文。
-3. **新增令牌/凭据**：遵循 `api_tokens` 和 `host_monitor` 的先例，仅存储哈希或密文，明文仅在创建响应中短暂存在；涉及外键操作时需处理中文报错（如 `_require_project`）。
-4. **新增状态流转**：参考 `ops_todo` 的状态机设计，确保状态只向前流转（如 `pending → acknowledged`），并在 DAO 层处理并发冲突（如返回 False 或抛出特定错误）。
-5. **事务操作**：涉及多表写入（如审批、令牌吊销、会话管理）时，使用 `_in_tx` 后缀的函数，并确保调用方已打开事务；注意 SQLite 的单写者特性，避免长事务锁表。
-6. **默认值与配置**：新增全局配置或告警阈值时，在 `settings.py` 或 `alert_rules.py` 中集中定义，避免硬编码在路由或页面逻辑中。
-
+- **加新表**：先写迁移，再在 `dao/` 下建同名模块；配置类表以表为唯一权威，不要引入 json 双写。`projects` 是例外——`project` 表是权威，但 `core` 的 `projects.json` 与每项目目录仍是 slug/目录语义的载体，`make_slug` 靠它判重，所以 `create` / `delete` 必须同时改两处。
+- **新模块必须过 scope 元用例**：按项目取数的函数一律 `scope` 第一位置参数、无默认值；只有全局配置表（如 `llm_provider`）和已持全局能力的入口（`list_management_directory`、`get_management`、`delete_management`）可以不接。
+- **新增 object_type 必须同时定义审计 object_id 语义**（`dao/audit.py` 第 3 条约定）；写操作要在调用方已打开的事务里用 `audit.record_in_tx` 插一行，`detail` 里绝不能放密码/密文（规格 §12 第 2 条）。
+- **列表与计数共用同一过滤口径**：`audit._audit_filter` 与 `inspection_runs._history_filter` 都是「唯一来源」，改过滤条件时不要只改一侧，否则页数漂移。
+- **状态机只向前流转**：`ops_todo` 的 `pending → acknowledged → resolved → archived`，同对象至多一行未结；同键关闭或归档后再 fail 插入**新** pending 行，历史行保留。`_upsert_one` 只更新 detail/last_*，认领人不动。
+- **改凭据相关 DAO 前先读同源先例**：`host_agent` / `agent_collect` / `api_tokens` 三套凭据体系不共用值，`hash_token` 同算法但各自独立；`restore_token` 只写哈希、绝不切采集方式，`upsert_token` / `clear_token` 则在**同一个事务**里切换采集方式。
+- **删表行前先确认级联**：`flink_link` / `k8s_cluster` / `rocketmq_cluster` 的凭据行与白名单由复合外键级联清掉，历史 `*_check` / `*_metrics` 保留；`host_monitor.delete_asset` 返回 `(是否删到资产, 删掉的指标条数)`，改签名会同时影响审计与页面。
