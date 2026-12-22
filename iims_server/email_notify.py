@@ -324,6 +324,16 @@ def _send_via_smtp(
                 attempt, attempts, subject, exc,
             )
         if attempt < attempts:
+            # ⚠️ 同步 sleep 挂号（Issue #6 A6，只注释不改行为）：重试间隔
+            # SMTP_RETRY_INTERVAL_SECONDS=300s、至多 SMTP_RETRY_ATTEMPTS=3 次，
+            # 发送持续失败时这里**同步**占住当前线程约 15 分钟。当前带 retries 的
+            # 调用方（send_alert_email / send_threshold_alert_email /
+            # send_slow_sql_grouped_email）全部在**后台线程**语境被调（executor 的
+            # 巡检轮次通知与 alert_engine 告警链路），睡多久都不影响请求路径；
+            # **将来若要挂到请求路径**（路由内联发信等），必须先改成队列/后台任务
+            # 或另设请求可容忍的短间隔档，否则会把请求线程占死。暂不改异步的理由：
+            # 告警邮件宁可迟到不可丢（PRD R5 的重试语义本就允许分钟级延迟），改队列
+            # 需要引入任务生命周期管理，而现状没有任何请求路径受益，复杂度不划算。
             time.sleep(SMTP_RETRY_INTERVAL_SECONDS)
 
     assert last_exc is not None  # 循环至少跑一次且未 return，必然有异常
