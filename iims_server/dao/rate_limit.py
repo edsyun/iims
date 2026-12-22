@@ -12,10 +12,11 @@
 - **行只活在窗口内**：闸前检查顺手删掉窗口外的旧行（:func:`prune_older_than`，
   惰性清理、分批删除，没有后台任务）——限流是防滥用闸门不是审计账本，不登记
   retention._TABLES（短生命周期状态，与 MFA 挑战/许可同一类别，见 retention.py
-  的先例注释）；
-- **窗口内键数上限**（审查 H）：调用方记账后调 :func:`trim_to_max_keys`，按「键
-  首次出现顺序」淘汰最旧的整个键，与进程内 ``_MAX_RATE_KEYS`` 的 dict 插入序淘汰
-  同语义（被淘汰的键重新从 0 计数）。
+  的先例注释）；读预检没有旧行时不进写事务（审查修复 P3-3）；
+- **窗口内键数上限**（审查 H）：调用方在记账**引入新键**时调 :func:`trim_to_max_keys`
+  （:func:`record_hits` 返回新增键数，追加已有键不改变键数、可跳过），按「键首次出现
+  顺序」淘汰最旧的整个键，与进程内 ``_MAX_RATE_KEYS`` 的 dict 插入序淘汰同语义
+  （被淘汰的键重新从 0 计数）；键数未超限时只读预检、不进写事务（审查修复 P3-3）。
 
 为什么落库（Issue #6 A1）：进程内账本重启清零，"重启"就成了重置计数的口子；
 落库后窗口内计数跨重启保留。服务端单 worker（AGENTS §2 禁多 worker），SQLite
@@ -76,20 +77,35 @@ def record_hits(
     keys: Iterable[tuple[str, str]],
     *,
     now: float,
-) -> None:
+) -> int:
     """给每个维度记一行（**只记不判**：放行决定由调用方先做）。
 
     ``keys`` 是 ``(维度名, 取值)`` 二元组序列（如 ``("ip", "1.2.3.4")``）；同一请求
     的多个维度在同一事务里落库。``now`` 是 ``time.time()`` 纪元秒（调用方取一次传
     进来，保证"查"与"记"用同一时刻基准）。
+
+    返回本次记账里**首次出现**的键数（同一请求里重复键只算一次，原已有键追加不算）：
+    调用方据此只在 ``new_keys > 0`` 时执行 :func:`trim_to_max_keys`——追加已有键不可能
+    突破键数上限，可跳过封顶检查（审查修复 P3-3）。``SELECT 1 ... LIMIT 1`` 走
+    ``idx_rate_limit_hit_key``，比每次放行都整表 ``GROUP BY`` 计数便宜。
     """
-    rows = [(kind, value, now) for kind, value in keys]
-    if not rows:
-        return
+    pairs = [(kind, value) for kind, value in keys]
+    if not pairs:
+        return 0
+    new_keys = 0
     with db.transaction(conn):
+        for kind, value in set(pairs):
+            exists = conn.execute(
+                "SELECT 1 FROM rate_limit_hit WHERE kind = ? AND key = ? LIMIT 1",
+                (kind, value),
+            ).fetchone()
+            if exists is None:
+                new_keys += 1
         conn.executemany(
-            "INSERT INTO rate_limit_hit(kind, key, hit_at) VALUES (?,?,?)", rows
+            "INSERT INTO rate_limit_hit(kind, key, hit_at) VALUES (?,?,?)",
+            [(kind, value, now) for kind, value in pairs],
         )
+    return new_keys
 
 
 def count_hits(
@@ -121,12 +137,21 @@ def prune_older_than(
     行、独立事务，循环到没有可删行为止；避免积压大量旧行时一条 DELETE 长时间持有
     写锁。SQLite 默认构建不一定带 ``DELETE ... LIMIT``，所以用 ``id IN (SELECT id
     ... LIMIT ?)`` 的子查询写法。
+
+    **空清理不进写事务**（审查修复 P3-3）：每批前先做只读 EXISTS 预检（走
+    ``idx_rate_limit_hit_time``），没有旧行直接返回——绝大多数请求账本里只有窗口内
+    行，省掉一次 ``BEGIN IMMEDIATE`` 写锁/提交。
     """
     batch = _PRUNE_BATCH_SIZE if batch_size is None else batch_size
     if batch <= 0:
         raise ValueError("batch_size 必须为正整数")
     total = 0
     while True:
+        has_stale = conn.execute(
+            "SELECT 1 FROM rate_limit_hit WHERE hit_at <= ? LIMIT 1", (cutoff,)
+        ).fetchone()
+        if has_stale is None:
+            return total
         with db.transaction(conn):
             cursor = conn.execute(
                 "DELETE FROM rate_limit_hit WHERE id IN ("
@@ -147,13 +172,22 @@ def trim_to_max_keys(conn: sqlite3.Connection, *, max_keys: int) -> int:
     出现顺序与 dict 插入序等价（向已有键追加不会改变其插入位置）；同一键在窗口内
     的全部记账行一起删，该键重新从 0 计数。键数未超限时只读不写（不删任何行）。
 
+    读预检（审查修复 P3-3）：先只读计数，未超限直接返回 0、不进 ``BEGIN IMMEDIATE``
+    写事务；确需淘汰时再在单事务内复查并删除（调用方单 worker + 进程锁串行，事务内
+    复查兜底并发）。
+
     ``max_keys`` 是调用方策略常量（``routes_email._MAX_RATE_KEYS = 4096``）。
     """
-    with db.transaction(conn):
-        total = conn.execute(
+    def key_count() -> int:
+        row = conn.execute(
             "SELECT COUNT(*) AS c FROM (SELECT 1 FROM rate_limit_hit GROUP BY kind, key)"
-        ).fetchone()["c"]
-        overflow = int(total) - max_keys
+        ).fetchone()
+        return int(row["c"])
+
+    if key_count() <= max_keys:
+        return 0
+    with db.transaction(conn):
+        overflow = key_count() - max_keys
         if overflow <= 0:
             return 0
         victims = conn.execute(
@@ -169,7 +203,7 @@ def trim_to_max_keys(conn: sqlite3.Connection, *, max_keys: int) -> int:
 
 
 def clear(conn: sqlite3.Connection) -> int:
-    """清空账本。**测试专用**：账本随测试库隔离，仅老用例兼容保留。"""
+    """清空账本（**测试辅助**）。账本随测试库隔离；返回删除行数。"""
     with db.transaction(conn):
         cursor = conn.execute("DELETE FROM rate_limit_hit")
     return cursor.rowcount

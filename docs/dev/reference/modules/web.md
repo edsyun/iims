@@ -19,7 +19,7 @@
 
 ## 关键文件（机械抽取）
 
-`iims_server/web` 共 42 个文件、22655 行；下表按文件名排序，「模块说明」取该文件模块级 docstring 首句。
+`iims_server/web` 共 42 个文件、22661 行；下表按文件名排序，「模块说明」取该文件模块级 docstring 首句。
 
 | 文件 | 行数 | 模块说明 |
 | --- | --- | --- |
@@ -43,7 +43,7 @@
 | `iims_server/web/routes_bundle.py` | 755 | 配置包导入页面：上传 → 预览 → 按项目选模式 → 落库（S2 Task 13）。  |
 | `iims_server/web/routes_cmdb.py` | 478 | CMDB 资产台账：`/projects/{project_id}/cmdb`（列表 + 详情 + 编辑 + 同步 + 关系 + API）。  |
 | `iims_server/web/routes_db_tools.py` | 576 | 数据库结构对比工具的路由（**只读**：不执行任何变更）。  |
-| `iims_server/web/routes_email.py` | 872 | 邮件令牌驱动的匿名页面（迁移 0049：D3 ``/email/verify`` 邮箱核验 + D4 密码重置； 迁移 0050：限流账本落库，Issue #6 A1）。 |
+| `iims_server/web/routes_email.py` | 878 | 邮件令牌驱动的匿名页面（迁移 0049：D3 ``/email/verify`` 邮箱核验 + D4 密码重置； 迁移 0050：限流账本落库，Issue #6 A1）。 |
 | `iims_server/web/routes_flink.py` | 659 | Flink CDC 链路管理：`/projects/{project_id}/flink`（列表 + 详情 + 增删改 + 凭据 + JSON API）。  |
 | `iims_server/web/routes_governance.py` | 512 | 职责分离（M2）的管理页面：职责、审批、项目注册、身份策略。  |
 | `iims_server/web/routes_home.py` | 922 | 首页（门户工作台）+ 设置（``/me`` 改密码与偏好）+ 关于页（``/about``）。  |
