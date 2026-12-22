@@ -11,7 +11,8 @@
 - 申请：命中发信（链接含 context_path 与令牌、正文含 15 分钟与"仅打开链接不会重置
   密码"）；未命中/停用/高权限**不发信且响应逐字节一致**（防枚举）；格式错误只附加
   无账号信息的提示；5 分钟冷却内不发第二封；第 6 次申请被限流（429）；
-  base_url 未配置时不发信且响应仍统一；
+  base_url 未配置时不发信且响应仍统一；限流账本落库（迁移 0050）后**重启保留**
+  （同一数据目录新建 app 第 6 次仍 429）、窗口外旧行被惰性清理；
 - 打开链接：GET 不消耗令牌（可重复 GET）；无效/过期/已用/被替换统一失败页；
   停用账号 GET 与 POST 都按统一失败处理；
 - 提交：成功改密 + 会话与 API Token 全吊销 + MFA 因子/恢复码保留 + 旧密码不能再用
@@ -32,6 +33,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import time
 from datetime import datetime, timedelta
 
 import pytest
@@ -105,14 +107,6 @@ def mail_spy(monkeypatch) -> _MailSpy:
     spy = _MailSpy()
     monkeypatch.setattr(routes_email, "send_system_mail", spy)
     return spy
-
-
-@pytest.fixture(autouse=True)
-def _clean_rate_limiter():
-    """限流账本是**进程级**状态（不随测试库重置），每个用例前后都清零。"""
-    routes_email._reset_rate_state()
-    yield
-    routes_email._reset_rate_state()
 
 
 @pytest.fixture
@@ -993,17 +987,58 @@ def test_successful_email_reset_voids_other_purpose_tokens(
     assert all(row["consumed_at"] is not None for row in _token_rows())
 
 
-def test_rate_ledger_is_capped():
-    """审查 H 回归：限流账本键数有上限（攻击者可控键空间不得撑爆内存）。"""
-    from collections import deque
+def test_rate_ledger_rows_outside_window_are_pruned(server_client, site_base_url, channel, mail_spy):
+    """审查 H 回归（迁移 0050 后口径）：账本行只活在窗口内——窗口外的旧行在下一次
+    闸前检查被惰性清理（进程内时代的"键数上限淘汰"随落库一并退役）。
 
-    with routes_email._rate_lock:
-        routes_email._rate_hits.clear()
-        for i in range(routes_email._MAX_RATE_KEYS):
-            routes_email._rate_hits[("ip", f"10.{i // 256}.{i % 256}.1")] = deque([0.0])
-    # 在锁外走公开路径记账（_rate_lock 不可重入，持有者再进会死锁）
-    routes_email._rate_touch(("ip", "fresh-ip"))
-    with routes_email._rate_lock:
-        assert len(routes_email._rate_hits) <= routes_email._MAX_RATE_KEYS
-        assert ("ip", "fresh-ip") in routes_email._rate_hits
-        routes_email._rate_hits.clear()
+    行数天然封顶：被拒请求不记账，放行又被 IP 维度封顶，行数 ≤ 窗口 × 被放行
+    请求数；不需要专门的容量上限。"""
+    from iims_server.dao import rate_limit as rate_limit_dao
+
+    stale = time.time() - (routes_email._RESET_RATE_WINDOW_SECONDS + 60)
+    conn = _conn()
+    try:
+        rate_limit_dao.record_hits(
+            conn, [("ip", "10.9.9.9"), ("email", "stale@example.com")], now=stale
+        )
+        assert conn.execute("SELECT COUNT(*) AS c FROM rate_limit_hit").fetchone()["c"] == 2
+    finally:
+        conn.close()
+
+    # 一次真实申请触发闸前检查：旧行被清理，计数从 0 重新开始（申请照常放行）
+    _new_user("fresh", email="fresh@example.com")
+    assert _request_reset(server_client, "fresh@example.com").status_code == 200
+    conn = _conn()
+    try:
+        assert conn.execute("SELECT COUNT(*) AS c FROM rate_limit_hit").fetchone()["c"] == 2, (
+            "窗口外旧行被惰性清理，只剩本次申请的两个维度"
+        )
+    finally:
+        conn.close()
+
+
+def test_rate_limit_persists_across_restart(
+    server_client, server_app, site_base_url, channel, mail_spy
+):
+    """重启保留（迁移 0050 验收）：账本落库后，"重启"（同一数据目录新建 app + 新
+    请求连接）不再清零——窗口内计数保留，第 6 次申请在新 app 上仍被 429。
+
+    进程内时代这是已知边界（重启即清零）；落库后重启对账本不可见。"""
+    _new_user("alice", email="alice@example.com")
+    for _ in range(5):
+        assert _request_reset(server_client, "alice@example.com").status_code == 200
+
+    # 模拟重启：同一数据目录再造一个 app（新进程形态的等价物——账本在库里，
+    # 不在进程里；请求连接也由 deps.get_conn 每请求新开）
+    app, master_key = server_app
+    from iims_server.web.app import create_app
+
+    restarted = create_app(master_key=master_key, cookie_secure=False)
+    with TestClient(restarted) as client:
+        sixth = _request_reset(client, "alice@example.com")
+        assert sixth.status_code == 429, "重启后窗口内计数必须保留"
+        assert "请求太频繁" in sixth.text
+        # 换一个邮箱也仍被限（IP 维度已满），与重启前同一语义
+        other = _request_reset(client, "other@example.com")
+        assert other.status_code == 429
+        assert len(mail_spy.calls) == 1, "限流期间不发信"

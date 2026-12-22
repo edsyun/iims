@@ -92,3 +92,4 @@ M0041 实现 RBAC 分离，创建 `approval_request` 与 `user_global_role` 表�
 | M0047 | `NAV_MODULE_TOGGLE` | 项目二级导航模块启用/关闭（2026-12-07 设计 §4.1，同日需求变更：6 → 16 入口）。 |
 | M0048 | `NOTIFY_SCENE_TOGGLE` | 项目级消息推送场景开关（2026-12-08 需求：巡检异常 / 运维待办 / 数据对账 |
 | M0049 | `EMAIL_TOKENS_AND_SYSTEM_SMTP` | 邮箱绑定 + 邮件令牌 + 系统级 SMTP（密码重置 / 邮箱核验邮件，2026-12-19）。 |
+| M0050 | `RATE_LIMIT_HIT` | 匿名页限流账本持久化（Issue #6 A1，2026-12-22）。 |

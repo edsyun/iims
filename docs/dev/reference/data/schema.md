@@ -58,7 +58,7 @@
 
 ## 表清单（机械抽取）
 
-共 59 张业务表（不含 `schema_version`）：以内存库跑完 `MIGRATIONS` 后的最终形状为准，`alert_rules_new` / `slow_sql_history_v16` 这类重建中间表已随 `RENAME` 合并。
+共 60 张业务表（不含 `schema_version`）：以内存库跑完 `MIGRATIONS` 后的最终形状为准，`alert_rules_new` / `slow_sql_history_v16` 这类重建中间表已随 `RENAME` 合并。
 
 | 表 | 引入迁移 | 列数 | 主要列 |
 | --- | --- | --- | --- |
@@ -104,6 +104,7 @@
 | `mfa_recovery_code` | M0040:MFA_IDENTITY | 4 | `user_id`, `code_hash`, `created_at`, `used_at` |
 | `ops_todo` | M0029:OPS_TODO | 19 | `id`, `project_id`, `source_kind`, `source_key`, `title`, `detail` … |
 | `project` | M0002:PROJECTS | 40 | `slug`, `project_id`, `name`, `customer`, `note`, `enabled` … |
+| `rate_limit_hit` | M0050:RATE_LIMIT_HIT | 4 | `id`, `kind`, `key`, `hit_at` |
 | `rocketmq_check` | M0023:ROCKETMQ | 14 | `id`, `scope`, `cluster_id`, `run_id`, `collected_at`, `verdict` … |
 | `rocketmq_cluster` | M0023:ROCKETMQ | 17 | `scope`, `id`, `name`, `ks_api_url`, `dashboard_url`, `nodeport_endpoints` … |
 | `rocketmq_cluster_credential` | M0023:ROCKETMQ | 6 | `scope`, `cluster_id`, `dashboard_user`, `ks_token_enc`, `dashboard_password_enc`, `updated_at` |
@@ -785,6 +786,15 @@
 | `messages_json` | TEXT |
 | `actions_json` | TEXT |
 | `state_json` | TEXT |
+
+#### `rate_limit_hit`
+
+| 列 | 类型 |
+| --- | --- |
+| `id` | INTEGER |
+| `kind` | TEXT |
+| `key` | TEXT |
+| `hit_at` | REAL |
 
 #### `rocketmq_cluster`
 

@@ -1,5 +1,6 @@
 # iims_server/web/routes_email.py
-"""邮件令牌驱动的匿名页面（迁移 0049：D3 ``/email/verify`` 邮箱核验 + D4 密码重置）。
+"""邮件令牌驱动的匿名页面（迁移 0049：D3 ``/email/verify`` 邮箱核验 + D4 密码重置；
+迁移 0050：限流账本落库，Issue #6 A1）。
 
 **为什么匿名可达**：邮件链接点开的那一刻用户多半不在浏览器会话里（邮件客户端
 独立上下文），消费端不能要求登录；凭据完全由"链接里的令牌明文"承担——它只有
@@ -30,7 +31,6 @@ import secrets as pysecrets
 import sqlite3
 import threading
 import time
-from collections import deque
 from datetime import datetime
 from urllib.parse import quote
 
@@ -43,6 +43,7 @@ from ..core import auth as core_auth
 from ..dao import api_tokens
 from ..dao import audit as audit_dao
 from ..dao import global_roles as global_roles_dao
+from ..dao import rate_limit as rate_limit_dao
 from ..dao import sessions as sessions_dao
 from ..dao import settings as settings_dao
 from ..dao import system_smtp as system_smtp_dao
@@ -252,93 +253,66 @@ _FORMAT_NOTE = "邮箱格式不正确，请检查后重新输入。"
 _RESET_RATE_LIMIT = 5
 _RESET_RATE_WINDOW_SECONDS = 15 * 60
 
-#: 进程内限流账本：键 ``("ip", ip)`` 与 ``("email", 规范化邮箱)`` 各记最近放行时刻；
-#: 重置提交失败另有 ``("reset_ip", ip)`` 与 ``("reset_token", 令牌哈希)`` 两维（审查 D）。
-#: 服务端单 worker 部署（AGENTS §2 禁多 worker）进程内即全局；**重启清零**是已知
-#: 边界（重启后窗口重新计数，代价只是多放行几个请求），要跨重启持久化需落库，
-#: 首期不做（任务拍板：进程内实现即可）。
+#: 限流账本（迁移 0050，Issue #6 A1）：键 ``(维度, 取值)``——申请页记 ``("ip", ip)``
+#: 与 ``("email", 规范化邮箱)``；重置提交失败另有 ``("reset_ip", ip)`` 与
+#: ``("reset_token", 令牌哈希)`` 两维（审查 D）。账本落库（``dao.rate_limit``）：
+#: **重启不再清零**（此前是已知边界——重启后窗口重新计数，等于给攻击者一个
+#: "触发重启即重置计数"的口子），窗口与阈值语义不变（同窗口同阈值、滑动窗口、
+#: 只给被放行的请求记账）。单 worker 部署（AGENTS §2 禁多 worker）下 SQLite 即
+#: 全局账本，匿名页流量低、本地库读写微秒级，不再要内存缓存层（过度设计）。
+#: 行只活在窗口内：闸前检查惰性删窗口外的旧行（`dao.rate_limit`），无内存容量
+#: 上限问题（此前的 ``_MAX_RATE_KEYS`` 进程内淘汰随落库一并退役）。
 _rate_lock = threading.Lock()
-_rate_hits: dict[tuple[str, str], deque[float]] = {}
-
-#: 账本容量上限（审查 H，2026-12-20）：键空间是攻击者可控的（伪造海量来源 IP、
-#: 海量目标邮箱），不设上限的 dict 会被撑成内存泄漏。超过上限时按"最久未新增"
-#: 淘汰旧键（dict 保插入序，队首即最旧）——限流是防滥用闸门不是审计账本，
-#: 被淘汰的键重新从 0 计数，代价可接受。每个键的 deque 本身被窗口+限额双重封顶。
-_MAX_RATE_KEYS = 4096
 
 
-def _reset_rate_state() -> None:
-    """清空限流账本。**测试专用**：进程内状态不随测试库重置，用例间必须复位。"""
-    with _rate_lock:
-        _rate_hits.clear()
-
-
-def _prune_bucket(bucket: deque[float], now: float) -> None:
-    """把滑动窗口外的旧时刻弹出（调用方持有 _rate_lock）。"""
-    while bucket and now - bucket[0] >= _RESET_RATE_WINDOW_SECONDS:
-        bucket.popleft()
-
-
-def _evict_overflow_locked() -> None:
-    """账本超容时淘汰最旧的键（调用方持有 _rate_lock；审查 H 的容量上限）。"""
-    while len(_rate_hits) > _MAX_RATE_KEYS:
-        oldest = next(iter(_rate_hits))
-        del _rate_hits[oldest]
-
-
-def _rate_touch(*keys: tuple[str, str]) -> None:
-    """给失败尝试记账（**只记不判**，审查 D）：重置提交失败的每个失败路径调用。
-
-    与 :func:`_rate_limited` 的分工：申请页"放行即记账"（挡批量枚举），重置页
-    "失败才记账"（挡对同一令牌的暴力尝试）——成功路径绝不记账，正常用户只提交
-    一次就成功，永远碰不到这把闸。
-    """
-    now = time.monotonic()
-    with _rate_lock:
-        for key in keys:
-            bucket = _rate_hits.setdefault(key, deque())
-            _prune_bucket(bucket, now)
-            bucket.append(now)
-        _evict_overflow_locked()
-
-
-def _rate_blocked(*keys: tuple[str, str]) -> bool:
+def _rate_count_any(conn: sqlite3.Connection, keys: tuple[tuple[str, str], ...], *, now: float) -> bool:
     """滑动窗口内任一维度已满 :data:`_RESET_RATE_LIMIT` → True（**只查不记**）。
 
-    重置提交的闸前检查：满格后直接给失败页，不再处理提交（也不区分令牌是否
-    有效——"被限流"本身不能变成令牌有效性的 oracle）。"""
-    now = time.monotonic()
-    with _rate_lock:
-        for key in keys:
-            bucket = _rate_hits.get(key)
-            if bucket is None:
-                continue
-            _prune_bucket(bucket, now)
-            if len(bucket) >= _RESET_RATE_LIMIT:
-                return True
+    查之前顺手做一次惰性清理（删窗口外的旧行，账本行数被封顶）。
+    """
+    rate_limit_dao.prune_older_than(conn, cutoff=now - _RESET_RATE_WINDOW_SECONDS)
+    for key in keys:
+        if (
+            rate_limit_dao.count_hits(
+                conn, key, window_seconds=_RESET_RATE_WINDOW_SECONDS, now=now
+            )
+            >= _RESET_RATE_LIMIT
+        ):
+            return True
     return False
 
 
-def _rate_limited(*keys: tuple[str, str]) -> bool:
+def _rate_touch(conn: sqlite3.Connection, *keys: tuple[str, str]) -> None:
+    """给失败尝试记账（**只记不判**，审查 D）：重置提交失败的每个失败路径调用。
+
+    与 :func:`_rate_blocked` 的分工：申请页"放行即记账"（挡批量枚举），重置页
+    "失败才记账"（挡对同一令牌的暴力尝试）——成功路径绝不记账，正常用户只提交
+    一次就成功，永远碰不到这把闸。
+    """
+    rate_limit_dao.record_hits(conn, keys, now=time.time())
+
+
+def _rate_blocked(conn: sqlite3.Connection, *keys: tuple[str, str]) -> bool:
+    """重置提交的闸前检查（只查不记）：满格后直接给失败页，不再处理提交（也不区分
+    令牌是否有效——"被限流"本身不能变成令牌有效性的 oracle）。"""
+    with _rate_lock:
+        return _rate_count_any(conn, keys, now=time.time())
+
+
+def _rate_limited(conn: sqlite3.Connection, *keys: tuple[str, str]) -> bool:
     """滑动窗口限流：任一维度满 :data:`_RESET_RATE_LIMIT` 次返回 True。
 
     只给**被放行**的请求计数（被拒的不再追加）：窗口滑走后配额自然恢复。
     调用点必须在**资格判定之前**且对格式合法与否都计数——只给"会发信的请求"
-    计数的话，"被限流"本身就成了资格 oracle。
+    计数的话，"被限流"本身就成了资格 oracle。查与记在同一把进程锁里完成
+    （检查-后-记账不被并发请求插队，满格判定与迁移前逐字一致）。
     """
-    now = time.monotonic()
-    limited = False
+    now = time.time()
     with _rate_lock:
-        buckets = [_rate_hits.setdefault(key, deque()) for key in keys]
-        for bucket in buckets:
-            _prune_bucket(bucket, now)
-            if len(bucket) >= _RESET_RATE_LIMIT:
-                limited = True
-        if not limited:
-            for bucket in buckets:
-                bucket.append(now)
-        _evict_overflow_locked()
-    return limited
+        if _rate_count_any(conn, keys, now=now):
+            return True
+        rate_limit_dao.record_hits(conn, keys, now=now)
+    return False
 
 
 class _TokenRaceError(Exception):
@@ -552,7 +526,7 @@ def forgot_password_submit(
     rate_keys = [("ip", ip)]
     if normalized:
         rate_keys.append(("email", normalized))
-    if _rate_limited(*rate_keys):
+    if _rate_limited(conn, *rate_keys):
         return _forgot_result_page(request, throttled=True)
 
     if validate_email_address(email or ""):
@@ -792,20 +766,20 @@ def reset_password_submit(
             )
         return _reset_result_page(request, state="failure")
 
-    if _rate_blocked(*fail_keys):
+    if _rate_blocked(conn, *fail_keys):
         # 满格（审查 D）：统一失败页 + 429。不查令牌、不渲染表单——限流闸门
         # 不能被"提交合法表单"绕过，也不能泄露令牌当前是否有效。
         return _reset_result_page(request, state="failure", status=429)
 
     if row is None:
-        _rate_touch(*fail_keys)
+        _rate_touch(conn, *fail_keys)
         _audit_reset_failed(conn, request, reason="token_invalid")
         return _reset_result_page(request, state="failure")
     user = _reset_target(conn, row)
     if user is None:
         # 停用 / 换绑邮箱（快照对不上）/ 提权 / 核验被清：统一失败页（任务拍板：
         # 停用账号在 GET 与 POST 都按统一失败处理，避免暴露账号状态）。
-        _rate_touch(*fail_keys)
+        _rate_touch(conn, *fail_keys)
         _audit_reset_failed(
             conn, request, reason="target_unavailable", object_id=row.user_id
         )
@@ -814,7 +788,7 @@ def reset_password_submit(
     # ---- 表单校验（失败回表单页，**不消耗令牌**：用户可以改完再提交一次）----
     # 每个失败路径都计入限流（审查 D）：策略试错也是对令牌的暴力尝试。
     if new_password != confirm_password:
-        _rate_touch(*fail_keys)
+        _rate_touch(conn, *fail_keys)
         return _reset_form_page(
             request, conn, token=token, error="两次输入的新密码不一致"
         )
@@ -825,7 +799,7 @@ def reset_password_submit(
     if same_as_current:
         # "不能与当前密码相同"：拿新密码对旧密码记录做一次校验（任务拍板用
         # verify_password_record 实现，不另存"旧密码"或历史表）。
-        _rate_touch(*fail_keys)
+        _rate_touch(conn, *fail_keys)
         return _reset_form_page(
             request, conn, token=token, error="新密码不能与当前密码相同"
         )
@@ -836,7 +810,7 @@ def reset_password_submit(
             require_letter_digit=settings_dao.get_bool(conn, "password_require_letter_digit"),
         )
     except server_auth.PasswordPolicyError as exc:
-        _rate_touch(*fail_keys)
+        _rate_touch(conn, *fail_keys)
         return _reset_form_page(request, conn, token=token, error=str(exc))
 
     # ---- 单事务：消费令牌 + 改密 + 吊销 ----
@@ -853,7 +827,7 @@ def reset_password_submit(
             api_tokens.revoke_all_in_tx(conn, user.id)
     except _TokenRaceError:
         # 并发抢消费也是提交失败（审查 D）：记账 + 审计后给统一失败页。
-        _rate_touch(*fail_keys)
+        _rate_touch(conn, *fail_keys)
         _audit_reset_failed(
             conn, request, reason="token_race", object_id=row.user_id
         )
