@@ -70,8 +70,21 @@ def _fit_rows(sheet, *, sample_row: int, count: int, span: tuple[int, int] | Non
 
 
 def _put(sheet, row: int, column: int, value) -> None:  # noqa: ANN001
-    """写一个单元格；``None`` 一律写成空串（免得 Excel 里出现 "None"）。"""
-    sheet.cell(row=row, column=column, value="" if value is None else value)
+    """写一个单元格；``None`` 一律写成空串（免得 Excel 里出现 "None"）。
+
+    公式注入防护（与 CSV/Excel 公式注入同源，CSV 注入的单元格版）：字符串值以
+    ``=`` ``+`` ``-`` ``@`` 开头时会被 Excel/LibreOffice 当**公式**执行（DDE /
+    ``=cmd|' /C calc'`` 一类），而不是当文本展示。周报单元格的内容来自采集目标、
+    主机资产与告警文本等**不可信输入**（运维随时可能把恶意串写进资产备注），
+    一律加 ``'`` 前缀按文本呈现。数值（int/float）不受影响——负数的 ``-`` 是
+    数字字面量的一部分，不会进这个分支。
+    """
+    if value is None:
+        sheet.cell(row=row, column=column, value="")
+        return
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@")):
+        value = "'" + value
+    sheet.cell(row=row, column=column, value=value)
 
 
 def _detail_text(value) -> str:  # noqa: ANN001
