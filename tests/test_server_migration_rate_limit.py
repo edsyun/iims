@@ -6,8 +6,9 @@
 - ``rate_limit_hit`` 表形状：四列契约（id/kind/key/hit_at）与两个索引；
 - ``dao.rate_limit``：记账 → 窗口内计数 → 窗口外不计数（滑动窗口边界与迁移前
   deque 弹出语义对齐）；维度间互不干扰（kind 与 key 都参与区分）；
-- 惰性清理只删窗口外旧行；账本行数被"窗口 × 被放行请求数"封顶（被拒不记账是
-  调用方职责，DAO 层用例只钉"清不删窗口内存活行"）。
+- 惰性清理分批删除、只删窗口外旧行；账本行数被"窗口 × 被放行请求数"封顶（被拒不
+  记账是调用方职责，DAO 层用例只钉"清不删窗口内存活行"）；键数上限按首次出现顺序
+  淘汰最旧整个键（审查修复 P2-①，与原进程内 ``_MAX_RATE_KEYS`` 同语义）。
 
 全部离线：只开临时目录里的 SQLite，不连真实数据库、不发网络请求。
 """
@@ -188,4 +189,49 @@ def test_clear_empties_ledger(conn):
     """clear 清空账本（测试兼容入口），返回删除行数。"""
     rate_limit_dao.record_hits(conn, [("ip", "1.2.3.4"), ("email", "a@x.com")], now=_T0)
     assert rate_limit_dao.clear(conn) == 2
+    assert conn.execute("SELECT COUNT(*) AS c FROM rate_limit_hit").fetchone()["c"] == 0
+
+
+def test_prune_older_than_deletes_in_batches(conn, monkeypatch):
+    """审查修复 P2-①：清理按批删除（每批独立事务）——批大小小于待删行数时循环
+    多批删干净，返回总删除行数；窗口内存活行始终不动。"""
+    # 7 条窗口外旧行 + 2 条窗口内存活行；批大小压到 2 强制跨 4 批（2+2+2+1）
+    rate_limit_dao.record_hits(
+        conn, [("ip", f"10.0.0.{i}") for i in range(7)], now=_T0 - 1800
+    )
+    rate_limit_dao.record_hits(
+        conn, [("ip", "live-a"), ("ip", "live-b")], now=_T0 - 1
+    )
+    monkeypatch.setattr(rate_limit_dao, "_PRUNE_BATCH_SIZE", 2)
+    removed = rate_limit_dao.prune_older_than(conn, cutoff=_T0 - 900)
+    assert removed == 7
+    remaining = [
+        row["key"]
+        for row in conn.execute("SELECT key FROM rate_limit_hit ORDER BY key")
+    ]
+    assert remaining == ["live-a", "live-b"]
+
+
+def test_trim_to_max_keys_evicts_oldest_first_seen_whole_key(conn):
+    """审查修复 P2-①：键数上限按「首次出现顺序」淘汰最旧整个键（含该键的全部
+    窗口内行），被淘汰键重新从 0 计数；保留较新的键；未超限时不动表。"""
+    # 4 个键依次首次出现：oldest / old-multi（2 行）/ mid / newest
+    rate_limit_dao.record_hits(conn, [("ip", "oldest"), ("ip", "old-multi")], now=_T0)
+    rate_limit_dao.record_hits(conn, [("ip", "old-multi"), ("ip", "mid")], now=_T0 + 1)
+    rate_limit_dao.record_hits(conn, [("ip", "newest")], now=_T0 + 2)
+    rate_limit_dao.record_hits(conn, [("ip", "oldest")], now=_T0 + 3)  # 老键追加不改变首次位置
+
+    # 压到 2 个键：淘汰 oldest 与 old-multi（各自全部行），余 mid / newest
+    assert rate_limit_dao.trim_to_max_keys(conn, max_keys=2) == 2
+    remaining = [
+        (row["kind"], row["key"], row["c"])
+        for row in conn.execute(
+            "SELECT kind, key, COUNT(*) AS c FROM rate_limit_hit GROUP BY kind, key ORDER BY key"
+        )
+    ]
+    assert remaining == [("ip", "mid", 1), ("ip", "newest", 1)]
+    # 幂等：再压一次不淘汰任何键
+    assert rate_limit_dao.trim_to_max_keys(conn, max_keys=2) == 0
+    # max_keys=0：清空全部键
+    assert rate_limit_dao.trim_to_max_keys(conn, max_keys=0) == 2
     assert conn.execute("SELECT COUNT(*) AS c FROM rate_limit_hit").fetchone()["c"] == 0

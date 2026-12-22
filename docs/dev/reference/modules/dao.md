@@ -16,7 +16,7 @@
 
 ## 关键文件（机械抽取）
 
-`iims_server/dao` 共 38 个文件、14406 行；下表按文件名排序，「模块说明」取该文件模块级 docstring 首句。
+`iims_server/dao` 共 38 个文件、14496 行；下表按文件名排序，「模块说明」取该文件模块级 docstring 首句。
 
 | 文件 | 行数 | 模块说明 |
 | --- | --- | --- |
@@ -47,7 +47,7 @@
 | `iims_server/dao/mfa.py` | 679 | 组合鉴别（M1）的状态存取：因子、恢复码、受限挑战、绑定许可。  |
 | `iims_server/dao/ops_todo.py` | 504 | 运维待办 DAO（迁移 0029，2026-11-13 设计）：巡检 fail 对象自动生成工作项， 人工认领 / 关闭闭环。 |
 | `iims_server/dao/projects.py` | 1136 | 项目 DAO：`project` 表的**单一写入点** + 启动时的幂等对账。  |
-| `iims_server/dao/rate_limit.py` | 86 | 匿名页限流账本（迁移 0050）：滑动窗口记账的持久化存储。  |
+| `iims_server/dao/rate_limit.py` | 176 | 匿名页限流账本（迁移 0050）：滑动窗口记账的持久化存储。  |
 | `iims_server/dao/rocketmq_clusters.py` | 628 | iims_server/dao/rocketmq_clusters.py — RocketMQ 集群 DAO：`rocketmq_cluster`（集群配置， 表为唯一权威）/ `rocketmq_cluster_cre |
 | `iims_server/dao/scope.py` | 105 | 行级可见范围（Scope）：越权最容易发生的地方，所以在这里一次性定死。  |
 | `iims_server/dao/sessions.py` | 191 | 服务端会话：状态在库里，cookie 里只放签名过的会话 id。  |
@@ -58,7 +58,6 @@
 | `iims_server/dao/targets.py` | 488 | 应用巡检 DAO：`http_target` 表（S2 计划 Task 6）。  |
 | `iims_server/dao/tokens.py` | 266 | 用户邮件令牌（迁移 0049）：邮箱核验与密码重置链接的一次性凭据。  |
 | `iims_server/dao/users.py` | 376 | 用户表的读写。  |
-
 
 ## 对外接口
 

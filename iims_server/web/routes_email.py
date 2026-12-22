@@ -260,15 +260,26 @@ _RESET_RATE_WINDOW_SECONDS = 15 * 60
 #: "触发重启即重置计数"的口子），窗口与阈值语义不变（同窗口同阈值、滑动窗口、
 #: 只给被放行的请求记账）。单 worker 部署（AGENTS §2 禁多 worker）下 SQLite 即
 #: 全局账本，匿名页流量低、本地库读写微秒级，不再要内存缓存层（过度设计）。
-#: 行只活在窗口内：闸前检查惰性删窗口外的旧行（`dao.rate_limit`），无内存容量
-#: 上限问题（此前的 ``_MAX_RATE_KEYS`` 进程内淘汰随落库一并退役）。
+#: 行只活在窗口内：闸前检查分批惰性删窗口外的旧行（`dao.rate_limit`），行数由
+#: 窗口封顶；键数另有 :data:`_MAX_RATE_KEYS` 上限（审查 H / 审查修复 P2-①）：
+#: 记账后淘汰最旧首次出现的整个键，与原进程内实现同语义（见 ``dao.rate_limit.trim_to_max_keys``）。
+#:
+#: 墙钟跳变风险（审查 P2-②，仅说明、不改行为）：``hit_at`` 是 ``time.time()``
+#: 纪元秒，向后校正 Δ 会把窗口/计数延长约 Δ（回拨多久就多锁多久），向前校正 Δ
+#: 会让旧行提前出窗、累计次数一次性清零；最坏情形与缓解思路见 ``dao.rate_limit``
+#: 模块说明。键列明文邮箱的 PII 边界（审查 P2-③）同见该模块说明。
+_MAX_RATE_KEYS = 4096
 _rate_lock = threading.Lock()
 
 
 def _rate_count_any(conn: sqlite3.Connection, keys: tuple[tuple[str, str], ...], *, now: float) -> bool:
     """滑动窗口内任一维度已满 :data:`_RESET_RATE_LIMIT` → True（**只查不记**）。
 
-    查之前顺手做一次惰性清理（删窗口外的旧行，账本行数被封顶）。
+    查之前顺手做一次分批惰性清理（删窗口外的旧行，账本行数被封顶）。
+
+    **DB 故障语义（审查 P2-④，fail-closed）**：限流账本是安全闸门，SQLite 抛
+    ``OperationalError`` 等异常时**不降级放行**、不回退进程内计数、不把读不到计数
+    当作 0——异常原样上抛由框架给 500，请求不进入发信 / 令牌消费路径。
     """
     rate_limit_dao.prune_older_than(conn, cutoff=now - _RESET_RATE_WINDOW_SECONDS)
     for key in keys:
@@ -287,9 +298,12 @@ def _rate_touch(conn: sqlite3.Connection, *keys: tuple[str, str]) -> None:
 
     与 :func:`_rate_blocked` 的分工：申请页"放行即记账"（挡批量枚举），重置页
     "失败才记账"（挡对同一令牌的暴力尝试）——成功路径绝不记账，正常用户只提交
-    一次就成功，永远碰不到这把闸。
+    一次就成功，永远碰不到这把闸。记账与键数封顶同在一把锁里（与进程内版一致）；
+    DB 故障同样 fail-closed（异常上抛 → 500，不吞掉放行）。
     """
-    rate_limit_dao.record_hits(conn, keys, now=time.time())
+    with _rate_lock:
+        rate_limit_dao.record_hits(conn, keys, now=time.time())
+        rate_limit_dao.trim_to_max_keys(conn, max_keys=_MAX_RATE_KEYS)
 
 
 def _rate_blocked(conn: sqlite3.Connection, *keys: tuple[str, str]) -> bool:
@@ -305,13 +319,15 @@ def _rate_limited(conn: sqlite3.Connection, *keys: tuple[str, str]) -> bool:
     只给**被放行**的请求计数（被拒的不再追加）：窗口滑走后配额自然恢复。
     调用点必须在**资格判定之前**且对格式合法与否都计数——只给"会发信的请求"
     计数的话，"被限流"本身就成了资格 oracle。查与记在同一把进程锁里完成
-    （检查-后-记账不被并发请求插队，满格判定与迁移前逐字一致）。
+    （检查-后-记账不被并发请求插队，满格判定与迁移前逐字一致）；记账后键数超限
+    时淘汰最旧键（审查 P2-①），DB 故障 fail-closed 由异常上抛为 500。
     """
     now = time.time()
     with _rate_lock:
         if _rate_count_any(conn, keys, now=now):
             return True
         rate_limit_dao.record_hits(conn, keys, now=now)
+        rate_limit_dao.trim_to_max_keys(conn, max_keys=_MAX_RATE_KEYS)
     return False
 
 

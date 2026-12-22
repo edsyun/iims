@@ -1593,12 +1593,23 @@ CREATE TABLE IF NOT EXISTS system_smtp (
 # key 存维度取值（规范化邮箱 / 来源 IP / HMAC 令牌哈希）：令牌哈希与
 # `user_email_token.token_hash` 同款；规范化邮箱与 `user.email` 同款——这是功能表
 # 不是审计行，审计的 PII 红线只管审计行与响应体（`test_server_audit_secrets` 的口径）。
+# **明文 PII 边界（审查修复 P2-③）**：匿名 `/forgot-password` 在资格判定与格式校验
+# 之前就按目标邮箱记账，所以匿名请求可写入任意邮箱输入（含不存在/格式不合法的地址）
+# 进 key 列；当前接受，
+# 因为写入被 IP 维度封顶（同 IP 15 分钟 ≤5 次、每请求 ≤2 行）、行只在 15 分钟窗口内
+# 存活（闸前分批惰性清理即删）、无页面/API 读取该表，且 `user.email` 本就明文存已注册
+# 邮箱；若将来收紧可改 HMAC 摘要或加密列（详见 `dao.rate_limit` 模块说明）。
 # hit_at 用 **time.time() 纪元秒（REAL）**：进程内版本用 time.monotonic()，但
-# monotonic 不跨进程、重启后无意义，持久化必须用墙钟。
-# 行只活在窗口内：闸前检查顺手（惰性）删掉窗口外的旧行（`dao.rate_limit`，与
+# monotonic 不跨进程、重启后无意义，持久化必须用墙钟。**墙钟跳变风险（审查修复
+# P2-②，不改行为）**：时钟向后校正 Δ 会把已有窗口/计数延长约 Δ（最坏回拨多久就
+# 多锁多久），向前校正 Δ 会让旧行提前出窗、累计次数一次性清零——最坏情形与缓解
+# 思路见 `dao.rate_limit` 模块说明。
+# 行只活在窗口内：闸前检查顺手（惰性）分批删掉窗口外的旧行（`dao.rate_limit`，与
 # `dao.tokens.create` 的惰性清理同款先例），行数被"窗口 × 被放行请求数"自然封顶
-# （被拒请求不记账；放行又被 IP 维度封顶），不登记 retention._TABLES——短生命周期
-# 状态，与 MFA 挑战/许可同一类别（见 retention.py 组合鉴权的先例注释）。
+# （被拒请求不记账；放行又被 IP 维度封顶）；窗口内键数另有 `routes_email._MAX_RATE_KEYS`
+# 上限（4096，审查修复 P2-① 恢复），超限时按首次出现顺序淘汰最旧整个键，与进程内
+# 实现同语义。不登记 retention._TABLES——短生命周期状态，与 MFA 挑战/许可同一类别
+# （见 retention.py 组合鉴权的先例注释）。
 # 幂等与回滚（db.migrate 约定）：同 0049，schema_version 登记只执行一次，
 # CREATE TABLE/INDEX 另带 IF NOT EXISTS 作纵深，全程单事务。
 _M0050_RATE_LIMIT_HIT = """\
