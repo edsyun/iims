@@ -1610,8 +1610,10 @@ CREATE TABLE IF NOT EXISTS system_smtp (
 # 上限（4096，审查修复 P2-① 恢复），超限时按首次出现顺序淘汰最旧整个键，与进程内
 # 实现同语义。不登记 retention._TABLES——短生命周期状态，与 MFA 挑战/许可同一类别
 # （见 retention.py 组合鉴权的先例注释）。
-# 幂等与回滚（db.migrate 约定）：同 0049，schema_version 登记只执行一次，
-# CREATE TABLE/INDEX 另带 IF NOT EXISTS 作纵深，全程单事务。
+# 幂等与回滚（db.migrate 约定）：本迁移由 schema_version 版本登记、只执行一次，
+# CREATE TABLE/INDEX 另带 IF NOT EXISTS 作纵深，半成品重跑不炸（同 0049）。
+# 全程单事务（_wrap 的 BEGIN/COMMIT），中途失败整段回滚；已升级后**不提供反向迁移**，
+# 回退 = 程序降级保护（SchemaTooNewError 拒启动）+ 恢复升级前备份（iims.db 与密钥成对）。
 _M0050_RATE_LIMIT_HIT = """\
 CREATE TABLE IF NOT EXISTS rate_limit_hit (
     id     INTEGER PRIMARY KEY,

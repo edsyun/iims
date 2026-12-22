@@ -161,8 +161,34 @@ def test_prune_older_than_keeps_live_rows_only(conn):
 
 def test_record_hits_without_keys_is_noop(conn):
     """空键序列（如格式非法邮箱只计 IP 维的调用方少传一键）不写任何行。"""
-    rate_limit_dao.record_hits(conn, [], now=_T0)
+    assert rate_limit_dao.record_hits(conn, [], now=_T0) == 0
     assert conn.execute("SELECT COUNT(*) AS c FROM rate_limit_hit").fetchone()["c"] == 0
+
+
+def test_record_hits_returns_count_of_new_keys(conn):
+    """审查修复 P3-3：记账返回值 = 本次首次出现的键数（调用方据此仅在新键时 trim）。"""
+    assert (
+        rate_limit_dao.record_hits(
+            conn, [("ip", "1.2.3.4"), ("email", "a@x.com")], now=_T0
+        )
+        == 2
+    )
+    # 已有键追加：新增键数为 0
+    assert (
+        rate_limit_dao.record_hits(
+            conn, [("ip", "1.2.3.4"), ("email", "a@x.com")], now=_T0 + 1
+        )
+        == 0
+    )
+    # 同请求内重复键只算一个新键；新老混合只计新的
+    assert (
+        rate_limit_dao.record_hits(
+            conn,
+            [("ip", "1.2.3.4"), ("ip", "5.6.7.8"), ("ip", "5.6.7.8")],
+            now=_T0 + 2,
+        )
+        == 1
+    )
 
 
 def test_ledger_survives_reopening_connection(tmp_path):
@@ -235,3 +261,40 @@ def test_trim_to_max_keys_evicts_oldest_first_seen_whole_key(conn):
     # max_keys=0：清空全部键
     assert rate_limit_dao.trim_to_max_keys(conn, max_keys=0) == 2
     assert conn.execute("SELECT COUNT(*) AS c FROM rate_limit_hit").fetchone()["c"] == 0
+
+
+def test_noop_prune_and_under_limit_trim_skip_write_transaction(conn, monkeypatch):
+    """审查修复 P3-3：没有旧行时 prune、键数未超限时 trim 都不开写事务；
+    确有旧行 / 确实超限时才开（每次一格）。"""
+    rate_limit_dao.record_hits(conn, [("ip", "live")], now=_T0)
+    calls: list[int] = []
+    real_transaction = db.transaction
+
+    def counting_transaction(c):
+        calls.append(1)
+        return real_transaction(c)
+
+    monkeypatch.setattr(rate_limit_dao.db, "transaction", counting_transaction)
+
+    # 只有窗口内行：prune 只读预检后直接返回，不开写事务
+    assert rate_limit_dao.prune_older_than(conn, cutoff=_T0 - 900) == 0
+    # 只有 1 个键、上限 2：trim 只读预检后直接返回，不开写事务
+    assert rate_limit_dao.trim_to_max_keys(conn, max_keys=2) == 0
+    assert calls == []
+
+    # 插入一条窗口外旧行：prune 才开写事务
+    conn.execute(
+        "INSERT INTO rate_limit_hit(kind, key, hit_at) VALUES ('ip', 'stale', ?)",
+        (_T0 - 1800,),
+    )
+    assert rate_limit_dao.prune_older_than(conn, cutoff=_T0 - 900) == 1
+    assert len(calls) == 1
+
+    # 再加一个键、上限压到 1：超限才开写事务淘汰
+    conn.execute(
+        "INSERT INTO rate_limit_hit(kind, key, hit_at) VALUES ('ip', 'second', ?)",
+        (_T0,),
+    )
+    calls.clear()
+    assert rate_limit_dao.trim_to_max_keys(conn, max_keys=1) == 1
+    assert len(calls) == 1

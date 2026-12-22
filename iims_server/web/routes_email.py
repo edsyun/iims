@@ -262,7 +262,8 @@ _RESET_RATE_WINDOW_SECONDS = 15 * 60
 #: 全局账本，匿名页流量低、本地库读写微秒级，不再要内存缓存层（过度设计）。
 #: 行只活在窗口内：闸前检查分批惰性删窗口外的旧行（`dao.rate_limit`），行数由
 #: 窗口封顶；键数另有 :data:`_MAX_RATE_KEYS` 上限（审查 H / 审查修复 P2-①）：
-#: 记账后淘汰最旧首次出现的整个键，与原进程内实现同语义（见 ``dao.rate_limit.trim_to_max_keys``）。
+#: 仅在记账引入新键时淘汰最旧首次出现的整个键（已有键追加跳过 trim 写事务，
+#: 审查修复 P3-3），与原进程内实现同语义（见 ``dao.rate_limit.trim_to_max_keys``）。
 #:
 #: 墙钟跳变风险（审查 P2-②，仅说明、不改行为）：``hit_at`` 是 ``time.time()``
 #: 纪元秒，向后校正 Δ 会把窗口/计数延长约 Δ（回拨多久就多锁多久），向前校正 Δ
@@ -275,7 +276,8 @@ _rate_lock = threading.Lock()
 def _rate_count_any(conn: sqlite3.Connection, keys: tuple[tuple[str, str], ...], *, now: float) -> bool:
     """滑动窗口内任一维度已满 :data:`_RESET_RATE_LIMIT` → True（**只查不记**）。
 
-    查之前顺手做一次分批惰性清理（删窗口外的旧行，账本行数被封顶）。
+    查之前顺手做一次分批惰性清理（删窗口外的旧行，账本行数被封顶）；没有旧行时
+    清理函数的只读预检直接返回、不进写事务（审查修复 P3-3）。
 
     **DB 故障语义（审查 P2-④，fail-closed）**：限流账本是安全闸门，SQLite 抛
     ``OperationalError`` 等异常时**不降级放行**、不回退进程内计数、不把读不到计数
@@ -299,11 +301,13 @@ def _rate_touch(conn: sqlite3.Connection, *keys: tuple[str, str]) -> None:
     与 :func:`_rate_blocked` 的分工：申请页"放行即记账"（挡批量枚举），重置页
     "失败才记账"（挡对同一令牌的暴力尝试）——成功路径绝不记账，正常用户只提交
     一次就成功，永远碰不到这把闸。记账与键数封顶同在一把锁里（与进程内版一致）；
+    仅在本次记账引入新键时调封顶（已有键追加不可能超限，审查修复 P3-3）。
     DB 故障同样 fail-closed（异常上抛 → 500，不吞掉放行）。
     """
     with _rate_lock:
-        rate_limit_dao.record_hits(conn, keys, now=time.time())
-        rate_limit_dao.trim_to_max_keys(conn, max_keys=_MAX_RATE_KEYS)
+        new_keys = rate_limit_dao.record_hits(conn, keys, now=time.time())
+        if new_keys:
+            rate_limit_dao.trim_to_max_keys(conn, max_keys=_MAX_RATE_KEYS)
 
 
 def _rate_blocked(conn: sqlite3.Connection, *keys: tuple[str, str]) -> bool:
@@ -319,15 +323,17 @@ def _rate_limited(conn: sqlite3.Connection, *keys: tuple[str, str]) -> bool:
     只给**被放行**的请求计数（被拒的不再追加）：窗口滑走后配额自然恢复。
     调用点必须在**资格判定之前**且对格式合法与否都计数——只给"会发信的请求"
     计数的话，"被限流"本身就成了资格 oracle。查与记在同一把进程锁里完成
-    （检查-后-记账不被并发请求插队，满格判定与迁移前逐字一致）；记账后键数超限
-    时淘汰最旧键（审查 P2-①），DB 故障 fail-closed 由异常上抛为 500。
+    （检查-后-记账不被并发请求插队，满格判定与迁移前逐字一致）；仅在本次记账引入
+    新键时调键数封顶、超限才淘汰最旧键（审查 P2-① / 审查修复 P3-3），DB 故障
+    fail-closed 由异常上抛为 500。
     """
     now = time.time()
     with _rate_lock:
         if _rate_count_any(conn, keys, now=now):
             return True
-        rate_limit_dao.record_hits(conn, keys, now=now)
-        rate_limit_dao.trim_to_max_keys(conn, max_keys=_MAX_RATE_KEYS)
+        new_keys = rate_limit_dao.record_hits(conn, keys, now=now)
+        if new_keys:
+            rate_limit_dao.trim_to_max_keys(conn, max_keys=_MAX_RATE_KEYS)
     return False
 
 

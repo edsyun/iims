@@ -3,6 +3,13 @@
 > 切换进来的代理先读本文件，不用重新问一遍。约定看 [`AGENTS.md`](AGENTS.md)，
 > 导航看 [`docs/README.md`](docs/README.md)，坑看 [`避坑.md`](避坑.md)，逐次改动看 [`时间线.md`](时间线.md)。
 
+## PR#7 P3 残留小 PR · 2026-12-22（未合并）
+
+- **分支／基线／PR**：`chore/p3-residual` @`58e1c025`，base `origin/develop` @`1e312343`；PR [edsyun/iims#13](https://github.com/edsyun/iims/pull/13)，未合并。
+- **逐项处置**：①重跑 `extract.py` + `graph_html.py`，graph.html 保持 194 节点 / 1012 边并同步 `rate_limit.py=210`、`routes_email.py=878`、dao 38 / 14,530、web 42 / 22,661；②补齐 `clear()` 测试辅助语义与迁移 0050 单事务回滚 / 无反向迁移 / 备份回退注释；③实现 P3-3 性能项——`prune_older_than` 与 `trim_to_max_keys` 增加只读预检、`record_hits` 返回新增键数且仅新键触发封顶，追加已有键不再进封顶写事务。
+- **验证**：全量基线 `1e312343` = 15 failed / 4266 passed / 1 skipped；本分支 = 15 failed / 4269 passed / 1 skipped（失败集合一致，新增 3 条通过）；定向 82 passed；ruff 改动文件通过；`verify.py` = docs 24 / 有问题 0；`check_doc_links.py` = 114 文件零断链；`git diff --check` 干净。
+- **边界**：未改 `.env*`、未跑浏览器车道、未合并；A2（PR#8）尚未合入，因此本环境实测仍是 15 个既有失败。
+
 ## 当前工作树交接 · 2026-12-21（docs 过程稿归档 + 全量代码评审，已提交分支）
 
 - **分支**：评审在 `master1` @`a849c50f` 上进行，其树内容与 `develop` @`3b61322f` 逐字节一致（仅 state.md /
@@ -649,6 +656,7 @@
 
 以下为原交接历史，不代表上述工作树的实时状态。
 
+- **HEAD / 远端**：`58e1c025`（`origin/develop` = `1e312343`；自动同步于 2026-12-22 20:17）
 - **最后更新**：2026-12-22 17:32（自动）
 - **分支**：`develop-local`（`develop` 在另一 worktree 被检出；已合并远端 `32cb1fb8`）
 - **HEAD / 远端**：`af496c15`（`origin/develop` = `05abb5df`；自动同步于 2026-12-22 17:32）

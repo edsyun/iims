@@ -1044,6 +1044,46 @@ def test_max_rate_keys_constant_restored():
     assert routes_email._MAX_RATE_KEYS == 4096
 
 
+def test_rate_trim_only_runs_when_new_key_added(server_app, monkeypatch):
+    """审查修复 P3-3：仅在记账引入新键时调 ``trim_to_max_keys``；已有键追加跳过，
+    免掉每次放行请求的封顶写事务。"""
+    from iims_server.dao import rate_limit as rate_limit_dao
+
+    calls: list[int] = []
+    real_trim = rate_limit_dao.trim_to_max_keys
+
+    def counting_trim(conn, *, max_keys):
+        calls.append(max_keys)
+        return real_trim(conn, max_keys=max_keys)
+
+    monkeypatch.setattr(rate_limit_dao, "trim_to_max_keys", counting_trim)
+    conn = _conn()
+    try:
+        # 首次申请：两个键都是新键 → 记账后 trim 一次
+        assert (
+            routes_email._rate_limited(
+                conn, ("ip", "10.1.1.1"), ("email", "new@example.com")
+            )
+            is False
+        )
+        assert len(calls) == 1
+        # 同键再来：追加已有键，不调 trim
+        assert (
+            routes_email._rate_limited(
+                conn, ("ip", "10.1.1.1"), ("email", "new@example.com")
+            )
+            is False
+        )
+        assert len(calls) == 1
+        # 重置提交失败记账：已有键跳过、新键才 trim
+        routes_email._rate_touch(conn, ("reset_ip", "10.1.1.1"))
+        assert len(calls) == 2
+        routes_email._rate_touch(conn, ("reset_ip", "10.1.1.1"))
+        assert len(calls) == 2
+    finally:
+        conn.close()
+
+
 # ---------- 真实重启保留（审查修复 P1-2）：新解释器子进程 + 直接查表 ----------
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]

@@ -29,8 +29,8 @@
 | 文档 | 规模 | 内容 |
 | --- | --- | --- |
 | [`modules/core.md`](modules/core.md) | 29 文件 / 12,285 行 | 巡检内核：模型、检查器、阈值、报告渲染 |
-| [`modules/dao.md`](modules/dao.md) | 38 / 14,496 | 数据访问：每张业务表一个模块，行级 scope |
-| [`modules/web.md`](modules/web.md) | 42 / 22,655 | 路由、依赖注入、渲染管线、模板 |
+| [`modules/dao.md`](modules/dao.md) | 38 / 14,530 | 数据访问：每张业务表一个模块，行级 scope |
+| [`modules/web.md`](modules/web.md) | 42 / 22,661 | 路由、依赖注入、渲染管线、模板 |
 | [`modules/collector.md`](modules/collector.md) | 11 / 3,189 | SSH / Flink / RocketMQ / K8s 纯采集 |
 | [`modules/db_tools.md`](modules/db_tools.md) | 6 / 1,677 | 表结构、变更脚本、对账工具 |
 | [`modules/reporter.md`](modules/reporter.md) | 5 / 1,236 | HTML 日报与 Excel 周报渲染 |
