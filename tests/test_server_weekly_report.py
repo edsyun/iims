@@ -408,6 +408,69 @@ def test_render_weekly_workbook_notes_an_empty_project(server_conn, server_proje
     assert "没有已启用的主机" in str(detail["B3"].value)
 
 
+def test_put_escapes_formula_like_strings():
+    """单元格文本以 = + - @ 开头时加 ' 前缀（公式注入防护，Issue #6 A4）。
+
+    数值与普通文本原样：负数的 ``-`` 是数字字面量的一部分，不受影响。
+    """
+    pytest.importorskip("openpyxl")
+    from openpyxl import Workbook
+
+    from iims_server.reporter.xlsx_weekly import _put
+
+    sheet = Workbook().active
+    _put(sheet, 1, 1, "=cmd|'/C calc'!A1")
+    _put(sheet, 2, 1, "+1+cmd")
+    _put(sheet, 3, 1, "-2-3")
+    _put(sheet, 4, 1, "@SUM(A1:A9)")
+    _put(sheet, 5, 1, "普通文本")
+    _put(sheet, 6, 1, "")
+    _put(sheet, 7, 1, None)
+    _put(sheet, 8, 1, 12345)
+    _put(sheet, 9, 1, -0.5)
+
+    assert sheet["A1"].value == "'=cmd|'/C calc'!A1"
+    assert sheet["A2"].value == "'+1+cmd"
+    assert sheet["A3"].value == "'-2-3"
+    assert sheet["A4"].value == "'@SUM(A1:A9)"
+    assert sheet["A5"].value == "普通文本"
+    assert sheet["A6"].value == ""
+    assert sheet["A7"].value == ""
+    assert sheet["A8"].value == 12345
+    assert sheet["A9"].value == -0.5
+
+
+def test_render_weekly_workbook_escapes_formula_like_notes(server_conn, server_project):
+    """端到端：处置跟踪表里的 "=cmd" 之类的 notes 值写出后以 ' 前缀呈现。"""
+    pytest.importorskip("openpyxl")
+    import dataclasses
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    from iims_server.reporter.xlsx_weekly import render_weekly_workbook
+
+    report = _build(server_conn, server_project)
+    report = dataclasses.replace(
+        report,
+        followups=[
+            {
+                "ip": "10.0.0.9",
+                "item": '=cmd|\' /C calc\'!A1',
+                "start": "",
+                "end": "",
+                "owner": "=alice",
+                "status": "",
+            }
+        ],
+    )
+
+    book = load_workbook(BytesIO(render_weekly_workbook(report)))
+    followups = book["本周处置跟踪"]
+    assert followups["C3"].value == "'=cmd|' /C calc'!A1"
+    assert followups["F3"].value == "'=alice"
+
+
 def test_summary_tables_shift_with_the_asset_row_count(server_conn, server_project):
     """资产总览行数变化时，异常表与结论必须整体下移，**不许与资产表重叠**。
 
