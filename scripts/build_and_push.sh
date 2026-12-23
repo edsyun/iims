@@ -61,8 +61,8 @@ REMOTE_HOST="${REMOTE_HOST:-}"
 DOCKER_SOCKET="${DOCKER_HOST:-}"
 if [[ -z "$DOCKER_SOCKET" ]]; then
     # 尝试 Docker Desktop 默认 socket 路径
-    if [[ -S "/Users/zhangxc/.docker/run/docker.sock" ]]; then
-        DOCKER_SOCKET="unix:///Users/zhangxc/.docker/run/docker.sock"
+    if [[ -S "${HOME}/.docker/run/docker.sock" ]]; then
+        DOCKER_SOCKET="unix://${HOME}/.docker/run/docker.sock"
     elif [[ -S "/var/run/docker.sock" ]]; then
         DOCKER_SOCKET="unix:///var/run/docker.sock"
     fi

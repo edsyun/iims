@@ -1,5 +1,11 @@
 # IIMS —— 智能巡检系统
 
+[![CI](https://github.com/edsyun/iims/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/edsyun/iims/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
+[![Release](https://img.shields.io/github/v/release/edsyun/iims)](https://github.com/edsyun/iims/releases)
+[![Docker](https://img.shields.io/badge/docker-amd64%20%7C%20arm64-2496ED.svg)](Dockerfile)
+
 **Intelligent Inspection Management System**：连上 VPN 后一键巡检 HTTPS 应用、
 MySQL / Redis / Doris 数据库与 Linux 主机（外加 Flink CDC / RocketMQ / K8s 三类中间件），
 产出自包含 HTML 日报与 Excel 周报，可分享到飞书群或微信；另有指标时序、主动告警、

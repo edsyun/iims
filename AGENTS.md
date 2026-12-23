@@ -7,7 +7,7 @@
 | --- | --- |
 | [`docs/dev/architecture.md`](docs/dev/architecture.md) | 分层与**模块清单**（§3 全文）、路由注册顺序、五条跨切约定 |
 | [`docs/dev/reference/README.md`](docs/dev/reference/README.md) | **代码参考总入口**（生成物）：架构分层 / 8 个包 / 225 条路由 / 60 张表 / 4 条主链路 / 交互图谱 `graph/graph.html`；`scripts/docsgen/` 生成 + `verify.py` 校验。**数字以 `extract.py` 产出为准**（它按装饰器 AST 数路由、按"跑完全部迁移后的内存库 PRAGMA"数表，比 grep DDL / 正则数装饰器更准） |
-| [`docs/dev/agent-notes/`](docs/dev/agent-notes/) | **代理常读约定的明细下沉**：服务端能力清单、指标不变量、AOCI 协议、常用命令；AGENTS 只留规则与指针 | 按需查 |
+| [`docs/dev/agent-notes/`](docs/dev/agent-notes/) | **代理常读约定的明细下沉**：服务端能力清单、指标不变量、常用命令；AGENTS 只留规则与指针 | 按需查 |
 | [`docs/dev/testing.md`](docs/dev/testing.md) | 测试怎么写、假驱动模式、报告断言、离屏冒烟 |
 | [`docs/dev/browser-testing.md`](docs/dev/browser-testing.md) | 浏览器自动化车道（**opt-in**）：真 Chromium + 真 uvicorn、四条硬约束、踩坑清单 |
 | [`docs/dev/playwright-functional-testcases.md`](docs/dev/playwright-functional-testcases.md) | **浏览器功能用例清单**：逐模块用例表（编号 / 优先级 / 覆盖矩阵）与车道质量口径；配套可执行用例在 `tests/browser/test_server_*.py` |
@@ -56,7 +56,7 @@ v0.3 起**多项目**（一个项目 = 一套 `targets/db_instances/share` + 一
 （本地密码哈希，不是加密边界；忘记可在数据目录删 `auth.json` 重置）。首次运行先选**数据存储目录**
 （`core/storage.py`），再由 `projects.initialize_projects()` **按系统拆成 3 个项目**（旧配置同样分发，
 **旧文件不删除**）。（v0.3 设计稿已归档，见 `docs/_archive/README.md`。）
-远程 `origin` = 公司内网 GitLab 的 `psp-iims` 仓库（地址仅内网可见），**日常提交在 `develop`**（见 §7）。
+远程仓库地址见 `git remote -v`；**日常提交在 `develop`**（见 §7）。
 
 **许可证**：Apache-2.0（2026-11-23 拍板，版权主体为个人）——根目录 `LICENSE` / `NOTICE`
 是唯一权威，`pyproject.toml` 的 license 元数据与之同步；贡献即同意按 Apache-2.0
@@ -311,7 +311,7 @@ git add -A && git commit -m "…" && git pushboth           # 双仓齐推；只
 | [`docs/dev/reference/`](docs/dev/reference/) | **代码参考**：由源码与迁移机械抽取 + 本地模型撰写的现状文档（架构 / 模块 / 接口 / 数据 / 流程），**生成物，不手写** | 组名目录：`architecture` `modules` `api` `data` `flows` |
 | [`docs/user-guide/`](docs/user-guide/) | **用户手册**：面向最终用户的操作指南（`user-manual.md` 为唯一现行权威；截图、样式在 `assets/`；HTML 渲染版由 `scripts/build_manual_html.py` 生成，勿手改） | `user-manual.md` 及 `assets/` |
 | [`docs/assets/`](docs/assets/) | **非 Markdown 资产**：建库脚本、建表授权 SQL、公开排除清单等二进制/配置文件；不按"文档类型"硬塞进 designs/ | `.sql` / `.yml` / `.json` |
-| `docs/_archive/` | **历史归档（只读）**：仅供追溯，不代表当前事实，**禁止新增文件**；含 `v1.0/`、`orphans-2026-12/`（无人引用的文档）、`v1.0/user-guide-html/`（旧口径 HTML）、`2026-12-21-process/`（plans 过程稿 / prompts 提示词 / poc PoC 证据，只读历史区，含内网信息禁止外发） | — |
+| `docs/_archive/` | **历史归档（只读）**：仅供追溯，不代表当前事实，**禁止新增文件**；含 `v1.0/`、`orphans-2026-12/`（无人引用的文档）、`v1.0/user-guide-html/`（旧口径 HTML）、`2026-12-21-process/`（plans 过程稿 / prompts 提示词 / poc PoC 证据，只读历史区，仅本地留存） | — |
 
 **已撤销的分类**（2026-11-23 重构，不要再往这些路径放文件）：`docs/reference/`、`docs/req/`、
 `docs/ui/`、`docs/superpowers/`、`docs/exports/`、`docs/workbench/`。
@@ -341,11 +341,3 @@ git add -A && git commit -m "…" && git pushboth           # 双仓齐推；只
   （§6 采集指标、§7 阈值、§10 界面、§12 测试策略）。
 - 本文件保持精炼：细节写进顶部「子文档」表里的 `docs/dev/` 文档，本文只留约定与索引；
   改了影响约定的代码就顺手改本文，否则下一个代理会按过时约定行事。
-
-<!-- aoci:begin -->
-
-## AOCI 仓库认知
-
-会话合同与完整协议见 [`docs/dev/agent-notes/aoci-protocol.md`](docs/dev/agent-notes/aoci-protocol.md)。
-`aoci_rules` 承载当前会话合同、Guide 实时输出执行顺序；本文件不自建索引状态机。
-只在受管理对象达到本次任务最终稳定状态后调用一次 `aoci_maintain`；收尾后若又改动对象，需重新收尾。

@@ -37,5 +37,10 @@ jobs:
       - name: Public placeholders
         run: python scripts/check_public_placeholders.py
 
+      - name: Install gitleaks
+        run: |
+          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            | sudo tar xz -C /usr/local/bin gitleaks
+
       - name: Open-source readiness gate
         run: bash scripts/check_opensource_gate.sh

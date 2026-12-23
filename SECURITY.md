@@ -11,8 +11,10 @@
 
 **请勿用公开 Issue 报告安全问题。**
 
-- 首选：Gitee 私信仓库维护者；
-- 备用：发送邮件至 `service@ftsyun.com`。
+- 首选：通过 GitHub 私密漏洞报告提交（仓库 `Security → Report a vulnerability`，
+  或直接访问 <https://github.com/edsyun/iims/security/advisories/new>），仅维护者可见；
+- 若无法使用上述入口，可在 Issue 中仅说明「存在安全问题，请维护者联系」，**不要**在公开
+  Issue 中披露复现步骤、受影响版本或利用细节。
 
 响应承诺（单人维护，按保守值承诺）：**7 天内首次响应**；修复与披露节奏按严重性与
 报告人协商，确认修复前不公开细节。

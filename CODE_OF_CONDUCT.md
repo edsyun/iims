@@ -36,8 +36,10 @@
 
 如遭遇骚扰或其他不可接受的行为，请通过以下渠道向维护者举报：
 
-- Gitee 私信仓库维护者；
-- 邮箱：`service@ftsyun.com`。
+- 通过 GitHub 私密渠道联系维护者：仓库 `Security → Report a vulnerability`
+  （<https://github.com/edsyun/iims/security/advisories/new>），或直接联系
+  [@zhangxingchang](https://github.com/zhangxingchang)；
+- 涉及细节的举报请勿在公开 Issue 中披露。
 
 所有举报都会被审查并得到公正处理，全程对举报人保密。
 

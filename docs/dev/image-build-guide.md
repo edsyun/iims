@@ -6,7 +6,7 @@
 ## 1. 快速开始
 
 ```bash
-cd /Users/zhangxc/workspace/pspprj/psp-iims
+cd /path/to/psp-iims
 
 # 构建并推送（仓库地址必须显式提供，避免误推到占位域名）
 IIMS_REGISTRY='<镜像仓地址>' IIMS_IMAGE_NAMESPACE=psp IIMS_IMAGE_NAME=iims \
@@ -41,7 +41,7 @@ DOCKER_USERNAME='<镜像仓用户名>' DOCKER_PASSWORD='<镜像仓访问凭据>'
 macOS Docker Desktop 的 socket 不在 `/var/run/docker.sock`，而在：
 
 ```
-/Users/zhangxc/.docker/run/docker.sock
+~/.docker/run/docker.sock
 ```
 
 脚本已内置此路径检测，无需手动指定 `DOCKER_HOST`。
@@ -165,8 +165,8 @@ FULL_IMAGE="${REGISTRY}/${NAMESPACE}/${IMAGE_NAME}:${IMAGE_TAG}"
 
 # 自动检测 Docker Desktop socket
 DOCKER_SOCKET="${DOCKER_HOST:-}"
-if [[ -z "$DOCKER_SOCKET" && -S "/Users/zhangxc/.docker/run/docker.sock" ]]; then
-    DOCKER_SOCKET="unix:///Users/zhangxc/.docker/run/docker.sock"
+if [[ -z "$DOCKER_SOCKET" && -S "${HOME}/.docker/run/docker.sock" ]]; then
+    DOCKER_SOCKET="unix://${HOME}/.docker/run/docker.sock"
 fi
 
 # 临时配置目录（绕过 keychain）

@@ -13,7 +13,7 @@
 | [`user-guide/`](user-guide/) | 用户手册（现行唯一权威 `user-manual.md`；截图/样式/样例在 `assets/`） | 使用者 |
 | [`dev/`](dev/) | 开发者文档：架构、测试、踩坑、运维与部署；项目导航 16 入口勾选状态对照表见 [`project-nav-modules-reference.md`](dev/project-nav-modules-reference.md) | 贡献者（流程另见根 [`CONTRIBUTING.md`](../CONTRIBUTING.md)） |
 | [`dev/reference/`](dev/reference/) | **代码参考**：架构分层、8 个包、225 条路由、59 张表、4 条主链路；机械抽取 + 本地模型撰写（入口 [`README`](dev/reference/README.md)） | 动代码前查「现在长什么样」 |
-| [`dev/agent-notes/`](dev/agent-notes/) | **代理约定明细**：服务端能力、指标不变量、AOCI 协议、常用命令（从 AGENTS.md 下沉，按需读） | 代理接手 / 查"为什么不能这么改" |
+| [`dev/agent-notes/`](dev/agent-notes/) | **代理约定明细**：服务端能力、指标不变量、常用命令（从 AGENTS.md 下沉，按需读） | 代理接手 / 查"为什么不能这么改" |
 | [`designs/`](designs/) | 设计决策库：每个能力的规格、口径与取舍 | 想知道「为什么这么设计」的人 |
 | [`assets/`](assets/) | 非 Markdown 资产：建库脚本 `iims-schema.sql`、建表授权 SQL、公开排除清单 yml | 需要原始脚本/配置时 |
 

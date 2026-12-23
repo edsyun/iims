@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 开源就绪门禁（2026-11-23）：按「暂不公开、按公开标准开发」策略，
-# 在内部 develop 上持续校验「随时可拷出公开」的状态。CI 步骤见 .forgejo/workflows/ci.yml。
+# 在内部 develop 上持续校验「随时可拷出公开」的状态。CI 步骤见 .github/workflows/ci.yml。
 # 已知豁免（不视为失败）：与 docs/assets/2026-11-23-public-exclusions.yml 的排除口径对齐；
 # 公开分支生成时不携带的目录 / 文件（内部 CI、交接文档、deploy/kb、截图待核验区等）不参与本扫描。
 set -euo pipefail
@@ -52,7 +52,7 @@ fi
 
 # 6. gitleaks（未安装时跳过，CI 强制）
 if command -v gitleaks >/dev/null 2>&1; then
-  gitleaks detect --no-git --redact -c .gitleaks.toml >/dev/null 2>&1 && ok "gitleaks 零发现" || bad "gitleaks 有发现"
+  gitleaks detect --no-git --redact -c .gitleaks.toml >/dev/null 2>&1 && ok "gitleaks 零发现" || bad "gitleaks 有发现（跑 gitleaks detect --no-git --redact -c .gitleaks.toml 看清单）"
 else
   skip "gitleaks 未安装（CI 会强制执行）"
 fi

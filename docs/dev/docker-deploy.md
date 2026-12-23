@@ -33,7 +33,7 @@ docker compose version
 > `docker tag swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/python:3.14.2-slim-linuxarm64 python:3.14.2-slim-linuxarm64`
 
 ```bash
-cd /Users/zhangxc/workspace/pspprj/psp-iims
+cd /path/to/psp-iims
 
 # 冷起（首次 / 改 Dockerfile / 改 pyproject.toml）：~3 min
 docker build -t iims-server:dev -f Dockerfile-linuxarm64 .
