@@ -97,7 +97,8 @@ bash scripts/check_opensource_gate.sh
 ```
 
 All of the above run automatically in GitHub Actions on pushes and pull requests to `develop` and
-`master`.
+`master` when code or configuration changes. Documentation-only changes skip CI — please run
+`check_doc_links.py` locally before submitting them.
 
 ---
 

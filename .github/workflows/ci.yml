@@ -1,10 +1,41 @@
 name: CI
 
+# 仅代码与配置变更触发 CI，纯文档修订（*.md / docs/ / Wiki）不触发，提升效率。
+# 纯文档改动请在提交前本地跑 check_doc_links.py / check_public_placeholders.py。
 on:
   push:
     branches: [develop, master]
+    paths:
+      - "iims_server/**"
+      - "tests/**"
+      - "scripts/**"
+      - "pyproject.toml"
+      - "requirements.lock"
+      - "Dockerfile"
+      - "Dockerfile-linuxarm64"
+      - "docker-compose.yml"
+      - "docker-entrypoint.sh"
+      - ".gitleaks.toml"
+      - ".dockerignore"
+      - "docs/assets/*.yml"
+      - ".github/workflows/**"
   pull_request:
     branches: [develop, master]
+    paths:
+      - "iims_server/**"
+      - "tests/**"
+      - "scripts/**"
+      - "pyproject.toml"
+      - "requirements.lock"
+      - "Dockerfile"
+      - "Dockerfile-linuxarm64"
+      - "docker-compose.yml"
+      - "docker-entrypoint.sh"
+      - ".gitleaks.toml"
+      - ".dockerignore"
+      - "docs/assets/*.yml"
+      - ".github/workflows/**"
+  workflow_dispatch:
 
 jobs:
   test:

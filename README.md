@@ -297,7 +297,7 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='YourPass' iims \
 > lint 已接入 ruff（规则见 `pyproject.toml [tool.ruff]`，提交前跑 `ruff check .`，CI 强制执行）；
 > 类型检查已接入 mypy（`mypy`，当前覆盖 `iims_server/core` 中已零错误的模块，配置见 `[tool.mypy]`）；
 > 测试覆盖率 90%（CI 强制 `--cov-fail-under=85`）；
-> formatter 未启用——勿借格式化工具大规模重排存量代码。CI 与门禁由 GitHub Actions 执行（见 `.github/workflows/ci.yml`）。
+> formatter 未启用——勿借格式化工具大规模重排存量代码。CI 与门禁由 GitHub Actions 执行（见 `.github/workflows/ci.yml`，仅代码/配置变更触发，纯文档修订不触发；文档改动请提交前本地跑 `check_doc_links.py`）。
 
 ---
 
