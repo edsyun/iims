@@ -1,0 +1,66 @@
+name: Bug 报告
+description: 报告一个可复现的问题或异常行为
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提 Issue 前请先搜索是否已有同类问题；**安全问题请勿公开提交**，见 [SECURITY.md](../SECURITY.md)。
+        粘贴日志前请脱敏：不要包含凭据、内网地址或真实域名。
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 页脚徽标，或 `python -c "import iims_server; print(iims_server.__version__)"`
+      placeholder: "2.0.3"
+    validations:
+      required: true
+  - type: dropdown
+    id: deploy
+    attributes:
+      label: 部署方式
+      options:
+        - pip（本地 venv）
+        - docker compose
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Python 版本与操作系统
+      placeholder: "Python 3.11 / Ubuntu 22.04 x86_64"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 现象描述
+      description: 实际发生了什么，与预期有何差异
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      description: 最好能在离线最小环境复现（不依赖真实数据库 / 内网目标）；无法复现时请描述环境差异
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志（脱敏后）
+      render: shell
+    validations:
+      required: false

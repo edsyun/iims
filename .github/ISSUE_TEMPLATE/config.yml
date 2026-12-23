@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 安全问题（私密报告）
+    url: https://github.com/edsyun/iims/security/advisories/new
+    about: 请勿用公开 Issue 报告安全漏洞，使用 GitHub 私密漏洞报告
+  - name: 使用手册
+    url: https://github.com/edsyun/iims/tree/develop/docs/user-guide
+    about: 安装、初始化与日常操作说明
+  - name: 常见问题与文档
+    url: https://github.com/edsyun/iims/wiki
+    about: 快速开始、架构、部署与开发约定

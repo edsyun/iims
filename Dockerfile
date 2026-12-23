@@ -28,8 +28,7 @@ RUN set -eux; \
     && rm -rf /var/lib/apt/lists/*
 
 # PyPI 镜像站可覆盖：`docker compose build --build-arg PYPI_INDEX_URL=…`
-# 默认清华 TUNA；GitLab 可通过 PYPI_INDEX_URL 覆盖
-ARG PYPI_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple/
+ARG PYPI_INDEX_URL=https://pypi.org/simple/
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

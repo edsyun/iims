@@ -20,13 +20,17 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e '.[server,test]'
+          python -m pip install -r requirements.lock
+          python -m pip install --no-deps -e .
 
       - name: Offline test suite
-        run: python -m pytest -q
+        run: python -m pytest -q --cov=iims_server --cov-report=term-missing --cov-fail-under=85
 
       - name: Lint
         run: ruff check .
+
+      - name: Type check
+        run: mypy
 
       - name: Version consistency
         run: python scripts/check_version_consistency.py

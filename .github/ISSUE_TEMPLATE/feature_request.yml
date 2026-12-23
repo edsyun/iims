@@ -1,0 +1,51 @@
+name: 功能建议
+description: 提出新功能、改进或文档建议
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提建议前请先搜索是否已有同类讨论；可先查看 [ROADMAP.md](../ROADMAP.md) 了解已规划方向。
+  - type: textarea
+    id: problem
+    attributes:
+      label: 要解决的问题
+      description: 当前场景下的痛点或限制，尽量描述使用背景
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议方案
+      description: 希望如何解决，有替代方案也可一并说明
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 考虑过的替代方案
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及模块
+      multiple: true
+      options:
+        - 巡检执行（HTTP / DB / 主机 / 中间件）
+        - 报告与导出
+        - 监控看板与告警
+        - 权限与安全
+        - AI 解读
+        - 部署与运维
+        - 文档
+        - 其他
+    validations:
+      required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: 补充信息
+    validations:
+      required: false
