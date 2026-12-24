@@ -723,7 +723,12 @@ def test_web_execute_registers_and_page_syncs_health(web, monkeypatch):
     run_id = int(resp.headers["location"].rsplit("/", 1)[-1])
     assert _wait_terminal(web, run_id) == "succeeded"
 
-    # worker 收尾自动登记 + 自动触发（假巡检真建轮次），且触发发生在部署锁之外
+    # worker 收尾自动登记 + 自动触发（假巡检真建轮次），且触发发生在部署锁之外。
+    # 终态写入与登记/触发之间存在微小窗口（_post_terminal 先落终态再登记），
+    # 并行/高负载下轮询可能先看到终态——等触发记录出现再断言。
+    deadline = time.monotonic() + 6.0
+    while not calls and time.monotonic() < deadline:
+        time.sleep(0.005)
     assert calls and calls[0]["deploy_locked"] is False
     rows = _health_rows(web, run_id)
     assert len(rows) == len(web["target_ids"])
