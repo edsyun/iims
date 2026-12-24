@@ -55,10 +55,19 @@ jobs:
           python -m pip install --no-deps -e .
 
       - name: Offline test suite
-        run: python -m pytest -q -n auto -m 'not browser' --cov=iims_server --cov-report=term-missing --cov-fail-under=85
+        run: python -m pytest -q -n auto -m 'not browser' --cov=iims_server --cov-report=term-missing --cov-fail-under=85 --junitxml=pytest-report.xml
 
       - name: Lint
         run: ruff check .
+
+      # 失败时上传 junit 报告：直接看到失败用例清单与耗时，不必翻日志
+      - name: Upload test report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-report
+          path: pytest-report.xml
+          retention-days: 7
 
       - name: Type check
         run: mypy

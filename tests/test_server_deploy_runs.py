@@ -504,6 +504,11 @@ def test_successful_execution_records_run_logs_audit_and_cleans_workdir(world, r
     assert call["env"]["LANG"] == "C.UTF-8" and call["env"]["TZ"] == "UTC"
     assert "IIMS_DATA_DIR" not in call["env"]
     assert call["cwd"].startswith(str(paths.deploy_tmp_dir()))
+    # worker 在终态写入之后才清理临时目录——轮询等清理完成再断言
+    # （并行高负载下直接断言会间歇失败）
+    deadline = time.monotonic() + 6.0
+    while list(paths.deploy_tmp_dir().glob("*")) and time.monotonic() < deadline:
+        time.sleep(0.005)
     assert list(paths.deploy_tmp_dir().glob("*")) == [], "运行临时目录应在收尾后清理"
     assert deploy_executor.DEPLOY_LOCK.acquire(blocking=False)
     deploy_executor.DEPLOY_LOCK.release()
