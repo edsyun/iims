@@ -468,8 +468,41 @@ _SECRET_QUOTED_RE = re.compile(
 #: Bearer / Basic 认证头（`Authorization: Bearer <令牌>` 与裸 `Bearer <令牌>` 都覆盖）。
 _BEARER_RE = re.compile(r"(?i)\b(bearer|basic)\s+([A-Za-z0-9._\-+/=]{8,})")
 
+#: 部署写入前的附加规则。十六进制摘要保持可读，PEM 边界也要单独识别。
+_DEPLOY_KEY_RE = re.compile(
+    r"""(?i)\b(?:api[_-]?key|token|password|passwd|pwd|secret|access[_-]?key|"""
+    r"""private[_-]?key|session_?id|kubeconfig)["']?\s*[:=]\s*"""
+    r"""(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}\]]+)"""
+)
+_DEPLOY_URL_RE = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://)[^/\s@]+@")
+_DEPLOY_PEM_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE)-----.*?"
+    r"-----END [A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE)-----", re.DOTALL
+)
+_DEPLOY_PEM_BOUNDARY_RE = re.compile(r"-----(?:BEGIN|END) [A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE)-----")
+_DEPLOY_BASE64_RE = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=])")
+_HEX_RE = re.compile(r"[a-fA-F0-9]+")
 
-def mask_sensitive(text: Any) -> str:
+
+def _deployment_secrets(body: str) -> str:
+    body = _DEPLOY_PEM_RE.sub("***", body)
+    body = _DEPLOY_PEM_BOUNDARY_RE.sub("***", body)
+    body = _DEPLOY_URL_RE.sub(r"\1***@", body)
+    body = _BEARER_RE.sub(lambda match: f"{match[1]} ***", body)
+    body = _DEPLOY_KEY_RE.sub("***", body)
+    body = _SECRET_RE.sub("***", body)
+    body = _SECRET_QUOTED_RE.sub("***", body)
+    return _DEPLOY_BASE64_RE.sub(
+        lambda match: match[0] if _HEX_RE.fullmatch(match[0]) else "***", body
+    )
+
+
+def has_deployment_secret(text: str) -> bool:
+    """模板、产物和实参与部署日志共享凭据特征。"""
+    return _deployment_secrets(text) != text
+
+
+def mask_sensitive(text: Any, *, deployment: bool = False) -> str:
     """日志正文出库后的**展示脱敏**（手机号 / 身份证 / 口令类键值 / 认证头）。
 
     为什么在展示层而非采集层做：原文要留给"下载原始日志"和排障用，改了就不是日志了；
@@ -485,6 +518,8 @@ def mask_sensitive(text: Any) -> str:
     body = "" if text is None else str(text)
     if not body:
         return ""
+    if deployment:
+        body = _deployment_secrets(body)
     body = _IDCARD_RE.sub(r"\1********\2", body)
     body = _MOBILE_RE.sub(r"\1****\2", body)
     body = _BEARER_RE.sub(lambda m: f"{m.group(1)} ***", body)

@@ -32,6 +32,7 @@ Task 16 第 14 条把本模块的用例纳入 S2 出口套件。
 
 from __future__ import annotations
 
+import json
 import re
 from html.parser import HTMLParser
 
@@ -42,6 +43,10 @@ pytest.importorskip("httpx")
 
 from iims_server import db, paths, secretstore  # noqa: E402
 from iims_server.dao import host_monitor as host_dao  # noqa: E402
+from iims_server.dao import cmdb as cmdb_dao  # noqa: E402
+from iims_server.dao import deploy_assets, deploy_runs, deploy_templates  # noqa: E402
+from iims_server import deploy_workflow  # noqa: E402
+from iims_server.deploy_ledger import BUILTIN_MODELS  # noqa: E402
 from iims_server.core import auth as core_auth  # noqa: E402
 from iims_server.dao import instances as instances_dao  # noqa: E402
 from iims_server.dao import inspection_runs as runs_dao  # noqa: E402
@@ -86,6 +91,9 @@ PAGES = [
     # S5 收尾：巡检历史页（2026-11-21 起有一个纯 GET 的 ?day= 筛选表单，无写操作；
     # 登记它是为了"新页面必须过扫描"这条纪律）。
     ("project_reports", "/projects/{pid}/reports"),
+    # v2.1 部署记录（D07）：列表页筛选表单 + 运行详情（终态回滚表单 / 轮询区）。
+    ("deploy_runs", "/projects/{pid}/deploy/runs"),
+    ("deploy_run_detail", "/projects/{pid}/deploy/runs/{drid}"),
 ]
 
 #: 两个"批量表单 + 每行一个删除表单"的列表页：(标签, 路径, 行标记, 批量 action 后缀)。
@@ -221,6 +229,61 @@ def forms_world(server_app, server_admin):
             "腾讯云",
             "",
         )
+    # v2.1 部署记录（D07）：部署模板、需求单与一条运行（页面按真实 id 打）。
+    script = paths.deploy_root() / "scripts" / "deploy.sh"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    script.chmod(0o755)
+    artifact_file = paths.deploy_root() / "artifacts" / "app" / "1.0.0.jar"
+    artifact_file.parent.mkdir(parents=True, exist_ok=True)
+    artifact_file.write_text("fixture", encoding="utf-8")
+    owner = users_dao.get_by_username(conn, "forms-owner") or users_dao.create(
+        conn,
+        username="forms-owner",
+        password_record=core_auth.make_password_record("FormsOwner-Pa55w0rd"),
+    )
+    app_id = deploy_assets.save_entry(
+        all_scope(), conn, project.slug, BUILTIN_MODELS["apps"],
+        {"name": "结构应用", "kind": "application"}, user_id=owner.id, ip="127.0.0.1",
+    )
+    env_id = deploy_assets.save_entry(
+        all_scope(), conn, project.slug, BUILTIN_MODELS["environments"],
+        {"name": "结构环境", "kind": "test"}, user_id=owner.id, ip="127.0.0.1",
+    )
+    artifact_id = deploy_assets.save_entry(
+        all_scope(), conn, project.slug, BUILTIN_MODELS["artifacts"],
+        {"app_id": app_id, "version": "1.0.0", "kind": "jar",
+         "reference": "./app/1.0.0.jar", "digest": ""},
+        user_id=owner.id, ip="127.0.0.1",
+    )
+    asset = cmdb_dao.create_asset(
+        all_scope(), conn, project.slug, asset_type="host", asset_key="10.0.0.9",
+        environment="测试",
+    )
+    target_id = deploy_assets.save_entry(
+        all_scope(), conn, project.slug, BUILTIN_MODELS["targets"],
+        {"app_id": app_id, "environment_id": env_id, "asset_id": asset.id,
+         "role": "web", "note": ""},
+        user_id=owner.id, ip="127.0.0.1",
+    )
+    template_id = deploy_templates.save_template(
+        all_scope(), conn, project.slug, app_id=app_id, name="结构部署模板",
+        executor_kind="script",
+        definition_json=json.dumps({"script": "deploy.sh", "args": ["deploy"]}, ensure_ascii=False),
+        param_schema_json="[]", user_id=owner.id, ip="127.0.0.1",
+    )
+    order_id = deploy_workflow.create_order(
+        all_scope(), conn, project.slug, title="结构部署需求单", reason="嵌套表单扫描",
+        app_id=app_id, environment_id=env_id, template_id=template_id,
+        artifact_id=artifact_id, target_ids=[target_id], params={}, health_check=False,
+        user_id=owner.id, ip="127.0.0.1",
+    )
+    deploy_runs.create_in_tx(
+        all_scope(), conn, project.slug,
+        {"order_id": order_id, "app_id": app_id, "environment_id": env_id,
+         "status": "succeeded", "executor_kind": "script", "requested_by": owner.id,
+         "requested_ip": "127.0.0.1", "queued_at": "2026-12-24T00:00:00+08:00"},
+    )
     conn.close()
     return {"slug": project.slug}
 
@@ -248,9 +311,13 @@ def _page_url(world: dict, template: str) -> str:
         )
     else:
         run_id = run_row["id"]
+    deploy_run_id = conn.execute(
+        "SELECT id FROM deploy_run WHERE scope = ? ORDER BY id LIMIT 1", (world["slug"],),
+    ).fetchone()["id"]
     conn.close()
     return template.format(
-        pid=world["slug"], tid=target_id, iid=instance_id, hip=host_ip, rid=run_id
+        pid=world["slug"], tid=target_id, iid=instance_id, hip=host_ip, rid=run_id,
+        drid=deploy_run_id,
     )
 
 

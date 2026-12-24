@@ -1,7 +1,7 @@
 # tests/test_project_nav_module_toggle.py
-"""项目二级导航 16 个入口按项目配置启用/关闭的验收测试（T4）。
+"""项目二级导航 17 个入口按项目配置启用/关闭的验收测试（T4）。
 
-2026-12-07 需求变更：开关范围从「巡检执行」组 6 项扩大到**全部 16 个入口**（4 组）。
+2026-12-07 需求变更：开关范围从「巡检执行」组 6 项扩大到**全部 17 个入口**（4 组）。
 组内全部未勾选时该组整块（组名行 + tab 行）不渲染。
 
 验收标准（7 条）对应函数：
@@ -33,13 +33,13 @@ from tests.conftest import extract_csrf  # noqa: E402
 
 # ---------- 常量 ----------
 
-#: 全部 16 个入口（4 组，与 dao/projects.py PROJECT_NAV_GROUPS 同源）。
-#: 需求变更后 16 个入口全部受 enabled_modules 控制。
+#: 全部 17 个入口（4 组，与 dao/projects.py PROJECT_NAV_GROUPS 同源）。
+#: 需求变更后 17 个入口全部受 enabled_modules 控制。
 _ALL_ENTRIES = (
     "targets", "instances", "monitoring", "flink", "rocketmq", "k8s",   # 巡检执行
     "logs", "ngx", "api-stats", "sync-check",                            # 监控看板
     "table-stats", "cmdb",                                                # 资产容量
-    "alerts", "todos", "trend", "reports",                                # 运营闭环
+    "deploy", "alerts", "todos", "trend", "reports",                                # 运营闭环
 )
 
 #: 4 个组名（组内全部未启用时组名不渲染）
@@ -135,7 +135,7 @@ def _get_enabled_modules(slug: str) -> list[str]:
 
 def test_nav_filters_disabled_modules_from_project_nav(server_client, world):
     """验收 1 — 项目 enabled_modules=["targets","instances"]，GET 项目详情页：
-    导航**只含**这 2 个入口的 href；其余 14 个入口不渲染；
+    导航**只含**这 2 个入口的 href；其余 15 个入口不渲染；
     3 个空组（监控看板/资产容量/运营闭环）的组名也不渲染。
     """
     slug = world["slug"]
@@ -144,11 +144,12 @@ def test_nav_filters_disabled_modules_from_project_nav(server_client, world):
     _login_as(server_client, world["admin_user"].username, world["admin_password"])
     page = server_client.get(f"/projects/{slug}")
     assert page.status_code == 200
+    assert 'name="module_deploy"' in page.text
 
     prefix = f"/projects/{slug}"
     hrefs = _entry_hrefs(page.text, prefix)
 
-    # 只含 targets + instances（16 个入口全部受控后，其余 14 个也不渲染）
+    # 只含 targets + instances（17 个入口全部受控后，其余 15 个也不渲染）
     for name in ("targets", "instances"):
         assert any(href.rstrip("/") == f"/{name}" for href in hrefs), (
             f"导航缺少应显示的入口：{name}"
@@ -175,7 +176,7 @@ def test_nav_filters_disabled_modules_from_project_nav(server_client, world):
 
 
 def test_new_project_defaults_all_modules_enabled(server_client, world):
-    """验收 2 — 新建项目，enabled_modules_json 为全 16 项，导航含全部 16 个 href。
+    """验收 2 — 新建项目，enabled_modules_json 为全 17 项，导航含全部 17 个 href。
     """
     slug = world["slug"]
 
@@ -186,16 +187,16 @@ def test_new_project_defaults_all_modules_enabled(server_client, world):
     prefix = f"/projects/{slug}"
     hrefs = _entry_hrefs(page.text, prefix)
 
-    # 全部 16 个入口都应出现
+    # 全部 17 个入口都应出现
     for name in _ALL_ENTRIES:
         assert any(href.rstrip("/") == f"/{name}" for href in hrefs), (
             f"新建项目导航缺少入口：{name}"
         )
 
-    # DB 默认值也应为全 16 项
+    # DB 默认值也应为全 17 项
     db_modules = _get_enabled_modules(slug)
     assert set(db_modules) == set(_ALL_ENTRIES), (
-        f"新建项目 enabled_modules_json 应为全 16 项，实际：{db_modules}"
+        f"新建项目 enabled_modules_json 应为全 17 项，实际：{db_modules}"
     )
 
 
@@ -217,7 +218,7 @@ def test_toggle_module_save_closed_loop(server_client, world):
     assert detail_page.status_code == 200
     token = extract_csrf(detail_page.text)
 
-    # POST 表单：取消勾选 flink（其余 15 项保持勾选）
+    # POST 表单：取消勾选 flink 和部署管理（其余入口保持勾选）
     response = server_client.post(
         f"/projects/{slug}",
         data={
@@ -239,6 +240,7 @@ def test_toggle_module_save_closed_loop(server_client, world):
             "module_sync_check": "1",
             "module_table_stats": "1",
             "module_cmdb": "1",
+            "module_deploy": "",
             "module_alerts": "1",
             "module_todos": "1",
             "module_trend": "1",
@@ -248,10 +250,10 @@ def test_toggle_module_save_closed_loop(server_client, world):
     )
     assert response.status_code == 303, f"POST 应 303 回跳，实际 {response.status_code}"
 
-    # DB 验证：enabled_modules_json 不含 flink（其余 15 项在）
+    # DB 验证：只关闭手工取消的两个入口。
     db_modules = _get_enabled_modules(slug)
     assert "flink" not in db_modules, f"flink 应已从 enabled_modules_json 移除，实际：{db_modules}"
-    assert set(db_modules) == set(_ALL_ENTRIES) - {"flink"}
+    assert set(db_modules) == set(_ALL_ENTRIES) - {"flink", "deploy"}
 
     # 重新 GET 详情页，导航不含 flink href
     page = server_client.get(f"/projects/{slug}")
@@ -261,6 +263,8 @@ def test_toggle_module_save_closed_loop(server_client, world):
     assert not any(href.rstrip("/") == "/flink" for href in hrefs), (
         "导航不应包含已禁用的 flink 入口"
     )
+    assert "/deploy" not in hrefs
+    assert server_client.get(f"/projects/{slug}/deploy").status_code == 200
 
     # 重新勾选 flink 保存后恢复
     page2 = server_client.get(f"/projects/{slug}")
@@ -286,6 +290,7 @@ def test_toggle_module_save_closed_loop(server_client, world):
             "module_sync_check": "1",
             "module_table_stats": "1",
             "module_cmdb": "1",
+            "module_deploy": "1",
             "module_alerts": "1",
             "module_todos": "1",
             "module_trend": "1",
@@ -297,6 +302,7 @@ def test_toggle_module_save_closed_loop(server_client, world):
 
     db_modules2 = _get_enabled_modules(slug)
     assert "flink" in db_modules2, f"重新勾选后 flink 应恢复，实际：{db_modules2}"
+    assert "deploy" in db_modules2
 
 
 # ============================================================
@@ -313,8 +319,8 @@ def test_post_rejects_unknown_module_key_with_chinese_error(server_client, world
     detail_page = server_client.get(f"/projects/{slug}")
     token = extract_csrf(detail_page.text)
 
-    # 手工构造请求：16 个复选框字段中带非法值集合走不通闭集校验（字段名固定），
-    # 这里构造"16 个全空（全关）"触发「至少保留一个导航入口」；另用 enabled_modules
+    # 手工构造请求：17 个复选框字段中带非法值集合走不通闭集校验（字段名固定），
+    # 这里构造"17 个全空（全关）"触发「至少保留一个导航入口」；另用 enabled_modules
     # 带未知键验证闭集校验文案（手工请求可达的两种非法形态）
     before_modules = _get_enabled_modules(slug)
 
@@ -327,7 +333,7 @@ def test_post_rejects_unknown_module_key_with_chinese_error(server_client, world
             "note": "",
             "enabled": "1",
             "modules_present": "1",      # 哨兵：带此字段才触发全关校验；不带则视为"不改配置"
-            # 16 个复选框全部未勾选（字段不发）→ 全关 → 拒绝
+            # 17 个复选框全部未勾选（字段不发）→ 全关 → 拒绝
         },
         follow_redirects=False,
     )
@@ -347,7 +353,7 @@ def test_post_rejects_unknown_module_key_with_chinese_error(server_client, world
 # ============================================================
 
 
-def test_export_import_restores_enabled_modules(server_app, server_client, world):
+def test_export_import_restores_enabled_modules(server_app, server_client, world, tmp_path):
     """验收 5 — 导出含 enabled_modules，导入到新实例后值还原。
     """
     from iims_server.core import project_bundle as core_bundle
@@ -379,13 +385,10 @@ def test_export_import_restores_enabled_modules(server_app, server_client, world
     assert payload["projects"][0]["enabled_modules"] == ["targets", "instances"]
 
     # 导入：read_bundle 解析 → 验证 BundleProject 含 enabled_modules
-    import tempfile
-    import os
-    tmp_path = os.path.join(tempfile.gettempdir(), "test_export.iims.json")
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(envelope, f, ensure_ascii=False)
+    bundle_path = tmp_path / "test_export.iims.json"
+    bundle_path.write_text(json.dumps(envelope, ensure_ascii=False), encoding="utf-8")
 
-    bundle = core_bundle.read_bundle(tmp_path, passphrase="test-passphrase")
+    bundle = core_bundle.read_bundle(bundle_path, passphrase="test-passphrase")
     assert len(bundle.projects) >= 1
     imported = bundle.projects[0]
     assert hasattr(imported, "enabled_modules"), "BundleProject 应有 enabled_modules 字段"
@@ -399,8 +402,8 @@ def test_export_import_restores_enabled_modules(server_app, server_client, world
 # ============================================================
 
 
-def test_old_bundle_without_enabled_modules_key_compatibility(server_client, world):
-    """验收 6 — 旧包无 enabled_modules 键，new模式导入默认全6项，
+def test_old_bundle_without_enabled_modules_key_compatibility(tmp_path):
+    """验收 6 — 旧包无 enabled_modules 键，new 模式导入默认全启用，
     merge模式保留本地值。
     """
     from iims_server.core import project_bundle as core_bundle
@@ -424,13 +427,10 @@ def test_old_bundle_without_enabled_modules_key_compatibility(server_client, wor
     }
     envelope = core_bundle.seal_envelope(old_payload, "test-passphrase")
 
-    import tempfile
-    import os
-    tmp_path = os.path.join(tempfile.gettempdir(), "test_old_bundle.iims.json")
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(envelope, f, ensure_ascii=False)
+    bundle_path = tmp_path / "test_old_bundle.iims.json"
+    bundle_path.write_text(json.dumps(envelope, ensure_ascii=False), encoding="utf-8")
 
-    bundle = core_bundle.read_bundle(tmp_path, passphrase="test-passphrase")
+    bundle = core_bundle.read_bundle(bundle_path, passphrase="test-passphrase")
     imported = bundle.projects[0]
 
     # 旧包无 enabled_modules 键 → 解析为空元组（容错）
@@ -438,7 +438,7 @@ def test_old_bundle_without_enabled_modules_key_compatibility(server_client, wor
     assert imported.enabled_modules == (), "旧包无该键时解析应为空元组"
     assert imported.name == "旧包项目"
 
-    # 语义锚点（new 模式默认全 16 项 / merge 模式保留本地值）已由
+    # 语义锚点（new 模式默认全 17 项 / merge 模式保留本地值）已由
     # tests/test_server_bundle_import.py 的导入适配器用例覆盖（DAO 已实现，
     # 空元组 → None = 默认全启用 / merge 不改），这里不再重复走一轮落库。
 
@@ -488,6 +488,13 @@ def test_viewer_sees_filtered_nav_but_direct_url_still_200(server_client, world)
     assert direct.status_code == 200, (
         f"直接访问被禁用模块应仍 200（导航过滤非访问控制），实际 {direct.status_code}"
     )
+    assert server_client.get(f"/projects/{slug}/deploy").status_code == 200
+    conn = db.connect(paths.db_file())
+    try:
+        other = projects_dao.create(all_scope(), conn, name="未授权部署项目")
+    finally:
+        conn.close()
+    assert server_client.get(f"/projects/{other.slug}/deploy").status_code == 404
 
     # viewer 不应看到模块勾选表单（can_edit 门槛）
     assert "module_flink" not in page.text or "can_edit" not in page.text, (

@@ -1,0 +1,9 @@
+{% macro cmdb_tabs(base, active) %}
+<nav class="card-actions" aria-label="资产台账导航">
+  {% for path, label in [('', '资产台账'), ('apps', '应用服务'), ('environments', '环境'),
+                         ('targets', '部署目标'), ('artifacts', '产物版本'), ('topology', '拓扑')] %}
+    <a class="btn btn-small{% if path != active %} btn-ghost{% endif %}"
+       href="{{ base }}{% if path %}/{{ path }}{% endif %}"{% if path == active %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+{% endmacro %}

@@ -1,7 +1,7 @@
 # user-guide —— 用户手册
 
 - 入口：[`user-manual.md`](user-manual.md)（现行手册 v4.0，Markdown 为唯一权威；
-  按 **IIMS v2.0.1** 实机重写，截图摄于 2026-12-04，统一放在 `assets/`（公开仓不携带））
+  按 **IIMS v2.0.1** 实机重写，截图摄于 2026-12-04，统一放在 `assets/`）
 - 截图清单（23 张，文件名即序号）：`01-login` 登录页 · `02-workbench` 工作台 ·
   `03-project-list` 项目管理 · `04-project-detail` 项目详情 · `05-http-targets` 应用巡检 ·
   `06-db-instances` 数据库巡检 · `07-host-monitoring` 主机巡检 · `08-alerts` 告警管理 ·
@@ -14,7 +14,7 @@
 - v1.0 时代的旧截图（28 张中的 22 张，如主机详情 / 周报 / 导入 / 慢 SQL 等）已从工作区删除，
   需要追溯时用 `git show dcfd2c65:docs/user-guide/assets/<文件名>` 单张恢复
 - ~~功能清单 HTML / 系统功能清单 HTML~~：仍为 14 指标旧口径，已归档至
-  `_archive/v1.0/user-guide-html/`，不作为现行文档
+  `docs/_archive/v1.0/user-guide-html/`（公开仓不携带归档），不作为现行文档
 - 快速开始见根 [`README.md`](../../README.md)
 
 > 部分文件含内部信息，公开仓暂不携带（维护者按内部排除清单管理，脱敏核验通过后放开）。

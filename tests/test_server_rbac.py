@@ -225,6 +225,7 @@ def test_capability_matches_spec_matrix():
             rbac.Capability.EDIT_PROJECT,
             rbac.Capability.CONFIGURE_SCHEDULE,
             rbac.Capability.RUN_INSPECTION,
+            rbac.Capability.RUN_DEPLOYMENT,
             rbac.Capability.VIEW_REPORTS,
             rbac.Capability.SHARE_REPORTS,
         }
@@ -273,12 +274,13 @@ def test_capability_matches_spec_matrix():
             rbac.Capability.EDIT_PROJECT,
             rbac.Capability.CONFIGURE_SCHEDULE,
             rbac.Capability.RUN_INSPECTION,
+            rbac.Capability.RUN_DEPLOYMENT,
             rbac.Capability.VIEW_REPORTS,
             rbac.Capability.SHARE_REPORTS,
         }
     )
     assert rbac.ROLE_CAPABILITIES["operator"] == frozenset(
-        {rbac.Capability.RUN_INSPECTION, rbac.Capability.VIEW_REPORTS}
+        {rbac.Capability.RUN_INSPECTION, rbac.Capability.RUN_DEPLOYMENT, rbac.Capability.VIEW_REPORTS}
     )
     assert rbac.ROLE_CAPABILITIES["viewer"] == frozenset({rbac.Capability.VIEW_REPORTS})
 

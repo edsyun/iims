@@ -308,8 +308,11 @@ class TestRetentionCleanup:
                 with_run_id.add(table)
 
         assert with_run_id, "一张带 run_id 的表都没扫到——schema 变了，先修扫描"
-        # item_result 是唯一豁免：run_id 带外键级联，随 inspection_run 一起删（AGENTS.md §4.5）
-        exempt = {"item_result"}
+        # 豁免表（均带外键级联，随父行删除，AGENTS.md §4.5）：
+        # - item_result：随 inspection_run 级联（v1.1 既有）；
+        # - deploy_run_log / deploy_run_health：随 deploy_run 级联（v2.1 设计 §7.4——
+        #   它们没有独立保留期，deploy_order 清理时 ON DELETE CASCADE 一起走）。
+        exempt = {"item_result", "deploy_run_log", "deploy_run_health"}
         unregistered = with_run_id - set(retention._TABLES) - exempt
         assert not unregistered, (
             f"以下表带 run_id 列但未登记进 retention._TABLES（90/180 天后只增不减）："

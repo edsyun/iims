@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import ast
 import importlib
+import json
 import re
 from pathlib import Path
 
@@ -45,8 +46,11 @@ pytest.importorskip("httpx")
 
 from iims_server.core import auth as core_auth  # noqa: E402
 from iims_server.core import project_bundle as core_bundle  # noqa: E402
-from iims_server import db, paths, rbac, secretstore  # noqa: E402
+from iims_server import db, deploy_workflow, paths, rbac, secretstore  # noqa: E402
 from iims_server.dao import alert_records  # noqa: E402
+from iims_server.dao import deploy_assets  # noqa: E402
+from iims_server.dao import deploy_runs  # noqa: E402
+from iims_server.dao import deploy_templates  # noqa: E402
 from iims_server.dao import flink_links as flink_dao  # noqa: E402
 from iims_server.dao import host_monitor as host_dao  # noqa: E402
 from iims_server.dao import instances as instances_dao  # noqa: E402
@@ -59,6 +63,7 @@ from iims_server.dao import rocketmq_clusters as rocketmq_dao  # noqa: E402
 from iims_server.dao import targets as targets_dao  # noqa: E402
 from iims_server.dao import users as users_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
+from iims_server.deploy_ledger import BUILTIN_MODELS  # noqa: E402
 from iims_server.web import (  # noqa: E402
     routes_bundle,
     routes_instances,
@@ -315,6 +320,64 @@ def secret_world(server_app):
             all_scope(), conn, project.slug,
             asset_type="host", asset_key="10.0.0.8", environment="生产",
         )
+        # v2.1 部署管理（D03–D05）：四类扩展台账、模板与需求单，供对应页面扫描 200。
+        cmdb_app_id = deploy_assets.save_entry(
+            all_scope(), conn, project.slug, BUILTIN_MODELS["apps"],
+            {"name": "扫描门户应用", "kind": "application"},
+            user_id=owner.id, ip="127.0.0.1",
+        )
+        cmdb_env_id = deploy_assets.save_entry(
+            all_scope(), conn, project.slug, BUILTIN_MODELS["environments"],
+            {"name": "扫描生产环境", "kind": "prod"},
+            user_id=owner.id, ip="127.0.0.1",
+        )
+        cmdb_artifact_id = deploy_assets.save_entry(
+            all_scope(), conn, project.slug, BUILTIN_MODELS["artifacts"],
+            {
+                "app_id": cmdb_app_id, "version": "1.0.0", "kind": "image",
+                "reference": "registry.example/scan-portal:1.0.0", "digest": "",
+            },
+            user_id=owner.id, ip="127.0.0.1",
+        )
+        cmdb_deploy_target_id = deploy_assets.save_entry(
+            all_scope(), conn, project.slug, BUILTIN_MODELS["targets"],
+            {
+                "app_id": cmdb_app_id, "environment_id": cmdb_env_id,
+                "asset_id": cmdb_asset.id, "role": "web", "note": "扫描目标",
+            },
+            user_id=owner.id, ip="127.0.0.1",
+        )
+        deploy_script = paths.deploy_root() / "scripts" / "deploy.sh"
+        deploy_script.parent.mkdir(parents=True, exist_ok=True)
+        deploy_script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        deploy_script.chmod(0o755)
+        deploy_template_id = deploy_templates.save_template(
+            all_scope(), conn, project.slug,
+            app_id=cmdb_app_id,
+            name="扫描部署模板",
+            executor_kind="script",
+            definition_json=json.dumps({"script": "deploy.sh", "args": ["deploy"]}, ensure_ascii=False),
+            param_schema_json="[]",
+            user_id=owner.id, ip="127.0.0.1",
+        )
+        deploy_order_id = deploy_workflow.create_order(
+            all_scope(), conn, project.slug,
+            title="扫描部署需求单", reason="密文扫描用",
+            app_id=cmdb_app_id, environment_id=cmdb_env_id,
+            template_id=deploy_template_id, artifact_id=cmdb_artifact_id,
+            target_ids=[cmdb_deploy_target_id], params={}, health_check=False,
+            user_id=owner.id, ip="127.0.0.1",
+        )
+        deploy_run_id = deploy_runs.create_in_tx(
+            all_scope(), conn, project.slug,
+            {
+                "order_id": deploy_order_id, "app_id": cmdb_app_id,
+                "environment_id": cmdb_env_id, "status": "succeeded",
+                "executor_kind": "script", "requested_by": owner.id,
+                "requested_ip": "127.0.0.1",
+                "queued_at": "2026-12-24T00:00:00+08:00",
+            },
+        )
     finally:
         conn.close()
     return {
@@ -335,6 +398,14 @@ def secret_world(server_app):
         "k8s_cluster_id": k8s_cluster.id,
         # CMDB：台账详情/编辑页要一个真实存在的台账行 ID
         "cmdb_asset_id": cmdb_asset.id,
+        # v2.1 部署管理：四类扩展台账、模板与需求单的真实行 ID
+        "cmdb_app_id": cmdb_app_id,
+        "cmdb_environment_id": cmdb_env_id,
+        "cmdb_artifact_id": cmdb_artifact_id,
+        "cmdb_deploy_target_id": cmdb_deploy_target_id,
+        "deploy_template_id": deploy_template_id,
+        "deploy_order_id": deploy_order_id,
+        "deploy_run_id": deploy_run_id,
     }
 
 
@@ -1007,7 +1078,7 @@ def test_outsider_and_nonexistent_project_responses_are_byte_identical(
 
 #: 第 4 条要遍历的页面：``(label, 路由模板)``。**模板**里用 ``{slug}`` / ``{target_id}`` /
 #: ``{instance_id}`` / ``{token}`` 占位，真实 URL 由 :func:`_all_get_pages` 填（URL 需要
-#: 真实 slug/id/token，无法全自动生成）。**共 66 条**（末尾计数断言钉总数）：home 3 +
+#: 真实 slug/id/token，无法全自动生成）。**共 80 条**（末尾计数断言钉总数）：home 3 +
 #: admin 3 + bundle 2 + projects 2 + targets 3 + instances 3 + 主机监控 8（含报告下载）+
 #: S3 巡检轮次 1 + S5 历史报告 2 + 报告预览 4 + 工具/慢 SQL/告警/趋势/Flink/RocketMQ/
 #: K8s/CMDB/日志监控 等只读页，逐项见下方分组注释（``/login`` 走下面的豁免表，见那里理由）。
@@ -1152,6 +1223,24 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     # 必须登记——第 4 条的"响应体不含秘密"扫描按这张表遍历，漏登记 = 给新页面留一个
     # 密文泄漏盲区（页面只渲染表名与数值，`detail_json` 里的 instance 密文位不进载荷）。
     ("table_stats_page", "/projects/{slug}/table-stats"),
+    # v2.1 部署管理（D03–D05）：CMDB 四类扩展台账列表/编辑、派生拓扑，以及部署列表、
+    # 需求单新建/详情、模板列表/编辑。都必须登记——第 4 条的密文扫描按这张表遍历。
+    ("deploy_cmdb_apps", "/projects/{slug}/cmdb/apps"),
+    ("deploy_cmdb_apps_edit", "/projects/{slug}/cmdb/apps/{cmdb_app_id}/edit"),
+    ("deploy_cmdb_environments", "/projects/{slug}/cmdb/environments"),
+    ("deploy_cmdb_environments_edit", "/projects/{slug}/cmdb/environments/{cmdb_environment_id}/edit"),
+    ("deploy_cmdb_artifacts", "/projects/{slug}/cmdb/artifacts"),
+    ("deploy_cmdb_artifacts_edit", "/projects/{slug}/cmdb/artifacts/{cmdb_artifact_id}/edit"),
+    ("deploy_cmdb_targets", "/projects/{slug}/cmdb/targets"),
+    ("deploy_cmdb_targets_edit", "/projects/{slug}/cmdb/targets/{cmdb_deploy_target_id}/edit"),
+    ("deploy_cmdb_topology", "/projects/{slug}/cmdb/topology"),
+    ("deploy_orders", "/projects/{slug}/deploy"),
+    ("deploy_order_new", "/projects/{slug}/deploy/orders/new"),
+    ("deploy_order_detail", "/projects/{slug}/deploy/orders/{deploy_order_id}"),
+    ("deploy_runs", "/projects/{slug}/deploy/runs"),
+    ("deploy_run_detail", "/projects/{slug}/deploy/runs/{deploy_run_id}"),
+    ("deploy_templates", "/projects/{slug}/deploy/templates"),
+    ("deploy_template_edit", "/projects/{slug}/deploy/templates/{deploy_template_id}/edit"),
 )
 
 #: 第 4 条扫描清单**显式豁免**的页面（键是 :func:`_canonical_route` 后的路径）。
@@ -1269,6 +1358,14 @@ def _all_get_pages(world: dict, import_token: str) -> list[tuple[str, str]]:
         "{k8s_cluster_id}": str(world["k8s_cluster_id"]),
         # CMDB 资产台账：详情/编辑页要一个**真实存在**的台账行 ID
         "{cmdb_asset_id}": str(world["cmdb_asset_id"]),
+        # v2.1 部署管理：扩展台账 / 模板 / 需求单的真实行 ID
+        "{cmdb_app_id}": str(world["cmdb_app_id"]),
+        "{cmdb_environment_id}": str(world["cmdb_environment_id"]),
+        "{cmdb_artifact_id}": str(world["cmdb_artifact_id"]),
+        "{cmdb_deploy_target_id}": str(world["cmdb_deploy_target_id"]),
+        "{deploy_template_id}": str(world["deploy_template_id"]),
+        "{deploy_order_id}": str(world["deploy_order_id"]),
+        "{deploy_run_id}": str(world["deploy_run_id"]),
     }
     pages = []
     for label, template in _PAGE_TEMPLATES:
@@ -1393,7 +1490,7 @@ def test_no_response_body_ever_contains_a_secret(
     # 表空间一览 +1（`table_stats_page`，2026-11-19，首屏零真库），
     # 都要过密文扫描（详情页展示集群配置，同样不许带出任何凭据密文）。
     # 职责分离（M2）+5：职责 / 审批 / 项目注册 / 身份策略 / 再鉴别页。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 66, f"页面清单只有 {len(pages)} 条：{pages}"
+    assert len(pages) == len(_PAGE_TEMPLATES) == 82, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"
@@ -1719,9 +1816,12 @@ def test_capability_matrix_unchanged_after_manage_projects(server_app):
         code: sorted(cap.value for cap in caps) for code, caps in rbac.ROLE_CAPABILITIES.items()
     } == {
         "project_admin": sorted(
-            ["configure_schedule", "edit_project", "run_inspection", "share_reports", "view_reports"]
+            [
+                "configure_schedule", "edit_project", "run_deployment",
+                "run_inspection", "share_reports", "view_reports",
+            ]
         ),
-        "operator": sorted(["run_inspection", "view_reports"]),
+        "operator": sorted(["run_deployment", "run_inspection", "view_reports"]),
         "viewer": sorted(["view_reports"]),
     }
     assert rbac.Capability.MANAGE_PROJECTS in rbac.GLOBAL_CAPABILITIES

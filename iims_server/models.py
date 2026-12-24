@@ -447,7 +447,7 @@ class SystemSmtp:
 # 则被外键直接拒掉。
 
 
-#: 项目二级导航 16 个入口的**默认启用清单**（迁移 0047，2026-12-07 扩为全部 16 入口）。
+#: 项目二级导航 17 个入口的**默认启用清单**（迁移 0051 增加部署管理）。
 #: 公开常量（单源）：dao/projects.py 的 `PROJECT_NAV_MODULES` 是闭集权威（校验用），
 #: 本常量是 from_row 回落 / 宏 fail-open 兜底的默认值来源——两处刻意指向同一份内容，
 #: 加新入口时与 PROJECT_NAV_GROUPS 一起扩。
@@ -455,12 +455,12 @@ DEFAULT_NAV_MODULES = (
     "targets", "instances", "monitoring", "flink", "rocketmq", "k8s",
     "logs", "ngx", "api-stats", "sync-check",
     "table-stats", "cmdb",
-    "alerts", "todos", "trend", "reports",
+    "deploy", "alerts", "todos", "trend", "reports",
 )
 
 
 def _parse_enabled_modules(raw: Any) -> list[str]:
-    """解析 enabled_modules_json；坏数据回落默认全 16 项（与 AuditEntry 容忍坏 detail_json 同款）。"""
+    """解析 enabled_modules_json；坏数据回落默认全启用。"""
     try:
         result = json.loads(raw) if raw else []
     except (TypeError, ValueError):
@@ -543,8 +543,7 @@ class Project:
     llm_model_id: str = ""
     created_at: str = ""
     updated_at: str = ""
-    #: 项目二级导航启用的入口列表（迁移 0047，2026-12-07 扩为全部 16 入口）。
-    #: 默认全 16 项；from_row 解析失败回落默认（与 AuditEntry 容忍坏 detail_json 同款）。
+    #: 项目二级导航启用的入口列表；新建默认全启用，from_row 解析失败回落默认。
     enabled_modules: list[str] = field(default_factory=lambda: list(DEFAULT_NAV_MODULES))
     #: 项目级消息推送场景开关（迁移 0048）：`NOTIFY_SCENES` 的子集，默认全开。
     #: 只控制**是否推送**，不影响巡检执行与数据落库（报告、待办、告警照常生成）。

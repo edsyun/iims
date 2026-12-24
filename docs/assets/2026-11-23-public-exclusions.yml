@@ -11,16 +11,11 @@
 # 一起误伤——README / deploy/kb/README / up.sh / docs/dev/kb-index.md 依赖它进公开分支。
 # 生成流程（提示词 3）不支持否定/例外模式（无 "!.env.example" 的既有消费实现），
 # 故改为逐个列名、只排真正带凭据的形态，靠精确匹配保证模板保留。
-# 2026-12-22 三轮（公开前清理）：新增内部 CI / 交接文档 / deploy/kb 工具链整目录排除；
-# 二轮对 deploy/kb/.env.example 的保留决议随 deploy/kb/ 整体排除而失效（仓库根 .env.example 仍保留）。
 version: "2026-12-22"
 
 # 整目录排除：内部工作区与历史归档，开源开发者不需要也不应看到
 exclude_dirs:
   - docs/_archive/    # 历史归档（含 2026-12-21-process/ 的 plans 过程稿 / prompts 提示词 / poc PoC 证据，含内网信息）
-  - .forgejo/         # 内部 Forgejo CI 工作流与 Dockerfile（内网 registry、token secret 引用）
-  - .aoci/            # 内部基线（baseline.json 含内部 DDL 库名清单）
-  - deploy/kb/        # 内部 RAG 工具链与本地模型配置（含 compose / 脚本 / 模板 / .env.example）
 
 # 模式排除：.env 类凭据文件（2026-12-22 新增，凭据防线）。
 # 键名语义（P2 补注，供提示词 3 消费时对齐口径）：每条按 fnmatch 匹配相对仓库根的
@@ -36,16 +31,9 @@ exclude_patterns:
   - "**/.env.local"   # 同上
   - "**/.env.dfr"     # 同上
 
-# 逐文件排除：内部 CI / 交接文档 / 部署细节（含内网 registry、远程机构建机、Runner 令牌与凭据处置记录）
-exclude_files:
-  - .gitlab-ci.yml                      # 内网镜像仓库与 CI 配置
-  - scripts/tag_and_trigger_ci.sh       # 内网 registry 与 CI 触发
-  - docs/dev/ci-cd.md                   # 内网 CI / Runner / 镜像仓库细节
-  - docs/dev/release-tag-ci-guide.md    # 远程机构建机地址、账号与密码口径
-  - state.md                            # 交接状态（内网主机名、凭据处置与镜像版本记录）
-  - 时间线.md                            # 逐次改动时间线（内网 IP、Runner、registry）
-  - 避坑.md                              # 踩坑记录（含 deploy/kb 密钥来源与内网端口）
-  - docs/dev/kb-index.md                 # 整篇讲 deploy/kb，随该目录一起排除
+# 逐文件排除：无（第二批脱敏已把原 20 个文件全部转入公开保留；
+# 明细见 docs/_archive/2026-12-21-process/plans/2026-11-23-desensitize-execution-report.md §第二批）
+exclude_files: []
 
 # 目录级待核验：逐张人工核验（提示词 2 E）通过前不公开
 exclude_dirs_review:
@@ -53,7 +41,4 @@ exclude_dirs_review:
 
 # 仓库根部的连带处理
 root_notes:
-  - docs/README.md 的 _archive/ 一行在公开分支生成时删除
-  - AGENTS.md 开头「切换代理先读」与「交接同步」段中指向 state.md / 避坑.md / 时间线.md 的链接、以及代码知识索引表中指向 docs/dev/kb-index.md 的一行在公开分支生成时删除
-  - README.md 末尾「CI 与门禁总览见 docs/dev/ci-cd.md」与 deploy/kb 的用法段在公开分支生成时删除
-  - docs/README.md 中指向 deploy/kb/README.md 的两行在公开分支生成时删除（提示词 3）
+  - docs/README.md 的 _archive/ 一行在公开分支生成时删除（提示词 3）

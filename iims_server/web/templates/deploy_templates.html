@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{% from "_deploy_tabs.html" import deploy_tabs %}
+{% block title %}部署模板 · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+{% set base = (context_path or '') ~ '/projects/' ~ project.slug ~ '/deploy' %}
+<h1>部署模板</h1>
+{{ project_nav(project.slug, project.name, context_path, request.url.path, project.enabled_modules) }}
+{{ deploy_tabs(base, 'templates', true) }}
+{% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
+<section class="card">
+  {% if templates %}
+  <div class="tbl-wrap"><table class="table compact">
+    <thead><tr><th scope="col">名称</th><th scope="col">应用服务</th><th scope="col">执行器</th>
+      <th scope="col">备注</th>{% if can_edit %}<th scope="col">操作</th>{% endif %}</tr></thead>
+    <tbody>
+    {% for template in templates %}
+      <tr>
+        <td>{{ template.name }}</td><td>{{ apps.get(template.app_id, '—') }}</td>
+        <td>{{ adapters.get(template.executor_kind, template.executor_kind) }}</td><td>{{ template.note }}</td>
+        {% if can_edit %}
+        <td>
+          <a class="btn btn-small" href="{{ base }}/templates/{{ template.id }}/edit">编辑</a>
+          <form class="inline-form" method="post" action="{{ base }}/templates/{{ template.id }}/delete">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+            <button type="submit" class="btn btn-small danger">删除</button>
+          </form>
+        </td>
+        {% endif %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">暂无部署模板。</p>
+  {% endif %}
+</section>
+{% if can_edit %}
+<section class="card">
+  <h2>新建部署模板</h2>
+  {% if apps %}{% include "_deploy_template_fields.html" %}
+  {% else %}<p>请先在<a href="{{ (context_path or '') ~ '/projects/' ~ project.slug ~ '/cmdb/apps' }}">应用服务台账</a>登记应用或服务。</p>{% endif %}
+</section>
+{% endif %}
+{% endblock %}

@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FACTS_PATH = Path(os.environ.get("IIMS_DOCS_FACTS", Path(tempfile.gettempdir()) / "iims_docsgen" / "facts.json"))
 DOCS = ROOT / "docs" / "dev" / "reference"
 FACTS = json.loads(FACTS_PATH.read_text())
-MODEL = "Qwen3.6-35B-A3B-4bit"
+MODEL = "Qwen4-35B-A3B-4bit"
 
 SYSTEM = (
     "你是 IIMS（智能巡检系统）服务端的资深架构师。IIMS 是 FastAPI + SQLite + Jinja2 服务端渲染的运维巡检平台。"
@@ -57,6 +57,10 @@ API_GROUPS = {
         "scope": "数据库工具箱与慢 SQL 分析",
         "files": ["routes_db_tools.py", "routes_slow_sql.py"],
     },
+    "deploy-cmdb": {
+        "scope": "系统部署管理：部署台账/模板/需求单/执行/运行记录/回滚/健康检查页面与 CMDB 部署扩展页签",
+        "files": ["routes_deploy.py", "routes_deploy_cmdb.py"],
+    },
 }
 
 FLOWS = {
@@ -88,6 +92,17 @@ FLOWS = {
                   "iims_server/reporter/xlsx_weekly.py", "iims_server/reporter/xlsx_preview.py",
                   "iims_server/weekly_report.py", "iims_server/web/routes_monitoring_reports.py"],
         "extra": "说明报告目录结构、模板与静态资源内联、预览沙箱、周报邮件。",
+    },
+    "deploy-lifecycle": {
+        "title": "部署执行流程",
+        "goal": "从需求单提交冻结快照、审批、锁交接执行、日志落库、终态审计到健康检查登记与回滚的完整链路。",
+        "pkg": "dao",
+        "files": ["iims_server/deploy_workflow.py", "iims_server/deploy_executor.py",
+                  "iims_server/deploy_health.py", "iims_server/deploy_adapters.py",
+                  "iims_server/dao/deploy_orders.py", "iims_server/dao/deploy_runs.py",
+                  "iims_server/web/routes_deploy.py", "iims_server/retention.py"],
+        "extra": "说明全局部署锁交接、条件 UPDATE 状态机、日志上限与脱敏、重启核对、"
+                 "健康行登记与 RunStart.skipped 判定、回滚点采集与 365 天保留清理。",
     },
     "auth-rbac": {
         "title": "鉴别与授权流程",

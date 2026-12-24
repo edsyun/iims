@@ -1,8 +1,8 @@
 # 数据同步对账设计（MySQL → 腾讯云 TDSQL-C，DTS 链路）——设计（规格）
 
 - 日期：2026-11-18（**已实现**，合入 develop 后由提示词回写定稿）
-- 上游：规划稿（D1–D5 按建议档拍板）、
-  实现提示词
+- 上游：规划稿（`../_archive/2026-12-21-process/plans/2026-11-18-dts-reconciliation-planning.md`）（D1–D5 按建议档拍板）、
+  实现提示词（`../_archive/2026-12-21-process/prompts/2026-11-18-dts-reconciliation-prompt.md`）
 - 状态：已实现（模块清单以本文为准）；决策点见规划稿 §6，实现与规划稿的差异见本文 §8
 
 ---

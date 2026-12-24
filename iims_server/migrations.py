@@ -1627,6 +1627,205 @@ CREATE INDEX IF NOT EXISTS idx_rate_limit_hit_time ON rate_limit_hit(hit_at);
 """
 
 
+# 0051：部署台账、需求单及执行证据。台账引用在语句结束时检查，
+# 让项目删除在同一条语句内完成全部级联。历史单据只保存快照。
+_M0051_DEPLOYMENT = """\
+CREATE TABLE IF NOT EXISTS deploy_app (
+    scope       TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    id          TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    kind        TEXT NOT NULL DEFAULT 'application' CHECK(kind IN ('application', 'service')),
+    parent_id   TEXT,
+    owner       TEXT NOT NULL DEFAULT '',
+    department  TEXT NOT NULL DEFAULT '',
+    note        TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (scope, id),
+    UNIQUE (scope, name),
+    CHECK (parent_id IS NULL OR (kind = 'service' AND parent_id <> id)),
+    FOREIGN KEY (scope, parent_id) REFERENCES deploy_app(scope, id) ON DELETE NO ACTION
+);
+CREATE INDEX IF NOT EXISTS idx_deploy_app_parent ON deploy_app(scope, parent_id);
+
+CREATE TABLE IF NOT EXISTS deploy_environment (
+    scope       TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    id          TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    kind        TEXT NOT NULL DEFAULT 'other' CHECK(kind IN ('dev','test','staging','prod','dr','other')),
+    note        TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (scope, id),
+    UNIQUE (scope, name)
+);
+
+CREATE TABLE IF NOT EXISTS deploy_artifact (
+    scope       TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    id          TEXT NOT NULL,
+    app_id      TEXT NOT NULL,
+    version     TEXT NOT NULL CHECK(length(trim(version)) > 0),
+    kind        TEXT NOT NULL CHECK(kind IN ('image','jar','war','package','chart','binary','other')),
+    reference   TEXT NOT NULL CHECK(length(trim(reference)) > 0),
+    digest      TEXT,
+    note        TEXT NOT NULL DEFAULT '',
+    created_by  TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (scope, id),
+    UNIQUE (scope, app_id, version),
+    FOREIGN KEY (scope, app_id) REFERENCES deploy_app(scope, id) ON DELETE NO ACTION
+);
+
+CREATE TABLE IF NOT EXISTS deploy_target (
+    scope           TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    id              TEXT NOT NULL,
+    app_id          TEXT NOT NULL,
+    environment_id  TEXT NOT NULL,
+    asset_id        TEXT NOT NULL,
+    role            TEXT NOT NULL DEFAULT '',
+    note            TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    PRIMARY KEY (scope, id),
+    UNIQUE (scope, app_id, environment_id, asset_id),
+    FOREIGN KEY (scope, app_id) REFERENCES deploy_app(scope, id) ON DELETE NO ACTION,
+    FOREIGN KEY (scope, environment_id) REFERENCES deploy_environment(scope, id) ON DELETE NO ACTION,
+    FOREIGN KEY (scope, asset_id) REFERENCES cmdb_asset(scope, id) ON DELETE NO ACTION
+);
+CREATE INDEX IF NOT EXISTS idx_deploy_target_environment ON deploy_target(scope, environment_id);
+CREATE INDEX IF NOT EXISTS idx_deploy_target_asset ON deploy_target(scope, asset_id);
+
+CREATE TABLE IF NOT EXISTS deploy_template (
+    scope              TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    id                 TEXT NOT NULL,
+    app_id             TEXT NOT NULL,
+    name               TEXT NOT NULL,
+    executor_kind      TEXT NOT NULL CHECK(executor_kind IN ('script','ansible','helm','kubectl')),
+    definition_json    TEXT NOT NULL,
+    param_schema_json  TEXT NOT NULL,
+    note               TEXT NOT NULL DEFAULT '',
+    created_by         TEXT NOT NULL,
+    updated_by         TEXT NOT NULL,
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL,
+    PRIMARY KEY (scope, id),
+    UNIQUE (scope, name),
+    FOREIGN KEY (scope, app_id) REFERENCES deploy_app(scope, id) ON DELETE NO ACTION
+);
+CREATE INDEX IF NOT EXISTS idx_deploy_template_app ON deploy_template(scope, app_id);
+
+CREATE TABLE IF NOT EXISTS deploy_order (
+    scope               TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    id                  TEXT NOT NULL,
+    title               TEXT NOT NULL CHECK(length(trim(title)) > 0),
+    reason              TEXT NOT NULL CHECK(length(trim(reason)) > 0),
+    status              TEXT NOT NULL DEFAULT 'pending_approval'
+                        CHECK(status IN ('pending_approval','approved','rejected','cancelled','expired')),
+    app_id              TEXT NOT NULL,
+    environment_id      TEXT NOT NULL,
+    template_id         TEXT NOT NULL,
+    artifact_id         TEXT NOT NULL,
+    spec_json           TEXT NOT NULL,
+    spec_hash           TEXT NOT NULL,
+    health_check        INTEGER NOT NULL DEFAULT 1 CHECK(health_check IN (0, 1)),
+    requested_by        TEXT NOT NULL,
+    requested_at        TEXT NOT NULL,
+    expires_at          TEXT NOT NULL,
+    decided_by          TEXT,
+    decided_at          TEXT,
+    decision_note       TEXT NOT NULL DEFAULT '',
+    cancelled_by        TEXT,
+    cancelled_at        TEXT,
+    cancel_note         TEXT NOT NULL DEFAULT '',
+    rollback_of_run_id  INTEGER,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL,
+    PRIMARY KEY (scope, id)
+);
+CREATE INDEX IF NOT EXISTS idx_deploy_order_requested ON deploy_order(scope, requested_at);
+CREATE INDEX IF NOT EXISTS idx_deploy_order_retention ON deploy_order(updated_at);
+CREATE INDEX IF NOT EXISTS idx_deploy_order_template ON deploy_order(scope, template_id);
+
+CREATE TABLE IF NOT EXISTS deploy_order_target (
+    scope       TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    order_id    TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    target_id   TEXT,
+    asset_id    TEXT NOT NULL,
+    asset_type  TEXT NOT NULL CHECK(asset_type IN (
+                    'http_target','db_instance','host','flink_link','rocketmq_cluster','k8s_cluster')),
+    asset_key   TEXT NOT NULL,
+    asset_name  TEXT NOT NULL,
+    role        TEXT NOT NULL DEFAULT '',
+    note        TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (scope, order_id, seq),
+    FOREIGN KEY (scope, order_id) REFERENCES deploy_order(scope, id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_deploy_order_target_reference ON deploy_order_target(scope, target_id);
+
+CREATE TABLE IF NOT EXISTS deploy_run (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope                   TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    order_id                TEXT NOT NULL UNIQUE,
+    app_id                  TEXT NOT NULL,
+    environment_id          TEXT NOT NULL,
+    status                  TEXT NOT NULL CHECK(status IN ('queued','running','succeeded','failed','interrupted')),
+    executor_kind           TEXT NOT NULL CHECK(executor_kind IN ('script','ansible','helm','kubectl')),
+    requested_by            TEXT NOT NULL,
+    requested_ip            TEXT NOT NULL DEFAULT '',
+    queued_at               TEXT NOT NULL,
+    started_at              TEXT,
+    finished_at             TEXT,
+    exit_code               INTEGER,
+    note                    TEXT NOT NULL DEFAULT '',
+    rollback_source_run_id  INTEGER,
+    rollback_spec_json      TEXT NOT NULL DEFAULT '',
+    log_truncated           INTEGER NOT NULL DEFAULT 0 CHECK(log_truncated IN (0, 1)),
+    log_line_count          INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (scope, order_id) REFERENCES deploy_order(scope, id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_deploy_run_order ON deploy_run(scope, order_id);
+CREATE INDEX IF NOT EXISTS idx_deploy_run_app_env ON deploy_run(scope, app_id, environment_id, finished_at);
+
+CREATE TABLE IF NOT EXISTS deploy_run_log (
+    scope       TEXT NOT NULL,
+    run_id      INTEGER NOT NULL REFERENCES deploy_run(id) ON DELETE CASCADE,
+    seq         INTEGER NOT NULL,
+    stream      TEXT NOT NULL CHECK(stream IN ('stdout','stderr','system')),
+    line        TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    PRIMARY KEY (scope, run_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_deploy_run_log_run ON deploy_run_log(run_id);
+
+CREATE TABLE IF NOT EXISTS deploy_run_health (
+    scope              TEXT NOT NULL,
+    run_id             INTEGER NOT NULL REFERENCES deploy_run(id) ON DELETE CASCADE,
+    asset_type         TEXT NOT NULL CHECK(asset_type IN (
+                           'http_target','db_instance','host','flink_link','rocketmq_cluster','k8s_cluster')),
+    asset_key          TEXT NOT NULL,
+    status             TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','ok','fail','unknown')),
+    verdict            TEXT NOT NULL DEFAULT '',
+    inspection_run_id  INTEGER,
+    checked_at         TEXT,
+    note               TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (scope, run_id, asset_type, asset_key)
+);
+CREATE INDEX IF NOT EXISTS idx_deploy_run_health_run ON deploy_run_health(run_id);
+
+-- CASE 先处理坏 JSON，避免 json_type/json_each 抛错中断升级。默认值固定为本迁移版本。
+UPDATE project SET enabled_modules_json = CASE
+    WHEN CASE WHEN json_valid(enabled_modules_json)
+              THEN json_type(enabled_modules_json) ELSE '' END <> 'array'
+        THEN '["targets","instances","monitoring","flink","rocketmq","k8s","logs","ngx","api-stats","sync-check","table-stats","cmdb","deploy","alerts","todos","trend","reports"]'
+    WHEN EXISTS (SELECT 1 FROM json_each(enabled_modules_json) WHERE value = 'deploy')
+        THEN enabled_modules_json
+    ELSE json_insert(enabled_modules_json, '$[#]', 'deploy')
+END;
+"""
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -1806,6 +2005,7 @@ MIGRATIONS: tuple[Migration, ...] = (
         "rate_limit_hit",
         _wrap(50, "rate_limit_hit", _M0050_RATE_LIMIT_HIT),
     ),
+    Migration(51, "deployment", _wrap(51, "deployment", _M0051_DEPLOYMENT)),
 )
 
 

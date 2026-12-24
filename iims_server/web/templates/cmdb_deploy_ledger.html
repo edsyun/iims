@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{% from "_cmdb_tabs.html" import cmdb_tabs %}
+{% block title %}{{ model.label }} · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+{% set base = (context_path or '') ~ '/projects/' ~ project.slug ~ '/cmdb' %}
+{% set page = base ~ '/' ~ model.path %}
+<h1>{{ model.label }}</h1>
+{{ project_nav(project.slug, project.name, context_path, request.url.path, project.enabled_modules) }}
+{{ cmdb_tabs(base, model.path) }}
+{% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
+{% if not entry_id %}
+<section class="card">
+  {% if rows %}
+  <div class="tbl-wrap"><table class="table compact">
+    <thead><tr>
+      {% for field in model.fields %}<th scope="col">{{ field.label }}</th>{% endfor %}
+      {% if can_edit %}<th scope="col">操作</th>{% endif %}
+    </tr></thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        {% for field in model.fields %}
+        {% set value = row[field.name] %}
+        <td>{{ options.get(field.name, {}).get(value, value) or '—' }}</td>
+        {% endfor %}
+        {% if can_edit %}
+        <td>
+          <a class="btn btn-small" href="{{ page }}/{{ row.id }}/edit">编辑</a>
+          <form class="inline-form" method="post" action="{{ page }}/{{ row.id }}/delete">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+            <button type="submit" class="btn btn-small danger">删除</button>
+          </form>
+        </td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">暂无{{ model.label }}记录。</p>
+  {% endif %}
+</section>
+{% endif %}
+{% if can_edit %}
+<section class="card">
+  <h2>{% if entry_id %}编辑{% else %}新建{% endif %}{{ model.label }}</h2>
+  <form class="grid-form" method="post" action="{{ page }}{% if entry_id %}/{{ entry_id }}/update{% endif %}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+    {% for field in model.fields %}
+    <label class="field">
+      <span>{{ field.label }}</span>
+      {% if field.name in options %}
+      <select name="{{ field.name }}"{% if field.required %} required{% endif %}>
+        {% if not field.required or field.name != 'kind' %}<option value="">{% if field.required %}请选择{% else %}无{% endif %}</option>{% endif %}
+        {% for key, title in options[field.name].items() %}
+        <option value="{{ key }}"{% if key == values.get(field.name) %} selected{% endif %}>{{ title }}</option>
+        {% endfor %}
+      </select>
+      {% else %}
+      <input name="{{ field.name }}" maxlength="{{ field.limit }}" value="{{ values.get(field.name) or '' }}"{% if field.required %} required{% endif %}>
+      {% endif %}
+    </label>
+    {% endfor %}
+    <div class="card-actions">
+      <button type="submit" class="btn primary">保存</button>
+      {% if entry_id %}<a class="btn" href="{{ page }}">返回列表</a>{% endif %}
+    </div>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

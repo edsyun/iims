@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{% from "_deploy_tabs.html" import deploy_tabs %}
+{% block title %}部署记录 · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+{% set base = (context_path or '') ~ '/projects/' ~ project.slug ~ '/deploy' %}
+<h1>部署记录</h1>
+{{ project_nav(project.slug, project.name, context_path, request.url.path, project.enabled_modules) }}
+{{ deploy_tabs(base, 'runs', true) }}
+<form method="get" action="{{ base }}/runs" class="toolbar">
+  <label class="field">
+    <span>运行状态</span>
+    <select name="status">
+      <option value="">全部状态</option>
+      {% for key, label in statuses.items() %}
+      <option value="{{ key }}"{% if key == status %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label class="field">
+    <span>应用</span>
+    <select name="app_id">
+      <option value="">全部应用</option>
+      {% for item in apps %}
+      <option value="{{ item.id }}"{% if item.id == app_id %} selected{% endif %}>{{ item.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label class="field">
+    <span>环境</span>
+    <select name="environment_id">
+      <option value="">全部环境</option>
+      {% for item in environments %}
+      <option value="{{ item.id }}"{% if item.id == environment_id %} selected{% endif %}>{{ item.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label class="field"><span>开始日期</span><input name="date_from" value="{{ date_from }}" placeholder="YYYY-MM-DD" maxlength="10"></label>
+  <label class="field"><span>结束日期</span><input name="date_to" value="{{ date_to }}" placeholder="YYYY-MM-DD" maxlength="10"></label>
+  <label class="field"><span>需求单号或运行号</span><input name="query" value="{{ query }}" maxlength="200"></label>
+  <button type="submit" class="btn">筛选</button>
+</form>
+<section class="card">
+  {% if runs %}
+  <div class="tbl-wrap"><table class="table compact">
+    <thead><tr>
+      <th scope="col">运行号</th><th scope="col">需求单标题</th><th scope="col">应用</th>
+      <th scope="col">环境</th><th scope="col">执行器</th><th scope="col">产物版本</th>
+      <th scope="col">状态</th><th scope="col">退出码</th><th scope="col">审批状态</th>
+      <th scope="col">回滚点 / 健康</th><th scope="col">执行人</th>
+      <th scope="col">排队时间</th><th scope="col">完成时间</th><th scope="col">操作</th>
+    </tr></thead>
+    <tbody>
+      {% for run in runs %}
+      {% set detail = base ~ '/runs/' ~ run.id %}
+      <tr>
+        <td class="mono">{{ run.id }}</td>
+        <td><a href="{{ detail }}">{{ run.order_title }}</a></td>
+        <td>{{ run.summary.get('app_name') or '—' }}</td>
+        <td>{{ run.summary.get('environment_name') or '—' }}</td>
+        <td>{{ run.executor_kind }}</td>
+        <td>{{ run.summary.get('artifact_version') or '—' }}</td>
+        <td>
+          {% if run.status == 'succeeded' %}<span class="tag tag-ok">{{ run_status_labels.get(run.status, run.status) }}</span>
+          {% elif run.status == 'failed' %}<span class="tag tag-fail">{{ run_status_labels.get(run.status, run.status) }}</span>
+          {% elif run.status == 'running' %}<span class="tag tag-warn">{{ run_status_labels.get(run.status, run.status) }}</span>
+          {% else %}<span class="tag tag-muted">{{ run_status_labels.get(run.status, run.status) }}</span>{% endif %}
+        </td>
+        <td class="mono">{% if run.exit_code is not none %}{{ run.exit_code }}{% else %}—{% endif %}</td>
+        <td>{{ order_status_labels.get(run.order_status, run.order_status) }}</td>
+        <td>
+          {% if run.rollback_source_run_id %}<a href="{{ base }}/runs/{{ run.rollback_source_run_id }}">回滚点 #{{ run.rollback_source_run_id }}</a>{% else %}无基线{% endif %}
+          · {% if run.order_health_check %}健康登记{% else %}—{% endif %}
+        </td>
+        <td>{{ user_names.get(run.requested_by, '已删除用户') }}</td>
+        <td class="mono">{{ run.queued_at }}</td>
+        <td class="mono">{{ run.finished_at or '—' }}</td>
+        <td><a class="btn btn-small" href="{{ detail }}">详情</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  <div class="card-actions">
+    {% set filter_query = 'status=' ~ (status | urlencode) ~ '&app_id=' ~ (app_id | urlencode) ~ '&environment_id=' ~ (environment_id | urlencode) ~ '&date_from=' ~ (date_from | urlencode) ~ '&date_to=' ~ (date_to | urlencode) ~ '&query=' ~ (query | urlencode) %}
+    {% if page > 1 %}<a class="btn btn-small" href="{{ base }}/runs?{{ filter_query }}&amp;page={{ page - 1 }}">上一页</a>{% endif %}
+    {% if next_page %}<a class="btn btn-small" href="{{ base }}/runs?{{ filter_query }}&amp;page={{ page + 1 }}">下一页</a>{% endif %}
+  </div>
+  {% else %}
+  <p class="muted">无部署运行记录（部署变更历史保留 365 天）。</p>
+  {% endif %}
+</section>
+{% endblock %}

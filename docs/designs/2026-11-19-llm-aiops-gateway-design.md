@@ -1,8 +1,8 @@
 # 大模型 AI 解读（gateway + S1 报告摘要 + S2 页面点按）——设计（规格）
 
 - 日期：2026-11-19（**已实现并合入本工作树**，随实现回写）
-- 来源：调研规划稿 `docs/_archive/2026-12-21-process/plans/2026-11-18-llm-aiops-planning.md`
-  （驱动提示词 `docs/_archive/2026-12-21-process/prompts/2026-11-18-llm-aiops-planning-prompt.md`）；
+- 来源：调研规划稿 `docs/_archive/2026-12-21-process/plans/2026-11-18-llm-aiops-planning.md`（`../_archive/2026-12-21-process/plans/2026-11-18-llm-aiops-planning.md`）
+  （驱动提示词 `docs/_archive/2026-12-21-process/prompts/2026-11-18-llm-aiops-planning-prompt.md`（`../_archive/2026-12-21-process/prompts/2026-11-18-llm-aiops-planning-prompt.md`））；
   D1 已由决策人拍板立项（2026-11-19），近期档三件套落地。
 - 定位：**AI 只做解读层**——输入已判定的结构化事实，输出中文解读文本；绝不参与
   verdict / 阈值判定，绝不写回巡检/告警/待办的任何判定字段。

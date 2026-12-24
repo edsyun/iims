@@ -700,13 +700,14 @@ def update_project(
     module_sync_check: str = Form(""),
     module_table_stats: str = Form(""),
     module_cmdb: str = Form(""),
+    module_deploy: str = Form(""),
     module_alerts: str = Form(""),
     module_todos: str = Form(""),
     module_trend: str = Form(""),
     module_reports: str = Form(""),
     # 哨兵：新版元数据表单带此隐藏字段；老客户端 / 只改名的 POST 不带 → 视为"不改导航配置"。
     # HTML checkbox 全不勾选时浏览器不发字段，与"老客户端不带字段"字节相同，必须靠哨兵区分：
-    # 带哨兵 = 用户确实在改导航配置（即使 16 项全空 → 全关 → DAO 拒绝）；不带 = 保持原值。
+    # 带哨兵 = 用户确实在改导航配置（即使全空 → 全关 → DAO 拒绝）；不带 = 保持原值。
     modules_present: str = Form(""),
     # 三个推送场景复选框（迁移 0048；字段名 = notify_ + 场景 key 中 - 换 _）
     notify_run_failure: str = Form(""),
@@ -752,6 +753,7 @@ def update_project(
         "sync-check": module_sync_check,
         "table-stats": module_table_stats,
         "cmdb": module_cmdb,
+        "deploy": module_deploy,
         "alerts": module_alerts,
         "todos": module_todos,
         "trend": module_trend,

@@ -67,6 +67,7 @@ class Capability(str, Enum):
     EDIT_PROJECT = "edit_project"
     CONFIGURE_SCHEDULE = "configure_schedule"
     RUN_INSPECTION = "run_inspection"
+    RUN_DEPLOYMENT = "run_deployment"
     #: 规格 §5.1 的「查看结果与报告」与「下载报告」两行对四个角色**完全同号**，
     #: 所以这里合并成一个能力：没有哪个角色"能看不能下"或"能下不能看"。
     #: 将来若真的要拆开（比如只读访客禁下载），先改规格矩阵，再拆这个枚举。
@@ -129,11 +130,14 @@ ROLE_CAPABILITIES: dict[str, frozenset[Capability]] = {
             Capability.EDIT_PROJECT,
             Capability.CONFIGURE_SCHEDULE,
             Capability.RUN_INSPECTION,
+            Capability.RUN_DEPLOYMENT,
             Capability.VIEW_REPORTS,
             Capability.SHARE_REPORTS,
         }
     ),
-    "operator": frozenset({Capability.RUN_INSPECTION, Capability.VIEW_REPORTS}),
+    "operator": frozenset(
+        {Capability.RUN_INSPECTION, Capability.RUN_DEPLOYMENT, Capability.VIEW_REPORTS}
+    ),
     "viewer": frozenset({Capability.VIEW_REPORTS}),
 }
 

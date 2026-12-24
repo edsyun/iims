@@ -1,0 +1,215 @@
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{% from "_deploy_tabs.html" import deploy_tabs %}
+{% block title %}运行详情 · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+{% set base = (context_path or '') ~ '/projects/' ~ project.slug ~ '/deploy' %}
+{% set detail = base ~ '/runs/' ~ run.id %}
+<h1>部署运行详情</h1>
+{{ project_nav(project.slug, project.name, context_path, request.url.path, project.enabled_modules) }}
+{{ deploy_tabs(base, 'runs', true) }}
+{% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
+{% if pending_check %}
+<div class="alert error" role="alert">运行状态待核对：当前没有部署进程持有部署锁，运行可能因服务异常退出而遗留；重启核对会将其标记为已中断，不自动重试。</div>
+{% endif %}
+<section class="card">
+  <h2>运行 #{{ run.id }}
+    <span id="deploy-run-status" class="tag{% if run.status == 'succeeded' %} tag-ok{% elif run.status == 'failed' %} tag-fail{% elif run.status == 'running' %} tag-warn{% else %} tag-muted{% endif %}">{{ run_status_labels.get(run.status, run.status) }}</span>
+    {% if run.log_truncated %}<span class="tag tag-warn">日志已截断</span>{% endif %}
+  </h2>
+  <dl>
+    <dt>需求单</dt><dd><a href="{{ base }}/orders/{{ run.order_id }}">{{ run.order_title }}</a></dd>
+    <dt>执行器</dt><dd>{{ run.executor_kind }}</dd>
+    <dt>执行人</dt><dd>{{ user_names.get(run.requested_by, '已删除用户') }}（{{ run.requested_ip or '—' }}）</dd>
+    <dt>排队时间</dt><dd class="mono">{{ run.queued_at }}</dd>
+    <dt>开始时间</dt><dd class="mono">{{ run.started_at or '—' }}</dd>
+    <dt>完成时间</dt><dd class="mono">{{ run.finished_at or '—' }}</dd>
+    <dt>退出码</dt><dd class="mono" id="deploy-run-exit-code">{% if run.exit_code is not none %}{{ run.exit_code }}{% else %}—{% endif %}</dd>
+    <dt>结果说明</dt><dd id="deploy-run-note">{{ run.note or '—' }}</dd>
+    <dt>快照摘要</dt><dd class="mono">{{ run.order_spec_hash }}</dd>
+  </dl>
+  {% if terminal and can_run and rollback_available %}
+  <form class="grid-form" method="post" action="{{ detail }}/rollback">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+    <p class="muted">回滚将以本运行的回滚点为依据新建待审批需求单，仍需另一名管理员批准。</p>
+    <div class="card-actions"><button type="submit" class="btn">基于此回滚点新建需求单</button></div>
+  </form>
+  {% endif %}
+</section>
+<section class="card">
+  <h2>冻结快照</h2>
+  {% if spec %}
+  <dl>
+    <dt>应用或服务</dt><dd>{{ spec.app.name }}（{{ spec.app.kind }}）</dd>
+    <dt>环境</dt><dd>{{ spec.environment.name }}（{{ spec.environment.kind }}）</dd>
+    <dt>部署模板</dt><dd>{{ spec.template.name }} · {{ spec.template.executor_kind }}</dd>
+    <dt>产物版本</dt><dd>{{ spec.artifact.version }} · {{ spec.artifact.kind }}</dd>
+    <dt>产物引用</dt><dd class="mono">{{ spec.artifact.reference }}</dd>
+    {% if spec.artifact.digest %}<dt>产物摘要</dt><dd class="mono">{{ spec.artifact.digest }}</dd>{% endif %}
+  </dl>
+  <h3>参数</h3>
+  {% if spec.params %}
+  <div class="tbl-wrap"><table class="table compact">
+    <thead><tr><th scope="col">参数</th><th scope="col">值</th></tr></thead>
+    <tbody>
+      {% for name, value in spec.params.items() %}
+      <tr><td class="mono">{{ name }}</td><td class="mono">{{ value }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">无部署参数。</p>
+  {% endif %}
+  <h3>冻结的目标清单</h3>
+  {% if targets %}
+  <div class="tbl-wrap"><table class="table compact">
+    <thead><tr>
+      <th scope="col">顺序</th><th scope="col">资产</th><th scope="col">类型</th>
+      <th scope="col">资产键</th><th scope="col">角色</th><th scope="col">备注</th>
+    </tr></thead>
+    <tbody>
+      {% for target in targets %}
+      <tr>
+        <td>{{ target.seq }}</td>
+        <td>{{ target.asset_name }}</td>
+        <td>{{ asset_types.get(target.asset_type, target.asset_type) }}</td>
+        <td class="mono">{{ target.asset_key }}</td>
+        <td>{{ target.role or '—' }}</td>
+        <td>{{ target.note or '—' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">该需求单未冻结部署目标。</p>
+  {% endif %}
+  {% else %}
+  <p class="muted">运行快照校验未通过或已不可用，已隐藏冻结规格详情。</p>
+  {% endif %}
+</section>
+<section class="card">
+  <h2>回滚点</h2>
+  {% if rollback_source_run_id and rollback_available %}
+  <p>回滚来源运行：<a href="{{ base }}/runs/{{ rollback_source_run_id }}">#{{ rollback_source_run_id }}</a></p>
+  {% if rollback_summary %}
+  <dl>
+    <dt>应用或服务</dt><dd>{{ rollback_summary.get('app_name') or '—' }}</dd>
+    <dt>环境</dt><dd>{{ rollback_summary.get('environment_name') or '—' }}</dd>
+    <dt>部署模板</dt><dd>{{ rollback_summary.get('executor_kind') or '—' }}</dd>
+    <dt>产物版本</dt><dd>{{ rollback_summary.get('artifact_version') or '—' }}</dd>
+    <dt>目标数</dt><dd>{{ rollback_summary.get('target_count') }}</dd>
+  </dl>
+  {% endif %}
+  {% elif rollback_source_run_id %}
+  <p class="muted">回滚来源运行 #{{ rollback_source_run_id }} 的回滚快照不可用。</p>
+  {% else %}
+  <p class="muted">无回滚基线（首次部署）。</p>
+  {% endif %}
+</section>
+<section class="card">
+  <h2>执行日志</h2>
+  <div id="deploy-run-live" data-status-url="{{ base }}/runs/{{ run.id }}/status.json" data-last-seq="{{ last_seq }}">
+  {% if logs %}
+  <div id="deploy-log-list" class="deploy-logs">
+    {% for entry in logs %}
+    <div class="log-line"><span class="mono">[{{ entry.seq }}]</span> <span class="stream">{{ entry.stream }}</span> <span class="line-text">{{ entry.line }}</span></div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div id="deploy-log-list" class="deploy-logs"></div>
+  <p class="muted">暂无日志。</p>
+  {% endif %}
+  </div>
+</section>
+{% if not terminal %}
+<script>
+(function () {
+  var root = document.getElementById("deploy-run-live");
+  if (!root) { return; }
+  var url = root.getAttribute("data-status-url");
+  var list = document.getElementById("deploy-log-list");
+  var statusEl = document.getElementById("deploy-run-status");
+  var exitEl = document.getElementById("deploy-run-exit-code");
+  var noteEl = document.getElementById("deploy-run-note");
+  var seq = Number(root.getAttribute("data-last-seq") || "0");
+  function appendLog(entry) {
+    if (!list) { return; }
+    var row = document.createElement("div");
+    row.className = "log-line";
+    var seqSpan = document.createElement("span");
+    seqSpan.className = "mono";
+    seqSpan.textContent = "[" + entry.seq + "]";
+    row.appendChild(seqSpan);
+    row.appendChild(document.createTextNode(" "));
+    var streamSpan = document.createElement("span");
+    streamSpan.className = "stream";
+    streamSpan.textContent = entry.stream;
+    row.appendChild(streamSpan);
+    row.appendChild(document.createTextNode(" "));
+    var textSpan = document.createElement("span");
+    textSpan.className = "line-text";
+    textSpan.textContent = entry.line;
+    row.appendChild(textSpan);
+    list.appendChild(row);
+  }
+  function tick() {
+    fetch(url + "?after_seq=" + seq, {credentials: "same-origin"})
+      .then(function (response) { return response.json(); })
+      .then(function (data) {
+        var entries = data.logs || [];
+        entries.forEach(function (entry) {
+          appendLog(entry);
+          if (entry.seq > seq) { seq = entry.seq; }
+        });
+        root.setAttribute("data-last-seq", String(seq));
+        if (statusEl && data.status_label) { statusEl.textContent = data.status_label; }
+        if (exitEl) { exitEl.textContent = data.exit_code === null ? "—" : String(data.exit_code); }
+        if (noteEl) { noteEl.textContent = data.note || ""; }
+        if (data.status !== "queued" && data.status !== "running") { location.reload(); return; }
+        setTimeout(tick, 2000);
+      })
+      .catch(function () { setTimeout(tick, 5000); });
+  }
+  setTimeout(tick, 2000);
+})();
+</script>
+{% endif %}
+<section class="card">
+  <h2>健康检查登记</h2>
+  {% if health %}
+  <div class="tbl-wrap"><table class="table compact">
+    <thead><tr>
+      <th scope="col">资产类型</th><th scope="col">资产键</th><th scope="col">状态</th>
+      <th scope="col">结论</th><th scope="col">巡检轮次</th><th scope="col">检查时间</th><th scope="col">说明</th>
+    </tr></thead>
+    <tbody>
+      {% for row in health %}
+      <tr>
+        <td>{{ asset_types.get(row.asset_type, row.asset_type) }}</td>
+        <td class="mono">{{ row.asset_key }}</td>
+        <td>{{ health_labels.get(row.status, row.status) }}</td>
+        <td>{{ row.verdict or '—' }}</td>
+        <td class="mono">{% if row.inspection_run_id is not none %}<a href="{{ (context_path or '') }}/runs/{{ row.inspection_run_id }}">#{{ row.inspection_run_id }}</a>{% else %}—{% endif %}</td>
+        <td class="mono">{{ row.checked_at or '—' }}</td>
+        <td>{{ row.note or '—' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% if terminal and can_run and not health_all_resolved %}
+  <form class="grid-form" method="post" action="{{ detail }}/health-check">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+    <p class="muted">对本运行的部署目标触发一轮既有巡检（与一键巡检同口径，一轮跑齐全部目标类型），结论在读取本页时回写。</p>
+    <div class="card-actions"><button type="submit" class="btn">健康检查 / 请求巡检</button></div>
+  </form>
+  {% endif %}
+  {% elif not run.order_health_check %}
+  <p class="muted">该需求单未开启部署后健康检查登记。</p>
+  {% elif health_empty_targets %}
+  <p class="muted">本运行未登记部署目标，无健康检查。</p>
+  {% else %}
+  <p class="muted">暂无健康检查登记。</p>
+  {% endif %}
+</section>
+<div class="card-actions"><a class="btn" href="{{ base }}/runs">返回部署记录</a></div>
+{% endblock %}

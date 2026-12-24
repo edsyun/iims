@@ -1,0 +1,7 @@
+{% macro deploy_tabs(base, active, show_runs=false) %}
+<nav class="card-actions" aria-label="部署管理导航">
+  <a class="btn btn-small" href="{{ base }}"{% if active == 'orders' %} aria-current="page"{% endif %}>需求单</a>
+  <a class="btn btn-small" href="{{ base }}/templates"{% if active == 'templates' %} aria-current="page"{% endif %}>部署模板</a>
+  {% if show_runs %}<a class="btn btn-small" href="{{ base }}/runs"{% if active == 'runs' %} aria-current="page"{% endif %}>部署记录</a>{% endif %}
+</nav>
+{% endmacro %}

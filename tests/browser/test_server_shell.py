@@ -4,10 +4,10 @@
 钉住的都是**当前实现的事实**（`base.html` + `_project_nav_macro.html` + `routes_home.py`），
 对文档（写于 2026-11-17）过时处的适配都在各条 docstring 里写明：
 
-- 项目二级导航 **2026-11-20 起是「4 组 16 入口两行分组」**（`_project_nav_macro.html`）：
-  组行 4 个组名链接 + 4 条 tab 行（16 个入口 href **全部**渲染进 HTML，非当前组行带
+- 项目二级导航 **2026-11-20 起是「4 组 17 入口两行分组」**（`_project_nav_macro.html`）：
+  组行 4 个组名链接 + 4 条 tab 行（17 个入口 href **全部**渲染进 HTML，非当前组行带
   `hidden` 属性但必须在 HTML 里——模板红线 1）；非 active 项不输出 class 属性（红线 2）。
-  TC-SHELL-001 / TC-SHELL-004 的「恰好 14 入口」适配为 16 入口；**函数名保留文档原名**
+  TC-SHELL-001 / TC-SHELL-004 的「恰好 14 入口」适配为 17 入口；**函数名保留文档原名**
   （便于与用例表对号），实际断言以当前宏 DOM 为准；
 - 侧栏全局入口 **2026-11-22 起多一个「模型设置」**（`/settings/llm`，MANAGE_SETTINGS）；
   第一个入口的 label 是「工作台」——文档里写的「我的项目」是首页台账区块的标题，
@@ -32,7 +32,7 @@ from tests.browser.conftest import ADMIN_USERNAME, VIEWER_USERNAME, grant_projec
 
 pytestmark = pytest.mark.browser
 
-#: 项目二级导航的权威「4 组 16 入口」（唯一来源 `_project_nav_macro.html` 的 groups；
+#: 项目二级导航的权威「4 组 17 入口」（唯一来源 `_project_nav_macro.html` 的 groups；
 #: 入口路径与 tests/test_server_web_project_entries.py::_CAPABILITY_PATHS 一一对应，
 #: 顺序也一致）。改宏必须同步改这里，否则这条用例会把分组结构钉死在旧形状上。
 NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
@@ -55,6 +55,7 @@ NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         ("cmdb", "资产台账"),
     )),
     ("运营闭环", (
+        ("deploy", "部署管理"),
         ("alerts", "告警管理"),
         ("todos", "运维待办"),
         ("trend", "趋势分析"),
@@ -62,7 +63,7 @@ NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     )),
 )
 
-#: 16 个入口的路径尾段（扁平，按宏渲染顺序）。
+#: 17 个入口的路径尾段（扁平，按宏渲染顺序）。
 NAV_ENTRY_PATHS: tuple[str, ...] = tuple(
     path for _, entries in NAV_GROUPS for path, _ in entries
 )
@@ -71,7 +72,7 @@ NAV_ENTRY_PATHS: tuple[str, ...] = tuple(
 def _expected_nav_hrefs(slug: str) -> list[str]:
     """按宏渲染顺序排出 `<nav class="project-nav">` 里全部链接的 href。
 
-    顺序 = 组行 4 个组名链接（各落到该组第一个入口）+ 4 条 tab 行的 16 个入口。
+    顺序 = 组行 4 个组名链接（各落到该组第一个入口）+ 4 条 tab 行的 17 个入口。
     """
     base = f"/projects/{slug}"
     hrefs = [f"{base}/{entries[0][0]}" for _, entries in NAV_GROUPS]
@@ -87,15 +88,15 @@ def _nav_href_list(page) -> list[str]:
 
 
 def test_project_nav_has_exactly_fourteen_entries(logged_in_page):
-    """TC-SHELL-001：项目子页面的二级导航按「4 组 16 入口两行分组」渲染并高亮当前页。
+    """TC-SHELL-001：项目子页面的二级导航按「4 组 17 入口两行分组」渲染并高亮当前页。
 
     函数名沿用文档原名（便于与用例表对号）；文档写作时的「恰好 14 入口」是
     2026-11-17 的单行 16 tab 之前的旧口径，2026-11-20 两行分组后的现实是
-    **4 条组链接 + 16 个入口链接 = 20 个 `<a>`**。本条钉住：
+    **4 条组链接 + 17 个入口链接 = 21 个 `<a>`**。本条钉住：
 
     - `/projects/{slug}/targets`（巡检执行组第一个入口）返回 200；
     - 组行 4 个组名、顺序与宏一致；全部 href 的 DOM 顺序与宏渲染顺序一致；
-    - 红线 1：4 条 tab 行**全部渲染**（16 个 href 全在），非当前组行带 `hidden`
+    - 红线 1：4 条 tab 行**全部渲染**（17 个 href 全在），非当前组行带 `hidden`
       属性但仍在 HTML 里——只渲染当前组会让其它入口"从 DOM 消失"；
     - 当前页高亮：targets 入口 `aria-current="page"` + `class="active"`，
       所属组「巡检执行」组名同步高亮；
@@ -113,7 +114,7 @@ def test_project_nav_has_exactly_fourteen_entries(logged_in_page):
     group_labels = nav.locator(".nav-groups a").all_inner_texts()
     assert group_labels == [name for name, _ in NAV_GROUPS], group_labels
 
-    # 全部链接（4 组链接 + 16 入口）按 DOM 顺序与宏渲染顺序逐一比对
+    # 全部链接（4 组链接 + 17 入口）按 DOM 顺序与宏渲染顺序逐一比对
     hrefs = _nav_href_list(logged_in_page)
     assert hrefs == _expected_nav_hrefs(slug), hrefs
 
@@ -133,7 +134,7 @@ def test_project_nav_has_exactly_fourteen_entries(logged_in_page):
     assert nav.locator(".nav-groups a.active").count() == 1
     assert nav.locator(".nav-groups a.active").inner_text() == "巡检执行"
 
-    # 红线 2：非 active 项不输出 class 属性（20 个 <a> 里只有 2 个带 class）
+    # 红线 2：非 active 项不输出 class 属性（21 个 <a> 里只有 2 个带 class）
     assert nav.locator("a[class]").count() == 2
     assert nav.locator("a:not([class])").count() == 18
 
@@ -218,9 +219,9 @@ def test_about_page_proves_child_process_uses_temp_data_dir(logged_in_page):
 
 
 def test_viewer_sees_project_but_no_global_admin_links(viewer_page, logged_in_page):
-    """TC-SHELL-004：被授权的 viewer 进项目页——16 入口与「巡检历史」都在，侧栏无管理入口。
+    """TC-SHELL-004：被授权的 viewer 进项目页——17 入口与「巡检历史」都在，侧栏无管理入口。
 
-    对文档的适配：「14 入口」→ 当前两行分组导航的 **16 入口**（viewer 对 16 个入口
+    对文档的适配：「14 入口」→ 当前两行分组导航的 **17 入口**（viewer 对 17 个入口
     全是 VIEW_REPORTS，模板层不过滤能力、不断链）。同时钉住会话归属：页面上出现的
     是 viewer 自己的用户名（两个夹具各用独立 context，不可能串台）。
     """
@@ -234,7 +235,7 @@ def test_viewer_sees_project_but_no_global_admin_links(viewer_page, logged_in_pa
     assert name in content
     assert VIEWER_USERNAME in content, "项目页没显示 viewer 用户名（会话可能被顶掉）"
 
-    # 16 个入口 href 全部渲染（viewer 不断链），含「巡检历史」（历史报告）。
+    # 17 个入口 href 全部渲染（viewer 不断链），含「巡检历史」（历史报告）。
     # 注意 inner_text() 不含 hidden 行的文本——所以这里按 <a> 元素断言，不按导航整块文本。
     hrefs = _nav_href_list(viewer_page)
     base = f"/projects/{slug}"

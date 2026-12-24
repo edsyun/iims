@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{% from "_deploy_tabs.html" import deploy_tabs %}
+{% block title %}新建部署需求单 · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+{% set base = (context_path or '') ~ '/projects/' ~ project.slug ~ '/deploy' %}
+<h1>新建部署需求单</h1>
+{{ project_nav(project.slug, project.name, context_path, request.url.path, project.enabled_modules) }}
+{{ deploy_tabs(base, 'orders', true) }}
+{% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
+<section class="card">
+  <p class="muted">提交后一次性冻结规格、模板定义、参数和目标清单；修订台账不会改变已提交单据的快照。</p>
+  <form class="grid-form" method="post" action="{{ base }}/orders">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+    <label class="field">
+      <span>变更标题</span>
+      <input name="title" required maxlength="200" value="{{ values.get('title', '') }}">
+    </label>
+    <label class="field">
+      <span>变更原因</span>
+      <textarea name="reason" required maxlength="1000" rows="3">{{ values.get('reason', '') }}</textarea>
+    </label>
+    <label class="field">
+      <span>应用或服务</span>
+      <select name="app_id" required>
+        <option value="">请选择</option>
+        {% for app in records['apps'] %}
+        <option value="{{ app.id }}"{% if app.id == values.get('app_id') %} selected{% endif %}>{{ app.name }}（{{ app.kind }}）</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="field">
+      <span>环境</span>
+      <select name="environment_id" required>
+        <option value="">请选择</option>
+        {% for env in records['environments'] %}
+        <option value="{{ env.id }}"{% if env.id == values.get('environment_id') %} selected{% endif %}>{{ env.name }}（{{ env.kind }}）</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="field">
+      <span>部署模板</span>
+      <select name="template_id" required>
+        <option value="">请选择</option>
+        {% for template in templates %}
+        <option value="{{ template.id }}"{% if template.id == values.get('template_id') %} selected{% endif %}>{{ template.name }} · {{ template.executor_kind }} · 应用 {{ app_names.get(template.app_id, template.app_id) }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="field">
+      <span>产物版本</span>
+      <select name="artifact_id" required>
+        <option value="">请选择</option>
+        {% for artifact in records['artifacts'] %}
+        <option value="{{ artifact.id }}"{% if artifact.id == values.get('artifact_id') %} selected{% endif %}>{{ app_names.get(artifact.app_id, artifact.app_id) }} · {{ artifact.version }}{% if artifact.kind %}（{{ artifact_kinds.get(artifact.kind, artifact.kind) }}）{% endif %}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% set selected_targets = values.get('target_ids') or [] %}
+    <fieldset class="field">
+      <legend>部署目标清单</legend>
+      {% if records['targets'] %}
+      {% for target in records['targets'] %}
+      <label class="check">
+        <input type="checkbox" name="target_ids" value="{{ target.id }}"{% if target.id in selected_targets %} checked{% endif %}>
+        <span>{{ asset_names.get(target.asset_id, target.asset_id) }}（{{ asset_types.get(target.asset_type, target.asset_type) }}） · {{ app_names.get(target.app_id, target.app_id) }} / {{ environments.get(target.environment_id, target.environment_id) }} · 角色 {{ target.role or '—' }}</span>
+      </label>
+      {% endfor %}
+      {% else %}
+      <p class="muted">本项目尚无部署目标，可先到「资产台账」登记应用、环境与部署目标。</p>
+      {% endif %}
+    </fieldset>
+    <label class="field">
+      <span>部署参数（JSON 对象）</span>
+      <textarea name="params_json" rows="4" spellcheck="false">{}</textarea>
+      <p class="muted">敏感输入（密码、令牌、私钥等）会被拒绝且不在页面回显；缺省参数按模板默认值冻结。</p>
+    </label>
+    {% if templates %}
+    <details>
+      <summary>查看模板参数定义</summary>
+      <ul>
+        {% for template in templates %}
+        <li><strong>{{ template.name }}</strong>（{{ template.executor_kind }}）：
+          {% set fields = template_params.get(template.id) or [] %}
+          {% if fields %}
+          {% for item in fields %}
+          <span>{{ item.get('name') }}（{{ item.get('label') }}，{{ item.get('type') }}{% if item.get('required') %}，必填{% elif item.get('default') is defined %}，默认 {{ item.get('default') }}{% endif %}）</span>{% if not loop.last %}；{% endif %}
+          {% endfor %}
+          {% else %}无参数{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </details>
+    {% endif %}
+    <label class="check">
+      <input type="checkbox" name="health_check" value="1"{% if values.get('health_check', True) %} checked{% endif %}>
+      <span>运行结束后登记部署后健康检查</span>
+    </label>
+    <div class="card-actions">
+      <button type="submit" class="btn primary">提交审批</button>
+      <a class="btn" href="{{ base }}">返回列表</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

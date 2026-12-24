@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""提交后自动同步交接三件套中的 state.md 与 时间线.md。
+"""提交后自动同步交接三件套中的 state.md 与 timeline.md。
 
 由本地 .git/hooks/post-commit 调用（不入库）；也可手工执行：
 
     python3 scripts/handoff_sync.py
 
 设计要点：
-- 只做两件事：把最后一次提交追加到 `时间线.md` 的「自动同步记录」段，
+- 只做两件事：把最后一次提交追加到 `timeline.md` 的「自动同步记录」段，
   并把 `state.md` 的 HEAD / 最后更新 改成现值；不碰其它内容。
 - 幂等：同一提交号只追加一次。
 - 防递归：提交主题以 `chore(handoff):` 开头、或含 `[no-handoff-sync]` 时整体跳过。
@@ -22,7 +22,7 @@ from pathlib import Path
 
 ROOT = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
 STATE = ROOT / "state.md"
-TIMELINE = ROOT / "时间线.md"
+TIMELINE = ROOT / "timeline.md"
 MARKER = "## 自动同步记录"
 
 
@@ -47,7 +47,7 @@ def main() -> None:
             text = text.rstrip() + f"\n\n---\n\n{MARKER}\n\n> 由 `scripts/handoff_sync.py` 在每次提交后自动追加。\n"
         text = text.rstrip() + f"\n- {when} · `{short}` {subject}\n"
         TIMELINE.write_text(text, encoding="utf-8")
-        changed.append("时间线.md")
+        changed.append("timeline.md")
 
     # 2) state：HEAD 与更新时间
     text = STATE.read_text(encoding="utf-8")

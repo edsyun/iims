@@ -735,3 +735,34 @@ sudo sh -c "curl -fsSL https://iims.example.com/iims/api/agent/install.sh \
 ## 9. 单 worker 补充说明（容器化场景）
 
 Docker 化部署同样遵守"单 worker"硬约束：compose 只起一个 `iims` service，entrypoint 写死 `--workers 1`。
+
+---
+
+## 10. 部署管理执行器运维（v2.1）
+
+部署执行器由运维预置工具与配置，部署系统只读取并做白名单校验，不通过页面或环境变量传递凭据。
+
+**目录布局（`<DATA_DIR>/deploy/`，按当前数据目录解析）**
+
+| 路径 | 要求 | 说明 |
+| --- | --- | --- |
+| `scripts/` | 运维只读 | 脚本执行器；脚本须为普通文件且带可执行位（0700/0755），路径只接受该目录下的相对路径 |
+| `playbooks/` | 运维只读 | Ansible playbook 文件 |
+| `charts/` | 运维只读 | Helm chart 目录（须已存在，不联网拉取） |
+| `manifests/` | 运维只读 | kubectl manifest 文件或目录，P0 只支持 `apply -f` |
+| `artifacts/` | 运维只读 | 本地包产物只读根，路径按实际根目录复核并拒绝越界符号链接 |
+| `config/ansible.cfg` | 0600 | Ansible 连接与 SSH 配置（由运维显式提供）；每次运行通过环境变量 `ANSIBLE_CONFIG` 指向该文件 |
+| `config/kubeconfig` | 0600 | Helm / kubectl 使用的 kubeconfig；每次运行通过环境变量 `KUBECONFIG` 指向该文件，不回退读取 `~/.kube/config` |
+| `tmp/` | 0700 | 每次运行独立子目录，参数/values/inventory 临时文件 0600，结束后清理 |
+
+**外部工具路径（绝对路径，可执行普通文件）**
+
+```sh
+IIMS_DEPLOY_ANSIBLE_BIN=/usr/local/bin/ansible-playbook
+IIMS_DEPLOY_HELM_BIN=/usr/local/bin/helm
+IIMS_DEPLOY_KUBECTL_BIN=/usr/local/bin/kubectl
+```
+
+未配置或不可执行时，使用对应模板/运行会返回中文原因并停止，不会回退到 `PATH` 搜索同名命令。
+子进程环境只保留 `PATH`（取服务进程现值）、`LANG`、`LC_ALL`、`TZ`，并按执行器追加
+`ANSIBLE_CONFIG` 或 `KUBECONFIG`；不继承其他 `IIMS_*` 或服务进程环境变量。

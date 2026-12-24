@@ -351,6 +351,9 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "user_email_token", "system_smtp",
         # v50：匿名页限流账本持久化（Issue #6 A1；滑动窗口记账，行只活在窗口内）
         "rate_limit_hit",
+        # v51：项目部署台账、模板、冻结订单、运行、日志与健康登记
+        "deploy_app", "deploy_environment", "deploy_artifact", "deploy_target", "deploy_template",
+        "deploy_order", "deploy_order_target", "deploy_run", "deploy_run_log", "deploy_run_health",
     }
     indexes = {
         row["name"]
@@ -414,6 +417,11 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
             "idx_user_email", "idx_user_email_token_user", "idx_user_email_token_hash",
             # v50：限流账本按 (kind,key,hit_at) 计数 + 按 hit_at 惰性清理
             "idx_rate_limit_hit_key", "idx_rate_limit_hit_time",
+            # v51：台账引用、订单、运行和级联子表
+            "idx_deploy_app_parent", "idx_deploy_target_environment", "idx_deploy_target_asset",
+            "idx_deploy_template_app", "idx_deploy_order_requested", "idx_deploy_order_retention",
+            "idx_deploy_order_template", "idx_deploy_order_target_reference", "idx_deploy_run_order",
+            "idx_deploy_run_app_env", "idx_deploy_run_log_run", "idx_deploy_run_health_run",
         }
     # 列集合比表集合更容易被漏掉：`ALTER TABLE … ADD COLUMN` 加列不改表集合，
     # 只钉表集合的话"v5 没加 enabled"会静默通过。

@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{% from "_cmdb_tabs.html" import cmdb_tabs %}
+{% block title %}部署拓扑 · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+{% set base = (context_path or '') ~ '/projects/' ~ project.slug ~ '/cmdb' %}
+<h1>部署拓扑</h1>
+{{ project_nav(project.slug, project.name, context_path, request.url.path, project.enabled_modules) }}
+{{ cmdb_tabs(base, 'topology') }}
+{% for app in catalog.apps %}
+<section class="card">
+  <h2>{{ app.name }} <span class="tag tag-muted">{{ app_kinds[app.kind] }}</span></h2>
+  {% if app.parent_id %}<p>所属应用 {{ apps[app.parent_id] }}</p>{% endif %}
+  <div class="tbl-wrap"><table class="table compact">
+    <thead><tr><th scope="col">环境</th><th scope="col">已绑定资产</th><th scope="col">当前部署版本</th></tr></thead>
+    <tbody>
+    {% for env in catalog.environments %}
+      {% set targets = catalog.targets | selectattr('app_id', 'equalto', app.id) | selectattr('environment_id', 'equalto', env.id) | list %}
+      {% set deployed = success.get(app.id, []) | selectattr('environment_id', 'equalto', env.id) | first %}
+      <tr>
+        <td>{{ env.name }}</td>
+        <td>
+          {% for target in targets %}
+          <div><a href="{{ base }}/assets/{{ target.asset_id }}">{{ asset_labels[target.asset_id] }}</a>
+            {% if target.role %}<span class="muted">{{ target.role }}</span>{% endif %}</div>
+          {% else %}无部署目标{% endfor %}
+        </td>
+        <td>{% if deployed %}{{ deployed.version }}{% else %}无成功部署记录{% endif %}</td>
+      </tr>
+    {% else %}<tr><td colspan="3">暂无环境。</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+  <p>产物版本
+    {% for artifact in catalog.artifacts | selectattr('app_id', 'equalto', app.id) %}
+      <span class="tag tag-muted">{{ artifact.version }}</span>
+    {% else %}<span class="muted">暂无</span>{% endfor %}
+  </p>
+  <p>部署模板
+    {% for template in catalog.templates | selectattr('app_id', 'equalto', app.id) %}
+      <span class="tag tag-muted">{{ template.name }} · {{ template.executor_kind }}</span>
+    {% else %}<span class="muted">暂无</span>{% endfor %}
+  </p>
+</section>
+{% else %}
+<section class="card"><p class="muted">暂无应用服务记录。</p></section>
+{% endfor %}
+{% if relations %}
+<section class="card">
+  <h2>资产关系</h2>
+  <ul>
+    {% for relation in relations %}
+    <li><a href="{{ base }}/assets/{{ relation.from_id }}">{{ asset_labels[relation.from_id] }}</a>
+      {{ relation_label(relation.rel_kind) }}
+      <a href="{{ base }}/assets/{{ relation.to_id }}">{{ asset_labels[relation.to_id] }}</a></li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endblock %}

@@ -15,8 +15,8 @@
 FROM python:3.14.2-slim-linuxarm64 AS builder
 
 # apt 源镜像站可覆盖：`docker build --build-arg APT_DEBIAN_MIRROR=…`
-# 默认 Debian 官方源；值只写 host/path、不带协议头，security 仓自动拼 -security
-ARG APT_DEBIAN_MIRROR=deb.debian.org/debian
+# 默认阿里云（国内可达）；值只写 host/path、不带协议头，security 仓自动拼 -security
+ARG APT_DEBIAN_MIRROR=mirrors.aliyun.com/debian
 RUN set -eux; \
     for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do \
         if [ -f "$f" ]; then \
@@ -28,8 +28,8 @@ RUN set -eux; \
     && rm -rf /var/lib/apt/lists/*
 
 # PyPI 镜像站可覆盖：`docker compose build --build-arg PYPI_INDEX_URL=…`
-# 默认 PyPI 官方源；CI 镜像同口径
-ARG PYPI_INDEX_URL=https://pypi.org/simple/
+# 默认腾讯云源（国内可达）；CI 镜像同口径
+ARG PYPI_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple/
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -60,7 +60,7 @@ RUN find /install -type d -name __pycache__ -prune -exec rm -rf {} + \
 FROM python:3.14.2-slim-linuxarm64
 
 # apt 源镜像站（与 builder 同口径；ARG 需在各阶段各自声明）
-ARG APT_DEBIAN_MIRROR=deb.debian.org/debian
+ARG APT_DEBIAN_MIRROR=mirrors.aliyun.com/debian
 RUN set -eux; \
     for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do \
         if [ -f "$f" ]; then \

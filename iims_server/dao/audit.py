@@ -31,6 +31,14 @@
      （``{"op": ..., "hits": N}``）；单个动作的 ``detail`` **绝不放密码/密文**，只记名称、派生
      分组、改动的字段名与 ``password_changed: true/false``；
    - 其它类型 → 该对象自己的 id。
+   - 部署台账（deploy_app、deploy_environment、deploy_artifact、deploy_target）
+     的 object_id 为该台账行 id，变更类型记在 detail.op。
+   - deploy_template 的 object_id 为模板 id，变更类型记在 detail.op。
+   - deploy_order 的 object_id 为需求单 id；审批状态变化与快照拒绝审计指向同一 id。
+   - deploy_run 的 object_id 为运行 id（整数转字符串）；开始/结束/回滚新建审计挂在对应需求单或运行上，
+     deploy_rollback_requested 指向新建的需求单 id，detail 同时记源运行与源需求单。
+   - deploy_health_requested 挂在运行 id 上（自动触发用运行发起人、手动用当前用户）；
+     detail.inspection_run_id 为 null 表示执行器忙未真启动（skipped 轮次不关联健康行）。
 
    **新增 object_type 时必须同时定义它的 object_id 语义**（并给审计页补中文标签），
    否则同一张表里会出现"同一个 object_type 两种含义"，追责时对不上。
@@ -279,6 +287,27 @@ ACTION_LABELS: dict[str, str] = {
     "delete_cmdb_asset": "删除台账资产",
     "create_cmdb_relation": "新增资产关系",
     "delete_cmdb_relation": "删除资产关系",
+    "change_deploy_app": "变更部署应用",
+    "change_deploy_environment": "变更部署环境",
+    "change_deploy_artifact": "变更产物版本",
+    "change_deploy_target": "变更部署目标",
+    "change_deploy_template": "变更部署模板",
+    # v2.1 部署需求单（`deploy_workflow.py`）：提交即冻结快照；审批类动作只记
+    # spec_hash 与说明是否非空，快照不一致只记固定 reason 码。
+    "deploy_order_created": "提交部署需求单",
+    "deploy_order_approved": "批准部署需求单",
+    "deploy_order_rejected": "拒绝部署需求单",
+    "deploy_order_cancelled": "取消部署需求单",
+    "deploy_order_expired": "部署需求单过期",
+    "deploy_snapshot_refused": "拒绝部署快照不一致操作",
+    # v2.1 部署运行（`deploy_executor.py` / `deploy_workflow.py`）：开始/结束/回滚新建。
+    # detail 只记执行器类型、快照摘要、状态、退出码与关联 id，不记日志原文或命令。
+    "deploy_run_started": "开始部署执行",
+    "deploy_run_finished": "部署执行结束",
+    "deploy_rollback_requested": "基于回滚点新建需求单",
+    # v2.1 部署健康检查（`deploy_health.py`）：请求巡检（自动与手动共用同一动作）。
+    # detail 只记关联轮次 id（null = 执行器忙未真启动）与目标数，不记任何巡检内容。
+    "deploy_health_requested": "请求部署健康检查",
     # 大模型供应商界面配置（`routes_llm_settings.py`，迁移 0038）：供应商 / 模型清单的
     # 页面管理 + 测试连接。`detail` 只记名称与改动字段名 / 布尔状态，**绝不记** API Key
     # 明文或密文（api_key_state 是三态布尔语义，与 SMTP 的 password_state 同款）；

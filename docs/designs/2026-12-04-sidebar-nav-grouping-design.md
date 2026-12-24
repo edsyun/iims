@@ -3,7 +3,7 @@
 - 日期：2026-12-04
 - 状态：**已实施（未提交）**（2026-12-04；离线 `-m "not browser"` **3956 passed / 1 skipped**，
   唯一失败 `test_lite_path_passes_bounds_to_scan` 是既有的 WorkBuddy shim `mkdir(exist_ok=True)`
-  噪声，见 `避坑.md` 第 14 条；浏览器车道 `tests/browser/test_server_shell.py` 7 例实跑通过）
+  噪声，见 `pitfalls.md` 第 14 条；浏览器车道 `tests/browser/test_server_shell.py` 7 例实跑通过）
 - 影响面：`iims_server/web/nav.py`（新增）、`iims_server/web/templates/base.html`、
   `iims_server/web/templates/_nav_icon.html`（新增）、`iims_server/web/rendering.py`、
   `iims_server/web/static/app.css`、`iims_server/web/templates/admin_duties.html`（页面标题）

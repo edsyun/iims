@@ -76,7 +76,7 @@ def test_schema_version_reaches_50(tmp_path):
     """迁移后 schema 版本 = 50（降级保护的上界随之抬升）。"""
     conn = db.connect(tmp_path / "iims.db")
     try:
-        assert db.migrate(conn) == 50
+        assert db.migrate(conn, target=50) == 50
     finally:
         conn.close()
 

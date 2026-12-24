@@ -1,0 +1,141 @@
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{% from "_deploy_tabs.html" import deploy_tabs %}
+{% block title %}需求单详情 · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+{% set base = (context_path or '') ~ '/projects/' ~ project.slug ~ '/deploy' %}
+{% set detail = base ~ '/orders/' ~ order.id %}
+<h1>部署需求单详情</h1>
+{{ project_nav(project.slug, project.name, context_path, request.url.path, project.enabled_modules) }}
+{{ deploy_tabs(base, 'orders', true) }}
+{% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
+<section class="card">
+  <h2>{{ order.title }}
+    {% if status == 'approved' %}<span class="tag tag-ok">{{ status_label }}</span>
+    {% elif status == 'pending_approval' %}<span class="tag tag-warn">{{ status_label }}</span>
+    {% elif status == 'rejected' %}<span class="tag tag-fail">{{ status_label }}</span>
+    {% else %}<span class="tag tag-muted">{{ status_label }}</span>{% endif %}
+  </h2>
+  <dl>
+    <dt>变更原因</dt><dd>{{ order.reason }}</dd>
+    <dt>申请人</dt><dd>{{ user_names.get(order.requested_by, '已删除用户') }}（{{ order.requested_at }}）</dd>
+    <dt>有效期至</dt><dd class="mono">{{ order.expires_at }}</dd>
+    <dt>审批状态</dt><dd>{{ status_label }}</dd>
+    {% if order.decided_by %}
+    <dt>审批人</dt><dd>{{ user_names.get(order.decided_by, '已删除用户') }}（{{ order.decided_at or '—' }}）{% if order.decision_note %} · {{ order.decision_note }}{% endif %}</dd>
+    {% endif %}
+    {% if order.cancelled_by %}
+    <dt>取消人</dt><dd>{{ user_names.get(order.cancelled_by, '已删除用户') }}（{{ order.cancelled_at or '—' }}）{% if order.cancel_note %} · {{ order.cancel_note }}{% endif %}</dd>
+    {% endif %}
+    {% if order.run_id %}
+    <dt>运行</dt><dd><a href="{{ base }}/runs/{{ order.run_id }}">{{ run_status_labels.get(order.run_status, order.run_status or '查看运行') }}</a></dd>
+    {% endif %}
+    {% if order.rollback_of_run_id %}
+    <dt>回滚来源运行</dt><dd class="mono">{{ order.rollback_of_run_id }}</dd>
+    {% endif %}
+    <dt>健康检查</dt><dd>{{ '运行结束后登记' if order.health_check else '不登记' }}</dd>
+    <dt>快照摘要</dt><dd class="mono">{{ order.spec_hash }}</dd>
+  </dl>
+</section>
+{% if spec %}
+<section class="card">
+  <h2>冻结快照</h2>
+  <dl>
+    <dt>应用或服务</dt><dd>{{ spec.app.name }}（{{ spec.app.kind }}）</dd>
+    <dt>环境</dt><dd>{{ spec.environment.name }}（{{ spec.environment.kind }}）</dd>
+    <dt>部署模板</dt><dd>{{ spec.template.name }} · {{ spec.template.executor_kind }}</dd>
+    <dt>产物版本</dt><dd>{{ spec.artifact.version }} · {{ spec.artifact.kind }}</dd>
+    <dt>产物引用</dt><dd class="mono">{{ spec.artifact.reference }}</dd>
+    {% if spec.artifact.digest %}<dt>产物摘要</dt><dd class="mono">{{ spec.artifact.digest }}</dd>{% endif %}
+  </dl>
+  <h3>参数</h3>
+  {% if spec.params %}
+  <div class="tbl-wrap"><table class="table compact">
+    <thead><tr><th scope="col">参数</th><th scope="col">值</th></tr></thead>
+    <tbody>
+      {% for name, value in spec.params.items() %}
+      <tr><td class="mono">{{ name }}</td><td class="mono">{{ value }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">无部署参数。</p>
+  {% endif %}
+  <details>
+    <summary>查看冻结的模板定义与参数定义</summary>
+    <pre>{{ spec.template.definition }}</pre>
+    <pre>{{ spec.template.param_schema }}</pre>
+  </details>
+  <h3>冻结的目标清单</h3>
+  {% if targets %}
+  <div class="tbl-wrap"><table class="table compact">
+    <thead><tr>
+      <th scope="col">顺序</th><th scope="col">资产</th><th scope="col">类型</th>
+      <th scope="col">资产键</th><th scope="col">角色</th><th scope="col">备注</th>
+    </tr></thead>
+    <tbody>
+      {% for target in targets %}
+      <tr>
+        <td>{{ target.seq }}</td>
+        <td>{{ target.asset_name }}</td>
+        <td>{{ asset_types.get(target.asset_type, target.asset_type) }}</td>
+        <td class="mono">{{ target.asset_key }}</td>
+        <td>{{ target.role or '—' }}</td>
+        <td>{{ target.note or '—' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">该需求单未冻结部署目标。</p>
+  {% endif %}
+</section>
+{% else %}
+<section class="card">
+  <p class="muted">快照校验未通过，已隐藏冻结规格详情并阻止审批；请联系管理员核对数据库中的需求单快照。</p>
+</section>
+{% endif %}
+{% if can_execute %}
+<section class="card">
+  <h2>执行部署</h2>
+  <p class="muted">执行已批准需求单需在 5 分钟内通过再次验证；同一需求单仅可执行一次。</p>
+  <form class="grid-form" method="post" action="{{ detail }}/execute">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+    <div class="card-actions"><button type="submit" class="btn primary">开始部署</button></div>
+  </form>
+</section>
+{% endif %}
+{% if can_decide or can_cancel %}
+<section class="card">
+  <h2>审批与取消</h2>
+  {% if can_decide %}
+  <p class="muted">批准、拒绝和取消已批准单需在 5 分钟内通过再次验证；申请人不能审批自己提交的需求单。</p>
+  <form class="grid-form" method="post" action="{{ detail }}/approve">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+    <label class="field"><span>批准说明（可选）</span><input name="note" maxlength="1000"></label>
+    <div class="card-actions"><button type="submit" class="btn primary">批准</button></div>
+  </form>
+  <form class="grid-form" method="post" action="{{ detail }}/reject">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+    <label class="field"><span>拒绝说明（必填）</span><input name="note" required maxlength="1000"></label>
+    <div class="card-actions"><button type="submit" class="btn danger">拒绝</button></div>
+  </form>
+  {% elif mine and status == 'pending_approval' %}
+  <p class="muted">不能审批自己提交的部署需求单，需由另一名具备项目管理权限的成员审批。</p>
+  {% endif %}
+  {% if can_cancel %}
+  {% if status == 'approved' %}<p class="muted">取消已批准需求单需再次验证身份。</p>{% endif %}
+  <form class="grid-form" method="post" action="{{ detail }}/cancel">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+    <label class="field"><span>取消说明（必填）</span><input name="note" required maxlength="1000"></label>
+    <div class="card-actions"><button type="submit" class="btn danger">取消需求单</button></div>
+  </form>
+  {% endif %}
+</section>
+{% elif mine and status == 'pending_approval' %}
+<section class="card">
+  <p class="muted">不能审批自己提交的部署需求单，需由另一名具备项目管理权限的成员审批。</p>
+</section>
+{% endif %}
+<div class="card-actions"><a class="btn" href="{{ base }}">返回需求单列表</a></div>
+{% endblock %}

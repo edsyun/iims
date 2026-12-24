@@ -28,7 +28,7 @@
 - 流程里**没有任何口令密文活到最后**（导入留下的那条实例也在采完快照后被删）——所以
   "把采集点改回流程结束后"会**立刻**被下面那条非空断言挡住，中途采集是**承重**的，
   不是"反正最后还有一份"的装饰；
-- ``test_audit_details_never_contain_secrets`` 逐条断言**四类探针都非空**：明文、口令密文、
+- ``_check_audit_details_never_contain_secrets`` 逐条断言**四类探针都非空**：明文、口令密文、
   webhook 明文、webhook 密文。少了任何一条，"库里没有密文所以扫描通过"的假绿就会被挡住。
 
 **探针值是"定长且足够独特"的假值**（``FAKE_...`` 前缀 + 32 位随机串），并把它拼进
@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -185,6 +186,27 @@ DETAIL_KEYS = {
     "delete_cmdb_asset": {"asset_type", "asset_key"},
     "create_cmdb_relation": {"from", "to", "kind"},
     "delete_cmdb_relation": {"from", "to", "kind"},
+    "change_deploy_app": {"op", "name"},
+    "change_deploy_environment": {"op", "name"},
+    "change_deploy_artifact": {"op", "app_id", "version"},
+    "change_deploy_target": {"op", "app_id", "environment_id", "asset_id"},
+    "change_deploy_template": {"op", "app_id", "name", "executor_kind"},
+    # v2.1 部署需求单（`deploy_workflow.py`）：提交冻结只记引用与摘要；审批类动作只记
+    # spec_hash 与说明是否非空（说明全文留在订单行），快照拒绝只记固定 reason 码。
+    "deploy_order_created": {"app_id", "environment_id", "template_id", "artifact_id",
+                             "executor_kind", "target_count", "spec_hash"},
+    "deploy_order_approved": {"spec_hash"},
+    "deploy_order_rejected": {"spec_hash", "reason"},
+    "deploy_order_cancelled": {"spec_hash", "reason"},
+    "deploy_order_expired": {"spec_hash"},
+    "deploy_snapshot_refused": {"reason"},
+    # v2.1 部署运行（D07，`deploy_executor.py` / `deploy_workflow.py`）：开始/结束/回滚新建。
+    "deploy_run_started": {"order_id", "executor_kind", "spec_hash"},
+    "deploy_run_finished": {"status", "exit_code"},
+    "deploy_rollback_requested": {"source_run_id", "source_order_id", "new_order_id"},
+    # v2.1 部署健康检查（D08/D09，`deploy_health.py`）：请求巡检（自动与手动共用）。
+    # inspection_run_id 为 null = 执行器忙未真启动；目标数只计数。
+    "deploy_health_requested": {"inspection_run_id", "target_count"},
     # 接口调用分析（`routes_api_stats.py`，迁移 0032）：手动补算只记日期与写入行数；
     # 调度跑批不走审计（与周报/保留清理同款，无操作者）。
     "recompute_api_stats": {"gen_day", "rows"},
@@ -1192,6 +1214,204 @@ def _run_every_write(
         == 303
     )
 
+    # ---------- 部署台账（M0051）----------
+    cmdb_url = f"/projects/{slug}/cmdb"
+    assert client.post(
+        f"{cmdb_url}/apps", data={"csrf_token": token, "name": "审计部署应用", "kind": "application"},
+        follow_redirects=False,
+    ).status_code == 303
+    deploy_app_id = _id_by_name("deploy_app", "审计部署应用")
+    manifests = paths.deploy_root() / "manifests"
+    manifests.mkdir(parents=True)
+    (manifests / "audit.yml").touch()
+    assert client.post(
+        f"/projects/{slug}/deploy/templates",
+        data={"csrf_token": token, "app_id": deploy_app_id, "name": "审计部署模板",
+              "executor_kind": "kubectl", "definition_json": '{"manifest":"audit.yml"}',
+              "param_schema_json": "[]"},
+        follow_redirects=False,
+    ).status_code == 303
+    assert client.post(
+        f"{cmdb_url}/environments", data={"csrf_token": token, "name": "审计部署环境", "kind": "test"},
+        follow_redirects=False,
+    ).status_code == 303
+    deploy_env_id = _id_by_name("deploy_environment", "审计部署环境")
+    assert client.post(
+        f"{cmdb_url}/artifacts",
+        data={"csrf_token": token, "app_id": deploy_app_id, "version": "1.2.3",
+              "kind": "image", "reference": "registry.example.test/web:1.2.3"},
+        follow_redirects=False,
+    ).status_code == 303
+    assert client.post(
+        f"{cmdb_url}/targets",
+        data={"csrf_token": token, "app_id": deploy_app_id, "environment_id": deploy_env_id,
+              "asset_id": instance_asset},
+        follow_redirects=False,
+    ).status_code == 303
+
+    # 部署需求单（D05）：覆盖创建、批准、拒绝、取消、过期撞上落库和快照拒绝 6 个审计动作。
+    from iims_server import deploy_workflow as _deploy_workflow
+    from iims_server.core import auth as _core_auth
+    from iims_server.dao import users as _users_dao
+
+    _deploy_conn = db.connect(paths.db_file())
+    try:
+        _deploy_tpl = _deploy_conn.execute(
+            "SELECT id FROM deploy_template WHERE scope = ? AND name = ?",
+            (slug, "审计部署模板"),
+        ).fetchone()["id"]
+        _deploy_art = _deploy_conn.execute(
+            "SELECT id FROM deploy_artifact WHERE scope = ? AND version = '1.2.3'",
+            (slug,),
+        ).fetchone()["id"]
+        _deploy_tgt = _deploy_conn.execute(
+            "SELECT id FROM deploy_target WHERE scope = ?", (slug,),
+        ).fetchone()["id"]
+        _deploy_requester = _user_id("root")
+        _deploy_approver = _users_dao.create(
+            _deploy_conn,
+            username="deploy_audit_approver",
+            password_record=_core_auth.make_password_record("DeployAudit123"),
+        ).id
+
+        def _audit_order() -> str:
+            return _deploy_workflow.create_order(
+                all_scope(), _deploy_conn, slug,
+                title="审计部署需求单", reason="覆盖部署单审计动作",
+                app_id=deploy_app_id, environment_id=deploy_env_id,
+                template_id=_deploy_tpl, artifact_id=_deploy_art,
+                target_ids=[_deploy_tgt], params={}, health_check=True,
+                user_id=_deploy_requester, ip="127.0.0.1",
+            )
+
+        _approved_order = _audit_order()
+        assert _deploy_workflow.change_order(
+            all_scope(), _deploy_conn, slug, _approved_order,
+            action="approve", note="", user_id=_deploy_approver,
+            can_edit=True, can_run=True, reauthenticate=lambda: None, ip="127.0.0.1",
+        ) == ""
+        _rejected_order = _audit_order()
+        assert _deploy_workflow.change_order(
+            all_scope(), _deploy_conn, slug, _rejected_order,
+            action="reject", note="审计拒绝说明", user_id=_deploy_approver,
+            can_edit=True, can_run=True, reauthenticate=lambda: None, ip="127.0.0.1",
+        ) == ""
+        _cancelled_order = _audit_order()
+        assert _deploy_workflow.change_order(
+            all_scope(), _deploy_conn, slug, _cancelled_order,
+            action="cancel", note="审计取消说明", user_id=_deploy_requester,
+            can_edit=True, can_run=True, reauthenticate=lambda: None, ip="127.0.0.1",
+        ) == ""
+        _expired_order = _audit_order()
+        _deploy_conn.execute(
+            "UPDATE deploy_order SET expires_at = ? WHERE scope = ? AND id = ?",
+            ("2000-01-01T00:00:00+08:00", slug, _expired_order),
+        )
+        _deploy_conn.commit()
+        assert "已过期" in _deploy_workflow.change_order(
+            all_scope(), _deploy_conn, slug, _expired_order,
+            action="approve", note="", user_id=_deploy_approver,
+            can_edit=True, can_run=True, reauthenticate=lambda: None, ip="127.0.0.1",
+        )
+        _refused_order = _audit_order()
+        _deploy_conn.execute(
+            "UPDATE deploy_order SET spec_json = '{}' WHERE scope = ? AND id = ?",
+            (slug, _refused_order),
+        )
+        _deploy_conn.commit()
+        assert _deploy_workflow.change_order(
+            all_scope(), _deploy_conn, slug, _refused_order,
+            action="approve", note="", user_id=_deploy_approver,
+            can_edit=True, can_run=True, reauthenticate=lambda: None, ip="127.0.0.1",
+        ) == _deploy_workflow.SNAPSHOT_MISMATCH
+
+        # D07 部署执行/终态/回滚新建三动作：假进程直接成功，跑两轮拿回滚点再回滚建单。
+        import io as _io
+
+        from iims_server import deploy_executor as _deploy_executor
+
+        class _AuditFakeProcess:
+            def __init__(self) -> None:
+                self.stdout = _io.StringIO("部署输出一行\n")
+                self.stderr = _io.StringIO("")
+                self.returncode = 0
+                self.pid = None
+
+            def poll(self):
+                return self.returncode
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+            def terminate(self):
+                pass
+
+            def kill(self):
+                pass
+
+        _audit_kube = paths.deploy_root() / "config" / "kubeconfig"
+        _audit_kube.parent.mkdir(parents=True, exist_ok=True)
+        _audit_kube.write_text("apiVersion: v1\n", encoding="utf-8")
+        _audit_kube.chmod(0o600)
+        import sys as _sys
+
+        monkeypatch.setenv("IIMS_DEPLOY_KUBECTL_BIN", _sys.executable)
+        monkeypatch.setattr(
+            _deploy_executor, "spawn_process",
+            lambda argv, env, cwd: _AuditFakeProcess(),
+        )
+        # D08 起 `_post_terminal` 在运行终态后会自动登记并触发健康巡检——流程里把
+        # 巡检启动换成假入口：`deploy_health_requested` 审计行照样落（键表核对依赖
+        # 它），又不占用 `INSPECTION_LOCK`（后面的 S3 真巡检要抢锁，绝不能被 skipped）。
+        # deploy 域收尾后再解除补丁（独立 MonkeyPatch 实例，作用域只在这段）。
+        _fake_health_start = pytest.MonkeyPatch()
+        _fake_health_start.setattr(
+            executor, "start_run_with_status",
+            lambda project, kind, user, *, conn, ip="", triggered_by="manual":
+                executor.RunStart(999_001, ""),
+        )
+
+        def _wait_audit_run(run_id_value: int) -> str:
+            for _ in range(300):
+                state = _deploy_conn.execute(
+                    "SELECT status FROM deploy_run WHERE scope = ? AND id = ?",
+                    (slug, run_id_value),
+                ).fetchone()["status"]
+                if state in ("succeeded", "failed", "interrupted") and not _deploy_executor.DEPLOY_LOCK.locked():
+                    return state
+                time.sleep(0.01)
+            return ""
+
+        def _approved_audit_order() -> str:
+            order_id = _audit_order()
+            assert _deploy_workflow.change_order(
+                all_scope(), _deploy_conn, slug, order_id,
+                action="approve", note="", user_id=_deploy_approver,
+                can_edit=True, can_run=True, reauthenticate=lambda: None, ip="127.0.0.1",
+            ) == ""
+            return order_id
+
+        _exec_order_1 = _approved_audit_order()
+        _exec_run_1 = _deploy_executor.start_deploy(
+            all_scope(), _deploy_conn, slug, _exec_order_1,
+            user_id=_deploy_requester, ip="127.0.0.1", reauthenticate=lambda: None,
+        )
+        assert _wait_audit_run(_exec_run_1) == "succeeded"
+        _exec_order_2 = _approved_audit_order()
+        _exec_run_2 = _deploy_executor.start_deploy(
+            all_scope(), _deploy_conn, slug, _exec_order_2,
+            user_id=_deploy_requester, ip="127.0.0.1", reauthenticate=lambda: None,
+        )
+        assert _wait_audit_run(_exec_run_2) == "succeeded"
+        assert _deploy_workflow.create_rollback_order(
+            all_scope(), _deploy_conn, slug, _exec_run_2,
+            user_id=_deploy_requester, ip="127.0.0.1",
+        )
+        # deploy 域收尾：解除健康巡检假启动补丁，S3 真巡检照常抢锁。
+        _fake_health_start.undo()
+    finally:
+        _deploy_conn.close()
+
     # ---------- 接口调用分析（routes_api_stats，迁移 0032）----------
     # 手动补算：Doris 侧用 monkeypatch 换成固定结果（绝不连真库），路由本体照走——
     # 审计行 detail 只装 gen_day 与 rows（键表核对依赖它真的落一行）。
@@ -2026,30 +2246,39 @@ def _walk_login_and_failures(client, username: str, password: str, secret: str) 
 _STEPS_USED: set[int] = set()
 
 
-def _fresh_code(secret: str, *, settle: bool = True) -> str:
-    """算一个**尚未被消费过**的时间步验证码。
+class _TotpClock:
+    """可控 TOTP 时钟：只替换 ``iims_server.totp.datetime``，不影响其它模块。
 
-    为什么要这么麻烦：``VALID_WINDOW=1`` 只容忍 ±1 步，可用窗口总共三步
-    （``-1/0/+1``），而本流程里绑定确认、登录第二步、两次自助再鉴别各要消费一格。
-    直接用"当前步"会在第二次调用时撞上 MFA-04 的防重放（``last_used_step``
-    已经记过那一步），而用窗口外的旧步会让 ``verify`` 直接返回 ``None``——两种
-    失败都和被测逻辑无关，是测试自己没安排好时间。
-
-    因此这里维护 ``_STEPS_USED``：优先取窗口内**还没用过**的步；窗口用尽才等到
-    下一个 30 秒边界（一次最多 31 秒）。``settle=False`` 用于测试内部需要
-    "必须换一步"的断言点。
-
-    记账只在进程内，不会被真实服务端看到——它纯粹是这个测试的日程安排。
+    本流程要连续消费多个 TOTP 时间步（绑定确认、登录第二步、两次自助再鉴别），
+    而 ``VALID_WINDOW=1`` + MFA-04 的 ``last_used_step < step`` 防重放要求步号严格
+    递增。原实现靠 ``time.sleep`` 等真实 30 秒边界，单次流程就要等约 60 秒。
+    这里让 ``_fresh_code`` 与服务端 ``totp.current_step`` / ``totp.verify`` 共享
+    同一个步号来源：窗口判定、防重放与审计路径全部按真实代码实现执行，只是不等
+    真实时钟。
     """
-    now_step = int(time.time() // 30)
-    candidates = [now_step + off for off in (-1, 0, 1)]
-    step = next((s for s in candidates if s > 0 and s not in _STEPS_USED), None)
-    if step is None:
-        if settle:
-            # 等到下一个边界刚过（留 1 秒余量，别卡在边界上算到旧步）。
-            time.sleep(max(0.0, 30 - (time.time() % 30)) + 1.0)
-            return _fresh_code(secret, settle=False)
-        raise AssertionError("时间步窗口已用尽，且调用方要求不等：测试的日程安排有问题")
+
+    def __init__(self) -> None:
+        self.step = int(time.time() // 30)
+
+    def reset(self) -> None:
+        self.step = int(time.time() // 30)
+
+    def advance(self) -> int:
+        """推进到下一个未消费的时间步（严格递增，满足 MFA-04 防重放）。"""
+        self.step = max(self.step + 1, max(_STEPS_USED, default=0) + 1)
+        return self.step
+
+    def now(self, tz=None):
+        moment = datetime.fromtimestamp(self.step * 30 + 1, tz=timezone.utc)
+        return moment.astimezone(tz) if tz is not None else moment.astimezone()
+
+
+_CLOCK = _TotpClock()
+
+
+def _fresh_code(secret: str) -> str:
+    """算一个**尚未被消费过**的时间步验证码（步号由 ``_CLOCK`` 驱动，不等真实时钟）。"""
+    step = _CLOCK.advance()
     _STEPS_USED.add(step)
     return pyotp.TOTP(secret, digits=6, interval=30).generate_otp(step)
 
@@ -2130,6 +2359,10 @@ def written(server_client, server_admin, login, world, tmp_path, monkeypatch):
     口令那一类完全来自中途快照（评审 Important-1 的修复点）。
     """
     admin, password = server_admin
+    from iims_server import totp
+
+    _CLOCK.reset()
+    monkeypatch.setattr(totp, "datetime", _CLOCK)
     login(admin.username, password)
     bundle = _build_bundle(tmp_path, "audit-secrets", [_bundle_spec()])
     snapshots = _run_every_write(server_client, world, bundle, monkeypatch)
@@ -2162,7 +2395,7 @@ def written(server_client, server_admin, login, world, tmp_path, monkeypatch):
 # ---------- 1. 全表扫描：detail_json 不含任何明文/密文敏感串 ----------
 
 
-def test_audit_details_never_contain_secrets(written):
+def _check_audit_details_never_contain_secrets(rows, known):
     """**全表**扫描：任何审计行的 ``detail_json`` 都不含明文口令 / webhook（也不含密文）。
 
     扫描的是 ``detail_json`` 这一个字段——它是唯一由调用点自由填写的审计字段；
@@ -2172,7 +2405,6 @@ def test_audit_details_never_contain_secrets(written):
     **四类探针逐条非空**（Important-1 的空跑修复）：少了任何一条，扫描就会在"该类探针根本
     没采到"的假绿状态下通过——实测过：把口令密文写进 ``detail`` 时初版全绿。
     """
-    rows, known = written
     assert rows, "一条审计都没有：写路径没跑起来，扫描是空跑"
     assert known.plaintext, "没有采集到任何明文探针"
     assert known.password_ciphertext, (
@@ -2190,13 +2422,12 @@ def test_audit_details_never_contain_secrets(written):
     assert not leaks, f"审计 detail_json 里出现敏感串：{leaks}"
 
 
-def test_audit_secrets_are_absent_from_every_column(written):
+def _check_audit_secrets_are_absent_from_every_column(rows, known):
     """更宽的扫描：敏感串不许出现在审计行的**任一列**（含 ``object_id`` / ``ip``）。
 
     比上一条严：``detail`` 之外还有 ``object_id`` 这类"随手塞 id 进去"的位置，将来若有人
     把 webhook 当 object_id 记进来，上一条查不到、这一条查得到。
     """
-    rows, known = written
     # Minor-3：宽扫描自身也要防"空表真空通过"。
     assert rows, "一条审计都没有：写路径没跑起来，扫描是空跑"
     assert known.all, "没有任何敏感串探针：扫描是空跑"
@@ -2214,13 +2445,12 @@ def test_audit_secrets_are_absent_from_every_column(written):
 # ---------- 2. detail 键集合（核心交付物：后续导出/检索按这张表取字段） ----------
 
 
-def test_every_action_detail_has_the_expected_keys(written):
+def _check_every_action_detail_has_the_expected_keys(rows, _known):
     """**S2 各写动作**的 ``detail`` 键集合与 ``DETAIL_KEYS`` 逐字一致（Minor-4 的措辞订正）。
 
     这条既是"键表"的可执行文档，也是"值混进 detail"的守卫：把 URL / 备注 / 口令塞进
     detail 会多出一个键，这里立刻红（而不是等到有人肉眼看审计页才发现）。
     """
-    rows, _ = written
     seen: dict[str, set[str]] = {}
     for row in rows:
         detail = json.loads(row["detail_json"])
@@ -2239,7 +2469,7 @@ def test_every_action_detail_has_the_expected_keys(written):
 # ---------- 3. 项目作用域口径：带 project_id 的行必须凑齐 user_id 与 ip ----------
 
 
-def test_project_scoped_audit_rows_carry_project_user_and_ip(written):
+def _check_project_scoped_audit_rows_carry_project_user_and_ip(rows, _known):
     """``project_id != ''`` ⇒ ``user_id != ''`` 且 ``ip != ''``（一次性全局检查）。
 
     覆盖 Task 10/11/12/13 的全部项目动作：单条页面的用例各断言各的动作，
@@ -2252,7 +2482,6 @@ def test_project_scoped_audit_rows_carry_project_user_and_ip(written):
     4 条 targets、4 条 instances），下限 8 留了余量，故意不钉死数字：
     以后合并/拆分动作时不该因为"少了一条"而误红。
     """
-    rows, _ = written
     scoped = [row for row in rows if row["project_id"]]
     assert len(scoped) >= 8, f"项目作用域审计行只有 {len(scoped)} 条，覆盖不足：{rows}"
     for row in scoped:
@@ -2272,14 +2501,13 @@ def test_project_scoped_audit_rows_carry_project_user_and_ip(written):
             assert row["project_id"] == "", f"{row['action']} 不该有 project_id：{row}"
 
 
-def test_import_bundle_audit_row_is_global_and_scanned(written):
+def _check_import_bundle_audit_row_is_global_and_scanned(rows, known):
     """Task 13 的 ``import_bundle`` 是**多项目动作**：``project_id`` / ``object_id`` 都是空串。
 
     这条是评审 Important-2 的前向验收：初版的写流程**根本没有 import 步骤**，
     ``GLOBAL_ACTIONS`` 里的 ``import_bundle`` 一次都没触发，"它 project_id 为空"这句断言
     实际没跑。现在流程真的走上传 + apply 两条路由，这里再逐字钉一遍。
     """
-    rows, known = written
     imported = [row for row in rows if row["action"] == "import_bundle"]
     assert len(imported) == 1, f"import_bundle 审计行应恰好 1 条：{imported}"
     row = imported[0]
@@ -2291,13 +2519,28 @@ def test_import_bundle_audit_row_is_global_and_scanned(written):
         assert secret not in row["detail_json"], f"import_bundle 的 detail 里出现敏感串：{secret}"
 
 
-def test_audit_rows_are_ordered_by_autoincrement_id(written):
+def _check_audit_rows_are_ordered_by_autoincrement_id(rows, _known):
     """审计全表的 ``id`` 严格递增——本模块的"全表扫描"与审计页分页都按它定序。
 
     ``at`` 是本地时区字符串，同一秒内可能并列；``id`` 不会。这条钉住的是**扫描本身的前提**，
     不是页面行为（页面那条在 ``test_server_web_admin_grants.py``）。
     """
-    rows, _ = written
     ids = [row["id"] for row in rows]
     assert ids == sorted(ids)
     assert len(set(ids)) == len(ids)
+
+
+def test_audit_secrets_all_invariants(written):
+    """六组不变量共用 ``written`` 的一次完整写路径流程。
+
+    原来六条用例各触发一次 ``written``，而该流程要连续消费多个 TOTP 时间步，
+    导致 6×(40~60s) 的 setup 开销。六组断言逐字保留为独立 ``_check_*``，
+    失败时堆栈直接定位到具体那一组，覆盖与断言一条不少。
+    """
+    rows, known = written
+    _check_audit_details_never_contain_secrets(rows, known)
+    _check_audit_secrets_are_absent_from_every_column(rows, known)
+    _check_every_action_detail_has_the_expected_keys(rows, known)
+    _check_project_scoped_audit_rows_carry_project_user_and_ip(rows, known)
+    _check_import_bundle_audit_row_is_global_and_scanned(rows, known)
+    _check_audit_rows_are_ordered_by_autoincrement_id(rows, known)
