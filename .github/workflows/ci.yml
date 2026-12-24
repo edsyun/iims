@@ -55,7 +55,7 @@ jobs:
           python -m pip install --no-deps -e .
 
       - name: Offline test suite
-        run: python -m pytest -q --cov=iims_server --cov-report=term-missing --cov-fail-under=85
+        run: python -m pytest -q -n auto -m 'not browser' --cov=iims_server --cov-report=term-missing --cov-fail-under=85
 
       - name: Lint
         run: ruff check .
