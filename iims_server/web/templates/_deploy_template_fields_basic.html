@@ -1,0 +1,17 @@
+<label class="field"><span>模板名称</span><input name="name" required maxlength="200" value="{{ values.get('name', '') }}"></label>
+  <label class="field"><span>应用或服务</span>
+    <select name="app_id" required>
+      <option value="">请选择</option>
+      {% for app_id, name in apps.items() %}
+      <option value="{{ app_id }}"{% if app_id == values.get('app_id') %} selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label class="field"><span>执行器</span>
+    <select name="executor_kind" required>
+      {% for kind, label in adapters.items() %}
+      <option value="{{ kind }}"{% if kind == values.get('executor_kind') %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label class="field"><span>备注</span><input name="note" maxlength="1000" value="{{ values.get('note', '') }}"></label>

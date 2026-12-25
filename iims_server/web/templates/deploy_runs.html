@@ -7,7 +7,15 @@
 <h1>部署记录</h1>
 {{ project_nav(project.slug, project.name, context_path, request.url.path, project.enabled_modules) }}
 {{ deploy_tabs(base, 'runs', true) }}
-<form method="get" action="{{ base }}/runs" class="toolbar">
+<section class="card deploy-stage-form">
+  <section class="deploy-stage">
+    <div class="deploy-stage-head">
+      <span class="deploy-stage-no">1</span>
+      <h2>筛选条件</h2>
+      <span class="deploy-stage-cap">按状态 / 应用 / 环境 / 时间范围 / 需求单号或运行号过滤</span>
+    </div>
+    <form method="get" action="{{ base }}/runs">
+      <div class="filter-grid">
   <label class="field">
     <span>运行状态</span>
     <select name="status">
@@ -38,9 +46,18 @@
   <label class="field"><span>开始日期</span><input name="date_from" value="{{ date_from }}" placeholder="YYYY-MM-DD" maxlength="10"></label>
   <label class="field"><span>结束日期</span><input name="date_to" value="{{ date_to }}" placeholder="YYYY-MM-DD" maxlength="10"></label>
   <label class="field"><span>需求单号或运行号</span><input name="query" value="{{ query }}" maxlength="200"></label>
-  <button type="submit" class="btn">筛选</button>
-</form>
-<section class="card">
+      </div>
+      <div class="deploy-actions">
+        <button type="submit" class="btn primary">筛选</button>
+      </div>
+    </form>
+  </section>
+  <section class="deploy-stage">
+    <div class="deploy-stage-head">
+      <span class="deploy-stage-no">2</span>
+      <h2>运行记录</h2>
+      <span class="deploy-stage-cap">部署变更历史保留 365 天</span>
+    </div>
   {% if runs %}
   <div class="tbl-wrap"><table class="table compact">
     <thead><tr>
@@ -86,7 +103,8 @@
     {% if next_page %}<a class="btn btn-small" href="{{ base }}/runs?{{ filter_query }}&amp;page={{ page + 1 }}">下一页</a>{% endif %}
   </div>
   {% else %}
-  <p class="muted">无部署运行记录（部署变更历史保留 365 天）。</p>
-  {% endif %}
+    <p class="muted">无部署运行记录（部署变更历史保留 365 天）。</p>
+    {% endif %}
+  </section>
 </section>
 {% endblock %}

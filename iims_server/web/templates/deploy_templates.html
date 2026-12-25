@@ -8,38 +8,84 @@
 {{ project_nav(project.slug, project.name, context_path, request.url.path, project.enabled_modules) }}
 {{ deploy_tabs(base, 'templates', true) }}
 {% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
-<section class="card">
-  {% if templates %}
-  <div class="tbl-wrap"><table class="table compact">
-    <thead><tr><th scope="col">名称</th><th scope="col">应用服务</th><th scope="col">执行器</th>
-      <th scope="col">备注</th>{% if can_edit %}<th scope="col">操作</th>{% endif %}</tr></thead>
-    <tbody>
-    {% for template in templates %}
-      <tr>
-        <td>{{ template.name }}</td><td>{{ apps.get(template.app_id, '—') }}</td>
-        <td>{{ adapters.get(template.executor_kind, template.executor_kind) }}</td><td>{{ template.note }}</td>
-        {% if can_edit %}
-        <td>
-          <a class="btn btn-small" href="{{ base }}/templates/{{ template.id }}/edit">编辑</a>
-          <form class="inline-form" method="post" action="{{ base }}/templates/{{ template.id }}/delete">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
-            <button type="submit" class="btn btn-small danger">删除</button>
-          </form>
-        </td>
-        {% endif %}
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table></div>
+<section class="card deploy-stage-form">
+  <section class="deploy-stage">
+    <div class="deploy-stage-head">
+      <span class="deploy-stage-no">1</span>
+      <h2>模板清单</h2>
+      <span class="deploy-stage-cap">现有模板与维护入口；被需求单引用的模板禁止删除</span>
+    </div>
+    {% if templates %}
+    <div class="tbl-wrap"><table class="table compact">
+      <thead><tr><th scope="col">名称</th><th scope="col">应用服务</th><th scope="col">执行器</th>
+        <th scope="col">备注</th>{% if can_edit %}<th scope="col">操作</th>{% endif %}</tr></thead>
+      <tbody>
+      {% for template in templates %}
+        <tr>
+          <td>{{ template.name }}</td><td>{{ apps.get(template.app_id, '—') }}</td>
+          <td>{{ adapters.get(template.executor_kind, template.executor_kind) }}</td><td>{{ template.note }}</td>
+          {% if can_edit %}
+          <td>
+            <a class="btn btn-small" href="{{ base }}/templates/{{ template.id }}/edit">编辑</a>
+            <form class="inline-form" method="post" action="{{ base }}/templates/{{ template.id }}/delete">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+              <button type="submit" class="btn btn-small danger">删除</button>
+            </form>
+          </td>
+          {% endif %}
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+    {% else %}
+    <p class="muted">暂无部署模板。</p>
+    {% endif %}
+  </section>
+
+  {% if can_edit %}
+  {% if apps %}
+  <form method="post" action="{{ base }}/templates">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+    <section class="deploy-stage">
+      <div class="deploy-stage-head">
+        <span class="deploy-stage-no">2</span>
+        <h2>基本信息</h2>
+        <span class="deploy-stage-cap">模板挂载的应用与执行器类型</span>
+      </div>
+      <div class="filter-grid">
+        {% include "_deploy_template_fields_basic.html" %}
+      </div>
+    </section>
+    <section class="deploy-stage">
+      <div class="deploy-stage-head">
+        <span class="deploy-stage-no">3</span>
+        <h2>执行器与参数</h2>
+        <span class="deploy-stage-cap">JSON 定义走白名单校验：占位符、类型、路径与凭据特征会被拒绝</span>
+      </div>
+      <div class="def-grid">
+        {% include "_deploy_template_fields_definition.html" %}
+      </div>
+    </section>
+    <section class="deploy-stage">
+      <div class="deploy-stage-head">
+        <span class="deploy-stage-no">4</span>
+        <h2>保存确认</h2>
+        <span class="deploy-stage-cap">保存前核对执行器定义与参数定义的匹配口径</span>
+      </div>
+      <div class="deploy-actions">
+        <button type="submit" class="btn primary">保存</button>
+      </div>
+    </section>
+  </form>
   {% else %}
-  <p class="muted">暂无部署模板。</p>
+  <section class="deploy-stage">
+    <div class="deploy-stage-head">
+      <span class="deploy-stage-no">2</span>
+      <h2>基本信息</h2>
+    </div>
+    <p class="muted">请先在<a href="{{ (context_path or '') ~ '/projects/' ~ project.slug ~ '/cmdb/apps' }}">应用服务台账</a>登记应用或服务，再新建部署模板。</p>
+  </section>
+  {% endif %}
   {% endif %}
 </section>
-{% if can_edit %}
-<section class="card">
-  <h2>新建部署模板</h2>
-  {% if apps %}{% include "_deploy_template_fields.html" %}
-  {% else %}<p>请先在<a href="{{ (context_path or '') ~ '/projects/' ~ project.slug ~ '/cmdb/apps' }}">应用服务台账</a>登记应用或服务。</p>{% endif %}
-</section>
-{% endif %}
 {% endblock %}
