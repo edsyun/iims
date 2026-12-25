@@ -79,12 +79,12 @@ def _save_resource(env, values: dict, *, entry_id: str | None = None) -> str:
 def test_vm_resource_ext_canonicalized(ledger_env):
     """VM 扩展属性落库前规范序列化,未知键被拒绝。"""
     resource_id = _save_resource(ledger_env, {
-        "class": "onprem_vm", "kind": "vm", "name": "dfr-nginx1",
-        "environment_id": ledger_env["env_id"], "ip": "10.178.8.111",
+        "class": "onprem_vm", "kind": "vm", "name": "web-node1",
+        "environment_id": ledger_env["env_id"], "ip": "192.0.2.11",
         "spec_text": "8C 16G 300G Ubuntu 24.04", "apps": "openresty,keepalived",
         "note": "", "ext_json": json.dumps({
-            "datastore": "vsanDatastore-1", "os": "Ubuntu 24.04",
-            "esxi_host": "10.178.20.35", "vsphere_cluster": "HTW-Cluster1",
+            "datastore": "datastore-1", "os": "Ubuntu 24.04",
+            "esxi_host": "192.0.2.101", "vsphere_cluster": "vsphere-cluster-1",
             "system_disk": "100G", "data_disk": "200G",
         }, ensure_ascii=False),
     })
@@ -94,8 +94,8 @@ def test_vm_resource_ext_canonicalized(ledger_env):
     )
     ext = json.loads(row["ext_json"])
     assert ext == {
-        "data_disk": "200G", "datastore": "vsanDatastore-1", "esxi_host": "10.178.20.35",
-        "os": "Ubuntu 24.04", "system_disk": "100G", "vsphere_cluster": "HTW-Cluster1",
+        "data_disk": "200G", "datastore": "datastore-1", "esxi_host": "192.0.2.101",
+        "os": "Ubuntu 24.04", "system_disk": "100G", "vsphere_cluster": "vsphere-cluster-1",
     }
     with pytest.raises(ValueError, match="未知键"):
         _save_resource(ledger_env, {
@@ -112,7 +112,7 @@ def test_cloud_resource_purchase_fields(ledger_env):
         "spec_text": "8C 64G 通用型SSD 300G TencentOS Server4 M6.2XLARGE64",
         "ext_json": json.dumps({
             "provider": "腾讯云", "purchase_type": "包年包月购买",
-            "quantity": 5, "optionality": "must", "region": "三亚店",
+            "quantity": 5, "optionality": "must", "region": "可用区A",
         }, ensure_ascii=False),
     })
     row = deploy_assets.get_entry(
@@ -167,9 +167,9 @@ def test_order_freezes_resources_and_snapshot_roundtrip(ledger_env):
     """需求单勾选资源后冻结为快照;frozen_snapshot 复核含资源且通过。"""
     conn, slug, scope = ledger_env["conn"], ledger_env["slug"], ledger_env["scope"]
     vm_id = _save_resource(ledger_env, {
-        "class": "onprem_vm", "kind": "vm", "name": "dfr-nginx1",
-        "environment_id": ledger_env["env_id"], "ip": "10.178.8.111",
-        "ext_json": '{"esxi_host": "10.178.20.35"}',
+        "class": "onprem_vm", "kind": "vm", "name": "web-node1",
+        "environment_id": ledger_env["env_id"], "ip": "192.0.2.11",
+        "ext_json": '{"esxi_host": "192.0.2.101"}',
     })
     cloud_id = _save_resource(ledger_env, {
         "class": "cloud", "kind": "clb", "name": "CLB负载均衡",
@@ -178,7 +178,7 @@ def test_order_freezes_resources_and_snapshot_roundtrip(ledger_env):
     })
     resources = deploy_workflow._freeze_resources(scope, conn, slug, [vm_id, cloud_id])
     assert [row["class"] for row in resources] == ["onprem_vm", "cloud"]
-    assert resources[0]["ext_json"] == '{"esxi_host":"10.178.20.35"}'
+    assert resources[0]["ext_json"] == '{"esxi_host":"192.0.2.101"}'
     with pytest.raises(ValueError, match="部署资源"):
         deploy_workflow._freeze_resources(scope, conn, slug, ["ghost-id"])
     with pytest.raises(ValueError, match="重复"):
@@ -308,13 +308,13 @@ def web_env(server_app, server_conn, server_project, ledger_env):
         user_id=admin.id, ip="127.0.0.1",
     )
     vm_id = _save_resource(ledger_env, {
-        "class": "onprem_vm", "kind": "vm", "name": "dfr-nginx1",
-        "environment_id": environment_id, "ip": "10.178.8.111",
+        "class": "onprem_vm", "kind": "vm", "name": "web-node1",
+        "environment_id": environment_id, "ip": "192.0.2.11",
         "spec_text": "8C 16G 300G Ubuntu 24.04", "apps": "openresty,keepalived",
         "ext_json": json.dumps({
             "os": "Ubuntu 24.04", "system_disk": "100G", "data_disk": "200G",
-            "vsphere_cluster": "HTW-Cluster1", "esxi_host": "10.178.20.35",
-            "datastore": "vsanDatastore-1",
+            "vsphere_cluster": "vsphere-cluster-1", "esxi_host": "192.0.2.101",
+            "datastore": "datastore-1",
         }, ensure_ascii=False),
     })
     cloud_id = _save_resource(ledger_env, {
@@ -323,7 +323,7 @@ def web_env(server_app, server_conn, server_project, ledger_env):
         "spec_text": "8C 64G 通用型SSD 300G TencentOS Server4 M6.2XLARGE64",
         "ext_json": json.dumps({
             "provider": "腾讯云", "purchase_type": "包年包月购买",
-            "quantity": 5, "optionality": "must", "region": "三亚店",
+            "quantity": 5, "optionality": "must", "region": "可用区A",
         }, ensure_ascii=False),
     })
     return {
@@ -341,9 +341,9 @@ def test_order_new_page_renders_both_resource_tables(web_env):
     assert page.status_code == 200
     text = page.text
     for expected in (
-        "线下 · VM 虚拟机资源", "线上 · 云资源", "dfr-nginx1", "10.178.8.111",
-        "HTW-Cluster1", "10.178.20.35", "vsanDatastore-1",
-        "CVM服务器高配", "M6.2XLARGE64", "包年包月购买", "必选", "三亚店",
+        "线下 · VM 虚拟机资源", "线上 · 云资源", "web-node1", "192.0.2.11",
+        "vsphere-cluster-1", "192.0.2.101", "datastore-1",
+        "CVM服务器高配", "M6.2XLARGE64", "包年包月购买", "必选", "可用区A",
         'name="resource_ids"',
     ):
         assert expected in text, expected
@@ -378,7 +378,7 @@ def test_order_create_freezes_and_detail_renders(web_env):
     detail = client.get(f"{web_env['base']}/orders/{order_id}")
     assert detail.status_code == 200
     assert "冻结的部署资源" in detail.text
-    assert "dfr-nginx1" in detail.text and "CVM服务器高配" in detail.text
+    assert "web-node1" in detail.text and "CVM服务器高配" in detail.text
 
     # 不勾选资源的新单:详情显示空态文案,复核不受影响
     form_no_res = {**form, "resource_ids": [], "title": "发布门户 1.2.4"}
@@ -398,7 +398,7 @@ def test_cmdb_resource_ledger_pages(web_env):
     client = _login_client(web_env["app"], "resource_admin")
     page = client.get(f"/projects/{web_env['slug']}/cmdb/resources")
     assert page.status_code == 200
-    assert "部署资源" in page.text and "dfr-nginx1" in page.text
+    assert "部署资源" in page.text and "web-node1" in page.text
     edit = client.get(f"/projects/{web_env['slug']}/cmdb/resources/{web_env['vm_id']}/edit")
     assert edit.status_code == 200
     assert 'name="ext_json"' in edit.text
