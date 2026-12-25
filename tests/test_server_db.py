@@ -354,6 +354,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         # v51：项目部署台账、模板、冻结订单、运行、日志与健康登记
         "deploy_app", "deploy_environment", "deploy_artifact", "deploy_target", "deploy_template",
         "deploy_order", "deploy_order_target", "deploy_run", "deploy_run_log", "deploy_run_health",
+        # v52：统一部署资源（线下 VM / 线上云资源）与需求单资源快照
+        "deploy_resource", "deploy_order_resource",
     }
     indexes = {
         row["name"]
@@ -417,6 +419,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
             "idx_user_email", "idx_user_email_token_user", "idx_user_email_token_hash",
             # v50：限流账本按 (kind,key,hit_at) 计数 + 按 hit_at 惰性清理
             "idx_rate_limit_hit_key", "idx_rate_limit_hit_time",
+            # v52：统一部署资源的类别检索与订单资源引用
+            "idx_deploy_resource_class", "idx_deploy_order_resource_reference",
             # v51：台账引用、订单、运行和级联子表
             "idx_deploy_app_parent", "idx_deploy_target_environment", "idx_deploy_target_asset",
             "idx_deploy_template_app", "idx_deploy_order_requested", "idx_deploy_order_retention",

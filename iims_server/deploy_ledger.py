@@ -26,6 +26,63 @@ ENVIRONMENT_KINDS = {
     "dev": "开发", "test": "测试", "staging": "预发", "prod": "生产", "dr": "容灾", "other": "其他",
 }
 
+#: 统一部署资源的两大类别(0052):线下 VM 虚拟机 / 线上云资源。
+RESOURCE_CLASSES = {"onprem_vm": "线下 VM 虚拟机", "cloud": "线上云资源"}
+
+#: 资源类型的展示名;未知 kind 原样展示,枚举只为台账下拉与表格显示收口。
+RESOURCE_KINDS = {
+    "vm": "VM 虚拟机", "cvm": "云服务器 CVM", "clb": "负载均衡 CLB",
+    "resource_pack": "资源包", "config_center": "配置注册中心", "mq": "消息队列",
+    "db": "云数据库", "other": "其他",
+}
+
+#: 云资源的采购口径(线下 VM 恒为既有资产,不带这些属性)。
+RESOURCE_OPTIONALITY = {"must": "必选", "optional": "可选"}
+
+#: 每个类别的 ext_json 键集合——**唯一权威**。新增类别专属属性改这里,别在页面各处散落。
+_RESOURCE_EXT_KEYS = {
+    "onprem_vm": {"os", "system_disk", "data_disk", "vsphere_cluster", "esxi_host", "datastore"},
+    "cloud": {"provider", "purchase_type", "spec_detail", "billing_note",
+              "quantity", "optionality", "region"},
+}
+
+
+def validate_resource_ext(class_name: str, ext: dict) -> dict:
+    """统一部署资源 ext_json 的唯一校验入口。
+
+    只允许本类别的键;quantity 收口为 1-999 整数,optionality 只收 必选/可选,
+    其余值按部署文本校验(拒绝凭据与控制字符)并去掉空串。返回清洗后的字典。
+    """
+    if class_name not in _RESOURCE_EXT_KEYS:
+        raise ValueError("请选择有效的资源类别")
+    if not isinstance(ext, dict):
+        raise ValueError("扩展属性必须是 JSON 对象")
+    unknown = sorted(set(ext) - _RESOURCE_EXT_KEYS[class_name])
+    if unknown:
+        raise ValueError(f"扩展属性含未知键:{'/'.join(unknown)}")
+    cleaned: dict = {}
+    for key in sorted(_RESOURCE_EXT_KEYS[class_name] & set(ext)):
+        value = ext[key]
+        if key == "quantity":
+            if value in (None, ""):
+                continue
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 999:
+                raise ValueError("数量必须为 1-999 的整数")
+            cleaned[key] = value
+        elif key == "optionality":
+            if value in (None, ""):
+                continue
+            if value not in RESOURCE_OPTIONALITY:
+                raise ValueError("可选性只支持必选或可选")
+            cleaned[key] = value
+        else:
+            text = validate_deploy_text(str(value), "扩展属性")
+            if len(text) > 500:
+                raise ValueError("扩展属性单个值不能超过 500 字符")
+            if text:
+                cleaned[key] = text
+    return cleaned
+
 
 @dataclass(frozen=True)
 class LedgerField:
@@ -67,6 +124,14 @@ BUILTIN_MODELS = MappingProxyType({
             _APP, _NAME, LedgerField("executor_kind", "执行器", True),
             LedgerField("definition_json", "执行器定义", True),
             LedgerField("param_schema_json", "参数定义", True), _NOTE,
+        )),
+        LedgerModel("deploy_resource", "resources", "部署资源", "resource_id", (
+            LedgerField("class", "资源类别", True),
+            LedgerField("kind", "资源类型", True),
+            _NAME, LedgerField("environment_id", "环境", True),
+            LedgerField("ip", "IP"), LedgerField("spec_text", "配置规格", limit=500),
+            LedgerField("apps", "部署应用", limit=500), _NOTE,
+            LedgerField("ext_json", "扩展属性(JSON)", limit=4000),
         )),
     )
 })

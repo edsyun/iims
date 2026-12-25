@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import uuid
 
 from .. import db
-from ..deploy_ledger import BUILTIN_MODELS, LedgerModel, validate_ledger_fields
+from ..deploy_ledger import (
+    BUILTIN_MODELS, LedgerModel, RESOURCE_CLASSES, RESOURCE_KINDS,
+    validate_ledger_fields, validate_resource_ext,
+)
 from ..models import now_text
 from . import audit as audit_dao
 from .scope import Scope
@@ -15,6 +19,7 @@ _APPS = BUILTIN_MODELS["apps"]
 _ENVIRONMENTS = BUILTIN_MODELS["environments"]
 _ARTIFACTS = BUILTIN_MODELS["artifacts"]
 _TARGETS = BUILTIN_MODELS["targets"]
+_RESOURCES = BUILTIN_MODELS["resources"]
 
 ASSET_REFERENCED = "该资产已绑定部署目标，请解除绑定后再删除"
 _HISTORY_REFERENCED = {
@@ -22,18 +27,21 @@ _HISTORY_REFERENCED = {
     "environments": "该环境被部署需求单引用，请先清理关联需求单",
     "artifacts": "该产物版本被部署需求单引用，请先清理关联需求单",
     "targets": "该部署目标被部署需求单引用，请先清理关联需求单",
+    "resources": "该部署资源被需求单引用，请先清理关联需求单",
 }
 _LINK_REFERENCED = {
     "apps": "该应用仍有子服务、产物、模板或部署目标，请先解除关联",
     "environments": "该环境仍有部署目标，请先解除关联",
     "artifacts": _HISTORY_REFERENCED["artifacts"],
     "targets": _HISTORY_REFERENCED["targets"],
+    "resources": _HISTORY_REFERENCED["resources"],
 }
 _DUPLICATE = {
     "apps": "该项目已存在同名应用或服务",
     "environments": "该项目已存在同名环境",
     "artifacts": "该应用已有相同版本的产物",
     "targets": "该应用和环境已绑定此资产",
+    "resources": "该项目已存在同名部署资源",
 }
 
 
@@ -89,6 +97,20 @@ def _validate_links(
             raise ValueError("请选择该项目中的环境")
         if not _exists(conn, "cmdb_asset", "id", project_id, values["asset_id"]):
             raise ValueError("请选择该项目资产台账中的资产")
+    if model == _RESOURCES:
+        if values.get("class") not in RESOURCE_CLASSES:
+            raise ValueError("请选择资源类别：线下 VM 或线上云资源")
+        if values.get("kind") and values["kind"] not in RESOURCE_KINDS:
+            raise ValueError("请选择有效的资源类型")
+        if not _exists(conn, "deploy_environment", "id", project_id, values["environment_id"]):
+            raise ValueError("请选择该项目中的环境")
+        try:
+            raw = json.loads(values.get("ext_json") or "{}")
+        except ValueError:
+            raise ValueError("扩展属性必须是合法的 JSON 对象") from None
+        values["ext_json"] = json.dumps(
+            validate_resource_ext(values["class"], raw), ensure_ascii=False, sort_keys=True,
+        )
 
 
 def _record_change(conn, project_id, model, row, op, user_id, ip):
@@ -111,6 +133,12 @@ def _record_change(conn, project_id, model, row, op, user_id, ip):
         audit_dao.record_in_tx(
             conn, action="change_deploy_target",
             detail={"op": op, **{key: row[key] for key in ("app_id", "environment_id", "asset_id")}},
+            **common,
+        )
+    elif model == _RESOURCES:
+        audit_dao.record_in_tx(
+            conn, action="change_deploy_resource",
+            detail={"op": op, "class": row["class"], "name": row["name"]},
             **common,
         )
 
@@ -164,6 +192,7 @@ def _delete_precheck(conn: sqlite3.Connection, project_id: str, model: LedgerMod
         "environments": ("deploy_order", "environment_id"),
         "artifacts": ("deploy_order", "artifact_id"),
         "targets": ("deploy_order_target", "target_id"),
+        "resources": ("deploy_order_resource", "resource_id"),
     }
     if _exists(conn, *references[model.path], project_id, entry_id):
         raise ValueError(_HISTORY_REFERENCED[model.path])
@@ -174,7 +203,10 @@ def _delete_precheck(conn: sqlite3.Connection, project_id: str, model: LedgerMod
         )
         if any(_exists(conn, table, column, project_id, entry_id) for table, column in child_links):
             raise ValueError(_LINK_REFERENCED[model.path])
-    if model == _ENVIRONMENTS and _exists(conn, "deploy_target", "environment_id", project_id, entry_id):
+    if model == _ENVIRONMENTS and (
+        _exists(conn, "deploy_target", "environment_id", project_id, entry_id)
+        or _exists(conn, "deploy_resource", "environment_id", project_id, entry_id)
+    ):
         raise ValueError(_LINK_REFERENCED[model.path])
 
 

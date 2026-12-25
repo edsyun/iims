@@ -347,6 +347,16 @@ def secret_world(server_app):
             },
             user_id=owner.id, ip="127.0.0.1",
         )
+        cmdb_deploy_resource_id = deploy_assets.save_entry(
+            all_scope(), conn, project.slug, BUILTIN_MODELS["resources"],
+            {
+                "class": "onprem_vm", "kind": "vm", "name": "扫描节点",
+                "environment_id": cmdb_env_id, "ip": "10.0.0.9",
+                "spec_text": "4C 8G 100G", "apps": "", "note": "密文扫描资源",
+                "ext_json": "{}",
+            },
+            user_id=owner.id, ip="127.0.0.1",
+        )
         deploy_script = paths.deploy_root() / "scripts" / "deploy.sh"
         deploy_script.parent.mkdir(parents=True, exist_ok=True)
         deploy_script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -403,6 +413,7 @@ def secret_world(server_app):
         "cmdb_environment_id": cmdb_env_id,
         "cmdb_artifact_id": cmdb_artifact_id,
         "cmdb_deploy_target_id": cmdb_deploy_target_id,
+        "cmdb_deploy_resource_id": cmdb_deploy_resource_id,
         "deploy_template_id": deploy_template_id,
         "deploy_order_id": deploy_order_id,
         "deploy_run_id": deploy_run_id,
@@ -1233,6 +1244,8 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("deploy_cmdb_artifacts_edit", "/projects/{slug}/cmdb/artifacts/{cmdb_artifact_id}/edit"),
     ("deploy_cmdb_targets", "/projects/{slug}/cmdb/targets"),
     ("deploy_cmdb_targets_edit", "/projects/{slug}/cmdb/targets/{cmdb_deploy_target_id}/edit"),
+    ("deploy_cmdb_resources", "/projects/{slug}/cmdb/resources"),
+    ("deploy_cmdb_resources_edit", "/projects/{slug}/cmdb/resources/{cmdb_deploy_resource_id}/edit"),
     ("deploy_cmdb_topology", "/projects/{slug}/cmdb/topology"),
     ("deploy_orders", "/projects/{slug}/deploy"),
     ("deploy_order_new", "/projects/{slug}/deploy/orders/new"),
@@ -1363,6 +1376,7 @@ def _all_get_pages(world: dict, import_token: str) -> list[tuple[str, str]]:
         "{cmdb_environment_id}": str(world["cmdb_environment_id"]),
         "{cmdb_artifact_id}": str(world["cmdb_artifact_id"]),
         "{cmdb_deploy_target_id}": str(world["cmdb_deploy_target_id"]),
+        "{cmdb_deploy_resource_id}": str(world["cmdb_deploy_resource_id"]),
         "{deploy_template_id}": str(world["deploy_template_id"]),
         "{deploy_order_id}": str(world["deploy_order_id"]),
         "{deploy_run_id}": str(world["deploy_run_id"]),
@@ -1490,7 +1504,7 @@ def test_no_response_body_ever_contains_a_secret(
     # 表空间一览 +1（`table_stats_page`，2026-11-19，首屏零真库），
     # 都要过密文扫描（详情页展示集群配置，同样不许带出任何凭据密文）。
     # 职责分离（M2）+5：职责 / 审批 / 项目注册 / 身份策略 / 再鉴别页。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 82, f"页面清单只有 {len(pages)} 条：{pages}"
+    assert len(pages) == len(_PAGE_TEMPLATES) == 84, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"

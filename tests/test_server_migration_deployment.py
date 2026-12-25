@@ -37,14 +37,14 @@ def test_upgrade_preserves_custom_navigation(old_db):
     }
     for slug, nav in existing.items():
         _project(old_db, slug, nav)
-    assert db.migrate(old_db) == 51
+    assert db.migrate(old_db) == db.SCHEMA_VERSION
     actual = dict(old_db.execute("SELECT slug,enabled_modules_json FROM project"))
     assert json.loads(actual["custom"]) == ["reports", "targets", "deploy"]
     assert json.loads(actual["empty"]) == ["deploy"]
     assert actual["present"] == existing["present"]
     for slug in ("broken", "object", "null"):
         assert json.loads(actual[slug]) == list(DEFAULT_NAV_MODULES)
-    assert db.migrate(old_db) == 51
+    assert db.migrate(old_db) == db.SCHEMA_VERSION
 
 
 def test_upgrade_rolls_back_ddl_and_backfill_on_failure(old_db):
@@ -60,7 +60,7 @@ def test_upgrade_rolls_back_ddl_and_backfill_on_failure(old_db):
     assert old_db.execute("SELECT enabled_modules_json FROM project").fetchone()[0] == "[]"
     assert not old_db.in_transaction
     old_db.execute("DROP TRIGGER stop_deploy_migration")
-    assert db.migrate(old_db) == 51
+    assert db.migrate(old_db) == db.SCHEMA_VERSION
 
 
 def test_deployment_foreign_keys_and_cascades(old_db):

@@ -8,6 +8,7 @@ from .. import db
 from .scope import Scope
 
 TARGET_FIELDS = ("seq", "target_id", "asset_id", "asset_type", "asset_key", "asset_name", "role", "note")
+RESOURCE_FIELDS = ("seq", "resource_id", "class", "kind", "name", "ip", "spec_text", "apps", "note", "ext_json")
 ACTIVE_STATES = ("pending_approval", "approved")
 _ORDER_WITH_RUN = """
     SELECT orders.*, run.id AS run_id, run.status AS run_status
@@ -49,8 +50,19 @@ def list_targets(scope: Scope, conn: sqlite3.Connection, project_id: str, order_
     )]
 
 
+def list_resources(scope: Scope, conn: sqlite3.Connection, project_id: str, order_id: str) -> list[dict]:
+    """需求单冻结的资源快照(线下 VM / 线上云资源两类,seq 有序)。"""
+    scope.require(project_id)
+    return [dict(row) for row in conn.execute(
+        "SELECT seq,resource_id,class,kind,name,ip,spec_text,apps,note,ext_json "
+        "FROM deploy_order_resource WHERE scope = ? AND order_id = ? ORDER BY seq",
+        (project_id, order_id),
+    )]
+
+
 def create_in_tx(
     scope: Scope, conn: sqlite3.Connection, project_id: str, order: dict, targets: list[dict],
+    resources: list[dict] | None = None,
 ) -> None:
     scope.require(project_id)
     conn.execute(
@@ -68,6 +80,13 @@ def create_in_tx(
         "VALUES (?,?,?,?,?,?,?,?,?,?)",
         ((project_id, order["id"], *(row[key] for key in TARGET_FIELDS)) for row in targets),
     )
+    if resources:
+        conn.executemany(
+            "INSERT INTO deploy_order_resource "
+            "(scope,order_id,seq,resource_id,class,kind,name,ip,spec_text,apps,note,ext_json) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            ((project_id, order["id"], *(row[key] for key in RESOURCE_FIELDS)) for row in resources),
+        )
 
 
 def decide_in_tx(
