@@ -1,22 +1,21 @@
 # web — HTTP 与页面层
 
 > 代码参考文档 · 依据 `web` 的源码与迁移机械抽取
-> 生成方式：graphify 结构抽取 + 本地 oMLX `Qwen4-35B-A3B-4bit` 撰写（2026-12-24）
+> 生成方式：graphify 结构抽取 + 本地 oMLX `Qwen4-35B-A3B-4bit` 撰写（2026-12-25）
 > 维护：源码变更后重跑 `python3 scripts/docsgen/gen.py <组名>`；事实以代码为准，叙述部分需人工复核
 
 ## 职责
 
-`iims_server/web` 是 IIMS 的 Web 表现层，承担五项职责：
+`iims_server/web` 是 IIMS 的 Web 表现层，承担四项职责：
 
-1. **FastAPI 应用装配**：`app.py` 的 `create_app` 构造唯一的应用实例，注册中间件（`_StaticNoCacheMiddleware` 给静态资源补 `Cache-Control: no-cache, must-revalidate`）、异常处理器、Jinja2 模板环境与 ASGI 入口。
-2. **路由分发**：44 个 `.py` 文件按业务域拆分为 `routes_*.py`，每个文件注册一个 `APIRouter`，由 `create_app` 统一挂载。
-3. **鉴权与能力校验**：`deps.py` 是唯一构造 `Scope` 的地方，提供会话解析（`get_current_user`）、行级可见范围（`get_scope`）、能力校验（`require` / `require_project`）、CSRF 比对（`check_csrf`）以及受限态挑战（`get_stepup`）。
-4. **模板渲染管线**：`rendering.py` 的 `render` 函数自动注入 `user` / `csrf_token` / `capabilities` 到模板上下文；`filters.py` 注册四个 Jinja2 全局过滤器（`format_bytes`、`format_duration`、`verdict_for`、`worst_state`）；`nav.py` 的 `visible_sections` 按能力裁剪侧栏导航。
-5. **首页数据装配**：`portal.py` 装配门户上半屏（问候区 / 行动三卡 / 默认项目工作区），`overview.py` 装配下半屏全局总览（KPI 卡 / 环形图 / 趋势线 / 主机水位），两份上下文在 `routes_home.index` 合并。
+1. **FastAPI 应用装配**：`app.py` 构造单 worker 应用实例，注册中间件（`_StaticNoCacheMiddleware` 给静态资源补 `Cache-Control: no-cache, must-revalidate`）、异常处理器（`NotAuthenticated` → 303 `/login`、`PasswordChangeRequired` → 303 `/me`、`StepUpRequired` → 303 `/login`、`ReauthRequired` → 303 `/reauth`）、静态文件与健康检查端点，以及 `lifespan` 启动期的数据对账与定时采集调度器。
+2. **路由注册**：44 个 `.py` 文件按业务域拆分为 `routes_*.py`，每个文件内部分"页面（GET + POST→303）/ 写操作（POST）/ JSON API"三段。路由注册顺序由 `create_app` 中 `app.include_router` 的调用顺序决定，先注册的路由优先匹配。
+3. **Jinja2 渲染管线**：`rendering.py` 的 `render()` 函数是唯一渲染入口，自动从 `request.state` 注入 `user`、`csrf_token`、`capabilities` 三个公共上下文变量；`filters.py` 注册 `format_bytes`、`format_duration` 等全局过滤器；`nav.py` 的 `visible_sections()` 按能力裁剪侧栏导航。
+4. **鉴权与能力校验**：`deps.py` 是唯一构造 `Scope` 的地方（规格 §5.2 防线 2），路由层禁止自行拼接 `project_id` 列表。能力校验发生在依赖解析期（`require()` 函数），而非路由函数体内。
 
 ## 关键文件（机械抽取）
 
-`iims_server/web` 共 44 个文件、23432 行；下表按文件名排序，「模块说明」取该文件模块级 docstring 首句。
+`iims_server/web` 共 44 个文件、23467 行；下表按文件名排序，「模块说明」取该文件模块级 docstring 首句。
 
 | 文件 | 行数 | 模块说明 |
 | --- | --- | --- |
@@ -40,8 +39,8 @@
 | `iims_server/web/routes_bundle.py` | 755 | 配置包导入页面：上传 → 预览 → 按项目选模式 → 落库（S2 Task 13）。  |
 | `iims_server/web/routes_cmdb.py` | 494 | CMDB 资产台账：`/projects/{project_id}/cmdb`（列表 + 详情 + 编辑 + 同步 + 关系 + API）。  |
 | `iims_server/web/routes_db_tools.py` | 576 | 数据库结构对比工具的路由（**只读**：不执行任何变更）。  |
-| `iims_server/web/routes_deploy.py` | 527 | 项目部署管理页面。 |
-| `iims_server/web/routes_deploy_cmdb.py` | 210 | 项目 CMDB 的四类部署台账与派生拓扑。 |
+| `iims_server/web/routes_deploy.py` | 553 | 项目部署管理页面。 |
+| `iims_server/web/routes_deploy_cmdb.py` | 219 | 项目 CMDB 的四类部署台账与派生拓扑。 |
 | `iims_server/web/routes_email.py` | 878 | 邮件令牌驱动的匿名页面（迁移 0049：D3 ``/email/verify`` 邮箱核验 + D4 密码重置； 迁移 0050：限流账本落库，Issue #6 A1）。 |
 | `iims_server/web/routes_flink.py` | 659 | Flink CDC 链路管理：`/projects/{project_id}/flink`（列表 + 详情 + 增删改 + 凭据 + JSON API）。  |
 | `iims_server/web/routes_governance.py` | 512 | 职责分离（M2）的管理页面：职责、审批、项目注册、身份策略。  |
@@ -68,55 +67,49 @@
 
 ## 对外接口
 
-以下函数/类被 `iims_server/web` 之外的包或模块实际调用：
-
-| 名称 | 所在模块 | 说明 |
+| 公开函数/类 | 所在模块 | 用途 |
 |---|---|---|
-| `create_app` | `app` | 构造 FastAPI 应用实例，`asgi.py` 调用以暴露 `app` 对象 |
-| `get_current_user` | `deps` | 解析会话 cookie → 当前用户；失败抛 `NotAuthenticated` |
-| `get_scope` | `deps` | 当前请求的行级可见范围——**唯一**来源 |
-| `get_roles` | `deps` | 当前用户的 `{project_id: role_code}` |
-| `get_capabilities` | `deps` | 给模板决定"显示哪些入口"用；**不是**权限校验 |
-| `check_csrf` | `deps` | 会话内 CSRF 比对；不通过 → 400 |
-| `require` | `deps` | 把能力绑进依赖，校验发生在依赖解析期 |
-| `require_project` | `deps` | 项目级能力依赖：`project_id` 只从路径参数取 |
-| `render` | `rendering` | 渲染模板：自动补上 `user` / `csrf_token` / `capabilities` |
-| `register_filters` | `filters` | 把四个过滤器注册到 Jinja2 Environment |
-| `visible_sections` | `nav` | 按能力裁出本次请求该渲染的导航组 |
-| `context_url` | `deps` | 把站内绝对路径按部署的 `context_path` 补成带前缀的绝对路径 |
+| `create_app` | `app.py` | 构造 FastAPI 应用实例，`asgi.py` 调用以暴露 `app` 对象 |
+| `render` | `rendering.py` | 渲染模板，自动注入 `user`/`csrf_token`/`capabilities` |
+| `get_current_user` | `deps.py` | 解析会话 cookie → 当前用户；失败抛 `NotAuthenticated` |
+| `get_scope` | `deps.py` | 当前请求的行级可见范围——**唯一**来源（防线 2） |
+| `get_roles` | `deps.py` | 当前用户的 `{project_id: role_code}` 映射 |
+| `get_capabilities` | `deps.py` | 给模板决定"显示哪些入口"用；**不是**权限校验 |
+| `check_csrf` | `deps.py` | 会话内 CSRF 比对；不通过 → 400。全仓唯一的比对点 |
+| `require` | `deps.py` | 把能力绑进依赖，校验发生在依赖解析期 |
+| `require_project` | `deps.py` | 项目级能力依赖：`project_id` **只从路径参数取** |
+| `register_filters` | `filters.py` | 把四个过滤器注册到 Jinja2 Environment |
+| `visible_sections` | `nav.py` | 按能力裁出本次请求该渲染的导航组 |
+| `build` | `overview.py` / `portal.py` | 装配首页总览 / 门户上下文（两个模块各有一个同名函数） |
 
 ## 关键约束
 
-1. **单 worker 部署**：调度器是进程内状态，多 worker 会重复触发；SQLite 单写者也配单进程。`app.py` 的 `lifespan` 在启动期执行数据对账 + 定时采集调度器，两件事都是尽力而为。
-2. **路由注册顺序**：`create_app` 按固定顺序挂载各 `routes_*.py` 的 router；`/api/agent/*`（`routes_agent.py`）的鉴权是逐台令牌而非会话 cookie，因此不调用 `check_csrf`，是全仓 CSRF 校验的**唯一例外**。
-3. **404 口径**：越权与不存在返回字节一致的 404 页（`_not_found` 在 `routes_cmdb`、`routes_db_tools`、`routes_flink`、`routes_inspection`、`routes_llm_settings` 等文件中各自定义，渲染与 `app` 的 `PermissionError` 处理器完全相同），不泄露资源存在性。
-4. **CSRF 双提交 + 签名**：登录前没有会话可绑定，`routes_auth.py` 的登录页 CSRF 用 cookie 里放签名过的随机串 + 表单里放同一个值，POST 时两者都要通过；`routes_email.py` 的匿名页面同理。
-5. **密码/密文/密钥永不进入模板上下文**：`rendering.py` 模块 docstring 明确声明（规格 §12 第 2 条）；`routes_instances.py` 的 `_row` 不含任何密码材料，只有算好的三态文案。
-6. **Scope 唯一来源**：`deps.py` 的 `get_scope` 是唯一构造 `Scope` 的地方（规格 §5.2 防线 2），路由层不许自己拼 `project_id` 列表。
+1. **单 worker 部署**：调度器是进程内状态，多 worker 会重复触发；SQLite 单写者也配单进程。`app.py` 的 `lifespan` 在启动期执行数据对账与定时采集调度器，两件事都是尽力而为。
+2. **CSRF 双提交 + 签名**：登录前没有会话可绑定，`routes_auth.py` 的登录页 CSRF 用 cookie 里放签名过的随机串 + 表单里放同一个值，POST 时两者都要通过。会话 cookie 属性：`HttpOnly` + `SameSite=Lax` + 经 HTTPS 时 `Secure`（由 `IIMS_COOKIE_SECURE` 环境变量控制）。
+3. **404 口径统一**：越权与不存在返回字节一致的 404 页，不泄露存在性。各 `routes_*.py` 的 `_not_found` 函数渲染与 `app` 层 `PermissionError` 处理器完全相同的 404 页。
+4. **密码/密文/密钥永不进入模板上下文**（规格 §12 第 2 条）。`rendering.py` 的 `render()` 函数是唯一的上下文注入点，`deps.py` 的 `get_scope` 是行级可见范围的唯一来源。
+5. **`routes_agent.py` 是 CSRF 校验的唯一例外**：主机上报通道使用逐台令牌鉴权，请求不携带 cookie，不存在 CSRF 面；该模块**绝不**回退到 cookie 会话。
+6. **路由注册顺序**：`create_app` 中 `include_router` 的调用顺序决定匹配优先级；`routes_inspection.py` 的 `/runs/{run_id}` 路径里没有 `project_id`，不能走 `deps.require_project()`，需先通过 `executor.get_run(run_id, scope)` 做 DAO 行级过滤。
 
 ## 依赖关系
 
-`iims_server/web` 依赖 17 个内部包，按职责分组：
+`web` 包依赖 17 个同级包：`bundle_import`、`collector`、`core`、`coreenv`、`dao`、`db_tools`、`deploy_adapters`、`deploy_ledger`、`k8s_verdict`、`llm`、`models`、`rbac`、`reporter`、`smtp_settings`、`system_mailer`、`timeseries`、`weekly_report`。被根包 `(root)` 依赖。
 
-- **数据与模型**：`models`（领域模型）、`dao`（数据访问）、`db_tools`（数据库结构对比）、`timeseries`（时序数据）。
-- **业务引擎**：`collector`（采集调度）、`reporter`（报告生成）、`weekly_report`（周报）、`k8s_verdict`（K8s 结论）。
-- **安全与配置**：`rbac`（角色与能力矩阵）、`smtp_settings` / `system_mailer`（邮件通道）、`coreenv`（环境配置）。
-- **外部集成**：`bundle_import`（配置包导入）、`deploy_adapters` / `deploy_ledger`（部署管理）、`llm`（大模型调用）。
-
-被依赖方仅 `(root)`，即 `iims_server` 顶层包。`web` 不对外暴露 DAO 或模型层接口，所有外部消费必须经过路由。
+关键依赖路径：
+- `deps.py` → `rbac`（`rbac.scope_for_user` 构造行级可见范围）、`rbac.GLOBAL_ROLE_CAPABILITIES`（导航组标题取职责中文名的权威数据源）。
+- `routes_auth.py` → `smtp_settings`（邮件通道就绪判断）、`system_mailer`（发送验证/重置链接）。
+- `routes_ai.py` → `llm`（大模型调用）、`doris_target.py`（解密口令 → core 模型，供慢 SQL 实时审计页使用）。
+- `overview.py` / `portal.py` → `dao`（只读取数，一行库都不写）。
+- `rendering.py` → Jinja2 Environment（全局过滤器注册）；`filters.py` 的 `register_filters` 在应用装配期调用。
 
 ## 改动指引
 
-**新增路由文件**：在 `iims_server/web/` 下创建 `routes_<domain>.py`，定义 `APIRouter` 实例并在 `app.py` 的 `create_app` 中 `include_router`。每个路由必须挂 `deps.require` 或 `deps.require_project` 做能力校验；写操作必须调用 `deps.check_csrf`（`/api/agent/*` 除外）。
+**新增路由文件**：在 `iims_server/web/` 下创建 `routes_<domain>.py`，在 `app.py` 的 `create_app` 中 `app.include_router` 注册。文件内部按"页面 / 写操作 / JSON API"三段分节，写操作路由必须调用 `deps.check_csrf`（`routes_agent.py` 的令牌鉴权是唯一例外）。
 
-**新增模板变量**：在 `rendering.py` 的 `render` 函数中注入，或在具体路由的上下文 dict 中添加。`user` / `csrf_token` / `capabilities` 已由 `render` 自动注入，不要重复传递。
+**新增模板变量**：在 `rendering.py` 的 `render()` 函数中注入，或在路由函数中通过 `render()` 的 `extra` 参数传入。公共上下文（`user`、`csrf_token`、`capabilities`）由 `render()` 自动从 `request.state` 注入，调用方显式传的优先。
 
-**新增 Jinja2 过滤器**：在 `filters.py` 中实现并注册到 `register_filters`；模板侧直接调用，避免在 Jinja2 里写复杂逻辑。
+**新增能力位**：在 `rbac` 包的 `GLOBAL_ROLE_CAPABILITIES` 中声明，`deps.py` 的 `require()` 函数会自动将其绑进依赖。`nav.py` 的 `visible_sections()` 按能力裁剪导航组，模板只负责遍历，不再写 `if`。
 
-**新增导航入口**：在 `nav.py` 的 `NavSection` / `NavItem` 声明表中添加条目；`visible_sections` 按能力裁剪，模板只负责遍历。
+**修改鉴权逻辑**：`deps.py` 是唯一构造 `Scope` 的地方（规格 §5.2 防线 2），路由层禁止自行拼接 `project_id` 列表。`get_scope` 是行级可见范围的唯一来源，`get_principal_scope` 是 OpenAPI Token 版的同源实现。
 
-**鉴权变更**：`deps.py` 是唯一构造 `Scope` 的地方，任何权限逻辑变更只改此文件。`get_principal` 系列函数服务于 JSON API 的双认证场景（OpenAPI Token 设计 §5），与页面路由的 `get_current_user` 互不干扰。
-
-**CSRF 策略**：会话内路由统一走 `deps.check_csrf`（不通过 → 400）；登录前/匿名页面走双提交 + 签名 cookie（`routes_auth.py` 的 `_login_csrf_token`、`routes_email.py` 的 `_confirm_page`）。`routes_agent.py` 的逐台令牌鉴权不调用 `check_csrf`，是全仓唯一例外。
-
-**404 口径**：越权与不存在必须返回字节一致的 404 页，各 `routes_*.py` 的 `_not_found` 函数渲染与 `app` 的 `PermissionError` 处理器完全相同的 HTML，不用 `HTTPException` 的 JSON 形态，避免存在性 oracle。
+**CSRF 令牌获取**：`routes_ai.py` 和 `routes_alerts.py` 的 JSON API 写路由使用 `X-CSRF-Token` 头优先、body 字段兜底的口径，两者都缺 → 400。页面路由的 CSRF 由 `deps.check_csrf` 统一校验，不通过 → 400。

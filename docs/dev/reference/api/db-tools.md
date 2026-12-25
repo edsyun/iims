@@ -1,49 +1,51 @@
 # db-tools — 数据库工具箱与慢 SQL 分析
 
 > 代码参考文档 · 依据 `api/db-tools` 的源码与迁移机械抽取
-> 生成方式：graphify 结构抽取 + 本地 oMLX `Qwen3.6-35B-A3B-4bit` 撰写（2026-12-02）
+> 生成方式：graphify 结构抽取 + 本地 oMLX `Qwen4-35B-A3B-4bit` 撰写（2026-12-25）
 > 维护：源码变更后重跑 `python3 scripts/docsgen/gen.py <组名>`；事实以代码为准，叙述部分需人工复核
 
 ## 覆盖范围
 
 | 文件 | 主要页面/接口 | 用途 |
-| :--- | :--- | :--- |
-| `iims_server/web/routes_db_tools.py` | `/projects/{project_id}/db-tools` | 数据库结构对比工具路由，提供只读视图与已保存脚本列表。 |
-| `iims_server/web/routes_slow_sql.py` | `/projects/{project_id}/slow-sql` | 慢 SQL 监控路由，提供项目级汇总、单实例历史明细及实时审计功能。 |
+|---|---|---|
+| `iims_server/web/routes_db_tools.py` | `/projects/{project_id}/db-tools`、`/projects/{project_id}/db-tools/databases`、`/projects/{project_id}/db-tools/compare`、`/projects/{project_id}/db-tools/scripts`、`/projects/{project_id}/db-tools/scripts/{filename}` | 数据库结构对比工具：表单提交、库下拉 JSON、执行对比（只读）、变更脚本落盘与下载 |
+| `iims_server/web/routes_slow_sql.py` | `/projects/{project_id}/slow-sql`、`/projects/{project_id}/slow-sql.json`、`/projects/{project_id}/slow-sql/report`、`/projects/{project_id}/slow-sql/ai-status`、`/projects/{project_id}/slow-sql/ai-advice`、`/projects/{project_id}/slow-sql/audit`、`/projects/{project_id}/slow-sql/audit.json`、`/projects/{project_id}/slow-sql/{instance_id}.json`、`/projects/{project_id}/slow-sql/{instance_id}` | 慢 SQL 监控：项目级汇总、单实例历史明细、实时审计（Doris `__internal_schema.audit_log`）、专项报告导出、AI 建议读取 |
 
 ## 鉴权与状态码
 
-- `db_tools_page` 与 `db_tools_databases` 依赖 `VIEW_REPORTS` 权限。
-- `db_tools_compare` 执行对比并渲染，属于**只读**操作，无副作用。
-- `db_tools_save_script` 依赖 `EDIT_PROJECT` 权限，且必须通过 CSRF 验证。
-- `db_tools_download_script` 依赖 `VIEW_REPORTS` 权限。
-- `slow_sql_page`、`slow_sql_json`、`slow_sql_special_report`、`slow_sql_ai_status`、`slow_sql_ai_advice`、`slow_sql_audit_page`、`slow_sql_audit_json`、`slow_sql_detail_json`、`slow_sql_detail_page` 均属于只读 GET 请求，具体鉴权依赖需结合项目配置核实，但 `slow_sql_ai_advice` 明确说明未配置或无数据时返回空列表，不报错。
+- **db-tools 页面与 JSON 接口**（`db_tools_page`、`db_tools_databases`、`db_tools_compare`、`db_tools_download_script`）均需 `VIEW_REPORTS` 权限。
+- **保存变更脚本**（`POST /projects/{project_id}/db-tools/scripts`）需 `EDIT_PROJECT` 权限 + CSRF 校验。
+- **slow-sql 全部接口**均为 GET 只读，无写操作，不涉及 CSRF。
+- 对比操作（`db_tools_compare`）为**只读**，无副作用，但会写一条 `compare_db_schema` 审计记录。
+- AI 建议接口（`ai-status`、`ai-advice`）在未配置或无数据时均返回空列表，不报错（即不返回 404 或 500）。
 
 ## 典型流程
 
-1.  **数据库工具箱**：
-    -   访问 `/projects/{project_id}/db-tools` 加载对比页，包含表单与已保存脚本列表。
-    -   若携带实例参数，页面通过 `db_tools_databases` 接口填充库下拉列表；若无 JS，则通过 GET 回退机制获取数据。
-    -   执行对比操作调用 `db_tools_compare`，该接口仅渲染结果并写入 `compare_db_schema` 审计记录，不执行任何变更。
-    -   保存变更脚本通过 `db_tools_save_script` 将内容落盘至 `reports/<slug>/` 目录。
-    -   下载已保存脚本通过 `db_tools_download_script` 提供文件下载。
+### 数据库结构对比
 
-2.  **慢 SQL 监控**：
-    -   **历史采集通道**：访问 `/projects/{project_id}/slow-sql` 或 `slow_sql_json`，数据源自 SQLite `slow_sql_history` 表。系统按巡检轮次落库，每轮展示 Top N 结果，跨轮使用窗口增量统计。支持“实例”与“时间范围”两个筛选器。
-    -   **实时审计通道**：访问 `/projects/{project_id}/slow-sql/audit` 或 `slow_sql_audit_json`，数据源自 Doris `__internal_schema.audit_log`。系统实时捕获当前时刻窗口内所有 `query_time >= 阈值` 的语句。
-    -   **专项报告**：通过 `slow_sql_special_report` 导出项目级慢 SQL 专项报告，生成自包含 HTML，支持离线打开或转发。
-    -   **AI 建议**：通过 `slow_sql_ai_status` 获取 AI 建议配置状态（不含凭据）；通过 `slow_sql_ai_advice` 读取已生成的 AI 建议（只读 GET，无数据时返回空列表）。
-    -   **单实例明细**：通过 `slow_sql_detail_page` 或 `slow_sql_detail_json` 查看特定 `{instance_id}` 的历史明细。
+1. 访问 `/projects/{project_id}/db-tools`，页面渲染表单 + 已保存脚本列表；若 URL 携带实例参数，库下拉自动填充。
+2. 前端 `onchange` 调用 `/projects/{project_id}/db-tools/databases` 获取库列表 JSON；无 JS 时走页面自身的 GET 回退。
+3. 提交对比请求至 `/projects/{project_id}/db-tools/compare`，服务端执行只读对比并渲染结果，同时写入 `compare_db_schema` 审计。
+4. 如需保存变更脚本，`POST /projects/{project_id}/db-tools/scripts`（需 `EDIT_PROJECT` + CSRF），脚本落盘到 `reports/<slug>/` 目录。
+5. 已保存脚本可通过 `/projects/{project_id}/db-tools/scripts/{filename}` 下载。
+
+### 慢 SQL 监控
+
+1. 访问 `/projects/{project_id}/slow-sql` 进入项目级汇总页面，支持「实例」与「时间范围」两个筛选器；数据源为 SQLite `slow_sql_history`，按巡检轮次落库，每轮 Top N，跨轮用窗口增量。
+2. 点击某实例进入 `/projects/{project_id}/slow-sql/{instance_id}` 查看单实例历史明细；对应 JSON 接口为 `/projects/{project_id}/slow-sql/{instance_id}.json`。
+3. 切换到「实时审计」页签，访问 `/projects/{project_id}/slow-sql/audit`，数据源为 Doris `__internal_schema.audit_log`，展示当前时刻窗口内全部 `query_time >= 阈值` 的语句；JSON 接口为 `/projects/{project_id}/slow-sql/audit.json`。
+4. 导出专项报告：`/projects/{project_id}/slow-sql/report`，生成自包含 HTML，可离线打开或转发。
+5. AI 建议：`/projects/{project_id}/slow-sql/ai-status` 查看配置状态（不含任何凭据）；`/projects/{project_id}/slow-sql/ai-advice` 读取已生成的建议内容。
 
 ## 注意事项
 
--   **权限与 CSRF**：`db_tools_save_script` 必须同时满足 `EDIT_PROJECT` 权限并通过 CSRF 验证，否则无法保存脚本。
--   **只读约束**：`db_tools_compare` 严格限制为只读操作，不执行任何数据库变更，仅生成审计记录 `compare_db_schema`。
--   **数据源差异**：慢 SQL 的历史采集与实时审计使用完全不同的数据源（SQLite `slow_sql_history` 与 Doris `__internal_schema.audit_log`），页面通过页签区分，不可混用。
--   **参数命名**：路由路径中的项目标识必须严格使用 `project_id`，实例标识使用 `instance_id`，不可替换或省略。
--   **空值处理**：`slow_sql_ai_advice` 在 AI 未配置或无生成数据时，必须返回空列表，严禁抛出错误。
--   **模板与回退**：`db_tools_databases` 接口不仅服务于前端 `onchange` 事件，还作为无 JS 环境下的 GET 回退数据源，需保证 HTML 页面与 JSON 接口的一致性。
--   **审计记录**：所有数据库结构对比操作均会写入 `compare_db_schema` 审计日志，用于追溯变更历史。
+- **参数名逐字为 `project_id`**，所有路由路径中的占位符均为 `{project_id}`，不可使用 `project_id` 以外的变体。
+- **db-tools 对比操作只读**：`db_tools_compare` 不执行任何变更，仅对比并渲染结果；但会写入审计记录，因此并非完全无副作用。
+- **变更脚本落盘路径**为 `reports/<slug>/`，`<slug>` 由服务端根据项目标识生成，用户不可自定义目录名。
+- **库下拉 JSON 接口**（`db_tools_databases`）同时服务于 JS `onchange` 回调和无 JS 回退场景，两种模式共用同一 GET 端点。
+- **慢 SQL 两条通道数据源不同**：历史采集读 SQLite `slow_sql_history`（按巡检轮次落库），实时审计读 Doris `__internal_schema.audit_log`（当前时刻窗口），页面以页签分开，不可混淆。
+- **AI 建议接口**在未配置或无数据时返回空列表而非错误码，调用方需自行判断空列表含义，不可依赖 404 区分"未配置"与"无数据"。
+- **专项报告**为自包含 HTML，不依赖外部资源，可直接离线打开或转发。
 
 ## 路由清单（机械抽取）
 
@@ -72,3 +74,4 @@
 | GET | `/projects/{project_id}/slow-sql/audit.json` | `slow_sql_audit_json` | — | 实时审计 JSON（与页面同一套状态判定，便于脚本/告警取数）。 |
 | GET | `/projects/{project_id}/slow-sql/{instance_id}.json` | `slow_sql_detail_json` | — | 单实例历史明细 JSON API。 |
 | GET | `/projects/{project_id}/slow-sql/{instance_id}` | `slow_sql_detail_page` | — | 单实例历史明细页面。 |
+
