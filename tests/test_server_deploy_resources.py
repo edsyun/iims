@@ -1,4 +1,4 @@
-"""0052 统一部署资源(线下 VM / 线上云资源)的离线验收。
+"""0052 统一部署资源(云服务 / IDC 两类一张统一表)的离线验收。
 
 覆盖:台账 CRUD 与 ext_json 类别收口、查重与外链校验、需求单资源冻结与
 快照哈希(含旧单兼容:无资源行时载荷逐字节不变)、删除引用保护、
@@ -334,19 +334,21 @@ def web_env(server_app, server_conn, server_project, ledger_env):
     }
 
 
-def test_order_new_page_renders_both_resource_tables(web_env):
-    """新建页:两类资源表渲染,含截图关键列与空态外的真实行。"""
+def test_order_new_page_renders_unified_resource_table(web_env):
+    """新建页:云服务 / IDC 合并为一张统一表,类别列区分,行内全列集。"""
     client = _login_client(web_env["app"], "resource_admin")
     page = client.get(f"{web_env['base']}/orders/new")
     assert page.status_code == 200
     text = page.text
     for expected in (
-        "线下 · VM 虚拟机资源", "线上 · 云资源", "web-node1", "192.0.2.11",
+        "云服务", "IDC", "web-node1", "192.0.2.11",
         "vsphere-cluster-1", "192.0.2.101", "datastore-1",
         "CVM服务器高配", "M6.2XLARGE64", "包年包月购买", "必选", "可用区A",
         'name="resource_ids"',
     ):
         assert expected in text, expected
+    # 统一单表:两类行的勾选框同属一张表(不再拆两个子表)
+    assert text.count('name="resource_ids"') == 2
     assert "部署目标清单" in text  # 既有巡检资产目标选择保持不变
 
 

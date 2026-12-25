@@ -26,8 +26,8 @@ ENVIRONMENT_KINDS = {
     "dev": "开发", "test": "测试", "staging": "预发", "prod": "生产", "dr": "容灾", "other": "其他",
 }
 
-#: 统一部署资源的两大类别(0052):线下 VM 虚拟机 / 线上云资源。
-RESOURCE_CLASSES = {"onprem_vm": "线下 VM 虚拟机", "cloud": "线上云资源"}
+#: 统一部署资源的两大类别(0052):IDC 机房资源 / 云服务——同一张统一表,仅以类别区分。
+RESOURCE_CLASSES = {"onprem_vm": "IDC", "cloud": "云服务"}
 
 #: 资源类型的展示名;未知 kind 原样展示,枚举只为台账下拉与表格显示收口。
 RESOURCE_KINDS = {
