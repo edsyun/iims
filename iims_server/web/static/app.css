@@ -2119,3 +2119,17 @@ details.fold > .fold-body { margin-top: 16px; }
 }
 .deploy-actions .check { margin-right: auto; }
 [data-theme="dark"] .deploy-stage-form .deploy-freeze { background: var(--panel-2); }
+
+.deploy-stage-form .filter-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px 16px; max-width: 1080px;
+}
+.deploy-stage-form .filter-grid .field { margin-bottom: 0; }
+.deploy-stage-form .def-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 14px 16px;
+  max-width: 1080px;
+}
+.deploy-stage-form .def-grid .field { margin-bottom: 0; }
+.deploy-stage-form .def-grid details,
+.deploy-stage-form .def-grid .deploy-actions { grid-column: 1 / -1; margin-bottom: 0; }
+@media (max-width: 960px) { .deploy-stage-form .def-grid { grid-template-columns: 1fr; } }

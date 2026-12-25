@@ -8,5 +8,40 @@
 {{ project_nav(project.slug, project.name, context_path, request.url.path, project.enabled_modules) }}
 {{ deploy_tabs(base, 'templates', true) }}
 {% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
-<section class="card">{% include "_deploy_template_fields.html" %}</section>
+<section class="card deploy-stage-form">
+  <form method="post" action="{{ base }}/templates{% if template_id %}/{{ template_id }}/update{% endif %}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
+    <section class="deploy-stage">
+      <div class="deploy-stage-head">
+        <span class="deploy-stage-no">1</span>
+        <h2>基本信息</h2>
+        <span class="deploy-stage-cap">编辑部署模板：挂载应用与执行器类型</span>
+      </div>
+      <div class="filter-grid">
+        {% include "_deploy_template_fields_basic.html" %}
+      </div>
+    </section>
+    <section class="deploy-stage">
+      <div class="deploy-stage-head">
+        <span class="deploy-stage-no">2</span>
+        <h2>执行器与参数</h2>
+        <span class="deploy-stage-cap">JSON 定义走白名单校验：占位符、类型、路径与凭据特征会被拒绝</span>
+      </div>
+      <div class="def-grid">
+        {% include "_deploy_template_fields_definition.html" %}
+      </div>
+    </section>
+    <section class="deploy-stage">
+      <div class="deploy-stage-head">
+        <span class="deploy-stage-no">3</span>
+        <h2>保存确认</h2>
+        <span class="deploy-stage-cap">保存前核对执行器定义与参数定义的匹配口径</span>
+      </div>
+      <div class="deploy-actions">
+        <button type="submit" class="btn primary">保存</button>
+        {% if template_id %}<a class="btn" href="{{ base }}/templates">返回列表</a>{% endif %}
+      </div>
+    </section>
+  </form>
+</section>
 {% endblock %}
