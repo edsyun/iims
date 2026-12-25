@@ -216,8 +216,7 @@ def _new_order_page(request, scope, conn, project_id, *, error="", values=None):
         environments={row["id"]: row["name"] for row in records["environments"]},
         asset_names={row["id"]: row["name"] for row in ledger["rows"]},
         asset_types=cmdb_ledger.TYPE_LABELS, artifact_kinds=ARTIFACT_KINDS,
-        vm_resources=_resource_rows_with_ext([r for r in resources if r["class"] == "onprem_vm"]),
-        cloud_resources=_resource_rows_with_ext([r for r in resources if r["class"] == "cloud"]),
+        resources=_resource_rows_with_ext(resources),
         resource_kind_labels=RESOURCE_KINDS, resource_class_labels=RESOURCE_CLASSES,
     )
 

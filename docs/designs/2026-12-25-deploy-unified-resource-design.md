@@ -4,9 +4,11 @@
 
 ## 1. 背景与目标
 
-部署资源分两类:**线下 VM 虚拟机**(vSphere 节点:配置/系统盘数据盘/集群/ESXi 主机/存储池)
-与**线上云资源**(腾讯云 CVM/CLB/Polaris/TDMQ 等:规格/购买方式/数量/必选性/地域/计费)。
-系统用**一张统一资源表**纳管两类,公共属性显式列、类别专属属性 `ext_json` + 唯一校验源;
+部署资源分两类:**IDC 机房资源**(vSphere 节点:配置/系统盘数据盘/集群/ESXi 主机/存储池)
+与**云服务**(CVM/CLB/Polaris/TDMQ 等:规格/购买方式/数量/必选性/地域/计费)。
+系统用**一张统一资源表**纳管两类(存储层单一模型,仅以 `class` 区分 云服务/IDC),
+公共属性显式列、类别专属属性 `ext_json` + 唯一校验源;需求单页面同为**一张统一表**
+(类别列 + 全列集,不适用列显「—」),不再拆两个子表;
 部署需求单按「方案 C 步骤卡片流」重排,并把勾选的资源冻结进单据快照。
 
 ## 2. 数据模型(迁移 0052)
@@ -15,7 +17,7 @@
 
 公共显式列:`scope/id/class/kind/name/environment_id/ip/spec_text/apps/note/ext_json/created_by/created_at/updated_at`。
 
-- `class` CHECK 只收 `onprem_vm`(线下 VM)/ `cloud`(线上云资源);`UNIQUE(scope, name)` 同名查重。
+- `class` CHECK 只收 `onprem_vm`(IDC)/ `cloud`(云服务)(库内枚举值不变,展示名见 `RESOURCE_CLASSES`);`UNIQUE(scope, name)` 同名查重。
 - `kind` 为展示枚举(VM/CVM/CLB/资源包/配置注册中心/消息队列/云数据库/其他),未知值原样展示。
 - `ext_json` 类别专属键集合**唯一权威**是 `deploy_ledger.validate_resource_ext`:
   - `onprem_vm`:`os / system_disk / data_disk / vsphere_cluster / esxi_host / datastore`;
