@@ -1,5 +1,6 @@
 """项目部署管理页面。"""
 
+import json
 import logging
 import sqlite3
 
@@ -12,7 +13,9 @@ from ..dao import projects as projects_dao
 from ..dao import users as users_dao
 from ..dao.scope import Scope
 from ..deploy_adapters import ADAPTERS, read_deploy_json
-from ..deploy_ledger import ARTIFACT_KINDS, BUILTIN_MODELS, validate_deploy_text
+from ..deploy_ledger import (
+    ARTIFACT_KINDS, BUILTIN_MODELS, RESOURCE_CLASSES, RESOURCE_KINDS, validate_deploy_text,
+)
 from ..models import User, now_text
 from ..rbac import Capability
 from . import deps
@@ -178,6 +181,18 @@ def template_delete(
     return RedirectResponse(deps.context_url(request, f"/projects/{project_id}/deploy/templates"), status_code=303)
 
 
+def _resource_rows_with_ext(rows: list[dict]) -> list[dict]:
+    """给资源行附上解析后的 ext 视图;坏 JSON 容忍为空,不阻断页面。"""
+    view = []
+    for row in rows:
+        try:
+            ext = json.loads(row.get("ext_json") or "{}")
+        except ValueError:
+            ext = {}
+        view.append({**row, "ext": ext if isinstance(ext, dict) else {}})
+    return view
+
+
 def _new_order_page(request, scope, conn, project_id, *, error="", values=None):
     project = _project(scope, conn, project_id)
     records = {
@@ -193,6 +208,7 @@ def _new_order_page(request, scope, conn, project_id, *, error="", values=None):
             template_params[item["id"]] = read_deploy_json(saved["param_schema_json"], "参数定义")
         except (TypeError, ValueError):
             template_params[item["id"]] = []
+    resources = deploy_assets.list_entries(scope, conn, project_id, BUILTIN_MODELS["resources"])
     return render(
         request, "deploy_order_new.html", project=project, records=records, error=error, values=values or {},
         templates=templates, template_params=template_params,
@@ -200,6 +216,9 @@ def _new_order_page(request, scope, conn, project_id, *, error="", values=None):
         environments={row["id"]: row["name"] for row in records["environments"]},
         asset_names={row["id"]: row["name"] for row in ledger["rows"]},
         asset_types=cmdb_ledger.TYPE_LABELS, artifact_kinds=ARTIFACT_KINDS,
+        vm_resources=_resource_rows_with_ext([r for r in resources if r["class"] == "onprem_vm"]),
+        cloud_resources=_resource_rows_with_ext([r for r in resources if r["class"] == "cloud"]),
+        resource_kind_labels=RESOURCE_KINDS, resource_class_labels=RESOURCE_CLASSES,
     )
 
 
@@ -216,7 +235,8 @@ def order_create(
     request: Request, project_id: str, csrf_token: str = Form(""),
     title: str = Form(""), reason: str = Form(""), app_id: str = Form(""),
     environment_id: str = Form(""), template_id: str = Form(""), artifact_id: str = Form(""),
-    target_ids: list[str] | None = Form(None), params_json: str = Form("{}"), health_check: bool = Form(False),
+    target_ids: list[str] | None = Form(None), resource_ids: list[str] | None = Form(None),
+    params_json: str = Form("{}"), health_check: bool = Form(False),
     user: User = Depends(deps.get_current_user), scope: Scope = Depends(deps.get_scope),
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
@@ -224,6 +244,7 @@ def order_create(
     values = {
         "app_id": app_id, "environment_id": environment_id, "template_id": template_id,
         "artifact_id": artifact_id, "target_ids": target_ids or [], "health_check": health_check,
+        "resource_ids": resource_ids or [],
     }
     try:
         order_id = deploy_workflow.create_order(
@@ -265,8 +286,13 @@ def _order_page(request, scope, conn, project_id, order_id, user, *, error=""):
         status == "approved" and can_edit or status == "pending_approval" and (can_edit or can_run and mine)
     )
     can_execute = can_run and status == "approved" and order["run_id"] is None and spec is not None
+    order_resources = _resource_rows_with_ext(
+        deploy_orders.list_resources(scope, conn, project_id, order_id),
+    ) if spec is not None else []
     return render(
         request, "deploy_order_detail.html", project=project, order=order, spec=spec, targets=targets,
+        order_resources=order_resources,
+        resource_kind_labels=RESOURCE_KINDS, resource_class_labels=RESOURCE_CLASSES,
         status=status, status_label=deploy_workflow.ORDER_LABELS[status], error=error,
         mine=mine, can_decide=can_decide, can_cancel=can_cancel, can_run=can_run,
         can_execute=can_execute,

@@ -57,6 +57,8 @@
         <option value="{{ key }}"{% if key == values.get(field.name) %} selected{% endif %}>{{ title }}</option>
         {% endfor %}
       </select>
+      {% elif field.name == 'ext_json' %}
+      <textarea name="ext_json" rows="4" spellcheck="false" placeholder='{"os": "Ubuntu 24.04", ...}'>{{ values.get(field.name) or '{}' }}</textarea>
       {% else %}
       <input name="{{ field.name }}" maxlength="{{ field.limit }}" value="{{ values.get(field.name) or '' }}"{% if field.required %} required{% endif %}>
       {% endif %}

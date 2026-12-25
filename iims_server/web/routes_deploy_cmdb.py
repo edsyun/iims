@@ -15,7 +15,8 @@ from ..dao import deploy_assets as assets
 from ..dao import projects
 from ..dao.scope import Scope
 from ..deploy_ledger import (
-    APP_KINDS, ARTIFACT_KINDS, BUILTIN_MODELS, ENVIRONMENT_KINDS, validate_deploy_text,
+    APP_KINDS, ARTIFACT_KINDS, BUILTIN_MODELS, ENVIRONMENT_KINDS,
+    RESOURCE_CLASSES, RESOURCE_KINDS, validate_deploy_text,
 )
 from ..models import User
 from ..rbac import Capability
@@ -54,7 +55,10 @@ def _options(scope, conn, project_id, model):
     if "kind" in fields:
         options["kind"] = {
             "apps": APP_KINDS, "environments": ENVIRONMENT_KINDS, "artifacts": ARTIFACT_KINDS,
+            "resources": RESOURCE_KINDS,
         }[model.path]
+    if "class" in fields:
+        options["class"] = RESOURCE_CLASSES
     if fields & {"app_id", "parent_id"}:
         apps = assets.list_entries(scope, conn, project_id, BUILTIN_MODELS["apps"])
         if "app_id" in fields:
@@ -95,6 +99,7 @@ def _page(request, scope, conn, project_id, *, entry_id=None, values=None, error
 @router.get("/projects/{project_id}/cmdb/environments", dependencies=_VIEW)
 @router.get("/projects/{project_id}/cmdb/artifacts", dependencies=_VIEW)
 @router.get("/projects/{project_id}/cmdb/targets", dependencies=_VIEW)
+@router.get("/projects/{project_id}/cmdb/resources", dependencies=_VIEW)
 def ledger_list(
     request: Request, project_id: str,
     scope: Scope = Depends(deps.get_scope), conn: sqlite3.Connection = Depends(deps.get_conn),
@@ -106,6 +111,7 @@ def ledger_list(
 @router.get("/projects/{project_id}/cmdb/environments/{env_id}/edit", dependencies=_EDIT)
 @router.get("/projects/{project_id}/cmdb/artifacts/{artifact_id}/edit", dependencies=_EDIT)
 @router.get("/projects/{project_id}/cmdb/targets/{target_id}/edit", dependencies=_EDIT)
+@router.get("/projects/{project_id}/cmdb/resources/{resource_id}/edit", dependencies=_EDIT)
 def ledger_edit(
     request: Request, project_id: str,
     scope: Scope = Depends(deps.get_scope), conn: sqlite3.Connection = Depends(deps.get_conn),
@@ -135,10 +141,12 @@ def _safe_form_values(model, form: FormData) -> dict:
 @router.post("/projects/{project_id}/cmdb/environments", dependencies=_EDIT)
 @router.post("/projects/{project_id}/cmdb/artifacts", dependencies=_EDIT)
 @router.post("/projects/{project_id}/cmdb/targets", dependencies=_EDIT)
+@router.post("/projects/{project_id}/cmdb/resources", dependencies=_EDIT)
 @router.post("/projects/{project_id}/cmdb/apps/{app_id}/update", dependencies=_EDIT)
 @router.post("/projects/{project_id}/cmdb/environments/{env_id}/update", dependencies=_EDIT)
 @router.post("/projects/{project_id}/cmdb/artifacts/{artifact_id}/update", dependencies=_EDIT)
 @router.post("/projects/{project_id}/cmdb/targets/{target_id}/update", dependencies=_EDIT)
+@router.post("/projects/{project_id}/cmdb/resources/{resource_id}/update", dependencies=_EDIT)
 def ledger_save(
     request: Request, project_id: str, csrf_token: str = Form(""),
     form: FormData = Depends(_read_form), user: User = Depends(deps.get_current_user),
@@ -164,6 +172,7 @@ def ledger_save(
 @router.post("/projects/{project_id}/cmdb/environments/{env_id}/delete", dependencies=_EDIT)
 @router.post("/projects/{project_id}/cmdb/artifacts/{artifact_id}/delete", dependencies=_EDIT)
 @router.post("/projects/{project_id}/cmdb/targets/{target_id}/delete", dependencies=_EDIT)
+@router.post("/projects/{project_id}/cmdb/resources/{resource_id}/delete", dependencies=_EDIT)
 def ledger_delete(
     request: Request, project_id: str, csrf_token: str = Form(""),
     user: User = Depends(deps.get_current_user),

@@ -328,8 +328,11 @@ def _create_run(
                             source_spec, source_targets = deploy_workflow.frozen_snapshot(
                                 scope, conn, project_id, source_order,
                             )
+                            source_resources = deploy_orders.list_resources(
+                                scope, conn, project_id, source_order["id"],
+                            )
                             payload = deploy_workflow.canonical_payload(
-                                source_spec, source_targets,
+                                source_spec, source_targets, source_resources,
                             ).decode("utf-8")
                         except (ValueError, UnicodeDecodeError):
                             raise ValueError("上一成功部署快照无法解析，已阻止本次执行") from None

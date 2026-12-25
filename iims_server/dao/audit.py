@@ -291,6 +291,7 @@ ACTION_LABELS: dict[str, str] = {
     "change_deploy_environment": "变更部署环境",
     "change_deploy_artifact": "变更产物版本",
     "change_deploy_target": "变更部署目标",
+    "change_deploy_resource": "变更部署资源",
     "change_deploy_template": "变更部署模板",
     # v2.1 部署需求单（`deploy_workflow.py`）：提交即冻结快照；审批类动作只记
     # spec_hash 与说明是否非空，快照不一致只记固定 reason 码。

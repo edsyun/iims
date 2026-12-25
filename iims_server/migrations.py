@@ -1826,6 +1826,54 @@ END;
 """
 
 
+# 0052：统一部署资源（线下 VM 虚拟机 + 线上云资源）与需求单资源快照。
+# 公共属性（class/kind/name/环境/IP/规格/部署应用/说明）落显式列；
+# 类别专属属性（VM：OS/系统盘/数据盘/vSphere 集群/ESXi 主机/存储池；
+# 云：厂商/购买方式/数量/必选性/地域/计费说明）统一进 ext_json，
+# 键集合与取值口径由 deploy_ledger.validate_resource_ext 唯一收口。
+_M0052_UNIFIED_RESOURCES = """\
+CREATE TABLE IF NOT EXISTS deploy_resource (
+    scope          TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    id             TEXT NOT NULL,
+    class          TEXT NOT NULL CHECK(class IN ('onprem_vm','cloud')),
+    kind           TEXT NOT NULL DEFAULT '',
+    name           TEXT NOT NULL CHECK(length(trim(name)) > 0),
+    environment_id TEXT NOT NULL,
+    ip             TEXT NOT NULL DEFAULT '',
+    spec_text      TEXT NOT NULL DEFAULT '',
+    apps           TEXT NOT NULL DEFAULT '',
+    note           TEXT NOT NULL DEFAULT '',
+    ext_json       TEXT NOT NULL DEFAULT '{}',
+    created_by     TEXT NOT NULL DEFAULT '',
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL,
+    PRIMARY KEY (scope, id),
+    UNIQUE (scope, name),
+    FOREIGN KEY (scope, environment_id) REFERENCES deploy_environment(scope, id) ON DELETE NO ACTION
+);
+CREATE INDEX IF NOT EXISTS idx_deploy_resource_class ON deploy_resource(scope, class);
+
+CREATE TABLE IF NOT EXISTS deploy_order_resource (
+    scope       TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    order_id    TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    resource_id TEXT,
+    class       TEXT NOT NULL,
+    kind        TEXT NOT NULL DEFAULT '',
+    name        TEXT NOT NULL,
+    ip          TEXT NOT NULL DEFAULT '',
+    spec_text   TEXT NOT NULL DEFAULT '',
+    apps        TEXT NOT NULL DEFAULT '',
+    note        TEXT NOT NULL DEFAULT '',
+    ext_json    TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (scope, order_id, seq),
+    FOREIGN KEY (scope, order_id) REFERENCES deploy_order(scope, id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_deploy_order_resource_reference ON deploy_order_resource(scope, resource_id);
+"""
+
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
     Migration(2, "projects", _wrap(2, "projects", _M0002_PROJECTS)),
@@ -2006,6 +2054,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         _wrap(50, "rate_limit_hit", _M0050_RATE_LIMIT_HIT),
     ),
     Migration(51, "deployment", _wrap(51, "deployment", _M0051_DEPLOYMENT)),
+    Migration(
+        52,
+        "unified_deploy_resources",
+        _wrap(52, "unified_deploy_resources", _M0052_UNIFIED_RESOURCES),
+    ),
 )
 
 

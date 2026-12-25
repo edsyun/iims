@@ -14,7 +14,7 @@ from .dao import deploy_assets, deploy_orders, deploy_runs, deploy_templates, pr
 from .dao import audit as audit_dao
 from .dao.scope import Scope
 from .deploy_adapters import read_deploy_json, validate_spec
-from .deploy_ledger import BUILTIN_MODELS, validate_deploy_text
+from .deploy_ledger import BUILTIN_MODELS, RESOURCE_CLASSES, validate_deploy_text
 from .models import now_text, parse_text
 
 DEPLOY_APPROVAL_TTL_HOURS = 24
@@ -34,14 +34,25 @@ def _canonical(data) -> str:
     return json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
-def canonical_payload(spec: dict, target_rows: list[dict]) -> bytes:
+def canonical_payload(spec: dict, target_rows: list[dict], resource_rows: list[dict] | None = None) -> bytes:
+    """规格 + 冻结目标(+ 冻结资源)的规范序列化。
+
+    资源行仅在非空时进入载荷:0052 之前的需求单没有资源行,
+    这样保证旧单据的 spec_hash 校验逐字节兼容,不会批量 SNAPSHOT_MISMATCH。
+    """
     if not isinstance(spec, dict):
         raise ValueError("部署快照规格须为对象")
     ordered_targets = [
         {key: target[key] for key in deploy_orders.TARGET_FIELDS}
         for target in sorted(target_rows, key=lambda row: row["seq"])
     ]
-    return _canonical({"spec": spec, "targets": ordered_targets}).encode("utf-8")
+    payload: dict = {"spec": spec, "targets": ordered_targets}
+    if resource_rows:
+        payload["resources"] = [
+            {key: row[key] for key in deploy_orders.RESOURCE_FIELDS}
+            for row in sorted(resource_rows, key=lambda row: row["seq"])
+        ]
+    return _canonical(payload).encode("utf-8")
 
 
 def effective_status(order: dict, *, now: datetime | None = None) -> str:
@@ -60,7 +71,8 @@ def frozen_snapshot(
     try:
         spec = read_deploy_json(order["spec_json"], "部署快照")
         targets = deploy_orders.list_targets(scope, conn, project_id, order["id"])
-        calculated = hashlib.sha256(canonical_payload(spec, targets)).hexdigest()
+        resources = deploy_orders.list_resources(scope, conn, project_id, order["id"])
+        calculated = hashlib.sha256(canonical_payload(spec, targets, resources)).hexdigest()
     except (KeyError, ValueError, TypeError, RecursionError):
         raise ValueError(SNAPSHOT_MISMATCH) from None
     if calculated != order["spec_hash"]:
@@ -105,6 +117,34 @@ def _freeze_targets(scope, conn, project_id, app_id, environment_id, target_ids)
     return frozen
 
 
+def _freeze_resources(scope, conn, project_id, resource_ids):
+    """冻结需求单勾选的统一部署资源(线下 VM / 线上云资源)。
+
+    资源必须存在且属于本项目;ext_json 重新规范序列化,保证快照哈希稳定。
+    """
+    if not resource_ids:
+        return []
+    if len(set(resource_ids)) != len(resource_ids):
+        raise ValueError("部署资源不能重复选择")
+    available = {
+        row["id"]: row for row in deploy_assets.list_entries(scope, conn, project_id, BUILTIN_MODELS["resources"])
+    }
+    frozen = []
+    for index, resource_id in enumerate(resource_ids):
+        resource = available.get(resource_id)
+        if resource is None:
+            raise ValueError("请选择本项目登记的部署资源")
+        ext = read_deploy_json(resource["ext_json"] or "{}", "资源扩展属性")
+        frozen.append({
+            "seq": index, "resource_id": resource["id"], "class": resource["class"],
+            "kind": resource["kind"], "name": validate_deploy_text(resource["name"], "资源名称"),
+            "ip": resource["ip"], "spec_text": resource["spec_text"], "apps": resource["apps"],
+            "note": validate_deploy_text(resource["note"], "资源备注"),
+            "ext_json": _canonical(ext),
+        })
+    return frozen
+
+
 def _record_created(conn, project_id, order, spec, targets, *, user_id, ip):
     audit_dao.record_in_tx(
         conn, action="deploy_order_created", project_id=project_id, user_id=user_id, ip=ip,
@@ -117,19 +157,20 @@ def _record_created(conn, project_id, order, spec, targets, *, user_id, ip):
 
 def _create_in_tx(
     scope, conn, project_id, spec, targets, *, title, reason, health_check, user_id, ip,
-    now=None, rollback_of_run_id=None,
+    now=None, rollback_of_run_id=None, resources=(),
 ):
     moment = parse_text(now_text(now))
     order = {
         "id": uuid.uuid4().hex, "title": title, "reason": reason,
         "app_id": spec["app"]["id"], "environment_id": spec["environment"]["id"],
         "template_id": spec["template"]["id"], "artifact_id": spec["artifact"]["id"],
-        "spec_json": _canonical(spec), "spec_hash": hashlib.sha256(canonical_payload(spec, targets)).hexdigest(),
+        "spec_json": _canonical(spec),
+        "spec_hash": hashlib.sha256(canonical_payload(spec, targets, list(resources))).hexdigest(),
         "health_check": int(health_check), "requested_by": user_id, "requested_at": now_text(moment),
         "expires_at": now_text(moment + timedelta(hours=DEPLOY_APPROVAL_TTL_HOURS)),
         "rollback_of_run_id": rollback_of_run_id,
     }
-    deploy_orders.create_in_tx(scope, conn, project_id, order, targets)
+    deploy_orders.create_in_tx(scope, conn, project_id, order, targets, resources=list(resources))
     _record_created(conn, project_id, order, spec, targets, user_id=user_id, ip=ip)
     return order["id"]
 
@@ -138,7 +179,7 @@ def create_order(
     scope: Scope, conn: sqlite3.Connection, project_id: str, *,
     title: str, reason: str, app_id: str, environment_id: str, template_id: str, artifact_id: str,
     target_ids: list[str], params: dict, health_check: bool, user_id: str, ip: str = "",
-    now: datetime | None = None,
+    now: datetime | None = None, resource_ids: list[str] | None = None,
 ) -> str:
     scope.require(project_id)
     title = validate_deploy_text(title, "变更标题").strip()
@@ -170,9 +211,10 @@ def create_order(
         targets = _freeze_targets(scope, conn, project_id, app_id, environment_id, target_ids)
         if template["executor_kind"] == "ansible" and not any(row["asset_type"] == "host" for row in targets):
             raise ValueError("Ansible 需求单至少需要一个主机目标")
+        resources = _freeze_resources(scope, conn, project_id, list(resource_ids or []))
         return _create_in_tx(
             scope, conn, project_id, spec, targets, title=title, reason=reason, health_check=health_check,
-            user_id=user_id, ip=ip, now=now,
+            user_id=user_id, ip=ip, now=now, resources=resources,
         )
 
 
@@ -272,12 +314,16 @@ def change_order(
         return ""
 
 
-def _validate_rollback_snapshot(raw: str) -> tuple[dict, list[dict]]:
-    """校验回滚点完整快照，返回规范规格与按 seq 排序的目标列表。"""
+def _validate_rollback_snapshot(raw: str) -> tuple[dict, list[dict], list[dict]]:
+    """校验回滚点完整快照，返回规范规格与按 seq 排序的目标/资源列表。
+
+    resources 是 0052 之后写入的可选段;旧快照(仅 spec+targets)保持有效。
+    """
     if not isinstance(raw, str) or not raw:
         raise ValueError("该运行没有可用的回滚快照")
     payload = read_deploy_json(raw, "回滚快照")
-    if not isinstance(payload, dict) or set(payload) != {"spec", "targets"}:
+    if not isinstance(payload, dict) or not {"spec", "targets"} <= set(payload) \
+            or set(payload) - {"spec", "targets", "resources"}:
         raise ValueError("回滚快照格式无效")
     spec, raw_targets = payload["spec"], payload["targets"]
     if not isinstance(spec, dict) or not isinstance(raw_targets, list):
@@ -318,7 +364,23 @@ def _validate_rollback_snapshot(raw: str) -> tuple[dict, list[dict]]:
         row["asset_type"] == "host" for row in targets
     ):
         raise ValueError("Ansible 需求单至少需要一个主机目标")
-    return normalized, targets
+    expected_resource_fields = set(deploy_orders.RESOURCE_FIELDS)
+    resources: list[dict] = []
+    for index, item in enumerate(payload.get("resources") or []):
+        if not isinstance(item, dict) or set(item) != expected_resource_fields:
+            raise ValueError("回滚快照资源字段无效")
+        resource = dict(item)
+        if type(resource["seq"]) is not int or resource["seq"] != index:
+            raise ValueError("回滚快照资源序号不连续")
+        for key in ("resource_id", "class", "kind", "name", "ip", "spec_text", "apps", "note"):
+            resource[key] = validate_deploy_text(resource[key], "回滚快照资源字段")
+        read_deploy_json(resource["ext_json"] or "{}", "回滚快照资源扩展属性")
+        if resource["class"] not in RESOURCE_CLASSES:
+            raise ValueError("回滚快照资源类别无效")
+        if not resource["name"]:
+            raise ValueError("回滚快照资源缺少名称")
+        resources.append(resource)
+    return normalized, targets, resources
 
 
 def create_rollback_order(
@@ -335,7 +397,7 @@ def create_rollback_order(
             raise PermissionError
         if run["status"] not in ("succeeded", "failed", "interrupted"):
             raise ValueError("仅已结束的部署运行可基于回滚点新建需求单")
-        spec, targets = _validate_rollback_snapshot(run["rollback_spec_json"])
+        spec, targets, resources = _validate_rollback_snapshot(run["rollback_spec_json"])
         title = f"回滚：{run['order_title']}"[:200]
         reason = f"基于运行 #{run['id']}（需求单：{run['order_title']}）的回滚点新建需求单"[:1000]
         title = validate_deploy_text(title, "变更标题")
@@ -343,7 +405,7 @@ def create_rollback_order(
         new_order_id = _create_in_tx(
             scope, conn, project_id, spec, targets, title=title, reason=reason,
             health_check=run["order_health_check"], user_id=user_id, ip=ip,
-            now=now, rollback_of_run_id=run["id"],
+            now=now, rollback_of_run_id=run["id"], resources=resources,
         )
         audit_dao.record_in_tx(
             conn, action="deploy_rollback_requested", project_id=project_id, user_id=user_id, ip=ip,

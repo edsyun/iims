@@ -89,6 +89,33 @@
   {% else %}
   <p class="muted">该需求单未冻结部署目标。</p>
   {% endif %}
+  <h3>冻结的部署资源</h3>
+  {% if order_resources %}
+  <div class="tbl-wrap"><table class="table compact">
+    <thead><tr>
+      <th scope="col">顺序</th><th scope="col">类别</th><th scope="col">类型</th><th scope="col">名称</th>
+      <th scope="col">IP</th><th scope="col">配置规格</th><th scope="col">部署应用</th>
+      <th scope="col">说明</th><th scope="col">扩展属性</th>
+    </tr></thead>
+    <tbody>
+      {% for row in order_resources %}
+      <tr>
+        <td>{{ row.seq }}</td>
+        <td>{{ resource_class_labels.get(row.class, row.class) }}</td>
+        <td>{{ resource_kind_labels.get(row.kind, row.kind) }}</td>
+        <td>{{ row.name }}</td>
+        <td class="mono">{{ row.ip or '—' }}</td>
+        <td>{{ row.spec_text or '—' }}</td>
+        <td>{{ row.apps or '—' }}</td>
+        <td>{{ row.note or '—' }}</td>
+        <td class="mono">{% for key, value in row.ext.items() %}{{ key }}={{ value }}{% if not loop.last %}; {% endif %}{% endfor %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">该需求单未冻结部署资源。</p>
+  {% endif %}
 </section>
 {% else %}
 <section class="card">

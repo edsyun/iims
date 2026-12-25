@@ -2083,3 +2083,39 @@ details.fold > .fold-body { margin-top: 16px; }
 @media (max-width: 520px) {
   .recovery-codes { grid-template-columns: 1fr; }
 }
+
+/* ============ 部署需求单 · 步骤卡片流(方案 C,0052 统一部署资源) ============
+   只服务 deploy_order_new 页;全部新类名,不触碰既有语义类。 */
+.deploy-stage-form .deploy-freeze {
+  display: flex; gap: 10px; align-items: flex-start;
+  background: var(--panel-2); border: 1px solid var(--line-soft);
+  border-radius: 10px; padding: 10px 14px;
+  color: var(--muted); font-size: 14px; margin: 0 0 16px;
+}
+.deploy-stage-form .deploy-freeze::before {
+  content: ""; flex: none; align-self: stretch; width: 4px;
+  background: var(--navy-l); border-radius: 2px;
+}
+.deploy-stage {
+  padding: 16px 0 6px;
+}
+.deploy-stage + .deploy-stage { border-top: 1px solid var(--line-soft); margin-top: 14px; }
+.deploy-stage-head {
+  display: flex; align-items: center; gap: 10px; margin: 0 0 12px;
+}
+.deploy-stage-no {
+  flex: none; width: 24px; height: 24px; border-radius: 8px;
+  background: var(--navy); color: var(--th-text);
+  font-size: 13px; font-weight: 700;
+  display: flex; align-items: center; justify-content: center;
+}
+.deploy-stage-head h2 { margin: 0; }
+.deploy-stage-cap { color: var(--muted); font-size: 13px; }
+.deploy-stage h3 { margin: 14px 0 8px; }
+.deploy-stage .grid-form { max-width: 1080px; }
+.deploy-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+  margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line-soft);
+}
+.deploy-actions .check { margin-right: auto; }
+[data-theme="dark"] .deploy-stage-form .deploy-freeze { background: var(--panel-2); }
