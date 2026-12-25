@@ -1,140 +1,114 @@
 # 数据库表结构
 
 > 代码参考文档 · 依据 `data/schema` 的源码与迁移机械抽取
-> 生成方式：graphify 结构抽取 + 本地 oMLX `Qwen4-35B-A3B-4bit` 撰写（2026-12-24）
+> 生成方式：graphify 结构抽取 + 本地 oMLX `Qwen4-35B-A3B-4bit` 撰写（2026-12-25）
 > 维护：源码变更后重跑 `python3 scripts/docsgen/gen.py <组名>`；事实以代码为准，叙述部分需人工复核
 
 ## 概览
 
 ### 身份与授权
 
-该域覆盖用户生命周期、会话管理、多因素认证与细粒度权限控制。`user` 表存储账号主体及密码策略（`password_json`、`must_change_password`、`failed_attempts`、`locked_until`、`mfa_failed_attempts`、`mfa_lock`），`session` 表维护有状态登录会话并绑定 CSRF 令牌。`role` 表定义角色编码与排序权重，`membership` 表将用户与项目绑定并赋予 `role_code`。`user_global_role` 表提供跨项目的全局角色授予。MFA 体系由 `mfa_bind_permit`（绑定授权凭证）、`mfa_challenge`（认证挑战会话）、`mfa_recovery_code`（恢复码哈希）、`user_mfa_factor`（TOTP 因子状态与加密密钥）四张表协作完成。`approval_request` 表承载 RBAC 分离审批流程。`api_token` 表支持用户级 API 令牌签发与撤销。`user_email_token` 表管理邮箱验证令牌。
+该域覆盖用户生命周期、会话管理、多因素认证与细粒度权限控制。`user` 表存储账号主体及密码哈希、MFA 状态、登录失败计数与锁定策略；`session` 表维护服务端会话及 CSRF 令牌；`role` 与 `user_global_role` 实现全局角色分配；`membership` 表将用户绑定到具体项目并赋予 `role_code`；`mfa_bind_permit`、`mfa_challenge`、`mfa_recovery_code`、`user_mfa_factor` 四张表共同构成 MFA 绑定—挑战—恢复的完整流程；`approval_request` 表承载敏感操作（如角色变更、MFA 重置）的审批流；`api_token` 表支持基于 Token 的程序化访问；`user_email_token` 与 `system_smtp` 分别处理邮箱验证令牌与系统级 SMTP 发信配置；`rate_limit_hit` 记录限流命中情况。
 
 ### 项目与资产
 
-该域管理巡检项目、被监控目标及 CMDB 资产。`project` 表是顶层组织单元，包含调度配置（`schedule_enabled`、`schedule_time`、`schedule_last_run_at` 等）。`db_instance` 表登记数据库实例的连接信息（`host`、`port`、`database`、`timeout_seconds`）。`http_target` 表登记 HTTP 探活目标（`url`、`expected_status`、`skip_verify`）。`host_assets` 表以 `scope` + `ip` 为主键管理主机资产清单。`host_credential` 与 `host_credential_override` 分别提供全局凭据和按 IP 覆盖的凭据。`cmdb_asset` 表记录资产类型、归属部门与关键性等级，`cmdb_relation` 表通过 `from_id` / `to_id` 表达资产间的拓扑关系。
+该域管理巡检项目、被纳管的目标实例及 CMDB 资产。`project` 表是顶层组织单元，通过 `slug` 唯一标识，并持有定时调度参数（`schedule_enabled`、`schedule_time` 等）；`db_instance` 表登记数据库实例的连接信息；`http_target` 表登记 HTTP 探活目标；`host_assets` 表以 `(scope, ip)` 为主键维护主机资产清单；`host_credential` 与 `host_credential_override` 分别存储全局凭据和针对特定 IP 的覆盖凭据；`cmdb_asset` 与 `cmdb_relation` 构成通用 CMDB 资产及资产间拓扑关系。
 
 ### 巡检结果
 
-该域存储巡检执行记录与逐项检查结果。`inspection_run` 表记录每次巡检的触发方式、状态、进度（`progress_done` / `progress_total`）及报告路径。`item_result` 表记录每条巡检项的判定结果（`verdict`）与耗时（`elapsed_ms`），通过 `run_id` 关联到所属巡检批次。`log_error_snapshot` 表按 `run_id` 归档日志错误快照，包含 `error_count`、`warn_count`、`error_rate` 等统计。`ops_todo` 表将巡检发现转化为待办事项，通过 `first_run_id` / `last_run_id` 关联巡检批次。
+该域记录巡检执行过程与产出。`inspection_run` 表是一次巡检运行的主记录，包含触发方式、进度、状态与报告路径；`item_result` 表存储单次运行中每个检查项的判定结果（`verdict`、`detail_json`）；`slow_sql_history` 表归档慢 SQL 采集数据；`log_error_snapshot` 表记录日志错误快照；`system_health` 表以键值形式存储系统健康指标。
 
 ### 指标与告警
 
-该域采集中间件与主机的运行时指标并驱动告警。`host_metrics` 表以 `scope` + `ip` + `metric` 三元组存储主机指标时序。`metric_timeseries` 表按 `project_id` + `scope` + `scope_id` + `metric_name` 维度存储通用指标时序。`alert_rules` 表定义告警阈值规则（`metric`、`threshold`、`level`），`alert_records` 表记录告警触发与通知状态（`notified`、`notify_channel`、`suppressed`、`suppress_reason`）。`slow_sql_history` 表记录慢 SQL 摘要（`sql_digest`、`avg_ms`、`max_ms`、`rows_examined`、`rows_sent`）。`system_health` 表以键值形式存储系统健康指标。`log_api_daily` 表按日统计 API 调用量与错误率（`call_cnt`、`avg_ms`、`p95_ms`、`err_cnt`）。`rate_limit_hit` 表记录限流命中事件。
+该域负责指标采集、阈值规则与告警通知。`host_metrics` 表按 `(scope, ip, metric)` 维度存储采集值；`metric_timeseries` 表以 `(project_id, scope, scope_id, metric_name)` 为维度记录时序指标；`alert_rules` 表定义阈值规则（`metric`、`threshold`、`level`）；`alert_records` 表记录告警触发与通知状态，包含抑制（`suppressed`、`suppress_reason`）逻辑。
 
 ### 中间件
 
-该域覆盖 Flink CDC、RocketMQ、Kubernetes 三类中间件的集群管理、凭据、指标与巡检。Flink CDC 体系包含 `flink_link`（集群注册与连接信息）、`flink_link_credential`（认证凭据）、`flink_check`（巡检结果，含 `verdict`、`severity`、`metrics_json` 等）、`flink_metrics`（指标快照）与 `zk_metrics`（ZooKeeper 指标）。RocketMQ 体系包含 `rocketmq_cluster`（集群注册，含 `broker_groups`、`core_topics`、`expected_broker_groups` 等）、`rocketmq_cluster_credential`（凭据）、`rocketmq_check`（巡检结果）与 `rocketmq_metrics`（指标快照）。Kubernetes 体系包含 `k8s_cluster`（集群注册，含 `base_url`、`auth_mode`、`prometheus_service` 等）、`k8s_cluster_credential`（凭据）、`k8s_entry_service`（入口服务）、`k8s_expect_empty`（预期空集群基线）、`k8s_check`（巡检结果，含 `hits_json`、`fail_keys_fingerprint` 等）与 `k8s_metrics`（指标快照）。
+该域覆盖 Flink CDC、RocketMQ、Kubernetes 三类中间件的集群注册、凭据管理、指标采集与巡检。Flink 侧包含 `flink_link`（链路定义）、`flink_link_credential`（链路凭据）、`flink_check`（巡检结果）、`flink_metrics`（指标快照）、`zk_metrics`（ZooKeeper 指标）；RocketMQ 侧包含 `rocketmq_cluster`（集群定义）、`rocketmq_cluster_credential`（集群凭据）、`rocketmq_check`（巡检结果）、`rocketmq_metrics`（指标快照）；Kubernetes 侧包含 `k8s_cluster`（集群定义）、`k8s_cluster_credential`（集群凭据）、`k8s_entry_service`（入口服务）、`k8s_expect_empty`（预期空列表）、`k8s_check`（巡检结果）、`k8s_metrics`（指标快照）。
 
 ### 日志与统计
 
-`log_error_snapshot` 表按 `instance_uuid` + `gen_day` 维度归档日志错误统计。`log_api_daily` 表按 `scope` + `gen_day` + `instance_id` + `api` 维度记录每日 API 调用量、平均耗时、P95 耗时与错误计数。`sync_check_run` 表记录数据同步对账批次的执行状态，`sync_check_table_result` 表记录逐表对账结果（`source_rows`、`target_rows`、`row_diff`、`checksum_match` 等），`sync_pair` 表定义对账配对（源端与目标端连接信息及表清单 `tables_json`）。
+该域用于 API 调用统计与数据同步对账。`log_api_daily` 表按 `(scope, gen_day, instance_id, api)` 维度记录每日调用量、平均耗时、P95 耗时与错误计数；`sync_check_run` 表记录同步对账运行主状态；`sync_check_table_result` 表存储每张表的行数对比与校验和比对结果；`sync_pair` 表定义同步配对关系及目标端连接信息。
 
-### 部署
+### 部署与资源
 
-该域管理应用发布的全生命周期。`deploy_app` 表定义应用（`kind`、`owner`、`department`），`deploy_artifact` 表登记构建产物（`version`、`digest`），`deploy_environment` 表定义部署环境。`deploy_template` 表存储部署模板（`definition_json`、`param_schema_json`），`deploy_target` 表定义目标资产。`deploy_order` 表为部署工单主体，`deploy_order_target` 表展开工单的目标资产清单。`deploy_run` 表记录每次部署执行（`status`、`exit_code`、`executor_kind`），`deploy_run_log` 表记录部署日志流，`deploy_run_health` 表记录部署后健康验证结果。
+该域管理应用部署的全链路。`deploy_app` 表定义应用；`deploy_artifact` 表登记构建产物；`deploy_environment` 表定义部署环境；`deploy_template` 表存储部署模板（`definition_json`、`param_schema_json`）；`deploy_order` 表为部署工单；`deploy_order_target` 与 `deploy_order_resource` 分别记录工单的目标资产与资源快照；`deploy_target` 表维护应用—环境—资产的绑定关系；`deploy_run` 表记录每次部署执行的状态与日志；`deploy_run_log` 表存储部署输出日志流；`deploy_run_health` 表记录部署后健康验证结果。
 
 ### 大模型
 
-该域管理 LLM 提供方接入、模型配置及 AI 辅助运维能力。`llm_provider` 表存储供应商配置（`api_format`、`base_url`、`api_key_enc`），`llm_model` 表存储模型声明（`context_window`、`max_output_tokens`、`capabilities`、`reasoning_levels`）。`ai_interpretation` 表存储 AI 解读结果（`kind`、`ref_key`、`content`、`reason`），`ai_slow_sql_advice` 表存储慢 SQL AI 顾问建议，`ai_slow_sql_diagnosis` 表存储慢 SQL AI 诊断结果。`alert_slow_sql_snapshot` 表将告警 ID 与 AI 诊断条目关联。
+该域管理 LLM 接入配置与 AI 辅助巡检结果。`llm_provider` 表定义模型供应商（`base_url`、`api_key_enc`）；`llm_model` 表注册具体模型及其上下文窗口、输出上限、推理级别等能力参数；`ai_interpretation` 表存储 AI 解读正文；`ai_slow_sql_advice` 表存储 AI 针对慢 SQL 的优化建议；`ai_slow_sql_diagnosis` 表存储 AI 对慢 SQL 的诊断结论；`alert_slow_sql_snapshot` 表存储告警触达时的慢 SQL 快照条目。
+
+### 运维待办
+
+`ops_todo` 表记录运维待办事项，通过 `source_kind` 与 `source_key` 关联到巡检或告警来源，`claimed_by` 与 `resolved_by` 跟踪认领与解决状态。
 
 ## 关键关系
 
-### 用户—项目—角色
+### 项目维度
 
-`user.id` 是全局用户主体。`membership` 表通过 `user_id` + `project_id` 多对多关联用户与项目，并附带 `role_code` 字段指定角色。`user_global_role` 表通过 `user_id` + `role_code` 授予跨项目全局角色。`role` 表以 `code` 为主键定义角色规则，`membership.role_code` 与 `user_global_role.role_code` 均引用该编码。
+`project` 是顶层组织单元，其 `slug` 被 `inspection_run.project_slug` 引用以关联巡检运行。`membership` 表通过 `project_id` 将用户与项目绑定，`role_code` 字段引用 `role.code` 确定用户在该项目中的权限级别。`metric_timeseries`、`slow_sql_history`、`ops_todo` 均持有 `project_id` 列以归属到具体项目。
 
-### 项目—巡检
+### 用户维度
 
-`project.slug` 是巡检分组的业务键。`inspection_run.project_slug` 引用 `project.slug`，每次巡检批次挂在项目下。`inspection_run.id` 被 `item_result.run_id` 引用，形成"批次→逐项结果"的父子关系。`ops_todo` 表通过 `project_id` 关联项目，通过 `first_run_id` / `last_run_id` 关联巡检批次。
+`user.id` 是身份主键，被 `session.user_id`、`membership.user_id`、`api_token.user_id`、`approval_request.target_user_id`、`approval_request.requested_by`、`user_global_role.user_id`、`mfa_bind_permit.user_id`、`mfa_challenge.user_id`、`mfa_recovery_code.user_id`、`user_mfa_factor.user_id`、`user_email_token.user_id` 等多张表引用。`user_global_role` 通过 `role_code` 关联 `role.code` 实现全局角色分配。
 
-### 项目—数据库实例
+### 数据库实例维度
 
-`db_instance.project_id` 引用 `project` 表，将数据库实例归属到具体项目。`slow_sql_history.project_id` 与 `slow_sql_history.instance_id` 分别关联项目与实例。`metric_timeseries.project_id` 关联项目，`scope` + `scope_id` 定位具体实例。
+`db_instance.id` 被 `slow_sql_history.instance_id`、`ai_slow_sql_advice.instance_id`、`ai_slow_sql_diagnosis.instance_id`、`log_api_daily.instance_id` 引用。`db_instance.project_id` 将实例归属到具体项目。`flink_link.db_instance_id` 将 Flink 链路关联到数据库实例。
 
-### 项目—HTTP 目标
+### 巡检运行维度
 
-`http_target.project_id` 引用 `project` 表，将 HTTP 探活目标归属到具体项目。
+`inspection_run.id` 作为 `item_result.run_id` 的外键，形成运行—结果的一主多从关系。`inspection_run.project_slug` 关联 `project.slug` 以定位项目。`slow_sql_history.run_id`、`log_error_snapshot.run_id` 均引用 `inspection_run.id` 记录巡检来源。`flink_check.run_id`、`rocketmq_check.run_id`、`k8s_check.run_id` 分别引用 `inspection_run.id` 中间件巡检结果。
 
-### 主机资产—凭据—采集
+### 资产与中间件集群维度
 
-`host_assets` 以 `scope` + `ip` 为主键。`host_credential` 以 `scope` 为主键提供全局凭据。`host_credential_override` 以 `scope` + `ip` 为主键按 IP 覆盖全局凭据。`host_metrics` 以 `scope` + `ip` + `metric` 为维度存储指标。`host_agent` 以 `scope` + `ip` 为主键，`token_hash` 存储 Agent 注册令牌哈希。
+`host_assets` 以 `(scope, ip)` 为主键。`host_credential` 以 `scope` 为前缀存储全局凭据；`host_credential_override` 以 `(scope, ip)` 为前缀存储针对特定 IP 的覆盖凭据，形成"全局—覆盖"的两级凭据优先级。`flink_link.id` 与 `flink_check`、`flink_metrics`、`flink_link_credential` 通过 `link_id` 关联。`rocketmq_cluster.id` 与 `rocketmq_check`、`rocketmq_metrics`、`rocketmq_cluster_credential` 通过 `cluster_id` 关联。`k8s_cluster.id` 与 `k8s_check`、`k8s_metrics`、`k8s_cluster_credential` 通过 `cluster_id` 关联。
 
-### 中间件巡检
+### 同步对账维度
 
-Flink CDC：`flink_link` 以 `scope` + `id` 为主键。`flink_link_credential` 通过 `scope` + `link_id` 关联。`flink_check` 通过 `scope` + `link_id` + `run_id` 关联集群与巡检批次。`flink_metrics` 通过 `scope` + `link_id` 关联。`zk_metrics` 通过 `scope` + `node_id` 关联 ZooKeeper 节点。
+`sync_pair.id` 被 `sync_check_run.pair_id` 引用。`sync_check_run.id` 被 `sync_check_table_result.run_id` 引用，形成运行—结果的一主多从关系。
 
-RocketMQ：`rocketmq_cluster` 以 `scope` + `id` 为主键。`rocketmq_cluster_credential` 通过 `scope` + `cluster_id` 关联。`rocketmq_check` 通过 `scope` + `cluster_id` + `run_id` 关联。`rocketmq_metrics` 通过 `scope` + `cluster_id` 关联。
+### 部署与资源维度
 
-Kubernetes：`k8s_cluster` 以 `scope` + `id` 为主键。`k8s_cluster_credential` 通过 `scope` + `cluster_id` 关联。`k8s_entry_service` 与 `k8s_expect_empty` 通过 `scope` + `cluster_id` 关联。`k8s_check` 通过 `scope` + `cluster_id` + `run_id` 关联。`k8s_metrics` 通过 `scope` + `cluster_id` 关联。
+`deploy_app.id` 被 `deploy_artifact.app_id`、`deploy_target.app_id`、`deploy_order.app_id`、`deploy_run.app_id` 引用。`deploy_environment.id` 被 `deploy_target.environment_id`、`deploy_order.environment_id`、`deploy_run.environment_id` 引用。`deploy_order.id` 被 `deploy_order_target.order_id`、`deploy_run.order_id` 引用。`deploy_run.id` 被 `deploy_run_health.run_id`、`deploy_run_log.run_id` 引用。`deploy_resource.id` 被 `deploy_order_resource.resource_id` 引用。
 
-### 告警
+### AI 分析维度
 
-`alert_rules` 以 `scope` + `metric` + `threshold` 定义规则。`alert_records` 通过 `scope` + `ip` + `metric` 关联规则与触发事件，`notified` 与 `notify_channel` 记录通知状态。
+`ai_interpretation` 以 `(scope, kind, ref_key)` 维度存储 AI 解读结果，`ref_key` 可能指向 `inspection_run.id` 或 `alert_records.id`。`ai_slow_sql_advice` 以 `(scope, run_id, instance_id, sql_digest)` 维度存储 AI 优化建议。`ai_slow_sql_diagnosis` 以 `(scope, instance_id, sql_digest)` 维度存储 AI 诊断结论。`alert_slow_sql_snapshot` 以 `alert_id` 引用告警记录。
 
-### 数据同步对账
+### 指标时序维度
 
-`sync_pair` 以 `scope` + `id` 为主键。`sync_check_run` 通过 `scope` + `pair_id` 关联对账配对本。`sync_check_table_result` 通过 `scope` + `run_id` 关联批次，`table_name` 标识具体表。
-
-### 部署
-
-`deploy_app` 以 `scope` + `id` 为主键。`deploy_artifact` 通过 `scope` + `app_id` 关联应用。`deploy_environment` 以 `scope` + `id` 为主键。`deploy_template` 通过 `scope` + `app_id` 关联应用。`deploy_target` 通过 `scope` + `app_id` + `environment_id` 关联。`deploy_order` 通过 `app_id` + `environment_id` 关联。`deploy_order_target` 通过 `scope` + `order_id` 关联工单。`deploy_run` 通过 `scope` + `order_id` + `app_id` + `environment_id` 关联工单。`deploy_run_log` 通过 `scope` + `run_id` 关联部署执行。`deploy_run_health` 通过 `scope` + `run_id` 关联部署执行与健康验证。
-
-### 大模型
-
-`llm_provider` 以 `id` 为主键。`llm_model` 通过 `provider_id` 关联供应商。`ai_interpretation` 通过 `scope` + `kind` + `ref_key` 标记AI解释来源。`ai_slow_sql_advice` 通过 `scope` + `run_id` + `instance_id` + `sql_digest` 关联巡检批次与实例。`ai_slow_sql_diagnosis` 通过 `scope` + `instance_id` + `sql_digest` 关联实例。`alert_slow_sql_snapshot` 通过 `alert_id` 关联告警记录。
-
-### 审批
-
-`approval_request` 通过 `target_user_id` 关联被审批用户，`requested_by` 关联发起用户，`decided_by` 关联决策用户。
-
-### 会话与令牌
-
-`session.user_id` 关联 `user.id`，`csrf_token` 用于跨站请求防护。`api_token.user_id` 关联 `user.id`，`token_hash` 存储 API 令牌哈希。`user_email_token` 通过 `user_id` 关联用户。
-
-### MFA
-
-`mfa_bind_permit`、`mfa_challenge`、`mfa_recovery_code`、`user_mfa_factor` 均通过 `user_id` 关联 `user.id`。
+`metric_timeseries` 以 `(project_id, scope, scope_id, metric_name)` 为复合维度，`scope_id` 可能指向 `db_instance.id`、`host_assets.ip` 或 `flink_link.id` 等，取决于 `scope` 列的值。`host_metrics` 以 `(scope, ip, metric)` 为复合维度。
 
 ## 改动指引
 
-### 新增巡检项类型
+### 新增巡检项
 
-1. 在 `inspection_run` 的 `kind` 字段中新增枚举值。
-2. 在 `item_result` 中新增对应 `kind` 的记录，`detail_json` 存储巡检项特有的结果结构。
-3. 若巡检项依赖新的凭据，在 `host_credential` 或 `host_credential_override` 中新增凭据记录。
+在 `item_result` 表所在巡检域新增检查项时，需确认 `inspection_run` 的 `kind` 列枚举值是否需要扩展；`item_result.kind` 与 `item_result.verdict` 的取值范围需同步更新。若该巡检项涉及中间件集群，需在对应集群表（`flink_link`、`rocketmq_cluster`、`k8s_cluster`）中新增记录并在 `inspection_run` 中关联。
 
-### 新增中间件集群
+### 调整指标采集
 
-1. 在对应的集群注册表（`flink_link` / `rocketmq_cluster` / `k8s_cluster`）中新增记录，`scope` 字段标识项目范围。
-2. 在对应的凭据表中新增认证信息。
-3. 在对应的指标表（`flink_metrics` / `rocketmq_metrics` / `k8s_metrics`）中写入采集数据。
-4. 在对应的巡检结果表（`flink_check` / `rocketmq_check` / `k8s_check`）中记录巡检判定。
+修改 `host_metrics` 或 `metric_timeseries` 的采集逻辑时，需同步更新 `alert_rules` 中的 `metric` 阈值规则，以及 `alert_records` 的 `metric` 字段取值范围。`metric_timeseries` 的 `(scope, scope_id)` 复合维度需确保 `scope_id` 与被采集实体的主键一致。
 
-### 新增 LLM 供应商或模型
+### 新增中间件集群类型
 
-1. 在 `llm_provider` 表中新增供应商记录，`api_key_enc` 字段存储加密后的 API 密钥。
-2. 在 `llm_model` 表中新增模型记录，通过 `provider_id` 关联供应商，`capabilities` 字段声明模型能力。
-3. 在 `ai_interpretation`、`ai_slow_sql_advice`、`ai_slow_sql_diagnosis` 中按需引用新模型。
+参照 Flink/RocketMQ/K8S 的三表模式（集群定义表 + 集群凭据表 + 巡检结果表 + 指标快照表）新增集群类型。集群定义表需包含 `scope`、`id`、`name`、`enabled` 等基础列；凭据表需包含 `scope`、`cluster_id`（或 `link_id`）及加密凭据列；巡检结果表需包含 `run_id`、`verdict`、`severity`、`metrics_json` 等列。
 
-### 新增部署环境或目标
+### 变更凭据存储策略
 
-1. 在 `deploy_environment` 表中新增环境记录。
-2. 在 `deploy_target` 表中新增目标资产，通过 `app_id` + `environment_id` 关联。
-3. 在 `deploy_template` 表中新增部署模板，`definition_json` 定义部署步骤，`param_schema_json` 定义参数校验规则。
+`host_credential` 与 `host_credential_override` 采用"全局—覆盖"两级优先级。`host_credential` 以 `scope` 为前缀存储全局凭据；`host_credential_override` 以 `(scope, ip)` 为前缀存储覆盖凭据。`db_instance`、`flink_link_credential`、`rocketmq_cluster_credential`、`k8s_cluster_credential` 均使用 `_enc` 后缀标识加密凭据列，变更时需同步更新解密逻辑。
 
-### 字段变更注意事项
+### 扩展 LLM 模型配置
 
-- `project.slug` 是 `inspection_run.project_slug` 的外键引用，变更 `slug` 需同步更新所有巡检批次记录。
-- `db_instance.project_id` 关联 `project` 表，删除项目前需先解除实例关联。
-- `membership.role_code` 引用 `role.code`，变更角色编码需同步更新所有 `membership` 记录。
-- `alert_rules` 的 `scope` + `metric` + `threshold` 组合是规则的唯一标识，变更需评估告警记录的兼容性。
-- `sync_pair.tables_json` 存储表清单 JSON，对账逻辑依赖该字段，结构变更需同步修改对账引擎。
-- `deploy_order.spec_json` 与 `deploy_run.rollback_spec_json` 均依赖 `deploy_template.definition_json` 的结构，模板变更需同步修改部署执行逻辑。
+`llm_provider` 表新增供应商后，`llm_model` 表通过 `provider_id` 关联。`llm_model` 的 `input_kinds`、`capabilities`、`reasoning_levels` 等列控制 AI 能力的边界，`ai_interpretation`、`ai_slow_sql_advice`、`ai_slow_sql_diagnosis` 的 `model` 列引用 `llm_model.id`（或 `llm_model.model_id`）确定使用的模型。
+
+### 新增部署环境
+
+`deploy_environment` 表需新增记录后，`deploy_target` 表绑定应用—环境—资产关系；`deploy_order` 与 `deploy_run` 通过 `environment_id` 关联到具体环境。`deploy_order_resource` 的 `resource_id` 引用 `deploy_resource`，需确保资源类型（`class`、`kind`）与部署场景匹配。
 
 ## 表清单（机械抽取）
 
-共 70 张业务表（不含 `schema_version`）：以内存库跑完 `MIGRATIONS` 后的最终形状为准，`alert_rules_new` / `slow_sql_history_v16` 这类重建中间表已随 `RENAME` 合并。
+共 72 张业务表（不含 `schema_version`）：以内存库跑完 `MIGRATIONS` 后的最终形状为准，`alert_rules_new` / `slow_sql_history_v16` 这类重建中间表已随 `RENAME` 合并。
 
 | 表 | 引入迁移 | 列数 | 主要列 |
 | --- | --- | --- | --- |
@@ -155,7 +129,9 @@ Kubernetes：`k8s_cluster` 以 `scope` + `id` 为主键。`k8s_cluster_credentia
 | `deploy_artifact` | M0051:DEPLOYMENT | 11 | `scope`, `id`, `app_id`, `version`, `kind`, `reference` … |
 | `deploy_environment` | M0051:DEPLOYMENT | 7 | `scope`, `id`, `name`, `kind`, `note`, `created_at` … |
 | `deploy_order` | M0051:DEPLOYMENT | 24 | `scope`, `id`, `title`, `reason`, `status`, `app_id` … |
+| `deploy_order_resource` | M0052:UNIFIED_RESOURCES | 12 | `scope`, `order_id`, `seq`, `resource_id`, `class`, `kind` … |
 | `deploy_order_target` | M0051:DEPLOYMENT | 10 | `scope`, `order_id`, `seq`, `target_id`, `asset_id`, `asset_type` … |
+| `deploy_resource` | M0052:UNIFIED_RESOURCES | 14 | `scope`, `id`, `class`, `kind`, `name`, `environment_id` … |
 | `deploy_run` | M0051:DEPLOYMENT | 18 | `id`, `scope`, `order_id`, `app_id`, `environment_id`, `status` … |
 | `deploy_run_health` | M0051:DEPLOYMENT | 9 | `scope`, `run_id`, `asset_type`, `asset_key`, `status`, `verdict` … |
 | `deploy_run_log` | M0051:DEPLOYMENT | 6 | `scope`, `run_id`, `seq`, `stream`, `line`, `created_at` |
@@ -471,6 +447,23 @@ Kubernetes：`k8s_cluster` 以 `scope` + `id` 为主键。`k8s_cluster_credentia
 | `created_at` | TEXT |
 | `updated_at` | TEXT |
 
+#### `deploy_order_resource`
+
+| 列 | 类型 |
+| --- | --- |
+| `scope` | TEXT |
+| `order_id` | TEXT |
+| `seq` | INTEGER |
+| `resource_id` | TEXT |
+| `class` | TEXT |
+| `kind` | TEXT |
+| `name` | TEXT |
+| `ip` | TEXT |
+| `spec_text` | TEXT |
+| `apps` | TEXT |
+| `note` | TEXT |
+| `ext_json` | TEXT |
+
 #### `deploy_order_target`
 
 | 列 | 类型 |
@@ -485,6 +478,25 @@ Kubernetes：`k8s_cluster` 以 `scope` + `id` 为主键。`k8s_cluster_credentia
 | `asset_name` | TEXT |
 | `role` | TEXT |
 | `note` | TEXT |
+
+#### `deploy_resource`
+
+| 列 | 类型 |
+| --- | --- |
+| `scope` | TEXT |
+| `id` | TEXT |
+| `class` | TEXT |
+| `kind` | TEXT |
+| `name` | TEXT |
+| `environment_id` | TEXT |
+| `ip` | TEXT |
+| `spec_text` | TEXT |
+| `apps` | TEXT |
+| `note` | TEXT |
+| `ext_json` | TEXT |
+| `created_by` | TEXT |
+| `created_at` | TEXT |
+| `updated_at` | TEXT |
 
 #### `deploy_run`
 
@@ -1292,3 +1304,4 @@ Kubernetes：`k8s_cluster` 以 `scope` + `id` 为主键。`k8s_cluster_credentia
 | `node_id` | TEXT |
 | `collected_at` | TEXT |
 | `metrics_json` | TEXT |
+

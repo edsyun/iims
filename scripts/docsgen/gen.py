@@ -23,8 +23,11 @@ MODEL = "Qwen4-35B-A3B-4bit"
 
 SYSTEM = (
     "你是 IIMS（智能巡检系统）服务端的资深架构师。IIMS 是 FastAPI + SQLite + Jinja2 服务端渲染的运维巡检平台。"
-    "你在为它写中文技术参考文档。铁律：只使用用户消息里给出的事实材料中的文件名、函数名、路由、表名和数字；"
-    "材料里没有的，写「[需核实: 具体项]」，绝不编造。不要写空话套话，每句话都要携带信息。"
+    "你在为它写中文技术参考文档。铁律：只使用用户消息里给出的事实材料中的文件名、函数名、路由、表名和数字，绝不编造。"
+    "路由路径必须逐字复制机械抽取清单给出的完整路径（含 /projects/{project_id} 等前缀），"
+    "不得缩写、不得改写、不得杜撰清单之外的路由或符号；"
+    "没把握的内容直接不写，不要留「[需核实: …]」或任何占位标记（后续校验会把占位与清单外路径当失败）。"
+    "不要写空话套话，每句话都要携带信息。"
     "输出纯 Markdown 正文，不要 ``` 包裹整篇，不要一级标题，不要开场白。"
 )
 
@@ -46,15 +49,21 @@ API_GROUPS = {
     },
     "alerts-ai": {
         "scope": "告警规则与告警记录、告警页面、大模型 AI 解读、运维待办、数据同步核对、表统计",
+        "extra": "ops_todo 路由只有列表（GET /projects/{project_id}/todos）、认领（…/todos/{todo_id}/claim）、"
+                 "办结（…/todos/{todo_id}/resolve）、批量归档（…/todos/batch-archive），没有详情页，不要写 todos/{todo_id} 的 GET；"
+                 "dao 层没有 replace_day 符号，不要提及。",
         "files": ["routes_alerts.py", "routes_alert_pages.py", "routes_ai.py", "routes_ops_todo.py",
                   "routes_sync_check.py", "routes_table_stats.py", "routes_api_stats.py"],
     },
     "middleware": {
         "scope": "Flink CDC、RocketMQ、K8s 三类中间件巡检页面与接口",
+        "extra": "叙述中提到任何路由时必须写完整路径（含 /projects/{project_id}/ 前缀），不要出现缺前缀写法。",
         "files": ["routes_flink.py", "routes_rocketmq.py", "routes_k8s.py"],
     },
     "db-tools": {
         "scope": "数据库工具箱与慢 SQL 分析",
+        "extra": "叙述中提到任何路由时必须写完整路径，以 /projects/{project_id}/ 开头"
+                 "（例如 /projects/{project_id}/slow-sql/ai-advice），不要出现缺前缀的 /slow-sql/... 写法。",
         "files": ["routes_db_tools.py", "routes_slow_sql.py"],
     },
     "deploy-cmdb": {
@@ -255,20 +264,23 @@ def facts_for(spec: dict) -> str:
 
 def ask_for(spec: dict) -> str:
     kind = spec["kind"]
+    extra_note = f"\n【本组特别约束】\n{spec['extra']}" if spec.get("extra") else ""
     if kind == "module":
         return (f"为 `iims_server/{spec['pkg']}` 写模块文档，小节标题逐字使用：\n"
                 "## 职责\n## 对外接口\n## 关键约束\n## 依赖关系\n## 改动指引\n\n"
                 "不要写「关键文件」小节——正文末尾会机械追加完整文件表，你的内容不要与它重复。\n"
                 "「对外接口」只列其他包真正会调用的公开函数/类（不带下划线前缀），最多 12 条，名字必须出现在材料里；"
                 "不要逐个罗列私有辅助函数。\n"
-                "「关键约束」只写材料能支撑的边界，3-6 条。")
+                "「关键约束」只写材料能支撑的边界，3-6 条。"
+                + extra_note)
     if kind == "api":
         return (f"写接口参考文档，覆盖：{spec['scope']}。小节标题逐字使用：\n"
                 "## 覆盖范围\n## 鉴权与状态码\n## 典型流程\n## 注意事项\n\n"
                 "「覆盖范围」用表格：文件 | 主要页面/接口 | 用途（文件必须来自材料）。\n"
                 "不要写路由清单——正文末尾会机械追加完整路由表，你的内容不要与它重复。\n"
                 "「鉴权与状态码」只写材料里出现的 require_* 依赖、CSRF/303/404 等明确出现过的口径。\n"
-                "「注意事项」写这组页面真实存在的硬约束（例如模板转义、参数名逐字 project_id、无存在性 oracle），必须有材料依据。")
+                "「注意事项」写这组页面真实存在的硬约束（例如模板转义、参数名逐字 project_id、无存在性 oracle），必须有材料依据。"
+                + extra_note)
     if kind == "data":
         if spec["mode"] == "schema":
             return ("写数据库表结构文档。小节标题逐字使用：\n## 概览\n## 关键关系\n## 改动指引\n\n"

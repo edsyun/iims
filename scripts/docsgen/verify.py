@@ -49,7 +49,7 @@ def norm_route(path: str) -> str:
     return re.sub(r"\{[^}]*\}", "{x}", path)
 
 
-def check_file(md: Path, facts: dict, files: set[str], symbols: dict) -> list[str]:
+def check_file(md: Path, facts: dict, files: set[str], symbols: dict, sources_text: str = "") -> list[str]:
     text = md.read_text(encoding="utf-8")
     issues = []
 
@@ -70,13 +70,22 @@ def check_file(md: Path, facts: dict, files: set[str], symbols: dict) -> list[st
         mod, name = ".".join(parts[:-1]), parts[-1]
         key = mod if mod in symbols else f"iims_server.{mod}"
         if key in symbols and name not in symbols[key] and f"{key}.{name}" not in symbols:
-            issues.append(f"未知符号: {sym}")
+            # 包限定名（如 dao.replace_day）按包内子模块联合解析：
+            # 子包任意模块真有这个名字，就不算编造（包 __init__ 常以 from-import 再输出）。
+            in_submod = any(
+                k.startswith(f"{key}.") and name in names for k, names in symbols.items()
+            )
+            if not in_submod:
+                issues.append(f"未知符号: {sym}")
 
-    # 3. 路由是否存在（跳过通配与省略号示例）
+    # 3. 路由是否存在（跳过通配与省略号示例；逐字出现在源码里的路径是引用常量，
+    #    例如 k8s_prom 的 Prometheus 代理路径——不是对 IIMS 路由的声明）
     cands = {norm_route(r["path"]) for r in facts["routes"]}
     for m in re.finditer(r"`(/(?:projects|admin|api|alerts|k8s|flink|rocketmq|cmdb|logs|slow-sql|llm|governance|bundle)[^`\s]*)`", text):
         path = m.group(1)
         if any(t in path for t in ("*", "…", "...")) or path.rstrip("/") in ("/apis", "/api"):
+            continue
+        if path in sources_text:
             continue
         n = norm_route(path)
         if n not in cands and n.rstrip("/") not in {c.rstrip("/") for c in cands}:
@@ -96,9 +105,12 @@ def main() -> int:
     files = {str(p.relative_to(ROOT)) for p in (ROOT / "iims_server").rglob("*.py")}
     symbols = load_symbols()
     docs = sorted(DOCS.rglob("*.md"))
+    sources_text = "".join(
+        (ROOT / f).read_text(encoding="utf-8", errors="replace") for f in sorted(files)
+    )
     bad = []
     for md in docs:
-        issues = check_file(md, facts, files, symbols)
+        issues = check_file(md, facts, files, symbols, sources_text)
         if issues:
             bad.append((md.relative_to(ROOT), sorted(set(issues))))
     print(f"docs={len(docs)} 有问题={len(bad)}")

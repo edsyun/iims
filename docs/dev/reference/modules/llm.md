@@ -1,12 +1,17 @@
 # llm — 大模型解读
 
 > 代码参考文档 · 依据 `llm` 的源码与迁移机械抽取
-> 生成方式：graphify 结构抽取 + 本地 oMLX `Qwen3.6-35B-A3B-4bit` 撰写（2026-12-02）
+> 生成方式：graphify 结构抽取 + 本地 oMLX `Qwen4-35B-A3B-4bit` 撰写（2026-12-25）
 > 维护：源码变更后重跑 `python3 scripts/docsgen/gen.py <组名>`；事实以代码为准，叙述部分需人工复核
 
 ## 职责
 
-`iims_server/llm` 模块负责 AI 慢 SQL 优化建议与深度诊断的生成，是 IIMS 中唯一的 LLM HTTP 出口层。模块通过 `llm_gateway` 统一处理所有对外模型调用，严禁本包内置 HTTP 客户端或直连业务数据库。核心职责包括：将已格式化的慢 SQL 文本转化为模型输入、在出网前执行多规则脱敏（手机号/身份证/IP/口令等）、调用模型并严格校验 JSON 输出结构，最终将结果幂等落库。模块分为“建议生成”（`client.py`）与“深度诊断”（`diagnosis.py`）两条独立路径，前者侧重基础优化建议，后者消费 `slow_sql_diagnostics` 提供的 EXPLAIN/DDL/索引证据，输出包含 `explain_findings` 与 `data_scale` 的复杂结构。所有生成逻辑由 `generator.py` 中的 `generate_for_run` 统一编排，确保巡检线程不受异常阻塞。
+`iims_server/llm` 是慢 SQL AI 建议与深度诊断的提示词构造、脱敏、模型调用编排及输出校验模块。包内分两条独立链路：
+
+1. **AI 建议**（`client.py` + `generator.py`）：从已落库的 `item_result.detail_json` 取慢 SQL 文本，脱敏后调模型生成建议，幂等落库。
+2. **AI 深度诊断**（`diagnosis.py`）：消费 `slow_sql_diagnostics` 代查的 EXPLAIN / DDL / 索引 / 数据规模证据，输出含 `explain_findings`、`data_scale` 字段的结构化诊断结果。
+
+两条链路的提示词版本独立，变更互不影响。所有 HTTP 出口统一走 `llm_gateway`，本包不自带 HTTP 客户端。
 
 ## 关键文件（机械抽取）
 
@@ -20,44 +25,43 @@
 | `iims_server/llm/diagnosis.py` | 291 | 慢 SQL 告警「AI 深度诊断」：提示词构造 / 输出校验 / 输入哈希（2026-11-22）。  |
 | `iims_server/llm/generator.py` | 223 | C 形态编排：巡检轮次 → 取慢 SQL → 脱敏 → 调模型 → 校验 → 幂等落库。  |
 
+
 ## 对外接口
 
-以下接口供 `web` 及 `(root)` 其他包调用，均无下划线前缀：
-
-1. `iims_server.llm.client.LlmError`：模型调用或校验失败时抛出的异常类，调用方捕获后执行降级逻辑。
-2. `iims_server.llm.client.redact(text)`：出网前脱敏函数，替换手机号、身份证、内网 IP 及引号内常量字面量，无副作用。
-3. `iims_server.llm.client.build_prompt(summary_text)`：将汇总行文本拼接为分析提示词（基于附录 A 紧凑版）。
-4. `iims_server.llm.client.validate_advice(json_output)`：校验模型输出是否为合规 JSON 数组，且 digest 属于本次输入。
-5. `iims_server.llm.client.generate_advice(summary_text)`：调用模型生成建议并校验，失败抛 `LlmError`。
-6. `iims_server.llm.config.ai_advice_enabled()`：C 形态总闸，仅当值为 "1/true/yes/on" 时开启，其余一律关闭。
-7. `iims_server.llm.config.ai_advice_top_n()`：单次生成最大喂入的慢 SQL 条数，与 `SLOW_SQL_ATTRIBUTION_TOP_N` 对齐。
-8. `iims_server.llm.config.ai_advice_status()`：返回诊断/运维页展示的配置状态，不含敏感 key。
-9. `iims_server.llm.diagnosis.prompt_version()`：返回当前诊断提示词版本（留痕用，测试可 monkeypatch）。
-10. `iims_server.llm.diagnosis.prompt_digest(sql_text)`：生成出网语句的关联键 digest，内部已执行脱敏。
-11. `iims_server.llm.diagnosis.diagnosis_input_hash(...)`：计算输入摘要（语句字段+证据摘要+版本），作为缓存键语义核心。
-12. `iims_server.llm.diagnosis.build_diagnosis_prompt(evidence_data)`：组装包含 EXPLAIN/DDL 证据的深度诊断提示词。
-13. `iims_server.llm.diagnosis.validate_diagnosis(json_output)`：校验输出为 JSON 数组，包含五分类闭集及截断字段。
-14. `iims_server.llm.generator.GenerationOutcome`：一次生成的结构化结果类，便于单测断言。
-15. `iims_server.llm.generator.generate_for_run(run_id)`：C 形态编排入口，遍历巡检轮次慢 SQL，执行脱敏、调用、校验及幂等落库。
+| 公开函数/类 | 所在文件 | 说明 |
+|---|---|---|
+| `LlmError` | `client.py` | 模型调用/校验失败异常；调用方捕获后降级，不外抛到巡检线程 |
+| `redact` | `client.py` | 出网前脱敏：替换手机号/身份证/内网 IP/口令类赋值/引号内常量字面量；无副作用，可重复调用 |
+| `build_prompt` | `client.py` | 把汇总行文本拼成分析提示词（紧凑版） |
+| `validate_advice` | `client.py` | 校验模型输出：必须是 JSON 数组、元素结构合规、digest 属于本次输入 |
+| `generate_advice` | `client.py` | 调用模型生成建议并校验；失败抛 `LlmError`，调用方负责降级 |
+| `ai_advice_enabled` | `config.py` | C 形态总闸，按调用时读；仅 `"1/true/yes/on"` 开启，其余一律关 |
+| `ai_advice_top_n` | `config.py` | 单次生成最多喂几条慢 SQL（展示条数，与 `SLOW_SQL_ATTRIBUTION_TOP_N` 对齐） |
+| `ai_advice_status` | `config.py` | 给诊断/运维页看的配置状态，不含 key |
+| `GenerationOutcome` | `generator.py` | 一次生成的结构化结果，便于单测断言 |
+| `generate_for_run` | `generator.py` | 为一轮巡检的所有慢 SQL 生成 AI 建议；任何失败返回结构化结果、不外抛 |
+| `build_diagnosis_prompt` | `diagnosis.py` | 组诊断提示词（提示词文档附录 A 的实现形态） |
+| `validate_diagnosis` | `diagnosis.py` | 校验模型输出：JSON 数组、digest 归属、五分类闭集、字段截断 |
 
 ## 关键约束
 
-1. **网络出口唯一性**：所有 LLM 请求必须且只能通过 `llm_gateway` 发出，本包不得包含任何 HTTP 客户端实现。
-2. **数据隔离红线**：所有生成函数（`generate_advice`, `generate_for_run` 等）仅处理已落库的文本数据（如 `item_result.detail_json`），严禁在生成过程中连接业务数据库或读取凭据。
-3. **异常不穿透**：`generator.py` 中的 `generate_for_run` 采用 fire-and-forget 模式，任何模型调用或校验失败必须返回结构化结果（`GenerationOutcome`）并记录日志，绝不允许向巡检线程抛出异常影响 `verdict`。
-4. **脱敏前置性**：所有出网数据（包括 `prompt_digest` 生成的关联键）必须在调用模型前经过 `redact()` 处理，覆盖手机号、身份证、Token 及内网 IP。
-5. **配置开关机制**：`ai_advice_enabled()` 为运行时动态读取的总闸，默认关闭（D10 拍板），仅识别 "1/true/yes/on" 开启指令，空值视为关闭。
-6. **输入哈希幂等性**：`diagnosis_input_hash` 与 `_input_hash` 基于语句字段、证据摘要及提示词版本计算，任一要素变化即触发重算，确保缓存键语义准确。
+1. **HTTP 出口唯一**：全仓 LLM HTTP 出口只走 `llm_gateway`，本包不自带 HTTP 客户端；`iims_server.core` 绝不 import 本包。
+2. **只传文本，不连业务库**：入参是已格式化的慢 SQL 汇总文本，函数签名里没有 connection / cursor；`generator.py` 输入只来自 `item_result.detail_json`，不读凭据。
+3. **脱敏前置于出网**：`redact()` 在发送前替换手机号/身份证/内网 IP/口令类赋值/引号内常量字面量，所有出网文本必须经脱敏处理。
+4. **失败静默降级**：`generate_for_run` 任何失败都返回结构化结果、不外抛异常；巡检 `verdict` 在函数运行前已确定，绝不受影响。
+5. **AI 建议默认关闭**：`IIMS_AI_ADVICE_ENABLED` 总闸默认关闭，仅 `"1/true/yes/on"` 开启。
+6. **缓存键语义**：`diagnosis.py` 的 `diagnosis_input_hash` 与 `generator.py` 的 `_input_hash` 均以 digest + 参与字段为输入摘要，任一变化即重算。
 
 ## 依赖关系
 
-模块 `iims_server.llm` 直接依赖 `dao` 与 `slow_sql_diagnostics`，用于获取慢 SQL 数据及诊断证据（EXPLAIN/DDL）。模块被 `(root)` 包及 `web` 包依赖，其中 `web` 通过配置装配点 `llm_settings.resolve_config` 获取 Provider 配置（页面优先，`IIMS_LLM_*` 五变量为 Env 兜底）。模块内部通过 `llm_gateway` 与外部 LLM 服务交互，严禁 `iims_server.core` 直接 Import 本包以维持分层隔离。
+- **上游依赖**：`dao`（数据访问层，用于幂等落库）、`slow_sql_diagnostics`（代查 EXPLAIN / DDL / 索引 / 数据规模证据，供 `diagnosis.py` 消费）。
+- **被依赖**：`(root)` 包与 `web` 包调用本模块的公开函数/类。
+- **供应商配置装配**：provider 配置统一走 `llm_settings.resolve_config`（页面优先、env 兜底；`IIMS_LLM_*` 五变量是 env 兜底路径）。
 
 ## 改动指引
 
-1. **新增 Provider 支持**：若需支持新模型，仅在 `llm_gateway` 中扩展适配逻辑，严禁在 `llm` 包内新增 HTTP 客户端或连接池代码。
-2. **调整脱敏规则**：修改 `client.py` 中的 `redact()` 函数，确保正则表达式覆盖新的敏感字段（如新的 Token 格式），并同步更新 `diagnosis.py` 中所有调用 `redact()` 的地方。
-3. **提示词版本迭代**：修改 `diagnosis.py` 中的 `build_diagnosis_prompt` 或 `client.py` 中的 `build_prompt` 时，必须同步更新 `prompt_version()` 返回值，以触发缓存失效及日志留痕。
-4. **配置项变更**：新增环境变量需同步更新 `config.py` 中的 `resolve_config` 逻辑及 `IIMS_LLM_*` 相关常量，并确保 `ai_advice_status()` 能正确反映新配置状态。
-5. **输出 Schema 扩展**：若需增加诊断字段（如 `explain_findings` 的子结构），需同步修改 `validate_diagnosis()` 的校验逻辑，确保 JSON 解析与字段截断规则一致。
-
+- **新增脱敏规则**：修改 `client.py` 中的 `redact` 函数；该函数无副作用、可重复调用，改动后需确认 `diagnosis.py` 中 `_evidence_lines` 的调用路径同样覆盖新规则。
+- **调整提示词**：建议链路与诊断链路的提示词版本独立——建议链路改 `client.py` 的 `build_prompt`，诊断链路改 `diagnosis.py` 的 `build_diagnosis_prompt`；两边变更互不影响。
+- **修改输出校验逻辑**：建议链路改 `validate_advice`，诊断链路改 `validate_diagnosis`；两者均要求模型输出为 JSON 数组且 digest 属于本次输入。
+- **调整配置闸门**：`config.py` 中 `ai_advice_enabled` 控制总闸，`ai_advice_top_n` 控制单次生成条数；`ai_advice_status` 仅展示配置状态，不含 key。
+- **缓存策略变更**：`_input_hash`（`generator.py`）与 `diagnosis_input_hash`（`diagnosis.py`）是缓存键的语义核心，任一字段变化即触发重算。

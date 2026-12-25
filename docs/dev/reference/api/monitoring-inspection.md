@@ -1,46 +1,114 @@
 # monitoring-inspection — 监控总览/表单/视图/报告、巡检执行、运行日志、NGX 日志看板
 
 > 代码参考文档 · 依据 `api/monitoring-inspection` 的源码与迁移机械抽取
-> 生成方式：graphify 结构抽取 + 本地 oMLX `Qwen3.6-35B-A3B-4bit` 撰写（2026-12-02）
+> 生成方式：graphify 结构抽取 + 本地 oMLX `Qwen4-35B-A3B-4bit` 撰写（2026-12-25）
 > 维护：源码变更后重跑 `python3 scripts/docsgen/gen.py <组名>`；事实以代码为准，叙述部分需人工复核
+
+# 监控总览/表单/视图/报告、巡检执行、运行日志、NGX 日志看板 — 接口参考
 
 ## 覆盖范围
 
 | 文件 | 主要页面/接口 | 用途 |
-| :--- | :--- | :--- |
-| `iims_server/web/routes_monitoring.py` | 监控列表页、对比页、新建主机页、创建主机 | 页面渲染（GET 表单 + POST 重定向） |
-| `iims_server/web/routes_monitoring_forms.py` | 主机增删改、凭据管理、采集触发、定时任务 | 所有写操作（POST 路由） |
-| `iims_server/web/routes_monitoring_views.py` | 主机巡检页面 + JSON API | 路径落在项目作用域下的页面与数据接口 |
-| `iims_server/web/routes_monitoring_reports.py` | 主机列表/详情 API、监控报告导出/预览、周报表导出/预览 | 报告路由与 JSON API 集中处理 |
-| `iims_server/web/routes_inspection.py` | 巡检轮次路由（S3） | 启动/停止/详情/状态轮询/报告下载 |
-| `iims_server/web/routes_logs.py` | 日志监控页面 + 实时数据 JSON | 项目级日志监控与实时查询 |
-| `iims_server/web/routes_ngx.py` | 入口看板页面 + 看板数据 JSON | OpenResty 访问日志统计与并发监控 |
+|---|---|---|
+| `iims_server/web/routes_monitoring.py` | 监控列表页、对比页、新建主机页、创建主机 | 渲染页面（GET 表单 + POST 重定向） |
+| `iims_server/web/routes_monitoring_forms.py` | `batch_hosts`、`import_hosts`、`update_host`、`delete_host`、`save_credential`、`manage_agent_token`、`collect_all_hosts_now`、`run_collect`、`save_schedule` | 写操作：主机增删改、凭据管理、采集触发、定时任务 |
+| `iims_server/web/routes_monitoring_views.py` | 主机巡检：页面 + JSON API | 路径全部落在 `/projects/{project_id}/monitoring…` 项目作用域下 |
+| `iims_server/web/routes_monitoring_reports.py` | `export_report`、`preview_monitoring_report`、`export_weekly_report`、`preview_weekly_report`、`list_assets_api`、`get_asset_api`、`list_metrics_api`、`get_metrics_summary_api` | 报告导出/预览 + 主机资产/指标 JSON API |
+| `iims_server/web/routes_inspection.py` | 启动/停止/详情/状态轮询/报告下载 | 巡检轮次路由（S3） |
+| `iims_server/web/routes_logs.py` | `logs_page`、`logs_live` | 日志监控页面 + 实时数据 JSON |
+| `iims_server/web/routes_ngx.py` | `ngx_page`、`ngx_live` | OpenResty 访问日志的入口看板：用户访问统计/接口性能/并发监控 |
+
+---
 
 ## 鉴权与状态码
 
-- **依赖注入**：`deps.require_project` 仅从 `request.path_params["project_id"]` 提取项目 ID。若路径中缺失该占位符，该依赖直接抛出 `RuntimeError`，导致请求返回 **500**。
-- **状态码规范**：
-    - `POST /projects/{project_id}/monitoring/hosts` 校验失败返回 **200**（重渲染并回填表单）；成功返回 **303** 跳转至详情页。
-    - `POST /runs/{run_id}/stop` 若轮次已结束，返回 **409**。
-    - `GET /projects/{project_id}/monitoring/api/assets/{ip}` 主机不存在时返回 **404**。
-    - `GET /projects/{project_id}/monitoring/api/metrics/summary` 主机无指标时返回 **404**。
-    - `GET /runs/{run_id}` 越权或不存在时返回 **404**（由 `executor.get_run` 的 DAO 行级过滤保证）。
+### 项目作用域与 `require_project`
+
+所有 `/projects/{project_id}/…` 路由通过 `deps.require_project` 获取项目上下文。该依赖**只从** `request.path_params["project_id"]` 取值；若路径中不存在 `{project_id}` 占位符，依赖取不到键即抛 `RuntimeError`，导致 500。
+
+### 巡检轮次路由的例外
+
+`/runs/{run_id}` 路径里**没有** `project_id`，因此 `deps.require_project()` 不适用。正确顺序：先调用 `executor.get_run(run_id, scope)` 做 DAO 行级过滤（越权或不存在 → **404**），拿到行后再用 `row["project_slug"]` 判项目能力。
+
+### RBAC 能力键
+
+| 能力键 | 适用操作 |
+|---|---|
+| `VIEW_REPORTS` | 监控列表页、对比页、主机详情、报告导出/预览、周报导出/预览 |
+| `EDIT_PROJECT` | 新增/编辑/删除/导入主机、凭据管理、Agent Token 管理、采集触发、定时任务保存、周报定时邮件保存 |
+
+### 常见状态码
+
+| 状态码 | 场景 |
+|---|---|
+| **303** | 表单 POST 成功后重定向（如 `create_host` 成功 → 303 到该主机详情页） |
+| **404** | 资源不存在或越权（如 `get_asset_api` 主机不存在、`get_metrics_summary_api` 该主机无任何指标、`stop_run` 轮次不存在） |
+| **409** | 协同停止已结束的轮次（`stop_run`：路由与轮次都存在，只是状态不对） |
+| **200**（重渲染） | 表单校验失败时返回 200 并回填表单，而非 303 重定向 |
+
+---
 
 ## 典型流程
 
-- **监控总览与主机管理**：`routes_monitoring` 负责渲染 GET 请求的页面；`routes_monitoring_forms` 集中处理 `batch_hosts`、`import_hosts`、`update_host`、`delete_host` 等 POST 写操作；`routes_monitoring_reports` 提供 `list_assets_api`、`get_asset_api` 等 JSON API 及报告导出功能。
-- **巡检执行**：`routes_inspection.py` 处理 `/projects/{project_id}/inspect/*` 下的 `start_http_inspection` 与 `start_db_inspection`。轮次状态通过 `/runs/{run_id}/status.json` 轮询，最终报告由 `download_run_report` 下载或 `preview_run_report` 预览。
-- **运行日志**：`routes_logs.py` 中 `GET /projects/{project_id}/logs` 首屏不查库，仅渲染筛选器；用户点击“载入实时数据”触发 `?live=1` 调用 `logs_live`，此时才同步查询生产 Doris。
-- **NGX 日志看板**：`routes_ngx.py` 中 `ngx_page` 渲染页面，`ngx_live` 提供 XHR 数据。数据链路源自 `edge_json` 经 Vector Doris Sink 写入 `demo_db.log_ngx_access`。
+### 1. 新建主机并采集
+
+```
+1. GET  /projects/{project_id}/monitoring/hosts/new          → 渲染新增主机表单（EDIT_PROJECT）
+2. POST /projects/{project_id}/monitoring/hosts                → 校验失败 200 重渲染 + 回填；成功 303 → 主机详情页
+3. POST /projects/{project_id}/monitoring/collect-all            → 一键采集全部已启用主机
+```
+
+### 2. 巡检轮次生命周期
+
+```
+1. POST /projects/{project_id}/inspect/http                     → 启动 HTTP 巡检，返回 run_id
+2. GET  /runs/{run_id}                                            → 轮次详情页（轮询进度）
+3. GET  /runs/{run_id}/status.json                                 → 轮询用摘要
+4. POST /runs/{run_id}/stop                                        → 协同停止；已结束 → 409
+5. GET  /runs/{run_id}/report                                      → 下载落盘 HTML 报告
+6. GET  /runs/{run_id}/report/preview                               → 管理端预览页（外壳 + 沙箱 iframe）
+```
+
+### 3. 日志监控
+
+```
+1. GET  /projects/{project_id}/logs                                 → 首屏只渲染筛选器与状态说明，卡片全「—」
+2. GET  /projects/{project_id}/logs/live?live=1                      → 用户点「载入实时数据」才真正发查询
+```
+
+### 4. 报告导出
+
+```
+1. GET  /projects/{project_id}/reports                                → 巡检历史页：查询 + 分页 + 批量归档
+2. POST /projects/{project_id}/reports/archive-batch                    → 终态轮次 → archived
+3. GET  /projects/{project_id}/reports/trend                           → 最近 N 次巡检统计摘要
+4. GET  /projects/{project_id}/reports/{filename}                       → 下载某份历史报告
+5. GET  /projects/{project_id}/reports/{filename}/preview               → 管理端预览页
+```
+
+---
 
 ## 注意事项
 
-- **路径参数硬约束**：`routes_monitoring_views.py` 中所有路由必须包含 `{project_id}`。`deps.require_project` 对缺失该键的路由直接抛出 `RuntimeError`，此前裸写 `/api/monitoring/*` 导致全部路由返回 500。
-- **巡检路由权限模型**：`/runs/{run_id}` 路径中无 `project_id`，故 `deps.require_project()` 不适用。必须遵循“先查行、后判能力”顺序：通过 `executor.get_run(run_id, scope)` 获取行（越权/不存在返回 404），再基于 `row["project_slug"]` 判断项目能力。
-- **日志查询性能约束**：`iims_server/cli.py` 将 `workers=1` 写死，全站共用单进程。若首屏同步查询生产 Doris，一条耗时 1 秒的查询将阻塞全站（包括其他用户的巡检报告渲染）。因此 `GET /logs` 必须保持首屏不查库，仅在 `?live=1` 时触发查询。
-- **参数名与数据处理**：`POST /projects/{project_id}/monitoring/hosts/{ip}/edit` 中，IP 取自路径参数，表单内的 `ip=` 字段一律被忽略（IP 只读）。
-- **数据删除约束**：`delete_host` 删除主机时连带删除其全部历史指标，两者之间无外键约束（见 `host_monitor.delete_`）。
-- **模板与渲染**：`preview_weekly_report` 需在服务端将 xlsx 转换为表格，因浏览器无法原生渲染 xlsx；`preview_run_report` 与 `preview_monitoring_report` 均使用沙箱 iframe 进行管理端预览。
+1. **`project_id` 必须出现在路径中。** `deps.require_project` 只从 `request.path_params["project_id"]` 取值，缺失即 500。`routes_monitoring_views.py` 最初写成裸的 `/api/monitoring/*`，6 条路由全部 500 且无人发现。
+
+2. **IP 只读不只在渲染层。** `update_host` 的 IP 取**路径**参数 `{ip}`，表单里的 `ip=` 字段一律忽略。
+
+3. **删除主机连带历史指标。** `delete_host` 删除主机及其全部历史指标，两者之间没有外键约束（见 `host_monitor.delete_`）。
+
+4. **首屏不查库。** 日志监控页面默认不查 Doris；`GET /logs` 只渲染筛选器与状态说明，卡片全是「—」。用户必须点「载入实时数据」（`?live=1`）才真正发查询。原因：`iims_server/cli.py` 把 `workers=1` 写死，所有请求共用一个进程，一条 1 秒的 Doris 查询就会让全站卡住。
+
+5. **巡检轮次路由无 `project_id` 路径参数。** `/runs/{run_id}` 系列路由的鉴权顺序是"先查行、后判能力"：先 `executor.get_run(run_id, scope)` 做 DAO 行级过滤，再用 `row["project_slug"]` 判项目能力。
+
+6. **批量归档仅对终态轮次生效。** `archive_runs_batch` 只归档终态轮次，归档后默认列表随即隐藏。
+
+7. **NGX 看板数据链路。** 数据来自 `.111/.112` 的 `/data/openresty/logs/access.jsonl`（edge_json 格式），经 Vector Doris Sink 写入 Doris `demo_db.log_ngx_access`（动态分区）。
+
+8. **周报导出为 Excel，预览需服务端转换。** `export_weekly_report` 导出 xlsx；`preview_weekly_report` 由服务端把 xlsx 转成表格渲染（浏览器不能原生渲染 xlsx）。
+
+9. **`collect_all_hosts_now` 仅采集已启用主机。** 一键采集按钮只触发该项目下状态为"已启用"的主机。
+
+10. **`save_schedule` 与 `save_weekly_report_schedule` 是两个独立端点。** 前者保存定时采集的开关/时刻/频率，后者保存周报定时邮件的开关/星期/时刻，均要求 `EDIT_PROJECT` 能力。
 
 ## 路由清单（机械抽取）
 
@@ -117,3 +185,4 @@
 | --- | --- | --- | --- | --- |
 | GET | `/projects/{project_id}/ngx` | `ngx_page` | — | 入口看板页面。 |
 | GET | `/projects/{project_id}/ngx/live` | `ngx_live` | — | 看板数据 JSON（页面 XHR 用）。 |
+
