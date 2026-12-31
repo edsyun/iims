@@ -14,6 +14,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUTPUT_DIR="${1:-$ROOT/dist}"
 mkdir -p "$OUTPUT_DIR"
+# 后面会 cd 到临时目录打包，输出目录必须先转成绝对路径
+OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 
 # 版本号从 iims_server/__init__.py 读取（唯一来源）
 VERSION=$(python3 -c "from iims_server import __version__; print(__version__)")
