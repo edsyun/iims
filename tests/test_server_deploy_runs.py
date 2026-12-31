@@ -504,14 +504,18 @@ def test_successful_execution_records_run_logs_audit_and_cleans_workdir(world, r
     assert call["env"]["LANG"] == "C.UTF-8" and call["env"]["TZ"] == "UTC"
     assert "IIMS_DATA_DIR" not in call["env"]
     assert call["cwd"].startswith(str(paths.deploy_tmp_dir()))
+    _wait_for_workdir_cleanup()
+    assert deploy_executor.DEPLOY_LOCK.acquire(blocking=False)
+    deploy_executor.DEPLOY_LOCK.release()
+
+
+def _wait_for_workdir_cleanup():
     # worker 在终态写入之后才清理临时目录——轮询等清理完成再断言
     # （并行高负载下直接断言会间歇失败）
     deadline = time.monotonic() + 6.0
     while list(paths.deploy_tmp_dir().glob("*")) and time.monotonic() < deadline:
         time.sleep(0.005)
     assert list(paths.deploy_tmp_dir().glob("*")) == [], "运行临时目录应在收尾后清理"
-    assert deploy_executor.DEPLOY_LOCK.acquire(blocking=False)
-    deploy_executor.DEPLOY_LOCK.release()
 
 
 def _order_spec_hash(world, order_id):
@@ -574,7 +578,7 @@ def test_pre_run_validation_failure_skips_runner(world, runner):
     assert runner.calls == [], "运行前校验失败不得启动子进程"
     logs = _logs(world["conn"], world["slug"], run_id)
     assert any("执行前校验失败" in item["line"] for item in logs)
-    assert list(paths.deploy_tmp_dir().glob("*")) == []
+    _wait_for_workdir_cleanup()
 
 
 def test_timeout_terminates_process_and_records_null_exit_code(world, runner, monkeypatch):
