@@ -12,9 +12,11 @@ core 层不依赖 Qt，只负责两件事：
 from __future__ import annotations
 
 import html as _html
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlparse
 
 import requests
 
@@ -32,6 +34,15 @@ FEISHU_TIMEOUT_SECONDS = 10.0
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _NAME_URL_RE = re.compile(r"^(?P<name>.*?)\s*[（(]\s*(?P<url>https?://\S+?)\s*[）)]\s*$")
+_FEISHU_HOOK_PREFIX = "/open-apis/bot/v2/hook/"
+_DEFAULT_FEISHU_DOMAINS = frozenset({"open.feishu.cn", "open.larksuite.com", "www.feishu.cn"})
+
+
+def _get_allowed_webhook_domains() -> frozenset[str]:
+    """允许环境变量按逗号分隔的域名覆盖白名单。"""
+    env_value = os.environ.get("IIMS_ALLOWED_WEBHOOK_DOMAINS", "")
+    domains = frozenset(domain.strip().lower().rstrip(".") for domain in env_value.split(","))
+    return domains - {""} or _DEFAULT_FEISHU_DOMAINS
 
 
 class ShareError(Exception):
@@ -66,14 +77,37 @@ class _Summary:
 
 
 def validate_feishu_webhook(url: str) -> list[str]:
-    """校验飞书机器人 Webhook 地址，返回错误列表（空表示通过）。"""
+    """校验飞书机器人 Webhook 地址，错误提示中不包含提交的内容。"""
     value = (url or "").strip()
     if not value:
         return ["请填写飞书机器人 Webhook 地址"]
-    if not value.lower().startswith(("http://", "https://")):
-        return ["Webhook 地址需以 http:// 或 https:// 开头"]
-    if any(ch.isspace() for ch in value):
-        return ["Webhook 地址不能包含空格"]
+    if not value.lower().startswith("https://"):
+        return ["Webhook 地址必须使用 HTTPS"]
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return ["Webhook 地址不能包含空白或控制字符"]
+
+    try:
+        parsed = urlparse(value)
+    except ValueError:
+        return ["Webhook 地址格式非法"]
+    if parsed.username is not None or parsed.password is not None:
+        return ["Webhook 地址不能包含用户名或密码"]
+    if not parsed.hostname:
+        return ["Webhook 地址缺少域名"]
+    if parsed.hostname.rstrip(".") not in _get_allowed_webhook_domains():
+        return ["Webhook 域名不在白名单内，请使用允许的飞书机器人域名"]
+
+    try:
+        port = parsed.port
+    except ValueError:
+        return ["Webhook 端口格式非法，请使用 HTTPS 默认端口 443"]
+    if parsed.netloc.endswith(":") or port not in (None, 443):
+        return ["Webhook 地址必须使用默认 HTTPS 端口（443）"]
+    if not parsed.path.startswith(_FEISHU_HOOK_PREFIX):
+        return [f"Webhook 路径必须以 {_FEISHU_HOOK_PREFIX} 开头"]
+    if parsed.path == _FEISHU_HOOK_PREFIX:
+        return ["Webhook 缺少机器人令牌，请从飞书复制完整地址"]
+
     return []
 
 
@@ -112,10 +146,9 @@ def _post_feishu(webhook_url: str, payload: dict, timeout: float, *, strict: boo
     errors = validate_feishu_webhook(webhook_url)
     if errors:
         raise ShareError(errors[0])
-    options = {"allow_redirects": False} if strict else {}
     try:
         response = requests.post(
-            webhook_url.strip(), json=payload, timeout=timeout, **options
+            webhook_url.strip(), json=payload, timeout=timeout, allow_redirects=False
         )
     except requests.RequestException:
         raise ShareError("网络请求失败，请稍后重试") from None
@@ -136,8 +169,8 @@ def _post_feishu(webhook_url: str, payload: dict, timeout: float, *, strict: boo
         return
     code = data.get("code", data.get("StatusCode", 0))
     if code not in (0, "0", None):
-        message = data.get("msg") or data.get("StatusMessage") or str(code)
-        raise ShareError(f"飞书机器人返回错误：{message}")
+        # 机器人响应体可能包含凭据或通知内容，不能用于错误展示。
+        raise ShareError("飞书机器人拒绝文本消息，请检查机器人配置或消息内容")
 
 
 # —— 内部：读取与解析 ——

@@ -9,8 +9,8 @@
 | --- | --- | --- |
 | [`architecture/`](architecture/) | 系统怎么分层、模块怎么依赖、改动该放哪一层 | 第一次读代码 / 加新模块前 |
 | [`modules/`](modules/) | 每个包内部有什么、对外暴露什么、有哪些硬约束 | 改某个包之前 |
-| [`api/`](api/) | 269 条路由分别在哪、谁鉴权、什么状态码 | 改页面、加接口、排查 404/400 |
-| [`data/`](data/) | 72 张表、列定义、表间关系、50 次迁移怎么演进 | 加表、改列、写 SQL 前 |
+| [`api/`](api/) | 271 条路由分别在哪、谁鉴权、什么状态码 | 改页面、加接口、排查 404/400 |
+| [`data/`](data/) | 73 张表、列定义、表间关系、51 次迁移怎么演进 | 加表、改列、写 SQL 前 |
 | [`flows/`](flows/) | 巡检、告警、报告、鉴权、部署五条主链路的时序 | 排查「为什么没触发」「为什么没通知」 |
 
 ## 二、文档清单
@@ -53,8 +53,8 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| [`data/schema.md`](data/schema.md) | 70 张表按业务域分组 + 关键关系 + 完整列定义（机械抽取） |
-| [`data/migrations.md`](data/migrations.md) | 49 次迁移的五段演进、只追加约定、升级与备份口径 |
+| [`data/schema.md`](data/schema.md) | 73 张表按业务域分组 + 关键关系 + 完整列定义（机械抽取） |
+| [`data/migrations.md`](data/migrations.md) | 51 次迁移的演进、只追加约定、升级与备份口径 |
 
 **流程（5 篇）**
 
@@ -73,7 +73,7 @@
 ```
 graphify（标准库 AST 扫描）→ graph.json（205 文件 / 1101 依赖边）
         ↓
-scripts/docsgen/extract.py  → facts.json（包规模 / 264 路由 / 70 表 / 49 迁移 / 包级依赖）
+scripts/docsgen/extract.py  → facts.json（包规模 / 271 路由 / 73 表 / 51 迁移 / 包级依赖）
         ↓
 scripts/docsgen/gen.py      → 本地 oMLX（Qwen4-35B-A3B-4bit）撰写叙述
         ↓

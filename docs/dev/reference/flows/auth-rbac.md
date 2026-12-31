@@ -22,8 +22,8 @@
 2. **登录页 CSRF 双提交校验**
    `routes_auth.py` → `_login_csrf_token`：登录前没有会话可绑定，因此采用**双提交 + 签名**模式——cookie 里放签名过的随机串，表单里放同一个值，POST 时两者都要通过。`_set_csrf_cookie` 负责写 cookie。
 
-3. **密码校验与失败计数**
-   `routes_auth.py` → `login_submit`：调用 `iims_server/auth.py` 的密码策略层，底层使用 `iims_server/core/auth.py` 的 PBKDF2-HMAC-SHA256 纯函数做哈希比对。密码记录损坏时 **fail-closed**（拒绝登录），与桌面端的 fail-open 刻意不同。
+3. **来源限流、密码校验与失败计数**
+   `routes_auth.py` → `login_submit`：先占用来源额度，获准后调用 `iims_server/auth.py` 的密码策略层。底层使用 `iims_server/core/auth.py` 的 PBKDF2-HMAC-SHA256 纯函数做哈希比对。密码记录损坏时 **fail-closed**（拒绝登录），与桌面端的 fail-open 刻意不同。
 
 4. **MFA 第二因子验证**
    若用户已绑定 MFA，`routes_auth.py` → `stepup_form` 路由渲染第二步表单，`stepup_submit` 路由校验第二因子。`iims_server/mfa.py` 作为策略层判定"什么时候允许什么"，`iims_server/totp.py` 封装 TOTP 算法（6 位、30 秒周期、允许前后各一个时间步，参数写死，不提供按项目/按用户放宽的入口）。验证成功后按 MFA-03 换发**新的完整会话**（`_grant_full_session`）。
@@ -50,7 +50,7 @@
     `deps.py` → `check_stepup_csrf`：受限态表单的 CSRF 比对，不通过 → 400（与 `check_csrf` 同口径）。
 
 12. **审计写入**
-    登录成功/失败都写审计（`routes_auth.py`，多用户系统必须能追责）。`routes_admin.py` 的 `_redirect` 函数在写操作成功后 303 跳转（POST → GET，避免刷新重复提交）。
+    认证阶段的登录成功或失败写入审计（`routes_auth.py`）。来源超限请求在认证前返回。`routes_admin.py` 的 `_redirect` 函数在写操作成功后 303 跳转（POST → GET，避免刷新重复提交）。
 
 ---
 
@@ -63,6 +63,14 @@
 ### 失败计数
 
 `iims_server/auth.py` 的密码策略层负责登录锁定逻辑。密码记录损坏时 **fail-closed**（拒绝登录），这是与服务端 `iims_server/core/auth.py`（桌面端，已冻结）的刻意差异——桌面端 `auth.json` 损坏时 fail-open（不锁人），因为它的定位是"使用门槛"而非加密边界。
+
+### 登录来源额度守卫
+
+CSRF 校验通过后、密码认证前，`rate_limit.allow_login` 以来源 IP 为维度原子占用一次配额。`_LOGIN_IP_WINDOW` 为 15 分钟，`_LOGIN_IP_LIMIT` 为 30 次，`_LOGIN_IP_MAX_KEYS` 为 4096。`reserve_hit` 在事务内先调用 `count_hits` 统计当前窗口内该 IP 的命中次数：若已达 30 次上限则返回 `False`；若该 IP 为窗口内新键，则额外检查活跃键总数是否已达 4096 上限，超限同样拒绝。占用成功才写入 `rate_limit_hit` 表，未放行的请求不记账。
+
+额度被拒时，路由返回 HTTP 429 并渲染"登录请求过于频繁，请稍后重试"，不进入密码校验环节。每次 `allow_login` 调用前，`prune_older_than` 先清除窗口外的过期记录，只清理过期登录记录。窗口内的计数随 SQLite 数据库跨重启保留。
+
+通过来源额度守卫后，流程才进入 `authenticate_password` 进行密码认证。密码认证失败抛出 `InvalidCredentials`、`AccountLocked`、`AccountDisabled` 异常，路由捕获后记录审计日志并渲染错误页面，但不会回退已占用的配额。密码认证通过后，再按 `mfa.login_requirement` 的返回值决定后续走向：`REQUIRE_SESSION` 直接签发会话，`REQUIRE_LOGIN` 跳转 `/login/step-up` 进行第二因子挑战，未绑定且需首登改密的账号则跳转 `/login/step-up/password` 先改密再绑定。
 
 ### 会话与 CSRF
 

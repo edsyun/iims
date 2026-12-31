@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% from "_project_nav_macro.html" import project_nav %}
+{% block title %}SSH 主机指纹 · {{ project.name }} · IIMS 服务器版{% endblock %}
+{% block content %}
+<h1>SSH 主机指纹</h1>
+{{ project_nav(slug=project.slug, name=project.name, context_path=context_path, current_path=request.url.path, enabled_modules=project.enabled_modules) }}
+{% set host_url = (context_path or '') ~ '/projects/' ~ project.slug ~ '/monitoring/hosts/' ~ host.ip %}
+<section class="card">
+  <p>主机 <code>{{ host.ip }}</code>，SSH 端口 <code>{{ port }}</code>。</p>
+  <p>当前指纹 <code>{{ fingerprint or '尚未固定' }}</code>。</p>
+  {% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
+  <p class="muted">通过主机控制台或其他可信渠道核对新的 SHA256 指纹，然后保存。保存需要再次验证身份。</p>
+  <form method="post" action="{{ host_url }}/ssh-host-key" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="port_snapshot" value="{{ port }}">
+    <input type="hidden" name="revision_snapshot" value="{{ revision }}">
+    <label class="field"><span>新指纹</span>
+      <input name="fingerprint" required maxlength="64" autocomplete="off" placeholder="SHA256:…">
+    </label>
+    <div class="actions">
+      <button type="submit" class="btn primary">保存指纹</button>
+      <a class="btn" href="{{ host_url }}/edit">返回编辑主机</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

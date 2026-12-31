@@ -36,6 +36,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 
 from iims_server.core import project_bundle as core_bundle
 from iims_server.core.host_thresholds import KIND_BAD, KIND_UNKNOWN, KIND_WATCH, host_verdict
+from iims_server.core.share import validate_feishu_webhook
 
 from .. import bundle_export, llm_settings, project_notify, rbac, secretstore, wecom_notify
 from ..dao import audit as audit_dao
@@ -864,10 +865,13 @@ def set_project_webhook(
 
     if _checked(clear_webhook):
         token, state = "", "cleared"
-    elif webhook.strip() == "":
-        return _redirect(request, f"/projects/{project_id}")
     else:
         token, state = webhook.strip(), "set"
+        if not token:
+            return _redirect(request, f"/projects/{project_id}")
+        errors = validate_feishu_webhook(token)
+        if errors:
+            return _detail_page(request, conn, scope, project, error="；".join(errors))
 
     try:
         # 不显式传 master_key：DAO 默认按调用时读密钥文件，与页面读取（load_master_key）
@@ -919,6 +923,9 @@ def test_webhook(
     webhook, reason = notify_mod._webhook_for(project.slug, conn=conn)
     if not webhook:
         return _detail_page(request, conn, scope, project, error=reason)
+    errors = validate_feishu_webhook(webhook)
+    if errors:
+        return _detail_page(request, conn, scope, project, error="；".join(errors))
 
     text = f"【IIMS 测试通知】{project.name}\n如果你看到这条，说明本项目的飞书回调可用。"
     try:

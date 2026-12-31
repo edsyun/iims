@@ -168,6 +168,7 @@ ACTION_LABELS: dict[str, str] = {
     # S5+：主机级 SSH 凭据覆盖。`detail` 只放用户名与两个"是否变化"的布尔，
     # **绝不放**密码、密文、私钥路径。
     "set_host_credential_override": "设置主机级 SSH 凭据",
+    "set_ssh_host_key": "设置 SSH 主机指纹",
     # 主机主动上报（agent）通道的令牌管理（`routes_monitoring.py::manage_agent_token`）。
     # `detail` 只记 ip 与 `removed`：**明文与 sha256 都不放**——服务端本来就取不回明文，
     # 记哈希则等于把"哪个令牌是真的"写进审计，没有必要。

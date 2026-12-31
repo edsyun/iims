@@ -9,6 +9,8 @@ from iims_server.core import share
 from iims_server.core.models import InspectionReport, Target, TargetCheck
 from iims_server.core.report import write_html_report
 
+_WEBHOOK = "https://open.feishu.cn/open-apis/bot/v2/hook/fixture-token"
+
 
 def _check(name, verdict, url=None, *, warning=False, http_status=None,
            elapsed_ms=None, dns_ok=True, cert_not_after=None,
@@ -53,14 +55,33 @@ def _mixed_checks():
 
 # ============ validate_feishu_webhook ============
 
-def test_validate_feishu_webhook_rules():
-    assert share.validate_feishu_webhook("") != []
-    assert share.validate_feishu_webhook("   ") != []
-    assert share.validate_feishu_webhook("ftp://open.feishu.cn/hook") != []
-    assert share.validate_feishu_webhook("open.feishu.cn/hook") != []
-    assert share.validate_feishu_webhook("https://a b/hook") != []
-    assert share.validate_feishu_webhook("https://open.feishu.cn/hook/abc") == []
-    assert share.validate_feishu_webhook("http://internal.example.com/hook") == []
+@pytest.mark.parametrize(("url", "expected"), [
+    ("", "请填写飞书机器人 Webhook 地址"),
+    (_WEBHOOK.replace("https://", "http://"), "Webhook 地址必须使用 HTTPS"),
+    (_WEBHOOK.replace("open.feishu.cn", "open. feishu.cn"), "Webhook 地址不能包含空白或控制字符"),
+    (_WEBHOOK.replace("open.feishu.cn", "[::1"), "Webhook 地址格式非法"),
+    (_WEBHOOK.replace("open.feishu.cn", "@open.feishu.cn"), "Webhook 地址不能包含用户名或密码"),
+    (_WEBHOOK.replace("open.feishu.cn", "unlisted.example.test"),
+     "Webhook 域名不在白名单内，请使用允许的飞书机器人域名"),
+    (_WEBHOOK.replace("open.feishu.cn", "open.feishu.cn:invalid"),
+     "Webhook 端口格式非法，请使用 HTTPS 默认端口 443"),
+    (_WEBHOOK.replace("open.feishu.cn", "open.feishu.cn:8443"),
+     "Webhook 地址必须使用默认 HTTPS 端口（443）"),
+    (_WEBHOOK.replace("/open-apis/bot/v2/hook/", "/hook/"),
+     "Webhook 路径必须以 /open-apis/bot/v2/hook/ 开头"),
+    (_WEBHOOK.removesuffix("fixture-token"), "Webhook 缺少机器人令牌，请从飞书复制完整地址"),
+])
+def test_validate_feishu_webhook_returns_complete_errors(url, expected, monkeypatch):
+    monkeypatch.delenv("IIMS_ALLOWED_WEBHOOK_DOMAINS", raising=False)
+    assert share.validate_feishu_webhook(url) == [expected]
+
+
+def test_validate_feishu_webhook_domain_override(monkeypatch):
+    monkeypatch.setenv("IIMS_ALLOWED_WEBHOOK_DOMAINS", " BOT.example.test. , ")
+    assert share.validate_feishu_webhook(_WEBHOOK)
+    assert share.validate_feishu_webhook(
+        _WEBHOOK.replace("open.feishu.cn", "bot.example.test:443")
+    ) == []
 
 
 # ============ build_share_text：从 HTML 报告生成文案 ============
@@ -211,16 +232,17 @@ class _FakeResponse:
 def test_send_feishu_webhook_success(monkeypatch):
     captured = {}
 
-    def fake_post(url, json=None, timeout=None):
-        captured.update(url=url, json=json, timeout=timeout)
+    def fake_post(url, *, json, timeout, allow_redirects):
+        captured.update(url=url, json=json, timeout=timeout, allow_redirects=allow_redirects)
         return _FakeResponse(200, {"code": 0})
 
     monkeypatch.setattr(share.requests, "post", fake_post)
-    share.send_feishu_webhook("https://open.feishu.cn/hook/abc", "hello")
+    share.send_feishu_webhook(_WEBHOOK, "hello")
 
-    assert captured["url"] == "https://open.feishu.cn/hook/abc"
+    assert captured["url"] == _WEBHOOK
     assert captured["json"] == {"msg_type": "text", "content": {"text": "hello"}}
     assert captured["timeout"] == share.FEISHU_TIMEOUT_SECONDS
+    assert captured["allow_redirects"] is False
 
 
 def test_send_feishu_webhook_legacy_status_code(monkeypatch):
@@ -228,7 +250,7 @@ def test_send_feishu_webhook_legacy_status_code(monkeypatch):
         share.requests, "post",
         lambda *a, **k: _FakeResponse(200, {"StatusCode": 0}),
     )
-    share.send_feishu_webhook("https://open.feishu.cn/hook/abc", "hi")  # 不抛异常
+    share.send_feishu_webhook(_WEBHOOK, "hi")  # 不抛异常
 
 
 def test_send_feishu_webhook_non_json_200(monkeypatch):
@@ -236,45 +258,61 @@ def test_send_feishu_webhook_non_json_200(monkeypatch):
         share.requests, "post",
         lambda *a, **k: _FakeResponse(200, None, json_error=True),
     )
-    share.send_feishu_webhook("https://open.feishu.cn/hook/abc", "hi")  # 视为已送达
+    share.send_feishu_webhook(_WEBHOOK, "hi")  # 视为已送达
 
 
 def test_send_feishu_webhook_api_error(monkeypatch):
     monkeypatch.setattr(
         share.requests, "post",
-        lambda *a, **k: _FakeResponse(200, {"code": 19021, "msg": "sign match fail"}),
+        lambda *a, **k: _FakeResponse(200, {"code": 19021, "msg": f"sign match fail: {_WEBHOOK}"}),
     )
     with pytest.raises(share.ShareError) as exc:
-        share.send_feishu_webhook("https://open.feishu.cn/hook/abc", "hi")
-    assert "sign match fail" in str(exc.value)
+        share.send_feishu_webhook(_WEBHOOK, "hi")
+    assert str(exc.value) == "飞书机器人拒绝文本消息，请检查机器人配置或消息内容"
 
 
 def test_send_feishu_webhook_http_error(monkeypatch):
     monkeypatch.setattr(
         share.requests, "post", lambda *a, **k: _FakeResponse(500, {})
     )
-    with pytest.raises(share.ShareError):
-        share.send_feishu_webhook("https://open.feishu.cn/hook/abc", "hi")
+    with pytest.raises(share.ShareError, match="飞书机器人返回 HTTP 500"):
+        share.send_feishu_webhook(_WEBHOOK, "hi")
 
 
 def test_send_feishu_webhook_network_error(monkeypatch):
     def boom(*a, **k):
-        raise share.requests.RequestException(
-            "timed out for https://open.feishu.cn/hook/secret-token"
-        )
+        raise share.requests.RequestException(f"timed out for {_WEBHOOK}")
 
     monkeypatch.setattr(share.requests, "post", boom)
     with pytest.raises(share.ShareError) as exc_info:
-        share.send_feishu_webhook("https://open.feishu.cn/hook/abc", "hi")
-    assert "secret-token" not in str(exc_info.value)
+        share.send_feishu_webhook(_WEBHOOK, "hi")
+    assert str(exc_info.value) == "网络请求失败，请稍后重试"
+    assert exc_info.value.__suppress_context__
 
 
 def test_send_feishu_webhook_invalid_url_does_not_post(monkeypatch):
     called = []
     monkeypatch.setattr(share.requests, "post", lambda *a, **k: called.append(1))
-    with pytest.raises(share.ShareError):
-        share.send_feishu_webhook("ftp://bad", "hi")
+    with pytest.raises(share.ShareError, match="Webhook 路径必须以 /open-apis/bot/v2/hook/ 开头"):
+        share.send_feishu_webhook("https://open.feishu.cn/hook/legacy-token", "hi")
     assert called == []
+
+
+@pytest.mark.parametrize(("sender", "content"), [
+    (share.send_feishu_webhook, "hello"),
+    (share.send_feishu_card, {}),
+])
+def test_send_feishu_rejects_redirect_without_retry(monkeypatch, sender, content):
+    calls = []
+
+    def fake_post(url, *, json, timeout, allow_redirects):
+        calls.append((url, allow_redirects))
+        return _FakeResponse(302)
+
+    monkeypatch.setattr(share.requests, "post", fake_post)
+    with pytest.raises(share.ShareError, match="飞书机器人返回 HTTP 302"):
+        sender(_WEBHOOK, content)
+    assert calls == [(_WEBHOOK, False)]
 
 
 def test_send_feishu_card_envelope(monkeypatch):
@@ -286,7 +324,7 @@ def test_send_feishu_card_envelope(monkeypatch):
 
     monkeypatch.setattr(share.requests, "post", fake_post)
     card = {"header": {"title": {"tag": "plain_text", "content": "巡检异常"}}}
-    share.send_feishu_card("https://open.feishu.cn/hook/abc", card)
+    share.send_feishu_card(_WEBHOOK, card)
 
     assert len(calls) == 1
     assert calls[0][1]["json"] == {"msg_type": "interactive", "card": card}
@@ -302,7 +340,7 @@ def test_send_feishu_card_envelope(monkeypatch):
 def test_send_feishu_card_requires_confirmation_and_does_not_echo_reply(monkeypatch, response):
     monkeypatch.setattr(share.requests, "post", lambda *args, **kwargs: response)
     with pytest.raises(share.ShareError) as exc:
-        share.send_feishu_card("https://open.feishu.cn/hook/abc", {})
+        share.send_feishu_card(_WEBHOOK, {})
     assert "secret-reply" not in str(exc.value)
 
 

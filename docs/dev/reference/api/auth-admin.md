@@ -139,6 +139,12 @@ HTTP 无状态，而预览要先解密、口令又不许落盘，因此拆为四
 14. **配置语义装配点**：`llm_settings.resolve_config` 是唯一装配点——页面优先、环境变量兜底；供应商清单 + 每供应商的模型清单是全局事实，项目级只从模型清单里选一个。
 15. **`MANAGE_SETTINGS` 自 v1.0 预留**：该能力位自 v1.0 起预留，模型设置页与系统 SMTP 页是首批使用者；只有超管能过，非超管 404。
 
+### 来源 IP 限流
+
+`rate_limit.py` 以 `_LOGIN_IP_KIND = "login_ip"` 为键类型，在 15 分钟（`_LOGIN_IP_WINDOW = 900 s`）滑动窗口内对同一来源 IP 最多放行 30 次密码登录尝试（`_LOGIN_IP_LIMIT = 30`），窗口内来源键上限为 4096（`_LOGIN_IP_MAX_KEYS`）。登录请求通过 CSRF 校验后，`allow_login()` 在密码校验之前调用 `reserve_hit()` 占用一次配额，未放行的请求不记账；超限时 `login_submit` 直接返回 HTTP 429 并提示"登录请求过于频繁，请稍后重试"。该机制仅针对来源 IP 维度，与账号锁定（`AccountLocked`，按用户名累计失败次数触发）以及邮箱找回密码及重置提交配额是彼此独立的控制通道。
+
+`deps.py` 中的 `client_ip()` 负责提取真实来源 IP：仅当 TCP 对端地址经 `trusted_proxy()` 匹配可信代理列表时才采信 `X-Forwarded-For`，且取最右侧非空条目以规避客户端伪造；非可信对端则退回 `request.client.host`。提取后的地址经 `normalized_ip()` 规范化——拒绝含 `%` 的链路本地地址，将 IPv4 映射的 IPv6 地址还原为 v4 形式——用作限流键。未设 `IIMS_TRUSTED_PROXY_IPS` 时默认只信任回环地址；缺少有效来源 IP 时使用固定的未知来源键。
+
 ## 路由清单（机械抽取）
 
 以下 55 条由 AST 扫描 `@router.*` 装饰器得到，路径 = 路由前缀 + 装饰器路径；鉴权列取装饰器/签名里出现的 `require_*` 依赖。
@@ -232,4 +238,3 @@ HTTP 无状态，而预览要先解密、口令又不许落盘，因此拆为四
 | GET | `/settings/system-smtp` | `system_smtp_page` | — | 系统邮件通道设置页：SMTP 服务器 / 端口 / 认证 / 发件人 / 启用开关 + 测试发送。 |
 | POST | `/settings/system-smtp` | `save_system_smtp` | — | 保存系统 SMTP 配置（``MANAGE_SETTINGS`` + 近期再鉴别；密码三分支不回显）。 |
 | POST | `/settings/system-smtp/test` | `test_system_smtp` | — | 发送系统 SMTP 测试邮件（对**已保存**的配置；失败也写审计，见模块 docstring）。 |
-

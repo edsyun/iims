@@ -89,3 +89,5 @@ AGENTS.md.backup.*
 /deploy/kb/.kb-index/
 
 .pytest_*
+# pytest junit 报告（CI 已写到 runner 临时目录，防止本地误入库）
+pytest-report.xml

@@ -97,6 +97,12 @@
 - **关系删除回跳方向**：`cmdb_delete_relation` 回跳方向按表单里带的 `back` 资产决定。
 - **导出不落盘**：`export_project_bundle` 和 `export_multiple_bundles` 导出项目配置为加密配置包，通过浏览器下载，不落盘。
 
+### 飞书 Webhook 保存与发送校验
+
+飞书 Webhook 地址的保存遵循"留空不修改"原则：表单提交时若 `webhook` 字段为空且未勾选清空，则不写库、不插审计，直接重定向回项目页；勾选清空（`clear_webhook`）时忽略输入框内容，将 token 置空；否则对输入值执行 `strip()` 后调用 `validate_feishu_webhook` 校验。校验规则依次为：非空、必须 HTTPS 协议、不含空白、控制字符或用户信息、域名在白名单内、有效端口为 443、路径必须以飞书机器人回调前缀开头且不能仅为前缀（需包含机器人令牌）。任一规则不通过即以 200 原地渲染错误页面，错误提示中不包含用户提交的地址明文。校验通过后由 `projects_dao.set_webhook_enc` 加密写入，审计日志仅记录 `state` 为 `set` 或 `cleared`，绝不记录地址明文。
+
+发送前，`test_webhook` 路由先通过通知层解密取得当前 webhook 地址，再次执行 `validate_feishu_webhook` 校验；未配置或校验失败均以 200 渲染中文原因，不返回 303 或 500。底层 `_post_feishu` 在发起 HTTP 请求时设置 `allow_redirects=False`，禁止自动重定向，防止 webhook 地址被 30x 跳转到非预期端点。发送失败时仅向页面展示固定文案，日志只记录项目标识及异常类型，不暴露 webhook URL 或响应体内容。
+
 ## 路由清单（机械抽取）
 
 以下 57 条由 AST 扫描 `@router.*` 装饰器得到，路径 = 路由前缀 + 装饰器路径；鉴权列取装饰器/签名里出现的 `require_*` 依赖。
@@ -187,4 +193,3 @@
 | POST | `/projects/{project_id}/targets/{target_id}/edit` | `update_target` | — | 保存（``EDIT_PROJECT``）：整行覆盖，``id`` / ``created_at`` 不变。 |
 | POST | `/projects/{project_id}/targets/{target_id}/delete` | `delete_target` | — | 删除一条（``EDIT_PROJECT``）；跨项目 / 不存在 → 404，且不碰任何行。 |
 | POST | `/projects/{project_id}/targets/batch` | `batch_targets` | — | 批量启用 / 停用 / 删除（``EDIT_PROJECT``）；命中数用 ``?batch=<op>&hits=<n> |
-

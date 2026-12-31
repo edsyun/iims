@@ -773,6 +773,7 @@ _EXPECTED_WRITE_PATHS = frozenset(
         "/projects/{project_id}/monitoring/hosts/import",
         "/projects/{project_id}/monitoring/hosts/batch",
         "/projects/{project_id}/monitoring/hosts/{ip}/edit",
+        "/projects/{project_id}/monitoring/hosts/{ip}/ssh-host-key",
         "/projects/{project_id}/monitoring/hosts/{ip}/delete",
         # S5+：主机级凭据覆盖（保存 / 清除是**同一条**路由的两个 action）。
         "/projects/{project_id}/monitoring/hosts/{ip}/credential",
@@ -926,6 +927,10 @@ def _form_for(path: str, world: dict) -> dict:
         "/projects/{project_id}/monitoring/hosts/batch": {"op": "delete", "ip": ["10.0.0.9"]},
         "/projects/{project_id}/monitoring/hosts/{ip}/edit": {
             "type": "应用服务器", "environment": "腾讯云", "notes": "入侵改名",
+        },
+        "/projects/{project_id}/monitoring/hosts/{ip}/ssh-host-key": {
+            "port_snapshot": "22", "revision_snapshot": "0",
+            "fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         },
         "/projects/{project_id}/monitoring/hosts/{ip}/delete": {},
         # 主机级覆盖（S5+）：越权者提交一个"看起来会成功"的 save 表单。
@@ -1135,6 +1140,7 @@ _PAGE_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("monitoring_host_new", "/projects/{slug}/monitoring/hosts/new"),
     ("monitoring_host_detail", "/projects/{slug}/monitoring/hosts/{ip}"),
     ("monitoring_host_edit", "/projects/{slug}/monitoring/hosts/{ip}/edit"),
+    ("monitoring_host_key", "/projects/{slug}/monitoring/hosts/{ip}/ssh-host-key"),
     # S3 巡检轮次详情页：必须登记——它渲染轮次状态/进度/报告链接，第 4 条的"响应体不含秘密"
     # 扫描要覆盖它（`project_slug` / `triggered_by` / `report_path` 都在页面上）。
     ("run_detail", "/runs/{run_id}"),
@@ -1504,7 +1510,7 @@ def test_no_response_body_ever_contains_a_secret(
     # 表空间一览 +1（`table_stats_page`，2026-11-19，首屏零真库），
     # 都要过密文扫描（详情页展示集群配置，同样不许带出任何凭据密文）。
     # 职责分离（M2）+5：职责 / 审批 / 项目注册 / 身份策略 / 再鉴别页。
-    assert len(pages) == len(_PAGE_TEMPLATES) == 84, f"页面清单只有 {len(pages)} 条：{pages}"
+    assert len(pages) == len(_PAGE_TEMPLATES) == 85, f"页面清单只有 {len(pages)} 条：{pages}"
     for label, url in pages:
         response = server_client.get(url)
         assert response.status_code == 200, f"{label}（{url}）打不开：{response.status_code}"

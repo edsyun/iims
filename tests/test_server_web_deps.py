@@ -82,3 +82,19 @@ def test_forwarded_entries_are_trimmed_and_blanks_dropped():
     assert deps.client_ip(_request("127.0.0.1", " 1.2.3.4 ,, 10.0.0.9 ")) == "10.0.0.9"
     # 全空 → 退回对端地址
     assert deps.client_ip(_request("127.0.0.1", " , , ")) == "127.0.0.1"
+
+
+def test_trusted_proxy_accepts_configured_exact_ip_and_normalizes_client(monkeypatch):
+    monkeypatch.setenv("IIMS_TRUSTED_PROXY_IPS", "192.0.2.20, * , 203.0.113.0/24")
+    assert deps.client_ip(_request("::ffff:c000:214", "2001:DB8:0000::15")) == "2001:db8::15"
+    assert deps.client_ip(_request("192.0.2.20", "::ffff:192.0.2.25")) == "192.0.2.25"
+    assert deps.client_ip(_request("203.0.113.10", "192.0.2.25")) == "203.0.113.10"
+    assert deps.client_ip(_request("127.0.0.1", "192.0.2.25")) == "127.0.0.1"
+
+
+def test_invalid_last_forwarded_ip_does_not_make_earlier_entries_trusted(monkeypatch):
+    monkeypatch.delenv("IIMS_TRUSTED_PROXY_IPS", raising=False)
+    assert deps.client_ip(_request("127.0.0.1", "192.0.2.25, bad")) == "127.0.0.1"
+    assert deps.client_ip(_request("127.0.0.1", "fe80::1%en1")) == "127.0.0.1"
+    monkeypatch.setenv("IIMS_TRUSTED_PROXY_IPS", "")
+    assert deps.client_ip(_request("127.0.0.1", "192.0.2.25")) == "127.0.0.1"

@@ -106,9 +106,15 @@
 
 `deploy_environment` 表需新增记录后，`deploy_target` 表绑定应用—环境—资产关系；`deploy_order` 与 `deploy_run` 通过 `environment_id` 关联到具体环境。`deploy_order_resource` 的 `resource_id` 引用 `deploy_resource`，需确保资源类型（`class`、`kind`）与部署场景匹配。
 
+### SSH 主机信任与登录账本
+
+`host_key_trust` 表以 `(scope, ip, port)` 三列为联合主键，其中 `scope` 为 TEXT 类型并以外键引用 `project(slug)`，删除项目时级联清除。`port` 列受 CHECK 约束，取值范围 1–65535。`fingerprint` 列要求长度恰好为 50 个字符。`revision` 列为 INTEGER，默认值 1，CHECK 约束其类型为整数且 ≥ 1，用于追踪同一主机信任条目的修订次数。
+
+登录限流复用已有的 `rate_limit_hit` 表，该表以 `kind` 字段区分维度（如 `login_ip`、`ip`、`email`、`reset_ip`、`reset_token`），`key` 字段存储维度取值，`hit_at` 记录纪元秒级时间戳。`rate_limit.py` 中 `allow_login` 函数在密码校验前调用 `rate_limit_dao.reserve_hit` 占用配额，窗口 900 秒、上限 30 次、最大键数 4096；未放行的请求不记账。每次调用前先执行 `prune_older_than` 清理窗口外的过期记录，仅清理登录桶。邮件找回与密码重置单独计算配额、容量与清理范围。
+
 ## 表清单（机械抽取）
 
-共 72 张业务表（不含 `schema_version`）：以内存库跑完 `MIGRATIONS` 后的最终形状为准，`alert_rules_new` / `slow_sql_history_v16` 这类重建中间表已随 `RENAME` 合并。
+共 73 张业务表（不含 `schema_version`）：以内存库跑完 `MIGRATIONS` 后的最终形状为准，`alert_rules_new` / `slow_sql_history_v16` 这类重建中间表已随 `RENAME` 合并。
 
 | 表 | 引入迁移 | 列数 | 主要列 |
 | --- | --- | --- | --- |
@@ -145,6 +151,7 @@
 | `host_assets` | M0003:MONITORING | 8 | `scope`, `ip`, `type`, `environment`, `notes`, `updated_at` … |
 | `host_credential` | M0004:HOST_CREDENTIAL | 6 | `scope`, `username`, `password_enc`, `key_path_enc`, `updated_at`, `port` |
 | `host_credential_override` | M0005:HOST_ENABLED_AND_OVERRIDE | 7 | `scope`, `ip`, `username`, `password_enc`, `key_path_enc`, `updated_at` … |
+| `host_key_trust` | M0053:HOST_KEY_TRUST | 5 | `scope`, `ip`, `port`, `fingerprint`, `revision` |
 | `host_metrics` | M0003:MONITORING | 7 | `id`, `scope`, `ip`, `metric`, `value`, `text_value` … |
 | `http_target` | M0002:PROJECTS | 12 | `id`, `project_id`, `name`, `system`, `url`, `expected_status` … |
 | `inspection_run` | M0009:INSPECTION_RUN | 13 | `id`, `project_slug`, `kind`, `triggered_by`, `started_at`, `finished_at` … |
@@ -690,6 +697,16 @@
 | `key_path_enc` | TEXT |
 | `updated_at` | TEXT |
 | `port` | INTEGER |
+
+#### `host_key_trust`
+
+| 列 | 类型 |
+| --- | --- |
+| `scope` | TEXT |
+| `ip` | TEXT |
+| `port` | INTEGER |
+| `fingerprint` | TEXT |
+| `revision` | INTEGER |
 
 #### `host_metrics`
 
@@ -1304,4 +1321,3 @@
 | `node_id` | TEXT |
 | `collected_at` | TEXT |
 | `metrics_json` | TEXT |
-

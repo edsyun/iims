@@ -17,7 +17,7 @@ MySQL / Redis / Doris 数据库与 Linux 主机（外加 Flink CDC / RocketMQ / 
 
 ## 形态与版本
 
-IIMS（当前 v2.0.0，版本号唯一来源 `iims_server/__init__.py`）在 2.0.0 起是**单一形态**：服务端。
+IIMS 从 2.0.0 起采用服务端形态。通过 `iims-server --version` 查询当前构建，版本来源见 [`iims_server/__init__.py`](iims_server/__init__.py)。
 
 | 形态 | 入口 | 状态 | 用途 |
 | --- | --- | --- | --- |
@@ -152,7 +152,7 @@ python3.11 -m venv .venv311
 ```
 
 > ⚠️ **新增 Python 子包必须同步 `pyproject.toml` 的 `[tool.setuptools] packages`**。
-> 漏掉不会报错，只会让**非 editable** 安装（Docker 的 `pip install '.[server]'`、真实 wheel）
+> 漏掉不会报错，只会让**非 editable** 安装（Docker 镜像与正式 wheel）
 > 静默缺包，运行期才 ImportError（`iims_server.collector` / `.reporter` / `.db_tools` 都漏过一次）。
 
 ---
@@ -168,14 +168,15 @@ python3.11 -m venv .venv311
 #    也可 IIMS_ADMIN_PASSWORD=... iims-server init，密码不进 argv）。
 #    注意：加密密钥默认写 /etc/iims/secret.key（刻意与数据分开放，需要 root 权限）；
 #    本机开发没有该权限时，用 IIMS_SECRET_KEY_PATH 指到本地路径：
+export IIMS_DATA_DIR="$HOME/.iims-dev/data"
 export IIMS_SECRET_KEY_PATH="$HOME/.iims-dev/secret.key"
-IIMS_ADMIN_PASSWORD='YourPass' .venv311/bin/iims-server init
+.venv311/bin/iims-server init
 
 # 3) 环境自检
 .venv311/bin/iims-server doctor
 
 # 4) 启动：默认监听 127.0.0.1:8642（生产部署请前置 nginx，勿直接对外）
-.venv311/bin/iims-server serve
+IIMS_COOKIE_SECURE=0 .venv311/bin/iims-server serve
 ```
 
 打开 <http://127.0.0.1:8642> → 登录 → 新建项目 → 添加一个 HTTP 检查项
@@ -189,7 +190,7 @@ IIMS_ADMIN_PASSWORD='YourPass' .venv311/bin/iims-server init
 `smtp-set` / `smtp-test` / `self-check`，完整清单见 `iims-server --help` 与
 [`docs/dev/server-ops.md`](docs/dev/server-ops.md)。
 
-常用环境变量（均按调用时读）：`IIMS_DATA_DIR`（数据目录，默认 `~/.local/share/iims`）、
+常用环境变量（均按调用时读）：`IIMS_DATA_DIR`（数据目录，默认 `/var/lib/iims`）、
 `IIMS_LISTEN_HOST` / `IIMS_LISTEN_PORT`（监听地址与端口，缺省 127.0.0.1 / 8642）、
 `IIMS_CONTEXT_PATH`（子路径部署）、`IIMS_BASE_URL`（通知里的报告链接前缀）、
 `IIMS_SELF_NOTIFY_WEBHOOK`（自监控飞书）、`IIMS_LLM_BASE_URL/_API_KEY/_MODEL/...`
@@ -205,7 +206,7 @@ IIMS_ADMIN_PASSWORD='YourPass' .venv311/bin/iims-server init
 ### 服务端
 
 ```
-$IIMS_DATA_DIR/                          # 默认 ~/.local/share/iims
+$IIMS_DATA_DIR/                          # 默认 /var/lib/iims
 ├── iims.db                              # SQLite 主库（项目 / 用户 / 轮次 / 主机 / 指标 …）
 ├── auth/                                # 会话密钥 + 服务端登录密码哈希
 ├── reports/<slug>/                      # 每个项目一份报告目录
@@ -262,12 +263,15 @@ $IIMS_DATA_DIR/                          # 默认 ~/.local/share/iims
 
 **Docker 部署**：
 
+从 [`.env.example`](.env.example) 配置宿主数据和密钥目录，预先授予容器 UID/GID `10001:10001` 所需权限。
+本机仅用回环 HTTP 时设 `IIMS_COOKIE_SECURE=0`。HTTPS 反向代理按实际连接对端配置 `IIMS_TRUSTED_PROXY_IPS`。
+
+
 ```bash
 docker compose up -d --build                       # 构建并启动（首次 ~3min，再次 <1s）
 docker compose ps                                  # 应 healthy
 docker compose logs -f iims                        # 跟踪服务日志
-docker compose exec -e IIMS_ADMIN_PASSWORD='YourPass' iims \
-    iims-server init-admin --username admin        # 重置超管（仅当库里无用户时）
+docker compose exec iims iims-server doctor
 ```
 
 完整生产部署见 [`docs/dev/prod-deploy.md`](docs/dev/prod-deploy.md)；已上线环境的版本更新
@@ -301,6 +305,13 @@ docker compose exec -e IIMS_ADMIN_PASSWORD='YourPass' iims \
 - **不做数据库 / 主机的代改**：所有处置建议写在报告文案里，由 DBA / 运维执行
 
 ---
+
+## 安全配置
+
+- 登录按可信来源 IP 计数，保留账号失败锁定和 MFA。
+- Linux 主机的 SSH 指标采集在用户认证前核对已保存的指纹，支持在「编辑主机」预置和轮换指纹。
+- 飞书 Webhook 在保存及发送前检查 HTTPS、端口、域名和路径。
+- 两种架构的镜像共用 [`requirements-server.lock`](requirements-server.lock) 校验 Python 运行依赖。
 
 ## 许可证与社区
 

@@ -1872,7 +1872,17 @@ CREATE TABLE IF NOT EXISTS deploy_order_resource (
 CREATE INDEX IF NOT EXISTS idx_deploy_order_resource_reference ON deploy_order_resource(scope, resource_id);
 """
 
-
+# 0053：SSH 信任独立于资产清单，清单替换不清空已核对的连接目标。
+_M0053_HOST_KEY_TRUST = """\
+CREATE TABLE IF NOT EXISTS host_key_trust (
+    scope       TEXT NOT NULL REFERENCES project(slug) ON DELETE CASCADE,
+    ip          TEXT NOT NULL,
+    port        INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+    fingerprint TEXT NOT NULL CHECK (length(fingerprint) = 50),
+    revision    INTEGER NOT NULL DEFAULT 1 CHECK (typeof(revision) = 'integer' AND revision >= 1),
+    PRIMARY KEY (scope, ip, port)
+);
+"""
 
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "identity", _wrap(1, "identity", _M0001_IDENTITY)),
@@ -2059,6 +2069,7 @@ MIGRATIONS: tuple[Migration, ...] = (
         "unified_deploy_resources",
         _wrap(52, "unified_deploy_resources", _M0052_UNIFIED_RESOURCES),
     ),
+    Migration(53, "host_key_trust", _wrap(53, "host_key_trust", _M0053_HOST_KEY_TRUST)),
 )
 
 

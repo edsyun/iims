@@ -130,9 +130,16 @@ git add -A && git commit -m "…" && git push origin develop
 - `tests/fixtures/selfsigned.key` 是一次性自签测试私钥，允许入库；**真实凭据与
   `targets.json`/`db_instances.json`/`share.json`/`auth.json` 绝不能提交**（都在 `projects/<slug>/` 下）。
 
-## 6. 文档
+## 6. 安全约定
 
-### 6.1 目录与分类
+- 登录按可信来源 IP 原子记账，每 15 分钟最多 30 次有效 CSRF 提交。账号锁定、MFA 和邮件重置各有独立规则。
+- 飞书 Webhook 保存与发送复用 `core.share.validate_feishu_webhook`。文本与卡片均禁止自动重定向。
+- Linux 主机 SSH 指标采集在用户认证前核验 `host_key_trust`（迁移 0053），按项目、IP 和端口隔离。轮换使用修订号，更新和审计同事务。
+- Compose 的数据、密钥使用独立绑定挂载，`tmpfs` 仅用于 `/tmp`。镜像按 `requirements-server.lock` 校验 Python 运行依赖。
+
+## 7. 文档
+
+### 7.1 目录与分类
 
 五层组织：怎么用（`user-guide/`）→ 怎么改（`dev/`）→ 为什么（`designs/`）→ 生成物
 （`dev/reference/`，**走 `scripts/docsgen/`，不手写**；改完代码重跑对应组并跑 `verify.py`）→
@@ -148,7 +155,7 @@ git add -A && git commit -m "…" && git push origin develop
 `docs/assets/2026-11-23-public-exclusions.yml`。提交前可跑 `python3 scripts/check_doc_links.py`
 校验相对链接。
 
-### 6.2 同步原则
+### 7.2 同步原则
 
 实现与文档必须同步：改口径/边界时更新对应设计文档小节。细节一律写进子文档，本文只留约定与索引；
 改了影响约定的代码就顺手改本文。

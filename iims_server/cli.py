@@ -547,6 +547,7 @@ def _cmd_serve(args) -> int:
         workers=1,           # 写死，**永远不**用 args.workers（已经被上面拒绝）
         log_level=log_level,
         access_log=True,
+        proxy_headers=False,  # 保留 TCP 对端，统一由应用按可信代理配置解析
         reload=False,
     )
     # uvicorn.run 是阻塞调用，正常情况不会 return；Ctrl+C / SIGTERM 让它走 uvicorn 自带

@@ -180,7 +180,8 @@ build_remotely() {
     # iims_server 用 git archive 从 git 对象库导出快照（不读工作区文件，
     # 顺带排除 .pyc 等未跟踪杂物）；单文件 cp 不受影响。
     cp "${DOCKERFILE}" "${TEMP_DIR}/"
-    if ! git archive HEAD pyproject.toml iims_server docker-entrypoint.sh \
+    if ! git archive HEAD requirements-server.lock pyproject.toml README.md LICENSE NOTICE \
+        iims_server docker-entrypoint.sh \
         | tar -xz -C "${TEMP_DIR}"; then
         echo "❌ 错误: git archive 导出构建上下文失败（工作区可能无提交？）"
         exit 1
