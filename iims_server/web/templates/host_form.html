@@ -62,6 +62,9 @@
   </form>
   {% if mode == 'edit' %}
   <p class="muted">要修改 IP，请删除这台主机后重新新增（历史指标按 IP 关联）。</p>
+  {% if values.collection_method == 'ssh' %}
+  <a class="btn" href="{{ (context_path or '') + '/projects/' ~ project.slug ~ '/monitoring/hosts/' ~ values.ip ~ '/ssh-host-key' }}">管理 SSH 主机指纹</a>
+  {% endif %}
   {% endif %}
 </section>
 {% endblock %}

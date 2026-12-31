@@ -26,7 +26,7 @@ from ..dao import sessions as sessions_dao
 from ..dao import settings as settings_dao
 from ..dao import users as users_dao
 from ..models import User
-from . import deps
+from . import deps, rate_limit
 from .rendering import render
 
 __all__ = ["router"]
@@ -190,6 +190,15 @@ def login_submit(
         )
 
     ip = deps.client_ip(request)
+    source_ip = deps.normalized_ip(ip) or "unknown"
+    if not rate_limit.allow_login(conn, source_ip):
+        return _render_login(
+            request,
+            error="登录请求过于频繁，请稍后重试",
+            username=username,
+            next_url=_safe_next(next),
+            status=429,
+        )
     user_agent = request.headers.get("user-agent", "")
     try:
         # **密码步**：只推进到"可以进入受限态"，不记 last_login_at、不签发会话

@@ -20,6 +20,8 @@ import pytest
 pytest.importorskip("fastapi")  # 桌面端没有 fastapi：整模块跳过（它测的是服务端入口）
 pytest.importorskip("httpx")    # TestClient 需要 httpx（server extra）
 
+from fastapi import Request  # noqa: E402
+
 
 def _write_valid_key(path):
     """用 core 自己的写密钥函数造一个**合法**密钥文件（十六进制文本 + 0600）。"""
@@ -91,6 +93,50 @@ def test_asgi_module_does_not_require_smoke_flag(monkeypatch, tmp_path):
     monkeypatch.delenv("IIMS_SMOKE", raising=False)
     asgi_module = _reload_asgi(monkeypatch, tmp_path)
     assert asgi_module.app is not None
+
+
+def test_serve_leaves_original_peer_for_single_proxy_decoding(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from uvicorn import Config
+
+    import uvicorn
+    from iims_server import cli
+    from iims_server.web import deps
+
+    asgi_module = _reload_asgi(
+        monkeypatch,
+        tmp_path,
+        IIMS_TRUSTED_PROXY_IPS="192.0.2.20,127.0.0.1",
+        FORWARDED_ALLOW_IPS="*",
+    )
+    def observe(request: Request):
+        return {"client_ip": deps.client_ip(request), "scheme": request.url.scheme}
+
+    asgi_module.app.add_api_route("/proxy-observation", observe, methods=["GET"])
+
+    def capture_run(app, **kwargs):
+        config = Config(app, **kwargs)
+        assert config.proxy_headers is False
+        config.load()
+
+        def with_peer(peer):
+            async def app(scope, receive, send):
+                if scope["type"] == "http":
+                    scope = {**scope, "client": (peer, 54321)}
+                await config.loaded_app(scope, receive, send)
+
+            return app
+
+        headers = {"x-forwarded-for": "203.0.113.12, 127.0.0.1", "x-forwarded-proto": "https"}
+        with TestClient(with_peer("192.0.2.20")) as client:
+            result = client.get("/proxy-observation", headers=headers)
+            assert result.json() == {"client_ip": "127.0.0.1", "scheme": "https"}
+        with TestClient(with_peer("192.0.2.21")) as client:
+            result = client.get("/proxy-observation", headers=headers)
+            assert result.json() == {"client_ip": "192.0.2.21", "scheme": "http"}
+
+    monkeypatch.setattr(uvicorn, "run", capture_run)
+    assert cli.main(["serve"]) == 0
 
 
 @pytest.mark.parametrize(

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 
 import pytest
 
@@ -31,7 +32,9 @@ from iims_server.collector.ssh_collector import (  # noqa: E402
     COLLECTION_COMMANDS,
     HOST_DISK_WARN_PERCENT,
 )
+from iims_server.dao import audit as audit_dao  # noqa: E402
 from iims_server.dao import host_agent as agent_dao  # noqa: E402
+from iims_server.dao import host_keys_dao  # noqa: E402
 from iims_server.dao import host_monitor as host_dao  # noqa: E402
 from iims_server.dao import projects as projects_dao  # noqa: E402
 from iims_server.dao.scope import all_scope  # noqa: E402
@@ -80,6 +83,81 @@ def world(server_app, server_admin):
 
 def _login(client, login):
     login("root", "RootSecret123")
+
+
+_HOST_KEY = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+_NEXT_HOST_KEY = "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA"
+
+
+@pytest.fixture
+def host_key_form(server_client, world, login):
+    _login(server_client, login)
+    url = f"/projects/{world['slug']}/monitoring/hosts/{_IP}/ssh-host-key"
+    page = server_client.get(url)
+    assert page.status_code == 200
+    assert "尚未固定" in page.text
+    return url, {
+        "csrf_token": extract_csrf(page.text), "port_snapshot": "22",
+        "revision_snapshot": "0", "fingerprint": _HOST_KEY,
+    }
+
+
+def test_host_key_rotation_rejects_stale_form_and_audits(server_client, world, host_key_form):
+    url, form = host_key_form
+    assert server_client.post(url, data=form, follow_redirects=False).status_code == 303
+    assert _HOST_KEY in server_client.get(url).text
+
+    next_form = {**form, "fingerprint": _NEXT_HOST_KEY}
+    assert server_client.post(url, data=next_form).status_code == 409
+    next_form["revision_snapshot"] = "1"
+    stale_port = {**next_form, "port_snapshot": "2222"}
+    assert server_client.post(url, data=stale_port).status_code == 409
+    assert server_client.post(url, data=next_form, follow_redirects=False).status_code == 303
+    assert _NEXT_HOST_KEY in server_client.get(url).text
+
+    with db.connect(paths.db_file()) as conn:
+        assert host_keys_dao.get(all_scope(), conn, world["slug"], _IP, 22) == _NEXT_HOST_KEY
+        rows = conn.execute(
+            "SELECT project_id, object_id, detail_json FROM audit_log "
+            "WHERE action = 'set_ssh_host_key' ORDER BY id"
+        ).fetchall()
+    assert [(row["project_id"], row["object_id"]) for row in rows] == [(world["slug"], _IP)] * 2
+    assert [json.loads(row["detail_json"]) for row in rows] == [
+        {"port": 22, "state": "set"}, {"port": 22, "state": "rotated"},
+    ]
+
+    assert server_client.post(
+        url, data={**form, "revision_snapshot": "2"}, follow_redirects=False,
+    ).status_code == 303
+    assert _HOST_KEY in server_client.get(url).text
+    assert server_client.post(url, data=next_form).status_code == 409
+
+
+def test_host_key_rotation_requires_csrf_and_recent_reauth(server_client, host_key_form):
+    url, form = host_key_form
+    assert server_client.post(url, data={**form, "csrf_token": ""}).status_code == 400
+    with db.connect(paths.db_file()) as conn:
+        conn.execute("UPDATE session SET reauth_at = '2000-01-01T00:00:00+08:00'")
+    response = server_client.post(url, data=form, headers={"referer": f"http://testserver{url}"},
+                                  follow_redirects=False)
+    assert response.status_code == 303
+    assert "/reauth" in response.headers["location"]
+    assert "尚未固定" in server_client.get(url).text
+
+
+def test_host_key_rotation_rolls_back_on_audit_failure(
+    server_client, world, host_key_form, monkeypatch,
+):
+    url, form = host_key_form
+
+    def unavailable(*args, **kwargs):
+        raise sqlite3.OperationalError("审计不可用")
+
+    monkeypatch.setattr(audit_dao, "record_in_tx", unavailable)
+    with pytest.raises(sqlite3.OperationalError, match="审计不可用"):
+        server_client.post(url, data=form)
+    with db.connect(paths.db_file()) as conn:
+        assert host_keys_dao.get(all_scope(), conn, world["slug"], _IP, 22) is None
 
 
 # ---------- 路由结构护栏（回归 F2） ----------

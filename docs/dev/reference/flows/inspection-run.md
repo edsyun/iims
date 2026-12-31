@@ -39,6 +39,14 @@
 - **慢 SQL 归因**：`iims_server/core/slow_sql_attribution.py` 的 `attribute_entry` 基于 SQL 模板文本 + 采集信号打标签，无证据时返回 `[LABEL_UNKNOWN]`。
 - **报告不可变**：`item_result` 表保证"那一轮的报告"不可变，通知说"异常 2 项"、点开却是"正常"的覆盖问题由此消除。
 
+### SSH 采集前确认主机身份
+
+手动采集与定时采集共用 `dispatch_collection` 入口，该函数按资产记录的 `collection_method` 将主机分流至 SSH 或 Agent 路径，SSH 路径最终调用 `collect_hosts`。`collect_hosts` 在发起任何网络请求之前，先通过 `host_dao.list_assets` 获取资产列表并过滤停用主机，再逐台调用 `load_credentials` 解析凭据；若任一启用主机的凭据不可用则抛出 `CredentialUnavailable`，确保不会出现"前一半连上了、后一半因缺凭据失败"的半截状态。
+
+Paramiko 的指纹校验发生在用户认证以前。`collect_hosts` 构造 `verify_host_key` 回调并注入 `collector_kwargs`，`ssh_collector` 中的 `_HostKeyPolicy` 在 `missing_host_key` 回调里调用该函数，在 `client.connect` 握手阶段完成校验，然后才进入用户认证。首次遇到未知指纹时，回调通过 `host_keys_dao.replace` 将指纹写入数据库（`expected_revision=0`）；若并发首次登记由另一连接先写入，则重新读取已落库的指纹并比对。
+
+采集结果仅保存成功指标：`collect_hosts` 遍历每台主机的 `MetricResult` 列表，过滤掉 `error is not None` 的条目后，将剩余 `(metric, value, text_value)` 三元组经 `host_dao.insert_metrics` 写入 `host_metrics` 表。指纹校验失败时抛出 `SecurityError` 并停止连接，该主机不会产出任何指标记录。
+
 ## 失败与回退
 
 - **配置 JSON 损坏**：`iims_server/core/config.py` 的 `backup_corrupt_file` 将损坏文件改名备份，`_parse_items` 丢弃解析失败（返回 `None`）的项，整体静默回退为空列表，不中断巡检流程。

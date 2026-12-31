@@ -83,6 +83,7 @@ PAGES = [
     ("monitoring_host_new", "/projects/{pid}/monitoring/hosts/new"),
     ("monitoring_host_detail", "/projects/{pid}/monitoring/hosts/{hip}"),
     ("monitoring_host_edit", "/projects/{pid}/monitoring/hosts/{hip}/edit"),
+    ("monitoring_host_key", "/projects/{pid}/monitoring/hosts/{hip}/ssh-host-key"),
     ("monitoring_collect", "/projects/{pid}/monitoring/collect"),
     # S3 巡检轮次详情页：宿主是「停止」表单（`running` 时才渲染），必须被嵌套扫描覆盖。
     ("run_detail", "/runs/{rid}"),

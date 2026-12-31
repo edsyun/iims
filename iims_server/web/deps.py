@@ -6,8 +6,10 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from dataclasses import dataclass
+from ipaddress import IPv6Address, ip_address
 from typing import Iterator
 
 from fastapi import Depends, HTTPException, Request
@@ -619,44 +621,54 @@ def require_recent_reauth(request: Request) -> None:
     raise ReauthRequired(strip_context_path(request, path))
 
 
-#: 回环对端：只有这些地址才可能是我方 nginx（规格 §9.3 只信任来自 127.0.0.1 的 XFF）
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1"})
+#: 未配置时只信任同机回环反代。容器桥接部署须显式登记 ASGI 实际看到的代理地址。
+_DEFAULT_TRUSTED_PROXY_IPS = "127.0.0.1,::1"
 
 
-def _is_loopback(host: str) -> bool:
-    """对端地址是否回环。
+def normalized_ip(value: str) -> str:
+    """规范化 IPv4、IPv6 和 IPv4 映射地址，不接受带端口或区域标识的输入。"""
+    if "%" in value:
+        return ""
+    try:
+        address = ip_address(value.strip())
+    except ValueError:
+        return ""
+    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+        return str(address.ipv4_mapped)
+    return str(address)
 
-    双栈监听时 IPv4 连接会以 IPv4 映射地址（``::ffff:127.0.0.1``）出现，先剥掉这个前缀——
-    否则"nginx 明明在本机"也会被判成非回环，最终记录的还是代理地址。
-    """
-    host = (host or "").strip().lower()
-    if host.startswith("::ffff:"):
-        host = host[len("::ffff:") :]
-    return host in _LOOPBACK_HOSTS
+
+def trusted_proxy(peer: str) -> bool:
+    """只接受明确登记的代理 IP。空配置表示禁用，不接受网段或通配符。"""
+    peer_ip = normalized_ip(peer)
+    if not peer_ip:
+        return False
+    configured = os.environ.get("IIMS_TRUSTED_PROXY_IPS", _DEFAULT_TRUSTED_PROXY_IPS)
+    return any(peer_ip == normalized_ip(value) for value in configured.split(","))
 
 
 def client_ip(request: Request) -> str:
-    """真实客户端 IP：**只信任来自回环对端的** ``X-Forwarded-For``。
+    """真实客户端 IP：只信任已登记代理发出的 ``X-Forwarded-For``。
 
     **为什么取最右边那一条**：nginx 用 ``$proxy_add_x_forwarded_for`` 是**追加**，
     客户端自己伪造的 XFF 会留在最左边；取最左等于让攻击者随便改审计与会话里的来源 IP。
     最右那一条才是我们自己的 nginx 加上的，所以这里取最右的**非空**条目。
 
-    对端不是回环（直连，或中间还有别的代理）→ 不采信 XFF，退回 ``request.client.host``；
+    非可信对端或末尾地址非法时退回 ``request.client.host``；
     ``request.client is None``（ASGI 层没给对端）→ ``""``。
 
     这里不截断长度：``audit`` / ``sessions`` DAO 已各自截到 200。
     """
     peer = request.client.host if request.client else ""
-    if not _is_loopback(peer):
-        return peer
+    if not trusted_proxy(peer):
+        return normalized_ip(peer) or peer
     # 必须用 ``getlist``：``Headers.get`` 只返回**第一条**同名字段（框架未文档化的行为），
     # 那样攻击者只要多发一条 ``X-Forwarded-For`` 就能把审计里的 IP 写成自己想要的。
     # 先用逗号把全部同名字段接起来，再统一走下面"取最右"的逻辑。
     forwarded = ", ".join(request.headers.getlist("x-forwarded-for"))
     entries = [entry.strip() for entry in forwarded.split(",")]
     real = next((entry for entry in reversed(entries) if entry), "")
-    return real or peer
+    return normalized_ip(real) or normalized_ip(peer)
 
 
 # ---------- 主机上报通道专用依赖 ----------

@@ -455,6 +455,32 @@ def test_webhook_send_failure_does_not_echo_exception(server_client, world, monk
     assert "plain-secret-token-42" not in response.text
 
 
+def test_webhook_test_reports_invalid_legacy_address_before_sending(
+    server_client, world, monkeypatch,
+):
+    from iims_server import notify
+
+    slug = world["alpha"]
+    legacy_url = "https://open.feishu.cn/hook/legacy-secret-token"
+    conn = db.connect(paths.db_file())
+    try:
+        projects_dao.set_webhook_enc(all_scope(), conn, slug, legacy_url)
+    finally:
+        conn.close()
+
+    calls = []
+    monkeypatch.setattr(notify, "_send_feishu", lambda *args: calls.append(args))
+    _login_as(server_client, "alice", PASSWORD)
+    response = server_client.post(
+        f"/projects/{slug}/webhook/test",
+        data={"csrf_token": _csrf(server_client)},
+    )
+    assert response.status_code == 200
+    assert "Webhook 路径必须以 /open-apis/bot/v2/hook/ 开头" in response.text
+    assert "legacy-secret-token" not in response.text
+    assert calls == []
+
+
 def test_wecom_send_failure_does_not_echo_exception(server_client, world, monkeypatch):
     """企业微信测试通知失败时也不能把异常内容带回页面。"""
     from iims_server import project_notify
@@ -529,11 +555,27 @@ def test_webhook_leaves_unchanged_when_blank_and_clears_when_explicit(server_cli
     assert projects_dao.webhook_enc(all_scope(), conn, slug) == stored
     conn.close()
 
-    # 显式清空
+    # 无效地址重渲染且保留原密文，不新增写操作审计。
+    before = _audit_actions()
+    legacy_url = "https://open.feishu.cn/hook/legacy-secret-token"
+    invalid = server_client.post(
+        f"/projects/{slug}/webhook",
+        data={"csrf_token": token, "webhook": legacy_url},
+        follow_redirects=False,
+    )
+    assert invalid.status_code == 200
+    assert "Webhook 路径必须以 /open-apis/bot/v2/hook/ 开头" in invalid.text
+    assert "legacy-secret-token" not in invalid.text
+    assert _audit_actions() == before
+    conn = db.connect(paths.db_file())
+    assert projects_dao.webhook_enc(all_scope(), conn, slug) == stored
+    conn.close()
+
+    # 显式清空优先于输入框中的无效地址。
     assert (
         server_client.post(
             f"/projects/{slug}/webhook",
-            data={"csrf_token": token, "webhook": "", "clear_webhook": "1"},
+            data={"csrf_token": token, "webhook": legacy_url, "clear_webhook": "1"},
             follow_redirects=False,
         ).status_code
         == 303
@@ -743,21 +785,17 @@ def test_webhook_write_with_missing_key_is_200_and_not_audited(server_client, wo
 def test_webhook_password_looking_like_the_status_text_still_shows_set(
     server_client, world, lookalike
 ):
-    """**先判 ``ok``、再判原因**：一个恰好等于状态文案的**真口令**仍显示「已设置」。
+    """**先判 ``ok``、再判原因**：旧配置中的明文碰巧等于状态文案时仍显示「已设置」。
 
-    若页面反过来"看原因文案决定状态"，用户把 webhook 设成 ``"未设置"`` 就会被显示成
-    "未设置"——看起来像没设成功，而且这条断言会红。
+    同样的值已不能通过表单写入。这里直接模拟旧版已经存下的密文。
     """
     slug = world["alpha"]
+    conn = db.connect(paths.db_file())
+    try:
+        projects_dao.set_webhook_enc(all_scope(), conn, slug, lookalike)
+    finally:
+        conn.close()
     _login_as(server_client, "alice", PASSWORD)
-    assert (
-        server_client.post(
-            f"/projects/{slug}/webhook",
-            data={"csrf_token": _csrf(server_client), "webhook": lookalike},
-            follow_redirects=False,
-        ).status_code
-        == 303
-    )
     detail = _detail(server_client, slug)
     assert detail.status_code == 200
     assert '<span class="ok-text">已设置</span>' in detail.text

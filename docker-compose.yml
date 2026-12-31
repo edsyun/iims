@@ -24,7 +24,8 @@ services:
       # docs/designs/2026-12-08-feishu-card-design.md。
       IIMS_FEISHU_RUN_FORMAT: ${IIMS_FEISHU_RUN_FORMAT-text}
       TZ: Asia/Shanghai
-      IIMS_COOKIE_SECURE: ${IIMS_COOKIE_SECURE-0}
+      IIMS_COOKIE_SECURE: ${IIMS_COOKIE_SECURE-1}
+      IIMS_TRUSTED_PROXY_IPS: ${IIMS_TRUSTED_PROXY_IPS-127.0.0.1,::1}
       IIMS_ADMIN_PASSWORD: ${IIMS_ADMIN_PASSWORD:-}
       IIMS_ADMIN_USERNAME: ${IIMS_ADMIN_USERNAME:-}
       IIMS_AUTO_INIT: ${IIMS_AUTO_INIT:-1}
@@ -61,6 +62,14 @@ services:
       - ${IIMS_SECRET_HOST_DIR:-/mnt/disk1/work/psp/iims/iims-secret}:/etc/iims
       # `:ro` 是 lite 数据源的只读纪律（设计稿 §8）：IIMS 对入口日志只读，绝不写共享目录。
       - ${APP_LOG_DIR:-/mnt/disk1/work/psp/iims/app-log}:/app/log:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys;r=urllib.request.urlopen('http://127.0.0.1:8642/healthz',timeout=2);sys.exit(0 if r.status==200 else 1)"]
       interval: 10s

@@ -15,9 +15,10 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import RedirectResponse
 
-from .. import agent_collect, host_collect, host_csv, rbac, secretstore
+from .. import agent_collect, db, host_collect, host_csv, rbac, secretstore
 from ..dao import audit as audit_dao
 from ..dao import host_agent as agent_dao
+from ..dao import host_keys_dao
 from ..dao import host_monitor as host_dao
 from ..dao import projects as projects_dao
 from ..dao.scope import Scope
@@ -266,6 +267,91 @@ def update_host(
         ip=deps.client_ip(request),
     )
     return _redirect(request, f"{_monitoring_of(project_id)}/hosts/{quote(record.ip)}")
+
+
+def _host_ssh_port(scope: Scope, conn: sqlite3.Connection, project_id: str, ip: str) -> int:
+    """按采集使用的凭据优先级展示端口，无凭据时可先固定默认端口。"""
+    credential = host_dao.resolve_credential(scope, conn, project_id, ip).credential
+    return (credential.port or 22) if credential is not None else 22
+
+
+def _host_key_page(request, scope, conn, project, record, *, error="", status=200):
+    port = _host_ssh_port(scope, conn, project.slug, record.ip)
+    fingerprint, revision = host_keys_dao.get_state(scope, conn, project.slug, record.ip, port) or ("", 0)
+    response = render(
+        request, "host_key_form.html", active="projects",
+        project=project, host=record, port=port, error=error,
+        fingerprint=fingerprint, revision=revision,
+    )
+    response.status_code = status
+    return response
+
+
+@router.get("/projects/{project_id}/monitoring/hosts/{ip}/ssh-host-key", dependencies=_REQUIRE_EDIT)
+def host_key_form(
+    request: Request,
+    project_id: str,
+    ip: str,
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """查看当前 SSH 端口与已固定的公开主机指纹。"""
+    project = projects_dao.get(scope, conn, project_id)
+    record = host_dao.get_asset(scope, conn, project_id, ip)
+    if project is None or record is None or record.collection_method != "ssh":
+        return _not_found(request)
+    return _host_key_page(request, scope, conn, project, record)
+
+
+@router.post("/projects/{project_id}/monitoring/hosts/{ip}/ssh-host-key", dependencies=_REQUIRE_EDIT)
+def save_host_key(
+    request: Request,
+    project_id: str,
+    ip: str,
+    port_snapshot: str = Form(""),
+    revision_snapshot: int = Form(ge=0, le=2**63 - 1),
+    fingerprint: str = Form(""),
+    csrf_token: str = Form(""),
+    user: User = Depends(deps.get_current_user),
+    scope: Scope = Depends(deps.get_scope),
+    conn: sqlite3.Connection = Depends(deps.get_conn),
+):
+    """保存或轮换已在可信渠道核对的 SSH 主机密钥指纹。"""
+    deps.check_csrf(request, csrf_token)
+    deps.require_recent_reauth(request)
+    project = projects_dao.get(scope, conn, project_id)
+    if project is None:
+        return _not_found(request)
+    error = ""
+    status = 200
+    with db.transaction(conn):
+        record = host_dao.get_asset(scope, conn, project_id, ip)
+        if record is None or record.collection_method != "ssh":
+            return _not_found(request)
+        port = _host_ssh_port(scope, conn, project_id, record.ip)
+        if port_snapshot != str(port):
+            error, status = "SSH 端口已变化，请核对新端口的主机指纹后再次提交。", 409
+        else:
+            try:
+                saved = host_keys_dao.replace(
+                    scope, conn, project_id, record.ip, port,
+                    expected_revision=revision_snapshot, fingerprint=fingerprint,
+                )
+            except ValueError as exc:
+                error, status = str(exc), 400
+            else:
+                if saved:
+                    audit_dao.record_in_tx(
+                        conn, action="set_ssh_host_key", user_id=user.id, object_type="host",
+                        object_id=record.ip, project_id=project_id,
+                        detail={"port": port, "state": "rotated" if revision_snapshot else "set"},
+                        ip=deps.client_ip(request),
+                    )
+                else:
+                    error, status = "SSH 主机指纹已变化，请核对页面上的当前值后再次提交。", 409
+    if error:
+        return _host_key_page(request, scope, conn, project, record, error=error, status=status)
+    return _redirect(request, f"{_monitoring_of(project_id)}/hosts/{quote(record.ip)}/ssh-host-key")
 
 
 @router.post(

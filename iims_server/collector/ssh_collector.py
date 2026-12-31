@@ -28,11 +28,13 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import logging
 import socket
 import time
 from dataclasses import dataclass, field
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 import paramiko
 
@@ -283,15 +285,32 @@ class MetricResult:
 
 
 def _open_ssh_client() -> paramiko.SSHClient:
-    """构造一个 SSH 客户端——**全模块唯一的连接构造点**（也是测试的注入缝）。
+    """新建 SSH 客户端。由调用入口声明信任策略，默认拒绝未知密钥。"""
+    return paramiko.SSHClient()
 
-    ``AutoAddPolicy`` 是**有意**的取舍（TOFU：首次连接自动信任对方 host key）。
-    内网运维工具没有分发 known_hosts 的现实途径，换成 `RejectPolicy` 会让"新加一台机器"
-    永远连不上。代价是首次连接无法防中间人——这条要写进 ``docs/dev/pitfalls.md``。
-    """
-    client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    return client
+
+def _calculate_host_key_fingerprint(host_key: bytes) -> str:
+    """按 OpenSSH 格式计算不带填充的 SHA256 主机指纹。"""
+    digest = hashlib.sha256(host_key).digest()
+    encoded = base64.b64encode(digest).decode("ascii").rstrip("=")
+    return f"SHA256:{encoded}"
+
+
+class SecurityError(paramiko.SSHException):
+    """SSH 主机身份未通过持久化校验。"""
+
+
+class _HostKeyPolicy(paramiko.MissingHostKeyPolicy):
+    def __init__(self, ip: str, port: int, verify: Callable[[str, int, str], None]) -> None:
+        self._ip = ip
+        self._port = port
+        self._verify = verify
+
+    def missing_host_key(
+        self, client: paramiko.SSHClient, hostname: str, key: paramiko.PKey
+    ) -> None:
+        # 工厂不加载本机 known_hosts，每次握手都经策略回调，且早于用户认证。
+        self._verify(self._ip, self._port, _calculate_host_key_fingerprint(key.asbytes()))
 
 
 def _execute_command(
@@ -368,6 +387,8 @@ def collect_host_metrics(
     port: int = 0,
     connect_timeout: int = COLLECT_CONNECT_TIMEOUT,
     command_timeout: int = COLLECT_COMMAND_TIMEOUT,
+    *,
+    verify_host_key: Callable[[str, int, str], None] | None = None,
 ) -> list[MetricResult]:
     """采集单个主机的全部 16 个 OS 指标（连一次，跑完 16 条命令）。
 
@@ -376,10 +397,11 @@ def collect_host_metrics(
         username: SSH 登录用户名。
         password: SSH 密码（与 ``key_filename`` 二选一）。
         key_filename: SSH 私钥文件路径（与 ``password`` 二选一）。
-        port: SSH 端口；``0`` = 默认 22（与 paramiko 同语义）。**显式**传 ``host.ssh_port``
+        port: SSH 端口；``0`` = 默认 22。**显式**传 ``host.ssh_port``
             或从凭据里取，与历史的"不传 → 默认"行为对齐。
         connect_timeout: 连接超时（秒）。
         command_timeout: 单条命令超时（秒）。
+        verify_host_key: 服务端提供的指纹校验回调。未提供时使用默认拒绝策略。
 
     Returns:
         **恰好 16 条**结果（顺序同 ``COLLECTION_COMMANDS``）；连接失败时全部带 ``error``。
@@ -388,6 +410,9 @@ def collect_host_metrics(
     client = _open_ssh_client()
 
     try:
+        port = port or 22
+        if verify_host_key is not None:
+            client.set_missing_host_key_policy(_HostKeyPolicy(host.ip, port, verify_host_key))
         client.connect(
             hostname=host.ip,
             username=username,
@@ -422,6 +447,7 @@ def collect_all_hosts(
     command_timeout: int = COLLECT_COMMAND_TIMEOUT,
     budget_seconds: float = COLLECT_BUDGET_SECONDS,
     max_workers: int = COLLECT_MAX_WORKERS,
+    verify_host_key: Callable[[str, int, str], None] | None = None,
 ) -> dict[str, list[MetricResult]]:
     """批量并发采集；**每台主机都会出现在返回值里**。
 
@@ -441,6 +467,7 @@ def collect_all_hosts(
         connect_timeout / command_timeout: 见 :func:`collect_host_metrics`。
         budget_seconds: 本轮总时间预算（秒）；``<= 0`` 表示不派发任何主机。
         max_workers: 并发连接数。
+        verify_host_key: 在各工作线程用户认证前验证连接目标。
 
     Returns:
         ``{ip: [MetricResult, ...]}``，键集合恒等于 ``{h.ip for h in hosts}``。
@@ -469,6 +496,7 @@ def collect_all_hosts(
             port=credentials.ssh_port or host.ssh_port,
             connect_timeout=connect_timeout,
             command_timeout=command_timeout,
+            verify_host_key=verify_host_key,
         )
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:

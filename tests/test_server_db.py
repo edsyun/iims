@@ -356,6 +356,8 @@ def test_schema_shape_is_exactly_expected_at_v6(tmp_path):
         "deploy_order", "deploy_order_target", "deploy_run", "deploy_run_log", "deploy_run_health",
         # v52：统一部署资源（线下 VM / 线上云资源）与需求单资源快照
         "deploy_resource", "deploy_order_resource",
+        # v53：按项目、IP 和端口保存 SSH 主机信任
+        "host_key_trust",
     }
     indexes = {
         row["name"]

@@ -22,18 +22,21 @@ from __future__ import annotations
 import logging
 import sqlite3
 import threading
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable, Sequence
 
-from . import agent_collect, secretstore
+from . import agent_collect, db, secretstore
 from .collector.ssh_collector import (
     COLLECTION_COMMANDS,
     CollectCredentials,
     HostInfo,
     MetricResult,
+    SecurityError,
     collect_all_hosts,
 )
+from .dao import host_keys_dao
 from .dao import host_monitor as host_dao
 from .dao.scope import Scope
 
@@ -258,6 +261,33 @@ def collect_hosts(
         )
         for ip in active
     ]
+
+    if hosts and collector is None:
+        # 在调用方线程读出当前数据库路径，采集线程各自创建短连接。
+        db_file = conn.execute(
+            "SELECT file FROM pragma_database_list WHERE name = 'main'"
+        ).fetchone()[0]
+
+        def verify_host_key(ip: str, port: int, fingerprint: str) -> None:
+            if not db_file:
+                raise SecurityError("SSH 指纹需要持久化数据库，已停止连接")
+            try:
+                with closing(db.connect(db_file)) as worker_conn:
+                    stored = host_keys_dao.get(scope, worker_conn, project_id, ip, port)
+                    if stored is None:
+                        if host_keys_dao.replace(
+                            scope, worker_conn, project_id, ip, port,
+                            expected_revision=0, fingerprint=fingerprint,
+                        ):
+                            return
+                        # 另一连接抢先记录时，按已落库的指纹判定。
+                        stored = host_keys_dao.get(scope, worker_conn, project_id, ip, port)
+            except (sqlite3.Error, OSError, ValueError):
+                raise SecurityError("SSH 主机指纹无法读取或保存，已停止连接，请检查巡检数据库") from None
+            if stored != fingerprint:
+                raise SecurityError("SSH 主机密钥指纹已变化，已停止连接，请核对并更新主机指纹")
+
+        collector_kwargs["verify_host_key"] = verify_host_key
 
     # 默认实现**在这里**才取（``collector or collect_all_hosts`` 读的是模块全局），
     # 所以测试 monkeypatch ``host_collect.collect_all_hosts`` 仍然生效；写成函数默认值

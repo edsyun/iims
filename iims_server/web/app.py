@@ -227,6 +227,57 @@ def create_app(
     # `must-revalidate` 是给"即使新鲜期没到也要先问一次"的，这里正是这个诉求。
     app.add_middleware(_StaticNoCacheMiddleware, static_prefix=static_mount + "/")
 
+    # 全局安全响应头（2026-12-31 安全审查 M-2）
+    # 目的：防止 MIME 嗅探、点击劫持、Referer 泄露、跨站脚本注入
+    async def _security_headers_middleware(request, call_next):
+        # 代理协议在这里恢复。保留原始对端给 deps.client_ip，避免重复解析转发来源。
+        forwarded_proto = request.headers.get("x-forwarded-proto", "").strip().lower()
+        if (
+            forwarded_proto in {"http", "https"}
+            and request.client
+            and deps.trusted_proxy(request.client.host)
+        ):
+            request.scope["scheme"] = forwarded_proto
+        response = await call_next(request)
+        # 基础安全头（所有响应）
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "SAMEORIGIN"
+
+        # Referrer-Policy：如果路由已设置则保留，否则使用默认值
+        # 路由设置（如 /forgot-password）使用 no-referrer（URL/页面里有令牌明文）
+        # 其他页面使用标准 strict-origin-when-cross-origin
+        if "Referrer-Policy" not in response.headers:
+            response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+
+        # CSP：只作用于非报告预览页面（报告预览已有自己的严格 CSP）
+        # 下载响应（content-disposition: attachment）也不加 CSP
+        path = request.url.path
+        is_download = "attachment" in response.headers.get("content-disposition", "")
+        is_preview = path.startswith(context_path + "/runs/") and "inline=1" in str(request.query_params)
+        is_monitoring_preview = "monitoring/report" in path and "inline=1" in str(request.query_params)
+
+        if is_preview or is_monitoring_preview:
+            # 报告预览页面：严格 CSP（default-src 'none'）
+            response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'self'"
+        elif not is_download:
+            # 其他页面：标准 CSP
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; "
+                "script-src 'self' 'unsafe-inline'; "
+                "style-src 'self' 'unsafe-inline'; "
+                "frame-ancestors 'self'; "
+                "base-uri 'self'; "
+                "form-action 'self'"
+            )
+
+        # HSTS：仅在 HTTPS 场景启用（cookie_secure=True 表示经过 nginx https）
+        if cookie_secure:
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+
+        return response
+
+    app.middleware("http")(_security_headers_middleware)
+
     # 所有业务路由通过 prefix 加上 context_path（空字符串时等价于无前缀）。
     # ⚠️ **注册顺序 = 匹配优先级**（Starlette 按注册顺序线性匹配第一条命中的路由）。
     # `routes_projects` 里有 `/projects/{project_id}` 这个**通配**路径，会吞掉任何

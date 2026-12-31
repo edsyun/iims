@@ -110,9 +110,17 @@
 
 10. **`save_schedule` 与 `save_weekly_report_schedule` 是两个独立端点。** 前者保存定时采集的开关/时刻/频率，后者保存周报定时邮件的开关/星期/时刻，均要求 `EDIT_PROJECT` 能力。
 
+### SSH 主机指纹管理
+
+SSH 主机指纹通过两条路由完成：GET `/projects/{project_id}/monitoring/hosts/{ip}/ssh-host-key` 展示当前端口及已固定的公开主机密钥指纹，POST `/projects/{project_id}/monitoring/hosts/{ip}/ssh-host-key` 执行保存或轮换。两条路由均要求项目能力 `EDIT_PROJECT`，并要求 `collection_method` 为 `"ssh"`，否则返回 404。POST 端首先调用 `deps.check_csrf` 校验 CSRF 令牌，再通过 `deps.require_recent_reauth` 执行再鉴别，确保操作者身份可信。
+
+首次登记时 `revision_snapshot` 为 0，DAO 层以 `INSERT … ON CONFLICT DO NOTHING` 写入 `host_key_trust` 表；后续轮换要求 `revision_snapshot` 大于 0，DAO 层以 `UPDATE … WHERE revision = ?` 做乐观并发控制，仅当修订号匹配时才写入新指纹，否则返回 409 冲突。端口快照机制防止端口变更后误提交旧指纹：若表单携带的 `port_snapshot` 与当前实际端口不一致，直接拒绝并提示核对。
+
+写入与审计在同一事务内完成——`host_keys_dao.replace` 成功后立即调用 `audit_dao.record_in_tx` 记录 `set_ssh_host_key` 动作，包含端口、操作状态（`set` 或 `rotated`）及客户端 IP。
+
 ## 路由清单（机械抽取）
 
-以下 42 条由 AST 扫描 `@router.*` 装饰器得到，路径 = 路由前缀 + 装饰器路径；鉴权列取装饰器/签名里出现的 `require_*` 依赖。
+以下 44 条由 AST 扫描 `@router.*` 装饰器得到，路径 = 路由前缀 + 装饰器路径；鉴权列取装饰器/签名里出现的 `require_*` 依赖。
 
 ### `iims_server/web/routes_inspection.py`
 
@@ -155,6 +163,8 @@
 | POST | `/projects/{project_id}/monitoring/hosts/import` | `import_hosts` | — | CSV 导入（``EDIT_PROJECT``）。 |
 | GET | `/projects/{project_id}/monitoring/hosts/{ip}/edit` | `edit_host_page` | — | 编辑主机表单（``EDIT_PROJECT``）。 |
 | POST | `/projects/{project_id}/monitoring/hosts/{ip}/edit` | `update_host` | — | 更新主机：IP 取**路径**，表单里的 ``ip=`` 一律忽略（IP 只读不只在渲染层）。 |
+| GET | `/projects/{project_id}/monitoring/hosts/{ip}/ssh-host-key` | `host_key_form` | — | 查看当前 SSH 端口与已固定的公开主机指纹。 |
+| POST | `/projects/{project_id}/monitoring/hosts/{ip}/ssh-host-key` | `save_host_key` | — | 保存或轮换已在可信渠道核对的 SSH 主机密钥指纹。 |
 | POST | `/projects/{project_id}/monitoring/hosts/{ip}/credential` | `save_host_credential` | — | 保存 / 清除**主机级** SSH 凭据覆盖（``EDIT_PROJECT``）。 |
 | POST | `/projects/{project_id}/monitoring/hosts/{ip}/agent-token` | `manage_agent_token` | — | 生成 / 吊销本机的上报令牌（``EDIT_PROJECT``）。 |
 | POST | `/projects/{project_id}/monitoring/hosts/{ip}/delete` | `delete_host` | — | 删除主机**及其全部历史指标**（两者之间没有外键，见 ``host_monitor.delete_asset``）。 |
@@ -185,4 +195,3 @@
 | --- | --- | --- | --- | --- |
 | GET | `/projects/{project_id}/ngx` | `ngx_page` | — | 入口看板页面。 |
 | GET | `/projects/{project_id}/ngx/live` | `ngx_live` | — | 看板数据 JSON（页面 XHR 用）。 |
-

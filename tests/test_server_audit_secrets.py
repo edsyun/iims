@@ -99,6 +99,7 @@ DETAIL_KEYS = {
     "create_project": {"name", "slug", "customer"},
     "update_project": {"changed", "enabled", "notify_scenes"},
     "set_project_webhook": {"state"},
+    "set_ssh_host_key": {"port", "state"},
     "set_project_wecom_webhook": {"state"},
     "test_wecom_webhook": {"state"},
     "create_target": {"name", "system"},
@@ -537,6 +538,21 @@ def _run_every_write(
         == 303
     )
     snapshots.append(_ciphertexts())     # webhook 密文已被持久化
+
+    # ---------- SSH 主机指纹：写入成功应只审计目标、端口和动作状态 ----------
+    assert client.post(
+        f"/projects/{slug}/monitoring/hosts",
+        data={"csrf_token": token, "ip": "203.0.113.110", "type": "应用服务器"},
+        follow_redirects=False,
+    ).status_code == 303
+    assert client.post(
+        f"/projects/{slug}/monitoring/hosts/203.0.113.110/ssh-host-key",
+        data={
+            "csrf_token": token, "port_snapshot": "22", "revision_snapshot": "0",
+            "fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        },
+        follow_redirects=False,
+    ).status_code == 303
 
     # ---------- 企业微信 webhook：保存 + 测试（两条审计动作） ----------
     import iims_server.wecom_notify as _wecom_mod

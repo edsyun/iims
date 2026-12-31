@@ -443,7 +443,8 @@ def test_run_due_uses_the_real_collector_path(scheduled_db, monkeypatch):
     整条真实代码都跑到了，且**不发任何网络请求**。
     """
     from iims_server.core import secrets as core_secrets
-    from iims_server.collector.ssh_collector import MetricResult
+    from iims_server.collector.ssh_collector import MetricResult, _calculate_host_key_fingerprint
+    from iims_server.dao import host_keys_dao
     from iims_server.models import now_text
 
     slug = _world(scheduled_db, enabled=True, time="02:00")
@@ -463,9 +464,12 @@ def test_run_due_uses_the_real_collector_path(scheduled_db, monkeypatch):
     )
 
     calls: list[dict] = []
+    fingerprint = _calculate_host_key_fingerprint(b"test-scheduler-ssh-key")
 
-    def spy(hosts, credentials_by_ip, **kwargs):
+    def spy(hosts, credentials_by_ip, *, verify_host_key, **kwargs):
         calls.append({"hosts": hosts, "credentials": credentials_by_ip, "kwargs": kwargs})
+        for host in hosts:
+            verify_host_key(host.ip, 22, fingerprint)
         return {
             host.ip: [MetricResult(ip=host.ip, metric="cpu_usage", value=7.0)]
             for host in hosts
@@ -479,7 +483,8 @@ def test_run_due_uses_the_real_collector_path(scheduled_db, monkeypatch):
     assert len(calls) == 1, "生产路径应当为到期项目调用一次真实编排"
     assert [host.ip for host in calls[0]["hosts"]] == ["10.0.0.1"]
     assert set(calls[0]["credentials"]) == {"10.0.0.1"}
-    assert calls[0]["kwargs"] == {}, "默认路径不该给采集器塞任何额外参数"
+    assert calls[0]["kwargs"] == {}, "默认路径无额外采集参数"
+    assert host_keys_dao.get(all_scope(), scheduled_db, slug, "10.0.0.1", 22) == fingerprint
     # `now` 从 run_due → collect_hosts → insert_metrics 一路透传：落库时间戳就是注入的固定时刻。
     # 为什么必须钉到这里而不是只断言"采集器被调用过"：`collect_hosts` 有 `**collector_kwargs`，
     # 把 `now=` 写成 `now2=` 不会报错——坏关键字会被当成"透传给采集器的参数"吞掉，`now` 退回

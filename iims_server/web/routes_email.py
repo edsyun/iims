@@ -270,6 +270,7 @@ _RESET_RATE_WINDOW_SECONDS = 15 * 60
 #: 会让旧行提前出窗、累计次数一次性清零；最坏情形与缓解思路见 ``dao.rate_limit``
 #: 模块说明。键列明文邮箱的 PII 边界（审查 P2-③）同见该模块说明。
 _MAX_RATE_KEYS = 4096
+_EMAIL_RATE_KINDS = ("ip", "email", "reset_ip", "reset_token")
 _rate_lock = threading.Lock()
 
 
@@ -283,7 +284,9 @@ def _rate_count_any(conn: sqlite3.Connection, keys: tuple[tuple[str, str], ...],
     ``OperationalError`` 等异常时**不降级放行**、不回退进程内计数、不把读不到计数
     当作 0——异常原样上抛由框架给 500，请求不进入发信 / 令牌消费路径。
     """
-    rate_limit_dao.prune_older_than(conn, cutoff=now - _RESET_RATE_WINDOW_SECONDS)
+    rate_limit_dao.prune_older_than(
+        conn, cutoff=now - _RESET_RATE_WINDOW_SECONDS, kinds=_EMAIL_RATE_KINDS
+    )
     for key in keys:
         if (
             rate_limit_dao.count_hits(
@@ -307,7 +310,7 @@ def _rate_touch(conn: sqlite3.Connection, *keys: tuple[str, str]) -> None:
     with _rate_lock:
         new_keys = rate_limit_dao.record_hits(conn, keys, now=time.time())
         if new_keys:
-            rate_limit_dao.trim_to_max_keys(conn, max_keys=_MAX_RATE_KEYS)
+            rate_limit_dao.trim_to_max_keys(conn, max_keys=_MAX_RATE_KEYS, kinds=_EMAIL_RATE_KINDS)
 
 
 def _rate_blocked(conn: sqlite3.Connection, *keys: tuple[str, str]) -> bool:
@@ -333,7 +336,7 @@ def _rate_limited(conn: sqlite3.Connection, *keys: tuple[str, str]) -> bool:
             return True
         new_keys = rate_limit_dao.record_hits(conn, keys, now=now)
         if new_keys:
-            rate_limit_dao.trim_to_max_keys(conn, max_keys=_MAX_RATE_KEYS)
+            rate_limit_dao.trim_to_max_keys(conn, max_keys=_MAX_RATE_KEYS, kinds=_EMAIL_RATE_KINDS)
     return False
 
 

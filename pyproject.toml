@@ -21,7 +21,8 @@ classifiers = [
 ]
 dependencies = [
     "requests>=2.31",
-    "certifi>=2023.7.22",
+    "certifi>=2026.10.19",
+    "urllib3>=2.8.0",
     # 数据库巡检：MySQL 与 Doris（MySQL 协议）共用 PyMySQL，Redis 用 redis-py。
     # 两者均为纯 Python，打包友好；驱动在 db_checkers 内延迟导入。
     "PyMySQL>=1.1",
