@@ -73,8 +73,8 @@
     <label class="field"><span>客户</span><input name="customer" value="{{ project.customer }}"></label>
     <label class="field"><span>备注</span><input name="note" value="{{ project.note }}"></label>
     <label class="check" style="grid-column: 1 / -1;"><input type="checkbox" name="enabled" value="1" {% if project.enabled %}checked{% endif %}> 启用（停用后调度不再运行，数据仍然可见）</label>
-    {# 导航入口开关（2026-12-07 需求变更：16 个入口全部可开关，按 4 组渲染 fieldset；
-       组结构与 dao/projects.py 的 PROJECT_NAV_GROUPS 同源）。
+    {# 17 个导航入口均可开关，按 4 组渲染 fieldset。
+       组结构与 dao/projects.py 的 PROJECT_NAV_GROUPS 同步。
        复选框 label 用各入口中文文案，name = module_ + key 中 - 换 _（路由按闭集收集）。 #}
     <fieldset class="field" style="grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px;">
       <legend style="font-size: 13px; color: var(--muted);">巡检执行</legend>
@@ -99,6 +99,7 @@
     </fieldset>
     <fieldset class="field" style="grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px;">
       <legend style="font-size: 13px; color: var(--muted);">运营闭环</legend>
+      <label class="check"><input type="checkbox" name="module_deploy" value="1" {% if 'deploy' in project.enabled_modules %}checked{% endif %}> 部署管理</label>
       <label class="check"><input type="checkbox" name="module_alerts" value="1" {% if 'alerts' in project.enabled_modules %}checked{% endif %}> 告警管理</label>
       <label class="check"><input type="checkbox" name="module_todos" value="1" {% if 'todos' in project.enabled_modules %}checked{% endif %}> 运维待办</label>
       <label class="check"><input type="checkbox" name="module_trend" value="1" {% if 'trend' in project.enabled_modules %}checked{% endif %}> 趋势分析</label>

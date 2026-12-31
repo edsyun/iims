@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from iims_server.core import secrets as core_secrets
 
 from .. import auth as server_auth
-from .. import db, paths, scheduler
+from .. import db, deploy_executor, paths, scheduler
 from ..coreenv import bind_core_paths
 from ..dao import projects as projects_dao
 from ..dao import users as users_dao
@@ -35,6 +35,7 @@ from .routes_alerts import router as alerts_router
 from .routes_auth import router as auth_router
 from .routes_bundle import router as bundle_router
 from .routes_db_tools import router as db_tools_router
+from .routes_deploy import router as deploy_router
 from .routes_email import router as email_router
 from .routes_home import router as home_router
 from .routes_inspection import router as inspection_router
@@ -55,6 +56,7 @@ from .routes_k8s import router as k8s_router
 from .routes_llm_settings import router as llm_settings_router
 from .routes_system_smtp import router as system_smtp_router
 from .routes_cmdb import router as cmdb_router
+from .routes_deploy_cmdb import router as cmdb_deploy_router
 from .routes_api_stats import router as api_stats_router
 from .routes_sync_check import router as sync_check_router
 from .routes_table_stats import router as table_stats_router
@@ -135,6 +137,12 @@ async def lifespan(app: FastAPI):
                         runs_dao.mark_orphan_fail(stuck["id"], conn=conn)
                 except Exception as exc:  # noqa: BLE001 —— 启动期绝不因为清理失败而拒绝服务
                     _logger.exception("巡检轮次孤儿清理已跳过（不影响启动）：%s", exc)
+                # 部署运行（v2.1）：进程重启后把遗留的 queued/running 置为 interrupted，
+                # 不自动重试。独立 try/except，失败只记日志、不影响启动与调度器。
+                try:
+                    deploy_executor.reconcile_interrupted()
+                except Exception as exc:  # noqa: BLE001 —— 启动期绝不因为核对失败而拒绝服务
+                    _logger.exception("部署运行启动核对已跳过（不影响启动）：%s", exc)
                 # 无论对账成没成都要起调度器；与对账同一个 schema 门控的理由是：
                 # schema 不符时连库都读不动，调度器起来只会每轮报错。
                 try:
@@ -219,6 +227,57 @@ def create_app(
     # `must-revalidate` 是给"即使新鲜期没到也要先问一次"的，这里正是这个诉求。
     app.add_middleware(_StaticNoCacheMiddleware, static_prefix=static_mount + "/")
 
+    # 全局安全响应头（2026-12-31 安全审查 M-2）
+    # 目的：防止 MIME 嗅探、点击劫持、Referer 泄露、跨站脚本注入
+    async def _security_headers_middleware(request, call_next):
+        # 代理协议在这里恢复。保留原始对端给 deps.client_ip，避免重复解析转发来源。
+        forwarded_proto = request.headers.get("x-forwarded-proto", "").strip().lower()
+        if (
+            forwarded_proto in {"http", "https"}
+            and request.client
+            and deps.trusted_proxy(request.client.host)
+        ):
+            request.scope["scheme"] = forwarded_proto
+        response = await call_next(request)
+        # 基础安全头（所有响应）
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "SAMEORIGIN"
+
+        # Referrer-Policy：如果路由已设置则保留，否则使用默认值
+        # 路由设置（如 /forgot-password）使用 no-referrer（URL/页面里有令牌明文）
+        # 其他页面使用标准 strict-origin-when-cross-origin
+        if "Referrer-Policy" not in response.headers:
+            response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+
+        # CSP：只作用于非报告预览页面（报告预览已有自己的严格 CSP）
+        # 下载响应（content-disposition: attachment）也不加 CSP
+        path = request.url.path
+        is_download = "attachment" in response.headers.get("content-disposition", "")
+        is_preview = path.startswith(context_path + "/runs/") and "inline=1" in str(request.query_params)
+        is_monitoring_preview = "monitoring/report" in path and "inline=1" in str(request.query_params)
+
+        if is_preview or is_monitoring_preview:
+            # 报告预览页面：严格 CSP（default-src 'none'）
+            response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'self'"
+        elif not is_download:
+            # 其他页面：标准 CSP
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; "
+                "script-src 'self' 'unsafe-inline'; "
+                "style-src 'self' 'unsafe-inline'; "
+                "frame-ancestors 'self'; "
+                "base-uri 'self'; "
+                "form-action 'self'"
+            )
+
+        # HSTS：仅在 HTTPS 场景启用（cookie_secure=True 表示经过 nginx https）
+        if cookie_secure:
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+
+        return response
+
+    app.middleware("http")(_security_headers_middleware)
+
     # 所有业务路由通过 prefix 加上 context_path（空字符串时等价于无前缀）。
     # ⚠️ **注册顺序 = 匹配优先级**（Starlette 按注册顺序线性匹配第一条命中的路由）。
     # `routes_projects` 里有 `/projects/{project_id}` 这个**通配**路径，会吞掉任何
@@ -274,6 +333,9 @@ def create_app(
     # 比 `/projects/{project_id}` 多一段，不冲突。插在 k8s 之后、alerts 之前；
     # 模块内静态段（/cmdb/sync、/cmdb/relations*）先于动态段（/cmdb/assets/{asset_id}*）。
     app.include_router(cmdb_router, prefix=prefix)
+    app.include_router(cmdb_deploy_router, prefix=prefix)
+    # 部署管理是项目子路由，在全局导入和项目入口之后注册。
+    app.include_router(deploy_router, prefix=prefix)
     # 巡检轮次（S3）：`/projects/{project_id}/inspect/*` 与 `/runs/*`。前者比
     # `/projects/{project_id}` 多一段、不冲突；后者是完全独立的前缀。放在最后只为保持
     # "先页面后轮次"的阅读顺序。

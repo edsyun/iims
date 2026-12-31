@@ -29,6 +29,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from urllib.parse import urlsplit
 
+import paramiko
+
 from . import secretstore
 from .collector.flink_collector import FlinkCredentials, check_link as _check_link
 from .collector.ssh_collector import CollectCredentials, _execute_command, _open_ssh_client
@@ -246,6 +248,8 @@ def _default_connect(host: str, creds: CollectCredentials):
     """SSH 连接（与 ssh_collector 同一套 paramiko 形态）。"""
 
     client = _open_ssh_client()
+    # Flink 磁盘检查沿用既有信任方式，项目级指纹策略由主机巡检单独装配。
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     kwargs: dict = {"timeout": 10}
     if creds.key_path:
         kwargs["key_filename"] = creds.key_path

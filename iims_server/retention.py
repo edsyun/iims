@@ -92,6 +92,13 @@ BATCH_SIZE = 1000
 #: 与 audit_log 同级（365 天），但不并入 `_TABLES`：后者是 90/180 天追加型表的契约。
 APPROVAL_RETENTION_DAYS = 365
 
+#: 部署变更历史（v2.1 `deploy_order`，级联带走 deploy_run / deploy_run_log /
+#: deploy_run_health / deploy_order_target）保留天数。与 audit_log 同级（365 天），
+#: 但不并入 `_TABLES`（同款理由：它是业务单据不是追加型历史表），清理走
+#: ``deploy_orders.delete_terminal_older_than`` 专用块；计数只写服务日志、
+#: **不并入** `cleanup_retention` 审计 detail 键集。
+DEPLOY_ORDER_RETENTION_DAYS = 365
+
 
 def _batched_delete(
     conn: sqlite3.Connection, sql: str, params: tuple, *, batch_size: int = BATCH_SIZE
@@ -260,6 +267,22 @@ def run_retention_cleanup(conn: sqlite3.Connection | None = None) -> dict[str, i
                 )
         except Exception:  # noqa: BLE001 —— 单表失败不拖垮其余表
             logger.exception("保留清理失败：审批申请")
+        # v2.1 部署变更历史（设计 §7.4）：只删"有效终态"且超期的需求单（级联带走
+        # 运行/日志/健康行），在途订单与未过期单永不删。计数只写服务日志，
+        # **不并入** `deleted` —— `cleanup_retention` 的 detail 键集是既有审计契约。
+        try:
+            from .dao import deploy_orders as deploy_orders_dao
+
+            deploy_cutoff = now_text(now - timedelta(days=DEPLOY_ORDER_RETENTION_DAYS))
+            stale_deploy_orders = deploy_orders_dao.delete_terminal_older_than(
+                conn, deploy_cutoff
+            )
+            if stale_deploy_orders:
+                logger.info(
+                    "保留清理：部署需求单=%d 截止=%s", stale_deploy_orders, deploy_cutoff,
+                )
+        except Exception:  # noqa: BLE001 —— 单表失败不拖垮其余表
+            logger.exception("保留清理失败：部署需求单")
         # 清理本身也进审计（"清理时间、各表删除行数"）；没有操作者，user_id/ip 留空。
         try:
             audit_dao.record(

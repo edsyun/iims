@@ -73,17 +73,19 @@ docker compose up -d
 | `IIMS_ADMIN_PASSWORD` | 首次启动建超管的口令（**只在库里还没有用户时用**，之后可不设） | — |
 | `IIMS_ADMIN_USERNAME` | 首个超管用户名 | `admin` |
 | `IIMS_AUTO_INIT` | `1` = 首次启动自动 init；之后改 `0` 避免每次重启重跑 | `1` |
-| `IIMS_COOKIE_SECURE` | 内网 HTTP 部署必须设 `"0"`（否则浏览器不传 Secure cookie） | `"0"`（compose 已设） |
+| `IIMS_COOKIE_SECURE` | 本机回环 HTTP 显式设 `"0"`，生产 HTTPS 保留默认 | `"1"` |
+| `IIMS_TRUSTED_PROXY_IPS` | 应用实际看到的 nginx 对端 IP。容器桥接部署需核实 | `127.0.0.1,::1` |
 | `IIMS_DATA_DIR` | 数据目录 | `/var/lib/iims` |
 | `IIMS_SECRET_KEY_PATH` | 密钥文件路径 | `/etc/iims/secret.key` |
 | `TZ` | 时区 | `Asia/Shanghai` |
 
-**两个独立 volume**（compose 自动管理）：
+**两个独立的持久化目录**：启动前从 `.env.example` 设置宿主目录，并确认容器 UID/GID `10001:10001` 可写。
+仅 `/tmp` 使用 `tmpfs`。运行 `docker compose config --quiet` 校验后再启动。
 
 | Volume | 容器内路径 | 内容 |
 | --- | --- | --- |
-| `iims-data` | `/var/lib/iims` | `iims.db` + `reports/` + `imports/` + `backups/` |
-| `iims-secret` | `/etc/iims` | `secret.key`（加密密钥，**与数据分卷**，防"拷走数据就能解密"） |
+| `IIMS_DATA_HOST_DIR` | `/var/lib/iims` | `iims.db` + `reports/` + `imports/` + `backups/` |
+| `IIMS_SECRET_HOST_DIR` | `/etc/iims` | `secret.key`（加密密钥，**与数据分卷**，防"拷走数据就能解密"） |
 
 **端口**：`127.0.0.1:8642:8642`（**只绑宿主回环**——必须经公司 nginx 同机反代）。
 
@@ -200,7 +202,7 @@ print('密钥指纹：' + s.key_fingerprint(s.load_key(paths.secret_key_file()))
 docker compose pull iims
 
 # 2) 跑迁移（库版本升级时）
-docker compose run --rm iims python -m iims_server migrate
+docker compose run --rm --no-deps --entrypoint python iims -m iims_server migrate
 
 # 3) 重启
 docker compose up -d

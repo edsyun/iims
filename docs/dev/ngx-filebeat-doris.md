@@ -7,8 +7,8 @@
 - 备选路线：[Vector Doris Sink 手册](ngx-vector-doris.md)（同表同账号同语义，转存档；其 §2 账号、
   §6 网络面、§9 故障表的 Doris 侧实踩对两条路线**通用**）
 - 上游文档：
-  看板规划 §3（链路与决策记录）、
-  日志规划稿 §3.7（edge_json 基线与 logrotate）
+  看板规划（docs/_archive/2026-12-21-process/plans/2026-11-14-openresty-access-dashboard-planning.md[1:]） §3（链路与决策记录）、
+  日志规划稿（docs/_archive/2026-12-21-process/plans/2026-11-13-openresty-iims-observability-planning.md[1:]） §3.7（edge_json 基线与 logrotate）
 - ⚠️ **口径提醒（写进任何看板/报告）**：表内每一个数字都是**「仅经入口流量」**——
   直连 `:8642` 的流量不经过入口机（R9，日志规划稿 F52/F58）。
 

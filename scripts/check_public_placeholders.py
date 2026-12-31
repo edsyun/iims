@@ -15,15 +15,7 @@ FORBIDDEN = (
     "mirrors.cloud.tencent.com",
     "TODO: 开源前填写",
 )
-# 与 docs/assets/2026-11-23-public-exclusions.yml 的排除口径对齐：
-# 公开分支生成时不携带的文件不参与公开保留区扫描。
-SKIP_PARTS = {
-    ".git", "docs/_archive", "tests",
-    "scripts/tag_and_trigger_ci.sh",
-    "docs/dev/ci-cd.md",
-    "docs/dev/release-tag-ci-guide.md",
-    "docs/dev/kb-index.md",
-}
+SKIP_PARTS = {".git", "docs/_archive", "tests"}
 ROOT_FILES = {
     "README.md",
     "CHANGELOG.md",

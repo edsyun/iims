@@ -7,8 +7,8 @@
   → **Vector Doris Sink**（入口机独立进程，Stream Load 直推 FE）
   → **Doris `demo_db.log_ngx_access`**（动态分区）→ IIMS 入口看板（`/projects/{id}/ngx`，已实现）
 - 上游文档：
-  看板规划 §3（链路与配置草案）、
-  日志规划稿 §3.7（edge_json 基线与 logrotate）
+  看板规划（docs/_archive/2026-12-21-process/plans/2026-11-14-openresty-access-dashboard-planning.md[1:]） §3（链路与配置草案）、
+  日志规划稿（docs/_archive/2026-12-21-process/plans/2026-11-13-openresty-iims-observability-planning.md[1:]） §3.7（edge_json 基线与 logrotate）
 - **适用前提（缺一不可，见 §1）**：`edge_json` 已上线（D8-A）且 `openresty -t` 通过、
   Doris 表已建、D14 凭据三件套已落地、变更窗口已批准
 - ⚠️ **口径提醒（写进任何看板/报告）**：表内每一个数字都是**「仅经入口流量」**——
@@ -21,7 +21,7 @@
 | # | 前置 | 核对方式 | 责任方 |
 | --- | --- | --- | --- |
 | 1 | `edge_json` 已上线 | `sudo tail -1 /data/openresty/logs/access.jsonl \| python3 -m json.tool` 合法（日志规划稿 §3.7.5） | 运维（D8 窗口完成） |
-| 2 | Doris 表已建 | `DESC demo_db.log_ngx_access;` 列与 §3 对齐（DDL 见 看板规划 §4） | 数据平台/DBA |
+| 2 | Doris 表已建 | `DESC demo_db.log_ngx_access;` 列与 §3 对齐（DDL 见 看板规划（docs/_archive/2026-12-21-process/plans/2026-11-14-openresty-access-dashboard-planning.md[1:]） §4） | 数据平台/DBA |
 | 3 | `ngx_writer` 账号已建（§2） | `SHOW GRANTS FOR ngx_writer;` 仅本表 INSERT | 数据平台 |
 | 4 | 网络：入口机 → FE 8030 可达 | 入口机 `curl -sS -o /dev/null -w '%{http_code}' http://<fe>:8030/api/health`；ufw 仅对 FE 地址放行 | 运维 + 网络 |
 | 5 | Vector 安装介质（内网离线包或 apt 源） | §4 两种方式二选一 | 运维 |

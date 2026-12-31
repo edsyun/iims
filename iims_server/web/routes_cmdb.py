@@ -44,6 +44,7 @@ from .. import cmdb_ledger
 from .. import rbac
 from ..dao import audit as audit_dao
 from ..dao import cmdb as cmdb_dao
+from ..dao import deploy_assets
 from ..dao import projects as projects_dao
 from ..dao.scope import Scope
 from ..models import User
@@ -156,6 +157,10 @@ def cmdb_detail_page(
     conn: sqlite3.Connection = Depends(deps.get_conn),
 ):
     """资产详情页（``VIEW_REPORTS``）：元数据 + 出入关系 + 关系维护。"""
+    return _render_asset_detail(request, scope, conn, project_id, asset_id)
+
+
+def _render_asset_detail(request, scope, conn, project_id, asset_id, *, error=""):
     project = _project_or_404(request, scope, conn, project_id)
     if project is None:
         return _not_found(request)
@@ -171,7 +176,7 @@ def cmdb_detail_page(
         rel_kind_options=view["rel_kind_options"],
         candidates=view["candidates"],
         can_edit=_can_edit(request),
-        error="",
+        error=error,
         message="",
     )
 
@@ -436,7 +441,18 @@ def cmdb_delete_asset(
     project = _project_or_404(request, scope, conn, project_id)
     if project is None:
         return _not_found(request)
-    existing = cmdb_dao.delete_asset(scope, conn, project_id, asset_id)
+    error = ""
+    if deploy_assets.asset_is_bound(scope, conn, project_id, asset_id):
+        error = deploy_assets.ASSET_REFERENCED
+    else:
+        try:
+            existing = cmdb_dao.delete_asset(scope, conn, project_id, asset_id)
+        except sqlite3.IntegrityError as exc:
+            if exc.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:
+                raise
+            error = deploy_assets.ASSET_REFERENCED
+    if error:
+        return _render_asset_detail(request, scope, conn, project_id, asset_id, error=error)
     if existing is None:
         return _not_found(request)
     audit_dao.record(

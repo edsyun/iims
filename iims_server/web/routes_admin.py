@@ -610,7 +610,12 @@ def revoke_project(
 
 #: 审计行的对象类型 → 中文标签；未知类型原样显示（宁可显示原始值，也不藏信息）
 #: ``run`` = S3 巡检轮次（``executor.py`` 的两条审计），``object_id`` 就是 run_id。
-_OBJECT_LABELS = {"user": "用户", "membership": "授权", "run": "巡检轮次"}
+_OBJECT_LABELS = {
+    "user": "用户", "membership": "授权", "run": "巡检轮次",
+    "deploy_app": "部署应用", "deploy_environment": "部署环境",
+    "deploy_artifact": "产物版本", "deploy_target": "部署目标",
+    "deploy_template": "部署模板", "deploy_order": "部署需求单", "deploy_run": "部署运行",
+}
 #: 这几类审计的 ``object_id`` 是**用户** id，要解析成用户名
 _USER_OBJECT_TYPES = frozenset({"user", "membership"})
 #: 用户已被删除、本行 detail 里也没留名字时的回退文案

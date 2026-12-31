@@ -334,14 +334,15 @@ def test_connect_uses_short_timeouts(monkeypatch):
     assert all(timeout == 10 for _, timeout in client.executed)
 
 
-def test_client_gets_autoadd_policy(monkeypatch):
-    """host key 采用 TOFU（首次连接自动信任）：这是**有意**的取舍，用例钉住它。"""
+def test_client_rejects_unknown_host_keys_by_default():
+    """未装配项目指纹策略时，由 SSH 客户端拒绝未知主机。"""
     import paramiko
 
-    monkeypatch.setattr(sc.paramiko, "SSHClient", lambda: _FakeSSHClient(_default_responses()))
     opened = sc._open_ssh_client()
-
-    assert isinstance(opened.host_key_policy, paramiko.AutoAddPolicy)
+    try:
+        assert isinstance(opened._policy, paramiko.RejectPolicy)
+    finally:
+        opened.close()
 
 
 # ---------- 批量采集（M6）----------
@@ -480,19 +481,13 @@ def test_collect_host_metrics_passes_port_through_to_sshclient(monkeypatch):
 
 
 def test_collect_host_metrics_defaults_to_port_22(monkeypatch):
-    """不传 ``port`` → 0 → paramiko 默认（22）。这是历史行为的护栏：传 ``port=0``
-    与不传等价，与 paramiko 的 ``port`` 形参同语义。
-    """
+    """采集器将默认端口哨兵 0 转为实际端口 22。"""
     client = _FakeSSHClient(_default_responses())
     monkeypatch.setattr(sc, "_open_ssh_client", _client_factory(client))
 
     sc.collect_host_metrics(sc.HostInfo("10.0.0.1", "应用服务器", "腾讯云"))
 
-    # paramiko 的 ``port`` 形参默认 22，但 ``collect_host_metrics`` 总是**显式**传
-    # ``port=0``（``or host.ssh_port`` 兜底后）；paramiko 收到 0 也按 22 处理。
-    assert client.connect_kwargs.get("port") == 0, (
-        "未传 port 时显式传 0 → paramiko 按默认 22 处理；这条用例钉住显式传 0"
-    )
+    assert client.connect_kwargs["port"] == 22
 
 
 def test_collect_all_hosts_propagates_credential_port(monkeypatch):

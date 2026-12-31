@@ -1,12 +1,18 @@
 # db_tools — 数据库工具箱
 
 > 代码参考文档 · 依据 `db_tools` 的源码与迁移机械抽取
-> 生成方式：graphify 结构抽取 + 本地 oMLX `Qwen3.6-35B-A3B-4bit` 撰写（2026-12-02）
+> 生成方式：graphify 结构抽取 + 本地 oMLX `Qwen4-35B-A3B-4bit` 撰写（2026-12-25）
 > 维护：源码变更后重跑 `python3 scripts/docsgen/gen.py <组名>`；事实以代码为准，叙述部分需人工复核
 
 ## 职责
 
-`iims_server/db_tools` 是数据库结构对比与变更脚本生成工具包，严格遵循只读原则，不执行任何数据库变更。模块通过 `snapshot` 获取源/目标库的结构快照，经 `diff` 计算差异，最终由 `sqlgen` 生成供 DBA 审核执行的 SQL 脚本。
+`db_tools` 是 IIMS 的数据库结构对比与变更脚本生成工具包，共 6 个 `.py` 文件、1677 行代码。其核心职责分三层：
+
+1. **快照采集**（`snapshot.py`，345 行）——通过数据库驱动连接目标实例，批量读取库/表/列/索引/外键的元信息，产出 `Snapshot` 数据对象。该模块是包内**唯一**碰网络与驱动的模块。
+2. **结构差异计算**（`diff.py`，511 行）——纯函数，吃两个 `Snapshot`，吐 `SchemaDiff`。决定哪些差异可自动生成 SQL、哪些归入 `manual` 列表。
+3. **变更脚本渲染与落盘**（`sqlgen.py`，537 行 + `artifacts.py`，152 行）——纯函数将 `SchemaDiff` 与源快照渲染为完整 SQL 脚本，再由 `artifacts` 模块写入 `reports/<slug>/` 目录。
+
+包内分工铁律（spec §3）：`snapshot` 是唯一碰网络/驱动的模块；`diff` 与 `sqlgen` 是纯函数（不碰网络、不碰文件、不碰 SQLite）；`artifacts` 是唯一碰文件系统的模块（spec §8）。
 
 ## 关键文件（机械抽取）
 
@@ -24,44 +30,48 @@
 
 ## 对外接口
 
-以下函数/类为其他包（如 `web`）调用的公开接口：
+`db_tools` 被 `web` 包依赖，以下为 `web` 层实际调用的公开函数/类：
 
-1.  `iims_server.db_tools.snapshot.list_databases`：列出实例上可见的库名（过滤系统库，支持前缀匹配）。
-2.  `iims_server.db_tools.snapshot.read_snapshot`：读取指定库的结构快照（包含表、列、索引、外键信息）。
-3.  `iims_server.db_tools.snapshot.read_create_table`：获取单表的 `SHOW CREATE TABLE` 原文（仅用于新建表场景）。
-4.  `iims_server.db_tools.diff.IgnoreOptions`：定义差异比较时的忽略开关（默认全 False，即严格模式）。
-5.  `iims_server.db_tools.diff.SchemaDiff`：结构差异数据类，包含 `changed`、`only_in_source`、`only_in_target` 及 `manual` 字段。
-6.  `iims_server.db_tools.diff.TableDiff`：表级差异数据类。
-7.  `iims_server.db_tools.models.Snapshot`：数据库结构快照的数据类（对应 `Snapshot` 对象，不含实际数据）。
-8.  `iims_server.db_tools.models.Table`：表结构数据类。
-9.  `iims_server.db_tools.models.Column`：列结构数据类。
-10. `iims_server.db_tools.models.Index`：索引结构数据类。
-11. `iims_server.db_tools.models.ForeignKey`：外键结构数据类。
-12. `iims_server.db_tools.artifacts.write_script`：将生成的 SQL 脚本写入文件系统（先写临时名再 replace，保证原子性）。
+| 名称 | 所在模块 | 说明 |
+|---|---|---|
+| `Snapshot` | `models` | 库结构快照的数据类（`frozen=True`），承载 4+2 条批量查询的结果 |
+| `Table` | `models` | 单表结构（列、索引、外键的容器） |
+| `Column` | `models` | 单列的完整结构描述 |
+| `Index` | `models` | 单索引的结构描述 |
+| `ForeignKey` | `models` | 单外键的结构描述 |
+| `list_databases` | `snapshot` | 列出实例上可见的库名（过滤系统库，支持 `prefix` 字面量前缀） |
+| `read_snapshot` | `snapshot` | 读取一个库的完整结构快照 |
+| `read_create_table` | `snapshot` | 取单表的 `SHOW CREATE TABLE` 原文（只给要新建的表用，spec §4.2） |
+| `SchemaDiff` | `diff` | 差异结果对象，含 `changed` / `only_in_source` / `only_in_target` / `manual` 四个列表 |
+| `IgnoreOptions` | `diff` | 三个可勾选的忽略开关（spec §5.4），默认全 `False` 即严格模式 |
+| `ScriptMeta` | `sqlgen` | 脚本头部元信息，由路由层从请求上下文算好后传入 |
+| `write_script` | `artifacts` | 将 SQL 脚本先写临时名再 `replace` 落盘，失败不留半个文件 |
+| `list_scripts` | `artifacts` | 列出项目报告目录下的 `.sql` 文件，按修改时间倒序 |
 
 ## 关键约束
 
-1.  **只读铁律**：`snapshot` 模块是唯一允许接触网络驱动和数据库连接的模块；`diff` 和 `sqlgen` 必须是纯函数，严禁触碰网络、文件或数据库。
-2.  **核心不变量**：`SchemaDiff` 中 `changed`、`only_in_source`、`only_in_target` 列表内的每一项差异必须生成对应的 SQL 语句；无法自动生成的差异必须归入 `manual` 列表，由人工处理。
-3.  **文件系统安全**：`artifacts.py` 是唯一接触文件系统的模块，所有脚本必须落盘至 `reports/<slug>/` 目录下。`_checked_slug` 必须严格校验 slug 为 `reports/` 下的单个普通目录名，防止目录穿越或任意建目录。
-4.  **数据不可变性**：`models.py` 中所有数据类（如 `Snapshot`, `Table` 等）必须设置 `frozen=True`，确保快照读出后不可被意外改写，依赖值相等进行 diff 比较。
-5.  **生成列处理**：`diff.py` 中的 `_sink_column` 逻辑决定了某些列（如生成列存储方式变更）必须整列下沉，不生成任何 SQL 语句；`sqlgen.py` 需根据源快照中的 `GENERATED ALWAYS AS (...) VIRTUAL|STORED` 子句正确渲染生成列定义。
+1. **只读原则**：整个 `db_tools` 包不执行任何 DDL 变更；产出的 SQL 脚本交由 DBA 人工审核执行。
+2. **纯函数边界**：`diff` 与 `sqlgen` 模块不碰网络、不碰文件系统、不碰 SQLite，所有输入输出均为内存中的数据对象；只有 `snapshot`（碰驱动）和 `artifacts`（碰文件系统）有 I/O 副作用。
+3. **快照不可变**：`models.py` 中所有数据类均声明 `frozen=True`，快照一旦读出不可被改写，`diff` 的相等性比较依赖值相等语义。
+4. **目录穿越防护**：`artifacts._checked_slug` 校验 slug 必须是 `reports/` 下的**单个**普通目录名，防止目录穿越或任意建目录。
+5. **写入原子性**：`write_script` 采用"先写临时名再 `replace`"策略，失败不留半个文件。
+6. **批量查询上限**：`read_snapshot` 使用 4+2 条批量查询读取整个库的结构，绝不逐表查询，避免 N+1 性能问题。
 
 ## 依赖关系
 
-*   **内部依赖**：`db_tools` 依赖 `core` 模块（具体核心组件需核实，材料仅提及 `['core']`）。
-*   **被依赖方**：`db_tools` 被 `web` 模块调用（用于提供 API 接口）。
-*   **模块间依赖**：
-    *   `snapshot.py` 负责数据获取，输出 `Snapshot` 对象。
-    *   `diff.py` 消费两个 `Snapshot`，输出 `SchemaDiff`。
-    *   `sqlgen.py` 消费 `SchemaDiff` 和源 `Snapshot`，输出 SQL 字符串。
-    *   `artifacts.py` 消费 SQL 字符串，写入文件系统。
+- **内部依赖**：`db_tools` → `core`（包级依赖声明）。
+- **被依赖**：`web` 包调用 `db_tools` 的公开接口完成路由层的快照采集、差异计算与脚本生成流程。
+- **外部依赖**：`snapshot` 模块通过数据库驱动连接 MySQL 实例，读取 `information_schema` 中的 `COLUMNS`、`STATISTICS`、`KEY_COLUMN_USAGE`、`REFERENTIAL_CONSTRAINTS` 等系统视图。
+- **落盘路径**：变更脚本写入 `reports/<slug>/`，复用既有路径持有者，零新目录，不动 `storage.apply(layout)`；历史报告列表只 glob `*.html`，因此 `.sql` 文件不会被报告列表误列。
 
 ## 改动指引
 
-1.  **新增差异类型**：若需支持新的数据库对象或属性差异，需在 `diff.py` 中扩展对应的 `_diff_*` 函数（如 `_diff_columns`, `_diff_indexes`），并确保新差异能正确路由至 `changed` 或 `manual`。同时需在 `sqlgen.py` 中实现对应的 `_*_statements` 渲染逻辑，保证“核心不变量”成立。
-2.  **修改忽略规则**：调整 `IgnoreOptions` 或 `_IGNORABLE` 集合以控制哪些差异被忽略。注意 `_is_ignored` 函数判定逻辑，确保不在白名单内的字段永不可忽略。
-3.  **变更脚本命名与存储**：修改 `artifacts.py` 中的 `script_filename` 或 `_script_dir` 逻辑时，必须确保文件名格式 `<项目名>_变更脚本_<源库>_to_<目标库>[_<摘要>]_<YYYY-MM-DD_HHMMSS>.sql` 不变，且写入操作遵循“先临时名后 replace”的原子性原则，避免产生残缺文件。
-4.  **快照读取逻辑**：修改 `snapshot.py` 中的 `_read_*` 函数（如 `_read_columns`, `_read_indexes`）时，需保持批量查询策略（4+2 条查询），避免逐表查询导致的性能问题。若数据库版本升级导致元数据表结构变化（如 `GENERATION_EXPRESSION` 列的可用性），需同步更新 `_is_unknown_generated_column` 等降级逻辑。
-5.  **模型扩展**：若需增加新的数据结构（如视图、触发器），需在 `models.py` 中新增对应的 `frozen=True` 数据类，并在 `snapshot.py` 中增加读取逻辑，在 `diff.py` 中增加比较逻辑，最后在 `sqlgen.py` 中增加生成逻辑。
+**新增差异类型的处理**：在 `diff.py` 中扩展 `_route_changes` 的分流逻辑（该函数是核心不变量的唯一执行点），确保新差异要么进入 `changed` 生成 SQL，要么进入 `manual`；随后在 `sqlgen.py` 中实现对应的渲染函数。`sqlgen` 只消费 `diff` 的结果，不存在反向依赖。
 
+**新增忽略开关**：在 `IgnoreOptions` 类中添加字段，并在 `diff.py` 的 `_is_ignored` 判定中引用；不在 `_IGNORABLE` 集合里的字段永不可忽略。
+
+**修改快照采集逻辑**：仅改 `snapshot.py`。注意 `_read_columns` 在 `GENERATION_EXPRESSION` 缺失时需降级并留字（不是静默当没有），`_is_unknown_generated_column` 用于检测 MySQL 1054 错误。
+
+**修改脚本输出格式**：`sqlgen.py` 的渲染同时吃 `diff` 与**源快照**——因为 `ADD MODIFY COLUMN` 需要写源库那份完整定义，而 `FieldChange` 只装变化的字段。改动时需保持这一双输入约定。
+
+**文件命名规则**：`artifacts.script_filename` 生成格式为 `<项目名>_变更脚本_<源库>_to_<目标库>[_<摘要>]_<YYYY-MM-DD_HHMMSS>.sql`；`_pair_digest` 的短摘要仅在清洗撞名时区分文件名，不是密码学用途。

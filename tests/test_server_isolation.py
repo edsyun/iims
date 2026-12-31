@@ -124,18 +124,22 @@ def test_capability_matrix_is_unchanged(server_app):
 
     与 Task 10 的矩阵用例有意重复：验收套件把安全不变量重新钉一遍，
     这样"改动隔离语义"至少要同时骗过两处，不是漏看。
+
+    v2.1（迁移 0051）新增 `run_deployment` 能力：project_admin 与 operator
+    按设计 §5.1 拿到该能力（有意变更，更新钉死值而不是删守卫）。
     """
     assert {code: sorted(cap.value for cap in caps) for code, caps in rbac.ROLE_CAPABILITIES.items()} == {
         "project_admin": sorted(
             [
                 "configure_schedule",
                 "edit_project",
+                "run_deployment",
                 "run_inspection",
                 "share_reports",
                 "view_reports",
             ]
         ),
-        "operator": sorted(["run_inspection", "view_reports"]),
+        "operator": sorted(["run_deployment", "run_inspection", "view_reports"]),
         "viewer": sorted(["view_reports"]),
     }
 

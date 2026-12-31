@@ -15,9 +15,64 @@
    这里在用例**前后各重绑一次**（按当时的 `IIMS_DATA_DIR` 现值现算，不写回陈旧的快照）。
 """
 
+import shutil
+import sqlite3
+from pathlib import Path
+
 import pytest
 
 import iims_server.core.storage as storage
+
+
+@pytest.fixture(scope="session")
+def _migrated_db_template(tmp_path_factory):
+    """已迁移到最新 schema 的空库模板（session 级，只跑一次全量迁移）。
+
+    每个用例的 ``server_conn`` / ``server_app`` 从它复制一份独立库，避免约 2095 个
+    用例各跑一遍 48 条迁移（单次 ~19ms，合计 ~40s）。模板与逐条 ``db.migrate``
+    的等价性由 ``tests/test_db_migrate_fastpath.py`` 守卫，不另维护第二份 schema。
+    """
+    from iims_server import db
+    from iims_server.migrations import SCHEMA_VERSION
+
+    template = tmp_path_factory.mktemp("db-template") / "iims.db"
+    conn = db.connect(template)
+    try:
+        assert db.migrate(conn) == SCHEMA_VERSION
+        # WAL 模式下显式 checkpoint，保证内容全落在主库文件里（复制时不带 -wal）。
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    finally:
+        conn.close()
+    return template
+
+
+def _seed_db_from_template(db_file: Path, template: Path) -> None:
+    """把 ``db_file`` 补齐为最新 schema（已是最新时保留不动）。
+
+    等价于原来的 ``db.connect(db_file); db.migrate(conn)``，但不重复执行 48 条迁移：
+
+    - 同一用例里 ``server_app`` 与 ``server_conn`` 可能指向**同一个** ``paths.db_file()``
+      （取决于 fixture 求值顺序）；若库已是最新 schema，说明先求值的夹具已写入 root 用户
+      等数据，必须保留，不能覆盖。
+    - 若库还不存在、或只是被别的连接创建出的空文件（schema 版本 0），则用模板覆盖补齐。
+    """
+    from iims_server import db
+    from iims_server.migrations import SCHEMA_VERSION
+
+    if db_file.exists():
+        try:
+            # 只读打开，避免检查本身又创建 WAL 文件或空库。
+            conn = sqlite3.connect(db_file.resolve().as_uri() + "?mode=ro", uri=True)
+            conn.row_factory = sqlite3.Row
+            try:
+                if db.schema_version(conn) == SCHEMA_VERSION:
+                    return
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass  # 空库 / 损坏 / 半初始化：交给模板覆盖
+    db_file.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(template, db_file)
 
 
 @pytest.fixture(autouse=True)
@@ -66,7 +121,7 @@ def _isolate_server_paths(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def server_conn(tmp_path):
+def server_conn(tmp_path, _migrated_db_template):
     """已迁移到最新版本的服务端数据库连接（每个用例一个独立的库）。
 
     路径**刻意取 ``paths.db_file()``**（= 本用例临时 ``IIMS_DATA_DIR`` 下的 ``iims.db``），
@@ -80,8 +135,8 @@ def server_conn(tmp_path):
     """
     from iims_server import db, paths
 
+    _seed_db_from_template(paths.db_file(), _migrated_db_template)
     conn = db.connect(paths.db_file())
-    db.migrate(conn)
     yield conn
     conn.close()
 
@@ -149,7 +204,7 @@ def inline_event_handlers(page_html: str) -> list[tuple[str, str, str]]:
 
 
 @pytest.fixture
-def server_app(tmp_path, monkeypatch):
+def server_app(tmp_path, monkeypatch, _migrated_db_template):
     """一套完整的服务端运行环境：临时目录 + 已迁移的库 + 密钥 + FastAPI 应用。
 
     返回 ``(app, master_key)``。``cookie_secure=False``：TestClient 走 http，
@@ -165,8 +220,8 @@ def server_app(tmp_path, monkeypatch):
 
     master_key = core_secrets.generate_key()
     core_secrets.write_key(paths.secret_key_file(), master_key)
+    _seed_db_from_template(paths.db_file(), _migrated_db_template)
     conn = db.connect(paths.db_file())
-    db.migrate(conn)
     conn.close()
     return create_app(master_key=master_key, cookie_secure=False), master_key
 

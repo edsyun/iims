@@ -16,6 +16,9 @@
 from __future__ import annotations
 
 import os
+import re
+import stat
+import unicodedata
 from pathlib import Path
 
 __all__ = [
@@ -26,6 +29,10 @@ __all__ = [
     "contained_report_file",
     "db_file",
     "secret_key_file",
+    "deploy_root",
+    "deploy_tmp_dir",
+    "has_control_chars",
+    "deploy_input_path",
 ]
 
 #: 数据目录环境变量（部署时由 systemd 注入，开发/测试用它重定向）
@@ -94,3 +101,58 @@ def secret_key_file() -> Path:
     这样"拷走数据目录"或"恢复一份数据备份"都拿不到密钥——正是规格 §6.2 想要的边界。
     """
     return Path(os.environ.get(SECRET_KEY_ENV) or _DEFAULT_SECRET_KEY)
+
+
+def deploy_root() -> Path:
+    """运维预置的服务级部署配置根，按当前数据目录计算。"""
+    from .core import config
+
+    return config.DATA_DIR / "deploy"
+
+
+def deploy_tmp_dir() -> Path:
+    """部署运行私有临时目录的父目录。"""
+    return deploy_root() / "tmp"
+
+
+def has_control_chars(value: str) -> bool:
+    return any(unicodedata.category(char) in {"Cc", "Cf", "Cs"} for char in value)
+
+
+def deploy_input_path(
+    subtree: str, value: str, *, kind: str = "file", executable: bool = False,
+    root: Path | None = None,
+) -> tuple[str, Path]:
+    """返回留在快照的相对路径和实际使用的绝对路径。失败只报固定中文原因。"""
+    if (
+        not isinstance(value, str) or not value.strip() or value != value.strip()
+        or value.startswith("/") or "\\" in value or has_control_chars(value)
+        or re.match(r"^[a-zA-Z]:", value)
+    ):
+        raise ValueError("请填写部署目录下的相对路径")
+    parts = value.split("/")
+    if ".." in parts:
+        raise ValueError("部署路径不能包含上级目录")
+    relative = "/".join(part for part in parts if part not in ("", "."))
+    if not relative or re.match(r"^[a-zA-Z]:", relative):
+        raise ValueError("请填写部署目录下的相对路径")
+    try:
+        base = (root if root is not None else deploy_root()).resolve(strict=True)
+        allowed = (base / subtree).resolve(strict=True)
+        target = (allowed / relative).resolve(strict=True)
+        if base not in allowed.parents or allowed not in target.parents:
+            raise ValueError("部署路径超出允许目录")
+        mode = target.stat().st_mode
+    except (OSError, RuntimeError):
+        raise ValueError("部署路径不存在或无法读取，请联系运维检查") from None
+    regular = stat.S_ISREG(mode)
+    directory = stat.S_ISDIR(mode)
+    if not (regular and kind in ("file", "either") or directory and kind in ("directory", "either")):
+        raise ValueError("部署路径指向的文件类型不符合要求")
+    if not (mode & 0o444) or not os.access(target, os.R_OK):
+        raise ValueError("部署路径不可读取，请联系运维检查")
+    if directory and not os.access(target, os.X_OK):
+        raise ValueError("部署目录不可访问，请联系运维检查")
+    if executable and (not mode & 0o111 or not os.access(target, os.X_OK)):
+        raise ValueError("部署脚本不可执行，请联系运维检查")
+    return relative, target

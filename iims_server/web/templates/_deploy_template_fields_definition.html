@@ -1,0 +1,15 @@
+<label class="field"><span>执行器定义(JSON 对象)</span>
+    <textarea name="definition_json" rows="6" required spellcheck="false">{{ values.get('definition_json', '') }}</textarea>
+  </label>
+  <label class="field"><span>参数定义(JSON 数组)</span>
+    <textarea name="param_schema_json" rows="6" required spellcheck="false">{{ values.get('param_schema_json', '[]') }}</textarea>
+  </label>
+  <details>
+    <summary>查看执行器字段</summary>
+    <ul>
+      <li>脚本填写 <code>script</code>(相对路径)和 <code>args</code>(数组,可填写空数组)。</li>
+      <li>Ansible 填写 <code>playbook</code>(相对路径)。</li>
+      <li>Helm 填写 <code>chart</code>(相对路径)、<code>release</code> 和 <code>namespace</code>,可填写 <code>kube_context</code>。</li>
+      <li>kubectl 填写 <code>manifest</code>(相对路径),可填写 <code>namespace</code> 和 <code>kube_context</code>。参数定义填写 <code>[]</code>。</li>
+    </ul>
+  </details>

@@ -250,6 +250,27 @@ def test_mask_handles_none_and_empty():
     assert log_view.mask_sensitive("") == ""
 
 
+class TestDeploymentSecrets:
+    @pytest.mark.parametrize(("line", "probe"), [
+        ("Authorization: Bearer synthetic123", "synthetic123"),
+        ("status password='synthetic123'", "synthetic123"),
+        ('{"api_key":"synthetic123"}', "synthetic123"),
+        ("https://deploy:synthetic123@repo.test/a", "synthetic123"),
+        ("value=" + "YWJjZGVm" * 8, "YWJjZGVm"),
+        ("-----BEGIN PRIVATE KEY-----\nsynthetic123\n-----END PRIVATE KEY-----", "synthetic123"),
+        ("-----BEGIN CERTIFICATE-----", "CERTIFICATE"),
+    ])
+    def test_detect_and_mask_before_persistence(self, line, probe):
+        assert log_view.has_deployment_secret(line)
+        assert probe not in log_view.mask_sensitive(line, deployment=True)
+
+    def test_digest_and_existing_display_mode(self):
+        digest = "sha256:" + "a1b2c3d4" * 8
+        assert not log_view.has_deployment_secret(digest)
+        assert log_view.mask_sensitive(digest, deployment=True) == digest
+        assert log_view.mask_sensitive("api_key=synthetic123") == "api_key=synthetic123"
+
+
 # ---------------------------------------------------------------- 明细
 
 

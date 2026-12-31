@@ -83,6 +83,8 @@ iims_server/
 | `routes_rocketmq.py` | RocketMQ 集群管理（v1.1.5）：与 `routes_flink` 同构的页面 / 写操作 / API 三段（无集群详情页，列表 + 编辑两页）。表单层的**格式校验**（端点 `host:port` 1-65535、URL `http(s)://` 前缀）在这里做——DAO 只拆分不校验；凭据保存失败**原地重渲染**并带 DAO 的可操作中文原因（不重定向 `?error=`）；凭据两个密文字段（KubeSphere token + Dashboard 密码）**任一非空**即显「已设置」。全部写路由 `check_csrf`，密文**绝不回显** |
 | `routes_k8s.py` | K8s 集群管理（0024 迁移 / `k8s_verdict` 表契约）：列表 / 新建 / 编辑 / 增删改 / 启停 / 凭据保存 + `/k8s/api/clusters` JSON API，三段同文件（与 `routes_flink` 同构）。列表页只装配**配置**（不做判级）；巡检结论在报告分区与轮次重建路径现算。三段式标识（预期为 0 / 对外入口）与 fail_keys 白名单的格式校验在表单层、DAO 只拆分；集群凭据密文只显「已设置/未设置」二态。全部写路由 `check_csrf` |
 | `routes_cmdb.py` | CMDB 资产台账（0025 迁移）：与 `routes_k8s` 同构的三段路由（页面 / 写操作 / API 注释分节）。同步 / 关系 / 资产详情；静态段 `/cmdb/sync`、`/cmdb/relations*` 先于动态段 `/cmdb/assets/{asset_id}*` |
+| `routes_deploy_cmdb.py` | CMDB 部署扩展页签（v2.1 M0051）：四类部署台账（应用/环境/产物/目标）与拓扑页（成功部署现算当前版本）；复用 `cmdb_ledger` 注册表与 D02 路径/引用校验，审计走 `change_deploy_*` 动作 |
+| `routes_deploy.py` | 部署管理页面（v2.1 M0051，设计见子文档表 v2.1 设计稿）：模板 CRUD、需求单提交/审批/取消/过期、执行（`DEPLOY_LOCK` + 5 分钟再鉴别）、运行列表/详情/`status.json`（`no-store` + `after_seq` 增量）、回滚新建待审批单、健康检查触发；权限 `VIEW_REPORTS` / `EDIT_PROJECT` / `RUN_DEPLOYMENT` 分层，越权与不存在统一 404 |
 | `routes_llm_settings.py` | 系统设置-模型设置（0038 迁移，`/settings/llm`）：大模型供应商与模型清单的页面管理（页面 / 写操作两段，无独立 JSON 段）。全部路由挂 `MANAGE_SETTINGS`（该能力位自 v1.0 预留、本页是第一个使用者；非超管 404）。API Key 三态（留空 = 不修改 / 勾选 = 清空 / 填值 = 加密写入），**明文与密文绝不回显**；测试连接照 `smtp-test` 口径（测已保存配置、`_TRANSPORT` 假传输可离线测） |
 | `routes_system_smtp.py` | 系统设置-邮件通道（0049 迁移，`/settings/system-smtp`）：系统级 SMTP（密码重置 / 邮箱核验的发信通道）的配置与测试入口，只授予 system_admin（经 `MANAGE_SETTINGS`）+ 写动作再鉴别。密码三分支与项目级同款、**永不回显**；测试发送**失败也写审计**（系统通道是密码重置承重链路，detail 只记归类码与收件人个数）。发信服务在 `system_mailer.py`（单次短超时不重试、`send_system_mail` 返回归类结果、`valid_base_url` 校验 `IIMS_BASE_URL`） |
 | `routes_email.py` | 邮件令牌驱动的匿名页面（0049 迁移 D3+D4）：**匿名可达**（点链接 / 忘记密码时没有会话），凭据完全由令牌明文承担（库里只存 HMAC 哈希），CSRF 复用 `routes_auth` 登录前双提交模式，每条响应显式 `Cache-Control: no-store` + `Referrer-Policy: no-referrer`。**D3 `/email/verify`**：GET 确认页**不查库**（不给令牌枚举 oracle）、POST 原子消费（`dao.tokens.consume`）→ 快照地址仍唯一可用 → `set_email` + `mark_email_verified`；换绑成功向**旧**邮箱发变更通知（best-effort，正文不含新地址）；过期/已用/被替换/篡改 → **统一**中文失败页。**D4 `/forgot-password` + `/reset-password`**（自助重置匿名闭环）：申请页统一文案 + 不发信路径陪跑哈希（`auth.decoy_password_derivation`）防枚举、IP+邮箱双维落库限流（迁移 0050 `rate_limit_hit`，15 分钟 5 次、重启保留，`dao.rate_limit` 读写）、重发冷却 5 分钟、通道门禁与 base_url 缺失拒发；重置页 GET 查库**不消费**令牌、提交时**单事务**原子消费（`consume_in_tx`）+ 改密（`set_password_in_tx`）+ 吊销全部会话与 API Token（MFA/恢复码/credential_version/email_verified_at 不动），资格复核含停用/换绑/提权（统一失败页），改密通知邮件 best-effort。`/me` 的绑定入口在 `routes_home.py`（`POST /me/email`：通道门禁 → 换绑再鉴别 → 格式/唯一性 → 重发冷却 5 分钟 → 签发 `verify_email` 令牌 → `absolute_site_link` 组链接发信；base_url 缺失时保存请求不发信） |
@@ -123,6 +125,10 @@ iims_server/
    `test_server_slow_sql_api.py::test_slow_sql_detail_json_with_project`
    （**真实实例 uuid** 打到 DAO 调用）钉住。教训：**任何"字面量段 + 动态段"同前缀的路由，
    字面量必须在前；守卫用例必须走到真实处理路径，只测校验分支等于没测。**
+7. `routes_deploy` **内部**：`/deploy/orders/new`（静态段）先于 `/deploy/orders/{order_id}`、
+   `/deploy/runs`（列表）先于 `/deploy/runs/{run_id}`（详情与 `status.json`）——同一个坑的
+   部署域版本；`cmdb_deploy_router` 与 `deploy_router` 在 `app.py` 里依次注册在既有 CMDB
+   路由之后（多一段静态前缀，不与通配冲突）。
 
 **监控路径必须在项目作用域下**：`deps.require_project` **只从** `request.path_params["project_id"]`
 取项目 id（见 `deps.py` 的说明），路径里没有这个占位符的路由**每个请求都是 500**——
@@ -193,6 +199,11 @@ iims_server/
 | `ai_advisor.py` | AI 解读编排层（S1 摘要 / S2 告警·待办解读）：上下文装配 → `llm_redact` 脱敏 → `llm_gateway.chat` → `ai_interpretation` 缓存；未配置单向降级（S1 返回 None、S2 返回 unavailable），绝不拖垮巡检主链路 |
 | `llm/`（包） | 慢 SQL AI 建议 / 诊断的**组包与校验**（`generator` / `diagnosis` / `config` / `client`）：提示词构造 + JSON schema 校验 + 文本脱敏纯函数，HTTP 出口统一走 `llm_gateway`（本包不自带第二套 HTTP/配置）；**core 绝不 import** |
 | `llm_redact.py` | 出网脱敏两档的唯一来源：`public`（默认保守——自由文本键整体剥除 + 对象名代称化，别名映射只留内存）/ `internal`（内网保留全文）；凭据类键两档结构性剥除（第二道纵深） |
+| `deploy_ledger.py` | 部署域内置模型注册表与文本/引用校验（v2.1）：`BUILTIN_MODELS` 六类台账字段闭集、`validate_deploy_text`（控制字符 + 部署模式凭据特征拒绝）、产物引用校验（只接受 `<deploy_root>/artifacts/` 下规范化相对路径） |
+| `deploy_adapters.py` | 四类执行器适配器闭集（script/ansible/helm/kubectl）：`validate_spec` 参数与占位符校验、`build_invocation` 构造 argv/env/cwd/清理清单（`shell=False`、最小环境变量闭集、临时文件 0600）、日志上限常量；外部 CLI 只走 `IIMS_DEPLOY_*_BIN` 显式绝对路径 |
+| `deploy_workflow.py` | 需求单域：快照冻结 + `spec_hash` 重算（只基于持久化快照）、审批/取消/过期状态机（条件 UPDATE + 同事务审计）、回滚点校验与 `create_rollback_order`（只新建待审批单） |
+| `deploy_executor.py` | 部署执行：`DEPLOY_LOCK` 一次性交接（`_Handoff`）、worker 自开连接跑 `queued→running→终态` 状态机、日志清洗与批量落库（2000 行 / 256KiB 上限）、超时终止进程组、`reconcile_interrupted` 启动核对；`_post_terminal` 只在锁释放后调 `deploy_health.register_after_run` |
+| `deploy_health.py` | 部署后健康检查三入口：`register_after_run`（终态登记 pending 行、幂等、真新建行才自动触发）、`trigger_inspection`（唯一入口既有 `executor.start_run_with_status`，`RunStart.skipped` 非空绝不关联轮次）、`sync_for_deploy_run`（页面读取惰性同步，ok/fail 不覆盖、无结果绝不冒充 ok）；六类映射复用既有唯一来源，模块自身不碰任何锁 |
 | `slow_sql_diagnostics.py` | 告警慢 SQL **AI 深度诊断**的证据采集（系统代查）：实例既有凭据连库**只读白名单**（EXPLAIN FORMAT=JSON / SHOW / information_schema，禁 `EXPLAIN ANALYZE`、禁 `COUNT(*)`），模型**不连库**；超时预算 `SLOW_SQL_DIAG_*` 只住 `core/config.py` |
 | `doris_pool.py` | **Doris 只读查询的连接池**（日志分析 / 慢 SQL 实时审计共用）。零第三方依赖、不 import 驱动（factory 由调用方给）。实测建连 243ms、复用查询 65ms，池化省 79.9%；`run()` 已内建"断连换连接重试一次"。按 key `host:port/user/database` 分池，**key 不含密码**。进程退出调 `close_all()`。评估见 `docs/designs/2026-11-13-log-query-cache-pool-assessment.md` |
 | `log_query.py` | **日志 / 慢 SQL 的白名单查询层**：SQL 只在这里注册（`LOG_QUERIES` / `SLOW_QUERIES`），调用方只给参数。`guard()` 强制"单条只读 + `log_record` 必带 `GEN_DAY`"，导入时即校验。结果分 `ok/empty/busy/unavailable` 四态——**空结果与失败必须能区分**。TTL 缓存：聚合 30s / 慢 SQL 300s，**明细与失败不缓存**，key 含数据源防串。任何异常都不上抛，统一折成 `QueryOutcome`。概览/原因两条 SQL 的正文来自 `core.log_view`（口径单源：巡检采集器用同一文本）。2026-11-14 新增 `ngx.*` 六条（入口看板，表 `log_ngx_access` 动态分区、按 `gen_day` 单分区裁剪）——同住 `LOG_QUERIES`（同为 Doris 日志类查询），guard 校验循环自动覆盖 |
@@ -226,6 +237,8 @@ iims_server/
 | `k8s_collect.py` | K8s 采集编排层（车道 a 唯一落库口）：凭据 → 采集 → 判定 → 落库；`K8S_COLLECT_LOCK` **刻意不与** `COLLECTION_LOCK` / `FLINK_COLLECT_LOCK` 共用；`run_id=None` 只写 `k8s_metrics`，给了才判级写 `k8s_check`。**不许**引用 `internal_scope()` |
 | `dao/k8s_clusters.py` | 0024 六表 CRUD + `list_check_rows_for_run` / `fail_keys_for`；`k8s_check.run_id` **刻意无外键**（轮次清理不带走结论，单独登记进 `retention._TABLES`）。所有按项目函数 `scope` 首位无默认，凭据密文 AAD 绑 `cluster_id` |
 | `dao/cmdb.py` | CMDB 资产台账与关系（0025 迁移），scope 首位无默认 |
+| `dao/deploy_assets.py` / `dao/deploy_templates.py` | 部署台账与模板 DAO（v2.1 M0051），scope 首位无默认；模板删除受活动需求单引用保护 |
+| `dao/deploy_orders.py` / `dao/deploy_runs.py` | 需求单与运行/日志/健康 DAO（v2.1 M0051），scope 首位无默认；审批/取消/过期/执行认领均为条件 UPDATE；`delete_terminal_older_than` 是 365 天保留清理入口（**不接 Scope**，系统级运维动作） |
 | `reporter/html_report.py` | 主机巡检报告（自包含 HTML，无外部资源） |
 | `reporter/xlsx_weekly.py` | 周报 xlsx **纯渲染**（吃装配结果吐 bytes，不碰 DB；模板缺失抛 `WeeklyReportUnavailable`） |
 | `db_tools/` | 数据库结构对比（**只读，不执行任何变更**）：`snapshot.py` 是唯一碰网络/驱动的模块（复用 `core.db_checkers`，`_connect` 注入）、`diff.py`/`sqlgen.py` 是纯函数（不碰网络/文件/SQLite）、`artifacts.py` 是唯一碰文件系统的模块（落 `reports/<slug>/`，路径按调用时取）、`models.py` 是快照/差异数据类（不对应任何表）。**零新表、零迁移** |
@@ -244,7 +257,7 @@ iims_server/
 | `ngx_lite_source.py` | 入口看板 **lite 数据源**：env `IIMS_NGX_LITE_DIR` 共享目录**扫描式零状态**聚合 + 常驻 daemon 线程隔离 NFS hang + TTL 缓存（失败不缓存、key 含时间段）；与 Doris 数据源同页自动回退 |
 | `api_call_stats.py` | 接口调用分析**夜间跑批**编排 + `merge_stats` / `day_summary` / `rank_rows` 纯函数；scheduler cron `api-call-stats-tick` 03:10 聚合上一天、错开 2:30 清理 |
 | `sync_check.py` | 数据同步对账**编排** + `reconcile_window` / `checksum_sql` / `table_verdict` 纯函数：滚动 24h 窗口两端内缩缓冲、`BIT_XOR(CRC32(...))` 行序无关 + NULL 哨兵、全程 SELECT-only；阈值与 verdict 判定唯一实现 |
-| `cmdb_ledger.py` | CMDB 台账**装配**：`ASSET_SOURCES` 类型注册表是 `asset_key` 语义分型（host=ip、其余=源表 id）的唯一实现；同步只补缺、悬空 / 未纳管现算、名称不落库 |
+| `cmdb_ledger.py` | CMDB 台账**装配**：`ASSET_SOURCES` 类型注册表是 `asset_key` 语义分型（host=ip、其余=源表 id）的唯一实现；同步只补缺、悬空 / 未纳管现算、名称不落库（v2.1 起同时服务部署台账与部署目标冻结） |
 | `scripts/make_weekly_template.py` | 把需求模板 `原 docs/req/（2026-11-23 已撤销）零售终端平台巡检报告模板.xlsx` 清理成随包分发的**派生版**（一次性脚本，每张动态表只留一行空样式样板行） |
 | `scheduler.py` | S4 第一篇：按项目定时采集主机 OS 指标（进程内 apscheduler + 数据库驱动到期判断；单副本靠数据目录 `scheduler.lock`）；另注册每天 2:30 的保留清理 cron（延迟导入 `retention`） |
 | `db.py` | SQLite 连接 + schema 版本 + 迁移驱动 |

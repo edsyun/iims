@@ -95,7 +95,7 @@ WECOM_WEBHOOK_RECORD_ID = "wecom_webhook"
 #: 项目 SMTP 密码密文的 AAD 记录标识（与 webhook 同模式：AAD 绑 slug）。
 SMTP_RECORD_ID = "smtp_password"
 
-#: 项目二级导航的 4 组 16 个入口（2026-12-07 需求变更：全部支持按项目开关，不再只
+#: 项目二级导航的 4 组 17 个入口（2026-12-07 需求变更：全部支持按项目开关，不再只
 #: 限「巡检执行」组）。组名 / 入口 key / 入口中文文案与 `_project_nav_macro.html` 的
 #: groups 结构一一对应，供表单渲染与测试断言复用。
 PROJECT_NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
@@ -118,6 +118,7 @@ PROJECT_NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         ("cmdb", "资产台账"),
     )),
     ("运营闭环", (
+        ("deploy", "部署管理"),
         ("alerts", "告警管理"),
         ("todos", "运维待办"),
         ("trend", "趋势分析"),
@@ -125,7 +126,7 @@ PROJECT_NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     )),
 )
 
-#: 16 个入口 key 的闭集（迁移 0047）。校验、宏默认值、测试共用一份，杜绝各写一遍；
+#: 17 个入口 key 的闭集（迁移 0047、0051）。
 #: 顺序 = PROJECT_NAV_GROUPS 的权威顺序。
 PROJECT_NAV_MODULES = tuple(key for _, entries in PROJECT_NAV_GROUPS for key, _ in entries)
 

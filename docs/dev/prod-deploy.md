@@ -157,9 +157,11 @@ server {
 
 **关键契约**：
 
+部署登录 IP 限流前，将应用实际看到的 nginx 对端加入 `IIMS_TRUSTED_PROXY_IPS`，然后从不同来源核对登录审计。不同来源若共享代理的限流额度，先检查容器桥接后的对端地址。
+
 | 规则 | 原因 |
 | --- | --- |
-| nginx 必须与 iims **同机** | `client_ip()` 只信任回环对端（`127.0.0.1`） |
+| nginx 必须与 iims **同机** | 应用只解析来自 `IIMS_TRUSTED_PROXY_IPS` 中对端的转发头 |
 | 使用 `$proxy_add_x_forwarded_for` | 覆盖式赋值会丢失真实客户端 IP |
 | `client_max_body_size 24m` | 合法配置包最大 20 MB，nginx 需留余量 |
 | 容器不挂证书 / 不配 nginx | HTTPS 终止在公司公网 nginx |

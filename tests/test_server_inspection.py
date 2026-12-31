@@ -1028,7 +1028,7 @@ def test_executor_audits_start_with_project_user_and_ip(
     """审计：start_manual_inspection 带 user_id / project_id / ip，detail 记 kind 与触发者。
 
     带 ``project_id`` 的审计行必须同时有 ``user_id`` 与 ``ip``
-    （``test_server_audit_secrets.py::test_project_scoped_audit_rows_carry_project_user_and_ip``）。
+    （``test_server_audit_secrets.py::_check_project_scoped_audit_rows_carry_project_user_and_ip``）。
     """
     import json
 

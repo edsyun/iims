@@ -1052,9 +1052,9 @@ def test_rate_trim_only_runs_when_new_key_added(server_app, monkeypatch):
     calls: list[int] = []
     real_trim = rate_limit_dao.trim_to_max_keys
 
-    def counting_trim(conn, *, max_keys):
+    def counting_trim(conn, *, max_keys, kinds):
         calls.append(max_keys)
-        return real_trim(conn, max_keys=max_keys)
+        return real_trim(conn, max_keys=max_keys, kinds=kinds)
 
     monkeypatch.setattr(rate_limit_dao, "trim_to_max_keys", counting_trim)
     conn = _conn()

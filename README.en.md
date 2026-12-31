@@ -59,17 +59,18 @@ python3.11 -m venv .venv311
 ### Quick start (5 minutes)
 
 ```bash
+export IIMS_DATA_DIR="$HOME/.iims-dev/data"
 export IIMS_SECRET_KEY_PATH="$HOME/.iims-dev/secret.key"
-IIMS_ADMIN_PASSWORD='YourPass' .venv311/bin/iims-server init
+.venv311/bin/iims-server init
 .venv311/bin/iims-server doctor
-.venv311/bin/iims-server serve
+IIMS_COOKIE_SECURE=0 .venv311/bin/iims-server serve
 ```
 
 Open <http://127.0.0.1:8642>, log in, create a project, add an HTTP check target
 (`https://example.com` works — no VPN or real database needed), click **一键巡检** (Run inspection),
 and view the report.
 
-Common environment variables: `IIMS_DATA_DIR` (default `~/.local/share/iims`),
+Common environment variables: `IIMS_DATA_DIR` (default `/var/lib/iims`),
 `IIMS_LISTEN_HOST` / `IIMS_LISTEN_PORT` (default `127.0.0.1` / `8642`),
 `IIMS_CONTEXT_PATH`, `IIMS_BASE_URL`, `IIMS_SECRET_KEY_PATH`.
 
@@ -80,7 +81,7 @@ docker compose up -d --build
 docker compose ps
 ```
 
-For production deployments, put nginx (HTTPS) in front of uvicorn and set `IIMS_COOKIE_SECURE=1`.
+Use [`.env.example`](.env.example) to configure writable bind mounts for container UID and GID `10001:10001`. For production, keep Secure cookies enabled, terminate HTTPS at nginx, and set `IIMS_TRUSTED_PROXY_IPS` to the proxy peer address seen by the application. The container builds verify Python runtime dependency hashes.
 
 ---
 

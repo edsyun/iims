@@ -1,71 +1,103 @@
 # 报告生成流程
 
 > 代码参考文档 · 依据 `reporter` 的源码与迁移机械抽取
-> 生成方式：graphify 结构抽取 + 本地 oMLX `Qwen3.6-35B-A3B-4bit` 撰写（2026-12-02）
+> 生成方式：graphify 结构抽取 + 本地 oMLX `Qwen4-35B-A3B-4bit` 撰写（2026-12-25）
 > 维护：源码变更后重跑 `python3 scripts/docsgen/gen.py <组名>`；事实以代码为准，叙述部分需人工复核
+
+# 巡检报告生成与预览分享流程
 
 ## 触发入口
 
-- `iims_server/web/routes_monitoring_reports.py` 集中处理报告相关路由与 API。
-- 导出与预览触发点：`export_report`、`preview_monitoring_report`、`export_weekly_report`、`preview_weekly_report`。
-- 数据支撑 API：`list_assets_api`、`get_asset_api`、`list_metrics_api`、`get_metrics_summary_api`。
-- 页面渲染由 `routes_monitoring` 负责，写操作由 `routes_monitoring_forms` 负责。
+报告生成由 `iims_server/web/routes_monitoring_reports.py` 中的路由统一触发，共四条路由：
+
+| 路由 | 用途 | 输出格式 |
+|---|---|---|
+| `export_report` | 导出日常巡检 HTML 报告 | 自包含 HTML 文件 |
+| `preview_monitoring_report` | 在管理端预览日常巡检报告 | HTML 页面 |
+| `export_weekly_report` | 导出周巡检报告 | xlsx 字节流 |
+| `preview_weekly_report` | 在管理端预览周巡检报告 | HTML 页面（近似预览） |
+
+此外，慢 SQL 专项报告由 `iims_server/reporter/slow_sql_special.py` 的 `render_special_report` 函数装配，调用方负责取数、鉴权与设置响应头。
+
+日常巡检报告的装配入口在 `iims_server/core/report.py`；周报的装配入口在 `iims_server/weekly_report.py`，负责窗口计算、取数口径与四张表的数据组装。`reporter/` 包的既有边界是**纯渲染**——只吃 plain list 或 `WeeklyReport` 结构，自身不碰 DB。
 
 ## 时序步骤
 
-1. **请求路由**：客户端访问 `iims_server/web/routes_monitoring_reports.py` 中的导出或预览路由。
-2. **数据装配**：若为周报，调用 `iims_server/weekly_report.py` 进行窗口计算（上一个完整自然周，周一 00:00 → 下周一 00:00，左闭右开）与数据装配；若为日报，调用 `iims_server/core/report.py` 进行渲染与落盘。
-3. **HTML 报告生成**：调用 `iims_server/reporter/html_report.py` 中的 `generate_monitoring_report`。
-    - 子函数 `_generate_asset_overview` 生成主机资产概览。
-    - 子函数 `_generate_host_details` 生成主机详细指标。
-    - 子函数 `_generate_partition_alerts` 生成异常分区告警。
-    - 子函数 `_metric_row` 生成单个指标行，调用 `_usage_class` 确定样式类（与 `host_verdict` 定级一致）。
-4. **慢 SQL 专项报告生成**：调用 `iims_server/reporter/slow_sql_special.py` 中的 `render_special_report`。
-    - 调用 `_text`、`_number`、`_int`、`_millis` 处理数值与时间，其中 `_text` 将 None/0 展示为「-」。
-    - 调用 `_day_of` 获取日期键（优先归档时刻，回退最近执行时刻）。
-    - 调用 `_tag_badges` 渲染归因标签（证据不足用中性色，其余按严重度着色）。
-    - 调用 `_suggestion_blocks` 生成「证据 → 归因 → 可执行建议」。
-5. **周报 Excel 生成**：调用 `iims_server/reporter/xlsx_weekly.py` 中的 `render_weekly_workbook`。
-    - 检查模板存在性，若缺失或依赖未装，抛出 `WeeklyReportUnavailable` 异常。
-    - 调用 `_fit_rows` 铺样板行，调用 `_put` 写入单元格（None 写为空串）。
-    - 调用 `_fill_summary` 填充报告摘要，调用 `_fill_details` 填充巡检详情（0 台时给一行说明）。
-    - 调用 `_fill_risks` 填充风险预判，调用 `_fill_followups` 填写处置跟踪（仅主机/IP 与处置事项）。
-6. **周报预览转换**：若为预览，调用 `iims_server/reporter/xlsx_preview.py` 中的 `workbook_to_sheets`。
-    - 调用 `_column_widths` 计算列宽百分比（拿不到宽度则均分）。
-    - 调用 `_filled_cells` 还原合并区、表头、列宽比例与空行。
-    - 返回 `[{"name", "columns", "rows", "truncated"}]` 结构供 `report_preview.html` 渲染。
-7. **响应输出**：路由函数设置响应头，返回自包含 HTML 或 xlsx 字节流。
+1. **路由接收请求**：`routes_monitoring_reports.py` 中的 `export_report` / `export_weekly_report` 等路由函数接收 HTTP 请求，解析参数后调用装配层。
+
+2. **装配层取数**：
+   - 日常巡检：`iims_server/core/report.py` 从 DAO 取主机列表与指标数据，组装为 plain list。
+   - 周报：`iims_server/weekly_report.py` 按"上一个完整自然周"（周一 00:00 → 下周一 00:00，左闭右开）计算窗口，从 DAO 取数，组装 `WeeklyReport` 结构。所有时间文本走 `models.now_text()`（本地时区、秒精度、带偏移），窗口比较沿用字符串比较口径。
+
+3. **HTML 报告渲染**（日常巡检）：
+   - `iims_server/reporter/html_report.py` 的 `generate_monitoring_report` 函数接收 plain list，依次调用：
+     - `_generate_asset_overview`：生成主机资产概览 HTML。
+     - `_generate_host_details`：生成主机详细指标 HTML，内部对每台主机调用 `_metric_row` 生成单个指标行，调用 `_usage_class` 决定样式类（与 `host_verdict` 对该指标的定级一致）。
+     - `_generate_partition_alerts`：生成异常分区告警 HTML。
+   - 最终输出自包含 HTML（CSS 内联，零外部资源，零 JS 依赖），适配桌面和移动端浏览器。
+
+4. **慢 SQL 专项报告渲染**：
+   - `iims_server/reporter/slow_sql_special.py` 的 `render_special_report` 函数装配自包含 HTML，内部调用：
+     - `_table_rows`：生成表格行。
+     - `_day_bars`：按天分布的柱状图，日期键由 `_day_of` 计算（优先归档时刻，回退最近一次执行时刻）。
+     - `_tag_badges`：把归因标签渲染成徽标；证据不足用中性色，其余按严重度着色。
+     - `_attribution_bars`：归因分布图。
+     - `_stat_grid`：按实例 / 库 / SQL 类型三个维度给模板数分布。
+     - `_suggestion_blocks`：每条 TopN 给"证据 → 归因 → 可执行建议"；规则化建议，非 AI 生成。
+   - 数值格式化由 `_text`（None/0 均展示为"-"，不拿 0 冒充真实值）、`_number`、`_int`、`_millis` 处理；严重度着色由 `_tier_class` 决定。
+
+5. **周报 xlsx 渲染**：
+   - `iims_server/reporter/xlsx_weekly.py` 的 `render_weekly_workbook` 函数接收 `WeeklyReport` 结构，吐 xlsx bytes。内部依次调用：
+     - `_fill_summary`：填写"报告摘要"——副标题、资产总览、异常汇总、总体结论。
+     - `_fill_details`：填写"巡检详情"——一行一台，列序与模板一致（A..P，16 列）；0 台时给一行说明。
+     - `_fill_risks`：填写"风险预判与建议"——A 序号 / B 风险项 / C 描述 / D 建议 / E 优先级。
+     - `_fill_followups`：填写"本周处置跟踪"——**只**填主机/IP 与处置事项，其余留空给人填。
+   - 单元格写入由 `_put` 处理（`None` 一律写成空串，避免 Excel 出现 "None"）；多行文本由 `_detail_text` 在单元格内用换行展示；数值格式化由 `_number_text`、`_percent_text` 处理；负载三档由 `_load_text` 拼成 `0.64/0.97/0.96`（两位小数），任一缺失给"未采集"。
+   - 样板行铺排由 `_fit_rows` 处理（`count` 必须 ≥1；空表由调用方给一行说明文字）。
+
+6. **周报预览渲染**：
+   - `iims_server/reporter/xlsx_preview.py` 的 `workbook_to_sheets` 函数把 xlsx 字节转成 `[{"name", "columns", "rows", "truncated"}]` 结构，交给 Jinja 模板 `report_preview.html` 渲染。
+   - 列宽百分比由 `_column_widths` 计算（按该表总宽归一化；拿不到宽度则均分）。
+   - 单元格填充由 `_filled_cells` 处理。
+   - 预览页只还原结构（合并区、表头、列宽比例、空行），**不还原**颜色 / 数字格式 / 换行，页面如实写明"近似预览"（`report_preview.html` 的 `note`）。
+
+7. **响应返回**：路由函数将渲染结果（HTML 文件 / xlsx 字节流 / 预览 HTML 页面）设为 HTTP 响应，返回给客户端。
 
 ## 关键判定
 
-- **HTML 自包含性**：`iims_server/reporter/html_report.py` 确保 CSS 内联，无需外部资源，适配桌面和移动端。
-- **慢 SQL 报告独立性**：`iims_server/reporter/slow_sql_special.py` 生成的 HTML 零 JS 依赖，可脱离服务端直接通过飞书、微信或邮件附件查看。
-- **数值展示规则**：`iims_server/reporter/slow_sql_special.py` 中 `_text` 函数将 None 或 0 统一展示为「-」，避免用 0 冒充真实值。
-- **周报边界约束**：`iims_server/reporter/xlsx_weekly.py` 严格不碰 DB、不做业务判断，仅负责将 `WeeklyReport` 装配体渲染为 bytes。
-- **预览近似性**：`iims_server/reporter/xlsx_preview.py` 仅还原表格结构（合并区、列宽），不还原颜色、数字格式与换行，`report_preview.html` 需注明「近似预览」。
-- **周报装配逻辑**：`iims_server/weekly_report.py` 负责窗口口径（字符串比较）与 DAO 取数，逻辑位于应用层而非 reporter 包。
-- **模板来源**：周报模板由 `scripts/make_weekly_template.py` 从 `docs/req/零售终端平台巡检报告模板.xlsx` 清理派生，每张动态表仅留一行空样式样板行。
+- **自包含性**：所有 HTML 报告（日常巡检、慢 SQL 专项）均内联 CSS，零外部资源、零 JS 依赖，确保脱离服务端后可单独打开或转发（飞书、微信、邮件附件）。
+- **模板来源**：周报 xlsx 模板是 `scripts/make_weekly_template.py` 由 `docs/req/零售终端平台巡检报告模板.xlsx` 清理出来的派生版，每张动态表只留一行空样式样板行，随包分发。
+- **openpyxl 延迟 import**：`xlsx_preview.py` 与 `xlsx_weekly.py` 均采用延迟到函数内 import openpyxl 的口径，避免模块加载时的硬依赖。
+- **`_usage_class` 与 `host_verdict` 一致性**：单个使用率指标的样式类必须与 `host_verdict` 对该指标的定级一致，防止视觉与结论矛盾。
+- **`_text` 的零值处理**：None 和 0 都按"不可得"展示为"-"，不拿 0 冒充真实值。
+- **`_put` 的空值处理**：`None` 一律写成空串，避免 Excel 中出现字面量 "None"。
+- **预览精度声明**：预览页只还原结构，不还原颜色/数字格式/换行，页面明确标注"近似预览"。
+- **`_fit_rows` 下限**：`count` 必须 ≥1，空表由调用方给一行说明文字，不允许生成空 sheet。
 
 ## 失败与回退
 
-- **周报模板缺失或依赖未装**：`iims_server/reporter/xlsx_weekly.py` 抛出 `WeeklyReportUnavailable` 异常，路由层捕获后返回 HTTP 500 及中文原因说明，不返回坏文件。
-- **空数据表处理**：`iims_server/reporter/xlsx_weekly.py` 中 `_fit_rows` 要求 `count` ≥1；若数据为空，由调用方提供一行说明文字。
-- **单元格空值处理**：`iims_server/reporter/xlsx_weekly.py` 中 `_put` 函数将 `None` 统一写入为空字符串，防止 Excel 显示 "None"。
-- **列宽计算回退**：`iims_server/reporter/xlsx_preview.py` 中 `_column_widths` 若无法获取具体列宽，则按总宽均分处理。
-- **日期键回退**：`iims_server/reporter/slow_sql_special.py` 中 `_day_of` 优先使用归档时刻，若不可用则回退至最近一次执行时刻。
-- **负载文本缺失**：`iims_server/reporter/xlsx_weekly.py` 中 `_load_text` 若任一负载数据缺失，则显示「未采集」。
-- **预览页提示**：`report_preview.html` 包含 `note` 字段，明确告知用户当前视图为「近似预览」，非最终 Excel 效果。
+- **模板缺失 / 依赖未装**：`xlsx_weekly.py` 定义异常类 `WeeklyReportUnavailable`，在生成周报的前提不满足（模板缺失 / 依赖没装）时抛出，**不返回坏文件**，由路由转 500 + 中文原因。
+- **openpyxl 未安装**：由于 openpyxl 延迟到函数内 import，若运行环境未安装该库，调用 `render_weekly_workbook` 或 `workbook_to_sheets` 时会在 import 阶段抛出 `ImportError`，路由层捕获后返回 500。
+- **周报详情 0 台主机**：`_fill_details` 在 0 台时给一行说明文字，不生成空表。
+- **负载数据缺失**：`_load_text` 在任一档缺失时给"未采集"，不抛异常。
+- **列宽信息不可得**：`_column_widths` 在拿不到宽度时回退为均分。
+- **`_day_of` 日期键回退**：优先使用归档时刻，若不可得则回退到最近一次执行时刻。
+- **`_text` 对 None/0 的降级**：统一展示为"-"，避免在报告中出现误导性数值。
 
 ## 相关文件
 
-- `iims_server/reporter/__init__.py`：模块说明，标识 HTML 报告生成模块。
-- `iims_server/reporter/html_report.py`：主机巡检 HTML 报告生成器，包含 `generate_monitoring_report`、`_generate_asset_overview`、`_generate_host_details`、`_generate_partition_alerts`、`_metric_row`、`_usage_class`。
-- `iims_server/reporter/slow_sql_special.py`：慢 SQL 专项报告生成器，包含 `render_special_report`、`_text`、`_number`、`_int`、`_millis`、`_day_of`、`_tier_class`、`_table_rows`、`_day_bars`、`_tag_badges`、`_attribution_bars`、`_stat_grid`、`_suggestion_blocks`。
-- `iims_server/reporter/xlsx_preview.py`：周报预览转换模块，包含 `_column_widths`、`_filled_cells`、`workbook_to_sheets`。
-- `iims_server/reporter/xlsx_weekly.py`：周巡检报告渲染模块，包含 `WeeklyReportUnavailable`、`_fit_rows`、`_put`、`_detail_text`、`_number_text`、`render_weekly_workbook`、`_fill_summary`、`_fill_details`、`_percent_text`、`_load_text`、`_fill_risks`、`_fill_followups`。
-- `iims_server/core/report.py`：巡检报告渲染与落盘模块，生成唯一报告格式。
-- `iims_server/weekly_report.py`：周巡检报告装配模块，负责窗口计算与数据装配。
-- `iims_server/web/routes_monitoring_reports.py`：报告路由与 API 集中处理文件，包含 `export_report`、`preview_monitoring_report`、`export_weekly_report`、`preview_weekly_report` 及资产/指标相关 API。
-- `scripts/make_weekly_template.py`：生成周报 Excel 模板的脚本。
-- `docs/req/零售终端平台巡检报告模板.xlsx`：原始周报模板文件。
-- `report_preview.html`：包含 `note` 字段的预览页面模板。
+| 文件 | 职责 |
+|---|---|
+| `iims_server/reporter/__init__.py` | 模块声明，HTML 报告生成模块入口（6 行） |
+| `iims_server/reporter/html_report.py` | 日常巡检 HTML 报告生成器，生成自包含 HTML（439 行） |
+| `iims_server/reporter/slow_sql_special.py` | 慢 SQL 专项报告，装配自包含 HTML（435 行） |
+| `iims_server/reporter/xlsx_weekly.py` | 周报 xlsx 渲染，纯函数：吃 `WeeklyReport`，吐 bytes（258 行） |
+| `iims_server/reporter/xlsx_preview.py` | 周报 xlsx 转预览表格结构，纯函数、不碰 DB（111 行） |
+| `iims_server/core/report.py` | 日常巡检报告的装配与落盘，渲染自包含 HTML 报告（唯一报告格式） |
+| `iims_server/weekly_report.py` | 周报的装配层：窗口计算、取数口径、四张表数据组装 |
+| `iims_server/web/routes_monitoring_reports.py` | 报告路由集中管理：导出/预览/JSON API |
+| `iims_server/web/routes_monitoring.py` | 页面处理 |
+| `iims_server/web/routes_monitoring_forms.py` | 写操作处理 |
+| `scripts/make_weekly_template.py` | 周报模板生成脚本 |
+| `docs/req/零售终端平台巡检报告模板.xlsx` | 周报模板源文件 |
+| `report_preview.html` | 周报预览 Jinja2 模板 |

@@ -41,6 +41,9 @@ cryptography==51.0.1
     #   paramiko
 et-xmlfile==2.0.0
     # via openpyxl
+execnet==2.1.2
+    # via pytest-xdist
+
 fastapi==0.168.4
     # via iims (pyproject.toml)
 h11==0.16.0
@@ -112,6 +115,9 @@ pytest==9.2.0
     #   pytest-cov
 pytest-cov==7.1.0
     # via iims (pyproject.toml)
+pytest-xdist==3.9.0
+    # via iims (pyproject.toml)
+
 python-multipart==0.0.37
     # via iims (pyproject.toml)
 redis==8.2.1
