@@ -57,7 +57,7 @@ jobs:
           python -m pip install --no-deps -e .
 
       - name: Offline test suite
-        run: python -m pytest -q -n auto -m 'not browser' --cov=iims_server --cov-report=term-missing --cov-fail-under=85 --junitxml=pytest-report.xml
+        run: python -m pytest -q -n auto -m 'not browser' --cov=iims_server --cov-report=term-missing --cov-fail-under=85 --junitxml=${{ runner.temp }}/pytest-report.xml
 
       - name: Lint
         run: ruff check .
@@ -68,7 +68,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: pytest-report
-          path: pytest-report.xml
+          path: ${{ runner.temp }}/pytest-report.xml
           retention-days: 7
 
       - name: Type check
